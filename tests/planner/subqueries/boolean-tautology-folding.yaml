@@ -303,6 +303,247 @@ test_cases:
     sql: SELECT d.agg_unbound FROM (SELECT SUM(val) AS total FROM taut_parent) d
     expect: {error: true}
 
+  - name: "Boolean literal recognition preserves scalar spelling"
+    scm: |
+      (and (equal? (map '(true false "1" "0" 1 0 nil)
+          boolean_fold_true_literal?) '(true false true false true false false))
+        (equal? (map '(true false "1" "0" 1 0 nil)
+          boolean_fold_false_literal?) '(false true false true false true true)))
+    expect: {result: true}
+
+  - name: "Conditional expression syntax preserves NULL and dynamic branches"
+    sql: |
+      SELECT ID, CASE WHEN NULL THEN 10 WHEN ID = 1 THEN NULL
+        WHEN ID = 2 THEN 20 ELSE 30 END AS answer
+      FROM taut_parent ORDER BY ID
+    expect:
+      data:
+        - {ID: 1, answer: null}
+        - {ID: 2, answer: 20}
+        - {ID: 3, answer: 30}
+
+  - name: "Empty expression syntax is not a scalar boolean literal"
+    scm: |
+      (and (not (boolean_fold_true_literal? '()))
+        (not (boolean_fold_false_literal? '())))
+    expect: {result: true}
+
+  - name: "Quoted values and logical operators remain expression syntax"
+    scm: |
+      (begin
+        (define quoted (list (quote quote) '(0 false "0")))
+        (define reference (list (quote get_column) "outer" false "value" false))
+        (define src (list "p" "memcp-tests" "taut_parent" false nil
+          (sql_relation_declarations "memcp-tests" "taut_parent" nil)))
+        (define nested (make_query_block "memcp-tests" (list src) (list "value" reference)
+          true nil nil nil nil nil '() '() '()))
+        (reduce (list quoted reference nested
+          (list (quote inner_select) nested) (list (quote sql_not) reference))
+          (lambda (ok expr) (and ok (not (boolean_fold_true_literal? expr))
+            (not (boolean_fold_false_literal? expr)))) true))
+    expect: {result: true}
+
+  - name: "Literal substitution preserves quoted column data"
+    scm: |
+      (begin
+        (define value (list (quote get_column) "literal_input" false "value" false))
+        (define quoted (list (quote quote) value))
+        (define bindings (list (list "literal_input" '("value" 7))))
+        (and (expression_equal? (fold_single_literal_expr bindings quoted) quoted)
+          (equal? (fold_single_literal_expr bindings value) 7)))
+    expect: {result: true}
+
+  - name: "Literal folding preserves quoted native declaration payloads"
+    scm: |
+      (begin
+        (define scope (new_relation_scope (newsession)))
+        (createtable "memcp-tests" "taut_native_literal_payload"
+          (list (list "column" "value" "ANY" '()
+            (list "default" '("and" true false))))
+          (list "engine" "memory" "ephemeral" true "scope" scope) false nil)
+        (define declarations (sql_relation_declarations "memcp-tests" "taut_native_literal_payload" nil))
+        (define quoted (list (quote quote) declarations))
+        (define result (and
+          (expression_equal? ((car (declarations "columns")) "Default") '("and" true false))
+          (expression_equal? (fold_single_literal_expr '() quoted) quoted)
+          (not (logical_sql_null_literal? (list declarations)))
+          (not (logical_sql_null_literal? (list
+            (list "source" "memcp-tests" "taut_native_literal_payload" false nil declarations))))))
+        (close_relation_scope scope) result)
+    expect: {result: true}
+
+  - name: "NULL literal recognition preserves native procedure and lambda AST thunks"
+    scm: |
+      (begin
+        (define actual (sql_null_literal))
+        (define procedure (list (lambda () nil)))
+        (define ast (list (list (quote lambda) '() nil)))
+        (define symbolic (list (list (quote lambda) '() (quote nil))))
+        (and (logical_sql_null_literal? actual)
+          (logical_sql_null_literal? procedure)
+          (logical_sql_null_literal? ast)
+          (logical_sql_null_literal? symbolic)
+          (nil? (fold_single_literal_expr '() actual))
+          (nil? (fold_single_literal_expr '() ast))
+          (not (logical_sql_null_literal? (list (lambda () 7))))
+          (not (logical_sql_null_literal? (list (list (quote lambda) '(value) nil))))
+          (not (logical_sql_null_literal? (list (list "lambda" '() nil))))
+          (not (logical_sql_null_literal? (list (list (quote quote) (car ast)))))))
+    expect: {result: true}
+
+  - name: "Literal connective folding retains scalar rules and expression operands"
+    scm: |
+      (begin
+        (define value (list (quote get_column) "input" false "value" false))
+        (define composite (list value "BOOL" nil))
+        (and (expression_equal? (fold_literal_and (list true value)) value)
+          (expression_equal? (fold_literal_or (list false value)) value)
+          (expression_equal? (fold_single_literal_expr '() composite) composite)
+          (equal? (fold_literal_and '("1" true)) true)
+          (equal? (fold_literal_or '("0" false)) false)
+          (equal? (fold_literal_and '(false true)) false)
+          (equal? (fold_literal_or '(true false)) true)))
+    expect: {result: true}
+
+  - name: Deep left and right connective trees preserve unresolved operands
+    scm: "(begin\n  (define ref (list (quote get_column) \"fold_input\" false \"v\" false))\n  (define leaf (lambda (n) (list (quote equal??) ref n)))\n  (define chain (lambda (op left)\n    (reduce (map (produceN 32) (lambda (n) (+ n 1)))\n      (lambda (tree n) (if left (list op tree (leaf n)) (list op (leaf n) tree)))\n      (leaf 0))))\n  (reduce (list (quote and) (quote or)) (lambda (ok op)\n    (and ok (reduce (list true false) (lambda (direction_ok left) (begin\n      (define tree (chain op left))\n      (and direction_ok (expression_equal? (fold_single_literal_expr '() tree) tree)))) true))) true))"
+    expect:
+      result: true
+  - name: Deep connective folding substitutes the current literal binding
+    scm: "(begin\n  (define ref (list (quote get_column) \"fold_input\" false \"v\" false))\n  (define bindings (lambda (v) (list (list \"fold_input\" (list \"v\" v)))))\n  (define chain (lambda (op left)\n    (reduce (produceN 32)\n      (lambda (tree n) (begin (define leaf (list (quote equal??) ref n))\n        (if left (list op tree leaf) (list op leaf tree))))\n      (list (quote equal??) ref 32))))\n  (reduce (list true false) (lambda (ok left)\n    (and ok\n      (expression_equal? (fold_single_literal_expr (bindings 7) (chain (quote or) left)) true)\n      (expression_equal? (fold_single_literal_expr (bindings 99) (chain (quote or) left)) false)\n      (expression_equal? (fold_single_literal_expr (bindings 7) (chain (quote and) left)) false))) true))"
+    expect:
+      result: true
+  - name: Deep UNKNOWN connective results retain explicit SQL NULL syntax
+    scm: "(begin\n  (define ref (list (quote get_column) \"fold_input\" false \"v\" false))\n  (define bindings (lambda (v) (list (list \"fold_input\" (list \"v\" v)))))\n  (define chain (lambda (op left)\n    (reduce (produceN 32)\n      (lambda (tree n) (begin (define leaf (list (quote equal??) ref n))\n        (if left (list op tree leaf) (list op leaf tree))))\n      (list (quote equal??) ref 32))))\n  (reduce (list (quote and) (quote or)) (lambda (ok op)\n    (and ok (reduce (list true false) (lambda (direction_ok left)\n      (and direction_ok (logical_expr_contains_null_literal?\n        (fold_single_literal_expr (bindings nil) (chain op left))))) true))) true))"
+    expect:
+      result: true
+  - name: Deep left OR preserves duplicate and NULL full rows within planner budget
+    sql: SELECT id, v, (((((((((((((((((((((((((((((((v = 0 OR v = 1) OR v = 2) OR v = 3) OR v = 4) OR v = 5) OR v = 6) OR v = 7) OR v = 8) OR v = 9) OR v = 10) OR v = 11) OR v = 12) OR v = 13) OR v = 14) OR v = 15) OR v = 16) OR v = 17) OR v = 18) OR v = 19) OR v = 20) OR v = 21) OR v = 22) OR v = 23) OR v = 24) OR v = 25) OR v = 26) OR v = 27) OR v = 28) OR v = 29) OR v = 30) OR v = 31) AS answer FROM taut_deep_connective ORDER BY id
+    max_time: 2
+    expect:
+      rows: 8
+      data:
+      - id: 1
+        v: -1
+        answer: false
+      - id: 2
+        v: 0
+        answer: true
+      - id: 3
+        v: 1
+        answer: true
+      - id: 4
+        v: 20
+        answer: true
+      - id: 5
+        v: null
+        answer: null
+      - id: 6
+        v: 20
+        answer: true
+      - id: 7
+        v: 31
+        answer: true
+      - id: 8
+        v: 32
+        answer: false
+    setup:
+    - sql: DROP TABLE IF EXISTS taut_deep_connective
+    - sql: CREATE TABLE taut_deep_connective (id INT, v INT) ENGINE=memory
+    - sql: INSERT INTO taut_deep_connective VALUES (1,-1),(2,0),(3,1),(4,20),(5,NULL),(6,20),(7,31),(8,32)
+  - name: Deep right OR preserves duplicate and NULL full rows within planner budget
+    sql: SELECT id, v, (v = 31 OR (v = 30 OR (v = 29 OR (v = 28 OR (v = 27 OR (v = 26 OR (v = 25 OR (v = 24 OR (v = 23 OR (v = 22 OR (v = 21 OR (v = 20 OR (v = 19 OR (v = 18 OR (v = 17 OR (v = 16 OR (v = 15 OR (v = 14 OR (v = 13 OR (v = 12 OR (v = 11 OR (v = 10 OR (v = 9 OR (v = 8 OR (v = 7 OR (v = 6 OR (v = 5 OR (v = 4 OR (v = 3 OR (v = 2 OR (v = 1 OR v = 0))))))))))))))))))))))))))))))) AS answer FROM taut_deep_connective ORDER BY id
+    max_time: 2
+    expect:
+      rows: 8
+      data:
+      - id: 1
+        v: -1
+        answer: false
+      - id: 2
+        v: 0
+        answer: true
+      - id: 3
+        v: 1
+        answer: true
+      - id: 4
+        v: 20
+        answer: true
+      - id: 5
+        v: null
+        answer: null
+      - id: 6
+        v: 20
+        answer: true
+      - id: 7
+        v: 31
+        answer: true
+      - id: 8
+        v: 32
+        answer: false
+  - name: Deep left AND preserves duplicate and NULL full rows within planner budget
+    sql: SELECT id, v, (((((((((((((((((((((((((((((((v <> 0 AND v <> 1) AND v <> 2) AND v <> 3) AND v <> 4) AND v <> 5) AND v <> 6) AND v <> 7) AND v <> 8) AND v <> 9) AND v <> 10) AND v <> 11) AND v <> 12) AND v <> 13) AND v <> 14) AND v <> 15) AND v <> 16) AND v <> 17) AND v <> 18) AND v <> 19) AND v <> 20) AND v <> 21) AND v <> 22) AND v <> 23) AND v <> 24) AND v <> 25) AND v <> 26) AND v <> 27) AND v <> 28) AND v <> 29) AND v <> 30) AND v <> 31) AS answer FROM taut_deep_connective ORDER BY id
+    max_time: 2
+    expect:
+      rows: 8
+      data:
+      - id: 1
+        v: -1
+        answer: true
+      - id: 2
+        v: 0
+        answer: false
+      - id: 3
+        v: 1
+        answer: false
+      - id: 4
+        v: 20
+        answer: false
+      - id: 5
+        v: null
+        answer: null
+      - id: 6
+        v: 20
+        answer: false
+      - id: 7
+        v: 31
+        answer: false
+      - id: 8
+        v: 32
+        answer: true
+  - name: Deep right AND preserves duplicate and NULL full rows within planner budget
+    sql: SELECT id, v, (v <> 31 AND (v <> 30 AND (v <> 29 AND (v <> 28 AND (v <> 27 AND (v <> 26 AND (v <> 25 AND (v <> 24 AND (v <> 23 AND (v <> 22 AND (v <> 21 AND (v <> 20 AND (v <> 19 AND (v <> 18 AND (v <> 17 AND (v <> 16 AND (v <> 15 AND (v <> 14 AND (v <> 13 AND (v <> 12 AND (v <> 11 AND (v <> 10 AND (v <> 9 AND (v <> 8 AND (v <> 7 AND (v <> 6 AND (v <> 5 AND (v <> 4 AND (v <> 3 AND (v <> 2 AND (v <> 1 AND v <> 0))))))))))))))))))))))))))))))) AS answer FROM taut_deep_connective ORDER BY id
+    max_time: 2
+    expect:
+      rows: 8
+      data:
+      - id: 1
+        v: -1
+        answer: true
+      - id: 2
+        v: 0
+        answer: false
+      - id: 3
+        v: 1
+        answer: false
+      - id: 4
+        v: 20
+        answer: false
+      - id: 5
+        v: null
+        answer: null
+      - id: 6
+        v: 20
+        answer: false
+      - id: 7
+        v: 31
+        answer: false
+      - id: 8
+        v: 32
+        answer: true
+    cleanup:
+    - sql: DROP TABLE taut_deep_connective
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS taut_child"
   - sql: "DROP TABLE IF EXISTS taut_parent"

@@ -1,0 +1,215 @@
+metadata:
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+  description: Original transaction borrows its exact retained DDL lease for private
+    index amendments after rename
+setup:
+- sql: DROP TABLE IF EXISTS ddl_lease_committed
+- sql: DROP TABLE IF EXISTS ddl_lease_staging
+- sql: DROP TABLE IF EXISTS ddl_lease_rollback
+- sql: DROP TABLE IF EXISTS ddl_lease_rollback_before
+- sql: DROP TABLE IF EXISTS ddl_lease_save_before
+- sql: DROP TABLE IF EXISTS ddl_lease_save_after
+- sql: DROP TABLE IF EXISTS ddl_lease_crash_before
+- sql: DROP TABLE IF EXISTS ddl_lease_crash_after
+- sql: DROP TABLE IF EXISTS ddl_lease_stamp
+- sql: CREATE TABLE ddl_lease_stamp(id INT PRIMARY KEY,v INT)
+- sql: INSERT ddl_lease_stamp VALUES(1,17)
+test_cases:
+- name: Same private generation retains one DDL owner across rename both index kinds
+    row writes and commit
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: CREATE TABLE ddl_lease_staging(id INT NOT NULL,v INT)
+    - connection: owner
+      sql: EXEC sp_rename N'dbo.ddl_lease_staging',N'ddl_lease_committed',N'OBJECT'
+    - connection: owner
+      sql: CREATE CLUSTERED INDEX IX_ddl_lease_payload ON ddl_lease_committed(v)
+    - connection: owner
+      sql: CREATE UNIQUE NONCLUSTERED INDEX UX_ddl_lease_id ON ddl_lease_committed(id)
+    - connection: owner
+      sql: SELECT COUNT(*) AS n FROM sys.indexes WHERE object_id=OBJECT_ID(N'ddl_lease_committed')
+        AND name IN(N'IX_ddl_lease_payload',N'UX_ddl_lease_id')
+      expect:
+        rows: 1
+        data:
+        - n: 2
+    - connection: observer
+      sql: SELECT OBJECT_ID(N'ddl_lease_committed',N'U') AS hidden
+      expect:
+        rows: 1
+        data:
+        - hidden: null
+    - connection: owner
+      sql: INSERT ddl_lease_committed VALUES(1,7),(2,9)
+    - connection: owner
+      sql: COMMIT TRANSACTION
+    - connection: observer
+      sql: SELECT id,v FROM ddl_lease_committed ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          v: 7
+        - id: 2
+          v: 9
+    - connection: observer
+      sql: INSERT ddl_lease_committed VALUES(1,99)
+      expect:
+        error: true
+    - connection: observer
+      sql: SELECT id,v FROM ddl_lease_committed ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          v: 7
+        - id: 2
+          v: 9
+- name: Rollback removes renamed private table and index and restores earlier original
+    row work
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: UPDATE ddl_lease_stamp SET v=19 WHERE id=1
+    - connection: owner
+      sql: CREATE TABLE ddl_lease_rollback_before(id INT NOT NULL,v INT)
+    - connection: owner
+      sql: EXEC sp_rename N'dbo.ddl_lease_rollback_before',N'ddl_lease_rollback'
+    - connection: owner
+      sql: CREATE INDEX IX_ddl_lease_rollback ON ddl_lease_rollback(v)
+    - connection: owner
+      sql: INSERT ddl_lease_rollback VALUES(3,11)
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: observer
+      sql: SELECT OBJECT_ID(N'ddl_lease_rollback',N'U') AS after_name,OBJECT_ID(N'ddl_lease_rollback_before',N'U')
+        AS before_name
+      expect:
+        rows: 1
+        data:
+        - after_name: null
+          before_name: null
+    - connection: observer
+      sql: SELECT id,v FROM ddl_lease_stamp
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          v: 17
+- name: Savepoints restore private declarations and rename while the same endpoint
+    lease stays reusable
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: CREATE TABLE ddl_lease_save_before(id INT NOT NULL,v INT)
+    - connection: owner
+      sql: SAVE TRANSACTION before_rename
+    - connection: owner
+      sql: EXEC sp_rename N'dbo.ddl_lease_save_before',N'ddl_lease_save_after'
+    - connection: owner
+      sql: SAVE TRANSACTION after_rename
+    - connection: owner
+      sql: CREATE INDEX IX_ddl_lease_rewound ON ddl_lease_save_after(v)
+    - connection: owner
+      sql: ROLLBACK TRANSACTION after_rename
+    - connection: owner
+      sql: SELECT COUNT(*) AS n FROM sys.indexes WHERE object_id=OBJECT_ID(N'ddl_lease_save_after')
+        AND name=N'IX_ddl_lease_rewound'
+      expect:
+        rows: 1
+        data:
+        - n: 0
+    - connection: owner
+      sql: CREATE INDEX IX_ddl_lease_again ON ddl_lease_save_after(v)
+    - connection: owner
+      sql: ROLLBACK TRANSACTION before_rename
+    - connection: owner
+      sql: SELECT OBJECT_ID(N'ddl_lease_save_after',N'U') AS absent_name
+      expect:
+        rows: 1
+        data:
+        - absent_name: null
+    - connection: owner
+      sql: SELECT COUNT(*) AS n FROM sys.indexes WHERE object_id=OBJECT_ID(N'ddl_lease_save_before')
+        AND name IN(N'IX_ddl_lease_rewound',N'IX_ddl_lease_again')
+      expect:
+        rows: 1
+        data:
+        - n: 0
+    - connection: owner
+      sql: CREATE INDEX IX_ddl_lease_final ON ddl_lease_save_before(v)
+    - connection: owner
+      sql: INSERT ddl_lease_save_before VALUES(4,13)
+    - connection: owner
+      sql: COMMIT TRANSACTION
+    - connection: observer
+      sql: SELECT id,v FROM ddl_lease_save_before
+      expect:
+        rows: 1
+        data:
+        - id: 4
+          v: 13
+- name: Leave an unaccepted private rename and index before actual interruption
+  steps:
+  - sql: BEGIN TRANSACTION
+    session_id: ddl_lease_unaccepted
+  - sql: CREATE TABLE ddl_lease_crash_before(id INT NOT NULL,v INT)
+    session_id: ddl_lease_unaccepted
+  - sql: EXEC sp_rename N'dbo.ddl_lease_crash_before',N'ddl_lease_crash_after'
+    session_id: ddl_lease_unaccepted
+  - sql: CREATE INDEX IX_ddl_lease_unaccepted ON ddl_lease_crash_after(v)
+    session_id: ddl_lease_unaccepted
+  - scm: (crash)
+    expect:
+      interrupted_ok: true
+- name: Replay accepted decision without unaccepted private authority
+  action: restart
+- name: Accepted rows and exact index name survive WAL while both unaccepted names
+    remain absent
+  sql: SELECT r.id,r.v,(SELECT COUNT(*) FROM sys.indexes WHERE object_id=OBJECT_ID(N'ddl_lease_committed')
+    AND name IN(N'IX_ddl_lease_payload',N'UX_ddl_lease_id')) AS accepted,OBJECT_ID(N'ddl_lease_crash_before',N'U')
+    AS before_name,OBJECT_ID(N'ddl_lease_crash_after',N'U') AS after_name FROM ddl_lease_committed
+    r ORDER BY r.id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      v: 7
+      accepted: 2
+      before_name: null
+      after_name: null
+    - id: 2
+      v: 9
+      accepted: 2
+      before_name: null
+      after_name: null
+- name: Reopen checkpointed renamed private declaration
+  action: restart
+- name: Savepoint-selected declaration and row remain exact after checkpoint recovery
+  sql: SELECT id,v,(SELECT COUNT(*) FROM sys.indexes WHERE object_id=OBJECT_ID(N'ddl_lease_save_before')
+    AND name=N'IX_ddl_lease_final') AS chosen FROM ddl_lease_save_before
+  expect:
+    rows: 1
+    data:
+    - id: 4
+      v: 13
+      chosen: 1
+cleanup:
+- sql: DROP TABLE IF EXISTS ddl_lease_committed
+- sql: DROP TABLE IF EXISTS ddl_lease_staging
+- sql: DROP TABLE IF EXISTS ddl_lease_rollback
+- sql: DROP TABLE IF EXISTS ddl_lease_rollback_before
+- sql: DROP TABLE IF EXISTS ddl_lease_save_before
+- sql: DROP TABLE IF EXISTS ddl_lease_save_after
+- sql: DROP TABLE IF EXISTS ddl_lease_crash_before
+- sql: DROP TABLE IF EXISTS ddl_lease_crash_after
+- sql: DROP TABLE IF EXISTS ddl_lease_stamp

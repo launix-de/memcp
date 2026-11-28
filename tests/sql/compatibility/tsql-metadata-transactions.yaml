@@ -1,0 +1,1119 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+  description: Metadata requests preserve the executing native transaction and its explicit completion
+setup:
+- sql: CREATE TABLE metadata_transaction_rows(id INT PRIMARY KEY, value NVARCHAR(37))
+- sql: DROP PROCEDURE IF EXISTS metadata_actual_tx_source
+- sql: DROP TABLE IF EXISTS metadata_actual_tx_child
+- sql: DROP TABLE IF EXISTS metadata_actual_tx_parent
+- sql: DROP TABLE IF EXISTS metadata_actual_tx_accepted_child
+- sql: DROP TABLE IF EXISTS metadata_actual_tx_accepted_parent
+- sql: DROP TABLE IF EXISTS metadata_actual_tx_base
+- sql: DROP TABLE IF EXISTS metadata_actual_tx_common
+- sql: CREATE TABLE metadata_actual_tx_base(id INT NOT NULL PRIMARY KEY,payload NVARCHAR(9)
+    NULL)
+- scm: (eval (parse_sql "memcp-tests" "CREATE USER metadata_actual_tx_reader IDENTIFIED
+    BY 'pw'" nil))
+- sql: GRANT CONNECT TO metadata_actual_tx_reader
+cleanup:
+- sql: DROP TABLE IF EXISTS metadata_transaction_rows
+- sql: DROP PROCEDURE IF EXISTS metadata_actual_tx_source
+- sql: DROP TABLE IF EXISTS metadata_actual_tx_child
+- sql: DROP TABLE IF EXISTS metadata_actual_tx_parent
+- sql: DROP TABLE IF EXISTS metadata_actual_tx_accepted_child
+- sql: DROP TABLE IF EXISTS metadata_actual_tx_accepted_parent
+- sql: DROP TABLE IF EXISTS metadata_actual_tx_base
+- sql: DROP TABLE IF EXISTS metadata_actual_tx_common
+- scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS metadata_actual_tx_reader"
+    nil))
+test_cases:
+- name: Direct metadata RPC retains the caller transaction through explicit commit
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: INSERT metadata_transaction_rows VALUES(1,N'pending')
+    - connection: owner
+      sql: sp_columns
+      parameters: [{name: table_name, value: metadata_transaction_rows}]
+      expect: {rows: 2}
+    - connection: owner
+      sql: SELECT id FROM metadata_transaction_rows
+      expect: {rows: 1, data: [{id: 1}]}
+    - connection: owner
+      sql: COMMIT TRANSACTION
+    - connection: observer
+      sql: SELECT id FROM metadata_transaction_rows
+      expect: {rows: 1, data: [{id: 1}]}
+- name: Metadata EXEC and key RPC preserve rollback of the caller's writes
+  tds:
+    statements:
+    - connection: rollback_owner
+      sql: BEGIN TRANSACTION
+    - connection: rollback_owner
+      sql: INSERT metadata_transaction_rows VALUES(2,N'aborted')
+    - connection: rollback_owner
+      sql: EXEC sp_columns @table_name=N'metadata_transaction_rows'
+      expect: {rows: 2}
+    - connection: rollback_owner
+      sql: sp_pkeys
+      parameters: [{name: table_name, value: metadata_transaction_rows}]
+      expect: {rows: 1}
+    - connection: rollback_owner
+      sql: ROLLBACK TRANSACTION
+    - connection: observer
+      sql: SELECT id FROM metadata_transaction_rows WHERE id=2
+      expect: {rows: 0}
+- name: Parameter inference and metadata scalars preserve the caller's rollback
+  tds:
+    statements:
+    - connection: description_owner
+      sql: BEGIN TRANSACTION
+    - connection: description_owner
+      sql: INSERT metadata_transaction_rows VALUES(3,N'described')
+    - connection: description_owner
+      sql: EXEC sp_describe_undeclared_parameters @tsql=N'SELECT id FROM metadata_transaction_rows WHERE value=@input'
+      expect: {rows: 1, data: [{name: '@input', suggested_system_type_name: 'nvarchar(37)'}]}
+    - connection: description_owner
+      sql: SELECT COL_LENGTH(N'metadata_transaction_rows',N'value') AS width
+      expect: {rows: 1, data: [{width: 74}]}
+    - connection: description_owner
+      sql: ROLLBACK TRANSACTION
+    - connection: observer
+      sql: SELECT id FROM metadata_transaction_rows WHERE id=3
+      expect: {rows: 0}
+
+- name: Private composite PK FK columns and stored metadata call share actual T and
+    fully roll back
+  tds:
+    statements:
+    - connection: owner
+      sql: SET TRANSACTION ISOLATION LEVEL SERIALIZABLE
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: CREATE TABLE metadata_actual_tx_parent(first INT NOT NULL,second INT NOT
+        NULL,label NVARCHAR(9) COLLATE utf8mb4_bin NULL,CONSTRAINT PK_metadata_actual_tx_parent
+        PRIMARY KEY(second,first))
+    - connection: owner
+      sql: CREATE TABLE metadata_actual_tx_child(id INT NOT NULL PRIMARY KEY,p_second
+        INT NULL,p_first INT NULL)
+    - connection: owner
+      sql: ALTER TABLE metadata_actual_tx_child ADD CONSTRAINT FK_metadata_actual_tx_child
+        FOREIGN KEY(p_second,p_first) REFERENCES metadata_actual_tx_parent(second,first)
+    - connection: owner
+      sql: CREATE PROCEDURE metadata_actual_tx_source AS EXEC sys.sp_fkeys @fktable_name=N'metadata_actual_tx_child'
+    - connection: owner
+      sql: sp_pkeys
+      parameters:
+      - name: table_name
+        value: metadata_actual_tx_parent
+      expect:
+        rows: 2
+        columns: &id002
+        - TABLE_QUALIFIER
+        - TABLE_OWNER
+        - TABLE_NAME
+        - COLUMN_NAME
+        - KEY_SEQ
+        - PK_NAME
+        data:
+        - TABLE_QUALIFIER: memcp-tests
+          TABLE_OWNER: dbo
+          TABLE_NAME: metadata_actual_tx_parent
+          COLUMN_NAME: second
+          KEY_SEQ: 1
+          PK_NAME: PK_metadata_actual_tx_parent
+        - TABLE_QUALIFIER: memcp-tests
+          TABLE_OWNER: dbo
+          TABLE_NAME: metadata_actual_tx_parent
+          COLUMN_NAME: first
+          KEY_SEQ: 2
+          PK_NAME: PK_metadata_actual_tx_parent
+    - connection: owner
+      sql: EXEC sys.sp_columns @table_name=N'metadata_actual_tx_parent'
+      expect:
+        rows: 3
+        columns: &id003
+        - TABLE_QUALIFIER
+        - TABLE_OWNER
+        - TABLE_NAME
+        - COLUMN_NAME
+        - DATA_TYPE
+        - TYPE_NAME
+        - PRECISION
+        - LENGTH
+        - SCALE
+        - RADIX
+        - NULLABLE
+        - REMARKS
+        - COLUMN_DEF
+        - SQL_DATA_TYPE
+        - SQL_DATETIME_SUB
+        - CHAR_OCTET_LENGTH
+        - ORDINAL_POSITION
+        - IS_NULLABLE
+        data:
+        - TABLE_QUALIFIER: memcp-tests
+          TABLE_OWNER: dbo
+          TABLE_NAME: metadata_actual_tx_parent
+          COLUMN_NAME: first
+          DATA_TYPE: 4
+          TYPE_NAME: int
+          PRECISION: 10
+          LENGTH: 4
+          SCALE: 0
+          RADIX: 10
+          NULLABLE: 0
+          REMARKS: null
+          COLUMN_DEF: null
+          SQL_DATA_TYPE: 4
+          SQL_DATETIME_SUB: null
+          CHAR_OCTET_LENGTH: null
+          ORDINAL_POSITION: 1
+          IS_NULLABLE: 'NO'
+        - TABLE_QUALIFIER: memcp-tests
+          TABLE_OWNER: dbo
+          TABLE_NAME: metadata_actual_tx_parent
+          COLUMN_NAME: second
+          DATA_TYPE: 4
+          TYPE_NAME: int
+          PRECISION: 10
+          LENGTH: 4
+          SCALE: 0
+          RADIX: 10
+          NULLABLE: 0
+          REMARKS: null
+          COLUMN_DEF: null
+          SQL_DATA_TYPE: 4
+          SQL_DATETIME_SUB: null
+          CHAR_OCTET_LENGTH: null
+          ORDINAL_POSITION: 2
+          IS_NULLABLE: 'NO'
+        - TABLE_QUALIFIER: memcp-tests
+          TABLE_OWNER: dbo
+          TABLE_NAME: metadata_actual_tx_parent
+          COLUMN_NAME: label
+          DATA_TYPE: -9
+          TYPE_NAME: nvarchar
+          PRECISION: 9
+          LENGTH: 18
+          SCALE: null
+          RADIX: null
+          NULLABLE: 1
+          REMARKS: null
+          COLUMN_DEF: null
+          SQL_DATA_TYPE: -9
+          SQL_DATETIME_SUB: null
+          CHAR_OCTET_LENGTH: 18
+          ORDINAL_POSITION: 3
+          IS_NULLABLE: 'YES'
+    - connection: owner
+      sql: EXEC sys.sp_tablecollations_100 N'dbo.metadata_actual_tx_parent'
+      expect:
+        rows: 3
+        columns:
+        - colid
+        - name
+        - tds_collation
+        - collation
+        data:
+        - colid: 1
+          name: first
+          tds_collation: null
+          collation: null
+        - colid: 2
+          name: second
+          tds_collation: null
+          collation: null
+        - colid: 3
+          name: label
+          tds_collation:
+            binary_hex: 0904d00034
+          collation: utf8mb4_bin
+    - connection: owner
+      sql: EXEC sys.sp_statistics @table_name=N'metadata_actual_tx_parent',@index_name=N'PK_metadata_actual_tx_parent',@is_unique=N'Y',@accuracy=N'Q'
+      expect:
+        rows: 2
+        columns: &id004
+        - TABLE_QUALIFIER
+        - TABLE_OWNER
+        - TABLE_NAME
+        - NON_UNIQUE
+        - INDEX_QUALIFIER
+        - INDEX_NAME
+        - TYPE
+        - SEQ_IN_INDEX
+        - COLUMN_NAME
+        - COLLATION
+        - CARDINALITY
+        - PAGES
+        - FILTER_CONDITION
+        data:
+        - TABLE_QUALIFIER: memcp-tests
+          TABLE_OWNER: dbo
+          TABLE_NAME: metadata_actual_tx_parent
+          NON_UNIQUE: 0
+          INDEX_QUALIFIER: memcp-tests
+          INDEX_NAME: PK_metadata_actual_tx_parent
+          TYPE: 3
+          SEQ_IN_INDEX: 1
+          COLUMN_NAME: second
+          COLLATION: null
+          CARDINALITY: null
+          PAGES: null
+          FILTER_CONDITION: null
+        - TABLE_QUALIFIER: memcp-tests
+          TABLE_OWNER: dbo
+          TABLE_NAME: metadata_actual_tx_parent
+          NON_UNIQUE: 0
+          INDEX_QUALIFIER: memcp-tests
+          INDEX_NAME: PK_metadata_actual_tx_parent
+          TYPE: 3
+          SEQ_IN_INDEX: 2
+          COLUMN_NAME: first
+          COLLATION: null
+          CARDINALITY: null
+          PAGES: null
+          FILTER_CONDITION: null
+    - connection: owner
+      sql: EXEC sys.sp_special_columns @table_name=N'metadata_actual_tx_parent',@col_type=N'R',@scope=N'T',@ODBCVer=3
+      expect:
+        rows: 2
+        columns:
+        - SCOPE
+        - COLUMN_NAME
+        - DATA_TYPE
+        - TYPE_NAME
+        - PRECISION
+        - LENGTH
+        - SCALE
+        - PSEUDO_COLUMN
+        data:
+        - SCOPE: 1
+          COLUMN_NAME: second
+          DATA_TYPE: 4
+          TYPE_NAME: int
+          PRECISION: 10
+          LENGTH: 4
+          SCALE: 0
+          PSEUDO_COLUMN: 1
+        - SCOPE: 1
+          COLUMN_NAME: first
+          DATA_TYPE: 4
+          TYPE_NAME: int
+          PRECISION: 10
+          LENGTH: 4
+          SCALE: 0
+          PSEUDO_COLUMN: 1
+    - connection: owner
+      sql: EXEC sys.sp_fkeys @fktable_name=N'metadata_actual_tx_child'
+      expect:
+        rows: 2
+        columns: &id001
+        - PKTABLE_QUALIFIER
+        - PKTABLE_OWNER
+        - PKTABLE_NAME
+        - PKCOLUMN_NAME
+        - FKTABLE_QUALIFIER
+        - FKTABLE_OWNER
+        - FKTABLE_NAME
+        - FKCOLUMN_NAME
+        - KEY_SEQ
+        - UPDATE_RULE
+        - DELETE_RULE
+        - FK_NAME
+        - PK_NAME
+        - DEFERRABILITY
+        data:
+        - PKTABLE_QUALIFIER: memcp-tests
+          PKTABLE_OWNER: dbo
+          PKTABLE_NAME: metadata_actual_tx_parent
+          PKCOLUMN_NAME: second
+          FKTABLE_QUALIFIER: memcp-tests
+          FKTABLE_OWNER: dbo
+          FKTABLE_NAME: metadata_actual_tx_child
+          FKCOLUMN_NAME: p_second
+          KEY_SEQ: 1
+          UPDATE_RULE: 1
+          DELETE_RULE: 1
+          FK_NAME: FK_metadata_actual_tx_child
+          PK_NAME: PK_metadata_actual_tx_parent
+          DEFERRABILITY: 7
+        - PKTABLE_QUALIFIER: memcp-tests
+          PKTABLE_OWNER: dbo
+          PKTABLE_NAME: metadata_actual_tx_parent
+          PKCOLUMN_NAME: first
+          FKTABLE_QUALIFIER: memcp-tests
+          FKTABLE_OWNER: dbo
+          FKTABLE_NAME: metadata_actual_tx_child
+          FKCOLUMN_NAME: p_first
+          KEY_SEQ: 2
+          UPDATE_RULE: 1
+          DELETE_RULE: 1
+          FK_NAME: FK_metadata_actual_tx_child
+          PK_NAME: PK_metadata_actual_tx_parent
+          DEFERRABILITY: 7
+    - connection: owner
+      sql: EXEC metadata_actual_tx_source
+      expect:
+        rows: 2
+        columns: *id001
+        data:
+        - PKTABLE_QUALIFIER: memcp-tests
+          PKTABLE_OWNER: dbo
+          PKTABLE_NAME: metadata_actual_tx_parent
+          PKCOLUMN_NAME: second
+          FKTABLE_QUALIFIER: memcp-tests
+          FKTABLE_OWNER: dbo
+          FKTABLE_NAME: metadata_actual_tx_child
+          FKCOLUMN_NAME: p_second
+          KEY_SEQ: 1
+          UPDATE_RULE: 1
+          DELETE_RULE: 1
+          FK_NAME: FK_metadata_actual_tx_child
+          PK_NAME: PK_metadata_actual_tx_parent
+          DEFERRABILITY: 7
+        - PKTABLE_QUALIFIER: memcp-tests
+          PKTABLE_OWNER: dbo
+          PKTABLE_NAME: metadata_actual_tx_parent
+          PKCOLUMN_NAME: first
+          FKTABLE_QUALIFIER: memcp-tests
+          FKTABLE_OWNER: dbo
+          FKTABLE_NAME: metadata_actual_tx_child
+          FKCOLUMN_NAME: p_first
+          KEY_SEQ: 2
+          UPDATE_RULE: 1
+          DELETE_RULE: 1
+          FK_NAME: FK_metadata_actual_tx_child
+          PK_NAME: PK_metadata_actual_tx_parent
+          DEFERRABILITY: 7
+    - connection: owner
+      sql: SELECT first,second,label FROM metadata_actual_tx_parent
+      expect:
+        rows: 0
+        columns:
+        - first
+        - second
+        - label
+        data: []
+    - connection: observer
+      sql: EXEC sys.sp_pkeys @table_name=N'metadata_actual_tx_parent'
+      expect:
+        rows: 0
+        columns: *id002
+        data: []
+    - connection: observer
+      sql: EXEC sys.sp_columns @table_name=N'metadata_actual_tx_parent'
+      expect:
+        rows: 0
+        columns: *id003
+        data: []
+    - connection: observer
+      sql: EXEC sys.sp_tablecollations_100 N'dbo.metadata_actual_tx_parent'
+      expect:
+        error: true
+        contains:
+        - does not exist
+    - connection: observer
+      sql: EXEC metadata_actual_tx_source
+      expect:
+        error: true
+        contains:
+        - does not exist
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: observer
+      sql: EXEC sys.sp_pkeys @table_name=N'metadata_actual_tx_parent'
+      expect:
+        rows: 0
+        columns: *id002
+        data: []
+    - connection: observer
+      sql: EXEC sys.sp_fkeys @fktable_name=N'metadata_actual_tx_child'
+      expect:
+        rows: 0
+        columns: *id001
+        data: []
+    - connection: observer
+      sql: EXEC metadata_actual_tx_source
+      expect:
+        error: true
+        contains:
+        - does not exist
+    - connection: owner
+      sql: SELECT @@TRANCOUNT AS depth
+      expect:
+        rows: 1
+        columns:
+        - depth
+        data:
+        - depth: 0
+- name: Pending public column and key headers remain private and rewind with the original
+    savepoint
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: SAVE TRANSACTION before_metadata
+    - connection: owner
+      sql: ALTER TABLE metadata_actual_tx_base ADD extra VARCHAR(5) NULL
+    - connection: owner
+      sql: ALTER TABLE metadata_actual_tx_base ADD CONSTRAINT UQ_metadata_actual_tx_payload
+        UNIQUE(payload)
+    - connection: owner
+      sql: EXEC sys.sp_columns @table_name=N'metadata_actual_tx_base'
+      expect:
+        rows: 3
+        columns: *id003
+        data:
+        - TABLE_QUALIFIER: memcp-tests
+          TABLE_OWNER: dbo
+          TABLE_NAME: metadata_actual_tx_base
+          COLUMN_NAME: id
+          DATA_TYPE: 4
+          TYPE_NAME: int
+          PRECISION: 10
+          LENGTH: 4
+          SCALE: 0
+          RADIX: 10
+          NULLABLE: 0
+          REMARKS: null
+          COLUMN_DEF: null
+          SQL_DATA_TYPE: 4
+          SQL_DATETIME_SUB: null
+          CHAR_OCTET_LENGTH: null
+          ORDINAL_POSITION: 1
+          IS_NULLABLE: 'NO'
+        - TABLE_QUALIFIER: memcp-tests
+          TABLE_OWNER: dbo
+          TABLE_NAME: metadata_actual_tx_base
+          COLUMN_NAME: payload
+          DATA_TYPE: -9
+          TYPE_NAME: nvarchar
+          PRECISION: 9
+          LENGTH: 18
+          SCALE: null
+          RADIX: null
+          NULLABLE: 1
+          REMARKS: null
+          COLUMN_DEF: null
+          SQL_DATA_TYPE: -9
+          SQL_DATETIME_SUB: null
+          CHAR_OCTET_LENGTH: 18
+          ORDINAL_POSITION: 2
+          IS_NULLABLE: 'YES'
+        - TABLE_QUALIFIER: memcp-tests
+          TABLE_OWNER: dbo
+          TABLE_NAME: metadata_actual_tx_base
+          COLUMN_NAME: extra
+          DATA_TYPE: 12
+          TYPE_NAME: varchar
+          PRECISION: 5
+          LENGTH: 5
+          SCALE: null
+          RADIX: null
+          NULLABLE: 1
+          REMARKS: null
+          COLUMN_DEF: null
+          SQL_DATA_TYPE: 12
+          SQL_DATETIME_SUB: null
+          CHAR_OCTET_LENGTH: 5
+          ORDINAL_POSITION: 3
+          IS_NULLABLE: 'YES'
+    - connection: owner
+      sql: EXEC sys.sp_statistics @table_name=N'metadata_actual_tx_base',@index_name=N'UQ_metadata_actual_tx_payload'
+      expect:
+        rows: 1
+        columns: *id004
+        data:
+        - TABLE_QUALIFIER: memcp-tests
+          TABLE_OWNER: dbo
+          TABLE_NAME: metadata_actual_tx_base
+          NON_UNIQUE: 0
+          INDEX_QUALIFIER: memcp-tests
+          INDEX_NAME: UQ_metadata_actual_tx_payload
+          TYPE: 3
+          SEQ_IN_INDEX: 1
+          COLUMN_NAME: payload
+          COLLATION: null
+          CARDINALITY: null
+          PAGES: null
+          FILTER_CONDITION: null
+    - connection: observer
+      sql: EXEC sys.sp_columns @table_name=N'metadata_actual_tx_base'
+      expect:
+        rows: 2
+        columns: *id003
+        data:
+        - TABLE_QUALIFIER: memcp-tests
+          TABLE_OWNER: dbo
+          TABLE_NAME: metadata_actual_tx_base
+          COLUMN_NAME: id
+          DATA_TYPE: 4
+          TYPE_NAME: int
+          PRECISION: 10
+          LENGTH: 4
+          SCALE: 0
+          RADIX: 10
+          NULLABLE: 0
+          REMARKS: null
+          COLUMN_DEF: null
+          SQL_DATA_TYPE: 4
+          SQL_DATETIME_SUB: null
+          CHAR_OCTET_LENGTH: null
+          ORDINAL_POSITION: 1
+          IS_NULLABLE: 'NO'
+        - TABLE_QUALIFIER: memcp-tests
+          TABLE_OWNER: dbo
+          TABLE_NAME: metadata_actual_tx_base
+          COLUMN_NAME: payload
+          DATA_TYPE: -9
+          TYPE_NAME: nvarchar
+          PRECISION: 9
+          LENGTH: 18
+          SCALE: null
+          RADIX: null
+          NULLABLE: 1
+          REMARKS: null
+          COLUMN_DEF: null
+          SQL_DATA_TYPE: -9
+          SQL_DATETIME_SUB: null
+          CHAR_OCTET_LENGTH: 18
+          ORDINAL_POSITION: 2
+          IS_NULLABLE: 'YES'
+    - connection: observer
+      sql: EXEC sys.sp_statistics @table_name=N'metadata_actual_tx_base',@index_name=N'UQ_metadata_actual_tx_payload'
+      expect:
+        rows: 0
+        columns: *id004
+        data: []
+    - connection: owner
+      sql: ROLLBACK TRANSACTION before_metadata
+    - connection: owner
+      sql: EXEC sys.sp_columns @table_name=N'metadata_actual_tx_base'
+      expect:
+        rows: 2
+        columns: *id003
+        data:
+        - TABLE_QUALIFIER: memcp-tests
+          TABLE_OWNER: dbo
+          TABLE_NAME: metadata_actual_tx_base
+          COLUMN_NAME: id
+          DATA_TYPE: 4
+          TYPE_NAME: int
+          PRECISION: 10
+          LENGTH: 4
+          SCALE: 0
+          RADIX: 10
+          NULLABLE: 0
+          REMARKS: null
+          COLUMN_DEF: null
+          SQL_DATA_TYPE: 4
+          SQL_DATETIME_SUB: null
+          CHAR_OCTET_LENGTH: null
+          ORDINAL_POSITION: 1
+          IS_NULLABLE: 'NO'
+        - TABLE_QUALIFIER: memcp-tests
+          TABLE_OWNER: dbo
+          TABLE_NAME: metadata_actual_tx_base
+          COLUMN_NAME: payload
+          DATA_TYPE: -9
+          TYPE_NAME: nvarchar
+          PRECISION: 9
+          LENGTH: 18
+          SCALE: null
+          RADIX: null
+          NULLABLE: 1
+          REMARKS: null
+          COLUMN_DEF: null
+          SQL_DATA_TYPE: -9
+          SQL_DATETIME_SUB: null
+          CHAR_OCTET_LENGTH: 18
+          ORDINAL_POSITION: 2
+          IS_NULLABLE: 'YES'
+    - connection: owner
+      sql: EXEC sys.sp_statistics @table_name=N'metadata_actual_tx_base',@index_name=N'UQ_metadata_actual_tx_payload'
+      expect:
+        rows: 0
+        columns: *id004
+        data: []
+    - connection: owner
+      sql: SELECT @@TRANCOUNT AS depth
+      expect:
+        rows: 1
+        columns:
+        - depth
+        data:
+        - depth: 1
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: observer
+      sql: EXEC sys.sp_columns @table_name=N'metadata_actual_tx_base'
+      expect:
+        rows: 2
+        columns: *id003
+        data:
+        - TABLE_QUALIFIER: memcp-tests
+          TABLE_OWNER: dbo
+          TABLE_NAME: metadata_actual_tx_base
+          COLUMN_NAME: id
+          DATA_TYPE: 4
+          TYPE_NAME: int
+          PRECISION: 10
+          LENGTH: 4
+          SCALE: 0
+          RADIX: 10
+          NULLABLE: 0
+          REMARKS: null
+          COLUMN_DEF: null
+          SQL_DATA_TYPE: 4
+          SQL_DATETIME_SUB: null
+          CHAR_OCTET_LENGTH: null
+          ORDINAL_POSITION: 1
+          IS_NULLABLE: 'NO'
+        - TABLE_QUALIFIER: memcp-tests
+          TABLE_OWNER: dbo
+          TABLE_NAME: metadata_actual_tx_base
+          COLUMN_NAME: payload
+          DATA_TYPE: -9
+          TYPE_NAME: nvarchar
+          PRECISION: 9
+          LENGTH: 18
+          SCALE: null
+          RADIX: null
+          NULLABLE: 1
+          REMARKS: null
+          COLUMN_DEF: null
+          SQL_DATA_TYPE: -9
+          SQL_DATETIME_SUB: null
+          CHAR_OCTET_LENGTH: 18
+          ORDINAL_POSITION: 2
+          IS_NULLABLE: 'YES'
+- name: Accepted metadata publishes the same complete key and column results to another
+    connection
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: CREATE TABLE metadata_actual_tx_accepted_parent(first INT NOT NULL,second
+        INT NOT NULL,label NVARCHAR(9) NULL,CONSTRAINT PK_metadata_actual_tx_accepted_parent
+        PRIMARY KEY(second,first))
+    - connection: owner
+      sql: CREATE TABLE metadata_actual_tx_accepted_child(id INT NOT NULL PRIMARY
+        KEY,p_second INT NULL,p_first INT NULL)
+    - connection: owner
+      sql: ALTER TABLE metadata_actual_tx_accepted_child ADD CONSTRAINT FK_metadata_actual_tx_accepted_child
+        FOREIGN KEY(p_second,p_first) REFERENCES metadata_actual_tx_accepted_parent(second,first)
+    - connection: owner
+      sql: EXEC sys.sp_fkeys @fktable_name=N'metadata_actual_tx_accepted_child'
+      expect:
+        rows: 2
+        columns: *id001
+        data:
+        - PKTABLE_QUALIFIER: memcp-tests
+          PKTABLE_OWNER: dbo
+          PKTABLE_NAME: metadata_actual_tx_accepted_parent
+          PKCOLUMN_NAME: second
+          FKTABLE_QUALIFIER: memcp-tests
+          FKTABLE_OWNER: dbo
+          FKTABLE_NAME: metadata_actual_tx_accepted_child
+          FKCOLUMN_NAME: p_second
+          KEY_SEQ: 1
+          UPDATE_RULE: 1
+          DELETE_RULE: 1
+          FK_NAME: FK_metadata_actual_tx_accepted_child
+          PK_NAME: PK_metadata_actual_tx_accepted_parent
+          DEFERRABILITY: 7
+        - PKTABLE_QUALIFIER: memcp-tests
+          PKTABLE_OWNER: dbo
+          PKTABLE_NAME: metadata_actual_tx_accepted_parent
+          PKCOLUMN_NAME: first
+          FKTABLE_QUALIFIER: memcp-tests
+          FKTABLE_OWNER: dbo
+          FKTABLE_NAME: metadata_actual_tx_accepted_child
+          FKCOLUMN_NAME: p_first
+          KEY_SEQ: 2
+          UPDATE_RULE: 1
+          DELETE_RULE: 1
+          FK_NAME: FK_metadata_actual_tx_accepted_child
+          PK_NAME: PK_metadata_actual_tx_accepted_parent
+          DEFERRABILITY: 7
+    - connection: owner
+      sql: COMMIT TRANSACTION
+    - connection: observer
+      sql: EXEC sys.sp_pkeys @table_name=N'metadata_actual_tx_accepted_parent'
+      expect:
+        rows: 2
+        columns: *id002
+        data:
+        - TABLE_QUALIFIER: memcp-tests
+          TABLE_OWNER: dbo
+          TABLE_NAME: metadata_actual_tx_accepted_parent
+          COLUMN_NAME: second
+          KEY_SEQ: 1
+          PK_NAME: PK_metadata_actual_tx_accepted_parent
+        - TABLE_QUALIFIER: memcp-tests
+          TABLE_OWNER: dbo
+          TABLE_NAME: metadata_actual_tx_accepted_parent
+          COLUMN_NAME: first
+          KEY_SEQ: 2
+          PK_NAME: PK_metadata_actual_tx_accepted_parent
+    - connection: observer
+      sql: EXEC sys.sp_columns @table_name=N'metadata_actual_tx_accepted_parent'
+      expect:
+        rows: 3
+        columns: *id003
+        data:
+        - TABLE_QUALIFIER: memcp-tests
+          TABLE_OWNER: dbo
+          TABLE_NAME: metadata_actual_tx_accepted_parent
+          COLUMN_NAME: first
+          DATA_TYPE: 4
+          TYPE_NAME: int
+          PRECISION: 10
+          LENGTH: 4
+          SCALE: 0
+          RADIX: 10
+          NULLABLE: 0
+          REMARKS: null
+          COLUMN_DEF: null
+          SQL_DATA_TYPE: 4
+          SQL_DATETIME_SUB: null
+          CHAR_OCTET_LENGTH: null
+          ORDINAL_POSITION: 1
+          IS_NULLABLE: 'NO'
+        - TABLE_QUALIFIER: memcp-tests
+          TABLE_OWNER: dbo
+          TABLE_NAME: metadata_actual_tx_accepted_parent
+          COLUMN_NAME: second
+          DATA_TYPE: 4
+          TYPE_NAME: int
+          PRECISION: 10
+          LENGTH: 4
+          SCALE: 0
+          RADIX: 10
+          NULLABLE: 0
+          REMARKS: null
+          COLUMN_DEF: null
+          SQL_DATA_TYPE: 4
+          SQL_DATETIME_SUB: null
+          CHAR_OCTET_LENGTH: null
+          ORDINAL_POSITION: 2
+          IS_NULLABLE: 'NO'
+        - TABLE_QUALIFIER: memcp-tests
+          TABLE_OWNER: dbo
+          TABLE_NAME: metadata_actual_tx_accepted_parent
+          COLUMN_NAME: label
+          DATA_TYPE: -9
+          TYPE_NAME: nvarchar
+          PRECISION: 9
+          LENGTH: 18
+          SCALE: null
+          RADIX: null
+          NULLABLE: 1
+          REMARKS: null
+          COLUMN_DEF: null
+          SQL_DATA_TYPE: -9
+          SQL_DATETIME_SUB: null
+          CHAR_OCTET_LENGTH: 18
+          ORDINAL_POSITION: 3
+          IS_NULLABLE: 'YES'
+    - connection: observer
+      sql: EXEC sys.sp_fkeys @fktable_name=N'metadata_actual_tx_accepted_child'
+      expect:
+        rows: 2
+        columns: *id001
+        data:
+        - PKTABLE_QUALIFIER: memcp-tests
+          PKTABLE_OWNER: dbo
+          PKTABLE_NAME: metadata_actual_tx_accepted_parent
+          PKCOLUMN_NAME: second
+          FKTABLE_QUALIFIER: memcp-tests
+          FKTABLE_OWNER: dbo
+          FKTABLE_NAME: metadata_actual_tx_accepted_child
+          FKCOLUMN_NAME: p_second
+          KEY_SEQ: 1
+          UPDATE_RULE: 1
+          DELETE_RULE: 1
+          FK_NAME: FK_metadata_actual_tx_accepted_child
+          PK_NAME: PK_metadata_actual_tx_accepted_parent
+          DEFERRABILITY: 7
+        - PKTABLE_QUALIFIER: memcp-tests
+          PKTABLE_OWNER: dbo
+          PKTABLE_NAME: metadata_actual_tx_accepted_parent
+          PKCOLUMN_NAME: first
+          FKTABLE_QUALIFIER: memcp-tests
+          FKTABLE_OWNER: dbo
+          FKTABLE_NAME: metadata_actual_tx_accepted_child
+          FKCOLUMN_NAME: p_first
+          KEY_SEQ: 2
+          UPDATE_RULE: 1
+          DELETE_RULE: 1
+          FK_NAME: FK_metadata_actual_tx_accepted_child
+          PK_NAME: PK_metadata_actual_tx_accepted_parent
+          DEFERRABILITY: 7
+- name: A declared metadata reader cannot substitute another database
+  tds:
+    statements:
+    - connection: owner
+      sql: EXEC sys.sp_fkeys @fktable_name=N'metadata_actual_tx_accepted_child',@fktable_qualifier=N'other_database'
+      expect:
+        error: true
+        contains:
+        - qualifier
+    - connection: owner
+      sql: EXEC sys.sp_columns @table_name=N'metadata_actual_tx_accepted_parent',@table_qualifier=N'other_database'
+      expect:
+        error: true
+        contains:
+        - qualifier
+- name: TDS refuses a native database nonmember at login before any metadata request
+  tds:
+    username: metadata_actual_tx_reader
+    password: pw
+    statements: []
+    expect_login_error: true
+- name: Fresh committed metadata is retained after a real runner-owned restart
+  action: restart
+- name: Cold committed metadata keeps complete values after restart
+  tds:
+    statements:
+    - connection: observer
+      sql: EXEC sys.sp_pkeys @table_name=N'metadata_actual_tx_accepted_parent'
+      expect:
+        rows: 2
+        columns: *id002
+        data:
+        - TABLE_QUALIFIER: memcp-tests
+          TABLE_OWNER: dbo
+          TABLE_NAME: metadata_actual_tx_accepted_parent
+          COLUMN_NAME: second
+          KEY_SEQ: 1
+          PK_NAME: PK_metadata_actual_tx_accepted_parent
+        - TABLE_QUALIFIER: memcp-tests
+          TABLE_OWNER: dbo
+          TABLE_NAME: metadata_actual_tx_accepted_parent
+          COLUMN_NAME: first
+          KEY_SEQ: 2
+          PK_NAME: PK_metadata_actual_tx_accepted_parent
+    - connection: observer
+      sql: EXEC sys.sp_columns @table_name=N'metadata_actual_tx_accepted_parent'
+      expect:
+        rows: 3
+        columns: *id003
+        data:
+        - TABLE_QUALIFIER: memcp-tests
+          TABLE_OWNER: dbo
+          TABLE_NAME: metadata_actual_tx_accepted_parent
+          COLUMN_NAME: first
+          DATA_TYPE: 4
+          TYPE_NAME: int
+          PRECISION: 10
+          LENGTH: 4
+          SCALE: 0
+          RADIX: 10
+          NULLABLE: 0
+          REMARKS: null
+          COLUMN_DEF: null
+          SQL_DATA_TYPE: 4
+          SQL_DATETIME_SUB: null
+          CHAR_OCTET_LENGTH: null
+          ORDINAL_POSITION: 1
+          IS_NULLABLE: 'NO'
+        - TABLE_QUALIFIER: memcp-tests
+          TABLE_OWNER: dbo
+          TABLE_NAME: metadata_actual_tx_accepted_parent
+          COLUMN_NAME: second
+          DATA_TYPE: 4
+          TYPE_NAME: int
+          PRECISION: 10
+          LENGTH: 4
+          SCALE: 0
+          RADIX: 10
+          NULLABLE: 0
+          REMARKS: null
+          COLUMN_DEF: null
+          SQL_DATA_TYPE: 4
+          SQL_DATETIME_SUB: null
+          CHAR_OCTET_LENGTH: null
+          ORDINAL_POSITION: 2
+          IS_NULLABLE: 'NO'
+        - TABLE_QUALIFIER: memcp-tests
+          TABLE_OWNER: dbo
+          TABLE_NAME: metadata_actual_tx_accepted_parent
+          COLUMN_NAME: label
+          DATA_TYPE: -9
+          TYPE_NAME: nvarchar
+          PRECISION: 9
+          LENGTH: 18
+          SCALE: null
+          RADIX: null
+          NULLABLE: 1
+          REMARKS: null
+          COLUMN_DEF: null
+          SQL_DATA_TYPE: -9
+          SQL_DATETIME_SUB: null
+          CHAR_OCTET_LENGTH: 18
+          ORDINAL_POSITION: 3
+          IS_NULLABLE: 'YES'
+    - connection: observer
+      sql: EXEC sys.sp_fkeys @fktable_name=N'metadata_actual_tx_accepted_child'
+      expect:
+        rows: 2
+        columns: *id001
+        data:
+        - PKTABLE_QUALIFIER: memcp-tests
+          PKTABLE_OWNER: dbo
+          PKTABLE_NAME: metadata_actual_tx_accepted_parent
+          PKCOLUMN_NAME: second
+          FKTABLE_QUALIFIER: memcp-tests
+          FKTABLE_OWNER: dbo
+          FKTABLE_NAME: metadata_actual_tx_accepted_child
+          FKCOLUMN_NAME: p_second
+          KEY_SEQ: 1
+          UPDATE_RULE: 1
+          DELETE_RULE: 1
+          FK_NAME: FK_metadata_actual_tx_accepted_child
+          PK_NAME: PK_metadata_actual_tx_accepted_parent
+          DEFERRABILITY: 7
+        - PKTABLE_QUALIFIER: memcp-tests
+          PKTABLE_OWNER: dbo
+          PKTABLE_NAME: metadata_actual_tx_accepted_parent
+          PKCOLUMN_NAME: first
+          FKTABLE_QUALIFIER: memcp-tests
+          FKTABLE_OWNER: dbo
+          FKTABLE_NAME: metadata_actual_tx_accepted_child
+          FKCOLUMN_NAME: p_first
+          KEY_SEQ: 2
+          UPDATE_RULE: 1
+          DELETE_RULE: 1
+          FK_NAME: FK_metadata_actual_tx_accepted_child
+          PK_NAME: PK_metadata_actual_tx_accepted_parent
+          DEFERRABILITY: 7
+    - connection: observer
+      sql: EXEC sys.sp_pkeys @table_name=N'metadata_actual_tx_parent'
+      expect:
+        rows: 0
+        columns: *id002
+        data: []
+- name: Common admission and metadata projection consume actual private input and
+    authorize before exposure
+  scm: |-
+    (begin
+          (define owner (newsession)) (owner "username" "root") (owner "schema" "memcp-tests")
+          (tx_begin owner)
+          (define tx (owner "__memcp_tx"))
+          (createtable "memcp-tests" "metadata_actual_tx_common"
+            (list (list "column" "id" "INT" (list) (list "null" false)))
+            (list "engine" "safe") false tx)
+          (define seen (newsession)) (seen "calls" 0)
+          (define admission (sql_compile_table_policy
+            (lambda (_database _name _write) (begin (seen "calls" (+ (seen "calls") 1)) true)) tx (newsession) true))
+          (admission "memcp-tests" "metadata_actual_tx_common" false)
+          (admission "memcp-tests" "metadata_actual_tx_common" false)
+          (define before (map (sql_show_table_columns tx "memcp-tests" "metadata_actual_tx_common")
+            (lambda (column) (list (column "Field") (column "RawType") (column "Dimensions") (column "Null")))))
+          (createcolumn (table "memcp-tests" false "metadata_actual_tx_base" false tx)
+            "common_extra" "VARCHAR" (list 9) (list "null" true) nil nil tx)
+          (define shown (map (sql_show_table_columns tx "memcp-tests" "metadata_actual_tx_base")
+            (lambda (column) (list (column "Field") (column "RawType") (column "Dimensions") (column "Null")))))
+          (define fallback (map (information_schema_rows "memcp-tests" "metadata_actual_tx_base" tx nil)
+            (lambda (column) (list (column "Field") (column "RawType") (column "Dimensions") (column "Null")))))
+          (define denial (try (lambda ()
+            ((sql_compile_table_policy (lambda (_database _name _write) (error "metadata-denied-before-read")) tx (newsession) true)
+              "memcp-tests" "metadata_actual_tx_common" false))
+            (lambda (failure) (strlike (string failure) "%metadata-denied-before-read%"))))
+          (tx_rollback owner)
+          (define restored (map (sql_show_table_columns nil "memcp-tests" "metadata_actual_tx_base")
+            (lambda (column) (list (column "Field") (column "RawType") (column "Dimensions") (column "Null")))))
+          (list (seen "calls") before shown fallback denial
+            (nil? (table "memcp-tests" false "metadata_actual_tx_common" false nil)) restored))
+  expect:
+    result:
+    - 1
+    - - &id005
+        - id
+        - INT
+        - []
+        - false
+    - &id006
+      - *id005
+      - &id007
+        - payload
+        - NVARCHAR
+        - - 9
+        - true
+      - - common_extra
+        - VARCHAR
+        - - 9
+        - true
+    - *id006
+    - true
+    - true
+    - - *id005
+      - *id007
+- name: The same credentials can read complete metadata after an actual native database
+    membership grant
+  setup:
+  - scm: (eval (parse_sql "memcp-tests" "GRANT ALL ON `memcp-tests`.* TO metadata_actual_tx_reader"
+      nil))
+  tds:
+    username: metadata_actual_tx_reader
+    password: pw
+    statements:
+    - connection: member
+      sql: EXEC sys.sp_fkeys @fktable_name=N'metadata_actual_tx_accepted_child'
+      expect:
+        rows: 2
+        columns:
+        - PKTABLE_QUALIFIER
+        - PKTABLE_OWNER
+        - PKTABLE_NAME
+        - PKCOLUMN_NAME
+        - FKTABLE_QUALIFIER
+        - FKTABLE_OWNER
+        - FKTABLE_NAME
+        - FKCOLUMN_NAME
+        - KEY_SEQ
+        - UPDATE_RULE
+        - DELETE_RULE
+        - FK_NAME
+        - PK_NAME
+        - DEFERRABILITY
+        data:
+        - PKTABLE_QUALIFIER: memcp-tests
+          PKTABLE_OWNER: dbo
+          PKTABLE_NAME: metadata_actual_tx_accepted_parent
+          PKCOLUMN_NAME: second
+          FKTABLE_QUALIFIER: memcp-tests
+          FKTABLE_OWNER: dbo
+          FKTABLE_NAME: metadata_actual_tx_accepted_child
+          FKCOLUMN_NAME: p_second
+          KEY_SEQ: 1
+          UPDATE_RULE: 1
+          DELETE_RULE: 1
+          FK_NAME: FK_metadata_actual_tx_accepted_child
+          PK_NAME: PK_metadata_actual_tx_accepted_parent
+          DEFERRABILITY: 7
+        - PKTABLE_QUALIFIER: memcp-tests
+          PKTABLE_OWNER: dbo
+          PKTABLE_NAME: metadata_actual_tx_accepted_parent
+          PKCOLUMN_NAME: first
+          FKTABLE_QUALIFIER: memcp-tests
+          FKTABLE_OWNER: dbo
+          FKTABLE_NAME: metadata_actual_tx_accepted_child
+          FKCOLUMN_NAME: p_first
+          KEY_SEQ: 2
+          UPDATE_RULE: 1
+          DELETE_RULE: 1
+          FK_NAME: FK_metadata_actual_tx_accepted_child
+          PK_NAME: PK_metadata_actual_tx_accepted_parent
+          DEFERRABILITY: 7

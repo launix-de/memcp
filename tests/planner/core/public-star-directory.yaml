@@ -1,0 +1,265 @@
+# Copyright (C) 2026 Carl-Philip Haensch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+  description: Native public wildcard directories exclude reserved runtime helpers while preserving declared relation
+    exports
+setup:
+- sql: DROP TABLE IF EXISTS public_star_data
+- sql: CREATE TABLE public_star_data(id INT PRIMARY KEY,amount INT,total AS (amount+amount))
+- sql: INSERT public_star_data(id,amount) VALUES(1,10),(2,NULL),(3,10)
+test_cases:
+- name: Warm exact public wildcard before native helper creation
+  syntax: tsql
+  sql: SELECT * FROM public_star_data ORDER BY id
+  expect:
+    rows: 3
+    data: &id001
+    - id: 1
+      amount: 10
+      total: 20
+    - id: 2
+      amount: null
+      total: null
+    - id: 3
+      amount: 10
+      total: 20
+- name: Warm exact qualified public wildcard before native helper creation
+  syntax: tsql
+  sql: SELECT p.* FROM public_star_data p ORDER BY p.id
+  expect:
+    rows: 3
+    data: *id001
+- name: Add real temporary per-row and ordered native helper declarations
+  scm: "(begin\n (define h (table \"memcp-tests\" false \"public_star_data\" false nil))\n (createcolumn h \"__orc_star_probe\"\
+    \ \"any\" (list) (list \"temp\" true)\n   (list \"id\") (lambda (id) (+ id 100)))\n (createcolumn h \"__orc_star_ordered\"\
+    \ \"any\" (list)\n   (list \"temp\" true \"sortcols\" (list \"id\") \"sortdirs\" (list false)\n     \"partitioncount\"\
+    \ 0 \"mapcols\" (list \"amount\")\n     \"mapreducefn\" (lambda (acc value) (+ acc (coalesceNil value 0))) \"\
+    reduceinit\" 0))\n (define names (map (get_schema \"memcp-tests\" \"public_star_data\" nil) (lambda (c) (c \"\
+    Field\"))))\n (and (contains? names \"__orc_star_probe\") (contains? names \"__orc_star_ordered\")))"
+  expect:
+    result: true
+- name: Exact cached wildcard excludes new native helpers and retains public computation
+  syntax: tsql
+  sql: SELECT * FROM public_star_data ORDER BY id
+  expect:
+    rows: 3
+    data: *id001
+- name: Exact cached qualified wildcard excludes new native helpers
+  syntax: tsql
+  sql: SELECT p.* FROM public_star_data p ORDER BY p.id
+  expect:
+    rows: 3
+    data: *id001
+- name: Explicit native helper binding remains unchanged
+  syntax: sql
+  sql: SELECT id,__orc_star_probe AS helper FROM public_star_data ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      helper: 101
+    - id: 2
+      helper: 102
+    - id: 3
+      helper: 103
+- name: Filled native helpers remain excluded from wildcard
+  syntax: tsql
+  sql: SELECT * FROM public_star_data ORDER BY id
+  expect:
+    rows: 3
+    data: *id001
+- name: sql public native wildcard shares the ordered directory
+  syntax: sql
+  sql: SELECT * FROM public_star_data ORDER BY id
+  expect:
+    rows: 3
+    data: *id001
+- name: psql public native wildcard shares the ordered directory
+  syntax: psql
+  sql: SELECT * FROM public_star_data ORDER BY id
+  expect:
+    rows: 3
+    data: *id001
+- name: Full declarations and lexical helper binding remain complete
+  scm: "(begin\n (define native (get_schema \"memcp-tests\" \"public_star_data\" nil))\n (define source (source_with_declarations\
+    \ (list \"p\" \"memcp-tests\" \"public_star_data\" false nil nil)\n   (sql_relation_declarations \"memcp-tests\"\
+    \ \"public_star_data\" nil)))\n (and (contains? (map native (lambda (c) (c \"Field\"))) \"__orc_star_probe\"\
+    )\n   (expression_equal? (binding_source_columns source) (map native (lambda (c) (c \"Field\"))))\n   (not (nil?\
+    \ (source_column_declaration source \"__orc_star_probe\" false)))\n   (equal? (source_column_name source \"\
+    __orc_star_probe\" false) \"__orc_star_probe\")\n   (expression_equal? (source_star_column_names source) (list\
+    \ \"id\" \"amount\" \"total\"))\n   (expression_equal? (planner_star_column_names \"memcp-tests\" \"public_star_data\"\
+    \ nil) (list \"id\" \"amount\" \"total\"))\n   ((get_column_schema \"memcp-tests\" \"public_star_data\" \"total\"\
+    \ nil) \"Computed\")))"
+  expect:
+    result: true
+- name: Public wildcard metadata includes ordinary typed computed column only
+  scm: "(begin (define fields (tds_describe \"memcp-tests\" \"SELECT * FROM public_star_data ORDER BY id\" \"\"\
+    \ (newsession)))\n (and (expression_equal? (map fields (lambda (f) (f \"name\"))) (list \"id\" \"amount\" \"\
+    total\"))\n   (expression_equal? (map fields (lambda (f) (f \"sql_type\"))) (list \"INT\" \"INT\" \"INT\"))))"
+  expect:
+    result: true
+- name: Derived helper-looking aliases remain visible
+  syntax: tsql
+  sql: SELECT d.* FROM (SELECT id AS [__orc_export],amount AS [.export],total AS [$export] FROM public_star_data)
+    d ORDER BY d.[__orc_export]
+  expect:
+    rows: 3
+    data:
+    - __orc_export: 1
+      .export: 10
+      $export: 20
+    - __orc_export: 2
+      .export: null
+      $export: null
+    - __orc_export: 3
+      .export: 10
+      $export: 20
+- name: Nested derived helper-looking aliases remain visible
+  syntax: tsql
+  sql: SELECT q.* FROM (SELECT d.* FROM (SELECT id AS [__orc_export],amount AS [.export],total AS [$export] FROM
+    public_star_data) d) q ORDER BY q.[__orc_export]
+  expect:
+    rows: 3
+    data:
+    - __orc_export: 1
+      .export: 10
+      $export: 20
+    - __orc_export: 2
+      .export: null
+      $export: null
+    - __orc_export: 3
+      .export: 10
+      $export: 20
+- name: UNION projection contracts retain a helper-looking title
+  syntax: tsql
+  sql: SELECT q.* FROM (SELECT 1 AS [__orc_export] UNION ALL SELECT 2 AS [__orc_export]) q ORDER BY q.[__orc_export]
+  expect:
+    rows: 2
+    data:
+    - __orc_export: 1
+    - __orc_export: 2
+- name: Local relation helper-looking declared exports remain visible
+  syntax: tsql
+  sql: DECLARE @rows TABLE(id INT,[__orc_export] INT); INSERT @rows(id,[__orc_export]) VALUES(1,10),(2,NULL); SELECT
+    r.* FROM @rows r ORDER BY r.id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      __orc_export: 10
+    - id: 2
+      __orc_export: null
+- name: Stage local table-function and row-domain export directories remain complete
+  scm: "(begin\n (define names (list \"__orc_export\" \".export\" \"$export\"))\n (define columns (map names (lambda\
+    \ (name) (list \"Field\" name \"RawType\" \"INT\"))))\n (define source (lambda (relation declarations) (source_with_declarations\
+    \ (list \"q\" \"memcp-tests\" relation false nil nil) declarations)))\n (define stage (source (make_stage_output_relation\
+    \ \"public-export-contract\") (list \"columns\" columns)))\n (define local (source (make_local_relation_reference\
+    \ (quote export_contract) columns) nil))\n (define function (source (list (quote table-function) (quote json_each)\
+    \ (list \"[]\") names) nil))\n (define domain (source (list (quote literal-rows) names (list)) nil))\n (reduce\
+    \ (list stage local function domain) (lambda (ok src)\n   (and ok (expression_equal? (source_star_column_names\
+    \ src) names)\n     (expression_equal? (binding_source_columns src) names))) true))"
+  expect:
+    result: true
+- name: Actual TDS wildcard and qualified wildcard retain only all public typed rows
+  tds:
+    statements:
+    - connection: reader
+      sql: SELECT * FROM public_star_data ORDER BY id
+      expect:
+        rows: 3
+        data: *id001
+        column_types:
+        - name: id
+          type: INT
+        - name: amount
+          type: INT
+        - name: total
+          type: INT
+    - connection: reader
+      sql: SELECT p.* FROM public_star_data p ORDER BY p.id
+      expect:
+        rows: 3
+        data: *id001
+- name: Public ADD invalidates exact cached directory while helpers stay hidden
+  sql: ALTER TABLE public_star_data ADD extra INT CONSTRAINT DF_public_star_extra DEFAULT 7 WITH VALUES
+- name: Same exact cached wildcard sees public ADD
+  syntax: tsql
+  sql: SELECT * FROM public_star_data ORDER BY id
+  expect:
+    rows: 3
+    data: &id002
+    - id: 1
+      amount: 10
+      total: 20
+      extra: 7
+    - id: 2
+      amount: null
+      total: null
+      extra: 7
+    - id: 3
+      amount: 10
+      total: 20
+      extra: 7
+- name: Same exact cached qualified wildcard sees public ADD
+  syntax: tsql
+  sql: SELECT p.* FROM public_star_data p ORDER BY p.id
+  expect:
+    rows: 3
+    data: *id002
+- name: Remove the declared DEFAULT before public DROP COLUMN
+  syntax: tsql
+  sql: ALTER TABLE public_star_data DROP CONSTRAINT DF_public_star_extra
+- name: Public DROP invalidates exact cached directory
+  sql: ALTER TABLE public_star_data DROP COLUMN extra
+- name: Same exact cached wildcard drops only the public retired field
+  syntax: tsql
+  sql: SELECT * FROM public_star_data ORDER BY id
+  expect:
+    rows: 3
+    data: *id001
+- name: Public same-name recreation is not an old declaration
+  sql: ALTER TABLE public_star_data ADD extra INT DEFAULT 9 WITH VALUES
+- name: Same exact cached wildcard uses current recreated public field
+  syntax: tsql
+  sql: SELECT * FROM public_star_data ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      amount: 10
+      total: 20
+      extra: 9
+    - id: 2
+      amount: null
+      total: null
+      extra: 9
+    - id: 3
+      amount: 10
+      total: 20
+      extra: 9
+- name: Declared public computation updates remain visible
+  sql: UPDATE public_star_data SET amount=4 WHERE id=1
+- name: Computed public value is refreshed without exposing helper state
+  syntax: tsql
+  sql: SELECT * FROM public_star_data ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      amount: 4
+      total: 8
+      extra: 9
+    - id: 2
+      amount: null
+      total: null
+      extra: 9
+    - id: 3
+      amount: 10
+      total: 20
+      extra: 9
+cleanup:
+- sql: DROP TABLE IF EXISTS public_star_data

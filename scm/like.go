@@ -73,9 +73,29 @@ func LikeLiteralRuns(tokens []LikeToken) []string {
 
 // MatchLikeTokens uses an invocation-local cursor. The caller supplies either
 // a plain UTF-8 string or a compressed-text reader without decoding the column.
-func MatchLikeTokens(tokens []LikeToken, fold bool, length int, at func(int) (rune, int)) bool {
+func MatchLikeTokens(tokens []LikeToken, fold bool, length int, at func(int) (rune, int), spaceSuffix bool) bool {
+	// This is an end condition, not virtual padding: pattern literals still
+	// consume actual input. Compute the permissible suffix once, never retry
+	// trimmed values. The default mode performs no additional read.
+	suffixStart := length
+	if spaceSuffix {
+		suffixStart = 0
+		for pos := 0; pos < length; {
+			r, size := at(pos)
+			if r == utf8.RuneError && size == 1 {
+				panic("LIKE suffix mode requires valid UTF-8 text")
+			}
+			pos += size
+			if r != ' ' {
+				suffixStart = pos
+			}
+		}
+	}
 	pos, p, star, retry := 0, 0, -1, 0
 	for pos < length {
+		if spaceSuffix && p == len(tokens) && pos >= suffixStart {
+			return true
+		}
 		if p < len(tokens) && tokens[p].Kind == LikeMany {
 			star = p
 			p++
@@ -111,5 +131,26 @@ func MatchLikeTokens(tokens []LikeToken, fold bool, length int, at func(int) (ru
 }
 
 func matchLikeString(value string, tokens []LikeToken, fold bool) bool {
-	return MatchLikeTokens(tokens, fold, len(value), func(pos int) (rune, int) { return utf8.DecodeRuneInString(value[pos:]) })
+	return MatchLikeTokens(tokens, fold, len(value), func(pos int) (rune, int) { return utf8.DecodeRuneInString(value[pos:]) }, false)
+}
+
+// matchLikeValue keeps one explicit suffix mode on the existing token matcher.
+// It accepts text representations through their existing read-only readers;
+// neither a semantic cache nor a decoded compressed-column copy is introduced.
+func matchLikeValue(value Scmer, pattern, collation, escape string, spaceSuffix bool) bool {
+	if spaceSuffix && (!utf8.ValidString(pattern) || !utf8.ValidString(escape)) {
+		panic("LIKE suffix mode requires valid UTF-8 text")
+	}
+	tokens := DecodeLikePattern(pattern, escape)
+	fold := strings.Contains(strings.ToLower(collation), "_ci")
+	if value.IsBufferString() {
+		return bufferLikeTokens(value, tokens, fold, spaceSuffix)
+	}
+	if isCompressedText(value) {
+		if v, ok := makeOperatorView(value); ok && (v.format != 0 || v.base64 != "") {
+			return MatchLikeTokens(tokens, fold, v.n, func(pos int) (rune, int) { return rune(v.at(pos)), 1 }, spaceSuffix)
+		}
+	}
+	text := String(value)
+	return MatchLikeTokens(tokens, fold, len(text), func(pos int) (rune, int) { return utf8.DecodeRuneInString(text[pos:]) }, spaceSuffix)
 }

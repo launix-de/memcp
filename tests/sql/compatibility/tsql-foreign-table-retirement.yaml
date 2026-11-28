@@ -1,0 +1,912 @@
+metadata:
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+  description: Standalone retired-child FK program; full results/authority/savepoint/source/crash/checkpoint; SOURCE
+    only pending Root execution
+setup: &id001
+- sql: DROP PROCEDURE IF EXISTS ftd_source_probe
+- sql: DROP PROCEDURE IF EXISTS ftd_source_rewind_probe
+- sql: DROP PROCEDURE IF EXISTS ftd_wal_probe
+- sql: DROP TABLE IF EXISTS ftd_commit_child
+- sql: DROP TABLE IF EXISTS ftd_commit_sibling
+- sql: DROP TABLE IF EXISTS ftd_commit_parent
+- sql: DROP TABLE IF EXISTS ftd_rollback_child
+- sql: DROP TABLE IF EXISTS ftd_rollback_sibling
+- sql: DROP TABLE IF EXISTS ftd_rollback_parent
+- sql: DROP TABLE IF EXISTS ftd_before_fk_child
+- sql: DROP TABLE IF EXISTS ftd_before_fk_sibling
+- sql: DROP TABLE IF EXISTS ftd_before_fk_parent
+- sql: DROP TABLE IF EXISTS ftd_after_fk_child
+- sql: DROP TABLE IF EXISTS ftd_after_fk_sibling
+- sql: DROP TABLE IF EXISTS ftd_after_fk_parent
+- sql: DROP TABLE IF EXISTS ftd_before_cut_child
+- sql: DROP TABLE IF EXISTS ftd_before_cut_sibling
+- sql: DROP TABLE IF EXISTS ftd_before_cut_parent
+- sql: DROP TABLE IF EXISTS ftd_source_child
+- sql: DROP TABLE IF EXISTS ftd_source_sibling
+- sql: DROP TABLE IF EXISTS ftd_source_parent
+- sql: DROP TABLE IF EXISTS ftd_source_rewind_child
+- sql: DROP TABLE IF EXISTS ftd_source_rewind_sibling
+- sql: DROP TABLE IF EXISTS ftd_source_rewind_parent
+- sql: DROP TABLE IF EXISTS ftd_pending_add_child
+- sql: DROP TABLE IF EXISTS ftd_pending_add_sibling
+- sql: DROP TABLE IF EXISTS ftd_pending_add_parent
+- sql: DROP TABLE IF EXISTS ftd_unrelated_child
+- sql: DROP TABLE IF EXISTS ftd_unrelated_sibling
+- sql: DROP TABLE IF EXISTS ftd_unrelated_parent
+- sql: DROP TABLE IF EXISTS ftd_parent_cut_child
+- sql: DROP TABLE IF EXISTS ftd_parent_cut_sibling
+- sql: DROP TABLE IF EXISTS ftd_parent_cut_parent
+- sql: DROP TABLE IF EXISTS ftd_reverse_child
+- sql: DROP TABLE IF EXISTS ftd_reverse_sibling
+- sql: DROP TABLE IF EXISTS ftd_reverse_parent
+- sql: DROP TABLE IF EXISTS ftd_disabled_child
+- sql: DROP TABLE IF EXISTS ftd_disabled_sibling
+- sql: DROP TABLE IF EXISTS ftd_disabled_parent
+- sql: DROP TABLE IF EXISTS ftd_other_tx_child
+- sql: DROP TABLE IF EXISTS ftd_other_tx_sibling
+- sql: DROP TABLE IF EXISTS ftd_other_tx_parent
+- sql: DROP TABLE IF EXISTS ftd_wal_child
+- sql: DROP TABLE IF EXISTS ftd_wal_sibling
+- sql: DROP TABLE IF EXISTS ftd_wal_parent
+- sql: DROP TABLE IF EXISTS ftd_wal_prefix_child
+- sql: DROP TABLE IF EXISTS ftd_wal_prefix_sibling
+- sql: DROP TABLE IF EXISTS ftd_wal_prefix_parent
+cleanup: *id001
+test_cases:
+- name: Committed exact child cut preserves parent rows sibling enforcement and no obsolete parent callback
+  tds:
+    statements:
+    - connection: owner
+      sql: CREATE TABLE ftd_commit_parent(id INT NOT NULL,note INT NULL,CONSTRAINT PK_ftd_commit_parent PRIMARY
+        KEY(id)); CREATE TABLE ftd_commit_child(id INT NOT NULL,parent_id INT NULL,CONSTRAINT PK_ftd_commit_child
+        PRIMARY KEY(id),CONSTRAINT FK_ftd_commit_child FOREIGN KEY(parent_id) REFERENCES ftd_commit_parent(id));
+        CREATE TABLE ftd_commit_sibling(id INT PRIMARY KEY,parent_id INT NULL,CONSTRAINT FK_ftd_commit_sibling FOREIGN
+        KEY(parent_id) REFERENCES ftd_commit_parent(id)); INSERT INTO ftd_commit_parent VALUES(1,10),(2,NULL); INSERT
+        INTO ftd_commit_child VALUES(11,1),(12,2),(13,NULL); INSERT INTO ftd_commit_sibling VALUES(21,1)
+    - connection: owner
+      sql: BEGIN TRANSACTION; ALTER TABLE ftd_commit_child DROP CONSTRAINT FK_ftd_commit_child; ALTER TABLE ftd_commit_child
+        DROP CONSTRAINT PK_ftd_commit_child; DROP TABLE ftd_commit_child; COMMIT TRANSACTION
+    - connection: owner
+      sql: SELECT CASE WHEN OBJECT_ID(N'dbo.ftd_commit_child',N'U') IS NULL THEN 1 ELSE 0 END AS absent,@@TRANCOUNT
+        AS depth
+      expect:
+        rows: 1
+        data:
+        - absent: 1
+          depth: 0
+    - connection: owner
+      sql: SELECT id,note FROM ftd_commit_parent ORDER BY id
+      expect:
+        rows: 2
+        data: &id002
+        - id: 1
+          note: 10
+        - id: 2
+          note: null
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY INSERT INTO ftd_commit_sibling VALUES(22,999);
+        END TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY DELETE FROM ftd_commit_parent WHERE id=1; END
+        TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: SELECT id,parent_id FROM ftd_commit_sibling ORDER BY id,parent_id
+      expect:
+        rows: 1
+        data:
+        - id: 21
+          parent_id: 1
+    - connection: owner
+      sql: DELETE FROM ftd_commit_parent WHERE id=2
+    - connection: owner
+      sql: SELECT id,note FROM ftd_commit_parent ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          note: 10
+- name: Only retired-child parent headers disappear after accepted cut
+  scm: "(begin\n  (define hs ((show \"memcp-tests\" \"ftd_commit_parent\" true) \"triggers\"))\n  (define gone (filter\
+    \ hs (lambda (h) (or (equal? (h \"name\") \"__fk_FK_ftd_commit_child_parent_delete\") (equal? (h \"name\") \"\
+    __fk_FK_ftd_commit_child_parent_update\")))))\n  (define kept (filter hs (lambda (h) (or (equal? (h \"name\"\
+    ) \"__fk_FK_ftd_commit_sibling_parent_delete\") (equal? (h \"name\") \"__fk_FK_ftd_commit_sibling_parent_update\"\
+    )))))\n  (list (count gone) (count kept)\n    (and (not (nil? (find kept (lambda (h) (and (h \"system\") (equal?\
+    \ (h \"timing\") \"before_delete\"))) nil)))\n         (not (nil? (find kept (lambda (h) (and (h \"system\"\
+    ) (equal? (h \"timing\") \"before_update\"))) nil))))))"
+  expect:
+    result:
+    - 0
+    - 2
+    - true
+- name: Whole rollback restores complete child rows PK and both endpoint FK programs
+  tds:
+    statements:
+    - connection: owner
+      sql: CREATE TABLE ftd_rollback_parent(id INT NOT NULL,note INT NULL,CONSTRAINT PK_ftd_rollback_parent PRIMARY
+        KEY(id)); CREATE TABLE ftd_rollback_child(id INT NOT NULL,parent_id INT NULL,CONSTRAINT PK_ftd_rollback_child
+        PRIMARY KEY(id),CONSTRAINT FK_ftd_rollback_child FOREIGN KEY(parent_id) REFERENCES ftd_rollback_parent(id));
+        CREATE TABLE ftd_rollback_sibling(id INT PRIMARY KEY,parent_id INT NULL,CONSTRAINT FK_ftd_rollback_sibling
+        FOREIGN KEY(parent_id) REFERENCES ftd_rollback_parent(id)); INSERT INTO ftd_rollback_parent VALUES(1,10),(2,NULL);
+        INSERT INTO ftd_rollback_child VALUES(11,1),(12,2),(13,NULL); INSERT INTO ftd_rollback_sibling VALUES(21,1)
+    - connection: owner
+      sql: BEGIN TRANSACTION; ALTER TABLE ftd_rollback_child DROP CONSTRAINT FK_ftd_rollback_child; ALTER TABLE
+        ftd_rollback_child DROP CONSTRAINT PK_ftd_rollback_child; DROP TABLE ftd_rollback_child
+    - connection: owner
+      sql: SELECT CASE WHEN OBJECT_ID(N'dbo.ftd_rollback_child',N'U') IS NULL THEN 1 ELSE 0 END AS absent,@@TRANCOUNT
+        AS depth
+      expect:
+        rows: 1
+        data:
+        - absent: 1
+          depth: 1
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: owner
+      sql: SELECT id,parent_id FROM ftd_rollback_child ORDER BY id,parent_id
+      expect:
+        rows: 3
+        data: &id003
+        - &id004
+          id: 11
+          parent_id: 1
+        - &id005
+          id: 12
+          parent_id: 2
+        - &id006
+          id: 13
+          parent_id: null
+    - connection: owner
+      sql: SELECT id,note FROM ftd_rollback_parent ORDER BY id
+      expect:
+        rows: 2
+        data: *id002
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY INSERT INTO ftd_rollback_child VALUES(14,999);
+        END TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY INSERT INTO ftd_rollback_child VALUES(11,NULL);
+        END TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY DELETE FROM ftd_rollback_parent WHERE id=2; END
+        TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+- name: Rollback restores retired-child parent headers as well as sibling headers
+  scm: "(begin\n  (define hs ((show \"memcp-tests\" \"ftd_rollback_parent\" true) \"triggers\"))\n  (define gone\
+    \ (filter hs (lambda (h) (or (equal? (h \"name\") \"__fk_FK_ftd_rollback_child_parent_delete\") (equal? (h \"\
+    name\") \"__fk_FK_ftd_rollback_child_parent_update\")))))\n  (define kept (filter hs (lambda (h) (or (equal?\
+    \ (h \"name\") \"__fk_FK_ftd_rollback_sibling_parent_delete\") (equal? (h \"name\") \"__fk_FK_ftd_rollback_sibling_parent_update\"\
+    )))))\n  (list (count gone) (count kept)\n    (and (not (nil? (find kept (lambda (h) (and (h \"system\") (equal?\
+    \ (h \"timing\") \"before_delete\"))) nil)))\n         (not (nil? (find kept (lambda (h) (and (h \"system\"\
+    ) (equal? (h \"timing\") \"before_update\"))) nil))))))"
+  expect:
+    result:
+    - 2
+    - 2
+    - true
+- name: Savepoint before FK retirement restores both endpoint effects on commit
+  tds:
+    statements:
+    - connection: owner
+      sql: CREATE TABLE ftd_before_fk_parent(id INT NOT NULL,note INT NULL,CONSTRAINT PK_ftd_before_fk_parent PRIMARY
+        KEY(id)); CREATE TABLE ftd_before_fk_child(id INT NOT NULL,parent_id INT NULL,CONSTRAINT PK_ftd_before_fk_child
+        PRIMARY KEY(id),CONSTRAINT FK_ftd_before_fk_child FOREIGN KEY(parent_id) REFERENCES ftd_before_fk_parent(id));
+        CREATE TABLE ftd_before_fk_sibling(id INT PRIMARY KEY,parent_id INT NULL,CONSTRAINT FK_ftd_before_fk_sibling
+        FOREIGN KEY(parent_id) REFERENCES ftd_before_fk_parent(id)); INSERT INTO ftd_before_fk_parent VALUES(1,10),(2,NULL);
+        INSERT INTO ftd_before_fk_child VALUES(11,1),(12,2),(13,NULL); INSERT INTO ftd_before_fk_sibling VALUES(21,1)
+    - connection: owner
+      sql: BEGIN TRANSACTION; SAVE TRANSACTION before_fk; ALTER TABLE ftd_before_fk_child DROP CONSTRAINT FK_ftd_before_fk_child;
+        ALTER TABLE ftd_before_fk_child DROP CONSTRAINT PK_ftd_before_fk_child; DROP TABLE ftd_before_fk_child;
+        ROLLBACK TRANSACTION before_fk; COMMIT TRANSACTION
+    - connection: owner
+      sql: SELECT id,parent_id FROM ftd_before_fk_child ORDER BY id,parent_id
+      expect:
+        rows: 3
+        data: *id003
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY INSERT INTO ftd_before_fk_child VALUES(14,999);
+        END TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY DELETE FROM ftd_before_fk_parent WHERE id=2; END
+        TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+- name: Savepoint after FK retirement keeps foreign-only prefix while restoring child primary key
+  tds:
+    statements:
+    - connection: owner
+      sql: CREATE TABLE ftd_after_fk_parent(id INT NOT NULL,note INT NULL,CONSTRAINT PK_ftd_after_fk_parent PRIMARY
+        KEY(id)); CREATE TABLE ftd_after_fk_child(id INT NOT NULL,parent_id INT NULL,CONSTRAINT PK_ftd_after_fk_child
+        PRIMARY KEY(id),CONSTRAINT FK_ftd_after_fk_child FOREIGN KEY(parent_id) REFERENCES ftd_after_fk_parent(id));
+        CREATE TABLE ftd_after_fk_sibling(id INT PRIMARY KEY,parent_id INT NULL,CONSTRAINT FK_ftd_after_fk_sibling
+        FOREIGN KEY(parent_id) REFERENCES ftd_after_fk_parent(id)); INSERT INTO ftd_after_fk_parent VALUES(1,10),(2,NULL);
+        INSERT INTO ftd_after_fk_child VALUES(11,1),(12,2),(13,NULL); INSERT INTO ftd_after_fk_sibling VALUES(21,1)
+    - connection: owner
+      sql: BEGIN TRANSACTION; ALTER TABLE ftd_after_fk_child DROP CONSTRAINT FK_ftd_after_fk_child; SAVE TRANSACTION
+        after_fk; ALTER TABLE ftd_after_fk_child DROP CONSTRAINT PK_ftd_after_fk_child; DROP TABLE ftd_after_fk_child;
+        ROLLBACK TRANSACTION after_fk; COMMIT TRANSACTION
+    - connection: owner
+      sql: INSERT INTO ftd_after_fk_child VALUES(14,999)
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY INSERT INTO ftd_after_fk_child VALUES(11,NULL);
+        END TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: DELETE FROM ftd_after_fk_parent WHERE id=2
+    - connection: owner
+      sql: SELECT id,parent_id FROM ftd_after_fk_child ORDER BY id,parent_id
+      expect:
+        rows: 4
+        data:
+        - *id004
+        - *id005
+        - *id006
+        - id: 14
+          parent_id: 999
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY INSERT INTO ftd_after_fk_sibling VALUES(22,999);
+        END TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY DELETE FROM ftd_after_fk_parent WHERE id=1; END
+        TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: SELECT id,parent_id FROM ftd_after_fk_sibling ORDER BY id,parent_id
+      expect:
+        rows: 1
+        data:
+        - id: 21
+          parent_id: 1
+- name: Savepoint immediately before cut retains foreign and primary-key removals
+  tds:
+    statements:
+    - connection: owner
+      sql: CREATE TABLE ftd_before_cut_parent(id INT NOT NULL,note INT NULL,CONSTRAINT PK_ftd_before_cut_parent
+        PRIMARY KEY(id)); CREATE TABLE ftd_before_cut_child(id INT NOT NULL,parent_id INT NULL,CONSTRAINT PK_ftd_before_cut_child
+        PRIMARY KEY(id),CONSTRAINT FK_ftd_before_cut_child FOREIGN KEY(parent_id) REFERENCES ftd_before_cut_parent(id));
+        CREATE TABLE ftd_before_cut_sibling(id INT PRIMARY KEY,parent_id INT NULL,CONSTRAINT FK_ftd_before_cut_sibling
+        FOREIGN KEY(parent_id) REFERENCES ftd_before_cut_parent(id)); INSERT INTO ftd_before_cut_parent VALUES(1,10),(2,NULL);
+        INSERT INTO ftd_before_cut_child VALUES(11,1),(12,2),(13,NULL); INSERT INTO ftd_before_cut_sibling VALUES(21,1)
+    - connection: owner
+      sql: BEGIN TRANSACTION; ALTER TABLE ftd_before_cut_child DROP CONSTRAINT FK_ftd_before_cut_child; ALTER TABLE
+        ftd_before_cut_child DROP CONSTRAINT PK_ftd_before_cut_child; SAVE TRANSACTION before_cut; DROP TABLE ftd_before_cut_child;
+        ROLLBACK TRANSACTION before_cut; COMMIT TRANSACTION
+    - connection: owner
+      sql: INSERT INTO ftd_before_cut_child VALUES(11,999)
+    - connection: owner
+      sql: SELECT id,parent_id FROM ftd_before_cut_child ORDER BY id,parent_id
+      expect:
+        rows: 4
+        data:
+        - id: 11
+          parent_id: 1
+        - id: 11
+          parent_id: 999
+        - id: 12
+          parent_id: 2
+        - id: 13
+          parent_id: null
+    - connection: owner
+      sql: DELETE FROM ftd_before_cut_parent WHERE id=2
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY INSERT INTO ftd_before_cut_sibling VALUES(22,999);
+        END TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY DELETE FROM ftd_before_cut_parent WHERE id=1;
+        END TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: SELECT id,parent_id FROM ftd_before_cut_sibling ORDER BY id,parent_id
+      expect:
+        rows: 1
+        data:
+        - id: 21
+          parent_id: 1
+- name: Actual source participant joins child cut without invented namespace constructor
+  tds:
+    statements:
+    - connection: owner
+      sql: CREATE TABLE ftd_source_parent(id INT NOT NULL,note INT NULL,CONSTRAINT PK_ftd_source_parent PRIMARY
+        KEY(id)); CREATE TABLE ftd_source_child(id INT NOT NULL,parent_id INT NULL,CONSTRAINT PK_ftd_source_child
+        PRIMARY KEY(id),CONSTRAINT FK_ftd_source_child FOREIGN KEY(parent_id) REFERENCES ftd_source_parent(id));
+        CREATE TABLE ftd_source_sibling(id INT PRIMARY KEY,parent_id INT NULL,CONSTRAINT FK_ftd_source_sibling FOREIGN
+        KEY(parent_id) REFERENCES ftd_source_parent(id)); INSERT INTO ftd_source_parent VALUES(1,10),(2,NULL); INSERT
+        INTO ftd_source_child VALUES(11,1),(12,2),(13,NULL); INSERT INTO ftd_source_sibling VALUES(21,1)
+    - connection: owner
+      sql: BEGIN TRANSACTION; ALTER TABLE ftd_source_child DROP CONSTRAINT FK_ftd_source_child; ALTER TABLE ftd_source_child
+        DROP CONSTRAINT PK_ftd_source_child; DROP TABLE ftd_source_child
+    - connection: owner
+      sql: CREATE PROCEDURE ftd_source_probe AS SELECT 7 AS value
+    - connection: owner
+      sql: COMMIT TRANSACTION
+    - connection: owner
+      sql: EXEC ftd_source_probe
+      expect:
+        rows: 1
+        data:
+        - value: 7
+    - connection: owner
+      sql: SELECT CASE WHEN OBJECT_ID(N'dbo.ftd_source_child',N'U') IS NULL THEN 1 ELSE 0 END AS absent,@@TRANCOUNT
+        AS depth
+      expect:
+        rows: 1
+        data:
+        - absent: 1
+          depth: 0
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY INSERT INTO ftd_source_sibling VALUES(22,999);
+        END TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY DELETE FROM ftd_source_parent WHERE id=1; END
+        TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: SELECT id,parent_id FROM ftd_source_sibling ORDER BY id,parent_id
+      expect:
+        rows: 1
+        data:
+        - id: 21
+          parent_id: 1
+- name: Rewinding later source creation keeps the earlier accepted child retirement
+  tds:
+    statements:
+    - connection: owner
+      sql: CREATE TABLE ftd_source_rewind_parent(id INT NOT NULL,note INT NULL,CONSTRAINT PK_ftd_source_rewind_parent
+        PRIMARY KEY(id)); CREATE TABLE ftd_source_rewind_child(id INT NOT NULL,parent_id INT NULL,CONSTRAINT PK_ftd_source_rewind_child
+        PRIMARY KEY(id),CONSTRAINT FK_ftd_source_rewind_child FOREIGN KEY(parent_id) REFERENCES ftd_source_rewind_parent(id));
+        CREATE TABLE ftd_source_rewind_sibling(id INT PRIMARY KEY,parent_id INT NULL,CONSTRAINT FK_ftd_source_rewind_sibling
+        FOREIGN KEY(parent_id) REFERENCES ftd_source_rewind_parent(id)); INSERT INTO ftd_source_rewind_parent VALUES(1,10),(2,NULL);
+        INSERT INTO ftd_source_rewind_child VALUES(11,1),(12,2),(13,NULL); INSERT INTO ftd_source_rewind_sibling
+        VALUES(21,1)
+    - connection: owner
+      sql: BEGIN TRANSACTION; ALTER TABLE ftd_source_rewind_child DROP CONSTRAINT FK_ftd_source_rewind_child; ALTER
+        TABLE ftd_source_rewind_child DROP CONSTRAINT PK_ftd_source_rewind_child; DROP TABLE ftd_source_rewind_child;
+        SAVE TRANSACTION after_cut
+    - connection: owner
+      sql: CREATE PROCEDURE ftd_source_rewind_probe AS SELECT 8 AS value
+    - connection: owner
+      sql: ROLLBACK TRANSACTION after_cut; COMMIT TRANSACTION
+    - connection: owner
+      sql: SELECT CASE WHEN OBJECT_ID(N'dbo.ftd_source_rewind_child',N'U') IS NULL THEN 1 ELSE 0 END AS absent,@@TRANCOUNT
+        AS depth
+      expect:
+        rows: 1
+        data:
+        - absent: 1
+          depth: 0
+    - connection: owner
+      sql: SELECT CASE WHEN OBJECT_ID(N'dbo.ftd_source_rewind_probe',N'P') IS NULL THEN 1 ELSE 0 END AS source_absent
+      expect:
+        rows: 1
+        data:
+        - source_absent: 1
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY INSERT INTO ftd_source_rewind_sibling VALUES(22,999);
+        END TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY DELETE FROM ftd_source_rewind_parent WHERE id=1;
+        END TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: SELECT id,parent_id FROM ftd_source_rewind_sibling ORDER BY id,parent_id
+      expect:
+        rows: 1
+        data:
+        - id: 21
+          parent_id: 1
+- name: A pending FK ADD then DROP does not acquire committed predecessor authority
+  tds:
+    statements:
+    - connection: owner
+      sql: CREATE TABLE ftd_pending_add_parent(id INT NOT NULL,note INT NULL,CONSTRAINT PK_ftd_pending_add_parent
+        PRIMARY KEY(id)); CREATE TABLE ftd_pending_add_child(id INT NOT NULL,parent_id INT NULL,CONSTRAINT PK_ftd_pending_add_child
+        PRIMARY KEY(id),CONSTRAINT FK_ftd_pending_add_child FOREIGN KEY(parent_id) REFERENCES ftd_pending_add_parent(id));
+        CREATE TABLE ftd_pending_add_sibling(id INT PRIMARY KEY,parent_id INT NULL,CONSTRAINT FK_ftd_pending_add_sibling
+        FOREIGN KEY(parent_id) REFERENCES ftd_pending_add_parent(id)); INSERT INTO ftd_pending_add_parent VALUES(1,10),(2,NULL);
+        INSERT INTO ftd_pending_add_child VALUES(11,1),(12,2),(13,NULL); INSERT INTO ftd_pending_add_sibling VALUES(21,1)
+    - connection: owner
+      sql: ALTER TABLE ftd_pending_add_child DROP CONSTRAINT FK_ftd_pending_add_child
+    - connection: owner
+      sql: BEGIN TRANSACTION; ALTER TABLE ftd_pending_add_child ADD CONSTRAINT FK_ftd_pending_add_child FOREIGN
+        KEY(parent_id) REFERENCES ftd_pending_add_parent(id); ALTER TABLE ftd_pending_add_child DROP CONSTRAINT
+        FK_ftd_pending_add_child; ALTER TABLE ftd_pending_add_child DROP CONSTRAINT PK_ftd_pending_add_child
+    - connection: owner
+      sql: DROP TABLE ftd_pending_add_child
+      expect:
+        error: true
+    - connection: owner
+      sql: IF @@TRANCOUNT>0 ROLLBACK TRANSACTION
+    - connection: owner
+      sql: SELECT id,parent_id FROM ftd_pending_add_child ORDER BY id,parent_id
+      expect:
+        rows: 3
+        data: *id003
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY INSERT INTO ftd_pending_add_child VALUES(11,NULL);
+        END TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY INSERT INTO ftd_pending_add_sibling VALUES(22,999);
+        END TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY DELETE FROM ftd_pending_add_parent WHERE id=1;
+        END TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: SELECT id,parent_id FROM ftd_pending_add_sibling ORDER BY id,parent_id
+      expect:
+        rows: 1
+        data:
+        - id: 21
+          parent_id: 1
+- name: Another child FK retirement cannot borrow the exact retiring endpoint profile
+  tds:
+    statements:
+    - connection: owner
+      sql: CREATE TABLE ftd_unrelated_parent(id INT NOT NULL,note INT NULL,CONSTRAINT PK_ftd_unrelated_parent PRIMARY
+        KEY(id)); CREATE TABLE ftd_unrelated_child(id INT NOT NULL,parent_id INT NULL,CONSTRAINT PK_ftd_unrelated_child
+        PRIMARY KEY(id),CONSTRAINT FK_ftd_unrelated_child FOREIGN KEY(parent_id) REFERENCES ftd_unrelated_parent(id));
+        CREATE TABLE ftd_unrelated_sibling(id INT PRIMARY KEY,parent_id INT NULL,CONSTRAINT FK_ftd_unrelated_sibling
+        FOREIGN KEY(parent_id) REFERENCES ftd_unrelated_parent(id)); INSERT INTO ftd_unrelated_parent VALUES(1,10),(2,NULL);
+        INSERT INTO ftd_unrelated_child VALUES(11,1),(12,2),(13,NULL); INSERT INTO ftd_unrelated_sibling VALUES(21,1)
+    - connection: owner
+      sql: BEGIN TRANSACTION; ALTER TABLE ftd_unrelated_child DROP CONSTRAINT FK_ftd_unrelated_child; ALTER TABLE
+        ftd_unrelated_sibling DROP CONSTRAINT FK_ftd_unrelated_sibling; ALTER TABLE ftd_unrelated_child DROP CONSTRAINT
+        PK_ftd_unrelated_child
+    - connection: owner
+      sql: DROP TABLE ftd_unrelated_child
+      expect:
+        error: true
+    - connection: owner
+      sql: IF @@TRANCOUNT>0 ROLLBACK TRANSACTION
+    - connection: owner
+      sql: SELECT id,parent_id FROM ftd_unrelated_child ORDER BY id,parent_id
+      expect:
+        rows: 3
+        data: *id003
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY INSERT INTO ftd_unrelated_child VALUES(14,999);
+        END TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY INSERT INTO ftd_unrelated_sibling VALUES(22,999);
+        END TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY DELETE FROM ftd_unrelated_parent WHERE id=1; END
+        TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: SELECT id,parent_id FROM ftd_unrelated_sibling ORDER BY id,parent_id
+      expect:
+        rows: 1
+        data:
+        - id: 21
+          parent_id: 1
+- name: Surviving parent cannot reinterpret the accepted child foreign retirement as its own cut
+  tds:
+    statements:
+    - connection: owner
+      sql: CREATE TABLE ftd_parent_cut_parent(id INT NOT NULL,note INT NULL,CONSTRAINT PK_ftd_parent_cut_parent
+        PRIMARY KEY(id)); CREATE TABLE ftd_parent_cut_child(id INT NOT NULL,parent_id INT NULL,CONSTRAINT PK_ftd_parent_cut_child
+        PRIMARY KEY(id),CONSTRAINT FK_ftd_parent_cut_child FOREIGN KEY(parent_id) REFERENCES ftd_parent_cut_parent(id));
+        CREATE TABLE ftd_parent_cut_sibling(id INT PRIMARY KEY,parent_id INT NULL,CONSTRAINT FK_ftd_parent_cut_sibling
+        FOREIGN KEY(parent_id) REFERENCES ftd_parent_cut_parent(id)); INSERT INTO ftd_parent_cut_parent VALUES(1,10),(2,NULL);
+        INSERT INTO ftd_parent_cut_child VALUES(11,1),(12,2),(13,NULL); INSERT INTO ftd_parent_cut_sibling VALUES(21,1)
+    - connection: owner
+      sql: ALTER TABLE ftd_parent_cut_sibling DROP CONSTRAINT FK_ftd_parent_cut_sibling
+    - connection: owner
+      sql: BEGIN TRANSACTION; ALTER TABLE ftd_parent_cut_child DROP CONSTRAINT FK_ftd_parent_cut_child
+    - connection: owner
+      sql: DROP TABLE ftd_parent_cut_parent
+      expect:
+        error: true
+    - connection: owner
+      sql: IF @@TRANCOUNT>0 ROLLBACK TRANSACTION
+    - connection: owner
+      sql: SELECT id,note FROM ftd_parent_cut_parent ORDER BY id
+      expect:
+        rows: 2
+        data: *id002
+    - connection: owner
+      sql: SELECT id,parent_id FROM ftd_parent_cut_child ORDER BY id,parent_id
+      expect:
+        rows: 3
+        data: *id003
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY INSERT INTO ftd_parent_cut_child VALUES(14,999);
+        END TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+- name: Cut before later foreign mutation fails binding and rollback restores complete predecessor
+  tds:
+    statements:
+    - connection: owner
+      sql: CREATE TABLE ftd_reverse_parent(id INT NOT NULL,note INT NULL,CONSTRAINT PK_ftd_reverse_parent PRIMARY
+        KEY(id)); CREATE TABLE ftd_reverse_child(id INT NOT NULL,parent_id INT NULL,CONSTRAINT PK_ftd_reverse_child
+        PRIMARY KEY(id),CONSTRAINT FK_ftd_reverse_child FOREIGN KEY(parent_id) REFERENCES ftd_reverse_parent(id));
+        CREATE TABLE ftd_reverse_sibling(id INT PRIMARY KEY,parent_id INT NULL,CONSTRAINT FK_ftd_reverse_sibling
+        FOREIGN KEY(parent_id) REFERENCES ftd_reverse_parent(id)); INSERT INTO ftd_reverse_parent VALUES(1,10),(2,NULL);
+        INSERT INTO ftd_reverse_child VALUES(11,1),(12,2),(13,NULL); INSERT INTO ftd_reverse_sibling VALUES(21,1)
+    - connection: owner
+      sql: BEGIN TRANSACTION; ALTER TABLE ftd_reverse_child DROP CONSTRAINT FK_ftd_reverse_child; ALTER TABLE ftd_reverse_child
+        DROP CONSTRAINT PK_ftd_reverse_child; DROP TABLE ftd_reverse_child
+    - connection: owner
+      sql: ALTER TABLE ftd_reverse_child DROP CONSTRAINT FK_ftd_reverse_child
+      expect:
+        error: true
+    - connection: owner
+      sql: IF @@TRANCOUNT>0 ROLLBACK TRANSACTION
+    - connection: owner
+      sql: SELECT id,parent_id FROM ftd_reverse_child ORDER BY id,parent_id
+      expect:
+        rows: 3
+        data: *id003
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY INSERT INTO ftd_reverse_child VALUES(14,999);
+        END TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+- name: Committed disabled predecessor retires absent programs without changing active sibling enforcement
+  tds:
+    statements:
+    - connection: owner
+      sql: CREATE TABLE ftd_disabled_parent(id INT NOT NULL,note INT NULL,CONSTRAINT PK_ftd_disabled_parent PRIMARY
+        KEY(id)); CREATE TABLE ftd_disabled_child(id INT NOT NULL,parent_id INT NULL,CONSTRAINT PK_ftd_disabled_child
+        PRIMARY KEY(id),CONSTRAINT FK_ftd_disabled_child FOREIGN KEY(parent_id) REFERENCES ftd_disabled_parent(id));
+        CREATE TABLE ftd_disabled_sibling(id INT PRIMARY KEY,parent_id INT NULL,CONSTRAINT FK_ftd_disabled_sibling
+        FOREIGN KEY(parent_id) REFERENCES ftd_disabled_parent(id)); INSERT INTO ftd_disabled_parent VALUES(1,10),(2,NULL);
+        INSERT INTO ftd_disabled_child VALUES(11,1),(12,2),(13,NULL); INSERT INTO ftd_disabled_sibling VALUES(21,1)
+    - connection: owner
+      sql: ALTER TABLE ftd_disabled_child NOCHECK CONSTRAINT FK_ftd_disabled_child
+    - connection: owner
+      sql: BEGIN TRANSACTION; ALTER TABLE ftd_disabled_child DROP CONSTRAINT FK_ftd_disabled_child; ALTER TABLE
+        ftd_disabled_child DROP CONSTRAINT PK_ftd_disabled_child; DROP TABLE ftd_disabled_child; COMMIT TRANSACTION
+    - connection: owner
+      sql: SELECT CASE WHEN OBJECT_ID(N'dbo.ftd_disabled_child',N'U') IS NULL THEN 1 ELSE 0 END AS absent,@@TRANCOUNT
+        AS depth
+      expect:
+        rows: 1
+        data:
+        - absent: 1
+          depth: 0
+    - connection: owner
+      sql: DELETE FROM ftd_disabled_parent WHERE id=2
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY INSERT INTO ftd_disabled_sibling VALUES(22,999);
+        END TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY DELETE FROM ftd_disabled_parent WHERE id=1; END
+        TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: SELECT id,parent_id FROM ftd_disabled_sibling ORDER BY id,parent_id
+      expect:
+        rows: 1
+        data:
+        - id: 21
+          parent_id: 1
+- name: Another transaction cannot borrow pending foreign-retirement endpoint resources
+  tds:
+    statements:
+    - connection: owner
+      sql: CREATE TABLE ftd_other_tx_parent(id INT NOT NULL,note INT NULL,CONSTRAINT PK_ftd_other_tx_parent PRIMARY
+        KEY(id)); CREATE TABLE ftd_other_tx_child(id INT NOT NULL,parent_id INT NULL,CONSTRAINT PK_ftd_other_tx_child
+        PRIMARY KEY(id),CONSTRAINT FK_ftd_other_tx_child FOREIGN KEY(parent_id) REFERENCES ftd_other_tx_parent(id));
+        CREATE TABLE ftd_other_tx_sibling(id INT PRIMARY KEY,parent_id INT NULL,CONSTRAINT FK_ftd_other_tx_sibling
+        FOREIGN KEY(parent_id) REFERENCES ftd_other_tx_parent(id)); INSERT INTO ftd_other_tx_parent VALUES(1,10),(2,NULL);
+        INSERT INTO ftd_other_tx_child VALUES(11,1),(12,2),(13,NULL); INSERT INTO ftd_other_tx_sibling VALUES(21,1)
+    - connection: owner
+      sql: BEGIN TRANSACTION; ALTER TABLE ftd_other_tx_child DROP CONSTRAINT FK_ftd_other_tx_child
+    - connection: other
+      sql: DROP TABLE ftd_other_tx_child
+      expect:
+        error: true
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: owner
+      sql: SELECT id,parent_id FROM ftd_other_tx_child ORDER BY id,parent_id
+      expect:
+        rows: 3
+        data: *id003
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY INSERT INTO ftd_other_tx_child VALUES(14,999);
+        END TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+- name: Prepare committed V34 source and row decision plus rewound foreign-only recovery prefix
+  tds:
+    statements:
+    - connection: owner
+      sql: CREATE TABLE ftd_wal_parent(id INT NOT NULL,note INT NULL,CONSTRAINT PK_ftd_wal_parent PRIMARY KEY(id));
+        CREATE TABLE ftd_wal_child(id INT NOT NULL,parent_id INT NULL,CONSTRAINT PK_ftd_wal_child PRIMARY KEY(id),CONSTRAINT
+        FK_ftd_wal_child FOREIGN KEY(parent_id) REFERENCES ftd_wal_parent(id)); CREATE TABLE ftd_wal_sibling(id
+        INT PRIMARY KEY,parent_id INT NULL,CONSTRAINT FK_ftd_wal_sibling FOREIGN KEY(parent_id) REFERENCES ftd_wal_parent(id));
+        INSERT INTO ftd_wal_parent VALUES(1,10),(2,NULL); INSERT INTO ftd_wal_child VALUES(11,1),(12,2),(13,NULL);
+        INSERT INTO ftd_wal_sibling VALUES(21,1)
+    - connection: owner
+      sql: CREATE TABLE ftd_wal_prefix_parent(id INT NOT NULL,note INT NULL,CONSTRAINT PK_ftd_wal_prefix_parent
+        PRIMARY KEY(id)); CREATE TABLE ftd_wal_prefix_child(id INT NOT NULL,parent_id INT NULL,CONSTRAINT PK_ftd_wal_prefix_child
+        PRIMARY KEY(id),CONSTRAINT FK_ftd_wal_prefix_child FOREIGN KEY(parent_id) REFERENCES ftd_wal_prefix_parent(id));
+        CREATE TABLE ftd_wal_prefix_sibling(id INT PRIMARY KEY,parent_id INT NULL,CONSTRAINT FK_ftd_wal_prefix_sibling
+        FOREIGN KEY(parent_id) REFERENCES ftd_wal_prefix_parent(id)); INSERT INTO ftd_wal_prefix_parent VALUES(1,10),(2,NULL);
+        INSERT INTO ftd_wal_prefix_child VALUES(11,1),(12,2),(13,NULL); INSERT INTO ftd_wal_prefix_sibling VALUES(21,1)
+    - connection: owner
+      sql: BEGIN TRANSACTION; ALTER TABLE ftd_wal_child DROP CONSTRAINT FK_ftd_wal_child; ALTER TABLE ftd_wal_child
+        DROP CONSTRAINT PK_ftd_wal_child; UPDATE ftd_wal_parent SET note=77 WHERE id=1; DROP TABLE ftd_wal_child
+    - connection: owner
+      sql: CREATE PROCEDURE ftd_wal_probe AS SELECT 7 AS value
+    - connection: owner
+      sql: COMMIT TRANSACTION
+    - connection: owner
+      sql: BEGIN TRANSACTION; ALTER TABLE ftd_wal_prefix_child DROP CONSTRAINT FK_ftd_wal_prefix_child; SAVE TRANSACTION
+        keep_foreign; ALTER TABLE ftd_wal_prefix_child DROP CONSTRAINT PK_ftd_wal_prefix_child; DROP TABLE ftd_wal_prefix_child;
+        ROLLBACK TRANSACTION keep_foreign; COMMIT TRANSACTION
+- name: Hard crash with accepted V34 and rewind-prefix decisions
+  scm: (crash)
+  expect:
+    interrupted_ok: true
+- name: Existing runner restarts the same owned data directory
+  action: restart
+- name: WAL replay preserves parent row SOURCE sibling enforcement and rewound child primary key
+  tds:
+    statements:
+    - connection: owner
+      sql: SELECT CASE WHEN OBJECT_ID(N'dbo.ftd_wal_child',N'U') IS NULL THEN 1 ELSE 0 END AS absent,@@TRANCOUNT
+        AS depth
+      expect:
+        rows: 1
+        data:
+        - absent: 1
+          depth: 0
+    - connection: owner
+      sql: SELECT id,note FROM ftd_wal_parent ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          note: 77
+        - id: 2
+          note: null
+    - connection: owner
+      sql: EXEC ftd_wal_probe
+      expect:
+        rows: 1
+        data:
+        - value: 7
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY INSERT INTO ftd_wal_sibling VALUES(22,999); END
+        TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY DELETE FROM ftd_wal_parent WHERE id=1; END TRY
+        BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: SELECT id,parent_id FROM ftd_wal_sibling ORDER BY id,parent_id
+      expect:
+        rows: 1
+        data:
+        - id: 21
+          parent_id: 1
+    - connection: owner
+      sql: SELECT id,parent_id FROM ftd_wal_prefix_child ORDER BY id,parent_id
+      expect:
+        rows: 3
+        data: *id003
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY INSERT INTO ftd_wal_prefix_child VALUES(11,NULL);
+        END TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: SELECT id,note FROM ftd_wal_prefix_parent ORDER BY id
+      expect:
+        rows: 2
+        data: *id002
+- name: WAL replay removed only retired child parent programs
+  scm: "(begin\n  (define hs ((show \"memcp-tests\" \"ftd_wal_parent\" true) \"triggers\"))\n  (define gone (filter\
+    \ hs (lambda (h) (or (equal? (h \"name\") \"__fk_FK_ftd_wal_child_parent_delete\") (equal? (h \"name\") \"__fk_FK_ftd_wal_child_parent_update\"\
+    )))))\n  (define kept (filter hs (lambda (h) (or (equal? (h \"name\") \"__fk_FK_ftd_wal_sibling_parent_delete\"\
+    ) (equal? (h \"name\") \"__fk_FK_ftd_wal_sibling_parent_update\")))))\n  (list (count gone) (count kept)\n \
+    \   (and (not (nil? (find kept (lambda (h) (and (h \"system\") (equal? (h \"timing\") \"before_delete\"))) nil)))\n\
+    \         (not (nil? (find kept (lambda (h) (and (h \"system\") (equal? (h \"timing\") \"before_update\")))\
+    \ nil))))))"
+  expect:
+    result:
+    - 0
+    - 2
+    - true
+- name: Rewound foreign-only prefix also retires both old parent headers
+  scm: "(begin\n  (define hs ((show \"memcp-tests\" \"ftd_wal_prefix_parent\" true) \"triggers\"))\n  (define gone\
+    \ (filter hs (lambda (h) (or (equal? (h \"name\") \"__fk_FK_ftd_wal_prefix_child_parent_delete\") (equal? (h\
+    \ \"name\") \"__fk_FK_ftd_wal_prefix_child_parent_update\")))))\n  (define kept (filter hs (lambda (h) (or (equal?\
+    \ (h \"name\") \"__fk_FK_ftd_wal_prefix_sibling_parent_delete\") (equal? (h \"name\") \"__fk_FK_ftd_wal_prefix_sibling_parent_update\"\
+    )))))\n  (list (count gone) (count kept)\n    (and (not (nil? (find kept (lambda (h) (and (h \"system\") (equal?\
+    \ (h \"timing\") \"before_delete\"))) nil)))\n         (not (nil? (find kept (lambda (h) (and (h \"system\"\
+    ) (equal? (h \"timing\") \"before_update\"))) nil))))))"
+  expect:
+    result:
+    - 0
+    - 2
+    - true
+- name: Checkpoint the same recovered decisions
+  syntax: mysql
+  sql: SHUTDOWN
+  restart_timeout: 60
+  expect:
+    rows: 0
+- name: Checkpoint recovery preserves parent row SOURCE sibling enforcement and rewound child primary key
+  tds:
+    statements:
+    - connection: owner
+      sql: SELECT CASE WHEN OBJECT_ID(N'dbo.ftd_wal_child',N'U') IS NULL THEN 1 ELSE 0 END AS absent,@@TRANCOUNT
+        AS depth
+      expect:
+        rows: 1
+        data:
+        - absent: 1
+          depth: 0
+    - connection: owner
+      sql: SELECT id,note FROM ftd_wal_parent ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          note: 77
+        - id: 2
+          note: null
+    - connection: owner
+      sql: EXEC ftd_wal_probe
+      expect:
+        rows: 1
+        data:
+        - value: 7
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY INSERT INTO ftd_wal_sibling VALUES(22,999); END
+        TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY DELETE FROM ftd_wal_parent WHERE id=1; END TRY
+        BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: SELECT id,parent_id FROM ftd_wal_sibling ORDER BY id,parent_id
+      expect:
+        rows: 1
+        data:
+        - id: 21
+          parent_id: 1
+    - connection: owner
+      sql: SELECT id,parent_id FROM ftd_wal_prefix_child ORDER BY id,parent_id
+      expect:
+        rows: 3
+        data: *id003
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY INSERT INTO ftd_wal_prefix_child VALUES(11,NULL);
+        END TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: SELECT id,note FROM ftd_wal_prefix_parent ORDER BY id
+      expect:
+        rows: 2
+        data: *id002
+- name: Checkpoint retains exact surviving sibling headers
+  scm: "(begin\n  (define hs ((show \"memcp-tests\" \"ftd_wal_parent\" true) \"triggers\"))\n  (define gone (filter\
+    \ hs (lambda (h) (or (equal? (h \"name\") \"__fk_FK_ftd_wal_child_parent_delete\") (equal? (h \"name\") \"__fk_FK_ftd_wal_child_parent_update\"\
+    )))))\n  (define kept (filter hs (lambda (h) (or (equal? (h \"name\") \"__fk_FK_ftd_wal_sibling_parent_delete\"\
+    ) (equal? (h \"name\") \"__fk_FK_ftd_wal_sibling_parent_update\")))))\n  (list (count gone) (count kept)\n \
+    \   (and (not (nil? (find kept (lambda (h) (and (h \"system\") (equal? (h \"timing\") \"before_delete\"))) nil)))\n\
+    \         (not (nil? (find kept (lambda (h) (and (h \"system\") (equal? (h \"timing\") \"before_update\")))\
+    \ nil))))))"
+  expect:
+    result:
+    - 0
+    - 2
+    - true
