@@ -1,0 +1,195 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+metadata:
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+  description: Existing recipes preserve physical constants named NULL and deferred
+    binding; mixed amendments reject both orders
+setup:
+- sql: DROP TABLE IF EXISTS comparison_default_preserve
+- sql: DROP TABLE IF EXISTS comparison_default_order
+- sql: CREATE TABLE comparison_default_preserve(id INT PRIMARY KEY,v VARCHAR(8) COLLATE
+    utf8mb4_bin NULL CONSTRAINT DF_comparison_const DEFAULT('AbC'),n VARCHAR(8) COLLATE
+    utf8mb4_bin NULL CONSTRAINT DF_comparison_null DEFAULT NULL,d VARCHAR(128) COLLATE
+    utf8mb4_bin NULL CONSTRAINT DF_comparison_deferred DEFAULT USER_NAME())
+- sql: INSERT comparison_default_preserve(id) VALUES(1)
+- sql: CREATE TABLE comparison_default_order(id INT PRIMARY KEY,v VARCHAR(8) COLLATE
+    utf8mb4_bin NULL,spare INT,stamp INT)
+- sql: INSERT comparison_default_order VALUES(1,'AbC',NULL,0)
+test_cases:
+- name: Three existing default recipes include a genuine deferred input before comparison
+  scm: (begin (define t (table "memcp-tests" false "comparison_default_preserve" false
+    nil)) (define c (show t "column" "v" false)) (define n (show t "column" "n" false))
+    (define d (show t "column" "d" false)) (and (equal? (c "Default") "AbC") (equal?
+    (c "DefaultName") "DF_comparison_const") (equal? (n "DefaultName") "DF_comparison_null")
+    (nil? (n "Default")) (equal? (d "DefaultName") "DF_comparison_deferred") (d "DefaultDeferred")
+    (equal? (d "DefaultExpression") "USER_NAME()")))
+  expect:
+    result: true
+- name: Unchanged constant named NULL and deferred defaults survive original comparison
+    commit and future insertion
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION; ALTER TABLE comparison_default_preserve ALTER COLUMN
+        v VARCHAR(8) COLLATE utf8mb4_general_ci NULL; ALTER TABLE comparison_default_preserve
+        ALTER COLUMN n VARCHAR(8) COLLATE utf8mb4_general_ci NULL; ALTER TABLE comparison_default_preserve
+        ALTER COLUMN d VARCHAR(128) COLLATE utf8mb4_general_ci NULL; INSERT comparison_default_preserve(id)
+        VALUES(2)
+    - connection: owner
+      sql: SELECT id,v,n,CASE WHEN d=USER_NAME() THEN 1 ELSE 0 END AS matches_user
+        FROM comparison_default_preserve ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          v: AbC
+          n: null
+          matches_user: 1
+        - id: 2
+          v: AbC
+          n: null
+          matches_user: 1
+    - connection: owner
+      sql: SELECT name FROM sys.default_constraints WHERE parent_object_id=OBJECT_ID(N'comparison_default_preserve')
+        ORDER BY name
+      expect:
+        rows: 3
+        data:
+        - name: DF_comparison_const
+        - name: DF_comparison_deferred
+        - name: DF_comparison_null
+    - connection: owner
+      sql: COMMIT TRANSACTION
+- name: Committed recipes preserve constant NULL ownership and deferred source without
+    sampling
+  scm: (begin (define t (table "memcp-tests" false "comparison_default_preserve" false
+    nil)) (define c (show t "column" "v" false)) (define n (show t "column" "n" false))
+    (define d (show t "column" "d" false)) (and (equal? (c "Default") "AbC") (equal?
+    (c "DefaultName") "DF_comparison_const") (equal? (n "DefaultName") "DF_comparison_null")
+    (nil? (n "Default")) (equal? (d "DefaultName") "DF_comparison_deferred") (d "DefaultDeferred")
+    (equal? (d "DefaultExpression") "USER_NAME()")))
+  expect:
+    result: true
+- name: DEFAULT then comparison rejects the second operation with first recipe and
+    prior rows intact
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION; UPDATE comparison_default_order SET stamp=23 WHERE id=1
+    - connection: owner
+      sql: ALTER TABLE comparison_default_order ADD CONSTRAINT DF_comparison_order
+        DEFAULT('Def') FOR v
+    - connection: owner
+      sql: BEGIN TRY ALTER TABLE comparison_default_order ALTER COLUMN v VARCHAR(8)
+        COLLATE utf8mb4_general_ci NULL; END TRY BEGIN CATCH SELECT ERROR_NUMBER()
+        AS number,ERROR_MESSAGE() AS message,@@TRANCOUNT AS depth; END CATCH
+      expect:
+        rows: 1
+        data:
+        - number: 50000
+          message: column comparison and default changes require ordered input recipe
+            admission
+          depth: 1
+    - connection: owner
+      sql: SELECT collation_name FROM sys.columns WHERE object_id=OBJECT_ID(N'comparison_default_order')
+        AND name=N'v'
+      expect:
+        rows: 1
+        data:
+        - collation_name: utf8mb4_bin
+    - connection: owner
+      sql: SELECT name FROM sys.default_constraints WHERE parent_object_id=OBJECT_ID(N'comparison_default_order')
+      expect:
+        rows: 1
+        data:
+        - name: DF_comparison_order
+    - connection: owner
+      sql: SELECT id,v,spare,stamp,@@TRANCOUNT AS depth FROM comparison_default_order
+        ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          v: AbC
+          spare: null
+          stamp: 23
+          depth: 1
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: observer
+      sql: SELECT id,v,spare,stamp FROM comparison_default_order ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          v: AbC
+          spare: null
+          stamp: 0
+    - connection: observer
+      sql: SELECT name FROM sys.default_constraints WHERE parent_object_id=OBJECT_ID(N'comparison_default_order')
+      expect:
+        rows: 0
+        data: []
+- name: Comparison then DEFAULT rejects the second operation with target policy and
+    prior rows intact
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION; UPDATE comparison_default_order SET stamp=23 WHERE id=1
+    - connection: owner
+      sql: ALTER TABLE comparison_default_order ALTER COLUMN v VARCHAR(8) COLLATE
+        utf8mb4_general_ci NULL
+    - connection: owner
+      sql: BEGIN TRY ALTER TABLE comparison_default_order ADD CONSTRAINT DF_comparison_order
+        DEFAULT('Def') FOR v; END TRY BEGIN CATCH SELECT ERROR_NUMBER() AS number,ERROR_MESSAGE()
+        AS message,@@TRANCOUNT AS depth; END CATCH
+      expect:
+        rows: 1
+        data:
+        - number: 50000
+          message: column comparison and default changes require ordered input recipe
+            admission
+          depth: 1
+    - connection: owner
+      sql: SELECT collation_name FROM sys.columns WHERE object_id=OBJECT_ID(N'comparison_default_order')
+        AND name=N'v'
+      expect:
+        rows: 1
+        data:
+        - collation_name: utf8mb4_general_ci
+    - connection: owner
+      sql: SELECT name FROM sys.default_constraints WHERE parent_object_id=OBJECT_ID(N'comparison_default_order')
+      expect:
+        rows: 0
+        data: []
+    - connection: owner
+      sql: SELECT id,v,spare,stamp,@@TRANCOUNT AS depth FROM comparison_default_order
+        ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          v: AbC
+          spare: null
+          stamp: 23
+          depth: 1
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: observer
+      sql: SELECT id,v,spare,stamp FROM comparison_default_order ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          v: AbC
+          spare: null
+          stamp: 0
+    - connection: observer
+      sql: SELECT name FROM sys.default_constraints WHERE parent_object_id=OBJECT_ID(N'comparison_default_order')
+      expect:
+        rows: 0
+        data: []
+cleanup:
+- sql: DROP TABLE IF EXISTS comparison_default_order
+- sql: DROP TABLE IF EXISTS comparison_default_preserve

@@ -1,0 +1,277 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+metadata:
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+  description: Bare omitted address qualifiers retain complete metadata and all native
+    namespace and permission owners
+setup:
+- sql: DROP TABLE IF EXISTS relative_address_target
+- sql: CREATE TABLE relative_address_target(id INT NOT NULL PRIMARY KEY,label NVARCHAR(9)
+    NULL,code VARCHAR(8) COLLATE utf8mb4_bin NULL,utf8_label VARCHAR(8) COLLATE Latin1_General_100_CI_AS_SC_UTF8
+    NULL)
+- scm: (eval (parse_sql "memcp-tests" "CREATE USER relative_address_reader IDENTIFIED
+    BY 'fixture-only'" nil))
+- sql: GRANT CONNECT TO relative_address_reader
+test_cases:
+- name: Bare empty owner and database normalize to full tuples without replacing explicit
+    owner
+  scm: (list (tsql_object_name_parts ".relative_address_target") (tsql_object_name_parts
+    ".[relative_address_target]") (tsql_object_name_parts ".dbo.relative_address_target")
+    (tsql_object_name_parts ".[sys].[all_columns]") (tsql_object_name_parts "..[relative_address_target]")
+    (tsql_object_name_parts "[memcp-tests]..[relative_address_target]") (tsql_object_name_parts
+    ".other.relative_address_target"))
+  expect:
+    result:
+    - - null
+      - dbo
+      - relative_address_target
+    - - null
+      - dbo
+      - relative_address_target
+    - - null
+      - dbo
+      - relative_address_target
+    - - null
+      - sys
+      - all_columns
+    - - null
+      - dbo
+      - relative_address_target
+    - - memcp-tests
+      - dbo
+      - relative_address_target
+    - - null
+      - other
+      - relative_address_target
+- name: All new relative spellings resolve the same real incarnation while sys owner
+    remains sys
+  sql: SELECT CASE WHEN OBJECT_ID(N'.relative_address_target',N'U')=OBJECT_ID(N'dbo.relative_address_target',N'U')
+    AND OBJECT_ID(N'.relative_address_target',N'U') IS NOT NULL THEN 1 ELSE 0 END
+    AS match1,CASE WHEN OBJECT_ID(N'.[relative_address_target]',N'U')=OBJECT_ID(N'dbo.relative_address_target',N'U')
+    AND OBJECT_ID(N'.[relative_address_target]',N'U') IS NOT NULL THEN 1 ELSE 0 END
+    AS match2,CASE WHEN OBJECT_ID(N'.dbo.relative_address_target',N'U')=OBJECT_ID(N'dbo.relative_address_target',N'U')
+    AND OBJECT_ID(N'.dbo.relative_address_target',N'U') IS NOT NULL THEN 1 ELSE 0
+    END AS match3,CASE WHEN OBJECT_ID(N'..[relative_address_target]',N'U')=OBJECT_ID(N'dbo.relative_address_target',N'U')
+    AND OBJECT_ID(N'..[relative_address_target]',N'U') IS NOT NULL THEN 1 ELSE 0 END
+    AS match4,CASE WHEN OBJECT_ID(N'.[sys].[all_columns]',N'V')=OBJECT_ID(N'sys.all_columns',N'V')
+    THEN 1 ELSE 0 END AS system_owner
+  expect:
+    rows: 1
+    data:
+    - match1: 1
+      match2: 1
+      match3: 1
+      match4: 1
+      system_owner: 1
+- name: Relative OBJECT ID selects complete standard columns metadata of the existing
+    native target
+  sql: SELECT name,column_id,graph_type,default_object_id,is_nullable,max_length,is_rowguidcol,is_identity,collation_name
+    FROM sys.columns WHERE object_id=OBJECT_ID(N'.[relative_address_target]',N'U')
+    ORDER BY column_id
+  expect:
+    rows: 4
+    data:
+    - name: id
+      column_id: 1
+      graph_type: null
+      default_object_id: 0
+      is_nullable: false
+      max_length: 4
+      is_rowguidcol: false
+      is_identity: false
+      collation_name: null
+    - name: label
+      column_id: 2
+      graph_type: null
+      default_object_id: 0
+      is_nullable: true
+      max_length: 18
+      is_rowguidcol: false
+      is_identity: false
+      collation_name: utf8mb4_general_ci
+    - name: code
+      column_id: 3
+      graph_type: null
+      default_object_id: 0
+      is_nullable: true
+      max_length: 8
+      is_rowguidcol: false
+      is_identity: false
+      collation_name: utf8mb4_bin
+    - name: utf8_label
+      column_id: 4
+      graph_type: null
+      default_object_id: 0
+      is_nullable: true
+      max_length: 8
+      is_rowguidcol: false
+      is_identity: false
+      collation_name: Latin1_General_100_CI_AS_SC_UTF8
+- name: Provider shaped omitted owner command returns every typed collation row from
+    the actual target
+  tds:
+    statements:
+    - sql: EXEC ..sp_tablecollations_100 N'.[relative_address_target]'
+      expect:
+        rows: 4
+        columns:
+        - colid
+        - name
+        - tds_collation
+        - collation
+        column_types:
+        - name: colid
+          type: INT
+        - name: name
+          type: NVARCHAR
+        - name: tds_collation
+          type: VARBINARY
+          length: 5
+        - name: collation
+          type: NVARCHAR
+        data:
+        - colid: 1
+          name: id
+          tds_collation: null
+          collation: null
+        - colid: 2
+          name: label
+          tds_collation:
+            binary_hex: 0904d00034
+          collation: utf8mb4_general_ci
+        - colid: 3
+          name: code
+          tds_collation:
+            binary_hex: 0904d00034
+          collation: utf8mb4_bin
+        - colid: 4
+          name: utf8_label
+          tds_collation:
+            binary_hex: 0904000400
+          collation: Latin1_General_100_CI_AS_SC_UTF8
+- name: Omitted database metadata uses current dbo target .dbo.relative_address_target
+  tds:
+    statements:
+    - sql: EXEC sys.sp_tablecollations_100 N'.dbo.relative_address_target'
+      expect:
+        rows: 4
+        data:
+        - colid: 1
+          name: id
+          tds_collation: null
+          collation: null
+        - colid: 2
+          name: label
+          tds_collation:
+            binary_hex: 0904d00034
+          collation: utf8mb4_general_ci
+        - colid: 3
+          name: code
+          tds_collation:
+            binary_hex: 0904d00034
+          collation: utf8mb4_bin
+        - colid: 4
+          name: utf8_label
+          tds_collation:
+            binary_hex: 0904000400
+          collation: Latin1_General_100_CI_AS_SC_UTF8
+- name: Omitted database metadata uses current dbo target ..[relative_address_target]
+  tds:
+    statements:
+    - sql: EXEC sys.sp_tablecollations_100 N'..[relative_address_target]'
+      expect:
+        rows: 4
+        data:
+        - colid: 1
+          name: id
+          tds_collation: null
+          collation: null
+        - colid: 2
+          name: label
+          tds_collation:
+            binary_hex: 0904d00034
+          collation: utf8mb4_general_ci
+        - colid: 3
+          name: code
+          tds_collation:
+            binary_hex: 0904d00034
+          collation: utf8mb4_bin
+        - colid: 4
+          name: utf8_label
+          tds_collation:
+            binary_hex: 0904000400
+          collation: Latin1_General_100_CI_AS_SC_UTF8
+- name: New relative capability retains rejection of quoted empty owner
+  scm: (tsql_object_name_parts "[].relative_address_target")
+  expect:
+    error: true
+- name: New relative capability retains rejection of double quoted empty owner
+  scm: (tsql_object_name_parts "\"\".relative_address_target")
+  expect:
+    error: true
+- name: New relative capability retains rejection of quoted empty middle owner
+  scm: (tsql_object_name_parts ".[].relative_address_target")
+  expect:
+    error: true
+- name: New relative capability retains rejection of quoted empty database
+  scm: (tsql_object_name_parts "[]..relative_address_target")
+  expect:
+    error: true
+- name: New relative capability retains rejection of quoted empty leaf
+  scm: (tsql_object_name_parts ".dbo.[]")
+  expect:
+    error: true
+- name: New relative capability retains rejection of empty leaf
+  scm: (tsql_object_name_parts ".")
+  expect:
+    error: true
+- name: New relative capability retains rejection of empty final leaf after two omissions
+  scm: (tsql_object_name_parts "..")
+  expect:
+    error: true
+- name: New relative capability retains rejection of four parts
+  scm: (tsql_object_name_parts ".dbo.relative_address_target.extra")
+  expect:
+    error: true
+- name: New relative capability retains rejection of private relative leaf
+  scm: (tsql_object_name_parts ".[.##private]")
+  expect:
+    error: true
+- name: New relative capability retains rejection of space only first qualifier
+  scm: (tsql_object_name_parts " .relative_address_target")
+  expect:
+    error: true
+- name: New relative capability retains rejection of tab only first qualifier
+  scm: (tsql_object_name_parts "\t.relative_address_target")
+  expect:
+    error: true
+- name: Explicit other owner cannot become dbo through relative address normalization
+  sql: SELECT OBJECT_ID(N'.other.relative_address_target',N'U') AS missing,HAS_PERMS_BY_NAME(N'.other.relative_address_target',N'OBJECT',N'SELECT')
+    AS allowed
+  expect:
+    rows: 1
+    data:
+    - missing: null
+      allowed: 0
+- name: Table collation owner guard still rejects an explicit other relative owner
+  sql: EXEC sys.sp_tablecollations_100 N'.other.relative_address_target'
+  expect:
+    error: true
+    contains: qualifier
+- name: Table collation database guard still rejects a different explicit database
+  sql: EXEC sys.sp_tablecollations_100 N'other_database.dbo.relative_address_target'
+  expect:
+    error: true
+    contains: qualifier
+- name: Relative spelling never bypasses the existing native database permission owner
+  username: relative_address_reader
+  password: fixture-only
+  sql: EXEC sys.sp_tablecollations_100 N'.[relative_address_target]'
+  expect:
+    error: true
+    contains: access denied
+cleanup:
+- sql: DROP TABLE IF EXISTS relative_address_target
+- scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS relative_address_reader"
+    nil))

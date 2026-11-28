@@ -52,7 +52,8 @@ func TestStorageDecimalFinishedJITReadersComposeInnerStorage(t *testing.T) {
 		t.Skip("requires the JIT experiment")
 	}
 	col := buildViaCompression(80, func(i int) scm.Scmer {
-		return scm.NewFloat(float64(i) / 100)
+		// Codec-specific fixture: use the actual decoder arithmetic.
+		return scm.NewFloat(float64(i) * pow10f[13])
 	})
 	decimal, ok := col.(*StorageDecimal)
 	if !ok {
@@ -70,8 +71,8 @@ func TestStorageDecimalFinishedJITReadersComposeInnerStorage(t *testing.T) {
 	got := make([]scm.Scmer, len(inner))
 	decimal.GetJITGetValueRange()(0, uint32(len(got)), got, 1)
 	for i := range got {
-		if !scm.Equal(got[i], scm.NewFloat(float64(i)/100)) {
-			t.Fatalf("decimal range[%d] = %v, want %v", i, got[i], float64(i)/100)
+		if !scm.Equal(got[i], scm.NewFloat(float64(i)*pow10f[13])) {
+			t.Fatalf("decimal range[%d] = %v, want %v", i, got[i], float64(i)*pow10f[13])
 		}
 	}
 }

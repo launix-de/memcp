@@ -530,7 +530,9 @@ func serializeEx(b *schemeTextWriter, v Scmer, en *Env, glob *Env, p *Proc) {
 			slice = append([]Scmer(nil), slice...)
 			slice[1] = NewString(slice[1].Regex().String())
 		}
-		if len(slice) == 2 && scmerIsSymbol(slice[0], "quote") && (b.objects != nil || quotedLiteralHasDateParts(slice[1])) {
+		// Runtime literal values need constructors even without a peer
+		// context. Pure quoted source retains its compact existing spelling.
+		if len(slice) == 2 && scmerIsSymbol(slice[0], "quote") && (b.objects != nil || quotedLiteralNeedsConstructor(slice[1])) {
 			serializeClusterLiteral(b, slice[1], glob)
 			return
 		}
@@ -695,7 +697,7 @@ func serializeEx(b *schemeTextWriter, v Scmer, en *Env, glob *Env, p *Proc) {
 			return
 		}
 		if b.objects != nil {
-			panic("runtime value has no serialization contract")
+			panic(fmt.Sprintf("runtime value has no serialization contract: %T", v.Any()))
 		}
 		b.WriteString(fmt.Sprint(v.Any()))
 	case tagParser:
@@ -850,6 +852,22 @@ func prettyLines(v Scmer, glob *Env, width int, indent int) []string {
 	return lines
 }
 
+// Source literals can stay inert in their original quote form. Runtime
+// objects (including callable values) instead need their owning constructor;
+// putting a printed lambda underneath quote would only recreate syntax data.
+func quotedLiteralNeedsConstructor(value Scmer) bool {
+	value = value.WithoutSourceInfo()
+	if value.IsSlice() {
+		for _, item := range value.Slice() {
+			if quotedLiteralNeedsConstructor(item) {
+				return true
+			}
+		}
+		return false
+	}
+	return !value.IsNil() && !value.IsBool() && !value.IsInt() && !value.IsFloat() && !value.IsString() && !value.IsSymbol()
+}
+
 // Quoted data containing runtime references is reconstructed as data constructors.
 // Ordinary quoted source remains inert, including literal cluster_object forms.
 func serializeClusterLiteral(b *schemeTextWriter, value Scmer, glob *Env) {
@@ -878,20 +896,4 @@ func serializeClusterLiteral(b *schemeTextWriter, value Scmer, glob *Env) {
 		return
 	}
 	serializeEx(b, value, glob, glob, nil)
-}
-
-// A quoted runtime date needs a constructor even in stored, non-network code.
-func quotedLiteralHasDateParts(value Scmer) bool {
-	value = value.WithoutSourceInfo()
-	if value.IsDate() {
-		return value.DateNanosecond() != 0 || value.DateZone() != 0
-	}
-	if value.IsSlice() {
-		for _, item := range value.Slice() {
-			if quotedLiteralHasDateParts(item) {
-				return true
-			}
-		}
-	}
-	return false
 }

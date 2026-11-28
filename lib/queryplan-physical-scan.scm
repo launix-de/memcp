@@ -77,7 +77,7 @@ callbacks. Local operator optimizer hooks may subsequently transform the plan. *
 		((quote quote) _) true
 		(cons head args) (and (symbol? head) (has? (list (quote session) (quote equal?) (quote equal??) (quote nil?)
 			(quote not) (quote sql_not) (quote and) (quote or) (quote coalesceNil) (quote bool?)
-			(quote int?) (quote float?) (quote string?) (quote <) (quote <=) (quote >) (quote >=)) head)
+			(quote int?) (quote float?) (quote string?) (quote if) (quote <) (quote <=) (quote >) (quote >=)) head)
 			(reduce args (lambda (safe arg) (and safe (scan_plan_hoist_safe arg))) true))
 		_ (not (symbol? expr)))))
 
@@ -93,11 +93,17 @@ callbacks. Local operator optimizer hooks may subsequently transform the plan. *
 		(define direct (scan_plan_param_column expr params columns))
 		(if (not (nil? direct))
 			(if (regexp_test direct "^#[0-9]+$") nil (list direct '() nil))
-			(if (and (list? expr) (scan_plan_uses expr params) (scan_plan_computed_safe expr params)
-				(not (reduce (produceN (count columns)) (lambda (pseudo idx)
-					(or pseudo (and (regexp_test (nth columns idx) "^[#$]")
-						(scan_plan_uses expr (list (nth params idx)))))) false)))
-				(list (concat "." (expression_name expr params columns)) columns (list (quote lambda) params expr))
+			(if (and (list? expr) (scan_plan_uses expr params) (scan_plan_computed_safe expr params))
+				(begin
+					/* The shared lexical owner preserves parameter order and quoted data.
+					An unused callback slot is not a physical mapper input. */
+					(define referenced (expression_referenced_bindings expr params))
+					(define used (filter (produceN (count params)) (lambda (idx) (has? referenced (nth params idx)))))
+					(if (or (empty_list? used) (reduce used (lambda (pseudo idx)
+						(or pseudo (regexp_test (nth columns idx) "^[#$]"))) false)) nil
+						(list (concat "." (expression_name expr params columns))
+							(map used (lambda (idx) (nth columns idx)))
+							(list (quote lambda) (map used (lambda (idx) (nth params idx))) expr))))
 				nil)))))
 
 (define scan_plan_boundary (lambda (kind column lower upper lower_set upper_set lower_inclusive upper_inclusive collation null_safe)
@@ -214,8 +220,23 @@ Keep its residual: exclusions, word boundaries and relevance are not gram facts.
 		_ nil)
 )))
 
+/* Native ASC order predicates include NULL as the first value. They are
+not SQL comparisons: an initial NULL lower bound is an ordinary conservative
+candidate range, and the complete original predicate remains authoritative. */
+(define scan_plan_native_order_lower (lambda (relation left right params columns) (begin
+	(define info (collation_info relation))
+	(define column (if (and (not (nil? info)) (not (info "reverse")))
+		(scan_expression_column left params columns) nil))
+	(if (or (nil? column) (scan_plan_uses right params) (not (scan_plan_hoist_safe right))) nil (begin
+		(define value (scan_plan_lift right))
+		(define name (info "name"))
+		(append (scan_plan_boundary "range" column value nil true false true false name true)
+			"order" (collate name false) "order_metadata" (concat name ":asc") "retain_residual" true))))))
+
 (define scan_plan_special (lambda (expr params columns)
 	(match expr
+		(list (quote not) (list relation left right))
+		(scan_plan_native_order_lower relation left right params columns)
 		((quote nil?) value)
 		(match (scan_expression_column value params columns)
 			'(column map_columns mapper) (if (nil? mapper)
@@ -259,7 +280,11 @@ Keep its residual: exclusions, word boundaries and relevance are not gram facts.
 				(begin
 					(define have (car existing))
 					(if (and (equal? (have "kind") "range") (equal? (boundary "kind") "range"))
-						(if (or (and (have "lower_set") (boundary "lower_set"))
+						/* Bounds may share a column while comparing it through different
+						relations. Such intervals cannot be intersected in either order. */
+						(if (or (not (reduce '("collation" "order_metadata" "null_safe")
+							(lambda (same field) (and same (expression_equal? (have field) (boundary field)))) true))
+							(and (have "lower_set") (boundary "lower_set"))
 							(and (have "upper_set") (boundary "upper_set"))) nil
 							(map bounds (lambda (item)
 								(if (equal? (item "column") (boundary "column"))
@@ -296,6 +321,10 @@ Keep its residual: exclusions, word boundaries and relevance are not gram facts.
 (define scan_plan_boundary_covers (lambda (have want)
 	(and (reduce '("kind" "column" "collation" "null_safe")
 		(lambda (same key) (and same (equal? (have key) (want key)))) true)
+		/* An upper-only native interval also contains NULL-first keys.
+		A SQL range needs a matching lower bound to cover its NULL rejection;
+		otherwise the original scalar predicate remains authoritative. */
+		(or (not (equal? (want "kind") "range")) (want "lower_set") (have "lower_set"))
 		(or (not (want "lower_set"))
 			(and (have "lower_set") (expression_equal? (have "lower") (want "lower"))
 				(equal? (have "lower_inclusive") (want "lower_inclusive"))))
@@ -469,35 +498,39 @@ shared computed recipes scan with nil; binding their table to the outer request
 would retain that request in a reusable column and rebuild its callable on reuse.
 Only source constructors are visited; quoted rows and preparation code stay data
 or keep their own invocation context. */
-(define scan_plan_source_with_tx (lambda (source tx)
-	(match source
-		(cons head args)
-		(if (and (or (expression_equal? head (quote table)) (expression_equal? head table))
-			(equal? (count args) 4))
-			(append source tx)
-			(or (expression_equal? head (quote list)) (expression_equal? head list))
-			(cons head (map args (lambda (item) (scan_plan_source_with_tx item tx))))
-			(and (or (expression_equal? head (quote !begin)) (expression_equal? head (quote begin)))
-				(not (empty_list? args)))
-			(append (slice source 0 (- (count source) 1))
-				(scan_plan_source_with_tx (nth source (- (count source) 1)) tx))
-			source)
-		_ source)))
+(define scan_plan_source_with_tx (lambda (source tx) (match source
+	(cons head args)
+	(if (and (or (expression_equal? head 'table) (expression_equal? head table))
+		(or (equal? (count args) 4) (equal? (count args) 5)))
+		(append (slice source 0 5) tx)
+		(or (expression_equal? head 'list) (expression_equal? head list))
+		(cons head (map args (lambda (item) (scan_plan_source_with_tx item tx))))
+		(and (or (expression_equal? head '!begin) (expression_equal? head 'begin))
+			(not (empty_list? args)))
+		(append (slice source 0 (- (count source) 1))
+			(scan_plan_source_with_tx (nth source (- (count source) 1)) tx))
+		source)
+	_ source)))
 
 (define compile_scan_plan (lambda arguments
 	(if (< (count arguments) 5) (error "compile_scan_plan expects an operator, transaction, source, filter columns, and filter callback")
 		(match arguments (merge '(operator tx source columns filter) rest)
 			(begin
+				/* Native relation lookup and row access consume the same explicit
+				transaction. Persistent computed callbacks deliberately scan nil;
+				they must not capture the request which initialized the column. */
 				(define source (scan_plan_source_with_tx source tx))
 				(define static (scan_plan_list columns))
 				(define initializer_index (match operator
 					(quote scan) 2 (quote scan_order) 7
-					(quote scan_order_multi) 9 (quote scan_join_order) 10 _ -1))
+					(quote scan_order_multi) 9 (quote scan_join_order) 10
+					(quote scan_order_batch_accept) 8 _ -1))
 				(define rest (mapIndex rest (lambda (i expr)
 					(if (equal? i initializer_index) (scan_plan_initializer expr) expr))))
 				(if (scan_access_schema? static)
 					(cons operator (merge (list tx source
-						(list (quote quote) (scan_access_cover static (and (> (count rest) 1) (scan_plan_covered (cadr rest))))) filter) rest))
+						(list (quote quote) (scan_access_cover static (and (not (equal? operator (quote scan_order_batch_accept)))
+							(and (> (count rest) 1) (scan_plan_covered (cadr rest)))))) filter) rest))
 					(if (and (list? static) (not (equal? static '())) (scan_access_schema? (scan_plan_list (car static))))
 						(cons operator (merge (list tx source columns filter) rest))
 						(if (has? (list (quote scan_order_multi) (quote scan_join_order)) operator)
@@ -509,10 +542,16 @@ or keep their own invocation context. */
 										(cons operator (merge (list tx source (list (quote quote) schemas) (scan_plan_values values)
 											(cons (quote list) residual_columns) (cons (quote list) residuals)) rest)))))
 							(if (not (has? (list (quote scan) (quote scan_order) (quote scan_recset) (quote scan_recmap) (quote scan_exists)
-								(quote scan_selectivity_estimate)) operator))
+								(quote scan_selectivity_estimate) (quote scan_order_batch_accept)) operator))
 								(error "compile_scan_plan received unsupported operator " operator)
 								(match (scan_plan_compile_filter columns filter) '(schema values residual_columns residual)
 									(begin
 										(define mutates (and (equal? operator (quote scan)) (scan_plan_mutates (car rest))))
-										(cons operator (merge (list tx source (if (equal? schema '()) schema (list (quote quote) schema))
-											(scan_plan_values values) (if mutates columns residual_columns) (if mutates filter residual)) rest)))))))))))))
+										/* Batch candidates consume only necessary access bounds. The complete
+										predicate stays in rest's batch filter, including every residual.
+										Do not mark its candidate scan as covering that predicate. */
+										(if (equal? operator (quote scan_order_batch_accept))
+											(cons operator (merge (list tx source
+												(list (quote quote) (scan_access_cover schema false)) (scan_plan_values values)) rest))
+											(cons operator (merge (list tx source (if (equal? schema '()) schema (list (quote quote) schema))
+												(scan_plan_values values) (if mutates columns residual_columns) (if mutates filter residual)) rest))))))))))))))
