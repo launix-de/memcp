@@ -25,8 +25,10 @@ import "bytes"
 import "runtime"
 import "strings"
 import "reflect"
+import "context"
 import "sync/atomic"
 import "encoding/json"
+import "unicode/utf8"
 import "github.com/google/uuid"
 import "github.com/launix-de/memcp/scm"
 import "github.com/launix-de/NonLockingReadMap"
@@ -41,8 +43,16 @@ type database struct {
 	// Name-only metadata, rebuilt under schemalock at namespace publication.
 	// Readers never retain tables or traverse the catalog. An empty spelling
 	// records an ambiguous folded name; exact-case frontends are unaffected.
-	foldedTableNames atomic.Pointer[map[string]string] `json:"-"`
-	tableIdentities  atomic.Pointer[map[string]*table] `json:"-"`
+	legacyCatalog           atomic.Pointer[catalogSnapshot]   `json:"-"`
+	incarnation             atomic.Pointer[string]            `json:"-"`
+	catalogVersion          uint64                            `json:"-"`
+	catalogPublicationMu    sync.Mutex                        `json:"-"`
+	metadataMemoryBytes     atomic.Uint64                     // producer-owned native DB metadata; never persisted
+	localCatalogPins        atomic.Int64                      // existing native resource lifetime, not persisted
+	localCatalogMaintenance atomic.Int64                      // existing native maintenance lifetime, not persisted
+	foldedTableNames        atomic.Pointer[map[string]string] `json:"-"`
+	exactTableNames         atomic.Pointer[map[string]*table] `json:"-"`
+	tableIdentities         atomic.Pointer[map[string]*table] `json:"-"`
 	// Immutable source definitions use the same lock-free catalog as tables.
 	// DDL publishes under schemalock; compiled code is transient per definition.
 	procedures *NonLockingReadMap.ReadMap[string, *ProcedureDescription] `json:"-"`
@@ -86,12 +96,21 @@ type database struct {
 	// transactionLog is the database-wide commit authority for transactional
 	// shard WAL entries. Shard logs may contain prepared records after a crash;
 	// recovery exposes them only when this log contains their durable commit.
-	transactionOnce           sync.Once          `json:"-"`
-	transactionMu             sync.RWMutex       `json:"-"`
-	transactionLog            PersistenceLogfile `json:"-"`
-	committedTx               map[string]uint64  `json:"-"`
-	transactionGen            uint64             `json:"-"`
-	transactionNamespaceReady bool               `json:"-"`
+	transactionOnce         sync.Once                            `json:"-"`
+	transactionMu           sync.RWMutex                         `json:"-"`
+	transactionLogKeyOpened string                               `json:"-"`
+	transactionLog          PersistenceLogfile                   `json:"-"`
+	committedTx             map[string]uint64                    `json:"-"`
+	catalogDecisions        map[string]*catalogDecisionRecord    `json:"-"`
+	catalogParticipants     map[string]*catalogParticipantRecord `json:"-"`
+	catalogProofVersion     atomic.Uint64                        `json:"-"`
+	transactionGen          uint64                               `json:"-"`
+	// Nontransactional sequence authority shares the database WAL and mutex.
+	sequences                 map[string]int64               `json:"-"`
+	sequenceFailure           error                          `json:"-"`
+	tableAllocators           map[string]tableAllocatorState `json:"-"`
+	allocatorFailure          atomic.Pointer[error]          `json:"-"`
+	transactionNamespaceReady bool                           `json:"-"`
 
 	// lazy-loading/shared-resource state (not serialized)
 	srState SharedState `json:"-"`
@@ -99,9 +118,10 @@ type database struct {
 	// catalog is this database's system_schema partition. catalogMu orders
 	// catalog generations; it is taken after schemalock. Catalog rows are the
 	// definition authority; runtime metadata is never refreshed into them.
-	catalogBootstrap sync.Once       `json:"-"`
-	catalogMu        sync.Mutex      `json:"-"`
-	catalog          databaseCatalog `json:"-"`
+	catalogBootstrap   sync.Once       `json:"-"`
+	catalogMu          sync.Mutex      `json:"-"`
+	catalog            databaseCatalog `json:"-"`
+	schemaInitializing atomic.Bool     `json:"-"`
 }
 
 // blobRefLock occupies one cache line so unrelated hash stripes do not
@@ -159,25 +179,51 @@ func (db *database) initializeTransactionLog() {
 			// WAL. Preserve its existing commit authority without rewriting it.
 			_, legacy, handle := db.persistence.ReplayLog(transactionLogName, false)
 			for entry := range legacy {
-				if commit, ok := entry.(LogEntryCommit); ok && commit.txID != "" {
-					committed[commit.txID] = 0
+				if err := db.acceptDatabaseWALFrame(entry, committed, 0); err != nil {
+					panic(err)
 				}
 			}
 			handle.Close()
 		}
-		_, entries, logfile := db.persistence.ReplayLog(db.transactionLogKey(), false)
+		openedKey := db.transactionLogKey()
+		_, entries, logfile := db.persistence.ReplayLog(openedKey, false)
 		for entry := range entries {
-			commit, ok := entry.(LogEntryCommit)
-			if !ok || commit.txID == "" {
-				panic("invalid entry in transaction commit log")
+			if err := db.acceptDatabaseWALFrame(entry, committed, 0); err != nil {
+				panic(err)
 			}
-			committed[commit.txID] = 0
 		}
 		db.transactionMu.Lock()
 		db.committedTx = committed
 		db.transactionLog = logfile
+		db.transactionLogKeyOpened = openedKey
 		db.transactionMu.Unlock()
 	})
+	// A database can be opened before the native cluster runtime starts. Its
+	// pre-runtime handle must never keep writing the shared legacy stream once
+	// installations have independent row-commit authority. In particular it may
+	// otherwise overwrite a catalog envelope appended by the schema owner.
+	db.transactionMu.Lock()
+	defer db.transactionMu.Unlock()
+	key := db.transactionLogKey()
+	if db.transactionLogKeyOpened == key {
+		return
+	}
+	_, entries, logfile := db.persistence.ReplayLog(key, false)
+	for entry := range entries {
+		if err := db.acceptDatabaseWALFrame(entry, db.committedTx, db.transactionGen); err != nil {
+			logfile.Close()
+			panic(err)
+		}
+	}
+	old := db.transactionLog
+	db.transactionLog = logfile
+	db.transactionLogKeyOpened = key
+	for _, t := range db.tables.GetAll() {
+		db.restoreTableAllocator(t)
+	}
+	if old != nil {
+		old.Close()
+	}
 }
 
 func (db *database) transactionCommitted(txID string) bool {
@@ -187,7 +233,27 @@ func (db *database) transactionCommitted(txID string) bool {
 	db.initializeTransactionLog()
 	db.transactionMu.RLock()
 	_, committed := db.committedTx[txID]
+	participant := db.catalogParticipants[txID]
+	var catalogProofs []*catalogDecisionRecord
+	if !committed {
+		for _, record := range db.catalogDecisions {
+			if record.Transaction == txID && record.Incarnation == db.incarnationID() {
+				catalogProofs = append(catalogProofs, record)
+			}
+		}
+	}
 	db.transactionMu.RUnlock()
+	if participant != nil {
+		return db.catalogParticipantCommitted(participant)
+	}
+	if !committed && len(catalogProofs) != 0 {
+		for _, proof := range catalogProofs {
+			if readDistributedDecision(db.persistence, proof.authorityID()) {
+				return true
+			}
+		}
+		return false
+	}
 	if !committed {
 		if engine := nativeCommitDecisionBackend(); engine != nil {
 			return readDistributedDecision(engine, txID)
@@ -204,6 +270,15 @@ func (db *database) commitTransaction(txID string, durable bool) error {
 	db.transactionMu.Lock()
 	defer db.transactionMu.Unlock()
 	if _, exists := db.committedTx[txID]; exists {
+		// A checkpoint may require SAFE authority after this decision was
+		// recorded with LOGGED durability. An accepted marker also survives
+		// an ambiguous prior flush in memory; a SAFE retry must join the
+		// actual persistence barrier rather than merely find that marker.
+		if durable {
+			if err := persistenceCall(func() { db.transactionLog.Flush(true) }); err != nil {
+				return markCommitOutcomeUnknown(err)
+			}
+		}
 		return nil
 	}
 	if durable && !db.transactionNamespaceReady {
@@ -243,10 +318,17 @@ func (db *database) compactTransactionLog(cutoff uint64) {
 	if sharedClusterDatabase(db.Name) {
 		return
 	}
+	roots, independent := db.independentRecoveryTopology()
+	if !independent {
+		return
+	}
 
 	db.initializeTransactionLog()
 	db.transactionMu.Lock()
 	defer db.transactionMu.Unlock()
+	if !db.recoveryTopologyStillIndependent(roots) {
+		return
+	}
 
 	// Usually only the small set committed while the rebuild was running is
 	// retained. Do not reserve capacity for the much larger obsolete set.
@@ -263,6 +345,16 @@ func (db *database) compactTransactionLog(cutoff uint64) {
 		entries[i] = LogEntryCommit{txID: txID}
 		retained[txID] = db.committedTx[txID]
 	}
+
+	// Catalog preparations remain their own native recovery proof. A row-WAL
+	// compaction cutoff alone cannot prove the matching schema checkpoint, so
+	// preserve these immutable envelopes across this existing log replacement.
+	for _, record := range db.catalogDecisions {
+		entries = append(entries, LogEntryCommit{txID: record.encoded})
+	}
+	entries = append(entries, db.catalogParticipantFrames()...)
+	entries = append(entries, db.sequenceLogEntries()...)
+	entries = append(entries, db.tableAllocatorLogEntries()...)
 
 	// Committers share transactionMu, so nobody can append between this
 	// barrier and publishing the replacement log.
@@ -293,15 +385,42 @@ type rebuildDatabaseResult struct {
 }
 
 type replacedShardGeneration struct {
-	shard   *storageShard
-	drained <-chan struct{}
+	shard        *storageShard
+	drained      <-chan struct{}
+	dependencies []<-chan struct{}
+}
+
+func (generation replacedShardGeneration) ready() bool {
+	select {
+	case <-generation.drained:
+	default:
+		return false
+	}
+	for _, dependency := range generation.dependencies {
+		select {
+		case <-dependency:
+		default:
+			return false
+		}
+	}
+	return !generation.shard.persistenceInUse()
+}
+
+func (generation replacedShardGeneration) wait() {
+	<-generation.drained
+	for _, dependency := range generation.dependencies {
+		<-dependency
+	}
+	if err := generation.shard.t.waitForShardDrain(context.Background(), generation.shard.persistenceInUse); err != nil {
+		panic(err)
+	}
 }
 
 func cleanupReplacedShardGenerations(replaced []replacedShardGeneration, context string) []string {
 	cleanup := func() []string {
 		var errors []string
 		for _, generation := range replaced {
-			<-generation.drained
+			generation.wait()
 			if err := func() (err error) {
 				defer func() {
 					err = recoverAsError("cleanup failed for " + context + " shard " + generation.shard.uuid.String())
@@ -315,17 +434,17 @@ func cleanupReplacedShardGenerations(replaced []replacedShardGeneration, context
 		return errors
 	}
 
+	deferCleanup := false
 	for _, generation := range replaced {
-		select {
-		case <-generation.drained:
-		default:
-			go func() {
-				for _, err := range cleanup() {
-					fmt.Println("error:", err)
-				}
-			}()
-			return nil
-		}
+		deferCleanup = deferCleanup || !generation.ready()
+	}
+	if deferCleanup {
+		go func() {
+			for _, err := range cleanup() {
+				fmt.Println("error:", err)
+			}
+		}()
+		return nil
 	}
 	return cleanup()
 }
@@ -364,29 +483,39 @@ func normalizeTempLookupName(dbName string, name string) string {
 
 // Custom JSON to persist private tables field
 func (d *database) MarshalJSON() ([]byte, error) {
+	return d.marshalSchema(false)
+}
+
+// marshalSchema distinguishes durable declarations from the live schema owned
+// by native coherence. Runtime-only relations use the ordinary table catalog.
+func (d *database) marshalSchema(live bool) ([]byte, error) {
 	type persist struct {
-		Name        string                                     `json:"name"`
-		Incarnation string                                     `json:"incarnation,omitempty"`
-		Tables      *NonLockingReadMap.ReadMap[string, *table] `json:"tables"`
-		Procedures  []*ProcedureDescription                    `json:"procedures,omitempty"`
+		Name           string                  `json:"name"`
+		Incarnation    string                  `json:"incarnation,omitempty"`
+		CatalogVersion uint64                  `json:"catalog_version,omitempty"`
+		Tables         map[string]*table       `json:"tables"`
+		Procedures     []*ProcedureDescription `json:"procedures,omitempty"`
 	}
 	definitions := make([]*ProcedureDescription, 0)
 	if d.procedures != nil {
-		for _, definition := range d.procedures.GetAll() {
-			definitions = append(definitions, definition)
-		}
-	}
-	sort.Slice(definitions, func(i, j int) bool { return definitions[i].Name < definitions[j].Name })
-	tables := d.tables
-	if sharedClusterDatabase(d.Name) {
-		tables = NonLockingReadMap.NewReadMap[string, *table]()
-		for _, table := range d.tables.GetAll() {
-			if !table.isEphemeralQueryTable() {
-				tables.Set(table.Name, table)
+		for _, stored := range d.procedures.GetAll() {
+			if definition := d.visibleProcedure(stored.Name, nil); definition != nil {
+				definitions = append(definitions, definition)
 			}
 		}
 	}
-	return json.Marshal(persist{Name: d.Name, Incarnation: d.Incarnation, Tables: tables, Procedures: definitions})
+	sort.Slice(definitions, func(i, j int) bool { return definitions[i].Name < definitions[j].Name })
+	// This is a private serialization view, not a concurrently published catalog.
+	// ReadMap.Set copies its complete directory for every insertion; rebuilding a
+	// filtered ReadMap here makes each schema snapshot quadratic in table count.
+	allTables := d.tables.GetAll()
+	tables := make(map[string]*table, len(allTables))
+	for _, table := range allTables {
+		if !table.droppedAt(d.catalogView().version) && (live || (!table.Ephemeral && table.committedAt(d.catalogView().version))) && (!sharedClusterDatabase(d.Name) || !table.isEphemeralQueryTable()) {
+			tables[table.Name] = table
+		}
+	}
+	return json.Marshal(persist{Name: d.Name, Incarnation: d.incarnationID(), Tables: tables, Procedures: definitions, CatalogVersion: d.catalogView().version})
 }
 
 // marshalSchemaSnapshot retains the readable schema encoding without passing
@@ -406,10 +535,11 @@ func (d *database) marshalSchemaSnapshot() ([]byte, error) {
 
 func (d *database) UnmarshalJSON(data []byte) error {
 	type persist struct {
-		Name        string                                     `json:"name"`
-		Incarnation string                                     `json:"incarnation,omitempty"`
-		Tables      *NonLockingReadMap.ReadMap[string, *table] `json:"tables"`
-		Procedures  []*ProcedureDescription                    `json:"procedures,omitempty"`
+		Name           string                                     `json:"name"`
+		Incarnation    string                                     `json:"incarnation,omitempty"`
+		CatalogVersion uint64                                     `json:"catalog_version,omitempty"`
+		Tables         *NonLockingReadMap.ReadMap[string, *table] `json:"tables"`
+		Procedures     []*ProcedureDescription                    `json:"procedures,omitempty"`
 	}
 	var p persist
 	if err := json.Unmarshal(data, &p); err != nil {
@@ -417,21 +547,56 @@ func (d *database) UnmarshalJSON(data []byte) error {
 	}
 	d.Name = p.Name
 	if p.Incarnation != "" {
-		if id, err := uuid.Parse(p.Incarnation); err != nil || id == uuid.Nil {
-			return fmt.Errorf("invalid persisted database incarnation")
+		if _, err := uuid.Parse(p.Incarnation); err != nil {
+			return fmt.Errorf("invalid database incarnation")
+		}
+		d.incarnation.Store(&p.Incarnation)
+	}
+	d.catalogVersion = p.CatalogVersion
+	if d.tables != nil {
+		for _, t := range d.tables.GetAll() {
+			t.releaseStatementTriggerMemory(d)
 		}
 	}
 	d.Incarnation = p.Incarnation
 	d.tables = p.Tables
+	if d.procedures != nil {
+		for _, definition := range d.procedures.GetAll() {
+			definition.releaseSourceMemory(d)
+		}
+	}
 	d.procedures = NonLockingReadMap.NewReadMap[string, *ProcedureDescription]()
 	for _, definition := range p.Procedures {
 		if definition == nil || definition.Name == "" || definition.Language == "" || definition.Source == "" || d.procedures.Get(definition.Name) != nil {
 			return fmt.Errorf("invalid stored procedure source definition")
 		}
+		if err := definition.initializeSourceMemory(); err != nil {
+			return err
+		}
+		definition.retainSourceMemory(d)
 		d.procedures.Set(definition.Name, definition)
 	}
 	if d.tables == nil {
 		d.tables = NonLockingReadMap.NewReadMap[string, *table]()
+	}
+	if err := d.validateStoredStatementTriggers(); err != nil {
+		return err
+	}
+	for _, table := range d.tables.GetAll() {
+		if table.Allocator != nil {
+			if err := table.Allocator.validate(); err != nil {
+				return err
+			}
+			if table.Allocator.Table != table.RuntimeIdentity {
+				return fmt.Errorf("table allocator schema identity mismatch")
+			}
+			table.allocator.Store(table.Allocator)
+		}
+		if err := table.validateSystemCleanupFormats(); err != nil {
+			return err
+		}
+		table.retainStatementTriggerMemory(d)
+		table.refreshTriggerMemoryLocked()
 	}
 	return nil
 }
@@ -448,6 +613,10 @@ type databaseDirectory struct {
 func (d *databaseDirectory) Set(name string, db *database) *database {
 	d.namespaceMu.Lock()
 	defer d.namespaceMu.Unlock()
+	if current := d.ReadMap.Get(name); current != nil && current != db &&
+		(current.localCatalogPins.Load() != 0 || current.localCatalogMaintenance.Load() != 0) {
+		panic("native database has pending declarations or maintenance; retry replacement")
+	}
 	previous := d.ReadMap.Set(name, db)
 	d.publishNames()
 	return previous
@@ -456,6 +625,12 @@ func (d *databaseDirectory) Set(name string, db *database) *database {
 func (d *databaseDirectory) Remove(name string) *database {
 	d.namespaceMu.Lock()
 	defer d.namespaceMu.Unlock()
+	if current := d.ReadMap.Get(name); current != nil && current.localCatalogPins.Load() != 0 {
+		panic("native database has pending declarations; retry removal")
+	}
+	if current := d.ReadMap.Get(name); current != nil && current.localCatalogMaintenance.Load() > 1 {
+		panic("native database has concurrent maintenance; retry removal")
+	}
 	previous := d.ReadMap.Remove(name)
 	d.publishNames()
 	return previous
@@ -501,29 +676,51 @@ func Rebuild(all bool, repartition bool) string {
 	return rebuildDatabases(all, repartition, false)
 }
 
+type tableRebuildResult struct {
+	duration string
+	complete bool
+	err      error
+}
+
 // RebuildTable compacts only the table referenced by tbl. It uses the same
 // publication, schema-save and deferred old-shard cleanup path as a global
 // rebuild without touching unrelated tables or databases.
-func RebuildTable(tbl *table, all bool, repartition bool) string {
+func RebuildTable(tbl *table, all bool, repartition bool, tx *TxContext) tableRebuildResult {
 	start := time.Now()
+	if tbl != nil && tbl.schema != nil && !tbl.committedAt(tbl.schema.catalogView().version) {
+		panic("unpublished native table cannot be rebuilt")
+	}
 	if tbl == nil || tbl.schema == nil || tbl.schema.tables.Get(tbl.Name) != tbl {
 		panic("cannot rebuild a stale table handle")
 	}
-
-	if tbl.schema == systemSchemaDB {
-		// system_schema partitions are memory shards owned by their databases'
-		// catalogs, which compact them after each change; there is no storage
-		// generation, blob store or schema.json to rebuild here.
-		return fmt.Sprint(time.Since(start))
+	tbl.requireCatalogDataVisibility(tx)
+	// A declaration may retain this table's physical-layout owner until the
+	// original decision. Do not wait for a DDL owner held by this same caller.
+	if tx != nil {
+		if tx.transactionState == nil {
+			panic("table rebuild requires an actual native transaction")
+		}
+		// A DROP's lifecycle resource survives savepoint rewind. This bounded
+		// maintenance profile does not borrow that resource or read-lock it twice.
+		scope := tx.resourceScope()
+		scope.mu.Lock()
+		retainedLifecycle := scope.entries[tableDropLifecycleResourceKey] != nil
+		scope.mu.Unlock()
+		if retainedLifecycle || tx.retainedColumnDDL(tbl) {
+			return tableRebuildResult{err: fmt.Errorf("rebuild cannot consume pending physical declaration ownership")}
+		}
+		// A concurrent same-owner constructor may acquire its lifecycle after
+		// the check above. Fail before waiting behind a lifecycle writer instead
+		// of recursively waiting on that original transaction's read capability.
+		if !tbl.schema.persistenceLifecycle.TryRLock() {
+			return tableRebuildResult{err: fmt.Errorf("table rebuild storage is busy; retry maintenance")}
+		}
+	} else {
+		tbl.schema.persistenceLifecycle.RLock()
 	}
-	if !tbl.isEphemeralQueryTable() {
-		tbl.schema.definitionMu.RLock()
-		defer tbl.schema.definitionMu.RUnlock()
-	}
-	tbl.schema.persistenceLifecycle.RLock()
 	defer tbl.schema.persistenceLifecycle.RUnlock()
-	result := tbl.schema.rebuildWithLifecycle(all, repartition, true, tbl)
-	if r := replication.Load(); !tbl.RuntimeOnly && r != nil && !r.master && validReplicaDatabase(tbl.schema.Name) {
+	result := tbl.schema.rebuildWithLifecycle(all, repartition, true, tx, tbl)
+	if r := replication.Load(); r != nil && !r.master && validReplicaDatabase(tbl.schema.Name) {
 		defer func() { go replicationCheckpoint(tbl.schema.Name, "") }()
 	}
 	errs := append([]string(nil), result.errors...)
@@ -544,9 +741,9 @@ func RebuildTable(tbl *table, all bool, repartition bool) string {
 
 	duration := fmt.Sprint(time.Since(start))
 	if len(errs) == 0 {
-		return duration
+		return tableRebuildResult{duration: duration, complete: result.complete}
 	}
-	return duration + " errors: " + strings.Join(errs, " | ")
+	return tableRebuildResult{duration: duration, err: fmt.Errorf("%s", strings.Join(errs, " | "))}
 }
 
 func rebuildDatabases(all bool, repartition bool, includeEphemeral bool) string {
@@ -583,7 +780,7 @@ func rebuildDatabaseAndCompact(db *database, all bool, repartition bool, include
 	}(); err != nil {
 		return []string{err.Error()}, false
 	}
-	result := db.rebuildWithLifecycle(all, repartition, includeEphemeral)
+	result := db.rebuildWithLifecycle(all, repartition, includeEphemeral, nil)
 	if r := replication.Load(); r != nil && !r.master && validReplicaDatabase(db.Name) {
 		defer func() { go replicationCheckpoint(db.Name, "") }()
 	}
@@ -635,6 +832,7 @@ func UnloadDatabases() {
 // createPersistenceFromConfig creates a PersistenceEngine by looking up the
 // "backend" field in the JSON config and dispatching to the registered factory.
 func createPersistenceFromConfig(dbName string, raw json.RawMessage) PersistenceEngine {
+	requireDatabaseName(dbName)
 	var header struct {
 		Backend string `json:"backend"`
 	}
@@ -660,48 +858,87 @@ func LoadDatabases() {
 		}
 	}
 	InitSettings()
-	// enumerate dbs; do not load schemas/shards yet (lazy-load on demand)
-	entries, _ := os.ReadDir(Basepath)
+	// Explicit backend configuration owns its physical namespace. Inventory all
+	// claims before recovery/publication: otherwise an automatically discovered
+	// directory can become a second database with an independent stale schema.
+	// Schemas and shards remain lazy; only unpublished backend handles are built.
+	entries, err := os.ReadDir(Basepath)
+	if err != nil && !os.IsNotExist(err) {
+		raisePersistenceFailure("filesystem", Basepath, "database.discover", err)
+	}
 	configured := make(map[string]bool)
-	for _, entry := range entries {
-		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".json") && entry.Name() != "settings.json" {
-			configured[strings.TrimSuffix(entry.Name(), ".json")] = true
+	owners := make(map[string]string)
+	selected := make([]*database, 0, len(entries))
+	selectDatabase := func(name string, persistence PersistenceEngine) {
+		identity := persistence.StorageIdentity()
+		if owner, exists := owners[identity]; exists {
+			panic(fmt.Sprintf("database storage namespace is claimed by both %s and %s", owner, name))
 		}
+		owners[identity] = name
+		db := newDatabase()
+		db.Name = name
+		db.persistence = persistence
+		db.srState = COLD
+		selected = append(selected, db)
 	}
 	for _, entry := range entries {
-		if entry.IsDir() && !configured[entry.Name()] {
-			db := newDatabase()
-			db.Name = entry.Name()
-			db.persistence = instrumentPersistence(entry.Name(), &FileStorage{path: Basepath + "/" + entry.Name() + "/"})
-			db.srState = COLD
-			if !sharedClusterDatabase(db.Name) {
-				db.recoverAbandonedBlobWrites()
-			}
-			databases.Set(db.Name, db)
-		} else if strings.HasSuffix(entry.Name(), ".json") && entry.Name() != "settings.json" {
-			// Backend configuration file (e.g., Ceph, S3)
-			dbName := strings.TrimSuffix(entry.Name(), ".json")
-			configPath := Basepath + "/" + entry.Name()
-			configData, err := os.ReadFile(configPath)
-			if err != nil {
-				fmt.Println("error: failed to read backend config", configPath, ":", err)
-				continue
-			}
-			persistence := createPersistenceFromConfig(dbName, json.RawMessage(configData))
-			if persistence == nil {
-				fmt.Println("error: unknown or invalid backend in", configPath)
-				continue
-			}
-			fmt.Println("loading database", dbName, "from backend config", configPath)
-			db := newDatabase()
-			db.Name = dbName
-			db.persistence = persistence
-			db.srState = COLD
-			if !sharedClusterDatabase(db.Name) {
-				db.recoverAbandonedBlobWrites()
-			}
-			databases.Set(db.Name, db)
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") || entry.Name() == "settings.json" {
+			continue
 		}
+		name := strings.TrimSuffix(entry.Name(), ".json")
+		if !validDatabaseName(name) {
+			fmt.Println("ignoring invalid database storage component")
+			continue
+		}
+		configPath := Basepath + "/" + entry.Name()
+		configData, err := os.ReadFile(configPath)
+		if err != nil {
+			raisePersistenceFailure("filesystem", name, "database.config.read", err)
+		}
+		// Other producers may retain ordinary JSON metadata in the root.
+		// Only an object declaring a backend claims a database namespace.
+		var descriptor struct {
+			Backend json.RawMessage `json:"backend"`
+		}
+		if err := json.Unmarshal(configData, &descriptor); err != nil {
+			if _, nonObject := err.(*json.UnmarshalTypeError); nonObject {
+				continue
+			}
+			panic(fmt.Errorf("invalid database storage JSON %s: %w", configPath, err))
+		}
+		if len(descriptor.Backend) == 0 {
+			continue
+		}
+		configured[name] = true
+		persistence := createPersistenceFromConfig(name, json.RawMessage(configData))
+		if persistence == nil {
+			panic("unknown or invalid database backend configuration: " + configPath)
+		}
+		selectDatabase(name, persistence)
+		fmt.Println("loading database", name, "from backend config", configPath)
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || configured[entry.Name()] {
+			continue
+		}
+		name := entry.Name()
+		if !validDatabaseName(name) {
+			fmt.Println("ignoring invalid database storage component")
+			continue
+		}
+		persistence := instrumentPersistence(name, (&FileFactory{Basepath: Basepath}).CreateDatabase(name))
+		if owner, exists := owners[persistence.StorageIdentity()]; exists && configured[owner] {
+			// This directory is the configured database's actual storage, not
+			// another logical database. Never give it a second cleanup owner.
+			continue
+		}
+		selectDatabase(name, persistence)
+	}
+	for _, db := range selected {
+		if !sharedClusterDatabase(db.Name) {
+			db.recoverAbandonedBlobWrites()
+		}
+		databases.Set(db.Name, db)
 	}
 
 	// Register database keys only. The first selected catalog scan opens
@@ -722,10 +959,11 @@ func (db *database) writeSchema(jsonbytes []byte, durable bool) {
 	db.persistence.WriteSchema(jsonbytes)
 }
 
+// The native checkpoint queue orders captured schema snapshots by sequence.
+// Its condition publishes each accepted completion/failure under saveMu.
+// Caller holds saveMu; the condition belongs to this checkpoint queue.
 func (db *database) getSaveCond() *sync.Cond {
-	db.saveCondOnce.Do(func() {
-		db.saveCond = sync.NewCond(&db.saveMu)
-	})
+	db.saveCondOnce.Do(func() { db.saveCond = sync.NewCond(&db.saveMu) })
 	return db.saveCond
 }
 
@@ -914,93 +1152,79 @@ func (db *database) ensureLoaded() {
 // initializeSchemaSnapshot owns the unpublished database behind loadOnce.
 // A non-nil document is an accepted peer handover; nil opens the local anchor.
 func (db *database) initializeSchemaSnapshot(document []byte, catalogSnapshot bool) []byte {
-	defer db.publishTableNamesLocked()
 	db.initializeTransactionLog()
 	if db.srState != COLD {
 		return nil
 	}
-	jsonbytes := document
-	if jsonbytes == nil {
-		jsonbytes = db.persistence.ReadSchema()
+	db.schemaInitializing.Store(true)
+	defer db.schemaInitializing.Store(false)
+	defer db.publishTableNamesLocked()
+	raw := document
+	if raw == nil {
+		raw = db.persistence.ReadSchema()
 	}
-	if len(jsonbytes) == 0 {
-		// fresh/empty database
+	if len(raw) == 0 {
 		db.tables = NonLockingReadMap.NewReadMap[string, *table]()
 		db.srState = SHARED
 		return nil
 	}
-	if document != nil && readCatalogRoot(document) == nil {
-		// A cold cluster receiver initializes from the owner's accepted schema
-		// handover, rather than opening a foreign node's anchor/root first.
-		// This is an explicit protocol publication, never a JSON fallback for
-		// an unreadable locally authoritative root.
-		db.catalogBootstrap.Do(func() {})
-		systemSchema()
-		rows := catalogRowsFromDocument(jsonbytes)
-		var live [catalogRelationCount]*storageShard
-		var fingerprints [catalogRelationCount][32]byte
-		for i := range catalogRelations {
-			live[i] = newCatalogShard(db, catalogRelationID(i), rows[i])
-			fingerprints[i] = catalogFingerprint(catalogRelationID(i), rows[i])
-		}
-		db.catalogMu.Lock()
-		db.catalog.live, db.catalog.liveFP = live, fingerprints
-		db.catalog.liveVersion.Add(1)
-		publishCatalogShards(db.Name, &live)
-		db.catalogMu.Unlock()
-		jsonbytes = catalogDocumentFromRows(db.Name, &rows)
-	} else {
+	root := readCatalogRoot(raw)
+	if root != nil {
 		if catalogSnapshot {
 			db.catalogBootstrap.Do(func() {})
 		} else {
-			db.bootstrapCatalog(jsonbytes)
+			db.bootstrapCatalog(raw)
 		}
-		// The system_schema catalog takes precedence over the legacy document
-		// stored next to its root. A recognized root must be readable.
-		if root := readCatalogRoot(jsonbytes); root != nil {
-			if document, err := db.loadCatalogDocument(root, catalogSnapshot); err == nil {
-				jsonbytes = document
-			} else {
-				panic(fmt.Errorf("authoritative catalog of database %s is unreadable: %w", db.Name, err))
-			}
+		loaded, err := db.loadCatalogDocument(root, catalogSnapshot)
+		if err != nil {
+			panic(fmt.Errorf("authoritative catalog of database %s is unreadable: %w", db.Name, err))
 		}
-		// Legacy import occurs once, before runtime definitions are materialized.
-		if db.catalog.live[0] == nil {
-			rows := catalogRowsFromDocument(jsonbytes)
-			db.editCatalogLocked(nil, &rows, catalogAllRelations, nil)
-		}
+		raw = loaded
 	}
-
-	tmp := new(database)
-	if err := json.Unmarshal(jsonbytes, tmp); err != nil {
+	// The original required native decision/participant readers run before any
+	// legacy checkpoint may become a new relational catalog root. Importing only
+	// schema.json would discard accepted decisions after that checkpoint.
+	expectedName := db.Name
+	if err := json.Unmarshal(raw, db); err != nil {
 		panic(err)
 	}
-	db.tables = tmp.tables
-	db.Incarnation = tmp.Incarnation
-	db.procedures = tmp.procedures
-	// restore back-references; do not touch on-disk columns yet
+	if db.Name != expectedName {
+		panic("catalog document belongs to another database")
+	}
+	for _, t := range db.tables.GetAll() {
+		db.initializeRecoveryColumnMetadata(t)
+	}
+	before := db.catalogVersion
+	db.recoverCatalogDecisions()
 	for _, t := range db.tables.GetAll() {
 		db.initializeTableAfterLoad(t)
 		if t.Name == ".blobs" {
 			db.blobRefState().table.Store(t)
 		}
 	}
-	// FK declarations are authoritative, while their system triggers are
-	// generated code. Rebuild that code at the persistence boundary so schema
-	// files written by older binaries cannot retain an obsolete builtin ABI.
 	rebuildFKTriggersAfterLoad(db)
+	rebuildCheckTriggersAfterLoad(db)
 	rebuildORCSelfTriggersAfterLoad(db)
+	if root == nil || root.Version < catalogFormatVersion || before != db.catalogVersion {
+		// Materialize only recovered accepted declarations. No public transaction
+		// exists at this private boot boundary and no data rows are copied.
+		recovered, err := db.marshalSchema(false)
+		if err != nil {
+			panic(err)
+		}
+		db.catalogBootstrap.Do(func() {})
+		systemSchema()
+		rows := catalogRowsFromDocument(recovered)
+		db.editCatalogLocked(nil, &rows, catalogAllRelations, nil)
+		raw = catalogDocumentFromRows(db.Name, &rows)
+	}
 	db.srState = SHARED
-	// Dot-prefixed cache tables are planner-owned and persisted only so a
-	// warm query cache can survive restart. Re-register their table-level
-	// owner after loading; durable internal tables such as .blobs remain
-	// ordinary shard-owned storage.
-	for _, table := range db.tables.GetAll() {
-		if table.isEphemeralQueryTable() {
-			registerCreatedTable(table)
+	for _, t := range db.tables.GetAll() {
+		if t.isEphemeralQueryTable() {
+			registerCreatedTable(t)
 		}
 	}
-	return jsonbytes
+	return raw
 }
 
 // initializeTableAfterLoad prepares one unpublished runtime descriptor from its
@@ -1013,6 +1237,7 @@ func (db *database) initializeTableAfterLoad(t *table) {
 		}
 	}
 	t.schema = db
+	db.restoreTableAllocator(t)
 	invalidatePersistedPlannerCodeAfterLoad(t)
 	for _, col := range t.Columns {
 		col.UpdateSanitizer()
@@ -1039,60 +1264,171 @@ func (db *database) initializeTableAfterLoad(t *table) {
 	t.restoreFilterFeedback()
 }
 
+// The registered, unpublished local load producer upgrades legacy identity
+// fields only after journal recovery. Received schemas retain their publisher's
+// identities; row access and metadata getters never allocate or persist them.
+func (db *database) initializeLocalCatalogIdentities() {
+	if databases.Get(db.Name) != db || sharedClusterDatabase(db.Name) || activeReplication(db) != nil {
+		return
+	}
+	var legacy []*table
+	for _, t := range db.tables.GetAll() {
+		if t.RuntimeIdentity == "" {
+			legacy = append(legacy, t)
+		}
+	}
+	if db.incarnationID() != "" && len(legacy) == 0 {
+		return
+	}
+	// Retain the existing metadata-maintenance capability through the durable
+	// checkpoint. Mode publication cannot race this allocation; excluded system
+	// bootstrap remains local even while replication is starting.
+	lease := db.admitLocalCatalog(true)
+	defer lease.Close()
+	previous := db.incarnation.Load()
+	var identity *string
+	if db.incarnationID() == "" {
+		value := uuid.NewString()
+		identity = &value
+		db.incarnation.Store(identity)
+	}
+	persisted := false
+	defer func() {
+		if !persisted {
+			for _, t := range legacy {
+				t.RuntimeIdentity = ""
+			}
+			if identity != nil {
+				db.incarnation.CompareAndSwap(identity, previous)
+			}
+		}
+	}()
+	for _, t := range legacy {
+		t.RuntimeIdentity = uuid.NewString()
+	}
+	db.save(nil, nil)
+	persisted = true
+}
+
+// Only the unpublished load/replay producer may initialize these descriptors.
+// No shard is loaded and no compiler, callback or database publication occurs.
+func (db *database) initializeRecoveryColumnMetadata(t *table) {
+	t.schema = db
+	t.publishColumnNamesSnapshot()
+}
+
 // publishTableNamesLocked owns schema membership (or an unpublished database).
 // Names are immutable scalar copies, not pointers to mutable table descriptors.
-func (db *database) publishTableNamesLocked() {
+func (db *database) publishTableNamesLocked(aliasViews ...map[string]map[*table]string) {
+	var aliases map[string]map[*table]string
+	if len(aliasViews) != 0 {
+		aliases = aliasViews[0]
+	}
 	names := make(map[string]string)
 	identities := make(map[string]*table)
+	exact := make(map[string]*table)
+	visible := make(map[*table]string)
+	pending := make(map[string]map[string]string)
+	pendingExact := make(map[string]map[string]*table)
 	for _, t := range db.tables.GetAll() {
 		if t.RuntimeIdentity != "" {
-			if _, exists := identities[t.RuntimeIdentity]; exists {
+			if previous := identities[t.RuntimeIdentity]; previous != nil && previous != t {
 				panic("duplicate native table generation")
 			}
 			identities[t.RuntimeIdentity] = t
 		}
-		if t.isHiddenFromShowTables() {
+		if t.isHiddenFromShowTables() || t.droppedAt(db.catalogVersion) {
 			continue
 		}
-		folded := scm.CaseFoldKey(t.Name)
-		if _, exists := names[folded]; exists {
-			names[folded] = ""
+		name := t.rawVisibleName()
+		target, exactTarget := names, exact
+		if !t.committedAt(db.catalogVersion) {
+			if renamed, found := aliases[t.CatalogDecisionID][t]; found {
+				name = renamed
+			}
+			target = pending[t.CatalogDecisionID]
+			exactTarget = pendingExact[t.CatalogDecisionID]
+			if target == nil {
+				target = make(map[string]string)
+				exactTarget = make(map[string]*table)
+				pending[t.CatalogDecisionID] = target
+				pendingExact[t.CatalogDecisionID] = exactTarget
+			}
 		} else {
-			names[folded] = t.Name
+			visible[t] = name
+		}
+		exactTarget[name] = t
+		key := scm.CaseFoldKey(name)
+		if _, exists := target[key]; exists {
+			target[key] = ""
+		} else {
+			target[key] = t.Name
 		}
 	}
+	for owner, byTable := range aliases {
+		target, exactTarget := pending[owner], pendingExact[owner]
+		if target == nil {
+			target = make(map[string]string)
+			exactTarget = make(map[string]*table)
+			pending[owner] = target
+			pendingExact[owner] = exactTarget
+		}
+		for t, name := range byTable {
+			key := scm.CaseFoldKey(name)
+			if before, found := target[key]; found && before != t.Name {
+				target[key] = ""
+			} else {
+				target[key] = t.Name
+			}
+			exactTarget[name] = t
+		}
+	}
+	db.legacyCatalog.Store(&catalogSnapshot{version: db.catalogVersion, folded: names, pending: pending, exact: exact, names: visible, pendingExact: pendingExact, pendingNames: aliases})
 	db.foldedTableNames.Store(&names)
+	db.exactTableNames.Store(&exact)
 	db.tableIdentities.Store(&identities)
 }
 
-// invalidatePersistedPlannerCodeAfterLoad drops executable code derived from a
-// physical query plan. Planner-owned CACHE tables contain no durable rows, and
-// the current createtable guard supplies their authoritative oninit callback on
-// first use. Retaining an older callback across a physical operator ABI change
-// would execute stale generated code before that guard can refresh it.
-// upgradePersistedTableCalls runs only while loading unpublished executable
-// definitions. It changes the old native table-call ABI, never SQL syntax or
-// row values. Quoted data stays opaque; the live builtin accepts only the new
-// interface. New Proc identities discard any obsolete compiled/optimizer state.
 func upgradePersistedTableCalls(value scm.Scmer) scm.Scmer {
-	bindsTable := func(params scm.Scmer) bool {
+	value = upgradePersistedBuiltinCalls(value, "table", func(items []scm.Scmer) (scm.Scmer, bool) {
+		switch len(items) {
+		case 3:
+			return scm.NewSlice([]scm.Scmer{items[0], items[1], scm.NewBool(false), items[2], scm.NewBool(false), scm.NewNil()}), true
+		case 5:
+			return scm.NewSlice(append(append([]scm.Scmer(nil), items...), scm.NewNil())), true
+		}
+		return scm.Scmer{}, false
+	})
+	return upgradePersistedBuiltinCalls(value, "recset_key_index", func(items []scm.Scmer) (scm.Scmer, bool) {
+		if len(items) == 4 {
+			return scm.NewSlice(append(append([]scm.Scmer(nil), items...), scm.NewString("join"))), true
+		}
+		return scm.Scmer{}, false
+	})
+}
+
+// Every migration uses the same lexical-binding and quoted-data boundary. An
+// old native call receives the declared canonical ABI exactly once at decode;
+// a user binding with the same spelling retains its original meaning.
+func upgradePersistedBuiltinCalls(value scm.Scmer, builtinName string, upgrade func([]scm.Scmer) (scm.Scmer, bool)) scm.Scmer {
+	bindsBuiltin := func(params scm.Scmer) bool {
 		params = params.WithoutSourceInfo()
-		if callHeadIs(params, "table") {
+		if callHeadIs(params, builtinName) {
 			return true
 		}
 		if params.IsSlice() {
 			for _, param := range params.Slice() {
-				if callHeadIs(param, "table") {
+				if callHeadIs(param, builtinName) {
 					return true
 				}
 			}
 		}
 		return false
 	}
-	var patternBindsTable func(scm.Scmer) bool
-	patternBindsTable = func(pattern scm.Scmer) bool {
+	var patternBindsBuiltin func(scm.Scmer) bool
+	patternBindsBuiltin = func(pattern scm.Scmer) bool {
 		pattern = pattern.WithoutSourceInfo()
-		if callHeadIs(pattern, "table") {
+		if callHeadIs(pattern, builtinName) {
 			return true
 		}
 		if pattern.IsSlice() {
@@ -1101,7 +1437,7 @@ func upgradePersistedTableCalls(value scm.Scmer) scm.Scmer {
 				return false // literal/reference patterns do not introduce a binding
 			}
 			for _, part := range parts {
-				if patternBindsTable(part) {
+				if patternBindsBuiltin(part) {
 					return true
 				}
 			}
@@ -1138,11 +1474,11 @@ func upgradePersistedTableCalls(value scm.Scmer) scm.Scmer {
 		}
 		if value.IsProc() {
 			proc := value.Proc()
-			if bindsTable(proc.Params) {
+			if bindsBuiltin(proc.Params) {
 				return value, scope
 			}
 			if proc.En != nil {
-				if owner := proc.En.FindRead(scm.Symbol("table")); owner != nil && owner.Vars[scm.Symbol("table")] != scm.Globalenv.Vars[scm.Symbol("table")] {
+				if owner := proc.En.FindRead(scm.Symbol(builtinName)); owner != nil && owner.Vars[scm.Symbol(builtinName)] != scm.Globalenv.Vars[scm.Symbol(builtinName)] {
 					return value, scope // retained lexical capture, not the builtin
 				}
 			}
@@ -1172,22 +1508,22 @@ func upgradePersistedTableCalls(value scm.Scmer) scm.Scmer {
 		bound := scope
 		switch {
 		case len(items) == 3 && callHeadIs(items[0], "lambda"):
-			if !bindsTable(items[1]) {
+			if !bindsBuiltin(items[1]) {
 				body, _ := restore(items[2], scope)
 				replace(2, body)
 			}
 		case len(items) == 3 && (callHeadIs(items[0], "define") || callHeadIs(items[0], "set")):
-			declaresTable := callHeadIs(items[1], "table")
+			declaresBuiltin := callHeadIs(items[1], builtinName)
 			initializer := items[2].WithoutSourceInfo()
 			recursive := initializer.IsProc() || (initializer.IsSlice() && len(initializer.Slice()) > 0 && callHeadIs(initializer.Slice()[0], "lambda"))
 			initialScope := scope
-			if declaresTable && recursive {
+			if declaresBuiltin && recursive {
 				initialScope = local
 			}
 			rewritten, next := restore(items[2], initialScope)
 			replace(2, rewritten)
 			bound = next
-			if declaresTable {
+			if declaresBuiltin {
 				bound = local
 			}
 		case callHeadIs(items[0], "if"):
@@ -1246,7 +1582,7 @@ func upgradePersistedTableCalls(value scm.Scmer) scm.Scmer {
 				if i+1 < len(items) {
 					body = i + 1
 					replace(i, restorePattern(items[i]))
-					if patternBindsTable(items[i]) {
+					if patternBindsBuiltin(items[i]) {
 						branchScope = local
 					}
 				}
@@ -1263,26 +1599,17 @@ func upgradePersistedTableCalls(value scm.Scmer) scm.Scmer {
 				bound = scope // declarations in this nested scope do not escape
 			}
 		}
-		// A historical constructor additionally carried a nil native transaction.
-		// Only remove that inert argument. Never discard a dynamic transaction
-		// expression or reinterpret generation-attested native table addresses.
-		if len(items) == 6 && callHeadIs(items[0], "table") && items[5].IsNil() {
-			if scope == conditional {
-				panic("cannot upgrade a table call after conditional rebinding; update the stored definition explicitly")
-			}
+		if callHeadIs(items[0], builtinName) {
+			candidate := items
 			if replacement != nil {
-				items = replacement
+				candidate = replacement
 			}
-			return scm.NewSlice(append([]scm.Scmer(nil), items[:5]...)), bound
-		}
-		if len(items) == 3 && callHeadIs(items[0], "table") {
-			if scope == conditional {
-				panic("cannot upgrade a table call after conditional rebinding; update the stored definition explicitly")
+			if rewritten, changed := upgrade(candidate); changed {
+				if scope == conditional {
+					panic("cannot upgrade a native call after conditional rebinding; update the stored definition explicitly")
+				}
+				return rewritten, bound
 			}
-			if replacement != nil {
-				items = replacement
-			}
-			return scm.NewSlice([]scm.Scmer{items[0], items[1], scm.NewBool(false), items[2], scm.NewBool(false)}), bound
 		}
 		if replacement != nil {
 			return scm.NewSlice(replacement), bound
@@ -1381,6 +1708,13 @@ func invalidatePersistedPlannerCodeAfterLoad(t *table) {
 	}
 	for i := range t.Triggers {
 		trigger := &t.Triggers[i]
+		trigger.initialFKFootprint = nil
+		if trigger.Timing.isStatement() {
+			continue // a new source recipe has no predecessor executable ABI
+		}
+		if t.regenerateORCTriggerAfterLoad(trigger) {
+			continue
+		}
 		trigger.Func = upgradePersistedTableCalls(trigger.Func)
 		restorePlannerLifecycleTransaction(trigger)
 		if trigger.Language == "scheme" && trigger.Source != "" {
@@ -1390,6 +1724,9 @@ func invalidatePersistedPlannerCodeAfterLoad(t *table) {
 			}
 		}
 	}
+	// Loading has exclusive ownership before table publication; optional finite
+	// FK descriptors are regenerated later by the authoritative FK loader.
+	t.refreshTriggerMemoryLocked()
 	if t.isEphemeralQueryTable() {
 		t.OnInit.Store(nil)
 	}
@@ -1427,6 +1764,14 @@ func (db *database) GetRead(tx *TxContext) ReadAccess {
 	return ReadAccess{}
 }
 func (db *database) GetWrite(tx *TxContext) WriteAccess {
+	// A schema writer retains this exact database's native publication/MOSI
+	// access until its original decision and completion drain. Nested DDL,
+	// accepted export and undo borrow it; their Release must not close it.
+	// The placeholder lease has no published access and still takes the full
+	// acquisition path below, including all failure/cancellation cleanup.
+	if lease := tx.schemaLease(db); lease != nil && lease.db == db && lease.write && lease.access.Load() != nil {
+		return WriteAccess{}
+	}
 	var release func()
 	ready := false
 	defer func() {
@@ -1434,34 +1779,40 @@ func (db *database) GetWrite(tx *TxContext) WriteAccess {
 			release()
 		}
 	}()
-	if r := activeReplication(db); r != nil && validReplicaDatabase(db.Name) {
-		_, release, _ = r.writeResource(mosiResource{Database: db.Name}, tx, true)
+	for {
+		adapter := effectiveSchemaReplication(db)
+		if adapter != nil {
+			_, release, _ = adapter.writeResource(mosiResource{Database: db.Name}, tx, true)
+		}
+		db.catalogPublicationMu.Lock()
+		nativeRelease := release
+		release = func() {
+			db.catalogPublicationMu.Unlock()
+			if nativeRelease != nil {
+				nativeRelease()
+			}
+		}
+		// Mode publishers take this native catalog owner before changing the
+		// effective adapter. Retry its acquisition only after releasing BOTH
+		// local publication and the previous MOSI capability, outside all locks.
+		// A configured-but-starting adapter panics through the owned defer.
+		if effectiveSchemaReplication(db) != adapter {
+			oldRelease := release
+			release = nil
+			oldRelease()
+			continue
+		}
+		db.ensureLoaded()
+		ready = true
+		return WriteAccess{release: release}
 	}
-	db.ensureLoaded()
-	ready = true
-	return WriteAccess{release: release}
 }
 
 // helper to fetch a table with lazy db load
 func (db *database) GetTable(name string, ignoreCase ...bool) *table {
-	db.ensureLoaded()
-	if len(ignoreCase) != 0 && ignoreCase[0] {
-		names := db.foldedTableNames.Load()
-		if names == nil {
-			return nil
-		}
-		canonical, exists := (*names)[scm.CaseFoldKey(name)]
-		if !exists {
-			return nil
-		}
-		if canonical == "" {
-			panic("ambiguous table name: " + name)
-		}
-		name = canonical
-	}
-	if t := db.tables.Get(name); t != nil {
-		return t
-	}
+	return db.GetTableForTx(name, len(ignoreCase) != 0 && ignoreCase[0], nil)
+}
+func (db *database) getLegacyTempTable(name string, tx *TxContext, version uint64) *table {
 	/* Query-temp/keytable names historically used unqualified source aliases in
 	the embedded get_column serialization. Newer planner/debug paths may look
 	them up with schema-qualified aliases; accept both spellings so planner IR
@@ -1469,12 +1820,12 @@ func (db *database) GetTable(name string, ignoreCase ...bool) *table {
 	if strings.HasPrefix(name, ".") {
 		normalizedName := normalizeTempLookupName(db.Name, name)
 		if normalizedName != name {
-			if t := db.tables.Get(normalizedName); t != nil {
+			if t := db.tables.Get(normalizedName); t != nil && t.visibleIn(tx, version) {
 				return t
 			}
 		}
 		for _, t := range db.tables.GetAll() {
-			if normalizeTempLookupName(db.Name, t.Name) == normalizedName {
+			if t.visibleIn(tx, version) && normalizeTempLookupName(db.Name, t.Name) == normalizedName {
 				return t
 			}
 		}
@@ -1482,15 +1833,19 @@ func (db *database) GetTable(name string, ignoreCase ...bool) *table {
 	return nil
 }
 
-func (db *database) ShowTables() scm.Scmer {
+func (db *database) ShowTables(transaction ...*TxContext) scm.Scmer {
+	var tx *TxContext
+	if len(transaction) > 0 {
+		tx = transaction[0]
+	}
 	db.ensureLoaded()
-	tables := db.tables.GetAll()
+	view, tables := db.catalogTablesSnapshot()
 	result := make([]scm.Scmer, 0, len(tables))
 	for _, t := range tables {
-		if t.isHiddenFromShowTables() {
+		if !t.visibleIn(tx, view.version) || t.isHiddenFromShowTables() {
 			continue
 		}
-		result = append(result, scm.NewString(t.Name))
+		result = append(result, scm.NewString(t.visibleNameAt(tx, view)))
 	}
 	return scm.NewSlice(result)
 }
@@ -1502,13 +1857,13 @@ func (db *database) rebuild(all bool, repartition bool, includeEphemeral bool, o
 	}
 	db.persistenceLifecycle.RLock()
 	defer db.persistenceLifecycle.RUnlock()
-	return db.rebuildWithLifecycle(all, repartition, includeEphemeral, only...)
+	return db.rebuildWithLifecycle(all, repartition, includeEphemeral, nil, only...)
 }
 
 // rebuildWithLifecycle requires a persistenceLifecycle read capability. The
 // public rebuild paths retain it through schema publication, so cleanup cannot
 // observe generation-private files in the build→publish interval.
-func (db *database) rebuildWithLifecycle(all bool, repartition bool, includeEphemeral bool, only ...*table) rebuildDatabaseResult {
+func (db *database) rebuildWithLifecycle(all bool, repartition bool, includeEphemeral bool, tx *TxContext, only ...*table) rebuildDatabaseResult {
 	if sharedClusterDatabase(db.Name) {
 		r := activeReplication(db)
 		if r.resourceCell(mosiResource{Database: db.Name}).ownstate.Phase() != mosi.M {
@@ -1590,9 +1945,20 @@ func (db *database) rebuildWithLifecycle(all bool, repartition bool, includeEphe
 			}
 			tableLocked := false
 			rebuildClaimed := false
-			t.ddlMu.RLock()
+			// Only an actual transaction can own a retained declaration that
+			// this request would wait on itself. Legacy/global maintenance keeps
+			// its established table-local DDL wait contract.
+			ddlLocked := false
+			if tx == nil {
+				t.ddlMu.RLock()
+				ddlLocked = true
+			} else {
+				ddlLocked = t.ddlMu.TryRLock()
+			}
 			defer func() {
-				t.ddlMu.RUnlock()
+				if ddlLocked {
+					t.ddlMu.RUnlock()
+				}
 				if r := recover(); r != nil {
 					errmsg := fmt.Sprintf("rebuild failed for table %s.%s: %v", db.Name, t.Name, r)
 					scm.PrintError(errmsg)
@@ -1615,6 +1981,17 @@ func (db *database) rebuildWithLifecycle(all bool, repartition bool, includeEphe
 				}
 				done.Done()
 			}()
+			// Maintenance already reports busy/cold generations as incomplete.
+			// A queued or retained declaration is the same cold admission case;
+			// never wait on a DDL owner that may belong to this original caller.
+			if !ddlLocked {
+				incomplete.Store(true)
+				return
+			}
+			if db.tables.Get(t.Name) != t || !t.committedAt(db.catalogView().version) {
+				incomplete.Store(true)
+				return
+			}
 			if t.isEphemeralQueryTable() && !includeEphemeral {
 				return
 			}
@@ -1642,6 +2019,13 @@ func (db *database) rebuildWithLifecycle(all bool, repartition bool, includeEphe
 				t.maintenanceMu.Lock()
 				t.maintenanceMu.Unlock()
 				t.ddlMu.RLock()
+			}
+			// A lexical owner can retire an identity between the early directory
+			// check and this physical claim. Never publish into that dead scope.
+			if db.tables.Get(t.Name) != t || t.callerRelationScope() != nil && t.relationLifetime.schemaClosed.Load() {
+				t.maintenanceMu.Unlock()
+				incomplete.Store(true)
+				return
 			}
 			t.mu.Lock() // table lock
 			tableLocked = true
@@ -1706,7 +2090,9 @@ func (db *database) rebuildWithLifecycle(all bool, repartition bool, includeEphe
 								return
 							}
 						}
-						newShardList[i] = s.rebuild(all)
+						rebuilt := s.rebuild(all)
+						s.flushRebuildSuccessor(rebuilt)
+						newShardList[i] = rebuilt
 					}
 				}(i, s, shardLease)
 			}
@@ -1765,19 +2151,13 @@ func (db *database) rebuildWithLifecycle(all bool, repartition bool, includeEphe
 				}
 			}
 
-			// A persistent generation is named by schema.json. Keep the old
-			// topology authoritative and briefly drain its writers while the new
-			// UUID list is committed. Ephemeral tables have no schema commit
-			// boundary; waiting for their transaction here can self-deadlock cache
-			// initialization, which invokes RebuildTable inside that transaction.
+			// Completed Source -> Next forwarding keeps both generations current.
+			// The builder's recovery WAL was flushed before reaching this point;
+			// later mutations and decisions carry their own successor WAL barriers.
+			// Keep the old topology authoritative until its successor directory is
+			// durable, without retaining row-writer locks during capture or I/O.
+			// ddlMu and maintenanceMu already own this definition/rebuild lifetime.
 			durablePublication := len(replaced) > 0 && t.PersistencyMode != Memory && t.PersistencyMode != Cache
-			if durablePublication {
-				for _, shard := range origShardList {
-					if shard != nil {
-						shard.mu.Lock()
-					}
-				}
-			}
 
 			t.mu.Lock()
 			tableLocked = true
@@ -1807,13 +2187,9 @@ func (db *database) rebuildWithLifecycle(all bool, repartition bool, includeEphe
 				t.schemaTopology.Store(previousSchemaTopology)
 				t.maintenanceKind = 0
 				t.mu.Unlock()
-				if durablePublication {
-					for i := len(origShardList) - 1; i >= 0; i-- {
-						if origShardList[i] != nil {
-							origShardList[i].mu.Unlock()
-						}
-					}
-				}
+				// Retain every ready Next and its WAL. A failed schema fsync may
+				// leave either directory on disk; ordinary Source writes continue
+				// forwarding, and a later rebuild can retry the same successor.
 				errMu.Lock()
 				rebuildErrors = append(rebuildErrors, fmt.Sprintf("schema publication failed for %s.%s: %v", db.Name, t.Name, publicationPanic))
 				errMu.Unlock()
@@ -1825,13 +2201,6 @@ func (db *database) rebuildWithLifecycle(all bool, repartition bool, includeEphe
 			t.mu.Lock()
 			tableLocked = true
 			t.publishTopologyLocked()
-			if durablePublication {
-				for i := len(origShardList) - 1; i >= 0; i-- {
-					if origShardList[i] != nil {
-						origShardList[i].mu.Unlock()
-					}
-				}
-			}
 			// The published generations can now receive ordinary mutations. Release
 			// table.mu before taking their shard locks for statistics: mutation
 			// callbacks may already own a shard lock and need table metadata.
@@ -1868,7 +2237,7 @@ func (db *database) rebuildWithLifecycle(all bool, repartition bool, includeEphe
 					}
 				}
 			}
-			t.publishShowColumnsSnapshot(false)
+			t.refreshShowColumnsStatistics()
 			t.mu.Lock()
 			tableLocked = true
 
@@ -1877,8 +2246,9 @@ func (db *database) rebuildWithLifecycle(all bool, repartition bool, includeEphe
 				replacedMu.Lock()
 				for _, shard := range replaced {
 					allReplaced = append(allReplaced, replacedShardGeneration{
-						shard:   shard,
-						drained: origTopology.drained,
+						shard:        shard,
+						drained:      origTopology.drained,
+						dependencies: origTopology.retirementDependencies,
 					})
 				}
 				replacedMu.Unlock()
@@ -1983,6 +2353,7 @@ func GetDatabase(schema string, ignoreCase ...bool) *database {
 }
 
 func CreateDatabase(schema string, ignoreexists bool /*, persistence PersistenceFactory*/) bool {
+	requireDatabaseName(schema)
 	if isSystemSchemaName(schema, true) {
 		panic("Database " + schema + " is reserved for the system catalog")
 	}
@@ -1995,9 +2366,15 @@ func CreateDatabase(schema string, ignoreexists bool /*, persistence Persistence
 	}
 
 	db = newDatabase()
+	incarnation := uuid.NewString()
+	db.incarnation.Store(&incarnation)
+	db.Incarnation = incarnation
 	db.Name = schema
 	persistence := FileFactory{Basepath} // TODO: remove this, use parameter instead
 	db.persistence = instrumentPersistence(schema, persistence.CreateDatabase(schema))
+	if len(db.persistence.ReadSchema()) != 0 {
+		panic("destination storage already contains a database schema")
+	}
 	db.tables = NonLockingReadMap.NewReadMap[string, *table]()
 	// Newly created database is live for writes
 	db.srState = WRITE
@@ -2015,9 +2392,14 @@ func CreateDatabase(schema string, ignoreexists bool /*, persistence Persistence
 }
 
 func CreateDatabaseWithBackend(schema string, ignoreexists bool, options map[string]string) bool {
+	requireDatabaseName(schema)
 	backend := options["backend"]
-	if backend == "" || backend == "filesystem" {
+	if len(options) == 0 || (len(options) == 1 && backend == "filesystem") {
 		return CreateDatabase(schema, ignoreexists)
+	}
+	if backend == "" {
+		backend = "filesystem"
+		options["backend"] = backend
 	}
 
 	db := databases.Get(schema)
@@ -2032,26 +2414,26 @@ func CreateDatabaseWithBackend(schema string, ignoreexists bool, options map[str
 	if _, ok := BackendRegistry[backend]; !ok {
 		panic("Unknown storage backend: " + backend)
 	}
-	if _, ok := options["prefix"]; !ok {
+	if _, ok := options["prefix"]; !ok && backend != "filesystem" {
 		options["prefix"] = schema
 	}
 
 	raw := marshalDatabaseBackendOptions(options)
 
-	// Write config file
-	configPath := Basepath + "/" + schema + ".json"
-	if err := os.WriteFile(configPath, raw, 0640); err != nil {
-		panic("failed to write backend config: " + err.Error())
-	}
-
-	// Create persistence engine from config
+	// Validate the native backend namespace before publishing its config.
 	persistence := createPersistenceFromConfig(schema, json.RawMessage(raw))
 	if persistence == nil {
-		os.Remove(configPath)
 		panic("failed to create persistence engine for backend: " + backend)
 	}
+	if len(persistence.ReadSchema()) != 0 {
+		panic("destination storage already contains a database schema")
+	}
+	writeDatabaseBackendConfig(schema, raw)
 
 	db = newDatabase()
+	incarnation := uuid.NewString()
+	db.incarnation.Store(&incarnation)
+	db.Incarnation = incarnation
 	db.Name = schema
 	db.persistence = persistence
 	db.tables = NonLockingReadMap.NewReadMap[string, *table]()
@@ -2060,13 +2442,30 @@ func CreateDatabaseWithBackend(schema string, ignoreexists bool, options map[str
 	last := databases.Set(schema, db)
 	if last != nil {
 		databases.Set(schema, last)
-		os.Remove(configPath)
+		removeDatabaseBackendConfig(schema)
 		panic("Database " + schema + " already exists")
 	}
 
 	db.initializeEmptyCatalog()
 	db.save(nil, nil)
 	return true
+}
+
+// Preserve the existing string-valued backend option contract, while rejecting
+// non-string roots before the Scheme boundary could coerce them into paths.
+func databaseBackendOptions(items []scm.Scmer) map[string]string {
+	if len(items)%2 != 0 {
+		panic("database backend options must contain key/value pairs")
+	}
+	options := make(map[string]string, len(items)/2)
+	for index := 0; index < len(items); index += 2 {
+		key := scm.String(items[index])
+		if key == "root" && !items[index+1].IsString() {
+			panic("filesystem root must be a string")
+		}
+		options[key] = scm.String(items[index+1])
+	}
+	return options
 }
 
 func marshalDatabaseBackendOptions(options map[string]string) json.RawMessage {
@@ -2086,7 +2485,10 @@ func marshalDatabaseBackendOptions(options map[string]string) json.RawMessage {
 }
 
 func databaseBackendConfig(schema string) json.RawMessage {
-	configPath := Basepath + "/" + schema + ".json"
+	configPath := databaseBackendConfigPath(schema)
+	if configPath == "" {
+		return json.RawMessage(`{"backend":"filesystem"}`)
+	}
 	raw, err := os.ReadFile(configPath)
 	if err == nil {
 		return raw
@@ -2122,6 +2524,13 @@ func equalDatabaseBackendConfig(left, right json.RawMessage) bool {
 }
 
 func writeDatabaseBackendConfig(schema string, raw json.RawMessage) {
+	configPath := databaseBackendConfigPath(schema)
+	if configPath == "" {
+		if defaultFilesystemBackendConfig(raw) {
+			return
+		}
+		panic("database backend configuration conflicts with reserved server settings")
+	}
 	if err := os.MkdirAll(Basepath, 0750); err != nil {
 		raisePersistenceFailure("filesystem", Basepath, "backend.config.write", err)
 	}
@@ -2146,7 +2555,7 @@ func writeDatabaseBackendConfig(schema string, raw json.RawMessage) {
 	if err := tmp.Close(); err != nil {
 		raisePersistenceFailure("filesystem", Basepath, "backend.config.write", err)
 	}
-	if err := os.Rename(tmpName, Basepath+"/"+schema+".json"); err != nil {
+	if err := os.Rename(tmpName, configPath); err != nil {
 		raisePersistenceFailure("filesystem", Basepath, "backend.config.write", err)
 	}
 	dir, err := os.Open(Basepath)
@@ -2165,6 +2574,8 @@ func writeDatabaseBackendConfig(schema string, raw json.RawMessage) {
 }
 
 func CreateDatabaseFrom(schema string, ignoreexists bool, sourceDB string) bool {
+	requireDatabaseName(schema)
+	requireDatabaseName(sourceDB)
 	db := databases.Get(schema)
 	if db != nil {
 		if ignoreexists {
@@ -2177,16 +2588,20 @@ func CreateDatabaseFrom(schema string, ignoreexists bool, sourceDB string) bool 
 		panic("Source database " + sourceDB + " does not exist")
 	}
 	raw := databaseBackendConfigForTarget(sourceDB, schema)
-	writeDatabaseBackendConfig(schema, raw)
-
-	// Create persistence engine
+	// Validate the destination backend before publishing its cloned config.
 	persistence := createPersistenceFromConfig(schema, json.RawMessage(raw))
 	if persistence == nil {
-		os.Remove(Basepath + "/" + schema + ".json")
 		panic("failed to create persistence engine from source config")
 	}
+	if len(persistence.ReadSchema()) != 0 {
+		panic("destination storage already contains a database schema")
+	}
+	writeDatabaseBackendConfig(schema, raw)
 
 	db = newDatabase()
+	incarnation := uuid.NewString()
+	db.incarnation.Store(&incarnation)
+	db.Incarnation = incarnation
 	db.Name = schema
 	db.persistence = persistence
 	db.tables = NonLockingReadMap.NewReadMap[string, *table]()
@@ -2195,7 +2610,7 @@ func CreateDatabaseFrom(schema string, ignoreexists bool, sourceDB string) bool 
 	last := databases.Set(schema, db)
 	if last != nil {
 		databases.Set(schema, last)
-		os.Remove(Basepath + "/" + schema + ".json")
+		removeDatabaseBackendConfig(schema)
 		panic("Database " + schema + " already exists")
 	}
 
@@ -2244,6 +2659,7 @@ func prepareStorageMoveGeneration(t *table) (generation storageMoveGeneration) {
 	for index, shard := range oldShards {
 		if shard != nil {
 			generation.newShards[index] = shard.rebuild(true)
+			shard.flushRebuildSuccessor(generation.newShards[index])
 		}
 	}
 	return generation
@@ -2292,7 +2708,11 @@ func movePreparedShardLogs(src, dst PersistenceEngine, generations []storageMove
 			if shard.logfile != nil {
 				shard.logfile.Flush(shard.t.PersistencyMode == Safe)
 				shard.logfile.Close()
-				shard.logfile = dst.SwapLog(shard.uuid.String(), replayPersistenceLog(src, shard.uuid.String()), shard.t.PersistencyMode == Safe)
+				entries := replayPersistenceLog(src, shard.uuid.String())
+				for _, entry := range entries {
+					shard.noteRecoveryEntry(entry)
+				}
+				shard.logfile = dst.SwapLog(shard.uuid.String(), entries, shard.t.PersistencyMode == Safe)
 			}
 			shard.mu.Unlock()
 		}
@@ -2314,6 +2734,12 @@ func moveTransactionLog(db *database, dst PersistenceEngine) PersistenceLogfile 
 	for index, id := range ids {
 		entries[index] = LogEntryCommit{txID: id}
 	}
+	for _, record := range db.catalogDecisions {
+		entries = append(entries, LogEntryCommit{txID: record.encoded})
+	}
+	entries = append(entries, db.catalogParticipantFrames()...)
+	entries = append(entries, db.sequenceLogEntries()...)
+	entries = append(entries, db.tableAllocatorLogEntries()...)
 	replacement := dst.SwapLog(db.transactionLogKey(), entries, true)
 	old := db.transactionLog
 	db.transactionLog = replacement
@@ -2377,14 +2803,18 @@ func publishStorageMoveGenerations(db *database, dst PersistenceEngine, generati
 }
 
 func retireSourceStorage(src PersistenceEngine, generations []storageMoveGeneration, oldTransactionLog PersistenceLogfile) {
-	cleanup := func() {
-		for _, generation := range generations {
-			<-generation.oldTopology.drained
-			for _, shard := range generation.oldShards {
-				if shard != nil && shard.logfile != nil {
-					func() { defer func() { _ = recover() }(); shard.logfile.Close() }()
-				}
+	var retired []replacedShardGeneration
+	for _, generation := range generations {
+		for _, shard := range generation.oldShards {
+			if shard != nil {
+				retired = append(retired, replacedShardGeneration{shard, generation.oldTopology.drained, generation.oldTopology.retirementDependencies})
 			}
+		}
+	}
+	cleanup := func() {
+		for _, generation := range retired {
+			generation.wait()
+			func() { defer func() { _ = recover() }(); generation.shard.closeRetiredLog() }()
 		}
 		if oldTransactionLog != nil {
 			func() { defer func() { _ = recover() }(); oldTransactionLog.Close() }()
@@ -2398,10 +2828,8 @@ func retireSourceStorage(src PersistenceEngine, generations []storageMoveGenerat
 			src.Remove()
 		}()
 	}
-	for _, generation := range generations {
-		select {
-		case <-generation.oldTopology.drained:
-		default:
+	for _, generation := range retired {
+		if !generation.ready() {
 			go cleanup()
 			return
 		}
@@ -2414,20 +2842,25 @@ func retireSourceStorage(src PersistenceEngine, generations []storageMoveGenerat
 // rebuild chain. Only schema writers are excluded; publication swaps every
 // table topology after the complete destination schema is durable.
 func AlterDatabaseStorage(schema string, targetConfig json.RawMessage, currentTx *TxContext) bool {
+	requireDatabaseName(schema)
 	db := GetDatabase(schema)
 	if db == nil {
 		panic("Database " + schema + " does not exist")
 	}
 	requireDatabaseMaintenance(schema, maintenanceAlter)
-	dst := createPersistenceFromConfig(schema, targetConfig)
-	if dst == nil {
-		panic("unknown or invalid storage backend")
-	}
 	if SessionStateFromTx(currentTx) == nil {
 		panic("ALTER DATABASE storage requires a query session")
 	}
 
 	db.ensureLoaded()
+	// Acquire the existing operation lifetime before destination construction
+	// or blob-catalog initialization can have effects. Its scalar database
+	// admission also excludes a local FK constructor before its first endpoint.
+	defer db.admitNativeMaintenance()()
+	dst := createPersistenceFromConfig(schema, targetConfig)
+	if dst == nil {
+		panic("unknown or invalid storage backend")
+	}
 	// The blob catalog must exist before the table set is frozen. Rebuild may
 	// update it, and no table may appear while the destination generation is
 	// being prepared.
@@ -2439,6 +2872,9 @@ func AlterDatabaseStorage(schema string, targetConfig json.RawMessage, currentTx
 	defer db.GetWrite(nil).Release()
 	db.persistenceLifecycle.Lock()
 	defer db.persistenceLifecycle.Unlock()
+	if err := db.settleCatalogParticipantDecisions(true); err != nil {
+		panic(err)
+	}
 	if len(registeredClusterShards(schema)) != 0 {
 		panic("database has active cluster object references")
 	}
@@ -2532,6 +2968,7 @@ func DatabaseBackendName(schema string) string {
 }
 
 func DropDatabase(schema string, ifexists bool) bool {
+	requireDatabaseName(schema)
 	db := databases.Get(schema)
 	if db == nil {
 		if ifexists {
@@ -2539,8 +2976,20 @@ func DropDatabase(schema string, ifexists bool) bool {
 		}
 		panic("Database " + schema + " does not exist")
 	}
+	// Database removal shares the same native publication capability as DDL.
+	// A decided catalog generation cannot lose its journal or predecessor files
+	// while COMMIT still owns that capability.
+	schemaAccess := db.GetWrite(nil)
+	defer schemaAccess.Release()
+	if databases.Get(schema) != db {
+		panic("database was replaced during removal")
+	}
 	db.persistenceLifecycle.Lock()
 	defer db.persistenceLifecycle.Unlock()
+	defer db.admitNativeMaintenance()()
+	if err := db.settleCatalogParticipantDecisions(true); err != nil {
+		panic(err)
+	}
 	if len(registeredClusterShards(schema)) != 0 {
 		panic("database has active cluster object references")
 	}
@@ -2548,8 +2997,14 @@ func DropDatabase(schema string, ifexists bool) bool {
 		panic("database has active replication transfers; retry DROP DATABASE")
 	}
 	requireDatabaseMaintenance(schema, maintenanceDrop)
-	db.ensureLoaded()
-	db = databases.Remove(schema)
+	func() {
+		db.schemalock.Lock()
+		defer db.schemalock.Unlock()
+		for _, table := range db.tables.GetAll() {
+			table.requireUnleasedTriggerDeclarations()
+		}
+		db = databases.Remove(schema)
+	}()
 	if db == nil {
 		if ifexists {
 			return false
@@ -2581,11 +3036,17 @@ func DropDatabase(schema string, ifexists bool) bool {
 	db.closeTransactionLog()
 	db.persistence.Remove()
 	// also remove backend config file if it exists
-	os.Remove(Basepath + "/" + schema + ".json")
+	removeDatabaseBackendConfig(schema)
 	return true
 }
 
 func CreateTable(tx *TxContext, schema, name string, pm PersistencyMode, ifnotexists bool) (*table, bool) {
+	defer func() {
+		if tx != nil {
+			tx.refreshSchemaMemory()
+		}
+	}()
+
 	db := GetDatabase(schema)
 	if db == nil {
 		panic("Database " + schema + " does not exist")
@@ -2599,6 +3060,8 @@ func CreateTable(tx *TxContext, schema, name string, pm PersistencyMode, ifnotex
 	}
 	if !physical {
 		tx.readSchema(db)
+	} else {
+		db.GetRead(tx).Release()
 	}
 	if ifnotexists {
 		if existing := db.tables.Get(name); existing != nil {
@@ -2606,13 +3069,29 @@ func CreateTable(tx *TxContext, schema, name string, pm PersistencyMode, ifnotex
 			return existing, false
 		}
 	}
+	if !physical && !tx.hasStatementUndo() {
+		type result struct {
+			table   *table
+			created bool
+		}
+		out := withSchemaStatement(tx, []*database{db}, func(binding *TxContext) result {
+			t, created := CreateTable(binding, schema, name, pm, ifnotexists)
+			return result{t, created}
+		})
+		return out.table, out.created
+	}
+	var creationSource *schemaCreationSource
 	if !physical {
 		tx.writeSchema(db)
+		creationSource = tx.captureSchemaCreationSource(db)
 		defer db.GetWrite(tx).Release()
 	}
 	db.persistenceLifecycle.RLock()
 	defer db.persistenceLifecycle.RUnlock()
 	db.ensureLoaded()
+	if physical && GetDatabase(db.Name) != db {
+		panic("runtime cache database was replaced before publication")
+	}
 	db.schemalock.Lock()
 	t, created := db.createTableLocked(name, pm, ifnotexists)
 	if !created {
@@ -2620,13 +3099,19 @@ func CreateTable(tx *TxContext, schema, name string, pm PersistencyMode, ifnotex
 		return t, false
 	}
 	if !physical {
-		tx.recordSchema(t, true)
+		tx.recordSchema(t, true, creationSource)
 	}
 	mode := t.schemaSaveMode()
 	if t.isEphemeralQueryTable() {
 		mode = schemaSaveBuffered
 	}
-	db.saveLockedAndUnlock(tx, mode, t)
+	if physical {
+		// Canonical runtime storage is globally owned by CacheManager, not
+		// an amendment of the first using transaction's schema journal.
+		db.schemalock.Unlock()
+	} else {
+		db.saveLockedAndUnlock(tx, mode, t)
+	}
 	registerCreatedTable(t)
 	return t, true
 }
@@ -2643,11 +3128,15 @@ func (db *database) createTableLocked(name string, pm PersistencyMode, ifnotexis
 		panic("Table " + name + " already exists")
 	}
 	t = db.newTable(name, pm)
+	if t.isEphemeralQueryTable() {
+		t.RuntimeOnly = true
+		t.runtimeCacheDatabase, t.runtimeCacheIncarnation = db, db.incarnationID()
+	}
 	if existing := db.tables.Set(name, t); existing != nil {
 		panic("Table " + name + " already exists")
 	}
 	if !t.isHiddenFromShowTables() {
-		db.publishTableNamesLocked()
+		db.publishTableNamesLocked(db.catalogView().pendingNames)
 	}
 	return t, true
 }
@@ -2670,6 +3159,7 @@ func (db *database) newTable(name string, pm PersistencyMode) *table {
 	t.Shards[0] = NewShard(t)
 	t.publishTopologyLocked()
 	t.Auto_increment = 0
+	t.initializeNewAllocator(1)
 	t.publishShowColumnsSnapshot(true)
 	return t
 }
@@ -2692,29 +3182,136 @@ func registerCreatedTable(t *table) {
 }
 
 func DropTable(tx *TxContext, schema, name string, ifexists bool) {
+	defer func() {
+		if tx != nil {
+			tx.refreshSchemaMemory()
+		}
+	}()
+
 	db := GetDatabase(schema)
 	if db == nil {
 		panic("Database " + schema + " does not exist")
 	}
-	target := db.GetTable(name)
-	physical := target != nil && target.RuntimeOnly
-	if tx == nil && !physical {
+	if tx != nil {
+		tx.readSchema(db)
+	}
+	target := db.GetTableForTx(name, false, tx)
+	if target == nil {
+		if ifexists {
+			return
+		}
+		panic("Table " + schema + "." + name + " does not exist")
+	}
+	if target.RuntimeOnly && target.isEphemeralQueryTable() {
+		dropRuntimeCacheIdentity(target, tx)
+		return
+	}
+	if target != nil && (target.RuntimeOnly || target.Ephemeral || target.ScopedSchema) {
+		// Invocation/private data and maintained caches retain their own original
+		// native lifetime owner. They are not durable user-schema declarations.
+		dropTableIdentity(schema, target.Name, ifexists, nil, nil)
+		return
+	}
+	if tx == nil {
 		schemaAutocommit(func(current *TxContext) { DropTable(current, schema, name, ifexists) })
 		return
 	}
-	projection := -1
-	var related []*table
-	if tx != nil && !physical {
-		tx.writeSchema(db)
-		if target = db.GetTable(name); target != nil {
-			projection = tx.recordSchema(target, false)
-			related = db.relatedSchemaTables(name)
-			for _, candidate := range related {
-				tx.recordSchema(candidate, false)
-			}
+	if !tx.hasStatementUndo() {
+		withSchemaStatement(tx, []*database{db}, func(binding *TxContext) bool {
+			DropTable(binding, schema, name, ifexists)
+			return true
+		})
+		return
+	}
+	tx.writeSchema(db)
+	target = db.GetTableForTx(name, false, tx)
+	if target == nil {
+		if ifexists {
+			return
+		}
+		panic("Table " + schema + "." + name + " does not exist")
+	}
+	tx.requireDeclarationEndpoint(target, maintenanceDrop)
+	// Incoming references remain a hard dependency. Child-owned constraints
+	// retire with their child and update the same original-T parent headers.
+	for _, fk := range target.Foreign {
+		if fk.Tbl2 == target.Name && fk.Tbl1 != target.Name {
+			panic("table declaration is required by foreign key " + fk.Id)
 		}
 	}
-	schemaAccess := db.GetWrite(tx)
+	for _, fk := range append([]foreignKey(nil), target.Foreign...) {
+		if fk.Tbl1 == target.Name {
+			tx.dropCatalogForeign(target, fk.Id)
+		}
+	}
+	projection := tx.recordSchema(target, false, nil)
+	tx.claimSchemaNativeInput(target)
+	access := db.GetWrite(tx)
+	defer access.Release()
+	db.persistenceLifecycle.RLock()
+	defer db.persistenceLifecycle.RUnlock()
+	db.schemalock.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			db.schemalock.Unlock()
+		}
+	}()
+	if db.tables.Get(target.Name) != target || target.retired.Load() {
+		panic("table DROP lost its native generation")
+	}
+	db.dropCatalogTableLocked(tx, target.Name)
+	db.tables.Remove(target.Name)
+	db.publishTableNamesLocked()
+	if target.Name == ".blobs" {
+		db.blobRefState().table.Store(nil)
+	}
+	locked = false
+	db.saveLockedAndUnlock(tx, target.schemaSaveMode())
+	tx.recordDrop(projection)
+}
+
+// Explicit retirement of a canonical runtime cache shares its EXISTING
+// cache-manager owner with eviction/revocation. Detach only the actual native
+// generation; its payload/dependencies remain until the existing users drain.
+// Logical declaration publication and persistence never belong to this path.
+func dropRuntimeCacheIdentity(target *table, tx *TxContext) {
+	db := target.schema
+	if !target.RuntimeOnly || !target.isEphemeralQueryTable() || GetDatabase(db.Name) != db {
+		panic("runtime cache retirement requires its actual canonical generation")
+	}
+	db.schemalock.Lock()
+	if db.tables.Get(target.Name) != target {
+		// A late source event still retires only its OLD native generation.
+		// The existing actor preserves pinned readers and a same-name successor;
+		// already-detached generations never replay explicit-DROP callbacks.
+		target.cacheRowsInvalidated.Store(true)
+		db.schemalock.Unlock()
+		GlobalCache.retireTable(target)
+		return
+	}
+	target.cacheRowsInvalidated.Store(true)
+	db.tables.Remove(target.Name)
+	db.schemalock.Unlock()
+	// Preserve arbitrary explicit-DROP callbacks before queueing the native
+	// retirement owner. Only GetTriggers-proven native cleanup delegates to its
+	// exact reverse edges; that actor never executes Scheme or user callbacks.
+	defer GlobalCache.retireTable(target)
+	target.ExecuteTableLifecycleTriggers(AfterDropTable, tx, target)
+}
+
+// An owned relation can only retire its exact native identity. Reusing its name
+// after explicit DROP must not grant a stale scope authority over a replacement.
+func dropTableIdentity(schema, name string, ifexists bool, expected *table, retirement *relationCallerRetirement) {
+	db := GetDatabase(schema)
+	if db == nil {
+		panic("Database " + schema + " does not exist")
+	}
+	var publication *TxContext
+	if expected != nil && expected.schema == db && expected.transitionRelation != nil {
+		publication = expected.transitionRelation.retirementInvocation(expected)
+	}
+	schemaAccess := db.GetWrite(publication)
 	defer func() { schemaAccess.Release() }()
 	db.persistenceLifecycle.RLock()
 	persistenceLifecycleLocked := true
@@ -2724,8 +3321,32 @@ func DropTable(tx *TxContext, schema, name string, ifexists bool) {
 		}
 	}()
 	db.ensureLoaded()
+	var releaseMaintenance func()
+	if retirement != nil {
+		if expected == nil || expected.relationLifetime == nil || expected.ScopedSchema {
+			panic("scoped physical retirement requires its exact native identity")
+		}
+		// Match storage migration: database lifecycle precedes table maintenance.
+		// Original journal pins are already detached, so repartition can finish.
+		expected.maintenanceMu.Lock()
+		locked := true
+		releaseMaintenance = func() {
+			if locked {
+				locked = false
+				expected.maintenanceMu.Unlock()
+			}
+		}
+		defer releaseMaintenance()
+	}
 	db.schemalock.Lock()
 	t := db.tables.Get(name)
+	if expected == nil {
+		t = db.GetTable(name)
+	}
+	if expected != nil && (t == nil || !t.Ephemeral || t.RuntimeIdentity != expected.RuntimeIdentity) {
+		db.schemalock.Unlock()
+		return
+	}
 	if t == nil {
 		db.schemalock.Unlock()
 		if ifexists {
@@ -2733,43 +3354,97 @@ func DropTable(tx *TxContext, schema, name string, ifexists bool) {
 		}
 		panic("Table " + schema + "." + name + " does not exist")
 	}
-	if !tableMaintenanceCapabilities(schema, name).canDrop {
+	if retirement != nil {
+		retirement.pruneProjections([]*table{t})
+	}
+	// An actual scoped-generation or lexical MEMORY owner may retire its own
+	// result after row Undo, including one allocated in a protected namespace.
+	// Public/name-only DROP retains the catalog protection, and neither an old
+	// identity nor a scope capability grants authority over another table.
+	ownedScopedRetirement := expected != nil && expected.ScopedSchema
+	ownedMemoryRetirement := expected == t && t.Ephemeral && t.PersistencyMode == Memory && t.relationLifetime != nil
+	if !ownedScopedRetirement && !ownedMemoryRetirement && !tableMaintenanceCapabilities(schema, name).canDrop {
 		db.schemalock.Unlock()
 		requireTableMaintenance(schema, name, maintenanceDrop)
 	}
-	if !t.RuntimeOnly {
-		db.dropCatalogTableLocked(tx, name)
-		for _, fk := range t.Foreign {
-			removeFKTriggers(db.tables.Get(fk.Tbl1), db.tables.Get(fk.Tbl2), fk)
-		}
-		for _, candidate := range related {
-			kept := make([]foreignKey, 0, len(candidate.Foreign))
-			for _, fk := range candidate.Foreign {
-				if fk.Tbl1 != name && fk.Tbl2 != name {
-					kept = append(kept, fk)
-				}
+	releaseAdmission := func() {}
+	releaseForeign := func() {}
+	dropSaveMode := t.schemaSaveMode()
+	// Only an actual scope/transition-owned MEMORY generation can retire
+	// without changing durable schema. Check before foreign retirement can
+	// erase evidence that a surviving endpoint also needs publication.
+	transientSchemaRetirement := t.hasTransientSchemaLifetime(expected)
+	func() {
+		defer func() {
+			if failure := recover(); failure != nil {
+				releaseForeign()
+				releaseAdmission()
+				db.schemalock.Unlock()
+				panic(failure)
 			}
-			candidate.Foreign = kept
-			candidate.publishShowColumnsSnapshot(true)
+		}()
+		if t.mutationReadOnly && expected == t {
+			// The existing relationScope presents the actual identity, not a
+			// public DROP-by-name request. It alone may retire result relations.
+			lease, err := t.writeAdmission.admit(context.Background(), nil, tableRowWriteAdmission, false, t)
+			if err != nil {
+				panic(err)
+			}
+			releaseAdmission = func() { _ = lease.Close() }
+		} else {
+			releaseAdmission = t.admitNativeMaintenance()
 		}
+		t.requireUnleasedTriggerDeclarations()
+		releaseForeign, dropSaveMode = t.retireDroppedForeignDeclarationsLocked()
+	}()
+	defer func() {
+		releaseForeign()
+		releaseAdmission()
+	}()
+	db.tables.Remove(t.Name)
+	t.mu.Lock()
+	t.releaseStatementTriggerMemory(db)
+	t.mu.Unlock()
+	if r := replication.Load(); r != nil && validReplicaDatabase(schema) {
+		r.retireTablePayload(t)
 	}
-	db.tables.Remove(name)
 	if !t.isHiddenFromShowTables() {
-		db.publishTableNamesLocked()
+		db.publishTableNamesLocked(db.catalogView().pendingNames)
 	}
 	if name == ".blobs" {
 		db.blobRefState().table.Store(nil)
 	}
-	if t.RuntimeOnly {
+	if transientSchemaRetirement {
+		// Persistent schema encoding excludes this generation. Its drained
+		// native lifetime still owns every cleanup and lifecycle callback below.
 		db.schemalock.Unlock()
 	} else {
-		db.saveLockedAndUnlock(tx, t.schemaSaveMode(), related...)
+		db.saveLockedAndUnlock(nil, dropSaveMode)
 	}
+	releaseForeign()
+	releaseForeign = func() {}
+	releaseAdmission()
+	releaseAdmission = func() {}
 
-	if tx != nil && !t.RuntimeOnly {
-		tx.recordDrop(projection)
-	} else {
-		finishDroppedTable(t)
+	// deregister temp keytable from CacheManager (no-op if not registered or already evicted)
+	// Must be AFTER schemalock.Unlock to avoid deadlock: Remove → run() → evict → keytableCleanup → TryLock
+	GlobalCache.Remove(t)
+	// deregister temp columns from CacheManager
+	for _, c := range t.Columns {
+		if c.IsTemp {
+			GlobalCache.Remove(c)
+		}
+	}
+	// deregister shards and delete from disk
+	for _, s := range t.Shards {
+		GlobalCache.Remove(s)
+		s.RemoveFromDisk()
+	}
+	for _, s := range t.PShards {
+		if s != nil {
+			GlobalCache.Remove(s)
+			s.RemoveFromDisk()
+		}
 	}
 	db.persistenceLifecycle.RUnlock()
 	persistenceLifecycleLocked = false
@@ -2777,7 +3452,10 @@ func DropTable(tx *TxContext, schema, name string, ifexists bool) {
 	// lifecycle locks. Cascading drops may perform DDL in this database again.
 	schemaAccess.Release()
 	schemaAccess = WriteAccess{}
-	t.ExecuteTableLifecycleTriggers(AfterDropTable, tx)
+	if releaseMaintenance != nil {
+		releaseMaintenance()
+	}
+	t.ExecuteTableLifecycleTriggers(AfterDropTable, nil, nil)
 }
 
 // finishDroppedTable runs only after the original transaction and catalog
@@ -2806,104 +3484,77 @@ func finishDroppedTable(t *table) {
 			s.RemoveFromDisk()
 		}
 	}
+	t.mu.Lock()
+	t.releaseStatementTriggerMemory(t.schema)
+	t.mu.Unlock()
+	t.finishComputedDependencyHeaders()
 }
 
-func RenameTable(tx *TxContext, schema, oldname, newname string) {
-	db := GetDatabase(schema)
-	if db == nil {
-		panic("Database " + schema + " does not exist")
+func RenameTable(t *table, newname string, ignoreCase bool, expectedIdentity string, tx *TxContext) bool {
+	defer func() {
+		if tx != nil {
+			tx.refreshSchemaMemory()
+		}
+	}()
+
+	if t == nil || t.schema == nil {
+		panic("table rename requires an actual native table")
 	}
 	if tx == nil {
-		schemaAutocommit(func(current *TxContext) { RenameTable(current, schema, oldname, newname) })
-		return
+		var result bool
+		schemaAutocommit(func(current *TxContext) { result = RenameTable(t, newname, ignoreCase, expectedIdentity, current) })
+		return result
+	}
+	db := t.schema
+	if GetDatabase(db.Name) != db {
+		panic("table rename belongs to a replaced database")
+	}
+	if !tx.hasStatementUndo() {
+		return withSchemaStatement(tx, []*database{db}, func(binding *TxContext) bool {
+			return RenameTable(t, newname, ignoreCase, expectedIdentity, binding)
+		})
 	}
 	tx.writeSchema(db)
-	if target := db.GetTable(oldname); target != nil {
-		tx.recordSchema(target, false)
+	tx.requireDeclarationEndpoint(t, maintenanceRename)
+	endpoints := append([]*table{t}, db.relatedSchemaTables(t.Name)...)
+	for _, endpoint := range endpoints {
+		tx.recordSchema(endpoint, false, nil)
 	}
-	related := db.relatedSchemaTables(oldname)
-	for _, candidate := range related {
-		tx.recordSchema(candidate, false)
-	}
-	defer db.GetWrite(tx).Release()
+	t, access := t.schemaWrite(tx)
+	defer access.Release()
 	db.persistenceLifecycle.RLock()
 	defer db.persistenceLifecycle.RUnlock()
-	db.ensureLoaded()
-	if r := replication.Load(); r != nil && validReplicaDatabase(schema) {
-		if target := db.tables.Get(oldname); target != nil {
-			for _, shard := range target.ActiveShards() {
-				if shard != nil {
-					r.obtain(*r.shardCell(shard).resource.Load(), mosi.M, "", tx)
-				}
-			}
-		}
-	}
 	db.schemalock.Lock()
-	t := db.tables.Get(oldname)
-	if t == nil {
-		db.schemalock.Unlock()
-		panic("Table " + schema + "." + oldname + " does not exist")
-	}
-	if !tableMaintenanceCapabilities(schema, oldname).canRename {
-		db.schemalock.Unlock()
-		requireTableMaintenance(schema, oldname, maintenanceRename)
-	}
-	if !tableMaintenanceCapabilities(schema, newname).canRename {
-		db.schemalock.Unlock()
-		requireTableMaintenance(schema, newname, maintenanceRename)
-	}
-	if db.tables.Get(newname) != nil {
-		db.schemalock.Unlock()
-		panic("Table " + schema + "." + newname + " already exists")
-	}
-	// Keep the RAM directory intact if native admission fails. Removing the
-	// old catalog name and adding the new one must share one transaction.
-	func() {
-		defer func() {
-			if failure := recover(); failure != nil {
-				db.schemalock.Unlock()
-				panic(failure)
-			}
-		}()
-		db.renameCatalogTableLocked(tx, oldname, newname)
+	locked := true
+	defer func() {
+		if locked {
+			db.schemalock.Unlock()
+		}
 	}()
-	db.tables.Remove(oldname)
-	t.Name = newname
+	if db.tables.Get(t.Name) != t || t.RuntimeIdentity != expectedIdentity || t.retired.Load() {
+		panic("table rename lost its native generation")
+	}
+	before := t.rawVisibleName()
+	requireTableMaintenance(db.Name, before, maintenanceRename)
+	requireTableMaintenance(db.Name, newname, maintenanceRename)
+	if newname == "" || !utf8.ValidString(newname) {
+		panic("invalid native table rename target")
+	}
+	if before == newname {
+		panic("table rename target equals its current name")
+	}
+	if db.namespaceOccupant(tx, newname, ignoreCase, t) != nil {
+		panic("table rename target already exists")
+	}
+	// Display rename never mutates native storage addresses, WAL keys, FK input
+	// coordinates or cached physical inputs. The same catalog row owns both.
 	t.publishedName.Store(&newname)
-	db.tables.Set(newname, t)
+	t.invalidateSourceTriggerBindings()
+	db.publishLoadedNameMetadata()
 	db.publishTableNamesLocked()
-	var proposals []*table
-	for _, candidate := range append(related, t) {
-		changed := false
-		foreign := append([]foreignKey(nil), candidate.Foreign...)
-		for i := range foreign {
-			if foreign[i].Tbl1 == oldname {
-				foreign[i].Tbl1 = newname
-				changed = true
-			}
-			if foreign[i].Tbl2 == oldname {
-				foreign[i].Tbl2 = newname
-				changed = true
-			}
-		}
-		if changed {
-			candidate.Foreign = foreign
-			candidate.publishShowColumnsSnapshot(true)
-			proposals = append(proposals, candidate)
-		}
-	}
-	for _, child := range proposals {
-		for _, fk := range child.Foreign {
-			if fk.Tbl1 != child.Name || (fk.Tbl1 != newname && fk.Tbl2 != newname) {
-				continue
-			}
-			if parent := db.tables.Get(fk.Tbl2); parent != nil {
-				removeFKTriggers(child, parent, fk)
-				installFKTriggers(db, child, parent, fk)
-			}
-		}
-	}
-	db.saveLockedAndUnlock(tx, t.schemaSaveMode(), proposals...)
+	locked = false
+	db.saveLockedAndUnlock(tx, t.schemaSaveMode(), endpoints...)
+	return true
 }
 
 // keytableCleanup retires a planner-owned in-memory cache on the manager
@@ -2987,6 +3638,7 @@ func keytableCleanup(tbl *table, freedByType *[numEvictableTypes]int64) bool {
 		if len(kept) != len(source.Triggers) {
 			clear(source.Triggers[len(kept):])
 			source.Triggers = kept
+			source.refreshTriggerMemoryLocked()
 			// These are reconstructible runtime dependencies, never user DDL.
 			source.schema.schemaDirty.Store(true)
 		}
@@ -3048,7 +3700,16 @@ func (db *database) importClusterCommits(owner string) error {
 			}
 		}
 	}
-	commits := make([]string, 0)
+	frames := make([]interface{}, 0)
+	catalogVersion := db.catalogView().version
+	if db.catalogProofVersion.Load() < catalogVersion {
+		_, catalogEntries, catalogHandle := db.persistence.ReplayLog(transactionLogName, false)
+		for entry := range catalogEntries {
+			frames = append(frames, entry)
+		}
+		catalogHandle.Close()
+	}
+
 	for owner := range owners {
 		if err := validateClusterURI(owner); err != nil {
 			return err
@@ -3056,22 +3717,24 @@ func (db *database) importClusterCommits(owner string) error {
 		id := strings.TrimPrefix(owner, "memcp://")
 		_, entries, handle := db.persistence.ReplayLog(transactionLogName+"."+id, false)
 		for entry := range entries {
-			commit, ok := entry.(LogEntryCommit)
-			if !ok || commit.txID == "" {
-				handle.Close()
-				return fmt.Errorf("invalid native commit log")
-			}
-			commits = append(commits, commit.txID)
+			frames = append(frames, entry)
 		}
 		handle.Close()
 	}
 	db.initializeTransactionLog()
 	db.transactionMu.Lock()
-	for _, txID := range commits {
-		if _, exists := db.committedTx[txID]; !exists {
-			db.committedTx[txID] = db.transactionGen
+	for _, frame := range frames {
+		if err := db.acceptDatabaseWALFrame(frame, db.committedTx, db.transactionGen); err != nil {
+			db.transactionMu.Unlock()
+			return err
 		}
 	}
+	// The cold acquisition producer publishes complete allocator observations
+	// before granting schema/shard rights. Metadata getters never replay WAL.
+	for _, t := range db.tables.GetAll() {
+		db.restoreTableAllocator(t)
+	}
 	db.transactionMu.Unlock()
+	db.catalogProofVersion.Store(catalogVersion)
 	return nil
 }

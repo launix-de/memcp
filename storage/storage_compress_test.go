@@ -943,6 +943,9 @@ func TestStorageSCMERPreservesBSONTag(t *testing.T) {
 	if magic, err := serialized.ReadByte(); err != nil || magic != 3 {
 		t.Fatalf("magic = %d, err=%v; want 3", magic, err)
 	}
+	if remaining := serialized.Bytes(); len(remaining) == 0 || remaining[0] != storageExactScalarVersion {
+		t.Fatalf("missing exact-scalar format current version: %x", remaining)
+	}
 
 	var decoded storageSCMERExact
 	if count := decoded.Deserialize(&serialized); count != 2 {
@@ -1039,4 +1042,66 @@ func TestCompressionDecimalSignedZeroRoundtrip(t *testing.T) {
 
 		})
 	}
+}
+
+// This fixture is the historical version1 byte framing, not a round trip
+// through today's writer. Rebuilding it must keep values and consume no bytes
+// belonging to the enclosing container.
+func TestExactScalarV1CatalogCellsRemainReadable(t *testing.T) {
+	payloads := []string{
+		`{"scmer_date_v1":[1700000000,123456789,17]}`,
+		`{"scmer_custom":8,"value":[1,"*"]}`,
+		`{"$memcp.scmer":"bson-v1","type":16,"payload":"KgAAAA"}`,
+		`null`,
+	}
+	var frame bytes.Buffer
+	frame.WriteByte(1) // magic3 is already consumed by the enclosing reader
+	if err := binary.Write(&frame, binary.LittleEndian, uint64(len(payloads))); err != nil {
+		t.Fatal(err)
+	}
+	for _, payload := range payloads {
+		if err := binary.Write(&frame, binary.LittleEndian, uint64(len(payload))); err != nil {
+			t.Fatal(err)
+		}
+		frame.WriteString(payload)
+	}
+	frame.WriteByte(0xb5)
+	var legacy storageSCMERExact
+	if count := legacy.Deserialize(&frame); count != uint(len(payloads)) {
+		t.Fatalf("historical scalar count = %d", count)
+	}
+	if trailer, err := frame.ReadByte(); err != nil || trailer != 0xb5 || frame.Len() != 0 {
+		t.Fatalf("historical reader consumed enclosing trailer: %x (%v)", trailer, err)
+	}
+	check := func(storage ColumnStorage) {
+		t.Helper()
+		date := storage.GetValue(0)
+		if !date.IsDate() || date.Int() != 1700000000 || date.DateNanosecond() != 123456789 || date.DateZone() != 17 {
+			t.Fatal("historical date lost native identity, fraction or zone")
+		}
+		callable := storage.GetValue(1)
+		if !callable.IsNativeFunc() || scm.Apply(callable, scm.NewInt(6), scm.NewInt(7)).Int() != 42 {
+			t.Fatal("historical native callable changed its behavior")
+		}
+		value := storage.GetValue(2)
+		if !value.IsBSON() {
+			t.Fatal("historical BSON lost its native type")
+		}
+		typ, raw := value.BSONRaw()
+		if typ != 16 || !bytes.Equal(raw, []byte{42, 0, 0, 0}) || !storage.GetValue(3).IsNil() {
+			t.Fatal("historical BSON or NULL changed")
+		}
+	}
+	check(&legacy)
+	var rebuilt bytes.Buffer
+	legacy.Serialize(&rebuilt)
+	if magic, err := rebuilt.ReadByte(); err != nil || magic != 3 {
+		t.Fatalf("rewritten scalar magic = %d (%v)", magic, err)
+	}
+	if rebuilt.Bytes()[0] != storageExactScalarVersion {
+		t.Fatal("rebuild reused the retired version1 writer")
+	}
+	var current storageSCMERExact
+	current.Deserialize(&rebuilt)
+	check(&current)
 }

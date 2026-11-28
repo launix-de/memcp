@@ -338,13 +338,28 @@ func astStructuralEqual(a, b Scmer) bool {
 			return astStructuralEqual(a, source.value)
 		}
 	}
-	if a.GetTag() != b.GetTag() {
+	tag := a.GetTag()
+	if tag != b.GetTag() {
 		return false
 	}
-	if a.GetTag() == tagNthLocalVar {
+	// Matching primitive tags already establish the representation. Compare
+	// those values directly instead of re-entering coercive scalar dispatch.
+	// Float equality deliberately retains IEEE NaN and signed-zero behavior.
+	switch tag {
+	case tagNil:
+		return true
+	case tagBool:
+		return (auxVal(a.aux) != 0) == (auxVal(b.aux) != 0)
+	case tagInt:
+		return a.aux == b.aux
+	case tagFloat:
+		return math.Float64frombits(a.aux) == math.Float64frombits(b.aux)
+	case tagString:
+		return unsafe.String(a.ptr, int(auxVal(a.aux))) == unsafe.String(b.ptr, int(auxVal(b.aux)))
+	case tagNthLocalVar:
 		return a.NthLocalVar() == b.NthLocalVar()
 	}
-	if a.GetTag() != tagSlice {
+	if tag != tagSlice {
 		return Equal(a, b)
 	}
 	left := a.Slice()

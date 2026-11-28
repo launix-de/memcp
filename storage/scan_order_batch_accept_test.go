@@ -49,7 +49,7 @@ func TestJITScanOrderPreservesAdjacentMapColumnNames(t *testing.T) {
 	source := `(lambda (session tx resultrow resultfields)
 		(!begin
 			(resultfields (quote ("ID" "post_status" "post_type")))
-			(scan_order tx (table "tjit_scan_order_column_names" false "posts" false)
+			(scan_order tx (table "tjit_scan_order_column_names" false "posts" false nil)
 				(quote ()) (quote ()) (quote ()) (lambda () true) (quote ("post_title")) (list <) 0 0 (session "v1")
 				(list "ID" "post_status" "post_type")
 				(lambda (__scan_acc ID post_status post_type)
@@ -173,7 +173,7 @@ func TestScanOrderRecSetSelectsExactWindow(t *testing.T) {
 // must enter the merge heap in the same order as the serial scan.
 func TestScanOrderRecSetParallelRunsPreserveTiesAndWindow(t *testing.T) {
 	table := setupBatchAcceptTable(t, "torderrecsetparallel", 90)
-	RebuildTable(table, true, false)
+	RebuildTable(table, true, false, nil)
 	if !table.beginManualRepartition() {
 		t.Fatal("manual repartition was not claimed")
 	}
@@ -194,7 +194,7 @@ func TestScanOrderRecSetParallelRunsPreserveTiesAndWindow(t *testing.T) {
 			scm.NewFunc(func(values ...scm.Scmer) scm.Scmer {
 				ids = append(ids, values[1].Int())
 				return values[0]
-			}), scm.NewNil(), false, scm.NewNil(), nil, scm.NewNil())
+			}), scm.NewNil(), false, scm.NewNil(), nil, scm.NewNil(), nil)
 		return ids
 	}
 	previous := runtime.GOMAXPROCS(1)
@@ -229,7 +229,7 @@ func TestScanOrderBatchAcceptGreedyWithoutOrder(t *testing.T) {
 
 func TestScanOrderBatchAcceptMixedOrderAcrossShards(t *testing.T) {
 	table := setupBatchAcceptTable(t, "tbatchacceptshards", 30)
-	RebuildTable(table, true, false)
+	RebuildTable(table, true, false, nil)
 	if !table.beginManualRepartition() {
 		t.Fatal("manual repartition was not claimed")
 	}
@@ -252,7 +252,7 @@ func TestScanOrderBatchAcceptMixedOrderAcrossShards(t *testing.T) {
 
 func TestCollectOrderedCandidateBatchPrunesRangePartitions(t *testing.T) {
 	table := setupBatchAcceptTable(t, "tbatchacceptpartitionorder", 30)
-	RebuildTable(table, true, false)
+	RebuildTable(table, true, false, nil)
 	if !table.beginManualRepartition() {
 		t.Fatal("manual repartition was not claimed")
 	}
@@ -262,14 +262,16 @@ func TestCollectOrderedCandidateBatchPrunesRangePartitions(t *testing.T) {
 		ids := make([]int64, len(records))
 		for i, record := range records {
 			release := record.shard.GetRead(nil, false)
-			ids[i] = int64(scm.ToInt(record.shard.ColumnReaderTx(nil, "id", false, ReadAuto).GetValue(record.recid)))
+			ids[i] = int64(scm.ToInt(record.shard.ColumnReaderTx(nil, "id", false, ReadAuto, record.shard.t.bindColumnInput(nil)).GetValue(record.recid)))
 			release.Release()
 		}
 		return ids
 	}
 	collect := func(operator string, offset int, limit int) ([]orderedBatchRecord, *recSet, bool) {
 		relation := serialTestCallable(scm.Eval(scm.NewSymbol(operator), &scm.Globalenv))
-		return collectPartitionOrderedCandidateBatch(nil, scanOrderTableSpec{table: table},
+		dataTx, columnInput, finishInput := table.readDataContext(nil, scanAccess{})
+		defer finishInput.release()
+		return collectPartitionOrderedCandidateBatch(nil, scanOrderTableSpec{table: table, accessSchema: newScanAccessSchema(scanAccessConsumerScan, nil, -1), dataTx: dataTx, dataBound: true, columnInput: columnInput},
 			[]scm.Scmer{scm.NewString("id")}, []func(...scm.Scmer) scm.Scmer{relation}, offset, limit)
 	}
 
@@ -437,5 +439,60 @@ func TestShardMapReducerUsesDirectJITLoop(t *testing.T) {
 	}
 	if reader.multiRead != 1 || reader.singleRead != 0 {
 		t.Fatalf("direct JIT reads: multi=%d single=%d, want one bulk read", reader.multiRead, reader.singleRead)
+	}
+}
+
+// Candidate predicates are necessary before the batch window is chosen. A
+// range-partition fast path must not replace them with sort-only access.
+func TestCollectOrderedCandidateBatchPreservesRangeAccessAcrossPartitions(t *testing.T) {
+	table := setupBatchAcceptTable(t, "tbatchacceptpartitionbounds", 30)
+	RebuildTable(table, true, false, nil)
+	if !table.beginManualRepartition() {
+		t.Fatal("manual repartition was not claimed")
+	}
+	table.repartition([]shardDimension{table.NewShardDimension("id", 3)})
+	for _, test := range []struct {
+		name          string
+		descending    bool
+		lower, upper  scm.Scmer
+		inclusive     bool
+		offset, limit int
+		want          []int64
+	}{
+		{"ascending", false, scm.NewInt(12), scm.NewInt(18), true, 1, 4, []int64{13, 14, 15, 16}},
+		{"descending", true, scm.NewInt(12), scm.NewInt(18), true, 2, 3, []int64{16, 15, 14}},
+		{"strict", false, scm.NewInt(12), scm.NewInt(18), false, 0, 8, []int64{13, 14, 15, 16, 17}},
+		{"empty", false, scm.NewInt(19), scm.NewInt(12), true, 0, 4, nil},
+		{"sql_null", false, scm.NewNil(), scm.NewInt(18), true, 0, 4, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			operator := "<"
+			if test.descending {
+				operator = ">"
+			}
+			relation := serialTestCallable(scm.Eval(scm.NewSymbol(operator), &scm.Globalenv))
+			schema := scm.NewSlice([]scm.Scmer{
+				newScanAccessHeader(1, scanAccessConsumerScan, 0, -1),
+				newScanBoundarySpec("id", RangeMatcher, 0, 1, test.inclusive, test.inclusive, "", false, -1, nil, nil, "", false),
+			})
+			dataTx, columnInput, finishInput := table.readDataContext(nil, scanAccess{})
+			defer finishInput.release()
+			records, batch, used := collectPartitionOrderedCandidateBatch(nil, scanOrderTableSpec{
+				table: table, accessSchema: schema, accessValues: []scm.Scmer{test.lower, test.upper},
+				dataTx: dataTx, dataBound: true, columnInput: columnInput,
+			}, []scm.Scmer{scm.NewString("id")}, []func(...scm.Scmer) scm.Scmer{relation}, test.offset, test.limit)
+			if !used {
+				t.Fatal("range-partition candidate path was not used")
+			}
+			got := make([]int64, len(records))
+			for i, record := range records {
+				release := record.shard.GetRead(nil, false)
+				got[i] = int64(scm.ToInt(record.shard.ColumnReaderTx(nil, "id", false, ReadAuto, columnInput).GetValue(record.recid)))
+				release.Release()
+			}
+			if !equalInt64s(got, test.want) || batch.count != int64(len(test.want)) {
+				t.Fatalf("bounded candidate rows=%v,count=%d want %v", got, batch.count, test.want)
+			}
+		})
 	}
 }

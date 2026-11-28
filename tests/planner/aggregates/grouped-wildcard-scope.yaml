@@ -1,0 +1,236 @@
+metadata:
+  syntax: tsql
+  isolated: true
+  description: Wildcard grouping certification uses actual bound local operand provenance
+    before stage caller-key augmentation
+setup:
+- sql: DROP TABLE IF EXISTS distinct_visible_rows
+- sql: DROP TABLE IF EXISTS distinct_visible_matches
+- sql: CREATE TABLE distinct_visible_rows(a INT,b INT,c INT)
+- sql: CREATE TABLE distinct_visible_matches(key_a INT,tag INT)
+- sql: INSERT distinct_visible_rows VALUES(1,10,NULL),(1,10,NULL),(1,11,NULL),(2,20,7),(NULL,30,9),(NULL,30,9),(NULL,NULL,NULL)
+- sql: INSERT distinct_visible_matches VALUES(1,100),(1,101),(2,200),(NULL,300)
+- sql: DROP TABLE IF EXISTS distinct_scope_callers
+- sql: CREATE TABLE distinct_scope_callers(a INT)
+- sql: INSERT distinct_scope_callers VALUES(NULL),(1),(2),(3)
+- sql: DROP TABLE IF EXISTS distinct_policy_matches
+- sql: CREATE TABLE distinct_policy_matches(key_a INT,tag INT)
+- sql: INSERT distinct_policy_matches VALUES(1,100),(1,100),(2,200)
+- sql: DROP TABLE IF EXISTS distinct_scope_pk
+- sql: CREATE TABLE distinct_scope_pk(id INT PRIMARY KEY,v INT,n INT)
+- sql: INSERT distinct_scope_pk VALUES(1,10,NULL),(2,20,7),(3,NULL,9)
+- sql: DROP TABLE IF EXISTS distinct_scope_composite_pk
+- sql: CREATE TABLE distinct_scope_composite_pk(id INT,part INT,v INT,PRIMARY KEY(id,part))
+- sql: INSERT distinct_scope_composite_pk VALUES(1,1,10),(1,2,20),(2,1,NULL)
+- sql: DROP TABLE IF EXISTS distinct_scope_nullable_unique
+- sql: CREATE TABLE distinct_scope_nullable_unique(k INT NULL UNIQUE,v INT)
+- sql: INSERT distinct_scope_nullable_unique VALUES(1,10),(NULL,20)
+cleanup:
+- sql: DROP TABLE IF EXISTS distinct_visible_rows
+- sql: DROP TABLE IF EXISTS distinct_visible_matches
+- sql: DROP TABLE IF EXISTS distinct_scope_callers
+- sql: DROP TABLE IF EXISTS distinct_policy_matches
+- sql: DROP TABLE IF EXISTS distinct_scope_pk
+- sql: DROP TABLE IF EXISTS distinct_scope_composite_pk
+- sql: DROP TABLE IF EXISTS distinct_scope_nullable_unique
+test_cases:
+- name: A second local joined operand is not a caller coordinate
+  sql: SELECT DISTINCT m.* FROM distinct_visible_rows AS p INNER JOIN distinct_visible_matches
+    AS m ON p.a=m.key_a GROUP BY p.a
+  expect:
+    error: true
+    contains:
+    - non-aggregate output must be a GROUP BY key
+- name: A grouped first column does not authorize the second operand wildcard
+  sql: SELECT DISTINCT p.a,m.* FROM distinct_visible_rows AS p INNER JOIN distinct_visible_matches
+    AS m ON p.a=m.key_a GROUP BY p.a
+  expect:
+    error: true
+    contains:
+    - non-aggregate output must be a GROUP BY key
+- name: Bare joined wildcard validates every local source export
+  sql: SELECT DISTINCT * FROM distinct_visible_rows AS p INNER JOIN distinct_visible_matches
+    AS m ON p.a=m.key_a GROUP BY p.a
+  expect:
+    error: true
+    contains:
+    - non-aggregate output must be a GROUP BY key
+- name: A grouped first operand does not authorize ungrouped second wildcard columns
+  sql: SELECT DISTINCT m.* FROM distinct_visible_rows AS p INNER JOIN distinct_visible_matches
+    AS m ON p.a=m.key_a GROUP BY p.a,p.b,p.c
+  expect:
+    error: true
+    contains:
+    - non-aggregate output must be a GROUP BY key
+- name: A derived export cannot disguise its second local operand as an ancestor
+  sql: SELECT d.* FROM (SELECT DISTINCT m.* FROM distinct_visible_rows AS p INNER
+    JOIN distinct_visible_matches AS m ON p.a=m.key_a GROUP BY p.a) AS d
+  expect:
+    error: true
+    contains:
+    - non-aggregate output must be a GROUP BY key
+- name: An outer alias shadow cannot turn a local second operand into a caller input
+  sql: SELECT q.a,(SELECT MAX(d.tag) FROM (SELECT DISTINCT m.* FROM distinct_visible_rows
+    AS p INNER JOIN distinct_visible_matches AS m ON p.a=m.key_a GROUP BY p.a) AS
+    d) AS tag FROM distinct_scope_callers AS m INNER JOIN distinct_scope_callers AS
+    q ON m.a=q.a
+  expect:
+    error: true
+    contains:
+    - non-aggregate output must be a GROUP BY key
+- name: Explicit complete second-operand grouping keeps all different tags
+  sql: SELECT DISTINCT m.* FROM distinct_visible_rows AS p INNER JOIN distinct_visible_matches
+    AS m ON p.a=m.key_a GROUP BY p.a,m.key_a,m.tag ORDER BY m.key_a,m.tag
+  expect:
+    rows: 3
+    data:
+    - key_a: 1
+      tag: 100
+    - key_a: 1
+      tag: 101
+    - key_a: 2
+      tag: 200
+- name: Only the projected first operand needs its complete grouping tuple
+  sql: SELECT DISTINCT p.* FROM distinct_visible_rows AS p INNER JOIN distinct_visible_matches
+    AS m ON p.a=m.key_a GROUP BY p.a,p.b,p.c ORDER BY p.a,p.b,p.c
+  expect:
+    rows: 3
+    data:
+    - a: 1
+      b: 10
+      c: null
+    - a: 1
+      b: 11
+      c: null
+    - a: 2
+      b: 20
+      c: 7
+- name: Bare wildcard remains valid when the whole joined tuple is grouped
+  sql: SELECT DISTINCT * FROM distinct_visible_rows AS p INNER JOIN distinct_visible_matches
+    AS m ON p.a=m.key_a GROUP BY p.a,p.b,p.c,m.key_a,m.tag ORDER BY p.a,p.b,p.c,m.key_a,m.tag
+  expect:
+    rows: 5
+    data:
+    - a: 1
+      b: 10
+      c: null
+      key_a: 1
+      tag: 100
+    - a: 1
+      b: 10
+      c: null
+      key_a: 1
+      tag: 101
+    - a: 1
+      b: 11
+      c: null
+      key_a: 1
+      tag: 100
+    - a: 1
+      b: 11
+      c: null
+      key_a: 1
+      tag: 101
+    - a: 2
+      b: 20
+      c: 7
+      key_a: 2
+      tag: 200
+- name: A genuine correlated ancestor output remains invocation-constant across local
+    groups
+  sql: SELECT q.a,(SELECT DISTINCT q.a FROM distinct_visible_rows AS p GROUP BY p.a)
+    AS observed FROM distinct_scope_callers AS q ORDER BY q.a
+  expect:
+    rows: 4
+    data:
+    - a: null
+      observed: null
+    - a: 1
+      observed: 1
+    - a: 2
+      observed: 2
+    - a: 3
+      observed: 3
+- name: A caller expression and fully grouped local wildcard keep different scope
+    ownership
+  sql: SELECT q.a,(SELECT MAX(d.ancestor) FROM (SELECT DISTINCT p.*,q.a AS ancestor
+    FROM distinct_visible_rows AS p WHERE p.a=q.a GROUP BY p.a,p.b,p.c) AS d) AS observed
+    FROM distinct_scope_callers AS q ORDER BY q.a
+  expect:
+    rows: 4
+    data:
+    - a: null
+      observed: null
+    - a: 1
+      observed: 1
+    - a: 2
+      observed: 2
+    - a: 3
+      observed: null
+- name: An inner alias shadow remains local while the independently named caller remains
+    outer
+  sql: SELECT q.a,(SELECT MAX(d.ancestor) FROM (SELECT DISTINCT p.*,q.a AS ancestor
+    FROM distinct_visible_rows AS p INNER JOIN distinct_visible_matches AS m ON p.a=m.key_a
+    WHERE p.a=q.a GROUP BY p.a,p.b,p.c) AS d) AS observed FROM distinct_scope_callers
+    AS m INNER JOIN distinct_scope_callers AS q ON m.a=q.a ORDER BY q.a
+  expect:
+    rows: 3
+    data:
+    - a: 1
+      observed: 1
+    - a: 2
+      observed: 2
+    - a: 3
+      observed: null
+- name: MySQL keeps the existing joined representative policy under projection DISTINCT
+  sql: SELECT DISTINCT m.* FROM distinct_visible_rows AS p INNER JOIN distinct_policy_matches
+    AS m ON p.a=m.key_a GROUP BY p.a ORDER BY m.key_a,m.tag
+  expect:
+    rows: 2
+    data:
+    - key_a: 1
+      tag: 100
+    - key_a: 2
+      tag: 200
+  syntax: sql
+- name: A complete primary key retains its exact wildcard functional-dependency proof
+  sql: SELECT DISTINCT p.* FROM distinct_scope_pk AS p GROUP BY p.id ORDER BY p.id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      v: 10
+      n: null
+    - id: 2
+      v: 20
+      n: 7
+    - id: 3
+      v: null
+      n: 9
+- name: All members of a composite primary key retain their wildcard values
+  sql: SELECT p.* FROM distinct_scope_composite_pk AS p GROUP BY p.id,p.part ORDER
+    BY p.id,p.part
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      part: 1
+      v: 10
+    - id: 1
+      part: 2
+      v: 20
+    - id: 2
+      part: 1
+      v: null
+- name: A partial composite primary key cannot authorize other wildcard values
+  sql: SELECT DISTINCT p.* FROM distinct_scope_composite_pk AS p GROUP BY p.id
+  expect:
+    error: true
+    contains:
+    - non-aggregate output must be a GROUP BY key
+- name: Nullable UNIQUE is not a complete primary-key wildcard certificate
+  sql: SELECT DISTINCT p.* FROM distinct_scope_nullable_unique AS p GROUP BY p.k
+  expect:
+    error: true
+    contains:
+    - non-aggregate output must be a GROUP BY key
