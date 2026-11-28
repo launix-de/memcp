@@ -1,0 +1,75 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+  description: REVOKE accepts both documented directions without changing native database authority.
+setup:
+- sql: DROP TABLE IF EXISTS revoke_direction_marker
+- sql: CREATE TABLE revoke_direction_marker(id INT PRIMARY KEY,value INT)
+- sql: INSERT INTO revoke_direction_marker VALUES(1,0)
+cleanup:
+- sql: DROP TABLE IF EXISTS revoke_direction_marker
+test_cases:
+- name: Original REVOKE EXECUTE TO compatibility syntax
+  sql: REVOKE EXECUTE ON [dbo].[absent_revoke_target] TO [public]
+  expect:
+    affected_rows: 0
+- name: Original REVOKE FROM remains accepted
+  sql: REVOKE EXECUTE ON OBJECT::[dbo].[absent_revoke_target] FROM [public]
+  expect:
+    affected_rows: 0
+- name: Column lists do not change the native permission owner
+  sql: REVOKE SELECT(id),UPDATE(value) ON dbo.absent_revoke_target TO absent_revoke_principal
+  expect:
+    affected_rows: 0
+- name: Multiple principals retain REVOKE TO syntax
+  sql: REVOKE EXECUTE ON dbo.absent_revoke_target TO public,absent_revoke_principal
+  expect:
+    affected_rows: 0
+- name: Database requests retain REVOKE TO syntax
+  sql: REVOKE CONNECT TO absent_revoke_principal
+  expect:
+    affected_rows: 0
+- name: GRANT OPTION source syntax retains the same native authority boundary
+  sql: REVOKE GRANT OPTION FOR EXECUTE ON dbo.absent_revoke_target TO public CASCADE AS dbo
+  expect:
+    affected_rows: 0
+- name: GRANT still rejects an invalid FROM direction
+  sql: GRANT EXECUTE ON dbo.absent_revoke_target FROM public
+  expect:
+    error: true
+    contains: invalid access request direction
+- name: DENY still rejects an invalid FROM direction
+  sql: DENY EXECUTE ON dbo.absent_revoke_target FROM public
+  expect:
+    error: true
+    contains: invalid access request direction
+- name: REVOKE still requires a TO or FROM token
+  sql: REVOKE EXECUTE ON dbo.absent_revoke_target BY public
+  expect:
+    error: true
+    contains: Parser failed
+- name: REVOKE TO preserves the original transaction and its row rollback
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION; UPDATE revoke_direction_marker SET value=9 WHERE id=1; REVOKE EXECUTE ON dbo.absent_revoke_target
+        TO public
+    - connection: owner
+      sql: SELECT value,@@TRANCOUNT AS depth FROM revoke_direction_marker WHERE id=1
+      expect:
+        rows: 1
+        data:
+        - value: 9
+          depth: 1
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: observer
+      sql: SELECT id,value FROM revoke_direction_marker ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          value: 0

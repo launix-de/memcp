@@ -17,6 +17,8 @@ Copyright (C) 2026  Carl-Philip Hänsch
 package storage
 
 import (
+	"fmt"
+	"sort"
 	"testing"
 
 	"github.com/launix-de/memcp/scm"
@@ -37,7 +39,7 @@ func setupAdaptiveRecSetOrderTable(t *testing.T, database string, rows int) *tab
 		}
 	}
 	tbl.Insert([]string{"id", "rank"}, values, nil, scm.NewNil(), false, nil)
-	RebuildTable(tbl, true, false)
+	RebuildTable(tbl, true, false, nil)
 	return tbl
 }
 
@@ -68,7 +70,7 @@ func scanOrderedRecSetIDsWithCondition(tbl *table, source *recSet, limit int, or
 			result = append(result, values[1].Int())
 			return values[0]
 		}),
-		scm.NewNil(), false, scm.NewNil(), nil, scm.NewNil())
+		scm.NewNil(), false, scm.NewNil(), nil, scm.NewNil(), nil)
 	return result
 }
 
@@ -84,7 +86,11 @@ func buildRankOrderIndex(t *testing.T, tbl *table) func(...scm.Scmer) scm.Scmer 
 	shard.mu.RLock()
 	defer shard.mu.RUnlock()
 	var buf [8]uint32
-	shard.iterateIndexForce(nil, runtimeScanAccess(bounds), nil, len(shard.deltaRows()), buf[:], false,
+	_, columnInput101, finishColumnInput101 := shard.t.readDataContext(nil, scanAccess{})
+	defer finishColumnInput101.release()
+	columnAccess101 := runtimeScanAccess(bounds)
+	columnAccess101.columnInput = columnInput101
+	shard.iterateIndexForce(nil, columnAccess101, nil, len(shard.deltaRows()), buf[:], false,
 		func([]uint32) bool { return false })
 	return order
 }
@@ -100,7 +106,7 @@ func TestRecSetScanSourceAddsExactBoundary(t *testing.T) {
 		scm.NewFunc(func(values ...scm.Scmer) scm.Scmer {
 			got = append(got, values[1].Int())
 			return values[0]
-		}), scm.NewNil(), scm.NewNil(), false)
+		}), scm.NewNil(), scm.NewNil(), false, nil)
 
 	if want := []int64{103, 150}; !equalInt64s(got, want) {
 		t.Fatalf("RecSet boundary scan rows = %v, want %v", got, want)
@@ -125,7 +131,7 @@ func TestRepeatedUnorderedRecSetScanDoesNotBuildMembershipIndex(t *testing.T) {
 			scm.NewFunc(func(values ...scm.Scmer) scm.Scmer {
 				got = append(got, values[1].Int())
 				return values[0]
-			}), scm.NewNil(), scm.NewNil(), false)
+			}), scm.NewNil(), scm.NewNil(), false, nil)
 		if want := []int64{103, 1_503}; !equalInt64s(got, want) {
 			t.Fatalf("repeated RecSet scan rows = %v, want %v", got, want)
 		}
@@ -328,7 +334,7 @@ func TestSparseRecSetFilterAppliesPrunedAccessBoundary(t *testing.T) {
 			filtered := source.filterToRecSet(nil, nil, trueCondition(), tc.schema, tc.values)
 			got := make([]int64, 0)
 			filtered.scan(nil, newScanAccessSchema(scanAccessConsumerScan, nil, -1), nil, nil, trueCondition(), []string{"id"},
-				scm.NewFunc(func(values ...scm.Scmer) scm.Scmer { got = append(got, values[1].Int()); return values[0] }), scm.NewNil(), scm.NewNil(), false)
+				scm.NewFunc(func(values ...scm.Scmer) scm.Scmer { got = append(got, values[1].Int()); return values[0] }), scm.NewNil(), scm.NewNil(), false, nil)
 			if !equalInt64s(got, tc.want) {
 				t.Fatalf("filtered rows = %v, want %v", got, tc.want)
 			}
@@ -347,14 +353,18 @@ func TestSparseOrderedRecSetAppliesNativeIndexRange(t *testing.T) {
 		shard.mu.RLock()
 		defer shard.mu.RUnlock()
 		var buffer [8]uint32
-		shard.iterateIndexForce(nil, access, nil, len(shard.deltaRows()), buffer[:], false, func([]uint32) bool { return false })
+		_, columnInput102, finishColumnInput102 := shard.t.readDataContext(nil, scanAccess{})
+		defer finishColumnInput102.release()
+		columnAccess102 := access
+		columnAccess102.columnInput = columnInput102
+		shard.iterateIndexForce(nil, columnAccess102, nil, len(shard.deltaRows()), buffer[:], false, func([]uint32) bool { return false })
 		for _, index := range shard.Indexes {
 			if len(index.Cols) == 1 && index.Cols[0] == "id" {
 				index.storeSavings(8)
 			}
 		}
 	}()
-	RebuildTable(tbl, true, false)
+	RebuildTable(tbl, true, false, nil)
 	native := func() bool {
 		shard := tbl.ActiveShards()[0]
 		defer shard.GetRead(nil, false).Release()
@@ -372,9 +382,97 @@ func TestSparseOrderedRecSetAppliesNativeIndexRange(t *testing.T) {
 			[]scm.Scmer{scm.NewString("id")}, []func(...scm.Scmer) scm.Scmer{order},
 			0, 0, 10, []string{"id"},
 			scm.NewFunc(func(row ...scm.Scmer) scm.Scmer { got = append(got, row[1].Int()); return row[0] }),
-			scm.NewNil(), false, scm.NewNil(), nil, scm.NewNil())
+			scm.NewNil(), false, scm.NewNil(), nil, scm.NewNil(), nil)
 		if want := []int64{3, 10_003}; !equalInt64s(got, want) {
 			t.Fatalf("attempt %d: sparse native-index range = %v, want %v", attempt, got, want)
 		}
+	}
+}
+
+func TestComputedScanProjectionDropsUnusedOperatorInput(t *testing.T) {
+	Init(scm.Globalenv)
+	params := []scm.Scmer{scm.NewSymbol("callback"), scm.NewSymbol("left"), scm.NewSymbol("right")}
+	columns := []string{"$recset_contains", "a", "b"}
+	for _, body := range []scm.Scmer{
+		scm.Read(t.Name(), "(+ right left)", false),
+		scm.NewSlice([]scm.Scmer{scm.Globalenv.Vars["+"], scm.NewNthLocalVar(2), scm.NewNthLocalVar(1)}),
+	} {
+		projected, kept, names, ok := projectComputedScanBindings(body, params, columns)
+		if !ok || fmt.Sprint(names) != "[a b]" || len(kept) != 2 || kept[0].String() != "left" || kept[1].String() != "right" {
+			t.Fatal("mapper inputs or original order changed")
+		}
+		if canonicalColName(body, params, columns) != canonicalColName(projected, kept, names) {
+			t.Fatal("projection changed canonical formula identity")
+		}
+		actualCols, fn := buildComputedFn(body, scm.NewSlice(params), &scm.Globalenv, columns)
+		if fmt.Sprint(actualCols) != "[a b]" || fn.IsNil() || scm.Apply(fn, scm.NewInt(5), scm.NewInt(7)).Int() != 12 {
+			t.Fatal("projected mapper lost named/numbered parameter semantics")
+		}
+	}
+}
+
+func TestComputedScanProjectionPreservesQuotedDataAndPhysicalNames(t *testing.T) {
+	Init(scm.Globalenv)
+	params := []scm.Scmer{scm.NewSymbol("callback"), scm.NewSymbol("value")}
+	body := scm.Read(t.Name(), "(list value (quote callback))", false)
+	columns, fn := buildComputedFn(body, scm.NewSlice(params), &scm.Globalenv, []string{"$recset_contains", "$ordinary"})
+	if fmt.Sprint(columns) != "[$ordinary]" || fn.IsNil() {
+		t.Fatal("a physical name was guessed from its prefix")
+	}
+	want := scm.NewSlice([]scm.Scmer{scm.NewInt(9), scm.NewSymbol("callback")})
+	if !scm.Equal(scm.Apply(fn, scm.NewInt(9)), want) {
+		t.Fatal("quoted data or actual physical input changed")
+	}
+}
+
+func TestComputedScanProjectionRejectsActuallyUsedOperatorInput(t *testing.T) {
+	Init(scm.Globalenv)
+	params := []scm.Scmer{scm.NewSymbol("callback"), scm.NewSymbol("value")}
+	for _, body := range []scm.Scmer{
+		scm.Read(t.Name(), "(list value callback)", false),
+		scm.Read(t.Name(), "(callback value)", false),
+		scm.NewSlice([]scm.Scmer{scm.Globalenv.Vars["list"], scm.NewNthLocalVar(1), scm.NewNthLocalVar(0)}),
+	} {
+		_, _, _, ok := projectComputedScanBindings(body, params, []string{"$recset_contains", "id"})
+		if ok {
+			t.Fatal("a real per-row callback became a physical index input")
+		}
+	}
+	// A same-spelled global name does not change a local callable's authority.
+	_, _, _, ok := projectComputedScanBindings(scm.Read(t.Name(), "(quote callback)", false), []scm.Scmer{scm.NewSymbol("callback"), scm.NewSymbol("quote")}, []string{"$recset_contains", "id"})
+	if ok {
+		t.Fatal("local callable quote was mistaken for inert syntax")
+	}
+}
+
+func TestComputedScanProjectionKeepsOuterFrameBindings(t *testing.T) {
+	Init(scm.Globalenv)
+	env := &scm.Env{VarsNumbered: []scm.Scmer{scm.NewInt(10)}, Outer: &scm.Globalenv}
+	params := []scm.Scmer{scm.NewSymbol("callback"), scm.NewSymbol("value")}
+	body := scm.NewSlice([]scm.Scmer{scm.Globalenv.Vars["+"], scm.NewNthLocalVar(1), scm.NewSlice([]scm.Scmer{scm.NewSymbol("outer"), scm.NewInt(1), scm.NewNthLocalVar(0)})})
+	original := scm.NewProcStruct(scm.Proc{Params: scm.NewSlice(params), Body: body, En: env, NumVars: 2})
+	ctx, ok := conditionAnalyzeContext([]string{"$recset_contains", "id"}, original)
+	if !ok {
+		t.Fatal("original callback not admitted")
+	}
+	materialized := ctx.materializeComputedExpr(ctx.proc.Body)
+	columns, fn := buildComputedFn(materialized, ctx.proc.Params, ctx.proc.En, []string{"$recset_contains", "id"})
+	if fmt.Sprint(columns) != "[id]" || fn.IsNil() || scm.Apply(fn, scm.NewInt(5)).Int() != 15 {
+		t.Fatal("projection shifted original caller frame or numbered slots")
+	}
+}
+
+func TestRecSetSourceMembershipStillCallsItsRowCallback(t *testing.T) {
+	tbl := setupAdaptiveRecSetOrderTable(t, "tprojectionmembership", 200)
+	source := recSetForIDs(tbl, map[int64]bool{1: true, 2: true, 3: true, 4: true, 5: true})
+	other := recSetForIDs(tbl, map[int64]bool{2: true, 3: true, 4: true, 6: true})
+	calls := 0
+	var got []int64
+	filter := scm.NewFunc(func(values ...scm.Scmer) scm.Scmer { calls++; return scm.Apply(values[0], NewRecSetScmer(other)) })
+	source.scan(nil, newScanAccessSchema(scanAccessConsumerScan, nil, -1), nil, []string{"$recset_contains"}, filter, []string{"id"},
+		scm.NewFunc(func(values ...scm.Scmer) scm.Scmer { got = append(got, values[1].Int()); return values[0] }), scm.NewNil(), scm.NewNil(), false, nil)
+	sort.Slice(got, func(i, j int) bool { return got[i] < got[j] })
+	if calls != 5 || !equalInt64s(got, []int64{2, 3, 4}) {
+		t.Fatalf("source visibility/callback semantics changed: calls=%d ids=%v", calls, got)
 	}
 }

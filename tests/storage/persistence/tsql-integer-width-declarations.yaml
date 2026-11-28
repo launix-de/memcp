@@ -1,0 +1,675 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+metadata:
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+  description: Native value-preserving integer widening retains exact values dependencies
+    original transaction and recovery
+setup:
+- sql: DROP TABLE IF EXISTS sdk_width_values
+- sql: DROP TABLE IF EXISTS sdk_width_marker
+- sql: DROP TABLE IF EXISTS sdk_width_recovery
+- sql: DROP TABLE IF EXISTS sdk_width_abandon
+- sql: DROP TABLE IF EXISTS sdk_width_default
+- sql: DROP TABLE IF EXISTS sdk_width_key
+- sql: DROP TABLE IF EXISTS sdk_width_fk_child
+- sql: DROP TABLE IF EXISTS sdk_width_null
+- sql: DROP TABLE IF EXISTS sdk_width_narrow
+- sql: DROP TABLE IF EXISTS sdk_width_other
+- sql: DROP TABLE IF EXISTS sdk_width_tiny
+- sql: DROP TABLE IF EXISTS sdk_width_small
+- sql: DROP TABLE IF EXISTS sdk_width_alias
+- sql: DROP TABLE IF EXISTS sdk_width_fk_parent
+- sql: CREATE TABLE sdk_width_values(id INT PRIMARY KEY,payload INT NULL)
+- sql: INSERT sdk_width_values VALUES(1,-2147483648),(2,-1),(3,0),(4,2147483647),(5,NULL)
+- sql: CREATE TABLE sdk_width_marker(id INT PRIMARY KEY,value INT NOT NULL)
+- sql: INSERT sdk_width_marker VALUES(1,0)
+- sql: CREATE TABLE sdk_width_recovery(id INT PRIMARY KEY,payload INT NOT NULL)
+- sql: INSERT sdk_width_recovery VALUES(1,-2147483648),(2,2147483647)
+- sql: CREATE TABLE sdk_width_abandon(id INT PRIMARY KEY,payload INT NOT NULL)
+- sql: INSERT sdk_width_abandon VALUES(1,17)
+- sql: CREATE TABLE sdk_width_default(value INT NULL CONSTRAINT DF_sdk_width_default
+    DEFAULT NULL)
+- sql: INSERT sdk_width_default DEFAULT VALUES
+- sql: CREATE TABLE sdk_width_key(value INT NOT NULL PRIMARY KEY)
+- sql: INSERT sdk_width_key VALUES(7)
+- sql: CREATE TABLE sdk_width_fk_parent(value INT NOT NULL PRIMARY KEY)
+- sql: INSERT sdk_width_fk_parent VALUES(7)
+- sql: CREATE TABLE sdk_width_fk_child(value INT NOT NULL,CONSTRAINT FK_sdk_width_guard
+    FOREIGN KEY(value) REFERENCES sdk_width_fk_parent(value))
+- sql: INSERT sdk_width_fk_child VALUES(7)
+- sql: CREATE TABLE sdk_width_null(id INT PRIMARY KEY,payload INT NULL)
+- sql: INSERT sdk_width_null VALUES(1,NULL),(2,77)
+- sql: CREATE TABLE sdk_width_narrow(value BIGINT NOT NULL)
+- sql: INSERT sdk_width_narrow VALUES(2305843009213693952)
+- sql: CREATE TABLE sdk_width_other(id INT PRIMARY KEY,f FLOAT NULL,n DECIMAL(10,0)
+    NULL,b BIT NULL)
+- sql: INSERT sdk_width_other VALUES(1,1.5,7,1)
+- sql: CREATE TABLE sdk_width_tiny(value TINYINT NOT NULL)
+- sql: INSERT sdk_width_tiny VALUES(0),(255)
+- sql: CREATE TABLE sdk_width_small(value SMALLINT NOT NULL)
+- sql: INSERT sdk_width_small VALUES(-32768),(32767)
+- sql: CREATE TABLE sdk_width_alias(value INTEGER NOT NULL)
+- sql: INSERT sdk_width_alias VALUES(-2147483648),(2147483647)
+test_cases:
+- name: Integer widening stays private and savepoint rewind preserves prior original
+    transaction work
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRAN
+    - connection: owner
+      sql: UPDATE sdk_width_marker SET value=7 WHERE id=1
+    - connection: owner
+      sql: SAVE TRAN before_width
+    - connection: owner
+      sql: ALTER TABLE sdk_width_values ALTER COLUMN payload BIGINT NULL
+    - connection: owner
+      sql: INSERT sdk_width_values VALUES(6,2305843009213693952)
+    - connection: owner
+      sql: SELECT id,payload FROM sdk_width_values ORDER BY id
+      expect:
+        rows: 6
+        data:
+        - &id001
+          id: 1
+          payload: -2147483648
+        - &id002
+          id: 2
+          payload: -1
+        - &id003
+          id: 3
+          payload: 0
+        - &id004
+          id: 4
+          payload: 2147483647
+        - &id005
+          id: 5
+          payload: null
+        - id: 6
+          payload: 2305843009213693952
+    - connection: owner
+      sql: SELECT TOP 0 payload AS observed FROM sdk_width_values
+      expect:
+        rows: 0
+        column_types:
+        - name: observed
+          type: BIGINT
+          nullable: true
+    - connection: owner
+      sql: SELECT max_length,is_nullable FROM sys.columns WHERE object_id=OBJECT_ID(N'sdk_width_values')
+        AND name=N'payload'
+      expect:
+        rows: 1
+        data:
+        - max_length: 8
+          is_nullable: true
+    - connection: observer
+      sql: SELECT TOP 0 payload AS observed FROM sdk_width_values
+      expect:
+        rows: 0
+        column_types:
+        - name: observed
+          type: INT
+          nullable: true
+    - connection: observer
+      sql: SELECT max_length,is_nullable FROM sys.columns WHERE object_id=OBJECT_ID(N'sdk_width_values')
+        AND name=N'payload'
+      expect:
+        rows: 1
+        data:
+        - max_length: 4
+          is_nullable: true
+    - connection: observer
+      sql: SELECT id,payload FROM sdk_width_values ORDER BY id
+      expect:
+        rows: 5
+        data:
+        - *id001
+        - *id002
+        - *id003
+        - *id004
+        - *id005
+    - connection: observer
+      sql: SELECT value FROM sdk_width_marker WHERE id=1
+      expect:
+        rows: 1
+        data:
+        - value: 0
+    - connection: owner
+      sql: ROLLBACK TRAN before_width
+    - connection: owner
+      sql: SELECT TOP 0 payload AS observed FROM sdk_width_values
+      expect:
+        rows: 0
+        column_types:
+        - name: observed
+          type: INT
+          nullable: true
+    - connection: owner
+      sql: SELECT max_length,is_nullable FROM sys.columns WHERE object_id=OBJECT_ID(N'sdk_width_values')
+        AND name=N'payload'
+      expect:
+        rows: 1
+        data:
+        - max_length: 4
+          is_nullable: true
+    - connection: owner
+      sql: SELECT id,payload FROM sdk_width_values ORDER BY id
+      expect:
+        rows: 5
+        data:
+        - *id001
+        - *id002
+        - *id003
+        - *id004
+        - *id005
+    - connection: owner
+      sql: SELECT value,@@TRANCOUNT AS depth FROM sdk_width_marker WHERE id=1
+      expect:
+        rows: 1
+        data:
+        - value: 7
+          depth: 1
+    - connection: owner
+      sql: ROLLBACK TRAN
+    - connection: observer
+      sql: SELECT value FROM sdk_width_marker WHERE id=1
+      expect:
+        rows: 1
+        data:
+        - value: 0
+- name: Whole SQL integer source domain widens through the same native owner sdk_width_tiny
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRAN
+    - connection: owner
+      sql: ALTER TABLE sdk_width_tiny ALTER COLUMN value BIGINT NOT NULL
+    - connection: owner
+      sql: SELECT TOP 0 value AS observed FROM sdk_width_tiny
+      expect:
+        rows: 0
+        column_types:
+        - name: observed
+          type: BIGINT
+          nullable: false
+    - connection: owner
+      sql: SELECT max_length,is_nullable FROM sys.columns WHERE object_id=OBJECT_ID(N'sdk_width_tiny')
+        AND name=N'value'
+      expect:
+        rows: 1
+        data:
+        - max_length: 8
+          is_nullable: false
+    - connection: owner
+      sql: SELECT value FROM sdk_width_tiny ORDER BY value
+      expect:
+        rows: 2
+        data:
+        - value: 0
+        - value: 255
+    - connection: owner
+      sql: COMMIT TRAN
+- name: Whole SQL integer source domain widens through the same native owner sdk_width_small
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRAN
+    - connection: owner
+      sql: ALTER TABLE sdk_width_small ALTER COLUMN value BIGINT NOT NULL
+    - connection: owner
+      sql: SELECT TOP 0 value AS observed FROM sdk_width_small
+      expect:
+        rows: 0
+        column_types:
+        - name: observed
+          type: BIGINT
+          nullable: false
+    - connection: owner
+      sql: SELECT max_length,is_nullable FROM sys.columns WHERE object_id=OBJECT_ID(N'sdk_width_small')
+        AND name=N'value'
+      expect:
+        rows: 1
+        data:
+        - max_length: 8
+          is_nullable: false
+    - connection: owner
+      sql: SELECT value FROM sdk_width_small ORDER BY value
+      expect:
+        rows: 2
+        data:
+        - value: -32768
+        - value: 32767
+    - connection: owner
+      sql: COMMIT TRAN
+- name: Whole SQL integer source domain widens through the same native owner sdk_width_alias
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRAN
+    - connection: owner
+      sql: ALTER TABLE sdk_width_alias ALTER COLUMN value BIGINT NOT NULL
+    - connection: owner
+      sql: SELECT TOP 0 value AS observed FROM sdk_width_alias
+      expect:
+        rows: 0
+        column_types:
+        - name: observed
+          type: BIGINT
+          nullable: false
+    - connection: owner
+      sql: SELECT max_length,is_nullable FROM sys.columns WHERE object_id=OBJECT_ID(N'sdk_width_alias')
+        AND name=N'value'
+      expect:
+        rows: 1
+        data:
+        - max_length: 8
+          is_nullable: false
+    - connection: owner
+      sql: SELECT value FROM sdk_width_alias ORDER BY value
+      expect:
+        rows: 2
+        data:
+        - value: -2147483648
+        - value: 2147483647
+    - connection: owner
+      sql: COMMIT TRAN
+- name: NULL tightening rejects without hiding prior work and accepts only after the
+    same writer removes NULL
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRAN
+    - connection: owner
+      sql: UPDATE sdk_width_marker SET value=9 WHERE id=1
+    - connection: owner
+      sql: ALTER TABLE sdk_width_null ALTER COLUMN payload BIGINT NOT NULL
+      expect:
+        error: true
+    - connection: owner
+      sql: SELECT TOP 0 payload AS observed FROM sdk_width_null
+      expect:
+        rows: 0
+        column_types:
+        - name: observed
+          type: INT
+          nullable: true
+    - connection: owner
+      sql: SELECT id,payload FROM sdk_width_null ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          payload: null
+        - id: 2
+          payload: 77
+    - connection: owner
+      sql: SELECT value,@@TRANCOUNT AS depth FROM sdk_width_marker WHERE id=1
+      expect:
+        rows: 1
+        data:
+        - value: 9
+          depth: 1
+    - connection: owner
+      sql: DELETE sdk_width_null WHERE id=1
+    - connection: owner
+      sql: ALTER TABLE sdk_width_null ALTER COLUMN payload BIGINT NOT NULL
+    - connection: owner
+      sql: SELECT TOP 0 payload AS observed FROM sdk_width_null
+      expect:
+        rows: 0
+        column_types:
+        - name: observed
+          type: BIGINT
+          nullable: false
+    - connection: owner
+      sql: SELECT id,payload FROM sdk_width_null
+      expect:
+        rows: 1
+        data:
+        - id: 2
+          payload: 77
+    - connection: owner
+      sql: ROLLBACK TRAN
+    - connection: owner
+      sql: SELECT TOP 0 payload AS observed FROM sdk_width_null
+      expect:
+        rows: 0
+        column_types:
+        - name: observed
+          type: INT
+          nullable: true
+    - connection: owner
+      sql: SELECT id,payload FROM sdk_width_null ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          payload: null
+        - id: 2
+          payload: 77
+    - connection: owner
+      sql: SELECT value FROM sdk_width_marker WHERE id=1
+      expect:
+        rows: 1
+        data:
+        - value: 0
+- name: Bound DEFAULT NULL is still a datatype transition blocker
+  sql: ALTER TABLE sdk_width_default ALTER COLUMN value BIGINT NULL
+  expect:
+    error: true
+    contains: requires dropping its DEFAULT definition
+- name: Rejected DEFAULT guard preserves full row and native declared type
+  tds:
+    statements:
+    - connection: owner
+      sql: SELECT TOP 0 value AS observed FROM sdk_width_default
+      expect:
+        rows: 0
+        column_types:
+        - name: observed
+          type: INT
+          nullable: true
+    - connection: owner
+      sql: SELECT value FROM sdk_width_default
+      expect:
+        rows: 1
+        data:
+        - value: null
+- name: Existing declaration dependency still protects integer endpoint sdk_width_key
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRAN
+    - connection: owner
+      sql: ALTER TABLE sdk_width_key ALTER COLUMN value BIGINT NOT NULL
+      expect:
+        error: true
+    - connection: owner
+      sql: SELECT TOP 0 value AS observed FROM sdk_width_key
+      expect:
+        rows: 0
+        column_types:
+        - name: observed
+          type: INT
+          nullable: false
+    - connection: owner
+      sql: SELECT value FROM sdk_width_key
+      expect:
+        rows: 1
+        data:
+        - value: 7
+    - connection: owner
+      sql: SELECT @@TRANCOUNT AS depth
+      expect:
+        rows: 1
+        data:
+        - depth: 1
+    - connection: owner
+      sql: ROLLBACK TRAN
+- name: Existing declaration dependency still protects integer endpoint sdk_width_fk_child
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRAN
+    - connection: owner
+      sql: ALTER TABLE sdk_width_fk_child ALTER COLUMN value BIGINT NOT NULL
+      expect:
+        error: true
+    - connection: owner
+      sql: SELECT TOP 0 value AS observed FROM sdk_width_fk_child
+      expect:
+        rows: 0
+        column_types:
+        - name: observed
+          type: INT
+          nullable: false
+    - connection: owner
+      sql: SELECT value FROM sdk_width_fk_child
+      expect:
+        rows: 1
+        data:
+        - value: 7
+    - connection: owner
+      sql: SELECT @@TRANCOUNT AS depth
+      expect:
+        rows: 1
+        data:
+        - depth: 1
+    - connection: owner
+      sql: ROLLBACK TRAN
+- name: Narrowing the full width integer domain is not admitted
+  sql: ALTER TABLE sdk_width_narrow ALTER COLUMN value INT NOT NULL
+  expect:
+    error: true
+    contains: requires native validation or conversion
+- name: Rejected narrowing leaves exact large value and BIGINT metadata
+  tds:
+    statements:
+    - connection: owner
+      sql: SELECT TOP 0 value AS observed FROM sdk_width_narrow
+      expect:
+        rows: 0
+        column_types:
+        - name: observed
+          type: BIGINT
+          nullable: false
+    - connection: owner
+      sql: SELECT value FROM sdk_width_narrow
+      expect:
+        rows: 1
+        data:
+        - value: 2305843009213693952
+- name: Noninteger SQL domain is not treated as a same carrier widening f
+  sql: ALTER TABLE sdk_width_other ALTER COLUMN f BIGINT NULL
+  expect:
+    error: true
+    contains: requires native validation or conversion
+- name: Noninteger SQL domain is not treated as a same carrier widening n
+  sql: ALTER TABLE sdk_width_other ALTER COLUMN n BIGINT NULL
+  expect:
+    error: true
+    contains: requires native validation or conversion
+- name: Noninteger SQL domain is not treated as a same carrier widening b
+  sql: ALTER TABLE sdk_width_other ALTER COLUMN b BIGINT NULL
+  expect:
+    error: true
+    contains: requires native validation or conversion
+- name: Rejected unrelated domains retain every row and all original client types
+  tds:
+    statements:
+    - connection: owner
+      sql: SELECT TOP 0 f AS observed FROM sdk_width_other
+      expect:
+        rows: 0
+        column_types:
+        - name: observed
+          type: FLOAT
+          nullable: true
+    - connection: owner
+      sql: SELECT TOP 0 n AS observed FROM sdk_width_other
+      expect:
+        rows: 0
+        column_types:
+        - name: observed
+          type: DECIMAL
+          nullable: true
+    - connection: owner
+      sql: SELECT TOP 0 b AS observed FROM sdk_width_other
+      expect:
+        rows: 0
+        column_types:
+        - name: observed
+          type: BIT
+          nullable: true
+    - connection: owner
+      sql: SELECT id,f,CAST(n AS VARCHAR(20)) AS n,b FROM sdk_width_other
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          f: 1.5
+          n: '7'
+          b: true
+- name: Acknowledged integer widening rename and full signed boundary inserts share
+    one original decision
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRAN
+    - connection: owner
+      sql: ALTER TABLE sdk_width_recovery ALTER COLUMN payload BIGINT NOT NULL
+    - connection: owner
+      sql: EXEC sp_rename N'sdk_width_recovery.payload',N'expanded',N'COLUMN'
+    - connection: owner
+      sql: INSERT sdk_width_recovery VALUES(3,2305843009213693952),(4,9223372036854775807),(5,-9223372036854775808)
+    - connection: owner
+      sql: COMMIT TRAN
+    - connection: observer
+      sql: SELECT TOP 0 expanded AS observed FROM sdk_width_recovery
+      expect:
+        rows: 0
+        column_types:
+        - name: observed
+          type: BIGINT
+          nullable: false
+    - connection: observer
+      sql: SELECT id,expanded FROM sdk_width_recovery ORDER BY id
+      expect:
+        rows: 5
+        data:
+        - &id006
+          id: 1
+          expanded: -2147483648
+        - &id007
+          id: 2
+          expanded: 2147483647
+        - &id008
+          id: 3
+          expanded: 2305843009213693952
+        - &id009
+          id: 4
+          expanded: 9223372036854775807
+        - &id010
+          id: 5
+          expanded: -9223372036854775808
+- name: Crash only the Root owned qualification engine after acknowledged width decision
+  scm: (crash)
+  expect:
+    interrupted_ok: true
+- name: Restart using the existing runner recovery owner and same D
+  action: restart
+- name: Acknowledged integer type rename and every exact bit survive full recovery
+  tds:
+    statements:
+    - connection: owner
+      sql: SELECT TOP 0 expanded AS observed FROM sdk_width_recovery
+      expect:
+        rows: 0
+        column_types:
+        - name: observed
+          type: BIGINT
+          nullable: false
+    - connection: owner
+      sql: SELECT max_length,is_nullable FROM sys.columns WHERE object_id=OBJECT_ID(N'sdk_width_recovery')
+        AND name=N'expanded'
+      expect:
+        rows: 1
+        data:
+        - max_length: 8
+          is_nullable: false
+    - connection: owner
+      sql: SELECT id,expanded FROM sdk_width_recovery ORDER BY id
+      expect:
+        rows: 5
+        data:
+        - *id006
+        - *id007
+        - *id008
+        - *id009
+        - *id010
+    - connection: owner
+      sql: SELECT value FROM sdk_width_marker WHERE id=1
+      expect:
+        rows: 1
+        data:
+        - value: 0
+- name: Unaccepted widening remains in its actual original request owner
+  session_id: sdk-width-unaccepted
+  sql: BEGIN TRAN; ALTER TABLE sdk_width_abandon ALTER COLUMN payload BIGINT NOT NULL;
+    INSERT sdk_width_abandon VALUES(2,2305843009213693952); SELECT id,payload FROM
+    sdk_width_abandon ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      payload: 17
+    - id: 2
+      payload: 2305843009213693952
+- name: Crash without accepting the private integer width decision
+  scm: (crash)
+  expect:
+    interrupted_ok: true
+- name: Restart without any copied data or fabricated decision
+  action: restart
+- name: Recovery rejects unpublished width and rows while retaining the earlier committed
+    widened object
+  tds:
+    statements:
+    - connection: owner
+      sql: SELECT TOP 0 payload AS observed FROM sdk_width_abandon
+      expect:
+        rows: 0
+        column_types:
+        - name: observed
+          type: INT
+          nullable: false
+    - connection: owner
+      sql: SELECT max_length,is_nullable FROM sys.columns WHERE object_id=OBJECT_ID(N'sdk_width_abandon')
+        AND name=N'payload'
+      expect:
+        rows: 1
+        data:
+        - max_length: 4
+          is_nullable: false
+    - connection: owner
+      sql: SELECT id,payload FROM sdk_width_abandon
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          payload: 17
+    - connection: owner
+      sql: SELECT TOP 0 expanded AS observed FROM sdk_width_recovery
+      expect:
+        rows: 0
+        column_types:
+        - name: observed
+          type: BIGINT
+          nullable: false
+    - connection: owner
+      sql: SELECT id,expanded FROM sdk_width_recovery ORDER BY id
+      expect:
+        rows: 5
+        data:
+        - *id006
+        - *id007
+        - *id008
+        - *id009
+        - *id010
+cleanup:
+- sql: DROP TABLE IF EXISTS sdk_width_values
+- sql: DROP TABLE IF EXISTS sdk_width_marker
+- sql: DROP TABLE IF EXISTS sdk_width_recovery
+- sql: DROP TABLE IF EXISTS sdk_width_abandon
+- sql: DROP TABLE IF EXISTS sdk_width_default
+- sql: DROP TABLE IF EXISTS sdk_width_key
+- sql: DROP TABLE IF EXISTS sdk_width_fk_child
+- sql: DROP TABLE IF EXISTS sdk_width_null
+- sql: DROP TABLE IF EXISTS sdk_width_narrow
+- sql: DROP TABLE IF EXISTS sdk_width_other
+- sql: DROP TABLE IF EXISTS sdk_width_tiny
+- sql: DROP TABLE IF EXISTS sdk_width_small
+- sql: DROP TABLE IF EXISTS sdk_width_alias
+- sql: DROP TABLE IF EXISTS sdk_width_fk_parent

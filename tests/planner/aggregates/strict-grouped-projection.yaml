@@ -1,0 +1,150 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  description: Strict completed-group exports retain aggregate absence and reject non-grouped wildcard or expression
+    values
+setup:
+- sql: DROP TABLE IF EXISTS distinct_visible_rows
+- sql: DROP TABLE IF EXISTS distinct_visible_matches
+- sql: CREATE TABLE distinct_visible_rows(a INT,b INT,c INT)
+- sql: CREATE TABLE distinct_visible_matches(key_a INT,tag INT)
+- sql: INSERT distinct_visible_rows VALUES(1,10,NULL),(1,10,NULL),(1,11,NULL),(2,20,7),(NULL,30,9),(NULL,30,9),(NULL,NULL,NULL)
+- sql: INSERT distinct_visible_matches VALUES(1,100),(1,101),(2,200),(NULL,300)
+cleanup:
+- sql: DROP TABLE IF EXISTS distinct_visible_rows
+- sql: DROP TABLE IF EXISTS distinct_visible_matches
+test_cases:
+- name: TSQL explicit incomplete GROUP BY is not parser-owned projection grouping
+  sql: SELECT DISTINCT p.* FROM distinct_visible_rows AS p GROUP BY p.a
+  expect:
+    error: true
+- name: TSQL explicit nongrouped output still fails without DISTINCT
+  sql: SELECT p.* FROM distinct_visible_rows AS p GROUP BY p.a
+  expect:
+    error: true
+- name: Complete explicit grouping exports every wildcard field before DISTINCT
+  sql: SELECT DISTINCT p.* FROM distinct_visible_rows AS p GROUP BY p.a,p.b,p.c ORDER BY p.a,p.b,p.c
+  expect:
+    rows: 5
+    data: &id001
+    - a: null
+      b: null
+      c: null
+    - a: null
+      b: 30
+      c: 9
+    - a: 1
+      b: 10
+      c: null
+    - a: 1
+      b: 11
+      c: null
+    - a: 2
+      b: 20
+      c: 7
+- name: Completed explicit groups expose their complete wildcard through a derived lexical scope
+  sql: SELECT d.* FROM (SELECT p.* FROM distinct_visible_rows AS p GROUP BY p.a,p.b,p.c) AS d ORDER BY d.a,d.b,d.c
+  expect:
+    rows: 5
+    data: *id001
+- name: Complete GROUP and aggregate projections retain duplicate tuple counts
+  sql: SELECT DISTINCT p.*,COUNT(*) AS n FROM distinct_visible_rows AS p GROUP BY p.a,p.b,p.c ORDER BY p.a,p.b,p.c
+  expect:
+    rows: 5
+    data:
+    - a: null
+      b: null
+      c: null
+      n: 1
+    - a: null
+      b: 30
+      c: 9
+      n: 2
+    - a: 1
+      b: 10
+      c: null
+      n: 2
+    - a: 1
+      b: 11
+      c: null
+      n: 1
+    - a: 2
+      b: 20
+      c: 7
+      n: 1
+- name: Grouped derived COUNT columns remain NULL on missing or NULL equality callers
+  sql: SELECT q.a,g.n,g.present FROM (VALUES(NULL),(1),(2),(3)) AS q(a) LEFT JOIN (SELECT a,COUNT(*) AS n,COUNT(c)
+    AS present FROM distinct_visible_rows GROUP BY a) AS g ON q.a=g.a ORDER BY q.a
+  expect:
+    rows: 4
+    data:
+    - a: null
+      n: null
+      present: null
+    - a: 1
+      n: 3
+      present: 0
+    - a: 2
+      n: 1
+      present: 1
+    - a: 3
+      n: null
+      present: null
+- name: A missing explicitly grouped scalar COUNT result remains NULL
+  sql: SELECT (SELECT COUNT(*) FROM distinct_visible_rows WHERE a<0 GROUP BY a) AS n
+  expect:
+    rows: 1
+    data:
+    - n: null
+- name: An empty global aggregate retains its zero before DISTINCT
+  sql: SELECT DISTINCT COUNT(*) AS n FROM distinct_visible_rows WHERE a<0
+  expect:
+    rows: 1
+    data:
+    - n: 0
+- name: HAVING filters original groups before distinct aggregate export
+  sql: SELECT DISTINCT COUNT(*) AS n FROM distinct_visible_rows GROUP BY a HAVING COUNT(*)>1
+  expect:
+    rows: 1
+    data:
+    - n: 3
+- name: A composed expression of exact grouping keys remains legal
+  sql: SELECT DISTINCT p.a+1 AS bucket FROM distinct_visible_rows AS p GROUP BY p.a ORDER BY p.a+1
+  expect:
+    rows: 3
+    data:
+    - bucket: null
+    - bucket: 2
+    - bucket: 3
+- name: An ungrouped component below a computed output is rejected
+  sql: SELECT DISTINCT p.b+0 AS value FROM distinct_visible_rows AS p GROUP BY p.a
+  expect:
+    error: true
+    contains:
+    - non-aggregate output must be a GROUP BY key
+- name: A partial component of a grouped expression is not its complete key
+  sql: SELECT DISTINCT p.a FROM distinct_visible_rows AS p GROUP BY p.a+p.b
+  expect:
+    error: true
+    contains:
+    - non-aggregate output must be a GROUP BY key
+- name: Invalid grouped native fields cannot cross a derived wildcard export
+  sql: SELECT d.* FROM (SELECT p.* FROM distinct_visible_rows AS p GROUP BY p.a) AS d
+  expect:
+    error: true
+    contains:
+    - non-aggregate output must be a GROUP BY key
+- name: HAVING does not authorize an ungrouped output value
+  sql: SELECT DISTINCT p.b FROM distinct_visible_rows AS p GROUP BY p.a HAVING COUNT(*)>1
+  expect:
+    error: true
+    contains:
+    - non-aggregate output must be a GROUP BY key
+- name: Native empty input still validates illegal grouped output declarations
+  sql: SELECT DISTINCT p.* FROM distinct_visible_rows AS p WHERE p.a<0 GROUP BY p.a
+  expect:
+    error: true
+    contains:
+    - non-aggregate output must be a GROUP BY key

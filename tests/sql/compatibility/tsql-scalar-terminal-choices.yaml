@@ -1,0 +1,341 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+metadata:
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+  description: Typed scalar terminal choices preserve NULLs lazy branch effects continuations
+    and stored-source reload
+setup:
+- sql: DROP TABLE IF EXISTS return_choice_dates
+- sql: DROP TABLE IF EXISTS return_choice_callers
+- sql: DROP TABLE IF EXISTS return_choice_public
+- sql: DROP FUNCTION IF EXISTS dbo.terminal_calendar_month
+- sql: DROP FUNCTION IF EXISTS dbo.return_choice_mixed
+- sql: DROP FUNCTION IF EXISTS dbo.return_choice_nested
+- sql: DROP FUNCTION IF EXISTS dbo.return_choice_query
+- sql: DROP FUNCTION IF EXISTS dbo.return_choice_dead
+- sql: DROP FUNCTION IF EXISTS dbo.return_choice_lazy
+- sql: DROP FUNCTION IF EXISTS dbo.return_choice_text
+- sql: DROP FUNCTION IF EXISTS dbo.return_choice_bad_write
+- sql: DROP FUNCTION IF EXISTS dbo.return_choice_bad_local
+- sql: DROP FUNCTION IF EXISTS dbo.return_choice_bad_loop
+- sql: 'CREATE FUNCTION dbo.terminal_calendar_month(@date DATETIME) RETURNS DATETIME
+    AS BEGIN
+
+    DECLARE @next DATETIME;
+
+    SELECT @next=DATEADD(month,1,@date);
+
+    IF DAY(@date)>DAY(@next) BEGIN RETURN(@next); END
+
+    ELSE BEGIN RETURN(DATEADD(day,-1,@next)); END
+
+    RETURN(@next);
+
+    END'
+- sql: CREATE TABLE return_choice_dates(id INT PRIMARY KEY,moment DATETIME NULL)
+- sql: INSERT return_choice_dates VALUES(1,'1753-01-01 00:00:00.000'),(2,'1900-01-31
+    00:00:00.000'),(3,'2000-01-31 00:00:00.000'),(4,'2023-01-31 00:00:00.000'),(5,'2024-01-31
+    00:00:00.000'),(6,'2024-01-30 00:00:00.000'),(7,'2024-01-29 00:00:00.000'),(8,'2024-01-28
+    00:00:00.000'),(9,'2024-02-29 00:00:00.000'),(10,'2024-02-28 00:00:00.000'),(11,'2024-03-31
+    00:00:00.000'),(12,'2024-04-30 00:00:00.000'),(13,'2024-12-31 00:00:00.000'),(14,'2024-01-15
+    12:34:56.003'),(15,'2024-01-31 23:59:59.997'),(16,'9998-12-31 00:00:00.000'),(17,NULL)
+- sql: CREATE TABLE return_choice_callers(id INT PRIMARY KEY,n INT)
+- sql: INSERT return_choice_callers VALUES(1,-2),(2,-1),(3,0),(4,1),(5,NULL),(6,1)
+- sql: CREATE TABLE return_choice_public(id INT PRIMARY KEY,v INT)
+- sql: INSERT return_choice_public VALUES(1,7)
+- sql: "CREATE FUNCTION dbo.return_choice_mixed(@early INT) RETURNS INT AS BEGIN\n\
+    \ DECLARE @rows TABLE(v INT NOT NULL);\n INSERT INTO @rows(v) SELECT 1;\n IF @early=1\
+    \ BEGIN INSERT INTO @rows(v) SELECT 10; RETURN(SELECT SUM(v) FROM @rows); END\n\
+    \ ELSE BEGIN INSERT INTO @rows(v) SELECT 20; END\n INSERT INTO @rows(v) SELECT\
+    \ 100;\n RETURN(SELECT SUM(v) FROM @rows);\nEND"
+- sql: "CREATE FUNCTION dbo.return_choice_nested(@n INT) RETURNS INT AS BEGIN\n DECLARE\
+    \ @rows TABLE(v INT NOT NULL);\n INSERT INTO @rows(v) SELECT 1;\n IF @n<0 BEGIN\n\
+    \   IF @n=-1 BEGIN RETURN(NULL); END ELSE BEGIN RETURN(SELECT SUM(v) FROM @rows);\
+    \ END\n END ELSE BEGIN\n   IF @n=0 BEGIN INSERT INTO @rows(v) SELECT 20; END\n\
+    \   ELSE BEGIN INSERT INTO @rows(v) SELECT 30; RETURN(SELECT SUM(v) FROM @rows);\
+    \ END\n END\n INSERT INTO @rows(v) SELECT 100;\n RETURN(SELECT SUM(v) FROM @rows);\n\
+    END"
+- sql: "CREATE FUNCTION dbo.return_choice_query(@n INT) RETURNS INT AS BEGIN\n DECLARE\
+    \ @rows TABLE(v INT NOT NULL);\n INSERT INTO @rows(v) SELECT 1;\n INSERT INTO\
+    \ @rows(v) SELECT 2;\n IF EXISTS(SELECT v FROM @rows WHERE v=@n) BEGIN RETURN(SELECT\
+    \ SUM(v) FROM @rows); END\n INSERT INTO @rows(v) SELECT 10;\n RETURN(SELECT SUM(v)\
+    \ FROM @rows);\nEND"
+- sql: "CREATE FUNCTION dbo.return_choice_dead(@n INT) RETURNS INT AS BEGIN\n DECLARE\
+    \ @rows TABLE(v INT NOT NULL);\n INSERT INTO @rows(v) SELECT 1;\n IF @n=1 BEGIN\
+    \ RETURN(SELECT SUM(v) FROM @rows); END\n ELSE BEGIN RETURN(NULL); END\n INSERT\
+    \ INTO @rows(v) SELECT NULL;\n RETURN(999);\nEND"
+- sql: "CREATE FUNCTION dbo.return_choice_lazy(@n INT) RETURNS INT AS BEGIN\n DECLARE\
+    \ @rows TABLE(v INT NOT NULL);\n INSERT INTO @rows(v) SELECT 3;\n IF @n=1 BEGIN\
+    \ RETURN(SELECT SUM(v) FROM @rows); END\n ELSE BEGIN INSERT INTO @rows(v) SELECT\
+    \ NULL; RETURN(9); END\n RETURN(999);\nEND"
+- sql: "CREATE FUNCTION dbo.return_choice_text(@choose INT,@word VARCHAR(8)) RETURNS\
+    \ VARCHAR(3) AS BEGIN\n DECLARE @r VARCHAR(8);\n SELECT @r=@word;\n IF @choose=1\
+    \ BEGIN RETURN(@r); END ELSE BEGIN RETURN('xyzz'); END\n RETURN('tail');\nEND"
+test_cases:
+- name: Calendar helper preserves full calendar leap month NULL and
+    time boundary results
+  sql: SELECT id,CONVERT(VARCHAR(30),dbo.terminal_calendar_month(moment),121) AS result FROM return_choice_dates
+    ORDER BY id
+  expect:
+    rows: 17
+    data:
+    - id: 1
+      result: '1753-01-31 00:00:00.000'
+    - id: 2
+      result: '1900-02-28 00:00:00.000'
+    - id: 3
+      result: '2000-02-29 00:00:00.000'
+    - id: 4
+      result: '2023-02-28 00:00:00.000'
+    - id: 5
+      result: '2024-02-29 00:00:00.000'
+    - id: 6
+      result: '2024-02-29 00:00:00.000'
+    - id: 7
+      result: '2024-02-28 00:00:00.000'
+    - id: 8
+      result: '2024-02-27 00:00:00.000'
+    - id: 9
+      result: '2024-03-28 00:00:00.000'
+    - id: 10
+      result: '2024-03-27 00:00:00.000'
+    - id: 11
+      result: '2024-04-30 00:00:00.000'
+    - id: 12
+      result: '2024-05-29 00:00:00.000'
+    - id: 13
+      result: '2025-01-30 00:00:00.000'
+    - id: 14
+      result: '2024-02-14 12:34:56.003'
+    - id: 15
+      result: '2024-02-29 23:59:59.997'
+    - id: 16
+      result: '9999-01-30 00:00:00.000'
+    - id: 17
+      result: null
+- name: Calendar function retains declared DATETIME wire type for present SQL NULL
+    return
+  tds:
+    statements:
+    - sql: SELECT dbo.terminal_calendar_month(CAST(NULL AS DATETIME)) AS result
+      expect:
+        rows: 1
+        data:
+        - result: null
+        column_types:
+        - name: result
+          type: DATETIME
+- name: Mixed early RETURN consumes only chosen branch effects while fallthrough executes
+    remaining continuation once
+  sql: SELECT id,dbo.return_choice_mixed(n) AS result FROM return_choice_callers ORDER
+    BY id
+  expect:
+    rows: 6
+    data:
+    - id: 1
+      result: 121
+    - id: 2
+      result: 121
+    - id: 3
+      result: 121
+    - id: 4
+      result: 11
+    - id: 5
+      result: 121
+    - id: 6
+      result: 11
+- name: Nested terminal and mixed choices preserve NULL return separately from false
+    or unknown predicate
+  sql: SELECT id,dbo.return_choice_nested(n) AS result FROM return_choice_callers
+    ORDER BY id
+  expect:
+    rows: 6
+    data:
+    - id: 1
+      result: 1
+    - id: 2
+      result: null
+    - id: 3
+      result: 121
+    - id: 4
+      result: 31
+    - id: 5
+      result: 31
+    - id: 6
+      result: 31
+- name: Relational IF predicate and implicit ELSE continuation use the existing lazy
+    singleton choice
+  sql: SELECT id,dbo.return_choice_query(n) AS result FROM return_choice_callers ORDER
+    BY id
+  expect:
+    rows: 6
+    data:
+    - id: 1
+      result: 13
+    - id: 2
+      result: 13
+    - id: 3
+      result: 13
+    - id: 4
+      result: 3
+    - id: 5
+      result: 13
+    - id: 6
+      result: 3
+- name: Both returning arms prevent unreachable failing INSERT and later RETURN from
+    executing
+  sql: SELECT id,dbo.return_choice_dead(n) AS result FROM return_choice_callers ORDER
+    BY id
+  expect:
+    rows: 6
+    data:
+    - id: 1
+      result: null
+    - id: 2
+      result: null
+    - id: 3
+      result: null
+    - id: 4
+      result: 1
+    - id: 5
+      result: null
+    - id: 6
+      result: 1
+- name: Selected returning arm never prepares the failing native INSERT of the other
+    arm
+  sql: SELECT dbo.return_choice_lazy(1) AS result
+  expect:
+    rows: 1
+    data:
+    - result: 3
+- name: A genuinely selected failing branch is still an error
+  sql: SELECT dbo.return_choice_lazy(0) AS result
+  expect:
+    error: true
+- name: Fresh invocation after branch failure retains no local state or leaked rows
+  steps:
+  - sql: SELECT dbo.return_choice_lazy(1) AS result
+    expect:
+      rows: 1
+      data:
+      - result: 3
+  - sql: SELECT dbo.return_choice_mixed(1) AS early
+    expect:
+      rows: 1
+      data:
+      - early: 11
+  - sql: SELECT dbo.return_choice_mixed(0) AS continued
+    expect:
+      rows: 1
+      data:
+      - continued: 121
+- name: Branch RETURN conversions preserve declared character width and present NULL
+    result
+  tds:
+    statements:
+    - sql: SELECT dbo.return_choice_text(1,'abcdef') AS short
+      expect:
+        rows: 1
+        data:
+        - short: abc
+        column_types:
+        - name: short
+          type: VARCHAR
+          length: 3
+    - sql: SELECT dbo.return_choice_text(0,'abcdef') AS other
+      expect:
+        rows: 1
+        data:
+        - other: xyz
+        column_types:
+        - name: other
+          type: VARCHAR
+          length: 3
+    - sql: SELECT dbo.return_choice_text(1,NULL) AS nullable
+      expect:
+        rows: 1
+        data:
+        - nullable: null
+        column_types:
+        - name: nullable
+          type: VARCHAR
+          length: 3
+    - sql: SELECT dbo.return_choice_text(NULL,'abcdef') AS unknown
+      expect:
+        rows: 1
+        data:
+        - unknown: xyz
+        column_types:
+        - name: unknown
+          type: VARCHAR
+          length: 3
+- name: Complete source validation still refuses bad write before publishing function
+  sql: "CREATE FUNCTION dbo.return_choice_bad_write(@n INT) RETURNS INT AS BEGIN\n\
+    \ DECLARE @r INT; SELECT @r=7;\n IF @n=1 RETURN(@r); ELSE RETURN(9);\n UPDATE\
+    \ return_choice_public SET v=99 WHERE id=1;\n RETURN(11);\nEND"
+  expect:
+    error: true
+- name: Complete source validation still refuses bad local before publishing function
+  sql: "CREATE FUNCTION dbo.return_choice_bad_local(@n INT) RETURNS INT AS BEGIN\n\
+    \ DECLARE @r INT; SELECT @r=7;\n IF @n=1 RETURN(@r); ELSE RETURN(9);\n SET @missing=3;\n\
+    \ RETURN(11);\nEND"
+  expect:
+    error: true
+- name: Complete source validation still refuses bad loop before publishing function
+  sql: "CREATE FUNCTION dbo.return_choice_bad_loop(@n INT) RETURNS INT AS BEGIN\n\
+    \ DECLARE @r INT; SELECT @r=7;\n WHILE @n>0 BEGIN IF @n=1 RETURN(@r); SET @n=@n-1;\
+    \ END\n RETURN(11);\nEND"
+  expect:
+    error: true
+- name: Rejected dead source cannot mutate public rows or publish a partial function
+  sql: SELECT id,v,OBJECT_ID(N'dbo.return_choice_bad_write',N'FN') AS bad_write,OBJECT_ID(N'dbo.return_choice_bad_local',N'FN')
+    AS bad_local,OBJECT_ID(N'dbo.return_choice_bad_loop',N'FN') AS bad_loop FROM return_choice_public
+    ORDER BY id
+  expect:
+    rows: 1
+    data:
+    - id: 1
+      v: 7
+      bad_write: null
+      bad_local: null
+      bad_loop: null
+- name: Runner restart rebuilds typed choice recipes from original stored source
+  action: restart
+- name: Calendar NULL and mixed continuation survive real source reload
+  steps:
+  - sql: SELECT CONVERT(VARCHAR(30),dbo.terminal_calendar_month(CAST('2024-01-31 23:59:59.997'
+      AS DATETIME)),121) AS month_end
+    expect:
+      rows: 1
+      data:
+      - month_end: '2024-02-29 23:59:59.997'
+  - sql: SELECT dbo.terminal_calendar_month(CAST(NULL AS DATETIME)) AS nullable
+    expect:
+      rows: 1
+      data:
+      - nullable: null
+  - sql: SELECT dbo.return_choice_mixed(0) AS continued
+    expect:
+      rows: 1
+      data:
+      - continued: 121
+  - sql: SELECT dbo.return_choice_nested(-1) AS early_null
+    expect:
+      rows: 1
+      data:
+      - early_null: null
+cleanup:
+- sql: DROP FUNCTION IF EXISTS dbo.terminal_calendar_month
+- sql: DROP FUNCTION IF EXISTS dbo.return_choice_mixed
+- sql: DROP FUNCTION IF EXISTS dbo.return_choice_nested
+- sql: DROP FUNCTION IF EXISTS dbo.return_choice_query
+- sql: DROP FUNCTION IF EXISTS dbo.return_choice_dead
+- sql: DROP FUNCTION IF EXISTS dbo.return_choice_lazy
+- sql: DROP FUNCTION IF EXISTS dbo.return_choice_text
+- sql: DROP FUNCTION IF EXISTS dbo.return_choice_bad_write
+- sql: DROP FUNCTION IF EXISTS dbo.return_choice_bad_local
+- sql: DROP FUNCTION IF EXISTS dbo.return_choice_bad_loop
+- sql: DROP TABLE IF EXISTS return_choice_dates
+- sql: DROP TABLE IF EXISTS return_choice_callers
+- sql: DROP TABLE IF EXISTS return_choice_public

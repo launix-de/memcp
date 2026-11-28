@@ -1,0 +1,588 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  requires_tds: true
+  syntax: tsql
+  description: Native private unique declarations share catalog owner and decision lifetime
+setup:
+- sql: CREATE TABLE native_key_public(id INT)
+cleanup:
+- sql: DROP TABLE IF EXISTS native_key_public
+- sql: DROP TABLE IF EXISTS native_key_composite
+- sql: DROP TABLE IF EXISTS native_key_nullable
+- sql: DROP TABLE IF EXISTS native_key_retained
+- sql: DROP TABLE IF EXISTS native_key_aborted
+- sql: DROP TABLE IF EXISTS key_pipeline_old
+- sql: DROP TABLE IF EXISTS key_pipeline_new
+- sql: DROP TABLE IF EXISTS key_pipeline_marker
+- sql: DROP TABLE IF EXISTS key_late_duplicate_new
+- sql: DROP TABLE IF EXISTS key_late_duplicate
+- sql: DROP TABLE IF EXISTS key_late_nulls_new
+- sql: DROP TABLE IF EXISTS key_late_nulls
+- sql: DROP TABLE IF EXISTS key_late_prior
+test_cases:
+- name: A separately named key preserves every composite primary key column
+  scm: |
+    (begin
+      (define s (newsession)) (s "username" "root") (tx_begin s)
+      (define tx (s "__memcp_tx"))
+      (define cols '("a" "b" "c" "d" "e" "f"))
+      (createtable "memcp-tests" "native_key_composite"
+        (append (map cols (lambda (name) (list "column" name "INT" (list) (list "null" false))))
+          (list "unique" "PRIMARY" cols)) (list "engine" "safe") false tx)
+      (define target (table "memcp-tests" false "native_key_composite" false tx))
+      (define added (createkey target "ix_six_coordinates" true cols tx (list "nulls_not_distinct" true)))
+      (define keys (get_assoc (show target "constraints") "Unique"))
+      (define independent (and added (equal? (count keys) 2)
+        (equal? (get_assoc (nth keys 1) "Id") "ix_six_coordinates")
+        (equal? (get_assoc (nth keys 1) "Cols") cols)
+        (nil? (table "memcp-tests" false "native_key_composite" false nil))))
+      (tx_commit s) independent)
+  expect: {result: true}
+- name: Private nullable uniqueness rejects a repeated NULL under its declared policy
+  scm: |
+    (begin
+      (define s (newsession)) (s "username" "root") (tx_begin s)
+      (define tx (s "__memcp_tx"))
+      (createtable "memcp-tests" "native_key_nullable"
+        (list (list "column" "id" "INT" (list) (list)) (list "column" "value" "INT" (list) (list)))
+        (list "engine" "safe") false tx)
+      (define target (table "memcp-tests" false "native_key_nullable" false tx))
+      (createkey target "ix_nullable_coordinate" true '("value") tx (list "nulls_not_distinct" true))
+      (insert target '("id" "value") (list (list 1 nil)) '() nil false nil tx)
+      (define rejected (try (lambda () (begin (insert target '("id" "value") (list (list 2 nil)) '() nil false nil tx) false))
+        (lambda (failure) (strlike (concat failure) "%Duplicate%"))))
+      (tx_commit s) rejected)
+  expect: {result: true}
+- name: Savepoint rollback restores prior immutable keys on a retained private table
+  scm: |
+    (begin
+      (define s (newsession)) (s "username" "root") (tx_begin s)
+      (define tx (s "__memcp_tx"))
+      (createtable "memcp-tests" "native_key_retained" (list (list "column" "id" "INT" (list) (list)))
+        (list "engine" "safe") false tx)
+      (define target (table "memcp-tests" false "native_key_retained" false tx))
+      (createkey target "ix_retained" true '("id") tx)
+      (define boundary (tx_savepoint tx))
+      (define before (show target "constraints"))
+      (createkey target "ix_retired" true '("id") tx)
+      (define has_two (equal? (count (get_assoc (show target "constraints") "Unique")) 2))
+      (tx_rollback_to_savepoint tx boundary)
+      (define restored (equal? (show target "constraints") before))
+      (tx_commit s) (and has_two restored))
+  expect: {result: true}
+- name: Invalid and foreign private key requests have no declaration effects
+  scm: |
+    (begin
+      (define s (newsession)) (define foreign (newsession)) (s "username" "root") (foreign "username" "root")
+      (tx_begin s) (tx_begin foreign)
+      (define tx (s "__memcp_tx"))
+      (createtable "memcp-tests" "native_key_aborted" (list (list "column" "id" "INT" (list) (list)))
+        (list "engine" "safe") false tx)
+      (define target (table "memcp-tests" false "native_key_aborted" false tx))
+      (define before (show target "constraints"))
+      (define unknown (try (lambda () (begin (createkey target "ix_unknown" true '("absent") tx) false))
+        (lambda (failure) (strlike (concat failure) "%unknown unique declaration column%"))))
+      (define duplicate (try (lambda () (begin (createkey target "ix_duplicate" true '("id" "id") tx) false))
+        (lambda (failure) (strlike (concat failure) "%duplicate unique declaration column%"))))
+      (define denied (try (lambda () (begin (createkey target "ix_foreign" true '("id") (foreign "__memcp_tx")) false))
+        (lambda (failure) (strlike (concat failure) "%native catalog owner%"))))
+      (define unchanged (equal? before (show target "constraints")))
+      (tx_rollback s) (tx_rollback foreign)
+      (and unknown duplicate denied unchanged (nil? (table "memcp-tests" false "native_key_aborted" false nil))))
+  expect: {result: true}
+- name: Adding a private key after row access is explicitly rejected before metadata changes
+  scm: |
+    (begin
+      (define s (newsession)) (s "username" "root") (tx_begin s)
+      (define tx (s "__memcp_tx"))
+      (createtable "memcp-tests" "native_key_aborted" (list (list "column" "id" "INT" (list) (list)))
+        (list "engine" "safe") false tx)
+      (define target (table "memcp-tests" false "native_key_aborted" false tx))
+      (insert target '("id") (list (list 1)) '() nil false nil tx)
+      (define before (show target "constraints"))
+      (define denied (try (lambda () (begin (createkey target "ix_late" true '("id") tx) false))
+        (lambda (failure) (strlike (concat failure) "%must precede native row access%"))))
+      (define unchanged (equal? before (show target "constraints")))
+      (tx_rollback s) (and denied unchanged))
+  expect: {result: true}
+- name: A cursor-stable private owner leaves public unique declarations unchanged
+  scm: |
+    (begin
+      (define s (newsession)) (s "username" "root") (tx_begin s)
+      (define tx (s "__memcp_tx"))
+      (createtable "memcp-tests" "native_key_aborted" (list (list "column" "id" "INT" (list) (list)))
+        (list "engine" "safe") false tx)
+      (define target (table "memcp-tests" false "native_key_public" false nil))
+      (define before (show target "constraints"))
+      (define denied (try (lambda () (begin (createkey target "ix_public" true '("id") tx) false))
+        (lambda (failure) (strlike (concat failure) "%public unique declaration requires a local committed native table%"))))
+      (define unchanged (equal? before (show target "constraints")))
+      (tx_rollback s) (and denied unchanged))
+  expect: {result: true}
+- name: A resource constructor cannot retire private declaration history before publishing
+  scm: |
+    (begin
+      (define s (newsession)) (s "username" "root") (tx_begin s)
+      (define tx (s "__memcp_tx"))
+      (createtable "memcp-tests" "native_key_aborted" (list (list "column" "id" "INT" (list) (list)))
+        (list "engine" "safe") false tx)
+      (define target (table "memcp-tests" false "native_key_aborted" false tx))
+      (define boundary (tx_savepoint tx))
+      (createkey target "ix_before_constructor" true '("id") tx)
+      (define before (show target "constraints"))
+      (define denied (try (lambda () (begin
+        (tx_get_or_compute_resource tx "savepoint-constructor" (lambda () (begin
+          (tx_rollback_to_savepoint tx boundary) 1))) false))
+        (lambda (failure) (strlike (concat failure) "%initialization is still active%"))))
+      (define unchanged (equal? before (show target "constraints")))
+      (tx_rollback s) (and denied unchanged))
+  expect: {result: true}
+- name: Restart freezes only committed key declarations
+  syntax: mysql
+  sql: SHUTDOWN
+  restart_timeout: 60
+  expect: {rows: 0}
+- name: Composite and nullable key identities survive restart exactly
+  scm: |
+    (begin
+      (define composite (get_assoc (show (table "memcp-tests" false "native_key_composite" false nil) "constraints") "Unique"))
+      (define nullable (get_assoc (show (table "memcp-tests" false "native_key_nullable" false nil) "constraints") "Unique"))
+      (and (equal? (count composite) 2) (equal? (get_assoc (nth composite 1) "Id") "ix_six_coordinates")
+        (equal? (get_assoc (nth composite 1) "Cols") '("a" "b" "c" "d" "e" "f"))
+        (get_assoc (nth nullable 0) "nulls_not_distinct")))
+  expect: {result: true}
+- name: Savepoint-retired keys and rolled-back tables stay absent after restart
+  scm: |
+    (begin
+      (define keys (get_assoc (show (table "memcp-tests" false "native_key_retained" false nil) "constraints") "Unique"))
+      (and (equal? (count keys) 1) (equal? (get_assoc (nth keys 0) "Id") "ix_retained")
+        (nil? (table "memcp-tests" false "native_key_aborted" false nil))))
+  expect: {result: true}
+- name: Committed nullable key continues enforcing uniqueness after restart
+  sql: INSERT INTO native_key_nullable(id,value) VALUES(3,NULL)
+  expect: {error: true}
+- name: Empty original replacement still admits a validated key after actual native row input
+  tds:
+    statements:
+    - connection: owner
+      sql: SET TRANSACTION ISOLATION LEVEL SERIALIZABLE
+    - connection: owner
+      sql: SET XACT_ABORT ON
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: CREATE TABLE key_pipeline_new(id INT IDENTITY(1,1) NOT NULL,payload VARCHAR(20) NOT NULL)
+    - connection: owner
+      sql: SET IDENTITY_INSERT key_pipeline_new ON
+    - connection: owner
+      sql: INSERT INTO key_pipeline_new(id,payload) SELECT id,payload FROM key_pipeline_old
+    - connection: owner
+      sql: SET IDENTITY_INSERT key_pipeline_new OFF
+    - connection: owner
+      sql: DECLARE @idVal BIGINT; SELECT @idVal=IDENT_CURRENT(N'dbo.key_pipeline_old'); IF @idVal IS NOT NULL DBCC CHECKIDENT(N'dbo.key_pipeline_new',
+        RESEED, @idVal)
+    - connection: owner
+      sql: DROP TABLE key_pipeline_old
+    - connection: owner
+      sql: EXEC sp_rename N'dbo.key_pipeline_new', N'key_pipeline_old', N'OBJECT'
+    - connection: owner
+      sql: ALTER TABLE key_pipeline_old ADD CONSTRAINT PK_key_pipeline_old PRIMARY KEY NONCLUSTERED(id)
+    - connection: owner
+      sql: INSERT INTO key_pipeline_old(payload) VALUES('first')
+    - connection: owner
+      sql: SELECT id,payload FROM key_pipeline_old ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          payload: first
+    - connection: owner
+      sql: COMMIT TRANSACTION
+    - connection: observer
+      sql: SELECT id,payload FROM key_pipeline_old ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          payload: first
+  setup:
+  - sql: DROP TABLE IF EXISTS key_pipeline_old
+  - sql: DROP TABLE IF EXISTS key_pipeline_new
+  - sql: CREATE TABLE key_pipeline_old(id INT IDENTITY(1,1) NOT NULL,payload VARCHAR(20) NOT NULL)
+- name: Nonempty original replacement validates its copied key and retains savepoint commit and next identity values
+  setup: &id005
+  - sql: DROP TABLE IF EXISTS key_pipeline_new
+  - sql: DROP TABLE IF EXISTS key_pipeline_old
+  - sql: DROP TABLE IF EXISTS key_pipeline_marker
+  - sql: CREATE TABLE key_pipeline_old(id INT IDENTITY(1,1) NOT NULL,payload VARCHAR(20) NOT NULL)
+  - sql: INSERT key_pipeline_old(payload) VALUES('one'),('two')
+  - sql: CREATE TABLE key_pipeline_marker(id INT PRIMARY KEY,value INT)
+  - sql: INSERT key_pipeline_marker VALUES(1,10)
+  tds:
+    statements:
+    - &id006
+      connection: owner
+      sql: SET TRANSACTION ISOLATION LEVEL SERIALIZABLE
+    - &id007
+      connection: owner
+      sql: BEGIN TRANSACTION
+    - &id008
+      connection: owner
+      sql: UPDATE key_pipeline_marker SET value=11 WHERE id=1
+    - &id009
+      connection: owner
+      sql: CREATE TABLE key_pipeline_new(id INT IDENTITY(1,1) NOT NULL,payload VARCHAR(20) NOT NULL)
+    - &id010
+      connection: owner
+      sql: SET IDENTITY_INSERT key_pipeline_new ON
+    - &id011
+      connection: owner
+      sql: INSERT key_pipeline_new(id,payload) SELECT id,payload FROM key_pipeline_old
+    - &id012
+      connection: owner
+      sql: SET IDENTITY_INSERT key_pipeline_new OFF
+    - &id013
+      connection: owner
+      sql: DECLARE @idVal BIGINT; SELECT @idVal=IDENT_CURRENT(N'dbo.key_pipeline_old'); IF @idVal IS NOT NULL DBCC CHECKIDENT(N'dbo.key_pipeline_new',RESEED,@idVal)
+    - &id014
+      connection: owner
+      sql: DROP TABLE key_pipeline_old
+    - &id015
+      connection: owner
+      sql: EXEC sp_rename N'dbo.key_pipeline_new',N'key_pipeline_old',N'OBJECT'
+    - connection: owner
+      sql: SAVE TRANSACTION before_key
+    - connection: owner
+      sql: ALTER TABLE key_pipeline_old ADD CONSTRAINT PK_key_pipeline_old PRIMARY KEY NONCLUSTERED(id)
+    - connection: owner
+      sql: SELECT id,payload FROM key_pipeline_old ORDER BY id
+      expect:
+        rows: 2
+        data: &id001
+        - &id002
+          id: 1
+          payload: one
+        - &id003
+          id: 2
+          payload: two
+    - connection: observer
+      sql: SELECT id,payload FROM key_pipeline_old ORDER BY id
+      expect:
+        rows: 2
+        data: *id001
+    - connection: observer
+      sql: SELECT value FROM key_pipeline_marker WHERE id=1
+      expect:
+        rows: 1
+        data:
+        - value: 10
+    - connection: owner
+      sql: ROLLBACK TRANSACTION before_key
+    - connection: owner
+      sql: SELECT name FROM sys.key_constraints WHERE name=N'PK_key_pipeline_old'
+      expect:
+        rows: 0
+        data: []
+    - connection: owner
+      sql: SELECT id,payload FROM key_pipeline_old ORDER BY id
+      expect:
+        rows: 2
+        data: *id001
+    - connection: owner
+      sql: ALTER TABLE key_pipeline_old ADD CONSTRAINT PK_key_pipeline_old PRIMARY KEY NONCLUSTERED(id)
+    - connection: owner
+      sql: COMMIT TRANSACTION
+    - connection: observer
+      sql: SELECT value FROM key_pipeline_marker WHERE id=1
+      expect:
+        rows: 1
+        data:
+        - value: 11
+    - connection: observer
+      sql: INSERT key_pipeline_old(payload) VALUES('third')
+    - connection: observer
+      sql: SELECT id,payload FROM key_pipeline_old ORDER BY id
+      expect:
+        rows: 3
+        data: &id004
+        - *id002
+        - *id003
+        - id: 3
+          payload: third
+    - connection: observer
+      sql: SET IDENTITY_INSERT key_pipeline_old ON
+    - connection: observer
+      sql: INSERT key_pipeline_old(id,payload) VALUES(2,'different')
+      expect:
+        error: true
+        contains:
+        - Duplicate
+    - connection: observer
+      sql: SET IDENTITY_INSERT key_pipeline_old OFF
+    - connection: observer
+      sql: SELECT id,payload FROM key_pipeline_old ORDER BY id
+      expect:
+        rows: 3
+        data: *id004
+  timeout: 30
+- name: Restart preserves the committed mixed constructor copy reset drop rename and validated key
+  action: restart
+- name: Recovered replacement retains all values and enforces its original key
+  tds:
+    statements:
+    - connection: recovered
+      sql: SELECT id,payload FROM key_pipeline_old ORDER BY id
+      expect:
+        rows: 3
+        data: *id004
+    - connection: recovered
+      sql: SELECT value FROM key_pipeline_marker WHERE id=1
+      expect:
+        rows: 1
+        data:
+        - value: 11
+    - connection: recovered
+      sql: SELECT name FROM sys.key_constraints WHERE name=N'PK_key_pipeline_old'
+      expect:
+        rows: 1
+        data:
+        - name: PK_key_pipeline_old
+    - connection: recovered
+      sql: SET IDENTITY_INSERT key_pipeline_old ON
+    - connection: recovered
+      sql: INSERT key_pipeline_old(id,payload) VALUES(2,'again')
+      expect:
+        error: true
+        contains:
+        - Duplicate
+    - connection: recovered
+      sql: SET IDENTITY_INSERT key_pipeline_old OFF
+    - connection: recovered
+      sql: SELECT id,payload FROM key_pipeline_old ORDER BY id
+      expect:
+        rows: 3
+        data: *id004
+    - connection: recovered
+      sql: INSERT key_pipeline_old(payload) VALUES('fourth')
+    - connection: recovered
+      sql: SELECT id,payload FROM key_pipeline_old ORDER BY id
+      expect:
+        rows: 4
+        data:
+        - id: 1
+          payload: one
+        - id: 2
+          payload: two
+        - id: 3
+          payload: third
+        - id: 4
+          payload: fourth
+  timeout: 30
+- name: Full rollback restores the original table copied rows allocator and preceding public work
+  setup: *id005
+  tds:
+    statements:
+    - *id006
+    - *id007
+    - *id008
+    - *id009
+    - *id010
+    - *id011
+    - *id012
+    - *id013
+    - *id014
+    - *id015
+    - connection: owner
+      sql: ALTER TABLE key_pipeline_old ADD CONSTRAINT PK_key_pipeline_old PRIMARY KEY NONCLUSTERED(id)
+    - connection: owner
+      sql: INSERT key_pipeline_old(payload) VALUES('third')
+    - connection: owner
+      sql: SELECT id,payload FROM key_pipeline_old ORDER BY id
+      expect:
+        rows: 3
+        data: *id004
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: observer
+      sql: SELECT id,payload FROM key_pipeline_old ORDER BY id
+      expect:
+        rows: 2
+        data: *id001
+    - connection: observer
+      sql: SELECT value FROM key_pipeline_marker WHERE id=1
+      expect:
+        rows: 1
+        data:
+        - value: 10
+    - connection: observer
+      sql: SELECT name FROM sys.key_constraints WHERE name=N'PK_key_pipeline_old'
+      expect:
+        rows: 0
+        data: []
+    - connection: observer
+      sql: SELECT OBJECT_ID(N'key_pipeline_new',N'U') AS absent_id
+      expect:
+        rows: 1
+        data:
+        - absent_id: null
+  timeout: 30
+- name: Historical duplicate reject a joined key without losing original private rows or prior work
+  setup:
+  - sql: DROP TABLE IF EXISTS key_late_duplicate_new
+  - sql: DROP TABLE IF EXISTS key_late_duplicate
+  - sql: DROP TABLE IF EXISTS key_late_prior
+  - sql: CREATE TABLE key_late_duplicate(id INT NOT NULL,payload VARCHAR(20) NOT NULL)
+  - sql: INSERT key_late_duplicate(id,payload) VALUES(1,'a'),(1,'b'),(2,'c')
+  - sql: CREATE TABLE key_late_prior(id INT PRIMARY KEY,value INT)
+  - sql: INSERT key_late_prior VALUES(1,10)
+  tds:
+    statements:
+    - connection: owner
+      sql: SET XACT_ABORT OFF
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: UPDATE key_late_prior SET value=11 WHERE id=1
+    - connection: owner
+      sql: CREATE TABLE key_late_duplicate_new(id INT NOT NULL,payload VARCHAR(20) NOT NULL)
+    - connection: owner
+      sql: INSERT key_late_duplicate_new(id,payload) SELECT id,payload FROM key_late_duplicate
+    - connection: owner
+      sql: DROP TABLE key_late_duplicate
+    - connection: owner
+      sql: EXEC sp_rename N'dbo.key_late_duplicate_new',N'key_late_duplicate',N'OBJECT'
+    - connection: owner
+      sql: ALTER TABLE key_late_duplicate ADD CONSTRAINT UQ_key_late_duplicate UNIQUE(id)
+      expect:
+        error: true
+        contains:
+        - Duplicate
+    - connection: owner
+      sql: SELECT @@TRANCOUNT AS depth,XACT_STATE() AS state
+      expect:
+        rows: 1
+        data:
+        - depth: 1
+          state: 1
+    - connection: owner
+      sql: SELECT id,payload FROM key_late_duplicate ORDER BY id,payload
+      expect:
+        rows: 3
+        data: &id016
+        - id: 1
+          payload: a
+        - id: 1
+          payload: b
+        - id: 2
+          payload: c
+    - connection: owner
+      sql: SELECT name FROM sys.key_constraints WHERE name=N'UQ_key_late_duplicate'
+      expect:
+        rows: 0
+        data: []
+    - connection: owner
+      sql: SELECT value FROM key_late_prior WHERE id=1
+      expect:
+        rows: 1
+        data:
+        - value: 11
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: observer
+      sql: SELECT id,payload FROM key_late_duplicate ORDER BY id,payload
+      expect:
+        rows: 3
+        data: *id016
+    - connection: observer
+      sql: SELECT value FROM key_late_prior WHERE id=1
+      expect:
+        rows: 1
+        data:
+        - value: 10
+    - connection: observer
+      sql: SELECT name FROM sys.key_constraints WHERE name=N'UQ_key_late_duplicate'
+      expect:
+        rows: 0
+        data: []
+  timeout: 30
+- name: Historical nulls reject a joined key without losing original private rows or prior work
+  setup:
+  - sql: DROP TABLE IF EXISTS key_late_nulls_new
+  - sql: DROP TABLE IF EXISTS key_late_nulls
+  - sql: DROP TABLE IF EXISTS key_late_prior
+  - sql: CREATE TABLE key_late_nulls(id INT NOT NULL,payload INT NULL)
+  - sql: INSERT key_late_nulls(id,payload) VALUES(1,NULL),(2,NULL),(3,7)
+  - sql: CREATE TABLE key_late_prior(id INT PRIMARY KEY,value INT)
+  - sql: INSERT key_late_prior VALUES(1,10)
+  tds:
+    statements:
+    - connection: owner
+      sql: SET XACT_ABORT OFF
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: UPDATE key_late_prior SET value=11 WHERE id=1
+    - connection: owner
+      sql: CREATE TABLE key_late_nulls_new(id INT NOT NULL,payload INT NULL)
+    - connection: owner
+      sql: INSERT key_late_nulls_new(id,payload) SELECT id,payload FROM key_late_nulls
+    - connection: owner
+      sql: DROP TABLE key_late_nulls
+    - connection: owner
+      sql: EXEC sp_rename N'dbo.key_late_nulls_new',N'key_late_nulls',N'OBJECT'
+    - connection: owner
+      sql: ALTER TABLE key_late_nulls ADD CONSTRAINT UQ_key_late_nulls UNIQUE(payload)
+      expect:
+        error: true
+        contains:
+        - Duplicate
+    - connection: owner
+      sql: SELECT @@TRANCOUNT AS depth,XACT_STATE() AS state
+      expect:
+        rows: 1
+        data:
+        - depth: 1
+          state: 1
+    - connection: owner
+      sql: SELECT id,payload FROM key_late_nulls ORDER BY id,payload
+      expect:
+        rows: 3
+        data: &id017
+        - id: 1
+          payload: null
+        - id: 2
+          payload: null
+        - id: 3
+          payload: 7
+    - connection: owner
+      sql: SELECT name FROM sys.key_constraints WHERE name=N'UQ_key_late_nulls'
+      expect:
+        rows: 0
+        data: []
+    - connection: owner
+      sql: SELECT value FROM key_late_prior WHERE id=1
+      expect:
+        rows: 1
+        data:
+        - value: 11
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: observer
+      sql: SELECT id,payload FROM key_late_nulls ORDER BY id,payload
+      expect:
+        rows: 3
+        data: *id017
+    - connection: observer
+      sql: SELECT value FROM key_late_prior WHERE id=1
+      expect:
+        rows: 1
+        data:
+        - value: 10
+    - connection: observer
+      sql: SELECT name FROM sys.key_constraints WHERE name=N'UQ_key_late_nulls'
+      expect:
+        rows: 0
+        data: []
+  timeout: 30

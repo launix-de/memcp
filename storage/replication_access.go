@@ -122,6 +122,7 @@ func (table *table) schemaWrite(tx *TxContext) (*table, WriteAccess) {
 	if nativeCatalogRelation(table) {
 		panic("schema catalog declarations are read-only; use native DDL")
 	}
+	table.requireCatalogDataVisibility(tx)
 	if table.isEphemeralQueryTable() {
 		return table, WriteAccess{}
 	}

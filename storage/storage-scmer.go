@@ -36,8 +36,10 @@ type StorageSCMER struct {
 	minIntScale int8        // power-of-ten exponent of finest granularity
 	//   0 = pure ints, -2 = 2 decimal places, 2 = multiples of 100
 	//   math.MinInt8 = not representable as scaled int
-	hasString bool
-	hasBSON   bool
+	hasNativeInt bool // Numeric fallback must preserve native int64 values.
+	hasNaN       bool // StorageFloat reserves NaN for NULL.
+	hasString    bool
+	hasBSON      bool
 	// hasComposite marks lists, dictionaries and other non-scalar values.
 	// They have no string or numeric encoding and must keep a value storage.
 	hasComposite      bool
@@ -292,6 +294,7 @@ func (s *StorageSCMER) scan(i uint32, value scm.Scmer) {
 		return
 	}
 	if value.IsInt() {
+		s.hasNativeInt = true
 		v2 := value.Int()
 		// scale detection: only if not yet abandoned
 		if s.minIntScale > math.MinInt8 {
@@ -309,6 +312,7 @@ func (s *StorageSCMER) scan(i uint32, value scm.Scmer) {
 	}
 	if value.IsFloat() {
 		f := value.Float()
+		s.hasNaN = s.hasNaN || math.IsNaN(f)
 		// scale detection: only if not yet abandoned
 		if s.minIntScale > math.MinInt8 {
 			exp := detectFloatScale(f)
@@ -317,8 +321,7 @@ func (s *StorageSCMER) scan(i uint32, value scm.Scmer) {
 			}
 		}
 		// sequence statistics for integer-valued floats
-		if _, frac := math.Modf(f); frac == 0.0 {
-			v := int64(f)
+		if v, exact := exactFloatInt64(f); exact {
 			if v-s.last1 == s.last1-s.last2 {
 				s.numSeq++
 			}
@@ -350,6 +353,7 @@ func (s *StorageSCMER) scan(i uint32, value scm.Scmer) {
 	}
 }
 func (s *StorageSCMER) prepare() {
+	s.hasNativeInt, s.hasNaN = false, false
 	s.minIntScale = math.MaxInt8 // neutral, gets driven down by scan
 	s.hasString = false
 	s.hasBSON = false
@@ -450,6 +454,9 @@ func (s *StorageSCMER) proposeCompression(i uint32) ColumnStorage {
 	}
 	// arbitrary floats (minIntScale == MinInt8 && !hasString)
 	if !s.hasString {
+		if s.hasNativeInt || s.hasNaN {
+			return nil // Keep original generic values; never narrow to float/NULL.
+		}
 		return new(StorageFloat)
 	}
 	if s.null*2 > uint(i) {

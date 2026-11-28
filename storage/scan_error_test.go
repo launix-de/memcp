@@ -16,7 +16,11 @@ Copyright (C) 2026  Carl-Philip Hänsch
 */
 package storage
 
+import "fmt"
+import "errors"
+import "strings"
 import "testing"
+import "github.com/launix-de/memcp/scm"
 
 func TestScanErrorOmitsStackFromClientError(t *testing.T) {
 	err := scanError{
@@ -57,5 +61,89 @@ func TestTouchTempColumnsDuringDeclarationPublication(t *testing.T) {
 	<-done
 	if retained.lastAccessed == 0 {
 		t.Fatal("scan did not touch its retained temporary column")
+	}
+}
+
+func TestScanErrorPreservesEarliestNestedOrigin(t *testing.T) {
+	cause := errors.New("native callback rejected")
+	original := scanError{r: cause, stack: "original shard panic"}
+	for _, test := range []struct {
+		name  string
+		cause any
+		want  string
+	}{
+		{name: "direct native cause", cause: cause, want: "outer shard rethrow"},
+		{name: "nested scan", cause: original, want: original.stack},
+		{name: "empty intermediate capture", cause: scanError{r: original}, want: original.stack},
+		{name: "multiple nested rethrows", cause: scanError{r: original, stack: "intermediate shard rethrow"}, want: original.stack},
+		{name: "SCM opaque value", cause: scm.NewAny(original), want: original.stack},
+		{name: "empty inherited origin", cause: scanError{r: cause}, want: "outer shard rethrow"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			failure := scanError{r: test.cause, stack: "outer shard rethrow"}
+			if got := failure.OriginalStack(); got != test.want {
+				t.Fatalf("OriginalStack() = %q, want %q", got, test.want)
+			}
+			if failure.OriginalFailure() != test.cause || nativeFailureOriginalValue(failure) != cause {
+				t.Fatal("stack projection changed the original opaque failure chain")
+			}
+			if got, want := failure.Error(), fmt.Sprint(test.cause); got != want {
+				t.Fatalf("Error() = %q, want unchanged %q", got, want)
+			}
+			if strings.Contains(failure.Error(), failure.stack) || strings.Contains(failure.Error(), original.stack) {
+				t.Fatal("the diagnostic stack leaked into the client message")
+			}
+		})
+	}
+	if got := (scanError{r: cause}).OriginalStack(); got != "" {
+		t.Fatalf("absent stack was fabricated: %q", got)
+	}
+	if got := (scanError{r: scm.NewInt(17), stack: "scalar fallback"}).OriginalStack(); got != "scalar fallback" {
+		t.Fatalf("language scalar lost local fallback: %q", got)
+	}
+}
+
+func TestScanErrorPreservesSourceAnnotatedOriginAndNativeAuthority(t *testing.T) {
+	previousBacktraces := scm.SettingsHaveGoodBacktraces
+	scm.SettingsHaveGoodBacktraces = true
+	defer func() { scm.SettingsHaveGoodBacktraces = previousBacktraces }()
+
+	cause := errors.New("original native callback failure")
+	original := scanError{r: cause, stack: "original inner native scan callback"}
+	restored := &nativeStatementRestoredError{cause: original, transactionID: 37, statementGeneration: 11}
+	environment := &scm.Env{Vars: scm.Vars{
+		scm.Symbol("raise_original_scan_failure"): scm.NewFunc(func(...scm.Scmer) scm.Scmer { panic(restored) }),
+	}, Outer: &scm.Globalenv}
+	var decorated any
+	func() {
+		defer func() { decorated = recover() }()
+		scm.Eval(scm.Read("nested-scan-origin.scm", "(raise_original_scan_failure)", true), environment)
+	}()
+	if decorated == nil {
+		t.Fatal("actual SCM source callback did not fail")
+	}
+	if _, ok := decorated.(interface{ OriginalFailure() any }); !ok || !strings.Contains(fmt.Sprint(decorated), "in nested-scan-origin.scm:") {
+		t.Fatalf("actual SCM sourceFailure decoration was not retained: %v", decorated)
+	}
+	environment.Vars[scm.Symbol("source_failure")] = scm.NewAny(decorated)
+	annotated := scm.Eval(scm.Read(t.Name(), `(failure_annotate source_failure "language" "retained-provenance")`, false), environment)
+	failure := scanError{r: annotated.Any(), stack: "outer ordered scan rethrow"}
+	if got := failure.OriginalStack(); got != original.stack {
+		t.Fatalf("SCM annotation/source/native chain returned %q, want %q", got, original.stack)
+	}
+	if failure.OriginalFailure() != annotated.Any() || nativeFailureOriginalValue(failure) != cause {
+		t.Fatal("stack lookup changed native/language failure identity")
+	}
+	var observed *nativeStatementRestoredError
+	if !errors.As(failure, &observed) || observed != restored || !observed.restoredBy(37, 11) || observed.restoredBy(37, 12) || observed.restoredBy(38, 11) {
+		t.Fatal("stack lookup replaced or broadened the exact native restored-statement authority")
+	}
+	if got, want := failure.Error(), fmt.Sprint(annotated.Any()); got != want || !strings.Contains(got, "in nested-scan-origin.scm:") || strings.Contains(got, original.stack) {
+		t.Fatalf("source/client diagnostic changed: got %q, want %q", got, want)
+	}
+	environment.Vars[scm.Symbol("outer_failure")] = scm.NewAny(failure)
+	provenance := scm.Eval(scm.Read(t.Name(), `(failure_annotation outer_failure "language")`, false), environment)
+	if !provenance.IsString() || provenance.String() != "retained-provenance" {
+		t.Fatalf("original language provenance changed: %v", provenance)
 	}
 }
