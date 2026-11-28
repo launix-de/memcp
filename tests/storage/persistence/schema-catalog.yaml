@@ -628,6 +628,73 @@ test_cases:
   - name: Restart restores every column of the rolled-back joined source
     sql: SELECT ordinal, name FROM system_schema.columns WHERE schema_name = 'memcp-tests' AND table_name = 'cat_aggregate_owner' ORDER BY ordinal
     expect: {rows: 2, data: [{ordinal: 0, name: id}, {ordinal: 1, name: value}]}
+  - name: ACID column backfill publishes its definition and values only with commit
+    setup:
+      - sql: DROP TABLE IF EXISTS cat_column_visibility
+      - sql: CREATE TABLE cat_column_visibility (id INT PRIMARY KEY, value INT) ENGINE=SAFE
+      - sql: INSERT INTO cat_column_visibility VALUES (1, 10), (2, 20)
+    scm: |
+      (begin
+        (define ignore (lambda (_value) true))
+        (define execute (lambda (s sql row)
+          (with_autocommit s nil nil sql (lambda (tx)
+            (mysql_run_sql_statement tx "memcp-tests" sql s row ignore)))))
+        (define query "SELECT l.*, r.value AS original FROM cat_column_visibility l JOIN cat_column_visibility r ON l.id=r.id ORDER BY l.id")
+        (reduce '(false true) (lambda (_previous commit) (begin
+          (define owner (newsession))
+          (define reader (newsession))
+          (define observed (newsession))
+          (define wait_started (lambda (remaining)
+            (if (observed "started") true
+              (equal? remaining 0) (error "column visibility reader did not start")
+              (begin (sleep 0.001) (wait_started (- remaining 1))))))
+          /* Warm exactly the query reused while the owner changes its schema. */
+          (execute reader query ignore)
+          (execute owner "START ACID TRANSACTION" ignore)
+          (execute owner "ALTER TABLE cat_column_visibility ADD COLUMN filled INT" ignore)
+          (execute owner "UPDATE cat_column_visibility SET filled=value*10 WHERE id=1" ignore)
+          (execute owner "SELECT filled FROM cat_column_visibility WHERE id=1"
+            (lambda (row) (if (equal? (row "filled") 100) true
+              (error "owner cannot read its partial backfill"))))
+          (parallelN 2 (lambda (worker)
+            (if (equal? worker 0) (begin
+              (wait_started 1000)
+              (sleep 0.05)
+              (execute owner "UPDATE cat_column_visibility SET filled=value*10 WHERE id=2" ignore)
+              (execute owner query (lambda (row)
+                (if (equal? (row "filled") (* (row "original") 10)) true
+                  (error "owner cannot read its complete backfill"))))
+              /* Concurrent readers may wait for DDL admission. Neither the
+                 definition nor a partial backfill may escape before decision. */
+              (observed "deciding" true)
+              (execute owner (if commit "COMMIT" "ROLLBACK") ignore))
+              (begin
+                (observed "started" true)
+                (execute reader query (lambda (row) (begin
+                  (if (and (not (observed "deciding")) (has_assoc? row "filled"))
+                    (observed "leaked" true) true)
+                  (if (and (has_assoc? row "filled")
+                    (or (not commit) (not (equal? (row "filled") (* (row "original") 10)))))
+                    (observed "incomplete" true) true)
+                  (observed (concat (row "id")) row))))))))
+          (if (observed "leaked") (error "uncommitted column visible to another session") true)
+          (if (or (observed "incomplete") (nil? (observed "1")) (nil? (observed "2")))
+            (error "concurrent reader saw an incomplete backfill or lost rows") true)
+          /* A new statement after the decision must also invalidate the
+             reader's cached schema/handles, with exact values after commit. */
+          (execute reader query (lambda (row)
+            (if commit
+              (if (equal? (row "filled") (* (row "original") 10)) true
+                (error "reader did not see the committed backfill"))
+              (if (has_assoc? row "filled") (error "rollback retained the column") true))))
+          (if commit true
+            (if (try (lambda () (begin
+              (execute reader "SELECT filled FROM cat_column_visibility" ignore) false))
+              (lambda (_failure) true)) true (error "rolled back column still resolves")))
+          true)) true))
+    expect: {data: [true]}
+    cleanup:
+      - sql: DROP TABLE IF EXISTS cat_column_visibility
   - name: Scoped partition checkpoint publishes its physical layout
     setup:
       - scm: '(settings "PartitionMaxDimensions" 1)'
