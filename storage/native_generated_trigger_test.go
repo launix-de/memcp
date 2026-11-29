@@ -298,47 +298,51 @@ func TestNativeGeneratedCacheRestoreStaysInertUntilActualProducer(t *testing.T) 
 }
 
 func TestNativeGeneratedAllMaintenanceBuildersPublishExplicitTargetSlots(t *testing.T) {
-	source, target := cacheMutationFixture(t, false)
-	cols := []string{"id"}
-	mapCols := listAst(scm.NewString("value"))
-	reduce := lambdaAst([]string{"acc", "value"}, scm.NewSlice([]scm.Scmer{scm.NewSymbol("+"), scm.NewSymbol("acc"), scm.NewSlice([]scm.Scmer{scm.NewSymbol("if"), scm.NewSlice([]scm.Scmer{scm.NewSymbol("nil?"), scm.NewSymbol("value")}), scm.NewInt(0), scm.NewInt(1)})}))
-	for _, timing := range []TriggerTiming{AfterInsert, AfterUpdate, AfterDelete} {
-		builders := []func(scm.Scmer) scm.Scmer{
-			func(target scm.Scmer) scm.Scmer {
-				return buildIncrementalBody(target, ".derived_input", "value", cols, cols, mapCols, reduce, timing)
-			},
-			func(target scm.Scmer) scm.Scmer {
-				return buildSelectiveInvalidationBody(target, ".derived_input", "value", cols, cols, timing)
-			},
-			func(target scm.Scmer) scm.Scmer {
-				return buildSelectiveORCInvalidationBody(target, ".derived_input", "value", cols, cols, cols, timing)
-			},
-		}
-		for _, build := range builders {
-			recipe := nativeGeneratedCacheRecipe(source, target, "explicit", timing, "value", build)
-			if len(recipe.sites) == 0 {
-				t.Fatal("producer emitted no target")
+	t.Run("cache-builders", func(t *testing.T) {
+		source, target := cacheMutationFixture(t, false)
+		cols := []string{"id"}
+		mapCols := listAst(scm.NewString("value"))
+		reduce := lambdaAst([]string{"acc", "value"}, scm.NewSlice([]scm.Scmer{scm.NewSymbol("+"), scm.NewSymbol("acc"), scm.NewSlice([]scm.Scmer{scm.NewSymbol("if"), scm.NewSlice([]scm.Scmer{scm.NewSymbol("nil?"), scm.NewSymbol("value")}), scm.NewInt(0), scm.NewInt(1)})}))
+		for _, timing := range []TriggerTiming{AfterInsert, AfterUpdate, AfterDelete} {
+			builders := []func(scm.Scmer) scm.Scmer{
+				func(target scm.Scmer) scm.Scmer {
+					return buildIncrementalBody(target, ".derived_input", "value", cols, cols, mapCols, reduce, timing)
+				},
+				func(target scm.Scmer) scm.Scmer {
+					return buildSelectiveInvalidationBody(target, ".derived_input", "value", cols, cols, timing)
+				},
+				func(target scm.Scmer) scm.Scmer {
+					return buildSelectiveORCInvalidationBody(target, ".derived_input", "value", cols, cols, cols, timing)
+				},
 			}
-			bound := recipe.bindBody(NewTableScmer(target))
-			if bound == recipe.body {
-				t.Fatal("producer reused shared target operand")
+			for _, build := range builders {
+				recipe := nativeGeneratedCacheRecipe(source, target, "explicit", timing, "value", build)
+				if len(recipe.sites) == 0 {
+					t.Fatal("producer emitted no target")
+				}
+				bound := recipe.bindBody(NewTableScmer(target))
+				if bound == recipe.body {
+					t.Fatal("producer reused shared target operand")
+				}
 			}
 		}
-	}
-	self, col := generatedSelfFixture(t)
-	self.registerORCSelfTriggers(col.Name)
-	if len(self.Triggers) != 3 {
-		t.Fatal("native ORC self owner lost a timing")
-	}
-	for _, header := range self.Triggers {
-		if header.nativeRecipe == nil || header.nativeGeneratedBinding != nil {
-			t.Fatal("native self header has wrong recipe lifetime")
+	})
+	t.Run("self-builder", func(t *testing.T) {
+		self, col := generatedSelfFixture(t)
+		self.registerORCSelfTriggers(col.Name)
+		if len(self.Triggers) != 3 {
+			t.Fatal("native ORC self owner lost a timing")
 		}
-		event := generatedEventForTest(t, self, header, nil)
-		if event.nativeGeneratedBinding.target != self {
-			t.Fatal("self producer resolved a different target")
+		for _, header := range self.Triggers {
+			if header.nativeRecipe == nil || header.nativeGeneratedBinding != nil {
+				t.Fatal("native self header has wrong recipe lifetime")
+			}
+			event := generatedEventForTest(t, self, header, nil)
+			if event.nativeGeneratedBinding.target != self {
+				t.Fatal("self producer resolved a different target")
+			}
 		}
-	}
+	})
 }
 
 func TestNativeGeneratedRuntimeOnlySelfFollowsItsDeclarationLifetime(t *testing.T) {
