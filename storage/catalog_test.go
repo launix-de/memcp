@@ -2158,17 +2158,8 @@ func TestCatalogVersionFourUpgradesMissingDatabaseIncarnation(t *testing.T) {
 	tbl, _ := createDurabilityTestTable(t, "catalog-v4-incarnation", 1)
 	db := tbl.schema
 	db.save(nil, nil)
-	var document map[string]json.RawMessage
-	if err := json.Unmarshal(db.persistence.ReadSchema(), &document); err != nil {
-		t.Fatal(err)
-	}
-	root := readCatalogRoot(db.persistence.ReadSchema())
+	root := catalogPredecessorPhysicalFixture(t, db, 4)
 	previous := root.Shards["databases"]
-	root.Version = 4
-	document["catalog"], _ = json.Marshal(root)
-	legacy, _ := json.Marshal(document)
-	db.persistence.WriteSchema(legacy)
-	catalogBackendDatabase().persistence.RemoveColumn(previous, "incarnation")
 	cold := newDatabase()
 	cold.Name, cold.persistence, cold.srState = db.Name, db.persistence, COLD
 	databases.Set(db.Name, cold)
@@ -2192,17 +2183,8 @@ func TestCatalogVersionTwoUpgradesMissingNativeIdentity(t *testing.T) {
 	tbl, _ := createDurabilityTestTable(t, "catalog-v2-native-identity", 1)
 	db := tbl.schema
 	db.save(nil, nil) // the predecessor fixture has no format-3 mutation WAL
-	var document map[string]json.RawMessage
-	if err := json.Unmarshal(db.persistence.ReadSchema(), &document); err != nil {
-		t.Fatal(err)
-	}
-	root := readCatalogRoot(db.persistence.ReadSchema())
+	root := catalogPredecessorPhysicalFixture(t, db, 2)
 	previous := root.Shards["tables"]
-	root.Version = 2
-	document["catalog"], _ = json.Marshal(root)
-	legacy, _ := json.Marshal(document)
-	db.persistence.WriteSchema(legacy)
-	catalogBackendDatabase().persistence.RemoveColumn(previous, "runtime_identity")
 	cold := newDatabase()
 	cold.Name, cold.persistence, cold.srState = db.Name, db.persistence, COLD
 	databases.Set(db.Name, cold)
