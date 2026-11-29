@@ -734,7 +734,11 @@ func TestRolledBackScalarAppendCannotSupplyAnotherColumn(t *testing.T) {
 			tbl.CreateColumn(tx, "flag", "INT", nil, []scm.Scmer{scm.NewString("default"), scm.NewInt(7)})
 			tx.Rollback()
 			tbl.CreateColumn(nil, name, "INT", nil, nil)
-			tbl.Insert([]string{"id", "payload", name}, [][]scm.Scmer{{scm.NewInt(2), scm.NewString("new"), scm.NewInt(42)}}, nil, scm.NewNil(), false, nil)
+			storageColumn, exists := tbl.ResolveColumnName(name, false)
+			if !exists {
+				t.Fatal("fresh nullable declaration is absent before INSERT")
+			}
+			tbl.Insert([]string{"id", "payload", storageColumn}, [][]scm.Scmer{{scm.NewInt(2), scm.NewString("new"), scm.NewInt(42)}}, nil, scm.NewNil(), false, nil)
 			check := func(current *table) {
 				t.Helper()
 				storageColumn, exists := current.ResolveColumnName(name, false)
