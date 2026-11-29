@@ -3398,15 +3398,29 @@ func Init(en scm.Env) {
 			}
 			baseTable.ddlMu.RUnlock()
 
-			// Helper: build (and (equal? x1 y1) (equal? x2 y2) ...) or just (equal? x y) for single key
+			// A maintained key compares NULL presence separately, while retaining
+			// ordinary non-NULL SCM equality. Bind each coordinate once: computed
+			// NEW keys may call their actual recipe and must not be re-evaluated.
 			buildAndEquals := func(xs, ys []scm.Scmer) scm.Scmer {
+				keyEquals := func(x, y scm.Scmer) scm.Scmer {
+					left, right := scm.NewSymbol("__kt_left"), scm.NewSymbol("__kt_right")
+					return scm.NewSlice([]scm.Scmer{
+						scm.NewSlice([]scm.Scmer{scm.NewSymbol("lambda"), scm.NewSlice([]scm.Scmer{left, right}),
+							scm.NewSlice([]scm.Scmer{scm.NewSymbol("and"),
+								scm.NewSlice([]scm.Scmer{scm.NewSymbol("equal?"),
+									scm.NewSlice([]scm.Scmer{scm.NewSymbol("nil?"), left}),
+									scm.NewSlice([]scm.Scmer{scm.NewSymbol("nil?"), right})}),
+								scm.NewSlice([]scm.Scmer{scm.NewSymbol("equal?"), left, right})})}),
+						x, y,
+					})
+				}
 				if len(xs) == 1 {
-					return scm.NewSlice([]scm.Scmer{scm.NewSymbol("equal?"), xs[0], ys[0]})
+					return keyEquals(xs[0], ys[0])
 				}
 				parts := make([]scm.Scmer, 1+len(xs))
 				parts[0] = scm.NewSymbol("and")
 				for i := range xs {
-					parts[1+i] = scm.NewSlice([]scm.Scmer{scm.NewSymbol("equal?"), xs[i], ys[i]})
+					parts[1+i] = keyEquals(xs[i], ys[i])
 				}
 				return scm.NewSlice(parts)
 			}

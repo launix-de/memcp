@@ -7191,16 +7191,17 @@ Keep those names as a compile-only interface, independent of the parameters. */
 	/* The readable label is not an identity. The hash covers the canonical input
 	graph, source-role-aware keys, and complete filter, so equivalent aliases
 	converge while self-join roles and different predicates remain separated.
-	Version 8 uses resolved source recipes and dimension bindings while retaining
-	collation and numeric semantics. */
+	Version 9 separates NULL coordinates in group state and membership. Older
+	warm carriers remain independent until ordinary cache eviction; never reuse
+	their missing/merged keys or compiled value programs. */
 	(concat ".grp:" label ":" (stable_structural_hash (list
-		"canonical-group-keytable-v8" schema input_identity keys condition) true))))
+		"canonical-group-keytable-v9-null-domain-maintenance" schema input_identity keys condition) true))))
 
 (define range_group_table_name (lambda (schema label input_identity point_keys range_keys condition)
-	/* Version 4 identifies source recipes and complete point/range interfaces. Cache tables are disposable helpers, so a new
+	/* Version 5 separates NULL point-coordinate membership. Cache tables are disposable helpers, so a new
 	canonical identity is the upgrade boundary instead of mutating stale layouts. */
 	(concat ".grp:" label ":" (stable_structural_hash (list
-		"canonical-range-group-keytable-v4"
+		"canonical-range-group-keytable-v5-null-domain-maintenance"
 		schema input_identity point_keys range_keys condition
 		"ordered-cut-boundaries-v1") true))))
 
@@ -8219,7 +8220,7 @@ missing explicit group remains absent at its consumer (not COUNT zero). */
 		(map (produceN (count keys)) (lambda (i)
 			(if (query_session_read? (nth keys i))
 				true
-				(list (quote equal?)
+				(group_session_key_equal_expr
 					(lower_column_expr_for_alias src (nth keys i))
 					(list (quote outer) 1 (symbol (nth key_names i))))))))))
 
@@ -8285,6 +8286,40 @@ every group row and its canonical identity stays independent of bound values. */
 		(list (quote lambda) '() true)
 		true nil (physical_query_tx_symbol))))
 
+/* Group-state tuple identity is a SQL domain interface, independent of SCM's
+coercing scalar equality and small-list/FastDict representation. Keep a bounded
+NULL bitmap beside the original values. The bitmap separates NULL from every
+non-NULL value while retaining existing non-NULL comparison/collation owners.
+All grouping producers encode once; only row/insert projection decodes. */
+(define group_state_key (lambda (values)
+	(list (map values nil?) values)))
+(define group_state_key_values (lambda (key) (cadr key)))
+
+/* Emit fixed-arity native list/nil? operations for known coordinate expressions.
+Arguments remain in the caller's lexical context and evaluate once left-to-right;
+only the private generated parameters are reused to build bitmap and values. */
+(define group_state_key_expr (lambda (expressions)
+	(begin
+		(define construct (lambda (values)
+			(begin
+				(define flags (map values (lambda (value) (list (quote nil?) value))))
+				(define bitmap (if (empty_list? values) (quoted_runtime_list '())
+					(equal? (count values) 1)
+					(list (quote if) (car flags) (quoted_runtime_list (list true)) (quoted_runtime_list (list false)))
+					(list (quote if) (cons (quote or) flags) (cons (quote list) flags)
+						(quoted_runtime_list (map values (lambda (_value) false))))))
+				(list (quote list) bitmap (cons (quote list) values)))))
+		/* Row parameters and scalar literals are immutable reads. Their common
+		non-NULL bitmap is a shared quoted value, not another per-row allocation.
+		Computed operands still bind once outside the private parameter scope. */
+		(define leaves (reduce expressions (lambda (plain expression)
+			(and plain (or (symbol? expression) (string? expression) (number? expression)
+				(nil? expression) (identical? expression true) (identical? expression false)))) true))
+		(define parameters (map (produceN (count expressions)) (lambda (i)
+			(symbol (concat "__group_state_coord_" i)))))
+		(if leaves (construct expressions)
+			(cons (list (quote lambda) parameters (construct parameters)) expressions)))))
+
 (define grouped_state_merge_expr (lambda (merge_payload)
 	(list (quote lambda) (list (quote acc) (quote grouped))
 		(list (quote merge_assoc) (quote acc) (quote grouped) merge_payload))))
@@ -8306,7 +8341,7 @@ every group row and its canonical identity stays independent of bound values. */
 					(map key_names (lambda (col) (symbol col)))
 					(runtime_cons_list_expr (map key_names (lambda (col) (symbol col)))))
 				(list (quote lambda) (list (quote acc) (quote rowvals))
-					(list (quote set_assoc) (quote acc) (quote rowvals) (list (quote list))))
+					(list (quote set_assoc) (quote acc) (list (quote group_state_key) (quote rowvals)) (list (quote list))))
 				(list (quote list))
 				combine_grouped)))))
 
@@ -8372,7 +8407,7 @@ every group row and its canonical identity stays independent of bound values. */
 		(define valuecols (merge_unique (map value_exprs (lambda (expr) (extract_columns_for_alias src expr)))))
 		(define filtercols (merge_unique (list group_key_cols_for_scan condition_cols order_cols)))
 		(define mapcols (merge_unique (list group_key_cols_for_scan valuecols)))
-		(define key_expr (runtime_cons_list_expr (map keys (lambda (expr) (lower_column_expr_for_alias src expr)))))
+		(define key_expr (group_state_key_expr (map keys (lambda (expr) (lower_column_expr_for_alias src expr)))))
 		(define payload_expr (runtime_cons_list_expr (map value_exprs (lambda (expr) (lower_column_expr_for_alias src expr)))))
 		(define physical_keys (filter keys (lambda (expr) (not (query_session_read? expr)))))
 		(define key_sortcols (map physical_keys (lambda (expr) (order_column_for_alias src expr))))
@@ -8652,7 +8687,7 @@ otherwise unnecessary one-entry associative group. */
 				_ (neumann_fail "build_queryplan" "base group scan expects aggregate descriptor"))))))
 		(define filtercols (merge_unique (list group_key_cols_for_scan condition_cols)))
 		(define mapcols (merge_unique (list group_key_cols_for_scan agg_value_cols)))
-		(define key_expr (runtime_cons_list_expr (map keys (lambda (expr) (lower_column_expr_for_alias src expr)))))
+		(define key_expr (group_state_key_expr (map keys (lambda (expr) (lower_column_expr_for_alias src expr)))))
 		(define payload_expr (runtime_cons_list_expr (map ags (lambda (ag)
 			(match ag
 				(cons agg_expr (cons _agg_reduce (cons _agg_neutral _rest)))
@@ -8810,7 +8845,7 @@ ordinary finalization, and evaluate the input reduction exactly once. */
 	(if (group_empty_domain_seed? keys seed_empty)
 		(list (list 'lambda (list '__empty_grouped)
 			(list 'if (list 'equal? (list 'count '__empty_grouped) 0)
-				(list 'set_assoc '__empty_grouped (runtime_cons_list_expr keys)
+				(list 'set_assoc '__empty_grouped (group_state_key_expr keys)
 					(runtime_cons_list_expr (map runtime_ags (lambda (ag) (nth ag 2)))))
 				'__empty_grouped)) grouped_expr)
 		grouped_expr)))
@@ -8868,7 +8903,7 @@ query transaction; DML-trigger replacement plans pass it through explicitly. */
 (define direct_group_assoc_from_key_payload_expr (lambda (alias key_names ags)
 	(begin
 		(define key_pairs (merge (map (produceN (count key_names)) (lambda (i)
-			(list (nth key_names i) (list (quote nth) (quote __group_key) i))))))
+			(list (nth key_names i) (list (quote nth) (list (quote group_state_key_values) (quote __group_key)) i))))))
 		(define agg_pairs (merge (map (produceN (count ags)) (lambda (i)
 			(list (direct_aggregate_col_name alias (nth ags i)) (list (quote nth) (quote __group_payload) i))))))
 		(runtime_cons_list_expr (merge (list key_pairs agg_pairs))))))
@@ -9068,7 +9103,7 @@ slot per syntactically repeated COUNT. */
 (define group_cleanup_missing_keys_plan (lambda (schema grouptbl keys key_names write_tx)
 	(group_cleanup_missing_membership_plan schema grouptbl keys key_names write_tx
 		(list (quote has_assoc?) (quote grouped)
-			(runtime_cons_list_expr (map key_names symbol))))))
+			(group_state_key_expr (map key_names symbol))))))
 
 (define group_cleanup_missing_membership_plan (lambda (schema grouptbl keys key_names write_tx membership)
 	(begin
@@ -9107,7 +9142,7 @@ slot per syntactically repeated COUNT. */
 				(begin
 					/* A flat accumulator lets the ownership optimizer append in place.
 					Prepending copies all preceding rows on every batch iteration. */
-					(define batch (append rows (merge (list key payload))))
+					(define batch (append rows (merge (list (group_state_key_values key) payload))))
 					(if (>= (count batch) group_insert_batch_size)
 						(begin
 							(insert target columns batch collision_cols collision_fn true nil tx)
@@ -9129,7 +9164,7 @@ consumer recomputes every group with a separate scan of the source. */
 			(list (quote table) schema false grouptbl false (quote tx))
 			(quoted_runtime_list key_names)
 			(list (quote lambda) key_symbols
-				(list (quote has_assoc?) grouped_expr (runtime_cons_list_expr key_symbols)))
+				(list (quote has_assoc?) grouped_expr (group_state_key_expr key_symbols)))
 			(quoted_runtime_list (merge (list key_names
 				(map value_cols (lambda (col) (concat "$set:" col))))))
 			(list (quote lambda) (cons (quote __scan_acc) (merge (list key_symbols setters)))
@@ -9139,7 +9174,7 @@ consumer recomputes every group with a separate scan of the source. */
 							(map (produceN (count value_cols)) (lambda (i)
 								(list (nth setters i) (list (quote nth) (quote __group_payload) i))))
 							(list (quote __scan_acc))))))
-					(list (quote get_assoc) grouped_expr (runtime_cons_list_expr key_symbols))))
+					(list (quote get_assoc) grouped_expr (group_state_key_expr key_symbols))))
 			nil nil false))))
 
 (define group_insert_batches_expr (lambda (schema grouptbl key_names value_cols computed_values grouped_expr write_tx)
@@ -9250,7 +9285,7 @@ invent a group; global aggregates retain the existing seed-empty contract. */
 						(list (quote or) (list (quote >) cardinality 0)
 							(group_empty_domain_seed? keys seed_empty))
 						(runtime_cons_list_expr (list
-							(runtime_cons_list_expr keys)
+							(group_state_key_expr keys)
 							(runtime_cons_list_expr (map ags (lambda (_ag) cardinality)))))
 						(list (quote list))))
 				count_plan))
@@ -9274,7 +9309,7 @@ invent a group; global aggregates retain the existing seed-empty contract. */
 					_ (neumann_fail "build_queryplan" "query-input aggregate insert expects aggregate descriptor"))))))))
 		(define key_symbols (map row_key_names (lambda (col) (symbol col))))
 		(define value_symbols (map value_cols (lambda (col) (symbol col))))
-		(define key_expr (runtime_cons_list_expr key_symbols))
+		(define key_expr (group_state_key_expr key_symbols))
 		(define payload_expr (runtime_cons_list_expr (map (produceN (count ags)) (lambda (i)
 			(if (equal? (nth ags i) aggregate_count_descriptor)
 				1
@@ -9812,7 +9847,7 @@ separate native state owner is implemented. */
 		(define value_cols (map (produceN (count ags)) (lambda (i) (concat "__agg" i))))
 		(define key_symbols (map row_key_names (lambda (col) (symbol col))))
 		(define value_symbols (map value_cols (lambda (col) (symbol col))))
-		(define key_expr (runtime_cons_list_expr key_symbols))
+		(define key_expr (group_state_key_expr key_symbols))
 		(define payload_expr (runtime_cons_list_expr (map (produceN (count ags)) (lambda (i)
 			(if (equal? (nth ags i) aggregate_count_descriptor)
 				1
