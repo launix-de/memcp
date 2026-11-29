@@ -3582,7 +3582,7 @@ func validateInsertColumns(columns []string, declarations []*column) {
 // shard locks, retained until the caller attaches the complete declaration,
 // so an overlapping INSERT cannot publish an uninitialized new-column slot.
 // No ordinary reader or INSERT needs to inspect these initialization records.
-func (t *table) initializeColumnRowsLocked(tx *TxContext, c *column, fillExisting, unique, nullsNotDistinct bool) (release func()) {
+func (t *table) initializeColumnRowsLocked(tx *TxContext, c *column, fillExisting, unique, nullsNotDistinct, prefixOnly bool) (release func()) {
 	value := scm.NewNil()
 	if c.hasDefault() {
 		if c.DefaultDeferred {
@@ -3668,6 +3668,12 @@ func (t *table) initializeColumnRowsLocked(tx *TxContext, c *column, fillExistin
 	rows := make([][][]scm.Scmer, len(shards))
 	initial := make(map[string]columnInitialExtent, len(shards))
 	for i, shard := range shards {
+		if prefixOnly {
+			// The immutable prefix supplies old values without overwriting an
+			// existing row or allocating a packed slot that undo could reuse.
+			initial[shard.uuid.String()] = columnInitialExtent{shard.main_count, uint32(len(shard.deltaRows()))}
+			continue
+		}
 		if shard.main_count == 0 && len(shard.deltaRows()) == 0 {
 			positions[i] = -1
 			continue
@@ -3695,6 +3701,10 @@ func (t *table) initializeColumnRowsLocked(tx *TxContext, c *column, fillExistin
 		c.InitialValues = initial
 	}
 	for i, shard := range shards {
+		if prefixOnly {
+			shard.columns[c.Name] = &StorageConst{value: value, count: uint64(shard.main_count)}
+			continue
+		}
 		if positions[i] == -1 {
 			shard.columns[c.Name] = new(StorageSparse)
 			continue
@@ -3705,6 +3715,23 @@ func (t *table) initializeColumnRowsLocked(tx *TxContext, c *column, fillExistin
 	}
 	complete = true
 	return release
+}
+
+// This is a native declaration effect, independent of SQL syntax. No
+// callback, generated value, enforcement program or old physical name is
+// admitted by the weaker implicit append profile.
+func (definition decodedColumnDefinition) scalarAppend() bool {
+	c := definition.column
+	return c != nil && !c.IsTemp && !c.RuntimeOnly && !c.AutoIncrement && len(definition.unique) == 0 &&
+		!c.DefaultDeferred && c.DefaultExpression == "" && c.OnUpdate.IsNil() && len(c.DeclarationProperties) == 0 &&
+		validateColumnInitialScalar(c.Default) == nil
+}
+
+func nativeScalarAppendTarget(t *table) bool {
+	return t != nil && t.schema != nil && !t.RuntimeOnly && !t.Ephemeral && !t.ScopedSchema &&
+		t.dataOwner == nil && t.callerRelationScope() == nil && t.PersistencyMode != Cache && !nativeCatalogRelation(t) &&
+		!t.retired.Load() && GetDatabase(t.schema.Name) == t.schema && t.schema.tables.Get(t.Name) == t &&
+		activeReplication(t.schema) == nil && !sharedClusterDatabase(t.schema.Name)
 }
 
 type decodedColumnDefinition struct {
@@ -3858,7 +3885,7 @@ func (t *table) createColumnLocked(name string, typ string, typdimensions []int,
 	}
 	cp := c
 	if initializeExisting && !c.IsTemp && !c.AutoIncrement {
-		release := t.initializeColumnRowsLocked(tx, cp, fillExisting, len(uniqueKeys) != 0, nullsNotDistinct)
+		release := t.initializeColumnRowsLocked(tx, cp, fillExisting, len(uniqueKeys) != 0, nullsNotDistinct, definition.scalarAppend())
 		defer release()
 		if len(uniqueKeys) != 0 {
 			t.Unique = append(t.Unique, uniqueKeys...)
@@ -4084,11 +4111,17 @@ func (t *table) CreateColumn(tx *TxContext, name string, typ string, typdimensio
 			temporary = true
 		}
 	}
+	effect := schemaMutationDefinitions
+	original := t
 	body := func(tx *TxContext) bool {
 		var access WriteAccess
 		if !temporary {
 			t, access = t.schemaWrite(tx)
 			defer access.Release()
+		}
+		if effect == schemaMutationScalarAppend && (t != original || !nativeScalarAppendTarget(t) || t.DroppedColumns[name] ||
+			!decodeColumnDefinition(name, typ, typdimensions, extrainfo).scalarAppend()) {
+			panic("scalar append lost its original native declaration input")
 		}
 		t.ddlMu.Lock()
 		defer t.ddlMu.Unlock()
@@ -4097,7 +4130,22 @@ func (t *table) CreateColumn(tx *TxContext, name string, typ string, typdimensio
 	if temporary || t.RuntimeOnly {
 		return body(tx)
 	}
-	return schemaMutation(tx, []*table{t}, body)
+	if tx == nil {
+		var result bool
+		schemaAutocommit(func(current *TxContext) {
+			result = withSchemaStatement(current, []*database{t.schema}, func(binding *TxContext) bool {
+				// Decide the native effect only after the original schema owner
+				// protects the actual header and physical retirement directory.
+				if nativeScalarAppendTarget(t) && !t.DroppedColumns[name] &&
+					decodeColumnDefinition(name, typ, typdimensions, extrainfo).scalarAppend() {
+					effect = schemaMutationScalarAppend
+				}
+				return schemaMutation(binding, []*table{t}, effect, body)
+			})
+		})
+		return result
+	}
+	return schemaMutation(tx, []*table{t}, effect, body)
 }
 
 // cloneStoredColumnDeclaration preserves immutable persistence/default data.
@@ -4143,7 +4191,7 @@ func (t *table) AlterColumn(tx *TxContext, name, operation string, value scm.Scm
 			return scm.NewBool(false)
 		}
 	}
-	return schemaMutation(tx, []*table{t}, func(tx *TxContext) scm.Scmer {
+	return schemaMutation(tx, []*table{t}, schemaMutationDefinitions, func(tx *TxContext) scm.Scmer {
 		t, schemaAccess := t.schemaWrite(tx)
 		defer schemaAccess.Release()
 		requireTableMaintenance(t.schema.Name, t.Name, maintenanceAlter)
@@ -4418,7 +4466,7 @@ func (t *table) ChangeEngine(tx *TxContext, mode PersistencyMode) bool {
 	if t.RuntimeOnly {
 		panic("physical query workspace cannot change its engine")
 	}
-	return schemaMutation(tx, []*table{t}, func(tx *TxContext) bool {
+	return schemaMutation(tx, []*table{t}, schemaMutationDefinitions, func(tx *TxContext) bool {
 		requireTableMaintenance(t.schema.Name, t.Name, maintenanceChangeEngine)
 		var access WriteAccess
 		t, access = t.schemaWrite(tx)

@@ -59,6 +59,7 @@ const (
 	tableCatalogDeclarationAdmission
 	tableValidatedDeclarationAdmission
 	tableScopedDeclarationAdmission
+	tableScalarAppendAdmission
 )
 
 type tableWriteLease struct {
@@ -67,6 +68,7 @@ type tableWriteLease struct {
 	owner       *tableWriteAdmission
 	transaction *transactionState
 	declaration bool
+	headerOnly  bool // closes the same owner without granting strong input rights
 	// Cold, producer-owned binding profile; only immutable checked inputs
 	// consume its derived rights. It never permits raw writer borrowing.
 	inputProfile nativeMutationInputProfile
@@ -175,7 +177,7 @@ func (lease *tableWriteLease) Close() error {
 		if t := lease.ddlTable.Swap(nil); t != nil {
 			t.ddlMu.Unlock()
 		}
-		if lease.declaration {
+		if lease.declaration || lease.headerOnly {
 			if owner.declaration != lease.transaction {
 				panic("native declaration admission lost its owner")
 			}
@@ -360,15 +362,19 @@ func (lease *tableWriteLease) noteOrdinarySource(state *transactionState, t *tab
 }
 
 func (owner *tableWriteAdmission) admit(ctx context.Context, transaction *transactionState, kind tableAdmissionKind, wait bool, target *table) (*tableWriteLease, error) {
-	if kind > tableScopedDeclarationAdmission {
+	if kind > tableScalarAppendAdmission {
 		panic("invalid native table admission profile")
 	}
 	if target != nil && &target.writeAdmission != owner {
 		return nil, fmt.Errorf("native table admission target belongs to another owner")
 	}
-	declaration := kind == tableCatalogDeclarationAdmission || kind == tableValidatedDeclarationAdmission || kind == tableScopedDeclarationAdmission
+	declaration := kind == tableCatalogDeclarationAdmission || kind == tableValidatedDeclarationAdmission || kind == tableScopedDeclarationAdmission || kind == tableScalarAppendAdmission
 	if kind == tableUnframedCallbackAdmission && transaction == nil {
 		return nil, fmt.Errorf("retained mutation callbacks require their original transaction")
+	}
+	if kind == tableScalarAppendAdmission && (transaction == nil || !transaction.autoCommit ||
+		!nativeScalarAppendTarget(target) || (&TxContext{transactionState: transaction}).readySchemaLease(target.schema) == nil) {
+		return nil, fmt.Errorf("scalar append admission requires its original implicit schema owner")
 	}
 	for {
 		if err := ctx.Err(); err != nil {
@@ -393,7 +399,12 @@ func (owner *tableWriteAdmission) admit(ctx context.Context, transaction *transa
 				owner.mu.Unlock()
 				return nil, fmt.Errorf("native unique declaration conflicts with retained unframed mutation callbacks; finish the original transaction")
 			}
-			if owner.declaration != nil || owner.statement != nil || len(owner.writers) != 0 && !ownDefaultWriter {
+			// Already-admitted context-free INSERTs may finish under the existing
+			// ordered shard locks and header revalidation. New writers still wait
+			// on this declaration; no explicit-T or callback lease is borrowed.
+			oldRawWriters := kind == tableScalarAppendAdmission && len(owner.writers) == 1 &&
+				owner.writers[nil].leases != 0 && !owner.writers[nil].unframedCallbacks
+			if owner.declaration != nil || owner.statement != nil || len(owner.writers) != 0 && !ownDefaultWriter && !oldRawWriters {
 				owner.mu.Unlock()
 				return nil, fmt.Errorf("native declaration conflict: active table writer; retry transaction")
 			}
@@ -402,9 +413,9 @@ func (owner *tableWriteAdmission) admit(ctx context.Context, transaction *transa
 				return nil, err
 			}
 			owner.declaration = transaction
-			owner.declarationGuardedInput = kind == tableValidatedDeclarationAdmission || kind == tableScopedDeclarationAdmission
+			owner.declarationGuardedInput = kind == tableValidatedDeclarationAdmission || kind == tableScopedDeclarationAdmission || kind == tableScalarAppendAdmission
 			owner.mu.Unlock()
-			return &tableWriteLease{owner: owner, transaction: transaction, target: target, declaration: true}, nil
+			return &tableWriteLease{owner: owner, transaction: transaction, target: target, declaration: kind != tableScalarAppendAdmission, headerOnly: kind == tableScalarAppendAdmission}, nil
 		}
 		ownCallbackBorrow := kind == tableUnframedCallbackAdmission && owner.declaration == transaction && !owner.declarationGuardedInput
 		implicit := kind == tableImplicitStatementWriteAdmission

@@ -226,12 +226,22 @@ func withSchemaStatement[T any](tx *TxContext, databases []*database, body func(
 
 // Native declaration operators share one ownership/undo boundary. Calls from
 // a frontend retain its context; context-free administration gets autocommit.
-func schemaMutation[T any](tx *TxContext, tables []*table, body func(*TxContext) T) T {
+type schemaMutationEffect uint8
+
+const (
+	schemaMutationDefinitions schemaMutationEffect = iota
+	schemaMutationScalarAppend
+)
+
+func schemaMutation[T any](tx *TxContext, tables []*table, effect schemaMutationEffect, body func(*TxContext) T) T {
+	if effect != schemaMutationDefinitions && effect != schemaMutationScalarAppend {
+		panic("unsupported native schema mutation effect")
+	}
 	if tx == nil {
 		for _, t := range tables {
 			if t != nil && !t.RuntimeOnly {
 				var result T
-				schemaAutocommit(func(current *TxContext) { result = schemaMutation(current, tables, body) })
+				schemaAutocommit(func(current *TxContext) { result = schemaMutation(current, tables, effect, body) })
 				return result
 			}
 		}
@@ -251,7 +261,7 @@ func schemaMutation[T any](tx *TxContext, tables []*table, body func(*TxContext)
 		}
 		// Use the established schema lock order, never endpoint argument order.
 		sort.Slice(databases, func(i, j int) bool { return definitionPrecedes(databases[i], databases[j]) })
-		return withSchemaStatement(tx, databases, func(binding *TxContext) T { return schemaMutation(binding, tables, body) })
+		return withSchemaStatement(tx, databases, func(binding *TxContext) T { return schemaMutation(binding, tables, effect, body) })
 	}
 	if tx != nil && ordinary {
 		defer tx.refreshSchemaMemory()
@@ -267,7 +277,11 @@ func schemaMutation[T any](tx *TxContext, tables []*table, body func(*TxContext)
 			if t != nil && !t.RuntimeOnly && !seen[t] {
 				seen[t] = true
 				tx.recordSchema(t, false, nil)
-				tx.claimSchemaNativeInput(t)
+				if effect == schemaMutationScalarAppend {
+					tx.claimSchemaAppendInput(t)
+				} else {
+					tx.claimSchemaNativeInput(t)
+				}
 			}
 		}
 	}
@@ -1350,8 +1364,19 @@ func (tx *TxContext) restoreSchemas(boundary int) {
 					beforeNames[c.Name] = true
 				}
 				removed := false
+				abandonedColumns := make(map[string]bool)
+				// Physical retirements from an earlier rewind remain retired,
+				// except when this exact predecessor restores that live column.
+				for name := range t.DroppedColumns {
+					if !beforeNames[name] {
+						abandonedColumns[name] = true
+					}
+				}
 				for _, c := range currentColumns {
-					removed = removed || !c.RuntimeOnly && !beforeNames[c.Name]
+					if !c.RuntimeOnly && !beforeNames[c.Name] {
+						removed = true
+						abandonedColumns[c.Name] = true
+					}
 				}
 				if removed {
 					retiredInputs = append(retiredInputs, t)
@@ -1359,7 +1384,17 @@ func (tx *TxContext) restoreSchemas(boundary int) {
 				t.Columns = schemaRestoreColumns(before.columns, currentColumns)
 				t.Unique, t.Foreign = before.unique, before.foreign
 				t.LogicalIndexes, t.Checks = before.logicalIndexes, before.checks
-				t.DroppedColumns = before.retiredColumns
+				t.DroppedColumns = maps.Clone(before.retiredColumns)
+				// Rewind logical declarations, never physical incarnation identity.
+				// An admitted native writer may already have emitted a packed/WAL
+				// cell for an abandoned ADD; its physical name must not be reused.
+				// nil is the legacy unknown-history contract. Never turn it
+				// into a claimed complete directory during rollback.
+				if t.DroppedColumns != nil {
+					for name := range abandonedColumns {
+						t.DroppedColumns[name] = true
+					}
+				}
 				t.Collation, t.Charset, t.Comment = before.collation, before.charset, before.comment
 				t.PersistencyMode = before.mode
 				t.OnInit.Store(before.initializer)
@@ -1386,6 +1421,17 @@ func (tx *TxContext) restoreSchemas(boundary int) {
 							}
 							columns[name] = value
 						}
+						if position, present := stored.shard.deltaColumns[name]; present {
+							if delta == nil {
+								delta = make(map[string]int)
+							}
+							delta[name] = position
+						}
+					}
+					// Published delta rows keep their packed coordinates. Retire
+					// an abandoned field's slot instead of handing its old values
+					// to a later, unrelated nullable declaration.
+					for name := range abandonedColumns {
 						if position, present := stored.shard.deltaColumns[name]; present {
 							if delta == nil {
 								delta = make(map[string]int)
@@ -1464,6 +1510,35 @@ func (tx *TxContext) restoreSchemas(boundary int) {
 			}
 			shard.mu.Unlock()
 		}
+	}
+}
+
+// A pure implicit append retains the SAME native declaration owner, but it
+// cannot supply strong declaration, checked-row or private-input authority.
+// Its separate resource never enters schemas.nativeInputs or the strong key.
+func (tx *TxContext) claimSchemaAppendInput(t *table) {
+	if tx == nil || !tx.autoCommit || tx.State != TxActive || !nativeScalarAppendTarget(t) || tx.readySchemaLease(t.schema) == nil {
+		panic("scalar append requires its original implicit schema owner")
+	}
+	key := fmt.Sprintf("schema-append-input/%p", t)
+	value := tx.getOrComputeResource(key, scm.NewFunc(func(...scm.Scmer) scm.Scmer {
+		lease, err := t.writeAdmission.admit(scanQueryContext(tx, context.Background()), tx.transactionState, tableScalarAppendAdmission, false, t)
+		if err != nil {
+			panic(err)
+		}
+		return scm.NewAny(lease)
+	}))
+	lease, ok := value.Any().(*tableWriteLease)
+	if !ok || lease == nil {
+		panic("scalar append resource requires its actual native lease")
+	}
+	owner := &t.writeAdmission
+	owner.mu.Lock()
+	valid := lease.target == t && lease.owner == owner && lease.transaction == tx.transactionState &&
+		lease.headerOnly && !lease.declaration && owner.declaration == tx.transactionState && owner.declarationGuardedInput
+	owner.mu.Unlock()
+	if !valid {
+		panic("scalar append resource belongs to another native input")
 	}
 }
 

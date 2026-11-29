@@ -85,7 +85,7 @@ func (tx *TxContext) stageConstraintState(child *table, names []string, all, ena
 			checkNames = append(checkNames, name)
 		}
 	}
-	return schemaMutation(tx, endpoints, func(tx *TxContext) bool {
+	return schemaMutation(tx, endpoints, schemaMutationDefinitions, func(tx *TxContext) bool {
 		db := child.schema
 		for _, endpoint := range endpoints {
 			tx.requireDeclarationEndpoint(endpoint, maintenanceAlter)
