@@ -55,6 +55,12 @@ No creator identity is retained in a default expression or shared plan. */
 (define tsql_client_context_name (close_procedure ((lambda (validate)
 	(lambda (value) (if (nil? value) (error "client connection metadata is unavailable")
 		(validate value)))) tsql_security_context_name)))
+/* T-SQL local clock functions return server-local civil fields. UTC clock
+functions retain the native UTC value; neither reads generic display settings.
+Keep the sample executable so cached/prepared plans cannot retain an instant. */
+(define tsql_system_clock_expr (lambda (type utc)
+	(list (quote sql_type_expr) (if utc (list (quote now))
+		(list (quote convert_tz) (list (quote now)) "UTC" "SYSTEM")) type nil)))
 /* Invocation-dependent expressions must not be sampled by optional folding.
 Quoted data is not executable syntax. Relational expressions remain forbidden. */
 (define tsql_default_dynamic? (lambda (expression) (match expression
@@ -1650,7 +1656,7 @@ https://learn.microsoft.com/sql/relational-databases/errors-events/database-engi
 			(list (if (has? '("NEWID" "UUID_V4") (toUpper (declaration "DefaultExpression"))) (quote uuid_v4) (quote uuid_v7)))
 			"UNIQUEIDENTIFIER" nil)
 		(equal?? (declaration "DefaultExpression") "CURRENT_TIMESTAMP")
-		(list (quote sql_type_expr) (list (quote now)) "DATETIME" nil)
+		(tsql_system_clock_expr "DATETIME" false)
 		(and (nil? (declaration "Default")) (not (declaration "Null")))
 		(error "nonnullable column has no usable DEFAULT: " (declaration "Field"))
 		(begin
@@ -1728,7 +1734,8 @@ A later ADD/DROP/ALTER default or generated column invalidates the write plan. *
 (define tsql_insert_deferred_columns (lambda (database name columns policy planning_session tx)
 	(map (filter (tsql_write_declarations database name planning_session tx) (lambda (column)
 		(and (not (column "Computed"))
-			(or (column "DefaultDeferred") (equal?? (column "RawType") "ROWVERSION"))
+			(or (column "DefaultDeferred") (equal?? (column "DefaultExpression") "CURRENT_TIMESTAMP")
+				(equal?? (column "RawType") "ROWVERSION"))
 			(not (has? columns (column "Field"))))))
 		(lambda (column) (begin
 			(define declared (tsql_target_column_declaration database name (column "Field") planning_session tx))
@@ -5068,10 +5075,11 @@ that context explicitly; stored views refuse this scalar before publication. */
 			(define column tsql_expression) ")") (column_length_expr relation column))
 
 		/* Lexical alternatives retain the builtin's declared result contract. */
-		(parser '((define type (or (parser tsql_keyword_getdate "DATETIME")
-			(parser tsql_keyword_getutcdate "DATETIME") (parser tsql_keyword_sysdatetime "DATETIME2")
-			(parser tsql_keyword_sysutcdatetime "DATETIME2"))) "(" ")")
-			(list (quote sql_type_expr) (list (quote now)) type nil))
+		(parser '((define clock (or (parser tsql_keyword_getdate (list "DATETIME" false))
+			(parser tsql_keyword_getutcdate (list "DATETIME" true))
+			(parser tsql_keyword_sysdatetime (list "DATETIME2" false))
+			(parser tsql_keyword_sysutcdatetime (list "DATETIME2" true)))) "(" ")")
+			(tsql_system_clock_expr (car clock) (cadr clock)))
 		(parser (atom "@@DATEFIRST" true) (tsql_datefirst_expr))
 		(parser (atom "@@OPTIONS" true) (list 'sql_type_expr
 			(list '+ 16 (if ansi_nulls 32 0) (if (tsql_quoted_identifier frontend_options) 256 0)
@@ -5191,7 +5199,7 @@ that context explicitly; stored views refuse this scalar before publication. */
 		(parser '(tsql_keyword_nchar "(" (define value tsql_expression) ")") (tsql_nchar_expr value))
 
 		(parser tsql_keyword_null (sql_null_literal))
-		(parser tsql_keyword_current_timestamp (list (quote sql_type_expr) (list (quote now)) "DATETIME" nil))
+		(parser tsql_keyword_current_timestamp (tsql_system_clock_expr "DATETIME" false))
 
 		/* Current database is invocation context, bound by the shared planner.
 		Its SQL declaration is independent of the session value carrier. */
