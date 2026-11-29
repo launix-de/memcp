@@ -2861,7 +2861,15 @@ func TestRichCatalogPreservesNativeAndVisibleNamesAcrossNameVersions(t *testing.
 }
 
 func TestRichCatalogKeepsChecksIndexDetailsAndForeignState(t *testing.T) {
-	name := tableNameBinding{Version: 3, Storage: "native", Visible: "Friendly", Indexes: []logicalIndexDeclaration{{Name: "IX_native", Columns: []string{"id"}, Included: []string{"payload"}, Descending: []bool{true}, Placement: "PRIMARY"}}}
+	name := tableNameBinding{Version: 3, Storage: "native", Visible: "Friendly", Indexes: []logicalIndexDeclaration{{Name: "IX_native", Columns: []string{"id"}, Included: []string{"payload"}, Descending: []bool{true}, Placement: "nonclustered"}}}
+	if err := validateLogicalIndex(name.Indexes[0]); err != nil {
+		t.Fatalf("supported rich index fixture rejected: %v", err)
+	}
+	unsupported := cloneLogicalIndex(name.Indexes[0])
+	unsupported.Placement = "PRIMARY"
+	if err := validateLogicalIndex(unsupported); err == nil {
+		t.Fatal("unsupported filegroup spelling became a logical placement")
+	}
 	document := marshalCatalogValue(map[string]any{"name": "rich_catalog", "incarnation": uuid.NewString(), "catalog_version": uint64(7), "tables": map[string]any{
 		"native": map[string]any{"Name": name, "Columns": []any{
 			map[string]any{"Name": "id", "Typ": "INT", "AllowNull": false},
@@ -4151,8 +4159,8 @@ func TestCatalogCheckProjectionRetainsNativeEnforcementAndPendingRecipe(t *testi
 			failure := schemaSourceCaught(func() {
 				scm.Apply(programs[0].Func, scm.NewNil(), scm.NewFastDict(row), tx.Session, txContextScmer(tx))
 			})
-			diagnostic, ok := failure.(scm.Scmer)
-			if !ok || !diagnostic.IsSlice() || len(diagnostic.Slice()) != 4 || diagnostic.Slice()[0].String() != "constraint-violation" ||
+			diagnostic := scm.FromAny(failure)
+			if !diagnostic.IsSlice() || len(diagnostic.Slice()) != 4 || diagnostic.Slice()[0].String() != "constraint-violation" ||
 				diagnostic.Slice()[1].String() != "check" || diagnostic.Slice()[2].String() != definition.Id {
 				t.Fatalf("negative actual predicate did not retain native CHECK violation: %v", failure)
 			}
