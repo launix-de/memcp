@@ -147,6 +147,15 @@ func decodeNativeColumnInitialization(definitions scm.Scmer) []nativeColumnIniti
 
 func (tx *TxContext) appendInitializedColumns(t *table, definitions []nativeColumnInitializationDefinition) bool {
 	if tx == nil || tx.transactionState == nil || tx.Mode != TxACID || tx.State != TxActive || tx.mutationOperation != nil || tx.remoteObject != nil || tx.remoteInvocation || tx.coordinator != nil || tx.hasTableDrops() || tx.relationData != nil || t.Ephemeral || t.ScopedSchema || t.PersistencyMode == Cache || !localCatalogRowDatabase(t.schema) {
+		if tx == nil || tx.transactionState == nil {
+			fmt.Printf("IDENTITY_APPEND_REFUSAL_V1 tx_present=%t state_present=%t\n", tx != nil, tx != nil && tx.transactionState != nil)
+		} else {
+			var db *database
+			if t != nil {
+				db = t.schema
+			}
+			fmt.Printf("IDENTITY_APPEND_REFUSAL_V1 mode=%d state=%d operation=%t remote_object=%t remote_invocation=%t coordinator=%t table_drops=%t relation_data=%t target_present=%t ephemeral=%t scoped=%t cache=%t database_present=%t registered=%t incarnation_present=%t shared=%t replication_present=%t replication_starting=%t replica_name_eligible=%t\n", tx.Mode, tx.State, tx.mutationOperation != nil, tx.remoteObject != nil, tx.remoteInvocation, tx.coordinator != nil, tx.hasTableDrops(), tx.relationData != nil, t != nil, t != nil && t.Ephemeral, t != nil && t.ScopedSchema, t != nil && t.PersistencyMode == Cache, db != nil, db != nil && GetDatabase(db.Name) == db, db != nil && db.incarnationID() != "", db != nil && sharedClusterDatabase(db.Name), replication.Load() != nil, replicationStarting.Load(), db != nil && validReplicaDatabase(db.Name))
+		}
 		panic("row-initialized append requires its original local ACID transaction")
 	}
 	if len(tx.publicColumnPropertyRemovals(tx.publicForeignAmendments())) != 0 {

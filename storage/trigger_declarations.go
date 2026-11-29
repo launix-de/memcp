@@ -178,10 +178,67 @@ func (t *table) validateSystemCleanupFormats() error {
 			return fmt.Errorf("native dependency cleanup cannot use a user trigger language")
 		}
 		if _, recognized := readSystemTriggerRemovals(trigger.Func); !recognized {
+			reportRejectedSystemCleanupFormat(trigger.Func)
 			return fmt.Errorf("unsupported persisted native dependency cleanup format")
 		}
 	}
 	return nil
+}
+
+// FAILURE-ONLY diagnostic: inert shape metadata, never callable evaluation,
+// names, strings, bodies, SQL, values or encoded payloads. Admission is unchanged.
+func reportRejectedSystemCleanupFormat(value scm.Scmer) {
+	value = value.WithoutSourceInfo()
+	paramsTag, paramsLen, vars, bodyTag, bodyLen := -1, -1, -1, -1, -1
+	envNil, envGlobal, paramsExact, numbered, begin := false, false, false, false, false
+	jit, compiled := false, false
+	calls, nonLists, badArity, badLiterals, legacy, native := 0, 0, 0, 0, 0, 0
+	if value.IsProc() {
+		proc := value.Proc()
+		envNil, envGlobal = proc.En == nil, proc.En == &scm.Globalenv
+		vars, numbered = proc.NumVars, proc.NumberedOnly
+		jit, compiled = proc.JITCode != 0, proc.Compiled != nil
+		params := proc.Params.WithoutSourceInfo()
+		paramsTag = int(params.GetTag())
+		if params.IsSlice() {
+			paramsLen = len(params.Slice())
+			paramsExact = paramsLen == 4
+			if paramsExact {
+				for i, name := range []string{"OLD", "NEW", "session", "tx"} {
+					paramsExact = paramsExact && params.Slice()[i].WithoutSourceInfo().SymbolEquals(name)
+				}
+			}
+		}
+		body := proc.Body.WithoutSourceInfo()
+		bodyTag = int(body.GetTag())
+		if body.IsSlice() {
+			bodyLen = len(body.Slice())
+			begin = bodyLen > 0 && callHeadIs(body.Slice()[0], "begin")
+			if begin {
+				for _, raw := range body.Slice()[1:] {
+					calls++
+					call := raw.WithoutSourceInfo()
+					if !call.IsSlice() {
+						nonLists++
+						continue
+					}
+					parts := call.Slice()
+					if len(parts) == 4 && callHeadIs(parts[0], "droptrigger") && parts[3].IsBool() && parts[3].Bool() {
+						legacy++
+					} else if len(parts) == 3 && callHeadIs(parts[0], "remove_system_trigger") {
+						native++
+					} else {
+						badArity++
+						continue
+					}
+					if !parts[1].IsString() || !parts[2].IsString() {
+						badLiterals++
+					}
+				}
+			}
+		}
+	}
+	fmt.Printf("CATALOG_CLEANUP_REJECT_V1 value_tag=%d env_nil=%t env_global=%t params_tag=%d params_len=%d params_exact=%t num_vars=%d numbered_only=%t jit=%t compiled=%t body_tag=%d body_len=%d begin=%t calls=%d nonlists=%d unsupported_calls=%d bad_literals=%d legacy_calls=%d native_calls=%d\n", int(value.GetTag()), envNil, envGlobal, paramsTag, paramsLen, paramsExact, vars, numbered, jit, compiled, bodyTag, bodyLen, begin, calls, nonLists, badArity, badLiterals, legacy, native)
 }
 
 func compileSystemTriggerRemovals(removals []systemTriggerRemoval) scm.Scmer {
