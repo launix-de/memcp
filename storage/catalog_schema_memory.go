@@ -383,6 +383,9 @@ func (g *schemaMemoryGraph) show(snapshot *tableShowColumnsSnapshot) {
 	if metadata := snapshot.metadata; metadata != nil {
 		g.object(unsafe.Pointer(metadata), schemaMemoryDefinition, uint(unsafe.Sizeof(*metadata)))
 		g.names(metadata.columnNames)
+		if statistics := metadata.statistics; statistics != nil {
+			g.object(unsafe.Pointer(statistics), schemaMemoryDefinition, uint(unsafe.Sizeof(*statistics)))
+		}
 		for _, value := range []scm.Scmer{metadata.indexRows, metadata.storageConstraints, metadata.constraints, metadata.columnRows, metadata.declarations} {
 			g.value(value)
 		}
