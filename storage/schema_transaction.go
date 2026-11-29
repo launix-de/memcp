@@ -848,6 +848,8 @@ type schemaProjection struct {
 	columnRetirement bool
 	name             string
 	columns          []*column
+	columnNames      *tableColumnNamesSnapshot
+	showColumns      *tableShowColumnsSnapshot
 	visibleName      *string
 	logicalIndexes   []logicalIndexDeclaration
 	checks           []*checkDeclaration
@@ -1106,6 +1108,8 @@ func (tx *TxContext) recordSchema(t *table, created bool, creationSource *schema
 		t.schema.schemalock.Lock()
 		defer t.schema.schemalock.Unlock()
 		projection.columns = schemaLogicalColumns(t.Columns)
+		projection.columnNames = t.columnNamesSnapshot.Load()
+		projection.showColumns = t.showColumnsSnapshot.Load()
 		runtimeFields := schemaCurrentRuntimeFields(t.Columns)
 		projection.visibleName = t.publishedName.Load()
 		projection.logicalIndexes = append([]logicalIndexDeclaration(nil), t.LogicalIndexes...)
@@ -1384,7 +1388,14 @@ func (tx *TxContext) restoreSchemas(boundary int) {
 					stored.shard.columns, stored.shard.deltaColumns = columns, delta
 					stored.shard.mu.Unlock()
 				}
-				t.publishShowColumnsSnapshot(true)
+				// An admission refusal may have captured undo without publishing a
+				// declaration. Retain that exact immutable packet if it still owns
+				// both headers. A cache/statistics publication after capture instead
+				// requires the ordinary rebuild over restored logical declarations
+				// and current runtime fields; never rewind its independent owner.
+				if t.showColumnsSnapshot.Load() != before.showColumns || t.columnNamesSnapshot.Load() != before.columnNames {
+					t.publishShowColumnsSnapshot(true)
+				}
 				db.tables.Set(t.Name, t)
 			} else {
 				t.retired.Store(true)
