@@ -2748,12 +2748,16 @@ Outer consumer predicates remain above that boundary. */
 	(map_assoc fields (lambda (_title expr)
 		(lower_column_expr_for_alias src (replace_row_number_expr src col expr))))))
 
+/* The ordered window scan also satisfies every leading prefix of its
+partition/order keys. Additional native keys only order consumer ties. */
 (define row_number_order_compatible? (lambda (src order_items sortcols sortdirs)
 	(if (empty_list? order_items)
 		true
 		(and
-			(equal? (order_cols_for_alias src order_items) sortcols)
-			(equal? (serialize (order_relations_for_source src order_items)) (serialize (window_scan_dirs src sortcols sortdirs)))))))
+			(<= (count order_items) (count sortcols))
+			(equal? (order_cols_for_alias src order_items) (slice sortcols 0 (count order_items)))
+			(equal? (serialize (order_relations_for_source src order_items))
+				(serialize (slice (window_scan_dirs src sortcols sortdirs) 0 (count order_items))))))))
 
 /* Offset windows are streamable when the result has no requested order or its
 order is exactly the semantic PARTITION BY + window ORDER BY sequence. Only an
@@ -3358,22 +3362,38 @@ SQL column declarations remain on the source, independently of row values. */
 				(lower_single_source_query_block block result_consumer))
 			(lower_multi_source_query_block block result_consumer)))))
 
-(define row_number_stage_consumed_by_source? (lambda (stage src)
-	(match stage
-		'(_ _id stage_src col _sortcols _sortdirs _partitioncount _mapcols _mapfn _reducefn _reduceinit _facts)
-		(and (row_number_stage? stage)
-			(equal? (source_schema stage_src) (source_schema src))
-			(equal? (source_relation stage_src) (source_relation src))
-			(begin
-				(define filter (extract_row_number_filter src col (source_join_expr src)))
-				(and (not (nil? filter))
-					(window_stage_input_matches? stage (nth filter 2)))))
-		_ false)))
+/* The selected native source owns the original window population. A rank
+predicate selects this consumer; it never replaces ON or moves WHERE before
+ranking. Match the exact alias as well as the native relation. */
+(define row_number_stage_source_filter (lambda (stages stage src condition)
+	(if (and (row_number_stage? stage) (source_is_native_table? src)
+		/* One native scan owns exactly one virtual rank. Multiple independent
+		source aliases remain independent scans; extra windows on this same
+		source must retain their ordinary refusal/preparation boundary. */
+		(equal? (count (filter stages (lambda (other)
+			(and (window_stage? other)
+				(equal? (source_schema (os_source other)) (source_schema src))
+				(equal? (source_relation (os_source other)) (source_relation src))
+				(equal? (source_alias (os_source other)) (source_alias src)))))) 1)
+		(equal? (qassoc_get (os_facts stage) 'kind nil) 'ordered-window)
+		(equal? (source_schema (os_source stage)) (source_schema src))
+		(equal? (source_relation (os_source stage)) (source_relation src))
+		(equal? (source_alias (os_source stage)) (source_alias src))
+		(expr_only_refs_alias? (source_alias src) (source_alias src)
+			(qassoc_get (os_facts stage) 'condition true))
+		(not (query_requires_fresh_invocation?
+			(qassoc_get (os_facts stage) 'condition true) nil false)))
+		(begin
+			(define rank_filter (extract_row_number_filter src (os_column stage) condition))
+			(if (nil? rank_filter) nil (list stage rank_filter))) nil)))
 
-(define row_number_stage_consumed_by_join? (lambda (stage sources)
+(define row_number_stage_consumed_by_source? (lambda (stage stages src condition)
+	(not (nil? (row_number_stage_source_filter stages stage src
+		(combine_where (source_join_expr src) condition))))))
+
+(define row_number_stage_consumed_by_join? (lambda (stage stages sources condition)
 	(reduce (coalesceNil sources '()) (lambda (found src)
-		(or found (row_number_stage_consumed_by_source? stage src)))
-		false)))
+		(or found (row_number_stage_consumed_by_source? stage stages src condition))) false)))
 
 (define stage_consumed_by_probe_source? (lambda (stage stages sources default_alias limit_value driver_condition planning_session)
 	(reduce (coalesceNil sources '()) (lambda (found src)
@@ -3450,7 +3470,7 @@ SQL column declarations remain on the source, independently of row values. */
 	(if (single_source? sources)
 		true
 		(not (or
-			(row_number_stage_consumed_by_join? stage sources)
+			(row_number_stage_consumed_by_join? stage (query_block_stage_catalog block) sources (qb_where block))
 			(stage_consumed_by_membership_source? stage (qb_stages block) sources (qb_facts block))
 			(stage_consumed_by_probe_source?
 				stage (qb_stages block) sources default_alias (qb_limit block) (qb_where block)
@@ -8086,7 +8106,11 @@ the physical read set so a predicate never runs before that source is bound. */
 
 (define extract_row_number_filter (lambda (src col condition)
 	(match (coalesceNil condition true)
-		((symbol and) left right) (begin
+		(cons (symbol and) terms) (if (empty_list? terms) nil (begin
+			/* Frontends share the same conjunction semantics but may emit any
+			arity. Keep every unconsumed term in its original relative order. */
+			(define left (car terms))
+			(define right (combine_where_terms (cdr terms) true))
 			(define left_match (extract_row_number_filter src col left))
 			(if (nil? left_match)
 				(begin
@@ -8094,9 +8118,9 @@ the physical read set so a predicate never runs before that source is bound. */
 					(if (nil? right_match)
 						nil
 						(list (nth right_match 0) (nth right_match 1) (combine_where left (nth right_match 2)))))
-				(list (nth left_match 0) (nth left_match 1) (combine_where (nth left_match 2) right))))
-		((quote and) left right)
-		(extract_row_number_filter src col (list (quote and) left right))
+				(list (nth left_match 0) (nth left_match 1) (combine_where (nth left_match 2) right)))))
+		(cons (quote and) terms)
+		(extract_row_number_filter src col (cons (quote and) terms))
 		'(op expr limit) (if (and (number? limit) (row_number_condition_expr? src col expr))
 			(if (equal? op (quote <=))
 				(list (quote le) limit true)
@@ -8108,23 +8132,7 @@ the physical read set so a predicate never runs before that source is bound. */
 
 (define row_number_stage_for_source (lambda (stages src condition)
 	(reduce (coalesceNil stages '()) (lambda (found stage)
-		(if (not (nil? found))
-			found
-			(match stage
-				'(_ id stage_src col sortcols sortdirs partitioncount mapcols _mapfn _reducefn _reduceinit facts)
-				(if (and (row_number_stage? stage)
-					(and (equal? (qassoc_get facts (quote kind) nil) (quote ordered-window))
-						(and (equal? (source_schema stage_src) (source_schema src))
-							(equal? (source_relation stage_src) (source_relation src)))))
-					(begin
-						(define filter (extract_row_number_filter src col condition))
-						(if (or (nil? filter)
-							(not (window_stage_input_matches? stage (nth filter 2))))
-							nil
-							(list stage filter)))
-					nil)
-				_ nil)))
-		nil)))
+		(if (nil? found) (row_number_stage_source_filter stages stage src condition) found)) nil)))
 
 (define lower_join_result_fields (lambda (all_sources default_alias fields probe_work_rows)
 	(map_assoc fields (lambda (_title expr)
@@ -9688,105 +9696,74 @@ partition order columns as one fused physical operator. */
 				(map tail (lambda (item) (replace_lowered_row_number_symbol alias col item))))
 			_ expr))))
 
-(define build_join_row_number_scan_pipeline (lambda (schema all_sources src default_alias needed_exprs remaining_condition row_expr stage_filter membership_var membership_filter column_recipe stages result_mode probe_context combines_state continuation outer_scan)
+(define build_join_row_number_scan_pipeline (lambda (all_sources src default_alias needed_exprs local_condition post_outer_condition remaining_condition row_expr current_order_items remaining_order_items offset_value limit_value stage_filter column_recipe stages result_mode probe_context combines_state continuation outer_scan)
 	(begin
 		(define alias (source_alias src))
-		(define stage (nth stage_filter 0))
-		(define filter (nth stage_filter 1))
-		(define mode (nth filter 0))
-		(define limit (nth filter 1))
-		(define stripped_condition (nth filter 2))
-		(match stage
-			'(_ _id _stage_src col sortcols sortdirs partitioncount mapcols _mapfn _reducefn _reduceinit _facts)
-			(begin
-				(define membership_filter_expr (if membership_filter
-					(recset_contains_call_expr membership_var)
-					true))
-				(define filter_condition (combine_where membership_filter_expr stripped_condition))
-				(define filtercols (merge_unique (list
-					(if membership_filter (list "$recset_contains") '())
-					(join_filter_cols_for_alias all_sources default_alias alias stripped_condition))))
-				(define raw_mapcols (if (nil? column_recipe)
-					(join_cols_for_alias all_sources default_alias alias needed_exprs)
-					(join_recipe_mapcols column_recipe alias)))
-				(define scan_mapcols (merge_unique (list (without_col raw_mapcols col) mapcols)))
-				(define table_expr (source_table_expr_using stages src nil))
-				(define rewritten_row_expr (replace_lowered_row_number_symbol alias col row_expr))
-				(define filter_expr (list (quote lambda)
-					(map filtercols (lambda (filter_col) (scan_callback_symbol_for_alias alias filter_col)))
-					(lower_column_expr_for_join_truth_context
-						all_sources default_alias filter_condition
-						(probe_work_context_rows_for_alias probe_context alias))))
-				(define continuation_expr (list (quote lambda) (list (quote __row_number))
-					(continuation remaining_condition rewritten_row_expr '())))
-				(define map_expr (list (quote lambda)
-					(map scan_mapcols (lambda (map_col) (symbol (concat alias "." map_col))))
-					(list (quote list)
-						(row_number_scan_partition_expr alias partitioncount mapcols)
-						continuation_expr)))
-				(define row_number_reduce_expr (list (quote lambda) (list (quote state) (quote mapped))
-					(list (quote begin)
-						(list (quote define) (quote prev_partition) (list (quote car) (quote state)))
-						(list (quote define) (quote prev_rownum) (list (quote cadr) (quote state)))
-						(list (quote define) (quote row_partition) (list (quote car) (quote mapped)))
-						(list (quote define) (quote continuation) (list (quote cadr) (quote mapped)))
-						(list (quote define) (quote same_partition) (list (quote and)
-							(list (quote not) (list (quote equal?) (quote prev_rownum) 0))
-							(window_partition_equal_expr src (slice sortcols 0 partitioncount)
-								(quote row_partition) (quote prev_partition))))
-						(list (quote define) (quote next_rownum) (list (quote if) (quote same_partition) (list (quote +) (quote prev_rownum) 1) 1))
-						(list (quote if)
-							(row_number_count_match_expr mode (quote next_rownum) limit)
-							(list (quote !begin)
-								(list (quote continuation) (quote next_rownum))
-								(list (quote list) (quote row_partition) (quote next_rownum)))
-							(list (quote list) (quote row_partition) (quote next_rownum))))))
-				(define dataset_reduce_expr (if (join_scan_reduce? result_mode)
-					(begin
-						(define reduce_value (join_scan_reduce_expr result_mode combines_state))
-						(list (quote lambda) (list (quote state) (quote mapped))
-							(list (quote begin)
-								(list (quote define) (quote prev_partition) (list (quote car) (quote state)))
-								(list (quote define) (quote prev_rownum) (list (quote cadr) (quote state)))
-								(list (quote define) (quote aggregate) (list (quote car) (list (quote cdr) (list (quote cdr) (quote state)))))
-								(list (quote define) (quote row_partition) (list (quote car) (quote mapped)))
-								(list (quote define) (quote continuation) (list (quote cadr) (quote mapped)))
-								(list (quote define) (quote same_partition) (list (quote and)
-									(list (quote not) (list (quote equal?) (quote prev_rownum) 0))
-									(window_partition_equal_expr src (slice sortcols 0 partitioncount)
-								(quote row_partition) (quote prev_partition))))
-								(list (quote define) (quote next_rownum) (list (quote if) (quote same_partition) (list (quote +) (quote prev_rownum) 1) 1))
-								(list (quote define) (quote next_aggregate)
-									(list (quote if)
-										(row_number_count_match_expr mode (quote next_rownum) limit)
-										(list reduce_value (quote aggregate) (list (quote continuation) (quote next_rownum)))
-										(quote aggregate)))
-								(list (quote list) (quote row_partition) (quote next_rownum) (quote next_aggregate)))))
-					row_number_reduce_expr))
-				(define mapreduce_expr (list (quote lambda)
-					(cons (quote state) (map scan_mapcols (lambda (map_col) (symbol (concat alias "." map_col)))))
-					(list dataset_reduce_expr (quote state)
-						(cons map_expr (map scan_mapcols (lambda (map_col) (symbol (concat alias "." map_col))))))))
-				(define scan_expr (compile_scan_plan (quote scan_order)
-					(physical_query_tx_symbol)
-					table_expr
-					(cons (quote list) filtercols)
-					filter_expr
-					(quoted_runtime_list sortcols)
-					(cons (quote list) (window_scan_dirs src sortcols sortdirs))
-					0
-					0
-					-1
-					(cons (quote list) scan_mapcols)
-					mapreduce_expr
-					(if (join_scan_reduce? result_mode)
-						(list (quote list) nil 0 (join_scan_neutral_expr result_mode))
-						(list (quote list) nil 0))
-					(or outer_scan (source_outer? src))))
-				(if (join_scan_reduce? result_mode)
-					(list (quote car) (list (quote cdr) (list (quote cdr) scan_expr)))
-					scan_expr))
-			_ (neumann_fail "build_queryplan" "malformed ROW_NUMBER stage")))))
+		(define stage (car stage_filter))
+		(if (and (row_number_order_compatible? src current_order_items (os_sortcols stage) (os_sortdirs stage))
+			(not (query_limit_active? offset_value limit_value))) true
+			(neumann_fail "build_queryplan" "joined ROW_NUMBER requires compatible consumer order without a direct limit"))
+		(define col (os_column stage))
+		(define input_condition (qassoc_get (os_facts stage) 'condition true))
+		(define filtercols (join_filter_cols_for_alias all_sources default_alias alias input_condition))
+		(define raw_mapcols (if (nil? column_recipe)
+			(join_cols_for_alias all_sources default_alias alias needed_exprs)
+			(join_recipe_mapcols column_recipe alias)))
+		/* Native filter-only columns become mapper inputs when their predicates
+		belong after ranking. Include pending predicates as well as local WHERE. */
+		(define scan_mapcols (without_col (merge_unique (list raw_mapcols (os_mapcols stage)
+			(join_cols_for_alias all_sources default_alias alias
+				(list (source_join_expr src) local_condition post_outer_condition remaining_condition)))) col))
+		(define params (map scan_mapcols (lambda (name) (scan_callback_symbol_for_alias alias name))))
+		(define rank_param (scan_callback_symbol_for_alias alias col))
+		(define consumer (continuation remaining_condition row_expr remaining_order_items))
+		(define accepted (combine_where local_condition post_outer_condition))
+		(define consumer (if (equal? accepted true) consumer
+			(list 'if (lower_column_expr_for_join_truth_context all_sources default_alias accepted
+				(probe_work_context_rows_for_alias probe_context alias)) consumer (join_scan_skip_expr result_mode))))
+		(define candidate (mark_outer_join_symbols all_sources alias
+			(lower_column_expr_for_join_truth_context all_sources default_alias
+				(coalesceNil (source_join_expr src) true) (probe_work_context_rows_for_alias probe_context alias))))
+		(define reduces (join_scan_reduce? result_mode))
+		(define row_reduce (join_scan_reduce_expr result_mode combines_state))
+		(define neutral (join_scan_neutral_expr result_mode))
+		/* The real ON candidate runs for every ranked row. In particular, an
+		outer-WHERE rank bound must not turn an ON match into a missing row. */
+		(define mapped (list 'if candidate (list 'list true consumer) (list 'list false nil)))
+		(define mapreduce_expr (list 'lambda (cons '__row_number_state params)
+			(list 'begin
+				(list 'define '__row_number_partition
+					(row_number_scan_partition_expr alias (os_partitioncount stage) (os_mapcols stage)))
+				(list 'define '__row_number_same_partition
+					(list 'and (list 'not (list 'equal? (list 'nth '__row_number_state 1) 0))
+						(window_partition_equal_expr src (slice (os_sortcols stage) 0 (os_partitioncount stage))
+							'__row_number_partition (list 'nth '__row_number_state 0))))
+				/* Bind the original virtual symbol around the WHOLE continuation,
+				including future leaves and pending WHERE. No quoted AST is rewritten. */
+				(list 'define rank_param (list 'if '__row_number_same_partition
+					(list '+ (list 'nth '__row_number_state 1) 1) 1))
+				(list 'define '__row_number_match_state
+					(list (join_operand_tuple_reduce_expr row_reduce reduces)
+						(list 'list (list 'nth '__row_number_state 2) (list 'nth '__row_number_state 3)) mapped))
+				(list 'list '__row_number_partition rank_param
+					(list 'car '__row_number_match_state) (list 'cadr '__row_number_match_state)))))
+		(define filter_expr (list 'lambda
+			(map filtercols (lambda (name) (scan_callback_symbol_for_alias alias name)))
+			(lower_column_expr_for_join_truth_context all_sources default_alias input_condition
+				(probe_work_context_rows_for_alias probe_context alias))))
+		(define scan (compile_scan_plan 'scan_order (physical_query_tx_symbol)
+			(source_table_expr_using stages src nil) (cons 'list filtercols) filter_expr
+			(quoted_runtime_list (os_sortcols stage))
+			(cons 'list (window_scan_dirs src (os_sortcols stage) (os_sortdirs stage)))
+			0 0 -1 (cons 'list scan_mapcols) mapreduce_expr (list 'list nil 0 false neutral) false))
+		/* Native outer=false never invents an rn=1 row. NULL extension belongs
+		to the complete operand's ON match, independent of WHERE acceptance. */
+		(define missing (cons (list 'lambda (cons rank_param params) consumer)
+			(map (cons col scan_mapcols) (lambda (_name) nil))))
+		(define missing (if reduces (list row_reduce neutral missing) missing))
+		(list (list 'lambda (list '__row_number_result)
+			(list 'if (list 'nth '__row_number_result 2) (list 'nth '__row_number_result 3)
+				(if (or outer_scan (source_outer? src)) missing neutral))) scan))))
 
 (define join_scan_reduce? (lambda (result_mode)
 	(and (list? result_mode)
@@ -11464,345 +11441,351 @@ Row and shard merges retain the caller's existing reducer algebra. */
 									ordered_sources default_alias src order_items stages final_condition '()))
 								(define current_order_items (nth order_parts 0))
 								(define remaining_order_items (nth order_parts 1))
-								(define membership (driver_membership_for_source src condition))
-								(define delay_limit_after_join (ordered_join_limit_requires_complete_rows?
-									(join_optimizer_sources_for_order all_sources (cons alias future_aliases))
-									default_alias final_condition offset_value limit_value stages planning_session))
-								(define allow_ordered_batch (and (not (nil? membership))
-									(and (not delay_limit_after_join)
-										(and (not (empty_list? current_order_items))
-											(and (query_limit_active? offset_value limit_value)
-												(and (ordered_batch_stage_supported? (nth membership 0))
-													(downstream_sources_at_most_one_driver_row?
-														ordered_sources default_alias final_condition stages)))))))
-								/* A row-number pipeline owns the order/limit continuation itself. Its
-								logical requirement survives ORC/window lowering, whereas the stage may no
-								longer be present in this leaf's local catalog. It can consume a projected
-								RecSet but cannot execute a separate ordered-driver membership probe without
-								first materializing the derived window. */
-								(define direct_order_limit (and (not (empty_list? current_order_items))
-									(query_limit_active? offset_value limit_value)))
-								(define row_number_membership_consumer
-									(membership_row_number_consumer? membership direct_order_limit))
-								/* A unique point condition already bounds the driver to one row. Building
-								a projected membership carrier cannot reduce that bound and would only add
-								a second scan of the joined source. */
-								(define membership_plan (if (or (nil? membership)
-									(or (source_unique_point_condition? src condition)
-										(or delay_limit_after_join (not allow_membership_recset))))
-									nil
-									(recset_project_join_plan_for_membership_using src membership
-										(if (join_scan_reduce? result_mode) (quote aggregate)
-											(if (or direct_order_limit row_number_membership_consumer)
-												(quote order_limit) (quote filter)))
-										(if (and (not (empty_list? current_order_items))
+								(define ranked_stage (row_number_stage_for_source stages src
+									(combine_where (source_join_expr src) (combine_where owned_condition final_condition))))
+								(if (not (nil? ranked_stage))
+									(build_join_row_number_scan_pipeline all_sources src default_alias needed_exprs
+										(combine_where owned_condition local_condition) post_outer_condition remaining_condition
+										row_expr current_order_items remaining_order_items offset_value limit_value ranked_stage
+										column_recipe stages result_mode probe_context (not (empty_list? future_aliases)) continuation outer_scan)
+									(begin
+										(define membership (driver_membership_for_source src condition))
+										(define delay_limit_after_join (ordered_join_limit_requires_complete_rows?
+											(join_optimizer_sources_for_order all_sources (cons alias future_aliases))
+											default_alias final_condition offset_value limit_value stages planning_session))
+										(define allow_ordered_batch (and (not (nil? membership))
+											(and (not delay_limit_after_join)
+												(and (not (empty_list? current_order_items))
+													(and (query_limit_active? offset_value limit_value)
+														(and (ordered_batch_stage_supported? (nth membership 0))
+															(downstream_sources_at_most_one_driver_row?
+																ordered_sources default_alias final_condition stages)))))))
+										/* A row-number pipeline owns the order/limit continuation itself. Its
+										logical requirement survives ORC/window lowering, whereas the stage may no
+										longer be present in this leaf's local catalog. It can consume a projected
+										RecSet but cannot execute a separate ordered-driver membership probe without
+										first materializing the derived window. */
+										(define direct_order_limit (and (not (empty_list? current_order_items))
+											(query_limit_active? offset_value limit_value)))
+										(define row_number_membership_consumer
+											(membership_row_number_consumer? membership direct_order_limit))
+										/* A unique point condition already bounds the driver to one row. Building
+										a projected membership carrier cannot reduce that bound and would only add
+										a second scan of the joined source. */
+										(define membership_plan (if (or (nil? membership)
+											(or (source_unique_point_condition? src condition)
+												(or delay_limit_after_join (not allow_membership_recset))))
+											nil
+											(recset_project_join_plan_for_membership_using src membership
+												(if (join_scan_reduce? result_mode) (quote aggregate)
+													(if (or direct_order_limit row_number_membership_consumer)
+														(quote order_limit) (quote filter)))
+												(if (and (not (empty_list? current_order_items))
+													(query_limit_active? offset_value limit_value))
+													(probe_limit_work_rows limit_value planning_session) nil)
+												allow_ordered_batch
+												false
+												(prefiltered_driver_recset_expr_for_membership
+													src (source_table_expr_using stages src condition) condition membership)
+												(+ (count (acceptance_required_sources
+													(membership_downstream_sources all_sources src membership)
+													default_alias final_condition))
+													(count (merge_unique (list
+														(expr_probe_stages final_condition)
+														(physical_scalar_truth_plan_stages scalar_plan)))))
+												(count (merge_unique (list
+													(expr_probe_stages final_condition)
+													(physical_scalar_truth_plan_stages scalar_plan))))
+												(not row_number_membership_consumer)
+												(quote join_leaf) planning_session planning_tx)))
+										(define membership_strategy (if (nil? membership_plan) nil (car membership_plan)))
+										(define use_batch_accept (equal? membership_strategy "ordered_batch_accept"))
+										(define residual_probe_work_rows (membership_plan_residual_work_rows
+											src membership membership_plan
+											(probe_work_context_rows_for_alias probe_context alias)))
+										/* A preceding membership carrier may radically reduce this leaf. Choose
+										the scalar/EXISTS carrier only now, with that node-local cardinality. An
+										adaptive batch keeps the marker inside its batch predicate so each batch
+										runs the same lowerer with its own work estimate. */
+										(define effective_scalar_plan (if (not (nil? scalar_plan))
+											scalar_plan
+											/* Inner leaves own their positive local truth filters, including when
+											a preceding relational group drives them without a membership RecSet.
+											Nullable LEFT-JOIN leaves retain the established condition lowering. */
+											(if (or (and (nil? membership_plan) (or outer_scan (source_outer? src))) use_batch_accept) nil
+												(physical_scalar_truth_plan all_sources src default_alias condition
+													residual_probe_work_rows residual_probe_work_rows stages planning_session))))
+										(define effective_scalar_carrier
+											(physical_scalar_truth_plan_carrier effective_scalar_plan))
+										(define scalar_carrier_driver (and (not (nil? effective_scalar_carrier))
+											(equal? alias (car effective_scalar_plan))))
+										/* A truth carrier attached to this leaf is one exact scan boundary. The
+										join tree still decides whether the carrier is built at this node; storage
+										decides how that already-built boundary is traversed. Keeping the latter out
+										of physical lowering prevents a duplicate cardinality observation, guard and
+										plan-cache variant for two representations of the same adaptive operator. */
+										(define consumed_scalar_carrier effective_scalar_carrier)
+										(define scalar_membership_filter false)
+										(define scalar_membership_var (symbol (concat "__ordered_scalar_recset_"
+											(if (nil? (physical_scalar_truth_plan_probe effective_scalar_plan))
+												alias
+												(gs_id (car (physical_scalar_truth_plan_probe effective_scalar_plan)))))))
+										(define carrier_condition
+											(rewrite_physical_scalar_truth_plan effective_scalar_plan condition))
+										(define membership_table_expr (if (and
+											(not (nil? membership_plan))
+											(or (equal? membership_strategy "candidate_keyset")
+												(equal? membership_strategy "prefiltered_candidate_keyset")))
+											(cadr membership_plan)
+											nil))
+										/* Join-tree leaves consume the same ordered RHS key-index alternative as
+										the top-level ordered lowerer. The index is bound outside the scan callback
+										and is therefore built once per query, irrespective of tree depth. */
+										(define membership_keysets (if (and (not (nil? membership))
+											(equal? membership_strategy "driver_order_membership_probe"))
+											(membership_keyset_bindings (list membership))
+											'()))
+										(define use_membership_keyset (not (empty_list? membership_keysets)))
+										(if (expr_contains_driver_membership? condition)
+											(planner_record_physical_decision (list
+												(list "decision" "join_leaf_membership_consumer")
+												(list "chosen" (if (nil? membership_table_expr)
+													"per_row_probe" "projected_recset"))
+												(list "inputs" (list
+													(list "marker_resolved_to_driver" (not (nil? membership)))
+													(list "marker_resolved_to_any_source"
+														(reduce all_sources (lambda (found candidate_src)
+															(or found (not (nil? (driver_membership_for_source candidate_src condition)))))
+															false))
+													(list "keyset_binding_count" (count membership_keysets))
+													(list "carrier_allowed" allow_membership_recset)
+													(list "limit_delayed" delay_limit_after_join)
+													(list "projection_built" (not (nil? membership_table_expr))))))
+												planning_session)
+											nil)
+										(define effective_membership (if (or use_batch_accept
+											(not (nil? membership_table_expr))) membership nil))
+										(define effective_condition (if use_membership_keyset
+											(replace_driver_membership_keyset_markers carrier_condition membership_keysets)
+											(strip_driver_membership_for_source src carrier_condition effective_membership)))
+										(define row_number_stage_filter nil)
+										/* A candidate-keyset choice makes the projected row positions this leaf's
+										scan carrier even when later join leaves are continuations. A supported
+										driver-probe choice instead keeps the base table and binds one RHS key index
+										outside every continuation. The row-number pipeline still owns a base-table
+										carrier, so it consumes a chosen candidate RecSet as a membership filter until
+										it accepts an explicit source. */
+										(define membership_driver (and
+											(not (nil? membership_table_expr))
+											(nil? row_number_stage_filter)))
+										(define membership_filter (and (not (nil? membership_table_expr)) (not membership_driver)))
+										/* Query-local access-path construction is safe only at the selected driver:
+										inside a continuation it would rebuild the carrier once per outer row. This
+										is an execution-scope capability, not a predicate- or text-specific rule.
+										Join reorder has already selected the driver before this boundary. */
+										(define access_path_build_allowed (and
+											(not membership_driver)
+											(nil? row_number_stage_filter)
+											(equal? alias (probe_work_context_driver_alias probe_context))))
+										(define access_path_order_window (if (and
+											(not (empty_list? current_order_items))
 											(query_limit_active? offset_value limit_value))
-											(probe_limit_work_rows limit_value planning_session) nil)
-										allow_ordered_batch
-										false
-										(prefiltered_driver_recset_expr_for_membership
-											src (source_table_expr_using stages src condition) condition membership)
-										(+ (count (acceptance_required_sources
-											(membership_downstream_sources all_sources src membership)
-											default_alias final_condition))
-											(count (merge_unique (list
-												(expr_probe_stages final_condition)
-												(physical_scalar_truth_plan_stages scalar_plan)))))
-										(count (merge_unique (list
-											(expr_probe_stages final_condition)
-											(physical_scalar_truth_plan_stages scalar_plan))))
-										(not row_number_membership_consumer)
-										(quote join_leaf) planning_session planning_tx)))
-								(define membership_strategy (if (nil? membership_plan) nil (car membership_plan)))
-								(define use_batch_accept (equal? membership_strategy "ordered_batch_accept"))
-								(define residual_probe_work_rows (membership_plan_residual_work_rows
-									src membership membership_plan
-									(probe_work_context_rows_for_alias probe_context alias)))
-								/* A preceding membership carrier may radically reduce this leaf. Choose
-								the scalar/EXISTS carrier only now, with that node-local cardinality. An
-								adaptive batch keeps the marker inside its batch predicate so each batch
-								runs the same lowerer with its own work estimate. */
-								(define effective_scalar_plan (if (not (nil? scalar_plan))
-									scalar_plan
-									/* Inner leaves own their positive local truth filters, including when
-									a preceding relational group drives them without a membership RecSet.
-									Nullable LEFT-JOIN leaves retain the established condition lowering. */
-									(if (or (and (nil? membership_plan) (or outer_scan (source_outer? src))) use_batch_accept) nil
-										(physical_scalar_truth_plan all_sources src default_alias condition
-											residual_probe_work_rows residual_probe_work_rows stages planning_session))))
-								(define effective_scalar_carrier
-									(physical_scalar_truth_plan_carrier effective_scalar_plan))
-								(define scalar_carrier_driver (and (not (nil? effective_scalar_carrier))
-									(equal? alias (car effective_scalar_plan))))
-								/* A truth carrier attached to this leaf is one exact scan boundary. The
-								join tree still decides whether the carrier is built at this node; storage
-								decides how that already-built boundary is traversed. Keeping the latter out
-								of physical lowering prevents a duplicate cardinality observation, guard and
-								plan-cache variant for two representations of the same adaptive operator. */
-								(define consumed_scalar_carrier effective_scalar_carrier)
-								(define scalar_membership_filter false)
-								(define scalar_membership_var (symbol (concat "__ordered_scalar_recset_"
-									(if (nil? (physical_scalar_truth_plan_probe effective_scalar_plan))
-										alias
-										(gs_id (car (physical_scalar_truth_plan_probe effective_scalar_plan)))))))
-								(define carrier_condition
-									(rewrite_physical_scalar_truth_plan effective_scalar_plan condition))
-								(define membership_table_expr (if (and
-									(not (nil? membership_plan))
-									(or (equal? membership_strategy "candidate_keyset")
-										(equal? membership_strategy "prefiltered_candidate_keyset")))
-									(cadr membership_plan)
-									nil))
-								/* Join-tree leaves consume the same ordered RHS key-index alternative as
-								the top-level ordered lowerer. The index is bound outside the scan callback
-								and is therefore built once per query, irrespective of tree depth. */
-								(define membership_keysets (if (and (not (nil? membership))
-									(equal? membership_strategy "driver_order_membership_probe"))
-									(membership_keyset_bindings (list membership))
-									'()))
-								(define use_membership_keyset (not (empty_list? membership_keysets)))
-								(if (expr_contains_driver_membership? condition)
-									(planner_record_physical_decision (list
-										(list "decision" "join_leaf_membership_consumer")
-										(list "chosen" (if (nil? membership_table_expr)
-											"per_row_probe" "projected_recset"))
-										(list "inputs" (list
-											(list "marker_resolved_to_driver" (not (nil? membership)))
-											(list "marker_resolved_to_any_source"
-												(reduce all_sources (lambda (found candidate_src)
-													(or found (not (nil? (driver_membership_for_source candidate_src condition)))))
-													false))
-											(list "keyset_binding_count" (count membership_keysets))
-											(list "carrier_allowed" allow_membership_recset)
-											(list "limit_delayed" delay_limit_after_join)
-											(list "projection_built" (not (nil? membership_table_expr))))))
-										planning_session)
-									nil)
-								(define effective_membership (if (or use_batch_accept
-									(not (nil? membership_table_expr))) membership nil))
-								(define effective_condition (if use_membership_keyset
-									(replace_driver_membership_keyset_markers carrier_condition membership_keysets)
-									(strip_driver_membership_for_source src carrier_condition effective_membership)))
-								(define row_number_stage_filter (row_number_stage_for_source stages src effective_condition))
-								/* A candidate-keyset choice makes the projected row positions this leaf's
-								scan carrier even when later join leaves are continuations. A supported
-								driver-probe choice instead keeps the base table and binds one RHS key index
-								outside every continuation. The row-number pipeline still owns a base-table
-								carrier, so it consumes a chosen candidate RecSet as a membership filter until
-								it accepts an explicit source. */
-								(define membership_driver (and
-									(not (nil? membership_table_expr))
-									(nil? row_number_stage_filter)))
-								(define membership_filter (and (not (nil? membership_table_expr)) (not membership_driver)))
-								/* Query-local access-path construction is safe only at the selected driver:
-								inside a continuation it would rebuild the carrier once per outer row. This
-								is an execution-scope capability, not a predicate- or text-specific rule.
-								Join reorder has already selected the driver before this boundary. */
-								(define access_path_build_allowed (and
-									(not membership_driver)
-									(nil? row_number_stage_filter)
-									(equal? alias (probe_work_context_driver_alias probe_context))))
-								(define access_path_order_window (if (and
-									(not (empty_list? current_order_items))
-									(query_limit_active? offset_value limit_value))
-									(+ (coalesceNil (planner_literal_value offset_value planning_session) 0)
-										(coalesceNil (planner_literal_value limit_value planning_session) 0))
-									nil))
-								(define access_path_candidates_before_point_check (if access_path_build_allowed
-									(scan_access_path_candidates src all_sources default_alias effective_condition
-										access_path_order_window planning_session planning_tx)
-									'()))
-								/* A unique point lookup already bounds downstream work. This capability
-								check applies uniformly to every candidate; an enumerator must not hide a
-								second operator decision behind its expression-shape recognizer. */
-								(define access_path_candidates (if (and
-									(not (empty_list? access_path_candidates_before_point_check))
-									(source_unique_point_condition? src effective_condition))
-									'()
-									access_path_candidates_before_point_check))
-								(define access_path_plan (choose_scan_access_path src access_path_candidates planning_session))
-								(define access_path_candidate (cadr access_path_plan))
-								(define access_path_selected (and (not (nil? access_path_candidate))
-									(equal? (car access_path_plan)
-										(qassoc_get access_path_candidate (quote plan) nil))))
-								(define residual_condition
-									(physical_numeric_in_intervals src
-										(strip_scan_access_path_predicate effective_condition
-											(if access_path_selected access_path_candidate nil)) planning_session))
-								(define membership_var (symbol "__membership_recset"))
-								(define membership_filter_expr (if membership_filter
-									(recset_contains_call_expr membership_var)
-									true))
-								(define scalar_membership_filter_expr (if scalar_membership_filter
-									(recset_contains_call_expr scalar_membership_var)
-									true))
-								(define filter_condition (combine_where scalar_membership_filter_expr
-									(combine_where membership_filter_expr residual_condition)))
-								(define filtercols (merge_unique (list
-									(if (or membership_filter scalar_membership_filter)
-										(list "$recset_contains") '())
-									(join_filter_cols_for_alias all_sources default_alias alias residual_condition))))
-								(define recipe_mapcols (join_recipe_mapcols column_recipe alias))
-								(define raw_mapcols (if (nil? column_recipe)
-									(join_cols_for_alias all_sources default_alias alias needed_exprs)
-									recipe_mapcols))
-								(define mapcols raw_mapcols)
-								/* OR memberships can restrict a driving join leaf before its display
-								joins. Reuse the same costed carriers and conservative candidate union
-								as the single-source consumer; retain the complete residual predicate. */
-								(define branch_bindings (if access_path_build_allowed
-									(membership_or_recset_bindings src condition planning_session planning_tx) '()))
-								(define branch_candidates (if (empty_list? branch_bindings) nil
-									(membership_or_candidate_recset src (source_table_expr_using stages src condition)
-										condition branch_bindings)))
-								(define unique_scalar_carrier (if (or membership_driver (source_outer? src)
-									(nil? (qassoc_get facts (quote scalar_filter_condition) nil))) nil
-									(unique_scalar_filter_carrier stages all_sources src future_sources
-										(qassoc_get facts (quote scalar_filter_condition) final_condition) condition planning_session)))
-								(define raw_base_table_expr (if membership_driver membership_table_expr
-									(if (not (nil? unique_scalar_carrier)) unique_scalar_carrier
-										(if (not access_path_selected)
-											(source_table_expr_using stages src condition)
-											(scan_access_path_table_expr stages src access_path_candidate)))))
-								/* Share each future truth projection across this query, including
-								inner continuations reached through another binding. Finite windows retain their braking candidates;
-								this alternative estimates a complete unbounded driver traversal. */
-								(define join_truth_candidates (if (and
-									(and (nil? row_number_stage_filter)
-										(or (nil? (stage_for_group_cache_source stages src))
-											(not (stage_has_residual_outer_refs? (stage_for_group_cache_source stages src)))))
-									(and (not outer_scan) (and (not (source_outer? src))
-										(not (query_limit_active? offset_value limit_value)))))
-									(join_truth_access_candidates stages all_sources src
-										(filter future_sources (lambda (lookup)
-											(contains? (qassoc_get facts 'join_truth_required_aliases '()) (source_alias lookup)))) default_alias
-										(qassoc_get facts (quote join_access_condition) final_condition) condition residual_probe_work_rows planning_session planning_tx) '()))
-								(define raw_base_table_expr (join_truth_access_source stages src raw_base_table_expr join_truth_candidates))
-								(define inherited_recmap_domain
-									(qassoc_get facts (quote recmap_source_domain) nil))
-								(define recmap_domain_driver (and (not (nil? inherited_recmap_domain))
-									(equal? alias (qassoc_get facts
-										(quote recmap_source_domain_alias) nil))))
-								(define candidate_base_table_expr (if (nil? branch_candidates) raw_base_table_expr
-									(if (equal? raw_base_table_expr (source_table_expr_using stages src condition)) branch_candidates
-										(list (quote recset_intersect) (physical_query_tx_symbol)
-											(cons (quote list) (list raw_base_table_expr branch_candidates))))))
-								(define base_table_expr (if (not recmap_domain_driver)
-									candidate_base_table_expr
-									(if (equal? candidate_base_table_expr (source_table_expr_using stages src condition))
-										inherited_recmap_domain
-										(list (quote recset_intersect)
-											(physical_query_tx_symbol)
-											(cons (quote list) (list
-												inherited_recmap_domain candidate_base_table_expr))))))
-								(define table_expr (if (or (not scalar_carrier_driver) scalar_membership_filter)
-									base_table_expr
-									(if (equal? base_table_expr (source_table_expr_using stages src condition))
-										consumed_scalar_carrier
-										(list (quote recset_intersect)
-											(physical_query_tx_symbol)
-											(cons (quote list) (list
+											(+ (coalesceNil (planner_literal_value offset_value planning_session) 0)
+												(coalesceNil (planner_literal_value limit_value planning_session) 0))
+											nil))
+										(define access_path_candidates_before_point_check (if access_path_build_allowed
+											(scan_access_path_candidates src all_sources default_alias effective_condition
+												access_path_order_window planning_session planning_tx)
+											'()))
+										/* A unique point lookup already bounds downstream work. This capability
+										check applies uniformly to every candidate; an enumerator must not hide a
+										second operator decision behind its expression-shape recognizer. */
+										(define access_path_candidates (if (and
+											(not (empty_list? access_path_candidates_before_point_check))
+											(source_unique_point_condition? src effective_condition))
+											'()
+											access_path_candidates_before_point_check))
+										(define access_path_plan (choose_scan_access_path src access_path_candidates planning_session))
+										(define access_path_candidate (cadr access_path_plan))
+										(define access_path_selected (and (not (nil? access_path_candidate))
+											(equal? (car access_path_plan)
+												(qassoc_get access_path_candidate (quote plan) nil))))
+										(define residual_condition
+											(physical_numeric_in_intervals src
+												(strip_scan_access_path_predicate effective_condition
+													(if access_path_selected access_path_candidate nil)) planning_session))
+										(define membership_var (symbol "__membership_recset"))
+										(define membership_filter_expr (if membership_filter
+											(recset_contains_call_expr membership_var)
+											true))
+										(define scalar_membership_filter_expr (if scalar_membership_filter
+											(recset_contains_call_expr scalar_membership_var)
+											true))
+										(define filter_condition (combine_where scalar_membership_filter_expr
+											(combine_where membership_filter_expr residual_condition)))
+										(define filtercols (merge_unique (list
+											(if (or membership_filter scalar_membership_filter)
+												(list "$recset_contains") '())
+											(join_filter_cols_for_alias all_sources default_alias alias residual_condition))))
+										(define recipe_mapcols (join_recipe_mapcols column_recipe alias))
+										(define raw_mapcols (if (nil? column_recipe)
+											(join_cols_for_alias all_sources default_alias alias needed_exprs)
+											recipe_mapcols))
+										(define mapcols raw_mapcols)
+										/* OR memberships can restrict a driving join leaf before its display
+										joins. Reuse the same costed carriers and conservative candidate union
+										as the single-source consumer; retain the complete residual predicate. */
+										(define branch_bindings (if access_path_build_allowed
+											(membership_or_recset_bindings src condition planning_session planning_tx) '()))
+										(define branch_candidates (if (empty_list? branch_bindings) nil
+											(membership_or_candidate_recset src (source_table_expr_using stages src condition)
+												condition branch_bindings)))
+										(define unique_scalar_carrier (if (or membership_driver (source_outer? src)
+											(nil? (qassoc_get facts (quote scalar_filter_condition) nil))) nil
+											(unique_scalar_filter_carrier stages all_sources src future_sources
+												(qassoc_get facts (quote scalar_filter_condition) final_condition) condition planning_session)))
+										(define raw_base_table_expr (if membership_driver membership_table_expr
+											(if (not (nil? unique_scalar_carrier)) unique_scalar_carrier
+												(if (not access_path_selected)
+													(source_table_expr_using stages src condition)
+													(scan_access_path_table_expr stages src access_path_candidate)))))
+										/* Share each future truth projection across this query, including
+										inner continuations reached through another binding. Finite windows retain their braking candidates;
+										this alternative estimates a complete unbounded driver traversal. */
+										(define join_truth_candidates (if (and
+											(and (nil? row_number_stage_filter)
+												(or (nil? (stage_for_group_cache_source stages src))
+													(not (stage_has_residual_outer_refs? (stage_for_group_cache_source stages src)))))
+											(and (not outer_scan) (and (not (source_outer? src))
+												(not (query_limit_active? offset_value limit_value)))))
+											(join_truth_access_candidates stages all_sources src
+												(filter future_sources (lambda (lookup)
+													(contains? (qassoc_get facts 'join_truth_required_aliases '()) (source_alias lookup)))) default_alias
+												(qassoc_get facts (quote join_access_condition) final_condition) condition residual_probe_work_rows planning_session planning_tx) '()))
+										(define raw_base_table_expr (join_truth_access_source stages src raw_base_table_expr join_truth_candidates))
+										(define inherited_recmap_domain
+											(qassoc_get facts (quote recmap_source_domain) nil))
+										(define recmap_domain_driver (and (not (nil? inherited_recmap_domain))
+											(equal? alias (qassoc_get facts
+												(quote recmap_source_domain_alias) nil))))
+										(define candidate_base_table_expr (if (nil? branch_candidates) raw_base_table_expr
+											(if (equal? raw_base_table_expr (source_table_expr_using stages src condition)) branch_candidates
+												(list (quote recset_intersect) (physical_query_tx_symbol)
+													(cons (quote list) (list raw_base_table_expr branch_candidates))))))
+										(define base_table_expr (if (not recmap_domain_driver)
+											candidate_base_table_expr
+											(if (equal? candidate_base_table_expr (source_table_expr_using stages src condition))
+												inherited_recmap_domain
+												(list (quote recset_intersect)
+													(physical_query_tx_symbol)
+													(cons (quote list) (list
+														inherited_recmap_domain candidate_base_table_expr))))))
+										(define table_expr (if (or (not scalar_carrier_driver) scalar_membership_filter)
+											base_table_expr
+											(if (equal? base_table_expr (source_table_expr_using stages src condition))
 												consumed_scalar_carrier
-												base_table_expr))))))
-								(define lowered_filter_condition (mark_outer_join_symbols
-									all_sources
-									alias
-									(lower_column_expr_for_join_truth_context
-										all_sources default_alias filter_condition
-										(probe_work_context_rows_for_alias probe_context alias))))
-								(define filter_expr (list (quote lambda)
-									(map filtercols (lambda (col) (scan_callback_symbol_for_alias alias col)))
-									lowered_filter_condition))
-								(define batch_filter (if use_batch_accept
-									(ordered_batch_filter_expr all_sources default_alias src condition
-										(list membership) '()
-										(probe_work_context_rows_for_alias probe_context alias) '() true planning_session)
-									nil))
-								(define continuation_expr (continuation remaining_condition row_expr remaining_order_items))
-								(define map_body (if (equal? post_outer_condition true)
-									continuation_expr
-									(list (quote if)
-										(lower_column_expr_for_join_truth_context
-											all_sources default_alias post_outer_condition
-											(probe_work_context_rows_for_alias probe_context alias))
-										continuation_expr
-										(join_scan_skip_expr result_mode))))
-								(define combines_state (not (empty_list? future_aliases)))
-								(define reduce_expr (join_scan_reduce_expr result_mode combines_state))
-								(define mapreduce_expr (match
-									(list reduce_expr
-										(map mapcols (lambda (col) (scan_callback_symbol_for_alias alias col)))
-										map_body)
-									'(nil params body) (list (quote lambda)
-										(cons (quote __scan_acc) params) body)
-									'(reducer params body) (scan_mapreduce_expr params reducer body)))
-								(define scan_expr
-									(if (not (nil? row_number_stage_filter))
-										(build_join_row_number_scan_pipeline schema all_sources src default_alias needed_exprs remaining_condition row_expr row_number_stage_filter membership_var membership_filter column_recipe stages result_mode probe_context combines_state continuation outer_scan)
-										(if use_batch_accept
-											(begin
-												(define ordercols (scan_order_sort_columns_for_join_driver
-													ordered_sources default_alias src current_order_items stages final_condition))
-												(define tiebreaker_cols (filter (source_storage_primary_key_columns src)
-													(lambda (col) (not (contains? ordercols col)))))
-												(compile_scan_plan (quote scan_order_batch_accept)
+												(list (quote recset_intersect)
 													(physical_query_tx_symbol)
-													table_expr
-													(cons (quote list) filtercols)
-													filter_expr batch_filter
-													(cons (quote list) (merge (list ordercols tiebreaker_cols)))
-													(cons (quote list) (merge (list
-														(order_relations_for_source src current_order_items)
-														(map tiebreaker_cols (lambda (col)
-															(canonical_order_relation <
-																(source_column_order_collation src col)))))))
-													0 (coalesceNil offset_value 0) (coalesceNil limit_value -1)
-													(cons (quote list) mapcols) mapreduce_expr
-													(scan_plan_initializer (join_scan_neutral_expr result_mode))
-													(or outer_scan (source_outer? src))))
-											(if (and (empty_list? current_order_items)
-												(and (not (query_limit_active? offset_value limit_value))
-													(not recmap_domain_driver)))
-												(compile_scan_plan (quote scan)
-													(physical_query_tx_symbol)
-													table_expr
-													(cons (quote list) filtercols)
-													filter_expr
-													(cons (quote list) mapcols)
-													mapreduce_expr
-													(join_scan_neutral_expr result_mode)
-													(join_scan_shard_reduce_expr result_mode)
-													(or outer_scan (source_outer? src)))
-												(compile_scan_plan (quote scan_order)
-													(physical_query_tx_symbol)
-													table_expr
-													(cons (quote list) filtercols)
-													filter_expr
-													(cons (quote list) (if (empty_list? current_order_items) '()
-														(scan_order_sort_columns_for_join_driver ordered_sources default_alias src current_order_items stages final_condition)))
-													(cons (quote list) (if (empty_list? current_order_items) '() (order_relations_for_source src current_order_items)))
-													0
-													(coalesceNil offset_value 0)
-													(coalesceNil limit_value -1)
-													(cons (quote list) mapcols)
-													mapreduce_expr
-													(scan_plan_initializer (join_scan_neutral_expr result_mode))
-													(or outer_scan (source_outer? src)))))))
-								(define membership_bound_scan (if membership_filter
-									(list
-										(list (quote lambda) (list membership_var) scan_expr)
-										membership_table_expr)
-									scan_expr))
-								(define scalar_bound_scan (if scalar_membership_filter
-									(list
-										(list (quote lambda) (list scalar_membership_var) membership_bound_scan)
-										consumed_scalar_carrier)
-									membership_bound_scan))
-								(wrap_membership_recset_bindings
-									(if (nil? branch_candidates) '() branch_bindings)
-									(if use_membership_keyset
-										(wrap_membership_keyset_bindings membership_keysets scalar_bound_scan)
-										scalar_bound_scan)))))))))))
+													(cons (quote list) (list
+														consumed_scalar_carrier
+														base_table_expr))))))
+										(define lowered_filter_condition (mark_outer_join_symbols
+											all_sources
+											alias
+											(lower_column_expr_for_join_truth_context
+												all_sources default_alias filter_condition
+												(probe_work_context_rows_for_alias probe_context alias))))
+										(define filter_expr (list (quote lambda)
+											(map filtercols (lambda (col) (scan_callback_symbol_for_alias alias col)))
+											lowered_filter_condition))
+										(define batch_filter (if use_batch_accept
+											(ordered_batch_filter_expr all_sources default_alias src condition
+												(list membership) '()
+												(probe_work_context_rows_for_alias probe_context alias) '() true planning_session)
+											nil))
+										(define continuation_expr (continuation remaining_condition row_expr remaining_order_items))
+										(define map_body (if (equal? post_outer_condition true)
+											continuation_expr
+											(list (quote if)
+												(lower_column_expr_for_join_truth_context
+													all_sources default_alias post_outer_condition
+													(probe_work_context_rows_for_alias probe_context alias))
+												continuation_expr
+												(join_scan_skip_expr result_mode))))
+										(define combines_state (not (empty_list? future_aliases)))
+										(define reduce_expr (join_scan_reduce_expr result_mode combines_state))
+										(define mapreduce_expr (match
+											(list reduce_expr
+												(map mapcols (lambda (col) (scan_callback_symbol_for_alias alias col)))
+												map_body)
+											'(nil params body) (list (quote lambda)
+												(cons (quote __scan_acc) params) body)
+											'(reducer params body) (scan_mapreduce_expr params reducer body)))
+										(define scan_expr
+											(if use_batch_accept
+												(begin
+													(define ordercols (scan_order_sort_columns_for_join_driver
+														ordered_sources default_alias src current_order_items stages final_condition))
+													(define tiebreaker_cols (filter (source_storage_primary_key_columns src)
+														(lambda (col) (not (contains? ordercols col)))))
+													(compile_scan_plan (quote scan_order_batch_accept)
+														(physical_query_tx_symbol)
+														table_expr
+														(cons (quote list) filtercols)
+														filter_expr batch_filter
+														(cons (quote list) (merge (list ordercols tiebreaker_cols)))
+														(cons (quote list) (merge (list
+															(order_relations_for_source src current_order_items)
+															(map tiebreaker_cols (lambda (col)
+																(canonical_order_relation <
+																	(source_column_order_collation src col)))))))
+														0 (coalesceNil offset_value 0) (coalesceNil limit_value -1)
+														(cons (quote list) mapcols) mapreduce_expr
+														(scan_plan_initializer (join_scan_neutral_expr result_mode))
+														(or outer_scan (source_outer? src))))
+												(if (and (empty_list? current_order_items)
+													(and (not (query_limit_active? offset_value limit_value))
+														(not recmap_domain_driver)))
+													(compile_scan_plan (quote scan)
+														(physical_query_tx_symbol)
+														table_expr
+														(cons (quote list) filtercols)
+														filter_expr
+														(cons (quote list) mapcols)
+														mapreduce_expr
+														(join_scan_neutral_expr result_mode)
+														(join_scan_shard_reduce_expr result_mode)
+														(or outer_scan (source_outer? src)))
+													(compile_scan_plan (quote scan_order)
+														(physical_query_tx_symbol)
+														table_expr
+														(cons (quote list) filtercols)
+														filter_expr
+														(cons (quote list) (if (empty_list? current_order_items) '()
+															(scan_order_sort_columns_for_join_driver ordered_sources default_alias src current_order_items stages final_condition)))
+														(cons (quote list) (if (empty_list? current_order_items) '() (order_relations_for_source src current_order_items)))
+														0
+														(coalesceNil offset_value 0)
+														(coalesceNil limit_value -1)
+														(cons (quote list) mapcols)
+														mapreduce_expr
+														(scan_plan_initializer (join_scan_neutral_expr result_mode))
+														(or outer_scan (source_outer? src))))))
+										(define membership_bound_scan (if membership_filter
+											(list
+												(list (quote lambda) (list membership_var) scan_expr)
+												membership_table_expr)
+											scan_expr))
+										(define scalar_bound_scan (if scalar_membership_filter
+											(list
+												(list (quote lambda) (list scalar_membership_var) membership_bound_scan)
+												consumed_scalar_carrier)
+											membership_bound_scan))
+										(wrap_membership_recset_bindings
+											(if (nil? branch_candidates) '() branch_bindings)
+											(if use_membership_keyset
+												(wrap_membership_keyset_bindings membership_keysets scalar_bound_scan)
+												scalar_bound_scan)))))))))))))
 
 /* Consume the logical join tree recursively. The right subtree is lowered as
 the continuation of the left subtree, so join-node boundaries and outer-join
@@ -12593,7 +12576,12 @@ either alternative can win for different data, feed both costs into the normal
 physical decision and preserve its runtime recompile gate. */
 (define physical_scalar_truth_plan (lambda (sources driver_src default_alias condition probe_work_rows carrier_work_rows stages planning_session)
 	(begin
-		(define probe (physical_scalar_truth_probe condition))
+		/* A raw-table truth carrier would filter the window population, and
+		its rewrite would erase the predicate before the ranked leaf. Keep the
+		real scalar expression in that consumer's post-rank continuation. */
+		(define probe (if (nil? (row_number_stage_for_source stages driver_src
+			(combine_where (source_join_expr driver_src) condition)))
+			(physical_scalar_truth_probe condition) nil))
 		(if (nil? probe)
 			nil
 			(begin
