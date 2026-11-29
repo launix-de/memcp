@@ -117,7 +117,19 @@ test_cases:
           label: "zeta"
         - id: 2
           label: "alpha"
-  - name: "Scalar ordered derived relation stays in ordered scan operators"
+  - name: Scalar ordered derived relation stays in ordered scan operators
+    sql: "EXPLAIN\nSELECT candidate.id, candidate.label\nFROM (\n  SELECT parent.id, label.label\n  FROM trace_limit_parent\
+      \ parent\n  LEFT JOIN trace_limit_label label ON label.id = parent.label_id\n  ORDER BY (\n    SELECT ranked.rank_value\n\
+      \    FROM trace_limit_value ranked\n    WHERE ranked.id = parent.value_id\n    LIMIT 1\n  ) DESC, label.label ASC, parent.id\
+      \ ASC\n  LIMIT 1\n) candidate\n"
+    expect:
+      rows: 1
+      result_contains:
+      - scan_order
+      result_not_contains:
+      - (sort rows
+      - (slice sorted
+  - name: "Scalar ordered derived relation stays in ordered scan operators returns the complete selected row"
     max_time: 5.0
     sql: |
       SELECT candidate.id, candidate.label
@@ -238,7 +250,21 @@ test_cases:
       ) candidate
     expect:
       rows: 0
-  - name: "Multi-source derived LIMIT stays a logical one-row carrier"
+  - name: Multi-source derived LIMIT stays a logical one-row carrier
+    sql: "EXPLAIN IR\nSELECT candidate.id, candidate.label\nFROM (\n  SELECT parent.id, label.label\n  FROM trace_limit_parent\
+      \ parent\n  LEFT JOIN trace_limit_label label ON label.id = parent.label_id\n  ORDER BY label.label DESC\n  LIMIT 1\n\
+      ) candidate\n"
+    expect:
+      contains:
+      - group-stage
+      - null_semantics scalar
+      - partition_limit 1
+      - result_max_rows_per_partition 1
+      not_contains:
+      - legacy_materialized
+      - inner_select
+      - '__mat:'
+  - name: "Multi-source derived LIMIT stays a logical one-row carrier returns the complete selected row"
     max_time: 5.0
     sql: |
       SELECT candidate.id, candidate.label
