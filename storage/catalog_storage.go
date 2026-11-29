@@ -381,20 +381,9 @@ func catalogShardRecords(tx *TxContext, shard *storageShard, columns []string, t
 	}
 	for i := range recids {
 		row := values[i*width : (i+1)*width]
-		if shard.catalogVersion < 6 {
+		if shard.catalogVersion < catalogFormatVersion {
 			for j, name := range columns {
-				if (shard.t.Name == "tables" || shard.t.Name == "columns") && name == "name" && !row[j].IsNil() {
-					row[j] = scm.NewString(string(marshalCatalogValue(row[j].String())))
-				}
-				if shard.t.Name == "tables" && name == "auto_increment" && !row[j].IsNil() {
-					if row[j].IsInt() {
-						row[j] = scm.NewString(strconv.FormatInt(row[j].Int(), 10))
-					} else {
-						if _, err := strconv.ParseUint(row[j].String(), 10, 64); err != nil {
-							panic("invalid legacy catalog allocator highwater")
-						}
-					}
-				}
+				row[j] = canonicalCatalogStoredCell(shard.catalogVersion, shard.t.Name, name, row[j])
 			}
 		}
 		rows = append(rows, row)

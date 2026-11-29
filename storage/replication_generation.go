@@ -394,7 +394,34 @@ func (r *replicationManager) prepareResource(resource mosiResource) (content str
 		}
 		reader.Close()
 	}
-	rebuilt := shard.rebuild(force)
+	var rebuilt *storageShard
+	if isCatalogResource(resource) && shard.catalogVersion < catalogFormatVersion {
+		for {
+			encoding, err := admitCanonicalCatalogRebuild(c, shard)
+			if err != nil {
+				return "", err
+			}
+			rebuilt = shard.rebuild(true, encoding)
+			if rebuilt == shard {
+				return "", fmt.Errorf("canonical catalog rebuild did not advance its source")
+			}
+			if rebuilt.catalogVersion == catalogFormatVersion {
+				break
+			}
+			if rebuilt.catalogVersion != shard.catalogVersion {
+				return "", fmt.Errorf("canonical catalog successor has an unrelated codec")
+			}
+			// A completed ordinary rebuild may already own next. Publish that
+			// real raw successor and re-admit it under the SAME handover.
+			shard.flushRebuildSuccessor(rebuilt)
+			if err := r.replaceShard(shard.replicationResource(), shard, rebuilt); err != nil {
+				return "", err
+			}
+			shard, c = rebuilt, c.resolved()
+		}
+	} else {
+		rebuilt = shard.rebuild(force)
+	}
 	shard.flushRebuildSuccessor(rebuilt)
 	if table.PersistencyMode != Memory && table.PersistencyMode != Cache && table.Name != ".blobs" {
 		if _, valid := readBlobManifest(rebuilt.home().persistence.ReadColumn(rebuilt.uuid.String(), blobManifestColumn)); !valid {

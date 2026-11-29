@@ -1222,6 +1222,9 @@ func (db *database) initializeSchemaSnapshot(document []byte, catalogSnapshot bo
 		if root == nil {
 			db.composeLegacyCatalogSnapshot(&rows)
 		} else {
+			if root.Version < catalogFormatVersion {
+				db.prepareInitializedCanonicalCatalog(root, catalogSnapshot, publication)
+			}
 			// Rooted recovered private edits still require their real accepted
 			// checkpoint/authority owner. Keep the strict editor refusal until
 			// that route is ported; never publish foreign RAM generations.
