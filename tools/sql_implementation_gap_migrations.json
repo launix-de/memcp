@@ -1,5 +1,5 @@
 {
-  "copyright": "Copyright (C) 2026 Carl-Philip Hänsch",
+  "copyright": "Copyright (C) 2026 Carl-Philip H\u00e4nsch",
   "license": "GPL-3.0-or-later",
   "version": 1,
   "description": "Exact reviewed valid-SQL implementation-gap migrations; no generic error-to-success exception.",
@@ -848,6 +848,331 @@
       "reason": "Split one mixed unsupported-feature sequence into independent valid RETURN, finite CONTINUE and finite relational-WHILE positive noncritical cases. All four proved BREAK and RETURN result cases remain critical; invalid declarations and division by zero remain must-fail. Complete transport trees, fixtures and all sibling assertions are locked.",
       "reference": "https://learn.microsoft.com/en-us/sql/t-sql/language-elements/while-transact-sql",
       "source_commit": "6f8c15794"
+    },
+    {
+      "path": "tests/sql/compatibility/tsql-apply.yaml",
+      "name": "Chained APPLY does not make an ordinary nested relation lateral",
+      "occurrence": 1,
+      "syntax": "tsql",
+      "old_sql_sha256": "a5032f5c2496620e81d45ad9fa7e547fedb7791dbbcc2c873c255dc65449c880",
+      "new_sql_sha256": "9bdb76fe072aef467cd22e5cb2eafe8c740cc8a97206c0a60a1a4a1a5f88c700",
+      "old_expect": {
+        "error": true
+      },
+      "new_expect": {
+        "rows": 5,
+        "data": [
+          {
+            "value": 2
+          },
+          {
+            "value": 3
+          },
+          {
+            "value": 4
+          },
+          {
+            "value": 5
+          },
+          {
+            "value": 6
+          }
+        ]
+      },
+      "old_context_sha256": "8c011b5e00263ecea0a395cdf79305493d263fe3e5fb43f1453a67a303c6aeab",
+      "new_context_sha256": "1cc806bb5f5d35bddfbb4fee684bef07675e2e8b837f80a82d7d744ac830269c",
+      "old_case_sha256": "127f29345736cc9c7fa25786e4ead08d03749328c26651ffd7ae2cd9398c72fb",
+      "new_case_sha256": "e140d843491e4758bbf87869e325dc4fcf87f5085f1820d6dbb2910f8a65b6df",
+      "reason": "The second APPLY admits q as an ancestor of its right query. The nested derived source reads that admitted ancestor, not an unadmitted same-level sibling. Each unchanged outer ID1..5 produces one q value id+1 and one r row; ORDER BY p.id only fixes presentation, yielding all five integer values2..6. Historical case identity and critical status remain.",
+      "reference": "https://learn.microsoft.com/en-us/sql/t-sql/queries/from-transact-sql#use-apply",
+      "critical_required": true
+    },
+    {
+      "kind": "scm",
+      "path": "tests/sql/compatibility/tsql-native-frontend.yaml",
+      "name": "RPC temporal wire inputs remain explicit unsupported types",
+      "occurrence": 1,
+      "syntax": "tsql",
+      "critical_required": true,
+      "old_scm_sha256": "413280ee289d4eb175c50c29fc2f7493889b305f24ae206be80beec854253044",
+      "new_scm_sha256": "75e551c56a3052a734c074fb9f69320b14412cd5da6cfb6817422bff74fea368",
+      "old_expect": {
+        "error": true,
+        "contains": "fractional temporal parameter"
+      },
+      "new_expect": {
+        "result": [
+          0,
+          100,
+          0
+        ]
+      },
+      "old_case_sha256": "c3196a0467ab84433044b18220d6d0124505a0c33e7ef41fdc12ab8ddada63a1",
+      "new_case_sha256": "983e9d697603fb93be32d30fc5057dd13033e765010dd2afa95d43e87efa674d",
+      "old_context_sha256": "c0b1c2e8bf90f9f1579f7ab51dc0d405361c289110653ccb0d44bd9b6b5f86de",
+      "new_context_sha256": "5664aca25213c96687e52412d761e0c224da9b495ab4c08c5e72dcf180a8d86e",
+      "reason": "The request declaration and TDS descriptor retain the complete subsecond value instead of rejecting a previously unimplemented temporal input. The observer checks the complete native date triple or the complete declared TIME clock presentation and complete wire tuple; it preserves exact units and zero offset. No SQL or transport assertion is waived.",
+      "reference": "https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/786f5b8a-f87d-4980-9070-b9b7274c681d; tests/implementation-gap-migrations/tsql-temporal-wire-context.json; tests/implementation-gap-migrations/tsql-temporal-wire.patch",
+      "old_expect_sha256": "69f25c0ec1b958c65d71ff47c6349bef5d9ddcb6f8baf2796425f724bea38144",
+      "new_expect_sha256": "574f25cc461b58f34fe74605b0c67d97d5ad707af7a2df8cc7eb09194e4214f9"
+    },
+    {
+      "kind": "scm",
+      "path": "tests/sql/compatibility/tsql-wire-types.yaml",
+      "name": "Datetime2 RPC refuses subsecond truncation",
+      "occurrence": 1,
+      "syntax": "tsql",
+      "critical_required": true,
+      "old_scm_sha256": "35344589a366e1b7c51e028fd9e1bccefff6d47da3505c198db7cddbe2dc9c07",
+      "new_scm_sha256": "bc09cc5006dae8c51d8710b91a5adc962208663d2659c7d6c5ed7f6da1ea8c7c",
+      "old_expect": {
+        "error": true,
+        "contains": "fractional temporal parameter"
+      },
+      "new_expect": {
+        "result": [
+          0,
+          100,
+          0
+        ]
+      },
+      "old_case_sha256": "74c83d0dd05f4218af0fcc0c1646c6f19e2506cbfc50966adc10232df33b5804",
+      "new_case_sha256": "ee3aeddfc60183fa8977c799684183db0c66e56906a496e5f0150be7dfde9171",
+      "old_context_sha256": "f03c817e23add4c4eece5f606d49d35be42a18bb41a7c11103d7a2e05b5947db",
+      "new_context_sha256": "82b6745c8e9c68e3e0dbb8ce800f5b5e794fe546d9b9fa275fe13267e710d025",
+      "reason": "The request declaration and TDS descriptor retain the complete subsecond value instead of rejecting a previously unimplemented temporal input. The observer checks the complete native date triple or the complete declared TIME clock presentation and complete wire tuple; it preserves exact units and zero offset. No SQL or transport assertion is waived.",
+      "reference": "https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/786f5b8a-f87d-4980-9070-b9b7274c681d; tests/implementation-gap-migrations/tsql-temporal-wire-context.json; tests/implementation-gap-migrations/tsql-temporal-wire.patch",
+      "old_expect_sha256": "69f25c0ec1b958c65d71ff47c6349bef5d9ddcb6f8baf2796425f724bea38144",
+      "new_expect_sha256": "574f25cc461b58f34fe74605b0c67d97d5ad707af7a2df8cc7eb09194e4214f9"
+    },
+    {
+      "kind": "scm",
+      "path": "tests/sql/compatibility/tsql-wire-types.yaml",
+      "name": "Legacy datetime RPC refuses subsecond truncation",
+      "occurrence": 1,
+      "syntax": "tsql",
+      "critical_required": true,
+      "old_scm_sha256": "b342c7622d6077b6259785618ee0f09e0ad3e48619528ad30571f8bf7ae32294",
+      "new_scm_sha256": "bc60b8195732b2a3073d8127fe4dab80469539bc645a90b987c8c886ecc756d9",
+      "old_expect": {
+        "error": true,
+        "contains": "fractional temporal parameter"
+      },
+      "new_expect": {
+        "result": [
+          0,
+          3333333,
+          0
+        ]
+      },
+      "old_case_sha256": "2d90bd0d470df2c285cef1ac599292fc751a7a8bbf38dd154b9e797cddfb27cd",
+      "new_case_sha256": "563becd4f9af215f5631aca49832b46b4ca764adf287f0c03308734c7eee5801",
+      "old_context_sha256": "1fbcfe1f64d341d6b109611a9c4734ee4736f6f047c6af7c7139149f72b53ebe",
+      "new_context_sha256": "e7d60c6daf1a071a1de8407d2305b5a239d0eb9815b28475667413057eb3d281",
+      "reason": "The request declaration and TDS descriptor retain the complete subsecond value instead of rejecting a previously unimplemented temporal input. The observer checks the complete native date triple or the complete declared TIME clock presentation and complete wire tuple; it preserves exact units and zero offset. No SQL or transport assertion is waived.",
+      "reference": "https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/786f5b8a-f87d-4980-9070-b9b7274c681d; tests/implementation-gap-migrations/tsql-temporal-wire-context.json; tests/implementation-gap-migrations/tsql-temporal-wire.patch",
+      "old_expect_sha256": "69f25c0ec1b958c65d71ff47c6349bef5d9ddcb6f8baf2796425f724bea38144",
+      "new_expect_sha256": "69700820920804e6b34acf5350fec83ee4f85ccff61ec62bce31fc43d4e4db5a"
+    },
+    {
+      "kind": "scm",
+      "path": "tests/sql/compatibility/tsql-wire-types.yaml",
+      "name": "Time RPC refuses subsecond truncation",
+      "occurrence": 1,
+      "syntax": "tsql",
+      "critical_required": true,
+      "old_scm_sha256": "7cb6397df3ceeb87ba2e5384f56a71ec0ef8089bcbcc8775823aa3ce3ab4431f",
+      "new_scm_sha256": "e187a3943d9ed6dec3f55a1b3cf6abb5d29dfaa944319cce545db4d15655c45d",
+      "old_expect": {
+        "error": true,
+        "contains": "fractional temporal parameter"
+      },
+      "new_expect": {
+        "result": [
+          "00:00:00.0000001",
+          [
+            "days",
+            0,
+            "ticks",
+            1,
+            "offset",
+            0
+          ]
+        ]
+      },
+      "old_case_sha256": "9b5851e972272dc2eac27b43a309741447ab9fd6d3dd405537f19938700d7b02",
+      "new_case_sha256": "de1e760a76b7245535c6a1b2f4f58249c40b8415474f44da82233573886cbb8a",
+      "old_context_sha256": "a6a0b219f3f0a42ae6781388d1a8b9f491f5225c39b479c3b8804da4c6b42928",
+      "new_context_sha256": "cfb3e00911ae58af2340e3f4b581490e3703955c390a16064b7b9e13e7f30ba2",
+      "reason": "The request declaration and TDS descriptor retain the complete subsecond value instead of rejecting a previously unimplemented temporal input. The observer checks the complete native date triple or the complete declared TIME clock presentation and complete wire tuple; it preserves exact units and zero offset. No SQL or transport assertion is waived.",
+      "reference": "https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/786f5b8a-f87d-4980-9070-b9b7274c681d; tests/implementation-gap-migrations/tsql-temporal-wire-context.json; tests/implementation-gap-migrations/tsql-temporal-wire.patch",
+      "old_expect_sha256": "69f25c0ec1b958c65d71ff47c6349bef5d9ddcb6f8baf2796425f724bea38144",
+      "new_expect_sha256": "5c19d1b9bae9d559b031d6cc370823438e8a274a69eb98c78a32263f32f94ca6"
+    },
+    {
+      "path": "tests/sql/compatibility/tsql-scripts.yaml",
+      "name": "Unary plus rejects a declared character operand",
+      "occurrence": 1,
+      "syntax": "tsql",
+      "critical_required": true,
+      "old_sql_sha256": "616861ec2d246b3fde74ab3c77b98595a98ae21e3502921bf41e5ff37bc72611",
+      "new_sql_sha256": "616861ec2d246b3fde74ab3c77b98595a98ae21e3502921bf41e5ff37bc72611",
+      "old_expect": {
+        "error": true
+      },
+      "new_expect": {
+        "rows": 1,
+        "data": [
+          {
+            "value": "3"
+          }
+        ]
+      },
+      "old_context_sha256": "29249ea2590b946ec5fe268bfe61f848968bbabb77fac1e523d22e10059cfb4f",
+      "new_context_sha256": "a04958439e461d62b73e2e77c21cbffa4e0d12dcc8b9093fa614bbe40f682068",
+      "old_case_sha256": "8b94f24bf468fc87f834395e9589c09c882b58910e5940766f19ac13345966e8",
+      "new_case_sha256": "8b94f24bf468fc87f834395e9589c09c882b58910e5940766f19ac13345966e8",
+      "reason": "SQL Server 2022 CU26 actual execution preserves this declared operand and complete value/NULL result.",
+      "reference": "https://dbfiddle.uk/DLSkEqAN"
+    },
+    {
+      "path": "tests/sql/compatibility/tsql-scripts.yaml",
+      "name": "Bitmask BIT variable compound assignment rejects its declared target",
+      "occurrence": 1,
+      "syntax": "tsql",
+      "critical_required": true,
+      "old_sql_sha256": "b79e5c74dc5433f5fbc5d0bd4ba880db1afdce759fd271d882a61a7b9d0823b1",
+      "new_sql_sha256": "faaf119eae2125e66bd16e3cedf28b87e3cba3c671f3f62fb1237a7387c47963",
+      "old_expect": {
+        "error": true,
+        "contains": "bit compound assignment requires an integer target"
+      },
+      "new_expect": {
+        "rows": 1,
+        "data": [
+          {
+            "flags": false
+          }
+        ]
+      },
+      "old_context_sha256": "15b3db626677e180847a8b66069fd40bcf6106751c28f3fb016297a59994171f",
+      "new_context_sha256": "f199024b2257543b52851c99e35521464331bf5ffa3f1ab9e391d29f3ee6d000",
+      "old_case_sha256": "98289a22457fb1f57ae0f7320088d80283fe6a8482eec3f9887d0b973fed6d99",
+      "new_case_sha256": "7c7c5c132798ff5c5665e87b4c245fb8b10c479bce459193ec80fa7419c44b3f",
+      "reason": "SQL Server 2022 CU26 actual execution preserves this declared operand and complete value/NULL result.",
+      "reference": "https://dbfiddle.uk/lODVJZ9r"
+    },
+    {
+      "path": "tests/sql/compatibility/tsql-scripts.yaml",
+      "name": "Bitmask NULL BIT variable still rejects compound assignment",
+      "occurrence": 1,
+      "syntax": "tsql",
+      "critical_required": true,
+      "old_sql_sha256": "0f6c9e31e94cd6aeace6e029cd5929a5b64ac27427bc85509d37d6c672fc1248",
+      "new_sql_sha256": "76f98b01433fdf43a56997765e61e7393d42eb008fe32991b65da637cc5b9e3a",
+      "old_expect": {
+        "error": true,
+        "contains": "bit compound assignment requires an integer target"
+      },
+      "new_expect": {
+        "rows": 1,
+        "data": [
+          {
+            "flags": null
+          }
+        ]
+      },
+      "old_context_sha256": "53e2d0761d65b923a915c9a43110a100f34daf394135ea75489ff5b5a2e5f3fa",
+      "new_context_sha256": "f0ac30ce370b7bd0c2013a943359c7eac17faa82173218aa1f3f1ec75c85bf36",
+      "old_case_sha256": "92e38262a0299cac0adf55775d8dddb015a41f228a0aa4e0a6d0dc4836dfdac6",
+      "new_case_sha256": "e525b93d05b9c0f28fdd0e9290422899e7a4fe33193ac57c77b9d7d411cd0579",
+      "reason": "SQL Server 2022 CU26 actual execution preserves this declared operand and complete value/NULL result.",
+      "reference": "https://dbfiddle.uk/lODVJZ9r"
+    },
+    {
+      "path": "tests/sql/compatibility/tsql-write-forms.yaml",
+      "name": "Bitmask BIT column compound assignment rejects its declared target",
+      "occurrence": 1,
+      "syntax": "tsql",
+      "critical_required": true,
+      "old_sql_sha256": "72390f5fc7fa42a9388e63419c4109224bb7aedec8acade68200a0ba3d068a3f",
+      "new_sql_sha256": "1054f0ed53a474951d5ccbc766b9f8c5c4749725c15b509debbd6e196f211041",
+      "old_expect": {
+        "error": true,
+        "contains": "bit compound assignment requires an integer target"
+      },
+      "new_expect": {
+        "rows": 2,
+        "data": [
+          {
+            "id": 1,
+            "value": false,
+            "masked": false
+          },
+          {
+            "id": 2,
+            "value": null,
+            "masked": null
+          }
+        ]
+      },
+      "old_context_sha256": "4a098974ee09f300a57f0475fca26ea4cce8b9b8d5d77a835af12f53c51ad762",
+      "new_context_sha256": "3bcc2d1fa35dbf4db5187af285fff97e07fb1989b082ee2db971aa0856b91722",
+      "old_case_sha256": "e8fe22dd2dd44917631e53a3ea85a50b2ed1fce037bc9c992bf793f2d192bbe9",
+      "new_case_sha256": "b377b2bc01528b8812e063ecf204be44343f4a3a2bea6a485bcc7893fad23526",
+      "reason": "Actual two-row BIT UPDATE changes only flag1 to false, retains NULL, and returns complete id/value/masked rows; its immediately following state observer is bound separately.",
+      "reference": "https://dbfiddle.uk/lODVJZ9r",
+      "following_state": {
+        "name": "Bitmask rejected BIT column compound assignment leaves its value intact",
+        "occurrence": 1
+      }
+    },
+    {
+      "path": "tests/sql/compatibility/tsql-write-forms.yaml",
+      "name": "Bitmask rejected BIT column compound assignment leaves its value intact",
+      "occurrence": 1,
+      "syntax": "tsql",
+      "critical_required": true,
+      "old_sql_sha256": "7042adda397b792ec8326feeed50cdb4c768a87079d3bf683d777412ad971d42",
+      "new_sql_sha256": "d3148172c3f75109f8f24fbb6a700c3777a294bbc6b6fbbfc341ab2f406d9c63",
+      "old_expect": {
+        "rows": 1,
+        "data": [
+          {
+            "value": true,
+            "masked": 1
+          }
+        ]
+      },
+      "new_expect": {
+        "rows": 2,
+        "data": [
+          {
+            "id": 1,
+            "value": false,
+            "masked": false
+          },
+          {
+            "id": 2,
+            "value": null,
+            "masked": null
+          }
+        ]
+      },
+      "old_context_sha256": "a979309bea0b41b90c965743f4fe2c10b4a0c4fd7bfeb2753ac33f5acc02b9eb",
+      "new_context_sha256": "4a6c203bdc10f22b84584900033428d8b950b54bce440be2c623e9a704de30cb",
+      "old_case_sha256": "cc7a1a68b7916b6dd7ca24b253b88f4f6e9a59b3bb24acbbe80ce9f646b242dd",
+      "new_case_sha256": "ab6c14d82bb807934efdd4ef8554eb49849aabd76c87d3888dcc8857ea814070",
+      "reason": "Only the exact immediately preceding admitted BIT UPDATE migration changes the expected subsequent state. All old projection fields remain; new id and NULL row strengthen complete observation.",
+      "reference": "https://dbfiddle.uk/lODVJZ9r",
+      "kind": "sql-following-state",
+      "parent": {
+        "name": "Bitmask BIT column compound assignment rejects its declared target",
+        "occurrence": 1,
+        "record_sha256": "51583749d62001ca1c3b1e065ca82b52ca30131b7ac8585bb10166b2b1f3cb08"
+      },
+      "old_expect_sha256": "6ab50095b126ff1905b84d9ddcaa71be82e28c832f33bd61728488952038fbb9",
+      "new_expect_sha256": "9258affb2772a48b5714d7e4178fc7da26ad4fb583bf697d7aa2c402b279609e"
     }
   ]
 }

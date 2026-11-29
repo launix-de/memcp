@@ -1,0 +1,83 @@
+--- a/tests/sql/compatibility/tsql-scripts.yaml
++++ b/tests/sql/compatibility/tsql-scripts.yaml
+@@ -1269,8 +1269,9 @@
+ - name: Unary plus rejects a declared character operand
+   sql: SELECT +CAST(N'3' AS NVARCHAR(4)) AS value
+   expect:
+-    error: true
+-
++    rows: 1
++    data:
++    - value: '3'
+ - name: A called error helper sees the enclosing CATCH context
+   setup:
+   - sql: CREATE PROCEDURE dbo.script_error_helper AS SELECT ERROR_NUMBER() AS number,ERROR_SEVERITY() AS severity,ERROR_STATE() AS state
+@@ -1419,15 +1420,17 @@
+     data:
+     - value: null
+ - name: Bitmask BIT variable compound assignment rejects its declared target
+-  sql: DECLARE @flags BIT=1; SET @flags &= 0
+-  expect:
+-    error: true
+-    contains: bit compound assignment requires an integer target
++  sql: DECLARE @flags BIT=1; SET @flags &= 0; SELECT @flags AS flags
++  expect:
++    rows: 1
++    data:
++    - flags: false
+ - name: Bitmask NULL BIT variable still rejects compound assignment
+-  sql: DECLARE @flags BIT=NULL; SET @flags ^= 1
+-  expect:
+-    error: true
+-    contains: bit compound assignment requires an integer target
++  sql: DECLARE @flags BIT=NULL; SET @flags ^= 1; SELECT @flags AS flags
++  expect:
++    rows: 1
++    data:
++    - flags: null
+ - name: Bitmask narrowing variable assignment uses the existing declared range
+   sql: DECLARE @flags TINYINT=255; SET @flags ^= 256
+   expect:
+--- a/tests/sql/compatibility/tsql-write-forms.yaml
++++ b/tests/sql/compatibility/tsql-write-forms.yaml
+@@ -1055,18 +1055,29 @@
+   setup:
+   - sql: DROP TABLE IF EXISTS bitmask_boolean
+   - sql: CREATE TABLE bitmask_boolean(id INT PRIMARY KEY,flags BIT)
+-  - sql: INSERT bitmask_boolean VALUES(1,1)
+-  sql: UPDATE bitmask_boolean SET flags &= 0
+-  expect:
+-    error: true
+-    contains: bit compound assignment requires an integer target
++  - sql: INSERT bitmask_boolean VALUES(1,1),(2,NULL)
++  sql: UPDATE bitmask_boolean SET flags &= 0; SELECT id,flags AS value,flags & CAST(1 AS BIT) AS masked FROM bitmask_boolean
++    ORDER BY id
++  expect:
++    rows: 2
++    data:
++    - id: 1
++      value: false
++      masked: false
++    - id: 2
++      value: null
++      masked: null
+ - name: Bitmask rejected BIT column compound assignment leaves its value intact
+-  sql: SELECT flags AS value,flags & CAST(1 AS BIT) AS masked FROM bitmask_boolean
+-  expect:
+-    rows: 1
+-    data:
+-    - value: true
+-      masked: 1
++  sql: SELECT id,flags AS value,flags & CAST(1 AS BIT) AS masked FROM bitmask_boolean ORDER BY id
++  expect:
++    rows: 2
++    data:
++    - id: 1
++      value: false
++      masked: false
++    - id: 2
++      value: null
++      masked: null
+   cleanup:
+   - sql: DROP TABLE bitmask_boolean
+ - name: A stable unique join allows changing a cross source residual predicate
