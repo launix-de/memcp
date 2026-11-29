@@ -1324,26 +1324,48 @@ func TestNativeDatePointReadsRemainLocalAndAllocationFree(t *testing.T) {
 	if !ok || sequence.seqCount != 2 {
 		t.Fatal("fixture did not retain two sequence runs")
 	}
-	// Seed the ordinary reader at the second, valid segment. Date reads use the
-	// existing local sequence path and must leave this shared cursor untouched.
-	sequence.GetValue(count - 1)
-	if sequence.lastValue.Load() != 1 {
-		t.Fatal("negative control did not move shared cursor")
+	// Finished sequence data is immutable. lastValue and the adjacent fields
+	// belong to append construction, not to a shared point-reader cursor.
+	lastValue, lastStride := sequence.lastValue.Load(), sequence.lastStride
+	lastValueNil, lastValueFirst := sequence.lastValueNil, sequence.lastValueFirst
+	var before bytes.Buffer
+	column.Serialize(&before)
+	for _, row := range []uint32{0, count/2 - 1, count / 2, count - 1, count/2 - 1, 0, count - 1} {
+		wantSegment := uint32(0)
+		if row >= count/2 {
+			wantSegment = 1
+		}
+		if got := sequence.findSegment(row); got != wantSegment {
+			t.Fatalf("local segment at row %d = %d, want %d", row, got, wantSegment)
+		}
+	}
+	for row := uint32(0); row < count; row++ {
+		want := value(row)
+		if got := sequence.GetValue(row); !scm.Equal(got, column.nativeDates.fields(want)[0]) {
+			t.Fatalf("ordinary immutable sequence point mismatch at row %d", row)
+		}
+		if got := column.GetValue(row); !got.IsDate() || !scm.Equal(got, want) || got.DateZone() != 2047 || got.DateNanosecond() != 0 {
+			t.Fatalf("native date point mismatch at row %d", row)
+		}
 	}
 	iteration := uint32(0)
-	allocs := testing.AllocsPerRun(1000, func() { iteration++; nativeDateReadSink = column.GetValue(iteration % (count / 2)) })
+	allocs := testing.AllocsPerRun(1000, func() {
+		iteration++
+		nativeDateReadSink = column.GetValue((iteration * 7919) % count)
+	})
 	if allocs != 0 {
 		t.Fatalf("whole-second date point read allocated %g times", allocs)
 	}
-	if sequence.lastValue.Load() != 1 {
-		t.Fatal("date point read mutated shared sequence cursor")
+	if want := value((iteration * 7919) % count); !nativeDateReadSink.IsDate() || !scm.Equal(nativeDateReadSink, want) || nativeDateReadSink.DateZone() != 2047 || nativeDateReadSink.DateNanosecond() != 0 {
+		t.Fatal("allocation-free read lost complete native date")
 	}
-	if !nativeDateReadSink.IsDate() || nativeDateReadSink.DateZone() != 2047 {
-		t.Fatal("allocation-free read lost native date")
+	if sequence.lastValue.Load() != lastValue || sequence.lastStride != lastStride || sequence.lastValueNil != lastValueNil || sequence.lastValueFirst != lastValueFirst {
+		t.Fatal("ordinary or date point reads mutated private sequence construction state")
 	}
-	sequence.GetValue(0)
-	if sequence.lastValue.Load() != 0 {
-		t.Fatal("ordinary reader negative control stopped observing its shared cursor")
+	var after bytes.Buffer
+	column.Serialize(&after)
+	if !bytes.Equal(before.Bytes(), after.Bytes()) {
+		t.Fatal("ordinary or date point reads changed the immutable column snapshot")
 	}
 }
 

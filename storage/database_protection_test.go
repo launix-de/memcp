@@ -393,16 +393,29 @@ func TestDatabaseNameBuiltinUsesPublishedDirectory(t *testing.T) {
 }
 
 func TestPersistedNilTransactionTableCallUpgrade(t *testing.T) {
-	legacy := scm.NewSlice([]scm.Scmer{scm.NewSymbol("table"), scm.NewString("memcp-tests"), scm.NewBool(false), scm.NewString("items"), scm.NewBool(false), scm.NewNil()})
+	legacy := scm.NewSlice([]scm.Scmer{scm.NewSymbol("table"), scm.NewString("memcp-tests"), scm.NewBool(false), scm.NewString("items"), scm.NewBool(false)})
+	before := scm.String(legacy)
 	restored := upgradePersistedTableCalls(legacy)
-	if !restored.IsSlice() || len(restored.Slice()) != 5 || len(legacy.Slice()) != 6 {
-		t.Fatal("nil transaction constructor did not migrate immutably")
+	if !restored.IsSlice() || len(restored.Slice()) != 6 || len(legacy.Slice()) != 5 || !restored.Slice()[5].IsNil() {
+		t.Fatal("old five-item constructor did not migrate to an explicit nil transaction")
+	}
+	for i, original := range legacy.Slice() {
+		if restored.Slice()[i] != original {
+			t.Fatal("table ABI migration changed an original constructor operand")
+		}
+	}
+	if scm.String(legacy) != before {
+		t.Fatal("table ABI migration mutated its source definition")
+	}
+	current := scm.NewSlice(append(append([]scm.Scmer(nil), legacy.Slice()...), scm.NewNil()))
+	if upgradePersistedTableCalls(current) != current || upgradePersistedTableCalls(restored) != restored {
+		t.Fatal("current explicit nil transaction constructor was rewritten")
 	}
 	quoted := scm.NewSlice([]scm.Scmer{scm.NewSymbol("quote"), legacy})
 	if upgradePersistedTableCalls(quoted) != quoted {
 		t.Fatal("quoted data was rewritten")
 	}
-	dynamic := append([]scm.Scmer(nil), legacy.Slice()...)
+	dynamic := append([]scm.Scmer(nil), current.Slice()...)
 	dynamic[5] = scm.NewSymbol("current_tx")
 	value := scm.NewSlice(dynamic)
 	if upgradePersistedTableCalls(value) != value {
@@ -411,6 +424,9 @@ func TestPersistedNilTransactionTableCallUpgrade(t *testing.T) {
 	local := scm.NewProcStruct(scm.Proc{Params: scm.NewSlice([]scm.Scmer{scm.NewSymbol("table")}), Body: legacy, En: &scm.Globalenv})
 	if upgradePersistedTableCalls(local) != local {
 		t.Fatal("local function named table was rewritten")
+	}
+	if scm.String(legacy) != before {
+		t.Fatal("table ABI controls mutated their shared original source")
 	}
 }
 
