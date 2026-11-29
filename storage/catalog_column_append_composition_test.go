@@ -129,7 +129,22 @@ func TestRejectedSupportingNameDropLeavesOriginalStatementUntouched(t *testing.T
 	if tx.State != TxActive || tx.transactionState != owner || support.showColumnsSnapshot.Load() != before ||
 		db.GetTableForTx("renamed_support", false, tx) != support || db.GetTableForTx(dropped.rawVisibleName(), false, tx) != nil ||
 		len(target.columnDeclarationsForTx(tx)) != 3 {
-		t.Fatal("refused namespace change damaged earlier original-T schema or data ownership")
+		// Diagnostic only: preserve the original six-term refusal oracle.
+		// A failed term may make later metadata getters unavailable; report
+		// that separately without printing any error, declaration or row.
+		var observed, preserved [6]bool
+		probe := func(index int, test func() bool) {
+			defer func() { _ = recover() }()
+			preserved[index] = test()
+			observed[index] = true
+		}
+		probe(0, func() bool { return tx.State == TxActive })
+		probe(1, func() bool { return tx.transactionState == owner })
+		probe(2, func() bool { return support.showColumnsSnapshot.Load() == before })
+		probe(3, func() bool { return db.GetTableForTx("renamed_support", false, tx) == support })
+		probe(4, func() bool { return db.GetTableForTx(dropped.rawVisibleName(), false, tx) == nil })
+		probe(5, func() bool { return len(target.columnDeclarationsForTx(tx)) == 3 })
+		t.Fatalf("refused namespace change damaged earlier original-T schema or data ownership: observed=%v preserved=%v", observed, preserved)
 	}
 	if !tx.dropCatalogTable(db, "renamed_support", false) || db.GetTableForTx("renamed_support", false, tx) != nil {
 		t.Fatal("common schema owner failed the supported renamed-table DROP")
