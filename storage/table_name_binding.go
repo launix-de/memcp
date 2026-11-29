@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -36,6 +37,46 @@ func (t *table) persistedName() any {
 	}
 	return tableNameBinding{Version: 1, Storage: t.Name, Visible: t.rawVisibleName()}
 }
+
+// Decode only inert name/index declarations. Replication must establish the
+// physical directory identity before any Scheme-valued table fields are read.
+func decodeTableNameBinding(raw json.RawMessage) (tableNameBinding, error) {
+	raw = bytes.TrimSpace(raw)
+	var binding tableNameBinding
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return binding, fmt.Errorf("invalid native table name binding")
+	}
+	if raw[0] == '"' {
+		if err := json.Unmarshal(raw, &binding.Storage); err != nil {
+			return binding, err
+		}
+		binding.Visible = binding.Storage
+		return binding, nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&binding); err != nil {
+		return binding, err
+	}
+	if (binding.Version != 1 && binding.Version != 2 && binding.Version != 3) || binding.Storage == "" || binding.Visible == "" || !utf8.ValidString(binding.Storage) || !utf8.ValidString(binding.Visible) {
+		return binding, fmt.Errorf("invalid native table name binding")
+	}
+	if binding.Version == 1 {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			return binding, err
+		}
+		for key := range fields {
+			if strings.EqualFold(key, "indexes") {
+				return binding, fmt.Errorf("legacy table binding cannot carry indexes")
+			}
+		}
+	} else if binding.Version == 2 && len(binding.Indexes) == 0 {
+		return binding, fmt.Errorf("required index binding is empty")
+	}
+	return binding, nil
+}
+
 func (t *table) UnmarshalJSON(data []byte) error {
 	type declaration table
 	var encoded struct {
@@ -51,36 +92,16 @@ func (t *table) UnmarshalJSON(data []byte) error {
 	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
 		return nil
 	}
-	if raw[0] == '"' {
-		if err := json.Unmarshal(raw, &t.Name); err != nil {
-			return err
-		}
+	binding, err := decodeTableNameBinding(raw)
+	if err != nil {
+		return err
+	}
+	if binding.Version == 0 {
+		t.Name = binding.Storage
 		t.publishedName.Store(nil)
 		return nil
 	}
-	var binding tableNameBinding
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&binding); err != nil {
-		return err
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		return err
-	}
-	if (binding.Version != 1 && binding.Version != 2 && binding.Version != 3) || binding.Storage == "" || binding.Visible == "" || !utf8.ValidString(binding.Storage) || !utf8.ValidString(binding.Visible) {
-		return fmt.Errorf("invalid native table name binding")
-	}
-	if binding.Version == 1 {
-		for key := range fields {
-			if key == "indexes" {
-				return fmt.Errorf("legacy table binding cannot carry indexes")
-			}
-		}
-	} else {
-		if binding.Version == 2 && len(binding.Indexes) == 0 {
-			return fmt.Errorf("required index binding is empty")
-		}
+	if binding.Version != 1 {
 		if err := validateIndexDirectory(binding.Indexes, t.Unique); err != nil {
 			return err
 		}

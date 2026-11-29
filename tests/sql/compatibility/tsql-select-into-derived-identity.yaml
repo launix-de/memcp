@@ -1,6 +1,7 @@
 # Copyright (C) 2026 Carl-Philip Hänsch
 # SPDX-License-Identifier: GPL-3.0-or-later
 metadata:
+  description: SELECT INTO preserves derived identity declarations and independent destination allocation
   syntax: tsql
   isolated: true
   requires_tds: true

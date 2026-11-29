@@ -400,9 +400,19 @@ func nativeCreateTable(a ...scm.Scmer) scm.Scmer {
 			closedOnInit := scm.CloseProcedure(oninit)
 			existing.OnInit.Store(&closedOnInit)
 			existing.publishReadProgramSnapshot()
-			if existing.hasTransientSchemaLifetime(existing) {
-				// This scope-owned initializer is runtime metadata; callbacks below
-				// still publish any independent durable changes through their owner.
+			// The current shared-cache factory may restore the initializer which
+			// the native loader deliberately discarded. This attaches a runtime
+			// program to that same admitted generation; it changes no persisted
+			// columns, keys, engine or source declaration. In particular, a legacy
+			// cache remains a legacy descriptor: do not mint RuntimeOnly/cache
+			// registration authority or put its repair in the using transaction.
+			restoredSharedCache := sharedQueryCache && existing.schema == db &&
+				db.tables.Get(existing.Name) == existing && existing.PersistencyMode == Cache &&
+				!existing.Ephemeral && !existing.ScopedSchema && existing.relationLifetime == nil &&
+				existing.dataOwner == nil && existing.transitionRelation == nil &&
+				existing.CreatorTxID == "" && existing.CatalogDecisionID == "" && existing.creator.Load() == nil
+			if restoredSharedCache || existing.hasTransientSchemaLifetime(existing) {
+				// Callback effects below retain their own native transaction owner.
 				db.schemalock.Unlock()
 			} else {
 				db.saveLockedAndUnlock(tx, schemaSaveBuffered, existing)
