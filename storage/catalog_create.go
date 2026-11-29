@@ -141,7 +141,7 @@ func nativeCreateTable(a ...scm.Scmer) scm.Scmer {
 			return result
 		}
 		if !tx.hasStatementUndo() {
-			return withSchemaStatement(tx, []*database{db}, func(binding *TxContext) scm.Scmer {
+			return withSchemaStatement(tx, []*database{db}, schemaMutationDefinitions, func(binding *TxContext) scm.Scmer {
 				args := append([]scm.Scmer(nil), a...)
 				for len(args) <= 5 {
 					args = append(args, scm.NewNil())

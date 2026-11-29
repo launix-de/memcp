@@ -1012,7 +1012,7 @@ func Init(en scm.Env) {
 			var mapColumns []string
 			if len(a) >= 10 {
 				mapperSlot = scm.ToInt(a[8])
-				mapColumns = scmerSliceToStrings(a[9].Slice())
+				mapColumns = scmerSliceToStrings(a[9].WithoutSourceInfo().Slice())
 			}
 			var order func(...scm.Scmer) scm.Scmer
 			metadata := ""
@@ -4922,7 +4922,7 @@ func Init(en scm.Env) {
 				return scm.NewBool(true)
 			}
 			finalizeTriggerCompilation(&trigger)
-			return schemaMutation(currentTx, []*table{t}, schemaMutationDefinitions, func(currentTx *TxContext) scm.Scmer {
+			return schemaMutation(currentTx, []*table{t}, schemaMutationTriggerDefinitions, func(currentTx *TxContext) scm.Scmer {
 				defer db.GetWrite(currentTx).Release()
 				t.ddlMu.Lock()
 				defer t.ddlMu.Unlock()
@@ -6364,7 +6364,7 @@ func nativeCreateColumn(a ...scm.Scmer) scm.Scmer {
 	t.requireCatalogDataVisibility(queryTx)
 
 	if !temporary && !t.RuntimeOnly && queryTx != nil && !queryTx.hasStatementUndo() {
-		return withSchemaStatement(queryTx, []*database{t.schema}, func(binding *TxContext) scm.Scmer {
+		return withSchemaStatement(queryTx, []*database{t.schema}, schemaMutationDefinitions, func(binding *TxContext) scm.Scmer {
 			args := append([]scm.Scmer(nil), a...)
 			for len(args) < 8 {
 				args = append(args, scm.NewNil())

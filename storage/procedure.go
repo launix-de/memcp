@@ -167,7 +167,7 @@ func CreateProcedure(schema, name, language, source string, parameters scm.Scmer
 	// Syntax/source compilation runs outside the definition writer; publication
 	// reattests the actual generation under the original transaction afterwards.
 	definition.callable(schema)
-	return withSchemaStatement(tx, []*database{db}, func(tx *TxContext) bool {
+	return withSchemaStatement(tx, []*database{db}, schemaMutationDefinitions, func(tx *TxContext) bool {
 		tx.recordProcedure(db, name)
 		defer db.GetWrite(tx).Release()
 		db.persistenceLifecycle.RLock()
@@ -223,7 +223,7 @@ func DropProcedure(schema, name string, ifexists bool, transactions ...*TxContex
 		schemaAutocommit(func(current *TxContext) { result = DropProcedure(schema, name, ifexists, current) })
 		return result
 	}
-	return withSchemaStatement(tx, []*database{db}, func(tx *TxContext) bool {
+	return withSchemaStatement(tx, []*database{db}, schemaMutationDefinitions, func(tx *TxContext) bool {
 		tx.recordProcedure(db, name)
 		defer db.GetWrite(tx).Release()
 		db.persistenceLifecycle.RLock()

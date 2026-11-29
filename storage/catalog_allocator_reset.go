@@ -60,7 +60,7 @@ func (t *table) resetTableIDs(column, token string, current, next int64, hasNext
 	}
 	t.prepareAllocatorRecovery()
 	if !tx.hasStatementUndo() {
-		return withSchemaStatement(tx, []*database{t.schema}, func(binding *TxContext) bool {
+		return withSchemaStatement(tx, []*database{t.schema}, schemaMutationDefinitions, func(binding *TxContext) bool {
 			return t.resetTableIDs(column, token, current, next, hasNext, binding)
 		})
 	}
