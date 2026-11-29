@@ -99,7 +99,7 @@ func (operation *nativeMutationOperation) rejectStatementCascades(targets []*tab
 		}
 		if current.event == nativeMutationUpdate && current.columns != nil {
 			var before []TriggerDescription
-			if input := operation.invocation.mutationInputFor(current.target); input != nil {
+			if input := mutationTriggerProgramInput(operation.invocation.mutationInputFor(current.target)); input != nil {
 				before = input.beforeUpdate
 			} else {
 				current.target.mu.Lock()

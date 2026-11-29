@@ -1799,10 +1799,11 @@ func (t *storageShard) updateFunctionBatch(idx uint32, withTrigger bool, already
 			break
 		}
 	}
+	programInput := mutationTriggerProgramInput(input)
 	boundUpdateTriggers, boundDeleteTriggers := false, false
-	if input != nil {
-		boundUpdateTriggers = len(input.beforeUpdate) != 0 || len(input.afterUpdate) != 0
-		boundDeleteTriggers = len(input.beforeDelete) != 0 || len(input.afterDelete) != 0
+	if programInput != nil {
+		boundUpdateTriggers = len(programInput.beforeUpdate) != 0 || len(programInput.afterUpdate) != 0
+		boundDeleteTriggers = len(programInput.beforeDelete) != 0 || len(programInput.afterDelete) != 0
 	}
 	initialUniqueGuard := uniqueGuard
 	var originalState *transactionState
@@ -1821,7 +1822,7 @@ func (t *storageShard) updateFunctionBatch(idx uint32, withTrigger bool, already
 			defer leave()
 		}
 		hasUpdateTriggers, hasDeleteTriggers := boundUpdateTriggers, boundDeleteTriggers
-		if input == nil {
+		if programInput == nil {
 			// Legacy raw callbacks can outlive their original scan. Preserve
 			// their existing public-header selection; only bound input is frozen.
 			hasUpdateTriggers = len(t.t.Triggers) != 0
@@ -3152,8 +3153,9 @@ func (t *storageShard) initMapReducer(mr *ShardMapReducer, cols []string, mapRed
 		mr.invClosureFn = make([]*func(uint32, ...scm.Scmer) scm.Scmer, len(cols))
 	}
 	hasDeleteTriggers := false
-	if mr.mutationInput != nil {
-		hasDeleteTriggers = len(mr.mutationInput.afterDelete) != 0
+	programInput := mutationTriggerProgramInput(mr.mutationInput)
+	if programInput != nil {
+		hasDeleteTriggers = len(programInput.afterDelete) != 0
 	} else {
 		for _, tr := range t.t.Triggers {
 			if tr.Timing == AfterDelete {
@@ -4295,8 +4297,8 @@ func (t *storageShard) insertPreparedLocked(columns []string, values [][]scm.Scm
 	input := currentTx.mutationInputFor(t.t)
 	declarations := mutationColumns(t.t, currentTx, input, eventWriter)
 	fireRowTriggers := fireTriggers && len(t.t.Triggers) > 0 && (t.t.statementTriggerEvents.Load() == 0 || t.t.hasNonStatementTriggers.Load())
-	if input != nil {
-		fireRowTriggers = fireTriggers && (len(input.beforeInsert) != 0 || len(input.afterInsert) != 0)
+	if programInput := mutationTriggerProgramInput(input); programInput != nil {
+		fireRowTriggers = fireTriggers && (len(programInput.beforeInsert) != 0 || len(programInput.afterInsert) != 0)
 	}
 	var triggerInsertRows []dataset
 	t.insertDataset(columns, values, onFirstInsertId, validatedSchema, currentTx, nil)

@@ -40,24 +40,35 @@ type nativeMutationInput struct {
 	// A plain producer's runtime header carries no declaration view or row
 	// authority. Native consumers unwrap the identical original executor; only
 	// mapper setup consumes its actual event and targets. No wire encoding.
-	execution      *TxContext
-	targets        []*table
-	target         *table
-	source         *publicCatalogViews
-	creationSource *schemaCreationSource
-	owner          *transactionState
-	event          nativeMutationEvent
-	columns        []*column
-	unique         []uniqueKey
-	foreign        []foreignKey
-	beforeInsert   []TriggerDescription
-	afterInsert    []TriggerDescription
-	beforeUpdate   []TriggerDescription
-	afterUpdate    []TriggerDescription
-	beforeDelete   []TriggerDescription
-	afterDelete    []TriggerDescription
-	memory         *publicCatalogMemory
-	bytes          uint64
+	execution            *TxContext
+	targets              []*table
+	target               *table
+	source               *publicCatalogViews
+	creationSource       *schemaCreationSource
+	liveOrdinaryPrograms bool // cold-attested new ordinary strong-schema role only
+	owner                *transactionState
+	event                nativeMutationEvent
+	columns              []*column
+	unique               []uniqueKey
+	foreign              []foreignKey
+	beforeInsert         []TriggerDescription
+	afterInsert          []TriggerDescription
+	beforeUpdate         []TriggerDescription
+	afterUpdate          []TriggerDescription
+	beforeDelete         []TriggerDescription
+	afterDelete          []TriggerDescription
+	memory               *publicCatalogMemory
+	bytes                uint64
+}
+
+// Only the newly admitted ordinary strong-schema role retains its original
+// live row-program selector. This is NOT a data/declaration input conversion:
+// event, columns, keys, foreign state, lifetime and sinks retain the real input.
+func mutationTriggerProgramInput(input *nativeMutationInput) *nativeMutationInput {
+	if input != nil && input.liveOrdinaryPrograms {
+		return nil
+	}
+	return input
 }
 
 func (*nativeMutationInput) MarshalJSON() ([]byte, error) {
@@ -321,11 +332,35 @@ func (tx *TxContext) catalogCreationRowSource(t *table) bool {
 		t.committedAt(t.schema.catalogView().version) && tx.catalogIntents.Load() != nil
 }
 
+// An ordinary original-T declaration already owns its native endpoint. Bind
+// that SAME strong input to the checked producer's event before exposing sinks.
+// The implicit scalar-append lease is deliberately absent from nativeInputs.
+// This is cold setup/reattestation, never a row-path capability lookup.
+func (tx *TxContext) schemaDeclarationRowSource(t *table) bool {
+	if tx == nil || tx.transactionState == nil || tx.State != TxActive || tx.decisionStarted ||
+		(tx.Mode != TxCursorStability && tx.Mode != TxACID) || tx.remoteObject != nil || tx.remoteInvocation ||
+		tx.coordinator != nil || tx.relationData != nil || !ordinarySchemaSourceTarget(tx.transactionState, t) ||
+		t.retired.Load() || t.schema.tables.Get(t.Name) != t || tx.readySchemaLease(t.schema) == nil {
+		return false
+	}
+	inputs := tx.schemas.nativeInputs.Load()
+	if inputs == nil {
+		return false
+	}
+	lease := (*inputs)[t]
+	owner := &t.writeAdmission
+	owner.mu.Lock()
+	valid := lease != nil && lease.target == t && lease.owner == owner && lease.transaction == tx.transactionState &&
+		lease.declaration && !lease.headerOnly && owner.declaration == tx.transactionState && owner.declarationGuardedInput
+	owner.mu.Unlock()
+	return valid
+}
+
 func (t *table) bindMutationInput(tx *TxContext, source *publicCatalogViews, event nativeMutationEvent) *nativeMutationInput {
 	layout := tx.scopedRelationLayout(t)
 	if source == nil && layout != nil {
 		tx.requireScopedColumnOwner(t)
-	} else if source == nil {
+	} else if source == nil && !tx.schemaDeclarationRowSource(t) {
 		if !tx.catalogCreationRowSource(t) {
 			panic("native mutation input lost its original creation source")
 		}
@@ -336,7 +371,7 @@ func (t *table) bindMutationInput(tx *TxContext, source *publicCatalogViews, eve
 				}
 			}
 		}
-	} else if tx.privateMutationSource(t) != source || source.tables[t] == nil || !source.mutationEventAllowed(t, event) {
+	} else if source != nil && (tx.privateMutationSource(t) != source || source.tables[t] == nil || !source.mutationEventAllowed(t, event)) {
 		panic("native mutation input lost its private declaration source")
 	}
 	operation := tx.mutationOperation
@@ -454,42 +489,48 @@ func (t *table) bindMutationInput(tx *TxContext, source *publicCatalogViews, eve
 			}
 		}
 	}
+	// Preserve old creation-source precedence even if an ordinary endpoint has
+	// both native facts. Scoped/public amendment sources keep their old role.
+	liveOrdinaryPrograms := source == nil && layout == nil && !tx.catalogCreationRowSource(t) && tx.schemaDeclarationRowSource(t)
 	input := &nativeMutationInput{target: t, source: source, creationSource: tx.schemas.creationSource.Load(), owner: tx.transactionState, event: event,
-		columns: selected.metadata.columnNames.declarations, unique: keys, foreign: foreign}
-	profile := nativeTriggerProfileFor(tx)
-	input.beforeInsert = t.GetTriggers(BeforeInsert, retired, profile, input)
-	input.afterInsert = t.GetTriggers(AfterInsert, retired, profile, input)
-	input.beforeUpdate = t.GetTriggers(BeforeUpdate, retired, profile, input)
-	input.afterUpdate = t.GetTriggers(AfterUpdate, retired, profile, input)
-	if event == nativeMutationDelete {
-		input.beforeDelete = t.GetTriggers(BeforeDelete, retired, profile, input)
-		input.afterDelete = t.GetTriggers(AfterDelete, retired, profile, input)
-	}
-	for _, program := range addedPrograms {
-		switch program.Timing {
-		case BeforeInsert:
-			input.beforeInsert = append(input.beforeInsert, program)
-		case AfterInsert:
-			input.afterInsert = append(input.afterInsert, program)
-		case BeforeUpdate:
-			input.beforeUpdate = append(input.beforeUpdate, program)
-		case AfterUpdate:
-			input.afterUpdate = append(input.afterUpdate, program)
-		case BeforeDelete:
-			if event == nativeMutationDelete {
-				input.beforeDelete = append(input.beforeDelete, program)
+		columns: selected.metadata.columnNames.declarations, unique: keys, foreign: foreign, liveOrdinaryPrograms: liveOrdinaryPrograms}
+	if mutationTriggerProgramInput(input) != nil {
+		profile := nativeTriggerProfileFor(tx)
+		input.beforeInsert = t.GetTriggers(BeforeInsert, retired, profile, input)
+		input.afterInsert = t.GetTriggers(AfterInsert, retired, profile, input)
+		input.beforeUpdate = t.GetTriggers(BeforeUpdate, retired, profile, input)
+		input.afterUpdate = t.GetTriggers(AfterUpdate, retired, profile, input)
+		if event == nativeMutationDelete {
+			input.beforeDelete = t.GetTriggers(BeforeDelete, retired, profile, input)
+			input.afterDelete = t.GetTriggers(AfterDelete, retired, profile, input)
+		}
+		for _, program := range addedPrograms {
+			switch program.Timing {
+			case BeforeInsert:
+				input.beforeInsert = append(input.beforeInsert, program)
+			case AfterInsert:
+				input.afterInsert = append(input.afterInsert, program)
+			case BeforeUpdate:
+				input.beforeUpdate = append(input.beforeUpdate, program)
+			case AfterUpdate:
+				input.afterUpdate = append(input.afterUpdate, program)
+			case BeforeDelete:
+				if event == nativeMutationDelete {
+					input.beforeDelete = append(input.beforeDelete, program)
+				}
+			case AfterDelete:
+				if event == nativeMutationDelete {
+					input.afterDelete = append(input.afterDelete, program)
+				}
 			}
-		case AfterDelete:
-			if event == nativeMutationDelete {
-				input.afterDelete = append(input.afterDelete, program)
+		}
+		if len(addedPrograms) != 0 {
+			for _, programs := range [][]TriggerDescription{input.beforeInsert, input.afterInsert, input.beforeUpdate, input.afterUpdate, input.beforeDelete, input.afterDelete} {
+				sort.SliceStable(programs, func(i, j int) bool { return programs[i].Priority < programs[j].Priority })
 			}
 		}
 	}
-	if len(addedPrograms) != 0 {
-		for _, programs := range [][]TriggerDescription{input.beforeInsert, input.afterInsert, input.beforeUpdate, input.afterUpdate, input.beforeDelete, input.afterDelete} {
-			sort.SliceStable(programs, func(i, j int) bool { return programs[i].Priority < programs[j].Priority })
-		}
-	}
+
 	if source == nil && layout != nil {
 		// The same scoped header selected before program preparation must still
 		// belong to this original caller and its actual retained endpoint lease.
@@ -514,7 +555,7 @@ func (t *table) bindMutationInput(tx *TxContext, source *publicCatalogViews, eve
 			// Pending CHECK flags are native typed state on THIS original
 			// schema journal. Compare exact recipe pointers/Boolean fields,
 			// never scalar equality or identity of an ephemeral SHOW overlay.
-			if !tx.catalogCreationRowSource(t) || creationBase == nil || current == nil ||
+			if (!tx.catalogCreationRowSource(t) && !tx.schemaDeclarationRowSource(t)) || creationBase == nil || current == nil ||
 				current.metadata.columnNames != selected.metadata.columnNames || !maps.Equal(creationChecks, tx.schemaCheckStates(t)) {
 				panic("private declaration input changed while preparing its programs")
 			}
@@ -545,10 +586,10 @@ func (input *nativeMutationInput) release() {
 }
 
 func (t *table) mutationTriggers(timing TriggerTiming, input *nativeMutationInput, tx *TxContext) []TriggerDescription {
-	if input != nil {
-		if input.target != t {
-			panic("native mutation input belongs to another target")
-		}
+	if input != nil && input.target != t {
+		panic("native mutation input belongs to another target")
+	}
+	if input = mutationTriggerProgramInput(input); input != nil {
 		switch timing {
 		case BeforeInsert:
 			return input.beforeInsert
