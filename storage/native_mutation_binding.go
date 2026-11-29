@@ -46,7 +46,7 @@ type nativeMutationBindingAttempt struct {
 // This is an existing session's recovery marker, not an outcome classification.
 // Only the attempt that owns the SAME executor slot may preserve it. The busy
 // error stays a pre-decision conflict and is returned unchanged on success.
-func (tx *TxContext) withMutationDecision(operation string, body func(*TxContext) error) error {
+func (tx *TxContext) withMutationDecision(operation string, body func(*TxContext, *nativeFinalization) error) error {
 	attempt, err := tx.acquireMutationDecisionAttempt(operation)
 	if err != nil {
 		return err
@@ -226,16 +226,18 @@ func (tx *TxContext) beginMutationBindingAttempt(operation string) (*nativeMutat
 // runDecision owns failure-prefix unwind, even if the finalizer body panics.
 // The attempt never resolves executor.transactionState as its decision owner.
 // The initial/unpublished nil-state reset has no previous native finalizer.
-func (attempt *nativeMutationBindingAttempt) runDecision(body func(*TxContext) error) error {
+func (attempt *nativeMutationBindingAttempt) runDecision(body func(*TxContext, *nativeFinalization) error) error {
 	if attempt.busy {
 		panic("busy native binding cannot enter a decision")
 	}
+	var finalization *nativeFinalization
 	if attempt.state != nil {
 		attempt.state.finalizationMu.Lock()
 		defer attempt.state.finalizationMu.Unlock()
+		finalization = &nativeFinalization{state: attempt.state}
 	}
 	defer attempt.finish()
-	return body(attempt.decision)
+	return body(attempt.decision, finalization)
 }
 
 // finish runs while the OLD finalizer is still owned. A failed pre-decision

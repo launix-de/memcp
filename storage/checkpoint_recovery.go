@@ -16,10 +16,24 @@ type checkpointRecoveryCell struct {
 }
 type checkpointRecoveryProjection map[uint32]checkpointRecoveryCell
 
+// A native finalizer lends only its already-held SAME decision mutex. Tokens
+// are constructed inside the three actual finalizationMu holders and passed
+// synchronously through commit/schema preparation/rebuild. They are never
+// installed on a transaction, serialized, or inferred from active state/TryLock.
+type nativeFinalization struct {
+	state *transactionState
+}
+
+func (finalization *nativeFinalization) require(state *transactionState) {
+	if finalization == nil || state == nil || finalization.state != state {
+		panic("checkpoint rebuild lost its original native finalizer")
+	}
+}
+
 // Caller holds source.mu. A decision owns finalizationMu before shard locks;
 // never wait in the reverse order. Failed TryLock paths release every borrowed
 // ancestor/decision before returning a wait to run outside source.mu.
-func (source *storageShard) captureCheckpointRecoveryLocked() (checkpointRecoveryProjection, func()) {
+func (source *storageShard) captureCheckpointRecoveryLocked(finalization *nativeFinalization) (checkpointRecoveryProjection, func()) {
 	if source.t.PersistencyMode != Safe && source.t.PersistencyMode != Logged {
 		return nil, nil
 	}
@@ -69,10 +83,15 @@ func (source *storageShard) captureCheckpointRecoveryLocked() (checkpointRecover
 				// Admission is per actual database and required durability, not
 				// the transaction-wide decision bit. A later database or SAFE
 				// checkpoint must reserve its own coordinator authority too.
-				state.finalizationMu.Lock()
-				defer state.finalizationMu.Unlock()
+				if finalization == nil || finalization.state != state {
+					state.finalizationMu.Lock()
+					defer state.finalizationMu.Unlock()
+				}
 				state.reserveCheckpointDatabase(db, durable)
 			}
+		}
+		if finalization != nil && finalization.state == state {
+			continue // already owned by the actual enclosing native finalizer
 		}
 		if !state.finalizationMu.TryLock() {
 			release()

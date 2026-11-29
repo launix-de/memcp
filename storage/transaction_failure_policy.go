@@ -104,7 +104,7 @@ func (tx *TxContext) chooseFailureDisposition(policy scm.Scmer, transactionID, g
 		}
 		return false, false
 	}
-	err = attempt.runDecision(func(owner *TxContext) error {
+	err = attempt.runDecision(func(owner *TxContext, _ *nativeFinalization) error {
 		if owner == nil || owner.ID != transactionID || owner.decisionPending() {
 			return nil
 		}
