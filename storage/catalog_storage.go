@@ -578,7 +578,7 @@ func readCatalogRootMember(data []byte) json.RawMessage {
 
 // loadCatalogDocument reads db's catalog shards named by root and returns
 // the equivalent schema document. They become the committed generation.
-func (db *database) loadCatalogDocument(root *catalogRoot, snapshot bool) (document []byte, err error) {
+func (db *database) loadCatalogDocument(root *catalogRoot, snapshot bool, publication catalogNamespacePublication) (document []byte, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("%v", r)
@@ -587,14 +587,18 @@ func (db *database) loadCatalogDocument(root *catalogRoot, snapshot bool) (docum
 	systemSchema()
 	revision := root.Revision
 	db.catalog.revision.Store(&revision)
-	db.restoreCatalogRoutes(root)
+	if publication == catalogNamespaceCurrent {
+		db.restoreCatalogRoutes(root)
+	}
 	var rows catalogRows
-	var committed [catalogRelationCount]*storageShard
-	var fingerprints [catalogRelationCount][32]byte
+	var live, committed [catalogRelationCount]*storageShard
+	var fingerprints, committedFP [catalogRelationCount][32]byte
 	for i := range catalogRelations {
 		relation := catalogRelationID(i)
 		if root.Version < 6 && relation >= catalogChecks {
-			committed[i] = newCatalogShard(db, relation, nil)
+			// This relation does not exist in the accepted predecessor root.
+			// Its constructor-private RAM rows are not a committed file owner.
+			live[i] = newCatalogShard(db, relation, nil)
 			fingerprints[i] = catalogFingerprint(relation, nil)
 			continue
 		}
@@ -619,7 +623,9 @@ func (db *database) loadCatalogDocument(root *catalogRoot, snapshot bool) (docum
 				return nil, fmt.Errorf("catalog relation %s holds rows of database %s", catalogRelations[i].name, scm.String(row[0]))
 			}
 		}
+		live[i] = committed[i]
 		fingerprints[i] = catalogFingerprint(relation, rows[i])
+		committedFP[i] = fingerprints[i]
 	}
 	if len(rows[catalogDatabases]) != 1 {
 		return nil, fmt.Errorf("catalog of %s lacks its database declaration", db.Name)
@@ -636,15 +642,18 @@ func (db *database) loadCatalogDocument(root *catalogRoot, snapshot bool) (docum
 	document = catalogDocumentFromRows(db.Name, &rows)
 	if snapshot {
 		for _, shard := range committed {
-			shard.catalogPrivate.Store(false) // published reads still require native MOSI rights
+			if shard != nil {
+				shard.catalogPrivate.Store(false) // persisted reads still require native MOSI rights
+			}
 		}
 	}
 	db.catalogMu.Lock()
 	db.catalog.committed = committed
-	db.catalog.committedFP = fingerprints
-	db.catalog.live = committed
+	db.catalog.committedFP = committedFP
+	db.catalog.live = live
 	db.catalog.liveFP = fingerprints
-	publishCatalogShards(db.Name, &committed)
+	db.catalog.forwards = root.Forwards
+	db.catalog.rootReady.Store(true)
 	db.catalogMu.Unlock()
 	return document, nil
 }
@@ -817,10 +826,109 @@ func newCatalogShard(db *database, relation catalogRelationID, rows [][]scm.Scme
 	return shard
 }
 
+// catalogNamespacePublication describes only publication of a loaded namespace.
+// It never selects persisted-row read authority (catalogSnapshot owns that).
+type catalogNamespacePublication uint8
+
+const (
+	catalogNamespacePrivate catalogNamespacePublication = iota
+	catalogNamespaceCurrent
+)
+
+// composeLegacyCatalogSnapshot is used only after the exclusive loader has
+// decoded and recovered a rootless accepted document. It owns no published
+// generation and does not turn the new RAM rows into a durable checkpoint.
+func (db *database) composeLegacyCatalogSnapshot(rows *catalogRows) {
+	if db.catalog.rootReady.Load() {
+		panic("legacy catalog composition already has an admitted root")
+	}
+	var live [catalogRelationCount]*storageShard
+	var fingerprints [catalogRelationCount][32]byte
+	for i := range catalogRelations {
+		if db.catalog.live[i] != nil || db.catalog.committed[i] != nil {
+			panic("legacy catalog composition already has a native generation")
+		}
+		for _, row := range rows[i] {
+			if len(row) != len(catalogRelations[i].columns()) || !row[0].IsString() || row[0].String() != db.Name {
+				panic("legacy catalog composition lost its admitted tenant rows")
+			}
+		}
+		live[i] = newCatalogShard(db, catalogRelationID(i), rows[i])
+		fingerprints[i] = catalogFingerprint(catalogRelationID(i), rows[i])
+	}
+	if len(rows[catalogDatabases]) != 1 {
+		panic("legacy catalog composition lacks its database declaration")
+	}
+	db.catalog.live, db.catalog.liveFP = live, fingerprints
+	revision := catalogDefinitionRevision(rows)
+	db.catalog.revision.Store(&revision)
+	db.catalog.liveVersion.Add(1)
+}
+
+// Only the actual accepted namespace owner may expose a completed load.
+// Persisted native descriptors keep their existing MOSI/read authority; only
+// new constructor-private RAM generations require their first declaration.
+func (db *database) publishInitializedCatalog(root *catalogRoot, adopted []*table) func() {
+	if GetDatabase(db.Name) != db {
+		panic("catalog publication lost its actual tenant namespace")
+	}
+	for i, shard := range db.catalog.live {
+		if shard == nil || shard.catalogOwner != db.Name || shard.t != systemSchemaTables[i] || shard.catalogHome == nil {
+			panic("catalog publication lost its initialized native generation")
+		}
+	}
+	if root != nil {
+		db.restoreCatalogRoutes(root)
+	}
+	for i, shard := range db.catalog.live {
+		if db.catalog.committed[i] == nil {
+			// Absence in the accepted checkpoint identifies RAM constructor
+			// state, not a durable UUID inferred from flags or forwarding.
+			if shard.catalogPrivate.Load() {
+				if shard.coherence.Load() != nil {
+					panic("catalog publication lost its uncommitted constructor")
+				}
+				declareCatalogShard(shard)
+			} else {
+				// Re-publication may retain the same already admitted RAM cut.
+				// Attest its actual published pointer instead of minting rights.
+				topology := systemSchemaTables[i].activeTopology()
+				position := catalogPartitionIndex(topology.dimensions[0], scm.NewString(db.Name))
+				if topology.shards[position] != shard {
+					panic("catalog publication lost its admitted RAM generation")
+				}
+			}
+		}
+	}
+	publishCatalogShards(db.Name, &db.catalog.live)
+	// Registration may run cache eviction. The accepted caller invokes this
+	// completion only after releasing schema ownership, never for a private
+	// replacement or for a retained table's discarded replacement clone.
+	return func() {
+		if GetDatabase(db.Name) != db {
+			return
+		}
+		seen := make(map[*table]bool, len(adopted))
+		for _, table := range adopted {
+			if table == nil || seen[table] {
+				continue
+			}
+			seen[table] = true
+			if table.schema == db && db.tables.Get(table.Name) == table && table.isEphemeralQueryTable() {
+				registerCreatedTable(table)
+			}
+		}
+	}
+}
+
 // editCatalogLocked atomically applies definition edits through the native
 // transaction owner. It never rebuilds definitions from the runtime directory.
 // The caller owns schemalock.
 func (db *database) editCatalogLocked(tx *TxContext, rows *catalogRows, relations uint16, tableOwners []string) bool {
+	// A stale/private descriptor must not create or publish tenant partitions.
+	if GetDatabase(db.Name) != db {
+		panic("catalog edit lost its actual tenant relation generation")
+	}
 	owned := tx == nil
 	if owned {
 		tx = NewTxContext(TxACID)
@@ -1640,7 +1748,7 @@ func (db *database) bootstrapCatalog(document []byte) {
 			for i, relation := range catalogRelations {
 				if root.Version < 6 && i >= int(catalogChecks) {
 					shard := newCatalogShard(db, catalogRelationID(i), nil)
-					db.catalog.live[i], db.catalog.committed[i] = shard, shard
+					db.catalog.live[i], db.catalog.committed[i] = shard, nil // no predecessor root/file owns this optional relation
 					continue
 				}
 				id, err := uuid.Parse(root.Shards[relation.name])
@@ -1654,7 +1762,9 @@ func (db *database) bootstrapCatalog(document []byte) {
 				shard := loadDiskShard(db, home, catalogRelationID(i), id, root.Version, false)
 				db.catalog.live[i], db.catalog.committed[i] = shard, shard
 			}
-			publishCatalogShards(db.Name, &db.catalog.live)
+			// Only root-backed stubs exist before the complete loader accepts
+			// new optional RAM relations at its publication boundary.
+			publishCatalogShards(db.Name, &db.catalog.committed)
 			return
 		}
 		if len(data) == 0 {
