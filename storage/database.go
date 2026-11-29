@@ -1138,12 +1138,24 @@ func (db *database) saveLockedAndUnlock(tx *TxContext, mode schemaSaveMode, prop
 
 // ensureLoaded loads schema.json into the database struct exactly once.
 func (db *database) ensureLoaded() {
-	db.loadOnce.Do(func() { db.initializeSchemaSnapshot(nil, false) })
+	db.loadOnce.Do(func() {
+		publication := catalogNamespacePrivate
+		if GetDatabase(db.Name) == db {
+			publication = catalogNamespaceCurrent
+		}
+		db.initializeSchemaSnapshot(nil, false, publication)
+	})
 }
 
 // initializeSchemaSnapshot owns the unpublished database behind loadOnce.
 // A non-nil document is an accepted peer handover; nil opens the local anchor.
-func (db *database) initializeSchemaSnapshot(document []byte, catalogSnapshot bool) []byte {
+func (db *database) initializeSchemaSnapshot(document []byte, catalogSnapshot bool, publication catalogNamespacePublication) []byte {
+	if publication != catalogNamespacePrivate && publication != catalogNamespaceCurrent {
+		panic("unknown catalog namespace publication purpose")
+	}
+	if publication == catalogNamespaceCurrent && GetDatabase(db.Name) != db {
+		panic("catalog load lost its actual tenant namespace")
+	}
 	db.initializeTransactionLog()
 	if db.srState != COLD {
 		return nil
@@ -1162,12 +1174,12 @@ func (db *database) initializeSchemaSnapshot(document []byte, catalogSnapshot bo
 	}
 	root := readCatalogRoot(raw)
 	if root != nil {
-		if catalogSnapshot {
+		if catalogSnapshot || publication == catalogNamespacePrivate {
 			db.catalogBootstrap.Do(func() {})
 		} else {
 			db.bootstrapCatalog(raw)
 		}
-		loaded, err := db.loadCatalogDocument(root, catalogSnapshot)
+		loaded, err := db.loadCatalogDocument(root, catalogSnapshot, publication)
 		if err != nil {
 			panic(fmt.Errorf("authoritative catalog of database %s is unreadable: %w", db.Name, err))
 		}
@@ -1207,14 +1219,19 @@ func (db *database) initializeSchemaSnapshot(document []byte, catalogSnapshot bo
 		db.catalogBootstrap.Do(func() {})
 		systemSchema()
 		rows := catalogRowsFromDocument(recovered)
-		db.editCatalogLocked(nil, &rows, catalogAllRelations, nil)
+		if root == nil {
+			db.composeLegacyCatalogSnapshot(&rows)
+		} else {
+			// Rooted recovered private edits still require their real accepted
+			// checkpoint/authority owner. Keep the strict editor refusal until
+			// that route is ported; never publish foreign RAM generations.
+			db.editCatalogLocked(nil, &rows, catalogAllRelations, nil)
+		}
 		raw = catalogDocumentFromRows(db.Name, &rows)
 	}
 	db.srState = SHARED
-	for _, t := range db.tables.GetAll() {
-		if t.isEphemeralQueryTable() {
-			registerCreatedTable(t)
-		}
+	if publication == catalogNamespaceCurrent {
+		db.publishInitializedCatalog(root, db.tables.GetAll())()
 	}
 	return raw
 }
