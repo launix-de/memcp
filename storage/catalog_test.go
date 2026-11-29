@@ -1364,7 +1364,7 @@ func TestCatalogEditsFollowOriginalTransaction(t *testing.T) {
 						t.Fatalf("savepoint restored wrong definitions: %q, %d rows", got, len(own[catalogColumns]))
 					}
 					_, ownData := catalogShardRecords(tx, tbl.ActiveShards()[0], []string{"id", "payload"}, nil)
-					wantData := [][]scm.Scmer{{scm.NewInt(1), scm.NewString("row-00000000")}, {scm.NewInt(2), scm.NewString("before-ddl")}}
+					wantData := [][]scm.Scmer{{scm.NewInt(1), scm.NewString("row-00000001")}, {scm.NewInt(2), scm.NewString("before-ddl")}}
 					if !reflect.DeepEqual(ownData, wantData) {
 						t.Fatalf("savepoint lost original data journal: %v", ownData)
 					}
@@ -1661,7 +1661,7 @@ func TestSchemaProjectionFollowsOriginalTransaction(t *testing.T) {
 						t.Fatal("ADD did not create the original transaction's definition")
 					}
 					_, own := catalogShardRecords(tx, tbl.ActiveShards()[0], []string{"id", "payload", "added"}, nil)
-					wantOwn := [][]scm.Scmer{{scm.NewInt(1), scm.NewString("row-00000000"), scm.NewInt(7)}, {scm.NewInt(2), scm.NewString("prior-dml"), scm.NewInt(7)}}
+					wantOwn := [][]scm.Scmer{{scm.NewInt(1), scm.NewString("row-00000001"), scm.NewInt(7)}, {scm.NewInt(2), scm.NewString("prior-dml"), scm.NewInt(7)}}
 					if !reflect.DeepEqual(own, wantOwn) {
 						t.Fatalf("data did not use its effective definition: %v", own)
 					}
@@ -1763,7 +1763,7 @@ func TestSchemaTransactionSurvivesPhysicalShardGrowth(t *testing.T) {
 					for i, row := range rows {
 						payload := "after-ddl"
 						if i == 0 {
-							payload = "row-00000000"
+							payload = "row-00000001"
 						} else if i == 1 {
 							payload = "before-ddl"
 						}
@@ -1856,7 +1856,7 @@ func TestSchemaNamespaceFollowsOriginalTransaction(t *testing.T) {
 									t.Fatalf("missing admitted relation %s after transaction/restart", name)
 								}
 								_, rows := catalogShardRecords(nil, relation.ActiveShards()[0], []string{"id", "payload"}, nil)
-								want := [][]scm.Scmer{{scm.NewInt(1), scm.NewString("row-00000000")}}
+								want := [][]scm.Scmer{{scm.NewInt(1), scm.NewString("row-00000001")}}
 								if commit {
 									want = append(want, []scm.Scmer{scm.NewInt(2), scm.NewString("before-ddl")})
 								}
@@ -1910,7 +1910,7 @@ func TestSchemaEngineFollowsOriginalTransaction(t *testing.T) {
 						wantMode, count = change[1], 2
 					}
 					_, live := catalogShardRecords(nil, tbl.ActiveShards()[0], []string{"id", "payload"}, nil)
-					want := [][]scm.Scmer{{scm.NewInt(1), scm.NewString("row-00000000")}}
+					want := [][]scm.Scmer{{scm.NewInt(1), scm.NewString("row-00000001")}}
 					if commit {
 						want = append(want, []scm.Scmer{scm.NewInt(2), scm.NewString("prior-dml")})
 					}
@@ -3088,7 +3088,7 @@ func TestSchemaRenameRefusesExactNameKeepsIdentityAndAllowsCaseChange(t *testing
 		return result
 	}
 	before := rows()
-	if len(before) != 1 || !scm.Equal(scm.NewSlice(before[0]), scm.NewSlice([]scm.Scmer{scm.NewInt(1), scm.NewString("row-00000000")})) {
+	if len(before) != 1 || !scm.Equal(scm.NewSlice(before[0]), scm.NewSlice([]scm.Scmer{scm.NewInt(1), scm.NewString("row-00000001")})) {
 		t.Fatalf("fixture rows are incomplete: %v", before)
 	}
 	var refusal any
@@ -3164,7 +3164,7 @@ func TestCursorStabilityRequestFailureReleasesSchemasBeforeSlotReset(t *testing.
 			if len(target.Columns) != 2 || target.Columns[1].Comment != "" {
 				t.Fatal("CS abort retained private schema declarations")
 			}
-			assertSchemaCompositionRows(t, target, nil, []string{"id", "payload"}, [][]scm.Scmer{{scm.NewInt(1), scm.NewString("row-00000000")}})
+			assertSchemaCompositionRows(t, target, nil, []string{"id", "payload"}, [][]scm.Scmer{{scm.NewInt(1), scm.NewString("row-00000001")}})
 			if !db.definitionMu.TryLock() {
 				t.Fatal("failed request leaked a definition reader/writer")
 			}
@@ -3183,7 +3183,7 @@ func TestCursorStabilityRequestFailureReleasesSchemasBeforeSlotReset(t *testing.
 				successor.schemas.leases.Load() != nil || len(target.Columns) != 3 || target.Columns[2].displayName() != "after_failure" {
 				t.Fatal("same frontend slot did not release/reset/commit its exact successor")
 			}
-			assertSchemaCompositionRows(t, target, nil, []string{"id", "payload", "after_failure"}, [][]scm.Scmer{{scm.NewInt(1), scm.NewString("row-00000000"), scm.NewNil()}})
+			assertSchemaCompositionRows(t, target, nil, []string{"id", "payload", "after_failure"}, [][]scm.Scmer{{scm.NewInt(1), scm.NewString("row-00000001"), scm.NewNil()}})
 		})
 	}
 }
