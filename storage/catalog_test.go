@@ -2719,7 +2719,7 @@ func TestCatalogWalSurvivesRestartAndDecisionCompaction(t *testing.T) {
 			cold.ensureLoaded()
 		}()
 		loaded := cold.GetTable(tbl.Name)
-		comment := scm.Apply(loaded.ShowColumn("payload", false), scm.NewString("Comment"))
+		comment := scm.Apply(loaded.ShowColumn("payload", false, nil), scm.NewString("Comment"))
 		if !scm.Equal(comment, scm.NewString("durable catalog WAL")) {
 			t.Fatal("cold catalog lost its accepted metadata")
 		}
@@ -3639,7 +3639,7 @@ func catalogPublicComputedCleanupFixture(t *testing.T, suffix string, crossSchem
 		}
 	})
 	target.AddTrigger(TriggerDescription{Name: "custom_public_drop_observer", Timing: AfterDropTable,
-		Func: buildFKProc(scm.NewSlice([]scm.Scmer{scm.NewSymbol(marker), scm.NewSymbol("tx")}))})
+		Func: buildFKProc(scm.NewSlice([]scm.Scmer{scm.NewSymbol(string(marker)), scm.NewSymbol("tx")}))})
 	return target, source, cleanup, calls
 }
 

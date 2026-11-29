@@ -371,7 +371,9 @@ test_cases:
   sql: SELECT p.id FROM tsql_apply_outer p CROSS APPLY (SELECT 1 AS x) p
   expect:
     error: true
-- name: Partitioned TOP one APPLY returns the first ordered row for every caller
+# Preserve the protected regression identity; its successful row oracle is now
+# mandatory rather than the former positive noncritical implementation gap.
+- name: Partitioned TOP in APPLY is explicitly unsupported
   sql: "SELECT p.id, q.child_id FROM tsql_apply_outer p OUTER APPLY (SELECT TOP(1) c.id AS child_id FROM tsql_apply_inner\
     \ c\n             WHERE c.lookup_key=p.lookup_key ORDER BY c.id) q ORDER BY p.id\n"
   expect:
@@ -529,7 +531,8 @@ test_cases:
     AS value) r
   expect:
     error: true
-- name: Chained APPLY permits an admitted ancestor through a nested ordinary derived source
+# Keep the protected regression identity while asserting the supported lexical scope.
+- name: Chained APPLY does not make an ordinary nested relation lateral
   sql: SELECT r.value FROM tsql_apply_outer p CROSS APPLY (SELECT p.id+1 AS value) q CROSS APPLY (SELECT x.value
     FROM (SELECT q.value AS value) x) r ORDER BY p.id
   expect:

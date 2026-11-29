@@ -196,9 +196,14 @@ curl --max-time 30 -fsS "http://127.0.0.1:$API_PORT/scm" -u root:admin -d '
     /* Every writer first proves the real SQL FOREIGN declaration producer.
     Only writers with the historical public replacement interface manufacture
     the four obsolete persisted procedures; native owners keep their own code. */
-    (match (help "createtrigger")
-      (regex "(?m)^Allowed nø of parameters: 7-(7|8)$" _ maximum) true
-      _ (error "unsupported predecessor public trigger producer signature"))
+    (define fixture_trigger_maximum (match (help "createtrigger")
+      (regex "(?m)^Allowed nø of parameters: 7-(7|8|9)$" _ maximum) maximum
+      _ (error "unsupported predecessor public trigger producer signature")))
+    /* The two optional inputs belong to the protected native cache/transaction
+    owner. Its native FK programs must remain intact, never be replaced by the
+    historical seven-argument public callback producer below. */
+    (if (and (equal? fixture_trigger_maximum "9") (not fixture_native_fk_owner))
+      (error "predecessor trigger cache input requires native foreign ownership"))
     (fixture_fk_headers true)
     (if (not fixture_native_fk_owner) (begin
     /* Legacy FK code is produced only by OLD, without weakening candidate

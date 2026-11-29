@@ -295,7 +295,7 @@ func replicaSchemaDeclarations(data []byte, restricted bool) ([]byte, error) {
 	}
 	for name, raw := range db.Tables {
 		var metadata struct {
-			Name            string
+			Name            json.RawMessage
 			PersistencyMode PersistencyMode
 			Columns         []json.RawMessage
 			Triggers        []json.RawMessage
@@ -303,7 +303,11 @@ func replicaSchemaDeclarations(data []byte, restricted bool) ([]byte, error) {
 		if err := json.Unmarshal(raw, &metadata); err != nil {
 			return nil, err
 		}
-		if metadata.Name != name {
+		binding, err := decodeTableNameBinding(metadata.Name)
+		if err != nil {
+			return nil, err
+		}
+		if binding.Storage != name {
 			return nil, fmt.Errorf("replicated table identity mismatch")
 		}
 		if strings.HasPrefix(name, ".") && metadata.PersistencyMode == Cache {

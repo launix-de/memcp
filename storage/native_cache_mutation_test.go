@@ -24,11 +24,11 @@ func cacheMutationFixture(t *testing.T, foreign bool) (*table, *table) {
 		CreateDatabase(db, false)
 		t.Cleanup(func() { databases.Remove(db) })
 	}
-	source, _ := CreateTable("gcdb", "cache_source", Memory, false)
-	target, _ := CreateTable(db, ".derived_input", Cache, false)
+	source, _ := CreateTable(nil, "gcdb", "cache_source", Memory, false)
+	target, _ := CreateTable(nil, db, ".derived_input", Cache, false)
 	for _, table := range []*table{source, target} {
-		table.CreateColumn("id", "INT", nil, nil)
-		table.CreateColumn("value", "INT", nil, nil)
+		table.CreateColumn(nil, "id", "INT", nil, nil)
+		table.CreateColumn(nil, "value", "INT", nil, nil)
 		table.Insert([]string{"id", "value"}, [][]scm.Scmer{
 			{scm.NewInt(1), scm.NewInt(10)}, {scm.NewInt(2), scm.NewInt(20)},
 		}, nil, scm.NewNil(), false, nil)
@@ -109,9 +109,9 @@ func TestCacheMutationDoesNotAuthorizeUnrelatedSibling(t *testing.T) {
 			registerNativeCacheMutationTrigger(source, target, "first_legitimate_cache", cacheMutationMirror(t, target, nil))
 			other := target
 			if public {
-				other, _ = CreateTable(target.schema.Name, "public_target", Memory, false)
-				other.CreateColumn("id", "INT", nil, nil)
-				other.CreateColumn("value", "INT", nil, nil)
+				other, _ = CreateTable(nil, target.schema.Name, "public_target", Memory, false)
+				other.CreateColumn(nil, "id", "INT", nil, nil)
+				other.CreateColumn(nil, "value", "INT", nil, nil)
 				other.Insert([]string{"id", "value"}, [][]scm.Scmer{{scm.NewInt(1), scm.NewInt(10)}, {scm.NewInt(2), scm.NewInt(20)}}, nil, scm.NewNil(), false, nil)
 			}
 			// Same physical cache was already legitimately admitted above. A
@@ -168,7 +168,7 @@ func TestCacheMutationPublishesPinnedTargetAndRestoresInert(t *testing.T) {
 	if !keytableCleanup(target, nil) || len(source.Triggers) != 0 {
 		t.Fatal("eviction left active callbacks referring to the missing target")
 	}
-	replacement, _ := CreateTable(target.schema.Name, target.Name, Cache, false)
+	replacement, _ := CreateTable(nil, target.schema.Name, target.Name, Cache, false)
 	registerCacheMutationTrigger(source, replacement, "native_cache_restore", buildFKProc(scm.NewBool(true)))
 	if source.Triggers[0].cacheTarget != replacement || source.Triggers[0].cacheTarget == target {
 		t.Fatal("same-name recreation reused the old physical target")
