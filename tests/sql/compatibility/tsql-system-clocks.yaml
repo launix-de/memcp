@@ -219,7 +219,7 @@ test_cases:
     - true
 - name: Real TDS clocks satisfy independent native bounds and preserve temporal transport types
   critical: true
-  max_time: 10
+  max_time: 5
   setup: &id001
   - sql: DELETE FROM tsql_system_clock_bounds
   - scm: |-
@@ -272,7 +272,7 @@ test_cases:
           type: DATETIME2
 - name: A real private transaction reads fresh local action then rolls back exact full state
   critical: true
-  max_time: 10
+  max_time: 5
   setup: *id001
   tds:
     statements:
