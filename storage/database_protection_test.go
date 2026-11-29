@@ -419,18 +419,25 @@ func TestORCSelfTriggersRestoreWithoutRewritingUserCode(t *testing.T) {
 	db.Name = "restore_orc_metadata"
 	db.tables = NonLockingReadMap.NewReadMap[string, *table]()
 	legacy := scm.NewSymbol("obsolete_generation_attested_code")
-	owner := &table{schema: db, Name: "items", Columns: []*column{{Name: "running", OrcSortCols: []string{"id"}}}, Triggers: []TriggerDescription{
-		{Name: ".orc:items:running|AFTER UPDATE", IsSystem: true, Timing: AfterUpdate, Func: legacy},
+	col := &column{Name: "running", OrcSortCols: []string{"id"}, OrcMapReduceFn: lambdaAst([]string{"acc", "set", "value"}, scm.NewSymbol("acc"))}
+	owner := &table{schema: db, Name: "items", Columns: []*column{col}}
+	oldTarget := scm.NewSlice([]scm.Scmer{scm.NewSymbol("table"), scm.NewString(db.Name), scm.NewBool(false), scm.NewString(owner.Name), scm.NewBool(false)})
+	owner.Triggers = []TriggerDescription{
+		{Name: ".orc:items:running|AFTER UPDATE", IsSystem: true, Timing: AfterUpdate, Priority: 100, Func: buildFKProc(owner.orcInvalidationTriggerBodyForTarget(col.Name, col, AfterUpdate, oldTarget))},
 		{Name: "user_update", Timing: AfterUpdate, Func: legacy},
-	}}
+	}
+	retained := owner.Triggers[0].Func
 	db.tables.Set(owner.Name, owner)
 	rebuildORCSelfTriggersAfterLoad(db)
 	generated, user := 0, 0
 	for _, trigger := range owner.Triggers {
 		if trigger.IsSystem && strings.HasPrefix(trigger.Name, ".orc:") {
 			generated++
-			if trigger.Func == legacy {
-				t.Fatal("obsolete generated code survived")
+			if trigger.nativeRecipe == nil || trigger.nativeGeneratedBinding != nil {
+				t.Fatal("self declaration lost native recipe or retained an invocation")
+			}
+			if trigger.Timing == AfterUpdate && trigger.Func != retained {
+				t.Fatal("strict decoder replaced retained native codec")
 			}
 		} else if trigger.Name == "user_update" && trigger.Func == legacy {
 			user++
@@ -439,4 +446,7 @@ func TestORCSelfTriggersRestoreWithoutRewritingUserCode(t *testing.T) {
 	if generated != 3 || user != 1 {
 		t.Fatalf("self invalidation=%d user code=%d", generated, user)
 	}
+	owner.Triggers[0].Func = legacy
+	owner.Triggers[0].nativeRecipe = nil
+	generatedExpectRefusal(t, "unsupported persisted native ORC", func() { rebuildORCSelfTriggersAfterLoad(db) })
 }

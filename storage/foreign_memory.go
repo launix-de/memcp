@@ -176,6 +176,9 @@ func (t *table) refreshTriggerMemoryLocked() {
 		} else {
 			row = true
 		}
+		if trigger.nativeRecipe != nil {
+			bytes += trigger.nativeRecipe.bytes
+		}
 		if trigger.initialFKFootprint != nil {
 			bytes += trigger.initialFKFootprint.bytes
 		}

@@ -273,6 +273,16 @@ func (g *schemaMemoryGraph) projection(p schemaProjection, containers bool) {
 		g.text(trigger.Source)
 		g.text(trigger.Language)
 		g.strings(trigger.StatementEvents, true)
+		if recipe := trigger.nativeRecipe; recipe != nil {
+			g.object(unsafe.Pointer(recipe), schemaMemoryDefinition, uint(unsafe.Sizeof(*recipe)))
+			g.value(recipe.body)
+			g.value(recipe.template)
+			g.value(recipe.vectorTemplate)
+			schemaMemoryVectorOf(g, recipe.sites)
+			for _, path := range recipe.sites {
+				schemaMemoryVectorOf(g, path)
+			}
+		}
 		if trigger.initialFKFootprint != nil {
 			bytes := trigger.initialFKFootprint.bytes
 			if bytes >= uint(len(trigger.Name)) {
@@ -422,7 +432,7 @@ func (g *schemaMemoryGraph) merge(other *schemaMemoryGraph) {
 // Runtime caches retain their independent current publication until eviction.
 // These are the same derived headers omitted by the authoritative catalog writer.
 func schemaRuntimeTrigger(header TriggerDescription) bool {
-	return header.cacheTarget != nil || header.Acquire != nil || restoredTriggerRequiresRuntimeTarget(header.Name) || header.needsRegeneration
+	return header.cacheTarget != nil || header.Acquire != nil || restoredTriggerRequiresRuntimeTarget(header.Name) || header.needsRegeneration || header.nativeRecipe.runtimeOnly()
 }
 func schemaLogicalColumns(columns []*column) []*column {
 	result := make([]*column, 0, len(columns))
