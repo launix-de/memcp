@@ -655,7 +655,7 @@ column, including ordinary siblings of a generated column. */
 (define tsql_add_columns (lambda (database name columns tx session) (begin
 	/* Allocation is inert: no clock is sampled while checking any sibling.
 	Empty or nullable-without-VALUES history need not request it at all. */
-	(define clock (once (lambda () (now))))
+	(define clock (once (lambda () (convert_tz (now) "UTC" "SYSTEM"))))
 	(define marked (tsql_validate_row_guid_definitions columns))
 	/* Resolve all declaration/default profiles before any column publication. */
 	(if (find columns (lambda (column) (begin
