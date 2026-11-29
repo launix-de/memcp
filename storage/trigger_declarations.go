@@ -286,7 +286,7 @@ func compileSystemTriggerRemovals(removals []systemTriggerRemoval) scm.Scmer {
 	return buildFKProc(scm.NewSlice(calls))
 }
 
-// Read the two finite native cleanup formats. Some historical runtime caches
+// Read the finite native cleanup formats. Some historical runtime caches
 // intentionally persisted no value recipe, so their closed cleanup procedure
 // is the only remaining ownership record. This reader never executes, rewrites
 // or recursively walks arbitrary code/data. Its caller proves the actual
@@ -322,7 +322,12 @@ func readSystemTriggerRemovals(value scm.Scmer) ([]systemTriggerRemoval, bool) {
 		}
 		parts := call.Slice()
 		kind := ""
-		if len(parts) == 4 && callHeadIs(parts[0], "droptrigger") && parts[3].IsBool() && parts[3].Bool() {
+		// The loader ports the old three-argument DROP to the SAME four-slot
+		// trigger's actual transaction before a later checkpoint. Both stored
+		// forms name only these literal removals; a computed/foreign argument
+		// is not that closed predecessor contract.
+		legacyDrop := len(parts) == 4 || len(parts) == 5 && parts[4].WithoutSourceInfo().SymbolEquals("tx")
+		if legacyDrop && callHeadIs(parts[0], "droptrigger") && parts[3].IsBool() && parts[3].Bool() {
 			kind = "legacy-public-drop"
 		} else if len(parts) == 3 && callHeadIs(parts[0], "remove_system_trigger") {
 			kind = "native-system-remove"
