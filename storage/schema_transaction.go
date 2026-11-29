@@ -664,9 +664,10 @@ func (tx *TxContext) schemaWriters() []*database {
 	return result
 }
 
-func (tx *TxContext) prepareSchemaCommit() {
+func (tx *TxContext) prepareSchemaCommit(finalization *nativeFinalization) {
+	finalization.require(tx.transactionState)
 	tx.requireSchemaChecksReady()
-	tx.prepareSchemaEngineChanges()
+	tx.prepareSchemaEngineChanges(finalization)
 	tables := make(map[*database][]*table)
 	seen := make(map[*table]bool)
 	add := func(t *table) {
@@ -802,7 +803,8 @@ func (tx *TxContext) ownsSchemaMaintenance(t *table) bool {
 // All statements keep using their original physical transaction journals.
 // Build a persistent successor only after the script has finished its DML;
 // native commit then forwards the original decision to that successor.
-func (tx *TxContext) prepareSchemaEngineChanges() {
+func (tx *TxContext) prepareSchemaEngineChanges(finalization *nativeFinalization) {
+	finalization.require(tx.transactionState)
 	tx.schemas.mu.Lock()
 	changes := append([]schemaProjection(nil), tx.schemas.undo...)
 	tx.schemas.mu.Unlock()
@@ -818,7 +820,7 @@ func (tx *TxContext) prepareSchemaEngineChanges() {
 		}
 		shards := append([]*storageShard(nil), t.ActiveShards()...)
 		for i, shard := range shards {
-			shards[i] = shard.rebuild(true)
+			shards[i] = shard.rebuild(true, shardRebuildOptions{finalization: finalization})
 		}
 		t.mu.Lock()
 		if t.ShardMode == ShardModePartition {

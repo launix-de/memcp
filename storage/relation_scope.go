@@ -324,12 +324,12 @@ func closeSessionResources(session scm.Scmer) {
 		}
 		tx.queryMu.Lock()
 		defer tx.queryMu.Unlock()
-		if err := attempt.runDecision(func(decision *TxContext) error {
+		if err := attempt.runDecision(func(decision *TxContext, finalization *nativeFinalization) error {
 			if decision.decisionPending() {
 				if decision.sessionClose == nil {
 					decision.sessionClose = &transactionSessionClose{executor: tx, session: session}
 				}
-				return decision.commit()
+				return decision.commit(finalization)
 			}
 			if decision.sessionClose != nil {
 				return decision.finishResourceCommit(nil)
