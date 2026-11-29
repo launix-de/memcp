@@ -28,7 +28,7 @@ type catalogForeignDropAmendment struct {
 }
 
 func (tx *TxContext) dropCatalogForeign(child *table, name string) bool {
-	tx.readSchema(child.schema)
+	tx.readSchema(child.schema, schemaReadDefinitions, nil)
 	var selected *foreignKey
 	for _, fk := range child.Foreign {
 		if fk.Tbl1 == child.Name && strings.EqualFold(fk.Id, name) {
@@ -46,7 +46,7 @@ func (tx *TxContext) dropCatalogForeign(child *table, name string) bool {
 	if parent == nil {
 		panic("foreign removal predecessor endpoint is missing")
 	}
-	return schemaMutation(tx, foreignEndpointTables(child, parent), schemaMutationTriggerDefinitions, func(tx *TxContext) bool {
+	return schemaMutation(tx, foreignEndpointTables(child, parent), schemaMutationSystemPrograms, func(tx *TxContext) bool {
 		db := child.schema
 		tx.requireDeclarationEndpoint(child, maintenanceAlter)
 		tx.requireDeclarationEndpoint(parent, maintenanceAlter)

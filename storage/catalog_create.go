@@ -122,7 +122,7 @@ func nativeCreateTable(a ...scm.Scmer) scm.Scmer {
 	if sharedQueryCache {
 		db.GetRead(tx).Release()
 	} else {
-		tx.readSchema(db)
+		tx.readSchema(db, schemaReadDefinitions, nil)
 	}
 	if !runtimeOnly && tx != nil {
 		defer tx.refreshSchemaMemory()

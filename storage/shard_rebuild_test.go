@@ -597,6 +597,19 @@ func TestNonForcedDatabaseRebuildKeepsTransactionLogForColdShards(t *testing.T) 
 	db.Name = "ttxlogcold"
 	db.persistence = engine
 	db.srState = COLD
+	// Database rebuild checkpoints schema; this is a real registered restart,
+	// not the separate read-only cold snapshot profile.
+	previous := databases.Set(db.Name, db)
+	defer func() {
+		databases.Set(db.Name, previous)
+		if previous != nil {
+			publishCatalogShards(db.Name, &previous.catalog.live)
+		}
+		db.closeTransactionLog()
+	}()
+	if previous != source {
+		t.Fatal("cold rebuild did not replace its exact original registered owner")
+	}
 	db.ensureLoaded()
 	loaded := db.GetTable("items")
 	if loaded == nil {

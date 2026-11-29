@@ -717,3 +717,9 @@ func (db *database) admitNativeMaintenance() (release func()) {
 		_ = operation.Close()
 	}
 }
+
+func (owner *tableWriteAdmission) hasForeignDeclaration(original *transactionState) bool {
+	owner.mu.Lock()
+	defer owner.mu.Unlock()
+	return owner.declaration != nil && owner.declaration != original
+}

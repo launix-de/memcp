@@ -406,7 +406,7 @@ func createStatementTrigger(t *table, name string, timing TriggerTiming, languag
 			return createStatementTrigger(t, name, timing, language, source, events, replace, mustExist, current)
 		})
 	}
-	t.NativeIdentity(tx)
+	t.NativeIdentity(tx, schemaReadDefinitions, nil)
 	tx.requireDeclarationEndpoint(t, maintenanceAlter)
 	header := TriggerDescription{Name: name, Timing: timing, Language: language, Source: source, StatementEvents: events}
 	if err := validateStatementTrigger(header); err != nil {
@@ -432,7 +432,7 @@ func dropStatementTrigger(db *database, name string, ignore bool, tx *TxContext)
 		schemaAutocommit(func(current *TxContext) { result = dropStatementTrigger(db, name, ignore, current) })
 		return result
 	}
-	tx.readSchema(db)
+	tx.readSchema(db, schemaReadDefinitions, nil)
 	db.GetRead(tx)
 	db.ensureLoaded()
 	for _, t := range db.tables.GetAll() {
@@ -469,7 +469,7 @@ func setStatementTriggersEnabled(t *table, names []string, enabled bool, tx *TxC
 			return setStatementTriggersEnabled(t, names, enabled, current)
 		})
 	}
-	t.NativeIdentity(tx)
+	t.NativeIdentity(tx, schemaReadDefinitions, nil)
 	tx.requireDeclarationEndpoint(t, maintenanceAlter)
 	t.mu.Lock()
 	headers := t.visibleTriggerDescriptionsLocked(tx)

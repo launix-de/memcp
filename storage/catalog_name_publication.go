@@ -4,6 +4,7 @@ SPDX-License-Identifier: GPL-3.0-or-later */
 package storage
 
 import (
+	"github.com/launix-de/memcp/scm"
 	"maps"
 	"sort"
 	"unsafe"
@@ -18,20 +19,7 @@ func (changes *publicCatalogChanges) acquireNameLeases(tx *TxContext, t *table) 
 	if current == nil {
 		current = observed
 	}
-	endpoints := map[*table]bool{t: true}
-	for _, row := range current.nativeConstraints().Slice()[3].Slice() {
-		name := foreignMetadataValue(row, "OtherTable").String()
-		other := changes.db.tables.Get(name)
-		if other == nil {
-			panic("name publication lost its foreign endpoint")
-		}
-		endpoints[other] = true
-	}
-	tables := make([]*table, 0, len(endpoints))
-	for endpoint := range endpoints {
-		tables = append(tables, endpoint)
-	}
-	sort.Slice(tables, func(i, j int) bool { return tables[i].Name < tables[j].Name })
+	tables := nativeDeclarationEndpointTables(changes.db, t, current)
 	var finishes []func(bool)
 	complete := false
 	defer func() {
@@ -131,4 +119,91 @@ func (db *database) publishLoadedNameMetadata() {
 		t.showColumnsSnapshot.Store(snapshot)
 		t.publishPlannerStatsToken()
 	}
+}
+
+func nativeDeclarationEndpointTables(db *database, t *table, current *tableShowColumnsSnapshot) []*table {
+	endpoints := map[*table]bool{t: true}
+	for _, row := range current.nativeConstraints().Slice()[3].Slice() {
+		name := foreignMetadataValue(row, "OtherTable").String()
+		other := db.tables.Get(name)
+		if other == nil {
+			panic("name publication lost its foreign endpoint")
+		}
+		endpoints[other] = true
+	}
+	tables := make([]*table, 0, len(endpoints))
+	for endpoint := range endpoints {
+		tables = append(tables, endpoint)
+	}
+	sort.Slice(tables, func(i, j int) bool { return tables[i].Name < tables[j].Name })
+	return tables
+}
+
+func newNativeDeclarationIntent(db *database, target *table, snapshot *tableShowColumnsSnapshot) *nativeDeclarationIntent {
+	return &nativeDeclarationIntent{db: db, target: target, declarations: snapshot.metadata.declarations,
+		endpoints: nativeDeclarationEndpointTables(db, target, snapshot)}
+}
+
+func (intent *nativeDeclarationIntent) refusePending(tx *TxContext) {
+	intent.requireCurrent(tx, intent.target)
+	var original *transactionState
+	if tx != nil {
+		original = tx.transactionState
+	}
+	conflict := false
+	for _, endpoint := range intent.endpoints {
+		conflict = endpoint.writeAdmission.hasForeignDeclaration(original) || conflict
+	}
+	intent.requireCurrent(tx, intent.target)
+	if conflict {
+		panic("native declaration conflict: table has a pending declaration; retry maintenance")
+	}
+}
+
+func (db *database) refusePendingDropDeclaration(tx *TxContext, name string) *nativeDeclarationIntent {
+	cut := db.catalogView()
+	target := cut.exact[name]
+	if target == nil || target.RuntimeOnly || target.Ephemeral || target.ScopedSchema ||
+		GetDatabase(db.Name) != db || db.tables.Get(target.Name) != target || target.retired.Load() ||
+		!target.visibleIn(tx, cut.version) {
+		return nil
+	}
+	observed := target.catalogVisibleMetadata()
+	if observed == nil || observed.metadata == nil {
+		return nil
+	}
+	intent := newNativeDeclarationIntent(db, target, observed)
+	if db.catalogView() != cut {
+		return nil
+	}
+	intent.refusePending(tx)
+	return intent
+}
+
+func (intent *nativeDeclarationIntent) requireCurrent(tx *TxContext, selected *table) {
+	db, target := intent.db, intent.target
+	if selected != target || GetDatabase(db.Name) != db || target.schema != db ||
+		db.tables.Get(target.Name) != target || target.retired.Load() || target.RuntimeOnly || target.Ephemeral || target.ScopedSchema {
+		panic("table DROP declaration intent belongs to another native generation")
+	}
+	if !target.visibleIn(tx, db.catalogView().version) {
+		panic("table DROP declaration intent is not visible to its original transaction")
+	}
+	current := target.catalogVisibleMetadata()
+	if current == nil || current.metadata == nil || current.metadata.declarations != intent.declarations {
+		panic("table DROP dependency declaration changed during admission")
+	}
+	for _, endpoint := range intent.endpoints {
+		if endpoint.schema != db || db.tables.Get(endpoint.Name) != endpoint || endpoint.retired.Load() ||
+			!endpoint.visibleIn(tx, db.catalogView().version) {
+			panic("table DROP dependency endpoint changed during admission")
+		}
+	}
+}
+
+type nativeDeclarationIntent struct {
+	db           *database
+	target       *table
+	declarations scm.Scmer
+	endpoints    []*table
 }
