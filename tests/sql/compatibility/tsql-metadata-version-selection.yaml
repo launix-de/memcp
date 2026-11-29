@@ -1,0 +1,90 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  description: Metadata-gated version selection with dynamic ordered output, TDS and
+    original transaction visibility; generic synthetic input
+  requires_tds: true
+setup:
+- sql: DROP TABLE IF EXISTS dbo.login_ordered_probe
+- sql: |-
+    CREATE TABLE dbo.login_ordered_probe(id INT PRIMARY KEY,build_number INT,update_flag INT,version_label NVARCHAR(20))
+- scm: |-
+    (begin (define target (table "memcp-tests" false "login_ordered_probe" false nil)) (insert target (list "id" "build_number" "update_flag" "version_label") (produceN 4096 (lambda (id) (list id id 0 (concat "v" id)))) (list) nil false nil nil) true)
+test_cases:
+- name: Dynamic ordered assignment binds OUTPUT through the TDS request
+  tds:
+    statements:
+    - sql: |-
+        DECLARE @n INT; DECLARE @q NVARCHAR(MAX)=N'SELECT TOP 1 @n=update_flag FROM dbo.login_ordered_probe ORDER BY build_number DESC'; EXEC sp_executesql @q,N'@n INT OUTPUT',@n OUTPUT; SELECT @n AS update_flag
+      expect:
+        rows: 1
+        data:
+        - update_flag: 0
+- name: Metadata gated TDS version selection reads the actual last row
+  tds:
+    statements:
+    - sql: |-
+        IF EXISTS(SELECT 1 FROM sys.columns WHERE name=N'update_flag' AND object_id=OBJECT_ID(N'dbo.login_ordered_probe')) BEGIN DECLARE @n INT; DECLARE @q NVARCHAR(MAX)=N'SELECT TOP 1 @n=update_flag FROM dbo.login_ordered_probe ORDER BY build_number DESC'; EXEC sp_executesql @q,N'@n INT OUTPUT',@n OUTPUT;  SELECT CASE(@n) WHEN 1 THEN N'' ELSE(SELECT TOP 1 version_label FROM dbo.login_ordered_probe ORDER BY build_number DESC) END AS version_label END ELSE SELECT N'' AS version_label
+      expect:
+        rows: 1
+        data:
+        - version_label: v4095
+- name: Original transaction preserves the metadata and ordered output bindings
+  tds:
+    statements:
+    - sql: BEGIN TRANSACTION
+    - sql: |-
+        IF EXISTS(SELECT 1 FROM sys.columns WHERE name=N'update_flag' AND object_id=OBJECT_ID(N'dbo.login_ordered_probe')) BEGIN DECLARE @n INT; DECLARE @q NVARCHAR(MAX)=N'SELECT TOP 1 @n=update_flag FROM dbo.login_ordered_probe ORDER BY build_number DESC'; EXEC sp_executesql @q,N'@n INT OUTPUT',@n OUTPUT;  SELECT CASE(@n) WHEN 1 THEN N'' ELSE(SELECT TOP 1 version_label FROM dbo.login_ordered_probe ORDER BY build_number DESC) END AS version_label END ELSE SELECT N'' AS version_label
+      expect:
+        rows: 1
+        data:
+        - version_label: v4095
+    - sql: ROLLBACK TRANSACTION
+- name: Missing version column takes the metadata absence branch
+  sql: |-
+    IF EXISTS(SELECT 1 FROM sys.columns WHERE name=N'absent_login_column' AND object_id=OBJECT_ID(N'dbo.login_ordered_probe')) BEGIN DECLARE @n INT; DECLARE @q NVARCHAR(MAX)=N'SELECT TOP 1 @n=update_flag FROM dbo.login_ordered_probe ORDER BY build_number DESC'; EXEC sp_executesql @q,N'@n INT OUTPUT',@n OUTPUT;  SELECT CASE(@n) WHEN 1 THEN N'' ELSE(SELECT TOP 1 version_label FROM dbo.login_ordered_probe ORDER BY build_number DESC) END AS version_label END ELSE SELECT N'' AS version_label
+  expect:
+    rows: 1
+    data:
+    - version_label: ''
+- name: The selected update flag chooses the empty version branch without stale output
+  tds:
+    statements:
+    - sql: BEGIN TRANSACTION
+    - sql: UPDATE dbo.login_ordered_probe SET update_flag=1 WHERE id=4095
+      expect:
+        affected_rows: 1
+    - sql: |-
+        IF EXISTS(SELECT 1 FROM sys.columns WHERE name=N'update_flag' AND object_id=OBJECT_ID(N'dbo.login_ordered_probe')) BEGIN DECLARE @n INT; DECLARE @q NVARCHAR(MAX)=N'SELECT TOP 1 @n=update_flag FROM dbo.login_ordered_probe ORDER BY build_number DESC'; EXEC sp_executesql @q,N'@n INT OUTPUT',@n OUTPUT;  SELECT CASE(@n) WHEN 1 THEN N'' ELSE(SELECT TOP 1 version_label FROM dbo.login_ordered_probe ORDER BY build_number DESC) END AS version_label END ELSE SELECT N'' AS version_label
+      expect:
+        rows: 1
+        data:
+        - version_label: ''
+    - sql: ROLLBACK TRANSACTION
+    - sql: SELECT update_flag FROM dbo.login_ordered_probe WHERE id=4095
+      expect:
+        rows: 1
+        data:
+        - update_flag: 0
+- name: An empty version history retains SQL NULL for the scalar ordered lookup
+  tds:
+    statements:
+    - sql: BEGIN TRANSACTION
+    - sql: DELETE FROM dbo.login_ordered_probe
+      expect:
+        affected_rows: 4096
+    - sql: |-
+        IF EXISTS(SELECT 1 FROM sys.columns WHERE name=N'update_flag' AND object_id=OBJECT_ID(N'dbo.login_ordered_probe')) BEGIN DECLARE @n INT; DECLARE @q NVARCHAR(MAX)=N'SELECT TOP 1 @n=update_flag FROM dbo.login_ordered_probe ORDER BY build_number DESC'; EXEC sp_executesql @q,N'@n INT OUTPUT',@n OUTPUT;  SELECT CASE(@n) WHEN 1 THEN N'' ELSE(SELECT TOP 1 version_label FROM dbo.login_ordered_probe ORDER BY build_number DESC) END AS version_label END ELSE SELECT N'' AS version_label
+      expect:
+        rows: 1
+        data:
+        - version_label: null
+    - sql: ROLLBACK TRANSACTION
+    - sql: SELECT COUNT(*) AS row_count FROM dbo.login_ordered_probe
+      expect:
+        rows: 1
+        data:
+        - row_count: 4096
+cleanup:
+- sql: DROP TABLE IF EXISTS dbo.login_ordered_probe
