@@ -2576,7 +2576,7 @@ and https://dbfiddle.uk/kZI_FQER. The explicit CAST decoder is unchanged. */
 		(coalesceNil (find tsql_bit_integer_types
 			(lambda (candidate) (has? types candidate)) nil) "INT")))
 	(define result_type (if (equal? type "NULL") "INT"
-		(and (not binary) (equal? type "BIT") (not (equal? operation "not"))) "TINYINT" type))
+		(and (not binary) (equal? type "BIT") (not (equal? operation "not")) (has? types "NULL")) "TINYINT" type))
 	(define contract (tsql_bit_contract result_type))
 	(define mask (cadr contract))
 	(define sign (nth contract 2))
@@ -2595,7 +2595,7 @@ and https://dbfiddle.uk/kZI_FQER. The explicit CAST decoder is unchanged. */
 		(begin
 			(define raw (cons (match operation "and" (quote bit_and) "or" (quote bit_or)
 				"xor" (quote bit_xor) "not" (quote bit_not)) formulas))
-			(if (and binary (equal? result_type "BIT")) (list tsql_bit_result_boolean raw)
+			(if (equal? result_type "BIT") (list tsql_bit_result_boolean raw)
 				(equal? result_type "BIGINT") raw
 				(list (if binary tsql_bit_normalize (quote tsql_bit_normalize)) raw mask sign)))))
 	(sql_info formula result_type nil)))))
