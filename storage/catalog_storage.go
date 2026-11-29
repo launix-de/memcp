@@ -289,7 +289,7 @@ func catalogLegacyFieldSource(relation, name string, version int) (string, bool)
 			return "", true
 		}
 	case "columns":
-		return "", name == "default_deferred" || name == "declaration_properties"
+		return "", name == "default_deferred" || name == "declaration_properties" || name == "scmer_value_version"
 	case "foreign_keys":
 		return "", name == "untrusted" || name == "disabled"
 	case "triggers":

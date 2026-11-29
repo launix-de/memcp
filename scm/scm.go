@@ -1578,9 +1578,16 @@ func init() {
 				ctx.EnsureDesc(&d16)
 				ctx.EmitGoCallVoid(jitGoABI_fde46183d4299e59, []JITValueDesc{d11, d16})
 				ctx.ReclaimUntrackedRegs()
-				ctx.EnsureDesc(&d11)
-				d17 := d11
+				ctx.ReclaimUntrackedRegs()
+				d17 := JITValueDesc{Loc: LocImm, Type: tagNil, Imm: NewNil()}
 				_ = d17
+				ctx.EnsureDesc(&d11)
+				ctx.EnsureDesc(&d17)
+				ctx.EmitGoCallVoid(jitGoABI_4e1b6ecdcacaf59d, []JITValueDesc{d11, d17})
+				ctx.ReclaimUntrackedRegs()
+				ctx.EnsureDesc(&d11)
+				d18 := d11
+				_ = d18
 				ctx.StabilizeDescForControlFlow(&d11)
 				bbpos_2_0 := int32(-1)
 				_ = bbpos_2_0
@@ -1592,36 +1599,36 @@ func init() {
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				if d17.Loc == LocRegPair || d17.Loc == LocStackPair || d17.Loc == LocRegTriple || d17.Loc == LocStackTriple {
+				if d18.Loc == LocRegPair || d18.Loc == LocStackPair || d18.Loc == LocRegTriple || d18.Loc == LocStackTriple {
 					panic("jit: generic call arg expects 1-word value")
 				}
-				d18 := ctx.EmitGoCallScalar(jitGoABI_751bf088537a5f21, []JITValueDesc{d17}, 1)
-				d18.NoHeapPointer = true
-				ctx.BindReg(d18.Reg, &d18)
+				d19 := ctx.EmitGoCallScalar(jitGoABI_751bf088537a5f21, []JITValueDesc{d18}, 1)
+				d19.NoHeapPointer = true
+				ctx.BindReg(d19.Reg, &d19)
 				ctx.ReclaimUntrackedRegs()
-				ctx.EnsureDesc(&d18)
+				ctx.EnsureDesc(&d19)
 				ctx.ReclaimUntrackedRegs()
-				ctx.EnsureDesc(&d18)
-				var d19 JITValueDesc
-				if d18.Loc == LocImm {
-					d19 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(uint64(d18.Imm.Int()) != uint64(0x0))}
+				ctx.EnsureDesc(&d19)
+				var d20 JITValueDesc
+				if d19.Loc == LocImm {
+					d20 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(uint64(d19.Imm.Int()) != uint64(0x0))}
 				} else {
 					r1 := ctx.AllocReg()
-					ctx.EmitCmpRegImm32(d18.Reg, 0)
-					d19 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r1, Condition: CondNotEqual}
-					ctx.BindReg(r1, &d19)
+					ctx.EmitCmpRegImm32(d19.Reg, 0)
+					d20 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r1, Condition: CondNotEqual}
+					ctx.BindReg(r1, &d20)
 				}
-				ctx.FreeDesc(&d18)
+				ctx.FreeDesc(&d19)
 				ctx.ReclaimUntrackedRegs()
-				d20 := d19
-				ctx.SyncDesc(&d20)
-				if d20.Loc != LocImm && d20.Loc != LocFlags {
+				d21 := d20
+				ctx.SyncDesc(&d21)
+				if d21.Loc != LocImm && d21.Loc != LocFlags {
 					panic("jit: fused If condition is neither LocImm nor LocFlags")
 				}
 				lbl31 := ctx.ReserveLabel()
 				lbl32 := ctx.ReserveLabel()
-				if d20.Loc == LocImm {
-					if d20.Imm.Bool() {
+				if d21.Loc == LocImm {
+					if d21.Imm.Bool() {
 						ctx.MarkLabel(lbl31)
 						ctx.EmitJmp(lbl6)
 					} else {
@@ -1630,9 +1637,9 @@ func init() {
 						ctx.EmitJmp(lbl5)
 					}
 				} else {
-					ctx.EmitJump(d20.Condition, lbl31)
+					ctx.EmitJump(d21.Condition, lbl31)
 					ctx.EmitJmp(lbl32)
-					ctx.FreeDesc(&d19)
+					ctx.FreeDesc(&d20)
 					ctx.MarkLabel(lbl31)
 					ctx.EmitJmp(lbl6)
 					ctx.MarkLabel(lbl32)
@@ -1649,18 +1656,18 @@ func init() {
 				d6 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(32)}
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				d21 := JITValueDesc{Loc: LocStack, Type: JITTypeUnknown, StackOff: int32(phiBase3) + int32(0)}
-				ctx.StabilizeDescForControlFlow(&d21)
+				d22 := JITValueDesc{Loc: LocStack, Type: JITTypeUnknown, StackOff: int32(phiBase3) + int32(0)}
+				ctx.StabilizeDescForControlFlow(&d22)
 				ctx.ReclaimUntrackedRegs()
-				d22 := d21
-				ctx.EnsureDesc(&d22)
-				if d22.Loc != LocImm && d22.Loc != LocReg {
+				d23 := d22
+				ctx.EnsureDesc(&d23)
+				if d23.Loc != LocImm && d23.Loc != LocReg {
 					panic("jit: If condition is neither LocImm nor LocReg")
 				}
 				lbl33 := ctx.ReserveLabel()
 				lbl34 := ctx.ReserveLabel()
-				if d22.Loc == LocImm {
-					if d22.Imm.Bool() {
+				if d23.Loc == LocImm {
+					if d23.Imm.Bool() {
 						ctx.MarkLabel(lbl33)
 						ctx.EmitJmp(lbl7)
 					} else {
@@ -1668,7 +1675,7 @@ func init() {
 						ctx.EmitJmp(lbl8)
 					}
 				} else {
-					ctx.EmitCmpRegImm32(d22.Reg, 0)
+					ctx.EmitCmpRegImm32(d23.Reg, 0)
 					ctx.EmitJump(CondNotEqual, lbl33)
 					ctx.EmitJmp(lbl34)
 					ctx.MarkLabel(lbl33)
@@ -1681,54 +1688,54 @@ func init() {
 				ctx.ResolveFixups()
 				d1 = inlineHome2
 				d11 = inlineHome12
-				d21 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
+				d22 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
 				d5 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(16)}
 				d6 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(32)}
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				var d23 JITValueDesc
+				var d24 JITValueDesc
 				ctx.EnsureDesc(&d11)
 				if d11.Loc == LocImm {
 					fieldAddr := uintptr(d11.Imm.Int()) + 40
 					r2 := ctx.AllocReg()
 					ctx.EmitMovRegMem64(r2, fieldAddr)
-					d23 = JITValueDesc{Loc: LocReg, Reg: r2}
-					ctx.BindReg(r2, &d23)
+					d24 = JITValueDesc{Loc: LocReg, Reg: r2}
+					ctx.BindReg(r2, &d24)
 				} else {
 					off := int32(40)
 					baseReg := d11.Reg
 					r3 := ctx.AllocRegExcept(baseReg)
 					ctx.EmitMovRegMem(r3, baseReg, off)
-					d23 = JITValueDesc{Loc: LocReg, Reg: r3}
-					ctx.BindReg(r3, &d23)
+					d24 = JITValueDesc{Loc: LocReg, Reg: r3}
+					ctx.BindReg(r3, &d24)
 				}
 				ctx.ReclaimUntrackedRegs()
-				ctx.EnsureDesc(&d23)
-				var d24 JITValueDesc
-				if d23.Loc == LocImm {
-					d24 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d23.Imm.IsNil() == true)}
+				ctx.EnsureDesc(&d24)
+				var d25 JITValueDesc
+				if d24.Loc == LocImm {
+					d25 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d24.Imm.IsNil() == true)}
 				} else {
-					ctx.EnsureDesc(&d23)
-					if d23.Loc != LocReg && d23.Loc != LocRegPair && d23.Loc != LocRegTriple {
+					ctx.EnsureDesc(&d24)
+					if d24.Loc != LocReg && d24.Loc != LocRegPair && d24.Loc != LocRegTriple {
 						panic("jit: nil comparison requires a register value")
 					}
 					r4 := ctx.AllocReg()
-					ctx.EmitCmpRegImm32(d23.Reg, 0)
-					d24 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r4, Condition: CondEqual}
-					ctx.BindReg(r4, &d24)
+					ctx.EmitCmpRegImm32(d24.Reg, 0)
+					d25 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r4, Condition: CondEqual}
+					ctx.BindReg(r4, &d25)
 				}
-				ctx.FreeDesc(&d23)
+				ctx.FreeDesc(&d24)
 				ctx.ReclaimUntrackedRegs()
-				d25 := d24
-				ctx.SyncDesc(&d25)
-				if d25.Loc != LocImm && d25.Loc != LocFlags {
+				d26 := d25
+				ctx.SyncDesc(&d26)
+				if d26.Loc != LocImm && d26.Loc != LocFlags {
 					panic("jit: fused If condition is neither LocImm nor LocFlags")
 				}
 				lbl35 := ctx.ReserveLabel()
 				lbl36 := ctx.ReserveLabel()
-				if d25.Loc == LocImm {
-					if d25.Imm.Bool() {
+				if d26.Loc == LocImm {
+					if d26.Imm.Bool() {
 						ctx.MarkLabel(lbl35)
 						ctx.EmitJmp(lbl14)
 					} else {
@@ -1736,9 +1743,9 @@ func init() {
 						ctx.EmitJmp(lbl16)
 					}
 				} else {
-					ctx.EmitJump(d25.Condition, lbl35)
+					ctx.EmitJump(d26.Condition, lbl35)
 					ctx.EmitJmp(lbl36)
-					ctx.FreeDesc(&d24)
+					ctx.FreeDesc(&d25)
 					ctx.MarkLabel(lbl35)
 					ctx.EmitJmp(lbl14)
 					ctx.MarkLabel(lbl36)
@@ -1749,68 +1756,68 @@ func init() {
 				ctx.ResolveFixups()
 				d1 = inlineHome2
 				d11 = inlineHome12
-				d21 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
+				d22 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
 				d5 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(16)}
 				d6 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(32)}
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				var d26 JITValueDesc
+				var d27 JITValueDesc
 				ctx.EnsureDesc(&d11)
 				if d11.Loc == LocImm {
 					fieldAddr := uintptr(d11.Imm.Int()) + 40
 					r5 := ctx.AllocReg()
 					ctx.EmitMovRegMem64(r5, fieldAddr)
-					d26 = JITValueDesc{Loc: LocReg, Reg: r5}
-					ctx.BindReg(r5, &d26)
+					d27 = JITValueDesc{Loc: LocReg, Reg: r5}
+					ctx.BindReg(r5, &d27)
 				} else {
 					off := int32(40)
 					baseReg := d11.Reg
 					r6 := ctx.AllocRegExcept(baseReg)
 					ctx.EmitMovRegMem(r6, baseReg, off)
-					d26 = JITValueDesc{Loc: LocReg, Reg: r6}
-					ctx.BindReg(r6, &d26)
+					d27 = JITValueDesc{Loc: LocReg, Reg: r6}
+					ctx.BindReg(r6, &d27)
 				}
 				ctx.ReclaimUntrackedRegs()
-				ctx.EnsureDesc(&d26)
-				d28 := JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(uintptr(unsafe.Pointer(&Globalenv)))), NoHeapPointer: true, Rooted: true}
-				ctx.EnsureDescsTogether(&d26, &d28)
-				var d27 JITValueDesc
-				if d26.Loc == LocImm && d28.Loc == LocImm {
-					d27 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d26.Imm.Int() == d28.Imm.Int())}
-				} else if d28.Loc == LocImm {
+				ctx.EnsureDesc(&d27)
+				d29 := JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(uintptr(unsafe.Pointer(&Globalenv)))), NoHeapPointer: true, Rooted: true}
+				ctx.EnsureDescsTogether(&d27, &d29)
+				var d28 JITValueDesc
+				if d27.Loc == LocImm && d29.Loc == LocImm {
+					d28 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d27.Imm.Int() == d29.Imm.Int())}
+				} else if d29.Loc == LocImm {
 					r7 := ctx.AllocReg()
-					if d28.Imm.Int() >= -2147483648 && d28.Imm.Int() <= 2147483647 {
-						ctx.EmitCmpRegImm32(d26.Reg, int32(d28.Imm.Int()))
+					if d29.Imm.Int() >= -2147483648 && d29.Imm.Int() <= 2147483647 {
+						ctx.EmitCmpRegImm32(d27.Reg, int32(d29.Imm.Int()))
 					} else {
-						ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d28.Imm.Int()))
-						ctx.EmitCmpInt64(d26.Reg, ctx.ScratchReg)
+						ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d29.Imm.Int()))
+						ctx.EmitCmpInt64(d27.Reg, ctx.ScratchReg)
 					}
-					d27 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r7, Condition: CondEqual}
-					ctx.BindReg(r7, &d27)
-				} else if d26.Loc == LocImm {
+					d28 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r7, Condition: CondEqual}
+					ctx.BindReg(r7, &d28)
+				} else if d27.Loc == LocImm {
 					r8 := ctx.AllocReg()
-					ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d26.Imm.Int()))
-					ctx.EmitCmpInt64(ctx.ScratchReg, d28.Reg)
-					d27 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r8, Condition: CondEqual}
-					ctx.BindReg(r8, &d27)
+					ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d27.Imm.Int()))
+					ctx.EmitCmpInt64(ctx.ScratchReg, d29.Reg)
+					d28 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r8, Condition: CondEqual}
+					ctx.BindReg(r8, &d28)
 				} else {
 					r9 := ctx.AllocReg()
-					ctx.EmitCmpInt64(d26.Reg, d28.Reg)
-					d27 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r9, Condition: CondEqual}
-					ctx.BindReg(r9, &d27)
+					ctx.EmitCmpInt64(d27.Reg, d29.Reg)
+					d28 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r9, Condition: CondEqual}
+					ctx.BindReg(r9, &d28)
 				}
-				ctx.FreeDesc(&d26)
+				ctx.FreeDesc(&d27)
 				ctx.ReclaimUntrackedRegs()
-				d29 := d27
-				ctx.SyncDesc(&d29)
-				if d29.Loc != LocImm && d29.Loc != LocFlags {
+				d30 := d28
+				ctx.SyncDesc(&d30)
+				if d30.Loc != LocImm && d30.Loc != LocFlags {
 					panic("jit: fused If condition is neither LocImm nor LocFlags")
 				}
 				lbl37 := ctx.ReserveLabel()
 				lbl38 := ctx.ReserveLabel()
-				if d29.Loc == LocImm {
-					if d29.Imm.Bool() {
+				if d30.Loc == LocImm {
+					if d30.Imm.Bool() {
 						ctx.MarkLabel(lbl37)
 						ctx.EmitJmp(lbl14)
 					} else {
@@ -1818,9 +1825,9 @@ func init() {
 						ctx.EmitJmp(lbl15)
 					}
 				} else {
-					ctx.EmitJump(d29.Condition, lbl37)
+					ctx.EmitJump(d30.Condition, lbl37)
 					ctx.EmitJmp(lbl38)
-					ctx.FreeDesc(&d27)
+					ctx.FreeDesc(&d28)
 					ctx.MarkLabel(lbl37)
 					ctx.EmitJmp(lbl14)
 					ctx.MarkLabel(lbl38)
@@ -1831,49 +1838,49 @@ func init() {
 				ctx.ResolveFixups()
 				d1 = inlineHome2
 				d11 = inlineHome12
-				d21 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
+				d22 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
 				d5 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(16)}
 				d6 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(32)}
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				d30 := ctx.EmitGoCallScalar(jitGoABI_3f45ec6607233365, nil, 1)
-				ctx.BindReg(d30.Reg, &d30)
-				ctx.StabilizeDescForControlFlow(&d30)
-				inlineHome31 := d30
-				inlineHome31.ID = 0
+				d31 := ctx.EmitGoCallScalar(jitGoABI_3f45ec6607233365, nil, 1)
+				ctx.BindReg(d31.Reg, &d31)
+				ctx.StabilizeDescForControlFlow(&d31)
+				inlineHome32 := d31
+				inlineHome32.ID = 0
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				var d32 JITValueDesc
+				var d33 JITValueDesc
 				ctx.EnsureDesc(&d11)
 				if d11.Loc == LocImm {
 					fieldAddr := uintptr(d11.Imm.Int()) + 40
 					r10 := ctx.AllocReg()
 					ctx.EmitMovRegMem64(r10, fieldAddr)
-					d32 = JITValueDesc{Loc: LocReg, Reg: r10}
-					ctx.BindReg(r10, &d32)
+					d33 = JITValueDesc{Loc: LocReg, Reg: r10}
+					ctx.BindReg(r10, &d33)
 				} else {
 					off := int32(40)
 					baseReg := d11.Reg
 					r11 := ctx.AllocRegExcept(baseReg)
 					ctx.EmitMovRegMem(r11, baseReg, off)
-					d32 = JITValueDesc{Loc: LocReg, Reg: r11}
-					ctx.BindReg(r11, &d32)
+					d33 = JITValueDesc{Loc: LocReg, Reg: r11}
+					ctx.BindReg(r11, &d33)
 				}
 				ctx.ReclaimUntrackedRegs()
-				ctx.EnsureDesc(&d32)
-				ctx.EnsureDesc(&d30)
-				ctx.EnsureDesc(&d32)
-				ctx.EmitGoCallVoid(jitGoABI_18fd4c44c7a31da6, []JITValueDesc{d30, d32})
-				ctx.FreeDesc(&d32)
+				ctx.EnsureDesc(&d33)
+				ctx.EnsureDesc(&d31)
+				ctx.EnsureDesc(&d33)
+				ctx.EmitGoCallVoid(jitGoABI_18fd4c44c7a31da6, []JITValueDesc{d31, d33})
+				ctx.FreeDesc(&d33)
 				ctx.ReclaimUntrackedRegs()
-				d33 := ctx.EmitGoCallScalar(jitGoABI_9bd0890fbc57aa9f, []JITValueDesc{JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(0), NoHeapPointer: true}}, 1)
-				ctx.StabilizeDescForControlFlow(&d33)
-				inlineHome34 := d33
-				inlineHome34.ID = 0
+				d34 := ctx.EmitGoCallScalar(jitGoABI_9bd0890fbc57aa9f, []JITValueDesc{JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(0), NoHeapPointer: true}}, 1)
+				ctx.StabilizeDescForControlFlow(&d34)
+				inlineHome35 := d34
+				inlineHome35.ID = 0
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				var d35 JITValueDesc
+				var d36 JITValueDesc
 				ctx.EnsureDesc(&d11)
 				if d11.Loc == LocImm {
 					fieldAddr := uintptr(d11.Imm.Int()) + 8
@@ -1881,9 +1888,9 @@ func init() {
 					r13 := ctx.AllocRegExcept(r12)
 					ctx.EmitMovRegMem64(r12, fieldAddr)
 					ctx.EmitMovRegMem64(r13, fieldAddr+8)
-					d35 = JITValueDesc{Loc: LocRegPair, Reg: r12, Reg2: r13}
-					ctx.BindReg(r12, &d35)
-					ctx.BindReg(r13, &d35)
+					d36 = JITValueDesc{Loc: LocRegPair, Reg: r12, Reg2: r13}
+					ctx.BindReg(r12, &d36)
+					ctx.BindReg(r13, &d36)
 				} else {
 					off := int32(8)
 					baseReg := d11.Reg
@@ -1891,25 +1898,25 @@ func init() {
 					r15 := ctx.AllocRegExcept(baseReg, r14)
 					ctx.EmitMovRegMem(r14, baseReg, off)
 					ctx.EmitMovRegMem(r15, baseReg, off+8)
-					d35 = JITValueDesc{Loc: LocRegPair, Reg: r14, Reg2: r15}
-					ctx.BindReg(r14, &d35)
-					ctx.BindReg(r15, &d35)
+					d36 = JITValueDesc{Loc: LocRegPair, Reg: r14, Reg2: r15}
+					ctx.BindReg(r14, &d36)
+					ctx.BindReg(r15, &d36)
 				}
 				ctx.ReclaimUntrackedRegs()
-				d37 := d35
-				d37.ID = 0
-				d36 := ctx.EmitTagEqualsBorrowed(&d37, tagSlice, JITValueDesc{Loc: LocAny})
-				ctx.FreeDesc(&d35)
-				ctx.ReclaimUntrackedRegs()
 				d38 := d36
-				ctx.EnsureDesc(&d38)
-				if d38.Loc != LocImm && d38.Loc != LocReg {
+				d38.ID = 0
+				d37 := ctx.EmitTagEqualsBorrowed(&d38, tagSlice, JITValueDesc{Loc: LocAny})
+				ctx.FreeDesc(&d36)
+				ctx.ReclaimUntrackedRegs()
+				d39 := d37
+				ctx.EnsureDesc(&d39)
+				if d39.Loc != LocImm && d39.Loc != LocReg {
 					panic("jit: If condition is neither LocImm nor LocReg")
 				}
 				lbl39 := ctx.ReserveLabel()
 				lbl40 := ctx.ReserveLabel()
-				if d38.Loc == LocImm {
-					if d38.Imm.Bool() {
+				if d39.Loc == LocImm {
+					if d39.Imm.Bool() {
 						ctx.MarkLabel(lbl39)
 						ctx.EmitJmp(lbl19)
 					} else {
@@ -1917,7 +1924,7 @@ func init() {
 						ctx.EmitJmp(lbl21)
 					}
 				} else {
-					ctx.EmitCmpRegImm32(d38.Reg, 0)
+					ctx.EmitCmpRegImm32(d39.Reg, 0)
 					ctx.EmitJump(CondNotEqual, lbl39)
 					ctx.EmitJmp(lbl40)
 					ctx.MarkLabel(lbl39)
@@ -1925,21 +1932,21 @@ func init() {
 					ctx.MarkLabel(lbl40)
 					ctx.EmitJmp(lbl21)
 				}
-				ctx.FreeDesc(&d36)
+				ctx.FreeDesc(&d37)
 				bbpos_1_20 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
 				ctx.MarkLabel(lbl21)
 				ctx.ResolveFixups()
 				d1 = inlineHome2
 				d11 = inlineHome12
-				d30 = inlineHome31
-				d33 = inlineHome34
-				d21 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
+				d31 = inlineHome32
+				d34 = inlineHome35
+				d22 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
 				d5 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(16)}
 				d6 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(32)}
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				var d39 JITValueDesc
+				var d40 JITValueDesc
 				ctx.EnsureDesc(&d11)
 				if d11.Loc == LocImm {
 					fieldAddr := uintptr(d11.Imm.Int()) + 8
@@ -1947,9 +1954,9 @@ func init() {
 					r17 := ctx.AllocRegExcept(r16)
 					ctx.EmitMovRegMem64(r16, fieldAddr)
 					ctx.EmitMovRegMem64(r17, fieldAddr+8)
-					d39 = JITValueDesc{Loc: LocRegPair, Reg: r16, Reg2: r17}
-					ctx.BindReg(r16, &d39)
-					ctx.BindReg(r17, &d39)
+					d40 = JITValueDesc{Loc: LocRegPair, Reg: r16, Reg2: r17}
+					ctx.BindReg(r16, &d40)
+					ctx.BindReg(r17, &d40)
 				} else {
 					off := int32(8)
 					baseReg := d11.Reg
@@ -1957,29 +1964,29 @@ func init() {
 					r19 := ctx.AllocRegExcept(baseReg, r18)
 					ctx.EmitMovRegMem(r18, baseReg, off)
 					ctx.EmitMovRegMem(r19, baseReg, off+8)
-					d39 = JITValueDesc{Loc: LocRegPair, Reg: r18, Reg2: r19}
-					ctx.BindReg(r18, &d39)
-					ctx.BindReg(r19, &d39)
+					d40 = JITValueDesc{Loc: LocRegPair, Reg: r18, Reg2: r19}
+					ctx.BindReg(r18, &d40)
+					ctx.BindReg(r19, &d40)
 				}
 				ctx.ReclaimUntrackedRegs()
-				d39 = JITPrepareScmerGoArg(ctx, d39)
-				ctx.SyncDesc(&d39)
-				d40 := ctx.EmitGoCallScalar(jitGoABI_c94eb298f761efc9, []JITValueDesc{d39}, 1)
-				d40.NoHeapPointer = true
-				ctx.EmitAndRegImm32(d40.Reg, 1)
-				d40.Type = tagBool
-				ctx.BindReg(d40.Reg, &d40)
-				ctx.FreeDesc(&d39)
+				d40 = JITPrepareScmerGoArg(ctx, d40)
+				ctx.SyncDesc(&d40)
+				d41 := ctx.EmitGoCallScalar(jitGoABI_c94eb298f761efc9, []JITValueDesc{d40}, 1)
+				d41.NoHeapPointer = true
+				ctx.EmitAndRegImm32(d41.Reg, 1)
+				d41.Type = tagBool
+				ctx.BindReg(d41.Reg, &d41)
+				ctx.FreeDesc(&d40)
 				ctx.ReclaimUntrackedRegs()
-				d41 := d40
-				ctx.EnsureDesc(&d41)
-				if d41.Loc != LocImm && d41.Loc != LocReg {
+				d42 := d41
+				ctx.EnsureDesc(&d42)
+				if d42.Loc != LocImm && d42.Loc != LocReg {
 					panic("jit: If condition is neither LocImm nor LocReg")
 				}
 				lbl41 := ctx.ReserveLabel()
 				lbl42 := ctx.ReserveLabel()
-				if d41.Loc == LocImm {
-					if d41.Imm.Bool() {
+				if d42.Loc == LocImm {
+					if d42.Imm.Bool() {
 						ctx.MarkLabel(lbl41)
 						ctx.EmitJmp(lbl25)
 					} else {
@@ -1987,7 +1994,7 @@ func init() {
 						ctx.EmitJmp(lbl20)
 					}
 				} else {
-					ctx.EmitCmpRegImm32(d41.Reg, 0)
+					ctx.EmitCmpRegImm32(d42.Reg, 0)
 					ctx.EmitJump(CondNotEqual, lbl41)
 					ctx.EmitJmp(lbl42)
 					ctx.MarkLabel(lbl41)
@@ -1995,21 +2002,21 @@ func init() {
 					ctx.MarkLabel(lbl42)
 					ctx.EmitJmp(lbl20)
 				}
-				ctx.FreeDesc(&d40)
+				ctx.FreeDesc(&d41)
 				bbpos_1_19 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
 				ctx.MarkLabel(lbl20)
 				ctx.ResolveFixups()
 				d1 = inlineHome2
 				d11 = inlineHome12
-				d30 = inlineHome31
-				d33 = inlineHome34
-				d21 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
+				d31 = inlineHome32
+				d34 = inlineHome35
+				d22 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
 				d5 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(16)}
 				d6 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(32)}
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				var d42 JITValueDesc
+				var d43 JITValueDesc
 				ctx.EnsureDesc(&d11)
 				if d11.Loc == LocImm {
 					fieldAddr := uintptr(d11.Imm.Int()) + 24
@@ -2017,9 +2024,9 @@ func init() {
 					r21 := ctx.AllocRegExcept(r20)
 					ctx.EmitMovRegMem64(r20, fieldAddr)
 					ctx.EmitMovRegMem64(r21, fieldAddr+8)
-					d42 = JITValueDesc{Loc: LocRegPair, Reg: r20, Reg2: r21}
-					ctx.BindReg(r20, &d42)
-					ctx.BindReg(r21, &d42)
+					d43 = JITValueDesc{Loc: LocRegPair, Reg: r20, Reg2: r21}
+					ctx.BindReg(r20, &d43)
+					ctx.BindReg(r21, &d43)
 				} else {
 					off := int32(24)
 					baseReg := d11.Reg
@@ -2027,22 +2034,22 @@ func init() {
 					r23 := ctx.AllocRegExcept(baseReg, r22)
 					ctx.EmitMovRegMem(r22, baseReg, off)
 					ctx.EmitMovRegMem(r23, baseReg, off+8)
-					d42 = JITValueDesc{Loc: LocRegPair, Reg: r22, Reg2: r23}
-					ctx.BindReg(r22, &d42)
-					ctx.BindReg(r23, &d42)
+					d43 = JITValueDesc{Loc: LocRegPair, Reg: r22, Reg2: r23}
+					ctx.BindReg(r22, &d43)
+					ctx.BindReg(r23, &d43)
 				}
 				ctx.ReclaimUntrackedRegs()
-				d42 = JITPrepareScmerGoArg(ctx, d42)
-				if d33.Loc == LocRegPair || d33.Loc == LocStackPair || d33.Loc == LocRegTriple || d33.Loc == LocStackTriple {
+				d43 = JITPrepareScmerGoArg(ctx, d43)
+				if d34.Loc == LocRegPair || d34.Loc == LocStackPair || d34.Loc == LocRegTriple || d34.Loc == LocStackTriple {
 					panic("jit: generic call arg expects 1-word value")
 				}
-				ctx.SyncDesc(&d42)
-				ctx.SyncDesc(&d33)
-				ctx.EmitGoCallVoid(GoFuncAddr(collectProcedureBindings), []JITValueDesc{d42, d33})
-				ctx.FreeDesc(&d42)
+				ctx.SyncDesc(&d43)
+				ctx.SyncDesc(&d34)
+				ctx.EmitGoCallVoid(GoFuncAddr(collectProcedureBindings), []JITValueDesc{d43, d34})
+				ctx.FreeDesc(&d43)
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				var d43 JITValueDesc
+				var d44 JITValueDesc
 				ctx.EnsureDesc(&d11)
 				if d11.Loc == LocImm {
 					fieldAddr := uintptr(d11.Imm.Int()) + 24
@@ -2050,9 +2057,9 @@ func init() {
 					r25 := ctx.AllocRegExcept(r24)
 					ctx.EmitMovRegMem64(r24, fieldAddr)
 					ctx.EmitMovRegMem64(r25, fieldAddr+8)
-					d43 = JITValueDesc{Loc: LocRegPair, Reg: r24, Reg2: r25}
-					ctx.BindReg(r24, &d43)
-					ctx.BindReg(r25, &d43)
+					d44 = JITValueDesc{Loc: LocRegPair, Reg: r24, Reg2: r25}
+					ctx.BindReg(r24, &d44)
+					ctx.BindReg(r25, &d44)
 				} else {
 					off := int32(24)
 					baseReg := d11.Reg
@@ -2060,20 +2067,20 @@ func init() {
 					r27 := ctx.AllocRegExcept(baseReg, r26)
 					ctx.EmitMovRegMem(r26, baseReg, off)
 					ctx.EmitMovRegMem(r27, baseReg, off+8)
-					d43 = JITValueDesc{Loc: LocRegPair, Reg: r26, Reg2: r27}
-					ctx.BindReg(r26, &d43)
-					ctx.BindReg(r27, &d43)
+					d44 = JITValueDesc{Loc: LocRegPair, Reg: r26, Reg2: r27}
+					ctx.BindReg(r26, &d44)
+					ctx.BindReg(r27, &d44)
 				}
 				ctx.ReclaimUntrackedRegs()
-				ctx.EnsureDesc(&d43)
-				ctx.EnsureDesc(&d30)
-				ctx.EnsureDesc(&d33)
-				d44 := d43
-				_ = d44
-				d45 := d30
+				ctx.EnsureDesc(&d44)
+				ctx.EnsureDesc(&d31)
+				ctx.EnsureDesc(&d34)
+				d45 := d44
 				_ = d45
-				d46 := d33
+				d46 := d31
 				_ = d46
+				d47 := d34
+				_ = d47
 				bbpos_3_0 := int32(-1)
 				_ = bbpos_3_0
 				lbl43 := ctx.ReserveLabel()
@@ -2083,107 +2090,107 @@ func init() {
 				ctx.ResolveFixups()
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				d47 := ctx.EmitGoCallScalar(jitGoABI_ed9f7fe688ad8b78, nil, 1)
+				d48 := ctx.EmitGoCallScalar(jitGoABI_ed9f7fe688ad8b78, nil, 1)
 				ctx.ReclaimUntrackedRegs()
-				d48 := JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(0)}
-				_ = d48
+				d49 := JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(0)}
+				_ = d49
 				ctx.ReclaimUntrackedRegs()
-				ctx.EnsureDesc(&d46)
-				ctx.EmitGoCallVoid(jitGoABI_0651917b305ad187, []JITValueDesc{d47, d48, d46})
+				ctx.EnsureDesc(&d47)
+				ctx.EmitGoCallVoid(jitGoABI_0651917b305ad187, []JITValueDesc{d48, d49, d47})
 				ctx.ReclaimUntrackedRegs()
-				sliceResults49 := JITEmitGoCallResults(ctx, jitGoABI_575a0c3de7e0d5ed, []JITValueDesc{d47})
-				d50 := sliceResults49[0]
-				_ = d50
+				sliceResults50 := JITEmitGoCallResults(ctx, jitGoABI_575a0c3de7e0d5ed, []JITValueDesc{d48})
+				d51 := sliceResults50[0]
+				_ = d51
 				ctx.ReclaimUntrackedRegs()
-				d44 = JITPrepareScmerGoArg(ctx, d44)
-				if d45.Loc == LocRegPair || d45.Loc == LocStackPair || d45.Loc == LocRegTriple || d45.Loc == LocStackTriple {
+				d45 = JITPrepareScmerGoArg(ctx, d45)
+				if d46.Loc == LocRegPair || d46.Loc == LocStackPair || d46.Loc == LocRegTriple || d46.Loc == LocStackTriple {
 					panic("jit: generic call arg expects 1-word value")
 				}
-				d50 = JITPrepareGoSliceArg(ctx, d50)
-				if d50.Loc != LocRegTriple && d50.Loc != LocStackTriple {
+				d51 = JITPrepareGoSliceArg(ctx, d51)
+				if d51.Loc != LocRegTriple && d51.Loc != LocStackTriple {
 					panic("jit: generic call arg expects 3-word Go slice (closeProcedureScopeCaptures arg2)")
 				}
-				ctx.SyncDesc(&d44)
 				ctx.SyncDesc(&d45)
-				ctx.SyncDesc(&d50)
-				d51 := ctx.EmitGoCallScalar(GoFuncAddr(closeProcedureScopeCaptures), []JITValueDesc{d44, d45, d50}, 2)
-				d51.NoHeapPointer = false
-				ctx.BindReg(d51.Reg, &d51)
-				ctx.BindReg(d51.Reg2, &d51)
+				ctx.SyncDesc(&d46)
+				ctx.SyncDesc(&d51)
+				d52 := ctx.EmitGoCallScalar(GoFuncAddr(closeProcedureScopeCaptures), []JITValueDesc{d45, d46, d51}, 2)
+				d52.NoHeapPointer = false
+				ctx.BindReg(d52.Reg, &d52)
+				ctx.BindReg(d52.Reg2, &d52)
 				ctx.ReclaimUntrackedRegs()
-				ctx.EnsureDesc(&d51)
-				ctx.FreeDesc(&d43)
-				ctx.ReclaimUntrackedRegs()
-				ctx.ReclaimUntrackedRegs()
-				ctx.EnsureDesc(&d51)
-				ctx.EnsureDesc(&d11)
-				ctx.EnsureDesc(&d51)
-				ctx.EmitGoCallVoid(jitGoABI_c8bd3fbb876619d4, []JITValueDesc{d11, d51})
-				ctx.FreeDesc(&d51)
+				ctx.EnsureDesc(&d52)
+				ctx.FreeDesc(&d44)
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				d52 := JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(uintptr(unsafe.Pointer(&Globalenv)))), NoHeapPointer: true, Rooted: true}
+				ctx.EnsureDesc(&d52)
 				ctx.EnsureDesc(&d11)
 				ctx.EnsureDesc(&d52)
-				ctx.EmitGoCallVoid(jitGoABI_b7afa8aa7afec23f, []JITValueDesc{d11, d52})
+				ctx.EmitGoCallVoid(jitGoABI_c8bd3fbb876619d4, []JITValueDesc{d11, d52})
+				ctx.FreeDesc(&d52)
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				d53 := JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(0)}
-				_ = d53
+				d53 := JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(uintptr(unsafe.Pointer(&Globalenv)))), NoHeapPointer: true, Rooted: true}
 				ctx.EnsureDesc(&d11)
 				ctx.EnsureDesc(&d53)
-				ctx.EmitGoCallVoid(jitGoABI_b20afda8856e61ef, []JITValueDesc{d11, d53})
+				ctx.EmitGoCallVoid(jitGoABI_b7afa8aa7afec23f, []JITValueDesc{d11, d53})
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				d54 := JITValueDesc{Loc: LocImm, Type: tagNil, Imm: NewNil()}
+				d54 := JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(0)}
 				_ = d54
 				ctx.EnsureDesc(&d11)
 				ctx.EnsureDesc(&d54)
-				ctx.EmitGoCallVoid(jitGoABI_830596eef656ff9c, []JITValueDesc{d11, d54})
+				ctx.EmitGoCallVoid(jitGoABI_b20afda8856e61ef, []JITValueDesc{d11, d54})
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				var d55 JITValueDesc
+				d55 := JITValueDesc{Loc: LocImm, Type: tagNil, Imm: NewNil()}
+				_ = d55
+				ctx.EnsureDesc(&d11)
+				ctx.EnsureDesc(&d55)
+				ctx.EmitGoCallVoid(jitGoABI_830596eef656ff9c, []JITValueDesc{d11, d55})
+				ctx.ReclaimUntrackedRegs()
+				ctx.ReclaimUntrackedRegs()
+				var d56 JITValueDesc
 				ctx.EnsureDesc(&d11)
 				if d11.Loc == LocImm {
 					fieldAddr := uintptr(d11.Imm.Int()) + 56
 					r28 := ctx.AllocReg()
 					ctx.EmitMovRegMem64(r28, fieldAddr)
-					d55 = JITValueDesc{Loc: LocReg, Reg: r28}
-					ctx.BindReg(r28, &d55)
+					d56 = JITValueDesc{Loc: LocReg, Reg: r28}
+					ctx.BindReg(r28, &d56)
 				} else {
 					off := int32(56)
 					baseReg := d11.Reg
 					r29 := ctx.AllocRegExcept(baseReg)
 					ctx.EmitMovRegMem(r29, baseReg, off)
-					d55 = JITValueDesc{Loc: LocReg, Reg: r29}
-					ctx.BindReg(r29, &d55)
+					d56 = JITValueDesc{Loc: LocReg, Reg: r29}
+					ctx.BindReg(r29, &d56)
 				}
 				ctx.ReclaimUntrackedRegs()
-				ctx.EnsureDesc(&d55)
-				var d56 JITValueDesc
-				if d55.Loc == LocImm {
-					d56 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d55.Imm.IsNil() != true)}
+				ctx.EnsureDesc(&d56)
+				var d57 JITValueDesc
+				if d56.Loc == LocImm {
+					d57 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d56.Imm.IsNil() != true)}
 				} else {
-					ctx.EnsureDesc(&d55)
-					if d55.Loc != LocReg && d55.Loc != LocRegPair && d55.Loc != LocRegTriple {
+					ctx.EnsureDesc(&d56)
+					if d56.Loc != LocReg && d56.Loc != LocRegPair && d56.Loc != LocRegTriple {
 						panic("jit: nil comparison requires a register value")
 					}
 					r30 := ctx.AllocReg()
-					ctx.EmitCmpRegImm32(d55.Reg, 0)
-					d56 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r30, Condition: CondNotEqual}
-					ctx.BindReg(r30, &d56)
+					ctx.EmitCmpRegImm32(d56.Reg, 0)
+					d57 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r30, Condition: CondNotEqual}
+					ctx.BindReg(r30, &d57)
 				}
-				ctx.FreeDesc(&d55)
+				ctx.FreeDesc(&d56)
 				ctx.ReclaimUntrackedRegs()
-				d57 := d56
-				ctx.SyncDesc(&d57)
-				if d57.Loc != LocImm && d57.Loc != LocFlags {
+				d58 := d57
+				ctx.SyncDesc(&d58)
+				if d58.Loc != LocImm && d58.Loc != LocFlags {
 					panic("jit: fused If condition is neither LocImm nor LocFlags")
 				}
 				lbl44 := ctx.ReserveLabel()
 				lbl45 := ctx.ReserveLabel()
-				if d57.Loc == LocImm {
-					if d57.Imm.Bool() {
+				if d58.Loc == LocImm {
+					if d58.Imm.Bool() {
 						ctx.MarkLabel(lbl44)
 						ctx.EmitJmp(lbl26)
 					} else {
@@ -2191,9 +2198,9 @@ func init() {
 						ctx.EmitJmp(lbl27)
 					}
 				} else {
-					ctx.EmitJump(d57.Condition, lbl44)
+					ctx.EmitJump(d58.Condition, lbl44)
 					ctx.EmitJmp(lbl45)
-					ctx.FreeDesc(&d56)
+					ctx.FreeDesc(&d57)
 					ctx.MarkLabel(lbl44)
 					ctx.EmitJmp(lbl26)
 					ctx.MarkLabel(lbl45)
@@ -2204,17 +2211,17 @@ func init() {
 				ctx.ResolveFixups()
 				d1 = inlineHome2
 				d11 = inlineHome12
-				d30 = inlineHome31
-				d33 = inlineHome34
-				d21 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
+				d31 = inlineHome32
+				d34 = inlineHome35
+				d22 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
 				d5 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(16)}
 				d6 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(32)}
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
 				ctx.EnsureDesc(&d11)
-				d58 := d11
-				_ = d58
+				d59 := d11
+				_ = d59
 				bbpos_4_0 := int32(-1)
 				_ = bbpos_4_0
 				lbl46 := ctx.ReserveLabel()
@@ -2224,55 +2231,55 @@ func init() {
 				ctx.ResolveFixups()
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				d59 := ctx.EmitGoCallScalar(jitGoABI_79b61201b9e57f9d, nil, 1)
-				ctx.BindReg(d59.Reg, &d59)
+				d60 := ctx.EmitGoCallScalar(jitGoABI_79b61201b9e57f9d, nil, 1)
+				ctx.BindReg(d60.Reg, &d60)
 				ctx.ReclaimUntrackedRegs()
-				ctx.EnsureDesc(&d58)
-				ctx.EmitGoCallVoid(jitGoABI_14cfa92b2b87ef7c, []JITValueDesc{d59, d58})
+				ctx.EnsureDesc(&d59)
+				ctx.EmitGoCallVoid(jitGoABI_14cfa92b2b87ef7c, []JITValueDesc{d60, d59})
 				ctx.ReclaimUntrackedRegs()
-				if d59.Loc == LocRegPair || d59.Loc == LocStackPair || d59.Loc == LocRegTriple || d59.Loc == LocStackTriple {
+				if d60.Loc == LocRegPair || d60.Loc == LocStackPair || d60.Loc == LocRegTriple || d60.Loc == LocStackTriple {
 					panic("jit: generic call arg expects 1-word value")
 				}
-				ctx.SyncDesc(&d59)
-				d60 := ctx.EmitGoCallScalar(jitGoABI_1b8412732af78364, []JITValueDesc{d59}, 2)
-				d60.NoHeapPointer = false
-				ctx.BindReg(d60.Reg, &d60)
-				ctx.BindReg(d60.Reg2, &d60)
+				ctx.SyncDesc(&d60)
+				d61 := ctx.EmitGoCallScalar(jitGoABI_1b8412732af78364, []JITValueDesc{d60}, 2)
+				d61.NoHeapPointer = false
+				ctx.BindReg(d61.Reg, &d61)
+				ctx.BindReg(d61.Reg2, &d61)
 				ctx.ReclaimUntrackedRegs()
-				ctx.EnsureDesc(&d60)
+				ctx.EnsureDesc(&d61)
 				ctx.ReclaimUntrackedRegs()
 				r31 := ctx.AllocReg()
 				r32 := ctx.AllocRegExcept(r31)
-				d61 := JITValueDesc{Loc: LocRegPair, Reg: r31, Reg2: r32}
-				ctx.BindReg(r31, &d61)
-				ctx.BindReg(r32, &d61)
-				ctx.EmitMovPairToResult(&d60, &d61)
+				d62 := JITValueDesc{Loc: LocRegPair, Reg: r31, Reg2: r32}
+				ctx.BindReg(r31, &d62)
+				ctx.BindReg(r32, &d62)
+				ctx.EmitMovPairToResult(&d61, &d62)
 				ctx.EmitJmp(lbl0)
 				bbpos_1_1 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
 				ctx.MarkLabel(lbl2)
 				ctx.ResolveFixups()
 				d1 = inlineHome2
 				d11 = inlineHome12
-				d30 = inlineHome31
-				d33 = inlineHome34
-				d21 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
+				d31 = inlineHome32
+				d34 = inlineHome35
+				d22 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
 				d5 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(16)}
 				d6 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(32)}
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				d62 := JITValueDesc{Loc: LocRegPair, Reg: r31, Reg2: r32}
-				ctx.BindReg(r31, &d62)
-				ctx.BindReg(r32, &d62)
-				ctx.EmitMovPairToResult(&d1, &d62)
+				d63 := JITValueDesc{Loc: LocRegPair, Reg: r31, Reg2: r32}
+				ctx.BindReg(r31, &d63)
+				ctx.BindReg(r32, &d63)
+				ctx.EmitMovPairToResult(&d1, &d63)
 				ctx.EmitJmp(lbl0)
 				bbpos_1_5 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
 				ctx.MarkLabel(lbl6)
 				ctx.ResolveFixups()
 				d1 = inlineHome2
 				d11 = inlineHome12
-				d30 = inlineHome31
-				d33 = inlineHome34
-				d21 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
+				d31 = inlineHome32
+				d34 = inlineHome35
+				d22 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
 				d5 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(16)}
 				d6 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(32)}
 				ctx.ReclaimUntrackedRegs()
@@ -2281,35 +2288,35 @@ func init() {
 					panic("jit: generic call arg expects 1-word value")
 				}
 				ctx.SyncDesc(&d11)
-				d63 := ctx.EmitGoCallScalar(jitGoABI_1e8379006790c0c3, []JITValueDesc{d11}, 1)
-				d63.NoHeapPointer = false
-				ctx.BindReg(d63.Reg, &d63)
+				d64 := ctx.EmitGoCallScalar(jitGoABI_1e8379006790c0c3, []JITValueDesc{d11}, 1)
+				d64.NoHeapPointer = false
+				ctx.BindReg(d64.Reg, &d64)
 				ctx.ReclaimUntrackedRegs()
-				ctx.EnsureDesc(&d63)
-				var d64 JITValueDesc
-				if d63.Loc == LocImm {
-					d64 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d63.Imm.IsNil() != true)}
+				ctx.EnsureDesc(&d64)
+				var d65 JITValueDesc
+				if d64.Loc == LocImm {
+					d65 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d64.Imm.IsNil() != true)}
 				} else {
-					ctx.EnsureDesc(&d63)
-					if d63.Loc != LocReg && d63.Loc != LocRegPair && d63.Loc != LocRegTriple {
+					ctx.EnsureDesc(&d64)
+					if d64.Loc != LocReg && d64.Loc != LocRegPair && d64.Loc != LocRegTriple {
 						panic("jit: nil comparison requires a register value")
 					}
 					r33 := ctx.AllocReg()
-					ctx.EmitCmpRegImm32(d63.Reg, 0)
-					d64 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r33, Condition: CondNotEqual}
-					ctx.BindReg(r33, &d64)
+					ctx.EmitCmpRegImm32(d64.Reg, 0)
+					d65 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r33, Condition: CondNotEqual}
+					ctx.BindReg(r33, &d65)
 				}
-				ctx.FreeDesc(&d63)
+				ctx.FreeDesc(&d64)
 				ctx.ReclaimUntrackedRegs()
-				d65 := d64
-				ctx.SyncDesc(&d65)
-				if d65.Loc != LocImm && d65.Loc != LocFlags {
+				d66 := d65
+				ctx.SyncDesc(&d66)
+				if d66.Loc != LocImm && d66.Loc != LocFlags {
 					panic("jit: fused If condition is neither LocImm nor LocFlags")
 				}
 				lbl47 := ctx.ReserveLabel()
 				lbl48 := ctx.ReserveLabel()
-				if d65.Loc == LocImm {
-					if d65.Imm.Bool() {
+				if d66.Loc == LocImm {
+					if d66.Imm.Bool() {
 						ctx.MarkLabel(lbl47)
 						ctx.EmitJmp(lbl4)
 					} else {
@@ -2318,9 +2325,9 @@ func init() {
 						ctx.EmitJmp(lbl5)
 					}
 				} else {
-					ctx.EmitJump(d65.Condition, lbl47)
+					ctx.EmitJump(d66.Condition, lbl47)
 					ctx.EmitJmp(lbl48)
-					ctx.FreeDesc(&d64)
+					ctx.FreeDesc(&d65)
 					ctx.MarkLabel(lbl47)
 					ctx.EmitJmp(lbl4)
 					ctx.MarkLabel(lbl48)
@@ -2332,99 +2339,99 @@ func init() {
 				ctx.ResolveFixups()
 				d1 = inlineHome2
 				d11 = inlineHome12
-				d30 = inlineHome31
-				d33 = inlineHome34
-				d21 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
+				d31 = inlineHome32
+				d34 = inlineHome35
+				d22 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
 				d5 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(16)}
 				d6 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(32)}
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
 				d1 = JITPrepareScmerGoArg(ctx, d1)
 				ctx.SyncDesc(&d1)
-				d66 := ctx.EmitGoCallScalar(jitGoABI_c3658a69a02c135c, []JITValueDesc{d1}, 1)
-				d66.NoHeapPointer = false
-				ctx.BindReg(d66.Reg, &d66)
-				ctx.ReclaimUntrackedRegs()
-				if d66.Loc == LocRegPair || d66.Loc == LocStackPair || d66.Loc == LocRegTriple || d66.Loc == LocStackTriple {
-					panic("jit: generic call arg expects 1-word value")
-				}
-				ctx.SyncDesc(&d66)
-				d67 := ctx.EmitGoCallScalar(jitGoABI_93f1f83c9e505d62, []JITValueDesc{d66}, 3)
+				d67 := ctx.EmitGoCallScalar(jitGoABI_c3658a69a02c135c, []JITValueDesc{d1}, 1)
 				d67.NoHeapPointer = false
 				ctx.BindReg(d67.Reg, &d67)
-				ctx.BindReg(d67.Reg2, &d67)
-				ctx.BindReg(d67.Reg3, &d67)
-				ctx.FreeDesc(&d66)
 				ctx.ReclaimUntrackedRegs()
-				callResults68 := JITEmitGoCallResults(ctx, jitGoABI_caeccb0b1551362d, []JITValueDesc{d67})
-				d69 := callResults68[0]
-				ctx.StabilizeDescForControlFlow(&d69)
-				inlineHome70 := d69
-				inlineHome70.ID = 0
+				if d67.Loc == LocRegPair || d67.Loc == LocStackPair || d67.Loc == LocRegTriple || d67.Loc == LocStackTriple {
+					panic("jit: generic call arg expects 1-word value")
+				}
+				ctx.SyncDesc(&d67)
+				d68 := ctx.EmitGoCallScalar(jitGoABI_93f1f83c9e505d62, []JITValueDesc{d67}, 3)
+				d68.NoHeapPointer = false
+				ctx.BindReg(d68.Reg, &d68)
+				ctx.BindReg(d68.Reg2, &d68)
+				ctx.BindReg(d68.Reg3, &d68)
+				ctx.FreeDesc(&d67)
+				ctx.ReclaimUntrackedRegs()
+				callResults69 := JITEmitGoCallResults(ctx, jitGoABI_caeccb0b1551362d, []JITValueDesc{d68})
+				d70 := callResults69[0]
+				ctx.StabilizeDescForControlFlow(&d70)
+				inlineHome71 := d70
+				inlineHome71.ID = 0
 				ctx.ReclaimUntrackedRegs()
 				if d11.Loc == LocRegPair || d11.Loc == LocStackPair || d11.Loc == LocRegTriple || d11.Loc == LocStackTriple {
 					panic("jit: generic call arg expects 1-word value")
 				}
 				ctx.SyncDesc(&d11)
-				d71 := ctx.EmitGoCallScalar(jitGoABI_1e8379006790c0c3, []JITValueDesc{d11}, 1)
-				d71.NoHeapPointer = false
-				ctx.BindReg(d71.Reg, &d71)
+				d72 := ctx.EmitGoCallScalar(jitGoABI_1e8379006790c0c3, []JITValueDesc{d11}, 1)
+				d72.NoHeapPointer = false
+				ctx.BindReg(d72.Reg, &d72)
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				var d72 JITValueDesc
-				ctx.EnsureDesc(&d71)
-				if d71.Loc == LocImm {
-					fieldAddr := uintptr(d71.Imm.Int()) + 344
+				var d73 JITValueDesc
+				ctx.EnsureDesc(&d72)
+				if d72.Loc == LocImm {
+					fieldAddr := uintptr(d72.Imm.Int()) + 352
 					r34 := ctx.AllocReg()
 					r35 := ctx.AllocRegExcept(r34)
 					r36 := ctx.AllocRegExcept(r34, r35)
 					ctx.EmitMovRegMem64(r34, fieldAddr)
 					ctx.EmitMovRegMem64(r35, fieldAddr+8)
 					ctx.EmitMovRegMem64(r36, fieldAddr+16)
-					d72 = JITValueDesc{Loc: LocRegTriple, Reg: r34, Reg2: r35, Reg3: r36}
-					ctx.BindReg(r34, &d72)
-					ctx.BindReg(r35, &d72)
-					ctx.BindReg(r36, &d72)
+					d73 = JITValueDesc{Loc: LocRegTriple, Reg: r34, Reg2: r35, Reg3: r36}
+					ctx.BindReg(r34, &d73)
+					ctx.BindReg(r35, &d73)
+					ctx.BindReg(r36, &d73)
 				} else {
-					off := int32(344)
-					baseReg := d71.Reg
+					off := int32(352)
+					baseReg := d72.Reg
 					r37 := ctx.AllocRegExcept(baseReg)
 					r38 := ctx.AllocRegExcept(baseReg, r37)
 					r39 := ctx.AllocRegExcept(baseReg, r37, r38)
 					ctx.EmitMovRegMem(r37, baseReg, off)
 					ctx.EmitMovRegMem(r38, baseReg, off+8)
 					ctx.EmitMovRegMem(r39, baseReg, off+16)
-					d72 = JITValueDesc{Loc: LocRegTriple, Reg: r37, Reg2: r38, Reg3: r39}
-					ctx.BindReg(r37, &d72)
-					ctx.BindReg(r38, &d72)
-					ctx.BindReg(r39, &d72)
+					d73 = JITValueDesc{Loc: LocRegTriple, Reg: r37, Reg2: r38, Reg3: r39}
+					ctx.BindReg(r37, &d73)
+					ctx.BindReg(r38, &d73)
+					ctx.BindReg(r39, &d73)
 				}
-				ctx.FreeDesc(&d71)
-				ctx.StabilizeDescForControlFlow(&d72)
-				inlineHome73 := d72
-				inlineHome73.ID = 0
+				ctx.FreeDesc(&d72)
+				ctx.StabilizeDescForControlFlow(&d73)
+				inlineHome74 := d73
+				inlineHome74.ID = 0
 				ctx.ReclaimUntrackedRegs()
-				var d74 JITValueDesc
-				if d72.SliceSizeKnown {
-					d74 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d72.KnownSliceLen))}
-				} else if d72.Loc == LocImm {
-					d74 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d72.StackOff))}
-				} else if d72.Loc == LocStackTriple {
-					d74 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: d72.StackOff + 8, NoHeapPointer: true}
+				var d75 JITValueDesc
+				if d73.SliceSizeKnown {
+					d75 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d73.KnownSliceLen))}
+				} else if d73.Loc == LocImm {
+					d75 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d73.StackOff))}
+				} else if d73.Loc == LocStackTriple {
+					d75 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: d73.StackOff + 8, NoHeapPointer: true}
 				} else {
-					ctx.EnsureDesc(&d72)
-					if d72.Loc == LocRegPair || d72.Loc == LocRegTriple {
-						d74 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d72.Reg2, ID: 0}
-					} else if d72.Loc == LocReg {
-						d74 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d72.Reg, ID: 0}
+					ctx.EnsureDesc(&d73)
+					if d73.Loc == LocRegPair || d73.Loc == LocRegTriple {
+						d75 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d73.Reg2, ID: 0}
+					} else if d73.Loc == LocReg {
+						d75 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d73.Reg, ID: 0}
 					} else {
 						panic("len on unsupported descriptor location")
 					}
 				}
-				_ = d74
-				ctx.StabilizeDescForControlFlow(&d74)
-				inlineHome75 := d74
-				inlineHome75.ID = 0
+				_ = d75
+				ctx.StabilizeDescForControlFlow(&d75)
+				inlineHome76 := d75
+				inlineHome76.ID = 0
 				ctx.ReclaimUntrackedRegs()
 				ctx.EmitStoreToStack(JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(-1)}, int32(phiBase3)+int32(16))
 				bbpos_1_8 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
@@ -2432,77 +2439,77 @@ func init() {
 				ctx.ResolveFixups()
 				d1 = inlineHome2
 				d11 = inlineHome12
-				d30 = inlineHome31
-				d33 = inlineHome34
-				d69 = inlineHome70
-				d72 = inlineHome73
-				d74 = inlineHome75
-				d21 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
+				d31 = inlineHome32
+				d34 = inlineHome35
+				d70 = inlineHome71
+				d73 = inlineHome74
+				d75 = inlineHome76
+				d22 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
 				d5 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(16)}
 				d6 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(32)}
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				d76 := JITValueDesc{Loc: LocStack, Type: JITTypeUnknown, StackOff: int32(phiBase3) + int32(16)}
-				ctx.ReclaimUntrackedRegs()
-				ctx.EnsureDesc(&d76)
-				ctx.EnsureDesc(&d76)
-				var d77 JITValueDesc
-				if d76.Loc == LocImm {
-					d77 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d76.Imm.Int() + 1)}
-				} else {
-					scratch := ctx.AllocRegExcept(d76.Reg)
-					ctx.EmitMovRegReg(scratch, d76.Reg)
-					ctx.EmitIntBinaryImm(JITIntAdd, 64, scratch, 1)
-					d77 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: scratch}
-					ctx.BindReg(scratch, &d77)
-				}
-				if d77.Loc == LocReg && d76.Loc == LocReg && d77.Reg == d76.Reg {
-					ctx.TransferReg(d76.Reg)
-					d76.Loc = LocNone
-				}
-				ctx.StabilizeDescForControlFlow(&d77)
-				inlineHome78 := d77
-				inlineHome78.ID = 0
-				ctx.FreeDesc(&d76)
+				d77 := JITValueDesc{Loc: LocStack, Type: JITTypeUnknown, StackOff: int32(phiBase3) + int32(16)}
 				ctx.ReclaimUntrackedRegs()
 				ctx.EnsureDesc(&d77)
-				ctx.EnsureDesc(&d74)
-				ctx.EnsureDescsTogether(&d77, &d74)
-				var d79 JITValueDesc
-				if d77.Loc == LocImm && d74.Loc == LocImm {
-					d79 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d77.Imm.Int() < d74.Imm.Int())}
-				} else if d74.Loc == LocImm {
-					r40 := ctx.AllocRegExcept(d77.Reg)
-					if d74.Imm.Int() >= -2147483648 && d74.Imm.Int() <= 2147483647 {
-						ctx.EmitCmpRegImm32(d77.Reg, int32(d74.Imm.Int()))
-					} else {
-						ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d74.Imm.Int()))
-						ctx.EmitCmpInt64(d77.Reg, ctx.ScratchReg)
-					}
-					d79 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r40, Condition: CondSignedLess}
-					ctx.BindReg(r40, &d79)
-				} else if d77.Loc == LocImm {
-					r41 := ctx.AllocReg()
-					ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d77.Imm.Int()))
-					ctx.EmitCmpInt64(ctx.ScratchReg, d74.Reg)
-					d79 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r41, Condition: CondSignedLess}
-					ctx.BindReg(r41, &d79)
+				ctx.EnsureDesc(&d77)
+				var d78 JITValueDesc
+				if d77.Loc == LocImm {
+					d78 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d77.Imm.Int() + 1)}
 				} else {
-					r42 := ctx.AllocRegExcept(d77.Reg)
-					ctx.EmitCmpInt64(d77.Reg, d74.Reg)
-					d79 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r42, Condition: CondSignedLess}
-					ctx.BindReg(r42, &d79)
+					scratch := ctx.AllocRegExcept(d77.Reg)
+					ctx.EmitMovRegReg(scratch, d77.Reg)
+					ctx.EmitIntBinaryImm(JITIntAdd, 64, scratch, 1)
+					d78 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: scratch}
+					ctx.BindReg(scratch, &d78)
+				}
+				if d78.Loc == LocReg && d77.Loc == LocReg && d78.Reg == d77.Reg {
+					ctx.TransferReg(d77.Reg)
+					d77.Loc = LocNone
+				}
+				ctx.StabilizeDescForControlFlow(&d78)
+				inlineHome79 := d78
+				inlineHome79.ID = 0
+				ctx.FreeDesc(&d77)
+				ctx.ReclaimUntrackedRegs()
+				ctx.EnsureDesc(&d78)
+				ctx.EnsureDesc(&d75)
+				ctx.EnsureDescsTogether(&d78, &d75)
+				var d80 JITValueDesc
+				if d78.Loc == LocImm && d75.Loc == LocImm {
+					d80 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d78.Imm.Int() < d75.Imm.Int())}
+				} else if d75.Loc == LocImm {
+					r40 := ctx.AllocRegExcept(d78.Reg)
+					if d75.Imm.Int() >= -2147483648 && d75.Imm.Int() <= 2147483647 {
+						ctx.EmitCmpRegImm32(d78.Reg, int32(d75.Imm.Int()))
+					} else {
+						ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d75.Imm.Int()))
+						ctx.EmitCmpInt64(d78.Reg, ctx.ScratchReg)
+					}
+					d80 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r40, Condition: CondSignedLess}
+					ctx.BindReg(r40, &d80)
+				} else if d78.Loc == LocImm {
+					r41 := ctx.AllocReg()
+					ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d78.Imm.Int()))
+					ctx.EmitCmpInt64(ctx.ScratchReg, d75.Reg)
+					d80 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r41, Condition: CondSignedLess}
+					ctx.BindReg(r41, &d80)
+				} else {
+					r42 := ctx.AllocRegExcept(d78.Reg)
+					ctx.EmitCmpInt64(d78.Reg, d75.Reg)
+					d80 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r42, Condition: CondSignedLess}
+					ctx.BindReg(r42, &d80)
 				}
 				ctx.ReclaimUntrackedRegs()
-				d80 := d79
-				ctx.SyncDesc(&d80)
-				if d80.Loc != LocImm && d80.Loc != LocFlags {
+				d81 := d80
+				ctx.SyncDesc(&d81)
+				if d81.Loc != LocImm && d81.Loc != LocFlags {
 					panic("jit: fused If condition is neither LocImm nor LocFlags")
 				}
 				lbl49 := ctx.ReserveLabel()
 				lbl50 := ctx.ReserveLabel()
-				if d80.Loc == LocImm {
-					if d80.Imm.Bool() {
+				if d81.Loc == LocImm {
+					if d81.Imm.Bool() {
 						ctx.MarkLabel(lbl49)
 						ctx.EmitJmp(lbl10)
 					} else {
@@ -2510,9 +2517,9 @@ func init() {
 						ctx.EmitJmp(lbl11)
 					}
 				} else {
-					ctx.EmitJump(d80.Condition, lbl49)
+					ctx.EmitJump(d81.Condition, lbl49)
 					ctx.EmitJmp(lbl50)
-					ctx.FreeDesc(&d79)
+					ctx.FreeDesc(&d80)
 					ctx.MarkLabel(lbl49)
 					ctx.EmitJmp(lbl10)
 					ctx.MarkLabel(lbl50)
@@ -2523,19 +2530,19 @@ func init() {
 				ctx.ResolveFixups()
 				d1 = inlineHome2
 				d11 = inlineHome12
-				d30 = inlineHome31
-				d33 = inlineHome34
-				d69 = inlineHome70
-				d72 = inlineHome73
-				d74 = inlineHome75
-				d77 = inlineHome78
-				d21 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
-				d76 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(16)}
+				d31 = inlineHome32
+				d34 = inlineHome35
+				d70 = inlineHome71
+				d73 = inlineHome74
+				d75 = inlineHome76
+				d78 = inlineHome79
+				d22 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
+				d77 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(16)}
 				d6 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(32)}
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				var d81 JITValueDesc
+				var d82 JITValueDesc
 				ctx.EnsureDesc(&d11)
 				if d11.Loc == LocImm {
 					fieldAddr := uintptr(d11.Imm.Int()) + 24
@@ -2543,9 +2550,9 @@ func init() {
 					r44 := ctx.AllocRegExcept(r43)
 					ctx.EmitMovRegMem64(r43, fieldAddr)
 					ctx.EmitMovRegMem64(r44, fieldAddr+8)
-					d81 = JITValueDesc{Loc: LocRegPair, Reg: r43, Reg2: r44}
-					ctx.BindReg(r43, &d81)
-					ctx.BindReg(r44, &d81)
+					d82 = JITValueDesc{Loc: LocRegPair, Reg: r43, Reg2: r44}
+					ctx.BindReg(r43, &d82)
+					ctx.BindReg(r44, &d82)
 				} else {
 					off := int32(24)
 					baseReg := d11.Reg
@@ -2553,69 +2560,69 @@ func init() {
 					r46 := ctx.AllocRegExcept(baseReg, r45)
 					ctx.EmitMovRegMem(r45, baseReg, off)
 					ctx.EmitMovRegMem(r46, baseReg, off+8)
-					d81 = JITValueDesc{Loc: LocRegPair, Reg: r45, Reg2: r46}
-					ctx.BindReg(r45, &d81)
-					ctx.BindReg(r46, &d81)
+					d82 = JITValueDesc{Loc: LocRegPair, Reg: r45, Reg2: r46}
+					ctx.BindReg(r45, &d82)
+					ctx.BindReg(r46, &d82)
 				}
 				ctx.ReclaimUntrackedRegs()
 				if d11.Loc == LocRegPair || d11.Loc == LocStackPair || d11.Loc == LocRegTriple || d11.Loc == LocStackTriple {
 					panic("jit: generic call arg expects 1-word value")
 				}
 				ctx.SyncDesc(&d11)
-				d82 := ctx.EmitGoCallScalar(jitGoABI_1e8379006790c0c3, []JITValueDesc{d11}, 1)
-				d82.NoHeapPointer = false
-				ctx.BindReg(d82.Reg, &d82)
+				d83 := ctx.EmitGoCallScalar(jitGoABI_1e8379006790c0c3, []JITValueDesc{d11}, 1)
+				d83.NoHeapPointer = false
+				ctx.BindReg(d83.Reg, &d83)
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				var d83 JITValueDesc
-				ctx.EnsureDesc(&d82)
-				if d82.Loc == LocImm {
-					fieldAddr := uintptr(d82.Imm.Int()) + 304
+				var d84 JITValueDesc
+				ctx.EnsureDesc(&d83)
+				if d83.Loc == LocImm {
+					fieldAddr := uintptr(d83.Imm.Int()) + 312
 					r47 := ctx.AllocReg()
 					ctx.EmitMovRegMem64(r47, fieldAddr)
-					d83 = JITValueDesc{Loc: LocReg, Reg: r47}
-					ctx.BindReg(r47, &d83)
+					d84 = JITValueDesc{Loc: LocReg, Reg: r47}
+					ctx.BindReg(r47, &d84)
 				} else {
-					off := int32(304)
-					baseReg := d82.Reg
+					off := int32(312)
+					baseReg := d83.Reg
 					r48 := ctx.AllocRegExcept(baseReg)
 					ctx.EmitMovRegMem(r48, baseReg, off)
-					d83 = JITValueDesc{Loc: LocReg, Reg: r48}
-					ctx.BindReg(r48, &d83)
+					d84 = JITValueDesc{Loc: LocReg, Reg: r48}
+					ctx.BindReg(r48, &d84)
 				}
-				ctx.FreeDesc(&d82)
+				ctx.FreeDesc(&d83)
 				ctx.ReclaimUntrackedRegs()
-				d81 = JITPrepareScmerGoArg(ctx, d81)
-				if d83.Loc == LocRegPair || d83.Loc == LocStackPair || d83.Loc == LocRegTriple || d83.Loc == LocStackTriple {
-					panic("jit: generic call arg expects 1-word value")
-				}
-				d69 = JITPrepareGoSliceArg(ctx, d69)
-				if d69.Loc != LocRegTriple && d69.Loc != LocStackTriple {
-					panic("jit: generic call arg expects 3-word Go slice (closeJITProcedureCaptures arg2)")
-				}
-				d84 := JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(0)}
-				_ = d84
+				d82 = JITPrepareScmerGoArg(ctx, d82)
 				if d84.Loc == LocRegPair || d84.Loc == LocStackPair || d84.Loc == LocRegTriple || d84.Loc == LocStackTriple {
 					panic("jit: generic call arg expects 1-word value")
 				}
-				ctx.SyncDesc(&d81)
-				ctx.SyncDesc(&d83)
-				ctx.SyncDesc(&d69)
+				d70 = JITPrepareGoSliceArg(ctx, d70)
+				if d70.Loc != LocRegTriple && d70.Loc != LocStackTriple {
+					panic("jit: generic call arg expects 3-word Go slice (closeJITProcedureCaptures arg2)")
+				}
+				d85 := JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(0)}
+				_ = d85
+				if d85.Loc == LocRegPair || d85.Loc == LocStackPair || d85.Loc == LocRegTriple || d85.Loc == LocStackTriple {
+					panic("jit: generic call arg expects 1-word value")
+				}
+				ctx.SyncDesc(&d82)
 				ctx.SyncDesc(&d84)
-				d85 := ctx.EmitGoCallScalar(jitGoABI_b3734367ba267d31, []JITValueDesc{d81, d83, d69, d84}, 2)
-				d85.NoHeapPointer = false
-				ctx.BindReg(d85.Reg, &d85)
-				ctx.BindReg(d85.Reg2, &d85)
-				ctx.FreeDesc(&d84)
-				ctx.FreeDesc(&d81)
-				ctx.FreeDesc(&d83)
-				ctx.ReclaimUntrackedRegs()
-				ctx.ReclaimUntrackedRegs()
-				ctx.EnsureDesc(&d85)
-				ctx.EnsureDesc(&d11)
-				ctx.EnsureDesc(&d85)
-				ctx.EmitGoCallVoid(jitGoABI_c8bd3fbb876619d4, []JITValueDesc{d11, d85})
+				ctx.SyncDesc(&d70)
+				ctx.SyncDesc(&d85)
+				d86 := ctx.EmitGoCallScalar(jitGoABI_b3734367ba267d31, []JITValueDesc{d82, d84, d70, d85}, 2)
+				d86.NoHeapPointer = false
+				ctx.BindReg(d86.Reg, &d86)
+				ctx.BindReg(d86.Reg2, &d86)
 				ctx.FreeDesc(&d85)
+				ctx.FreeDesc(&d82)
+				ctx.FreeDesc(&d84)
+				ctx.ReclaimUntrackedRegs()
+				ctx.ReclaimUntrackedRegs()
+				ctx.EnsureDesc(&d86)
+				ctx.EnsureDesc(&d11)
+				ctx.EnsureDesc(&d86)
+				ctx.EmitGoCallVoid(jitGoABI_c8bd3fbb876619d4, []JITValueDesc{d11, d86})
+				ctx.FreeDesc(&d86)
 				ctx.ReclaimUntrackedRegs()
 				ctx.EmitJmp(lbl8)
 				bbpos_1_13 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
@@ -2623,26 +2630,26 @@ func init() {
 				ctx.ResolveFixups()
 				d1 = inlineHome2
 				d11 = inlineHome12
-				d30 = inlineHome31
-				d33 = inlineHome34
-				d69 = inlineHome70
-				d72 = inlineHome73
-				d74 = inlineHome75
-				d77 = inlineHome78
-				d21 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
-				d76 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(16)}
+				d31 = inlineHome32
+				d34 = inlineHome35
+				d70 = inlineHome71
+				d73 = inlineHome74
+				d75 = inlineHome76
+				d78 = inlineHome79
+				d22 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
+				d77 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(16)}
 				d6 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(32)}
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				d86 := d21
-				ctx.EnsureDesc(&d86)
-				if d86.Loc != LocImm && d86.Loc != LocReg {
+				d87 := d22
+				ctx.EnsureDesc(&d87)
+				if d87.Loc != LocImm && d87.Loc != LocReg {
 					panic("jit: If condition is neither LocImm nor LocReg")
 				}
 				lbl51 := ctx.ReserveLabel()
 				lbl52 := ctx.ReserveLabel()
-				if d86.Loc == LocImm {
-					if d86.Imm.Bool() {
+				if d87.Loc == LocImm {
+					if d87.Imm.Bool() {
 						ctx.MarkLabel(lbl51)
 						ctx.EmitJmp(lbl18)
 					} else {
@@ -2650,7 +2657,7 @@ func init() {
 						ctx.EmitJmp(lbl17)
 					}
 				} else {
-					ctx.EmitCmpRegImm32(d86.Reg, 0)
+					ctx.EmitCmpRegImm32(d87.Reg, 0)
 					ctx.EmitJump(CondNotEqual, lbl51)
 					ctx.EmitJmp(lbl52)
 					ctx.MarkLabel(lbl51)
@@ -2663,40 +2670,40 @@ func init() {
 				ctx.ResolveFixups()
 				d1 = inlineHome2
 				d11 = inlineHome12
-				d30 = inlineHome31
-				d33 = inlineHome34
-				d69 = inlineHome70
-				d72 = inlineHome73
-				d74 = inlineHome75
-				d77 = inlineHome78
-				d21 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
-				d76 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(16)}
+				d31 = inlineHome32
+				d34 = inlineHome35
+				d70 = inlineHome71
+				d73 = inlineHome74
+				d75 = inlineHome76
+				d78 = inlineHome79
+				d22 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
+				d77 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(16)}
 				d6 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(32)}
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				d87 := JITValueDesc{Loc: LocRegPair, Reg: r31, Reg2: r32}
-				ctx.BindReg(r31, &d87)
-				ctx.BindReg(r32, &d87)
-				ctx.EmitMovPairToResult(&d1, &d87)
+				d88 := JITValueDesc{Loc: LocRegPair, Reg: r31, Reg2: r32}
+				ctx.BindReg(r31, &d88)
+				ctx.BindReg(r32, &d88)
+				ctx.EmitMovPairToResult(&d1, &d88)
 				ctx.EmitJmp(lbl0)
 				bbpos_1_18 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
 				ctx.MarkLabel(lbl19)
 				ctx.ResolveFixups()
 				d1 = inlineHome2
 				d11 = inlineHome12
-				d30 = inlineHome31
-				d33 = inlineHome34
-				d69 = inlineHome70
-				d72 = inlineHome73
-				d74 = inlineHome75
-				d77 = inlineHome78
-				d21 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
-				d76 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(16)}
+				d31 = inlineHome32
+				d34 = inlineHome35
+				d70 = inlineHome71
+				d73 = inlineHome74
+				d75 = inlineHome76
+				d78 = inlineHome79
+				d22 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
+				d77 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(16)}
 				d6 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(32)}
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				var d88 JITValueDesc
+				var d89 JITValueDesc
 				ctx.EnsureDesc(&d11)
 				if d11.Loc == LocImm {
 					fieldAddr := uintptr(d11.Imm.Int()) + 8
@@ -2704,9 +2711,9 @@ func init() {
 					r50 := ctx.AllocRegExcept(r49)
 					ctx.EmitMovRegMem64(r49, fieldAddr)
 					ctx.EmitMovRegMem64(r50, fieldAddr+8)
-					d88 = JITValueDesc{Loc: LocRegPair, Reg: r49, Reg2: r50}
-					ctx.BindReg(r49, &d88)
-					ctx.BindReg(r50, &d88)
+					d89 = JITValueDesc{Loc: LocRegPair, Reg: r49, Reg2: r50}
+					ctx.BindReg(r49, &d89)
+					ctx.BindReg(r50, &d89)
 				} else {
 					off := int32(8)
 					baseReg := d11.Reg
@@ -2714,38 +2721,38 @@ func init() {
 					r52 := ctx.AllocRegExcept(baseReg, r51)
 					ctx.EmitMovRegMem(r51, baseReg, off)
 					ctx.EmitMovRegMem(r52, baseReg, off+8)
-					d88 = JITValueDesc{Loc: LocRegPair, Reg: r51, Reg2: r52}
-					ctx.BindReg(r51, &d88)
-					ctx.BindReg(r52, &d88)
+					d89 = JITValueDesc{Loc: LocRegPair, Reg: r51, Reg2: r52}
+					ctx.BindReg(r51, &d89)
+					ctx.BindReg(r52, &d89)
 				}
 				ctx.ReclaimUntrackedRegs()
-				d89 := jitKnownSliceHeader(ctx, &d88)
-				ctx.StabilizeDescForControlFlow(&d89)
-				inlineHome90 := d89
-				inlineHome90.ID = 0
-				ctx.FreeDesc(&d88)
+				d90 := jitKnownSliceHeader(ctx, &d89)
+				ctx.StabilizeDescForControlFlow(&d90)
+				inlineHome91 := d90
+				inlineHome91.ID = 0
+				ctx.FreeDesc(&d89)
 				ctx.ReclaimUntrackedRegs()
-				var d91 JITValueDesc
-				if d89.SliceSizeKnown {
-					d91 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d89.KnownSliceLen))}
-				} else if d89.Loc == LocImm {
-					d91 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d89.StackOff))}
-				} else if d89.Loc == LocStackTriple {
-					d91 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: d89.StackOff + 8, NoHeapPointer: true}
+				var d92 JITValueDesc
+				if d90.SliceSizeKnown {
+					d92 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d90.KnownSliceLen))}
+				} else if d90.Loc == LocImm {
+					d92 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d90.StackOff))}
+				} else if d90.Loc == LocStackTriple {
+					d92 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: d90.StackOff + 8, NoHeapPointer: true}
 				} else {
-					ctx.EnsureDesc(&d89)
-					if d89.Loc == LocRegPair || d89.Loc == LocRegTriple {
-						d91 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d89.Reg2, ID: 0}
-					} else if d89.Loc == LocReg {
-						d91 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d89.Reg, ID: 0}
+					ctx.EnsureDesc(&d90)
+					if d90.Loc == LocRegPair || d90.Loc == LocRegTriple {
+						d92 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d90.Reg2, ID: 0}
+					} else if d90.Loc == LocReg {
+						d92 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d90.Reg, ID: 0}
 					} else {
 						panic("len on unsupported descriptor location")
 					}
 				}
-				_ = d91
-				ctx.StabilizeDescForControlFlow(&d91)
-				inlineHome92 := d91
-				inlineHome92.ID = 0
+				_ = d92
+				ctx.StabilizeDescForControlFlow(&d92)
+				inlineHome93 := d92
+				inlineHome93.ID = 0
 				ctx.ReclaimUntrackedRegs()
 				ctx.EmitStoreToStack(JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(-1)}, int32(phiBase3)+int32(32))
 				bbpos_1_21 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
@@ -2753,80 +2760,80 @@ func init() {
 				ctx.ResolveFixups()
 				d1 = inlineHome2
 				d11 = inlineHome12
-				d30 = inlineHome31
-				d33 = inlineHome34
-				d69 = inlineHome70
-				d72 = inlineHome73
-				d74 = inlineHome75
-				d77 = inlineHome78
-				d89 = inlineHome90
-				d91 = inlineHome92
-				d21 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
-				d76 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(16)}
+				d31 = inlineHome32
+				d34 = inlineHome35
+				d70 = inlineHome71
+				d73 = inlineHome74
+				d75 = inlineHome76
+				d78 = inlineHome79
+				d90 = inlineHome91
+				d92 = inlineHome93
+				d22 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
+				d77 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(16)}
 				d6 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(32)}
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				d93 := JITValueDesc{Loc: LocStack, Type: JITTypeUnknown, StackOff: int32(phiBase3) + int32(32)}
-				ctx.ReclaimUntrackedRegs()
-				ctx.EnsureDesc(&d93)
-				ctx.EnsureDesc(&d93)
-				var d94 JITValueDesc
-				if d93.Loc == LocImm {
-					d94 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d93.Imm.Int() + 1)}
-				} else {
-					scratch := ctx.AllocRegExcept(d93.Reg)
-					ctx.EmitMovRegReg(scratch, d93.Reg)
-					ctx.EmitIntBinaryImm(JITIntAdd, 64, scratch, 1)
-					d94 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: scratch}
-					ctx.BindReg(scratch, &d94)
-				}
-				if d94.Loc == LocReg && d93.Loc == LocReg && d94.Reg == d93.Reg {
-					ctx.TransferReg(d93.Reg)
-					d93.Loc = LocNone
-				}
-				ctx.StabilizeDescForControlFlow(&d94)
-				inlineHome95 := d94
-				inlineHome95.ID = 0
-				ctx.FreeDesc(&d93)
+				d94 := JITValueDesc{Loc: LocStack, Type: JITTypeUnknown, StackOff: int32(phiBase3) + int32(32)}
 				ctx.ReclaimUntrackedRegs()
 				ctx.EnsureDesc(&d94)
-				ctx.EnsureDesc(&d91)
-				ctx.EnsureDescsTogether(&d94, &d91)
-				var d96 JITValueDesc
-				if d94.Loc == LocImm && d91.Loc == LocImm {
-					d96 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d94.Imm.Int() < d91.Imm.Int())}
-				} else if d91.Loc == LocImm {
-					r53 := ctx.AllocRegExcept(d94.Reg)
-					if d91.Imm.Int() >= -2147483648 && d91.Imm.Int() <= 2147483647 {
-						ctx.EmitCmpRegImm32(d94.Reg, int32(d91.Imm.Int()))
-					} else {
-						ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d91.Imm.Int()))
-						ctx.EmitCmpInt64(d94.Reg, ctx.ScratchReg)
-					}
-					d96 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r53, Condition: CondSignedLess}
-					ctx.BindReg(r53, &d96)
-				} else if d94.Loc == LocImm {
-					r54 := ctx.AllocReg()
-					ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d94.Imm.Int()))
-					ctx.EmitCmpInt64(ctx.ScratchReg, d91.Reg)
-					d96 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r54, Condition: CondSignedLess}
-					ctx.BindReg(r54, &d96)
+				ctx.EnsureDesc(&d94)
+				var d95 JITValueDesc
+				if d94.Loc == LocImm {
+					d95 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d94.Imm.Int() + 1)}
 				} else {
-					r55 := ctx.AllocRegExcept(d94.Reg)
-					ctx.EmitCmpInt64(d94.Reg, d91.Reg)
-					d96 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r55, Condition: CondSignedLess}
-					ctx.BindReg(r55, &d96)
+					scratch := ctx.AllocRegExcept(d94.Reg)
+					ctx.EmitMovRegReg(scratch, d94.Reg)
+					ctx.EmitIntBinaryImm(JITIntAdd, 64, scratch, 1)
+					d95 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: scratch}
+					ctx.BindReg(scratch, &d95)
+				}
+				if d95.Loc == LocReg && d94.Loc == LocReg && d95.Reg == d94.Reg {
+					ctx.TransferReg(d94.Reg)
+					d94.Loc = LocNone
+				}
+				ctx.StabilizeDescForControlFlow(&d95)
+				inlineHome96 := d95
+				inlineHome96.ID = 0
+				ctx.FreeDesc(&d94)
+				ctx.ReclaimUntrackedRegs()
+				ctx.EnsureDesc(&d95)
+				ctx.EnsureDesc(&d92)
+				ctx.EnsureDescsTogether(&d95, &d92)
+				var d97 JITValueDesc
+				if d95.Loc == LocImm && d92.Loc == LocImm {
+					d97 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d95.Imm.Int() < d92.Imm.Int())}
+				} else if d92.Loc == LocImm {
+					r53 := ctx.AllocRegExcept(d95.Reg)
+					if d92.Imm.Int() >= -2147483648 && d92.Imm.Int() <= 2147483647 {
+						ctx.EmitCmpRegImm32(d95.Reg, int32(d92.Imm.Int()))
+					} else {
+						ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d92.Imm.Int()))
+						ctx.EmitCmpInt64(d95.Reg, ctx.ScratchReg)
+					}
+					d97 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r53, Condition: CondSignedLess}
+					ctx.BindReg(r53, &d97)
+				} else if d95.Loc == LocImm {
+					r54 := ctx.AllocReg()
+					ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d95.Imm.Int()))
+					ctx.EmitCmpInt64(ctx.ScratchReg, d92.Reg)
+					d97 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r54, Condition: CondSignedLess}
+					ctx.BindReg(r54, &d97)
+				} else {
+					r55 := ctx.AllocRegExcept(d95.Reg)
+					ctx.EmitCmpInt64(d95.Reg, d92.Reg)
+					d97 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r55, Condition: CondSignedLess}
+					ctx.BindReg(r55, &d97)
 				}
 				ctx.ReclaimUntrackedRegs()
-				d97 := d96
-				ctx.SyncDesc(&d97)
-				if d97.Loc != LocImm && d97.Loc != LocFlags {
+				d98 := d97
+				ctx.SyncDesc(&d98)
+				if d98.Loc != LocImm && d98.Loc != LocFlags {
 					panic("jit: fused If condition is neither LocImm nor LocFlags")
 				}
 				lbl53 := ctx.ReserveLabel()
 				lbl54 := ctx.ReserveLabel()
-				if d97.Loc == LocImm {
-					if d97.Imm.Bool() {
+				if d98.Loc == LocImm {
+					if d98.Imm.Bool() {
 						ctx.MarkLabel(lbl53)
 						ctx.EmitJmp(lbl23)
 					} else {
@@ -2834,9 +2841,9 @@ func init() {
 						ctx.EmitJmp(lbl20)
 					}
 				} else {
-					ctx.EmitJump(d97.Condition, lbl53)
+					ctx.EmitJump(d98.Condition, lbl53)
 					ctx.EmitJmp(lbl54)
-					ctx.FreeDesc(&d96)
+					ctx.FreeDesc(&d97)
 					ctx.MarkLabel(lbl53)
 					ctx.EmitJmp(lbl23)
 					ctx.MarkLabel(lbl54)
@@ -2847,22 +2854,22 @@ func init() {
 				ctx.ResolveFixups()
 				d1 = inlineHome2
 				d11 = inlineHome12
-				d30 = inlineHome31
-				d33 = inlineHome34
-				d69 = inlineHome70
-				d72 = inlineHome73
-				d74 = inlineHome75
-				d77 = inlineHome78
-				d89 = inlineHome90
-				d91 = inlineHome92
-				d94 = inlineHome95
-				d21 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
-				d76 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(16)}
-				d93 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(32)}
+				d31 = inlineHome32
+				d34 = inlineHome35
+				d70 = inlineHome71
+				d73 = inlineHome74
+				d75 = inlineHome76
+				d78 = inlineHome79
+				d90 = inlineHome91
+				d92 = inlineHome93
+				d95 = inlineHome96
+				d22 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
+				d77 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(16)}
+				d94 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(32)}
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				var d98 JITValueDesc
+				var d99 JITValueDesc
 				ctx.EnsureDesc(&d11)
 				if d11.Loc == LocImm {
 					fieldAddr := uintptr(d11.Imm.Int()) + 8
@@ -2870,9 +2877,9 @@ func init() {
 					r57 := ctx.AllocRegExcept(r56)
 					ctx.EmitMovRegMem64(r56, fieldAddr)
 					ctx.EmitMovRegMem64(r57, fieldAddr+8)
-					d98 = JITValueDesc{Loc: LocRegPair, Reg: r56, Reg2: r57}
-					ctx.BindReg(r56, &d98)
-					ctx.BindReg(r57, &d98)
+					d99 = JITValueDesc{Loc: LocRegPair, Reg: r56, Reg2: r57}
+					ctx.BindReg(r56, &d99)
+					ctx.BindReg(r57, &d99)
 				} else {
 					off := int32(8)
 					baseReg := d11.Reg
@@ -2880,28 +2887,28 @@ func init() {
 					r59 := ctx.AllocRegExcept(baseReg, r58)
 					ctx.EmitMovRegMem(r58, baseReg, off)
 					ctx.EmitMovRegMem(r59, baseReg, off+8)
-					d98 = JITValueDesc{Loc: LocRegPair, Reg: r58, Reg2: r59}
-					ctx.BindReg(r58, &d98)
-					ctx.BindReg(r59, &d98)
+					d99 = JITValueDesc{Loc: LocRegPair, Reg: r58, Reg2: r59}
+					ctx.BindReg(r58, &d99)
+					ctx.BindReg(r59, &d99)
 				}
 				ctx.ReclaimUntrackedRegs()
 				d11 = ctx.StabilizeForNested(d11)
-				d30 = ctx.StabilizeForNested(d30)
-				d33 = ctx.StabilizeForNested(d33)
-				d42 = ctx.StabilizeForNested(d42)
+				d31 = ctx.StabilizeForNested(d31)
+				d34 = ctx.StabilizeForNested(d34)
 				d43 = ctx.StabilizeForNested(d43)
-				d51 = ctx.StabilizeForNested(d51)
-				d55 = ctx.StabilizeForNested(d55)
+				d44 = ctx.StabilizeForNested(d44)
+				d52 = ctx.StabilizeForNested(d52)
 				d56 = ctx.StabilizeForNested(d56)
-				d60 = ctx.StabilizeForNested(d60)
-				ctx.EnsureDesc(&d98)
-				d99 := d98
-				_ = d99
-				ctx.StabilizeDescForControlFlow(&d99)
-				inlineHome100 := d99
-				inlineHome100.ID = 0
-				inlineResultOff101 := ctx.AllocStack(int32(16))
-				d102 := JITValueDesc{Loc: LocStackPair, Type: tagString, StackOff: inlineResultOff101}
+				d57 = ctx.StabilizeForNested(d57)
+				d61 = ctx.StabilizeForNested(d61)
+				ctx.EnsureDesc(&d99)
+				d100 := d99
+				_ = d100
+				ctx.StabilizeDescForControlFlow(&d100)
+				inlineHome101 := d100
+				inlineHome101.ID = 0
+				inlineResultOff102 := ctx.AllocStack(int32(16))
+				d103 := JITValueDesc{Loc: LocStackPair, Type: tagString, StackOff: inlineResultOff102}
 				lbl55 := ctx.ReserveLabel()
 				bbpos_5_0 := int32(-1)
 				_ = bbpos_5_0
@@ -2918,34 +2925,34 @@ func init() {
 				bbpos_5_0 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
 				ctx.MarkLabel(lbl56)
 				ctx.ResolveFixups()
-				d99 = inlineHome100
+				d100 = inlineHome101
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				d103 := d99
-				d103.ID = 0
-				d104 := ctx.EmitGetTagDesc(&d103, JITValueDesc{Loc: LocAny})
+				d104 := d100
+				d104.ID = 0
+				d105 := ctx.EmitGetTagDesc(&d104, JITValueDesc{Loc: LocAny})
 				ctx.ReclaimUntrackedRegs()
-				ctx.EnsureDesc(&d104)
-				var d105 JITValueDesc
-				if d104.Loc == LocImm {
-					d105 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(uint64(d104.Imm.Int()) != uint64(0x2))}
+				ctx.EnsureDesc(&d105)
+				var d106 JITValueDesc
+				if d105.Loc == LocImm {
+					d106 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(uint64(d105.Imm.Int()) != uint64(0x2))}
 				} else {
 					r60 := ctx.AllocReg()
-					ctx.EmitCmpRegImm32(d104.Reg, 2)
-					d105 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r60, Condition: CondNotEqual}
-					ctx.BindReg(r60, &d105)
+					ctx.EmitCmpRegImm32(d105.Reg, 2)
+					d106 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r60, Condition: CondNotEqual}
+					ctx.BindReg(r60, &d106)
 				}
-				ctx.FreeDesc(&d104)
+				ctx.FreeDesc(&d105)
 				ctx.ReclaimUntrackedRegs()
-				d106 := d105
-				ctx.SyncDesc(&d106)
-				if d106.Loc != LocImm && d106.Loc != LocFlags {
+				d107 := d106
+				ctx.SyncDesc(&d107)
+				if d107.Loc != LocImm && d107.Loc != LocFlags {
 					panic("jit: fused If condition is neither LocImm nor LocFlags")
 				}
 				lbl59 := ctx.ReserveLabel()
 				lbl60 := ctx.ReserveLabel()
-				if d106.Loc == LocImm {
-					if d106.Imm.Bool() {
+				if d107.Loc == LocImm {
+					if d107.Imm.Bool() {
 						ctx.MarkLabel(lbl59)
 						ctx.EmitJmp(lbl57)
 					} else {
@@ -2953,9 +2960,9 @@ func init() {
 						ctx.EmitJmp(lbl58)
 					}
 				} else {
-					ctx.EmitJump(d106.Condition, lbl59)
+					ctx.EmitJump(d107.Condition, lbl59)
 					ctx.EmitJmp(lbl60)
-					ctx.FreeDesc(&d105)
+					ctx.FreeDesc(&d106)
 					ctx.MarkLabel(lbl59)
 					ctx.EmitJmp(lbl57)
 					ctx.MarkLabel(lbl60)
@@ -2964,45 +2971,45 @@ func init() {
 				bbpos_5_2 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
 				ctx.MarkLabel(lbl58)
 				ctx.ResolveFixups()
-				d99 = inlineHome100
+				d100 = inlineHome101
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				d108 := d99
-				ctx.SyncDesc(&d108)
-				if d108.Loc == LocMem {
-					tmpScalar := JITValueDesc{Loc: LocReg, Type: d108.Type, Reg: ctx.AllocReg()}
+				d109 := d100
+				ctx.SyncDesc(&d109)
+				if d109.Loc == LocMem {
+					tmpScalar := JITValueDesc{Loc: LocReg, Type: d109.Type, Reg: ctx.AllocReg()}
 					scratch := ctx.AllocRegExcept(tmpScalar.Reg)
-					ctx.EmitMovRegImm64(scratch, uint64(d108.MemPtr))
+					ctx.EmitMovRegImm64(scratch, uint64(d109.MemPtr))
 					ctx.EmitMovRegMem(tmpScalar.Reg, scratch, 0)
 					ctx.FreeReg(scratch)
 					ctx.BindReg(tmpScalar.Reg, &tmpScalar)
-					d108 = tmpScalar
+					d109 = tmpScalar
 				}
-				d108 = JITPrepareScmerGoArg(ctx, d108)
-				if d108.Loc != LocRegPair && d108.Loc != LocStackPair && d108.Loc != LocInputPair {
+				d109 = JITPrepareScmerGoArg(ctx, d109)
+				if d109.Loc != LocRegPair && d109.Loc != LocStackPair && d109.Loc != LocInputPair {
 					panic("jit: Scmer.String receiver not materialized as pair")
 				}
-				d107 := ctx.EmitGoCallScalar(jitGoABI_e1a33cf0a7aeca49, []JITValueDesc{d108}, 2)
+				d108 := ctx.EmitGoCallScalar(jitGoABI_e1a33cf0a7aeca49, []JITValueDesc{d109}, 2)
 				ctx.ReclaimUntrackedRegs()
-				ctx.EnsureDesc(&d107)
+				ctx.EnsureDesc(&d108)
 				ctx.ReclaimUntrackedRegs()
-				ctx.EnsureDesc(&d107)
-				ctx.EmitCopyDescWords(&d102, &d107, 2)
+				ctx.EnsureDesc(&d108)
+				ctx.EmitCopyDescWords(&d103, &d108, 2)
 				ctx.EmitJmp(lbl55)
 				bbpos_5_1 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
 				ctx.MarkLabel(lbl57)
 				ctx.ResolveFixups()
-				d99 = inlineHome100
+				d100 = inlineHome101
 				ctx.ReclaimUntrackedRegs()
 				ctx.EmitGoPanic("jit: invalid arguments for inlined Go helper")
 				ctx.MarkLabel(lbl55)
-				ctx.FreeDesc(&d98)
+				ctx.FreeDesc(&d99)
 				ctx.ReclaimUntrackedRegs()
-				ctx.EnsureDesc(&d33)
-				ctx.EnsureDesc(&d102)
-				d109 := JITValueDesc{Loc: LocImm, Type: tagNil, Imm: NewNil()}
-				_ = d109
-				ctx.EmitGoCallVoid(jitGoABI_446dee5074537592, []JITValueDesc{d33, d102, d109})
+				ctx.EnsureDesc(&d34)
+				ctx.EnsureDesc(&d103)
+				d110 := JITValueDesc{Loc: LocImm, Type: tagNil, Imm: NewNil()}
+				_ = d110
+				ctx.EmitGoCallVoid(jitGoABI_446dee5074537592, []JITValueDesc{d34, d103, d110})
 				ctx.ReclaimUntrackedRegs()
 				ctx.EmitJmp(lbl20)
 				bbpos_1_25 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
@@ -3010,160 +3017,160 @@ func init() {
 				ctx.ResolveFixups()
 				d1 = inlineHome2
 				d11 = inlineHome12
-				d30 = inlineHome31
-				d33 = inlineHome34
-				d69 = inlineHome70
-				d72 = inlineHome73
-				d74 = inlineHome75
-				d77 = inlineHome78
-				d89 = inlineHome90
-				d91 = inlineHome92
-				d94 = inlineHome95
-				d21 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
-				d76 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(16)}
-				d93 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(32)}
+				d31 = inlineHome32
+				d34 = inlineHome35
+				d70 = inlineHome71
+				d73 = inlineHome74
+				d75 = inlineHome76
+				d78 = inlineHome79
+				d90 = inlineHome91
+				d92 = inlineHome93
+				d95 = inlineHome96
+				d22 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
+				d77 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(16)}
+				d94 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(32)}
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				d110 := ctx.EmitGoCallScalar(jitGoABI_cd25371cee7f2008, nil, 1)
-				ctx.BindReg(d110.Reg, &d110)
+				d111 := ctx.EmitGoCallScalar(jitGoABI_cd25371cee7f2008, nil, 1)
+				ctx.BindReg(d111.Reg, &d111)
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				var d111 JITValueDesc
+				var d112 JITValueDesc
 				ctx.EnsureDesc(&d11)
 				if d11.Loc == LocImm {
 					fieldAddr := uintptr(d11.Imm.Int()) + 56
 					r61 := ctx.AllocReg()
 					ctx.EmitMovRegMem64(r61, fieldAddr)
-					d111 = JITValueDesc{Loc: LocReg, Reg: r61}
-					ctx.BindReg(r61, &d111)
+					d112 = JITValueDesc{Loc: LocReg, Reg: r61}
+					ctx.BindReg(r61, &d112)
 				} else {
 					off := int32(56)
 					baseReg := d11.Reg
 					r62 := ctx.AllocRegExcept(baseReg)
 					ctx.EmitMovRegMem(r62, baseReg, off)
-					d111 = JITValueDesc{Loc: LocReg, Reg: r62}
-					ctx.BindReg(r62, &d111)
+					d112 = JITValueDesc{Loc: LocReg, Reg: r62}
+					ctx.BindReg(r62, &d112)
 				}
-				ctx.ReclaimUntrackedRegs()
-				ctx.ReclaimUntrackedRegs()
-				var d112 JITValueDesc
-				ctx.EnsureDesc(&d111)
-				if d111.Loc == LocImm {
-					fieldAddr := uintptr(d111.Imm.Int()) + 0
-					r63 := ctx.AllocReg()
-					ctx.EmitMovRegMem64(r63, fieldAddr)
-					d112 = JITValueDesc{Loc: LocReg, Reg: r63}
-					ctx.BindReg(r63, &d112)
-				} else {
-					off := int32(0)
-					baseReg := d111.Reg
-					r64 := ctx.AllocRegExcept(baseReg)
-					ctx.EmitMovRegMem(r64, baseReg, off)
-					d112 = JITValueDesc{Loc: LocReg, Reg: r64}
-					ctx.BindReg(r64, &d112)
-				}
-				ctx.FreeDesc(&d111)
-				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
 				var d113 JITValueDesc
+				ctx.EnsureDesc(&d112)
+				if d112.Loc == LocImm {
+					fieldAddr := uintptr(d112.Imm.Int()) + 0
+					r63 := ctx.AllocReg()
+					ctx.EmitMovRegMem64(r63, fieldAddr)
+					d113 = JITValueDesc{Loc: LocReg, Reg: r63}
+					ctx.BindReg(r63, &d113)
+				} else {
+					off := int32(0)
+					baseReg := d112.Reg
+					r64 := ctx.AllocRegExcept(baseReg)
+					ctx.EmitMovRegMem(r64, baseReg, off)
+					d113 = JITValueDesc{Loc: LocReg, Reg: r64}
+					ctx.BindReg(r64, &d113)
+				}
+				ctx.FreeDesc(&d112)
+				ctx.ReclaimUntrackedRegs()
+				ctx.ReclaimUntrackedRegs()
+				ctx.ReclaimUntrackedRegs()
+				var d114 JITValueDesc
 				ctx.EnsureDesc(&d11)
 				if d11.Loc == LocImm {
 					fieldAddr := uintptr(d11.Imm.Int()) + 56
 					r65 := ctx.AllocReg()
 					ctx.EmitMovRegMem64(r65, fieldAddr)
-					d113 = JITValueDesc{Loc: LocReg, Reg: r65}
-					ctx.BindReg(r65, &d113)
+					d114 = JITValueDesc{Loc: LocReg, Reg: r65}
+					ctx.BindReg(r65, &d114)
 				} else {
 					off := int32(56)
 					baseReg := d11.Reg
 					r66 := ctx.AllocRegExcept(baseReg)
 					ctx.EmitMovRegMem(r66, baseReg, off)
-					d113 = JITValueDesc{Loc: LocReg, Reg: r66}
-					ctx.BindReg(r66, &d113)
+					d114 = JITValueDesc{Loc: LocReg, Reg: r66}
+					ctx.BindReg(r66, &d114)
 				}
-				ctx.ReclaimUntrackedRegs()
-				ctx.ReclaimUntrackedRegs()
-				var d114 JITValueDesc
-				ctx.EnsureDesc(&d113)
-				if d113.Loc == LocImm {
-					fieldAddr := uintptr(d113.Imm.Int()) + 24
-					r67 := ctx.AllocReg()
-					ctx.EmitMovRegMem8(r67, fieldAddr)
-					d114 = JITValueDesc{Loc: LocReg, Reg: r67}
-					ctx.BindReg(r67, &d114)
-				} else {
-					off := int32(24)
-					baseReg := d113.Reg
-					r68 := ctx.AllocRegExcept(baseReg)
-					ctx.EmitMovRegMemB(r68, baseReg, off)
-					d114 = JITValueDesc{Loc: LocReg, Reg: r68}
-					ctx.BindReg(r68, &d114)
-				}
-				ctx.FreeDesc(&d113)
-				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
 				var d115 JITValueDesc
+				ctx.EnsureDesc(&d114)
+				if d114.Loc == LocImm {
+					fieldAddr := uintptr(d114.Imm.Int()) + 24
+					r67 := ctx.AllocReg()
+					ctx.EmitMovRegMem8(r67, fieldAddr)
+					d115 = JITValueDesc{Loc: LocReg, Reg: r67}
+					ctx.BindReg(r67, &d115)
+				} else {
+					off := int32(24)
+					baseReg := d114.Reg
+					r68 := ctx.AllocRegExcept(baseReg)
+					ctx.EmitMovRegMemB(r68, baseReg, off)
+					d115 = JITValueDesc{Loc: LocReg, Reg: r68}
+					ctx.BindReg(r68, &d115)
+				}
+				ctx.FreeDesc(&d114)
+				ctx.ReclaimUntrackedRegs()
+				ctx.ReclaimUntrackedRegs()
+				ctx.ReclaimUntrackedRegs()
+				var d116 JITValueDesc
 				ctx.EnsureDesc(&d11)
 				if d11.Loc == LocImm {
 					fieldAddr := uintptr(d11.Imm.Int()) + 56
 					r69 := ctx.AllocReg()
 					ctx.EmitMovRegMem64(r69, fieldAddr)
-					d115 = JITValueDesc{Loc: LocReg, Reg: r69}
-					ctx.BindReg(r69, &d115)
+					d116 = JITValueDesc{Loc: LocReg, Reg: r69}
+					ctx.BindReg(r69, &d116)
 				} else {
 					off := int32(56)
 					baseReg := d11.Reg
 					r70 := ctx.AllocRegExcept(baseReg)
 					ctx.EmitMovRegMem(r70, baseReg, off)
-					d115 = JITValueDesc{Loc: LocReg, Reg: r70}
-					ctx.BindReg(r70, &d115)
+					d116 = JITValueDesc{Loc: LocReg, Reg: r70}
+					ctx.BindReg(r70, &d116)
 				}
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				var d116 JITValueDesc
-				ctx.EnsureDesc(&d115)
-				if d115.Loc == LocImm {
-					fieldAddr := uintptr(d115.Imm.Int()) + 25
+				var d117 JITValueDesc
+				ctx.EnsureDesc(&d116)
+				if d116.Loc == LocImm {
+					fieldAddr := uintptr(d116.Imm.Int()) + 25
 					r71 := ctx.AllocReg()
 					ctx.EmitMovRegMem8(r71, fieldAddr)
-					d116 = JITValueDesc{Loc: LocReg, Reg: r71}
-					ctx.BindReg(r71, &d116)
+					d117 = JITValueDesc{Loc: LocReg, Reg: r71}
+					ctx.BindReg(r71, &d117)
 				} else {
 					off := int32(25)
-					baseReg := d115.Reg
+					baseReg := d116.Reg
 					r72 := ctx.AllocRegExcept(baseReg)
 					ctx.EmitMovRegMemB(r72, baseReg, off)
-					d116 = JITValueDesc{Loc: LocReg, Reg: r72}
-					ctx.BindReg(r72, &d116)
+					d117 = JITValueDesc{Loc: LocReg, Reg: r72}
+					ctx.BindReg(r72, &d117)
 				}
-				ctx.FreeDesc(&d115)
-				ctx.ReclaimUntrackedRegs()
-				ctx.EnsureDesc(&d112)
-				ctx.EnsureDesc(&d110)
-				ctx.EnsureDesc(&d112)
-				ctx.EmitGoCallVoid(jitGoABI_158fc888362fa531, []JITValueDesc{d110, d112})
-				ctx.FreeDesc(&d112)
-				ctx.ReclaimUntrackedRegs()
-				ctx.EnsureDesc(&d114)
-				ctx.EnsureDesc(&d110)
-				ctx.EnsureDesc(&d114)
-				ctx.EmitGoCallVoid(jitGoABI_f471bfc54f82491c, []JITValueDesc{d110, d114})
-				ctx.FreeDesc(&d114)
-				ctx.ReclaimUntrackedRegs()
-				ctx.EnsureDesc(&d116)
-				ctx.EnsureDesc(&d110)
-				ctx.EnsureDesc(&d116)
-				ctx.EmitGoCallVoid(jitGoABI_2aaf5b10787be869, []JITValueDesc{d110, d116})
 				ctx.FreeDesc(&d116)
 				ctx.ReclaimUntrackedRegs()
+				ctx.EnsureDesc(&d113)
+				ctx.EnsureDesc(&d111)
+				ctx.EnsureDesc(&d113)
+				ctx.EmitGoCallVoid(jitGoABI_158fc888362fa531, []JITValueDesc{d111, d113})
+				ctx.FreeDesc(&d113)
 				ctx.ReclaimUntrackedRegs()
-				ctx.EnsureDesc(&d110)
+				ctx.EnsureDesc(&d115)
+				ctx.EnsureDesc(&d111)
+				ctx.EnsureDesc(&d115)
+				ctx.EmitGoCallVoid(jitGoABI_f471bfc54f82491c, []JITValueDesc{d111, d115})
+				ctx.FreeDesc(&d115)
+				ctx.ReclaimUntrackedRegs()
+				ctx.EnsureDesc(&d117)
+				ctx.EnsureDesc(&d111)
+				ctx.EnsureDesc(&d117)
+				ctx.EmitGoCallVoid(jitGoABI_2aaf5b10787be869, []JITValueDesc{d111, d117})
+				ctx.FreeDesc(&d117)
+				ctx.ReclaimUntrackedRegs()
+				ctx.ReclaimUntrackedRegs()
+				ctx.EnsureDesc(&d111)
 				ctx.EnsureDesc(&d11)
-				ctx.EnsureDesc(&d110)
-				ctx.EmitGoCallVoid(jitGoABI_c7963fc7464639ca, []JITValueDesc{d11, d110})
+				ctx.EnsureDesc(&d111)
+				ctx.EmitGoCallVoid(jitGoABI_c7963fc7464639ca, []JITValueDesc{d11, d111})
 				ctx.ReclaimUntrackedRegs()
 				ctx.EmitJmp(lbl27)
 				bbpos_1_3 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
@@ -3171,64 +3178,64 @@ func init() {
 				ctx.ResolveFixups()
 				d1 = inlineHome2
 				d11 = inlineHome12
-				d30 = inlineHome31
-				d33 = inlineHome34
-				d69 = inlineHome70
-				d72 = inlineHome73
-				d74 = inlineHome75
-				d77 = inlineHome78
-				d89 = inlineHome90
-				d91 = inlineHome92
-				d94 = inlineHome95
-				d21 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
-				d76 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(16)}
-				d93 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(32)}
+				d31 = inlineHome32
+				d34 = inlineHome35
+				d70 = inlineHome71
+				d73 = inlineHome74
+				d75 = inlineHome76
+				d78 = inlineHome79
+				d90 = inlineHome91
+				d92 = inlineHome93
+				d95 = inlineHome96
+				d22 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
+				d77 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(16)}
+				d94 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(32)}
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
 				if d11.Loc == LocRegPair || d11.Loc == LocStackPair || d11.Loc == LocRegTriple || d11.Loc == LocStackTriple {
 					panic("jit: generic call arg expects 1-word value")
 				}
 				ctx.SyncDesc(&d11)
-				d117 := ctx.EmitGoCallScalar(jitGoABI_1e8379006790c0c3, []JITValueDesc{d11}, 1)
-				d117.NoHeapPointer = false
-				ctx.BindReg(d117.Reg, &d117)
+				d118 := ctx.EmitGoCallScalar(jitGoABI_1e8379006790c0c3, []JITValueDesc{d11}, 1)
+				d118.NoHeapPointer = false
+				ctx.BindReg(d118.Reg, &d118)
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				var d118 JITValueDesc
-				ctx.EnsureDesc(&d117)
-				if d117.Loc == LocImm {
-					fieldAddr := uintptr(d117.Imm.Int()) + 312
+				var d119 JITValueDesc
+				ctx.EnsureDesc(&d118)
+				if d118.Loc == LocImm {
+					fieldAddr := uintptr(d118.Imm.Int()) + 320
 					r73 := ctx.AllocReg()
 					ctx.EmitMovRegMem64(r73, fieldAddr)
-					d118 = JITValueDesc{Loc: LocReg, Reg: r73}
-					ctx.BindReg(r73, &d118)
+					d119 = JITValueDesc{Loc: LocReg, Reg: r73}
+					ctx.BindReg(r73, &d119)
 				} else {
-					off := int32(312)
-					baseReg := d117.Reg
+					off := int32(320)
+					baseReg := d118.Reg
 					r74 := ctx.AllocRegExcept(baseReg)
 					ctx.EmitMovRegMem(r74, baseReg, off)
-					d118 = JITValueDesc{Loc: LocReg, Reg: r74}
-					ctx.BindReg(r74, &d118)
+					d119 = JITValueDesc{Loc: LocReg, Reg: r74}
+					ctx.BindReg(r74, &d119)
 				}
-				ctx.FreeDesc(&d117)
-				ctx.ReclaimUntrackedRegs()
-				ctx.EnsureDesc(&d118)
-				var d119 JITValueDesc
-				if d118.Loc == LocImm {
-					d119 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d118.Imm.Int() != 0)}
-				} else {
-					ctx.EmitCmpRegImm32(d118.Reg, 0)
-					r75 := ctx.AllocRegExcept(d118.Reg)
-					ctx.EmitSetcc(r75, CondNotEqual)
-					d119 = JITValueDesc{Loc: LocReg, Type: tagBool, Reg: r75}
-					ctx.BindReg(r75, &d119)
-				}
-				ctx.EnsureDesc(&d119)
-				ctx.EmitStoreToStack(d119, int32(phiBase3)+int32(0))
-				ctx.StabilizeDescForControlFlow(&d119)
-				inlineHome120 := d119
-				inlineHome120.ID = 0
 				ctx.FreeDesc(&d118)
+				ctx.ReclaimUntrackedRegs()
+				ctx.EnsureDesc(&d119)
+				var d120 JITValueDesc
+				if d119.Loc == LocImm {
+					d120 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d119.Imm.Int() != 0)}
+				} else {
+					ctx.EmitCmpRegImm32(d119.Reg, 0)
+					r75 := ctx.AllocRegExcept(d119.Reg)
+					ctx.EmitSetcc(r75, CondNotEqual)
+					d120 = JITValueDesc{Loc: LocReg, Type: tagBool, Reg: r75}
+					ctx.BindReg(r75, &d120)
+				}
+				ctx.EnsureDesc(&d120)
+				ctx.EmitStoreToStack(d120, int32(phiBase3)+int32(0))
+				ctx.StabilizeDescForControlFlow(&d120)
+				inlineHome121 := d120
+				inlineHome121.ID = 0
+				ctx.FreeDesc(&d119)
 				ctx.ReclaimUntrackedRegs()
 				ctx.EmitJmp(lbl5)
 				bbpos_1_9 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
@@ -3236,166 +3243,166 @@ func init() {
 				ctx.ResolveFixups()
 				d1 = inlineHome2
 				d11 = inlineHome12
-				d30 = inlineHome31
-				d33 = inlineHome34
-				d69 = inlineHome70
-				d72 = inlineHome73
-				d74 = inlineHome75
-				d77 = inlineHome78
-				d89 = inlineHome90
-				d91 = inlineHome92
-				d94 = inlineHome95
-				d119 = inlineHome120
-				d21 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
-				d76 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(16)}
-				d93 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(32)}
+				d31 = inlineHome32
+				d34 = inlineHome35
+				d70 = inlineHome71
+				d73 = inlineHome74
+				d75 = inlineHome76
+				d78 = inlineHome79
+				d90 = inlineHome91
+				d92 = inlineHome93
+				d95 = inlineHome96
+				d120 = inlineHome121
+				d22 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
+				d77 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(16)}
+				d94 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(32)}
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				ctx.EnsureDesc(&d77)
+				ctx.EnsureDesc(&d78)
 				ctx.ReclaimUntrackedRegs()
-				d122 := ctx.EmitSliceElementAddress(&d72, &d77, 16)
+				d123 := ctx.EmitSliceElementAddress(&d73, &d78, 16)
+				ctx.EnsureDesc(&d123)
+				r76 := ctx.AllocRegExcept(d123.Reg)
+				ctx.EmitMovRegMem(r76, d123.Reg, 8)
+				ctx.EmitMovRegMem(d123.Reg, d123.Reg, 0)
+				d122 := JITValueDesc{Loc: LocRegPair, Type: JITTypeUnknown, Reg: d123.Reg, Reg2: r76}
+				ctx.BindReg(d123.Reg, &d122)
+				ctx.BindReg(r76, &d122)
+				ctx.ReclaimUntrackedRegs()
 				ctx.EnsureDesc(&d122)
-				r76 := ctx.AllocRegExcept(d122.Reg)
-				ctx.EmitMovRegMem(r76, d122.Reg, 8)
-				ctx.EmitMovRegMem(d122.Reg, d122.Reg, 0)
-				d121 := JITValueDesc{Loc: LocRegPair, Type: JITTypeUnknown, Reg: d122.Reg, Reg2: r76}
-				ctx.BindReg(d122.Reg, &d121)
-				ctx.BindReg(r76, &d121)
-				ctx.ReclaimUntrackedRegs()
-				ctx.EnsureDesc(&d121)
-				var d123 JITValueDesc
-				if d121.Loc == LocImm {
-					ctx.TrackImm(d121.Imm)
-					ptrWord, _ := d121.Imm.RawWords()
-					d123 = JITValueDesc{Loc: LocRegPair, Type: tagString, Reg: ctx.AllocReg(), Reg2: ctx.AllocReg()}
-					ctx.EmitMovRegImm64(d123.Reg, uint64(ptrWord))
-					ctx.EmitMovRegImm64(d123.Reg2, uint64(len(d121.Imm.String())))
-					ctx.BindReg(d123.Reg, &d123)
-					ctx.BindReg(d123.Reg2, &d123)
+				var d124 JITValueDesc
+				if d122.Loc == LocImm {
+					ctx.TrackImm(d122.Imm)
+					ptrWord, _ := d122.Imm.RawWords()
+					d124 = JITValueDesc{Loc: LocRegPair, Type: tagString, Reg: ctx.AllocReg(), Reg2: ctx.AllocReg()}
+					ctx.EmitMovRegImm64(d124.Reg, uint64(ptrWord))
+					ctx.EmitMovRegImm64(d124.Reg2, uint64(len(d122.Imm.String())))
+					ctx.BindReg(d124.Reg, &d124)
+					ctx.BindReg(d124.Reg2, &d124)
 				} else {
-					d123 = d121
+					d124 = d122
 				}
-				d124 := JITValueDesc{Loc: LocImm, Type: tagString, Imm: NewString("\x00lambda:scope")}
-				_ = d124
-				var d125 JITValueDesc
-				if d124.Loc == LocImm {
-					ctx.TrackImm(d124.Imm)
-					ptrWord, _ := d124.Imm.RawWords()
-					d125 = JITValueDesc{Loc: LocRegPair, Type: tagString, Reg: ctx.AllocReg(), Reg2: ctx.AllocReg()}
-					ctx.EmitMovRegImm64(d125.Reg, uint64(ptrWord))
-					ctx.EmitMovRegImm64(d125.Reg2, uint64(len(d124.Imm.String())))
-					ctx.BindReg(d125.Reg, &d125)
-					ctx.BindReg(d125.Reg2, &d125)
+				d125 := JITValueDesc{Loc: LocImm, Type: tagString, Imm: NewString("\x00lambda:scope")}
+				_ = d125
+				var d126 JITValueDesc
+				if d125.Loc == LocImm {
+					ctx.TrackImm(d125.Imm)
+					ptrWord, _ := d125.Imm.RawWords()
+					d126 = JITValueDesc{Loc: LocRegPair, Type: tagString, Reg: ctx.AllocReg(), Reg2: ctx.AllocReg()}
+					ctx.EmitMovRegImm64(d126.Reg, uint64(ptrWord))
+					ctx.EmitMovRegImm64(d126.Reg2, uint64(len(d125.Imm.String())))
+					ctx.BindReg(d126.Reg, &d126)
+					ctx.BindReg(d126.Reg2, &d126)
 				} else {
-					d125 = d124
+					d126 = d125
 				}
-				d126 := ctx.EmitGoCallScalar(jitGoABI_5130bc3ed31521d6, []JITValueDesc{d123, d125}, 1)
-				ctx.EmitAndRegImm32(d126.Reg, 1)
-				d126.Type = tagBool
-				ctx.BindReg(d126.Reg, &d126)
-				ctx.FreeDesc(&d121)
+				d127 := ctx.EmitGoCallScalar(jitGoABI_5130bc3ed31521d6, []JITValueDesc{d124, d126}, 1)
+				ctx.EmitAndRegImm32(d127.Reg, 1)
+				d127.Type = tagBool
+				ctx.BindReg(d127.Reg, &d127)
+				ctx.FreeDesc(&d122)
 				ctx.ReclaimUntrackedRegs()
-				d127 := d126
-				ctx.EnsureDesc(&d127)
-				if d127.Loc != LocImm && d127.Loc != LocReg {
+				d128 := d127
+				ctx.EnsureDesc(&d128)
+				if d128.Loc != LocImm && d128.Loc != LocReg {
 					panic("jit: If condition is neither LocImm nor LocReg")
 				}
 				lbl61 := ctx.ReserveLabel()
 				lbl62 := ctx.ReserveLabel()
-				if d127.Loc == LocImm {
-					if d127.Imm.Bool() {
+				if d128.Loc == LocImm {
+					if d128.Imm.Bool() {
 						ctx.MarkLabel(lbl61)
 						ctx.EmitJmp(lbl13)
 					} else {
 						ctx.MarkLabel(lbl62)
-						ctx.SyncDesc(&d77)
-						if d77.Loc == LocReg || d77.Loc == LocFPReg {
-							ctx.ProtectReg(d77.Reg)
-						} else if d77.Loc == LocRegPair {
-							ctx.ProtectReg(d77.Reg)
-							ctx.ProtectReg(d77.Reg2)
+						ctx.SyncDesc(&d78)
+						if d78.Loc == LocReg || d78.Loc == LocFPReg {
+							ctx.ProtectReg(d78.Reg)
+						} else if d78.Loc == LocRegPair {
+							ctx.ProtectReg(d78.Reg)
+							ctx.ProtectReg(d78.Reg2)
 						}
-						d128 := d77
-						if d128.Loc == LocNone {
+						d129 := d78
+						if d129.Loc == LocNone {
 							panic("jit: phi source has no location")
 						}
-						ctx.EnsureDesc(&d128)
-						ctx.EmitStoreToStack(d128, int32(phiBase3)+int32(16))
-						if d77.Loc == LocReg || d77.Loc == LocFPReg {
-							ctx.UnprotectReg(d77.Reg)
-						} else if d77.Loc == LocRegPair {
-							ctx.UnprotectReg(d77.Reg)
-							ctx.UnprotectReg(d77.Reg2)
+						ctx.EnsureDesc(&d129)
+						ctx.EmitStoreToStack(d129, int32(phiBase3)+int32(16))
+						if d78.Loc == LocReg || d78.Loc == LocFPReg {
+							ctx.UnprotectReg(d78.Reg)
+						} else if d78.Loc == LocRegPair {
+							ctx.UnprotectReg(d78.Reg)
+							ctx.UnprotectReg(d78.Reg2)
 						}
 						ctx.EmitJmp(lbl9)
 					}
 				} else {
-					ctx.EmitCmpRegImm32(d127.Reg, 0)
+					ctx.EmitCmpRegImm32(d128.Reg, 0)
 					ctx.EmitJump(CondNotEqual, lbl61)
 					ctx.EmitJmp(lbl62)
 					ctx.MarkLabel(lbl61)
 					ctx.EmitJmp(lbl13)
 					ctx.MarkLabel(lbl62)
-					ctx.SyncDesc(&d77)
-					if d77.Loc == LocReg || d77.Loc == LocFPReg {
-						ctx.ProtectReg(d77.Reg)
-					} else if d77.Loc == LocRegPair {
-						ctx.ProtectReg(d77.Reg)
-						ctx.ProtectReg(d77.Reg2)
+					ctx.SyncDesc(&d78)
+					if d78.Loc == LocReg || d78.Loc == LocFPReg {
+						ctx.ProtectReg(d78.Reg)
+					} else if d78.Loc == LocRegPair {
+						ctx.ProtectReg(d78.Reg)
+						ctx.ProtectReg(d78.Reg2)
 					}
-					d129 := d77
-					if d129.Loc == LocNone {
+					d130 := d78
+					if d130.Loc == LocNone {
 						panic("jit: phi source has no location")
 					}
-					ctx.EnsureDesc(&d129)
-					ctx.EmitStoreToStack(d129, int32(phiBase3)+int32(16))
-					if d77.Loc == LocReg || d77.Loc == LocFPReg {
-						ctx.UnprotectReg(d77.Reg)
-					} else if d77.Loc == LocRegPair {
-						ctx.UnprotectReg(d77.Reg)
-						ctx.UnprotectReg(d77.Reg2)
+					ctx.EnsureDesc(&d130)
+					ctx.EmitStoreToStack(d130, int32(phiBase3)+int32(16))
+					if d78.Loc == LocReg || d78.Loc == LocFPReg {
+						ctx.UnprotectReg(d78.Reg)
+					} else if d78.Loc == LocRegPair {
+						ctx.UnprotectReg(d78.Reg)
+						ctx.UnprotectReg(d78.Reg2)
 					}
 					ctx.EmitJmp(lbl9)
 				}
-				ctx.FreeDesc(&d126)
+				ctx.FreeDesc(&d127)
 				bbpos_1_17 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
 				ctx.MarkLabel(lbl18)
 				ctx.ResolveFixups()
 				d1 = inlineHome2
 				d11 = inlineHome12
-				d30 = inlineHome31
-				d33 = inlineHome34
-				d69 = inlineHome70
-				d72 = inlineHome73
-				d74 = inlineHome75
-				d77 = inlineHome78
-				d89 = inlineHome90
-				d91 = inlineHome92
-				d94 = inlineHome95
-				d119 = inlineHome120
-				d21 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
-				d76 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(16)}
-				d93 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(32)}
+				d31 = inlineHome32
+				d34 = inlineHome35
+				d70 = inlineHome71
+				d73 = inlineHome74
+				d75 = inlineHome76
+				d78 = inlineHome79
+				d90 = inlineHome91
+				d92 = inlineHome93
+				d95 = inlineHome96
+				d120 = inlineHome121
+				d22 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
+				d77 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(16)}
+				d94 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(32)}
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				d130 := JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(0)}
-				_ = d130
-				ctx.EnsureDesc(&d11)
-				ctx.EnsureDesc(&d130)
-				ctx.EmitGoCallVoid(jitGoABI_b20afda8856e61ef, []JITValueDesc{d11, d130})
-				ctx.ReclaimUntrackedRegs()
-				ctx.ReclaimUntrackedRegs()
-				d131 := JITValueDesc{Loc: LocImm, Type: tagNil, Imm: NewNil()}
+				d131 := JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(0)}
 				_ = d131
 				ctx.EnsureDesc(&d11)
 				ctx.EnsureDesc(&d131)
-				ctx.EmitGoCallVoid(jitGoABI_830596eef656ff9c, []JITValueDesc{d11, d131})
+				ctx.EmitGoCallVoid(jitGoABI_b20afda8856e61ef, []JITValueDesc{d11, d131})
+				ctx.ReclaimUntrackedRegs()
+				ctx.ReclaimUntrackedRegs()
+				d132 := JITValueDesc{Loc: LocImm, Type: tagNil, Imm: NewNil()}
+				_ = d132
+				ctx.EnsureDesc(&d11)
+				ctx.EnsureDesc(&d132)
+				ctx.EmitGoCallVoid(jitGoABI_830596eef656ff9c, []JITValueDesc{d11, d132})
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
 				ctx.EnsureDesc(&d11)
-				d132 := d11
-				_ = d132
+				d133 := d11
+				_ = d133
 				bbpos_6_0 := int32(-1)
 				_ = bbpos_6_0
 				lbl63 := ctx.ReserveLabel()
@@ -3405,262 +3412,262 @@ func init() {
 				ctx.ResolveFixups()
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				d133 := ctx.EmitGoCallScalar(jitGoABI_79b61201b9e57f9d, nil, 1)
-				ctx.BindReg(d133.Reg, &d133)
+				d134 := ctx.EmitGoCallScalar(jitGoABI_79b61201b9e57f9d, nil, 1)
+				ctx.BindReg(d134.Reg, &d134)
 				ctx.ReclaimUntrackedRegs()
-				ctx.EnsureDesc(&d132)
-				ctx.EmitGoCallVoid(jitGoABI_14cfa92b2b87ef7c, []JITValueDesc{d133, d132})
+				ctx.EnsureDesc(&d133)
+				ctx.EmitGoCallVoid(jitGoABI_14cfa92b2b87ef7c, []JITValueDesc{d134, d133})
 				ctx.ReclaimUntrackedRegs()
-				if d133.Loc == LocRegPair || d133.Loc == LocStackPair || d133.Loc == LocRegTriple || d133.Loc == LocStackTriple {
+				if d134.Loc == LocRegPair || d134.Loc == LocStackPair || d134.Loc == LocRegTriple || d134.Loc == LocStackTriple {
 					panic("jit: generic call arg expects 1-word value")
 				}
-				ctx.SyncDesc(&d133)
-				d134 := ctx.EmitGoCallScalar(jitGoABI_1b8412732af78364, []JITValueDesc{d133}, 2)
-				d134.NoHeapPointer = false
-				ctx.BindReg(d134.Reg, &d134)
-				ctx.BindReg(d134.Reg2, &d134)
+				ctx.SyncDesc(&d134)
+				d135 := ctx.EmitGoCallScalar(jitGoABI_1b8412732af78364, []JITValueDesc{d134}, 2)
+				d135.NoHeapPointer = false
+				ctx.BindReg(d135.Reg, &d135)
+				ctx.BindReg(d135.Reg2, &d135)
 				ctx.ReclaimUntrackedRegs()
-				ctx.EnsureDesc(&d134)
+				ctx.EnsureDesc(&d135)
 				ctx.ReclaimUntrackedRegs()
-				d135 := JITValueDesc{Loc: LocRegPair, Reg: r31, Reg2: r32}
-				ctx.BindReg(r31, &d135)
-				ctx.BindReg(r32, &d135)
-				ctx.EmitMovPairToResult(&d134, &d135)
+				d136 := JITValueDesc{Loc: LocRegPair, Reg: r31, Reg2: r32}
+				ctx.BindReg(r31, &d136)
+				ctx.BindReg(r32, &d136)
+				ctx.EmitMovPairToResult(&d135, &d136)
 				ctx.EmitJmp(lbl0)
 				bbpos_1_22 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
 				ctx.MarkLabel(lbl23)
 				ctx.ResolveFixups()
 				d1 = inlineHome2
 				d11 = inlineHome12
-				d30 = inlineHome31
-				d33 = inlineHome34
-				d69 = inlineHome70
-				d72 = inlineHome73
-				d74 = inlineHome75
-				d77 = inlineHome78
-				d89 = inlineHome90
-				d91 = inlineHome92
-				d94 = inlineHome95
-				d119 = inlineHome120
-				d21 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
-				d76 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(16)}
-				d93 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(32)}
+				d31 = inlineHome32
+				d34 = inlineHome35
+				d70 = inlineHome71
+				d73 = inlineHome74
+				d75 = inlineHome76
+				d78 = inlineHome79
+				d90 = inlineHome91
+				d92 = inlineHome93
+				d95 = inlineHome96
+				d120 = inlineHome121
+				d22 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
+				d77 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(16)}
+				d94 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(32)}
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				ctx.EnsureDesc(&d94)
+				ctx.EnsureDesc(&d95)
 				ctx.ReclaimUntrackedRegs()
-				d137 := ctx.EmitSliceElementAddress(&d89, &d94, 16)
-				ctx.EnsureDesc(&d137)
-				r77 := ctx.AllocRegExcept(d137.Reg)
-				ctx.EmitMovRegMem(r77, d137.Reg, 8)
-				ctx.EmitMovRegMem(d137.Reg, d137.Reg, 0)
-				d136 := JITValueDesc{Loc: LocRegPair, Type: JITTypeUnknown, Reg: d137.Reg, Reg2: r77}
-				ctx.BindReg(d137.Reg, &d136)
-				ctx.BindReg(r77, &d136)
-				ctx.StabilizeDescForControlFlow(&d136)
-				inlineHome138 := d136
-				inlineHome138.ID = 0
+				d138 := ctx.EmitSliceElementAddress(&d90, &d95, 16)
+				ctx.EnsureDesc(&d138)
+				r77 := ctx.AllocRegExcept(d138.Reg)
+				ctx.EmitMovRegMem(r77, d138.Reg, 8)
+				ctx.EmitMovRegMem(d138.Reg, d138.Reg, 0)
+				d137 := JITValueDesc{Loc: LocRegPair, Type: JITTypeUnknown, Reg: d138.Reg, Reg2: r77}
+				ctx.BindReg(d138.Reg, &d137)
+				ctx.BindReg(r77, &d137)
+				ctx.StabilizeDescForControlFlow(&d137)
+				inlineHome139 := d137
+				inlineHome139.ID = 0
 				ctx.ReclaimUntrackedRegs()
-				d136 = JITPrepareScmerGoArg(ctx, d136)
-				ctx.SyncDesc(&d136)
-				d139 := ctx.EmitGoCallScalar(jitGoABI_c94eb298f761efc9, []JITValueDesc{d136}, 1)
-				d139.NoHeapPointer = true
-				ctx.EmitAndRegImm32(d139.Reg, 1)
-				d139.Type = tagBool
-				ctx.BindReg(d139.Reg, &d139)
+				d137 = JITPrepareScmerGoArg(ctx, d137)
+				ctx.SyncDesc(&d137)
+				d140 := ctx.EmitGoCallScalar(jitGoABI_c94eb298f761efc9, []JITValueDesc{d137}, 1)
+				d140.NoHeapPointer = true
+				ctx.EmitAndRegImm32(d140.Reg, 1)
+				d140.Type = tagBool
+				ctx.BindReg(d140.Reg, &d140)
 				ctx.ReclaimUntrackedRegs()
-				d140 := d139
-				ctx.EnsureDesc(&d140)
-				if d140.Loc != LocImm && d140.Loc != LocReg {
+				d141 := d140
+				ctx.EnsureDesc(&d141)
+				if d141.Loc != LocImm && d141.Loc != LocReg {
 					panic("jit: If condition is neither LocImm nor LocReg")
 				}
 				lbl64 := ctx.ReserveLabel()
 				lbl65 := ctx.ReserveLabel()
-				if d140.Loc == LocImm {
-					if d140.Imm.Bool() {
+				if d141.Loc == LocImm {
+					if d141.Imm.Bool() {
 						ctx.MarkLabel(lbl64)
 						ctx.EmitJmp(lbl24)
 					} else {
 						ctx.MarkLabel(lbl65)
-						ctx.SyncDesc(&d94)
-						if d94.Loc == LocReg || d94.Loc == LocFPReg {
-							ctx.ProtectReg(d94.Reg)
-						} else if d94.Loc == LocRegPair {
-							ctx.ProtectReg(d94.Reg)
-							ctx.ProtectReg(d94.Reg2)
+						ctx.SyncDesc(&d95)
+						if d95.Loc == LocReg || d95.Loc == LocFPReg {
+							ctx.ProtectReg(d95.Reg)
+						} else if d95.Loc == LocRegPair {
+							ctx.ProtectReg(d95.Reg)
+							ctx.ProtectReg(d95.Reg2)
 						}
-						d141 := d94
-						if d141.Loc == LocNone {
+						d142 := d95
+						if d142.Loc == LocNone {
 							panic("jit: phi source has no location")
 						}
-						ctx.EnsureDesc(&d141)
-						ctx.EmitStoreToStack(d141, int32(phiBase3)+int32(32))
-						if d94.Loc == LocReg || d94.Loc == LocFPReg {
-							ctx.UnprotectReg(d94.Reg)
-						} else if d94.Loc == LocRegPair {
-							ctx.UnprotectReg(d94.Reg)
-							ctx.UnprotectReg(d94.Reg2)
+						ctx.EnsureDesc(&d142)
+						ctx.EmitStoreToStack(d142, int32(phiBase3)+int32(32))
+						if d95.Loc == LocReg || d95.Loc == LocFPReg {
+							ctx.UnprotectReg(d95.Reg)
+						} else if d95.Loc == LocRegPair {
+							ctx.UnprotectReg(d95.Reg)
+							ctx.UnprotectReg(d95.Reg2)
 						}
 						ctx.EmitJmp(lbl22)
 					}
 				} else {
-					ctx.EmitCmpRegImm32(d140.Reg, 0)
+					ctx.EmitCmpRegImm32(d141.Reg, 0)
 					ctx.EmitJump(CondNotEqual, lbl64)
 					ctx.EmitJmp(lbl65)
 					ctx.MarkLabel(lbl64)
 					ctx.EmitJmp(lbl24)
 					ctx.MarkLabel(lbl65)
-					ctx.SyncDesc(&d94)
-					if d94.Loc == LocReg || d94.Loc == LocFPReg {
-						ctx.ProtectReg(d94.Reg)
-					} else if d94.Loc == LocRegPair {
-						ctx.ProtectReg(d94.Reg)
-						ctx.ProtectReg(d94.Reg2)
+					ctx.SyncDesc(&d95)
+					if d95.Loc == LocReg || d95.Loc == LocFPReg {
+						ctx.ProtectReg(d95.Reg)
+					} else if d95.Loc == LocRegPair {
+						ctx.ProtectReg(d95.Reg)
+						ctx.ProtectReg(d95.Reg2)
 					}
-					d142 := d94
-					if d142.Loc == LocNone {
+					d143 := d95
+					if d143.Loc == LocNone {
 						panic("jit: phi source has no location")
 					}
-					ctx.EnsureDesc(&d142)
-					ctx.EmitStoreToStack(d142, int32(phiBase3)+int32(32))
-					if d94.Loc == LocReg || d94.Loc == LocFPReg {
-						ctx.UnprotectReg(d94.Reg)
-					} else if d94.Loc == LocRegPair {
-						ctx.UnprotectReg(d94.Reg)
-						ctx.UnprotectReg(d94.Reg2)
+					ctx.EnsureDesc(&d143)
+					ctx.EmitStoreToStack(d143, int32(phiBase3)+int32(32))
+					if d95.Loc == LocReg || d95.Loc == LocFPReg {
+						ctx.UnprotectReg(d95.Reg)
+					} else if d95.Loc == LocRegPair {
+						ctx.UnprotectReg(d95.Reg)
+						ctx.UnprotectReg(d95.Reg2)
 					}
 					ctx.EmitJmp(lbl22)
 				}
-				ctx.FreeDesc(&d139)
+				ctx.FreeDesc(&d140)
 				bbpos_1_12 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
 				ctx.MarkLabel(lbl13)
 				ctx.ResolveFixups()
 				d1 = inlineHome2
 				d11 = inlineHome12
-				d30 = inlineHome31
-				d33 = inlineHome34
-				d69 = inlineHome70
-				d72 = inlineHome73
-				d74 = inlineHome75
-				d77 = inlineHome78
-				d89 = inlineHome90
-				d91 = inlineHome92
-				d94 = inlineHome95
-				d119 = inlineHome120
-				d136 = inlineHome138
-				d21 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
-				d76 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(16)}
-				d93 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(32)}
+				d31 = inlineHome32
+				d34 = inlineHome35
+				d70 = inlineHome71
+				d73 = inlineHome74
+				d75 = inlineHome76
+				d78 = inlineHome79
+				d90 = inlineHome91
+				d92 = inlineHome93
+				d95 = inlineHome96
+				d120 = inlineHome121
+				d137 = inlineHome139
+				d22 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
+				d77 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(16)}
+				d94 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(32)}
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				var d143 JITValueDesc
-				if d69.SliceSizeKnown {
-					d143 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d69.KnownSliceLen))}
-				} else if d69.Loc == LocImm {
-					d143 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d69.StackOff))}
-				} else if d69.Loc == LocStackTriple {
-					d143 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: d69.StackOff + 8, NoHeapPointer: true}
+				var d144 JITValueDesc
+				if d70.SliceSizeKnown {
+					d144 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d70.KnownSliceLen))}
+				} else if d70.Loc == LocImm {
+					d144 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d70.StackOff))}
+				} else if d70.Loc == LocStackTriple {
+					d144 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: d70.StackOff + 8, NoHeapPointer: true}
 				} else {
-					ctx.EnsureDesc(&d69)
-					if d69.Loc == LocRegPair || d69.Loc == LocRegTriple {
-						d143 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d69.Reg2, ID: 0}
-					} else if d69.Loc == LocReg {
-						d143 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d69.Reg, ID: 0}
+					ctx.EnsureDesc(&d70)
+					if d70.Loc == LocRegPair || d70.Loc == LocRegTriple {
+						d144 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d70.Reg2, ID: 0}
+					} else if d70.Loc == LocReg {
+						d144 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d70.Reg, ID: 0}
 					} else {
 						panic("len on unsupported descriptor location")
 					}
 				}
-				_ = d143
+				_ = d144
 				ctx.ReclaimUntrackedRegs()
-				ctx.EnsureDesc(&d77)
-				ctx.EnsureDesc(&d143)
-				ctx.EnsureDescsTogether(&d77, &d143)
-				var d144 JITValueDesc
-				if d77.Loc == LocImm && d143.Loc == LocImm {
-					d144 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d77.Imm.Int() < d143.Imm.Int())}
-				} else if d143.Loc == LocImm {
-					r78 := ctx.AllocRegExcept(d77.Reg)
-					if d143.Imm.Int() >= -2147483648 && d143.Imm.Int() <= 2147483647 {
-						ctx.EmitCmpRegImm32(d77.Reg, int32(d143.Imm.Int()))
+				ctx.EnsureDesc(&d78)
+				ctx.EnsureDesc(&d144)
+				ctx.EnsureDescsTogether(&d78, &d144)
+				var d145 JITValueDesc
+				if d78.Loc == LocImm && d144.Loc == LocImm {
+					d145 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d78.Imm.Int() < d144.Imm.Int())}
+				} else if d144.Loc == LocImm {
+					r78 := ctx.AllocRegExcept(d78.Reg)
+					if d144.Imm.Int() >= -2147483648 && d144.Imm.Int() <= 2147483647 {
+						ctx.EmitCmpRegImm32(d78.Reg, int32(d144.Imm.Int()))
 					} else {
-						ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d143.Imm.Int()))
-						ctx.EmitCmpInt64(d77.Reg, ctx.ScratchReg)
+						ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d144.Imm.Int()))
+						ctx.EmitCmpInt64(d78.Reg, ctx.ScratchReg)
 					}
-					d144 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r78, Condition: CondSignedLess}
-					ctx.BindReg(r78, &d144)
-				} else if d77.Loc == LocImm {
+					d145 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r78, Condition: CondSignedLess}
+					ctx.BindReg(r78, &d145)
+				} else if d78.Loc == LocImm {
 					r79 := ctx.AllocReg()
-					ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d77.Imm.Int()))
-					ctx.EmitCmpInt64(ctx.ScratchReg, d143.Reg)
-					d144 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r79, Condition: CondSignedLess}
-					ctx.BindReg(r79, &d144)
+					ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d78.Imm.Int()))
+					ctx.EmitCmpInt64(ctx.ScratchReg, d144.Reg)
+					d145 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r79, Condition: CondSignedLess}
+					ctx.BindReg(r79, &d145)
 				} else {
-					r80 := ctx.AllocRegExcept(d77.Reg)
-					ctx.EmitCmpInt64(d77.Reg, d143.Reg)
-					d144 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r80, Condition: CondSignedLess}
-					ctx.BindReg(r80, &d144)
+					r80 := ctx.AllocRegExcept(d78.Reg)
+					ctx.EmitCmpInt64(d78.Reg, d144.Reg)
+					d145 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r80, Condition: CondSignedLess}
+					ctx.BindReg(r80, &d145)
 				}
-				ctx.FreeDesc(&d143)
+				ctx.FreeDesc(&d144)
 				ctx.ReclaimUntrackedRegs()
-				d145 := d144
-				ctx.SyncDesc(&d145)
-				if d145.Loc != LocImm && d145.Loc != LocFlags {
+				d146 := d145
+				ctx.SyncDesc(&d146)
+				if d146.Loc != LocImm && d146.Loc != LocFlags {
 					panic("jit: fused If condition is neither LocImm nor LocFlags")
 				}
 				lbl66 := ctx.ReserveLabel()
 				lbl67 := ctx.ReserveLabel()
-				if d145.Loc == LocImm {
-					if d145.Imm.Bool() {
+				if d146.Loc == LocImm {
+					if d146.Imm.Bool() {
 						ctx.MarkLabel(lbl66)
 						ctx.EmitJmp(lbl12)
 					} else {
 						ctx.MarkLabel(lbl67)
-						ctx.SyncDesc(&d77)
-						if d77.Loc == LocReg || d77.Loc == LocFPReg {
-							ctx.ProtectReg(d77.Reg)
-						} else if d77.Loc == LocRegPair {
-							ctx.ProtectReg(d77.Reg)
-							ctx.ProtectReg(d77.Reg2)
+						ctx.SyncDesc(&d78)
+						if d78.Loc == LocReg || d78.Loc == LocFPReg {
+							ctx.ProtectReg(d78.Reg)
+						} else if d78.Loc == LocRegPair {
+							ctx.ProtectReg(d78.Reg)
+							ctx.ProtectReg(d78.Reg2)
 						}
-						d146 := d77
-						if d146.Loc == LocNone {
+						d147 := d78
+						if d147.Loc == LocNone {
 							panic("jit: phi source has no location")
 						}
-						ctx.EnsureDesc(&d146)
-						ctx.EmitStoreToStack(d146, int32(phiBase3)+int32(16))
-						if d77.Loc == LocReg || d77.Loc == LocFPReg {
-							ctx.UnprotectReg(d77.Reg)
-						} else if d77.Loc == LocRegPair {
-							ctx.UnprotectReg(d77.Reg)
-							ctx.UnprotectReg(d77.Reg2)
+						ctx.EnsureDesc(&d147)
+						ctx.EmitStoreToStack(d147, int32(phiBase3)+int32(16))
+						if d78.Loc == LocReg || d78.Loc == LocFPReg {
+							ctx.UnprotectReg(d78.Reg)
+						} else if d78.Loc == LocRegPair {
+							ctx.UnprotectReg(d78.Reg)
+							ctx.UnprotectReg(d78.Reg2)
 						}
 						ctx.EmitJmp(lbl9)
 					}
 				} else {
-					ctx.EmitJump(d145.Condition, lbl66)
+					ctx.EmitJump(d146.Condition, lbl66)
 					ctx.EmitJmp(lbl67)
-					ctx.FreeDesc(&d144)
+					ctx.FreeDesc(&d145)
 					ctx.MarkLabel(lbl66)
 					ctx.EmitJmp(lbl12)
 					ctx.MarkLabel(lbl67)
-					ctx.SyncDesc(&d77)
-					if d77.Loc == LocReg || d77.Loc == LocFPReg {
-						ctx.ProtectReg(d77.Reg)
-					} else if d77.Loc == LocRegPair {
-						ctx.ProtectReg(d77.Reg)
-						ctx.ProtectReg(d77.Reg2)
+					ctx.SyncDesc(&d78)
+					if d78.Loc == LocReg || d78.Loc == LocFPReg {
+						ctx.ProtectReg(d78.Reg)
+					} else if d78.Loc == LocRegPair {
+						ctx.ProtectReg(d78.Reg)
+						ctx.ProtectReg(d78.Reg2)
 					}
-					d147 := d77
-					if d147.Loc == LocNone {
+					d148 := d78
+					if d148.Loc == LocNone {
 						panic("jit: phi source has no location")
 					}
-					ctx.EnsureDesc(&d147)
-					ctx.EmitStoreToStack(d147, int32(phiBase3)+int32(16))
-					if d77.Loc == LocReg || d77.Loc == LocFPReg {
-						ctx.UnprotectReg(d77.Reg)
-					} else if d77.Loc == LocRegPair {
-						ctx.UnprotectReg(d77.Reg)
-						ctx.UnprotectReg(d77.Reg2)
+					ctx.EnsureDesc(&d148)
+					ctx.EmitStoreToStack(d148, int32(phiBase3)+int32(16))
+					if d78.Loc == LocReg || d78.Loc == LocFPReg {
+						ctx.UnprotectReg(d78.Reg)
+					} else if d78.Loc == LocRegPair {
+						ctx.UnprotectReg(d78.Reg)
+						ctx.UnprotectReg(d78.Reg2)
 					}
 					ctx.EmitJmp(lbl9)
 				}
@@ -3669,52 +3676,52 @@ func init() {
 				ctx.ResolveFixups()
 				d1 = inlineHome2
 				d11 = inlineHome12
-				d30 = inlineHome31
-				d33 = inlineHome34
-				d69 = inlineHome70
-				d72 = inlineHome73
-				d74 = inlineHome75
-				d77 = inlineHome78
-				d89 = inlineHome90
-				d91 = inlineHome92
-				d94 = inlineHome95
-				d119 = inlineHome120
-				d136 = inlineHome138
-				d21 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
-				d76 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(16)}
-				d93 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(32)}
+				d31 = inlineHome32
+				d34 = inlineHome35
+				d70 = inlineHome71
+				d73 = inlineHome74
+				d75 = inlineHome76
+				d78 = inlineHome79
+				d90 = inlineHome91
+				d92 = inlineHome93
+				d95 = inlineHome96
+				d120 = inlineHome121
+				d137 = inlineHome139
+				d22 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
+				d77 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(16)}
+				d94 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(32)}
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
 				d11 = ctx.StabilizeForNested(d11)
-				d30 = ctx.StabilizeForNested(d30)
-				d33 = ctx.StabilizeForNested(d33)
-				d42 = ctx.StabilizeForNested(d42)
+				d31 = ctx.StabilizeForNested(d31)
+				d34 = ctx.StabilizeForNested(d34)
 				d43 = ctx.StabilizeForNested(d43)
-				d51 = ctx.StabilizeForNested(d51)
-				d55 = ctx.StabilizeForNested(d55)
+				d44 = ctx.StabilizeForNested(d44)
+				d52 = ctx.StabilizeForNested(d52)
 				d56 = ctx.StabilizeForNested(d56)
-				d60 = ctx.StabilizeForNested(d60)
-				d89 = ctx.StabilizeForNested(d89)
-				d91 = ctx.StabilizeForNested(d91)
-				d94 = ctx.StabilizeForNested(d94)
-				d96 = ctx.StabilizeForNested(d96)
-				d110 = ctx.StabilizeForNested(d110)
+				d57 = ctx.StabilizeForNested(d57)
+				d61 = ctx.StabilizeForNested(d61)
+				d90 = ctx.StabilizeForNested(d90)
+				d92 = ctx.StabilizeForNested(d92)
+				d95 = ctx.StabilizeForNested(d95)
+				d97 = ctx.StabilizeForNested(d97)
 				d111 = ctx.StabilizeForNested(d111)
 				d112 = ctx.StabilizeForNested(d112)
 				d113 = ctx.StabilizeForNested(d113)
 				d114 = ctx.StabilizeForNested(d114)
 				d115 = ctx.StabilizeForNested(d115)
 				d116 = ctx.StabilizeForNested(d116)
-				d139 = ctx.StabilizeForNested(d139)
-				ctx.EnsureDesc(&d136)
-				d148 := d136
-				_ = d148
-				ctx.StabilizeDescForControlFlow(&d148)
-				inlineHome149 := d148
-				inlineHome149.ID = 0
-				ctx.StabilizeDescForControlFlow(&d136)
-				inlineResultOff150 := ctx.AllocStack(int32(16))
-				d151 := JITValueDesc{Loc: LocStackPair, Type: tagString, StackOff: inlineResultOff150}
+				d117 = ctx.StabilizeForNested(d117)
+				d140 = ctx.StabilizeForNested(d140)
+				ctx.EnsureDesc(&d137)
+				d149 := d137
+				_ = d149
+				ctx.StabilizeDescForControlFlow(&d149)
+				inlineHome150 := d149
+				inlineHome150.ID = 0
+				ctx.StabilizeDescForControlFlow(&d137)
+				inlineResultOff151 := ctx.AllocStack(int32(16))
+				d152 := JITValueDesc{Loc: LocStackPair, Type: tagString, StackOff: inlineResultOff151}
 				lbl68 := ctx.ReserveLabel()
 				bbpos_7_0 := int32(-1)
 				_ = bbpos_7_0
@@ -3731,34 +3738,34 @@ func init() {
 				bbpos_7_0 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
 				ctx.MarkLabel(lbl69)
 				ctx.ResolveFixups()
-				d148 = inlineHome149
+				d149 = inlineHome150
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				d152 := d148
-				d152.ID = 0
-				d153 := ctx.EmitGetTagDesc(&d152, JITValueDesc{Loc: LocAny})
+				d153 := d149
+				d153.ID = 0
+				d154 := ctx.EmitGetTagDesc(&d153, JITValueDesc{Loc: LocAny})
 				ctx.ReclaimUntrackedRegs()
-				ctx.EnsureDesc(&d153)
-				var d154 JITValueDesc
-				if d153.Loc == LocImm {
-					d154 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(uint64(d153.Imm.Int()) != uint64(0x2))}
+				ctx.EnsureDesc(&d154)
+				var d155 JITValueDesc
+				if d154.Loc == LocImm {
+					d155 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(uint64(d154.Imm.Int()) != uint64(0x2))}
 				} else {
 					r81 := ctx.AllocReg()
-					ctx.EmitCmpRegImm32(d153.Reg, 2)
-					d154 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r81, Condition: CondNotEqual}
-					ctx.BindReg(r81, &d154)
+					ctx.EmitCmpRegImm32(d154.Reg, 2)
+					d155 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r81, Condition: CondNotEqual}
+					ctx.BindReg(r81, &d155)
 				}
-				ctx.FreeDesc(&d153)
+				ctx.FreeDesc(&d154)
 				ctx.ReclaimUntrackedRegs()
-				d155 := d154
-				ctx.SyncDesc(&d155)
-				if d155.Loc != LocImm && d155.Loc != LocFlags {
+				d156 := d155
+				ctx.SyncDesc(&d156)
+				if d156.Loc != LocImm && d156.Loc != LocFlags {
 					panic("jit: fused If condition is neither LocImm nor LocFlags")
 				}
 				lbl72 := ctx.ReserveLabel()
 				lbl73 := ctx.ReserveLabel()
-				if d155.Loc == LocImm {
-					if d155.Imm.Bool() {
+				if d156.Loc == LocImm {
+					if d156.Imm.Bool() {
 						ctx.MarkLabel(lbl72)
 						ctx.EmitJmp(lbl70)
 					} else {
@@ -3766,9 +3773,9 @@ func init() {
 						ctx.EmitJmp(lbl71)
 					}
 				} else {
-					ctx.EmitJump(d155.Condition, lbl72)
+					ctx.EmitJump(d156.Condition, lbl72)
 					ctx.EmitJmp(lbl73)
-					ctx.FreeDesc(&d154)
+					ctx.FreeDesc(&d155)
 					ctx.MarkLabel(lbl72)
 					ctx.EmitJmp(lbl70)
 					ctx.MarkLabel(lbl73)
@@ -3777,63 +3784,63 @@ func init() {
 				bbpos_7_2 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
 				ctx.MarkLabel(lbl71)
 				ctx.ResolveFixups()
-				d148 = inlineHome149
+				d149 = inlineHome150
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				d157 := d148
-				ctx.SyncDesc(&d157)
-				if d157.Loc == LocMem {
-					tmpScalar := JITValueDesc{Loc: LocReg, Type: d157.Type, Reg: ctx.AllocReg()}
+				d158 := d149
+				ctx.SyncDesc(&d158)
+				if d158.Loc == LocMem {
+					tmpScalar := JITValueDesc{Loc: LocReg, Type: d158.Type, Reg: ctx.AllocReg()}
 					scratch := ctx.AllocRegExcept(tmpScalar.Reg)
-					ctx.EmitMovRegImm64(scratch, uint64(d157.MemPtr))
+					ctx.EmitMovRegImm64(scratch, uint64(d158.MemPtr))
 					ctx.EmitMovRegMem(tmpScalar.Reg, scratch, 0)
 					ctx.FreeReg(scratch)
 					ctx.BindReg(tmpScalar.Reg, &tmpScalar)
-					d157 = tmpScalar
+					d158 = tmpScalar
 				}
-				d157 = JITPrepareScmerGoArg(ctx, d157)
-				if d157.Loc != LocRegPair && d157.Loc != LocStackPair && d157.Loc != LocInputPair {
+				d158 = JITPrepareScmerGoArg(ctx, d158)
+				if d158.Loc != LocRegPair && d158.Loc != LocStackPair && d158.Loc != LocInputPair {
 					panic("jit: Scmer.String receiver not materialized as pair")
 				}
-				d156 := ctx.EmitGoCallScalar(jitGoABI_e1a33cf0a7aeca49, []JITValueDesc{d157}, 2)
+				d157 := ctx.EmitGoCallScalar(jitGoABI_e1a33cf0a7aeca49, []JITValueDesc{d158}, 2)
 				ctx.ReclaimUntrackedRegs()
-				ctx.EnsureDesc(&d156)
+				ctx.EnsureDesc(&d157)
 				ctx.ReclaimUntrackedRegs()
-				ctx.EnsureDesc(&d156)
-				ctx.EmitCopyDescWords(&d151, &d156, 2)
+				ctx.EnsureDesc(&d157)
+				ctx.EmitCopyDescWords(&d152, &d157, 2)
 				ctx.EmitJmp(lbl68)
 				bbpos_7_1 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
 				ctx.MarkLabel(lbl70)
 				ctx.ResolveFixups()
-				d148 = inlineHome149
+				d149 = inlineHome150
 				ctx.ReclaimUntrackedRegs()
 				ctx.EmitGoPanic("jit: invalid arguments for inlined Go helper")
 				ctx.MarkLabel(lbl68)
 				ctx.ReclaimUntrackedRegs()
-				ctx.EnsureDesc(&d33)
-				ctx.EnsureDesc(&d151)
-				d158 := JITValueDesc{Loc: LocImm, Type: tagNil, Imm: NewNil()}
-				_ = d158
-				ctx.EmitGoCallVoid(jitGoABI_446dee5074537592, []JITValueDesc{d33, d151, d158})
+				ctx.EnsureDesc(&d34)
+				ctx.EnsureDesc(&d152)
+				d159 := JITValueDesc{Loc: LocImm, Type: tagNil, Imm: NewNil()}
+				_ = d159
+				ctx.EmitGoCallVoid(jitGoABI_446dee5074537592, []JITValueDesc{d34, d152, d159})
 				ctx.ReclaimUntrackedRegs()
-				ctx.SyncDesc(&d94)
-				if d94.Loc == LocReg || d94.Loc == LocFPReg {
-					ctx.ProtectReg(d94.Reg)
-				} else if d94.Loc == LocRegPair {
-					ctx.ProtectReg(d94.Reg)
-					ctx.ProtectReg(d94.Reg2)
+				ctx.SyncDesc(&d95)
+				if d95.Loc == LocReg || d95.Loc == LocFPReg {
+					ctx.ProtectReg(d95.Reg)
+				} else if d95.Loc == LocRegPair {
+					ctx.ProtectReg(d95.Reg)
+					ctx.ProtectReg(d95.Reg2)
 				}
-				d159 := d94
-				if d159.Loc == LocNone {
+				d160 := d95
+				if d160.Loc == LocNone {
 					panic("jit: phi source has no location")
 				}
-				ctx.EnsureDesc(&d159)
-				ctx.EmitStoreToStack(d159, int32(phiBase3)+int32(32))
-				if d94.Loc == LocReg || d94.Loc == LocFPReg {
-					ctx.UnprotectReg(d94.Reg)
-				} else if d94.Loc == LocRegPair {
-					ctx.UnprotectReg(d94.Reg)
-					ctx.UnprotectReg(d94.Reg2)
+				ctx.EnsureDesc(&d160)
+				ctx.EmitStoreToStack(d160, int32(phiBase3)+int32(32))
+				if d95.Loc == LocReg || d95.Loc == LocFPReg {
+					ctx.UnprotectReg(d95.Reg)
+				} else if d95.Loc == LocRegPair {
+					ctx.UnprotectReg(d95.Reg)
+					ctx.UnprotectReg(d95.Reg2)
 				}
 				ctx.EmitJmp(lbl22)
 				bbpos_1_11 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
@@ -3841,72 +3848,72 @@ func init() {
 				ctx.ResolveFixups()
 				d1 = inlineHome2
 				d11 = inlineHome12
-				d30 = inlineHome31
-				d33 = inlineHome34
-				d69 = inlineHome70
-				d72 = inlineHome73
-				d74 = inlineHome75
-				d77 = inlineHome78
-				d89 = inlineHome90
-				d91 = inlineHome92
-				d94 = inlineHome95
-				d119 = inlineHome120
-				d136 = inlineHome138
-				d21 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
-				d76 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(16)}
-				d93 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(32)}
+				d31 = inlineHome32
+				d34 = inlineHome35
+				d70 = inlineHome71
+				d73 = inlineHome74
+				d75 = inlineHome76
+				d78 = inlineHome79
+				d90 = inlineHome91
+				d92 = inlineHome93
+				d95 = inlineHome96
+				d120 = inlineHome121
+				d137 = inlineHome139
+				d22 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase3) + int32(0)}
+				d77 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(16)}
+				d94 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase3) + int32(32)}
 				ctx.ReclaimUntrackedRegs()
 				ctx.ReclaimUntrackedRegs()
-				d160 := JITValueDesc{Loc: LocImm, Type: tagNil, Imm: NewNil()}
+				d161 := JITValueDesc{Loc: LocImm, Type: tagNil, Imm: NewNil()}
 				ctx.ReclaimUntrackedRegs()
-				ctx.EnsureDesc(&d77)
+				ctx.EnsureDesc(&d78)
 				ctx.ReclaimUntrackedRegs()
-				ctx.SyncDesc(&d160)
-				ctx.SyncDesc(&d69)
-				ctx.SyncDesc(&d77)
-				d161 := d69
-				d161.ID = 0
-				d162 := d77
+				ctx.SyncDesc(&d161)
+				ctx.SyncDesc(&d70)
+				ctx.SyncDesc(&d78)
+				d162 := d70
 				d162.ID = 0
-				if !ctx.TryEmitStoreScmerSliceElement(&d161, &d162, &d160, int32(16)) {
-					ctx.StabilizeDescAcrossNestedCall(&d77)
-					d162 = d77
-					d162.ID = 0
-					ctx.EmitStoreScmerSliceElement(&d161, &d162, &d160, int32(16))
+				d163 := d78
+				d163.ID = 0
+				if !ctx.TryEmitStoreScmerSliceElement(&d162, &d163, &d161, int32(16)) {
+					ctx.StabilizeDescAcrossNestedCall(&d78)
+					d163 = d78
+					d163.ID = 0
+					ctx.EmitStoreScmerSliceElement(&d162, &d163, &d161, int32(16))
 				}
-				ctx.FreeDesc(&d162)
-				ctx.FreeDesc(&d160)
+				ctx.FreeDesc(&d163)
+				ctx.FreeDesc(&d161)
 				ctx.ReclaimUntrackedRegs()
-				ctx.SyncDesc(&d77)
-				if d77.Loc == LocReg || d77.Loc == LocFPReg {
-					ctx.ProtectReg(d77.Reg)
-				} else if d77.Loc == LocRegPair {
-					ctx.ProtectReg(d77.Reg)
-					ctx.ProtectReg(d77.Reg2)
+				ctx.SyncDesc(&d78)
+				if d78.Loc == LocReg || d78.Loc == LocFPReg {
+					ctx.ProtectReg(d78.Reg)
+				} else if d78.Loc == LocRegPair {
+					ctx.ProtectReg(d78.Reg)
+					ctx.ProtectReg(d78.Reg2)
 				}
-				d163 := d77
-				if d163.Loc == LocNone {
+				d164 := d78
+				if d164.Loc == LocNone {
 					panic("jit: phi source has no location")
 				}
-				ctx.EnsureDesc(&d163)
-				ctx.EmitStoreToStack(d163, int32(phiBase3)+int32(16))
-				if d77.Loc == LocReg || d77.Loc == LocFPReg {
-					ctx.UnprotectReg(d77.Reg)
-				} else if d77.Loc == LocRegPair {
-					ctx.UnprotectReg(d77.Reg)
-					ctx.UnprotectReg(d77.Reg2)
+				ctx.EnsureDesc(&d164)
+				ctx.EmitStoreToStack(d164, int32(phiBase3)+int32(16))
+				if d78.Loc == LocReg || d78.Loc == LocFPReg {
+					ctx.UnprotectReg(d78.Reg)
+				} else if d78.Loc == LocRegPair {
+					ctx.UnprotectReg(d78.Reg)
+					ctx.UnprotectReg(d78.Reg2)
 				}
 				ctx.EmitJmp(lbl9)
 				ctx.MarkLabel(lbl0)
-				d164 := JITValueDesc{Loc: LocRegPair, Type: JITTypeUnknown, Reg: r31, Reg2: r32}
-				ctx.BindReg(r31, &d164)
-				ctx.BindReg(r32, &d164)
-				ctx.BindReg(r31, &d164)
-				ctx.BindReg(r32, &d164)
+				d165 := JITValueDesc{Loc: LocRegPair, Type: JITTypeUnknown, Reg: r31, Reg2: r32}
+				ctx.BindReg(r31, &d165)
+				ctx.BindReg(r32, &d165)
+				ctx.BindReg(r31, &d165)
+				ctx.BindReg(r32, &d165)
 				ctx.FreeDesc(&d0)
-				if d164.Loc == LocImm {
+				if d165.Loc == LocImm {
 					if result.Loc == LocAny {
-						return d164
+						return d165
 					}
 				}
 				if result.Loc == LocAny {
@@ -3914,20 +3921,20 @@ func init() {
 					ctx.BindReg(result.Reg, &result)
 					ctx.BindReg(result.Reg2, &result)
 				}
-				ctx.SyncDesc(&d164)
-				if d164.Loc == LocRegPair || d164.Loc == LocStackPair || d164.Loc == LocInputPair {
-					ctx.EmitMovPairToResult(&d164, &result)
-					result.Type = d164.Type
+				ctx.SyncDesc(&d165)
+				if d165.Loc == LocRegPair || d165.Loc == LocStackPair || d165.Loc == LocInputPair {
+					ctx.EmitMovPairToResult(&d165, &result)
+					result.Type = d165.Type
 				} else {
-					switch d164.Type {
+					switch d165.Type {
 					case tagBool:
-						ctx.EmitMakeBool(result, d164)
+						ctx.EmitMakeBool(result, d165)
 						result.Type = tagBool
 					case tagInt:
-						ctx.EmitMakeInt(result, d164)
+						ctx.EmitMakeInt(result, d165)
 						result.Type = tagInt
 					case tagFloat:
-						ctx.EmitMakeFloat(result, d164)
+						ctx.EmitMakeFloat(result, d165)
 						result.Type = tagFloat
 					case tagNil:
 						ctx.EmitMakeNil(result)
@@ -3939,7 +3946,7 @@ func init() {
 				return result
 				return result
 			},
-			JITInlineCost: 189,
+			JITInlineCost: 191,
 		},
 	})
 	Declare(&Globalenv, &Declaration{
@@ -8521,6 +8528,7 @@ var jitGoABI_446dee5074537592 uint64
 var jitGoABI_45b2e9aa8d87590a uint64
 var jitGoABI_49dd75b49ffbdf4b uint64
 var jitGoABI_4db487eef1179dae uint64
+var jitGoABI_4e1b6ecdcacaf59d uint64
 var jitGoABI_5077bb76faa6a775 uint64
 var jitGoABI_5130bc3ed31521d6 uint64
 var jitGoABI_575a0c3de7e0d5ed uint64
@@ -8576,6 +8584,7 @@ func init() {
 	jitGoABI_45b2e9aa8d87590a = GoFuncAddr(optimizerNodeCount)
 	jitGoABI_49dd75b49ffbdf4b = GoFuncAddr(func(base *SourceInfo, value string) { base.source = value })
 	jitGoABI_4db487eef1179dae = GoFuncAddr(Read)
+	jitGoABI_4e1b6ecdcacaf59d = GoFuncAddr(func(base *Proc, value *procSourceSize) { base.sourceSize = value })
 	jitGoABI_5077bb76faa6a775 = GoFuncAddr((Scmer).IsProc)
 	jitGoABI_5130bc3ed31521d6 = GoFuncAddr(JITStringEqual)
 	jitGoABI_575a0c3de7e0d5ed = GoFuncAddr(func(value *[1]map[Symbol]struct{}) []map[Symbol]struct{} { return value[0:1:1] })
@@ -8598,7 +8607,7 @@ func init() {
 	jitGoABI_b7afa8aa7afec23f = GoFuncAddr(func(base *Proc, value *Env) { base.En = value })
 	jitGoABI_c3658a69a02c135c = GoFuncAddr((Scmer).Proc)
 	jitGoABI_c7963fc7464639ca = GoFuncAddr(func(base *Proc, value *ProcOptimizerMeta) { base.OptimizerMeta = value })
-	jitGoABI_c8bd3fbb876619d4 = GoFuncAddr(func(base *Proc, value Scmer) { base.Body = value; base.sourceSize = nil })
+	jitGoABI_c8bd3fbb876619d4 = GoFuncAddr(func(base *Proc, value Scmer) { base.Body = value })
 	jitGoABI_c94eb298f761efc9 = GoFuncAddr((Scmer).IsSymbol)
 	jitGoABI_caeccb0b1551362d = GoFuncAddr(JITCloneScmerSlice)
 	jitGoABI_cd25371cee7f2008 = GoFuncAddr(func() *ProcOptimizerMeta { return new(ProcOptimizerMeta) })

@@ -1482,6 +1482,7 @@ func (r *replicationManager) transmitResource(ctx context.Context, peerID string
 			if err := r.cluster.transferSchemaLocations(ctx, peerID, header); err != nil {
 				return err
 			}
+			return r.transmitSchemaContent(ctx, peerID, header)
 		} else if !isCatalogResource(header.Resource) && (header.Resource.Shard != header.Content || header.State == "M") {
 			// Preparation may have published a new physical UUID. Make its
 			// current owner routable before the reference wakes the requester;

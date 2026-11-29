@@ -2655,11 +2655,11 @@ func TestExplicitRebuildWaitsForExistingMaintenance(t *testing.T) {
 			tbl.maintenanceMu.Unlock()
 		}
 	}()
-	done := make(chan string, 1)
-	go func() { done <- RebuildTable(tbl, true, false) }()
+	done := make(chan tableRebuildResult, 1)
+	go func() { done <- RebuildTable(tbl, true, false, nil) }()
 	select {
 	case result := <-done:
-		t.Fatalf("explicit rebuild skipped existing maintenance: %s", result)
+		t.Fatalf("explicit rebuild skipped existing maintenance: %+v", result)
 	case <-time.After(20 * time.Millisecond):
 	}
 	// A maintenance owner can still finish its DDL publication while the
@@ -2679,7 +2679,7 @@ func TestExplicitRebuildWaitsForExistingMaintenance(t *testing.T) {
 	locked = false
 	select {
 	case result := <-done:
-		if strings.Contains(result, "errors:") {
+		if result.err != nil || !result.complete {
 			t.Fatal(result)
 		}
 	case <-time.After(3 * time.Second):
@@ -3338,7 +3338,7 @@ func TestColdIndexSuffixReloadsForPrefixRead(t *testing.T) {
 	for _, mode := range []string{"exists", "lookup", "lookup-many", "map", "map-many", "unique", "warm-prefix", "cancelled-lookup", "cancelled-unique"} {
 		t.Run(mode, func(t *testing.T) {
 			tbl, _ := createDurabilityTestTable(t, "memcp-tests", 2)
-			if result := RebuildTable(tbl, true, false); strings.Contains(result, "errors:") {
+			if result := RebuildTable(tbl, true, false, nil); result.err != nil || !result.complete {
 				t.Fatal(result)
 			}
 			shard := tbl.ActiveShards()[0]
@@ -3396,7 +3396,7 @@ func TestColdIndexSuffixReloadsForPrefixRead(t *testing.T) {
 				func() {
 					defer func() { failure = recover() }()
 					if mode == "cancelled-unique" {
-						shard.GetRecordidForUnique(prefix, tx, false)
+						shard.GetRecordidForUnique(prefix, tx, false, nil)
 					} else {
 						shard.scanLookupOne(prefix, "", false, tx)
 					}
@@ -3426,7 +3426,7 @@ func TestColdIndexSuffixReloadsForPrefixRead(t *testing.T) {
 			case "map-many":
 				_, count = shard.scanLookupMapMany(prefix, []string{"id"}, nil, &atomic.Bool{})
 			case "unique":
-				_, found := shard.GetRecordidForUnique(prefix, nil, false)
+				_, found := shard.GetRecordidForUnique(prefix, nil, false, nil)
 				if found {
 					count = 1
 				}
@@ -3449,7 +3449,7 @@ func TestColdIndexSuffixReloadsForPrefixRead(t *testing.T) {
 func TestORCInvalidationReadsReloadedSortColumn(t *testing.T) {
 	tbl, _ := createDurabilityTestTable(t, "memcp-tests", 2)
 	tbl.CreateColumn(nil, "running", "INT", nil, nil)
-	if result := RebuildTable(tbl, true, false); strings.Contains(result, "errors:") {
+	if result := RebuildTable(tbl, true, false, nil); result.err != nil || !result.complete {
 		t.Fatal(result)
 	}
 	tbl.Columns[2].OrcSortCols = []string{"payload"}

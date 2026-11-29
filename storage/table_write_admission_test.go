@@ -51,9 +51,9 @@ func statementAdmissionFixture(t *testing.T) (*table, *atomic.Int64) {
 	cleanup := setupGCTest(t)
 	t.Cleanup(cleanup)
 	CreateDatabase("gcdb", false)
-	tbl, _ := CreateTable("gcdb", "statement_admission", Memory, false)
-	tbl.CreateColumn("id", "INT", nil, nil)
-	tbl.CreateColumn("value", "INT", nil, nil)
+	tbl, _ := CreateTable(nil, "gcdb", "statement_admission", Memory, false)
+	tbl.CreateColumn(nil, "id", "INT", nil, nil)
+	tbl.CreateColumn(nil, "value", "INT", nil, nil)
 	tbl.Insert([]string{"id", "value"}, [][]scm.Scmer{
 		{scm.NewInt(1), scm.NewInt(10)}, {scm.NewInt(2), scm.NewInt(20)},
 	}, nil, scm.NewNil(), false, nil)
@@ -256,7 +256,7 @@ func TestOrdinaryImplicitCursorStabilityWritersRemainParallel(t *testing.T) {
 	cleanup := setupGCTest(t)
 	defer cleanup()
 	CreateDatabase("gcdb", false)
-	tbl, _ := CreateTable("gcdb", "ordinary_admission", Memory, false)
+	tbl, _ := CreateTable(nil, "gcdb", "ordinary_admission", Memory, false)
 	first, second := NewTxContext(TxCursorStability), NewTxContext(TxCursorStability)
 	for _, tx := range []*TxContext{first, second} {
 		tx.Session = scm.NewSession()
@@ -291,9 +291,9 @@ func TestRetainedMutationProfilesRejectForeignStatementUpgrade(t *testing.T) {
 	for _, profile := range []string{"dirty-implicit", "retained-callbacks", "multiple-targets", "child"} {
 		t.Run(profile, func(t *testing.T) {
 			tbl, observed := statementAdmissionFixture(t)
-			other, _ := CreateTable("gcdb", "statement_admission_other", Memory, false)
-			other.CreateColumn("id", "INT", nil, nil)
-			other.CreateColumn("value", "INT", nil, nil)
+			other, _ := CreateTable(nil, "gcdb", "statement_admission_other", Memory, false)
+			other.CreateColumn(nil, "id", "INT", nil, nil)
+			other.CreateColumn(nil, "value", "INT", nil, nil)
 			other.Insert([]string{"id", "value"}, [][]scm.Scmer{{scm.NewInt(1), scm.NewInt(10)},
 				{scm.NewInt(2), scm.NewInt(20)}}, nil, scm.NewNil(), false, nil)
 			writer := statementAdmissionTransaction(false)

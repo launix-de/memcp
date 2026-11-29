@@ -48,7 +48,7 @@ func TestRepeatedUniqueUpdatesPreserveOriginalRowsAndRealCollisions(t *testing.T
 		for _, rebuilt := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/rebuilt=%t", mode, rebuilt), func(t *testing.T) {
 				tbl := setupScanParallelTestTable(t, "t_unique_repeat_original")
-				tbl.CreateColumn("value", "INT", nil, nil)
+				tbl.CreateColumn(nil, "value", "INT", nil, nil)
 				tbl.Unique = []uniqueKey{{Id: "PRIMARY", Cols: []string{"id"}}, {Id: "UQ_value", Cols: []string{"value"}}}
 				tbl.Insert([]string{"id", "value"}, [][]scm.Scmer{{scm.NewInt(1), scm.NewInt(10)}, {scm.NewInt(2), scm.NewInt(20)}}, nil, scm.NewNil(), false, nil)
 				if rebuilt {
