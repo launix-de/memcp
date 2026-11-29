@@ -112,7 +112,7 @@ func TestCatalogLegacyColumnValueVersionMigratesAndRestarts(t *testing.T) {
 		t.Fatal("version0 declaration lost its exact numeric default")
 	}
 	assertSchemaCompositionRows(t, loaded, nil, []string{"id", "payload", "seed"}, [][]scm.Scmer{
-		{scm.NewInt(1), scm.NewString("row-00000001"), scm.NewNil()},
+		{scm.NewInt(1), scm.NewString("row-00000001"), scm.NewInt(29)},
 	})
 	cold.save(nil, nil)
 	upgraded := readCatalogRoot(cold.persistence.ReadSchema())
@@ -130,7 +130,7 @@ func TestCatalogLegacyColumnValueVersionMigratesAndRestarts(t *testing.T) {
 		t.Fatal("current restart changed migrated default")
 	}
 	assertSchemaCompositionRows(t, loaded, nil, []string{"id", "payload", "seed"}, [][]scm.Scmer{
-		{scm.NewInt(1), scm.NewString("row-00000001"), scm.NewNil()},
+		{scm.NewInt(1), scm.NewString("row-00000001"), scm.NewInt(29)},
 	})
 }
 

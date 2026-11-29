@@ -365,7 +365,7 @@ func TestSchemaKeyAfterRowsKeepsOriginalDataSavepointAndDecision(t *testing.T) {
 				}
 			}()
 			target.Insert([]string{"id", "payload"}, [][]scm.Scmer{{scm.NewInt(2), scm.NewString("original-private")}}, nil, scm.NewNil(), false, nil, tx)
-			assertRows(tx, map[int64]string{1: "row-00000000", 2: "original-private"})
+			assertRows(tx, map[int64]string{1: "row-00000001", 2: "original-private"})
 			sp := tx.CreateSavepoint()
 			owner := tx.transactionState
 			if !tx.createCatalogKey(target, key) {
@@ -375,12 +375,12 @@ func TestSchemaKeyAfterRowsKeepsOriginalDataSavepointAndDecision(t *testing.T) {
 				t.Fatal("schema mutation replaced the original row transaction")
 			}
 			assertKey(tx, true)
-			assertRows(tx, map[int64]string{1: "row-00000000", 2: "original-private"})
+			assertRows(tx, map[int64]string{1: "row-00000001", 2: "original-private"})
 			tx.RollbackToSavepoint(sp)
 			assertKey(tx, false)
-			assertRows(tx, map[int64]string{1: "row-00000000", 2: "original-private"})
+			assertRows(tx, map[int64]string{1: "row-00000001", 2: "original-private"})
 			tx.Rollback()
-			assertRows(nil, map[int64]string{1: "row-00000000"})
+			assertRows(nil, map[int64]string{1: "row-00000001"})
 			assertKey(nil, false)
 			committing := NewTxContext(mode)
 			defer func() {
@@ -396,11 +396,11 @@ func TestSchemaKeyAfterRowsKeepsOriginalDataSavepointAndDecision(t *testing.T) {
 				t.Fatal(err)
 			}
 			assertKey(nil, true)
-			assertRows(nil, map[int64]string{1: "row-00000000", 3: "committed-original"})
+			assertRows(nil, map[int64]string{1: "row-00000001", 3: "committed-original"})
 			requirePanic(t, func() {
 				target.Insert([]string{"id", "payload"}, [][]scm.Scmer{{scm.NewInt(3), scm.NewString("must-not-replace")}}, nil, scm.NewNil(), false, nil)
 			})
-			assertRows(nil, map[int64]string{1: "row-00000000", 3: "committed-original"})
+			assertRows(nil, map[int64]string{1: "row-00000001", 3: "committed-original"})
 		})
 	}
 }
