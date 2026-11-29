@@ -2246,18 +2246,7 @@ func TestCatalogDoesNotFallbackToLegacyAfterMissingShardColumn(t *testing.T) {
 func TestCatalogReadsTenantBackendRoot(t *testing.T) {
 	tbl, _ := createDurabilityTestTable(t, "catalog-v1-root", 1)
 	db := tbl.schema
-	db.schemalock.Lock()
-	rows := db.catalogRowsLocked(nil)
-	db.schemalock.Unlock()
-	root := &catalogRoot{Version: 1, Shards: make(map[string]string)}
-	for i := range catalogRelations {
-		shard := newCatalogShard(db, catalogRelationID(i), rows[i])
-		// The legacy writer used the tenant backend. Modern constructors bind
-		// system storage, so the historical fixture must choose its placement.
-		shard.catalogHome = db
-		persisted := shard.rebuild(true)
-		root.Shards[catalogRelations[i].name] = persisted.uuid.String()
-	}
+	root := catalogTenantBackendPredecessorFixture(t, db)
 	// A disagreeing compatibility document makes accidental fallback visible.
 	db.persistence.WriteSchema(attachCatalogRoot([]byte(`{"name":"`+db.Name+`","tables":{}}`), root))
 	restored := newDatabase()

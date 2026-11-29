@@ -252,7 +252,7 @@ elif mode == 'current-date-write':
     check_current_dates()
     request = urllib.request.Request(
         f'http://127.0.0.1:{int(args[0])}/scm',
-        data=b'(rebuild (table "memcp-tests" false "up_current_native_dates" false) true false)',
+        data=b'(rebuild (table "memcp-tests" false "up_current_native_dates" false nil) true false)',
         headers={'Authorization': 'Basic ' + base64.b64encode(b'root:admin').decode('ascii')})
     with urllib.request.urlopen(request, timeout=60) as response:
         response.read()

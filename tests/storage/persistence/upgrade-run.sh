@@ -94,8 +94,25 @@ curl --max-time 30 -fsS "http://127.0.0.1:$API_PORT/scm" -u root:admin -d '
         _ (error "unsupported predecessor table interface")))
       (define handle (apply table args))
       (if handle handle (error "missing owned upgrade fixture relation")))))
+    /* One public declaration profile works for the attested OLD writers:
+    newer constructors bind this closed recipe before namespace publication;
+    historical constructors accept the list and read its first five fields.
+    The original unconditional createcolumn call below installs/warms the real
+    COMPUTOR in both families. Reuse the SAME closed Proc: a newer already-bound
+    recipe must not become a different declaration merely due to a fresh lambda.
+    This is ordinary persisted INT data, never a runtime/cache declaration. */
+    (define fixture_double (close_procedure (lambda (val) (* val 2))))
+    (createtable "memcp-tests" "up_compute"
+      (list
+        (list "column" "id" "INT" (quote ()) (quote ()))
+        (list "column" "val" "INT" (quote ()) (quote ()))
+        (list "column" "doubled" "INT" (quote ()) (quote ())
+          (quote ("val")) fixture_double))
+      (quote ()))
+    (insert (fixture_table "memcp-tests" "up_compute") (quote ("id" "val"))
+      (list (list 1 5) (list 2 10) (list 3 -3) (list 4 0) (list 5 42)))
     (createcolumn (fixture_table "memcp-tests" "up_compute") "doubled" "INT" (quote ()) (quote ())
-      (quote ("val")) (lambda (val) (* val 2)))
+      (quote ("val")) fixture_double)
     (insert (fixture_table "memcp-tests" "up_group_events")
       (quote ("id" "tenant_id" "happened_at" "amount"))
       (map (produceN 6000) (lambda (i)
