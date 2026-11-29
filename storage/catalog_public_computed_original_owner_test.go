@@ -6,6 +6,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 package storage
 
 import (
+	"sort"
 	"testing"
 
 	"github.com/launix-de/memcp/scm"
@@ -35,8 +36,43 @@ func TestPublicStoredComputationRetainsOriginalCatalogDecision(t *testing.T) {
 		{scm.NewInt(2), scm.NewString("row-00000002"), scm.NewInt(4)},
 		{scm.NewInt(3), scm.NewString("row-00000003"), scm.NewInt(6)},
 	}
-	assertSchemaCompositionRows(t, target, nil, []string{"id", "payload", "doubled"}, want)
+	assertStoredComputationProjectedRows(t, target, want)
+	// Produce real COMPUTOR bytes through the existing native checkpoint,
+	// after the first oracle has independently proved declaration completion.
+	if result := RebuildTable(target, true, false, nil); result.err != nil || !result.complete {
+		t.Fatalf("native computed wire producer did not complete: %v", result.err)
+	}
+	assertStoredComputationProjectedRows(t, target, want)
 	target.schema.save(nil, nil)
 	restored := reloadTableFromPersistence(t, target.schema.Name, persistence)
-	assertSchemaCompositionRows(t, restored, nil, []string{"id", "payload", "doubled"}, want)
+	assertStoredComputationProjectedRows(t, restored, want)
+}
+
+// catalogShardRecords is a raw catalog/stored-row owner: its delta branch
+// intentionally reads stored row slots, not StorageComputeProxy values. Use
+// the ordinary native projection consumer for computed main AND delta rows.
+func assertStoredComputationProjectedRows(t *testing.T, target *table, want [][]scm.Scmer) {
+	t.Helper()
+	collect := scm.NewFunc(func(a ...scm.Scmer) scm.Scmer {
+		rows := append([]scm.Scmer(nil), a[0].Slice()...)
+		row := scm.NewSlice(append([]scm.Scmer(nil), a[1:]...))
+		return scm.NewSlice(append(rows, row))
+	})
+	merge := scm.NewFunc(func(a ...scm.Scmer) scm.Scmer {
+		rows := append([]scm.Scmer(nil), a[0].Slice()...)
+		return scm.NewSlice(append(rows, a[1].Slice()...))
+	})
+	result := target.scan(nil, scm.NewSlice(nil), nil, nil,
+		scm.NewFunc(func(...scm.Scmer) scm.Scmer { return scm.NewBool(true) }),
+		[]string{"id", "payload", "doubled"}, collect, scm.NewSlice(nil), merge, false)
+	rows := result.Slice()
+	sort.Slice(rows, func(i, j int) bool { return rows[i].Slice()[0].Int() < rows[j].Slice()[0].Int() })
+	if len(rows) != len(want) {
+		t.Fatalf("full computed projection has %d rows, want %d", len(rows), len(want))
+	}
+	for i, expected := range want {
+		if !scm.Equal(rows[i], scm.NewSlice(expected)) {
+			t.Fatalf("full computed projection row%d = %v, want %v", i, rows[i], expected)
+		}
+	}
 }
