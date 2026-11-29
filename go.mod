@@ -27,6 +27,7 @@ require (
 	github.com/launix-de/go-mysqlstack v0.2.2
 	github.com/launix-de/go-packrat/v2 v2.1.25
 	github.com/launix-de/go-tdsstack v0.1.11
+	github.com/launix-de/stqr-storage v0.1.0
 	github.com/leonelquinteros/gotext v1.7.2
 	github.com/lib/pq v1.11.2
 	github.com/pierrec/lz4/v4 v4.1.26
@@ -70,6 +71,7 @@ require (
 	github.com/golang-sql/sqlexp v0.1.0 // indirect
 	github.com/gorilla/handlers v1.5.2 // indirect
 	github.com/gorilla/mux v1.8.1 // indirect
+	github.com/hanwen/go-fuse/v2 v2.12.1 // indirect
 	github.com/maypok86/otter/v2 v2.3.0 // indirect
 	github.com/mschoch/smat v0.2.0 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect

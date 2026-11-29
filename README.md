@@ -687,6 +687,40 @@ This writes the generated files to `docs/`.
 
 MemCP supports storing databases on remote storage backends instead of the local filesystem. To configure a remote backend, create a JSON configuration file in the data folder instead of a directory.
 
+### STQR Storage
+
+The native [STQR](https://github.com/launix-de/stqr-storage) backend uses the
+bucket-bound WebSocket SDK, including direct cluster routing and native WAL
+append. Create a dedicated bucket with format `memcp` and grant the database
+user read, write, append and delete permissions before connecting. A new bucket
+acquires its format on first use.
+
+**Configuration file** (`data/mydb.json`):
+```json
+{
+  "backend": "stqr",
+  "endpoint": "http://localhost:7419",
+  "username": "memcp",
+  "password": "your-password",
+  "bucket": "memcp",
+  "prefix": "databases"
+}
+```
+
+`endpoint` selects an initial cluster node; the SDK discovers object owners.
+`bucket` accepts a bucket name or hexadecimal ID. `prefix` is optional; each
+database occupies `<prefix>/<database>/` inside the bucket. Keep the local
+configuration private because it contains the connection password. Cluster
+peers must use the same bucket and prefix for a shared database.
+
+The backend atomically publishes versioned, self-describing objects. Object
+transfers use bounded buffers and private temporary files, including columns
+larger than the SDK's buffered GET limit. WAL flushes append only new frames:
+`logged` transmits with accepted acknowledgements, while `safe` additionally
+waits for STQR's explicit durability barrier. Schema and completed column/blob
+writes use durable atomic PUTs. STQR's bucket storage and replication policy
+must provide persistent storage for durable MemCP engines.
+
 ### S3 / MinIO Storage
 
 Store your database on Amazon S3 or any S3-compatible storage (MinIO, Ceph RGW, etc.).
@@ -796,15 +830,16 @@ export CEPH_KEYRING=/path/to/ceph/build/keyring
 
 | Field | Backend | Description |
 |-------|---------|-------------|
-| `backend` | all | Backend type: `"s3"` or `"ceph"` |
+| `backend` | all | Backend type: `"stqr"`, `"s3"` or `"ceph"` |
 | `prefix` | all | Object key prefix for database objects |
 | `access_key_id` | S3 | AWS or S3-compatible access key |
 | `secret_access_key` | S3 | AWS or S3-compatible secret key |
 | `region` | S3 | AWS region (e.g., `"us-east-1"`) |
-| `endpoint` | S3 | Custom endpoint URL (for MinIO, etc.) |
-| `bucket` | S3 | S3 bucket name |
+| `endpoint` | STQR, S3 | STQR seed node URL or custom S3 endpoint URL |
+| `bucket` | STQR, S3 | STQR bucket name/ID or S3 bucket name |
 | `force_path_style` | S3 | Use path-style URLs (required for MinIO) |
-| `username` | Ceph | Ceph user (e.g., `"client.admin"`) |
+| `username` | STQR, Ceph | STQR account or Ceph user (e.g., `"client.admin"`) |
+| `password` | STQR | STQR account password |
 | `cluster` | Ceph | Cluster name (usually `"ceph"`) |
 | `conf_file` | Ceph | Path to ceph.conf (optional) |
 | `pool` | Ceph | RADOS pool name |
