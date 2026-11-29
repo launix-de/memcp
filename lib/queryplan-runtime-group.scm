@@ -214,7 +214,7 @@ Only the actual chosen materializer asks for this bounded reducer contract. */
 								(build_query_grouped_assoc_plan (nth prepared 1) keys key_names ags false)
 								(list 'lambda (list '__count_acc '__count_keys '__count_values)
 									(list 'apply (list 'lambda (merge (list key_params value_params)) fill_row)
-										(list 'merge (list 'list '__count_keys '__count_values)))) nil)
+										(list 'merge (list 'list (list 'group_state_key_values '__count_keys) '__count_values)))) nil)
 							(lower_query_block_as_dataset_reduce (nth prepared 1) (qb_fields (nth prepared 1))
 								(list 'lambda (merge (list key_params value_params)) fill_row)
 								(list 'lambda (list 'acc 'row) nil) nil (list 'lambda (list 'left 'right) nil))))
