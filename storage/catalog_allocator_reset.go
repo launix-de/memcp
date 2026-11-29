@@ -77,7 +77,7 @@ func (t *table) resetTableIDs(column, token string, current, next int64, hasNext
 	}()
 	finish := tx.beginCatalogConstruction(catalogAllocatorResetConstruction, nil, t)
 	defer finish()
-	return schemaMutation(tx, []*table{t}, func(tx *TxContext) bool {
+	return schemaMutation(tx, []*table{t}, schemaMutationDefinitions, func(tx *TxContext) bool {
 		tx.requireDeclarationEndpoint(t, maintenanceAlter)
 		access := t.schema.GetWrite(tx)
 		defer access.Release()

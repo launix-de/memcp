@@ -308,7 +308,7 @@ func mutateLogicalIndex(t *table, index logicalIndexDeclaration, op string, tx *
 	if t.ScopedSchema {
 		return tx.mutateScopedLogicalIndex(t, index, op)
 	}
-	return schemaMutation(tx, []*table{t}, func(tx *TxContext) bool {
+	return schemaMutation(tx, []*table{t}, schemaMutationDefinitions, func(tx *TxContext) bool {
 		tx.requireDeclarationEndpoint(t, maintenanceAlter)
 		access := t.schema.GetWrite(tx)
 		defer access.Release()

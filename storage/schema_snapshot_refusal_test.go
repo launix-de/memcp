@@ -21,7 +21,7 @@ func TestSchemaRefusalRetainsUnchangedPublicationAndIndependentMaintenance(t *te
 			var maintained *tableShowColumnsSnapshot
 			var maintainedToken uint64
 			requirePanic(t, func() {
-				schemaMutation(tx, []*table{target}, func(binding *TxContext) bool {
+				schemaMutation(tx, []*table{target}, schemaMutationDefinitions, func(binding *TxContext) bool {
 					switch publication {
 					case "runtime_column":
 						// Cache declarations have their independent lifetime even while

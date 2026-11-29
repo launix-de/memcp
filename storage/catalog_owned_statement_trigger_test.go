@@ -487,7 +487,7 @@ func TestSchemaStatementNilAdministrationCommitsAndRefusalRestoresHeaders(t *tes
 	target, _ := createDurabilityTestTable(t, "schema_statement_admin", 0)
 	definition := schemaStatementTestDefinition(target, "TR_admin", false)
 	var admin *TxContext
-	schemaMutation(nil, []*table{target}, func(current *TxContext) bool {
+	schemaMutation(nil, []*table{target}, schemaMutationDefinitions, func(current *TxContext) bool {
 		admin = current
 		return current.stageStatementTrigger(target, definition, definition.header.Name, false, false, false, nil)
 	})
@@ -497,7 +497,7 @@ func TestSchemaStatementNilAdministrationCommitsAndRefusalRestoresHeaders(t *tes
 	replacement := schemaStatementTestDefinition(target, definition.header.Name, true)
 	var refused *TxContext
 	requirePanic(t, func() {
-		schemaMutation(nil, []*table{target}, func(current *TxContext) bool {
+		schemaMutation(nil, []*table{target}, schemaMutationDefinitions, func(current *TxContext) bool {
 			refused = current
 			current.stageStatementTrigger(target, replacement, replacement.header.Name, true, true, false, definition)
 			panic("administrative declaration body failed")

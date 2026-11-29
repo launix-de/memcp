@@ -66,7 +66,7 @@ func (tx *TxContext) stageSchemaStatementTriggers(t *table, changes []schemaStat
 			}
 		}
 	}
-	return schemaMutation(tx, []*table{t}, func(tx *TxContext) bool {
+	return schemaMutation(tx, []*table{t}, schemaMutationDefinitions, func(tx *TxContext) bool {
 		if t.RuntimeOnly || t.Ephemeral || t.ScopedSchema || t.mutationReadOnly {
 			panic("statement trigger declaration requires an ordinary writable table")
 		}
@@ -402,7 +402,7 @@ func createStatementTrigger(t *table, name string, timing TriggerTiming, languag
 		panic("statement trigger creation requires a native table")
 	}
 	if tx == nil {
-		return schemaMutation(nil, []*table{t}, func(current *TxContext) bool {
+		return schemaMutation(nil, []*table{t}, schemaMutationDefinitions, func(current *TxContext) bool {
 			return createStatementTrigger(t, name, timing, language, source, events, replace, mustExist, current)
 		})
 	}
@@ -462,7 +462,7 @@ func setStatementTriggersEnabled(t *table, names []string, enabled bool, tx *TxC
 		panic("statement trigger state requires a native table")
 	}
 	if tx == nil {
-		return schemaMutation(nil, []*table{t}, func(current *TxContext) bool {
+		return schemaMutation(nil, []*table{t}, schemaMutationDefinitions, func(current *TxContext) bool {
 			return setStatementTriggersEnabled(t, names, enabled, current)
 		})
 	}

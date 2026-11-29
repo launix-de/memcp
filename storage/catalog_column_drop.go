@@ -154,7 +154,7 @@ func (tx *TxContext) dropPublicColumn(t *table, name string, ifExists bool, expe
 			t.ExecuteTableLifecycleTriggers(AfterDropColumn, tx, nil)
 		}
 	}()
-	return schemaMutation(tx, []*table{t}, func(tx *TxContext) bool {
+	return schemaMutation(tx, []*table{t}, schemaMutationDefinitions, func(tx *TxContext) bool {
 		tx.requireDeclarationEndpoint(t, maintenanceAlter)
 		access := t.schema.GetWrite(tx)
 		defer access.Release()

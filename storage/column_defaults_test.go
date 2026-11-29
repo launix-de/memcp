@@ -4,6 +4,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later */
 package storage
 
 import "fmt"
+import "context"
 import "time"
 import "unsafe"
 import "strings"
@@ -621,4 +622,169 @@ func TestEnumCollationRebuildsSanitizer(t *testing.T) {
 	if got := c.sanitizer(scm.NewString("Z")); got.String() != "z" {
 		t.Fatalf("case-insensitive enum = %s", got.String())
 	}
+}
+
+// A native scalar ADD must retain the immutable delta publication already
+// borrowed by a reader. Its historical values belong to the new declaration.
+func TestAddedScalarDefaultPreservesBorrowedDeltaRows(t *testing.T) {
+	tbl, persistence := createDurabilityTestTable(t, "taddedprefixdelta", 1)
+	shard := tbl.ActiveShards()[0]
+	before := shard.deltaRows()
+	if len(before) != 1 || len(before[0]) != 2 {
+		t.Fatal("fixture did not publish one complete original delta row")
+	}
+	tbl.CreateColumn(nil, "flag", "INT", nil, []scm.Scmer{scm.NewString("default"), scm.NewInt(7)})
+	if len(before[0]) != 2 || before[0][0].Int() != 1 || before[0][1].String() != "row-00000001" {
+		t.Fatal("ADD overwrote an already-published native delta input")
+	}
+	assertInitializedColumn(t, tbl, "flag", scm.NewInt(7), 1)
+	if result := RebuildTable(tbl, true, false, nil); result.err != nil {
+		t.Fatal(result.err)
+	}
+	assertInitializedColumn(t, reloadTableFromPersistence(t, "taddedprefixdelta", persistence), "flag", scm.NewInt(7), 1)
+}
+
+func TestAddedScalarDefaultCompletesWithAdmittedInsert(t *testing.T) {
+	tbl, persistence := createDurabilityTestTable(t, "taddedprefixinflight", 0)
+	entered, resume := make(chan struct{}), make(chan struct{})
+	tbl.AddTrigger(TriggerDescription{Name: "hold_scalar_insert", Timing: BeforeInsert,
+		Func: scm.NewFunc(func(args ...scm.Scmer) scm.Scmer {
+			close(entered)
+			<-resume
+			return args[1]
+		})})
+	done := make(chan any, 1)
+	go func() {
+		defer func() { done <- recover() }()
+		tbl.Insert([]string{"id", "payload"}, [][]scm.Scmer{{scm.NewInt(1), scm.NewString("admitted")}}, nil, scm.NewNil(), false, nil)
+	}()
+	<-entered
+	// ADD must finish before the admitted callback is released. Blocking all
+	// native writers here would deadlock rather than solve the API regression.
+	var failure any
+	func() {
+		defer func() { failure = recover() }()
+		tbl.CreateColumn(nil, "flag", "INT", nil, []scm.Scmer{scm.NewString("default"), scm.NewInt(7)})
+	}()
+	close(resume)
+	if failure != nil {
+		<-done
+		t.Fatalf("pure ADD refused its admitted INSERT: %v", failure)
+	}
+	select {
+	case failure := <-done:
+		if failure != nil {
+			t.Fatalf("admitted INSERT did not revalidate the new header: %v", failure)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("admitted INSERT did not drain after scalar ADD")
+	}
+	tbl.RemoveTrigger("hold_scalar_insert")
+	assertInitializedColumn(t, tbl, "flag", scm.NewInt(7), 1)
+	assertInitializedColumn(t, reloadTableFromPersistence(t, "taddedprefixinflight", persistence), "flag", scm.NewInt(7), 1)
+}
+
+func TestRolledBackScalarAppendCannotSupplyAnotherColumn(t *testing.T) {
+	for _, name := range []string{"flag", "different"} {
+		t.Run(name, func(t *testing.T) {
+			databaseName := "taddedprefixrollback" + name
+			tbl, persistence := createDurabilityTestTable(t, databaseName, 1)
+			tx := NewTxContext(TxACID)
+			tx.Session = scm.NewSession()
+			scm.Apply(tx.Session, scm.NewString("__memcp_tx"), scm.NewAny(tx))
+			tbl.CreateColumn(tx, "flag", "INT", nil, []scm.Scmer{scm.NewString("default"), scm.NewInt(7)})
+			tx.Rollback()
+			tbl.CreateColumn(nil, name, "INT", nil, nil)
+			tbl.Insert([]string{"id", "payload", name}, [][]scm.Scmer{{scm.NewInt(2), scm.NewString("new"), scm.NewInt(42)}}, nil, scm.NewNil(), false, nil)
+			check := func(current *table) {
+				t.Helper()
+				storageColumn, exists := current.ResolveColumnName(name, false)
+				if !exists {
+					t.Fatal("fresh nullable declaration is absent")
+				}
+				seen := make(map[int64]bool)
+				for _, shard := range current.ActiveShards() {
+					access := shard.GetRead(nil, false)
+					shard = access.shard
+					input := current.bindColumnInput(nil)
+					id := shard.ColumnReaderTx(nil, "id", false, ReadAuto, input).GetValue
+					payload := shard.ColumnReaderTx(nil, "payload", false, ReadAuto, input).GetValue
+					value := shard.ColumnReaderTx(nil, storageColumn, false, ReadAuto, input).GetValue
+					shard.mu.RLock()
+					for i := uint32(0); i < shard.main_count+uint32(len(shard.deltaRows())); i++ {
+						if shard.deletions.Get(uint(i)) {
+							continue
+						}
+						key := id(i).Int()
+						valid := !seen[key] && (key == 1 && payload(i).String() == "row-00000001" && value(i).IsNil() ||
+							key == 2 && payload(i).String() == "new" && value(i).IsInt() && value(i).Int() == 42)
+						if !valid {
+							shard.mu.RUnlock()
+							access.Release()
+							t.Fatal("fresh column read an aborted default or changed a complete row")
+						}
+						seen[key] = true
+					}
+					shard.mu.RUnlock()
+					access.Release()
+				}
+				if len(seen) != 2 {
+					t.Fatalf("complete rows = %d, want 2", len(seen))
+				}
+			}
+			check(tbl)
+			if result := RebuildTable(tbl, true, false, nil); result.err != nil {
+				t.Fatal(result.err)
+			}
+			check(tbl)
+			check(reloadTableFromPersistence(t, databaseName, persistence))
+		})
+	}
+}
+
+func TestScalarAppendLeaseCannotAuthorizeStrongNativeInput(t *testing.T) {
+	tbl, _ := createDurabilityTestTable(t, "taddedprefixrights", 0)
+	lease, err := tbl.writeAdmission.admit(context.Background(), nil, tableRowWriteAdmission, false, tbl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Close()
+	schemaMutation(nil, []*table{tbl}, schemaMutationScalarAppend, func(tx *TxContext) bool {
+		if tx.ownsSchemaNativeInput(tbl) || tx.publicColumnMutationAllowed(tbl) {
+			t.Fatal("header-only append manufactured checked row rights")
+		}
+		var failure any
+		func() {
+			defer func() { failure = recover() }()
+			tx.claimSchemaNativeInput(tbl)
+		}()
+		if failure == nil {
+			t.Fatal("strong native input reused the weaker append resource")
+		}
+		if tx.ownsSchemaNativeInput(tbl) {
+			t.Fatal("refused strong admission published a native input")
+		}
+		return true
+	})
+}
+
+func TestScalarAppendRejectsAResourceWithoutItsNativeLease(t *testing.T) {
+	tbl, _ := createDurabilityTestTable(t, "taddedprefixresource", 0)
+	schemaAutocommit(func(tx *TxContext) {
+		withSchemaStatement(tx, []*database{tbl.schema}, func(binding *TxContext) bool {
+			key := fmt.Sprintf("schema-append-input/%p", tbl)
+			binding.getOrComputeResource(key, scm.NewFunc(func(...scm.Scmer) scm.Scmer {
+				return scm.NewAny(struct{}{})
+			}))
+			var failure any
+			func() {
+				defer func() { failure = recover() }()
+				binding.claimSchemaAppendInput(tbl)
+			}()
+			if failure == nil || binding.ownsSchemaNativeInput(tbl) {
+				t.Fatal("cached resource key manufactured append authority")
+			}
+			return true
+		})
+	})
 }

@@ -18,7 +18,7 @@ func lifecycleUndoHeader(name string, value int64) TriggerDescription {
 		Func: scm.NewProcStruct(scm.Proc{Params: scm.NewSlice(nil), Body: scm.NewInt(value), En: &scm.Globalenv})}
 }
 func captureLifecycleUndo(tx *TxContext, target *table) {
-	schemaMutation(tx, []*table{target}, func(*TxContext) bool { return true })
+	schemaMutation(tx, []*table{target}, schemaMutationDefinitions, func(*TxContext) bool { return true })
 }
 func requireLifecycleValues(t *testing.T, target *table, values ...int64) {
 	t.Helper()
@@ -46,7 +46,7 @@ func TestLifecyclePublicationSurvivesRejectedStatementAndOriginalRewind(t *testi
 			var failure any
 			func() {
 				defer func() { failure = recover() }()
-				schemaMutation(tx, []*table{target}, func(current *TxContext) bool {
+				schemaMutation(tx, []*table{target}, schemaMutationDefinitions, func(current *TxContext) bool {
 					done := make(chan any, 1)
 					go func() {
 						var fault any
@@ -83,7 +83,7 @@ func TestLifecycleNativeHeaderTakeoverRollsBackToAcceptedPreimage(t *testing.T) 
 	captureLifecycleUndo(tx, target)
 	target.AddTrigger(lifecycleUndoHeader(".native-takeover", 11))
 	originalSlot := target.Triggers[0].undoSlot
-	schemaMutation(tx, []*table{target}, func(current *TxContext) bool {
+	schemaMutation(tx, []*table{target}, schemaMutationDefinitions, func(current *TxContext) bool {
 		target.replaceTrigger(lifecycleUndoHeader(".native-takeover", 22), current)
 		return true
 	})
@@ -124,7 +124,7 @@ func TestLifecycleDuplicateNameReconciliationUsesActualRemovedSlot(t *testing.T)
 	tx := NewTxContext(TxACID)
 	defer tx.Rollback()
 	captureLifecycleUndo(tx, target)
-	schemaMutation(tx, []*table{target}, func(current *TxContext) bool {
+	schemaMutation(tx, []*table{target}, schemaMutationDefinitions, func(current *TxContext) bool {
 		replacement := lifecycleUndoHeader(".duplicate-native", 33)
 		replacement.Priority = 5
 		target.replaceTrigger(replacement, current)
@@ -150,7 +150,7 @@ func TestLifecycleLogicalTriggerUndoIsStillOriginalTransactionOwned(t *testing.T
 			target, _ := createDurabilityTestTable(t, "lifecycle_logical_undo", 1)
 			tx := NewTxContext(TxACID)
 			defer tx.Rollback()
-			schemaMutation(tx, []*table{target}, func(current *TxContext) bool {
+			schemaMutation(tx, []*table{target}, schemaMutationDefinitions, func(current *TxContext) bool {
 				h := lifecycleUndoHeader("logical-owned", 44)
 				h.IsSystem = system
 				target.replaceTrigger(h, current)

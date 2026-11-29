@@ -101,7 +101,7 @@ func (d *catalogColumnAppend) memory() uint {
 }
 
 func (tx *TxContext) appendPublicColumn(t *table, name, typ string, dimensions []int, options []scm.Scmer) bool {
-	return schemaMutation(tx, []*table{t}, func(tx *TxContext) bool {
+	return schemaMutation(tx, []*table{t}, schemaMutationDefinitions, func(tx *TxContext) bool {
 		tx.requireDeclarationEndpoint(t, maintenanceAlter)
 		if t.Ephemeral || t.ScopedSchema || t.RuntimeOnly {
 			panic("stored ADD requires an ordinary native declaration")
