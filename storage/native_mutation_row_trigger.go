@@ -42,8 +42,12 @@ func nativeRowTriggerInvocations(tx *TxContext, triggers []TriggerDescription, i
 	}()
 	for i := range triggers {
 		trigger := &triggers[i]
-		if !trigger.Func.IsNil() && !trigger.Async && !trigger.acquireTarget(tx) {
-			trigger.Func = scm.NewNil()
+		if !trigger.Func.IsNil() && !trigger.Async {
+			if !trigger.acquireTarget(tx) {
+				trigger.Func = scm.NewNil()
+			} else {
+				trigger.bindGeneratedTriggerAfterAcquire(tx)
+			}
 		}
 		trigger.invocation = tx
 		acquired++

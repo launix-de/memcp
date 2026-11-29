@@ -148,7 +148,11 @@ func VectorizeTrigger(triggerFn scm.Scmer) scm.Scmer {
 		newItems[6] = newFilter
 
 		// Execute the single batched scan
-		return scm.Eval(scm.NewSlice(newItems), proc.En)
+		// Bind the actual declared callback frame. Target-free native templates
+		// append a fifth runtime target; original four slots remain unchanged.
+		// Evaluation in proc.En alone would lose both target and actual Tx.
+		batchProc := scm.NewProc(&scm.Proc{Params: proc.Params, Body: scm.NewSlice(newItems), En: proc.En, NumVars: proc.NumVars, NumberedOnly: proc.NumberedOnly})
+		return scm.Apply(batchProc, args...)
 	})
 }
 

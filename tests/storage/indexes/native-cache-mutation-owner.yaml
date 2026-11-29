@@ -107,7 +107,7 @@ test_cases:
       	(define rejected (try (lambda () (begin
       		(createtrigger source "native_cache_public_grant" "after_insert" "" ""
       			(lambda (OLD NEW session tx) true) false source) false))
-      		(lambda (failure) (if (strlike (concat failure) "%actual cache target%") true (error failure)))))
+              (lambda (failure) (if (equal? (failure_value failure) "runtime trigger targets require an internal canonical cache") true (error failure)))))
       	(list rejected (count (filter (coalesceNil (get_assoc (show "memcp-tests" "native_cache_source" true) "triggers") (list))
       		(lambda (header) (equal? (get_assoc header "name") "native_cache_public_grant"))))))
     expect:
