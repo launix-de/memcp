@@ -157,7 +157,7 @@ func TestOrdinaryMemoryConstructorAndDropStillPersistDeclarations(t *testing.T) 
 	}
 	assertScopedCheckpointRows(t, reloaded, []scopedCheckpointRow{}) // MEMORY rows do not survive restart.
 	before = observed.calls.Load()
-	DropTable(anchor.schema.Name, target.Name, false)
+	DropTable(nil, anchor.schema.Name, target.Name, false)
 	if got := observed.calls.Load(); got <= before {
 		t.Fatal("ordinary MEMORY DROP did not reach the real schema backend")
 	}
@@ -210,7 +210,7 @@ func TestStaleScopeCannotRetirePublicMemoryReplacement(t *testing.T) {
 	anchor, observed := scopedCheckpointFixture(t, "tstalecheckpoint")
 	scope := scopedCheckpointScope(t)
 	original := scopedCheckpointCreate(t, anchor.schema, "replacement", scope, false)
-	DropTable(anchor.schema.Name, original.Name, false)
+	DropTable(nil, anchor.schema.Name, original.Name, false)
 	replacement := scopedCheckpointCreate(t, anchor.schema, original.Name, nil, false)
 	if replacement.RuntimeIdentity == original.RuntimeIdentity {
 		t.Fatal("fixture did not construct a distinct native generation")

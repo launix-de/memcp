@@ -271,6 +271,11 @@ func TestSchemaQueueRetainsCaptureOwnershipAndPublishesNewerDDL(t *testing.T) {
 	}
 	db.persistence = blocking
 	db.schemalock.RLock()
+	schemaSnapshot, err := db.marshalSchemaSnapshot()
+	if err != nil {
+		db.schemalock.RUnlock()
+		t.Fatal(err)
+	}
 	db.saveMu.Lock()
 	queueLocked, backendReleased := true, false
 	published := make(chan any, 1)
@@ -288,7 +293,7 @@ func TestSchemaQueueRetainsCaptureOwnershipAndPublishesNewerDDL(t *testing.T) {
 	go func() {
 		defer func() { published <- recover() }()
 		close(started)
-		db.commitSchemaSnapshot(true, func() {
+		db.commitSchemaSnapshot(schemaSnapshot, true, func() {
 			db.schemalock.RUnlock()
 			close(released)
 		})

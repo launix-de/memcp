@@ -137,7 +137,7 @@ func TestVirtualScopedMemoryRebuildAndPinnedCloseKeepCompleteLongRows(t *testing
 	}
 	// Hold an ACTUAL admitted input while close seals the native scope. Closing
 	// must wait for that input, rather than dropping the old physical generation.
-	_, input, release := target.readDataContext(nil, newScanAccessSchema(scanAccessConsumerScan, nil, -1))
+	_, input, release := target.readDataContext(nil, scanAccess{})
 	held := true
 	defer func() {
 		if held {
