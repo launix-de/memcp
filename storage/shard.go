@@ -5155,7 +5155,16 @@ func replayRebuiltRows(reader ColumnReader, mainRecids []uint32, mainMask []bool
 }
 
 // rebuild main storage from main+delta
-func (t *storageShard) rebuild(all bool) *storageShard {
+func (t *storageShard) rebuild(all bool, catalogEncoding ...*catalogEncodingRebuild) *storageShard {
+	var encoding *catalogEncodingRebuild
+	if len(catalogEncoding) > 1 {
+		panic("multiple native catalog encoding owners")
+	}
+	if len(catalogEncoding) == 1 {
+		encoding = catalogEncoding[0]
+		encoding.validate(t)
+		all = true
+	}
 	initializedColumns := t.initializedColumnInput(t.t.bindColumnInput(nil))
 	if cell := t.coherence.Load(); cell != nil && cell.engine != nil && cell.engine.cluster != nil && cell.resolved().ownstate.Phase() != mosi.M {
 		return t
@@ -5267,7 +5276,12 @@ func (t *storageShard) rebuild(all bool) *storageShard {
 	result.catalogHome = t.catalogHome
 	result.catalogOwner = t.catalogOwner
 	if t.catalogOwner != "" {
-		result.catalogVersion = catalogFormatVersion
+		// Physical compaction preserves raw source encoding. Only an admitted
+		// canonical producer changes cells before claiming the current version.
+		result.catalogVersion = t.catalogVersion
+		if encoding != nil {
+			result.catalogVersion = catalogFormatVersion
+		}
 	}
 	result.catalogPrivate.Store(t.catalogOwner != "")
 	result.coherence.Store(t.coherence.Load())
@@ -5418,6 +5432,10 @@ func (t *storageShard) rebuild(all bool) *storageShard {
 						} else {
 							vb = getDelta(int(idB-mainCount), colName)
 						}
+						if encoding != nil {
+							va = canonicalCatalogStoredCell(t.catalogVersion, t.t.Name, colName, va)
+							vb = canonicalCatalogStoredCell(t.catalogVersion, t.t.Name, colName, vb)
+						}
 						if idx.lessAt(colIdx, va, vb) {
 							return true
 						}
@@ -5491,6 +5509,9 @@ func (t *storageShard) rebuild(all bool) *storageShard {
 			}
 
 			if oldProxy, ok := c.(*StorageComputeProxy); ok {
+				if encoding != nil {
+					panic("canonical native catalog source is not stored scalar content")
+				}
 				newProxy := cloneComputeProxyRows(oldProxy, result, rebuiltRowIDs)
 				result.columns[col] = newProxy
 				result.main_count = uint32(len(rebuiltRowIDs))
@@ -5513,7 +5534,14 @@ func (t *storageShard) rebuild(all bool) *storageShard {
 				reader := c.GetCachedReader(ReadDecoded)
 				defer ReleaseColumnReader(reader)
 				newcol = buildColumnStorage(i, result.home(), result.catalogHome != nil || result.volatilePhysicalGeneration(), func(emit func(uint32, scm.Scmer)) {
-					replayRebuiltRows(reader, mainRecids, mainMask, rebuiltRowIDs, mainCount, col, getDelta, emit)
+					if encoding != nil {
+						normalizedEmit := func(id uint32, value scm.Scmer) {
+							emit(id, canonicalCatalogStoredCell(t.catalogVersion, t.t.Name, col, value))
+						}
+						replayRebuiltRows(reader, mainRecids, mainMask, rebuiltRowIDs, mainCount, col, getDelta, normalizedEmit)
+					} else {
+						replayRebuiltRows(reader, mainRecids, mainMask, rebuiltRowIDs, mainCount, col, getDelta, emit)
+					}
 				})
 			}()
 
