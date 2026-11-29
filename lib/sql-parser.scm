@@ -1167,7 +1167,7 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html */
 		(parser '((atom "VALUES" true) "(" (define e sql_identifier_unquoted) ")") '('get_column "VALUES" true e true)) /* passthrough VALUES for now, the extract_stupid and replace_stupid will do their job for now */
 		(parser '((atom "VALUES" true) "(" (define e sql_identifier_quoted) ")") '('get_column "VALUES" true e true)) /* passthrough VALUES for now, the extract_stupid and replace_stupid will do their job for now */
 		(parser '((atom "pg_catalog" true) "." (atom "set_config" true) "(" sql_expression "," sql_expression "," sql_expression ")") nil) /* ignore */
-		(parser '((atom "pg_catalog" true) "." (atom "setval" true) "(" "'" sql_identifier "." (define key sql_identifier) "'" "," (define val sql_expression) "," sql_expression ")") (match key (regex "(.*)_(.*?)_seq" _ tbl col) '('altercolumn '('table schema false tbl false (quote tx)) col "auto_increment" val) (error "unknown pg_catalog key: " key)))
+		(parser '((atom "pg_catalog" true) "." (atom "setval" true) "(" "'" sql_identifier "." (define key sql_identifier) "'" "," (define val sql_expression) "," sql_expression ")") (match key (regex "(.*)_(.*?)_seq" _ tbl col) '('altercolumn '('table schema false tbl false (quote tx)) col "auto_increment" val (quote tx)) (error "unknown pg_catalog key: " key)))
 
 		(parser (atom "NULL" true) (sql_null_literal))
 		(parser (atom "TRUE" true) true)
@@ -2428,7 +2428,7 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html */
 			))
 			"(" (define cols (+ sql_index_column ",")) ")"
 			(? (atom "USING" true) (atom "BTREE" true))
-		) (match tbl '(schema2 t) '('createkey '('table (coalesce schema2 schema) false t false (quote tx)) idx true (cons (quote list) (sql_storage_column_names (sql_write_column_declarations (coalesce schema2 schema) t planning_session tx) cols true)) '(session "__memcp_tx") '('list "nulls_not_distinct" false))))
+		) (match tbl '(schema2 t) '('createkey '('table (coalesce schema2 schema) false t false (quote tx)) idx true (cons (quote list) (sql_storage_column_names (sql_write_column_declarations (coalesce schema2 schema) t planning_session tx) cols true)) (quote tx) '('list "nulls_not_distinct" false))))
 		(parser '((atom "CREATE" true)
 			(atom "INDEX" true)
 			(define idx sql_identifier)
@@ -2450,7 +2450,7 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html */
 			))
 			(atom "USING" true) (atom "BTREE" true)
 			"(" (define cols (+ sql_index_column ",")) ")"
-		) (match tbl '(schema2 t) '('createkey '('table (coalesce schema2 schema) false t false (quote tx)) idx true (cons (quote list) (sql_storage_column_names (sql_write_column_declarations (coalesce schema2 schema) t planning_session tx) cols true)) '(session "__memcp_tx") '('list "nulls_not_distinct" false))))
+		) (match tbl '(schema2 t) '('createkey '('table (coalesce schema2 schema) false t false (quote tx)) idx true (cons (quote list) (sql_storage_column_names (sql_write_column_declarations (coalesce schema2 schema) t planning_session tx) cols true)) (quote tx) '('list "nulls_not_distinct" false))))
 		(parser '((atom "DROP" true) (atom "INDEX" true) (define idx sql_identifier)
 			(atom "ON" true)
 			(define target (or
