@@ -209,7 +209,10 @@ type TriggerDescription struct {
 	Release         func()                `json:"-"`                          // Releases a successful Acquire
 	// Guarded by table.mu after publication. Generated dependency code restored
 	// from a previous binary must be regenerated before its target is rebound.
-	cacheTarget *table // runtime identity, protected by the source table mutex
+	cacheTarget            *table                         // runtime identity, protected by the source table mutex
+	nativeRecipe           *nativeGeneratedTriggerRecipe  // native producer metadata only
+	nativeGeneratedOwner   *transactionState              // selected input only, never a target grant
+	nativeGeneratedBinding *nativeGeneratedTriggerBinding // input/event copy only
 	// Event-owned proof produced only from GetTriggers' existing actual native
 	// column-cleanup owner. Never persisted or installed on the source header.
 	nativeCleanupOwner *table
@@ -304,6 +307,9 @@ func (tr TriggerDescription) acquireTarget(tx *TxContext) bool {
 }
 
 func (tr TriggerDescription) releaseTarget() {
+	if tr.nativeGeneratedBinding != nil {
+		tr.nativeGeneratedBinding.closed.Store(true)
+	}
 	if tr.Release != nil {
 		tr.Release()
 	}
@@ -327,6 +333,9 @@ type persistedTriggerDescription struct {
 }
 
 func (tr TriggerDescription) MarshalJSON() ([]byte, error) {
+	if tr.nativeGeneratedBinding != nil || tr.nativeGeneratedOwner != nil {
+		return nil, errors.New("native generated event binding cannot be persisted")
+	}
 	persist := persistedTriggerDescription{
 		Name:            tr.Name,
 		Timing:          tr.Timing,
@@ -353,6 +362,10 @@ func (tr TriggerDescription) MarshalJSON() ([]byte, error) {
 }
 
 func (tr *TriggerDescription) UnmarshalJSON(data []byte) error {
+	// A reused decode destination must not carry a previous event/target grant.
+	tr.nativeRecipe, tr.nativeGeneratedBinding = nil, nil
+	tr.nativeGeneratedOwner = nil
+	tr.cacheTarget, tr.Acquire, tr.Release, tr.invocation = nil, nil, nil, nil
 	var persist persistedTriggerDescription
 	if err := json.Unmarshal(data, &persist); err != nil {
 		return err
@@ -531,6 +544,11 @@ func unwrapDeferredTriggerBody(body scm.Scmer) (scm.Scmer, scm.Scmer) {
 }
 
 func finalizeTriggerCompilation(trigger *TriggerDescription) {
+	// Generated headers retain only their durable inert producer form. Native
+	// target binding and vector/native code belong to an actual event copy.
+	if trigger.nativeRecipe != nil && trigger.nativeGeneratedBinding == nil {
+		return
+	}
 	if triggerScmerMissing(trigger.Func) {
 		return
 	}
@@ -652,6 +670,9 @@ func (t *table) GetTriggers(timing TriggerTiming, retired map[nativeTriggerSlot]
 			tr.Func, tr.FuncPlan, tr.VectorFunc = scm.NewNil(), scm.NewNil(), scm.NewNil()
 		}
 		result = append(result, tr)
+		if tr.nativeRecipe != nil {
+			continue // fresh binding is compiled outside the header lock below
+		}
 		if col, ordered := t.dependencyCleanupColumn(tr); col != nil {
 			lazy = append(lazy, lazyTrigger{triggerIndex: i, resultIndex: len(result) - 1,
 				cleanupColumn: col, orderedCleanup: ordered})
@@ -730,12 +751,20 @@ func (t *table) GetTriggers(timing TriggerTiming, retired map[nativeTriggerSlot]
 		}
 		t.mu.Unlock()
 	}
+	for i := range result {
+		if result[i].nativeRecipe != nil {
+			result[i] = t.selectGeneratedTriggerForInput(result[i], input)
+		}
+	}
 	return result
 }
 
 // AddTrigger adds a trigger to the table. Automatically attempts to vectorize
 // the trigger for batch execution (DELETE/INSERT patterns on prejoin tables).
 func (t *table) AddTrigger(trigger TriggerDescription) {
+	if trigger.nativeGeneratedBinding != nil || trigger.nativeGeneratedOwner != nil {
+		panic("native generated event binding cannot be published")
+	}
 	if trigger.Timing.isStatement() {
 		panic("statement trigger definitions require their native catalog owner")
 	}
@@ -763,6 +792,9 @@ func (t *table) AddTrigger(trigger TriggerDescription) {
 // replaceTrigger publishes one already-compiled definition atomically. A
 // conflicting reader must not observe removal of the preceding definition.
 func (t *table) replaceTrigger(trigger TriggerDescription, transactions ...*TxContext) {
+	if trigger.nativeGeneratedBinding != nil || trigger.nativeGeneratedOwner != nil {
+		panic("native generated event binding cannot be published")
+	}
 	var refresh *transactionState
 	t.mu.Lock()
 	defer func() { t.mu.Unlock(); refreshIndependentLifecycleUndoMemory(refresh) }()
@@ -1328,6 +1360,7 @@ func (t *table) ExecuteTableLifecycleTriggers(timing TriggerTiming, tx *TxContex
 		if !tr.acquireTarget(tx) {
 			continue
 		}
+		tr.bindGeneratedTriggerAfterAcquire(tx)
 		func() {
 			defer tr.releaseTarget()
 			defer func() {
