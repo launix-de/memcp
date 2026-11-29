@@ -2756,7 +2756,12 @@ func TestCatalogCommentTouchesOnlyItsRelation(t *testing.T) {
 	tx := NewTxContext(TxACID)
 	defer tx.Rollback()
 	tbl.AlterColumn(tx, "payload", "comment", scm.NewString("changed"))
-	tx.prepareSchemaCommit()
+	if err := tx.withMutationDecision("catalog preparation test", func(owner *TxContext, finalization *nativeFinalization) error {
+		owner.prepareSchemaCommit(finalization)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	var relations []string
 	tx.touchedShards.Range(func(key, _ any) bool {
 		relations = append(relations, key.(*storageShard).t.Name)

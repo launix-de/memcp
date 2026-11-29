@@ -367,6 +367,7 @@ func (st *storageShardTransaction) executeClusterRequest(ctx context.Context, r 
 		tx := &TxContext{transactionState: st.transaction}
 		tx.finalizationMu.Lock()
 		defer tx.finalizationMu.Unlock()
+		finalization := &nativeFinalization{state: tx.transactionState}
 		if r.Method == "prepare" || r.Method == "commit" || r.Method == "rollback" {
 			// A broken connection cancels the task, but its bounded shard loop
 			// may still be finishing. Stop admission and join that native work
@@ -447,7 +448,7 @@ func (st *storageShardTransaction) executeClusterRequest(ctx context.Context, r 
 				}
 				tx.decisionStarted, tx.commitDecided = true, true
 			}
-			if err := tx.commitLocked(&dropped); err != nil {
+			if err := tx.commitLocked(finalization, &dropped); err != nil {
 				return scm.NewNil(), err
 			}
 			return scm.NewBool(true), nil

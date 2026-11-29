@@ -401,7 +401,7 @@ func (r *replicationManager) prepareResource(resource mosiResource) (content str
 			if err != nil {
 				return "", err
 			}
-			rebuilt = shard.rebuild(true, encoding)
+			rebuilt = shard.rebuild(true, shardRebuildOptions{catalogEncoding: encoding})
 			if rebuilt == shard {
 				return "", fmt.Errorf("canonical catalog rebuild did not advance its source")
 			}

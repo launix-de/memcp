@@ -5154,14 +5154,24 @@ func replayRebuiltRows(reader ColumnReader, mainRecids []uint32, mainMask []bool
 	}
 }
 
+// Rebuild receives only operation-owned authorities. Neither option is a
+// persisted format, a transaction reset, or an independent admission grant.
+type shardRebuildOptions struct {
+	catalogEncoding *catalogEncodingRebuild
+	finalization    *nativeFinalization
+}
+
 // rebuild main storage from main+delta
-func (t *storageShard) rebuild(all bool, catalogEncoding ...*catalogEncodingRebuild) *storageShard {
-	var encoding *catalogEncodingRebuild
-	if len(catalogEncoding) > 1 {
-		panic("multiple native catalog encoding owners")
+func (t *storageShard) rebuild(all bool, options ...shardRebuildOptions) *storageShard {
+	if len(options) > 1 {
+		panic("multiple shard rebuild options")
 	}
-	if len(catalogEncoding) == 1 {
-		encoding = catalogEncoding[0]
+	var selected shardRebuildOptions
+	if len(options) == 1 {
+		selected = options[0]
+	}
+	encoding := selected.catalogEncoding
+	if encoding != nil {
 		encoding.validate(t)
 		all = true
 	}
@@ -5198,7 +5208,7 @@ func (t *storageShard) rebuild(all bool, catalogEncoding ...*catalogEncodingRebu
 				return next // already rebuilding (happens on parallel inserts)
 			}
 			var retry func()
-			initialRecovery, retry = t.captureCheckpointRecoveryLocked()
+			initialRecovery, retry = t.captureCheckpointRecoveryLocked(selected.finalization)
 			if retry != nil {
 				t.mu.Unlock()
 				retry()
@@ -5641,7 +5651,7 @@ func (t *storageShard) rebuild(all bool, catalogEncoding ...*catalogEncodingRebu
 				inherited = preparation
 				continue
 			}
-			pendingRecovery, retry := t.captureCheckpointRecoveryLocked()
+			pendingRecovery, retry := t.captureCheckpointRecoveryLocked(selected.finalization)
 			if retry != nil {
 				t.mu.Unlock()
 				retry()
