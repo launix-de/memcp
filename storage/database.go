@@ -3093,7 +3093,7 @@ func CreateTable(tx *TxContext, schema, name string, pm PersistencyMode, ifnotex
 			table   *table
 			created bool
 		}
-		out := withSchemaStatement(tx, []*database{db}, func(binding *TxContext) result {
+		out := withSchemaStatement(tx, []*database{db}, schemaMutationDefinitions, func(binding *TxContext) result {
 			t, created := CreateTable(binding, schema, name, pm, ifnotexists)
 			return result{t, created}
 		})
@@ -3235,8 +3235,11 @@ func DropTable(tx *TxContext, schema, name string, ifexists bool) {
 		schemaAutocommit(func(current *TxContext) { DropTable(current, schema, name, ifexists) })
 		return
 	}
+	reserved := target
+	finishTriggers := tx.beginTriggerDeclarationPublication([]*table{reserved})
+	defer finishTriggers()
 	if !tx.hasStatementUndo() {
-		withSchemaStatement(tx, []*database{db}, func(binding *TxContext) bool {
+		withSchemaStatement(tx, []*database{db}, schemaMutationTriggerDefinitions, func(binding *TxContext) bool {
 			DropTable(binding, schema, name, ifexists)
 			return true
 		})
@@ -3249,6 +3252,9 @@ func DropTable(tx *TxContext, schema, name string, ifexists bool) {
 			return
 		}
 		panic("Table " + schema + "." + name + " does not exist")
+	}
+	if target != reserved {
+		panic("table DROP declaration reservation belongs to another native generation")
 	}
 	tx.requireDeclarationEndpoint(target, maintenanceDrop)
 	// Incoming references remain a hard dependency. Child-owned constraints
@@ -3279,6 +3285,11 @@ func DropTable(tx *TxContext, schema, name string, ifexists bool) {
 	if db.tables.Get(target.Name) != target || target.retired.Load() {
 		panic("table DROP lost its native generation")
 	}
+	target.mu.Lock()
+	func() {
+		defer target.mu.Unlock()
+		target.requireTriggerDeclarationMutationLocked(tx)
+	}()
 	db.dropCatalogTableLocked(tx, target.Name)
 	db.tables.Remove(target.Name)
 	db.publishTableNamesLocked()
@@ -3529,7 +3540,7 @@ func RenameTable(t *table, newname string, ignoreCase bool, expectedIdentity str
 		panic("table rename belongs to a replaced database")
 	}
 	if !tx.hasStatementUndo() {
-		return withSchemaStatement(tx, []*database{db}, func(binding *TxContext) bool {
+		return withSchemaStatement(tx, []*database{db}, schemaMutationDefinitions, func(binding *TxContext) bool {
 			return RenameTable(t, newname, ignoreCase, expectedIdentity, binding)
 		})
 	}

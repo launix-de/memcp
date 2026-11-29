@@ -66,7 +66,7 @@ func (tx *TxContext) stageSchemaStatementTriggers(t *table, changes []schemaStat
 			}
 		}
 	}
-	return schemaMutation(tx, []*table{t}, schemaMutationDefinitions, func(tx *TxContext) bool {
+	return schemaMutation(tx, []*table{t}, schemaMutationTriggerDefinitions, func(tx *TxContext) bool {
 		if t.RuntimeOnly || t.Ephemeral || t.ScopedSchema || t.mutationReadOnly {
 			panic("statement trigger declaration requires an ordinary writable table")
 		}
@@ -110,7 +110,7 @@ func (tx *TxContext) stageSchemaStatementTriggers(t *table, changes []schemaStat
 		func() {
 			t.mu.Lock()
 			defer t.mu.Unlock()
-			t.requireTriggerDeclarationMutationLocked()
+			t.requireTriggerDeclarationMutationLocked(tx)
 			headers := append([]TriggerDescription(nil), t.Triggers...)
 			for _, change := range changes {
 				definition, name := change.definition, change.name
@@ -402,7 +402,7 @@ func createStatementTrigger(t *table, name string, timing TriggerTiming, languag
 		panic("statement trigger creation requires a native table")
 	}
 	if tx == nil {
-		return schemaMutation(nil, []*table{t}, schemaMutationDefinitions, func(current *TxContext) bool {
+		return schemaMutation(nil, []*table{t}, schemaMutationTriggerDefinitions, func(current *TxContext) bool {
 			return createStatementTrigger(t, name, timing, language, source, events, replace, mustExist, current)
 		})
 	}
@@ -432,20 +432,23 @@ func dropStatementTrigger(db *database, name string, ignore bool, tx *TxContext)
 		schemaAutocommit(func(current *TxContext) { result = dropStatementTrigger(db, name, ignore, current) })
 		return result
 	}
+	tx.readSchema(db)
 	db.GetRead(tx)
 	db.ensureLoaded()
 	for _, t := range db.tables.GetAll() {
 		t.mu.Lock()
 		found := false
+		var expected *statementTriggerDefinition
 		for _, header := range t.Triggers {
 			if header.Name == name && header.Timing.isStatement() {
 				found = true
+				expected = header.statementDefinition
 				break
 			}
 		}
 		t.mu.Unlock()
 		if found {
-			return tx.stageStatementTrigger(t, nil, name, true, true, ignore, nil)
+			return tx.stageStatementTrigger(t, nil, name, true, true, ignore, expected)
 		}
 	}
 	if ignore {
@@ -462,7 +465,7 @@ func setStatementTriggersEnabled(t *table, names []string, enabled bool, tx *TxC
 		panic("statement trigger state requires a native table")
 	}
 	if tx == nil {
-		return schemaMutation(nil, []*table{t}, schemaMutationDefinitions, func(current *TxContext) bool {
+		return schemaMutation(nil, []*table{t}, schemaMutationTriggerDefinitions, func(current *TxContext) bool {
 			return setStatementTriggersEnabled(t, names, enabled, current)
 		})
 	}

@@ -381,7 +381,7 @@ test_cases:
       (tx_begin s)
       (define stale_rejected (try (lambda () (begin
         (retain_table_trigger_declarations target (s "__memcp_tx")) false))
-        (lambda (failure) (strlike (concat failure) "%retired native relation%"))))
+        (lambda (failure) (equal? (concat failure) "native relation identity does not belong to the current definition"))))
       (tx_rollback s)
       (and trigger_rejected table_rejected stale_rejected))
   expect: {result: true}
@@ -449,10 +449,15 @@ test_cases:
 - name: Computed dependency programs may publish while user trigger definitions are retained
   setup:
   - sql: CREATE TABLE resource_trigger_guard(id INT)
-  - sql: CREATE TABLE resource_trigger_cache(id INT)
-  - sql: INSERT INTO resource_trigger_cache VALUES(1)
+  - scm: |
+      (begin
+        (createtable "memcp-tests" ".resource_trigger_cache"
+          (list (list "column" "id" "INT" (list) (list)))
+          (list "engine" "cache") false nil)
+        (insert (table "memcp-tests" false ".resource_trigger_cache" false nil)
+          (list "id") (list (list 1)) (list) nil false nil nil))
   cleanup:
-  - sql: DROP TABLE IF EXISTS resource_trigger_cache
+  - scm: (droptable "memcp-tests" ".resource_trigger_cache" true)
   - sql: DROP TABLE IF EXISTS resource_trigger_guard
   scm: |
     (begin
@@ -460,7 +465,7 @@ test_cases:
       (define tx (s "__memcp_tx"))
       (define target (table "memcp-tests" false "resource_trigger_guard" false tx))
       (retain_table_trigger_declarations target tx)
-      (define cache (table "memcp-tests" false "resource_trigger_cache" false nil))
+      (define cache (table "memcp-tests" false ".resource_trigger_cache" false nil))
       (createcolumn cache "total" "INT" '() '() '() (lambda ()
         (scan nil (table "memcp-tests" false "resource_trigger_guard" false nil)
           '() '() '() (lambda () true) '("id") (lambda (acc id) (+ acc id)) 0 +)))

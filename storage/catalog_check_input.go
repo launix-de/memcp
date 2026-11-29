@@ -141,7 +141,7 @@ func (tx *TxContext) prepareSchemaCheckStates(t *table, names []string, enabled,
 		func() {
 			t.mu.Lock()
 			defer t.mu.Unlock()
-			t.requireTriggerDeclarationMutationLocked()
+			t.requireTriggerDeclarationMutationLocked(tx)
 			for _, proposal := range proposals {
 				t.validateSchemaCheckHeadersLocked(proposal.before.definition, proposal.before.enabled)
 			}

@@ -85,7 +85,7 @@ func (tx *TxContext) stageConstraintState(child *table, names []string, all, ena
 			checkNames = append(checkNames, name)
 		}
 	}
-	return schemaMutation(tx, endpoints, schemaMutationDefinitions, func(tx *TxContext) bool {
+	return schemaMutation(tx, endpoints, schemaMutationTriggerDefinitions, func(tx *TxContext) bool {
 		db := child.schema
 		for _, endpoint := range endpoints {
 			tx.requireDeclarationEndpoint(endpoint, maintenanceAlter)
@@ -111,7 +111,7 @@ func (tx *TxContext) stageConstraintState(child *table, names []string, all, ena
 			func() {
 				endpoint.mu.Lock()
 				defer endpoint.mu.Unlock()
-				endpoint.requireTriggerDeclarationMutationLocked()
+				endpoint.requireTriggerDeclarationMutationLocked(tx)
 				for _, old := range oldPrograms {
 					if old.table != endpoint {
 						continue
