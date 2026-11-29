@@ -193,6 +193,7 @@ func reportRejectedSystemCleanupFormat(value scm.Scmer) {
 	envNil, envGlobal, paramsExact, numbered, begin := false, false, false, false, false
 	jit, compiled := false, false
 	calls, nonLists, badArity, badLiterals, legacy, native := 0, 0, 0, 0, 0, 0
+	len3, len4, len5, lenOther, headDropTrigger, headDropTable, headDropColumn, headRemove, headOther, flagTrue3, txSymbol4, txNth4 := 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
 	if value.IsProc() {
 		proc := value.Proc()
 		envNil, envGlobal = proc.En == nil, proc.En == &scm.Globalenv
@@ -223,6 +224,40 @@ func reportRejectedSystemCleanupFormat(value scm.Scmer) {
 						continue
 					}
 					parts := call.Slice()
+					switch len(parts) {
+					case 3:
+						len3++
+					case 4:
+						len4++
+					case 5:
+						len5++
+					default:
+						lenOther++
+					}
+					switch {
+					case len(parts) > 0 && callHeadIs(parts[0], "droptrigger"):
+						headDropTrigger++
+					case len(parts) > 0 && callHeadIs(parts[0], "droptable"):
+						headDropTable++
+					case len(parts) > 0 && callHeadIs(parts[0], "dropcolumn"):
+						headDropColumn++
+					case len(parts) > 0 && callHeadIs(parts[0], "remove_system_trigger"):
+						headRemove++
+					default:
+						headOther++
+					}
+					if len(parts) > 3 && parts[3].IsBool() && parts[3].Bool() {
+						flagTrue3++
+					}
+					if len(parts) > 4 {
+						argument := parts[4].WithoutSourceInfo()
+						if paramsExact && argument.SymbolEquals("tx") {
+							txSymbol4++
+						}
+						if argument.IsNthLocalVar() && argument.NthLocalVar() == 3 {
+							txNth4++
+						}
+					}
 					if len(parts) == 4 && callHeadIs(parts[0], "droptrigger") && parts[3].IsBool() && parts[3].Bool() {
 						legacy++
 					} else if len(parts) == 3 && callHeadIs(parts[0], "remove_system_trigger") {
@@ -238,7 +273,7 @@ func reportRejectedSystemCleanupFormat(value scm.Scmer) {
 			}
 		}
 	}
-	fmt.Printf("CATALOG_CLEANUP_REJECT_V1 value_tag=%d env_nil=%t env_global=%t params_tag=%d params_len=%d params_exact=%t num_vars=%d numbered_only=%t jit=%t compiled=%t body_tag=%d body_len=%d begin=%t calls=%d nonlists=%d unsupported_calls=%d bad_literals=%d legacy_calls=%d native_calls=%d\n", int(value.GetTag()), envNil, envGlobal, paramsTag, paramsLen, paramsExact, vars, numbered, jit, compiled, bodyTag, bodyLen, begin, calls, nonLists, badArity, badLiterals, legacy, native)
+	fmt.Printf("CATALOG_CLEANUP_REJECT_V1 value_tag=%d env_nil=%t env_global=%t params_tag=%d params_len=%d params_exact=%t num_vars=%d numbered_only=%t jit=%t compiled=%t body_tag=%d body_len=%d begin=%t calls=%d nonlists=%d unsupported_calls=%d bad_literals=%d legacy_calls=%d native_calls=%d len3=%d len4=%d len5=%d len_other=%d head_droptrigger=%d head_droptable=%d head_dropcolumn=%d head_remove=%d head_other=%d flag_true3=%d tx_symbol4=%d tx_nth4=%d\n", int(value.GetTag()), envNil, envGlobal, paramsTag, paramsLen, paramsExact, vars, numbered, jit, compiled, bodyTag, bodyLen, begin, calls, nonLists, badArity, badLiterals, legacy, native, len3, len4, len5, lenOther, headDropTrigger, headDropTable, headDropColumn, headRemove, headOther, flagTrue3, txSymbol4, txNth4)
 }
 
 func compileSystemTriggerRemovals(removals []systemTriggerRemoval) scm.Scmer {
