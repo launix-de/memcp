@@ -144,7 +144,7 @@ func TestNativeHeaderReadUpgradeRefusesActualForeignDefinitionWriter(t *testing.
 			}, writer.Rollback)
 			defer finish()
 			result := await()
-			if result.failure != "schema access conflicts with another schema transaction; retry transaction" {
+			if nativeFailureOriginalValue(result.failure) != "schema access conflicts with another schema transaction; retry transaction" {
 				t.Fatal("metadata upgrade did not refuse before waiting/effects", result.failure)
 			}
 			if owner.schemaLease(db) != lease || lease.write || lease.readLocked.Load() || nativeHeaderReaderCount(target) != 1 {
