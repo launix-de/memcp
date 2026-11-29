@@ -153,7 +153,12 @@ func (t *table) refreshTriggerMemoryLocked() {
 	row := false
 	var statementEvents uint32
 	var events uint32
+	slots := make(map[*schemaTriggerSlot]bool)
 	for _, trigger := range t.Triggers {
+		if trigger.undoSlot != nil && !slots[trigger.undoSlot] {
+			slots[trigger.undoSlot] = true
+			bytes += uint(unsafe.Sizeof(*trigger.undoSlot))
+		}
 		if !trigger.IsSystem && !trigger.Async {
 			switch trigger.Timing {
 			case BeforeInsert, AfterInsert:
