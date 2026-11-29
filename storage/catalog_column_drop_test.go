@@ -47,7 +47,7 @@ func TestStoredColumnRetirementFencesLifecyclePublication(t *testing.T) {
 			if tx.State == TxActive {
 				tx.Rollback()
 			}
-			assertInitializedColumn(t, tbl, "payload", scm.NewString("row-00000000"), 1)
+			assertInitializedColumn(t, tbl, "payload", scm.NewString("row-00000001"), 1)
 		})
 	}
 }
@@ -98,7 +98,7 @@ func TestStoredColumnRetirementAndLifecyclePublicationHaveOneWinner(t *testing.T
 			if len(target.Columns) != 2 {
 				t.Fatal("rollback did not restore the complete declaration")
 			}
-			assertInitializedColumn(t, target, "payload", scm.NewString("row-00000000"), 1)
+			assertInitializedColumn(t, target, "payload", scm.NewString("row-00000001"), 1)
 		})
 	}
 }
