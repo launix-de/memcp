@@ -3341,7 +3341,7 @@ func TestSchemaCheckedStatementRejectsPlaceholderAndForeignLease(t *testing.T) {
 		}
 	}
 	// A real original owner captures its actual Undo before construction.
-	withSchemaStatement(tx, []*database{db}, func(binding *TxContext) bool {
+	withSchemaStatement(tx, []*database{db}, schemaMutationDefinitions, func(binding *TxContext) bool {
 		finish := binding.beginCatalogConstruction(catalogValidationConstruction, nil, target)
 		defer finish()
 		if !binding.hasStatementUndo() {

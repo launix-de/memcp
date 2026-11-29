@@ -196,19 +196,30 @@ func (tx *TxContext) schemaResetStatement(endpoints []*table) *nativeMutationOpe
 // Every endpoint is acquired before the ONE savepoint. Nested schema helpers
 // and existing initialized-column producers retain their actual checked owner.
 // The closure must finish every constructor before runProducer drains/undoes.
-func withSchemaStatement[T any](tx *TxContext, databases []*database, body func(*TxContext) T) T {
-	for _, db := range databases {
-		tx.writeSchema(db)
+func withSchemaStatement[T any](tx *TxContext, databases []*database, effect schemaMutationEffect, body func(*TxContext) T) T {
+	if effect != schemaMutationDefinitions && effect != schemaMutationScalarAppend && effect != schemaMutationTriggerDefinitions {
+		panic("unsupported native schema statement effect")
 	}
-	if tx.hasStatementUndo() {
-		return body(tx)
+	// Only trigger setup registers the existing producer before a definition
+	// writer wait. Unrelated declarations retain their original order.
+	earlyProducer := effect == schemaMutationTriggerDefinitions && !tx.hasStatementUndo()
+	var lease *schemaLease
+	if !earlyProducer {
+		for _, db := range databases {
+			tx.writeSchema(db)
+		}
+		if tx.hasStatementUndo() {
+			return body(tx)
+		}
 	}
 	if len(databases) == 0 {
 		panic("schema statement requires a database")
 	}
-	lease := tx.readySchemaLease(databases[0])
-	if lease == nil {
-		panic("schema statement requires its original ready writer")
+	if !earlyProducer {
+		lease = tx.readySchemaLease(databases[0])
+		if lease == nil {
+			panic("schema statement requires its original ready writer")
+		}
 	}
 	operation, err := newNativeMutationBinding(tx, tx.Session)
 	if err != nil {
@@ -216,6 +227,15 @@ func withSchemaStatement[T any](tx *TxContext, databases []*database, body func(
 	}
 	var result T
 	operation.runProducer(func(binding *TxContext) scm.Scmer {
+		if earlyProducer {
+			for _, db := range databases {
+				binding.writeSchema(db)
+			}
+			lease = binding.readySchemaLease(databases[0])
+			if lease == nil {
+				panic("schema statement requires its original ready writer")
+			}
+		}
 		operation.beginSchemaStatement(lease.db, lease)
 		operation.prepareSchemaStatement(lease)
 		result = body(binding)
@@ -231,10 +251,11 @@ type schemaMutationEffect uint8
 const (
 	schemaMutationDefinitions schemaMutationEffect = iota
 	schemaMutationScalarAppend
+	schemaMutationTriggerDefinitions
 )
 
 func schemaMutation[T any](tx *TxContext, tables []*table, effect schemaMutationEffect, body func(*TxContext) T) T {
-	if effect != schemaMutationDefinitions && effect != schemaMutationScalarAppend {
+	if effect != schemaMutationDefinitions && effect != schemaMutationScalarAppend && effect != schemaMutationTriggerDefinitions {
 		panic("unsupported native schema mutation effect")
 	}
 	if tx == nil {
@@ -245,6 +266,12 @@ func schemaMutation[T any](tx *TxContext, tables []*table, effect schemaMutation
 				return result
 			}
 		}
+	}
+	// The table exclusion is acquired before any definition-writer wait.
+	// It grants no native schema/data permission and is not an ADD profile.
+	if tx != nil && effect == schemaMutationTriggerDefinitions {
+		finish := tx.beginTriggerDeclarationPublication(tables)
+		defer finish()
 	}
 	ordinary := false
 	for _, t := range tables {
@@ -261,7 +288,7 @@ func schemaMutation[T any](tx *TxContext, tables []*table, effect schemaMutation
 		}
 		// Use the established schema lock order, never endpoint argument order.
 		sort.Slice(databases, func(i, j int) bool { return definitionPrecedes(databases[i], databases[j]) })
-		return withSchemaStatement(tx, databases, func(binding *TxContext) T { return schemaMutation(binding, tables, effect, body) })
+		return withSchemaStatement(tx, databases, effect, func(binding *TxContext) T { return schemaMutation(binding, tables, effect, body) })
 	}
 	if tx != nil && ordinary {
 		defer tx.refreshSchemaMemory()
@@ -490,14 +517,12 @@ func (t *table) NativeIdentity(tx *TxContext) scm.Scmer {
 	}
 	db := t.schema
 	if db.sharedRuntimeCache(scm.NewString(t.Name), tx) != t {
+		// Refuse already invalid handles before waiting for their definition.
+		// This grants no read authority; reattest after the admitted read.
+		t.requireVisibleNativeIdentity(tx)
 		tx.readSchema(db)
 	}
-	if db != systemSchemaDB && databases.Get(db.Name) != db {
-		panic("native relation identity belongs to a replaced database")
-	}
-	if t.retired.Load() || db.tables.Get(t.Name) != t {
-		panic("native relation identity does not belong to the current definition")
-	}
+	t.requireVisibleNativeIdentity(tx)
 	if t.RuntimeIdentity == "" {
 		return scm.NewNil()
 	}
@@ -505,6 +530,19 @@ func (t *table) NativeIdentity(tx *TxContext) scm.Scmer {
 		panic("native relation identity is invalid")
 	}
 	return scm.NewString(t.RuntimeIdentity)
+}
+
+func (t *table) requireVisibleNativeIdentity(tx *TxContext) {
+	db := t.schema
+	if db != systemSchemaDB && databases.Get(db.Name) != db {
+		panic("native relation identity belongs to a replaced database")
+	}
+	if t.retired.Load() || db.tables.Get(t.Name) != t {
+		panic("native relation identity does not belong to the current definition")
+	}
+	if !t.visibleIn(tx, db.catalogView().version) {
+		panic("native relation identity is not visible in the current transaction")
+	}
 }
 
 // Fresh declarations may wait while retaining earlier read-only definition

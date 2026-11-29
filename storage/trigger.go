@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -814,7 +815,7 @@ func (t *table) replaceTrigger(trigger TriggerDescription, transactions ...*TxCo
 		}
 	}
 	if owned {
-		t.requireTriggerDeclarationMutationLocked()
+		t.requireTriggerDeclarationMutationLocked(transactions[0])
 	} else {
 		t.validateIndependentLifecycleUndoLocked(&trigger)
 		release := t.admitTriggerMutationLocked(trigger.Name, !userDefinition, trigger.Timing)
@@ -902,7 +903,7 @@ func (t *table) removeTriggerLocked(name string, system *bool, transactions ...*
 			}
 			owned := len(transactions) != 0 && transactions[0].hasSchemaWriter(t.schema) && transactions[0].ownsSchemaNativeInput(t)
 			if owned {
-				t.requireTriggerDeclarationMutationLocked()
+				t.requireTriggerDeclarationMutationLocked(transactions[0])
 			} else {
 				release := t.admitTriggerMutationLocked(name, tr.IsSystem, tr.Timing)
 				defer release()
@@ -921,6 +922,28 @@ func (t *table) removeTriggerLocked(name string, system *bool, transactions ...*
 	return false, nil
 }
 
+// A name-only request selects one ACTUAL native header before writer setup.
+// The packed callable/source identity is only a revalidation witness; it grants
+// no authority and never follows a replacement by its public spelling. The
+// existing cold slot identity only refuses an ABA replacement; it grants no
+// native lifetime/schema/input authority and is not a warm-read requirement.
+type triggerDeclarationSelection struct {
+	table  *table
+	header TriggerDescription
+}
+
+func (selected *triggerDeclarationSelection) matches(header TriggerDescription) bool {
+	before := selected.header
+	return before.undoSlot != nil && header.undoSlot == before.undoSlot &&
+		header.Name == before.Name && header.Timing == before.Timing && header.Func == before.Func &&
+		header.FuncPlan == before.FuncPlan && header.VectorFunc == before.VectorFunc &&
+		header.Source == before.Source && header.Language == before.Language && header.SchemaOnly == before.SchemaOnly &&
+		header.Hidden == before.Hidden && header.Disabled == before.Disabled && header.IsSystem == before.IsSystem &&
+		header.Priority == before.Priority && header.Async == before.Async && slices.Equal(header.StatementEvents, before.StatementEvents) &&
+		header.statementDefinition == before.statementDefinition && header.checkDefinition == before.checkDefinition &&
+		header.cacheTarget == before.cacheTarget
+}
+
 // dropTrigger follows the same table-DDL-before-schema lock order as trigger
 // creation. Tables may disappear between the catalog snapshot and locking, so
 // each candidate is revalidated under schemalock before it is modified.
@@ -936,8 +959,44 @@ func (db *database) dropTrigger(tx *TxContext, name string) bool {
 		schemaAutocommit(func(current *TxContext) { result = db.dropTrigger(current, name) })
 		return result
 	}
-	return withSchemaStatement(tx, []*database{db}, func(binding *TxContext) bool {
-		return db.removeTriggerDefinition(binding, name, false)
+	// Accepted read admission resolves an endpoint, not writer authority.
+	tx.readSchema(db)
+	db.GetRead(tx).Release()
+	db.schemalock.RLock()
+	tables := db.tables.GetAll()
+	db.schemalock.RUnlock()
+	var selected *triggerDeclarationSelection
+	for _, target := range tables {
+		func() {
+			target.mu.Lock()
+			defer target.mu.Unlock()
+			target.ensureSchemaTriggerSlotsLocked()
+			for _, header := range target.Triggers {
+				if header.Name == name {
+					copyHeader := header
+					copyHeader.StatementEvents = slices.Clone(header.StatementEvents)
+					selected = &triggerDeclarationSelection{table: target, header: copyHeader}
+					return
+				}
+			}
+		}()
+		if selected != nil {
+			break
+		}
+	}
+	if selected == nil {
+		return false
+	}
+	if selected.header.Timing.isStatement() {
+		panic("statement trigger definitions require their native catalog owner")
+	}
+	if selected.header.IsSystem {
+		panic("system trigger definitions are owned by the storage engine")
+	}
+	finish := tx.beginTriggerDeclarationPublication([]*table{selected.table})
+	defer finish()
+	return withSchemaStatement(tx, []*database{db}, schemaMutationTriggerDefinitions, func(binding *TxContext) bool {
+		return db.removeTriggerDefinition(binding, name, false, selected)
 	})
 }
 
@@ -945,13 +1004,21 @@ func (db *database) removeSystemTrigger(name string) bool {
 	return db.removeTriggerDefinition(nil, name, true)
 }
 
-func (db *database) removeTriggerDefinition(tx *TxContext, name string, system bool) bool {
+func (db *database) removeTriggerDefinition(tx *TxContext, name string, system bool, expected ...*triggerDeclarationSelection) bool {
 	var refresh *transactionState
 	defer func() { refreshIndependentLifecycleUndoMemory(refresh) }()
 	defer db.GetWrite(tx).Release()
 	db.schemalock.RLock()
 	tables := db.tables.GetAll()
 	db.schemalock.RUnlock()
+	var selected *triggerDeclarationSelection
+	if len(expected) != 0 {
+		selected = expected[0]
+		if selected == nil || selected.table == nil || selected.header.Name != name {
+			panic("trigger DROP lost its actual selected declaration")
+		}
+		tables = []*table{selected.table}
+	}
 
 	for _, t := range tables {
 		// Explicit DROP TRIGGER must not wait for unrelated table maintenance.
@@ -969,6 +1036,9 @@ func (db *database) removeTriggerDefinition(tx *TxContext, name string, system b
 		}
 		t.mu.Unlock()
 		if !ownsTrigger {
+			if selected != nil {
+				panic("trigger declaration changed during writer admission")
+			}
 			continue
 		}
 		if tx != nil {
@@ -986,6 +1056,9 @@ func (db *database) removeTriggerDefinition(tx *TxContext, name string, system b
 				}
 			}()
 			if db.tables.Get(t.Name) != t {
+				if selected != nil {
+					panic("trigger DROP endpoint was replaced during writer admission")
+				}
 				return false
 			}
 			if !system && !tableMaintenanceCapabilities(db.Name, t.Name).canAlter {
@@ -994,6 +1067,18 @@ func (db *database) removeTriggerDefinition(tx *TxContext, name string, system b
 			removed := func() bool {
 				t.mu.Lock()
 				defer t.mu.Unlock()
+				if selected != nil {
+					matched := false
+					for _, header := range t.Triggers {
+						if header.Name == name && selected.matches(header) {
+							matched = true
+							break
+						}
+					}
+					if !matched {
+						panic("trigger declaration changed during writer admission")
+					}
+				}
 				removed, owner := t.removeTriggerLocked(name, &system, tx)
 				refresh = owner
 				return removed

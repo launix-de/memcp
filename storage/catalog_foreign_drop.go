@@ -46,7 +46,7 @@ func (tx *TxContext) dropCatalogForeign(child *table, name string) bool {
 	if parent == nil {
 		panic("foreign removal predecessor endpoint is missing")
 	}
-	return schemaMutation(tx, foreignEndpointTables(child, parent), schemaMutationDefinitions, func(tx *TxContext) bool {
+	return schemaMutation(tx, foreignEndpointTables(child, parent), schemaMutationTriggerDefinitions, func(tx *TxContext) bool {
 		db := child.schema
 		tx.requireDeclarationEndpoint(child, maintenanceAlter)
 		tx.requireDeclarationEndpoint(parent, maintenanceAlter)

@@ -814,7 +814,7 @@ func TestScalarAppendLeaseCannotAuthorizeStrongNativeInput(t *testing.T) {
 func TestScalarAppendRejectsAResourceWithoutItsNativeLease(t *testing.T) {
 	tbl, _ := createDurabilityTestTable(t, "taddedprefixresource", 0)
 	schemaAutocommit(func(tx *TxContext) {
-		withSchemaStatement(tx, []*database{tbl.schema}, func(binding *TxContext) bool {
+		withSchemaStatement(tx, []*database{tbl.schema}, schemaMutationDefinitions, func(binding *TxContext) bool {
 			key := fmt.Sprintf("schema-append-input/%p", tbl)
 			binding.getOrComputeResource(key, scm.NewFunc(func(...scm.Scmer) scm.Scmer {
 				return scm.NewAny(struct{}{})
