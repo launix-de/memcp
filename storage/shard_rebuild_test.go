@@ -3362,6 +3362,9 @@ func TestColdIndexSuffixReloadsForPrefixRead(t *testing.T) {
 				{col: "payload", matcher: EqualMatcher, lower: scm.NewString("row-00000001"), upper: scm.NewString("row-00000001"), lowerInclusive: true, upperInclusive: true},
 			})
 			func() {
+				_, columnInput, finishColumnInput := tbl.readDataContext(nil, wide)
+				defer finishColumnInput.release()
+				wide.columnInput = columnInput
 				access := shard.GetRead(nil, false)
 				defer access.Release()
 				preparedIndex := shard.ensureScanAccessColumns(wide, false, nil)
@@ -3388,6 +3391,8 @@ func TestColdIndexSuffixReloadsForPrefixRead(t *testing.T) {
 			if !shardCleanup(shard, &freed) {
 				t.Fatal("fixture eviction failed")
 			}
+			_, columnInput, finishColumnInput := tbl.readDataContext(nil, scanAccess{})
+			defer finishColumnInput.release()
 			access := shard.GetRead(nil, false)
 			defer access.Release()
 			if shard.columns["payload"] != nil {
@@ -3396,6 +3401,7 @@ func TestColdIndexSuffixReloadsForPrefixRead(t *testing.T) {
 			prefix := runtimeScanAccess(analyzedBoundaries{
 				{col: "id", matcher: EqualMatcher, lower: scm.NewInt(1), upper: scm.NewInt(1), lowerInclusive: true, upperInclusive: true},
 			})
+			prefix.columnInput = columnInput
 			if strings.HasPrefix(mode, "cancelled-") {
 				ss := &scm.SessionState{}
 				seq := ss.BeginQuery("Query", "cancelled cold index suffix")
