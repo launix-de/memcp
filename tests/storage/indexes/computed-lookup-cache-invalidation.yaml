@@ -412,6 +412,90 @@ test_cases:
     sql: "SELECT id,note,null_rows,value_marker FROM value_guard_target"
     expect: {rows: 1, data: [{id: 10, note: 700, null_rows: 1, value_marker: 11}]}
 
+
+  # Added complete-result range/count cohorts; fixture setup is case-scoped.
+  - name: Native FLOAT plus cached full row before cancellation
+    sql: SELECT k,cached_total FROM delta_float_groups ORDER BY k
+    expect:
+      rows: 1
+      data:
+      - k: 1
+        cached_total: 1.0e+16
+    timeout: 30
+    setup:
+    - sql: DROP TABLE IF EXISTS delta_float_groups
+    - sql: DROP TABLE IF EXISTS delta_float_values
+    - sql: DROP TABLE IF EXISTS delta_nullable_groups
+    - sql: DROP TABLE IF EXISTS delta_nullable_values
+    - sql: CREATE TABLE delta_float_values(id INT PRIMARY KEY,k INT NOT NULL,v FLOAT NOT NULL)
+    - sql: CREATE TABLE delta_float_groups(k INT PRIMARY KEY)
+    - sql: CREATE TABLE delta_nullable_values(id INT PRIMARY KEY,k INT NOT NULL,v FLOAT)
+    - sql: CREATE TABLE delta_nullable_groups(k INT PRIMARY KEY)
+    - sql: INSERT INTO delta_float_values VALUES(1,1,10000000000000000),(2,1,1)
+    - sql: INSERT INTO delta_float_groups VALUES(1)
+    - sql: INSERT INTO delta_nullable_values VALUES(1,1,NULL),(2,1,1)
+    - sql: INSERT INTO delta_nullable_groups VALUES(1)
+    - scm: "(begin\n (define code (compile_scan_plan (quote scan) nil\n   (list (quote table) \"memcp-tests\" false \"\
+        delta_float_values\" false nil)\n   (list (quote list) \"k\")\n   (list (quote lambda) (list (quote source_k))\n\
+        \     (list (quote equal?) (quote source_k) (list (quote outer) 1 (quote k))))\n   (list (quote list) \"v\")\n\
+        \   (list (quote lambda) (list (quote acc) (quote v))\n     (list (quote +) (quote acc) (quote v))) 0 (quote +)\
+        \ false))\n (createcolumn (table \"memcp-tests\" false \"delta_float_groups\" false nil)\n   \"cached_total\" \"\
+        any\" (list) (list \"temp\" true \"runtime_only\" true)\n   (list \"k\") (eval (list (quote lambda) (list (quote\
+        \ k)) code))) true)"
+    - scm: "(begin\n (define code (compile_scan_plan (quote scan) nil\n   (list (quote table) \"memcp-tests\" false \"\
+        delta_nullable_values\" false nil)\n   (list (quote list) \"k\")\n   (list (quote lambda) (list (quote source_k))\n\
+        \     (list (quote equal?) (quote source_k) (list (quote outer) 1 (quote k))))\n   (list (quote list) \"v\")\n\
+        \   (list (quote lambda) (list (quote acc) (quote v))\n     (list (quote +) (quote acc) (quote v))) 0 (quote +)\
+        \ false))\n (createcolumn (table \"memcp-tests\" false \"delta_nullable_groups\" false nil)\n   \"cached_total\"\
+        \ \"any\" (list) (list \"temp\" true \"runtime_only\" true)\n   (list \"k\") (eval (list (quote lambda) (list (quote\
+        \ k)) code))) true)"
+  - name: Native FLOAT plus re-evaluates complete fold after source change
+    sql: SELECT k,cached_total FROM delta_float_groups ORDER BY k
+    expect:
+      rows: 1
+      data:
+      - k: 1
+        cached_total: 1.0
+    timeout: 30
+    setup:
+    - sql: UPDATE delta_float_values SET v=0 WHERE id=1
+  - name: Native FLOAT plus repeated full row remains fresh
+    sql: SELECT k,cached_total FROM delta_float_groups ORDER BY k
+    expect:
+      rows: 1
+      data:
+      - k: 1
+        cached_total: 1.0
+    timeout: 30
+  - name: Native nullable plus retains absorbing NULL full row
+    sql: SELECT k,cached_total FROM delta_nullable_groups ORDER BY k
+    expect:
+      rows: 1
+      data:
+      - k: 1
+        cached_total: null
+    timeout: 30
+  - name: Native nullable plus recomputes NULL to non-NULL transition
+    sql: SELECT k,cached_total FROM delta_nullable_groups ORDER BY k
+    expect:
+      rows: 1
+      data:
+      - k: 1
+        cached_total: 3.0
+    timeout: 30
+    setup:
+    - sql: UPDATE delta_nullable_values SET v=2 WHERE id=1
+  - name: Native nullable plus recomputes non-NULL to NULL transition
+    sql: SELECT k,cached_total FROM delta_nullable_groups ORDER BY k
+    expect:
+      rows: 1
+      data:
+      - k: 1
+        cached_total: null
+    timeout: 30
+    setup:
+    - sql: UPDATE delta_nullable_values SET v=NULL WHERE id=2
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS value_guard_target"
   - sql: "DROP TABLE IF EXISTS value_guard_source"
@@ -420,3 +504,9 @@ cleanup:
   - sql: "DROP TABLE IF EXISTS lookup_cache_document"
   - sql: "DROP TABLE IF EXISTS lookup_cache_file"
   - sql: "DROP TABLE IF EXISTS lookup_cache_folder"
+
+  # Cleanup only the appended cohorts own fixtures.
+  - sql: DROP TABLE IF EXISTS delta_float_groups
+  - sql: DROP TABLE IF EXISTS delta_float_values
+  - sql: DROP TABLE IF EXISTS delta_nullable_groups
+  - sql: DROP TABLE IF EXISTS delta_nullable_values
