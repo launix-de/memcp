@@ -906,6 +906,164 @@ test_cases:
       - {id: 4, parent: 200, time_val: 15, previous_time: null}
       - {id: 5, parent: 200, time_val: 25, previous_time: null}
 
+  - name: Small maintained group state distinguishes NULL and zero without changing native equality
+    scm: "(begin\n (define rows (list (list nil 10) (list 0 20) (list nil 30) (list 0 40)))\n (define grouped\
+      \ (reduce rows (lambda (acc row)\n  (set_assoc acc (group_state_key (list (car row))) (cadr row) +))\
+      \ (list)))\n (list (equal? nil 0) (count grouped)\n  (get_assoc grouped (group_state_key (list nil)))\n\
+      \  (get_assoc grouped (group_state_key (list 0)))))"
+    expect:
+      result:
+      - true
+      - 4
+      - 40
+      - 60
+  - name: Maintained tuple identity has the same complete values after FastDict promotion
+    scm: "(begin\n (define keys (list (list nil) (list 0) (list 1) (list 2) (list 3) (list 4)\n  (list 5)\
+      \ (list 6) (list 7) (list 8) (list nil) (list 0)))\n (define grouped (reduce keys (lambda (acc key)\n\
+      \  (set_assoc acc (group_state_key key) 1 +)) (list)))\n (list (count grouped) (map keys (lambda (key)\
+      \ (get_assoc grouped (group_state_key key))))))"
+    expect:
+      result:
+      - 20
+      - - 2
+        - 2
+        - 1
+        - 1
+        - 1
+        - 1
+        - 1
+        - 1
+        - 1
+        - 1
+        - 2
+        - 2
+  - name: Composite maintained tuple preserves every NULL position and original values
+    scm: "(begin\n (define keys (list (list nil nil) (list nil 0) (list 0 nil) (list 0 0)))\n (define grouped\
+      \ (reduce keys (lambda (acc key)\n  (set_assoc acc (group_state_key key) 1 +)) (list)))\n (list (count\
+      \ grouped)\n  (map keys (lambda (key) (get_assoc grouped (group_state_key key))))\n  (reduce keys\
+      \ (lambda (same key)\n   (and same (expression_equal? (group_state_key_values (group_state_key key))\
+      \ key))) true)))"
+    expect:
+      result:
+      - 8
+      - - 1
+        - 1
+        - 1
+        - 1
+      - true
+  - name: Group key construction evaluates input once and distinguishes NULL from false and empty
+    scm: "(begin\n (define calls (newsession))\n (calls \"calls\" 0)\n (define produce (lambda () (begin\
+      \ (calls \"calls\" (+ (calls \"calls\") 1))\n  (list nil 0 false \"\"))))\n (define key (group_state_key\
+      \ (produce)))\n (define null_key (group_state_key (list nil)))\n (list (calls \"calls\")\n  (expression_equal?\
+      \ (group_state_key_values key) (list nil 0 false \"\"))\n  (reduce (list 0 false \"\") (lambda (different\
+      \ value)\n   (and different (not (equal? null_key (group_state_key (list value)))))) true)))"
+    expect:
+      result:
+      - 1
+      - true
+      - true
+  - name: Reset owned cleanup discriminator
+    sql: DROP TABLE IF EXISTS group_null_cleanup_probe
+  - name: Create owned cleanup discriminator
+    sql: CREATE TABLE group_null_cleanup_probe (id INT PRIMARY KEY,k INT,v INT)
+  - name: Seed disjoint NULL and one groups
+    sql: INSERT INTO group_null_cleanup_probe VALUES (1,NULL,10),(2,1,20)
+  - name: Warm complete original groups
+    sql: SELECT id,k,COUNT(*) OVER (PARTITION BY k) AS n,SUM(v) OVER (PARTITION BY k) AS total FROM group_null_cleanup_probe
+      ORDER BY id
+    expect:
+      rows: 2
+      data:
+      - id: 1
+        k: null
+        n: 1
+        total: 10
+      - id: 2
+        k: 1
+        n: 1
+        total: 20
+  - name: Move sole NULL coordinate into absent zero group
+    sql: UPDATE group_null_cleanup_probe SET k=0 WHERE id=1
+  - name: New zero coordinate is present and NULL coordinate removed
+    sql: SELECT id,k,COUNT(*) OVER (PARTITION BY k) AS n,SUM(v) OVER (PARTITION BY k) AS total FROM group_null_cleanup_probe
+      ORDER BY id
+    expect:
+      rows: 2
+      data:
+      - id: 1
+        k: 0
+        n: 1
+        total: 10
+      - id: 2
+        k: 1
+        n: 1
+        total: 20
+  - name: Move sole zero coordinate back into absent NULL group
+    sql: UPDATE group_null_cleanup_probe SET k=NULL WHERE id=1
+  - name: New NULL coordinate is present with full values
+    sql: SELECT id,k,COUNT(*) OVER (PARTITION BY k) AS n,SUM(v) OVER (PARTITION BY k) AS total FROM group_null_cleanup_probe
+      ORDER BY id
+    expect:
+      rows: 2
+      data:
+      - id: 1
+        k: null
+        n: 1
+        total: 10
+      - id: 2
+        k: 1
+        n: 1
+        total: 20
+  - name: Drop owned cleanup discriminator
+    sql: DROP TABLE group_null_cleanup_probe
+
+  - name: Fixed key expression has complete NULL and scalar representation parity
+    scm: "(begin\n (define inputs (list (list) (list nil) (list 0) (list false) (list \"\")\n  (list nil\
+      \ 0 false \"\") (list 1 2 3)))\n (map inputs (lambda (values)\n  (expression_equal? (eval (group_state_key_expr\n\
+      \   (map values (lambda (value) (list (quote quote) value)))))\n   (group_state_key values)))))"
+    expect:
+      result:
+      - true
+      - true
+      - true
+      - true
+      - true
+      - true
+      - true
+  - name: Fixed key expression evaluates each caller input once in source order
+    scm: "(begin\n (define observed (newsession))\n (observed \"count\" 0)\n (observed \"order\" \"\")\n\
+      \ (define tick (lambda (index) (begin\n  (observed \"count\" (+ (observed \"count\") 1))\n  (observed\
+      \ \"order\" (concat (observed \"order\") index))\n  (if (equal? index 0) nil (if (equal? index 1)\
+      \ 0 \"\")))))\n (define program (group_state_key_expr\n  (list (list (quote tick) 0) (list (quote\
+      \ tick) 1) (list (quote tick) 2))))\n (define actual (eval (list (list (quote lambda) (list (quote\
+      \ tick)) program) tick)))\n (list (observed \"count\") (observed \"order\")\n  (expression_equal?\
+      \ actual (group_state_key (list nil 0 \"\")))))"
+    expect:
+      result:
+      - 3
+      - '012'
+      - true
+  - name: Fixed key expression retains caller scope despite private parameter spelling
+    scm: "(begin\n (define program (group_state_key_expr\n  (list (quote __group_state_coord_1) (quote __group_state_coord_0))))\n\
+      \ (define actual (eval (list\n  (list (quote lambda) (list (quote __group_state_coord_0) (quote __group_state_coord_1))\
+      \ program)\n  17 nil)))\n (list (expression_equal? actual (group_state_key (list nil 17)))\n  (expression_equal?\
+      \ (group_state_key_values actual) (list nil 17))))"
+    expect:
+      result:
+      - true
+      - true
+  - name: Fixed key expression preserves complete small dictionary groups
+    scm: "(begin\n (define keys (list (list nil) (list 0) (list nil) (list 0)))\n (define grouped (reduce\
+      \ keys (lambda (acc values) (begin\n  (define encoded (eval (group_state_key_expr\n   (map values\
+      \ (lambda (value) (list (quote quote) value))))))\n  (set_assoc acc encoded 1 +))) (list)))\n (list\
+      \ (count grouped)\n  (get_assoc grouped (group_state_key (list nil)))\n  (get_assoc grouped (group_state_key\
+      \ (list 0)))))"
+    expect:
+      result:
+      - 4
+      - 2
+      - 2
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS win_null_keys"
   - sql: "DROP TABLE IF EXISTS win_emp"
