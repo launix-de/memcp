@@ -2435,7 +2435,7 @@ func TestCatalogNamespaceDurabilityPrecedesTenantRoot(t *testing.T) {
 	defer func() { home.persistence = physical }()
 	func() {
 		defer func() {
-			if got := recover(); got != failure {
+			if got := nativeFailureOriginalValue(recover()); got != failure {
 				t.Errorf("namespace barrier failure was not propagated: %v", got)
 			}
 		}()
