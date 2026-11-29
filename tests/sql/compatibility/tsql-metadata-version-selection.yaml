@@ -86,5 +86,25 @@ test_cases:
         rows: 1
         data:
         - row_count: 4096
+- name: Prior private writes preserve a nonempty ordered scalar through BIT OUTPUT
+  tds:
+    statements:
+    - sql: BEGIN TRANSACTION
+    - sql: UPDATE dbo.login_ordered_probe SET version_label=N'private-latest' WHERE
+        id=4095
+      expect:
+        affected_rows: 1
+    - sql: |-
+        IF EXISTS(SELECT 1 FROM sys.columns WHERE name=N'update_flag' AND object_id=OBJECT_ID(N'dbo.login_ordered_probe')) BEGIN DECLARE @n INT; DECLARE @q NVARCHAR(MAX)=N'SELECT TOP 1 @n=update_flag FROM dbo.login_ordered_probe ORDER BY build_number DESC'; EXEC sp_executesql @q,N'@n BIT OUTPUT',@n OUTPUT;  SELECT CASE(@n) WHEN 1 THEN N'' ELSE(SELECT TOP 1 version_label FROM dbo.login_ordered_probe ORDER BY build_number DESC) END AS version_label END ELSE SELECT N'' AS version_label
+      expect:
+        rows: 1
+        data:
+        - version_label: private-latest
+    - sql: ROLLBACK TRANSACTION
+    - sql: SELECT version_label FROM dbo.login_ordered_probe WHERE id=4095
+      expect:
+        rows: 1
+        data:
+        - version_label: v4095
 cleanup:
 - sql: DROP TABLE IF EXISTS dbo.login_ordered_probe
