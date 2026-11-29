@@ -189,6 +189,8 @@ func (tt *TriggerTiming) UnmarshalJSON(data []byte) error {
 
 // TriggerDescription holds all information about a trigger
 type TriggerDescription struct {
+	undoSlot *schemaTriggerSlot // cold undo SLOT identity only; never serialized/authority
+
 	Name            string                `json:"name"`                       // Trigger name (user-defined or auto-generated)
 	Timing          TriggerTiming         `json:"timing"`                     // BEFORE/AFTER INSERT/UPDATE/DELETE
 	Func            scm.Scmer             `json:"func"`                       // The compiled trigger procedure; omitted when source is authoritative
@@ -743,21 +745,30 @@ func (t *table) AddTrigger(trigger TriggerDescription) {
 	// walking their full AST during CREATE TRIGGER would make schema setup
 	// disproportionately expensive without improving correctness.
 	finalizeTriggerCompilation(&trigger)
+	var refresh *transactionState
 	t.mu.Lock()
-	defer t.mu.Unlock()
+	defer func() { t.mu.Unlock(); refreshIndependentLifecycleUndoMemory(refresh) }()
+	// A new Add is a new slot, even if a caller copied an older header.
+	trigger.undoSlot = newSchemaTriggerSlot()
+	t.validateIndependentLifecycleUndoLocked(&trigger)
 	for _, old := range t.Triggers {
 		if old.Name == trigger.Name && old.IsSystem != trigger.IsSystem {
 			panic("user and system trigger definitions cannot replace one another")
 		}
 	}
 	t.addTriggerLocked(trigger)
+	refresh = t.reconcileIndependentLifecycleUndoLocked(nil, &trigger)
 }
 
 // replaceTrigger publishes one already-compiled definition atomically. A
 // conflicting reader must not observe removal of the preceding definition.
 func (t *table) replaceTrigger(trigger TriggerDescription, transactions ...*TxContext) {
+	var refresh *transactionState
 	t.mu.Lock()
-	defer t.mu.Unlock()
+	defer func() { t.mu.Unlock(); refreshIndependentLifecycleUndoMemory(refresh) }()
+	t.ensureSchemaTriggerSlotsLocked()
+	trigger.undoSlot = nil
+	owned := len(transactions) != 0 && transactions[0].hasSchemaWriter(t.schema) && transactions[0].ownsSchemaNativeInput(t)
 	userDefinition := !trigger.IsSystem
 	for _, old := range t.Triggers {
 		if old.Name == trigger.Name && (old.Timing.isStatement() || trigger.Timing.isStatement()) {
@@ -770,21 +781,32 @@ func (t *table) replaceTrigger(trigger TriggerDescription, transactions ...*TxCo
 			userDefinition = true
 		}
 	}
-	if len(transactions) != 0 && transactions[0].hasSchemaWriter(t.schema) && transactions[0].ownsSchemaNativeInput(t) {
+	if owned {
 		t.requireTriggerDeclarationMutationLocked()
 	} else {
+		t.validateIndependentLifecycleUndoLocked(&trigger)
 		release := t.admitTriggerMutationLocked(trigger.Name, !userDefinition, trigger.Timing)
 		defer release()
 	}
+	var previous *TriggerDescription
 	for i, old := range t.Triggers {
 		if old.Name == trigger.Name {
+			copyHeader := old
+			previous = &copyHeader
+			trigger.undoSlot = old.undoSlot
 			copy(t.Triggers[i:], t.Triggers[i+1:])
 			clear(t.Triggers[len(t.Triggers)-1:])
 			t.Triggers = t.Triggers[:len(t.Triggers)-1]
 			break
 		}
 	}
+	if trigger.undoSlot == nil {
+		trigger.undoSlot = newSchemaTriggerSlot()
+	}
 	t.insertTriggerLocked(trigger)
+	if !owned {
+		refresh = t.reconcileIndependentLifecycleUndoLocked(previous, &trigger)
+	}
 }
 
 // addTriggerLocked inserts a compiled trigger while the caller holds t.mu.
@@ -798,6 +820,9 @@ func (t *table) addTriggerLocked(trigger TriggerDescription) {
 // publishers admit the mutation first; an accepted FK decision already owns
 // its exact names through the native declaration lease.
 func (t *table) insertTriggerLocked(trigger TriggerDescription) {
+	if trigger.undoSlot == nil {
+		trigger.undoSlot = newSchemaTriggerSlot()
+	}
 	trigger.invocation = nil
 	trigger.cacheTarget.rememberCacheTriggerSource(t)
 	if t.cacheRetirementPending.Load() {
@@ -820,14 +845,18 @@ func (t *table) insertTriggerLocked(trigger TriggerDescription) {
 
 // RemoveTrigger removes a trigger by name
 func (t *table) RemoveTrigger(name string) bool {
+	var refresh *transactionState
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.removeTriggerLocked(name, nil)
+	defer func() { t.mu.Unlock(); refreshIndependentLifecycleUndoMemory(refresh) }()
+	removed, owner := t.removeTriggerLocked(name, nil)
+	refresh = owner
+	return removed
 }
 
 // A nil kind is trusted native cleanup. Public and generated-code entrypoints
 // select their actual declaration owner while holding the same table mutex.
-func (t *table) removeTriggerLocked(name string, system *bool, transactions ...*TxContext) bool {
+func (t *table) removeTriggerLocked(name string, system *bool, transactions ...*TxContext) (bool, *transactionState) {
+	t.ensureSchemaTriggerSlotsLocked()
 	for i, tr := range t.Triggers {
 		if tr.Name == name {
 			if tr.Timing.isStatement() {
@@ -837,9 +866,10 @@ func (t *table) removeTriggerLocked(name string, system *bool, transactions ...*
 				if !*system {
 					panic("system trigger definitions are owned by the storage engine")
 				}
-				return false
+				return false, nil
 			}
-			if len(transactions) != 0 && transactions[0].hasSchemaWriter(t.schema) && transactions[0].ownsSchemaNativeInput(t) {
+			owned := len(transactions) != 0 && transactions[0].hasSchemaWriter(t.schema) && transactions[0].ownsSchemaNativeInput(t)
+			if owned {
 				t.requireTriggerDeclarationMutationLocked()
 			} else {
 				release := t.admitTriggerMutationLocked(name, tr.IsSystem, tr.Timing)
@@ -849,10 +879,14 @@ func (t *table) removeTriggerLocked(name string, system *bool, transactions ...*
 			clear(t.Triggers[len(t.Triggers)-1:])
 			t.Triggers = t.Triggers[:len(t.Triggers)-1]
 			t.refreshTriggerMemoryLocked()
-			return true
+			var refresh *transactionState
+			if !owned {
+				refresh = t.reconcileIndependentLifecycleUndoLocked(&tr, nil)
+			}
+			return true, refresh
 		}
 	}
-	return false
+	return false, nil
 }
 
 // dropTrigger follows the same table-DDL-before-schema lock order as trigger
@@ -880,6 +914,8 @@ func (db *database) removeSystemTrigger(name string) bool {
 }
 
 func (db *database) removeTriggerDefinition(tx *TxContext, name string, system bool) bool {
+	var refresh *transactionState
+	defer func() { refreshIndependentLifecycleUndoMemory(refresh) }()
 	defer db.GetWrite(tx).Release()
 	db.schemalock.RLock()
 	tables := db.tables.GetAll()
@@ -926,7 +962,9 @@ func (db *database) removeTriggerDefinition(tx *TxContext, name string, system b
 			removed := func() bool {
 				t.mu.Lock()
 				defer t.mu.Unlock()
-				return t.removeTriggerLocked(name, &system, tx)
+				removed, owner := t.removeTriggerLocked(name, &system, tx)
+				refresh = owner
+				return removed
 			}()
 			if !removed {
 				return false
