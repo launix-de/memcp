@@ -69,7 +69,7 @@ func (t *table) replaceSchemaTriggersLocked(triggers []TriggerDescription) {
 // dropTableKey edits the admitted native declaration rows, retaining FK/index
 // ownership checks and the same immutable runtime key directory.
 func dropTableKey(t *table, name string, tx *TxContext) bool {
-	return schemaMutation(tx, []*table{t}, func(tx *TxContext) bool {
+	return schemaMutation(tx, []*table{t}, schemaMutationDefinitions, func(tx *TxContext) bool {
 		requireTableMaintenance(t.schema.Name, t.rawVisibleName(), maintenanceAlter)
 		if indexOwnsKey(t.LogicalIndexes, name) {
 			panic("standalone index requires DROP INDEX")

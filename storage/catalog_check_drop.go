@@ -41,7 +41,7 @@ func (tx *TxContext) dropCatalogCheck(t *table, name string) bool {
 	if !checkMetadataContains(t.declarationMetadataForTx(tx, nil), name) {
 		return false
 	}
-	return schemaMutation(tx, []*table{t}, func(tx *TxContext) bool {
+	return schemaMutation(tx, []*table{t}, schemaMutationDefinitions, func(tx *TxContext) bool {
 		tx.requireDeclarationEndpoint(t, maintenanceAlter)
 		db := t.schema
 		access := db.GetWrite(tx)

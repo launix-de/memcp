@@ -3170,7 +3170,7 @@ func Init(en scm.Env) {
 			case "owner":
 				return scm.NewBool(false) // ignore
 			case "auto_increment":
-				return schemaMutation(tx, []*table{t}, func(tx *TxContext) scm.Scmer {
+				return schemaMutation(tx, []*table{t}, schemaMutationDefinitions, func(tx *TxContext) scm.Scmer {
 					requireTableMaintenance(db.Name, t.Name, maintenanceAlter)
 					next := uint64(scm.ToInt(a[2]))
 					if next > 0 {
@@ -4922,7 +4922,7 @@ func Init(en scm.Env) {
 				return scm.NewBool(true)
 			}
 			finalizeTriggerCompilation(&trigger)
-			return schemaMutation(currentTx, []*table{t}, func(currentTx *TxContext) scm.Scmer {
+			return schemaMutation(currentTx, []*table{t}, schemaMutationDefinitions, func(currentTx *TxContext) scm.Scmer {
 				defer db.GetWrite(currentTx).Release()
 				t.ddlMu.Lock()
 				defer t.ddlMu.Unlock()
@@ -6191,7 +6191,7 @@ func uniqueKeyOptions(key uniqueKey, options scm.Scmer) uniqueKey {
 // createTableKey publishes validated uniqueness metadata. Callers enforce user
 // maintenance policy; the fixed bootstrap key list is initialized before serving.
 func createTableKey(t *table, key uniqueKey, currentTx *TxContext) bool {
-	return schemaMutation(currentTx, []*table{t}, func(currentTx *TxContext) bool {
+	return schemaMutation(currentTx, []*table{t}, schemaMutationDefinitions, func(currentTx *TxContext) bool {
 
 		if logicalIndexPosition(t.logicalIndexesForTx(currentTx), key.Id) >= 0 {
 			panic("key name belongs to standalone index")
