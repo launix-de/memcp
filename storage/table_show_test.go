@@ -40,6 +40,7 @@ func showColumnsTestTable(columnCount int) *table {
 		}
 	}
 	return &table{
+		Name:    "show_columns_fixture",
 		Columns: columns,
 		Unique:  []uniqueKey{{Id: "PRIMARY", Cols: []string{"column_0"}}},
 	}
@@ -799,6 +800,9 @@ func TestConstraintMetadataNativeDDLPublication(t *testing.T) {
 	child := setupScanParallelTestTable(t, "constraint_native_ddl")
 	parent, _ := CreateTable(nil, child.schema.Name, "parent", Memory, false)
 	parent.CreateColumn(nil, "id", "INT", nil, nil)
+	if !scm.Apply(scm.Globalenv.Vars["createkey"], NewTableScmer(parent), scm.NewString("PRIMARY"), scm.NewBool(true), showStringSlice([]string{"id"})).Bool() {
+		t.Fatal("native FK metadata fixture did not create its parent unique target")
+	}
 	create := scm.Globalenv.Vars["createforeignkey"]
 	drop := scm.Globalenv.Vars["dropforeignkey"]
 	for iteration := 0; iteration < 4; iteration++ {
