@@ -6,6 +6,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 package storage
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"runtime"
@@ -93,7 +94,11 @@ func TestTriggerWriterSetupSealsBorrowAndNativeDecision(t *testing.T) {
 	defer rollbackStatementAdmissionTransaction(writer)
 	other := statementAdmissionTransaction(false)
 	defer rollbackStatementAdmissionTransaction(other)
-	target.schema.definitionMu.Lock()
+	lockContext, cancelLock := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancelLock()
+	if err := target.schema.definitionMu.LockContext(lockContext); err != nil {
+		t.Fatal("fixture could not acquire its bounded native definition barrier")
+	}
 	locked := true
 	done := make(chan any, 1)
 	drained := false
@@ -165,7 +170,11 @@ func TestDeclarationReaderSetupPrecedesDefinitionRead(t *testing.T) {
 	defer rollbackStatementAdmissionTransaction(reader)
 	writer := statementAdmissionTransaction(true)
 	defer rollbackStatementAdmissionTransaction(writer)
-	target.schema.definitionMu.Lock()
+	lockContext, cancelLock := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancelLock()
+	if err := target.schema.definitionMu.LockContext(lockContext); err != nil {
+		t.Fatal("fixture could not acquire its bounded native definition barrier")
+	}
 	locked := true
 	done := make(chan any, 1)
 	drained := false
