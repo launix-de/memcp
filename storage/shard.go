@@ -4085,6 +4085,14 @@ func (m *ShardMapReducer) FlushSideEffects() {
 			proxy.IncrementalUpdateTx(m.currentTx, recid, delta)
 		}
 	}
+	// All sibling values must be current before a dependent callback can read
+	// them. Reuse the same transaction-local dependency wave as invalidations,
+	// while preserving the incremented source values and exact row deltas.
+	for proxy, batch := range m.incrementBatch {
+		if len(batch) != 0 {
+			withComputeInvalidationWave(proxy.shard.t, proxy.colName, m.currentTx, func() bool { return true })
+		}
+	}
 	m.incrementBatch = nil
 
 	// 3. Flush batched DELETE triggers (may trigger cascading scans)

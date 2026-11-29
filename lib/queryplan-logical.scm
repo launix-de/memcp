@@ -4528,12 +4528,14 @@ alone is insufficient when a local/shadowed input can bind either operand. */
 		aggregate operand in the caller namespace. A global aggregate still
 		returns one row for every complete D, including an empty/NULL domain.
 		Keep its original SQL predicate and operands in the existing bound
-		query reducer; inner equality keys cannot enumerate a caller payload. */
+		query reducer; inner equality keys cannot enumerate a caller payload.
+		Range cuts also consume caller coordinates. Their physical point keys
+		remain separate from these complete NULL-preserving caller labels. */
 		(define bound_aggregate_domain (and (not result_rows)
 			(empty_list? (qb_group inner)) (nil? (qb_having inner))
 			(or (nil? (qb_limit inner)) (equal? (qb_limit inner) 1))
 			(single_source? (qb_sources inner)) (source_is_native_table? inner_src)
-			(empty_list? (qb_stages inner)) (empty_list? range_domains)
+			(empty_list? (qb_stages inner))
 			(or (not (empty_list? payload_refs)) (not (empty_list? residual_refs)))
 			(not (reduce (extract_aggregates value_expr) (lambda (found aggregate)
 				(or found (distinct_aggregate_descriptor? aggregate))) false))))

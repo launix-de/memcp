@@ -205,7 +205,14 @@ func (t *table) computeColumnDDLLocked(tx *TxContext, name string, inputCols []s
 				if c.IsTemp {
 					mode = schemaSaveBuffered
 				}
-				t.finishSchemaMutationLocked(nil, mode, !c.RuntimeOnly)
+				// A stored user declaration belongs to the same original schema
+				// decision that created its column. Reconstructible query/cache
+				// programs retain their independent existing publication lifetime.
+				var declarationTx *TxContext
+				if !c.IsTemp && !c.RuntimeOnly && !t.RuntimeOnly && !t.isEphemeralQueryTable() {
+					declarationTx = tx
+				}
+				t.finishSchemaMutationLocked(declarationTx, mode, !c.RuntimeOnly)
 				metadataLocked = false
 			}
 			if !ddlLocked {
@@ -1034,6 +1041,7 @@ type scanJoinInfo struct {
 	condCols              []string // complete filter readset supplied by the plan producer
 	unknownReads          bool     // preparation-local: no complete filter dependency metadata available
 	mapCols               []string // source table columns read by the scan mapper
+	completeEqualityJoins bool     // full predicate is represented by key-only additive maintenance
 }
 
 // resolveComputeInputCols maps planner lambda parameter names to physical
@@ -1187,6 +1195,7 @@ func extractScanJoinInfoBody(expr scm.Scmer, outerParams []scm.Scmer) []scanJoin
 		if len(info.srcCols) == 0 {
 			info.srcCols, info.inputCols = extractCompiledScanEqualityJoins(items[3], items[4], outerParams)
 		}
+		info.completeEqualityJoins = scanEqualityMaintenanceComplete(items, outerParams)
 		// A physical table expression can itself be a plan (for example a
 		// recset_project_join whose producer prepares correlated stage caches).
 		// Those nested scans are dependencies of this computed column just as
@@ -1518,21 +1527,284 @@ func findScanNode(expr scm.Scmer, target tableRef) []scm.Scmer {
 	return nil
 }
 
+// equalityMaintenanceTerms counts the complete residual filter language handled by
+// key-only additive maintenance. A recognized equality is not evidence that an
+// AND/OR sibling, range cut or NULL predicate is represented by the delta scan.
+func equalityMaintenanceTerms(expr scm.Scmer) int {
+	expr = stripSourceInfo(expr)
+	if expr.IsBool() && expr.Bool() {
+		return 0
+	}
+	if !expr.IsSlice() {
+		return -1
+	}
+	items := expr.Slice()
+	if len(items) == 3 && callHeadIs(items[0], "equal?") {
+		return 1
+	}
+	if len(items) > 0 && callHeadIs(items[0], "and") {
+		count := 0
+		for _, child := range items[1:] {
+			terms := equalityMaintenanceTerms(child)
+			if terms < 0 {
+				return -1
+			}
+			count += terms
+		}
+		return count
+	}
+	return -1
+}
+
+// scanEqualityMaintenanceComplete proves the full predicate, not just the
+// reverse-key subset extracted for selective invalidation. Increment scans
+// reproduce only plain native equality keys; every other filter retains the
+// existing selective invalidator. Both source forms use the existing access
+// descriptor and lexical outer-column resolver without evaluating callbacks.
+func scanEqualityMaintenanceComplete(scan []scm.Scmer, outerParams []scm.Scmer) bool {
+	if len(scan) < 7 || !callHeadIs(scan[0], "scan") {
+		return false
+	}
+	filter := stripSourceInfo(scan[6])
+	var body scm.Scmer
+	if filter.IsProc() {
+		body = filter.Proc().Body
+	} else if filter.IsSlice() {
+		items := filter.Slice()
+		if len(items) >= 3 && callHeadIs(items[0], "lambda") {
+			body = items[2]
+		}
+	}
+	terms := equalityMaintenanceTerms(body)
+	if terms < 0 {
+		return false
+	}
+	schema, static := scanStaticListElements(scan[3])
+	if !static {
+		return false
+	}
+	boundaryCount := 0
+	if len(schema) != 0 {
+		meta, valid := decodeScanAccessHeader(stripSourceInfo(schema[0]))
+		if !valid || meta.projections != 0 || meta.mapperSlot != -1 ||
+			len(schema) != scanAccessSchemaHeaderSize+meta.count*scanAccessBoundaryStride {
+			return false
+		}
+		boundaryCount = meta.count
+		for i := 0; i < boundaryCount; i++ {
+			value := stripSourceInfo(schema[scanAccessSchemaHeaderSize+i*scanAccessBoundaryStride])
+			if !value.IsCustom(TagScanBoundary) {
+				return false
+			}
+			boundary := ScanBoundaryFromScmer(value)
+			if boundary.Analyzer() != EqualMatcher || boundary.NullSafe() ||
+				boundary.LowerSlot() < 0 || boundary.LowerSlot() != boundary.UpperSlot() ||
+				!boundary.LowerInclusive() || !boundary.UpperInclusive() ||
+				boundary.MapperSlot() >= 0 || len(boundary.MapColumns()) != 0 ||
+				boundary.Collation() != "" || boundary.Order() != nil {
+				return false
+			}
+		}
+	}
+	if boundaryCount != 0 {
+		// A residual equality alongside compiled keys is not part of the one
+		// reverse-key vector currently consumed by additive maintenance.
+		source, input := extractCompiledScanEqualityJoins(scan[3], scan[4], outerParams)
+		return terms == 0 && len(source) == boundaryCount && len(input) == boundaryCount
+	}
+	source, input := extractEqualityJoins(scan[6], extractStringListFromAST(scan[5]), outerParams)
+	return terms > 0 && len(source) == terms && len(input) == terms
+}
+
+// directComputorScan owns the complete published result. Finding an additive
+// scan somewhere inside a scaled, conditional or finalized expression does not
+// make that expression maintainable by the scan's untransformed delta.
+func directComputorScan(computor scm.Scmer, source tableRef) []scm.Scmer {
+	expr := stripSourceInfo(computor)
+	if expr.IsProc() {
+		expr = stripSourceInfo(expr.Proc().Body)
+	} else if expr.IsSlice() {
+		items := expr.Slice()
+		if len(items) < 3 || !callHeadIs(items[0], "lambda") {
+			return nil
+		}
+		expr = stripSourceInfo(items[2])
+	} else {
+		return nil
+	}
+	if expr.IsSlice() {
+		items := expr.Slice()
+		if len(items) >= 11 && callHeadIs(items[0], "scan") {
+			if actual, known := scanTableReference(items[2]); known && actual.sameSource(source) {
+				return items
+			}
+		}
+	}
+	return nil
+}
+
+// computeMaintenanceStoredColumns uses the published physical-name directory.
+// OLD/NEW carry stored fields, not runtime or declared computed projections.
+func (t *table) computeMaintenanceStoredColumns(columns []string) bool {
+	names := t.columnNamesSnapshot.Load()
+	if names == nil {
+		return false
+	}
+	for _, name := range columns {
+		entry, exists := names.exact[name]
+		if !exists || entry.computed || isRuntimeComputedColumn(names.declarations[entry.ordinal]) {
+			return false
+		}
+	}
+	return true
+}
+
+// additiveDeltaMapperSupported proves that the old/new substitution represents
+// a closed integer indicator (0/1). Nullable + is absorbing and floating
+// addition is not invertible;
+// arbitrary captured scopes/binders cannot be moved into the trigger frame.
+// Unknown expressions keep the existing invalidator, never a new evaluator.
+func additiveDeltaMapperSupported(scan []scm.Scmer, source *table, computor scm.Scmer) bool {
+	params, delta, shape := mapReduceParts(scan[8])
+	columns := scanMapColumns(scan[7])
+	if !shape || len(columns)+1 != len(params) || !source.computeMaintenanceStoredColumns(columns) {
+		return false
+	}
+	var outerEnv *scm.Env
+	var outerParams []scm.Scmer
+	computor = stripSourceInfo(computor)
+	if computor.IsProc() {
+		outerEnv = computor.Proc().En
+		if !computor.Proc().Params.IsSlice() {
+			return false
+		}
+		outerParams = computor.Proc().Params.Slice()
+	}
+	mapper := stripSourceInfo(scan[8])
+	mapperEnv := outerEnv
+	var mapperBody scm.Scmer
+	if mapper.IsProc() {
+		mapperEnv = mapper.Proc().En
+		mapperBody = mapper.Proc().Body
+	} else if mapper.IsSlice() && len(mapper.Slice()) >= 3 {
+		mapperBody = mapper.Slice()[2]
+	}
+	paramIndex := make(map[scm.Symbol]int, len(params))
+	for i, param := range params {
+		if !param.IsSymbol() {
+			return false
+		}
+		if _, duplicate := paramIndex[param.Symbol()]; duplicate {
+			return false
+		}
+		paramIndex[param.Symbol()] = i
+	}
+	// A symbolic global callable is safe only when the actual lexical lookup
+	// is the same native binding used in the generated trigger. No callback is
+	// invoked to guess purity, result type or capture values.
+	resolveHead := func(head scm.Scmer, env *scm.Env) (scm.Scmer, bool) {
+		if head.IsSourceInfo() {
+			return scm.NewNil(), false
+		}
+		if head.IsSymbol() {
+			if _, local := paramIndex[head.Symbol()]; local {
+				return scm.NewNil(), false
+			}
+			for _, outer := range outerParams {
+				if outer == head {
+					return scm.NewNil(), false
+				}
+			}
+			if env == nil {
+				return scm.NewNil(), false
+			}
+			actual, found := env.Lookup(head.Symbol())
+			global, globalFound := scm.Globalenv.Lookup(head.Symbol())
+			if !found || !globalFound || actual != global {
+				return scm.NewNil(), false
+			}
+			head = actual
+		}
+		decl := scm.DeclarationForValue(head)
+		return head, decl != nil && decl.Type != nil && decl.Type.Const && !decl.Type.HasSideEffects &&
+			(!decl.IsSpecialForm || callHeadIs(head, "if", "and", "or"))
+	}
+	if !mapperBody.IsSlice() || len(mapperBody.Slice()) != 3 {
+		return false
+	}
+	mapperReduce, mapperKnown := resolveHead(mapperBody.Slice()[0], mapperEnv)
+	combiner, combineKnown := resolveHead(scan[10], outerEnv)
+	if !mapperKnown || !combineKnown || !callHeadIs(mapperReduce, "+") || !callHeadIs(combiner, "+") {
+		return false
+	}
+	var scalar func(scm.Scmer) (closed, indicator bool)
+	scalar = func(expr scm.Scmer) (bool, bool) {
+		if expr.IsSourceInfo() {
+			// The existing substitution owner does not rewrite SourceInfo payloads.
+			return false, false
+		}
+		if expr.IsSymbol() || expr.IsNthLocalVar() {
+			idx := -1
+			if expr.IsSymbol() {
+				if i, exists := paramIndex[expr.Symbol()]; exists {
+					idx = i
+				}
+			} else {
+				idx = int(expr.NthLocalVar())
+			}
+			if idx <= 0 || idx >= len(params) {
+				return false, false
+			}
+			return true, false // input value is available, but not a proven 0/1 integer
+		}
+		if expr.IsNil() {
+			return true, false
+		}
+		if expr.IsInt() {
+			return true, expr.Int() == 0 || expr.Int() == 1
+		}
+		if expr.IsFloat() || expr.IsBool() || expr.IsString() || expr.IsDate() {
+			return true, false
+		}
+		if !expr.IsSlice() || len(expr.Slice()) == 0 {
+			return false, false
+		}
+		items := expr.Slice()
+		head, known := resolveHead(items[0], mapperEnv)
+		if !known {
+			return false, false
+		}
+		indicatorOperands := make([]bool, len(items)-1)
+		for i, child := range items[1:] {
+			closed, nonnull := scalar(child)
+			if !closed {
+				return false, false
+			}
+			indicatorOperands[i] = nonnull
+		}
+		if callHeadIs(head, "if") {
+			if len(items) < 4 || len(items)%2 != 0 {
+				return true, false // no explicit ELSE
+			}
+			for i := 2; i < len(items)-1; i += 2 {
+				if !indicatorOperands[i-1] {
+					return true, false
+				}
+			}
+			return true, indicatorOperands[len(indicatorOperands)-1]
+		}
+		// Pure native calls can be conditions, but their result is not a proven
+		// integer indicator. In particular FLOAT arithmetic has no exact inverse.
+		return true, false
+	}
+	closed, nonnull := scalar(delta)
+	return closed && nonnull
+}
+
 // isAdditiveReduce checks whether a reduce function is the + operator.
 // Handles both the unresolved symbol "+" and a resolved native function.
 func isAdditiveReduce(reduce scm.Scmer) bool {
-	if reduce.IsSymbol() && reduce.String() == "+" {
-		return true
-	}
-	// The query planner may resolve "+" to its native function at compile time.
-	// Detect it by testing: reduce(3, 4) == 7.
-	ok := false
-	func() {
-		defer func() { recover() }()
-		result := scm.Apply(reduce, scm.NewInt(3), scm.NewInt(4))
-		ok = result.IsInt() && result.Int() == 7
-	}()
-	return ok
+	return callHeadIs(reduce, "+")
 }
 
 // mapReduceParts extracts the accumulator parameters and mapped value from the
@@ -1559,7 +1831,7 @@ func mapReduceParts(mapReduceFn scm.Scmer) ([]scm.Scmer, scm.Scmer, bool) {
 		return nil, scm.NewNil(), false
 	}
 	call := body.Slice()
-	if len(call) != 3 {
+	if len(call) != 3 || !isAdditiveReduce(call[0]) {
 		return nil, scm.NewNil(), false
 	}
 	accRef := call[1]
@@ -1587,7 +1859,7 @@ func isAdditiveAggregate(scanNode []scm.Scmer) bool {
 	if !isAdditiveReduce(reduce) {
 		return false
 	}
-	isZero := (neutral.IsInt() && neutral.Int() == 0) || (neutral.IsFloat() && neutral.Float() == 0.0)
+	isZero := neutral.IsInt() && neutral.Int() == 0
 	if !isZero {
 		return false
 	}
@@ -1638,21 +1910,11 @@ func containsScan(expr scm.Scmer) bool {
 // list. These names are the authoritative keys for OLD/NEW trigger dicts and may
 // themselves be canonicalized expressions on materialized temp relations.
 func scanMapColumns(mapCols scm.Scmer) []string {
-	if !mapCols.IsSlice() {
+	columns, known := scanStaticColumns(mapCols)
+	if !known {
 		return nil
 	}
-	items := mapCols.Slice()
-	if len(items) == 0 || !items[0].IsSymbol() || items[0].String() != "list" {
-		return nil
-	}
-	cols := make([]string, 0, len(items)-1)
-	for _, item := range items[1:] {
-		if !item.IsString() {
-			return nil
-		}
-		cols = append(cols, item.String())
-	}
-	return cols
+	return scmerSliceToStrings(columns)
 }
 
 // extractDeltaExpr transforms a scan's fused callback value by substituting parameter
@@ -2269,6 +2531,12 @@ func (t *table) registerComputeTriggersWithRefs(name string, computor scm.Scmer,
 	type triggerRef struct{ schema, name string }
 	var registeredNames []triggerRef
 	registeredInvalidationSources := make(map[*table]bool)
+	// The current delta builder consumes the first scan for a source. Multiple
+	// occurrences have distinct predicates/mappers and retain invalidation.
+	sourceScanCount := make(map[tableRef]int, len(refs))
+	for _, ref := range refs {
+		sourceScanCount[ref.sourceRef()]++
+	}
 	for refIdx, ref := range refs {
 		srcDB := GetDatabase(ref.schema)
 		if srcDB == nil {
@@ -2297,15 +2565,17 @@ func (t *table) registerComputeTriggersWithRefs(name string, computor scm.Scmer,
 		if validSourceCols {
 			ref.srcCols = sourceCols
 		}
-		selective := validInputCols && validSourceCols && len(ref.srcCols) > 0 && len(ref.srcCols) == len(ref.inputCols)
+		selective := validInputCols && validSourceCols && len(ref.srcCols) > 0 && len(ref.srcCols) == len(ref.inputCols) &&
+			srcTable.computeMaintenanceStoredColumns(ref.srcCols) && t.computeMaintenanceStoredColumns(ref.inputCols)
 		relevantCols := scanRelevantSourceCols(ref, srcTable)
 
 		// Check if this scan is an additive aggregate eligible for incremental update.
 		var scanNode []scm.Scmer
 		incremental := false
 		if selective {
-			scanNode = findScanNode(computor, ref.sourceRef())
-			if scanNode != nil && isAdditiveAggregate(scanNode) {
+			scanNode = directComputorScan(computor, ref.sourceRef())
+			if scanNode != nil && sourceScanCount[ref.sourceRef()] == 1 && ref.completeEqualityJoins && isAdditiveAggregate(scanNode) &&
+				additiveDeltaMapperSupported(scanNode, srcTable, computor) {
 				incremental = true
 			}
 		}
