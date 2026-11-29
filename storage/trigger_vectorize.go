@@ -107,7 +107,7 @@ func VectorizeTrigger(triggerFn scm.Scmer) scm.Scmer {
 		}
 
 		// Extract the column values from the columnar batch via get_assoc
-		valsList := scm.Apply(scm.NewSymbol("get_assoc"), oldBatch, scm.NewString(key))
+		valsList := scm.Apply(scm.Globalenv.Vars[scm.Symbol("get_assoc")], oldBatch, scm.NewString(key))
 		if valsList.IsNil() {
 			return scm.NewNil()
 		}
