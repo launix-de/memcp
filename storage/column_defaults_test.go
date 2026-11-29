@@ -229,7 +229,11 @@ func TestAddedDefaultExcludesExistingRebuildPublication(t *testing.T) {
 	retry := false
 	select {
 	case failure := <-added:
-		if failure == nil || !strings.Contains(fmt.Sprint(failure), "schema change conflicts with another transaction") {
+		cause := nativeFailureOriginalValue(failure)
+		// Both exact native owners refuse before declaration publication:
+		// a definition reader or the actual in-progress maintenance writer.
+		if cause != "schema change conflicts with another transaction; retry transaction" &&
+			cause != "schema change conflicts with table maintenance; retry transaction" {
 			close(blocking.release)
 			<-rebuilt
 			t.Fatalf("ADD bypassed in-progress rebuild publication: %v", failure)
@@ -445,6 +449,17 @@ func TestAddedNullableFreshColumnKeepsSparseColdShard(t *testing.T) {
 	db.Name = "taddednullablecold"
 	db.persistence = persistence
 	db.srState = COLD
+	previous := databases.Set(db.Name, db)
+	defer func() {
+		databases.Set(db.Name, previous)
+		if previous != nil {
+			publishCatalogShards(db.Name, &previous.catalog.live)
+		}
+		db.closeTransactionLog()
+	}()
+	if previous != tbl.schema {
+		t.Fatal("cold reload did not replace its exact original registered owner")
+	}
 	db.ensureLoaded()
 	reloaded := db.GetTable("items")
 	shard := reloaded.ActiveShards()[0]
