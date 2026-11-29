@@ -22,7 +22,7 @@ func TestLifecycleIndependentPublisherCannotStealPendingUserSlot(t *testing.T) {
 	const name = "pending-user-owner"
 	user := lifecycleUndoHeader(name, 17)
 	user.IsSystem = false
-	schemaMutation(nil, []*table{target}, func(current *TxContext) bool {
+	schemaMutation(nil, []*table{target}, schemaMutationDefinitions, func(current *TxContext) bool {
 		db := target.schema
 		defer db.GetWrite(current).Release()
 		target.ddlMu.Lock()
@@ -49,7 +49,7 @@ func TestLifecycleIndependentPublisherCannotStealPendingUserSlot(t *testing.T) {
 	}
 	tx := NewTxContext(TxACID)
 	defer tx.Rollback()
-	schemaMutation(tx, []*table{target}, func(current *TxContext) bool {
+	schemaMutation(tx, []*table{target}, schemaMutationDefinitions, func(current *TxContext) bool {
 		if !target.schema.removeTriggerDefinition(current, name, false) {
 			t.Fatal("original-T user removal was not accepted")
 		}

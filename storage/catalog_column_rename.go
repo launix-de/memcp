@@ -122,7 +122,7 @@ func (db *database) projectColumnRename(d *catalogColumnRename, columns []*colum
 
 func (tx *TxContext) renamePublicColumn(t *table, before, after, storage string, expected storedColumnType, ignoreCase bool) bool {
 	endpoints := append([]*table{t}, t.schema.relatedSchemaTables(t.Name)...)
-	return schemaMutation(tx, endpoints, func(tx *TxContext) bool {
+	return schemaMutation(tx, endpoints, schemaMutationDefinitions, func(tx *TxContext) bool {
 		tx.requireDeclarationEndpoint(t, maintenanceAlter)
 		d := &catalogColumnRename{Table: t.Name, Identity: t.RuntimeIdentity, Storage: storage, Before: before, After: after, Expected: expected, IgnoreCase: ignoreCase}
 		if err := validateColumnRenameShape(d); err != nil {
