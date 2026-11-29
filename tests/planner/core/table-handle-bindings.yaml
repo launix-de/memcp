@@ -9,7 +9,10 @@ setup:
 - sql: CREATE TABLE handle_right (k INT, value INT)
 - sql: INSERT INTO handle_left VALUES (1,10),(2,20),(3,10)
 - sql: INSERT INTO handle_right VALUES (10,100),(10,101),(20,200)
+- sql: DROP TABLE IF EXISTS handle_empty
+- sql: CREATE TABLE handle_empty(id INT)
 cleanup:
+- sql: DROP TABLE IF EXISTS handle_empty
 - sql: DROP TABLE IF EXISTS handle_left
 - sql: DROP TABLE IF EXISTS handle_right
 - sql: DROP TABLE IF EXISTS handle_renamed
@@ -261,3 +264,52 @@ test_cases:
   sql: SELECT l.id,r.value FROM handle_left l JOIN handle_right r ON l.k=r.k WHERE l.id>=? ORDER BY l.id,r.value
   params: [2]
   expect: {error: true}
+
+- name: Quoted ordinary addresses bind without admitting helper or dynamic constructors
+  scm: "(begin\n  (define address (table_address (table \"memcp-tests\" false \"handle_left\" false nil)\
+    \ nil))\n  (define helper_address (append (slice address 0 3) \".grp:binding-probe\"))\n  (define\
+    \ make_source (lambda (argument) (list 'table \"memcp-tests\" false argument false 'tx)))\n  (if (and\n\
+    \    (invocation_scan_source? (make_source (list 'quote address)))\n    (invocation_scan_source? (make_source\
+    \ \"handle_left\"))\n    (not (invocation_scan_source? (make_source (list 'quote helper_address))))\n\
+    \    (not (invocation_scan_source? (make_source (list 'session \"address\"))))\n    (not (invocation_scan_source?\
+    \ (make_source (list 'quote (list \"unknown-format\" \"db\" \"id\" \"name\")))))\n    (not (invocation_scan_source?\
+    \ (make_source (list 'quote (slice address 0 3)))))\n    (not (invocation_scan_source? (make_source\
+    \ (list 'quote (list \"native-table-v1\" \"db\" 7 \"name\")))))\n    (not (invocation_scan_source?\
+    \ (list 'table \"memcp-tests\" false (list 'quote address) false (list 'row_tx)))))\n    \"ok\" (error\
+    \ \"literal constructor admission changed address, helper or transaction scope\")))"
+  expect:
+    data:
+    - ok
+- name: An empty caller does not resolve its stale nested address
+  scm: "(begin\n  (define calls (newsession))\n  (define lookup (lambda (database database_ci name name_ci\
+    \ tx) (begin\n    (calls \"n\" (+ (coalesceNil (calls \"n\") 0) 1))\n    (table database database_ci\
+    \ name name_ci tx))))\n  (define stale (list \"native-table-v1\" \"not-the-current-incarnation\" \"\
+    00000000-0000-0000-0000-000000000001\" \"not-a-current-table\"))\n  (define source (list 'table \"\
+    memcp-tests\" false (list 'quote stale) false 'tx))\n  (define inner (compile_scan_plan 'scan 'tx\
+    \ source (list 'quote '())\n    (list 'lambda '() true) (list 'quote (list \"id\"))\n    (list 'lambda\
+    \ (list 'acc 'id) 1) 0 '+ false))\n  (define outer_source (list 'table \"memcp-tests\" false \"handle_empty\"\
+    \ false 'tx))\n  (define plan (compile_scan_plan 'scan 'tx outer_source (list 'quote '())\n    (list\
+    \ 'lambda '() true) (list 'quote (list \"id\"))\n    (list 'lambda (list 'acc 'id) (list '+ 'acc inner))\
+    \ 0 '+ false))\n  (define original (eval (list 'lambda (list 'tx 'table) plan)))\n  (define bound\
+    \ (eval (list 'lambda (list 'tx 'table) (bind_invocation_scan_sources plan))))\n  (if (and (equal?\
+    \ (original nil lookup) 0) (equal? (calls \"n\") 1)\n    (begin (calls \"n\" 0) (equal? (bound nil\
+    \ lookup) 0)) (equal? (calls \"n\") 1))\n    \"ok\" (error \"unused nested address was resolved outside\
+    \ its original boundary\")))"
+  expect:
+    data:
+    - ok
+- name: Entering the nested source still invokes the unchanged native address authority
+  scm: "(begin\n  (define calls (newsession))\n  (define lookup (lambda (database database_ci name name_ci\
+    \ tx) (begin\n    (calls \"n\" (+ (coalesceNil (calls \"n\") 0) 1))\n    (table database database_ci\
+    \ name name_ci tx))))\n  (define stale (list \"native-table-v1\" \"not-the-current-incarnation\" \"\
+    00000000-0000-0000-0000-000000000001\" \"not-a-current-table\"))\n  (define source (list 'table \"\
+    memcp-tests\" false (list 'quote stale) false 'tx))\n  (define inner (compile_scan_plan 'scan 'tx\
+    \ source (list 'quote '())\n    (list 'lambda '() true) (list 'quote (list \"id\"))\n    (list 'lambda\
+    \ (list 'acc 'id) 1) 0 '+ false))\n  (define outer_source (list 'table \"memcp-tests\" false \"handle_left\"\
+    \ false 'tx))\n  (define plan (compile_scan_plan 'scan 'tx outer_source (list 'quote '())\n    (list\
+    \ 'lambda '() true) (list 'quote (list \"id\"))\n    (list 'lambda (list 'acc 'id) (list '+ 'acc inner))\
+    \ 0 '+ false))\n  (define original (eval (list 'lambda (list 'tx 'table) plan)))\n  (define bound\
+    \ (eval (list 'lambda (list 'tx 'table) (bind_invocation_scan_sources plan))))\n  (bound nil lookup))"
+  expect:
+    error: true
+    contains: native table address belongs to a replaced database
