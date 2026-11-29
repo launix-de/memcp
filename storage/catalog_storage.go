@@ -1798,12 +1798,10 @@ func retireCatalogGenerations(generations []replacedShardGeneration) {
 	for _, generation := range generations {
 		retiringCatalogGenerations.Store(generation.shard.uuid.String(), generation.shard)
 		cleanup := func() {
-			if failures := cleanupReplacedShardGenerations([]replacedShardGeneration{generation}, "schema catalog"); len(failures) == 0 {
+			if failure := cleanupReplacedShardGeneration(generation, "schema catalog"); failure == nil {
 				retiringCatalogGenerations.Delete(generation.shard.uuid.String())
 			} else {
-				for _, failure := range failures {
-					fmt.Println(failure)
-				}
+				fmt.Println(failure)
 			}
 		}
 		if generation.ready() {
@@ -1864,7 +1862,7 @@ func (t *table) scanTopology(tx *TxContext, access scanAccess) *tableShardTopolo
 			// Retain logical tenant definitions, not a synthetic table witness.
 			// Internal checkpointing still uses its existing nil-Tx owner.
 			db := databases.Get(dimension.Pivots[i].String())
-			tx.readSchema(db)
+			tx.readSchema(db, schemaReadDefinitions, nil)
 			if topology.shards[i] == nil && db != nil {
 				// A cold legacy import can need its own identity-maintenance
 				// admission. Finish that private load before taking the same

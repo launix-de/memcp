@@ -271,7 +271,7 @@ func Procedure(schema, name string, withDeclaration bool, transactions ...*TxCon
 		panic("database does not exist: " + schema)
 	}
 	tx := sourceTransaction(transactions)
-	tx.readSchema(db)
+	tx.readSchema(db, schemaReadDefinitions, nil)
 	db.GetRead(tx)
 	db.ensureLoaded()
 	definition := db.visibleProcedure(name, sourceTransaction(transactions))
@@ -294,7 +294,7 @@ func ShowProcedures(schema, name string, transactions ...*TxContext) scm.Scmer {
 		panic("database does not exist: " + schema)
 	}
 	tx := sourceTransaction(transactions)
-	tx.readSchema(db)
+	tx.readSchema(db, schemaReadDefinitions, nil)
 	db.GetRead(tx)
 	db.ensureLoaded()
 	var definitions []*ProcedureDescription

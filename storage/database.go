@@ -416,18 +416,24 @@ func (generation replacedShardGeneration) wait() {
 	}
 }
 
+// One synchronous completion owns the actual generation drain and removal.
+// Callers retaining GC roots must wait for THIS result, not an async queue ack.
+func cleanupReplacedShardGeneration(generation replacedShardGeneration, context string) error {
+	generation.wait()
+	return func() (err error) {
+		defer func() {
+			err = recoverAsError("cleanup failed for " + context + " shard " + generation.shard.uuid.String())
+		}()
+		generation.shard.RemoveFromDisk()
+		return nil
+	}()
+}
+
 func cleanupReplacedShardGenerations(replaced []replacedShardGeneration, context string) []string {
 	cleanup := func() []string {
 		var errors []string
 		for _, generation := range replaced {
-			generation.wait()
-			if err := func() (err error) {
-				defer func() {
-					err = recoverAsError("cleanup failed for " + context + " shard " + generation.shard.uuid.String())
-				}()
-				generation.shard.RemoveFromDisk()
-				return nil
-			}(); err != nil {
+			if err := cleanupReplacedShardGeneration(generation, context); err != nil {
 				errors = append(errors, err.Error())
 			}
 		}
@@ -3078,7 +3084,7 @@ func CreateTable(tx *TxContext, schema, name string, pm PersistencyMode, ifnotex
 		return relation, created
 	}
 	if !physical {
-		tx.readSchema(db)
+		tx.readSchema(db, schemaReadDefinitions, nil)
 	} else {
 		db.GetRead(tx).Release()
 	}
@@ -3201,104 +3207,12 @@ func registerCreatedTable(t *table) {
 }
 
 func DropTable(tx *TxContext, schema, name string, ifexists bool) {
-	defer func() {
-		if tx != nil {
-			tx.refreshSchemaMemory()
-		}
-	}()
-
 	db := GetDatabase(schema)
 	if db == nil {
 		panic("Database " + schema + " does not exist")
 	}
-	if tx != nil {
-		tx.readSchema(db)
-	}
-	target := db.GetTableForTx(name, false, tx)
-	if target == nil {
-		if ifexists {
-			return
-		}
-		panic("Table " + schema + "." + name + " does not exist")
-	}
-	if target.RuntimeOnly && target.isEphemeralQueryTable() {
-		dropRuntimeCacheIdentity(target, tx)
-		return
-	}
-	if target != nil && (target.RuntimeOnly || target.Ephemeral || target.ScopedSchema) {
-		// Invocation/private data and maintained caches retain their own original
-		// native lifetime owner. They are not durable user-schema declarations.
-		dropTableIdentity(schema, target.Name, ifexists, nil, nil)
-		return
-	}
-	if tx == nil {
-		schemaAutocommit(func(current *TxContext) { DropTable(current, schema, name, ifexists) })
-		return
-	}
-	reserved := target
-	finishTriggers := tx.beginTriggerDeclarationPublication([]*table{reserved})
-	defer finishTriggers()
-	if !tx.hasStatementUndo() {
-		withSchemaStatement(tx, []*database{db}, schemaMutationTriggerDefinitions, func(binding *TxContext) bool {
-			DropTable(binding, schema, name, ifexists)
-			return true
-		})
-		return
-	}
-	tx.writeSchema(db)
-	target = db.GetTableForTx(name, false, tx)
-	if target == nil {
-		if ifexists {
-			return
-		}
-		panic("Table " + schema + "." + name + " does not exist")
-	}
-	if target != reserved {
-		panic("table DROP declaration reservation belongs to another native generation")
-	}
-	tx.requireDeclarationEndpoint(target, maintenanceDrop)
-	// Incoming references remain a hard dependency. Child-owned constraints
-	// retire with their child and update the same original-T parent headers.
-	for _, fk := range target.Foreign {
-		if fk.Tbl2 == target.Name && fk.Tbl1 != target.Name {
-			panic("table declaration is required by foreign key " + fk.Id)
-		}
-	}
-	for _, fk := range append([]foreignKey(nil), target.Foreign...) {
-		if fk.Tbl1 == target.Name {
-			tx.dropCatalogForeign(target, fk.Id)
-		}
-	}
-	projection := tx.recordSchema(target, false, nil)
-	tx.claimSchemaNativeInput(target)
-	access := db.GetWrite(tx)
-	defer access.Release()
-	db.persistenceLifecycle.RLock()
-	defer db.persistenceLifecycle.RUnlock()
-	db.schemalock.Lock()
-	locked := true
-	defer func() {
-		if locked {
-			db.schemalock.Unlock()
-		}
-	}()
-	if db.tables.Get(target.Name) != target || target.retired.Load() {
-		panic("table DROP lost its native generation")
-	}
-	target.mu.Lock()
-	func() {
-		defer target.mu.Unlock()
-		target.requireTriggerDeclarationMutationLocked(tx)
-	}()
-	db.dropCatalogTableLocked(tx, target.Name)
-	db.tables.Remove(target.Name)
-	db.publishTableNamesLocked()
-	if target.Name == ".blobs" {
-		db.blobRefState().table.Store(nil)
-	}
-	locked = false
-	db.saveLockedAndUnlock(tx, target.schemaSaveMode())
-	tx.recordDrop(projection)
+	intent := db.refusePendingDropDeclaration(tx, name)
+	dropTableDeclaration(tx, db, schema, name, ifexists, intent)
 }
 
 // Explicit retirement of a canonical runtime cache shares its EXISTING
@@ -3767,4 +3681,114 @@ func (db *database) importClusterCommits(owner string) error {
 	db.transactionMu.Unlock()
 	db.catalogProofVersion.Store(catalogVersion)
 	return nil
+}
+
+func dropTableDeclaration(tx *TxContext, db *database, schema, name string, ifexists bool, intent *nativeDeclarationIntent) {
+	defer func() {
+		if tx != nil {
+			tx.refreshSchemaMemory()
+		}
+	}()
+
+	if GetDatabase(schema) != db {
+		panic("table DROP declaration database was replaced during admission")
+	}
+	if intent != nil {
+		intent.refusePending(tx)
+	}
+	if tx != nil {
+		tx.readSchema(db, schemaReadDefinitions, nil)
+	}
+	target := db.GetTableForTx(name, false, tx)
+	if target == nil {
+		if ifexists {
+			return
+		}
+		panic("Table " + schema + "." + name + " does not exist")
+	}
+	if intent == nil && !target.RuntimeOnly && !target.Ephemeral && !target.ScopedSchema {
+		intent = newNativeDeclarationIntent(db, target, target.catalogVisibleMetadata())
+	}
+	if intent != nil {
+		intent.requireCurrent(tx, target)
+	}
+	if target.RuntimeOnly && target.isEphemeralQueryTable() {
+		dropRuntimeCacheIdentity(target, tx)
+		return
+	}
+	if target != nil && (target.RuntimeOnly || target.Ephemeral || target.ScopedSchema) {
+		// Invocation/private data and maintained caches retain their own original
+		// native lifetime owner. They are not durable user-schema declarations.
+		dropTableIdentity(schema, target.Name, ifexists, nil, nil)
+		return
+	}
+	if tx == nil {
+		schemaAutocommit(func(current *TxContext) { dropTableDeclaration(current, db, schema, name, ifexists, intent) })
+		return
+	}
+	reserved := target
+	finishTriggers := tx.beginTriggerDeclarationPublication([]*table{reserved})
+	defer finishTriggers()
+	if !tx.hasStatementUndo() {
+		withSchemaStatement(tx, []*database{db}, schemaMutationTriggerDefinitions, func(binding *TxContext) bool {
+			dropTableDeclaration(binding, db, schema, name, ifexists, intent)
+			return true
+		})
+		return
+	}
+	tx.writeSchema(db)
+	target = db.GetTableForTx(name, false, tx)
+	if target == nil {
+		if ifexists {
+			return
+		}
+		panic("Table " + schema + "." + name + " does not exist")
+	}
+	if target != reserved {
+		panic("table DROP declaration reservation belongs to another native generation")
+	}
+	intent.requireCurrent(tx, target)
+	tx.requireDeclarationEndpoint(target, maintenanceDrop)
+	// Incoming references remain a hard dependency. Child-owned constraints
+	// retire with their child and update the same original-T parent headers.
+	for _, fk := range target.Foreign {
+		if fk.Tbl2 == target.Name && fk.Tbl1 != target.Name {
+			panic("table declaration is required by foreign key " + fk.Id)
+		}
+	}
+	for _, fk := range append([]foreignKey(nil), target.Foreign...) {
+		if fk.Tbl1 == target.Name {
+			tx.dropCatalogForeign(target, fk.Id)
+		}
+	}
+	projection := tx.recordSchema(target, false, nil)
+	tx.claimSchemaNativeInput(target)
+	access := db.GetWrite(tx)
+	defer access.Release()
+	db.persistenceLifecycle.RLock()
+	defer db.persistenceLifecycle.RUnlock()
+	db.schemalock.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			db.schemalock.Unlock()
+		}
+	}()
+	if db.tables.Get(target.Name) != target || target.retired.Load() {
+		panic("table DROP lost its native generation")
+	}
+	target.mu.Lock()
+	func() {
+		defer target.mu.Unlock()
+		target.requireTriggerDeclarationMutationLocked(tx)
+	}()
+	db.dropCatalogTableLocked(tx, target.Name)
+	db.tables.Remove(target.Name)
+	db.publishTableNamesLocked()
+	if target.Name == ".blobs" {
+		db.blobRefState().table.Store(nil)
+	}
+	locked = false
+	db.saveLockedAndUnlock(tx, target.schemaSaveMode())
+	tx.recordDrop(projection)
 }
