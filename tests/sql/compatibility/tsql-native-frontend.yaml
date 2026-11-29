@@ -1392,14 +1392,15 @@ test_cases:
   # Keep the historical regression identity; precise carriers now require
   # successful normalization with the original single-100ns input retained.
   - name: RPC temporal wire inputs remain explicit unsupported types
-    scm: |
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME2(7)")
-          (list (list "name" "v" "flags" 0 "type" (list "kind" 42 "scale" 7)
-            "value" (list "days" 719162 "ticks" 1 "offset" 0))))
-        (date_parts (s "__tsql_parameter:v")))
-    expect: {result: [0, 100, 0], contains: '100'}
+    scm: "(begin\n  (define s (newsession))\n  (tds_bind_parameters s (tds_bind_declarations \"memcp-tests\"\
+      \ \"@v DATETIME2(7)\")\n    (list (list \"name\" \"v\" \"flags\" 0 \"type\" (list \"kind\" 42 \"scale\"\
+      \ 7)\n      \"value\" (list \"days\" 719162 \"ticks\" 1 \"offset\" 0))))\n  (date_parts (s \"__tsql_parameter:v\"\
+      )))\n"
+    expect:
+      result:
+      - 0
+      - 100
+      - 0
   - name: RPC temporal NULL retains its declared contract
     scm: |
       (begin
