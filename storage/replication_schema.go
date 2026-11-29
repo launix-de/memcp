@@ -81,6 +81,13 @@ func validateReplicaCatalogRows(schema string, relation catalogRelationID, rows 
 			continue // identity/scalar cells only; no runtime declaration codec
 		}
 		record := encoder.record(relation, row)
+		if relation == catalogForeignKeys {
+			var err error
+			record, err = catalogForeignWireRecord(record)
+			if err != nil {
+				return err
+			}
+		}
 		document := catalogDocument{Name: schema, Tables: make(map[string]json.RawMessage)}
 		if relation == catalogProcedures {
 			document.Procedures = []json.RawMessage{encoder.appendRecord(nil, record)}
