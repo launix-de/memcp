@@ -108,7 +108,7 @@ test_cases:
         (scheme "(lambda (acc id) (+ acc 1))") 0 + false))
       (define mapper (list (symbol "lambda") (map '("acc" "id") symbol) (list + (symbol "acc") inner)))
       (define plan (list scan nil source '() '() '() filter (list (symbol "quote") '("id")) mapper 0 + false))
-      (define compile (lambda (body) (eval (optimize (list (symbol "lambda") (list (symbol "table")) body)))))
+      (define compile (lambda (body) (eval (optimize (clone_optimizer_expression (list (symbol "lambda") (list (symbol "table")) body))))))
       (define immediate_plan (list scan nil source '() '() '() filter (list (symbol "quote") '("id"))
         (list (symbol "lambda") (map '("acc" "id") symbol)
           (list + (symbol "acc") (list (list (symbol "lambda") '() inner)))) 0 + false))
