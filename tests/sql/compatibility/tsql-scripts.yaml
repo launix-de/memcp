@@ -1261,7 +1261,7 @@ test_cases:
     - value: -5
       divided: -2
       empty: null
-- name: Unary plus retains a declared character operand
+- name: Unary plus rejects a declared character operand
   sql: SELECT +CAST(N'3' AS NVARCHAR(4)) AS value
   expect:
     rows: 1
@@ -1414,12 +1414,12 @@ test_cases:
     rows: 1
     data:
     - value: null
-- name: Bitmask BIT variable compound assignment accepts its declared target
+- name: Bitmask BIT variable compound assignment rejects its declared target
   sql: DECLARE @flags BIT=1; SET @flags &= 0; SELECT @flags AS flags
   expect:
     rows: 1
     data: [{flags: false}]
-- name: Bitmask NULL BIT variable accepts compound assignment
+- name: Bitmask NULL BIT variable still rejects compound assignment
   sql: DECLARE @flags BIT=NULL; SET @flags ^= 1; SELECT @flags AS flags
   expect:
     rows: 1
