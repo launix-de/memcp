@@ -170,3 +170,137 @@ test_cases:
 - name: Floating point remains an invalid bit operand
   sql: SELECT CAST(1 AS FLOAT)|0xff AS value
   expect: {error: true}
+
+# SQL Server 2022 CU26 exact reference: https://dbfiddle.uk/lODVJZ9r
+- name: BIT and BIT preserve boolean values and nullable BIT wire metadata
+  tds:
+    statements:
+    - sql: SELECT CAST(1 AS BIT)&CAST(0 AS BIT) AS masked,CAST(0 AS BIT)&CAST(1 AS BIT) AS reversed,CAST(NULL AS BIT)&CAST(1
+        AS BIT) AS missing
+      expect:
+        rows: 1
+        data:
+        - masked: false
+          reversed: false
+          missing: null
+        column_types:
+        - name: masked
+          type: BIT
+        - name: reversed
+          type: BIT
+        - name: missing
+          type: BIT
+- name: BIT and integer preserve existing integer precedence in both orders
+  tds:
+    statements:
+    - sql: SELECT CAST(1 AS BIT)&CAST(3 AS INT) AS left_value,CAST(3 AS INT)&CAST(1 AS BIT) AS right_value,CAST(NULL AS BIT)&CAST(3
+        AS INT) AS missing
+      expect:
+        rows: 1
+        data:
+        - left_value: 1
+          right_value: 1
+          missing: null
+        column_types:
+        - name: left_value
+          type: INT
+        - name: right_value
+          type: INT
+        - name: missing
+          type: INT
+- name: BIT and BIT metadata-only description retains native kind 104
+  scm: "(begin\n  (define fields (tds_describe \"memcp-tests\"\n    \"SELECT CAST(1 AS BIT)&CAST(0 AS BIT) AS masked,CAST(NULL\
+    \ AS BIT)&CAST(1 AS BIT) AS missing WHERE 1=0\" \"\" (newsession)))\n  (and (equal? (count fields) 2)\n    (equal? (map\
+    \ fields (lambda (field) (field \"kind\"))) (list 104 104))\n    (equal? (map fields (lambda (field) (field \"sql_type\"\
+    ))) (list \"BIT\" \"BIT\"))))"
+  expect:
+    result: true
+- name: BIT compound assignment preserves full rows through refusal rollback and real commit
+  setup:
+  - sql: DROP TABLE IF EXISTS typed_bit_replay
+  - sql: CREATE TABLE typed_bit_replay(id INT PRIMARY KEY,flags BIT)
+  - sql: INSERT typed_bit_replay VALUES(1,1),(2,NULL)
+  cleanup:
+  - sql: DROP TABLE typed_bit_replay
+  tds:
+    statements:
+    - sql: SELECT id,flags AS value,flags & CAST(1 AS BIT) AS masked FROM typed_bit_replay ORDER BY id
+      expect:
+        rows: 2
+        data: &id001
+        - id: 1
+          value: true
+          masked: true
+        - id: 2
+          value: null
+          masked: null
+        column_types:
+        - name: id
+          type: INT
+        - name: value
+          type: BIT
+        - name: masked
+          type: BIT
+    - sql: UPDATE typed_bit_replay SET id=id+10,flags &= CAST(1.5 AS DECIMAL(3,1))
+      expect:
+        error: true
+        contains: [bit operation requires declared integer operands]
+    - sql: SELECT id,flags AS value,flags & CAST(1 AS BIT) AS masked FROM typed_bit_replay ORDER BY id
+      expect:
+        rows: 2
+        data: *id001
+        column_types:
+        - name: id
+          type: INT
+        - name: value
+          type: BIT
+        - name: masked
+          type: BIT
+    - sql: BEGIN TRANSACTION; UPDATE typed_bit_replay SET flags &= 0
+      expect:
+        rows: 0
+    - sql: SELECT id,flags AS value,flags & CAST(1 AS BIT) AS masked FROM typed_bit_replay ORDER BY id
+      expect:
+        rows: 2
+        data: &id002
+        - id: 1
+          value: false
+          masked: false
+        - id: 2
+          value: null
+          masked: null
+        column_types:
+        - name: id
+          type: INT
+        - name: value
+          type: BIT
+        - name: masked
+          type: BIT
+    - sql: ROLLBACK TRANSACTION
+      expect:
+        rows: 0
+    - sql: SELECT id,flags AS value,flags & CAST(1 AS BIT) AS masked FROM typed_bit_replay ORDER BY id
+      expect:
+        rows: 2
+        data: *id001
+        column_types:
+        - name: id
+          type: INT
+        - name: value
+          type: BIT
+        - name: masked
+          type: BIT
+    - sql: BEGIN TRANSACTION; UPDATE typed_bit_replay SET flags &= 0; COMMIT TRANSACTION
+      expect:
+        rows: 0
+    - sql: SELECT id,flags AS value,flags & CAST(1 AS BIT) AS masked FROM typed_bit_replay ORDER BY id
+      expect:
+        rows: 2
+        data: *id002
+        column_types:
+        - name: id
+          type: INT
+        - name: value
+          type: BIT
+        - name: masked
+          type: BIT
