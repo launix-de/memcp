@@ -139,7 +139,7 @@ func (db *database) prepareInitializedCanonicalCatalog(root *catalogRoot, snapsh
 					}
 					encoding = &catalogEncodingRebuild{source: source, initializing: db}
 				}
-				next := source.rebuild(true, encoding)
+				next := source.rebuild(true, shardRebuildOptions{catalogEncoding: encoding})
 				if next == source || (next.catalogVersion != source.catalogVersion && next.catalogVersion != catalogFormatVersion) {
 					panic("canonical catalog initialization did not produce an admitted successor")
 				}

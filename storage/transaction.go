@@ -325,7 +325,7 @@ func (tx *TxContext) reset(mode TxMode) {
 	if tx.postAbort != nil {
 		panic("post-decision execution cannot be rebound")
 	}
-	if err := tx.withMutationDecision("transaction reset", func(previous *TxContext) error {
+	if err := tx.withMutationDecision("transaction reset", func(previous *TxContext, finalization *nativeFinalization) error {
 		return tx.bindingAttempt.resetBinding(previous, mode, tx.Session)
 	}); err != nil {
 		panic(err)
@@ -339,13 +339,13 @@ func (tx *TxContext) beginSessionTransaction(session scm.Scmer, mode TxMode) {
 	if tx.postAbort != nil {
 		panic("post-decision execution cannot open a replacement transaction")
 	}
-	if err := tx.withMutationDecision("BEGIN", func(previous *TxContext) error {
+	if err := tx.withMutationDecision("BEGIN", func(previous *TxContext, finalization *nativeFinalization) error {
 		if previous != nil {
 			if previous.decisionPending() {
 				return fmt.Errorf("transaction commit outcome is unknown; retry COMMIT")
 			}
 			if previous.State == TxActive {
-				if err := previous.commit(); err != nil {
+				if err := previous.commit(finalization); err != nil {
 					return fmt.Errorf("BEGIN failed to finish current statement: %w", err)
 				}
 			}
@@ -365,12 +365,12 @@ func (tx *TxContext) commitSessionTransaction(session scm.Scmer) {
 	if err := tx.requireCommittable(); err != nil {
 		panic(err)
 	}
-	if err := tx.withMutationDecision("COMMIT", func(decision *TxContext) error {
+	if err := tx.withMutationDecision("COMMIT", func(decision *TxContext, finalization *nativeFinalization) error {
 		if decision.State == TxAborted && !scm.Apply(session, scm.NewString("transaction")).IsNil() {
 			return fmt.Errorf("transaction is aborted; ROLLBACK required")
 		}
 		if decision.State == TxActive || decision.decisionPending() {
-			if err := decision.commit(); err != nil {
+			if err := decision.commit(finalization); err != nil {
 				if !decision.decisionPending() {
 					scm.Apply(session, scm.NewString("transaction"), scm.NewNil())
 				}
@@ -385,7 +385,7 @@ func (tx *TxContext) commitSessionTransaction(session scm.Scmer) {
 }
 
 func (tx *TxContext) rollbackSessionTransaction(session scm.Scmer) {
-	if err := tx.withMutationDecision("ROLLBACK", func(decision *TxContext) error {
+	if err := tx.withMutationDecision("ROLLBACK", func(decision *TxContext, finalization *nativeFinalization) error {
 		defer func() {
 			if decision.State != TxActive && !decision.decisionPending() {
 				scm.Apply(session, scm.NewString("transaction"), scm.NewNil())
@@ -1271,13 +1271,16 @@ func (tx *TxContext) rollbackToSavepointLocked(sp Savepoint) {
 
 // Commit finalizes the transaction.
 func (tx *TxContext) Commit() error {
-	return tx.withMutationDecision("COMMIT", func(decision *TxContext) error { return decision.commit() })
+	return tx.withMutationDecision("COMMIT", func(decision *TxContext, finalization *nativeFinalization) error {
+		return decision.commit(finalization)
+	})
 }
 
 // The decision executor retains ownership across row completion, catalog
 // publication and resource cleanup. Recovery enters through the same owner;
 // decisionMu remains free while obtaining schema/shard coherence rights.
-func (tx *TxContext) commit() (err error) {
+func (tx *TxContext) commit(finalization *nativeFinalization) (err error) {
+	finalization.require(tx.transactionState)
 	if err = tx.requireCommittable(); err != nil {
 		return err
 	}
@@ -1300,9 +1303,10 @@ func (tx *TxContext) commit() (err error) {
 		return err
 	}
 	defer release()
-	return tx.commitLocked(&dropped)
+	return tx.commitLocked(finalization, &dropped)
 }
-func (tx *TxContext) commitLocked(dropped *[]*table) (err error) {
+func (tx *TxContext) commitLocked(finalization *nativeFinalization, dropped *[]*table) (err error) {
+	finalization.require(tx.transactionState)
 	if tx.State == TxCommitted {
 		return nil
 	}
@@ -1334,7 +1338,7 @@ func (tx *TxContext) commitLocked(dropped *[]*table) (err error) {
 		}()
 		if !tx.decisionStarted {
 			tx.refreshSchemaAuthorities()
-			tx.prepareSchemaCommit()
+			tx.prepareSchemaCommit(finalization)
 		}
 		prepared = true
 	}()
@@ -1588,7 +1592,7 @@ func (tx *TxContext) finishCursorStabilityCommit() {
 
 // Rollback undoes the transaction.
 func (tx *TxContext) Rollback() {
-	if err := tx.withMutationDecision("ROLLBACK", func(decision *TxContext) error {
+	if err := tx.withMutationDecision("ROLLBACK", func(decision *TxContext, finalization *nativeFinalization) error {
 		decision.rollback()
 		return nil
 	}); err != nil {

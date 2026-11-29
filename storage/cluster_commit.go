@@ -284,6 +284,7 @@ func (preparation *acidPreparation) completeRecordedDecision(ctx context.Context
 		return false, nil
 	}
 	defer preparation.tx.finalizationMu.Unlock()
+	finalization := &nativeFinalization{state: preparation.tx}
 	if tx.transactionState != preparation.tx {
 		return true, nil
 	}
@@ -308,7 +309,7 @@ func (preparation *acidPreparation) completeRecordedDecision(ctx context.Context
 		}
 	}()
 	if tx.hasCatalogIntents() && preparation.tx.coordinator == nil {
-		err = tx.commit()
+		err = tx.commit(finalization)
 		return err == nil && tx.State == TxCommitted && tx.catalogCommit == nil && tx.sessionClose == nil, err
 	}
 	release, err := tx.lockDecision(ctx, true, nil)
@@ -330,7 +331,7 @@ func (preparation *acidPreparation) completeRecordedDecision(ctx context.Context
 		return true, nil
 	}
 	tx.decisionStarted, tx.commitDecided = true, true
-	err = tx.commitLocked(&dropped)
+	err = tx.commitLocked(finalization, &dropped)
 	return err == nil, err
 }
 
