@@ -188,6 +188,8 @@ func (g *schemaMemoryGraph) allocator(branch *catalogAllocatorReset) {
 	g.allocatorState(branch.state.Load())
 }
 func (g *schemaMemoryGraph) projection(p schemaProjection, containers bool) {
+	g.names(p.columnNames)
+	g.show(p.showColumns)
 	if source := p.creationSource; source != nil && p.table != nil && source.database == p.table.schema {
 		g.object(unsafe.Pointer(source), schemaMemoryDefinition, uint(unsafe.Sizeof(*source)))
 		schemaMemoryVectorOf(g, source.ordinary)
