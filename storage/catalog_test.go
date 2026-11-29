@@ -2251,6 +2251,15 @@ func TestCatalogReadsTenantBackendRoot(t *testing.T) {
 	db.persistence.WriteSchema(attachCatalogRoot([]byte(`{"name":"`+db.Name+`","tables":{}}`), root))
 	restored := newDatabase()
 	restored.Name, restored.persistence, restored.srState = db.Name, db.persistence, COLD
+	// This phase tests an actual cold boot and durable root rewrite, not a
+	// private snapshot decoder. Publish its exact checkpoint owner explicitly,
+	// as in the adjacent V2/V4 boot tests; restore both namespace and routing.
+	databases.Set(db.Name, restored)
+	defer func() {
+		databases.Set(db.Name, db)
+		publishCatalogShards(db.Name, &db.catalog.live)
+		restored.closeTransactionLog()
+	}()
 	restored.ensureLoaded()
 	if restored.tables.Get(tbl.Name) == nil {
 		t.Fatal("tenant-backend catalog was not loaded")
