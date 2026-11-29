@@ -1082,7 +1082,7 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 	}
 	if db != nil {
 		if native || r.cluster != nil {
-			db.loadOnce.Do(func() { db.initializeSchemaSnapshot(data, backup) })
+			db.loadOnce.Do(func() { db.initializeSchemaSnapshot(data, backup, catalogNamespaceCurrent) })
 		} else {
 			db.ensureLoaded()
 		}
@@ -1140,9 +1140,9 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 	var admittedRoot *catalogRoot
 	var admittedRows catalogRows
 	if native && backup {
-		replacement.loadOnce.Do(func() { admittedDocument = replacement.initializeSchemaSnapshot(data, true) })
+		replacement.loadOnce.Do(func() { admittedDocument = replacement.initializeSchemaSnapshot(data, true, catalogNamespacePrivate) })
 	} else {
-		replacement.ensureLoaded()
+		replacement.loadOnce.Do(func() { replacement.initializeSchemaSnapshot(nil, false, catalogNamespacePrivate) })
 	}
 	replacement.persistence = engine
 	if err := validateIncomingCatalogAuthority(db, replacement); err != nil {
@@ -1184,10 +1184,12 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 	if r.cluster == nil && !native {
 		engine.WriteSchema(data)
 	}
+	var adopted []*table
 	if db == nil {
 		databases.Set(name, replacement)
 		initial = nil
 		db = replacement
+		adopted = db.tables.GetAll()
 	} else {
 		defer replacement.closeTransactionLog()
 		if native {
@@ -1318,6 +1320,7 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 				}
 			}
 			db.tables.Set(table.Name, table)
+			adopted = append(adopted, table)
 			if table.Name == ".blobs" {
 				db.blobRefState().table.Store(table)
 			}
@@ -1341,6 +1344,7 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 		db.incarnation.Store(replacement.incarnation.Load())
 		db.publishTableNamesLocked(db.catalogView().pendingNames)
 	}
+	registerAdoptedCaches := db.publishInitializedCatalog(readCatalogRoot(data), adopted)
 	r.schemaShards(db, source, false)
 	if native && r.cluster == nil {
 		if !schemaOwned {
@@ -1353,6 +1357,11 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 		schemaOwned = false
 		db.commitSchemaSnapshot(attachCatalogRoot(admittedDocument, admittedRoot), true, db.schemalock.Unlock)
 	}
+	if schemaOwned {
+		schemaOwned = false
+		db.schemalock.Unlock()
+	}
+	registerAdoptedCaches()
 	return nil
 }
 
@@ -1807,7 +1816,7 @@ func (r *replicationManager) completeLocalShard(resource mosiResource) (string, 
 	}
 	// This verifies surrendered local bytes before recovery publishes their
 	// rights. Decode column declarations privately, as for the hello inventory.
-	db.loadOnce.Do(func() { db.initializeSchemaSnapshot(nil, true) })
+	db.loadOnce.Do(func() { db.initializeSchemaSnapshot(nil, true, catalogNamespaceCurrent) })
 	db.persistenceLifecycle.RLock()
 	defer db.persistenceLifecycle.RUnlock()
 	if resource.Shard == "" {
