@@ -119,9 +119,10 @@ func withNativeTableMutation(targets []*table, descriptor nativeMutationDescript
 			}
 			declarationSource, declarationTarget = source, target
 			checked = true
-		} else if len(targets) == 1 && parent.catalogCreationRowSource(target) {
-			// This source needs the actual prepared statement/input below. The
-			// raw parent still has no grant to mutate this committed endpoint.
+		} else if len(targets) == 1 && (parent.catalogCreationRowSource(target) || parent.schemaDeclarationRowSource(target)) {
+			// Creation and ordinary strong declaration sources need the actual
+			// prepared statement/event input below. The producer cannot borrow
+			// a different sink event from its original endpoint declaration.
 			declarationTarget, checked = target, true
 		} else if parent != nil && parent.mutationOperation != nil && !target.ScopedSchema &&
 			callerInputs[target.callerRelationScope()] {
