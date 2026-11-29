@@ -258,6 +258,9 @@ func (g *schemaMemoryGraph) projection(p schemaProjection, containers bool) {
 		g.strings(check.Columns, true)
 	}
 	for _, trigger := range p.triggers {
+		if trigger.undoSlot != nil {
+			g.object(unsafe.Pointer(trigger.undoSlot), schemaMemoryDefinition, uint(unsafe.Sizeof(*trigger.undoSlot)))
+		}
 		if schemaRuntimeTrigger(trigger) {
 			continue
 		}
@@ -518,6 +521,11 @@ func captureSchemaMemoryActive(t *table) schemaMemoryActiveHeader {
 	schemaMemoryMapOf(&captured.containers, t.DroppedColumns)
 	t.mu.Lock()
 	schemaMemoryVectorOf(&captured.containers, t.Triggers)
+	for _, trigger := range t.Triggers {
+		if trigger.undoSlot != nil {
+			captured.containers.object(unsafe.Pointer(trigger.undoSlot), schemaMemoryDefinition, uint(unsafe.Sizeof(*trigger.undoSlot)))
+		}
+	}
 	t.mu.Unlock()
 	return captured
 }
