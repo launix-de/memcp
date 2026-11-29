@@ -196,19 +196,64 @@ curl --max-time 30 -fsS "http://127.0.0.1:$API_PORT/scm" -u root:admin -d '
     /* Every writer first proves the real SQL FOREIGN declaration producer.
     Only writers with the historical public replacement interface manufacture
     the four obsolete persisted procedures; native owners keep their own code. */
-    (define fixture_trigger_maximum (match (help "createtrigger")
-      (regex "(?m)^Allowed nø of parameters: 7-(7|8|9)$" _ maximum) maximum
-      _ (error "unsupported predecessor public trigger producer signature")))
-    /* The two optional inputs belong to the protected native cache/transaction
-    owner. Its native FK programs must remain intact, never be replaced by the
-    historical seven-argument public callback producer below. */
-    (if (and (equal? fixture_trigger_maximum "9") (not fixture_native_fk_owner))
-      (error "predecessor trigger cache input requires native foreign ownership"))
+    /* Copyright (C) 2026 Carl-Philip Haensch
+    SPDX-License-Identifier: GPL-3.0-or-later */
+    (define fixture_trigger_options (lambda (declaration) (begin
+	(define maximum (match declaration
+		(regex "(?m)^Allowed nø of parameters: 7-(7|8|9)$" _ maximum) (simplify maximum)
+		_ (error "unsupported predecessor public trigger producer signature")))
+	/* These lines are emitted from positional TypeDescriptor fields, not the
+	free-form description. Returns belongs to a different declaration owner. */
+	(define sections (split declaration "\nReturns:\n"))
+	(if (equal? (count sections) 2) true
+		(error "missing predecessor trigger return declaration"))
+	(match (cadr sections)
+		(regex "(?m)^ - value \\(bool\\)[^\n]*$" _) true
+		_ (error "unsupported predecessor trigger return declaration"))
+	(define parameters (map (filter (split (car sections) "\n") (lambda (line)
+		(match line (regex "^ - " _) true _ false))) (lambda (line)
+			(match line
+				(regex "^ - ([a-z_]+) \\(([^()]*)\\)[^\n]*$" _ name type)
+				(list name type (match line (regex " \\[optional\\]$" _) true _ false))
+				_ (error "unsupported predecessor trigger parameter declaration")))))
+	(if (equal? (count parameters) maximum) true
+		(error "inconsistent predecessor trigger parameter count"))
+	(define required (list
+		(list "table" "table" false) (list "name" "string" false)
+		(list "timing" "string" false) (list "source" "string" false)
+		(list "language" "string" false) (list "body" "any" false)
+		(list "visible" "bool" false)))
+	(if (equal? (map (produceN 7) (lambda (index) (nth parameters index))) required) true
+		(error "unsupported predecessor trigger required parameters"))
+	(define optional (map (produceN (- maximum 7)) (lambda (index)
+		(begin
+			(define parameter (nth parameters (+ index 7)))
+			(define name (car parameter))
+			(define type (cadr parameter))
+			(if (and (equal? (nth parameter 2) true)
+				(or (and (equal? name "transaction") (equal? type "any"))
+					(and (equal? name "cache_target") (equal? type "table")))) name
+				(error "unsupported predecessor trigger optional parameter"))))))
+	(if (has? (list (list) (list "transaction") (list "cache_target")
+		(list "transaction" "cache_target") (list "cache_target" "transaction")) optional) true
+		(error "unsupported predecessor trigger optional parameter order"))
+	/* Both admitted options are absent. In particular no cache target or native
+	transaction capability is manufactured from HELP, an arity, or a name. */
+	(map optional (lambda (_name) nil)))))
+
+    /* Optional cache/transaction positions and protected FK ownership are
+    independent interfaces. All optional inputs are explicitly absent, so the
+    historical public producer never receives a cache or transaction grant. */
+    (define fixture_trigger_optional_arguments (fixture_trigger_options (help "createtrigger")))
+    (define fixture_createtrigger (lambda (target name timing source language body visible)
+      (apply createtrigger (merge (list
+        (list target name timing source language body visible)
+        fixture_trigger_optional_arguments)))))
     (fixture_fk_headers true)
     (if (not fixture_native_fk_owner) (begin
     /* Legacy FK code is produced only by OLD, without weakening candidate
     system ownership or rewriting the persisted reader input. */
-    (createtrigger
+    (fixture_createtrigger
         (fixture_table "memcp-tests" "up_fk_abi_child")
         "__fk_up_fk_abi_ref_child_insert"
         "before_insert"
@@ -219,7 +264,7 @@ curl --max-time 30 -fsS "http://127.0.0.1:$API_PORT/scm" -u root:admin -d '
             (__fk_check_ref "memcp-tests" "up_fk_abi_parent" (quote ("id")) (list (get_assoc NEW "parent_id")) "up_fk_abi_ref")
             NEW))
         false)
-      (createtrigger
+      (fixture_createtrigger
         (fixture_table "memcp-tests" "up_fk_abi_child")
         "__fk_up_fk_abi_ref_child_update"
         "before_update"
@@ -230,7 +275,7 @@ curl --max-time 30 -fsS "http://127.0.0.1:$API_PORT/scm" -u root:admin -d '
             (__fk_check_ref "memcp-tests" "up_fk_abi_parent" (quote ("id")) (list (get_assoc NEW "parent_id")) "up_fk_abi_ref")
             NEW))
         false)
-      (createtrigger
+      (fixture_createtrigger
         (fixture_table "memcp-tests" "up_fk_abi_parent")
         "__fk_up_fk_abi_ref_parent_delete"
         "before_delete"
@@ -239,7 +284,7 @@ curl --max-time 30 -fsS "http://127.0.0.1:$API_PORT/scm" -u root:admin -d '
         (lambda (OLD NEW session tx)
           (__fk_on_parent_delete "memcp-tests" "up_fk_abi_child" (quote ("parent_id")) (list (get_assoc OLD "id")) "up_fk_abi_ref" "CASCADE"))
         false)
-      (createtrigger
+      (fixture_createtrigger
         (fixture_table "memcp-tests" "up_fk_abi_parent")
         "__fk_up_fk_abi_ref_parent_update"
         "after_update"
