@@ -141,6 +141,9 @@ test_cases:
   - name: Recovered disabled state remains an actual dependency without enforcement
     sql: SELECT name,CAST(is_disabled AS INT) AS disabled,CAST(is_not_trusted AS INT) AS untrusted FROM sys.foreign_keys WHERE name=N'FK_committed_state'
     expect: {rows: 1, data: [{name: FK_committed_state, disabled: 1, untrusted: 1}]}
+  - name: Recovered disabled declaration preserves every original and admitted orphan row
+    sql: SELECT id,parent_id FROM committed_state_child ORDER BY id
+    expect: {rows: 3, data: [{id: 10, parent_id: 1}, {id: 20, parent_id: null}, {id: 30, parent_id: 999}]}
   - name: A disabled predecessor can remain disabled through another accepted replacement
     tds:
       statements:

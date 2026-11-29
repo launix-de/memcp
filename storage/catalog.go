@@ -574,9 +574,16 @@ func catalogRowsFromDocument(document []byte) (rows catalogRows) {
 				rows.add(catalogKeyColumns, schema, []scm.Scmer{owner, scm.NewInt(int64(i)), scm.NewInt(int64(j)), scm.NewString(column)}, nil)
 			}
 		}
-		for i, key := range decodeCatalogRecords(record["Foreign"]) {
-			rows.add(catalogForeignKeys, schema, []scm.Scmer{owner, scm.NewInt(int64(i))}, key)
-			local, remote := decodeCatalogStrings(key["Cols1"]), decodeCatalogStrings(key["Cols2"])
+		for i, record := range decodeCatalogRecords(record["Foreign"]) {
+			// Decode the complete native wire contract before projecting typed
+			// catalog fields. Disabled enforcement carries a required string
+			// discriminator on the wire, not a string-valued SQL update mode.
+			var key foreignKey
+			if err := json.Unmarshal(marshalCatalogValue(record), &key); err != nil {
+				panic(err)
+			}
+			rows.addRecord(catalogForeignKeys, schema, []scm.Scmer{owner, scm.NewInt(int64(i))}, key)
+			local, remote := key.Cols1, key.Cols2
 			for j := 0; j < max(len(local), len(remote)); j++ {
 				column1, column2 := scm.NewNil(), scm.NewNil()
 				if j < len(local) {
@@ -716,6 +723,27 @@ func (encoder *catalogJSONEncoder) record(relation catalogRelationID, row []scm.
 		}
 	}
 	return record
+}
+
+// catalogForeignWireRecord exports already typed native catalog cells through
+// the authoritative whole-record foreign-key codec. The alias decodes native
+// numeric modes and state bits, not an untrusted wire declaration. Callers at
+// untrusted row admission propagate the codec error before publication.
+func catalogForeignWireRecord(record map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+	type nativeFields foreignKey
+	var fields nativeFields
+	if err := json.Unmarshal(marshalCatalogValue(record), &fields); err != nil {
+		return nil, err
+	}
+	encoded, err := json.Marshal(foreignKey(fields))
+	if err != nil {
+		return nil, err
+	}
+	var wire map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &wire); err != nil {
+		return nil, err
+	}
+	return wire, nil
 }
 
 func catalogOrdinal(row []scm.Scmer, column int) int {
@@ -972,6 +1000,11 @@ func catalogRecordsFromRows(schema string, rows *catalogRows) catalogDocument {
 			if key != nil {
 				pair := entry.fkCols[i]
 				key["Cols1"], key["Cols2"] = marshalCatalogValue(pair[0]), marshalCatalogValue(pair[1])
+				encoded, err := catalogForeignWireRecord(key)
+				if err != nil {
+					panic(err)
+				}
+				entry.children[2][i] = encoded
 			}
 		}
 		for slot, key := range childKeys {
