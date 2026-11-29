@@ -300,36 +300,45 @@ func (t *table) admitTriggerMutationLocked(name string, system bool, timing Trig
 		return t.admitNativeMaintenance()
 	}
 	owner := &t.writeAdmission
-	owner.mu.Lock()
-	defer owner.mu.Unlock()
-	// Only the cold lifecycle publication which would need an accepted DROP
-	// cleanup is excluded. Other system-cache churn keeps its existing owner.
-	// Stage arms this immutable history while holding the same table.mu, so
-	// admission cannot slip between its no-consumer check and publication.
-	if timing == AfterDropColumn && owner.declaration != nil {
-		if (&TxContext{transactionState: owner.declaration}).schemaColumnRetirementPending(t) {
-			panic("native lifecycle publication conflicts with pending column retirement")
-		}
-		if history := owner.declaration.catalogAmendments.Load(); history != nil {
-			for _, entry := range *history {
-				if a := entry.column; a != nil && a.table == t && a.drop != nil {
-					if a.drop.Identity != t.RuntimeIdentity || t.schema.tables.Get(t.Name) != t {
-						panic("column retirement lifecycle lost its native generation")
+	for {
+		owner.mu.Lock()
+		declaration := owner.declaration
+		owner.mu.Unlock()
+		// The terminal lease owner releases under schemas.mu. Do not wait for
+		// that scope while retaining writeAdmission.mu. table.mu still excludes
+		// actual retirement arming and trigger-list publication throughout.
+		if timing == AfterDropColumn && declaration != nil {
+			if (&TxContext{transactionState: declaration}).schemaColumnRetirementPending(t) {
+				panic("native lifecycle publication conflicts with pending column retirement")
+			}
+			if history := declaration.catalogAmendments.Load(); history != nil {
+				for _, entry := range *history {
+					if a := entry.column; a != nil && a.table == t && a.drop != nil {
+						if a.drop.Identity != t.RuntimeIdentity || t.schema.tables.Get(t.Name) != t {
+							panic("column retirement lifecycle lost its native generation")
+						}
+						panic("native lifecycle publication conflicts with pending column retirement")
 					}
-					panic("native lifecycle publication conflicts with pending column retirement")
 				}
 			}
 		}
-	}
-	if _, reserved := owner.triggerNames[name]; reserved {
-		panic("native declaration conflict: trigger name has a pending declaration: " + name)
-	}
-	for _, trigger := range t.Triggers {
-		if trigger.Name == name && !trigger.IsSystem {
-			panic("user and system trigger definitions cannot replace one another")
+		owner.mu.Lock()
+		if owner.declaration != declaration {
+			owner.mu.Unlock()
+			continue
 		}
+		_, reserved := owner.triggerNames[name]
+		owner.mu.Unlock()
+		if reserved {
+			panic("native declaration conflict: trigger name has a pending declaration: " + name)
+		}
+		for _, trigger := range t.Triggers {
+			if trigger.Name == name && !trigger.IsSystem {
+				panic("user and system trigger definitions cannot replace one another")
+			}
+		}
+		return func() {}
 	}
-	return func() {}
 }
 
 // A real native writer entry can renew its SAME retained lease after source

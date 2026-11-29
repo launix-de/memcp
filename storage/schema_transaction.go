@@ -837,36 +837,37 @@ func (tx *TxContext) prepareSchemaEngineChanges(finalization *nativeFinalization
 // Only declaration containers are captured. Data rows and native transaction
 // journals are never copied or replaced by schema rollback.
 type schemaProjection struct {
-	database         *database
-	revisionOnly     bool
-	revision         *string
-	procedureName    string
-	procedure        *ProcedureDescription
-	table            *table
-	created          bool
-	creationSource   *schemaCreationSource
-	dropped          bool
-	engine           bool
-	columnRetirement bool
-	name             string
-	columns          []*column
-	columnNames      *tableColumnNamesSnapshot
-	showColumns      *tableShowColumnsSnapshot
-	visibleName      *string
-	logicalIndexes   []logicalIndexDeclaration
-	checks           []*checkDeclaration
-	unique           []uniqueKey
-	foreign          []foreignKey
-	triggers         []TriggerDescription
-	retiredColumns   map[string]bool
-	collation        string
-	charset          string
-	comment          string
-	mode             PersistencyMode
-	initializer      *scm.Scmer
-	allocatorBranch  *catalogAllocatorReset
-	shards           []schemaShardProjection
-	checkStates      map[*checkDeclaration]schemaCheckState
+	database            *database
+	revisionOnly        bool
+	revision            *string
+	procedureName       string
+	procedure           *ProcedureDescription
+	table               *table
+	created             bool
+	creationSource      *schemaCreationSource
+	dropped             bool
+	engine              bool
+	columnRetirement    bool
+	triggerUndoConsumed bool
+	name                string
+	columns             []*column
+	columnNames         *tableColumnNamesSnapshot
+	showColumns         *tableShowColumnsSnapshot
+	visibleName         *string
+	logicalIndexes      []logicalIndexDeclaration
+	checks              []*checkDeclaration
+	unique              []uniqueKey
+	foreign             []foreignKey
+	triggers            []TriggerDescription
+	retiredColumns      map[string]bool
+	collation           string
+	charset             string
+	comment             string
+	mode                PersistencyMode
+	initializer         *scm.Scmer
+	allocatorBranch     *catalogAllocatorReset
+	shards              []schemaShardProjection
+	checkStates         map[*checkDeclaration]schemaCheckState
 }
 
 func (tx *TxContext) recordProcedure(db *database, name string) {
@@ -1121,10 +1122,6 @@ func (tx *TxContext) recordSchema(t *table, created bool, creationSource *schema
 		projection.retiredColumns = maps.Clone(t.DroppedColumns)
 		projection.collation, projection.charset, projection.comment = t.Collation, t.Charset, t.Comment
 		projection.mode, projection.initializer = t.PersistencyMode, t.OnInit.Load()
-		t.mu.Lock()
-		projection.triggers = schemaLogicalTriggers(t.Triggers)
-		retainSchemaTriggerDefinitions(t.schema, projection.triggers)
-		t.mu.Unlock()
 		for _, shard := range t.ActiveShards() {
 			if shard == nil {
 				continue
@@ -1140,6 +1137,14 @@ func (tx *TxContext) recordSchema(t *table, created bool, creationSource *schema
 				delete(stored.delta, name)
 			}
 		}
+		t.mu.Lock()
+		// Keep the same table owner through registration of this preimage;
+		// otherwise an independent publisher could miss a captured-but-not-yet
+		// appended projection and its accepted header would later be erased.
+		defer t.mu.Unlock()
+		t.ensureSchemaTriggerSlotsLocked()
+		projection.triggers = schemaLogicalTriggers(t.Triggers)
+		retainSchemaTriggerDefinitions(t.schema, projection.triggers)
 	}
 	tx.schemas.mu.Lock()
 	if created {
@@ -1360,6 +1365,7 @@ func (tx *TxContext) restoreSchemas(boundary int) {
 				t.OnInit.Store(before.initializer)
 				tx.selectSchemaAllocator(t, before.allocatorBranch)
 				t.mu.Lock()
+				before.triggers = tx.consumeSchemaTriggerUndoLocked(t, boundary+i)
 				t.replaceSchemaTriggersLocked(schemaRestoreTriggers(before.triggers, t.Triggers))
 				t.mu.Unlock()
 				t.refreshForeignMemoryLocked()

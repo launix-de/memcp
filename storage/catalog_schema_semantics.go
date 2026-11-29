@@ -25,6 +25,22 @@ func releaseSchemaTriggerDefinitions(db *database, triggers []TriggerDescription
 // Caller holds t.mu. Equal declarations may retain their existing compiled
 // definition object; changed declarations transfer only their actual references.
 func (t *table) replaceSchemaTriggersLocked(triggers []TriggerDescription) {
+	t.ensureSchemaTriggerSlotsLocked()
+	used := make(map[*schemaTriggerSlot]bool)
+	for i := range triggers {
+		if triggers[i].undoSlot == nil {
+			for _, old := range t.Triggers {
+				if old.Name == triggers[i].Name && old.IsSystem == triggers[i].IsSystem && !used[old.undoSlot] {
+					triggers[i].undoSlot = old.undoSlot
+					break
+				}
+			}
+		}
+		if triggers[i].undoSlot == nil || used[triggers[i].undoSlot] {
+			triggers[i].undoSlot = newSchemaTriggerSlot()
+		}
+		used[triggers[i].undoSlot] = true
+	}
 	counts := make(map[*statementTriggerDefinition]int)
 	for _, header := range t.Triggers {
 		if header.statementDefinition != nil {
