@@ -1444,17 +1444,27 @@ consumed only when its actual alias also disappeared from this block. */
 						(equal? (car (range_group_cache_selection sources stage))
 							"range_group_cache"))))))))
 
+/* Preparation recipes are emitted in one actual query-block scope. Retain
+first occurrence order and compare the complete typed AST: a shared carrier
+name alone cannot discard a different caller cut or aggregate state. */
+(define range_unique_prepare_exprs (lambda (exprs seen)
+	(reduce exprs (lambda (prepared expr)
+		(if (seen expr) prepared
+			(begin (seen expr true) (merge (list prepared (list expr)))))) (list))))
+
 (define range_cache_prepare_exprs_for_block (lambda (stages block)
 	(begin
 		(define stage_list (lowering_catalog_stages stages))
 		(define sources (filter (qb_sources block) source_is_base_table?))
 		(define default_alias (qassoc_get (qb_facts block) (quote default_alias)
 			(if (empty_list? sources) nil (source_alias (car sources)))))
-		(map (filter stage_list (lambda (stage)
-			(range_cache_batch_preparable? sources default_alias stage)))
-			(lambda (stage)
-				(lower_range_cache_prepare_all_expr sources default_alias stage
-					(physical_query_tx_symbol)))))))
+		(range_unique_prepare_exprs
+			(map (filter stage_list (lambda (stage)
+				(range_cache_batch_preparable? sources default_alias stage)))
+				(lambda (stage)
+					(lower_range_cache_prepare_all_expr sources default_alias stage
+						(physical_query_tx_symbol))))
+			(make_structural_catalog (quote ast))))))
 
 /* A row-local range aggregate is a pure function of the driver's point keys
 and boundaries. Store that function as a canonical temporary column on the
@@ -1560,22 +1570,35 @@ cache scan for every output row. */
 							(define column_name (concat ".range-lookup:"
 								(stable_structural_hash (list cache_name requested_col input_cols) true)))
 							(list target stage requested_col column_name
-								(list (quote !begin)
-									(range_cache_state_init_expr stage ag)
-									(list (quote createcolumn) (source_table_expr target)
-										column_name "any" (quoted_runtime_list '())
-										(quoted_runtime_list '("temp" true "runtime_only" true))
-										(cons (quote list) input_cols)
-										(list (quote lambda)
-											(map input_cols (lambda (col)
-												(symbol (concat (source_alias target) "." col))))
-											value_expr)))))))))
+								(list
+									(range_cache_create_columns_expr stage cache_name)
+									(build_range_group_state_column stage cache_name aggregate_count_descriptor)
+									(build_range_group_state_column stage cache_name ag))
+								(list (quote createcolumn) (source_table_expr target)
+									column_name "any" (quoted_runtime_list '())
+									(quoted_runtime_list '("temp" true "runtime_only" true))
+									(cons (quote list) input_cols)
+									(list (quote lambda)
+										(map input_cols (lambda (col)
+											(symbol (concat (source_alias target) "." col))))
+										value_expr))))))))
 		_ nil)))
 
 (define range_lookup_cache_candidates (lambda (block driver_block)
 	(filter (map (query_block_range_lookup_probe_entries block) (lambda (entry)
 		(range_lookup_cache_candidate block driver_block entry))) (lambda (candidate)
 			(not (nil? candidate))))))
+
+/* The sole candidate owner publishes state declarations separately from its
+lookup column. Retain first declaration occurrence at that same boundary and
+every lookup column; do not move future state ahead of an earlier lookup. */
+(define range_lookup_cache_prepare_exprs (lambda (candidates)
+	(begin
+		(define seen (make_structural_catalog (quote ast)))
+		(reduce candidates (lambda (prepared candidate)
+			(merge (list prepared
+				(range_unique_prepare_exprs (nth candidate 4) seen)
+				(list (nth candidate 5))))) (list)))))
 
 (define replace_range_lookup_with_cache (lambda (candidates expr)
 	(match expr
@@ -5870,8 +5893,8 @@ stage requested-column. The recursive result is ordered driver -> final. */
 					(query_block_without_stages_after_prepare_using stage_lookup cache_input_block)
 					(query_block_with_prepared_sources_using stage_lookup cache_input_block)))
 				(define range_lookup_caches (range_lookup_cache_candidates raw_prepared_block raw_block))
-				(define range_lookup_prepares (map range_lookup_caches (lambda (candidate)
-					(nth candidate 4))))
+				(define range_lookup_prepares
+					(range_lookup_cache_prepare_exprs range_lookup_caches))
 				(define range_cached_block
 					(query_block_with_range_lookup_caches raw_prepared_block range_lookup_caches))
 				/* A scalar ORDER key may have become a canonical computed column.
@@ -10651,14 +10674,18 @@ operator being calibrated. */
 is the lookup and update: one storage access atomically adds this query's
 measured direct-probe time and resets the counter for the query that crosses
 the costgen threshold. */
+/* The planner module owns its durable telemetry sink before any query can
+retain a schema read. Runtime accumulation must never attempt public DDL
+beneath a source read callback; missing definitions are not row-local work. */
+(createtable "system_statistic" "group_cache_candidates"
+	(list
+		(list "unique" "PRIMARY" (list "canonical_name"))
+		(list "column" "canonical_name" "text" (list) (list))
+		(list "column" "accumulated_ns" "int" (list) (list)))
+	(list "engine" "sloppy") true)
+
 (define group_cache_candidate_accumulate (lambda (canonical_name elapsed_ns threshold_ns)
 	(begin
-		(createtable "system_statistic" "group_cache_candidates"
-			(list
-				(list "unique" "PRIMARY" (list "canonical_name"))
-				(list "column" "canonical_name" "text" (list) (list))
-				(list "column" "accumulated_ns" "int" (list) (list)))
-			(list "engine" "sloppy") true)
 		(define claim (newsession))
 		(claim "build" (and (number? threshold_ns) (>= elapsed_ns threshold_ns)))
 		(insert (table "system_statistic" false "group_cache_candidates" false nil)
