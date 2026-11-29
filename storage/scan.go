@@ -2303,9 +2303,10 @@ func (t *storageShard) scan(access scanAccess, conditionCols []string, condition
 
 	var mutationGuard *uniqueWriteGuard
 	input := currentTx.mutationInputFor(t.t)
+	programInput := mutationTriggerProgramInput(input)
 	if scanMutates(callbackCols) && activeReplication(t.t.schema) == nil &&
-		(input != nil && len(input.beforeUpdate) != 0 ||
-			input == nil && len(t.t.Triggers) != 0 && len(t.t.GetTriggers(BeforeUpdate, nil, nativeTriggerProfileFor(currentTx), nil)) != 0) {
+		(programInput != nil && len(programInput.beforeUpdate) != 0 ||
+			programInput == nil && len(t.t.Triggers) != 0 && len(t.t.GetTriggers(BeforeUpdate, nil, nativeTriggerProfileFor(currentTx), nil)) != 0) {
 		mutationGuard = t.mutationGuard(currentTx)
 		mutationGuard.input = input
 		defer mutationGuard.release()
