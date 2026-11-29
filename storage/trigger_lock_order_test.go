@@ -963,3 +963,53 @@ func TestTriggerCompilationConcurrentSchemaSnapshot(t *testing.T) {
 		}
 	}
 }
+
+func TestStoredNativeCleanupSurvivesTransactionPortAndRepeatedReload(t *testing.T) {
+	call := scm.NewSlice([]scm.Scmer{scm.NewSymbol("droptrigger"), scm.NewString("source"), scm.NewString("dependency"), scm.NewBool(true)})
+	trigger := TriggerDescription{Name: ".self_cleanup:owner:computed", Timing: AfterDropTable, IsSystem: true,
+		Func: buildFKProc(scm.NewSlice([]scm.Scmer{scm.NewSymbol("begin"), call}))}
+	for phase := 0; phase < 4; phase++ {
+		owner := &table{Name: "owner", Columns: []*column{{Name: "computed"}}, Triggers: []TriggerDescription{trigger}}
+		if err := owner.validateSystemCleanupFormats(); err != nil {
+			t.Fatalf("actual native cleanup owner rejected phase %d: %v", phase, err)
+		}
+		removals, ok := readSystemTriggerRemovals(trigger.Func)
+		if !ok || len(removals) != 1 || removals[0].schema != "source" || removals[0].name != "dependency" {
+			t.Fatal("closed cleanup changed its literal dependency")
+		}
+		if phase == 0 {
+			restorePlannerLifecycleTransaction(&trigger)
+		} else {
+			var restored TriggerDescription
+			if err := json.Unmarshal(marshalCatalogValue(trigger), &restored); err != nil {
+				t.Fatal(err)
+			}
+			trigger = restored
+		}
+	}
+}
+
+func TestStoredNativeCleanupRejectsForeignOrComputedTransactionArguments(t *testing.T) {
+	for _, argument := range []scm.Scmer{
+		scm.NewSymbol("session"), scm.NewString("tx"), scm.NewNthLocalVar(3),
+		scm.NewSlice([]scm.Scmer{scm.NewSymbol("quote"), scm.NewSymbol("tx")}),
+		scm.NewSlice([]scm.Scmer{scm.NewSymbol("newsession")}),
+	} {
+		call := scm.NewSlice([]scm.Scmer{scm.NewSymbol("droptrigger"), scm.NewString("source"), scm.NewString("dependency"), scm.NewBool(true), argument})
+		body := buildFKProc(scm.NewSlice([]scm.Scmer{scm.NewSymbol("begin"), call}))
+		if _, ok := readSystemTriggerRemovals(body); ok {
+			t.Fatal("closed cleanup admitted a foreign or computed transaction binding")
+		}
+	}
+	for _, parts := range [][]scm.Scmer{
+		{scm.NewSymbol("droptrigger"), scm.NewSymbol("source"), scm.NewString("dependency"), scm.NewBool(true), scm.NewSymbol("tx")},
+		{scm.NewSymbol("droptrigger"), scm.NewString("source"), scm.NewSymbol("dependency"), scm.NewBool(true), scm.NewSymbol("tx")},
+		{scm.NewSymbol("droptrigger"), scm.NewString("source"), scm.NewString("dependency"), scm.NewBool(false), scm.NewSymbol("tx")},
+		{scm.NewSymbol("droptrigger"), scm.NewString("source"), scm.NewString("dependency"), scm.NewBool(true), scm.NewSymbol("tx"), scm.NewNil()},
+	} {
+		body := buildFKProc(scm.NewSlice([]scm.Scmer{scm.NewSymbol("begin"), scm.NewSlice(parts)}))
+		if _, ok := readSystemTriggerRemovals(body); ok {
+			t.Fatal("closed cleanup admitted nonliteral effects or another call contract")
+		}
+	}
+}
