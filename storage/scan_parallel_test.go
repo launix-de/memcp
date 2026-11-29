@@ -1202,7 +1202,30 @@ func TestReserveIDsRestartContract(t *testing.T) {
 	if unused[0].Int() != 4 || unused[1].Int() != 5 {
 		t.Fatalf("unexpected unused block %v", unused)
 	}
-	crashed := reloadTableFromPersistence(t, "treserveidrestart", persistence)
+	// This restart will checkpoint schema, so install its genuine registered
+	// writer BEFORE loading. Earlier private allocator-WAL probes stay unchanged.
+	db := newDatabase()
+	db.Name, db.persistence, db.srState = "treserveidrestart", persistence, COLD
+	previous := databases.Set(db.Name, db)
+	defer func() {
+		databases.Set(db.Name, previous)
+		if previous != nil {
+			publishCatalogShards(db.Name, &previous.catalog.live)
+		}
+		db.closeTransactionLog()
+	}()
+	if previous != tbl.schema {
+		t.Fatal("checkpoint restart did not replace its exact original registered owner")
+	}
+	db.ensureLoaded()
+	crashed := db.GetTable("items")
+	if crashed == nil {
+		t.Fatal("checkpoint restart lost the original items table")
+	}
+	for _, shard := range crashed.ActiveShards() {
+		read := shard.GetRead(nil, false)
+		read.Release()
+	}
 	if atomic.LoadUint64(&crashed.Auto_increment) != 5 {
 		t.Fatal("accepted unused reservation was not retained by its independent WAL")
 	}
