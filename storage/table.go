@@ -758,6 +758,7 @@ type table struct {
 	cacheTriggerSources atomic.Pointer[cacheTriggerSource]
 	// Existing t.mu owns this runtime-only declaration admission count.
 	triggerDeclarationReaders uint64
+	triggerDeclarationWriter  *triggerDeclarationWriterLease
 	RuntimeOnly               bool `json:"-"` // physical workspace definition, not persistent schema
 	// Only a native global-cache constructor mints this immutable owner at
 	// directory publication. Private inputs and restored legacy declarations
@@ -4133,7 +4134,7 @@ func (t *table) CreateColumn(tx *TxContext, name string, typ string, typdimensio
 	if tx == nil {
 		var result bool
 		schemaAutocommit(func(current *TxContext) {
-			result = withSchemaStatement(current, []*database{t.schema}, func(binding *TxContext) bool {
+			result = withSchemaStatement(current, []*database{t.schema}, schemaMutationDefinitions, func(binding *TxContext) bool {
 				// Decide the native effect only after the original schema owner
 				// protects the actual header and physical retirement directory.
 				if nativeScalarAppendTarget(t) && !t.DroppedColumns[name] &&
@@ -4438,7 +4439,7 @@ func (t *table) dropColumnForMigration(tx *TxContext, name string, expectedInput
 		return result
 	}
 	if tx != nil && !t.RuntimeOnly && !tx.hasStatementUndo() {
-		return withSchemaStatement(tx, []*database{t.schema}, func(binding *TxContext) bool {
+		return withSchemaStatement(tx, []*database{t.schema}, schemaMutationDefinitions, func(binding *TxContext) bool {
 			return t.dropColumnForMigration(binding, name, expectedInput)
 		})
 	}

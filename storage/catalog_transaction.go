@@ -75,6 +75,11 @@ func (t *table) visibleIn(tx *TxContext, version uint64) bool {
 	if tx.ownsTableDrop(t) || t.droppedAt(version) {
 		return false
 	}
+	// Current ordinary CREATE is private to its actual schema Undo owner.
+	// Empty legacy CreatorTxID alone does not make that live constructor public.
+	if t.CreatorTxID == "" && t.creator.Load() != nil {
+		return tx.ownsSchemaCreatedTable(t)
+	}
 	if t.committedAt(version) {
 		return true
 	}
@@ -195,8 +200,12 @@ func (tx *transactionState) pendingCatalogKey() string {
 	return ""
 }
 func (tx *transactionState) ownsPendingTable(t *table) bool {
+	if tx == nil || t == nil || t.schema == nil {
+		return false
+	}
 	identity := tx.catalogIdentity.Load()
-	return identity != nil && tx.durableID() == t.CreatorTxID && identity.Decision == t.CatalogDecisionID && identity.Incarnation == t.CreatorIncarnation && identity.Namespace == t.CreatorNamespace && identity.Database == t.schema.Name
+	durable := tx.walTxID.Load()
+	return identity != nil && durable != nil && *durable == t.CreatorTxID && identity.Decision == t.CatalogDecisionID && identity.Incarnation == t.CreatorIncarnation && identity.Namespace == t.CreatorNamespace && identity.Database == t.schema.Name
 }
 
 func (tx *TxContext) catalogIntentTables() []*table {
@@ -207,5 +216,9 @@ func (tx *TxContext) catalogIntentTables() []*table {
 }
 
 func (tx *transactionState) ownsScopedTable(t *table) bool {
-	return t.ScopedSchema && tx.durableID() == t.CreatorTxID
+	if tx == nil || t == nil || !t.ScopedSchema {
+		return false
+	}
+	durable := tx.walTxID.Load()
+	return durable != nil && *durable == t.CreatorTxID
 }

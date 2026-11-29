@@ -367,7 +367,7 @@ func TestNativeGeneratedDecodeDestinationCannotKeepEventGrant(t *testing.T) {
 	source, target := cacheMutationFixture(t, false)
 	recipe := nativeGeneratedCacheRecipe(source, target, "destination", AfterUpdate, "value", func(target scm.Scmer) scm.Scmer { return scm.NewSlice([]scm.Scmer{scm.NewSymbol("begin"), target}) })
 	bound := generatedEventForTest(t, source, TriggerDescription{Name: recipe.name, Timing: recipe.timing, IsSystem: true, Priority: 100, Func: buildFKProc(recipe.body), nativeRecipe: recipe, cacheTarget: target, Acquire: target.acquireCacheUseForTrigger, Release: target.releaseCacheUse}, nil)
-	data := []byte(`{"name":"ordinary","timing":"AFTER UPDATE","func":null}`)
+	data := []byte(`{"name":"ordinary","timing":"after_update","func":null}`)
 	if err := json.Unmarshal(data, &bound); err != nil {
 		t.Fatal(err)
 	}

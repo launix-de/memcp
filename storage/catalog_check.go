@@ -30,7 +30,7 @@ func (tx *TxContext) stageCatalogCheck(t *table, definition *checkDeclaration) b
 	if tx == nil || tx.transactionState == nil {
 		panic("check declaration requires an active native transaction")
 	}
-	return schemaMutation(tx, []*table{t}, schemaMutationDefinitions, func(tx *TxContext) bool {
+	return schemaMutation(tx, []*table{t}, schemaMutationTriggerDefinitions, func(tx *TxContext) bool {
 		if t.RuntimeOnly || t.Ephemeral || t.ScopedSchema || t.mutationReadOnly {
 			panic("check declaration requires an ordinary writable table")
 		}
@@ -71,7 +71,7 @@ func (tx *TxContext) stageCatalogCheck(t *table, definition *checkDeclaration) b
 		func() {
 			t.mu.Lock()
 			defer t.mu.Unlock()
-			t.requireTriggerDeclarationMutationLocked()
+			t.requireTriggerDeclarationMutationLocked(tx)
 			validateForeignTriggerProgramsLocked(programs)
 			tx.noteStatementMutation(t)
 			t.Checks = append(append([]*checkDeclaration(nil), t.Checks...), definition)

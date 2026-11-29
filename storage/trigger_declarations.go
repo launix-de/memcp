@@ -7,6 +7,7 @@ package storage
 
 import "fmt"
 import "sync"
+import "errors"
 import "github.com/launix-de/memcp/scm"
 
 type systemTriggerRemoval struct{ schema, name string }
@@ -341,41 +342,168 @@ func readSystemTriggerRemovals(value scm.Scmer) ([]systemTriggerRemoval, bool) {
 	return removals, true
 }
 
+// This cold exclusion belongs to the actual original native transaction.
+// It grants no schema/MOSI/data authority and has no serialized representation.
+// Factory/decision lifetime is the existing transaction resource owner.
+type triggerDeclarationWriterLease struct {
+	table       *table
+	transaction *transactionState
+	publishing  uint64 // cold setup/body cohort, protected by table.mu
+	once        sync.Once
+}
+
+func (*triggerDeclarationWriterLease) MarshalJSON() ([]byte, error) {
+	return nil, errors.New("native trigger declaration writer is local and cannot be serialized")
+}
+
+func (lease *triggerDeclarationWriterLease) Close() error {
+	lease.once.Do(func() {
+		t := lease.table
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		if t.triggerDeclarationWriter != lease {
+			panic("native trigger declaration writer lost its endpoint")
+		}
+		t.triggerDeclarationWriter = nil
+	})
+	return nil
+}
+
+// Acquire before the definition writer. A retained reader, including one still
+// preparing its native definition proof, refuses without waiting for itself.
+func (tx *TxContext) claimTriggerDeclarationWriter(t *table) *triggerDeclarationWriterLease {
+	if tx == nil || tx.transactionState == nil || tx.State != TxActive || tx.decisionStarted || t == nil || t.schema == nil {
+		panic("trigger declaration writer requires its active original transaction and endpoint")
+	}
+	if t.RuntimeOnly || t.isEphemeralQueryTable() {
+		return nil // actual maintained cache lifetime is independent
+	}
+	key := fmt.Sprintf("native-trigger-declaration-writer:%p", t)
+	value := tx.getOrComputeResource(key, scm.NewFunc(func(...scm.Scmer) scm.Scmer {
+		lease := &triggerDeclarationWriterLease{table: t, transaction: tx.transactionState}
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		if GetDatabase(t.schema.Name) != t.schema || t.schema.tables.Get(t.Name) != t || t.retired.Load() {
+			panic("trigger declaration writer requires its current native endpoint")
+		}
+		if t.triggerDeclarationReaders != 0 || t.triggerDeclarationWriter != nil {
+			panic("native trigger declarations are in use; retry after the transaction finishes")
+		}
+		t.triggerDeclarationWriter = lease
+		return scm.NewAny(lease)
+	}))
+	lease, ok := value.Any().(*triggerDeclarationWriterLease)
+	if !ok || lease == nil {
+		panic("trigger declaration writer resource requires its actual native lease")
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if lease.table != t || lease.transaction != tx.transactionState || t.triggerDeclarationWriter != lease ||
+		GetDatabase(t.schema.Name) != t.schema || t.schema.tables.Get(t.Name) != t || t.retired.Load() {
+		panic("trigger declaration writer resource belongs to another native endpoint")
+	}
+	if t.triggerDeclarationReaders != 0 {
+		panic("native trigger declarations are in use; retry after the transaction finishes")
+	}
+	return lease
+}
+
+// The exclusion persists until decision; the active body is narrower. Its
+// own ready transaction may retain a descriptive snapshot BETWEEN declarations,
+// never while this cohort is preparing or publishing several endpoint headers.
+func (tx *TxContext) beginTriggerDeclarationPublication(tables []*table) func() {
+	var leases []*triggerDeclarationWriterLease
+	seen := make(map[*table]bool, len(tables))
+	for _, t := range tables {
+		if t != nil && !seen[t] {
+			seen[t] = true
+			if lease := tx.claimTriggerDeclarationWriter(t); lease != nil {
+				leases = append(leases, lease)
+			}
+		}
+	}
+	entered := 0
+	var once sync.Once
+	finish := func() {
+		once.Do(func() {
+			for i := entered - 1; i >= 0; i-- {
+				lease := leases[i]
+				lease.table.mu.Lock()
+				if lease.publishing == 0 {
+					lease.table.mu.Unlock()
+					panic("trigger declaration publication lost its setup reservation")
+				}
+				lease.publishing--
+				lease.table.mu.Unlock()
+			}
+		})
+	}
+	ready := false
+	defer func() {
+		if !ready {
+			finish()
+		}
+	}()
+	for _, lease := range leases {
+		t := lease.table
+		t.mu.Lock()
+		if t.triggerDeclarationWriter != lease || lease.transaction != tx.transactionState || t.triggerDeclarationReaders != 0 {
+			t.mu.Unlock()
+			panic("native trigger declarations are in use; retry after the transaction finishes")
+		}
+		lease.publishing++
+		entered++
+		t.mu.Unlock()
+	}
+	ready = true
+	return finish
+}
+
 // A declaration consumer retains definitions through the existing transaction
 // resource owner. No mutex is held while callbacks, rows or cache DDL execute.
 type triggerDeclarationLease struct {
-	table *table
-	rows  scm.Scmer
-	once  sync.Once
+	table       *table
+	transaction *transactionState
+	rows        scm.Scmer
+	closed      bool // protected by table.mu
+	once        sync.Once
 }
 
 func (lease *triggerDeclarationLease) Close() error {
 	lease.once.Do(func() {
 		lease.table.mu.Lock()
+		defer lease.table.mu.Unlock()
+		if lease.closed || lease.table.triggerDeclarationReaders == 0 {
+			panic("native trigger declaration reader lost its setup reservation")
+		}
 		lease.table.triggerDeclarationReaders--
-		lease.table.mu.Unlock()
+		lease.closed = true
 	})
 	return nil
 }
 
 // Callers hold t.mu. User-definition changes conflict before effects rather
 // than waiting: a trigger callback may itself request DDL on the same table.
-func (t *table) requireTriggerDeclarationMutationLocked() {
-	if t.triggerDeclarationReaders != 0 {
+func (t *table) requireTriggerDeclarationMutationLocked(transactions ...*TxContext) {
+	var original *transactionState
+	if len(transactions) != 0 && transactions[0] != nil {
+		original = transactions[0].transactionState
+	}
+	if t.triggerDeclarationReaders != 0 || t.triggerDeclarationWriter != nil && t.triggerDeclarationWriter.transaction != original {
 		panic("native trigger declarations are in use; retry after the transaction finishes")
 	}
 }
 
-func (t *table) requireUnleasedTriggerDeclarations() {
-	if t.triggerDeclarationsInUse() {
-		panic("native trigger declarations are in use; retry after the transaction finishes")
-	}
+func (t *table) requireUnleasedTriggerDeclarations(transactions ...*TxContext) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.requireTriggerDeclarationMutationLocked(transactions...)
 }
 
 func (t *table) triggerDeclarationsInUse() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.triggerDeclarationReaders != 0
+	return t.triggerDeclarationReaders != 0 || t.triggerDeclarationWriter != nil
 }
 
 // retainTriggerDeclarations returns metadata, never executable programs. The
@@ -385,18 +513,30 @@ func (t *table) retainTriggerDeclarations(tx *TxContext) scm.Scmer {
 	if tx == nil || tx.transactionState == nil {
 		panic("trigger declaration retention requires a native transaction")
 	}
+	if tx.State != TxActive {
+		panic("trigger declaration retention requires an active native transaction")
+	}
 	key := fmt.Sprintf("native-trigger-declarations:%p", t)
 	value := tx.getOrComputeResource(key, scm.NewFunc(func(...scm.Scmer) scm.Scmer {
 		return scm.NewAny(t.borrowTriggerDeclarations(tx))
 	}))
-	return value.Any().(*triggerDeclarationLease).rows
+	lease, ok := value.Any().(*triggerDeclarationLease)
+	if !ok || lease == nil {
+		panic("trigger declaration reader resource requires its actual native lease")
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if lease.table != t || lease.transaction != tx.transactionState || lease.closed || t.triggerDeclarationReaders == 0 {
+		panic("trigger declaration reader resource belongs to another native endpoint")
+	}
+	return lease.rows
 }
 
 // Ordinary producer admission borrows this SAME declaration counter only until
 // its producer/drain/undo returns. It does not install a transaction resource
 // that could block the caller's later, independent DDL statements.
 func (t *table) borrowTriggerDeclarations(tx *TxContext) *triggerDeclarationLease {
-	if tx.State != TxActive {
+	if tx == nil || tx.transactionState == nil || tx.State != TxActive {
 		panic("trigger declaration retention requires an active native transaction")
 	}
 	db := t.schema
@@ -406,16 +546,33 @@ func (t *table) borrowTriggerDeclarations(tx *TxContext) *triggerDeclarationLeas
 	if t.isEphemeralQueryTable() {
 		panic("planner-owned cache trigger declarations cannot be retained")
 	}
+	// Count setup before any definition wait. Writers reserve under this same
+	// table mutex before asking for a definition writer; neither can slip past.
+	ownWriter := tx.readySchemaLease(db) != nil
+	t.mu.Lock()
+	if writer := t.triggerDeclarationWriter; writer != nil && (writer.transaction != tx.transactionState || !ownWriter || writer.publishing != 0) {
+		t.mu.Unlock()
+		panic("native trigger declarations are in use; retry after the transaction finishes")
+	}
+	t.triggerDeclarationReaders++
+	t.mu.Unlock()
+	lease := &triggerDeclarationLease{table: t, transaction: tx.transactionState}
+	ready := false
+	defer func() {
+		if !ready {
+			_ = lease.Close()
+		}
+	}()
+	// Definition admission precedes both persistence and namespace locks.
+	// NativeIdentity retains the existing exact-generation/visibility proof.
+	t.NativeIdentity(tx)
 	db.persistenceLifecycle.RLock()
 	defer db.persistenceLifecycle.RUnlock()
 	db.schemalock.RLock()
 	defer db.schemalock.RUnlock()
-	if db.tables.Get(t.Name) != t {
+	if GetDatabase(db.Name) != db || db.tables.Get(t.Name) != t || t.retired.Load() {
 		panic("trigger declarations belong to a retired native relation")
 	}
-	// Reuse the native generation and visibility proof; legacy IDs remain
-	// absent instead of being allocated by a descriptive operation.
-	t.NativeIdentity(tx)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	rows := make([]scm.Scmer, 0, len(t.Triggers))
@@ -430,8 +587,9 @@ func (t *table) borrowTriggerDeclarations(tx *TxContext) *triggerDeclarationLeas
 			scm.NewString("hidden"), scm.NewBool(trigger.Hidden),
 		}))
 	}
-	t.triggerDeclarationReaders++
-	return &triggerDeclarationLease{table: t, rows: scm.NewSlice(rows)}
+	lease.rows = scm.NewSlice(rows)
+	ready = true
+	return lease
 }
 
 func initTriggerDeclarations(en *scm.Env) {
