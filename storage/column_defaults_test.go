@@ -510,7 +510,31 @@ func TestAddedNullableRetiredNameDoesNotRestoreOldValues(t *testing.T) {
 		t.Fatal(result)
 	}
 	tbl.DropColumn(nil, "reused", scm.NewNil())
-	reloaded := reloadTableFromPersistence(t, "taddednullablereused", persistence)
+	// This reload is about to perform real DDL. Use its actual registered
+	// native owner, rather than the read-only private reload helper.
+	db := newDatabase()
+	db.Name, db.persistence, db.srState = "taddednullablereused", persistence, COLD
+	previous := databases.Set(db.Name, db)
+	defer func() {
+		databases.Set(db.Name, previous)
+		if previous != nil {
+			publishCatalogShards(db.Name, &previous.catalog.live)
+		}
+		db.closeTransactionLog()
+	}()
+	if previous != tbl.schema {
+		t.Fatal("retired-name reload did not replace its exact original registered owner")
+	}
+	db.ensureLoaded()
+	reloaded := db.GetTable("items")
+	if reloaded == nil {
+		t.Fatal("retired-name reload lost the original items table")
+	}
+	// Preserve the original reload helper's explicit physical reads.
+	for _, shard := range reloaded.ActiveShards() {
+		release := shard.GetRead(nil, false)
+		release.Release()
+	}
 	reloaded.CreateColumn(nil, "reused", "INT", nil, nil)
 	assertInitializedColumn(t, reloaded, "reused", scm.NewNil(), 2)
 	assertInitializedColumn(t, reloadTableFromPersistence(t, "taddednullablereused", persistence), "reused", scm.NewNil(), 2)
