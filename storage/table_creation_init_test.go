@@ -144,7 +144,7 @@ func TestCreateTableAmbiguousNameReleasesSchemaOwnership(t *testing.T) {
 				t.Fatal("ambiguous CREATE retained database schema ownership")
 			}
 			db.schemalock.Unlock()
-			if failure != "ambiguous table name: FOO" {
+			if nativeFailureOriginalValue(failure) != "ambiguous table name: FOO" {
 				t.Fatalf("CREATE failure = %v, want the original ambiguity error", failure)
 			}
 			if db.tables.Get("Foo") != first || db.tables.Get("foo") != second || db.tables.Get("FOO") != nil {
