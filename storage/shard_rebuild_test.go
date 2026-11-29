@@ -843,7 +843,7 @@ func TestRegisteredCreateTableTriggerRunsOnCreate(t *testing.T) {
 			scm.NewSymbol("table"),
 			scm.NewString("tcreatetabletrigger"), scm.NewBool(false),
 			scm.NewString(".hook"), scm.NewBool(false),
-			scm.NewNil()}),
+			scm.NewSymbol("tx")}),
 		scm.NewSlice([]scm.Scmer{scm.NewSymbol("list"), scm.NewString("id")}),
 		scm.NewSlice([]scm.Scmer{
 			scm.NewSymbol("list"),
@@ -856,6 +856,8 @@ func TestRegisteredCreateTableTriggerRunsOnCreate(t *testing.T) {
 			En:     &scm.Globalenv,
 		}),
 		scm.NewBool(true),
+		scm.NewNil(),
+		scm.NewSymbol("tx"),
 	}))
 	callBuiltin(t, "createcreatetabletrigger",
 		scm.NewString("tcreatetabletrigger"),
