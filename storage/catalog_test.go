@@ -1660,7 +1660,7 @@ func TestSchemaProjectionFollowsOriginalTransaction(t *testing.T) {
 					if !tbl.CreateColumn(tx, "added", "INT", nil, []scm.Scmer{scm.NewString("default"), scm.NewInt(7)}) {
 						t.Fatal("ADD did not create the original transaction's definition")
 					}
-					_, own := catalogShardRecords(tx, tbl.ActiveShards()[0], []string{"id", "payload", "added"}, nil)
+					own := ordinaryNativeResultRows(tbl, tx, []string{"id", "payload", "added"})
 					wantOwn := [][]scm.Scmer{{scm.NewInt(1), scm.NewString("row-00000001"), scm.NewInt(7)}, {scm.NewInt(2), scm.NewString("prior-dml"), scm.NewInt(7)}}
 					if !reflect.DeepEqual(own, wantOwn) {
 						t.Fatalf("data did not use its effective definition: %v", own)
@@ -1705,7 +1705,7 @@ func TestSchemaProjectionFollowsOriginalTransaction(t *testing.T) {
 					if width == 3 {
 						columns = append(columns, "added")
 					}
-					_, recovered := catalogShardRecords(nil, restored.ActiveShards()[0], columns, nil)
+					recovered := ordinaryNativeResultRows(restored, nil, columns)
 					want := make([][]scm.Scmer, count)
 					for i := range want {
 						want[i] = wantOwn[i][:width]
@@ -1751,11 +1751,7 @@ func TestSchemaTransactionSurvivesPhysicalShardGrowth(t *testing.T) {
 					columns, want = append(columns, "added"), 4
 				}
 				check := func(current *table) {
-					var rows [][]scm.Scmer
-					for _, shard := range current.ActiveShards() {
-						_, part := catalogShardRecords(nil, shard, columns, nil)
-						rows = append(rows, part...)
-					}
+					rows := ordinaryNativeResultRows(current, nil, columns)
 					sort.Slice(rows, func(i, j int) bool { return scm.ToInt(rows[i][0]) < scm.ToInt(rows[j][0]) })
 					if len(rows) != want || len(current.Columns) != len(columns) {
 						t.Fatalf("growth lost the accepted transaction: rows=%v columns=%v", rows, current.Columns)
@@ -2433,6 +2429,10 @@ func TestCatalogNamespaceDurabilityPrecedesTenantRoot(t *testing.T) {
 	}
 	home.persistence = barrier
 	defer func() { home.persistence = physical }()
+	priorRetired := make(map[string]bool, len(tbl.DroppedColumns))
+	for name := range tbl.DroppedColumns {
+		priorRetired[name] = true
+	}
 	func() {
 		defer func() {
 			if got := nativeFailureOriginalValue(recover()); got != failure {
@@ -2451,6 +2451,18 @@ func TestCatalogNamespaceDurabilityPrecedesTenantRoot(t *testing.T) {
 	if len(rejected) != 2 {
 		t.Fatal("failed namespace admission retained the rejected catalog declaration")
 	}
+	abandoned := ""
+	for name := range tbl.DroppedColumns {
+		if !priorRetired[name] {
+			if abandoned != "" {
+				t.Fatal("one refused ADD retired multiple physical names")
+			}
+			abandoned = name
+		}
+	}
+	if abandoned == "" {
+		t.Fatal("failed ADD did not retain its abandoned physical identity")
+	}
 	barrier.before = func() {
 		if counting.calls.Load() != 0 {
 			t.Error("retry published its root before syncing the system namespace")
@@ -2462,13 +2474,30 @@ func TestCatalogNamespaceDurabilityPrecedesTenantRoot(t *testing.T) {
 	if barrier.calls != 3 || counting.calls.Load() != 1 {
 		t.Fatalf("retry did not durably order the native namespace before its tenant root: barriers=%d roots=%d", barrier.calls, counting.calls.Load())
 	}
+	acceptedStorage := ""
+	for _, column := range tbl.Columns {
+		if column.displayName() == "after_barrier" {
+			if acceptedStorage != "" || column.Name == abandoned || tbl.DroppedColumns[column.Name] {
+				t.Fatal("retry reused an abandoned physical identity or duplicated its logical column")
+			}
+			acceptedStorage = column.Name
+		}
+	}
+	if acceptedStorage == "" || !tbl.DroppedColumns[abandoned] {
+		t.Fatal("retry lost its fresh logical/physical identity or abandoned tombstone")
+	}
 	var accepted database
 	if err := json.Unmarshal(engine.ReadSchema(), &accepted); err != nil {
 		t.Fatal(err)
 	}
 	found := false
 	for _, column := range accepted.tables.Get(tbl.Name).Columns {
-		found = found || column.Name == "after_barrier"
+		if column.displayName() == "after_barrier" {
+			if found || column.Name != acceptedStorage || column.Name == abandoned {
+				t.Fatal("durable retry did not preserve its exact fresh physical identity")
+			}
+			found = true
+		}
 	}
 	if !found {
 		t.Fatal("retry omitted the accepted native column declaration")

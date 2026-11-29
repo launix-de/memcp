@@ -90,13 +90,28 @@ func TestColumnAppendRetirementUsesSurvivingJointProgram(t *testing.T) {
 // Current declarations share the original schema/data journal. A refused name
 // collision leaves its earlier rename/drop/append prefix intact; a supported
 // DROP and its savepoint rewind preserve that complete prefix and its rows.
+// Ordinary result assertions use the actual native reader. The catalog row
+// codec deliberately reads physical cells and is not a user-row projection.
+func ordinaryNativeResultRows(target *table, tx *TxContext, columns []string) [][]scm.Scmer {
+	merge := scm.NewFunc(func(a ...scm.Scmer) scm.Scmer {
+		return scm.NewSlice(append(append([]scm.Scmer(nil), a[0].Slice()...), a[1].Slice()...))
+	})
+	result := target.scan(tx, newScanAccessSchema(scanAccessConsumerScan, nil, -1), nil, nil,
+		scm.NewFunc(func(...scm.Scmer) scm.Scmer { return scm.NewBool(true) }), columns,
+		scm.NewFunc(func(a ...scm.Scmer) scm.Scmer {
+			row := scm.NewSlice(append([]scm.Scmer(nil), a[1:]...))
+			return scm.NewSlice(append(append([]scm.Scmer(nil), a[0].Slice()...), row))
+		}), scm.NewSlice(nil), merge, false)
+	var rows [][]scm.Scmer
+	for _, row := range result.Slice() {
+		rows = append(rows, row.Slice())
+	}
+	return rows
+}
+
 func assertSchemaCompositionRows(t *testing.T, target *table, tx *TxContext, columns []string, want [][]scm.Scmer) {
 	t.Helper()
-	var actual [][]scm.Scmer
-	for _, shard := range target.ActiveShards() {
-		_, rows := catalogShardRecords(tx, shard, columns, nil)
-		actual = append(actual, rows...)
-	}
+	actual := ordinaryNativeResultRows(target, tx, columns)
 	sort.Slice(actual, func(i, j int) bool { return actual[i][0].Int() < actual[j][0].Int() })
 	if len(actual) != len(want) {
 		t.Fatalf("complete original-T rows = %v, want %v", actual, want)
