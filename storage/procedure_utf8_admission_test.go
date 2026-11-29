@@ -94,7 +94,8 @@ func TestSourceUTF8RejectsCreateAndReplaceBeforeCompilerOrSchemaAdmission(t *tes
 							dialect = language + invalid
 						}
 						beforeCalls, beforeCount := calls.Load(), len(db.procedures.GetAll())
-						boundary, depth := 0, 0
+						boundary := 0
+						var depth uint32
 						if tx != nil {
 							boundary, depth = tx.schemaBoundary(), tx.Depth
 						}
