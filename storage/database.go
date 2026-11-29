@@ -1701,15 +1701,14 @@ func restorePlannerLifecycleTransaction(trigger *TriggerDescription) {
 // the database is unpublished; do not reinterpret obsolete native addresses.
 func rebuildORCSelfTriggersAfterLoad(db *database) {
 	for _, t := range db.tables.GetAll() {
-		kept := t.Triggers[:0]
-		for _, trigger := range t.Triggers {
-			if !trigger.IsSystem || !strings.HasPrefix(trigger.Name, ".orc:") {
-				kept = append(kept, trigger)
+		for i := range t.Triggers {
+			trigger := &t.Triggers[i]
+			if trigger.IsSystem && strings.HasPrefix(trigger.Name, ".orc:") && trigger.nativeRecipe == nil && !t.decodeNativeORCSelfRecipe(trigger) {
+				panic("unsupported persisted native ORC self declaration")
 			}
 		}
-		t.Triggers = kept
 		for _, column := range t.Columns {
-			if len(column.OrcSortCols) != 0 {
+			if !column.OrcMapReduceFn.IsNil() {
 				t.registerORCSelfTriggers(column.Name)
 			}
 		}

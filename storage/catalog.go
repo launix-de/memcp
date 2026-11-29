@@ -483,7 +483,7 @@ func catalogRowsFromTable(t *table, transactions ...*TxContext) (rows catalogRow
 		}
 	}
 	for _, trigger := range definition.Triggers {
-		if trigger.cacheTarget != nil || trigger.Acquire != nil || restoredTriggerRequiresRuntimeTarget(trigger.Name) {
+		if trigger.cacheTarget != nil || trigger.Acquire != nil || restoredTriggerRequiresRuntimeTarget(trigger.Name) || trigger.nativeRecipe.runtimeOnly() {
 			continue
 		}
 		// Trigger persistence chooses source or compiled code and restores its
