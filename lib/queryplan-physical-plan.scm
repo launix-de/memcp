@@ -6190,10 +6190,26 @@ result. Nonliteral selectors and runtime parameter rows keep their own owner. */
 				(reduce arguments (lambda (independent value)
 					(and independent (scan_source_invocation_argument? value))) true))
 			_ true))))
+/* Only classify immutable constructor syntax here. The native TABLE owner
+still validates version, UUID, incarnation and visibility under the original Tx.
+Addressed user sources use the existing lazy invocation binder, not an eager
+handle definition: a source which no scan enters remains unresolved. Cache
+addresses retain their original preparation ordering and are never admitted by
+this new arm. Legacy string constructors keep their existing binder contract. */
+(define invocation_literal_table_argument? (lambda (argument)
+	(if (string? argument) true
+		(match argument
+			((symbol quote) address)
+			(and (list? address) (equal? (count address) 4)
+				(reduce address (lambda (literal field) (and literal (string? field))) true)
+				(equal? (car address) "native-table-v1")
+				(not (equal? (substr (nth address 3) 0 1) ".")))
+			_ false))))
+
 (define invocation_scan_source? (lambda (expr)
 	(match expr
 		((symbol table) database database_ic name name_ic tx)
-		(and (string? database) (string? name)
+		(and (string? database) (invocation_literal_table_argument? name)
 			(or (expression_equal? database_ic true) (expression_equal? database_ic false))
 			(or (expression_equal? name_ic true) (expression_equal? name_ic false))
 			(expression_equal? tx (physical_query_tx_symbol)))
