@@ -1081,6 +1081,25 @@ func TestCatalogCleanupRetainsPinnedGeneration(t *testing.T) {
 			topology.releaseOperation()
 		}
 	}()
+	// Finite setup/lifetime witness only: never read or log column values,
+	// names or UUIDs, and do not replace any original retention assertion.
+	witness := func(phase string) {
+		column := old.home().persistence.ReadColumn(old.uuid.String(), "schema_name")
+		missing, known := column.(interface{ Missing() bool })
+		present := known && !missing.Missing()
+		column.Close()
+		contains := false
+		for _, shard := range topology.shards {
+			contains = contains || shard == old
+		}
+		db.catalogMu.Lock()
+		committed := db.catalog.committed[catalogColumns] == old
+		db.catalogMu.Unlock()
+		_, retiring := retiringCatalogGenerations.Load(old.uuid.String())
+		t.Logf("CATALOG_PIN_WITNESS_V1 phase=%s file_known=%t file_present=%t topology_contains_old=%t generation_matches_pin=%t committed_is_old=%t already_retiring=%t",
+			phase, known, present, contains, old.generation.Load() == topology, committed, retiring)
+	}
+	witness("before-other")
 	CreateDatabase("catalog-generation-other", false)
 	defer DropDatabase("catalog-generation-other", true)
 	tbl.CreateColumn(nil, "later", "INT", nil, nil)
@@ -1088,7 +1107,9 @@ func TestCatalogCleanupRetainsPinnedGeneration(t *testing.T) {
 	if db.catalog.live[catalogColumns].uuid == old.uuid {
 		t.Fatal("DDL did not publish a new queryable catalog generation")
 	}
+	witness("after-save")
 	CleanDatabase(catalogBackendDatabase())
+	witness("after-clean")
 	reader := old.home().persistence.ReadColumn(old.uuid.String(), "schema_name")
 	if missing, ok := reader.(interface{ Missing() bool }); ok && missing.Missing() {
 		t.Fatal("cleanup removed a catalog file before its reader drained")
