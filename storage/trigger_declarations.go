@@ -8,6 +8,7 @@ package storage
 import "fmt"
 import "sync"
 import "errors"
+import "unsafe"
 import "github.com/launix-de/memcp/scm"
 
 type systemTriggerRemoval struct{ schema, name string }
@@ -465,19 +466,64 @@ type triggerDeclarationLease struct {
 	table       *table
 	transaction *transactionState
 	rows        scm.Scmer
-	closed      bool // protected by table.mu
+	namespace   *databaseLocalDeclarationLease // same resource; protected by table.mu
+	memoryBytes uint                           // immutable retained payload charge
+	closed      bool                           // protected by table.mu
 	once        sync.Once
+}
+
+// Header-only schema admission belongs to this SAME counted original resource.
+// This setup check never runs under schemas.mu or a retained table row lock.
+func (lease *triggerDeclarationLease) requireSchemaRead(tx *TxContext, db *database) {
+	if lease == nil || lease.table == nil || db == nil || lease.table.schema != db ||
+		tx == nil || tx.transactionState == nil || tx.State != TxActive ||
+		lease.transaction != tx.transactionState || tx.remoteObject != nil ||
+		tx.remoteInvocation || tx.coordinator != nil || activeReplication(db) != nil || sharedClusterDatabase(db.Name) {
+		panic("native header read requires its actual local original borrower")
+	}
+	switch tx.Mode {
+	case TxCursorStability, TxACID:
+	default:
+		panic("unsupported native header read isolation")
+	}
+	if ctx := scanQueryContext(tx, nil); ctx != nil && ctx.Err() != nil {
+		panic(ctx.Err())
+	}
+	t := lease.table
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	// The fixed synthetic catalog has no directory entry, backend or mode role.
+	// Preserve its existing exact-singleton authority; a same-name clone is not it.
+	namespaceValid := db == systemSchemaDB && lease.namespace == nil
+	if lease.namespace != nil {
+		namespaceValid = db != systemSchemaDB && lease.namespace.db == db && !lease.namespace.maintenance
+	}
+	if lease.closed || !namespaceValid || t.triggerDeclarationReaders == 0 || t.isEphemeralQueryTable() ||
+		GetDatabase(db.Name) != db || db.tables.Get(t.Name) != t || t.retired.Load() {
+		panic("native header read lost its counted current endpoint")
+	}
 }
 
 func (lease *triggerDeclarationLease) Close() error {
 	lease.once.Do(func() {
-		lease.table.mu.Lock()
-		defer lease.table.mu.Unlock()
-		if lease.closed || lease.table.triggerDeclarationReaders == 0 {
+		t := lease.table
+		t.mu.Lock()
+		if lease.closed || t.triggerDeclarationReaders == 0 {
+			t.mu.Unlock()
 			panic("native trigger declaration reader lost its setup reservation")
 		}
-		lease.table.triggerDeclarationReaders--
+		t.triggerDeclarationReaders--
 		lease.closed = true
+		namespace, bytes := lease.namespace, lease.memoryBytes
+		lease.namespace, lease.memoryBytes = nil, 0
+		lease.rows = scm.NewNil()
+		t.mu.Unlock()
+		// Keep namespace/mode maintenance excluded through endpoint release.
+		// Neither namespace admission nor its Close runs under the table mutex.
+		if namespace != nil {
+			_ = namespace.Close()
+		}
+		t.schema.adjustMetadataMemory(bytes, 0)
 	})
 	return nil
 }
@@ -546,6 +592,20 @@ func (t *table) borrowTriggerDeclarations(tx *TxContext) *triggerDeclarationLeas
 	if t.isEphemeralQueryTable() {
 		panic("planner-owned cache trigger declarations cannot be retained")
 	}
+	if tx.remoteObject != nil || tx.remoteInvocation || tx.coordinator != nil {
+		panic("native header read requires its actual local original borrower")
+	}
+	switch tx.Mode {
+	case TxCursorStability, TxACID:
+	default:
+		panic("unsupported native header read isolation")
+	}
+	if ctx := scanQueryContext(tx, nil); ctx != nil && ctx.Err() != nil {
+		panic(ctx.Err())
+	}
+	// Match the common identity refusal before namespace acquisition. This
+	// checks an actual current endpoint, without granting definition authority.
+	t.requireVisibleNativeIdentity(tx)
 	// Count setup before any definition wait. Writers reserve under this same
 	// table mutex before asking for a definition writer; neither can slip past.
 	ownWriter := tx.readySchemaLease(db) != nil
@@ -563,13 +623,24 @@ func (t *table) borrowTriggerDeclarations(tx *TxContext) *triggerDeclarationLeas
 			_ = lease.Close()
 		}
 	}()
-	// Definition admission precedes both persistence and namespace locks.
-	// NativeIdentity retains the existing exact-generation/visibility proof.
-	t.NativeIdentity(tx)
+	// Retain the existing local namespace/mode owner, independently of the
+	// narrower per-table header exclusion. No table mutex spans admission.
+	var namespace *databaseLocalDeclarationLease
+	if db != systemSchemaDB {
+		namespace = db.admitLocalCatalog(false)
+		t.mu.Lock()
+		lease.namespace = namespace
+		t.mu.Unlock()
+	}
+	// The common schema owner reattests the actual receipt and exact generation.
+	t.NativeIdentity(tx, schemaReadNativeHeaders, lease)
 	db.persistenceLifecycle.RLock()
 	defer db.persistenceLifecycle.RUnlock()
 	db.schemalock.RLock()
 	defer db.schemalock.RUnlock()
+	// A cancellation/current-owner change during either existing snapshot
+	// lock wait cannot expose a completed metadata packet afterward.
+	lease.requireSchemaRead(tx, db)
 	if GetDatabase(db.Name) != db || db.tables.Get(t.Name) != t || t.retired.Load() {
 		panic("trigger declarations belong to a retired native relation")
 	}
@@ -588,6 +659,13 @@ func (t *table) borrowTriggerDeclarations(tx *TxContext) *triggerDeclarationLeas
 		}))
 	}
 	lease.rows = scm.NewSlice(rows)
+	// Charge only this resource's immutable owned payload, once at publication.
+	// Shared database/transaction/table graphs remain with their actual owners.
+	lease.memoryBytes = uint(unsafe.Sizeof(*lease)) + scm.ComputeSize(lease.rows) - uint(unsafe.Sizeof(lease.rows))
+	if namespace != nil {
+		lease.memoryBytes += uint(unsafe.Sizeof(*namespace))
+	}
+	db.adjustMetadataMemory(0, lease.memoryBytes)
 	ready = true
 	return lease
 }

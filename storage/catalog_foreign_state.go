@@ -41,7 +41,7 @@ func (tx *TxContext) stageConstraintState(child *table, names []string, all, ena
 	if tx == nil || tx.State != TxActive || tx.decisionStarted || validate && !enabled {
 		panic("invalid native constraint state request")
 	}
-	tx.readSchema(child.schema)
+	tx.readSchema(child.schema, schemaReadDefinitions, nil)
 	resolved := constraintStateNames(child.declarationMetadataForTx(tx, nil), names, all)
 	type target struct {
 		before, after foreignKey
@@ -85,7 +85,7 @@ func (tx *TxContext) stageConstraintState(child *table, names []string, all, ena
 			checkNames = append(checkNames, name)
 		}
 	}
-	return schemaMutation(tx, endpoints, schemaMutationTriggerDefinitions, func(tx *TxContext) bool {
+	return schemaMutation(tx, endpoints, schemaMutationSystemPrograms, func(tx *TxContext) bool {
 		db := child.schema
 		for _, endpoint := range endpoints {
 			tx.requireDeclarationEndpoint(endpoint, maintenanceAlter)
@@ -111,7 +111,7 @@ func (tx *TxContext) stageConstraintState(child *table, names []string, all, ena
 			func() {
 				endpoint.mu.Lock()
 				defer endpoint.mu.Unlock()
-				endpoint.requireTriggerDeclarationMutationLocked(tx)
+				tx.requireSchemaSystemProgramMutation(endpoint)
 				for _, old := range oldPrograms {
 					if old.table != endpoint {
 						continue

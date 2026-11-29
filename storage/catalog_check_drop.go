@@ -41,7 +41,7 @@ func (tx *TxContext) dropCatalogCheck(t *table, name string) bool {
 	if !checkMetadataContains(t.declarationMetadataForTx(tx, nil), name) {
 		return false
 	}
-	return schemaMutation(tx, []*table{t}, schemaMutationTriggerDefinitions, func(tx *TxContext) bool {
+	return schemaMutation(tx, []*table{t}, schemaMutationSystemPrograms, func(tx *TxContext) bool {
 		tx.requireDeclarationEndpoint(t, maintenanceAlter)
 		db := t.schema
 		access := db.GetWrite(tx)
@@ -75,7 +75,7 @@ func (tx *TxContext) dropCatalogCheck(t *table, name string) bool {
 		func() {
 			t.mu.Lock()
 			defer t.mu.Unlock()
-			t.requireTriggerDeclarationMutationLocked(tx)
+			tx.requireSchemaSystemProgramMutation(t)
 			state, pending := states[definition]
 			t.validateSchemaCheckHeadersLocked(definition, !pending || state.enabled)
 			headers := make([]TriggerDescription, 0, len(t.Triggers))

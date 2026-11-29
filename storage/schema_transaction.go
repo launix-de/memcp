@@ -121,7 +121,7 @@ type schemaLease struct {
 	dirty           bool
 	previousPending bool
 	reader          atomic.Pointer[mosi.ReadLease]
-	readLocked      bool
+	readLocked      atomic.Bool
 }
 
 type transactionSchemas struct {
@@ -197,12 +197,12 @@ func (tx *TxContext) schemaResetStatement(endpoints []*table) *nativeMutationOpe
 // and existing initialized-column producers retain their actual checked owner.
 // The closure must finish every constructor before runProducer drains/undoes.
 func withSchemaStatement[T any](tx *TxContext, databases []*database, effect schemaMutationEffect, body func(*TxContext) T) T {
-	if effect != schemaMutationDefinitions && effect != schemaMutationScalarAppend && effect != schemaMutationTriggerDefinitions {
+	if effect != schemaMutationDefinitions && effect != schemaMutationScalarAppend && effect != schemaMutationTriggerDefinitions && effect != schemaMutationSystemPrograms {
 		panic("unsupported native schema statement effect")
 	}
-	// Only trigger setup registers the existing producer before a definition
-	// writer wait. Unrelated declarations retain their original order.
-	earlyProducer := effect == schemaMutationTriggerDefinitions && !tx.hasStatementUndo()
+	// User headers and native system programs register the SAME producer
+	// before a definition-writer wait; unrelated declarations keep their order.
+	earlyProducer := (effect == schemaMutationTriggerDefinitions || effect == schemaMutationSystemPrograms) && !tx.hasStatementUndo()
 	var lease *schemaLease
 	if !earlyProducer {
 		for _, db := range databases {
@@ -252,10 +252,11 @@ const (
 	schemaMutationDefinitions schemaMutationEffect = iota
 	schemaMutationScalarAppend
 	schemaMutationTriggerDefinitions
+	schemaMutationSystemPrograms
 )
 
 func schemaMutation[T any](tx *TxContext, tables []*table, effect schemaMutationEffect, body func(*TxContext) T) T {
-	if effect != schemaMutationDefinitions && effect != schemaMutationScalarAppend && effect != schemaMutationTriggerDefinitions {
+	if effect != schemaMutationDefinitions && effect != schemaMutationScalarAppend && effect != schemaMutationTriggerDefinitions && effect != schemaMutationSystemPrograms {
 		panic("unsupported native schema mutation effect")
 	}
 	if tx == nil {
@@ -312,54 +313,134 @@ func schemaMutation[T any](tx *TxContext, tables []*table, effect schemaMutation
 			}
 		}
 	}
+	if tx != nil && effect == schemaMutationSystemPrograms {
+		for _, endpoint := range tables {
+			if endpoint != nil && !endpoint.RuntimeOnly {
+				tx.requireSchemaSystemProgramMutation(endpoint)
+			}
+		}
+	}
 	return body(tx)
 }
 
-func (tx *TxContext) readSchema(db *database) {
+// This setup-only purpose selects the SAME existing native schema lease.
+// It is not a public/native data capability. NativeHeaders additionally needs
+// the actual counted original trigger metadata lease at the call boundary.
+type schemaReadPurpose uint8
+
+const (
+	schemaReadDefinitions schemaReadPurpose = iota
+	schemaReadNativeHeaders
+)
+
+func validateSchemaReadPurpose(tx *TxContext, db *database, purpose schemaReadPurpose, headerLease *triggerDeclarationLease) {
+	switch purpose {
+	case schemaReadDefinitions:
+		if headerLease != nil {
+			panic("definition read cannot borrow a header receipt")
+		}
+	case schemaReadNativeHeaders:
+		if headerLease == nil {
+			panic("native header read requires its actual counted lease")
+		}
+		headerLease.requireSchemaRead(tx, db)
+	default:
+		panic("unsupported native schema read purpose")
+	}
+}
+
+func (tx *TxContext) readSchema(db *database, purpose schemaReadPurpose, headerLease *triggerDeclarationLease) {
+	validateSchemaReadPurpose(tx, db, purpose, headerLease)
+	admitted := false
+	defer func() {
+		if admitted {
+			validateSchemaReadPurpose(tx, db, purpose, headerLease)
+		}
+	}()
 	if tx == nil || tx.State != TxActive || db == nil || db == systemSchemaDB {
 		return
 	}
+	// Serializable header consumers retain existing full definition exclusion;
+	// this purpose creates no replacement serializable metadata witness.
+	needsDefinitions := purpose == schemaReadDefinitions
+	if purpose == schemaReadNativeHeaders {
+		switch tx.Mode {
+		case TxCursorStability, TxACID:
+		default:
+			panic("unsupported native header read isolation")
+		}
+		if tx.serializable.Load() != nil {
+			needsDefinitions = true
+		}
+	}
+	if purpose == schemaReadNativeHeaders {
+		if err := scanQueryContext(tx, context.Background()).Err(); err != nil {
+			panic(err)
+		}
+	}
 	scope := &tx.schemas
-	if leases := scope.leases.Load(); leases != nil && (*leases)[db] != nil {
-		tx.refreshSchemaAuthority((*leases)[db])
-		return
+	if leases := scope.leases.Load(); leases != nil {
+		if lease := (*leases)[db]; lease != nil &&
+			(lease.write || !needsDefinitions || lease.readLocked.Load()) {
+			tx.refreshSchemaAuthority(lease)
+			admitted = true
+			return
+		}
 	}
 	scope.mu.Lock()
 	defer scope.mu.Unlock()
 	previous := scope.leases.Load()
-	if previous != nil && (*previous)[db] != nil {
+	var lease *schemaLease
+	if previous != nil {
+		lease = (*previous)[db]
+	}
+	if lease != nil && (lease.write || !needsDefinitions || lease.readLocked.Load()) {
+		admitted = true
 		return
 	}
 	writer := false
 	if previous != nil {
-		for _, lease := range *previous {
-			writer = writer || lease.write
+		for _, held := range *previous {
+			writer = writer || held.write
 		}
 	}
+	// An earlier metadata lease retains its actual namespace authority while a
+	// different writer may own definitions. Do not wait for its definition mutex
+	// during upgrade: use the same checked retry contract as mixed writers.
+	checkedDefinition := writer || lease != nil
+	upgradingMetadata := lease != nil && !lease.write && !lease.readLocked.Load()
+	if upgradingMetadata && GetDatabase(db.Name) != db {
+		panic("native schema read belongs to a replaced database")
+	}
 	var reader *mosi.ReadLease
+	if lease != nil {
+		reader = lease.reader.Load()
+	}
+	definitionLocked := false
 	for {
 		if r := activeReplication(db); writer && r != nil && validReplicaDatabase(db.Name) && !r.resourceCell(mosiResource{Database: db.Name}).ownstate.ReadReady() {
 			panic("schema access conflicts with another schema transaction; retry transaction")
 		}
 		db.readAuthority(tx)
-		// A queued DDL has not changed the definitions. Readers must still
-		// join existing transactions: one session can need another session's
-		// read before it releases the final lease awaited by that DDL.
-		// definitionMu excludes readers once publication actually owns it;
-		// definitionAdmission serializes only competing writer upgrades.
-		if writer {
-			if !db.definitionMu.TryRLock() {
-				panic("schema access conflicts with another schema transaction; retry transaction")
+		if needsDefinitions {
+			if checkedDefinition {
+				if !db.definitionMu.TryRLock() {
+					panic("schema access conflicts with another schema transaction; retry transaction")
+				}
+			} else {
+				db.definitionMu.RLock()
 			}
-		} else {
-			db.definitionMu.RLock()
+			definitionLocked = true
 		}
-		if r := activeReplication(db); tx.coordinator == nil && r != nil && validReplicaDatabase(db.Name) {
+		if r := activeReplication(db); reader == nil && tx.coordinator == nil && r != nil && validReplicaDatabase(db.Name) {
 			var wait <-chan struct{}
 			reader, wait = r.resourceCell(mosiResource{Database: db.Name}).ownstate.TryRetainRead()
 			if reader == nil {
-				db.definitionMu.RUnlock()
-				if writer {
+				if definitionLocked {
+					db.definitionMu.RUnlock()
+					definitionLocked = false
+				}
+				if checkedDefinition {
 					panic("schema access conflicts with a pending handover; retry transaction")
 				}
 				if wait != nil {
@@ -373,16 +454,36 @@ func (tx *TxContext) readSchema(db *database) {
 				continue
 			}
 		}
+		if upgradingMetadata && GetDatabase(db.Name) != db {
+			if definitionLocked {
+				db.definitionMu.RUnlock()
+			}
+			// A newly acquired MOSI read is not yet attached to the real lease.
+			if lease.reader.Load() != reader {
+				reader.Release()
+			}
+			panic("native schema read belongs to a replaced database")
+		}
 		break
+	}
+	if lease != nil {
+		// Keep the actual lease object: an upgrade must not strand a concurrent
+		// same-T authority refresh on a replaced, unowned reader container.
+		lease.reader.Store(reader)
+		lease.readLocked.Store(definitionLocked)
+		admitted = true
+		return
 	}
 	next := make(map[*database]*schemaLease)
 	if previous != nil {
 		maps.Copy(next, *previous)
 	}
-	lease := &schemaLease{db: db, readLocked: true}
+	lease = &schemaLease{db: db}
 	lease.reader.Store(reader)
+	lease.readLocked.Store(definitionLocked)
 	next[db] = lease
 	scope.leases.Store(&next)
+	admitted = true
 }
 
 // A parked transaction retains its local definition, not MOSI authority over
@@ -470,7 +571,7 @@ func (tx *TxContext) releaseRemoteSchemaReads() {
 	}
 	if leases := tx.schemas.leases.Swap(nil); leases != nil {
 		for _, lease := range *leases {
-			if lease.readLocked {
+			if lease.readLocked.Swap(false) {
 				lease.db.definitionMu.RUnlock()
 			}
 			lease.reader.Swap(nil).Release()
@@ -502,7 +603,7 @@ func (db *database) resolvePersistedTableAddress(address scm.Scmer, tx *TxContex
 		panic("persisted native table address generation is not visible")
 	}
 	t := (*identities)[fields[2].String()]
-	if t == nil || t.Name != fields[3].String() || t.NativeIdentity(tx).IsNil() {
+	if t == nil || t.Name != fields[3].String() || t.NativeIdentity(tx, schemaReadDefinitions, nil).IsNil() {
 		panic("persisted native table address generation is not visible")
 	}
 	return t
@@ -511,16 +612,31 @@ func (db *database) resolvePersistedTableAddress(address scm.Scmer, tx *TxContex
 // The SQL frontend can assign its own object IDs to this stable incarnation.
 // Renames and shard rebuilds retain it; replacement tables receive a new one.
 // Legacy definitions without an identity explicitly report absence.
-func (t *table) NativeIdentity(tx *TxContext) scm.Scmer {
-	if t == nil || t.schema == nil {
+func (t *table) NativeIdentity(tx *TxContext, purpose schemaReadPurpose, headerLease *triggerDeclarationLease) scm.Scmer {
+	var db *database
+	if t != nil {
+		db = t.schema
+	}
+	if purpose == schemaReadNativeHeaders && (t == nil || headerLease == nil || headerLease.table != t) {
+		panic("native header identity requires its actual endpoint receipt")
+	}
+	if purpose != schemaReadDefinitions && purpose != schemaReadNativeHeaders {
+		panic("unsupported native schema read purpose")
+	}
+	if purpose == schemaReadDefinitions && headerLease != nil {
+		panic("definition read cannot borrow a header receipt")
+	}
+	if db == nil {
 		return scm.NewNil()
 	}
-	db := t.schema
 	if db.sharedRuntimeCache(scm.NewString(t.Name), tx) != t {
 		// Refuse already invalid handles before waiting for their definition.
 		// This grants no read authority; reattest after the admitted read.
 		t.requireVisibleNativeIdentity(tx)
-		tx.readSchema(db)
+		validateSchemaReadPurpose(tx, db, purpose, headerLease)
+		tx.readSchema(db, purpose, headerLease)
+	} else {
+		validateSchemaReadPurpose(tx, db, purpose, headerLease)
 	}
 	t.requireVisibleNativeIdentity(tx)
 	if t.RuntimeIdentity == "" {
@@ -563,7 +679,7 @@ func (tx *TxContext) writeSchema(db *database) {
 	if tx.coordinator != nil {
 		panic("logical schema changes must execute on the original transaction coordinator")
 	}
-	tx.readSchema(db)
+	tx.readSchema(db, schemaReadDefinitions, nil)
 	scope := &tx.schemas
 	scope.mu.Lock()
 	defer scope.mu.Unlock()
@@ -587,9 +703,9 @@ func (tx *TxContext) writeSchema(db *database) {
 		// A fresh declaration has no earlier row effects. Relinquish its
 		// compile-time read before joining the writer queue: another queued
 		// declaration must never wait for a reader which is itself upgrading.
-		if lease.readLocked {
+		if lease.readLocked.Load() {
 			db.definitionMu.RUnlock()
-			lease.readLocked = false
+			lease.readLocked.Store(false)
 		}
 		lease.reader.Swap(nil).Release()
 	}
@@ -600,9 +716,9 @@ func (tx *TxContext) writeSchema(db *database) {
 	} else if !db.definitionAdmission.TryLock() {
 		panic("schema change conflicts with pending definition admission; retry transaction")
 	}
-	if lease != nil && lease.readLocked {
+	if lease != nil && lease.readLocked.Load() {
 		db.definitionMu.RUnlock()
-		lease.readLocked = false
+		lease.readLocked.Store(false)
 	}
 	next := make(map[*database]*schemaLease)
 	if previous != nil {
@@ -620,9 +736,9 @@ func (tx *TxContext) writeSchema(db *database) {
 		acquired = waitError == nil
 	}
 	if !acquired {
-		if lease != nil && !lease.readLocked {
+		if lease != nil && !lease.readLocked.Load() {
 			db.definitionMu.RLock()
-			lease.readLocked = true
+			lease.readLocked.Store(true)
 		}
 		db.definitionAdmission.Unlock()
 		if waitError != nil {
@@ -789,7 +905,7 @@ func (tx *TxContext) releaseSchemaAuthority() {
 			}
 			if lease.write {
 				lease.db.definitionMu.Unlock()
-			} else if lease.readLocked {
+			} else if lease.readLocked.Swap(false) {
 				lease.db.definitionMu.RUnlock()
 			}
 			lease.reader.Swap(nil).Release()
@@ -1720,5 +1836,33 @@ func (tx *TxContext) requireSchemaChecksReady() {
 				panic("pending check declaration must be enabled and validated before commit: " + definition.Id)
 			}
 		}
+	}
+}
+
+func (tx *TxContext) requireSchemaSystemProgramMutation(t *table) {
+	if t != nil && t.RuntimeOnly {
+		t.requireTriggerDeclarationMutationLocked(tx)
+		return
+	}
+	if tx == nil || tx.transactionState == nil || tx.State != TxActive || tx.decisionStarted ||
+		t == nil || t.schema == nil || t.retired.Load() || GetDatabase(t.schema.Name) != t.schema ||
+		t.schema.tables.Get(t.Name) != t || tx.readySchemaLease(t.schema) == nil {
+		panic("system program mutation requires its original ready schema writer")
+	}
+	inputs := tx.schemas.nativeInputs.Load()
+	if inputs == nil {
+		panic("system program mutation requires its actual native endpoint input")
+	}
+	lease := (*inputs)[t]
+	if lease == nil || lease.target != t || lease.owner != &t.writeAdmission ||
+		lease.transaction != tx.transactionState || !lease.declaration || lease.headerOnly {
+		panic("system program mutation requires its actual native endpoint input")
+	}
+	owner := &t.writeAdmission
+	owner.mu.Lock()
+	owned := owner.declaration == tx.transactionState
+	owner.mu.Unlock()
+	if !owned {
+		panic("system program mutation lost its original native endpoint declaration")
 	}
 }

@@ -346,7 +346,7 @@ func initRelationSchema(en *scm.Env) {
 		}
 		access := table.schema.GetRead(tx)
 		defer access.Release()
-		table.NativeIdentity(tx)
+		table.NativeIdentity(tx, schemaReadDefinitions, nil)
 		return scm.NewSlice([]scm.Scmer{scm.NewString(table.schema.Name), scm.NewString(table.clusterPublishedName())})
 	}, Type: &scm.TypeDescriptor{Kind: "func", HasSideEffects: true, Description: "resolves one native lexical relation slot in its actual transaction schema view", Params: []*scm.TypeDescriptor{{Kind: "any", Label: "scope"}, {Kind: "string", Label: "slot"}, {Kind: "any", Label: "transaction"}}, Return: &scm.TypeDescriptor{Kind: "list"}}})
 	scm.Declare(en, &scm.Declaration{Name: "drop_relation_scope_binding", Fn: func(a ...scm.Scmer) scm.Scmer {

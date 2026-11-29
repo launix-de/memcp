@@ -19,7 +19,7 @@ func (t *table) nativeAddress(tx *TxContext) scm.Scmer {
 	if t.ScopedSchema {
 		return scm.NewNil()
 	}
-	if t.NativeIdentity(tx).IsNil() {
+	if t.NativeIdentity(tx, schemaReadDefinitions, nil).IsNil() {
 		return scm.NewNil()
 	}
 	return scm.NewSlice([]scm.Scmer{scm.NewString(nativeTableAddressVersion), scm.NewString(t.schema.incarnationID()), scm.NewString(t.RuntimeIdentity), scm.NewString(t.Name)})
