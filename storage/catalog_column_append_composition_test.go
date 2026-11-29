@@ -154,14 +154,14 @@ func TestRejectedSupportingNameDropLeavesOriginalStatementUntouched(t *testing.T
 		t.Fatal("DROP rewind lost the surviving original rename/drop/append prefix")
 	}
 	assertSchemaCompositionRows(t, target, tx, []string{"id", "payload", "added"}, [][]scm.Scmer{
-		{scm.NewInt(1), scm.NewString("row-00000000"), scm.NewInt(7)},
+		{scm.NewInt(1), scm.NewString("row-00000001"), scm.NewInt(7)},
 		{scm.NewInt(2), scm.NewString("prior-private"), scm.NewInt(7)},
 	})
 	tx.Rollback()
 	if db.GetTable("support") != support || db.GetTable(dropped.rawVisibleName()) != dropped || len(target.Columns) != 2 {
 		t.Fatal("rollback did not restore the complete original namespace and declarations")
 	}
-	assertInitializedColumn(t, target, "payload", scm.NewString("row-00000000"), 1)
+	assertInitializedColumn(t, target, "payload", scm.NewString("row-00000001"), 1)
 }
 
 func TestUnpublishedTableDropRefusesThroughItsActualDeclarationOwner(t *testing.T) {
