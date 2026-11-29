@@ -178,8 +178,8 @@ func privateLoadCacheLedger(t *testing.T, check func(map[any]*softItem)) {
 }
 
 func TestCatalogPrivateCacheLoadDefersRegistrationUntilActualAdoption(t *testing.T) {
-	table, _ := createDurabilityTestTable(t, "private_cache_adoption", 0)
-	db := table.schema
+	base, _ := createDurabilityTestTable(t, "private_cache_adoption", 0)
+	db := base.schema
 	GlobalCache.Init(1<<30, 1<<30, 0)
 	prototype, _ := CreateTable(nil, db.Name, ".cache:private_adoption", Cache, false)
 	prototype.CreateColumn(nil, "id", "INT", nil, nil)
