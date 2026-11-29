@@ -1122,7 +1122,7 @@ func Init(en scm.Env) {
 			if cache := db.sharedRuntimeCache(a[2], tx); cache != nil {
 				return NewTableScmer(cache)
 			}
-			tx.readSchema(db)
+			tx.readSchema(db, schemaReadDefinitions, nil)
 			db.GetRead(tx)
 			var t *table
 			if a[2].IsSlice() {
@@ -1185,7 +1185,7 @@ func Init(en scm.Env) {
 		Name: "schema_read",
 		Fn: func(a ...scm.Scmer) scm.Scmer {
 			tx := scmerToTxContext(a[0])
-			tx.readSchema(GetDatabase(scm.String(a[1])))
+			tx.readSchema(GetDatabase(scm.String(a[1])), schemaReadDefinitions, nil)
 			return scm.NewBool(true)
 		},
 		Type: &scm.TypeDescriptor{Kind: "func", Description: "retain the database definitions for the original transaction", HasSideEffects: true,
@@ -4187,7 +4187,7 @@ func Init(en scm.Env) {
 					t = TableFromScmer(a[0])
 				}
 				if len(a) == 3 && a[1].IsString() && a[1].String() == "identity" {
-					return t.NativeIdentity(scmerToTxContext(a[2]))
+					return t.NativeIdentity(scmerToTxContext(a[2]), schemaReadDefinitions, nil)
 				}
 				if (len(a) == 2 || len(a) == 3) && a[1].IsString() && a[1].String() == "name" {
 					var tx *TxContext
@@ -4202,7 +4202,7 @@ func Init(en scm.Env) {
 					if len(a) == 3 {
 						tx = scmerToTxContext(a[2])
 					}
-					t.NativeIdentity(tx)
+					t.NativeIdentity(tx, schemaReadDefinitions, nil)
 					return t.statementTriggerDeclarations(tx)
 				}
 				if len(a) == 3 && a[1].IsString() && (a[1].String() == "constraints" || a[1].String() == "declarations" || a[1].String() == "logical_indexes") {
@@ -4244,7 +4244,7 @@ func Init(en scm.Env) {
 					if len(a) > 2 {
 						tx = scmerToTxContext(a[2])
 					}
-					return t.NativeIdentity(tx)
+					return t.NativeIdentity(tx, schemaReadDefinitions, nil)
 				}
 				if len(a) == 1 {
 					return t.ShowColumns(nil)

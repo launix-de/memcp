@@ -1110,6 +1110,9 @@ func TestCatalogCleanupRetainsPinnedGeneration(t *testing.T) {
 	witness("after-save")
 	CleanDatabase(catalogBackendDatabase())
 	witness("after-clean")
+	if _, retained := retiringCatalogGenerations.Load(old.uuid.String()); !retained {
+		t.Fatal("catalog GC root retired before its pinned native generation drained")
+	}
 	reader := old.home().persistence.ReadColumn(old.uuid.String(), "schema_name")
 	if missing, ok := reader.(interface{ Missing() bool }); ok && missing.Missing() {
 		t.Fatal("cleanup removed a catalog file before its reader drained")
@@ -1444,10 +1447,10 @@ func TestQueuedDDLAllowsReadersNeededByAnExistingTransaction(t *testing.T) {
 	tbl, _ := createDurabilityTestTable(t, "tqueuedddlreader", 1)
 	db := tbl.schema
 	owner := NewTxContext(TxACID)
-	owner.readSchema(db)
+	owner.readSchema(db, schemaReadDefinitions, nil)
 	writer := NewTxContext(TxACID)
 	writer.autoCommit = true
-	writer.readSchema(db)
+	writer.readSchema(db, schemaReadDefinitions, nil)
 	reader := NewTxContext(TxACID)
 	readDone := make(chan struct{})
 	readerStarted := false
@@ -1482,7 +1485,7 @@ func TestQueuedDDLAllowsReadersNeededByAnExistingTransaction(t *testing.T) {
 	}
 	readerStarted = true
 	go func() {
-		reader.readSchema(db)
+		reader.readSchema(db, schemaReadDefinitions, nil)
 		close(readDone)
 	}()
 	select {
@@ -1498,11 +1501,11 @@ func TestFreshDDLWaitsWithEarlierDefinitionDependencies(t *testing.T) {
 	dependency := newDatabase()
 	dependency.Name = "system"
 	owner := NewTxContext(TxACID)
-	owner.readSchema(tbl.schema)
+	owner.readSchema(tbl.schema, schemaReadDefinitions, nil)
 	writer := NewTxContext(TxACID)
 	writer.autoCommit = true
-	writer.readSchema(dependency)
-	writer.readSchema(tbl.schema)
+	writer.readSchema(dependency, schemaReadDefinitions, nil)
+	writer.readSchema(tbl.schema, schemaReadDefinitions, nil)
 	done := make(chan struct{})
 	var failure any
 	go func() {
@@ -1552,12 +1555,12 @@ func TestFreshDDLRejectsInvertedDefinitionDependencies(t *testing.T) {
 	dependency := newDatabase()
 	dependency.Name = "z-definition-inversion"
 	owner := NewTxContext(TxACID)
-	owner.readSchema(tbl.schema)
+	owner.readSchema(tbl.schema, schemaReadDefinitions, nil)
 	defer owner.Rollback()
 	writer := NewTxContext(TxACID)
 	writer.autoCommit = true
-	writer.readSchema(dependency)
-	writer.readSchema(tbl.schema)
+	writer.readSchema(dependency, schemaReadDefinitions, nil)
+	writer.readSchema(tbl.schema, schemaReadDefinitions, nil)
 	done := make(chan struct{})
 	var failure any
 	go func() {
@@ -1633,7 +1636,7 @@ func TestParkedSchemaDefinitionAllowsMosiHandoverAndRenewsAuthority(t *testing.T
 	defer replication.Store(previous)
 	tx := NewTxContext(TxACID)
 	defer tx.Rollback()
-	tx.readSchema(db)
+	tx.readSchema(db, schemaReadDefinitions, nil)
 	if handover := cell.ownstate.TryHandover(cell.writesDrained, true); handover != nil {
 		handover.Release()
 		t.Fatal("active statement relinquished schema authority")
@@ -1648,7 +1651,7 @@ func TestParkedSchemaDefinitionAllowsMosiHandoverAndRenewsAuthority(t *testing.T
 		db.definitionMu.Unlock()
 		t.Fatal("parking released the transaction's local definition")
 	}
-	tx.readSchema(db)
+	tx.readSchema(db, schemaReadDefinitions, nil)
 	if handover := cell.ownstate.TryHandover(cell.writesDrained, true); handover != nil {
 		handover.Release()
 		t.Fatal("resumed statement did not renew MOSI authority")
@@ -2062,7 +2065,7 @@ func TestSchemaAndDataUseOneCrossDatabaseDecision(t *testing.T) {
 func TestCatalogStableNativeIdentity(t *testing.T) {
 	tbl, _ := createDurabilityTestTable(t, "catalog-native-identity", 1)
 	db := tbl.schema
-	identity := tbl.NativeIdentity(nil)
+	identity := tbl.NativeIdentity(nil, schemaReadDefinitions, nil)
 	if identity.IsNil() {
 		t.Fatal("new relation lacks its durable incarnation")
 	}
@@ -2071,15 +2074,15 @@ func TestCatalogStableNativeIdentity(t *testing.T) {
 	}
 	tx := NewTxContext(TxACID)
 	RenameTable(tbl, "renamed", false, tbl.RuntimeIdentity, tx)
-	if !scm.Equal(tbl.NativeIdentity(tx), identity) {
+	if !scm.Equal(tbl.NativeIdentity(tx, schemaReadDefinitions, nil), identity) {
 		t.Fatal("transactional rename changed the native incarnation")
 	}
 	tx.Rollback()
-	if !scm.Equal(tbl.NativeIdentity(nil), identity) {
+	if !scm.Equal(tbl.NativeIdentity(nil, schemaReadDefinitions, nil), identity) {
 		t.Fatal("rollback changed the native incarnation")
 	}
 	RebuildTable(tbl, true, false, nil)
-	if !scm.Equal(tbl.NativeIdentity(nil), identity) {
+	if !scm.Equal(tbl.NativeIdentity(nil, schemaReadDefinitions, nil), identity) {
 		t.Fatal("physical shard rebuild changed the native incarnation")
 	}
 	cold := newDatabase()
@@ -2092,7 +2095,7 @@ func TestCatalogStableNativeIdentity(t *testing.T) {
 	}()
 	cold.ensureLoaded()
 	loaded := cold.GetTable(tbl.Name)
-	if !scm.Equal(loaded.NativeIdentity(nil), identity) {
+	if !scm.Equal(loaded.NativeIdentity(nil, schemaReadDefinitions, nil), identity) {
 		t.Fatal("restart changed the native incarnation")
 	}
 	DropTable(nil, cold.Name, loaded.Name, false)
@@ -2102,10 +2105,10 @@ func TestCatalogStableNativeIdentity(t *testing.T) {
 				t.Error("dropped handle supplied an authoritative identity")
 			}
 		}()
-		loaded.NativeIdentity(nil)
+		loaded.NativeIdentity(nil, schemaReadDefinitions, nil)
 	}()
 	replacement, _ := CreateTable(nil, cold.Name, loaded.Name, Safe, false)
-	if value := replacement.NativeIdentity(nil); value.IsNil() || scm.Equal(value, identity) {
+	if value := replacement.NativeIdentity(nil, schemaReadDefinitions, nil); value.IsNil() || scm.Equal(value, identity) {
 		t.Fatal("replacement reused its predecessor's incarnation")
 	}
 }
@@ -2211,7 +2214,7 @@ func TestCatalogVersionTwoUpgradesMissingNativeIdentity(t *testing.T) {
 		cold.closeTransactionLog()
 	}()
 	cold.ensureLoaded()
-	if !cold.GetTable(tbl.Name).NativeIdentity(nil).IsNil() {
+	if !cold.GetTable(tbl.Name).NativeIdentity(nil, schemaReadDefinitions, nil).IsNil() {
 		t.Fatal("legacy catalog fabricated an incarnation or used the legacy JSON identity")
 	}
 	cold.save(nil, nil)
@@ -2224,7 +2227,7 @@ func TestCatalogVersionTwoUpgradesMissingNativeIdentity(t *testing.T) {
 	databases.Set(db.Name, restored)
 	defer restored.closeTransactionLog()
 	restored.ensureLoaded()
-	if !restored.GetTable(tbl.Name).NativeIdentity(nil).IsNil() {
+	if !restored.GetTable(tbl.Name).NativeIdentity(nil, schemaReadDefinitions, nil).IsNil() {
 		t.Fatal("rewriting a legacy declaration assigned an invented identity")
 	}
 }

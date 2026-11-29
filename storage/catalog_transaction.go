@@ -134,7 +134,7 @@ func (db *database) GetTableForTx(name string, ignoreCase bool, tx *TxContext) *
 	if cache := db.sharedRuntimeCache(scm.NewString(name), tx); cache != nil {
 		return cache
 	}
-	tx.readSchema(db)
+	tx.readSchema(db, schemaReadDefinitions, nil)
 	var selected *table
 	if len(name) != 0 && name[0] == '.' {
 		selected = db.tables.Get(name)

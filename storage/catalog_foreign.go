@@ -247,7 +247,7 @@ func (tx *TxContext) stageCatalogForeign(child, parent *table, fk foreignKey, ex
 	if child.schema != parent.schema {
 		panic("foreign key endpoints must belong to the same schema")
 	}
-	return schemaMutation(tx, foreignEndpointTables(child, parent), schemaMutationTriggerDefinitions, func(tx *TxContext) bool {
+	return schemaMutation(tx, foreignEndpointTables(child, parent), schemaMutationSystemPrograms, func(tx *TxContext) bool {
 		db := child.schema
 		tx.requireDeclarationEndpoint(child, maintenanceAlter)
 		tx.requireDeclarationEndpoint(parent, maintenanceAlter)

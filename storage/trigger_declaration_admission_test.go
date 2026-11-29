@@ -164,7 +164,7 @@ func TestTriggerWriterSetupSealsBorrowAndNativeDecision(t *testing.T) {
 	}
 }
 
-func TestDeclarationReaderSetupPrecedesDefinitionRead(t *testing.T) {
+func TestDeclarationReaderSetupPrecedesDescriptorCapture(t *testing.T) {
 	target, _ := createDurabilityTestTable(t, "declaration-reader-order", 1)
 	reader := statementAdmissionTransaction(false)
 	defer rollbackStatementAdmissionTransaction(reader)
@@ -172,8 +172,13 @@ func TestDeclarationReaderSetupPrecedesDefinitionRead(t *testing.T) {
 	defer rollbackStatementAdmissionTransaction(writer)
 	lockContext, cancelLock := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancelLock()
-	if err := target.schema.definitionMu.LockContext(lockContext); err != nil {
-		t.Fatal("fixture could not acquire its bounded native definition barrier")
+	// The original counted metadata borrower now needs only descriptor capture,
+	// not a retained whole-database definition read. Use its actual next lock.
+	for !target.schema.persistenceLifecycle.TryLock() {
+		if lockContext.Err() != nil {
+			t.Fatal("fixture could not acquire its bounded descriptor capture barrier")
+		}
+		runtime.Gosched()
 	}
 	locked := true
 	done := make(chan any, 1)
@@ -184,7 +189,7 @@ func TestDeclarationReaderSetupPrecedesDefinitionRead(t *testing.T) {
 	}
 	defer func() {
 		if locked {
-			target.schema.definitionMu.Unlock()
+			target.schema.persistenceLifecycle.Unlock()
 			locked = false
 		}
 		if !drained {
@@ -192,17 +197,26 @@ func TestDeclarationReaderSetupPrecedesDefinitionRead(t *testing.T) {
 		}
 	}()
 	go func() { done <- schemaSourceCaught(func() { target.retainTriggerDeclarations(reader) }) }()
-	if !awaitDeclarationSetup(func() bool { count, _ := declarationCounters(target); return count == 1 }) {
-		target.schema.definitionMu.Unlock()
+	if !awaitDeclarationSetup(func() bool {
+		count, _ := declarationCounters(target)
+		return count == 1 && reader.schemaLease(target.schema) != nil
+	}) {
+		target.schema.persistenceLifecycle.Unlock()
 		locked = false
 		join()
-		t.Fatal("borrower did not reserve setup before its definition read")
+		t.Fatal("borrower did not reserve setup before descriptor capture")
+	}
+	if reader.schemaLease(target.schema).readLocked.Load() {
+		target.schema.persistenceLifecycle.Unlock()
+		locked = false
+		join()
+		t.Fatal("descriptive header borrower acquired a global definition reader")
 	}
 	failure := schemaSourceCaught(func() { writer.claimTriggerDeclarationWriter(target) })
-	target.schema.definitionMu.Unlock()
+	target.schema.persistenceLifecycle.Unlock()
 	locked = false
 	if failure != declarationBusy {
-		t.Fatal("writer passed a borrower preparing its definition proof")
+		t.Fatal("writer passed a borrower preparing its descriptor snapshot")
 	}
 	if failure := join(); failure != nil {
 		t.Fatal("reader setup failed after barrier release")

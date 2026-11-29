@@ -70,12 +70,12 @@ func TestNativeIdentityRefusesForeignPrivateBeforeDefinitionWait(t *testing.T) {
 			if !created || !owner.hasSchemaWriter(anchor.schema) {
 				t.Fatal("actual private constructor did not retain its writer")
 			}
-			identity := private.NativeIdentity(owner)
+			identity := private.NativeIdentity(owner, schemaReadDefinitions, nil)
 			if identity.IsNil() {
 				t.Fatal("original private owner lost its constructor identity")
 			}
 			wal := foreign.walTxID.Load()
-			await, finish := nativeIdentityProbe(t, func() scm.Scmer { return private.NativeIdentity(foreign) }, func() { rollbackStatementAdmissionTransaction(owner) })
+			await, finish := nativeIdentityProbe(t, func() scm.Scmer { return private.NativeIdentity(foreign, schemaReadDefinitions, nil) }, func() { rollbackStatementAdmissionTransaction(owner) })
 			defer finish()
 			if result := await(); result.failure != "native relation identity is not visible in the current transaction" {
 				t.Fatal("foreign private identity did not refuse before the creating writer finished")
@@ -87,7 +87,7 @@ func TestNativeIdentityRefusesForeignPrivateBeforeDefinitionWait(t *testing.T) {
 				if err := owner.Commit(); err != nil {
 					t.Fatal(err)
 				}
-				if got := private.NativeIdentity(foreign); !scm.Equal(got, identity) {
+				if got := private.NativeIdentity(foreign, schemaReadDefinitions, nil); !scm.Equal(got, identity) {
 					t.Fatal("accepted original commit changed its native identity")
 				}
 			} else {
@@ -108,18 +108,18 @@ func TestNativeIdentityStaleHandleRefusesBeforeUnrelatedWriter(t *testing.T) {
 	if !created || replacement == old {
 		t.Fatal("actual DROP and replacement did not make distinct generations")
 	}
-	identity := replacement.NativeIdentity(nil)
+	identity := replacement.NativeIdentity(nil, schemaReadDefinitions, nil)
 	owner := statementAdmissionTransaction(false)
 	defer rollbackStatementAdmissionTransaction(owner)
 	owner.writeSchema(db)
 	reader := statementAdmissionTransaction(false)
 	defer rollbackStatementAdmissionTransaction(reader)
-	await, finish := nativeIdentityProbe(t, func() scm.Scmer { return old.NativeIdentity(reader) }, func() { rollbackStatementAdmissionTransaction(owner) })
+	await, finish := nativeIdentityProbe(t, func() scm.Scmer { return old.NativeIdentity(reader, schemaReadDefinitions, nil) }, func() { rollbackStatementAdmissionTransaction(owner) })
 	defer finish()
 	if result := await(); result.failure != "native relation identity does not belong to the current definition" {
 		t.Fatal("stale native generation did not refuse before a definition wait")
 	}
-	if reader.schemaLease(db) != nil || db.tables.Get(replacement.Name) != replacement || !scm.Equal(replacement.NativeIdentity(owner), identity) {
+	if reader.schemaLease(db) != nil || db.tables.Get(replacement.Name) != replacement || !scm.Equal(replacement.NativeIdentity(owner, schemaReadDefinitions, nil), identity) {
 		t.Fatal("stale refusal acquired a definition or changed the replacement")
 	}
 }
@@ -132,7 +132,7 @@ func TestNativeIdentityReattestsAfterActualDefinitionRead(t *testing.T) {
 	owner.writeSchema(db)
 	reader := statementAdmissionTransaction(false)
 	defer rollbackStatementAdmissionTransaction(reader)
-	await, finish := nativeIdentityProbe(t, func() scm.Scmer { return target.NativeIdentity(reader) }, func() { rollbackStatementAdmissionTransaction(owner) })
+	await, finish := nativeIdentityProbe(t, func() scm.Scmer { return target.NativeIdentity(reader, schemaReadDefinitions, nil) }, func() { rollbackStatementAdmissionTransaction(owner) })
 	defer finish()
 	deadline := time.Now().Add(2 * time.Second)
 	waiting := false
@@ -173,7 +173,7 @@ func TestNativeIdentityLegacyAbsenceDoesNotMintIncarnations(t *testing.T) {
 	tx := statementAdmissionTransaction(false)
 	defer rollbackStatementAdmissionTransaction(tx)
 	wal := tx.walTxID.Load()
-	if !target.NativeIdentity(nil).IsNil() || !target.NativeIdentity(tx).IsNil() || target.RuntimeIdentity != "" || target.schema.incarnationID() != dbIdentity || tx.walTxID.Load() != wal || tx.rowAccessed.Load() {
+	if !target.NativeIdentity(nil, schemaReadDefinitions, nil).IsNil() || !target.NativeIdentity(tx, schemaReadDefinitions, nil).IsNil() || target.RuntimeIdentity != "" || target.schema.incarnationID() != dbIdentity || tx.walTxID.Load() != wal || tx.rowAccessed.Load() {
 		t.Fatal("an identity getter minted an incarnation or entered native rows")
 	}
 }
@@ -185,7 +185,7 @@ func TestNativeIdentityCanonicalCacheKeepsItsActualReadOwner(t *testing.T) {
 	if !made || db.sharedRuntimeCache(scm.NewString(cache.Name), nil) != cache {
 		t.Fatal("actual native cache constructor did not provide its independent owner")
 	}
-	identity := cache.NativeIdentity(nil)
+	identity := cache.NativeIdentity(nil, schemaReadDefinitions, nil)
 	owner := statementAdmissionTransaction(false)
 	defer rollbackStatementAdmissionTransaction(owner)
 	public.AlterColumn(owner, "payload", "comment", scm.NewString("held unrelated declaration"))
@@ -195,7 +195,7 @@ func TestNativeIdentityCanonicalCacheKeepsItsActualReadOwner(t *testing.T) {
 	await, finish := nativeIdentityProbe(t, func() scm.Scmer {
 		reader.beginQuery(nil, 1, "actual native cache identity")
 		defer reader.endQuery(1)
-		return cache.NativeIdentity(reader)
+		return cache.NativeIdentity(reader, schemaReadDefinitions, nil)
 	}, func() { rollbackStatementAdmissionTransaction(owner) })
 	defer finish()
 	result := await()
@@ -258,21 +258,24 @@ func TestNativeIdentityScopedVisibilityDoesNotAllocateForeignWAL(t *testing.T) {
 	if target == nil || owner.walTxID.Load() == nil || target.CreatorTxID != *owner.walTxID.Load() {
 		t.Fatal("scoped constructor did not publish its existing original WAL identity")
 	}
-	identity := target.NativeIdentity(owner)
+	identity := target.NativeIdentity(owner, schemaReadDefinitions, nil)
 	foreign := statementAdmissionTransaction(false)
 	defer rollbackStatementAdmissionTransaction(foreign)
 	if foreign.walTxID.Load() != nil || target.visibleIn(foreign, anchor.schema.catalogView().version) || foreign.walTxID.Load() != nil {
 		t.Fatal("foreign scoped visibility minted or borrowed a transaction identity")
 	}
 	var failure any
-	func() { defer func() { failure = recover() }(); target.NativeIdentity(foreign) }()
+	func() {
+		defer func() { failure = recover() }()
+		target.NativeIdentity(foreign, schemaReadDefinitions, nil)
+	}()
 	if failure != "native relation identity is not visible in the current transaction" || foreign.walTxID.Load() != nil || foreign.schemaLease(anchor.schema) != nil {
 		t.Fatal("foreign scoped getter allocated WAL or joined the definition owner")
 	}
 	if err := owner.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	if !scm.Equal(target.NativeIdentity(foreign), identity) || foreign.walTxID.Load() != nil {
+	if !scm.Equal(target.NativeIdentity(foreign, schemaReadDefinitions, nil), identity) || foreign.walTxID.Load() != nil {
 		t.Fatal("actual committed scoped decision lost its identity or minted a reader WAL")
 	}
 }

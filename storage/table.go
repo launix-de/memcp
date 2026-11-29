@@ -4517,7 +4517,7 @@ func (t *table) ChangeEngine(tx *TxContext, mode PersistencyMode) bool {
 }
 
 func (t *table) DropColumnIfExists(tx *TxContext, name string, expectedInput scm.Scmer) bool {
-	tx.readSchema(t.schema)
+	tx.readSchema(t.schema, schemaReadDefinitions, nil)
 	access := t.schema.GetRead(tx)
 	defer access.Release()
 	t.schema.schemalock.Lock()
@@ -4742,7 +4742,7 @@ func (t *table) Insert(columns []string, values [][]scm.Scmer, onCollisionCols [
 		tx = currentTxArgs[0]
 	}
 	if !t.RuntimeOnly {
-		tx.readSchema(t.schema)
+		tx.readSchema(t.schema, schemaReadDefinitions, nil)
 	}
 	if t.retired.Load() {
 		panic("table handle belongs to a rolled-back or dropped definition")
