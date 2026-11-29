@@ -422,7 +422,9 @@ func cleanupReplacedShardGeneration(generation replacedShardGeneration, context 
 	generation.wait()
 	return func() (err error) {
 		defer func() {
-			err = recoverAsError("cleanup failed for " + context + " shard " + generation.shard.uuid.String())
+			if recovered := recover(); recovered != nil {
+				err = fmt.Errorf("cleanup failed for %s shard %s: %v", context, generation.shard.uuid.String(), recovered)
+			}
 		}()
 		generation.shard.RemoveFromDisk()
 		return nil
