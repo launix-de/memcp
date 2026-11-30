@@ -3182,8 +3182,20 @@ kinds inherit the global aggregate consumer without expression-specific code. */
 				has no reusable grouping dimension: the fused join reducer dominates a
 				predicate-specific one-row group table. Selectivity-dependent choices
 				remain inside the ordinary membership and join cost models. */
+				/* A joined invocation-filtered rank has no shared ORC declaration.
+				Its selected native leaf already folds the complete ranked input;
+				COUNT consumes that same reducer with one scalar accumulator. The
+				prepared core retains the actual window owner in its catalog facts. */
+				(define invocation_rank_count (and (not (nil? direct_stage))
+					(> (count (qb_sources direct_core)) 1)
+					(not (nil? (find (query_block_stage_catalog direct_core) (lambda (stage)
+						(and (row_number_stage_consumed_by_join? stage
+							(query_block_stage_catalog direct_core) (qb_sources direct_core) (qb_where direct_core))
+							(not (empty_list? (query_expr_session_reads
+								(qassoc_get (os_facts stage) 'condition true)))))) nil)))))
 				(define direct_row_count (and (not (nil? direct_stage))
-					(or (expr_contains_driver_membership? (qb_where direct_core))
+					(or invocation_rank_count
+						(expr_contains_driver_membership? (qb_where direct_core))
 						(global_row_count_access_path_selected? direct_core))))
 				(if direct_row_count
 					(begin
@@ -3191,14 +3203,19 @@ kinds inherit the global aggregate consumer without expression-specific code. */
 						(define direct_postlude (nth direct_prepared 2))
 						(planner_record_physical_decision
 							(list
-								(list "decision" "global_membership_row_count")
+								(list "decision" (if invocation_rank_count
+									"global_invocation_rank_row_count" "global_membership_row_count"))
 								(list "chosen" "fused_reduce")
-								(list "selection" "dominance")
-								(list "reason" "exact_membership_already_owns_reusable_carriers")
+								(list "selection" (if invocation_rank_count "semantic" "dominance"))
+								(list "reason" (if invocation_rank_count
+									"invocation_rank_has_no_shared_window_carrier"
+									"exact_membership_already_owns_reusable_carriers"))
 								(list "alternatives" (list
 									(list (list "plan" "fused_reduce") (list "status" "chosen"))
 									(list (list "plan" "query_group_cache") (list "status" "rejected")
-										(list "reason" "redundant_single_group_materialization")))))
+										(list "reason" (if invocation_rank_count
+											"invocation_rank_requires_its_native_consumer"
+											"redundant_single_group_materialization"))))))
 							(planner_context_session (qb_facts direct_core)))
 						(if (nil? result_consumer)
 							(cons (quote !begin) (merge (list direct_prelude
