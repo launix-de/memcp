@@ -171,32 +171,41 @@ func publishCatalogShards(name string, shards *[catalogRelationCount]*storageSha
 		if shards != nil && shards[i] == nil {
 			continue
 		}
-		t.mu.Lock()
-		dimension := t.PDimensions[0]
-		pivots := append([]scm.Scmer(nil), dimension.Pivots...)
-		current := append([]*storageShard(nil), t.PShards...)
-		position := sort.Search(len(pivots), func(j int) bool { return !catalogPivotLess(scm.String(pivots[j]), name) })
-		exists := position < len(pivots) && scm.String(pivots[position]) == name
-		switch {
-		case shards == nil && !exists:
-			t.mu.Unlock()
-			continue
-		case shards == nil:
-			pivots = append(pivots[:position], pivots[position+1:]...)
-			current = append(current[:position], current[position+1:]...)
-		case exists:
-			current[position] = shards[i]
-		default:
-			pivots = append(pivots[:position], append([]scm.Scmer{scm.NewString(name)}, pivots[position:]...)...)
-			current = append(current[:position], append([]*storageShard{shards[i]}, current[position:]...)...)
+		var shard *storageShard
+		if shards != nil {
+			shard = shards[i]
 		}
-		dimension.Pivots = pivots
-		dimension.NumPartitions = len(pivots)
-		t.PDimensions = []shardDimension{dimension}
-		t.PShards = current
-		t.publishTopologyLocked()
+		t.mu.Lock()
+		publishCatalogPartitionLocked(t, name, shard)
 		t.mu.Unlock()
 	}
+}
+
+// Same native topology leaf; caller owns this fixed relation's table mutex.
+// A nil shard removes a partition. Ordinary callers retain their old wrapper.
+func publishCatalogPartitionLocked(t *table, name string, shard *storageShard) {
+	dimension := t.PDimensions[0]
+	pivots := append([]scm.Scmer(nil), dimension.Pivots...)
+	current := append([]*storageShard(nil), t.PShards...)
+	position := sort.Search(len(pivots), func(j int) bool { return !catalogPivotLess(scm.String(pivots[j]), name) })
+	exists := position < len(pivots) && scm.String(pivots[position]) == name
+	switch {
+	case shard == nil && !exists:
+		return
+	case shard == nil:
+		pivots = append(pivots[:position], pivots[position+1:]...)
+		current = append(current[:position], current[position+1:]...)
+	case exists:
+		current[position] = shard
+	default:
+		pivots = append(pivots[:position], append([]scm.Scmer{scm.NewString(name)}, pivots[position:]...)...)
+		current = append(current[:position], append([]*storageShard{shard}, current[position:]...)...)
+	}
+	dimension.Pivots = pivots
+	dimension.NumPartitions = len(pivots)
+	t.PDimensions = []shardDimension{dimension}
+	t.PShards = current
+	t.publishTopologyLocked()
 }
 
 // buildDiskShard writes rows as a new relation shard on the system backend.
@@ -1708,7 +1717,31 @@ func requireCatalogDML(t *table) {
 
 // bootstrapCatalog attaches persisted shard stubs without loading runtime table
 // definitions or user-data columns. A legacy document is imported once.
-func (db *database) bootstrapCatalog(document []byte) {
+func (db *database) bootstrapCatalog(tx *TxContext, document []byte) *catalogRootRead {
+	if read, ready := db.prepareRootedCatalogRead(tx, document); ready {
+		transferred := false
+		defer func() {
+			if !transferred {
+				read.Close()
+			}
+		}()
+		// A finite refusal must never consume the general bootstrap Once.
+		// The actual publication/catalog owners serialize attachment; an
+		// eventual general callback keeps its existing already-attached guard.
+		if read.install(true) {
+			transferred = true
+			return read
+		}
+		read.Close()
+	}
+	// Profile misses use the SAME actual general load/recovery owner. This is
+	// outside Once: it may itself enter the private bootstrap while loading.
+	// It remains the known general behavior, not an all-metadata-cold claim.
+	db.bootstrapCatalogRuntime(document)
+	return nil
+}
+
+func (db *database) bootstrapCatalogRuntime(document []byte) {
 	if !db.schemaInitializing.Load() && db.srState == COLD {
 		// Public metadata reads must join the original private load/recovery
 		// owner before lazy bootstrap could import a stale legacy checkpoint.
@@ -1867,7 +1900,8 @@ func (t *table) scanTopology(tx *TxContext, access scanAccess) *tableShardTopolo
 				// A cold legacy import can need its own identity-maintenance
 				// admission. Finish that private load before taking the same
 				// serializable mode pin, still BEFORE input/row admission.
-				db.bootstrapCatalog(nil)
+				read := db.bootstrapCatalog(tx, nil)
+				defer read.Close()
 			}
 			if db != nil {
 				tx.requireSerializableLocal(db)

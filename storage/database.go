@@ -541,6 +541,23 @@ func (d *database) marshalSchemaSnapshot() ([]byte, error) {
 	return snapshot.Bytes(), nil
 }
 
+func (db *database) validateDocumentName(name string) error {
+	if db.Name != name {
+		return fmt.Errorf("catalog document belongs to another database")
+	}
+	return nil
+}
+
+func (db *database) validateDocumentIdentity(data []byte) error {
+	var identity struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(data, &identity); err != nil {
+		return err
+	}
+	return db.validateDocumentName(identity.Name)
+}
+
 func (d *database) UnmarshalJSON(data []byte) error {
 	type persist struct {
 		Name           string                                     `json:"name"`
@@ -553,7 +570,14 @@ func (d *database) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &p); err != nil {
 		return err
 	}
-	d.Name = p.Name
+	// Never rewrite an admitted identity, including an empty same-value name.
+	// Only an unnamed, unpublished constructor may take its first name.
+	if d.Name != p.Name {
+		if d.Name != "" || databases.ReadMap.Get(d.Name) == d || d == systemSchemaDB {
+			return d.validateDocumentName(p.Name)
+		}
+		d.Name = p.Name
+	}
 	if p.Incarnation != "" {
 		if _, err := uuid.Parse(p.Incarnation); err != nil {
 			return fmt.Errorf("invalid database incarnation")
@@ -1165,10 +1189,15 @@ func (db *database) initializeSchemaSnapshot(document []byte, catalogSnapshot bo
 		panic("catalog load lost its actual tenant namespace")
 	}
 	db.initializeTransactionLog()
+	// Publish the existing initializer state under the same catalog owner
+	// that cold finite attachment revalidates. Release before all load I/O.
+	db.catalogMu.Lock()
 	if db.srState != COLD {
+		db.catalogMu.Unlock()
 		return nil
 	}
 	db.schemaInitializing.Store(true)
+	db.catalogMu.Unlock()
 	defer db.schemaInitializing.Store(false)
 	defer db.publishTableNamesLocked()
 	raw := document
@@ -1181,11 +1210,15 @@ func (db *database) initializeSchemaSnapshot(document []byte, catalogSnapshot bo
 		return nil
 	}
 	root := readCatalogRoot(raw)
+	if err := db.validateDocumentIdentity(raw); err != nil {
+		panic(err)
+	}
 	if root != nil {
 		if catalogSnapshot || publication == catalogNamespacePrivate {
 			db.catalogBootstrap.Do(func() {})
 		} else {
-			db.bootstrapCatalog(raw)
+			read := db.bootstrapCatalog(nil, raw)
+			defer read.Close()
 		}
 		loaded, err := db.loadCatalogDocument(root, catalogSnapshot, publication)
 		if err != nil {
