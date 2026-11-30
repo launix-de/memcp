@@ -4122,6 +4122,12 @@ func (t *storageShard) insertValues(columns []string, values [][]scm.Scmer, alre
 	var declarations []*column
 	if validatedSchema != nil {
 		declarations = validatedSchema.declarations
+	} else if currentTx == nil {
+		if names := t.t.rawInsertColumnNames(); names != nil {
+			declarations = names.declarations
+		} else {
+			declarations = t.t.Columns // private, unpublished constructor only
+		}
 	} else {
 		declarations = t.t.columnDeclarationsForTx(currentTx)
 	}
@@ -4169,6 +4175,9 @@ func (t *storageShard) insertValues(columns []string, values [][]scm.Scmer, alre
 			if !ok {
 				continue
 			}
+			if currentTx == nil {
+				validateInsertColumns(rowColumns, declarations)
+			}
 			sanitized := t.t.sanitizeInsertRows(rowColumns, [][]scm.Scmer{preparedRow}, isIgnore, declarations)
 			if len(sanitized) == 0 {
 				continue
@@ -4207,6 +4216,9 @@ func (t *storageShard) insertValues(columns []string, values [][]scm.Scmer, alre
 	}
 
 	if validatedSchema == nil {
+		if currentTx == nil {
+			validateInsertColumns(columns, declarations)
+		}
 		values = t.t.sanitizeInsertRows(columns, values, isIgnore, declarations)
 		if len(values) == 0 {
 			return 0 // all rows skipped by sanitizer in INSERT IGNORE mode
