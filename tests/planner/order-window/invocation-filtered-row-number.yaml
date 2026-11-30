@@ -332,6 +332,104 @@ test_cases:
   expect:
     rows: 3
     data: *id001
+- name: Global count retains duplicate callers of invocation-filtered ranked join
+  critical: true
+  max_time: 5
+  sql: DECLARE @cutoff DATETIME=N'2026-06-01T00:00:00'; SELECT COUNT(*) AS counted FROM invocation_rank_driver
+    d INNER JOIN (SELECT organization,category,value FROM (SELECT organization,category,value,ROW_NUMBER()
+    OVER(PARTITION BY organization,category ORDER BY valid_from DESC) AS rn FROM invocation_rank_versions
+    WHERE valid_from<=@cutoff AND(valid_until IS NULL OR valid_until>=@cutoff)) numbered WHERE rn=1) r
+    ON r.organization=d.organization WHERE r.category=1
+  expect:
+    rows: 1
+    data:
+    - counted: 3
+- name: Global ranked count preserves the empty NULL invocation result
+  critical: true
+  max_time: 5
+  sql: DECLARE @cutoff DATETIME=NULL; SELECT COUNT(*) AS counted FROM invocation_rank_driver d INNER JOIN
+    (SELECT organization,category,value FROM (SELECT organization,category,value,ROW_NUMBER() OVER(PARTITION
+    BY organization,category ORDER BY valid_from DESC) AS rn FROM invocation_rank_versions WHERE valid_from<=@cutoff
+    AND(valid_until IS NULL OR valid_until>=@cutoff)) numbered WHERE rn=1) r ON r.organization=d.organization
+    WHERE r.category=1
+  expect:
+    rows: 1
+    data:
+    - counted: 0
+- name: Global ranked count binds a different cutoff before ranking
+  critical: true
+  max_time: 5
+  sql: DECLARE @cutoff DATETIME=N'2026-02-01T00:00:00'; SELECT COUNT(*) AS counted FROM invocation_rank_driver
+    d INNER JOIN (SELECT organization,category,value FROM (SELECT organization,category,value,ROW_NUMBER()
+    OVER(PARTITION BY organization,category ORDER BY valid_from DESC) AS rn FROM invocation_rank_versions
+    WHERE valid_from<=@cutoff AND(valid_until IS NULL OR valid_until>=@cutoff)) numbered WHERE rn=1) r
+    ON r.organization=d.organization WHERE r.category=1
+  expect:
+    rows: 1
+    data:
+    - counted: 4
+- name: Global count includes every nullable joined caller exactly once
+  critical: true
+  max_time: 5
+  sql: DECLARE @cutoff DATETIME=N'2026-06-01T00:00:00'; SELECT COUNT(*) AS counted FROM invocation_rank_driver
+    d LEFT JOIN (SELECT organization,category,value FROM (SELECT organization,category,value,ROW_NUMBER()
+    OVER(PARTITION BY organization,category ORDER BY valid_from DESC) AS rn FROM invocation_rank_versions
+    WHERE valid_from<=@cutoff AND(valid_until IS NULL OR valid_until>=@cutoff)) numbered WHERE rn=1) r
+    ON r.organization=d.organization AND r.category=1
+  expect:
+    rows: 1
+    data:
+    - counted: 5
+- name: Global count cannot resurrect an older row satisfying a post-rank value filter
+  critical: true
+  max_time: 5
+  sql: DECLARE @cutoff DATETIME=N'2026-06-01T00:00:00'; SELECT COUNT(*) AS counted FROM invocation_rank_driver
+    d INNER JOIN (SELECT organization,category,value FROM (SELECT organization,category,value,ROW_NUMBER()
+    OVER(PARTITION BY organization,category ORDER BY valid_from DESC) AS rn FROM invocation_rank_versions
+    WHERE valid_from<=@cutoff AND(valid_until IS NULL OR valid_until>=@cutoff)) numbered WHERE rn=1) r
+    ON r.organization=d.organization WHERE r.category=1 AND r.value>50
+  expect:
+    rows: 1
+    data:
+    - counted: 0
+- name: Global count retains NULL extension when post-ranking ON rejects every version
+  critical: true
+  max_time: 5
+  sql: DECLARE @cutoff DATETIME=N'2026-06-01T00:00:00'; SELECT COUNT(*) AS counted FROM invocation_rank_driver
+    d LEFT JOIN (SELECT organization,category,value FROM (SELECT organization,category,value,ROW_NUMBER()
+    OVER(PARTITION BY organization,category ORDER BY valid_from DESC) AS rn FROM invocation_rank_versions
+    WHERE valid_from<=@cutoff AND(valid_until IS NULL OR valid_until>=@cutoff)) numbered WHERE rn=1) r
+    ON r.organization=d.organization AND r.category=1 AND r.value>50
+  expect:
+    rows: 1
+    data:
+    - counted: 5
+- name: Global count of second-ranked inner matches excludes missing ranks
+  critical: true
+  max_time: 5
+  sql: DECLARE @cutoff DATETIME=N'2026-06-01T00:00:00'; SELECT COUNT(*) AS counted FROM invocation_rank_driver
+    d INNER JOIN (SELECT organization,category,value FROM (SELECT organization,category,value,ROW_NUMBER()
+    OVER(PARTITION BY organization,category ORDER BY valid_from DESC) AS rn FROM invocation_rank_versions
+    WHERE valid_from<=@cutoff AND(valid_until IS NULL OR valid_until>=@cutoff)) numbered WHERE rn=2) r
+    ON r.organization=d.organization AND r.category=1
+  expect:
+    rows: 1
+    data:
+    - counted: 2
+- name: Global count consumes two separately ranked aliases and nullable results
+  critical: true
+  max_time: 5
+  sql: DECLARE @cutoff DATETIME=N'2026-06-01T00:00:00'; SELECT COUNT(*) AS counted FROM invocation_rank_driver
+    d INNER JOIN (SELECT organization,category,value FROM (SELECT organization,category,value,ROW_NUMBER()
+    OVER(PARTITION BY organization,category ORDER BY valid_from DESC) AS rn FROM invocation_rank_versions
+    WHERE valid_from<=@cutoff AND(valid_until IS NULL OR valid_until>=@cutoff)) numbered WHERE rn=1) r
+    ON r.organization=d.organization AND r.category=1 LEFT JOIN (SELECT employee,value FROM (SELECT employee,value,ROW_NUMBER()
+    OVER(PARTITION BY employee ORDER BY valid_from DESC) AS rn FROM invocation_rank_employment WHERE valid_from<=@cutoff)
+    numbered WHERE rn=1) e ON e.employee=d.employee WHERE(r.value=11 OR r.value=40)
+  expect:
+    rows: 1
+    data:
+    - counted: 3
 cleanup:
 - sql: DROP PROCEDURE IF EXISTS invocation_rank_refresh
 - sql: DROP TABLE IF EXISTS invocation_rank_output
