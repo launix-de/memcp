@@ -126,6 +126,29 @@ test_cases:
     result: true
   critical: true
   max_time: 5
+- name: Namespace identity is the actual admitted native catalog generation
+  scm: |-
+    (begin
+     (define s (newsession)) (s "username" "root") (tx_begin_acid s)
+     (try (lambda () (begin
+      (define tx (s "__memcp_tx"))
+      (define refused (try (lambda () (begin (schema_identity tx "{database}") false))
+       (lambda (failure) (regexp_test (concat failure) "requires the original definition reader or writer"))))
+      (schema_read tx "{database}")
+      (define identity (schema_identity tx "{database}"))
+      (define catalog_identity (scan_lookup tx (table "system_schema" false "databases" false tx)
+       (list (compiled_scan_access_header 1 "value" 1 -1)
+        (scan_boundary "equal" "schema_name" 0 0 true true "" false) "incarnation")
+       (list "{database}")))
+      (define result (and refused (regexp_test identity "^[0-9a-f-]{36}$")
+       (equal? (uuid_version identity) 4) (equal? identity catalog_identity)
+       (equal? identity (schema_identity tx "{database}"))))
+      (tx_rollback s)
+      result)) (lambda (failure) (begin (tx_rollback s) (error failure)))))
+  expect:
+    result: true
+  critical: true
+  max_time: 5
 - name: Native source metadata amendments preserve all unrelated ordinary rows
   sql: SELECT id,label FROM source_receipt_runtime_rows ORDER BY id
   expect:
