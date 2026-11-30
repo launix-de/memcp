@@ -3488,7 +3488,7 @@ ranking. Match the exact alias as well as the native relation. */
 		true
 		(not (or
 			(row_number_stage_consumed_by_join? stage (query_block_stage_catalog block) sources (qb_where block))
-			(stage_consumed_by_membership_source? stage (qb_stages block) sources (qb_facts block))
+			(stage_consumed_by_membership_source? stage (qb_facts block))
 			(stage_consumed_by_probe_source?
 				stage (qb_stages block) sources default_alias (qb_limit block) (qb_where block)
 				(planner_context_session (qb_facts block))))))))

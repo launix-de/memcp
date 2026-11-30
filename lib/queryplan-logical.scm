@@ -4151,7 +4151,10 @@ reads and retained ancestor provenance must certify that empty D contract. */
 (define make_in_union_candidate_stage_rewrite (lambda (probe inner args)
 	(begin
 		(define where_mode (if (>= (count args) 4) (nth args 3) false))
-		(define truth_membership (string? where_mode))
+		/* One candidate output edge serves both positive filters and scalar
+		value consumers. WHERE truth stays explicit until logical membership
+		normalization can prove whether that shared edge may be consumed. */
+		(define truth_membership (or (string? where_mode) (equal? where_mode true)))
 		(define semijoin_where (and (not truth_membership) where_mode))
 		(define candidate_alias (concat "__in_candidate_" (stable_structural_hash (list probe inner) false)))
 		(define union_input (make_union_block
