@@ -152,6 +152,24 @@ jobs:
           make -C base php
           mv base/memcp-php base/memcp
 
+      - name: Measure candidate relational function depth
+        if: ${{ matrix.shard == 0 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/candidate"
+          env PERF_TEST=1 PERF_AB_MODE= PERF_CALIBRATE=0 \
+            PERF_FIXTURE_STAGE= PERF_FIXTURE_TRIAL= \
+            PERF_SHARD_INDEX=0 PERF_SHARD_COUNT=1 \
+            PERF_SETUP_MAX_TIME_SEC=120 \
+            PERF_REGRESSION_WAIVERS_FILE=/dev/null \
+            PERF_BASELINE_FILE="$RUNNER_TEMP/relational-depth-candidate.json" \
+            MEMCP_TEST_WORKTREE="$PWD" MEMCP_BINARY="$PWD/memcp" \
+            python3 -u run_sql_tests.py \
+              tests/planner/subqueries/relational-function-step-depth.yaml \
+              --jobs 1 --log-times \
+            2>&1 | tee "$RUNNER_TEMP/relational-depth-candidate.log"
+
       - name: Measure JIT base and candidate with the SQL test runner
         id: measure
         # Two complete predefined seven-pair checks need their full fixture work.
@@ -287,6 +305,8 @@ jobs:
             jit-perf-diagnostic.trials/
             jit-fixture-diagnostic.json
             jit-fixture-diagnostic.trials/
+            ${{ runner.temp }}/relational-depth-candidate.log
+            ${{ runner.temp }}/relational-depth-candidate.json
           if-no-files-found: warn
 
       - name: Upload exact failing JIT runtime
