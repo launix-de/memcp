@@ -17,9 +17,21 @@ git tag -a upgrade-release-0.2 RELEASE_COMMIT -m "Upgrade fixture for 0.2"
 git push origin upgrade-release-0.2
 ```
 
-Every matching tag is discovered from Git and becomes a separate CI matrix
-job. Do not move or reuse one of these tags: it is a permanent promise that
-current MemCP can open data written by that revision. `workflow_dispatch`'s
+Every matching tag is discovered from Git. Every checkpoint in the base
+master history is mandatory, as are non-ancestor checkpoints whose declared
+catalog format is already supported by that base (including commits from
+branches merged by squash). A pin from an unmerged feature branch with a
+required catalog format newer than both the base and candidate is announced
+as unpublished and deferred. It joins the matrix when master or the candidate
+adds its reader. The base fixes the minimum coverage; a candidate can add
+formats but cannot remove a predecessor by lowering its own reader version.
+Explicitly requested refs are always tested. This is producer
+discovery from source revisions before any fixture data exists; every selected
+predecessor still runs the unchanged, full black-box comparison.
+
+Do not move or reuse one of these tags: once its writer format is published on
+master, it is a permanent promise that later MemCP can open its data.
+`workflow_dispatch`'s
 `base_refs` input accepts a JSON list such as `["topic/old-format"]` for
 additional one-off checks.
 

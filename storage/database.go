@@ -622,6 +622,14 @@ func UnloadDatabases() {
 		fmt.Println("saving local settings:", err)
 	}
 	GlobalCache.Stop()
+	// Backend connections outlive WALs and cache workers, then stop with the database.
+	for _, db := range databases.GetAll() {
+		if closer, ok := db.persistence.(interface{ Close() error }); ok {
+			if err := closer.Close(); err != nil {
+				reportPersistenceCleanupFailure(db.persistence.BackendName(), db.Name, "backend.close", err)
+			}
+		}
+	}
 }
 
 // createPersistenceFromConfig creates a PersistenceEngine by looking up the

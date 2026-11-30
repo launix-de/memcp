@@ -47,6 +47,7 @@ jobs:
           python3 - <<'PY'
           import json
           import os
+          import re
           import subprocess
 
           def git(*args):
@@ -63,10 +64,46 @@ jobs:
           if len(refs) > 16:
               raise ValueError('at most 16 additional predecessor refs per run')
 
+          def catalog_version(ref):
+              path = ref + ':storage/catalog.go'
+              exists = subprocess.run(['git', 'cat-file', '-e', path],
+                                      capture_output=True)
+              if exists.returncode:
+                  return 0  # Historical writers before the relational catalog.
+              source = git('show', path)
+              version = re.search(r'^const catalogFormatVersion = ([0-9]+)$',
+                                  source, re.MULTILINE)
+              if version is None:
+                  raise ValueError('cannot determine catalog contract for ' + ref)
+              return int(version.group(1))
+
           base = os.environ.get('PR_BASE_REF') or 'origin/master'
+          base_sha = commit(base)
+          base_catalog = catalog_version(base_sha)
+          candidate_catalog = catalog_version('HEAD')
+          supported_catalog = max(base_catalog, candidate_catalog)
           selected = [(base, 'previous-master')]
           tags = git('tag', '--list', 'upgrade-release-*').splitlines()
-          selected.extend((tag, tag) for tag in sorted(tags))
+          for tag in sorted(tags):
+              sha = commit(tag)
+              ancestry = subprocess.run(['git', 'merge-base', '--is-ancestor', sha, base_sha])
+              if ancestry.returncode not in (0, 1):
+                  raise RuntimeError('cannot establish checkpoint ancestry: ' + tag)
+              # Master history is always mandatory. Retain non-ancestor pins
+              # too (including pre-squash checkpoints) when master supports
+              # their declared catalog format. A newer, unmerged writer is
+              # not a predecessor of this PR's published base. Its immutable
+              # pin enters the matrix when master or this candidate gains its
+              # reader. The base sets an immutable floor: a candidate may add
+              # coverage, never hide a supported checkpoint by lowering itself.
+              version = catalog_version(sha)
+              if ancestry.returncode == 1 and version > supported_catalog:
+                  print('::notice::Deferred unpublished checkpoint ' + tag
+                        + ': catalog ' + str(version) + ' is newer than both master base '
+                        + str(base_catalog) + ' and candidate ' + str(candidate_catalog)
+                        + ', and its writer is not in master history')
+                  continue
+              selected.append((tag, tag))
           selected.extend((ref, 'requested:' + ref) for ref in refs)
 
           predecessors = []

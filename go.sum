@@ -121,6 +121,8 @@ github.com/gorilla/mux v1.8.1 h1:TuBL49tXwgrFYWhqrNgrUNEY92u81SPhu7sTdzQEiWY=
 github.com/gorilla/mux v1.8.1/go.mod h1:AKf9I4AEqPTmMytcMc0KkNouC66V3BtZ4qD5fmWSiMQ=
 github.com/gorilla/websocket v1.5.3 h1:saDtZ6Pbx/0u+bgYQ3q96pZgCzfhKXGPqt7kZ72aNNg=
 github.com/gorilla/websocket v1.5.3/go.mod h1:YR8l580nyteQvAITg2hZ9XVh4b55+EU/adAjf1fMHhE=
+github.com/hanwen/go-fuse/v2 v2.12.1 h1:b6NXOPCraS9NvN4vtHZXDN1nsNKdoDlyafWxWnuO30Q=
+github.com/hanwen/go-fuse/v2 v2.12.1/go.mod h1:Jhm1VRAQoI4MYiawzVhc0K3StCLBob07TTT37CwmNpM=
 github.com/klauspost/compress v1.19.1 h1:VsB4HPswih7mmZ8WleSFQ75c/Ui1M4trX5oAsJnhSlk=
 github.com/klauspost/compress v1.19.1/go.mod h1:cwPg85FWrGar70rWktvGQj8/hthj3wpl0PGDogxkrSQ=
 github.com/kr/pretty v0.3.1 h1:flRD4NNwYAUpkphVc1HcthR4KEIFJ65n8Mw5qdRn3LE=
@@ -147,6 +149,8 @@ github.com/launix-de/go-tdsstack v0.1.1 h1:uW5LUBOtKE83OprHBvo6LwFq/u1JIEK/C/NOF
 github.com/launix-de/go-tdsstack v0.1.1/go.mod h1:152MPGqR7nLPZxiFc7INb/yth0j+n/YKigsImfO8KRo=
 github.com/launix-de/go-tdsstack v0.1.11 h1:9GhJGnZdHqsQKdGfG4PhT2OsVbpMP/6jymj0e0xw+ic=
 github.com/launix-de/go-tdsstack v0.1.11/go.mod h1:152MPGqR7nLPZxiFc7INb/yth0j+n/YKigsImfO8KRo=
+github.com/launix-de/stqr-storage v0.1.0 h1:tgJ9zkFX/RML9hD8zSQLQL48YlAtlVUrGKPDa24uAKY=
+github.com/launix-de/stqr-storage v0.1.0/go.mod h1:68Q2hbc/vH3gHrb0hpMhfUa2n494tYS5jq1Kdi07KDs=
 github.com/leonelquinteros/gotext v1.7.2 h1:bDPndU8nt+/kRo1m4l/1OXiiy2v7Z7dfPQ9+YP7G1Mc=
 github.com/leonelquinteros/gotext v1.7.2/go.mod h1:9/haCkm5P7Jay1sxKDGJ5WIg4zkz8oZKw4ekNpALob8=
 github.com/lib/pq v1.11.2 h1:x6gxUeu39V0BHZiugWe8LXZYZ+Utk7hSJGThs8sdzfs=
