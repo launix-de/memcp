@@ -4537,7 +4537,10 @@ alone is insufficient when a local/shadowed input can bind either operand. */
 		(define bound_aggregate_domain (and (not result_rows)
 			(empty_list? (qb_group inner)) (nil? (qb_having inner))
 			(or (nil? (qb_limit inner)) (equal? (qb_limit inner) 1))
-			(single_source? (qb_sources inner)) (source_is_native_table? inner_src)
+			/* Every joined input remains inside the same bound query reducer.
+			A residual ON reads D just like WHERE or an aggregate operand. */
+			(reduce (qb_sources inner) (lambda (native source)
+				(and native (source_is_native_table? source))) true)
 			(empty_list? (qb_stages inner))
 			(or (not (empty_list? payload_refs)) (not (empty_list? residual_refs)))
 			(not (reduce (extract_aggregates value_expr) (lambda (found aggregate)

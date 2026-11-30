@@ -1,0 +1,576 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+metadata:
+  isolated: true
+  description: Global aggregates over native joined inputs retain complete nullable
+    caller domains
+setup:
+- sql: DROP TABLE IF EXISTS nac_assignments
+- sql: DROP TABLE IF EXISTS nac_items
+- sql: DROP TABLE IF EXISTS nac_callers
+- sql: CREATE TABLE nac_callers(id INT PRIMARY KEY,owner_id INT,tenant_id INT)
+- sql: CREATE TABLE nac_items(id INT PRIMARY KEY,parent_id INT,reference_id INT)
+- sql: CREATE TABLE nac_assignments(id INT PRIMARY KEY,actor_id INT,tenant_id INT,reference_id
+    INT,allowed BOOL)
+- sql: INSERT INTO nac_callers VALUES(1,10,100),(2,20,200),(3,30,NULL),(4,40,100),(5,50,300),(6,10,100),(7,NULL,100),(8,10,NULL),(9,8,999),(10,7,100)
+- sql: INSERT INTO nac_items VALUES(11,1,1000),(12,1,1001),(21,2,2000),(31,3,3000),(41,4,NULL),(61,6,1000),(71,7,1000),(81,8,1000),(91,9,2000),(101,10,1000)
+- sql: INSERT INTO nac_assignments VALUES(1,7,100,1000,TRUE),(2,7,100,1001,FALSE),(3,8,200,2000,TRUE),(4,7,NULL,NULL,TRUE),(5,9,300,NULL,NULL),(6,7,NULL,3000,TRUE)
+test_cases:
+- name: sql joined COUNT and SUM preserve nullable ON and empty callers
+  syntax: sql
+  sql: |-
+    SELECT p.id,
+      (SELECT COUNT(*) FROM nac_items i
+       LEFT JOIN nac_assignments a ON a.actor_id=p.owner_id
+       WHERE i.parent_id=p.id) AS preserved_rows,
+      (SELECT COUNT(a.id) FROM nac_items i
+       LEFT JOIN nac_assignments a ON a.actor_id=p.owner_id
+       WHERE i.parent_id=p.id) AS matching_rows,
+      (SELECT COALESCE(SUM(a.reference_id),-1) FROM nac_items i
+       LEFT JOIN nac_assignments a ON a.actor_id=p.owner_id
+       WHERE i.parent_id=p.id) AS matched_total
+    FROM nac_callers p ORDER BY p.id
+  max_time: 5
+  expect:
+    rows: 10
+    data:
+    - id: 1
+      preserved_rows: 2
+      matching_rows: 0
+      matched_total: -1
+    - id: 2
+      preserved_rows: 1
+      matching_rows: 0
+      matched_total: -1
+    - id: 3
+      preserved_rows: 1
+      matching_rows: 0
+      matched_total: -1
+    - id: 4
+      preserved_rows: 1
+      matching_rows: 0
+      matched_total: -1
+    - id: 5
+      preserved_rows: 0
+      matching_rows: 0
+      matched_total: -1
+    - id: 6
+      preserved_rows: 1
+      matching_rows: 0
+      matched_total: -1
+    - id: 7
+      preserved_rows: 1
+      matching_rows: 0
+      matched_total: -1
+    - id: 8
+      preserved_rows: 1
+      matching_rows: 0
+      matched_total: -1
+    - id: 9
+      preserved_rows: 1
+      matching_rows: 1
+      matched_total: 2000
+    - id: 10
+      preserved_rows: 4
+      matching_rows: 4
+      matched_total: 5001
+- name: psql joined COUNT and SUM preserve nullable ON and empty callers
+  syntax: psql
+  sql: |-
+    SELECT p.id,
+      (SELECT COUNT(*) FROM nac_items i
+       LEFT JOIN nac_assignments a ON a.actor_id=p.owner_id
+       WHERE i.parent_id=p.id) AS preserved_rows,
+      (SELECT COUNT(a.id) FROM nac_items i
+       LEFT JOIN nac_assignments a ON a.actor_id=p.owner_id
+       WHERE i.parent_id=p.id) AS matching_rows,
+      (SELECT COALESCE(SUM(a.reference_id),-1) FROM nac_items i
+       LEFT JOIN nac_assignments a ON a.actor_id=p.owner_id
+       WHERE i.parent_id=p.id) AS matched_total
+    FROM nac_callers p ORDER BY p.id
+  max_time: 5
+  expect:
+    rows: 10
+    data:
+    - id: 1
+      preserved_rows: 2
+      matching_rows: 0
+      matched_total: -1
+    - id: 2
+      preserved_rows: 1
+      matching_rows: 0
+      matched_total: -1
+    - id: 3
+      preserved_rows: 1
+      matching_rows: 0
+      matched_total: -1
+    - id: 4
+      preserved_rows: 1
+      matching_rows: 0
+      matched_total: -1
+    - id: 5
+      preserved_rows: 0
+      matching_rows: 0
+      matched_total: -1
+    - id: 6
+      preserved_rows: 1
+      matching_rows: 0
+      matched_total: -1
+    - id: 7
+      preserved_rows: 1
+      matching_rows: 0
+      matched_total: -1
+    - id: 8
+      preserved_rows: 1
+      matching_rows: 0
+      matched_total: -1
+    - id: 9
+      preserved_rows: 1
+      matching_rows: 1
+      matched_total: 2000
+    - id: 10
+      preserved_rows: 4
+      matching_rows: 4
+      matched_total: 5001
+- name: tsql joined COUNT and SUM preserve nullable ON and empty callers
+  syntax: tsql
+  sql: |-
+    SELECT p.id,
+      (SELECT COUNT(*) FROM nac_items i
+       LEFT JOIN nac_assignments a ON a.actor_id=p.owner_id
+       WHERE i.parent_id=p.id) AS preserved_rows,
+      (SELECT COUNT(a.id) FROM nac_items i
+       LEFT JOIN nac_assignments a ON a.actor_id=p.owner_id
+       WHERE i.parent_id=p.id) AS matching_rows,
+      (SELECT COALESCE(SUM(a.reference_id),-1) FROM nac_items i
+       LEFT JOIN nac_assignments a ON a.actor_id=p.owner_id
+       WHERE i.parent_id=p.id) AS matched_total
+    FROM nac_callers p ORDER BY p.id
+  max_time: 5
+  expect:
+    rows: 10
+    data:
+    - id: 1
+      preserved_rows: 2
+      matching_rows: 0
+      matched_total: -1
+    - id: 2
+      preserved_rows: 1
+      matching_rows: 0
+      matched_total: -1
+    - id: 3
+      preserved_rows: 1
+      matching_rows: 0
+      matched_total: -1
+    - id: 4
+      preserved_rows: 1
+      matching_rows: 0
+      matched_total: -1
+    - id: 5
+      preserved_rows: 0
+      matching_rows: 0
+      matched_total: -1
+    - id: 6
+      preserved_rows: 1
+      matching_rows: 0
+      matched_total: -1
+    - id: 7
+      preserved_rows: 1
+      matching_rows: 0
+      matched_total: -1
+    - id: 8
+      preserved_rows: 1
+      matching_rows: 0
+      matched_total: -1
+    - id: 9
+      preserved_rows: 1
+      matching_rows: 1
+      matched_total: 2000
+    - id: 10
+      preserved_rows: 4
+      matching_rows: 4
+      matched_total: 5001
+- name: Duplicate outer bindings retain separate caller rows
+  syntax: sql
+  sql: |-
+    SELECT p.id,
+      (SELECT COUNT(*) FROM nac_items i
+       LEFT JOIN nac_assignments a ON a.actor_id=p.owner_id
+       WHERE i.parent_id=1) AS preserved_rows,
+      (SELECT COUNT(a.id) FROM nac_items i
+       LEFT JOIN nac_assignments a ON a.actor_id=p.owner_id
+       WHERE i.parent_id=1) AS matching_rows,
+      (SELECT COALESCE(SUM(a.reference_id),-1) FROM nac_items i
+       LEFT JOIN nac_assignments a ON a.actor_id=p.owner_id
+       WHERE i.parent_id=1) AS matched_total
+    FROM nac_callers p ORDER BY p.id
+  max_time: 5
+  expect:
+    rows: 10
+    data:
+    - id: 1
+      preserved_rows: 2
+      matching_rows: 0
+      matched_total: -1
+    - id: 2
+      preserved_rows: 2
+      matching_rows: 0
+      matched_total: -1
+    - id: 3
+      preserved_rows: 2
+      matching_rows: 0
+      matched_total: -1
+    - id: 4
+      preserved_rows: 2
+      matching_rows: 0
+      matched_total: -1
+    - id: 5
+      preserved_rows: 2
+      matching_rows: 0
+      matched_total: -1
+    - id: 6
+      preserved_rows: 2
+      matching_rows: 0
+      matched_total: -1
+    - id: 7
+      preserved_rows: 2
+      matching_rows: 0
+      matched_total: -1
+    - id: 8
+      preserved_rows: 2
+      matching_rows: 0
+      matched_total: -1
+    - id: 9
+      preserved_rows: 2
+      matching_rows: 2
+      matched_total: 4000
+    - id: 10
+      preserved_rows: 8
+      matching_rows: 8
+      matched_total: 10002
+- name: A NULL accepting ON alternative stays inside the joined input
+  syntax: sql
+  sql: |-
+    SELECT p.id,
+      (SELECT COUNT(*) FROM nac_items i
+       LEFT JOIN nac_assignments a ON (a.actor_id=p.owner_id OR p.owner_id IS NULL)
+       WHERE i.parent_id=p.id) AS preserved_rows,
+      (SELECT COUNT(a.id) FROM nac_items i
+       LEFT JOIN nac_assignments a ON (a.actor_id=p.owner_id OR p.owner_id IS NULL)
+       WHERE i.parent_id=p.id) AS matching_rows,
+      (SELECT COALESCE(SUM(a.reference_id),-1) FROM nac_items i
+       LEFT JOIN nac_assignments a ON (a.actor_id=p.owner_id OR p.owner_id IS NULL)
+       WHERE i.parent_id=p.id) AS matched_total
+    FROM nac_callers p ORDER BY p.id
+  max_time: 5
+  expect:
+    rows: 10
+    data:
+    - id: 1
+      preserved_rows: 2
+      matching_rows: 0
+      matched_total: -1
+    - id: 2
+      preserved_rows: 1
+      matching_rows: 0
+      matched_total: -1
+    - id: 3
+      preserved_rows: 1
+      matching_rows: 0
+      matched_total: -1
+    - id: 4
+      preserved_rows: 1
+      matching_rows: 0
+      matched_total: -1
+    - id: 5
+      preserved_rows: 0
+      matching_rows: 0
+      matched_total: -1
+    - id: 6
+      preserved_rows: 1
+      matching_rows: 0
+      matched_total: -1
+    - id: 7
+      preserved_rows: 6
+      matching_rows: 6
+      matched_total: 7001
+    - id: 8
+      preserved_rows: 1
+      matching_rows: 0
+      matched_total: -1
+    - id: 9
+      preserved_rows: 1
+      matching_rows: 1
+      matched_total: 2000
+    - id: 10
+      preserved_rows: 4
+      matching_rows: 4
+      matched_total: 5001
+- name: A post join WHERE predicate rejects absent nullable rows
+  syntax: sql
+  sql: |-
+    SELECT p.id,
+      (SELECT COUNT(*) FROM nac_items i
+       LEFT JOIN nac_assignments a ON a.actor_id=p.owner_id
+       WHERE i.parent_id=p.id AND a.allowed=TRUE) AS preserved_rows,
+      (SELECT COUNT(a.id) FROM nac_items i
+       LEFT JOIN nac_assignments a ON a.actor_id=p.owner_id
+       WHERE i.parent_id=p.id AND a.allowed=TRUE) AS matching_rows,
+      (SELECT COALESCE(SUM(a.reference_id),-1) FROM nac_items i
+       LEFT JOIN nac_assignments a ON a.actor_id=p.owner_id
+       WHERE i.parent_id=p.id AND a.allowed=TRUE) AS matched_total
+    FROM nac_callers p ORDER BY p.id
+  max_time: 5
+  expect:
+    rows: 10
+    data:
+    - id: 1
+      preserved_rows: 0
+      matching_rows: 0
+      matched_total: -1
+    - id: 2
+      preserved_rows: 0
+      matching_rows: 0
+      matched_total: -1
+    - id: 3
+      preserved_rows: 0
+      matching_rows: 0
+      matched_total: -1
+    - id: 4
+      preserved_rows: 0
+      matching_rows: 0
+      matched_total: -1
+    - id: 5
+      preserved_rows: 0
+      matching_rows: 0
+      matched_total: -1
+    - id: 6
+      preserved_rows: 0
+      matching_rows: 0
+      matched_total: -1
+    - id: 7
+      preserved_rows: 0
+      matching_rows: 0
+      matched_total: -1
+    - id: 8
+      preserved_rows: 0
+      matching_rows: 0
+      matched_total: -1
+    - id: 9
+      preserved_rows: 1
+      matching_rows: 1
+      matched_total: 2000
+    - id: 10
+      preserved_rows: 3
+      matching_rows: 3
+      matched_total: 4000
+- name: A closed INNER join retains strict equality semantics
+  syntax: sql
+  sql: |-
+    SELECT p.id,
+      (SELECT COUNT(*) FROM nac_items i
+       JOIN nac_assignments a ON a.actor_id=p.owner_id
+       WHERE i.parent_id=p.id) AS preserved_rows,
+      (SELECT COUNT(a.id) FROM nac_items i
+       JOIN nac_assignments a ON a.actor_id=p.owner_id
+       WHERE i.parent_id=p.id) AS matching_rows,
+      (SELECT COALESCE(SUM(a.reference_id),-1) FROM nac_items i
+       JOIN nac_assignments a ON a.actor_id=p.owner_id
+       WHERE i.parent_id=p.id) AS matched_total
+    FROM nac_callers p ORDER BY p.id
+  max_time: 5
+  expect:
+    rows: 10
+    data:
+    - id: 1
+      preserved_rows: 0
+      matching_rows: 0
+      matched_total: -1
+    - id: 2
+      preserved_rows: 0
+      matching_rows: 0
+      matched_total: -1
+    - id: 3
+      preserved_rows: 0
+      matching_rows: 0
+      matched_total: -1
+    - id: 4
+      preserved_rows: 0
+      matching_rows: 0
+      matched_total: -1
+    - id: 5
+      preserved_rows: 0
+      matching_rows: 0
+      matched_total: -1
+    - id: 6
+      preserved_rows: 0
+      matching_rows: 0
+      matched_total: -1
+    - id: 7
+      preserved_rows: 0
+      matching_rows: 0
+      matched_total: -1
+    - id: 8
+      preserved_rows: 0
+      matching_rows: 0
+      matched_total: -1
+    - id: 9
+      preserved_rows: 1
+      matching_rows: 1
+      matched_total: 2000
+    - id: 10
+      preserved_rows: 4
+      matching_rows: 4
+      matched_total: 5001
+- name: A new matching row is visible to the same aggregate query
+  syntax: sql
+  sql: |-
+    SELECT p.id,
+      (SELECT COUNT(*) FROM nac_items i
+       LEFT JOIN nac_assignments a ON a.actor_id=p.owner_id
+       WHERE i.parent_id=p.id) AS preserved_rows,
+      (SELECT COUNT(a.id) FROM nac_items i
+       LEFT JOIN nac_assignments a ON a.actor_id=p.owner_id
+       WHERE i.parent_id=p.id) AS matching_rows,
+      (SELECT COALESCE(SUM(a.reference_id),-1) FROM nac_items i
+       LEFT JOIN nac_assignments a ON a.actor_id=p.owner_id
+       WHERE i.parent_id=p.id) AS matched_total
+    FROM nac_callers p ORDER BY p.id
+  max_time: 5
+  expect:
+    rows: 10
+    data:
+    - id: 1
+      preserved_rows: 2
+      matching_rows: 2
+      matched_total: 18000
+    - id: 2
+      preserved_rows: 1
+      matching_rows: 0
+      matched_total: -1
+    - id: 3
+      preserved_rows: 1
+      matching_rows: 0
+      matched_total: -1
+    - id: 4
+      preserved_rows: 1
+      matching_rows: 0
+      matched_total: -1
+    - id: 5
+      preserved_rows: 0
+      matching_rows: 0
+      matched_total: -1
+    - id: 6
+      preserved_rows: 1
+      matching_rows: 1
+      matched_total: 9000
+    - id: 7
+      preserved_rows: 1
+      matching_rows: 0
+      matched_total: -1
+    - id: 8
+      preserved_rows: 1
+      matching_rows: 1
+      matched_total: 9000
+    - id: 9
+      preserved_rows: 1
+      matching_rows: 1
+      matched_total: 2000
+    - id: 10
+      preserved_rows: 4
+      matching_rows: 4
+      matched_total: 5001
+  setup:
+  - sql: INSERT INTO nac_assignments VALUES(99,10,100,9000,TRUE)
+- name: Removing a matching row restores all aggregate values
+  syntax: sql
+  sql: |-
+    SELECT p.id,
+      (SELECT COUNT(*) FROM nac_items i
+       LEFT JOIN nac_assignments a ON a.actor_id=p.owner_id
+       WHERE i.parent_id=p.id) AS preserved_rows,
+      (SELECT COUNT(a.id) FROM nac_items i
+       LEFT JOIN nac_assignments a ON a.actor_id=p.owner_id
+       WHERE i.parent_id=p.id) AS matching_rows,
+      (SELECT COALESCE(SUM(a.reference_id),-1) FROM nac_items i
+       LEFT JOIN nac_assignments a ON a.actor_id=p.owner_id
+       WHERE i.parent_id=p.id) AS matched_total
+    FROM nac_callers p ORDER BY p.id
+  max_time: 5
+  expect:
+    rows: 10
+    data:
+    - id: 1
+      preserved_rows: 2
+      matching_rows: 0
+      matched_total: -1
+    - id: 2
+      preserved_rows: 1
+      matching_rows: 0
+      matched_total: -1
+    - id: 3
+      preserved_rows: 1
+      matching_rows: 0
+      matched_total: -1
+    - id: 4
+      preserved_rows: 1
+      matching_rows: 0
+      matched_total: -1
+    - id: 5
+      preserved_rows: 0
+      matching_rows: 0
+      matched_total: -1
+    - id: 6
+      preserved_rows: 1
+      matching_rows: 0
+      matched_total: -1
+    - id: 7
+      preserved_rows: 1
+      matching_rows: 0
+      matched_total: -1
+    - id: 8
+      preserved_rows: 1
+      matching_rows: 0
+      matched_total: -1
+    - id: 9
+      preserved_rows: 1
+      matching_rows: 1
+      matched_total: 2000
+    - id: 10
+      preserved_rows: 4
+      matching_rows: 4
+      matched_total: 5001
+  setup:
+  - sql: DELETE FROM nac_assignments WHERE id=99
+- name: COUNT star alone retains unmatched and empty caller rows
+  syntax: sql
+  sql: SELECT p.id, (SELECT COUNT(*) FROM nac_items i LEFT JOIN nac_assignments a
+    ON a.actor_id=p.owner_id WHERE i.parent_id=p.id) AS preserved_rows FROM nac_callers
+    p ORDER BY p.id
+  max_time: 5
+  expect:
+    rows: 10
+    data:
+    - id: 1
+      preserved_rows: 2
+    - id: 2
+      preserved_rows: 1
+    - id: 3
+      preserved_rows: 1
+    - id: 4
+      preserved_rows: 1
+    - id: 5
+      preserved_rows: 0
+    - id: 6
+      preserved_rows: 1
+    - id: 7
+      preserved_rows: 1
+    - id: 8
+      preserved_rows: 1
+    - id: 9
+      preserved_rows: 1
+    - id: 10
+      preserved_rows: 4
+cleanup:
+- sql: DROP TABLE nac_assignments
+- sql: DROP TABLE nac_items
+- sql: DROP TABLE nac_callers
