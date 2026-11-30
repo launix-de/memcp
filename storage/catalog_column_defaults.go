@@ -58,7 +58,14 @@ func (tx *TxContext) alterPublicStoredColumn(t *table, name, operation string, v
 			invalidateDependentCaches(t, true)
 		}
 	}()
-	return schemaMutation(tx, []*table{t}, schemaMutationDefinitions, func(tx *TxContext) scm.Scmer {
+	effect := schemaMutationDefinitions
+	if tx == nil && rawCompatibleColumnHeader(t, name, operation, value) {
+		effect = schemaMutationCompatibleHeader
+	}
+	return schemaMutation(tx, []*table{t}, effect, func(tx *TxContext) scm.Scmer {
+		if effect == schemaMutationCompatibleHeader && !rawCompatibleColumnHeader(t, name, operation, value) {
+			panic("compatible column header lost its original declaration")
+		}
 		requireTableMaintenance(t.schema.Name, t.rawVisibleName(), maintenanceAlter)
 		tx.requireDeclarationEndpoint(t, maintenanceAlter)
 		if !columnDefaultOperation(operation) && !columnDeclarationOperation(operation) && operation != "drop_property" && operation != "claim_property" {

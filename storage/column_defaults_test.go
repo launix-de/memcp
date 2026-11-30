@@ -822,7 +822,7 @@ func TestScalarAppendRejectsAResourceWithoutItsNativeLease(t *testing.T) {
 			var failure any
 			func() {
 				defer func() { failure = recover() }()
-				binding.claimSchemaAppendInput(tbl)
+				binding.claimSchemaHeaderInput(tbl, tableScalarAppendAdmission)
 			}()
 			if failure == nil || binding.ownsSchemaNativeInput(tbl) {
 				t.Fatal("cached resource key manufactured append authority")
