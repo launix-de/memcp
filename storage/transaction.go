@@ -1575,6 +1575,14 @@ func (tx *TxContext) abortACIDCommit(shards []*storageShard, trackedShards map[*
 	tx.shards.Store(nil)
 	tx.mu.Unlock()
 	tx.releaseTouchedShards()
+
+	// The row decision is definitely aborted and no shard mutex remains held.
+	// Complete the same original schema/preparation ownership as rollback;
+	// uncertain or accepted decisions never reach this branch. Keep schema
+	// release after successful undo so a failed restore retains its journal.
+	tx.releasePreparation()
+	tx.restoreSchemas(0)
+	tx.releaseSchemas()
 }
 
 func (tx *TxContext) finishCursorStabilityCommit() {
