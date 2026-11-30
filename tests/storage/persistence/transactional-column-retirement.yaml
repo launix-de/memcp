@@ -49,7 +49,63 @@ setup:
 - sql: INSERT retire_raw VALUES(1,29)
 - sql: CREATE TABLE retire_lifecycle(id INT PRIMARY KEY,retired INT NULL)
 - sql: INSERT retire_lifecycle VALUES(1,31)
+- scm: (droptable "memcp-tests" "retire_nil_lifecycle_reentry" true nil)
+- scm: |-
+    (begin
+      (createtable "memcp-tests" "retire_nil_lifecycle_reentry"
+        (list (list "column" "id" "INT" (list) (list "null" false))
+              (list "column" "retired" "INT" (list) (list "null" true))
+              (list "column" "payload" "TEXT" (list) (list "null" true)))
+        (list "engine" "safe") false nil)
+      (insert (table "memcp-tests" false "retire_nil_lifecycle_reentry" false nil)
+        (list "id" "retired" "payload")
+        (list (list 1 31 "alpha") (list 2 37 "beta")) (list) nil false nil nil))
 test_cases:
+- name: Owned nil column retirement permits fresh same-target lifecycle DDL after complete acceptance
+  scm: |-
+    (begin
+      (define target (table "memcp-tests" false "retire_nil_lifecycle_reentry" false nil))
+      (define state (newsession))
+      (state "calls" 0) (state "nil_tx" false) (state "added" false)
+      (define before
+        (sort (scan nil target (list) (list) (list) (lambda () true)
+          (list "id" "retired" "payload")
+          (lambda (rows id retired payload) (cons (list id retired payload) rows)) (list)
+          (lambda (left right) (merge (list left right))))
+          (lambda (left right) (< (car left) (car right)))))
+      (createtrigger target "nil_lifecycle_reentry" "after_drop_column" "" ""
+        (lambda (OLD NEW session tx) (begin
+          (state "calls" (+ (state "calls") 1))
+          (state "nil_tx" (nil? tx))
+          (state "added" (createcolumn target "after_lifecycle" "INT" (list)
+            (list "default" 73) nil nil tx)))) true)
+      (define dropped (dropcolumn target "retired" nil))
+      (list before dropped (state "calls") (state "nil_tx") (state "added")
+        (nil? (show target "column" "retired" false nil))
+        (sort (scan nil target (list) (list) (list) (lambda () true)
+          (list "id" "payload" "after_lifecycle")
+          (lambda (rows id payload added) (cons (list id payload added) rows)) (list)
+          (lambda (left right) (merge (list left right))))
+          (lambda (left right) (< (car left) (car right))))))
+  expect:
+    result:
+    - - - 1
+        - 31
+        - alpha
+      - - 2
+        - 37
+        - beta
+    - true
+    - 1
+    - true
+    - true
+    - true
+    - - - 1
+        - alpha
+        - 73
+      - - 2
+        - beta
+        - 73
 - name: Dynamic actual DEFAULT removal widening private CREATE and DROP share the original decision
   tds:
     statements:
@@ -536,3 +592,4 @@ cleanup:
 - sql: DROP TABLE IF EXISTS retire_crash
 - sql: DROP TABLE IF EXISTS retire_marker
 - sql: DROP TABLE IF EXISTS retire_lookup
+- scm: (droptable "memcp-tests" "retire_nil_lifecycle_reentry" true nil)
