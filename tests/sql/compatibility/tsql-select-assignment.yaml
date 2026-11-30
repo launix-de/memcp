@@ -11,6 +11,9 @@ setup:
 - sql: INSERT INTO assignment_items VALUES (1, 10, N'alpha'), (2, 20, N'beta'), (3, NULL, N'gamma')
 - scm: (eval (parse_sql "memcp-tests" "CREATE USER assignment_metadata_reader IDENTIFIED BY 'pw'" nil))
 - sql: GRANT CONNECT TO assignment_metadata_reader
+  expect:
+    error: true
+    contains: not supported
 cleanup:
 - sql: DROP TABLE IF EXISTS assignment_items
 - sql: DROP TABLE IF EXISTS assignment_private

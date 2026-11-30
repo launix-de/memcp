@@ -11,6 +11,9 @@ setup:
 - sql: CREATE TABLE bulk_metadata_target(id INT,label NVARCHAR(9))
 - scm: (eval (parse_sql "memcp-tests" "CREATE USER bulk_metadata_reader IDENTIFIED BY 'pw'" nil))
 - sql: GRANT CONNECT TO bulk_metadata_reader
+  expect:
+    error: true
+    contains: not supported
 cleanup:
 - sql: DROP TABLE IF EXISTS bulk_metadata_target
 - sql: DROP TABLE IF EXISTS bulk_metadata_forbidden

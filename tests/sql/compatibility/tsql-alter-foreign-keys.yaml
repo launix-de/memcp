@@ -48,6 +48,9 @@ setup:
 - scm: (eval (parse_sql "memcp-tests" "CREATE USER alter_fk_writer IDENTIFIED BY 'pw'" nil))
 # Compatibility grants never enroll this initially unprivileged native user.
 - sql: GRANT CONNECT,ALTER TO alter_fk_writer
+  expect:
+    error: true
+    contains: not supported
 cleanup:
 - sql: DROP TABLE IF EXISTS alter_nfr_inline
 - sql: DROP TABLE IF EXISTS alter_nfr_child
@@ -228,11 +231,12 @@ test_cases:
   sql: SELECT constraint_name AS name FROM information_schema.referential_constraints WHERE constraint_name=N'FK_alter_denied'
   expect:
     rows: 0
-- name: Explicit reference authority is grantable without SELECT
-  # The syntactic request is accepted without changing native membership.
+- name: Security request is explicitly unsupported (original 31, request 1)
   sql: GRANT REFERENCES TO alter_fk_writer
-  expect: {affected_rows: 0}
-- name: Ignored reference grants do not enroll a native database outsider
+  expect:
+    error: true
+    contains: not supported
+- name: Rejected reference grants do not enroll a native database outsider
   sql: ALTER TABLE alter_fk_rollback ADD CONSTRAINT FK_alter_authorized FOREIGN KEY(p) REFERENCES alter_fk_scalar_parent(id)
   username: alter_fk_writer
   password: pw
@@ -248,7 +252,7 @@ test_cases:
   username: alter_fk_writer
   password: pw
   session_id: alter-fk-warm-reference
-- name: The distinct action still does not grant row reading
+- name: Native database membership admits reading an empty parent table
   # The historical label remains stable; actual native membership includes
   # row reading rather than creating an ALTER-only or REFERENCES-only role.
   sql: SELECT id FROM alter_fk_scalar_parent
@@ -335,22 +339,37 @@ test_cases:
     data:
     - id: 1
       p: null
-- name: Reference authority can be revoked after a successful cached declaration
-  # Compatibility REVOKE leaves native membership intact.
+- name: Security request is explicitly unsupported (original 51, request 1)
   sql: REVOKE REFERENCES FROM alter_fk_writer
-  expect: {affected_rows: 0}
-- name: Ignored revoke retains native membership on the warm ALTER path
+  expect:
+    error: true
+    contains: not supported
+- name: Rejected revoke retains native membership on the warm ALTER path
   username: alter_fk_writer
   password: pw
   session_id: alter-fk-warm-reference
   sql: ALTER TABLE alter_fk_rollback ADD CONSTRAINT FK_alter_authorized FOREIGN KEY(p) REFERENCES alter_fk_scalar_parent(id)
   expect: {error: true, contains: 'declaration name already exists: FK_alter_authorized'}
-- name: Compatibility deny does not remove native row access
+- name: Security request is explicitly unsupported (original 53, request 1)
   username: alter_fk_writer
   password: pw
   session_id: alter-fk-warm-reference
-  sql: DENY SELECT,ALTER,REFERENCES TO alter_fk_writer; SELECT a,b FROM alter_fk_loaded_parent ORDER BY a,b
-  expect: {rows: 2, data: [{a: 7, b: 8}, {a: 9, b: 10}]}
+  sql: DENY SELECT,ALTER,REFERENCES TO alter_fk_writer
+  expect:
+    error: true
+    contains: not supported
+- name: Rejected DENY leaves native row access intact
+  username: alter_fk_writer
+  password: pw
+  session_id: alter-fk-warm-reference
+  sql: SELECT a,b FROM alter_fk_loaded_parent ORDER BY a,b
+  expect:
+    rows: 2
+    data:
+    - a: 7
+      b: 8
+    - a: 9
+      b: 10
 - name: Native database membership can be revoked through its real owner
   scm: (eval (parse_sql "memcp-tests" "REVOKE ALL ON `memcp-tests`.* FROM alter_fk_writer" nil))
 - name: A warm declaration rechecks reference authority before duplicate metadata admission

@@ -106,11 +106,18 @@ test_cases:
       access_right: 0
     - id: 3
       access_right: null
-- name: Database members retain table rights independently of SQL object ACL syntax
+- name: Security request is explicitly unsupported (original 9, request 1)
   username: permission_named_member
   password: pw
-  sql: DENY SELECT ON permission_named_rows TO permission_named_member; SELECT HAS_PERMS_BY_NAME(N'permission_named_rows',N'OBJECT',N'SELECT')
-    AS read_right,HAS_PERMS_BY_NAME(N'permission_named_rows',N'OBJECT',N'UPDATE') AS write_right
+  sql: DENY SELECT ON permission_named_rows TO permission_named_member
+  expect:
+    error: true
+    contains: not supported
+- name: Database members retain table rights independently of SQL object ACL syntax after the refused request
+  username: permission_named_member
+  password: pw
+  sql: SELECT HAS_PERMS_BY_NAME(N'permission_named_rows',N'OBJECT',N'SELECT') AS read_right,HAS_PERMS_BY_NAME(N'permission_named_rows',N'OBJECT',N'UPDATE')
+    AS write_right
   expect:
     rows: 1
     data:

@@ -2811,15 +2811,18 @@ https://learn.microsoft.com/sql/relational-databases/system-stored-procedures/sp
 
 (define tsql_invoke_procedure (lambda (schema name arguments statement caller resultrow resultfields) (begin
 	(define system_call (tsql_system_procedure_declaration name))
+	/* This recognized but unsupported command is not advertised as an implemented
+	system procedure. Preserve explicit refusal, including sys-qualified calls. */
+	(define unsupported_owner_call (equal? (toLower name) "sp_changedbowner"))
 	(define name (if system_call (car system_call) name))
 	(define metadata_call (if system_call (equal? (nth system_call 2) "metadata") false))
-	/* sys is a virtual owner only for supported system calls. Other owners
-	use the same import binding as ordinary SQL, before any invocation runs. */
+	/* sys is a virtual owner for supported system calls and the explicit
+	unsupported-owner diagnostic. Other owners retain ordinary import binding. */
 	(define schema (if (and (equal?? schema "sys")
-		(not (nil? system_call))) (caller "schema")
+		(or (not (nil? system_call)) unsupported_owner_call)) (caller "schema")
 		(tsql_qualifier_database schema (caller "schema") caller)))
 	(if (and (caller "__tsql_fmtonly")
-		(if system_call (equal? (nth system_call 2) "command") false))
+		(or unsupported_owner_call (if system_call (equal? (nth system_call 2) "command") false)))
 		(error "FMTONLY does not execute system commands") true)
 	(if (equal? (toLower name) "sp_executesql")
 		(tsql_execute_parameterized (if (equal?? schema "sys") (caller "schema") schema)
