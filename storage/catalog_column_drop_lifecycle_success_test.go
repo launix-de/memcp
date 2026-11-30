@@ -7,6 +7,35 @@ import "fmt"
 import "testing"
 import "github.com/launix-de/memcp/scm"
 
+// The complete expected rows contain only native INT and TEXT values. Compare
+// those semantic kinds without coercion or a physical string-tag requirement.
+func columnLifecycleRowsEqual(actual, want [][]scm.Scmer) bool {
+	if len(actual) != len(want) {
+		return false
+	}
+	for i, row := range actual {
+		if len(row) != len(want[i]) {
+			return false
+		}
+		for j, value := range row {
+			expected := want[i][j]
+			switch {
+			case expected.IsInt():
+				if !value.IsInt() || value.Int() != expected.Int() {
+					return false
+				}
+			case expected.IsString():
+				if !value.IsString() || value.String() != expected.String() {
+					return false
+				}
+			default:
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func TestPublicColumnRetirementLifecycleRunsAfterOwnedSuccess(t *testing.T) {
 	target, _ := createDurabilityTestTable(t, "column_lifecycle_owned_success", 1)
 	calls, released, nilTx := 0, false, false
@@ -56,7 +85,7 @@ func TestPublicColumnRetirementLifecycleRunsAfterOwnedSuccess(t *testing.T) {
 		t.Fatalf("lifecycle did not follow actual owned commit/drain: calls=%d released=%t nilTx=%t column=%t commit=%t", calls, released, nilTx, probe.columnSeen, probe.commitSeen)
 	}
 	want := [][]scm.Scmer{{scm.NewInt(1)}}
-	if rows := ordinaryNativeResultRows(target, nil, []string{"id"}); !equalRows(rows, want) || len(target.Columns) != 1 || target.Columns[0].Name != "id" {
+	if rows := ordinaryNativeResultRows(target, nil, []string{"id"}); !columnLifecycleRowsEqual(rows, want) || len(target.Columns) != 1 || target.Columns[0].Name != "id" {
 		t.Fatalf("accepted retirement changed surviving complete rows/header: %v", rows)
 	}
 	if (*TxContext)(nil).dropPublicColumn(target, "payload", true, scm.NewNil()) || calls != 1 {
@@ -79,11 +108,11 @@ func TestPublicColumnRetirementExplicitOwnerKeepsLifecycleRefusal(t *testing.T) 
 				t.Fatalf("explicit owner borrowed a nil lifecycle boundary: %v calls=%d", failure, calls)
 			}
 			want := [][]scm.Scmer{{scm.NewInt(1), scm.NewString("row-00000001")}}
-			if rows := ordinaryNativeResultRows(target, tx, []string{"id", "payload"}); !equalRows(rows, want) {
+			if rows := ordinaryNativeResultRows(target, tx, []string{"id", "payload"}); !columnLifecycleRowsEqual(rows, want) {
 				t.Fatalf("pre-effect refusal changed full original rows: %v", rows)
 			}
 			tx.Rollback()
-			if rows := ordinaryNativeResultRows(target, nil, []string{"id", "payload"}); !equalRows(rows, want) || calls != 0 {
+			if rows := ordinaryNativeResultRows(target, nil, []string{"id", "payload"}); !columnLifecycleRowsEqual(rows, want) || calls != 0 {
 				t.Fatalf("refusal rollback changed full committed rows/lifecycle: %v", rows)
 			}
 		})
@@ -119,7 +148,7 @@ func TestPublicColumnRetirementFailureNeverDispatchesLifecycle(t *testing.T) {
 					t.Fatal("definite pre-decision failure was treated as accepted retirement")
 				}
 				want := [][]scm.Scmer{{scm.NewInt(1), scm.NewString("row-00000001")}}
-				if rows := ordinaryNativeResultRows(target, nil, []string{"id", "payload"}); !equalRows(rows, want) {
+				if rows := ordinaryNativeResultRows(target, nil, []string{"id", "payload"}); !columnLifecycleRowsEqual(rows, want) {
 					t.Fatalf("definite abort did not restore complete original values: %v", rows)
 				}
 			} else {
