@@ -992,7 +992,8 @@ func TestCatalogScanLeavesRuntimeDefinitionsCold(t *testing.T) {
 	db := tbl.schema
 	cold := newDatabase()
 	cold.Name, cold.persistence, cold.srState = db.Name, db.persistence, COLD
-	cold.bootstrapCatalog(nil)
+	read := cold.bootstrapCatalog(nil, nil)
+	defer read.Close()
 	_, rows := catalogShardRecords(nil, cold.catalog.live[catalogColumns], catalogRelationColumns(catalogColumns), nil)
 	if len(rows) != 2 {
 		t.Fatalf("catalog contains %d columns, want 2", len(rows))
@@ -2416,7 +2417,8 @@ func TestCatalogCheckpointPreservesNativeAuthority(t *testing.T) {
 	}
 	cold := newDatabase()
 	cold.Name, cold.persistence, cold.srState = db.Name, db.persistence, COLD
-	cold.bootstrapCatalog(historical)
+	read := cold.bootstrapCatalog(nil, historical)
+	defer read.Close()
 	if installed := cell.resolved().publishedShard(); installed != current || cold.catalog.live[catalogColumns] != current {
 		t.Fatal("historical root republished a predecessor over the acquired catalog generation")
 	}
