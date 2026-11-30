@@ -148,13 +148,11 @@ func (t *table) projectStoredColumnDrop(d *catalogColumnDrop, columns []*column,
 }
 
 func (tx *TxContext) dropPublicColumn(t *table, name string, ifExists bool, expectedInput scm.Scmer) bool {
-	changed := false
-	defer func() {
-		if changed {
-			t.ExecuteTableLifecycleTriggers(AfterDropColumn, tx, nil)
-		}
-	}()
-	return schemaMutation(tx, []*table{t}, schemaMutationDefinitions, func(tx *TxContext) bool {
+	// Only the original nil entry owns this whole implicit statement. An
+	// explicit context retains its caller's lifecycle refusal, even if it is
+	// otherwise shaped like an autocommit transaction.
+	ownStatement := tx == nil
+	result := schemaMutation(tx, []*table{t}, schemaMutationDefinitions, func(tx *TxContext) bool {
 		tx.requireDeclarationEndpoint(t, maintenanceAlter)
 		access := t.schema.GetWrite(tx)
 		defer access.Release()
@@ -190,9 +188,11 @@ func (tx *TxContext) dropPublicColumn(t *table, name string, ifExists bool, expe
 			func() {
 				t.mu.Lock()
 				defer t.mu.Unlock()
-				for _, trigger := range t.Triggers {
-					if trigger.Timing == AfterDropColumn {
-						panic("transactional column retirement requires lifecycle consumers to be removed")
+				if !ownStatement {
+					for _, trigger := range t.Triggers {
+						if trigger.Timing == AfterDropColumn {
+							panic("transactional column retirement requires lifecycle consumers to be removed")
+						}
 					}
 				}
 				tx.recordSchemaColumnRetirement(t)
@@ -207,7 +207,6 @@ func (tx *TxContext) dropPublicColumn(t *table, name string, ifExists bool, expe
 			tx.noteStatementMutation(t)
 			locked = false
 			t.schema.saveLockedAndUnlock(tx, t.schemaSaveMode(), t)
-			changed = true
 			return true
 		}
 		if !ifExists {
@@ -215,6 +214,13 @@ func (tx *TxContext) dropPublicColumn(t *table, name string, ifExists bool, expe
 		}
 		return false
 	})
+	// The owned nil boundary returns only after native commit, schema export
+	// and resource finalization succeed. A panic/unknown/export/cleanup failure
+	// must never dispatch from a body-local changed flag during unwind.
+	if result {
+		t.ExecuteTableLifecycleTriggers(AfterDropColumn, tx, nil)
+	}
+	return result
 }
 
 func (changes *publicCatalogChanges) stageColumnDrop(tx *TxContext, t *table, name string, ifExists bool, expectedInput scm.Scmer) bool {
