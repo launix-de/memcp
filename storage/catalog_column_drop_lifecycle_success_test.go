@@ -145,7 +145,7 @@ func TestPublicColumnRetirementFailureNeverDispatchesLifecycle(t *testing.T) {
 			}
 			if mode == "abort" {
 				if probe.commitSeen || len(target.Columns) != 2 || target.schema.schemaRecoveryRequired.Load() {
-					t.Fatal("definite pre-decision failure was treated as accepted retirement")
+					t.Fatalf("definite pre-decision failure was treated as accepted retirement: commit_seen=%t columns=%d recovery_required=%t", probe.commitSeen, len(target.Columns), target.schema.schemaRecoveryRequired.Load())
 				}
 				want := [][]scm.Scmer{{scm.NewInt(1), scm.NewString("row-00000001")}}
 				if rows := ordinaryNativeResultRows(target, nil, []string{"id", "payload"}); !columnLifecycleRowsEqual(rows, want) {
