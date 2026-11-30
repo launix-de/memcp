@@ -10256,19 +10256,47 @@ aggregate scan. Keep every ambiguous outer-join shape on the shared group cache.
 	(direct_group_probe_stage_for_source stages src
 		(list consumers (source_join_consumers_except sources src)))))
 
-(define direct_group_probe_aggregates_safe? (lambda (stage)
-	(reduce (stage_aggregates_for_fields (gs_output stage)) (lambda (safe ag)
+/* A scalar group exports aggregates to caller expressions, rather than through
+its own gs_output projection. Read those exact published coordinates from the
+existing lexical free-column owner; quoted/catalog data and locally bound SQL
+aliases do not demand an export. The one-element result distinguishes a valid
+empty subset from an unresolved/ambiguous caller coordinate. */
+(define direct_group_probe_demanded_aggregates (lambda (stage src consumers)
+	(begin
+		(define names (group_stage_aggregate_columns stage))
+		(define keys (group_key_cols (gs_keys stage)))
+		(define references (logical_relation_free_column_refs consumers))
+		(define owned (filter references (lambda (reference)
+			(if (nil? (nth reference 1)) false
+				(source_alias_matches? src (source_alias src) (nth reference 1) (nth reference 2))))))
+		(define ambiguous (reduce references (lambda (blocked reference)
+			(or blocked (if (nil? (nth reference 1))
+				(not (nil? (binding_column_name names (nth reference 3) (nth reference 4)))) false))) false))
+		(define unresolved (reduce owned (lambda (blocked reference)
+			(or blocked (nil? (binding_column_name (merge (list keys names))
+				(nth reference 3) (nth reference 4))))) false))
+		(define requested (filter (map owned (lambda (reference)
+			(binding_column_name names (nth reference 3) (nth reference 4))))
+			(lambda (name) (not (nil? name)))))
+		(define visible (map (stage_aggregates_for_fields (gs_output stage))
+			(lambda (aggregate) (group_stage_aggregate_column stage aggregate))))
+		(if (or ambiguous unresolved) nil
+			(list (map (filter (produceN (count (gs_aggregates stage))) (lambda (index)
+				(or (contains? requested (nth names index)) (contains? visible (nth names index)))))
+				(lambda (index) (nth (gs_aggregates stage) index))))))))
+
+(define direct_group_probe_aggregates_safe? (lambda (aggregates)
+	(reduce aggregates (lambda (safe ag)
 		/* A hidden COUNT(*) in the transformed stage distinguishes an empty LEFT
 		probe from a matched COUNT group whose visible value is zero. */
 		(and safe (not (distinct_aggregate_descriptor? ag))
 			(or (aggregate_count_like? ag) (nil? (nth ag 2))))) true)))
 
-(define direct_group_probe_aggregates_with_presence (lambda (stage)
+(define direct_group_probe_aggregates_with_presence (lambda (aggregates)
 	(begin
-		(define aggregates (stage_aggregates_for_fields (gs_output stage)))
 		(define needs_presence (reduce aggregates
 			(lambda (needed ag)
-				(or needed (and (not (aggregate_count_like? ag))
+				(or needed (and (not (expression_equal? ag aggregate_count_descriptor))
 					(not (nil? (nth ag 2)))))) false))
 		(if needs_presence
 			(dedupe_aggregates_by_col
@@ -10299,25 +10327,37 @@ aggregate scan. Keep every ambiguous outer-join shape on the shared group cache.
 					(begin
 						(define input (direct_group_probe_input stage))
 						(define lookups (if (nil? input) nil (direct_group_probe_lookup_keys stage src)))
+						(define demand (if (nil? input) nil
+							(direct_group_probe_demanded_aggregates stage src consumers)))
+						(define aggregates (if (nil? demand) '() (car demand)))
 						(if (reduce (list
 							(not (nil? (qassoc_get (gs_facts stage) (quote purpose) nil)))
+							/* Scalar-value stages retain their bounded row/cardinality owner. */
+							(scalar_value_stage? stage)
 							(nil? input)
 							(nil? lookups)
+							(nil? demand)
 							(not (equal? (coalesceNil (gs_having stage) true) true))
 							(stage_has_residual_outer_refs? stage)
-							(not (direct_group_probe_aggregates_safe? stage))
+							(not (direct_group_probe_aggregates_safe? aggregates))
 							(not (direct_group_probe_consumers_safe? stage src consumers)))
 							(lambda (blocked item) (or blocked item)) false)
 							nil
 							(begin
 								(define input_src (car (qb_sources input)))
+								(define selected (direct_group_probe_aggregates_with_presence aggregates))
+								/* Retain the original published name of each selected descriptor
+								before physical rebinding changes its input coordinates. */
+								(define selected_stage (group_prepare_stage_with_aggregates stage
+									(map selected (lambda (aggregate)
+										(list aggregate (group_stage_aggregate_column stage aggregate))))))
 								(define condition (combine_where (qb_where input) (source_join_expr input_src)))
 								(define facts (qassoc_set
 									(qassoc_set
 										(qassoc_set
 											(qassoc_set
 												(qassoc_set
-													(gs_facts stage)
+													(gs_facts selected_stage)
 													(quote null_semantics)
 													(quote aggregate))
 												(quote partition_by) (gs_keys stage))
@@ -10330,7 +10370,7 @@ aggregate scan. Keep every ambiguous outer-join shape on the shared group cache.
 									(gs_domain stage)
 									(map (gs_keys stage) (lambda (key)
 										(direct_group_probe_rebind_input_expr input_src key)))
-									(map (direct_group_probe_aggregates_with_presence stage) (lambda (ag)
+									(map (gs_aggregates selected_stage) (lambda (ag)
 										(direct_group_probe_rebind_input_expr input_src ag)))
 									(gs_having stage)
 									(gs_output stage)
