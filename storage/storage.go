@@ -1418,10 +1418,16 @@ func Init(en scm.Env) {
 		Name: "scan_selectivity_estimate",
 
 		Fn: func(a ...scm.Scmer) scm.Scmer {
+			purpose := filterEstimateCallPurpose(a)
 			currentTx := scmerToTxContext(a[0])
 			t := TableFromScmer(a[1])
 			accessSchema := a[2]
 			accessValues := mustScmerSlice(a[3], "scan_selectivity_estimate access values")
+			// An explicit compile sample must not coerce opaque bound values while
+			// obtaining feedback metadata before its physical-input proof.
+			if purpose == filterEstimateCompileLoaded && scm.ToInt(a[6]) != 0 && (!filterSamplePureValues(accessValues) || !filterSamplePureSchema(accessSchema)) {
+				return scm.NewNil()
+			}
 			input := int64(t.CountEstimate())
 			// One statistics entrance for reorder, physical costing and cache guards.
 			// The key describes the COMPLETE predicate, before residual pruning.
@@ -1482,10 +1488,23 @@ func Init(en scm.Env) {
 				}
 				return scm.NewNil()
 			}
+			var sampling *filterSampleInput
+			if purpose == filterEstimateCompileLoaded {
+				columns := scmerSliceToStrings(mustScmerSlice(a[4], "condition columns"))
+				sampling = newFilterSampleInput(columns, a[5], accessSchema, accessValues)
+				if sampling == nil || !sampling.retainLocalSource(t, currentTx) {
+					return scm.NewNil()
+				}
+				defer sampling.releaseLocalSource()
+			}
 			currentTx, columnInput, finishData := t.readDataContext(currentTx, scanAccess{})
 			defer finishData.release()
 			conditionCols := scmerSliceToStrings(mustScmerSlice(a[4], "condition columns"))
 			condition := a[5]
+			if sampling != nil {
+				sampling.input = columnInput
+				condition = sampling.condition
+			}
 			limit := scm.ToInt(a[6])
 			if limit <= 0 {
 				limit = 1024
@@ -1515,12 +1534,25 @@ func Init(en scm.Env) {
 				if shard == nil {
 					continue
 				}
+				deferred := false
 				estimate := func() filteredRowEstimate {
-					release := shard.GetRead(currentTx, false)
+					var release ReadAccess
+					if sampling == nil {
+						release = shard.GetRead(currentTx, false)
+					} else {
+						release = shard.getRead(currentTx, shardReadOptions{sampling: sampling})
+					}
+					if release.shard == nil {
+						deferred = true
+						return filteredRowEstimate{}
+					}
 					shard = release.shard
 					defer release.Release()
-					return shard.EstimateFilteredRows(conditionCols, condition, limit, currentTx, accessSchema, accessValues, columnInput)
+					return shard.EstimateFilteredRows(conditionCols, condition, limit, currentTx, accessSchema, accessValues, columnInput, sampling)
 				}()
+				if deferred {
+					return scm.NewNil()
+				}
 				if estimate.examined == 0 {
 					continue
 				}
@@ -1583,6 +1615,7 @@ func Init(en scm.Env) {
 				columnList("condition_cols", "columns passed to the selectivity predicate"),
 				scanCallback("condition", "predicate sampled to estimate matching rows", "bool", "true when the sampled row matches"),
 				{Kind: "number", Label: "max_rows", Description: "0 reads metadata only and returns nil on a miss; positive values bound fallback sampling"},
+				{Kind: "symbol", Label: "purpose", Optional: true, Description: "compile_loaded_input requests effect-free loaded local sampling; unproved input returns unknown"},
 			},
 			Return: &scm.TypeDescriptor{Kind: "any"}, HasSideEffects: true,
 		},
