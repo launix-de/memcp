@@ -31,6 +31,7 @@ type tableWriteAdmission struct {
 	triggerNamesHighWater int
 	retainedMemory        *publicCatalogMemory
 	changed               chan struct{}
+	compatibleInput       *tableWriteLease // same actual lease, protected by mu
 }
 
 // This is the existing retained writer directory entry, not a row counter.
@@ -60,6 +61,8 @@ const (
 	tableValidatedDeclarationAdmission
 	tableScopedDeclarationAdmission
 	tableScalarAppendAdmission
+	tableCompatibleHeaderAdmission
+	tableNilMutationCallbackAdmission
 )
 
 type tableWriteLease struct {
@@ -68,7 +71,8 @@ type tableWriteLease struct {
 	owner       *tableWriteAdmission
 	transaction *transactionState
 	declaration bool
-	headerOnly  bool // closes the same owner without granting strong input rights
+	headerOnly  bool                      // closes the same owner without granting strong input rights
+	headerInput *tableColumnNamesSnapshot // immutable accepted predecessor, compatible lease only
 	// Cold, producer-owned binding profile; only immutable checked inputs
 	// consume its derived rights. It never permits raw writer borrowing.
 	inputProfile nativeMutationInputProfile
@@ -178,6 +182,13 @@ func (lease *tableWriteLease) Close() error {
 			t.ddlMu.Unlock()
 		}
 		if lease.declaration || lease.headerOnly {
+			if lease.headerInput != nil {
+				if owner.compatibleInput != lease {
+					panic("compatible header input lost its actual declaration lease")
+				}
+				owner.compatibleInput = nil
+				lease.headerInput = nil
+			}
 			if owner.declaration != lease.transaction {
 				panic("native declaration admission lost its owner")
 			}
@@ -362,19 +373,26 @@ func (lease *tableWriteLease) noteOrdinarySource(state *transactionState, t *tab
 }
 
 func (owner *tableWriteAdmission) admit(ctx context.Context, transaction *transactionState, kind tableAdmissionKind, wait bool, target *table) (*tableWriteLease, error) {
-	if kind > tableScalarAppendAdmission {
+	if kind > tableNilMutationCallbackAdmission {
 		panic("invalid native table admission profile")
 	}
 	if target != nil && &target.writeAdmission != owner {
 		return nil, fmt.Errorf("native table admission target belongs to another owner")
 	}
-	declaration := kind == tableCatalogDeclarationAdmission || kind == tableValidatedDeclarationAdmission || kind == tableScopedDeclarationAdmission || kind == tableScalarAppendAdmission
+	headerOnly := kind == tableScalarAppendAdmission || kind == tableCompatibleHeaderAdmission
+	declaration := kind == tableCatalogDeclarationAdmission || kind == tableValidatedDeclarationAdmission || kind == tableScopedDeclarationAdmission || headerOnly
+	if kind == tableNilMutationCallbackAdmission && transaction != nil {
+		return nil, fmt.Errorf("synchronous nil callbacks require their actual native writer")
+	}
 	if kind == tableUnframedCallbackAdmission && transaction == nil {
 		return nil, fmt.Errorf("retained mutation callbacks require their original transaction")
 	}
-	if kind == tableScalarAppendAdmission && (transaction == nil || !transaction.autoCommit ||
+	if headerOnly && (transaction == nil || !transaction.autoCommit ||
 		!nativeScalarAppendTarget(target) || (&TxContext{transactionState: transaction}).readySchemaLease(target.schema) == nil) {
 		return nil, fmt.Errorf("scalar append admission requires its original implicit schema owner")
+	}
+	if kind == tableCompatibleHeaderAdmission && !target.committedAt(target.schema.catalogView().version) {
+		return nil, fmt.Errorf("compatible header admission requires its published native target")
 	}
 	for {
 		if err := ctx.Err(); err != nil {
@@ -402,20 +420,36 @@ func (owner *tableWriteAdmission) admit(ctx context.Context, transaction *transa
 			// Already-admitted context-free INSERTs may finish under the existing
 			// ordered shard locks and header revalidation. New writers still wait
 			// on this declaration; no explicit-T or callback lease is borrowed.
-			oldRawWriters := kind == tableScalarAppendAdmission && len(owner.writers) == 1 &&
+			oldRawWriters := headerOnly && len(owner.writers) == 1 &&
 				owner.writers[nil].leases != 0 && !owner.writers[nil].unframedCallbacks
 			if owner.declaration != nil || owner.statement != nil || len(owner.writers) != 0 && !ownDefaultWriter && !oldRawWriters {
 				owner.mu.Unlock()
 				return nil, fmt.Errorf("native declaration conflict: active table writer; retry transaction")
+			}
+			var predecessor *tableColumnNamesSnapshot
+			if kind == tableCompatibleHeaderAdmission {
+				if target.schema.schemaRecoveryRequired.Load() {
+					owner.mu.Unlock()
+					return nil, fmt.Errorf("schema checkpoint requires recovery of the uncertain original transaction")
+				}
+				predecessor = target.columnNamesSnapshot.Load()
+				if predecessor == nil {
+					owner.mu.Unlock()
+					return nil, fmt.Errorf("compatible header requires its immutable published predecessor")
+				}
 			}
 			if err := owner.advanceSerializableWriteLocked(transaction); err != nil {
 				owner.mu.Unlock()
 				return nil, err
 			}
 			owner.declaration = transaction
-			owner.declarationGuardedInput = kind == tableValidatedDeclarationAdmission || kind == tableScopedDeclarationAdmission || kind == tableScalarAppendAdmission
+			owner.declarationGuardedInput = kind == tableValidatedDeclarationAdmission || kind == tableScopedDeclarationAdmission || headerOnly
+			lease := &tableWriteLease{owner: owner, transaction: transaction, target: target, declaration: !headerOnly, headerOnly: headerOnly, headerInput: predecessor}
+			if kind == tableCompatibleHeaderAdmission {
+				owner.compatibleInput = lease
+			}
 			owner.mu.Unlock()
-			return &tableWriteLease{owner: owner, transaction: transaction, target: target, declaration: kind != tableScalarAppendAdmission, headerOnly: kind == tableScalarAppendAdmission}, nil
+			return lease, nil
 		}
 		ownCallbackBorrow := kind == tableUnframedCallbackAdmission && owner.declaration == transaction && !owner.declarationGuardedInput
 		implicit := kind == tableImplicitStatementWriteAdmission
@@ -441,7 +475,7 @@ func (owner *tableWriteAdmission) admit(ctx context.Context, transaction *transa
 			capability := owner.writers[transaction]
 			capability.leases++
 			capability.implicitStatement = capability.implicitStatement || implicit
-			if kind == tableUnframedCallbackAdmission {
+			if kind == tableUnframedCallbackAdmission || kind == tableNilMutationCallbackAdmission {
 				capability.unframedCallbacks = true
 			}
 			owner.writers[transaction] = capability
@@ -511,7 +545,7 @@ func (tx *TxContext) canWaitForImplicitStatement(t *table) bool {
 // native mutation callbacks. The nil-transaction API retains a statement lease;
 // explicit/autocommit transactions retain one lease until their final decision.
 func (t *table) admitNativeWrite(tx *TxContext, kind tableAdmissionKind) func() {
-	if kind != tableRowWriteAdmission && (kind != tableImplicitStatementWriteAdmission || !tx.canWaitForImplicitStatement(t)) {
+	if kind != tableRowWriteAdmission && (kind != tableImplicitStatementWriteAdmission || !tx.canWaitForImplicitStatement(t)) && (kind != tableNilMutationCallbackAdmission || tx != nil) {
 		panic("native writer admission requires its actual mutation profile")
 	}
 	if !t.callerExecutionRelation() && t.dataOwner == nil {
@@ -568,7 +602,7 @@ func (t *table) admitNativeWrite(tx *TxContext, kind tableAdmissionKind) func() 
 		lease.noteOrdinarySource(tx.transactionState, t)
 		return func() {}
 	}
-	lease, err := t.writeAdmission.admit(ctx, nil, tableRowWriteAdmission, true, t)
+	lease, err := t.writeAdmission.admit(ctx, nil, kind, true, t)
 	if err != nil {
 		panic(err)
 	}
@@ -581,7 +615,11 @@ func (t *table) admitNativeWrite(tx *TxContext, kind tableAdmissionKind) func() 
 // admission wins and no raw callback can be constructed. No row callback gains
 // a new lock/counter; framed operations keep their existing drain proof.
 func (t *table) admitNativeMutationCallbacks(tx *TxContext) (release func()) {
-	release = t.admitNativeWrite(tx, tableRowWriteAdmission)
+	kind := tableRowWriteAdmission
+	if tx == nil {
+		kind = tableNilMutationCallbackAdmission
+	}
+	release = t.admitNativeWrite(tx, kind)
 	ready := false
 	defer func() {
 		if !ready {

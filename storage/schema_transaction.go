@@ -197,7 +197,7 @@ func (tx *TxContext) schemaResetStatement(endpoints []*table) *nativeMutationOpe
 // and existing initialized-column producers retain their actual checked owner.
 // The closure must finish every constructor before runProducer drains/undoes.
 func withSchemaStatement[T any](tx *TxContext, databases []*database, effect schemaMutationEffect, body func(*TxContext) T) T {
-	if effect != schemaMutationDefinitions && effect != schemaMutationScalarAppend && effect != schemaMutationTriggerDefinitions && effect != schemaMutationSystemPrograms {
+	if effect != schemaMutationDefinitions && effect != schemaMutationScalarAppend && effect != schemaMutationTriggerDefinitions && effect != schemaMutationSystemPrograms && effect != schemaMutationCompatibleHeader {
 		panic("unsupported native schema statement effect")
 	}
 	// User headers and native system programs register the SAME producer
@@ -253,10 +253,11 @@ const (
 	schemaMutationScalarAppend
 	schemaMutationTriggerDefinitions
 	schemaMutationSystemPrograms
+	schemaMutationCompatibleHeader
 )
 
 func schemaMutation[T any](tx *TxContext, tables []*table, effect schemaMutationEffect, body func(*TxContext) T) T {
-	if effect != schemaMutationDefinitions && effect != schemaMutationScalarAppend && effect != schemaMutationTriggerDefinitions && effect != schemaMutationSystemPrograms {
+	if effect != schemaMutationDefinitions && effect != schemaMutationScalarAppend && effect != schemaMutationTriggerDefinitions && effect != schemaMutationSystemPrograms && effect != schemaMutationCompatibleHeader {
 		panic("unsupported native schema mutation effect")
 	}
 	if tx == nil {
@@ -304,9 +305,18 @@ func schemaMutation[T any](tx *TxContext, tables []*table, effect schemaMutation
 		for _, t := range tables {
 			if t != nil && !t.RuntimeOnly && !seen[t] {
 				seen[t] = true
-				tx.recordSchema(t, false, nil)
+				projection := tx.recordSchema(t, false, nil)
+				if effect == schemaMutationCompatibleHeader {
+					// This effect changes only immutable headers. Already-admitted raw
+					// INSERTs own their packed/delta mappings, even if ALTER rolls back.
+					tx.schemas.mu.Lock()
+					tx.schemas.undo[projection].shards = nil
+					tx.schemas.mu.Unlock()
+				}
 				if effect == schemaMutationScalarAppend {
-					tx.claimSchemaAppendInput(t)
+					tx.claimSchemaHeaderInput(t, tableScalarAppendAdmission)
+				} else if effect == schemaMutationCompatibleHeader {
+					tx.claimSchemaHeaderInput(t, tableCompatibleHeaderAdmission)
 				} else {
 					tx.claimSchemaNativeInput(t)
 				}
@@ -1667,16 +1677,22 @@ func (tx *TxContext) restoreSchemas(boundary int) {
 	}
 }
 
-// A pure implicit append retains the SAME native declaration owner, but it
-// cannot supply strong declaration, checked-row or private-input authority.
+// Proven implicit append and compatible header amendments retain the SAME
+// native declaration owner without strong/checked-row/private-input authority.
 // Its separate resource never enters schemas.nativeInputs or the strong key.
-func (tx *TxContext) claimSchemaAppendInput(t *table) {
+func (tx *TxContext) claimSchemaHeaderInput(t *table, kind tableAdmissionKind) {
+	if kind != tableScalarAppendAdmission && kind != tableCompatibleHeaderAdmission {
+		panic("unsupported native header declaration profile")
+	}
 	if tx == nil || !tx.autoCommit || tx.State != TxActive || !nativeScalarAppendTarget(t) || tx.readySchemaLease(t.schema) == nil {
 		panic("scalar append requires its original implicit schema owner")
 	}
 	key := fmt.Sprintf("schema-append-input/%p", t)
+	if kind == tableCompatibleHeaderAdmission {
+		key = fmt.Sprintf("schema-compatible-header-input/%p", t)
+	}
 	value := tx.getOrComputeResource(key, scm.NewFunc(func(...scm.Scmer) scm.Scmer {
-		lease, err := t.writeAdmission.admit(scanQueryContext(tx, context.Background()), tx.transactionState, tableScalarAppendAdmission, false, t)
+		lease, err := t.writeAdmission.admit(scanQueryContext(tx, context.Background()), tx.transactionState, kind, false, t)
 		if err != nil {
 			panic(err)
 		}

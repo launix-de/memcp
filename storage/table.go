@@ -4192,9 +4192,17 @@ func (t *table) AlterColumn(tx *TxContext, name, operation string, value scm.Scm
 			return scm.NewBool(false)
 		}
 	}
-	return schemaMutation(tx, []*table{t}, schemaMutationDefinitions, func(tx *TxContext) scm.Scmer {
+	effect := schemaMutationDefinitions
+	if tx == nil && rawCompatibleColumnHeader(t, name, operation, value) {
+		effect = schemaMutationCompatibleHeader
+	}
+	original := t
+	return schemaMutation(tx, []*table{t}, effect, func(tx *TxContext) scm.Scmer {
 		t, schemaAccess := t.schemaWrite(tx)
 		defer schemaAccess.Release()
+		if effect == schemaMutationCompatibleHeader && (t != original || !rawCompatibleColumnHeader(t, name, operation, value)) {
+			panic("compatible column header lost its original declaration")
+		}
 		requireTableMaintenance(t.schema.Name, t.Name, maintenanceAlter)
 		if t.RuntimeOnly {
 			defer t.admitNativeMaintenance()()
@@ -4773,7 +4781,7 @@ func (t *table) Insert(columns []string, values [][]scm.Scmer, onCollisionCols [
 		tx.noteNativeRowAccess(t)
 	}
 	var releaseAdmission func()
-	if !onCollision.IsNil() && slices.Contains(onCollisionCols, "$update") {
+	if !onCollision.IsNil() && collisionMutates(onCollisionCols) {
 		releaseAdmission = t.admitNativeMutationCallbacks(tx)
 	} else {
 		releaseAdmission = t.admitNativeWrite(tx, tableRowWriteAdmission)
@@ -4812,7 +4820,7 @@ func (t *table) insertLocal(columns []string, values [][]scm.Scmer, onCollisionC
 		currentTx.noteNativeRowAccess(t)
 	}
 	var releaseAdmission func()
-	if !onCollision.IsNil() && slices.Contains(onCollisionCols, "$update") {
+	if !onCollision.IsNil() && collisionMutates(onCollisionCols) {
 		releaseAdmission = t.admitNativeMutationCallbacks(currentTx)
 	} else {
 		releaseAdmission = t.admitNativeWrite(currentTx, tableRowWriteAdmission)
@@ -4831,7 +4839,12 @@ func (t *table) insertLocal(columns []string, values [][]scm.Scmer, onCollisionC
 
 	// Bind validation once to the existing declaration publication. A shard
 	// rechecks only if DDL replaces it while this INSERT is in flight.
-	validatedSchema := t.columnNamesForTx(currentTx)
+	var validatedSchema *tableColumnNamesSnapshot
+	if currentTx == nil {
+		validatedSchema = t.rawInsertColumnNames()
+	} else {
+		validatedSchema = t.columnNamesForTx(currentTx)
+	}
 	if validatedSchema == nil {
 		validatedSchema = t.buildColumnNamesSnapshot(t.Columns, nil)
 	}
@@ -5804,7 +5817,7 @@ func (t *table) processUniqueCollision(columns []string, values [][]scm.Scmer, m
 						goto nextrow
 					}
 					func() {
-						mutating := scanMutates(onCollisionCols) || slices.ContainsFunc(onCollisionCols, func(name string) bool { return strings.HasPrefix(name, "$set:") })
+						mutating := collisionMutates(onCollisionCols)
 						if !mutating {
 							guard.unlock()
 							defer guard.lock()
