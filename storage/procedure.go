@@ -156,9 +156,12 @@ func CreateProcedure(schema, name, language, source string, parameters scm.Scmer
 	if tx == nil {
 		var result bool
 		schemaAutocommit(func(current *TxContext) {
-			result = CreateProcedure(schema, name, language, source, parameters, replace, sourceProcedureOptions{transaction: current, mustExist: option.mustExist})
+			result = CreateProcedure(schema, name, language, source, parameters, replace, sourceProcedureOptions{transaction: current, mustExist: option.mustExist, expected: option.expected})
 		})
 		return result
+	}
+	if option.expected != nil {
+		option.expected.requireInvocation(tx, db, name)
 	}
 	definition := &ProcedureDescription{Name: name, Language: language, Source: source, Parameters: freezeProcedureParameters(parameters)}
 	if err := definition.initializeSourceMemory(); err != nil {
@@ -183,6 +186,9 @@ func CreateProcedure(schema, name, language, source string, parameters scm.Scmer
 			}
 		}()
 		previous := db.procedures.Get(name)
+		if option.expected != nil {
+			option.expected.requirePredecessor(tx, db, name, previous)
+		}
 		if option.mustExist && previous == nil {
 			panic("procedure does not exist: " + name)
 		}
@@ -316,6 +322,14 @@ func ShowProcedures(schema, name string, transactions ...*TxContext) scm.Scmer {
 }
 
 func initProcedureBuiltins(en *scm.Env) {
+
+	scm.Declare(en, &scm.Declaration{Name: "source_definition", Fn: func(a ...scm.Scmer) scm.Scmer {
+		if len(a) != 3 || !a[1].IsString() || !a[2].IsString() {
+			panic("source_definition requires an original transaction, database and source name")
+		}
+		return SourceDefinition(scmerToTxContext(a[0]), a[1].String(), a[2].String())
+	}, Type: &scm.TypeDescriptor{Kind: "func", Description: "retains one native source predecessor and its portable declaration under an owned definition lease", HasSideEffects: true,
+		Params: []*scm.TypeDescriptor{{Kind: "any", Label: "transaction"}, {Kind: "string", Label: "schema"}, {Kind: "string", Label: "name"}}, Return: &scm.TypeDescriptor{Kind: "list"}}})
 	scm.Declare(en, &scm.Declaration{Name: "registerprocedurelanguage", Fn: func(a ...scm.Scmer) scm.Scmer {
 		// Source triggers and procedures share one language compiler registry.
 		registerTriggerLanguage(a[0].String(), a[1])
@@ -325,7 +339,7 @@ func initProcedureBuiltins(en *scm.Env) {
 	scm.Declare(en, &scm.Declaration{Name: "createprocedure", Fn: func(a ...scm.Scmer) scm.Scmer {
 		return scm.NewBool(CreateProcedure(a[0].String(), a[1].String(), a[2].String(), a[3].String(), a[4], len(a) > 5 && a[5].Bool(), sourceSCMCreationOptions(a)))
 	}, Type: &scm.TypeDescriptor{Kind: "func", Description: "persists a language-owned procedure source definition", HasSideEffects: true,
-		Params: []*scm.TypeDescriptor{{Kind: "string", Label: "schema"}, {Kind: "string", Label: "name"}, {Kind: "string", Label: "language"}, {Kind: "string", Label: "source"}, {Kind: "any", Label: "parameters"}, {Kind: "bool", Label: "replace", Optional: true}, {Kind: "any", Label: "transaction", Optional: true}, {Kind: "bool", Label: "must_exist", Optional: true}}, Return: &scm.TypeDescriptor{Kind: "bool"}}})
+		Params: []*scm.TypeDescriptor{{Kind: "string", Label: "schema"}, {Kind: "string", Label: "name"}, {Kind: "string", Label: "language"}, {Kind: "string", Label: "source"}, {Kind: "any", Label: "parameters"}, {Kind: "bool", Label: "replace", Optional: true}, {Kind: "any", Label: "transaction", Optional: true}, {Kind: "bool", Label: "must_exist", Optional: true}, {Kind: "any", Label: "expected_source", Optional: true}}, Return: &scm.TypeDescriptor{Kind: "bool"}}})
 	scm.Declare(en, &scm.Declaration{Name: "dropprocedure", Fn: func(a ...scm.Scmer) scm.Scmer {
 		return scm.NewBool(DropProcedure(a[0].String(), a[1].String(), len(a) > 2 && a[2].Bool(), sourceSCMTransaction(a, 3)))
 	}, Type: &scm.TypeDescriptor{Kind: "func", Description: "drops a stored procedure definition", HasSideEffects: true,

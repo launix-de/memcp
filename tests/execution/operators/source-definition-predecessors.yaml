@@ -1,0 +1,139 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Exact native source preimages retain the original declaration and refuse stale publication without
+    affecting rows
+setup:
+- scm: (registerprocedurelanguage "source-receipt-runtime" (lambda (source context) (lambda () source)))
+- scm: (dropprocedure "memcp-tests" "source_receipt_runtime_p" true)
+- scm: (dropprocedure "memcp-tests" "source_receipt_runtime_new" true)
+- scm: (dropprocedure "memcp-tests" "source_receipt_runtime_invalid" true)
+- sql: DROP TABLE IF EXISTS source_receipt_runtime_rows
+- sql: CREATE TABLE source_receipt_runtime_rows(id INT PRIMARY KEY,label VARCHAR(20)) ENGINE=SAFE
+- sql: INSERT INTO source_receipt_runtime_rows VALUES(1,'one'),(2,'two')
+- scm: (createprocedure "memcp-tests" "source_receipt_runtime_p" "source-receipt-runtime" "original" (list "signature"
+    9007199254740993 nil true) false)
+cleanup:
+- scm: (dropprocedure "memcp-tests" "source_receipt_runtime_p" true)
+- scm: (dropprocedure "memcp-tests" "source_receipt_runtime_new" true)
+- scm: (dropprocedure "memcp-tests" "source_receipt_runtime_invalid" true)
+- sql: DROP TABLE IF EXISTS source_receipt_runtime_rows
+test_cases:
+- name: Native source observation requires its real original definition reader
+  scm: |-
+    (begin
+     (define s (newsession)) (s "username" "root") (tx_begin_acid s)
+     (try (lambda () (begin
+     (define tx (s "__memcp_tx"))
+     (define refused (try (lambda () (begin (source_definition tx "{database}" "source_receipt_runtime_p") false))
+      (lambda (failure) (regexp_test (concat failure) "already owned full definition lease"))))
+     (schema_read tx "{database}")
+     (define binding (source_definition tx "{database}" "source_receipt_runtime_p"))
+     (define declaration (cadr binding))
+     (define result (and refused (equal? (declaration "name") "source_receipt_runtime_p")
+      (equal? (declaration "source") "original")
+      (expression_equal? (declaration "parameters") (list "signature" 9007199254740993 nil true))
+      (equal? (apply (procedure "{database}" "source_receipt_runtime_p" false tx) (list)) "original")))
+     (tx_rollback s)
+     result
+     )) (lambda (failure) (begin (tx_rollback s) (error failure)))))
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Exact source predecessor survives savepoint undo and refuses stale publication
+  scm: |-
+    (begin
+     (define s (newsession)) (s "username" "root") (tx_begin_acid s)
+     (try (lambda () (begin
+     (define tx (s "__memcp_tx")) (schema_read tx "{database}")
+     (define first (source_definition tx "{database}" "source_receipt_runtime_p"))
+     (define checkpoint (tx_savepoint tx))
+     (define parameters (list "signature" 9007199254740993 nil true))
+     (createprocedure "{database}" "source_receipt_runtime_p" "source-receipt-runtime" "replacement"
+      parameters true tx true (car first))
+     (define current (source_definition tx "{database}" "source_receipt_runtime_p"))
+     (define changed (equal? (apply (procedure "{database}" "source_receipt_runtime_p" false tx) (list)) "replacement"))
+     (define rejected (try (lambda () (begin
+      (createprocedure "{database}" "source_receipt_runtime_p" "source-receipt-runtime" "must-not-publish"
+       parameters true tx true (car first)) false))
+      (lambda (failure) (regexp_test (concat failure) "predecessor changed"))))
+     (define intact (equal? (apply (procedure "{database}" "source_receipt_runtime_p" false tx) (list)) "replacement"))
+     (tx_rollback_to_savepoint tx checkpoint)
+     (define restored (equal? (apply (procedure "{database}" "source_receipt_runtime_p" false tx) (list)) "original"))
+     (define undo_rejected (try (lambda () (begin
+      (createprocedure "{database}" "source_receipt_runtime_p" "source-receipt-runtime" "must-not-survive-undo"
+       parameters true tx true (car current)) false))
+      (lambda (failure) (regexp_test (concat failure) "predecessor changed"))))
+     (createprocedure "{database}" "source_receipt_runtime_p" "source-receipt-runtime" "accepted-after-undo"
+      parameters true tx true (car first))
+     (define accepted (equal? (apply (procedure "{database}" "source_receipt_runtime_p" false tx) (list)) "accepted-after-undo"))
+     (tx_rollback s)
+     (and changed rejected intact restored undo_rejected accepted
+      (equal? (apply (procedure "{database}" "source_receipt_runtime_p") (list)) "original"))
+     )) (lambda (failure) (begin (tx_rollback s) (error failure)))))
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: An absent predecessor is not a wildcard for later source replacement
+  scm: |-
+    (begin
+     (define s (newsession)) (s "username" "root") (tx_begin_acid s)
+     (try (lambda () (begin
+     (define tx (s "__memcp_tx")) (schema_read tx "{database}")
+     (define absent (source_definition tx "{database}" "source_receipt_runtime_new"))
+     (createprocedure "{database}" "source_receipt_runtime_new" "source-receipt-runtime" "new"
+      nil false tx false (car absent))
+     (define rejected (try (lambda () (begin
+      (createprocedure "{database}" "source_receipt_runtime_new" "source-receipt-runtime" "wrong"
+       nil true tx true (car absent)) false))
+      (lambda (failure) (regexp_test (concat failure) "predecessor changed"))))
+     (define actual (equal? (apply (procedure "{database}" "source_receipt_runtime_new" false tx) (list)) "new"))
+     (createprocedure "{database}" "source_receipt_runtime_new" "source-receipt-runtime" "ordinary-old-api" nil true tx)
+     (define legacy (equal? (apply (procedure "{database}" "source_receipt_runtime_new" false tx) (list)) "ordinary-old-api"))
+     (tx_rollback s)
+     (and (nil? (cadr absent)) rejected actual legacy
+      (empty_list? (showprocedures "{database}" "source_receipt_runtime_new")))
+     )) (lambda (failure) (begin (tx_rollback s) (error failure)))))
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Local predecessor receipts cannot become persisted or serialized parameters
+  scm: |-
+    (begin
+     (define s (newsession)) (s "username" "root") (tx_begin_acid s)
+     (try (lambda () (begin
+     (define tx (s "__memcp_tx")) (schema_read tx "{database}")
+     (define binding (source_definition tx "{database}" "source_receipt_runtime_p"))
+     (define wire_rejected (try (lambda () (begin (json_encode (car binding)) false))
+      (lambda (failure) (regexp_test (concat failure) "cannot be serialized"))))
+     (define parameters_rejected (try (lambda () (begin
+      (createprocedure "{database}" "source_receipt_runtime_invalid" "source-receipt-runtime" "wrong"
+       (car binding) false tx) false))
+      (lambda (failure) (regexp_test (concat failure) "portable declaration data"))))
+     (tx_rollback s)
+     (define terminal_rejected (try (lambda () (begin
+      (source_definition tx "{database}" "source_receipt_runtime_p") false))
+      (lambda (failure) (regexp_test (concat failure) "active original transaction"))))
+     (and wire_rejected parameters_rejected terminal_rejected
+      (empty_list? (showprocedures "{database}" "source_receipt_runtime_invalid"))
+      (equal? (apply (procedure "{database}" "source_receipt_runtime_p") (list)) "original"))
+     )) (lambda (failure) (begin (tx_rollback s) (error failure)))))
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Native source metadata amendments preserve all unrelated ordinary rows
+  sql: SELECT id,label FROM source_receipt_runtime_rows ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      label: one
+    - id: 2
+      label: two
+  critical: true
+  max_time: 5
