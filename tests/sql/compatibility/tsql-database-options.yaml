@@ -48,9 +48,11 @@ test_cases:
         (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS database_profile_reader" nil (newsession) nil))
         (eval (parse_sql "memcp-tests" "CREATE USER database_profile_reader IDENTIFIED BY 'pw'" nil (newsession) nil))
         (eval (parse_sql "memcp-tests" "GRANT ALL ON database_profile.* TO database_profile_reader" nil (newsession) nil)))
-  - name: Frontend route admission does not add native database membership
+  - name: Security request is explicitly unsupported (original 9, request 1)
     sql: GRANT CONNECT TO database_profile_reader
-    expect: {affected_rows: 0}
+    expect:
+      error: true
+      contains: not supported
   - name: Native membership admits the profile reader to the query database
     scm: (eval (parse_sql "memcp-tests" "GRANT ALL ON `memcp-tests`.* TO database_profile_reader" nil))
   - name: Database reader sees the inert flag through the filtered catalog

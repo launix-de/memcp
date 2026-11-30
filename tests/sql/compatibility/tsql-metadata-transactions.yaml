@@ -19,6 +19,9 @@ setup:
 - scm: (eval (parse_sql "memcp-tests" "CREATE USER metadata_actual_tx_reader IDENTIFIED
     BY 'pw'" nil))
 - sql: GRANT CONNECT TO metadata_actual_tx_reader
+  expect:
+    error: true
+    contains: not supported
 cleanup:
 - sql: DROP TABLE IF EXISTS metadata_transaction_rows
 - sql: DROP PROCEDURE IF EXISTS metadata_actual_tx_source

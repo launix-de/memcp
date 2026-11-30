@@ -1,7 +1,7 @@
 # Copyright (C) 2026 Carl-Philip Hänsch
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Historical case names remain stable. Authority now means native database
-# membership; TSQL access/owner requests are compatibility no-ops.
+# Native database authority is unchanged. Unsupported TSQL security changes
+# fail explicitly; independent state and identity checks remain authoritative.
 metadata:
   syntax: tsql
   isolated: true
@@ -45,11 +45,12 @@ test_cases:
     AND table_name=N'hidden_rows'
   expect:
     rows: 0
-- name: Revoke the action while retaining connection access
+- name: Security request is explicitly unsupported (original 4, request 1)
   sql: REVOKE SELECT FROM review_metadata_reader
   expect:
-    affected_rows: 0
-- name: Ignored action revoke retains metadata visibility
+    error: true
+    contains: not supported
+- name: Rejected action revoke retains metadata visibility
   username: review_metadata_reader
   password: pw
   session_id: review-metadata-warm

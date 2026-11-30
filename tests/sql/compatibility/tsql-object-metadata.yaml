@@ -11,6 +11,9 @@ setup:
 - sql: CREATE TABLE object_metadata_noise(unrelated_column INT)
 - scm: (eval (parse_sql "memcp-tests" "CREATE USER object_metadata_reader IDENTIFIED BY 'pw'" nil))
 - sql: GRANT CONNECT TO object_metadata_reader
+  expect:
+    error: true
+    contains: not supported
 - sql: DROP TABLE IF EXISTS sys_columns_identity_private
 - sql: DROP TABLE IF EXISTS sys_columns_identity_rows
 - sql: CREATE TABLE sys_columns_identity_rows(plain_pk INT NOT NULL PRIMARY KEY,generated

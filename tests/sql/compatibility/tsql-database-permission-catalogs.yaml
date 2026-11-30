@@ -39,12 +39,21 @@ test_cases:
     data:
     - {class: 0,class_desc: DATABASE,major_id: 0,minor_id: 0,permission_name: CONNECT,state_desc: GRANT}
     - {class: 0,class_desc: DATABASE,major_id: 0,minor_id: 0,permission_name: CONTROL,state_desc: GRANT}
-- name: Object grant compatibility commands do not create object permission records
+- name: Rejected object requests do not create object permission records
   setup:
   - sql: GRANT SELECT ON permission_probe TO public
+    expect:
+      error: true
+      contains: not supported
   - sql: DENY UPDATE ON permission_probe TO permission_reader
+    expect:
+      error: true
+      contains: not supported
   sql: SELECT COUNT(*) AS total FROM sys.database_permissions WHERE class_desc=N'OBJECT_OR_COLUMN'
-  expect: {rows: 1,data: [{total: 0}]}
+  expect:
+    rows: 1
+    data:
+    - total: 0
 - name: Native roles are not invented to represent direct database membership
   sql: SELECT role_principal_id,member_principal_id FROM sys.database_role_members
   expect: {rows: 0}

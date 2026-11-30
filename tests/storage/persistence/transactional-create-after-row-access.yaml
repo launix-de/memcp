@@ -40,18 +40,15 @@ test_cases:
     - connection: owner
       sql: UPDATE setup_progress SET value=6 WHERE id=432
     - connection: owner
-      sql: IF OBJECT_ID(N'late_created_values',N'U') IS NULL CREATE TABLE late_created_values(id INT NOT NULL,label
-        VARCHAR(200) NOT NULL,row_guid UNIQUEIDENTIFIER NOT NULL DEFAULT NEWID())
+      sql: IF OBJECT_ID(N'late_created_values',N'U') IS NULL CREATE TABLE late_created_values(id INT NOT NULL,label VARCHAR(200)
+        NOT NULL,row_guid UNIQUEIDENTIFIER NOT NULL DEFAULT NEWID())
     - connection: owner
       sql: UPDATE setup_progress SET value=7 WHERE id=432
     - connection: owner
-      sql: IF NOT EXISTS(SELECT 1 FROM sys.objects WHERE object_id=OBJECT_ID(N'PK_late_created_values',N'PK') AND
-        parent_object_id=OBJECT_ID(N'late_created_values',N'U')) ALTER TABLE late_created_values ADD CONSTRAINT PK_late_created_values
-        PRIMARY KEY(id)
+      sql: IF NOT EXISTS(SELECT 1 FROM sys.objects WHERE object_id=OBJECT_ID(N'PK_late_created_values',N'PK') AND parent_object_id=OBJECT_ID(N'late_created_values',N'U'))
+        ALTER TABLE late_created_values ADD CONSTRAINT PK_late_created_values PRIMARY KEY(id)
     - connection: owner
       sql: UPDATE setup_progress SET value=8 WHERE id=432
-    - connection: owner
-      sql: GRANT INSERT ON late_created_values TO public
     - connection: owner
       sql: UPDATE setup_progress SET value=9 WHERE id=432
     - connection: owner
@@ -75,6 +72,30 @@ test_cases:
         rows: 1
         data:
         - value: 10
+  description: DDL/row owner sequence excludes an unsupported security request; it is checked separately below, not treated
+    as an unchanged successful batch.
+- name: Unsupported GRANT is separate from the XACT_ABORT ON DDL sequence
+  tds:
+    statements:
+    - sql: GRANT INSERT ON late_created_values TO public
+      expect:
+        error: true
+        contains: not supported
+    - connection: observer
+      sql: SELECT COUNT(*) AS rows_created,COUNT(row_guid) AS generated FROM late_created_values
+      expect:
+        rows: 1
+        data:
+        - rows_created: 5
+          generated: 5
+    - connection: observer
+      sql: SELECT value FROM setup_progress WHERE id=432
+      expect:
+        rows: 1
+        data:
+        - value: 10
+  critical: true
+  max_time: 5
 - name: Earlier row changes and private declarations roll back together
   tds:
     statements:

@@ -58,29 +58,75 @@ test_cases:
   password: pw
   sql: SELECT USER_NAME() AS name
   expect: {data: [{name: native_db_member}]}
-- name: Unknown object and principal access requests are no-ops
-  sql: GRANT SELECT ON dbo.missing TO missing; DENY UPDATE ON OBJECT::dbo.missing TO missing; REVOKE ALL PRIVILEGES FROM missing
-  expect: {affected_rows: 0}
-- name: Column and schema access requests do not create fine-grained rules
-  sql: GRANT SELECT(value) ON dbo.native_db_rights_rows TO missing; DENY CONTROL ON SCHEMA::dbo TO public
-  expect: {affected_rows: 0}
-- name: Permission requests inside a transaction have no native effects
-  sql: BEGIN TRANSACTION; GRANT ALL TO public; DENY SELECT TO native_db_member; REVOKE CONTROL FROM native_db_member; COMMIT TRANSACTION
-  expect: {affected_rows: 0}
-- name: A member can send ignored access requests without acquiring server authority
+- name: Security request is explicitly unsupported (original 9, request 1)
+  sql: GRANT SELECT ON dbo.missing TO missing
+  expect:
+    error: true
+    contains: not supported
+- name: Security request is explicitly unsupported (original 9, request 2)
+  sql: DENY UPDATE ON OBJECT::dbo.missing TO missing
+  expect:
+    error: true
+    contains: not supported
+- name: Security request is explicitly unsupported (original 9, request 3)
+  sql: REVOKE ALL PRIVILEGES FROM missing
+  expect:
+    error: true
+    contains: not supported
+- name: Security request is explicitly unsupported (original 10, request 1)
+  sql: GRANT SELECT(value) ON dbo.native_db_rights_rows TO missing
+  expect:
+    error: true
+    contains: not supported
+- name: Security request is explicitly unsupported (original 10, request 2)
+  sql: DENY CONTROL ON SCHEMA::dbo TO public
+  expect:
+    error: true
+    contains: not supported
+- name: Unsupported security requests leave their original transaction unchanged
+  tds:
+    statements:
+    - sql: BEGIN TRANSACTION
+      expect: {}
+    - sql: GRANT ALL TO public
+      expect:
+        error: true
+        contains: not supported
+    - sql: DENY SELECT TO native_db_member
+      expect:
+        error: true
+        contains: not supported
+    - sql: REVOKE CONTROL FROM native_db_member
+      expect:
+        error: true
+        contains: not supported
+    - sql: COMMIT TRANSACTION
+      expect: {}
+- name: Security request is explicitly unsupported (original 12, request 1)
   username: native_db_member
   password: pw
-  sql: GRANT CONTROL SERVER TO missing WITH GRANT OPTION; DENY ALTER ANY LOGIN TO public
-  expect: {affected_rows: 0}
+  sql: GRANT CONTROL SERVER TO missing WITH GRANT OPTION
+  expect:
+    error: true
+    contains: not supported
+- name: Security request is explicitly unsupported (original 12, request 2)
+  username: native_db_member
+  password: pw
+  sql: DENY ALTER ANY LOGIN TO public
+  expect:
+    error: true
+    contains: not supported
 - name: Revoke and deny requests do not remove real native membership
   username: native_db_member
   password: pw
   sql: SELECT value FROM native_db_rights_rows
   expect: {data: [{value: 10}]}
-- name: SQL grants never enroll the outsider
+- name: Security request is explicitly unsupported (original 14, request 1)
   sql: GRANT CONNECT,SELECT,CONTROL TO native_db_outsider
-  expect: {affected_rows: 0}
-- name: An outsider remains unable to connect after ignored grants
+  expect:
+    error: true
+    contains: not supported
+- name: An outsider remains unable to connect after rejected grants
   username: native_db_outsider
   password: pw
   sql: SELECT 1 AS value
@@ -88,10 +134,12 @@ test_cases:
 - name: Native access rows remain the only persisted membership
   sql: SELECT username FROM system.access WHERE [database]='memcp-tests' AND username IN('native_db_member','native_db_outsider')
   expect: {rows: 1,data: [{username: native_db_member}]}
-- name: Owner requests neither resolve an unknown login nor grant native membership
+- name: Security request is explicitly unsupported (original 17, request 1)
   sql: EXEC sp_changedbowner N'native_db_unknown_owner'
-  expect: {affected_rows: 0}
-- name: Member principal remains unchanged after ignored ownership requests
+  expect:
+    error: true
+    contains: not supported
+- name: Member principal remains unchanged after rejected ownership requests
   username: native_db_member
   password: pw
   sql: SELECT USER_NAME() AS name
@@ -109,17 +157,23 @@ test_cases:
 - name: No frontend action or owner catalog is bootstrapped
   scm: (filter (show "system") (lambda (name) (has? '("tsql_database_permissions" "tsql_database_owners") name)))
   expect: {result: []}
-- name: Real TDS no-ops retain the database-only model
+- name: Real TDS errors retain the native database authority
   tds:
     username: native_db_member
     password: pw
     statements:
     - sql: DENY SELECT ON dbo.native_db_rights_rows TO native_db_member
-      expect: {}
+      expect:
+        error: true
+        contains: not supported
     - sql: SELECT value FROM native_db_rights_rows
-      expect: {data: [{value: 10}]}
+      expect:
+        data:
+        - value: 10
     - sql: REVOKE GRANT OPTION FOR SELECT ON dbo.missing FROM missing CASCADE
-      expect: {}
+      expect:
+        error: true
+        contains: not supported
 - name: MySQL database members can ensure their existing database without creating one
   syntax: mysql
   username: native_db_member

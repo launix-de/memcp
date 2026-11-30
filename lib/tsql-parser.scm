@@ -7642,23 +7642,31 @@ that context explicitly; stored views refuse this scalar before publication. */
 				(tsql_qualifier_database owner schema frontend_options) name (list 'quote targets) enabled 'tx 'session))))
 		(parser '((define mode (or (parser tsql_keyword_grant "GRANT")
 			(parser tsql_keyword_revoke "REVOKE") (parser tsql_keyword_deny "DENY")))
-			(? tsql_keyword_grant tsql_keyword_option tsql_keyword_for)
+			(define grant_option_for (? tsql_keyword_grant tsql_keyword_option tsql_keyword_for))
 			(define actions (+ (parser '((define words (+ (not (regex "[A-Za-z_][A-Za-z0-9_]*")
 				tsql_keyword_on tsql_keyword_to tsql_keyword_from)))
-				(? "(" (+ tsql_identifier ",") ")")) words) ","))
-			(? tsql_keyword_on (? (+ (regex "[A-Za-z_][A-Za-z0-9_]*")) "::")
-				(+ tsql_identifier ".") (? "(" (+ tsql_identifier ",") ")"))
+				(? "(" (define columns (+ tsql_identifier ",")) ")"))
+				(list "words" words "columns" (coalesceNil columns '()))) ","))
+			(define securable (? (parser '(tsql_keyword_on
+				(define class_words (? (parser '((define words (+ (regex "[A-Za-z_][A-Za-z0-9_]*"))) "::") words)))
+				(define parts (+ tsql_identifier "."))
+				(? "(" (define columns (+ tsql_identifier ",")) ")"))
+				(list "class-words" (coalesceNil class_words '()) "parts" parts
+					"columns" (coalesceNil columns '())))))
 			(define direction (or (parser tsql_keyword_to "TO") (parser tsql_keyword_from "FROM")))
 			(define principals (+ tsql_identifier ","))
-			(? tsql_keyword_with tsql_keyword_grant tsql_keyword_option)
-			(? tsql_keyword_cascade) (? tsql_keyword_as tsql_identifier))
+			(define with_grant_option (? tsql_keyword_with tsql_keyword_grant tsql_keyword_option))
+			(define cascade (? tsql_keyword_cascade)) (? tsql_keyword_as (define as_principal tsql_identifier)))
 			(lambda () (begin
-				/* SQL Server permits REVOKE ... TO as well as FROM. The parsed
-				request still enters the unchanged native database permission owner. */
+				/* Syntax remains data even while its exact native mutation is
+				unsupported. Never discard an ON target or delegation option. */
 				(if (or (equal? mode "REVOKE") (equal? direction "TO")) true
 					(error "invalid access request direction"))
-				(list (quote tsql_change_permissions) mode
-					(list (quote quote) actions) (list (quote quote) principals) (quote session) (quote tx)))))
+				(list 'tsql_change_permissions
+					(list 'quote (list "mode" mode "grant-option-for" (if grant_option_for true false)
+						"actions" actions "securable" securable "direction" direction "principals" principals
+						"with-grant-option" (if with_grant_option true false)
+						"cascade" (if cascade true false) "as-principal" as_principal)) 'session 'tx))))
 		(parser '(tsql_keyword_create tsql_keyword_type
 			(? (define owner tsql_identifier) ".") (define name tsql_identifier)
 			tsql_keyword_from (define base tsql_declared_type) (define dimensions tsql_type_dimensions)

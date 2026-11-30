@@ -13,6 +13,9 @@ setup:
 - scm: (eval (parse_sql "memcp-tests" "CREATE USER relative_address_reader IDENTIFIED
     BY 'fixture-only'" nil))
 - sql: GRANT CONNECT TO relative_address_reader
+  expect:
+    error: true
+    contains: not supported
 test_cases:
 - name: Bare empty owner and database normalize to full tuples without replacing explicit
     owner

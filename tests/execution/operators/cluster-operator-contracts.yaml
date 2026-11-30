@@ -822,12 +822,13 @@ test_cases:
     cluster:
       min_remote_shards: 1
   session_id: remote-permission-cache
-- name: Coordinator revokes only the frontend reader action
+- name: Security request is explicitly unsupported (original 58, request 1)
   syntax: tsql
   sql: REVOKE SELECT FROM permission_remote_reader
   expect:
-    affected_rows: 0
-- name: Ignored frontend revoke preserves delegated native database membership
+    error: true
+    contains: not supported
+- name: Rejected frontend revoke preserves delegated native database membership
   syntax: tsql
   username: permission_remote_reader
   password: pw
