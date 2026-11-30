@@ -2850,6 +2850,76 @@ func (t *table) publishShowColumnsSnapshot(constraintsChanged bool) scm.Scmer {
 	}
 }
 
+// A rollback can reuse its actual semantic predecessor only when every
+// restored physical column still has the captured immutable header/ordinal and
+// public name. Independent runtime additions/removals instead need a composed
+// successor; equal field values alone never authorize reuse of a publication.
+func restoredColumnSourcesMatch(columns []*column, previous *tableColumnNamesSnapshot) bool {
+	if previous == nil || len(columns) != len(previous.declarations) {
+		return false
+	}
+	for i, c := range columns {
+		// The original immutable profile is attested by the journal. A header
+		// which NOW acquired a mutable runtime role cannot retain that proof.
+		if c.IsTemp || c.RuntimeOnly || isRuntimeComputedColumn(c) {
+			return false
+		}
+		if c != previous.declarations[i] {
+			return false
+		}
+		physical, exact := previous.exact[c.Name]
+		visible, named := previous.visible[c.displayName()]
+		if !exact || !named || physical.name != c.Name || physical.ordinal != i || visible.ordinal != i || physical.computed != (c.ComputorDefinition != nil) {
+			return false
+		}
+	}
+	return true
+}
+
+// Only the original schema journal's restoration owner calls this publisher
+// after restoring logical fields under schemalock. Reuse its semantic packet,
+// never its old SHOW/statistics wrapper. Runtime columns and programs retain
+// their ordinary independent owner and current generation.
+func (t *table) publishRestoredShowColumnsSnapshot(names *tableColumnNamesSnapshot, before *tableShowColumnsSnapshot, mutableColumnSources bool) {
+	if before == nil || before.metadata == nil || names != before.metadata.columnNames {
+		panic("schema metadata restoration lost its captured column publication")
+	}
+	t.refreshForeignMemoryLocked()
+	t.refreshCheckMemoryLocked()
+	reuse := !mutableColumnSources && restoredColumnSourcesMatch(t.Columns, names)
+	if !reuse {
+		names = nil
+	}
+	for {
+		current := t.showColumnsSnapshot.Load()
+		rows := t.CountEstimate()
+		if current != nil {
+			rows = current.rowEstimate
+		}
+		snapshot := t.buildShowColumnsSnapshot(rows, names)
+		// The original schema undo owns logical constraints. Independent runtime
+		// trigger programs do not replace this column/constraint description.
+		snapshot.metadata.logicalIndexes = before.metadata.logicalIndexes
+		snapshot.metadata.indexRows = before.metadata.indexRows
+		snapshot.metadata.constraints = before.metadata.constraints
+		snapshot.metadata.storageConstraints = before.metadata.storageConstraints
+		snapshot.metadata.foreignByID = before.metadata.foreignByID
+		if reuse {
+			snapshot.metadata.declarations = before.metadata.declarations
+		} else {
+			snapshot.metadata.declarations = buildTableDeclarations(snapshot.metadata.columnRows, snapshot.metadata.constraints)
+		}
+		if !t.showColumnsSnapshot.CompareAndSwap(current, snapshot) {
+			continue
+		}
+		// The schema lock excludes column publishers. Statistics may replace
+		// the wrapper but carry this same directory and declaration root.
+		t.columnNamesSnapshot.Store(snapshot.metadata.columnNames)
+		t.publishPlannerStatsToken()
+		return
+	}
+}
+
 // refreshShowColumnsStatistics publishes estimates while retaining the exact
 // schema-owned description. Maintenance never reconstructs declaration facts
 // from mutable columns or combines them with a different constraint revision.

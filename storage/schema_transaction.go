@@ -1015,37 +1015,38 @@ func (tx *TxContext) prepareSchemaEngineChanges(finalization *nativeFinalization
 // Only declaration containers are captured. Data rows and native transaction
 // journals are never copied or replaced by schema rollback.
 type schemaProjection struct {
-	database            *database
-	revisionOnly        bool
-	revision            *string
-	procedureName       string
-	procedure           *ProcedureDescription
-	table               *table
-	created             bool
-	creationSource      *schemaCreationSource
-	dropped             bool
-	engine              bool
-	columnRetirement    bool
-	triggerUndoConsumed bool
-	name                string
-	columns             []*column
-	columnNames         *tableColumnNamesSnapshot
-	showColumns         *tableShowColumnsSnapshot
-	visibleName         *string
-	logicalIndexes      []logicalIndexDeclaration
-	checks              []*checkDeclaration
-	unique              []uniqueKey
-	foreign             []foreignKey
-	triggers            []TriggerDescription
-	retiredColumns      map[string]bool
-	collation           string
-	charset             string
-	comment             string
-	mode                PersistencyMode
-	initializer         *scm.Scmer
-	allocatorBranch     *catalogAllocatorReset
-	shards              []schemaShardProjection
-	checkStates         map[*checkDeclaration]schemaCheckState
+	database             *database
+	revisionOnly         bool
+	revision             *string
+	procedureName        string
+	procedure            *ProcedureDescription
+	table                *table
+	created              bool
+	creationSource       *schemaCreationSource
+	dropped              bool
+	engine               bool
+	columnRetirement     bool
+	triggerUndoConsumed  bool
+	name                 string
+	columns              []*column
+	columnNames          *tableColumnNamesSnapshot
+	showColumns          *tableShowColumnsSnapshot
+	mutableColumnSources bool // frozen original header profile; never a permission
+	visibleName          *string
+	logicalIndexes       []logicalIndexDeclaration
+	checks               []*checkDeclaration
+	unique               []uniqueKey
+	foreign              []foreignKey
+	triggers             []TriggerDescription
+	retiredColumns       map[string]bool
+	collation            string
+	charset              string
+	comment              string
+	mode                 PersistencyMode
+	initializer          *scm.Scmer
+	allocatorBranch      *catalogAllocatorReset
+	shards               []schemaShardProjection
+	checkStates          map[*checkDeclaration]schemaCheckState
 }
 
 func (tx *TxContext) recordProcedure(db *database, name string) {
@@ -1291,6 +1292,12 @@ func (tx *TxContext) recordSchema(t *table, created bool, creationSource *schema
 		projection.columns = schemaLogicalColumns(t.Columns)
 		projection.columnNames = t.columnNamesSnapshot.Load()
 		projection.showColumns = t.showColumnsSnapshot.Load()
+		// TEMP/runtime descriptors can be edited in place. Freeze this fact
+		// at the actual original journal capture, before any effects; pointer
+		// equality after rollback cannot attest their old descriptive values.
+		for _, c := range t.Columns {
+			projection.mutableColumnSources = projection.mutableColumnSources || c.IsTemp || c.RuntimeOnly || isRuntimeComputedColumn(c)
+		}
 		runtimeFields := schemaCurrentRuntimeFields(t.Columns)
 		projection.visibleName = t.publishedName.Load()
 		projection.logicalIndexes = append([]logicalIndexDeclaration(nil), t.LogicalIndexes...)
@@ -1473,6 +1480,25 @@ func (tx *TxContext) schemaColumnRetirementPending(t *table) bool {
 	return false
 }
 
+// Caller holds this table's schema lock after restoring its logical fields.
+// Select the actual still-retained original journal entry, not an independently
+// supplied SHOW snapshot. Trigger restoration has already consumed this exact
+// entry, but its metadata roots remain owned until restoreSchemas clears it.
+func (tx *TxContext) publishRestoredSchemaMetadata(t *table, index int) {
+	scope := &tx.schemas
+	scope.mu.Lock()
+	if index < 0 || index >= len(scope.undo) || scope.undo[index].table != t || scope.undo[index].created || !scope.undo[index].triggerUndoConsumed {
+		scope.mu.Unlock()
+		panic("schema metadata restoration lost its original journal entry")
+	}
+	before := scope.undo[index]
+	scope.mu.Unlock()
+	if t.showColumnsSnapshot.Load() == before.showColumns && t.columnNamesSnapshot.Load() == before.columnNames {
+		return
+	}
+	t.publishRestoredShowColumnsSnapshot(before.columnNames, before.showColumns, before.mutableColumnSources)
+}
+
 func (tx *TxContext) restoreSchemas(boundary int) {
 	defer tx.refreshSchemaMemory()
 	scope := &tx.schemas
@@ -1606,14 +1632,11 @@ func (tx *TxContext) restoreSchemas(boundary int) {
 					stored.shard.columns, stored.shard.deltaColumns = columns, delta
 					stored.shard.mu.Unlock()
 				}
-				// An admission refusal may have captured undo without publishing a
-				// declaration. Retain that exact immutable packet if it still owns
-				// both headers. A cache/statistics publication after capture instead
-				// requires the ordinary rebuild over restored logical declarations
-				// and current runtime fields; never rewind its independent owner.
-				if t.showColumnsSnapshot.Load() != before.showColumns || t.columnNamesSnapshot.Load() != before.columnNames {
-					t.publishShowColumnsSnapshot(true)
-				}
+				// The original journal owns the restored semantic predecessor.
+				// SHOW/statistics and independent runtime fields keep their current
+				// publication; do not rebuild an unchanged semantic identity merely
+				// because this transaction temporarily published an FK amendment.
+				tx.publishRestoredSchemaMetadata(t, boundary+i)
 				db.tables.Set(t.Name, t)
 			} else {
 				t.retired.Store(true)
