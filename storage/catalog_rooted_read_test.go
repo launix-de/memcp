@@ -411,6 +411,12 @@ func TestRootedCleanReadRefusesStaleRootWithoutActualNativeSuccessor(t *testing.
 func TestRootedCleanReadRevalidatesActualRootPublicationOwner(t *testing.T) {
 	target, _ := createDurabilityTestTable(t, "rooted_publication_changed", 0)
 	source := target.schema
+	// Construction can leave accepted COLUMN/TABLE WAL in the rooted base.
+	// Settle through the real checkpoint before testing a same-byte save.
+	source.save(nil, nil)
+	columns := catalogRelationColumns(catalogColumns)
+	_, expected := catalogShardRecords(nil, source.catalog.live[catalogColumns], columns, nil)
+	want := catalogFingerprint(catalogColumns, expected)
 	view := rootedReadProjection(source)
 	defer view.closeTransactionLog()
 	read, ready := view.prepareRootedCatalogRead(nil, nil)
@@ -428,6 +434,18 @@ func TestRootedCleanReadRevalidatesActualRootPublicationOwner(t *testing.T) {
 	installed = read.install(true)
 	if installed || view.catalog.live[0] != nil || view.srState != COLD || len(view.tables.GetAll()) != 0 {
 		t.Fatal("an obsolete actual root/queue receipt crossed final admission")
+	}
+	assertRootedReadTopologies(t, global)
+	// The new real owner remains readable: refusal is tied to the obsolete
+	// receipt, not an unconditional failure of finite acquisition.
+	fresh, freshReady := view.prepareRootedCatalogRead(nil, nil)
+	defer fresh.Close()
+	if !freshReady || !fresh.install(true) {
+		t.Fatal("current same-byte checkpoint owner was not reacquired")
+	}
+	_, rows := catalogShardRecords(nil, view.catalog.live[catalogColumns], columns, nil)
+	if len(rows) != 2 || catalogFingerprint(catalogColumns, rows) != want || view.srState != COLD || len(view.tables.GetAll()) != 0 {
+		t.Fatal("current checkpoint changed full accepted columns or loaded runtime definitions")
 	}
 	assertRootedReadTopologies(t, global)
 }
@@ -461,14 +479,15 @@ func TestRootedCleanReadObservesActualWALBeforeCachedReceiptPublication(t *testi
 	source.initializeTransactionLog()
 	base := source.transactionLog
 	fault := &rootedReadFlushFailure{PersistenceLogfile: base}
-	var failure any
+	var failure error
 	func() {
 		access := source.GetWrite(tx)
 		defer access.Release()
 		source.transactionLog = fault
 		defer func() { source.transactionLog = base }()
-		defer func() { failure = recover() }()
-		_ = source.writeCatalogParticipant(record)
+		// The actual persistence boundary returns its recovered typed failure.
+		// Do not discard that error and wait for a second panic outside it.
+		failure = source.writeCatalogParticipant(record)
 	}()
 	source.transactionMu.RLock()
 	cached := source.catalogParticipants[record.Transaction]
@@ -690,12 +709,19 @@ func TestRootedCleanReadDelegatesActualImportedUnknownCodec(t *testing.T) {
 	func() {
 		previous := replication.Swap(manager)
 		defer replication.Store(previous)
+		// schemaShards admits native shard cells, not the separate schema
+		// resource. Obtain and release its real normal writer before reading.
+		source.GetWrite(nil).Release()
 		control := rootedReadProjection(source)
 		defer control.closeTransactionLog()
 		clean, ready := control.prepareRootedCatalogRead(nil, nil)
 		defer clean.Close()
 		if !ready || clean.shards[catalogColumns].catalogVersion != catalogFormatVersion {
 			t.Fatal("actual native current-codec control was not admitted before import")
+		}
+		_, admitted := catalogShardRecords(nil, clean.shards[catalogColumns], catalogRelationColumns(catalogColumns), nil)
+		if len(admitted) != 2 || catalogFingerprint(catalogColumns, admitted) != catalogFingerprint(catalogColumns, rows) {
+			t.Fatal("actual current-codec input changed its full typed native column rows")
 		}
 	}()
 	resource := source.catalog.live[catalogColumns].replicationResource()
