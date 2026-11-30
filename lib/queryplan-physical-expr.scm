@@ -2555,9 +2555,10 @@ consumer admission separately proves those same values exist in its scope. */
 (define scalar_probe_executable_exprs (lambda (stage)
 	(list (gs_input stage) (qassoc_get (gs_facts stage) 'condition true)
 		(gs_aggregates stage) (gs_keys stage))))
+/* Closure belongs to the existing executable input scope, not a historical
+alias directory or an expression list whose first root could be skipped. */
 (define scalar_probe_input_closed? (lambda (stage)
-	(empty_list? (btw2025_expr_accessing_aliases (scalar_probe_executable_exprs stage)
-		(qassoc_get (gs_facts stage) 'btw2025_accessing_after_simple '())))))
+	(empty_list? (scalar_probe_free_column_refs stage))))
 (define scalar_probe_bindings_supported? (lambda (stage) (begin
 	(define lookup (qassoc_get (gs_facts stage) 'lookup-keys '()))
 	(define domain (qassoc_get (gs_facts stage) 'btw2025_domain '()))
