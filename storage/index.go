@@ -819,7 +819,16 @@ func (t *storageShard) iterateIndex(tx *TxContext, cols scanAccess, preparedInde
 // iterateIndexEstimate additionally reports the complete candidate range found
 // by an active sorted index. Delta rows are included conservatively because
 // they are merged after the main range and may still satisfy the predicate.
-func (t *storageShard) iterateIndexEstimate(tx *TxContext, cols scanAccess, preparedIndex *StorageIndex, maxInsertIndex int, buf []uint32, candidateSpan *int64, selected func(*StorageIndex, bool), callback func([]uint32) bool) {
+func (t *storageShard) iterateIndexEstimate(tx *TxContext, cols scanAccess, preparedIndex *StorageIndex, sampling *filterSampleInput, maxInsertIndex int, buf []uint32, candidateSpan *int64, selected func(*StorageIndex, bool), callback func([]uint32) bool) {
+	if sampling != nil && preparedIndex != nil {
+		if !sampling.locked || sampling.shard != t || sampling.index != preparedIndex {
+			panic("filter estimate requires its actual prepared index")
+		}
+		bounds, _ := t.indexAccess(cols)
+		lower, upper := effectiveBoundaryInclusiveness(cols, &bounds)
+		preparedIndex.iterate(tx, cols, bounds, lower, upper, maxInsertIndex, buf, 0, false, nil, nil, candidateSpan, selected, callback, sampling)
+		return
+	}
 	t.iterateIndexEx(tx, cols, preparedIndex, maxInsertIndex, buf, 0, false, nil, nil, candidateSpan, selected, callback)
 }
 
@@ -1061,7 +1070,7 @@ func (t *storageShard) iterateIndexEx(tx *TxContext, cols scanAccess, preparedIn
 	// Preparation already chose and loaded this shard's cheapest covering key.
 	// Retain it locally instead of locking and searching the directory twice.
 	if index := preparedIndex; index != nil && !privateInput {
-		index.iterate(tx, cols, indexBounds, lowerIncl, upperIncl, maxInsertIndex, buf, usageWeight, forceBuild, exactMain, options, candidateSpan, selected, callback)
+		index.iterate(tx, cols, indexBounds, lowerIncl, upperIncl, maxInsertIndex, buf, usageWeight, forceBuild, exactMain, options, candidateSpan, selected, callback, nil)
 		return
 	}
 
@@ -1074,7 +1083,7 @@ func (t *storageShard) iterateIndexEx(tx *TxContext, cols scanAccess, preparedIn
 			oldCount := len(oldIndexes)
 			t.indexMutex.Unlock()
 			if index, _ := t.leastColdIndex(cols, indexCols, oldIndexes); index != nil {
-				index.iterate(tx, cols, indexBounds, lowerIncl, upperIncl, maxInsertIndex, buf, usageWeight, forceBuild, exactMain, options, candidateSpan, selected, callback)
+				index.iterate(tx, cols, indexBounds, lowerIncl, upperIncl, maxInsertIndex, buf, usageWeight, forceBuild, exactMain, options, candidateSpan, selected, callback, nil)
 				return
 			}
 			t.indexMutex.Lock()
@@ -1120,12 +1129,12 @@ func (t *storageShard) iterateIndexEx(tx *TxContext, cols scanAccess, preparedIn
 			// The existing inactive-index matcher performs the native full scan and
 			// reports unsorted input to the existing ordered consumer. It cannot build,
 			// register, or retain a private declaration in a public shard/cache owner.
-			index.iterate(tx, cols, indexBounds, lowerIncl, upperIncl, maxInsertIndex, buf, 0, false, exactMain, options, candidateSpan, selected, callback)
+			index.iterate(tx, cols, indexBounds, lowerIncl, upperIncl, maxInsertIndex, buf, 0, false, exactMain, options, candidateSpan, selected, callback, nil)
 			return
 		}
 		t.Indexes = append(t.Indexes, index)
 		t.indexMutex.Unlock()
-		index.iterate(tx, cols, indexBounds, lowerIncl, upperIncl, maxInsertIndex, buf, usageWeight, forceBuild, exactMain, options, candidateSpan, selected, callback)
+		index.iterate(tx, cols, indexBounds, lowerIncl, upperIncl, maxInsertIndex, buf, usageWeight, forceBuild, exactMain, options, candidateSpan, selected, callback, nil)
 		return
 	}
 
@@ -2176,15 +2185,23 @@ func emitRowMatchers(matchers []IndexRowMatcher, ids []uint32, callback func([]u
 	return callback(ids)
 }
 
-func (s *StorageIndex) estimateHookCandidates(tx *TxContext, bounds scanAccess) (uint32, uint32, bool) {
-	s.mu.Lock()
-	state := s.baseState
-	if state == nil || !state.active {
+func (s *StorageIndex) estimateHookCandidates(tx *TxContext, bounds scanAccess, sampling *filterSampleInput) (uint32, uint32, bool) {
+	var hooks []IndexHook
+	if sampling != nil {
+		if !sampling.locked || sampling.index != s || sampling.indexState == nil || !sampling.indexState.active {
+			panic("filter hook estimate requires its actual prepared index")
+		}
+		hooks = sampling.indexState.indexHooks
+	} else {
+		s.mu.Lock()
+		state := s.baseState
+		if state == nil || !state.active {
+			s.mu.Unlock()
+			return 0, 0, false
+		}
+		hooks = append([]IndexHook(nil), state.indexHooks...)
 		s.mu.Unlock()
-		return 0, 0, false
 	}
-	hooks := append([]IndexHook(nil), state.indexHooks...)
-	s.mu.Unlock()
 
 	var candidates uint32
 	var universe uint32
@@ -2214,7 +2231,7 @@ func (s *StorageIndex) estimateHookCandidates(tx *TxContext, bounds scanAccess) 
 }
 
 // iterate over index using a caller-provided buffer for batching
-func (s *StorageIndex) iterate(tx *TxContext, bounds scanAccess, indexBoundsValue scanIndexBounds, lowerInclusive bool, upperInclusive bool, maxInsertIndex int, buf []uint32, usageWeight float64, forceBuild bool, exactMain *bool, options *indexIterationOptions, candidateSpan *int64, selected func(*StorageIndex, bool), callback func([]uint32) bool) {
+func (s *StorageIndex) iterate(tx *TxContext, bounds scanAccess, indexBoundsValue scanIndexBounds, lowerInclusive bool, upperInclusive bool, maxInsertIndex int, buf []uint32, usageWeight float64, forceBuild bool, exactMain *bool, options *indexIterationOptions, candidateSpan *int64, selected func(*StorageIndex, bool), callback func([]uint32) bool, sampling *filterSampleInput) {
 
 	// Build column getters — use RLocked variant because the caller
 	// (scan, scan_order, GetRecordidForUnique) already holds s.t.mu.RLock().
@@ -2233,15 +2250,25 @@ func (s *StorageIndex) iterate(tx *TxContext, bounds scanAccess, indexBoundsValu
 		getterScratch.indexBounds = scanIndexBounds{}
 		indexGetterScratchPool.Put(getterScratch)
 	}()
-	currentRevisions := s.computedRevisionsRLocked(tx)
-	s.mu.Lock()
-	state := s.baseState
-	if state != nil && state.active && !sameComputedRevisions(state.computedRevisions, currentRevisions) {
-		s.baseState = nil
-		state = nil
+	var state *storageIndexState
+	if sampling != nil {
+		sample := sampling
+		if !sample.locked || sample.index != s || sample.shard != s.t {
+			panic("filter scan requires its actual prepared index")
+		}
+		state = sample.indexState
+	} else {
+		currentRevisions := s.computedRevisionsRLocked(tx)
+		s.mu.Lock()
+		state = s.baseState
+		if state != nil && state.active && !sameComputedRevisions(state.computedRevisions, currentRevisions) {
+			s.baseState = nil
+			state = nil
+		}
+		s.mu.Unlock()
 	}
 	stateActive := state != nil && state.active
-	s.mu.Unlock()
+
 	// no collation-specific helpers in the current implementation
 	recsetPart, hasRecSetBoundary := smallestRecSetBoundary(bounds, s.t)
 	// An exact source with no rows in this shard is terminal. In particular,
@@ -2336,32 +2363,38 @@ func (s *StorageIndex) iterate(tx *TxContext, bounds scanAccess, indexBoundsValu
 	}
 start_scan:
 
-	// Retain the complete index state. Eviction only detaches the owner pointer.
-	if !s.mu.TryLock() {
-		if selected != nil {
-			selected(s, false)
+	var isNative bool
+	if sampling != nil {
+		isNative = s.Native
+	} else {
+		// Retain the complete index state. Eviction only detaches the owner pointer.
+		if !s.mu.TryLock() {
+			if selected != nil {
+				selected(s, false)
+			}
+			matchers := s.bindRowMatchers(tx, bounds, indexBounds, upperInclusive, cols, nil, false, exactMain)
+			if !s.projectPrefixCandidates(tx, bounds, buf, callback) {
+				s.fullScan(maxInsertIndex, buf, matchers, callback)
+			}
+			return
 		}
-		matchers := s.bindRowMatchers(tx, bounds, indexBounds, upperInclusive, cols, nil, false, exactMain)
-		if !s.projectPrefixCandidates(tx, bounds, buf, callback) {
-			s.fullScan(maxInsertIndex, buf, matchers, callback)
+		state = s.baseState
+		if state == nil || !state.active {
+			// Index was evicted between our initial check and here.
+			s.mu.Unlock()
+			if selected != nil {
+				selected(s, false)
+			}
+			matchers := s.bindRowMatchers(tx, bounds, indexBounds, upperInclusive, cols, nil, false, exactMain)
+			if !s.projectPrefixCandidates(tx, bounds, buf, callback) {
+				s.fullScan(maxInsertIndex, buf, matchers, callback)
+			}
+			return
 		}
-		return
-	}
-	state = s.baseState
-	if state == nil || !state.active {
-		// Index was evicted between our initial check and here.
+		isNative = s.Native
 		s.mu.Unlock()
-		if selected != nil {
-			selected(s, false)
-		}
-		matchers := s.bindRowMatchers(tx, bounds, indexBounds, upperInclusive, cols, nil, false, exactMain)
-		if !s.projectPrefixCandidates(tx, bounds, buf, callback) {
-			s.fullScan(maxInsertIndex, buf, matchers, callback)
-		}
-		return
 	}
-	isNative := s.Native
-	s.mu.Unlock()
+
 	if bounds.runtime != nil && bounds.runtime.prefixMerge != nil {
 		if len(s.Cols) == 0 || s.Cols[0] != bounds.runtime.prefixMerge.column ||
 			!indexCoversBoundaryOrder(s, true, bounds, indexBounds.len()) {

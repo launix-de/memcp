@@ -1151,6 +1151,10 @@ func (s *storageShard) getRead(currentTx *TxContext, options shardReadOptions) R
 	if err := scanQueryContext(currentTx, context.Background()).Err(); err != nil {
 		panic(err)
 	}
+	// An unknown cold source is not permission to run its loaders for costing.
+	if options.sampling != nil && (!options.sampling.hasLocalSource(s.t) || s.state() == COLD) {
+		return ReadAccess{}
+	}
 	if s.t != nil && !s.t.RuntimeOnly {
 		currentTx.readSchema(s.t.schema, schemaReadDefinitions, nil)
 	}
@@ -1213,6 +1217,15 @@ func (s *storageShard) getRead(currentTx *TxContext, options shardReadOptions) R
 	}()
 	if sharedClusterSource(s.t) && s.state() == COLD && !GlobalCache.canLoadClusterShard(admissionTable) {
 		panic(activeNodeCluster().shardRAMUnavailable(s, origin))
+	}
+	if options.sampling != nil {
+		if !options.sampling.bindLoaded(s) {
+			return ReadAccess{}
+		}
+		ready = true
+		result := ReadAccess{shard: s, relation: relation, sampling: options.sampling}
+		relation = nil
+		return result
 	}
 	s.ensureLoaded()
 	// Ensure main_count is initialized by loading at least one column
@@ -4770,43 +4783,60 @@ type filteredRowEstimate struct {
 	coverage   string
 }
 
-func (t *storageShard) EstimateFilteredRows(conditionCols []string, condition scm.Scmer, limit int, currentTx *TxContext, accessSchema scm.Scmer, accessValues []scm.Scmer, columnInput nativeTableInput) filteredRowEstimate {
+func (t *storageShard) EstimateFilteredRows(conditionCols []string, condition scm.Scmer, limit int, currentTx *TxContext, accessSchema scm.Scmer, accessValues []scm.Scmer, columnInput nativeTableInput, sampling *filterSampleInput) filteredRowEstimate {
 	initializedColumns := t.initializedColumnInput(columnInput)
-	if limit <= 0 {
-		limit = 1024
-	}
-	t.ensureLoaded()
-	t.ensureMainCount(false, currentTx)
 	ccols := make([]ColumnStorage, len(conditionCols))
 	conditionGetters := make([]mapArgGetter, len(conditionCols))
-	bounds, compiled := scanAccessFromScheme(accessSchema, accessValues, nil)
-	bounds.columnInput = columnInput
-	if !compiled {
-		panic("scan_selectivity_estimate received an invalid compiled access schema")
-	}
-	if bounds.impossible() {
-		return filteredRowEstimate{population: "shard_rows", coverage: "exact"}
-	}
-	preparedIndex := t.ensureScanAccessColumns(bounds, false, currentTx)
-	recsetBoundaryCoversCondition := recSetHooksCoverCondition(bounds, t.t, conditionCols, condition)
-	for i, col := range conditionCols {
-		if col == "$recset_contains" {
-			fnptr := recSetContainsClosure(t)
-			if recsetBoundaryCoversCondition {
-				fnptr = recSetAlreadyMatchedClosure()
-			}
-			conditionGetters[i] = func(id uint32, _ uint32) scm.Scmer {
-				return scm.NewClosure(fnptr, id)
-			}
-			continue
+	var bounds scanAccess
+	var preparedIndex *StorageIndex
+	if sampling != nil {
+		if !sampling.locked || sampling.shard != t || sampling.input.table != columnInput.table || sampling.input.names != columnInput.names || condition != sampling.condition || len(conditionCols) != len(sampling.conditionCols) {
+			panic("filter sample requires its actual prepared input")
 		}
-		ccols[i] = t.getColumnStorageInput(col, false, initializedColumns, currentTx)
+		for i, col := range conditionCols {
+			if col != sampling.conditionCols[i] {
+				panic("filter sample condition columns changed after admission")
+			}
+		}
+		ccols, bounds, preparedIndex = sampling.columns, sampling.access, sampling.index
+	} else {
+		if limit <= 0 {
+			limit = 1024
+		}
+		t.ensureLoaded()
+		t.ensureMainCount(false, currentTx)
+		var compiled bool
+		bounds, compiled = scanAccessFromScheme(accessSchema, accessValues, nil)
+		bounds.columnInput = columnInput
+		if !compiled {
+			panic("scan_selectivity_estimate received an invalid compiled access schema")
+		}
+		if bounds.impossible() {
+			return filteredRowEstimate{population: "shard_rows", coverage: "exact"}
+		}
+		preparedIndex = t.ensureScanAccessColumns(bounds, false, currentTx)
+		recsetBoundaryCoversCondition := recSetHooksCoverCondition(bounds, t.t, conditionCols, condition)
+		for i, col := range conditionCols {
+			if col == "$recset_contains" {
+				fnptr := recSetContainsClosure(t)
+				if recsetBoundaryCoversCondition {
+					fnptr = recSetAlreadyMatchedClosure()
+				}
+				conditionGetters[i] = func(id uint32, _ uint32) scm.Scmer {
+					return scm.NewClosure(fnptr, id)
+				}
+				continue
+			}
+			ccols[i] = t.getColumnStorageInput(col, false, initializedColumns, currentTx)
+		}
+
 	}
-
 	conditionProgram := scm.PrepareSerialProc(condition)
-
-	t.mu.RLock()
-	defer t.mu.RUnlock()
+	if sampling == nil {
+		// Preserve ordinary runtime setup before taking its existing row lock.
+		t.mu.RLock()
+		defer t.mu.RUnlock()
+	}
 
 	acidMode := currentTx != nil && currentTx.Mode == TxACID
 	mainCount := t.main_count
@@ -4823,13 +4853,13 @@ func (t *storageShard) EstimateFilteredRows(conditionCols []string, condition sc
 	var buf [256]uint32
 	access := bounds
 	indexBounds := newScanIndexBounds(access)
-	t.iterateIndexEstimate(currentTx, access, preparedIndex, len(t.deltaRows()), buf[:], &candidateSpan, func(index *StorageIndex, active bool) {
+	t.iterateIndexEstimate(currentTx, access, preparedIndex, sampling, len(t.deltaRows()), buf[:], &candidateSpan, func(index *StorageIndex, active bool) {
 		// Cold-index fallback now enforces the same exact sorted prefix before
 		// invoking the sampling callback, so its candidates have the same
 		// population semantics as an active index range.
 		indexRestricted = indexBounds.len() > 0
 		if active {
-			if candidates, universe, ok := index.estimateHookCandidates(currentTx, access); ok {
+			if candidates, universe, ok := index.estimateHookCandidates(currentTx, access, sampling); ok {
 				hookCandidates = int64(candidates) + int64(len(t.deltaRows()))
 				hookUniverse = int64(universe) + int64(len(t.deltaRows()))
 			}
