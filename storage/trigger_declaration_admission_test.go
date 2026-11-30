@@ -18,6 +18,12 @@ import (
 
 const declarationBusy = "native trigger declarations are in use; retry after the transaction finishes"
 
+// Use the actual native callback ABI. Keep this single value when a fixture
+// compares identical callable/header identity across publication slots.
+func declarationNoopCallback() scm.Scmer {
+	return scm.NewFunc(func(...scm.Scmer) scm.Scmer { return scm.NewBool(true) })
+}
+
 func awaitDeclarationSetup(predicate func() bool) bool {
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
@@ -229,13 +235,14 @@ func TestDeclarationReaderSetupPrecedesDescriptorCapture(t *testing.T) {
 
 func TestReadyTriggerWriterMayRetainOnlyBetweenPublications(t *testing.T) {
 	target, _ := createDurabilityTestTable(t, "declaration-own-reader", 1)
+	noop := declarationNoopCallback()
 	tx := statementAdmissionTransaction(false)
 	defer rollbackStatementAdmissionTransaction(tx)
 	schemaMutation(tx, []*table{target}, schemaMutationTriggerDefinitions, func(binding *TxContext) bool {
 		if failure := schemaSourceCaught(func() { target.retainTriggerDeclarations(binding) }); failure != declarationBusy {
 			t.Fatal("a borrower entered an active publication cohort")
 		}
-		target.replaceTrigger(TriggerDescription{Name: "owned", Timing: AfterInsert, Func: scm.NewBool(true)}, binding)
+		target.replaceTrigger(TriggerDescription{Name: "owned", Timing: AfterInsert, Func: noop}, binding)
 		return true
 	})
 	if rows := target.retainTriggerDeclarations(tx); !rows.IsSlice() || len(rows.Slice()) != 1 {
@@ -247,7 +254,7 @@ func TestReadyTriggerWriterMayRetainOnlyBetweenPublications(t *testing.T) {
 		t.Fatal("same-owner retention did not seal later logical mutation")
 	}
 	// Independent engine callbacks retain their existing publication lifetime.
-	target.AddTrigger(TriggerDescription{Name: "independent", Timing: AfterInsert, IsSystem: true, Func: scm.NewBool(true)})
+	target.AddTrigger(TriggerDescription{Name: "independent", Timing: AfterInsert, IsSystem: true, Func: noop})
 	tx.Rollback()
 	target.mu.Lock()
 	defer target.mu.Unlock()
@@ -308,7 +315,7 @@ func TestDeclarationCohortRefusalUnwindsActualResourceLifetime(t *testing.T) {
 
 func TestTriggerDropSelectionRejectsIdenticalHeaderReaddition(t *testing.T) {
 	target, _ := createDurabilityTestTable(t, "declaration-drop-aba", 1)
-	original := TriggerDescription{Name: "same", Timing: AfterInsert, Func: scm.NewBool(true)}
+	original := TriggerDescription{Name: "same", Timing: AfterInsert, Func: declarationNoopCallback()}
 	target.AddTrigger(original)
 	target.mu.Lock()
 	target.ensureSchemaTriggerSlotsLocked()
