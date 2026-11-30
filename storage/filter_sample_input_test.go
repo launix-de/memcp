@@ -337,7 +337,7 @@ func TestFilterSampleRetainsExactPreparedIndexStateThroughEviction(t *testing.T)
 	shard.indexMutex.Lock()
 	shard.Indexes = append(shard.Indexes, future)
 	shard.indexMutex.Unlock()
-	estimate := shard.EstimateFilteredRows(columns, condition, 512, nil, schema, values, input, sample)
+	estimate := shard.EstimateFilteredRows(columns, sample.condition, 512, nil, schema, values, input, sample)
 	if estimate.population != "index_hook_candidates" || estimate.examined != 512 || estimate.rows < 1 || estimate.rows > 512 || sample.indexState != captured || invoked.Load() != 0 || sample.index.baseState != nil {
 		t.Fatal("sampling reselected/rebuilt an evicted index instead of retaining its proven input")
 	}
