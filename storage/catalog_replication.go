@@ -100,7 +100,8 @@ func (r *replicationManager) findCatalogShard(resource mosiResource) *storageSha
 	if db == nil {
 		return nil
 	}
-	db.bootstrapCatalog(nil)
+	read := db.bootstrapCatalog(nil, nil)
+	defer read.Close()
 	for _, shard := range systemSchemaTables[relation].activeTopology().shards {
 		if shard != nil && shard.catalogOwner == db.Name && r.resourceKey(shard.replicationResource()) == r.resourceKey(resource) {
 			return shard
