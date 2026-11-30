@@ -253,13 +253,24 @@ func TestReadyTriggerWriterMayRetainOnlyBetweenPublications(t *testing.T) {
 	}); failure != declarationBusy {
 		t.Fatal("same-owner retention did not seal later logical mutation")
 	}
-	// Independent engine callbacks retain their existing publication lifetime.
-	target.AddTrigger(TriggerDescription{Name: "independent", Timing: AfterInsert, IsSystem: true, Func: noop})
+	// Use the already-supported independent native lifecycle producer, not an
+	// arbitrary System row header. Keep the exact shared callable unchanged.
+	independent := lifecycleUndoHeader("independent", 0)
+	independent.Func = noop
+	target.AddTrigger(independent)
+	target.mu.Lock()
+	independentSlot := target.Triggers[len(target.Triggers)-1].undoSlot
+	validProducer := independentLifecycleHeader(&target.Triggers[len(target.Triggers)-1]) && independentSlot != nil && target.Triggers[len(target.Triggers)-1].Func == noop
+	target.mu.Unlock()
+	if !validProducer {
+		t.Fatal("accepted independent lifecycle producer lost its actual slot or callable")
+	}
 	tx.Rollback()
 	target.mu.Lock()
 	defer target.mu.Unlock()
 	if target.triggerDeclarationReaders != 0 || target.triggerDeclarationWriter != nil || len(target.Triggers) != 1 ||
-		target.Triggers[0].Name != "independent" || !target.Triggers[0].IsSystem {
+		target.Triggers[0].Name != "independent" || !target.Triggers[0].IsSystem ||
+		target.Triggers[0].Func != noop || target.Triggers[0].undoSlot != independentSlot {
 		t.Fatal("rollback lost independent publication or retained a rolled-back logical header")
 	}
 }
@@ -349,5 +360,51 @@ func TestTriggerDropSelectionRejectsIdenticalHeaderReaddition(t *testing.T) {
 	if len(target.Triggers) != 1 || target.Triggers[0].undoSlot != replacement.undoSlot || target.Triggers[0].Func != replacement.Func ||
 		target.triggerDeclarationWriter != nil || target.triggerDeclarationReaders != 0 {
 		t.Fatal("refused DROP changed the replacement or leaked admission")
+	}
+}
+
+// System is not an independent-publication or runtime-cache permission. A late
+// ordinary row header remains part of the logical preimage being rolled back.
+func TestReadyTriggerWriterRewindsOrdinaryLateSystemRowHeader(t *testing.T) {
+	target, _ := createDurabilityTestTable(t, "declaration-ordinary-system-rewind", 1)
+	noop := declarationNoopCallback()
+	tx := statementAdmissionTransaction(false)
+	defer rollbackStatementAdmissionTransaction(tx)
+	schemaMutation(tx, []*table{target}, schemaMutationTriggerDefinitions, func(binding *TxContext) bool {
+		if failure := schemaSourceCaught(func() { target.retainTriggerDeclarations(binding) }); failure != declarationBusy {
+			t.Fatal("a borrower entered an active publication cohort")
+		}
+		target.replaceTrigger(TriggerDescription{Name: "owned", Timing: AfterInsert, Func: noop}, binding)
+		return true
+	})
+	if rows := target.retainTriggerDeclarations(tx); !rows.IsSlice() || len(rows.Slice()) != 1 {
+		t.Fatal("ready writer lost its own complete descriptive packet")
+	}
+	if failure := schemaSourceCaught(func() {
+		schemaMutation(tx, []*table{target}, schemaMutationTriggerDefinitions, func(*TxContext) bool {
+			t.Fatal("retained owner entered publication")
+			return false
+		})
+	}); failure != declarationBusy {
+		t.Fatal("same-owner retention did not seal later logical mutation")
+	}
+	ordinary := TriggerDescription{Name: "ordinary-late-system", Timing: AfterInsert, IsSystem: true, Func: noop}
+	if independentLifecycleHeader(&ordinary) || schemaRuntimeTrigger(ordinary) {
+		t.Fatal("ordinary row header acquired an independent or runtime classification")
+	}
+	target.AddTrigger(ordinary)
+	target.mu.Lock()
+	completeCurrent := len(target.Triggers) == 2 && target.Triggers[0].Name == "owned" && target.Triggers[1].Name == ordinary.Name &&
+		target.Triggers[0].Func == noop && target.Triggers[1].Func == noop && target.Triggers[0].undoSlot != nil && target.Triggers[1].undoSlot != nil &&
+		target.Triggers[0].undoSlot != target.Triggers[1].undoSlot
+	target.mu.Unlock()
+	if !completeCurrent {
+		t.Fatal("late ordinary publication did not preserve both actual current slots and shared callback")
+	}
+	tx.Rollback()
+	target.mu.Lock()
+	defer target.mu.Unlock()
+	if target.triggerDeclarationReaders != 0 || target.triggerDeclarationWriter != nil || len(target.Triggers) != 0 {
+		t.Fatal("generic System flag retained a logical row header or leaked declaration ownership")
 	}
 }
