@@ -8,6 +8,9 @@ metadata:
 setup:
 - scm: (eval (parse_sql "memcp-tests" "CREATE USER bulk_reader IDENTIFIED BY 'pw'" nil))
 - sql: GRANT CONNECT,SELECT TO bulk_reader
+  expect:
+    error: true
+    contains: not supported
 - sql: DROP TABLE IF EXISTS bulk_items
 - sql: DROP TABLE IF EXISTS bulk_defaults
 - sql: DROP TABLE IF EXISTS bulk_failure
@@ -352,7 +355,7 @@ test_cases:
     password: pw
     # Ignored frontend grants do not admit this account to the native database.
     expect_login_error: true
-- name: Ignored grants and rejected bulk login preserve target rows
+- name: Rejected grants and rejected bulk login preserve target rows
   sql: SELECT COUNT(*) AS n FROM bulk_failure
   expect: {rows: 1, data: [{n: 0}]}
 - name: Native database membership permits metadata and bulk insertion

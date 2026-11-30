@@ -22,7 +22,6 @@ Actual P/X kinds for the original entries: https://dbfiddle.uk/X483JyiE. */
 	(list "sp_executesql" "X" "dynamic" "DATABASE ACCESS")
 	(list "sp_refreshview" "P" "command" "DATABASE ACCESS")
 	(list "sp_rename" "P" "command" "DATABASE ACCESS")
-	(list "sp_changedbowner" "P" "command" "DATABASE ACCESS")
 	(list "xp_fileexist" "X" "command" "DATABASE ACCESS")
 	(list "xp_cmdshell" "X" "command" "NATIVE ADMIN")
 	(list "xp_msver" "X" "command" "DATABASE ACCESS")

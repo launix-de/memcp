@@ -45,13 +45,18 @@ test_cases:
     password: pw
     sql: SELECT PERMISSIONS(OBJECT_ID(N'bitmap_probe'))&28703 AS rights
     expect: {data: [{rights: 28703}]}
-  - name: Compatibility object DENY does not introduce table ACL restrictions
+  - name: Rejected object DENY does not change native capability metadata
     setup:
-      - sql: DENY UPDATE ON bitmap_probe TO bitmap_reader
+    - sql: DENY UPDATE ON bitmap_probe TO bitmap_reader
+      expect:
+        error: true
+        contains: not supported
     username: bitmap_reader
     password: pw
     sql: SELECT PERMISSIONS(OBJECT_ID(N'bitmap_probe'))&2 AS update_right
-    expect: {data: [{update_right: 2}]}
+    expect:
+      data:
+      - update_right: 2
   - name: Procedure and scalar function bits reflect their actual object kind
     sql: SELECT PERMISSIONS(OBJECT_ID(N'bitmap_procedure'))&32 AS procedure_execute,PERMISSIONS(OBJECT_ID(N'bitmap_scalar'))&36 AS scalar_rights
     expect: {data: [{procedure_execute: 32,scalar_rights: 36}]}

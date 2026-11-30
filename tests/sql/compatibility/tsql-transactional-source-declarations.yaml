@@ -357,11 +357,14 @@ test_cases:
         - procedure does not exist
   cleanup:
   - sql: DROP PROCEDURE IF EXISTS source_tds_alter_absent_tx
-- name: Native database membership permits ALTER even after an ignored granular DENY
+- name: Native database membership permits ALTER after a rejected DENY
   tds:
     statements:
     - sql: CREATE PROC dbo.source_tds_alter_member AS SELECT 91 AS value
     - sql: DENY ALTER ON OBJECT::dbo.source_tds_alter_member TO source_tds_alter_member
+      expect:
+        error: true
+        contains: not supported
     - sql: ALTER PROC dbo.source_tds_alter_member AS SELECT 92 AS value
     - sql: EXEC dbo.source_tds_alter_member
       expect:

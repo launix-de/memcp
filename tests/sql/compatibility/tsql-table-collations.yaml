@@ -10,6 +10,9 @@ setup:
     VARCHAR(8) COLLATE Latin1_General_100_CI_AS_SC_UTF8)
 - scm: (eval (parse_sql "memcp-tests" "CREATE USER column_collation_reader IDENTIFIED BY 'pw'" nil))
 - sql: GRANT CONNECT TO column_collation_reader
+  expect:
+    error: true
+    contains: not supported
 cleanup:
 - sql: DROP TABLE IF EXISTS column_collation_rows
 - scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS column_collation_reader" nil))

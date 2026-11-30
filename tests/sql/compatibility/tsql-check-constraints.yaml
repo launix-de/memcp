@@ -339,12 +339,19 @@ test_cases:
         data:
         - id: 1
           v: 7
-- name: Real database membership admits CHECK despite an ignored granular DENY
+- name: Security request is explicitly unsupported (original 15, request 1)
   username: check_tds_member
   password: pw
   session_id: check-member-warm
-  sql: DENY ALTER,REFERENCES TO check_tds_member; ALTER TABLE check_tds_values ADD CONSTRAINT CK_tds_authorized
-    CHECK(id>=0)
+  sql: DENY ALTER,REFERENCES TO check_tds_member
+  expect:
+    error: true
+    contains: not supported
+- name: Native database membership admits CHECK after a rejected DENY
+  username: check_tds_member
+  password: pw
+  session_id: check-member-warm
+  sql: ALTER TABLE check_tds_values ADD CONSTRAINT CK_tds_authorized CHECK(id>=0)
 - name: Native membership revocation is performed by its existing owner
   scm: (eval (parse_sql "memcp-tests" "REVOKE ALL ON `memcp-tests`.* FROM check_tds_member" nil))
 - name: A warm CHECK path rechecks actual database membership before duplicate admission

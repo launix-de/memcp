@@ -1,10 +1,10 @@
 # Copyright (C) 2026 Carl-Philip Hänsch
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Historical case names remain stable. Authority now means native database
-# membership; TSQL access/owner requests are compatibility no-ops.
+# Native database authority is unchanged. Unsupported TSQL security changes
+# fail explicitly; independent state and identity checks remain authoritative.
 metadata:
   version: '1.0'
-  description: Ignored TSQL access requests preserve native membership and argument syntax boundaries
+  description: Unsupported TSQL security requests fail without changing native authority
   syntax: tsql
   requires_tds: true
   isolated: true
@@ -20,34 +20,41 @@ cleanup:
 - scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS permission_probe_outsider" nil (newsession)
     nil))
 test_cases:
-- name: Legacy database ALL is not translated to broad native membership
+- name: Security request is explicitly unsupported (original 1, request 1)
   sql: GRANT ALL TO [PUBLIC]
   expect:
-    affected_rows: 0
-- name: Privilege spelling retains the same explicit boundary
+    error: true
+    contains: not supported
+- name: Security request is explicitly unsupported (original 2, request 1)
   sql: GRANT ALL PRIVILEGES TO public
   expect:
-    affected_rows: 0
-- name: Explicit account grantee cannot obtain a coarse native grant
+    error: true
+    contains: not supported
+- name: Security request is explicitly unsupported (original 3, request 1)
   sql: GRANT ALL TO permission_probe_outsider
   expect:
-    affected_rows: 0
-- name: Multiple grantees cannot partly publish a permission grant
+    error: true
+    contains: not supported
+- name: Security request is explicitly unsupported (original 4, request 1)
   sql: GRANT ALL TO [PUBLIC],permission_probe_outsider
   expect:
-    affected_rows: 0
-- name: Ownership change to an existing login is explicitly unsupported
+    error: true
+    contains: not supported
+- name: Security request is explicitly unsupported (original 5, request 1)
   sql: EXEC sys.sp_changedbowner @loginame=N'root'
   expect:
-    affected_rows: 0
-- name: Unconfigured administrative spelling is not a privileged alias
+    error: true
+    contains: not supported
+- name: Security request is explicitly unsupported (original 6, request 1)
   sql: EXEC sp_changedbowner N'sa'
   expect:
-    affected_rows: 0
-- name: Unknown database owner login is rejected
+    error: true
+    contains: not supported
+- name: Security request is explicitly unsupported (original 7, request 1)
   sql: EXEC master.dbo.sp_changedbowner N'permission_probe_missing'
   expect:
-    affected_rows: 0
+    error: true
+    contains: not supported
 - name: NULL cannot identify an owner
   sql: EXEC sp_changedbowner NULL
   expect:
@@ -73,20 +80,23 @@ test_cases:
   sql: GRANT ALL TO
   expect:
     error: true
-- name: Unsupported object grant is not silently mapped
+- name: Security request is explicitly unsupported (original 14, request 1)
   sql: GRANT ALL ON dbo.probe TO public
   expect:
-    affected_rows: 0
-- name: Database membership cannot authorize ownership changes
+    error: true
+    contains: not supported
+- name: Security request is explicitly unsupported (original 15, request 1)
   sql: EXEC sp_changedbowner N'root'
   expect:
-    affected_rows: 0
+    error: true
+    contains: not supported
   username: permission_probe_member
   password: pw
-- name: Database membership cannot authorize permission grants
+- name: Security request is explicitly unsupported (original 16, request 1)
   sql: GRANT ALL TO public
   expect:
-    affected_rows: 0
+    error: true
+    contains: not supported
   username: permission_probe_member
   password: pw
 - name: Failed permission requests preserve accounts and database access
@@ -117,6 +127,10 @@ test_cases:
   tds:
     statements:
     - sql: GRANT ALL TO [PUBLIC]
-      expect: {}
+      expect:
+        error: true
+        contains: not supported
     - sql: EXEC sp_changedbowner N'root'
-      expect: {}
+      expect:
+        error: true
+        contains: not supported

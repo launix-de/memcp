@@ -124,10 +124,11 @@ test_cases:
   password: pw
   sql: SELECT COUNT(*) AS total FROM information_schema.tables WHERE table_catalog=N'object_other' AND table_name=N'hidden_catalog_view'
   expect: {data: [{total: 0}]}
-- name: Revoke catalog reader source visibility while retaining CONNECT
-  # This compatibility request cannot revoke a native database membership.
+- name: Security request is explicitly unsupported (original 26, request 1)
   sql: REVOKE SELECT FROM object_catalog_reader
-  expect: {affected_rows: 0}
+  expect:
+    error: true
+    contains: not supported
 - name: Warm catalog plans recheck authority for both declaration producers
   username: object_catalog_reader
   password: pw

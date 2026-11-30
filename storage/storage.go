@@ -1216,6 +1216,18 @@ func Init(en scm.Env) {
 			Params: []*scm.TypeDescriptor{{Kind: "any", Label: "transaction"}, {Kind: "string", Label: "database"}}, Return: &scm.TypeDescriptor{Kind: "bool"}},
 	})
 	scm.Declare(&en, &scm.Declaration{
+		Name: "schema_identity",
+		Fn: func(a ...scm.Scmer) scm.Scmer {
+			if len(a) != 2 || !a[1].IsString() {
+				panic("schema_identity requires an original transaction and database name")
+			}
+			return schemaIdentity(scmerToTxContext(a[0]), a[1].String())
+		},
+		Type: &scm.TypeDescriptor{Kind: "func", Description: "read an existing durable namespace identity under the original definition lease; never loads or adopts a catalog", HasSideEffects: true,
+			Params: []*scm.TypeDescriptor{{Kind: "any", Label: "transaction"}, {Kind: "string", Label: "database"}}, Return: &scm.TypeDescriptor{Kind: "string|nil"}},
+	})
+
+	scm.Declare(&en, &scm.Declaration{
 		Name: "schema_version",
 		Fn: func(a ...scm.Scmer) scm.Scmer {
 			if db := GetDatabase(scm.String(a[0])); db != nil {

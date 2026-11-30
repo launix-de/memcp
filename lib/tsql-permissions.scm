@@ -1,9 +1,9 @@
 /* Copyright (C) 2026 Carl-Philip Hänsch
 SPDX-License-Identifier: GPL-3.0-or-later */
 
-/* T-SQL projects the native database-only account model. Compatibility GRANT,
-REVOKE, DENY and owner requests never create accounts, memberships or extra
-rights. Native server administration remains a distinct native capability. */
+/* T-SQL projects the native database-only account model. SQL action grants,
+denies and ownership changes have no exact native implementation and fail
+explicitly. Native server administration remains a distinct native capability. */
 (define tsql_account_id sql_account_incarnation)
 (define tsql_native_admin? (lambda (username)
 	(if (scan_lookup nil (table "system" false "user" false nil)
@@ -46,11 +46,12 @@ state instead of the two-key view needed by native database authorization. */
 	(define database (database_name (session "schema") true))
 	(if database database (error "database does not exist")))))
 
-/* Syntactically valid access requests are compatibility no-ops. In particular,
-unknown objects/principals are not resolved, and no native membership is added. */
-(define tsql_change_permissions (lambda (_mode _actions _principals session _tx)
+/* Retain the complete syntax as data. Database access is not authority to
+translate a SELECT grant into native write/DDL membership, or to invent ACLs. */
+(define tsql_change_permissions (lambda (_request session _tx)
 	(begin (tsql_require_database_access (tsql_session_actor session)
-		(tsql_permission_database session)) 0)))
+		(tsql_permission_database session))
+		(error "T-SQL GRANT, REVOKE and DENY changes are not supported"))))
 (define tsql_change_database_owner (lambda (arguments statement caller) (begin
 	(define declarations (list
 		(list "loginame" (tsql_parameter_declaration (caller "schema") "SYSNAME" '()) nil false)
@@ -59,9 +60,9 @@ unknown objects/principals are not resolved, and no native membership is added. 
 	(define database (tsql_permission_database caller))
 	(define login (cadr (find (car binding) (lambda (item) (equal? (car item) "loginame")) nil)))
 	(if (nil? login) (error "database owner login cannot be NULL") true)
-	(tsql_statement_call statement caller "database ownership compatibility" false (lambda (_tx) (begin
+	(tsql_statement_call statement caller "database ownership change" false (lambda (_tx) (begin
 		(tsql_require_database_access (tsql_session_actor caller) database)
-		0))))))
+		(error "T-SQL database ownership changes are not supported")))))))
 
 /* Common policy retains intrinsic private-relation admission and checks only
 native database access. Server operations request their actual admin capability. */
