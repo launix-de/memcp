@@ -14393,28 +14393,41 @@ stars through the same catalog-aware path used by physical lowering. */
 			nil))))
 
 (define union_ordered_branch_stream_plan (lambda (branch)
-	(if (not (query_block? branch))
-		nil
-		(if (union_ordered_branch_supported? branch)
-			(prepared_union_branch_stream_plan branch)
-			(begin
-				(define semijoin (union_semijoin_branch_stream_plan branch))
-				(if (not (nil? semijoin))
-					semijoin
-					(if (physical_prejoin_supported? branch)
-						(prejoined_union_branch_stream_plan branch)
-						(if (grouped_union_branch? branch)
-							(grouped_union_branch_stream_plan branch)
-							(begin
-								(define row_number (row_number_union_branch_stream_plan branch))
-								(if (not (nil? row_number))
-									row_number
-									(prepared_union_branch_stream_plan branch)))))))))))
+	(begin
+		(define plan (if (not (query_block? branch))
+			nil
+			(if (union_ordered_branch_supported? branch)
+				(prepared_union_branch_stream_plan branch)
+				(begin
+					(define semijoin (union_semijoin_branch_stream_plan branch))
+					(if (not (nil? semijoin))
+						semijoin
+						(if (physical_prejoin_supported? branch)
+							(prejoined_union_branch_stream_plan branch)
+							(if (grouped_union_branch? branch)
+								(grouped_union_branch_stream_plan branch)
+								(begin
+									(define row_number (row_number_union_branch_stream_plan branch))
+									(if (not (nil? row_number))
+										row_number
+										(prepared_union_branch_stream_plan branch))))))))))
+		/* A simple branch can retain a membership marker whose admitted
+		implementation is driver-based rather than a projected RecSet.
+		Certify this fast consumer once, retaining the exact carrier AST. */
+		(if (nil? plan) nil (begin
+			(define core (nth plan 1))
+			(define src (car (qb_sources core)))
+			(define condition (combine_where (qb_where core) (source_join_expr src)))
+			(define branch_memberships (driver_memberships_for_source src condition))
+			(define branch_bindings (membership_recset_bindings src branch_memberships))
+			(if (equal? (count branch_memberships) (count branch_bindings))
+				(list (nth plan 0) core (nth plan 2) branch_bindings)
+				nil))))))
 
 (define union_sort_column_for_alias (lambda (src expr)
 	(scan_order_sort_column_for_alias src expr)))
 
-(define union_ordered_scan_spec (lambda (branch titles order_positions table_override)
+(define union_ordered_scan_spec (lambda (branch titles order_positions table_override membership_bindings)
 	(begin
 		(if (not (union_ordered_branch_supported? branch))
 			(neumann_fail "build_queryplan" "UNION ALL ORDER BY requires simple single-source branches")
@@ -14428,7 +14441,6 @@ stars through the same catalog-aware path used by physical lowering. */
 		(define exprs (projection_exprs fields))
 		(define condition (combine_where (qb_where branch) (source_join_expr src)))
 		(define memberships (driver_memberships_for_source src condition))
-		(define membership_bindings (membership_recset_bindings src memberships))
 		(if (not (equal? (count memberships) (count membership_bindings)))
 			(neumann_fail "build_queryplan" "streamed UNION membership requires a RecSet carrier")
 			true)
@@ -14567,7 +14579,7 @@ lowering and any genuinely necessary branch-local order barrier. */
 				(define prepared (map plans (lambda (plan) (nth plan 1))))
 				(define prepares (merge (map plans (lambda (plan) (nth plan 0)))))
 				(define specs (map plans (lambda (plan)
-					(union_ordered_scan_spec (nth plan 1) titles order_positions (nth plan 2)))))
+					(union_ordered_scan_spec (nth plan 1) titles order_positions (nth plan 2) (nth plan 3)))))
 				(define membership_bindings (merge_unique (map specs (lambda (spec) (nth spec 6)))))
 				(define scan_plan (compile_result_scan_plan result_consumer (list (quote scan_order_multi)
 					(physical_query_tx_symbol)
