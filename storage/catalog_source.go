@@ -27,31 +27,37 @@ type catalogSourceAmendment struct {
 // One point lookup selects the caller's pending definition or the committed
 // predecessor. Repeated replacements never form a row-time predecessor chain.
 func (db *database) visibleProcedure(name string, tx *TxContext) *ProcedureDescription {
+	_, visible := db.observeSourceDefinition(name, tx)
+	return visible
+}
+
+// The metadata and predecessor receipt consume this SAME slot observation.
+func (db *database) observeSourceDefinition(name string, tx *TxContext) (*ProcedureDescription, *ProcedureDescription) {
 	for {
 		view := db.catalogView()
 		definition := db.procedures.Get(name)
 		if definition == nil {
-			return nil
+			return definition, nil
 		}
 		version := definition.publicationVersion.Load()
 		visible := definition.pendingDecision == "" || version != 0 && version <= view.version
 		own := tx != nil && tx.State == TxActive && tx.pendingCatalogKey() == definition.pendingDecision
 		if own && definition.sourceReservation {
-			return definition.previousCommitted.Load()
+			return definition, definition.previousCommitted.Load()
 		}
 		if visible || own {
 			if definition.removed {
-				return nil
+				return definition, nil
 			}
-			return definition
+			return definition, definition
 		}
 		if previous := definition.previousCommitted.Load(); previous != nil {
-			return previous
+			return definition, previous
 		}
 		// Close may have retired the predecessor after catalog publication.
 		// Do not turn an earlier sampled version into a false missing result.
 		if db.catalogView().version == view.version {
-			return nil
+			return definition, nil
 		}
 	}
 }
@@ -214,6 +220,7 @@ func (db *database) recoverSourceDeclarations(declarations []catalogSourceDeclar
 type sourceProcedureOptions struct {
 	transaction *TxContext
 	mustExist   bool
+	expected    *sourceDefinitionReceipt
 }
 
 func sourceCreationOptions(options []sourceProcedureOptions) sourceProcedureOptions {
@@ -227,7 +234,7 @@ func sourceCreationOptions(options []sourceProcedureOptions) sourceProcedureOpti
 }
 
 func sourceSCMCreationOptions(arguments []scm.Scmer) sourceProcedureOptions {
-	if len(arguments) > 8 {
+	if len(arguments) > 9 {
 		panic("too many source declaration arguments")
 	}
 	var result sourceProcedureOptions
@@ -236,6 +243,13 @@ func sourceSCMCreationOptions(arguments []scm.Scmer) sourceProcedureOptions {
 	}
 	if len(arguments) > 7 {
 		result.mustExist = scm.ToBool(arguments[7])
+	}
+	if len(arguments) > 8 {
+		var ok bool
+		result.expected, ok = arguments[8].Any().(*sourceDefinitionReceipt)
+		if !ok || result.expected == nil {
+			panic("source declaration requires its native predecessor receipt")
+		}
 	}
 	return result
 }
