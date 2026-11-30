@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from copy import deepcopy
 import shutil
 import json
 import os
@@ -38,6 +39,51 @@ from check_sql_time_limit import load_suite
 from check_sql_time_limit import implementation_gap_context, implementation_gap_case_contract, policy_digest, load_implementation_gap_migrations
 from check_sql_time_limit import validate_suite
 from check_sql_time_limit import reviewed_implementation_gap
+
+
+def expand_context_suites(value):
+    """Expand self-contained review data; production policy never reads these packets."""
+    if isinstance(value, list):
+        return [expand_context_suites(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    result = {key: expand_context_suites(item) for key, item in value.items()}
+    if "new_suite_delta" not in result:
+        return result
+    old = result["old_suite"]
+    delta = result.pop("new_suite_delta")
+    if (not isinstance(delta, dict)
+            or set(delta) != {"fields", "edits", "old_sha256", "new_sha256"}
+            or policy_digest(old) != delta["old_sha256"]
+            or not isinstance(delta["fields"], dict)
+            or "test_cases" in delta["fields"]
+            or not set(delta["fields"]) <= set(old)
+            or not isinstance(delta["edits"], list)
+            or "new_suite" in result):
+        raise ValueError("invalid suite delta or baseline hash")
+    new = deepcopy(old)
+    new.update(deepcopy(delta["fields"]))
+    end = len(old["test_cases"])
+    for edit in reversed(delta["edits"]):
+        if (not isinstance(edit, dict) or set(edit) != {"start", "delete", "cases"}
+                or type(edit["start"]) is not int or type(edit["delete"]) is not int
+                or not 0 <= edit["start"] <= edit["start"] + edit["delete"] <= end
+                or not isinstance(edit["cases"], list)
+                or any(not isinstance(case, dict) for case in edit["cases"])):
+            raise ValueError("invalid, overlapping or unordered suite edits")
+        start = edit["start"]
+        new["test_cases"][start:start + edit["delete"]] = deepcopy(edit["cases"])
+        end = start
+    if policy_digest(new) != delta["new_sha256"]:
+        raise ValueError("reconstructed suite hash mismatch")
+    result["new_suite"] = new
+    return result
+
+
+def load_context_packet(name):
+    root = Path(__file__).resolve().parents[1]
+    path = root / "tests/implementation-gap-migrations" / name
+    return expand_context_suites(json.loads(path.read_text(encoding="utf-8")))
 
 
 def suite(case: dict | None = None, metadata: dict | None = None) -> dict:
@@ -296,8 +342,7 @@ class ApplyAncestorScopeMigrationTest(unittest.TestCase):
     name = "Chained APPLY does not make an ordinary nested relation lateral"
 
     def fixtures(self):
-        root = Path(__file__).resolve().parents[1]
-        packet = json.loads((root / "tests/implementation-gap-migrations/tsql-apply-ancestor-scope-context.json").read_text())
+        packet = load_context_packet("tsql-apply-ancestor-scope-context.json")
         return packet["old_suite"], packet["new_suite"]
 
     def compare(self, old, new, path=None):
@@ -551,8 +596,7 @@ class ImplementationGapMigrationTest(unittest.TestCase):
 
 class TemporalScmMigrationTest(unittest.TestCase):
     def packets(self):
-        root = Path(__file__).resolve().parents[1]
-        packet = json.loads((root / "tests/implementation-gap-migrations/tsql-temporal-wire-context.json").read_text())
+        packet = load_context_packet("tsql-temporal-wire-context.json")
         return packet["suites"]
 
     def targets(self):
@@ -717,9 +761,7 @@ class UnaryBitDependentMigrationTest(unittest.TestCase):
     observer = "Bitmask rejected BIT column compound assignment leaves its value intact"
 
     def fixtures(self):
-        root = Path(__file__).resolve().parents[1]
-        packet = json.loads((root / "tests/implementation-gap-migrations/tsql-unary-bit-context.json").read_text())
-        return packet
+        return load_context_packet("tsql-unary-bit-context.json")
 
     def pair(self):
         data = self.fixtures()["suites"][self.path]

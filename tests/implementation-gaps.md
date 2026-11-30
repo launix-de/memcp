@@ -223,6 +223,24 @@ self-policy refusal. No administrative merge or approval has occurred here.
 
 ## Administrative policy-update procedure
 
+### Review context representation
+
+The three APPLY, temporal and unary/BIT context packets store each historical
+suite once as `old_suite`. `new_suite_delta` records the changed suite fields
+and ordered case edits; every `start` and `delete` refers to zero-based positions
+in the historical case list. Apply edits from last to first. Unchanged cases
+are inherited, including their complete SQL/SCM, expectations and execution
+metadata. This representation requires neither Git history nor network access.
+
+The test helper reconstructs an independent `new_suite`, verifies typed SHA-256
+digests of both complete suites, and passes those suites to the existing guard
+tests. It rejects invalid, overlapping or unordered edits. A Boolean and an
+integer remain distinct in those digests. The production guard continues to
+read its existing migration manifest; it does not interpret review packets.
+All original contexts and migration hashes remain unchanged after expansion.
+
+### Protected policy approval
+
 1. Prepare a separate infrastructure PR from current `master`, containing the
    exact inventory, positive oracles, policy data/code, focused Python guard tests
    and this documentation. Do not mix engine fixes into it.
