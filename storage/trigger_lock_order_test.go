@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -240,42 +241,112 @@ func TestLegacyPrejoinLifecycleKeepsOriginalTransaction(t *testing.T) {
 		t.Run(fmt.Sprint(numbered), func(t *testing.T) {
 			source, _ := createDurabilityTestTable(t, "legacy-prejoin-tx", 1)
 			db := source.schema
-			cache, _ := CreateTable(nil, db.Name, ".prejoin:legacy", Cache, false)
-			var observed *TxContext
-			cache.AddTrigger(TriggerDescription{Name: "observe-original-owner", Timing: AfterDropTable,
-				Func: scm.NewFunc(func(args ...scm.Scmer) scm.Scmer {
-					observed = scmerToTxContext(args[3])
-					return scm.NewNil()
-				})})
-			// This is the old stored procedure shape: a four-slot frame whose
-			// DROP call predates the native transaction argument.
-			legacy := TriggerDescription{Name: ".prejoin:legacy|items|after_drop_table", Timing: AfterDropTable, Hidden: true,
-				Func: buildFKProc(scm.NewSlice([]scm.Scmer{scm.NewSymbol("droptable"), scm.NewString(db.Name),
-					scm.NewString(cache.Name), scm.NewBool(true)}))}
-			var restored TriggerDescription
-			if err := json.Unmarshal(marshalCatalogValue(legacy), &restored); err != nil {
-				t.Fatal(err)
-			}
-			restored.Func.Proc().NumberedOnly = numbered
-			source.Triggers = append(source.Triggers, restored)
-			cleanup := TriggerDescription{Name: ".self_cleanup:legacy", Timing: AfterDropTable, IsSystem: true,
-				Func: buildFKProc(scm.NewSlice([]scm.Scmer{scm.NewSymbol("begin"),
-					scm.NewSlice([]scm.Scmer{scm.NewSymbol("droptrigger"), scm.NewString(db.Name),
-						scm.NewString(legacy.Name), scm.NewBool(true)})}))}
-			var storedCleanup TriggerDescription
-			if err := json.Unmarshal(marshalCatalogValue(cleanup), &storedCleanup); err != nil {
-				t.Fatal(err)
-			}
-			storedCleanup.Func.Proc().NumberedOnly = numbered
-			cache.Triggers = append(cache.Triggers, storedCleanup)
-			invalidatePersistedPlannerCodeAfterLoad(source)
-			invalidatePersistedPlannerCodeAfterLoad(cache)
-			tx := NewTxContext(TxACID)
-			defer tx.Rollback()
-			tx.writeSchema(db)
-			source.ExecuteTableLifecycleTriggers(AfterDropTable, tx, nil)
-			if observed != tx || db.tables.Get(cache.Name) != nil || len(source.Triggers) != 0 {
-				t.Fatal("legacy cleanup lost its original transaction or did not drop its derived cache")
+			var cache *table
+			t.Cleanup(func() {
+				if cache == nil {
+					return
+				}
+				// The actual query defers have drained before test cleanup. On
+				// failure before the original event, dispose this exact runtime
+				// fixture through the SAME native retirement owner, never a body.
+				GlobalCache.retireTable(cache)
+				deadline := time.Now().Add(2 * time.Second)
+				for {
+					// Remove acknowledges AFTER the actor reclaims retired tables.
+					// A negative use state plus this barrier proves this target's
+					// cleanup completed, rather than merely deregistering a pointer.
+					GlobalCache.Remove(cache)
+					if atomic.LoadInt64(&cache.cacheUsers) < 0 {
+						return
+					}
+					if time.Now().After(deadline) {
+						t.Error("actual legacy target retirement did not finish before fixture cleanup")
+						return
+					}
+				}
+			})
+			var queryTx *TxContext
+			session := scm.NewSession()
+			scm.Apply(session, scm.NewString("username"), scm.NewString("root"))
+			WithQueryRequest(session, nil, 0, "legacy prejoin lifecycle target", TxCursorStability,
+				scm.NewFunc(func(request ...scm.Scmer) scm.Scmer {
+					return scm.Apply(request[0], scm.NewString("legacy prejoin target retention"), scm.NewBool(false),
+						scm.NewFunc(func(statement ...scm.Scmer) scm.Scmer {
+							queryTx = scmerToTxContext(statement[0])
+							created := scm.Apply(scm.Globalenv.Vars["createtable"], scm.NewString(db.Name), scm.NewString(".prejoin:legacy"),
+								scm.NewSlice(nil), scm.NewSlice([]scm.Scmer{scm.NewString("engine"), scm.NewString("cache")}), scm.NewBool(false), statement[0])
+							cache = db.tables.Get(".prejoin:legacy")
+							if !scm.ToBool(created) || cache == nil || !queryTx.queryActive.Load() || atomic.LoadInt64(&cache.cacheUsers) <= 0 {
+								t.Fatal("actual cache constructor did not retain its using query before registration")
+							}
+							var observed *TxContext
+							cache.AddTrigger(TriggerDescription{Name: "observe-original-owner", Timing: AfterDropTable,
+								Func: scm.NewFunc(func(args ...scm.Scmer) scm.Scmer {
+									observed = scmerToTxContext(args[3])
+									return scm.NewNil()
+								})})
+							// This is the old stored procedure shape: a four-slot frame whose
+							// DROP call predates the native transaction argument.
+							legacy := TriggerDescription{Name: ".prejoin:legacy|items|after_drop_table", Timing: AfterDropTable, Hidden: true,
+								Func: buildFKProc(scm.NewSlice([]scm.Scmer{scm.NewSymbol("droptable"), scm.NewString(db.Name),
+									scm.NewString(cache.Name), scm.NewBool(true)}))}
+							var restored TriggerDescription
+							if err := json.Unmarshal(marshalCatalogValue(legacy), &restored); err != nil {
+								t.Fatal(err)
+							}
+							restored.Func.Proc().NumberedOnly = numbered
+							source.Triggers = append(source.Triggers, restored)
+							cleanup := TriggerDescription{Name: ".self_cleanup:legacy", Timing: AfterDropTable, IsSystem: true,
+								Func: buildFKProc(scm.NewSlice([]scm.Scmer{scm.NewSymbol("begin"),
+									scm.NewSlice([]scm.Scmer{scm.NewSymbol("droptrigger"), scm.NewString(db.Name),
+										scm.NewString(legacy.Name), scm.NewBool(true)})}))}
+							var storedCleanup TriggerDescription
+							if err := json.Unmarshal(marshalCatalogValue(cleanup), &storedCleanup); err != nil {
+								t.Fatal(err)
+							}
+							storedCleanup.Func.Proc().NumberedOnly = numbered
+							cache.Triggers = append(cache.Triggers, storedCleanup)
+							invalidatePersistedPlannerCodeAfterLoad(source)
+							invalidatePersistedPlannerCodeAfterLoad(cache)
+							tx := NewTxContext(TxACID)
+							defer tx.Rollback()
+							tx.writeSchema(db)
+							// A persisted cache header has no process-local target authority.
+							// ABI restoration alone must leave this original event inert.
+							unavailable := source.Triggers[0]
+							borrowed := unavailable.acquireTarget(tx)
+							if borrowed {
+								unavailable.releaseTarget()
+							}
+							if unavailable.Acquire == nil || borrowed {
+								t.Fatal("restored legacy prejoin acquired an unbound runtime target")
+							}
+							source.ExecuteTableLifecycleTriggers(AfterDropTable, tx, nil)
+							if observed != nil || db.tables.Get(cache.Name) != cache || len(source.Triggers) != 1 {
+								t.Fatal("unbound legacy lifecycle changed its actual cache or original callback")
+							}
+							// Real cache preparation rebinds the actual target and its balanced
+							// native use pin; neither its name nor the old bytecode grants that pin.
+							if !source.SetTriggerTarget(legacy.Name, cache, cache.acquireCacheUseForTrigger, cache.releaseCacheUse) {
+								t.Fatal("legacy prejoin header was not rebound to its actual cache")
+							}
+							bound := source.Triggers[0]
+							if bound.cacheTarget != cache || bound.Acquire == nil || bound.Release == nil {
+								t.Fatal("legacy prejoin lost its actual runtime target binding")
+							}
+							if !bound.acquireTarget(tx) {
+								t.Fatal("actual rebound legacy cache was not acquirable")
+							}
+							bound.releaseTarget()
+							source.ExecuteTableLifecycleTriggers(AfterDropTable, tx, nil)
+							if observed != tx || db.tables.Get(cache.Name) != nil || len(source.Triggers) != 0 {
+								t.Fatal("legacy cleanup lost its original transaction or did not drop its derived cache")
+							}
+							return scm.NewBool(true)
+						}))
+				}))
+			if cache == nil || queryTx == nil || queryTx.queryActive.Load() || atomic.LoadInt64(&cache.cacheUsers) > 0 {
+				t.Fatal("legacy target query did not drain before fixture cleanup")
 			}
 		})
 	}
