@@ -4848,6 +4848,41 @@ ordered batch is executable and what its actual driver workload is. */
 				(list (quote membership_driver_rows) driver_rows))
 			(membership_candidate_work_facts stage planning_session))))))
 
+/* Only positive AND/OR membership uses are replaced by normalization. A
+value read under CASE/NOT or another scalar expression keeps the source. */
+(define membership_filter_value_required? (lambda (expr default_alias alias)
+	(begin
+		(define truth (membership_truth_parts expr))
+		(if (not (nil? truth))
+			(expr_refs_alias? default_alias alias (car truth))
+			(match expr
+				(cons head terms) (if (or (expr_head_and? head) (expr_head_or? head))
+					(reduce terms (lambda (required term)
+						(or required (membership_filter_value_required? term default_alias alias))) false)
+					(expr_refs_alias? default_alias alias expr))
+				_ (expr_refs_alias? default_alias alias expr))))))
+
+/* One source edge may serve several consumers of the same logical stage.
+Membership filtering may erase that edge only when no remaining consumer
+needs its value. This proof belongs before join search, not in scan emission. */
+(define membership_source_result_required? (lambda (block alias)
+	(begin
+		(define sources (qb_sources block))
+		(define default_alias (qassoc_get (qb_facts block) (quote default_alias)
+			(if (empty_list? sources) nil (source_alias (car sources)))))
+		/* These are expression ROOTS, not one call expression: an expression
+		walker would interpret the first root as the operator and skip it. */
+		(define consumers (merge (list
+			(extract_assoc (qb_fields block) (lambda (_title expr) expr))
+			(extract_assoc (qb_hidden block) (lambda (_title expr) expr))
+			(qb_group block) (map (qb_order block) car)
+			(list (qb_having block) (qb_limit block) (qb_offset block))
+			(map (filter sources (lambda (source) (not (equal? (source_alias source) alias)))) source_join_expr)
+			(merge (map (filter (qb_stages block) group_stage?) gs_domain)))))
+		(or (membership_filter_value_required? (qb_where block) default_alias alias)
+			(reduce consumers (lambda (required expr)
+				(or required (expr_refs_alias? default_alias alias expr))) false)))))
+
 (define membership_truth_projection_preferred? (lambda (block stage probe _guarded_alternative)
 	(begin
 		(define input (gs_input stage))
@@ -4861,7 +4896,10 @@ ordered batch is executable and what its actual driver workload is. */
 			(or found (and (not (source_outer? src))
 				(and (stage_output_relation? (source_relation src))
 					(equal? (stage_output_relation_id (source_relation src)) (gs_id stage)))))) false))
-		(and (not joined_inner) (or (source_is_base_table? input) (union_block? input))
+		/* A UNION with a retained relational/window barrier keeps its joined
+		stage. The abstract requirement has no consumer for those branches. */
+		(and (not joined_inner) (or (source_is_base_table? input)
+			(and (union_block? input) (recset_cache_domain_supported? input)))
 			(or (and (single_source? base_sources)
 				(empty_list? (group_stage_session_domain_keys stage)))
 				(and (not (empty_list? base_sources))
@@ -4892,6 +4930,7 @@ ordered batch is executable and what its actual driver workload is. */
 			(begin
 				(define stage (membership_truth_stage (qb_stages block) (qb_sources block) (nth parts 1)))
 				(if (and (not (nil? stage))
+					(not (membership_source_result_required? block (nth parts 1)))
 					(membership_truth_projection_preferred? block stage (nth parts 0) guarded_alternative))
 					(begin
 						/* Cost facts travel with the abstract marker; carrier selection
@@ -4980,8 +5019,10 @@ This is a producer guarantee, not a runtime validation pass. */
 				(or found (equal? (gs_id dependency) stage_id))) false))) false)
 			stages remaining))))
 
+/* A scalar IN lookup is nullable output, not a mandatory membership filter.
+Only a required relational edge may become the driving semijoin carrier. */
 (define candidate_stage_output_source? (lambda (stages src)
-	(and (stage_output_relation? (source_relation src))
+	(and (not (source_outer? src)) (stage_output_relation? (source_relation src))
 		(begin
 			(define stage (stage_by_id stages (stage_output_relation_id (source_relation src))))
 			(and (not (nil? stage))
@@ -5057,11 +5098,12 @@ are costed by scalar_first_probe_physical_operator at their consuming node. */
 			(define stage (stage_by_id stages (stage_output_relation_id (source_relation src))))
 			(stage_recset_domain_eligible? (stage_dependency_graph stages) stage requested_col)))))
 
-(define first_candidate_source (lambda (stages sources)
-	(reduce (coalesceNil sources '()) (lambda (found src)
+(define first_candidate_source (lambda (stages block)
+	(reduce (coalesceNil (qb_sources block) '()) (lambda (found src)
 		(if (not (nil? found))
 			found
-			(if (candidate_stage_output_source? stages src) src nil)))
+			(if (and (candidate_stage_output_source? stages src)
+				(not (membership_source_result_required? block (source_alias src)))) src nil)))
 		nil)))
 
 (define driver_order_membership_strategy? (lambda (facts)
@@ -5185,17 +5227,12 @@ special here. */
 				(and supported (candidate_recset_branch_supported? branch)))
 				true)))))
 
-(define stage_consumed_by_membership_source? (lambda (stage stages sources facts)
-	(if (not (membership_strategy? facts))
-		false
-		(begin
-			(define candidate (first_candidate_source stages sources))
-			(and
-				(not (nil? candidate))
-				(and (stage_output_relation? (source_relation candidate))
-					(and (group_stage? stage)
-						(and (candidate_stage_recset_supported? stage)
-							(equal? (stage_output_relation_id (source_relation candidate)) (gs_id stage))))))))))
+/* Reorder's admitted stage ID owns this elimination; a different first
+candidate must never suppress preparation for a still-live value lookup. */
+(define stage_consumed_by_membership_source? (lambda (stage facts)
+	(and (membership_strategy? facts) (group_stage? stage)
+		(candidate_stage_recset_supported? stage)
+		(equal? (gs_id stage) (qassoc_get facts (quote membership_stage_id) nil)))))
 
 (define membership_candidate_stage_for_source (lambda (stages local_stages src)
 	(begin
@@ -5204,16 +5241,18 @@ special here. */
 				(define stage_id (stage_output_relation_id (source_relation src)))
 				(coalesceNil (stage_by_id local_stages stage_id) (stage_by_id stages stage_id)))
 			(stage_for_group_cache_source stages src)))
-		(if (and (group_stage? stage)
+		(if (and (not (source_outer? src)) (group_stage? stage)
 			(equal? (qassoc_get (gs_facts stage) (quote purpose) nil) (quote in_candidate)))
 			stage
 			nil))))
 
-(define membership_candidate_source (lambda (stages local_stages sources)
+(define membership_candidate_source (lambda (stages local_stages sources required_stage_id)
 	(reduce (coalesceNil sources '()) (lambda (found src)
 		(if (not (nil? found))
 			found
-			(if (nil? (membership_candidate_stage_for_source stages local_stages src)) nil src)))
+			(begin
+				(define stage (membership_candidate_stage_for_source stages local_stages src))
+				(if (and (not (nil? stage)) (equal? (gs_id stage) required_stage_id)) src nil))))
 		nil)))
 
 /* Stage facts describe the lookup expression at the point where the stage was
@@ -5316,7 +5355,8 @@ the logical lookup still carries an alias which no longer exists. */
 			(begin
 				(define sources (qb_sources physical_block))
 				(define local_stages (qb_stages physical_block))
-				(define candidate (membership_candidate_source stages local_stages sources))
+				(define candidate (membership_candidate_source stages local_stages sources
+					(qassoc_get (qb_facts physical_block) (quote membership_stage_id) nil)))
 				(define stage (if (nil? candidate) nil
 					(membership_candidate_stage_for_source stages local_stages candidate)))
 				(planner_record_physical_decision
@@ -5552,7 +5592,7 @@ the logical lookup still carries an alias which no longer exists. */
 					(qb_stages block)
 					(qb_facts block))
 				(begin
-					(define candidate (first_candidate_source (qb_stages block) sources))
+					(define candidate (first_candidate_source (qb_stages block) block))
 					(if (nil? candidate)
 						(begin
 							(define exists_block
