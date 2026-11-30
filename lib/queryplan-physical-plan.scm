@@ -10850,7 +10850,7 @@ carrier remains on the measured direct path and is never built eagerly. */
 	(reduce (produceN (count ags)) (lambda (found index)
 		(if (>= found 0)
 			found
-			(if (aggregate_count_like? (nth ags index)) index -1))) -1)))
+			(if (expression_equal? (nth ags index) aggregate_count_descriptor) index -1))) -1)))
 
 (define build_direct_group_join_leaf_using_recipe (lambda (schema all_sources leaf future_aliases default_alias needed_exprs final_condition row_expr order_items offset_value limit_value allow_membership_recset column_recipe stages result_mode probe_context scalar_plan continuation outer_scan stage facts)
 	(begin
@@ -11432,7 +11432,7 @@ Row and shard merges retain the caller's existing reducer algebra. */
 						(define planning_session (planner_context_session facts))
 						(define planning_tx (planner_context_tx facts))
 						(define direct_group_stage
-							(direct_group_probe_stage_for_source stages src (list true)))
+							(direct_group_probe_stage_for_block_source stages all_sources src needed_exprs))
 						(if (not (nil? direct_group_stage))
 							(build_direct_group_join_leaf_using_recipe
 								schema all_sources leaf future_aliases default_alias needed_exprs final_condition
