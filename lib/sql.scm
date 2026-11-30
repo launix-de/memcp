@@ -93,8 +93,11 @@ __memcp_tx from the executing session, never retain the transaction which
 happened to compile a shared variant. The condition accumulator belongs to
 exactly one compile and substitutes for threading guard state through every
 functional planner return value. */
-(define sql_queryplan_initialize_collector (lambda (planning_session)
+(define sql_queryplan_initialize_collector (lambda (planning_session feedback_owner)
 	(begin
+		(planning_session "__memcp_queryplan_filter_observations"
+			(if (nil? feedback_owner) (make_planner_filter_observation_owner) feedback_owner))
+		(planning_session "__memcp_queryplan_filter_observation_profile" (newsession))
 		(planning_session "__memcp_queryplan_guard_conditions" (newsession))
 		(planning_session "__memcp_queryplan_guard_condition_catalog" (make_structural_catalog (quote ast)))
 		(planning_session "__memcp_queryplan_guard_bindings" (newsession))
@@ -112,7 +115,7 @@ functional planner return value. */
 		(begin
 			(define branch (newsession))
 			(reduce (parent) (lambda (_ key) (branch key (parent key))) nil)
-			(sql_queryplan_initialize_collector branch)
+			(sql_queryplan_initialize_collector branch (parent "__memcp_queryplan_filter_observations"))
 			(define records (newsession))
 			(records "dispatch_owner" (sql_queryplan_input_dispatch_owner parent))
 			(branch "__memcp_queryplan_input_alternatives" records)
@@ -144,7 +147,7 @@ functional planner return value. */
 		(planning_session "__memcp_queryplan_observation_scope" observation_scope)
 		(planning_session "__memcp_queryplan_public_observation_scope" observation_scope)
 		(planning_session "__memcp_queryplan_input_lifetime" input_lifetime)
-		(sql_queryplan_initialize_collector planning_session)
+		(sql_queryplan_initialize_collector planning_session nil)
 		/* A frontend may supply a pure AST input binder for this compile. Never
 		inherit an adapter from an earlier executing session or cached miss. Forked
 		collectors retain the current immutable declaration adapter. */
@@ -211,7 +214,7 @@ it deliberately receives no sole-query grant even if it calls a builtin. */
 (define sql_queryplan_take_input_collector (lambda (planning)
 	(begin
 		(define result (sql_queryplan_input_collector planning))
-		(if (sql_queryplan_input_collector_active? planning) (sql_queryplan_initialize_collector planning) true)
+		(if (sql_queryplan_input_collector_active? planning) (sql_queryplan_initialize_collector planning (planning "__memcp_queryplan_filter_observations")) true)
 		result)))
 (define sql_queryplan_register_input_alternatives (lambda (planning caller_lifetime common public caller selected_profile)
 	(begin
@@ -541,6 +544,7 @@ only inputs; quoted metadata never depends on a preparation or binding. */
 
 (define sql_queryplan_guard_from_session (lambda (planning_session)
 	(begin
+		(planner_filter_observation_check planning_session)
 		(define conditions (sql_queryplan_guard_conditions_from_session planning_session))
 		(define condition_catalog (planning_session "__memcp_queryplan_guard_condition_catalog"))
 		(define statistics_guard (sql_queryplan_statistics_guard_from_session planning_session))

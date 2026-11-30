@@ -34,6 +34,7 @@ const (
 // multiple transaction-pinned shards up to the node-wide shard budget. Query
 // reads keep the per-table reserve for secondary and tertiary scan inputs.
 type shardReadOptions struct {
+	sampling    *filterSampleInput // positive-budget loaded-only costing; ordinary readers nil
 	snapshot    bool
 	mayDelegate bool
 	mutation    bool
@@ -46,7 +47,8 @@ type shardReadOptions struct {
 // generation/visibility rules. Release must be called exactly once, including
 // panic/cancellation unwinding; a zero access requires no cleanup.
 type ReadAccess struct {
-	mutation *WriteAccess // existing M admission, only for a mutating cluster scan
+	sampling *filterSampleInput // owns the existing row RLock, released before cache retention
+	mutation *WriteAccess       // existing M admission, only for a mutating cluster scan
 	shard    *storageShard
 	relation *relationScope // optional native result-reader borrow at this access boundary
 }
@@ -63,6 +65,7 @@ func (access WriteAccess) Release() {
 }
 
 func (access ReadAccess) Release() {
+	access.sampling.release()
 	if access.relation != nil {
 		defer access.relation.endUse()
 	}
