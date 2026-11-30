@@ -2083,3 +2083,39 @@ test_cases:
     data: [{n: 285952, ids: 45828240256}]
     cluster:
       min_remote_shards: 1
+- name: joined-aggregate-retains-nullable-caller-domain-on-delegated-shards
+  setup:
+  - sql: DROP TABLE IF EXISTS operator_aggregate_domain_matches
+  - sql: DROP TABLE IF EXISTS operator_aggregate_domain_items
+  - sql: CREATE TABLE operator_aggregate_domain_items(id INT PRIMARY KEY,parent_id
+      INT) ENGINE=memory
+  - sql: CREATE TABLE operator_aggregate_domain_matches(id INT PRIMARY KEY,actor_id
+      INT,amount INT) ENGINE=memory
+  - sql: INSERT INTO operator_aggregate_domain_items VALUES(1,245600),(2,245601)
+  - sql: INSERT INTO operator_aggregate_domain_matches VALUES(1,7,10),(2,7,20)
+  sql: |-
+    SELECT p.id,
+     (SELECT COUNT(*) FROM operator_aggregate_domain_items i LEFT JOIN operator_aggregate_domain_matches a
+       ON a.actor_id=CASE WHEN p.id%2=0 THEN 7 ELSE NULL END WHERE i.parent_id=p.id) AS preserved_rows,
+     (SELECT COUNT(a.id) FROM operator_aggregate_domain_items i LEFT JOIN operator_aggregate_domain_matches a
+       ON a.actor_id=CASE WHEN p.id%2=0 THEN 7 ELSE NULL END WHERE i.parent_id=p.id) AS matching_rows,
+     (SELECT COALESCE(SUM(a.amount),-1) FROM operator_aggregate_domain_items i LEFT JOIN operator_aggregate_domain_matches a
+       ON a.actor_id=CASE WHEN p.id%2=0 THEN 7 ELSE NULL END WHERE i.parent_id=p.id) AS matched_total
+     FROM big_items p WHERE p.id IN(245600,245601) ORDER BY p.id
+  max_time: 5
+  expect:
+    rows: 2
+    data:
+    - id: 245600
+      preserved_rows: 2
+      matching_rows: 2
+      matched_total: 30
+    - id: 245601
+      preserved_rows: 1
+      matching_rows: 0
+      matched_total: -1
+    cluster:
+      min_remote_shards: 1
+  cleanup:
+  - sql: DROP TABLE operator_aggregate_domain_matches
+  - sql: DROP TABLE operator_aggregate_domain_items
