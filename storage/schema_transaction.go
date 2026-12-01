@@ -1049,6 +1049,11 @@ type schemaProjection struct {
 	procedureName          string
 	procedure              *ProcedureDescription
 	table                  *table
+	scopedForeign          bool
+	scopedForeignInitial   bool
+	scopedForeignReturned  bool
+	scopedForeignPrograms  []scopedForeignProgramPreimage
+	scopedForeignEndpoints []*table
 	created                bool
 	creationSource         *schemaCreationSource
 	dropped                bool
@@ -1536,6 +1541,7 @@ func (tx *TxContext) restoreSchemas(boundary int) {
 	scope.mu.Unlock()
 	var abandoned []*table
 	var retiredInputs []*table
+	var retiredScopedLifetimes []*table
 	for i := len(undo) - 1; i >= 0; i-- {
 		func() {
 			before := &undo[i]
@@ -1568,6 +1574,15 @@ func (tx *TxContext) restoreSchemas(boundary int) {
 				return
 			}
 			t, db := before.table, before.table.schema
+			if before.scopedForeign {
+				if before.scopedForeignInitial {
+					retiredScopedLifetimes = append(retiredScopedLifetimes, t)
+				}
+				if tx.restoreScopedForeign(before, boundary+i) {
+					abandoned = append(abandoned, t)
+				}
+				return
+			}
 			tx.setSchemaCheckStates(t, before.checkStates)
 			db.schemalock.Lock()
 			if db.tables.Get(t.Name) == t {
@@ -1698,6 +1713,9 @@ func (tx *TxContext) restoreSchemas(boundary int) {
 	}
 	scope.creationSource.Store(creationSource)
 	scope.mu.Unlock()
+	for _, t := range retiredScopedLifetimes {
+		t.releaseScopedForeignLifetime()
+	}
 	// Existing declaration lifecycle retires dependencies whose logical input
 	// disappeared. It runs outside all schema/table/shard locks.
 	for _, t := range retiredInputs {

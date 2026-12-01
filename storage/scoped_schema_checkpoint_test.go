@@ -4,6 +4,7 @@ SPDX-License-Identifier: GPL-3.0-or-later */
 package storage
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -169,11 +170,25 @@ func TestOrdinaryMemoryConstructorAndDropStillPersistDeclarations(t *testing.T) 
 
 func TestScopedMemoryForeignEndpointsStillCheckpointOnCreateAndClose(t *testing.T) {
 	anchor, observed := scopedCheckpointFixture(t, "tforeigncheckpoint")
+	// Ordinary MEMORY declarations have a different lifetime and remain durable.
+	ordinaryDefinitions := scopedForeignDefinitions().Slice()
+	ordinaryDefinitions[2].Slice()[1] = scm.NewString("FK_ordinary_checkpoint")
+	if !nativeCreateTable(scm.NewString(anchor.schema.Name), scm.NewString("ordinary_foreign"), scm.NewSlice(ordinaryDefinitions),
+		scm.NewSlice([]scm.Scmer{scm.NewString("engine"), scm.NewString("memory")}), scm.NewBool(false), scm.NewNil()).Bool() {
+		t.Fatal("ordinary MEMORY FK fixture was not created")
+	}
+	ordinary := anchor.schema.tables.Get("ordinary_foreign")
+	ordinary.Insert([]string{"id", "payload"}, [][]scm.Scmer{{scm.NewInt(1), scm.NewString("ordinary-one")}}, nil, scm.NewNil(), false, nil)
+	ordinaryFK := ordinary.Foreign[0]
+	if ordinaryFK.scopedLifetime != nil {
+		t.Fatal("ordinary MEMORY declaration was given a scope lifetime")
+	}
 	scope := scopedCheckpointScope(t)
 	before := observed.calls.Load()
+	beforeCreateSchema := append([]byte(nil), anchor.schema.persistence.ReadSchema()...)
 	target := scopedCheckpointCreate(t, anchor.schema, ".foreign_owned", scope, true)
-	if got := observed.calls.Load(); got <= before {
-		t.Fatal("scoped FK CREATE lost its surviving parent's schema checkpoint")
+	if got := observed.calls.Load(); got != before || !bytes.Equal(beforeCreateSchema, anchor.schema.persistence.ReadSchema()) {
+		t.Fatal("pure scoped FK CREATE rewrote durable parent declarations")
 	}
 	want := foreignKey{Id: "FK_scoped_checkpoint", Tbl1: target.Name, Cols1: []string{"id"}, Tbl2: anchor.Name, Cols2: []string{"id"}, Updatemode: RESTRICT, Deletemode: RESTRICT}
 	checkpoint := scopedCheckpointDeclarations(t, anchor.schema)
@@ -181,8 +196,18 @@ func TestScopedMemoryForeignEndpointsStillCheckpointOnCreateAndClose(t *testing.
 		t.Fatal("scope-owned MEMORY itself leaked into durable schema")
 	}
 	parent, present := checkpoint[anchor.Name]
-	if !present || len(parent.Foreign) != 1 || !sameForeignDeclaration(parent.Foreign[0], want) {
-		t.Fatalf("complete persisted parent FK = %#v, want %#v", parent.Foreign, want)
+	if !present || len(parent.Foreign) != 1 || !sameForeignDeclaration(parent.Foreign[0], ordinaryFK) {
+		t.Fatalf("scope-owned FK leaked into durable parent: %#v", parent.Foreign)
+	}
+	if len(anchor.Foreign) != 2 || len(target.Foreign) != 1 || target.Foreign[0].scopedLifetime == nil {
+		t.Fatal("actual child and runtime parent lost their shared native scope lifetime")
+	}
+	want.scopedLifetime = target.Foreign[0].scopedLifetime
+	if !sameForeignDeclaration(anchor.Foreign[1], want) || !sameForeignDeclaration(target.Foreign[0], want) {
+		t.Fatal("complete runtime FK endpoints differ from the actual declaration")
+	}
+	if !anchor.CreateColumn(nil, "checkpoint_note", "TEXT", nil, []scm.Scmer{scm.NewString("default"), scm.NewString("kept")}) {
+		t.Fatal("unrelated durable parent amendment was not created")
 	}
 	target.Insert([]string{"id", "payload"}, [][]scm.Scmer{{scm.NewInt(1), scm.NewString("valid-parent")}}, nil, scm.NewNil(), false, nil)
 	var rejected any
@@ -195,15 +220,31 @@ func TestScopedMemoryForeignEndpointsStillCheckpointOnCreateAndClose(t *testing.
 	}
 	assertScopedCheckpointRows(t, target, []scopedCheckpointRow{{1, "valid-parent"}})
 	before = observed.calls.Load()
+	beforeCloseSchema := append([]byte(nil), anchor.schema.persistence.ReadSchema()...)
 	scope.close()
-	if got := observed.calls.Load(); got <= before {
-		t.Fatal("scoped FK close lost its surviving parent's schema checkpoint")
+	if got := observed.calls.Load(); got != before || !bytes.Equal(beforeCloseSchema, anchor.schema.persistence.ReadSchema()) {
+		t.Fatal("runtime-only FK close rewrote the durable parent checkpoint")
 	}
 	checkpoint = scopedCheckpointDeclarations(t, anchor.schema)
-	if anchor.schema.GetTable(target.Name) != nil || len(checkpoint[anchor.Name].Foreign) != 0 || len(anchor.Foreign) != 0 {
+	if anchor.schema.GetTable(target.Name) != nil || len(checkpoint[anchor.Name].Foreign) != 1 || !sameForeignDeclaration(checkpoint[anchor.Name].Foreign[0], ordinaryFK) || len(anchor.Foreign) != 1 || !sameForeignDeclaration(anchor.Foreign[0], ordinaryFK) {
 		t.Fatal("scoped FK close retained its identity or either persisted/runtime parent declaration")
 	}
 	assertScopedCheckpointRows(t, anchor, []scopedCheckpointRow{{1, "row-00000001"}})
+	recovered := reloadTableFromPersistence(t, anchor.schema.Name, anchor.schema.persistence)
+	rows := ordinaryNativeResultRows(recovered, nil, []string{"id", "payload", "checkpoint_note"})
+	if recovered.schema.GetTable(target.Name) != nil || len(recovered.Foreign) != 1 || !sameForeignDeclaration(recovered.Foreign[0], ordinaryFK) || !columnLifecycleRowsEqual(rows, [][]scm.Scmer{{scm.NewInt(1), scm.NewString("row-00000001"), scm.NewString("kept")}}) {
+		t.Fatal("scope retirement lost permanent rows/amendment or leaked an ephemeral obligation on recovery")
+	}
+	recoveredOrdinary := recovered.schema.GetTable(ordinary.Name)
+	if recoveredOrdinary == nil || recoveredOrdinary.PersistencyMode != Memory || len(recoveredOrdinary.Foreign) != 1 || !sameForeignDeclaration(recoveredOrdinary.Foreign[0], ordinaryFK) {
+		t.Fatal("ordinary MEMORY FK declaration did not survive the same reload")
+	}
+	assertScopedCheckpointRows(t, recoveredOrdinary, []scopedCheckpointRow{})
+	for _, trigger := range recovered.Triggers {
+		if trigger.IsSystem && strings.HasPrefix(trigger.Name, "__fk_") && trigger.Func.IsNil() {
+			t.Fatal("recovered ordinary parent FK has an uncallable generated program")
+		}
+	}
 }
 
 func TestStaleScopeCannotRetirePublicMemoryReplacement(t *testing.T) {

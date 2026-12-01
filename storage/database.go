@@ -3312,10 +3312,20 @@ func dropRuntimeCacheIdentity(target *table, tx *TxContext) {
 
 // An owned relation can only retire its exact native identity. Reusing its name
 // after explicit DROP must not grant a stale scope authority over a replacement.
-func dropTableIdentity(schema, name string, ifexists bool, expected *table, retirement *relationCallerRetirement) {
+func dropTableIdentity(sourceTx *TxContext, schema, name string, ifexists bool, expected *table, retirement *relationCallerRetirement) {
 	db := GetDatabase(schema)
 	if db == nil {
 		panic("Database " + schema + " does not exist")
+	}
+	foreignTarget := expected
+	if foreignTarget == nil {
+		foreignTarget = db.GetTable(name)
+		if scopedForeignChild(foreignTarget) {
+			requireTableMaintenance(schema, foreignTarget.Name, maintenanceDrop)
+		}
+	}
+	if foreignTarget != nil && retireScopedForeignTable(sourceTx, db, foreignTarget) {
+		return
 	}
 	var publication *TxContext
 	if expected != nil && expected.schema == db && expected.transitionRelation != nil {
@@ -3405,7 +3415,7 @@ func dropTableIdentity(schema, name string, ifexists bool, expected *table, reti
 			releaseAdmission = t.admitNativeMaintenance()
 		}
 		t.requireUnleasedTriggerDeclarations()
-		releaseForeign, dropSaveMode = t.retireDroppedForeignDeclarationsLocked()
+		releaseForeign, dropSaveMode = t.retireDroppedForeignDeclarationsLocked(nil)
 	}()
 	defer func() {
 		releaseForeign()
@@ -3465,6 +3475,10 @@ func dropTableIdentity(schema, name string, ifexists bool, expected *table, reti
 	if releaseMaintenance != nil {
 		releaseMaintenance()
 	}
+	// Endpoint programs, payload disposal and native rights are complete.
+	// Lifecycle reporting can fail; retain this exact generation's terminal
+	// pin release through that reporting unwind, without replaying disposal.
+	defer t.releaseScopedForeignLifetime()
 	t.ExecuteTableLifecycleTriggers(AfterDropTable, nil, nil)
 }
 
@@ -3498,6 +3512,14 @@ func finishDroppedTable(t *table) {
 	t.releaseStatementTriggerMemory(t.schema)
 	t.mu.Unlock()
 	t.finishComputedDependencyHeaders()
+	t.releaseScopedForeignLifetime()
+	if scopedForeignChild(t) {
+		// This actual accepted physical finalizer, not an attempted DROP, ends
+		// the scope directory ownership. A stale scope cannot retire a successor.
+		t.relationLifetime.mu.Lock()
+		delete(t.relationLifetime.tables, t)
+		t.relationLifetime.mu.Unlock()
+	}
 }
 
 func RenameTable(t *table, newname string, ignoreCase bool, expectedIdentity string, tx *TxContext) bool {
@@ -3785,7 +3807,7 @@ func dropTableDeclaration(tx *TxContext, db *database, schema, name string, ifex
 	if target != nil && (target.RuntimeOnly || target.Ephemeral || target.ScopedSchema) {
 		// Invocation/private data and maintained caches retain their own original
 		// native lifetime owner. They are not durable user-schema declarations.
-		dropTableIdentity(schema, target.Name, ifexists, nil, nil)
+		dropTableIdentity(tx, schema, target.Name, ifexists, nil, nil)
 		return
 	}
 	if tx == nil {

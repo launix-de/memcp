@@ -1393,7 +1393,8 @@ func (db *database) materializeCatalogTableLocked(t *table, rows *catalogRows) {
 	}
 	t.Columns = definition.Columns
 	t.RuntimeIdentity = definition.RuntimeIdentity
-	t.Unique, t.Foreign = definition.Unique, definition.Foreign
+	t.Unique = definition.Unique
+	t.Foreign = restoreScopedForeignDeclarations(definition.Foreign, t.Foreign)
 	t.LogicalIndexes, t.Checks = definition.LogicalIndexes, definition.Checks
 	t.publishedName.Store(definition.publishedName.Load())
 	t.Allocator = definition.Allocator
@@ -1424,7 +1425,7 @@ func (db *database) materializeCatalogTableLocked(t *table, rows *catalogRows) {
 		}
 	}
 	for _, candidate := range t.Triggers {
-		if candidate.cacheTarget == nil && candidate.Acquire == nil && !restoredTriggerRequiresRuntimeTarget(candidate.Name) {
+		if candidate.scopedForeignLifetime == nil && candidate.cacheTarget == nil && candidate.Acquire == nil && !restoredTriggerRequiresRuntimeTarget(candidate.Name) {
 			continue
 		}
 		found := false

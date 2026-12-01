@@ -79,10 +79,31 @@ func (tx *TxContext) finishResourceCommit(dropped []*table) (err error) {
 	attempt(tx.finishRequestedSessionClose)
 	return err
 }
+
+// Only native resources implement this private completion interface. They
+// resume a drained lifetime, and must not run while another original input
+// closer can still retain a native table/definition capability.
+type nativeInputFinalizer interface {
+	closeAfterNativeInputs() error
+}
+
+var transactionResourceAnyTag = scm.NewAny(struct{}{}).GetTag()
+
+func resourceFinalizesAfterInputs(value scm.Scmer) bool {
+	if value.GetTag() != transactionResourceAnyTag {
+		return false
+	}
+	_, finalizer := value.Any().(nativeInputFinalizer)
+	return finalizer
+}
+
 func closeTransactionResource(value scm.Scmer) error {
 	var resource any = value.Any()
 	if object, ok := scm.ClusterObjectOf(value); ok {
 		resource = object
+	}
+	if closer, ok := resource.(nativeInputFinalizer); ok {
+		return closer.closeAfterNativeInputs()
 	}
 	if closer, ok := resource.(io.Closer); ok {
 		return closer.Close()
@@ -228,7 +249,7 @@ func (tx *transactionState) closeResources() {
 	scope.mu.Unlock()
 	var first error
 	failed := make(map[string]*transactionResource)
-	for key, entry := range entries {
+	closeEntry := func(key string, entry *transactionResource) {
 		func() {
 			defer func() {
 				if failure := recover(); failure != nil {
@@ -245,6 +266,24 @@ func (tx *transactionState) closeResources() {
 				}
 			}
 		}()
+	}
+	for key, entry := range entries {
+		if !resourceFinalizesAfterInputs(entry.value) {
+			closeEntry(key, entry)
+		}
+	}
+	inputsFailed := first != nil
+	for key, entry := range entries {
+		if !resourceFinalizesAfterInputs(entry.value) {
+			continue
+		}
+		if inputsFailed {
+			// Retain the SAME finalizer with the failed input for the existing
+			// resource retry. No scope/physical retirement can overtake it.
+			failed[key] = entry
+			continue
+		}
+		closeEntry(key, entry)
 	}
 	scope.mu.Lock()
 	scope.entries = failed

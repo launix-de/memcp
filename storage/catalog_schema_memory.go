@@ -206,6 +206,8 @@ func (g *schemaMemoryGraph) projection(p schemaProjection, containers bool) {
 		schemaMemoryVectorOf(g, p.checks)
 		schemaMemoryVectorOf(g, p.unique)
 		schemaMemoryVectorOf(g, p.foreign)
+		schemaMemoryVectorOf(g, p.scopedForeignPrograms)
+		schemaMemoryVectorOf(g, p.scopedForeignEndpoints)
 		schemaMemoryVectorOf(g, p.triggers)
 		schemaMemoryVectorOf(g, p.shards)
 		schemaMemoryMapOf(g, p.retiredColumns)
@@ -244,7 +246,17 @@ func (g *schemaMemoryGraph) projection(p schemaProjection, containers bool) {
 		g.text(key.ConstraintName)
 		g.strings(key.Cols, true)
 	}
+	for _, program := range p.scopedForeignPrograms {
+		g.text(program.trigger.Name)
+		g.value(program.trigger.Func)
+		g.value(program.trigger.FuncPlan)
+		g.value(program.trigger.VectorFunc)
+	}
 	for _, fk := range p.foreign {
+		if lifetime := fk.scopedLifetime; lifetime != nil {
+			g.object(unsafe.Pointer(lifetime), schemaMemoryDefinition, uint(unsafe.Sizeof(*lifetime)))
+			g.object(unsafe.Pointer(lifetime.mode), schemaMemoryDefinition, uint(unsafe.Sizeof(*lifetime.mode)))
+		}
 		g.text(fk.Id)
 		g.text(fk.Tbl1)
 		g.text(fk.Tbl2)
@@ -437,7 +449,7 @@ func (g *schemaMemoryGraph) merge(other *schemaMemoryGraph) {
 // Runtime caches retain their independent current publication until eviction.
 // These are the same derived headers omitted by the authoritative catalog writer.
 func schemaRuntimeTrigger(header TriggerDescription) bool {
-	return header.cacheTarget != nil || header.Acquire != nil || restoredTriggerRequiresRuntimeTarget(header.Name) || header.needsRegeneration || header.nativeRecipe.runtimeOnly()
+	return header.scopedForeignLifetime != nil || header.cacheTarget != nil || header.Acquire != nil || restoredTriggerRequiresRuntimeTarget(header.Name) || header.needsRegeneration || header.nativeRecipe.runtimeOnly()
 }
 func schemaLogicalColumns(columns []*column) []*column {
 	result := make([]*column, 0, len(columns))

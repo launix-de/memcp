@@ -580,6 +580,7 @@ const (
 )
 
 type foreignKey struct {
+	scopedLifetime          *scopedForeignLifetime
 	Id                      string
 	Tbl1                    string
 	Cols1                   []string
@@ -703,7 +704,8 @@ func (initializer *atomicTableInitializer) UnmarshalJSON(data []byte) error {
 }
 
 type table struct {
-	retired atomic.Bool
+	retired               atomic.Bool
+	scopedForeignLifetime atomic.Pointer[scopedForeignLifetime]
 	// Published only when this table crosses its share of the node's shard RAM.
 	shardRAMFull atomic.Bool
 	// Query-local contribution reuse checks these atomics outside row loops.
@@ -1384,6 +1386,8 @@ func (t *table) persistedDeclaration() *persistedTable {
 			}
 		}
 	}
+	foreign := durableForeignDeclarations(t.Foreign)
+	triggers = durableScopedForeignTriggers(triggers)
 	return &persistedTable{
 		ShardForwards: topology.forwards,
 		Name:          t.persistedCatalogName(),
@@ -1391,7 +1395,7 @@ func (t *table) persistedDeclaration() *persistedTable {
 		Columns:            columns,
 		DroppedColumns:     t.DroppedColumns,
 		Unique:             t.Unique,
-		Foreign:            t.Foreign,
+		Foreign:            foreign,
 		Checks:             t.Checks,
 		Triggers:           triggers,
 		CreatorIncarnation: t.CreatorIncarnation, CreatorNamespace: t.CreatorNamespace,

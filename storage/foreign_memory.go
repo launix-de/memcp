@@ -41,6 +41,9 @@ func sharedForeignMirror(key foreignKey) foreignKey {
 // import/checkpoint/transport readers fail instead of silently enabling it.
 // Enabled declarations retain their exact historical encoding.
 func (key foreignKey) MarshalJSON() ([]byte, error) {
+	if key.scopedLifetime != nil {
+		return nil, fmt.Errorf("scoped foreign declaration cannot be persisted")
+	}
 	type declaration foreignKey
 	if !key.Disabled {
 		return json.Marshal(declaration(key))
