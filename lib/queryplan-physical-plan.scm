@@ -285,7 +285,68 @@ context gates because bare EXISTS also has a separate membership lowerer. */
 									(and (stage_fixed_lookup_domain? stages stage cardinality_sources default_alias driver_condition)
 										(stage_direct_probe_cost_preferred? stage 1 planning_session))))))))))))
 
-(define scalar_aggregate_probe_output_source_for_block? (lambda (stages sources default_alias limit_value src planning_session)
+/* Native row mappers execute after the filtering shard lock is released.
+Only the actual projected consumer can admit this overlapping query input;
+the complete D binder and existing aggregate reducer remain its producer. */
+(define scalar_aggregate_projection_overlap_safe? (lambda (stages block src stage probe_sources)
+	(if (not (query_block? block)) false
+		(begin
+			(define input (gs_input stage))
+			(if (not (query_block? input)) false
+				(begin
+					(define alias (source_alias src))
+					(define default_alias (qassoc_get (qb_facts block) 'default_alias
+						(if (empty_list? (qb_sources block)) nil (source_alias (car (qb_sources block))))))
+					(define projects (extract_assoc (qb_fields block) (lambda (_name expression) expression)))
+					(define blocked (merge (list
+						(list (qb_where block) (qb_having block) (qb_limit block) (qb_offset block))
+						(qb_group block) (map (qb_order block) car)
+						(extract_assoc (qb_hidden block) (lambda (_name expression) expression))
+						(map probe_sources source_join_expr))))
+					(define reads_alias? (lambda (expressions)
+						(reduce (extract_assoc (query_exprs_alias_set default_alias expressions)
+							(lambda (name _present) name)) (lambda (found name)
+							(or found (and (string? name) (equal? (toLower name) (toLower alias))))) false)))
+					(and
+						(expression_equal? (qassoc_get (gs_facts stage) 'caller_bound_aggregate_domain false) true)
+						(empty_list? (qb_group block)) (nil? (qb_having block))
+						(not (query_block_has_aggregates? block))
+						(not (qassoc_get (qb_facts block) 'dml false))
+						(not (reduce projects (lambda (window expression)
+							(or window (expr_contains_window? expression))) false))
+						(not (reduce (qb_stages block) (lambda (window candidate)
+							(or window (window_stage? candidate) (orc_stage? candidate))) false))
+						(single_source? (qb_sources input))
+						(source_is_native_table? (car (qb_sources input)))
+						(not (source_outer? (car (qb_sources input))))
+						(empty_list? (qb_fields input)) (empty_list? (qb_hidden input))
+						(empty_list? (qb_group input)) (nil? (qb_having input))
+						(empty_list? (qb_order input)) (nil? (qb_limit input)) (nil? (qb_offset input))
+						(empty_list? (qb_stages input))
+						/* Each item is an expression root, including the first predicate
+						and first aggregate. A raw root-list is not a call expression. */
+						(empty_list? (merge_unique (map (merge (list
+							(list (qb_where input) (source_join_expr (car (qb_sources input)))
+								(qassoc_get (gs_facts stage) 'condition true))
+							(gs_keys stage) (merge (gs_aggregates stage)))) expr_probe_stages)))
+						(reduce probe_sources (lambda (native source)
+							(and native (or (source_is_native_table? source)
+								(and (scalar_aggregate_probe_stage_output_source? stages source)
+									(source_is_native_table? (gs_input (source_stage_output_stage stages source))))))) true)
+						(not (empty_list? probe_sources))
+						(scalar_probe_bindings_supported? stage)
+						(scalar_probe_bindings_complete? stage probe_sources)
+						(scalar_aggregate_probe_stage_safe? stage)
+						(probe_source_consumption_preserves_rows? stages src)
+						(not (scalar_probe_source_has_dependent? stages src (qb_sources block)))
+						(reads_alias? projects) (not (reads_alias? blocked))
+						/* Successive rewrites may already carry the physical stage
+						marker instead of its exported alias. It still owns a callback. */
+						(not (reduce (merge_unique (map blocked expr_probe_stages))
+							(lambda (used candidate) (or used (and (group_stage? candidate)
+								(expression_equal? (gs_id candidate) (gs_id stage))))) false)))))))))
+
+(define scalar_aggregate_probe_output_source_for_block? (lambda (stages sources default_alias limit_value src planning_session block)
 	(if (and (stage_output_relation? (source_relation src))
 		(scoped_relational_program_stage? (stage_by_id stages (stage_output_relation_id (source_relation src)))))
 		(begin
@@ -300,10 +361,12 @@ context gates because bare EXISTS also has a separate membership lowerer. */
 				(define probe_sources (filter sources (lambda (candidate) (not (equal? (source_alias candidate) (source_alias src))))))
 				(if (not (empty_list? (range_stage_domains stage)))
 					(and
-						(not (scalar_probe_input_overlaps_sources? stage probe_sources))
+						(or (not (scalar_probe_input_overlaps_sources? stage probe_sources))
+							(expression_equal? (scalar_aggregate_projection_overlap_safe? stages block src stage probe_sources) true))
 						(stage_lookup_keys_resolve_in_sources? stage probe_sources default_alias))
 					(and
-						(not (scalar_probe_input_overlaps_sources? stage probe_sources))
+						(or (not (scalar_probe_input_overlaps_sources? stage probe_sources))
+							(expression_equal? (scalar_aggregate_projection_overlap_safe? stages block src stage probe_sources) true))
 						(and
 							(and (scalar_aggregate_probe_stage_safe? stage)
 								(if (qassoc_get (gs_facts stage) 'caller_bound_aggregate_domain false)
@@ -367,14 +430,14 @@ native group relation. Only immediate, actually catalogued producers qualify. */
 						(or (probe_context_small_enough? probe_sources)
 							(probe_context_unique_point? probe_sources default_alias driver_condition)))))))))
 
-(define probe_output_sources_for_block (lambda (stages sources default_alias limit_value driver_condition consumers planning_session)
+(define probe_output_sources_for_block (lambda (stages sources default_alias limit_value driver_condition consumers planning_session block)
 	(filter (coalesceNil sources '()) (lambda (src)
 		(or
 			(probeable_stage_output_source_for_block?
 				stages sources default_alias limit_value driver_condition src planning_session)
 			(or
 				(scalar_aggregate_probe_output_source_for_block?
-					stages sources default_alias limit_value src planning_session)
+					stages sources default_alias limit_value src planning_session block)
 				(scalar_cardinality_probe_output_source_for_block?
 					stages sources default_alias limit_value driver_condition src planning_session)))))))
 
@@ -1139,7 +1202,7 @@ D-label proof; no caller value or mutable physical handle is consulted. */
 		(define eligible_probe_sources (lambda (limit_value)
 			(filter (merge_unique (list
 				(probe_output_sources_for_block
-					stages sources default_alias limit_value (qb_where block) consumers planning_session)
+					stages sources default_alias limit_value (qb_where block) consumers planning_session block)
 				range_probe_sources))
 				(lambda (src)
 					(or (not dml_block)
@@ -3531,7 +3594,7 @@ must not pay for an unused group cache. */
 		(define consumed_probe_ids (qassoc_get (qb_facts block) (quote consumed_probe_stage_ids) '()))
 		(define consumed_source_probe_ids (stage_output_source_ids (probe_output_sources_for_block
 			all_stages sources default_alias (qb_limit block) (qb_where block)
-			(query_block_probe_consumers block) (planner_context_session (qb_facts block)))))
+			(query_block_probe_consumers block) (planner_context_session (qb_facts block)) block)))
 		(define stage_output_ids (stage_output_source_ids sources))
 		(define physical_membership_stage_ids
 			(physical_membership_probe_stage_ids (query_block_probe_consumers block)))
