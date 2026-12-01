@@ -51,7 +51,7 @@ func catalogBooleanReaderFixture(t *testing.T) (*table, [][]scm.Scmer, int) {
 	}
 	// Retain the original empty-table initialization on the accepted table,
 	// after the fixture's complete schema transaction has released its writer.
-	target.Insert([]string{"id", "payload"}, make([][]scm.Scmer, 0), nil, scm.NewNil(), false, nil)
+	target.Insert([]string{"id", "payload", "required_id", "required_text"}, make([][]scm.Scmer, 0), nil, scm.NewNil(), false, nil)
 	rows := catalogRowsFromTable(target)[catalogColumns]
 	if len(rows) != 4 {
 		t.Fatalf("expected four actual declarations, got %d", len(rows))
