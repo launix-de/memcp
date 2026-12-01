@@ -378,39 +378,86 @@ one compilation result. All consumers share the same boundary/coverage proof. */
 		(define matches (filter (produceN (count params)) (lambda (idx) (expression_equal? expr (nth params idx)))))
 		(if (equal? matches '()) nil (nth columns (car matches))))))
 
-(define scan_plan_feedback_visit (lambda (expr params columns state)
-	(if (nil? state) nil
-		(match state '(parts bindings nodes)
-			(if (>= nodes 64) nil
-				(begin
-					(define column (scan_plan_param_column expr params columns))
-					(if (not (nil? column))
-						(if (regexp_test column "^[.$#]") nil
-							(list (merge parts (list (concat "column:" (json_encode column)))) bindings (+ nodes 1)))
-						(if (or (nil? expr) (expression_equal? expr true) (expression_equal? expr false) (number? expr) (string? expr))
-							(list (merge parts (list (count bindings))) (merge bindings (list expr)) (+ nodes 1))
-							(match expr
-								((quote optimize) inner) (scan_plan_feedback_visit inner params columns (list parts bindings (+ nodes 1)))
-								((quote quote) value)
-								(if (or (nil? value) (expression_equal? value true) (expression_equal? value false) (number? value) (string? value))
-									(scan_plan_feedback_visit value params columns (list parts bindings (+ nodes 1))) nil)
-								((quote session) (string? _))
+(define scan_plan_feedback_visit (lambda (expr params columns state binding_profile)
+	(begin
+		/* The abstract profile permits complete bindable leaves and keeps
+		unproved value/head representations potential without inspecting them.
+		It never binds, evaluates, normalizes recursively or emits a key. */
+		(if (or (nil? binding_profile) (and (string? binding_profile) (expression_equal? binding_profile "planner-session-values"))) true
+			(error "unsupported scan feedback binding profile"))
+		(if (nil? state) nil
+			(match state '(parts bindings nodes)
+				(if (>= nodes 64) nil
+					(begin
+						(define column (scan_plan_param_column expr params columns))
+						(if (not (nil? column))
+							(if (regexp_test column "^[.$#]") nil
+								(list (merge parts (list (concat "column:" (json_encode column)))) bindings (+ nodes 1)))
+							(if (or (nil? expr) (expression_equal? expr true) (expression_equal? expr false) (number? expr) (string? expr))
 								(list (merge parts (list (count bindings))) (merge bindings (list expr)) (+ nodes 1))
-								(cons head args)
-								(if (has? (list (quote equal?) (quote equal??) (quote =) (quote <) (quote <=) (quote >) (quote >=)
-									(quote strlike) (quote nil?) (quote not) (quote sql_not) (quote and) (quote or) (quote mod)
-									(quote +) (quote -) (quote *) (quote /) (quote concat) (quote strlen) (quote coalesceNil)
-									(quote if) (quote floor) (quote ceil)) head)
-									(match (reduce args (lambda (result arg) (scan_plan_feedback_visit arg params columns result))
-										(list (merge parts (list (concat "(" head))) bindings (+ nodes 1)))
-										'(tokens values size) (list (merge tokens (list ")")) values size)
-										_ nil)
-									nil)
-								_ nil)))))))))
+								(match expr
+									((quote optimize) inner) (scan_plan_feedback_visit inner params columns (list parts bindings (+ nodes 1)) binding_profile)
+									((quote quote) value)
+									(if (or (nil? value) (expression_equal? value true) (expression_equal? value false) (number? value) (string? value))
+										(scan_plan_feedback_visit value params columns (list parts bindings (+ nodes 1)) binding_profile)
+										(if (and (and (string? binding_profile) (expression_equal? binding_profile "planner-session-values"))
+											(not (symbol? value)) (not (list? value)))
+											(list parts bindings (+ nodes 1)) nil))
+									((quote session) (string? _))
+									(list (merge parts (list (count bindings))) (merge bindings (list expr)) (+ nodes 1))
+									((quote session) _key)
+									(if (and (string? binding_profile) (expression_equal? binding_profile "planner-session-values"))
+										(list (merge parts (list (count bindings))) (merge bindings (list expr)) (+ nodes 1)) nil)
+									((quote session_globalvar) _key)
+									(if (and (string? binding_profile) (expression_equal? binding_profile "planner-session-values"))
+										(list (merge parts (list (count bindings))) (merge bindings (list expr)) (+ nodes 1)) nil)
+									(cons head args)
+									(if (and (and (string? binding_profile) (expression_equal? binding_profile "planner-session-values")) (not (symbol? head)))
+										(list parts bindings (+ nodes 1))
+										(if (has? (list (quote equal?) (quote equal??) (quote =) (quote <) (quote <=) (quote >) (quote >=)
+											(quote strlike) (quote nil?) (quote not) (quote sql_not) (quote and) (quote or) (quote mod)
+											(quote +) (quote -) (quote *) (quote /) (quote concat) (quote strlen) (quote coalesceNil)
+											(quote if) (quote floor) (quote ceil)) head)
+											(match (reduce args (lambda (result arg) (scan_plan_feedback_visit arg params columns result binding_profile))
+												(list (merge parts (list (concat "(" head))) bindings (+ nodes 1)))
+												'(tokens values size) (list (merge tokens (list ")")) values size)
+												_ nil)
+											nil))
+									_ (if (and (and (string? binding_profile) (expression_equal? binding_profile "planner-session-values")) (not (symbol? expr)))
+										(list parts bindings (+ nodes 1)) nil)))))))))))
+
+/* Necessary, not sufficient, feedback eligibility before session substitution.
+Reuse the actual bounded codec visitor directly; do not enter scan_plan_uses,
+which is a generic walk. Unproved formal/column layouts retain the complete old
+path. A true result never substitutes for the actual bound key/guard producer. */
+(define scan_plan_feedback_possible? (lambda (columns callback binding_profile) (begin
+	(if (and (string? binding_profile) (expression_equal? binding_profile "planner-session-values")) true
+		(error "unsupported scan feedback binding profile"))
+	/* No expression_syntax/scan_plan_lambda/scan_plan_columns here: those
+	owners recursively normalize retained metadata before the codec sees it.
+	Only raw slice layouts with bounded scalar formals/columns are proved. */
+	(if (not (and (list? callback) (list? columns))) true
+		(match callback
+			((quote lambda) params body)
+			(if (not (list? params)) true
+				(if (not (and (<= (count params) 64) (<= (count columns) 64)
+					(equal? (count params) (count columns)))) true
+					(if (not (and
+						(reduce params (lambda (valid param) (and valid (symbol? param))) true)
+						(reduce columns (lambda (valid column) (and valid (string? column))) true))) true
+						/* The binder walks formals too. These exact whole-list
+						leaf shapes can replace the parameter list itself. */
+						(if (match params
+							((quote session) _key) true
+							((quote session_globalvar) _key) true
+							_ false) true
+							(not (nil? (scan_plan_feedback_visit body params columns (list '() '() 0) binding_profile)))))))
+			_ true)))))
+
 
 (define scan_plan_feedback (lambda (params columns body values)
 	(if (not (scan_plan_uses body params)) (list nil values)
-		(match (scan_plan_feedback_visit body params columns (list '() values 0))
+		(match (scan_plan_feedback_visit body params columns (list '() values 0) nil)
 			'(parts bindings _nodes)
 			(begin
 				(define like_info (match body
