@@ -6861,9 +6861,12 @@ adapters remain owned by physical lowering. */
 so generated aliases and dependency IDs do not hide equivalent stage graphs. */
 (define stage_semantic_expr_aliases (lambda (expr)
 	(match expr
+		/* Quoted data has no executable source references. */
+		((symbol quote) _datum) '()
+		((quote quote) _datum) '()
 		((symbol get_column) tblvar _ignorecase _col _col_ignorecase) (if (nil? tblvar) '() (list tblvar))
 		((quote get_column) tblvar _ignorecase _col _col_ignorecase) (if (nil? tblvar) '() (list tblvar))
-		(cons head tail) (merge_unique (list
+		(cons head tail) (merge_unique (cons
 			(stage_semantic_expr_aliases head)
 			(map tail stage_semantic_expr_aliases)))
 		_ '())))
@@ -6898,6 +6901,8 @@ so generated aliases and dependency IDs do not hide equivalent stage graphs. */
 
 (define stage_semantic_rewrite_expr (lambda (alias_map signatures expr)
 	(match expr
+		((symbol quote) _datum) expr
+		((quote quote) _datum) expr
 		((symbol get_column) tblvar ignorecase col col_ignorecase)
 		(list (quote get_column)
 			(stage_merge_lookup alias_map tblvar tblvar)

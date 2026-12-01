@@ -384,3 +384,15 @@ while returning all changed full values. This source proposal has not run; its
 CI job must actually qualify the transition before reader/writer readiness is
 claimed. Older-reader refusal and interrupted/distributed recovery retain their
 separate qualification obligations.
+
+## Quote-safe helper identity predecessor
+
+The immutable `upgrade-release-before-quote-safe-cache-identities-2026-12-01`
+pin retains public writer `b14b59dfe993c582ab114777929f9a22d54556ca`
+before flat semantic-alias collection and quote-data preservation change the
+normal form for aggregate, group/range carrier and ordered-column names.
+The new name roots separate older warm helpers; no old helper or permanent
+native format reader is deleted. The existing public grouping, correlated
+range and opposing-window workload must still run on untouched predecessor
+data before candidate mutation and restart. The focused old-reference cache
+coexistence control is additional result evidence, not an old-binary upgrade.
