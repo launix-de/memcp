@@ -697,6 +697,12 @@ func (tx *TxContext) writeSchema(db *database) {
 		panic("logical schema changes must execute on the original transaction coordinator")
 	}
 	tx.readSchema(db, schemaReadDefinitions, nil, nil)
+	// An uncertain earlier decision must be recovered before a new writer
+	// captures any publication or undo state. The original checkpoint and
+	// table-input fences remain responsible for their later boundaries.
+	if db.schemaRecoveryRequired.Load() {
+		panic("schema checkpoint requires recovery of the uncertain original transaction")
+	}
 	scope := &tx.schemas
 	scope.mu.Lock()
 	defer scope.mu.Unlock()
@@ -772,6 +778,12 @@ func (tx *TxContext) writeSchema(db *database) {
 	}
 	next[db] = write
 	scope.leases.Store(&next)
+	// Waiting for the definition writer may have joined an uncertain decision.
+	// The installed original lease owns cleanup on this refusal, as it does
+	// for a failing GetWrite below; no journal has been captured yet.
+	if db.schemaRecoveryRequired.Load() {
+		panic("schema checkpoint requires recovery of the uncertain original transaction")
+	}
 	access := db.GetWrite(tx)
 	write.access.Store(&access)
 	write.reader.Swap(nil).Release()
