@@ -848,6 +848,44 @@
       "reason": "Split one mixed unsupported-feature sequence into independent valid RETURN, finite CONTINUE and finite relational-WHILE positive noncritical cases. All four proved BREAK and RETURN result cases remain critical; invalid declarations and division by zero remain must-fail. Complete transport trees, fixtures and all sibling assertions are locked.",
       "reference": "https://learn.microsoft.com/en-us/sql/t-sql/language-elements/while-transact-sql",
       "source_commit": "6f8c15794"
+    },
+    {
+      "path": "tests/sql/compatibility/tsql-apply.yaml",
+      "name": "Chained APPLY does not make an ordinary nested relation lateral",
+      "occurrence": 1,
+      "syntax": "tsql",
+      "old_sql_sha256": "a5032f5c2496620e81d45ad9fa7e547fedb7791dbbcc2c873c255dc65449c880",
+      "new_sql_sha256": "9bdb76fe072aef467cd22e5cb2eafe8c740cc8a97206c0a60a1a4a1a5f88c700",
+      "old_expect": {
+        "error": true
+      },
+      "new_expect": {
+        "rows": 5,
+        "data": [
+          {
+            "value": 2
+          },
+          {
+            "value": 3
+          },
+          {
+            "value": 4
+          },
+          {
+            "value": 5
+          },
+          {
+            "value": 6
+          }
+        ]
+      },
+      "old_context_sha256": "8c011b5e00263ecea0a395cdf79305493d263fe3e5fb43f1453a67a303c6aeab",
+      "new_context_sha256": "1cc806bb5f5d35bddfbb4fee684bef07675e2e8b837f80a82d7d744ac830269c",
+      "old_case_sha256": "127f29345736cc9c7fa25786e4ead08d03749328c26651ffd7ae2cd9398c72fb",
+      "new_case_sha256": "e140d843491e4758bbf87869e325dc4fcf87f5085f1820d6dbb2910f8a65b6df",
+      "reason": "The nested x reads q as an enclosing ancestor supplied to its APPLY, not an ordinary same-level peer. Correcting the historical unsupported-error oracle requires the complete five-value result 2,3,4,5,6. ORDER BY changes presentation only. Both unordered and ordered SQL return those exact full bags in each historical/current fixture context on d303b850cff0f507c6848528ef9f8002c637f32b; four negative lexical-scope cases also pass in each context. Microsoft APPLY and outer-scope rules support this interpretation by inference; exact reference-engine execution is not claimed. Only these pinned SQL, oracle, case and context hashes migrate; budgets, error negatives and all other policy entries remain protected.",
+      "reference": "https://learn.microsoft.com/en-us/sql/t-sql/queries/from-transact-sql?view=sql-server-ver17 ; https://learn.microsoft.com/en-us/sql/relational-databases/performance/subqueries?view=sql-server-ver17",
+      "source_commit": "d303b850cff0f507c6848528ef9f8002c637f32b"
     }
   ]
 }

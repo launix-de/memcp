@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import copy
 import shutil
 import json
 import os
@@ -435,6 +436,94 @@ class ImplementationGapMigrationTest(unittest.TestCase):
                         load_implementation_gap_migrations()
         finally:
             load_implementation_gap_migrations.cache_clear()
+
+
+class ApplyAncestorMigrationTest(unittest.TestCase):
+    path = "tests/sql/compatibility/tsql-apply.yaml"
+    name = "Chained APPLY does not make an ordinary nested relation lateral"
+
+    def fixtures(self):
+        root = Path(__file__).resolve().parents[1]
+        context = json.loads((root / "tests/implementation-gap-migrations/"
+                              "tsql-apply-ancestor-scope-context.json").read_text())
+        old = context["old_suite"]
+        delta = context["new_suite_delta"]
+        self.assertEqual(policy_digest(old), delta["old_sha256"])
+        new = copy.deepcopy(old)
+        new.update(copy.deepcopy(delta["fields"]))
+        for edit in reversed(delta["edits"]):
+            start = edit["start"]
+            new["test_cases"][start:start + edit["delete"]] = copy.deepcopy(edit["cases"])
+        self.assertEqual(policy_digest(new), delta["new_sha256"])
+        return old, new, context["old_case_index"], context["new_case_index"]
+
+    def test_exact_record_matches_complete_reviewed_context(self):
+        old, new, before, after = self.fixtures()
+        record = load_implementation_gap_migrations()[(self.path, self.name, 1)]
+        for label, document, index in (("old", old, before), ("new", new, after)):
+            case = document["test_cases"][index]
+            self.assertEqual(case["name"], self.name)
+            self.assertEqual(record[label + "_sql_sha256"], policy_digest(case["sql"]))
+            self.assertEqual(record[label + "_expect"], case["expect"])
+            self.assertEqual(record[label + "_context_sha256"],
+                             implementation_gap_context(document, index))
+            self.assertEqual(record[label + "_case_sha256"],
+                             policy_digest(implementation_gap_case_contract(case)))
+        self.assertEqual(new["test_cases"][after]["expect"],
+                         {"rows": 5, "data": [{"value": n} for n in range(2, 7)]})
+        self.assertNotIn("noncritical", new["test_cases"][after])
+        compare_suites(old, new, self.path)
+
+    def test_actual_tuple_sql_and_fixture_tampering_is_rejected(self):
+        for change in ("drop_value", "wrong_value", "bool_value", "rows", "sql",
+                       "dialect", "setup", "prefix", "session"):
+            old, new, _, index = self.fixtures()
+            case = new["test_cases"][index]
+            if change == "drop_value":
+                case["expect"]["data"].pop()
+            elif change == "wrong_value":
+                case["expect"]["data"][0]["value"] = 99
+            elif change == "bool_value":
+                case["expect"]["data"][0]["value"] = True
+            elif change == "rows":
+                case["expect"]["rows"] = 4
+            elif change == "sql":
+                case["sql"] += " OFFSET 1 ROWS"
+            elif change == "dialect":
+                case["syntax"] = "mysql"
+            elif change == "setup":
+                new["setup"].append({"sql": "DELETE FROM tsql_apply_outer"})
+            elif change == "prefix":
+                new["test_cases"][0]["sql"] += " -- changed prefix"
+            else:
+                case["session_id"] = "different-owner"
+            with self.subTest(change=change), self.assertRaises(GuardFailure):
+                compare_suites(old, new, self.path)
+
+    def test_unrelated_scope_and_regular_errors_remain_protected(self):
+        old, new, before, after = self.fixtures()
+        old["test_cases"][before]["expect"]["contains"] = "access denied"
+        with self.assertRaises(GuardFailure):
+            compare_suites(old, new, self.path)
+        old, new, _, _ = self.fixtures()
+        sibling = next(case for case in new["test_cases"]
+                       if case["name"] == "Chained APPLY cannot capture a later exported projection")
+        sibling["expect"] = {"rows": 1, "data": [{"value": 1}]}
+        with self.assertRaises(GuardFailure):
+            compare_suites(old, new, self.path)
+
+    def test_actual_case_budgets_and_ci_still_cannot_be_relaxed(self):
+        for change in ("max_time", "max_plan_size", "max_planner_time_ms", "disabled", "ci"):
+            old, new, before, after = self.fixtures()
+            if change == "ci":
+                new["metadata"]["ci"] = False
+            elif change == "disabled":
+                new["test_cases"][after]["disabled"] = True
+            else:
+                old["test_cases"][before][change] = 1
+                new["test_cases"][after][change] = 2
+            with self.subTest(change=change), self.assertRaises(GuardFailure):
+                compare_suites(old, new, self.path)
 
 
 class TransportImplementationGapMigrationTest(unittest.TestCase):

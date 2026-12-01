@@ -103,12 +103,15 @@ fixtures, sessions, authentication, removed children and weakened critical sibli
 
 ## Additional SQL review evidence — no migration authorization
 
-The following ten proposed contract changes concern the SQL work in #1260.
-They are review evidence only. They are **not** entries in the trusted migration
-manifest, do not extend the guard, and do not authorize changes to active tests.
-The existing checker, manifest, guard tests and CI workflows remain unchanged.
-The protected policy continues to reject these unapproved error-to-success
-transitions. Merging this documentation does not unblock #1260.
+The following ten contract changes were recorded as review-only evidence for
+#1260 in the documentation-only #1285. That merge granted no policy exception.
+The separate [exact chained APPLY policy proposal](implementation-gap-migrations/tsql-apply-ancestor-scope-review.md)
+adds only the first case to the migration registry, with its complete five-row
+oracle and exact SQL/case/context hashes. Its administrative activation still
+requires explicit maintainer authorization for the concrete PR and commit.
+The other nine changes remain review evidence only: they are not registry entries
+and do not authorize changes to active tests. Time/plan/compile budgets, CI
+workflows and the current trusted-base self-protection remain unchanged.
 
 | Topic | Proposed observation | Review artifacts |
 | --- | --- | --- |
