@@ -432,7 +432,7 @@ func dropStatementTrigger(db *database, name string, ignore bool, tx *TxContext)
 		schemaAutocommit(func(current *TxContext) { result = dropStatementTrigger(db, name, ignore, current) })
 		return result
 	}
-	tx.readSchema(db, schemaReadDefinitions, nil)
+	tx.readSchema(db, schemaReadDefinitions, nil, nil)
 	db.GetRead(tx)
 	db.ensureLoaded()
 	for _, t := range db.tables.GetAll() {

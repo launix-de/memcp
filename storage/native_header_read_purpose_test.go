@@ -173,7 +173,7 @@ func TestNativeHeaderReadRequiresCountedLocalOriginalReceiptAndDrainsRefusal(t *
 		func() { target.NativeIdentity(foreign, schemaReadNativeHeaders, receipt) },
 		func() { target.NativeIdentity(owner, schemaReadNativeHeaders, nil) },
 		func() { target.NativeIdentity(owner, schemaReadDefinitions, receipt) },
-		func() { owner.readSchema(target.schema, schemaReadPurpose(255), nil) },
+		func() { owner.readSchema(target.schema, schemaReadPurpose(255), nil, nil) },
 	} {
 		if nativeHeaderFailure(action) == nil {
 			t.Fatal("an inconsistent requested purpose granted native header admission")

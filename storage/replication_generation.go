@@ -1116,6 +1116,26 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 		if err := validateIncomingCatalogAuthority(db, probe); err != nil {
 			return err
 		}
+		// GetWrite holds this SAME owner until its original decision completes.
+		// Cold load above may itself need GetWrite; never acquire it before load.
+		if !db.catalogPublicationMu.TryLock() {
+			return fmt.Errorf("schema installation conflicts with native catalog publication; retry installation")
+		}
+		defer db.catalogPublicationMu.Unlock()
+		if databases.Get(name) != db {
+			return fmt.Errorf("schema installation database was replaced")
+		}
+		if db.schemaRecoveryRequired.Load() {
+			return fmt.Errorf("schema installation requires recovery of its original publication")
+		}
+		// A completed uncertain original may have released its capabilities but
+		// still retain an immutable preimage. Never erase it from a same-revision
+		// import; creator-only CREATE is excluded by publication ownership above.
+		for _, current := range db.tables.GetAll() {
+			if current.schemaDescription.Load() != nil || publicSchemaDescriptionTable(current) && current.creator.Load() != nil {
+				return fmt.Errorf("schema installation conflicts with an original declaration publication")
+			}
+		}
 		// Definition admission precedes persistence/schema ownership. An
 		// unchanged native revision only moves physical ownership; it does not
 		// replace a transaction's logical declaration.
@@ -1137,6 +1157,9 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 		}
 		db.persistenceLifecycle.Lock()
 		defer db.persistenceLifecycle.Unlock()
+		if databases.Get(name) != db || db.persistence == nil || engine == nil || db.persistence.StorageIdentity() != engine.StorageIdentity() {
+			return fmt.Errorf("schema installation database or backend was replaced")
+		}
 		db.schemalock.Lock()
 		schemaOwned = true
 		// A queued local checkpoint must finish before the incoming schema is

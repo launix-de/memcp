@@ -122,6 +122,7 @@ type schemaLease struct {
 	previousPending bool
 	reader          atomic.Pointer[mosi.ReadLease]
 	readLocked      atomic.Bool
+	description     atomic.Pointer[schemaDescriptionLease]
 }
 
 type transactionSchemas struct {
@@ -341,30 +342,36 @@ type schemaReadPurpose uint8
 const (
 	schemaReadDefinitions schemaReadPurpose = iota
 	schemaReadNativeHeaders
+	schemaReadDescriptions
 )
 
-func validateSchemaReadPurpose(tx *TxContext, db *database, purpose schemaReadPurpose, headerLease *triggerDeclarationLease) {
+func validateSchemaReadPurpose(tx *TxContext, db *database, purpose schemaReadPurpose, headerLease *triggerDeclarationLease, descriptionLease *schemaDescriptionLease) {
 	switch purpose {
 	case schemaReadDefinitions:
-		if headerLease != nil {
-			panic("definition read cannot borrow a header receipt")
+		if headerLease != nil || descriptionLease != nil {
+			panic("definition read cannot borrow a weak schema receipt")
 		}
 	case schemaReadNativeHeaders:
-		if headerLease == nil {
-			panic("native header read requires its actual counted lease")
+		if headerLease == nil || descriptionLease != nil {
+			panic("native header read requires only its actual counted lease")
 		}
 		headerLease.requireSchemaRead(tx, db)
+	case schemaReadDescriptions:
+		if descriptionLease == nil || headerLease != nil {
+			panic("schema description requires only its actual namespace receipt")
+		}
+		descriptionLease.requireSchemaRead(tx, db)
 	default:
 		panic("unsupported native schema read purpose")
 	}
 }
 
-func (tx *TxContext) readSchema(db *database, purpose schemaReadPurpose, headerLease *triggerDeclarationLease) {
-	validateSchemaReadPurpose(tx, db, purpose, headerLease)
+func (tx *TxContext) readSchema(db *database, purpose schemaReadPurpose, headerLease *triggerDeclarationLease, descriptionLease *schemaDescriptionLease) {
+	validateSchemaReadPurpose(tx, db, purpose, headerLease, descriptionLease)
 	admitted := false
 	defer func() {
 		if admitted {
-			validateSchemaReadPurpose(tx, db, purpose, headerLease)
+			validateSchemaReadPurpose(tx, db, purpose, headerLease, descriptionLease)
 		}
 	}()
 	if tx == nil || tx.State != TxActive || db == nil || db == systemSchemaDB {
@@ -373,7 +380,7 @@ func (tx *TxContext) readSchema(db *database, purpose schemaReadPurpose, headerL
 	// Serializable header consumers retain existing full definition exclusion;
 	// this purpose creates no replacement serializable metadata witness.
 	needsDefinitions := purpose == schemaReadDefinitions
-	if purpose == schemaReadNativeHeaders {
+	if purpose == schemaReadNativeHeaders || purpose == schemaReadDescriptions {
 		switch tx.Mode {
 		case TxCursorStability, TxACID:
 		default:
@@ -383,7 +390,7 @@ func (tx *TxContext) readSchema(db *database, purpose schemaReadPurpose, headerL
 			needsDefinitions = true
 		}
 	}
-	if purpose == schemaReadNativeHeaders {
+	if purpose == schemaReadNativeHeaders || purpose == schemaReadDescriptions {
 		if err := scanQueryContext(tx, context.Background()).Err(); err != nil {
 			panic(err)
 		}
@@ -643,10 +650,10 @@ func (t *table) NativeIdentity(tx *TxContext, purpose schemaReadPurpose, headerL
 		// Refuse already invalid handles before waiting for their definition.
 		// This grants no read authority; reattest after the admitted read.
 		t.requireVisibleNativeIdentity(tx)
-		validateSchemaReadPurpose(tx, db, purpose, headerLease)
-		tx.readSchema(db, purpose, headerLease)
+		validateSchemaReadPurpose(tx, db, purpose, headerLease, nil)
+		tx.readSchema(db, purpose, headerLease, nil)
 	} else {
-		validateSchemaReadPurpose(tx, db, purpose, headerLease)
+		validateSchemaReadPurpose(tx, db, purpose, headerLease, nil)
 	}
 	t.requireVisibleNativeIdentity(tx)
 	if t.RuntimeIdentity == "" {
@@ -689,7 +696,7 @@ func (tx *TxContext) writeSchema(db *database) {
 	if tx.coordinator != nil {
 		panic("logical schema changes must execute on the original transaction coordinator")
 	}
-	tx.readSchema(db, schemaReadDefinitions, nil)
+	tx.readSchema(db, schemaReadDefinitions, nil, nil)
 	scope := &tx.schemas
 	scope.mu.Lock()
 	defer scope.mu.Unlock()
@@ -761,6 +768,7 @@ func (tx *TxContext) writeSchema(db *database) {
 	write := &schemaLease{db: db, write: true, previousPending: db.schemaExportPending.Load()}
 	if lease != nil {
 		write.reader.Store(lease.reader.Swap(nil))
+		write.description.Store(lease.description.Load())
 	}
 	next[db] = write
 	scope.leases.Store(&next)
@@ -828,13 +836,16 @@ func (tx *TxContext) markExternalSchemaDirty(db *database) {
 	db.editCatalogLocked(tx, &rows, 1<<catalogDatabases, nil)
 }
 
-func (tx *TxContext) schemaWriters() []*database {
+// changedOnly retains the checkpoint/export selection. Known descriptive
+// completion also owns unchanged original write journals, including real DDL
+// no-ops captured before the table-local existence check.
+func (tx *TxContext) schemaWriters(changedOnly bool) []*database {
 	tx.schemas.mu.Lock()
 	defer tx.schemas.mu.Unlock()
 	var result []*database
 	if leases := tx.schemas.leases.Load(); leases != nil {
 		for db, lease := range *leases {
-			if lease.write && lease.dirty {
+			if lease.write && (!changedOnly || lease.dirty) {
 				result = append(result, db)
 			}
 		}
@@ -864,7 +875,7 @@ func (tx *TxContext) prepareSchemaCommit(finalization *nativeFinalization) {
 		add(shard.t)
 	}
 	tx.mu.Unlock()
-	for _, db := range tx.schemaWriters() {
+	for _, db := range tx.schemaWriters(true) {
 		if len(tables[db]) == 0 {
 			continue
 		}
@@ -885,7 +896,7 @@ func (tx *TxContext) exportCommittedSchemas() error {
 		}
 	}
 	tx.refreshSchemaMemory()
-	for _, db := range tx.schemaWriters() {
+	for _, db := range tx.schemaWriters(true) {
 		if err := persistenceCall(func() {
 			db.schemalock.Lock()
 			db.commitSchemaLocked(tx, true, false, db.schemalock.Unlock)
@@ -935,6 +946,9 @@ func (tx *TxContext) releaseSchemas() {
 	scope.mu.Lock()
 	defer scope.mu.Unlock()
 	for _, before := range scope.undo {
+		if p := before.descriptionPublication; p != nil {
+			p.owner.CompareAndSwap(tx.transactionState, nil)
+		}
 		if before.procedure != nil {
 			before.procedure.releaseSourceMemory(before.database)
 		}
@@ -1015,38 +1029,40 @@ func (tx *TxContext) prepareSchemaEngineChanges(finalization *nativeFinalization
 // Only declaration containers are captured. Data rows and native transaction
 // journals are never copied or replaced by schema rollback.
 type schemaProjection struct {
-	database             *database
-	revisionOnly         bool
-	revision             *string
-	procedureName        string
-	procedure            *ProcedureDescription
-	table                *table
-	created              bool
-	creationSource       *schemaCreationSource
-	dropped              bool
-	engine               bool
-	columnRetirement     bool
-	triggerUndoConsumed  bool
-	name                 string
-	columns              []*column
-	columnNames          *tableColumnNamesSnapshot
-	showColumns          *tableShowColumnsSnapshot
-	mutableColumnSources bool // frozen original header profile; never a permission
-	visibleName          *string
-	logicalIndexes       []logicalIndexDeclaration
-	checks               []*checkDeclaration
-	unique               []uniqueKey
-	foreign              []foreignKey
-	triggers             []TriggerDescription
-	retiredColumns       map[string]bool
-	collation            string
-	charset              string
-	comment              string
-	mode                 PersistencyMode
-	initializer          *scm.Scmer
-	allocatorBranch      *catalogAllocatorReset
-	shards               []schemaShardProjection
-	checkStates          map[*checkDeclaration]schemaCheckState
+	descriptionPrevious    *schemaDescriptionPublication
+	descriptionPublication *schemaDescriptionPublication
+	database               *database
+	revisionOnly           bool
+	revision               *string
+	procedureName          string
+	procedure              *ProcedureDescription
+	table                  *table
+	created                bool
+	creationSource         *schemaCreationSource
+	dropped                bool
+	engine                 bool
+	columnRetirement       bool
+	triggerUndoConsumed    bool
+	name                   string
+	columns                []*column
+	columnNames            *tableColumnNamesSnapshot
+	showColumns            *tableShowColumnsSnapshot
+	mutableColumnSources   bool // frozen original header profile; never a permission
+	visibleName            *string
+	logicalIndexes         []logicalIndexDeclaration
+	checks                 []*checkDeclaration
+	unique                 []uniqueKey
+	foreign                []foreignKey
+	triggers               []TriggerDescription
+	retiredColumns         map[string]bool
+	collation              string
+	charset                string
+	comment                string
+	mode                   PersistencyMode
+	initializer            *scm.Scmer
+	allocatorBranch        *catalogAllocatorReset
+	shards                 []schemaShardProjection
+	checkStates            map[*checkDeclaration]schemaCheckState
 }
 
 func (tx *TxContext) recordProcedure(db *database, name string) {
@@ -1330,6 +1346,7 @@ func (tx *TxContext) recordSchema(t *table, created bool, creationSource *schema
 		t.ensureSchemaTriggerSlotsLocked()
 		projection.triggers = schemaLogicalTriggers(t.Triggers)
 		retainSchemaTriggerDefinitions(t.schema, projection.triggers)
+		tx.captureSchemaDescription(&projection)
 	}
 	tx.schemas.mu.Lock()
 	if created {
@@ -1637,6 +1654,7 @@ func (tx *TxContext) restoreSchemas(boundary int) {
 				// publication; do not rebuild an unchanged semantic identity merely
 				// because this transaction temporarily published an FK amendment.
 				tx.publishRestoredSchemaMetadata(t, boundary+i)
+				tx.restoreSchemaDescription(before)
 				db.tables.Set(t.Name, t)
 			} else {
 				t.retired.Store(true)

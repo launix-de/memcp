@@ -205,12 +205,39 @@ test_cases:
       fixed: 8
       amount: 9
       unlimited: -1
+- name: Mixed-case COL_LENGTH uses the normal live database metadata policy
+  critical: true
+  max_time: 5
+  sql: SELECT COL_LENGTH(N'DBO.CATALOG_ITEMS',N'TITLE') AS title,COL_LENGTH(N'dbo.CATALOG_ITEMS',N'FIXED') AS fixed
+  expect:
+    rows: 1
+    data:
+    - title: 48
+      fixed: 8
+
 - name: Alias length metadata preserves native declarations
-  scm: "(begin\n  (define handle (table \"memcp-tests\" false \"catalog_items\" false nil))\n  (define before (show\
-    \ handle \"column\" \"title\" false))\n  (define length (tsql_column_length \"memcp-tests\" (sql_policy\
-    \ \"root\") \"dbo.catalog_items\" \"title\"))\n  (define after (show handle \"column\" \"title\" false))\n\
-    \  (list length (before \"Dimensions\")\n    (equal? (before \"RawType\") \"[memcp-tests].[dbo].[catalog_text]\"\
-    )\n    (expression_equal? before after)))"
+  scm: |
+    (begin
+      (define owning_session (newsession))
+      (owning_session "username" "root")
+      (owning_session "schema" "memcp-tests")
+      (tx_begin_acid owning_session)
+      (define original (owning_session "__memcp_tx"))
+      (try (lambda () (begin
+        (if (nil? original) (error "native BEGIN did not retain its actual original transaction") true)
+        (define result
+          (begin
+            (define handle (table "memcp-tests" false "catalog_items" false original))
+            (define before (show handle "column" "title" false))
+            (define length (tsql_column_length "memcp-tests" (sql_policy "root") "dbo.catalog_items" "title" original))
+            (define after (show handle "column" "title" false))
+            (list length (before "Dimensions")
+              (equal? (before "RawType") "[memcp-tests].[dbo].[catalog_text]")
+              (expression_equal? before after)))
+        )
+        (tx_rollback owning_session)
+        result))
+        (lambda (failure) (begin (tx_rollback owning_session) (error failure)))))
   expect:
     result:
     - 48
@@ -223,8 +250,21 @@ test_cases:
     data:
     - size: 2
 - name: Alias metadata length honors the consuming relation policy
-  scm: (tsql_column_length "memcp-tests" (lambda (_database _relation _write) (error "length access denied"))
-    "dbo.catalog_items" "title")
+  scm: |
+    (begin
+      (define owning_session (newsession))
+      (owning_session "username" "root")
+      (owning_session "schema" "memcp-tests")
+      (tx_begin_acid owning_session)
+      (define original (owning_session "__memcp_tx"))
+      (try (lambda () (begin
+        (if (nil? original) (error "native BEGIN did not retain its actual original transaction") true)
+        (define result
+          (tsql_column_length "memcp-tests" (lambda (_database _relation _write) (error "length access denied")) "dbo.catalog_items" "title" original)
+        )
+        (tx_rollback owning_session)
+        result))
+        (lambda (failure) (begin (tx_rollback owning_session) (error failure)))))
   expect:
     error: true
     contains: length access denied
@@ -949,5 +989,6 @@ test_cases:
       (drop_sql_type_alias "memcp-tests" "ddl_lifecycle_alias" true nil (newsession))
       (if (equal? outcome true) true (error (car outcome))))
   expect: {result: true}
+
 
 cleanup: []

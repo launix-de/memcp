@@ -960,7 +960,7 @@ func (db *database) dropTrigger(tx *TxContext, name string) bool {
 		return result
 	}
 	// Accepted read admission resolves an endpoint, not writer authority.
-	tx.readSchema(db, schemaReadDefinitions, nil)
+	tx.readSchema(db, schemaReadDefinitions, nil, nil)
 	db.GetRead(tx).Release()
 	db.schemalock.RLock()
 	tables := db.tables.GetAll()

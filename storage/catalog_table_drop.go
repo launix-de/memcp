@@ -134,7 +134,7 @@ func (t *table) requireCatalogDataVisibility(tx *TxContext) {
 }
 
 func (tx *TxContext) dropCatalogTable(db *database, name string, ifexists bool) bool {
-	tx.readSchema(db, schemaReadDefinitions, nil)
+	tx.readSchema(db, schemaReadDefinitions, nil, nil)
 	if db.GetTableForTx(name, false, tx) == nil {
 		if ifexists {
 			return false

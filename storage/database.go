@@ -1444,7 +1444,35 @@ func (db *database) publishTableNamesLocked(aliasViews ...map[string]map[*table]
 			exactTarget[name] = t
 		}
 	}
-	db.legacyCatalog.Store(&catalogSnapshot{version: db.catalogVersion, folded: names, pending: pending, exact: exact, names: visible, pendingExact: pendingExact, pendingNames: aliases})
+	for {
+		previous := db.legacyCatalog.Load()
+		var predecessor *schemaDescriptionDirectory
+		if previous != nil {
+			predecessor = previous.descriptions.Load()
+		}
+		directory := db.acceptedDescriptionNamespace(predecessor, db.tables.GetAll(), nil)
+		// Preserve every original native map and parent-identity contract.
+		// Only this genuine namespace publisher installs a new parent.
+		view := &catalogSnapshot{version: db.catalogVersion, folded: names, pending: pending, exact: exact, names: visible, pendingExact: pendingExact, pendingNames: aliases}
+		view.descriptions.Store(directory)
+		if !db.legacyCatalog.CompareAndSwap(previous, view) {
+			continue
+		}
+		if previous != nil && previous.descriptions.Load() != predecessor {
+			// A header can have completed against the old parent between our
+			// initial sample and parent CAS. Recompute the WHOLE data-only cut;
+			// accepting a multi-table original never becomes per-table stores.
+			// Concurrent new-parent header CAS makes this retry its actual input.
+			for {
+				current := view.descriptions.Load()
+				next := db.acceptedDescriptionNamespace(current, db.tables.GetAll(), nil)
+				if view.descriptions.CompareAndSwap(current, next) {
+					break
+				}
+			}
+		}
+		break
+	}
 	db.foldedTableNames.Store(&names)
 	db.exactTableNames.Store(&exact)
 	db.tableIdentities.Store(&identities)
@@ -3119,7 +3147,7 @@ func CreateTable(tx *TxContext, schema, name string, pm PersistencyMode, ifnotex
 		return relation, created
 	}
 	if !physical {
-		tx.readSchema(db, schemaReadDefinitions, nil)
+		tx.readSchema(db, schemaReadDefinitions, nil, nil)
 	} else {
 		db.GetRead(tx).Release()
 	}
@@ -3153,13 +3181,10 @@ func CreateTable(tx *TxContext, schema, name string, pm PersistencyMode, ifnotex
 		panic("runtime cache database was replaced before publication")
 	}
 	db.schemalock.Lock()
-	t, created := db.createTableLocked(name, pm, ifnotexists)
+	t, created := db.createTableLocked(tx, creationSource, name, pm, ifnotexists)
 	if !created {
 		db.schemalock.Unlock()
 		return t, false
-	}
-	if !physical {
-		tx.recordSchema(t, true, creationSource)
 	}
 	mode := t.schemaSaveMode()
 	if t.isEphemeralQueryTable() {
@@ -3178,7 +3203,7 @@ func CreateTable(tx *TxContext, schema, name string, pm PersistencyMode, ifnotex
 
 // createTableLocked mutates db.tables while db.schemalock is held but does
 // not persist schema.json yet. Callers must follow up with saveLockedAndUnlock.
-func (db *database) createTableLocked(name string, pm PersistencyMode, ifnotexists bool) (*table, bool) {
+func (db *database) createTableLocked(tx *TxContext, creationSource *schemaCreationSource, name string, pm PersistencyMode, ifnotexists bool) (*table, bool) {
 	t := db.tables.Get(name)
 	if t != nil {
 		if ifnotexists {
@@ -3191,6 +3216,12 @@ func (db *database) createTableLocked(name string, pm PersistencyMode, ifnotexis
 	if t.isEphemeralQueryTable() {
 		t.RuntimeOnly = true
 		t.runtimeCacheDatabase, t.runtimeCacheIncarnation = db, db.incarnationID()
+	}
+	if !t.RuntimeOnly {
+		if tx == nil || creationSource == nil {
+			panic("table CREATE requires its prepared original source")
+		}
+		tx.recordSchema(t, true, creationSource)
 	}
 	if existing := db.tables.Set(name, t); existing != nil {
 		panic("Table " + name + " already exists")
@@ -3732,7 +3763,7 @@ func dropTableDeclaration(tx *TxContext, db *database, schema, name string, ifex
 		intent.refusePending(tx)
 	}
 	if tx != nil {
-		tx.readSchema(db, schemaReadDefinitions, nil)
+		tx.readSchema(db, schemaReadDefinitions, nil, nil)
 	}
 	target := db.GetTableForTx(name, false, tx)
 	if target == nil {

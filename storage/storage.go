@@ -1122,7 +1122,7 @@ func Init(en scm.Env) {
 			if cache := db.sharedRuntimeCache(a[2], tx); cache != nil {
 				return NewTableScmer(cache)
 			}
-			tx.readSchema(db, schemaReadDefinitions, nil)
+			tx.readSchema(db, schemaReadDefinitions, nil, nil)
 			db.GetRead(tx)
 			var t *table
 			if a[2].IsSlice() {
@@ -1185,7 +1185,7 @@ func Init(en scm.Env) {
 		Name: "schema_read",
 		Fn: func(a ...scm.Scmer) scm.Scmer {
 			tx := scmerToTxContext(a[0])
-			tx.readSchema(GetDatabase(scm.String(a[1])), schemaReadDefinitions, nil)
+			tx.readSchema(GetDatabase(scm.String(a[1])), schemaReadDefinitions, nil, nil)
 			return scm.NewBool(true)
 		},
 		Type: &scm.TypeDescriptor{Kind: "func", Description: "retain the database definitions for the original transaction", HasSideEffects: true,
@@ -1215,6 +1215,43 @@ func Init(en scm.Env) {
 		Type: &scm.TypeDescriptor{Kind: "func", Description: "retain definition publication for a frontend declaration update", HasSideEffects: true,
 			Params: []*scm.TypeDescriptor{{Kind: "any", Label: "transaction"}, {Kind: "string", Label: "database"}}, Return: &scm.TypeDescriptor{Kind: "bool"}},
 	})
+	scm.Declare(&en, &scm.Declaration{
+		Name: "describe_table",
+		Fn: func(a ...scm.Scmer) scm.Scmer {
+			if len(a) != 4 || !a[1].IsString() || !a[3].IsBool() {
+				panic("describe_table requires original transaction, database, actual input and name case")
+			}
+			input := DescribeTable(scmerToTxContext(a[0]), a[1].String(), a[2], a[3].Bool())
+			if input == nil {
+				return scm.NewNil()
+			}
+			return scm.NewAny(input)
+		},
+		Type: &scm.TypeDescriptor{Kind: "func", Description: "effectful native descriptive-input construction: admit the actual original input and capture immutable name/header data; never a row/table/source grant", HasSideEffects: true,
+			Params: []*scm.TypeDescriptor{{Kind: "any", Label: "transaction"}, {Kind: "string", Label: "database"}, {Kind: "any", Label: "public name or already owned native table"}, {Kind: "bool", Label: "ignore table case"}}, Return: &scm.TypeDescriptor{Kind: "any"}},
+	})
+	scm.Declare(&en, &scm.Declaration{
+		Name: "describe_column",
+		Fn: func(a ...scm.Scmer) scm.Scmer {
+			if len(a) != 3 || !a[1].IsString() || !a[2].IsBool() {
+				panic("describe_column requires captured descriptive data, column and column case")
+			}
+			if a[0].IsNil() {
+				return scm.NewNil()
+			}
+			if a[0].GetTag() != schemaDescriptionInputTag {
+				panic("describe_column requires an actual descriptive data input")
+			}
+			input, ok := a[0].Any().(*schemaTableDescriptionInput)
+			if !ok || input == nil {
+				panic("describe_column requires an actual descriptive data input")
+			}
+			return DescribeColumn(input, a[1].String(), a[2].Bool())
+		},
+		Type: &scm.TypeDescriptor{Kind: "func", Description: "pure O(1) lookup in already captured immutable descriptive data; no DB/Tx lookup, admission, locks, loading or accounting",
+			Params: []*scm.TypeDescriptor{{Kind: "any", Label: "captured descriptive data"}, {Kind: "string", Label: "column"}, {Kind: "bool", Label: "ignore column case"}}, Return: &scm.TypeDescriptor{Kind: "list|nil"}},
+	})
+
 	scm.Declare(&en, &scm.Declaration{
 		Name: "schema_identity",
 		Fn: func(a ...scm.Scmer) scm.Scmer {
@@ -5115,7 +5152,7 @@ func (db *database) PrintMemUsage() string {
 			units.BytesSize(float64(snapshot.total()))))
 		total.add(snapshot)
 	}
-	databaseMetadata := db.metadataMemoryBytes.Load()
+	databaseMetadata := db.metadataMemoryBytes.Load() + uint64(db.schemaDescriptionDirectoryMemory())
 	total.metadata += uint(databaseMetadata)
 	b.WriteString(fmt.Sprintf("Database metadata bytes = %d\n", databaseMetadata))
 	b.WriteString(fmt.Sprintf("\ntotal owner payload estimate = %s\n", units.BytesSize(float64(total.total()))))

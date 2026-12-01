@@ -92,7 +92,7 @@ func TestInitializedColumnAcceptedCommitReopensSameGeneration(t *testing.T) {
 	}
 	read := statementAdmissionTransaction(false)
 	defer rollbackStatementAdmissionTransaction(read)
-	read.readSchema(restored.schema, schemaReadDefinitions, nil)
+	read.readSchema(restored.schema, schemaReadDefinitions, nil, nil)
 	if got := schemaIdentity(read, restored.schema.Name); !got.IsString() || got.String() != epoch {
 		t.Fatal("pure retained-reader identity changed after reopen")
 	}

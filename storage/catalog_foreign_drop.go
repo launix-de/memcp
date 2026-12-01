@@ -28,7 +28,7 @@ type catalogForeignDropAmendment struct {
 }
 
 func (tx *TxContext) dropCatalogForeign(child *table, name string) bool {
-	tx.readSchema(child.schema, schemaReadDefinitions, nil)
+	tx.readSchema(child.schema, schemaReadDefinitions, nil, nil)
 	var selected *foreignKey
 	for _, fk := range child.Foreign {
 		if fk.Tbl1 == child.Name && strings.EqualFold(fk.Id, name) {
