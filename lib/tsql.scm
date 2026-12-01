@@ -2201,8 +2201,11 @@ a fabricated schema/module owner or a server administration grant. */
 		(define existing (cadr binding))
 		(if replace (begin
 			(tsql_require_permission (tsql_session_actor session) owner "ALTER")
-			(if (and existing (not (equal? (tsql_source_module_kind (existing "language")) "P")))
-				(error "a different source object kind already owns this name: " name) true)) true)
+			/* An absent predecessor is valid for CREATE OR ALTER. SQL AND with
+			NULL evaluates its other operand, so guard this declaration call explicitly. */
+			(if (nil? existing) true
+				(if (equal? (tsql_source_module_kind (existing "language")) "P") true
+					(error "a different source object kind already owns this name: " name)))) true)
 		(tsql_publish_module_definition tx owner name (tsql_procedure_language session) source
 			(tsql_procedure_declare_context parameters owner session) replace must_exist binding)
 		0)))))
