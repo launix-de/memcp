@@ -1159,8 +1159,13 @@ func (s *StorageString) finish() {
 		s.reverseMap = nil
 		s.values.finish()
 	}
-	s.starts.finish()
-	s.lens.finish()
+	// Raw-to-concat conversion replaces starts and clears lens below. Their
+	// standalone readers would be discarded before this private generation
+	// publishes; keep the original finish order for every other layout.
+	if s.format != FormatRaw || s.textBuffer != nil {
+		s.starts.finish()
+		s.lens.finish()
+	}
 	s.CompressDictionary()
 	s.storageJITFunctions.finish(s)
 }
