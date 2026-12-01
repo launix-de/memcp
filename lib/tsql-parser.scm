@@ -247,7 +247,15 @@ Consume it maximally: 12ELSE is not the integer 12 followed by ELSE. */
 		The shared scalar equality considers these equal to Boolean values. */
 		(list (quote sql_type_expr) number
 			(if integer (if (and (>= number -2147483648) (<= number 2147483647)) "INT" "BIGINT")
-				(if (regexp_test value "[eE]") "FLOAT" "DECIMAL")) nil))))
+				(if (regexp_test value "[eE]") "FLOAT" (begin
+					/* Literal syntax owns precision/scale before the ordinary
+					carrier can lose leading/trailing zeros. No value conversion.
+					Leave the pre-existing >38-digit unknown profile unchanged. */
+					(define parts (split value "."))
+					(define integral (regexp_replace (car parts) "^-?0*" ""))
+					(define scale (strlen (cadr parts)))
+					(define precision (max 1 (+ (strlen integral) scale)))
+					(if (<= precision 38) (list "DECIMAL" (list precision scale)) "DECIMAL")))) nil))))
 /* Regular identifiers use the Unicode identifier categories observed by
 SQL Server: letters/Nl initially, then decimal digits, Mn/Mc/Pc/Cf as well.
 The runtime's Unicode version supplies categories; this does not freeze its
