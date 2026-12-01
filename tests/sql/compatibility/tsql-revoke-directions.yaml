@@ -12,16 +12,16 @@ setup:
 cleanup:
 - sql: DROP TABLE IF EXISTS revoke_direction_marker
 test_cases:
-- name: Security request is explicitly unsupported (original 1, request 1)
+- name: A missing EXECUTE target is refused for TO PUBLIC
   sql: REVOKE EXECUTE ON [dbo].[absent_revoke_target] TO [public]
   expect:
     error: true
-    contains: not supported
-- name: Security request is explicitly unsupported (original 2, request 1)
+    contains: target is missing
+- name: A missing EXECUTE target is refused for FROM PUBLIC
   sql: REVOKE EXECUTE ON OBJECT::[dbo].[absent_revoke_target] FROM [public]
   expect:
     error: true
-    contains: not supported
+    contains: target is missing
 - name: Security request is explicitly unsupported (original 3, request 1)
   sql: REVOKE SELECT(id),UPDATE(value) ON dbo.absent_revoke_target TO absent_revoke_principal
   expect:
@@ -65,7 +65,7 @@ test_cases:
         TO public
       expect:
         error: true
-        contains: not supported
+        contains: [target is missing]
     - connection: owner
       sql: SELECT value,@@TRANCOUNT AS depth FROM revoke_direction_marker WHERE id=1
       expect:

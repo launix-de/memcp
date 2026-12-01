@@ -73,7 +73,7 @@ syntax conversion is caught; metadata/native failures retain their own cause. */
 	(lambda (name) (if (nil? name) nil
 		(try (lambda () (nth (parse_name (concat "__permission_db.__permission_owner." name)) 2))
 			(lambda (_invalid_address) nil))))) tsql_object_name_parts)))
-(define tsql_has_perms_value (close_procedure ((lambda (vocabulary permission parse_name single_name qualifier native_relation view_name module_definition module_kind system_procedure catalog_declarations legacy_name?)
+(define tsql_has_perms_value (close_procedure ((lambda (vocabulary permission parse_name single_name qualifier native_relation view_name module_definition module_kind system_procedure catalog_declarations legacy_name? authority)
 	(lambda (context arguments actor tx options) (begin
 		(define name (nth arguments 0))
 		(define class (if (nil? (nth arguments 1)) nil (toUpper (regexp_replace (nth arguments 1) " +$" ""))))
@@ -100,7 +100,10 @@ syntax conversion is caught; metadata/native failures retain their own cause. */
 			(equal? class "DATABASE") (begin
 				(define target (if (nil? name) context (single_name name)))
 				(define database (if target (database_name (qualifier target context options) true) nil))
-				(if database (if (permission actor database (if (equal? requested "CREATE DATABASE") "NATIVE ADMIN" "DATABASE ACCESS")) 1 0) 0))
+				(if database
+					(if (equal? requested "CREATE DATABASE")
+						(if (permission actor database "NATIVE ADMIN") 1 0)
+						(if (authority actor database nil requested tx) 1 0)) 0))
 			(nil? name) nil
 			(equal? class "SCHEMA")
 			(if (and (has? '("dbo" "sys" "information_schema") (toLower (coalesceNil (single_name name) "")))
@@ -122,6 +125,8 @@ syntax conversion is caught; metadata/native failures retain their own cause. */
 						(find catalog_declarations (lambda (entry) (equal?? (car entry) object)) nil) nil))
 					(define kind (if native "U" view "V" module (module_kind (module "language"))
 						builtin (cadr builtin) catalog "V" nil))
+					(define effective (lambda (action)
+						(if (authority actor database nil action tx) 1 0)))
 					(if (nil? kind) 0
 						(if builtin (not (permission actor database (nth builtin 3))) false) 0
 						column? (begin
@@ -133,14 +138,15 @@ syntax conversion is caught; metadata/native failures retain their own cause. */
 						(permission actor database "NATIVE ADMIN") 1
 						(or (equal? requested "ANY") (has? '("ALTER" "CONTROL" "TAKE OWNERSHIP" "VIEW DEFINITION") requested)) 1
 						(has? '("U" "V" "TF" "IF" "FT") kind)
-						(if (has? '("SELECT" "INSERT" "UPDATE" "DELETE" "REFERENCES" "UNMASK" "VIEW CHANGE TRACKING") requested) 1 0)
-						(has? '("FN" "FS") kind) (if (has? '("EXECUTE" "REFERENCES") requested) 1 0)
-						(has? '("P" "PC" "X" "RF") kind) (if (equal? requested "EXECUTE") 1 0)
+						(if (has? '("SELECT" "INSERT" "UPDATE" "DELETE" "REFERENCES" "UNMASK" "VIEW CHANGE TRACKING") requested) (effective requested) 0)
+						(has? '("FN" "FS") kind) (if (has? '("EXECUTE" "REFERENCES") requested) (effective requested) 0)
+						(has? '("P" "PC" "X" "RF") kind) (if (equal? requested "EXECUTE") (effective requested) 0)
 						0))))))))
 	tsql_named_permission_vocabulary tsql_permission? tsql_object_name_parts tsql_permission_single_name
 	tsql_qualifier_database tsql_native_relation_handle tsql_view_name tsql_catalog_module_definition
 	tsql_source_module_kind tsql_system_procedure_declaration
-	tsql_virtual_catalog_declarations tsql_legacy_catalog_name?)))
+	tsql_virtual_catalog_declarations tsql_legacy_catalog_name?
+	sql_authority?)))
 /* Fresh invocation belongs to this authoritative metadata producer. Repeated
 arguments do not freeze grants, account incarnations or current declarations.
 Only actual scalar names/actor/native tx enter its result formula. */

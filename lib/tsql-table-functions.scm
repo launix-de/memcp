@@ -104,11 +104,12 @@ iteration markers and opaque callable/source values are not literal inputs. */
 			(error "function DDL is unsupported inside a native mutation") true)
 		(define database (session "schema"))
 		(tsql_require_database_access (tsql_session_actor session) database)
-		(define existing (tsql_require_function_name database name "TF" replace tx))
+		(define binding (tsql_require_function_name database name "TF" replace tx))
+		(define existing (cadr binding))
 		(define declaration (tsql_relational_table_declaration database return_name columns nil))
-		(createprocedure database (toLower name)
+		(tsql_publish_module_definition tx database name
 			(tsql_source_language "tsql-table-function" session)
-			source (list parameters return_name (nth declaration 2) (nth declaration 3)) replace tx (or must_exist (not (nil? existing))))
+			source (list parameters return_name (nth declaration 2) (nth declaration 3)) replace (or must_exist (not (nil? existing))) binding)
 		0)))))
 
 /* Inline functions retain a logical query, not an invocation return table.
@@ -174,11 +175,11 @@ source alias cannot capture an argument owned by the caller's APPLY scope. */
 It never asks procedure() to instantiate an executable source snapshot. */
 (define tsql_inline_table_function_declaration_call (lambda (database name definition arguments alias policy planning tx) (begin
 	(if policy (policy database name false) (error "table function requires an authorized SQL plan"))
-	(define parameters (car (definition "parameters")))
+	(define parameters (car (tsql_module_parameters (definition "parameters"))))
 	(if (equal? (count arguments) (count parameters)) true (error "wrong number of table function arguments"))
 	(sql_guard_schema_definition database tx planning)
 	(define settings (tsql_source_language_settings (definition "language")))
-	(define context (list "schema" database "name" (toLower name) "parameters" (definition "parameters")
+	(define context (list "schema" database "name" (toLower name) "parameters" (tsql_module_parameters (definition "parameters"))
 		"__tsql_ansi_nulls" (cadr settings)))
 	(tsql_inline_table_function_expand
 		(tsql_inline_table_function_recipe (definition "source") context (car settings))
@@ -189,10 +190,11 @@ It never asks procedure() to instantiate an executable source snapshot. */
 			(error "function DDL is unsupported inside a native mutation") true)
 		(define database (session "schema"))
 		(tsql_require_database_access (tsql_session_actor session) database)
-		(define existing (tsql_require_function_name database name "IF" replace tx))
-		(createprocedure database (toLower name)
+		(define binding (tsql_require_function_name database name "IF" replace tx))
+		(define existing (cadr binding))
+		(tsql_publish_module_definition tx database name
 			(tsql_source_language "tsql-inline-table-function" session)
-			source (list parameters) replace tx (or must_exist (not (nil? existing))))
+			source (list parameters) replace (or must_exist (not (nil? existing))) binding)
 		0)))))
 
 (define tsql_table_function_call (lambda (database name arguments alias policy planning tx) (begin
@@ -204,7 +206,7 @@ It never asks procedure() to instantiate an executable source snapshot. */
 	(if (tsql_table_function_language? (definition "language")) true
 		(error "object is not a table-valued function: " name))
 	(sql_guard_schema_definition database tx planning)
-	(define parameters (car (definition "parameters")))
+	(define parameters (car (tsql_module_parameters (definition "parameters"))))
 	(if (equal? (count arguments) (count parameters)) true (error "wrong number of table function arguments"))
 	(define values (mapIndex arguments (lambda (index argument) (match argument
 		'("scalar-parameter-default") (begin

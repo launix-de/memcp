@@ -1,10 +1,8 @@
 # Copyright (C) 2026 Carl-Philip Hänsch
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Native database authority is unchanged. Unsupported TSQL security changes
-# fail explicitly; independent state and identity checks remain authoritative.
 metadata:
   version: '1.0'
-  description: Unsupported TSQL security changes preserve native database membership
+  description: Real supported PUBLIC declarations and truthful unsupported requests preserve independent native authority
   syntax: tsql
   requires_tds: true
   isolated: true
@@ -33,18 +31,112 @@ cleanup:
 - sql: DROP VIEW IF EXISTS permission_denied
 - sql: DROP DATABASE IF EXISTS permission_server_probe
 test_cases:
-- name: Security request is explicitly unsupported (original 1, request 1)
-  sql: GRANT ALL TO public
-  expect:
-    error: true
-    contains: not supported
+- name: Native administrator grants actual database ALL PUBLIC declarations
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: GRANT ALL TO public
+      expect:
+        affected_rows: 0
+    - connection: owner
+      sql: SELECT class,class_desc,major_id,minor_id,grantee_principal_id,grantor_principal_id,[type],permission_name,state,state_desc
+        FROM sys.database_permissions WHERE class=0 AND grantee_principal_id=0 ORDER BY permission_name
+      expect:
+        rows: 8
+        data:
+        - class: 0
+          class_desc: DATABASE
+          major_id: 0
+          minor_id: 0
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          type: BADB
+          permission_name: BACKUP DATABASE
+          state: G
+          state_desc: GRANT
+        - class: 0
+          class_desc: DATABASE
+          major_id: 0
+          minor_id: 0
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          type: BALO
+          permission_name: BACKUP LOG
+          state: G
+          state_desc: GRANT
+        - class: 0
+          class_desc: DATABASE
+          major_id: 0
+          minor_id: 0
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          type: CRDF
+          permission_name: CREATE DEFAULT
+          state: G
+          state_desc: GRANT
+        - class: 0
+          class_desc: DATABASE
+          major_id: 0
+          minor_id: 0
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          type: CRFN
+          permission_name: CREATE FUNCTION
+          state: G
+          state_desc: GRANT
+        - class: 0
+          class_desc: DATABASE
+          major_id: 0
+          minor_id: 0
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          type: CRPR
+          permission_name: CREATE PROCEDURE
+          state: G
+          state_desc: GRANT
+        - class: 0
+          class_desc: DATABASE
+          major_id: 0
+          minor_id: 0
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          type: CRRU
+          permission_name: CREATE RULE
+          state: G
+          state_desc: GRANT
+        - class: 0
+          class_desc: DATABASE
+          major_id: 0
+          minor_id: 0
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          type: CRTB
+          permission_name: CREATE TABLE
+          state: G
+          state_desc: GRANT
+        - class: 0
+          class_desc: DATABASE
+          major_id: 0
+          minor_id: 0
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          type: CRVW
+          permission_name: CREATE VIEW
+          state: G
+          state_desc: GRANT
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+  description: The original required command succeeds and exposes its actual eight SQL Server permission rows; a real rollback
+    bounds fixture state.
 - name: Unknown action names never acquire authority from owner or administrator status
-  scm: (and (tsql_permission? "permission_creator" "memcp-tests" "HOST EXECUTE") (not (tsql_permission?
-    "permission_creator" "memcp-tests" "NATIVE ADMIN")))
+  scm: (and (tsql_permission? "permission_creator" "memcp-tests" "HOST EXECUTE") (not (tsql_permission? "permission_creator"
+    "memcp-tests" "NATIVE ADMIN")))
   expect:
     result: true
-  description: 'Historical case ID retained: native database membership grants all database actions; compatibility
-    requests do not change authority.'
+  description: 'Historical case ID retained: native database membership grants all database actions; compatibility requests
+    do not change authority.'
 - name: PUBLIC ALL does not imply CONNECT
   sql: SELECT 1 AS value
   expect:
@@ -52,8 +144,8 @@ test_cases:
     contains: access denied
   username: permission_outsider
   password: pw
-  description: 'Historical case ID retained: native database membership grants all database actions; compatibility
-    requests do not change authority.'
+  description: 'Historical case ID retained: native database membership grants all database actions; compatibility requests
+    do not change authority.'
 - name: Security request is explicitly unsupported (original 4, request 1)
   sql: GRANT CONNECT TO permission_creator
   expect:
@@ -69,7 +161,9 @@ test_cases:
   password: pw
 - name: ALL creation permission uses native CREATE TABLE
   sql: CREATE TABLE permission_created(id INT)
-  expect: {rows: 0, result_not_contains: '"affected_rows"'}
+  expect:
+    rows: 0
+    result_not_contains: '"affected_rows"'
   username: permission_creator
   password: pw
 - name: Native database membership admits SELECT on existing rows
@@ -81,69 +175,77 @@ test_cases:
       amount: 5
   username: permission_creator
   password: pw
-  description: 'Historical case ID retained: native database membership grants all database actions; compatibility
-    requests do not change authority.'
+  description: 'Historical case ID retained: native database membership grants all database actions; compatibility requests
+    do not change authority.'
 - name: Native database membership admits INSERT
   sql: INSERT permission_rows VALUES(3,9)
   expect:
     affected_rows: 1
   username: permission_creator
   password: pw
-  description: 'Historical case ID retained: native database membership grants all database actions; compatibility
-    requests do not change authority.'
+  description: 'Historical case ID retained: native database membership grants all database actions; compatibility requests
+    do not change authority.'
 - name: Native database membership admits UPDATE
   sql: UPDATE permission_rows SET amount=10 WHERE id=3
   expect:
     affected_rows: 1
   username: permission_creator
   password: pw
-  description: 'Historical case ID retained: native database membership grants all database actions; compatibility
-    requests do not change authority.'
+  description: 'Historical case ID retained: native database membership grants all database actions; compatibility requests
+    do not change authority.'
 - name: Native database membership admits DELETE
   sql: DELETE FROM permission_rows WHERE id=3
   expect:
     affected_rows: 1
   username: permission_creator
   password: pw
-  description: 'Historical case ID retained: native database membership grants all database actions; compatibility
-    requests do not change authority.'
+  description: 'Historical case ID retained: native database membership grants all database actions; compatibility requests
+    do not change authority.'
 - name: Native database membership admits existing object alteration
   sql: ALTER TABLE permission_rows ADD extra INT
   expect:
     affected_rows: 0
   username: permission_creator
   password: pw
-  description: 'Historical case ID retained: native database membership grants all database actions; compatibility
-    requests do not change authority.'
+  description: 'Historical case ID retained: native database membership grants all database actions; compatibility requests
+    do not change authority.'
 - name: Native database membership admits existing object drop
   sql: DROP TABLE permission_created; CREATE TABLE permission_created(id INT)
-  expect: {rows: 0, result_not_contains: '"affected_rows"'}
+  expect:
+    rows: 0
+    result_not_contains: '"affected_rows"'
   username: permission_creator
   password: pw
-  description: 'Historical case ID retained: native database membership grants all database actions; compatibility
-    requests do not change authority.'
+  description: 'Historical case ID retained: native database membership grants all database actions; compatibility requests
+    do not change authority.'
 - name: Unsupported TRUNCATE remains refused for a native database member
-  # Unsupported TRUNCATE preserves rows. Real DELETE proves the native member's
-  # database-wide mutation access; ignored ALL adds nothing.
   setup:
   - sql: CREATE TABLE permission_truncate_probe(id INT PRIMARY KEY)
   - sql: INSERT permission_truncate_probe VALUES(1),(2)
   username: permission_creator
   password: pw
   sql: TRUNCATE TABLE permission_truncate_probe
-  expect: {error: true, contains: 'TRUNCATE TABLE is not supported'}
+  expect:
+    error: true
+    contains: TRUNCATE TABLE is not supported
 - name: Unsupported member truncation preserves both rows
   username: permission_creator
   password: pw
   sql: SELECT COUNT(*) AS n FROM permission_truncate_probe
-  expect: {rows: 1, data: [{n: 2}]}
+  expect:
+    rows: 1
+    data:
+    - n: 2
 - name: Native member can delete rows after unsupported truncation
   cleanup:
   - sql: DROP TABLE IF EXISTS permission_truncate_probe
   username: permission_creator
   password: pw
   sql: DELETE FROM permission_truncate_probe; SELECT COUNT(*) AS n FROM permission_truncate_probe
-  expect: {rows: 1, data: [{n: 0}]}
+  expect:
+    rows: 1
+    data:
+    - n: 0
 - name: Native database membership does not authorize server database creation
   sql: CREATE DATABASE permission_server_probe
   expect:
@@ -196,8 +298,8 @@ test_cases:
     affected_rows: 1
   username: permission_creator
   password: pw
-  description: 'Historical case ID retained: native database membership grants all database actions; compatibility
-    requests do not change authority.'
+  description: 'Historical case ID retained: native database membership grants all database actions; compatibility requests
+    do not change authority.'
 - name: Warm the current source plan before the refused SQL revoke
   username: permission_creator
   password: pw
@@ -229,8 +331,8 @@ test_cases:
   username: permission_creator
   password: pw
   session_id: permission-cache-probe
-  description: 'Historical case ID retained: native database membership grants all database actions; compatibility
-    requests do not change authority.'
+  description: 'Historical case ID retained: native database membership grants all database actions; compatibility requests
+    do not change authority.'
 - scm: (eval (parse_sql "memcp-tests" "REVOKE ALL ON `memcp-tests`.* FROM permission_creator" nil))
   name: Revoke actual native authority after warming the source
 - name: Native revocation rejects a warm cached SELECT
@@ -252,7 +354,9 @@ test_cases:
     do not change authority.'
 - name: Native database membership admits the common view definition
   sql: CREATE VIEW permission_literal_view AS SELECT 9 AS value
-  expect: {rows: 0, result_not_contains: '"affected_rows"'}
+  expect:
+    rows: 0
+    result_not_contains: '"affected_rows"'
   username: permission_creator
   password: pw
 - name: ALL does not allow a created view to be read without SELECT
@@ -262,11 +366,13 @@ test_cases:
     - value: 9
   username: permission_creator
   password: pw
-  description: 'Historical case ID retained: native database membership grants all database actions; compatibility
-    requests do not change authority.'
+  description: 'Historical case ID retained: native database membership grants all database actions; compatibility requests
+    do not change authority.'
 - name: Native database membership admits procedure definition without retaining creator privileges
   sql: CREATE PROCEDURE permission_literal_procedure AS SELECT 9 AS value
-  expect: {rows: 0, result_not_contains: '"affected_rows"'}
+  expect:
+    rows: 0
+    result_not_contains: '"affected_rows"'
   username: permission_creator
   password: pw
 - name: ALL does not imply procedure execution
@@ -276,47 +382,49 @@ test_cases:
     - value: 9
   username: permission_creator
   password: pw
-  description: 'Historical case ID retained: native database membership grants all database actions; compatibility
-    requests do not change authority.'
+  description: 'Historical case ID retained: native database membership grants all database actions; compatibility requests
+    do not change authority.'
 - name: ALL does not imply alias type creation
   sql: CREATE TYPE permission_denied_type FROM INT
   expect:
     affected_rows: 0
   username: permission_creator
   password: pw
-  description: 'Historical case ID retained: native database membership grants all database actions; compatibility
-    requests do not change authority.'
+  description: 'Historical case ID retained: native database membership grants all database actions; compatibility requests
+    do not change authority.'
 - name: ALL does not imply index creation
   sql: CREATE INDEX permission_denied_index ON permission_rows(amount)
   expect:
     affected_rows: 0
   username: permission_creator
   password: pw
-  description: 'Historical case ID retained: native database membership grants all database actions; compatibility
-    requests do not change authority.'
+  description: 'Historical case ID retained: native database membership grants all database actions; compatibility requests
+    do not change authority.'
 - name: ALL does not imply index maintenance
   sql: ALTER INDEX ALL ON permission_rows REBUILD
   expect:
     affected_rows: 0
   username: permission_creator
   password: pw
-  description: 'Historical case ID retained: native database membership grants all database actions; compatibility
-    requests do not change authority.'
+  description: 'Historical case ID retained: native database membership grants all database actions; compatibility requests
+    do not change authority.'
 - name: ALL does not imply identity override
   expect:
     result: true
   username: permission_creator
   password: pw
   scm: (tsql_permission? "permission_creator" "memcp-tests" "CONTROL")
-  description: 'Historical case ID retained: native database membership grants all database actions; compatibility
-    requests do not change authority.'
+  description: 'Historical case ID retained: native database membership grants all database actions; compatibility requests
+    do not change authority.'
 - name: ALL does not imply procedure deletion
   sql: CREATE PROCEDURE permission_disposable AS SELECT 1 AS value; DROP PROCEDURE permission_disposable
-  expect: {rows: 0, result_not_contains: '"affected_rows"'}
+  expect:
+    rows: 0
+    result_not_contains: '"affected_rows"'
   username: permission_creator
   password: pw
-  description: 'Historical case ID retained: native database membership grants all database actions; compatibility
-    requests do not change authority.'
+  description: 'Historical case ID retained: native database membership grants all database actions; compatibility requests
+    do not change authority.'
 - name: Security request is explicitly unsupported (original 38, request 1)
   sql: GRANT EXECUTE TO permission_creator
   expect:
@@ -352,8 +460,8 @@ test_cases:
   username: permission_creator
   password: pw
 - name: Temporary relations remain owned connection objects
-  sql: 'CREATE TABLE #permission_local(id INT); INSERT #permission_local VALUES(3); SELECT id FROM #permission_local;
-    DROP TABLE #permission_local'
+  sql: 'CREATE TABLE #permission_local(id INT); INSERT #permission_local VALUES(3); SELECT id FROM #permission_local; DROP
+    TABLE #permission_local'
   expect:
     rows: 1
     data:
@@ -363,13 +471,14 @@ test_cases:
 - name: Public ALL catalog contains exactly the legacy permission set
   expect:
     result: []
-  scm: (filter (show "system") (lambda (name) (has? '("tsql_database_permissions" "tsql_database_owners")
-    name)))
-  description: 'Historical case ID retained: native database membership grants all database actions; compatibility
-    requests do not change authority.'
+  scm: (filter (show "system") (lambda (name) (has? '("tsql_database_permissions" "tsql_database_owners") name)))
+  description: 'Historical case ID retained: native database membership grants all database actions; compatibility requests
+    do not change authority.'
 - name: Stored metadata views carry current actor expressions not creator sessions
   sql: CREATE VIEW permission_catalog_view AS SELECT name FROM sys.databases WHERE name=N'memcp-tests'
-  expect: {rows: 0, result_not_contains: '"affected_rows"'}
+  expect:
+    rows: 0
+    result_not_contains: '"affected_rows"'
 - name: Native MySQL consumers retain native identity through a TSQL metadata view
   syntax: mysql
   sql: SELECT name FROM permission_catalog_view
@@ -418,8 +527,8 @@ test_cases:
     contains: access denied
   username: permission_outsider
   password: pw
-  description: 'Historical case ID retained: native database membership grants all database actions; compatibility
-    requests do not change authority.'
+  description: 'Historical case ID retained: native database membership grants all database actions; compatibility requests
+    do not change authority.'
 - name: Security request is explicitly unsupported (original 54, request 1)
   sql: GRANT CONTROL SERVER TO permission_outsider
   expect:
@@ -465,16 +574,20 @@ test_cases:
   username: permission_creator
   password: pw
   sql: CREATE OR ALTER PROCEDURE permission_denied AS SELECT 1 AS value
-  expect: {rows: 0, result_not_contains: '"affected_rows"'}
-  description: 'Historical case ID retained: native database membership grants all database actions; compatibility
-    requests do not change authority.'
+  expect:
+    rows: 0
+    result_not_contains: '"affected_rows"'
+  description: 'Historical case ID retained: native database membership grants all database actions; compatibility requests
+    do not change authority.'
 - name: Native database member can replace an existing view
   username: permission_creator
   password: pw
   sql: CREATE OR ALTER VIEW permission_denied AS SELECT 1 AS value
-  expect: {rows: 0, result_not_contains: '"affected_rows"'}
-  description: 'Historical case ID retained: native database membership grants all database actions; compatibility
-    requests do not change authority.'
+  expect:
+    rows: 0
+    result_not_contains: '"affected_rows"'
+  description: 'Historical case ID retained: native database membership grants all database actions; compatibility requests
+    do not change authority.'
 - name: Security request is explicitly unsupported (original 61, request 1)
   sql: GRANT CONNECT TO permission_creator,permission_missing_login
   expect:
@@ -483,12 +596,12 @@ test_cases:
   description: 'Historical case ID retained: native database membership grants all database actions; compatibility requests
     do not change authority.'
 - name: Native MySQL policy observes the same database membership
-  scm: (try (lambda () (begin ((sql_policy "permission_owner") "memcp-tests" "permission_rows" false)
-    true)) (lambda (_error) false))
+  scm: (try (lambda () (begin ((sql_policy "permission_owner") "memcp-tests" "permission_rows" false) true)) (lambda (_error)
+    false))
   expect:
     result: true
-  description: 'Historical case ID retained: native database membership grants all database actions; compatibility
-    requests do not change authority.'
+  description: 'Historical case ID retained: native database membership grants all database actions; compatibility requests
+    do not change authority.'
 - name: Native system catalog authority cannot be granted through frontend rights
   sql: EXEC(N'USE system; GRANT CONTROL TO permission_creator')
   expect:
@@ -496,8 +609,8 @@ test_cases:
   username: permission_creator
   password: pw
 - name: Create a separate database permission namespace
-  sql: CREATE DATABASE permission_lifetime; CREATE TABLE permission_lifetime.rows_data(id INT); INSERT
-    permission_lifetime.rows_data VALUES(1)
+  sql: CREATE DATABASE permission_lifetime; CREATE TABLE permission_lifetime.rows_data(id INT); INSERT permission_lifetime.rows_data
+    VALUES(1)
   expect:
     affected_rows: 1
 - name: Security request is explicitly unsupported (original 65, request 2)
@@ -528,15 +641,15 @@ test_cases:
     contains: access denied
   username: permission_owner
   password: pw
-  description: 'Historical case ID retained: native database membership grants all database actions; compatibility
-    requests do not change authority.'
+  description: 'Historical case ID retained: native database membership grants all database actions; compatibility requests
+    do not change authority.'
 - name: A replacement namespace does not inherit retired native memberships
   sql: DROP DATABASE permission_lifetime; CREATE DATABASE permission_lifetime; CREATE TABLE permission_lifetime.rows_data(id
     INT); INSERT permission_lifetime.rows_data VALUES(2)
   expect:
     affected_rows: 1
-  description: 'Historical case ID retained: native database membership grants all database actions; compatibility
-    requests do not change authority.'
+  description: 'Historical case ID retained: native database membership grants all database actions; compatibility requests
+    do not change authority.'
 - name: Cached cross database reads cannot inherit retired grants
   sql: SELECT id FROM permission_lifetime.rows_data
   expect:
@@ -553,21 +666,18 @@ test_cases:
 - name: Native lifecycle removes frontend authorization metadata
   expect:
     result: []
-  scm: (filter (show "system") (lambda (name) (has? '("tsql_database_permissions" "tsql_database_owners")
-    name)))
-  description: 'Historical case ID retained: native database membership grants all database actions; compatibility
-    requests do not change authority.'
+  scm: (filter (show "system") (lambda (name) (has? '("tsql_database_permissions" "tsql_database_owners") name)))
+  description: 'Historical case ID retained: native database membership grants all database actions; compatibility requests
+    do not change authority.'
 - name: An authenticated actor cannot become a replacement native account
-  scm: "(begin\n (define session (newsession)) (session \"username\" \"permission_outsider\") (session\
-    \ \"schema\" \"memcp-tests\")\n (session \"__tsql_principal_id\" (tsql_account_id \"permission_outsider\"\
-    ))\n (define previous_actor (tsql_session_actor session))\n (eval (parse_sql \"memcp-tests\" \"DROP\
-    \ USER permission_outsider\" nil))\n (eval (parse_sql \"memcp-tests\" \"CREATE USER permission_outsider\
-    \ IDENTIFIED BY 'pw'\" nil))\n (eval (parse_sql \"memcp-tests\" \"GRANT ALL ON `memcp-tests`.* TO\
-    \ permission_outsider\" nil))\n (and (tsql_permission? \"permission_outsider\" \"memcp-tests\" \"\
-    CONNECT\")\n  (not (tsql_permission? previous_actor \"memcp-tests\" \"CONNECT\"))\n  (try (lambda\
-    \ () (begin (tsql_execute_request \"memcp-tests\" \"SELECT 1 AS value\" session nil 0 (lambda (_row)\
-    \ true) (lambda fields true)) false))\n   (lambda (failure) (regexp_test (concat failure) \"identity\
-    \ changed\")))))"
+  scm: "(begin\n (define session (newsession)) (session \"username\" \"permission_outsider\") (session \"schema\" \"memcp-tests\"\
+    )\n (session \"__tsql_principal_id\" (tsql_account_id \"permission_outsider\"))\n (define previous_actor (tsql_session_actor\
+    \ session))\n (eval (parse_sql \"memcp-tests\" \"DROP USER permission_outsider\" nil))\n (eval (parse_sql \"memcp-tests\"\
+    \ \"CREATE USER permission_outsider IDENTIFIED BY 'pw'\" nil))\n (eval (parse_sql \"memcp-tests\" \"GRANT ALL ON `memcp-tests`.*\
+    \ TO permission_outsider\" nil))\n (and (tsql_permission? \"permission_outsider\" \"memcp-tests\" \"CONNECT\")\n  (not\
+    \ (tsql_permission? previous_actor \"memcp-tests\" \"CONNECT\"))\n  (try (lambda () (begin (tsql_execute_request \"memcp-tests\"\
+    \ \"SELECT 1 AS value\" session nil 0 (lambda (_row) true) (lambda fields true)) false))\n   (lambda (failure) (regexp_test\
+    \ (concat failure) \"identity changed\")))))"
   expect:
     result: true
 - name: Security request is explicitly unsupported (original 74, request 1)
@@ -590,8 +700,8 @@ test_cases:
   sql: ALTER DATABASE [memcp-tests] SET TRUSTWORTHY OFF
   expect:
     affected_rows: 0
-  description: 'Historical case ID retained: native database membership grants all database actions; compatibility
-    requests do not change authority.'
+  description: 'Historical case ID retained: native database membership grants all database actions; compatibility requests
+    do not change authority.'
 - name: Native restart retains the permission and principal catalogs
   syntax: mysql
   sql: SHUTDOWN

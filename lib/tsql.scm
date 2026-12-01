@@ -41,7 +41,7 @@ ordinary reads reuse the assigned identity without catalog writes. */
 	(lambda (_schema _table _write) true)))
 (eval (parse_sql "system" "CREATE TABLE IF NOT EXISTS tsql_database_options (database VARCHAR(255) COLLATE utf8mb4_bin PRIMARY KEY, trustworthy BOOLEAN NOT NULL DEFAULT FALSE) ENGINE=SAFE"
 	(lambda (_schema _table _write) true)))
-(tsql_initialize_object_ids)
+
 (define tsql_database_id (lambda (name) (begin
 	(define identities (table "system" false "tsql_database_ids" false nil))
 	(define lookup (lambda () (scan_lookup nil identities
@@ -2033,8 +2033,8 @@ the storage engine owns rollback, partitioning, constraints and durability. */
 			(define database (pending "database"))
 			(define name (pending "name"))
 			((tsql_policy (tsql_session_actor session)) database name true)
-			(tsql_require_permission (tsql_session_actor session) database
-				(if (sql_private_relation? name) "CONNECT" "INSERT"))
+			(tsql_require_action (tsql_session_actor session) database name
+				(if (sql_private_relation? name) "CONNECT" "INSERT") tx)
 			(define target (table database false name false tx))
 			(if (and target (identical? target (pending "target"))) true (error "bulk target was dropped or replaced"))
 			(define declarations (tsql_insert_declarations database name (pending "columns") nil tx))
@@ -2096,9 +2096,9 @@ autocommit and unproved dispositions retain ordinary failure unwinding. */
 		(define resolved (tsql_insert_exec_target owner name session tx))
 		(define database (car resolved))
 		(define target_name (cadr resolved))
-		(tsql_require_permission (tsql_session_actor session) database
+		(tsql_require_action (tsql_session_actor session) database target_name
 			(if (local_relation_reference? target_name) "CONNECT"
-				(sql_private_relation? target_name) "CONNECT" "INSERT"))
+				(sql_private_relation? target_name) "CONNECT" "INSERT") tx)
 		(define columns (coalesceNil explicit_columns (tsql_insert_target_columns database target_name tx)))
 		(define declarations (tsql_insert_declarations database target_name columns nil tx))
 		(define columns (map declarations (lambda (column) (column "Field"))))
@@ -2160,10 +2160,10 @@ a fabricated schema/module owner or a server administration grant. */
 		(if (expression_equal? (cadr declaration) 1) true
 			(error "unsupported procedure declaration version: " (cadr declaration))) false)))
 (define tsql_procedure_parameters (close_procedure ((lambda (envelope?)
-	(lambda (declaration) (if (envelope? declaration) (declaration "parameters") declaration)))
+	(lambda (declaration) (begin (define declaration (tsql_module_parameters declaration)) (if (envelope? declaration) (declaration "parameters") declaration))))
 	tsql_procedure_declaration?)))
 (define tsql_procedure_execution (close_procedure ((lambda (envelope?)
-	(lambda (declaration) (if (envelope? declaration) (declaration "execute_as") (list "kind" "CALLER"))))
+	(lambda (declaration) (begin (define declaration (tsql_module_parameters declaration)) (if (envelope? declaration) (declaration "execute_as") (list "kind" "CALLER")))))
 	tsql_procedure_declaration?)))
 (define tsql_require_procedure_context (close_procedure ((lambda (execution)
 	(lambda (declaration) (begin
@@ -2196,12 +2196,14 @@ a fabricated schema/module owner or a server administration grant. */
 			(error "retargeted procedure definitions are not supported") true)
 		(define owner (tsql_qualifier_database owner (session "schema") session))
 		(tsql_require_permission (tsql_session_actor session) owner "CREATE PROCEDURE")
+		(define binding (tsql_module_definition_binding tx owner name))
+		(define existing (cadr binding))
 		(if replace (begin
 			(tsql_require_permission (tsql_session_actor session) owner "ALTER")
-			(if (tsql_scalar_function_reserved? owner name tx)
-				(error "a scalar function already owns this object name: " name) true)) true)
-		(createprocedure owner (toLower name) (tsql_procedure_language session) source
-			(tsql_procedure_declare_context parameters owner session) replace tx must_exist)
+			(if (and existing (not (equal? (tsql_source_module_kind (existing "language")) "P")))
+				(error "a different source object kind already owns this name: " name) true)) true)
+		(tsql_publish_module_definition tx owner name (tsql_procedure_language session) source
+			(tsql_procedure_declare_context parameters owner session) replace must_exist binding)
 		0)))))
 /* SQL Server row-count state belongs to statement completion, independently
 of protocol DONE_COUNT and NOCOUNT. Internal predicates, parameter binding and
@@ -2853,10 +2855,12 @@ https://learn.microsoft.com/sql/relational-databases/system-stored-procedures/sp
 				(if (caller "__tsql_fmtonly") (lambda (_row) true) resultrow)
 				resultfields (tsql_session_actor caller) tx))))
 		(begin
-			(tsql_require_permission (tsql_session_actor caller) schema "EXECUTE")
-			/* Retain one immutable definition and callable across argument binding. */
-			(define snapshot (tsql_statement_call statement caller "procedure lookup" false (lambda (tx)
-				(procedure schema (toLower name) true tx))))
+			/* Retain one immutable definition and callable across argument binding.
+			The permission check uses that actual statement's context, never a
+			database-only cached EXECUTE flag. */
+			(define snapshot (tsql_statement_call statement caller "procedure lookup" false (lambda (tx) (begin
+				(tsql_require_action (tsql_session_actor caller) schema name "EXECUTE" tx)
+				(procedure schema (toLower name) true tx)))))
 			(define definition (snapshot "declaration"))
 			(if (tsql_procedure_language? (definition "language")) true
 				(error "procedure language cannot execute in this frontend"))

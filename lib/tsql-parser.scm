@@ -4847,8 +4847,8 @@ that context explicitly; stored views refuse this scalar before publication. */
 	(define write_targets (newsession))
 	(define require_action (lambda (database name action) (if access_policy (begin
 		(access_policy database name true)
-		(tsql_record_permission frontend_options database
-			(if (or (sql_private_relation? name) (and (string? name) (tsql_temporary_name? name))) "CONNECT" action))
+		(tsql_record_permission frontend_options database name
+			(if (or (sql_private_relation? name) (and (string? name) (tsql_temporary_name? name))) "CONNECT" action) tx)
 		(write_targets (json_encode (list database name)) true)
 		true) true)))
 	(define policy (if (nil? access_policy) nil (lambda (database name write) (begin
@@ -4856,10 +4856,10 @@ that context explicitly; stored views refuse this scalar before publication. */
 			(tsql_record_full_temporary_guard planning_session) true)
 		(if (equal?? database "information_schema") true
 			(and (equal? database "system") (expression_equal? name true) write)
-			(tsql_record_permission frontend_options database "NATIVE ADMIN")
-			(tsql_record_permission frontend_options database
+			(tsql_record_permission frontend_options database nil "NATIVE ADMIN" tx)
+			(tsql_record_permission frontend_options database (if (string? name) name nil)
 				(if (or write (expression_equal? name true) (sql_private_relation? name)
-					(write_targets (json_encode (list database name)))) "CONNECT" "SELECT")))
+					(write_targets (json_encode (list database name)))) "CONNECT" "SELECT") tx))
 		(access_policy database name write)))))
 	(define describe (frontend_options "__tsql_describe"))
 	(define script_syntax (frontend_options "__tsql_script_syntax"))
@@ -5674,6 +5674,10 @@ that context explicitly; stored views refuse this scalar before publication. */
 		(define owner (database_name owner true))
 		(if (nil? owner) (error "catalog database does not exist") true)
 		(if (has? tsql_virtual_catalog_names (toLower name)) true (error "unsupported system relation: sys." name))
+		/* This selected catalog reads real SAFE permission declarations. Retain
+		their definition before context policy/target bindings, as SQL views do;
+		ordinary queries and recovery leaves do not acquire this extra owner. */
+		(if (equal?? name "database_permissions") (schema_read tx "system") true)
 		/* The physical metadata namespace is not the requested database's
 		authority. The global databases view retains its per-row access domain. */
 		(if (and policy (not (has? '("databases" "sysdatabases") (toLower name)))) (policy owner name false) true)
@@ -7854,15 +7858,16 @@ that context explicitly; stored views refuse this scalar before publication. */
 					(list name value))
 				(parser (define value tsql_script_exec_value) (list "" value)))))
 			/* The optional EXEC spelling is restricted to the first batch item.
-			Both spellings produce the same invocation data and use one executor. */
+			Both spellings retain the syntactic owner for execution after any USE.
+			The existing runtime resolver owns explicit qualifiers and import confinement. */
 			(define tsql_script_invocation (parser (or
 				(parser '((define status tsql_script_variable) "="
 					(? (define owner tsql_schema_identifier)) (define name tsql_identifier)
 					(define arguments (* tsql_script_exec_argument ",")))
-					(list "execute-status" (tsql_qualifier_database owner schema frontend_options) name arguments status))
+					(list "execute-status" owner name arguments status))
 				(parser '((? (define owner tsql_schema_identifier)) (define name tsql_identifier)
 					(define arguments (* tsql_script_exec_argument ",")))
-					(list "execute" (tsql_qualifier_database owner schema frontend_options) name arguments)))))
+					(list "execute" owner name arguments)))))
 			/* Both standalone EXEC and INSERT EXEC consume the same source command.
 			Dynamic text keeps its original captured expression and execution scope. */
 			(define tsql_script_execute_source (parser (or
@@ -7980,11 +7985,11 @@ that context explicitly; stored views refuse this scalar before publication. */
 				(parser '(tsql_keyword_drop tsql_keyword_trigger
 					(define ignore (? tsql_keyword_if tsql_keyword_exists))
 					(? (define owner tsql_schema_identifier)) (define name tsql_identifier))
-					(list "drop-trigger" (tsql_qualifier_database owner schema frontend_options) name (if ignore true false)))
+					(list "drop-trigger" owner name (if ignore true false)))
 				(parser '(tsql_keyword_drop (or tsql_keyword_procedure tsql_keyword_proc)
 					(define ignore (? tsql_keyword_if tsql_keyword_exists))
 					(? (define owner tsql_schema_identifier)) (define name tsql_identifier))
-					(list "drop-procedure" (tsql_qualifier_database owner schema frontend_options) name (if ignore true false)))
+					(list "drop-procedure" owner name (if ignore true false)))
 				(parser '(tsql_keyword_drop tsql_keyword_function
 					(define ignore (? tsql_keyword_if tsql_keyword_exists))
 					(define names (+ (parser '((? (define owner tsql_identifier) ".") (define name tsql_identifier))
@@ -8001,7 +8006,7 @@ that context explicitly; stored views refuse this scalar before publication. */
 					(? "(" (define columns (+ tsql_insert_column ",")) ")")
 					(or tsql_keyword_exec tsql_keyword_execute)
 					(define invocation tsql_script_execute_source))
-					(list "insert-execute" (tsql_qualifier_database (car destination) schema frontend_options)
+					(list "insert-execute" (car destination)
 						(cadr destination) columns invocation))
 				(parser '((or tsql_keyword_exec tsql_keyword_execute)
 					(define invocation tsql_script_execute_source)) invocation)
@@ -8102,7 +8107,7 @@ that context explicitly; stored views refuse this scalar before publication. */
 			) (begin
 					/* Plain ALTER retains its native must-exist operation; it is not
 					an upsert or a frontend catalog check followed by CREATE. */
-					(define definition (list (car operation) (tsql_qualifier_database owner schema frontend_options) name
+					(define definition (list (car operation) owner name
 						(if execution (list "__tsql_procedure_declaration" 1
 							"parameters" (tsql_unique_parameters parameters) "execute_as" execution
 							"source" (lexical_context "source")) (tsql_unique_parameters parameters))
@@ -8130,8 +8135,8 @@ that context explicitly; stored views refuse this scalar before publication. */
 					(if (equal? (count events) (count (merge_unique (list events)))) true
 						(error "duplicate trigger event"))
 					(define definition (list (car operation)
-						(tsql_qualifier_database owner schema frontend_options) name
-						(tsql_qualifier_database target_owner schema frontend_options) target
+						owner name
+						target_owner target
 						events (coalesceNil (lexical_context "module_source") (strtrim (car body))) timing))
 					(list "batch" (list (if (equal? (car operation) "create-trigger")
 						(append definition (cadr operation)) definition))))))

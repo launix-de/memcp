@@ -22,6 +22,82 @@ derived SELECT before untangle_query sees the complete query. */
 them once in the consuming plan, with its policy, guards and transaction.
 Only the original pure declaration IR is durable; these callbacks are parser
 modules, never persisted view values or row-time SQL interpreters. */
+(import "sql-definition-identity.scm")
+
+(import "sql-definition-display.scm")
+
+(define sql_initialize_view_definition_columns (lambda () (begin
+	(define views (table "system" false "views" false nil))
+	(createcolumn views "definition_id" "VARCHAR" '(36) '("default_expression" "UUID_V4" "fill_existing" false))
+	(map (list (list "display_allocator" "VARCHAR" '(36)) (list "display_database" "VARCHAR" '(255)) (list "display_key" "TEXT" '()))
+		(lambda (field) (createcolumn views (car field) (cadr field) (nth field 2) '("fill_existing" false "collate" "utf8mb4_bin"))))
+	(define declaration (show views "column" "definition_id" true))
+	(if (and (equal? (declaration "RawType") "VARCHAR") (expression_equal? (declaration "Dimensions") '(36))
+		(equal? (declaration "Null") true) (equal? (declaration "DefaultExpression") "UUID_V4")) true
+		(error "unsupported view definition identity declaration"))
+	(map (list (list "display_allocator" "VARCHAR" '(36)) (list "display_database" "VARCHAR" '(255)) (list "display_key" "TEXT" '()))
+		(lambda (field) (begin
+			(define actual (show views "column" (car field) true))
+			(if (and (equal? (actual "RawType") (cadr field)) (expression_equal? (actual "Dimensions") (nth field 2))
+				(equal? (actual "Null") true) (equal? (actual "Collation") "utf8mb4_bin") (nil? (actual "Default"))
+				(equal? (actual "DefaultExpression") "")) true (error "unsupported view display reference declaration")))))
+	true)))
+
+(define sql_view_display_reference (lambda (allocator database key)
+	(if (and (nil? allocator) (nil? database) (nil? key)) nil
+		(if (and (string? database) (string? key)) (list (sql_display_allocator_id allocator) database key)
+			(error "incomplete SQL view display reference")))))
+
+(define sql_view_definition_identity (lambda (tx database name)
+	(scan tx (table "system" false "views" false tx)
+		(list 369436443803648 (scan_boundary "equal" "database" 0 0 true true "" false)
+			(scan_boundary "equal" "name" 1 1 true true "" false)) (list database name)
+		'() (lambda () true) '("name" "definition_id" "display_allocator" "display_database" "display_key")
+		(lambda (_ canonical identity allocator slot_database key) (begin
+			(define identity (sql_definition_id identity))
+			(list "VIEW" identity canonical
+				(sql_checked_display_reference "VIEW" identity (sql_view_display_reference allocator slot_database key)))))
+		nil (lambda (a b) (if (nil? a) b (nil? b) a (error "ambiguous view definition"))))))
+
+(define sql_prepare_view_identity (lambda (database name existing)
+	(if (if (nil? existing) false (not (nil? (nth existing 1)))) (list (nth existing 1) (nth existing 3))
+		(begin (define identity (uuid_v4))
+			(list identity (sql_capture_definition_display database "VIEW" identity (if existing (nth existing 2) nil)))))))
+
+(define sql_view_identity_assignments (lambda (identity reference)
+	(list "definition_id" identity "display_allocator" (car reference)
+		"display_database" (nth reference 1) "display_key" (nth reference 2))))
+
+(define sql_adopt_view_definition_identity (lambda (tx database name) (begin
+	(schema_read tx "system") (schema_write tx database)
+	(define existing (sql_view_definition_identity tx database name))
+	(if (nil? existing) nil (nth existing 1) existing
+		(begin
+			(define prepared (sql_prepare_view_identity database name existing))
+			(define changed (scan tx (table "system" false "views" false tx)
+				(list (compiled_scan_access_header 2 "" 0 -1)
+					(scan_boundary "equal" "database" 0 0 true true "" false)
+					(scan_boundary "equal" "name" 1 1 true true "" false)) (list database name)
+				'("definition_id" "display_allocator" "display_database" "display_key")
+				(lambda (identity allocator slot_database key) (and (nil? identity) (nil? allocator) (nil? slot_database) (nil? key)))
+				'("$update") (lambda (count update) (begin
+					(update (sql_view_identity_assignments (car prepared) (cadr prepared))) (+ count 1))) 0 +))
+			(if (equal? changed 1) (list "VIEW" (car prepared) (nth existing 2) (cadr prepared))
+				(error "view definition predecessor changed")))))))
+
+(define sql_adopt_view_definition_ids (lambda () (begin
+	(define pending (scan nil (table "system" false "views" false nil) '() '()
+		'("definition_id" "display_allocator" "display_database" "display_key")
+		(lambda (identity allocator slot_database key) (begin
+			(sql_checked_display_reference "VIEW" identity (sql_view_display_reference allocator slot_database key)) (nil? identity)))
+		'("database" "name") (lambda (names database name) (append names (list database name))) '()
+		(lambda (a b) (merge (list a b)))))
+	(map pending (lambda (target)
+		(if (database_name (car target) true)
+			(with_query_request (newsession) nil 0 "SQL view identity adoption" "acid"
+				(lambda (statement) (statement "SQL view identity adoption" false
+					(lambda (tx) (sql_adopt_view_definition_identity tx (car target) (cadr target)))))) nil))) true)))
+
 (define sql_view_expansion_compilers (newsession))
 (define register_sql_view_expansion (lambda (dialect compiler)
 	(sql_view_expansion_compilers dialect compiler)))
@@ -192,34 +268,28 @@ its base branch deliberately denotes only the native metadata producer. */
 		(expand_node query (coalesceNil (planning "__sql_view_expansion_path") '())) tx planning))))
 
 (define create_sql_view (lambda (tx schema name dialect sql ir mode) (begin
-	/* Retain the frontend relation's definition before taking the tenant's
-	writer lease. Waiting for another database's DDL after that upgrade would
-	create a cross-database lock cycle. The rows still use the original tx. */
-	(schema_read tx "system")
-	(schema_write tx schema)
+	(schema_read tx "system") (schema_write tx schema)
 	(define serialized_ir (json_encode ir))
-	(define existing (scan tx (table "system" false "views" false tx)
-		(list 369436443803648 (scan_boundary "equal" "database" 0 0 true true "" false) (scan_boundary "equal" "name" 1 1 true true "" false)) (list schema name)
-		'() (lambda () true)
-		'() (lambda (acc) (+ acc 1)) 0 +))
-	(define result
-		(if (> existing 0)
-			(match mode
-				"replace"
+	(define existing (sql_view_definition_identity tx schema name))
+	(if existing
+		(match mode
+			"replace" (begin
+				(define prepared (sql_prepare_view_identity schema name existing))
 				(scan tx (table "system" false "views" false tx)
-					(list 369436443803648 (scan_boundary "equal" "database" 0 0 true true "" false) (scan_boundary "equal" "name" 1 1 true true "" false)) (list schema name)
-					'() (lambda () true)
-					'("$update")
-					(lambda (acc $update) (begin
-						($update (list "dialect" dialect "sql" sql "ir" serialized_ir))
-						(+ acc 1)))
-					0 +)
-				"ignore" 0
-				_ (error (concat "view " schema "." name " already exists")))
+					(list 369436443803648 (scan_boundary "equal" "database" 0 0 true true "" false)
+						(scan_boundary "equal" "name" 1 1 true true "" false)) (list schema name)
+					'() (lambda () true) '("$update")
+					(lambda (acc update) (begin
+						(update (merge (list (list "dialect" dialect "sql" sql "ir" serialized_ir)
+							(sql_view_identity_assignments (car prepared) (cadr prepared))))) (+ acc 1))) 0 +))
+			"ignore" 0 _ (error (concat "view " schema "." name " already exists")))
+		(begin
+			(define prepared (sql_prepare_view_identity schema name nil))
+			(define reference (cadr prepared))
 			(insert (table "system" false "views" false tx)
-				'("database" "name" "dialect" "sql" "ir")
-				(list (list schema name dialect sql serialized_ir)) '() nil false nil tx)))
-	result)))
+				'("database" "name" "dialect" "sql" "ir" "definition_id" "display_allocator" "display_database" "display_key")
+				(list (list schema name dialect sql serialized_ir (car prepared) (car reference) (nth reference 1) (nth reference 2)))
+				'() nil false nil tx))))))
 
 /* Consumers derive output declarations from the durable logical source, not
 from a persisted bound schema. Refresh validates that complete declaration
@@ -268,14 +338,15 @@ catalog contract; their callers own any frontend metadata cleanup. */
 Deletions use native autocommit so their WAL is durable before a new namespace
 appears. New compatibility flags must not survive DROP/recreation either. */
 (define sql_remove_database_frontend_metadata (lambda (schema)
-	(reduce '("tsql_types" "tsql_database_options") (lambda (count name) (begin
-		(define catalog (table "system" false name false nil))
-		(+ count (if catalog
-			(scan nil catalog
-				(list 369436175368192 (scan_boundary "equal" "database" 0 0 true true "" false)) (list schema)
-				'() (lambda () true) '("$update")
-				(lambda (acc remove) (begin (remove) (+ acc 1))) 0 +)
-			0)))) 0)))
+	(reduce (list (list "tsql_types" "database") (list "tsql_database_options" "database")
+		(list "sql_permission_declarations" "database_name")) (lambda (count declaration) (begin
+			(define catalog (table "system" false (car declaration) false nil))
+			(+ count (if catalog
+				(scan nil catalog
+					(list 369436175368192 (scan_boundary "equal" (cadr declaration) 0 0 true true "" false)) (list schema)
+					'() (lambda () true) '("$update")
+					(lambda (acc remove) (begin (remove) (+ acc 1))) 0 +)
+				0)))) 0)))
 
 /* Caller holds the existing database DDL gate. The decision is consumed
 immediately there, never cached as an existence or privilege fact. */

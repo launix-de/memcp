@@ -307,8 +307,7 @@ but neither that object nor its creation frame belongs in this cache. */
 own must-exist check, catalog reservation, source version and decision lifetime.
 Scalar and table-valued function kinds cannot replace one another.
 https://learn.microsoft.com/sql/t-sql/statements/alter-function-transact-sql */
-(define tsql_require_function_kind (lambda (database name kind tx) (begin
-	(define definition (tsql_scalar_function_definition database name tx))
+(define tsql_require_function_kind (lambda (definition name kind) (begin
 	(if (or (nil? definition) (equal? (tsql_source_module_kind (definition "language")) kind)) true
 		(error "function replacement cannot change the existing object kind: " name))
 	definition)))
@@ -318,23 +317,26 @@ system.views during an existing ALTER would introduce an unrelated dependency
 on every concurrent private view declaration under native SERIALIZABLE. Native
 source admission still validates the actual predecessor and replacement owner. */
 (define tsql_require_function_name (lambda (database name kind replace tx) (begin
-	(define existing (if replace (tsql_require_function_kind database name kind tx) nil))
+	(define binding (tsql_module_definition_binding tx database name))
+	(define existing (cadr binding))
+	(if replace (tsql_require_function_kind existing name kind) true)
 	(if (or (show (table database false name true tx) "name" tx)
 		(and (nil? existing) (tsql_view_name database name tx)))
 		(tsql_raise_error 2714 (concat "a relation already owns this object name: " name) 1) true)
-	existing)))
+	binding)))
 (define tsql_define_scalar_function (lambda (name parameters return_type source replace must_exist statement session)
 	(tsql_statement_call statement session "scalar function definition" false (lambda (tx) (begin
 		(if (or (session "__tsql_insert_exec") (session "__tsql_trigger_event"))
 			(error "scalar function DDL is unsupported inside a native mutation") true)
 		(define database (session "schema"))
 		(tsql_require_database_access (tsql_session_actor session) database)
-		(define existing (tsql_require_function_name database name "FN" replace tx))
+		(define binding (tsql_require_function_name database name "FN" replace tx))
+		(define existing (cadr binding))
 		(define quoted (tsql_quoted_identifier session))
 		(define relational (tsql_relational_scalar_source? source database quoted (tsql_ansi_nulls session)))
-		(createprocedure database (toLower name)
+		(tsql_publish_module_definition tx database name
 			(tsql_source_language (if relational "tsql-relational-scalar-function" "tsql-scalar-function") session)
-			source (list parameters return_type) replace tx (or must_exist (not (nil? existing))))
+			source (list parameters return_type) replace (or must_exist (not (nil? existing))) binding)
 		0)))))
 /* Functions share the native routine catalog, but DROP must retain its SQL
 object kind. Validate every declared target before issuing native deletions. */
@@ -381,7 +383,7 @@ binder resolves every argument column before invoking this compiler. */
 	/* The native declaration read owns the same transaction visibility as a
 	consumer's source snapshot, without asking procedure() to compile a body. */
 	(sql_guard_schema_definition database tx planning)
-	(define signature (definition "parameters"))
+	(define signature (tsql_module_parameters (definition "parameters")))
 	(define parameters (car signature))
 	(define return_type (tsql_scalar_function_declaration (cadr signature)))
 	(map parameters (lambda (parameter) (tsql_scalar_function_declaration (cadr parameter))))
@@ -418,7 +420,7 @@ inside a scan callback. The authorization guard is owned by the SQL planner. */
 	(sql_guard_schema_definition database tx planning)
 	snapshot)))
 (define tsql_scalar_function_source_context (lambda (database definition)
-	(list "schema" database "name" (definition "name") "parameters" (definition "parameters")
+	(list "schema" database "name" (definition "name") "parameters" (tsql_module_parameters (definition "parameters"))
 		"__tsql_ansi_nulls" (cadr (tsql_source_language_settings (definition "language"))))))
 (define tsql_scalar_function_source_quoted? (lambda (definition)
 	(car (tsql_source_language_settings (definition "language")))))
@@ -449,7 +451,7 @@ Every transitive snapshot contributes its ordinary permission/version guard. */
 	(define definition (snapshot "declaration"))
 	(define relational (tsql_scalar_function_needs_relation? database definition policy planning tx))
 	(if (and scalar_only relational) (error "scalar function expression requires a relational plan") true)
-	(define signature (definition "parameters"))
+	(define signature (tsql_module_parameters (definition "parameters")))
 	(define parameters (car signature))
 	(define return_type (tsql_scalar_function_declaration (cadr signature)))
 	(if (equal? (count arguments) (count parameters)) true (error "wrong number of scalar function arguments"))

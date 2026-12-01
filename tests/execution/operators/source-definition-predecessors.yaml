@@ -51,15 +51,15 @@ test_cases:
      (define first (source_definition tx "{database}" "source_receipt_runtime_p"))
      (define checkpoint (tx_savepoint tx))
      (define parameters (list "signature" 9007199254740993 nil true))
-     (createprocedure "{database}" "source_receipt_runtime_p" "source-receipt-runtime" "replacement"
+     (createprocedure "{database}" "source_receipt_runtime_p" "source-receipt-runtime" "original"
       parameters true tx true (car first))
      (define current (source_definition tx "{database}" "source_receipt_runtime_p"))
-     (define changed (equal? (apply (procedure "{database}" "source_receipt_runtime_p" false tx) (list)) "replacement"))
+     (define changed (equal? (apply (procedure "{database}" "source_receipt_runtime_p" false tx) (list)) "original"))
      (define rejected (try (lambda () (begin
       (createprocedure "{database}" "source_receipt_runtime_p" "source-receipt-runtime" "must-not-publish"
        parameters true tx true (car first)) false))
       (lambda (failure) (regexp_test (concat failure) "predecessor changed"))))
-     (define intact (equal? (apply (procedure "{database}" "source_receipt_runtime_p" false tx) (list)) "replacement"))
+     (define intact (equal? (apply (procedure "{database}" "source_receipt_runtime_p" false tx) (list)) "original"))
      (tx_rollback_to_savepoint tx checkpoint)
      (define restored (equal? (apply (procedure "{database}" "source_receipt_runtime_p" false tx) (list)) "original"))
      (define undo_rejected (try (lambda () (begin
@@ -73,6 +73,31 @@ test_cases:
      (and changed rejected intact restored undo_rejected accepted
       (equal? (apply (procedure "{database}" "source_receipt_runtime_p") (list)) "original"))
      )) (lambda (failure) (begin (tx_rollback s) (error failure)))))
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+  description: The replacement deliberately has identical source, language and parameters. Refusal must distinguish
+    the actual generation rather than compare content.
+- name: Identical DROP and recreation cannot reuse the old native predecessor
+  scm: |-
+    (begin
+     (define s (newsession)) (s "username" "root") (tx_begin_acid s)
+     (try (lambda () (begin
+      (define tx (s "__memcp_tx")) (schema_read tx "{database}")
+      (define before (source_definition tx "{database}" "source_receipt_runtime_p"))
+      (define parameters (list "signature" 9007199254740993 nil true))
+      (dropprocedure "{database}" "source_receipt_runtime_p" false tx)
+      (createprocedure "{database}" "source_receipt_runtime_p" "source-receipt-runtime" "original" parameters false tx)
+      (define refused (try (lambda () (begin
+       (createprocedure "{database}" "source_receipt_runtime_p" "source-receipt-runtime" "must-not-replace-recreated"
+        parameters true tx true (car before)) false))
+       (lambda (failure) (regexp_test (concat failure) "predecessor changed"))))
+      (define actual (equal? (apply (procedure "{database}" "source_receipt_runtime_p" false tx) (list)) "original"))
+      (tx_rollback s)
+      (and refused actual
+       (equal? (apply (procedure "{database}" "source_receipt_runtime_p") (list)) "original"))))
+      (lambda (failure) (begin (tx_rollback s) (error failure)))))
   expect:
     result: true
   critical: true

@@ -96,7 +96,7 @@ physical lowering path and cannot allocate or scan that relation. */
 		(if (equal? (tsql_source_module_kind (definition "language")) "IF")
 			(tsql_inline_table_function_declaration_call database name definition arguments alias policy planning tx)
 			(begin
-				(define signature (definition "parameters"))
+				(define signature (tsql_module_parameters (definition "parameters")))
 				(define parameters (car signature))
 				(if (equal? (count parameters) (count arguments)) true (error "wrong number of table function arguments"))
 				(define resolved (tsql_scalar_function_resolve_arguments arguments parameters))
