@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"fmt"
 	"math"
+	"os"
 	"strings"
 	"testing"
 
@@ -16,9 +17,41 @@ import (
 
 func catalogBooleanReaderFixture(t *testing.T) (*table, [][]scm.Scmer, int) {
 	t.Helper()
-	target, _ := createDurabilityTestTable(t, "catalog-bool-reader-"+t.Name(), 0)
-	target.CreateColumn(nil, "required_id", "INT", nil, []scm.Scmer{scm.NewString("null"), scm.NewBool(false)})
-	target.CreateColumn(nil, "required_text", "TEXT", nil, []scm.Scmer{scm.NewString("null"), scm.NewBool(false)})
+	// Keep each top-level contract in its own real namespace/backend. Only
+	// the fixture's table declarations share one original transaction.
+	databaseName := "catalog-bool-reader-" + t.Name()
+	dir, err := os.MkdirTemp("", "memcp-durability-regression-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldBasepath := Basepath
+	Basepath = dir
+	t.Cleanup(func() {
+		databases.Remove(databaseName)
+		Basepath = oldBasepath
+		os.RemoveAll(dir)
+	})
+
+	Init(scm.Globalenv)
+	LoadDatabases()
+	CreateDatabase(databaseName, false)
+	tx := NewTxContext(TxACID)
+	defer func() {
+		if tx.State == TxActive && !tx.decisionStarted {
+			tx.Rollback()
+		}
+	}()
+	target, _ := CreateTable(tx, databaseName, "items", Safe, false)
+	target.CreateColumn(tx, "id", "INT", nil, nil)
+	target.CreateColumn(tx, "payload", "TEXT", nil, nil)
+	target.CreateColumn(tx, "required_id", "INT", nil, []scm.Scmer{scm.NewString("null"), scm.NewBool(false)})
+	target.CreateColumn(tx, "required_text", "TEXT", nil, []scm.Scmer{scm.NewString("null"), scm.NewBool(false)})
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	// Retain the original empty-table initialization on the accepted table,
+	// after the fixture's complete schema transaction has released its writer.
+	target.Insert([]string{"id", "payload"}, make([][]scm.Scmer, 0), nil, scm.NewNil(), false, nil)
 	rows := catalogRowsFromTable(target)[catalogColumns]
 	if len(rows) != 4 {
 		t.Fatalf("expected four actual declarations, got %d", len(rows))
