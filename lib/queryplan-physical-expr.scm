@@ -7102,6 +7102,8 @@ handles. Only its carrier, requested aggregate and correlation keys identify
 its value; physical annotations must never rename a persistent aggregate. */
 (define canonical_aggregate_recipe (lambda (expr)
 	(match expr
+		((symbol quote) _datum) expr
+		((quote quote) _datum) expr
 		/* Type/collation annotations are compile-time producer contracts. Their
 		consumers already choose executable conversions/comparators; annotation
 		erasure must not rename the same aggregate during physical preparation. */
@@ -7140,7 +7142,7 @@ the enclosing carrier identity supplies the remaining query context. */
 				(stage_semantic_alias_entries local_aliases "__aggregate_local_")
 				(stage_semantic_alias_entries outer_aliases "__aggregate_outer_"))))
 			(concat "agg_" (stable_structural_hash (list
-				"canonical-aggregate-v5"
+				"canonical-aggregate-v6-quoted-data"
 				(stage_semantic_rewrite_expr alias_map '() ag)) true))))))
 
 /* A logical stage publishes aggregate output columns before physical binding.
@@ -7192,17 +7194,17 @@ Keep those names as a compile-only interface, independent of the parameters. */
 	/* The readable label is not an identity. The hash covers the canonical input
 	graph, source-role-aware keys, and complete filter, so equivalent aliases
 	converge while self-join roles and different predicates remain separated.
-	Version 9 separates NULL coordinates in group state and membership. Older
+	Version 10 separates quote-safe recipes from older literal rewriting. Older
 	warm carriers remain independent until ordinary cache eviction; never reuse
-	their missing/merged keys or compiled value programs. */
+	their rewritten literal values or compiled value programs. */
 	(concat ".grp:" label ":" (stable_structural_hash (list
-		"canonical-group-keytable-v9-null-domain-maintenance" schema input_identity keys condition) true))))
+		"canonical-group-keytable-v10-quoted-data" schema input_identity keys condition) true))))
 
 (define range_group_table_name (lambda (schema label input_identity point_keys range_keys condition)
-	/* Version 5 separates NULL point-coordinate membership. Cache tables are disposable helpers, so a new
+	/* Version 6 separates quote-safe recipes while retaining NULL coordinates. Cache tables are disposable helpers, so a new
 	canonical identity is the upgrade boundary instead of mutating stale layouts. */
 	(concat ".grp:" label ":" (stable_structural_hash (list
-		"canonical-range-group-keytable-v5-null-domain-maintenance"
+		"canonical-range-group-keytable-v6-quoted-data"
 		schema input_identity point_keys range_keys condition
 		"ordered-cut-boundaries-v1") true))))
 
@@ -7251,6 +7253,8 @@ self-joins of the same base table still describe two distinct row roles. */
 			(if (group_stage? node)
 				(list (quote aggregate-stage) (group_stage_cache_relation node))
 				(match node
+					((symbol quote) _datum) node
+					((quote quote) _datum) node
 					((symbol scalar_first_probe) stage requested_col)
 					(list (quote scalar_first_probe) (canonical_aggregate_probe_reference stage requested_col))
 					((quote scalar_first_probe) stage requested_col)
@@ -7329,6 +7333,31 @@ an unrelated aggregate cannot rename an embedded calculation. */
 
 /* Keep recursive traversal in one named procedure. Repeatedly adapting a
 large local recursive callback makes serial map setup walk its body per node. */
+/* A canonical source role already owns this immutable relation inside one
+rewriter context. Cache only its actual recipe, retaining every UNION/body/
+capture value. Stage-output IDs remain strings; role keys are separate tuples.
+The unchanged visitor owns initial binding precedence and every computation. */
+(define group_cache_source_relation_recipe (lambda (context target)
+	(begin
+		(define relation (nth target 3))
+		(define recipes (nth context 3))
+		(define key (list 'cache-source-relation (nth target 1)))
+		(define previous (recipes key))
+		(if (if (nil? previous) false (identical? (car previous) relation))
+			(cadr previous)
+			(begin
+				(define rewritten (group_cache_rewrite_identity context relation))
+				(recipes key (list relation rewritten))
+				rewritten)))))
+
+/* Match only an actual relation value selected by this context's source
+constructor. Equal but separately constructed expressions retain their owner. */
+(define group_cache_owned_source_target (lambda (targets node)
+	(match targets
+		(cons target rest) (if (identical? node (nth target 3)) target
+			(group_cache_owned_source_target rest node))
+		_ nil)))
+
 (define group_cache_rewrite_identity (lambda (context node)
 	(begin
 		/* A lowered scalar or membership probe carries an annotated stage/catalog.
@@ -7350,6 +7379,9 @@ large local recursive callback makes serial map setup walk its body per node. */
 			(define binding (if (list? node) (bindings node) nil))
 			(if (not (nil? binding)) binding
 				(match node
+					/* An exact whole-node domain binding above still owns precedence. */
+					((symbol quote) _datum) node
+					((quote quote) _datum) node
 					((symbol outer-column) alias col)
 					(group_cache_rewrite_identity context (list (quote get_column) alias false col false))
 					((symbol get_column) alias insensitive col col_insensitive)
@@ -7357,7 +7389,7 @@ large local recursive callback makes serial map setup walk its body per node. */
 						(define target (stage_merge_lookup aliases alias alias))
 						(list (quote get_column)
 							(if (list? target)
-								(list (car target) (nth target 1) (nth target 2) (group_cache_rewrite_identity context (nth target 3))) target)
+								(list (car target) (nth target 1) (nth target 2) (group_cache_source_relation_recipe context target)) target)
 							false (group_cache_column_identity sources signatures alias insensitive col col_insensitive) false))
 					((quote get_column) alias insensitive col col_insensitive)
 					(group_cache_rewrite_identity context (list (symbol "get_column") alias insensitive col col_insensitive))
@@ -7376,13 +7408,32 @@ large local recursive callback makes serial map setup walk its body per node. */
 							_ node)
 						node)))))))
 
+/* Bindings and their necessary list widths have one immutable seed owner.
+The native structural catalog remains the final equality/collision authority.
+Its SourceInfo-transparent equality can match an opaque wrapped list key, so
+any non-list seed conservatively disables the width shortcut. The optional
+native collision test mode changes no SQL/planner policy. */
+(define group_cache_identity_binding_lookup (lambda (seed collision_test)
+	(begin
+		(define catalog (make_structural_catalog collision_test))
+		(map seed (lambda (entry)
+			(if (nil? (catalog (car entry))) (catalog (car entry) (cadr entry)) nil)))
+		(define complete (reduce seed (lambda (known entry)
+			(and known (list? (car entry)))) true))
+		(define widths (reduce seed (lambda (found entry)
+			(if (list? (car entry)) (set_assoc found (string (count (car entry))) true) found)) '()))
+		(define lookup (catalog))
+		(lambda (node)
+			(if (list? node)
+				(if (or (not complete) (has_assoc? widths (string (count node)))) (lookup node) nil)
+				nil)))))
+
 (define group_cache_identity_rewriter (lambda (stage signatures)
 	(begin
 		(define input (gs_input stage))
 		(define sources (canonical_helper_sources input))
-		(define bindings (make_structural_catalog))
-		(map (group_cache_identity_bindings stage) (lambda (entry)
-			(if (nil? (bindings (car entry))) (bindings (car entry) (cadr entry)) nil)))
+		(define bindings (group_cache_identity_binding_lookup
+			(group_cache_identity_bindings stage) nil))
 		(define source_recipes (make_structural_catalog))
 		(define outer (filter (merge_unique (list
 			(stage_semantic_expr_aliases (list (map sources source_join_expr)
@@ -7398,7 +7449,12 @@ large local recursive callback makes serial map setup walk its body per node. */
 					(source_storage_relation src)))))
 			(stage_semantic_alias_entries outer "__cache_input_"))))
 		(define context (list sources signatures bindings source_recipes aliases))
-		(lambda (node) (group_cache_rewrite_identity context node)))))
+		/* These exact constructor records precede the outer-alias labels. */
+		(define source_targets (map (slice aliases 0 (count sources)) cadr))
+		(lambda (node) (begin
+			(define target (group_cache_owned_source_target source_targets node))
+			(if (nil? target) (group_cache_rewrite_identity context node)
+				(group_cache_source_relation_recipe context target)))))))
 
 (define canonical_group_input_identity (lambda (stage rewrite)
 	(begin
@@ -7454,7 +7510,7 @@ input relation of another carrier, never in that carrier's own row domain. */
 	/* ORCs live on one base table. Their identity is the table plus the complete
 	physical window recipe; SELECT aliases and read-time LIMIT/OFFSET are absent. */
 	(concat "__orc_" kind "_" (stable_structural_hash (list
-		"canonical-orc-v2"
+		"canonical-orc-v3-quoted-data"
 		(list (source_schema src) (source_storage_relation src))
 		payload) true))))
 
