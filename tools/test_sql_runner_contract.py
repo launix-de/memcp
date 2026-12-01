@@ -380,18 +380,19 @@ class UpgradeWorkflowContractTest(unittest.TestCase):
         import subprocess
         gate = self.jobs["upgrade-compatibility"]
         self.assertEqual(gate["if"], "always()")
-        self.assertCountEqual(gate["needs"], ["changes", "versions", "check-upgrade"])
+        self.assertCountEqual(gate["needs"], ["changes", "versions", "check-upgrade", "check-source-definitions"])
         code = gate["steps"][0]["run"]
         statuses = ("success", "failure", "cancelled", "skipped")
-        for relevant, event, changes, versions, upgrade in itertools.product(
-                ("true", "false"), ("pull_request", "workflow_dispatch"), statuses, statuses, statuses):
-            with self.subTest(relevant=relevant, event=event, changes=changes, versions=versions, upgrade=upgrade):
+        for relevant, event, changes, versions, upgrade, source_definitions in itertools.product(
+                ("true", "false"), ("pull_request", "workflow_dispatch"), statuses, statuses, statuses, statuses):
+            with self.subTest(relevant=relevant, event=event, changes=changes, versions=versions, upgrade=upgrade, source_definitions=source_definitions):
                 env = dict(os.environ, CHANGE_RESULT=changes, RELEVANT=relevant,
-                           VERSION_RESULT=versions, UPGRADE_RESULT=upgrade, EVENT_NAME=event)
+                           VERSION_RESULT=versions, UPGRADE_RESULT=upgrade,
+                           SOURCE_DEFINITION_RESULT=source_definitions, EVENT_NAME=event)
                 result = subprocess.run(["bash", "-c", code], env=env, capture_output=True)
                 needed = relevant == "true" or event == "workflow_dispatch"
                 expected = changes == "success" and (
-                    versions == upgrade == ("success" if needed else "skipped"))
+                    versions == upgrade == source_definitions == ("success" if needed else "skipped"))
                 self.assertEqual(result.returncode == 0, expected)
 
     def select_refs(self, requested, base=""):
