@@ -47,6 +47,13 @@ func (value Scmer) DateZone() int { return TagDateDecodeZone(auxVal(value.aux)) 
 // ParseDateValue preserves all supplied nanoseconds. The language-independent
 // calendar parser rejects extra digits instead of silently discarding them.
 func ParseDateValue(text string) (Scmer, bool) {
+	// Native layouts begin with a numeric year. Go's two-byte year parser
+	// also admits a sign (+1/-1), so preserve that historical input domain.
+	// Reject other prefixes before allocating one parse error per layout
+	// for ordinary identifiers and compiler symbols.
+	if len(text) == 0 || (text[0] < '0' || text[0] > '9') && text[0] != '+' && text[0] != '-' {
+		return NewNil(), false
+	}
 	if isMySQLZeroDate(text) {
 		return NewDate(mysqlZeroDateUnix), true
 	}
