@@ -281,10 +281,15 @@ func (tx *TxContext) acceptSchemaDescriptions(finalization *nativeFinalization) 
 		// Accept every TABLE change of this database together, without
 		// replacing any native namespace map or its preflight parent identity.
 		for {
-			parent := db.catalogView()
+			parent := db.legacyCatalog.Load()
+			if parent == nil {
+				// No TABLE namespace is published. Complete this writer's
+				// journal below without inventing a publication identity.
+				break
+			}
 			current := parent.descriptions.Load()
 			next := db.acceptedDescriptionNamespace(current, db.tables.GetAll(), tx.transactionState)
-			if parent.descriptions.CompareAndSwap(current, next) && db.catalogView() == parent {
+			if parent.descriptions.CompareAndSwap(current, next) && db.legacyCatalog.Load() == parent {
 				break
 			}
 		}
