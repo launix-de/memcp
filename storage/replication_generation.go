@@ -542,12 +542,14 @@ func (r *replicationManager) captureResource(resource mosiResource, content stri
 	}
 	cell := r.resourceCell(resource)
 	shard := cell.current.Load()
+	diagnosticSelectedHistory := false
 	if shard != nil && content != "" && shard.uuid.String() != content {
 		shard = nil
 		if history := cell.retiredShards.Load(); history != nil {
 			for _, entry := range *history {
 				if previous := entry.Value(); previous != nil && previous.uuid.String() == content {
 					shard = previous
+					diagnosticSelectedHistory = true
 					break
 				}
 			}
@@ -566,6 +568,7 @@ func (r *replicationManager) captureResource(resource mosiResource, content stri
 	}
 	transfer.manager, transfer.database = r, resource.Database
 	r.transfers.Store(transfer, shard.home().Name)
+	diagnosticCatalogStaticCapture(resource, content, transfer, diagnosticSelectedHistory)
 	complete = true
 	return transfer, nil
 }

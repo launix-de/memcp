@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/google/uuid"
+	"reflect"
 )
 
 // Diagnostic correlation only. Invalid header text is never printed.
@@ -71,4 +72,57 @@ func diagnosticCatalogLiveInstall(target *storageShard, packet mosiPacket, wireV
 		return
 	}
 	fmt.Printf("DIAG_CATALOG_LIVE_INSTALL_V1 %s\n", data)
+}
+
+// Metadata-only diagnostic at the successful STATIC capture owner. No column,
+// root, storage-identity method or permission is read/acquired by this witness.
+func diagnosticCatalogStaticCapture(resource mosiResource, requested string, capture *replicaTransfer, selectedHistory bool) {
+	relation, native := catalogResourceRelation(resource)
+	if !native || relation != catalogTables || capture == nil || capture.shard == nil {
+		return
+	}
+	defer func() {
+		if recover() != nil {
+			fmt.Println("DIAG_CATALOG_STATIC_CAPTURE_V1_ERROR")
+		}
+	}()
+	source := capture.shard
+	home := source.catalogHome
+	homePresent := home != nil && home.persistence != nil
+	engineComparable, sameEngine := false, false
+	if capture.engine != nil && homePresent {
+		kind := reflect.TypeOf(capture.engine)
+		engineComparable = kind == reflect.TypeOf(home.persistence) && kind.Comparable()
+		if engineComparable {
+			sameEngine = capture.engine == home.persistence
+		}
+	}
+	event := struct {
+		Content          string `json:"captured_content_uuid"`
+		Source           string `json:"source_uuid"`
+		Anchor           string `json:"resource_anchor_uuid"`
+		Requested        string `json:"requested_content_uuid"`
+		RequestPresent   bool   `json:"requested_content_present"`
+		RequestMatches   bool   `json:"requested_matches_captured_content"`
+		SourceMatches    bool   `json:"source_matches_captured_content"`
+		CanonicalTable   bool   `json:"actual_canonical_tables_relation"`
+		LogicalOwner     bool   `json:"logical_owner_matches_resource"`
+		SelectedHistory  bool   `json:"selected_from_retained_history"`
+		Codec            int    `json:"source_codec_fact"`
+		Known            bool   `json:"source_codec_known"`
+		Private          bool   `json:"source_private"`
+		Home             bool   `json:"physical_home_present"`
+		Engine           bool   `json:"captured_engine_present"`
+		EngineComparable bool   `json:"engine_identity_comparable"`
+		SameEngine       bool   `json:"captured_engine_same_home_instance"`
+		WireCodecField   bool   `json:"static_begin_has_catalog_codec_field"`
+	}{diagnosticCatalogUUID(capture.content), source.uuid.String(), diagnosticCatalogUUID(resource.Shard), diagnosticCatalogUUID(requested), requested != "", requested != "" && requested == capture.content,
+		source.uuid.String() == capture.content, source.t == systemSchemaTables[catalogTables], source.catalogOwner == resource.Database, selectedHistory,
+		source.catalogVersion, source.catalogVersion >= 1 && source.catalogVersion <= catalogFormatVersion, source.catalogPrivate.Load(), homePresent, capture.engine != nil, engineComparable, sameEngine, false}
+	data, err := json.Marshal(event)
+	if err != nil {
+		fmt.Println("DIAG_CATALOG_STATIC_CAPTURE_V1_ERROR")
+		return
+	}
+	fmt.Printf("DIAG_CATALOG_STATIC_CAPTURE_V1 %s\n", data)
 }
