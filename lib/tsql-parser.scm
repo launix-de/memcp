@@ -7183,19 +7183,25 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 							"descending" (cons 'list directions) "placement" (coalesceNil placement "") "nulls_not_distinct" true))
 					true (list 'error "index already exists: " name))))))))
 	(define tsql_alter_index (parser '(
-		tsql_keyword_alter tsql_keyword_index (or tsql_keyword_all tsql_identifier) tsql_keyword_on
+		tsql_keyword_alter tsql_keyword_index
+		(define index (or
+			(parser tsql_keyword_all (list "all"))
+			(parser (define name tsql_identifier) (list "name" name)))) tsql_keyword_on
 		(? (define schema2 tsql_schema_identifier)) (define tbl tsql_identifier)
 		(define action (regex "(?:REBUILD|REORGANIZE|DISABLE)\\b" true))
-		(? tsql_keyword_partition "=" (or tsql_int tsql_keyword_all))
+		(? tsql_keyword_partition "=" (define partition (or
+			(parser (define number tsql_int) (list "number" number))
+			(parser tsql_keyword_all (list "all")))))
 		(? (define options tsql_index_options))
 	) (lambda () (begin
-			(if compile_only (tsql_command_binding 'alter-index (list schema2 tbl action options) '()) (begin
+			(if compile_only (tsql_command_binding 'alter-index (list schema2 tbl index action partition options) '()) (begin
 				(if policy (policy (tsql_qualifier_database schema2 schema frontend_options) tbl true) true)
 				(require_action (tsql_qualifier_database schema2 schema frontend_options) tbl "ALTER")
-				(get_schema (tsql_qualifier_database schema2 schema frontend_options) tbl tx)
 				(if (equal? (toUpper action) "DISABLE") (error "DISABLE cannot bypass native constraints") true)
 				(tsql_check_index_options options true)
-				true))))))
+				/* Named declarations do not own adaptive physical index maintenance.
+				Never report a completed operation from a successful table lookup. */
+				(error "ALTER INDEX maintenance requires native index-operation support")))))))
 	(define tsql_drop_index (parser '(
 		tsql_keyword_drop tsql_keyword_index
 		(define ifexists (? tsql_keyword_if tsql_keyword_exists))
