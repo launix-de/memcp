@@ -101,6 +101,83 @@ any element requires another exact administrative review. The added Python guard
 cases cover altered child SQL/oracles, Boolean-versus-integer substitutions,
 fixtures, sessions, authentication, removed children and weakened critical siblings.
 
+## Additional SQL review evidence — no migration authorization
+
+The following ten proposed contract changes concern the SQL work in #1260.
+They are review evidence only. They are **not** entries in the trusted migration
+manifest, do not extend the guard, and do not authorize changes to active tests.
+The existing checker, manifest, guard tests and CI workflows remain unchanged.
+The protected policy continues to reject these unapproved error-to-success
+transitions. Merging this documentation does not unblock #1260.
+
+| Topic | Proposed observation | Review artifacts |
+| --- | --- | --- |
+| Chained APPLY ancestor scope | Complete five-row result `2,3,4,5,6`; invalid sibling scope remains negative. | [Case patch](implementation-gap-migrations/tsql-apply-ancestor-scope.patch), [complete contexts](implementation-gap-migrations/tsql-apply-ancestor-scope-context.json). |
+| Four temporal binder cases | Complete DATETIME2 `[0,100,0]`, DATETIME `[0,3333333,0]`, and TIME clock plus re-encoded wire tuple. | [Case patch](implementation-gap-migrations/tsql-temporal-wire.patch), [complete contexts](implementation-gap-migrations/tsql-temporal-wire-context.json). |
+| Unary character plus, three BIT assignments and following state | Preserve the character result, BIT/NULL values, and all two-row `id/value/masked` tuples after UPDATE. | [Case patch](implementation-gap-migrations/tsql-unary-bit.patch), [complete contexts](implementation-gap-migrations/tsql-unary-bit-context.json), [semantic review](implementation-gap-migrations/tsql-unary-bit-review.md). |
+
+### Semantic references and qualification limits
+
+The APPLY result is derived from Microsoft's [APPLY evaluation contract](https://learn.microsoft.com/en-us/sql/t-sql/queries/from-transact-sql#use-apply)
+and [outer-query column scope rules](https://learn.microsoft.com/en-us/sql/relational-databases/performance/subqueries#qualify-column-names-in-subqueries).
+The second APPLY admits `q` as an enclosing binding; the nested source reads it
+without admitting an unrelated same-level sibling. Each unchanged outer ID1..5
+produces one `id+1` value. `ORDER BY p.id` makes presentation deterministic without
+changing predicates, joins, limits or multiplicity.
+
+The [MS-TDS date/time encoding specification](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/786f5b8a-f87d-4980-9070-b9b7274c681d)
+defines legacy datetime ticks as 1/300 second and time(7) ticks as 100 nanoseconds.
+The packet's datetime2 day719162 and legacy datetime day25567 denote 1970-01-01.
+The proposed observers retain complete seconds/nanoseconds/zone or the complete
+TIME clock and wire tuple; they do not assign an invented calendar epoch to TIME.
+
+The [SQL Server 2022 CU26 BIT reference](https://dbfiddle.uk/lODVJZ9r) and
+[unary reference](https://dbfiddle.uk/DLSkEqAN) are recorded in the semantic review.
+The pinned feature's historical focused qualification reported the APPLY/four
+binder results and 39/39 BIT cases passing. This is evidence for the pinned
+feature revisions, not a result from the master engine or a current #1260 CI
+qualification. Neither source references nor these observations grant permission
+to change protected policy or existing test expectations.
+
+### Self-contained context representation
+
+Each packet stores its historical suite once as `old_suite`. `new_suite_delta`
+stores complete-suite typed SHA-256 digests, changed top-level `fields` and ordered
+case `edits`. Every `start` and `delete` refers to zero-based positions in the old
+case list. Apply edits from last to first to a deep copy; replace suite fields
+with the recorded values. Unchanged SQL/SCM, expectations, fixtures, metadata,
+authentication and session fields are inherited exactly. This requires neither
+Git history nor network access. The three packets use 11,880 JSON lines instead
+of 21,012 duplicated lines and reconstruct the same complete before/after data.
+
+For example, the following review-only Python reconstructs one suite object from
+any packet and verifies both complete typed hashes. `item` is the object holding
+`old_suite` and `new_suite_delta` (the APPLY packet itself, or one entry in another
+packet's `suites`). It does not import, modify or authorize the production guard.
+
+```python
+import copy
+import hashlib
+import json
+
+
+def digest(value):
+    encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def reconstruct(item):
+    old, delta = item["old_suite"], item["new_suite_delta"]
+    assert digest(old) == delta["old_sha256"]
+    new = copy.deepcopy(old)
+    new.update(copy.deepcopy(delta["fields"]))
+    for edit in reversed(delta["edits"]):
+        start = edit["start"]
+        new["test_cases"][start:start + edit["delete"]] = copy.deepcopy(edit["cases"])
+    assert digest(new) == delta["new_sha256"]
+    return old, new
+```
+
 ## Administrative policy-update procedure
 
 1. Prepare a separate infrastructure PR from current `master`, containing the

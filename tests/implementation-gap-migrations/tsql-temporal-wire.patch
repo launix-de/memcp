@@ -1,0 +1,91 @@
+--- a/tests/sql/compatibility/tsql-native-frontend.yaml
++++ b/tests/sql/compatibility/tsql-native-frontend.yaml
+@@ -1390,10 +1390,16 @@
+         (list (list "name" "v" "flags" 1 "type" (list "kind" 38 "size" 4) "value" 7)))
+     expect: {error: true}
++  # Keep the historical regression identity; precise carriers now require
++  # successful normalization with the original single-100ns input retained.
+   - name: RPC temporal wire inputs remain explicit unsupported types
+-    scm: |
+-      (tds_bind_parameters (newsession) (tds_bind_declarations "memcp-tests" "@v DATETIME2(7)")
+-        (list (list "name" "v" "flags" 0 "type" (list "kind" 42 "scale" 7)
+-          "value" (list "days" 719162 "ticks" 1 "offset" 0))))
+-    expect: {error: true, contains: fractional temporal parameter}
++    scm: "(begin\n  (define s (newsession))\n  (tds_bind_parameters s (tds_bind_declarations \"memcp-tests\"\
++      \ \"@v DATETIME2(7)\")\n    (list (list \"name\" \"v\" \"flags\" 0 \"type\" (list \"kind\" 42 \"scale\"\
++      \ 7)\n      \"value\" (list \"days\" 719162 \"ticks\" 1 \"offset\" 0))))\n  (date_parts (s \"__tsql_parameter:v\"\
++      )))\n"
++    expect:
++      result:
++      - 0
++      - 100
++      - 0
+   - name: RPC temporal NULL retains its declared contract
+     scm: |
+--- a/tests/sql/compatibility/tsql-wire-types.yaml
++++ b/tests/sql/compatibility/tsql-wire-types.yaml
+@@ -480,31 +575,40 @@
+         (nil? (s "__tsql_parameter:v")))
+     expect: {error: true, contains: temporal parameter clock overflow}
++  # Historical regression identity; the exact positive oracle now forbids precision loss.
+   - name: Datetime2 RPC refuses subsecond truncation
+-    scm: |
+-      (begin
+-        (define s (newsession))
+-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME2(7)")
+-            (list (list "name" "v" "flags" 0 "type" (list "kind" 42 "size" 8 "scale" 7)
+-              "value" (list "days" 719162 "ticks" 1 "offset" 0))))
+-        (nil? (s "__tsql_parameter:v")))
+-    expect: {error: true, contains: fractional temporal parameter}
++    scm: "(begin\n  (define s (newsession))\n  (tds_bind_parameters s (tds_bind_declarations \"memcp-tests\"\
++      \ \"@v DATETIME2(7)\")\n      (list (list \"name\" \"v\" \"flags\" 0 \"type\" (list \"kind\" 42 \"\
++      size\" 8 \"scale\" 7)\n        \"value\" (list \"days\" 719162 \"ticks\" 1 \"offset\" 0))))\n  (date_parts\
++      \ (s \"__tsql_parameter:v\")))\n"
++    expect:
++      result:
++      - 0
++      - 100
++      - 0
+   - name: Legacy datetime RPC refuses subsecond truncation
+-    scm: |
+-      (begin
+-        (define s (newsession))
+-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME")
+-            (list (list "name" "v" "flags" 0 "type" (list "kind" 111 "size" 8 "scale" 0)
+-              "value" (list "days" 25567 "ticks" 1 "offset" 0))))
+-        (nil? (s "__tsql_parameter:v")))
+-    expect: {error: true, contains: fractional temporal parameter}
++    scm: "(begin\n  (define s (newsession))\n  (tds_bind_parameters s (tds_bind_declarations \"memcp-tests\"\
++      \ \"@v DATETIME\")\n      (list (list \"name\" \"v\" \"flags\" 0 \"type\" (list \"kind\" 111 \"size\"\
++      \ 8 \"scale\" 0)\n        \"value\" (list \"days\" 25567 \"ticks\" 1 \"offset\" 0))))\n  (date_parts\
++      \ (s \"__tsql_parameter:v\")))\n"
++    expect:
++      result:
++      - 0
++      - 3333333
++      - 0
+   - name: Time RPC refuses subsecond truncation
+-    scm: |
+-      (begin
+-        (define s (newsession))
+-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v TIME(7)")
+-            (list (list "name" "v" "flags" 0 "type" (list "kind" 41 "size" 5 "scale" 7)
+-              "value" (list "days" 0 "ticks" 1 "offset" 0))))
+-        (nil? (s "__tsql_parameter:v")))
+-    expect: {error: true, contains: fractional temporal parameter}
++    scm: "(begin\n  (define s (newsession))\n  (tds_bind_parameters s (tds_bind_declarations \"memcp-tests\"\
++      \ \"@v TIME(7)\")\n      (list (list \"name\" \"v\" \"flags\" 0 \"type\" (list \"kind\" 41 \"size\"\
++      \ 5 \"scale\" 7)\n        \"value\" (list \"days\" 0 \"ticks\" 1 \"offset\" 0))))\n  (list (tsql_temporal_clock_text\
++      \ (s \"__tsql_parameter:v\") 7)\n    (tds_result_value (list \"kind\" 41 \"size\" 5 \"scale\" 7) (s\
++      \ \"__tsql_parameter:v\"))))\n"
++    expect:
++      result:
++      - '00:00:00.0000001'
++      - - days
++        - 0
++        - ticks
++        - 1
++        - offset
++        - 0
+   - name: Datetime2 RPC validates scale independently of payload
+     scm: |

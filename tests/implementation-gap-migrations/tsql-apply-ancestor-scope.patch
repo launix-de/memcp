@@ -1,0 +1,27 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Case review only; feature execution prefixes are separately bound.
+--- a/tests/sql/compatibility/tsql-apply.yaml
++++ b/tests/sql/compatibility/tsql-apply.yaml
+@@ -311,11 +311,16 @@
+       CROSS APPLY (SELECT p.id+1 AS value) r
+     expect: {error: true}
+   - name: Chained APPLY does not make an ordinary nested relation lateral
+-    sql: >-
+-      SELECT r.value FROM tsql_apply_outer p
+-      CROSS APPLY (SELECT p.id+1 AS value) q
+-      CROSS APPLY (SELECT x.value FROM (SELECT q.value AS value) x) r
+-    expect: {error: true}
++    sql: SELECT r.value FROM tsql_apply_outer p CROSS APPLY (SELECT p.id+1 AS value) q CROSS APPLY (SELECT x.value FROM (SELECT q.value AS value) x) r ORDER BY p.id
++    expect:
++      rows: 5
++      data:
++      - value: 2
++      - value: 3
++      - value: 4
++      - value: 5
++      - value: 6
++
+   - name: CROSS APPLY dimensions retain the left integer through a text cast
+     scm: |-
+       (begin
