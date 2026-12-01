@@ -866,15 +866,16 @@ func marshalCatalogRecords(records []json.RawMessage) json.RawMessage {
 func catalogRecordsFromRows(schema string, rows *catalogRows) catalogDocument {
 	encoder := catalogJSONEncoder{strings: make(map[string]json.RawMessage)}
 	type tableRecords struct {
-		record    map[string]json.RawMessage
-		children  [4][]map[string]json.RawMessage
-		encoded   [4][]json.RawMessage
-		keyCols   map[int][]string
-		fkCols    map[int][2][]string
-		checks    []map[string]json.RawMessage
-		indexes   []map[string]json.RawMessage
-		indexCols map[int][2][]string
-		indexDirs map[int][]bool
+		diagnosticRow *scm.Scmer // temporary input-vector token only, never a row value
+		record        map[string]json.RawMessage
+		children      [4][]map[string]json.RawMessage
+		encoded       [4][]json.RawMessage
+		keyCols       map[int][]string
+		fkCols        map[int][2][]string
+		checks        []map[string]json.RawMessage
+		indexes       []map[string]json.RawMessage
+		indexCols     map[int][2][]string
+		indexDirs     map[int][]bool
 	}
 	tables := make(map[string]*tableRecords)
 	lookup := func(name string) *tableRecords {
@@ -887,7 +888,7 @@ func catalogRecordsFromRows(schema string, rows *catalogRows) catalogDocument {
 	for _, row := range rows[catalogTables] {
 		record := encoder.record(catalogTables, row)
 		name := catalogTableName(row)
-		tables[name] = &tableRecords{record: record, keyCols: map[int][]string{}, fkCols: map[int][2][]string{}, indexCols: map[int][2][]string{}, indexDirs: map[int][]bool{}}
+		tables[name] = &tableRecords{diagnosticRow: &row[0], record: record, keyCols: map[int][]string{}, fkCols: map[int][2][]string{}, indexCols: map[int][2][]string{}, indexDirs: map[int][]bool{}}
 	}
 	place := func(list *[]map[string]json.RawMessage, ordinal int, record map[string]json.RawMessage) {
 		for len(*list) <= ordinal {
@@ -988,6 +989,7 @@ func catalogRecordsFromRows(schema string, rows *catalogRows) catalogDocument {
 		}
 		storage, visible := catalogNativeNameParts(entry.record["Name"])
 		if storage != name {
+			diagnosticCatalogNameDirectory("catalog_records", entry.diagnosticRow, entry.record, storage, visible, name)
 			panic("catalog native name binding changed its physical directory")
 		}
 		entry.record["Name"] = marshalCatalogValue(tableNameBinding{Version: 3, Storage: storage, Visible: visible, Indexes: indexes})

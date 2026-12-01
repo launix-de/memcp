@@ -441,7 +441,8 @@ func (capture *liveShardTransfer) write(writer io.Writer) error {
 	}{3, len(capture.shards)}); err != nil {
 		return err
 	}
-	for _, shard := range capture.shards {
+	for diagnosticIndex, shard := range capture.shards {
+		diagnosticCatalogLiveCapture(capture, diagnosticIndex, shard)
 		header := liveGrainHeader{ColumnReferences: make(map[string]bool), ID: shard.uuid.String(), Main: shard.main_count, DeltaColumns: maps.Clone(shard.deltaColumns), DeltaRows: len(shard.deltaRows())}
 		if next := shard.loadNext(); next != nil {
 			header.Next = next.uuid.String()
@@ -671,6 +672,7 @@ func (cluster *nodeCluster) installLiveShard(cell *replicaCell, packet mosiPacke
 		shard := &storageShard{t: table, uuid: id, main_count: header.Main, columns: make(map[string]ColumnStorage), deltaColumns: header.DeltaColumns}
 		if isCatalogResource(packet.Resource) {
 			shard.catalogOwner, shard.catalogHome = packet.Resource.Database, catalogBackendDatabase()
+			diagnosticCatalogLiveInstall(shard, packet, stream.Version)
 		}
 		for _, name := range header.Columns {
 			if shard.schemaColumn(name) == nil {
