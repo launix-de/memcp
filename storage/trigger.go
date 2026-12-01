@@ -190,7 +190,8 @@ func (tt *TriggerTiming) UnmarshalJSON(data []byte) error {
 
 // TriggerDescription holds all information about a trigger
 type TriggerDescription struct {
-	undoSlot *schemaTriggerSlot // cold undo SLOT identity only; never serialized/authority
+	scopedForeignLifetime *scopedForeignLifetime
+	undoSlot              *schemaTriggerSlot // cold undo SLOT identity only; never serialized/authority
 
 	Name            string                `json:"name"`                       // Trigger name (user-defined or auto-generated)
 	Timing          TriggerTiming         `json:"timing"`                     // BEFORE/AFTER INSERT/UPDATE/DELETE
@@ -334,6 +335,9 @@ type persistedTriggerDescription struct {
 }
 
 func (tr TriggerDescription) MarshalJSON() ([]byte, error) {
+	if tr.scopedForeignLifetime != nil {
+		return nil, errors.New("scoped foreign program cannot be persisted")
+	}
 	if tr.nativeGeneratedBinding != nil || tr.nativeGeneratedOwner != nil {
 		return nil, errors.New("native generated event binding cannot be persisted")
 	}
@@ -363,6 +367,7 @@ func (tr TriggerDescription) MarshalJSON() ([]byte, error) {
 }
 
 func (tr *TriggerDescription) UnmarshalJSON(data []byte) error {
+	tr.scopedForeignLifetime = nil
 	// A reused decode destination must not carry a previous event/target grant.
 	tr.nativeRecipe, tr.nativeGeneratedBinding = nil, nil
 	tr.nativeGeneratedOwner = nil

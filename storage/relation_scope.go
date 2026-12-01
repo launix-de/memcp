@@ -188,6 +188,7 @@ func (scope *relationScope) close() {
 func (scope *relationScope) closeWithCaller(caller *TxContext) {
 	if caller != nil {
 		scope.validateCallerRetirement(caller)
+		scope.retainScopedForeignClose(caller)
 	}
 	scope.closeMu.Lock()
 	defer scope.closeMu.Unlock()
@@ -256,7 +257,7 @@ func (scope *relationScope) closeWithCaller(caller *TxContext) {
 			// A database or same-named relation may have been explicitly replaced.
 			// The closed capability can only retire its original live incarnation.
 			if db := GetDatabase(table.schema.Name); db == table.schema {
-				dropTableIdentity(db.Name, table.Name, true, table, scope.callerRetirement)
+				dropTableIdentity(nil, db.Name, table.Name, true, table, scope.callerRetirement)
 			}
 		}) {
 			scope.mu.Lock()

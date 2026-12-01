@@ -12,13 +12,24 @@ import "sync/atomic"
 import "github.com/google/uuid"
 import "github.com/launix-de/memcp/scm"
 
+// This private context describes the actual outer API entry, not admission.
+// A nil-entry constructor is not returned until its owning autocommit succeeds.
+type nativeTableConstruction struct{ implicit bool }
+
 func nativeCreateTable(a ...scm.Scmer) scm.Scmer {
+	return createNativeTable(nil, a...)
+}
+
+func createNativeTable(construction *nativeTableConstruction, a ...scm.Scmer) scm.Scmer {
 	ifnotexists := len(a) > 4 && scm.ToBool(a[4])
 	currentTx := scm.NewNil()
 	if len(a) > 5 {
 		currentTx = a[5]
 	}
 	tx := scmerToTxContext(currentTx)
+	if construction == nil {
+		construction = &nativeTableConstruction{implicit: tx == nil}
+	}
 
 	db := GetDatabase(scm.String(a[0]))
 	if db == nil {
@@ -96,11 +107,13 @@ func nativeCreateTable(a ...scm.Scmer) scm.Scmer {
 			panic("unknown option: " + key)
 		}
 	}
+	inlineForeign := false
 	// Inline self references have no joint CREATE/FK validation owner yet.
 	// Reject before allocating the table, opening logs or publishing callbacks.
 	for _, definition := range mustScmerSlice(a[2], "columns") {
 		fields := mustScmerSlice(definition, "column definition")
 		if len(fields) > 3 && scm.String(fields[0]) == "foreign" {
+			inlineForeign = true
 			parent := scm.String(fields[3])
 			if parent == tblName || (nameIgnoreCase && scm.CaseFoldKey(parent) == scm.CaseFoldKey(tblName)) {
 				panic("inline self foreign declarations require a separate transactional ALTER")
@@ -114,6 +127,11 @@ func nativeCreateTable(a ...scm.Scmer) scm.Scmer {
 	queryCache := pm == Cache && strings.HasPrefix(tblName, ".")
 	scopedMemory := ephemeral && pm == Memory && relationOwner != nil
 	runtimeOnly = runtimeOnly || queryCache || scopedMemory
+	scopedForeign := scopedMemory && inlineForeign
+	if scopedForeign && (activeReplication(db) != nil || sharedClusterDatabase(db.Name)) {
+		panic("scoped foreign declarations require a local native lifetime")
+	}
+	declarationEffects := !runtimeOnly || scopedForeign
 	// A validated global cache constructor publishes only its own native
 	// runtime generation. It retains tenant MOSI and the existing persistence
 	// lifecycle/publication owners, independently of user definition Undo.
@@ -124,10 +142,10 @@ func nativeCreateTable(a ...scm.Scmer) scm.Scmer {
 	} else {
 		tx.readSchema(db, schemaReadDefinitions, nil, nil)
 	}
-	if !runtimeOnly && tx != nil {
+	if declarationEffects && tx != nil {
 		defer tx.refreshSchemaMemory()
 	}
-	if !runtimeOnly {
+	if declarationEffects {
 		if tx == nil {
 			var result scm.Scmer
 			schemaAutocommit(func(current *TxContext) {
@@ -136,18 +154,22 @@ func nativeCreateTable(a ...scm.Scmer) scm.Scmer {
 					args = append(args, scm.NewNil())
 				}
 				args[5] = txContextScmer(current)
-				result = nativeCreateTable(args...)
+				result = createNativeTable(construction, args...)
 			})
 			return result
 		}
 		if !tx.hasStatementUndo() {
-			return withSchemaStatement(tx, []*database{db}, schemaMutationDefinitions, func(binding *TxContext) scm.Scmer {
+			effect := schemaMutationDefinitions
+			if scopedForeign {
+				effect = schemaMutationSystemPrograms
+			}
+			return withSchemaStatement(tx, []*database{db}, effect, func(binding *TxContext) scm.Scmer {
 				args := append([]scm.Scmer(nil), a...)
 				for len(args) <= 5 {
 					args = append(args, scm.NewNil())
 				}
 				args[5] = txContextScmer(binding)
-				return nativeCreateTable(args...)
+				return createNativeTable(construction, args...)
 			})
 		}
 		finish := tx.beginCatalogConstruction(catalogDeclarationConstruction, nil)
@@ -200,6 +222,17 @@ func nativeCreateTable(a ...scm.Scmer) scm.Scmer {
 			}
 		}
 	}
+	var scopedParents []*table
+	var scopedMode *databaseLocalDeclarationLease
+	if scopedForeign {
+		scopedMode = db.admitLocalCatalog(false)
+		defer func() {
+			if scopedMode != nil {
+				_ = scopedMode.Close()
+			}
+		}()
+		scopedParents = tx.prepareScopedForeignParents(db, relationOwner, mustScmerSlice(a[2], "columns"), nameIgnoreCase)
+	}
 	var creationSource *schemaCreationSource
 	if !runtimeOnly {
 		creationSource = tx.captureSchemaCreationSource(db)
@@ -209,7 +242,7 @@ func nativeCreateTable(a ...scm.Scmer) scm.Scmer {
 	// unpublished shard logs. A remote schema grant may need to install
 	// metadata through that same lifecycle boundary.
 	var schemaAccess WriteAccess
-	if !runtimeOnly {
+	if declarationEffects {
 		schemaAccess = db.GetWrite(tx)
 		defer func() { schemaAccess.Release() }()
 	}
@@ -359,6 +392,16 @@ func nativeCreateTable(a ...scm.Scmer) scm.Scmer {
 	newTable.bindDeclaredComputations()
 	validateUniqueConstraintNames(newTable.Unique)
 	newTable.publishShowColumnsSnapshot(true)
+	scopedForeignProjection := -1
+	if scopedForeign {
+		// The FK delta belongs to the original statement, not the child lifetime.
+		planned := newTable.Foreign
+		newTable.Foreign = nil
+		newTable.publishShowColumnsSnapshot(true)
+		scopedForeignProjection = tx.recordScopedForeign(newTable, scopedParents, true)
+		newTable.Foreign = planned
+		newTable.publishShowColumnsSnapshot(true)
+	}
 
 	existing := func() *table {
 		db.schemalock.Lock()
@@ -538,9 +581,19 @@ func nativeCreateTable(a ...scm.Scmer) scm.Scmer {
 		scopedChange.publish(newTable)
 	}
 
+	if scopedForeign {
+		lifetime := newScopedForeignLifetime(newTable, scopedMode)
+		newTable.scopedForeignLifetime.Store(lifetime)
+		scopedMode = nil
+		newTable.Foreign[0].payloadFootprint += scopedForeignLifetimeBytes()
+		for i := range newTable.Foreign {
+			newTable.Foreign[i].scopedLifetime = lifetime
+		}
+		newTable.refreshForeignMemoryLocked()
+	}
 	for _, fk := range newTable.Foreign {
 		if t2 := newTable.schema.tables.Get(fk.Tbl2); t2 != nil {
-			t2.Foreign = append(t2.Foreign, sharedForeignMirror(fk))
+			t2.Foreign = append(append([]foreignKey(nil), t2.Foreign...), sharedForeignMirror(fk))
 			installFKTriggers(newTable.schema, newTable, t2, fk)
 			t2.publishShowColumnsSnapshot(true)
 		}
@@ -567,7 +620,12 @@ func nativeCreateTable(a ...scm.Scmer) scm.Scmer {
 	if newTable.isEphemeralQueryTable() {
 		mode = schemaSaveBuffered
 	}
-	if runtimeOnly || newTable.hasTransientSchemaLifetime(newTable) {
+	if scopedForeign {
+		// The actual child lifetime owns these endpoint obligations; their
+		// marked declarations/programs never enter durable parent rows. Other
+		// initializer/original-T work keeps its own dirty/checkpoint owner.
+		db.schemalock.Unlock()
+	} else if runtimeOnly || newTable.hasTransientSchemaLifetime(newTable) {
 		// The exact scope has adopted this MEMORY generation. Durable schema
 		// excludes it, and the final Foreign directory proves that this
 		// publication did not amend a surviving endpoint's declaration.
@@ -610,6 +668,11 @@ func nativeCreateTable(a ...scm.Scmer) scm.Scmer {
 	}()
 	if thisCallPanic != nil {
 		panic(thisCallPanic)
+	}
+	if scopedForeignProjection >= 0 {
+		tx.schemas.mu.Lock()
+		tx.schemas.undo[scopedForeignProjection].scopedForeignReturned = !construction.implicit
+		tx.schemas.mu.Unlock()
 	}
 	scopedComplete = true
 	return scm.NewBool(true)

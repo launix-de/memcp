@@ -57,7 +57,7 @@ func (t *table) foreignUniqueDependency(removed int) *foreignKey {
 // both native endpoints before saving that same catalog. A surviving child
 // prevents dropping its parent; DROP never silently removes its constraint.
 // All admission and DDL acquisitions precede the first metadata effect.
-func (t *table) retireDroppedForeignDeclarationsLocked() (func(), schemaSaveMode) {
+func (t *table) retireDroppedForeignDeclarationsLocked(tx *TxContext) (func(), schemaSaveMode) {
 	mode := t.schemaSaveMode()
 	if len(t.Foreign) == 0 {
 		return func() {}, mode
@@ -98,7 +98,11 @@ func (t *table) retireDroppedForeignDeclarationsLocked() (func(), schemaSaveMode
 	for _, endpoint := range endpoints {
 		if endpoint != t {
 			requireTableMaintenance(db.Name, endpoint.Name, maintenanceAlter)
-			releases = append(releases, endpoint.admitNativeMaintenance())
+			if tx == nil {
+				releases = append(releases, endpoint.admitNativeMaintenance())
+			} else {
+				tx.requireSchemaSystemProgramMutation(endpoint)
+			}
 			mode = min(mode, endpoint.schemaSaveMode())
 		}
 		// Other maintenance can hold DDL before schema. Never wait for that
