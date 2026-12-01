@@ -39,6 +39,7 @@ type StorageSCMER struct {
 	hasNativeInt bool // Numeric fallback must preserve native int64 values.
 	hasNaN       bool // StorageFloat reserves NaN for NULL.
 	hasString    bool
+	hasNonString bool // Non-NULL native values must not be encoded as text.
 	hasBSON      bool
 	// hasComposite marks lists, dictionaries and other non-scalar values.
 	// They have no string or numeric encoding and must keep a value storage.
@@ -253,6 +254,9 @@ func storageValueEqual(a, b scm.Scmer) bool {
 }
 
 func (s *StorageSCMER) scan(i uint32, value scm.Scmer) {
+	if !value.IsNil() && !value.IsString() {
+		s.hasNonString = true
+	}
 	if value.IsDate() {
 		s.dateFractionScale = nativeDateGCD(s.dateFractionScale, value.DateNanosecond())
 	} else if !value.IsNil() {
@@ -355,7 +359,7 @@ func (s *StorageSCMER) scan(i uint32, value scm.Scmer) {
 func (s *StorageSCMER) prepare() {
 	s.hasNativeInt, s.hasNaN = false, false
 	s.minIntScale = math.MaxInt8 // neutral, gets driven down by scan
-	s.hasString = false
+	s.hasString, s.hasNonString = false, false
 	s.hasBSON = false
 	s.hasComposite = false
 	s.hasNativeDate = false
@@ -387,6 +391,14 @@ func (s *StorageSCMER) proposeCompression(i uint32) ColumnStorage {
 		return nil
 	}
 	if s.hasBSON {
+		return nil
+	}
+	// Text encodings stringify their inputs. A mixed column's existing native
+	// values are not interchangeable with their printed forms: SQL equality,
+	// booleans and exact scalar persistence can observe the difference. Keep
+	// the existing exact scalar writer instead of also selecting lossy legacy
+	// sparse/enum envelopes for this heterogeneous domain.
+	if s.hasString && s.hasNonString {
 		return nil
 	}
 	// const: all values identical — store only the single value (beats everything incl. sparse)
