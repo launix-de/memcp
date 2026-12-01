@@ -44,26 +44,30 @@ identity, wall clock, operating-system information, or filesystem location. */
 /* Database creation is server administration. Only its existing-namespace
 IF NOT EXISTS case is ordinary native database access. Retain an account
 incarnation, never a cached privilege decision, in the executable declaration. */
-(define sql_database_create_access (lambda (actor schema if_not_exists exists) (begin
-	(if (nil? actor) true (begin
-		(define username (car actor))
-		(define id (cadr actor))
-		(define current (sql_account_incarnation username))
-		(if (and id (equal? id current)) true (error "access denied: authenticated login identity changed"))
-		(define admin (scan_lookup nil (table "system" false "user" false nil)
-			(list 372734710317056 (scan_boundary "equal" "username" 0 0 true true "" false) "admin") (list username)))
-		(define member (and if_not_exists (nth actor 2) exists (scan_lookup nil (table "system" false "access" false nil)
-			(list 371635467059200 (scan_boundary "equal" "username" 0 0 true true "" false)
-				(scan_boundary "equal" "database" 1 1 true true "" false)) (list username schema))))
-		(if (and (or admin member) (equal? id (sql_account_incarnation username))) true
-			(error "access denied: database creation requires native administrator or existing database access")))))))
-(define sql_database_create_actor (lambda (actor schema if_not_exists) (begin
-	/* The last scalar is source syntax, not a grant: some import dialects
-	map plain CREATE SCHEMA onto an idempotent native database operation. */
-	(define actor (if (list? actor) (list (car actor) (cadr actor) if_not_exists)
-		(list actor (sql_account_incarnation actor) if_not_exists)))
-	(sql_database_create_access actor schema if_not_exists (not (nil? (show schema))))
-	actor)))
+(define sql_database_create_access (close_procedure ((lambda (sql_account_incarnation)
+	(lambda (actor schema if_not_exists exists) (begin
+		(if (nil? actor) true (begin
+			(define username (car actor))
+			(define id (cadr actor))
+			(define current (sql_account_incarnation username))
+			(if (and id (equal? id current)) true (error "access denied: authenticated login identity changed"))
+			(define admin (scan_lookup nil (table "system" false "user" false nil)
+				(list 372734710317056 (scan_boundary "equal" "username" 0 0 true true "" false) "admin") (list username)))
+			(define member (and if_not_exists (nth actor 2) exists (scan_lookup nil (table "system" false "access" false nil)
+				(list 371635467059200 (scan_boundary "equal" "username" 0 0 true true "" false)
+					(scan_boundary "equal" "database" 1 1 true true "" false)) (list username schema))))
+			(if (and (or admin member) (equal? id (sql_account_incarnation username))) true
+				(error "access denied: database creation requires native administrator or existing database access")))))))
+	sql_account_incarnation)))
+(define sql_database_create_actor (close_procedure ((lambda (sql_account_incarnation sql_database_create_access)
+	(lambda (actor schema if_not_exists) (begin
+		/* The last scalar is source syntax, not a grant: some import dialects
+		map plain CREATE SCHEMA onto an idempotent native database operation. */
+		(define actor (if (list? actor) (list (car actor) (cadr actor) if_not_exists)
+			(list actor (sql_account_incarnation actor) if_not_exists)))
+		(sql_database_create_access actor schema if_not_exists (not (nil? (show schema))))
+		actor)))
+	sql_account_incarnation sql_database_create_access)))
 /* A nil/custom trusted policy keeps the privileged SCM caller contract.
 Authenticated frontend policies return the pure actor tuple for runtime checks. */
 (define sql_database_create_request? (lambda (name)

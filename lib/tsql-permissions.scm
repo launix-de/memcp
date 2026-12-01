@@ -95,11 +95,13 @@ translate a SELECT grant into native write/DDL membership, or to invent ACLs. */
 		actual UUID/name identity participates in permission authority. */
 		(list (car prepared) (cadr prepared) (nth prepared 2))))))
 
-(define tsql_require_action (lambda (actor database name action tx)
-	/* No SQL-only restricted actor is admitted in this PUBLIC profile.
-	A revoked native capability must refuse before acquiring any target or
-	SYSTEM metadata authority; names/actions remain immutable guard facts. */
-	(sql_require_authority actor database nil action tx)))
+(define tsql_require_action (close_procedure ((lambda (sql_require_authority)
+	(lambda (actor database name action tx)
+		/* No SQL-only restricted actor is admitted in this PUBLIC profile.
+		A revoked native capability must refuse before acquiring any target or
+		SYSTEM metadata authority; names/actions remain immutable guard facts. */
+		(sql_require_authority actor database nil action tx)))
+	sql_require_authority)))
 
 (define tsql_public_permission_name (lambda (parts session) (begin
 	(if (or (empty_list? parts) (> (count parts) 3))
@@ -170,14 +172,16 @@ translate a SELECT grant into native write/DDL membership, or to invent ACLs. */
 /* Common policy retains intrinsic private-relation admission and checks only
 native database access. Server operations request their actual admin capability. */
 (define tsql_policy (lambda (actor)
-	(lambda (database name write)
-		(if (sql_database_create_request? name)
-			(sql_database_create_actor actor database (cadr name))
-			(sql_private_relation? name) (error "access denied to private SQL relation")
-			(equal?? database "information_schema") true
-			(and (equal? database "system") (expression_equal? name true) write)
-			(tsql_require_permission actor "system" "NATIVE ADMIN")
-			(tsql_require_database_access actor database)))))
+	(close_procedure ((lambda (sql_database_create_request? sql_database_create_actor sql_private_relation? tsql_require_permission tsql_require_database_access)
+		(lambda (database name write)
+			(if (sql_database_create_request? name)
+				(sql_database_create_actor actor database (cadr name))
+				(sql_private_relation? name) (error "access denied to private SQL relation")
+				(equal?? database "information_schema") true
+				(and (equal? database "system") (expression_equal? name true) write)
+				(tsql_require_permission actor "system" "NATIVE ADMIN")
+				(tsql_require_database_access actor database))))
+		sql_database_create_request? sql_database_create_actor sql_private_relation? tsql_require_permission tsql_require_database_access))))
 (define tsql_record_permission (lambda (planning database name action tx) (begin
 	(define actor (list (coalesceNil (planning "username") "root")
 		(coalesceNil (planning "__tsql_principal_id") (tsql_account_id (coalesceNil (planning "username") "root")))))

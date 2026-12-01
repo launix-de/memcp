@@ -1250,12 +1250,14 @@ if the user is not allowed to access this property, the function will throw an e
 	(and (string? name) (regexp_test name "^\\.[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}#|^\\.##"))))
 (define sql_policy (lambda (username) (begin
 	(define actor (sql_authority_actor username))
-	(lambda (schema tblname write)
-		(if (sql_database_create_request? tblname)
-			(sql_database_create_actor actor schema (cadr tblname))
-			(sql_private_relation? tblname) (error "access denied to private SQL relation")
-			(equal?? schema "information_schema") true
-			(sql_require_authority actor schema nil "DATABASE ACCESS" nil))))))
+	(close_procedure ((lambda (sql_database_create_request? sql_database_create_actor sql_private_relation? sql_require_authority)
+		(lambda (schema tblname write)
+			(if (sql_database_create_request? tblname)
+				(sql_database_create_actor actor schema (cadr tblname))
+				(sql_private_relation? tblname) (error "access denied to private SQL relation")
+				(equal?? schema "information_schema") true
+				(sql_require_authority actor schema nil "DATABASE ACCESS" nil))))
+		sql_database_create_request? sql_database_create_actor sql_private_relation? sql_require_authority)))))
 
 /* create user tables */
 (print "Initializing SQL frontend")

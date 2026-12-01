@@ -43,3 +43,29 @@ test_cases:
     rows: 2
     data: [{label: even},{label: odd}]
     cluster: {min_remote_shards: 1}
+- name: The same delegated hidden-order input uses a fresh positive direction
+  sql: "DECLARE @direction INT=1;\nSELECT CASE WHEN u.id%2=0 THEN N'even' ELSE N'odd' END AS label\nFROM(SELECT id FROM big_items\
+    \ WHERE id<3 UNION ALL\n  SELECT CAST(3 AS INT)AS id FROM information_schema.tables\n  WHERE table_catalog=DB_NAME()AND\
+    \ table_name=N'big_items')AS u\nORDER BY @direction*u.id OFFSET 1 ROWS FETCH NEXT 2 ROWS ONLY\n"
+  expect:
+    rows: 2
+    data:
+    - label: odd
+    - label: even
+    cluster:
+      min_remote_shards: 1
+  critical: true
+  max_time: 5
+- name: A later negative direction reuses code without retaining the prior authority or invocation value
+  sql: "DECLARE @direction INT=-1;\nSELECT CASE WHEN u.id%2=0 THEN N'even' ELSE N'odd' END AS label\nFROM(SELECT id FROM big_items\
+    \ WHERE id<3 UNION ALL\n  SELECT CAST(3 AS INT)AS id FROM information_schema.tables\n  WHERE table_catalog=DB_NAME()AND\
+    \ table_name=N'big_items')AS u\nORDER BY @direction*u.id OFFSET 1 ROWS FETCH NEXT 2 ROWS ONLY\n"
+  expect:
+    rows: 2
+    data:
+    - label: even
+    - label: odd
+    cluster:
+      min_remote_shards: 1
+  critical: true
+  max_time: 5
