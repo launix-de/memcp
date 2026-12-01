@@ -308,7 +308,7 @@ test_cases:
     - 70
 - name: Accepted column declarations recover through the ordinary native restart owner
   action: restart
-  max_time: 10
+  max_time: 5
   critical: true
 - name: Recovered metadata and complete stored rows retain the accepted declaration
   max_time: 5
@@ -372,7 +372,7 @@ test_cases:
       interrupted_ok: true
 - name: A real crash retires the unaccepted original owner before native recovery
   action: restart
-  max_time: 10
+  max_time: 5
   critical: true
 - name: Recovered metadata selects accepted generations and excludes every unaccepted namespace change
   sql: SELECT COL_LENGTH(N'meta_width',N'label') AS width,COL_LENGTH(N'meta_width',N'extra') AS extra,COL_LENGTH(N'meta_drop',N'label')
