@@ -399,59 +399,62 @@ seal is shared by all arms to cover the one native feedback store. */
 				(list estimate (if (equal? budget 0) estimate nil)))
 			(begin
 				(planner_filter_observation_check planning_session)
-				(define unbound (eval (compile_scan_access columns callback true false)))
-				(define bound (eval (compile_scan_access columns
-					(planner_bind_session_values callback planning_session) true)))
-				/* Unsupported feedback syntax is unknown. Do not execute opaque
-				callbacks merely to obtain a cost observation for this compile. */
-				(define keyed (and (not (empty_list? (car bound)))
-					(list? (car (car bound))) (> (count (car (car bound))) 1)
-					(list? (nth (car (car bound)) 1))
-					(equal? (count (nth (car (car bound)) 1)) 5)))
-				(if (not keyed) (list nil nil)
+				(if (not (scan_plan_feedback_possible? columns callback "planner-session-values"))
+					(list nil nil)
 					(begin
-						(define records (car owner))
-						(define sources (cadr owner))
-						(define lock (nth owner 2))
-						(define status (nth owner 3))
-						(define key (list handle tx
-							(planning_session "__memcp_queryplan_filter_observation_profile")
-							(car unbound) (cadr unbound) (car bound) (cadr bound)))
-						(define claim (lock (lambda ()
+						(define unbound (eval (compile_scan_access columns callback true false)))
+						(define bound (eval (compile_scan_access columns
+							(planner_bind_session_values callback planning_session) true)))
+						/* Unsupported feedback syntax is unknown. Do not execute opaque
+						callbacks merely to obtain a cost observation for this compile. */
+						(define keyed (and (not (empty_list? (car bound)))
+							(list? (car (car bound))) (> (count (car (car bound))) 1)
+							(list? (nth (car (car bound)) 1))
+							(equal? (count (nth (car (car bound)) 1)) 5)))
+						(if (not keyed) (list nil nil)
 							(begin
-								(define current (records key))
-								(if current
-									(if (or (expression_equal? (car current) 'ready) (expression_equal? (car current) 'failed)) (list false 0 current)
-										(begin (status "invalid" true) (list false 0 nil)))
-									(if (expression_equal? (sources handle) 'producing)
-										(begin (status "invalid" true) (list false 0 nil))
-										(begin
-											(define permitted (if (nil? (sources handle)) budget 0))
-											(records key (list 'producing))
-											(sources handle 'producing)
-											(list true permitted nil))))))))
-						(planner_filter_observation_check planning_session)
-						(define record (if (not (car claim)) (nth claim 2)
-							(begin
-								(define sample (if (> (cadr claim) 0)
-									(try (lambda () (producer (cadr claim))) (lambda (_error) nil)) nil))
-								(define metadata_result (try (lambda ()
-									(list true (scan_selectivity_estimate nil handle (car bound) (cadr bound)
-										'() (lambda () true) 0))) (lambda (_error) (list false nil))))
-								(define metadata (cadr metadata_result))
-								/* A failed metadata read is not an observed unknown/NIL.
-								Keep the old non-fatal cost-estimate failure, with no fabricated guard. */
-								(define result (list (if (car metadata_result) 'ready 'failed)
-									(if (not (car metadata_result)) nil
-										(if (> (cadr claim) 0) sample metadata)) metadata))
-								(lock (lambda () (begin (records key result) (sources handle 'ready))))
-								result)))
-						/* Reused records still guard THIS callback's parameter syntax;
-						v1 and v2 may have equal values now and differ next request. */
-						(if (expression_equal? (car record) 'ready)
-							(planner_record_filter_feedback_guard src columns callback planning_session
-								(planner_filter_feedback_projection (nth record 2))) nil)
-						(list (nth record 1) (nth record 2)))))))))
+								(define records (car owner))
+								(define sources (cadr owner))
+								(define lock (nth owner 2))
+								(define status (nth owner 3))
+								(define key (list handle tx
+									(planning_session "__memcp_queryplan_filter_observation_profile")
+									(car unbound) (cadr unbound) (car bound) (cadr bound)))
+								(define claim (lock (lambda ()
+									(begin
+										(define current (records key))
+										(if current
+											(if (or (expression_equal? (car current) 'ready) (expression_equal? (car current) 'failed)) (list false 0 current)
+												(begin (status "invalid" true) (list false 0 nil)))
+											(if (expression_equal? (sources handle) 'producing)
+												(begin (status "invalid" true) (list false 0 nil))
+												(begin
+													(define permitted (if (nil? (sources handle)) budget 0))
+													(records key (list 'producing))
+													(sources handle 'producing)
+													(list true permitted nil))))))))
+								(planner_filter_observation_check planning_session)
+								(define record (if (not (car claim)) (nth claim 2)
+									(begin
+										(define sample (if (> (cadr claim) 0)
+											(try (lambda () (producer (cadr claim))) (lambda (_error) nil)) nil))
+										(define metadata_result (try (lambda ()
+											(list true (scan_selectivity_estimate nil handle (car bound) (cadr bound)
+												'() (lambda () true) 0))) (lambda (_error) (list false nil))))
+										(define metadata (cadr metadata_result))
+										/* A failed metadata read is not an observed unknown/NIL.
+										Keep the old non-fatal cost-estimate failure, with no fabricated guard. */
+										(define result (list (if (car metadata_result) 'ready 'failed)
+											(if (not (car metadata_result)) nil
+												(if (> (cadr claim) 0) sample metadata)) metadata))
+										(lock (lambda () (begin (records key result) (sources handle 'ready))))
+										result)))
+								/* Reused records still guard THIS callback's parameter syntax;
+								v1 and v2 may have equal values now and differ next request. */
+								(if (expression_equal? (car record) 'ready)
+									(planner_record_filter_feedback_guard src columns callback planning_session
+										(planner_filter_feedback_projection (nth record 2))) nil)
+								(list (nth record 1) (nth record 2)))))))))))
 
 (define planner_filter_feedback (lambda (sources default_alias expr planning_session)
 	(begin
@@ -466,13 +469,15 @@ seal is shared by all arms to cover the one native feedback store. */
 							(define callback (list (quote lambda)
 								(map cols (lambda (col) (symbol (concat (source_alias src) "." col))))
 								(lower_column_expr_for_alias src expr)))
-							(define access (eval (compile_scan_access cols
-								(planner_bind_session_values callback planning_session) true)))
-							(define values (nth access 1))
-							(define handle (table (source_schema src) false (source_storage_relation src) false nil))
-							(nth (planner_filter_feedback_observation src handle nil cols callback 0 planning_session
-								(lambda (_budget) (scan_selectivity_estimate nil handle
-									(nth access 0) values cols (eval callback) 0))) 1)))
+							(if (not (scan_plan_feedback_possible? cols callback "planner-session-values")) nil
+								(begin
+									(define access (eval (compile_scan_access cols
+										(planner_bind_session_values callback planning_session) true)))
+									(define values (nth access 1))
+									(define handle (table (source_schema src) false (source_storage_relation src) false nil))
+									(nth (planner_filter_feedback_observation src handle nil cols callback 0 planning_session
+										(lambda (_budget) (scan_selectivity_estimate nil handle
+											(nth access 0) values cols (eval callback) 0))) 1)))))
 						(lambda (_e) nil))))))))
 
 (define join_optimizer_expr_selectivity_estimate (lambda (sources default_alias expr planning_session)
