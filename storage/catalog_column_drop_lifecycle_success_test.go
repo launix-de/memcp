@@ -7,8 +7,8 @@ import "fmt"
 import "testing"
 import "github.com/launix-de/memcp/scm"
 
-// The complete expected rows contain only native INT and TEXT values. Compare
-// those semantic kinds without coercion or a physical string-tag requirement.
+// Compare complete native INT, TEXT and NULL rows without coercion or a
+// physical string-tag requirement. NULL never matches another semantic kind.
 func columnLifecycleRowsEqual(actual, want [][]scm.Scmer) bool {
 	if len(actual) != len(want) {
 		return false
@@ -20,6 +20,10 @@ func columnLifecycleRowsEqual(actual, want [][]scm.Scmer) bool {
 		for j, value := range row {
 			expected := want[i][j]
 			switch {
+			case expected.IsNil():
+				if !value.IsNil() {
+					return false
+				}
 			case expected.IsInt():
 				if !value.IsInt() || value.Int() != expected.Int() {
 					return false
@@ -34,6 +38,31 @@ func columnLifecycleRowsEqual(actual, want [][]scm.Scmer) bool {
 		}
 	}
 	return true
+}
+
+func TestColumnLifecycleRowsEqualKeepsNullAndKindsDistinct(t *testing.T) {
+	want := [][]scm.Scmer{{scm.NewInt(1), scm.NewString("row-00000001"), scm.NewNil()}}
+	if !columnLifecycleRowsEqual(want, want) {
+		t.Fatal("complete native INT/TEXT/NULL row did not match")
+	}
+	for _, value := range []scm.Scmer{scm.NewInt(0), scm.NewString(""), scm.NewString("nil"), scm.NewBool(false)} {
+		actual := [][]scm.Scmer{{scm.NewInt(1), scm.NewString("row-00000001"), value}}
+		if columnLifecycleRowsEqual(actual, want) || columnLifecycleRowsEqual(want, actual) {
+			t.Fatalf("NULL matched another native kind: %v", value)
+		}
+	}
+	for _, actual := range [][][]scm.Scmer{
+		nil,
+		{{scm.NewInt(1), scm.NewString("row-00000001")}},
+		{{scm.NewInt(2), scm.NewString("row-00000001"), scm.NewNil()}},
+		{{scm.NewInt(1), scm.NewString("changed"), scm.NewNil()}},
+		{{scm.NewString("1"), scm.NewString("row-00000001"), scm.NewNil()}},
+		{want[0], want[0]},
+	} {
+		if columnLifecycleRowsEqual(actual, want) {
+			t.Fatalf("different complete rows matched: %v", actual)
+		}
+	}
 }
 
 func TestPublicColumnRetirementLifecycleRunsAfterOwnedSuccess(t *testing.T) {
