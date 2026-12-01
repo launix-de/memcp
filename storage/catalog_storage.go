@@ -310,6 +310,7 @@ func catalogLegacyFieldSource(relation, name string, version int) (string, bool)
 // catalogShardRecords reads the visible rows of a catalog shard with their
 // record ids, in recid order.
 func catalogShardRecords(tx *TxContext, shard *storageShard, columns []string, tableOwners []string) (recids []uint32, rows [][]scm.Scmer) {
+	diagnosticRequested := shard
 	access := shard.GetRead(tx, false)
 	defer access.Release()
 	shard = access.shard
@@ -395,11 +396,17 @@ func catalogShardRecords(tx *TxContext, shard *storageShard, columns []string, t
 			}
 		}
 	}
+	diagnosticNameReported := false
 	for i := range recids {
 		row := values[i*width : (i+1)*width]
 		if shard.catalogVersion < catalogFormatVersion {
 			for j, name := range columns {
+				diagnosticNonNil := !row[j].IsNil()
+				diagnosticWasString := row[j].IsString()
 				row[j] = canonicalCatalogStoredCell(shard.catalogVersion, shard.t.Name, name, row[j])
+				if !diagnosticNameReported && diagnosticNonNil && name == "name" && shard.t == systemSchemaTables[catalogTables] {
+					diagnosticNameReported = diagnosticCatalogNameConversion(&row[0], diagnosticRequested, shard, diagnosticWasString, row[j], columns, row)
+				}
 			}
 		}
 		rows = append(rows, row)

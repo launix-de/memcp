@@ -315,6 +315,7 @@ func replicaSchemaDeclarations(data []byte, restricted bool) ([]byte, error) {
 			return nil, err
 		}
 		if binding.Storage != name {
+			diagnosticCatalogNameDirectory("replica_schema_declarations", nil, map[string]json.RawMessage{"Name": metadata.Name}, binding.Storage, binding.Visible, name)
 			return nil, fmt.Errorf("replicated table identity mismatch")
 		}
 		if strings.HasPrefix(name, ".") && metadata.PersistencyMode == Cache {
