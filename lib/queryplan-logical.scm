@@ -8286,6 +8286,63 @@ bindings are stable here, unlike mutable SQL session variables. */
 			(constant_derived_join_predicate? (coalesceNil
 				(rewrite_derived_ref (source_alias src) (qb_fields inner) (source_join_expr src)) true))))))
 
+/* Only reconsider an already-untangled lateral constant row after an earlier
+constant projection has been substituted. Native declaration headers and
+unknown query facts retain their original operand owner. The existing purity
+and literal-fold owners inspect the actual scalar syntax; executable fields
+keep their original type/NULL contracts in the returned query. */
+(define reconsidered_constant_derived_relation (lambda (src) (begin
+	(define relation (source_relation src))
+	(if (not (query_block? relation)) nil
+		(if (and (source_lateral? src)
+			(expression_equal? (source_schema src) (qb_schema relation))
+			(empty_list? (coalesceNil (source_declarations src) '()))
+			(empty_list? (qb_sources relation))
+			(empty_list? (qb_group relation)) (nil? (qb_having relation))
+			(empty_list? (qb_order relation)) (nil? (qb_limit relation))
+			(nil? (qb_offset relation)) (empty_list? (qb_hidden relation))
+			(empty_list? (qb_stages relation))
+			(literal_true? (coalesceNil (qb_where relation) true))
+			(not (query_block_invocation_scope? relation))
+			(reduce (qb_facts relation) (lambda (valid fact) (and valid
+				(match fact
+					((symbol lateral) value) (expression_equal? value true)
+					((symbol join_relation_units) units) (empty_list? units)
+					_ false))) true)
+			(reduce (extract_assoc (qb_fields relation) (lambda (_name expr) expr))
+				(lambda (pure expr) (and pure (or (expression_equal? expr (sql_null_literal))
+					(contribution_pure_expr? expr)))) true)
+			/* This raw proof must precede the predicate owner: annotation
+			lowering inside that owner can invoke a supplied compiler. */
+			(or (expression_equal? (coalesceNil (source_join_expr src) true) (sql_null_literal))
+				(expression_equal? (contribution_pure_expr?
+					(coalesceNil (source_join_expr src) true)) true))
+			(constant_derived_join_predicate? (coalesceNil (source_join_expr src) true)))
+			(begin
+				(define folded (make_query_block (qb_schema relation) (qb_sources relation)
+					(fold_single_literal_fields '() (qb_fields relation)) (qb_where relation)
+					(qb_group relation) (qb_having relation) (qb_order relation)
+					(qb_limit relation) (qb_offset relation) (qb_hidden relation)
+					(qb_stages relation) (qb_facts relation)))
+				(if (constant_derived_join_substitution? src folded) folded nil))
+			nil)))))
+
+/* No untangle pass or global fixed point: each recursive step consumes one
+remaining suffix source. A successful substitution uses the same JOIN/NULL,
+projection, predicate and stage owners as the original constant elimination. */
+(define reconsider_constant_derived_tail (lambda (tail) (begin
+	(define sources (nth tail 0))
+	(if (empty_list? sources) tail
+		(begin
+			(define src (car sources))
+			(define remaining (list (cdr sources) (nth tail 1) (nth tail 2) (nth tail 3)))
+			(define folded (reconsidered_constant_derived_relation src))
+			(if (nil? folded)
+				(begin
+					(define rest (reconsider_constant_derived_tail remaining))
+					(list (cons src (nth rest 0)) (nth rest 1) (nth rest 2) (nth rest 3)))
+				(flatten_constant_derived_join src folded remaining)))))))
+
 (define flatten_constant_derived_join (lambda (src inner tail) (begin
 	(define alias (source_alias src))
 	(define projection (qb_fields inner))
@@ -8296,13 +8353,13 @@ bindings are stable here, unlike mutable SQL session variables. */
 	(define effective_projection (if (source_outer? src)
 		(map_assoc projection (lambda (_name expr) (list (quote if) matched expr (sql_null_literal))))
 		projection))
-	(list
+	(reconsider_constant_derived_tail (list
 		(rewrite_sources_for_derived alias effective_projection (nth tail 0))
 		(prepend_derived_rewrite alias effective_projection (nth tail 1))
 		(if (source_outer? src)
 			(rewrite_derived_where_terms alias effective_projection (nth tail 2))
 			(cons matched (rewrite_derived_where_terms alias effective_projection (nth tail 2))))
-		(rewrite_derived_ref alias effective_projection (nth tail 3))))))
+		(rewrite_derived_ref alias effective_projection (nth tail 3)))))))
 
 (define first_partition_row_stage? (lambda (stage)
 	(and (group_stage? stage)

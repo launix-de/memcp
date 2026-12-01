@@ -1,0 +1,327 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+metadata:
+  version: '1.0'
+  description: Constant-only post-substitution closure with original lateral operand
+    boundaries
+setup:
+- sql: DROP TABLE IF EXISTS lcc_rows
+- sql: CREATE TABLE lcc_rows (id INT PRIMARY KEY,payload INT)
+- sql: INSERT INTO lcc_rows VALUES (1,10),(2,NULL),(3,10)
+test_cases:
+- name: Logical lateral flattening closes a three-source projection chain
+  scm: "(begin\n  (define q (make_query_block \"memcp-tests\" '() '(\"value\" 1)\n\
+    \    true nil nil nil nil nil '() '() (list (list (quote lateral) true))))\n \
+    \ (define r (make_query_block \"memcp-tests\" '()\n    (list \"value\" (list (quote\
+    \ +) (list (quote get_column) \"q\" false \"value\" false) 1))\n    true nil nil\
+    \ nil nil nil '() '() (list (list (quote lateral) true))))\n  (define s (make_query_block\
+    \ \"memcp-tests\" '()\n    (list \"value\" (list (quote +) (list (quote get_column)\
+    \ \"r\" false \"value\" false) 1))\n    true nil nil nil nil nil '() '() (list\
+    \ (list (quote lateral) true))))\n  (define flattened (flatten_source_list\n \
+    \   (list (list \"q\" \"memcp-tests\" q false nil nil)\n      (list \"r\" \"memcp-tests\"\
+    \ r false nil nil)\n      (list \"s\" \"memcp-tests\" s false nil nil)) nil '()))\n\
+    \  (define formula (rewrite_derived_ref_chain (nth flattened 1)\n    (list (quote\
+    \ get_column) \"s\" false \"value\" false)))\n  (and (empty_list? (nth flattened\
+    \ 0))\n    (empty_list? (query_expr_alias_set nil formula '()))\n    (equal? (tryfold\
+    \ formula) 3)))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Only closed pure lateral constant projections are reconsidered
+  scm: "(begin\n (define facts (list (list 'lateral true) (list 'join_relation_units\
+    \ '())))\n (define make (lambda (value) (list \"r\" \"memcp-tests\"\n  (make_query_block\
+    \ \"memcp-tests\" '() (list \"value\" value) true nil nil nil nil nil '() '()\
+    \ facts)\n  false nil nil)))\n (define ordinary (reconsidered_constant_derived_relation\
+    \ (make (list '+ 1 1))))\n (define nullrow (reconsidered_constant_derived_relation\
+    \ (make (sql_null_literal))))\n (and (not (nil? ordinary)) (expression_equal?\
+    \ (qb_fields ordinary) (list \"value\" 2))\n  (not (nil? nullrow)) (logical_sql_null_literal?\
+    \ (get_assoc (qb_fields nullrow) \"value\"))\n  (nil? (reconsidered_constant_derived_relation\
+    \ (make (list '+ (list 'get_column \"outer\" false \"value\" false) 1))))\n  (nil?\
+    \ (reconsidered_constant_derived_relation (make (list 'quote (list 'get_column\
+    \ \"data\" false \"value\" false)))))))"
+  critical: true
+  max_time: 5
+  expect:
+    result: true
+- name: Reconsideration preserves every existing phase and declaration boundary
+  scm: "(begin\n (define facts (list (list 'lateral true)))\n (define base (make_query_block\
+    \ \"memcp-tests\" '() (list \"value\" (list '+ 1 1))\n  true nil nil nil nil nil\
+    \ '() '() facts))\n (define src (list \"r\" \"memcp-tests\" base false nil nil))\n\
+    \ (define withslot (lambda (index value) (source_with_relation src\n  (mapIndex\
+    \ base (lambda (position item) (if (equal? position index) value item))))))\n\
+    \ (define denied (lambda (input) (nil? (reconsidered_constant_derived_relation\
+    \ input))))\n (list\n  (denied (source_with_relation src \"lcc_rows\"))\n  (denied\
+    \ (source_with_schema_relation src \"another_schema\" base))\n  (denied (source_with_declarations\
+    \ src (sql_relation_declarations \"memcp-tests\" \"lcc_rows\" nil)))\n  (denied\
+    \ (withslot 2 (list (list \"b\" \"memcp-tests\" \"lcc_rows\" false nil nil))))\n\
+    \  (denied (withslot 4 false))\n  (denied (withslot 4 (sql_null_literal)))\n \
+    \ (denied (withslot 5 (list 1)))\n  (denied (withslot 6 false))\n  (denied (withslot\
+    \ 7 (list (list 1 true))))\n  (denied (withslot 8 0))\n  (denied (withslot 9 0))\n\
+    \  (denied (withslot 10 (list \"hidden\" 1)))\n  (denied (withslot 11 (list (make_group_stage\
+    \ \"owned\" (list \"b\" \"memcp-tests\" \"lcc_rows\" false nil nil)\n   '() '()\
+    \ (list aggregate_count_descriptor) nil '() '() nil nil '()))))\n  (denied (withslot\
+    \ 12 '()))\n  (denied (withslot 12 (qassoc_set facts 'fresh_invocation true)))\n\
+    \  (denied (withslot 12 (qassoc_set facts 'invocation_initializer \"owned\")))\n\
+    \  (denied (withslot 12 (qassoc_set facts 'future_semantic_contract true)))\n\
+    \  (denied (withslot 12 (qassoc_set facts 'join_relation_units (list \"owned\"\
+    ))))))"
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+- name: Opaque callable fields and JOIN work are not executed or erased
+  scm: "(begin\n (define calls (newsession)) (calls \"n\" 0)\n (define effect (lambda\
+    \ () (begin (calls \"n\" (+ 1 (calls \"n\"))) 2)))\n (define make (lambda (fields\
+    \ join) (list \"r\" \"memcp-tests\"\n  (make_query_block \"memcp-tests\" '() fields\
+    \ true nil nil nil nil nil '() '()\n   (list (list 'lateral true))) false join\
+    \ nil)))\n (define denied (lambda (source) (nil? (reconsidered_constant_derived_relation\
+    \ source))))\n (and\n  (denied (make (list \"value\" effect) nil))\n  (denied\
+    \ (make (list \"value\" (list effect)) nil))\n  (denied (make (list \"value\"\
+    \ (list 'now)) nil))\n  (denied (make (list \"value\" (list 'lambda (list 'q)\
+    \ (list '+ 'q 1))) nil))\n  (denied (make (list \"value\" (make_query_block \"\
+    memcp-tests\" '() (list \"x\" 1)\n   true nil nil nil nil nil '() '() '())) nil))\n\
+    \  (denied (make (list \"value\" (list '+ 1 1)) (list effect)))\n  (equal? (calls\
+    \ \"n\") 0)))"
+  critical: true
+  max_time: 5
+  expect:
+    result: true
+- name: Constant closure consumes a finite twenty-source dependency chain
+  scm: "(begin\n (define sources (map (produceN 20) (lambda (index) (list\n  (concat\
+    \ \"q\" index) \"memcp-tests\"\n  (make_query_block \"memcp-tests\" '()\n   (list\
+    \ \"value\" (if (equal? index 0) 1\n    (list '+ (list 'get_column (concat \"\
+    q\" (- index 1)) false \"value\" false) 1)))\n   true nil nil nil nil nil '()\
+    \ '() (list (list 'lateral true))) false nil nil))))\n (define flat (flatten_source_list\
+    \ sources nil '()))\n (define value (rewrite_derived_ref_chain (nth flat 1) (list\
+    \ 'get_column \"q19\" false \"value\" false)))\n (and (equal? (count sources)\
+    \ 20) (empty_list? (nth flat 0))\n  (equal? (count (nth flat 1)) 20) (empty_list?\
+    \ (nth flat 3))\n  (empty_list? (query_expr_alias_set nil value '())) (equal?\
+    \ (tryfold value) 20)))"
+  critical: true
+  max_time: 5
+  expect:
+    result: true
+- name: LEFT constant substitution still owns missing-row NULL independently of payload
+  scm: "(begin\n (define facts (list (list 'lateral true)))\n (define r (make_query_block\
+    \ \"memcp-tests\" '() (list \"value\" (list '+ 1 1))\n  true nil nil nil nil nil\
+    \ '() '() facts))\n (define source (list \"r\" \"memcp-tests\" r true false nil))\n\
+    \ (define folded (reconsidered_constant_derived_relation source))\n (define flat\
+    \ (flatten_constant_derived_join source folded (list '() '() '() '())))\n (define\
+    \ value (rewrite_derived_ref_chain (nth flat 1) (list 'get_column \"r\" false\
+    \ \"value\" false)))\n (and (not (nil? folded)) (empty_list? (nth flat 0))\n \
+    \ (empty_list? (nth flat 2)) (logical_sql_null_literal? (fold_single_literal_ast\
+    \ '() value))))"
+  critical: true
+  max_time: 5
+  expect:
+    result: true
+- name: A closed APPLY chain returns its complete scalar value
+  syntax: tsql
+  sql: 'SELECT s.value FROM (SELECT 1 AS value) q
+
+    CROSS APPLY (SELECT q.value+1 AS value) r
+
+    CROSS APPLY (SELECT r.value+1 AS value) s'
+  critical: true
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - value: 3
+- name: Duplicate native inputs and NULLs keep all rows through a closed APPLY chain
+  syntax: tsql
+  sql: 'SELECT b.id,b.payload,s.value FROM lcc_rows b
+
+    CROSS APPLY (SELECT 1 AS value) q
+
+    CROSS APPLY (SELECT q.value+1 AS value) r
+
+    CROSS APPLY (SELECT r.value+1 AS value) s ORDER BY b.id'
+  critical: true
+  max_time: 5
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      payload: 10
+      value: 3
+    - id: 2
+      payload: null
+      value: 3
+    - id: 3
+      payload: 10
+      value: 3
+- name: Unclosed native references retain the relational operand and SQL NULL arithmetic
+  syntax: tsql
+  sql: 'SELECT b.id,s.value FROM lcc_rows b
+
+    CROSS APPLY (SELECT b.payload+1 AS value) r
+
+    CROSS APPLY (SELECT r.value+1 AS value) s ORDER BY b.id'
+  critical: true
+  max_time: 5
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      value: 12
+    - id: 2
+      value: null
+    - id: 3
+      value: 12
+- name: A false candidate predicate still removes every CROSS APPLY row
+  syntax: tsql
+  sql: 'SELECT b.id,r.value FROM lcc_rows b
+
+    CROSS APPLY (SELECT 1 AS value) q
+
+    CROSS APPLY (SELECT q.value+1 AS value WHERE 1=0) r ORDER BY b.id'
+  critical: true
+  max_time: 5
+  expect:
+    rows: 0
+    data: []
+- name: An UNKNOWN candidate predicate still removes every CROSS APPLY row
+  syntax: tsql
+  sql: 'SELECT b.id,r.value FROM lcc_rows b
+
+    CROSS APPLY (SELECT 1 AS value) q
+
+    CROSS APPLY (SELECT q.value+1 AS value WHERE NULL=1) r ORDER BY b.id'
+  critical: true
+  max_time: 5
+  expect:
+    rows: 0
+    data: []
+- name: OUTER APPLY preserves missing candidates before later NULL consumers
+  syntax: tsql
+  sql: 'SELECT b.id,CASE WHEN r.value IS NULL THEN 99 ELSE r.value END AS value FROM
+    lcc_rows b
+
+    CROSS APPLY (SELECT 1 AS value) q
+
+    OUTER APPLY (SELECT q.value+1 AS value WHERE 1=0) r ORDER BY b.id'
+  critical: true
+  max_time: 5
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      value: 99
+    - id: 2
+      value: 99
+    - id: 3
+      value: 99
+- name: LEFT JOIN FALSE NULL extension survives later APPLY arithmetic
+  syntax: tsql
+  sql: 'SELECT b.id,r.value FROM lcc_rows b
+
+    LEFT JOIN (SELECT 1 AS value) q ON 1=0
+
+    CROSS APPLY (SELECT q.value+1 AS value) r ORDER BY b.id'
+  critical: true
+  max_time: 5
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      value: null
+    - id: 2
+      value: null
+    - id: 3
+      value: null
+- name: Nested same-spelling aliases keep their local binding
+  syntax: tsql
+  sql: 'SELECT b.id,s.value FROM lcc_rows b
+
+    CROSS APPLY (SELECT 1 AS value) q
+
+    CROSS APPLY (SELECT q.value+1 AS value) r
+
+    CROSS APPLY (SELECT (SELECT q.payload FROM lcc_rows q WHERE q.id=b.id) AS value)
+    s ORDER BY b.id'
+  critical: true
+  max_time: 5
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      value: 10
+    - id: 2
+      value: null
+    - id: 3
+      value: 10
+- name: An ordinary derived input does not acquire lateral access
+  syntax: tsql
+  sql: "SELECT b.id FROM lcc_rows b,\n (SELECT b.payload+1 AS value) r"
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+- name: Embedded column and expression compilers are refused before callback evaluation
+  critical: true
+  max_time: 5
+  scm: "(begin\n (define calls (newsession)) (calls \"n\" 0)\n (define column_compiler\
+    \ (lambda (info declaration) (begin\n  (calls \"n\" (+ 1 (calls \"n\"))) info)))\n\
+    \ (define expression_compiler (lambda (infos) (begin\n  (calls \"n\" (+ 1 (calls\
+    \ \"n\"))) (car infos))))\n (define make (lambda (value) (list \"r\" \"memcp-tests\"\
+    \n  (make_query_block \"memcp-tests\" '() (list \"value\" value) true nil nil\
+    \ nil nil nil '() '()\n   (list (list 'lateral true))) false nil nil)))\n (and\n\
+    \  (nil? (reconsidered_constant_derived_relation (make (list 'sql_compile_column\
+    \ column_compiler 1))))\n  (nil? (reconsidered_constant_derived_relation (make\
+    \ (list 'sql_compile_expr expression_compiler 1))))\n  (nil? (reconsidered_constant_derived_relation\
+    \ (make (list 'sql_type_expr (list '+ 1 1) \"INT\" nil))))\n  (equal? (calls \"\
+    n\") 0)))"
+  expect:
+    result: true
+- name: Raw INNER and LEFT ON proofs refuse embedded compilers before predicate lowering
+  critical: true
+  max_time: 5
+  scm: "(begin\n (define calls (newsession)) (calls \"n\" 0)\n (define column_compiler\
+    \ (lambda (info declaration) (begin\n  (calls \"n\" (+ 1 (calls \"n\"))) info)))\n\
+    \ (define expression_compiler (lambda (infos) (begin\n  (calls \"n\" (+ 1 (calls\
+    \ \"n\"))) (car infos))))\n (define relation (make_query_block \"memcp-tests\"\
+    \ '() (list \"value\" (list '+ 1 1))\n  true nil nil nil nil nil '() '() (list\
+    \ (list 'lateral true))))\n (define check (lambda (outer join) (reconsidered_constant_derived_relation\n\
+    \  (list \"r\" \"memcp-tests\" relation outer join nil))))\n (define profiles\
+    \ (map (list false true) (lambda (outer) (list\n  (nil? (check outer (list 'sql_compile_column\
+    \ column_compiler true)))\n  (nil? (check outer (list 'sql_compile_expr expression_compiler\
+    \ true)))\n  (nil? (check outer (list 'sql_type_expr true \"BOOLEAN\" nil)))\n\
+    \  (nil? (check outer (list 'and true (list 'sql_compile_expr expression_compiler\
+    \ true))))\n  (not (nil? (check outer true)))\n  (not (nil? (check outer (sql_null_literal))))))))\n\
+    \ (list (car profiles) (cadr profiles) (equal? (calls \"n\") 0)))"
+  expect:
+    result:
+    - - true
+      - true
+      - true
+      - true
+      - true
+      - true
+    - - true
+      - true
+      - true
+      - true
+      - true
+      - true
+    - true
+cleanup:
+- sql: DROP TABLE IF EXISTS lcc_rows
