@@ -12,6 +12,7 @@ https://learn.microsoft.com/sql/t-sql/statements/set-xact-abort-transact-sql */
 		'("tsql-compile-error" _scope _cause) "compile"
 		'("tsql-user-error" _cause) "user"
 		(cons "tsql-error" _details) "runtime"
+		'("sql-permission-error" _message) "runtime"
 		'("cardinality-error" _message) "runtime"
 		'("constraint-violation" "check" _name _message) "runtime"
 		'("constraint-violation" "foreign" _name _message) "runtime"
