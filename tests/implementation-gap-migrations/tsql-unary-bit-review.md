@@ -3,7 +3,7 @@
 
 # Exact unary/BIT migration review
 
-The source changes preserve actual SQL Server behavior rather than introducing
+The pinned #1260 source changes propose to preserve actual SQL Server behavior rather than introducing
 documented-but-contradicted operand refusals. Microsoft's current unary-positive
 and compound-AND assignment pages describe narrower types. Public experiments
 report SQL Server2022 CU26 build16.0.4265.3 and demonstrate the disputed declared
@@ -17,7 +17,7 @@ mixed INT/BIT, binary/BIT and real full-row mutation/rollback controls remain
 critical. Untyped NULL/BIT retains its previous behavior pending separate review.
 The 39-case focused feature qualification is distinct from complete hosted CI.
 
-There are four ordinary error-to-positive SQL records. They retain the historical
+The packet proposes four ordinary error-to-positive SQL cases. They retain the historical
 unary-character, two BIT-variable and BIT-column test identities, exact old error
 text where present, and complete new result values. No source spelling fallback,
 generic numeric admission exception, disabled test or time allowance is added.
@@ -31,34 +31,13 @@ mask fields. Consequently both oracle values and cardinality intentionally chang
 Keeping the old positive oracle would assert a state the accepted UPDATE does
 not produce; removing the observer would lose the existing state regression.
 
-The new `sql-following-state` kind accepts only this exact reviewed relationship:
+These observations remain a proposal. No `sql-following-state` migration kind,
+parent/observer authorization, new manifest entry or checker extension is added
+to master by this review packet. The existing production guard and its tests are
+unchanged. A future implementation must preserve complete typed results,
+criticality, parent/observer state, fixtures and all independent regression gates;
+this document grants no exception to those requirements.
 
-- The parent is a critical ordinary SQL error-to-positive migration with a full
-  result oracle. Its `following_state` descriptor names one observer occurrence.
-- The observer pins the exact whole parent record digest, names that same parent,
-  and binds both old/new SQL, case contracts, contexts and typed expectation hashes.
-- The actual parent and observer must be adjacent in both old/new suites; all
-  four case occurrences remain critical, SQL-only, with exact source and oracles.
-- Both positive observer rowsets are complete. Their recorded projection keeps
-  every old field; all rows have the full corresponding field set. Additional id
-  and NULL rows are exact recorded strengthening, not arbitrary row substitutions.
-- Parent and observer are checked together. Removing either registry entry or
-  actual case cannot authorize the other. There is no recursive transport suite
-  waiver and no permission for a standalone positive oracle change.
-- Independent budget, criticality, disabled and CI checks still run. Context and
-  case hashes bind execution/auth/session metadata. Canonical typed JSON uses
-  `ensure_ascii=True`, including for unpaired-surrogate source text.
-
-Sixteen focused guard test methods include positive full-prefix comparisons and
-negative value/type/row-count/projection/source/context/parent/adjacency/critical/
-budget mutations. They also cover malformed registry authority, missing links,
-Boolean/integer substitution and surrogate-safe hashing. The original32 records,
-including the27 original records and previously reviewed APPLY/four temporal
-records, retain parsed identity. Their evidence artifacts remain untouched.
-
-The documentary patch and context are review materials. Active SQL suites,
-engine/native code and workflow execution are unchanged in this infrastructure
-branch. The trusted checker continues to reject changes to its own protected
-policy. A concrete independently reviewed infrastructure commit still requires
-explicit administrative authorization under the documented update procedure;
-this proposal is not that authorization.
+The documentary case patch and deduplicated context are review materials only.
+They do not change active SQL suites, engine/native code, workflow execution or
+trusted policy. Merging these materials does not authorize or unblock #1260.

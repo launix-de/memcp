@@ -501,13 +501,6 @@ def implementation_gap_context(suite: dict[str, Any], index: int) -> str:
     })
 
 
-def exact_sql_rows(expect: Any) -> bool:
-    return (isinstance(expect, dict) and set(expect) == {"rows", "data"}
-            and type(expect["rows"]) is int and expect["rows"] > 0
-            and isinstance(expect["data"], list) and len(expect["data"]) == expect["rows"]
-            and all(isinstance(row, dict) and row for row in expect["data"]))
-
-
 @lru_cache(maxsize=1)
 def load_implementation_gap_migrations() -> dict[tuple[str, str, int], dict[str, Any]]:
     # Always load beside THIS trusted checker, never from --root/candidate.
@@ -546,55 +539,20 @@ def load_implementation_gap_migrations() -> dict[tuple[str, str, int], dict[str,
                 raise GuardFailure(f"{identity} lacks its exact transport-suite review")
             migrations[identity] = record
             continue
-        kind = record.get("kind", "sql")
-        if kind not in ("sql", "scm", "sql-following-state"):
+        if record.get("kind", "sql") != "sql":
             raise GuardFailure(f"{identity} has an unknown migration kind")
-        if type(record.get("critical_required", False)) is not bool:
-            raise GuardFailure(f"{identity} has an invalid critical_required flag")
         old, positive = record.get("old_expect"), record.get("new_expect")
-        if kind == "sql-following-state":
-            parent = record.get("parent")
-            if (record.get("critical_required") is not True
-                    or not exact_sql_rows(old) or not exact_sql_rows(positive)
-                    or not isinstance(parent, dict) or set(parent) != {"name", "occurrence", "record_sha256"}
-                    or not isinstance(parent["name"], str) or not parent["name"]
-                    or type(parent["occurrence"]) is not int or parent["occurrence"] < 1
-                    or not isinstance(parent["record_sha256"], str)
-                    or not re.fullmatch(r"[0-9a-f]{64}", parent["record_sha256"])):
-                raise GuardFailure(f"{identity} needs its exact critical following-state parent")
-            old_fields = set(old["data"][0])
-            new_fields = set(positive["data"][0])
-            if (not old_fields <= new_fields
-                    or any(set(row) != old_fields for row in old["data"])
-                    or any(set(row) != new_fields for row in positive["data"])
-                    or any(record.get(prefix + "_expect_sha256") != policy_digest(record[prefix + "_expect"])
-                           for prefix in ("old", "new"))):
-                raise GuardFailure(f"{identity} changed its complete typed following-state projection")
-        elif (not isinstance(old, dict) or old.get("error") is not True
+        if (not isinstance(old, dict) or old.get("error") is not True
                 or set(old) - {"error", "contains"}):
             raise GuardFailure(f"{identity} does not describe a plain missing-feature error")
-        if kind == "scm":
-            # This is an exact reviewed binder observation, never a transport
-            # or generic unsupported-feature exception. Require its complete
-            # typed result and mandatory critical status.
-            if (record.get("critical_required") is not True
-                    or not isinstance(positive, dict) or set(positive) != {"result"}
-                    or not isinstance(positive["result"], list) or not positive["result"]):
-                raise GuardFailure(f"{identity} needs an exact critical SCM result")
-            if any(record.get(prefix + "_expect_sha256") != policy_digest(record[prefix + "_expect"])
-                   for prefix in ("old", "new")):
-                raise GuardFailure(f"{identity} has an invalid typed SCM expectation hash")
-            source_key = "scm"
-        else:
-            source_key = "sql"
         rows = positive.get("rows") if isinstance(positive, dict) else None
         data = positive.get("data") if isinstance(positive, dict) else None
-        if kind == "sql" and (not isinstance(positive, dict) or positive.get("error", False) is not False
+        if (not isinstance(positive, dict) or positive.get("error", False) is not False
                 or set(positive) - {"error", "rows", "data"}
                 or type(rows) is not int or rows < 0 or not isinstance(data, list)
                 or len(data) != rows or any(not isinstance(row, dict) or not row for row in data)):
             raise GuardFailure(f"{identity} needs an exact reviewed rows/data oracle")
-        for key in ("old_" + source_key + "_sha256", "new_" + source_key + "_sha256", "old_context_sha256", "new_context_sha256",
+        for key in ("old_sql_sha256", "new_sql_sha256", "old_context_sha256", "new_context_sha256",
                     "old_case_sha256", "new_case_sha256"):
             if not isinstance(record.get(key), str) or not re.fullmatch(r"[0-9a-f]{64}", record[key]):
                 raise GuardFailure(f"{identity} has an invalid {key}")
@@ -602,66 +560,7 @@ def load_implementation_gap_migrations() -> dict[tuple[str, str, int], dict[str,
                    for key in ("syntax", "reason", "reference")):
             raise GuardFailure(f"{identity} lacks its reviewed dialect/derivation/reference")
         migrations[identity] = record
-    for identity, record in migrations.items():
-        if "following_state" in record:
-            child = record["following_state"]
-            if (record.get("kind", "sql") != "sql" or record.get("critical_required") is not True
-                    or not isinstance(child, dict) or set(child) != {"name", "occurrence"}
-                    or not isinstance(child["name"], str) or not child["name"]
-                    or type(child["occurrence"]) is not int or child["occurrence"] < 1):
-                raise GuardFailure(f"{identity} has an invalid following-state authorization")
-            observer = migrations.get((identity[0], child["name"], child["occurrence"]))
-            if (observer is None or observer.get("kind") != "sql-following-state"
-                    or observer["parent"] != {"name": identity[1], "occurrence": identity[2],
-                                               "record_sha256": policy_digest(record)}):
-                raise GuardFailure(f"{identity} lost its exact following-state authorization")
-        if record.get("kind") == "sql-following-state":
-            parent = record["parent"]
-            producer = migrations.get((identity[0], parent["name"], parent["occurrence"]))
-            if (producer is None or producer.get("following_state") != {"name": identity[1], "occurrence": identity[2]}
-                    or policy_digest(producer) != parent["record_sha256"]):
-                raise GuardFailure(f"{identity} lost its reviewed parent migration")
     return migrations
-
-
-def reviewed_following_state_pair(record: dict[str, Any], path: str,
-                                  old_suite: dict[str, Any], new_suite: dict[str, Any],
-                                  old_index: int, new_index: int) -> bool:
-    """Only an exact adjacent SQL error migration can change this positive state."""
-    migrations = load_implementation_gap_migrations()
-    observer_call = record.get("kind") == "sql-following-state"
-    parent = (migrations.get((path, record["parent"]["name"], record["parent"]["occurrence"]))
-              if observer_call else record)
-    if parent is None or parent.get("kind", "sql") != "sql" or parent.get("critical_required") is not True:
-        return False
-    child = parent.get("following_state")
-    if not isinstance(child, dict):
-        return False
-    observer = migrations.get((path, child.get("name"), child.get("occurrence")))
-    if (observer is None or observer.get("kind") != "sql-following-state"
-            or observer.get("critical_required") is not True
-            or observer.get("parent") != {"name": parent["name"], "occurrence": parent["occurrence"],
-                                          "record_sha256": policy_digest(parent)}):
-        return False
-    for suite, index, prefix in ((old_suite, old_index, "old"), (new_suite, new_index, "new")):
-        parent_index = index - 1 if observer_call else index
-        if parent_index < 0 or parent_index + 1 >= len(suite["test_cases"]):
-            return False
-        identities = list(numbered_cases(suite))
-        for offset, item in ((0, parent), (1, observer)):
-            position = parent_index + offset
-            case = suite["test_cases"][position]
-            if (identities[position] != (item["name"], item["occurrence"])
-                    or type(case.get("noncritical", False)) is not bool or case.get("noncritical", False)
-                    or any(key in case for key in ("scm", "steps", "tds_probe", "tds"))
-                    or not isinstance(case.get("sql"), str)
-                    or policy_digest(case["sql"]) != item[prefix + "_sql_sha256"]
-                    or policy_digest(case.get("expect")) != policy_digest(item[prefix + "_expect"])
-                    or policy_digest(implementation_gap_case_contract(case)) != item[prefix + "_case_sha256"]
-                    or case.get("syntax", suite.get("metadata", {}).get("syntax", "mysql")) != item["syntax"]
-                    or implementation_gap_context(suite, position) != item[prefix + "_context_sha256"]):
-                return False
-    return True
 
 
 def reviewed_implementation_gap(
@@ -671,8 +570,6 @@ def reviewed_implementation_gap(
     record = load_implementation_gap_migrations().get((path, old_case.get("name"), occurrence))
     if record is None:
         return False
-    if record.get("kind") == "sql-following-state" or "following_state" in record:
-        return reviewed_following_state_pair(record, path, old_suite, new_suite, old_index, new_index)
     if record.get("kind") == "tds-suite":
         # No statement-level transport exemption: only these complete reviewed
         # before/after execution trees can change the historical mixed case.
@@ -682,18 +579,14 @@ def reviewed_implementation_gap(
         return all(policy_digest(value) == record[key] for key, value in (
             ("old_suite_sha256", old_suite), ("new_suite_sha256", new_suite),
             ("old_case_sha256", old_case), ("new_case_sha256", new_case)))
-    source_key = "scm" if record.get("kind") == "scm" else "sql"
-    excluded = ("sql", "steps", "tds_probe", "tds") if source_key == "scm" else ("scm", "steps", "tds_probe")
-    if any(key in case for case in (old_case, new_case) for key in excluded):
+    if any(key in case for case in (old_case, new_case) for key in ("scm", "steps", "tds_probe")):
         return False
     if type(new_case.get("noncritical", False)) is not bool:
         return False
-    if record.get("critical_required", False) and new_case.get("noncritical", False):
-        return False
     for case, suite, prefix, index in ((old_case, old_suite, "old", old_index),
                                        (new_case, new_suite, "new", new_index)):
-        if (not isinstance(case.get(source_key), str)
-                or policy_digest(case[source_key]) != record[prefix + "_" + source_key + "_sha256"]
+        if (not isinstance(case.get("sql"), str)
+                or policy_digest(case["sql"]) != record[prefix + "_sql_sha256"]
                 or policy_digest(case.get("expect")) != policy_digest(record[prefix + "_expect"])
                 or policy_digest(implementation_gap_case_contract(case)) != record[prefix + "_case_sha256"]
                 or case.get("syntax", suite.get("metadata", {}).get("syntax", "mysql")) != record["syntax"]
@@ -760,11 +653,6 @@ def compare_suites(old: dict[str, Any], new: dict[str, Any], label: str) -> None
             old_case, new_case, label, occurrence, old, new,
             old_positions[identity], new_positions[identity],
         )
-        record = load_implementation_gap_migrations().get((label, name, occurrence))
-        if (record is not None and record.get("kind") == "sql-following-state"
-                and policy_digest(old_case.get("expect")) != policy_digest(new_case.get("expect"))
-                and not implementation_gap):
-            raise GuardFailure(f"{case_label} changed its positive state without its exact reviewed adjacent parent")
         if (
             old_case.get("noncritical") is not True
             and new_case.get("noncritical") is True
