@@ -4,44 +4,54 @@ SPDX-License-Identifier: GPL-3.0-or-later */
 /* SQL grants are real SAFE declarations. Native database membership remains
 an independent capability; an object SELECT grant never creates membership or
 write/DDL authority. All SQL frontends use this same actor/capability owner. */
-(define sql_authority_actor (lambda (actor)
-	(if (list? actor)
-		(if (equal? (count actor) 2) actor (error "invalid SQL authority actor"))
-		(list actor (sql_account_incarnation actor)))))
-(define sql_authority_current? (lambda (actor)
-	(if (nil? (cadr actor)) false
-		(equal? (cadr actor) (sql_account_incarnation (car actor))))))
+(define sql_authority_actor (close_procedure ((lambda (sql_account_incarnation)
+	(lambda (actor)
+		(if (list? actor)
+			(if (equal? (count actor) 2) actor (error "invalid SQL authority actor"))
+			(list actor (sql_account_incarnation actor)))))
+	sql_account_incarnation)))
+(define sql_authority_current? (close_procedure ((lambda (sql_account_incarnation)
+	(lambda (actor)
+		(if (nil? (cadr actor)) false
+			(equal? (cadr actor) (sql_account_incarnation (car actor))))))
+	sql_account_incarnation)))
 /* Incarnation and admin come from one native account row, without password
 material. The final incarnation check also covers replacement during a separate
 native database-membership probe. No result is retained in a shared plan. */
-(define sql_authority_account (lambda (actor) (begin
-	(define actor (sql_authority_actor actor))
-	(define row (scan nil (table "system" false "user" false nil)
-		(list (compiled_scan_access_header 1 "" 0 -1) (scan_boundary "equal" "username" 0 0 true true "" false))
-		(list (car actor)) '() (lambda () true) '("sql_principal_id" "admin")
-		(lambda (_row id admin) (list id admin)) nil
-		(lambda (a b) (if (nil? a) b (nil? b) a (error "ambiguous SQL account")))))
-	(if (nil? row) nil
-		(nil? (cadr actor)) nil
-		(equal? (car row) (cadr actor)) row nil))))
-(define sql_authority_admin? (lambda (actor) (begin
-	(define actor (sql_authority_actor actor))
-	(define row (sql_authority_account actor))
-	(if (nil? row) false (and (nth row 1) (sql_authority_current? actor))))))
-(define sql_authority_native_access? (lambda (actor database) (begin
-	(define actor (sql_authority_actor actor))
-	(define row (sql_authority_account actor))
-	(if (nil? row) false (begin
-		/* The projection-free access probe is an existence consumer: absence
-		is false, not nil. Consume its boolean result without turning false
-		into a positive database capability. */
-		(define member (if (nth row 1) true
-			(scan_lookup nil (table "system" false "access" false nil)
-				(list 371635467059200
-					(scan_boundary "equal" "username" 0 0 true true "" false)
-					(scan_boundary "equal" "database" 1 1 true true "" false))
-				(list (car actor) database))))
-		(and member (sql_authority_current? actor)))))))
+(define sql_authority_account (close_procedure ((lambda (sql_authority_actor compiled_scan_access_header)
+	(lambda (actor) (begin
+		(define actor (sql_authority_actor actor))
+		(define row (scan nil (table "system" false "user" false nil)
+			(list (compiled_scan_access_header 1 "" 0 -1) (scan_boundary "equal" "username" 0 0 true true "" false))
+			(list (car actor)) '() (lambda () true) '("sql_principal_id" "admin")
+			(lambda (_row id admin) (list id admin)) nil
+			(lambda (a b) (if (nil? a) b (nil? b) a (error "ambiguous SQL account")))))
+		(if (nil? row) nil
+			(nil? (cadr actor)) nil
+			(equal? (car row) (cadr actor)) row nil))))
+	sql_authority_actor compiled_scan_access_header)))
+(define sql_authority_admin? (close_procedure ((lambda (sql_authority_actor sql_authority_account sql_authority_current?)
+	(lambda (actor) (begin
+		(define actor (sql_authority_actor actor))
+		(define row (sql_authority_account actor))
+		(if (nil? row) false (and (nth row 1) (sql_authority_current? actor))))))
+	sql_authority_actor sql_authority_account sql_authority_current?)))
+(define sql_authority_native_access? (close_procedure ((lambda (sql_authority_actor sql_authority_account sql_authority_current?)
+	(lambda (actor database) (begin
+		(define actor (sql_authority_actor actor))
+		(define row (sql_authority_account actor))
+		(if (nil? row) false (begin
+			/* The projection-free access probe is an existence consumer: absence
+			is false, not nil. Consume its boolean result without turning false
+			into a positive database capability. */
+			(define member (if (nth row 1) true
+				(scan_lookup nil (table "system" false "access" false nil)
+					(list 371635467059200
+						(scan_boundary "equal" "username" 0 0 true true "" false)
+						(scan_boundary "equal" "database" 1 1 true true "" false))
+					(list (car actor) database))))
+			(and member (sql_authority_current? actor)))))))
+	sql_authority_actor sql_authority_account sql_authority_current?)))
 
 (define sql_initialize_permission_declarations (lambda ()
 	(eval (parse_sql "system"
@@ -75,20 +85,24 @@ compatibility IDs or a durable spelling. DATABASE repeats its namespace epoch. *
 /* A legacy boolean policy can assert only the native capability it already
 describes. Named action adapters additionally pass their actual target. No SQL
 grant admits a login which lacks independent native database access. */
-(define sql_authority? (lambda (actor database target action tx) (begin
-	(define actor (sql_authority_actor actor))
-	(if (equal? action "NATIVE ADMIN") (sql_authority_admin? actor)
-		/* Every admitted native member already holds independent CONTROL.
-		No DENY or restricted SQL-only actor is accepted in this profile, so
-		this live positive precedes ALL permission/identity reads. PUBLIC does
-		not create the separate native database-access capability. */
-		(sql_authority_native_access? actor database) true false))))
-(define sql_require_authority (lambda (actor database target action tx) (begin
-	(define canonical (database_name database true))
-	(if (nil? canonical) (error "database does not exist") true)
-	(if (sql_authority? actor canonical target action tx) true
-		(error "access denied: " (if (equal? action "NATIVE ADMIN")
-			"native administrator required" (concat "database " canonical)))))))
+(define sql_authority? (close_procedure ((lambda (sql_authority_actor sql_authority_admin? sql_authority_native_access?)
+	(lambda (actor database target action tx) (begin
+		(define actor (sql_authority_actor actor))
+		(if (equal? action "NATIVE ADMIN") (sql_authority_admin? actor)
+			/* Every admitted native member already holds independent CONTROL.
+			No DENY or restricted SQL-only actor is accepted in this profile, so
+			this live positive precedes ALL permission/identity reads. PUBLIC does
+			not create the separate native database-access capability. */
+			(sql_authority_native_access? actor database) true false))))
+	sql_authority_actor sql_authority_admin? sql_authority_native_access?)))
+(define sql_require_authority (close_procedure ((lambda (sql_authority?)
+	(lambda (actor database target action tx) (begin
+		(define canonical (database_name database true))
+		(if (nil? canonical) (error "database does not exist") true)
+		(if (sql_authority? actor canonical target action tx) true
+			(error "access denied: " (if (equal? action "NATIVE ADMIN")
+				"native administrator required" (concat "database " canonical)))))))
+	sql_authority?)))
 
 (define sql_public_object_actions (lambda (kind)
 	(match kind
