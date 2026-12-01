@@ -4039,7 +4039,7 @@ probe. */
 (define scalar_cardinality_probe_supported? (lambda (stage)
 	(if (scalar_cardinality_probe_stage? stage) true
 		(and (scalar_cardinality_probe_contract? stage)
-			(source_is_base_table? (gs_input stage))
+			(or (source_is_base_table? (gs_input stage)) (query_block? (gs_input stage)))
 			(scalar_probe_bindings_supported? stage)))))
 
 (define scalar_cardinality_probe_bindings_complete? (lambda (stage sources)
@@ -4048,7 +4048,11 @@ probe. */
 			(scalar_probe_bindings_complete? stage sources)))))
 
 (define lower_scalar_cardinality_probe_expr (lambda (sources default_alias stage requested_col)
-	(if (scalar_cardinality_probe_stage? stage)
+	/* QB lowering already binds the original complete D and ALL descendant
+	parameters in lower_scalar_first_query_probe_expr. Do not prebind only its
+	stage while leaving the separately catalogued dependency coordinates behind. */
+	(if (or (scalar_cardinality_probe_stage? stage) (and (query_block? (gs_input stage))
+		(scalar_cardinality_probe_bindings_complete? stage sources)))
 		(lower_scalar_cardinality_probe_expr_using sources default_alias stage requested_col)
 		(not (scalar_cardinality_probe_bindings_complete? stage sources))
 		(neumann_fail "build_queryplan" "scalar cardinality probe needs its complete caller bindings")

@@ -3146,6 +3146,26 @@ keeps a missing row distinct from a matching row whose outer value is NULL. */
 			(or found (expr_refs_stage_output_alias? key)))
 			false))))
 
+/* A merged projected FIRST tuple has the same bounded input as each original
+scalar value. Only the original first/NIL descriptors qualify; this is a caller
+contract, never a proof that a residual producer is globally closed. */
+(define scalar_first_merged_projection_contract? (lambda (stage)
+	(if (not (group_stage? stage)) false (begin
+		(define aggregates (gs_aggregates stage))
+		(and (scalar_value_stage? stage)
+			(expression_equal? (qassoc_get (gs_facts stage) 'partition_limit nil) 1)
+			(expression_equal? (qassoc_get (gs_facts stage) 'on_overflow nil) 'ignore)
+			(query_block? (gs_input stage))
+			(> (count aggregates) 1)
+			(not (empty_list? (qassoc_get (gs_facts stage) 'lookup-keys '())))
+			(reduce aggregates (lambda (valid aggregate)
+				(and valid (list? aggregate) (equal? (count aggregate) 3)
+					(expression_equal? (nth aggregate 1) (scalar_once_reduce_first))
+					(nil? (nth aggregate 2))
+					(not (scalar_once_ordered_payload? aggregate)))) true)
+			(not (expr_refs_stage_output_alias? (nth (car aggregates) 0)))
+			(not (scalar_first_query_stage_output_key? stage)))))))
+
 (define scalar_first_probe_stage_with_accessing? (lambda (stage accessing_key allow_residual)
 	(if (not (group_stage? stage))
 		false
@@ -3188,9 +3208,10 @@ keeps a missing row distinct from a matching row whose outer value is NULL. */
 											(or
 												(expr_refs_stage_output_alias? (nth (car (gs_aggregates stage)) 0))
 												(scalar_first_query_stage_output_key? stage)))
-										(and (equal? (count (gs_aggregates stage)) 1)
+										(or (and (equal? (count (gs_aggregates stage)) 1)
 											(and (equal? (nth (car (gs_aggregates stage)) 1) (scalar_once_reduce_first))
-												(not (scalar_once_ordered_payload? (car (gs_aggregates stage)))))))))))))))))
+												(not (scalar_once_ordered_payload? (car (gs_aggregates stage))))))
+											(and allow_residual (scalar_first_merged_projection_contract? stage))))))))))))))
 
 (define scalar_first_probe_stage? (lambda (stage)
 	(scalar_first_probe_stage_with_accessing? stage (quote btw2025_accessing_after_simple) false)))

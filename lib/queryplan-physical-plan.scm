@@ -252,13 +252,65 @@ context gates because bare EXISTS also has a separate membership lowerer. */
 	(filter (coalesceNil sources '()) (lambda (src)
 		(not (stage_output_relation? (source_relation src)))))))
 
-(define probeable_stage_output_source_for_block? (lambda (stages sources default_alias limit_value driver_condition src planning_session)
+/* New residual bounded QB shapes execute only in a native projected row
+mapper, after filtering input locks are released. Preserve every other consumer
+as relational/unsupported; an output field alone is not general scope authority. */
+(define bounded_scalar_qb_projection_consumer? (lambda (stages block src stage probe_sources)
+	(if (not (query_block? block)) false (begin
+		(define input (gs_input stage))
+		(if (not (query_block? input)) false (begin
+			(define alias (source_alias src))
+			(define actual (find (qb_sources block) (lambda (candidate) (expression_equal? candidate src)) nil))
+			(define default_alias (qassoc_get (qb_facts block) 'default_alias
+				(if (empty_list? (qb_sources block)) nil (source_alias (car (qb_sources block))))))
+			(define fields (extract_assoc (qb_fields block) (lambda (_name expression) expression)))
+			(define blocked (merge (list
+				(list (qb_where block) (qb_having block) (qb_limit block) (qb_offset block))
+				(qb_group block) (map (qb_order block) car)
+				(extract_assoc (qb_hidden block) (lambda (_name expression) expression))
+				(map probe_sources source_join_expr))))
+			(define reads_alias? (lambda (expressions)
+				(reduce (extract_assoc (query_exprs_alias_set default_alias expressions)
+					(lambda (name _present) name)) (lambda (found name)
+						(or found (and (string? name) (equal? (toLower name) (toLower alias))))) false)))
+			(and (not (nil? actual))
+				(stage_output_relation? (source_relation src))
+				(expression_equal? (stage_output_relation_id (source_relation src)) (gs_id stage))
+				(empty_list? (qb_group block)) (nil? (qb_having block))
+				(not (query_block_has_aggregates? block))
+				(not (qassoc_get (qb_facts block) 'dml false))
+				(not (reduce fields (lambda (window expression) (or window (expr_contains_window? expression))) false))
+				(not (reduce (qb_stages block) (lambda (window candidate)
+					(or window (window_stage? candidate) (orc_stage? candidate))) false))
+				(empty_list? (qb_fields input)) (empty_list? (qb_hidden input))
+				(empty_list? (qb_group input)) (nil? (qb_having input))
+				(empty_list? (qb_order input)) (nil? (qb_limit input)) (nil? (qb_offset input))
+				(query_result_reusable_using_stages? stages stage)
+				(stage_probe_dependencies_resolve_in_catalog? stages stage)
+				(reduce (stage_dependency_closure_using_graph (stage_dependency_graph stages) stage)
+					(lambda (native dependency) (and native (begin
+						(define sources (if (query_block? (gs_input dependency)) (qb_sources (gs_input dependency)) (list (gs_input dependency))))
+						(reduce sources (lambda (known source) (and known
+							(or (source_is_native_table? source)
+								(and (stage_output_relation? (source_relation source))
+									(group_stage? (source_stage_output_stage stages source)))))) true)))) true)
+				(scalar_probe_bindings_supported? stage)
+				(scalar_probe_bindings_complete? stage probe_sources)
+				(probe_source_owns_lookup_condition? stage src)
+				(not (scalar_probe_source_has_dependent? stages src (qb_sources block)))
+				(reads_alias? fields) (not (reads_alias? blocked))
+				(not (reduce (merge_unique (map blocked expr_probe_stages)) (lambda (used candidate)
+					(or used (and (group_stage? candidate) (expression_equal? (gs_id candidate) (gs_id stage))))) false)))))))))
+
+(define probeable_stage_output_source_for_block? (lambda (stages sources default_alias limit_value driver_condition src planning_session block)
 	(if (scalar_first_stage_output_source? stages src)
 		(begin
 			(define stage (stage_by_id stages (stage_output_relation_id (source_relation src))))
 			(define probe_sources (filter sources (lambda (candidate)
 				(not (equal? (source_alias candidate) (source_alias src))))))
 			(and
+				(if (scalar_first_merged_projection_contract? stage)
+					(bounded_scalar_qb_projection_consumer? stages block src stage probe_sources) true)
 				(not (stage_consumed_by_presence_stage? stages stage))
 				(stage_probe_dependencies_resolve_in_catalog? stages stage)
 				(scalar_first_probe_bindings_complete? stage probe_sources)
@@ -397,24 +449,26 @@ native group relation. Only immediate, actually catalogued producers qualify. */
 				(stage_has_residual_outer_refs? producer) false)))) false)
 		false)))
 
-(define scalar_cardinality_probe_output_source_for_block? (lambda (stages sources default_alias limit_value driver_condition src planning_session)
+(define scalar_cardinality_probe_output_source_for_block? (lambda (stages sources default_alias limit_value driver_condition src planning_session block)
 	(if (not (scalar_cardinality_probe_stage_output_source? stages src))
 		false
 		(begin
 			(define stage (stage_by_id stages (stage_output_relation_id (source_relation src))))
 			(define probe_sources (filter sources (lambda (candidate)
 				(not (equal? (source_alias candidate) (source_alias src))))))
-			(and (scalar_cardinality_probe_bindings_complete? stage probe_sources)
+			(and (if (and (query_block? (gs_input stage)) (not (scalar_cardinality_probe_stage? stage)))
+				(bounded_scalar_qb_projection_consumer? stages block src stage probe_sources) true)
+				(scalar_cardinality_probe_bindings_complete? stage probe_sources)
 				(stage_lookup_keys_resolve_in_sources? stage probe_sources default_alias)
 				/* A query-block probe already binds its full caller tuple. A
 				closed relational-input fact does not close its executable keys
 				or retained sources; their binding cannot be a cost alternative. */
 				(or (not (scalar_probe_input_closed? stage))
 					(or (or (scoped_program_probe_stage? stages stage)
-					(scalar_cardinality_has_bound_group_rows? stages stage))
-					(or (stage_direct_probe_cost_preferred_for_limit? stage limit_value planning_session)
-						(or (probe_context_small_enough? probe_sources)
-							(probe_context_unique_point? probe_sources default_alias driver_condition))))))))))
+						(scalar_cardinality_has_bound_group_rows? stages stage))
+						(or (stage_direct_probe_cost_preferred_for_limit? stage limit_value planning_session)
+							(or (probe_context_small_enough? probe_sources)
+								(probe_context_unique_point? probe_sources default_alias driver_condition))))))))))
 
 (define direct_group_probe_output_source_for_block? (lambda (stages sources default_alias limit_value driver_condition consumers src planning_session)
 	(begin
@@ -434,12 +488,12 @@ native group relation. Only immediate, actually catalogued producers qualify. */
 	(filter (coalesceNil sources '()) (lambda (src)
 		(or
 			(probeable_stage_output_source_for_block?
-				stages sources default_alias limit_value driver_condition src planning_session)
+				stages sources default_alias limit_value driver_condition src planning_session block)
 			(or
 				(scalar_aggregate_probe_output_source_for_block?
 					stages sources default_alias limit_value src planning_session block)
 				(scalar_cardinality_probe_output_source_for_block?
-					stages sources default_alias limit_value driver_condition src planning_session)))))))
+					stages sources default_alias limit_value driver_condition src planning_session block)))))))
 
 (define sources_without_probe_outputs (lambda (sources probe_sources)
 	(begin
@@ -1285,6 +1339,23 @@ from silently overriding the physical planner. */
 (define query_block_with_selected_probe_sources_using (lambda (stages probe_sources block)
 	(begin
 		(define sources (qb_sources block))
+		/* Shape support does not attest a caller-selected consumer. These new
+		QB layouts need the same actual projected-row proof even when a nested
+		producer selected them explicitly. Refuse before rewriting or retiring
+		prepare IDs; silently dropping a requested source would lose its owner. */
+		(map probe_sources (lambda (source) (begin
+			(define stage (coalesceNil (source_stage_output_stage stages source)
+				(stage_for_group_cache_source stages source)))
+			(if (and (group_stage? stage)
+				(or (scalar_first_merged_projection_contract? stage)
+					(and (query_block? (gs_input stage))
+						(scalar_cardinality_probe_contract? stage)
+						(not (scalar_cardinality_probe_stage? stage)))))
+				(if (bounded_scalar_qb_projection_consumer? stages block source stage
+					(filter sources (lambda (candidate)
+						(not (equal? (source_alias candidate) (source_alias source)))))) true
+					(neumann_fail "build_queryplan"
+						"bounded scalar QB source requires its projected caller consumer")) true))))
 		(define probe_sources (probe_sources_without_caller_bindings
 			stages probe_sources (merge (list
 				(query_block_probe_consumers block) (map sources source_join_expr)))))
@@ -3475,7 +3546,7 @@ ranking. Match the exact alias as well as the native relation. */
 	(reduce (coalesceNil sources '()) (lambda (found src)
 		(or found (row_number_stage_consumed_by_source? stage stages src condition))) false)))
 
-(define stage_consumed_by_probe_source? (lambda (stage stages sources default_alias limit_value driver_condition planning_session)
+(define stage_consumed_by_probe_source? (lambda (stage stages sources default_alias limit_value driver_condition planning_session block)
 	(reduce (coalesceNil sources '()) (lambda (found src)
 		(or found
 			(and (stage_output_relation? (source_relation src))
@@ -3483,7 +3554,7 @@ ranking. Match the exact alias as well as the native relation. */
 					(and
 						(probeable_stage_output_source? stages src)
 						(probeable_stage_output_source_for_block?
-							stages sources default_alias limit_value driver_condition src planning_session))))))
+							stages sources default_alias limit_value driver_condition src planning_session block))))))
 		false)))
 
 (define scalar_first_inline_only_stage? (lambda (stage)
@@ -3554,7 +3625,7 @@ ranking. Match the exact alias as well as the native relation. */
 			(stage_consumed_by_membership_source? stage (qb_facts block))
 			(stage_consumed_by_probe_source?
 				stage (qb_stages block) sources default_alias (qb_limit block) (qb_where block)
-				(planner_context_session (qb_facts block))))))))
+				(planner_context_session (qb_facts block)) block))))))
 
 (define stage_direct_prepare_semantic_candidate? (lambda (consumed_probe_ids consumed_source_probe_ids stage_output_ids stage)
 	(and
@@ -3565,7 +3636,11 @@ ranking. Match the exact alias as well as the native relation. */
 				(and
 					(not (scalar_first_inline_only_stage? stage))
 					(and
-						(not (scalar_first_probe_supported? stage))
+						/* New merged QB outputs may have been refused by the actual consumer.
+						Retained outputs still enter the common closure guard; only an
+						actually consumed source can omit its preparation. */
+						(not (and (scalar_first_probe_supported? stage)
+							(not (scalar_first_merged_projection_contract? stage))))
 						/* A nested scalar producer belongs to its consuming block.
 						Only its own FROM reference admits a root preparation. */
 						(or
