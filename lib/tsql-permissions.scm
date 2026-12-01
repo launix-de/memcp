@@ -37,16 +37,16 @@ state instead of the two-key view needed by native database authorization. */
 	(lambda (actor database) (require_permission actor database "DATABASE ACCESS"))) tsql_require_permission)))
 (define tsql_permission_database (lambda (session) (begin
 	(define database (database_name (session "schema") true))
-	(if database database (error "database does not exist")))))
+	(if database database (sql_permission_reject "database does not exist")))))
 
 /* Retain the complete syntax as data. Database access is not authority to
 translate a SELECT grant into native write/DDL membership, or to invent ACLs. */
 (define tsql_permission_target (lambda (tx database name required) (begin
 	(define database (database_name database true))
-	(if (nil? database) (error "database does not exist") true)
+	(if (nil? database) (sql_permission_reject "database does not exist") true)
 	(define epoch (sql_permission_database_identity tx database))
 	(if (nil? epoch)
-		(if required (error "SQL permission database identity is unavailable") nil)
+		(if required (sql_permission_reject "SQL permission database identity is unavailable") nil)
 		(begin
 			(define native (tsql_native_relation_handle database name tx))
 			(define native_id (if (nil? native) nil (show native "identity" tx)))
@@ -64,7 +64,7 @@ translate a SELECT grant into native write/DDL membership, or to invent ACLs. */
 				(lambda (target) (not (nil? target)))))
 			(if (equal? (count candidates) 1) (car candidates)
 				(if required
-					(error "SQL permission target is missing, ambiguous or has no durable declaration identity") nil)))))))
+					(sql_permission_reject "SQL permission target is missing, ambiguous or has no durable declaration identity") nil)))))))
 
 (define tsql_prepare_permission_target (lambda (tx database name mode actions) (begin
 	(schema_read tx "system")
@@ -81,7 +81,7 @@ translate a SELECT grant into native write/DDL membership, or to invent ACLs. */
 	(define candidates (filter (list native_declaration view source)
 		(lambda (declaration) (not (nil? declaration)))))
 	(if (equal? (count candidates) 1) true
-		(error "SQL permission target is missing or ambiguous"))
+		(sql_permission_reject "SQL permission target is missing or ambiguous"))
 	(define selected (car candidates))
 	/* Validate the whole permission list before even a legacy identity
 	amendment. Unsupported syntax must not publish a declaration as a side effect. */
@@ -89,8 +89,8 @@ translate a SELECT grant into native write/DDL membership, or to invent ACLs. */
 	(define prepared (if (nil? (cadr selected))
 		(if (has? '("P" "FN" "TF" "IF") (car selected))
 			(tsql_adopt_module_definition_identity tx database name binding)
-			(error "SQL permission target has no durable declaration identity")) selected))
-	(if (nil? prepared) (error "SQL permission target disappeared before admission")
+			(sql_permission_reject "SQL permission target has no durable declaration identity")) selected))
+	(if (nil? prepared) (sql_permission_reject "SQL permission target disappeared before admission")
 		/* Definition readers may append a display-slot reference. Only this
 		actual UUID/name identity participates in permission authority. */
 		(list (car prepared) (cadr prepared) (nth prepared 2))))))
@@ -103,7 +103,7 @@ translate a SELECT grant into native write/DDL membership, or to invent ACLs. */
 
 (define tsql_public_permission_name (lambda (parts session) (begin
 	(if (or (empty_list? parts) (> (count parts) 3))
-		(error "this SQL permission target syntax is not supported") true)
+		(sql_permission_reject "this SQL permission target syntax is not supported") true)
 	(define context (tsql_permission_database session))
 	(if (equal? (count parts) 1) (list context (car parts))
 		(equal? (count parts) 2)
@@ -111,7 +111,7 @@ translate a SELECT grant into native write/DDL membership, or to invent ACLs. */
 			(list (tsql_qualifier_database (car parts) context session) (cadr parts)))
 		(begin
 			(if (equal?? (cadr parts) "dbo") true
-				(error "this SQL permission target owner is not supported"))
+				(sql_permission_reject "this SQL permission target owner is not supported"))
 			(list (tsql_qualifier_database (car parts) context session) (nth parts 2)))))))
 
 (define tsql_change_permissions (lambda (request session tx) (begin
@@ -122,24 +122,24 @@ translate a SELECT grant into native write/DDL membership, or to invent ACLs. */
 	(if (and (has? '("GRANT" "REVOKE") mode)
 		(not (request "grant-option-for")) (not (request "with-grant-option"))
 		(not (request "cascade")) (nil? (request "as-principal"))) true
-		(error "this SQL permission request is not supported"))
+		(sql_permission_reject "this SQL permission request is not supported"))
 	(if (and (equal? (count (request "principals")) 1)
 		(equal?? (car (request "principals")) "public")) true
-		(error "SQL permission principals other than PUBLIC are not supported"))
+		(sql_permission_reject "SQL permission principals other than PUBLIC are not supported"))
 	(if (sql_authority_admin? actor) true
-		(error "SQL permission grantors other than native administrators are not supported"))
+		(sql_permission_reject "SQL permission grantors other than native administrators are not supported"))
 	(define securable (request "securable"))
 	(define address (if (nil? securable) (list context nil) (begin
 		(if (and (empty_list? (securable "columns"))
 			(or (empty_list? (securable "class-words"))
 				(expression_equal? (map (securable "class-words") toUpper) '("OBJECT")))) true
-			(error "this SQL permission target scope or column request is not supported"))
+			(sql_permission_reject "this SQL permission target scope or column request is not supported"))
 		(tsql_public_permission_name (securable "parts") session))))
 	(define database (database_name (car address) true))
-	(if (nil? database) (error "database does not exist") true)
+	(if (nil? database) (sql_permission_reject "database does not exist") true)
 	(if (nil? (cadr address)) true
 		(if (or (sql_private_relation? (cadr address)) (tsql_temporary_name? (cadr address)))
-			(error "SQL permission changes on private or temporary objects are not supported") true))
+			(sql_permission_reject "SQL permission changes on private or temporary objects are not supported") true))
 	/* The existing original statement owns rollback and savepoints. Keep the
 	shared catalog definition before upgrading the context, as SQL views do. */
 	(schema_read tx "system")
@@ -162,10 +162,10 @@ translate a SELECT grant into native write/DDL membership, or to invent ACLs. */
 	(define binding (tsql_bind_call arguments declarations statement caller))
 	(define database (tsql_permission_database caller))
 	(define login (cadr (find (car binding) (lambda (item) (equal? (car item) "loginame")) nil)))
-	(if (nil? login) (error "database owner login cannot be NULL") true)
+	(if (nil? login) (sql_permission_reject "database owner login cannot be NULL") true)
 	(tsql_statement_call statement caller "database ownership change" false (lambda (_tx) (begin
 		(tsql_require_database_access (tsql_session_actor caller) database)
-		(error "T-SQL database ownership changes are not supported")))))))
+		(sql_permission_reject "T-SQL database ownership changes are not supported")))))))
 
 /* Common policy retains intrinsic private-relation admission and checks only
 native database access. Server operations request their actual admin capability. */
