@@ -231,3 +231,25 @@ test_cases:
       value: 10
   critical: true
   max_time: 5
+- name: TDS returns real unsupported-command errors and keeps the connection usable
+  tds:
+    statements:
+    - connection: owner
+      sql: EXEC sys.sp_changedbowner @loginame=N'root'
+      expect:
+        error: true
+        contains: [not supported]
+    - connection: owner
+      sql: GRANT CONTROL SERVER TO truthful_security_member WITH GRANT OPTION
+      expect:
+        error: true
+        contains: [not supported]
+    - connection: owner
+      sql: SELECT id,value FROM truthful_owner_dispatch_rows ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          value: 10
+  critical: true
+  max_time: 5

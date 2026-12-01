@@ -1248,34 +1248,14 @@ if the user is not allowed to access this property, the function will throw an e
 */
 (define sql_private_relation? (lambda (name)
 	(and (string? name) (regexp_test name "^\\.[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}#|^\\.##"))))
-(define sql_policy (lambda (username)
-	(begin
-		(define actor (if (list? username) username nil))
-		(define username (if actor (car actor) username))
-		(define is_admin (scan_lookup nil (table "system" false "user" false nil)
-			(list 372734710317056 (scan_boundary "equal" "username" 0 0 true true "" false) "admin") (list username)))
-		(define account_policy (if is_admin (lambda (schema tblname write) true) /* admin -> allow all */
-			/* else: complicated policy */
-			(lambda (schema tblname write)
-				(begin
-					/* Allow virtual INFORMATION_SCHEMA for all users */
-					(if (equal?? schema "information_schema") true (begin
-						/* Database-level check via system.access */
-						(define has_access (scan_lookup nil (table "system" false "access" false nil)
-							(list 371635467059200
-								(scan_boundary "equal" "username" 0 0 true true "" false)
-								(scan_boundary "equal" "database" 1 1 true true "" false)) (list username schema)))
-						(if has_access true (error (concat "access denied: user '" username "' may not " (if write "write" "read") " " schema "." tblname)))
-					))
-			))
-		))
-		(lambda (schema tblname write)
-			(if (sql_database_create_request? tblname)
-				(sql_database_create_actor (if actor actor username) schema (cadr tblname))
-				(sql_private_relation? tblname) (error "access denied to private SQL relation")
-				(account_policy schema tblname write)))
-	)
-))
+(define sql_policy (lambda (username) (begin
+	(define actor (sql_authority_actor username))
+	(lambda (schema tblname write)
+		(if (sql_database_create_request? tblname)
+			(sql_database_create_actor actor schema (cadr tblname))
+			(sql_private_relation? tblname) (error "access denied to private SQL relation")
+			(equal?? schema "information_schema") true
+			(sql_require_authority actor schema nil "DATABASE ACCESS" nil))))))
 
 /* create user tables */
 (print "Initializing SQL frontend")
@@ -1371,11 +1351,21 @@ the latter is expanded before logical planning and never materialized. */
 
 /* Bootstrap owns these fixed catalog constraints. Do not suppress failures:
 without them repeated grants create duplicate accounts and ambiguous authentication. */
+(sql_initialize_display_registry)
+
+(sql_initialize_view_definition_columns)
+
+(sql_adopt_view_definition_ids)
+
 (init_sql_catalog_keys)
 
 (import "sql-accounts.scm")
 
 /* http hook for handling SQL */
+(import "sql-permissions.scm")
+
+(sql_initialize_permission_declarations)
+
 (define http_handler (begin
 	(set old_handler http_handler)
 	(define handle_query (lambda (req res schema query) (begin

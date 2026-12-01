@@ -1,0 +1,826 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  syntax: tsql
+  requires_tds: true
+  isolated: true
+  description: Actual PUBLIC grant declarations use original transactions and durable object identity; native capability
+    remains independent
+setup:
+- sql: DROP DATABASE IF EXISTS public_grant_db
+- sql: CREATE DATABASE public_grant_db
+- scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS public_grant_member" nil))
+- scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS public_grant_outsider" nil))
+- scm: (eval (parse_sql "memcp-tests" "CREATE USER public_grant_member IDENTIFIED BY 'pw'" nil))
+- scm: (eval (parse_sql "memcp-tests" "CREATE USER public_grant_outsider IDENTIFIED BY 'pw'" nil))
+- scm: (eval (parse_sql "memcp-tests" "GRANT ALL ON public_grant_db.* TO public_grant_member" nil))
+- scm: (eval (parse_sql "memcp-tests" "GRANT ALL ON `memcp-tests`.* TO public_grant_member" nil))
+- sql: USE public_grant_db; CREATE TABLE public_rows(id INT PRIMARY KEY,value INT); INSERT public_rows VALUES(1,10),(2,NULL)
+- sql: USE public_grant_db; CREATE TABLE public_audit(id INT PRIMARY KEY,hits INT); INSERT public_audit VALUES(1,0)
+- sql: USE public_grant_db; CREATE TABLE public_atomic(id INT); CREATE TABLE public_tx(id INT); CREATE TABLE public_rename(id
+    INT); CREATE TABLE public_recreate(id INT)
+- sql: USE public_grant_db; CREATE TABLE public_cold(id INT); INSERT public_cold VALUES(3),(8)
+- sql: "USE public_grant_db; EXEC sp_executesql N'CREATE PROCEDURE dbo.public_proc AS BEGIN UPDATE public_audit SET hits=hits+1 WHERE id=1; END'"
+- sql: "USE public_grant_db; EXEC sp_executesql N'CREATE FUNCTION dbo.public_fn(@n INT) RETURNS INT AS BEGIN RETURN @n+1; END'"
+- sql: "USE public_grant_db; EXEC sp_executesql N'CREATE VIEW dbo.public_view AS SELECT id,value FROM public_rows'"
+cleanup:
+- sql: DROP DATABASE IF EXISTS public_grant_db
+- scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS public_grant_member" nil))
+- scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS public_grant_outsider" nil))
+test_cases:
+- name: An actual PUBLIC object grant has complete persisted metadata
+  sql: USE public_grant_db; GRANT SELECT,INSERT,UPDATE,DELETE,REFERENCES ON OBJECT::dbo.public_rows TO PUBLIC; SELECT
+    o.name,p.class,p.class_desc,p.minor_id,p.grantee_principal_id,p.grantor_principal_id,p.[type],p.permission_name,p.state,p.state_desc
+    FROM sys.database_permissions p INNER JOIN sys.objects o ON o.object_id=p.major_id WHERE p.grantee_principal_id=0
+    AND o.name=N'public_rows' ORDER BY p.permission_name
+  expect:
+    rows: 5
+    data:
+    - name: public_rows
+      class: 1
+      class_desc: OBJECT_OR_COLUMN
+      minor_id: 0
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      type: "DL  "
+      permission_name: DELETE
+      state: G
+      state_desc: GRANT
+    - name: public_rows
+      class: 1
+      class_desc: OBJECT_OR_COLUMN
+      minor_id: 0
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      type: "IN  "
+      permission_name: INSERT
+      state: G
+      state_desc: GRANT
+    - name: public_rows
+      class: 1
+      class_desc: OBJECT_OR_COLUMN
+      minor_id: 0
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      type: "RF  "
+      permission_name: REFERENCES
+      state: G
+      state_desc: GRANT
+    - name: public_rows
+      class: 1
+      class_desc: OBJECT_OR_COLUMN
+      minor_id: 0
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      type: "SL  "
+      permission_name: SELECT
+      state: G
+      state_desc: GRANT
+    - name: public_rows
+      class: 1
+      class_desc: OBJECT_OR_COLUMN
+      minor_id: 0
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      type: "UP  "
+      permission_name: UPDATE
+      state: G
+      state_desc: GRANT
+  critical: true
+  max_time: 5
+- name: Repeated grants keep one real row per action
+  sql: USE public_grant_db; GRANT SELECT ON dbo.public_rows TO PUBLIC; SELECT COUNT(*) AS n FROM sys.database_permissions
+    WHERE major_id=OBJECT_ID(N'dbo.public_rows') AND grantee_principal_id=0
+  expect:
+    rows: 1
+    data:
+    - n: 5
+  critical: true
+  max_time: 5
+- name: Granting EXECUTE does not run the real procedure
+  sql: USE public_grant_db; GRANT EXECUTE ON dbo.public_proc TO PUBLIC; SELECT id,hits FROM public_audit ORDER BY
+    id
+  expect:
+    rows: 1
+    data:
+    - id: 1
+      hits: 0
+  critical: true
+  max_time: 5
+- name: Procedure EXECUTE is a real object declaration
+  sql: USE public_grant_db; SELECT o.name,p.class,p.class_desc,p.minor_id,p.grantee_principal_id,p.grantor_principal_id,p.[type],p.permission_name,p.state,p.state_desc
+    FROM sys.database_permissions p INNER JOIN sys.objects o ON o.object_id=p.major_id WHERE p.grantee_principal_id=0
+    AND o.name=N'public_proc' ORDER BY p.permission_name
+  expect:
+    rows: 1
+    data:
+    - name: public_proc
+      class: 1
+      class_desc: OBJECT_OR_COLUMN
+      minor_id: 0
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      type: "EX  "
+      permission_name: EXECUTE
+      state: G
+      state_desc: GRANT
+  critical: true
+  max_time: 5
+- name: Original REVOKE TO removes the explicit EXECUTE row
+  sql: USE public_grant_db; REVOKE EXECUTE ON dbo.public_proc TO PUBLIC; SELECT COUNT(*) AS n FROM sys.database_permissions
+    WHERE major_id=OBJECT_ID(N'dbo.public_proc') AND grantee_principal_id=0
+  expect:
+    rows: 1
+    data:
+    - n: 0
+  critical: true
+  max_time: 5
+- name: Independent native CONTROL still permits real execution after revoke
+  sql: USE public_grant_db; EXEC dbo.public_proc; SELECT id,hits FROM public_audit ORDER BY id
+  expect:
+    rows: 1
+    data:
+    - id: 1
+      hits: 1
+  critical: true
+  max_time: 5
+- name: The FROM revoke spelling has the same declaration effect
+  sql: USE public_grant_db; GRANT EXECUTE ON dbo.public_proc TO PUBLIC; REVOKE EXECUTE ON dbo.public_proc FROM PUBLIC;
+    SELECT COUNT(*) AS n FROM sys.database_permissions WHERE major_id=OBJECT_ID(N'dbo.public_proc') AND grantee_principal_id=0
+  expect:
+    rows: 1
+    data:
+    - n: 0
+  critical: true
+  max_time: 5
+- name: Scalar functions admit only their appropriate PUBLIC actions
+  sql: USE public_grant_db; GRANT EXECUTE,REFERENCES ON dbo.public_fn TO PUBLIC; SELECT o.name,p.class,p.class_desc,p.minor_id,p.grantee_principal_id,p.grantor_principal_id,p.[type],p.permission_name,p.state,p.state_desc
+    FROM sys.database_permissions p INNER JOIN sys.objects o ON o.object_id=p.major_id WHERE p.grantee_principal_id=0
+    AND o.name=N'public_fn' ORDER BY p.permission_name
+  expect:
+    rows: 2
+    data:
+    - name: public_fn
+      class: 1
+      class_desc: OBJECT_OR_COLUMN
+      minor_id: 0
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      type: "EX  "
+      permission_name: EXECUTE
+      state: G
+      state_desc: GRANT
+    - name: public_fn
+      class: 1
+      class_desc: OBJECT_OR_COLUMN
+      minor_id: 0
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      type: "RF  "
+      permission_name: REFERENCES
+      state: G
+      state_desc: GRANT
+  critical: true
+  max_time: 5
+- name: A function grant does not change complete function values
+  sql: USE public_grant_db; SELECT public_fn(1) AS one,public_fn(NULL) AS null_value
+  expect:
+    rows: 1
+    data:
+    - one: 2
+      null_value: null
+  critical: true
+  max_time: 5
+- name: A stored view has its actual declaration grant
+  sql: USE public_grant_db; GRANT SELECT ON dbo.public_view TO PUBLIC; SELECT o.name,p.class,p.class_desc,p.minor_id,p.grantee_principal_id,p.grantor_principal_id,p.[type],p.permission_name,p.state,p.state_desc
+    FROM sys.database_permissions p INNER JOIN sys.objects o ON o.object_id=p.major_id WHERE p.grantee_principal_id=0
+    AND o.name=N'public_view' ORDER BY p.permission_name
+  expect:
+    rows: 1
+    data:
+    - name: public_view
+      class: 1
+      class_desc: OBJECT_OR_COLUMN
+      minor_id: 0
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      type: "SL  "
+      permission_name: SELECT
+      state: G
+      state_desc: GRANT
+  critical: true
+  max_time: 5
+- name: Actual public data and nullable values remain unchanged
+  sql: USE public_grant_db; SELECT id,value FROM public_rows ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      value: 10
+    - id: 2
+      value: null
+  critical: true
+  max_time: 5
+- name: PUBLIC does not create native database membership
+  sql: USE public_grant_db; SELECT id,value FROM public_rows
+  expect:
+    error: true
+    contains: access denied
+  critical: true
+  max_time: 5
+  username: public_grant_outsider
+  password: pw
+- name: An uncertified grantor cannot invent dbo ownership
+  sql: USE public_grant_db; GRANT SELECT ON dbo.public_rows TO PUBLIC
+  expect:
+    error: true
+    contains: native administrators
+  critical: true
+  max_time: 5
+  username: public_grant_member
+  password: pw
+- name: All actions are validated before any grant is written
+  sql: USE public_grant_db; GRANT SELECT,EXECUTE ON dbo.public_atomic TO PUBLIC
+  expect:
+    error: true
+    contains: not supported
+  critical: true
+  max_time: 5
+- name: A rejected action list leaves no partial declaration
+  sql: USE public_grant_db; SELECT COUNT(*) AS n FROM sys.database_permissions WHERE major_id=OBJECT_ID(N'dbo.public_atomic')
+    AND grantee_principal_id=0
+  expect:
+    rows: 1
+    data:
+    - n: 0
+  critical: true
+  max_time: 5
+- name: Columns do not silently become whole-object grants
+  sql: USE public_grant_db; GRANT SELECT(id) ON dbo.public_atomic TO PUBLIC
+  expect:
+    error: true
+    contains: not supported
+  critical: true
+  max_time: 5
+- name: Delegation remains explicitly unsupported
+  sql: USE public_grant_db; GRANT SELECT ON dbo.public_atomic TO PUBLIC WITH GRANT OPTION
+  expect:
+    error: true
+    contains: not supported
+  critical: true
+  max_time: 5
+- name: DENY has no false success before precedence is implemented
+  sql: USE public_grant_db; DENY SELECT ON dbo.public_atomic TO PUBLIC
+  expect:
+    error: true
+    contains: not supported
+  critical: true
+  max_time: 5
+- name: Named principals do not become PUBLIC
+  sql: USE public_grant_db; GRANT SELECT ON dbo.public_atomic TO public_grant_member
+  expect:
+    error: true
+    contains: not supported
+  critical: true
+  max_time: 5
+- name: A missing object has no invented declaration identity
+  sql: USE public_grant_db; GRANT SELECT ON dbo.public_absent TO PUBLIC
+  expect:
+    error: true
+    contains: SQL permission target
+  critical: true
+  max_time: 5
+- name: OriginalT sees its own complete grant and savepoint rewind
+  sql: USE public_grant_db; SET XACT_ABORT ON; BEGIN TRAN; GRANT SELECT ON dbo.public_tx TO PUBLIC; SAVE TRAN before_update;
+    GRANT UPDATE ON dbo.public_tx TO PUBLIC; ROLLBACK TRAN before_update; SELECT permission_name FROM sys.database_permissions
+    WHERE major_id=OBJECT_ID(N'dbo.public_tx') AND grantee_principal_id=0 ORDER BY permission_name
+  session_id: public-grant-writer
+  expect:
+    rows: 1
+    data:
+    - permission_name: SELECT
+  critical: true
+  max_time: 5
+- name: Full original rollback removes the remaining pending grant
+  sql: USE public_grant_db; ROLLBACK TRAN; SELECT COUNT(*) AS n FROM sys.database_permissions WHERE major_id=OBJECT_ID(N'dbo.public_tx')
+    AND grantee_principal_id=0
+  session_id: public-grant-writer
+  expect:
+    rows: 1
+    data:
+    - n: 0
+  critical: true
+  max_time: 5
+- name: A committed grant and its data use the same original transaction
+  sql: USE public_grant_db; BEGIN TRAN; GRANT SELECT ON dbo.public_tx TO PUBLIC; INSERT public_tx VALUES(7); COMMIT
+    TRAN; SELECT id FROM public_tx ORDER BY id
+  session_id: public-grant-writer
+  expect:
+    rows: 1
+    data:
+    - id: 7
+  critical: true
+  max_time: 5
+- name: A table rename preserves grants through actual object identity
+  sql: USE public_grant_db; GRANT SELECT ON dbo.public_rename TO PUBLIC; EXEC sp_rename N'dbo.public_rename',N'public_renamed';
+    SELECT o.name,p.class,p.class_desc,p.minor_id,p.grantee_principal_id,p.grantor_principal_id,p.[type],p.permission_name,p.state,p.state_desc
+    FROM sys.database_permissions p INNER JOIN sys.objects o ON o.object_id=p.major_id WHERE p.grantee_principal_id=0
+    AND o.name=N'public_renamed' ORDER BY p.permission_name
+  expect:
+    rows: 1
+    data:
+    - name: public_renamed
+      class: 1
+      class_desc: OBJECT_OR_COLUMN
+      minor_id: 0
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      type: "SL  "
+      permission_name: SELECT
+      state: G
+      state_desc: GRANT
+  critical: true
+  max_time: 5
+- name: A same-name recreated table does not inherit old declarations
+  sql: USE public_grant_db; GRANT SELECT ON dbo.public_recreate TO PUBLIC; DROP TABLE public_recreate; CREATE TABLE
+    public_recreate(id INT); SELECT COUNT(*) AS n FROM sys.database_permissions WHERE major_id=OBJECT_ID(N'dbo.public_recreate')
+    AND grantee_principal_id=0
+  expect:
+    rows: 1
+    data:
+    - n: 0
+  critical: true
+  max_time: 5
+- name: Database ALL stores the authentic eight permissions
+  sql: USE public_grant_db; GRANT ALL TO PUBLIC; SELECT class,major_id,minor_id,permission_name,[type],grantee_principal_id,grantor_principal_id,state
+    FROM sys.database_permissions WHERE class=0 AND grantee_principal_id=0 ORDER BY permission_name
+  expect:
+    rows: 8
+    data:
+    - class: 0
+      major_id: 0
+      minor_id: 0
+      permission_name: BACKUP DATABASE
+      type: BADB
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      state: G
+    - class: 0
+      major_id: 0
+      minor_id: 0
+      permission_name: BACKUP LOG
+      type: BALO
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      state: G
+    - class: 0
+      major_id: 0
+      minor_id: 0
+      permission_name: CREATE DEFAULT
+      type: CRDF
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      state: G
+    - class: 0
+      major_id: 0
+      minor_id: 0
+      permission_name: CREATE FUNCTION
+      type: CRFN
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      state: G
+    - class: 0
+      major_id: 0
+      minor_id: 0
+      permission_name: CREATE PROCEDURE
+      type: CRPR
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      state: G
+    - class: 0
+      major_id: 0
+      minor_id: 0
+      permission_name: CREATE RULE
+      type: CRRU
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      state: G
+    - class: 0
+      major_id: 0
+      minor_id: 0
+      permission_name: CREATE TABLE
+      type: CRTB
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      state: G
+    - class: 0
+      major_id: 0
+      minor_id: 0
+      permission_name: CREATE VIEW
+      type: CRVW
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      state: G
+  critical: true
+  max_time: 5
+- name: ALL never invents CONTROL CONNECT or CREATE DATABASE grants
+  sql: USE public_grant_db; SELECT COUNT(*) AS n FROM sys.database_permissions WHERE grantee_principal_id=0 AND
+    permission_name IN(N'CONTROL',N'CONNECT',N'CREATE DATABASE')
+  expect:
+    rows: 1
+    data:
+    - n: 0
+  critical: true
+  max_time: 5
+- name: ALTER FUNCTION preserves the original permission identity
+  sql: "USE public_grant_db; EXEC sp_executesql N'ALTER FUNCTION dbo.public_fn(@n INT) RETURNS INT AS BEGIN RETURN @n+2; END'; SELECT o.name,p.permission_name,p.[type],p.grantee_principal_id,p.grantor_principal_id FROM sys.database_permissions p INNER JOIN sys.objects o ON o.object_id=p.major_id WHERE p.grantee_principal_id=0 AND o.name=N'public_fn' ORDER BY p.permission_name"
+  expect:
+    rows: 2
+    data:
+    - name: public_fn
+      permission_name: EXECUTE
+      type: "EX  "
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+    - name: public_fn
+      permission_name: REFERENCES
+      type: "RF  "
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+  critical: true
+  max_time: 5
+- name: ALTER retains actual nullable function results
+  sql: USE public_grant_db; SELECT public_fn(1) AS one,public_fn(NULL) AS null_value
+  expect:
+    rows: 1
+    data:
+    - one: 3
+      null_value: null
+  critical: true
+  max_time: 5
+- name: ALTER PROCEDURE retains a grant without invoking its body
+  sql: "USE public_grant_db; GRANT EXECUTE ON dbo.public_proc TO PUBLIC; EXEC sp_executesql N'ALTER PROCEDURE dbo.public_proc AS BEGIN UPDATE public_audit SET hits=hits+10 WHERE id=1; END'; SELECT o.name,p.permission_name,p.[type],p.grantee_principal_id,p.grantor_principal_id FROM sys.database_permissions p INNER JOIN sys.objects o ON o.object_id=p.major_id WHERE p.grantee_principal_id=0 AND o.name=N'public_proc' ORDER BY p.permission_name"
+  expect:
+    rows: 1
+    data:
+    - name: public_proc
+      permission_name: EXECUTE
+      type: "EX  "
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+  critical: true
+  max_time: 5
+- name: Metadata amendment and source ALTER did not run the procedure
+  sql: USE public_grant_db; SELECT id,hits FROM public_audit ORDER BY id
+  expect:
+    rows: 1
+    data:
+    - id: 1
+      hits: 1
+  critical: true
+  max_time: 5
+- name: Recreated source object has no inherited old grant
+  sql: "USE public_grant_db; DROP PROCEDURE public_proc; EXEC sp_executesql N'CREATE PROCEDURE dbo.public_proc AS SELECT 99 AS value'; SELECT COUNT(*) AS n FROM sys.database_permissions WHERE major_id=OBJECT_ID(N'dbo.public_proc') AND grantee_principal_id=0"
+  expect:
+    rows: 1
+    data:
+    - n: 0
+  critical: true
+  max_time: 5
+- name: ALTER VIEW keeps its declaration permission
+  sql: "USE public_grant_db; EXEC sp_executesql N'ALTER VIEW dbo.public_view AS SELECT id,value+1 AS value FROM public_rows'; SELECT o.name,p.permission_name,p.[type],p.grantee_principal_id,p.grantor_principal_id FROM sys.database_permissions p INNER JOIN sys.objects o ON o.object_id=p.major_id WHERE p.grantee_principal_id=0 AND o.name=N'public_view' ORDER BY p.permission_name"
+  expect:
+    rows: 1
+    data:
+    - name: public_view
+      permission_name: SELECT
+      type: "SL  "
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+  critical: true
+  max_time: 5
+- name: The altered view preserves complete nullable results
+  sql: USE public_grant_db; SELECT id,value FROM public_view ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      value: 11
+    - id: 2
+      value: null
+  critical: true
+  max_time: 5
+- name: Unsupported requests left the entire target ungranted
+  sql: USE public_grant_db; SELECT COUNT(*) AS n FROM sys.database_permissions WHERE major_id=OBJECT_ID(N'dbo.public_atomic')
+    AND grantee_principal_id=0
+  expect:
+    rows: 1
+    data:
+    - n: 0
+  critical: true
+  max_time: 5
+- name: Native capability masks stay independent of redundant declarations
+  sql: USE public_grant_db; SELECT PERMISSIONS() AS held,HAS_PERMS_BY_NAME(N'dbo.public_rows',N'OBJECT',N'SELECT')
+    AS can_read,HAS_PERMS_BY_NAME(N'dbo.public_proc',N'OBJECT',N'EXECUTE') AS can_execute
+  expect:
+    rows: 1
+    data:
+    - held: 254
+      can_read: 1
+      can_execute: 1
+  critical: true
+  max_time: 5
+- name: A real restart preserves permission declarations
+  action: restart
+  critical: true
+- name: A cold restart binds database permission epochs through native metadata
+  sql: USE public_grant_db; SELECT class,major_id,minor_id,permission_name,[type],grantee_principal_id,grantor_principal_id,state
+    FROM sys.database_permissions WHERE class=0 AND grantee_principal_id=0 ORDER BY permission_name
+  expect:
+    rows: 8
+    data:
+    - class: 0
+      major_id: 0
+      minor_id: 0
+      permission_name: BACKUP DATABASE
+      type: BADB
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      state: G
+    - class: 0
+      major_id: 0
+      minor_id: 0
+      permission_name: BACKUP LOG
+      type: BALO
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      state: G
+    - class: 0
+      major_id: 0
+      minor_id: 0
+      permission_name: CREATE DEFAULT
+      type: CRDF
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      state: G
+    - class: 0
+      major_id: 0
+      minor_id: 0
+      permission_name: CREATE FUNCTION
+      type: CRFN
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      state: G
+    - class: 0
+      major_id: 0
+      minor_id: 0
+      permission_name: CREATE PROCEDURE
+      type: CRPR
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      state: G
+    - class: 0
+      major_id: 0
+      minor_id: 0
+      permission_name: CREATE RULE
+      type: CRRU
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      state: G
+    - class: 0
+      major_id: 0
+      minor_id: 0
+      permission_name: CREATE TABLE
+      type: CRTB
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      state: G
+    - class: 0
+      major_id: 0
+      minor_id: 0
+      permission_name: CREATE VIEW
+      type: CRVW
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      state: G
+  critical: true
+  max_time: 5
+- name: Restart retains table grant identity and complete data
+  sql: USE public_grant_db; SELECT o.name,p.class,p.class_desc,p.minor_id,p.grantee_principal_id,p.grantor_principal_id,p.[type],p.permission_name,p.state,p.state_desc
+    FROM sys.database_permissions p INNER JOIN sys.objects o ON o.object_id=p.major_id WHERE p.grantee_principal_id=0
+    AND o.name=N'public_rows' ORDER BY p.permission_name
+  expect:
+    rows: 5
+    data:
+    - name: public_rows
+      class: 1
+      class_desc: OBJECT_OR_COLUMN
+      minor_id: 0
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      type: "DL  "
+      permission_name: DELETE
+      state: G
+      state_desc: GRANT
+    - name: public_rows
+      class: 1
+      class_desc: OBJECT_OR_COLUMN
+      minor_id: 0
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      type: "IN  "
+      permission_name: INSERT
+      state: G
+      state_desc: GRANT
+    - name: public_rows
+      class: 1
+      class_desc: OBJECT_OR_COLUMN
+      minor_id: 0
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      type: "RF  "
+      permission_name: REFERENCES
+      state: G
+      state_desc: GRANT
+    - name: public_rows
+      class: 1
+      class_desc: OBJECT_OR_COLUMN
+      minor_id: 0
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      type: "SL  "
+      permission_name: SELECT
+      state: G
+      state_desc: GRANT
+    - name: public_rows
+      class: 1
+      class_desc: OBJECT_OR_COLUMN
+      minor_id: 0
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      type: "UP  "
+      permission_name: UPDATE
+      state: G
+      state_desc: GRANT
+  critical: true
+  max_time: 5
+- name: Restart retains committed transaction rows and its grant
+  sql: USE public_grant_db; SELECT id FROM public_tx ORDER BY id
+  expect:
+    rows: 1
+    data:
+    - id: 7
+  critical: true
+  max_time: 5
+- name: Restart has no rolled-back UPDATE declaration
+  sql: USE public_grant_db; SELECT permission_name FROM sys.database_permissions WHERE major_id=OBJECT_ID(N'dbo.public_tx')
+    AND grantee_principal_id=0 ORDER BY permission_name
+  expect:
+    rows: 1
+    data:
+    - permission_name: SELECT
+  critical: true
+  max_time: 5
+- name: Reset loaded definitions before database grant admission
+  action: restart
+  critical: true
+- name: A first database GRANT after restart uses actual declaration writer admission
+  sql: USE public_grant_db; GRANT ALL TO PUBLIC; SELECT class,major_id,minor_id,permission_name,[type],grantee_principal_id,grantor_principal_id,state
+    FROM sys.database_permissions WHERE class=0 AND grantee_principal_id=0 ORDER BY permission_name
+  expect:
+    rows: 8
+    data:
+    - class: 0
+      major_id: 0
+      minor_id: 0
+      permission_name: BACKUP DATABASE
+      type: BADB
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      state: G
+    - class: 0
+      major_id: 0
+      minor_id: 0
+      permission_name: BACKUP LOG
+      type: BALO
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      state: G
+    - class: 0
+      major_id: 0
+      minor_id: 0
+      permission_name: CREATE DEFAULT
+      type: CRDF
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      state: G
+    - class: 0
+      major_id: 0
+      minor_id: 0
+      permission_name: CREATE FUNCTION
+      type: CRFN
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      state: G
+    - class: 0
+      major_id: 0
+      minor_id: 0
+      permission_name: CREATE PROCEDURE
+      type: CRPR
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      state: G
+    - class: 0
+      major_id: 0
+      minor_id: 0
+      permission_name: CREATE RULE
+      type: CRRU
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      state: G
+    - class: 0
+      major_id: 0
+      minor_id: 0
+      permission_name: CREATE TABLE
+      type: CRTB
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      state: G
+    - class: 0
+      major_id: 0
+      minor_id: 0
+      permission_name: CREATE VIEW
+      type: CRVW
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      state: G
+  critical: true
+  max_time: 5
+- name: Reset loaded definitions before object grant admission
+  action: restart
+  critical: true
+- name: A first object GRANT after restart binds the real table generation
+  sql: USE public_grant_db; GRANT SELECT ON dbo.public_cold TO PUBLIC; SELECT o.name,p.class,p.class_desc,CASE WHEN
+    p.major_id=OBJECT_ID(N'dbo.public_cold') THEN 1 ELSE 0 END AS same_object,p.minor_id,p.grantee_principal_id,p.grantor_principal_id,p.[type],p.permission_name,p.state,p.state_desc
+    FROM sys.database_permissions p JOIN sys.objects o ON o.object_id=p.major_id WHERE p.grantee_principal_id=0
+    AND o.name=N'public_cold' ORDER BY p.permission_name
+  expect:
+    rows: 1
+    data:
+    - name: public_cold
+      class: 1
+      class_desc: OBJECT_OR_COLUMN
+      same_object: 1
+      minor_id: 0
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      type: "SL  "
+      permission_name: SELECT
+      state: G
+      state_desc: GRANT
+  critical: true
+  max_time: 5
+- name: Cold grant admission leaves the complete stored rows unchanged
+  sql: USE public_grant_db; SELECT id FROM public_cold ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 3
+    - id: 8
+  critical: true
+  max_time: 5
+- name: The actual required PUBLIC INSERT grant succeeds with XACT_ABORT ON
+  sql: USE public_grant_db; SET XACT_ABORT ON; BEGIN TRAN; GRANT INSERT ON dbo.public_atomic TO PUBLIC; INSERT public_atomic
+    VALUES(9); COMMIT TRAN; SET XACT_ABORT OFF; SELECT a.id,p.permission_name,p.[type],p.grantee_principal_id,p.grantor_principal_id,p.state
+    FROM public_atomic a CROSS JOIN sys.database_permissions p WHERE p.major_id=OBJECT_ID(N'dbo.public_atomic')
+    AND p.grantee_principal_id=0 ORDER BY a.id,p.permission_name
+  expect:
+    rows: 1
+    data:
+    - id: 9
+      permission_name: INSERT
+      type: "IN  "
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      state: G
+  critical: true
+  max_time: 5
+- name: A retained production permission guard refuses revoked access before acquiring metadata
+  scm: "(begin\n (define planning (newsession))\n (planning \"username\" \"public_grant_member\")\n (planning \"\
+    __tsql_principal_id\" (tsql_account_id \"public_grant_member\"))\n (define s (newsession)) (s \"username\" \"\
+    root\") (tx_begin_acid s)\n (define restore (lambda () (eval (parse_sql \"memcp-tests\"\n  \"GRANT ALL ON public_grant_db.*\
+    \ TO public_grant_member\" nil))))\n (try (lambda () (begin\n  (define tx (s \"__memcp_tx\"))\n  (tsql_record_permission\
+    \ planning \"public_grant_db\" \"public_rows\" \"SELECT\" tx)\n  (define guard (eval (optimize (list 'lambda\
+    \ '(tx)\n   (tsql_permission_formula '(true) planning)))))\n  (define admitted (guard tx))\n  (eval (parse_sql\
+    \ \"memcp-tests\"\n   \"REVOKE ALL ON public_grant_db.* FROM public_grant_member\" nil))\n  (define refused\
+    \ (try (lambda () (begin (guard tx) false))\n   (lambda (failure) (regexp_test (concat failure) \"access denied:\
+    \ database public_grant_db\"))))\n  (define no_definition_reader (lambda (database)\n   (try (lambda () (begin\
+    \ (schema_identity tx database) false))\n    (lambda (failure) (regexp_test (concat failure)\n     \"schema\
+    \ identity requires the original definition reader or writer\")))))\n  (define result (and admitted refused\n\
+    \   (no_definition_reader \"system\") (no_definition_reader \"public_grant_db\")))\n  (tx_rollback s) (restore)\
+    \ result))\n  (lambda (failure) (begin (tx_rollback s) (restore) (error failure)))))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5

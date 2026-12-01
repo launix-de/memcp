@@ -88,7 +88,7 @@ test_cases:
 - name: EXEC arguments use shared expression and identifier grammar
   scm: |
     (equal? (parse_tsql_batch "memcp-tests" "EXEC dbo.inspect @table_name=N'a; ELSE', @owner=@who")
-      (list "batch" (list (list "execute" "memcp-tests" "inspect"
+      (list "batch" (list (list "execute" 'tsql_default_owner "inspect"
         (list (list "table_name" "N'a; ELSE'") (list "owner" "@who"))))))
   expect: {result: true}
 - name: Batch rejects malformed declaration dimensions
@@ -104,7 +104,7 @@ test_cases:
   scm: |
     (equal? (parse_tsql_batch "memcp-tests"
       "CREATE PROCEDURE dbo.adjust @tenant INT=1, @value DECIMAL(12,2) OUTPUT AS BEGIN SET @value=@value+1; SELECT @tenant AS tenant END")
-      (list "batch" (list (list "create-procedure" "memcp-tests" "adjust"
+      (list "batch" (list (list "create-procedure" 'tsql_default_owner "adjust"
         (list (list "tenant" '("INT") "1" false)
           (list "value" '("DECIMAL" 12 2) nil true))
         "BEGIN SET @value=@value+1; SELECT @tenant AS tenant END" false))))
@@ -115,7 +115,7 @@ test_cases:
 - name: Procedure body may contain several ordinary statements without a block
   scm: |
     (equal? (parse_tsql_batch "memcp-tests" "CREATE OR ALTER PROC dbo.sequence AS SELECT 1; SELECT 2")
-      (list "batch" (list (list "create-procedure" "memcp-tests" "sequence"
+      (list "batch" (list (list "create-procedure" 'tsql_default_owner "sequence"
         '() "SELECT 1; SELECT 2" true))))
   expect: {result: true}
 - name: A spanning comment closes before a physical separator line
@@ -1339,7 +1339,7 @@ test_cases:
   scm: |
     (equal? (parse_tsql_batch "memcp-tests" "SELECT 1; EXEC dbo.inspect @value=2")
       (list "batch" (list (list "statement" "SELECT 1")
-        (list "execute" "memcp-tests" "inspect" (list (list "value" "2"))))))
+        (list "execute" 'tsql_default_owner "inspect" (list (list "value" "2"))))))
   expect: {result: true}
 - name: Submitted UTF8 scripts accept a leading byte order mark
   sql: "\uFEFFSELECT 9 AS value"

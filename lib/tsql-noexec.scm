@@ -75,6 +75,7 @@ Neither literals nor initializers are evaluated, even when conversion would fail
 being declared is ordinary body syntax and cannot alter its declaring session.
 No source snapshot/compiler or stored callable is instantiated here. */
 (define tsql_compile_module_body (lambda (database parameters source tables transitions session tx) (begin
+	(define database (tsql_qualifier_database database (session "schema") session))
 	(define scoped (tsql_compile_planning_scope session (tsql_quoted_identifier session) tx))
 	(scoped "schema" database)
 	(scoped "__tsql_noexec" true)
@@ -89,6 +90,7 @@ No source snapshot/compiler or stored callable is instantiated here. */
 		(tsql_register_table_variable (car declaration) (cadr declaration) scoped)))
 	(tsql_compile_composite 'module (tsql_compile_commands commands scoped tx)))))
 (define tsql_compile_trigger (lambda (database target source timing session tx) (begin
+	(define database (tsql_qualifier_database database (session "schema") session))
 	(define handle (table database false target false tx))
 	(define view (if handle nil (sql_find_view tx database target)))
 	(if (or handle (and view (equal? timing "replace_statement"))) true

@@ -1,9 +1,9 @@
 /* Copyright (C) 2026 Carl-Philip Hänsch
 SPDX-License-Identifier: GPL-3.0-or-later */
 
-/* T-SQL projects the native database-only account model. SQL action grants,
-denies and ownership changes have no exact native implementation and fail
-explicitly. Native server administration remains a distinct native capability. */
+/* T-SQL consumes shared SQL authority and real PUBLIC declarations. Native
+server/database capabilities remain independently effective. Unsupported DENY,
+named grantees and ownership changes fail explicitly. */
 (define tsql_account_id sql_account_incarnation)
 (define tsql_native_admin? (lambda (username)
 	(if (scan_lookup nil (table "system" false "user" false nil)
@@ -23,16 +23,9 @@ state instead of the two-key view needed by native database authorization. */
 (define tsql_session_actor (close_procedure ((lambda (actor_value)
 	(lambda (session)
 		(actor_value (session "username") (session "__tsql_principal_id")))) tsql_actor_value)))
-(define tsql_permission? (close_procedure ((lambda (account_id native_admin native_member)
-	(lambda (actor database action) (begin
-		(define username (if (list? actor) (car actor) actor))
-		(define id (if (list? actor) (cadr actor) (account_id username)))
-		(define allowed (and (not (nil? id))
-			(if (equal? action "NATIVE ADMIN") (native_admin username)
-				(or (native_admin username) (native_member username database)))))
-		/* Reused login names cannot authorize an old authenticated connection. */
-		(and allowed (equal? id (account_id username))))))
-	tsql_account_id tsql_native_admin? tsql_native_member?)))
+(define tsql_permission? (close_procedure ((lambda (authority)
+	(lambda (actor database action)
+		(authority actor database nil action nil))) sql_authority?)))
 (define tsql_require_permission (close_procedure ((lambda (permission)
 	(lambda (actor database action) (begin
 		(define database (database_name database true))
@@ -48,10 +41,120 @@ state instead of the two-key view needed by native database authorization. */
 
 /* Retain the complete syntax as data. Database access is not authority to
 translate a SELECT grant into native write/DDL membership, or to invent ACLs. */
-(define tsql_change_permissions (lambda (_request session _tx)
-	(begin (tsql_require_database_access (tsql_session_actor session)
-		(tsql_permission_database session))
-		(error "T-SQL GRANT, REVOKE and DENY changes are not supported"))))
+(define tsql_permission_target (lambda (tx database name required) (begin
+	(define database (database_name database true))
+	(if (nil? database) (error "database does not exist") true)
+	(define epoch (sql_permission_database_identity tx database))
+	(if (nil? epoch)
+		(if required (error "SQL permission database identity is unavailable") nil)
+		(begin
+			(define native (tsql_native_relation_handle database name tx))
+			(define native_id (if (nil? native) nil (show native "identity" tx)))
+			(define native_target (if (nil? native_id) nil
+				(list "sql-securable" epoch "TABLE" native_id (show native "name" tx))))
+			(define view_name (tsql_view_name database name tx))
+			(define view (if (nil? view_name) nil
+				(sql_view_definition_identity tx database view_name)))
+			(define module (tsql_catalog_module_definition database name tx))
+			(define source (if (nil? module) nil (tsql_module_definition_identity module)))
+			(define source_target (lambda (value) (if (nil? value) nil
+				(nil? (cadr value)) nil
+				(list "sql-securable" epoch (car value) (cadr value) (nth value 2)))))
+			(define candidates (filter (list native_target (source_target view) (source_target source))
+				(lambda (target) (not (nil? target)))))
+			(if (equal? (count candidates) 1) (car candidates)
+				(if required
+					(error "SQL permission target is missing, ambiguous or has no durable declaration identity") nil)))))))
+
+(define tsql_prepare_permission_target (lambda (tx database name mode actions) (begin
+	(schema_read tx "system")
+	(schema_read tx database)
+	(define native (tsql_native_relation_handle database name tx))
+	(define native_id (if (nil? native) nil (show native "identity" tx)))
+	(define native_declaration (if (nil? native_id) nil
+		(list "TABLE" native_id (show native "name" tx))))
+	(define view_name (tsql_view_name database name tx))
+	(define view (if (nil? view_name) nil
+		(sql_view_definition_identity tx database view_name)))
+	(define binding (tsql_module_definition_binding tx database name))
+	(define source (tsql_module_definition_identity (cadr binding)))
+	(define candidates (filter (list native_declaration view source)
+		(lambda (declaration) (not (nil? declaration)))))
+	(if (equal? (count candidates) 1) true
+		(error "SQL permission target is missing or ambiguous"))
+	(define selected (car candidates))
+	/* Validate the whole permission list before even a legacy identity
+	amendment. Unsupported syntax must not publish a declaration as a side effect. */
+	(sql_public_permission_actions mode (car selected) actions)
+	(define prepared (if (nil? (cadr selected))
+		(if (has? '("P" "FN" "TF" "IF") (car selected))
+			(tsql_adopt_module_definition_identity tx database name binding)
+			(error "SQL permission target has no durable declaration identity")) selected))
+	(if (nil? prepared) (error "SQL permission target disappeared before admission")
+		/* Definition readers may append a display-slot reference. Only this
+		actual UUID/name identity participates in permission authority. */
+		(list (car prepared) (cadr prepared) (nth prepared 2))))))
+
+(define tsql_require_action (lambda (actor database name action tx)
+	/* No SQL-only restricted actor is admitted in this PUBLIC profile.
+	A revoked native capability must refuse before acquiring any target or
+	SYSTEM metadata authority; names/actions remain immutable guard facts. */
+	(sql_require_authority actor database nil action tx)))
+
+(define tsql_public_permission_name (lambda (parts session) (begin
+	(if (or (empty_list? parts) (> (count parts) 3))
+		(error "this SQL permission target syntax is not supported") true)
+	(define context (tsql_permission_database session))
+	(if (equal? (count parts) 1) (list context (car parts))
+		(equal? (count parts) 2)
+		(if (equal?? (car parts) "dbo") (list context (cadr parts))
+			(list (tsql_qualifier_database (car parts) context session) (cadr parts)))
+		(begin
+			(if (equal?? (cadr parts) "dbo") true
+				(error "this SQL permission target owner is not supported"))
+			(list (tsql_qualifier_database (car parts) context session) (nth parts 2)))))))
+
+(define tsql_change_permissions (lambda (request session tx) (begin
+	(define context (tsql_permission_database session))
+	(define actor (tsql_session_actor session))
+	(tsql_require_database_access actor context)
+	(define mode (request "mode"))
+	(if (and (has? '("GRANT" "REVOKE") mode)
+		(not (request "grant-option-for")) (not (request "with-grant-option"))
+		(not (request "cascade")) (nil? (request "as-principal"))) true
+		(error "this SQL permission request is not supported"))
+	(if (and (equal? (count (request "principals")) 1)
+		(equal?? (car (request "principals")) "public")) true
+		(error "SQL permission principals other than PUBLIC are not supported"))
+	(if (sql_authority_admin? actor) true
+		(error "SQL permission grantors other than native administrators are not supported"))
+	(define securable (request "securable"))
+	(define address (if (nil? securable) (list context nil) (begin
+		(if (and (empty_list? (securable "columns"))
+			(or (empty_list? (securable "class-words"))
+				(expression_equal? (map (securable "class-words") toUpper) '("OBJECT")))) true
+			(error "this SQL permission target scope or column request is not supported"))
+		(tsql_public_permission_name (securable "parts") session))))
+	(define database (database_name (car address) true))
+	(if (nil? database) (error "database does not exist") true)
+	(if (nil? (cadr address)) true
+		(if (or (sql_private_relation? (cadr address)) (tsql_temporary_name? (cadr address)))
+			(error "SQL permission changes on private or temporary objects are not supported") true))
+	/* The existing original statement owns rollback and savepoints. Keep the
+	shared catalog definition before upgrading the context, as SQL views do. */
+	(schema_read tx "system")
+	(define selected (if (nil? (cadr address)) (begin
+		(sql_public_permission_actions mode "DATABASE" (request "actions")) nil)
+		(tsql_prepare_permission_target tx database (cadr address) mode (request "actions"))))
+	(schema_write tx database)
+	(define target (if (nil? (cadr address)) (sql_permission_database_target tx database)
+		(tsql_permission_target tx database (cadr address) true)))
+	(define target (sql_permission_target_require target))
+	(if (nil? selected) true
+		(if (expression_equal? selected (cdr (cdr target))) true
+			(error "SQL permission target declaration changed before mutation")))
+	(define actions (sql_public_permission_actions mode (nth target 2) (request "actions")))
+	(sql_change_public_permission_declarations tx actor database target mode actions))))
 (define tsql_change_database_owner (lambda (arguments statement caller) (begin
 	(define declarations (list
 		(list "loginame" (tsql_parameter_declaration (caller "schema") "SYSNAME" '()) nil false)
@@ -75,20 +178,22 @@ native database access. Server operations request their actual admin capability.
 			(and (equal? database "system") (expression_equal? name true) write)
 			(tsql_require_permission actor "system" "NATIVE ADMIN")
 			(tsql_require_database_access actor database)))))
-(define tsql_record_permission (lambda (planning database action) (begin
+(define tsql_record_permission (lambda (planning database name action tx) (begin
 	(define actor (list (coalesceNil (planning "username") "root")
 		(coalesceNil (planning "__tsql_principal_id") (tsql_account_id (coalesceNil (planning "username") "root")))))
-	(define access (if (equal? action "NATIVE ADMIN") "NATIVE ADMIN" "DATABASE ACCESS"))
-	(tsql_require_permission actor database access)
-	(define requirement (list actor database access))
+	/* No allowed flag or compile transaction is retained. The executing
+	guard checks the real capability before any public target metadata. */
+	(tsql_require_action actor database name action tx)
+	(define requirement (list actor database name action))
 	(define previous (coalesceNil (planning "__tsql_database_access_requirements") '()))
 	(if (has? previous requirement) true
 		(planning "__tsql_database_access_requirements" (cons requirement previous)))
 	true)))
 (define tsql_permission_formula (lambda (formula planning)
-	(cons (quote !begin) (append
+	(cons '!begin (append
 		(map (coalesceNil (planning "__tsql_database_access_requirements") '()) (lambda (requirement)
-			(list tsql_require_permission (list (quote quote) (car requirement)) (cadr requirement) (nth requirement 2)))) formula))))
+			(list tsql_require_action (list 'quote (car requirement)) (cadr requirement)
+				(list 'quote (nth requirement 2)) (nth requirement 3) 'tx))) formula))))
 
 /* An authenticated connection owns its login incarnation. Reusing a dropped
 login name never transforms an already-open connection into the replacement. */
