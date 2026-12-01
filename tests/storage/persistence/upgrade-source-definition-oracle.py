@@ -20,12 +20,12 @@ def rows(document, changed=False):
         ids.append(got[2])
     assert len(set(ids)) == len(ids), "distinct actual display slots"
 
-def epochs(document, missing=False):
+def epochs(document, initial=False):
     assert type(document) is list and len(document) == len(SPEC["objects"]), "complete epoch set"
     seen = []
     for got, want in zip(document, SPEC["objects"]):
         assert type(got) is list and len(got) == 4 and exact(got[:2], [want["name"], want["kind"]])
-        if missing:
+        if initial and want["kind"] != "V":
             assert got[2:] == [None, None], "historical read must not adopt identity"
         else:
             assert type(got[2]) is str and re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", got[2]), "actual durable UUIDv4"
@@ -33,9 +33,13 @@ def epochs(document, missing=False):
             assert type(ref) is list and len(ref) == 3 and all(type(x) is str and x for x in ref), "complete actual display slot reference"
             assert re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", ref[0]), "actual allocator table identity"
             assert ref[1] == "memcp-tests", "original slot database"
+            fields = json.loads(ref[2])
+            expected_key = (["view", want["name"]] if want["kind"] == "V"
+                            else ["source", want["kind"], want["name"]])
+            assert exact(fields, expected_key), "actual original legacy display slot"
+            assert ref[2] == json.dumps(fields, separators=(",", ":"), ensure_ascii=False), "canonical actual display key"
             seen.append(got[2])
-    if not missing:
-        assert len(set(seen)) == len(seen), "distinct actual declaration UUIDs"
+    assert len(set(seen)) == len(seen), "distinct actual declaration UUIDs"
 
 mode, actual_path, *reference_paths = sys.argv[1:]
 actual = json.loads(pathlib.Path(actual_path).read_text())
@@ -68,8 +72,18 @@ elif mode in ("adopted", "altered"):
                 assert exact(value[7], before[3]), "historical inner declaration preserved by adoption"
         elif mode == "adopted":
             assert exact(got[3], before[3]), "historical view source retained"
-elif mode == "epochs-missing":
+elif mode == "epochs-initial":
     epochs(actual, True)
+elif mode == "epochs-initial-same":
+    epochs(actual, True)
+    assert exact(actual, json.loads(pathlib.Path(reference_paths[0]).read_text())), "readonly initial epoch snapshot is unchanged"
+elif mode == "epochs-adopted":
+    epochs(actual)
+    initial = json.loads(pathlib.Path(reference_paths[0]).read_text())
+    epochs(initial, True)
+    for got, captured, want in zip(actual, initial, SPEC["objects"]):
+        if want["kind"] == "V":
+            assert exact(got, captured), "explicit adoption preserves the real bootstrap view identity/reference"
 elif mode == "epochs-current":
     epochs(actual)
 elif mode == "epochs-same":
