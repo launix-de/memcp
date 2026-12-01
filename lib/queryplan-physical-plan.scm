@@ -8804,7 +8804,7 @@ carrier into thousands of fictional downstream probes. */
 				(if runtime_choice_risky
 					(begin
 						(define runtime_rows (query_scoped_source_filter_estimate_expr
-							lookup (nth candidate 5) 512))
+							lookup (nth candidate 5) 512 (nth candidate 6)))
 						(planner_record_guard_condition (list (quote equal?)
 							(list (quote planner_estimated_matching_rows)
 								runtime_rows lookup_input_rows lookup_input_rows)
@@ -10239,7 +10239,8 @@ topology inequality by bounded binary search and guard that crossover. */
 	(begin
 		(define predicate (qassoc_get candidate (quote predicate) true))
 		(define pattern_expr (expr_text_pattern_expr predicate))
-		(define estimate_expr (query_scoped_source_filter_estimate_expr src predicate 512))
+		(define estimate_expr (query_scoped_source_filter_estimate_expr src predicate 512
+			(qassoc_get candidate 'estimate nil)))
 		(list (quote planner_estimated_matching_rows)
 			(if (nil? pattern_expr)
 				estimate_expr

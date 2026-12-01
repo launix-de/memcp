@@ -751,7 +751,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 	(assert (match membership_text_rows_expr
 		((symbol planner_estimated_matching_rows) estimate 20000 _fallback)
 		(equal? estimate (query_scoped_source_filter_estimate_expr
-			membership_text_source membership_text_condition 0))
+			membership_text_source membership_text_condition 0 nil))
 		_ false)
 		true "membership text guards read metadata with zero sampling budget")
 	(define membership_text_rows (lambda (observation)

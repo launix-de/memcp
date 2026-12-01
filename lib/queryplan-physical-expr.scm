@@ -6151,28 +6151,38 @@ request. Source-local sampling is invariant across those alternatives: the
 table snapshot and request bindings are unchanged. Pin that observation in the
 query scope so a broad/no-hit predicate is sampled once, while a later request
 still rechecks current data and autoindex statistics. */
-(define query_scoped_source_filter_estimate_expr (lambda (src condition max_rows)
-	(if (not (source_is_native_table? src)) nil (begin
-		(define alias (source_alias src))
-		(define cols (extract_columns_for_alias src condition))
-		(define estimate_expr (compile_scan_plan (quote scan_selectivity_estimate)
-			(physical_query_tx_symbol)
-			(source_native_table_expr src (quote tx))
-			(cons (quote list) cols)
-			(list (quote lambda)
-				(map cols (lambda (col) (scan_callback_symbol_for_alias alias col)))
-				(lower_column_expr_for_alias src condition))
-			max_rows))
-		(define key (concat "__source_filter_estimate_"
-			(stable_structural_hash (list
-				(source_schema src) (source_relation src) cols condition max_rows) true)))
-		(list
-			(quote session)
-			"get_or_compute_scoped"
-			(list (quote tx_query) (quote tx))
-			key
-			(quote tx)
-			(list (quote lambda) (list (quote tx)) estimate_expr))))))
+(define query_scoped_source_filter_estimate_expr (lambda (src condition max_rows estimate)
+	(if (not (source_is_native_table? src)) nil
+		(if (expression_equal? (qassoc_get estimate 'filter_cost_input_profile nil) 'metadata)
+			(begin
+				(define cols (extract_columns_for_alias src condition))
+				(define callback (list 'lambda
+					(map cols (lambda (col) (symbol (concat (source_alias src) "." col))))
+					(lower_column_expr_for_alias src condition)))
+				/* This is the SAME metadata entrance recorded by the observation.
+				No random sample, callback execution, acquisition or private Tx escapes. */
+				(planner_filter_feedback_read_expr src cols callback))
+			(begin
+				(define alias (source_alias src))
+				(define cols (extract_columns_for_alias src condition))
+				(define estimate_expr (compile_scan_plan (quote scan_selectivity_estimate)
+					(physical_query_tx_symbol)
+					(source_native_table_expr src (quote tx))
+					(cons (quote list) cols)
+					(list (quote lambda)
+						(map cols (lambda (col) (scan_callback_symbol_for_alias alias col)))
+						(lower_column_expr_for_alias src condition))
+					max_rows))
+				(define key (concat "__source_filter_estimate_"
+					(stable_structural_hash (list
+						(source_schema src) (source_relation src) cols condition max_rows) true)))
+				(list
+					(quote session)
+					"get_or_compute_scoped"
+					(list (quote tx_query) (quote tx))
+					key
+					(quote tx)
+					(list (quote lambda) (list (quote tx)) estimate_expr)))))))
 
 /* Recreate only the source-local statistic read used for carrier costing. The
 expression is emitted into the cache guard and evaluated against the current
@@ -6184,7 +6194,7 @@ candidate RecSet. */
 		remain zero in the guard. Using a word-length prior here after costing
 		used feedback makes the newly compiled plan reject itself forever.
 		Budget zero also forbids scans/index builds inside cache validation. */
-		(define estimate_expr (query_scoped_source_filter_estimate_expr src condition 0))
+		(define estimate_expr (query_scoped_source_filter_estimate_expr src condition 0 nil))
 		(define text_prior (expr_text_pattern_expr condition))
 		(define fallback (if (nil? text_prior) fallback_rows
 			(list (quote max) 1

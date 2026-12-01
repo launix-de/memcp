@@ -393,6 +393,8 @@ Collector/profile identity and actual tx isolate estimates; the actual source
 seal is shared by all arms to cover the one native feedback store. */
 (define planner_filter_feedback_observation (lambda (src handle tx columns callback budget planning_session producer)
 	(begin
+		/* Managed records add their actual producer/metadata choice as slot2.
+		Owner-absent and unsupported paths retain their original two slots. */
 		(define owner (if (nil? planning_session) nil (planning_session "__memcp_queryplan_filter_observations")))
 		(if (nil? owner)
 			(begin (define estimate (producer budget))
@@ -444,9 +446,12 @@ seal is shared by all arms to cover the one native feedback store. */
 										(define metadata (cadr metadata_result))
 										/* A failed metadata read is not an observed unknown/NIL.
 										Keep the old non-fatal cost-estimate failure, with no fabricated guard. */
+										(define use_metadata (or (<= (cadr claim) 0) (nil? sample)))
 										(define result (list (if (car metadata_result) 'ready 'failed)
 											(if (not (car metadata_result)) nil
-												(if (> (cadr claim) 0) sample metadata)) metadata))
+												(if use_metadata metadata sample)) metadata
+											(if (not (car metadata_result)) 'unproved
+												(if use_metadata 'metadata 'producer))))
 										(lock (lambda () (begin (records key result) (sources handle 'ready))))
 										result)))
 								/* Reused records still guard THIS callback's parameter syntax;
@@ -454,7 +459,7 @@ seal is shared by all arms to cover the one native feedback store. */
 								(if (expression_equal? (car record) 'ready)
 									(planner_record_filter_feedback_guard src columns callback planning_session
 										(planner_filter_feedback_projection (nth record 2))) nil)
-								(list (nth record 1) (nth record 2)))))))))))
+								(list (nth record 1) (nth record 2) (nth record 3)))))))))))
 
 (define planner_filter_feedback (lambda (sources default_alias expr planning_session)
 	(begin
@@ -3356,21 +3361,30 @@ before the native effect-free input owner has admitted its actual readers. */
 					(define callback (list 'lambda
 						(map filtercols (lambda (col) (symbol (concat alias "." col))))
 						(lower_column_expr_for_alias src condition)))
-					(define estimate (car (planner_filter_feedback_observation src handle tx filtercols callback max_rows planning_session
+					(define observation (planner_filter_feedback_observation src handle tx filtercols callback max_rows planning_session
 						(lambda (permitted) (begin
 							(define access (planner_static_scan_access_value (compile_scan_access filtercols filter_source)))
 							(if (nil? access) nil
 								(scan_selectivity_estimate tx handle
-									(nth access 0) (nth access 1) filtercols (eval (optimize filter_source)) permitted 'compile_loaded_input)))))))
+									(nth access 0) (nth access 1) filtercols (eval (optimize filter_source)) permitted 'compile_loaded_input))))))
+					(define estimate (car observation))
+					(define metadata_input (if (> (count observation) 2)
+						(expression_equal? (nth observation 2) 'metadata) false))
 					(define text_prior (expr_text_selectivity_prior condition))
 					(define enriched (if (number? text_prior)
 						(qassoc_set estimate (quote fallback_selectivity) text_prior)
 						estimate))
 					(define source_rows (planner_source_row_count src))
-					(if (number? source_rows)
+					(if (and metadata_input (number? source_rows))
+						(planner_record_source_row_count_guard src source_rows planning_session) nil)
+					(define result (if (number? source_rows)
 						(qassoc_set enriched (quote estimated_rows)
 							(planner_estimated_matching_rows enriched source_rows source_rows))
-						enriched)))
+						enriched))
+					/* Carry the actual producer decision, including a declined sample.
+					No cardinality value or later source state may infer this profile. */
+					(if (and metadata_input (not (nil? result)))
+						(qassoc_set result 'filter_cost_input_profile 'metadata) result)))
 			(lambda (_e) nil)))))
 
 /* Emit the same O(1) scalar cardinality kernel without quoting logical input
@@ -3663,7 +3677,7 @@ logical IR: it samples once per request and is shared by every guard binding. */
 			total_rows_expr
 			(begin
 				(define estimate_expr (query_scoped_source_filter_estimate_expr
-					src residual 512))
+					src residual 512 nil))
 				(define pattern_expr (expr_text_pattern_expr residual))
 				(define enriched_estimate (if (nil? pattern_expr)
 					estimate_expr
