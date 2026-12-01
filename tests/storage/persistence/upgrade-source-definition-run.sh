@@ -59,10 +59,12 @@ stop_server
 start_server candidate candidate-read
 request observe candidate-first
 check same "$ORACLES/candidate-first.json" "$ORACLES/old-reference.json"
-request epochs candidate-unadopted
-check epochs-missing "$ORACLES/candidate-unadopted.json"
+request epochs candidate-initial
+check epochs-initial "$ORACLES/candidate-initial.json"
+request epochs candidate-initial-repeat
+check epochs-initial-same "$ORACLES/candidate-initial-repeat.json" "$ORACLES/candidate-initial.json"
 request adopt candidate-identities
-check epochs-current "$ORACLES/candidate-identities.json"
+check epochs-adopted "$ORACLES/candidate-identities.json" "$ORACLES/candidate-initial.json"
 request observe candidate-adopted
 check adopted "$ORACLES/candidate-adopted.json" "$ORACLES/old-reference.json" "$ORACLES/candidate-identities.json"
 request alter candidate-alter
