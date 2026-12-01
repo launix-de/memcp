@@ -103,8 +103,14 @@ func TestScopedForeignParentAdmissionAndFailedConstructorHaveNoEffects(t *testin
 			if failure == nil || anchor.schema.tables.Get(".refused") != nil || len(scope.tables) != 0 || len(anchor.Foreign) != 0 || observed.calls.Load() != calls || !bytes.Equal(before, anchor.schema.persistence.ReadSchema()) {
 				t.Fatalf("failed %s left a child, public endpoint or checkpoint effect: %v", phase, failure)
 			}
-			if phase == "initializer" && !callbackRan || phase == "parent_admission" && nativeFailureOriginalValue(failure) != "native declaration conflict: active table writer; retry transaction" {
-				t.Fatalf("control did not reach the actual %s discriminator: %v", phase, failure)
+			cause := nativeFailureOriginalValue(failure)
+			if phase == "parent_admission" {
+				refusal, ok := cause.(error)
+				if !ok || refusal.Error() != "native declaration conflict: active table writer; retry transaction" {
+					t.Fatalf("control did not reach the actual parent admission error: %T %v", cause, cause)
+				}
+			} else if !callbackRan || cause != "scoped initializer refusal" {
+				t.Fatalf("control did not retain the actual initializer failure: %T %v", cause, cause)
 			}
 			assertScopedCheckpointRows(t, anchor, []scopedCheckpointRow{{1, "row-00000001"}})
 		})
@@ -162,31 +168,87 @@ func TestScopedForeignAcceptedCloseRecoversOnlyPermanentParent(t *testing.T) {
 	assertScopedCheckpointRows(t, recovered, []scopedCheckpointRow{{1, "row-00000001"}})
 }
 
+// This test-only finalizer checks the same terminal input barrier used by the
+// real scoped retirement; it neither manufactures nor closes a table lease.
+type scopedForeignOriginalInputDrainProbe struct {
+	target *table
+	tx     *TxContext
+	calls  int
+}
+
+func (probe *scopedForeignOriginalInputDrainProbe) closeAfterNativeInputs() error {
+	probe.calls++
+	owner := &probe.target.writeAdmission
+	owner.mu.Lock()
+	rowInputs := owner.writers[probe.tx.transactionState].leases
+	declaration := owner.declaration == probe.tx.transactionState
+	owner.mu.Unlock()
+	if rowInputs != 0 || declaration || probe.tx.State != TxCommitted || probe.tx.hasSchemaWriter(probe.target.schema) {
+		return fmt.Errorf("terminal scoped retirement overtook its actual original row/definition inputs")
+	}
+	return nil
+}
+
 func TestScopedForeignCloseBeforeOriginalCommitUsesExistingDecisionDrain(t *testing.T) {
 	anchor, _ := scopedCheckpointFixture(t, "tscopedforeign_pending_close")
 	scope := scopedCheckpointScope(t)
 	tx := statementAdmissionTransaction(false)
 	defer rollbackStatementAdmissionTransaction(tx)
-	scopedForeignCreate(anchor.schema, scope, ".pending_close", tx, scm.NewNil())
-	child := anchor.schema.tables.Get(".pending_close")
+	// Admit the real ordinary input before the strong declaration exists.
+	// Admission itself notes rowAccessed; this is not a fabricated clean phase.
 	leave := anchor.admitNativeWrite(tx, tableRowWriteAdmission)
 	defer leave()
+	anchor.writeAdmission.mu.Lock()
+	beforeLeases := anchor.writeAdmission.writers[tx.transactionState].leases
+	beforeDeclaration := anchor.writeAdmission.declaration
+	anchor.writeAdmission.mu.Unlock()
+	rowKey := fmt.Sprintf("native-table-write/%p", anchor)
+	tx.resources.mu.Lock()
+	rowEntry := tx.resources.entries[rowKey]
+	tx.resources.mu.Unlock()
+	if beforeLeases == 0 || beforeDeclaration != nil || rowEntry == nil {
+		t.Fatal("pre-declaration admission did not retain its actual original row input")
+	}
+	rowLease, ok := rowEntry.value.Any().(*tableWriteLease)
+	if !ok || rowLease == nil || rowLease.target != anchor || rowLease.owner != &anchor.writeAdmission || rowLease.transaction != tx.transactionState || rowLease.declaration {
+		t.Fatal("pre-declaration row resource belongs to another actual native input")
+	}
+	scopedForeignCreate(anchor.schema, scope, ".pending_close", tx, scm.NewNil())
+	child := anchor.schema.tables.Get(".pending_close")
+	anchor.writeAdmission.mu.Lock()
+	afterLeases := anchor.writeAdmission.writers[tx.transactionState].leases
+	ownDeclaration := anchor.writeAdmission.declaration == tx.transactionState
+	anchor.writeAdmission.mu.Unlock()
+	tx.resources.mu.Lock()
+	sameRowEntry := tx.resources.entries[rowKey] == rowEntry
+	tx.resources.mu.Unlock()
+	if afterLeases != beforeLeases || !ownDeclaration || !sameRowEntry || !tx.ownsSchemaNativeInput(anchor) {
+		t.Fatal("scoped declaration did not preserve its SAME retained original row input")
+	}
 	anchor.Insert([]string{"id", "payload"}, [][]scm.Scmer{{scm.NewInt(2), scm.NewString("same-original-row")}}, nil, scm.NewNil(), false, nil, tx)
 	anchor.writeAdmission.mu.Lock()
-	retainedRowInput := anchor.writeAdmission.writers[tx.transactionState].leases != 0
+	retainedRowInput := anchor.writeAdmission.writers[tx.transactionState].leases == beforeLeases
 	anchor.writeAdmission.mu.Unlock()
 	if !retainedRowInput {
-		t.Fatal("mixed profile did not retain an actual original parent row input")
+		t.Fatal("mixed profile did not retain its actual original parent row input")
 	}
+	probe := &scopedForeignOriginalInputDrainProbe{target: anchor, tx: tx}
+	tx.getOrComputeResource("scoped-foreign-original-input-drain-probe", scm.NewFunc(func(...scm.Scmer) scm.Scmer { return scm.NewAny(probe) }))
 	scope.close()
-	if anchor.schema.tables.Get(child.Name) != child || len(anchor.Foreign) != 1 || tx.State != TxActive {
+	if anchor.schema.tables.Get(child.Name) != child || len(anchor.Foreign) != 1 || tx.State != TxActive || probe.calls != 0 {
 		t.Fatal("pending close overtook the original native schema decision")
 	}
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	if anchor.schema.tables.Get(child.Name) != nil || len(anchor.Foreign) != 0 || scope.schemaDecisions != 0 || len(scope.tables) != 0 {
+	if anchor.schema.tables.Get(child.Name) != nil || len(anchor.Foreign) != 0 || scope.schemaDecisions != 0 || len(scope.tables) != 0 || probe.calls != 1 {
 		t.Fatal("original decision/resource drain did not complete its already requested close")
+	}
+	anchor.writeAdmission.mu.Lock()
+	terminalInputsGone := anchor.writeAdmission.writers[tx.transactionState].leases == 0 && anchor.writeAdmission.declaration != tx.transactionState
+	anchor.writeAdmission.mu.Unlock()
+	if !terminalInputsGone {
+		t.Fatal("completed decision retained its old original input")
 	}
 	assertScopedCheckpointRows(t, anchor, []scopedCheckpointRow{{1, "row-00000001"}, {2, "same-original-row"}})
 }
