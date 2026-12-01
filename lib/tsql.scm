@@ -1703,6 +1703,7 @@ finished its decision. THROW retains the raw cause, including completion facts. 
 	(match (failure_value cause)
 		'("tsql-compile-error" _scope original) (tsql_diagnostic_failure_value original)
 		'("tsql-user-error" original) (tsql_diagnostic_failure_value original)
+		'("sql-permission-error" message) (list "tsql-error" 50000 message 1 16)
 		'("cardinality-error" message) (list "tsql-error" 512 message 1 16)
 		'("constraint-violation" "check" _name message) (list "tsql-error" 547 message 1 16)
 		'("constraint-violation" "foreign" _name message) (list "tsql-error" 547 message 1 16)

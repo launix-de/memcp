@@ -113,24 +113,29 @@ not CONTROL, CONNECT or CREATE DATABASE: https://dbfiddle.uk/-nwmEo80 . */
 		"CREATE PROCEDURE" "CRPR" "CREATE RULE" "CRRU"
 		"CREATE TABLE" "CRTB" "CREATE VIEW" "CRVW"
 		_ (error "unknown SQL permission declaration"))))
+/* Known SQL command-admission refusals are language failures, not native
+storage failures. Emit this only at the rejecting validation branch; native
+schema/source/row calls keep their original failure carrier and completion. */
+(define sql_permission_reject (lambda (message)
+	(error (list "sql-permission-error" message))))
 (define sql_public_permission_actions (lambda (mode kind actions) (begin
 	(if (has? '("GRANT" "REVOKE") mode) true
-		(error "this SQL permission request is not supported"))
+		(sql_permission_reject "this SQL permission request is not supported"))
 	(define expanded (merge (map actions (lambda (action) (begin
 		(if (empty_list? (action "columns")) true
-			(error "column SQL permissions are not supported"))
+			(sql_permission_reject "column SQL permissions are not supported"))
 		(define words (map (action "words") toUpper))
 		(if (and (equal? mode "GRANT") (has? (list (list "ALL") (list "ALL" "PRIVILEGES")) words))
 			(if (equal? kind "DATABASE") (sql_public_database_all_actions)
 				(sql_public_object_actions kind))
 			(begin
 				(if (equal? (count words) 1) true
-					(error "this SQL permission action is not supported"))
+					(sql_permission_reject "this SQL permission action is not supported"))
 				(define name (car words))
 				(if (and (has? (sql_public_object_actions kind) name)
 					(if (equal? mode "REVOKE") (equal? name "EXECUTE") true))
-					(list name) (error "this SQL permission action or object kind is not supported")))))))))
-	(if (empty_list? expanded) (error "SQL permission list must not be empty") true)
+					(list name) (sql_permission_reject "this SQL permission action or object kind is not supported")))))))))
+	(if (empty_list? expanded) (sql_permission_reject "SQL permission list must not be empty") true)
 	(merge_unique (list expanded)))))
 
 /* All names and actions have already been validated before this effect owner
@@ -138,15 +143,15 @@ runs. Its caller owns the context writer and every actual target descriptor.
 Rows and savepoints use precisely the original statement's transaction. */
 (define sql_change_public_permission_declarations (lambda (tx actor database target mode actions) (begin
 	(if (sql_authority_admin? actor) true
-		(error "SQL permission grantors other than native administrators are not supported"))
+		(sql_permission_reject "SQL permission grantors other than native administrators are not supported"))
 	(define target (sql_permission_target_require target))
 	(if (has? '("GRANT" "REVOKE") mode) true
-		(error "this SQL permission request is not supported"))
+		(sql_permission_reject "this SQL permission request is not supported"))
 	(map actions (lambda (action)
 		(if (and (has? (if (equal? (nth target 2) "DATABASE")
 			(sql_public_database_all_actions) (sql_public_object_actions (nth target 2))) action)
 			(if (equal? mode "REVOKE") (equal? action "EXECUTE") true)) true
-			(error "this SQL permission action or object kind is not supported"))))
+			(sql_permission_reject "this SQL permission action or object kind is not supported"))))
 	(define actual (schema_identity tx database))
 	(if (equal? actual (nth target 1)) true
 		(error "SQL permission database identity changed"))
