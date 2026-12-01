@@ -481,7 +481,7 @@ func (s *StorageSCMER) proposeCompression(i uint32) ColumnStorage {
 
 func (s *StorageSCMER) DistinctCount() uint { return uint(len(s.values)) }
 
-const storageExactScalarVersion = 3
+const storageExactScalarVersion = 4
 
 // storageSCMERExact preserves historical native scalar values. Magic 1 keeps
 // its independent permanent reader and never interprets private envelopes;
@@ -490,7 +490,9 @@ const storageExactScalarVersion = 3
 // adds an encoding byte: 1 retains that JSON payload, 2 stores native dates
 // as three bit-packed integer columns. Version 3 adds encoding 3: upper-zone
 // biased seconds and scaled nanoseconds, each in a bounded integer frame.
-// All current writers emit version 3; old version/encoding assignments remain.
+// Packed dates keep version 3/encoding 3. Generic values use version 4/encoding 4:
+// each bounded record has a kind byte (0 = historical persistent JSON, 1 =
+// exact IEEE-754 binary64). All prior versions/encodings remain read-only.
 type storageSCMERExact struct {
 	StorageSCMER
 	// Decoded packed columns stay compressed; generic v1/JSON values use values.
@@ -505,10 +507,11 @@ func (s *storageSCMERExact) Serialize(f io.Writer) {
 	if s.serializeNativeDates(f) {
 		return
 	}
-	// Magic 3 v3/encoding 1: header, uint64 row count, then byte length and
-	// complete private JSON for each scalar. Exact framing composes inside
-	// containers that have their own trailing fields; no stream read-ahead.
-	if err := binary.Write(f, binary.LittleEndian, [3]byte{3, storageExactScalarVersion, 1}); err != nil {
+	// Magic 3 v4/encoding 4: count, then kind + length + payload for each
+	// scalar. Actual Float values preserve their tag and all IEEE bits; other
+	// values keep the historical private JSON contract. This direct-scalar
+	// format does not add float envelopes to public or nested JSON values.
+	if err := binary.Write(f, binary.LittleEndian, [3]byte{3, storageExactScalarVersion, 4}); err != nil {
 		panic(err)
 	}
 	if err := binary.Write(f, binary.LittleEndian, uint64(len(s.values))); err != nil {
@@ -518,7 +521,11 @@ func (s *storageSCMERExact) Serialize(f io.Writer) {
 		value := s.values[i]
 		var v []byte
 		var err error
-		if value.IsBSON() {
+		kind := byte(0)
+		if value.IsFloat() {
+			kind = 1
+			v = binary.LittleEndian.AppendUint64(nil, math.Float64bits(value.Float()))
+		} else if value.IsBSON() {
 			typ, payload := value.BSONRaw()
 			v, err = json.Marshal(map[string]any{
 				"$memcp.scmer": "bson-v1",
@@ -529,6 +536,9 @@ func (s *storageSCMERExact) Serialize(f io.Writer) {
 			v, err = scm.MarshalPersistentJSON(value)
 		}
 		if err != nil {
+			panic(err)
+		}
+		if err := binary.Write(f, binary.LittleEndian, kind); err != nil {
 			panic(err)
 		}
 		if err := binary.Write(f, binary.LittleEndian, uint64(len(v))); err != nil {
@@ -547,6 +557,14 @@ func (s *storageSCMERExact) Deserialize(f io.Reader) uint {
 	s.storageJITFunctions = storageJITFunctions{}
 	var version [1]byte
 	readStorageBytes(f, version[:])
+	if version[0] == 4 {
+		var encoding [1]byte
+		readStorageBytes(f, encoding[:])
+		if encoding[0] != 4 {
+			panic("unknown version-4 scalar column encoding")
+		}
+		return s.deserializeScalarRecords(f)
+	}
 	if version[0] == 1 {
 		return s.deserializeExactJSON(f)
 	}
