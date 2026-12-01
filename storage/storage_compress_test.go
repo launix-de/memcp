@@ -904,12 +904,13 @@ func TestStorageSCMERBufferedSerializationKeepsExactFraming(t *testing.T) {
 	storage.Serialize(&serialized)
 	// Current magic/version, little-endian count and exact value lengths. Include
 	// a value larger than the buffer to cover both streamed and final writes.
-	want := []byte{3, 3, 1, 3, 0, 0, 0, 0, 0, 0, 0}
+	want := []byte{3, 4, 4, 3, 0, 0, 0, 0, 0, 0, 0}
 	encoded, err := json.Marshal(text)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, value := range [][]byte{encoded, []byte("42"), []byte("null")} {
+		want = append(want, 0) // persistent JSON record; Float uses kind 1
 		want = binary.LittleEndian.AppendUint64(want, uint64(len(value)))
 		want = append(want, value...)
 	}

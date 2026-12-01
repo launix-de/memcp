@@ -338,6 +338,11 @@ curl --max-time 30 -fsS "http://127.0.0.1:$API_PORT/scm" -u root:admin \
 curl --max-time 30 -fsS "http://127.0.0.1:$API_PORT/scm" -u root:admin \
   --data-binary @"$GITHUB_WORKSPACE/candidate/tests/storage/persistence/upgrade-index-fill.scm"
 
+# The candidate's exact Float column frame follows every legacy comparison;
+# OLD keeps its original producer, reference results and all six lifecycle phases.
+curl --max-time 30 -fsS "http://127.0.0.1:$API_PORT/scm" -u root:admin \
+  --data-binary @"$GITHUB_WORKSPACE/candidate/tests/storage/persistence/upgrade-scalar-record-fill.scm"
+
 python3 "$HELPERS" current-date-write "$MYSQL_PORT" "$API_PORT"
 stop_server
 
@@ -347,6 +352,8 @@ start_server candidate candidate-restart
 python3 "$HELPERS" cold-mutate "$MYSQL_PORT" "$ORACLES/queries.json" --alias-variants
 python3 "$HELPERS" check "$MYSQL_PORT" "$ORACLES/queries.json" --alias-variants
 python3 "$HELPERS" current-date-check "$MYSQL_PORT"
+curl --max-time 30 -fsS "http://127.0.0.1:$API_PORT/scm" -u root:admin \
+  --data-binary @"$GITHUB_WORKSPACE/candidate/tests/storage/persistence/upgrade-scalar-record-verify.scm"
 bash "$VALIDATOR" "$MYSQL_PORT" compare "$ORACLES/after-dml.json"
 # New writer-only identity fixtures follow every mandatory legacy comparison.
 curl --max-time 30 -fsS "http://127.0.0.1:$API_PORT/scm" -u root:admin \
@@ -363,4 +370,6 @@ python3 "$HELPERS" check "$MYSQL_PORT" "$ORACLES/queries.json" --alias-variants
 bash "$VALIDATOR" "$MYSQL_PORT" compare "$ORACLES/after-dml.json"
 curl --max-time 30 -fsS "http://127.0.0.1:$API_PORT/scm" -u root:admin \
   --data-binary @"$GITHUB_WORKSPACE/candidate/tests/storage/persistence/upgrade-index-reopen.scm"
+curl --max-time 30 -fsS "http://127.0.0.1:$API_PORT/scm" -u root:admin \
+  --data-binary @"$GITHUB_WORKSPACE/candidate/tests/storage/persistence/upgrade-scalar-record-verify.scm"
 stop_server
