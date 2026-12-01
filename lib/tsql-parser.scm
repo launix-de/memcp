@@ -2702,27 +2702,49 @@ runtime errors are never caught and classified by their message text. */
 	(list name (equal? direction "desc"))) ",")) columns))
 (define tsql_key_columns (parser (define columns (+ (parser '(
 	(define name tsql_identifier) (? (or tsql_keyword_asc tsql_keyword_desc))) name) ",")) columns))
-/* Physical access preferences are accepted as syntax only. They do not
-enter the AST or constrain the common planner, native isolation, or autoindexes.
-Semantic requests to bypass constraints/triggers are deliberately excluded. */
+/* Unsupported ownership/access-path requests fail before a row producer.
+The three existing read aliases retain their current provider behavior here;
+this checkpoint makes no new mixed-provider isolation or wait-free promise. */
 (define tsql_hint_index (parser (or tsql_int tsql_identifier)))
+/* Typed language admission errors preserve the existing statement failure
+owner; no native failure is caught or relabelled. */
+(define tsql_refuse_table_hint (lambda (name)
+	(tsql_raise_error 50000 (concat "unsupported T-SQL table hint: " name) 1)))
+(define tsql_admit_simple_table_hint (lambda (name)
+	(if (has? '("NOLOCK" "READUNCOMMITTED" "READCOMMITTED") (toUpper name)) true
+		(tsql_refuse_table_hint (toUpper name)))))
+(define tsql_admit_query_bound_hint (lambda (kind value)
+	(begin
+		(if (and (string? kind) (int? value)) true
+			(tsql_raise_error 50000 "query bound hint requires its parsed name and integer literal" 1))
+		(define kind (toUpper kind))
+		(if (and (>= value 0) (<= value 32767)) true
+			(tsql_raise_error 50000 (concat kind " must be between 0 and 32767") 1))
+		(if (equal? kind "MAXRECURSION") true
+			(equal? kind "MAXDOP") (if (equal? value 0) true
+				(tsql_raise_error 50000 "positive MAXDOP requires an implemented query parallelism cap" 1))
+			(tsql_raise_error 50000 "unsupported T-SQL query bound hint" 1)))))
 (define tsql_table_hint (parser (or
-	(parser '(tsql_keyword_index (? "=") "(" (+ tsql_hint_index ",") ")") true)
-	(parser '(tsql_keyword_forceseek (? "(" tsql_hint_index "(" (+ tsql_identifier ",") ")" ")")) true)
-	(parser (regex "(?:NOEXPAND|FORCESCAN|HOLDLOCK|NOLOCK|NOWAIT|PAGLOCK|READCOMMITTEDLOCK|READCOMMITTED|READPAST|READUNCOMMITTED|REPEATABLEREAD|ROWLOCK|SERIALIZABLE|SNAPSHOT|TABLOCKX|TABLOCK|UPDLOCK|XLOCK)\\b" true) true)
+	(parser '(tsql_keyword_index (? "=") "(" (+ tsql_hint_index ",") ")") (tsql_refuse_table_hint "INDEX"))
+	(parser '(tsql_keyword_forceseek (? "(" tsql_hint_index "(" (+ tsql_identifier ",") ")" ")")) (tsql_refuse_table_hint "FORCESEEK"))
+	(parser (define name (regex "(?:NOEXPAND|FORCESCAN|HOLDLOCK|NOLOCK|NOWAIT|PAGLOCK|READCOMMITTEDLOCK|READCOMMITTED|READPAST|READUNCOMMITTED|REPEATABLEREAD|ROWLOCK|SERIALIZABLE|SNAPSHOT|TABLOCKX|TABLOCK|UPDLOCK|XLOCK)\\b" true))
+		(tsql_admit_simple_table_hint name))
 )))
 (define tsql_table_hints (parser (or
 	(parser '(tsql_keyword_with "(" (+ tsql_table_hint (? ",")) ")") true)
 	/* The legacy parenthesized spelling permits a single simple hint. */
-	(parser '("(" (regex "(?:NOLOCK|READUNCOMMITTED|READCOMMITTED|REPEATABLEREAD|SERIALIZABLE|HOLDLOCK|ROWLOCK|PAGLOCK|TABLOCKX|TABLOCK|UPDLOCK|XLOCK|NOWAIT)\\b" true) ")") true)
+	(parser '("(" (define name (regex "(?:NOLOCK|READUNCOMMITTED|READCOMMITTED|REPEATABLEREAD|SERIALIZABLE|HOLDLOCK|ROWLOCK|PAGLOCK|TABLOCKX|TABLOCK|UPDLOCK|XLOCK|NOWAIT)\\b" true)) ")")
+		(tsql_admit_simple_table_hint name))
 )))
 (define tsql_query_hint (parser (or
 	(parser '((regex "(?:HASH|LOOP|MERGE)\\b" true) tsql_keyword_join) true)
 	(parser '((regex "(?:HASH|ORDER)\\b" true) tsql_keyword_group) true)
 	(parser '((regex "(?:HASH|MERGE|CONCAT)\\b" true) tsql_keyword_union) true)
-	(parser '(tsql_keyword_force tsql_keyword_order) true)
+	(parser '(tsql_keyword_force tsql_keyword_order) (tsql_raise_error 50000 "unsupported T-SQL query hint: FORCE ORDER" 1))
 	(parser (regex "(?:RECOMPILE|ROBUST\\s+PLAN|KEEPFIXED\\s+PLAN|KEEP\\s+PLAN)\\b" true) true)
-	(parser '((regex "(?:MAXDOP|MAXRECURSION|FAST)\\b" true) tsql_int) true)
+	(parser '((define kind (regex "(?:MAXDOP|MAXRECURSION)\\b" true)) (define value tsql_int))
+		(tsql_admit_query_bound_hint kind value))
+	(parser '((regex "FAST\\b" true) tsql_int) true)
 	(parser '(tsql_keyword_use tsql_keyword_hint "(" (+ tsql_string ",") ")") true)
 	(parser '(tsql_keyword_optimize tsql_keyword_for (or
 		tsql_keyword_unknown
