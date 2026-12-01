@@ -28,6 +28,14 @@ setup:
       @sum INT=0 OUTPUT
     ) AS SET @sum=@left+@right;
 - sql: CREATE PROCEDURE dbo.header_bare @value INT AS SELECT @value AS result;
+- scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS header_replace_member" nil))
+- scm: (eval (parse_sql "memcp-tests" "CREATE USER header_replace_member IDENTIFIED BY 'pw'" nil))
+- scm: (eval (parse_sql "memcp-tests" "GRANT ALL ON `memcp-tests`.* TO header_replace_member" nil))
+- sql: DROP PROCEDURE IF EXISTS header_replace_fresh
+- sql: DROP PROCEDURE IF EXISTS header_replace_admin
+- sql: DROP PROCEDURE IF EXISTS header_replace_missing
+- sql: DROP FUNCTION IF EXISTS header_replace_kind
+- sql: CREATE FUNCTION header_replace_kind() RETURNS INT AS BEGIN RETURN 99; END
 test_cases:
 # SQL Server 2022 reference: https://dbfiddle.uk/i_PTLT7v
 - name: Persisted parameter references use the preceding formal default
@@ -113,7 +121,143 @@ test_cases:
 - name: Parenthesized headers keep duplicate parameter rejection
   sql: CREATE PROCEDURE dbo.header_duplicate(@value INT,@value INT) AS SELECT 1 AS result;
   expect: {error: true}
+- name: Absent replacement controls start without a procedure predecessor
+  scm: |-
+    (and (empty_list? (showprocedures "memcp-tests" "header_replace_fresh" nil))
+      (empty_list? (showprocedures "memcp-tests" "header_replace_admin" nil))
+      (empty_list? (showprocedures "memcp-tests" "header_replace_missing" nil)))
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: A native member can CREATE OR ALTER an absent procedure
+  sql: CREATE OR ALTER PROCEDURE dbo.header_replace_fresh AS SELECT 41 AS value;
+  expect:
+    rows: 0
+    data: []
+  critical: true
+  max_time: 5
+  username: header_replace_member
+  password: pw
+- name: The fresh member procedure executes its real result
+  sql: EXEC dbo.header_replace_fresh
+  expect:
+    rows: 1
+    data:
+    - value: 41
+  critical: true
+  max_time: 5
+  username: header_replace_member
+  password: pw
+- name: Replacement controls retain actual declaration UUID predecessors
+  scm: |-
+    (begin
+      (define p (car (showprocedures "memcp-tests" "header_replace_fresh" nil)))
+      (define f (car (showprocedures "memcp-tests" "header_replace_kind" nil)))
+      (define p_id (tsql_module_parameter_identity (p "parameters")))
+      (define f_id (tsql_module_parameter_identity (f "parameters")))
+      (globalvars "__header_replace_proc_id" p_id)
+      (globalvars "__header_replace_kind_id" f_id)
+      (and (string? p_id) (string? f_id)))
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: The member replacement preserves the existing source kind
+  sql: CREATE OR ALTER PROCEDURE dbo.header_replace_fresh AS SELECT 42 AS value;
+  expect:
+    rows: 0
+    data: []
+  critical: true
+  max_time: 5
+  username: header_replace_member
+  password: pw
+- name: The member ALTER preserves the actual persistent source UUID
+  scm: |-
+    (begin
+      (define p (car (showprocedures "memcp-tests" "header_replace_fresh" nil)))
+      (and (equal? (tsql_module_parameter_identity (p "parameters")) (globalvars "__header_replace_proc_id"))
+        (equal? (p "source") "SELECT 42 AS value;")))
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: The replaced member procedure executes its changed body
+  sql: EXEC dbo.header_replace_fresh
+  expect:
+    rows: 1
+    data:
+    - value: 42
+  critical: true
+  max_time: 5
+  username: header_replace_member
+  password: pw
+- name: ALTER absent still reaches the native must exist refusal
+  sql: ALTER PROCEDURE dbo.header_replace_missing AS SELECT 77 AS value;
+  expect:
+    error: true
+    contains: procedure does not exist
+  critical: true
+  max_time: 5
+  username: header_replace_member
+  password: pw
+- name: The refused ALTER does not publish an absent source
+  scm: (empty_list? (showprocedures "memcp-tests" "header_replace_missing" nil))
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: CREATE OR ALTER refuses a different existing source kind
+  sql: CREATE OR ALTER PROCEDURE dbo.header_replace_kind AS SELECT 88 AS value;
+  expect:
+    error: true
+    contains: different source object kind
+  critical: true
+  max_time: 5
+  username: header_replace_member
+  password: pw
+- name: Cross kind refusal preserves the original function UUID
+  scm: |-
+    (begin
+      (define f (car (showprocedures "memcp-tests" "header_replace_kind" nil)))
+      (and (equal? (tsql_source_module_kind (f "language")) "FN")
+        (equal? (tsql_module_parameter_identity (f "parameters")) (globalvars "__header_replace_kind_id"))))
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Cross kind refusal preserves the complete callable result
+  sql: SELECT dbo.header_replace_kind() AS value
+  expect:
+    rows: 1
+    data:
+    - value: 99
+  critical: true
+  max_time: 5
+  username: header_replace_member
+  password: pw
+- name: Admin CREATE OR ALTER has the same absent predecessor semantics
+  sql: CREATE OR ALTER PROCEDURE dbo.header_replace_admin AS SELECT 31 AS value;
+  expect:
+    rows: 0
+    data: []
+  critical: true
+  max_time: 5
+- name: The admin absent replacement is callable
+  sql: EXEC dbo.header_replace_admin
+  expect:
+    rows: 1
+    data:
+    - value: 31
+  critical: true
+  max_time: 5
 cleanup:
+- sql: DROP PROCEDURE IF EXISTS header_replace_fresh
+- sql: DROP PROCEDURE IF EXISTS header_replace_admin
+- sql: DROP PROCEDURE IF EXISTS header_replace_missing
+- sql: DROP FUNCTION IF EXISTS header_replace_kind
+- scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS header_replace_member" nil))
+- scm: (begin (globalvars "__header_replace_proc_id" nil) (globalvars "__header_replace_kind_id" nil) true)
 - sql: DROP PROCEDURE IF EXISTS header_reference
 - sql: DROP PROCEDURE IF EXISTS header_reference_chain
 - sql: DROP PROCEDURE IF EXISTS dbo.header_duplicate

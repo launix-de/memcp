@@ -1,5 +1,3 @@
-# Copyright (C) 2026 Carl-Philip Hänsch
-# SPDX-License-Identifier: GPL-3.0-or-later
 metadata:
   version: '1.0'
   description: Real supported PUBLIC declarations and truthful unsupported requests preserve independent native authority
@@ -7,6 +5,7 @@ metadata:
   requires_tds: true
   isolated: true
 setup:
+- sql: DROP PROCEDURE IF EXISTS permission_disposable
 - scm: (eval (parse_sql "memcp-tests" "CREATE USER permission_creator IDENTIFIED BY 'pw'" nil))
 - scm: (eval (parse_sql "memcp-tests" "CREATE USER permission_outsider IDENTIFIED BY 'pw'" nil))
 - scm: (eval (parse_sql "memcp-tests" "CREATE USER permission_owner IDENTIFIED BY 'pw'" nil))
@@ -16,6 +15,7 @@ setup:
 - scm: (eval (parse_sql "memcp-tests" "GRANT ALL ON `memcp-tests`.* TO permission_creator" nil))
 - scm: (eval (parse_sql "memcp-tests" "GRANT ALL ON `memcp-tests`.* TO permission_owner" nil))
 cleanup:
+- sql: DROP PROCEDURE IF EXISTS permission_disposable
 - sql: DROP VIEW IF EXISTS permission_catalog_view
 - sql: DROP DATABASE IF EXISTS permission_lifetime
 - sql: DROP VIEW IF EXISTS permission_literal_view
@@ -408,23 +408,45 @@ test_cases:
   password: pw
   description: 'Historical case ID retained: native database membership grants all database actions; compatibility requests
     do not change authority.'
-- name: ALL does not imply identity override
+- name: Native membership retains independent database CONTROL
   expect:
-    result: true
+    rows: 1
+    data:
+    - allowed: 1
   username: permission_creator
   password: pw
-  scm: (tsql_permission? "permission_creator" "memcp-tests" "CONTROL")
-  description: 'Historical case ID retained: native database membership grants all database actions; compatibility requests
-    do not change authority.'
-- name: ALL does not imply procedure deletion
-  sql: CREATE PROCEDURE permission_disposable AS SELECT 1 AS value; DROP PROCEDURE permission_disposable
+  description: The ordinary SQL frontend checks the actual native member; trusted /scm remains restricted to native administrators.
+  sql: SELECT HAS_PERMS_BY_NAME(DB_NAME(),N'DATABASE',N'CONTROL') AS allowed
+- name: Native member creates a procedure without affected-row completion
+  sql: CREATE PROCEDURE permission_disposable AS SELECT 1 AS value
   expect:
     rows: 0
     result_not_contains: '"affected_rows"'
   username: permission_creator
   password: pw
-  description: 'Historical case ID retained: native database membership grants all database actions; compatibility requests
-    do not change authority.'
+- name: The created member procedure executes its complete real result
+  sql: EXEC permission_disposable
+  expect:
+    rows: 1
+    data:
+    - value: 1
+  username: permission_creator
+  password: pw
+- name: Native member drops the procedure without affected-row completion
+  sql: DROP PROCEDURE permission_disposable
+  expect:
+    rows: 0
+    result_not_contains: '"affected_rows"'
+  username: permission_creator
+  password: pw
+- name: The dropped member procedure is absent from object lookup
+  sql: SELECT OBJECT_ID(N'dbo.permission_disposable',N'P') AS missing
+  expect:
+    rows: 1
+    data:
+    - missing: null
+  username: permission_creator
+  password: pw
 - name: Security request is explicitly unsupported (original 38, request 1)
   sql: GRANT EXECUTE TO permission_creator
   expect:
