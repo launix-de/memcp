@@ -39,7 +39,7 @@ test_cases:
   sql: SELECT ISDATE(N'12/31/2024') AS mdy,ISDATE(N'31/12/2024') AS invalid,ISDATE(N'2/29/24') AS short_year,ISDATE(N'2/29/00') AS century
   expect: {rows: 1, data: [{mdy: 1, invalid: 0, short_year: 1, century: 1}]}
 - name: English month names and abbreviated month names are accepted
-  sql: SELECT ISDATE(N'January 2, 2024') AS full,ISDATE(N'2 jan 2024') AS abbreviated,ISDATE(N'February 30 2024') AS invalid
+  sql: SELECT ISDATE(N'January 2, 2024') AS [full],ISDATE(N'2 jan 2024') AS abbreviated,ISDATE(N'February 30 2024') AS invalid
   expect: {rows: 1, data: [{full: 1, abbreviated: 1, invalid: 0}]}
 - name: Time-only values use the legacy base date
   sql: SELECT ISDATE(N'12:34') AS short_clock,ISDATE(N'1:05 PM') AS afternoon,ISDATE(N'24:00:00') AS invalid
@@ -249,7 +249,7 @@ test_cases:
     statements:
     - sql: SET LANGUAGE Deutsch
     - sql: SELECT DATENAME(month,CAST(N'20260315' AS DATE)) AS month,DATENAME(weekday,CAST(N'20260315' AS DATE))
-        AS weekday,CAST(N'15 März 2026' AS DATE) AS full,CAST(N'15 Mär 2026' AS DATETIME2) AS short,ISDATE(N'15
+        AS weekday,CAST(N'15 März 2026' AS DATE) AS [full],CAST(N'15 Mär 2026' AS DATETIME2) AS short,ISDATE(N'15
         March 2026') AS english
       expect:
         rows: 1
