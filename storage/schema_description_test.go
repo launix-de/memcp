@@ -668,7 +668,7 @@ func TestSchemaDescriptionAcceptedCreatorSurvivesActualCachePublicationDuringExp
 	if !ok || !created.CreateColumn(owner, "id", "INT", nil, nil) {
 		t.Fatal("actual original CREATE failed")
 	}
-	if got := created.Insert([]string{"id"}, [][]scm.Scmer{{scm.NewInt(9)}}, nil, scm.NewNil(), false, owner); got != 1 {
+	if got := created.Insert([]string{"id"}, [][]scm.Scmer{{scm.NewInt(9)}}, nil, scm.NewNil(), false, nil, owner); got != 1 {
 		t.Fatal("actual original row was not staged")
 	}
 	probe := &schemaDescriptionNamespaceDuringExport{PersistenceEngine: engine, database: db, original: owner, created: created}
