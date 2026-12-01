@@ -270,6 +270,9 @@ func (r *replicationManager) applyResourcePacket(source string, packet *mosiPack
 						publication := r.resourceCell(mosiResource{Database: db.Name})
 						publication.importPublication.Lock()
 						defer publication.importPublication.Unlock()
+						if err := r.captureKnownCatalogImportInput(transfer, db); err != nil {
+							return err
+						}
 					}
 					return r.finishImport(source, transfer)
 				}(); err != nil {

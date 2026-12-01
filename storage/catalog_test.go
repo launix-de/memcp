@@ -744,8 +744,24 @@ func TestCatalogReplicaTablesIntroduceDataAuthority(t *testing.T) {
 	rows[catalogTables] = append(rows[catalogTables], proposal[catalogTables]...)
 	incoming := buildDiskShard(db, catalogTables, rows[catalogTables], true)
 	resource := db.catalog.live[catalogTables].replicationResource()
-	transfer := &replicaImport{untrusted: true, header: mosiPacket{Resource: resource, Content: incoming.uuid.String()}, engine: incoming.home().persistence, home: incoming.home()}
-	if err := r.finishImport("client", transfer); err != nil {
+	// Match the production completion cut: retain the actual physical home and
+	// its import publication while capturing and consuming the native input.
+	importNative := func(incoming *storageShard, untrusted bool, source string) error {
+		home := incoming.home()
+		home.persistenceLifecycle.RLock()
+		defer home.persistenceLifecycle.RUnlock()
+		publication := r.resourceCell(mosiResource{Database: home.Name})
+		publication.importPublication.Lock()
+		defer publication.importPublication.Unlock()
+		header := mosiPacket{Resource: resource, Content: incoming.uuid.String()}
+		input, err := captureReplicaCatalogInput(header, home.persistence, home, incoming)
+		if err != nil {
+			return err
+		}
+		transfer := &replicaImport{header: header, engine: home.persistence, home: home, untrusted: untrusted, catalogInput: input}
+		return r.finishImport(source, transfer)
+	}
+	if err := importNative(incoming, true, "client"); err != nil {
 		t.Fatal(err)
 	}
 	data := introduced.Shards[0].replicationResource()
@@ -777,8 +793,7 @@ func TestCatalogReplicaTablesIntroduceDataAuthority(t *testing.T) {
 	proposal = catalogRowsFromTable(backupOnly)
 	rows[catalogTables] = append(rows[catalogTables], proposal[catalogTables]...)
 	incoming = buildDiskShard(db, catalogTables, rows[catalogTables], true)
-	transfer.header.Content, transfer.untrusted = incoming.uuid.String(), false
-	if err := r.finishImport(r.id, transfer); err != nil {
+	if err := importNative(incoming, false, r.id); err != nil {
 		t.Fatal(err)
 	}
 	if r.lookupCell(backupOnly.Shards[0].replicationResource()) != nil {

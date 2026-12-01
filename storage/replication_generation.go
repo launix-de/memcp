@@ -31,6 +31,7 @@ import "github.com/launix-de/memcp/storage/mosi"
 // memory is bounded by the connection queue; schema JSON uses the existing
 // byte-slice persistence API, while column/blob bytes go directly to writers.
 type replicaImport struct {
+	catalogInput    *replicaCatalogInput // native format fact, never serialized or permission
 	untrusted       bool
 	columnAdmission *replicaColumnAdmission
 	header          mosiPacket
@@ -947,8 +948,16 @@ func (r *replicationManager) finishImport(source string, transfer *replicaImport
 	shard.t = table
 	var nativeRows [][]scm.Scmer
 	if isCatalogResource(resource) {
-		shard.catalogOwner, shard.catalogHome = db.Name, catalogBackendDatabase()
-		shard.catalogPrivate.Store(true)
+		if transfer.catalogInput == nil {
+			shard.catalogOwner, shard.catalogHome = db.Name, catalogBackendDatabase()
+			shard.catalogPrivate.Store(true)
+		} else {
+			shard.catalogOwner = db.Name
+			shard.catalogPrivate.Store(true)
+			if err := transfer.catalogInput.bindPrivateDecoder(transfer, shard); err != nil {
+				return err
+			}
+		}
 		relation, _ := catalogResourceRelation(resource)
 		if transfer.untrusted || relation == catalogTables {
 			_, nativeRows = catalogShardRecords(nil, shard, catalogRelationColumns(relation), nil)
