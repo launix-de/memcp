@@ -15,7 +15,7 @@ func TestSchemaIdentityRequiresTheActualDefinitionLease(t *testing.T) {
 	if owner.schemaLease(db) != nil || owner.catalogIdentity.Load() != nil || owner.rowAccessed.Load() {
 		t.Fatal("an identity request acquired or fabricated a missing definition owner")
 	}
-	owner.readSchema(db, schemaReadDefinitions, nil)
+	owner.readSchema(db, schemaReadDefinitions, nil, nil)
 	lease, wal, mode := owner.schemaLease(db), owner.walTxID.Load(), owner.Mode
 	backend := db.persistence
 	observed := &rootedReadBackend{PersistenceEngine: backend}
@@ -38,7 +38,7 @@ func TestSchemaIdentityDoesNotAdoptAnUnavailableGeneration(t *testing.T) {
 	db := target.schema
 	owner := statementAdmissionTransaction(false)
 	defer rollbackStatementAdmissionTransaction(owner)
-	owner.readSchema(db, schemaReadDefinitions, nil)
+	owner.readSchema(db, schemaReadDefinitions, nil, nil)
 	identity := db.incarnation.Load()
 	db.incarnation.Store(nil)
 	defer db.incarnation.Store(identity)
@@ -52,14 +52,14 @@ func TestSchemaIdentityDoesNotSurviveDatabaseReplacement(t *testing.T) {
 	name := target.schema.Name
 	owner := statementAdmissionTransaction(false)
 	defer rollbackStatementAdmissionTransaction(owner)
-	owner.readSchema(target.schema, schemaReadDefinitions, nil)
+	owner.readSchema(target.schema, schemaReadDefinitions, nil, nil)
 	previous := schemaIdentity(owner, name)
 	owner.Rollback()
 	DropDatabase(name, false)
 	CreateDatabase(name, false)
 	replacement := statementAdmissionTransaction(false)
 	defer rollbackStatementAdmissionTransaction(replacement)
-	replacement.readSchema(GetDatabase(name), schemaReadDefinitions, nil)
+	replacement.readSchema(GetDatabase(name), schemaReadDefinitions, nil, nil)
 	current := schemaIdentity(replacement, name)
 	if !previous.IsString() || !current.IsString() || previous.String() == current.String() {
 		t.Fatal("DROP and CREATE reused an old database authority identity")

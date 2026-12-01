@@ -13,6 +13,7 @@ import (
 // One immutable publication determines visibility and case-folded lookup, so a
 // multi-table decision never becomes a sequence of individually visible names.
 type catalogSnapshot struct {
+	descriptions atomic.Pointer[schemaDescriptionDirectory]
 	version      uint64
 	exact        map[string]*table
 	names        map[*table]string
@@ -134,7 +135,7 @@ func (db *database) GetTableForTx(name string, ignoreCase bool, tx *TxContext) *
 	if cache := db.sharedRuntimeCache(scm.NewString(name), tx); cache != nil {
 		return cache
 	}
-	tx.readSchema(db, schemaReadDefinitions, nil)
+	tx.readSchema(db, schemaReadDefinitions, nil, nil)
 	var selected *table
 	if len(name) != 0 && name[0] == '.' {
 		selected = db.tables.Get(name)

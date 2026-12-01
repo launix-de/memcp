@@ -1448,10 +1448,10 @@ func TestQueuedDDLAllowsReadersNeededByAnExistingTransaction(t *testing.T) {
 	tbl, _ := createDurabilityTestTable(t, "tqueuedddlreader", 1)
 	db := tbl.schema
 	owner := NewTxContext(TxACID)
-	owner.readSchema(db, schemaReadDefinitions, nil)
+	owner.readSchema(db, schemaReadDefinitions, nil, nil)
 	writer := NewTxContext(TxACID)
 	writer.autoCommit = true
-	writer.readSchema(db, schemaReadDefinitions, nil)
+	writer.readSchema(db, schemaReadDefinitions, nil, nil)
 	reader := NewTxContext(TxACID)
 	readDone := make(chan struct{})
 	readerStarted := false
@@ -1486,7 +1486,7 @@ func TestQueuedDDLAllowsReadersNeededByAnExistingTransaction(t *testing.T) {
 	}
 	readerStarted = true
 	go func() {
-		reader.readSchema(db, schemaReadDefinitions, nil)
+		reader.readSchema(db, schemaReadDefinitions, nil, nil)
 		close(readDone)
 	}()
 	select {
@@ -1502,11 +1502,11 @@ func TestFreshDDLWaitsWithEarlierDefinitionDependencies(t *testing.T) {
 	dependency := newDatabase()
 	dependency.Name = "system"
 	owner := NewTxContext(TxACID)
-	owner.readSchema(tbl.schema, schemaReadDefinitions, nil)
+	owner.readSchema(tbl.schema, schemaReadDefinitions, nil, nil)
 	writer := NewTxContext(TxACID)
 	writer.autoCommit = true
-	writer.readSchema(dependency, schemaReadDefinitions, nil)
-	writer.readSchema(tbl.schema, schemaReadDefinitions, nil)
+	writer.readSchema(dependency, schemaReadDefinitions, nil, nil)
+	writer.readSchema(tbl.schema, schemaReadDefinitions, nil, nil)
 	done := make(chan struct{})
 	var failure any
 	go func() {
@@ -1556,12 +1556,12 @@ func TestFreshDDLRejectsInvertedDefinitionDependencies(t *testing.T) {
 	dependency := newDatabase()
 	dependency.Name = "z-definition-inversion"
 	owner := NewTxContext(TxACID)
-	owner.readSchema(tbl.schema, schemaReadDefinitions, nil)
+	owner.readSchema(tbl.schema, schemaReadDefinitions, nil, nil)
 	defer owner.Rollback()
 	writer := NewTxContext(TxACID)
 	writer.autoCommit = true
-	writer.readSchema(dependency, schemaReadDefinitions, nil)
-	writer.readSchema(tbl.schema, schemaReadDefinitions, nil)
+	writer.readSchema(dependency, schemaReadDefinitions, nil, nil)
+	writer.readSchema(tbl.schema, schemaReadDefinitions, nil, nil)
 	done := make(chan struct{})
 	var failure any
 	go func() {
@@ -1637,7 +1637,7 @@ func TestParkedSchemaDefinitionAllowsMosiHandoverAndRenewsAuthority(t *testing.T
 	defer replication.Store(previous)
 	tx := NewTxContext(TxACID)
 	defer tx.Rollback()
-	tx.readSchema(db, schemaReadDefinitions, nil)
+	tx.readSchema(db, schemaReadDefinitions, nil, nil)
 	if handover := cell.ownstate.TryHandover(cell.writesDrained, true); handover != nil {
 		handover.Release()
 		t.Fatal("active statement relinquished schema authority")
@@ -1652,7 +1652,7 @@ func TestParkedSchemaDefinitionAllowsMosiHandoverAndRenewsAuthority(t *testing.T
 		db.definitionMu.Unlock()
 		t.Fatal("parking released the transaction's local definition")
 	}
-	tx.readSchema(db, schemaReadDefinitions, nil)
+	tx.readSchema(db, schemaReadDefinitions, nil, nil)
 	if handover := cell.ownstate.TryHandover(cell.writesDrained, true); handover != nil {
 		handover.Release()
 		t.Fatal("resumed statement did not renew MOSI authority")

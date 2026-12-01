@@ -1310,16 +1310,20 @@ func (tx *TxContext) commitLocked(finalization *nativeFinalization, dropped *[]*
 	if tx.State == TxCommitted {
 		return nil
 	}
+	var acceptedDescriptions *nativeFinalization
 	defer func() {
 		if tx.State == TxCommitted {
 			defer tx.releaseSchemaAuthority()
-			for _, db := range tx.schemaWriters() {
+			for _, db := range tx.schemaWriters(true) {
 				db.schemaExportPending.Store(true)
 				if commitOutcomeUnknown(err) {
 					db.schemaRecoveryRequired.Store(true)
 				}
 			}
 			tx.retireSchemaDrops()
+			if acceptedDescriptions != nil {
+				tx.acceptSchemaDescriptions(acceptedDescriptions)
+			}
 			if err == nil {
 				err = tx.exportCommittedSchemas()
 				if err == nil {
@@ -1358,7 +1362,11 @@ func (tx *TxContext) commitLocked(finalization *nativeFinalization, dropped *[]*
 	}()
 	if tx.Mode == TxACID && len(tx.remoteParticipantOwners()) != 0 {
 		if tx.coordinator == nil {
-			return tx.commitDistributedACID()
+			if err := tx.commitDistributedACID(); err != nil {
+				return err
+			}
+			acceptedDescriptions = finalization
+			return nil
 		}
 	}
 	if tx.Mode != TxCursorStability {
@@ -1404,10 +1412,12 @@ func (tx *TxContext) commitLocked(finalization *nativeFinalization, dropped *[]*
 			return err
 		}
 		tx.finishCursorStabilityCommit()
+		acceptedDescriptions = finalization
 	case TxACID:
 		if err := tx.commitACID(); err != nil {
 			return err
 		}
+		acceptedDescriptions = finalization
 	}
 	return nil
 }

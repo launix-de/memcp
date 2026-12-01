@@ -1156,7 +1156,7 @@ func (s *storageShard) getRead(currentTx *TxContext, options shardReadOptions) R
 		return ReadAccess{}
 	}
 	if s.t != nil && !s.t.RuntimeOnly {
-		currentTx.readSchema(s.t.schema, schemaReadDefinitions, nil)
+		currentTx.readSchema(s.t.schema, schemaReadDefinitions, nil, nil)
 	}
 	definitionWriter := s.t != nil && currentTx.hasSchemaWriter(s.authorityDatabase())
 	if definitionWriter {
@@ -1260,7 +1260,7 @@ func (s *storageShard) getWrite(currentTx *TxContext, blocking bool, initializer
 		currentTx.admitCatalogMutation(s.t)
 	}
 	if s.t != nil && !s.t.RuntimeOnly {
-		currentTx.readSchema(s.t.schema, schemaReadDefinitions, nil)
+		currentTx.readSchema(s.t.schema, schemaReadDefinitions, nil, nil)
 	}
 	if s.t != nil && s.t.retired.Load() {
 		panic("table handle belongs to a rolled-back or dropped definition")

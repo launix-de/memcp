@@ -758,8 +758,8 @@ func TestCanonicalPrejoinDependencySurvivesRollbackAndEviction(t *testing.T) {
 	owner, observer := NewTxContext(TxACID), NewTxContext(TxACID)
 	defer owner.Rollback()
 	defer observer.Rollback()
-	owner.readSchema(db, schemaReadDefinitions, nil)
-	observer.readSchema(db, schemaReadDefinitions, nil)
+	owner.readSchema(db, schemaReadDefinitions, nil, nil)
+	observer.readSchema(db, schemaReadDefinitions, nil, nil)
 	calls := 0
 	register := func() {
 		scm.Apply(scm.Globalenv.Vars[scm.Symbol("createtrigger")],

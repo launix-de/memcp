@@ -190,6 +190,10 @@ func (g *schemaMemoryGraph) allocator(branch *catalogAllocatorReset) {
 func (g *schemaMemoryGraph) projection(p schemaProjection, containers bool) {
 	g.names(p.columnNames)
 	g.show(p.showColumns)
+	if publication := p.descriptionPublication; publication != nil {
+		g.object(unsafe.Pointer(publication), schemaMemoryDefinition, uint(unsafe.Sizeof(*publication)))
+		g.description(publication.base)
+	}
 	if source := p.creationSource; source != nil && p.table != nil && source.database == p.table.schema {
 		g.object(unsafe.Pointer(source), schemaMemoryDefinition, uint(unsafe.Sizeof(*source)))
 		schemaMemoryVectorOf(g, source.ordinary)
@@ -396,6 +400,7 @@ func (g *schemaMemoryGraph) show(snapshot *tableShowColumnsSnapshot) {
 	if metadata := snapshot.metadata; metadata != nil {
 		g.object(unsafe.Pointer(metadata), schemaMemoryDefinition, uint(unsafe.Sizeof(*metadata)))
 		g.names(metadata.columnNames)
+		g.description(metadata.description)
 		if statistics := metadata.statistics; statistics != nil {
 			g.object(unsafe.Pointer(statistics), schemaMemoryDefinition, uint(unsafe.Sizeof(*statistics)))
 		}
@@ -667,4 +672,74 @@ func (tx *TxContext) clearSchemaMemoryLocked() {
 		db.adjustMetadataMemory(bytes, 0)
 	}
 	tx.schemas.memoryBytes = nil
+}
+
+// Cold schema/diagnostic accounting of the immutable data-only description.
+func (g *schemaMemoryGraph) description(description *schemaTableDescription) {
+	if description == nil {
+		return
+	}
+	key := schemaMemoryObject{unsafe.Pointer(description), schemaMemoryDefinition}
+	if _, present := g.objects[key]; present {
+		return
+	}
+	g.object(unsafe.Pointer(description), schemaMemoryDefinition, uint(unsafe.Sizeof(*description)))
+	schemaMemoryVectorOf(g, description.columns)
+	schemaMemoryMapOf(g, description.exact)
+	schemaMemoryMapOf(g, description.folded)
+	for _, column := range description.columns {
+		g.text(column.physical)
+		g.text(column.visible)
+		g.value(column.value)
+	}
+}
+
+// The permanent directory belongs to the current native database publication,
+// not the using transaction's transient source/resource counter. This cold
+// diagnostic visits only its own typed map containers and scalar name payloads;
+// it never follows table, row, procedure or transaction graphs. Column/header
+// payloads retain the existing table/original-journal owners above.
+func (db *database) schemaDescriptionDirectoryMemory() uint {
+	parent := db.legacyCatalog.Load()
+	if parent == nil {
+		return 0
+	}
+	directory := parent.descriptions.Load()
+	if directory == nil {
+		return 0
+	}
+	var owned, borrowed schemaMemoryGraph
+	owned.object(unsafe.Pointer(&parent.descriptions), schemaMemoryDefinition, uint(unsafe.Sizeof(parent.descriptions)))
+	owned.object(unsafe.Pointer(directory), schemaMemoryDefinition, uint(unsafe.Sizeof(*directory)))
+	schemaMemoryMapOf(&owned, directory.exact)
+	schemaMemoryMapOf(&owned, directory.names)
+	schemaMemoryMapOf(&owned, directory.folded)
+	schemaMemoryMapOf(&owned, directory.tables)
+	for name := range directory.exact {
+		owned.text(name)
+	}
+	for t, name := range directory.names {
+		owned.text(name)
+		if original := t.schemaDescription.Load(); original != nil && original.owner.Load() != nil {
+			// This exact captured name is still owned by its real original
+			// schema journal. An uncertain detached base has no such owner.
+			borrowed.text(name)
+		}
+	}
+	for key, name := range directory.folded {
+		owned.text(key)
+		owned.text(name)
+	}
+	// Native namespace scalars remain borrowed from their original owner.
+	for name := range parent.exact {
+		borrowed.text(name)
+	}
+	for _, name := range parent.names {
+		borrowed.text(name)
+	}
+	for key, name := range parent.folded {
+		borrowed.text(key)
+		borrowed.text(name)
+	}
+	return owned.extra(&borrowed)
 }

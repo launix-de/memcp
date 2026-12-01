@@ -41,7 +41,7 @@ func (tx *TxContext) stageConstraintState(child *table, names []string, all, ena
 	if tx == nil || tx.State != TxActive || tx.decisionStarted || validate && !enabled {
 		panic("invalid native constraint state request")
 	}
-	tx.readSchema(child.schema, schemaReadDefinitions, nil)
+	tx.readSchema(child.schema, schemaReadDefinitions, nil, nil)
 	resolved := constraintStateNames(child.declarationMetadataForTx(tx, nil), names, all)
 	type target struct {
 		before, after foreignKey

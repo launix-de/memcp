@@ -4785,15 +4785,23 @@ a separator is recognized only on a physical line containing no SQL text. */
 
 /* Metadata scalars require the current consuming policy. Direct queries pass
 that context explicitly; stored views refuse this scalar before publication. */
+/* This internal helper consumes a database-metadata admission callback.
+The ordinary SQL/TDS producer supplies tsql_metadata_policy, which ignores the
+name/write operands and checks the live actor's database capability. Admission
+precedes descriptive-input construction. The name operand is parsed SQL spelling,
+not a canonical named-object permission. Arbitrary external name-sensitive
+callbacks have no equivalence guarantee under this internal admission contract. */
 (define tsql_column_length (lambda (database policy relation column tx)
 	(if (or (nil? relation) (nil? column)) nil (begin
 		(define object ((parser '( (? (define owner tsql_identifier) ".")
 			(define name tsql_identifier)) (list (if (or (nil? owner) (equal?? owner "dbo")) database owner) name)) relation))
 		(define object_schema (car object))
-		(define name (coalesceNil (show (table object_schema false (cadr object) true tx) "name" tx) (cadr object)))
-		(if policy (policy object_schema name false) true)
-		(define handle (table object_schema false name false tx))
-		(define declaration (if (nil? handle) nil (tsql_effective_column (show handle "column" column true tx) nil)))
+		/* The immutable actor's live database authority precedes native metadata
+		admission. PUBLIC missing names never fall through to table(). */
+		(if policy (policy object_schema (cadr object) false) true)
+		(define input (describe_table tx object_schema (cadr object) true))
+		(define description (describe_column input column true))
+		(define declaration (if (nil? description) nil (tsql_effective_column (cadr description) nil)))
 		(if (nil? declaration) nil (tsql_declared_byte_length declaration))))))
 
 (define tsql_view_has_metadata_scalar? (lambda (node) (match node

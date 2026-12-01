@@ -77,7 +77,7 @@ func TestSourceDefinitionRequiresPreownedLocalDefinitionLease(t *testing.T) {
 		t.Fatal("fixture did not retain the genuine weak header lease")
 	}
 	sourceReceiptRequireFailure(t, "already owned full definition lease", func() { SourceDefinition(tx, db.Name, "absent") })
-	tx.readSchema(db, schemaReadDefinitions, nil)
+	tx.readSchema(db, schemaReadDefinitions, nil, nil)
 	receipt, declaration := sourceReceiptPair(t, tx, db, "absent")
 	if !declaration.IsNil() || receipt.before != nil || receipt.visible != nil {
 		t.Fatal("absent slot invented a declaration")
@@ -102,7 +102,7 @@ func TestSourceDefinitionPairsImmutableMetadataAndClosesLocalReceipt(t *testing.
 	before := db.procedures.Get("p")
 	tx := NewTxContext(TxACID)
 	defer tx.Rollback()
-	tx.readSchema(db, schemaReadDefinitions, nil)
+	tx.readSchema(db, schemaReadDefinitions, nil, nil)
 	receipt, metadata := sourceReceiptPair(t, tx, db, "p")
 	if receipt.before != before || receipt.visible != before || sourceReceiptJSON(t, metadata) != sourceReceiptJSON(t, procedureDeclaration(before)) {
 		t.Fatal("metadata and predecessor did not consume the same native definition")
@@ -146,7 +146,7 @@ func TestSourceDefinitionSameTransactionABAAndSavepoint(t *testing.T) {
 	original := db.procedures.Get("p")
 	tx := NewTxContext(TxACID)
 	defer tx.Rollback()
-	tx.readSchema(db, schemaReadDefinitions, nil)
+	tx.readSchema(db, schemaReadDefinitions, nil, nil)
 	first, _ := sourceReceiptPair(t, tx, db, "p")
 	savepoint := tx.CreateSavepoint()
 	CreateProcedure(db.Name, "p", language, "same-source", parameters, true, sourceProcedureOptions{transaction: tx, expected: first})
@@ -189,7 +189,7 @@ func TestSourceDefinitionAbsentReceiptAndOldOptionalAPI(t *testing.T) {
 	sourceReceiptLanguage(language)
 	tx := NewTxContext(TxACID)
 	defer tx.Rollback()
-	tx.readSchema(db, schemaReadDefinitions, nil)
+	tx.readSchema(db, schemaReadDefinitions, nil, nil)
 	receipt, metadata := sourceReceiptPair(t, tx, db, "p")
 	if !metadata.IsNil() {
 		t.Fatal("absent source produced metadata")
@@ -269,7 +269,7 @@ func TestSourceDefinitionCompilationRaceRejectsExactSlotABA(t *testing.T) {
 			}))
 			failure := sourceReceiptFailure(func() {
 				schemaAutocommit(func(tx *TxContext) {
-					tx.readSchema(db, schemaReadDefinitions, nil)
+					tx.readSchema(db, schemaReadDefinitions, nil, nil)
 					receipt, metadata := sourceReceiptPair(t, tx, db, "p")
 					if receipt.before != original || (original == nil) != metadata.IsNil() {
 						panic("source preimage changed before compiler race fixture")

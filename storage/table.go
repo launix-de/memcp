@@ -867,6 +867,7 @@ type table struct {
 	// showColumnsSnapshot is immutable after publication. SHOW/compiler reads
 	// load it without locking; metadata writers replace the complete snapshot.
 	showColumnsSnapshot atomic.Pointer[tableShowColumnsSnapshot]
+	schemaDescription   atomic.Pointer[schemaDescriptionPublication]
 	// DroppedColumns records only names retired by explicit DDL. Schema/DDL
 	// ownership protects it; it is never read by queries or INSERT. A nil map
 	// means a restored older schema has no complete history and ADD retains the
@@ -1527,6 +1528,7 @@ func (t *table) collectStatisticsFromShards(shards []*storageShard) {
 		}
 		replacement := t.buildShowColumnsSnapshot(uint(stats.rowCount), current.metadata.columnNames)
 		replacement.metadata.statistics = stats
+		replacement.metadata.description = current.metadata.description
 		if t.showColumnsSnapshot.CompareAndSwap(current, replacement) {
 			// Statistics retain the existing immutable directory. DDL may already
 			// have published its successor before its full SHOW snapshot; never
@@ -2121,6 +2123,39 @@ func (t *table) evict(mode evictionMode, currentSize int64, freedByType *[numEvi
 // Schema metadata belongs to the table, never to every referencing shard.
 func (t *table) metadataMemory() uint {
 	size := uint(unsafe.Sizeof(*t)) + uint(len(t.Name))
+	var descriptions, borrowedDescriptions schemaMemoryGraph
+	if snapshot := t.showColumnsSnapshot.Load(); snapshot != nil && snapshot.metadata != nil {
+		description := snapshot.metadata.description
+		descriptions.description(description)
+		if description != nil {
+			// The new shallow field arrays own their containers. Their pure
+			// children still belong to the existing SHOW/column scalar owner.
+			for _, column := range description.columns {
+				borrowedDescriptions.text(column.physical)
+				borrowedDescriptions.text(column.visible)
+				for _, value := range column.value.Slice() {
+					borrowedDescriptions.value(value)
+				}
+			}
+		}
+	}
+	if t.schema != nil {
+		if view := t.schema.legacyCatalog.Load(); view != nil {
+			if directory := view.descriptions.Load(); directory != nil {
+				descriptions.description(directory.tables[t])
+			}
+		}
+	}
+	if publication := t.schemaDescription.Load(); publication != nil {
+		if publication.owner.Load() == nil {
+			descriptions.object(unsafe.Pointer(publication), schemaMemoryDefinition, uint(unsafe.Sizeof(*publication)))
+			descriptions.description(publication.base)
+		} else {
+			// Its actual original journal already charges the frozen base.
+			borrowedDescriptions.description(publication.base)
+		}
+	}
+	size += descriptions.extra(&borrowedDescriptions)
 	if topology := t.topology.Load(); topology != nil {
 		size += uint(cap(topology.retirementDependencies)) * uint(unsafe.Sizeof((<-chan struct{})(nil)))
 	}
@@ -2364,6 +2399,7 @@ type tableShowColumnsSnapshot struct {
 }
 
 type tableShowColumnsSnapshotMetadata struct {
+	description               *schemaTableDescription
 	logicalIndexes            []logicalIndexDeclaration
 	indexRows                 scm.Scmer
 	catalogVersion            uint64
@@ -2535,6 +2571,7 @@ func (t *table) buildShowColumnsSnapshot(rowEstimate uint, columnNames *tableCol
 			constraints: emptyTableConstraints,
 		},
 	}
+	snapshot.metadata.description = buildSchemaTableDescription(columns, snapshot.metadata.columnRows)
 	if current := t.showColumnsSnapshot.Load(); current != nil {
 		snapshot.metadata.catalogVersion = current.metadata.catalogVersion
 		snapshot.metadata.catalogPrevious = current.metadata.catalogPrevious
@@ -2845,6 +2882,7 @@ func (t *table) publishShowColumnsSnapshot(constraintsChanged bool) scm.Scmer {
 			// its full snapshot. Never replace that directory with an older render.
 			t.columnNamesSnapshot.CompareAndSwap(oldNames, snapshot.metadata.columnNames)
 		}
+		t.publishSchemaDescription(snapshot)
 		t.publishPlannerStatsToken()
 		return snapshot.value
 	}
@@ -2915,6 +2953,7 @@ func (t *table) publishRestoredShowColumnsSnapshot(names *tableColumnNamesSnapsh
 		// The schema lock excludes column publishers. Statistics may replace
 		// the wrapper but carry this same directory and declaration root.
 		t.columnNamesSnapshot.Store(snapshot.metadata.columnNames)
+		t.publishSchemaDescription(snapshot)
 		t.publishPlannerStatsToken()
 		return
 	}
@@ -2936,6 +2975,7 @@ func (t *table) refreshShowColumnsStatistics() scm.Scmer {
 			snapshot.metadata.storageConstraints = current.metadata.storageConstraints
 			snapshot.metadata.foreignByID = current.metadata.foreignByID
 			snapshot.metadata.declarations = current.metadata.declarations
+			snapshot.metadata.description = current.metadata.description
 		}
 		if t.showColumnsSnapshot.CompareAndSwap(current, snapshot) {
 			t.columnNamesSnapshot.CompareAndSwap(names, snapshot.metadata.columnNames)
@@ -2999,6 +3039,7 @@ func (t *table) invalidateShowColumnsSnapshot() {
 		snapshot := t.buildShowColumnsSnapshot(t.CountEstimate(), names)
 		snapshot.metadata.declarations = buildTableDeclarations(snapshot.metadata.columnRows, snapshot.metadata.constraints)
 		if t.showColumnsSnapshot.CompareAndSwap(current, snapshot) {
+			t.publishSchemaDescription(snapshot)
 			break
 		}
 	}
@@ -4595,7 +4636,7 @@ func (t *table) ChangeEngine(tx *TxContext, mode PersistencyMode) bool {
 }
 
 func (t *table) DropColumnIfExists(tx *TxContext, name string, expectedInput scm.Scmer) bool {
-	tx.readSchema(t.schema, schemaReadDefinitions, nil)
+	tx.readSchema(t.schema, schemaReadDefinitions, nil, nil)
 	access := t.schema.GetRead(tx)
 	defer access.Release()
 	t.schema.schemalock.Lock()
@@ -4820,7 +4861,7 @@ func (t *table) Insert(columns []string, values [][]scm.Scmer, onCollisionCols [
 		tx = currentTxArgs[0]
 	}
 	if !t.RuntimeOnly {
-		tx.readSchema(t.schema, schemaReadDefinitions, nil)
+		tx.readSchema(t.schema, schemaReadDefinitions, nil, nil)
 	}
 	if t.retired.Load() {
 		panic("table handle belongs to a rolled-back or dropped definition")

@@ -1895,7 +1895,7 @@ func (t *table) scanTopology(tx *TxContext, access scanAccess) *tableShardTopolo
 			// Retain logical tenant definitions, not a synthetic table witness.
 			// Internal checkpointing still uses its existing nil-Tx owner.
 			db := databases.Get(dimension.Pivots[i].String())
-			tx.readSchema(db, schemaReadDefinitions, nil)
+			tx.readSchema(db, schemaReadDefinitions, nil, nil)
 			if topology.shards[i] == nil && db != nil {
 				// A cold legacy import can need its own identity-maintenance
 				// admission. Finish that private load before taking the same
