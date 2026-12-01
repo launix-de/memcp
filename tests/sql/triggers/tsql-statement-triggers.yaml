@@ -13,8 +13,8 @@ test_cases:
         "CREATE TRIGGER dbo.statement_guard ON dbo.statement_input FOR DELETE AS BEGIN IF EXISTS(SELECT value FROM deleted WHERE value>5) BEGIN RAISERROR(N'rejected',16,1); ROLLBACK; END END"))))
       (and (equal? (count command) 9)
         (equal? (car command) "create-trigger")
-        (equal? (nth command 1) "memcp-tests") (equal? (nth command 2) "statement_guard")
-        (equal? (nth command 3) "memcp-tests") (equal? (nth command 4) "statement_input")
+        (expression_equal? (nth command 1) 'tsql_default_owner) (equal? (nth command 2) "statement_guard")
+        (expression_equal? (nth command 3) 'tsql_default_owner) (equal? (nth command 4) "statement_input")
         (expression_equal? (nth command 5) (list "delete"))
         (equal? (nth command 6) "BEGIN IF EXISTS(SELECT value FROM deleted WHERE value>5) BEGIN RAISERROR(N'rejected',16,1); ROLLBACK; END END")
         (equal? (nth command 7) "after_statement")
@@ -45,7 +45,7 @@ test_cases:
 - name: Trigger deletion preserves its database qualifier and if exists admission data
   scm: |
     (expression_equal? (parse_tsql_batch "memcp-tests" "DROP TRIGGER IF EXISTS dbo.statement_guard")
-      (list "batch" (list (list "drop-trigger" "memcp-tests" "statement_guard" true))))
+      (list "batch" (list (list "drop-trigger" 'tsql_default_owner "statement_guard" true))))
   expect: {result: true}
 - name: Trigger declarations reject duplicated events before publication
   scm: (parse_tsql_batch "memcp-tests" "CREATE TRIGGER dbo.statement_guard ON dbo.statement_input AFTER INSERT,INSERT AS PRINT N'invalid';")

@@ -353,3 +353,34 @@ substitutes a plan or journal-shape oracle for public values.
 Qualification of old-reader refusal before checkpoint and interrupted accepted
 compound decisions remains the matching-binary runner's responsibility; this
 source candidate does not claim execution or crash evidence until recorded.
+
+
+## SQL declaration identity predecessor
+
+Before publishing the new normal SQL declaration writer, pin the already public
+`0b7f4bfd4794241faebc377c1ca51b57b4205e15` writer with the immutable annotated
+`upgrade-release-before-sql-permission-declarations-2026-12-01` checkpoint. Never
+move or reuse this pin. The ordinary universal predecessor matrix remains
+mandatory and unchanged. An additional pinned SQL-source profile is required
+because its table/cache fixture does not create persisted source.Parameters
+or system.views declarations. It cannot be substituted by a same-version
+restart or a candidate-generated imitation of the OLD bytes.
+
+The language-owned module envelope is the strict eight-field
+`(__tsql_object_declaration "2" "definition_id" UUID "display_reference"
+(allocatorTableUUID originalSlotDatabase exactKeyString) "parameters" inner)`
+contract. All genuine older bare procedure parameters, numeric procedure-v1
+envelopes and FN/TF/IF signatures retain their permanent reader domains. The
+ordinary SAFE view relation adds definition_id, display_allocator,
+display_database and display_key; genuine old five-field rows remain readable
+without read-side identity minting. Unknown or partial new envelopes refuse;
+no legacy source or row shape is used to infer authority.
+
+The additional profile records all ten OLD numeric IDs and full typed results,
+restarts OLD, opens the same data with the candidate before any mutation, then
+uses the actual original-transaction production adopters. ALTER and a candidate
+restart must retain each adopted UUID, original display reference and OLD ID
+while returning all changed full values. This source proposal has not run; its
+CI job must actually qualify the transition before reader/writer readiness is
+claimed. Older-reader refusal and interrupted/distributed recovery retain their
+separate qualification obligations.

@@ -1,35 +1,217 @@
 # Copyright (C) 2026 Carl-Philip Hänsch
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Native database authority is unchanged. Unsupported TSQL security changes
-# fail explicitly; independent state and identity checks remain authoritative.
 metadata:
   version: '1.0'
-  description: Unsupported TSQL security requests fail without changing native authority
+  description: Real supported PUBLIC declarations and truthful unsupported requests preserve independent native authority
   syntax: tsql
   requires_tds: true
   isolated: true
 setup:
-- scm: (eval (parse_sql "memcp-tests" "CREATE USER permission_probe_member IDENTIFIED BY 'pw'" nil (newsession)
-    nil))
-- scm: (eval (parse_sql "memcp-tests" "CREATE USER permission_probe_outsider IDENTIFIED BY 'pw'" nil (newsession)
-    nil))
-- scm: (eval (parse_sql "memcp-tests" "GRANT ALL ON `memcp-tests`.* TO permission_probe_member" nil (newsession)
-    nil))
+- scm: (eval (parse_sql "memcp-tests" "CREATE USER permission_probe_member IDENTIFIED BY 'pw'" nil (newsession) nil))
+- scm: (eval (parse_sql "memcp-tests" "CREATE USER permission_probe_outsider IDENTIFIED BY 'pw'" nil (newsession) nil))
+- scm: (eval (parse_sql "memcp-tests" "GRANT ALL ON `memcp-tests`.* TO permission_probe_member" nil (newsession) nil))
 cleanup:
 - scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS permission_probe_member" nil (newsession) nil))
-- scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS permission_probe_outsider" nil (newsession)
-    nil))
+- scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS permission_probe_outsider" nil (newsession) nil))
 test_cases:
-- name: Security request is explicitly unsupported (original 1, request 1)
-  sql: GRANT ALL TO [PUBLIC]
-  expect:
-    error: true
-    contains: not supported
-- name: Security request is explicitly unsupported (original 2, request 1)
-  sql: GRANT ALL PRIVILEGES TO public
-  expect:
-    error: true
-    contains: not supported
+- name: Native administrator grants actual database ALL PUBLIC declarations
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: GRANT ALL TO [PUBLIC]
+      expect:
+        affected_rows: 0
+    - connection: owner
+      sql: SELECT class,class_desc,major_id,minor_id,grantee_principal_id,grantor_principal_id,[type],permission_name,state,state_desc
+        FROM sys.database_permissions WHERE class=0 AND grantee_principal_id=0 ORDER BY permission_name
+      expect:
+        rows: 8
+        data:
+        - class: 0
+          class_desc: DATABASE
+          major_id: 0
+          minor_id: 0
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          type: BADB
+          permission_name: BACKUP DATABASE
+          state: G
+          state_desc: GRANT
+        - class: 0
+          class_desc: DATABASE
+          major_id: 0
+          minor_id: 0
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          type: BALO
+          permission_name: BACKUP LOG
+          state: G
+          state_desc: GRANT
+        - class: 0
+          class_desc: DATABASE
+          major_id: 0
+          minor_id: 0
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          type: CRDF
+          permission_name: CREATE DEFAULT
+          state: G
+          state_desc: GRANT
+        - class: 0
+          class_desc: DATABASE
+          major_id: 0
+          minor_id: 0
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          type: CRFN
+          permission_name: CREATE FUNCTION
+          state: G
+          state_desc: GRANT
+        - class: 0
+          class_desc: DATABASE
+          major_id: 0
+          minor_id: 0
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          type: CRPR
+          permission_name: CREATE PROCEDURE
+          state: G
+          state_desc: GRANT
+        - class: 0
+          class_desc: DATABASE
+          major_id: 0
+          minor_id: 0
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          type: CRRU
+          permission_name: CREATE RULE
+          state: G
+          state_desc: GRANT
+        - class: 0
+          class_desc: DATABASE
+          major_id: 0
+          minor_id: 0
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          type: CRTB
+          permission_name: CREATE TABLE
+          state: G
+          state_desc: GRANT
+        - class: 0
+          class_desc: DATABASE
+          major_id: 0
+          minor_id: 0
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          type: CRVW
+          permission_name: CREATE VIEW
+          state: G
+          state_desc: GRANT
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+  description: The original required command succeeds and exposes its actual eight SQL Server permission rows; a real rollback
+    bounds fixture state.
+- name: Native administrator grants actual database ALL PUBLIC declarations through PRIVILEGES spelling
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: GRANT ALL PRIVILEGES TO public
+      expect:
+        affected_rows: 0
+    - connection: owner
+      sql: SELECT class,class_desc,major_id,minor_id,grantee_principal_id,grantor_principal_id,[type],permission_name,state,state_desc
+        FROM sys.database_permissions WHERE class=0 AND grantee_principal_id=0 ORDER BY permission_name
+      expect:
+        rows: 8
+        data:
+        - class: 0
+          class_desc: DATABASE
+          major_id: 0
+          minor_id: 0
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          type: BADB
+          permission_name: BACKUP DATABASE
+          state: G
+          state_desc: GRANT
+        - class: 0
+          class_desc: DATABASE
+          major_id: 0
+          minor_id: 0
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          type: BALO
+          permission_name: BACKUP LOG
+          state: G
+          state_desc: GRANT
+        - class: 0
+          class_desc: DATABASE
+          major_id: 0
+          minor_id: 0
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          type: CRDF
+          permission_name: CREATE DEFAULT
+          state: G
+          state_desc: GRANT
+        - class: 0
+          class_desc: DATABASE
+          major_id: 0
+          minor_id: 0
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          type: CRFN
+          permission_name: CREATE FUNCTION
+          state: G
+          state_desc: GRANT
+        - class: 0
+          class_desc: DATABASE
+          major_id: 0
+          minor_id: 0
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          type: CRPR
+          permission_name: CREATE PROCEDURE
+          state: G
+          state_desc: GRANT
+        - class: 0
+          class_desc: DATABASE
+          major_id: 0
+          minor_id: 0
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          type: CRRU
+          permission_name: CREATE RULE
+          state: G
+          state_desc: GRANT
+        - class: 0
+          class_desc: DATABASE
+          major_id: 0
+          minor_id: 0
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          type: CRTB
+          permission_name: CREATE TABLE
+          state: G
+          state_desc: GRANT
+        - class: 0
+          class_desc: DATABASE
+          major_id: 0
+          minor_id: 0
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          type: CRVW
+          permission_name: CREATE VIEW
+          state: G
+          state_desc: GRANT
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+  description: The original required command succeeds and exposes its actual eight SQL Server permission rows; a real rollback
+    bounds fixture state.
 - name: Security request is explicitly unsupported (original 3, request 1)
   sql: GRANT ALL TO permission_probe_outsider
   expect:
@@ -80,11 +262,11 @@ test_cases:
   sql: GRANT ALL TO
   expect:
     error: true
-- name: Security request is explicitly unsupported (original 14, request 1)
+- name: An object grant refuses a missing target
   sql: GRANT ALL ON dbo.probe TO public
   expect:
     error: true
-    contains: not supported
+    contains: target is missing
 - name: Security request is explicitly unsupported (original 15, request 1)
   sql: EXEC sp_changedbowner N'root'
   expect:
@@ -116,21 +298,110 @@ test_cases:
     data:
     - username: permission_probe_member
 - name: Permission diagnostics validate the actual current database
-  scm: "(begin\n  (define s (newsession)) (s \"username\" \"root\") (s \"schema\" \"permission_probe_missing_database\"\
-    )\n  (define check (lambda (text) (try\n    (lambda () (begin (tsql_execute_request \"permission_probe_missing_database\"\
-    \ text s nil 0 (lambda (_row) true) (lambda fields true)) false))\n    (lambda (failure) (regexp_test\
-    \ (concat failure) \"database does not exist\")))))\n  (and (check \"GRANT ALL TO public\") (check\
-    \ \"EXEC sp_changedbowner N'root'\")))"
+  scm: "(begin\n  (define s (newsession)) (s \"username\" \"root\") (s \"schema\" \"permission_probe_missing_database\")\n\
+    \  (define check (lambda (text) (try\n    (lambda () (begin (tsql_execute_request \"permission_probe_missing_database\"\
+    \ text s nil 0 (lambda (_row) true) (lambda fields true)) false))\n    (lambda (failure) (regexp_test (concat failure)\
+    \ \"database does not exist\")))))\n  (and (check \"GRANT ALL TO public\") (check \"EXEC sp_changedbowner N'root'\")))"
   expect:
     result: true
-- name: TDS reports ownership and grant errors without success status
+- name: TDS exposes a real PUBLIC grant and an explicit unsupported owner command
   tds:
     statements:
-    - sql: GRANT ALL TO [PUBLIC]
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: GRANT ALL TO [PUBLIC]
       expect:
-        error: true
-        contains: not supported
+        affected_rows: 0
+    - connection: owner
+      sql: SELECT class,class_desc,major_id,minor_id,grantee_principal_id,grantor_principal_id,[type],permission_name,state,state_desc
+        FROM sys.database_permissions WHERE class=0 AND grantee_principal_id=0 ORDER BY permission_name
+      expect:
+        rows: 8
+        data:
+        - class: 0
+          class_desc: DATABASE
+          major_id: 0
+          minor_id: 0
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          type: BADB
+          permission_name: BACKUP DATABASE
+          state: G
+          state_desc: GRANT
+        - class: 0
+          class_desc: DATABASE
+          major_id: 0
+          minor_id: 0
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          type: BALO
+          permission_name: BACKUP LOG
+          state: G
+          state_desc: GRANT
+        - class: 0
+          class_desc: DATABASE
+          major_id: 0
+          minor_id: 0
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          type: CRDF
+          permission_name: CREATE DEFAULT
+          state: G
+          state_desc: GRANT
+        - class: 0
+          class_desc: DATABASE
+          major_id: 0
+          minor_id: 0
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          type: CRFN
+          permission_name: CREATE FUNCTION
+          state: G
+          state_desc: GRANT
+        - class: 0
+          class_desc: DATABASE
+          major_id: 0
+          minor_id: 0
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          type: CRPR
+          permission_name: CREATE PROCEDURE
+          state: G
+          state_desc: GRANT
+        - class: 0
+          class_desc: DATABASE
+          major_id: 0
+          minor_id: 0
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          type: CRRU
+          permission_name: CREATE RULE
+          state: G
+          state_desc: GRANT
+        - class: 0
+          class_desc: DATABASE
+          major_id: 0
+          minor_id: 0
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          type: CRTB
+          permission_name: CREATE TABLE
+          state: G
+          state_desc: GRANT
+        - class: 0
+          class_desc: DATABASE
+          major_id: 0
+          minor_id: 0
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          type: CRVW
+          permission_name: CREATE VIEW
+          state: G
+          state_desc: GRANT
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
     - sql: EXEC sp_changedbowner N'root'
       expect:
         error: true
-        contains: not supported
+        contains: [not supported]

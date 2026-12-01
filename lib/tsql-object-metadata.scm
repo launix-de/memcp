@@ -4,39 +4,8 @@ SPDX-License-Identifier: GPL-3.0-or-later */
 /* Numeric compatibility identifiers belong to this frontend. Native tables
 keep their durable incarnation keys; virtual/declaration slots have separate
 lossless namespaces in this same registry, never hash-derived integer IDs. */
-(define tsql_initialize_object_ids (lambda () (begin
-	(eval (parse_sql "system" "CREATE TABLE IF NOT EXISTS tsql_object_ids (id INT NOT NULL AUTO_INCREMENT PRIMARY KEY, database VARCHAR(255) COLLATE utf8mb4_bin NOT NULL, incarnation VARCHAR(80) COLLATE utf8mb4_bin NOT NULL, UNIQUE KEY object_identity(database,incarnation)) ENGINE=SAFE AUTO_INCREMENT=10000" nil))
-	/* Composite declaration slots must remain lossless. Widen only the known
-	legacy bound, keeping type, collation, values and unique-key ownership. The
-	native expected-declaration owner also revalidates concurrent initialization. */
-	(define registry (table "system" false "tsql_object_ids" false nil))
-	(define column (show registry "column" "incarnation" true))
-	(if (and (equal? (column "RawType") "VARCHAR")
-		(equal? (column "Null") false) (equal? (column "Collation") "utf8mb4_bin")) true
-		(error "unsupported object registry key declaration"))
-	(define dimensions (coalesceNil (column "Dimensions") '()))
-	(if (empty_list? dimensions) true
-		(equal? dimensions '(80))
-		(migratealtercolumn registry "incarnation"
-			(list "VARCHAR" '() false "utf8mb4_bin")
-			(list "VARCHAR" '(80) false "utf8mb4_bin"))
-		(error "unsupported object registry key width")))))
-(define tsql_object_registry_id (close_procedure ((lambda (access)
-	(lambda (database incarnation) (begin
-		(define ids (table "system" false "tsql_object_ids" false nil))
-		(define lookup (lambda () (scan_lookup nil ids access (list database incarnation))))
-		(define existing (lookup))
-		(if existing (if (and (> existing 0) (<= existing 2147483647)) existing
-			(error "object identity exceeds T-SQL INT domain")) (begin
-				(insert ids '("database" "incarnation") (list (list database incarnation)) '() (lambda () true))
-				(define id (lookup))
-				(if (and id (> id 0) (<= id 2147483647)) id (error "object identity exceeds T-SQL INT domain")))))))
-	(list (compiled_scan_access_header 2 "value" 1 -1)
-		/* Lead with the selective identity. The database discriminator remains
-		a required equality bound, while its skewed compressed column no longer
-		drives every bisection step. Parameter slots keep their original order. */
-		(scan_boundary "equal" "incarnation" 1 1 true true "" false)
-		(scan_boundary "equal" "database" 0 0 true true "" false) "id"))))
+
+(define tsql_object_registry_id sql_object_registry_id)
 /* SQL source kinds are frontend declaration facts shared by execution and
 catalog reflection. Import this classifier before closing metadata helpers. */
 (define tsql_source_module_kind_factory (close_procedure (lambda (profile)
@@ -49,10 +18,53 @@ catalog reflection. Import this classifier before closing metadata helpers. */
 (define tsql_source_module_kind (close_procedure (tsql_source_module_kind_factory tsql_source_language_profile)))
 
 
-(define tsql_catalog_module_id_factory (close_procedure (lambda (registry)
-	(lambda (database name kind)
-		(registry database (json_encode (list "source" kind name)))))))
-(define tsql_catalog_module_id (close_procedure (tsql_catalog_module_id_factory tsql_object_registry_id)))
+(define tsql_declaration_identity_key sql_definition_slot_key)
+
+(define tsql_catalog_declaration_id sql_definition_display_id)
+
+(define tsql_adopt_view_definition_identity sql_adopt_view_definition_identity)
+
+(define tsql_module_definition_binding (lambda (tx database name) (begin
+	(schema_read tx database)
+	(source_definition tx database (toLower name)))))
+
+(define tsql_publish_module_definition (lambda (tx database name language source parameters replace must_exist binding) (begin
+	(define existing (cadr binding))
+	(define kind (tsql_source_module_kind language))
+	(if kind true (error "object is not a supported T-SQL module"))
+	(define before_identity (if existing (tsql_module_parameter_identity (existing "parameters")) nil))
+	(define before_reference (if existing (tsql_module_parameter_display_reference (existing "parameters")) nil))
+	(sql_checked_display_reference kind before_identity before_reference)
+	(define identity (if (nil? before_identity) (uuid_v4) before_identity))
+	(define reference (if before_identity before_reference
+		(sql_capture_definition_display database kind identity (if existing (existing "name") nil))))
+	(createprocedure database (toLower name) language source
+		(tsql_module_parameters_with_identity parameters identity reference) replace tx must_exist (car binding)))))
+
+(define tsql_adopt_module_definition_identity (lambda (tx database name binding) (begin
+	(define existing (cadr binding))
+	(if (nil? existing) nil
+		(begin
+			(define declaration (tsql_module_definition_identity existing))
+			(if declaration true (error "object is not a supported T-SQL module"))
+			(if (nth declaration 1) declaration (begin
+				(tsql_publish_module_definition tx database (existing "name") (existing "language")
+					(existing "source") (tsql_module_parameters (existing "parameters")) true true binding)
+				(tsql_module_definition_identity (tsql_catalog_module_definition database name tx)))))))))
+
+(define tsql_catalog_module_id_factory (close_procedure (lambda (display_id)
+	(lambda (database name kind parameters)
+		(display_id database kind (tsql_module_parameter_identity parameters) name
+			(tsql_module_parameter_display_reference parameters))))))
+(define tsql_catalog_module_id (close_procedure (tsql_catalog_module_id_factory tsql_catalog_declaration_id)))
+(define tsql_module_definition_identity (lambda (definition)
+	(if (nil? definition) nil (begin
+		(define kind (tsql_source_module_kind (definition "language")))
+		(if kind (begin
+			(define identity (tsql_module_parameter_identity (definition "parameters")))
+			(list kind identity (definition "name")
+				(sql_checked_display_reference kind identity (tsql_module_parameter_display_reference (definition "parameters"))))) nil)))))
+
 (define tsql_catalog_module_definition (lambda (database name tx)
 	(find (showprocedures database (toLower name) tx) (lambda (_definition) true) nil)))
 
@@ -78,7 +90,9 @@ The shared registry keeps them disjoint from native UUIDs and virtual catalogs. 
 (define tsql_catalog_relation_id_factory (close_procedure (lambda (native_id registry visible)
 	(lambda (database name kind actor tx)
 		(if (visible actor database true)
-			(if (equal? kind "VIEW") (registry database (json_encode (list "view" name)))
+			(if (equal? kind "VIEW") (begin
+				(define declaration (sql_view_definition_identity tx database name))
+				(if declaration (tsql_catalog_declaration_id database "VIEW" (nth declaration 1) (nth declaration 2) (nth declaration 3)) nil))
 				(native_id database name actor tx)) nil)))))
 (define tsql_catalog_relation_id (close_procedure (tsql_catalog_relation_id_factory tsql_native_object_id tsql_object_registry_id tsql_metadata_visible?)))
 (define tsql_catalog_constraint_id_factory (close_procedure (lambda (relation registry visible)
@@ -161,7 +175,7 @@ and delimiter boundaries using plain strings, including doubled quote escapes. *
 			(if (or (and (equal? (car names) "") (not omitted_leading)) (equal? (nth names 2) "")) (error "invalid object address")
 				(list (if omitted_leading nil (car names)) (if (equal? (cadr names) "") "dbo" (cadr names)) (nth names 2)))))))
 	sql_private_relation?)))
-(define tsql_object_id_value (close_procedure ((lambda (captured_parse_name captured_qualifier captured_visible captured_native_id captured_view_name captured_registry captured_catalogs captured_module_definition captured_module_kind captured_module_id captured_legacy_name? captured_system_procedure captured_relation captured_profile)
+(define tsql_object_id_value (close_procedure ((lambda (captured_parse_name captured_qualifier captured_visible captured_native_id captured_view_name captured_registry captured_catalogs captured_module_definition captured_module_kind captured_module_id captured_legacy_name? captured_system_procedure captured_relation captured_profile captured_view_identity)
 	(lambda (context name kind actor tx options)
 		(begin
 			(define parse_name captured_parse_name)
@@ -174,7 +188,7 @@ and delimiter boundaries using plain strings, including doubled quote escapes. *
 			(define catalogs captured_catalogs)
 			(define module_definition captured_module_definition)
 			(define module_kind (captured_module_kind captured_profile))
-			(define module_id (captured_module_id registry))
+			(define module_id (captured_module_id tsql_catalog_declaration_id))
 			(define legacy_name? captured_legacy_name?)
 			(define system_procedure captured_system_procedure)
 			(if (nil? name) nil (begin
@@ -203,9 +217,12 @@ and delimiter boundaries using plain strings, including doubled quote escapes. *
 							(define builtin (system_procedure object))
 							(if (and native (or (nil? kind) (equal?? kind "U"))) native
 								(and (not (nil? view)) (or (nil? kind) (equal?? kind "V")))
-								(registry database (json_encode (list "view" view)))
+								(begin
+									(define declaration (captured_view_identity tx database view))
+									(if declaration (tsql_catalog_declaration_id database "VIEW" (nth declaration 1)
+										(nth declaration 2) (nth declaration 3)) nil))
 								(and (not (nil? declared_kind)) (or (nil? kind) (equal?? kind declared_kind)))
-								(module_id database (module "name") declared_kind)
+								(module_id database (module "name") declared_kind (module "parameters"))
 								(and (or (nil? kind) (equal?? kind "V")) (legacy_name? object))
 								(registry database (concat "catalog:sys." (toLower object)))
 								(if builtin (or (nil? kind) (equal?? kind (cadr builtin))) false)
@@ -214,7 +231,7 @@ and delimiter boundaries using plain strings, including doubled quote escapes. *
 	tsql_object_name_parts tsql_qualifier_database tsql_metadata_visible? tsql_native_object_id_factory
 	tsql_view_name tsql_object_registry_id tsql_virtual_catalog_names tsql_catalog_module_definition
 	tsql_source_module_kind_factory tsql_catalog_module_id_factory tsql_legacy_catalog_name? tsql_system_procedure_declaration
-	tsql_native_relation_handle tsql_source_language_profile)))
+	tsql_native_relation_handle tsql_source_language_profile sql_view_definition_identity)))
 
 /* SQL conversions and result contracts are selected once by the expression
 compiler. Runtime lookup receives only plain names, authority and native tx. */
@@ -500,9 +517,10 @@ compatibility IDs; no SHOW enumeration or invocation-sized row list is built. */
 		(tsql_catalog_native_visible database table_schema table_name) tsql_catalog_object_columns))
 	(define view_schema (col "v" "database"))
 	(define view_name (col "v" "name"))
-	(define views (tsql_catalog_native_query database (list (sql_catalog_backing_source (list "v" "system" "views" false nil nil) (list "database" "name")))
+	(define views (tsql_catalog_native_query database (list (sql_catalog_backing_source (list "v" "system" "views" false nil nil) (list "database" "name" "definition_id" "display_allocator" "display_database" "display_key")))
 		(tsql_catalog_native_object_fields view_name "V" "VIEW"
-			(tsql_catalog_native_identity view_schema (list 'json_encode (list 'list "view" view_name))) 0 view_schema)
+			(list tsql_catalog_declaration_id view_schema "VIEW" (col "v" "definition_id") view_name
+				(list sql_view_display_reference (col "v" "display_allocator") (col "v" "display_database") (col "v" "display_key"))) 0 view_schema)
 		(tsql_catalog_native_visible database view_schema view_name) tsql_catalog_object_columns))
 	(define module_schema (col "p" "schema_name"))
 	(define module_name (col "p" "name"))
@@ -512,7 +530,10 @@ compatibility IDs; no SHOW enumeration or invocation-sized row list is built. */
 			(list 'if (list 'equal? module_kind "P") "SQL_STORED_PROCEDURE"
 				(list 'equal? module_kind "TF") "SQL_TABLE_VALUED_FUNCTION"
 				(list 'equal? module_kind "IF") "SQL_INLINE_TABLE_VALUED_FUNCTION" "SQL_SCALAR_FUNCTION")
-			(tsql_catalog_native_identity module_schema (list 'json_encode (list 'list "source" module_kind module_name))) 0 module_schema)
+			(list 'if (list 'nil? module_kind) nil
+				(list tsql_catalog_declaration_id module_schema module_kind
+					(list tsql_module_catalog_parameter_identity (col "p" "parameters")) module_name
+					(list tsql_module_catalog_parameter_display_reference (col "p" "parameters")))) 0 module_schema)
 		(list 'and (tsql_catalog_native_visible database module_schema module_name) (list 'not (list 'nil? module_kind))) tsql_catalog_object_columns))
 	(define declarations (map '("key_constraints" "foreign_keys" "check_constraints" "defaults" "triggers")
 		(lambda (family) (begin
@@ -1049,6 +1070,85 @@ SIDs contain only the native random account UUID, never credential material. */
 /* These domains contain only finite catalog declarations. Runtime account
 fields remain typed projections over a normal native literal-row source; no
 relational SQL results are collected in Scheme or frozen into declarations. */
+(define tsql_permission_objects_query (lambda (database) (begin
+	(define col tsql_catalog_native_col)
+	(define columns (list (list "object_kind" "NVARCHAR" '(8) false)
+		(list "object_identity" "NVARCHAR" '(36) false) (list "object_id" "INT" '() false)))
+	(define fields (lambda (kind identity major)
+		(list "object_kind" kind "object_identity" identity "object_id" major)))
+	(define schema (col "t" "schema_name"))
+	(define identity (col "t" "runtime_identity"))
+	(define native (tsql_catalog_native_query database (list (tsql_catalog_native_source "t" "tables"))
+		(fields "TABLE" identity (list 'if (list 'nil? identity) nil
+			(tsql_catalog_native_identity schema identity)))
+		(list 'and (tsql_catalog_native_visible database schema (col "t" "visible_name"))
+			(list 'not (list 'nil? identity)) (list 'not (list 'equal? identity ""))) columns))
+	(define view_schema (col "v" "database"))
+	(define view_name (col "v" "name"))
+	(define view_id (list sql_definition_id (col "v" "definition_id")))
+	(define view_reference (list sql_view_display_reference
+		(col "v" "display_allocator") (col "v" "display_database") (col "v" "display_key")))
+	(define views (tsql_catalog_native_query database
+		(list (sql_catalog_backing_source (list "v" "system" "views" false nil nil)
+			'("database" "name" "definition_id" "display_allocator" "display_database" "display_key")))
+		(fields "VIEW" view_id (list 'if (list 'nil? view_id) nil
+			(list tsql_catalog_declaration_id view_schema "VIEW" view_id view_name view_reference)))
+		(list 'and (tsql_catalog_native_visible database view_schema view_name)
+			(list 'not (list 'nil? view_id))) columns))
+	(define module_schema (col "p" "schema_name"))
+	(define module_name (col "p" "name"))
+	(define module_kind (list tsql_source_module_kind (col "p" "language")))
+	(define module_id (list 'if (list 'nil? module_kind) nil
+		(list tsql_module_catalog_parameter_identity (col "p" "parameters"))))
+	(define module_reference (list 'if (list 'nil? module_kind) nil
+		(list tsql_module_catalog_parameter_display_reference (col "p" "parameters"))))
+	(define modules (tsql_catalog_native_query database
+		(list (tsql_catalog_native_source "p" "procedures"))
+		(fields module_kind module_id
+			(list 'if (list 'nil? module_kind) nil (list 'nil? module_id) nil
+				(list tsql_catalog_declaration_id module_schema module_kind module_id module_name module_reference)))
+		(list 'and (tsql_catalog_native_visible database module_schema module_name)
+			(list 'not (list 'nil? module_kind)) (list 'not (list 'nil? module_id))) columns))
+	(make_union_block 'all (list native views modules) nil nil nil '()))))
+
+(define tsql_public_permissions_query (lambda (database) (begin
+	/* Bind the namespace epoch through the actual native catalog input. A
+	cold metadata consumer must not ask the pure O(1) identity getter to load
+	its database; ordinary catalog authority and generation pins own this row. */
+	(define col tsql_catalog_native_col)
+	(define epoch (col "permission_database" "incarnation"))
+	(define namespace (lambda () (tsql_catalog_native_source "permission_database" "databases")))
+	(define declarations '("database_name" "database_identity" "object_kind" "object_identity"
+		"permission_name" "grantee_principal_id" "grantor_principal_id"))
+	(define backing (lambda ()
+		(sql_catalog_backing_source (list "g" "system" "sql_permission_declarations" false nil nil) declarations)))
+	(define common (list 'and
+		(list 'equal? (col "permission_database" "schema_name") database)
+		(list 'not (list 'nil? epoch)) (list 'not (list 'equal? epoch ""))
+		(list 'equal? (col "g" "database_identity") epoch)
+		(list 'equal? (col "g" "grantee_principal_id") 0)
+		(list 'equal? (col "g" "grantor_principal_id") 1)
+		(list tsql_metadata_visible? (tsql_actor_formula) database false)))
+	(define values (lambda (object)
+		(list (if object 1 0) (if object "OBJECT_OR_COLUMN" "DATABASE")
+			(if object (col "o" "object_id") 0) 0
+			(col "g" "grantee_principal_id") (col "g" "grantor_principal_id")
+			(list sql_public_permission_type (col "g" "permission_name"))
+			(col "g" "permission_name") "G" "GRANT")))
+	(define database_rows (make_query_block database (list (namespace) (backing))
+		(tsql_catalog_typed_fields tsql_permission_catalog_columns (values false))
+		(list 'and common (list 'equal? (col "g" "object_kind") "DATABASE")
+			(list 'equal? (col "g" "object_identity") epoch))
+		nil nil nil nil nil '() '() (list (list 'fresh_invocation true))))
+	(define object_rows (make_query_block database
+		(list (namespace) (backing) (list "o" database (tsql_permission_objects_query database) false
+			(list 'and (list 'equal? (col "g" "object_kind") (col "o" "object_kind"))
+				(list 'equal? (col "g" "object_identity") (col "o" "object_identity"))) nil))
+		(tsql_catalog_typed_fields tsql_permission_catalog_columns (values true))
+		(list 'and common (list 'not (list 'equal? (col "g" "object_kind") "DATABASE")))
+		nil nil nil nil nil '() '() (list (list 'fresh_invocation true))))
+	(make_union_block 'all (list database_rows object_rows) nil nil nil '()))))
+
 (define tsql_security_catalog_query (lambda (database kind) (begin
 	(define actor (tsql_actor_formula))
 	(define field (lambda (name) (list tsql_catalog_actor_field database actor name)))
@@ -1084,11 +1184,14 @@ relational SQL results are collected in Scheme or frozen into declarations. */
 			(column name))))))
 	(define condition (combine_where (list tsql_metadata_visible? actor database false)
 		(if principal (list 'or (list 'not account) (list 'not (field "admin"))) true)))
-	(make_query_block database
+	(define native_projection (make_query_block database
 		(list (list alias database (list 'literal-rows (append (map columns car) "__subject") rows) false nil nil))
 		(tsql_catalog_typed_fields columns values) condition nil nil nil nil nil '() '()
 		/* Native authority may change with identical SQL/session arguments. */
-		(list (list 'fresh_invocation true))))))
+		(list (list 'fresh_invocation true))))
+	(if permissions
+		(make_union_block 'all (list native_projection (tsql_public_permissions_query database))
+			nil nil nil '()) native_projection))))
 /* sys.objects describes user objects. OBJECT_ID also recognizes these
 immutable virtual catalog declarations, so name lookup includes their current
 declared identities without changing the public user-object relation. */
@@ -1317,12 +1420,14 @@ SQL Server 2022 reference: https://dbfiddle.uk/ZelE9QQJ */
 	(define alias (binding_fresh_alias (binding_collect_string_catalog arguments '()) "__tsql_permissions_object"))
 	(define column (lambda (name) (list 'get_column alias false name false)))
 	(if (empty_list? arguments)
-		(list 'inner_select (make_query_block database
-			(list (list alias database (tsql_security_catalog_query database "database_permissions") false nil nil))
+		/* Native CONTROL supplies the complete existing statement mask.
+		Do not enumerate explicit grants just to rediscover this independent
+		positive capability or acquire a new catalog owner for a scalar probe. */
+		(list 'inner_select (make_query_block database '()
 			(list "value" (list 'sql_type_expr
 				(list tsql_permissions_statements database (tsql_actor_formula)) "INT" nil))
-			(list 'equal? (column "permission_name") "CONTROL")
-			nil nil nil nil nil '() '() '()))
+			(list tsql_metadata_visible? (tsql_actor_formula) database false)
+			nil nil nil nil nil '() '() (list (list 'fresh_invocation true))))
 		(equal? (count arguments) 2) (begin
 			/* Column metadata itself owns both object identity and column
 			existence. Joining it back to every object-catalog UNION branch
@@ -1358,7 +1463,8 @@ common final-code publisher owns sharing across every SQL frontend and scalar
 compiler; logical metadata expressions continue to carry real callables. */
 (register_queryplan_callables (list tsql_catalog_native_column tsql_catalog_native_length tsql_catalog_native_rowguid tsql_catalog_native_selected? tsql_actor_value tsql_object_id_value
 	tsql_native_object_id tsql_metadata_visible? tsql_object_registry_id
-	tsql_catalog_relation_id tsql_catalog_constraint_id tsql_catalog_module_id
+	tsql_catalog_relation_id tsql_catalog_constraint_id tsql_catalog_module_id tsql_catalog_declaration_id
+	tsql_module_catalog_parameter_identity tsql_module_catalog_parameter_display_reference sql_view_display_reference
 	tsql_source_module_kind tsql_source_language_profile tsql_catalog_default_definition
 	tsql_catalog_default_field tsql_catalog_default_comment tsql_catalog_address_field tsql_catalog_address_selection
 	tsql_catalog_actor_field tsql_object_property_value tsql_permissions_statements

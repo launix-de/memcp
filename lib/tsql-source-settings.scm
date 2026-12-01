@@ -4,6 +4,50 @@ SPDX-License-Identifier: GPL-3.0-or-later */
 language profiles; the normalized expression records preserve their own mode. */
 /* Execute-time state is read by expression plans, never captured in source tags.
 https://learn.microsoft.com/sql/t-sql/statements/set-ansi-warnings-transact-sql */
+(import "sql-definition-identity.scm")
+
+(define tsql_module_declaration? (lambda (parameters)
+	(if (list? parameters)
+		(if (empty_list? parameters) false (equal? (car parameters) "__tsql_object_declaration")
+			(begin
+				(if (and (equal? (count parameters) 8) (expression_equal? (cadr parameters) "2")
+					(expression_equal? (nth parameters 2) "definition_id") (expression_equal? (nth parameters 4) "display_reference")
+					(expression_equal? (nth parameters 6) "parameters")) true
+					(error "unsupported or malformed SQL object declaration envelope"))
+				(if (nil? (sql_definition_id (nth parameters 3))) (error "SQL object declaration requires its identity") true)
+				(define reference (nth parameters 5))
+				(if (list? reference) true (error "incomplete SQL source display reference"))
+				(if (and (equal? (count reference) 3) (string? (nth reference 1)) (string? (nth reference 2))) true
+					(error "incomplete SQL source display reference"))
+				(sql_display_allocator_id (car reference)) true) false) false)))
+
+(define tsql_module_parameters (close_procedure ((lambda (envelope?)
+	(lambda (parameters) (if (envelope? parameters) (nth parameters 7) parameters))) tsql_module_declaration?)))
+
+(define tsql_module_parameter_identity (close_procedure ((lambda (envelope? identity)
+	(lambda (parameters) (if (envelope? parameters) (identity (nth parameters 3)) nil)))
+	tsql_module_declaration? sql_definition_id)))
+
+(define tsql_module_catalog_parameter_identity (close_procedure ((lambda (identity)
+	(lambda (wire) (if (nil? wire) nil
+		(if (string? wire) (identity (json_decode wire)) (error "native module parameters require JSON text"))))) tsql_module_parameter_identity)))
+
+(define tsql_module_parameters_with_identity (lambda (parameters identity reference) (begin
+	(define identity (sql_definition_id identity))
+	(if identity true (error "a definition writer must supply its identity"))
+	(define declaration (list "__tsql_object_declaration" "2" "definition_id" identity "display_reference" reference
+		"parameters" (tsql_module_parameters parameters)))
+	(tsql_module_declaration? declaration)
+	declaration)))
+
+(define tsql_module_parameter_display_reference (close_procedure ((lambda (envelope?)
+	(lambda (parameters) (if (envelope? parameters) (nth parameters 5) nil))) tsql_module_declaration?)))
+
+(define tsql_module_catalog_parameter_display_reference (close_procedure ((lambda (reference)
+	(lambda (wire) (if (nil? wire) nil
+		(if (string? wire) (reference (json_decode wire)) (error "native module parameters require JSON text")))))
+	tsql_module_parameter_display_reference)))
+
 (define tsql_ansi_warnings (lambda (session) (coalesceNil (session "__tsql_ansi_warnings") true)))
 (define tsql_ansi_warnings_formula (lambda ()
 	(list 'coalesceNil (list 'session "__tsql_ansi_warnings") true)))
@@ -90,5 +134,8 @@ retain ANSI_NULLS ON when reloaded. No invocation session enters the catalog. */
 	(map tsql_source_profiles (lambda (profile)
 		(register (concat base (car profile))
 			(close_procedure ((lambda (compiler quoted ansi)
-				(lambda (source context) (compiler source (set_assoc context "__tsql_ansi_nulls" ansi) quoted)))
+				(lambda (source context) (compiler source
+					(set_assoc (if (tsql_module_declaration? (context "parameters"))
+						(set_assoc context "parameters" (tsql_module_parameters (context "parameters"))) context)
+						"__tsql_ansi_nulls" ansi) quoted)))
 				compiler (cadr profile) (nth profile 2))))))))

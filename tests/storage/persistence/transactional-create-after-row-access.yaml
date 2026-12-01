@@ -50,6 +50,8 @@ test_cases:
     - connection: owner
       sql: UPDATE setup_progress SET value=8 WHERE id=432
     - connection: owner
+      sql: GRANT INSERT ON late_created_values TO public
+    - connection: owner
       sql: UPDATE setup_progress SET value=9 WHERE id=432
     - connection: owner
       sql: COMMIT TRANSACTION
@@ -72,28 +74,17 @@ test_cases:
         rows: 1
         data:
         - value: 10
-  description: DDL/row owner sequence excludes an unsupported security request; it is checked separately below, not treated
-    as an unchanged successful batch.
-- name: Unsupported GRANT is separate from the XACT_ABORT ON DDL sequence
-  tds:
-    statements:
-    - sql: GRANT INSERT ON late_created_values TO public
-      expect:
-        error: true
-        contains: not supported
-    - connection: observer
-      sql: SELECT COUNT(*) AS rows_created,COUNT(row_guid) AS generated FROM late_created_values
-      expect:
-        rows: 1
-        data:
-        - rows_created: 5
-          generated: 5
-    - connection: observer
-      sql: SELECT value FROM setup_progress WHERE id=432
-      expect:
-        rows: 1
-        data:
-        - value: 10
+- name: The committed original installation includes its real PUBLIC INSERT declaration
+  sql: SELECT OBJECT_NAME(major_id) AS object_name,permission_name,grantee_principal_id,grantor_principal_id,state_desc FROM
+    sys.database_permissions WHERE major_id=OBJECT_ID(N'late_created_values') AND grantee_principal_id=0 ORDER BY permission_name
+  expect:
+    rows: 1
+    data:
+    - object_name: late_created_values
+      permission_name: INSERT
+      grantee_principal_id: 0
+      grantor_principal_id: 1
+      state_desc: GRANT
   critical: true
   max_time: 5
 - name: Earlier row changes and private declarations roll back together
@@ -210,97 +201,63 @@ test_cases:
         data:
         - value: 41
 - name: A failed first constructor retires only its empty phase before original DML commits
-  scm: |-
-    (begin
-      (define owner (newsession)) (owner "username" "root") (tx_begin_acid owner)
-      (define tx (owner "__memcp_tx"))
-      (define progress (table "memcp-tests" false "native_create_progress" false tx))
-
-      (insert progress '("id" "value") (list (list 2 20)) '() nil false nil tx)
-      (define denied (try (lambda () (begin
-        (createtable "memcp-tests" "native_create_failed"
-          (list (list "column" "id" "INT" (list) (list)) (list "column" "id" "INT" (list) (list)))
-          '("engine" "safe") false tx) false))
-        (lambda (failure) (strlike (concat failure) "%already exists%"))))
-      (insert progress '("id" "value") (list (list 3 30)) '() nil false nil tx)
-      (tx_commit owner)
-      (and denied (nil? (table "memcp-tests" false "native_create_failed" false nil))
-        (equal? (scan nil progress '() '() '() (lambda () true) '("value") (lambda (acc value) (+ acc value)) 0 +) 60)))
+  scm: "(begin\n  (define owner (newsession)) (owner \"username\" \"root\") (tx_begin_acid owner)\n  (define tx (owner \"\
+    __memcp_tx\"))\n  (define progress (table \"memcp-tests\" false \"native_create_progress\" false tx))\n\n  (insert progress\
+    \ '(\"id\" \"value\") (list (list 2 20)) '() nil false nil tx)\n  (define denied (try (lambda () (begin\n    (createtable\
+    \ \"memcp-tests\" \"native_create_failed\"\n      (list (list \"column\" \"id\" \"INT\" (list) (list)) (list \"column\"\
+    \ \"id\" \"INT\" (list) (list)))\n      '(\"engine\" \"safe\") false tx) false))\n    (lambda (failure) (strlike (concat\
+    \ failure) \"%already exists%\"))))\n  (insert progress '(\"id\" \"value\") (list (list 3 30)) '() nil false nil tx)\n\
+    \  (tx_commit owner)\n  (and denied (nil? (table \"memcp-tests\" false \"native_create_failed\" false nil))\n    (equal?\
+    \ (scan nil progress '() '() '() (lambda () true) '(\"value\") (lambda (acc value) (+ acc value)) 0 +) 60)))"
   expect:
     result: true
 - name: The first empty native read seals only its actual pending generation
-  scm: |-
-    (begin
-      (define owner (newsession)) (owner "username" "root") (tx_begin_acid owner)
-      (define tx (owner "__memcp_tx"))
-      (define progress (table "memcp-tests" false "native_create_progress" false tx))
-
-      (insert progress '("id" "value") (list (list 4 40)) '() nil false nil tx)
-      (createtable "memcp-tests" "native_create_empty_read" (list (list "column" "id" "INT" (list) (list))) '("engine" "safe") false tx)
-      (define target (table "memcp-tests" false "native_create_empty_read" false tx))
-      (define empty_result (scan_exists tx target '() '() '() (lambda () true)))
-      (define denied (try (lambda () (begin (createkey target "key_after_read" true '("id") tx) false))
-        (lambda (failure) (strlike (concat failure) "%amendments must precede native row access%"))))
-      (tx_rollback owner)
-      (and denied (nil? (table "memcp-tests" false "native_create_empty_read" false nil))
-        (equal? (scan nil progress '() '() '("id") (lambda (id) (equal? id 4)) '() (lambda (acc) (+ acc 1)) 0 +) 0)))
+  scm: "(begin\n  (define owner (newsession)) (owner \"username\" \"root\") (tx_begin_acid owner)\n  (define tx (owner \"\
+    __memcp_tx\"))\n  (define progress (table \"memcp-tests\" false \"native_create_progress\" false tx))\n\n  (insert progress\
+    \ '(\"id\" \"value\") (list (list 4 40)) '() nil false nil tx)\n  (createtable \"memcp-tests\" \"native_create_empty_read\"\
+    \ (list (list \"column\" \"id\" \"INT\" (list) (list))) '(\"engine\" \"safe\") false tx)\n  (define target (table \"memcp-tests\"\
+    \ false \"native_create_empty_read\" false tx))\n  (define empty_result (scan_exists tx target '() '() '() (lambda ()\
+    \ true)))\n  (define denied (try (lambda () (begin (createkey target \"key_after_read\" true '(\"id\") tx) false))\n \
+    \   (lambda (failure) (strlike (concat failure) \"%amendments must precede native row access%\"))))\n  (tx_rollback owner)\n\
+    \  (and denied (nil? (table \"memcp-tests\" false \"native_create_empty_read\" false nil))\n    (equal? (scan nil progress\
+    \ '() '() '(\"id\") (lambda (id) (equal? id 4)) '() (lambda (acc) (+ acc 1)) 0 +) 0)))"
   expect:
     result: true
 - name: The first empty native order seals only its actual pending generation
-  scm: |-
-    (begin
-      (define owner (newsession)) (owner "username" "root") (tx_begin_acid owner)
-      (define tx (owner "__memcp_tx"))
-      (define progress (table "memcp-tests" false "native_create_progress" false tx))
-
-      (insert progress '("id" "value") (list (list 4 40)) '() nil false nil tx)
-      (createtable "memcp-tests" "native_create_empty_order" (list (list "column" "id" "INT" (list) (list))) '("engine" "safe") false tx)
-      (define target (table "memcp-tests" false "native_create_empty_order" false tx))
-      (define empty_result (scan_order tx target '() '() '() (lambda () true) '() '() 0 0 0 '("id") (lambda (acc id) (+ acc id)) 0 false nil '() nil))
-      (define denied (try (lambda () (begin (createkey target "key_after_read" true '("id") tx) false))
-        (lambda (failure) (strlike (concat failure) "%amendments must precede native row access%"))))
-      (tx_rollback owner)
-      (and denied (nil? (table "memcp-tests" false "native_create_empty_order" false nil))
-        (equal? (scan nil progress '() '() '("id") (lambda (id) (equal? id 4)) '() (lambda (acc) (+ acc 1)) 0 +) 0)))
+  scm: "(begin\n  (define owner (newsession)) (owner \"username\" \"root\") (tx_begin_acid owner)\n  (define tx (owner \"\
+    __memcp_tx\"))\n  (define progress (table \"memcp-tests\" false \"native_create_progress\" false tx))\n\n  (insert progress\
+    \ '(\"id\" \"value\") (list (list 4 40)) '() nil false nil tx)\n  (createtable \"memcp-tests\" \"native_create_empty_order\"\
+    \ (list (list \"column\" \"id\" \"INT\" (list) (list))) '(\"engine\" \"safe\") false tx)\n  (define target (table \"memcp-tests\"\
+    \ false \"native_create_empty_order\" false tx))\n  (define empty_result (scan_order tx target '() '() '() (lambda ()\
+    \ true) '() '() 0 0 0 '(\"id\") (lambda (acc id) (+ acc id)) 0 false nil '() nil))\n  (define denied (try (lambda () (begin\
+    \ (createkey target \"key_after_read\" true '(\"id\") tx) false))\n    (lambda (failure) (strlike (concat failure) \"\
+    %amendments must precede native row access%\"))))\n  (tx_rollback owner)\n  (and denied (nil? (table \"memcp-tests\" false\
+    \ \"native_create_empty_order\" false nil))\n    (equal? (scan nil progress '() '() '(\"id\") (lambda (id) (equal? id\
+    \ 4)) '() (lambda (acc) (+ acc 1)) 0 +) 0)))"
   expect:
     result: true
 - name: A foreign UNIQUE reservation remains enforced while same database DML continues
-  scm: |-
-    (begin
-      (define owner (newsession)) (owner "username" "root") (tx_begin_acid owner)
-      (define tx (owner "__memcp_tx"))
-      (define progress (table "memcp-tests" false "native_create_progress" false tx))
-
-      (define other (newsession)) (other "username" "root") (tx_begin_acid other)
-      (define other_tx (other "__memcp_tx"))
-      (define foreign (table "memcp-tests" false "native_create_foreign" false tx))
-      (insert progress '("id" "value") (list (list 6 60)) '() nil false nil tx)
-      (insert foreign '("id" "value") (list (list 6 60)) '() nil false nil other_tx)
-      (createtable "memcp-tests" "native_create_writer" (list (list "column" "id" "INT" (list) (list))) '("engine" "safe") false tx)
-      (define denied (try (lambda () (begin
-        (insert foreign '("id" "value") (list (list 6 61)) '() nil false nil tx) false))
-        (lambda (failure) (strlike (concat failure) "%UNIQUE reservation%"))))
-      (tx_rollback other)
-      (insert foreign '("id" "value") (list (list 7 70)) '() nil false nil tx)
-      (tx_commit owner)
-      (and denied (equal? (scan nil foreign '() '() '() (lambda () true) '("value")
-          (lambda (acc value) (+ acc value)) 0 +) 70)
-        (not (nil? (table "memcp-tests" false "native_create_writer" false nil)))))
+  scm: "(begin\n  (define owner (newsession)) (owner \"username\" \"root\") (tx_begin_acid owner)\n  (define tx (owner \"\
+    __memcp_tx\"))\n  (define progress (table \"memcp-tests\" false \"native_create_progress\" false tx))\n\n  (define other\
+    \ (newsession)) (other \"username\" \"root\") (tx_begin_acid other)\n  (define other_tx (other \"__memcp_tx\"))\n  (define\
+    \ foreign (table \"memcp-tests\" false \"native_create_foreign\" false tx))\n  (insert progress '(\"id\" \"value\") (list\
+    \ (list 6 60)) '() nil false nil tx)\n  (insert foreign '(\"id\" \"value\") (list (list 6 60)) '() nil false nil other_tx)\n\
+    \  (createtable \"memcp-tests\" \"native_create_writer\" (list (list \"column\" \"id\" \"INT\" (list) (list))) '(\"engine\"\
+    \ \"safe\") false tx)\n  (define denied (try (lambda () (begin\n    (insert foreign '(\"id\" \"value\") (list (list 6\
+    \ 61)) '() nil false nil tx) false))\n    (lambda (failure) (strlike (concat failure) \"%UNIQUE reservation%\"))))\n \
+    \ (tx_rollback other)\n  (insert foreign '(\"id\" \"value\") (list (list 7 70)) '() nil false nil tx)\n  (tx_commit owner)\n\
+    \  (and denied (equal? (scan nil foreign '() '() '() (lambda () true) '(\"value\")\n      (lambda (acc value) (+ acc value))\
+    \ 0 +) 70)\n    (not (nil? (table \"memcp-tests\" false \"native_create_writer\" false nil)))))"
   expect:
     result: true
 - name: Visible cursor stability rows cannot be converted into a private ACID schema decision
-  scm: |-
-    (begin
-      (define owner (newsession)) (owner "username" "root") (tx_begin owner)
-      (define tx (owner "__memcp_tx"))
-      (define progress (table "memcp-tests" false "native_create_progress" false tx))
-      (insert progress '("id" "value") (list (list 8 80)) '() nil false nil tx)
-      (define denied (try (lambda () (begin
-        (createtable "memcp-tests" "native_create_cs_denied" (list (list "column" "id" "INT" (list) (list))) '("engine" "safe") false tx) false))
-        (lambda (failure) (strlike (concat failure) "%must precede native row access%"))))
-      (tx_rollback owner)
-      (and denied (nil? (table "memcp-tests" false "native_create_cs_denied" false nil))
-        (equal? (scan nil progress '() '() '("id") (lambda (id) (equal? id 8)) '() (lambda (acc) (+ acc 1)) 0 +) 0)))
+  scm: "(begin\n  (define owner (newsession)) (owner \"username\" \"root\") (tx_begin owner)\n  (define tx (owner \"__memcp_tx\"\
+    ))\n  (define progress (table \"memcp-tests\" false \"native_create_progress\" false tx))\n  (insert progress '(\"id\"\
+    \ \"value\") (list (list 8 80)) '() nil false nil tx)\n  (define denied (try (lambda () (begin\n    (createtable \"memcp-tests\"\
+    \ \"native_create_cs_denied\" (list (list \"column\" \"id\" \"INT\" (list) (list))) '(\"engine\" \"safe\") false tx) false))\n\
+    \    (lambda (failure) (strlike (concat failure) \"%must precede native row access%\"))))\n  (tx_rollback owner)\n  (and\
+    \ denied (nil? (table \"memcp-tests\" false \"native_create_cs_denied\" false nil))\n    (equal? (scan nil progress '()\
+    \ '() '(\"id\") (lambda (id) (equal? id 8)) '() (lambda (acc) (+ acc 1)) 0 +) 0)))"
   expect:
     result: true
 - name: Accepted private declarations and original rows survive a hard crash
@@ -310,8 +267,7 @@ test_cases:
 - name: Restart the original mixed decision
   action: restart
 - name: Original row decision and default-generated rows recover together
-  sql: SELECT value FROM setup_progress WHERE id=432; SELECT id,value FROM late_savepoint_retry; SELECT id,value FROM
-    late_kept_values
+  sql: SELECT value FROM setup_progress WHERE id=432; SELECT id,value FROM late_savepoint_retry; SELECT id,value FROM late_kept_values
   expect:
     rows: 3
     data:
@@ -326,28 +282,21 @@ test_cases:
     rows: 0
     data: []
 - name: An unaccepted private generation keeps the original data decision uncommitted through crash
-  scm: |-
-    (begin
-      (define owner (newsession)) (owner "username" "root") (tx_begin_acid owner)
-      (define tx (owner "__memcp_tx"))
-      (define progress (table "memcp-tests" false "native_create_progress" false tx))
-
-      (insert progress '("id" "value") (list (list 99 990)) '() nil false nil tx)
-      (createtable "memcp-tests" "native_create_unaccepted" (list (list "column" "id" "INT" (list) (list))) '("engine" "safe") false tx)
-      (define target (table "memcp-tests" false "native_create_unaccepted" false tx))
-      (createkey target "PRIMARY" true '("id") tx)
-      (insert target '("id") (list (list 99)) '() nil false nil tx)
-      (if (and (nil? (table "memcp-tests" false "native_create_unaccepted" false nil))
-          (equal? (scan tx target '() '() '() (lambda () true) '("id") (lambda (acc id) (+ acc id)) 0 +) 99))
-        (begin (owner "__memcp_tx") (crash))
-        (error "unaccepted generation did not retain its actual owner")))
+  scm: "(begin\n  (define owner (newsession)) (owner \"username\" \"root\") (tx_begin_acid owner)\n  (define tx (owner \"\
+    __memcp_tx\"))\n  (define progress (table \"memcp-tests\" false \"native_create_progress\" false tx))\n\n  (insert progress\
+    \ '(\"id\" \"value\") (list (list 99 990)) '() nil false nil tx)\n  (createtable \"memcp-tests\" \"native_create_unaccepted\"\
+    \ (list (list \"column\" \"id\" \"INT\" (list) (list))) '(\"engine\" \"safe\") false tx)\n  (define target (table \"memcp-tests\"\
+    \ false \"native_create_unaccepted\" false tx))\n  (createkey target \"PRIMARY\" true '(\"id\") tx)\n  (insert target\
+    \ '(\"id\") (list (list 99)) '() nil false nil tx)\n  (if (and (nil? (table \"memcp-tests\" false \"native_create_unaccepted\"\
+    \ false nil))\n      (equal? (scan tx target '() '() '() (lambda () true) '(\"id\") (lambda (acc id) (+ acc id)) 0 +)\
+    \ 99))\n    (begin (owner \"__memcp_tx\") (crash))\n    (error \"unaccepted generation did not retain its actual owner\"\
+    )))"
   expect:
     interrupted_ok: true
 - name: Restart without accepting the abandoned mixed decision
   action: restart
 - name: Unaccepted original row and schema effects both remain absent
-  sql: SELECT id,value FROM native_create_progress ORDER BY id; SELECT OBJECT_ID(N'native_create_unaccepted',N'U')
-    AS object_id
+  sql: SELECT id,value FROM native_create_progress ORDER BY id; SELECT OBJECT_ID(N'native_create_unaccepted',N'U') AS object_id
   expect:
     rows: 5
     data:

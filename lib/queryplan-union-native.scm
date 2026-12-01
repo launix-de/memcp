@@ -220,9 +220,13 @@ this is a physical capability boundary, not a semantic freshness claim. */
 	/* Normalization may already have made the complete UNION grouping an
 	explicit stage. This terminal consumer can keep native NULL-safe group
 	identity through emission without publishing an intermediate cache. */
-	(define staged (if (and (nil? direct) (equal? (count (qb_stages block)) 1)
-		(single_source? (qb_sources block)))
-		(car (qb_stages block)) nil))
+	/* The stage directory also retains dependencies used inside the UNION
+	branches. Select this consumer's actual output producer by its source ID;
+	the complete consumer check below still owns projection and barriers. */
+	(define staged (if (and (nil? direct) (single_source? (qb_sources block))
+		(stage_output_relation? (source_relation (car (qb_sources block)))))
+		(stage_by_id (qb_stages block)
+			(stage_output_relation_id (source_relation (car (qb_sources block))))) nil))
 	(define terminal (if (and (not (nil? staged)) (group_stage? staged)
 		(union_block? (gs_input staged)) (not (scoped_relational_program_stage? staged))
 		(stage_output_relation? (source_relation (car (qb_sources block))))
