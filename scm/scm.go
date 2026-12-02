@@ -4507,7 +4507,8 @@ func init() {
 		Optimize: optimizeIf,
 	}, nil, jitEmitSpecialIf)
 	DeclareSpecialForm(&Globalenv, &Declaration{
-		Name: "and",
+		Name:       "and",
+		SyntaxKind: SyntaxConditionalOperands,
 
 		Fn: nil,
 		Type: &TypeDescriptor{Kind: "func", Description: "lazily combines conditions using SQL three-valued logic; returns false on the first false value, nil for UNKNOWN, otherwise true",
@@ -4521,7 +4522,8 @@ func init() {
 		Optimize: optimizeAnd,
 	}, specialAnd, jitEmitSpecialBoolFold(false))
 	DeclareSpecialForm(&Globalenv, &Declaration{
-		Name: "or",
+		Name:       "or",
+		SyntaxKind: SyntaxConditionalOperands,
 
 		Fn: nil,
 		Type: &TypeDescriptor{Kind: "func", Description: "lazily combines conditions using SQL three-valued logic; returns true on the first true value, nil for UNKNOWN, otherwise false",
@@ -4535,7 +4537,8 @@ func init() {
 		Optimize: optimizeOr,
 	}, specialOr, jitEmitSpecialBoolFold(true))
 	DeclareSpecialForm(&Globalenv, &Declaration{
-		Name: "coalesce",
+		Name:       "coalesce",
+		SyntaxKind: SyntaxConditionalOperands,
 
 		Fn: nil,
 		Type: &TypeDescriptor{Kind: "func", Description: "returns the first value that has a non-zero value",
@@ -4548,7 +4551,8 @@ func init() {
 		Optimize: optimizeCoalesce,
 	}, specialCoalesce, jitEmitSpecialCoalesce(false))
 	DeclareSpecialForm(&Globalenv, &Declaration{
-		Name: "coalesceNil",
+		Name:       "coalesceNil",
+		SyntaxKind: SyntaxConditionalOperands,
 
 		Fn: nil,
 		Type: &TypeDescriptor{Kind: "func", Description: "returns the first value that has a non-nil value",

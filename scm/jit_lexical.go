@@ -133,13 +133,28 @@ func (frame *jitLexicalFrame) needsRuntime(expr Scmer, sequential bool) bool {
 		}
 	}
 	switch jitSyntaxKind(items[0]) {
-	case SyntaxQuote, SyntaxOuter, SyntaxParser:
+	case SyntaxQuote, SyntaxParser:
 		return false
+	case SyntaxOuter:
+		// Explicit enclosing-scope evaluation can bypass a same-spelled
+		// local binding. Candidate names alone cannot attest its frame.
+		// Keep the compiler publication analysis unchanged.
+		return frame.strictCalls
 	case SyntaxLambda:
 		if len(items) < 3 {
 			return false
 		}
 		return frame.inspectLambda(items, "")
+	case SyntaxConditionalOperands:
+		// These declared forms evaluate only their explicit operands in this
+		// frame. Definitions remain conditional, and delayed/unknown calls
+		// in any operand still retain the complete runtime environment.
+		for _, operand := range items[1:] {
+			if frame.needsRuntime(operand, false) {
+				return true
+			}
+		}
+		return false
 	case SyntaxMatch:
 		if len(items) > 1 && frame.needsRuntime(items[1], false) {
 			return true

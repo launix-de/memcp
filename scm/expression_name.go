@@ -33,7 +33,7 @@ func initExpressionMetadata() {
 	})
 	Declare(&Globalenv, &Declaration{Name: "expression_referenced_bindings", Fn: func(a ...Scmer) Scmer {
 		return ExpressionReferencedBindings(a[0], a[1])
-	}, Type: &TypeDescriptor{Kind: "func", Description: "filters candidate lexical bindings in order; delayed syntax, unknown callees or conditional publication conservatively retain all candidates",
+	}, Type: &TypeDescriptor{Kind: "func", Description: "filters candidate lexical bindings in order; delayed syntax, explicit outer evaluation, unknown callees or conditional publication conservatively retain all candidates",
 		Params: []*TypeDescriptor{{Kind: "any", Label: "expression"}, {Kind: "list", Label: "binding_symbols"}},
 		Return: &TypeDescriptor{Kind: "list"}, Const: true,
 		JITEmit: jitEmitExpressionMetadataCall("expression_referenced_bindings"),
@@ -126,7 +126,8 @@ func expressionCallDepth(expr Scmer, heads []Scmer, limit int) int {
 // ExpressionReferencedBindings reuses the compiler's lexical owners once for
 // the candidate list, preserving candidate order and duplicate occurrences.
 // Ordinary opaque callables retain their own captures; delayed syntax,
-// unknown callees or conditional publication retain the enclosing environment.
+// explicit outer evaluation, unknown callees or conditional publication retain
+// the enclosing environment.
 func ExpressionReferencedBindings(expression, candidates Scmer) Scmer {
 	candidates = candidates.WithoutSourceInfo()
 	if !candidates.IsSlice() {
