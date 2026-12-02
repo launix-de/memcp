@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/launix-de/memcp/scm"
+	"github.com/launix-de/memcp/storage/mosi"
 )
 
 // Fixed metadata-only test witness. It neither opens a root/column nor loads,
@@ -184,6 +185,38 @@ func nativeCatalogDurabilityFixture(t *testing.T, name string, rows int) (*table
 	}
 	target.Insert([]string{"id", "payload"}, values, nil, scm.NewNil(), false, nil)
 	return target, target.schema.persistence
+}
+
+// Routing cells are not permissions. Inspect only immutable publications and
+// already retained payload slots; ReadReady would mutate an IS publication.
+func nativeCatalogCellHasNoAuthority(cell *replicaCell) bool {
+	if cell == nil {
+		return true
+	}
+	for _, publication := range []*mosi.Publication{cell.ownstate.Snapshot(), cell.clusterstate.Snapshot()} {
+		if publication.Phase() != mosi.IO || publication.Phase().Readable() || publication.Phase().Requested() || publication.Backend() != mosi.IO || publication.Retained() != mosi.IO || publication.Flight() != nil {
+			return false
+		}
+	}
+	if cell.ownstate.ClosingWrites() || cell.ownstate.Writing() || cell.clusterstate.ClosingWrites() || cell.clusterstate.Writing() || cell.current.Load() != nil || cell.global.Load() != nil || cell.liveTransfer.Load() != nil || cell.liveCopy.Load() != nil {
+		return false
+	}
+	retired := cell.retiredShards.Load()
+	return retired == nil || len(*retired) == 0
+}
+
+// This fixture observes a restarted master WITH its actual completed backup.
+// resourceKnown's absent-backup default is deliberately not used as a proof.
+func nativeCatalogBackupHasNoAuthority(manager *replicationManager, resource mosiResource, content string) bool {
+	manager.mu.Lock()
+	canonical := manager.canonicalResource(resource)
+	backup, exists := manager.backups[canonical.key()]
+	metadataEmpty := len(manager.directory.Records) == 0 && len(manager.confirmed) == 0 && len(manager.initialClaims) == 0
+	manager.mu.Unlock()
+	if !manager.master || !exists || backup.Content != content || !metadataEmpty || manager.resourceKnown(resource) || manager.resourceKnown(canonical) {
+		return false
+	}
+	return nativeCatalogCellHasNoAuthority(manager.lookupCell(resource)) && nativeCatalogCellHasNoAuthority(manager.lookupCell(canonical))
 }
 
 func nativeCatalogTransferCapture(t *testing.T, target *table) (*replicationManager, *replicaTransfer, mosiPacket) {
@@ -774,6 +807,10 @@ func TestReplicaCatalogCompletedCopyGCRetainsRecordedPlacement(t *testing.T) {
 	}
 	key := restarted.resourceKey(header.Resource)
 	backup := restarted.backups[key]
+	if !nativeCatalogBackupHasNoAuthority(restarted, header.Resource, header.Content) {
+		t.Fatal("reloaded completed-copy routing introduced actual MOSI authority before cleanup")
+	}
+
 	if backup.Native == nil || backup.Native.Home != target.schema.Name || backup.Native.Storage != tenantEngine.StorageIdentity() {
 		t.Fatal("persisted native copy lost its explicit tenant placement")
 	}
@@ -785,6 +822,30 @@ func TestReplicaCatalogCompletedCopyGCRetainsRecordedPlacement(t *testing.T) {
 			t.Fatal("completed physical copy missing", err)
 		}
 		return value
+	}
+	for _, phase := range []mosi.Phase{mosi.M, mosi.S} {
+		control := replicaRecoveryFixture()
+		if err := control.saveBackup(header.Resource, header.Content, input); err != nil {
+			t.Fatal(err)
+		}
+		if !nativeCatalogBackupHasNoAuthority(control, header.Resource, header.Content) {
+			t.Fatal("native authority control did not start as a genuine routing-only backup")
+		}
+		actual := control.canonicalResource(header.Resource)
+		cell := control.declareShardResource(actual, control.id, true)
+		if cell.ownstate.Snapshot().Phase() != mosi.M {
+			t.Fatal("actual native declaration did not establish its local M authority")
+		}
+		if phase == mosi.S {
+			control.localRecord(actual, phase, header.Content)
+			control.publishLocal(actual, phase)
+		}
+		if cell.ownstate.Snapshot().Phase() != phase || !phase.Readable() {
+			t.Fatal("actual native publication did not establish the requested negative-control permission")
+		}
+		if nativeCatalogCellHasNoAuthority(cell) || nativeCatalogBackupHasNoAuthority(control, header.Resource, header.Content) {
+			t.Fatal("no-authority oracle accepted an actual native M/S grant")
+		}
 	}
 	before := read(header.Content, capture.columns[0].Name)
 	storageIdentity := tenantEngine.StorageIdentity()
@@ -802,7 +863,7 @@ func TestReplicaCatalogCompletedCopyGCRetainsRecordedPlacement(t *testing.T) {
 	if !bytes.Equal(before, read(header.Content, capture.columns[0].Name)) {
 		t.Fatal("cleanup removed a completed copy before its catalog checkpoint")
 	}
-	if len(restarted.directory.Records) != 0 || restarted.lookupCell(header.Resource) != nil {
+	if !nativeCatalogBackupHasNoAuthority(restarted, header.Resource, header.Content) {
 		t.Fatal("completed-copy retention manufactured MOSI authority")
 	}
 	if backup.Native.Descriptor != *header.CatalogInput {
