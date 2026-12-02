@@ -6362,14 +6362,17 @@ chooses the producer/driver implementation from canonical stage facts. */
 			(query_block_with_physical_membership_using
 				(query_block_stage_lookup block) (query_block_with_presence_projection_choices block))))))
 
+(define query_block_proven_empty_selection? (lambda (block)
+	(and (empty_list? (qb_group block)) (nil? (qb_having block))
+		(not (query_block_has_aggregates? block))
+		(expression_equal? (fold_single_literal_expr '() (sql_type_lower_annotations (qb_sources block) (qb_where block))) false))))
+
 (define lower_simple_query_block_with_cataloged_stages (lambda (block result_consumer)
 	/* Name/type binding has already checked the whole query. An ungrouped
 	branch with a provably false selection emits nothing; do not construct
 	scans and stage preparations which can never produce a row. Scalar
 	aggregates retain their empty-input result through their existing owner. */
-	(if (and (empty_list? (qb_group block)) (nil? (qb_having block))
-		(not (query_block_has_aggregates? block))
-		(expression_equal? (fold_single_literal_expr '() (sql_type_lower_annotations (qb_sources block) (qb_where block))) false))
+	(if (query_block_proven_empty_selection? block)
 		/* Use the existing empty SELECT return, not a DML row count. UNION
 		branches consume their emitted rows and treat this value as empty. */
 		(if (nil? result_consumer) (list (quote list)) (result_consumer_initialize result_consumer))

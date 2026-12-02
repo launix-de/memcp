@@ -3005,57 +3005,60 @@ including negative ORDER/LIMIT/probe eligibility and diagnostic estimates. */
 			(not (disjunction? (combine_where (qb_where block) (source_join_expr src)))))))))
 
 (define hybrid_reorder_query_block_using (lambda (stage_catalog block planning_session tx)
-	(if (or (empty_list? (qb_sources block)) (single_source? (qb_sources block)))
-		(begin
-			(define guard_session (planner_effective_session planning_session))
-			/* A plain scan has no join-order or SQL scan-strategy decision.
-			EXPLAIN still owns displayed estimates, and other profiles retain
-			this conservative dependency plus their physical cost guards. */
-			(if (or (not (query_block_plain_native_scan? stage_catalog block))
-				(if (nil? guard_session) false
-					(guard_session "__memcp_queryplan_diagnostic_statistics")))
-				(planner_record_table_statistics_guards (qb_sources block) planning_session tx) nil)
-			(make_query_block
-				(qb_schema block)
-				(qb_sources block)
-				(qb_fields block)
-				(qb_where block)
-				(qb_group block)
-				(qb_having block)
-				(qb_order block)
-				(qb_limit block)
-				(qb_offset block)
-				(qb_hidden block)
-				(qb_stages block)
-				(qb_facts block)))
-		(begin
-			(define provenance_graph (extract_join_hypergraph block))
-			(define normalized (join_optimizer_normalize_inner_joins stage_catalog block))
-			(define graph (join_hypergraph_with_provenance
-				(extract_join_hypergraph normalized) provenance_graph))
-			(define reordered (join_optimizer_reorder_sources stage_catalog normalized graph planning_session tx))
-			(query_block_with_reorder_facts
+	(if (and (expression_equal? (qassoc_get (qb_facts block) 'dml false) false)
+		(query_block_proven_empty_selection? block))
+		block
+		(if (or (empty_list? (qb_sources block)) (single_source? (qb_sources block)))
+			(begin
+				(define guard_session (planner_effective_session planning_session))
+				/* A plain scan has no join-order or SQL scan-strategy decision.
+				EXPLAIN still owns displayed estimates, and other profiles retain
+				this conservative dependency plus their physical cost guards. */
+				(if (or (not (query_block_plain_native_scan? stage_catalog block))
+					(if (nil? guard_session) false
+						(guard_session "__memcp_queryplan_diagnostic_statistics")))
+					(planner_record_table_statistics_guards (qb_sources block) planning_session tx) nil)
 				(make_query_block
-					(qb_schema normalized)
-					(qb_sources normalized)
-					(qb_fields normalized)
-					(qb_where normalized)
-					(qb_group normalized)
-					(qb_having normalized)
-					(qb_order normalized)
-					(qb_limit normalized)
-					(qb_offset normalized)
-					(qb_hidden normalized)
-					(qb_stages normalized)
-					(qb_facts normalized))
-				(merge (list
-					(query_block_reorder_telemetry normalized planning_session)
-					(list
-						(list (quote join_order_planning_offset)
-							(coalesceNil (planner_literal_value (qb_offset normalized) planning_session) 0))
-						(list (quote join_order_planning_limit)
-							(coalesceNil (planner_literal_value (qb_limit normalized) planning_session) -1)))
-					(join_optimizer_telemetry graph reordered))))))))
+					(qb_schema block)
+					(qb_sources block)
+					(qb_fields block)
+					(qb_where block)
+					(qb_group block)
+					(qb_having block)
+					(qb_order block)
+					(qb_limit block)
+					(qb_offset block)
+					(qb_hidden block)
+					(qb_stages block)
+					(qb_facts block)))
+			(begin
+				(define provenance_graph (extract_join_hypergraph block))
+				(define normalized (join_optimizer_normalize_inner_joins stage_catalog block))
+				(define graph (join_hypergraph_with_provenance
+					(extract_join_hypergraph normalized) provenance_graph))
+				(define reordered (join_optimizer_reorder_sources stage_catalog normalized graph planning_session tx))
+				(query_block_with_reorder_facts
+					(make_query_block
+						(qb_schema normalized)
+						(qb_sources normalized)
+						(qb_fields normalized)
+						(qb_where normalized)
+						(qb_group normalized)
+						(qb_having normalized)
+						(qb_order normalized)
+						(qb_limit normalized)
+						(qb_offset normalized)
+						(qb_hidden normalized)
+						(qb_stages normalized)
+						(qb_facts normalized))
+					(merge (list
+						(query_block_reorder_telemetry normalized planning_session)
+						(list
+							(list (quote join_order_planning_offset)
+								(coalesceNil (planner_literal_value (qb_offset normalized) planning_session) 0))
+							(list (quote join_order_planning_limit)
+								(coalesceNil (planner_literal_value (qb_limit normalized) planning_session) -1)))
+						(join_optimizer_telemetry graph reordered)))))))))
 
 (define hybrid_reorder_query_block (lambda (block planning_session tx)
 	(hybrid_reorder_query_block_using (qb_stages block) block planning_session tx)))
