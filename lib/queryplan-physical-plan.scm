@@ -425,7 +425,8 @@ the complete D binder and existing aggregate reducer remain its producer. */
 								/* A fresh scalar result cannot use a maintained carrier.
 								The direct consumer remains subject to the same binding,
 								reducer and active-scan overlap checks as reusable probes. */
-								(or (not (query_result_reusable_using_stages? stages stage))
+								(or (scalar_aggregate_projection_source_requires_demand? stages block src)
+									(not (query_result_reusable_using_stages? stages stage))
 									(if (empty_list? (qassoc_get (gs_facts stage) (quote lookup-keys) '()))
 										(constant_scalar_aggregate_probe_sources? stages sources)
 										(or
@@ -1192,10 +1193,133 @@ D-label proof; no caller value or mutable physical handle is consulted. */
 							(probe_stage_caller_identity_coordinate? stage (nth (gs_keys stage) index) key))))) true)))
 			(probe_source_owns_lookup_condition? stage source) false)))))
 
-(define probe_sources_without_caller_bindings (lambda (stages candidates consumers) (begin
+/* Copyright (C) 2026 Carl-Philip Hänsch
+The global scalar aggregate owns an empty-input value; an ordinary keyed group
+owns a possibly absent row. Projected consumption may erase only the former's
+LEFT carrier, and only when its observed values have the same empty result.
+COUNT's zero belongs to its existing coalesce read, not a raw nullable export. */
+(define scalar_aggregate_projection_expr_preserves_empty? (lambda (stage source default_alias expr)
+	(match expr
+		((symbol quote) _datum) true
+		((quote quote) _datum) true
+		((symbol coalesceNil) ((symbol get_column) alias alias_ic column column_ic) default)
+		(if (source_alias_matches? source default_alias alias alias_ic)
+			(begin
+				(define aggregate (scalar_first_probe_aggregate stage column))
+				(and (not (nil? aggregate))
+					(or (and (aggregate_count_like? aggregate)
+						(expression_equal? (nth aggregate 2) 0) (expression_equal? default 0))
+						(and (equal? (count aggregate) 3) (nil? (nth aggregate 2))))))
+			true)
+		((quote coalesceNil) ((quote get_column) alias alias_ic column column_ic) default)
+		(scalar_aggregate_projection_expr_preserves_empty? stage source default_alias
+			(list 'coalesceNil (list 'get_column alias alias_ic column column_ic) default))
+		((symbol get_column) alias alias_ic column column_ic)
+		(if (source_alias_matches? source default_alias alias alias_ic)
+			(begin
+				(define aggregate (scalar_first_probe_aggregate stage column))
+				(and (not (nil? aggregate)) (equal? (count aggregate) 3)
+					(nil? (nth aggregate 2))))
+			true)
+		((quote get_column) alias alias_ic column column_ic)
+		(scalar_aggregate_projection_expr_preserves_empty? stage source default_alias
+			(list 'get_column alias alias_ic column column_ic))
+		(cons head tail)
+		(if (and (symbol? head) (has? (list 'lambda 'query-block 'group-stage 'union-block
+			'scalar_first_probe 'scalar_aggregate_probe 'scalar_cardinality_probe) head))
+			(not (expr_refs_alias? default_alias (source_alias source) expr))
+			(and (scalar_aggregate_projection_expr_preserves_empty? stage source default_alias head)
+				(reduce tail (lambda (valid item)
+					(and valid (scalar_aggregate_projection_expr_preserves_empty? stage source default_alias item))) true)))
+		_ true)))
+
+(define scalar_aggregate_projection_source_preserves_rows? (lambda (stages block source)
+	(if (not (query_block? block)) false (begin
+		(define stage (coalesceNil (source_stage_output_stage stages source)
+			(stage_for_group_cache_source stages source)))
+		(if (not (and (group_stage? stage) (scalar_aggregate_probe_supported? stage))) false (begin
+			(define sources (qb_sources block))
+			(define default_alias (qassoc_get (qb_facts block) 'default_alias
+				(if (empty_list? sources) nil (source_alias (car sources)))))
+			(define projected (extract_assoc (qb_fields block) (lambda (_name expression) expression)))
+			(define blocked (merge (list
+				(list (qb_where block) (qb_having block) (qb_limit block) (qb_offset block))
+				(qb_group block) (map (qb_order block) car)
+				(extract_assoc (qb_hidden block) (lambda (_name expression) expression))
+				(map (filter sources (lambda (other)
+					(not (equal? (source_alias other) (source_alias source))))) source_join_expr))))
+			(and
+				(not (nil? (find sources (lambda (actual) (expression_equal? actual source)) nil)))
+				(source_outer? source)
+				(expression_equal? (qassoc_get (gs_facts stage) 'null_semantics nil) 'aggregate)
+				(expression_equal? (qassoc_get (gs_facts stage) 'preserve_empty_domain false) true)
+				(expression_equal? (stage_result_max_rows_per_partition stage) 1)
+				(empty_list? (gs_output stage)) (empty_list? (gs_order stage))
+				(nil? (gs_limit stage)) (nil? (gs_offset stage))
+				(probe_source_owns_lookup_condition? stage source)
+				(empty_list? (qb_group block)) (nil? (qb_having block))
+				(not (query_block_has_aggregates? block))
+				(not (qassoc_get (qb_facts block) 'dml false))
+				(not (reduce projected (lambda (window expression)
+					(or window (expr_contains_window? expression))) false))
+				(not (reduce (qb_stages block) (lambda (window candidate)
+					(or window (window_stage? candidate) (orc_stage? candidate))) false))
+				(reduce projected (lambda (valid expression)
+					(and valid (scalar_aggregate_projection_expr_preserves_empty? stage source default_alias expression))) true)
+				(reduce projected (lambda (used expression)
+					(or used (expr_refs_alias? default_alias (source_alias source) expression))) false)
+				(not (reduce blocked (lambda (used expression)
+					(or used (expr_refs_alias? default_alias (source_alias source) expression))) false)))))))))
+
+/* Copyright (C) 2026 Carl-Philip Hänsch
+Demand belongs to executable lexical operands, not embedded producer metadata.
+0 means no read, 1 means conditional reads only, 2 means an eager read exists.
+Only the first operand of a lazy selector is guaranteed at its value site;
+its later conditions/arms/arguments retain their native short-circuit scope. */
+(define scalar_aggregate_projection_expr_demand (lambda (source default_alias expr)
+	(match expr
+		((symbol quote) _datum) 0
+		((quote quote) _datum) 0
+		((symbol get_column) alias alias_ic _column _column_ic)
+		(if (source_alias_matches? source default_alias alias alias_ic) 2 0)
+		((quote get_column) alias alias_ic column column_ic)
+		(scalar_aggregate_projection_expr_demand source default_alias
+			(list 'get_column alias alias_ic column column_ic))
+		((symbol sql_type_expr) expression _type _collation)
+		(scalar_aggregate_projection_expr_demand source default_alias expression)
+		(cons head tail)
+		(if (and (symbol? head) (has? (list 'if 'and 'or 'coalesce 'coalesceNil) head))
+			(if (empty_list? tail) 0
+				(max (scalar_aggregate_projection_expr_demand source default_alias (car tail))
+					(if (reduce (cdr tail) (lambda (read expression)
+						(or read (> (scalar_aggregate_projection_expr_demand source default_alias expression) 0))) false) 1 0)))
+			/* Opaque callable/producer bodies cannot establish a lazy value-site
+			proof. Conservatively keep their reads eager in this classifier. */
+			(and (symbol? head) (has? (list 'lambda 'query-block 'group-stage 'union-block
+				'scalar_first_probe 'scalar_aggregate_probe 'scalar_cardinality_probe) head))
+			(if (reduce tail (lambda (read expression)
+				(or read (> (scalar_aggregate_projection_expr_demand source default_alias expression) 0))) false) 2 0)
+			(reduce tail (lambda (demand expression)
+				(max demand (scalar_aggregate_projection_expr_demand source default_alias expression)))
+				(scalar_aggregate_projection_expr_demand source default_alias head)))
+		_ 0)))
+
+(define scalar_aggregate_projection_source_requires_demand? (lambda (stages block source)
+	(if (not (scalar_aggregate_projection_source_preserves_rows? stages block source)) false (begin
+		(define sources (qb_sources block))
+		(define default_alias (qassoc_get (qb_facts block) 'default_alias
+			(if (empty_list? sources) nil (source_alias (car sources)))))
+		(expression_equal? (reduce (extract_assoc (qb_fields block) (lambda (_name expression) expression))
+			(lambda (demand expression)
+				(max demand (scalar_aggregate_projection_expr_demand source default_alias expression))) 0) 1)))))
+
+(define probe_sources_without_caller_bindings (lambda (stages candidates block) (begin
+	(define sources (qb_sources block))
+	(define consumers (merge (list (query_block_probe_consumers block) (map sources source_join_expr))))
 	(define emitted (merge_unique (map consumers expr_probe_stages)))
 	(filter candidates (lambda (source)
-		(if (probe_source_consumption_preserves_rows? stages source)
+		(if (or (probe_source_consumption_preserves_rows? stages source)
+			(scalar_aggregate_projection_source_preserves_rows? stages block source))
 			(not (or (scalar_probe_source_has_dependent? stages source candidates)
 				(reduce emitted (lambda (needed stage)
 					(or needed (and (group_stage? stage)
@@ -1276,8 +1400,8 @@ D-label proof; no caller value or mutable physical handle is consulted. */
 			(merge_unique (list probe_candidates (list (nth order_lookup 0))))))
 		(define binding_sources (filter selected_probe_sources (lambda (source)
 			(and (or (scalar_probe_binding_row_stage? (source_stage_output_stage stages source))
-					(scalar_probe_caller_presence_source? stages sources selected_probe_sources
-						consumers default_alias source))
+				(scalar_probe_caller_presence_source? stages sources selected_probe_sources
+					consumers default_alias source))
 				(scalar_probe_source_has_dependent? stages source selected_probe_sources)))))
 		/* Lowered binding expressions no longer carry their logical stage leaf.
 		Preserve its invocation effect on the resulting executable query. */
@@ -1288,8 +1412,7 @@ D-label proof; no caller value or mutable physical handle is consulted. */
 		(define selected_probe_sources (filter selected_probe_sources (lambda (source)
 			(not (contains? binding_aliases (source_alias source))))))
 		(define selected_probe_sources
-			(probe_sources_without_caller_bindings stages selected_probe_sources
-				(merge (list consumers (map sources source_join_expr)))))
+			(probe_sources_without_caller_bindings stages selected_probe_sources block))
 		(define probe_sources
 			(probe_sources_with_relational_driver sources selected_probe_sources
 				(if (and (single_source? sources)
@@ -1354,8 +1477,7 @@ from silently overriding the physical planner. */
 					(neumann_fail "build_queryplan"
 						"bounded scalar QB source requires its projected caller consumer")) true))))
 		(define probe_sources (probe_sources_without_caller_bindings
-			stages probe_sources (merge (list
-				(query_block_probe_consumers block) (map sources source_join_expr)))))
+			stages probe_sources block))
 		(define selected_probe_sources
 			(probe_sources_with_relational_driver sources probe_sources
 				(if (and (single_source? sources)
