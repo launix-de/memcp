@@ -1014,7 +1014,7 @@ func TestHistoricalExactScalarFrameAndNestedProxy(t *testing.T) {
 	}
 	var saved bytes.Buffer
 	exact.Serialize(&saved)
-	if saved.Bytes()[0] != 3 || saved.Bytes()[1] != 3 || saved.Bytes()[2] != 1 {
+	if saved.Bytes()[0] != 3 || saved.Bytes()[1] != 4 || saved.Bytes()[2] != 4 {
 		t.Fatal("loaded exact scalar frame did not use current generic encoding")
 	}
 	var reread storageSCMERExact
@@ -1130,9 +1130,12 @@ func TestCompactNativeDateFrame(t *testing.T) {
 	mixed := &storageSCMERExact{StorageSCMER: StorageSCMER{values: []scm.Scmer{values[0], scm.NewInt(7)}}}
 	saved.Reset()
 	mixed.Serialize(&saved)
-	if saved.Bytes()[1] != 3 || saved.Bytes()[2] != 1 {
-		t.Fatal("mixed values lost their permanent JSON payload")
+	if saved.Bytes()[0] != 3 || saved.Bytes()[1] != 4 || saved.Bytes()[2] != 4 || saved.Bytes()[11] != 0 {
+		t.Fatal("mixed values did not use the current frame with historical JSON records")
 	}
+	var mixedRestored storageSCMERExact
+	mixedRestored.Deserialize(bytes.NewReader(saved.Bytes()[1:]))
+	assertMixedTextScalarReaders(t, &mixedRestored, []scm.Scmer{values[0], scm.NewInt(7)})
 }
 
 func TestCompactNativeDateReaders(t *testing.T) {
