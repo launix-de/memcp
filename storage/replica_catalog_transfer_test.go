@@ -6,8 +6,13 @@ package storage
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -15,24 +20,208 @@ import (
 	"github.com/launix-de/memcp/scm"
 )
 
+// Fixed metadata-only test witness. It neither opens a root/column nor loads,
+// checkpoints, grants or changes any installed namespace. Components are read
+// separately; the event is not a new atomic authority receipt.
+func nativeCatalogTestSystemWitness(t *testing.T, phase string, expected *database, targetName string) {
+	t.Helper()
+	installed := databases.Get("system")
+	event := map[string]any{"test": t.Name(), "phase": phase, "installed_present": installed != nil, "installed_is_expected": installed == expected, "installed_pointer": fmt.Sprintf("%p", installed), "expected_pointer": fmt.Sprintf("%p", expected)}
+	if installed != nil {
+		if installed.persistence != nil {
+			identity := installed.persistence.StorageIdentity()
+			event["backend_hash"] = fmt.Sprintf("%x", sha256.Sum256([]byte(identity)))
+			event["filesystem_backend"] = installed.persistence.BackendName() == "filesystem"
+			event["backend_in_current_fixture"] = identity == "filesystem:"+filepath.Clean(filepath.Join(Basepath, "system"))
+		}
+		installed.schemalock.RLock()
+		installed.catalogMu.Lock()
+		live, committed := installed.catalog.live, installed.catalog.committed
+		event["catalog_generation"] = installed.catalog.generation
+		event["root_ready"] = installed.catalog.rootReady.Load()
+		installed.catalogMu.Unlock()
+		installed.schemalock.RUnlock()
+		var memory []map[string]any
+		for i := range catalogRelations {
+			row := map[string]any{"relation": catalogRelations[i].name}
+			if shard := live[i]; shard != nil {
+				row["live_uuid"], row["live_codec"], row["live_home_is_installed"] = shard.uuid.String(), shard.catalogVersion, shard.home() == installed
+			}
+			if shard := committed[i]; shard != nil {
+				row["committed_uuid"], row["committed_codec"], row["committed_home_is_installed"] = shard.uuid.String(), shard.catalogVersion, shard.home() == installed
+			}
+			memory = append(memory, row)
+		}
+		event["memory"] = memory
+	}
+	var topology []map[string]any
+	for _, name := range []string{"system", targetName} {
+		for i, table := range systemSchemaTables {
+			if table == nil {
+				continue
+			}
+			table.mu.Lock()
+			var selected *storageShard
+			if len(table.PDimensions) != 0 {
+				lo, hi := catalogPartitionInterval(table.PDimensions[0], scm.NewString(name))
+				for at := lo; at <= hi && at < len(table.PShards); at++ {
+					if scm.String(table.PDimensions[0].Pivots[at]) == name {
+						selected = table.PShards[at]
+						break
+					}
+				}
+			}
+			table.mu.Unlock()
+			row := map[string]any{"namespace": name, "relation": catalogRelations[i].name, "present": selected != nil}
+			if selected != nil {
+				row["uuid"], row["codec"], row["home_is_installed"] = selected.uuid.String(), selected.catalogVersion, selected.home() == installed
+			}
+			topology = append(topology, row)
+		}
+	}
+	event["topology"] = topology
+	body, err := json.Marshal(event)
+	if err != nil {
+		t.Fatal("fixture ownership diagnostic encoding:", err)
+	}
+	fmt.Printf("DIAG_CATALOG_TEST_SYSTEM_V1 %s\n", body)
+}
+
+// Snapshot actual published native slots, independently of Go-owned live[].
+func nativeCatalogTestPartitions(name string) (result [catalogRelationCount]*storageShard) {
+	for i, table := range systemSchemaTables {
+		if table == nil {
+			continue
+		}
+		table.mu.Lock()
+		if len(table.PDimensions) != 0 {
+			lo, hi := catalogPartitionInterval(table.PDimensions[0], scm.NewString(name))
+			for at := lo; at <= hi && at < len(table.PShards); at++ {
+				if scm.String(table.PDimensions[0].Pivots[at]) == name {
+					result[i] = table.PShards[at]
+					break
+				}
+			}
+		}
+		table.mu.Unlock()
+	}
+	return
+}
+
+// Own a genuine System constructor in this test's physical root. The legacy
+// durability helper remains unchanged; no SAFE checkpoint or reader bypass is
+// needed. Cleanup is registered before any namespace/Basepath mutation.
+func nativeCatalogDurabilityFixture(t *testing.T, name string, rows int) (*table, PersistenceEngine) {
+	t.Helper()
+	if databases.Get(name) != nil || name == "system" {
+		t.Fatal("native catalog fixture requires its own absent tenant namespace")
+	}
+	systemSchema()
+	oldSystem := databases.Get("system")
+	oldSystemPartitions := nativeCatalogTestPartitions("system")
+	oldTenantPartitions := nativeCatalogTestPartitions(name)
+	oldBasepath := Basepath
+	dir, err := os.MkdirTemp("", "memcp-native-catalog-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	detached := false
+	t.Cleanup(func() {
+		defer func() { Basepath = oldBasepath }()
+		if detached {
+			if tenant := databases.Get(name); tenant != nil {
+				tenant.closeTransactionLog()
+				databases.Remove(name)
+			}
+			if fresh := databases.Get("system"); fresh != nil && fresh != oldSystem {
+				fresh.closeTransactionLog()
+			}
+			databases.Remove("system")
+			if oldSystem != nil {
+				databases.Set("system", oldSystem)
+			}
+			// Existing publisher owners restore nil slots as well as real ones.
+			publishCatalogShards("system", nil)
+			publishCatalogShards("system", &oldSystemPartitions)
+			publishCatalogShards(name, nil)
+			publishCatalogShards(name, &oldTenantPartitions)
+			if databases.Get("system") != oldSystem || nativeCatalogTestPartitions("system") != oldSystemPartitions || nativeCatalogTestPartitions(name) != oldTenantPartitions {
+				t.Error("native catalog fixture did not restore its exact prior namespace/topology")
+				return // retain owned files if restoration could not be established
+			}
+		}
+		Basepath = oldBasepath
+		// Only this fixture's directory is removed, after namespace restoration.
+		if err := os.RemoveAll(dir); err != nil {
+			t.Error("native catalog fixture directory cleanup:", err)
+		}
+	})
+	Basepath = dir
+	databases.Remove("system")
+	detached = true
+	publishCatalogShards("system", nil)
+	Init(scm.Globalenv)
+	LoadDatabases()
+	CreateDatabase("system", true)
+	fresh := databases.Get("system")
+	expected := (&FileFactory{Basepath: dir}).CreateDatabase("system").StorageIdentity()
+	if fresh == nil || fresh == oldSystem || fresh.persistence == nil || fresh.persistence.BackendName() != "filesystem" || fresh.persistence.StorageIdentity() != expected {
+		t.Fatal("native catalog fixture did not construct its actual fresh System backend")
+	}
+	oldPresent, oldMatches := oldSystem != nil && oldSystem.persistence != nil, false
+	oldIdentityKnown := oldPresent && oldSystem.persistence.BackendName() == "filesystem"
+	if oldIdentityKnown {
+		oldMatches = oldSystem.persistence.StorageIdentity() == expected
+	}
+	fmt.Printf("DIAG_CATALOG_TEST_ISOLATION_V1 old_backend_present=%t old_identity_known=%t old_matches_new_fixture=%t new_matches_new_fixture=true new_is_old=false\n", oldPresent, oldIdentityKnown, oldMatches)
+	CreateDatabase(name, false)
+	target, _ := CreateTable(nil, name, "items", Safe, false)
+	target.CreateColumn(nil, "id", "INT", nil, nil)
+	target.CreateColumn(nil, "payload", "TEXT", nil, nil)
+	values := make([][]scm.Scmer, rows)
+	for i := range values {
+		values[i] = []scm.Scmer{scm.NewInt(int64(i + 1)), scm.NewString(fmt.Sprintf("row-%08d", i+1))}
+	}
+	target.Insert([]string{"id", "payload"}, values, nil, scm.NewNil(), false, nil)
+	return target, target.schema.persistence
+}
+
 func nativeCatalogTransferCapture(t *testing.T, target *table) (*replicationManager, *replicaTransfer, mosiPacket) {
 	t.Helper()
 	manager := replicaRecoveryFixture()
 	manager.schemaShards(target.schema, manager.id, true)
-	source := target.schema.catalog.live[catalogTables]
-	home := source.home()
+	originalSource := target.schema.catalog.live[catalogTables]
+	resource := originalSource.replicationResource()
+	home := originalSource.home()
+	cell := manager.resourceCell(resource)
+	// Use the same frozen-content preparation cut as offerResource, before
+	// capture. Static transfer sends MAIN, not a mutable source's delta/WAL.
+	cell.sendMu.Lock()
+	defer cell.sendMu.Unlock()
 	home.persistenceLifecycle.RLock()
-	capture, err := manager.captureResource(source.replicationResource(), source.uuid.String())
-	home.persistenceLifecycle.RUnlock()
+	defer home.persistenceLifecycle.RUnlock()
+	cell.acquire.Lock()
+	defer cell.acquire.Unlock()
+	handover, err := cell.ownstate.BeginHandover(context.Background(), cell.drainWrites, false)
+	if err != nil {
+		t.Fatal("actual catalog transfer handover:", err)
+	}
+	defer handover.Release()
+	content, err := manager.prepareResource(resource)
+	if err != nil {
+		t.Fatal("actual catalog transfer preparation:", err)
+	}
+	capture, err := manager.captureResource(resource, content)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(capture.release)
-	if capture.shard != source || capture.catalogInput == nil || capture.catalogInput.home != home || capture.catalogInput.version != source.catalogVersion {
-		t.Fatal("actual production capture lost its source codec/home")
+	source := capture.shard // preparation may advance UUID/cell; never repick catalog.live
+	if source == nil || capture.content != content || source.uuid.String() != content || capture.catalogInput == nil || capture.catalogInput.home != home || capture.catalogInput.version != source.catalogVersion {
+		t.Fatal("actual production capture lost its prepared source codec/home")
 	}
 	descriptor := capture.catalogInput.descriptor() // same actual constructor used by sendResource
-	header := mosiPacket{Kind: "begin", ID: uuid.NewString(), Resource: source.replicationResource(), Content: capture.content, CatalogInput: &descriptor}
+	header := mosiPacket{Kind: "begin", ID: uuid.NewString(), Resource: resource, Content: capture.content, CatalogInput: &descriptor}
 	wire, err := encodeMosiPacket(header)
 	if err != nil {
 		t.Fatal(err)
@@ -100,7 +289,7 @@ func nativeCatalogTestChunk(t *testing.T, data []byte) []byte {
 }
 
 func TestReplicaCatalogStaticFirstCopyCarriesActualSourceFormat(t *testing.T) {
-	target, _ := createDurabilityTestTable(t, "catalog-static-first-copy", 1)
+	target, _ := nativeCatalogDurabilityFixture(t, "catalog-static-first-copy", 1)
 	_, capture, header := nativeCatalogTransferCapture(t, target)
 	_, originalRows := catalogShardRecords(nil, capture.shard, catalogRelationColumns(catalogTables), nil)
 	original := nativeCatalogFullRows(t, target.schema.Name, originalRows)
@@ -125,6 +314,9 @@ func TestReplicaCatalogStaticFirstCopyCarriesActualSourceFormat(t *testing.T) {
 	// System backend. Retain the source's original home and restore its catalog
 	// projection before this fixture's private backend directory is cleaned.
 	originalHome := capture.catalogInput.home
+	beforeOverlaySystem := nativeCatalogTestPartitions("system")
+	beforeOverlayTarget := nativeCatalogTestPartitions(target.schema.Name)
+	nativeCatalogTestSystemWitness(t, "first_before_overlay", originalHome, target.schema.Name)
 	receiverHome := newDatabase()
 	receiverHome.Name = originalHome.Name
 	receiverHome.persistence = (&FileFactory{Basepath: t.TempDir()}).CreateDatabase(receiverHome.Name)
@@ -134,14 +326,23 @@ func TestReplicaCatalogStaticFirstCopyCarriesActualSourceFormat(t *testing.T) {
 	receiver := replicaRecoveryFixture()
 	databases.Set(receiverHome.Name, receiverHome)
 	t.Cleanup(func() {
+		nativeCatalogTestSystemWitness(t, "first_cleanup_before_restore", receiverHome, target.schema.Name)
 		databases.Set(originalHome.Name, originalHome)
-		publishCatalogShards(target.schema.Name, &target.schema.catalog.live)
+		publishCatalogShards("system", nil)
+		publishCatalogShards("system", &beforeOverlaySystem)
+		publishCatalogShards(target.schema.Name, nil)
+		publishCatalogShards(target.schema.Name, &beforeOverlayTarget)
+		if nativeCatalogTestPartitions("system") != beforeOverlaySystem || nativeCatalogTestPartitions(target.schema.Name) != beforeOverlayTarget {
+			t.Error("first-copy cleanup did not restore the actual prepared native partitions")
+		}
+		nativeCatalogTestSystemWitness(t, "first_cleanup_after_restore", originalHome, target.schema.Name)
 		if cell := receiver.lookupCell(header.Resource); cell != nil {
 			if shard := cell.current.Load(); shard != nil {
 				GlobalCache.Remove(shard)
 			}
 		}
 	})
+	nativeCatalogTestSystemWitness(t, "first_after_overlay", receiverHome, target.schema.Name)
 	imported, err := receiver.startImport(header)
 	if err != nil {
 		t.Fatal(err)
@@ -215,6 +416,18 @@ func TestReplicaCatalogStaticFirstCopyCarriesActualSourceFormat(t *testing.T) {
 	}
 	after := nativeCatalogFullRows(t, target.schema.Name, nativeCatalogPrivateRows(t, imported))
 	if !bytes.Equal(original, after) {
+		// These are the complete normalized records of this one synthetic
+		// fixture, already read above; no new native read or callback is run.
+		tuple, err := json.Marshal(struct {
+			Before json.RawMessage `json:"before"`
+			After  json.RawMessage `json:"after"`
+		}{original, after})
+		if err != nil {
+			t.Logf("DIAG_CATALOG_TEST_RECORDS_V1 encoding_error=true")
+		} else {
+			t.Logf("DIAG_CATALOG_TEST_RECORDS_V1 %s", tuple)
+		}
+		t.Logf("DIAG_CATALOG_TEST_PREPARED_V1 source_codec=%d main_rows=%d delta_slots=%d receiver_known=%t", capture.shard.catalogVersion, capture.shard.main_count, len(capture.shard.deltaRows()), imported.knownContent)
 		t.Fatal("first-copy decoder changed complete native table declarations")
 	}
 	imported.untrusted = true
@@ -291,7 +504,7 @@ func TestReplicaCatalogStaticFirstCopyCarriesActualSourceFormat(t *testing.T) {
 }
 
 func TestReplicaCatalogDescriptorRefusesConflictsAndDuplicateRegistration(t *testing.T) {
-	target, _ := createDurabilityTestTable(t, "catalog-descriptor-refusals", 1)
+	target, _ := nativeCatalogDurabilityFixture(t, "catalog-descriptor-refusals", 1)
 	_, capture, header := nativeCatalogTransferCapture(t, target)
 	for _, field := range []string{"version", "owner", "relation", "content", "codec"} {
 		t.Run(field, func(t *testing.T) {
@@ -372,13 +585,15 @@ func TestReplicaCatalogDescriptorRefusesConflictsAndDuplicateRegistration(t *tes
 }
 
 func TestReplicaCatalogCompletedCopyRetainsFormatAcrossConfigReload(t *testing.T) {
-	target, _ := createDurabilityTestTable(t, "catalog-completed-format", 1)
+	target, _ := nativeCatalogDurabilityFixture(t, "catalog-completed-format", 1)
+	nativeCatalogTestSystemWitness(t, "cold_config_before_open", databases.Get("system"), target.schema.Name)
 	receiver := replicaRecoveryFixture()
 	if err := receiver.openConfig(); err != nil {
 		t.Fatal(err)
 	}
 	config := receiver.config
 	engine := config.schema.persistence
+	nativeCatalogTestSystemWitness(t, "cold_config_after_open", config.schema, target.schema.Name)
 	sender, capture, header := nativeCatalogTransferCapture(t, target)
 	// A genuine completed schema capture exercises the permanent old backup
 	// kind beside the new native partition kind in the SAME persisted config.
@@ -413,8 +628,10 @@ func TestReplicaCatalogCompletedCopyRetainsFormatAcrossConfigReload(t *testing.T
 	reloadConfig := func() *table {
 		db := newDatabase()
 		db.Name, db.persistence, db.srState = config.schema.Name, engine, COLD
-		db.ensureLoaded()
 		t.Cleanup(db.closeTransactionLog)
+		nativeCatalogTestSystemWitness(t, "cold_config_before_read", config.schema, target.schema.Name)
+		db.ensureLoaded()
+		nativeCatalogTestSystemWitness(t, "cold_config_after_read", config.schema, target.schema.Name)
 		loaded := db.tables.Get(config.Name)
 		if loaded == nil {
 			t.Fatal("persisted native configuration missing")
@@ -515,7 +732,7 @@ func TestReplicaCatalogDescriptorKeepsHistoricalAbsentReaderDispatch(t *testing.
 }
 
 func TestReplicaCatalogCompletedCopyGCRetainsRecordedPlacement(t *testing.T) {
-	target, tenantEngine := createDurabilityTestTable(t, "catalog-completed-placement", 1)
+	target, tenantEngine := nativeCatalogDurabilityFixture(t, "catalog-completed-placement", 1)
 	_, capture, header := nativeCatalogTransferCapture(t, target)
 	// Copy the actual captured bytes into an explicit installed physical home.
 	// The same production descriptor binds this copy; no codec/home inference
@@ -542,8 +759,8 @@ func TestReplicaCatalogCompletedCopyGCRetainsRecordedPlacement(t *testing.T) {
 	reloadConfig := func() *table {
 		db := newDatabase()
 		db.Name, db.persistence, db.srState = manager.config.schema.Name, manager.config.schema.persistence, COLD
-		db.ensureLoaded()
 		t.Cleanup(db.closeTransactionLog)
+		db.ensureLoaded()
 		loaded := db.tables.Get(manager.config.Name)
 		if loaded == nil {
 			t.Fatal("persisted native configuration missing")
