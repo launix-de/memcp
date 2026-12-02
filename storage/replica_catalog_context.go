@@ -21,20 +21,37 @@ type replicaCatalogInput struct {
 	storage  string
 }
 
-func captureReplicaCatalogInput(header mosiPacket, engine PersistenceEngine, home *database, source *storageShard) (*replicaCatalogInput, error) {
+// Called only under the actual source home's retained lifecycle. This validates
+// immutable generation facts without StorageIdentity, loading or authority.
+func captureReplicaCatalogSource(header mosiPacket, home *database, source *storageShard) (*replicaCatalogDescriptor, error) {
 	relation, native := catalogResourceRelation(header.Resource)
 	if !native || source == nil || source.t == nil || source.t != systemSchemaTables[relation] ||
 		source.catalogOwner != header.Resource.Database || source.uuid.String() != header.Content ||
-		source.catalogVersion < 1 || source.catalogVersion > catalogFormatVersion ||
-		home == nil || source.catalogHome != home || engine == nil || home.persistence == nil {
+		source.catalogVersion < 1 || source.catalogVersion > catalogFormatVersion || home == nil || source.catalogHome != home {
+		return nil, fmt.Errorf("catalog input does not match its actual native source")
+	}
+	descriptor := &replicaCatalogDescriptor{Version: 1, Database: source.catalogOwner, Relation: relation,
+		Content: source.uuid.String(), Codec: source.catalogVersion}
+	if err := descriptor.validate(header); err != nil {
+		return nil, err
+	}
+	return descriptor, nil
+}
+
+func captureReplicaCatalogInput(header mosiPacket, engine PersistenceEngine, home *database, source *storageShard) (*replicaCatalogInput, error) {
+	descriptor, err := captureReplicaCatalogSource(header, home, source)
+	if err != nil {
+		return nil, err
+	}
+	if engine == nil || home.persistence == nil {
 		return nil, fmt.Errorf("catalog input does not match its actual native source")
 	}
 	identity := home.persistence.StorageIdentity()
 	if identity == "" || engine.StorageIdentity() != identity {
 		return nil, fmt.Errorf("catalog input lost its actual physical backend")
 	}
-	return &replicaCatalogInput{database: header.Resource.Database, relation: relation, content: source.uuid,
-		version: source.catalogVersion, home: home, storage: identity}, nil
+	return &replicaCatalogInput{database: descriptor.Database, relation: descriptor.Relation, content: source.uuid,
+		version: descriptor.Codec, home: home, storage: identity}, nil
 }
 
 // Used by actual stream completion only while its existing physical-home
@@ -75,12 +92,18 @@ func (r *replicationManager) captureKnownCatalogImportInput(transfer *replicaImp
 }
 
 func (input *replicaCatalogInput) bindPrivateDecoder(transfer *replicaImport, shard *storageShard) error {
-	relation, native := catalogResourceRelation(transfer.header.Resource)
-	if !native || input.database != transfer.header.Resource.Database || input.relation != relation ||
-		input.content.String() != transfer.header.Content || input.content != shard.uuid ||
-		input.version < 1 || input.version > catalogFormatVersion || input.home != transfer.home ||
-		transfer.engine == nil || input.home == nil || input.home.persistence == nil ||
-		input.storage != transfer.engine.StorageIdentity() || input.storage != input.home.persistence.StorageIdentity() ||
+	return input.bindPrivateCatalogDecoder(transfer.header, transfer.engine, transfer.home, shard)
+}
+
+// Both real static imports and LIVE private generation construction use the same
+// already admitted home/backend/input check. No synthetic replicaImport exists.
+func (input *replicaCatalogInput) bindPrivateCatalogDecoder(header mosiPacket, engine PersistenceEngine, home *database, shard *storageShard) error {
+	relation, native := catalogResourceRelation(header.Resource)
+	if !native || input.database != header.Resource.Database || input.relation != relation ||
+		input.content.String() != header.Content || input.content != shard.uuid ||
+		input.version < 1 || input.version > catalogFormatVersion || input.home != home ||
+		engine == nil || input.home == nil || input.home.persistence == nil ||
+		input.storage != engine.StorageIdentity() || input.storage != input.home.persistence.StorageIdentity() ||
 		shard.catalogOwner != input.database || shard.t != systemSchemaTables[relation] || !shard.catalogPrivate.Load() {
 		return fmt.Errorf("catalog input does not match its private decoder")
 	}

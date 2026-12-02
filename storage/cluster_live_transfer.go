@@ -28,6 +28,8 @@ type liveShardTransfer struct {
 	shards             []*storageShard
 	accesses           []ReadAccess
 	migrations         []func()
+	catalogInputs      []*replicaCatalogDescriptor
+	catalogHomes       []*database
 	overlays           []*storageShardTransaction
 	peer               *mosiPeer
 	offers             []scm.ClusterReference
@@ -94,6 +96,27 @@ func (r *replicationManager) captureLiveShard(cell *replicaCell, current *storag
 			}
 		}
 	}
+	homes := make(map[*database]bool)
+	// Never wait on a physical lifecycle beneath this already-owned handover
+	// and table maintenance. A v1 generation can live in its tenant home.
+	if isCatalogResource(*cell.resource.Load()) {
+		for _, shard := range capture.shards {
+			home := shard.catalogHome
+			if home == nil {
+				return nil, fmt.Errorf("live catalog source lost its actual home")
+			}
+			if !homes[home] {
+				if !home.persistenceLifecycle.TryRLock() {
+					return nil, fmt.Errorf("live catalog physical home is busy")
+				}
+				homes[home] = true
+				capture.catalogHomes = append(capture.catalogHomes, home)
+				if home.persistence == nil {
+					return nil, fmt.Errorf("live catalog source lost its actual backend")
+				}
+			}
+		}
+	}
 	states := map[*transactionState]bool{}
 	for _, shard := range capture.shards {
 		shard.overlays.Range(func(key, value any) bool { states[key.(*transactionState)] = true; return true })
@@ -111,7 +134,19 @@ func (r *replicationManager) captureLiveShard(cell *replicaCell, current *storag
 		capture.migrations = append(capture.migrations, release)
 	}
 	for _, shard := range capture.shards {
-		capture.accesses = append(capture.accesses, shard.getRead(nil, shardReadOptions{snapshot: true}))
+		access := shard.getRead(nil, shardReadOptions{snapshot: true})
+		capture.accesses = append(capture.accesses, access)
+		if len(capture.catalogHomes) != 0 {
+			if access.shard != shard || !homes[shard.catalogHome] {
+				return nil, fmt.Errorf("live catalog read changed its retained generation")
+			}
+			header := mosiPacket{Resource: *cell.resource.Load(), Content: shard.uuid.String()}
+			descriptor, err := captureReplicaCatalogSource(header, shard.catalogHome, shard)
+			if err != nil {
+				return nil, err
+			}
+			capture.catalogInputs = append(capture.catalogInputs, descriptor)
+		}
 		shard.overlays.Range(func(_, value any) bool {
 			capture.overlays = append(capture.overlays, value.(*storageShardTransaction))
 			return true
@@ -226,11 +261,15 @@ func (capture *liveShardTransfer) release() {
 	for _, release := range capture.migrations {
 		release()
 	}
+	for i := len(capture.catalogHomes) - 1; i >= 0; i-- {
+		capture.catalogHomes[i].persistenceLifecycle.RUnlock()
+	}
 	if capture.peer != nil {
 		capture.manager.cluster.service.cancelObjectOffers(capture.peer, capture.offers)
 	}
 	capture.mu.Lock()
 	capture.shards, capture.overlays, capture.accesses, capture.migrations = nil, nil, nil, nil
+	capture.catalogInputs, capture.catalogHomes = nil, nil
 	capture.mu.Unlock()
 }
 
@@ -435,10 +474,17 @@ func (writer liveRecordWriter) Encode(value any) error {
 
 func (capture *liveShardTransfer) write(writer io.Writer) error {
 	encode := liveRecordWriter{writer}
+	version := 3
+	if len(capture.shards) != 0 && capture.shards[0].catalogOwner != "" {
+		version = 4
+		if len(capture.catalogInputs) != len(capture.shards) {
+			return fmt.Errorf("live catalog transfer lacks its retained generation descriptors")
+		}
+	}
 	if err := encode.Encode(struct {
 		Version     int
 		Generations int
-	}{3, len(capture.shards)}); err != nil {
+	}{version, len(capture.shards)}); err != nil {
 		return err
 	}
 	for diagnosticIndex, shard := range capture.shards {
@@ -471,7 +517,11 @@ func (capture *liveShardTransfer) write(writer io.Writer) error {
 				header.Overlays++
 			}
 		}
-		if err := encode.Encode(header); err != nil {
+		var generation any = header
+		if version == 4 {
+			generation = liveCatalogGeneration{Generation: header, CatalogInput: capture.catalogInputs[diagnosticIndex]}
+		}
+		if err := encode.Encode(generation); err != nil {
 			return err
 		}
 		for _, name := range header.Columns {
@@ -596,6 +646,125 @@ func init() {
 	scm.RegisterClusterObjectType("shard-transfer", func(handle scm.ClusterHandle) scm.Scmer { return scm.NewAny(&remoteLiveTransfer{handle}) })
 }
 
+// Decode into an unpublished generation. The real installer and native controls
+// share this owner; table/MOSI publication and transaction enlistment remain in
+// installLiveShard after the COMPLETE original stream/link validation.
+func decodeLiveGeneration(reader *bufio.Reader, table *table, packet mosiPacket, version int, catalogHome *database) (*storageShard, liveGrainHeader, error) {
+	header, descriptor, err := readLiveGenerationHeader(reader, version)
+	if err != nil {
+		return nil, header, err
+	}
+	id, err := uuid.Parse(header.ID)
+	if err != nil {
+		return nil, header, err
+	}
+	shard := &storageShard{t: table, uuid: id, main_count: header.Main, columns: make(map[string]ColumnStorage), deltaColumns: header.DeltaColumns}
+	if isCatalogResource(packet.Resource) {
+		if version == 3 {
+			catalogHome = catalogBackendDatabase() // exact permanent legacy constructor/home selection
+		}
+		shard.catalogOwner, shard.catalogHome = packet.Resource.Database, catalogHome
+	}
+	if version == 4 {
+		if isCatalogResource(packet.Resource) {
+			if catalogHome == nil || catalogHome.persistence == nil {
+				return nil, header, fmt.Errorf("live catalog generation lacks its admitted receiver home")
+			}
+			relation, valid := catalogResourceRelation(packet.Resource)
+			if !valid {
+				return nil, header, fmt.Errorf("invalid live catalog relation")
+			}
+			if err := validateLiveCatalogHeader(relation, header); err != nil {
+				return nil, header, err
+			}
+			bound := packet
+			bound.Content, bound.CatalogInput = header.ID, descriptor
+			input, err := bindReplicaCatalogDescriptor(bound, catalogHome.persistence, catalogHome)
+			if err != nil {
+				return nil, header, err
+			}
+			shard.catalogPrivate.Store(true)
+			if err := input.bindPrivateCatalogDecoder(bound, catalogHome.persistence, catalogHome, shard); err != nil {
+				return nil, header, err
+			}
+		} else if descriptor != nil {
+			return nil, header, fmt.Errorf("ordinary live generation cannot carry catalog input")
+		}
+	}
+	if isCatalogResource(packet.Resource) {
+		diagnosticCatalogLiveInstall(shard, packet, version)
+	}
+	for _, name := range header.Columns {
+		if shard.schemaColumn(name) == nil {
+			return nil, header, fmt.Errorf("unknown live shard column")
+		}
+		if header.ColumnReferences[name] {
+			shard.columns[name] = nil
+			continue
+		}
+		framed := &columnFrameReader{reader: reader}
+		var magic uint8
+		if err := binary.Read(framed, binary.LittleEndian, &magic); err != nil {
+			return nil, header, err
+		}
+		typ, valid := storages[magic]
+		if !valid {
+			return nil, header, fmt.Errorf("unknown live column storage")
+		}
+		storage := reflect.New(typ).Interface().(ColumnStorage)
+		count, valid := deserializeReferenceStorage(storage, framed)
+		if _, err := io.Copy(io.Discard, framed); err != nil {
+			return nil, header, err
+		}
+		if !valid || count != header.Main {
+			return nil, header, fmt.Errorf("live column row count changed")
+		}
+		shard.columns[name] = shard.attachColumnRuntime(name, storage)
+		if isCatalogResource(packet.Resource) {
+			// The tenant backend is shared, while the system backend can be
+			// local to this node. A native catalog grant must remain loadable
+			// after its received main columns are evicted from RAM.
+			engine := shard.home().persistence
+			existing := engine.ReadColumn(header.ID, name)
+			missing, known := existing.(interface{ Missing() bool })
+			absent := known && missing.Missing()
+			existing.Close()
+			if absent {
+				writer := engine.WriteColumn(header.ID, name)
+				storage.Serialize(writer)
+				finishColumnWrite(writer, true)
+			}
+		}
+	}
+	rows := make([][]scm.Scmer, 0)
+	for range header.DeltaRows {
+		var raw schemeValue
+		if err := readLiveRecord(reader, &raw); err != nil {
+			return nil, header, err
+		}
+		row, err := raw.reconstruct(scm.ProcedureDecode{})
+		if err != nil {
+			return nil, header, err
+		}
+		rows = append(rows, row.Slice())
+	}
+	shard.publishDeltaRows(rows)
+	shard.plannerMainRows.Store(header.Main)
+	shard.plannerDeltaRows.Store(uint64(len(rows)))
+	if err := readLiveMask(reader, &shard.deletions); err != nil {
+		return nil, header, err
+	}
+	if err := readLiveMask(reader, &shard.rollbackProtected); err != nil {
+		return nil, header, err
+	}
+	if version == 4 && isCatalogResource(packet.Resource) {
+		if err := validateLiveCatalogGeneration(packet.Resource.Database, shard); err != nil {
+			return nil, header, err
+		}
+	}
+	return shard, header, nil
+}
+
 func (cluster *nodeCluster) installLiveShard(cell *replicaCell, packet mosiPacket) error {
 	peer := cluster.peer(packet.Capture.Owner)
 	if peer == nil {
@@ -617,7 +786,7 @@ func (cluster *nodeCluster) installLiveShard(cell *replicaCell, packet mosiPacke
 	if err := readLiveRecord(reader, &stream); err != nil {
 		return err
 	}
-	if stream.Version != 3 || stream.Generations < 1 {
+	if (stream.Version != 3 && stream.Version != 4) || stream.Generations < 1 {
 		return fmt.Errorf("invalid live shard header")
 	}
 	db := databases.Get(packet.Resource.Database)
@@ -630,6 +799,14 @@ func (cluster *nodeCluster) installLiveShard(cell *replicaCell, packet mosiPacke
 	}
 	if table == nil {
 		return fmt.Errorf("missing live shard table")
+	}
+	var catalogHome *database
+	if stream.Version == 4 && isCatalogResource(packet.Resource) {
+		catalogHome = catalogBackendDatabase() // independently admitted receiver placement, never sent by peer
+		if !catalogHome.persistenceLifecycle.TryRLock() {
+			return fmt.Errorf("live catalog receiver home is busy")
+		}
+		defer catalogHome.persistenceLifecycle.RUnlock()
 	}
 	owned := packet.State == "M"
 	grains := make(map[string]*storageShard)
@@ -661,82 +838,11 @@ func (cluster *nodeCluster) installLiveShard(cell *replicaCell, packet mosiPacke
 		}
 	}()
 	for range stream.Generations {
-		var header liveGrainHeader
-		if err := readLiveRecord(reader, &header); err != nil {
-			return err
-		}
-		id, err := uuid.Parse(header.ID)
+		shard, header, err := decodeLiveGeneration(reader, table, packet, stream.Version, catalogHome)
 		if err != nil {
 			return err
 		}
-		shard := &storageShard{t: table, uuid: id, main_count: header.Main, columns: make(map[string]ColumnStorage), deltaColumns: header.DeltaColumns}
-		if isCatalogResource(packet.Resource) {
-			shard.catalogOwner, shard.catalogHome = packet.Resource.Database, catalogBackendDatabase()
-			diagnosticCatalogLiveInstall(shard, packet, stream.Version)
-		}
-		for _, name := range header.Columns {
-			if shard.schemaColumn(name) == nil {
-				return fmt.Errorf("unknown live shard column")
-			}
-			if header.ColumnReferences[name] {
-				shard.columns[name] = nil
-				continue
-			}
-			framed := &columnFrameReader{reader: reader}
-			var magic uint8
-			if err := binary.Read(framed, binary.LittleEndian, &magic); err != nil {
-				return err
-			}
-			typ, valid := storages[magic]
-			if !valid {
-				return fmt.Errorf("unknown live column storage")
-			}
-			storage := reflect.New(typ).Interface().(ColumnStorage)
-			count, valid := deserializeReferenceStorage(storage, framed)
-			if _, err := io.Copy(io.Discard, framed); err != nil {
-				return err
-			}
-			if !valid || count != header.Main {
-				return fmt.Errorf("live column row count changed")
-			}
-			shard.columns[name] = shard.attachColumnRuntime(name, storage)
-			if isCatalogResource(packet.Resource) {
-				// The tenant backend is shared, while the system backend can be
-				// local to this node. A native catalog grant must remain loadable
-				// after its received main columns are evicted from RAM.
-				engine := shard.home().persistence
-				existing := engine.ReadColumn(header.ID, name)
-				missing, known := existing.(interface{ Missing() bool })
-				absent := known && missing.Missing()
-				existing.Close()
-				if absent {
-					writer := engine.WriteColumn(header.ID, name)
-					storage.Serialize(writer)
-					finishColumnWrite(writer, true)
-				}
-			}
-		}
-		rows := make([][]scm.Scmer, 0)
-		for range header.DeltaRows {
-			var raw schemeValue
-			if err := readLiveRecord(reader, &raw); err != nil {
-				return err
-			}
-			row, err := raw.reconstruct(scm.ProcedureDecode{})
-			if err != nil {
-				return err
-			}
-			rows = append(rows, row.Slice())
-		}
-		shard.publishDeltaRows(rows)
-		shard.plannerMainRows.Store(header.Main)
-		shard.plannerDeltaRows.Store(uint64(len(rows)))
-		if err := readLiveMask(reader, &shard.deletions); err != nil {
-			return err
-		}
-		if err := readLiveMask(reader, &shard.rollbackProtected); err != nil {
-			return err
-		}
+		id := shard.uuid
 		shard.coherence.Store(cell)
 		shard.setState(WRITE)
 		grains[header.ID] = shard
@@ -824,6 +930,11 @@ func (cluster *nodeCluster) installLiveShard(cell *replicaCell, packet mosiPacke
 		}
 	}
 	restoreTransferredVisibility(grains, overlays)
+	if stream.Version == 4 && isCatalogResource(packet.Resource) {
+		if err := completeLiveCatalogGenerations(packet.Resource, cell, staged); err != nil {
+			return err
+		}
+	}
 	if owned {
 		// A successful enlist transfers ownership of the fully decoded native
 		// state. From here it must survive even a lost subsequent grant/ACK.

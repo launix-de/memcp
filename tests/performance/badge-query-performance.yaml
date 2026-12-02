@@ -55,7 +55,7 @@ test_cases:
           (try (lambda () (list "direct keys"
             (correlation_inner_keys (symbol "")
               (list (list (list 'get_column "inside" false "id" false)
-                (list 'get_column "outside" false "id" false)))))))
+                (list 'get_column "outside" false "id" false))))))
             (lambda (failure) (list "direct keys failure" (concat failure))))
       - scm: |
           (try (lambda () (list "direct rewrite"

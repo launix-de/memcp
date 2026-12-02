@@ -354,8 +354,14 @@ func catalogShardRecords(tx *TxContext, shard *storageShard, columns []string, t
 			}
 		}
 	}
+	return recids, catalogShardRecordValues(tx, diagnosticRequested, shard, columns, recids, columnInput)
+}
+
+// Shared DATA decoding over explicit physical IDs. The caller owns its actual
+// input/access; this helper does not choose visibility or acquire native rights.
+func catalogShardRecordValues(tx *TxContext, diagnosticRequested, shard *storageShard, columns []string, recids []uint32, columnInput nativeTableInput) (rows [][]scm.Scmer) {
 	if len(recids) == 0 {
-		return
+		return nil
 	}
 	mainRows := shard.main_count
 	delta := shard.deltaRows()
@@ -411,7 +417,7 @@ func catalogShardRecords(tx *TxContext, shard *storageShard, columns []string, t
 		}
 		rows = append(rows, row)
 	}
-	return
+	return rows
 }
 
 // catalogRowKey identifies a row by its kind-normalized encoding, so rows

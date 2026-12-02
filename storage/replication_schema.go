@@ -31,38 +31,8 @@ func validateReplicaCatalogRows(schema string, relation catalogRelationID, rows 
 	groups := make(map[string]ordinalGroup)
 	identities := make(map[string]bool)
 	for _, row := range rows {
-		if len(row) != len(fields) || !row[0].IsString() || row[0].String() != schema {
-			return fmt.Errorf("invalid replicated catalog row identity in %s", r.name)
-		}
-		for i, field := range fields {
-			value := row[i]
-			if value.IsNil() {
-				if field.key == "" {
-					return fmt.Errorf("missing replicated catalog identity in %s", r.name)
-				}
-				continue
-			}
-			valid := false
-			switch field.kind {
-			case catalogText:
-				valid = value.IsString()
-			case catalogInt:
-				valid = value.IsInt()
-				if valid && field.key == "" {
-					valid = value.Int() >= 0 && value.Int() < int64(len(rows))
-				}
-			case catalogBool:
-				valid = value.IsBool()
-			case catalogFloat:
-				valid = value.IsFloat() || value.IsInt()
-			case catalogList:
-				valid = value.IsSlice()
-			case catalogJSON:
-				valid = value.IsString() && json.Valid([]byte(value.String()))
-			}
-			if !valid {
-				return fmt.Errorf("invalid replicated catalog cell %s.%s", r.name, field.column)
-			}
+		if err := validateCatalogRowCells(schema, relation, row, len(rows)); err != nil {
+			return err
 		}
 		if ordinalIndex >= 0 {
 			key := catalogRowKey(fields[:ordinalIndex+1], row[:ordinalIndex+1])
@@ -536,6 +506,47 @@ func validateIncomingCatalogAuthority(current, incoming *database) error {
 	}
 	if current.incarnationID() == incoming.incarnationID() && incoming.catalogVersion < current.catalogVersion {
 		return fmt.Errorf("replicated schema rewinds its native catalog decision watermark")
+	}
+	return nil
+}
+
+// Native typed cells are shared with trusted LIVE DATA. ordinalLimit=-1 does
+// not impose whole committed-relation ordinals on physical MVCC generations.
+// Client source restrictions and whole-relation checks remain in the old caller.
+func validateCatalogRowCells(schema string, relation catalogRelationID, row []scm.Scmer, ordinalLimit int) error {
+	fields := catalogRelations[relation].columns()
+	if len(row) != len(fields) || !row[0].IsString() || row[0].String() != schema {
+		return fmt.Errorf("invalid replicated catalog row identity in %s", catalogRelations[relation].name)
+	}
+	for i, field := range fields {
+		value := row[i]
+		if value.IsNil() {
+			if field.key == "" {
+				return fmt.Errorf("missing replicated catalog identity in %s", catalogRelations[relation].name)
+			}
+			continue
+		}
+		valid := false
+		switch field.kind {
+		case catalogText:
+			valid = value.IsString()
+		case catalogInt:
+			valid = value.IsInt()
+			if valid && field.key == "" {
+				valid = value.Int() >= 0 && (ordinalLimit < 0 || value.Int() < int64(ordinalLimit))
+			}
+		case catalogBool:
+			valid = value.IsBool()
+		case catalogFloat:
+			valid = value.IsFloat() || value.IsInt()
+		case catalogList:
+			valid = value.IsSlice()
+		case catalogJSON:
+			valid = value.IsString() && json.Valid([]byte(value.String()))
+		}
+		if !valid {
+			return fmt.Errorf("invalid replicated catalog cell %s.%s", catalogRelations[relation].name, field.column)
+		}
 	}
 	return nil
 }

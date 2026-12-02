@@ -441,8 +441,12 @@ func TestClusterLiveCatalogTransferCarriesSystemBackendColumns(t *testing.T) {
 	if shard.t.PersistencyMode != Safe {
 		t.Fatal("catalog transfer fixture must use the durable catalog engine")
 	}
+	_, capture, err := liveCatalogPreparedTestCapture(t, shard)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var output bytes.Buffer
-	if err := (&liveShardTransfer{shards: []*storageShard{shard}}).write(&output); err != nil {
+	if err := capture.write(&output); err != nil {
 		t.Fatal(err)
 	}
 	reader := bufio.NewReader(&output)
@@ -451,7 +455,8 @@ func TestClusterLiveCatalogTransferCarriesSystemBackendColumns(t *testing.T) {
 	if err := readLiveRecord(reader, &stream); err != nil {
 		t.Fatal(err)
 	}
-	if err := readLiveRecord(reader, &grain); err != nil {
+	grain, _, err = readLiveGenerationHeader(reader, stream.Version)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if stream.Generations != 1 || grain.Main != 1 || len(grain.Columns) != len(catalogRelationColumns(catalogTables)) {
