@@ -190,15 +190,7 @@ func (r *replicationManager) applyResourcePacket(source string, packet *mosiPack
 				r.forwardResource(route.From, route.To)
 			}
 		}
-		publicationName := packet.Resource.Database
-		if transfer.home != nil {
-			publicationName = transfer.home.Name
-		}
-		publication := r.resourceCell(mosiResource{Database: publicationName})
-		publication.importPublication.Lock()
-		r.imports.Store(key, transfer)
-		publication.importPublication.Unlock()
-		return nil
+		return r.registerPendingImport(key, transfer)
 	case "object", "chunk", "object_end", "end":
 		key := source + "/" + packet.ID
 		value, exists := r.imports.Load(key)
@@ -279,7 +271,7 @@ func (r *replicationManager) applyResourcePacket(source string, packet *mosiPack
 					return err
 				}
 				if !transfer.superseded {
-					return r.saveBackup(packet.Resource, packet.Content)
+					return r.saveBackup(packet.Resource, packet.Content, transfer.catalogInput)
 				}
 				return nil
 			}(); err != nil {

@@ -65,6 +65,7 @@ func CleanDatabase(db *database) (blobsDeleted, shardsDeleted int, complete bool
 	}
 	db.persistenceLifecycle.Lock()
 	defer db.persistenceLifecycle.Unlock()
+	storageIdentity := db.persistence.StorageIdentity()
 	if r := replication.Load(); r != nil && (validReplicaDatabase(db.Name) || db.Name == "system") {
 		publication := r.resourceCell(mosiResource{Database: db.Name})
 		publication.importPublication.Lock()
@@ -85,8 +86,8 @@ func CleanDatabase(db *database) (blobsDeleted, shardsDeleted int, complete bool
 	if replicationRetainsCatalogs(db.Name) {
 		return 0, 0, false
 	}
-	blobsDeleted, complete = cleanBlobs(db)
-	shardsDeleted = cleanShards(db)
+	blobsDeleted, complete = cleanBlobs(db, storageIdentity)
+	shardsDeleted = cleanShards(db, storageIdentity)
 	return
 }
 
@@ -95,11 +96,11 @@ func CleanDatabase(db *database) (blobsDeleted, shardsDeleted int, complete bool
 // metadata and can lag after a crash, so it is never proof that deletion is
 // safe. Missing legacy manifests are reconstructed from committed column files;
 // corrupt manifests and all ambiguous I/O failures remain a fail-closed no-op.
-func cleanBlobs(db *database) (deleted int, complete bool) {
+func cleanBlobs(db *database, storageIdentity string) (deleted int, complete bool) {
 	if db.schemaExportPending.Load() {
 		return 0, false
 	}
-	references, complete := activeBlobReferences(db, true)
+	references, complete := activeBlobReferences(db, true, storageIdentity)
 	if !complete {
 		fmt.Printf("blob cleanup %s: ownership check incomplete; retaining all blobs\n", db.Name)
 		return 0, false
@@ -133,7 +134,8 @@ func AuditBlobInventory(db *database) BlobInventory {
 	db.ensureLoaded()
 	db.persistenceLifecycle.Lock()
 	defer db.persistenceLifecycle.Unlock()
-	references, complete := activeBlobReferences(db, false)
+	storageIdentity := db.persistence.StorageIdentity()
+	references, complete := activeBlobReferences(db, false, storageIdentity)
 	if !complete {
 		panic("blob inventory: incomplete generation references for database " + db.Name)
 	}
@@ -161,7 +163,11 @@ func AuditBlobInventory(db *database) BlobInventory {
 	return result
 }
 
-func activeBlobReferences(db *database, persistManifests bool) (map[string]struct{}, bool) {
+func activeBlobReferences(db *database, persistManifests bool, storageIdentity string) (map[string]struct{}, bool) {
+	backups, err := replicationBackupRecords(db, storageIdentity)
+	if err != nil {
+		return nil, false
+	}
 	db.schemalock.RLock()
 	defer db.schemalock.RUnlock()
 	references := make(map[string]struct{})
@@ -194,7 +200,7 @@ func activeBlobReferences(db *database, persistManifests bool) (map[string]struc
 			}
 		}
 	}
-	for _, record := range replicationBackupRecords(db) {
+	for _, record := range backups {
 		if record.Resource.Table == ".blobs" {
 			continue
 		}
@@ -373,7 +379,7 @@ func writeBlobManifestReferences(shard *storageShard, references map[string]stru
 // cleanShards deletes shard column/log files whose UUID is not in any active shard.
 // Reads the active UUID set from in-memory table structures (always current),
 // under schemalock.RLock to prevent concurrent DDL from modifying the table map.
-func cleanShards(db *database) int {
+func cleanShards(db *database, storageIdentity string) int {
 	if db.schemaExportPending.Load() {
 		return 0
 	}
@@ -389,6 +395,10 @@ func cleanShards(db *database) int {
 			candidates = append(candidates, name)
 		}
 	})
+	backups, err := replicationBackupRecords(db, storageIdentity)
+	if err != nil {
+		return 0 // ambiguous completed placement is never a deletion proof
+	}
 	db.schemalock.RLock()
 	// Collect active UUIDs from in-memory shards under read-lock.
 	activeUUIDs := map[string]bool{}
@@ -399,7 +409,7 @@ func cleanShards(db *database) int {
 			}
 		}
 	}
-	for _, record := range replicationBackupRecords(db) {
+	for _, record := range backups {
 		activeUUIDs[record.Content] = true
 	}
 	for _, shard := range registeredClusterShards(db.Name) {

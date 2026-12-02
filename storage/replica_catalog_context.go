@@ -42,7 +42,16 @@ func captureReplicaCatalogInput(header mosiPacket, engine PersistenceEngine, hom
 // is not evidence; keep the original descriptor-absent import path untouched.
 func (r *replicationManager) captureKnownCatalogImportInput(transfer *replicaImport, heldHome *database) error {
 	relation, native := catalogResourceRelation(transfer.header.Resource)
-	if !native || transfer.catalogInput != nil {
+	if !native {
+		return nil
+	}
+	if transfer.catalogInput != nil {
+		if transfer.catalogInput.home != heldHome {
+			return fmt.Errorf("catalog descriptor lost its held completion home")
+		}
+		if transfer.header.CatalogInput != nil {
+			return r.rejectCatalogDescriptorConflict(transfer.header)
+		}
 		return nil
 	}
 	cell := r.lookupCell(transfer.header.Resource)

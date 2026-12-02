@@ -1071,7 +1071,8 @@ func TestCatalogCleanupRetainsAnchorBeforeSnapshotPublication(t *testing.T) {
 		databases.Set(db.Name, db)
 		publishCatalogShards(db.Name, &db.catalog.live)
 	}()
-	cleanShards(catalogBackendDatabase())
+	cleanupHome := catalogBackendDatabase()
+	cleanShards(cleanupHome, cleanupHome.persistence.StorageIdentity())
 	for relation, id := range root.Shards {
 		reader := catalogBackendDatabase().persistence.ReadColumn(id, "schema_name")
 		missing, ok := reader.(interface{ Missing() bool })
@@ -1167,7 +1168,7 @@ func TestCatalogCleanupAndCheckpointMakeProgress(t *testing.T) {
 	db := tbl.schema
 	db.schemalock.Lock()
 	done := make(chan struct{})
-	go func() { cleanShards(db); close(done) }()
+	go func() { cleanShards(db, db.persistence.StorageIdentity()); close(done) }()
 	// Let cleanup reach the held schema boundary. Checkpoint publication must
 	// make progress without waiting for a collector holding a global gate.
 	for range 256 {
@@ -1221,7 +1222,7 @@ func TestCatalogSlowCleanupDoesNotBlockUnrelatedDDL(t *testing.T) {
 			}
 			target.persistence = delay
 			cleanupDone := make(chan struct{})
-			go func() { defer close(cleanupDone); cleanShards(home) }()
+			go func() { defer close(cleanupDone); cleanShards(home, home.persistence.StorageIdentity()) }()
 			release := sync.OnceFunc(func() { close(delay.release) })
 			defer func() {
 				release()

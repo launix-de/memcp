@@ -192,7 +192,7 @@ func TestReplicationConfigUsesNativePersistenceWithoutRights(t *testing.T) {
 	}
 	resource := mosiResource{Database: "tenant", Table: "items", Shard: uuid.NewString()}
 	content := uuid.NewString()
-	if err := r.saveBackup(resource, content); err != nil {
+	if err := r.saveBackup(resource, content, nil); err != nil {
 		t.Fatal(err)
 	}
 	r.localRecord(resource, mosi.M, content)
@@ -204,7 +204,7 @@ func TestReplicationConfigUsesNativePersistenceWithoutRights(t *testing.T) {
 	if err := other.storeConfig(replicaConfigEntry{Kind: "users", Name: "alice", Auth: &otherAuth}); err != nil {
 		t.Fatal(err)
 	}
-	if err := other.saveBackup(resource, uuid.NewString()); err != nil {
+	if err := other.saveBackup(resource, uuid.NewString(), nil); err != nil {
 		t.Fatal(err)
 	}
 	// Reopen through the ordinary schema/WAL loader, without a replication file.
@@ -245,7 +245,7 @@ func TestReplicationConfigPromotionSurvivesRestart(t *testing.T) {
 	first := mosiResource{Database: "tenant", Table: "items", Shard: uuid.NewString()}
 	second := mosiResource{Database: "tenant", Table: "other", Shard: uuid.NewString()}
 	for _, resource := range []mosiResource{first, second} {
-		if err := r.saveBackup(resource, resource.Shard); err != nil {
+		if err := r.saveBackup(resource, resource.Shard, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -554,7 +554,7 @@ func TestReplicationRuntimeSchemaCreatorConfirmsNewShard(t *testing.T) {
 	shard := table.ActiveShards()[0]
 	cell := r.declareShard(shard, creator, false)
 	resource := *cell.resource.Load()
-	if err := r.saveBackup(resource, shard.uuid.String()); err != nil {
+	if err := r.saveBackup(resource, shard.uuid.String(), nil); err != nil {
 		t.Fatal(err)
 	}
 	if !r.resourceKnown(resource) || r.directory.Records[r.resourceKey(resource)].Owner != creator || cell.ownstate.Phase() != mosi.IO {
@@ -1456,7 +1456,7 @@ func TestReplicationRetirementCheckpointsPromotedDataBeforeClearingPlacement(t *
 	source := uuid.NewString()
 	r.declareShard(original, source, false)
 	resource := original.replicationResource()
-	if err := r.saveBackup(resource, promoted.uuid.String()); err != nil {
+	if err := r.saveBackup(resource, promoted.uuid.String(), nil); err != nil {
 		t.Fatal(err)
 	}
 	r.localRecord(resource, mosi.IO, promoted.uuid.String())
@@ -1488,7 +1488,7 @@ func TestReplicationRetirementClearsAlreadyExclusiveSchemaBackup(t *testing.T) {
 	shared := mosiResource{Database: "shared"}
 	unknown := mosiResource{Database: "unknown"}
 	for _, resource := range []mosiResource{local, foreign, shared, unknown} {
-		if err := r.saveBackup(resource, "completed-schema"); err != nil {
+		if err := r.saveBackup(resource, "completed-schema", nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1547,13 +1547,13 @@ func TestReplicationPromotionClearsAllNativePlacementAliases(t *testing.T) {
 	unrelated := old
 	unrelated.Shard = uuid.NewString()
 	for _, resource := range []mosiResource{old, current, unrelated} {
-		if err := r.saveBackup(resource, resource.Shard); err != nil {
+		if err := r.saveBackup(resource, resource.Shard, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
 	other := replicaRecoveryFixture()
 	other.config = config
-	if err := other.saveBackup(old, old.Shard); err != nil {
+	if err := other.saveBackup(old, old.Shard, nil); err != nil {
 		t.Fatal(err)
 	}
 	// Independently completed placements predate learning their native UUID edge.
@@ -1632,7 +1632,7 @@ func TestReplicationRetirementJoinsLateSchemaPlacement(t *testing.T) {
 	}
 	// An already executing schema-end packet records its completed copy after
 	// the network reader stopped. Retirement must clear this placement too.
-	err = r.saveBackup(resource, content)
+	err = r.saveBackup(resource, content, nil)
 	peer.packets.Done()
 	if err != nil {
 		t.Fatal(err)
@@ -2069,7 +2069,7 @@ func TestReplicationSlaveCleanupRetainsCompletedLocalGeneration(t *testing.T) {
 	r := replicaRecoveryFixture()
 	r.master = false
 	resource := completed.replicationResource()
-	if err := r.saveBackup(resource, completed.uuid.String()); err != nil {
+	if err := r.saveBackup(resource, completed.uuid.String(), nil); err != nil {
 		t.Fatal(err)
 	}
 	read := func() []byte {
@@ -2084,7 +2084,7 @@ func TestReplicationSlaveCleanupRetainsCompletedLocalGeneration(t *testing.T) {
 	before := read()
 	previous := replication.Swap(r)
 	defer replication.Store(previous)
-	cleanShards(table.schema)
+	cleanShards(table.schema, table.schema.persistence.StorageIdentity())
 	if after := read(); !bytes.Equal(before, after) || len(after) == 0 {
 		t.Fatal("slave cleanup removed independently completed data before catalog checkpoint")
 	}

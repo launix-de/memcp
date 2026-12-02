@@ -951,7 +951,7 @@ func TestReplicationCleanupRetainsCompletedBackup(t *testing.T) {
 	finishColumnWrite(writer, true)
 	previous := replication.Swap(r)
 	defer replication.Store(previous)
-	if removed := cleanShards(table.schema); removed == 0 {
+	if removed := cleanShards(table.schema, table.schema.persistence.StorageIdentity()); removed == 0 {
 		t.Fatal("cleanup retained unrelated orphan files")
 	}
 	reader := engine.ReadColumn(backup.uuid.String(), "payload")
@@ -1176,7 +1176,7 @@ func TestReplicationImportDefersCleanup(t *testing.T) {
 	transfer.abort()
 	r.imports.Delete("slave/pending")
 	table.schema.persistenceLifecycle.Lock()
-	cleanShards(table.schema)
+	cleanShards(table.schema, table.schema.persistence.StorageIdentity())
 	table.schema.persistenceLifecycle.Unlock()
 	reader = engine.ReadColumn(packet.Content, "payload")
 	defer reader.Close()

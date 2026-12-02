@@ -438,7 +438,7 @@ func (r *replicationManager) prepareResource(resource mosiResource) (content str
 			// its predecessor. Persist local placement before publishing it;
 			// preparing a handover must not checkpoint independent catalog rows.
 			rebuilt.home().persistence.SyncNamespace()
-			if err := r.saveBackup(resource, rebuilt.uuid.String()); err != nil {
+			if err := r.saveBackup(resource, rebuilt.uuid.String(), nil); err != nil {
 				return "", err
 			}
 		}
@@ -493,18 +493,19 @@ func (r *replicationManager) replaceShard(resource mosiResource, previous, repla
 // ownership. The active outgoing registry protects its backend objects from
 // reclamation; no writer lock is retained by the network.
 type replicaTransfer struct {
-	routes    []shardForward
-	engine    PersistenceEngine
-	schema    []byte
-	shard     *storageShard
-	columns   []*column
-	content   string
-	volatile  bool
-	blobTable bool
-	payload   ReadAccess // existing eviction lease, only for volatile streamed RAM
-	manager   *replicationManager
-	database  string
-	released  bool // exclusively owned by the sending caller
+	catalogInput *replicaCatalogInput // actual retained source format/home, not a permission
+	routes       []shardForward
+	engine       PersistenceEngine
+	schema       []byte
+	shard        *storageShard
+	columns      []*column
+	content      string
+	volatile     bool
+	blobTable    bool
+	payload      ReadAccess // existing eviction lease, only for volatile streamed RAM
+	manager      *replicationManager
+	database     string
+	released     bool // exclusively owned by the sending caller
 }
 
 // Caller owns the database persistence lifecycle while binding the content.
@@ -560,6 +561,13 @@ func (r *replicationManager) captureResource(resource mosiResource, content stri
 	}
 	transfer.shard, transfer.content = shard, shard.uuid.String()
 	transfer.engine = shard.home().persistence
+	if isCatalogResource(resource) && shard.catalogVersion != 0 {
+		input, err := captureReplicaCatalogInput(mosiPacket{Resource: resource, Content: transfer.content}, transfer.engine, shard.home(), shard)
+		if err != nil {
+			return nil, err
+		}
+		transfer.catalogInput = input
+	}
 	transfer.columns = shard.t.columnDeclarations()
 	transfer.volatile = shard.t.PersistencyMode == Memory || shard.t.PersistencyMode == Cache
 	transfer.blobTable = shard.t.Name == ".blobs"
@@ -609,10 +617,16 @@ func (r *replicationManager) sendResource(peer *mosiPeer, header mosiPacket, tra
 		header.Forwards = transfer.routes
 	}
 	header.Kind = "begin"
+	header.CatalogInput = nil
+	if transfer.catalogInput != nil {
+		descriptor := transfer.catalogInput.descriptor()
+		header.CatalogInput = &descriptor
+	}
 	if err := peer.post(header); err != nil {
 		return err
 	}
-	header.Forwards = nil // routes are introduced once, before streaming payload
+	header.CatalogInput = nil // the content descriptor belongs only to begin
+	header.Forwards = nil     // routes are introduced once, before streaming payload
 	if header.Resource.Shard == "" {
 		if len(transfer.routes) != 0 {
 			routes, err := json.Marshal(transfer.routes)
@@ -695,6 +709,11 @@ func replicaColumnStream(column ColumnStorage) io.ReadCloser {
 }
 
 func (r *replicationManager) startImport(packet mosiPacket) (*replicaImport, error) {
+	if packet.CatalogInput != nil {
+		if err := r.rejectCatalogDescriptorConflict(packet); err != nil {
+			return nil, err
+		}
+	}
 	db := databases.Get(packet.Resource.Database)
 	home := replicaPersistenceDatabase(packet.Resource)
 	var engine PersistenceEngine
@@ -732,7 +751,25 @@ func (r *replicationManager) startImport(packet mosiPacket) (*replicaImport, err
 			}
 		}
 	}
-	return &replicaImport{header: packet, engine: engine, home: home, knownContent: known}, nil
+	transfer := &replicaImport{header: packet, engine: engine, home: home, knownContent: known}
+	if packet.CatalogInput != nil {
+		if err := r.rejectCatalogDescriptorConflict(packet); err != nil {
+			return nil, err
+		}
+		input, err := bindReplicaCatalogDescriptor(packet, engine, home)
+		if err != nil {
+			return nil, err
+		}
+		transfer.catalogInput = input
+		if cell := r.lookupCell(packet.Resource); cell != nil {
+			if current := cell.current.Load(); current != nil && current.uuid.String() == packet.Content &&
+				current.t == systemSchemaTables[input.relation] && current.catalogOwner == input.database && current.catalogHome != nil &&
+				(current.catalogVersion == 0 || current.catalogVersion == input.version) && current.catalogHome.persistence != nil && current.catalogHome.persistence.StorageIdentity() == input.storage {
+				transfer.knownContent = true // actual completed local UUID: never reopen existing immutable columns
+			}
+		}
+	}
+	return transfer, nil
 }
 
 func (transfer *replicaImport) abort() {
@@ -899,6 +936,14 @@ func validBlobHash(hash string) bool {
 func (r *replicationManager) finishImport(source string, transfer *replicaImport) error {
 	if transfer.objectKind != "" {
 		return fmt.Errorf("incomplete resource transfer")
+	}
+	if transfer.catalogInput != nil {
+		header := transfer.header
+		descriptor := transfer.catalogInput.descriptor()
+		header.CatalogInput = &descriptor
+		if err := r.rejectCatalogDescriptorConflict(header); err != nil {
+			return err
+		}
 	}
 	resource := transfer.header.Resource
 	if resource.Shard == "" {
@@ -1653,17 +1698,41 @@ func (r *replicationManager) abortImports(source string) {
 // Completed data placement names safety copies independently of RAM ownership.
 // Both masters and slaves can checkpoint data before their independent catalog
 // partition: GC must retain those generations on either side of replication.
-func replicationBackupRecords(db *database) []replicaRecord {
+func replicationBackupRecords(db *database, storageIdentity string) ([]replicaRecord, error) {
 	r := replication.Load()
 	if r == nil {
-		return nil
+		return nil, nil
 	}
-	// Completed generations are durability roots on slaves too, even before
-	// their topology checkpoint. Retaining bytes establishes no MOSI rights.
+	// The actual physical backend identity is bound once by the caller under
+	// its lifecycle capability, before entering importPublication. This root
+	// snapshot and its deletion proof remain inside that publication cut.
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	var records []replicaRecord
+	backups := make([]replicaBackup, 0, len(r.backups))
 	for _, backup := range r.backups {
+		backups = append(backups, backup)
+	}
+	r.mu.Unlock()
+	var records []replicaRecord
+	for _, backup := range backups {
+		if backup.Native != nil {
+			if err := backup.Native.validate(mosiPacket{Resource: backup.Resource, Content: backup.Content}); err != nil {
+				return nil, err
+			}
+			// Only the explicitly recorded physical namespace selects this GC
+			// root. Codec, logical resource owner and copy origin select no home.
+			if backup.Native.Home != db.Name {
+				continue
+			}
+			if db.persistence == nil {
+				return nil, fmt.Errorf("catalog backup lost its recorded cleanup placement")
+			}
+			if storageIdentity == "" || storageIdentity != backup.Native.Storage {
+				return nil, fmt.Errorf("catalog backup requires its recorded cleanup backend")
+			}
+			records = append(records, replicaRecord{Resource: backup.Resource, Content: backup.Content})
+			continue
+		}
+		// Permanent descriptor-absent backups keep their original dispatch.
 		if isCatalogResource(backup.Resource) {
 			if db.Name == "system" {
 				records = append(records, replicaRecord{Resource: backup.Resource, Content: backup.Content})
@@ -1676,7 +1745,7 @@ func replicationBackupRecords(db *database) []replicaRecord {
 			}
 		}
 	}
-	return records
+	return records, nil
 }
 
 func (r *replicationManager) restoreBackup(record replicaRecord) error {
@@ -1700,8 +1769,29 @@ func (r *replicationManager) restoreBackup(record replicaRecord) error {
 	if record.Content == "" {
 		return fmt.Errorf("slave has no completed shard backup")
 	}
-	home := replicaPersistenceDatabase(record.Resource)
-	transfer := &replicaImport{header: mosiPacket{Resource: record.Resource, Content: record.Content}, engine: home.persistence, home: home}
+	header := mosiPacket{Resource: record.Resource, Content: record.Content}
+	r.mu.Lock()
+	backup := r.backups[r.resourceKey(record.Resource)]
+	r.mu.Unlock()
+	var input *replicaCatalogInput
+	var home *database
+	if backup.Native != nil {
+		if backup.Content != record.Content {
+			return fmt.Errorf("catalog backup content changed")
+		}
+		var err error
+		input, err = backup.Native.restore(header)
+		if err != nil {
+			return err
+		}
+		home = input.home
+	} else {
+		home = replicaPersistenceDatabase(record.Resource)
+	}
+	if home == nil || home.persistence == nil {
+		return fmt.Errorf("missing backup backend")
+	}
+	transfer := &replicaImport{header: header, engine: home.persistence, home: home, catalogInput: input}
 	return r.finishImport(r.id, transfer)
 }
 
