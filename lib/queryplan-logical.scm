@@ -9261,10 +9261,13 @@ names in projections, predicates, and correlated subqueries. */
 (define wrap_union_branch_query (lambda (outer source branch canonical_fields)
 	(begin
 		(define inner (logical_union_align_branch branch canonical_fields))
-		/* The branch's window selects its own input rows before the enclosing
-		projection and filter. Let ordinary derived-relation lowering keep
-		that boundary instead of fusing the two query blocks. */
-		(if (or (not (nil? (qb_limit inner))) (not (nil? (qb_offset inner))))
+		/* Aggregate/group/HAVING and the branch's row window precede the
+		enclosing projection/filter. In particular FALSE input to a scalar
+		aggregate still produces its neutral row; an outer filter applies to
+		that completed row. Keep the existing derived-relation boundary. */
+		(if (or (not (nil? (qb_limit inner))) (not (nil? (qb_offset inner)))
+			(not (empty_list? (qb_group inner))) (not (nil? (qb_having inner)))
+			(query_block_has_local_aggregates? inner))
 			(make_query_block (qb_schema outer) (list (source_with_relation source inner))
 				(qb_fields outer) (qb_where outer) (qb_group outer) (qb_having outer)
 				'() nil nil (qb_hidden outer) (qb_stages outer) (qb_facts outer))
