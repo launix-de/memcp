@@ -10,10 +10,37 @@ import (
 	"github.com/launix-de/memcp/scm"
 )
 
+// Date fractions may have distinct heap backing after a real decode. Native
+// date identity is exactly seconds, nanoseconds and zone; pointer reuse is not
+// part of the persisted value contract. All other scalar checks stay exact.
+func mixedTextScalarReaderValueEqual(got, want scm.Scmer) bool {
+	if got.IsDate() && want.IsDate() {
+		return got.Int() == want.Int() && got.DateNanosecond() == want.DateNanosecond() && got.DateZone() == want.DateZone()
+	}
+	return storageValueEqual(got, want)
+}
+
+func TestMixedScalarReaderDateOracle(t *testing.T) {
+	want := scm.NewDateNanoWithZone(-1, 999999999, 2047)
+	if !mixedTextScalarReaderValueEqual(scm.NewDateNanoWithZone(-1, 999999999, 2047), want) {
+		t.Fatal("an independently decoded date with identical complete parts was rejected")
+	}
+	for _, changed := range []scm.Scmer{
+		scm.NewDateNanoWithZone(0, 999999999, 2047),
+		scm.NewDateNanoWithZone(-1, 999999998, 2047),
+		scm.NewDateNanoWithZone(-1, 999999999, 2046),
+		scm.NewInt(-1), scm.NewFloat(-0.000000001), scm.NewNil(),
+	} {
+		if mixedTextScalarReaderValueEqual(changed, want) || mixedTextScalarReaderValueEqual(want, changed) {
+			t.Fatal("date oracle accepted changed seconds/nanos/zone or scalar tag")
+		}
+	}
+}
+
 func assertMixedTextScalarReaders(t *testing.T, column ColumnStorage, values []scm.Scmer) {
 	t.Helper()
 	check := func(got, want scm.Scmer, location string) {
-		if !storageValueEqual(got, want) {
+		if !mixedTextScalarReaderValueEqual(got, want) {
 			t.Fatalf("%T %s changed native scalar %v (tag%d) to %v (tag%d)", column, location, want, want.GetTag(), got, got.GetTag())
 		}
 	}
