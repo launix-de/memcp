@@ -1199,39 +1199,44 @@ owns a possibly absent row. Projected consumption may erase only the former's
 LEFT carrier, and only when its observed values have the same empty result.
 COUNT's zero belongs to its existing coalesce read, not a raw nullable export. */
 (define scalar_aggregate_projection_expr_preserves_empty? (lambda (stage source default_alias expr)
-	(match expr
-		((symbol quote) _datum) true
-		((quote quote) _datum) true
-		((symbol coalesceNil) ((symbol get_column) alias alias_ic column column_ic) default)
-		(if (source_alias_matches? source default_alias alias alias_ic)
-			(begin
-				(define aggregate (scalar_first_probe_aggregate stage column))
-				(and (not (nil? aggregate))
-					(or (and (aggregate_count_like? aggregate)
-						(expression_equal? (nth aggregate 2) 0) (expression_equal? default 0))
-						(and (equal? (count aggregate) 3) (nil? (nth aggregate 2))))))
-			true)
-		((quote coalesceNil) ((quote get_column) alias alias_ic column column_ic) default)
-		(scalar_aggregate_projection_expr_preserves_empty? stage source default_alias
-			(list 'coalesceNil (list 'get_column alias alias_ic column column_ic) default))
-		((symbol get_column) alias alias_ic column column_ic)
-		(if (source_alias_matches? source default_alias alias alias_ic)
-			(begin
-				(define aggregate (scalar_first_probe_aggregate stage column))
-				(and (not (nil? aggregate)) (equal? (count aggregate) 3)
-					(nil? (nth aggregate 2))))
-			true)
-		((quote get_column) alias alias_ic column column_ic)
-		(scalar_aggregate_projection_expr_preserves_empty? stage source default_alias
-			(list 'get_column alias alias_ic column column_ic))
-		(cons head tail)
-		(if (and (symbol? head) (has? (list 'lambda 'query-block 'group-stage 'union-block
-			'scalar_first_probe 'scalar_aggregate_probe 'scalar_cardinality_probe) head))
-			(not (expr_refs_alias? default_alias (source_alias source) expr))
-			(and (scalar_aggregate_projection_expr_preserves_empty? stage source default_alias head)
-				(reduce tail (lambda (valid item)
-					(and valid (scalar_aggregate_projection_expr_preserves_empty? stage source default_alias item))) true)))
-		_ true)))
+	(begin
+		(define distinct_read (canonical_count_distinct_read_parts stage expr))
+		(if (and (not (nil? distinct_read))
+			(source_alias_matches? source default_alias (nth (car distinct_read) 1) (nth (car distinct_read) 2)))
+			true
+			(match expr
+				((symbol quote) _datum) true
+				((quote quote) _datum) true
+				((symbol coalesceNil) ((symbol get_column) alias alias_ic column column_ic) default)
+				(if (source_alias_matches? source default_alias alias alias_ic)
+					(begin
+						(define aggregate (scalar_first_probe_aggregate stage column))
+						(and (not (nil? aggregate))
+							(or (and (aggregate_count_like? aggregate)
+								(expression_equal? (nth aggregate 2) 0) (expression_equal? default 0))
+								(and (equal? (count aggregate) 3) (nil? (nth aggregate 2))))))
+					true)
+				((quote coalesceNil) ((quote get_column) alias alias_ic column column_ic) default)
+				(scalar_aggregate_projection_expr_preserves_empty? stage source default_alias
+					(list 'coalesceNil (list 'get_column alias alias_ic column column_ic) default))
+				((symbol get_column) alias alias_ic column column_ic)
+				(if (source_alias_matches? source default_alias alias alias_ic)
+					(begin
+						(define aggregate (scalar_first_probe_aggregate stage column))
+						(and (not (nil? aggregate)) (equal? (count aggregate) 3)
+							(nil? (nth aggregate 2))))
+					true)
+				((quote get_column) alias alias_ic column column_ic)
+				(scalar_aggregate_projection_expr_preserves_empty? stage source default_alias
+					(list 'get_column alias alias_ic column column_ic))
+				(cons head tail)
+				(if (and (symbol? head) (has? (list 'lambda 'query-block 'group-stage 'union-block
+					'scalar_first_probe 'scalar_aggregate_probe 'scalar_cardinality_probe) head))
+					(not (expr_refs_alias? default_alias (source_alias source) expr))
+					(and (scalar_aggregate_projection_expr_preserves_empty? stage source default_alias head)
+						(reduce tail (lambda (valid item)
+							(and valid (scalar_aggregate_projection_expr_preserves_empty? stage source default_alias item))) true)))
+				_ true)))))
 
 (define scalar_aggregate_projection_source_preserves_rows? (lambda (stages block source)
 	(if (not (query_block? block)) false (begin
@@ -1252,7 +1257,8 @@ COUNT's zero belongs to its existing coalesce read, not a raw nullable export. *
 				(not (nil? (find sources (lambda (actual) (expression_equal? actual source)) nil)))
 				(source_outer? source)
 				(expression_equal? (qassoc_get (gs_facts stage) 'null_semantics nil) 'aggregate)
-				(expression_equal? (qassoc_get (gs_facts stage) 'preserve_empty_domain false) true)
+				(or (expression_equal? (qassoc_get (gs_facts stage) 'preserve_empty_domain false) true)
+					(caller_bound_count_distinct_stage? stage))
 				(expression_equal? (stage_result_max_rows_per_partition stage) 1)
 				(empty_list? (gs_output stage)) (empty_list? (gs_order stage))
 				(nil? (gs_limit stage)) (nil? (gs_offset stage))
@@ -1347,6 +1353,16 @@ its later conditions/arms/arguments retain their native short-circuit scope. */
 		(list 'parameter-rows names (list row) 'all)
 		(source_outer? source) (source_join_expr source) (source_declarations source)))))
 
+/* A stage-ID receipt is coarse: it may exclude preparation only after
+all of that ID's actual stage-output sources have been consumed. Another alias
+of the same canonical producer remains a genuine relational consumer. */
+(define fully_consumed_probe_stage_ids (lambda (probe_sources retained_sources)
+	(begin
+		(define retained_ids (stage_output_source_ids retained_sources))
+		(filter (stage_output_source_ids probe_sources) (lambda (id)
+			(not (contains? retained_ids id)))))))
+
+
 (define query_block_with_scalar_first_probes_using_graph (lambda (stages dependency_graph block)
 	(begin
 		(define stage_list (lowering_catalog_stages stages))
@@ -1426,9 +1442,11 @@ its later conditions/arms/arguments retain their native short-circuit scope. */
 				(map sources (lambda (source) (if (contains? binding_aliases (source_alias source))
 					(scalar_probe_binding_row_source stages sources default_alias source) source)))
 				probe_index default_alias)))
+		(define retained_sources (sources_without_probe_outputs rewritten_sources probe_sources))
+		(define consumed_ids (fully_consumed_probe_stage_ids probe_sources retained_sources))
 		(make_query_block
 			(qb_schema block)
-			(sources_without_probe_outputs rewritten_sources probe_sources)
+			retained_sources
 			(rewrite_scalar_first_probe_fields_using_index stages probe_index default_alias (qb_fields block))
 			(rewrite_scalar_first_probe_expr_using_index stages probe_index default_alias (qb_where block))
 			(map (qb_group block) (lambda (key)
@@ -1442,9 +1460,12 @@ its later conditions/arms/arguments retain their native short-circuit scope. */
 				dependency_graph stages (qb_stages block) probe_sources)
 				(stage_output_source_ids binding_sources))
 			(join_optimizer_facts_without_aliases
-				(if binding_requires_fresh
-					(qassoc_set (query_block_facts_with_stage_catalog block stage_list) 'fresh_invocation true)
-					(query_block_facts_with_stage_catalog block stage_list))
+				(qassoc_set
+					(if binding_requires_fresh
+						(qassoc_set (query_block_facts_with_stage_catalog block stage_list) 'fresh_invocation true)
+						(query_block_facts_with_stage_catalog block stage_list))
+					'consumed_probe_stage_ids (merge_unique (list
+						(qassoc_get (qb_facts block) 'consumed_probe_stage_ids '()) consumed_ids)))
 				(map probe_sources source_alias))))))
 
 (define query_block_with_scalar_first_probes_using (lambda (stages block)
@@ -6273,10 +6294,23 @@ stage requested-column. The recursive result is ordered driver -> final. */
 				/* Different logical stage IDs may resolve to one physical carrier.
 				Once that carrier is eager, no alias-equivalent stage may emit a
 				second lazy initializer for the same session key. */
+				/* Physical carrier lookup can merge several logical extensions. An
+				actually consumed probe keeps its own bound initializer; it must not
+				be reconstructed as this retained carrier's global root. Preserve any
+				same-ID source alias which this block still consumes relationally. */
+				(define retained_aliases (source_aliases (qb_sources raw_prepared_block)))
+				(define retained_stage_ids (stage_output_source_ids
+					(filter (qb_sources cache_input_block) (lambda (source)
+						(contains? retained_aliases (source_alias source))))))
+				(define consumed_lazy_ids (filter
+					(qassoc_get (qb_facts raw_prepared_block) 'consumed_probe_stage_ids '())
+					(lambda (id) (not (contains? retained_stage_ids id)))))
 				(define lazy_catalog (lowering_catalog_rebind stage_lookup
 					(stages_without_ids
 						(stages_without_prepare_backbones stage_lookup stage_catalog eager_stages)
-						direct_group_join_stage_ids)))
+						(merge_unique (list
+							(qassoc_get (qb_facts raw_prepared_block) 'direct_group_join_stage_ids '())
+							consumed_lazy_ids)))))
 				(define core_block (query_block_without_stages
 					(query_block_with_stage_catalog
 						(if (nil? recmap_window) prepared_block

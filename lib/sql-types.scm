@@ -918,6 +918,27 @@ O(k) for the k declared keys and never reads shard data or automatic indexes. */
 /* Group-key equality needs the declared operand collation after executable
 formulas have consumed frontend annotations. These facts contain syntax and
 scalar contracts only; they are never executable value wrappers. */
+/* Named legacy MySQL Unicode collations declare PAD SPACE. Binary values and
+unknown/NO PAD collation domains keep their own comparison contract. This is
+SQL compilation policy; it never changes native generic value equality.
+https://dev.mysql.com/doc/refman/8.4/en/charset-unicode-sets.html */
+(define sql_pad_space_collation? (lambda (name)
+	(and (string? name)
+		(has? (list "utf8_general_ci" "utf8_unicode_ci" "utf8_german2_ci" "utf8_bin"
+			"utf8mb3_general_ci" "utf8mb3_unicode_ci" "utf8mb3_german2_ci" "utf8mb3_bin"
+			"utf8mb4_general_ci" "utf8mb4_unicode_ci" "utf8mb4_german2_ci" "utf8mb4_bin") (toLower name)))))
+
+/* COUNT DISTINCT consumes equality keys, not a representative text result.
+Resolve its declared SQL operand before lowering; no Scmer value/type test is
+an authority for padding. Keep every unknown/binary domain byte-exact. */
+(define sql_count_distinct_key_formula (lambda (sources expr)
+	(begin
+		(define info (sql_expr_info sources expr))
+		(if (and (has? (list "CHAR" "VARCHAR" "NCHAR" "NVARCHAR" "TEXT" "NTEXT"
+			"TINYTEXT" "MEDIUMTEXT" "LONGTEXT") (sql_info_type info))
+			(sql_pad_space_collation? (sql_collation_name info)))
+			(list 'regexp_replace expr " +$" "") expr))))
+
 (define sql_group_distinct_collations_using (lambda (sources expression expression_info)
 	(match expression
 		((symbol count_distinct) operand) (begin
