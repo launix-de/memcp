@@ -180,10 +180,59 @@ func optimizeWithSyntaxOwner(val Scmer, env *Env, telemetryCallback func(Scmer),
 	return v
 }
 
+// tryFoldRootCannotFold rejects only root calls that have no constant-result
+// path. It does not inspect arguments or procedure bodies. Unknown adapters,
+// computed callees and real procedures stay with the complete proof below.
+func tryFoldRootCannotFold(expr Scmer, env *Env) bool {
+	if stripped, ok := scmerStripSourceInfo(expr); ok {
+		expr = stripped
+	}
+	if !expr.IsSlice() || len(expr.Slice()) == 0 {
+		return false
+	}
+	head := expr.Slice()[0]
+	if head.IsSymbol() {
+		// Syntax and the existing list constant encoding have their own
+		// optimizer paths, including lazy branches and lexical declarations.
+		declaration := DeclarationForValue(head)
+		if head.SymbolEquals("list") || declaration != nil && declaration.IsSpecialForm {
+			return false
+		}
+		if env == nil {
+			return false
+		}
+		var present bool
+		head, present = env.Lookup(head.Symbol())
+		if !present {
+			return true
+		}
+	}
+	switch head.GetTag() {
+	case tagFunc:
+		if isList(head) {
+			return false
+		}
+		fallthrough
+	case tagString:
+		// Raw string heads retain the optimizer's existing declaration lookup.
+		// Hooks may prove a constant even when native evaluation is non-Const;
+		// this includes hooks using OptimizerContext.OptimizeRewrite.
+		declaration := DeclarationForValue(head)
+		return declaration == nil || !declaration.IsSpecialForm && !declaration.IsFoldable() && declaration.Optimize == nil
+	case tagNil, tagBool, tagInt, tagFloat, tagDate, tagSymbol, tagCString, tagBString, tagConcat:
+		return true
+	default:
+		return false
+	}
+}
+
 // TryFold exposes constant evaluation of raw Scheme code. It never evaluates
 // residual code: a constant result descriptor alone can also describe a begin
 // with a nonconstant prefix. Frontends own any metadata attached to expressions.
 func TryFold(expr Scmer, env *Env) Scmer {
+	if tryFoldRootCannotFold(expr, env) {
+		panic("tryfold: expression is not constant")
+	}
 	ome := newOptimizerMetainfo()
 	ome.rewrite.inputNodes = optimizerNodeCount(expr)
 	optimized, _ := OptimizeEx(CloneOptimizerExpression(expr), env, &ome, true)
