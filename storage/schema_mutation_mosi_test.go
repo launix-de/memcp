@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/launix-de/memcp/scm"
-	"github.com/launix-de/memcp/storage/mosi"
 )
 
 func schemaMOSIFailure(body func()) (failure any) {
