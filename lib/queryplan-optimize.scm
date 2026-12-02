@@ -3344,6 +3344,31 @@ before the native effect-free input owner has admitted its actual readers. */
 					(expression_equal? (car values) 'quote) (list? (cadr values)))
 					(list (cadr (nth program 1)) (cadr values)) nil))) nil)))
 
+/* Scalar projection of an actual collector observation. These are canonical
+estimate fields, never handles, callbacks, mutable feedback maps or catalogs. */
+(define planner_filter_cost_observation (lambda (estimate profile)
+	(begin
+		(define numeric (lambda (key)
+			(begin (define value (qassoc_get estimate key nil))
+				(if (or (nil? value) (number? value)) value
+					(error "filter cost observation requires a scalar numeric field")))))
+		(define semantic (lambda (value)
+			(if (or (nil? value) (symbol? value)) value
+				(error "filter cost observation requires a scalar semantic field"))))
+		(list
+			(list 'filter_cost_input_profile (semantic profile))
+			(list 'rows (numeric 'rows)) (list 'input (numeric 'input))
+			(list 'sampled (numeric 'sampled))
+			(list 'capped (if (qassoc_get estimate 'capped false) true false))
+			(list 'population (semantic (planner_estimate_population estimate)))
+			(list 'coverage (semantic (planner_estimate_coverage estimate)))
+			(list 'fallback_selectivity (numeric 'fallback_selectivity))))))
+
+/* The same enrichment precedes the same row formula in costing and guards.
+Unknown observations keep a full-input fallback; an exact measured zero stays0. */
+(define planner_filter_estimate_with_prior (lambda (estimate prior)
+	(if (number? prior) (qassoc_set estimate 'fallback_selectivity prior) estimate)))
+
 (define planner_source_filter_estimate (lambda (src condition max_rows tx planning_session)
 	(if (or (not (source_is_native_table? src)) (planner_symbolic_inputs? condition planning_session))
 		nil
@@ -3364,6 +3389,8 @@ before the native effect-free input owner has admitted its actual readers. */
 					(define callback (list 'lambda
 						(map filtercols (lambda (col) (symbol (concat alias "." col))))
 						(lower_column_expr_for_alias src condition)))
+					(define had_observation_owner (not (nil? (if (nil? planning_session) nil
+						(planning_session "__memcp_queryplan_filter_observations")))))
 					(define observation (planner_filter_feedback_observation src handle tx filtercols callback max_rows planning_session
 						(lambda (permitted) (begin
 							(define access (planner_static_scan_access_value (compile_scan_access filtercols filter_source)))
@@ -3374,9 +3401,7 @@ before the native effect-free input owner has admitted its actual readers. */
 					(define metadata_input (if (> (count observation) 2)
 						(expression_equal? (nth observation 2) 'metadata) false))
 					(define text_prior (expr_text_selectivity_prior condition))
-					(define enriched (if (number? text_prior)
-						(qassoc_set estimate (quote fallback_selectivity) text_prior)
-						estimate))
+					(define enriched (planner_filter_estimate_with_prior estimate text_prior))
 					(define source_rows (planner_source_row_count src))
 					(if (and metadata_input (number? source_rows))
 						(planner_record_source_row_count_guard src source_rows planning_session) nil)
@@ -3386,8 +3411,14 @@ before the native effect-free input owner has admitted its actual readers. */
 						enriched))
 					/* Carry the actual producer decision, including a declined sample.
 					No cardinality value or later source state may infer this profile. */
-					(if (and metadata_input (not (nil? result)))
-						(qassoc_set result 'filter_cost_input_profile 'metadata) result)))
+					(define result (if (and metadata_input (not (nil? result)))
+						(qassoc_set result 'filter_cost_input_profile 'metadata) result))
+					/* The absent-owner path really invoked its producer. Unsupported
+					managed paths never did; cardinality cannot infer that distinction. */
+					(define profile (if (> (count observation) 2) (nth observation 2)
+						(if had_observation_owner 'unproved 'producer)))
+					(if (nil? result) nil (qassoc_set result 'filter_cost_observation
+						(planner_filter_cost_observation enriched profile)))))
 			(lambda (_e) nil)))))
 
 /* Emit the same O(1) scalar cardinality kernel without quoting logical input
@@ -3595,6 +3626,43 @@ their tighter direct bound; this product is only an additional candidate. */
 boolean stage has a proven closed domain, retain that domain's input in the
 cost interface so both the compile-time choice and its guard can price the
 existing bulk carrier. This is costing metadata, never a physical IR node. */
+/* Aggregate partition costing runs before membership normalization. Retain a
+canonical positive UNION IN producer only when the existing bulk projection
+is executable and no consumer needs its nullable value. This contributes cost
+input metadata, never a physical carrier or an admission override. */
+(define aggregate_pushdown_membership_input? (lambda (catalog block source stage)
+	(if (not (group_stage? stage)) false
+		(begin
+			(define input (gs_input stage))
+			(define lookup (qassoc_get (gs_facts stage) 'lookup-keys '()))
+			(define truth (find (split_and_terms (qb_where block)) (lambda (term)
+				(begin
+					(define parts (membership_truth_parts term))
+					(if (nil? parts) false (equal? (nth parts 1) (source_alias source))))) nil))
+			(and (equal? (qassoc_get (gs_facts stage) 'purpose nil) 'in_candidate)
+				(equal? (qassoc_get (gs_facts stage) 'null_semantics nil) 'in)
+				(equal? (qassoc_get (gs_facts stage) 'candidate false) true)
+				(literal_true? (qassoc_get (gs_facts stage) 'condition true))
+				(empty_list? (gs_domain stage))
+				(equal? (gs_aggregates stage) (list aggregate_count_descriptor))
+				(nil? (gs_having stage)) (empty_list? (gs_order stage))
+				(nil? (gs_limit stage)) (nil? (gs_offset stage))
+				(single_source? lookup) (single_source? (gs_keys stage))
+				(not (nil? truth))
+				(expression_equal? (car (membership_truth_parts truth)) (car lookup))
+				(not (membership_source_result_required? block (source_alias source)))
+				(in_union_candidate_supported? input (qb_sources block) nil)
+				(candidate_stage_recset_supported? stage)
+				(empty_list? (union_order input)) (nil? (union_limit input)) (nil? (union_offset input))
+				(reduce (union_branches input) (lambda (ok branch)
+					(and ok (nil? (qb_limit branch)) (nil? (qb_offset branch)))) true)
+				(query_result_reusable_using_stages? catalog stage)
+				(expression_equal? (source_join_expr source)
+					(make_exists_stage_join_condition (source_alias source)
+						(group_key_cols (gs_keys stage)) lookup false))
+				(membership_truth_projection_preferred? block stage
+					(car (membership_truth_parts truth)) false))))))
+
 (define aggregate_pushdown_probe_inputs (lambda (stages block terms)
 	(begin
 		(define catalog (stage_catalog_with_nested stages))
@@ -3603,7 +3671,7 @@ existing bulk carrier. This is costing metadata, never a physical IR node. */
 			(begin
 				(define stage (stage_by_id catalog (stage_output_relation_id (source_relation src))))
 				(define input (gs_input stage))
-				(if (and (query_block? input)
+				(if (or (and (query_block? input)
 					(single_real_source? (qb_sources input))
 					(source_is_base_table? (single_real_source (qb_sources input)))
 					(empty_list? (qb_group input)) (nil? (qb_having input))
@@ -3612,6 +3680,7 @@ existing bulk carrier. This is costing metadata, never a physical IR node. */
 					(direct_boolean_recset_stage_eligible? catalog graph stage nil)
 					(not (nil? (scalar_first_probe_recset_key_index stage
 						(single_real_source (qb_sources input)) (gs_keys stage) true))))
+					(aggregate_pushdown_membership_input? catalog block src stage))
 					input nil)))))
 		(if (empty_list? inputs) (list nil) inputs))))
 
@@ -3891,9 +3960,9 @@ quantity proves membership: the residual predicate is always retained. */
 						(qassoc_get estimate (quote input) nil)))))
 					(define sampled_rows (planner_add_estimates (map available (lambda (estimate)
 						(qassoc_get estimate (quote sampled) nil)))))
-					(define estimated_rows (planner_add_estimates (map available (lambda (estimate)
-						(qassoc_get estimate (quote estimated_rows)
-							(qassoc_get estimate (quote rows) nil))))))
+					(define estimated_rows (planner_add_estimates (mapIndex branch_estimates (lambda (i estimate)
+						(if (nil? estimate) (planner_stage_input_rows (nth (union_branches input) i))
+							(qassoc_get estimate 'estimated_rows (qassoc_get estimate 'rows nil)))))))
 					(define capped (or (>= rows max_rows)
 						(reduce available (lambda (found estimate)
 							(or found (qassoc_get estimate (quote capped) false)))
@@ -3908,7 +3977,10 @@ quantity proves membership: the residual predicate is always retained. */
 								(planner_filter_input_rows estimate (qassoc_get estimate (quote input) nil))))))
 						(list (quote estimated_rows) estimated_rows)
 						(list (quote population) (planner_merge_estimate_population available))
-						(list (quote coverage) (planner_merge_estimate_coverage available))))))
+						(list (quote coverage) (planner_merge_estimate_coverage available))
+						(list 'filter_cost_observation (list (list 'branch_cost_observations
+							(map branch_estimates (lambda (estimate)
+								(qassoc_get estimate 'filter_cost_observation nil))))))))))
 		(if (query_block? input)
 			(if (single_source? (qb_sources input))
 				(begin
@@ -4256,6 +4328,10 @@ carrier crossover. */
 				(qassoc_get driver_estimate (quote capped) false))
 			(list (quote membership_candidate_input_rows) candidate_rows)
 			(list (quote membership_candidate_estimated_rows) estimate_rows)
+			(list 'membership_candidate_filter_cost_observation
+				(qassoc_get candidate_estimate 'filter_cost_observation nil))
+			(list 'membership_driver_filter_cost_observation
+				(qassoc_get driver_estimate 'filter_cost_observation nil))
 			(list (quote membership_candidate_matching_rows) estimate_matching_rows)
 			(list (quote membership_candidate_estimate_capped) estimate_capped)
 			(list (quote membership_candidate_estimate_input) estimate_input)
@@ -4933,6 +5009,10 @@ ordered batch is executable and what its actual driver workload is. */
 			(list
 				(list (quote membership_candidate_input_rows) candidate_input_rows)
 				(list (quote membership_candidate_estimated_rows) candidate_rows)
+				(list 'membership_candidate_filter_cost_observation
+					(qassoc_get candidate_estimate 'filter_cost_observation nil))
+				(list 'membership_driver_filter_cost_observation
+					(qassoc_get driver_estimate 'filter_cost_observation nil))
 				(list (quote membership_candidate_matching_rows)
 					(qassoc_get candidate_estimate (quote rows) nil))
 				(list (quote membership_candidate_estimate_capped)

@@ -738,30 +738,42 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 		"scan metadata retains declared filter reads before residual pruning")
 	(assert (nth (car (scan_access_cover (scan_access_shift exact_readset_schema 2) true)) 2)
 		'("allowed" "unused") "scan coverage and slot shifts preserve filter read metadata")
-	/* Membership guards must repeat learned cardinalities, including zero.
-	Only unknown metadata falls back to the text prior. Check the emitted
-	metadata read separately, then execute its cardinality expression against
-	deterministic observations without creating a table during startup. */
+	/* Preserve explicit prior arithmetic separately from the membership guard
+	contract. Unknown cost observations use full input fallback, never an ambient
+	metadata producer. Deterministic scalar observations exercise learned values
+	without creating a table or manufacturing native metadata authority. */
 	(define membership_text_source
 		(list "f" "memcp-tests" "membership_text_source" false nil nil))
 	(define membership_text_condition
 		(list (quote strlike) "filename" "%alternate%" "utf8mb4_general_ci"))
-	(define membership_text_rows_expr (membership_runtime_source_rows_expr
-		membership_text_source membership_text_condition 20000))
-	(assert (match membership_text_rows_expr
-		((symbol planner_estimated_matching_rows) estimate 20000 _fallback)
-		(equal? estimate (query_scoped_source_filter_estimate_expr
-			membership_text_source membership_text_condition 0 nil))
+	/* The independent metadata emitter still uses zero sampling budget. This
+	code is inspected, not executed against the nonexistent startup source. */
+	(define membership_text_metadata_expr (query_scoped_source_filter_estimate_expr
+		membership_text_source membership_text_condition 0 nil))
+	(assert (match membership_text_metadata_expr
+		((symbol session) "get_or_compute_scoped" _query _key _tx ((symbol lambda) _params sample))
+		(and (list? sample) (expression_equal? (car sample) (quote scan_selectivity_estimate))
+			(equal? (nth sample (- (count sample) 1)) 0))
 		_ false)
-		true "membership text guards read metadata with zero sampling budget")
+		true "membership metadata emitter retains zero sampling budget")
+	(define membership_text_rows_expr (membership_runtime_source_rows_expr
+		membership_text_source membership_text_condition 20000 nil))
+	(assert (match membership_text_rows_expr
+		((symbol planner_estimated_matching_rows)
+			((symbol planner_filter_estimate_with_prior) nil nil) 20000 20000) true
+		_ false)
+		true "absent membership observations do not choose an independent metadata producer")
+	(assert (planner_estimated_matching_rows nil 20000
+		(* 20000 (text_pattern_selectivity_prior "%alternate%"))) 200
+		"generic prior arithmetic remains an explicit200-row fallback")
 	(define membership_text_rows (lambda (observation)
-		(match membership_text_rows_expr
-			((symbol planner_estimated_matching_rows) _estimate input_rows fallback)
-			(eval (list (quote planner_estimated_matching_rows)
-				(list (quote quote) observation) input_rows fallback))
-			_ (error "unexpected membership cardinality expression"))))
-	(assert (membership_text_rows nil) 200
-		"membership text guards use the text prior for unknown metadata")
+		(eval (membership_runtime_source_rows_expr membership_text_source membership_text_condition 20000
+			(if (nil? observation) nil (planner_filter_cost_observation observation (quote producer)))))))
+	(assert (list
+		(planner_estimated_matching_rows (planner_filter_estimate_with_prior nil
+			(text_pattern_selectivity_prior "%alternate%")) 20000 20000)
+		(membership_text_rows nil)) (list 20000 20000)
+		"unknown membership cost and runtime share the full20000-row input fallback")
 	(assert (membership_text_rows (list (list (quote rows) 0) (list (quote coverage) (quote feedback)))) 0
 		"membership text guards preserve learned zero instead of the text prior")
 	(assert (membership_text_rows (list (list (quote rows) 3500) (list (quote coverage) (quote feedback)))) 3500
