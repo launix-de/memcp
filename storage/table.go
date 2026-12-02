@@ -4678,7 +4678,7 @@ func (t *table) appendFreeShardDurably(currentTx *TxContext, topology *tableShar
 		// Adding a lane changes the database's shard directory. Invalidate
 		// shared schema copies before publication, without affecting ordinary
 		// INSERTs which can use an existing lane.
-		_, release, acquired := r.writeResource(mosiResource{Database: t.schema.Name}, currentTx, false)
+		_, release, acquired := r.writeResource(mosiResource{Database: t.schema.Name}, currentTx, false, currentTx.schemaWriterReadProof(t.schema))
 		if !acquired {
 			// A peer may start recalling M after the opportunistic preflight.
 			// Never join that flight while this insertion retains its S proof.

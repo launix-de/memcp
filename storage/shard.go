@@ -1302,7 +1302,7 @@ func (s *storageShard) getWrite(currentTx *TxContext, blocking bool, initializer
 		if r := s.replicationManager(); r != nil && validReplicaDatabase(s.authorityDatabase().Name) && !s.t.isEphemeralQueryTable() {
 			cell := r.shardCell(s)
 			var admitted bool
-			cell, release, admitted = r.writeResource(*cell.resource.Load(), currentTx, blocking)
+			cell, release, admitted = r.writeResource(*cell.resource.Load(), currentTx, blocking, nil)
 			if !admitted {
 				return WriteAccess{}, false
 			}

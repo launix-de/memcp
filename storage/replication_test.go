@@ -1298,7 +1298,7 @@ func TestReplicationNativeWriterContinuesWhileForeignDDLHasSchema(t *testing.T) 
 		t.Fatal("native transaction was not registered")
 	}
 	r.resourceCell(mosiResource{Database: table.schema.Name}).ownstate.Publish(mosi.IO)
-	_, release, _ := r.writeResource(*cell.resource.Load(), tx, true)
+	_, release, _ := r.writeResource(*cell.resource.Load(), tx, true, nil)
 	release()
 	if !cell.ownstate.Phase().Readable() {
 		t.Fatal("DDL wait revoked the existing data transaction")

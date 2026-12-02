@@ -413,6 +413,42 @@ func (tx *TxContext) claimTriggerDeclarationWriter(t *table) *triggerDeclaration
 // own ready transaction may retain a descriptive snapshot BETWEEN declarations,
 // never while this cohort is preparing or publishing several endpoint headers.
 func (tx *TxContext) beginTriggerDeclarationPublication(tables []*table) func() {
+	// Remote acquisition may install the incoming declarations. Complete it
+	// before taking the local header exclusion, while preserving that header
+	// exclusion BEFORE the later local definition-writer wait.
+	seenDatabases := make(map[*database]bool)
+	type nativeEndpoint struct {
+		database *database
+		identity string
+	}
+	endpoints := make(map[*table]nativeEndpoint)
+	for _, t := range tables {
+		if t == nil {
+			continue
+		}
+		t.mu.Lock()
+		if !t.RuntimeOnly && !t.Ephemeral && !t.isEphemeralQueryTable() {
+			endpoints[t] = nativeEndpoint{t.schema, t.RuntimeIdentity}
+		}
+		t.mu.Unlock()
+	}
+	for _, t := range tables {
+		if endpoint, ordinary := endpoints[t]; ordinary && !seenDatabases[endpoint.database] {
+			seenDatabases[endpoint.database] = true
+			tx.retainSchemaMutationMOSI(endpoint.database)
+		}
+	}
+	for target, endpoint := range endpoints {
+		valid := func() bool {
+			target.mu.Lock()
+			defer target.mu.Unlock()
+			return endpoint.database != nil && target.schema == endpoint.database && databases.Get(endpoint.database.Name) == endpoint.database && endpoint.database.tables.Get(target.Name) == target && target.RuntimeIdentity == endpoint.identity && !target.retired.Load()
+		}()
+		if !valid {
+			panic("trigger declaration acquisition belongs to another native endpoint")
+		}
+		tx.requireSchemaMutationMOSIAdapter(endpoint.database, effectiveSchemaReplication(endpoint.database))
+	}
 	var leases []*triggerDeclarationWriterLease
 	seen := make(map[*table]bool, len(tables))
 	for _, t := range tables {

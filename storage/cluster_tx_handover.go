@@ -221,7 +221,7 @@ func (tx *TxContext) claimDecisionRights(shards []*storageShard, wait bool) (fun
 		if r := activeReplication(shard.t.schema); r != nil && validReplicaDatabase(shard.t.schema.Name) && !shard.t.isEphemeralQueryTable() {
 			cell := r.shardCell(shard)
 			if r.cluster != nil || !wait {
-				_, done, admitted := r.writeResource(*cell.resource.Load(), tx, false)
+				_, done, admitted := r.writeResource(*cell.resource.Load(), tx, false, nil)
 				if !admitted {
 					// Never wait for another shard while retaining a partial set of
 					// writers. Native UUIDs can change during a handover/rebuild;
@@ -231,13 +231,13 @@ func (tx *TxContext) claimDecisionRights(shards []*storageShard, wait bool) (fun
 					if !wait {
 						return func() {}, false
 					}
-					_, done, _ := r.writeResource(*cell.resource.Load(), tx, true)
+					_, done, _ := r.writeResource(*cell.resource.Load(), tx, true, nil)
 					done()
 					return func() {}, false
 				}
 				releases = append(releases, done)
 			} else {
-				_, done, _ := r.writeResource(*cell.resource.Load(), tx, true)
+				_, done, _ := r.writeResource(*cell.resource.Load(), tx, true, nil)
 				releases = append(releases, done)
 			}
 		}

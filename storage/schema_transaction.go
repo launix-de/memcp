@@ -696,6 +696,11 @@ func (tx *TxContext) writeSchema(db *database) {
 	if tx.coordinator != nil {
 		panic("logical schema changes must execute on the original transaction coordinator")
 	}
+	// Selected adapter absence is a real pre-stage fact too. Refuse a changed
+	// mode BEFORE readSchema can acquire new rights beneath reserved headers.
+	if tx.schemaMutationMOSI(db) != nil {
+		tx.requireSchemaMutationMOSIAdapter(db, effectiveSchemaReplication(db))
+	}
 	tx.readSchema(db, schemaReadDefinitions, nil, nil)
 	// An uncertain earlier decision must be recovered before a new writer
 	// captures any publication or undo state. The original checkpoint and
@@ -703,6 +708,10 @@ func (tx *TxContext) writeSchema(db *database) {
 	if db.schemaRecoveryRequired.Load() {
 		panic("schema checkpoint requires recovery of the uncertain original transaction")
 	}
+	// ALL schema writers acquire native ownership before the local definition
+	// writer. A non-trigger writer must not hold definitionMu while waiting
+	// for a trigger declaration's already-retained native M.
+	tx.retainSchemaMutationMOSI(db)
 	scope := &tx.schemas
 	scope.mu.Lock()
 	defer scope.mu.Unlock()
@@ -714,24 +723,7 @@ func (tx *TxContext) writeSchema(db *database) {
 	if lease != nil && lease.write {
 		return
 	}
-	waitable := tx.autoCommit && tx.shards.Load() == nil && tx.readViews.Load() == nil
-	if previous != nil {
-		for dependency, held := range *previous {
-			if held.write || dependency != db && !definitionPrecedes(dependency, db) {
-				waitable = false
-			}
-		}
-	}
-	if waitable && lease != nil {
-		// A fresh declaration has no earlier row effects. Relinquish its
-		// compile-time read before joining the writer queue: another queued
-		// declaration must never wait for a reader which is itself upgrading.
-		if lease.readLocked.Load() {
-			db.definitionMu.RUnlock()
-			lease.readLocked.Store(false)
-		}
-		lease.reader.Swap(nil).Release()
-	}
+	waitable := tx.relinquishSchemaReadForWriteLocked(db, lease, previous)
 	// Do not wait for another transaction while retaining row/UNIQUE rights.
 	// A conflicting reader makes this schema change retryable as a whole.
 	if waitable {

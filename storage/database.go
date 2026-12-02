@@ -1852,47 +1852,25 @@ func (db *database) GetRead(tx *TxContext) ReadAccess {
 	return ReadAccess{}
 }
 func (db *database) GetWrite(tx *TxContext) WriteAccess {
-	// A schema writer retains this exact database's native publication/MOSI
-	// access until its original decision and completion drain. Nested DDL,
-	// accepted export and undo borrow it; their Release must not close it.
-	// The placeholder lease has no published access and still takes the full
-	// acquisition path below, including all failure/cancellation cleanup.
+	// The actual original schema writer retains native/publication ownership.
+	// Nested declarations and accepted export/undo borrow it without release.
 	if lease := tx.schemaLease(db); lease != nil && lease.db == db && lease.write && lease.access.Load() != nil {
 		return WriteAccess{}
 	}
-	var release func()
-	ready := false
-	defer func() {
-		if !ready && release != nil {
-			release()
-		}
-	}()
 	for {
 		adapter := effectiveSchemaReplication(db)
-		if adapter != nil {
-			_, release, _ = adapter.writeResource(mosiResource{Database: db.Name}, tx, true)
-		}
-		db.catalogPublicationMu.Lock()
-		nativeRelease := release
-		release = func() {
-			db.catalogPublicationMu.Unlock()
-			if nativeRelease != nil {
-				nativeRelease()
+		tx.requireSchemaMutationMOSIAdapter(db, adapter)
+		native := db.acquireSchemaMOSI(tx, adapter, tx.schemaWriterReadProof(db))
+		access, unchanged := db.publishSchemaMOSI(tx, native)
+		if !unchanged {
+			if tx.schemaMutationMOSI(db) != nil {
+				panic("schema mutation native adapter changed during admission")
 			}
-		}
-		// Mode publishers take this native catalog owner before changing the
-		// effective adapter. Retry its acquisition only after releasing BOTH
-		// local publication and the previous MOSI capability, outside all locks.
-		// A configured-but-starting adapter panics through the owned defer.
-		if effectiveSchemaReplication(db) != adapter {
-			oldRelease := release
-			release = nil
-			oldRelease()
+			// Existing unprepared callers retry a changed mode only AFTER both
+			// native and publication owners have been released, outside locks.
 			continue
 		}
-		db.ensureLoaded()
-		ready = true
-		return WriteAccess{release: release}
+		return access
 	}
 }
 
@@ -2955,9 +2933,15 @@ func AlterDatabaseStorage(schema string, targetConfig json.RawMessage, currentTx
 	db.ensureBlobTable()
 	// Keep declarations stable through the backend switch and its physical
 	// catalog checkpoint. Ordinary row readers/writers retain the old generation.
+	nativeSchema := db.acquireSchemaMOSI(nil, effectiveSchemaReplication(db), nil)
+	defer nativeSchema.Close()
 	db.definitionMu.RLock()
 	defer db.definitionMu.RUnlock()
-	defer db.GetWrite(nil).Release()
+	schemaAccess, unchanged := db.publishSchemaMOSI(nil, nativeSchema)
+	if !unchanged {
+		panic("database storage native adapter changed during admission")
+	}
+	defer schemaAccess.Release()
 	db.persistenceLifecycle.Lock()
 	defer db.persistenceLifecycle.Unlock()
 	if err := db.settleCatalogParticipantDecisions(true); err != nil {

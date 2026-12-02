@@ -551,7 +551,7 @@ func TestClusterAccessCancellationKeepsCommonFlight(t *testing.T) {
 			go func() {
 				defer func() { done <- recover() }()
 				if write {
-					_, release, _ := r.writeResource(resource, tx, true)
+					_, release, _ := r.writeResource(resource, tx, true, nil)
 					release()
 				} else {
 					r.readShard(shard, tx)
