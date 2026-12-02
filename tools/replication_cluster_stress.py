@@ -791,7 +791,28 @@ def run_replication_catalog_authority(args, artifacts, journal):
             eventually(master.connected, "schema-authority replica did not reconnect")
             return True
         runners["master"].set_restart_handler(restart_master)
-        established = None
+        def committed_catalog_cut(node, require_published):
+            schema = json.loads((node.database_directory() / "schema.json").read_text())
+            expect(schema["name"], DATABASE, "catalog watermark belongs to the actual fixture namespace")
+            incarnation = schema["incarnation"]
+            expect(str(uuid.UUID(incarnation)), incarnation, "canonical native database incarnation")
+            if uuid.UUID(incarnation).int == 0:
+                raise DrillFailure("catalog watermark has an empty native database incarnation")
+            revision = schema["catalog"]["revision"]
+            if (not isinstance(revision, str) or len(revision) != 64
+                    or any(char not in "0123456789abcdef" for char in revision)):
+                raise DrillFailure("catalog watermark requires its actual canonical definition revision")
+            # This published scalar neither loads catalog/data rows nor creates
+            # a checkpoint. Physical UUIDs/statistics are not logical epochs.
+            if require_published:
+                published = json.loads(node.client.scm(f"(schema_version {json.dumps(DATABASE)})"))
+                expect(published, revision, "published definition revision matches the committed native root")
+            return schema, revision
+
+        initial_schema, previous_revision = committed_catalog_cut(master, True)
+        established = initial_schema["incarnation"]
+        identities = {}
+        accepted_revisions = {previous_revision}
         for index, case in enumerate(specification["test_cases"]):
             label = case.get("replication_client", "master")
             if label not in nodes:
@@ -799,14 +820,42 @@ def run_replication_catalog_authority(args, artifacts, journal):
             if not runners[label].run_test_case(case, DATABASE):
                 raise DrillFailure("schema-authority YAML assertion failed: " + case["name"])
             schema = json.loads((master.database_directory() / "schema.json").read_text())
+            expect(schema["incarnation"], established, "schema recall retains native database incarnation")
+            # Restart readiness probes system, not this namespace. Inspect the
+            # durable cut immediately; the next original SELECT admits its
+            # published revision without an oracle-induced schema recall.
+            accepted, revision = committed_catalog_cut(nodes[label], index != 7)
+            expect(accepted["incarnation"], established, "accepted owner retains native database incarnation")
+            # These are the three existing declaration boundaries, not an
+            # invented sequence counter: original native T, foreign ordinary
+            # declaration, then the later native T. Every other case is data,
+            # recall or restart and must preserve the accepted logical cut.
+            if index in (0, 1, 5):
+                if revision in accepted_revisions:
+                    raise DrillFailure("accepted catalog declaration did not advance its native logical cut")
+                accepted_revisions.add(revision)
+            else:
+                expect(revision, previous_revision, "data, recall and restart retain the accepted catalog cut")
+            previous_revision = revision
+            expected_tables = ["replicated_catalog_origin"]
+            if index >= 1:
+                expected_tables.append("replicated_catalog_return")
+            if index >= 5:
+                expected_tables.append("replicated_catalog_followup")
+            for name in expected_tables:
+                identity = accepted["tables"][name]["runtime_identity"]
+                expect(str(uuid.UUID(identity)), identity, "canonical accepted native relation identity")
+                if uuid.UUID(identity).int == 0:
+                    raise DrillFailure("accepted catalog declaration has an empty native relation identity")
+                if name in identities:
+                    expect(identity, identities[name], "schema recall and later decisions retain original native relation identity")
+                else:
+                    if identity in identities.values():
+                        raise DrillFailure("a distinct declaration reused an earlier native relation identity")
+                    identities[name] = identity
             if index == 0:
-                established = schema["incarnation"]
-                expect(schema["catalog_version"], 1, "first native catalog decision watermark")
                 slave.start()
                 eventually(master.connected, "schema-authority replica did not connect")
-            expect(schema["incarnation"], established, "schema recall retains native database incarnation")
-            expected_version = 1 if index < 5 else 2
-            expect(schema["catalog_version"], expected_version, "schema recall retains native decision watermark")
         for case in specification.get("cleanup", []):
             if not runners["master"].run_test_case({"name": "schema-authority cleanup", **case}, DATABASE):
                 raise DrillFailure("schema-authority cleanup failed")
