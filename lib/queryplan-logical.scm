@@ -6018,9 +6018,25 @@ until the existing dependency-demand pass removes unused work. */
 		(define sources (merge_unique (map rewritten_args (lambda (item) (nth item 2)))))
 		(list expr stages sources))))
 
+(define scalar_aggregate_without_neutral_cap (lambda (block)
+	(if (and (query_block? block)
+		(not (empty_list? (qb_sources block)))
+		(empty_list? (qb_group block)) (nil? (qb_having block))
+		(empty_list? (qb_order block)) (nil? (qb_offset block))
+		(not (nil? (qb_limit block)))
+		(int? (qb_limit block)) (>= (qb_limit block) 1)
+		(query_block_has_local_aggregates? block)
+		(not (exists_query_has_window? block))
+		(not (reduce (coalesceNil (qb_stages block) '()) (lambda (found stage)
+			(or found (window_stage? stage))) false)))
+		(make_query_block (qb_schema block) (qb_sources block)
+			(qb_fields block) (qb_where block) (qb_group block) (qb_having block)
+			(qb_order block) nil (qb_offset block) (qb_hidden block) (qb_stages block) (qb_facts block))
+		block)))
+
 (define untangle_scalar_subquery_with_stages (lambda (subquery outer_sources ctx output_index)
 	(begin
-		(define normalized (normalize_query_ast subquery))
+		(define normalized (scalar_aggregate_without_neutral_cap (normalize_query_ast subquery)))
 		(define sub_ctx (make_uctx ctx (list (list (quote outer-sources) outer_sources))))
 		(define pending_info (uctx_get ctx (quote btw2025-current-info) nil))
 		(define producer (untangle_query normalized sub_ctx))
@@ -9063,6 +9079,9 @@ the base case. */
 
 (define expr_has_local_aggregates? (lambda (expr)
 	(match expr
+		/* Quoted DATA owns no executable aggregate in this expression scope. */
+		((symbol quote) _datum) false
+		((quote quote) _datum) false
 		((symbol inner_select) _subquery) false
 		((quote inner_select) _subquery) false
 		((symbol inner_select_exists) _subquery) false

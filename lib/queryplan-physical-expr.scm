@@ -6859,6 +6859,9 @@ retain their existing owners. Only the native distinct-value owner removes it. *
 
 (define extract_aggregates (lambda (expr)
 	(match expr
+		/* Quoted DATA owns no executable aggregate in this expression scope. */
+		((symbol quote) _datum) '()
+		((quote quote) _datum) '()
 		/* Physical scalar probes own their child query scope. The enclosing
 		aggregate descriptor, if present, still owns the whole probe operand. */
 		((symbol scalar_first_probe) _stage _requested_col) '()
