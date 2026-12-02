@@ -86,22 +86,40 @@ func TestTryFoldRootRefusalDoesNotOptimizeOperands(t *testing.T) {
 }
 
 func TestTryFoldRootKeepsSyntaxComputedCallsAndData(t *testing.T) {
-	for _, tc := range []struct{ code, want string }{
-		{`(if true 7 (error "discarded"))`, "7"},
-		{`(and false (error "discarded"))`, "false"},
-		{`(or true (error "discarded"))`, "true"},
-		{`(begin (+ 1 2) (if true 7 (error "discarded")))`, "7"},
-		{`((if true + -) 9 2)`, "11"},
-		{`(list (+ 1 2) (list 4 5))`, "(3 (4 5))"},
-		{`(quote (not_a_callable unresolved_binding))`, "(not_a_callable unresolved_binding)"},
-		{`(quote unresolved_binding)`, "unresolved_binding"},
+	call := func(head Scmer, arguments ...Scmer) Scmer {
+		return NewSlice(append([]Scmer{head}, arguments...))
+	}
+	form := func(name string, arguments ...Scmer) Scmer {
+		return call(NewSymbol(name), arguments...)
+	}
+	// TryFold consumes code values. A parsed true/false name is a live lexical
+	// binding, whereas these actual Bool operands are the literal conditions
+	// supplied by the frontend and the matching SCM regression controls.
+	discarded := form("error", NewString("discarded"))
+	for _, tc := range []struct {
+		name string
+		code Scmer
+		want string
+	}{
+		{"if", form("if", NewBool(true), NewInt(7), discarded), "7"},
+		{"and", form("and", NewBool(false), discarded), "false"},
+		{"or", form("or", NewBool(true), discarded), "true"},
+		{"begin", form("begin", form("+", NewInt(1), NewInt(2)), form("if", NewBool(true), NewInt(7), discarded)), "7"},
+		{"computed callee", call(form("if", NewBool(true), NewSymbol("+"), NewSymbol("-")), NewInt(9), NewInt(2)), "11"},
+		{"list", form("list", form("+", NewInt(1), NewInt(2)), form("list", NewInt(4), NewInt(5))), "(3 (4 5))"},
+		{"quoted call data", form("quote", form("not_a_callable", NewSymbol("unresolved_binding"))), "(not_a_callable unresolved_binding)"},
+		{"quoted symbol", form("quote", NewSymbol("unresolved_binding")), "unresolved_binding"},
 	} {
-		t.Run(tc.code, func(t *testing.T) {
-			code := Read(t.Name(), tc.code, true)
-			if got := String(TryFold(code, &Globalenv)); got != tc.want {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := String(TryFold(tc.code, &Globalenv)); got != tc.want {
 				t.Fatalf("got %s, want %s", got, tc.want)
 			}
 		})
+	}
+	// Do not turn a live environment's scalar binding into a literal proof.
+	raw := Read(t.Name(), `(if true 7 (error "discarded"))`, true)
+	if failure := tryFoldRootTestFailure(func() { TryFold(raw, &Globalenv) }); failure != "tryfold: expression is not constant" {
+		t.Fatalf("parsed global condition gained a constant certificate: %v", failure)
 	}
 	for _, value := range []Scmer{NewNil(), NewBool(false), NewInt(3), NewString("data")} {
 		if got := TryFold(value, &Globalenv); !astStructuralEqual(got, value) {
