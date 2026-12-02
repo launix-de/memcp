@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"unsafe"
 
+	"github.com/google/uuid"
 	"github.com/launix-de/memcp/scm"
 )
 
@@ -156,6 +157,7 @@ func DescribeTable(tx *TxContext, schema string, input scm.Scmer, ignoreCase boo
 	}
 	var name string
 	var description *schemaTableDescription
+	var identity string
 	if input.IsCustom(TagTable) {
 		t := TableFromScmer(input)
 		if t == nil || t.schema != db {
@@ -163,6 +165,7 @@ func DescribeTable(tx *TxContext, schema string, input scm.Scmer, ignoreCase boo
 		}
 		t.NativeIdentity(tx, schemaReadDefinitions, nil)
 		name = t.visibleNameAt(tx, db.catalogView())
+		identity = t.RuntimeIdentity
 		if layout := tx.scopedRelationLayout(t); layout != nil {
 			description = layout.view.metadata.description
 		} else if snapshot := t.declarationMetadataForTx(tx, nil); snapshot != nil {
@@ -185,6 +188,7 @@ func DescribeTable(tx *TxContext, schema string, input scm.Scmer, ignoreCase boo
 				return nil
 			}
 			name = t.rawVisibleName()
+			identity = t.RuntimeIdentity
 			if snapshot := t.declarationMetadataForTx(tx, nil); snapshot != nil {
 				description = snapshot.metadata.description
 			}
@@ -208,12 +212,14 @@ func DescribeTable(tx *TxContext, schema string, input scm.Scmer, ignoreCase boo
 				return nil
 			}
 			name, description = view.names[t], view.tables[t]
+			// Incarnation is immutable generation data, not a live native input.
+			identity = t.RuntimeIdentity
 		}
 	}
 	if description == nil {
 		return nil
 	}
-	return &schemaTableDescriptionInput{name: name, description: description}
+	return &schemaTableDescriptionInput{name: name, identity: identity, description: description}
 }
 
 // A captured immutable descriptive value has no DB, Tx, table, lease, Proc or
@@ -221,6 +227,7 @@ func DescribeTable(tx *TxContext, schema string, input scm.Scmer, ignoreCase boo
 // ordinary old data; it cannot re-resolve or admit a current generation.
 type schemaTableDescriptionInput struct {
 	name        string
+	identity    string
 	description *schemaTableDescription
 }
 
@@ -242,4 +249,19 @@ func DescribeColumn(input *schemaTableDescriptionInput, column string, ignoreCas
 		return scm.NewNil()
 	}
 	return scm.NewSlice([]scm.Scmer{scm.NewString(input.name), input.description.column(column, ignoreCase)})
+}
+
+// DescribeIdentity is a pure scalar projection of the SAME captured namespace
+// and generation as DescribeColumn. The UUID is descriptive data, never a
+// TagTable, lease, native-input receipt or means of re-resolving a current row.
+// Preserve NativeIdentity's absent/invalid value contract without borrowing
+// that execution owner's full definition admission.
+func DescribeIdentity(input *schemaTableDescriptionInput) scm.Scmer {
+	if input == nil || input.identity == "" {
+		return scm.NewNil()
+	}
+	if id, err := uuid.Parse(input.identity); err != nil || id == uuid.Nil {
+		panic("native relation identity is invalid")
+	}
+	return scm.NewString(input.identity)
 }

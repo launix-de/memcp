@@ -74,15 +74,19 @@ catalog reflection. Import this classifier before closing metadata helpers. */
 (define tsql_virtual_catalog_names '("databases" "sysdatabases" "schemas" "objects" "columns" "all_columns" "sysobjects" "syscolumns"
 	"database_permissions" "database_principals" "server_principals" "database_role_members"
 	"foreign_keys" "key_constraints" "indexes" "check_constraints" "default_constraints" "triggers" "syscomments" "syslogins"))
-(define tsql_native_object_id_factory (close_procedure (lambda (visible relation registry)
+/* Native metadata consumes passive incarnation data from the actual accepted
+namespace. Strong execution/DDL callers keep tsql_native_relation_handle. */
+(define tsql_native_description_input (close_procedure (lambda (database name tx)
+	(describe_table tx database name true))))
+(define tsql_native_object_id_factory (close_procedure (lambda (visible describe identity registry)
 	(lambda (database name actor tx)
 		(if (visible actor database true) (begin
-			(define handle (relation database name tx))
-			(if (nil? handle) nil (begin
-				(define identity (show handle "identity" tx))
-				(if (nil? identity) (error "stable native relation identity is unavailable")
-					(registry database identity))))) nil)))))
-(define tsql_native_object_id (close_procedure (tsql_native_object_id_factory tsql_metadata_visible? tsql_native_relation_handle tsql_object_registry_id)))
+			(define input (describe database name tx))
+			(if (nil? input) nil (begin
+				(define native_identity (identity input))
+				(if (nil? native_identity) (error "stable native relation identity is unavailable")
+					(registry database native_identity))))) nil)))))
+(define tsql_native_object_id (close_procedure (tsql_native_object_id_factory tsql_metadata_visible? tsql_native_description_input describe_identity tsql_object_registry_id)))
 /* These slots identify existing frontend declarations, not fabricated native
 incarnations. A dropped/re-added view or same-named constraint in the same containing
 native table may reuse its slot; current catalog visibility supplies existence.
@@ -175,15 +179,15 @@ and delimiter boundaries using plain strings, including doubled quote escapes. *
 			(if (or (and (equal? (car names) "") (not omitted_leading)) (equal? (nth names 2) "")) (error "invalid object address")
 				(list (if omitted_leading nil (car names)) (if (equal? (cadr names) "") "dbo" (cadr names)) (nth names 2)))))))
 	sql_private_relation?)))
-(define tsql_object_id_value (close_procedure ((lambda (captured_parse_name captured_qualifier captured_visible captured_native_id captured_view_name captured_registry captured_catalogs captured_module_definition captured_module_kind captured_module_id captured_legacy_name? captured_system_procedure captured_relation captured_profile captured_view_identity)
+(define tsql_object_id_value (close_procedure ((lambda (captured_parse_name captured_qualifier captured_visible captured_native_id captured_view_name captured_registry captured_catalogs captured_module_definition captured_module_kind captured_module_id captured_legacy_name? captured_system_procedure captured_description captured_profile captured_view_identity)
 	(lambda (context name kind actor tx options)
 		(begin
 			(define parse_name captured_parse_name)
 			(define qualifier captured_qualifier)
 			(define visible captured_visible)
 			(define registry captured_registry)
-			(define relation captured_relation)
-			(define native_id (captured_native_id visible relation registry))
+			(define describe captured_description)
+			(define native_id (captured_native_id visible describe describe_identity registry))
 			(define view_name captured_view_name)
 			(define catalogs captured_catalogs)
 			(define module_definition captured_module_definition)
@@ -209,29 +213,30 @@ and delimiter boundaries using plain strings, including doubled quote escapes. *
 						(begin
 							(define native (if (or (nil? kind) (equal?? kind "U"))
 								(native_id database object actor tx) nil))
-							(define view (if (or (nil? kind) (equal?? kind "V"))
-								(view_name database object tx) nil))
-							(define module (if (or (nil? kind) (equal?? kind "P") (equal?? kind "FN") (equal?? kind "TF") (equal?? kind "IF"))
-								(module_definition database object tx) nil))
-							(define declared_kind (if (nil? module) nil (module_kind (module "language"))))
-							(define builtin (system_procedure object))
-							(if (and native (or (nil? kind) (equal?? kind "U"))) native
-								(and (not (nil? view)) (or (nil? kind) (equal?? kind "V")))
-								(begin
-									(define declaration (captured_view_identity tx database view))
-									(if declaration (tsql_catalog_declaration_id database "VIEW" (nth declaration 1)
-										(nth declaration 2) (nth declaration 3)) nil))
-								(and (not (nil? declared_kind)) (or (nil? kind) (equal?? kind declared_kind)))
-								(module_id database (module "name") declared_kind (module "parameters"))
-								(and (or (nil? kind) (equal?? kind "V")) (legacy_name? object))
-								(registry database (concat "catalog:sys." (toLower object)))
-								(if builtin (or (nil? kind) (equal?? kind (cadr builtin))) false)
-								(registry database (json_encode (list "system-procedure" (car builtin))))
-								nil))))))))))
+							(if (not (nil? native)) native (begin
+								(define view (if (or (nil? kind) (equal?? kind "V"))
+									(view_name database object tx) nil))
+								(define module (if (or (nil? kind) (equal?? kind "P") (equal?? kind "FN") (equal?? kind "TF") (equal?? kind "IF"))
+									(module_definition database object tx) nil))
+								(define declared_kind (if (nil? module) nil (module_kind (module "language"))))
+								(define builtin (system_procedure object))
+								(if (and native (or (nil? kind) (equal?? kind "U"))) native
+									(and (not (nil? view)) (or (nil? kind) (equal?? kind "V")))
+									(begin
+										(define declaration (captured_view_identity tx database view))
+										(if declaration (tsql_catalog_declaration_id database "VIEW" (nth declaration 1)
+											(nth declaration 2) (nth declaration 3)) nil))
+									(and (not (nil? declared_kind)) (or (nil? kind) (equal?? kind declared_kind)))
+									(module_id database (module "name") declared_kind (module "parameters"))
+									(and (or (nil? kind) (equal?? kind "V")) (legacy_name? object))
+									(registry database (concat "catalog:sys." (toLower object)))
+									(if builtin (or (nil? kind) (equal?? kind (cadr builtin))) false)
+									(registry database (json_encode (list "system-procedure" (car builtin))))
+									nil))))))))))))
 	tsql_object_name_parts tsql_qualifier_database tsql_metadata_visible? tsql_native_object_id_factory
 	tsql_view_name tsql_object_registry_id tsql_virtual_catalog_names tsql_catalog_module_definition
 	tsql_source_module_kind_factory tsql_catalog_module_id_factory tsql_legacy_catalog_name? tsql_system_procedure_declaration
-	tsql_native_relation_handle tsql_source_language_profile sql_view_definition_identity)))
+	tsql_native_description_input tsql_source_language_profile sql_view_definition_identity)))
 
 /* SQL conversions and result contracts are selected once by the expression
 compiler. Runtime lookup receives only plain names, authority and native tx. */

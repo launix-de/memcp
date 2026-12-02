@@ -1231,6 +1231,28 @@ func Init(en scm.Env) {
 			Params: []*scm.TypeDescriptor{{Kind: "any", Label: "transaction"}, {Kind: "string", Label: "database"}, {Kind: "any", Label: "public name or already owned native table"}, {Kind: "bool", Label: "ignore table case"}}, Return: &scm.TypeDescriptor{Kind: "any"}},
 	})
 	scm.Declare(&en, &scm.Declaration{
+		Name: "describe_identity",
+		Fn: func(a ...scm.Scmer) scm.Scmer {
+			if len(a) != 1 {
+				panic("describe_identity requires captured descriptive data")
+			}
+			if a[0].IsNil() {
+				return scm.NewNil()
+			}
+			if a[0].GetTag() != schemaDescriptionInputTag {
+				panic("describe_identity requires an actual descriptive data input")
+			}
+			input, ok := a[0].Any().(*schemaTableDescriptionInput)
+			if !ok || input == nil {
+				panic("describe_identity requires an actual descriptive data input")
+			}
+			return DescribeIdentity(input)
+		},
+		Type: &scm.TypeDescriptor{Kind: "func", Description: "pure scalar incarnation data from the same immutable descriptive input; no current lookup or native table/row authority",
+			Params: []*scm.TypeDescriptor{{Kind: "any", Label: "captured descriptive data"}}, Return: &scm.TypeDescriptor{Kind: "string|nil"}},
+	})
+
+	scm.Declare(&en, &scm.Declaration{
 		Name: "describe_column",
 		Fn: func(a ...scm.Scmer) scm.Scmer {
 			if len(a) != 3 || !a[1].IsString() || !a[2].IsBool() {
