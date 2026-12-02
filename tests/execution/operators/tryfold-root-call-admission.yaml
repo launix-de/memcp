@@ -1,0 +1,46 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Common constant proof rejects noncallable roots while retaining syntax and actual closed callables
+setup: []
+test_cases:
+- name: Computed native callee retains the existing complete constant proof
+  scm: |-
+    (tryfold (list (list 'if true + -) 9 2))
+  expect: {result: 11}
+- name: Lazy literal syntax does not evaluate a discarded failure
+  scm: |-
+    (tryfold (list 'begin (list + 1 2)
+      (list 'if false (list 'error "discarded") 7)))
+  expect: {result: 7}
+- name: A closed callable without a native declaration still folds its scalar result
+  scm: |-
+    (begin
+      (define comparator (close_procedure (lambda (value) (+ value value))))
+      (tryfold (list comparator 7)))
+  expect: {result: 14}
+- name: Unknown string and symbol roots remain ordinary folding failures
+  scm: |-
+    (list
+      (try (lambda () (begin (tryfold (list "tryfold_unknown_root" 3)) false)) (lambda (_cause) true))
+      (try (lambda () (begin (tryfold (list (symbol "tryfold_unknown_root") 3)) false)) (lambda (_cause) true)))
+  expect: {result: [true, true]}
+- name: Noncallable roots never execute a residual captured operand
+  scm: |-
+    (begin
+      (define state (newsession))
+      (state "calls" 0)
+      (define operand (close_procedure ((lambda (counter)
+        (lambda () (counter "calls" (+ (counter "calls") 1)))) state)))
+      (define code (list "tryfold_unknown_root" (list operand)))
+      (list (try (lambda () (begin (tryfold code) false)) (lambda (_cause) true))
+        (state "calls")))
+  expect: {result: [true, 0]}
+- name: Existing declared String head and list value encodings retain their contract
+  scm: |-
+    (list
+      (tryfold (list "toUpper" "x"))
+      (tryfold (list 'list (list + 1 2) (list 'list 4 5))))
+  expect: {result: [X, [3, [4, 5]]]}
+cleanup: []
