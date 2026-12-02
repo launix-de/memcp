@@ -2847,6 +2847,13 @@ func (t *table) Constraints() scm.Scmer {
 // lazy refresh carry forward immutable constraint metadata; they never inspect
 // mutable Foreign slices or acquire a catalog lock.
 func (t *table) publishShowColumnsSnapshot(constraintsChanged bool) scm.Scmer {
+	return t.publishShowColumnsSnapshotData(constraintsChanged, scm.NewNil())
+}
+
+// Imported unchanged logical cuts may retain ONLY their admitted descriptive
+// DATA token. Every physical/name/reader/statistics wrapper is still built and
+// published by this same owner. Normal declaration publishers always pass nil.
+func (t *table) publishShowColumnsSnapshotData(constraintsChanged bool, declarations scm.Scmer) scm.Scmer {
 	if constraintsChanged {
 		t.refreshForeignMemoryLocked()
 		t.refreshCheckMemoryLocked()
@@ -2869,7 +2876,11 @@ func (t *table) publishShowColumnsSnapshot(constraintsChanged bool) scm.Scmer {
 				snapshot, _ = t.projectConstraintNames(snapshot, nil, nil)
 			}
 		}
-		snapshot.metadata.declarations = buildTableDeclarations(snapshot.metadata.columnRows, snapshot.metadata.constraints)
+		if declarations.IsNil() {
+			snapshot.metadata.declarations = buildTableDeclarations(snapshot.metadata.columnRows, snapshot.metadata.constraints)
+		} else {
+			snapshot.metadata.declarations = declarations
+		}
 		if constraintsChanged {
 			t.columnNamesSnapshot.Store(snapshot.metadata.columnNames)
 			t.showColumnsSnapshot.Store(snapshot)

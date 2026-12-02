@@ -888,7 +888,7 @@ func TestCatalogMaterializationRetainsOnlyMatchingInitializer(t *testing.T) {
 	db.editCatalogLocked(nil, &proposal, 1<<catalogTables, []string{tbl.Name})
 	rows := db.catalogRowsLocked(nil)
 	before := catalogDocumentFromRows(db.Name, &rows)
-	db.materializeCatalogTableLocked(tbl, &rows)
+	db.materializeCatalogTableLocked(tbl, &rows, scm.NewNil())
 	if tbl.OnInit.Load() != &initializer {
 		t.Fatal("equivalent catalog initializer lost its runtime binding")
 	}
@@ -897,7 +897,7 @@ func TestCatalogMaterializationRetainsOnlyMatchingInitializer(t *testing.T) {
 	}
 	diverged := scm.NewInt(99)
 	tbl.OnInit.Store(&diverged)
-	db.materializeCatalogTableLocked(tbl, &rows)
+	db.materializeCatalogTableLocked(tbl, &rows, scm.NewNil())
 	if got := string(marshalCatalogValue(tbl.OnInit.Load())); got != string(marshalCatalogValue(initializer)) {
 		t.Fatalf("runtime initializer overrode catalog authority: %s", got)
 	}
@@ -910,7 +910,7 @@ func TestCatalogMaterializationRetainsOnlyMatchingInitializer(t *testing.T) {
 	}
 	db.editCatalogLocked(nil, &rows, 1<<catalogTables, nil)
 	accepted := db.catalogRowsLocked(nil)
-	db.materializeCatalogTableLocked(tbl, &accepted)
+	db.materializeCatalogTableLocked(tbl, &accepted, scm.NewNil())
 	if tbl.OnInit.Load() != nil {
 		t.Fatal("removed catalog initializer remained in the runtime view")
 	}
@@ -961,7 +961,7 @@ func TestCatalogCheckpointCannotOverwriteDefinitionsFromRuntime(t *testing.T) {
 	// Reconstructing a runtime projection repairs it from the tables as well.
 	db.schemalock.Lock()
 	rows := db.catalogRowsLocked(nil)
-	db.materializeCatalogTableLocked(tbl, &rows)
+	db.materializeCatalogTableLocked(tbl, &rows, scm.NewNil())
 	db.schemalock.Unlock()
 	if tbl.Comment != "" || tbl.Columns[1].Comment != "" {
 		t.Fatal("runtime projection did not follow the catalog")

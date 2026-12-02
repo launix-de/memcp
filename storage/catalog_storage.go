@@ -1099,7 +1099,7 @@ func (db *database) proposeCatalogTablesLocked(tx *TxContext, tables ...*table) 
 		if t != nil && t.schema == db {
 			for _, row := range rows[catalogTables] {
 				if catalogTableName(row) == t.Name {
-					db.materializeCatalogTableLocked(t, &rows)
+					db.materializeCatalogTableLocked(t, &rows, scm.NewNil())
 					break
 				}
 			}
@@ -1133,7 +1133,7 @@ func (db *database) prepareReplicaCatalog() {
 	}
 	for _, t := range db.tables.GetAll() {
 		if !t.isEphemeralQueryTable() {
-			db.materializeCatalogTableLocked(t, &rows)
+			db.materializeCatalogTableLocked(t, &rows, scm.NewNil())
 		}
 	}
 	document := catalogRecordsFromRows(db.Name, &rows)
@@ -1339,7 +1339,9 @@ func (db *database) checkpointCatalogLocked(tx *TxContext, tables ...*table) {
 // materializeCatalogTableLocked publishes a local runtime projection of the
 // admitted rows. Matching column and trigger objects retain their compiled code
 // and cache lifetimes. Definition values themselves are decoded from the catalog.
-func (db *database) materializeCatalogTableLocked(t *table, rows *catalogRows) {
+// declarations is nil for every ordinary proposal/recovery materialization.
+// Only the import owner may supply the DATA token of its reattested same cut.
+func (db *database) materializeCatalogTableLocked(t *table, rows *catalogRows, declarations scm.Scmer) {
 	var selected catalogRows
 	initializer := t.OnInit.Load()
 	retainInitializer := false
@@ -1457,7 +1459,7 @@ func (db *database) materializeCatalogTableLocked(t *table, rows *catalogRows) {
 	t.mu.Unlock()
 	t.refreshForeignMemoryLocked()
 	t.refreshCheckMemoryLocked()
-	t.publishShowColumnsSnapshot(true)
+	t.publishShowColumnsSnapshotData(true, declarations)
 }
 
 // commitSchemaLocked exports the legacy document FROM the catalog tables and

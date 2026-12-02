@@ -1145,6 +1145,9 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 	// are read at this boundary. Existing unchanged tables stay in their live
 	// database, preserving ongoing DML and runtime content ownership.
 	db := databases.Get(name)
+	definitionChanged := true
+	var declarationCut *catalogSnapshot
+	var declarationRevision, declarationIncarnation string
 	schemaOwned := false
 	defer func() {
 		if schemaOwned {
@@ -1196,10 +1199,16 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 		// Definition admission precedes persistence/schema ownership. An
 		// unchanged native revision only moves physical ownership; it does not
 		// replace a transaction's logical declaration.
-		definitionChanged := !native
+		definitionChanged = !native
 		if native {
 			current := db.catalog.revision.Load()
 			definitionChanged = current == nil || *current != readCatalogRoot(data).Revision
+			if !definitionChanged && current != nil && *current != "" && db.catalog.rootReady.Load() {
+				// These are the installed loader/export owner's canonical facts,
+				// under the existing publication cut, never a pending writer view.
+				declarationCut = db.legacyCatalog.Load()
+				declarationRevision, declarationIncarnation = *current, db.incarnationID()
+			}
 		}
 		if definitionChanged {
 			if !db.definitionMu.TryLock() {
@@ -1291,6 +1300,19 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 	if r.cluster == nil && !native {
 		engine.WriteSchema(data)
 	}
+	// Private initializeSchemaSnapshot ALWAYS loads the actual native rows:
+	// loadCatalogDocument/recovery computes this canonical revision from them.
+	// The advertised root string alone is not an unchanged-cut proof; neither
+	// is an equal name or an absent/changed incarnation.
+	retainDeclarationData := false
+	if native && db != nil && !definitionChanged && declarationCut != nil && declarationRevision != "" && declarationIncarnation != "" {
+		acceptedRevision := replacement.catalog.revision.Load()
+		currentRevision := db.catalog.revision.Load()
+		retainDeclarationData = acceptedRevision != nil && *acceptedRevision == declarationRevision &&
+			currentRevision != nil && *currentRevision == declarationRevision &&
+			replacement.incarnationID() == declarationIncarnation && db.incarnationID() == declarationIncarnation &&
+			db.legacyCatalog.Load() == declarationCut && declarationCut.version == db.catalogVersion
+	}
 	var adopted []*table
 	if db == nil {
 		databases.Set(name, replacement)
@@ -1329,7 +1351,19 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 			r.restoreTableRoutes(table)
 			previous := db.tables.Get(table.Name)
 			if previous != nil && previous.RuntimeIdentity == table.RuntimeIdentity && native && r.cluster == nil {
-				db.materializeCatalogTableLocked(previous, &admittedRows)
+				declarations := scm.NewNil()
+				if retainDeclarationData && previous.RuntimeIdentity != "" &&
+					!previous.RuntimeOnly && !previous.Ephemeral && !previous.ScopedSchema && previous.callerRelationScope() == nil &&
+					previous.creator.Load() == nil && previous.schemaDescription.Load() == nil && previous.committedAt(declarationCut.version) &&
+					db.legacyCatalog.Load() == declarationCut {
+					// Select the accepted/public side of any native publication
+					// lineage, never the current writer's working snapshot.
+					if public := previous.catalogVisibleMetadata(); public != nil && public.metadata != nil &&
+						public.metadata.catalogVersion <= declarationCut.version && db.legacyCatalog.Load() == declarationCut {
+						declarations = public.metadata.declarations
+					}
+				}
+				db.materializeCatalogTableLocked(previous, &admittedRows, declarations)
 				previous.mergeImportedAllocator(table.localTableAllocator(), atomic.LoadUint64(&table.Auto_increment))
 				resolve := func(shards []*storageShard) []*storageShard {
 					result := append([]*storageShard(nil), shards...)
