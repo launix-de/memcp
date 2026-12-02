@@ -713,7 +713,7 @@ this runs inside the already bound scalar D invocation, never outside it. */
 					(list (quote coalesceNil) raw_probe false)
 					raw_probe))))))
 
-(define bounded_scalar_query_probe_inline_presence_stages (lambda (closure_index stage_catalog direct_stages probe_work_rows)
+(define bounded_scalar_query_probe_inline_presence_stages (lambda (closure_index stage_catalog direct_stages probe_work_rows planning_session)
 	(begin
 		(define stage_catalog (lowering_catalog_stages stage_catalog))
 		(define eligible_stages (filter direct_stages (lambda (nested_stage)
@@ -722,7 +722,7 @@ this runs inside the already bound scalar D invocation, never outside it. */
 					(not (stage_shared_prepare? nested_stage)))
 					(and (scalar_or_presence_probe_stage? nested_stage)
 						(and (not (stage_has_residual_outer_refs? nested_stage))
-							(stage_direct_probe_cost_preferred? nested_stage probe_work_rows))))))))
+							(stage_direct_probe_cost_preferred? nested_stage probe_work_rows planning_session))))))))
 		(define one_dependency_chain (reduce direct_stages (lambda (found root)
 			(or found
 				(begin
@@ -773,7 +773,7 @@ so visibility and cancellation semantics remain unchanged. */
 			(quote tx)
 			(list (quote lambda) (list (quote tx)) lowered)))))
 
-(define lower_scalar_first_query_probe_expr (lambda (all_stages stage value_expr keys lookup_keys probe_work_rows fallback_probe_work_rows)
+(define lower_scalar_first_query_probe_expr (lambda (all_stages stage value_expr keys lookup_keys probe_work_rows fallback_probe_work_rows planning_session)
 	(begin
 		(define direct_stages (scalar_first_query_probe_direct_nested_stages all_stages stage))
 		(define probe_catalog (stage_catalog_with_nested
@@ -794,7 +794,7 @@ so visibility and cancellation semantics remain unchanged. */
 		root braking. Compare those expected probe calls with the dependent stage's
 		input size; retain the group cache when repeated probes amortize its build. */
 		(define cost_selected_presence_stages (if (number? (planner_literal_value decision_probe_work_rows))
-			(bounded_scalar_query_probe_inline_presence_stages closure_index probe_catalog direct_stages decision_probe_work_rows)
+			(bounded_scalar_query_probe_inline_presence_stages closure_index probe_catalog direct_stages decision_probe_work_rows planning_session)
 			'()))
 		/* Cost selection may decline a direct probe, but it cannot turn a stage
 		with residual outer references into a closed initializer. Preserve that
@@ -2687,6 +2687,7 @@ columns. The inspection block is proof data and never a physical operator. */
 			(not (scalar_first_physical_probe_stage? stage))))
 		(if (and bind_caller (not (if (first_partition_row_stage? stage) (scalar_probe_bindings_complete? stage sources) (scalar_first_probe_bindings_complete? stage sources))))
 			(neumann_fail "build_queryplan" "scalar first probe needs its complete caller bindings") true)
+		(define planning_session (planner_context_session (gs_facts stage)))
 		(define caller_lookup (qassoc_get (gs_facts stage) 'lookup-keys '()))
 		(define parameters (if bind_caller (scoped_program_parameters (gs_id stage) caller_lookup) '()))
 		(define caller_index (if bind_caller
@@ -2782,7 +2783,7 @@ columns. The inspection block is proof data and never a physical operator. */
 					keys
 					lowered_lookup_keys
 					(if (qassoc_get (gs_facts stage) (quote fixed_lookup_domain) false) 1 probe_work_rows)
-					effective_probe_work_rows)
+					effective_probe_work_rows planning_session)
 				(symbol table-scan)
 				(if (and (presence_probe_stage? stage)
 					(not (literal_rows_relation? (source_relation src))))
@@ -4080,6 +4081,7 @@ probe. */
 		(if (nil? ag)
 			(neumann_fail "build_queryplan" "scalar cardinality probe references unknown aggregate column")
 			true)
+		(define planning_session (planner_context_session (gs_facts stage)))
 		(define condition (coalesceNil (qassoc_get (gs_facts stage) (quote condition) true) true))
 		(define value_expr (nth ag 0))
 		(if (query_block? src)
@@ -4095,7 +4097,7 @@ probe. */
 				keys
 				(map lookup_keys (lambda (key)
 					(lower_column_expr_for_join sources default_alias key)))
-				(probe_context_row_count sources))
+				(probe_context_row_count sources) nil planning_session)
 			(begin
 				(define condition_cols (extract_columns_for_alias src condition))
 				(define key_cols (merge_unique (map keys (lambda (expr) (extract_columns_for_alias src expr)))))

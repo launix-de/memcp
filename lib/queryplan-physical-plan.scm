@@ -49,10 +49,7 @@ and all stage identities, predicates and dynamic cost inequalities stay put. */
 			(planner_guarded_choice chosen
 				(list (quote planner_direct_presence_probe_preferred?)
 					(list (quote *) probe_rows_value probe_width)
-					(if (lowering_catalog_caller_input? (group_stage_lowering_catalog stage))
-						(planner_stage_input_rows_expr (gs_input stage))
-						(list (quote planner_stage_input_rows)
-							(list (quote quote) (gs_input stage))))))
+					(planner_stage_input_rows_expr (gs_input stage))) planning_session)
 			chosen))))
 
 (define stage_direct_probe_cost_preferred_for_limit? (lambda (stage limit_value planning_session)
@@ -3853,10 +3850,8 @@ strictly cheaper. */
 											(and (not (nil? parts))
 												(empty_list? (nth parts 1)))))))))))))))
 
-(define scalar_order_lookup_carrier_cost (lambda (stage driver_rows)
+(define scalar_order_lookup_carrier_cost (lambda (input_rows driver_rows aggregate_width)
 	(begin
-		(define input_rows (planner_stage_input_rows (gs_input stage)))
-		(define aggregate_width (max 1 (count (gs_aggregates stage))))
 		(if (and (number? input_rows) (number? driver_rows))
 			(planner_cost
 				planner_membership_group_cache_startup_ns
@@ -3872,11 +3867,11 @@ strictly cheaper. */
 			(planner_cost planner_adaptive_observation_budget_ns
 				0 0 0 0 0 0 0 driver_rows 0.5)))))
 
-(define scalar_order_lookup_cache_worthwhile? (lambda (stage driver_rows)
+(define scalar_order_lookup_cache_worthwhile? (lambda (input_rows driver_rows aggregate_width)
 	(and (number? driver_rows)
 		(and (> driver_rows 0)
 			(planner_cost_better?
-				(scalar_order_lookup_carrier_cost stage driver_rows)
+				(scalar_order_lookup_carrier_cost input_rows driver_rows aggregate_width)
 				(planner_direct_presence_probe_cost driver_rows))))))
 
 /* Compare the reusable group carrier plus computed-column population with the
@@ -3893,12 +3888,14 @@ cached plan is recompiled when data growth crosses the carrier boundary. */
 			(define stage (nth candidate 1))
 			(define driver_rows (planner_source_row_count target))
 			(define input_rows (planner_stage_input_rows (gs_input stage)))
-			(define cache_cost (scalar_order_lookup_carrier_cost stage driver_rows))
+			(define aggregate_width (max 1 (count (gs_aggregates stage))))
+			(define cache_cost (scalar_order_lookup_carrier_cost input_rows driver_rows aggregate_width))
 			(define normal_choice (if (planner_guarded_choice
-				(scalar_order_lookup_cache_worthwhile? stage driver_rows)
+				(scalar_order_lookup_cache_worthwhile? input_rows driver_rows aggregate_width)
 				(list (quote scalar_order_lookup_cache_worthwhile?)
-					(list (quote quote) stage)
-					(list (quote planner_source_row_count) (list (quote quote) target))))
+					(planner_stage_input_rows_expr (gs_input stage))
+					(planner_source_row_count_expr target)
+					aggregate_width) planning_session)
 				"canonical_computed_column" "direct_scalar_lookup"))
 			(define decision_id (concat "scalar_order_lookup_cache:" (gs_id stage)))
 			(define alternative_names (list "canonical_computed_column" "direct_scalar_lookup"))
