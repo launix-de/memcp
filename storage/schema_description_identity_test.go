@@ -26,7 +26,7 @@ func TestSchemaDescriptionIdentityOriginalPrivateAndAcceptedWidth(t *testing.T) 
 				t.Fatal("actual original CREATE failed")
 			}
 			created.CreateColumn(owner, "id", "INT", nil, nil)
-			created.Insert([]string{"id"}, [][]scm.Scmer{{scm.NewInt(11)}}, nil, scm.NewNil(), false, owner)
+			created.Insert([]string{"id"}, [][]scm.Scmer{{scm.NewInt(11)}}, nil, scm.NewNil(), false, nil, owner)
 			point := owner.CreateSavepoint()
 			original := target.ShowColumn("label", false, owner)
 			column := target.Columns[len(target.Columns)-1]
