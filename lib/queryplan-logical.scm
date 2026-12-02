@@ -4953,9 +4953,114 @@ row producer publishes every real group; only the outer scalar stage owns
 		(map_assoc (gs_output stage) (lambda (_title expr)
 			(replace_group_projection_expr (gs_input stage) input_alias alias keys key_names stage expr))))))
 
+/* A generated scalar packet may be consumed after this explicit group only
+when no pre-group operation observes it and the original complete D is fixed
+by the actual group keys. Unknown/nested/shared producers keep their old path. */
+(define grouped_derived_scalar_delivery_supported? (lambda (inner catalog graph source) (begin
+	(define scalar (if (source_is_stage_output? source) (source_stage_output_stage catalog source) nil))
+	(if (not (group_stage? scalar)) false (begin
+		(define sources (qb_sources inner))
+		(define alias (source_alias (car sources)))
+		(define scalar_alias (source_alias source))
+		(define group_keys (map (qb_group inner) (lambda (key) (canonical_column_expr_for_alias alias key))))
+		/* These are roots/records, not one application expression. Preserve the
+		actual SQL scopes and quote barrier while visiting every first operand. */
+		(define references? (lambda (roots)
+			(reduce roots (lambda (found expression)
+				(or found (reduce (logical_relation_free_column_refs expression)
+					(lambda (read reference)
+						(or read (equal?? (resolve_column_alias (nth reference 1) alias) scalar_alias))) false))) false)))
+		(define other_references? (lambda (other) (begin
+			(define original (gs_input other))
+			(define input (if (query_block? original) original
+				(if (nil? (source_alias original)) nil
+					(make_query_block (source_schema original) (list original) '() true
+						'() nil '() nil nil '() '() '()))))
+			/* Unknown input owners retain the old path. A six-field source is
+			wrapped as an input, never walked through its declaration metadata. */
+			(if (nil? input) true (begin
+				(define operands (merge (list
+					(list (qassoc_get (gs_facts other) 'condition true)
+						(qassoc_get (gs_facts other) 'range-invariant-condition true) (gs_having other)
+						(gs_limit other) (gs_offset other) (qassoc_get (gs_facts other) 'partition_limit nil) (qassoc_get (gs_facts other) 'partition_offset 0))
+					(gs_keys other) (gs_aggregates other) (projection_exprs (gs_output other))
+					(order_item_exprs (gs_order other)) (qassoc_get (gs_facts other) 'partition_by '())
+					(order_item_exprs (qassoc_get (gs_facts other) 'partition_order '())))))
+				(define inspected (make_query_block (qb_schema input) (qb_sources input)
+					(merge (list (qb_fields input) (list "__grouped_delivery_inputs" (cons 'list operands))))
+					(qb_where input) (qb_group input) (qb_having input) (qb_order input)
+					(qb_limit input) (qb_offset input) (qb_hidden input) (qb_stages input) (qb_facts input)))
+				/* D and lookup expressions belong to the caller, not the inner
+				input scope: a same-named inner source cannot hide those reads. */
+				(define caller_view (group_stage_with_facts other
+					(qassoc_set (gs_facts other) 'condition true)))
+				(or (references? (merge (list (gs_domain other) (scalar_aggregate_probe_outer_exprs caller_view))))
+					(references? (list inspected))))))))
+		(define nonprojection (merge (list (list (qb_where inner) (qb_having inner) (qb_limit inner) (qb_offset inner))
+			(qb_group inner) (projection_exprs (qb_hidden inner)) (order_item_exprs (qb_order inner))
+			(extract_assoc (qb_fields inner) (lambda (_title value) (extract_aggregates value)))
+			(merge (map (filter sources (lambda (other) (not (expression_equal? other source))))
+				(lambda (other) (list (source_join_expr other) (source_relation other))))))))
+		(and (not (empty_list? (qb_group inner)))
+			(nil? (query_block_lowering_catalog inner))
+			(expression_equal? catalog (qb_stages inner))
+			(source_outer? source)
+			(empty_list? (qassoc_get (qb_facts inner) 'full_join_scopes '()))
+			(empty_list? (qassoc_get (qb_facts inner) 'nullable_join_scopes '()))
+			(empty_list? (qassoc_get (qb_facts inner) 'join_operand_scopes '()))
+			(reduce sources (lambda (mandatory other)
+				(and mandatory (or (expression_equal? source other) (not (source_outer? other))))) true)
+			(scalar_cardinality_probe_stage? scalar)
+			(source_is_base_table? (gs_input scalar))
+			(scalar_probe_input_closed? scalar)
+			(query_result_reusable_using_stages? catalog scalar)
+			(empty_list? (stage_direct_deps graph scalar))
+			(nil? (qassoc_get (gs_facts scalar) 'stage_catalog nil))
+			(nil? (qassoc_get (gs_facts scalar) 'probe_catalog nil))
+			(nil? (qassoc_get (gs_facts scalar) 'lowering_catalog nil))
+			(nil? (qassoc_get (gs_facts scalar) 'group_cache nil))
+			(not (expr_contains_window? (list (qb_fields inner) (qb_hidden inner) (qb_order inner))))
+			(equal? (count (filter catalog (lambda (other)
+				(and (group_stage? other) (expression_equal? (gs_id other) (gs_id scalar)))))) 1)
+			(probe_source_owns_lookup_condition? scalar source)
+			(group_source_fixed? catalog sources source group_keys)
+			(source_needed_after_group? alias group_keys (projection_exprs (qb_fields inner)) source)
+			(not (references? nonprojection))
+			(reduce catalog (lambda (isolated other)
+				(and isolated (or (expression_equal? other scalar)
+					(and (group_stage? other)
+						(not (other_references? other))
+						(not (contains? (map (stage_direct_deps graph other) logical_stage_key) (logical_stage_key scalar))))))) true)))))))
+
+/* Remove only explicitly delivered sources and their prepare entries. Keep the
+original projection/CASE as semantic output data, with a separate child catalog
+returned to the actual parent factory caller. No physical probe marker is made. */
+(define grouped_derived_stage_delivery_input (lambda (stage sources children) (begin
+	(define input (gs_input stage))
+	(define aliases (source_aliases sources))
+	(define ids (map sources (lambda (source) (stage_output_relation_id (source_relation source)))))
+	(define retained (filter children (lambda (child) (not (contains? ids (gs_id child))))))
+	(define clean_input (make_query_block (qb_schema input)
+		(filter (qb_sources input) (lambda (source) (not (contains? aliases (source_alias source)))))
+		(qb_fields input) (qb_where input) (qb_group input) (qb_having input) (qb_order input)
+		(qb_limit input) (qb_offset input) (qb_hidden input)
+		(filter (qb_stages input) (lambda (child) (not (contains? ids (gs_id child)))))
+		(qassoc_set (qb_facts input) 'stage_catalog retained)))
+	(make_group_stage (gs_id stage) clean_input (gs_domain stage) (gs_keys stage) (gs_aggregates stage)
+		(gs_having stage) (gs_output stage) (gs_order stage) (gs_limit stage) (gs_offset stage)
+		(qassoc_set (gs_facts stage) 'stage_catalog retained)))))
+
 (define make_grouped_derived_stage_source (lambda (src alias inner)
 	(begin
-		(define stage (make_group_stage_for_query_block inner '()))
+		(define children (query_block_stage_catalog inner))
+		(define graph (stage_dependency_graph children))
+		(define delivered (if (source_outer? src) '()
+			(filter (cdr (qb_sources inner)) (lambda (source)
+				(and (not (equal?? alias (source_alias source)))
+					(grouped_derived_scalar_delivery_supported? inner children graph source))))))
+		(define initial_stage (make_group_stage_for_query_block inner delivered))
+		(define stage (if (empty_list? delivered) initial_stage
+			(grouped_derived_stage_delivery_input initial_stage delivered children)))
 		(define projection (grouped_derived_projection stage alias))
 		(define input_alias (group_stage_input_alias stage))
 		(define keys (if (empty_list? (gs_keys stage)) '(1) (gs_keys stage)))
@@ -4969,6 +5074,16 @@ row producer publishes every real group; only the outer scalar stage owns
 		(define source_condition (if (nil? derived_having)
 			derived_join
 			(if (nil? derived_join) derived_having (combine_where derived_having derived_join))))
+		(define rebound (map delivered (lambda (source) (begin
+			(define child (source_stage_output_stage children source))
+			(replace_group_probe_stage_lookup_keys (gs_input stage) input_alias alias keys key_names stage
+				(make_group_key_index keys '()) child
+				(group_projection_contract (gs_input stage) stage group_aggregate_read_expr))))))
+		/* Each unique actual child slot is replaced once, rather than appended
+		beside its stale predecessor and selected by duplicate-ID precedence. */
+		(define fresh_children (if (empty_list? delivered) (qb_stages inner)
+			(map children (lambda (child)
+				(coalesceNil (find rebound (lambda (replacement) (expression_equal? (gs_id child) (gs_id replacement))) nil) child)))))
 		(define logical_extra_sources (if (query_block? (gs_input stage))
 			(map
 				(filter (cdr (qb_sources (gs_input stage))) (lambda (extra)
@@ -4976,13 +5091,17 @@ row producer publishes every real group; only the outer scalar stage owns
 				(lambda (extra)
 					(rewrite_source_for_group_domain (gs_input stage) input_alias alias keys key_names stage extra)))
 			'()))
+		(define logical_extra_sources (if (empty_list? delivered) logical_extra_sources
+			(merge (list logical_extra_sources
+				(map delivered (lambda (extra)
+					(rewrite_source_for_group_domain (gs_input stage) input_alias alias keys key_names stage extra)))))))
 		(define source (list
 			alias
 			(group_stage_schema stage)
 			(make_stage_output_relation (gs_id stage))
 			(source_outer? src)
 			source_condition nil))
-		(list (cons source logical_extra_sources) projection stage))))
+		(list (cons source logical_extra_sources) projection stage fresh_children))))
 
 /* A lateral aggregate without GROUP/HAVING returns one row per complete
 outer binding, including empty input. Bundle its bounded scalar projection so
@@ -8605,7 +8724,7 @@ projection, predicate and stage owners as the original constant elimination. */
 												(rewrite_sources_for_derived alias (nth staged 1) tail_sources)))
 											(prepend_derived_rewrite alias (nth staged 1) tail_rewrites)
 											(rewrite_derived_where_terms alias (nth staged 1) tail_wheres)
-											(cons (nth staged 2) (merge (list (qb_stages inner)
+											(cons (nth staged 2) (merge (list (if lateral (qb_stages inner) (nth staged 3))
 												(rewrite_derived_ref alias (nth staged 1) tail_stages))))))
 									(if (and (ordered_limited_derived_supported? inner src)
 										(empty_list? (qb_stages inner)))

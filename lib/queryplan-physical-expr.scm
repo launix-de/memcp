@@ -7901,8 +7901,11 @@ NULL is UNKNOWN. Keep SQL collation for non-NULL values. */
 		(define having_refs (external_column_refs_for_alias nil (coalesceNil (qb_having block) true)))
 		(define having_keys (filter having_refs (lambda (reference)
 			(nil? (source_for_alias row_sources alias (nth reference 1) (nth reference 2))))))
-		(define dependent_keys (group_functional_projection_keys block row_sources
+		(define functional_keys (group_functional_projection_keys block row_sources
 			(merge_unique (list (cadr projection) having_refs)) stage_lookup))
+		(define dependent_keys (if (empty_list? post_group_aliases) functional_keys
+			(filter functional_keys (lambda (reference)
+				(not (contains? post_group_aliases (expr_source_alias reference)))))))
 		/* These exact scalar sources are rejoined by the owning final block.
 		Their values are projections of the completed group, not extra grouping
 		dimensions. Mixed native/other-stage references keep their existing keys. */
