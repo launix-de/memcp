@@ -1860,7 +1860,7 @@ func (db *database) GetWrite(tx *TxContext) WriteAccess {
 	for {
 		adapter := effectiveSchemaReplication(db)
 		tx.requireSchemaMutationMOSIAdapter(db, adapter)
-		native := db.acquireSchemaMOSI(tx, adapter, tx.schemaWriterReadProof(db))
+		native := db.acquireSchemaMOSI(tx, adapter, tx.schemaWriterReadProof(db), true)
 		access, unchanged := db.publishSchemaMOSI(tx, native)
 		if !unchanged {
 			if tx.schemaMutationMOSI(db) != nil {
@@ -2933,7 +2933,7 @@ func AlterDatabaseStorage(schema string, targetConfig json.RawMessage, currentTx
 	db.ensureBlobTable()
 	// Keep declarations stable through the backend switch and its physical
 	// catalog checkpoint. Ordinary row readers/writers retain the old generation.
-	nativeSchema := db.acquireSchemaMOSI(nil, effectiveSchemaReplication(db), nil)
+	nativeSchema := db.acquireSchemaMOSI(nil, effectiveSchemaReplication(db), nil, true)
 	defer nativeSchema.Close()
 	db.definitionMu.RLock()
 	defer db.definitionMu.RUnlock()

@@ -112,7 +112,10 @@ func (tx *TxContext) relinquishSchemaReadForWriteLocked(db *database, lease *sch
 	return waitable
 }
 
-func (tx *TxContext) retainSchemaMutationMOSI(db *database) {
+// The result describes only THIS call's actual complete definition read,
+// sampled under schemas.mu before this call may relinquish it. It is not stored
+// on the reusable native capability and is never a historical read proof.
+func (tx *TxContext) retainSchemaMutationMOSI(db *database) bool {
 	if tx == nil || tx.transactionState == nil || tx.State != TxActive || tx.decisionStarted || db == nil ||
 		tx.remoteObject != nil || tx.remoteInvocation || tx.coordinator != nil || databases.Get(db.Name) != db {
 		panic("schema mutation requires its actual installed original native owner")
@@ -120,15 +123,6 @@ func (tx *TxContext) retainSchemaMutationMOSI(db *database) {
 	if db.schemaRecoveryRequired.Load() {
 		panic("schema checkpoint requires recovery of the uncertain original transaction")
 	}
-	if tx.schemaMutationMOSI(db) != nil {
-		tx.requireSchemaMutationMOSIAdapter(db, effectiveSchemaReplication(db))
-		return
-	}
-	// The actual ready schema writer already holds native M/publication mode.
-	if lease := tx.readySchemaLease(db); lease != nil {
-		return
-	}
-	tx.readSchema(db, schemaReadDefinitions, nil, nil)
 	scope := &tx.schemas
 	scope.mu.Lock()
 	defer scope.mu.Unlock()
@@ -137,13 +131,32 @@ func (tx *TxContext) retainSchemaMutationMOSI(db *database) {
 	if previous != nil {
 		current = (*previous)[db]
 	}
-	if current == nil {
-		panic("schema mutation native preparation requires its original schema read")
+	definitionRead := current != nil && (current.write || current.readLocked.Load())
+	if tx.schemaMutationMOSI(db) != nil {
+		tx.requireSchemaMutationMOSIAdapter(db, effectiveSchemaReplication(db))
+		return definitionRead
 	}
-	tx.relinquishSchemaReadForWriteLocked(db, current, previous)
-	readProof := current.reader.Load()
+	// The actual ready schema writer already holds native M/publication mode.
+	if lease := tx.readySchemaLease(db); lease != nil {
+		return true
+	}
+	waitable := tx.relinquishSchemaReadForWriteLocked(db, current, previous)
+	var readProof *mosi.ReadLease
+	if current != nil {
+		readProof = current.reader.Load()
+	}
+	resources := tx.resourceScope()
+	resources.mu.Lock()
+	priorMOSI := resources.schemaMOSIAdmitted
+	resources.mu.Unlock()
+	retainedRights := current != nil || previous != nil && len(*previous) != 0 || tx.shards.Load() != nil || tx.readViews.Load() != nil
+	// Existing actual read proofs keep writeResource's checked upgrade route.
+	// Only a NEW nil-proof request uses this scheduling fact: a prior retained
+	// M or mixed original rights must not wait for a foreign M. Fresh originals
+	// without rights and the unchanged ordered autocommit profile may wait.
+	blocking := readProof != nil || !priorMOSI && (waitable || !retainedRights)
 	value := tx.getOrComputeResource(schemaMutationMOSIKey(db), scm.NewFunc(func(...scm.Scmer) scm.Scmer {
-		native := db.acquireSchemaMOSI(tx, effectiveSchemaReplication(db), readProof)
+		native := db.acquireSchemaMOSI(tx, effectiveSchemaReplication(db), readProof, blocking)
 		lease := &schemaMutationMOSILease{schemaMOSIWriteAccess: native, transaction: tx.transactionState}
 		accepted := false
 		defer func() {
@@ -157,11 +170,21 @@ func (tx *TxContext) retainSchemaMutationMOSI(db *database) {
 		if db.schemaRecoveryRequired.Load() {
 			panic("schema checkpoint requires recovery of the uncertain original transaction")
 		}
+		result := scm.NewAny(lease)
+		if native.adapter != nil {
+			// The resource constructor remains counted until publication, so a
+			// native decision cannot retire this successful M between the fact
+			// and the typed entry. Failed factories/selected absence never mark.
+			resources.mu.Lock()
+			resources.schemaMOSIAdmitted = true
+			resources.mu.Unlock()
+		}
 		accepted = true
-		return scm.NewAny(lease)
+		return result
 	}))
 	lease, ok := value.Any().(*schemaMutationMOSILease)
 	if !ok || lease == nil || lease.db != db || lease.transaction != tx.transactionState || lease.closed.Load() || lease.adapter != effectiveSchemaReplication(db) {
 		panic("schema mutation native capability belongs to another original owner")
 	}
+	return definitionRead
 }

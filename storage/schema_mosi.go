@@ -43,7 +43,7 @@ func (access *schemaMOSIWriteAccess) Close() error {
 // selected is the actual effective adapter already sampled by the calling
 // owner, just as GetWrite sampled it before native acquisition. No local mutex
 // is retained here. The later publication boundary reattests this SAME choice.
-func (db *database) acquireSchemaMOSI(tx *TxContext, selected *replicationManager, readProof *mosi.ReadLease) *schemaMOSIWriteAccess {
+func (db *database) acquireSchemaMOSI(tx *TxContext, selected *replicationManager, readProof *mosi.ReadLease, blocking bool) *schemaMOSIWriteAccess {
 	access := &schemaMOSIWriteAccess{db: db, name: db.Name, adapter: selected}
 	if tx != nil {
 		access.owner = tx.transactionState
@@ -56,8 +56,11 @@ func (db *database) acquireSchemaMOSI(tx *TxContext, selected *replicationManage
 	}()
 	if selected != nil {
 		var admitted bool
-		access.cell, access.release, admitted = selected.writeResource(mosiResource{Database: access.name}, tx, true, readProof)
+		access.cell, access.release, admitted = selected.writeResource(mosiResource{Database: access.name}, tx, blocking, readProof)
 		if !admitted || access.cell == nil || access.release == nil {
+			if !blocking {
+				panic("schema access conflicts with another schema transaction; retry transaction")
+			}
 			panic("schema mutation native writer was not admitted")
 		}
 	}

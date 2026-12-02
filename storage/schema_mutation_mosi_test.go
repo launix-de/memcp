@@ -6,7 +6,9 @@ package storage
 import (
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/launix-de/memcp/scm"
+	"github.com/launix-de/memcp/storage/mosi"
 )
 
 func schemaMOSIFailure(body func()) (failure any) {
@@ -41,8 +43,8 @@ func TestSchemaMutationMOSIRetainsSameOriginalAcrossNestedWriter(t *testing.T) {
 		if retained == nil || retained.adapter != manager || retained.transaction != owner.transactionState || retained.cell != cell || cell == nil || !cell.ownstate.Writing() {
 			t.Fatal("pre-definition native writer is not retained by its actual original transaction")
 		}
-		if lease := owner.schemaLease(db); lease == nil || lease.write || lease.readLocked.Load() || lease.reader.Load() != nil {
-			t.Fatal("fresh native acquisition retained a local definition/read lock or forged a ready writer")
+		if owner.schemaLease(db) != nil {
+			t.Fatal("fresh native-only acquisition manufactured a schema read placeholder")
 		}
 		finish := owner.beginTriggerDeclarationPublication([]*table{target})
 		defer finish()
@@ -88,7 +90,7 @@ func TestSchemaMutationMOSISelectedAbsenceRejectsNewAdapterBeforeAcquisition(t *
 		if failure := schemaMOSIFailure(action); failure != "schema mutation native adapter changed during admission" {
 			t.Fatalf("changed selected mode did not refuse before acquisition: %v", failure)
 		}
-		if manager.lookupCell(mosiResource{Database: target.schema.Name}) != nil || owner.schemaLease(target.schema).write {
+		if manager.lookupCell(mosiResource{Database: target.schema.Name}) != nil || owner.schemaLease(target.schema) != nil {
 			t.Fatal("mode refusal acquired new MOSI rights or a local definition writer under reserved headers")
 		}
 	}
@@ -216,7 +218,7 @@ func TestSchemaMOSIOperationTransferKeepsDefinitionLockOrder(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			target, manager := schemaMOSIFixture(t, "schema-mosi-operation-"+name, replicated)
 			db := target.schema
-			native := db.acquireSchemaMOSI(nil, effectiveSchemaReplication(db), nil)
+			native := db.acquireSchemaMOSI(nil, effectiveSchemaReplication(db), nil, true)
 			defer native.Close()
 			if native.owner != nil || native.adapter != manager || native.closed.Load() {
 				t.Fatal("operation did not retain its actual selected native admission")
@@ -259,7 +261,7 @@ func TestSchemaMOSIOperationTransferKeepsDefinitionLockOrder(t *testing.T) {
 	t.Run("changed-selected-absence", func(t *testing.T) {
 		target, _ := schemaMOSIFixture(t, "schema-mosi-operation-changed", false)
 		db := target.schema
-		native := db.acquireSchemaMOSI(nil, effectiveSchemaReplication(db), nil)
+		native := db.acquireSchemaMOSI(nil, effectiveSchemaReplication(db), nil, true)
 		defer native.Close()
 		manager := replicaRecoveryFixture()
 		replication.Store(manager)
@@ -274,4 +276,111 @@ func TestSchemaMOSIOperationTransferKeepsDefinitionLockOrder(t *testing.T) {
 			t.Fatal("changed-mode operation acquired another native writer or retained publication")
 		}
 	})
+}
+
+// A real refused header setup can leave M owned by the original without ANY
+// local schema lease. Savepoint restoration must preserve that native lifetime;
+// a later nil-proof acquisition cannot wait for an unrelated original's M.
+func TestSchemaMutationMOSIFailedHeaderKeepsNonwaitingNativeScheduling(t *testing.T) {
+	target, _ := schemaMOSIFixture(t, "schema-mosi-failed-header", false)
+	secondName := "schema-mosi-failed-header-other"
+	if databases.Get(secondName) != nil {
+		t.Fatal("second native namespace must be absent before fixture construction")
+	}
+	oldPartitions := nativeCatalogTestPartitions(secondName)
+	t.Cleanup(func() {
+		if db := databases.Get(secondName); db != nil {
+			db.closeTransactionLog()
+			databases.Remove(secondName)
+		}
+		publishCatalogShards(secondName, nil)
+		publishCatalogShards(secondName, &oldPartitions)
+	})
+	if !CreateDatabase(secondName, false) {
+		t.Fatal("actual second native namespace was not constructed")
+	}
+	second := databases.Get(secondName)
+	if second == nil {
+		t.Fatal("actual second namespace is not installed")
+	}
+	reader := NewTxContext(TxACID)
+	defer reader.Rollback()
+	target.retainTriggerDeclarations(reader)
+	manager := replicaRecoveryFixture()
+	previous := replication.Swap(manager)
+	t.Cleanup(func() { replication.Store(previous) })
+	owner := NewTxContext(TxACID)
+	defer owner.Rollback()
+	point := owner.CreateSavepoint()
+	if failure := schemaMOSIFailure(func() { owner.beginTriggerDeclarationPublication([]*table{target}) }); failure != "native trigger declarations are in use; retry after the transaction finishes" {
+		t.Fatalf("actual retained header reader did not refuse setup: %v", failure)
+	}
+	retained := owner.schemaMutationMOSI(target.schema)
+	if retained == nil || retained.adapter != manager || !retained.cell.ownstate.Writing() || owner.schemaLease(target.schema) != nil || !owner.resources.schemaMOSIAdmitted {
+		t.Fatal("failed header setup did not retain its genuine lease-free M scheduling fact")
+	}
+	owner.RollbackToSavepoint(point)
+	if owner.schemaMutationMOSI(target.schema) != retained || retained.closed.Load() || !retained.cell.ownstate.Writing() || owner.schemaLease(target.schema) != nil || !owner.resources.schemaMOSIAdmitted {
+		t.Fatal("savepoint restoration erased or replaced the actual retained M")
+	}
+	foreign := manager.declareShardResource(mosiResource{Database: second.Name}, uuid.NewString(), false)
+	if foreign.ownstate.Phase() != mosi.IO || foreign.clusterstate.Phase() != mosi.M {
+		t.Fatal("actual foreign schema authority was not declared through its native owner")
+	}
+	if failure := schemaMOSIFailure(func() { owner.writeSchema(second) }); failure != "schema access conflicts with another schema transaction; retry transaction" {
+		t.Fatalf("prior lease-free M did not refuse before a new definition/schema wait: %v", failure)
+	}
+	if owner.schemaLease(second) != nil || owner.schemaMutationMOSI(second) != nil || foreign.ownstate.Writing() || foreign.ownstate.Phase() != mosi.IO || !retained.cell.ownstate.Writing() {
+		t.Fatal("refused follow-up acquired schema rights or retired the earlier original M")
+	}
+	oldState := owner.transactionState
+	owner.Rollback()
+	if !retained.closed.Load() || retained.cell.ownstate.Writing() || owner.resources.schemaMOSIAdmitted {
+		t.Fatal("terminal cleanup did not retire the actual M and its scheduling fact")
+	}
+	owner.reset(TxACID)
+	if owner.transactionState == oldState || owner.resources.schemaMOSIAdmitted || owner.schemaMutationMOSI(target.schema) != nil {
+		t.Fatal("a fresh original inherited another original's M scheduling state")
+	}
+	reader.Rollback()
+	retirementAssertRows(t, target, nil, map[int64]string{1: "row-00000001"})
+}
+
+// Exercise the real read installed in the nil-check/retainer gap without a fake
+// lease: only the current invocation can report it, never a reusable cap's past.
+func TestSchemaMutationMOSITransientReadResultDoesNotRememberReleasedRead(t *testing.T) {
+	for _, replicated := range []bool{false, true} {
+		name := "local"
+		if replicated {
+			name = "replicated"
+		}
+		t.Run(name, func(t *testing.T) {
+			target, manager := schemaMOSIFixture(t, "schema-mosi-read-result-"+name, replicated)
+			db := target.schema
+			schemaAutocommit(func(owner *TxContext) {
+				if owner.schemaLease(db) != nil {
+					t.Fatal("fresh original already has a schema lease")
+				}
+				owner.readSchema(db, schemaReadDefinitions, nil, nil)
+				actual := owner.schemaLease(db)
+				if actual == nil || !actual.readLocked.Load() {
+					t.Fatal("real complete definition read was not admitted")
+				}
+				if !owner.retainSchemaMutationMOSI(db) || owner.schemaLease(db) != actual || actual.readLocked.Load() || actual.reader.Load() != nil {
+					t.Fatal("this-call result did not describe/relinquish the actual current read")
+				}
+				if owner.retainSchemaMutationMOSI(db) {
+					t.Fatal("reusable native capability remembered a historical definition read")
+				}
+				if owner.resources.schemaMOSIAdmitted != (manager != nil) {
+					t.Fatal("selected absence was confused with an actual positive M")
+				}
+				owner.writeSchema(db)
+				if owner.readySchemaLease(db) == nil {
+					t.Fatal("actual existing-lease ordinary writer did not complete its native admission")
+				}
+			})
+			retirementAssertRows(t, target, nil, map[int64]string{1: "row-00000001"})
+		})
+	}
 }

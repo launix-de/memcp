@@ -701,17 +701,24 @@ func (tx *TxContext) writeSchema(db *database) {
 	if tx.schemaMutationMOSI(db) != nil {
 		tx.requireSchemaMutationMOSIAdapter(db, effectiveSchemaReplication(db))
 	}
-	tx.readSchema(db, schemaReadDefinitions, nil, nil)
+	// Keep an existing lease's OLD readSchema -> relinquish route. A missing
+	// target lease must acquire native M before any new definition read; the
+	// retainer samples again under schemas.mu so a concurrent same-original
+	// real read is not released and then needlessly reacquired in this gap.
+	if tx.schemaLease(db) == nil {
+		if !tx.retainSchemaMutationMOSI(db) {
+			tx.readSchema(db, schemaReadDefinitions, nil, nil)
+		}
+	} else {
+		tx.readSchema(db, schemaReadDefinitions, nil, nil)
+		tx.retainSchemaMutationMOSI(db)
+	}
 	// An uncertain earlier decision must be recovered before a new writer
 	// captures any publication or undo state. The original checkpoint and
 	// table-input fences remain responsible for their later boundaries.
 	if db.schemaRecoveryRequired.Load() {
 		panic("schema checkpoint requires recovery of the uncertain original transaction")
 	}
-	// ALL schema writers acquire native ownership before the local definition
-	// writer. A non-trigger writer must not hold definitionMu while waiting
-	// for a trigger declaration's already-retained native M.
-	tx.retainSchemaMutationMOSI(db)
 	scope := &tx.schemas
 	scope.mu.Lock()
 	defer scope.mu.Unlock()

@@ -7,6 +7,7 @@ package storage
 
 import "fmt"
 import "sync"
+import "sort"
 import "errors"
 import "unsafe"
 import "github.com/launix-de/memcp/scm"
@@ -432,11 +433,20 @@ func (tx *TxContext) beginTriggerDeclarationPublication(tables []*table) func() 
 		}
 		t.mu.Unlock()
 	}
+	var orderedDatabases []*database
 	for _, t := range tables {
 		if endpoint, ordinary := endpoints[t]; ordinary && !seenDatabases[endpoint.database] {
 			seenDatabases[endpoint.database] = true
-			tx.retainSchemaMutationMOSI(endpoint.database)
+			orderedDatabases = append(orderedDatabases, endpoint.database)
 		}
+	}
+	// Match the existing later schemaMutation definition order, before ANY
+	// endpoint header reservation or local definition writer/read is taken.
+	sort.Slice(orderedDatabases, func(i, j int) bool {
+		return definitionPrecedes(orderedDatabases[i], orderedDatabases[j])
+	})
+	for _, db := range orderedDatabases {
+		tx.retainSchemaMutationMOSI(db)
 	}
 	for target, endpoint := range endpoints {
 		valid := func() bool {

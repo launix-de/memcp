@@ -24,6 +24,10 @@ type transactionResources struct {
 	constructing int
 	// Monotone declaration/row phase, protected by mu and reset with this owner.
 	publicRowsEntered bool
+	// Scheduling only: a successful adapter-present typed schema M remains
+	// owned until terminal resource retirement, including failed statements.
+	// Only a NEW nil-proof native admission may use this to avoid waiting.
+	schemaMOSIAdmitted bool
 }
 
 func (tx *transactionState) resourceScope() *transactionResources { return &tx.resources }
@@ -237,6 +241,7 @@ func (tx *transactionState) closeResources() {
 		scope.mu.Lock()
 	}
 	if len(scope.entries) == 0 {
+		scope.schemaMOSIAdmitted = false
 		scope.closed = true
 		scope.deciding = true
 		scope.mu.Unlock()
@@ -287,6 +292,9 @@ func (tx *transactionState) closeResources() {
 	}
 	scope.mu.Lock()
 	scope.entries = failed
+	if first == nil {
+		scope.schemaMOSIAdmitted = false
+	}
 	scope.mu.Unlock()
 
 	if first != nil {
