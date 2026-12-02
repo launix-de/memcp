@@ -4,6 +4,8 @@ SPDX-License-Identifier: GPL-3.0-or-later */
 package storage
 
 import (
+	"bytes"
+	"encoding/binary"
 	"math"
 	"testing"
 
@@ -165,6 +167,11 @@ func TestNumericCodecDoesNotTurnNaNIntoNull(t *testing.T) {
 		scm.NewFloat(1.13), scm.NewFloat(1.16), scm.NewFloat(1.23),
 		scm.NewFloat(2.26), scm.NewFloat(4.52), scm.NewFloat(12.57), scm.NewFloat(3.14),
 	}
+	// Unversioned persistent JSON has not acquired a nonfinite-number codec.
+	// The new column frame must not silently broaden this older API contract.
+	if _, err := scm.MarshalPersistentJSON(values[0]); err == nil {
+		t.Fatal("historical persistent JSON unexpectedly accepted NaN")
+	}
 	for _, initial := range []ColumnStorage{new(StorageSCMER), &StorageDecimal{scaleExp: -2}} {
 		column := buildExactNumericFrom(t, initial, values)
 		if _, sentinel := column.(*StorageFloat); sentinel {
@@ -173,9 +180,12 @@ func TestNumericCodecDoesNotTurnNaNIntoNull(t *testing.T) {
 		if column.GetValue(0).IsNil() || !column.GetValue(1).IsNil() {
 			t.Fatal("NaN and NULL were conflated")
 		}
-		// The existing generic JSON frame cannot persist NaN. Keep that
-		// established refusal; do not invent a format or silently persist NULL.
-		requirePanic(t, func() { serializeDeserialize(column) })
+		// Version4 has an explicit Float-bits record; a current scalar column
+		// now preserves the exact payload instead of using historical JSON.
+		restored := serializeDeserialize(column)
+		for index, expected := range values {
+			requireExactNumericValue(t, restored.GetValue(uint32(index)), expected)
+		}
 	}
 }
 
@@ -204,4 +214,20 @@ func TestDecimalBuildRejectsAnUnprovedValue(t *testing.T) {
 	// Existing builders replay a fixed source. A broken direct caller must
 	// still fail closed if it builds a different, unsafe value after scan.
 	requirePanic(t, func() { column.build(0, scm.NewFloat(0x1p63)) })
+}
+
+// Older scalar versions still refuse non-JSON NaN tokens. Only the explicit
+// v4 Float record can supply a native nonfinite value; no old decoder guesses.
+func TestHistoricalScalarJSONRejectsNonfiniteTokens(t *testing.T) {
+	for _, version := range []byte{1, 2, 3} {
+		var frame bytes.Buffer
+		frame.WriteByte(version)
+		if version != 1 {
+			frame.WriteByte(1)
+		}
+		binary.Write(&frame, binary.LittleEndian, uint64(1))
+		binary.Write(&frame, binary.LittleEndian, uint64(3))
+		frame.WriteString("NaN")
+		requirePanic(t, func() { new(storageSCMERExact).Deserialize(&frame) })
+	}
 }
