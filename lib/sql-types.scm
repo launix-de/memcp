@@ -931,13 +931,39 @@ https://dev.mysql.com/doc/refman/8.4/en/charset-unicode-sets.html */
 /* COUNT DISTINCT consumes equality keys, not a representative text result.
 Resolve its declared SQL operand before lowering; no Scmer value/type test is
 an authority for padding. Keep every unknown/binary domain byte-exact. */
+(define sql_pad_space_character_type? (lambda (type)
+	(has? (list "CHAR" "VARCHAR" "NCHAR" "NVARCHAR" "TEXT" "NTEXT"
+		"TINYTEXT" "MEDIUMTEXT" "LONGTEXT") type)))
+
+(define sql_pad_space_key_info? (lambda (info)
+	(and (not (nil? info)) (sql_pad_space_character_type? (sql_info_type info))
+		(sql_pad_space_collation? (sql_collation_name info)))))
+
+(define sql_pad_space_key_formula_info (lambda (info expression)
+	(if (sql_pad_space_key_info? info) (list 'regexp_replace expression " +$" "") expression)))
+
+/* A reconstructed row equality consumes both original SQL contracts. Caller
+binding labels use their separate identity owner and never enter this policy. */
+(define sql_pad_space_equality_contract (lambda (left right)
+	(if (not (and (not (nil? left)) (not (nil? right))
+		(sql_pad_space_character_type? (sql_info_type left))
+		(sql_pad_space_character_type? (sql_info_type right)))) nil
+		(begin
+			(define collation (sql_merge_collation (sql_info_collation left) (sql_info_collation right)))
+			(define left_contract (sql_info nil (sql_info_datatype left) collation))
+			(define right_contract (sql_info nil (sql_info_datatype right) collation))
+			(if (and (sql_pad_space_key_info? left_contract) (sql_pad_space_key_info? right_contract))
+				(list left_contract right_contract) nil)))))
+
+(define sql_pad_space_equality_formula (lambda (contract left right)
+	(if (nil? contract) (list 'equal?? left right)
+		(list 'equal_collate
+			(sql_pad_space_key_formula_info (car contract) left)
+			(sql_pad_space_key_formula_info (cadr contract) right)
+			(toLower (sql_collation_name (car contract)))))))
+
 (define sql_count_distinct_key_formula (lambda (sources expr)
-	(begin
-		(define info (sql_expr_info sources expr))
-		(if (and (has? (list "CHAR" "VARCHAR" "NCHAR" "NVARCHAR" "TEXT" "NTEXT"
-			"TINYTEXT" "MEDIUMTEXT" "LONGTEXT") (sql_info_type info))
-			(sql_pad_space_collation? (sql_collation_name info)))
-			(list 'regexp_replace expr " +$" "") expr))))
+	(sql_pad_space_key_formula_info (sql_expr_info sources expr) expr)))
 
 (define sql_group_distinct_collations_using (lambda (sources expression expression_info)
 	(match expression

@@ -257,6 +257,23 @@ an unbound symbol in the callback when costing selects the probe alternative. */
 			(list (quote outer) 1 expr)
 			expr))))
 
+/* Only already bound direct native columns provide these contracts. No
+frontend compiler callback, backend lookup, runtime tag or inferred symbol type. */
+(define scalar_probe_native_column_info (lambda (sources default_alias expression)
+	(match expression
+		((symbol get_column) alias alias_case column column_case)
+		(if (nil? alias) nil (begin
+			(define source (source_for_alias sources default_alias alias alias_case))
+			(if (or (nil? source) (not (source_is_native_table? source))) nil
+				(if (nil? (source_column_declaration source column column_case)) nil
+					(sql_source_column_info sources source expression alias column column_case)))))
+		_ nil)))
+
+(define scalar_probe_pad_key_contract (lambda (sources default_alias source key lookup)
+	(sql_pad_space_equality_contract
+		(scalar_probe_native_column_info (list source) (source_alias source) key)
+		(scalar_probe_native_column_info sources default_alias lookup))))
+
 (define scalar_first_probe_key_terms (lambda (sources default_alias src keys lookup_keys nulls_not_distinct)
 	(begin
 		(define alias (source_alias src))
@@ -269,12 +286,17 @@ an unbound symbol in the callback when costing selects the probe alternative. */
 					(and (source_is_base_table? src)
 						(not (stage_lookup_expr_resolves_in_sources?
 							(list src) alias (nth keys i)))))) true
-				((if (or nulls_not_distinct (query_session_read? (nth keys i)))
-					group_session_key_equal_expr
-					(lambda (key value) (list (quote equal??) key value)))
-					(lower_column_expr_for_alias src (nth keys i))
-					(mark_scalar_first_probe_outer_symbols sources
-						(lower_column_expr_for_join sources default_alias (nth lookup_keys i))))))))))
+				(begin
+					(define same_binding (or nulls_not_distinct (query_session_read? (nth keys i))))
+					(define contract (if same_binding nil
+						(scalar_probe_pad_key_contract sources default_alias src
+							(nth keys i) (nth lookup_keys i))))
+					(define left (lower_column_expr_for_alias src (nth keys i)))
+					(define right (mark_scalar_first_probe_outer_symbols sources
+						(lower_column_expr_for_join sources default_alias (nth lookup_keys i))))
+					(if same_binding
+						(group_session_key_equal_expr left right)
+						(sql_pad_space_equality_formula contract left right)))))))))
 
 (define expr_source_alias (lambda (expr)
 	(match expr
@@ -1013,8 +1035,18 @@ output coordinate or aggregate. Explicit transactions still use the producer. */
 			(list "cache-payload-v1" ((group_cache_identity_rewriter stage
 				((qassoc_get (gs_facts stage) (quote cache_identity_index) (lambda () '()))))
 				(canonical_aggregate_recipe (list value_expr reduce_expr neutral_expr)))) true)))
-		(define producer (list (quote lambda) '() (lower_scalar_aggregate_query_probe_expr all_stages stage value_expr
-			keys lookup_keys reduce_expr neutral_expr (quote point-cached))))
+		(define results (lower_scalar_aggregate_query_probe_expr all_stages stage value_expr
+			keys lookup_keys reduce_expr neutral_expr (quote point-cached-pair)))
+		/* Nil declines to the exact ordinary producer. A positive marker means
+		only that this compiler constructed an alternative, not source rights. */
+		(define selected_producer (if (nil? (cadr results))
+			(list (quote lambda) '() (car results))
+			(list (quote !begin)
+				(list (quote define) (quote __scalar_projection_run)
+					(list (quote lambda) (list (quote __scalar_projection_shared)) (car results)))
+				(list (quote make_group_cache_producers)
+					(list (quote lambda) '() (list (quote __scalar_projection_run) false))
+					(list (quote lambda) '() (list (quote __scalar_projection_run) true))))))
 		(define coordinates (cons (quote list) (map (nth proof 1)
 			(lambda (expr) (lower_group_cache_binding (car proof) expr (coalesceNil (nth proof 3) '()))))))
 		(define sources (list (quote lambda) '() (cons (quote list) (map (nth proof 2)
@@ -1022,7 +1054,7 @@ output coordinate or aggregate. Explicit transactions still use the producer. */
 		(list (quote group_cache_point) (list (quote quote) cache) payload
 			/* Only the additional scalar storage/setup cost needs amortization. */
 			(+ planner_membership_group_cache_startup_ns (* 2 planner_membership_scan_invocation_ns))
-			(list (quote lambda) '() coordinates) (physical_query_tx_symbol) sources producer))))
+			(list (quote lambda) '() coordinates) (physical_query_tx_symbol) sources selected_producer))))
 
 
 /* Contribution and guarded cache producers own evaluation under their source
@@ -1053,7 +1085,11 @@ preparing nested stages; no free caller SQL column may enter an inner program. *
 				(map (lowering_catalog_stages all_stages) bind_domain))
 			(bind_domain stage) (bind_domain value_expr) (map keys bind_domain) parameters
 			reduce_expr neutral_expr contribution_mode))
-		(if (empty_list? parameters) body (cons (list (quote lambda) parameters body) lookup_keys)))))
+		(define bind_result (lambda (result)
+			(if (empty_list? parameters) result (cons (list (quote lambda) parameters result) lookup_keys))))
+		(if (expression_equal? contribution_mode 'point-cached-pair)
+			(list (bind_result (car body)) (cadr body))
+			(bind_result body)))))
 
 (define caller_bound_count_distinct_stage? (lambda (stage)
 	(and (group_stage? stage)
@@ -1264,15 +1300,34 @@ preparing nested stages; no free caller SQL column may enter an inner program. *
 							(list "__value" mapped_value)
 							(list (quote lambda) (list (quote __value)) (quote __value))
 							reduce_expr neutral_expr nil)))
-					(if (and (nil? property_cover) (empty_list? nested_stages) (empty_list? range_candidates))
-						probe_expr
-						(cons (quote !begin)
-							(merge (list
-								(if (nil? property_cover) '() (list (invariant_property_cover_binding all_stages property_cover)))
-								(map range_candidates group_range_recmap_binding)
-								(scalar_probe_stage_prepare_exprs nested_stages nested_stages)
-								(lower_stage_materialize_all nested_stages)
-								(list probe_expr)))))))))))
+					(define without_preparation (and (nil? property_cover) (empty_list? nested_stages) (empty_list? range_candidates)))
+					(define preparation (if without_preparation
+						'()
+						(merge (list
+							(if (nil? property_cover) '() (list (invariant_property_cover_binding all_stages property_cover)))
+							(map range_candidates group_range_recmap_binding)
+							(scalar_probe_stage_prepare_exprs nested_stages nested_stages)
+							(lower_stage_materialize_all nested_stages)))))
+					(define with_preparation (lambda (result)
+						(if without_preparation result
+							(cons (quote !begin) (merge (list preparation (list result)))))))
+					(define direct_result (with_preparation probe_expr))
+					(if (expression_equal? contribution_mode 'point-cached-pair)
+						(begin
+							(define shared_result (if (and (nil? property_cover) (empty_list? range_candidates))
+								(build_scalar_group_projection_value prepared_input stage mapped_value reduce_expr neutral_expr
+									(list (quote __scalar_projection_direct)) planning_session)
+								nil))
+							(if (nil? shared_result) (list direct_result nil)
+								(list (with_preparation
+									(list (quote !begin)
+										/* Both public callbacks execute this one prepared lexical body.
+										The dispatch operand is local operator data, never admission. */
+										(list (quote define) (quote __scalar_projection_direct)
+											(list (quote lambda) '() probe_expr))
+										(list (quote if) (quote __scalar_projection_shared)
+											shared_result (list (quote __scalar_projection_direct))))) true)))
+						direct_result)))))))
 
 /* Query-input scalar probes can occur in many projected fields after their
 logical stages have merged. Emit the physical probe recipe once per block and
@@ -4012,6 +4067,9 @@ capability decision here, independently of the logical stage classification. */
 			(not (reduce lookup_cols (lambda (missing col)
 				(or missing (nil? col))) false))
 			(equal? (count lookup_keys) (count lookup_cols))
+			(not (reduce (zip keys lookup_keys) (lambda (padded pair)
+				(or padded (not (nil? (scalar_probe_pad_key_contract
+					sources default_alias src (car pair) (cadr pair)))))) false))
 			(not (reduce lookup_keys (lambda (dependent key)
 				(or dependent (expr_refs_alias? default_alias (source_alias src) key))) false)))
 			(list lookup_cols
@@ -7756,20 +7814,24 @@ initialization and eviction ownership. Dimensions describe keys, never owners. *
 producer may publish its already computed scalar after paying the extra storage
 cost. Building additional state (snapshot contributions) waits for a later call. */
 (define group_cache_execute (lambda (cache threshold tx direct cached retain)
-	(if (tx_requires_query_local_cache tx) (direct)
-		(if (or (not (nil? (table (group_cache_schema cache) false (group_cache_relation cache) false tx)))
-			(group_cache_work_paid? tx (group_cache_relation cache) threshold))
-			(!begin
-				(define result (cached))
-				(group_cache_candidate_delete tx (group_cache_relation cache))
-				result)
-			(!begin
-				(define started (nanotime))
-				(define result (direct))
-				(group_cache_candidate_accumulate (group_cache_relation cache) (- (nanotime) started) nil)
-				(if (and (not (nil? retain)) (group_cache_work_paid? tx (group_cache_relation cache) threshold))
-					(if (retain result) (group_cache_candidate_delete tx (group_cache_relation cache)) false) false)
-				result)))))
+	(!begin
+		(define producers (group_cache_producer_pair direct))
+		(define actual_direct (if (nil? producers) direct (car producers)))
+		(define actual_cold (if (nil? producers) direct (cadr producers)))
+		(if (tx_requires_query_local_cache tx) (actual_direct)
+			(if (or (not (nil? (table (group_cache_schema cache) false (group_cache_relation cache) false tx)))
+				(group_cache_work_paid? tx (group_cache_relation cache) threshold))
+				(!begin
+					(define result (cached))
+					(group_cache_candidate_delete tx (group_cache_relation cache))
+					result)
+				(!begin
+					(define started (nanotime))
+					(define result (actual_cold))
+					(group_cache_candidate_accumulate (group_cache_relation cache) (- (nanotime) started) nil)
+					(if (and (not (nil? retain)) (group_cache_work_paid? tx (group_cache_relation cache) threshold))
+						(if (retain result) (group_cache_candidate_delete tx (group_cache_relation cache)) false) false)
+					result))))))
 
 (define group_cache_schema (lambda (cache) (nth cache 0)))
 (define group_cache_relation (lambda (cache) (nth cache 1)))
@@ -9527,8 +9589,8 @@ invent a group; global aggregates retain the existing seed-empty contract. */
 Keep the logical LEFT JOIN intact until this physical alternative is selected:
 its missing-row value is NULL, and the original aggregate descriptors retain
 SUM/AVG empty and NULL semantics. */
-(define scalar_group_projection_spec (lambda (input keys ags)
-	(if (not (and (query_block? input) (equal? keys '(1)) (> (count ags) 1)
+(define scalar_group_projection_join_spec (lambda (input ags)
+	(if (not (and (query_block? input) (> (count ags) 1)
 		(empty_list? (qb_stages input)) (empty_list? (qb_order input))
 		(nil? (qb_limit input)) (nil? (qb_offset input))
 		(equal? (count (qb_sources input)) 2)
@@ -9546,7 +9608,7 @@ SUM/AVG empty and NULL semantics. */
 					(list (direct_column_name_for_alias lookup left) (direct_column_name_for_alias driver right))
 					_ nil))))
 			(define columns (merge_unique (map ags (lambda (ag) (extract_columns_for_alias lookup (car ag))))))
-			(if (not (and (source_is_base_table? driver) (source_is_base_table? lookup)
+			(if (not (and (source_is_native_table? driver) (source_is_native_table? lookup)
 				(not (equal? (source_relation driver) (source_relation lookup)))
 				(source_outer? lookup) (not (nil? stage))
 				(equal? (car tree) (quote join-node)) (equal? (cadr tree) (quote left-outer))
@@ -9562,6 +9624,139 @@ SUM/AVG empty and NULL semantics. */
 				(not (expr_contains_session_dependency? (gs_facts stage))))) nil
 				(list driver lookup key_pairs columns (nth tree 2)))))))
 
+(define scalar_group_projection_value_spec (lambda (input stage)
+	(if (not (and (scalar_probe_input_closed? stage)
+		(query_block? input) (empty_list? (qb_group input))
+		(nil? (qb_having input)) (empty_list? (qb_order input))
+		(nil? (qb_limit input)) (nil? (qb_offset input)))) nil
+		(begin
+			(define spec (scalar_group_projection_join_spec input (gs_aggregates stage)))
+			(if (nil? spec) nil (begin
+				(define lookup_stage (stage_for_group_cache_source (query_block_stage_lookup input) (cadr spec)))
+				(if (and (physical_helper_relation? (source_relation (cadr spec)))
+					(not (runtime_rows_source? (car spec))) (not (runtime_rows_source? (cadr spec)))
+					(not (nil? lookup_stage)) (stage_result_reusable? lookup_stage)
+					(source_is_native_table? (gs_input lookup_stage))
+					(not (runtime_rows_source? (gs_input lookup_stage)))
+					(reduce (zip (gs_keys lookup_stage) (nth spec 2)) (lambda (ok entry)
+						(and ok (begin
+							(define inner (gs_input lookup_stage))
+							(define inner_column (direct_column_name_for_alias inner (car entry)))
+							(define driver_column (cadr (cadr entry)))
+							(if (nil? inner_column) false (begin
+								(define driver_info (sql_source_column_info (qb_sources input) (car spec)
+									(list 'get_column (source_alias (car spec)) false driver_column false)
+									(source_alias (car spec)) driver_column false))
+								(define inner_info (sql_source_column_info (list inner) inner (car entry)
+									(source_alias inner) inner_column false))
+								(and (sql_numeric_type? (sql_info_type driver_info))
+									(expression_equal? (sql_info_datatype driver_info) (sql_info_datatype inner_info)))))))) true)
+					(not (qassoc_get (gs_facts lookup_stage) 'caller_bound_aggregate_domain false))
+					(scalar_probe_input_closed? lookup_stage)
+					(empty_list? (query_expr_session_reads (scalar_probe_executable_exprs lookup_stage)))
+					(expression_equal? (map (gs_domain lookup_stage) (lambda (coordinate)
+						(direct_column_name_for_alias (car spec) coordinate))) (map (nth spec 2) cadr)))
+					spec nil)))))))
+
+(define build_scalar_group_projection_choice (lambda (input spec ags direct_plan result_plan planning_session preserve_value declined_plan)
+	(if (nil? spec) declined_plan (begin
+		(define driver (car spec))
+		(define columns (map (nth spec 3) (lambda (col) (scalar_group_projection_name spec col))))
+		(define name (concat "scalar_projection:" (stable_structural_hash columns true)))
+		(define matching_rows (planner_row_count_after_selectivity driver (qb_sources input)
+			(source_alias driver) (qb_where input) nil planning_session))
+		(if (or (not (number? matching_rows))
+			(not (scalar_group_projection_wins? (table (source_schema driver) false (source_storage_relation driver) false nil)
+				matching_rows (count columns) (count ags)))) declined_plan
+			(begin
+				(define projected_input (make_query_block (qb_schema input) (list driver) '()
+					(qb_where input) '() nil '() nil nil '() '()
+					(qassoc_set (qb_facts input) (quote join_plan) (nth spec 4))))
+				(define rewritten_ags (map ags (lambda (ag) (scalar_group_projection_rewrite spec ag))))
+				(define projected_plan (cons (quote !begin) (merge (list
+					(list (list (physical_query_session_symbol) "get_or_compute_scoped"
+						(list (quote tx_query) (physical_query_tx_symbol)) name (physical_query_tx_symbol)
+						(list (quote lambda) (list (physical_query_tx_symbol))
+							(cons (quote !begin) (merge (list
+								(map (nth spec 3) (lambda (col) (scalar_group_projection_column spec col)))
+								(list true)))))))
+					(list (result_plan projected_input rewritten_ags))))))
+				(define driver_table (source_table_expr driver))
+				(define costs (scalar_group_projection_costs (table (source_schema driver) false (source_storage_relation driver) false nil)
+					matching_rows (count columns) (count ags)))
+				(define ready_expr (list (quote scalar_group_projection_ready?)
+					(source_table_expr driver) (quoted_runtime_list columns)))
+				(define cold_plan (if preserve_value (list (quote !begin)
+					(list (quote define) (quote __scalar_projection_started) (list (quote nanotime)))
+					(list (quote define) (quote __scalar_projection_value) direct_plan)
+					(list (quote group_cache_candidate_accumulate) name
+						(list (quote -) (list (quote nanotime)) (quote __scalar_projection_started)) nil)
+					(quote __scalar_projection_value))
+					(list (quote !begin)
+						(list (quote define) (quote __scalar_projection_started) (list (quote nanotime)))
+						direct_plan
+						(list (quote group_cache_candidate_accumulate) name
+							(list (quote -) (list (quote nanotime)) (quote __scalar_projection_started)) nil))))
+				(define ready (scalar_group_projection_ready?
+					(table (source_schema driver) false (source_storage_relation driver) false nil) columns))
+				(planner_record_physical_decision (list (list "decision_id" name)
+					(list "decision" "scalar_group_projection") (list "chosen" (if (and ready (planner_cost_better? (cadr costs) (car costs))) "projected_columns" "direct_join"))
+					(list "selection" "runtime_cost") (list "inputs" (list (list "matching_rows" matching_rows)
+						(list "build_ns" (nth costs 2)) (list "cache_ready" ready)))
+					(list "alternatives" (list
+						(list (list "plan" "direct_join") (list "cost" (planner_cost_explain (car costs))))
+						(list (list "plan" "projected_columns") (list "cost" (planner_cost_explain
+							(if ready (cadr costs)
+								(planner_cost_add (cadr costs)
+									(planner_cost 0 0 0 0 0 (nth costs 2) 0 0 matching_rows 0.5)
+									matching_rows 0.5)))))))) planning_session)
+				(list (quote if)
+					(list (quote and)
+						(list (quote scalar_group_projection_wins?) driver_table matching_rows (count columns) (count ags))
+						(list (quote or) ready_expr
+							(list (quote group_cache_work_paid?) (physical_query_tx_symbol) name
+								(list (quote *) (list (quote scan_estimate) driver_table) (count columns) planner_membership_direct_probe_row_ns))))
+					projected_plan cold_plan)))))))
+
+(define build_scalar_group_projection_value (lambda (input stage value_expr reduce_expr neutral_expr direct_plan planning_session)
+	(begin
+		(define spec (scalar_group_projection_value_spec input stage))
+		(build_scalar_group_projection_choice input spec
+			(gs_aggregates stage) direct_plan
+			(lambda (projected_input _aggregates)
+				(lower_query_block_as_dataset_reduce projected_input
+					(list "__value" (scalar_group_projection_rewrite spec value_expr))
+					(list (quote lambda) (list (quote __value)) (quote __value))
+					reduce_expr neutral_expr nil)) planning_session true nil))))
+
+(define group_cache_value_admitted (lambda (cache payload point_values tx sources producer)
+	(!begin
+		(define coordinates (point_values))
+		(define hit (group_cache_read_cell cache coordinates payload tx))
+		(if (not (nil? hit)) (car hit)
+			(!begin
+				(define value (producer))
+				(group_cache_retain_value cache payload coordinates tx (sources) value)
+				value)))))
+
+(define group_cache_producer_pair (lambda (producer)
+	(if (list? producer)
+		(if (and (equal? (count producer) 3)
+			(expression_equal? (car producer) "group-cache-producers-v1")
+			(procedure? (cadr producer)) (procedure? (nth producer 2)))
+			(list (cadr producer) (nth producer 2))
+			(error "invalid group cache producer record"))
+		nil)))
+
+(define make_group_cache_producers (lambda (direct shared)
+	(begin
+		(define producer (list "group-cache-producers-v1" direct shared))
+		(group_cache_producer_pair producer)
+		producer)))
+
+(define scalar_group_projection_spec (lambda (input keys ags)
+	(if (equal? keys '(1)) (scalar_group_projection_join_spec input ags) nil)))
+
 (define scalar_group_projection_name (lambda (spec col)
 	(concat ".scalar:" (stable_structural_hash
 		(list (source_schema (car spec)) (source_storage_relation (car spec))
@@ -9569,7 +9764,8 @@ SUM/AVG empty and NULL semantics. */
 
 (define scalar_group_projection_column (lambda (spec col)
 	(begin
-		(define input_cols (map (nth spec 2) cadr))
+		(define input_cols (map (nth spec 2) (lambda (pair)
+			(resolve_physical_column_name (car spec) (cadr pair) false))))
 		(define lookup_cols (map (nth spec 2) car))
 		(define params (map input_cols symbol))
 		(define remote_params (map lookup_cols (lambda (key) (symbol (concat "__lookup_" key)))))
@@ -9579,7 +9775,7 @@ SUM/AVG empty and NULL semantics. */
 			(scalar_group_projection_name spec col) "any" (quoted_runtime_list '())
 			(quoted_runtime_list '("temp" true "runtime_only" true)) (quoted_runtime_list input_cols)
 			(list (quote lambda) params
-				(compile_scan_plan (quote scan) nil (source_table_expr (cadr spec))
+				(compile_scan_plan (quote scan) nil (source_native_table_expr (cadr spec) nil)
 					(quoted_runtime_list lookup_cols) (list (quote lambda) remote_params condition)
 					(quoted_runtime_list (list col))
 					(list (quote lambda) (list (quote _acc) (quote value)) (quote value))
@@ -9621,67 +9817,16 @@ canonical projection, using the existing cache-admission accounting. */
 		(planner_cost_better? (cadr costs) (car costs)))))
 
 (define build_scalar_group_projection_plan (lambda (input grouptbl keys key_names ags aggregate_cols direct_plan planning_session)
-	(begin
-		(define spec (scalar_group_projection_spec input keys ags))
-		(if (nil? spec) direct_plan
+	(build_scalar_group_projection_choice input (scalar_group_projection_spec input keys ags) ags direct_plan
+		(lambda (projected_input rewritten_ags)
 			(begin
-				(define driver (car spec))
-				(define columns (map (nth spec 3) (lambda (col) (scalar_group_projection_name spec col))))
-				(define name (concat "scalar_projection:" (stable_structural_hash columns true)))
-				(define matching_rows (planner_row_count_after_selectivity driver (qb_sources input)
-					(source_alias driver) (qb_where input) nil planning_session))
-				(if (or (not (number? matching_rows))
-					(not (scalar_group_projection_wins? (table (source_schema driver) false (source_storage_relation driver) false nil)
-						matching_rows (count columns) (count ags)))) direct_plan
-					(begin
-						(define projected_input (make_query_block (qb_schema input) (list driver) '()
-							(qb_where input) '() nil '() nil nil '() '()
-							(qassoc_set (qb_facts input) (quote join_plan) (nth spec 4))))
-						(define rewritten_ags (map ags (lambda (ag) (scalar_group_projection_rewrite spec ag))))
-						(define aggregate_values (map rewritten_ags (lambda (ag)
-							(aggregate_finalize_expr ag (build_query_ungrouped_aggregate_state_plan projected_input ag)))))
-						(define projected_plan (cons (quote !begin) (merge (list
-							(list (list (physical_query_session_symbol) "get_or_compute_scoped"
-								(list (quote tx_query) (physical_query_tx_symbol)) name (physical_query_tx_symbol)
-								(list (quote lambda) (list (physical_query_tx_symbol))
-									(cons (quote !begin) (merge (list
-										(map (nth spec 3) (lambda (col) (scalar_group_projection_column spec col)))
-										(list true)))))))
-							(list (list (quote insert) (list (quote table) (qb_schema input) false grouptbl false (quote tx))
-								(quoted_runtime_list (merge (list key_names aggregate_cols)))
-								(list (quote list) (cons (quote list) (cons 1 aggregate_values)))
-								(group_upsert_collision_cols aggregate_cols false)
-								(group_upsert_collision_lambda aggregate_cols false) true nil (physical_query_tx_symbol)))))))
-						(define driver_table (source_table_expr driver))
-						(define costs (scalar_group_projection_costs (table (source_schema driver) false (source_storage_relation driver) false nil)
-							matching_rows (count columns) (count ags)))
-						(define ready_expr (list (quote scalar_group_projection_ready?)
-							(source_table_expr driver) (quoted_runtime_list columns)))
-						(define cold_plan (list (quote !begin)
-							(list (quote define) (quote __scalar_projection_started) (list (quote nanotime)))
-							direct_plan
-							(list (quote group_cache_candidate_accumulate) name
-								(list (quote -) (list (quote nanotime)) (quote __scalar_projection_started)) nil)))
-						(define ready (scalar_group_projection_ready?
-							(table (source_schema driver) false (source_storage_relation driver) false nil) columns))
-						(planner_record_physical_decision (list (list "decision_id" name)
-							(list "decision" "scalar_group_projection") (list "chosen" (if (and ready (planner_cost_better? (cadr costs) (car costs))) "projected_columns" "direct_join"))
-							(list "selection" "runtime_cost") (list "inputs" (list (list "matching_rows" matching_rows)
-								(list "build_ns" (nth costs 2)) (list "cache_ready" ready)))
-							(list "alternatives" (list
-								(list (list "plan" "direct_join") (list "cost" (planner_cost_explain (car costs))))
-								(list (list "plan" "projected_columns") (list "cost" (planner_cost_explain
-									(if ready (cadr costs)
-										(planner_cost_add (cadr costs)
-											(planner_cost 0 0 0 0 0 (nth costs 2) 0 0 matching_rows 0.5)
-											matching_rows 0.5)))))))) planning_session)
-						(list (quote if)
-							(list (quote and)
-								(list (quote scalar_group_projection_wins?) driver_table matching_rows (count columns) (count ags))
-								(list (quote or) ready_expr
-									(list (quote group_cache_work_paid?) (physical_query_tx_symbol) name
-										(list (quote *) (list (quote scan_estimate) driver_table) (count columns) planner_membership_direct_probe_row_ns))))
-							projected_plan cold_plan))))))))
+				(define aggregate_values (map rewritten_ags (lambda (ag)
+					(aggregate_finalize_expr ag (build_query_ungrouped_aggregate_state_plan projected_input ag)))))
+				(list (quote insert) (list (quote table) (qb_schema input) false grouptbl false (quote tx))
+					(quoted_runtime_list (merge (list key_names aggregate_cols)))
+					(list (quote list) (cons (quote list) (cons 1 aggregate_values)))
+					(group_upsert_collision_cols aggregate_cols false)
+					(group_upsert_collision_lambda aggregate_cols false) true nil (physical_query_tx_symbol)))) planning_session false direct_plan)))
 
 (define build_query_group_aggregates_insert_plan (lambda (input grouptbl keys key_names ags aggregate_cols planning_session)
 	(begin
@@ -11089,24 +11234,28 @@ that memo, while source writes refresh it. No validity token reaches Scheme. */
 
 (define group_cache_value (lambda (cache payload point_values tx sources producer)
 	(with_cache_sources tx (sources)
-		(lambda () (!begin
-			(define coordinates (point_values))
-			(define hit (group_cache_read_cell cache coordinates payload tx))
-			(if (not (nil? hit)) (car hit)
-				(!begin
-					(define value (producer))
-					(group_cache_retain_value cache payload coordinates tx (sources) value)
-					value)))) producer)))
+		(lambda () (group_cache_value_admitted cache payload point_values tx sources producer)) producer)))
 
 /* Admission and publication share source read locks. A transaction-local view
 uses the direct producer and never seeds a shared cell. */
 (define group_cache_point (lambda (cache payload threshold point_values tx sources producer)
-	(with_cache_sources tx (sources)
-		(lambda () (!begin
-			(define coordinates (point_values))
-			(group_cache_execute cache threshold tx producer
-				(lambda () (group_cache_value cache payload point_values tx sources producer))
-				(lambda (value) (group_cache_retain_value cache payload coordinates tx (sources) value))))) producer)))
+	(!begin
+		(define producers (group_cache_producer_pair producer))
+		(if (nil? producers)
+			(with_cache_sources tx (sources)
+				(lambda () (!begin
+					(define coordinates (point_values))
+					(group_cache_execute cache threshold tx producer
+						(lambda () (group_cache_value cache payload point_values tx sources producer))
+						(lambda (value) (group_cache_retain_value cache payload coordinates tx (sources) value))))) producer)
+			(!begin
+				(define admitted_producer (make_group_cache_producers (car producers) (cadr producers)))
+				(with_cache_sources tx (sources)
+					(lambda () (!begin
+						(define coordinates (point_values))
+						(group_cache_execute cache threshold tx admitted_producer
+							(lambda () (group_cache_value_admitted cache payload point_values tx sources (cadr producers)))
+							(lambda (value) (group_cache_retain_value cache payload coordinates tx (sources) value))))) (car producers)))))))
 
 /* Snapshot payloads are ordinary aggregate columns of a group-cache cell.
 A base is addressed by a logical coordinate in the same relation. Neither a
