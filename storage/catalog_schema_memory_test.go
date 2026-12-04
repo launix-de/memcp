@@ -488,18 +488,25 @@ func TestSchemaCreateMemoryMixedRenameAndDynamicPreimage(t *testing.T) {
 	tx := statementAdmissionTransaction(false)
 	defer rollbackStatementAdmissionTransaction(tx)
 	created := schemaMemoryCreate(t, tx, public.schema, "created", scm.NewString("value"))
+	storageName, identity := created.Name, created.RuntimeIdentity
 	point := tx.CreateSavepoint()
 	if !RenameTable(created, "renamed", false, created.RuntimeIdentity, tx) {
 		t.Fatal("actual original-T rename was refused")
 	}
 	schemaMemoryAssertFullReference(t, tx)
-	if public.schema.tables.Get("renamed") != created || public.schema.tables.Get("created") != nil {
-		t.Fatal("rename did not publish its real namespace state")
+	if public.schema.GetTableForTx("renamed", false, tx) != created || public.schema.GetTableForTx("created", false, tx) != nil {
+		t.Fatal("rename did not publish its logical original-transaction namespace")
+	}
+	// Display names belong to the catalog view; the native storage address and
+	// generation remain the same through rename and its savepoint rewind.
+	if created.Name != storageName || created.RuntimeIdentity != identity || public.schema.tables.Get(storageName) != created || public.schema.tables.Get("renamed") != nil {
+		t.Fatal("display rename changed its native storage address or generation")
 	}
 	tx.RollbackToSavepoint(point)
 	schemaMemoryAssertFullReference(t, tx)
-	if public.schema.tables.Get("created") != created || public.schema.tables.Get("renamed") != nil {
-		t.Fatal("rename rewind did not restore its exact predecessor")
+	if public.schema.GetTableForTx("created", false, tx) != created || public.schema.GetTableForTx("renamed", false, tx) != nil ||
+		created.Name != storageName || created.RuntimeIdentity != identity || public.schema.tables.Get(storageName) != created {
+		t.Fatal("rename rewind did not restore its logical predecessor and native identity")
 	}
 	var previous *column
 	for _, c := range public.Columns {
@@ -525,7 +532,7 @@ func TestSchemaCreateMemoryMixedRenameAndDynamicPreimage(t *testing.T) {
 		t.Fatalf("dynamic retired metadata was frozen: before %d, got %d", before, got)
 	}
 	tx.Rollback()
-	if public.schema.tables.Get("created") != nil || public.schema.metadataMemoryBytes.Load() != baseline {
+	if public.schema.tables.Get(storageName) != nil || public.schema.metadataMemoryBytes.Load() != baseline {
 		t.Fatal("mixed original rollback did not drain its created/retained graph")
 	}
 }
