@@ -9,6 +9,8 @@ metadata:
   isolated: true
 
 cleanup:
+  - sql: "ROLLBACK"
+    session_id: "drop-original-probe-owner"
   - sql: "DROP TABLE IF EXISTS trigger_fk_final_child"
   - sql: "DROP TABLE IF EXISTS trigger_fk_final_parent"
   - action: "Clean up test tables"
@@ -17,6 +19,7 @@ cleanup:
     sql: "DROP TABLE IF EXISTS trigger_log"
   - action: "Clean up auto increment trigger table"
     sql: "DROP TABLE IF EXISTS trigger_auto_bi"
+  - sql: "DROP TABLE IF EXISTS drop_original_probe"
 
 setup:
   - sql: "DROP TABLE IF EXISTS trigger_fk_final_child"
@@ -2282,3 +2285,94 @@ test_cases:
     cleanup:
       - sql: DROP TABLE IF EXISTS trigger_noop_input
       - sql: DROP TABLE IF EXISTS trigger_noop_audit
+
+  - name: DROP TRIGGER begin actual original transaction
+    sql: START ACID TRANSACTION
+    session_id: drop-original-probe-owner
+    expect:
+      rows: 0
+    setup:
+    - sql: ROLLBACK
+      session_id: drop-original-probe-owner
+    - sql: DROP TABLE IF EXISTS drop_original_probe
+    - sql: CREATE TABLE drop_original_probe (id INT PRIMARY KEY,val INT) ENGINE=safe
+    - sql: CREATE TRIGGER drop_original_program BEFORE INSERT ON drop_original_probe FOR EACH ROW SET NEW.val=999
+  - name: DROP TRIGGER capture original savepoint
+    sql: SAVEPOINT before_drop
+    session_id: drop-original-probe-owner
+    expect:
+      rows: 0
+  - name: DROP TRIGGER drop existing trigger in original transaction
+    sql: DROP TRIGGER drop_original_program
+    session_id: drop-original-probe-owner
+    expect:
+      affected_rows: 0
+  - name: DROP TRIGGER restore original trigger savepoint
+    sql: ROLLBACK TO SAVEPOINT before_drop
+    session_id: drop-original-probe-owner
+    expect:
+      rows: 0
+  - name: DROP TRIGGER insert after rollback must execute restored trigger
+    sql: INSERT INTO drop_original_probe VALUES (1,1)
+    session_id: drop-original-probe-owner
+    expect:
+      affected_rows: 1
+  - name: DROP TRIGGER original transaction observes the restored trigger data
+    sql: SELECT id,val FROM drop_original_probe ORDER BY id
+    session_id: drop-original-probe-owner
+    expect:
+      rows: 1
+      data:
+      - id: 1
+        val: 999
+  - name: DROP TRIGGER rollback original transaction
+    sql: ROLLBACK
+    session_id: drop-original-probe-owner
+    expect:
+      rows: 0
+  - name: DROP TRIGGER independent observer sees complete rollback
+    sql: SELECT id,val FROM drop_original_probe ORDER BY id
+    session_id: drop-original-probe-observer
+    expect:
+      rows: 0
+      data: []
+  - name: DROP TRIGGER missing-name failure starts in a separate original transaction
+    sql: START ACID TRANSACTION
+    session_id: drop-original-probe-owner
+    expect:
+      rows: 0
+  - name: DROP TRIGGER failure retains actual prior row work until rollback
+    sql: INSERT INTO drop_original_probe VALUES (2,2)
+    session_id: drop-original-probe-owner
+    expect:
+      affected_rows: 1
+  - name: DROP TRIGGER missing user name fails in the original owner
+    sql: DROP TRIGGER drop_original_missing
+    session_id: drop-original-probe-owner
+    expect:
+      error: true
+      contains:
+      - trigger drop_original_missing does not exist
+  - name: DROP TRIGGER error retains the existing original transaction failure policy
+    sql: SELECT id,val FROM drop_original_probe ORDER BY id
+    session_id: drop-original-probe-owner
+    expect:
+      error: true
+      contains:
+      - transaction is aborted; ROLLBACK required
+  - name: DROP TRIGGER original failed transaction rolls back normally
+    sql: ROLLBACK
+    session_id: drop-original-probe-owner
+    expect:
+      rows: 0
+  - name: DROP TRIGGER failed transaction leaves no prior row work visible
+    sql: SELECT id,val FROM drop_original_probe ORDER BY id
+    session_id: drop-original-probe-observer
+    expect:
+      rows: 0
+      data: []
+  - name: DROP TRIGGER IF EXISTS accepts an absent user name
+    sql: DROP TRIGGER IF EXISTS drop_original_missing
+    session_id: drop-original-probe-owner
+    expect:
+      affected_rows: 0

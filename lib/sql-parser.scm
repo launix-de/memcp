@@ -2546,7 +2546,7 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html */
 		))
 		/* DROP TRIGGER syntax */
 		(parser '((atom "DROP" true) (atom "TRIGGER" true) (define if_exists (? (atom "IF" true) (atom "EXISTS" true))) (define name sql_identifier))
-			'((quote !begin) '((quote droptrigger) schema name (if if_exists true false)) 0))
+			'((quote !begin) '((quote droptrigger) schema name (if if_exists true false) (quote tx)) 0))
 
 		/* USE database - change current schema */
 		(parser '((atom "USE" true) (define db sql_identifier)) (list (quote session) "schema" db))
