@@ -457,8 +457,8 @@ test_cases:
             (define request (newsession))
             (request "v1" (car input)) (request "payload" (cadr input))
             (sql_execute_formula request nil
-              (cached_parse cache (list parser) "memcp-tests"
-                "SELECT id FROM ps_test WHERE name LIKE ?" nil "root" request true)
+              (cached_parse cache "sql" (list parser) "memcp-tests"
+                "SELECT id FROM ps_test WHERE name LIKE ?" nil "root" request true nil)
               (lambda (_row) nil) (lambda (_fields) nil))))))
         (if (equal? (count (compiles)) 2) results
           (error "fresh request sessions caused unnecessary variant compilation")))
@@ -693,40 +693,58 @@ test_cases:
   - name: "Transaction binding preserves complete native call shapes and quoted data"
     scm: |
       (begin
+        ; Frontend producers supply native operands and their original context.
+        ; The request visitor preserves those calls; it does not invent a Tx.
+        (define compiled_trigger (close_procedure (lambda (OLD NEW session tx) true)))
+        (define trigger_body (list (quote quote)
+          (list (quote deferred_trigger) compiled_trigger)))
         (define calls (list
-          (list (quote droptable) "memcp-tests" "items" false)
-          (list (quote renametable) "memcp-tests" "items" "renamed")
-          (list (quote altercolumn) (quote handle) "value" "type" "INT")
-          (list (quote altertable) "memcp-tests" "items" "memory")
-          (list (quote createkey) (quote handle) "key" (list (quote quote) (list "value")) true)
-          (list (quote dropkey) (quote handle) "key")
-          (list (quote createforeignkey) "fk" "memcp-tests" "child" (list (quote quote) (list "id")) "parent" (list (quote quote) (list "id")) (list (quote quote) (list)))
-          (list (quote dropforeignkey) (quote handle) "fk")
-          (list (quote dropcolumn) (quote handle) "value")
-          (list (quote createtrigger) "memcp-tests" "trigger" "items" "after_insert" "scheme" "body" (list (quote quote) (list)))
-          (list (quote droptrigger) "memcp-tests" "trigger" false)
-          (list (quote table) "memcp-tests" false "items" false)
-          (list (quote table) "memcp-tests" false "items" false (quote original_tx))
-          (list (quote droptable) "memcp-tests" "items" false (quote original_tx))
-          (list (quote quote) (list (quote droptable) "memcp-tests" "items" false))))
-        (define expected (list
           (list (quote droptable) "memcp-tests" "items" false (quote tx))
-          (list (quote renametable) "memcp-tests" "items" "renamed" (quote tx))
+          (list (quote renametable) (quote handle) "renamed" false
+            (list (quote show) (quote handle) "identity" (quote tx)) (quote tx))
           (list (quote altercolumn) (quote handle) "value" "type" "INT" (quote tx))
-          (list (quote altertable) "memcp-tests" "items" "memory" (quote tx))
-          (list (quote createkey) (quote handle) "key" (list (quote quote) (list "value")) true (quote tx))
+          (list (quote altertable) (quote handle) "engine" "memory" (quote tx))
+          (list (quote createkey) (quote handle) "key" true (list (quote quote) (list "value")) (quote tx))
           (list (quote dropkey) (quote handle) "key" (quote tx))
-          (list (quote createforeignkey) "fk" "memcp-tests" "child" (list (quote quote) (list "id")) "parent" (list (quote quote) (list "id")) (list (quote quote) (list)) (quote tx))
+          (list (quote createforeignkey) (quote child) "fk" (list (quote quote) (list "id"))
+            (quote parent) (list (quote quote) (list "id")) "restrict" "restrict" (quote tx))
           (list (quote dropforeignkey) (quote handle) "fk" (quote tx))
           (list (quote dropcolumn) (quote handle) "value" (quote tx))
-          (list (quote createtrigger) "memcp-tests" "trigger" "items" "after_insert" "scheme" "body" (list (quote quote) (list)) (quote tx))
+          (list (quote createtrigger) (quote handle) "trigger" "after_insert" "SELECT 1" "sql"
+            trigger_body true nil (quote tx))
           (list (quote droptrigger) "memcp-tests" "trigger" false (quote tx))
           (list (quote table) "memcp-tests" false "items" false (quote tx))
           (list (quote table) "memcp-tests" false "items" false (quote original_tx))
           (list (quote droptable) "memcp-tests" "items" false (quote original_tx))
           (list (quote quote) (list (quote droptable) "memcp-tests" "items" false))))
+        (define expected (list
+          (list (quote droptable) "memcp-tests" "items" false (quote tx))
+          (list (quote renametable) (quote handle) "renamed" false
+            (list (quote show) (quote handle) "identity" (quote tx)) (quote tx))
+          (list (quote altercolumn) (quote handle) "value" "type" "INT" (quote tx))
+          (list (quote altertable) (quote handle) "engine" "memory" (quote tx))
+          (list (quote createkey) (quote handle) "key" true (list (quote quote) (list "value")) (quote tx))
+          (list (quote dropkey) (quote handle) "key" (quote tx))
+          (list (quote createforeignkey) (quote child) "fk" (list (quote quote) (list "id"))
+            (quote parent) (list (quote quote) (list "id")) "restrict" "restrict" (quote tx))
+          (list (quote dropforeignkey) (quote handle) "fk" (quote tx))
+          (list (quote dropcolumn) (quote handle) "value" (quote tx))
+          (list (quote createtrigger) (quote handle) "trigger" "after_insert" "SELECT 1" "sql"
+            trigger_body true nil (quote tx))
+          (list (quote droptrigger) "memcp-tests" "trigger" false (quote tx))
+          (list (quote table) "memcp-tests" false "items" false (quote tx))
+          (list (quote table) "memcp-tests" false "items" false (quote original_tx))
+          (list (quote droptable) "memcp-tests" "items" false (quote original_tx))
+          (list (quote quote) (list (quote droptable) "memcp-tests" "items" false))))
+        (define request_call (list (quote altertable) (quote handle) "auto_increment"
+          (list connection_id) (quote tx)))
+        (define request_expected (list (quote altertable) (quote handle) "auto_increment"
+          (list (quote tx_connection_id) (quote tx)) (quote tx)))
+        (define quoted_request (list (quote quote) (list connection_id)))
         (and
           (equal? (map calls sql_queryplan_bind_tx_calls) expected)
+          (equal? (sql_queryplan_bind_tx_calls request_call) request_expected)
+          (equal? (sql_queryplan_bind_tx_calls quoted_request) quoted_request)
           (equal? (sql_queryplan_prepare_search (cons (quote begin) calls))
             (list (quote !begin) (cons (quote begin) expected)))))
     expect:
@@ -1056,7 +1074,8 @@ test_cases:
             (list (list context "session") "probe")))
           (list (quote quote) (list (quote session) "probe"))
           (list connection_id)))
-        (define compiled (sql_queryplan_compile_formula nil source))
+        (define compiled (sql_queryplan_compile_formula nil
+          (sql_queryplan_bind_execution_session source)))
         (define first (newsession)) (first "probe" 7)
         (define second (newsession)) (second "probe" 9)
         (list (compiled first nil nil nil) (compiled second nil nil nil)))
