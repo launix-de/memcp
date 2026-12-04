@@ -506,10 +506,19 @@ merged collation remains in the info slot for other compiler consumers. */
 					(define formula (sql_info_formula info))
 					(and (not (sql_column_ref? formula)) (or (not (empty_list? (sql_column_refs formula)))
 						(not (empty_list? (query_expr_alias_set "" formula '()))))))))
-				(sql_info (if (or (computed? left_info) (computed? right_info))
-					(list sql_compare (sql_info_formula left_info) (sql_info_formula right_info)
-						(collate (if (nil? collation) "bin" (car collation)) false) (string head))
-					plain) "BOOLEAN" collation))
+				/* SQL character equality owns an explicit String/NULL conversion.
+				The fixed mapper, not a declared native carrier type, supplies the
+				comparison domain for the existing collated seek and full residual.
+				Identity, ordered, unknown and mixed-type comparisons stay separate. */
+				(define padded (if (equal? head (quote equal??))
+					(sql_pad_space_equality_contract left_info right_info) nil))
+				(sql_info (if (not (nil? padded))
+					(sql_pad_space_equality_formula padded
+						(sql_info_formula left_info) (sql_info_formula right_info))
+					(if (or (computed? left_info) (computed? right_info))
+						(list sql_compare (sql_info_formula left_info) (sql_info_formula right_info)
+							(collate (if (nil? collation) "bin" (car collation)) false) (string head))
+						plain)) "BOOLEAN" collation))
 			(sql_info plain "BOOLEAN" nil)))))
 
 /* IF / searched CASE lowers to (if cond1 val1 cond2 val2 ... else). Only the
@@ -591,6 +600,22 @@ Query scalars instead erase in their actual alias/join/no-source lowerer. */
 	(if (sql_typed_operation_present? emitted)
 		(error "typed scalar operation survived final scalar emission") emitted))))
 
+
+/* Explicit SQL COLLATE equality supplies an operand contract, not evidence
+about its native representation. The existing shared PAD owner alone admits
+character conversion. All other domains keep the original collated call owner,
+including its SQL_VARIANT refusal, NULLs and heterogeneous native semantics. */
+(define sql_collation_comparison_compiler (lambda (collation negate) (lambda (infos)
+	(begin
+		(define left (car infos))
+		(define right (cadr infos))
+		(define collated_left (sql_info (sql_info_formula left) (sql_info_datatype left) (list collation 0)))
+		(if (nil? (sql_pad_space_equality_contract collated_left right))
+			(sql_call_info (if negate (quote notequal_collate) (quote equal_collate))
+				(list left right (sql_info collation "VARCHAR" nil)))
+			(begin
+				(define comparison (sql_comparison_info (quote equal??) collated_left right))
+				(if negate (sql_call_info (quote sql_not) (list comparison)) comparison)))))))
 
 /* CAST owns its declared SQL target and consumes the operand triple. Its
 conversion is emitted as plain code; the target descriptor stays at compile time. */

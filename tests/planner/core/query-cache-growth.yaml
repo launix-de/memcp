@@ -28,7 +28,7 @@ test_cases:
       (begin
         (define queries (list "SELECT id FROM cg_rows WHERE id IN (1)" "SELECT id FROM cg_rows WHERE id IN(1, 2,3)" "SELECT id FROM cg_rows WHERE id in (4,3,2,1)"))
         (map queries (lambda (query)
-          (match (parameterize_sql_select_literals query) '(normalized bindings shape_hash)
+          (match (parameterize_sql_select_literals query) '(normalized bindings shape_hash literal_contracts)
             (if (and (equal? normalized "SELECT id FROM cg_rows WHERE id IN (?*)")
               (equal? (count bindings) 1) (list? (car bindings)) (equal? shape_hash (fnv_hash normalized)))
               true (error (concat "not an array template: " normalized " / " bindings))))))
@@ -38,7 +38,7 @@ test_cases:
       - ok
   - name: Array and scalar parameters retain left-to-right binding order
     scm: |-
-      (match (parameterize_sql_select_literals "SELECT id FROM cg_rows WHERE id > 0 AND id IN (1,2,3) AND label NOT IN ('x','y') LIMIT 4") '(normalized bindings shape_hash)
+      (match (parameterize_sql_select_literals "SELECT id FROM cg_rows WHERE id > 0 AND id IN (1,2,3) AND label NOT IN ('x','y') LIMIT 4") '(normalized bindings shape_hash literal_contracts)
         (if (and (equal? normalized "SELECT id FROM cg_rows WHERE id > ? AND id IN (?*) AND label NOT IN (?*) LIMIT ?")
           (equal? bindings (list 0 (list 1 2 3) (list "x" "y") 4)))
           "ok" (error (concat normalized " / " bindings))))
@@ -47,7 +47,7 @@ test_cases:
       - ok
   - name: IN literal decoding preserves NULL booleans hex decimals and escaped strings
     scm: |-
-      (match (parameterize_sql_select_literals "SELECT id FROM cg_rows WHERE id IN (NULL,TRUE,FALSE,0x4142,-2,.5,1e-2,'it''s','a,b)','line\\n')") '(normalized bindings shape_hash)
+      (match (parameterize_sql_select_literals "SELECT id FROM cg_rows WHERE id IN (NULL,TRUE,FALSE,0x4142,-2,.5,1e-2,'it''s','a,b)','line\\n')") '(normalized bindings shape_hash literal_contracts)
         (if (and (equal? normalized "SELECT id FROM cg_rows WHERE id IN (?*)")
           (equal? bindings (list (list nil true false "AB" -2 0.5 (sql_number "1e-2") "it's" "a,b)" "line\n"))))
           "ok" (error (concat normalized " / " bindings))))
@@ -58,7 +58,7 @@ test_cases:
     scm: |-
       (begin
         (map (list "1+2,4" "1,2+3" "1,2*3" "1,2 /* separator */ + 3" "1,2,3+4" "1,- -2" "1,2/3" "1,2-3" "1,2%3" "1,ABS(-2)" "1,COALESCE(NULL,2)" "1,id+2" "1,@x" "1,(2+3)" "1,CASE WHEN id=1 THEN 2 ELSE 3 END" "1,CAST(2 AS DECIMAL(10,2))" "1,'a' COLLATE utf8mb4_general_ci" "SELECT id FROM cg_rows" "1,?" "1,2," "1,,2" "1,2 +" "1,0x123" "1,12abc" "1,+2" "1,--2" "(1,2),(3,4)") (lambda (rhs)
-          (match (parameterize_sql_select_literals (concat "SELECT id FROM cg_rows WHERE id IN (" rhs ")")) '(normalized bindings shape_hash)
+          (match (parameterize_sql_select_literals (concat "SELECT id FROM cg_rows WHERE id IN (" rhs ")")) '(normalized bindings shape_hash literal_contracts)
             (if (or (regexp_test normalized "IN \\(\\?\\*\\)")
               (reduce bindings (lambda (found value) (or found (list? value))) false))
               (error (concat "expression swallowed: " rhs " -> " normalized)) true))))
@@ -68,7 +68,7 @@ test_cases:
       - ok
   - name: Arithmetic operators remain present after scalar parameter extraction
     scm: |-
-      (match (parameterize_sql_select_literals "SELECT id FROM cg_rows WHERE id IN (1+2, 8/2, id-1, ABS(-4)) AND id IN (3,4)") '(normalized bindings shape_hash)
+      (match (parameterize_sql_select_literals "SELECT id FROM cg_rows WHERE id IN (1+2, 8/2, id-1, ABS(-4)) AND id IN (3,4)") '(normalized bindings shape_hash literal_contracts)
         (if (and (equal? normalized "SELECT id FROM cg_rows WHERE id IN (?+?, ?/?, id-?, ABS(?)) AND id IN (?*)")
           (equal? bindings (list 1 2 8 2 1 -4 (list 3 4))))
           "ok" (error (concat normalized " / " bindings))))
@@ -77,7 +77,7 @@ test_cases:
       - ok
   - name: Quoted IN text and comments never become array parameters
     scm: |-
-      (match (parameterize_sql_select_literals "SELECT `IN(1,2)` FROM cg_rows /* IN(3,4) */ WHERE label = 'IN(5,6)' AND id IN (1, /* 9+9 */ 2)") '(normalized bindings shape_hash)
+      (match (parameterize_sql_select_literals "SELECT `IN(1,2)` FROM cg_rows /* IN(3,4) */ WHERE label = 'IN(5,6)' AND id IN (1, /* 9+9 */ 2)") '(normalized bindings shape_hash literal_contracts)
         (if (and (equal? normalized "SELECT `IN(1,2)` FROM cg_rows /* IN(3,4) */ WHERE label = ? AND id IN (?*)")
           (equal? bindings (list "IN(5,6)" (list 1 2))))
           "ok" (error (concat normalized " / " bindings))))
@@ -406,8 +406,8 @@ test_cases:
       data: ["ok"]
 
   - name: "Literal parameterization preserves conditions and bounds"
-    scm: |
-      (match (parameterize_sql_select_literals "SELECT id FROM items WHERE id >= 12 AND label = 'open' ORDER BY id LIMIT 5 OFFSET 2") '(normalized bindings shape_hash)
+    scm: |-
+      (match (parameterize_sql_select_literals "SELECT id FROM items WHERE id >= 12 AND label = 'open' ORDER BY id LIMIT 5 OFFSET 2") '(normalized bindings shape_hash literal_contracts)
         (if (and (equal? normalized "SELECT id FROM items WHERE id >= ? AND label = ? ORDER BY id LIMIT ? OFFSET ?")
           (equal? bindings (list 12 "open" 5 2)) (equal? shape_hash (fnv_hash normalized)))
           "ok" (error (concat "parameterization mismatch: " normalized " / " bindings))))
@@ -417,55 +417,58 @@ test_cases:
     warmup: 3
     timing_samples: 7
     threshold_ms: 100
-    scm: |
+    scm: |-
       (reduce (produceN 100) (lambda (_ idx)
         (match (parameterize_sql_select_literals
           "SELECT id FROM items WHERE id >= 12 AND label = 'open' ORDER BY id LIMIT 5 OFFSET 2")
-          '(normalized bindings shape_hash)
-          (if (and
-            (equal? normalized "SELECT id FROM items WHERE id >= ? AND label = ? ORDER BY id LIMIT ? OFFSET ?")
-            (equal? bindings (list 12 "open" 5 2))
-            (equal? shape_hash (fnv_hash normalized)))
-            "ok" (error "parameterization batch changed the query")))) nil)
+          (cons normalized (cons bindings shape_tail))
+          (begin
+            (if (<= (count shape_tail) 2) true (error "invalid literal shape tuple"))
+            (define shape_hash (if (empty_list? shape_tail) (fnv_hash normalized) (car shape_tail)))
+            (if (and
+              (equal? normalized "SELECT id FROM items WHERE id >= ? AND label = ? ORDER BY id LIMIT ? OFFSET ?")
+              (equal? bindings (list 12 "open" 5 2))
+              (equal? shape_hash (fnv_hash normalized)))
+              "ok" (error "parameterization batch changed the query"))))) nil)
     expect:
       data: ["ok"]
   - name: "Literal parameterization preserves comments and identifiers"
-    scm: |
-      (match (parameterize_sql_select_literals "SELECT `value2` FROM `items7` /* 99 ? */ WHERE note = 'line\\nvalue' -- 42\nLIMIT 3") '(normalized bindings shape_hash)
+    scm: |-
+      (match (parameterize_sql_select_literals "SELECT `value2` FROM `items7` /* 99 ? */ WHERE note = 'line\\nvalue' -- 42\nLIMIT 3") '(normalized bindings shape_hash literal_contracts)
         (if (and (equal? normalized "SELECT `value2` FROM `items7` /* 99 ? */ WHERE note = ? -- 42\nLIMIT ?")
           (equal? bindings (list "line\nvalue" 3)) (equal? shape_hash (fnv_hash normalized)))
           "ok" (error (concat "parameterization mismatch: " normalized " / " bindings))))
     expect:
       data: ["ok"]
   - name: "Literal parameterization preserves ordinal and cast width"
-    scm: |
-      (match (parameterize_sql_select_literals "SELECT CAST(score AS DECIMAL(10,2)) AS 'amount' FROM items WHERE score > 4 ORDER BY 1 LIMIT 6") '(normalized bindings shape_hash)
+    scm: |-
+      (match (parameterize_sql_select_literals "SELECT CAST(score AS DECIMAL(10,2)) AS 'amount' FROM items WHERE score > 4 ORDER BY 1 LIMIT 6") '(normalized bindings shape_hash literal_contracts)
         (if (and (equal? normalized "SELECT CAST(score AS DECIMAL(10,2)) AS 'amount' FROM items WHERE score > ? ORDER BY 1 LIMIT ?")
           (equal? bindings (list 4 6)) (equal? shape_hash (fnv_hash normalized)))
           "ok" (error (concat "parameterization mismatch: " normalized " / " bindings))))
     expect:
       data: ["ok"]
   - name: "Literal parameterization preserves escaped string"
-    scm: |
-      (match (parameterize_sql_select_literals "SELECT id FROM items WHERE note = 'it\\'s\\\\ok'") '(normalized bindings shape_hash)
+    scm: |-
+      (match (parameterize_sql_select_literals "SELECT id FROM items WHERE note = 'it\\'s\\\\ok'") '(normalized bindings shape_hash literal_contracts)
         (if (and (equal? normalized "SELECT id FROM items WHERE note = ?")
           (equal? bindings (list "it's\\ok")) (equal? shape_hash (fnv_hash normalized)))
           "ok" (error (concat "parameterization mismatch: " normalized " / " bindings))))
     expect:
       data: ["ok"]
   - name: "Literal parameterization preserves projection and negative literal"
-    scm: |
-      (match (parameterize_sql_select_literals "SELECT 1, 'fixed' AS label, score - 2 AS adjusted FROM items WHERE score >= -4") '(normalized bindings shape_hash)
+    scm: |-
+      (match (parameterize_sql_select_literals "SELECT 1, 'fixed' AS label, score - 2 AS adjusted FROM items WHERE score >= -4") '(normalized bindings shape_hash literal_contracts)
         (if (and (equal? normalized "SELECT 1, 'fixed' AS label, score - 2 AS adjusted FROM items WHERE score >= ?")
           (equal? bindings (list -4)) (equal? shape_hash (fnv_hash normalized)))
           "ok" (error (concat "parameterization mismatch: " normalized " / " bindings))))
     expect:
       data: ["ok"]
   - name: "Unsafe or incomplete literal shapes retain exact cache keys"
-    scm: |
+    scm: |-
       (begin
         (map (list "SELECT id FROM items WHERE id = ?" "SELECT id FROM items WHERE created_at >= DATE '2026-01-01'" "SELECT category, COUNT(*) FROM items WHERE state = 'open' GROUP BY category" "SELECT COUNT(*) FROM items WHERE state = 'open'" "SELECT DISTINCT state FROM items WHERE score >= 2" "SELECT id FROM items WHERE id = 1 UNION SELECT id FROM items WHERE id = 2" "EXPLAIN COMPILE SELECT id FROM items WHERE id = 1" "SELECT id FROM items WHERE label = 'unterminated" "SELECT id FROM items WHERE id = 1 /* unterminated") (lambda (query)
-          (match (parameterize_sql_select_literals query) '(normalized bindings shape_hash)
+          (match (parameterize_sql_select_literals query) '(normalized bindings shape_hash literal_contracts)
             (if (and (equal? normalized query) (equal? bindings '()) (equal? shape_hash (fnv_hash query)))
               true (error (concat "unsafe parameterization: " query))))))
         "ok")
@@ -476,16 +479,16 @@ test_cases:
     # SET score = 2 WHERE id = 1" used to belong in the "stays exact" list
     # above (DML was never parameterized at all) -- it now folds its SET and
     # WHERE literals exactly like a SELECT's projection/WHERE literals do.
-    scm: |
-      (match (parameterize_sql_select_literals "UPDATE items SET score = 2 WHERE id = 1") '(normalized bindings shape_hash)
+    scm: |-
+      (match (parameterize_sql_select_literals "UPDATE items SET score = 2 WHERE id = 1") '(normalized bindings shape_hash literal_contracts)
         (if (and (equal? normalized "UPDATE items SET score = ? WHERE id = ?")
           (equal? bindings (list 2 1)) (equal? shape_hash (fnv_hash normalized)))
           "ok" (error (concat "parameterization mismatch: " normalized " / " bindings))))
     expect:
       data: ["ok"]
   - name: "Constant projection row folds to shared placeholders"
-    scm: |
-      (match (parameterize_sql_select_literals "SELECT h.i FROM (SELECT 0 AS i, 1704067200 AS s, 1789037871 AS e UNION SELECT 1 AS i, 1672531200 AS s, 1704067199 AS e) h") '(normalized bindings shape_hash)
+    scm: |-
+      (match (parameterize_sql_select_literals "SELECT h.i FROM (SELECT 0 AS i, 1704067200 AS s, 1789037871 AS e UNION SELECT 1 AS i, 1672531200 AS s, 1704067199 AS e) h") '(normalized bindings shape_hash literal_contracts)
         (if (and (equal? normalized "SELECT h.i FROM (SELECT ? AS i, ? AS s, ? AS e UNION SELECT ? AS i, ? AS s, ? AS e) h")
           (equal? bindings (list 0 1704067200 1789037871 1 1672531200 1704067199))
           (equal? shape_hash (fnv_hash normalized)))
@@ -515,10 +518,10 @@ test_cases:
     expect:
       data: ["ok"]
   - name: "Incomplete hex literals retain exact cache keys"
-    scm: |
+    scm: |-
       (begin
         (map (list "SELECT id FROM items WHERE id = 0x3" "SELECT id FROM items WHERE id = 0xZZ" "SELECT id FROM items WHERE id = -0x32") (lambda (query)
-          (match (parameterize_sql_select_literals query) '(normalized bindings shape_hash)
+          (match (parameterize_sql_select_literals query) '(normalized bindings shape_hash literal_contracts)
             (if (and (equal? normalized query) (equal? bindings '()) (equal? shape_hash (fnv_hash query)))
               true (error (concat "invalid hex was parameterized: " query))))))
         "ok")
@@ -564,15 +567,15 @@ test_cases:
     expect:
       data: ["ok"]
   - name: "Mixed projection keeps a lone carrier literal exact"
-    scm: |
+    scm: |-
       (begin
         (map (list
           "SELECT d.id, 1 AS _count FROM items d WHERE d.label LIKE '%x%'"
           "SELECT 1 AS marker, id FROM items WHERE id = 3"
           "SELECT count(*), 5 AS n FROM items") (lambda (query)
-          (match (parameterize_sql_select_literals query) '(normalized bindings shape_hash)
-            (if (match normalized (regex "(?s)^SELECT (?:count\\(\\*\\)|d\\.id, 1 AS _count|1 AS marker, id)" _) true false)
-              true (error (concat "carrier literal was folded: " normalized))))))
+            (match (parameterize_sql_select_literals query) '(normalized bindings shape_hash literal_contracts)
+              (if (match normalized (regex "(?s)^SELECT (?:count\\(\\*\\)|d\\.id, 1 AS _count|1 AS marker, id)" _) true false)
+                true (error (concat "carrier literal was folded: " normalized))))))
         "ok")
     expect:
       data: ["ok"]

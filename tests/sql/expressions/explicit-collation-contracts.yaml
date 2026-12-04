@@ -1,0 +1,368 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Explicit SQL COLLATE comparisons consume shared declared character contracts and preserve unknown
+    native domains
+setup:
+- sql: DROP TABLE IF EXISTS cc_values
+- sql: DROP TABLE IF EXISTS cc_binary
+- sql: CREATE TABLE cc_values(id INT PRIMARY KEY,v TEXT COLLATE utf8mb4_general_ci) ENGINE=memory
+- scm: |
+    (insert (table "memcp-tests" false "cc_values" false nil) (list "id" "v")
+      (list (list 1 "a ") (list 2 "A") (list 3 "B") (list 4 nil)
+        (list 5 "K") (list 6 "K") (list 7 "k") (list 8 "xİ") (list 9 "xi")
+        (list 10 "") (list 11 "  ") (list 12 3) (list 13 "03")
+        (list 14 true) (list 15 "true") (list 16 "A ")))
+- sql: CREATE TABLE cc_binary(id INT PRIMARY KEY,v VARBINARY(8)) ENGINE=memory
+- sql: INSERT INTO cc_binary VALUES(1,'A '),(2,'A'),(3,NULL)
+test_cases:
+- name: Explicit binary = maps declared text carriers and keeps only K
+  sql: SELECT id FROM cc_values WHERE v COLLATE utf8mb4_bin = 'K' ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - id: 5
+- name: Explicit binary == maps declared text carriers and keeps only K
+  sql: SELECT id FROM cc_values WHERE v COLLATE utf8mb4_bin == 'K' ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - id: 5
+- name: Explicit binary <> uses NULL preserving complement after character conversion
+  sql: SELECT id FROM cc_values WHERE v COLLATE utf8mb4_bin <> 'K' ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 14
+    data:
+    - id: 1
+    - id: 2
+    - id: 3
+    - id: 6
+    - id: 7
+    - id: 8
+    - id: 9
+    - id: 10
+    - id: 11
+    - id: 12
+    - id: 13
+    - id: 14
+    - id: 15
+    - id: 16
+- name: Explicit binary != uses NULL preserving complement after character conversion
+  sql: SELECT id FROM cc_values WHERE v COLLATE utf8mb4_bin != 'K' ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 14
+    data:
+    - id: 1
+    - id: 2
+    - id: 3
+    - id: 6
+    - id: 7
+    - id: 8
+    - id: 9
+    - id: 10
+    - id: 11
+    - id: 12
+    - id: 13
+    - id: 14
+    - id: 15
+    - id: 16
+- name: Explicit CI equality reuses declared PAD and folded character keys
+  sql: SELECT id FROM cc_values WHERE v COLLATE utf8mb4_general_ci='A' ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 3
+    data:
+    - id: 1
+    - id: 2
+    - id: 16
+- name: Explicit CI inequality retains every unmatched nonNULL carrier
+  sql: SELECT id FROM cc_values WHERE v COLLATE utf8mb4_general_ci!='A' ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 12
+    data:
+    - id: 3
+    - id: 5
+    - id: 6
+    - id: 7
+    - id: 8
+    - id: 9
+    - id: 10
+    - id: 11
+    - id: 12
+    - id: 13
+    - id: 14
+    - id: 15
+- name: Explicit character comparison retains numeric carrier conversion
+  sql: SELECT id FROM cc_values WHERE v COLLATE utf8mb4_bin='3' ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - id: 12
+- name: Explicit character comparison retains Boolean carrier conversion
+  sql: SELECT id FROM cc_values WHERE v COLLATE utf8mb4_bin='true' ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 2
+    data:
+    - id: 14
+    - id: 15
+- name: Explicit comparison NULL projection keeps full equality and inequality UNKNOWN values
+  sql: SELECT id,v COLLATE utf8mb4_bin=NULL AS eq,v COLLATE utf8mb4_bin<>NULL AS ne FROM cc_values WHERE id
+    IN(4,5,14) ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 3
+    data:
+    - id: 4
+      eq: null
+      ne: null
+    - id: 5
+      eq: null
+      ne: null
+    - id: 14
+      eq: null
+      ne: null
+- name: Explicit comparison with a NULL source retains its caller row
+  sql: SELECT id,v COLLATE utf8mb4_general_ci='A' AS eq,v COLLATE utf8mb4_general_ci!='A' AS ne FROM cc_values
+    WHERE id=4
+  critical: true
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - id: 4
+      eq: null
+      ne: null
+- name: Binary SQL datatype stays outside PAD admission
+  sql: SELECT id FROM cc_binary WHERE v COLLATE utf8mb4_bin='A' ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - id: 2
+- name: NO PAD collation retains the original byte-space distinction
+  sql: SELECT id FROM cc_binary WHERE v COLLATE utf8mb4_0900_bin='A' ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - id: 2
+- name: Existing explicit LIKE and ESCAPE spelling remains intact
+  sql: SELECT 'A_B' COLLATE utf8mb4_bin LIKE 'A!_B' ESCAPE '!' AS matched
+  critical: true
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - matched: true
+- name: Existing explicit comparison composes with CASE CAST and AND
+  sql: SELECT CAST(1.25 AS DECIMAL(8,2)) AS amount,CASE WHEN 'A' COLLATE utf8mb4_bin='A' AND 1=1 THEN 'A' ELSE
+    'unexpected' END AS label
+  critical: true
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - amount: 1.25
+      label: A
+- name: Nonadmitted any / utf8mb4_bin preserves the complete native equality and inequality values
+  scm: |
+    (begin
+      (define infos (list (sql_info true "any" (list "utf8mb4_general_ci" 2))
+        (sql_info "K" "VARCHAR" (list "utf8mb4_general_ci" 4))))
+      (map (list false true) (lambda (negate)
+        (eval (sql_info_formula ((sql_collation_comparison_compiler "utf8mb4_bin" negate) infos))))))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - true
+    - false
+- name: Nonadmitted VARCHAR / utf8mb4_bin preserves the complete native equality and inequality values
+  scm: |
+    (begin
+      (define infos (list (sql_info "A" "VARCHAR" (list "utf8mb4_general_ci" 2))
+        (sql_info 3 "BIGINT" (list "utf8mb4_general_ci" 4))))
+      (map (list false true) (lambda (negate)
+        (eval (sql_info_formula ((sql_collation_comparison_compiler "utf8mb4_bin" negate) infos))))))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - false
+    - true
+- name: Nonadmitted VARBINARY / utf8mb4_bin preserves the complete native equality and inequality values
+  scm: |
+    (begin
+      (define infos (list (sql_info "A " "VARBINARY" (list "utf8mb4_general_ci" 2))
+        (sql_info "A" "VARCHAR" (list "utf8mb4_general_ci" 4))))
+      (map (list false true) (lambda (negate)
+        (eval (sql_info_formula ((sql_collation_comparison_compiler "utf8mb4_bin" negate) infos))))))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - false
+    - true
+- name: Nonadmitted VARCHAR / utf8mb4_0900_bin preserves the complete native equality and inequality values
+  scm: |
+    (begin
+      (define infos (list (sql_info true "VARCHAR" (list "utf8mb4_general_ci" 2))
+        (sql_info "K" "VARCHAR" (list "utf8mb4_general_ci" 4))))
+      (map (list false true) (lambda (negate)
+        (eval (sql_info_formula ((sql_collation_comparison_compiler "utf8mb4_0900_bin" negate) infos))))))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - true
+    - false
+- name: Nonadmitted VARCHAR / unregistered_ci preserves the complete native equality and inequality values
+  scm: |
+    (begin
+      (define infos (list (sql_info "A " "VARCHAR" (list "utf8mb4_general_ci" 2))
+        (sql_info "a" "VARCHAR" (list "utf8mb4_general_ci" 4))))
+      (map (list false true) (lambda (negate)
+        (eval (sql_info_formula ((sql_collation_comparison_compiler "unregistered_ci" negate) infos))))))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - false
+    - true
+- name: Admitted equality evaluates each character callback exactly once
+  scm: |
+    (begin
+      (define calls (newsession)) (calls "left" 0) (calls "right" 0)
+      (define left (lambda () (begin (calls "left" (+ (calls "left") 1)) "K ")))
+      (define right (lambda () (begin (calls "right" (+ (calls "right") 1)) "K")))
+      (define comparison ((sql_collation_comparison_compiler "utf8mb4_bin" false)
+        (list (sql_info (list left) (list "VARCHAR" (list 8)) (list "utf8mb4_general_ci" 2))
+          (sql_info (list right) "VARCHAR" (list "utf8mb4_general_ci" 4)))))
+      (define value (eval (sql_info_formula comparison)))
+      (list value (calls "left") (calls "right") (sql_info_datatype comparison)))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - true
+    - 1
+    - 1
+    - BOOLEAN
+- name: Admitted equality evaluates each NULL callback exactly once
+  scm: |
+    (begin
+      (define calls (newsession)) (calls "left" 0) (calls "right" 0)
+      (define left (lambda () (begin (calls "left" (+ (calls "left") 1)) nil)))
+      (define right (lambda () (begin (calls "right" (+ (calls "right") 1)) "K")))
+      (define comparison ((sql_collation_comparison_compiler "utf8mb4_bin" false)
+        (list (sql_info (list left) (list "VARCHAR" (list 8)) (list "utf8mb4_general_ci" 2))
+          (sql_info (list right) "VARCHAR" (list "utf8mb4_general_ci" 4)))))
+      (define value (eval (sql_info_formula comparison)))
+      (list value (calls "left") (calls "right") (sql_info_datatype comparison)))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - null
+    - 1
+    - 1
+    - BOOLEAN
+- name: Admitted inequality evaluates each character callback exactly once
+  scm: |
+    (begin
+      (define calls (newsession)) (calls "left" 0) (calls "right" 0)
+      (define left (lambda () (begin (calls "left" (+ (calls "left") 1)) "K ")))
+      (define right (lambda () (begin (calls "right" (+ (calls "right") 1)) "K")))
+      (define comparison ((sql_collation_comparison_compiler "utf8mb4_bin" true)
+        (list (sql_info (list left) (list "VARCHAR" (list 8)) (list "utf8mb4_general_ci" 2))
+          (sql_info (list right) "VARCHAR" (list "utf8mb4_general_ci" 4)))))
+      (define value (eval (sql_info_formula comparison)))
+      (list value (calls "left") (calls "right") (sql_info_datatype comparison)))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - false
+    - 1
+    - 1
+    - BOOLEAN
+- name: Admitted inequality evaluates each NULL callback exactly once
+  scm: |
+    (begin
+      (define calls (newsession)) (calls "left" 0) (calls "right" 0)
+      (define left (lambda () (begin (calls "left" (+ (calls "left") 1)) nil)))
+      (define right (lambda () (begin (calls "right" (+ (calls "right") 1)) "K")))
+      (define comparison ((sql_collation_comparison_compiler "utf8mb4_bin" true)
+        (list (sql_info (list left) (list "VARCHAR" (list 8)) (list "utf8mb4_general_ci" 2))
+          (sql_info (list right) "VARCHAR" (list "utf8mb4_general_ci" 4)))))
+      (define value (eval (sql_info_formula comparison)))
+      (list value (calls "left") (calls "right") (sql_info_datatype comparison)))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - null
+    - 1
+    - 1
+    - BOOLEAN
+- name: Equal coercibility explicit collation ambiguity remains a compile-time error
+  scm: |
+    ((sql_collation_comparison_compiler "utf8mb4_bin" false)
+      (list (sql_info "A" "VARCHAR" (list "utf8mb4_general_ci" 4))
+        (sql_info "A" "VARCHAR" (list "utf8mb4_general_ci" 0))))
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: Illegal mix of explicit collations
+- name: Nonadmitted SQL_VARIANT retains the existing shared call-owner refusal
+  scm: |
+    ((sql_collation_comparison_compiler "utf8mb4_bin" false)
+      (list (sql_info nil "SQL_VARIANT" nil) (sql_info "A" "VARCHAR" nil)))
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: SQL_VARIANT operation is not implemented
+- name: Real unknown prepared operand retains original explicit binary behavior
+  scm: |
+    (begin
+      (define request (newsession)) (define cache (newcachemap))
+      (map (list "A" "a" nil) (lambda (value) (begin
+        (request "v1" value)
+        (define answer (newsession)) (answer "rows" (list))
+        (sql_execute_formula request nil
+          (cached_parse cache "sql" (list parse_sql) "memcp-tests"
+            "SELECT id FROM cc_binary WHERE v COLLATE utf8mb4_bin=? ORDER BY id" nil "root" request false nil)
+          (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true))
+        (answer "rows")))))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - - - id
+        - 2
+    - []
+    - []
+cleanup:
+- sql: DROP TABLE IF EXISTS cc_values
+- sql: DROP TABLE IF EXISTS cc_binary

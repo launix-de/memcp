@@ -41,13 +41,15 @@ setup:
             (define i (+ 1 (* j 4)))
             (list (+ i 8001) (+ i 1) (+ i 12) 5 "T")))))
         (rebuild (table "memcp-tests" false "ds_conversion_history" false nil)) true)
-  - scm: |
+  - scm: |-
       (globalvars "__test_group_cache_cells" (lambda (query binding)
         (begin
           (define request (newsession))
           (request (car binding) (cadr binding))
           (define shape (sql_parameterize_select_literals query true))
           (mapIndex (cadr shape) (lambda (i value) (request (concat "v" (+ i 1)) value)))
+          (request "__memcp_sql_literal_parameters" (if (equal? (count shape) 4)
+            (list (car shape) (nth shape 3)) nil))
           (define plan (with_session request (lambda () (parse_sql "memcp-tests" (car shape) nil request nil))))
           (define collect (lambda (node)
             (match node

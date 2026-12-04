@@ -601,7 +601,18 @@ formulas retain the direct callable path; guarded formulas reuse the existing
 variant dispatcher and recompilation. Other parser envelopes are unchanged. */
 (define sql_invoke_parse_fn (lambda (parse_fn schema parse_query policy planning_session tx)
 	(if (list? parse_fn)
-		((car parse_fn) schema parse_query policy planning_session tx)
+		(begin
+			(define options (if (> (count parse_fn) 1) (cadr parse_fn) '()))
+			(define profile (options "literal_parameters"))
+			/* This lexical view owns ONLY immutable parse input. Every native scoped
+			resource protocol and collector access is forwarded to the same planning
+			session. A spoofed/stale source-session profile is never inherited. */
+			(define parse_session (if (nil? planning_session) nil
+				(lambda args (match args
+					(cons "__memcp_sql_literal_parameters" tail)
+					(if (empty_list? tail) profile (error "SQL literal parameters are immutable compile input"))
+					_ (apply planning_session args)))))
+			((car parse_fn) schema parse_query policy parse_session tx))
 		(parse_fn schema parse_query policy))))
 
 /* Query plans are closed procedures rather than code evaluated in whichever
@@ -1072,8 +1083,10 @@ existing access collector. Entries retain the unresolved immutable producer. */
 		((cadr policy_spec) source_session tx)
 		policy_spec)))
 
-(define sql_queryplan_cache_key (lambda (username schema query shape_hash)
-	(concat username ":" schema ":" shape_hash)))
+(define sql_queryplan_cache_key (lambda (username schema query shape_hash literal_contracts)
+	(concat username ":" schema ":" shape_hash
+		(if (nil? literal_contracts) ""
+			(concat ":sql-literal-contracts:" (json_encode literal_contracts))))))
 
 (define cached_parse (lambda (queryplan_cache cache_domain parse_fn schema query policy username session parameterize_literals tx)
 	(begin
@@ -1095,17 +1108,17 @@ existing access collector. Entries retain the unresolved immutable producer. */
 			(regex "^\\s*EXPLAIN\\b" _) true
 			_ false))
 		(define cached_shape (if (and parameterize_literals (not explain_query)) (sql_literal_shape_cache query) nil))
-		(define parameterized (if cached_shape cached_shape
+		(define parameterized (if cached_shape (sql_parameterized_shape_result cached_shape)
 			(begin
-				(define exact_shape (list query '() (fnv_hash query)))
+				(define exact_shape (list query '() (fnv_hash query) nil))
 				/* An exact-only statement already occupies its query-cache entry.
 				Reuse that lexical decision without retaining a second cache entry or
 				repeating SQL tokenization. Normal policy and plan guards still run. */
 				(if (or explain_query (not parameterize_literals)
-					(queryplan_cache (sql_queryplan_cache_key cache_principal schema query (nth exact_shape 2))))
+					(queryplan_cache (sql_queryplan_cache_key cache_principal schema query (nth exact_shape 2) nil)))
 					exact_shape (sql_parameterize_select_literals query true)))))
-		(match parameterized '(parse_query bindings shape_hash) (begin
-			(define cache_key (sql_queryplan_cache_key cache_principal schema parse_query shape_hash))
+		(match parameterized '(parse_query bindings shape_hash literal_contracts) (begin
+			(define cache_key (sql_queryplan_cache_key cache_principal schema parse_query shape_hash literal_contracts))
 			(define compile_diagnostic (and explain_query (match (toUpper parse_query)
 				(regex "^\\s*EXPLAIN\\s+COMPILE\\b" _) true
 				_ false)))
@@ -1128,6 +1141,13 @@ existing access collector. Entries retain the unresolved immutable producer. */
 				compiled procedures. Their dispatchers still evaluate every guard. */
 				(if (list? cached_entry) (cadr cached_entry) cached_entry)
 				(begin
+					/* Keep the actual builtin parser procedure as car. Retained miss arms,
+					owned-map migration and generic variants already carry this envelope as
+					immutable data; only executing values/Tx/security come from the request. */
+					(define parse_fn (if (list? parse_fn)
+						(list (car parse_fn) (set_assoc (if (> (count parse_fn) 1) (cadr parse_fn) '())
+							"literal_parameters" (if (nil? literal_contracts) nil (list parse_query literal_contracts))))
+						parse_fn))
 					/* Only SELECT owns read-plan declaration guards. In particular,
 					CREATE TRIGGER must leave inline DML guards inside its callback.
 					Reuse the lexical token pass on this cold miss so leading comments

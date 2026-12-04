@@ -111,11 +111,11 @@ test_cases:
         - {label: "fixed", id: 1}
 
   - name: "Literal LIKE cache normalization"
-    scm: |
+    scm: |-
       (match (sql_parameterize_select_like_strings
         "SELECT id FROM ps_test WHERE name LIKE 'ali%'"
         true)
-        '(normalized bindings)
+        '(normalized bindings shape_hash literal_contracts)
         (if (and
           (equal? normalized "SELECT id FROM ps_test WHERE name LIKE ?")
           (equal? bindings '("ali%")))
@@ -125,11 +125,11 @@ test_cases:
       data: ["ok"]
 
   - name: "Non-LIKE string literal cache key stays exact"
-    scm: |
+    scm: |-
       (match (sql_parameterize_select_like_strings
         "SELECT 'fixed' AS label, id FROM ps_test WHERE name = 'alice'"
         true)
-        '(normalized bindings)
+        '(normalized bindings shape_hash literal_contracts)
         (if (and
           (equal? normalized "SELECT 'fixed' AS label, id FROM ps_test WHERE name = 'alice'")
           (equal? bindings '()))
@@ -139,11 +139,11 @@ test_cases:
       data: ["ok"]
 
   - name: "Already parameterized LIKE cache key stays exact"
-    scm: |
+    scm: |-
       (match (sql_parameterize_select_like_strings
         "SELECT id FROM ps_test WHERE name LIKE ?"
         true)
-        '(normalized bindings)
+        '(normalized bindings shape_hash literal_contracts)
         (if (and
           (equal? normalized "SELECT id FROM ps_test WHERE name LIKE ?")
           (equal? bindings '()))
@@ -153,11 +153,11 @@ test_cases:
       data: ["ok"]
 
   - name: "SELECT literals normalize into runtime bindings"
-    scm: |
+    scm: |-
       (match (sql_parameterize_select_literals
         "SELECT id FROM ps_test WHERE id >= 1 AND name = 'alice' ORDER BY id LIMIT 2 OFFSET 0"
         true)
-        '(normalized bindings shape_hash)
+        '(normalized bindings shape_hash literal_contracts)
         (if (and
           (equal? normalized "SELECT id FROM ps_test WHERE id >= ? AND name = ? ORDER BY id LIMIT ? OFFSET ?")
           (equal? bindings '(1 "alice" 2 0))
@@ -168,11 +168,11 @@ test_cases:
       data: ["ok"]
 
   - name: "Complex LIKE UNION search normalizes only search literals"
-    scm: |
+    scm: |-
       (match (sql_parameterize_select_literals
         "SELECT d.id FROM ps_guard_left d WHERE d.id = 7 OR d.rhs IN (SELECT f.id FROM ps_guard_right f WHERE CAST(f.id AS CHAR) LIKE '%Ca%' UNION SELECT f.id FROM ps_guard_right f WHERE CAST(f.id AS CHAR) LIKE '%Ca%')"
         true)
-        '(normalized bindings shape_hash)
+        '(normalized bindings shape_hash literal_contracts)
         (if (and
           (equal? normalized "SELECT d.id FROM ps_guard_left d WHERE d.id = ? OR d.rhs IN (SELECT f.id FROM ps_guard_right f WHERE CAST(f.id AS CHAR) LIKE ? UNION SELECT f.id FROM ps_guard_right f WHERE CAST(f.id AS CHAR) LIKE ?)")
           (equal? bindings '(7 "%Ca%" "%Ca%"))
@@ -285,11 +285,11 @@ test_cases:
       data: ["ok"]
 
   - name: "Scalar SELECT keeps inner conditions structural"
-    scm: |
+    scm: |-
       (match (sql_parameterize_select_literals
         "SELECT id, (SELECT 7 FROM ps_test inner_row WHERE inner_row.id = 1 OR inner_row.score = 6 LIMIT 1) AS marker FROM ps_test outer_row WHERE outer_row.score >= 8 LIMIT 2 OFFSET 0"
         true)
-        '(normalized bindings shape_hash)
+        '(normalized bindings shape_hash literal_contracts)
         (if (and
           (equal? normalized "SELECT id, (SELECT 7 FROM ps_test inner_row WHERE inner_row.id = 1 OR inner_row.score = 6 LIMIT 1) AS marker FROM ps_test outer_row WHERE outer_row.score >= ? LIMIT ? OFFSET ?")
           (equal? bindings '(8 2 0))
@@ -313,11 +313,11 @@ test_cases:
       rows: 0
 
   - name: "Root aggregate conditions remain structural"
-    scm: |
+    scm: |-
       (match (sql_parameterize_select_literals
         "SELECT COUNT(*) AS cnt FROM ps_test WHERE score >= 8 OR id = 2 HAVING COUNT(*) >= 1"
         true)
-        '(normalized bindings shape_hash)
+        '(normalized bindings shape_hash literal_contracts)
         (if (and
           (equal? normalized "SELECT COUNT(*) AS cnt FROM ps_test WHERE score >= 8 OR id = 2 HAVING COUNT(*) >= 1")
           (equal? bindings '())
@@ -328,11 +328,11 @@ test_cases:
       data: ["ok"]
 
   - name: "Nested aggregate conditions remain structural"
-    scm: |
+    scm: |-
       (match (sql_parameterize_select_literals
         "SELECT id, (SELECT COUNT(*) FROM ps_test inner_row WHERE inner_row.score >= 6) AS matches FROM ps_test outer_row WHERE outer_row.score >= 8 LIMIT 2"
         true)
-        '(normalized bindings shape_hash)
+        '(normalized bindings shape_hash literal_contracts)
         (if (and
           (equal? normalized "SELECT id, (SELECT COUNT(*) FROM ps_test inner_row WHERE inner_row.score >= 6) AS matches FROM ps_test outer_row WHERE outer_row.score >= ? LIMIT ?")
           (equal? bindings '(8 2))
@@ -343,11 +343,11 @@ test_cases:
       data: ["ok"]
 
   - name: "Deep correlated conditions remain structural"
-    scm: |
+    scm: |-
       (match (sql_parameterize_select_literals
         "SELECT wrapped.id FROM (SELECT outer_row.id, EXISTS (SELECT TRUE FROM ps_test inner_row WHERE inner_row.id = outer_row.id AND inner_row.score >= 6 LIMIT 1) AS visible FROM ps_test outer_row) wrapped WHERE wrapped.id = 1 LIMIT 2"
         true)
-        '(normalized bindings shape_hash)
+        '(normalized bindings shape_hash literal_contracts)
         (if (and
           (equal? normalized "SELECT wrapped.id FROM (SELECT outer_row.id, EXISTS (SELECT TRUE FROM ps_test inner_row WHERE inner_row.id = outer_row.id AND inner_row.score >= 6 LIMIT 1) AS visible FROM ps_test outer_row) wrapped WHERE wrapped.id = ? LIMIT ?")
           (equal? bindings '(1 2))
@@ -358,11 +358,11 @@ test_cases:
       data: ["ok"]
 
   - name: "Window rank conditions remain structural"
-    scm: |
+    scm: |-
       (match (sql_parameterize_select_literals
         "SELECT parent_row.id FROM ps_test parent_row LEFT JOIN (SELECT id, ROW_NUMBER() OVER (ORDER BY score DESC) AS rank_no FROM ps_test) ranked ON ranked.id = parent_row.id AND ranked.rank_no = 1 LIMIT 2"
         true)
-        '(normalized bindings shape_hash)
+        '(normalized bindings shape_hash literal_contracts)
         (if (and
           (equal? normalized "SELECT parent_row.id FROM ps_test parent_row LEFT JOIN (SELECT id, ROW_NUMBER() OVER (ORDER BY score DESC) AS rank_no FROM ps_test) ranked ON ranked.id = parent_row.id AND ranked.rank_no = 1 LIMIT 2")
           (equal? bindings '())
@@ -913,7 +913,7 @@ test_cases:
     # reused by both calls below) -- 2 entries total. The COUNT(*) aggregate
     # stays outside the front cache entirely (aggregate scopes are never
     # generalized, DML or SELECT alike), so it does not add a third entry.
-    scm: |
+    scm: |-
       (begin
         (define cache (newcachemap))
         (sql_parameterize_select_literals_cached cache
@@ -926,7 +926,7 @@ test_cases:
           "SELECT id FROM ps_test WHERE id = 1" true))
         (if (and
           (equal? (count (cache)) 2)
-          (equal? (count cached_shape) 3)
+          (equal? (count cached_shape) 4)
           (equal? (nth cached_shape 2) (fnv_hash (car cached_shape))))
           "ok"
           (error (concat "unexpected literal front-cache size: " (count (cache))))))
@@ -959,11 +959,11 @@ test_cases:
     # tracking (renaming a protected case reads as deleting it) even though
     # it's stale now: the DML literal-parameterization extension makes this
     # UPDATE's SET/WHERE literals fold into ? placeholders, same as a SELECT.
-    scm: |
+    scm: |-
       (match (sql_parameterize_select_literals
         "UPDATE ps_test SET score = 5 WHERE id = 1"
         true)
-        '(normalized bindings shape_hash)
+        '(normalized bindings shape_hash literal_contracts)
         (if (and
           (equal? normalized "UPDATE ps_test SET score = ? WHERE id = ?")
           (equal? bindings '(5 1))

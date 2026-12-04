@@ -31,7 +31,7 @@ test_cases:
       (define base_cache (newcachemap))
       (define query "SELECT (SELECT SUM(value) FROM dispatch_profile_marker WHERE id<=?) AS total,(SELECT COUNT(*) FROM dispatch_profile_marker WHERE id<=?) AS n")
       (define parse_query query)
-      (define cache_key (sql_queryplan_cache_key "root" schema parse_query (fnv_hash parse_query)))
+      (define cache_key (sql_queryplan_cache_key "root" schema parse_query (fnv_hash parse_query) nil))
       (define owner_context (list 'physical-dispatch-owner base_cache "sql"))
       (define counters (newsession)) (counters "old_guards" 0) (counters "gate" true)
       (define parameters (lambda (bound) (begin (session "v1" bound) (session "v2" bound))))
@@ -495,7 +495,7 @@ test_cases:
       (define state (newsession)) (state "old_guards" 0) (state "old_preparations" 0) (state "old_program" 0) (state "old_headers" 0) (state "entered" 0) (state "rows" 0) (state "headers" 0)
       (define base_cache (newcachemap)) (define owner_context (list 'physical-dispatch-owner base_cache "sql"))
       (define query "SELECT (SELECT SUM(value) FROM dispatch_profile_marker) AS total,(SELECT COUNT(*) FROM dispatch_profile_marker) AS n")
-      (define key (sql_queryplan_cache_key "root" "memcp-tests" query (fnv_hash query)))
+      (define key (sql_queryplan_cache_key "root" "memcp-tests" query (fnv_hash query) nil))
       (with_query_request session (req "__session_state") (req "__query_seq") "native profile changes during cache lock acquisition" "cursor-stability"
         (lambda (statement) (statement "native profile changes during cache lock acquisition" false (lambda (tx)
           (try (lambda () (begin

@@ -247,11 +247,16 @@ func TestJITReservedPairHasValidPointerBeforeProducer(t *testing.T) {
 
 func TestJITSQLParameterizationSurvivesGC(t *testing.T) {
 	environment := &Env{Vars: make(Vars), Outer: &Globalenv}
-	source, err := os.ReadFile("../lib/sql-parameters.scm")
-	if err != nil {
-		t.Fatal(err)
+	// This fresh test Env has no planner publisher. Stub only registration;
+	// terminal typing itself is loaded unchanged from the real SQL type owner.
+	EvalAllJIT("test-callable-registration", `(define register_queryplan_callables (lambda (values) true))`, environment)
+	for _, module := range []string{"sql-types.scm", "sql-parameters.scm"} {
+		source, err := os.ReadFile("../lib/" + module)
+		if err != nil {
+			t.Fatal(err)
+		}
+		EvalAllJIT(module, string(source), environment)
 	}
-	EvalAllJIT("sql-parameters.scm", string(source), environment)
 	fn := environment.Vars[Symbol("parameterize_sql_select_literals")]
 	if fn.Proc().Compiled == nil {
 		t.Fatal("SQL parameterization did not compile")
@@ -261,13 +266,21 @@ func TestJITSQLParameterizationSurvivesGC(t *testing.T) {
 	defer debug.SetGCPercent(previousGCPercent)
 	runtime.GC()
 	got := Apply(fn, NewString(query))
-	if got.GetTag() != tagSlice || len(got.Slice()) != 3 {
+	if got.GetTag() != tagSlice || len(got.Slice()) != 4 {
 		t.Fatalf("unexpected parameterization result")
 	}
 	items := got.Slice()
 	want := "INSERT INTO test VALUES " + strings.Repeat("(?),", 10000) + "(?)"
 	if items[0].String() != want || len(items[1].Slice()) != 10001 {
 		t.Fatal("parameterization changed SQL shape or literal bindings")
+	}
+	if !items[3].IsSlice() || len(items[3].Slice()) != 10001 {
+		t.Fatal("literal contracts are not aligned with bindings")
+	}
+	for _, contract := range items[3].Slice() {
+		if !contract.IsSlice() || len(contract.Slice()) != 2 || contract.Slice()[0].String() != "BIGINT" || !contract.Slice()[1].IsNil() {
+			t.Fatal("numeric SQL terminal lost its lexical contract")
+		}
 	}
 	runtime.KeepAlive(got)
 	runtime.KeepAlive(query)

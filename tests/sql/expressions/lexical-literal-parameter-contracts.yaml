@@ -1,0 +1,1006 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Original lexical SQL contracts survive automatic placeholders, immutable retained compilation
+    and semantic cache identity
+setup:
+- sql: DROP VIEW IF EXISTS lp_source_view
+- sql: DROP TABLE IF EXISTS lp_child
+- sql: DROP TABLE IF EXISTS lp_num
+- sql: DROP TABLE IF EXISTS lp_chars
+- sql: DROP TABLE IF EXISTS lp_plain
+- sql: DROP TABLE IF EXISTS lp_bin
+- sql: DROP TABLE IF EXISTS lp_binary
+- sql: DROP TABLE IF EXISTS lp_tx
+- sql: DROP TABLE IF EXISTS lp_miss
+- sql: DROP TABLE IF EXISTS lp_bulk
+- sql: CREATE TABLE lp_chars(id INT PRIMARY KEY,v TEXT COLLATE utf8mb4_general_ci) ENGINE=memory
+- scm: |
+    (insert (table "memcp-tests" false "lp_chars" false nil) (list "id" "v")
+      (list (list 1 "a ") (list 2 "A") (list 3 "B") (list 4 nil)
+        (list 5 "K") (list 6 "K") (list 7 "k") (list 8 "xİ") (list 9 "xi")
+        (list 10 "") (list 11 "  ") (list 12 3) (list 13 "03")
+        (list 14 true) (list 15 "true") (list 16 "A ")))
+- sql: CREATE TABLE lp_plain(id INT PRIMARY KEY,v TEXT COLLATE utf8mb4_general_ci) ENGINE=memory
+- sql: INSERT INTO lp_plain VALUES(1,'a '),(2,'A'),(3,'B'),(4,NULL),(16,'A ')
+- sql: CREATE TABLE lp_bin(id INT PRIMARY KEY,v VARCHAR(8) COLLATE utf8mb4_bin) ENGINE=memory
+- sql: INSERT INTO lp_bin VALUES(1,'A '),(2,'A'),(3,'a'),(4,NULL)
+- sql: CREATE TABLE lp_num(id INT PRIMARY KEY,n INT,label VARCHAR(8)) ENGINE=memory
+- sql: INSERT INTO lp_num VALUES(1,1,'A'),(2,1,'A'),(3,2,'B'),(4,NULL,NULL)
+- sql: CREATE TABLE lp_child(parent_id INT,n INT) ENGINE=memory
+- sql: INSERT INTO lp_child VALUES(1,3),(1,8),(2,2),(3,NULL)
+- sql: CREATE TABLE lp_miss(id INT PRIMARY KEY,v VARCHAR(8) COLLATE utf8mb4_general_ci) ENGINE=memory
+- sql: INSERT INTO lp_miss VALUES(1,'a '),(2,'A'),(3,'B')
+- sql: CREATE TABLE lp_binary(id INT PRIMARY KEY,v VARBINARY(8)) ENGINE=memory
+- sql: INSERT INTO lp_binary VALUES(1,'A '),(2,'A'),(3,NULL)
+- sql: CREATE TABLE lp_tx(id INT PRIMARY KEY,v TEXT COLLATE utf8mb4_general_ci) ENGINE=memory
+- sql: INSERT INTO lp_tx VALUES(1,'a '),(2,'A'),(3,'B')
+- sql: CREATE VIEW lp_source_view AS SELECT id,v FROM lp_chars WHERE id>0
+- sql: CREATE TABLE lp_bulk(id INT PRIMARY KEY,label VARCHAR(8),n INT) ENGINE=memory
+test_cases:
+- name: Real automatic text inputs preserve the nonaggregate PAD equality and fresh values
+  scm: |
+    (begin
+      (define request (newsession)) (request "username" "root") (request "schema" "memcp-tests")
+      (define cache (newcachemap))
+      (define execute (lambda (query) (begin
+        (define answer (newsession)) (answer "rows" (list))
+        (define formula (cached_parse cache "sql" (list parse_sql) "memcp-tests" query nil "root" request true nil))
+        (sql_execute_formula request nil formula
+          (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true))
+        (answer "rows"))))
+      (map (list "SELECT id FROM lp_chars WHERE v='A' ORDER BY id" "SELECT id FROM lp_chars WHERE v='k' ORDER BY id" "SELECT id FROM lp_chars WHERE v='A ' ORDER BY id") execute))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - - - id
+        - 1
+      - - id
+        - 2
+      - - id
+        - 16
+    - - - id
+        - 5
+      - - id
+        - 6
+      - - id
+        - 7
+    - - - id
+        - 1
+      - - id
+        - 2
+      - - id
+        - 16
+- name: Empty and all-space automatic inputs share their declared key
+  sql: SELECT id FROM lp_chars WHERE v='' ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 2
+    data:
+    - id: 10
+    - id: 11
+- name: Dotted I remains distinct under the lexical text contract
+  sql: SELECT id FROM lp_chars WHERE v='xi' ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - id: 9
+- name: Native integer carrier in declared text is explicitly mapped
+  sql: SELECT id FROM lp_chars WHERE v='3' ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - id: 12
+- name: Native Boolean carrier is mapped by SQL text equality
+  sql: SELECT id FROM lp_chars WHERE v='true' ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 2
+    data:
+    - id: 14
+    - id: 15
+- name: Binary character collation retains case and its PAD contract
+  sql: SELECT id FROM lp_bin WHERE v='A' ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 2
+    data:
+    - id: 1
+    - id: 2
+- name: Explicit binary COLLATE remains in normalized SQL
+  sql: SELECT id FROM lp_chars WHERE v COLLATE utf8mb4_bin='K' ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - id: 5
+- name: NULL equality continues to reject all rows
+  sql: SELECT id FROM lp_chars WHERE v=NULL ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 0
+    data: []
+- name: Same normalized numeric source handles text and numeric contracts in numeric-first order
+  scm: |
+    (begin
+      (define request (newsession)) (request "username" "root") (request "schema" "memcp-tests")
+      (define cache (newcachemap))
+      (define execute (lambda (query) (begin
+        (define answer (newsession)) (answer "rows" (list))
+        (define formula (cached_parse cache "sql" (list parse_sql) "memcp-tests" query nil "root" request true nil))
+        (sql_execute_formula request nil formula
+          (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true))
+        (answer "rows"))))
+      (map (list "SELECT id FROM lp_num WHERE n=1 ORDER BY id" "SELECT id FROM lp_num WHERE n='1' ORDER BY id" "SELECT id FROM lp_num WHERE n=2 ORDER BY id" "SELECT id FROM lp_num WHERE n='2' ORDER BY id") execute))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - - - id
+        - 1
+      - - id
+        - 2
+    - - - id
+        - 1
+      - - id
+        - 2
+    - - - id
+        - 3
+    - - - id
+        - 3
+- name: Same normalized numeric source handles text and numeric contracts in text-first order
+  scm: |
+    (begin
+      (define request (newsession)) (request "username" "root") (request "schema" "memcp-tests")
+      (define cache (newcachemap))
+      (define execute (lambda (query) (begin
+        (define answer (newsession)) (answer "rows" (list))
+        (define formula (cached_parse cache "sql" (list parse_sql) "memcp-tests" query nil "root" request true nil))
+        (sql_execute_formula request nil formula
+          (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true))
+        (answer "rows"))))
+      (map (list "SELECT id FROM lp_num WHERE n='2' ORDER BY id" "SELECT id FROM lp_num WHERE n=2 ORDER BY id" "SELECT id FROM lp_num WHERE n='1' ORDER BY id" "SELECT id FROM lp_num WHERE n=1 ORDER BY id") execute))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - - - id
+        - 3
+    - - - id
+        - 3
+    - - - id
+        - 1
+      - - id
+        - 2
+    - - - id
+        - 1
+      - - id
+        - 2
+- name: Full semantic keys separate SQL contracts while sharing different literal values
+  scm: |
+    (begin
+      (define shapes (map (list "SELECT id FROM lp_num WHERE n=1" "SELECT id FROM lp_num WHERE n='1'" "SELECT id FROM lp_num WHERE n=2000" "SELECT id FROM lp_num WHERE n='long text'")
+        (lambda (query) (sql_parameterize_select_literals query true))))
+      (define keys (map shapes (lambda (shape) (sql_queryplan_cache_key "root" "memcp-tests" (car shape) (nth shape 2) (nth shape 3)))))
+      (list (expression_equal? (car shapes) (nth shapes 2))
+        (expression_equal? (car keys) (nth keys 2))
+        (expression_equal? (cadr keys) (nth keys 3))
+        (not (expression_equal? (car keys) (cadr keys)))
+        (expression_equal? (sql_queryplan_cache_key "root" "memcp-tests" "SELECT ?" 7 nil) "root:memcp-tests:7")))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - false
+    - true
+    - true
+    - true
+    - true
+- name: Array slots before between and after typed scalar inputs preserve exact rows
+  scm: |
+    (begin
+      (define request (newsession)) (request "username" "root") (request "schema" "memcp-tests")
+      (define cache (newcachemap))
+      (define execute (lambda (query) (begin
+        (define answer (newsession)) (answer "rows" (list))
+        (define formula (cached_parse cache "sql" (list parse_sql) "memcp-tests" query nil "root" request true nil))
+        (sql_execute_formula request nil formula
+          (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true))
+        (answer "rows"))))
+      (map (list "SELECT id FROM lp_num WHERE n>0 AND id IN(1,2) AND label='A' ORDER BY id" "SELECT id FROM lp_num WHERE id IN(3) AND label='B' AND n>0 ORDER BY id" "SELECT id FROM lp_num WHERE label='A' AND id IN(1,2,3) AND n>0 ORDER BY id") execute))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - - - id
+        - 1
+      - - id
+        - 2
+    - - - id
+        - 3
+    - - - id
+        - 1
+      - - id
+        - 2
+- name: Mixed scalar and opaque array contracts retain every positional slot
+  scm: |
+    (map (list
+      "SELECT id FROM lp_num WHERE n>0 AND id IN(1,2) AND label='A'"
+      "SELECT id FROM lp_num WHERE id IN(1,2) AND label='A' AND n>0"
+      "SELECT id FROM lp_num WHERE label='A' AND n>0 AND id IN(1,2)")
+      (lambda (query) (nth (sql_parameterize_select_literals query true) 3)))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - - &id002
+        - BIGINT
+        - null
+      - null
+      - &id001
+        - VARCHAR
+        - - utf8mb4_general_ci
+          - 4
+    - - null
+      - *id001
+      - *id002
+    - - *id001
+      - *id002
+      - null
+- name: Opaque arrays of different lengths retain the unknown template key
+  scm: |
+    (begin
+      (define shapes (map (list "SELECT id FROM lp_num WHERE id IN(1)" "SELECT id FROM lp_num WHERE id IN(1,2,3)")
+        (lambda (query) (sql_parameterize_select_literals query true))))
+      (list (map shapes (lambda (shape) (nth shape 3)))
+        (expression_equal? (car (car shapes)) (car (cadr shapes)))))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - - null
+      - null
+    - true
+- name: Original inert terminals determine Boolean numeric NULL and text metadata
+  scm: |
+    (map (list "TRUE" "FALSE" "NULL" "0" "1" "-3" "1.25" "1e2" "1e-2" "9223372036854775807" "'A'")
+      (lambda (text) (begin
+        (define terminal (sql_literal text))
+        (define info (sql_expr_info (list) terminal))
+        (list (sql_info_datatype info) (sql_info_collation info)))))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - - BOOLEAN
+      - null
+    - - BOOLEAN
+      - null
+    - - 'NULL'
+      - null
+    - *id002
+    - *id002
+    - *id002
+    - &id003
+      - DOUBLE
+      - null
+    - *id002
+    - *id003
+    - *id002
+    - *id001
+- name: Scalar numeric lexer preserves signed fractional exponent and boundary contracts
+  scm: |
+    (map (list "-3" "1.25" "1e2" "1e-2" "9223372036854775807") (lambda (text)
+      (nth (sql_parameterize_select_literals (concat "SELECT id FROM lp_num WHERE n=" text) true) 3)))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - - *id002
+    - - *id003
+    - - *id002
+    - - *id003
+    - - *id002
+- name: Hex binding String is not relabeled as a SQL text terminal
+  scm: |
+    (begin
+      (define shape (sql_parameterize_select_literals "SELECT id FROM lp_chars WHERE v=0x41" true))
+      (list (cadr shape) (nth shape 3) (sql_info_datatype (sql_expr_info (list) (sql_hex_literal "0x41")))))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - - A
+    - null
+    - any
+- name: Legacy shape results normalize without inspecting any binding value
+  scm: |
+    (begin
+      (define query "SELECT ?")
+      (define old2 (sql_parameterized_shape_result (list query (list "A"))))
+      (define old3 (sql_parameterized_shape_result (list query (list 7) 123)))
+      (define current (sql_parameterized_shape_result (list query (list nil) 123 nil)))
+      (list (count old2) (cadr old2) (equal? (nth old2 2) (fnv_hash query)) (nth old2 3)
+        old3 current))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - 4
+    - - A
+    - true
+    - null
+    - - SELECT ?
+      - - 7
+      - 123
+      - null
+    - - SELECT ?
+      - - null
+      - 123
+      - null
+- name: Both front-cache getters normalize historical two and three field entries
+  scm: |
+    (begin
+      (define old_cache (newcachemap))
+      (define query "SELECT id FROM lp_num WHERE id=1")
+      (old_cache query (list "SELECT id FROM lp_num WHERE id=?" (list 1)))
+      (define a (sql_parameterize_select_literals_cached old_cache query true))
+      (old_cache query (list "SELECT id FROM lp_num WHERE id=?" (list 1) 123))
+      (define b (sql_parameterize_select_literals_cached old_cache query true))
+      (list (count a) (nth a 3) (count b) (nth b 2) (nth b 3)))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - 4
+    - null
+    - 4
+    - 123
+    - null
+- name: Malformed shape tuples fail at their existing normalizer
+  scm: |
+    (sql_parameterized_shape_result (list "SELECT ?"))
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: invalid SQL literal shape result
+- name: Compile view overrides spoofed profile and forwards zero-argument and scoped protocols
+  scm: |
+    (begin
+      (define planning (newsession)) (planning "__memcp_sql_literal_parameters" (list "stale" (list)))
+      (planning "marker" 17)
+      (define seen (newsession))
+      (define delegated (lambda args (begin (seen "args" args) (apply planning args))))
+      (define parser (lambda (schema source policy view tx) (begin
+        (define profile (view "__memcp_sql_literal_parameters"))
+        (view "marker" 23)
+        (define forwarded (view "marker"))
+        (define scoped (view "get_or_compute_scoped" "scope" "owned" nil (lambda (_tx) 29)))
+        (list profile forwarded scoped (contains? (view) "marker")))))
+      (define result (sql_invoke_parse_fn (list parser) "memcp-tests" "SELECT ?" nil delegated nil))
+      (list result (planning "marker") (planning "__memcp_sql_literal_parameters")))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - - null
+      - 23
+      - 29
+      - true
+    - 23
+    - - stale
+      - []
+- name: Nil planning stays nil and bare legacy parser keeps exactly three arguments
+  scm: |
+    (list
+      (sql_invoke_parse_fn (list (lambda (schema query policy planning tx) (nil? planning))) "memcp-tests" "SELECT 1" nil nil nil)
+      (sql_invoke_parse_fn (lambda (schema query policy) (list schema query (nil? policy))) "memcp-tests" "SELECT 1" nil nil nil))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - true
+    - - memcp-tests
+      - SELECT 1
+      - true
+- name: Reserved literal profile is immutable while other collector writes still forward
+  scm: |
+    (sql_invoke_parse_fn
+      (list (lambda (schema query policy planning tx) (planning "__memcp_sql_literal_parameters" nil)))
+      "memcp-tests" "SELECT ?" nil (newsession) nil)
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: immutable compile input
+- name: Matching source metadata supplies the original lexical character contract
+  scm: |
+    (begin
+      (define request (newsession))
+      (request "v1" "A")
+      (define planning (sql_queryplan_compile_session request nil nil nil))
+      (define answer (newsession)) (answer "rows" (list))
+      (define formula (sql_invoke_parse_fn (list parse_sql (list "literal_parameters" (list "SELECT id FROM lp_plain WHERE v=? ORDER BY id" (list (list "VARCHAR" (list "utf8mb4_general_ci" 4))))))
+        "memcp-tests" "SELECT id FROM lp_plain WHERE v=? ORDER BY id" nil planning nil))
+      (sql_execute_formula request nil (sql_queryplan_compile_formula nil formula)
+        (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true))
+      (answer "rows"))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - - id
+      - 1
+    - - id
+      - 2
+    - - id
+      - 16
+- name: Different source metadata keeps genuine placeholders unknown
+  scm: |
+    (begin
+      (define request (newsession))
+      (request "v1" "A")
+      (define planning (sql_queryplan_compile_session request nil nil nil))
+      (define answer (newsession)) (answer "rows" (list))
+      (define formula (sql_invoke_parse_fn (list parse_sql (list "literal_parameters" (list "SELECT ? AS unrelated" (list (list "VARCHAR" (list "utf8mb4_general_ci" 4))))))
+        "memcp-tests" "SELECT id FROM lp_plain WHERE v=? ORDER BY id" nil planning nil))
+      (sql_execute_formula request nil (sql_queryplan_compile_formula nil formula)
+        (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true))
+      (answer "rows"))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - - id
+      - 2
+- name: A rewriting custom parser cannot lend caller declarations to different SQL
+  scm: |
+    (begin
+      (define request (newsession))
+      (request "v1" "A")
+      (define planning (sql_queryplan_compile_session request nil nil nil))
+      (define answer (newsession)) (answer "rows" (list))
+      (define formula (sql_invoke_parse_fn (list (lambda (schema source policy planning tx) (parse_sql schema (concat source " ASC") policy planning tx)) (list "literal_parameters" (list "SELECT id FROM lp_plain WHERE v=? ORDER BY id" (list (list "VARCHAR" (list "utf8mb4_general_ci" 4))))))
+        "memcp-tests" "SELECT id FROM lp_plain WHERE v=? ORDER BY id" nil planning nil))
+      (sql_execute_formula request nil (sql_queryplan_compile_formula nil formula)
+        (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true))
+      (answer "rows"))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - - id
+      - 2
+- name: Absent parser option shadows spoofed executing-session metadata
+  scm: |
+    (begin
+      (define source "SELECT id FROM lp_plain WHERE v=? ORDER BY id")
+      (define request (newsession)) (request "v1" "A")
+      (request "__memcp_sql_literal_parameters" (list source (list (list "VARCHAR" (list "utf8mb4_general_ci" 4)))))
+      (define answer (newsession)) (answer "rows" (list))
+      (define formula (cached_parse (newcachemap) "sql" (list parse_sql) "memcp-tests" source nil "root" request false nil))
+      (sql_execute_formula request nil formula (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true))
+      (answer "rows"))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - - id
+      - 2
+- name: Real user placeholders retain old unknown behavior across String numeric and NULL binds
+  scm: |
+    (begin
+      (define request (newsession)) (define cache (newcachemap))
+      (map (list "1" 2 nil "1") (lambda (value) (begin
+        (request "v1" value)
+        (define answer (newsession)) (answer "rows" (list))
+        (sql_execute_formula request nil
+          (cached_parse cache "sql" (list parse_sql) "memcp-tests" "SELECT id FROM lp_num WHERE n=? ORDER BY id" nil "root" request false nil)
+          (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true))
+        (answer "rows")))))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - - - id
+        - 1
+      - - id
+        - 2
+    - - - id
+        - 3
+    - []
+    - - - id
+        - 1
+      - - id
+        - 2
+- name: Short metadata vector rejects a missing scalar slot
+  scm: |
+    (begin (define planning (newsession)) (planning "__memcp_sql_literal_parameters" (list "SELECT ? AS value" (list))) (parse_sql "memcp-tests" "SELECT ? AS value" nil planning nil))
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: count mismatch
+- name: Long metadata vector rejects an unused declaration
+  scm: |
+    (begin (define planning (newsession)) (planning "__memcp_sql_literal_parameters" (list "SELECT ? AS value" (list nil nil))) (parse_sql "memcp-tests" "SELECT ? AS value" nil planning nil))
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: count mismatch
+- name: Malformed scalar descriptor never becomes an executable formula
+  scm: |
+    (begin (define planning (newsession)) (planning "__memcp_sql_literal_parameters" (list "SELECT ? AS value" (list (list "VARCHAR")))) (parse_sql "memcp-tests" "SELECT ? AS value" nil planning nil))
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: invalid SQL literal parameter contract
+- name: Opaque datatype capabilities cannot enter a contract
+  scm: |
+    (begin (define planning (newsession)) (planning "__memcp_sql_literal_parameters" (list "SELECT ? AS value" (list (list (lambda () "VARCHAR") nil)))) (parse_sql "memcp-tests" "SELECT ? AS value" nil planning nil))
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: invalid SQL literal parameter contract
+- name: Malformed collation is rejected before planning
+  scm: |
+    (begin (define planning (newsession)) (planning "__memcp_sql_literal_parameters" (list "SELECT ? AS value" (list (list "VARCHAR" (list "utf8mb4_general_ci"))))) (parse_sql "memcp-tests" "SELECT ? AS value" nil planning nil))
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: invalid SQL literal parameter contract
+- name: Scalar declarations never apply to opaque IN arrays
+  scm: |
+    (begin (define planning (newsession)) (planning "__memcp_sql_literal_parameters" (list "SELECT id FROM lp_num WHERE id IN (?*)" (list (list "VARCHAR" nil)))) (parse_sql "memcp-tests" "SELECT id FROM lp_num WHERE id IN (?*)" nil planning nil))
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: array cannot have a scalar contract
+- name: Explicit nil descriptors retain unknown scalar semantics
+  scm: |
+    (begin
+      (define request (newsession))
+      (request "v1" "A")
+      (define planning (sql_queryplan_compile_session request nil nil nil))
+      (define answer (newsession)) (answer "rows" (list))
+      (define formula (sql_invoke_parse_fn (list parse_sql (list "literal_parameters" (list "SELECT id FROM lp_plain WHERE v=? ORDER BY id" (list nil))))
+        "memcp-tests" "SELECT id FROM lp_plain WHERE v=? ORDER BY id" nil planning nil))
+      (sql_execute_formula request nil (sql_queryplan_compile_formula nil formula)
+        (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true))
+      (answer "rows"))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - - id
+      - 2
+- name: A declaration-triggered retained envelope miss keeps typed comparisons and current values
+  scm: |
+    (begin
+      (define request (newsession)) (define cache (newcachemap))
+      (define query "SELECT id FROM lp_miss WHERE v='A' ORDER BY id")
+      (define formula (cached_parse cache "sql" (list parse_sql (list "exact_guards" true)) "memcp-tests" query nil "root" request true nil))
+      (define capture (lambda (code) (begin
+        (define answer (newsession)) (answer "rows" (list))
+        (sql_execute_formula request nil code (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true))
+        (answer "rows"))))
+      (define before (capture formula))
+      (define statement (parse_sql "memcp-tests" "ALTER TABLE lp_miss ADD COLUMN fresh_guard INT" nil nil nil))
+      (eval statement)
+      (define after (capture formula))
+      (define changed (capture (cached_parse cache "sql" (list parse_sql (list "exact_guards" true)) "memcp-tests" "SELECT id FROM lp_miss WHERE v='B' ORDER BY id" nil "root" request true nil)))
+      (list before after changed))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - - - id
+        - 1
+      - - id
+        - 2
+    - - - id
+        - 1
+      - - id
+        - 2
+    - - - id
+        - 3
+- name: A direct generic variant retains immutable profile without capturing current binds
+  scm: |
+    (begin
+      (define source "SELECT id FROM lp_chars WHERE v=? ORDER BY id")
+      (define request (newsession)) (request "v1" "A")
+      (define parser (list parse_sql (list "literal_parameters" (list source (list (list "VARCHAR" (list "utf8mb4_general_ci" 4)))))))
+      (define variant (sql_compile_queryplan_variant parser "memcp-tests" source nil request nil "generic" nil nil))
+      (map (list "A" "K" nil "true") (lambda (value) (begin
+        (request "v1" value)
+        (define answer (newsession)) (answer "rows" (list))
+        (sql_execute_formula request nil (cadr variant)
+          (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true))
+        (answer "rows")))))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - - - id
+        - 1
+      - - id
+        - 2
+      - - id
+        - 16
+    - - - id
+        - 5
+      - - id
+        - 6
+      - - id
+        - 7
+    - []
+    - - - id
+        - 14
+      - - id
+        - 15
+- name: Bulk typed literal rows and arithmetic backtracking preserve all inserted values
+  scm: |
+    (begin
+      (define request (newsession)) (define cache (newcachemap))
+      (define execute (lambda (query) (begin
+        (define answer (newsession)) (answer "rows" (list))
+        (sql_execute_formula request nil
+          (cached_parse cache "sql" (list parse_sql) "memcp-tests" query nil "root" request true nil)
+          (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true))
+        (answer "rows"))))
+      (execute "INSERT INTO lp_bulk VALUES(1,'A',NULL),(2,'B',7)")
+      (execute "INSERT INTO lp_bulk VALUES(3,'C',2+8),(4,'D',NULL)")
+      (execute "INSERT INTO lp_bulk VALUES(5,'E',20+8),(6,'F',NULL)")
+      (execute "SELECT id,label,n FROM lp_bulk ORDER BY id"))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - - id
+      - 1
+      - label
+      - A
+      - n
+      - null
+    - - id
+      - 2
+      - label
+      - B
+      - n
+      - 7
+    - - id
+      - 3
+      - label
+      - C
+      - n
+      - 10
+    - - id
+      - 4
+      - label
+      - D
+      - n
+      - null
+    - - id
+      - 5
+      - label
+      - E
+      - n
+      - 28
+    - - id
+      - 6
+      - label
+      - F
+      - n
+      - null
+- name: Bulk annotation consumer preserves conversion and callback effects exactly once
+  scm: |
+    (begin
+      (define calls (newsession)) (calls "n" 0)
+      (define effect (lambda () (begin (calls "n" (+ 1 (calls "n"))) 37)))
+      (define expression (list (quote sql_type_expr) (list effect) "BIGINT" nil))
+      (define rows (eval (sql_insert_values_expr (list (list expression)))))
+      (list rows (calls "n")))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - - - 37
+    - 1
+- name: Changing literal LIMIT and OFFSET return exact slices through one shape
+  scm: |
+    (begin
+      (define request (newsession)) (request "username" "root") (request "schema" "memcp-tests")
+      (define cache (newcachemap))
+      (define execute (lambda (query) (begin
+        (define answer (newsession)) (answer "rows" (list))
+        (define formula (cached_parse cache "sql" (list parse_sql) "memcp-tests" query nil "root" request true nil))
+        (sql_execute_formula request nil formula
+          (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true))
+        (answer "rows"))))
+      (map (list "SELECT id FROM lp_num WHERE n>=0 ORDER BY id LIMIT 2 OFFSET 0" "SELECT id FROM lp_num WHERE n>=0 ORDER BY id LIMIT 1 OFFSET 2" "SELECT id FROM lp_num WHERE n>=0 ORDER BY id LIMIT 0 OFFSET 0") execute))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - - - id
+        - 1
+      - - id
+        - 2
+    - - - id
+        - 3
+    - []
+- name: Nested domain reads and literal outer bounds retain all source dependencies
+  scm: |
+    (begin
+      (define request (newsession)) (request "username" "root") (request "schema" "memcp-tests")
+      (define cache (newcachemap))
+      (define execute (lambda (query) (begin
+        (define answer (newsession)) (answer "rows" (list))
+        (define formula (cached_parse cache "sql" (list parse_sql) "memcp-tests" query nil "root" request true nil))
+        (sql_execute_formula request nil formula
+          (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true))
+        (answer "rows"))))
+      (map (list "SELECT p.id,(SELECT COUNT(*) FROM lp_child c WHERE c.parent_id=p.id AND c.n>@cutoff) AS count_n FROM lp_num p WHERE p.id>=1 ORDER BY p.id LIMIT 2" "SELECT p.id,(SELECT COUNT(*) FROM lp_child c WHERE c.parent_id=p.id AND c.n>@cutoff) AS count_n FROM lp_num p WHERE p.id>=2 ORDER BY p.id LIMIT 2") execute))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - - - id
+        - 1
+        - count_n
+        - 0
+      - - id
+        - 2
+        - count_n
+        - 0
+    - - - id
+        - 2
+        - count_n
+        - 0
+      - - id
+        - 3
+        - count_n
+        - 0
+- name: Changing semantic session input remains visible below a normalized outer filter
+  scm: |
+    (begin
+      (define request (newsession)) (request "username" "root") (request "schema" "memcp-tests")
+      (define cache (newcachemap))
+      (define execute (lambda (query) (begin
+        (define answer (newsession)) (answer "rows" (list))
+        (define formula (cached_parse cache "sql" (list parse_sql) "memcp-tests" query nil "root" request true nil))
+        (sql_execute_formula request nil formula
+          (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true))
+        (answer "rows"))))
+      (map (list 0 5 nil) (lambda (cutoff) (begin
+        (request "cutoff" cutoff)
+        (execute "SELECT p.id,(SELECT COUNT(*) FROM lp_child c WHERE c.parent_id=p.id AND c.n>@cutoff) AS count_n FROM lp_num p WHERE p.id>=1 ORDER BY p.id LIMIT 2")))))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - - - id
+        - 1
+        - count_n
+        - 2
+      - - id
+        - 2
+        - count_n
+        - 1
+    - - - id
+        - 1
+        - count_n
+        - 1
+      - - id
+        - 2
+        - count_n
+        - 0
+    - - - id
+        - 1
+        - count_n
+        - 0
+      - - id
+        - 2
+        - count_n
+        - 0
+- name: Direct normalized-source compile input produces the same complete rows as cached_parse
+  scm: |
+    (begin
+      (define query "SELECT id FROM lp_chars WHERE v='A' ORDER BY id")
+      (define shape (sql_parameterize_select_literals query true))
+      (define request (newsession))
+      (mapIndex (cadr shape) (lambda (i value) (request (concat "v" (+ i 1)) value)))
+      (define planning (sql_queryplan_compile_session request nil nil nil))
+      (planning "__memcp_sql_literal_parameters" (list (car shape) (nth shape 3)))
+      (define answer (newsession)) (answer "rows" (list))
+      (define formula (parse_sql "memcp-tests" (car shape) nil planning nil))
+      (sql_execute_formula request nil (sql_queryplan_compile_formula nil formula)
+        (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true))
+      (answer "rows"))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - - id
+      - 1
+    - - id
+      - 2
+    - - id
+      - 16
+- name: Explicit DECIMAL dimensions and COLLATE syntax remain declaration-owned
+  sql: "SELECT CAST(1.25 AS DECIMAL(8,2)) AS amount, CASE WHEN 'A' COLLATE utf8mb4_bin='A' THEN 'A' ELSE 'unexpected' END AS label"
+  critical: true
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - amount: 1.25
+      label: A
+- name: PSQL frontend keeps its independent literal and placeholder grammar
+  sql: SELECT 1 AS value
+  critical: true
+  max_time: 5
+  syntax: psql
+  expect:
+    rows: 1
+    data:
+    - value: 1
+- name: TSQL declared scalar conversions retain complete decimal and NULL values
+  sql: SELECT CAST(1.25 AS DECIMAL(8,2)) AS amount, CAST(NULL AS NVARCHAR(8)) AS empty_value
+  critical: true
+  max_time: 5
+  syntax: tsql
+  expect:
+    rows: 1
+    data:
+    - amount: 1.25
+      empty_value: null
+- name: Binary SQL datatypes retain byte-exact trailing-space distinctions
+  sql: SELECT id FROM lp_binary WHERE v='A' ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - id: 2
+- name: Binary SQL datatype remains outside character PAD admission
+  scm: |
+    (map (list "VARBINARY" "BINARY" "BLOB" "any") (lambda (type) (sql_pad_space_equality_contract (sql_info nil type nil) (sql_info nil "VARCHAR" (list "utf8mb4_general_ci" 4)))))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - null
+    - null
+    - null
+    - null
+- name: Real cached_parse front-cache reads normalize historical tuple entries
+  scm: |
+    (begin
+      (define queries (list "SELECT id FROM lp_num WHERE id=1 /* legacy-two */" "SELECT id FROM lp_num WHERE id=2 /* legacy-three */"))
+      (mapIndex queries (lambda (i query) (begin
+        (define normalized (if (equal? i 0) "SELECT id FROM lp_num WHERE id=? /* legacy-two */" "SELECT id FROM lp_num WHERE id=? /* legacy-three */"))
+        (sql_literal_shape_cache query (if (equal? i 0) (list normalized (list 1)) (list normalized (list 2) (fnv_hash normalized))))
+        (define request (newsession)) (define answer (newsession)) (answer "rows" (list))
+        (sql_execute_formula request nil
+          (cached_parse (newcachemap) "sql" (list parse_sql) "memcp-tests" query nil "root" request true nil)
+          (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true))
+        (answer "rows")))))
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - - - id
+        - 1
+    - - - id
+        - 2
+- name: Original transaction starts without publishing private changes
+  sql: START ACID TRANSACTION
+  critical: true
+  max_time: 5
+  expect:
+    rows: 0
+    data: []
+  session_id: lp-original-t
+- name: Original transaction first typed read retains both matching rows
+  sql: SELECT id FROM lp_tx WHERE v='A' ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 2
+    data:
+    - id: 1
+    - id: 2
+  session_id: lp-original-t
+- name: Original transaction updates through typed data placeholders
+  sql: UPDATE lp_tx SET v='B' WHERE id=1
+  critical: true
+  max_time: 5
+  expect:
+    {rows: 1, data: [{affected_rows: 1}]}
+  session_id: lp-original-t
+- name: Original transaction reused typed read observes private rows
+  sql: SELECT id FROM lp_tx WHERE v='A' ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - id: 2
+  session_id: lp-original-t
+- name: Independent observer cannot see transaction-owned typed plan work
+  sql: SELECT id FROM lp_tx WHERE v='A' ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 2
+    data:
+    - id: 1
+    - id: 2
+  session_id: lp-observer
+- name: Original transaction rollback keeps its native owner
+  sql: ROLLBACK
+  critical: true
+  max_time: 5
+  expect:
+    rows: 0
+    data: []
+  session_id: lp-original-t
+- name: Reused typed read after rollback restores the complete public row set
+  sql: SELECT id FROM lp_tx WHERE v='A' ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 2
+    data:
+    - id: 1
+    - id: 2
+  session_id: lp-original-t
+- name: A stored view retains its own source contracts below an automatic outer input
+  sql: SELECT id FROM lp_source_view WHERE v='A' ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 3
+    data:
+    - id: 1
+    - id: 2
+    - id: 16
+- name: A malformed non-string profile source is rejected before planning
+  scm: |
+    (begin (define planning (newsession)) (planning "__memcp_sql_literal_parameters" (list 17 (list nil))) (parse_sql "memcp-tests" "SELECT ? AS value" nil planning nil))
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: invalid SQL literal parameter profile
+cleanup:
+- sql: ROLLBACK
+  session_id: lp-original-t
+- sql: DROP VIEW IF EXISTS lp_source_view
+- sql: DROP TABLE IF EXISTS lp_child
+- sql: DROP TABLE IF EXISTS lp_num
+- sql: DROP TABLE IF EXISTS lp_chars
+- sql: DROP TABLE IF EXISTS lp_plain
+- sql: DROP TABLE IF EXISTS lp_bin
+- sql: DROP TABLE IF EXISTS lp_binary
+- sql: DROP TABLE IF EXISTS lp_tx
+- sql: DROP TABLE IF EXISTS lp_miss
+- sql: DROP TABLE IF EXISTS lp_bulk

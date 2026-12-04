@@ -42,13 +42,15 @@ setup:
         (rebuild (table "memcp-tests" false "grc_mixed_entity" false nil))
         (rebuild (table "memcp-tests" false "grc_mixed_history" false nil)) true)
 
-  - scm: |
+  - scm: |-
       (globalvars "__test_group_cache_cells" (lambda (query binding)
         (begin
           (define request (newsession))
           (request (car binding) (cadr binding))
           (define shape (sql_parameterize_select_literals query true))
           (mapIndex (cadr shape) (lambda (i value) (request (concat "v" (+ i 1)) value)))
+          (request "__memcp_sql_literal_parameters" (if (equal? (count shape) 4)
+            (list (car shape) (nth shape 3)) nil))
           (define plan (with_session request (lambda () (parse_sql "memcp-tests" (car shape) nil request nil))))
           (define collect (lambda (node)
             (match node
@@ -78,12 +80,14 @@ setup:
                       (sql_execute_formula request tx formula (lambda (row) true) (lambda (fields) true))))
                     (warm (- remaining 1))))))))
           (warm 256))))
-  - scm: |
+  - scm: |-
       (globalvars "__test_group_cache_identity" (lambda (query)
         (begin
           (define request (newsession))
           (define shape (sql_parameterize_select_literals query true))
           (mapIndex (cadr shape) (lambda (i value) (request (concat "v" (+ i 1)) value)))
+          (request "__memcp_sql_literal_parameters" (if (equal? (count shape) 4)
+            (list (car shape) (nth shape 3)) nil))
           (define plan (with_session request (lambda () (parse_sql "memcp-tests" (car shape) nil request nil))))
           (define collect (lambda (node)
             (match node
@@ -383,12 +387,14 @@ test_cases:
       data: [{category: 1, lo: 0, hi: 20, x: 10, total: 30}, {category: 1, lo: 10, hi: 30, x: 20, total: 60}, {category: 2, lo: 0, hi: 20, x: 10, total: null}, {category: 2, lo: 10, hi: 30, x: 20, total: 30}]
 
   - name: "constant parameter filters remove unused scalar lookup sources"
-    scm: |
+    scm: |-
       (begin
         (define request (newsession))
         (define shaped (sql_parameterize_select_literals
           "SELECT d.lo,(SELECT COUNT(*) FROM grc_events e WHERE e.happened_at>=d.lo AND e.happened_at<d.hi AND (CASE WHEN p.mode=2 THEN TRUE ELSE (SELECT w.tenant_id FROM grc_windows w WHERE w.id=(SELECT x.tenant_id FROM grc_events x WHERE x.id=e.id LIMIT 1) LIMIT 1)=p.mode END) AND (p.tenant IS NULL OR e.tenant_id=p.tenant)) AS total FROM (SELECT 0 AS lo,1000 AS hi UNION ALL SELECT 500,1500) d CROSS JOIN (SELECT NULL AS tenant,0x32 AS mode) p ORDER BY d.lo" true))
         (mapIndex (cadr shaped) (lambda (i value) (request (concat "v" (+ i 1)) value)))
+        (request "__memcp_sql_literal_parameters" (if (equal? (count shaped) 4)
+          (list (car shaped) (nth shaped 3)) nil))
         (define plan (with_session request (lambda ()
           (parse_sql "memcp-tests" (car shaped) nil request nil))))
         (if (regexp_test (serialize plan) "grc_windows")
