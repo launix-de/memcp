@@ -557,6 +557,62 @@ func captureSchemaMemoryActive(t *table) schemaMemoryActiveHeader {
 	return captured
 }
 
+// An untouched introduction retains its name and private creation-source cut,
+// not the current table's declaration graph. A revision-only entry has neither.
+// Test allocation presence: an empty slice/map can still retain a container.
+func schemaMemoryIntroductionRoots(p schemaProjection) bool {
+	if p.table == nil {
+		if p.database == nil || !p.revisionOnly || p.revision == nil || p.created || p.creationSource != nil || p.name != "" {
+			return false
+		}
+	} else if !p.created || p.creationSource == nil || p.database != nil || p.revisionOnly || p.revision != nil {
+		return false
+	}
+	return p.descriptionPrevious == nil && p.descriptionPublication == nil &&
+		p.procedureName == "" && p.procedure == nil &&
+		!p.scopedForeign && !p.scopedForeignInitial && !p.scopedForeignReturned &&
+		cap(p.scopedForeignPrograms) == 0 && cap(p.scopedForeignEndpoints) == 0 &&
+		!p.dropped && !p.engine && !p.columnRetirement && !p.triggerUndoConsumed &&
+		cap(p.columns) == 0 && p.columnNames == nil && p.showColumns == nil &&
+		!p.mutableColumnSources && p.visibleName == nil &&
+		cap(p.logicalIndexes) == 0 && cap(p.checks) == 0 && cap(p.unique) == 0 &&
+		cap(p.foreign) == 0 && cap(p.triggers) == 0 && p.retiredColumns == nil &&
+		p.collation == "" && p.charset == "" && p.comment == "" && p.mode == 0 &&
+		p.initializer == nil && p.allocatorBranch == nil && cap(p.shards) == 0 && p.checkStates == nil
+}
+
+// Prove the WHOLE captured history before abbreviating any active graph. The
+// retained graph then contains only names plus private source objects/vectors;
+// current names cancel every shared identity, while source cuts remain charged.
+// Mixed/detached/unproved histories keep the full existing sizing walk. These
+// captures are refresh-local borrows, never a new retained metadata directory.
+func schemaMemoryIntroductionHeaders(undo []schemaProjection, allocators *map[*table]*catalogAllocatorReset) map[*table]schemaMemoryActiveHeader {
+	if allocators != nil && len(*allocators) != 0 {
+		return nil
+	}
+	for _, p := range undo {
+		if !schemaMemoryIntroductionRoots(p) {
+			return nil
+		}
+	}
+	headers := make(map[*table]schemaMemoryActiveHeader)
+	for _, p := range undo {
+		if p.table == nil {
+			continue
+		}
+		captured, found := headers[p.table]
+		if !found {
+			captured = captureSchemaMemoryActive(p.table)
+			headers[p.table] = captured
+		}
+		name := captured.declaration.name
+		if captured.detached || len(name) != len(p.name) || unsafe.StringData(name) != unsafe.StringData(p.name) {
+			return nil
+		}
+	}
+	return headers
+}
+
 // No graph traversal runs under schemas.mu either. memoryMu orders DDL-only
 // refresh/release; row operations and metadata readers never acquire it.
 func (tx *TxContext) refreshSchemaMemory() {
@@ -607,12 +663,16 @@ func (tx *TxContext) refreshSchemaMemory() {
 			tables[p.table] = true
 		}
 	}
+	introductions := schemaMemoryIntroductionHeaders(undo, allocators)
 	for t := range tables {
 		db := t.schema
 		if active[db] == nil {
 			active[db] = new(schemaMemoryGraph)
 		}
-		captured := captureSchemaMemoryActive(t)
+		captured, introduced := introductions[t]
+		if !introduced {
+			captured = captureSchemaMemoryActive(t)
+		}
 		if captured.detached {
 			if retained[db] == nil {
 				retained[db] = new(schemaMemoryGraph)
@@ -625,6 +685,8 @@ func (tx *TxContext) refreshSchemaMemory() {
 			for _, state := range captured.allocators {
 				retained[db].allocatorState(state)
 			}
+		} else if introductions != nil {
+			active[db].text(captured.declaration.name)
 		} else {
 			active[db].projection(captured.declaration, false)
 			active[db].merge(&captured.containers)
