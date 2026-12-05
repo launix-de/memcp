@@ -183,17 +183,18 @@ Proven singleton projections need neither a result cell nor a writer token. */
 	/* Nested transitions retain their caller's independently bound domain. */
 	(define parameters (scoped_program_parameters (gs_id stage) lookup_keys))
 	(define bindings (scalar_query_probe_param_index (gs_keys stage) lookup_keys parameters))
-	(define seed_query (rewrite_scalar_query_probe_params bindings (relational_iteration_input stage 0)))
+	(define bind_params (scalar_query_probe_param_projector bindings))
+	(define seed_query (bind_params (relational_iteration_input stage 0)))
 	(define seed (lower_relational_iteration_program seed_query))
 	(define state_symbol (qassoc_get (gs_facts stage) 'state_symbol nil))
 	/* A query predicate is a real bound/decorrelated child. Evaluate its one
 	Boolean slot for the current tuple on every condition check, not at seed time. */
 	(define predicate (if (equal? (count (union_branches (gs_input stage))) 3) (begin
-		(define query (rewrite_scalar_query_probe_params bindings (relational_iteration_input stage 2)))
+		(define query (bind_params (relational_iteration_input stage 2)))
 		(bind_invocation_scalar_reads (query_expr_session_reads query)
 			(list 'car (lower_relational_iteration_program query)) "__iteration_predicate_binding_"))
 		(qassoc_get (gs_facts stage) 'iteration_predicate nil)))
-	(define step_query (rewrite_scalar_query_probe_params bindings (relational_iteration_input stage 1)))
+	(define step_query (bind_params (relational_iteration_input stage 1)))
 	(define step (bind_invocation_scalar_reads (query_expr_session_reads step_query)
 		(lower_relational_iteration_program step_query) "__iteration_binding_"))
 	/* Seed dependencies bind in the consuming row. FOR owns a scalar tuple;

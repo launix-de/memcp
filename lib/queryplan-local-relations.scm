@@ -329,7 +329,7 @@ already bound caller coordinates. These names are never cache identities. */
 			(define parameters (scoped_program_parameters (gs_id stage) lookup))
 			(define logical (qassoc_get (gs_facts stage) 'btw2025_lookup_keys lookup))
 			(define index (scalar_query_probe_param_index lookup logical parameters))
-			(define bound (rewrite_scalar_query_probe_params index stage))
+			(define bound ((scalar_query_probe_param_projector index) stage))
 			(define purpose (qassoc_get (gs_facts bound) 'purpose nil))
 			(define program (if (expression_equal? purpose 'relational_choice)
 				(lower_relational_choice_program bound tx)

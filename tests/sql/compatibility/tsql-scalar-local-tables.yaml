@@ -184,8 +184,7 @@ test_cases:
       (define right (make_stage "alpha/right"))
       (define left_params (list '__alpha_left))
       (define right_params (list '__alpha_right))
-      (define bind (lambda (stage params) (rewrite_scalar_query_probe_params
-        (scalar_query_probe_param_index (list coordinate) (list coordinate) params) stage)))
+      (define bind (lambda (stage params) ((scalar_query_probe_param_projector (scalar_query_probe_param_index (list coordinate) (list coordinate) params)) stage)))
       (define left_bound (bind left left_params))
       (define right_bound (bind right right_params))
       (define left_rewrite (group_cache_identity_rewriter left_bound (list)))

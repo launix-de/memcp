@@ -2860,7 +2860,8 @@ prewarm a subset; the generated reducer itself must skip nonmembers. */
 		(define input (if (group_stage? stage) (gs_input stage) nil))
 		(define catalog (if (query_block? input)
 			(merge_unique (list
-				(qassoc_get (gs_facts stage) (quote stage_catalog) '())
+				(lowering_catalog_stages
+					(qassoc_get (gs_facts stage) (quote stage_catalog) '()))
 				(query_block_stage_catalog input)))
 			'()))
 		(define nested (if (query_block? input)

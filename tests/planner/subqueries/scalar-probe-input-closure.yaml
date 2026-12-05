@@ -104,8 +104,8 @@ test_cases:
      (define input (make_query_block "memcp-tests" (list local) (list) true nil nil nil nil nil (list) (list) (list)))
      (define input (make_query_block "memcp-tests" (list local) (list "value" caller_ref) true nil nil nil nil nil (list) (list) (list)))
      (define tested (make_group_stage "closure-owner-test" input (list caller_ref) (list caller_ref) (list (list local_ref (quote +) 0)) nil (list) (list) nil nil (list (list (quote lookup-keys) (list caller_ref)) (list (quote btw2025_accessing_after_simple) (list "caller")))))
-     (define bound (rewrite_scalar_query_probe_params (lambda (value)
-      (if (expression_equal? value caller_ref) (quote bound_caller_value) nil)) tested))
+     (define bound ((scalar_query_probe_param_projector (lambda (value)
+      (if (expression_equal? value caller_ref) (quote bound_caller_value) nil))) tested))
      (list (not (scalar_probe_input_closed? tested)) (scalar_probe_input_closed? bound)
       (expression_equal? (qassoc_get (gs_facts bound) (quote btw2025_accessing_after_simple) (list)) (list "caller"))))
   expect:

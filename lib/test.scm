@@ -597,16 +597,17 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 	(define probe_param (symbol "__probe_key_0"))
 	(define probe_param_index (scalar_query_probe_param_index
 		(list probe_outer_column) (list probe_logical_column) (list probe_param)))
+	(define probe_param_projector (scalar_query_probe_param_projector probe_param_index))
 	(assert (eval (list (list (quote lambda) (list probe_param)
-		(rewrite_scalar_query_probe_params probe_param_index probe_outer_column)) 41))
+		(probe_param_projector probe_outer_column)) 41))
 		41 "scalar query probe evaluates a direct inherited column in its bound caller")
 	(define probe_nested_data (list (quote stage-fixture) (list (quote list) probe_outer_column)))
 	(assert (eval (list (list (quote lambda) (list probe_param (quote stage-fixture))
-		(rewrite_scalar_query_probe_params probe_param_index probe_nested_data))
+		(probe_param_projector probe_nested_data))
 		41 (lambda (value) value)))
 		(list 41) "scalar query probe evaluates inherited columns throughout nested stage data")
 	(assert (eval (list (list (quote lambda) (list probe_param)
-		(rewrite_scalar_query_probe_params probe_param_index probe_logical_column)) 41))
+		(probe_param_projector probe_logical_column)) 41))
 		41 "scalar query probe evaluates pre-derived logical aliases in their bound caller")
 
 	(define memo_probe_stage (make_group_stage

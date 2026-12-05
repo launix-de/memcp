@@ -14,7 +14,7 @@ test_cases:
       (define coordinates (list null_key zero_key text_key))
       (define parameters (list 'null_value 'zero_value 'text_value))
       (define bindings (scalar_query_probe_param_index coordinates coordinates parameters))
-      (define program (rewrite_scalar_query_probe_params bindings (cons 'list coordinates)))
+      (define program ((scalar_query_probe_param_projector bindings) (cons 'list coordinates)))
       (eval (list (list 'lambda parameters program) nil 0 "0")))
   expect: {data: [[null,0,"0"]]}
 - name: Binding complete coordinates never changes quoted user data
@@ -26,7 +26,7 @@ test_cases:
       (define coordinates (list null_key zero_key))
       (define bindings (scalar_query_probe_param_index coordinates coordinates (list 'null_value 'zero_value)))
       (define datum (list 'quote coordinates))
-      (define preserved (eval (rewrite_scalar_query_probe_params bindings datum)))
+      (define preserved (eval ((scalar_query_probe_param_projector bindings) datum)))
       (list (nth (nth preserved 0) 2) (nth (nth preserved 1) 2)))
   expect: {data: [[null,0]]}
 - name: Binding an entire computed coordinate does not capture its constituent column
@@ -35,7 +35,7 @@ test_cases:
       (define column (list 'get_column "caller" false "id" false))
       (define coordinate (list '+ column 1))
       (define bindings (scalar_query_probe_param_index (list coordinate) (list coordinate) (list 'computed_value)))
-      (define read_column (rewrite_scalar_query_probe_params bindings column))
+      (define read_column ((scalar_query_probe_param_projector bindings) column))
       (define getter (list 'lambda (list '_alias '_alias_ic '_column '_column_ic) 7))
       (eval (list (list 'lambda (list 'computed_value)
         (list (list 'lambda (list 'get_column) read_column) getter)) 42)))
@@ -54,7 +54,7 @@ test_cases:
       (define facts (list (list 'purpose 'scalar) (list 'btw2025_info metadata)))
       (define stage (make_group_stage "coordinate_catalog" "unused_input"
         keys keys (list) true (list) (list) nil nil facts))
-      (define rewritten (rewrite_scalar_query_probe_params index stage))
+      (define rewritten ((scalar_query_probe_param_projector index) stage))
       (define expected (map params (lambda (param) (list relational_iteration_parameter param))))
       (and (expression_equal? (gs_domain rewritten) expected)
         (expression_equal? (gs_keys rewritten) expected)
@@ -66,6 +66,6 @@ test_cases:
     (begin
       (define key (scheme "(+ (get_column \"caller\" true \"k0\" true) 1)"))
       (define index (scalar_query_probe_param_index (list key) (list key) (list 'computed_value)))
-      (expression_equal? (rewrite_scalar_query_probe_params index key)
+      (expression_equal? ((scalar_query_probe_param_projector index) key)
         (list relational_iteration_parameter 'computed_value)))
   expect: {result: true}

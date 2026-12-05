@@ -848,7 +848,7 @@ so visibility and cancellation semantics remain unchanged. */
 		(define logical_lookup (qassoc_get (gs_facts stage) 'lookup-keys '()))
 		(define parameter_index (scalar_query_probe_param_index logical_lookup
 			(qassoc_get (gs_facts stage) 'btw2025_lookup_keys logical_lookup) parameters))
-		(define bind_domain (lambda (node) (rewrite_scalar_query_probe_params parameter_index node)))
+		(define bind_domain (scalar_query_probe_param_projector parameter_index))
 		(define lowered_body (lower_scalar_first_query_probe_expr_using
 			(bind_domain stage)
 			(bind_domain value_expr)
@@ -1035,7 +1035,9 @@ output coordinate or aggregate. Explicit transactions still use the producer. */
 			(list "cache-payload-v1" ((group_cache_identity_rewriter stage
 				((qassoc_get (gs_facts stage) (quote cache_identity_index) (lambda () '()))))
 				(canonical_aggregate_recipe (list value_expr reduce_expr neutral_expr)))) true)))
-		(define results (lower_scalar_aggregate_query_probe_expr all_stages stage value_expr
+		/* This helper is entered from the bound-domain lowerer. Retain its
+		actual stage/catalog view and the one outer caller-parameter boundary. */
+		(define results (lower_scalar_aggregate_query_probe_expr_using all_stages stage value_expr
 			keys lookup_keys reduce_expr neutral_expr (quote point-cached-pair)))
 		/* Nil declines to the exact ordinary producer. A positive marker means
 		only that this compiler constructed an alternative, not source rights. */
@@ -1074,12 +1076,46 @@ scalar-first probes. Bind caller values before lowering residual predicates or
 preparing nested stages; no free caller SQL column may enter an inner program. */
 (define lower_scalar_aggregate_query_probe_expr (lambda (all_stages stage value_expr keys lookup_keys reduce_expr neutral_expr contribution_mode)
 	(begin
+		/* Resolve the full scope before narrowing. A supplied physical catalog
+		owns its current collector; a flattened discovery list must recover the
+		actual root's input profile and collector instead of dropping them. */
+		(define root_catalog (group_stage_lowering_catalog stage))
+		(define owner (if (lowering_catalog? all_stages) all_stages
+			(coalesceNil root_catalog all_stages)))
+		(define discovered (stage_catalog_with_nested (merge_stage_catalogs (list
+			all_stages root_catalog
+			(qassoc_get (gs_facts stage) 'probe_catalog '())
+			(nested_stage_catalog stage)))))
+		(define broad (lowering_catalog_rebind owner
+			(unique_stages_by_id (cons stage discovered))))
+		/* Reuse the named-recipe dependency and compaction owner. Embedded
+		physical markers retain their declarations even after a source rewrite. */
+		(define direct (unique_stages_by_id (merge (list
+			(scalar_first_query_probe_direct_nested_stages broad stage)
+			(query_block_probe_expr_stages (gs_input stage))
+			(expr_probe_stages value_expr)
+			(merge (map keys expr_probe_stages))
+			(expr_probe_stages (qassoc_get (gs_facts stage) 'condition true))))))
+		(define owned (stage_dependency_closure_many_using_graph
+			(stage_dependency_graph broad) (cons stage direct)))
+		(define root_key (logical_stage_key stage))
+		(define nested (filter owned (lambda (candidate)
+			(not (expression_equal? (logical_stage_key candidate) root_key)))))
+		/* Publish original output names before removing lookup aids or binding
+		coordinates. Only the established three catalog facts are compacted. */
+		(define compact (scalar_query_probe_compact_stages owner
+			(freeze_group_stage_aggregate_outputs stage)
+			(map nested (lambda (candidate)
+				(if (group_stage? candidate) (freeze_group_stage_aggregate_outputs candidate) candidate)))))
+		(define stage (car compact))
+		(define all_stages (coalesceNil (group_stage_lowering_catalog stage)
+			(qassoc_get (gs_facts stage) 'stage_catalog '())))
 		(define parameters (mapIndex lookup_keys (lambda (index _key)
 			(symbol (concat "__aggregate_query_domain_" index)))))
 		(define logical_lookup (qassoc_get (gs_facts stage) (quote lookup-keys) '()))
 		(define parameter_index (scalar_query_probe_param_index logical_lookup
 			(qassoc_get (gs_facts stage) (quote btw2025_lookup_keys) logical_lookup) parameters))
-		(define bind_domain (lambda (node) (rewrite_scalar_query_probe_params parameter_index node)))
+		(define bind_domain (scalar_query_probe_param_projector parameter_index))
 		(define body (lower_scalar_aggregate_query_probe_expr_using
 			(lowering_catalog_rebind all_stages
 				(map (lowering_catalog_stages all_stages) bind_domain))
@@ -1450,23 +1486,31 @@ ordinary scalar lowerer keeps its established outer-binding behavior. */
 	(map (reverse entries) query_invariant_probe_binding)))
 
 (define rewrite_query_invariant_probe_expr (lambda (expr)
-	(match expr
-		((symbol scalar_first_probe) stage requested_col)
-		(if (query_invariant_presence_stage? stage)
-			(symbol (query_invariant_probe_binding_key stage requested_col))
-			expr)
-		((quote scalar_first_probe) stage requested_col)
-		(rewrite_query_invariant_probe_expr
-			(list (symbol "scalar_first_probe") stage requested_col))
-		((symbol scalar_first_probe) stage requested_col _dependencies)
-		(if (query_invariant_presence_stage? stage)
-			(symbol (query_invariant_probe_binding_key stage requested_col))
-			expr)
-		((quote scalar_first_probe) stage requested_col dependencies)
-		(rewrite_query_invariant_probe_expr
-			(list (symbol "scalar_first_probe") stage requested_col dependencies))
-		(cons head tail) (cons head (map tail rewrite_query_invariant_probe_expr))
-		_ expr)))
+	(if (lowering_catalog? expr)
+		(lowering_catalog_with_projected_frame expr
+			(map (nth expr 1) rewrite_query_invariant_probe_expr)
+			(if (lowering_catalog? (nth expr 4))
+				(rewrite_query_invariant_probe_expr (nth expr 4)) (nth expr 4)))
+		(match expr
+			((symbol scalar_first_probe) stage requested_col)
+			(if (query_invariant_presence_stage? stage)
+				(symbol (query_invariant_probe_binding_key stage requested_col))
+				expr)
+			((quote scalar_first_probe) stage requested_col)
+			(rewrite_query_invariant_probe_expr
+				(list (symbol "scalar_first_probe") stage requested_col))
+			((symbol scalar_first_probe) stage requested_col _dependencies)
+			(if (query_invariant_presence_stage? stage)
+				(symbol (query_invariant_probe_binding_key stage requested_col))
+				expr)
+			((quote scalar_first_probe) stage requested_col dependencies)
+			(rewrite_query_invariant_probe_expr
+				(list (symbol "scalar_first_probe") stage requested_col dependencies))
+			/* Quoted descriptors are data; executable containers own their heads too. */
+			((symbol quote) _datum) expr
+			(cons head tail) (cons (rewrite_query_invariant_probe_expr head)
+				(map tail rewrite_query_invariant_probe_expr))
+			_ expr))))
 
 (define query_invariant_probe_symbol_index (lambda (stages sources)
 	(begin
@@ -1489,31 +1533,37 @@ ordinary scalar lowerer keeps its established outer-binding behavior. */
 			stage_index))))
 
 (define rewrite_query_invariant_probe_symbols_using (lambda (index bound expr)
-	(if (symbol? expr)
-		(if (contains? bound expr)
-			expr
-			(coalesceNil (get_assoc index (string expr)) expr))
-		(match expr
-			((symbol get_column) alias _alias_ignorecase col _col_ignorecase)
-			(coalesceNil (get_assoc index (concat alias "." col)) expr)
-			((quote get_column) alias alias_ignorecase col col_ignorecase)
-			(rewrite_query_invariant_probe_symbols_using index bound
-				(list (symbol "get_column") alias alias_ignorecase col col_ignorecase))
-			((symbol lambda) params body) (list
-				(quote lambda)
-				params
-				(rewrite_query_invariant_probe_symbols_using index (merge (list bound params)) body))
-			((symbol lambda) params body arity) (list
-				(quote lambda)
-				params
-				(rewrite_query_invariant_probe_symbols_using index (merge (list bound params)) body)
-				arity)
-			((symbol quote) _value) expr
-			(cons head tail) (cons
-				(rewrite_query_invariant_probe_symbols_using index bound head)
-				(map tail (lambda (item)
-					(rewrite_query_invariant_probe_symbols_using index bound item))))
-			_ expr))))
+	(if (lowering_catalog? expr)
+		(lowering_catalog_with_projected_frame expr
+			(map (nth expr 1) (lambda (stage)
+				(rewrite_query_invariant_probe_symbols_using index bound stage)))
+			(if (lowering_catalog? (nth expr 4))
+				(rewrite_query_invariant_probe_symbols_using index bound (nth expr 4)) (nth expr 4)))
+		(if (symbol? expr)
+			(if (contains? bound expr)
+				expr
+				(coalesceNil (get_assoc index (string expr)) expr))
+			(match expr
+				((symbol get_column) alias _alias_ignorecase col _col_ignorecase)
+				(coalesceNil (get_assoc index (concat alias "." col)) expr)
+				((quote get_column) alias alias_ignorecase col col_ignorecase)
+				(rewrite_query_invariant_probe_symbols_using index bound
+					(list (symbol "get_column") alias alias_ignorecase col col_ignorecase))
+				((symbol lambda) params body) (list
+					(quote lambda)
+					params
+					(rewrite_query_invariant_probe_symbols_using index (merge (list bound params)) body))
+				((symbol lambda) params body arity) (list
+					(quote lambda)
+					params
+					(rewrite_query_invariant_probe_symbols_using index (merge (list bound params)) body)
+					arity)
+				((symbol quote) _value) expr
+				(cons head tail) (cons
+					(rewrite_query_invariant_probe_symbols_using index bound head)
+					(map tail (lambda (item)
+						(rewrite_query_invariant_probe_symbols_using index bound item))))
+				_ expr)))))
 
 (define rewrite_query_invariant_probe_symbols (lambda (index expr)
 	(rewrite_query_invariant_probe_symbols_using index '() expr)))
@@ -1531,6 +1581,11 @@ ordinary scalar lowerer keeps its established outer-binding behavior. */
 
 (define collect_scalar_query_probe_recipe_entries_acc (lambda (expr state)
 	(match expr
+		/* An aggregate marker owns a child producer. Its nested recipes are
+		selected when that input is lowered in its own complete caller scope. */
+		((symbol scalar_aggregate_probe) _stage _requested_col) state
+		((quote scalar_aggregate_probe) _stage _requested_col) state
+		((symbol quote) _datum) state
 		((symbol scalar_first_probe) stage requested_col)
 		(scalar_query_probe_recipe_entry_add state stage requested_col)
 		((quote scalar_first_probe) stage requested_col)
@@ -1575,6 +1630,10 @@ ordinary scalar lowerer keeps its established outer-binding behavior. */
 
 (define rewrite_scalar_query_probe_recipe_expr (lambda (expr recipe_keys)
 	(match expr
+		/* Root recipe names cannot capture an aggregate child's FIRST values. */
+		((symbol scalar_aggregate_probe) _stage _requested_col) expr
+		((quote scalar_aggregate_probe) _stage _requested_col) expr
+		((symbol quote) _datum) expr
 		((symbol scalar_first_probe) stage requested_col)
 		(if (has_assoc? recipe_keys (scalar_query_probe_recipe_key stage requested_col))
 			(cons (symbol (scalar_query_probe_recipe_key stage requested_col))
@@ -1776,35 +1835,57 @@ stages. Replace inherited caller coordinates with those parameters so
 dependency preparation does not emit free outer-row symbols. Derived flattening
 may rename the live lookup while nested stages retain its logical predecessor;
 both names therefore bind to the same parameter. */
-(define rewrite_scalar_query_probe_params (lambda (index expr) (begin
-	/* A computed lookup is one complete caller coordinate. Replace that
-	exact expression before descending; its component columns do not denote
-	the computed value and must retain their own lexical meaning. */
-	/* Bare leaves cannot contain caller columns or session reads. Match keeps
-	located expressions transparent before the exact stored-key admission. */
-	(define bound (match expr
-		((symbol quote) _datum) nil
-		(cons _head _tail) (index expr)
-		_ nil))
-	(if (not (nil? bound)) bound (match expr
-		((symbol group-stage) _id _input _domain _keys _aggregates _having _output _order _limit _offset _facts)
-		(begin
-			/* Parameter binding changes executable operands, not the stage's
-			already published output interface. Freeze it before descending. */
-			(define stage (freeze_group_stage_aggregate_outputs expr))
-			(cons (car stage) (map (cdr stage) (lambda (child)
-				(rewrite_scalar_query_probe_params index child)))))
-		((symbol get_column) _tblvar _tbl_ignorecase _col _col_ignorecase)
-		(coalesceNil (index expr) expr)
-		((quote get_column) tblvar tbl_ignorecase col col_ignorecase)
-		(rewrite_scalar_query_probe_params index
-			(list (quote get_column) tblvar tbl_ignorecase col col_ignorecase))
-		((symbol quote) _datum) expr
-		(cons head tail) (if (query_session_read? expr)
-			(coalesceNil (index expr) expr)
-			(cons (rewrite_scalar_query_probe_params index head) (map tail (lambda (item)
-				(rewrite_scalar_query_probe_params index item)))))
-		_ expr)))))
+/* One projector owns one producer's complete parameter-binding scope. Catalog
+frames are lookup aids, not repeated executable tree children. The slot-3
+native once identity minted by make_indexed_lowering_catalog selects a small
+bucket, not equality: generic visitors may clone its local stages or parent.
+Require their native identities and the exact context tail, so caller/public
+frames and explicit cloned views remain distinct. Nothing is keyed by a
+stage ID, printed procedure, or captured-environment equivalence. */
+(define scalar_query_probe_param_projector (lambda (index) (begin
+	(define frames (make_structural_catalog 'ast))
+	(define project (lambda (expr) (begin
+		/* Whole computed caller coordinates bind before structural descent. */
+		(define bound (match expr
+			((symbol quote) _datum) nil
+			(cons _head _tail) (index expr)
+			_ nil))
+		(if (not (nil? bound)) bound
+			(lowering_catalog? expr) (begin
+				(define context (slice expr 5 (count expr)))
+				(define key (list (nth expr 3) context))
+				(define previous (find (coalesceNil (frames key) '()) (lambda (entry)
+					(and (identical? (nth entry 0) (nth expr 1))
+						(identical? (nth entry 1) (nth expr 4)))) nil))
+				(if (not (nil? previous)) (nth previous 2) (begin
+					/* Preserve local-before-parent lookup precedence. Derived indexes
+					must close over these rewritten stages, never the old directory. */
+					(define stages (map (nth expr 1) project))
+					(define parent (nth expr 4))
+					(define parent (if (lowering_catalog? parent) (project parent) parent))
+					(define rebuilt (lowering_catalog_with_projected_frame expr stages parent))
+					/* Descendants may publish another view in this same bucket. */
+					(frames key (cons (list (nth expr 1) (nth expr 4) rebuilt)
+						(coalesceNil (frames key) '())))
+					rebuilt)))
+			(match expr
+				((symbol group-stage) _id _input _domain _keys _aggregates _having _output _order _limit _offset _facts)
+				(begin
+					/* Freeze the original published columns even for an empty index.
+					All fields and non-catalog facts retain the same projection. An
+					explicit stage variant is never replaced by a same-ID catalog row. */
+					(define stage (freeze_group_stage_aggregate_outputs expr))
+					(cons (car stage) (map (cdr stage) project)))
+				((symbol get_column) _tblvar _tbl_ignorecase _col _col_ignorecase)
+				(coalesceNil (index expr) expr)
+				((quote get_column) tblvar tbl_ignorecase col col_ignorecase)
+				(project (list (quote get_column) tblvar tbl_ignorecase col col_ignorecase))
+				((symbol quote) _datum) expr
+				(cons head tail) (if (query_session_read? expr)
+					(coalesceNil (index expr) expr)
+					(cons (project head) (map tail project)))
+				_ expr)))))
+	project)))
 
 (define scalar_query_probe_recipe_binding (lambda (plan caller_invariant_symbols)
 	(match plan
@@ -1825,6 +1906,7 @@ both names therefore bind to the same parameter. */
 			(define params (map (produceN (count keys)) (lambda (i)
 				(symbol (concat "__probe_key_" i)))))
 			(define param_index (scalar_query_probe_param_index lookup_keys logical_lookup_keys params))
+			(define bind_params (scalar_query_probe_param_projector param_index))
 			(define invariant_entries (query_invariant_probe_entries_for_stages nested_stages))
 			(define annotated_nested_lookup
 				(stage_lookup_with_query_invariant_probe_bindings nested_stages invariant_entries))
@@ -1853,12 +1935,12 @@ both names therefore bind to the same parameter. */
 							annotated_nested_lookup invariant_sources input_default_alias expr)))))
 			(define rewrite_bound (lambda (expr)
 				(rewrite_invariants
-					(rewrite_scalar_query_probe_params param_index expr))))
+					(bind_params expr))))
 			/* Stage descriptors retain their aggregate columns. Only the scalar
 			recipe expression may replace a stage output with its query binding. */
 			(define rewrite_bound_stage (lambda (expr)
 				(rewrite_query_invariant_probe_expr
-					(rewrite_scalar_query_probe_params param_index expr))))
+					(bind_params expr))))
 			(define bound_stage (rewrite_bound_stage stage))
 			(define bound_keys (gs_keys bound_stage))
 			(define bound_value_expr (rewrite_bound value_expr))
@@ -2685,8 +2767,7 @@ alias directory or an expression list whose first root could be skipped. */
 		/* This copy serves only the executable closure proof. Catalog facts are
 		lookup aids, not probe expressions; retain the original stage unchanged
 		for actual binding, lowering, cost guards and input ownership. */
-		(scalar_probe_input_closed? (rewrite_scalar_query_probe_params index
-			(scalar_query_probe_stage_without_catalogs stage)))))))
+		(scalar_probe_input_closed? ((scalar_query_probe_param_projector index) (scalar_query_probe_stage_without_catalogs stage)))))))
 /* Stage payloads execute in their input's source namespace. Analyze them in
 that same scope, alongside the input's own executable expressions. A retained
 child publishes its caller dependencies through D; fact catalogs do not read SQL
@@ -2807,6 +2888,7 @@ columns. The inspection block is proof data and never a physical operator. */
 		(define parameters (if bind_caller (scoped_program_parameters (gs_id stage) caller_lookup) '()))
 		(define caller_index (if bind_caller
 			(scalar_query_probe_param_index caller_lookup caller_lookup parameters) nil))
+		(define bind_caller_params (if bind_caller (scalar_query_probe_param_projector caller_index) nil))
 		(define probe_catalog (qassoc_get (gs_facts stage) (quote probe_catalog) '()))
 		(define lowering_catalog (group_stage_lowering_catalog stage))
 		/* Resolve the existing dependency catalog before replacing its lookup
@@ -2822,10 +2904,10 @@ columns. The inspection block is proof data and never a physical operator. */
 				(list stage)))))
 		(define probe_stages (if bind_caller
 			(map raw_probe_stages (lambda (dependency)
-				(rewrite_scalar_query_probe_params caller_index dependency)))
+				(bind_caller_params dependency)))
 			raw_probe_stages))
 		(define stage (if bind_caller
-			(rewrite_scalar_query_probe_params caller_index stage) stage))
+			(bind_caller_params stage) stage))
 		(define src (gs_input stage))
 		(define raw_keys (gs_keys stage))
 		(define lookup_keys (qassoc_get (gs_facts stage) (quote lookup-keys) '()))
@@ -4181,7 +4263,7 @@ probe. */
 			(define index (scalar_query_probe_param_index lookup lookup parameters))
 			(cons (list 'lambda parameters
 				(lower_scalar_cardinality_probe_expr_using sources default_alias
-					(rewrite_scalar_query_probe_params index stage) requested_col))
+					((scalar_query_probe_param_projector index) stage) requested_col))
 				(map lookup (lambda (value) (lower_column_expr_for_join sources default_alias value))))))))
 
 (define lower_scalar_cardinality_probe_expr_using (lambda (sources default_alias stage requested_col)
@@ -10239,7 +10321,7 @@ ordinary count/overflow check in the scalar consumer. */
 				(unique_stages_by_id (merge (list local_stages (lowering_catalog_stages parent))))
 				local_stages)))))
 
-(define lowering_catalog_id_index (lambda (catalog) (nth catalog 2)))
+(define lowering_catalog_id_index (lambda (catalog) ((nth catalog 2))))
 (define lowering_catalog_group_cache_index (lambda (catalog) ((nth catalog 3))))
 (define lowering_catalog_parent (lambda (catalog) (nth catalog 4)))
 
@@ -10294,6 +10376,13 @@ no second projector or fallback catalog can discard a selected private mode. */
 			(lowering_catalog_input_profile catalog))
 		(lowering_catalog_input_contracts catalog))))
 
+/* A semantic projector changes local stages or parent, so both lazy derived
+indexes need a fresh closure. Context fields are compile-owner handles, copied
+exactly; flattening the parent would change local-before-parent lookup order. */
+(define lowering_catalog_with_projected_frame (lambda (catalog stages parent)
+	(merge (list (make_indexed_lowering_catalog stages parent)
+		(slice catalog 5 (count catalog))))))
+
 (define lowering_catalog_caller_input? (lambda (catalog)
 	(expression_equal? (lowering_catalog_input_profile catalog) 'caller)))
 
@@ -10320,7 +10409,9 @@ no second projector or fallback catalog can discard a selected private mode. */
 	(list
 		(quote lowering-catalog)
 		stages
-		(stage_dependency_id_index stages)
+		/* A catalog can be carried inside immutable probe ASTs. Keep this
+		derived mutable directory behind its native identity handle. */
+		(once (lambda () (stage_dependency_id_index stages)))
 		/* Most logical catalogs never resolve a physical carrier. Build this
 		index only on first physical lookup, once for this immutable catalog. */
 		(once (lambda () (stage_dependency_group_cache_index stages)))

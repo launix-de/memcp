@@ -23,24 +23,14 @@ test_cases:
     - true
     - true
 - name: Parameter rewrite changes the actual caller coordinate once and leaves contracts intact
-  scm: "(begin\n (define reference (list 'get_column \"caller\" false \"payload\" false))\n (define info\
-    \ (sql_typed_operation_info reference (list (sql_info reference \"SQL_VARIANT\" nil))\n  (list \"\
-    NVARCHAR\" (list 7)) (list \"utf8mb4_general_ci\" 4)))\n (define node (sql_info_formula info))\n (define\
-    \ replaced (rewrite_scalar_query_probe_params\n  (lambda (coordinate) (if (expression_equal? coordinate\
-    \ reference) 'bound_parameter nil)) node))\n (list (expression_equal? (sql_typed_operation_formula\
-    \ replaced) 'bound_parameter)\n  (expression_equal? (nth replaced 2) (nth node 2))\n  (empty_list?\
-    \ (logical_relation_free_column_refs replaced))))"
+  scm: "(begin\n (define reference (list 'get_column \"caller\" false \"payload\" false))\n (define info (sql_typed_operation_info reference (list (sql_info reference \"SQL_VARIANT\" nil))\n  (list \"NVARCHAR\" (list 7)) (list \"utf8mb4_general_ci\" 4)))\n (define node (sql_info_formula info))\n (define replaced ((scalar_query_probe_param_projector (lambda (coordinate) (if (expression_equal? coordinate reference) 'bound_parameter nil))) node))\n (list (expression_equal? (sql_typed_operation_formula replaced) 'bound_parameter)\n  (expression_equal? (nth replaced 2) (nth node 2))\n  (empty_list? (logical_relation_free_column_refs replaced))))"
   expect:
     result:
     - true
     - true
     - true
 - name: Unowned caller coordinates remain visible and never become metadata closure
-  scm: "(begin\n (define reference (list 'get_column \"caller\" false \"payload\" false))\n (define info\
-    \ (sql_typed_operation_info reference (list (sql_info reference \"SQL_VARIANT\" nil))\n  (list \"\
-    NVARCHAR\" (list 7)) (list \"utf8mb4_general_ci\" 4)))\n (define node (sql_info_formula info))\n (define\
-    \ replaced (rewrite_scalar_query_probe_params (lambda (_coordinate) nil) node))\n (list (expression_equal?\
-    \ replaced node)\n  (expression_equal? (logical_relation_free_column_refs replaced) (list reference))))"
+  scm: "(begin\n (define reference (list 'get_column \"caller\" false \"payload\" false))\n (define info (sql_typed_operation_info reference (list (sql_info reference \"SQL_VARIANT\" nil))\n  (list \"NVARCHAR\" (list 7)) (list \"utf8mb4_general_ci\" 4)))\n (define node (sql_info_formula info))\n (define replaced ((scalar_query_probe_param_projector (lambda (_coordinate) nil)) node))\n (list (expression_equal? replaced node)\n  (expression_equal? (logical_relation_free_column_refs replaced) (list reference))))"
   expect:
     result:
     - true
