@@ -334,7 +334,7 @@ test_cases:
         (define guard_after_growth
           (not (nil? (call_with_invocation_group_lifetime (lambda (scopes initializers observations) (begin
                   (define matched (sql_queryplan_matching_variant (list first_variant)
-            sess nil (lambda (_row) nil) (lambda (_fields) nil) (list scopes initializers observations)))
+            sess nil (lambda (_row) nil) (lambda (_fields) nil) (list scopes initializers observations) nil))
                   (if (nil? matched) nil (car matched))))))))
         (define second_formula (cached_parse cache "sql" (list parse_sql) "memcp-tests" query nil "root" sess true nil))
         (sql_execute_formula sess nil second_formula resultrow (lambda (_fields) nil))
@@ -372,7 +372,7 @@ test_cases:
         (define guard_after_growth
           (not (nil? (call_with_invocation_group_lifetime (lambda (scopes initializers observations) (begin
                   (define matched (sql_queryplan_matching_variant (list first_variant)
-            sess nil (lambda (_row) nil) (lambda (_fields) nil) (list scopes initializers observations)))
+            sess nil (lambda (_row) nil) (lambda (_fields) nil) (list scopes initializers observations) nil))
                   (if (nil? matched) nil (car matched))))))))
         (define second_formula (cached_parse cache "sql" (list parse_sql) "memcp-tests" query nil "root" sess true nil))
         (sql_execute_formula sess nil second_formula resultrow (lambda (_fields) nil))

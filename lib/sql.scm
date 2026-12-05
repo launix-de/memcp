@@ -994,25 +994,66 @@ No old-entry guards, preparers, locks or metadata have run at this boundary. */
 			(list (if (nil? initial_variant) (sql_compile_queryplan_variant parse_fn schema parse_query policy source_session tx "specialized" input_lifetime owner_context) initial_variant)) tx))
 		(list entry formula))))
 
-(define sql_queryplan_matching_variant (lambda (variants session tx resultrow resultfields lifetime)
+(define sql_queryplan_matching_variant (lambda (variants session tx resultrow resultfields lifetime __sql_admission_observer)
 	(match variants
 		(cons variant rest) (begin
 			(define context (sql_queryplan_input_context variant tx lifetime))
 			(define source_eligibility (sql_queryplan_eligibility_kernel variant))
 			(define guard (sql_queryplan_guard_kernel variant))
-			(if (and (if (expression_equal? source_eligibility true) true
-				(sql_queryplan_apply_input source_eligibility variant session tx resultrow resultfields context))
+			(if (and (if (expression_equal? source_eligibility true)
 				(begin
+					(define __sql_admission_eligibility_raw true)
+					(if (nil? __sql_admission_observer) true (begin
+						(__sql_admission_observer "eligibility_constant" true)
+						(__sql_admission_observer "eligibility_evaluated" false)
+						(__sql_admission_observer "eligibility_nil" (nil? __sql_admission_eligibility_raw))
+						(__sql_admission_observer "eligibility_false" (identical? __sql_admission_eligibility_raw false))
+						(__sql_admission_observer "eligibility_truth" (if __sql_admission_eligibility_raw true false))))
+					__sql_admission_eligibility_raw)
+				(begin
+					(define __sql_admission_eligibility_raw (sql_queryplan_apply_input source_eligibility variant session tx resultrow resultfields context))
+					(if (nil? __sql_admission_observer) true (begin
+						(__sql_admission_observer "eligibility_constant" false)
+						(__sql_admission_observer "eligibility_evaluated" true)
+						(__sql_admission_observer "eligibility_nil" (nil? __sql_admission_eligibility_raw))
+						(__sql_admission_observer "eligibility_false" (identical? __sql_admission_eligibility_raw false))
+						(__sql_admission_observer "eligibility_truth" (if __sql_admission_eligibility_raw true false))))
+					__sql_admission_eligibility_raw))
+				(begin
+					(if (nil? __sql_admission_observer) true (begin
+						(__sql_admission_observer "preparations_entered" true)
+						(define __sql_admission_declared (count (nth variant 2)))
+						(__sql_admission_observer "preparations_declared" (if (> __sql_admission_declared 1024) 1024 __sql_admission_declared))
+						(__sql_admission_observer "counts_overflow" (> __sql_admission_declared 1024))
+						(__sql_admission_observer "map_started" true)))
 					(map (nth variant 2) (lambda (preparation) (begin
 						(define expression (sql_queryplan_preparation_expr preparation))
 						(define compiled (sql_queryplan_compile_formula tx
 							(if (sql_queryplan_input_profiled? variant)
 								(list 'physical-query-program (list '__physical_input_context) expression) expression)))
 						(sql_queryplan_apply_input compiled variant session tx resultrow resultfields context))))
-					(if (expression_equal? guard true) true
-						(sql_queryplan_apply_input guard variant session tx resultrow resultfields context))))
+					(if (nil? __sql_admission_observer) true (__sql_admission_observer "map_completed" true))
+					(if (expression_equal? guard true)
+						(begin
+							(define __sql_admission_guard_raw true)
+							(if (nil? __sql_admission_observer) true (begin
+								(__sql_admission_observer "guard_constant" true)
+								(__sql_admission_observer "guard_evaluated" false)
+								(__sql_admission_observer "guard_nil" (nil? __sql_admission_guard_raw))
+								(__sql_admission_observer "guard_false" (identical? __sql_admission_guard_raw false))
+								(__sql_admission_observer "guard_truth" (if __sql_admission_guard_raw true false))))
+							__sql_admission_guard_raw)
+						(begin
+							(define __sql_admission_guard_raw (sql_queryplan_apply_input guard variant session tx resultrow resultfields context))
+							(if (nil? __sql_admission_observer) true (begin
+								(__sql_admission_observer "guard_constant" false)
+								(__sql_admission_observer "guard_evaluated" true)
+								(__sql_admission_observer "guard_nil" (nil? __sql_admission_guard_raw))
+								(__sql_admission_observer "guard_false" (identical? __sql_admission_guard_raw false))
+								(__sql_admission_observer "guard_truth" (if __sql_admission_guard_raw true false))))
+							__sql_admission_guard_raw))))
 				(list variant context)
-				(sql_queryplan_matching_variant rest session tx resultrow resultfields lifetime)))
+				(sql_queryplan_matching_variant rest session tx resultrow resultfields lifetime __sql_admission_observer)))
 		_ nil)))
 
 /* Called only by the final else branch of a cached plan. Recheck after taking
@@ -1038,7 +1079,7 @@ the common guard-dispatch path. */
 							(list)
 							(begin
 								(define current_variants (entry "variants"))
-								(define matching (sql_queryplan_matching_variant current_variants session tx resultrow resultfields lifetime))
+								(define matching (sql_queryplan_matching_variant current_variants session tx resultrow resultfields lifetime nil))
 								(if matching (list matching false) (begin
 									(define specialized (sql_compile_queryplan_variant parse_fn schema parse_query policy session compile_tx
 										"specialized" lifetime owner_context))
@@ -1057,14 +1098,34 @@ the common guard-dispatch path. */
 						(sql_queryplan_execute_owned_cache owner_context cache_key parse_fn schema parse_query policy
 							session tx resultrow resultfields lifetime)
 						(begin
+							(define __sql_admission_observer (if (cadr selected) (newsession) nil))
 							(define admitted (if (cadr selected)
-								(sql_queryplan_matching_variant (list (car selected)) session tx resultrow resultfields lifetime)
+								(sql_queryplan_matching_variant (list (car selected)) session tx resultrow resultfields lifetime __sql_admission_observer)
 								(car selected)))
 							/* A compile is not execution admission. A fresh false assumption
 							refuses before effects after this one compile; the retained-variant
 							cap is not a bound on recursive compilation attempts. */
 							(if (nil? admitted)
-								(error "query plan assumptions changed during compilation")
+								(begin
+									/* Diagnostic output must not enter configured persistent print logs. */
+									(if (equal? (settings "PrintLog") false)
+										(print "DIAG_SQL_FRESH_ADMISSION_V2 fresh=1 admitted=0 atom_known=0"
+											" e_const=" (if (__sql_admission_observer "eligibility_constant") 1 0)
+											" e_eval=" (if (__sql_admission_observer "eligibility_evaluated") 1 0)
+											" e_nil=" (if (__sql_admission_observer "eligibility_nil") 1 0)
+											" e_false=" (if (__sql_admission_observer "eligibility_false") 1 0)
+											" e_truth=" (if (__sql_admission_observer "eligibility_truth") 1 0)
+											" p_enter=" (if (__sql_admission_observer "preparations_entered") 1 0)
+											" p_map_start=" (if (__sql_admission_observer "map_started") 1 0)
+											" p_map_done=" (if (__sql_admission_observer "map_completed") 1 0)
+											" g_const=" (if (__sql_admission_observer "guard_constant") 1 0)
+											" g_eval=" (if (__sql_admission_observer "guard_evaluated") 1 0)
+											" g_nil=" (if (__sql_admission_observer "guard_nil") 1 0)
+											" g_false=" (if (__sql_admission_observer "guard_false") 1 0)
+											" g_truth=" (if (__sql_admission_observer "guard_truth") 1 0)
+											" overflow=" (if (__sql_admission_observer "counts_overflow") 1 0)
+											" p_decl=" (coalesceNil (__sql_admission_observer "preparations_declared") 0)) true)
+									(error "query plan assumptions changed during compilation"))
 								(begin
 									(define variant (car admitted)) (define context (cadr admitted))
 									(if (sql_parameter_generic? variant)

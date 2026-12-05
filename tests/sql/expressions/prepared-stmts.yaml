@@ -432,7 +432,7 @@ test_cases:
           (strlike (pretty_print latest_formula 120) "%(lambda (session tx resultrow resultfields)%")
           (not (nil? (call_with_invocation_group_lifetime (lambda (scopes initializers observations) (begin
                   (define matched (sql_queryplan_matching_variant (list (car (entry "variants")))
-            sess nil (lambda (_row) nil) (lambda (_fields) nil) (list scopes initializers observations)))
+            sess nil (lambda (_row) nil) (lambda (_fields) nil) (list scopes initializers observations) nil))
                   (if (nil? matched) nil (car matched))))))))
           "ok"
           (error (concat "unexpected guarded cache state: " first_result "/" second_result "/" third_result
