@@ -371,6 +371,26 @@ func (lease *triggerDeclarationWriterLease) Close() error {
 	return nil
 }
 
+// Refuse this endpoint's already pending foreign declaration BEFORE a strong
+// identity read can wait for its owner. This grants no read/write authority;
+// NativeIdentity and the actual declaration owners still reattest afterwards.
+func (t *table) refusePendingTriggerDeclaration(tx *TxContext) {
+	t.requireVisibleNativeIdentity(tx)
+	var original *transactionState
+	if tx != nil {
+		original = tx.transactionState
+	}
+	conflict := t.writeAdmission.hasForeignDeclaration(original)
+	t.mu.Lock()
+	writer := t.triggerDeclarationWriter
+	conflict = conflict || writer != nil && writer.transaction != original
+	t.mu.Unlock()
+	t.requireVisibleNativeIdentity(tx)
+	if conflict {
+		panic("native declaration conflict: table has a pending declaration; retry maintenance")
+	}
+}
+
 // Acquire before the definition writer. A retained reader, including one still
 // preparing its native definition proof, refuses without waiting for itself.
 func (tx *TxContext) claimTriggerDeclarationWriter(t *table) *triggerDeclarationWriterLease {

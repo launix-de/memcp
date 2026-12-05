@@ -18,15 +18,62 @@ type standaloneMutationAdmission struct {
 	transaction *transactionState
 	mode        *databaseLocalDeclarationLease
 	bytes       uint
+	closeMu     sync.Mutex
+	retainer    *schemaMutationMOSILease
+	closeAsked  bool
+	closed      bool
 	once        sync.Once
 }
 
 func (admission *standaloneMutationAdmission) Close() error {
+	admission.closeMu.Lock()
+	defer admission.closeMu.Unlock()
+	admission.closeAsked = true
+	if admission.retainer != nil {
+		return nil // the SAME charged owner now retires after native inputs
+	}
+	return admission.closeLocked()
+}
+
+// Caller owns closeMu. No callbacks or native admission are run during close.
+func (admission *standaloneMutationAdmission) closeLocked() error {
 	admission.once.Do(func() {
 		_ = admission.mode.Close()
 		admission.database.adjustMetadataMemory(admission.bytes, 0)
+		admission.closed = true
 	})
 	return nil
+}
+
+// Lookup only the one actual original resource. A pending factory is resolved
+// OUTSIDE schemas.mu by its caller; never wait for a sibling needing that lock.
+func (tx *TxContext) standaloneMutationForSchema(db *database) (*standaloneMutationAdmission, <-chan struct{}) {
+	scope := tx.resourceScope()
+	scope.mu.Lock()
+	entry := scope.entries["native-standalone-mutation/"+db.Name]
+	scope.mu.Unlock()
+	if entry == nil {
+		return nil, nil
+	}
+	select {
+	case <-entry.done:
+	default:
+		return nil, entry.done
+	}
+	if entry.failure != nil {
+		panic(entry.failure)
+	}
+	admission, ok := entry.value.Any().(*standaloneMutationAdmission)
+	if !ok || admission == nil {
+		panic("standalone mutation resource belongs to another native owner")
+	}
+	admission.closeMu.Lock()
+	defer admission.closeMu.Unlock()
+	if admission.closed || admission.database != db || admission.transaction != tx.transactionState ||
+		admission.mode == nil || admission.mode.db != db || admission.mode.maintenance || GetDatabase(db.Name) != db {
+		panic("standalone mutation resource belongs to another native owner")
+	}
+	return admission, nil
 }
 
 // Resolve only at native operator setup, before shard/schema/UNIQUE locks or
@@ -61,6 +108,19 @@ func (tx *TxContext) admitStandaloneMutation(db *database) *standaloneMutationAd
 		db.adjustMetadataMemory(0, bytes)
 		charged = true
 		result := scm.NewAny(admission)
+		// The ORIGINAL standalone locality/namespace admission above is still
+		// mandatory, including for role-excluded effective-native absence.
+		// Only after it succeeds may an existing schema original transfer its
+		// one selected-local pin into this same newly charged admission.
+		func() {
+			tx.schemas.mu.Lock()
+			defer tx.schemas.mu.Unlock()
+			if schema := tx.schemaMutationMOSI(db); schema != nil {
+				schema.adoptStandaloneMutation(admission)
+			}
+		}()
+		// No fallible work follows the exact-owner handoff. The factory has
+		// already constructed/charged its value, and decision is excluded.
 		accepted = true
 		return result
 	}))

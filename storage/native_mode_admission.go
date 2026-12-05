@@ -72,15 +72,40 @@ func (db *database) admitLocalCatalogLocked(maintenance bool) *databaseLocalDecl
 	if databases.ReadMap.Get(db.Name) != db {
 		panic("native database declaration owner was replaced")
 	}
+	if !maintenance && (replicationStarting.Load() || replication.Load() != nil || sharedClusterDatabase(db.Name)) {
+		panic("public foreign declaration requires distributed table admission")
+	}
+	return db.retainCatalogNamespaceLocked(maintenance)
+}
+
+// A selected-ABSENT native schema operation shares the SAME namespace lifetime
+// pin. It does not inherit standalone local-FK admission's global-mode policy:
+// role-excluded databases still use their actual absent effective adapter.
+// A positive adapter returns no pin; native M and its incoming schema installer
+// keep their existing acquisition/maintenance order unchanged.
+// Caller may hold an actual definition read or schemas.mu. Take namespaceMu
+// ONLY; never schema/definition/publication locks or native rights here.
+func (db *database) admitSelectedLocalSchema(maintenance bool) *databaseLocalDeclarationLease {
+	databases.namespaceMu.Lock()
+	defer databases.namespaceMu.Unlock()
+	if databases.ReadMap.Get(db.Name) != db {
+		panic("native database declaration owner was replaced")
+	}
+	if effectiveSchemaReplication(db) != nil {
+		return nil
+	}
+	return db.retainCatalogNamespaceLocked(maintenance)
+}
+
+// Caller owns namespaceMu and has attested this exact registered database.
+// This is only the existing scalar lifetime owner, never native permission.
+func (db *database) retainCatalogNamespaceLocked(maintenance bool) *databaseLocalDeclarationLease {
 	if maintenance {
 		if db.localCatalogPins.Load() != 0 {
 			panic("native database has pending declarations; retry maintenance")
 		}
 		db.localCatalogMaintenance.Add(1)
 	} else {
-		if replicationStarting.Load() || replication.Load() != nil || sharedClusterDatabase(db.Name) {
-			panic("public foreign declaration requires distributed table admission")
-		}
 		if db.localCatalogMaintenance.Load() != 0 {
 			panic("native database declaration conflicts with active maintenance; retry statement")
 		}

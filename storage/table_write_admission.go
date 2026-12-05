@@ -721,8 +721,10 @@ func (t *table) requiresNativeAdmission() bool {
 // Database retirement/backend publication freezes the table set through its
 // existing persistence lifecycle owner before borrowing these operation leases.
 // Admission is fail-fast; a failed batch releases every earlier table lease.
-func (db *database) admitNativeMaintenance() (release func()) {
-	operation := db.admitLocalCatalog(true)
+func (db *database) admitNativeMaintenance(operation *databaseLocalDeclarationLease) (release func()) {
+	if operation == nil || operation.db != db || !operation.maintenance {
+		panic("native database maintenance requires its actual namespace reservation")
+	}
 	var releases []func()
 	accepted := false
 	defer func() {

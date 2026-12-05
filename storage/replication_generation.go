@@ -1106,7 +1106,7 @@ func schemaImportMaintenance(db *database) (release func(), err error) {
 			err = fmt.Errorf("native schema installation admission: %v", failure)
 		}
 	}()
-	return db.admitNativeMaintenance(), nil
+	return db.admitNativeMaintenance(db.admitLocalCatalog(true)), nil
 }
 
 func (r *replicationManager) installSchema(source, name string, engine PersistenceEngine, data []byte, backup bool) error {

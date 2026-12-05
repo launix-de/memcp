@@ -2922,7 +2922,7 @@ func AlterDatabaseStorage(schema string, targetConfig json.RawMessage, currentTx
 	// Acquire the existing operation lifetime before destination construction
 	// or blob-catalog initialization can have effects. Its scalar database
 	// admission also excludes a local FK constructor before its first endpoint.
-	defer db.admitNativeMaintenance()()
+	defer db.admitNativeMaintenance(db.admitLocalCatalog(true))()
 	dst := createPersistenceFromConfig(schema, targetConfig)
 	if dst == nil {
 		panic("unknown or invalid storage backend")
@@ -3048,6 +3048,13 @@ func DropDatabase(schema string, ifexists bool) bool {
 		}
 		panic("Database " + schema + " does not exist")
 	}
+	// Selected absence has no M serialization. Reserve the existing namespace
+	// lifetime BEFORE publication can wait for an original pending declaration.
+	// Positive native M keeps its original import/maintenance order unchanged.
+	operation := db.admitSelectedLocalSchema(true)
+	if operation != nil {
+		defer operation.Close() // covers GetWrite and every pre-batch refusal
+	}
 	// Database removal shares the same native publication capability as DDL.
 	// A decided catalog generation cannot lose its journal or predecessor files
 	// while COMMIT still owns that capability.
@@ -3058,7 +3065,10 @@ func DropDatabase(schema string, ifexists bool) bool {
 	}
 	db.persistenceLifecycle.Lock()
 	defer db.persistenceLifecycle.Unlock()
-	defer db.admitNativeMaintenance()()
+	if operation == nil {
+		operation = db.admitLocalCatalog(true) // unchanged positive-M boundary
+	}
+	defer db.admitNativeMaintenance(operation)()
 	if err := db.settleCatalogParticipantDecisions(true); err != nil {
 		panic(err)
 	}

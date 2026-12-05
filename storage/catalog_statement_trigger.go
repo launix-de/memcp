@@ -406,6 +406,7 @@ func createStatementTrigger(t *table, name string, timing TriggerTiming, languag
 			return createStatementTrigger(t, name, timing, language, source, events, replace, mustExist, current)
 		})
 	}
+	t.refusePendingTriggerDeclaration(tx)
 	t.NativeIdentity(tx, schemaReadDefinitions, nil)
 	tx.requireDeclarationEndpoint(t, maintenanceAlter)
 	header := TriggerDescription{Name: name, Timing: timing, Language: language, Source: source, StatementEvents: events}
