@@ -13549,7 +13549,7 @@ contain large subtrees. Volatile calls still execute once per occurrence. */
 		(if (not (nil? found))
 			found
 			(if (and (source_is_base_table? src)
-				(or (nil? target_alias) (equal?? (source_alias src) target_alias))
+				(or (nil? target_alias) (equal? (source_alias src) target_alias))
 				(and (equal? (source_schema src) target_schema)
 					(equal? (source_relation src) target_tbl)))
 				src
@@ -13562,7 +13562,7 @@ contain large subtrees. Volatile calls still execute once per occurrence. */
 		(reduce (coalesceNil sources '()) (lambda (found src)
 			(if (not (nil? found))
 				found
-				(if (and (equal?? (source_alias src) target_alias)
+				(if (and (equal? (source_alias src) target_alias)
 					(and (equal? (source_schema src) target_schema)
 						(equal? (source_relation src) target_tbl)))
 					src
@@ -13778,16 +13778,16 @@ The optional mandatory D must retain its published 0:1 lookup proof from T. */
 		((symbol join-node) kind left right predicates)
 		(if (equal? kind 'left-outer)
 			(if (nil? (mutation_join_leaf_alias right)) nil
-				(equal?? (mutation_join_leaf_alias left) alias)
+				(equal? (mutation_join_leaf_alias left) alias)
 				(list nil true true)
 				(match left
 					((symbol join-node) inner target driver inner_predicates)
-					(if (and (equal? inner 'inner) (equal?? (mutation_join_leaf_alias target) alias)
+					(if (and (equal? inner 'inner) (equal? (mutation_join_leaf_alias target) alias)
 						(not (nil? (mutation_join_leaf_alias driver))))
 						(list (mutation_join_leaf_alias driver) false
 							(join_optimizer_node_condition (join_optimizer_tree_predicates left))) nil)
 					_ nil))
-			(and (equal? kind 'inner) (equal?? (mutation_join_leaf_alias left) alias))
+			(and (equal? kind 'inner) (equal? (mutation_join_leaf_alias left) alias))
 			(match right
 				((symbol join-node) outer driver nullable _outer_predicates)
 				(if (and (equal? outer 'left-outer) (not (nil? (mutation_join_leaf_alias driver)))
@@ -13811,7 +13811,7 @@ no row bag, new storage capability or source ordering is introduced. */
 		(define profile (outer_update_target_profile tree alias))
 		(define facts (qb_facts block))
 		(if (or (nil? profile) (empty_list? (coalesceNil (qb_fields block) '()))
-			(source_outer? target) (not (equal?? (join_optimizer_tree_first_alias tree) alias))
+			(source_outer? target) (not (equal? (join_optimizer_tree_first_alias tree) alias))
 			(not (equal? (count sources) (if (nil? (car profile)) 2 3)))
 			(not (prejoin_sources_distinct? sources))
 			(not (reduce sources (lambda (native source) (and native (source_is_native_table? source))) true))
@@ -13841,7 +13841,7 @@ no row bag, new storage capability or source ordering is introduced. */
 							(combine_where (coalesceNil (qb_where block) true)
 								(join_optimizer_node_condition (join_optimizer_tree_predicates tree)))))
 						(define access (combine_where_terms (source_join_exprs sources) condition))
-						(define other_aliases (filter (source_aliases sources) (lambda (other) (not (equal?? other alias)))))
+						(define other_aliases (filter (source_aliases sources) (lambda (other) (not (equal? other alias)))))
 						(define bindings (filter (split_and_terms access) (lambda (term)
 							(and (or (not (nil? (equality_term_operands term))) (not (nil? (null_safe_equality_operands term))))
 								(expr_refs_alias? default_alias alias term) (expr_refs_any_alias? default_alias other_aliases term)))))
@@ -13850,7 +13850,7 @@ no row bag, new storage capability or source ordering is introduced. */
 						(if (not (reduce (extract_assoc (dml_storage_assignments target (qb_fields block)) (lambda (name _expression) name))
 							(lambda (stable name) (and stable (not (contains? bound_columns name)))) true)) nil
 							(begin
-								(define remaining_sources (filter sources (lambda (source) (not (equal?? (source_alias source) alias)))))
+								(define remaining_sources (filter sources (lambda (source) (not (equal? (source_alias source) alias)))))
 								(define parts (physical_partition_condition default_alias target remaining_sources condition))
 								(define remaining (join_optimizer_tree_without_aliases tree (list alias)))
 								(define where (condition_without_join_tree_predicates (nth parts 2) remaining))
@@ -13891,8 +13891,8 @@ key or byte-wise equality is inferred. */
 			((symbol join-leaf) right _right_predicates) _predicates)
 		(if (expression_equal? kind 'inner)
 			(begin
-				(define target_left (equal?? left (source_alias target)))
-				(define target_right (equal?? right (source_alias target)))
+				(define target_left (equal? left (source_alias target)))
+				(define target_right (equal? right (source_alias target)))
 				(define source (if target_left (join_optimizer_source_by_alias sources right)
 					target_right (join_optimizer_source_by_alias sources left) nil))
 				(if (and (not (nil? source)) (source_is_base_table? target) (source_is_base_table? source)
@@ -13919,7 +13919,7 @@ key or byte-wise equality is inferred. */
 				/* Consume placed predicates at their existing tree boundaries. A
 				target-only residual runs before the source probe, exactly once. */
 				(define residual (condition_without_join_tree_predicates full_condition tree))
-				(define target_left (equal?? (mutation_join_leaf_alias (nth tree 2)) alias))
+				(define target_left (equal? (mutation_join_leaf_alias (nth tree 2)) alias))
 				/* A two-native INNER join has the same row predicate in either
 				orientation. Before driving by target, repartition every placed
 				predicate once; no right-leaf predicate may escape its source scope. */
@@ -13984,7 +13984,7 @@ consumers; an immutable value barrier grants no stale declaration authority. */
 UPDATE. A value barrier changes when payloads are read, never this admission. */
 (define dml_joined_bound_target_columns (lambda (sources first_alias target_alias stages cond) (begin
 	(define other_aliases (filter (source_aliases sources) (lambda (alias)
-		(not (equal?? alias target_alias)))))
+		(not (equal? alias target_alias)))))
 	(define target_join_terms (filter (split_and_terms
 		(combine_where_terms (source_join_exprs sources) cond)) (lambda (term)
 			(and (or (not (nil? (equality_term_operands term)))
@@ -13994,7 +13994,7 @@ UPDATE. A value barrier changes when payloads are read, never this admission. */
 	(define bound_target_columns (merge_unique (list
 		(merge (map target_join_terms (lambda (term)
 			(extract_columns_for_join_alias sources first_alias target_alias term))))
-		(merge (map (filter sources (lambda (source) (not (equal?? (source_alias source) target_alias))))
+		(merge (map (filter sources (lambda (source) (not (equal? (source_alias source) target_alias))))
 			(lambda (source) (extract_columns_for_join_alias sources first_alias target_alias
 				(logical_source_input_exprs stages source))))))))
 	bound_target_columns)))
@@ -14032,7 +14032,7 @@ UPDATE. A value barrier changes when payloads are read, never this admission. */
 			(ordered_join_sources_are_unique_lookups_acc sources first_alias stages
 				(combine_where_terms (source_join_exprs sources) cond)
 				(list target_src) (filter sources (lambda (src)
-					(not (equal?? (source_alias src) target_alias))))
+					(not (equal? (source_alias src) target_alias))))
 				mutation_session true
 				(qassoc_get (qb_facts block) (quote comparison-contracts) '()) (qb_facts block))))
 		/* An actual empty visible target domain cannot produce a joined write.
@@ -14075,7 +14075,7 @@ UPDATE. A value barrier changes when payloads are read, never this admission. */
 				(if (reduce sources (lambda (safe src) (and safe
 					(or (not (and (source_is_base_table? src)
 						(equal? (source_schema src) target_schema) (equal? (source_relation src) target_tbl)
-						(not (equal?? (source_alias src) target_alias))))
+						(not (equal? (source_alias src) target_alias))))
 						(mutation_same_target_identity? sources first_alias target_src src
 							(combine_where_terms (source_join_exprs sources) cond)
 							mutation_session)
@@ -14239,7 +14239,7 @@ contract and complete native caller prefix; no scalar-semantics adaptation. */
 	(define target (dml_target_source sources target_schema target_table
 		(qassoc_get (qb_facts block) 'dml_target_alias nil)))
 	(define others (filter sources (lambda (source)
-		(not (and (not (nil? target)) (equal?? (source_alias source) (source_alias target)))))))
+		(not (and (not (nil? target)) (equal? (source_alias source) (source_alias target)))))))
 	(if (and (not (nil? target)) (source_is_native_table? target) (not (source_outer? target))
 		(equal? (count sources) 2) (single_source? others)
 		(first_partition_row_stage? (source_stage_output_stage stages (car others)))
@@ -14250,8 +14250,8 @@ contract and complete native caller prefix; no scalar-semantics adaptation. */
 			(match tree
 				((symbol join-node) kind left right _predicates)
 				(if (and (or (expression_equal? kind 'inner) (expression_equal? kind 'left-outer))
-					(equal?? (mutation_join_leaf_alias left) (source_alias target))
-					(equal?? (mutation_join_leaf_alias right) (source_alias source))
+					(equal? (mutation_join_leaf_alias left) (source_alias target))
+					(equal? (mutation_join_leaf_alias right) (source_alias source))
 					(equal? (source_outer? source) (expression_equal? kind 'left-outer)))
 					(list target source (source_stage_output_stage stages source) tree left right kind) nil)
 				_ nil)) nil))))
@@ -16679,6 +16679,17 @@ current scalar once. No input expression or caller procedure is evaluated. */
 		(define resolved (sql_bind_catalog_declarations query tx compile_session))
 		(define schema (qb_schema resolved))
 		(define all_defs (qb_sources resolved))
+		/* The query keeps its caller database for unqualified nested inputs.
+		Only the mutation sink follows its explicitly selected source alias. */
+		(define target_schema (if (nil? tblalias) schema (begin
+			(define target (source_for_alias all_defs nil tblalias false))
+			(if (nil? target)
+				(neumann_fail "build_queryplan" "DML target relation mismatch")
+				(begin
+					(define database (source_schema target))
+					(if (nil? (dml_target_source (list target) database tbl tblalias))
+						(neumann_fail "build_queryplan" "DML target relation mismatch")
+						database))))))
 		(define cols (qb_fields resolved))
 		(define condition (qb_where resolved))
 		(define order (qb_order resolved))
@@ -16697,7 +16708,7 @@ current scalar once. No input expression or caller procedure is evaluated. */
 			(qb_group resolved) (qb_having resolved) order (qb_limit resolved) (qb_offset resolved)
 			(qb_hidden resolved) (qb_stages resolved) facts))
 		(define formula (neumann_compile_ir_pipeline
-			(ir_with_return (decorrelate_logical_query query) (list (quote dml) schema tbl))
+			(ir_with_return (decorrelate_logical_query query) (list (quote dml) target_schema tbl))
 			planning_session tx nil nil))
 		(if collected formula
 			(begin

@@ -1,0 +1,180 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Canonical mutation aliases preserve exact source occurrences after dialect spelling resolution
+setup:
+- sql: CREATE DATABASE qualified_alias_left
+- sql: CREATE DATABASE qualified_alias_right
+- sql: CREATE TABLE qualified_alias_left.alias_rows(id INT PRIMARY KEY,payload INT)
+- sql: INSERT INTO qualified_alias_left.alias_rows VALUES(1,100),(2,200),(3,NULL)
+- sql: CREATE TABLE qualified_alias_right.alias_rows(other_id INT PRIMARY KEY,payload INT)
+- sql: INSERT INTO qualified_alias_right.alias_rows VALUES(5,500),(6,NULL)
+- sql: CREATE TABLE canonical_alias_self(id INT PRIMARY KEY,payload INT)
+- sql: INSERT INTO canonical_alias_self VALUES(1,10),(2,20),(3,NULL)
+- sql: CREATE TABLE canonical_alias_delete(id INT PRIMARY KEY,payload INT)
+- sql: INSERT INTO canonical_alias_delete VALUES(1,10),(2,20),(3,NULL)
+cleanup:
+- sql: DROP DATABASE IF EXISTS qualified_alias_left
+- sql: DROP DATABASE IF EXISTS qualified_alias_right
+- sql: DROP TABLE IF EXISTS canonical_alias_self
+- sql: DROP TABLE IF EXISTS canonical_alias_delete
+test_cases:
+- name: A qualified TSQL target keeps its nonfirst exact canonical alias
+  sql: |-
+    UPDATE qualified_alias_left.dbo.alias_rows SET payload=777
+    FROM qualified_alias_right.dbo.alias_rows AS [x]
+    CROSS JOIN qualified_alias_left.dbo.alias_rows AS [X]
+    WHERE other_id=5 AND id=1
+  max_time: 5
+  syntax: tsql
+  expect:
+    affected_rows: 1
+- name: Only the selected database and row receive the nonfirst update
+  sql: SELECT id,payload FROM qualified_alias_left.alias_rows ORDER BY id
+  max_time: 5
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      payload: 777
+    - id: 2
+      payload: 200
+    - id: 3
+      payload: null
+- name: The casefold sibling source keeps every original value
+  sql: SELECT other_id,payload FROM qualified_alias_right.alias_rows ORDER BY other_id
+  max_time: 5
+  expect:
+    rows: 2
+    data:
+    - other_id: 5
+      payload: 500
+    - other_id: 6
+      payload: null
+- name: Raw TSQL user spelling resolves to the actual mixed-case alias before shared DML
+  sql: |-
+    UPDATE mIxEd SET payload=888
+    FROM qualified_alias_left.dbo.alias_rows AS [MiXeD]
+    WHERE id=2
+  max_time: 5
+  syntax: tsql
+  expect:
+    affected_rows: 1
+- name: Dialect spelling canonicalization preserves complete target rows
+  sql: SELECT id,payload FROM qualified_alias_left.alias_rows ORDER BY id
+  max_time: 5
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      payload: 777
+    - id: 2
+      payload: 888
+    - id: 3
+      payload: null
+- name: PostgreSQL quoted aliases remain distinct canonical source IDs
+  sql: |-
+    UPDATE qualified_alias_left.alias_rows AS "X" SET payload=999
+    FROM qualified_alias_right.alias_rows AS "x"
+    WHERE "X".id=1 AND "x".other_id=5
+  max_time: 5
+  syntax: psql
+  expect:
+    affected_rows: 1
+- name: The quoted target occurrence receives its own update
+  sql: SELECT id,payload FROM qualified_alias_left.alias_rows ORDER BY id
+  max_time: 5
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      payload: 999
+    - id: 2
+      payload: 888
+    - id: 3
+      payload: null
+- name: Quoted occurrence binding leaves the joined database unchanged
+  sql: SELECT other_id,payload FROM qualified_alias_right.alias_rows ORDER BY other_id
+  max_time: 5
+  expect:
+    rows: 2
+    data:
+    - other_id: 5
+      payload: 500
+    - other_id: 6
+      payload: null
+- name: A bound self join updates the second exact occurrence and native row
+  scm: |-
+    (begin
+      (define actor (newsession)) (actor "username" "root")
+      (with_query_request actor nil 0 "canonical alias self update" "cursor-stability" (lambda (statement)
+        (statement "canonical alias self update" false (lambda (tx) (begin
+          (define sources (list
+            (list "x" "memcp-tests" "canonical_alias_self" false nil nil)
+            (list "X" "memcp-tests" "canonical_alias_self" false nil nil)))
+          (define condition (list (quote and)
+            (list (quote equal?) (list (quote get_column) "x" false "id" false) (list (quote sql_type_expr) 1 "INT" nil))
+            (list (quote equal?) (list (quote get_column) "X" false "id" false) (list (quote sql_type_expr) 2 "INT" nil))))
+          (define query (make_query_block "memcp-tests" sources (list "payload" 222) condition
+            nil nil nil nil nil nil nil nil))
+          (sql_execute_formula actor tx
+            (sql_queryplan_compile_formula tx
+              (build_dml_plan "canonical_alias_self" "X" query actor tx))
+            (lambda (row) true) (lambda fields true))))))))
+  max_time: 5
+  expect:
+    result: 1
+- name: Same-table aliases retain separate row identities and untouched NULL
+  sql: SELECT id,payload FROM canonical_alias_self ORDER BY id
+  max_time: 5
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      payload: 10
+    - id: 2
+      payload: 222
+    - id: 3
+      payload: null
+- name: Canonical multi-delete specs retain both distinct occurrence row IDs
+  scm: |-
+    (begin
+      (define actor (newsession)) (actor "username" "root")
+      (with_query_request actor nil 0 "canonical alias multi delete" "cursor-stability" (lambda (statement)
+        (statement "canonical alias multi delete" false (lambda (tx) (begin
+          (define sources (list
+            (list "x" "memcp-tests" "canonical_alias_delete" false nil nil)
+            (list "X" "memcp-tests" "canonical_alias_delete" false nil nil)))
+          (define targets (list
+            (list "x" "memcp-tests" "canonical_alias_delete")
+            (list "X" "memcp-tests" "canonical_alias_delete")))
+          (define condition (list (quote and)
+            (list (quote equal?) (list (quote get_column) "x" false "id" false) (list (quote sql_type_expr) 1 "INT" nil))
+            (list (quote equal?) (list (quote get_column) "X" false "id" false) (list (quote sql_type_expr) 2 "INT" nil))))
+          (sql_execute_formula actor tx
+            (sql_queryplan_compile_formula tx
+              (build_multi_delete_plan "memcp-tests" targets sources condition actor tx))
+            (lambda (row) true) (lambda fields true))))))))
+  max_time: 5
+  expect:
+    result: 2
+- name: Both selected native rows are deleted and the NULL row survives
+  sql: SELECT id,payload FROM canonical_alias_delete ORDER BY id
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - id: 3
+      payload: null
+- name: Independent same-table mutation state survives multi-delete
+  sql: SELECT id,payload FROM canonical_alias_self ORDER BY id
+  max_time: 5
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      payload: 10
+    - id: 2
+      payload: 222
+    - id: 3
+      payload: null

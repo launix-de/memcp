@@ -1660,7 +1660,7 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html */
 			(define tbl (match first_def '(_ _ t _ _ _declarations) t))
 			(define tblalias (match first_def '(id _ _ _ _ _declarations) id))
 			/* policy: write access check */
-			(if policy (policy schema tbl true) true)
+			(if policy (policy (source_schema first_def) tbl true) true)
 			/* Route ALL UPDATE (single + multi-table) through the query planner.
 			The planner handles column resolution, inner_selects, joins. */
 			(define assignments (sql_canonical_assignments
