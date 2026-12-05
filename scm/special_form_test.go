@@ -113,15 +113,19 @@ func TestEveryGlobalSpecialFormHasDeclarationJITHooks(t *testing.T) {
 		}
 	}
 	wantSyntax := map[string]SyntaxKind{
-		"quote":     SyntaxQuote,
-		"eval":      SyntaxEval,
-		"parser":    SyntaxParser,
-		"lambda":    SyntaxLambda,
-		"match":     SyntaxMatch,
-		"match_mut": SyntaxMatch,
-		"begin":     SyntaxBegin,
-		"begin_mut": SyntaxBeginMut,
-		"outer":     SyntaxOuter,
+		"quote":       SyntaxQuote,
+		"eval":        SyntaxEval,
+		"parser":      SyntaxParser,
+		"lambda":      SyntaxLambda,
+		"match":       SyntaxMatch,
+		"match_mut":   SyntaxMatch,
+		"begin":       SyntaxBegin,
+		"begin_mut":   SyntaxBeginMut,
+		"outer":       SyntaxOuter,
+		"and":         SyntaxConditionalOperands,
+		"or":          SyntaxConditionalOperands,
+		"coalesce":    SyntaxConditionalOperands,
+		"coalesceNil": SyntaxConditionalOperands,
 	}
 	for name, want := range wantSyntax {
 		definition := declarations[name]

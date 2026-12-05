@@ -24,11 +24,347 @@ import "strings"
 
 // These operations expose language metadata, independent of SQL or storage.
 func initExpressionMetadata() {
+	Declare(&Globalenv, &Declaration{Name: "procedure?", Fn: func(a ...Scmer) Scmer {
+		return NewBool(scmerCallable(a[0]))
+	}, Type: &TypeDescriptor{Kind: "func", Description: "reports resolved procedure kind (native function, closure, Scheme procedure or JIT entry); checks neither arity nor purity, invokes nothing and performs no symbol lookup; keyed-callable data and promises are not procedures",
+		Params: []*TypeDescriptor{{Kind: "any", Label: "value"}}, Return: &TypeDescriptor{Kind: "bool"}, Const: true,
+		JITInlineCost: 18,
+		JITEmit: func(ctx *JITContext, sourceArgs []Scmer, args []JITValueDesc, result JITValueDesc) JITValueDesc {
+			declaration := declarations["procedure?"]
+			if !jitGeneratedEmitterInline(ctx, declaration, args) {
+				ctx.Coverage.NativeCalls++
+				return jitEmitGeneratedCallBoundary(ctx, declaration, sourceArgs, args, result)
+			}
+			/* DO NEVER MANUALLY EDIT THIS SECTION. RUN make jitgen TO UPDATE */
+			for i := range args {
+				ctx.StabilizeDescForControlFlow(&args[i])
+			}
+			d0 := args[0]
+			d0.ID = 0
+			ctx.EnsureDesc(&d0)
+			d1 := d0
+			_ = d1
+			ctx.StabilizeDescForControlFlow(&d1)
+			inlineHome2 := d1
+			inlineHome2.ID = 0
+			lbl0 := ctx.ReserveLabel()
+			bbpos_1_0 := int32(-1)
+			_ = bbpos_1_0
+			lbl1 := ctx.ReserveLabel()
+			_ = lbl1
+			bbpos_1_1 := int32(-1)
+			_ = bbpos_1_1
+			lbl2 := ctx.ReserveLabel()
+			_ = lbl2
+			bbpos_1_2 := int32(-1)
+			_ = bbpos_1_2
+			lbl3 := ctx.ReserveLabel()
+			_ = lbl3
+			bbpos_1_3 := int32(-1)
+			_ = bbpos_1_3
+			lbl4 := ctx.ReserveLabel()
+			_ = lbl4
+			bbpos_1_4 := int32(-1)
+			_ = bbpos_1_4
+			lbl5 := ctx.ReserveLabel()
+			_ = lbl5
+			bbpos_1_5 := int32(-1)
+			_ = bbpos_1_5
+			lbl6 := ctx.ReserveLabel()
+			_ = lbl6
+			bbpos_1_6 := int32(-1)
+			_ = bbpos_1_6
+			lbl7 := ctx.ReserveLabel()
+			_ = lbl7
+			bbpos_1_0 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
+			ctx.MarkLabel(lbl1)
+			ctx.ResolveFixups()
+			d1 = inlineHome2
+			ctx.ReclaimUntrackedRegs()
+			ctx.ReclaimUntrackedRegs()
+			d3 := d1
+			d3.ID = 0
+			d4 := ctx.EmitGetTagDesc(&d3, JITValueDesc{Loc: LocAny})
+			ctx.StabilizeDescForControlFlow(&d4)
+			inlineHome5 := d4
+			inlineHome5.ID = 0
+			ctx.ReclaimUntrackedRegs()
+			ctx.EnsureDesc(&d4)
+			var d6 JITValueDesc
+			if d4.Loc == LocImm {
+				d6 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(uint64(d4.Imm.Int()) == uint64(0x8))}
+			} else {
+				r0 := ctx.AllocRegExcept(d4.Reg)
+				ctx.EmitCmpRegImm32(d4.Reg, 8)
+				d6 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r0, Condition: CondEqual}
+				ctx.BindReg(r0, &d6)
+			}
+			ctx.ReclaimUntrackedRegs()
+			d7 := d6
+			ctx.SyncDesc(&d7)
+			if d7.Loc != LocImm && d7.Loc != LocFlags {
+				panic("jit: fused If condition is neither LocImm nor LocFlags")
+			}
+			lbl8 := ctx.ReserveLabel()
+			lbl9 := ctx.ReserveLabel()
+			if d7.Loc == LocImm {
+				if d7.Imm.Bool() {
+					ctx.MarkLabel(lbl8)
+					ctx.EmitJmp(lbl2)
+				} else {
+					ctx.MarkLabel(lbl9)
+					ctx.EmitJmp(lbl3)
+				}
+			} else {
+				ctx.EmitJump(d7.Condition, lbl8)
+				ctx.EmitJmp(lbl9)
+				ctx.FreeDesc(&d6)
+				ctx.MarkLabel(lbl8)
+				ctx.EmitJmp(lbl2)
+				ctx.MarkLabel(lbl9)
+				ctx.EmitJmp(lbl3)
+			}
+			bbpos_1_2 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
+			ctx.MarkLabel(lbl3)
+			ctx.ResolveFixups()
+			d1 = inlineHome2
+			d4 = inlineHome5
+			ctx.ReclaimUntrackedRegs()
+			ctx.ReclaimUntrackedRegs()
+			ctx.EnsureDesc(&d4)
+			resultTarget8 := false
+			_ = resultTarget8
+			var d9 JITValueDesc
+			if d4.Loc == LocImm {
+				d9 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(uint64(d4.Imm.Int()) == uint64(0x9))}
+			} else {
+				r1 := ctx.AllocRegExcept(d4.Reg)
+				ctx.EmitCmpRegImm32(d4.Reg, 9)
+				d9 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r1, Condition: CondEqual}
+				ctx.BindReg(r1, &d9)
+			}
+			ctx.ReclaimUntrackedRegs()
+			d10 := d9
+			ctx.SyncDesc(&d10)
+			if d10.Loc != LocImm && d10.Loc != LocFlags {
+				panic("jit: fused If condition is neither LocImm nor LocFlags")
+			}
+			lbl10 := ctx.ReserveLabel()
+			lbl11 := ctx.ReserveLabel()
+			if d10.Loc == LocImm {
+				if d10.Imm.Bool() {
+					ctx.MarkLabel(lbl10)
+					ctx.EmitJmp(lbl2)
+				} else {
+					ctx.MarkLabel(lbl11)
+					ctx.EmitJmp(lbl4)
+				}
+			} else {
+				ctx.EmitJump(d10.Condition, lbl10)
+				ctx.EmitJmp(lbl11)
+				ctx.FreeDesc(&d9)
+				ctx.MarkLabel(lbl10)
+				ctx.EmitJmp(lbl2)
+				ctx.MarkLabel(lbl11)
+				ctx.EmitJmp(lbl4)
+			}
+			bbpos_1_3 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
+			ctx.MarkLabel(lbl4)
+			ctx.ResolveFixups()
+			d1 = inlineHome2
+			d4 = inlineHome5
+			ctx.ReclaimUntrackedRegs()
+			ctx.ReclaimUntrackedRegs()
+			ctx.EnsureDesc(&d4)
+			var d11 JITValueDesc
+			if d4.Loc == LocImm {
+				d11 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(uint64(d4.Imm.Int()) == uint64(0x15))}
+			} else {
+				r2 := ctx.AllocRegExcept(d4.Reg)
+				ctx.EmitCmpRegImm32(d4.Reg, 21)
+				d11 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r2, Condition: CondEqual}
+				ctx.BindReg(r2, &d11)
+			}
+			ctx.ReclaimUntrackedRegs()
+			d12 := d11
+			ctx.SyncDesc(&d12)
+			if d12.Loc != LocImm && d12.Loc != LocFlags {
+				panic("jit: fused If condition is neither LocImm nor LocFlags")
+			}
+			lbl12 := ctx.ReserveLabel()
+			lbl13 := ctx.ReserveLabel()
+			if d12.Loc == LocImm {
+				if d12.Imm.Bool() {
+					ctx.MarkLabel(lbl12)
+					ctx.EmitJmp(lbl2)
+				} else {
+					ctx.MarkLabel(lbl13)
+					ctx.EmitJmp(lbl5)
+				}
+			} else {
+				ctx.EmitJump(d12.Condition, lbl12)
+				ctx.EmitJmp(lbl13)
+				ctx.FreeDesc(&d11)
+				ctx.MarkLabel(lbl12)
+				ctx.EmitJmp(lbl2)
+				ctx.MarkLabel(lbl13)
+				ctx.EmitJmp(lbl5)
+			}
+			bbpos_1_4 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
+			ctx.MarkLabel(lbl5)
+			ctx.ResolveFixups()
+			d1 = inlineHome2
+			d4 = inlineHome5
+			ctx.ReclaimUntrackedRegs()
+			ctx.ReclaimUntrackedRegs()
+			ctx.EnsureDesc(&d4)
+			var d13 JITValueDesc
+			if d4.Loc == LocImm {
+				d13 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(uint64(d4.Imm.Int()) == uint64(0xa))}
+			} else {
+				r3 := ctx.AllocRegExcept(d4.Reg)
+				ctx.EmitCmpRegImm32(d4.Reg, 10)
+				d13 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r3, Condition: CondEqual}
+				ctx.BindReg(r3, &d13)
+			}
+			ctx.ReclaimUntrackedRegs()
+			d14 := d13
+			ctx.SyncDesc(&d14)
+			if d14.Loc != LocImm && d14.Loc != LocFlags {
+				panic("jit: fused If condition is neither LocImm nor LocFlags")
+			}
+			lbl14 := ctx.ReserveLabel()
+			lbl15 := ctx.ReserveLabel()
+			if d14.Loc == LocImm {
+				if d14.Imm.Bool() {
+					ctx.MarkLabel(lbl14)
+					ctx.EmitJmp(lbl2)
+				} else {
+					ctx.MarkLabel(lbl15)
+					ctx.EmitJmp(lbl6)
+				}
+			} else {
+				ctx.EmitJump(d14.Condition, lbl14)
+				ctx.EmitJmp(lbl15)
+				ctx.FreeDesc(&d13)
+				ctx.MarkLabel(lbl14)
+				ctx.EmitJmp(lbl2)
+				ctx.MarkLabel(lbl15)
+				ctx.EmitJmp(lbl6)
+			}
+			bbpos_1_5 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
+			ctx.MarkLabel(lbl6)
+			ctx.ResolveFixups()
+			d1 = inlineHome2
+			d4 = inlineHome5
+			ctx.ReclaimUntrackedRegs()
+			ctx.ReclaimUntrackedRegs()
+			ctx.EnsureDesc(&d4)
+			var d15 JITValueDesc
+			if d4.Loc == LocImm {
+				d15 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(uint64(d4.Imm.Int()) == uint64(0xb))}
+			} else {
+				r4 := ctx.AllocRegExcept(d4.Reg)
+				ctx.EmitCmpRegImm32(d4.Reg, 11)
+				d15 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r4, Condition: CondEqual}
+				ctx.BindReg(r4, &d15)
+			}
+			ctx.ReclaimUntrackedRegs()
+			d16 := d15
+			ctx.SyncDesc(&d16)
+			if d16.Loc != LocImm && d16.Loc != LocFlags {
+				panic("jit: fused If condition is neither LocImm nor LocFlags")
+			}
+			lbl16 := ctx.ReserveLabel()
+			lbl17 := ctx.ReserveLabel()
+			if d16.Loc == LocImm {
+				if d16.Imm.Bool() {
+					ctx.MarkLabel(lbl16)
+					ctx.EmitJmp(lbl2)
+				} else {
+					ctx.MarkLabel(lbl17)
+					ctx.EmitJmp(lbl7)
+				}
+			} else {
+				ctx.EmitJump(d16.Condition, lbl16)
+				ctx.EmitJmp(lbl17)
+				ctx.FreeDesc(&d15)
+				ctx.MarkLabel(lbl16)
+				ctx.EmitJmp(lbl2)
+				ctx.MarkLabel(lbl17)
+				ctx.EmitJmp(lbl7)
+			}
+			bbpos_1_6 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
+			ctx.MarkLabel(lbl7)
+			ctx.ResolveFixups()
+			d1 = inlineHome2
+			d4 = inlineHome5
+			ctx.ReclaimUntrackedRegs()
+			ctx.ReclaimUntrackedRegs()
+			r5 := ctx.AllocReg()
+			d17 := JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(false)}
+			_ = d17
+			ctx.EnsureDesc(&d17)
+			if d17.Loc == LocRegPair {
+				panic("jit: scalar inline return has LocRegPair")
+			} else {
+				ctx.EmitMovToReg(r5, d17)
+			}
+			ctx.EmitJmp(lbl0)
+			bbpos_1_1 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
+			ctx.MarkLabel(lbl2)
+			ctx.ResolveFixups()
+			d1 = inlineHome2
+			d4 = inlineHome5
+			ctx.ReclaimUntrackedRegs()
+			ctx.ReclaimUntrackedRegs()
+			d18 := JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(true)}
+			_ = d18
+			ctx.EnsureDesc(&d18)
+			if d18.Loc == LocRegPair {
+				panic("jit: scalar inline return has LocRegPair")
+			} else {
+				ctx.EmitMovToReg(r5, d18)
+			}
+			ctx.EmitJmp(lbl0)
+			ctx.MarkLabel(lbl0)
+			d19 := JITValueDesc{Loc: LocReg, Reg: r5}
+			ctx.BindReg(r5, &d19)
+			ctx.BindReg(r5, &d19)
+			ctx.FreeDesc(&d0)
+			ctx.SyncDesc(&d19)
+			if ctx.hasBooleanFlags(d19) {
+				return d19
+			}
+			if result.Loc == LocAny {
+				result = JITValueDesc{Loc: LocRegPair, Type: JITTypeUnknown, Reg: ctx.AllocReg(), Reg2: ctx.AllocReg()}
+				ctx.BindReg(result.Reg, &result)
+				ctx.BindReg(result.Reg2, &result)
+			}
+			if d19.Loc == LocImm {
+				ctx.EmitMakeBool(result, d19)
+			} else {
+				ctx.EmitMakeBool(result, d19)
+				ctx.FreeReg(d19.Reg)
+			}
+			result.Type = tagBool
+			return result
+			return result
+		},
+	}})
 	Declare(&Globalenv, &Declaration{Name: "expression_syntax", Fn: func(a ...Scmer) Scmer {
 		return ExpressionSyntax(a[0])
 	}, Type: &TypeDescriptor{Kind: "func", Description: "exposes source-independent AST data with named special forms",
 		Params: []*TypeDescriptor{{Kind: "any", Label: "expression"}}, Return: &TypeDescriptor{Kind: "any"}, Const: true,
 		JITEmit: jitEmitExpressionMetadataCall("expression_syntax"),
+	},
+	})
+	Declare(&Globalenv, &Declaration{Name: "expression_referenced_bindings", Fn: func(a ...Scmer) Scmer {
+		return ExpressionReferencedBindings(a[0], a[1])
+	}, Type: &TypeDescriptor{Kind: "func", Description: "filters candidate lexical bindings in order; delayed syntax, explicit outer evaluation, unknown callees or conditional publication conservatively retain all candidates",
+		Params: []*TypeDescriptor{{Kind: "any", Label: "expression"}, {Kind: "list", Label: "binding_symbols"}},
+		Return: &TypeDescriptor{Kind: "list"}, Const: true,
+		JITEmit: jitEmitExpressionMetadataCall("expression_referenced_bindings"),
 	},
 	})
 	Declare(&Globalenv, &Declaration{Name: "expression_equal?", Fn: func(a ...Scmer) Scmer {
@@ -113,6 +449,41 @@ func expressionCallDepth(expr Scmer, heads []Scmer, limit int) int {
 		}
 	}
 	return matched + maximum
+}
+
+// ExpressionReferencedBindings reuses the compiler's lexical owners once for
+// the candidate list, preserving candidate order and duplicate occurrences.
+// Ordinary opaque callables retain their own captures; delayed syntax,
+// explicit outer evaluation, unknown callees or conditional publication retain
+// the enclosing environment.
+func ExpressionReferencedBindings(expression, candidates Scmer) Scmer {
+	candidates = candidates.WithoutSourceInfo()
+	if !candidates.IsSlice() {
+		panic("expression_referenced_bindings requires a list of binding symbols")
+	}
+	bindings := make([]Scmer, len(candidates.Slice()))
+	for i, candidate := range candidates.Slice() {
+		candidate = candidate.WithoutSourceInfo()
+		if !candidate.IsSymbol() {
+			panic("expression_referenced_bindings requires binding symbols")
+		}
+		bindings[i] = candidate
+	}
+	if len(bindings) == 0 || jitExpressionConsumesRuntimeEnv(expression) ||
+		jitLexicalBindingsNeedRuntime(NewSlice(nil), expression) {
+		return NewSlice(bindings)
+	}
+	free := make(map[Symbol]bool)
+	for _, name := range jitLambdaFreeSymbols(NewSlice(nil), expression) {
+		free[name] = true
+	}
+	result := make([]Scmer, 0, len(bindings))
+	for _, candidate := range bindings {
+		if free[candidate.Symbol()] {
+			result = append(result, candidate)
+		}
+	}
+	return NewSlice(result)
 }
 
 // Expression metadata traverses arbitrary trees and runtime declarations.

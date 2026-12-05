@@ -1,0 +1,613 @@
+# Copyright (C) 2026 MemCP Contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+
+metadata:
+  version: '1.0'
+  description: Bound producer catalogs retain actual caller values, original interfaces and independent
+    context owners
+setup:
+- sql: DROP TABLE IF EXISTS bpg_lines
+- sql: DROP TABLE IF EXISTS bpg_amounts
+- sql: DROP TABLE IF EXISTS bpg_flags
+- sql: DROP TABLE IF EXISTS bpg_callers
+- sql: CREATE TABLE bpg_callers(id INT PRIMARY KEY,owner_id INT,cutoff INT)
+- sql: CREATE TABLE bpg_amounts(id INT PRIMARY KEY,amount INT)
+- sql: CREATE TABLE bpg_flags(id INT PRIMARY KEY)
+- sql: CREATE TABLE bpg_lines(id INT PRIMARY KEY,owner_id INT,amount_id INT,flag_id INT)
+- sql: INSERT INTO bpg_callers VALUES(1,1,0),(2,2,10),(3,NULL,0),(4,1,20),(5,99,0),(6,1,NULL)
+- sql: INSERT INTO bpg_amounts VALUES(11,10),(12,20),(13,7)
+- sql: INSERT INTO bpg_flags VALUES(9)
+- sql: INSERT INTO bpg_lines VALUES(1,1,11,9),(2,1,12,9),(3,2,13,9)
+test_cases:
+- name: Nested aggregate catalogs bind complete NULL-bearing and duplicate caller tuples
+  sql: |-
+    SELECT c.id,
+     (SELECT SUM((SELECT p.amount FROM bpg_amounts p WHERE p.id=l.amount_id LIMIT 1))
+      FROM bpg_lines l WHERE l.owner_id=c.owner_id
+       AND EXISTS(SELECT 1 FROM bpg_flags f WHERE f.id=l.flag_id)) AS total,
+     (SELECT SUM((SELECT q.amount FROM bpg_amounts q WHERE q.id=m.amount_id LIMIT 1))
+      FROM bpg_lines m WHERE m.owner_id=c.owner_id
+       AND (SELECT z.amount FROM bpg_amounts z WHERE z.id=m.amount_id LIMIT 1)>=c.cutoff
+       AND EXISTS(SELECT 1 FROM bpg_flags g WHERE g.id=m.flag_id)) AS filtered
+    FROM bpg_callers c ORDER BY c.id
+  expect:
+    rows: 6
+    data:
+    - &id001
+      id: 1
+      total: 30
+      filtered: 30
+    - &id002
+      id: 2
+      total: 7
+      filtered: null
+    - &id003
+      id: 3
+      total: null
+      filtered: null
+    - id: 4
+      total: 30
+      filtered: 20
+    - &id004
+      id: 5
+      total: null
+      filtered: null
+    - &id005
+      id: 6
+      total: 30
+      filtered: null
+- name: Independent computed caller coordinates retain their complete bound producer views
+  sql: |-
+    SELECT c.id,
+     (SELECT SUM((SELECT p.amount FROM bpg_amounts p WHERE p.id=l.amount_id LIMIT 1))
+      FROM bpg_lines l WHERE l.owner_id=c.owner_id
+       AND EXISTS(SELECT 1 FROM bpg_flags f WHERE f.id=l.flag_id)) AS total,
+     (SELECT SUM((SELECT q.amount FROM bpg_amounts q WHERE q.id=m.amount_id LIMIT 1))
+      FROM bpg_lines m WHERE m.owner_id=c.owner_id
+       AND (SELECT z.amount FROM bpg_amounts z WHERE z.id=m.amount_id LIMIT 1)>=c.cutoff+1
+       AND EXISTS(SELECT 1 FROM bpg_flags g WHERE g.id=m.flag_id)) AS filtered
+    FROM bpg_callers c ORDER BY c.id
+  expect:
+    rows: 6
+    data:
+    - *id001
+    - *id002
+    - *id003
+    - id: 4
+      total: 30
+      filtered: null
+    - *id004
+    - *id005
+- name: Cold and initialized derived indexes expose bound values before and after strict AST hashing
+  scm: |-
+    (begin
+    (define coordinate (list 'get_column "caller" false "key" false))
+    (define parameter '__bound_catalog_value)
+    (define make_stage (lambda (id value facts)
+      (make_group_stage id (list "l" "memcp-tests" "bpg_lines" false true nil)
+        (list coordinate) (list coordinate) (list (list value '+ 0))
+        nil (list) (list) nil nil facts)))
+    (define execute_value (lambda (stage column value) (begin
+      (define aggregate (scalar_first_probe_aggregate stage column))
+      (eval (list (list 'lambda (list parameter) (car aggregate)) value)))))
+    (define bindings (scalar_query_probe_param_index (list coordinate) (list coordinate) (list parameter)))
+    (define originals (map (produceN 12) (lambda (i)
+      (make_stage (concat "bound-stage-" i) (list '+ coordinate i) (list)))))
+    (define columns (map originals (lambda (stage) (car (group_stage_aggregate_columns stage)))))
+    (define cold (make_indexed_lowering_catalog originals nil))
+    (define warm (make_indexed_lowering_catalog originals nil))
+    (lowering_catalog_id_index warm)
+    (lowering_catalog_group_cache_index warm)
+    (define project (scalar_query_probe_param_projector bindings))
+    (define bound_cold (project cold))
+    (define bound_warm (project warm))
+    (define values (lambda (catalog value)
+      (mapIndex originals (lambda (i original)
+        (execute_value (stage_by_id catalog (gs_id original)) (nth columns i) value)))))
+    (define exact (make_structural_catalog 'ast))
+    (map (produceN 5) (lambda (i) (exact (concat "force-native-hash-" i) i)))
+    (exact bound_cold 71)
+    (lowering_catalog_id_index bound_cold)
+    (define before (exact bound_cold))
+    (lowering_catalog_group_cache_index bound_cold)
+    (list (values bound_cold 7) (values bound_warm 9) before (exact bound_cold)))
+  expect:
+    result:
+    - - 7
+      - 8
+      - 9
+      - 10
+      - 11
+      - 12
+      - 13
+      - 14
+      - 15
+      - 16
+      - 17
+      - 18
+    - - 9
+      - 10
+      - 11
+      - 12
+      - 13
+      - 14
+      - 15
+      - 16
+      - 17
+      - 18
+      - 19
+      - 20
+    - 71
+    - 71
+- name: Exact catalog context frames preserve parent precedence and a distinct explicit root variant
+  scm: |-
+    (begin
+    (define coordinate (list 'get_column "caller" false "key" false))
+    (define parameter '__bound_catalog_value)
+    (define make_stage (lambda (id value facts)
+      (make_group_stage id (list "l" "memcp-tests" "bpg_lines" false true nil)
+        (list coordinate) (list coordinate) (list (list value '+ 0))
+        nil (list) (list) nil nil facts)))
+    (define execute_value (lambda (stage column value) (begin
+      (define aggregate (scalar_first_probe_aggregate stage column))
+      (eval (list (list 'lambda (list parameter) (car aggregate)) value)))))
+    (define bindings (scalar_query_probe_param_index (list coordinate) (list coordinate) (list parameter)))
+    (define parent_shared (make_stage "shared" (list '+ coordinate 100) (list)))
+    (define parent_only (make_stage "parent-only" (list '+ coordinate 200) (list)))
+    (define local_shared (make_stage "shared" coordinate (list)))
+    (define parent (make_indexed_lowering_catalog (list parent_shared parent_only) nil))
+    (define local (make_indexed_lowering_catalog (list local_shared) parent))
+    (define public_session (newsession)) (public_session "owner" 1)
+    (define caller_session (newsession)) (caller_session "owner" 2)
+    (define contracts (newsession)) (contracts "owner" 31)
+    (define public (lowering_catalog_with_input_profile
+      (lowering_catalog_with_planning_session local public_session) 'public))
+    (define caller (lowering_catalog_with_input_contracts
+      (lowering_catalog_with_input_profile
+        (lowering_catalog_with_planning_session local caller_session) 'caller) contracts))
+    (define explicit (make_stage "shared" (list '+ coordinate 1000)
+      (list (list 'lowering_catalog caller)
+        (list 'condition (list '+ coordinate 5))
+        (list 'quoted-control (list 'quote coordinate)))))
+    (define project (scalar_query_probe_param_projector bindings))
+    (define bound_public (project public))
+    (define bound_caller (project caller))
+    (define bound_explicit (project explicit))
+    (define read_local (lambda (catalog)
+      (execute_value (stage_by_id catalog "shared")
+        (car (group_stage_aggregate_columns local_shared)) 7)))
+    (list (read_local bound_caller)
+      (execute_value (stage_by_id bound_caller "parent-only")
+        (car (group_stage_aggregate_columns parent_only)) 7)
+      (execute_value bound_explicit (car (group_stage_aggregate_columns explicit)) 7)
+      (string (lowering_catalog_input_profile bound_public))
+      (string (lowering_catalog_input_profile bound_caller))
+      ((lowering_catalog_planning_session bound_public) "owner")
+      ((lowering_catalog_planning_session bound_caller) "owner")
+      ((lowering_catalog_input_contracts bound_caller) "owner")
+      (eval (list (list 'lambda (list parameter)
+        (qassoc_get (gs_facts bound_explicit) 'condition nil)) 7))
+      (read_local (group_stage_lowering_catalog bound_explicit))
+      (expression_equal? (eval (qassoc_get (gs_facts bound_explicit) 'quoted-control nil)) coordinate)))
+  expect:
+    result:
+    - 7
+    - 207
+    - 1007
+    - public
+    - caller
+    - 1
+    - 2
+    - 31
+    - 12
+    - 7
+    - true
+- name: Independent projector scopes retain NULL values and empty binding still freezes published output
+  scm: |-
+    (begin
+    (define coordinate (list 'get_column "caller" false "key" false))
+    (define parameter '__bound_catalog_value)
+    (define make_stage (lambda (id value facts)
+      (make_group_stage id (list "l" "memcp-tests" "bpg_lines" false true nil)
+        (list coordinate) (list coordinate) (list (list value '+ 0))
+        nil (list) (list) nil nil facts)))
+    (define execute_value (lambda (stage column value) (begin
+      (define aggregate (scalar_first_probe_aggregate stage column))
+      (eval (list (list 'lambda (list parameter) (car aggregate)) value)))))
+    (define bindings (scalar_query_probe_param_index (list coordinate) (list coordinate) (list parameter)))
+    (define source (make_stage "independent-scope" coordinate (list)))
+    (define column (car (group_stage_aggregate_columns source)))
+    (define catalog (make_indexed_lowering_catalog (list source) nil))
+    (define first (scalar_query_probe_param_projector
+      (scalar_query_probe_param_index (list coordinate) (list coordinate) (list parameter))))
+    (define other_parameter (symbol "__different_catalog_value"))
+    (define second (scalar_query_probe_param_projector
+      (scalar_query_probe_param_index (list coordinate) (list coordinate) (list other_parameter))))
+    (define literal (make_stage "empty-index" 17 (list)))
+    (define literal_column (car (group_stage_aggregate_columns literal)))
+    (define empty (scalar_query_probe_param_projector (lambda (_coordinate) nil)))
+    (define frozen_literal (empty literal))
+    (list (execute_value (stage_by_id (first catalog) "independent-scope") column 3)
+      (eval (list (list 'lambda (list other_parameter)
+        (car (scalar_first_probe_aggregate (stage_by_id (second catalog) "independent-scope") column))) nil))
+      (execute_value (stage_by_id (first catalog) "independent-scope") column 8)
+      (execute_value frozen_literal literal_column 0)
+      (not (nil? (qassoc_get (gs_facts frozen_literal) 'aggregate_output_columns nil)))))
+  expect:
+    result:
+    - 3
+    - null
+    - 8
+    - 17
+    - true
+- name: Generic catalog copies sharing one old index identity retain exact local and parent views
+  scm: |-
+    (begin
+    (define coordinate (list 'get_column "caller" false "key" false))
+    (define parameter '__bound_catalog_value)
+    (define make_stage (lambda (id value facts)
+      (make_group_stage id (list "l" "memcp-tests" "bpg_lines" false true nil)
+        (list coordinate) (list coordinate) (list (list value '+ 0))
+        nil (list) (list) nil nil facts)))
+    (define execute_value (lambda (stage column value) (begin
+      (define aggregate (scalar_first_probe_aggregate stage column))
+      (eval (list (list 'lambda (list parameter) (car aggregate)) value)))))
+    (define bindings (scalar_query_probe_param_index (list coordinate) (list coordinate) (list parameter)))
+    (define original (make_stage "variant" coordinate (list)))
+    (define parent_stage (make_stage "parent-only" (list '+ coordinate 200) (list)))
+    (define parent (make_indexed_lowering_catalog (list parent_stage) nil))
+    (define catalog (make_indexed_lowering_catalog (list original) parent))
+    (define variant (make_stage "variant" (list '+ coordinate 100) (list)))
+    (define changed_stages (list 'lowering-catalog (list variant)
+      (nth catalog 2) (nth catalog 3) (nth catalog 4)))
+    (define another_parent_stage (make_stage "parent-only" (list '+ coordinate 300) (list)))
+    (define changed_parent (list 'lowering-catalog (nth catalog 1)
+      (nth catalog 2) (nth catalog 3)
+      (make_indexed_lowering_catalog (list another_parent_stage) nil)))
+    (define nested (make_stage "variant" (list '+ coordinate 1000)
+      (list (list 'lowering_catalog catalog))))
+    (define nested_frame (list 'lowering-catalog (list nested)
+      (nth catalog 2) (nth catalog 3) (nth catalog 4)))
+    (define project (scalar_query_probe_param_projector bindings))
+    /* Recursive child publication shares the coarse bucket, but not its exact frame. */
+    (define bound_nested (project nested_frame))
+    (define bound_original (project catalog))
+    (define bound_variant (project changed_stages))
+    (define bound_parent (project changed_parent))
+    (define read (lambda (catalog source id)
+      (execute_value (stage_by_id catalog id) (car (group_stage_aggregate_columns source)) 7)))
+    (list (read bound_original original "variant")
+      (read bound_variant variant "variant")
+      (read bound_parent another_parent_stage "parent-only")
+      (read bound_nested nested "variant")
+      (read (group_stage_lowering_catalog (stage_by_id bound_nested "variant")) original "variant")
+      (identical? bound_original
+        (group_stage_lowering_catalog (stage_by_id bound_nested "variant")))))
+  expect:
+    result:
+    - 7
+    - 107
+    - 307
+    - 1007
+    - 7
+    - true
+- name: Post-binding invariant and symbol projection rebuild the same actual indexed stage view
+  scm: |-
+    (begin
+    (define coordinate (list 'get_column "caller" false "key" false))
+    (define parameter '__bound_catalog_value)
+    (define make_stage (lambda (id value facts)
+      (make_group_stage id (list "l" "memcp-tests" "bpg_lines" false true nil)
+        (list coordinate) (list coordinate) (list (list value '+ 0))
+        nil (list) (list) nil nil facts)))
+    (define execute_value (lambda (stage column value) (begin
+      (define aggregate (scalar_first_probe_aggregate stage column))
+      (eval (list (list 'lambda (list parameter) (car aggregate)) value)))))
+    (define bindings (scalar_query_probe_param_index (list coordinate) (list coordinate) (list parameter)))
+    (define presence (make_group_stage "invariant-input"
+      (list "l" "memcp-tests" "bpg_lines" false true nil)
+      (list) (list) (list aggregate_count_descriptor) nil (list) (list) nil nil
+      (list (list 'null_semantics 'exists) (list 'presence_only true))))
+    (define requested (query_invariant_probe_requested_col presence))
+    (define holder (make_stage "holder" (list 'scalar_first_probe presence requested) (list)))
+    (define column (car (group_stage_aggregate_columns holder)))
+    (define original (make_indexed_lowering_catalog (list holder presence) nil))
+    (define bound ((scalar_query_probe_param_projector bindings) original))
+    (lowering_catalog_id_index bound)
+    (define rewritten (rewrite_query_invariant_probe_expr bound))
+    (define binding_name (symbol (query_invariant_probe_binding_key presence requested)))
+    (define read (lambda (catalog formal value) (begin
+      (define aggregate (scalar_first_probe_aggregate (stage_by_id catalog "holder") column))
+      (eval (list (list 'lambda (list formal) (car aggregate)) value)))))
+    (define first (read rewritten binding_name 17))
+    (lowering_catalog_id_index rewritten)
+    (define replacement (symbol "__bound_invariant_replacement"))
+    (define replacements (list (string binding_name) replacement))
+    (define renamed (rewrite_query_invariant_probe_symbols replacements rewritten))
+    (list first (read renamed replacement 29)))
+  expect:
+    result:
+    - 17
+    - 29
+- name: Invariant producer projection visits first and later aggregate values through native lookup
+  scm: |-
+    (begin
+    (define coordinate (list 'get_column "caller" false "key" false))
+    (define parameter '__bound_catalog_value)
+    (define make_stage (lambda (id value facts)
+      (make_group_stage id (list "l" "memcp-tests" "bpg_lines" false true nil)
+        (list coordinate) (list coordinate) (list (list value '+ 0))
+        nil (list) (list) nil nil facts)))
+    (define execute_value (lambda (stage column value) (begin
+      (define aggregate (scalar_first_probe_aggregate stage column))
+      (eval (list (list 'lambda (list parameter) (car aggregate)) value)))))
+    (define bindings (scalar_query_probe_param_index (list coordinate) (list coordinate) (list parameter)))
+    (define presence (make_group_stage "invariant-input"
+      (list "l" "memcp-tests" "bpg_lines" false true nil)
+      (list) (list) (list aggregate_count_descriptor) nil (list) (list) nil nil
+      (list (list 'null_semantics 'exists) (list 'presence_only true))))
+    (define requested (query_invariant_probe_requested_col presence))
+    (define marker (list 'scalar_first_probe presence requested))
+    (define make_position (lambda (id aggregates)
+      (make_group_stage id (gs_input presence) (list) (list) aggregates
+        nil (list) (list) nil nil (list))))
+    (define first (make_position "first-position" (list (list marker '+ 0) (list 100 '+ 0))))
+    (define later (make_position "later-position" (list (list 100 '+ 0) (list marker '+ 0))))
+    (define first_columns (group_stage_aggregate_columns first))
+    (define later_columns (group_stage_aggregate_columns later))
+    (define catalog (make_indexed_lowering_catalog (list first later presence) nil))
+    (define bound ((scalar_query_probe_param_projector (lambda (_coordinate) nil)) catalog))
+    (lowering_catalog_id_index bound)
+    (define rewritten (rewrite_query_invariant_probe_expr bound))
+    (define name (symbol (query_invariant_probe_binding_key presence requested)))
+    (define read (lambda (id column) (begin
+      (define aggregate (scalar_first_probe_aggregate (stage_by_id rewritten id) column))
+      (eval (list (list 'lambda (list name) (car aggregate)) 17)))))
+    (list (read "first-position" (car first_columns))
+      (read "first-position" (cadr first_columns))
+      (read "later-position" (car later_columns))
+      (read "later-position" (cadr later_columns))))
+  expect:
+    result: [17, 100, 100, 17]
+- name: Invariant producer projection preserves quoted marker values in every data position
+  scm: |-
+    (begin
+    (define coordinate (list 'get_column "caller" false "key" false))
+    (define parameter '__bound_catalog_value)
+    (define make_stage (lambda (id value facts)
+      (make_group_stage id (list "l" "memcp-tests" "bpg_lines" false true nil)
+        (list coordinate) (list coordinate) (list (list value '+ 0))
+        nil (list) (list) nil nil facts)))
+    (define execute_value (lambda (stage column value) (begin
+      (define aggregate (scalar_first_probe_aggregate stage column))
+      (eval (list (list 'lambda (list parameter) (car aggregate)) value)))))
+    (define bindings (scalar_query_probe_param_index (list coordinate) (list coordinate) (list parameter)))
+    (define presence (make_group_stage "invariant-input"
+      (list "l" "memcp-tests" "bpg_lines" false true nil)
+      (list) (list) (list aggregate_count_descriptor) nil (list) (list) nil nil
+      (list (list 'null_semantics 'exists) (list 'presence_only true))))
+    (define requested (query_invariant_probe_requested_col presence))
+    (define marker (list 'scalar_first_probe presence requested))
+    (define datum (list marker 17 marker 29))
+    (define value (eval (rewrite_query_invariant_probe_expr (list 'quote datum))))
+    (list (expression_equal? value datum)
+      (match (car value) ((symbol scalar_first_probe) _stage _column) true _ false)
+      (cadr value)
+      (match (nth value 2) ((symbol scalar_first_probe) _stage _column) true _ false)
+      (nth value 3)))
+  expect:
+    result: [true, true, 17, true, 29]
+- name: Nested discovery consumes every plain or indexed contextual stage as an actual producer
+  scm: |-
+    (begin
+    (define source (list "l" "memcp-tests" "bpg_lines" false true nil))
+    (define make_value (lambda (id input value)
+      (make_group_stage id input (list) (list) (list (list value '+ 0))
+        nil (list) (list) nil nil (list))))
+    (define read_value (lambda (stage) (begin
+      (define column (car (group_stage_aggregate_columns stage)))
+      (eval (car (scalar_first_probe_aggregate stage column))))))
+    (define block (lambda (stages)
+      (make_query_block "memcp-tests" (list) (list "value" 0) true
+        (list) nil (list) nil nil (list) stages (list))))
+    (define leaf (make_value "discovery-leaf" source 13))
+    (define parent (make_value "discovery-parent" (block (list leaf)) 11))
+    (define root (make_value "discovery-root" (block (list parent)) 99))
+    (define planning (newsession)) (planning "owner" 31)
+    (define contracts (newsession)) (contracts "owner" 47)
+    (define indexed (lowering_catalog_with_input_contracts
+      (lowering_catalog_with_input_profile
+        (lowering_catalog_with_planning_session
+          (make_indexed_lowering_catalog (list parent leaf) nil) planning) 'caller) contracts))
+    (define plain_root (group_stage_with_stage_catalog root (list parent leaf)))
+    (define indexed_root (group_stage_with_stage_catalog root indexed))
+    (define plain (nested_stage_catalog plain_root))
+    (define discovered (nested_stage_catalog indexed_root))
+    (define retained (group_stage_lowering_catalog (stage_by_id discovered "discovery-root")))
+    (list (map plain gs_id) (map discovered gs_id)
+      (map plain read_value) (map discovered read_value)
+      (string (lowering_catalog_input_profile retained))
+      ((lowering_catalog_planning_session retained) "owner")
+      ((lowering_catalog_input_contracts retained) "owner")
+      (identical? retained indexed)))
+  expect:
+    result: [["discovery-root", "discovery-parent", "discovery-leaf"], ["discovery-root", "discovery-parent", "discovery-leaf"], [99, 11, 13], [99, 11, 13], "caller", 31, 47, true]
+- name: Nested indexed discovery preserves local shadowing and inherited parent input owners
+  scm: |-
+    (begin
+    (define source (list "l" "memcp-tests" "bpg_lines" false true nil))
+    (define make_value (lambda (id input value)
+      (make_group_stage id input (list) (list) (list (list value '+ 0))
+        nil (list) (list) nil nil (list))))
+    (define read_value (lambda (stage) (begin
+      (define column (car (group_stage_aggregate_columns stage)))
+      (eval (car (scalar_first_probe_aggregate stage column))))))
+    (define block (lambda (stages)
+      (make_query_block "memcp-tests" (list) (list "value" 0) true
+        (list) nil (list) nil nil (list) stages (list))))
+    (define local (make_value "discovery-shadow" source 7))
+    (define parent_shadow (make_value "discovery-shadow" source 70))
+    (define parent_only (make_value "discovery-parent-only" source 81))
+    (define root (make_value "discovery-root" (block (list)) 99))
+    (define planning (newsession)) (planning "owner" 37)
+    (define contracts (newsession)) (contracts "owner" 59)
+    (define parent (lowering_catalog_with_input_contracts
+      (lowering_catalog_with_input_profile
+        (lowering_catalog_with_planning_session
+          (make_indexed_lowering_catalog (list parent_shadow parent_only) nil) planning) 'public) contracts))
+    (define indexed (make_indexed_lowering_catalog (list local) parent))
+    (define discovered (nested_stage_catalog (group_stage_with_stage_catalog root indexed)))
+    (define retained (group_stage_lowering_catalog (stage_by_id discovered "discovery-root")))
+    (list (map discovered gs_id) (map discovered read_value)
+      (string (lowering_catalog_input_profile retained))
+      ((lowering_catalog_planning_session retained) "owner")
+      ((lowering_catalog_input_contracts retained) "owner")))
+  expect:
+    result: [["discovery-root", "discovery-shadow", "discovery-parent-only"], [99, 7, 81], "public", 37, 59]
+- name: A root FIRST recipe cannot replace an independent same-key aggregate child or quoted data
+  critical: true
+  max_time: 5
+  scm: |
+    (begin
+        (define request (newsession))
+        (define input (make_query_block "memcp-tests"
+            (list (list "seed" "memcp-tests" "bpg_flags" false true
+                (sql_relation_declarations "memcp-tests" "bpg_flags" nil)))
+            (list "one" 1) true (list) nil (list) nil nil (list) (list) (list)))
+        (define first_stage (lambda (value) (make_group_stage "recipe-shadow" input
+            (list) (list) (list (list value (scalar_once_reduce_first) nil))
+            nil (list) (list) nil nil
+            (list (list 'null_semantics 'scalar) (list 'partition_limit 1)
+                (list 'on_overflow 'ignore) (list 'result_max_rows_per_partition 1)
+                (list 'aggregate_output_columns (list "value"))))))
+        (define outer_stage (first_stage 17))
+        (define child_stage (first_stage 29))
+        (define outer_marker (list 'scalar_first_probe outer_stage "value"))
+        (define outer_four (list 'scalar_first_probe outer_stage "value" (list outer_stage)))
+        (define child_marker (list 'scalar_first_probe child_stage "value"))
+        (define aggregate (make_group_stage "recipe-child-sum" input (list) (list)
+            (list (list child_marker 'sql_sum_reduce 0)) nil (list) (list) nil nil
+            (list (list 'null_semantics 'aggregate) (list 'result_max_rows_per_partition 1)
+                (list 'preserve_empty_domain true) (list 'aggregate_output_columns (list "total")))))
+        (define expression (list 'list outer_marker
+            (list 'scalar_aggregate_probe aggregate "total") outer_four
+            (list 'quote (list child_marker outer_four))))
+        (define entries (car (collect_scalar_query_probe_recipe_entries_acc expression (list (list) (list)))))
+        (define rewritten (rewrite_scalar_query_probe_recipe_expr expression (scalar_query_probe_recipe_keys entries)))
+        (define name (symbol (scalar_query_probe_recipe_key outer_stage "value")))
+        (define root_recipe (eval (list (list 'lambda (list 'tx 'session)
+            (list 'lambda (list) (lower_scalar_marker_expr outer_marker))) nil request)))
+        (define answer (eval (list (list 'lambda (list name 'tx 'session)
+            (lower_scalar_marker_expr rewritten)) root_recipe nil request)))
+        (define data (nth answer 3))
+        (list (car answer) (nth answer 1) (nth answer 2)
+            (car (car (gs_aggregates (cadr (car data)))))
+            (car (car (gs_aggregates (cadr (cadr data)))))
+            (eval (list (list 'lambda (list 'tx 'session)
+                (lower_scalar_marker_expr (rewrite_scalar_query_probe_recipe_expr outer_four (list)))) nil request))))
+  expect:
+    result: [17,29,17,29,17,17]
+- name: Change a real nested FIRST input after earlier caller tuples were compiled
+  critical: true
+  max_time: 5
+  sql: UPDATE bpg_amounts SET amount=50 WHERE id=11
+  expect:
+    data:
+    - affected_rows: 1
+- name: Nested FIRST values after mutation preserve every caller coordinate and NULL predicate
+  critical: true
+  max_time: 5
+  sql: |
+    SELECT c.id,
+     (SELECT SUM((SELECT p.amount FROM bpg_amounts p WHERE p.id=l.amount_id LIMIT 1))
+      FROM bpg_lines l WHERE l.owner_id=c.owner_id
+       AND EXISTS(SELECT 1 FROM bpg_flags f WHERE f.id=l.flag_id)) AS total,
+     (SELECT SUM((SELECT q.amount FROM bpg_amounts q WHERE q.id=m.amount_id LIMIT 1))
+      FROM bpg_lines m WHERE m.owner_id=c.owner_id
+       AND (SELECT z.amount FROM bpg_amounts z WHERE z.id=m.amount_id LIMIT 1)>=c.cutoff
+       AND EXISTS(SELECT 1 FROM bpg_flags g WHERE g.id=m.flag_id)) AS filtered
+    FROM bpg_callers c ORDER BY c.id
+  expect:
+    rows: 6
+    data:
+    - {id: 1,total: 70,filtered: 70}
+    - {id: 2,total: 7,filtered: null}
+    - {id: 3,total: null,filtered: null}
+    - {id: 4,total: 70,filtered: 70}
+    - {id: 5,total: null,filtered: null}
+    - {id: 6,total: 70,filtered: null}
+
+- name: Point aggregate producers retain complete computed and NULL-bearing caller coordinates
+  critical: true
+  max_time: 5
+  session_id: point-binding-r13
+  sql: |
+    SELECT c.id,
+     (SELECT SUM((SELECT p.amount FROM bpg_amounts p WHERE p.id=l.amount_id LIMIT 1))
+      FROM bpg_lines l WHERE l.owner_id=c.owner_id
+       AND EXISTS(SELECT 1 FROM bpg_flags f WHERE f.id=l.flag_id)) AS total,
+     (SELECT SUM((SELECT q.amount FROM bpg_amounts q WHERE q.id=m.amount_id LIMIT 1))
+      FROM bpg_lines m WHERE m.owner_id=COALESCE(c.owner_id,2)+0
+       AND (SELECT z.amount FROM bpg_amounts z WHERE z.id=m.amount_id LIMIT 1)>=c.cutoff
+       AND EXISTS(SELECT 1 FROM bpg_flags g WHERE g.id=m.flag_id)) AS computed
+    FROM bpg_callers c ORDER BY c.id
+  expect:
+    rows: 6
+    data:
+    - {id: 1,total: 70,computed: 70}
+    - {id: 2,total: 7,computed: null}
+    - {id: 3,total: null,computed: 7}
+    - {id: 4,total: 70,computed: 70}
+    - {id: 5,total: null,computed: null}
+    - {id: 6,total: 70,computed: null}
+- name: Replace a native nested FIRST payload with NULL after the point cells were read
+  critical: true
+  max_time: 5
+  session_id: point-binding-r13
+  sql: UPDATE bpg_amounts SET amount=NULL WHERE id=12
+  expect:
+    data:
+    - affected_rows: 1
+- name: The same point query reads fresh native values and fresh NULL reduction on its next invocation
+  critical: true
+  max_time: 5
+  session_id: point-binding-r13
+  sql: |
+    SELECT c.id,
+     (SELECT SUM((SELECT p.amount FROM bpg_amounts p WHERE p.id=l.amount_id LIMIT 1))
+      FROM bpg_lines l WHERE l.owner_id=c.owner_id
+       AND EXISTS(SELECT 1 FROM bpg_flags f WHERE f.id=l.flag_id)) AS total,
+     (SELECT SUM((SELECT q.amount FROM bpg_amounts q WHERE q.id=m.amount_id LIMIT 1))
+      FROM bpg_lines m WHERE m.owner_id=COALESCE(c.owner_id,2)+0
+       AND (SELECT z.amount FROM bpg_amounts z WHERE z.id=m.amount_id LIMIT 1)>=c.cutoff
+       AND EXISTS(SELECT 1 FROM bpg_flags g WHERE g.id=m.flag_id)) AS computed
+    FROM bpg_callers c ORDER BY c.id
+  expect:
+    rows: 6
+    data:
+    - {id: 1,total: 50,computed: 50}
+    - {id: 2,total: 7,computed: null}
+    - {id: 3,total: null,computed: 7}
+    - {id: 4,total: 50,computed: 50}
+    - {id: 5,total: null,computed: null}
+    - {id: 6,total: 50,computed: null}
+
+cleanup:
+- sql: DROP TABLE IF EXISTS bpg_lines
+- sql: DROP TABLE IF EXISTS bpg_amounts
+- sql: DROP TABLE IF EXISTS bpg_flags
+- sql: DROP TABLE IF EXISTS bpg_callers

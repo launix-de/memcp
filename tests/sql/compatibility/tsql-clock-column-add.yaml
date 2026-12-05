@@ -1,0 +1,635 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+  description: Clock ADD uses one actual initialized batch, exact declared conversion, inert future default and
+    original transaction recovery
+setup:
+- sql: DROP TABLE IF EXISTS clock_commit
+- sql: DROP TABLE IF EXISTS clock_rollback
+- sql: DROP TABLE IF EXISTS clock_save
+- sql: DROP TABLE IF EXISTS clock_nullable
+- sql: DROP TABLE IF EXISTS clock_values
+- sql: DROP TABLE IF EXISTS clock_multi
+- sql: DROP TABLE IF EXISTS clock_future
+- sql: DROP TABLE IF EXISTS clock_logged
+- sql: DROP TABLE IF EXISTS clock_capture
+- sql: DROP TABLE IF EXISTS clock_conflict
+- sql: DROP TABLE IF EXISTS clock_empty
+- sql: DROP TABLE IF EXISTS clock_alias_target
+- sql: DROP TABLE IF EXISTS clock_uncommitted
+- sql: DROP TABLE IF EXISTS clock_bounds
+- sql: DROP TYPE IF EXISTS clock_date_alias
+- sql: CREATE TABLE clock_commit(id INT NOT NULL PRIMARY KEY,payload INT NOT NULL)
+- sql: INSERT clock_commit VALUES(1,10),(2,20),(3,30)
+- sql: CREATE TABLE clock_rollback(id INT NOT NULL PRIMARY KEY,payload INT NOT NULL)
+- sql: INSERT clock_rollback VALUES(1,10),(2,20),(3,30)
+- sql: CREATE TABLE clock_save(id INT NOT NULL PRIMARY KEY,payload INT NOT NULL)
+- sql: INSERT clock_save VALUES(1,10),(2,20),(3,30)
+- sql: CREATE TABLE clock_nullable(id INT NOT NULL PRIMARY KEY,payload INT NOT NULL)
+- sql: INSERT clock_nullable VALUES(1,10),(2,20),(3,30)
+- sql: CREATE TABLE clock_values(id INT NOT NULL PRIMARY KEY,payload INT NOT NULL)
+- sql: INSERT clock_values VALUES(1,10),(2,20),(3,30)
+- sql: CREATE TABLE clock_multi(id INT NOT NULL PRIMARY KEY,payload INT NOT NULL)
+- sql: INSERT clock_multi VALUES(1,10),(2,20),(3,30)
+- sql: CREATE TABLE clock_future(id INT NOT NULL PRIMARY KEY,payload INT NOT NULL)
+- sql: INSERT clock_future VALUES(1,10),(2,20),(3,30)
+- sql: CREATE TABLE clock_logged(id INT NOT NULL PRIMARY KEY,payload INT NOT NULL)
+- sql: INSERT clock_logged VALUES(1,10),(2,20),(3,30)
+- sql: CREATE TABLE clock_conflict(id INT NOT NULL PRIMARY KEY,payload INT NOT NULL)
+- sql: INSERT clock_conflict VALUES(1,10),(2,20),(3,30)
+- sql: CREATE TABLE clock_empty(id INT NOT NULL PRIMARY KEY,payload INT NOT NULL)
+- sql: CREATE TABLE clock_alias_target(id INT NOT NULL PRIMARY KEY,payload INT NOT NULL)
+- sql: INSERT clock_alias_target VALUES(1,10),(2,20),(3,30)
+- sql: CREATE TABLE clock_uncommitted(id INT NOT NULL PRIMARY KEY,payload INT NOT NULL)
+- sql: INSERT clock_uncommitted VALUES(1,10),(2,20),(3,30)
+- sql: CREATE TABLE clock_bounds(id INT NOT NULL PRIMARY KEY,lo DATETIME NOT NULL,hi DATETIME NULL)
+- sql: INSERT clock_bounds VALUES(1,GETDATE(),NULL)
+- sql: CREATE TABLE clock_capture(id INT NOT NULL PRIMARY KEY,stamp DATETIME NOT NULL)
+- sql: CREATE TYPE clock_date_alias FROM DATETIME NOT NULL
+- scm: (altertable (table "memcp-tests" false "clock_logged" false nil) "engine" "logged")
+- scm: (altertable (table "memcp-tests" false "clock_capture" false nil) "engine" "logged")
+- scm: (altertable (table "memcp-tests" false "clock_uncommitted" false nil) "engine" "logged")
+cleanup:
+- sql: DROP TABLE IF EXISTS clock_commit
+- sql: DROP TABLE IF EXISTS clock_rollback
+- sql: DROP TABLE IF EXISTS clock_save
+- sql: DROP TABLE IF EXISTS clock_nullable
+- sql: DROP TABLE IF EXISTS clock_values
+- sql: DROP TABLE IF EXISTS clock_multi
+- sql: DROP TABLE IF EXISTS clock_future
+- sql: DROP TABLE IF EXISTS clock_logged
+- sql: DROP TABLE IF EXISTS clock_capture
+- sql: DROP TABLE IF EXISTS clock_conflict
+- sql: DROP TABLE IF EXISTS clock_empty
+- sql: DROP TABLE IF EXISTS clock_alias_target
+- sql: DROP TABLE IF EXISTS clock_uncommitted
+- sql: DROP TABLE IF EXISTS clock_bounds
+- sql: DROP TYPE IF EXISTS clock_date_alias
+test_cases:
+- name: Constructing a clock declaration initializer cannot sample the supplied clock
+  scm: |-
+    (not (nil? (tsql_add_column_initializer "DATETIME" (list)
+      (list "default_expression" "CURRENT_TIMESTAMP")
+      (lambda () (error "clock sampled during preflight")))))
+  expect:
+    result: true
+- name: One shared source instant uses the existing DATETIME tick and destination scale contracts
+  scm: |-
+    (begin
+      (define calls (newsession)) (calls "n" 0)
+      (define clock (once (lambda () (begin (calls "n" (+ (calls "n") 1))
+        (parse_date "2001-02-03 04:05:06.003333333")))))
+      (define attributes (list "default_expression" "CURRENT_TIMESTAMP"))
+      (define legacy (tsql_add_column_initializer "DATETIME" (list) attributes clock))
+      (define scaled (tsql_add_column_initializer "DATETIME2" (list 3) attributes clock))
+      (define before (calls "n"))
+      (define old (legacy)) (define modern (scaled)) (legacy) (scaled)
+      (list before (calls "n") (cadr (date_parts old)) (cadr (date_parts modern))))
+  expect:
+    result:
+    - 0
+    - 1
+    - 3333333
+    - 3000000
+- name: Original transaction commit publishes exact complete rows and initialized date declarations only at its
+    decision
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: UPDATE clock_bounds SET lo=GETDATE(),hi=NULL WHERE id=1
+    - connection: owner
+      sql: UPDATE clock_commit SET payload=22 WHERE id=2
+    - connection: owner
+      sql: INSERT clock_commit VALUES(4,40)
+    - connection: owner
+      sql: DELETE clock_commit WHERE id=3
+    - connection: owner
+      sql: ALTER TABLE clock_commit ADD stamp DATETIME NOT NULL CONSTRAINT DF_clock_commit DEFAULT(GETDATE())
+    - connection: owner
+      sql: UPDATE clock_bounds SET hi=GETDATE() WHERE id=1
+    - connection: owner
+      sql: SELECT t.id,t.payload,CASE WHEN t.stamp>=b.lo AND t.stamp<=b.hi THEN 1 ELSE 0 END AS in_range FROM clock_commit
+        t CROSS JOIN clock_bounds b WHERE b.id=1 ORDER BY t.id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          payload: 10
+          in_range: 1
+        - id: 2
+          payload: 22
+          in_range: 1
+        - id: 4
+          payload: 40
+          in_range: 1
+    - connection: observer
+      sql: SELECT COL_LENGTH(N'clock_commit',N'stamp') AS stamp_length
+      expect:
+        rows: 1
+        data:
+        - stamp_length: null
+    - connection: observer
+      sql: SELECT id,payload FROM clock_commit ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          payload: 10
+        - &id001
+          id: 2
+          payload: 20
+        - &id002
+          id: 3
+          payload: 30
+    - connection: owner
+      sql: SELECT COUNT(*) AS n,COUNT(stamp) AS nonnull,CASE WHEN MIN(stamp)=MAX(stamp) THEN 1 ELSE 0 END AS shared
+        FROM clock_commit
+      expect:
+        rows: 1
+        data:
+        - n: 3
+          nonnull: 3
+          shared: 1
+    - connection: owner
+      sql: COMMIT TRANSACTION
+    - connection: observer
+      sql: SELECT id,payload,CASE WHEN stamp IS NULL THEN 0 ELSE 1 END AS realized FROM clock_commit ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          payload: 10
+          realized: 1
+        - id: 2
+          payload: 22
+          realized: 1
+        - id: 4
+          payload: 40
+          realized: 1
+- name: Native declaration retains DATETIME and its named inert clock recipe instead of a sampled default
+  scm: |-
+    (begin
+      (define c (show (table "memcp-tests" false "clock_commit" false nil) "column" "stamp" false nil))
+      (list (c "RawType") (c "Dimensions") (c "Null") (c "DefaultExpression")
+        (nil? (c "Default")) (c "DefaultName") (c "DefaultDeferred")))
+  expect:
+    result:
+    - DATETIME
+    - []
+    - false
+    - CURRENT_TIMESTAMP
+    - true
+    - DF_clock_commit
+    - false
+- name: ROLLBACK removes the generated declaration and restores all original row values
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: UPDATE clock_rollback SET payload=11 WHERE id=1
+    - connection: owner
+      sql: ALTER TABLE clock_rollback ADD stamp DATETIME NOT NULL DEFAULT GETDATE()
+    - connection: owner
+      sql: SELECT COUNT(*) AS n,COUNT(stamp) AS filled FROM clock_rollback
+      expect:
+        rows: 1
+        data:
+        - n: 3
+          filled: 3
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: observer
+      sql: SELECT id,payload,COL_LENGTH(N'clock_rollback',N'stamp') AS stamp_length FROM clock_rollback ORDER BY
+        id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          payload: 10
+          stamp_length: null
+        - id: 2
+          payload: 20
+          stamp_length: null
+        - id: 3
+          payload: 30
+          stamp_length: null
+- name: Savepoint rollback removes only the clock ADD and retains its original transaction prefix
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: UPDATE clock_save SET payload=11 WHERE id=1
+    - connection: owner
+      sql: SAVE TRANSACTION clock_boundary
+    - connection: owner
+      sql: ALTER TABLE clock_save ADD stamp DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    - connection: owner
+      sql: SELECT COUNT(*) AS n,COUNT(stamp) AS filled FROM clock_save
+      expect:
+        rows: 1
+        data:
+        - n: 3
+          filled: 3
+    - connection: owner
+      sql: ROLLBACK TRANSACTION clock_boundary
+    - connection: owner
+      sql: SELECT id,payload,COL_LENGTH(N'clock_save',N'stamp') AS stamp_length FROM clock_save ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          payload: 11
+          stamp_length: null
+        - id: 2
+          payload: 20
+          stamp_length: null
+        - id: 3
+          payload: 30
+          stamp_length: null
+    - connection: owner
+      sql: COMMIT TRANSACTION
+    - connection: observer
+      sql: SELECT id,payload FROM clock_save ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          payload: 11
+        - *id001
+        - *id002
+- name: Nullable ADD without WITH VALUES preserves every historical NULL
+  sql: ALTER TABLE clock_nullable ADD stamp DATETIME NULL CONSTRAINT DF_clock_nullable DEFAULT GETDATE(); SELECT
+    id,payload,stamp FROM clock_nullable ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      payload: 10
+      stamp: null
+    - id: 2
+      payload: 20
+      stamp: null
+    - id: 3
+      payload: 30
+      stamp: null
+  max_time: 5
+- name: Nullable future omission still evaluates the genuine current clock recipe
+  sql: INSERT clock_nullable(id,payload) VALUES(4,40); SELECT id,payload,CASE WHEN stamp IS NOT NULL AND stamp<=GETDATE()
+    THEN 1 ELSE 0 END AS future_clock FROM clock_nullable WHERE id=4
+  expect:
+    rows: 1
+    data:
+    - id: 4
+      payload: 40
+      future_clock: 1
+  max_time: 5
+- name: Nullable WITH VALUES fills every historical row with one shared clock
+  sql: ALTER TABLE clock_values ADD stamp DATETIME NULL DEFAULT GETDATE() WITH VALUES; SELECT COUNT(*) AS n,COUNT(stamp)
+    AS filled,CASE WHEN MIN(stamp)=MAX(stamp) AND MAX(stamp)<=GETDATE() THEN 1 ELSE 0 END AS shared FROM clock_values
+  expect:
+    rows: 1
+    data:
+    - n: 3
+      filled: 3
+      shared: 1
+  max_time: 5
+- name: Mixed ordinary constant UUID identity and multiple temporal columns remain one native initialized ADD
+  sql: ALTER TABLE clock_multi ADD plain INT NULL,constant_value INT NOT NULL DEFAULT(7),null_value DATETIME NULL
+    CONSTRAINT DF_clock_null DEFAULT(NULL),token UNIQUEIDENTIFIER NOT NULL DEFAULT NEWID(),stamp DATETIME NOT NULL
+    DEFAULT GETDATE(),precise DATETIME2(3) NULL DEFAULT SYSDATETIME() WITH VALUES,calendar DATE NOT NULL DEFAULT
+    CURRENT_TIMESTAMP,[sequence] INT NOT NULL IDENTITY(10,1); SELECT id,payload,plain,constant_value,null_value,CASE
+    WHEN token IS NOT NULL AND LEN(CONVERT(VARCHAR(36),token))=36 THEN 1 ELSE 0 END AS uuid_value,CASE WHEN CAST(stamp
+    AS DATETIME2(3))=precise AND CAST(stamp AS DATE)=calendar THEN 1 ELSE 0 END AS same_source FROM clock_multi
+    ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      payload: 10
+      plain: null
+      constant_value: 7
+      null_value: null
+      uuid_value: 1
+      same_source: 1
+    - id: 2
+      payload: 20
+      plain: null
+      constant_value: 7
+      null_value: null
+      uuid_value: 1
+      same_source: 1
+    - id: 3
+      payload: 30
+      plain: null
+      constant_value: 7
+      null_value: null
+      uuid_value: 1
+      same_source: 1
+  max_time: 5
+- name: Mixed initialized identities and UUIDs retain per-row uniqueness and original identity bounds
+  sql: SELECT COUNT(*) AS n,COUNT(DISTINCT token) AS unique_uuids,COUNT(DISTINCT [sequence]) AS unique_ids,MIN([sequence])
+    AS lo,MAX([sequence]) AS hi,SUM([sequence]) AS total FROM clock_multi
+  expect:
+    rows: 1
+    data:
+    - n: 3
+      unique_uuids: 3
+      unique_ids: 3
+      lo: 10
+      hi: 12
+      total: 33
+  max_time: 5
+- name: A controlled historical clock binds a declaration without replacing its future recipe
+  scm: |-
+    (begin
+      (define owner (newsession)) (owner "username" "root") (tx_begin_acid owner)
+      (try (lambda () (begin
+        (define tx (owner "__memcp_tx"))
+        (define attributes (list "null" false "fill_existing" true "default_expression" "CURRENT_TIMESTAMP" "default_name" "DF_clock_future"))
+        (define clock (once (lambda () (parse_date "2001-02-03 04:05:06.003333333"))))
+        (createcolumns (table "memcp-tests" false "clock_future" false tx)
+          (list (list "stamp" "DATETIME" (list) attributes
+            (tsql_add_column_initializer "DATETIME" (list) attributes clock))) tx)
+        (tx_commit owner) true))
+        (lambda (cause) (begin (tx_rollback owner) (error cause)))))
+  expect:
+    result: true
+- name: Historical dates are realized exact DATETIME values rather than callable objects
+  sql: SELECT id,payload,CONVERT(VARCHAR(30),stamp,121) AS stamp FROM clock_future ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      payload: 10
+      stamp: '2001-02-03 04:05:06.003'
+    - id: 2
+      payload: 20
+      stamp: '2001-02-03 04:05:06.003'
+    - id: 3
+      payload: 30
+      stamp: '2001-02-03 04:05:06.003'
+  max_time: 5
+- name: A future INSERT demonstrably uses the current clock instead of the controlled historical instant
+  sql: UPDATE clock_bounds SET lo=GETDATE(),hi=NULL WHERE id=1; INSERT clock_future(id,payload) VALUES(4,40); UPDATE
+    clock_bounds SET hi=GETDATE() WHERE id=1; SELECT t.id,t.payload,CASE WHEN t.stamp>=b.lo AND t.stamp<=b.hi THEN
+    1 ELSE 0 END AS current_clock FROM clock_future t CROSS JOIN clock_bounds b WHERE t.id=4 AND b.id=1
+  expect:
+    rows: 1
+    data:
+    - id: 4
+      payload: 40
+      current_clock: 1
+  max_time: 5
+- name: An empty-history clock ADD retains the actual declaration and its first future default
+  sql: ALTER TABLE clock_empty ADD stamp DATETIME NOT NULL DEFAULT GETDATE(); INSERT clock_empty(id,payload) VALUES(1,10);
+    SELECT id,payload,CASE WHEN stamp IS NOT NULL AND stamp<=GETDATE() THEN 1 ELSE 0 END AS current_clock FROM clock_empty
+  expect:
+    rows: 1
+    data:
+    - id: 1
+      payload: 10
+      current_clock: 1
+  max_time: 5
+- name: A later duplicate sibling rolls back the entire ADD while retaining the committable DML prefix
+  tds:
+    statements:
+    - connection: owner
+      sql: SET XACT_ABORT OFF; BEGIN TRANSACTION
+    - connection: owner
+      sql: UPDATE clock_conflict SET payload=11 WHERE id=1
+    - connection: owner
+      sql: BEGIN TRY ALTER TABLE clock_conflict ADD stamp DATETIME NOT NULL DEFAULT GETDATE(),ordinary INT NULL,payload
+        INT NULL; SELECT 0 AS error_number; END TRY BEGIN CATCH SELECT ERROR_NUMBER() AS error_number; END CATCH
+      expect:
+        rows: 1
+        data:
+        - error_number: 2705
+    - connection: owner
+      sql: SELECT id,payload,COL_LENGTH(N'clock_conflict',N'stamp') AS stamp_length,COL_LENGTH(N'clock_conflict',N'ordinary')
+        AS ordinary_length FROM clock_conflict ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          payload: 11
+          stamp_length: null
+          ordinary_length: null
+        - id: 2
+          payload: 20
+          stamp_length: null
+          ordinary_length: null
+        - id: 3
+          payload: 30
+          stamp_length: null
+          ordinary_length: null
+    - connection: owner
+      sql: SELECT XACT_STATE() AS state,@@TRANCOUNT AS depth
+      expect:
+        rows: 1
+        data:
+        - state: 1
+          depth: 1
+    - connection: owner
+      sql: COMMIT TRANSACTION
+- name: Autocommit clock aliases retain the existing stored alias token and destination contract
+  sql: ALTER TABLE clock_alias_target ADD stamp clock_date_alias DEFAULT GETDATE(); SELECT id,payload,CASE WHEN
+    stamp IS NOT NULL AND stamp<=GETDATE() THEN 1 ELSE 0 END AS realized FROM clock_alias_target ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      payload: 10
+      realized: 1
+    - id: 2
+      payload: 20
+      realized: 1
+    - id: 3
+      payload: 30
+      realized: 1
+  max_time: 5
+- name: The alias clock initializer did not replace its native stored alias declaration
+  scm: |-
+    (begin
+     (define c (show (table "memcp-tests" false "clock_alias_target" false nil) "column" "stamp" false nil))
+     (list (equal? (c "RawType") (tsql_qualified_type "memcp-tests" "clock_date_alias"))
+      (c "Null") (c "DefaultExpression") (nil? (c "Default"))))
+  expect:
+    result:
+    - true
+    - false
+    - CURRENT_TIMESTAMP
+    - true
+- name: Explicit transaction alias policy is unchanged and fails before effects
+  tds:
+    statements:
+    - connection: owner
+      sql: SET XACT_ABORT OFF; BEGIN TRANSACTION
+    - connection: owner
+      sql: ALTER TABLE clock_rollback ADD alias_stamp clock_date_alias DEFAULT GETDATE()
+      expect:
+        error: true
+        contains:
+        - alias DDL inside explicit transactions is not supported
+    - connection: owner
+      sql: IF @@TRANCOUNT>0 ROLLBACK TRANSACTION
+    - connection: owner
+      sql: SELECT id,payload,COL_LENGTH(N'clock_rollback',N'alias_stamp') AS column_length FROM clock_rollback ORDER
+        BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          payload: 10
+          column_length: null
+        - id: 2
+          payload: 20
+          column_length: null
+        - id: 3
+          payload: 30
+          column_length: null
+    - connection: owner
+      sql: SELECT @@TRANCOUNT AS depth,XACT_STATE() AS state
+      expect:
+        rows: 1
+        data:
+        - depth: 0
+          state: 0
+- name: ROWGUIDCOL keeps its existing UUID generator admission instead of accepting a clock profile
+  scm: |-
+    (begin
+     (define owner (newsession)) (owner "username" "root") (tx_begin_acid owner)
+     (try (lambda () (begin
+      (define tx (owner "__memcp_tx"))
+      (define result (try (lambda () (tsql_add_columns "memcp-tests" "clock_conflict"
+        (list (list "column" "bad_guid" "UNIQUEIDENTIFIER" (list)
+          (list "null" false "default_expression" "CURRENT_TIMESTAMP" "properties" (list "tsql.rowguidcol" true)))) tx owner))
+        (lambda (cause) (equal? (failure_value cause) "ROWGUIDCOL in ALTER ADD requires its atomic initialized declaration"))))
+      (define absent (nil? (show (table "memcp-tests" false "clock_conflict" false tx) "column" "bad_guid" false tx)))
+      (tx_rollback owner) (list result absent)))
+      (lambda (cause) (begin (tx_rollback owner) (error cause)))))
+  expect:
+    result:
+    - true
+    - true
+- name: Committed logged clock cells are captured before the real crash
+  sql: BEGIN TRANSACTION; ALTER TABLE clock_logged ADD stamp DATETIME NOT NULL CONSTRAINT DF_clock_logged DEFAULT
+    GETDATE(); COMMIT TRANSACTION; INSERT clock_capture SELECT id,stamp FROM clock_logged; SELECT id,payload,CASE
+    WHEN stamp IS NULL THEN 0 ELSE 1 END AS realized FROM clock_logged ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      payload: 10
+      realized: 1
+    - id: 2
+      payload: 20
+      realized: 1
+    - id: 3
+      payload: 30
+      realized: 1
+  max_time: 5
+- name: A real crash retains committed realized clock values
+  scm: (crash)
+  expect:
+    interrupted_ok: true
+- name: The existing runner restarts the native catalog and row WAL
+  action: restart
+- name: WAL recovery preserves every realized cell without sampling another clock
+  sql: SELECT h.id,h.payload,CASE WHEN h.stamp=c.stamp THEN 1 ELSE 0 END AS same_value FROM clock_logged h JOIN
+    clock_capture c ON c.id=h.id ORDER BY h.id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      payload: 10
+      same_value: 1
+    - id: 2
+      payload: 20
+      same_value: 1
+    - id: 3
+      payload: 30
+      same_value: 1
+  max_time: 5
+- name: The native table owner checkpoints both declaration and captured realized cells
+  scm: (begin (rebuild (table "memcp-tests" false "clock_logged" false nil) true false nil true) (rebuild (table
+    "memcp-tests" false "clock_capture" false nil) true false nil true) true)
+  expect:
+    result: true
+- name: Restart after the completed native checkpoint
+  action: restart
+- name: Checkpoint recovery retains exact values and the inert named future default
+  sql: SELECT h.id,h.payload,CASE WHEN h.stamp=c.stamp THEN 1 ELSE 0 END AS same_value FROM clock_logged h JOIN
+    clock_capture c ON c.id=h.id ORDER BY h.id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      payload: 10
+      same_value: 1
+    - id: 2
+      payload: 20
+      same_value: 1
+    - id: 3
+      payload: 30
+      same_value: 1
+  max_time: 5
+- name: Recovered metadata retains the exact DATETIME named inert DEFAULT
+  scm: |-
+    (begin
+     (define c (show (table "memcp-tests" false "clock_logged" false nil) "column" "stamp" false nil))
+     (list (c "RawType") (c "Dimensions") (c "Null") (c "DefaultExpression")
+      (nil? (c "Default")) (c "DefaultName")))
+  expect:
+    result:
+    - DATETIME
+    - []
+    - false
+    - CURRENT_TIMESTAMP
+    - true
+    - DF_clock_logged
+- name: A future default remains executable after checkpoint and restart
+  sql: UPDATE clock_bounds SET lo=GETDATE(),hi=NULL WHERE id=1; INSERT clock_logged(id,payload) VALUES(4,40); UPDATE
+    clock_bounds SET hi=GETDATE() WHERE id=1; SELECT t.id,t.payload,CASE WHEN t.stamp>=b.lo AND t.stamp<=b.hi THEN
+    1 ELSE 0 END AS fresh FROM clock_logged t CROSS JOIN clock_bounds b WHERE t.id=4 AND b.id=1
+  expect:
+    rows: 1
+    data:
+    - id: 4
+      payload: 40
+      fresh: 1
+  max_time: 5
+- name: A crash before original transaction acceptance cannot publish its wider header
+  scm: |-
+    (begin
+     (define owner (newsession)) (owner "username" "root") (tx_begin_acid owner)
+     (tsql_add_columns "memcp-tests" "clock_uncommitted"
+      (list (list "column" "stamp" "DATETIME" (list)
+        (list "null" false "fill_existing" true "default_expression" "CURRENT_TIMESTAMP"))) (owner "__memcp_tx") owner)
+     (crash))
+  expect:
+    interrupted_ok: true
+- name: Restart discards the unaccepted clock ADD through the existing recovery owner
+  action: restart
+- name: Unaccepted initialized rows preserve the complete original table and no column
+  sql: SELECT id,payload,COL_LENGTH(N'clock_uncommitted',N'stamp') AS stamp_length FROM clock_uncommitted ORDER
+    BY id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      payload: 10
+      stamp_length: null
+    - id: 2
+      payload: 20
+      stamp_length: null
+    - id: 3
+      payload: 30
+      stamp_length: null
+  max_time: 5

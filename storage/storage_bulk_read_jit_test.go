@@ -117,6 +117,14 @@ func buildExactStorage(t *testing.T, storage exactJITStorage, values []scm.Scmer
 	for index, value := range values {
 		storage.scan(uint32(index), value)
 	}
+	// A fixed-codec fixture must still honor the final analysis decision.
+	// Rejected decimal input belongs in the full chooser tests, not a build
+	// which silently skips its required original-value rescan/fallback.
+	if decimal, ok := storage.(*StorageDecimal); ok {
+		if next := decimal.proposeCompression(uint32(len(values))); next != nil {
+			t.Fatalf("decimal JIT fixture requires fallback to %T", next)
+		}
+	}
 	storage.init(uint32(len(values)))
 	for index, value := range values {
 		storage.build(uint32(index), value)
@@ -181,7 +189,8 @@ func exactJITStorageFixtures() []struct {
 			if index%29 == 0 {
 				return scm.NewNil()
 			}
-			return scm.NewFloat(float64(index-50) / 100)
+			// Use exact decoder-representable values for this fixed codec.
+			return scm.NewFloat(float64(index-50) * pow10f[13])
 		}},
 		{"StorageEnum", func() exactJITStorage { return &StorageEnum{} }, func(index int) scm.Scmer {
 			values := [...]scm.Scmer{scm.NewNil(), scm.NewString("a"), scm.NewString("beta"), scm.NewString("gamma")}

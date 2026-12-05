@@ -19,11 +19,36 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/google/uuid"
 	"github.com/launix-de/memcp/scm"
 	"github.com/launix-de/memcp/storage/mosi"
 )
+
+func catalogTestField(row []scm.Scmer, relation catalogRelationID, column string) scm.Scmer {
+	for i, field := range catalogRelations[relation].columns() {
+		if field.column == column {
+			return row[i]
+		}
+	}
+	panic("missing catalogue test field: " + column)
+}
+
+func catalogTestSetColumnName(row []scm.Scmer, name string) {
+	encoded, err := json.Marshal(name)
+	if err != nil {
+		panic(err)
+	}
+	for i, field := range catalogRelations[catalogColumns].columns() {
+		switch field.column {
+		case "name":
+			row[i] = scm.NewString(string(encoded))
+		case "storage_name", "visible_name":
+			row[i] = scm.NewString(name)
+		}
+	}
+}
 
 // normalizedSchemaJSON decodes a schema document through the legacy loader
 // and encodes it again. Empty and absent collections compare equal.
@@ -273,7 +298,7 @@ func TestCatalogExportPreservesRawDefaultsAndLiteralJSONText(t *testing.T) {
 func TestCatalogRelationsCoverEveryPersistedField(t *testing.T) {
 	// Every JSON key of the legacy records is a catalog column or a child
 	// relation. A new persisted field automatically becomes a column.
-	children := map[string]bool{"Columns": true, "Unique": true, "Foreign": true, "Triggers": true, "Cols": true, "Cols1": true, "Cols2": true}
+	children := map[string]bool{"Columns": true, "Unique": true, "Foreign": true, "Triggers": true, "Checks": true, "Cols": true, "Cols1": true, "Cols2": true}
 	for relation, record := range map[catalogRelationID]any{
 		catalogTables: persistedTable{}, catalogColumns: persistedColumn{}, catalogKeys: uniqueKey{},
 		catalogForeignKeys: foreignKey{}, catalogTriggers: TriggerDescription{}, catalogProcedures: ProcedureDescription{},
@@ -314,7 +339,7 @@ func TestCatalogPersistsAndTakesPrecedenceOverLegacySchema(t *testing.T) {
 	child, _ := CreateTable(nil, schema, "child", Safe, false)
 	child.CreateColumn(nil, "id", "int", nil, nil)
 	child.CreateColumn(nil, "parent_id", "int", nil, nil)
-	scm.Eval(scm.Read("catalog test", `(createforeignkey (table "`+schema+`" false "child" false) "fk_child_parent" '("parent_id") (table "`+schema+`" false "parent" false) '("id") "cascade" "restrict")`, true), &scm.Globalenv)
+	scm.Eval(scm.Read("catalog test", `(createforeignkey (table "`+schema+`" false "child" false nil) "fk_child_parent" '("parent_id") (table "`+schema+`" false "parent" false nil) '("id") "cascade" "restrict")`, true), &scm.Globalenv)
 
 	db := GetDatabase(schema)
 	stored := db.persistence.ReadSchema()
@@ -372,8 +397,8 @@ func TestCatalogReplicaAdmissionChecksNativeDeclarations(t *testing.T) {
 	valid := []byte(`{"name":"catalog-client-admission","tables":{"items":{"Name":"items","Columns":[{"Name":"id","Typ":"INT","Default":7}],"Unique":[{"Name":"primary","Cols":["id"]}],"Foreign":[{"Cols1":["id"],"Cols2":["id"]}],"Triggers":[{"name":"source","timing":"before_insert","source":"SET NEW.id = 7","language":"catalog-client-source-test","schema_only":true}]}},"procedures":[{"name":"source_proc","source":"SELECT 7","language":"catalog-client-source-test","schema_only":true}]}`)
 	rows := catalogRowsFromDocument(valid)
 	for i := range catalogRelations {
-		if len(rows[i]) == 0 {
-			t.Fatalf("fixture lacks relation %s", catalogRelations[i].name)
+		if i <= int(catalogProcedures) && len(rows[i]) == 0 {
+			t.Fatalf("historical fixture lacks relation %s", catalogRelations[i].name)
 		}
 		if err := validateReplicaCatalogRows(schema, catalogRelationID(i), rows[i]); err != nil {
 			t.Fatalf("valid %s: %v", catalogRelations[i].name, err)
@@ -590,8 +615,8 @@ func TestCatalogCacheRebuildLeavesUnrelatedStatisticsUncheckpointed(t *testing.T
 	// Query planning can update advisory statistics without changing a table's
 	// physical generation. Rebuilding its query cache does not own that change.
 	source.PlannerRowEstimate.value.Store(12345)
-	if result := RebuildTable(cache, true, false); strings.Contains(result, "errors:") {
-		t.Fatal(result)
+	if result := RebuildTable(cache, true, false, nil); result.err != nil {
+		t.Fatal(result.err)
 	}
 	after := readCatalogRoot(db.persistence.ReadSchema())
 	if after == nil || !reflect.DeepEqual(before.Shards, after.Shards) {
@@ -620,8 +645,8 @@ func TestCatalogRuntimeCacheRebuildDoesNotPublishLegacyMigration(t *testing.T) {
 	cache.CreateColumn(nil, "id", "INT", nil, nil)
 	counting := &countingSchemaWritePersistence{PersistenceEngine: db.persistence}
 	db.persistence = counting
-	if result := RebuildTable(cache, true, false); strings.Contains(result, "errors:") {
-		t.Fatal(result)
+	if result := RebuildTable(cache, true, false, nil); result.err != nil {
+		t.Fatal(result.err)
 	}
 	if !cache.beginManualRepartition() {
 		t.Fatal("runtime cache repartition was not admitted")
@@ -677,8 +702,8 @@ func TestCatalogReplicaSchemaBackupPreservesRemoteAuthority(t *testing.T) {
 
 func TestCatalogDataPublicationDoesNotCheckpointDefinitions(t *testing.T) {
 	tbl, _ := createDurabilityTestTable(t, "catalog_passive_data_publication", 3)
-	if result := RebuildTable(tbl, true, false); strings.Contains(result, "errors:") {
-		t.Fatal(result)
+	if result := RebuildTable(tbl, true, false, nil); result.err != nil {
+		t.Fatal(result.err)
 	}
 	original := tbl.ActiveShards()[0]
 	received := original.rebuild(true)
@@ -719,8 +744,24 @@ func TestCatalogReplicaTablesIntroduceDataAuthority(t *testing.T) {
 	rows[catalogTables] = append(rows[catalogTables], proposal[catalogTables]...)
 	incoming := buildDiskShard(db, catalogTables, rows[catalogTables], true)
 	resource := db.catalog.live[catalogTables].replicationResource()
-	transfer := &replicaImport{untrusted: true, header: mosiPacket{Resource: resource, Content: incoming.uuid.String()}, engine: incoming.home().persistence, home: incoming.home()}
-	if err := r.finishImport("client", transfer); err != nil {
+	// Match the production completion cut: retain the actual physical home and
+	// its import publication while capturing and consuming the native input.
+	importNative := func(incoming *storageShard, untrusted bool, source string) error {
+		home := incoming.home()
+		home.persistenceLifecycle.RLock()
+		defer home.persistenceLifecycle.RUnlock()
+		publication := r.resourceCell(mosiResource{Database: home.Name})
+		publication.importPublication.Lock()
+		defer publication.importPublication.Unlock()
+		header := mosiPacket{Resource: resource, Content: incoming.uuid.String()}
+		input, err := captureReplicaCatalogInput(header, home.persistence, home, incoming)
+		if err != nil {
+			return err
+		}
+		transfer := &replicaImport{header: header, engine: home.persistence, home: home, untrusted: untrusted, catalogInput: input}
+		return r.finishImport(source, transfer)
+	}
+	if err := importNative(incoming, true, "client"); err != nil {
 		t.Fatal(err)
 	}
 	data := introduced.Shards[0].replicationResource()
@@ -752,8 +793,7 @@ func TestCatalogReplicaTablesIntroduceDataAuthority(t *testing.T) {
 	proposal = catalogRowsFromTable(backupOnly)
 	rows[catalogTables] = append(rows[catalogTables], proposal[catalogTables]...)
 	incoming = buildDiskShard(db, catalogTables, rows[catalogTables], true)
-	transfer.header.Content, transfer.untrusted = incoming.uuid.String(), false
-	if err := r.finishImport(r.id, transfer); err != nil {
+	if err := importNative(incoming, false, r.id); err != nil {
 		t.Fatal(err)
 	}
 	if r.lookupCell(backupOnly.Shards[0].replicationResource()) != nil {
@@ -848,7 +888,7 @@ func TestCatalogMaterializationRetainsOnlyMatchingInitializer(t *testing.T) {
 	db.editCatalogLocked(nil, &proposal, 1<<catalogTables, []string{tbl.Name})
 	rows := db.catalogRowsLocked(nil)
 	before := catalogDocumentFromRows(db.Name, &rows)
-	db.materializeCatalogTableLocked(tbl, &rows)
+	db.materializeCatalogTableLocked(tbl, &rows, scm.NewNil())
 	if tbl.OnInit.Load() != &initializer {
 		t.Fatal("equivalent catalog initializer lost its runtime binding")
 	}
@@ -857,7 +897,7 @@ func TestCatalogMaterializationRetainsOnlyMatchingInitializer(t *testing.T) {
 	}
 	diverged := scm.NewInt(99)
 	tbl.OnInit.Store(&diverged)
-	db.materializeCatalogTableLocked(tbl, &rows)
+	db.materializeCatalogTableLocked(tbl, &rows, scm.NewNil())
 	if got := string(marshalCatalogValue(tbl.OnInit.Load())); got != string(marshalCatalogValue(initializer)) {
 		t.Fatalf("runtime initializer overrode catalog authority: %s", got)
 	}
@@ -870,7 +910,7 @@ func TestCatalogMaterializationRetainsOnlyMatchingInitializer(t *testing.T) {
 	}
 	db.editCatalogLocked(nil, &rows, 1<<catalogTables, nil)
 	accepted := db.catalogRowsLocked(nil)
-	db.materializeCatalogTableLocked(tbl, &accepted)
+	db.materializeCatalogTableLocked(tbl, &accepted, scm.NewNil())
 	if tbl.OnInit.Load() != nil {
 		t.Fatal("removed catalog initializer remained in the runtime view")
 	}
@@ -882,8 +922,8 @@ func TestCatalogCacheRebuildDoesNotCreateBlobCatalog(t *testing.T) {
 	cache, _ := CreateTable(nil, db.Name, ".projection_cache", Cache, false)
 	cache.CreateColumn(nil, "value", "INT", nil, nil)
 	cache.Insert([]string{"value"}, [][]scm.Scmer{{scm.NewInt(42)}}, nil, scm.NewNil(), false, nil)
-	if result := RebuildTable(cache, true, false); strings.Contains(result, "errors:") {
-		t.Fatal(result)
+	if result := RebuildTable(cache, true, false, nil); result.err != nil {
+		t.Fatal(result.err)
 	}
 	if db.tables.Get(".blobs") != nil {
 		t.Fatal("cache compaction created an unused durable blob catalog")
@@ -891,8 +931,8 @@ func TestCatalogCacheRebuildDoesNotCreateBlobCatalog(t *testing.T) {
 	if db.schemaDirty.Load() {
 		t.Fatal("cache rebuild did not publish its schema checkpoint")
 	}
-	if result := RebuildTable(tbl, true, false); strings.Contains(result, "errors:") {
-		t.Fatal(result)
+	if result := RebuildTable(tbl, true, false, nil); result.err != nil {
+		t.Fatal(result.err)
 	}
 	if db.tables.Get(".blobs") == nil {
 		t.Fatal("persistent table rebuild did not prepare its blob catalog")
@@ -921,7 +961,7 @@ func TestCatalogCheckpointCannotOverwriteDefinitionsFromRuntime(t *testing.T) {
 	// Reconstructing a runtime projection repairs it from the tables as well.
 	db.schemalock.Lock()
 	rows := db.catalogRowsLocked(nil)
-	db.materializeCatalogTableLocked(tbl, &rows)
+	db.materializeCatalogTableLocked(tbl, &rows, scm.NewNil())
 	db.schemalock.Unlock()
 	if tbl.Comment != "" || tbl.Columns[1].Comment != "" {
 		t.Fatal("runtime projection did not follow the catalog")
@@ -967,7 +1007,8 @@ func TestCatalogScanLeavesRuntimeDefinitionsCold(t *testing.T) {
 	db := tbl.schema
 	cold := newDatabase()
 	cold.Name, cold.persistence, cold.srState = db.Name, db.persistence, COLD
-	cold.bootstrapCatalog(nil)
+	read := cold.bootstrapCatalog(nil, nil)
+	defer read.Close()
 	_, rows := catalogShardRecords(nil, cold.catalog.live[catalogColumns], catalogRelationColumns(catalogColumns), nil)
 	if len(rows) != 2 {
 		t.Fatalf("catalog contains %d columns, want 2", len(rows))
@@ -1030,7 +1071,8 @@ func TestCatalogCleanupRetainsAnchorBeforeSnapshotPublication(t *testing.T) {
 		databases.Set(db.Name, db)
 		publishCatalogShards(db.Name, &db.catalog.live)
 	}()
-	cleanShards(catalogBackendDatabase())
+	cleanupHome := catalogBackendDatabase()
+	cleanShards(cleanupHome, cleanupHome.persistence.StorageIdentity())
 	for relation, id := range root.Shards {
 		reader := catalogBackendDatabase().persistence.ReadColumn(id, "schema_name")
 		missing, ok := reader.(interface{ Missing() bool })
@@ -1056,6 +1098,25 @@ func TestCatalogCleanupRetainsPinnedGeneration(t *testing.T) {
 			topology.releaseOperation()
 		}
 	}()
+	// Finite setup/lifetime witness only: never read or log column values,
+	// names or UUIDs, and do not replace any original retention assertion.
+	witness := func(phase string) {
+		column := old.home().persistence.ReadColumn(old.uuid.String(), "schema_name")
+		missing, known := column.(interface{ Missing() bool })
+		present := known && !missing.Missing()
+		column.Close()
+		contains := false
+		for _, shard := range topology.shards {
+			contains = contains || shard == old
+		}
+		db.catalogMu.Lock()
+		committed := db.catalog.committed[catalogColumns] == old
+		db.catalogMu.Unlock()
+		_, retiring := retiringCatalogGenerations.Load(old.uuid.String())
+		t.Logf("CATALOG_PIN_WITNESS_V1 phase=%s file_known=%t file_present=%t topology_contains_old=%t generation_matches_pin=%t committed_is_old=%t already_retiring=%t",
+			phase, known, present, contains, old.generation.Load() == topology, committed, retiring)
+	}
+	witness("before-other")
 	CreateDatabase("catalog-generation-other", false)
 	defer DropDatabase("catalog-generation-other", true)
 	tbl.CreateColumn(nil, "later", "INT", nil, nil)
@@ -1063,7 +1124,12 @@ func TestCatalogCleanupRetainsPinnedGeneration(t *testing.T) {
 	if db.catalog.live[catalogColumns].uuid == old.uuid {
 		t.Fatal("DDL did not publish a new queryable catalog generation")
 	}
+	witness("after-save")
 	CleanDatabase(catalogBackendDatabase())
+	witness("after-clean")
+	if _, retained := retiringCatalogGenerations.Load(old.uuid.String()); !retained {
+		t.Fatal("catalog GC root retired before its pinned native generation drained")
+	}
 	reader := old.home().persistence.ReadColumn(old.uuid.String(), "schema_name")
 	if missing, ok := reader.(interface{ Missing() bool }); ok && missing.Missing() {
 		t.Fatal("cleanup removed a catalog file before its reader drained")
@@ -1102,7 +1168,7 @@ func TestCatalogCleanupAndCheckpointMakeProgress(t *testing.T) {
 	db := tbl.schema
 	db.schemalock.Lock()
 	done := make(chan struct{})
-	go func() { cleanShards(db); close(done) }()
+	go func() { cleanShards(db, db.persistence.StorageIdentity()); close(done) }()
 	// Let cleanup reach the held schema boundary. Checkpoint publication must
 	// make progress without waiting for a collector holding a global gate.
 	for range 256 {
@@ -1156,7 +1222,7 @@ func TestCatalogSlowCleanupDoesNotBlockUnrelatedDDL(t *testing.T) {
 			}
 			target.persistence = delay
 			cleanupDone := make(chan struct{})
-			go func() { defer close(cleanupDone); cleanShards(home) }()
+			go func() { defer close(cleanupDone); cleanShards(home, home.persistence.StorageIdentity()) }()
 			release := sync.OnceFunc(func() { close(delay.release) })
 			defer func() {
 				release()
@@ -1204,7 +1270,7 @@ func TestCatalogRenameUsesOneNativeDecision(t *testing.T) {
 	db := tbl.schema
 	oldname := tbl.Name
 	before := atomic.LoadUint64(&GlobalCommitEpoch)
-	RenameTable(nil, db.Name, oldname, "renamed")
+	RenameTable(tbl, "renamed", false, tbl.RuntimeIdentity, nil)
 	if got := atomic.LoadUint64(&GlobalCommitEpoch); got != before+1 {
 		t.Fatalf("rename published %d native decisions, want one", got-before)
 	}
@@ -1215,11 +1281,11 @@ func TestCatalogRenameUsesOneNativeDecision(t *testing.T) {
 	for i := catalogTables; i < catalogProcedures; i++ {
 		for _, row := range rows[i] {
 			if i == catalogTables {
-				if catalogTableName(row) != "renamed" {
-					t.Fatal("catalog table retained old name")
+				if catalogTableName(row) != oldname || catalogTestField(row, catalogTables, "visible_name").String() != "renamed" {
+					t.Fatal("catalog rename changed physical ownership or lost its visible name")
 				}
-			} else if row[1].String() != "renamed" {
-				t.Fatal("catalog child retained old owner")
+			} else if row[1].String() != oldname {
+				t.Fatal("catalog child was retargeted away from its stable native owner")
 			}
 		}
 	}
@@ -1291,7 +1357,7 @@ func TestCatalogEditsFollowOriginalTransaction(t *testing.T) {
 						if field.key == "Comment" {
 							comment = i
 						}
-						if field.key == "Name" {
+						if field.column == "storage_name" {
 							name = i
 						}
 					}
@@ -1312,6 +1378,7 @@ func TestCatalogEditsFollowOriginalTransaction(t *testing.T) {
 						return nil
 					}
 					edit := func(value string) {
+						tx.writeSchema(db)
 						db.schemalock.Lock()
 						defer db.schemalock.Unlock()
 						rows := db.catalogRowsLocked(tx)
@@ -1397,10 +1464,10 @@ func TestQueuedDDLAllowsReadersNeededByAnExistingTransaction(t *testing.T) {
 	tbl, _ := createDurabilityTestTable(t, "tqueuedddlreader", 1)
 	db := tbl.schema
 	owner := NewTxContext(TxACID)
-	owner.readSchema(db)
+	owner.readSchema(db, schemaReadDefinitions, nil, nil)
 	writer := NewTxContext(TxACID)
 	writer.autoCommit = true
-	writer.readSchema(db)
+	writer.readSchema(db, schemaReadDefinitions, nil, nil)
 	reader := NewTxContext(TxACID)
 	readDone := make(chan struct{})
 	readerStarted := false
@@ -1435,7 +1502,7 @@ func TestQueuedDDLAllowsReadersNeededByAnExistingTransaction(t *testing.T) {
 	}
 	readerStarted = true
 	go func() {
-		reader.readSchema(db)
+		reader.readSchema(db, schemaReadDefinitions, nil, nil)
 		close(readDone)
 	}()
 	select {
@@ -1451,11 +1518,11 @@ func TestFreshDDLWaitsWithEarlierDefinitionDependencies(t *testing.T) {
 	dependency := newDatabase()
 	dependency.Name = "system"
 	owner := NewTxContext(TxACID)
-	owner.readSchema(tbl.schema)
+	owner.readSchema(tbl.schema, schemaReadDefinitions, nil, nil)
 	writer := NewTxContext(TxACID)
 	writer.autoCommit = true
-	writer.readSchema(dependency)
-	writer.readSchema(tbl.schema)
+	writer.readSchema(dependency, schemaReadDefinitions, nil, nil)
+	writer.readSchema(tbl.schema, schemaReadDefinitions, nil, nil)
 	done := make(chan struct{})
 	var failure any
 	go func() {
@@ -1505,12 +1572,12 @@ func TestFreshDDLRejectsInvertedDefinitionDependencies(t *testing.T) {
 	dependency := newDatabase()
 	dependency.Name = "z-definition-inversion"
 	owner := NewTxContext(TxACID)
-	owner.readSchema(tbl.schema)
+	owner.readSchema(tbl.schema, schemaReadDefinitions, nil, nil)
 	defer owner.Rollback()
 	writer := NewTxContext(TxACID)
 	writer.autoCommit = true
-	writer.readSchema(dependency)
-	writer.readSchema(tbl.schema)
+	writer.readSchema(dependency, schemaReadDefinitions, nil, nil)
+	writer.readSchema(tbl.schema, schemaReadDefinitions, nil, nil)
 	done := make(chan struct{})
 	var failure any
 	go func() {
@@ -1586,7 +1653,7 @@ func TestParkedSchemaDefinitionAllowsMosiHandoverAndRenewsAuthority(t *testing.T
 	defer replication.Store(previous)
 	tx := NewTxContext(TxACID)
 	defer tx.Rollback()
-	tx.readSchema(db)
+	tx.readSchema(db, schemaReadDefinitions, nil, nil)
 	if handover := cell.ownstate.TryHandover(cell.writesDrained, true); handover != nil {
 		handover.Release()
 		t.Fatal("active statement relinquished schema authority")
@@ -1601,7 +1668,7 @@ func TestParkedSchemaDefinitionAllowsMosiHandoverAndRenewsAuthority(t *testing.T
 		db.definitionMu.Unlock()
 		t.Fatal("parking released the transaction's local definition")
 	}
-	tx.readSchema(db)
+	tx.readSchema(db, schemaReadDefinitions, nil, nil)
 	if handover := cell.ownstate.TryHandover(cell.writesDrained, true); handover != nil {
 		handover.Release()
 		t.Fatal("resumed statement did not renew MOSI authority")
@@ -1634,7 +1701,7 @@ func TestSchemaProjectionFollowsOriginalTransaction(t *testing.T) {
 					if !tbl.CreateColumn(tx, "added", "INT", nil, []scm.Scmer{scm.NewString("default"), scm.NewInt(7)}) {
 						t.Fatal("ADD did not create the original transaction's definition")
 					}
-					_, own := catalogShardRecords(tx, tbl.ActiveShards()[0], []string{"id", "payload", "added"}, nil)
+					own := ordinaryNativeResultRows(tbl, tx, []string{"id", "payload", "added"})
 					wantOwn := [][]scm.Scmer{{scm.NewInt(1), scm.NewString("row-00000001"), scm.NewInt(7)}, {scm.NewInt(2), scm.NewString("prior-dml"), scm.NewInt(7)}}
 					if !reflect.DeepEqual(own, wantOwn) {
 						t.Fatalf("data did not use its effective definition: %v", own)
@@ -1679,7 +1746,7 @@ func TestSchemaProjectionFollowsOriginalTransaction(t *testing.T) {
 					if width == 3 {
 						columns = append(columns, "added")
 					}
-					_, recovered := catalogShardRecords(nil, restored.ActiveShards()[0], columns, nil)
+					recovered := ordinaryNativeResultRows(restored, nil, columns)
 					want := make([][]scm.Scmer, count)
 					for i := range want {
 						want[i] = wantOwn[i][:width]
@@ -1725,11 +1792,7 @@ func TestSchemaTransactionSurvivesPhysicalShardGrowth(t *testing.T) {
 					columns, want = append(columns, "added"), 4
 				}
 				check := func(current *table) {
-					var rows [][]scm.Scmer
-					for _, shard := range current.ActiveShards() {
-						_, part := catalogShardRecords(nil, shard, columns, nil)
-						rows = append(rows, part...)
-					}
+					rows := ordinaryNativeResultRows(current, nil, columns)
 					sort.Slice(rows, func(i, j int) bool { return scm.ToInt(rows[i][0]) < scm.ToInt(rows[j][0]) })
 					if len(rows) != want || len(current.Columns) != len(columns) {
 						t.Fatalf("growth lost the accepted transaction: rows=%v columns=%v", rows, current.Columns)
@@ -1786,7 +1849,7 @@ func TestSchemaNamespaceFollowsOriginalTransaction(t *testing.T) {
 						if drop {
 							DropTable(tx, db.Name, original, false)
 						} else {
-							RenameTable(tx, db.Name, original, "renamed")
+							RenameTable(tbl, "renamed", false, tbl.RuntimeIdentity, tx)
 						}
 						if db.GetTable(original) != nil {
 							t.Fatal("original name still resolves inside the schema transaction")
@@ -2019,7 +2082,7 @@ func TestSchemaAndDataUseOneCrossDatabaseDecision(t *testing.T) {
 func TestCatalogStableNativeIdentity(t *testing.T) {
 	tbl, _ := createDurabilityTestTable(t, "catalog-native-identity", 1)
 	db := tbl.schema
-	identity := tbl.NativeIdentity(nil)
+	identity := tbl.NativeIdentity(nil, schemaReadDefinitions, nil)
 	if identity.IsNil() {
 		t.Fatal("new relation lacks its durable incarnation")
 	}
@@ -2027,16 +2090,16 @@ func TestCatalogStableNativeIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	tx := NewTxContext(TxACID)
-	RenameTable(tx, db.Name, tbl.Name, "renamed")
-	if !scm.Equal(tbl.NativeIdentity(tx), identity) {
+	RenameTable(tbl, "renamed", false, tbl.RuntimeIdentity, tx)
+	if !scm.Equal(tbl.NativeIdentity(tx, schemaReadDefinitions, nil), identity) {
 		t.Fatal("transactional rename changed the native incarnation")
 	}
 	tx.Rollback()
-	if !scm.Equal(tbl.NativeIdentity(nil), identity) {
+	if !scm.Equal(tbl.NativeIdentity(nil, schemaReadDefinitions, nil), identity) {
 		t.Fatal("rollback changed the native incarnation")
 	}
-	RebuildTable(tbl, true, false)
-	if !scm.Equal(tbl.NativeIdentity(nil), identity) {
+	RebuildTable(tbl, true, false, nil)
+	if !scm.Equal(tbl.NativeIdentity(nil, schemaReadDefinitions, nil), identity) {
 		t.Fatal("physical shard rebuild changed the native incarnation")
 	}
 	cold := newDatabase()
@@ -2049,7 +2112,7 @@ func TestCatalogStableNativeIdentity(t *testing.T) {
 	}()
 	cold.ensureLoaded()
 	loaded := cold.GetTable(tbl.Name)
-	if !scm.Equal(loaded.NativeIdentity(nil), identity) {
+	if !scm.Equal(loaded.NativeIdentity(nil, schemaReadDefinitions, nil), identity) {
 		t.Fatal("restart changed the native incarnation")
 	}
 	DropTable(nil, cold.Name, loaded.Name, false)
@@ -2059,10 +2122,10 @@ func TestCatalogStableNativeIdentity(t *testing.T) {
 				t.Error("dropped handle supplied an authoritative identity")
 			}
 		}()
-		loaded.NativeIdentity(nil)
+		loaded.NativeIdentity(nil, schemaReadDefinitions, nil)
 	}()
 	replacement, _ := CreateTable(nil, cold.Name, loaded.Name, Safe, false)
-	if value := replacement.NativeIdentity(nil); value.IsNil() || scm.Equal(value, identity) {
+	if value := replacement.NativeIdentity(nil, schemaReadDefinitions, nil); value.IsNil() || scm.Equal(value, identity) {
 		t.Fatal("replacement reused its predecessor's incarnation")
 	}
 }
@@ -2099,7 +2162,7 @@ func TestPersistedNativeTableAddressesSurviveCatalogMigration(t *testing.T) {
 	if loaded.RuntimeIdentity != tbl.RuntimeIdentity || cold.Incarnation != incarnation {
 		t.Fatal("legacy import lost its generation identities")
 	}
-	RenameTable(nil, db.Name, loaded.Name, "renamed")
+	RenameTable(loaded, "renamed", false, loaded.RuntimeIdentity, nil)
 	if resolve() != loaded {
 		t.Fatal("rename retargeted the persisted generation address")
 	}
@@ -2132,17 +2195,8 @@ func TestCatalogVersionFourUpgradesMissingDatabaseIncarnation(t *testing.T) {
 	tbl, _ := createDurabilityTestTable(t, "catalog-v4-incarnation", 1)
 	db := tbl.schema
 	db.save(nil, nil)
-	var document map[string]json.RawMessage
-	if err := json.Unmarshal(db.persistence.ReadSchema(), &document); err != nil {
-		t.Fatal(err)
-	}
-	root := readCatalogRoot(db.persistence.ReadSchema())
+	root := catalogPredecessorPhysicalFixture(t, db, 4)
 	previous := root.Shards["databases"]
-	root.Version = 4
-	document["catalog"], _ = json.Marshal(root)
-	legacy, _ := json.Marshal(document)
-	db.persistence.WriteSchema(legacy)
-	catalogBackendDatabase().persistence.RemoveColumn(previous, "incarnation")
 	cold := newDatabase()
 	cold.Name, cold.persistence, cold.srState = db.Name, db.persistence, COLD
 	databases.Set(db.Name, cold)
@@ -2157,7 +2211,7 @@ func TestCatalogVersionFourUpgradesMissingDatabaseIncarnation(t *testing.T) {
 	}
 	cold.save(nil, nil)
 	upgraded := readCatalogRoot(cold.persistence.ReadSchema())
-	if upgraded.Version != 5 || upgraded.Shards["databases"] == previous {
+	if upgraded.Version != catalogFormatVersion || upgraded.Shards["databases"] == previous {
 		t.Fatal("v5 root reused a database base without its incarnation column")
 	}
 }
@@ -2166,17 +2220,8 @@ func TestCatalogVersionTwoUpgradesMissingNativeIdentity(t *testing.T) {
 	tbl, _ := createDurabilityTestTable(t, "catalog-v2-native-identity", 1)
 	db := tbl.schema
 	db.save(nil, nil) // the predecessor fixture has no format-3 mutation WAL
-	var document map[string]json.RawMessage
-	if err := json.Unmarshal(db.persistence.ReadSchema(), &document); err != nil {
-		t.Fatal(err)
-	}
-	root := readCatalogRoot(db.persistence.ReadSchema())
+	root := catalogPredecessorPhysicalFixture(t, db, 2)
 	previous := root.Shards["tables"]
-	root.Version = 2
-	document["catalog"], _ = json.Marshal(root)
-	legacy, _ := json.Marshal(document)
-	db.persistence.WriteSchema(legacy)
-	catalogBackendDatabase().persistence.RemoveColumn(previous, "runtime_identity")
 	cold := newDatabase()
 	cold.Name, cold.persistence, cold.srState = db.Name, db.persistence, COLD
 	databases.Set(db.Name, cold)
@@ -2186,7 +2231,7 @@ func TestCatalogVersionTwoUpgradesMissingNativeIdentity(t *testing.T) {
 		cold.closeTransactionLog()
 	}()
 	cold.ensureLoaded()
-	if !cold.GetTable(tbl.Name).NativeIdentity(nil).IsNil() {
+	if !cold.GetTable(tbl.Name).NativeIdentity(nil, schemaReadDefinitions, nil).IsNil() {
 		t.Fatal("legacy catalog fabricated an incarnation or used the legacy JSON identity")
 	}
 	cold.save(nil, nil)
@@ -2199,7 +2244,7 @@ func TestCatalogVersionTwoUpgradesMissingNativeIdentity(t *testing.T) {
 	databases.Set(db.Name, restored)
 	defer restored.closeTransactionLog()
 	restored.ensureLoaded()
-	if !restored.GetTable(tbl.Name).NativeIdentity(nil).IsNil() {
+	if !restored.GetTable(tbl.Name).NativeIdentity(nil, schemaReadDefinitions, nil).IsNil() {
 		t.Fatal("rewriting a legacy declaration assigned an invented identity")
 	}
 }
@@ -2238,22 +2283,20 @@ func TestCatalogDoesNotFallbackToLegacyAfterMissingShardColumn(t *testing.T) {
 func TestCatalogReadsTenantBackendRoot(t *testing.T) {
 	tbl, _ := createDurabilityTestTable(t, "catalog-v1-root", 1)
 	db := tbl.schema
-	db.schemalock.Lock()
-	rows := db.catalogRowsLocked(nil)
-	db.schemalock.Unlock()
-	root := &catalogRoot{Version: 1, Shards: make(map[string]string)}
-	for i := range catalogRelations {
-		shard := newCatalogShard(db, catalogRelationID(i), rows[i])
-		// The legacy writer used the tenant backend. Modern constructors bind
-		// system storage, so the historical fixture must choose its placement.
-		shard.catalogHome = db
-		persisted := shard.rebuild(true)
-		root.Shards[catalogRelations[i].name] = persisted.uuid.String()
-	}
+	root := catalogTenantBackendPredecessorFixture(t, db)
 	// A disagreeing compatibility document makes accidental fallback visible.
 	db.persistence.WriteSchema(attachCatalogRoot([]byte(`{"name":"`+db.Name+`","tables":{}}`), root))
 	restored := newDatabase()
 	restored.Name, restored.persistence, restored.srState = db.Name, db.persistence, COLD
+	// This phase tests an actual cold boot and durable root rewrite, not a
+	// private snapshot decoder. Publish its exact checkpoint owner explicitly,
+	// as in the adjacent V2/V4 boot tests; restore both namespace and routing.
+	databases.Set(db.Name, restored)
+	defer func() {
+		databases.Set(db.Name, db)
+		publishCatalogShards(db.Name, &db.catalog.live)
+		restored.closeTransactionLog()
+	}()
 	restored.ensureLoaded()
 	if restored.tables.Get(tbl.Name) == nil {
 		t.Fatal("tenant-backend catalog was not loaded")
@@ -2324,7 +2367,7 @@ func TestCatalogMosiReadUsesPublishedNativeGeneration(t *testing.T) {
 	source := db.catalog.live[catalogColumns]
 	nameIndex := -1
 	for i, field := range catalogRelations[catalogColumns].columns() {
-		if field.key == "Name" {
+		if field.column == "storage_name" {
 			nameIndex = i
 			break
 		}
@@ -2332,7 +2375,7 @@ func TestCatalogMosiReadUsesPublishedNativeGeneration(t *testing.T) {
 	if nameIndex < 0 {
 		t.Fatal("catalog column name field missing")
 	}
-	rows[catalogColumns][0][nameIndex] = scm.NewString("from-peer")
+	catalogTestSetColumnName(rows[catalogColumns][0], "from-peer")
 	received := newCatalogShard(db, catalogColumns, rows[catalogColumns])
 	received.uuid = source.uuid
 	received.catalogPrivate.Store(false)
@@ -2390,7 +2433,8 @@ func TestCatalogCheckpointPreservesNativeAuthority(t *testing.T) {
 	}
 	cold := newDatabase()
 	cold.Name, cold.persistence, cold.srState = db.Name, db.persistence, COLD
-	cold.bootstrapCatalog(historical)
+	read := cold.bootstrapCatalog(nil, historical)
+	defer read.Close()
 	if installed := cell.resolved().publishedShard(); installed != current || cold.catalog.live[catalogColumns] != current {
 		t.Fatal("historical root republished a predecessor over the acquired catalog generation")
 	}
@@ -2427,9 +2471,13 @@ func TestCatalogNamespaceDurabilityPrecedesTenantRoot(t *testing.T) {
 	}
 	home.persistence = barrier
 	defer func() { home.persistence = physical }()
+	priorRetired := make(map[string]bool, len(tbl.DroppedColumns))
+	for name := range tbl.DroppedColumns {
+		priorRetired[name] = true
+	}
 	func() {
 		defer func() {
-			if got := recover(); got != failure {
+			if got := nativeFailureOriginalValue(recover()); got != failure {
 				t.Errorf("namespace barrier failure was not propagated: %v", got)
 			}
 		}()
@@ -2445,6 +2493,18 @@ func TestCatalogNamespaceDurabilityPrecedesTenantRoot(t *testing.T) {
 	if len(rejected) != 2 {
 		t.Fatal("failed namespace admission retained the rejected catalog declaration")
 	}
+	abandoned := ""
+	for name := range tbl.DroppedColumns {
+		if !priorRetired[name] {
+			if abandoned != "" {
+				t.Fatal("one refused ADD retired multiple physical names")
+			}
+			abandoned = name
+		}
+	}
+	if abandoned == "" {
+		t.Fatal("failed ADD did not retain its abandoned physical identity")
+	}
 	barrier.before = func() {
 		if counting.calls.Load() != 0 {
 			t.Error("retry published its root before syncing the system namespace")
@@ -2456,13 +2516,30 @@ func TestCatalogNamespaceDurabilityPrecedesTenantRoot(t *testing.T) {
 	if barrier.calls != 3 || counting.calls.Load() != 1 {
 		t.Fatalf("retry did not durably order the native namespace before its tenant root: barriers=%d roots=%d", barrier.calls, counting.calls.Load())
 	}
+	acceptedStorage := ""
+	for _, column := range tbl.Columns {
+		if column.displayName() == "after_barrier" {
+			if acceptedStorage != "" || column.Name == abandoned || tbl.DroppedColumns[column.Name] {
+				t.Fatal("retry reused an abandoned physical identity or duplicated its logical column")
+			}
+			acceptedStorage = column.Name
+		}
+	}
+	if acceptedStorage == "" || !tbl.DroppedColumns[abandoned] {
+		t.Fatal("retry lost its fresh logical/physical identity or abandoned tombstone")
+	}
 	var accepted database
 	if err := json.Unmarshal(engine.ReadSchema(), &accepted); err != nil {
 		t.Fatal(err)
 	}
 	found := false
 	for _, column := range accepted.tables.Get(tbl.Name).Columns {
-		found = found || column.Name == "after_barrier"
+		if column.displayName() == "after_barrier" {
+			if found || column.Name != acceptedStorage || column.Name == abandoned {
+				t.Fatal("durable retry did not preserve its exact fresh physical identity")
+			}
+			found = true
+		}
 	}
 	if !found {
 		t.Fatal("retry omitted the accepted native column declaration")
@@ -2542,13 +2619,7 @@ func TestCatalogCheckpointCannotReplaceReceivedGenerationDuringIO(t *testing.T) 
 	db.persistence = blocking
 	defer func() { db.persistence = engine }()
 	rows := db.catalogRowsLocked(nil)
-	var nameIndex int
-	for index, field := range catalogRelations[catalogColumns].columns() {
-		if field.key == "Name" {
-			nameIndex = index
-		}
-	}
-	rows[catalogColumns][0][nameIndex] = scm.NewString("checkpoint_definition")
+	catalogTestSetColumnName(rows[catalogColumns][0], "checkpoint_definition")
 	db.schemalock.Lock()
 	db.editCatalogLocked(nil, &rows, 1<<catalogColumns, nil)
 	done := make(chan struct{})
@@ -2565,7 +2636,7 @@ func TestCatalogCheckpointCannotReplaceReceivedGenerationDuringIO(t *testing.T) 
 		<-done
 	}()
 	<-blocking.entered
-	rows[catalogColumns][0][nameIndex] = scm.NewString("received_definition")
+	catalogTestSetColumnName(rows[catalogColumns][0], "received_definition")
 	received := buildDiskShard(db, catalogColumns, rows[catalogColumns], true)
 	live := db.catalog.live[catalogColumns]
 	cell := r.shardCell(live)
@@ -2594,11 +2665,7 @@ func TestCatalogCheckpointDoesNotPublishDuringNativeHandover(t *testing.T) {
 	previous := replication.Swap(r)
 	defer replication.Store(previous)
 	rows := db.catalogRowsLocked(nil)
-	for index, field := range catalogRelations[catalogColumns].columns() {
-		if field.key == "Name" {
-			rows[catalogColumns][0][index] = scm.NewString("checkpoint_definition")
-		}
-	}
+	catalogTestSetColumnName(rows[catalogColumns][0], "checkpoint_definition")
 	db.schemalock.Lock()
 	db.editCatalogLocked(nil, &rows, 1<<catalogColumns, nil)
 	live := db.catalog.live[catalogColumns]
@@ -2648,7 +2715,7 @@ func TestCatalogScopedEditsPreserveUnrelatedDefinitions(t *testing.T) {
 	before := read()
 	tbl.AlterColumn(nil, "payload", "comment", scm.NewString("changed"))
 	tbl.CreateColumn(nil, "temporary", "INT", nil, nil)
-	tbl.DropColumn(nil, "temporary")
+	tbl.DropColumn(nil, "temporary", scm.NewNil())
 	if after := read(); len(before) == 0 || !reflect.DeepEqual(before, after) {
 		t.Fatal("scoped catalog edits changed another table's authoritative rows")
 	}
@@ -2703,7 +2770,7 @@ func TestCatalogWalSurvivesRestartAndDecisionCompaction(t *testing.T) {
 			cold.ensureLoaded()
 		}()
 		loaded := cold.GetTable(tbl.Name)
-		comment := scm.Apply(loaded.ShowColumn("payload", false), scm.NewString("Comment"))
+		comment := scm.Apply(loaded.ShowColumn("payload", false, nil), scm.NewString("Comment"))
 		if !scm.Equal(comment, scm.NewString("durable catalog WAL")) {
 			t.Fatal("cold catalog lost its accepted metadata")
 		}
@@ -2740,7 +2807,12 @@ func TestCatalogCommentTouchesOnlyItsRelation(t *testing.T) {
 	tx := NewTxContext(TxACID)
 	defer tx.Rollback()
 	tbl.AlterColumn(tx, "payload", "comment", scm.NewString("changed"))
-	tx.prepareSchemaCommit()
+	if err := tx.withMutationDecision("catalog preparation test", func(owner *TxContext, finalization *nativeFinalization) error {
+		owner.prepareSchemaCommit(finalization)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	var relations []string
 	tx.touchedShards.Range(func(key, _ any) bool {
 		relations = append(relations, key.(*storageShard).t.Name)
@@ -2786,5 +2858,1521 @@ func TestCatalogDeclarationEpochIgnoresPhysicalStateAndRowOrder(t *testing.T) {
 	rows[catalogDatabases][0][1] = scm.NewString("frontend-owned-definition")
 	if catalogDefinitionRevision(&rows) == before {
 		t.Fatal("frontend-owned declaration did not change its epoch")
+	}
+}
+
+// The richer declaration layout is an explicit successor. Its fixed names and
+// historical root readers must not turn a missing current family into legacy
+// JSON fallback or silently discard1260 declaration state.
+func TestRichCatalogRootRequiresEveryCurrentRelation(t *testing.T) {
+	for _, version := range []int{1, 2, 3, 4, 5, 6} {
+		root := catalogRoot{Version: version, Shards: make(map[string]string)}
+		for i, relation := range catalogRelations {
+			if version < 6 && i >= int(catalogChecks) {
+				continue
+			}
+			root.Shards[relation.name] = uuid.NewString()
+		}
+		encoded := marshalCatalogValue(map[string]any{"catalog": root})
+		if got := readCatalogRoot(encoded); got == nil || got.Version != version {
+			t.Fatalf("lost root version%d", version)
+		}
+	}
+	root := catalogRoot{Version: catalogFormatVersion, Shards: make(map[string]string)}
+	for _, relation := range catalogRelations {
+		root.Shards[relation.name] = uuid.NewString()
+	}
+	for _, name := range []string{"checks", "logical_indexes", "logical_index_columns"} {
+		missing := root
+		missing.Shards = make(map[string]string)
+		for key, value := range root.Shards {
+			if key != name {
+				missing.Shards[key] = value
+			}
+		}
+		requirePanic(t, func() {
+			readCatalogRoot(marshalCatalogValue(map[string]any{"catalog": missing, "tables": map[string]any{}}))
+		})
+	}
+	future := root
+	future.Version = catalogFormatVersion + 1
+	requirePanic(t, func() {
+		readCatalogRoot(marshalCatalogValue(map[string]any{"catalog": future, "tables": map[string]any{}}))
+	})
+	requirePanic(t, func() { readCatalogRoot([]byte(`{"catalog":null,"tables":{}}`)) })
+}
+
+func TestRichCatalogPreservesNativeAndVisibleNamesAcrossNameVersions(t *testing.T) {
+	for _, version := range []int{1, 2, 3} {
+		indexes := []logicalIndexDeclaration(nil)
+		if version != 1 {
+			indexes = []logicalIndexDeclaration{{Name: "IX_payload", Columns: []string{"physical"}, Descending: []bool{true}}}
+		}
+		name := tableNameBinding{Version: version, Storage: "physical_table", Visible: "VisibleTable", Indexes: indexes}
+		document := marshalCatalogValue(map[string]any{"name": "catalog_names", "tables": map[string]any{
+			"physical_table": map[string]any{"Name": name, "Columns": []any{map[string]any{"Name": "physical", "Typ": "INT", "AllowNull": true}}},
+		}})
+		rows := catalogRowsFromDocument(document)
+		if got := catalogTableName(rows[catalogTables][0]); got != "physical_table" {
+			t.Fatalf("v%d changed physical table to%q", version, got)
+		}
+		rebuilt := catalogRecordsFromRows("catalog_names", &rows)
+		var restored table
+		if err := json.Unmarshal(rebuilt.Tables["physical_table"], &restored); err != nil {
+			t.Fatalf("v%d: %v", version, err)
+		}
+		if restored.Name != "physical_table" || restored.rawVisibleName() != "VisibleTable" || !sameLogicalIndexes(restored.LogicalIndexes, indexes) {
+			t.Fatalf("v%d changed name/index contract", version)
+		}
+		var legacyStringName struct{ Name string }
+		if err := json.Unmarshal(rebuilt.Tables["physical_table"], &legacyStringName); err == nil {
+			t.Fatal("new legacy export is silently readable as a plain table name")
+		}
+	}
+}
+
+func TestRichCatalogKeepsChecksIndexDetailsAndForeignState(t *testing.T) {
+	name := tableNameBinding{Version: 3, Storage: "native", Visible: "Friendly", Indexes: []logicalIndexDeclaration{{Name: "IX_native", Columns: []string{"id"}, Included: []string{"payload"}, Descending: []bool{true}, Placement: "nonclustered"}}}
+	if err := validateLogicalIndex(name.Indexes[0]); err != nil {
+		t.Fatalf("supported rich index fixture rejected: %v", err)
+	}
+	unsupported := cloneLogicalIndex(name.Indexes[0])
+	unsupported.Placement = "PRIMARY"
+	if err := validateLogicalIndex(unsupported); err == nil {
+		t.Fatal("unsupported filegroup spelling became a logical placement")
+	}
+	document := marshalCatalogValue(map[string]any{"name": "rich_catalog", "incarnation": uuid.NewString(), "catalog_version": uint64(7), "tables": map[string]any{
+		"native": map[string]any{"Name": name, "Columns": []any{
+			map[string]any{"Name": "id", "Typ": "INT", "AllowNull": false},
+			map[string]any{"Name": "payload", "Typ": "TEXT", "AllowNull": true, "DefaultDeferred": true, "default_name": "DF_payload", "DefaultExpression": "opaque_recipe"},
+		}, "Checks": []any{map[string]any{"Id": "CK_native", "Language": "tsql", "Source": "id > 0", "Columns": []string{"id"}}},
+			"Foreign": []foreignKey{{Id: "FK_native", Tbl1: "native", Cols1: []string{"id"}, Tbl2: "parent", Cols2: []string{"id"}, Untrusted: true, Disabled: true}}},
+	}})
+	rows := catalogRowsFromDocument(document)
+	if len(rows[catalogChecks]) != 1 || len(rows[catalogLogicalIndexes]) != 1 || len(rows[catalogLogicalIndexColumns]) != 2 {
+		t.Fatal("lost normalized richer catalog declarations")
+	}
+	rebuilt := catalogRecordsFromRows("rich_catalog", &rows)
+	if rebuilt.CatalogVersion != 7 {
+		t.Fatal("lost accepted legacy decision watermark")
+	}
+	var restored table
+	if err := json.Unmarshal(rebuilt.Tables["native"], &restored); err != nil {
+		t.Fatal(err)
+	}
+	if len(restored.Checks) != 1 || restored.Checks[0].Source != "id > 0" || !sameLogicalIndexes(restored.LogicalIndexes, name.Indexes) {
+		t.Fatal("changed CHECK or index declaration")
+	}
+	if len(restored.Foreign) != 1 || !restored.Foreign[0].Untrusted || !restored.Foreign[0].Disabled {
+		t.Fatal("changed FK validation/enforcement state")
+	}
+	if !restored.Columns[1].DefaultDeferred || restored.Columns[1].DefaultName != "DF_payload" || restored.Columns[1].DefaultExpression != "opaque_recipe" {
+		t.Fatal("changed deferred/named default declaration")
+	}
+}
+
+func TestCatalogLegacyLayoutAdaptersAreExactAndVersionBound(t *testing.T) {
+	for _, relation := range []string{"tables", "columns"} {
+		for _, field := range []string{"storage_name", "visible_name"} {
+			if source, ok := catalogLegacyFieldSource(relation, field, 5); !ok || source != "name" {
+				t.Fatal("lost exact predecessor name adapter")
+			}
+			if _, ok := catalogLegacyFieldSource(relation, field, 6); ok {
+				t.Fatal("current missing name field became a legacy fallback")
+			}
+		}
+	}
+	for _, relation := range []string{"tables", "columns", "triggers", "procedures"} {
+		if _, ok := catalogLegacyFieldSource(relation, "schema_only", 5); ok {
+			t.Fatal("existing predecessor authority field became nullable")
+		}
+		if _, ok := catalogLegacyFieldSource(relation, "unknown_required_column", 5); ok {
+			t.Fatal("unknown predecessor field became a nullable fallback")
+		}
+	}
+}
+
+func TestCatalogNativeScalarValuesKeepTheirExplicitVersion(t *testing.T) {
+	tbl, _ := createDurabilityTestTable(t, "catalog-native-value-version", 0)
+	value := scm.NewDateWithZone(1700000000, 17)
+	tbl.CreateColumn(nil, "created_at", "DATETIME", nil, []scm.Scmer{scm.NewString("default"), value})
+	rows := catalogRowsFromTable(tbl)
+	definition := catalogRecordsFromRows(tbl.schema.Name, &rows)
+	var restored table
+	if err := json.Unmarshal(definition.Tables[tbl.Name], &restored); err != nil {
+		t.Fatal(err)
+	}
+	var actual scm.Scmer
+	for _, column := range restored.Columns {
+		if column.displayName() == "created_at" {
+			actual = column.Default
+		}
+	}
+	if actual.GetTag() != scm.TagDate || actual.Int() != value.Int() || actual.DateZone() != value.DateZone() {
+		t.Fatal("catalog round trip changed native default calendar identity")
+	}
+	encoded, err := scm.MarshalPersistentJSON(scm.NewSlice([]scm.Scmer{value, scm.NewInt(0), scm.NewString("0"), scm.NewNil()}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	decode := func(value, version scm.Scmer) scm.Scmer {
+		return scm.Eval(scm.NewSlice([]scm.Scmer{scm.NewSymbol("catalog_scalar_value"), value, version}), &scm.Globalenv)
+	}
+	decoded := decode(scm.NewString(string(encoded)), scm.NewInt(1)).Slice()
+	if len(decoded) != 4 || decoded[0].GetTag() != scm.TagDate || decoded[0].DateZone() != value.DateZone() || !decoded[1].IsInt() || !decoded[2].IsString() || !decoded[3].IsNil() {
+		t.Fatal("versioned metadata scalar decoder changed nested native values")
+	}
+	if !decode(scm.NewString(`"legacy"`), scm.NewNil()).IsString() || !decode(scm.NewNil(), scm.NewInt(1)).IsNil() {
+		t.Fatal("lost legacy or SQL NULL catalog scalar decoding")
+	}
+	for _, version := range []scm.Scmer{scm.NewInt(-1), scm.NewInt(2), scm.NewString("1")} {
+		requirePanic(t, func() { decode(scm.NewNil(), version) })
+	}
+}
+
+func TestSchemaAllocatorRewindSelectsBranchesWithoutRewindingCursors(t *testing.T) {
+	tbl, _ := createDurabilityTestTable(t, "schema-native-allocator-branches", 0)
+	tbl.AlterColumn(nil, "id", "auto_increment", scm.NewBool(true))
+	tx := NewTxContext(TxACID)
+	defer tx.Rollback()
+	original := tbl.currentTableAllocator(tx)
+	if !tbl.resetTableIDs("id", tableAllocatorToken(original), 4, 5, true, tx) {
+		t.Fatal("first epoch was not selected")
+	}
+	first := tbl.transactionAllocator(tx)
+	if got := first.reserve(tableIDExplicit{}, 1).First; got != 5 {
+		t.Fatalf("first reservation = %d", got)
+	}
+	point := tx.CreateSavepoint()
+	state := tbl.currentTableAllocator(tx)
+	if !tbl.resetTableIDs("id", tableAllocatorToken(state), 40, 41, true, tx) {
+		t.Fatal("second epoch was not selected")
+	}
+	second := tbl.transactionAllocator(tx)
+	second.reserve(tableIDExplicit{}, 2)
+	tx.RollbackToSavepoint(point)
+	if tbl.transactionAllocator(tx) != first || first.state.Load().Current != 5 {
+		t.Fatal("savepoint failed to reselect the original branch cursor")
+	}
+	if got := first.reserve(tableIDExplicit{}, 1).First; got != 6 {
+		t.Fatalf("surviving epoch cursor was rewound: next=%d", got)
+	}
+	if second.state.Load().Current != 42 {
+		t.Fatal("retired branch cursor was overwritten during rewind")
+	}
+}
+
+func TestSchemaWriterNativeAccessPublishesBeforeBorrowAndReleasesOnce(t *testing.T) {
+	target, _ := createDurabilityTestTable(t, "schema-native-write-borrow", 0)
+	db := target.schema
+	placeholder := NewTxContext(TxACID)
+	pending := &schemaLease{db: db, write: true}
+	leases := map[*database]*schemaLease{db: pending}
+	placeholder.schemas.leases.Store(&leases)
+	// A published declaration placeholder is not yet a native writer. The
+	// first acquisition must still own the actual publication mutex.
+	initial := db.GetWrite(placeholder)
+	if db.catalogPublicationMu.TryLock() {
+		db.catalogPublicationMu.Unlock()
+		t.Fatal("uninitialized placeholder bypassed native writer acquisition")
+	}
+	initial.Release()
+	placeholder.schemas.leases.Store(nil) // no definition lock was acquired by this inert control
+	placeholder.Rollback()
+
+	owner := NewTxContext(TxACID)
+	defer owner.Rollback()
+	owner.writeSchema(db)
+	retained := owner.schemaLease(db)
+	if retained == nil || retained.access.Load() == nil {
+		t.Fatal("schema writer did not publish its fully acquired native access")
+	}
+	// Invocation wrappers retain the same original transactionState; lexical
+	// wrapper identity must not make them reacquire their own native writer.
+	invocation := &TxContext{transactionState: owner.transactionState}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		borrow := db.GetWrite(invocation)
+		borrow.Release()
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		owner.Rollback()
+		<-done
+		t.Fatal("nested original-T native access waited on its retained writer")
+	}
+	if db.catalogPublicationMu.TryLock() {
+		db.catalogPublicationMu.Unlock()
+		t.Fatal("nested borrow released the original writer capability")
+	}
+	foreign := NewTxContext(TxACID)
+	defer foreign.Rollback()
+	started, acquired := make(chan struct{}), make(chan struct{})
+	go func() {
+		close(started)
+		access := db.GetWrite(foreign)
+		access.Release()
+		close(acquired)
+	}()
+	<-started
+	select {
+	case <-acquired:
+		t.Fatal("another original transaction borrowed the schema writer")
+	case <-time.After(20 * time.Millisecond):
+	}
+	owner.Rollback()
+	select {
+	case <-acquired:
+	case <-time.After(2 * time.Second):
+		t.Fatal("terminal schema release did not release the native writer")
+	}
+	if retained.access.Load() != nil || owner.schemaLease(db) != nil {
+		t.Fatal("terminal release retained published writer readiness")
+	}
+	if !db.catalogPublicationMu.TryLock() {
+		t.Fatal("original native publication capability leaked after release")
+	}
+	db.catalogPublicationMu.Unlock()
+}
+
+func TestSchemaRenameRefusesExactNameKeepsIdentityAndAllowsCaseChange(t *testing.T) {
+	target, _ := createDurabilityTestTable(t, "schema-rename-exact-name", 1)
+	db, storage, identity := target.schema, target.Name, target.RuntimeIdentity
+	if !RenameTable(target, "MixedSchemaName", false, identity, nil) {
+		t.Fatal("fixture display rename was refused")
+	}
+	rows := func() [][]scm.Scmer {
+		var result [][]scm.Scmer
+		for _, shard := range target.ActiveShards() {
+			_, part := catalogShardRecords(nil, shard, []string{"id", "payload"}, nil)
+			result = append(result, part...)
+		}
+		return result
+	}
+	before := rows()
+	if len(before) != 1 || !scm.Equal(scm.NewSlice(before[0]), scm.NewSlice([]scm.Scmer{scm.NewInt(1), scm.NewString("row-00000001")})) {
+		t.Fatalf("fixture rows are incomplete: %v", before)
+	}
+	var refusal any
+	func() {
+		defer func() { refusal = recover() }()
+		RenameTable(target, "MixedSchemaName", true, identity, nil)
+	}()
+	if fmt.Sprint(refusal) != "table rename target equals its current name" || db.GetTable("MixedSchemaName") != target ||
+		target.Name != storage || target.RuntimeIdentity != identity || !reflect.DeepEqual(rows(), before) {
+		t.Fatalf("exact self-rename changed the accepted native definition or rows: %v", refusal)
+	}
+	// Source identity remains mandatory even when the requested spelling is
+	// otherwise a legitimate case-only change.
+	requirePanic(t, func() { RenameTable(target, "mixedschemaname", true, uuid.NewString(), nil) })
+	if db.GetTable("MixedSchemaName") != target || !reflect.DeepEqual(rows(), before) {
+		t.Fatal("stale identity changed the accepted source")
+	}
+	if !RenameTable(target, "mixedschemaname", true, identity, nil) || db.GetTable("mixedschemaname") != target ||
+		db.GetTable("MixedSchemaName") != nil || db.GetTable("MixedSchemaName", true) != target ||
+		target.Name != storage || target.RuntimeIdentity != identity || !reflect.DeepEqual(rows(), before) {
+		t.Fatal("legitimate case-only rename lost its native identity or complete rows")
+	}
+	catalog := db.catalogRowsLocked(nil)
+	found := false
+	for _, row := range catalog[catalogTables] {
+		if catalogTableName(row) == storage {
+			found = true
+			if catalogTestField(row, catalogTables, "visible_name").String() != "mixedschemaname" {
+				t.Fatal("case-only rename was not published to its authoritative native row")
+			}
+		}
+	}
+	if !found {
+		t.Fatal("case-only rename lost the authoritative native table row")
+	}
+}
+
+func TestCursorStabilityRequestFailureReleasesSchemasBeforeSlotReset(t *testing.T) {
+	for _, writer := range []bool{false, true} {
+		t.Run(fmt.Sprintf("writer-%t", writer), func(t *testing.T) {
+			target, _ := createDurabilityTestTable(t, "schema-cs-request-failure", 1)
+			db := target.schema
+			session := scm.NewSession()
+			var failed, successor *transactionState
+			run := func(sequence uint64, body func(*TxContext) scm.Scmer) scm.Scmer {
+				return WithQueryRequest(session, nil, sequence, "schema failure control", TxCursorStability,
+					scm.NewFunc(func(executor ...scm.Scmer) scm.Scmer {
+						return scm.Apply(executor[0], scm.NewString("schema failure control"), scm.NewBool(false),
+							scm.NewFunc(func(arguments ...scm.Scmer) scm.Scmer { return body(scmerToTxContext(arguments[0])) }))
+					}))
+			}
+			var failure any
+			func() {
+				defer func() { failure = recover() }()
+				run(1, func(current *TxContext) scm.Scmer {
+					failed = current.transactionState
+					if writer {
+						target.Insert([]string{"id", "payload"}, [][]scm.Scmer{{scm.NewInt(2), scm.NewString("must-undo")}}, nil, scm.NewNil(), false, nil, current)
+						target.AlterColumn(current, "payload", "comment", scm.NewString("must-undo"))
+						target.CreateColumn(current, "private_column", "INT", nil, nil)
+					} else {
+						if db.GetTableForTx("missing_original_table", false, current) != nil {
+							t.Fatal("missing-table fixture unexpectedly exists")
+						}
+					}
+					panic("original cursor-stability request failed")
+				})
+			}()
+			if fmt.Sprint(failure) != "original cursor-stability request failed" || failed == nil || failed.State != TxAborted ||
+				failed.schemas.leases.Load() != nil || failed.schemas.nativeInputs.Load() != nil || len(failed.schemas.undo) != 0 || len(failed.schemas.memoryBytes) != 0 {
+				t.Fatalf("failed original request retained native schema authority: %v", failure)
+			}
+			if len(target.Columns) != 2 || target.Columns[1].Comment != "" {
+				t.Fatal("CS abort retained private schema declarations")
+			}
+			assertSchemaCompositionRows(t, target, nil, []string{"id", "payload"}, [][]scm.Scmer{{scm.NewInt(1), scm.NewString("row-00000001")}})
+			if !db.definitionMu.TryLock() {
+				t.Fatal("failed request leaked a definition reader/writer")
+			}
+			db.definitionMu.Unlock()
+			if !db.catalogPublicationMu.TryLock() {
+				t.Fatal("failed request leaked native catalog publication")
+			}
+			db.catalogPublicationMu.Unlock()
+			// Reusing the same frontend slot must not abandon a leaked predecessor
+			// lease. The next original state can perform and commit ordinary DDL.
+			run(2, func(current *TxContext) scm.Scmer {
+				successor = current.transactionState
+				return scm.NewBool(target.CreateColumn(current, "after_failure", "INT", nil, nil))
+			})
+			if successor == nil || successor == failed || successor.State != TxCommitted || failed.State != TxAborted ||
+				successor.schemas.leases.Load() != nil || len(target.Columns) != 3 || target.Columns[2].displayName() != "after_failure" {
+				t.Fatal("same frontend slot did not release/reset/commit its exact successor")
+			}
+			assertSchemaCompositionRows(t, target, nil, []string{"id", "payload", "after_failure"}, [][]scm.Scmer{{scm.NewInt(1), scm.NewString("row-00000001"), scm.NewNil()}})
+		})
+	}
+}
+
+func TestSchemaCatalogCallbackUsesOriginalUndoBeforeConstruction(t *testing.T) {
+	target, _ := createDurabilityTestTable(t, "schema_checked_catalog_callback", 0)
+	db := target.schema
+	source := systemSchemaTables[catalogColumns]
+	cache, _ := CreateTable(nil, systemSchemaDB.Name, ".grp:schema_checked_callback", Cache, false)
+	cache.RuntimeOnly = true
+	cache.CreateColumn(nil, "id", "INT", nil, nil)
+	cache.CreateColumn(nil, "value", "INT", nil, nil)
+	t.Cleanup(func() { GlobalCache.Remove(cache); systemSchemaDB.tables.Remove(cache.Name) })
+	tx := NewTxContext(TxACID) // Deliberately native administration: Session=nil.
+	defer tx.Rollback()
+	// Prior private work is outside the schema statement's undo boundary.
+	target.Insert([]string{"id", "payload"}, [][]scm.Scmer{{scm.NewInt(7), scm.NewString("prior-private")}}, nil, scm.NewNil(), false, nil, tx)
+	beforeComment := target.Columns[1].Comment
+	beforeRows := db.catalogRowsLocked(tx)
+	beforeFingerprint := catalogFingerprint(catalogColumns, beforeRows[catalogColumns])
+	fail := true
+	calls := 0
+	trigger := TriggerDescription{Name: "schema_checked_callback", Timing: AfterDelete, Hidden: true, IsSystem: true}
+	trigger.Func = scm.NewFunc(func(args ...scm.Scmer) scm.Scmer {
+		old := args[0].FastDict()
+		owner, _ := old.Get(scm.NewString("schema_name"))
+		tableName, _ := old.Get(scm.NewString("table_name"))
+		if owner.String() != db.Name || tableName.String() != target.Name {
+			return scm.NewNil()
+		}
+		binding := scmerToTxContext(args[3])
+		if binding == nil || binding.transactionState != tx.transactionState || !binding.Session.IsNil() || !binding.hasStatementUndo() {
+			panic("catalog callback lost its native original-T statement undo")
+		}
+		operation := binding.mutationOperation
+		operation.mu.Lock()
+		local := operation.localOrigin
+		operation.mu.Unlock()
+		if local {
+			panic("native nil-session schema owner was forged as localOrigin")
+		}
+		scope := binding.resourceScope()
+		scope.mu.Lock()
+		constructing := scope.constructing
+		scope.mu.Unlock()
+		if constructing == 0 {
+			panic("fixture did not cross the actual constructor boundary")
+		}
+		// The callback's exact typed pinned target joins this same statement Undo.
+		operation.admitStatementTable(cache)
+		calls++
+		cache.Insert([]string{"id", "value"}, [][]scm.Scmer{{scm.NewInt(int64(calls)), scm.NewInt(99)}}, nil, scm.NewNil(), false, nil, binding)
+		if fail {
+			panic("catalog-cache-failure")
+		}
+		return scm.NewNil()
+	})
+	finishBind := trigger.bindCacheTarget(cache)
+	source.AddTrigger(trigger)
+	finishBind()
+	defer source.RemoveTrigger(trigger.Name)
+	var failure any
+	func() {
+		defer func() { failure = recover() }()
+		target.AlterColumn(tx, "payload", "comment", scm.NewString("unaccepted"))
+	}()
+	if failure == nil || !strings.Contains(fmt.Sprint(failure), "catalog-cache-failure") || calls == 0 {
+		t.Fatalf("actual checked catalogue callback failure = %v, calls=%d", failure, calls)
+	}
+	if target.Columns[1].Comment != beforeComment || tx.State != TxActive {
+		t.Fatal("failed schema callback left a changed header or ended original T")
+	}
+	afterRows := db.catalogRowsLocked(tx)
+	if catalogFingerprint(catalogColumns, afterRows[catalogColumns]) != beforeFingerprint {
+		t.Fatal("failed schema callback left changed catalog rows")
+	}
+	assertSchemaCompositionRows(t, target, tx, []string{"id", "payload"}, [][]scm.Scmer{{scm.NewInt(7), scm.NewString("prior-private")}})
+	assertSchemaCompositionRows(t, cache, tx, []string{"id", "value"}, nil)
+	tx.mu.Lock()
+	busy := tx.checkedMutation != nil || tx.mutationOperations != 0
+	tx.mu.Unlock()
+	scope := tx.resourceScope()
+	scope.mu.Lock()
+	constructing := scope.constructing
+	scope.mu.Unlock()
+	if busy || constructing != 0 {
+		t.Fatal("failed schema callback retained checked/construction ownership")
+	}
+	// Same original T remains usable, with fresh inputs and actual callback effects.
+	fail = false
+	target.AlterColumn(tx, "payload", "comment", scm.NewString("accepted"))
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if target.Columns[1].Comment != "accepted" {
+		t.Fatal("successor DDL failed after restored callback")
+	}
+	assertSchemaCompositionRows(t, target, nil, []string{"id", "payload"}, [][]scm.Scmer{{scm.NewInt(7), scm.NewString("prior-private")}})
+	assertSchemaCompositionRows(t, cache, nil, []string{"id", "value"}, [][]scm.Scmer{{scm.NewInt(2), scm.NewInt(99)}})
+	if calls != 2 {
+		t.Fatalf("catalog callbacks=%d, want one failed and one accepted payload change", calls)
+	}
+
+}
+
+func TestSchemaCheckedStatementRejectsPlaceholderAndForeignLease(t *testing.T) {
+	target, _ := createDurabilityTestTable(t, "schema_checked_lease_identity", 0)
+	db := target.schema
+	tx := NewTxContext(TxACID)
+	defer tx.Rollback()
+	tx.writeSchema(db)
+	actual := tx.schemaLease(db)
+	if actual == nil || tx.readySchemaLease(db) != actual {
+		t.Fatal("fixture lacks actual ready writer")
+	}
+	for _, lease := range []*schemaLease{{db: db, write: true}, actual} {
+		parent := tx
+		if lease == actual {
+			parent = NewTxContext(TxACID)
+			defer parent.Rollback()
+		}
+		operation, err := newNativeMutationBinding(parent, parent.Session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var failure any
+		func() {
+			defer func() { failure = recover() }()
+			operation.runProducer(func(*TxContext) scm.Scmer { operation.beginSchemaStatement(db, lease); return scm.NewNil() })
+		}()
+		if failure == nil {
+			t.Fatal("placeholder or foreign-T lease admitted schema undo")
+		}
+	}
+	// A real original owner captures its actual Undo before construction.
+	withSchemaStatement(tx, []*database{db}, schemaMutationDefinitions, func(binding *TxContext) bool {
+		finish := binding.beginCatalogConstruction(catalogValidationConstruction, nil, target)
+		defer finish()
+		if !binding.hasStatementUndo() {
+			panic("schema constructor has no actual checked undo")
+		}
+		var refused any
+		func() { defer func() { refused = recover() }(); binding.CreateSavepoint() }()
+		if refused == nil {
+			panic("public savepoint bypassed the constructor/checked-owner exclusion")
+		}
+		return true
+	})
+}
+
+func TestAbsentVirtualCatalogCacheDropHasNoSchemaWriter(t *testing.T) {
+	createDurabilityTestTable(t, "schema_absent_virtual_drop", 0)
+	db := systemSchemaDB
+	const name = ".grp:absent_schema_cache"
+	if db.GetTable(name) != nil {
+		t.Fatal("fixture requires an absent cache name")
+	}
+	DropTable(nil, db.Name, name, true)
+	tx := NewTxContext(TxACID)
+	defer tx.Rollback()
+	DropTable(tx, db.Name, name, true)
+	if tx.schemaLease(db) != nil || tx.ownsSchemaDefinitions() {
+		t.Fatal("absent DROP acquired a virtual schema writer")
+	}
+	var failure any
+	func() { defer func() { failure = recover() }(); DropTable(tx, db.Name, name, false) }()
+	if failure == nil || !strings.Contains(fmt.Sprint(failure), "does not exist") {
+		t.Fatalf("absent required DROP result=%v", failure)
+	}
+}
+
+func TestSchemaAllocatorResetRetainsSignedEpochAcrossActualUndo(t *testing.T) {
+	target, _ := createDurabilityTestTable(t, "schema_signed_reset_undo", 0)
+	target.AlterColumn(nil, "id", "auto_increment", scm.NewBool(true))
+	tx := NewTxContext(TxACID)
+	defer tx.Rollback()
+	original := target.currentTableAllocator(tx)
+	point := tx.CreateSavepoint()
+	if !target.resetTableIDs("id", tableAllocatorToken(original), -8, -7, true, tx) {
+		t.Fatal("signed reset was refused")
+	}
+	branch := target.transactionAllocator(tx)
+	if branch == nil || branch.state.Load().Current != -8 || branch.state.Load().Next != -7 || branch.state.Load().Table != original.Table {
+		t.Fatal("reset changed signed cursor or native allocator identity")
+	}
+	reserve := scm.Globalenv.Vars["reserve_ids"]
+	actual := scm.Apply(reserve, NewTableScmer(target), scm.NewInt(2), txContextScmer(tx)).Slice()
+	if len(actual) != 2 || actual[0].Int() != -7 || actual[1].Int() != -6 {
+		t.Fatalf("signed reservation=%v", actual)
+	}
+	tx.RollbackToSavepoint(point)
+	if tableAllocatorToken(target.currentTableAllocator(tx)) != tableAllocatorToken(original) || branch.state.Load().Current != -6 {
+		t.Fatal("rewind failed to reselect original epoch or rewound a surviving reservation cursor")
+	}
+	if !target.resetTableIDs("id", tableAllocatorToken(original), -12, -11, true, tx) {
+		t.Fatal("successor signed reset was refused")
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	accepted := target.currentTableAllocator(nil)
+	if accepted.Current != -12 || accepted.Next != -11 || !accepted.HasNext || accepted.Table != original.Table ||
+		accepted.StartKnown != original.StartKnown || accepted.Start != original.Start || accepted.Epoch == "" {
+		t.Fatal("accepted reset lost exact signed state or historical allocator provenance")
+	}
+}
+
+func TestSchemaAllocatorResetRefusesConcurrentReservationAndProducer(t *testing.T) {
+	for _, kind := range []string{"reservation", "producer"} {
+		t.Run(kind, func(t *testing.T) {
+			target, _ := createDurabilityTestTable(t, "schema_reset_exclusion_"+kind, 0)
+			target.AlterColumn(nil, "id", "auto_increment", scm.NewBool(true))
+			tx := NewTxContext(TxACID)
+			defer tx.Rollback()
+			original := target.currentTableAllocator(tx)
+			var finish func()
+			if kind == "reservation" {
+				finish = tx.admitAllocatorReservation()
+			} else {
+				operation, err := newNativeMutationBinding(tx, tx.Session)
+				if err != nil {
+					t.Fatal(err)
+				}
+				finish = func() { operation.finishProducer() }
+			}
+			held := true
+			defer func() {
+				if held {
+					finish()
+				}
+			}()
+			done := make(chan any, 1)
+			go func() {
+				var failure any
+				defer func() { failure = recover(); done <- failure }()
+				target.resetTableIDs("id", tableAllocatorToken(original), -4, -3, true, tx)
+			}()
+			var failure any
+			select {
+			case failure = <-done:
+			case <-time.After(2 * time.Second):
+				finish()
+				held = false
+				select {
+				case <-done:
+				case <-time.After(2 * time.Second):
+					t.Fatal("reset admission did not unwind after actual competing owner drained")
+				}
+				t.Fatal("reset waited while a reservation/native producer owned the same original T")
+			}
+			if failure == nil {
+				t.Fatal("reset admitted a competing original-T reservation/native producer")
+			}
+			if tableAllocatorToken(target.currentTableAllocator(tx)) != tableAllocatorToken(original) {
+				t.Fatal("refused reset published an allocator epoch")
+			}
+			finish()
+			held = false
+			if !target.resetTableIDs("id", tableAllocatorToken(original), -4, -3, true, tx) {
+				t.Fatal("reset stayed blocked after actual competing owner retired")
+			}
+			tx.Rollback()
+			if tableAllocatorToken(target.currentTableAllocator(nil)) != tableAllocatorToken(original) {
+				t.Fatal("rollback retained the successor reset epoch")
+			}
+		})
+	}
+}
+
+func catalogRuntimeDropFixture(t *testing.T, suffix string) (*table, *table, *column, *atomic.Int32) {
+	source, _ := createDurabilityTestTable(t, "runtime_drop_"+suffix, 0)
+	source.CreateColumn(nil, "value", "INT", nil, nil)
+	source.Insert([]string{"id", "payload", "value"}, [][]scm.Scmer{{scm.NewInt(1), scm.NewString("source"), scm.NewInt(4)}}, nil, scm.NewNil(), false, nil)
+	cache, _ := CreateTable(nil, source.schema.Name, ".grp:runtime-drop:"+suffix, Cache, false)
+	cache.RuntimeOnly = true
+	cache.CreateColumn(nil, "id", "INT", nil, nil)
+	cache.Insert([]string{"id"}, [][]scm.Scmer{{scm.NewInt(0)}}, nil, scm.NewNil(), false, nil)
+	formula := fmt.Sprintf(`(lambda () (scan nil (table %q false %q false nil) (list) (list) (list) (lambda () true) (list "value") (lambda (acc value) (+ acc value)) 0 +))`, source.schema.Name, source.Name)
+	computor := scm.Eval(scm.Read("native runtime retirement fixture", formula, true), &scm.Globalenv)
+	nativeCreateColumn(NewTableScmer(cache), scm.NewString("total"), scm.NewString("INT"), scm.NewSlice(nil),
+		scm.NewSlice([]scm.Scmer{scm.NewString("temp"), scm.NewBool(true), scm.NewString("runtime_only"), scm.NewBool(true)}), scm.NewSlice(nil), computor, scm.NewNil())
+	var computed *column
+	for _, col := range cache.Columns {
+		if col.Name == "total" {
+			computed = col
+		}
+	}
+	if computed == nil {
+		t.Fatal("fixture lacks actual computed-column input")
+	}
+	nativeCleanup := false
+	for _, tr := range cache.GetTriggers(AfterDropTable, nil, nativeTriggerProfileFor(nil), nil) {
+		nativeCleanup = nativeCleanup || tr.nativeCleanupOwner == cache
+	}
+	if !nativeCleanup {
+		t.Fatal("fixture did not create the native owned dependency cleanup")
+	}
+	calls := new(atomic.Int32)
+	cache.AddTrigger(TriggerDescription{Name: "observe-explicit-runtime-drop", Timing: AfterDropTable, Func: scm.NewFunc(func(args ...scm.Scmer) scm.Scmer {
+		if !args[3].IsNil() {
+			panic("accepted source cleanup fabricated a replacement transaction")
+		}
+		calls.Add(1)
+		return scm.NewNil()
+	})})
+	t.Cleanup(func() {
+		if source.schema.tables.Get(cache.Name) == cache {
+			DropTable(nil, source.schema.Name, cache.Name, true)
+		}
+		GlobalCache.Stat()
+		GlobalCache.Remove(source)
+		for _, shard := range source.ActiveShards() {
+			GlobalCache.Remove(shard)
+		}
+	})
+	if got := catalogRuntimeDropTotal(cache); got != 4 {
+		t.Fatalf("warm actual aggregate=%d", got)
+	}
+	return source, cache, computed, calls
+}
+
+func catalogRuntimeDropTotal(cache *table) int64 {
+	value := cache.scan(nil, scm.NewSlice(nil), nil, nil, scm.NewFunc(func(...scm.Scmer) scm.Scmer { return scm.NewBool(true) }), []string{"total"},
+		scm.NewFunc(func(args ...scm.Scmer) scm.Scmer { return args[1] }), scm.NewNil(), scm.NewFunc(func(args ...scm.Scmer) scm.Scmer {
+			if args[0].IsNil() {
+				return args[1]
+			}
+			return args[0]
+		}), false)
+	return value.Int()
+}
+
+func TestAcceptedSourceDropRetiresExactPinnedCacheAndPreservesReplacement(t *testing.T) {
+	source, cache, computed, calls := catalogRuntimeDropFixture(t, "accepted")
+	if !cache.acquireColumnCacheUse(computed) {
+		t.Fatal("cannot retain old actual cache input")
+	}
+	held := true
+	defer func() {
+		if held {
+			cache.releaseColumnCacheUse(computed)
+		}
+	}()
+	oldShard := cache.ActiveShards()[0]
+	tx := NewTxContext(TxACID)
+	defer tx.Rollback()
+	DropTable(tx, source.schema.Name, source.Name, false)
+	if cache.schema.tables.Get(cache.Name) != cache || calls.Load() != 0 {
+		t.Fatal("staged source DROP retired a shared cache before acceptance")
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if source.schema.tables.Get(source.Name) != nil || cache.schema.tables.Get(cache.Name) != nil || !cache.cacheRowsInvalidated.Load() || calls.Load() != 1 {
+		t.Fatal("accepted source DROP did not detach exact cache and invoke its custom callback once")
+	}
+	GlobalCache.Stat()
+	if atomic.LoadInt64(&cache.cacheUsers) <= 0 || len(oldShard.deltaRows()) != 1 || oldShard.getDelta(0, "id").Int() != 0 {
+		t.Fatal("native retirement destroyed an actually pinned old generation")
+	}
+	if trySharedCachePreparation(nil, scm.NewFunc(func(...scm.Scmer) scm.Scmer {
+		cache.awaitCreationInitialization(scm.NewNil())
+		return scm.NewBool(true)
+	})) {
+		t.Fatal("explicitly retired cache admitted new preparation")
+	}
+	replacement, _ := CreateTable(nil, source.schema.Name, cache.Name, Cache, false)
+	replacement.RuntimeOnly = true
+	replacement.CreateColumn(nil, "id", "INT", nil, nil)
+	replacement.CreateColumn(nil, "value", "INT", nil, nil)
+	replacement.Insert([]string{"id", "value"}, [][]scm.Scmer{{scm.NewInt(2), scm.NewInt(9)}}, nil, scm.NewNil(), false, nil)
+	t.Cleanup(func() {
+		if replacement.schema.tables.Get(replacement.Name) == replacement {
+			DropTable(nil, replacement.schema.Name, replacement.Name, true)
+		}
+		GlobalCache.Stat()
+	})
+	if replacement == cache {
+		t.Fatal("replacement reused retired native identity")
+	}
+	cache.releaseColumnCacheUse(computed)
+	held = false
+	GlobalCache.Stat()
+	if atomic.LoadInt64(&cache.cacheUsers) >= 0 || replacement.schema.tables.Get(replacement.Name) != replacement || calls.Load() != 1 {
+		t.Fatal("old generation cleanup retained its users, repeated custom callback or removed replacement")
+	}
+	assertSchemaCompositionRows(t, replacement, nil, []string{"id", "value"}, [][]scm.Scmer{{scm.NewInt(2), scm.NewInt(9)}})
+}
+
+func TestRolledBackSourceDropKeepsCanonicalAggregateUsable(t *testing.T) {
+	source, cache, computed, calls := catalogRuntimeDropFixture(t, "rollback")
+	if !cache.acquireColumnCacheUse(computed) {
+		t.Fatal("cannot pin canonical cache")
+	}
+	defer cache.releaseColumnCacheUse(computed)
+	tx := NewTxContext(TxACID)
+	defer tx.Rollback()
+	DropTable(tx, source.schema.Name, source.Name, false)
+	if source.schema.tables.Get(cache.Name) != cache || cache.cacheRowsInvalidated.Load() || calls.Load() != 0 {
+		t.Fatal("unaccepted source DROP retired canonical aggregate")
+	}
+	tx.Rollback()
+	if source.schema.tables.Get(source.Name) != source || source.schema.tables.Get(cache.Name) != cache || cache.cacheRowsInvalidated.Load() || calls.Load() != 0 || catalogRuntimeDropTotal(cache) != 4 {
+		t.Fatal("source rollback lost or invalidated its original reusable cache")
+	}
+	assertSchemaCompositionRows(t, source, nil, []string{"id", "payload", "value"}, [][]scm.Scmer{{scm.NewInt(1), scm.NewString("source"), scm.NewInt(4)}})
+}
+
+func catalogPublicComputedCleanupFixture(t *testing.T, suffix string, crossSchema bool) (*table, *table, TriggerDescription, *atomic.Int32) {
+	t.Helper()
+	target, _ := createDurabilityTestTable(t, "public_computed_cleanup_"+suffix, 1)
+	sourceSchema := target.schema.Name
+	if crossSchema {
+		sourceSchema += "_source"
+		CreateDatabase(sourceSchema, false)
+		t.Cleanup(func() { databases.Remove(sourceSchema) })
+	}
+	source, _ := CreateTable(nil, sourceSchema, "compute_source", Safe, false)
+	source.CreateColumn(nil, "id", "INT", nil, nil)
+	source.CreateColumn(nil, "value", "INT", nil, nil)
+	source.Insert([]string{"id", "value"}, [][]scm.Scmer{{scm.NewInt(1), scm.NewInt(4)}}, nil, scm.NewNil(), false, nil)
+	formula := fmt.Sprintf(`(lambda () (scan nil (table %q false %q false nil) (list) (list) (list) (lambda () true) (list "value") (lambda (acc value) (+ acc value)) 0 +))`, source.schema.Name, source.Name)
+	computor := scm.Eval(scm.Read("public computed cleanup fixture", formula, true), &scm.Globalenv)
+	nativeCreateColumn(NewTableScmer(target), scm.NewString("total"), scm.NewString("INT"), scm.NewSlice(nil),
+		scm.NewSlice([]scm.Scmer{scm.NewString("temp"), scm.NewBool(true)}), scm.NewSlice(nil), computor, scm.NewNil())
+	var cleanup TriggerDescription
+	for _, header := range target.GetTriggers(AfterDropTable, nil, nativeTriggerProfileFor(nil), nil) {
+		if header.nativeCleanupOwner == target {
+			cleanup = header
+		}
+	}
+	if cleanup.nativeCleanupOwner != target || target.RuntimeOnly || target.isEphemeralQueryTable() || catalogRuntimeDropTotal(target) != 4 {
+		t.Fatal("fixture did not create actual public computed dependency cleanup")
+	}
+	if len(catalogRowsFromTable(source)[catalogTriggers]) != 0 {
+		t.Fatal("actual generated source dependencies entered durable catalog rows")
+	}
+	calls := new(atomic.Int32)
+	marker := scm.Symbol("__public_computed_drop_" + suffix)
+	prior, existed := scm.Globalenv.Vars[marker]
+	scm.Globalenv.Vars[marker] = scm.NewFunc(func(args ...scm.Scmer) scm.Scmer {
+		if len(args) != 1 || !args[0].IsNil() {
+			panic("accepted public lifecycle callback fabricated a transaction")
+		}
+		calls.Add(1)
+		return scm.NewBool(true)
+	})
+	t.Cleanup(func() {
+		if existed {
+			scm.Globalenv.Vars[marker] = prior
+		} else {
+			delete(scm.Globalenv.Vars, marker)
+		}
+	})
+	target.AddTrigger(TriggerDescription{Name: "custom_public_drop_observer", Timing: AfterDropTable,
+		Func: buildFKProc(scm.NewSlice([]scm.Scmer{scm.NewSymbol(string(marker)), scm.NewSymbol("tx")}))})
+	return target, source, cleanup, calls
+}
+
+func catalogDependencyCount(source, target *table) int {
+	source.mu.Lock()
+	defer source.mu.Unlock()
+	result := 0
+	for _, header := range source.Triggers {
+		if header.cacheTarget == target {
+			result++
+		}
+	}
+	return result
+}
+
+func TestAcceptedPublicComputedDropRetiresExactRuntimeHeadersAcrossSchemas(t *testing.T) {
+	for _, cross := range []bool{false, true} {
+		suffix := "same"
+		if cross {
+			suffix = "cross"
+		}
+		t.Run(suffix, func(t *testing.T) {
+			target, source, cleanup, calls := catalogPublicComputedCleanupFixture(t, suffix, cross)
+			if catalogDependencyCount(source, target) == 0 {
+				t.Fatal("fixture has no bound source dependencies")
+			}
+			tx := NewTxContext(TxACID)
+			DropTable(tx, target.schema.Name, target.Name, false)
+			if calls.Load() != 0 || catalogDependencyCount(source, target) == 0 {
+				t.Fatal("pending DROP executed irreversible lifecycle cleanup")
+			}
+			done := make(chan error, 1)
+			go func() { done <- tx.Commit() }()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("accepted computed DROP waited for its own retained schema writer")
+			}
+			if calls.Load() != 1 || catalogDependencyCount(source, target) != 0 || target.schema.tables.Get(target.Name) != nil {
+				t.Fatal("accepted DROP did not retire exact dependencies and execute custom body once")
+			}
+			if len(catalogRowsFromTable(source)[catalogTriggers]) != 0 {
+				t.Fatal("runtime retirement produced a post-decision catalog declaration")
+			}
+			assertSchemaCompositionRows(t, source, nil, []string{"id", "value"}, [][]scm.Scmer{{scm.NewInt(1), scm.NewInt(4)}})
+
+			replacement, _ := CreateTable(nil, target.schema.Name, target.Name, Safe, false)
+			replacement.CreateColumn(nil, "id", "INT", nil, nil)
+			replacement.Insert([]string{"id"}, [][]scm.Scmer{{scm.NewInt(1)}}, nil, scm.NewNil(), false, nil)
+			formula := fmt.Sprintf(`(lambda () (scan nil (table %q false %q false nil) (list) (list) (list) (lambda () true) (list "value") (lambda (acc value) (+ acc value)) 0 +))`, source.schema.Name, source.Name)
+			computor := scm.Eval(scm.Read("replacement public computed cleanup", formula, true), &scm.Globalenv)
+			nativeCreateColumn(NewTableScmer(replacement), scm.NewString("total"), scm.NewString("INT"), scm.NewSlice(nil),
+				scm.NewSlice([]scm.Scmer{scm.NewString("temp"), scm.NewBool(true)}), scm.NewSlice(nil), computor, scm.NewNil())
+			before := catalogDependencyCount(source, replacement)
+			if before == 0 {
+				t.Fatal("replacement lacks actual same-named generated dependencies")
+			}
+			// Preserve an unrelated user header, and a real decoded historical
+			// runtime header whose target binding is deliberately unavailable.
+			source.AddTrigger(TriggerDescription{Name: "unrelated_source_header", Timing: AfterUpdate,
+				Func: buildFKProc(scm.NewBool(true))})
+			legacySource, _ := CreateTable(nil, source.schema.Name, "unbound_source", Safe, false)
+			legacySource.CreateColumn(nil, "id", "INT", nil, nil)
+			removals, recognized := readSystemTriggerRemovals(cleanup.Func)
+			if !recognized || len(removals) == 0 {
+				t.Fatal("cleanup lacks finite actual dependency removals")
+			}
+			encoded, err := json.Marshal(TriggerDescription{Name: removals[0].name, Timing: AfterUpdate,
+				IsSystem: true, Func: buildFKProc(scm.NewBool(true)), Acquire: unavailableTriggerTarget})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var unbound TriggerDescription
+			if err := json.Unmarshal(encoded, &unbound); err != nil || unbound.acquireTarget(nil) {
+				t.Fatalf("historical runtime fixture became executable without binding: %v", err)
+			}
+			legacySource.AddTrigger(unbound)
+			declared := catalogRowsFromTable(source)[catalogTriggers]
+			if len(declared) != 1 || len(catalogRowsFromTable(legacySource)[catalogTriggers]) != 0 {
+				t.Fatal("runtime catalog exclusion did not distinguish unrelated logical header")
+			}
+			// A delayed old native cleanup event cannot consume the new target.
+			target.retireComputedDependencyHeaders(cleanup)
+			if catalogDependencyCount(source, replacement) != before || calls.Load() != 1 || !reflect.DeepEqual(declared, catalogRowsFromTable(source)[catalogTriggers]) {
+				t.Fatal("old cleanup removed replacement dependencies, changed logical metadata or replayed custom callback")
+			}
+			legacyHeaders := legacySource.GetTriggers(AfterUpdate, nil, nativeTriggerProfileFor(nil), nil)
+			if len(legacyHeaders) != 1 || legacyHeaders[0].cacheTarget != nil || legacyHeaders[0].acquireTarget(nil) {
+				t.Fatal("unknown historical header was removed or made executable")
+			}
+			source.Insert([]string{"id", "value"}, [][]scm.Scmer{{scm.NewInt(2), scm.NewInt(3)}}, nil, scm.NewNil(), false, nil)
+			if catalogRuntimeDropTotal(replacement) != 7 {
+				t.Fatal("replacement dependency no longer invalidated fresh computed values")
+			}
+		})
+	}
+}
+
+func TestPublicComputedDropRollbackPreservesNativeDependenciesAndValues(t *testing.T) {
+	target, source, _, calls := catalogPublicComputedCleanupFixture(t, "rollback", true)
+	before := catalogDependencyCount(source, target)
+	tx := NewTxContext(TxACID)
+	DropTable(tx, target.schema.Name, target.Name, false)
+	tx.Rollback()
+	if target.schema.tables.Get(target.Name) != target || catalogDependencyCount(source, target) != before || calls.Load() != 0 || catalogRuntimeDropTotal(target) != 4 {
+		t.Fatal("rollback lost its public target, native source dependencies or cached value")
+	}
+	source.Insert([]string{"id", "value"}, [][]scm.Scmer{{scm.NewInt(2), scm.NewInt(3)}}, nil, scm.NewNil(), false, nil)
+	if catalogRuntimeDropTotal(target) != 7 {
+		t.Fatal("rolled-back declaration no longer observes actual source changes")
+	}
+}
+
+func TestLateActualSourceCacheDropPreservesReplacementAndUnboundLegacy(t *testing.T) {
+	source, old, computed, oldCalls := catalogRuntimeDropFixture(t, "late-source-event")
+	if !old.acquireColumnCacheUse(computed) {
+		t.Fatal("cannot retain the actual old native cache generation")
+	}
+	oldHeld := true
+	defer func() {
+		if oldHeld {
+			old.releaseColumnCacheUse(computed)
+		}
+	}()
+	entered, resume := make(chan struct{}), make(chan struct{})
+	resumed := false
+	defer func() {
+		if !resumed {
+			close(resume)
+		}
+	}()
+	var tx *TxContext
+	barrier := TriggerDescription{Name: "pause-before-native-source-drop", Timing: AfterDropTable, Hidden: true,
+		Func: scm.NewFunc(func(...scm.Scmer) scm.Scmer {
+			if tx.hasSchemaWriter(source.schema) {
+				panic("source lifecycle ran before original schema authority release")
+			}
+			close(entered)
+			<-resume
+			return scm.NewBool(true)
+		})}
+	release := barrier.bindCacheTarget(old)
+	source.AddTrigger(barrier)
+	release()
+	// Exercise the exact deferred four-slot producer shape emitted by
+	// prejoin_deferred_trigger as well as the actual native compute event.
+	deferred := TriggerDescription{Name: ".prejoin:deferred|source|after_drop_table", Timing: AfterDropTable, Hidden: true, Priority: 100,
+		FuncPlan: scm.NewSlice([]scm.Scmer{scm.NewSymbol("lambda"),
+			scm.NewSlice([]scm.Scmer{scm.NewSymbol("OLD"), scm.NewSymbol("NEW"), scm.NewSymbol("session"), scm.NewSymbol("tx")}),
+			scm.NewSlice([]scm.Scmer{scm.NewSymbol("droptable"), scm.NewString(old.schema.Name), scm.NewString(old.Name), scm.NewBool(true), fkTxExpr()})})}
+	release = deferred.bindCacheTarget(old)
+	source.AddTrigger(deferred)
+	release()
+	// A real decoded legacy runtime body has only a name, but no live binding.
+	legacy := TriggerDescription{Name: ".prejoin:unbound|source|after_drop_table", Timing: AfterDropTable, Hidden: true,
+		Acquire: unavailableTriggerTarget, Func: buildFKProc(scm.NewSlice([]scm.Scmer{scm.NewSymbol("droptable"),
+			scm.NewString(old.schema.Name), scm.NewString(old.Name), scm.NewBool(true), fkTxExpr()}))}
+	encoded, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored TriggerDescription
+	if err := json.Unmarshal(encoded, &restored); err != nil || restored.acquireTarget(nil) {
+		t.Fatalf("legacy source body became executable without its binding: %v", err)
+	}
+	source.AddTrigger(restored)
+	tx = NewTxContext(TxACID)
+	DropTable(tx, source.schema.Name, source.Name, false)
+	done := make(chan error, 1)
+	go func() { done <- tx.Commit() }()
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatalf("source decision skipped the actual lifecycle barrier: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("source completion did not reach its ordinary callback phase")
+	}
+	// The source event list already selected the OLD cache. Detach that cache,
+	// keep its actual users pinned, and publish the same canonical name anew.
+	DropTable(nil, old.schema.Name, old.Name, false)
+	if oldCalls.Load() != 1 || old.schema.tables.Get(old.Name) != nil {
+		t.Fatal("actual old runtime DROP did not complete its explicit callbacks")
+	}
+	definitions := []scm.Scmer{
+		scm.NewSlice([]scm.Scmer{scm.NewString("column"), scm.NewString("id"), scm.NewString("INT"), scm.NewSlice(nil), scm.NewSlice(nil)}),
+		scm.NewSlice([]scm.Scmer{scm.NewString("column"), scm.NewString("value"), scm.NewString("INT"), scm.NewSlice(nil), scm.NewSlice(nil)}),
+	}
+	if !nativeCreateTable(scm.NewString(old.schema.Name), scm.NewString(old.Name), scm.NewSlice(definitions),
+		scm.NewSlice([]scm.Scmer{scm.NewString("engine"), scm.NewString("cache"), scm.NewString("runtime_only"), scm.NewBool(true)}), scm.NewBool(false), scm.NewNil()).Bool() {
+		t.Fatal("canonical replacement constructor did not create a new generation")
+	}
+	replacement := old.schema.tables.Get(old.Name)
+	if replacement == nil || replacement == old || !replacement.RuntimeOnly || !replacement.acquireCacheUse() {
+		t.Fatal("replacement did not publish its own native runtime identity")
+	}
+	defer replacement.releaseCacheUse()
+	var replacementCalls atomic.Int32
+	replacement.AddTrigger(TriggerDescription{Name: "replacement-must-survive-old-source-event", Timing: AfterDropTable,
+		Func: scm.NewFunc(func(...scm.Scmer) scm.Scmer { replacementCalls.Add(1); return scm.NewBool(true) })})
+	replacement.Insert([]string{"id", "value"}, [][]scm.Scmer{{scm.NewInt(2), scm.NewInt(9)}}, nil, scm.NewNil(), false, nil)
+	t.Cleanup(func() {
+		if replacement.schema.tables.Get(replacement.Name) == replacement {
+			DropTable(nil, replacement.schema.Name, replacement.Name, true)
+		}
+		GlobalCache.Stat()
+	})
+	close(resume)
+	resumed = true
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("late actual source event did not drain")
+	}
+	if old.schema.tables.Get(old.Name) != replacement || oldCalls.Load() != 1 || replacementCalls.Load() != 0 || atomic.LoadInt64(&old.cacheUsers) <= 0 {
+		t.Fatal("late source/legacy body removed replacement, replayed callbacks, or destroyed pinned old input")
+	}
+	assertSchemaCompositionRows(t, replacement, nil, []string{"id", "value"}, [][]scm.Scmer{{scm.NewInt(2), scm.NewInt(9)}})
+	old.releaseColumnCacheUse(computed)
+	oldHeld = false
+	GlobalCache.Stat()
+	if atomic.LoadInt64(&old.cacheUsers) >= 0 || replacement.schema.tables.Get(replacement.Name) != replacement || replacementCalls.Load() != 0 {
+		t.Fatal("old generation drain failed or erased replacement")
+	}
+}
+
+func TestCustomCacheTargetBodyRunsFreshDDLAfterOriginalResourceDrain(t *testing.T) {
+	source, cache, _, cacheCalls := catalogRuntimeDropFixture(t, "custom-source-event")
+	related, _ := CreateTable(nil, source.schema.Name, "related_custom_target", Memory, false)
+	related.CreateColumn(nil, "id", "INT", nil, nil)
+	related.Insert([]string{"id"}, [][]scm.Scmer{{scm.NewInt(7)}}, nil, scm.NewNil(), false, nil)
+	tx := NewTxContext(TxACID)
+	related.Insert([]string{"id"}, [][]scm.Scmer{{scm.NewInt(8)}}, nil, scm.NewNil(), false, nil, tx)
+	var customCalls atomic.Int32
+	custom := TriggerDescription{Name: "arbitrary-cache-target-body", Timing: AfterDropTable, Hidden: true,
+		Func: scm.NewFunc(func(args ...scm.Scmer) scm.Scmer {
+			if !args[3].IsNil() || tx.hasSchemaWriter(source.schema) {
+				panic("custom cache body borrowed the original committed schema writer")
+			}
+			resources := tx.resourceScope()
+			resources.mu.Lock()
+			closed := resources.closed && len(resources.entries) == 0
+			resources.mu.Unlock()
+			tx.schemas.memoryMu.Lock()
+			tx.schemas.mu.Lock()
+			retained := len(tx.schemas.undo) != 0 && tx.schemas.memoryBytes[source.schema] != 0
+			tx.schemas.mu.Unlock()
+			tx.schemas.memoryMu.Unlock()
+			if !closed || !retained {
+				panic("custom callback lost resource drain or original retained-schema memory ownership")
+			}
+			DropTable(nil, related.schema.Name, related.Name, false)
+			customCalls.Add(1)
+			return scm.NewBool(true)
+		})}
+	release := custom.bindCacheTarget(cache)
+	source.AddTrigger(custom)
+	release()
+	DropTable(tx, source.schema.Name, source.Name, false)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if customCalls.Load() != 1 || cacheCalls.Load() != 1 || related.schema.tables.Get(related.Name) != nil || source.schema.tables.Get(source.Name) != nil {
+		t.Fatal("custom body was rewritten/skipped or could not perform its fresh public DDL")
+	}
+	tx.schemas.memoryMu.Lock()
+	tx.schemas.mu.Lock()
+	retained := len(tx.schemas.undo) != 0 || len(tx.schemas.memoryBytes) != 0
+	tx.schemas.mu.Unlock()
+	tx.schemas.memoryMu.Unlock()
+	if retained {
+		t.Fatal("completed custom phase retained schema graph memory")
+	}
+}
+
+func schemaSourceCreate(t *testing.T, tx *TxContext, db *database, name string) *table {
+	t.Helper()
+	created, ok := CreateTable(tx, db.Name, name, Safe, false)
+	if !ok || !created.CreateColumn(tx, "id", "INT", nil, nil) {
+		t.Fatal("real original-T CREATE did not produce its complete declaration")
+	}
+	return created
+}
+func schemaSourcePayload(target *table, tx *TxContext, event nativeMutationEvent, value string) scm.Scmer {
+	return withTableMutation([]*table{target}, nativeMutationDescriptor{event: event, columns: []string{"payload"}}, tx, tx.Session,
+		scm.NewFunc(func(args ...scm.Scmer) scm.Scmer {
+			bound := scmerToTxContext(args[0])
+			return target.scan(bound, newScanAccessSchema(scanAccessConsumerScan, nil, -1), nil, nil,
+				scm.NewFunc(func(...scm.Scmer) scm.Scmer { return scm.NewBool(true) }), []string{"$update"},
+				scm.NewFunc(func(row ...scm.Scmer) scm.Scmer {
+					scm.Apply(row[1], scm.NewSlice([]scm.Scmer{scm.NewString("payload"), scm.NewString(value)}))
+					return scm.NewInt(row[0].Int() + 1)
+				}), scm.NewInt(0), scm.NewFunc(func(a ...scm.Scmer) scm.Scmer { return scm.NewInt(a[0].Int() + a[1].Int()) }), false)
+		}))
+}
+func schemaSourceCaught(body func()) any {
+	var failure any
+	func() { defer func() { failure = recover() }(); body() }()
+	return nativeFailureOriginalValue(failure)
+}
+
+func TestSchemaCreationSourceRejectsRawAfterCheckedAndDropLastSource(t *testing.T) {
+	for _, mode := range []TxMode{TxACID, TxCursorStability} {
+		t.Run(fmt.Sprint(mode), func(t *testing.T) {
+			public, _ := createDurabilityTestTable(t, "schema-create-source-raw", 1)
+			tx := NewTxContext(mode)
+			tx.Session = scm.NewSession()
+			scm.Apply(tx.Session, scm.NewString("username"), scm.NewString("root"))
+			defer rollbackStatementAdmissionTransaction(tx)
+			CreateDatabase("schema-create-source-foreign", false)
+			foreign, _ := CreateTable(nil, "schema-create-source-foreign", "foreign_rows", Safe, false)
+			foreign.CreateColumn(nil, "id", "INT", nil, nil)
+			t.Cleanup(func() {
+				foreign.schema.closeTransactionLog()
+				databases.Remove(foreign.schema.Name)
+				publishCatalogShards(foreign.schema.Name, nil)
+			})
+			created := schemaSourceCreate(t, tx, public.schema, "private_rows")
+			cut := tx.schemas.creationSource.Load()
+			if !cut.restricted() || !tx.ownsSchemaCreatedTable(created) {
+				t.Fatal("first CREATE did not freeze its actual restricted source")
+			}
+			created.Insert([]string{"id"}, [][]scm.Scmer{{scm.NewInt(7)}}, nil, scm.NewNil(), false, nil, tx)
+			raw := func() {
+				public.Insert([]string{"id", "payload"}, [][]scm.Scmer{{scm.NewInt(99), scm.NewString("forbidden")}}, nil, scm.NewNil(), false, nil, tx)
+			}
+			if schemaSourceCaught(raw) != "catalog transaction mutations require an owned unpublished table" {
+				t.Fatal("raw public writer acquired CREATE-first authority")
+			}
+			if failure := schemaSourceCaught(func() { schemaSourcePayload(public, tx, nativeMutationInsert, "wrong-event") }); failure != "private declaration input requires its checked UPDATE producer" {
+				t.Fatalf("declared INSERT issued UPDATE: %v", failure)
+			}
+			foreignCalls := 0
+			foreignFailure := schemaSourceCaught(func() {
+				withTableMutation([]*table{foreign}, nativeMutationDescriptor{event: nativeMutationUpdate, columns: []string{"id"}}, tx, tx.Session,
+					scm.NewFunc(func(...scm.Scmer) scm.Scmer { foreignCalls++; return scm.NewBool(true) }))
+			})
+			if foreignFailure != "catalog transaction mutations require an owned unpublished table" || foreignCalls != 0 || tx.Mode != mode || tx.State != TxActive {
+				t.Fatal("CREATE-first source admitted a foreign producer callback or converted its actual mode")
+			}
+			if got := schemaSourcePayload(public, tx, nativeMutationUpdate, "checked"); got.Int() != 1 {
+				t.Fatal("actual checked UPDATE did not affect its full input")
+			}
+			if schemaSourceCaught(raw) != "catalog transaction mutations require an owned unpublished table" {
+				t.Fatal("later checked journals laundered a raw writer grant")
+			}
+			callerStatementScopeRows(t, public, tx, map[int64]string{1: "checked"})
+			DropTable(tx, public.schema.Name, created.Name, false)
+			if !tx.schemaCreationRowSource(public) || tx.ownsSchemaCreatedTable(created) || tx.schemas.creationSource.Load() != cut {
+				t.Fatal("DROP lost introducing source provenance or retained stale created-table rights")
+			}
+			if got := schemaSourcePayload(public, tx, nativeMutationUpdate, "checked-after-drop"); got.Int() != 1 {
+				t.Fatal("DROP last source blocked a proper same-DB checked continuation")
+			}
+			callerStatementScopeRows(t, public, tx, map[int64]string{1: "checked-after-drop"})
+			if schemaSourceCaught(raw) != "catalog transaction mutations require an owned unpublished table" {
+				t.Fatal("DROP last source upgraded the raw public profile")
+			}
+			successor := schemaSourceCreate(t, tx, public.schema, "private_rows")
+			if successor == created || successor.RuntimeIdentity == created.RuntimeIdentity || tx.schemas.creationSource.Load() != cut {
+				t.Fatal("same spelling rebound an old generation/source")
+			}
+			if schemaSourceCaught(func() {
+				created.Insert([]string{"id"}, [][]scm.Scmer{{scm.NewInt(99)}}, nil, scm.NewNil(), false, nil, tx)
+			}) == nil {
+				t.Fatal("dropped created generation still admitted rows")
+			}
+			if got := schemaSourcePayload(public, tx, nativeMutationUpdate, "successor-source"); got.Int() != 1 {
+				t.Fatal("new actual created generation lost its valid checked source")
+			}
+			tx.Rollback()
+			callerStatementScopeRows(t, public, nil, map[int64]string{1: "row-00000001"})
+			if tx.schemas.creationSource.Load() != nil || created.creator.Load() != nil || successor.creator.Load() != nil || public.schema.tables.Get("private_rows") != nil {
+				t.Fatal("original decision retained a source or creator transaction graph")
+			}
+		})
+	}
+}
+
+func TestSchemaCreationSourceRewindRequiresRealFreshOrdinaryProducer(t *testing.T) {
+	for _, renewal := range []string{"none", "checked", "raw"} {
+		t.Run(renewal, func(t *testing.T) {
+			public, _ := createDurabilityTestTable(t, "schema-create-source-rewind", 1)
+			tx := statementAdmissionTransaction(false)
+			defer rollbackStatementAdmissionTransaction(tx)
+			before := tx.CreateSavepoint()
+			created := schemaSourceCreate(t, tx, public.schema, "reused_name")
+			schemaSourcePayload(public, tx, nativeMutationUpdate, "derived-after-create")
+			callerStatementScopeRows(t, public, tx, map[int64]string{1: "derived-after-create"})
+			tx.RollbackToSavepoint(before)
+			if tx.schemas.creationSource.Load() != nil || created.creator.Load() != nil || !created.retired.Load() {
+				t.Fatal("schema rewind retained a phantom source/generation")
+			}
+			callerStatementScopeRows(t, public, tx, map[int64]string{1: "row-00000001"})
+			if renewal == "checked" {
+				// No row effect at all: the actual target/producer owner, not a mode pin
+				// or a pre-existing derived resource, establishes ordinary source rights.
+				withTableMutation([]*table{public}, nativeMutationDescriptor{event: nativeMutationUpdate, columns: []string{"payload"}}, tx, tx.Session,
+					scm.NewFunc(func(...scm.Scmer) scm.Scmer { return scm.NewInt(0) }))
+			} else if renewal == "raw" {
+				if got := public.Insert([]string{"id", "payload"}, [][]scm.Scmer{}, nil, scm.NewNil(), false, nil, tx); got != 0 {
+					t.Fatal("raw zero-row source produced rows")
+				}
+			}
+			successor := schemaSourceCreate(t, tx, public.schema, "reused_name")
+			cut := tx.schemas.creationSource.Load()
+			if cut == nil || cut.restricted() == (renewal != "none") {
+				t.Fatal("source cut confused retained derived lease with a true fresh zero-row producer")
+			}
+			attempt := func() {
+				public.Insert([]string{"id", "payload"}, [][]scm.Scmer{{scm.NewInt(16), scm.NewString("ordinary")}}, nil, scm.NewNil(), false, nil, tx)
+			}
+			failure := schemaSourceCaught(attempt)
+			if renewal != "none" {
+				if failure != nil {
+					t.Fatalf("real prior zero-row producer lost ordinary admission: %v", failure)
+				}
+				callerStatementScopeRows(t, public, tx, map[int64]string{1: "row-00000001", 16: "ordinary"})
+			} else {
+				if failure != "catalog transaction mutations require an owned unpublished table" {
+					t.Fatalf("retained derived resource became ordinary source: %v", failure)
+				}
+				callerStatementScopeRows(t, public, tx, map[int64]string{1: "row-00000001"})
+			}
+			if schemaSourceCaught(func() {
+				created.Insert([]string{"id"}, [][]scm.Scmer{{scm.NewInt(99)}}, nil, scm.NewNil(), false, nil, tx)
+			}) == nil {
+				t.Fatal("rewound stale generation mutated its successor")
+			}
+			tx.Rollback()
+			callerStatementScopeRows(t, public, nil, map[int64]string{1: "row-00000001"})
+			if successor.creator.Load() != nil || public.schema.tables.Get("reused_name") != nil {
+				t.Fatal("source/creator did not retire with its actual original decision")
+			}
+		})
+	}
+}
+
+func TestSchemaCreationSourceSharesOneRetainedProvenanceAndReleases(t *testing.T) {
+	public, _ := createDurabilityTestTable(t, "schema-create-source-memory", 1)
+	tx := statementAdmissionTransaction(false)
+	defer rollbackStatementAdmissionTransaction(tx)
+	withTableMutation([]*table{public}, nativeMutationDescriptor{event: nativeMutationUpdate, columns: []string{"payload"}}, tx, tx.Session,
+		scm.NewFunc(func(...scm.Scmer) scm.Scmer { return scm.NewInt(0) }))
+	first := schemaSourceCreate(t, tx, public.schema, "first_created")
+	source := tx.schemas.creationSource.Load()
+	if source == nil || source.restricted() || len(source.ordinary) != 1 || source.ordinary[0] != public {
+		t.Fatal("zero-row actual ordinary owner was not captured exactly")
+	}
+	first.Insert([]string{"id"}, [][]scm.Scmer{{scm.NewInt(7)}}, nil, scm.NewNil(), false, nil, tx)
+	second := schemaSourceCreate(t, tx, public.schema, "second_created")
+	if tx.schemas.creationSource.Load() != source {
+		t.Fatal("second CREATE recomputed/duplicated its original source cut")
+	}
+	graph := new(schemaMemoryGraph)
+	tx.schemas.mu.Lock()
+	for _, projection := range tx.schemas.undo {
+		if projection.created {
+			graph.projection(projection, true)
+		}
+	}
+	tx.schemas.mu.Unlock()
+	sourceObjects := 0
+	for key := range graph.objects {
+		if key.pointer == unsafe.Pointer(source) {
+			sourceObjects++
+		}
+	}
+	if sourceObjects != 1 {
+		t.Fatal("shared source provenance was not counted once by actual pointer")
+	}
+	tx.refreshSchemaMemory()
+	if public.schema.metadataMemoryBytes.Load() == 0 {
+		t.Fatal("retained source/header owner was not charged")
+	}
+	tx.Rollback()
+	if source.transactionID == 0 || first.creator.Load() != nil || second.creator.Load() != nil || tx.schemas.creationSource.Load() != nil || tx.schemas.memoryBytes != nil {
+		t.Fatal("source accounting/public creator retained after original rollback")
+	}
+	// TestSchemaAndDataUseOneCrossDatabaseDecision remains byte-identical and
+	// separately exercises both modes, actual mixed data, acceptance and recovery.
+}
+
+// Hosted-only: the live relational projection must retain the CHECK recipe's
+// native identity while reconstructing its process-local executable timings.
+func TestCatalogCheckProjectionRetainsNativeEnforcementAndPendingRecipe(t *testing.T) {
+	target, _ := createDurabilityTestTable(t, "catalog_check_projection", 0)
+	language := "catalog-check-projection-test"
+	registerTriggerLanguage(language, scm.NewFunc(func(...scm.Scmer) scm.Scmer {
+		return scm.Eval(scm.Read(t.Name(), `(lambda (OLD NEW session tx) (if (nil? (NEW "id")) true (>= (NEW "id") 0)))`, false), &scm.Globalenv)
+	}), false, true)
+	t.Cleanup(func() {
+		triggerLanguageCompilers.Lock()
+		delete(triggerLanguageCompilers.byName, language)
+		triggerLanguageCompilers.Unlock()
+	})
+	tx := NewTxContext(TxACID)
+	tx.Session = scm.NewSession()
+	scm.Apply(tx.Session, scm.NewString("username"), scm.NewString("root"))
+	defer rollbackStatementAdmissionTransaction(tx)
+	tx.stageCatalogCheck(target, ownCheckDeclaration("CK_projected_id", language, "id >= 0", []string{"id"}))
+	if len(target.Checks) != 1 || len(target.Triggers) != 2 || !target.hasCheckConstraints.Load() {
+		t.Fatal("catalog projection lost the actual CHECK declaration or native timings")
+	}
+	definition := target.Checks[0]
+	if state := tx.schemaCheckStates(target)[definition]; state.definition != definition || !state.enabled || !state.trusted {
+		t.Fatal("projection detached pending state from its same immutable CHECK recipe")
+	}
+	assertPredicate := func() {
+		t.Helper()
+		for _, timing := range []TriggerTiming{BeforeInsert, BeforeUpdate} {
+			programs := target.GetTriggers(timing, nil, nativeTriggerProfileFor(tx), nil)
+			if len(programs) != 1 || programs[0].checkDefinition != definition || programs[0].Func.IsNil() ||
+				(timing == BeforeInsert && !programs[0].needsFinalInsertValues) || (timing == BeforeUpdate && !programs[0].needsFinalUpdateValues) {
+				t.Fatal("projected CHECK is not bound to its exact native final-value timing")
+			}
+			row := scm.NewFastDictValue(1)
+			row.Set(scm.NewString("id"), scm.NewInt(-1), nil)
+			failure := schemaSourceCaught(func() {
+				scm.Apply(programs[0].Func, scm.NewNil(), scm.NewFastDict(row), tx.Session, txContextScmer(tx))
+			})
+			diagnostic := scm.FromAny(failure)
+			if !diagnostic.IsSlice() || len(diagnostic.Slice()) != 4 || diagnostic.Slice()[0].String() != "constraint-violation" ||
+				diagnostic.Slice()[1].String() != "check" || diagnostic.Slice()[2].String() != definition.Id {
+				t.Fatalf("negative actual predicate did not retain native CHECK violation: %v", failure)
+			}
+			row.Set(scm.NewString("id"), scm.NewNil(), nil)
+			scm.Apply(programs[0].Func, scm.NewNil(), scm.NewFastDict(row), tx.Session, txContextScmer(tx))
+		}
+	}
+	assertPredicate()
+	point := tx.CreateSavepoint()
+	tx.stageConstraintState(target, []string{definition.Id}, false, false, false)
+	if state := tx.schemaCheckStates(target)[definition]; state.enabled || state.trusted || len(target.Triggers) != 0 || target.Checks[0] != definition {
+		t.Fatal("catalog projection changed the pending disabled state or recipe identity")
+	}
+	projectedRows := catalogRowsFromTable(target, tx)
+	if len(projectedRows[catalogChecks]) != 1 || !catalogTestField(projectedRows[catalogChecks][0], catalogChecks, "disabled").Bool() ||
+		!catalogTestField(projectedRows[catalogChecks][0], catalogChecks, "not_trusted").Bool() {
+		t.Fatal("pending CHECK relation lost its authoritative disabled/trusted flags")
+	}
+	requirePanic(t, tx.requireSchemaChecksReady)
+	tx.RollbackToSavepoint(point)
+	if target.Checks[0] != definition || len(target.Triggers) != 2 {
+		t.Fatal("savepoint did not restore the original CHECK and its native timings")
+	}
+	assertPredicate()
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	// An unrelated declaration reprojects the same CHECK. Its source remains
+	// authoritative, and the next use recompiles outside publication locks.
+	if !target.CreateColumn(nil, "unrelated", "INT", nil, nil) || target.Checks[0] != definition {
+		t.Fatal("ordinary catalog projection replaced the equivalent CHECK recipe")
+	}
+	tx = NewTxContext(TxACID)
+	tx.Session = scm.NewSession()
+	defer rollbackStatementAdmissionTransaction(tx)
+	scm.Apply(tx.Session, scm.NewString("username"), scm.NewString("root"))
+	assertPredicate()
+	tx.Rollback()
+}
+
+func TestCatalogCheckProjectionUsesAuthoritativeStateAndRefusesForeignHeaders(t *testing.T) {
+	current := ownCheckDeclaration("CK_projection_contract", "trusted-check-language", "id >= 0", []string{"id"})
+	target := &table{Name: "projection_contract", RuntimeIdentity: "same-generation", Checks: []*checkDeclaration{current}}
+	rows := catalogRows{}
+	identity := []scm.Scmer{scm.NewString(target.Name), scm.NewInt(0)}
+	rows.addRecord(catalogChecks, "projection_test", identity, catalogCheckRecord{checkDeclaration: current})
+	projection := &table{RuntimeIdentity: target.RuntimeIdentity, Checks: []*checkDeclaration{
+		ownCheckDeclaration(current.Id, current.Language, current.Source, current.Columns),
+	}}
+	// The authoritative CHECK relation alone owns reconstruction. No stored
+	// compiled procedure or forged trigger-name row is needed to enforce it.
+	target.projectCatalogCheckHeaders(projection, &rows)
+	if projection.Checks[0] != current || len(projection.Triggers) != 2 || !projection.Triggers[0].needsFinalInsertValues || !projection.Triggers[1].needsFinalUpdateValues {
+		t.Fatal("native CHECK projection lost its recipe or final-value timing contract")
+	}
+	for _, trigger := range projection.Triggers {
+		if trigger.checkDefinition != current || !trigger.Func.IsNil() {
+			t.Fatal("projection decoded or executed an untrusted callback")
+		}
+	}
+	malicious := checkTriggerHeader(current, BeforeUpdate)
+	malicious.Source = "arbitrary body with protected CHECK spelling"
+	refused := &table{RuntimeIdentity: target.RuntimeIdentity, Checks: []*checkDeclaration{current}, Triggers: []TriggerDescription{malicious}}
+	requirePanic(t, func() { target.projectCatalogCheckHeaders(refused, &rows) })
+	if target.Checks[0] != current || len(target.Triggers) != 0 {
+		t.Fatal("refused CHECK collision partially published runtime metadata")
+	}
+	disabled := catalogRows{}
+	disabled.addRecord(catalogChecks, "projection_test", identity, catalogCheckRecord{checkDeclaration: current, Disabled: true, NotTrusted: true})
+	disabledProjection := &table{RuntimeIdentity: target.RuntimeIdentity, Checks: []*checkDeclaration{current}}
+	target.projectCatalogCheckHeaders(disabledProjection, &disabled)
+	if disabledProjection.Checks[0] != current || len(disabledProjection.Triggers) != 0 {
+		t.Fatal("disabled authoritative CHECK row acquired active native headers")
+	}
+}
+
+// Hosted-only: a descriptive CHECK-state overlay is not a replacement native
+// declaration cut. Its actual selector must attest the unchanged canonical base
+// BEFORE projection, including after CREATE-first original-T schema changes.
+func TestCreationInputBindsPendingCheckOverlayToExactNativeBase(t *testing.T) {
+	for _, mode := range []TxMode{TxCursorStability, TxACID} {
+		t.Run(fmt.Sprint(mode), func(t *testing.T) {
+			public, _ := createDurabilityTestTable(t, "creation_check_overlay_cut", 0)
+			language := "creation-check-overlay-cut-test"
+			registerTriggerLanguage(language, scm.NewFunc(func(...scm.Scmer) scm.Scmer {
+				return scm.Eval(scm.Read(t.Name(), `(lambda (OLD NEW session tx) (if (nil? (NEW "id")) true (>= (NEW "id") 0)))`, false), &scm.Globalenv)
+			}), false, true)
+			t.Cleanup(func() {
+				triggerLanguageCompilers.Lock()
+				delete(triggerLanguageCompilers.byName, language)
+				triggerLanguageCompilers.Unlock()
+			})
+			tx := NewTxContext(mode)
+			tx.Session = scm.NewSession()
+			scm.Apply(tx.Session, scm.NewString("username"), scm.NewString("root"))
+			defer rollbackStatementAdmissionTransaction(tx)
+			created := schemaSourceCreate(t, tx, public.schema, "pending_checked")
+			created.Insert([]string{"id"}, [][]scm.Scmer{{scm.NewInt(1)}}, nil, scm.NewNil(), false, nil, tx)
+			tx.stageCatalogCheck(created, ownCheckDeclaration("CK_creation_pending", language, "id >= 0", []string{"id"}))
+			definition := created.Checks[0]
+			tx.stageConstraintState(created, []string{definition.Id}, false, false, false)
+			base := created.showColumnsSnapshot.Load()
+			selected := created.declarationMetadataForTx(tx, base)
+			if selected == nil || selected == base || selected.metadata.declarations == base.metadata.declarations ||
+				selected.metadata.columnNames != base.metadata.columnNames || tx.schemaCheckStates(created)[definition].enabled {
+				t.Fatal("original-T CHECK overlay did not retain its exact native column cut")
+			}
+			requirePanic(t, func() { created.declarationMetadataForTx(tx, public.showColumnsSnapshot.Load()) })
+			if !created.CreateColumn(tx, "extra", "INT", nil, nil) {
+				t.Fatal("original schema owner could not add its independent declaration")
+			}
+			requirePanic(t, func() { created.declarationMetadataForTx(tx, base) })
+			current := created.showColumnsSnapshot.Load()
+			if created.declarationMetadataForTx(tx, current).metadata.columnNames != current.metadata.columnNames {
+				t.Fatal("fresh exact base cut did not select its actual columns")
+			}
+			changed := withTableMutation([]*table{created}, nativeMutationDescriptor{event: nativeMutationUpdate, columns: []string{"id"}}, tx, tx.Session,
+				scm.NewFunc(func(a ...scm.Scmer) scm.Scmer {
+					binding := scmerToTxContext(a[0])
+					return created.scan(binding, newScanAccessSchema(scanAccessConsumerScan, nil, -1), nil, nil,
+						scm.NewFunc(func(...scm.Scmer) scm.Scmer { return scm.NewBool(true) }), []string{"$update"},
+						scm.NewFunc(func(row ...scm.Scmer) scm.Scmer {
+							scm.Apply(row[1], scm.NewSlice([]scm.Scmer{scm.NewString("id"), scm.NewInt(-1)}))
+							return scm.NewInt(row[0].Int() + 1)
+						}), scm.NewInt(0), scm.NewFunc(func(v ...scm.Scmer) scm.Scmer { return scm.NewInt(v[0].Int() + v[1].Int()) }), false)
+				}))
+			if changed.Int() != 1 || tx.State != TxActive || tx.Mode != mode || created.Checks[0] != definition || len(created.Triggers) != 0 {
+				t.Fatal("proper checked UPDATE lost pending disabled state, original mode or source ownership")
+			}
+			var ids []int64
+			created.scan(tx, newScanAccessSchema(scanAccessConsumerScan, nil, -1), nil, nil,
+				scm.NewFunc(func(...scm.Scmer) scm.Scmer { return scm.NewBool(true) }), []string{"id"},
+				scm.NewFunc(func(row ...scm.Scmer) scm.Scmer { ids = append(ids, row[1].Int()); return scm.NewNil() }),
+				scm.NewNil(), scm.NewFunc(func(...scm.Scmer) scm.Scmer { return scm.NewNil() }), false)
+			if !reflect.DeepEqual(ids, []int64{-1}) {
+				t.Fatalf("full native pending rows = %v; want [-1]", ids)
+			}
+			tx.Rollback()
+			if public.schema.tables.Get(created.Name) != nil {
+				t.Fatal("original rollback retained the CREATE-first schema generation")
+			}
+		})
 	}
 }

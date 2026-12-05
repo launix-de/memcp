@@ -1,0 +1,222 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: mysql
+  isolated: true
+  description: View definition leases preserve actual names, warm results, original transaction rollback, refresh
+    and restart
+setup:
+- sql: CREATE TABLE generation_source(id INT PRIMARY KEY,value INT)
+- sql: INSERT INTO generation_source VALUES(1,11)
+- sql: CREATE VIEW GenerationProbeView AS SELECT id,value FROM generation_source
+- sql: CREATE VIEW `ÜnicodeGenerationView` AS SELECT id,value FROM generation_source
+- sql: CREATE VIEW `generation%._view[]` AS SELECT id,value FROM generation_source
+test_cases:
+- name: A query without a view reference returns its unchanged value
+  sql: SELECT 23 AS unrelated_value
+  expect:
+    rows: 1
+    data:
+    - unrelated_value: 23
+- name: Exact lowercase uppercase and qualified references return the same complete row
+  steps:
+  - sql: SELECT value FROM GenerationProbeView WHERE id=1
+    expect:
+      rows: 1
+      data: &id001
+      - value: 11
+  - sql: SELECT value FROM generationprobeview WHERE id=1
+    expect:
+      rows: 1
+      data: *id001
+  - sql: SELECT value FROM GENERATIONPROBEVIEW WHERE id=1
+    expect:
+      rows: 1
+      data: *id001
+  - sql: SELECT value FROM `memcp-tests`.`GenerationProbeView` WHERE id=1
+    expect:
+      rows: 1
+      data: *id001
+- name: View spellings in SQL strings and comments leave literal results intact
+  steps:
+  - sql: SELECT 'prefixgenerationprobeviewsuffix' AS text
+    expect:
+      rows: 1
+      data:
+      - text: prefixgenerationprobeviewsuffix
+  - sql: SELECT 1 AS value /* GenerationProbeView */
+    expect:
+      rows: 1
+      data:
+      - value: 1
+- name: Unicode view spelling resolves its actual declaration
+  sql: SELECT value FROM `ÜNICODEGENERATIONVIEW` WHERE id=1
+  expect:
+    rows: 1
+    data: *id001
+- name: Percent underscore brackets and dots address the literal view name
+  steps:
+  - sql: SELECT value FROM `generation%._view[]` WHERE id=1
+    expect:
+      rows: 1
+      data: *id001
+  - sql: SELECT 'generationZZXviewZZ' AS spelling
+    expect:
+      rows: 1
+      data:
+      - spelling: generationZZXviewZZ
+- name: Warm view output uses its current source
+  sql: SELECT value FROM GenerationProbeView WHERE id=1
+  expect:
+    rows: 1
+    data:
+    - value: 11
+- name: An unrelated view declaration advances only real lexical dependencies
+  sql: CREATE VIEW OtherGenerationView AS SELECT id,value FROM generation_source
+- name: An unrelated definition preserves both unrelated and existing query results
+  steps:
+  - sql: SELECT 23 AS unrelated_value
+    expect:
+      rows: 1
+      data:
+      - unrelated_value: 23
+  - sql: SELECT value FROM generationprobeview WHERE id=1
+    expect:
+      rows: 1
+      data: *id001
+- name: Replacing a view preserves warm query correctness
+  sql: CREATE OR REPLACE VIEW GenerationProbeView AS SELECT id,value+7 AS value FROM generation_source
+- name: The retained query observes the replaced view body
+  sql: SELECT value FROM GenerationProbeView WHERE id=1
+  expect:
+    rows: 1
+    data:
+    - value: 18
+- name: Dropping a spelling retires its lexical dependency
+  sql: DROP VIEW OtherGenerationView
+- name: A dropped view fails while a retained view keeps its current value
+  steps:
+  - sql: SELECT * FROM OtherGenerationView
+    expect:
+      error: true
+  - sql: SELECT value FROM GenerationProbeView WHERE id=1
+    expect:
+      rows: 1
+      data: &id002
+      - value: 18
+- name: A legacy empty catalog name joins its actual original transaction
+  scm: "(begin\n\t(define s (newsession)) (s \"username\" \"root\") (tx_begin s)\n\t(define tx (s \"__memcp_tx\"\
+    ))\n\t(define result (try (lambda () (begin\n\t\t(create_sql_view tx \"memcp-tests\" \"\" \"sql\" \"SELECT 1\
+    \ AS value\"\n\t\t\t(make_query_block \"memcp-tests\" '() '(\"value\" 1) true nil nil nil nil nil nil nil nil)\
+    \ \"error\")\n\t\t(tx_commit s))) (lambda (failure) (begin (tx_rollback s) (error failure)))))\n\tresult)\n"
+  expect:
+    result: true
+- name: The accepted legacy empty catalog entry is present exactly once
+  sql: SELECT name FROM system.views WHERE database='memcp-tests' AND name=''
+  expect:
+    rows: 1
+    data:
+    - name: ''
+- name: An empty catalog name cannot alter an unrelated literal query
+  sql: SELECT '😀b' AS value
+  expect:
+    rows: 1
+    data:
+    - value: 😀b
+- name: An empty catalog name cannot change another warm view
+  sql: SELECT value FROM GenerationProbeView WHERE id=1
+  expect:
+    rows: 1
+    data: *id002
+- name: Dropping the legacy empty name preserves all other declarations
+  scm: "(begin\n\t(define s (newsession)) (s \"username\" \"root\") (tx_begin s)\n\t(define removed (try (lambda\
+    \ () (begin\n\t\t(define count (drop_sql_view (s \"__memcp_tx\") \"memcp-tests\" \"\" true))\n\t\t(tx_commit\
+    \ s) count)) (lambda (failure) (begin (tx_rollback s) (error failure)))))\n\tremoved)\n"
+  expect:
+    result: 1
+- name: View replacement and data rollback restore the same original transaction
+  steps:
+  - session_id: generation_owner
+    sql: START ACID TRANSACTION
+  - session_id: generation_owner
+    sql: UPDATE generation_source SET value=13 WHERE id=1
+  - session_id: generation_owner
+    sql: SAVEPOINT definition
+  - session_id: generation_owner
+    sql: CREATE OR REPLACE VIEW GenerationProbeView AS SELECT id,value+100 AS value FROM generation_source
+  - session_id: generation_owner
+    sql: SELECT value FROM GenerationProbeView WHERE id=1
+    expect:
+      rows: 1
+      data:
+      - value: 113
+  - session_id: generation_owner
+    sql: ROLLBACK TO SAVEPOINT definition
+  - session_id: generation_owner
+    sql: SELECT value FROM GenerationProbeView WHERE id=1
+    expect:
+      rows: 1
+      data:
+      - value: 20
+  - session_id: generation_owner
+    sql: ROLLBACK
+- name: Warm queries observe the restored view and restored data
+  sql: SELECT value FROM GenerationProbeView WHERE id=1
+  expect:
+    rows: 1
+    data: *id002
+- name: Refresh validates under the original definition owner without changing the body
+  scm: "(begin\n\t(define s (newsession)) (s \"username\" \"root\") (tx_begin s)\n\t(define refreshed (try (lambda\
+    \ () (begin\n\t\t(define count (refresh_sql_view (s \"__memcp_tx\") \"memcp-tests\" \"GenerationProbeView\"\n\
+    \t\t\t(lambda (schema relation write) true) nil))\n\t\t(tx_commit s) count)) (lambda (failure) (begin (tx_rollback\
+    \ s) (error failure)))))\n\trefreshed)\n"
+  expect:
+    result: 0
+- name: Refresh preserves the complete warm output
+  sql: SELECT value FROM GenerationProbeView WHERE id=1
+  expect:
+    rows: 1
+    data: *id002
+- name: Restart reopens the accepted relational view declarations
+  action: restart
+- name: Restart retains the accepted view body and source rows
+  sql: SELECT value FROM GenerationProbeView WHERE id=1
+  expect:
+    rows: 1
+    data: *id002
+- name: Dropping a view database invalidates its warm plan before same-name recreation
+  steps:
+  - sql: CREATE DATABASE generation_recreated_db
+  - sql: CREATE TABLE generation_recreated_db.source(id INT PRIMARY KEY,value INT)
+  - sql: INSERT INTO generation_recreated_db.source VALUES(1,29)
+  - sql: CREATE VIEW generation_recreated_db.v AS SELECT value FROM generation_recreated_db.source WHERE id=1
+  - sql: SELECT value FROM generation_recreated_db.v
+    expect:
+      rows: 1
+      data:
+      - value: 29
+  - sql: DROP DATABASE generation_recreated_db
+  - sql: SELECT value FROM generation_recreated_db.v
+    expect:
+      error: true
+  - sql: CREATE DATABASE generation_recreated_db
+  - sql: CREATE TABLE generation_recreated_db.source(id INT PRIMARY KEY,value INT)
+  - sql: INSERT INTO generation_recreated_db.source VALUES(1,47)
+  - sql: CREATE VIEW generation_recreated_db.v AS SELECT value FROM generation_recreated_db.source WHERE id=1
+  - sql: SELECT value FROM generation_recreated_db.v
+    expect:
+      rows: 1
+      data:
+      - value: 47
+  cleanup:
+  - sql: DROP DATABASE IF EXISTS generation_recreated_db
+cleanup:
+- scm: "(begin\n\t(define s (newsession)) (s \"username\" \"root\") (tx_begin s)\n\t(define removed (try (lambda\
+    \ () (begin\n\t\t(define count (drop_sql_view (s \"__memcp_tx\") \"memcp-tests\" \"\" true))\n\t\t(tx_commit\
+    \ s) count)) (lambda (failure) (begin (tx_rollback s) (error failure)))))\n\tremoved)\n"
+- sql: DROP VIEW IF EXISTS OtherGenerationView
+- sql: DROP VIEW IF EXISTS `generation%._view[]`
+- sql: DROP VIEW IF EXISTS `ÜnicodeGenerationView`
+- sql: DROP VIEW IF EXISTS GenerationProbeView
+- sql: DROP TABLE IF EXISTS generation_source
+- sql: DROP DATABASE IF EXISTS generation_recreated_db

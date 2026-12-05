@@ -1,0 +1,281 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+  description: Native metadata UUID is immutable descriptive data with unchanged execution authority
+setup:
+- sql: DROP PROCEDURE IF EXISTS dbo.oid_description_proc
+- sql: DROP VIEW IF EXISTS dbo.oid_description_view
+- sql: DROP TABLE IF EXISTS oid_description_private
+- sql: DROP TABLE IF EXISTS oid_description_rolled
+- sql: DROP TABLE IF EXISTS oid_description_public
+- sql: CREATE TABLE oid_description_public(id INT PRIMARY KEY,value VARCHAR(27) NULL DEFAULT('base'))
+- sql: INSERT oid_description_public VALUES(1,'original')
+- sql: CREATE VIEW dbo.oid_description_view AS SELECT id,value FROM oid_description_public
+- sql: CREATE PROCEDURE dbo.oid_description_proc AS SELECT id,value FROM oid_description_public
+test_cases:
+- name: Accepted native identity and width share the actual observer cut through savepoint and commit
+  scm: |-
+    (begin
+    	(define owner (newsession)) (owner "username" "root") (owner "schema" "memcp-tests")
+    	(define observer (newsession)) (observer "username" "root") (observer "schema" "memcp-tests")
+    	/* Real independent frontend clients; only the test's lexical variables retain
+    	numeric IDs. No SQL local is expected to survive a request/batch boundary. */
+    	(define run (lambda (client text) (begin
+    		(define output (newsession)) (output "rows" (list))
+    		(tsql_execute_request "memcp-tests" text client nil 0
+    			(lambda (row) (output "rows" (append (output "rows") row)))
+    			(lambda fields true))
+    		(output "rows"))))
+    	/* Full ordered flat rows, including field names and scalar types. Logical
+    	text compares exactly across native string backing; numeric values stay INT. */
+    	(define same (lambda (actual expected)
+    		(if (list? expected)
+    			(if (list? actual)
+    				(and (equal? (count actual) (count expected))
+    					(reduce (produceN (count expected)) (lambda (valid index)
+    						(and valid (same (nth actual index) (nth expected index)))) true)) false)
+    			(nil? expected) (nil? actual)
+    			(int? expected) (and (int? actual) (equal? actual expected))
+    			(string? expected) (and (string? actual) (equal? actual expected))
+    			(expression_equal? actual expected))))
+    	(define check (lambda (actual expected)
+    		(if (same actual expected) true
+    			(error (concat "metadata client full-row mismatch: " (json_encode actual))))))
+    	(if (and
+    		(same (list (list "id" 1 "value" "new")) (list (list "id" 1 "value" "new")))
+    		(not (same (list (list "id" "1")) (list (list "id" 1))))
+    		(not (same (list (list "id" true)) (list (list "id" 1))))
+    		(not (same (list (list "private_id" nil)) (list (list))))
+    		(not (same (list (list "id" 1) (list "id" 2)) (list (list "id" 2) (list "id" 1))))
+    		(not (same (list (list "id" 1) (list "id" 1)) (list (list "id" 1))))
+    		(not (same (list (list "value" "New")) (list (list "value" "new")))))
+    		true (error "test full-row comparator lost type/order/count/value strictness"))
+    	(define close_clients (lambda () (begin
+    		(run owner "IF @@TRANCOUNT>0 ROLLBACK TRANSACTION")
+    		(run observer "IF @@TRANCOUNT>0 ROLLBACK TRANSACTION")
+    		(tsql_temporary_close owner) (tsql_temporary_close observer) true)))
+    	(try (lambda () (begin
+    		(define before_rows (run observer "SELECT OBJECT_ID(N'oid_description_public',N'U') AS object_id"))
+    		(if (equal? (count before_rows) 1) true (error "missing original native metadata row"))
+    		(define original_id (get_assoc (car before_rows) "object_id"))
+    		(if (int? original_id) true (error "original metadata ID is not an integer"))
+    		(check before_rows (list (list "object_id" original_id)))
+    		(run owner "BEGIN TRANSACTION")
+    		(run owner "CREATE TABLE oid_description_private(id INT PRIMARY KEY,value VARCHAR(20) NOT NULL DEFAULT('new'))")
+    		(run owner "INSERT oid_description_private(id) VALUES(11)")
+    		(run owner "SAVE TRANSACTION after_private")
+    		(run owner "ALTER TABLE oid_description_public ALTER COLUMN value VARCHAR(70) NULL")
+    		(define own_rows (run owner "SELECT COL_LENGTH(N'oid_description_public',N'value') AS width,OBJECT_ID(N'oid_description_private',N'U') AS private_id,@@TRANCOUNT AS depth"))
+    		(if (equal? (count own_rows) 1) true (error "missing original private metadata row"))
+    		(define private_id (get_assoc (car own_rows) "private_id"))
+    		(if (int? private_id) true (error "own private metadata ID is not an integer"))
+    		(check own_rows (list (list "width" 70 "private_id" private_id "depth" 1)))
+    		(check (run observer "SELECT COL_LENGTH(N'oid_description_public',N'value') AS width,OBJECT_ID(N'OID_DESCRIPTION_PUBLIC',N'U') AS public_id,OBJECT_ID(N'oid_description_private',N'U') AS private_id")
+    			(list (list "width" 27 "public_id" original_id "private_id" nil)))
+    		(run owner "ROLLBACK TRANSACTION after_private")
+    		(check (run owner "SELECT COL_LENGTH(N'oid_description_public',N'value') AS width,OBJECT_ID(N'oid_description_private',N'U') AS private_id,@@TRANCOUNT AS depth")
+    			(list (list "width" 27 "private_id" private_id "depth" 1)))
+    		(check (run owner "SELECT id,value FROM oid_description_private") (list (list "id" 11 "value" "new")))
+    		(run owner "ALTER TABLE oid_description_public ALTER COLUMN value VARCHAR(70) NULL")
+    		(run owner "COMMIT TRANSACTION")
+    		(check (run observer "SELECT COL_LENGTH(N'oid_description_public',N'value') AS width,OBJECT_ID(N'oid_description_public',N'U') AS public_id,OBJECT_ID(N'oid_description_private',N'U') AS private_id")
+    			(list (list "width" 70 "public_id" original_id "private_id" private_id)))
+    		(check (run observer "SELECT id,value FROM oid_description_private") (list (list "id" 11 "value" "new")))
+    		(check (run observer "SELECT id,value FROM oid_description_public") (list (list "id" 1 "value" "original")))
+    		(close_clients)
+    		true)) (lambda (failure) (begin (close_clients) (error failure)))))
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: No-kind native metadata retains native precedence under a pending public header
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: ALTER TABLE oid_description_public ALTER COLUMN value VARCHAR(90) NULL
+    - connection: observer
+      sql: SELECT COL_LENGTH(N'oid_description_public',N'value') AS width,CASE WHEN OBJECT_ID(N'oid_description_public')=OBJECT_ID(N'oid_description_public',N'U')
+        THEN 1 ELSE 0 END AS same_id
+      expect:
+        rows: 1
+        data:
+        - width: 70
+          same_id: 1
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: observer
+      sql: SELECT id,value FROM oid_description_public
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          value: original
+  critical: true
+  max_time: 5
+- name: Rollback never accepts another original private identity
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: CREATE TABLE oid_description_rolled(id INT PRIMARY KEY)
+    - connection: owner
+      sql: INSERT oid_description_rolled VALUES(21)
+    - connection: owner
+      sql: ALTER TABLE oid_description_public ALTER COLUMN value VARCHAR(100) NULL
+    - connection: observer
+      sql: SELECT COL_LENGTH(N'oid_description_public',N'value') AS width,OBJECT_ID(N'oid_description_rolled',N'U')
+        AS private_id
+      expect:
+        rows: 1
+        data:
+        - width: 70
+          private_id: null
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: observer
+      sql: SELECT COL_LENGTH(N'oid_description_public',N'value') AS width,OBJECT_ID(N'oid_description_rolled',N'U')
+        AS private_id
+      expect:
+        rows: 1
+        data:
+        - width: 70
+          private_id: null
+    - connection: observer
+      sql: SELECT id,value FROM oid_description_public
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          value: original
+  critical: true
+  max_time: 5
+- name: Public identity preserves object types address parsing and NULL values
+  sql: "SELECT\n CASE WHEN OBJECT_ID(N'oid_description_public',N'U')=OBJECT_ID(N'dbo.oid_description_public',N'U')\
+    \ THEN 1 ELSE 0 END AS qualified,\n CASE WHEN OBJECT_ID(N'[dbo].[OID_DESCRIPTION_PUBLIC]',N'U')=OBJECT_ID(N'oid_description_public',N'U')\
+    \ THEN 1 ELSE 0 END AS folded,\n OBJECT_ID(N'oid_description_public',N'V') AS wrong_view,\n OBJECT_ID(N'oid_description_public',N'P')\
+    \ AS wrong_proc,\n OBJECT_ID(N'unknown.oid_description_public',N'U') AS wrong_owner,\n OBJECT_ID(N'no-such-object',N'U')\
+    \ AS absent,\n OBJECT_ID(NULL,N'U') AS null_name,\n OBJECT_ID(N'dbo..oid_description_public',N'U') AS malformed"
+  expect:
+    rows: 1
+    data:
+    - qualified: 1
+      folded: 1
+      wrong_view: null
+      wrong_proc: null
+      wrong_owner: null
+      absent: null
+      null_name: null
+      malformed: null
+  critical: true
+  max_time: 5
+- name: The existing view and module owners keep their original kinds and IDs
+  sql: "SELECT\n CASE WHEN OBJECT_ID(N'dbo.oid_description_view',N'V') IS NOT NULL THEN 1 ELSE 0 END AS view_found,\n\
+    \ CASE WHEN OBJECT_ID(N'dbo.oid_description_proc',N'P') IS NOT NULL THEN 1 ELSE 0 END AS proc_found,\n OBJECT_ID(N'dbo.oid_description_view',N'U')\
+    \ AS view_is_not_table,\n OBJECT_ID(N'dbo.oid_description_proc',N'U') AS proc_is_not_table"
+  expect:
+    rows: 1
+    data:
+    - view_found: 1
+      proc_found: 1
+      view_is_not_table: null
+      proc_is_not_table: null
+  critical: true
+  max_time: 5
+- name: Native metadata keeps the existing system object family
+  sql: SELECT CASE WHEN OBJECT_ID(N'sys.objects',N'V') IS NOT NULL THEN 1 ELSE 0 END AS builtin,OBJECT_ID(N'sys.objects',N'U')
+    AS wrong_kind
+  expect:
+    rows: 1
+    data:
+    - builtin: 1
+      wrong_kind: null
+  critical: true
+  max_time: 5
+- name: Native IDs retain INT metadata including accepted absence
+  tds:
+    statements:
+    - connection: observer
+      sql: SELECT OBJECT_ID(N'missing_description_id',N'U') AS missing_id
+      expect:
+        rows: 1
+        data:
+        - missing_id: null
+        column_types:
+        - name: missing_id
+          type: INT
+  critical: true
+  max_time: 5
+- name: Read-only metadata does not change complete public rows or their default
+  sql: INSERT oid_description_public(id) VALUES(2)
+  expect:
+    rows: 1
+    data:
+    - affected_rows: 1
+  critical: true
+  max_time: 5
+- name: Every accepted public and default value remains exact
+  sql: SELECT id,value FROM oid_description_public ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      value: original
+    - id: 2
+      value: base
+  critical: true
+  max_time: 5
+- name: Pure identity ABI rejects execution handles foreign data and callbacks
+  scm: "(begin\n (define session (newsession))\n (tx_begin session)\n (try (lambda () (begin\n (define tx (session\
+    \ \"__memcp_tx\"))\n (define input (describe_table tx \"memcp-tests\" \"oid_description_public\" true))\n (define\
+    \ calls (newsession)) (calls \"count\" 0)\n (define rejected (lambda (value) (try (lambda () (begin (describe_identity\
+    \ value) false)) (lambda (_cause) true))))\n (define answer (and (string? (describe_identity input)) (nil? (describe_identity\
+    \ nil))\n  (rejected \"native-id\") (rejected true) (rejected (list))\n  (rejected (lambda () (calls \"count\"\
+    \ 1)))\n  (rejected (table \"memcp-tests\" false \"oid_description_public\" false tx))\n  (equal? (calls \"\
+    count\") 0)))\n (tx_rollback session)\n answer)) (lambda (failure) (begin (tx_rollback session) (error failure)))))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Metadata authorization precedes descriptive input and allocation
+  scm: "(begin\n (define state (newsession)) (state \"calls\" 0)\n (define forbidden (lambda (database name tx)\
+    \ (begin (state \"calls\" 1) (error \"must not construct\"))))\n (define forbidden_id (lambda (input) (begin\
+    \ (state \"calls\" 2) (error \"must not project\"))))\n (define forbidden_registry (lambda (database value)\
+    \ (begin (state \"calls\" 3) (error \"must not allocate\"))))\n (define read (tsql_native_object_id_factory\
+    \ (lambda (actor database declaration) false)\n  forbidden forbidden_id forbidden_registry))\n (and (nil? (read\
+    \ \"memcp-tests\" \"oid_description_public\" nil nil))\n  (equal? (state \"calls\") 0)))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: An absent descriptive input never reads identity or allocates a display number
+  scm: "(begin\n (define state (newsession)) (state \"calls\" 0)\n (define input (lambda (database name tx) nil))\n\
+    \ (define identity (lambda (capture) (begin (state \"calls\" 1) (error \"must not project\"))))\n (define registry\
+    \ (lambda (database value) (begin (state \"calls\" 2) (error \"must not allocate\"))))\n (define read (tsql_native_object_id_factory\
+    \ (lambda (actor database declaration) true) input identity registry))\n (and (nil? (read \"memcp-tests\" \"\
+    missing\" nil nil)) (equal? (state \"calls\") 0)))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: A represented legacy generation without identity still reports the exact existing error
+  scm: "(begin\n (define state (newsession)) (state \"calls\" 0)\n (define read (tsql_native_object_id_factory (lambda\
+    \ (actor database declaration) true)\n  (lambda (database name tx) true) (lambda (input) nil)\n  (lambda (database\
+    \ value) (state \"calls\" 1))))\n (and (try (lambda () (begin (read \"memcp-tests\" \"legacy\" nil nil) false))\n\
+    \  (lambda (cause) (and (string? cause) (equal? cause \"stable native relation identity is unavailable\"))))\n\
+    \  (equal? (state \"calls\") 0)))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+cleanup:
+- sql: DROP PROCEDURE IF EXISTS dbo.oid_description_proc
+- sql: DROP VIEW IF EXISTS dbo.oid_description_view
+- sql: DROP TABLE IF EXISTS oid_description_rolled
+- sql: DROP TABLE IF EXISTS oid_description_private
+- sql: DROP TABLE IF EXISTS oid_description_public

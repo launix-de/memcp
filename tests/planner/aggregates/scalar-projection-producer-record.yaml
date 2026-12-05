@@ -1,0 +1,189 @@
+# Copyright (C) 2026 MemCP Contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Scalar projection value callbacks preserve native shared admission
+    and complete-D results
+setup:
+- sql: DROP TABLE IF EXISTS spv_item
+- sql: DROP TABLE IF EXISTS spv_offer
+- sql: CREATE TABLE spv_offer(id INT PRIMARY KEY,created INT)
+- sql: CREATE TABLE spv_item(offer_id INT,quantity INT,price INT)
+- sql: INSERT INTO spv_offer VALUES(1,2),(2,3),(3,12),(4,13)
+- sql: INSERT INTO spv_item VALUES(1,2,10),(1,1,5),(2,3,10),(3,1,7),(4,NULL,7)
+- scm: (insert (table "memcp-tests" false "spv_offer" false nil) '("id" "created")
+    (map (produceN 2000) (lambda (i) (list (+ i 100) 1000))))
+- sql: DROP TABLE IF EXISTS spv_text_child
+- sql: DROP TABLE IF EXISTS spv_text_driver
+- sql: CREATE TABLE spv_text_driver(id INT PRIMARY KEY,code VARCHAR(8) COLLATE utf8mb4_general_ci,created
+    INT)
+- sql: CREATE TABLE spv_text_child(code VARCHAR(8) COLLATE utf8mb4_general_ci,amount
+    INT)
+- sql: INSERT INTO spv_text_driver VALUES(1,'A',2),(2,'b ',3),(3,NULL,4),(4,'missing',12)
+- sql: INSERT INTO spv_text_child VALUES('a ',10),('A',20),('B',7),(NULL,99)
+cleanup:
+- sql: DROP TABLE IF EXISTS spv_text_child
+- sql: DROP TABLE IF EXISTS spv_text_driver
+- sql: DROP TABLE IF EXISTS spv_item
+- sql: DROP TABLE IF EXISTS spv_offer
+test_cases:
+- name: Scalar projection resolved procedure kinds distinguish callable values from
+    names and syntax
+  scm: "(and (procedure? +) (procedure? (lambda () 7))\n (not (procedure? '+)) (not\
+    \ (procedure? \"+\"))\n (not (procedure? '(lambda () 7))) (not (procedure? '(\"\
+    key\" 7))) (not (procedure? nil)))"
+  expect:
+    result: true
+- name: Scalar projection producer records validate callbacks without invoking them
+  scm: "(begin\n (define calls (newsession)) (calls \"n\" 0)\n (define direct (lambda\
+    \ () (begin (calls \"n\" (+ 1 (calls \"n\"))) 11)))\n (define shared (lambda ()\
+    \ (begin (calls \"n\" (+ 1 (calls \"n\"))) 13)))\n (define pair (group_cache_producer_pair\
+    \ (make_group_cache_producers direct shared)))\n (and (expression_equal? (car\
+    \ pair) direct) (expression_equal? (cadr pair) shared)\n  (equal? (calls \"n\"\
+    ) 0) (equal? ((car pair)) 11) (equal? ((cadr pair)) 13) (equal? (calls \"n\")\
+    \ 2)))"
+  expect:
+    result: true
+- name: Scalar projection refuses unknown version before source effects
+  scm: (group_cache_point (make_group_cache "memcp-tests" ".grp:spv-invalid" (list
+    (list 'point 'k))) "value" 1 (lambda () '(1)) nil (lambda () (error "source callback
+    ran before record validation")) (list "group-cache-producers-v2" (lambda () 1)
+    (lambda () 2)))
+  expect:
+    error: true
+    contains: invalid group cache producer record
+- name: Scalar projection refuses short record before source effects
+  scm: (group_cache_point (make_group_cache "memcp-tests" ".grp:spv-invalid" (list
+    (list 'point 'k))) "value" 1 (lambda () '(1)) nil (lambda () (error "source callback
+    ran before record validation")) (list "group-cache-producers-v1" (lambda () 1)))
+  expect:
+    error: true
+    contains: invalid group cache producer record
+- name: Scalar projection refuses extra field before source effects
+  scm: (group_cache_point (make_group_cache "memcp-tests" ".grp:spv-invalid" (list
+    (list 'point 'k))) "value" 1 (lambda () '(1)) nil (lambda () (error "source callback
+    ran before record validation")) (list "group-cache-producers-v1" (lambda () 1)
+    (lambda () 2) 3))
+  expect:
+    error: true
+    contains: invalid group cache producer record
+- name: Scalar projection refuses symbol callback before source effects
+  scm: (group_cache_point (make_group_cache "memcp-tests" ".grp:spv-invalid" (list
+    (list 'point 'k))) "value" 1 (lambda () '(1)) nil (lambda () (error "source callback
+    ran before record validation")) (list "group-cache-producers-v1" '+ (lambda ()
+    2)))
+  expect:
+    error: true
+    contains: invalid group cache producer record
+- name: Scalar projection refuses quoted lambda callback before source effects
+  scm: (group_cache_point (make_group_cache "memcp-tests" ".grp:spv-invalid" (list
+    (list 'point 'k))) "value" 1 (lambda () '(1)) nil (lambda () (error "source callback
+    ran before record validation")) (list "group-cache-producers-v1" '(lambda () 1)
+    (lambda () 2)))
+  expect:
+    error: true
+    contains: invalid group cache producer record
+- name: Scalar projection refuses string callback before source effects
+  scm: (group_cache_point (make_group_cache "memcp-tests" ".grp:spv-invalid" (list
+    (list 'point 'k))) "value" 1 (lambda () '(1)) nil (lambda () (error "source callback
+    ran before record validation")) (list "group-cache-producers-v1" "+" (lambda ()
+    2)))
+  expect:
+    error: true
+    contains: invalid group cache producer record
+- name: Scalar projection value consumer records and pays the full real build
+  scm: "(begin\n (define planning (newsession)) (define sink (newsession))\n (planning\
+    \ \"__memcp_explain_physical\" sink)\n (parse_sql \"memcp-tests\" \"SELECT history.period,\\\
+    n (SELECT COUNT(*) FROM spv_offer o WHERE o.created BETWEEN history.lo AND history.hi)\
+    \ AS offers,\\n COALESCE((SELECT SUM((SELECT SUM(i.quantity*i.price) FROM spv_item\
+    \ i WHERE i.offer_id=o.id)) FROM spv_offer o WHERE o.created BETWEEN history.lo\
+    \ AND history.hi),0) AS total,\\n COALESCE((SELECT AVG((SELECT SUM(i.quantity*i.price)\
+    \ FROM spv_item i WHERE i.offer_id=o.id)) FROM spv_offer o WHERE o.created BETWEEN\
+    \ history.lo AND history.hi),0) AS average\\nFROM (SELECT 0 AS period,0 AS lo,9\
+    \ AS hi UNION SELECT 1,10,19 UNION SELECT 2,20,29) history\\nORDER BY history.period\"\
+    \ nil planning nil)\n (define choices (filter (planner_physical_explain_decisions\
+    \ sink)\n  (lambda (d) (equal? (qassoc_get d \"decision\" nil) \"scalar_group_projection\"\
+    ))))\n (if (empty_list? choices) (error \"scalar projection value consumer omitted\
+    \ its real cost choice\") true)\n (map choices (lambda (d) (begin\n  (if (> (qassoc_get\
+    \ (qassoc_get d \"inputs\" '()) \"build_ns\" 0) 0) true (error \"scalar projection\
+    \ omitted full build charge\"))\n  (group_cache_candidate_accumulate (qassoc_get\
+    \ d \"decision_id\" nil) 1000000000000 nil)))) true)"
+  expect:
+    result: true
+- name: Scalar projection value consumer retains every duplicate NULL and empty-period
+    result
+  sql: "SELECT history.period,\n (SELECT COUNT(*) FROM spv_offer o WHERE o.created\
+    \ BETWEEN history.lo AND history.hi) AS offers,\n COALESCE((SELECT SUM((SELECT\
+    \ SUM(i.quantity*i.price) FROM spv_item i WHERE i.offer_id=o.id)) FROM spv_offer\
+    \ o WHERE o.created BETWEEN history.lo AND history.hi),0) AS total,\n COALESCE((SELECT\
+    \ AVG((SELECT SUM(i.quantity*i.price) FROM spv_item i WHERE i.offer_id=o.id))\
+    \ FROM spv_offer o WHERE o.created BETWEEN history.lo AND history.hi),0) AS average\n\
+    FROM (SELECT 0 AS period,0 AS lo,9 AS hi UNION SELECT 1,10,19 UNION SELECT 2,20,29)\
+    \ history\nORDER BY history.period"
+  expect:
+    rows: 3
+    data:
+    - period: 0
+      offers: 2
+      total: 55
+      average: 27.5
+    - period: 1
+      offers: 2
+      total: 7
+      average: 7
+    - period: 2
+      offers: 0
+      total: 0
+      average: 0
+- name: Scalar projection value consumer reuses ready native columns
+  scm: "(begin\n (define planning (newsession)) (define sink (newsession))\n (planning\
+    \ \"__memcp_explain_physical\" sink)\n (parse_sql \"memcp-tests\" \"SELECT history.period,\\\
+    n (SELECT COUNT(*) FROM spv_offer o WHERE o.created BETWEEN history.lo AND history.hi)\
+    \ AS offers,\\n COALESCE((SELECT SUM((SELECT SUM(i.quantity*i.price) FROM spv_item\
+    \ i WHERE i.offer_id=o.id)) FROM spv_offer o WHERE o.created BETWEEN history.lo\
+    \ AND history.hi),0) AS total,\\n COALESCE((SELECT AVG((SELECT SUM(i.quantity*i.price)\
+    \ FROM spv_item i WHERE i.offer_id=o.id)) FROM spv_offer o WHERE o.created BETWEEN\
+    \ history.lo AND history.hi),0) AS average\\nFROM (SELECT 0 AS period,0 AS lo,9\
+    \ AS hi UNION SELECT 1,10,19 UNION SELECT 2,20,29) history\\nORDER BY history.period\"\
+    \ nil planning nil)\n (define choices (filter (planner_physical_explain_decisions\
+    \ sink)\n  (lambda (d) (equal? (qassoc_get d \"decision\" nil) \"scalar_group_projection\"\
+    ))))\n (if (empty_list? choices) (error \"scalar projection value consumer omitted\
+    \ its real cost choice\") true)\n (map choices (lambda (d) (begin\n  (if (> (qassoc_get\
+    \ (qassoc_get d \"inputs\" '()) \"build_ns\" 0) 0) true (error \"scalar projection\
+    \ omitted full build charge\"))\n  (if (qassoc_get (qassoc_get d \"inputs\" '())\
+    \ \"cache_ready\" false) true (error \"scalar projection column was not prepared\"\
+    ))))) true)"
+  expect:
+    result: true
+- name: Scalar projection refuses unsupported typed key extraction while preserving
+    collation padding and NULL values
+  sql: 'SELECT o.id,(SELECT SUM(i.amount) FROM spv_text_child i WHERE i.code=o.code)
+    AS total
+
+    FROM spv_text_driver o ORDER BY o.id'
+  expect:
+    rows: 4
+    data:
+    - id: 1
+      total: 30
+    - id: 2
+      total: 7
+    - id: 3
+      total: null
+    - id: 4
+      total: null
+- name: Scalar projection keeps bound NULL and empty ranges out of permanent per-driver
+    recipes
+  sql: "SELECT h.period,\n (SELECT SUM((SELECT SUM(i.quantity*i.price) FROM spv_item\
+    \ i WHERE i.offer_id=o.id)) FROM spv_offer o WHERE o.created BETWEEN h.lo AND\
+    \ h.hi) AS total\nFROM (SELECT 0 AS period,NULL AS lo,9 AS hi UNION ALL SELECT\
+    \ 1,0,NULL UNION ALL SELECT 2,30,39) h ORDER BY h.period"
+  expect:
+    rows: 3
+    data:
+    - period: 0
+      total: null
+    - period: 1
+      total: null
+    - period: 2
+      total: null

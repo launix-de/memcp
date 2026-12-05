@@ -83,7 +83,7 @@ func TestComputeProxyRestoresPersistedProcedures(t *testing.T) {
 				}
 				if strings.Contains(encoded, `"symbol":"table"`) {
 					call := proxy.computor.Proc().Body.Slice()[2].Slice()
-					if len(call) != 5 || call[2].Bool() || call[4].Bool() {
+					if len(call) != 6 || call[2].Bool() || call[4].Bool() || !call[5].IsNil() {
 						t.Fatal("historical computor did not migrate its native table call")
 					}
 				}
@@ -161,7 +161,7 @@ func nestedScanAst(schema, table, outerParam string) scm.Scmer {
 	return scm.NewSlice([]scm.Scmer{
 		scm.NewSymbol("scan"),
 		scm.NewSlice([]scm.Scmer{scm.NewSymbol("session"), scm.NewString("__memcp_tx")}),
-		scm.NewSlice([]scm.Scmer{scm.NewSymbol("table"), scm.NewString(schema), scm.NewBool(false), scm.NewString(table), scm.NewBool(false)}),
+		scm.NewSlice([]scm.Scmer{scm.NewSymbol("table"), scm.NewString(schema), scm.NewBool(false), scm.NewString(table), scm.NewBool(false), scm.NewNil()}),
 		scm.NewSlice([]scm.Scmer{scm.NewSymbol("quote"), newScanAccessSchema(scanAccessConsumerScan, nil, -1)}),
 		listAst(),
 		listAst(scm.NewString("ref_id")),
@@ -187,7 +187,7 @@ func TestExtractScanJoinInfoIncludesDynamicTablePlan(t *testing.T) {
 			scm.NewSymbol("table"),
 			scm.NewString("dynamic_dependency"), scm.NewBool(false),
 			scm.NewString("driver"), scm.NewBool(false),
-		}),
+			scm.NewNil()}),
 	})
 	computor := scm.NewSlice([]scm.Scmer{
 		scm.NewSymbol("scan"),
@@ -301,7 +301,7 @@ func TestLookupComputeTriggersInvalidateMatchingRows(t *testing.T) {
 	src.CreateColumn(nil, "val", "INT", nil, nil)
 
 	computorSource := `(lambda (ref_id)
-		(scan nil (table "tlookuptrigger" false "src" false)
+		(scan nil (table "tlookuptrigger" false "src" false nil)
 			'(369435906932736) '()
 			'("ref_id") (lambda (source_ref_id) (equal? source_ref_id (outer 1 ref_id)))
 			'("val") (lambda (acc val) val)
@@ -347,7 +347,7 @@ func TestQualifiedLookupComputeTriggerUsesPhysicalTargetColumn(t *testing.T) {
 	base.Insert([]string{"ref_id", "cached"}, [][]scm.Scmer{{scm.NewInt(7), scm.NewInt(0)}}, nil, scm.NewNil(), false, nil)
 
 	computorSource := `(lambda (base.ref_id)
-		(scan nil (table "tqualifiedlookuptrigger" false "src" false)
+		(scan nil (table "tqualifiedlookuptrigger" false "src" false nil)
 			'(369435906932736) '()
 			'("ref_id") (lambda (source_ref_id) (equal? source_ref_id (outer 1 base.ref_id)))
 			'("val") (lambda (acc val) val)
@@ -374,7 +374,7 @@ func TestQualifiedLookupComputeTriggerUsesPhysicalTargetColumn(t *testing.T) {
 
 func TestExtractScanJoinInfoUsesCompiledAccessWhenResidualIsEmpty(t *testing.T) {
 	source := `(lambda (ref_id)
-		(scan nil (table "tcompileddependency" false "src" false)
+		(scan nil (table "tcompileddependency" false "src" false nil)
 			'()
 			(list ref_id)
 			'() (lambda () true)
@@ -401,7 +401,7 @@ func TestExplicitReadDependenciesSurvivePrunedFilters(t *testing.T) {
 		for _, dynamicValues := range []bool{false, true} {
 			t.Run(fmt.Sprintf("residual=%t/dynamic_values=%t", residual, dynamicValues), func(t *testing.T) {
 				computor := scm.Read(t.Name(), `(lambda (ref_id)
-					(scan nil (table "tcompileddependency" false "src" false)
+					(scan nil (table "tcompileddependency" false "src" false nil)
 						'() (list ref_id 1)
 						'() (lambda () true)
 						'("value") (lambda (acc value) value)
@@ -543,7 +543,7 @@ func TestRestoredComputeDependencyTriggersRefreshGuards(t *testing.T) {
 			src.mu.Unlock()
 			// Exercise lazy compilation too: cached native/vector code from the
 			// restored body must not survive replacement of its scalar procedure.
-			src.GetTriggers(AfterUpdate)
+			src.GetTriggers(AfterUpdate, nil, nativeAllTriggers, nil)
 			before := make([]string, len(src.Triggers))
 			for i, tr := range src.Triggers {
 				before[i] = tr.Name
@@ -574,8 +574,8 @@ func TestRestoredComputeDependencyTriggersRefreshGuards(t *testing.T) {
 			}
 			parsedBody := stripSourceInfo(scm.Read(t.Name(), plan, true)).Slice()
 			guard := scm.Eval(lambdaAst([]string{"OLD", "NEW"}, parsedBody[1]), &scm.Globalenv)
-			oldRow := src.rowToDict(dataset{scm.NewInt(7), scm.NewInt(10), scm.NewInt(1)})
-			newRow := src.rowToDict(dataset{scm.NewInt(7), scm.NewInt(10), scm.NewInt(0)})
+			oldRow := src.rowToDict(dataset{scm.NewInt(7), scm.NewInt(10), scm.NewInt(1)}, nil)
+			newRow := src.rowToDict(dataset{scm.NewInt(7), scm.NewInt(10), scm.NewInt(0)}, nil)
 			if !scm.ToBool(scm.Apply(guard, oldRow, newRow)) {
 				t.Fatal("updated guard suppressed an allowed-only mutation")
 			}
@@ -614,7 +614,7 @@ func TestLookupInvalidationIncludesComputedDeltaRows(t *testing.T) {
 		scm.Apply(args[1])
 		return args[0]
 	})
-	mr := shard.OpenMapReducer([]string{"$invalidate:cached"}, mapReduceFn, false, 0, nil, nil)
+	mr := shard.OpenMapReducer([]string{"$invalidate:cached"}, mapReduceFn, false, 0, nil, nil, shard.t.bindColumnInput(nil))
 	mr.processDeltaBlock(scm.NewNil(), []uint32{1})
 	mr.FlushSideEffects()
 
@@ -923,7 +923,7 @@ func TestOrderedKeysetScanRetainsTargetAndProducerDependencies(t *testing.T) {
 	if !found {
 		t.Fatalf("ordered keyset lost prefix dependency: %#v", refs[0])
 	}
-	if findScanNode(target, "keys", "items") == nil || !containsScan(target) {
+	if findScanNode(target, tableRef{schema: "keys", table: "items"}) == nil || !containsScan(target) {
 		t.Fatal("ordered keyset was not recognized as a scan")
 	}
 }
@@ -1014,7 +1014,7 @@ func TestHistoricalExactScalarFrameAndNestedProxy(t *testing.T) {
 	}
 	var saved bytes.Buffer
 	exact.Serialize(&saved)
-	if saved.Bytes()[0] != 3 || saved.Bytes()[1] != 3 || saved.Bytes()[2] != 1 {
+	if saved.Bytes()[0] != 3 || saved.Bytes()[1] != 4 || saved.Bytes()[2] != 4 {
 		t.Fatal("loaded exact scalar frame did not use current generic encoding")
 	}
 	var reread storageSCMERExact
@@ -1130,9 +1130,12 @@ func TestCompactNativeDateFrame(t *testing.T) {
 	mixed := &storageSCMERExact{StorageSCMER: StorageSCMER{values: []scm.Scmer{values[0], scm.NewInt(7)}}}
 	saved.Reset()
 	mixed.Serialize(&saved)
-	if saved.Bytes()[1] != 3 || saved.Bytes()[2] != 1 {
-		t.Fatal("mixed values lost their permanent JSON payload")
+	if saved.Bytes()[0] != 3 || saved.Bytes()[1] != 4 || saved.Bytes()[2] != 4 || saved.Bytes()[11] != 0 {
+		t.Fatal("mixed values did not use the current frame with historical JSON records")
 	}
+	var mixedRestored storageSCMERExact
+	mixedRestored.Deserialize(bytes.NewReader(saved.Bytes()[1:]))
+	assertMixedTextScalarReaders(t, &mixedRestored, []scm.Scmer{values[0], scm.NewInt(7)})
 }
 
 func TestCompactNativeDateReaders(t *testing.T) {
@@ -1324,26 +1327,48 @@ func TestNativeDatePointReadsRemainLocalAndAllocationFree(t *testing.T) {
 	if !ok || sequence.seqCount != 2 {
 		t.Fatal("fixture did not retain two sequence runs")
 	}
-	// Seed the ordinary reader at the second, valid segment. Date reads use the
-	// existing local sequence path and must leave this shared cursor untouched.
-	sequence.GetValue(count - 1)
-	if sequence.lastValue.Load() != 1 {
-		t.Fatal("negative control did not move shared cursor")
+	// Finished sequence data is immutable. lastValue and the adjacent fields
+	// belong to append construction, not to a shared point-reader cursor.
+	lastValue, lastStride := sequence.lastValue.Load(), sequence.lastStride
+	lastValueNil, lastValueFirst := sequence.lastValueNil, sequence.lastValueFirst
+	var before bytes.Buffer
+	column.Serialize(&before)
+	for _, row := range []uint32{0, count/2 - 1, count / 2, count - 1, count/2 - 1, 0, count - 1} {
+		wantSegment := uint32(0)
+		if row >= count/2 {
+			wantSegment = 1
+		}
+		if got := sequence.findSegment(row); got != wantSegment {
+			t.Fatalf("local segment at row %d = %d, want %d", row, got, wantSegment)
+		}
+	}
+	for row := uint32(0); row < count; row++ {
+		want := value(row)
+		if got := sequence.GetValue(row); !scm.Equal(got, column.nativeDates.fields(want)[0]) {
+			t.Fatalf("ordinary immutable sequence point mismatch at row %d", row)
+		}
+		if got := column.GetValue(row); !got.IsDate() || !scm.Equal(got, want) || got.DateZone() != 2047 || got.DateNanosecond() != 0 {
+			t.Fatalf("native date point mismatch at row %d", row)
+		}
 	}
 	iteration := uint32(0)
-	allocs := testing.AllocsPerRun(1000, func() { iteration++; nativeDateReadSink = column.GetValue(iteration % (count / 2)) })
+	allocs := testing.AllocsPerRun(1000, func() {
+		iteration++
+		nativeDateReadSink = column.GetValue((iteration * 7919) % count)
+	})
 	if allocs != 0 {
 		t.Fatalf("whole-second date point read allocated %g times", allocs)
 	}
-	if sequence.lastValue.Load() != 1 {
-		t.Fatal("date point read mutated shared sequence cursor")
+	if want := value((iteration * 7919) % count); !nativeDateReadSink.IsDate() || !scm.Equal(nativeDateReadSink, want) || nativeDateReadSink.DateZone() != 2047 || nativeDateReadSink.DateNanosecond() != 0 {
+		t.Fatal("allocation-free read lost complete native date")
 	}
-	if !nativeDateReadSink.IsDate() || nativeDateReadSink.DateZone() != 2047 {
-		t.Fatal("allocation-free read lost native date")
+	if sequence.lastValue.Load() != lastValue || sequence.lastStride != lastStride || sequence.lastValueNil != lastValueNil || sequence.lastValueFirst != lastValueFirst {
+		t.Fatal("ordinary or date point reads mutated private sequence construction state")
 	}
-	sequence.GetValue(0)
-	if sequence.lastValue.Load() != 0 {
-		t.Fatal("ordinary reader negative control stopped observing its shared cursor")
+	var after bytes.Buffer
+	column.Serialize(&after)
+	if !bytes.Equal(before.Bytes(), after.Bytes()) {
+		t.Fatal("ordinary or date point reads changed the immutable column snapshot")
 	}
 }
 

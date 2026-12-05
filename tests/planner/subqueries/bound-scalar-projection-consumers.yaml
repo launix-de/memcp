@@ -1,0 +1,446 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  description: Caller-bound aggregates in native projected row consumers
+setup:
+- sql: DROP TABLE IF EXISTS bspa_users
+- sql: DROP TABLE IF EXISTS bspa_rows
+- sql: CREATE TABLE bspa_users (id INT PRIMARY KEY)
+- sql: CREATE TABLE bspa_rows (id INT PRIMARY KEY, val INT, cut INT)
+- sql: INSERT INTO bspa_users VALUES (1),(2)
+- sql: INSERT INTO bspa_rows VALUES (1,100,2),(2,200,NULL),(3,300,2)
+test_cases:
+- name: sql projected same-table SUM retains its complete domain beside MAX
+  syntax: sql
+  sql: SELECT d.id,(SELECT SUM(s.val) FROM bspa_rows s WHERE s.id<=d.id) AS total,(SELECT MAX(u.id) FROM bspa_users u WHERE
+    u.id=d.id) AS matched FROM bspa_rows d ORDER BY d.id
+  max_time: 5
+  critical: true
+  expect:
+    rows: 3
+    data: &id001
+    - id: 1
+      total: 100
+      matched: 1
+    - id: 2
+      total: 300
+      matched: 2
+    - id: 3
+      total: 600
+      matched: null
+- name: psql projected same-table SUM retains its complete domain beside MAX
+  syntax: psql
+  sql: SELECT d.id,(SELECT SUM(s.val) FROM bspa_rows s WHERE s.id<=d.id) AS total,(SELECT MAX(u.id) FROM bspa_users u WHERE
+    u.id=d.id) AS matched FROM bspa_rows d ORDER BY d.id
+  max_time: 5
+  critical: true
+  expect:
+    rows: 3
+    data: *id001
+- name: tsql projected same-table SUM retains its complete domain beside MAX
+  syntax: tsql
+  sql: SELECT d.id,(SELECT SUM(s.val) FROM bspa_rows s WHERE s.id<=d.id) AS total,(SELECT MAX(u.id) FROM bspa_users u WHERE
+    u.id=d.id) AS matched FROM bspa_rows d ORDER BY d.id
+  max_time: 5
+  critical: true
+  expect:
+    rows: 3
+    data: *id001
+- name: NULL and repeated caller coordinates preserve all actual driver rows
+  syntax: sql
+  sql: SELECT d.id,(SELECT SUM(s.val) FROM bspa_rows s WHERE s.id<=d.cut) AS total FROM bspa_rows d ORDER BY d.id
+  max_time: 5
+  critical: true
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      total: 300
+    - id: 2
+      total: null
+    - id: 3
+      total: 300
+- name: Empty NULL domain retains COUNT zero without dropping its caller
+  syntax: sql
+  sql: SELECT d.id,(SELECT COUNT(*) FROM bspa_rows s WHERE s.id<=d.cut) AS n FROM bspa_rows d ORDER BY d.id
+  max_time: 5
+  critical: true
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      n: 2
+    - id: 2
+      n: 0
+    - id: 3
+      n: 2
+- name: Aggregate payload and predicate consume the same bound caller tuple
+  syntax: sql
+  sql: SELECT d.id,(SELECT SUM(s.val*d.id) FROM bspa_rows s WHERE s.id<=d.id) AS total FROM bspa_rows d ORDER BY d.id
+  max_time: 5
+  critical: true
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      total: 100
+    - id: 2
+      total: 600
+    - id: 3
+      total: 1800
+- name: sql dead projected branch stays lazy
+  syntax: sql
+  sql: SELECT d.id,CASE WHEN d.id<0 THEN (SELECT SUM(s.val) FROM bspa_rows s WHERE s.id<=d.id) ELSE d.id END AS actual FROM
+    bspa_rows d ORDER BY d.id
+  max_time: 5
+  critical: true
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      actual: 1
+    - id: 2
+      actual: 2
+    - id: 3
+      actual: 3
+- name: psql dead projected branch stays lazy
+  syntax: psql
+  sql: SELECT d.id,CASE WHEN d.id<0 THEN (SELECT SUM(s.val) FROM bspa_rows s WHERE s.id<=d.id) ELSE d.id END AS actual FROM
+    bspa_rows d ORDER BY d.id
+  max_time: 5
+  critical: true
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      actual: 1
+    - id: 2
+      actual: 2
+    - id: 3
+      actual: 3
+- name: tsql dead projected branch stays lazy
+  syntax: tsql
+  sql: SELECT d.id,CASE WHEN d.id<0 THEN (SELECT SUM(s.val) FROM bspa_rows s WHERE s.id<=d.id) ELSE d.id END AS actual FROM
+    bspa_rows d ORDER BY d.id
+  max_time: 5
+  critical: true
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      actual: 1
+    - id: 2
+      actual: 2
+    - id: 3
+      actual: 3
+- name: Reused query sees actual changed native aggregate inputs
+  syntax: sql
+  sql: SELECT d.id,(SELECT SUM(s.val) FROM bspa_rows s WHERE s.id<=d.id) AS total,(SELECT MAX(u.id) FROM bspa_users u WHERE
+    u.id=d.id) AS matched FROM bspa_rows d ORDER BY d.id
+  max_time: 5
+  critical: true
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      total: 100
+      matched: 1
+    - id: 2
+      total: 350
+      matched: 2
+    - id: 3
+      total: 650
+      matched: null
+  setup:
+  - sql: UPDATE bspa_rows SET val=250 WHERE id=2
+  cleanup:
+  - sql: UPDATE bspa_rows SET val=200 WHERE id=2
+- name: All NULL aggregate payloads retain the complete NULL result
+  syntax: sql
+  sql: SELECT d.id,(SELECT SUM(s.val) FROM bspa_rows s WHERE s.id<=d.id) AS total,(SELECT MAX(u.id) FROM bspa_users u WHERE
+    u.id=d.id) AS matched FROM bspa_rows d ORDER BY d.id
+  max_time: 5
+  critical: true
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      total: null
+      matched: 1
+    - id: 2
+      total: null
+      matched: 2
+    - id: 3
+      total: 300
+      matched: null
+  setup:
+  - sql: UPDATE bspa_rows SET val=NULL WHERE id<=2
+  cleanup:
+  - sql: UPDATE bspa_rows SET val=id*100 WHERE id<=2
+- name: Equal native payloads retain their SQL bag multiplicity
+  syntax: sql
+  sql: SELECT d.id,(SELECT SUM(s.val) FROM bspa_rows s WHERE s.id<=d.id) AS total,(SELECT MAX(u.id) FROM bspa_users u WHERE
+    u.id=d.id) AS matched FROM bspa_rows d ORDER BY d.id
+  max_time: 5
+  critical: true
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      total: 100
+      matched: 1
+    - id: 2
+      total: 200
+      matched: 2
+    - id: 3
+      total: 500
+      matched: null
+  setup:
+  - sql: UPDATE bspa_rows SET val=100 WHERE id=2
+  cleanup:
+  - sql: UPDATE bspa_rows SET val=200 WHERE id=2
+- name: Actual IR projection contract refuses hazardous consumers and incomplete producers
+  scm: "(begin\n (define ir (list (symbol \"neumann-ir\") (symbol \"select\") (list (symbol \"query-block\") \"memcp-tests\"\
+    \ (list (list \"d\" \"memcp-tests\" \"dtef_items\" false nil (list \"columns\" (list (list \"Field\" \"ID\" \"Type\" \"\
+    INT\" \"Collation\" \"utf8mb4\" \"RawType\" \"INT\" \"Dimensions\" (list ) \"Null\" false \"Key\" \"PRI\" \"Default\"\
+    \ nil \"DefaultExpression\" \"\" \"DefaultDeferred\" false \"DefaultName\" \"\" \"Extra\" \"\" \"GenerationStart\" nil\
+    \ \"Computed\" false \"Privileges\" \"select,insert,update,references\" \"Comment\" \"\" \"Properties\" (list ) \"EnumValues\"\
+    \ (list )) (list \"Field\" \"team_id\" \"Type\" \"INT\" \"Collation\" \"utf8mb4\" \"RawType\" \"INT\" \"Dimensions\" (list\
+    \ ) \"Null\" true \"Key\" \"\" \"Default\" nil \"DefaultExpression\" \"\" \"DefaultDeferred\" false \"DefaultName\" \"\
+    \" \"Extra\" \"\" \"GenerationStart\" nil \"Computed\" false \"Privileges\" \"select,insert,update,references\" \"Comment\"\
+    \ \"\" \"Properties\" (list ) \"EnumValues\" (list )) (list \"Field\" \"val\" \"Type\" \"INT\" \"Collation\" \"utf8mb4\"\
+    \ \"RawType\" \"INT\" \"Dimensions\" (list ) \"Null\" true \"Key\" \"\" \"Default\" nil \"DefaultExpression\" \"\" \"\
+    DefaultDeferred\" false \"DefaultName\" \"\" \"Extra\" \"\" \"GenerationStart\" nil \"Computed\" false \"Privileges\"\
+    \ \"select,insert,update,references\" \"Comment\" \"\" \"Properties\" (list ) \"EnumValues\" (list ))) \"constraints\"\
+    \ (list \"Unique\" (list (list \"Id\" \"PRIMARY\" \"Cols\" (list \"ID\") \"constraint_name\" \"\" \"nulls_not_distinct\"\
+    \ false)) \"ForeignKeys\" (list )) \"storage_address\" (list \"native-table-v1\" \"80df221a-e791-4d4a-b2d5-b28103543937\"\
+    \ \"abdad760-2ce5-4072-996a-6f9ba3f8565e\" \"dtef_items\") \"references\" (list ))) (list \"__exists_5ae5194cecbdb26f\"\
+    \ \"memcp-tests\" (list (symbol \"stage-output\") \"scalar-agg:c9e9233d7eae8b66\") true (list (symbol \"or\") (list (symbol\
+    \ \"equal??\") (list (symbol \"get_column\") \"__exists_5ae5194cecbdb26f\" false \"k0\" false) (list (symbol \"get_column\"\
+    ) \"d\" false \"ID\" false)) (list (symbol \"and\") (list (symbol \"nil?\") (list (symbol \"get_column\") \"__exists_5ae5194cecbdb26f\"\
+    \ false \"k0\" false)) (list (symbol \"nil?\") (list (symbol \"get_column\") \"d\" false \"ID\" false)))) nil) (list \"\
+    __exists_6a25137fe39d8f5a\" \"memcp-tests\" (list (symbol \"stage-output\") \"scalar-agg:d29a34cd6c3aa380\") true (list\
+    \ (symbol \"equal??\") (list (symbol \"get_column\") \"__exists_6a25137fe39d8f5a\" false \"k0\" false) (list (symbol \"\
+    get_column\") \"d\" false \"ID\" false)) nil)) (list \"ID\" (list (symbol \"get_column\") \"d\" false \"ID\" false) \"\
+    running_total\" (list (symbol \"get_column\") \"__exists_5ae5194cecbdb26f\" false \"agg_fca8d208e5d3feb3\" false) \"matched_id\"\
+    \ (list (symbol \"get_column\") \"__exists_6a25137fe39d8f5a\" false \"agg_752afb092d29f3ea\" false)) true (list ) nil\
+    \ (list (list (list (symbol \"get_column\") \"d\" false \"ID\" false) (symbol \"<\"))) nil nil (list ) (list (list (symbol\
+    \ \"group-stage\") \"scalar-agg:c9e9233d7eae8b66\" (list (symbol \"query-block\") \"memcp-tests\" (list (list \"s\" \"\
+    memcp-tests\" \"dtef_items\" false nil (list \"columns\" (list (list \"Field\" \"ID\" \"Type\" \"INT\" \"Collation\" \"\
+    utf8mb4\" \"RawType\" \"INT\" \"Dimensions\" (list ) \"Null\" false \"Key\" \"PRI\" \"Default\" nil \"DefaultExpression\"\
+    \ \"\" \"DefaultDeferred\" false \"DefaultName\" \"\" \"Extra\" \"\" \"GenerationStart\" nil \"Computed\" false \"Privileges\"\
+    \ \"select,insert,update,references\" \"Comment\" \"\" \"Properties\" (list ) \"EnumValues\" (list )) (list \"Field\"\
+    \ \"team_id\" \"Type\" \"INT\" \"Collation\" \"utf8mb4\" \"RawType\" \"INT\" \"Dimensions\" (list ) \"Null\" true \"Key\"\
+    \ \"\" \"Default\" nil \"DefaultExpression\" \"\" \"DefaultDeferred\" false \"DefaultName\" \"\" \"Extra\" \"\" \"GenerationStart\"\
+    \ nil \"Computed\" false \"Privileges\" \"select,insert,update,references\" \"Comment\" \"\" \"Properties\" (list ) \"\
+    EnumValues\" (list )) (list \"Field\" \"val\" \"Type\" \"INT\" \"Collation\" \"utf8mb4\" \"RawType\" \"INT\" \"Dimensions\"\
+    \ (list ) \"Null\" true \"Key\" \"\" \"Default\" nil \"DefaultExpression\" \"\" \"DefaultDeferred\" false \"DefaultName\"\
+    \ \"\" \"Extra\" \"\" \"GenerationStart\" nil \"Computed\" false \"Privileges\" \"select,insert,update,references\" \"\
+    Comment\" \"\" \"Properties\" (list ) \"EnumValues\" (list ))) \"constraints\" (list \"Unique\" (list (list \"Id\" \"\
+    PRIMARY\" \"Cols\" (list \"ID\") \"constraint_name\" \"\" \"nulls_not_distinct\" false)) \"ForeignKeys\" (list )) \"storage_address\"\
+    \ (list \"native-table-v1\" \"80df221a-e791-4d4a-b2d5-b28103543937\" \"abdad760-2ce5-4072-996a-6f9ba3f8565e\" \"dtef_items\"\
+    ) \"references\" (list )))) (list ) (list (symbol \"<=\") (list (symbol \"get_column\") \"s\" false \"ID\" false) (list\
+    \ (symbol \"get_column\") \"d\" false \"ID\" false)) (list ) nil (list ) nil nil (list ) (list ) (list (list (symbol \"\
+    join_relation_units\") (list )))) (list (list (symbol \"get_column\") \"d\" false \"ID\" false)) (list (list (symbol \"\
+    get_column\") \"d\" false \"ID\" false)) (list (list (list (symbol \"get_column\") \"s\" false \"val\" false) (symbol\
+    \ \"sql_sum_reduce\") nil) (list 1 (symbol \"+\") 0)) true (list ) (list ) nil nil (list (list (symbol \"condition\")\
+    \ true) (list (symbol \"range-domains\") (list (list (symbol \"range-domain\") (list (symbol \"get_column\") \"s\" false\
+    \ \"ID\" false) (symbol \"range-unbounded-from\") -1 (list (symbol \"get_column\") \"d\" false \"ID\" false) 1))) (list\
+    \ (symbol \"range-point-keys\") (list )) (list (symbol \"range-point-domain\") (list )) (list (symbol \"range-lookup-keys\"\
+    ) (list )) (list (symbol \"domain-keys\") (list (list (symbol \"range-domain\") (list (symbol \"get_column\") \"s\" false\
+    \ \"ID\" false) (symbol \"range-unbounded-from\") -1 (list (symbol \"get_column\") \"d\" false \"ID\" false) 1))) (list\
+    \ (symbol \"range-invariant-condition\") true) (list (symbol \"range-accessing-after-simple\") (list )) (list (symbol\
+    \ \"domain\") (list (list (symbol \"get_column\") \"d\" false \"ID\" false))) (list (symbol \"lookup-keys\") (list (list\
+    \ (symbol \"get_column\") \"d\" false \"ID\" false))) (list (symbol \"preserve_empty_domain\") true) (list (symbol \"\
+    null_semantics\") (symbol \"aggregate\")) (list (symbol \"partition_by\") (list (list (symbol \"get_column\") \"d\" false\
+    \ \"ID\" false))) (list (symbol \"caller_bound_aggregate_domain\") true) (list (symbol \"result_max_rows_per_partition\"\
+    ) 1) (list (symbol \"btw2025_accessing\") (list \"d\")) (list (symbol \"btw2025_input_accessing_after_simple\") (list\
+    \ \"d\")) (list (symbol \"btw2025_accessing_after_simple\") (list \"d\")) (list (symbol \"btw2025_simple_d_eliminated\"\
+    ) false) (list (symbol \"btw2025_domain\") (list (list (symbol \"get_column\") \"d\" false \"ID\" false))) (list (symbol\
+    \ \"btw2025_cclasses\") (list (list (list (symbol \"get_column\") \"d\" false \"ID\" false) (list (symbol \"get_column\"\
+    ) \"d\" false \"ID\" false)))) (list (symbol \"btw2025_repr\") (list (list (list (symbol \"get_column\") \"d\" false \"\
+    ID\" false) (list (symbol \"get_column\") \"d\" false \"ID\" false)))) (list (symbol \"btw2025_handle\") \"djoin:468231252076e072\"\
+    ) (list (symbol \"btw2025_parent\") nil) (list (symbol \"btw2025_ancestors\") (list )) (list (symbol \"btw2025_info\"\
+    ) (list (symbol \"btw2025-unnesting-info\") \"djoin:468231252076e072\" nil (list ) (list (list (symbol \"get_column\"\
+    ) \"d\" false \"ID\" false)) (list (list (symbol \"get_column\") \"d\" false \"ID\" false)) (list \"d\") (list \"d\")\
+    \ (list (list (list (symbol \"get_column\") \"d\" false \"ID\" false) (list (symbol \"get_column\") \"d\" false \"ID\"\
+    \ false))) (list (list (list (symbol \"get_column\") \"d\" false \"ID\" false) (list (symbol \"get_column\") \"d\" false\
+    \ \"ID\" false))))) (list (symbol \"btw2025_lookup_keys\") (list (list (symbol \"get_column\") \"d\" false \"ID\" false)))))\
+    \ (list (symbol \"group-stage\") \"scalar-agg:d29a34cd6c3aa380\" (list \"u\" \"memcp-tests\" \"dtef_users\" false nil\
+    \ (list \"columns\" (list (list \"Field\" \"ID\" \"Type\" \"INT\" \"Collation\" \"utf8mb4\" \"RawType\" \"INT\" \"Dimensions\"\
+    \ (list ) \"Null\" false \"Key\" \"PRI\" \"Default\" nil \"DefaultExpression\" \"\" \"DefaultDeferred\" false \"DefaultName\"\
+    \ \"\" \"Extra\" \"\" \"GenerationStart\" nil \"Computed\" false \"Privileges\" \"select,insert,update,references\" \"\
+    Comment\" \"\" \"Properties\" (list ) \"EnumValues\" (list )) (list \"Field\" \"name\" \"Type\" \"TEXT\" \"Collation\"\
+    \ \"utf8mb4\" \"RawType\" \"TEXT\" \"Dimensions\" (list ) \"Null\" true \"Key\" \"\" \"Default\" nil \"DefaultExpression\"\
+    \ \"\" \"DefaultDeferred\" false \"DefaultName\" \"\" \"Extra\" \"\" \"GenerationStart\" nil \"Computed\" false \"Privileges\"\
+    \ \"select,insert,update,references\" \"Comment\" \"\" \"Properties\" (list ) \"EnumValues\" (list ))) \"constraints\"\
+    \ (list \"Unique\" (list (list \"Id\" \"PRIMARY\" \"Cols\" (list \"ID\") \"constraint_name\" \"\" \"nulls_not_distinct\"\
+    \ false)) \"ForeignKeys\" (list )) \"storage_address\" (list \"native-table-v1\" \"80df221a-e791-4d4a-b2d5-b28103543937\"\
+    \ \"73496133-0dcf-4d97-91fc-6e73b5d7d2c5\" \"dtef_users\") \"references\" (list ))) (list (list (symbol \"get_column\"\
+    ) \"d\" false \"ID\" false)) (list (list (symbol \"get_column\") \"u\" false \"ID\" false)) (list (list (list (symbol\
+    \ \"get_column\") \"u\" false \"ID\" false) (symbol \"max\") nil) (list 1 (symbol \"+\") 0)) true (list ) (list ) nil\
+    \ nil (list (list (symbol \"condition\") true) (list (symbol \"range-domains\") (list )) (list (symbol \"range-point-keys\"\
+    ) (list (list (symbol \"get_column\") \"u\" false \"ID\" false))) (list (symbol \"range-point-domain\") (list (list (symbol\
+    \ \"get_column\") \"d\" false \"ID\" false))) (list (symbol \"range-lookup-keys\") (list (list (symbol \"get_column\"\
+    ) \"d\" false \"ID\" false))) (list (symbol \"domain-keys\") (list )) (list (symbol \"range-invariant-condition\") true)\
+    \ (list (symbol \"range-accessing-after-simple\") (list )) (list (symbol \"domain\") (list (list (symbol \"get_column\"\
+    ) \"d\" false \"ID\" false))) (list (symbol \"lookup-keys\") (list (list (symbol \"get_column\") \"d\" false \"ID\" false)))\
+    \ (list (symbol \"preserve_empty_domain\") true) (list (symbol \"null_semantics\") (symbol \"aggregate\")) (list (symbol\
+    \ \"partition_by\") (list (list (symbol \"get_column\") \"u\" false \"ID\" false))) (list (symbol \"result_max_rows_per_partition\"\
+    ) 1) (list (symbol \"btw2025_accessing\") (list \"d\")) (list (symbol \"btw2025_input_accessing_after_simple\") (list\
+    \ )) (list (symbol \"btw2025_accessing_after_simple\") (list )) (list (symbol \"btw2025_simple_d_eliminated\") true) (list\
+    \ (symbol \"btw2025_domain\") (list (list (symbol \"get_column\") \"d\" false \"ID\" false))) (list (symbol \"btw2025_cclasses\"\
+    ) (list (list (list (symbol \"get_column\") \"u\" false \"ID\" false) (list (symbol \"get_column\") \"d\" false \"ID\"\
+    \ false)))) (list (symbol \"btw2025_repr\") (list (list (list (symbol \"get_column\") \"d\" false \"ID\" false) (list\
+    \ (symbol \"get_column\") \"u\" false \"ID\" false)))) (list (symbol \"btw2025_handle\") \"djoin:a4c4dc1e3dbb857f\") (list\
+    \ (symbol \"btw2025_parent\") nil) (list (symbol \"btw2025_ancestors\") (list )) (list (symbol \"btw2025_info\") (list\
+    \ (symbol \"btw2025-unnesting-info\") \"djoin:a4c4dc1e3dbb857f\" nil (list ) (list (list (symbol \"get_column\") \"d\"\
+    \ false \"ID\" false)) (list (list (symbol \"get_column\") \"d\" false \"ID\" false)) (list \"d\") (list ) (list (list\
+    \ (list (symbol \"get_column\") \"u\" false \"ID\" false) (list (symbol \"get_column\") \"d\" false \"ID\" false))) (list\
+    \ (list (list (symbol \"get_column\") \"d\" false \"ID\" false) (list (symbol \"get_column\") \"u\" false \"ID\" false)))))\
+    \ (list (symbol \"btw2025_lookup_keys\") (list (list (symbol \"get_column\") \"d\" false \"ID\" false)))))) (list (list\
+    \ (symbol \"join_relation_units\") (list )) (list (symbol \"result-types\") (list \"ID\" (list nil \"INT\" nil) \"running_total\"\
+    \ (list nil \"INT\" nil) \"matched_id\" (list nil \"INT\" nil))) (list (symbol \"group-value-collations\") (list ))))\
+    \ (list (list (symbol \"group-stage\") \"scalar-agg:c9e9233d7eae8b66\" (list (symbol \"query-block\") \"memcp-tests\"\
+    \ (list (list \"s\" \"memcp-tests\" \"dtef_items\" false nil (list \"columns\" (list (list \"Field\" \"ID\" \"Type\" \"\
+    INT\" \"Collation\" \"utf8mb4\" \"RawType\" \"INT\" \"Dimensions\" (list ) \"Null\" false \"Key\" \"PRI\" \"Default\"\
+    \ nil \"DefaultExpression\" \"\" \"DefaultDeferred\" false \"DefaultName\" \"\" \"Extra\" \"\" \"GenerationStart\" nil\
+    \ \"Computed\" false \"Privileges\" \"select,insert,update,references\" \"Comment\" \"\" \"Properties\" (list ) \"EnumValues\"\
+    \ (list )) (list \"Field\" \"team_id\" \"Type\" \"INT\" \"Collation\" \"utf8mb4\" \"RawType\" \"INT\" \"Dimensions\" (list\
+    \ ) \"Null\" true \"Key\" \"\" \"Default\" nil \"DefaultExpression\" \"\" \"DefaultDeferred\" false \"DefaultName\" \"\
+    \" \"Extra\" \"\" \"GenerationStart\" nil \"Computed\" false \"Privileges\" \"select,insert,update,references\" \"Comment\"\
+    \ \"\" \"Properties\" (list ) \"EnumValues\" (list )) (list \"Field\" \"val\" \"Type\" \"INT\" \"Collation\" \"utf8mb4\"\
+    \ \"RawType\" \"INT\" \"Dimensions\" (list ) \"Null\" true \"Key\" \"\" \"Default\" nil \"DefaultExpression\" \"\" \"\
+    DefaultDeferred\" false \"DefaultName\" \"\" \"Extra\" \"\" \"GenerationStart\" nil \"Computed\" false \"Privileges\"\
+    \ \"select,insert,update,references\" \"Comment\" \"\" \"Properties\" (list ) \"EnumValues\" (list ))) \"constraints\"\
+    \ (list \"Unique\" (list (list \"Id\" \"PRIMARY\" \"Cols\" (list \"ID\") \"constraint_name\" \"\" \"nulls_not_distinct\"\
+    \ false)) \"ForeignKeys\" (list )) \"storage_address\" (list \"native-table-v1\" \"80df221a-e791-4d4a-b2d5-b28103543937\"\
+    \ \"abdad760-2ce5-4072-996a-6f9ba3f8565e\" \"dtef_items\") \"references\" (list )))) (list ) (list (symbol \"<=\") (list\
+    \ (symbol \"get_column\") \"s\" false \"ID\" false) (list (symbol \"get_column\") \"d\" false \"ID\" false)) (list ) nil\
+    \ (list ) nil nil (list ) (list ) (list (list (symbol \"join_relation_units\") (list )))) (list (list (symbol \"get_column\"\
+    ) \"d\" false \"ID\" false)) (list (list (symbol \"get_column\") \"d\" false \"ID\" false)) (list (list (list (symbol\
+    \ \"get_column\") \"s\" false \"val\" false) (symbol \"sql_sum_reduce\") nil) (list 1 (symbol \"+\") 0)) true (list )\
+    \ (list ) nil nil (list (list (symbol \"condition\") true) (list (symbol \"range-domains\") (list (list (symbol \"range-domain\"\
+    ) (list (symbol \"get_column\") \"s\" false \"ID\" false) (symbol \"range-unbounded-from\") -1 (list (symbol \"get_column\"\
+    ) \"d\" false \"ID\" false) 1))) (list (symbol \"range-point-keys\") (list )) (list (symbol \"range-point-domain\") (list\
+    \ )) (list (symbol \"range-lookup-keys\") (list )) (list (symbol \"domain-keys\") (list (list (symbol \"range-domain\"\
+    ) (list (symbol \"get_column\") \"s\" false \"ID\" false) (symbol \"range-unbounded-from\") -1 (list (symbol \"get_column\"\
+    ) \"d\" false \"ID\" false) 1))) (list (symbol \"range-invariant-condition\") true) (list (symbol \"range-accessing-after-simple\"\
+    ) (list )) (list (symbol \"domain\") (list (list (symbol \"get_column\") \"d\" false \"ID\" false))) (list (symbol \"\
+    lookup-keys\") (list (list (symbol \"get_column\") \"d\" false \"ID\" false))) (list (symbol \"preserve_empty_domain\"\
+    ) true) (list (symbol \"null_semantics\") (symbol \"aggregate\")) (list (symbol \"partition_by\") (list (list (symbol\
+    \ \"get_column\") \"d\" false \"ID\" false))) (list (symbol \"caller_bound_aggregate_domain\") true) (list (symbol \"\
+    result_max_rows_per_partition\") 1) (list (symbol \"btw2025_accessing\") (list \"d\")) (list (symbol \"btw2025_input_accessing_after_simple\"\
+    ) (list \"d\")) (list (symbol \"btw2025_accessing_after_simple\") (list \"d\")) (list (symbol \"btw2025_simple_d_eliminated\"\
+    ) false) (list (symbol \"btw2025_domain\") (list (list (symbol \"get_column\") \"d\" false \"ID\" false))) (list (symbol\
+    \ \"btw2025_cclasses\") (list (list (list (symbol \"get_column\") \"d\" false \"ID\" false) (list (symbol \"get_column\"\
+    ) \"d\" false \"ID\" false)))) (list (symbol \"btw2025_repr\") (list (list (list (symbol \"get_column\") \"d\" false \"\
+    ID\" false) (list (symbol \"get_column\") \"d\" false \"ID\" false)))) (list (symbol \"btw2025_handle\") \"djoin:468231252076e072\"\
+    ) (list (symbol \"btw2025_parent\") nil) (list (symbol \"btw2025_ancestors\") (list )) (list (symbol \"btw2025_info\"\
+    ) (list (symbol \"btw2025-unnesting-info\") \"djoin:468231252076e072\" nil (list ) (list (list (symbol \"get_column\"\
+    ) \"d\" false \"ID\" false)) (list (list (symbol \"get_column\") \"d\" false \"ID\" false)) (list \"d\") (list \"d\")\
+    \ (list (list (list (symbol \"get_column\") \"d\" false \"ID\" false) (list (symbol \"get_column\") \"d\" false \"ID\"\
+    \ false))) (list (list (list (symbol \"get_column\") \"d\" false \"ID\" false) (list (symbol \"get_column\") \"d\" false\
+    \ \"ID\" false))))) (list (symbol \"btw2025_lookup_keys\") (list (list (symbol \"get_column\") \"d\" false \"ID\" false)))))\
+    \ (list (symbol \"group-stage\") \"scalar-agg:d29a34cd6c3aa380\" (list \"u\" \"memcp-tests\" \"dtef_users\" false nil\
+    \ (list \"columns\" (list (list \"Field\" \"ID\" \"Type\" \"INT\" \"Collation\" \"utf8mb4\" \"RawType\" \"INT\" \"Dimensions\"\
+    \ (list ) \"Null\" false \"Key\" \"PRI\" \"Default\" nil \"DefaultExpression\" \"\" \"DefaultDeferred\" false \"DefaultName\"\
+    \ \"\" \"Extra\" \"\" \"GenerationStart\" nil \"Computed\" false \"Privileges\" \"select,insert,update,references\" \"\
+    Comment\" \"\" \"Properties\" (list ) \"EnumValues\" (list )) (list \"Field\" \"name\" \"Type\" \"TEXT\" \"Collation\"\
+    \ \"utf8mb4\" \"RawType\" \"TEXT\" \"Dimensions\" (list ) \"Null\" true \"Key\" \"\" \"Default\" nil \"DefaultExpression\"\
+    \ \"\" \"DefaultDeferred\" false \"DefaultName\" \"\" \"Extra\" \"\" \"GenerationStart\" nil \"Computed\" false \"Privileges\"\
+    \ \"select,insert,update,references\" \"Comment\" \"\" \"Properties\" (list ) \"EnumValues\" (list ))) \"constraints\"\
+    \ (list \"Unique\" (list (list \"Id\" \"PRIMARY\" \"Cols\" (list \"ID\") \"constraint_name\" \"\" \"nulls_not_distinct\"\
+    \ false)) \"ForeignKeys\" (list )) \"storage_address\" (list \"native-table-v1\" \"80df221a-e791-4d4a-b2d5-b28103543937\"\
+    \ \"73496133-0dcf-4d97-91fc-6e73b5d7d2c5\" \"dtef_users\") \"references\" (list ))) (list (list (symbol \"get_column\"\
+    ) \"d\" false \"ID\" false)) (list (list (symbol \"get_column\") \"u\" false \"ID\" false)) (list (list (list (symbol\
+    \ \"get_column\") \"u\" false \"ID\" false) (symbol \"max\") nil) (list 1 (symbol \"+\") 0)) true (list ) (list ) nil\
+    \ nil (list (list (symbol \"condition\") true) (list (symbol \"range-domains\") (list )) (list (symbol \"range-point-keys\"\
+    ) (list (list (symbol \"get_column\") \"u\" false \"ID\" false))) (list (symbol \"range-point-domain\") (list (list (symbol\
+    \ \"get_column\") \"d\" false \"ID\" false))) (list (symbol \"range-lookup-keys\") (list (list (symbol \"get_column\"\
+    ) \"d\" false \"ID\" false))) (list (symbol \"domain-keys\") (list )) (list (symbol \"range-invariant-condition\") true)\
+    \ (list (symbol \"range-accessing-after-simple\") (list )) (list (symbol \"domain\") (list (list (symbol \"get_column\"\
+    ) \"d\" false \"ID\" false))) (list (symbol \"lookup-keys\") (list (list (symbol \"get_column\") \"d\" false \"ID\" false)))\
+    \ (list (symbol \"preserve_empty_domain\") true) (list (symbol \"null_semantics\") (symbol \"aggregate\")) (list (symbol\
+    \ \"partition_by\") (list (list (symbol \"get_column\") \"u\" false \"ID\" false))) (list (symbol \"result_max_rows_per_partition\"\
+    ) 1) (list (symbol \"btw2025_accessing\") (list \"d\")) (list (symbol \"btw2025_input_accessing_after_simple\") (list\
+    \ )) (list (symbol \"btw2025_accessing_after_simple\") (list )) (list (symbol \"btw2025_simple_d_eliminated\") true) (list\
+    \ (symbol \"btw2025_domain\") (list (list (symbol \"get_column\") \"d\" false \"ID\" false))) (list (symbol \"btw2025_cclasses\"\
+    ) (list (list (list (symbol \"get_column\") \"u\" false \"ID\" false) (list (symbol \"get_column\") \"d\" false \"ID\"\
+    \ false)))) (list (symbol \"btw2025_repr\") (list (list (list (symbol \"get_column\") \"d\" false \"ID\" false) (list\
+    \ (symbol \"get_column\") \"u\" false \"ID\" false)))) (list (symbol \"btw2025_handle\") \"djoin:a4c4dc1e3dbb857f\") (list\
+    \ (symbol \"btw2025_parent\") nil) (list (symbol \"btw2025_ancestors\") (list )) (list (symbol \"btw2025_info\") (list\
+    \ (symbol \"btw2025-unnesting-info\") \"djoin:a4c4dc1e3dbb857f\" nil (list ) (list (list (symbol \"get_column\") \"d\"\
+    \ false \"ID\" false)) (list (list (symbol \"get_column\") \"d\" false \"ID\" false)) (list \"d\") (list ) (list (list\
+    \ (list (symbol \"get_column\") \"u\" false \"ID\" false) (list (symbol \"get_column\") \"d\" false \"ID\" false))) (list\
+    \ (list (list (symbol \"get_column\") \"d\" false \"ID\" false) (list (symbol \"get_column\") \"u\" false \"ID\" false)))))\
+    \ (list (symbol \"btw2025_lookup_keys\") (list (list (symbol \"get_column\") \"d\" false \"ID\" false)))))) (list (symbol\
+    \ \"uctx\") nil (list (list (symbol \"compile-budget-ms\") 1000) (list (symbol \"operator-model\") (symbol \"combined\"\
+    )))) (symbol \"rows\")))\n (define block (nth ir 2))\n (define stages (qb_stages block))\n (define stage (car stages))\n\
+    \ (define source (nth (qb_sources block) 1))\n (define other (filter (qb_sources block) (lambda (candidate) (not (expression_equal?\
+    \ (source_alias candidate) (source_alias source))))))\n (define ref (list 'get_column (source_alias source) false (group_stage_aggregate_column\
+    \ stage (car (gs_aggregates stage))) false))\n (define changed (lambda (fields where group having order hidden sources\
+    \ facts staged)\n  (make_query_block (qb_schema block) sources fields where group having order (qb_limit block) (qb_offset\
+    \ block) hidden staged facts)))\n (define check (lambda (candidate) (begin\n  (define actual_source (source_for_alias\
+    \ (qb_sources candidate) nil (source_alias source) false))\n  (if (nil? actual_source) false\n   (begin\n    (define actual_others\
+    \ (filter (qb_sources candidate) (lambda (entry)\n     (not (expression_equal? (source_alias entry) (source_alias actual_source))))))\n\
+    \    (expression_equal? (scalar_aggregate_projection_overlap_safe? stages candidate actual_source stage actual_others)\
+    \ true))))))\n (define clone (lambda (fields where group having order hidden facts staged)\n  (changed fields where group\
+    \ having order hidden (qb_sources block) facts staged)))\n (define good (check block))\n (define bad_where (clone (qb_fields\
+    \ block) (list '> ref 0) '() nil (qb_order block) '() (qb_facts block) stages))\n (define bad_where_marker (clone (qb_fields\
+    \ block) (list '> (list 'scalar_aggregate_probe stage (group_stage_aggregate_column stage (car (gs_aggregates stage))))\
+    \ 0) '() nil (qb_order block) '() (qb_facts block) stages))\n (define bad_having (clone (qb_fields block) true '() (list\
+    \ '> ref 0) (qb_order block) '() (qb_facts block) stages))\n (define bad_order (clone (qb_fields block) true '() nil (list\
+    \ (list ref true)) '() (qb_facts block) stages))\n (define bad_hidden (clone (qb_fields block) true '() nil (qb_order\
+    \ block) (list \"hidden\" ref) (qb_facts block) stages))\n (define bad_group (clone (qb_fields block) true (list ref)\
+    \ nil (qb_order block) '() (qb_facts block) stages))\n (define bad_dml (clone (qb_fields block) true '() nil (qb_order\
+    \ block) '() (qassoc_set (qb_facts block) 'dml true) stages))\n (define bad_window (clone (merge (list (qb_fields block)\
+    \ (list \"rownum\" (list 'window_func \"row_number\" (list) (list))))) true '() nil (qb_order block) '() (qb_facts block)\
+    \ stages))\n (define extra_source (list (source_alias source) (source_schema source) (source_relation source) (source_outer?\
+    \ source)\n  (list 'and (source_join_expr source) (list '> ref 0)) (source_declarations source)))\n (define bad_join (changed\
+    \ (qb_fields block) true '() nil (qb_order block) '()\n  (map (qb_sources block) (lambda (candidate) (if (expression_equal?\
+    \ (source_alias candidate) (source_alias source)) extra_source candidate))) (qb_facts block) stages))\n (define dependency\
+    \ (make_group_stage \"projection-dependent\" (gs_input (cadr stages)) (list ref) (gs_keys (cadr stages)) (gs_aggregates\
+    \ (cadr stages)) nil '() '() nil nil\n  (qassoc_set (qassoc_set (qassoc_set (gs_facts (cadr stages)) 'lookup-keys (list\
+    \ ref)) 'btw2025_lookup_keys (list ref)) 'btw2025_domain (list ref))))\n (define dependency_source (list \"dependent\"\
+    \ (qb_schema block) (make_stage_output_relation (gs_id dependency)) true true nil))\n (define dependent_stages (append\
+    \ stages dependency))\n (define dependent_block (changed (qb_fields block) true '() nil (qb_order block) '() (append (qb_sources\
+    \ block) dependency_source) (qb_facts block) dependent_stages))\n (define dependent_others (append other dependency_source))\n\
+    \ (define missing (group_stage_with_facts stage (qassoc_set (gs_facts stage) 'lookup-keys '())))\n (define input (gs_input\
+    \ stage))\n (define rebuild_stage (lambda (input) (make_group_stage (gs_id stage) input (gs_domain stage) (gs_keys stage)\
+    \ (gs_aggregates stage) (gs_having stage) (gs_output stage) (gs_order stage) (gs_limit stage) (gs_offset stage) (gs_facts\
+    \ stage))))\n (define nested (rebuild_stage (make_query_block (qb_schema input) (qb_sources input) '() (qb_where input)\
+    \ '() nil '() nil nil '() (list (cadr stages)) (qb_facts input))))\n (define limited (rebuild_stage (make_query_block\
+    \ (qb_schema input) (qb_sources input) '() (qb_where input) '() nil '() 1 nil '() '() (qb_facts input))))\n (define first_probe\
+    \ (rebuild_stage (make_query_block (qb_schema input) (qb_sources input) '() (list 'scalar_aggregate_probe (cadr stages)\
+    \ \"unknown\") '() nil '() nil nil '() '() (qb_facts input))))\n (list good\n  (not (check bad_where)) (not (check bad_where_marker))\
+    \ (not (check bad_having)) (not (check bad_order)) (not (check bad_hidden))\n  (not (check bad_group)) (not (check bad_dml))\
+    \ (not (check bad_window)) (not (check bad_join))\n  (not (expression_equal? (scalar_aggregate_projection_overlap_safe?\
+    \ dependent_stages dependent_block source stage dependent_others) true))\n  (not (expression_equal? (scalar_aggregate_projection_overlap_safe?\
+    \ stages block source missing other) true))\n  (not (expression_equal? (scalar_aggregate_projection_overlap_safe? stages\
+    \ block source nested other) true))\n  (not (expression_equal? (scalar_aggregate_projection_overlap_safe? stages block\
+    \ source limited other) true))\n  (not (expression_equal? (scalar_aggregate_projection_overlap_safe? stages block source\
+    \ first_probe other) true))))"
+  max_time: 5
+  critical: true
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+cleanup:
+- sql: DROP TABLE IF EXISTS bspa_rows
+- sql: DROP TABLE IF EXISTS bspa_users

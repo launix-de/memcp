@@ -423,7 +423,7 @@ func TestPruneScanResidualKeepsSecondRangeColumn(t *testing.T) {
 		scm.NewSlice([]scm.Scmer{scm.NewSymbol("a"), scm.NewSymbol("b")}),
 		scm.NewSlice([]scm.Scmer{
 			scm.NewSymbol("and"),
-			scm.NewSlice([]scm.Scmer{scm.NewSymbol("<="), scm.NewSymbol("a"), scm.NewInt(2)}),
+			scm.NewSlice([]scm.Scmer{scm.NewSymbol(">="), scm.NewSymbol("a"), scm.NewInt(2)}),
 			scm.NewSlice([]scm.Scmer{scm.NewSymbol("<="), scm.NewSymbol("b"), scm.NewInt(1)}),
 		}),
 	})
@@ -563,7 +563,8 @@ func TestComputedScanAccessReusesCanonicalBinaryIndexOrder(t *testing.T) {
 	}
 	table := &table{Name: "documents", Columns: []*column{{Name: "doc", Collation: "utf8mb4_general_ci"}}}
 	index := &StorageIndex{Cols: []string{computedColumn}, ColOrderMeta: []string{"bin:asc"}}
-	if !indexOrderMatchesScanAccess(table, index, 0, access) {
+	access.columnInput = nativeTableInput{table: table, names: &tableColumnNamesSnapshot{declarations: table.Columns}}
+	if !indexOrderMatchesScanAccess(index, 0, access) {
 		t.Fatal("computed access did not reuse its canonical binary index order")
 	}
 }

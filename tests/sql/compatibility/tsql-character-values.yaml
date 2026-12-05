@@ -1,0 +1,672 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+metadata:
+  syntax: tsql
+  requires_tds: true
+  description: Declared CHAR read values, native compact storage persistence and explicit
+    typed LIKE suffix semantics
+setup:
+- sql: DROP FUNCTION IF EXISTS dbo.char_like_echo
+- sql: DROP TABLE IF EXISTS char_exact_public_probe
+- sql: CREATE TABLE char_exact_public_probe(id INT,c CHAR(4) NULL,n NCHAR(4) NULL,v
+    VARCHAR(4) NULL)
+- sql: INSERT INTO char_exact_public_probe VALUES(1,'A',N'A','A'),(2,NULL,NULL,NULL),(3,'ABCD',N'ABCD','ABCD'),(4,'Z
+    ',N'Z ','Z '),(5,'',N'','')
+- sql: CREATE VIEW char_read_value_view AS SELECT id,c,n,v FROM char_exact_public_probe
+- sql: CREATE TABLE char_read_key(code CHAR(4) NOT NULL PRIMARY KEY,amount INT)
+- sql: INSERT INTO char_read_key VALUES('A',1),('AB',2),('B',3)
+- sql: CREATE TABLE char_read_control(id INT PRIMARY KEY,k CHAR(2) COLLATE Latin1_General_100_BIN2)
+- sql: INSERT INTO char_read_control VALUES(1,'A'),(2,'A'+NCHAR(1)),(3,'A!')
+- sql: CREATE TABLE char_read_default(id INT PRIMARY KEY,c CHAR(4) NULL DEFAULT(0),v
+    VARCHAR(4) NULL)
+- sql: INSERT INTO char_read_default(id) VALUES(1)
+- sql: INSERT INTO char_read_default VALUES(2,NULL,NULL),(3,'Q ','Q ')
+- sql: CREATE TABLE char_read_encoding(id INT PRIMARY KEY,a CHAR(4) COLLATE Latin1_General_100_BIN2,u
+    CHAR(4) COLLATE Latin1_General_100_CI_AS_SC_UTF8)
+- sql: INSERT INTO char_read_encoding VALUES(1,N'Ä',N'Ä'),(2,NULL,NULL)
+- sql: DROP TABLE IF EXISTS char_exact_public_probe
+- sql: CREATE TABLE char_exact_public_probe(id INT,c CHAR(4) NULL,n NCHAR(4) NULL,v
+    VARCHAR(4) NULL)
+- sql: INSERT INTO char_exact_public_probe VALUES(1,'A',N'A','A'),(2,NULL,NULL,NULL),(3,'ABCD',N'ABCD','ABCD'),(4,'Z
+    ',N'Z ','Z '),(5,'',N'','')
+- sql: CREATE FUNCTION dbo.char_like_echo(@value CHAR(4)) RETURNS CHAR(4) AS BEGIN
+    RETURN @value; END
+test_cases:
+- name: Bare paired quoted and factory column compilers preserve resolved triples
+    and execute once
+  scm: "(begin\n (define state (newsession))\n (state \"metadata\" 0) (state \"values\"\
+    \ 0)\n (define base (sql_info \"A\" (list \"CHAR\" (list 4)) (list \"bin\" 2)))\n\
+    \ (define metadata (lambda (info declaration) (begin\n  (state \"metadata\" (+\
+    \ (state \"metadata\") 1)) info)))\n (define reader (lambda (infos) (begin\n \
+    \ (state \"values\" (+ (state \"values\") 1)) (tsql_column_value_compiler infos))))\n\
+    \ (define bare (sql_resolve_column_info '() metadata base))\n (define descriptor\
+    \ (sql_column_value_compiler metadata reader))\n (define direct (sql_resolve_column_info\
+    \ '() descriptor base))\n (define quoted (sql_resolve_column_info '() (list 'quote\
+    \ descriptor) base))\n (define factory (sql_resolve_column_info '()\n  (list 'sql_column_value_compiler\
+    \ (list 'quote metadata) (list 'quote reader)) base))\n (list (sql_info_formula\
+    \ bare)\n  (eval (sql_info_formula direct)) (eval (sql_info_formula quoted)) (eval\
+    \ (sql_info_formula factory))\n  (sql_info_datatype direct) (sql_info_collation\
+    \ direct)\n  (state \"metadata\") (state \"values\")))"
+  expect:
+    result:
+    - A
+    - 'A   '
+    - 'A   '
+    - 'A   '
+    - - CHAR
+      - - 4
+    - - bin
+      - 2
+    - 4
+    - 3
+- name: A metadata formula violation is rejected before the value compiler runs
+  scm: "(begin\n (define state (newsession)) (state \"values\" 0)\n (define base (sql_info\
+    \ \"A\" (list \"CHAR\" (list 4)) (list \"bin\" 2)))\n (define bad (lambda (info\
+    \ declaration) (sql_info \"B\" (sql_info_datatype info) (sql_info_collation info))))\n\
+    \ (define value (lambda (infos) (begin (state \"values\" (+ (state \"values\"\
+    ) 1)) (car infos))))\n (define rejected (try (lambda () (begin\n  (sql_resolve_column_info\
+    \ '() (sql_column_value_compiler bad value) base) false)) (lambda (_error) true)))\n\
+    \ (list rejected (state \"values\")))"
+  expect:
+    result:
+    - true
+    - 0
+- name: Value compilers cannot rewrite declared type or collation
+  scm: "(begin\n (define base (sql_info \"A\" (list \"CHAR\" (list 4)) (list \"bin\"\
+    \ 2)))\n (define metadata (lambda (info declaration) info))\n (define wrong_type\
+    \ (lambda (infos) (sql_info \"A\" \"VARCHAR\" (list \"bin\" 2))))\n (define wrong_collation\
+    \ (lambda (infos) (sql_info \"A\" (list \"CHAR\" (list 4)) (list \"utf8mb4_general_ci\"\
+    \ 2))))\n (map (list wrong_type wrong_collation) (lambda (reader)\n  (try (lambda\
+    \ () (begin (sql_resolve_column_info '()\n   (sql_column_value_compiler metadata\
+    \ reader) base) false)) (lambda (_error) true)))))"
+  expect:
+    result:
+    - true
+    - true
+- name: Only exact CHAR declared reads change while NCHAR VARCHAR and NULL preserve
+    contracts
+  scm: "(begin\n (define source (list \"CHAR\" (list 4)))\n (define nilinfo (sql_info\
+    \ nil source (list \"bin\" 2)))\n (define nchar (sql_info \"A   \" (list \"NCHAR\"\
+    \ (list 4)) (list \"bin\" 2)))\n (define varchar (sql_info \"A \" (list \"VARCHAR\"\
+    \ (list 4)) (list \"bin\" 2)))\n (list (nil? (eval (sql_info_formula (tsql_column_value_compiler\
+    \ (list nilinfo)))))\n  (expression_equal? nchar (tsql_column_value_compiler (list\
+    \ nchar)))\n  (expression_equal? varchar (tsql_column_value_compiler (list varchar)))\n\
+    \  (try (lambda () (begin\n   (tsql_column_value_compiler (list (sql_info \"A\"\
+    \ (list \"CHAR\" (list 0)) nil))) false)) (lambda (_error) true))\n  (try (lambda\
+    \ () (begin (tsql_read_fixed_char \"ABCDE\" 4 \"windows-1252\") false)) (lambda\
+    \ (_error) true))))"
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+    - true
+- name: Equality keeps its former bare column predicate while user casts and computed
+    reads stay expressions
+  scm: "(begin\n (define ref (list 'get_column \"t\" false \"c\" false))\n (define\
+    \ type (list \"CHAR\" (list 4))) (define collation (list \"bin\" 2))\n (define\
+    \ original (sql_info ref type collation))\n (define read (tsql_column_value_compiler\
+    \ (list original)))\n (define right (sql_info \"A\" \"VARCHAR\" (list \"bin\"\
+    \ 4)))\n (define before ((tsql_comparison_compiler \"eq\") (list original right)))\n\
+    \ (define after ((tsql_comparison_compiler \"eq\") (list read right)))\n (define\
+    \ cast (sql_info (list tsql_cast_fixed_text ref 1 false \"windows-1252\") (list\
+    \ \"CHAR\" (list 1)) collation))\n (define computed (sql_info (list tsql_read_fixed_char\
+    \ (list 'concat ref \"!\") 4 \"windows-1252\") type collation))\n (list (expression_equal?\
+    \ (sql_info_formula before) (sql_info_formula after))\n  (expression_equal? cast\
+    \ (tsql_equality_column_info cast))\n  (expression_equal? computed (tsql_equality_column_info\
+    \ computed))))"
+  expect:
+    result:
+    - true
+    - true
+    - true
+- name: Only a proven terminal unescaped percent makes suffix mode redundant
+  scm: "(begin\n (define input (sql_info \"A   \" (list \"CHAR\" (list 4)) (list \"\
+    bin\" 2)))\n (define patterns (list \"A%\" \"A\\\\%\" \"A\\\\\\\\%\" \"A% \" \"\
+    A_%_\" \"%\"))\n (define ascii (map patterns (lambda (pattern)\n  (count (sql_info_formula\
+    \ (tsql_compile_like (list input (sql_info pattern \"VARCHAR\" (list \"bin\" 4)))))))))\n\
+    \ (define national (count (sql_info_formula (tsql_compile_like\n  (list input\
+    \ (sql_info \"A\" \"NVARCHAR\" (list \"bin\" 4)))))))\n (list ascii national))"
+  expect:
+    result:
+    - - 4
+      - 6
+      - 4
+      - 6
+      - 6
+      - 4
+    - 4
+- name: Complete CHAR and NCHAR reads include declared padding while VARCHAR retains
+    original lengths
+  sql: SELECT id,c,n,v FROM char_exact_public_probe ORDER BY id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      c: 'A   '
+      n: 'A   '
+      v: A
+    - id: 2
+      c: null
+      n: null
+      v: null
+    - id: 3
+      c: ABCD
+      n: ABCD
+      v: ABCD
+    - id: 4
+      c: 'Z   '
+      n: 'Z   '
+      v: 'Z '
+    - id: 5
+      c: '    '
+      n: '    '
+      v: ''
+- name: Padding is part of expression values before concatenation LEN and DATALENGTH
+  sql: SELECT id,c+'!' AS marked,LEN(c) AS meaningful,DATALENGTH(c) AS bytes,DATALENGTH(n)
+    AS national_bytes,DATALENGTH(v) AS varying_bytes FROM char_exact_public_probe
+    ORDER BY id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      marked: A   !
+      meaningful: 1
+      bytes: 4
+      national_bytes: 8
+      varying_bytes: 1
+    - id: 2
+      marked: null
+      meaningful: null
+      bytes: null
+      national_bytes: null
+      varying_bytes: null
+    - id: 3
+      marked: ABCD!
+      meaningful: 4
+      bytes: 4
+      national_bytes: 8
+      varying_bytes: 4
+    - id: 4
+      marked: Z   !
+      meaningful: 1
+      bytes: 4
+      national_bytes: 8
+      varying_bytes: 2
+    - id: 5
+      marked: '    !'
+      meaningful: 0
+      bytes: 4
+      national_bytes: 8
+      varying_bytes: 0
+- name: View and derived exports retain complete declared CHAR values
+  sql: SELECT id,c,n,v FROM (SELECT id,c,n,v FROM char_read_value_view) q ORDER BY
+    id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      c: 'A   '
+      n: 'A   '
+      v: A
+    - id: 2
+      c: null
+      n: null
+      v: null
+    - id: 3
+      c: ABCD
+      n: ABCD
+      v: ABCD
+    - id: 4
+      c: 'Z   '
+      n: 'Z   '
+      v: 'Z '
+    - id: 5
+      c: '    '
+      n: '    '
+      v: ''
+- name: Unqualified and qualified wildcard expansion retain the same column read compiler
+  steps:
+  - sql: SELECT * FROM char_exact_public_probe ORDER BY id
+    expect:
+      rows: 5
+      data:
+      - id: 1
+        c: 'A   '
+        n: 'A   '
+        v: A
+      - id: 2
+        c: null
+        n: null
+        v: null
+      - id: 3
+        c: ABCD
+        n: ABCD
+        v: ABCD
+      - id: 4
+        c: 'Z   '
+        n: 'Z   '
+        v: 'Z '
+      - id: 5
+        c: '    '
+        n: '    '
+        v: ''
+  - sql: SELECT p.* FROM char_exact_public_probe p ORDER BY id
+    expect:
+      rows: 5
+      data:
+      - id: 1
+        c: 'A   '
+        n: 'A   '
+        v: A
+      - id: 2
+        c: null
+        n: null
+        v: null
+      - id: 3
+        c: ABCD
+        n: ABCD
+        v: ABCD
+      - id: 4
+        c: 'Z   '
+        n: 'Z   '
+        v: 'Z '
+      - id: 5
+        c: '    '
+        n: '    '
+        v: ''
+- name: LEFT JOIN preserves padded matched values and NULL values
+  sql: SELECT p.id,p.c,q.c AS other FROM char_exact_public_probe p LEFT JOIN char_exact_public_probe
+    q ON p.id=q.id WHERE p.id=1 OR p.id=2 OR p.id=4 ORDER BY p.id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      c: 'A   '
+      other: 'A   '
+    - id: 2
+      c: null
+      other: null
+    - id: 4
+      c: 'Z   '
+      other: 'Z   '
+- name: CHAR equality retains ordinary key row semantics
+  sql: SELECT code,amount FROM char_read_key WHERE code='A'
+  expect:
+    rows: 1
+    data:
+    - code: 'A   '
+      amount: 1
+- name: Native CHAR key mutation keeps its actual equality admission
+  steps:
+  - sql: UPDATE char_read_key SET amount=amount+1 WHERE code='A'
+  - sql: SELECT code,amount FROM char_read_key ORDER BY code
+    expect:
+      rows: 3
+      data:
+      - code: 'A   '
+        amount: 2
+      - code: 'AB  '
+        amount: 2
+      - code: 'B   '
+        amount: 3
+- name: Binary ordering retains declared padding before control characters
+  sql: SELECT id,k FROM char_read_control ORDER BY k
+  expect:
+    rows: 3
+    data:
+    - id: 2
+      k: "A\x01"
+    - id: 1
+      k: 'A '
+    - id: 3
+      k: A!
+- name: Range comparisons never erase the fixed read at a control boundary
+  sql: SELECT id,k FROM char_read_control WHERE k<CAST('A ' AS CHAR(2)) ORDER BY id
+  expect:
+    rows: 1
+    data:
+    - id: 2
+      k: "A\x01"
+- name: A user CAST remains a computed operand instead of a bare key
+  sql: SELECT id,k FROM char_read_control WHERE CAST(k AS CHAR(1))='A' ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      k: 'A '
+    - id: 2
+      k: "A\x01"
+    - id: 3
+      k: A!
+- name: Nullable columns preserve explicit NULL while numeric zero DEFAULT becomes
+    text
+  sql: SELECT id,c,v FROM char_read_default ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      c: '0   '
+      v: null
+    - id: 2
+      c: null
+      v: null
+    - id: 3
+      c: 'Q   '
+      v: 'Q '
+- name: An UPDATE expression reads the padded value before truncation validation
+  steps:
+  - sql: BEGIN TRY UPDATE char_read_default SET c=c+'!' WHERE id=3; SELECT 0 AS error;
+      END TRY BEGIN CATCH SELECT ERROR_NUMBER() AS error; END CATCH
+    expect:
+      rows: 1
+      data:
+      - error: 8152
+  - sql: SELECT id,c,v FROM char_read_default ORDER BY id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        c: '0   '
+        v: null
+      - id: 2
+        c: null
+        v: null
+      - id: 3
+        c: 'Q   '
+        v: 'Q '
+- name: Declared ANSI and UTF8 byte widths use actual column encoding
+  sql: SELECT id,a,u,DATALENGTH(a) AS a_bytes,DATALENGTH(u) AS u_bytes FROM char_read_encoding
+    ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      a: 'Ä   '
+      u: 'Ä  '
+      a_bytes: 4
+      u_bytes: 4
+    - id: 2
+      a: null
+      u: null
+      a_bytes: null
+      u_bytes: null
+- name: The actual TDS frontdoor and empty result keep complete values
+  tds:
+    statements:
+    - sql: SELECT id,c,n,v FROM char_exact_public_probe ORDER BY id
+      expect:
+        rows: 5
+        data:
+        - id: 1
+          c: 'A   '
+          n: 'A   '
+          v: A
+        - id: 2
+          c: null
+          n: null
+          v: null
+        - id: 3
+          c: ABCD
+          n: ABCD
+          v: ABCD
+        - id: 4
+          c: 'Z   '
+          n: 'Z   '
+          v: 'Z '
+        - id: 5
+          c: '    '
+          n: '    '
+          v: ''
+    - sql: SELECT id,c,n,v FROM char_exact_public_probe WHERE 1=0
+      expect:
+        rows: 0
+        columns:
+        - id
+        - c
+        - n
+        - v
+- name: Warm repeated SQL and dynamic SQL retain the same complete matrix
+  steps:
+  - sql: SELECT id,c,n,v FROM char_exact_public_probe ORDER BY id
+    expect:
+      rows: 5
+      data:
+      - id: 1
+        c: 'A   '
+        n: 'A   '
+        v: A
+      - id: 2
+        c: null
+        n: null
+        v: null
+      - id: 3
+        c: ABCD
+        n: ABCD
+        v: ABCD
+      - id: 4
+        c: 'Z   '
+        n: 'Z   '
+        v: 'Z '
+      - id: 5
+        c: '    '
+        n: '    '
+        v: ''
+  - sql: EXEC sys.sp_executesql N'SELECT id,c,n,v FROM char_exact_public_probe ORDER
+      BY id'
+    expect:
+      rows: 5
+      data:
+      - id: 1
+        c: 'A   '
+        n: 'A   '
+        v: A
+      - id: 2
+        c: null
+        n: null
+        v: null
+      - id: 3
+        c: ABCD
+        n: ABCD
+        v: ABCD
+      - id: 4
+        c: 'Z   '
+        n: 'Z   '
+        v: 'Z '
+      - id: 5
+        c: '    '
+        n: '    '
+        v: ''
+- name: Complete CHAR and NCHAR reads include declared padding while VARCHAR retains
+    original lengths before native rebuild
+  sql: SELECT id,c,n,v FROM char_exact_public_probe ORDER BY id
+  expect:
+    rows: 5
+    data: &id001
+    - id: 1
+      c: 'A   '
+      n: 'A   '
+      v: A
+    - id: 2
+      c: null
+      n: null
+      v: null
+    - id: 3
+      c: ABCD
+      n: ABCD
+      v: ABCD
+    - id: 4
+      c: 'Z   '
+      n: 'Z   '
+      v: 'Z '
+    - id: 5
+      c: '    '
+      n: '    '
+      v: ''
+- name: Rebuild native compact CHAR storage
+  scm: (begin (rebuild (table "memcp-tests" false "char_exact_public_probe" false
+    nil) true false) true)
+  expect:
+    result: true
+- name: After rebuild complete fixed CHAR and unchanged NCHAR VARCHAR values
+  sql: SELECT id,c,n,v FROM char_exact_public_probe ORDER BY id
+  expect:
+    rows: 5
+    data: *id001
+- name: Actual shutdown and restart
+  syntax: sql
+  sql: SHUTDOWN
+  restart_timeout: 300
+  expect:
+    rows: 0
+- name: After actual restart all complete declared values remain identical
+  sql: SELECT id,c,n,v FROM char_exact_public_probe ORDER BY id
+  expect:
+    rows: 5
+    data: *id001
+- name: ASCII surplus value blanks and Unicode significant blanks retain their distinct
+    complete results
+  sql: SELECT id, CASE WHEN c LIKE 'A' THEN 1 WHEN c IS NULL THEN NULL ELSE 0 END
+    AS ascii_value, CASE WHEN c LIKE 'A ' THEN 1 WHEN c IS NULL THEN NULL ELSE 0 END
+    AS ascii_pattern_space, CASE WHEN c LIKE N'A' THEN 1 WHEN c IS NULL THEN NULL
+    ELSE 0 END AS unicode_pattern, CASE WHEN n LIKE 'A' THEN 1 WHEN n IS NULL THEN
+    NULL ELSE 0 END AS national_value, CASE WHEN v LIKE 'A' THEN 1 WHEN v IS NULL
+    THEN NULL ELSE 0 END AS variable_value, CASE WHEN c LIKE '' THEN 1 WHEN c IS NULL
+    THEN NULL ELSE 0 END AS blank_value FROM char_exact_public_probe ORDER BY id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      ascii_value: 1
+      ascii_pattern_space: 1
+      unicode_pattern: 0
+      national_value: 0
+      variable_value: 1
+      blank_value: 0
+    - id: 2
+      ascii_value: null
+      ascii_pattern_space: null
+      unicode_pattern: null
+      national_value: null
+      variable_value: null
+      blank_value: null
+    - id: 3
+      ascii_value: 0
+      ascii_pattern_space: 0
+      unicode_pattern: 0
+      national_value: 0
+      variable_value: 0
+      blank_value: 0
+    - id: 4
+      ascii_value: 0
+      ascii_pattern_space: 0
+      unicode_pattern: 0
+      national_value: 0
+      variable_value: 0
+      blank_value: 0
+    - id: 5
+      ascii_value: 0
+      ascii_pattern_space: 0
+      unicode_pattern: 0
+      national_value: 0
+      variable_value: 0
+      blank_value: 1
+- name: A variable expression shorter than literal pattern spaces is not virtually
+    padded
+  sql: SELECT id, CASE WHEN v LIKE 'A ' THEN 1 WHEN v IS NULL THEN NULL ELSE 0 END
+    AS pattern_space, CASE WHEN c LIKE 'A____' THEN 1 WHEN c IS NULL THEN NULL ELSE
+    0 END AS required_characters, CASE WHEN c LIKE 'A_' THEN 1 WHEN c IS NULL THEN
+    NULL ELSE 0 END AS actual_characters FROM char_exact_public_probe ORDER BY id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      pattern_space: 0
+      required_characters: 0
+      actual_characters: 1
+    - id: 2
+      pattern_space: null
+      required_characters: null
+      actual_characters: null
+    - id: 3
+      pattern_space: 0
+      required_characters: 0
+      actual_characters: 0
+    - id: 4
+      pattern_space: 0
+      required_characters: 0
+      actual_characters: 0
+    - id: 5
+      pattern_space: 0
+      required_characters: 0
+      actual_characters: 0
+- name: Same stored pattern alternates national and nonnational input without semantic
+    cache collision
+  steps:
+  - sql: SELECT id FROM char_exact_public_probe WHERE c LIKE 'A' ORDER BY id
+    expect:
+      rows: 1
+      data:
+      - id: 1
+  - sql: SELECT id FROM char_exact_public_probe WHERE c LIKE N'A' ORDER BY id
+    expect:
+      rows: 0
+      data: []
+  - sql: SELECT id FROM char_exact_public_probe WHERE c LIKE 'A' ORDER BY id
+    expect:
+      rows: 1
+      data:
+      - id: 1
+  - sql: SELECT id FROM char_exact_public_probe WHERE c LIKE N'A' ORDER BY id
+    expect:
+      rows: 0
+      data: []
+- name: Scalar function CHAR exports use the same typed pattern policy
+  sql: SELECT id, dbo.char_like_echo(c) AS value, CASE WHEN dbo.char_like_echo(c)
+    LIKE 'A' THEN 1 WHEN c IS NULL THEN NULL ELSE 0 END AS ascii_match, CASE WHEN
+    dbo.char_like_echo(c) LIKE N'A' THEN 1 WHEN c IS NULL THEN NULL ELSE 0 END AS
+    unicode_match FROM char_exact_public_probe ORDER BY id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      value: 'A   '
+      ascii_match: 1
+      unicode_match: 0
+    - id: 2
+      value: null
+      ascii_match: null
+      unicode_match: null
+    - id: 3
+      value: ABCD
+      ascii_match: 0
+      unicode_match: 0
+    - id: 4
+      value: 'Z   '
+      ascii_match: 0
+      unicode_match: 0
+    - id: 5
+      value: '    '
+      ascii_match: 0
+      unicode_match: 0
+- name: Wildcard suffix and control-space boundaries preserve actual character consumption
+  sql: SELECT CASE WHEN CAST('A' AS VARCHAR(4)) LIKE 'A_' THEN 1 ELSE 0 END AS no_virtual_any,
+    CASE WHEN CAST('A'+NCHAR(9) AS VARCHAR(4)) LIKE 'A' THEN 1 ELSE 0 END AS tab_not_space,
+    CASE WHEN CAST('A'+NCHAR(160) AS VARCHAR(4)) LIKE 'A' THEN 1 ELSE 0 END AS nbsp_not_space,
+    CASE WHEN CAST('A B  ' AS VARCHAR(8)) LIKE '%A%B' THEN 1 ELSE 0 END AS wildcard_suffix
+  expect:
+    rows: 1
+    data:
+    - no_virtual_any: 0
+      tab_not_space: 0
+      nbsp_not_space: 0
+      wildcard_suffix: 1
+cleanup:
+- sql: DROP FUNCTION IF EXISTS dbo.char_like_echo
+- sql: DROP TABLE IF EXISTS char_exact_public_probe
+- sql: DROP VIEW IF EXISTS char_read_value_view
+- sql: DROP TABLE IF EXISTS char_read_encoding
+- sql: DROP TABLE IF EXISTS char_read_default
+- sql: DROP TABLE IF EXISTS char_read_control
+- sql: DROP TABLE IF EXISTS char_read_key
+- sql: DROP TABLE IF EXISTS char_exact_public_probe

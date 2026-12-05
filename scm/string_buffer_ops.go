@@ -322,7 +322,7 @@ func bufferLikeScratch(s Scmer, pattern string, fold bool, scratch *TextScratch)
 			return bufferLiteralLike(s, literal, fold, mode, scratch)
 		}
 	}
-	return bufferLikeTokens(s, DecodeLikePattern(pattern, "\\"), fold)
+	return bufferLikeTokens(s, DecodeLikePattern(pattern, "\\"), fold, false)
 }
 
 // mode bits: 1 permits a leading arbitrary prefix; 2 permits a trailing suffix.
@@ -887,12 +887,31 @@ func bufferTrimScratch(s Scmer, direction int, scratch *TextScratch) Scmer {
 }
 
 // bufferLikeTokens keeps a rewindable compressed cursor for custom escapes.
-func bufferLikeTokens(value Scmer, tokens []LikeToken, fold bool) bool {
+func bufferLikeTokens(value Scmer, tokens []LikeToken, fold bool, spaceSuffix bool) bool {
 	var cursor, star TextCursor
 	var scratch TextScratch
 	cursor.Reset(value)
+	suffixStart := 0
+	if spaceSuffix {
+		probe := cursor
+		for {
+			r, size, ok := probe.NextRune(&scratch)
+			if !ok {
+				break
+			}
+			if r == utf8.RuneError && size == 1 {
+				panic("LIKE suffix mode requires valid UTF-8 text")
+			}
+			if r != ' ' {
+				suffixStart = probe.Position()
+			}
+		}
+	}
 	p, starPattern := 0, -1
 	for {
+		if spaceSuffix && p == len(tokens) && cursor.Position() >= suffixStart {
+			return true
+		}
 		if p < len(tokens) && tokens[p].Kind == LikeMany {
 			p++
 			star, starPattern = cursor, p

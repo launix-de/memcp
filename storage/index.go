@@ -147,12 +147,12 @@ func (s *StorageIndex) deltaReaderSlot(column string, storage ColumnStorage) int
 // Persistent index boundaries must not retain a view into an evictable decoded
 // dictionary. Eligible raw text keeps its stable compressed handle. Other
 // string representations own a copied boundary rather than pinning the cache.
-func (g colGetter) persistentValue(recid uint32, tx *TxContext) scm.Scmer {
+func (g colGetter) persistentValue(recid uint32, tx *TxContext, columnInput nativeTableInput) scm.Scmer {
 	var value scm.Scmer
 	if g.source != nil {
 		// Index construction already owns the shard lock. Preserve that
 		// capability and the caller's visibility for computed source readers.
-		reader := newCachedColumnReaderTx(g.source, tx, true, ReadCompressed)
+		reader := newCachedColumnReaderTx(g.source, tx, true, ReadCompressed, nil, columnInput)
 		defer ReleaseColumnReader(reader)
 		value = reader.GetValue(recid)
 	} else {
@@ -165,7 +165,8 @@ func (g colGetter) persistentValue(recid uint32, tx *TxContext) scm.Scmer {
 }
 
 type StorageIndex struct {
-	Cols []string // sort equal-cols alphabetically, so similar conditions are canonical
+	columnInput *nativeColumnInitialInput // immutable input; never a request/Tx owner
+	Cols        []string                  // sort equal-cols alphabetically, so similar conditions are canonical
 	// ColMapCols[i] and ColMapFn[i] are set for computed index columns (col starts with ".").
 	// Both are nil for raw columns.
 	ColMapCols [][]string  // per-column source col names; nil entry means raw column
@@ -201,22 +202,29 @@ func orderRelationMeta(order func(...scm.Scmer) scm.Scmer) string {
 	return fmt.Sprintf("callback:%x", scm.FunctionIdentity(order))
 }
 
-func canonicalColumnOrder(t *table, col string) (func(scm.Scmer, scm.Scmer) bool, string) {
-	collation := "bin"
-	for _, definition := range t.Columns {
-		if definition.Name == col {
-			if definition.Collation != "" {
-				collation = definition.Collation
-			}
-			break
+// The admitted immutable input owns comparison semantics even while its original
+// transaction sees a pending declaration. Never consult a newer public header.
+func columnInputCollation(input nativeTableInput, col string) string {
+	if input.table == nil || input.names == nil {
+		panic("canonical column order requires its captured native input")
+	}
+	if entry, declared := input.names.exact[col]; declared {
+		if collation := input.names.declarations[entry.ordinal].Collation; collation != "" {
+			return collation
 		}
 	}
-	value := scm.Apply(scm.Globalenv.Vars[scm.Symbol("collate")], scm.NewString(collation), scm.NewBool(false))
-	order := value.Func() // collate returns a native relation with registered metadata
-	return scm.OrderRelationLess(order), orderRelationMeta(order)
+	// Computed access expressions have no declared base column; their canonical
+	// binary order is an existing native contract, not a missing-input fallback.
+	return "bin"
 }
 
-func boundaryOrder(t *table, boundary analyzedBoundary) (func(scm.Scmer, scm.Scmer) bool, string) {
+func canonicalColumnOrder(input nativeTableInput, col string, reverse bool) (func(...scm.Scmer) scm.Scmer, string) {
+	value := scm.Apply(scm.Globalenv.Vars[scm.Symbol("collate")], scm.NewString(columnInputCollation(input, col)), scm.NewBool(reverse))
+	order := value.Func()
+	return order, orderRelationMeta(order)
+}
+
+func boundaryOrder(input nativeTableInput, boundary analyzedBoundary) (func(scm.Scmer, scm.Scmer) bool, string) {
 	if boundary.order != nil {
 		meta := boundary.orderMeta
 		if meta == "" {
@@ -228,16 +236,18 @@ func boundaryOrder(t *table, boundary analyzedBoundary) (func(scm.Scmer, scm.Scm
 	// the EqualSQL order encoded by the compiled predicate there. Base-table
 	// columns retain their declared canonical order; their residual callback is
 	// still authoritative for SQL equality semantics.
-	if boundary.collation != "" && strings.HasPrefix(t.Name, ".grp:") &&
+	if boundary.collation != "" && strings.HasPrefix(input.table.Name, ".grp:") &&
 		(boundary.lower.IsString() || boundary.lower.IsSymbol()) {
 		value := scm.Apply(scm.Globalenv.Vars[scm.Symbol("collate")], scm.NewString(boundary.collation), scm.NewBool(false))
 		order := value.Func()
 		return scm.OrderRelationLess(order), orderRelationMeta(order)
 	}
-	return canonicalColumnOrder(t, boundary.col)
+	order, meta := canonicalColumnOrder(input, boundary.col, false)
+	return scm.OrderRelationLess(order), meta
 }
 
-func scanAccessBoundaryOrder(t *table, access scanAccess, column int) (func(scm.Scmer, scm.Scmer) bool, string) {
+func scanAccessBoundaryOrder(access scanAccess, column int) (func(scm.Scmer, scm.Scmer) bool, string) {
+	input := access.columnInput
 	order, meta := access.boundaryOrder(column)
 	if order != nil {
 		if meta == "" {
@@ -247,12 +257,13 @@ func scanAccessBoundaryOrder(t *table, access scanAccess, column int) (func(scm.
 	}
 	collation := access.boundaryCollation(column)
 	lower := access.boundValue(column, false)
-	if collation != "" && strings.HasPrefix(t.Name, ".grp:") && (lower.IsString() || lower.IsSymbol()) {
+	if collation != "" && strings.HasPrefix(input.table.Name, ".grp:") && (lower.IsString() || lower.IsSymbol()) {
 		value := scm.Apply(scm.Globalenv.Vars[scm.Symbol("collate")], scm.NewString(collation), scm.NewBool(false))
 		order = value.Func()
 		return scm.OrderRelationLess(order), orderRelationMeta(order)
 	}
-	return canonicalColumnOrder(t, access.boundaryColumn(column))
+	order, meta = canonicalColumnOrder(input, access.boundaryColumn(column), false)
+	return scm.OrderRelationLess(order), meta
 }
 
 func ascendingOrderMetaMatches(meta, collation string) bool {
@@ -260,7 +271,7 @@ func ascendingOrderMetaMatches(meta, collation string) bool {
 		meta[:len(collation)] == collation && meta[len(collation):] == ":asc"
 }
 
-func indexOrderMatchesBoundary(t *table, index *StorageIndex, column int, boundary analyzedBoundary) bool {
+func indexOrderMatchesBoundary(input nativeTableInput, index *StorageIndex, column int, boundary analyzedBoundary) bool {
 	if column >= len(index.ColOrderMeta) {
 		return false
 	}
@@ -272,23 +283,16 @@ func indexOrderMatchesBoundary(t *table, index *StorageIndex, column int, bounda
 		}
 		return meta == required
 	}
-	if boundary.collation != "" && strings.HasPrefix(t.Name, ".grp:") &&
+	if boundary.collation != "" && strings.HasPrefix(input.table.Name, ".grp:") &&
 		(boundary.lower.IsString() || boundary.lower.IsSymbol()) {
 		return ascendingOrderMetaMatches(meta, boundary.collation)
 	}
-	collation := "bin"
-	for _, definition := range t.Columns {
-		if definition.Name == boundary.col {
-			if definition.Collation != "" {
-				collation = definition.Collation
-			}
-			break
-		}
-	}
+	collation := columnInputCollation(input, boundary.col)
 	return ascendingOrderMetaMatches(meta, collation)
 }
 
-func indexOrderMatchesScanAccess(t *table, index *StorageIndex, column int, access scanAccess) bool {
+func indexOrderMatchesScanAccess(index *StorageIndex, column int, access scanAccess) bool {
+	input := access.columnInput
 	if column >= len(index.ColOrderMeta) {
 		return false
 	}
@@ -302,20 +306,10 @@ func indexOrderMatchesScanAccess(t *table, index *StorageIndex, column int, acce
 	}
 	collation := access.boundaryCollation(column)
 	lower := access.boundValue(column, false)
-	if collation != "" && strings.HasPrefix(t.Name, ".grp:") && (lower.IsString() || lower.IsSymbol()) {
+	if collation != "" && strings.HasPrefix(input.table.Name, ".grp:") && (lower.IsString() || lower.IsSymbol()) {
 		return ascendingOrderMetaMatches(meta, collation)
 	}
-	collation = "bin"
-	for _, definition := range t.Columns {
-		if definition.Name == access.boundaryColumn(column) {
-			if definition.Collation != "" {
-				collation = definition.Collation
-			} else {
-				collation = "bin"
-			}
-			break
-		}
-	}
+	collation = columnInputCollation(input, access.boundaryColumn(column))
 	return ascendingOrderMetaMatches(meta, collation)
 }
 
@@ -368,7 +362,7 @@ func releaseIndexGetters(getters []colGetter) {
 // shard under its currently-held read or write lock. Recursive computed
 // readers must use that same lock instead of entering it again. The caller
 // releases all returned readers through releaseIndexGetters.
-func (s *StorageIndex) buildGetters(tx *TxContext, storage []colGetter) []colGetter {
+func (s *StorageIndex) buildGetters(tx *TxContext, storage []colGetter, columnInput nativeTableInput) []colGetter {
 	var getters []colGetter
 	if cap(storage) >= len(s.Cols) {
 		getters = storage[:len(s.Cols)]
@@ -382,6 +376,7 @@ func (s *StorageIndex) buildGetters(tx *TxContext, storage []colGetter) []colGet
 			releaseIndexGetters(getters)
 		}
 	}()
+	input := s.columnInput
 	for i, col := range s.Cols {
 		if !s.columnIsSorted(i) && isScanPseudoColName(col) {
 			continue
@@ -398,21 +393,33 @@ func (s *StorageIndex) buildGetters(tx *TxContext, storage []colGetter) []colGet
 					mapColReaders[j] = ColumnReaderFunc(func(uint32) scm.Scmer { return scm.NewNil() })
 					continue
 				}
-				cs := s.t.getColumnStorageRLocked(mc)
+				cs := s.t.getColumnStorageRLocked(mc, input)
 				mapSources[j] = cs
 				deltaSlots[j] = s.deltaReaderSlot(mc, cs)
-				mapColReaders[j] = newCachedColumnReaderTx(cs, tx, true, ReadAuto|readOperatorOwned)
+				mapColReaders[j] = newCachedColumnReaderTx(cs, tx, true, ReadAuto|readOperatorOwned, s.t.t, columnInput)
+				if usesInitialColumn(input, mc) {
+					deltaSlots[j] = -1
+					ReleaseColumnReader(mapColReaders[j])
+					mapColReaders[j] = nil
+					mapColReaders[j] = s.t.ColumnReaderTx(tx, mc, true, ReadAuto|readOperatorOwned, columnInput)
+				}
 			}
 			mapFn := s.ColMapFn[i]
 			fn := scm.PrepareSerialProc(mapFn)
 			getters[i] = colGetter{mapSources: mapSources, mapCols: mapColReaders, mapFn: &fn, mapArgs: make([]scm.Scmer, len(mapColReaders)), deltaSlots: deltaSlots}
 		} else {
-			cs := s.t.getColumnStorageRLocked(col)
+			cs := s.t.getColumnStorageRLocked(col, input)
 			hints := ReadAuto
 			if !s.columnIsSorted(i) {
 				hints = ReadCompressed
 			}
-			getters[i] = colGetter{raw: newCachedColumnReaderTx(cs, tx, true, hints|readOperatorOwned), source: cs, deltaSlot: s.deltaReaderSlot(col, cs)}
+			getters[i] = colGetter{raw: newCachedColumnReaderTx(cs, tx, true, hints|readOperatorOwned, s.t.t, columnInput), source: cs, deltaSlot: s.deltaReaderSlot(col, cs)}
+			if usesInitialColumn(input, col) {
+				getters[i].deltaSlot = -1
+				ReleaseColumnReader(getters[i].raw)
+				getters[i].raw = nil
+				getters[i].raw = s.t.ColumnReaderTx(tx, col, true, hints|readOperatorOwned, columnInput)
+			}
 		}
 	}
 	complete = true
@@ -421,13 +428,13 @@ func (s *StorageIndex) buildGetters(tx *TxContext, storage []colGetter) []colGet
 
 // computedRevisionsRLocked snapshots the logical generations of computed
 // columns used as index keys. The caller already owns the shard read lock.
-func (s *StorageIndex) computedRevisionsRLocked() []computedRevision {
+func (s *StorageIndex) computedRevisionsRLocked(tx *TxContext) []computedRevision {
 	result := make([]computedRevision, 0)
 	add := func(col string) {
 		if isScanPseudoColName(col) {
 			return
 		}
-		proxy, ok := s.t.getColumnStorageRLocked(col).(*StorageComputeProxy)
+		proxy, ok := s.t.getColumnStorageRLocked(col, s.columnInput).(*StorageComputeProxy)
 		if !ok {
 			return
 		}
@@ -603,7 +610,11 @@ func (idx *StorageIndex) String() string {
 }
 
 // getDeltaValue returns the raw column value for a delta row.
-func (s *StorageIndex) getDeltaValue(data []scm.Scmer, col string) scm.Scmer {
+func (s *StorageIndex) getDeltaValue(data []scm.Scmer, col string, recid int) scm.Scmer {
+	if value, ok := initialColumnValue(s.columnInput, col, recid-int(s.t.main_count)); ok {
+		return value
+	}
+
 	colpos, ok := s.t.deltaColumns[col]
 	if ok && colpos < len(data) {
 		return data[colpos]
@@ -623,12 +634,15 @@ func (s *StorageIndex) boundKernel(bounds scanAccess, cmpCols int) (firstSorted 
 		if firstSorted < 0 {
 			firstSorted = i
 		}
-		lastSorted = i
+		order, _ := bounds.boundaryOrder(i)
+		unbounded := (order != nil || bounds.boundaryAnalyzer(i).IsSorted()) &&
+			!scanAccessBoundaryIsPoint(bounds, i) && bounds.boundValue(i, false).IsNil() && bounds.boundValue(i, true).IsNil()
+		if !unbounded {
+			lastSorted = i
+		}
 		if i < 64 {
 			sortedMask |= uint64(1) << i
-			order, _ := bounds.boundaryOrder(i)
-			if (order != nil || bounds.boundaryAnalyzer(i).IsSorted()) &&
-				!scanAccessBoundaryIsPoint(bounds, i) && bounds.boundValue(i, false).IsNil() && bounds.boundValue(i, true).IsNil() {
+			if unbounded {
 				unboundedMask |= uint64(1) << i
 			}
 		}
@@ -726,7 +740,7 @@ func (s *StorageIndex) compareMainAndDelta(state *storageIndexState, mainRecid u
 		if state.precomputedDelta {
 			deltaVal = delta.data[i]
 		} else {
-			deltaVal = s.getDeltaValue(delta.data, s.Cols[i])
+			deltaVal = s.getDeltaValue(delta.data, s.Cols[i], delta.itemid)
 		}
 		if s.lessAt(i, mainVal, deltaVal) {
 			return -1
@@ -769,7 +783,7 @@ func (s *StorageIndex) prepareCollationKeys(state *storageIndexState, pair index
 			if state.precomputedDelta {
 				value = pair.data[colIdx]
 			} else {
-				value = s.getDeltaValue(pair.data, s.Cols[colIdx])
+				value = s.getDeltaValue(pair.data, s.Cols[colIdx], pair.itemid)
 			}
 		} else if pair.reference == nil {
 			value = pair.data[colIdx]
@@ -805,7 +819,16 @@ func (t *storageShard) iterateIndex(tx *TxContext, cols scanAccess, preparedInde
 // iterateIndexEstimate additionally reports the complete candidate range found
 // by an active sorted index. Delta rows are included conservatively because
 // they are merged after the main range and may still satisfy the predicate.
-func (t *storageShard) iterateIndexEstimate(tx *TxContext, cols scanAccess, preparedIndex *StorageIndex, maxInsertIndex int, buf []uint32, candidateSpan *int64, selected func(*StorageIndex, bool), callback func([]uint32) bool) {
+func (t *storageShard) iterateIndexEstimate(tx *TxContext, cols scanAccess, preparedIndex *StorageIndex, sampling *filterSampleInput, maxInsertIndex int, buf []uint32, candidateSpan *int64, selected func(*StorageIndex, bool), callback func([]uint32) bool) {
+	if sampling != nil && preparedIndex != nil {
+		if !sampling.locked || sampling.shard != t || sampling.index != preparedIndex {
+			panic("filter estimate requires its actual prepared index")
+		}
+		bounds, _ := t.indexAccess(cols)
+		lower, upper := effectiveBoundaryInclusiveness(cols, &bounds)
+		preparedIndex.iterate(tx, cols, bounds, lower, upper, maxInsertIndex, buf, 0, false, nil, nil, candidateSpan, selected, callback, sampling)
+		return
+	}
 	t.iterateIndexEx(tx, cols, preparedIndex, maxInsertIndex, buf, 0, false, nil, nil, candidateSpan, selected, callback)
 }
 
@@ -834,7 +857,7 @@ func effectiveBoundaryInclusiveness(cols scanAccess, indexBounds *scanIndexBound
 		return true, true
 	}
 	for i := indexBounds.len() - 1; i >= 0; i-- {
-		if cols.boundaryAnalyzer(i).IsSorted() {
+		if cols.boundaryAnalyzer(i).IsSorted() && !scanAccessBoundaryIsUnboundedOrder(cols, i) {
 			return cols.boundaryLowerInclusive(i), cols.boundaryUpperInclusive(i)
 		}
 	}
@@ -856,7 +879,7 @@ func (index *StorageIndex) coversAccessPrefix(cols scanAccess, prefix int) bool 
 			matcher = index.ColMatchers[i]
 		}
 		if !indexMatcherCompatible(cols.boundaryAnalyzer(i), matcher) ||
-			(cols.boundaryAnalyzer(i).IsSorted() && !indexOrderMatchesScanAccess(index.t.t, index, i, cols)) {
+			(cols.boundaryAnalyzer(i).IsSorted() && !indexOrderMatchesScanAccess(index, i, cols)) {
 			return false
 		}
 	}
@@ -930,6 +953,9 @@ func (t *storageShard) leastColdIndex(cols scanAccess, prefix int, indexes []*St
 // A concurrently appended covering definition is safe too: publication occurs
 // only after its requesting scan has loaded every source under its own lease.
 func (t *storageShard) prepareIndexColumns(cols scanAccess, alreadyLocked bool, tx *TxContext) *StorageIndex {
+	if scanAccessHasPrivateInitialInput(cols) {
+		return nil
+	}
 	_, prefix := t.indexAccess(cols)
 	if prefix == 0 {
 		return nil
@@ -948,7 +974,7 @@ func (t *storageShard) prepareIndexColumns(cols scanAccess, alreadyLocked bool, 
 	}
 	var inline [16]string
 	for _, name := range index.sourceColumns(inline[:0]) {
-		t.getColumnStorageOrPanic(name, alreadyLocked, tx)
+		t.getColumnStorageInput(name, alreadyLocked, t.initializedColumnInput(cols.columnInput), tx)
 	}
 	return index
 }
@@ -958,6 +984,9 @@ func (t *storageShard) prepareIndexColumns(cols scanAccess, alreadyLocked bool, 
 // Reuse that lock for selection; a cold load temporarily releases it while the
 // existing GetRead lease retains all already-bound source storages.
 func (t *storageShard) prepareIndexReadLocked(cols scanAccess, tx *TxContext) *StorageIndex {
+	if scanAccessHasPrivateInitialInput(cols) {
+		return nil
+	}
 	_, prefix := t.indexAccess(cols)
 	if prefix == 0 {
 		return nil
@@ -970,7 +999,7 @@ func (t *storageShard) prepareIndexReadLocked(cols scanAccess, tx *TxContext) *S
 			defer t.mu.RLock()
 			var inline [16]string
 			for _, name := range index.sourceColumns(inline[:0]) {
-				t.getColumnStorageOrPanic(name, false, tx)
+				t.getColumnStorageInput(name, false, t.initializedColumnInput(cols.columnInput), tx)
 			}
 		}()
 	}
@@ -1005,7 +1034,33 @@ func (t *storageShard) indexAccess(cols scanAccess) (scanIndexBounds, int) {
 	return indexBounds, indexCols
 }
 
+// scanAccessHasPrivateInitialInput keeps transaction-private initial values
+// out of public adaptive-index identities and cold-column preparation.
+func scanAccessHasPrivateInitialInput(cols scanAccess) bool {
+	privateInput := false
+	var columns map[string]nativeColumnInitialValue
+	if names := cols.columnInput.names; names != nil && names.appendedInitialInput != nil {
+		columns = names.appendedInitialInput.fields
+	}
+	if len(columns) != 0 {
+		for i := 0; i < cols.len(); i++ {
+			_, direct := columns[cols.boundaryColumn(i)]
+			privateInput = privateInput || direct
+			inputs, _ := cols.boundaryMap(i)
+			for _, input := range inputs {
+				_, used := columns[input]
+				privateInput = privateInput || used
+			}
+		}
+	}
+	return privateInput
+}
+
 func (t *storageShard) iterateIndexEx(tx *TxContext, cols scanAccess, preparedIndex *StorageIndex, maxInsertIndex int, buf []uint32, usageWeight float64, forceBuild bool, exactMain *bool, options *indexIterationOptions, candidateSpan *int64, selected func(*StorageIndex, bool), callback func([]uint32) bool) {
+	if cols.columnInput.table == nil || cols.columnInput.table != t.t {
+		panic("index scan requires its captured native column input")
+	}
+	privateInput := scanAccessHasPrivateInitialInput(cols)
 	indexBounds, indexCols := t.indexAccess(cols)
 	if exactMain != nil {
 		*exactMain = false
@@ -1014,37 +1069,35 @@ func (t *storageShard) iterateIndexEx(tx *TxContext, cols scanAccess, preparedIn
 
 	// Preparation already chose and loaded this shard's cheapest covering key.
 	// Retain it locally instead of locking and searching the directory twice.
-	if index := preparedIndex; index != nil {
-		index.iterate(tx, cols, indexBounds, lowerIncl, upperIncl, maxInsertIndex, buf, usageWeight, forceBuild, exactMain, options, candidateSpan, selected, callback)
+	if index := preparedIndex; index != nil && !privateInput {
+		index.iterate(tx, cols, indexBounds, lowerIncl, upperIncl, maxInsertIndex, buf, usageWeight, forceBuild, exactMain, options, candidateSpan, selected, callback, nil)
 		return
 	}
 
 	// check if we found conditions
 	if indexBounds.len() > 0 {
-		// find an index that has at least the columns in that order we're searching for
-		// if the index is inactive, use the other one
-	retry_indexscan:
-		// Concurrent read-side scans may both discover a missing index. The
-		// shard read lock permits that concurrency, so indexMutex owns publication
-		// of the slice header independently of shard mutation state.
-		t.indexMutex.Lock()
-		old_indexes := t.Indexes
-		oldIndexCount := len(old_indexes)
-		t.indexMutex.Unlock()
-		index, _ := t.leastColdIndex(cols, indexCols, old_indexes)
-		if index != nil {
-			index.iterate(tx, cols, indexBounds, lowerIncl, upperIncl, maxInsertIndex, buf, usageWeight, forceBuild, exactMain, options, candidateSpan, selected, callback)
-			return
-		}
-
-		// A concurrent publisher may have supplied a covering index. Recheck
-		// before creating a definition; cold suffixes never justify duplicates.
-		t.indexMutex.Lock()
-		if oldIndexCount != len(t.Indexes) {
+		if !privateInput {
+		retry_indexscan:
+			t.indexMutex.Lock()
+			oldIndexes := t.Indexes
+			oldCount := len(oldIndexes)
 			t.indexMutex.Unlock()
-			goto retry_indexscan
+			if index, _ := t.leastColdIndex(cols, indexCols, oldIndexes); index != nil {
+				index.iterate(tx, cols, indexBounds, lowerIncl, upperIncl, maxInsertIndex, buf, usageWeight, forceBuild, exactMain, options, candidateSpan, selected, callback, nil)
+				return
+			}
+			t.indexMutex.Lock()
+			if oldCount != len(t.Indexes) {
+				t.indexMutex.Unlock()
+				goto retry_indexscan
+			}
 		}
-		index = new(StorageIndex)
+		index := new(StorageIndex)
+		if privateInput {
+			index.columnInput = t.initializedColumnInput(cols.columnInput)
+		} else {
+			index.columnInput = t.initializedColumnNames(cols.columnInput.committed)
+		}
 		index.Cols = make([]string, indexCols)
 		index.ColMapCols = make([][]string, indexCols)
 		index.ColMapFn = make([]scm.Scmer, indexCols)
@@ -1054,7 +1107,7 @@ func (t *storageShard) iterateIndexEx(tx *TxContext, cols scanAccess, preparedIn
 			index.Cols[i] = cols.boundaryColumn(i)
 			index.ColMapCols[i], index.ColMapFn[i] = cols.boundaryMap(i)
 			if cols.boundaryAnalyzer(i).IsSorted() {
-				index.ColOrder[i], index.ColOrderMeta[i] = scanAccessBoundaryOrder(t.t, cols, i)
+				index.ColOrder[i], index.ColOrderMeta[i] = scanAccessBoundaryOrder(cols, i)
 			} else {
 				if index.ColMatchers == nil {
 					index.ColMatchers = make([]IndexAnalyzer, indexCols)
@@ -1072,9 +1125,16 @@ func (t *storageShard) iterateIndexEx(tx *TxContext, cols scanAccess, preparedIn
 				break
 			}
 		}
+		if privateInput {
+			// The existing inactive-index matcher performs the native full scan and
+			// reports unsorted input to the existing ordered consumer. It cannot build,
+			// register, or retain a private declaration in a public shard/cache owner.
+			index.iterate(tx, cols, indexBounds, lowerIncl, upperIncl, maxInsertIndex, buf, 0, false, exactMain, options, candidateSpan, selected, callback, nil)
+			return
+		}
 		t.Indexes = append(t.Indexes, index)
 		t.indexMutex.Unlock()
-		index.iterate(tx, cols, indexBounds, lowerIncl, upperIncl, maxInsertIndex, buf, usageWeight, forceBuild, exactMain, options, candidateSpan, selected, callback)
+		index.iterate(tx, cols, indexBounds, lowerIncl, upperIncl, maxInsertIndex, buf, usageWeight, forceBuild, exactMain, options, candidateSpan, selected, callback, nil)
 		return
 	}
 
@@ -1250,9 +1310,9 @@ func rebuildRepartitionIndexes(candidates []*StorageIndex, shard *storageShard) 
 			continue
 		}
 		func() {
-			getters := index.buildGetters(nil, nil)
+			getters := index.buildGetters(nil, nil, shard.t.bindColumnInput(nil))
 			defer releaseIndexGetters(getters)
-			index.buildIndex(getters, nil)
+			index.buildIndex(getters, nil, shard.t.bindColumnInput(nil))
 		}()
 		warmed++
 	}
@@ -1331,6 +1391,7 @@ func rebuildIndexes(candidates []*StorageIndex, t2 *storageShard, allowNative bo
 	// 1. Attach the snapshotted metadata to the new shard.
 	for _, candidate := range candidates {
 		candidate.t = t2
+		candidate.columnInput = nil // the successor materialized its own physical values
 	}
 
 	// 2. Prefix dedup: sort by len(Cols) descending so longer indexes absorb shorter ones
@@ -1413,7 +1474,7 @@ func (s *StorageIndex) fullScan(maxInsertIndex int, buf []uint32, matchers []Ind
 // buildIndex constructs the shared index data structures.
 // cols must contain value getters for each index column in order.
 // The caller must hold s.mu.Lock() or have exclusive access.
-func (s *StorageIndex) buildIndex(cols []colGetter, tx *TxContext) {
+func (s *StorageIndex) buildIndex(cols []colGetter, tx *TxContext, columnInput nativeTableInput) {
 	state := new(storageIndexState)
 	// Build privately. A panic leaves the published state untouched; all
 	// unpublished allocations are reclaimed through ordinary Go ownership.
@@ -1428,7 +1489,7 @@ func (s *StorageIndex) buildIndex(cols []colGetter, tx *TxContext) {
 			state.collationKeyReverse[colIdx] = reverse
 		}
 	}
-	startRevisions := s.computedRevisionsRLocked()
+	startRevisions := s.computedRevisionsRLocked(tx)
 	state.directDelta = len(startRevisions) == 0
 	for _, col := range cols {
 		state.directDelta = state.directDelta && col.mapFn == nil
@@ -1491,7 +1552,7 @@ func (s *StorageIndex) buildIndex(cols []colGetter, tx *TxContext) {
 			// decode. Keep this lease through sorting and failure cleanup, never
 			// retain the decoded reader in the published index getters.
 			if g.source != nil {
-				reader := newCachedColumnReaderTx(g.source, tx, true, ReadDecoded)
+				reader := newCachedColumnReaderTx(g.source, tx, true, ReadDecoded, s.t.t, columnInput)
 				defer ReleaseColumnReader(reader)
 				g.raw = reader
 			}
@@ -1576,8 +1637,8 @@ func (s *StorageIndex) buildIndex(cols []colGetter, tx *TxContext) {
 				if !s.columnIsSorted(i) {
 					continue
 				}
-				state.minVals[i] = g.persistentValue(tmp[0], tx)
-				state.maxVals[i] = g.persistentValue(tmp[len(tmp)-1], tx)
+				state.minVals[i] = g.persistentValue(tmp[0], tx, columnInput)
+				state.maxVals[i] = g.persistentValue(tmp[len(tmp)-1], tx, columnInput)
 			}
 		}
 	} else if s.t.main_count > 0 {
@@ -1588,8 +1649,8 @@ func (s *StorageIndex) buildIndex(cols []colGetter, tx *TxContext) {
 			if !s.columnIsSorted(i) {
 				continue
 			}
-			state.minVals[i] = g.persistentValue(0, tx)
-			state.maxVals[i] = g.persistentValue(s.t.main_count-1, tx)
+			state.minVals[i] = g.persistentValue(0, tx, columnInput)
+			state.maxVals[i] = g.persistentValue(s.t.main_count-1, tx, columnInput)
 		}
 	}
 
@@ -1670,7 +1731,7 @@ func (s *StorageIndex) buildIndex(cols []colGetter, tx *TxContext) {
 			} else if state.precomputedDelta {
 				av = a.data[colIdx]
 			} else {
-				av = s.getDeltaValue(a.data, s.Cols[colIdx])
+				av = s.getDeltaValue(a.data, s.Cols[colIdx], a.itemid)
 			}
 			if b.itemid == -1 {
 				if b.reference == nil {
@@ -1681,7 +1742,7 @@ func (s *StorageIndex) buildIndex(cols []colGetter, tx *TxContext) {
 			} else if state.precomputedDelta {
 				bv = b.data[colIdx]
 			} else {
-				bv = s.getDeltaValue(b.data, s.Cols[colIdx])
+				bv = s.getDeltaValue(b.data, s.Cols[colIdx], b.itemid)
 			}
 			if colIdx < 64 && state.collationKeyFns[colIdx] != nil {
 				keyBit := uint64(1) << uint(colIdx)
@@ -1728,7 +1789,7 @@ func (s *StorageIndex) buildIndex(cols []colGetter, tx *TxContext) {
 		state.deltaBtree.ReplaceOrInsert(pair)
 	}
 
-	endRevisions := s.computedRevisionsRLocked()
+	endRevisions := s.computedRevisionsRLocked(tx)
 	state.computedRevisions = endRevisions
 	state.active = sameComputedRevisions(startRevisions, endRevisions)
 	s.baseState = state
@@ -2042,7 +2103,7 @@ func (s *StorageIndex) bindRowMatchers(tx *TxContext, bounds scanAccess, indexBo
 			if alignedWithIndex && colIdx < len(cols) {
 				reader = cols[colIdx].raw
 			} else if _, mapFn := bounds.boundaryMap(colIdx); !isScanPseudoColName(column) && mapFn.IsNil() {
-				reader = newCachedColumnReaderTx(s.t.getColumnStorageRLocked(column), tx, true, ReadCompressed)
+				reader = newCachedColumnReaderTx(s.t.getColumnStorageRLocked(column, s.columnInput), tx, true, ReadCompressed, nil, bounds.columnInput)
 			}
 			hook = analyzer.Deploy(IndexDeployContext{
 				MainCount: s.t.main_count,
@@ -2083,7 +2144,7 @@ func (s *StorageIndex) bindColdRangeMatcher(tx *TxContext, bounds scanAccess, in
 	// iterate owns these readers until the synchronous matcher has finished.
 	for col := 0; col < cmpCols; col++ {
 		if s.columnIsSorted(col) && cols[col].source != nil {
-			reader := newCachedColumnReaderTx(cols[col].source, tx, true, ReadDecoded)
+			reader := newCachedColumnReaderTx(cols[col].source, tx, true, ReadDecoded, s.t.t, bounds.columnInput)
 			ReleaseColumnReader(cols[col].raw)
 			cols[col].raw = reader
 		}
@@ -2100,10 +2161,6 @@ func (s *StorageIndex) bindColdRangeMatcher(tx *TxContext, bounds scanAccess, in
 			}
 			inRange, _ := s.rowWithinBounds(bounds, indexBounds, cmpCols, lastSorted, sortedMask, unboundedMask, lowerInclusive, upperInclusive, valueAt)
 			if inRange && !lowerInclusive {
-				lastSorted := cmpCols - 1
-				for lastSorted >= 0 && !s.columnIsSorted(lastSorted) {
-					lastSorted--
-				}
 				if lastSorted >= 0 && !indexBounds.lower(bounds, lastSorted).IsNil() &&
 					s.compareAt(lastSorted, valueAt(lastSorted), indexBounds.lower(bounds, lastSorted)) == 0 {
 					inRange = false
@@ -2128,15 +2185,23 @@ func emitRowMatchers(matchers []IndexRowMatcher, ids []uint32, callback func([]u
 	return callback(ids)
 }
 
-func (s *StorageIndex) estimateHookCandidates(tx *TxContext, bounds scanAccess) (uint32, uint32, bool) {
-	s.mu.Lock()
-	state := s.baseState
-	if state == nil || !state.active {
+func (s *StorageIndex) estimateHookCandidates(tx *TxContext, bounds scanAccess, sampling *filterSampleInput) (uint32, uint32, bool) {
+	var hooks []IndexHook
+	if sampling != nil {
+		if !sampling.locked || sampling.index != s || sampling.indexState == nil || !sampling.indexState.active {
+			panic("filter hook estimate requires its actual prepared index")
+		}
+		hooks = sampling.indexState.indexHooks
+	} else {
+		s.mu.Lock()
+		state := s.baseState
+		if state == nil || !state.active {
+			s.mu.Unlock()
+			return 0, 0, false
+		}
+		hooks = append([]IndexHook(nil), state.indexHooks...)
 		s.mu.Unlock()
-		return 0, 0, false
 	}
-	hooks := append([]IndexHook(nil), state.indexHooks...)
-	s.mu.Unlock()
 
 	var candidates uint32
 	var universe uint32
@@ -2166,14 +2231,14 @@ func (s *StorageIndex) estimateHookCandidates(tx *TxContext, bounds scanAccess) 
 }
 
 // iterate over index using a caller-provided buffer for batching
-func (s *StorageIndex) iterate(tx *TxContext, bounds scanAccess, indexBoundsValue scanIndexBounds, lowerInclusive bool, upperInclusive bool, maxInsertIndex int, buf []uint32, usageWeight float64, forceBuild bool, exactMain *bool, options *indexIterationOptions, candidateSpan *int64, selected func(*StorageIndex, bool), callback func([]uint32) bool) {
+func (s *StorageIndex) iterate(tx *TxContext, bounds scanAccess, indexBoundsValue scanIndexBounds, lowerInclusive bool, upperInclusive bool, maxInsertIndex int, buf []uint32, usageWeight float64, forceBuild bool, exactMain *bool, options *indexIterationOptions, candidateSpan *int64, selected func(*StorageIndex, bool), callback func([]uint32) bool, sampling *filterSampleInput) {
 
 	// Build column getters — use RLocked variant because the caller
 	// (scan, scan_order, GetRecordidForUnique) already holds s.t.mu.RLock().
-	// Re-acquiring RLock via getColumnStorageOrPanic would deadlock when a
+	// Re-acquiring RLock via getColumnStorageInput would deadlock when a
 	// concurrent writer is waiting for s.t.mu.Lock() (write-preferring RWMutex).
 	getterScratch := indexGetterScratchPool.Get().(*indexGetterScratch)
-	cols := s.buildGetters(tx, getterScratch.getters[:])
+	cols := s.buildGetters(tx, getterScratch.getters[:], bounds.columnInput)
 	getterScratch.access = bounds
 	getterScratch.indexBounds = indexBoundsValue
 	getterScratch.indexBounds.access = &getterScratch.access
@@ -2185,15 +2250,25 @@ func (s *StorageIndex) iterate(tx *TxContext, bounds scanAccess, indexBoundsValu
 		getterScratch.indexBounds = scanIndexBounds{}
 		indexGetterScratchPool.Put(getterScratch)
 	}()
-	currentRevisions := s.computedRevisionsRLocked()
-	s.mu.Lock()
-	state := s.baseState
-	if state != nil && state.active && !sameComputedRevisions(state.computedRevisions, currentRevisions) {
-		s.baseState = nil
-		state = nil
+	var state *storageIndexState
+	if sampling != nil {
+		sample := sampling
+		if !sample.locked || sample.index != s || sample.shard != s.t {
+			panic("filter scan requires its actual prepared index")
+		}
+		state = sample.indexState
+	} else {
+		currentRevisions := s.computedRevisionsRLocked(tx)
+		s.mu.Lock()
+		state = s.baseState
+		if state != nil && state.active && !sameComputedRevisions(state.computedRevisions, currentRevisions) {
+			s.baseState = nil
+			state = nil
+		}
+		s.mu.Unlock()
 	}
 	stateActive := state != nil && state.active
-	s.mu.Unlock()
+
 	// no collation-specific helpers in the current implementation
 	recsetPart, hasRecSetBoundary := smallestRecSetBoundary(bounds, s.t)
 	// An exact source with no rows in this shard is terminal. In particular,
@@ -2280,7 +2355,7 @@ func (s *StorageIndex) iterate(tx *TxContext, bounds scanAccess, indexBoundsValu
 				// Error propagation must not strand the shared index mutex:
 				// every later scan snapshots state under this same lock.
 				defer s.mu.Unlock()
-				s.buildIndex(cols, tx)
+				s.buildIndex(cols, tx, bounds.columnInput)
 			}()
 			// register with CacheManager
 			GlobalCache.AddItem(s, int64(s.ComputeSize()), TypeIndex, indexCleanup, indexLastUsed, indexGetScore)
@@ -2288,32 +2363,38 @@ func (s *StorageIndex) iterate(tx *TxContext, bounds scanAccess, indexBoundsValu
 	}
 start_scan:
 
-	// Retain the complete index state. Eviction only detaches the owner pointer.
-	if !s.mu.TryLock() {
-		if selected != nil {
-			selected(s, false)
+	var isNative bool
+	if sampling != nil {
+		isNative = s.Native
+	} else {
+		// Retain the complete index state. Eviction only detaches the owner pointer.
+		if !s.mu.TryLock() {
+			if selected != nil {
+				selected(s, false)
+			}
+			matchers := s.bindRowMatchers(tx, bounds, indexBounds, upperInclusive, cols, nil, false, exactMain)
+			if !s.projectPrefixCandidates(tx, bounds, buf, callback) {
+				s.fullScan(maxInsertIndex, buf, matchers, callback)
+			}
+			return
 		}
-		matchers := s.bindRowMatchers(tx, bounds, indexBounds, upperInclusive, cols, nil, false, exactMain)
-		if !s.projectPrefixCandidates(tx, bounds, buf, callback) {
-			s.fullScan(maxInsertIndex, buf, matchers, callback)
+		state = s.baseState
+		if state == nil || !state.active {
+			// Index was evicted between our initial check and here.
+			s.mu.Unlock()
+			if selected != nil {
+				selected(s, false)
+			}
+			matchers := s.bindRowMatchers(tx, bounds, indexBounds, upperInclusive, cols, nil, false, exactMain)
+			if !s.projectPrefixCandidates(tx, bounds, buf, callback) {
+				s.fullScan(maxInsertIndex, buf, matchers, callback)
+			}
+			return
 		}
-		return
-	}
-	state = s.baseState
-	if state == nil || !state.active {
-		// Index was evicted between our initial check and here.
+		isNative = s.Native
 		s.mu.Unlock()
-		if selected != nil {
-			selected(s, false)
-		}
-		matchers := s.bindRowMatchers(tx, bounds, indexBounds, upperInclusive, cols, nil, false, exactMain)
-		if !s.projectPrefixCandidates(tx, bounds, buf, callback) {
-			s.fullScan(maxInsertIndex, buf, matchers, callback)
-		}
-		return
 	}
-	isNative := s.Native
-	s.mu.Unlock()
+
 	if bounds.runtime != nil && bounds.runtime.prefixMerge != nil {
 		if len(s.Cols) == 0 || s.Cols[0] != bounds.runtime.prefixMerge.column ||
 			!indexCoversBoundaryOrder(s, true, bounds, indexBounds.len()) {
@@ -2649,7 +2730,7 @@ start_scan:
 				if state.precomputedDelta {
 					return p.data[i]
 				}
-				return s.getDeltaValue(p.data, s.Cols[i])
+				return s.getDeltaValue(p.data, s.Cols[i], p.itemid)
 			})
 			if !inRange {
 				return !beyond

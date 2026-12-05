@@ -189,9 +189,53 @@ jobs:
           path: upgrade-test-data/
           retention-days: 3
 
+  check-source-definitions:
+    name: upgrade (pinned SQL source definitions)
+    needs: [changes, versions]
+    if: ${{ needs.changes.outputs.relevant == 'true' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out merge candidate and immutable pins
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event_name == 'pull_request' && format('refs/pull/{0}/merge', github.event.pull_request.number) || github.sha }}
+          path: candidate
+          fetch-depth: 0
+          fetch-tags: true
+      - name: Check out exact published source predecessor
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 0b7f4bfd4794241faebc377c1ca51b57b4205e15
+          path: base
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: candidate/go.mod
+      - name: Install SQL client
+        timeout-minutes: 9
+        uses: ./candidate/.github/actions/setup-apt
+        with:
+          packages: default-mysql-client
+      - name: Build exact old and new binaries
+        run: |
+          set -euo pipefail
+          (cd base && go build -o memcp)
+          (cd candidate && go build -o memcp)
+      - name: Compare original source signatures and identities across readers
+        run: bash candidate/tests/storage/persistence/upgrade-source-definition-run.sh
+      - name: Upload finite synthetic references and process logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: upgrade-pinned-source-definitions
+          path: |
+            upgrade-source-definition-oracles/
+            upgrade-source-definition-logs/
+          retention-days: 7
+
   upgrade-compatibility:
     name: upgrade-compatibility
-    needs: [changes, versions, check-upgrade]
+    needs: [changes, versions, check-upgrade, check-source-definitions]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -201,6 +245,7 @@ jobs:
           RELEVANT: ${{ needs.changes.outputs.relevant }}
           VERSION_RESULT: ${{ needs.versions.result }}
           UPGRADE_RESULT: ${{ needs.check-upgrade.result }}
+          SOURCE_DEFINITION_RESULT: ${{ needs.check-source-definitions.result }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
@@ -208,7 +253,9 @@ jobs:
           if [ "$RELEVANT" != true ] && [ "$EVENT_NAME" != workflow_dispatch ]; then
             test "$VERSION_RESULT" = skipped
             test "$UPGRADE_RESULT" = skipped
+            test "$SOURCE_DEFINITION_RESULT" = skipped
           else
             test "$VERSION_RESULT" = success
             test "$UPGRADE_RESULT" = success
+            test "$SOURCE_DEFINITION_RESULT" = success
           fi

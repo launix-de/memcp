@@ -12,12 +12,12 @@ setup:
 - sql: CREATE TABLE binding_probe (k INT, value INT) ENGINE=memory
 - scm: |
     (begin
-      (insert (table "memcp-tests" false "binding_driver" false) '("id" "k")
+      (insert (table "memcp-tests" false "binding_driver" false nil) '("id" "k")
         (map (produceN 32768) (lambda (i) (list i (mod i 128)))))
-      (insert (table "memcp-tests" false "binding_probe" false) '("k" "value")
+      (insert (table "memcp-tests" false "binding_probe" false nil) '("k" "value")
         (map (produceN 256) (lambda (i) (list (mod i 128) i))))
-      (rebuild (table "memcp-tests" false "binding_driver" false) true false)
-      (rebuild (table "memcp-tests" false "binding_probe" false) true false))
+      (rebuild (table "memcp-tests" false "binding_driver" false nil) true false)
+      (rebuild (table "memcp-tests" false "binding_probe" false nil) true false))
 cleanup:
 - sql: DROP TABLE binding_driver
 - sql: DROP TABLE binding_probe
