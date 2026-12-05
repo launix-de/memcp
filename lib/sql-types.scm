@@ -619,6 +619,18 @@ including its SQL_VARIANT refusal, NULLs and heterogeneous native semantics. */
 
 /* CAST owns its declared SQL target and consumes the operand triple. Its
 conversion is emitted as plain code; the target descriptor stays at compile time. */
+/* Named conversion boundaries remain stable parser data through stored-view
+JSON. They carry no runtime SQL descriptors and consume one already evaluated
+operand; only SQL NULL propagation is added to the existing native formulas. */
+(define sql_cast_numeric_value (lambda (value)
+	(if (nil? value) nil (simplify value))))
+(define sql_cast_integer_value (lambda (value)
+	(if (nil? value) nil (intdiv (simplify value) 1))))
+(define sql_cast_text_value (lambda (value)
+	(if (nil? value) nil (concat value))))
+(define sql_cast_decimal_value (lambda (value scale)
+	(if (nil? value) nil (sql_decimal_value (simplify value) scale))))
+
 (define sql_cast_compiler (lambda (type dimensions) (lambda (infos)
 	(begin
 		(define input (car infos))
@@ -626,12 +638,17 @@ conversion is emitted as plain code; the target descriptor stays at compile time
 		(if (and (equal? type "DECIMAL") (not (empty_list? dimensions))
 			(or (<= (car dimensions) 0) (< (cadr dimensions) 0) (> (cadr dimensions) (car dimensions))))
 			(error "invalid DECIMAL precision/scale") true)
-		(define numeric (list (quote simplify) value))
-		(define formula (if (sql_text_type? type) (list (quote concat) value)
-			(equal? type "BIGINT") (list (quote intdiv) numeric 1)
+		/* The operand is evaluated once as the selected helper argument. A
+		declared NULL source retains its protected formula and any source effects;
+		all other nullable values are checked before native conversion. */
+		(define converted (if (sql_text_type? type) (list (quote sql_cast_text_value) value)
+			(equal? type "BIGINT") (list (quote sql_cast_integer_value) value)
 			(and (equal? type "DECIMAL") (> (count dimensions) 1))
-			(list sql_decimal_value numeric (cadr dimensions))
-			numeric))
+			(list (quote sql_cast_decimal_value) value (cadr dimensions))
+			(list (quote sql_cast_numeric_value) value)))
+		(define formula (if (equal? (sql_info_type input) "NULL")
+			(if (or (nil? value) (logical_sql_null_literal? value)) (sql_null_literal) value)
+			converted))
 		(sql_info formula (if (empty_list? dimensions) type (list type dimensions))
 			(if (sql_text_type? type) (sql_info_collation input) nil))))))
 
@@ -734,7 +751,7 @@ ownership, and no native metadata is acquired here. */
 	identity. The logical literal owner already recognizes that protected NULL
 	node; retain its declaration instead of treating its restored head as an
 	unknown function. Explicit CAST/type annotations remain enclosing contracts. */
-	(if (logical_sql_null_literal? expr) (sql_info expr "NULL" nil) (match expr
+	(if (logical_sql_null_literal? expr) (sql_info (sql_null_literal) "NULL" nil) (match expr
 		/* Relational predicates own a BOOLEAN result. Their query is a lexical
 		relation, not a scalar argument list in the enclosing source scope. */
 		((symbol inner_select_exists) _query) (sql_info expr "BOOLEAN" nil)
