@@ -86,6 +86,9 @@ func (t *table) reconcileIndependentLifecycleUndoLocked(old, next *TriggerDescri
 	}
 	state := t.independentLifecycleUndoOwnerLocked()
 	if state == nil {
+		if publication := t.schemaDescription.Load(); publication != nil {
+			publication.reconcileAcceptedTriggerMetadata(t.schema, old, next)
+		}
 		return nil
 	}
 	scope := &state.schemas
@@ -122,6 +125,10 @@ func (t *table) reconcileIndependentLifecycleUndoLocked(old, next *TriggerDescri
 			retainSchemaTriggerDefinitions(t.schema, headers[at:at+1])
 		}
 		before.triggers = headers
+		changed = true
+	}
+	if publication := t.schemaDescription.Load(); publication != nil {
+		publication.reconcileAcceptedTriggerMetadata(t.schema, old, next)
 		changed = true
 	}
 	if changed {

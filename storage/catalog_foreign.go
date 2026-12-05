@@ -873,6 +873,7 @@ func appendConstraintMetadata(t *table, base *tableShowColumnsSnapshot, addition
 	// changing constraints. Do not retain the planner/statistics owner graph.
 	var result tableShowColumnsSnapshot
 	var metadata tableShowColumnsSnapshotMetadata
+	metadata.header = base.metadata.header // inherit only frozen header data; private views keep planner graphs absent
 	if version != 0 {
 		result, metadata = *base, *base.metadata
 	}
@@ -1173,6 +1174,22 @@ func (db *database) preparePublicConstraintPublication(checks []catalogCheckDecl
 			snapshotBytes += columnBytes
 			publication.columnPayloadBytes += input.payloadBytes
 		}
+		// Prepare the header with this same native endpoint snapshot BEFORE decision.
+		var header *schemaMetadataHeader
+		if original.metadata.header != nil {
+			copy := *original.metadata.header
+			header = &copy
+		} else {
+			header = endpoint.table.schemaMetadataHeader()
+		}
+		keys := header.unique
+		if endpoint.keyChanged {
+			keys = endpoint.keys
+		}
+		header.unique = metadataUniqueHeaders(keys)
+		header.foreign = metadataForeignHeaders(endpoint.foreign)
+		endpoint.snapshot.metadata.header = header
+		snapshotBytes += metadataHeaderContainerBytes(header)
 		bytes += columnRetirementMapBytes(endpoint.retiredColumns)
 		bytes += uint(unsafe.Sizeof(*endpoint)) + uint(cap(endpoint.foreign))*uint(unsafe.Sizeof(foreignKey{})) + uint(cap(endpoint.keys))*uint(unsafe.Sizeof(uniqueKey{})) + uint(cap(endpoint.indexes))*uint(unsafe.Sizeof(logicalIndexDeclaration{})) + uint(cap(endpoint.checks)+cap(endpoint.checkDrops))*uint(unsafe.Sizeof((*checkDeclaration)(nil))) + uint(cap(endpoint.foreignDrops))*uint(unsafe.Sizeof(catalogForeignDeclaration{})) + snapshotBytes
 	}
@@ -1244,6 +1261,7 @@ func (publication *publicForeignPublication) apply() {
 	}
 	for _, endpoint := range publication.endpoints {
 		endpoint.table.showColumnsSnapshot.Store(endpoint.snapshot)
+		endpoint.table.publishSchemaMetadata()
 		endpoint.table.publishPlannerStatsToken()
 	}
 }

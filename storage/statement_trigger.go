@@ -231,7 +231,7 @@ func (t *table) statementTriggerDeclarations(tx *TxContext) scm.Scmer {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	rows := make([]scm.Scmer, 0)
-	for _, header := range t.visibleTriggerDescriptionsLocked(tx) {
+	for _, header := range t.descriptiveTriggerHeadersLocked(tx) {
 		if header.Timing.isStatement() {
 			rows = append(rows, scm.NewSlice([]scm.Scmer{
 				scm.NewString("name"), scm.NewString(header.Name),
@@ -294,6 +294,9 @@ func (t *table) retainStatementTriggerMemory(db *database) {
 }
 
 func (t *table) releaseStatementTriggerMemory(db *database) {
+	if publication := t.schemaDescription.Swap(nil); publication != nil {
+		publication.releaseAcceptedMetadata()
+	}
 	for _, header := range t.Triggers {
 		if header.statementDefinition != nil {
 			header.statementDefinition.memory.release(db)

@@ -561,6 +561,16 @@ func createNativeTable(construction *nativeTableConstruction, a ...scm.Scmer) sc
 		panic("Table " + tblName + " already exists")
 	}
 
+	// Freeze the actual namespace-bound header, not the constructor's early name.
+	for {
+		initial := newTable.showColumnsSnapshot.Load()
+		privateSnapshot, privateMetadata := *initial, *initial.metadata
+		privateMetadata.header = newTable.schemaMetadataHeader()
+		privateSnapshot.metadata = &privateMetadata
+		if newTable.showColumnsSnapshot.CompareAndSwap(initial, &privateSnapshot) {
+			break
+		}
+	}
 	// The constructor's early raw packet was private and could precede a
 	// parent's name publication. Bind it only at this actual schema cut, using
 	// the original transaction's selected endpoint and namespace descriptions.

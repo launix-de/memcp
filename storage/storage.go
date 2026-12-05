@@ -4312,10 +4312,10 @@ func Init(en scm.Env) {
 				if len(a) == 3 && a[1].IsString() && (a[1].String() == "constraints" || a[1].String() == "declarations" || a[1].String() == "logical_indexes") {
 					tx := scmerToTxContext(a[2])
 					if a[1].String() == "logical_indexes" {
-						return t.declarationMetadataForTx(tx, nil).metadata.indexRows
+						return t.descriptiveMetadataForTx(tx).metadata.indexRows
 					}
 					if a[1].String() == "constraints" {
-						return t.declarationMetadataForTx(tx, nil).metadata.constraints
+						return t.descriptiveMetadataForTx(tx).metadata.constraints
 					}
 					return t.Declarations(tx)
 				}
@@ -4359,7 +4359,7 @@ func Init(en scm.Env) {
 					}
 
 					if a[1].IsString() && a[1].String() == "logical_indexes" {
-						return t.declarationMetadataForTx(nil, nil).metadata.indexRows
+						return t.descriptiveMetadataForTx(nil).metadata.indexRows
 					}
 					if a[1].IsString() && a[1].String() == "declarations" {
 						return t.Declarations(nil)
@@ -4433,7 +4433,7 @@ func Init(en scm.Env) {
 					return showBuildMemory(t.residentMemory())
 				}
 				if a[2].IsString() && a[2].String() == "logical_indexes" {
-					return t.declarationMetadataForTx(nil, nil).metadata.indexRows
+					return t.descriptiveMetadataForTx(nil).metadata.indexRows
 				}
 				if a[2].IsString() && a[2].String() == "declarations" {
 					return t.Declarations(nil)
@@ -4460,7 +4460,7 @@ func Init(en scm.Env) {
 					}
 					// build trigger info
 					t.mu.Lock()
-					headers := t.visibleTriggerDescriptionsLocked(nil)
+					headers := t.descriptiveTriggerHeadersLocked(nil)
 					t.mu.Unlock()
 					triggerRows := make([]scm.Scmer, 0, len(headers))
 					for _, tr := range headers {
@@ -4616,7 +4616,7 @@ func Init(en scm.Env) {
 					continue
 				}
 				t.mu.Lock()
-				headers := t.visibleTriggerDescriptionsLocked(tx)
+				headers := t.descriptiveTriggerHeadersLocked(tx)
 				t.mu.Unlock()
 				for _, tr := range headers {
 					// Skip system/internal triggers — only show user-visible ones
@@ -5995,8 +5995,10 @@ func rebuildFKTriggersAfterLoad(db *database) {
 }
 
 // showEngineStr returns the engine name string for a table (matches dashboard dropdown values).
-func showEngineStr(t *table) string {
-	switch t.PersistencyMode {
+func showEngineStr(t *table) string { return showPersistencyMode(t.PersistencyMode) }
+
+func showPersistencyMode(mode PersistencyMode) string {
+	switch mode {
 	case Logged:
 		return "logged"
 	case Sloppy:
@@ -6013,7 +6015,7 @@ func showEngineStr(t *table) string {
 // snapshot prevents schema synchronizers from seeing a different constraint
 // catalog than the SQL planner and insert path.
 func showBuildIndexRows(db *database, t *table, mysqlNames bool, tx *TxContext) scm.Scmer {
-	snapshot := t.declarationMetadataForTx(tx, nil)
+	snapshot := t.descriptiveMetadataForTx(tx)
 	rows := snapshot.metadata.constraints.Slice()[1].Slice()
 	keys := make([]uniqueKey, 0, len(rows))
 	for _, row := range rows {
@@ -6119,11 +6121,15 @@ func plannerDistinctForColumns(t *table, columns []string) (float64, float64, st
 // showBuildMeta builds table metadata including key, relationship, and
 // multi-column planner statistics. All statistics are immutable snapshots.
 func showBuildMeta(db *database, t *table) scm.Scmer {
-	engine := showEngineStr(t)
+	selected := t.acceptedSchemaMetadata(nil, t.catalogVisibleMetadata)
+	header := selected.metadata.header
+	engine := showPersistencyMode(header.mode)
+	name, collation, charset, comment := header.name, header.collation, header.charset, header.comment
+	keys, foreign := header.unique, header.foreign
 	maintenance := tableMaintenanceCapabilities(db.Name, t.Name)
 	nextAutoIncrement := atomic.LoadUint64(&t.Auto_increment) + 1
-	uniques := make([]scm.Scmer, len(t.Unique))
-	for i, uk := range t.Unique {
+	uniques := make([]scm.Scmer, len(keys))
+	for i, uk := range keys {
 		uniques[i] = scm.NewSlice([]scm.Scmer{
 			scm.NewString("Id"), scm.NewString(uk.Id),
 			scm.NewString("Cols"), showStringSlice(uk.Cols),
@@ -6131,8 +6137,8 @@ func showBuildMeta(db *database, t *table) scm.Scmer {
 			scm.NewString("nulls_not_distinct"), scm.NewBool(uk.NullsNotDistinct),
 		})
 	}
-	multiColumnDistinct := make([]scm.Scmer, 0, len(t.Unique))
-	for _, uk := range t.Unique {
+	multiColumnDistinct := make([]scm.Scmer, 0, len(keys))
+	for _, uk := range keys {
 		if len(uk.Cols) < 2 {
 			continue
 		}
@@ -6149,14 +6155,14 @@ func showBuildMeta(db *database, t *table) scm.Scmer {
 			scm.NewString("Source"), scm.NewString(source),
 		}))
 	}
-	foreignKeys := make([]scm.Scmer, 0, len(t.Foreign))
-	fanouts := make([]scm.Scmer, 0, len(t.Foreign))
-	for _, fk := range t.Foreign {
+	foreignKeys := make([]scm.Scmer, 0, len(foreign))
+	fanouts := make([]scm.Scmer, 0, len(foreign))
+	for _, fk := range foreign {
 		role := "referenced"
 		localColumns := fk.Cols2
 		otherTable := fk.Tbl1
 		otherColumns := fk.Cols1
-		if fk.Tbl1 == t.Name {
+		if fk.Tbl1 == name {
 			role = "referencing"
 			localColumns = fk.Cols1
 			otherTable = fk.Tbl2
@@ -6175,7 +6181,7 @@ func showBuildMeta(db *database, t *table) scm.Scmer {
 		confidenceValue := 0.0
 		sourceValue := "unknown"
 		if role == "referencing" {
-			distinct, confidence, source := plannerDistinctForColumns(t, localColumns)
+			distinct, confidence, source := plannerDistinctForMetadata(selected, localColumns, t.CountEstimate())
 			if distinct > 0 {
 				fanoutEstimate = scm.NewFloat(float64(t.CountEstimate()) / distinct)
 				confidenceValue = confidence
@@ -6202,11 +6208,11 @@ func showBuildMeta(db *database, t *table) scm.Scmer {
 		}
 	}
 	return scm.NewSlice([]scm.Scmer{
-		scm.NewString("Name"), scm.NewString(t.Name),
+		scm.NewString("Name"), scm.NewString(name),
 		scm.NewString("Engine"), scm.NewString(engine),
-		scm.NewString("Collation"), scm.NewString(t.Collation),
-		scm.NewString("Charset"), scm.NewString(t.Charset),
-		scm.NewString("Comment"), scm.NewString(t.Comment),
+		scm.NewString("Collation"), scm.NewString(collation),
+		scm.NewString("Charset"), scm.NewString(charset),
+		scm.NewString("Comment"), scm.NewString(comment),
 		scm.NewString("AutoIncrement"), scm.NewInt(int64(nextAutoIncrement)),
 		scm.NewString("Unique"), scm.NewSlice(uniques),
 		scm.NewString("ForeignKeys"), scm.NewSlice(foreignKeys),

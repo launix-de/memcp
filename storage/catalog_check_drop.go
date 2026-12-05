@@ -101,6 +101,7 @@ func (tx *TxContext) dropCatalogCheck(t *table, name string) bool {
 func removeCheckMetadata(base *tableShowColumnsSnapshot, name string, published bool) (*tableShowColumnsSnapshot, uint) {
 	var result tableShowColumnsSnapshot
 	var metadata tableShowColumnsSnapshotMetadata
+	metadata.header = base.metadata.header // inherit only frozen header data; private views keep planner graphs absent
 	if published {
 		result, metadata = *base, *base.metadata
 	} else {

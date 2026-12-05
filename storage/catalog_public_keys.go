@@ -392,6 +392,7 @@ func keyNameConflict(db *database, t *table, key uniqueKey, keys map[*table][]un
 func replaceUniqueMetadata(base *tableShowColumnsSnapshot, keys []uniqueKey, published bool) (*tableShowColumnsSnapshot, uint) {
 	var result tableShowColumnsSnapshot
 	var metadata tableShowColumnsSnapshotMetadata
+	metadata.header = base.metadata.header // inherit only frozen header data; private views keep planner graphs absent
 	if published {
 		result, metadata = *base, *base.metadata
 	} else {

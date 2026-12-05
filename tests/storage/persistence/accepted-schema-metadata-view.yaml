@@ -1,0 +1,126 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Public accepted schema metadata stays distinct from the original native
+    working declaration
+setup:
+- sql: CREATE TABLE metadata_view_parent(id INT PRIMARY KEY)
+- sql: CREATE TABLE metadata_view_child(id INT PRIMARY KEY,parent_id INT)
+- sql: INSERT INTO metadata_view_parent VALUES(1)
+- sql: INSERT INTO metadata_view_child VALUES(10,1)
+- scm: (registertriggerlanguage "metadata-view-check" (lambda (source _context) (lambda
+    (OLD NEW session tx) true)) false true false)
+- scm: (registertriggerlanguage "metadata-view-statement" (lambda (source _context)
+    (lambda (OLD NEW session tx) source)) false false true)
+cleanup:
+- sql: DROP TABLE IF EXISTS metadata_view_child
+- sql: DROP TABLE IF EXISTS metadata_view_parent
+test_cases:
+- name: Pending FK unique and CHECK share one accepted native metadata cut
+  scm: |
+    (begin
+     (define owner (newsession)) (owner "username" "root")
+     (define result (try (lambda () (begin
+      (tx_begin owner) (define tx (owner "__memcp_tx"))
+      (define child (table "memcp-tests" false "metadata_view_child" false tx))
+      (define parent (table "memcp-tests" false "metadata_view_parent" false tx))
+      (createforeignkey child "FK_metadata_view" '("parent_id") parent '("id") "restrict" "restrict" tx)
+      (createkey child "UX_metadata_view" true '("parent_id") tx)
+      (createcheck child "CK_metadata_view" "metadata-view-check" "true" '("id") tx owner)
+      (define own (show child "constraints" tx))
+      (define public (show child "constraints"))
+      (define full ((show "memcp-tests" "metadata_view_child" true) "meta"))
+      (and (equal? (count (own "ForeignKeys")) 1)
+       (equal? ((car (own "ForeignKeys")) "Id") "FK_metadata_view")
+       (expression_equal? ((car (own "ForeignKeys")) "LocalColumns") '("parent_id"))
+       (equal? ((car (own "ForeignKeys")) "OtherTable") "metadata_view_parent")
+       (expression_equal? ((car (own "ForeignKeys")) "OtherColumns") '("id"))
+       (equal? (count (own "Unique")) 2) (equal? (count (own "Checks")) 1)
+       (empty_list? (public "ForeignKeys")) (equal? (count (public "Unique")) 1)
+       (empty_list? (coalesceNil (public "Checks") '()))
+       (empty_list? (full "ForeignKeys")) (equal? (count (full "Unique")) 1)
+       (equal? (count (((show child "declarations") "constraints") "ForeignKeys")) 0))
+    )) (lambda (failure) (list "unexpected_native_failure" (string failure)))))
+     (tx_rollback owner)
+     result)
+  expect:
+    result: true
+- name: Native metadata rollback preserves every initial child row
+  sql: SELECT id,parent_id FROM metadata_view_child ORDER BY id
+  expect:
+    rows: 1
+    data:
+    - id: 10
+      parent_id: 1
+- name: Initial empty accepted trigger image hides pending recipe through every public
+    metadata API
+  scm: |
+    (begin
+     (define owner (newsession)) (owner "username" "root")
+     (define result (try (lambda () (begin
+      (tx_begin owner) (define tx (owner "__memcp_tx"))
+      (define child (table "memcp-tests" false "metadata_view_child" false tx))
+      (define parent (table "memcp-tests" false "metadata_view_parent" false tx))
+      (createstatementtrigger child "TR_metadata_view" "after_statement" "metadata-view-statement" "11" '("update") false false tx)
+      (define own (show child "statement_triggers" tx))
+      (define public (show child "statement_triggers"))
+      (and (equal? (count own) 1) (equal? ((car own) "source") "11")
+       (expression_equal? ((car own) "events") '("update"))
+       (empty_list? public) (empty_list? (show_triggers "memcp-tests" "metadata_view_child"))
+       (empty_list? ((show "memcp-tests" "metadata_view_child" true) "triggers")))
+    )) (lambda (failure) (list "unexpected_native_failure" (string failure)))))
+     (tx_rollback owner)
+     result)
+  expect:
+    result: true
+- name: Install the real committed statement predecessor for metadata rewind
+  scm: |
+    (begin
+     (define owner (newsession)) (owner "username" "root")
+     (define result (try (lambda () (begin
+      (tx_begin owner) (define tx (owner "__memcp_tx"))
+      (define child (table "memcp-tests" false "metadata_view_child" false tx))
+      (createstatementtrigger child "TR_metadata_view" "after_statement" "metadata-view-statement" "11" '("update") false false tx)
+      (tx_commit owner) true)) (lambda (failure) (list "unexpected_native_failure" (string failure)))))
+     (tx_rollback owner) result)
+  expect:
+    result: true
+- name: Pending replacement and DROP keep accepted full SHOW and SHOW TRIGGERS while
+    owner rewinds
+  scm: |
+    (begin
+     (define owner (newsession)) (owner "username" "root")
+     (define result (try (lambda () (begin
+      (tx_begin owner) (define tx (owner "__memcp_tx"))
+      (define child (table "memcp-tests" false "metadata_view_child" false tx))
+      (define parent (table "memcp-tests" false "metadata_view_parent" false tx))
+      (define zero (tx_savepoint tx))
+      (createstatementtrigger child "TR_metadata_view" "after_statement" "metadata-view-statement" "12" '("delete") true true tx)
+      (define middle (tx_savepoint tx))
+      (dropstatementtrigger "memcp-tests" "TR_metadata_view" false tx)
+      (define public (show child "statement_triggers"))
+      (define visible (show_triggers "memcp-tests" "metadata_view_child"))
+      (define full ((show "memcp-tests" "metadata_view_child" true) "triggers"))
+      (define absent (empty_list? (show child "statement_triggers" tx)))
+      (tx_rollback_to_savepoint tx middle)
+      (define restored (show child "statement_triggers" tx))
+      (tx_rollback_to_savepoint tx zero)
+      (define original (show child "statement_triggers" tx))
+      (and absent (equal? (count public) 1) (equal? ((car public) "source") "11")
+       (expression_equal? ((car public) "events") '("update"))
+       (equal? (count visible) 1) (equal? ((car visible) "Statement") "11")
+       (expression_equal? ((car visible) "StatementEvents") '("update"))
+       (equal? (count full) 1) (expression_equal? ((car full) "events") '("update"))
+       (equal? ((car restored) "source") "12") (equal? ((car original) "source") "11"))
+    )) (lambda (failure) (list "unexpected_native_failure" (string failure)))))
+     (tx_rollback owner)
+     result)
+  expect:
+    result: true
+- name: Statement metadata rollback leaves the complete parent rows unchanged
+  sql: SELECT id FROM metadata_view_parent ORDER BY id
+  expect:
+    rows: 1
+    data:
+    - id: 1

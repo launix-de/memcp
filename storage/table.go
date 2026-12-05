@@ -1526,6 +1526,7 @@ func (t *table) collectStatisticsFromShards(shards []*storageShard) {
 			if t.showColumnsSnapshot.CompareAndSwap(nil, replacement) {
 				t.columnNamesSnapshot.CompareAndSwap(nil, replacement.metadata.columnNames)
 				t.publishPlannerStatsToken()
+				t.publishSchemaMetadata()
 				return
 			}
 			continue
@@ -1538,6 +1539,7 @@ func (t *table) collectStatisticsFromShards(shards []*storageShard) {
 			// have published its successor before its full SHOW snapshot; never
 			// replace that newer INSERT/name contract with this older generation.
 			t.publishPlannerStatsToken()
+			t.publishSchemaMetadata()
 			return
 		}
 	}
@@ -2129,18 +2131,34 @@ func (t *table) metadataMemory() uint {
 	size := uint(unsafe.Sizeof(*t)) + uint(len(t.Name))
 	var descriptions, borrowedDescriptions schemaMemoryGraph
 	if snapshot := t.showColumnsSnapshot.Load(); snapshot != nil && snapshot.metadata != nil {
+		var currentOwned, currentBorrowed schemaMemoryGraph
 		description := snapshot.metadata.description
-		descriptions.description(description)
+		currentOwned.metadataHeader(snapshot.metadata.header)
+		if previous := snapshot.metadata.catalogPrevious; previous != nil && previous.metadata != nil {
+			currentOwned.metadataHeader(previous.metadata.header)
+		}
+		currentBorrowed.projection(schemaProjection{name: t.Name, collation: t.Collation, charset: t.Charset, comment: t.Comment, unique: t.Unique, foreign: t.Foreign}, true)
+		currentOwned.description(description)
 		if description != nil {
-			// The new shallow field arrays own their containers. Their pure
-			// children still belong to the existing SHOW/column scalar owner.
+			// These shallow data arrays/header copies own their containers;
+			// scalar children remain with the existing column/declaration owner.
 			for _, column := range description.columns {
-				borrowedDescriptions.text(column.physical)
-				borrowedDescriptions.text(column.visible)
+				currentBorrowed.text(column.physical)
+				currentBorrowed.text(column.visible)
 				for _, value := range column.value.Slice() {
-					borrowedDescriptions.value(value)
+					currentBorrowed.value(value)
 				}
 			}
+		}
+		size += currentOwned.extra(&currentBorrowed)
+		// Everything in the current SHOW graph has its existing table owner
+		// (including the additional cold header above). Shared accepted/composed
+		// roots below must not charge that same current graph a second time.
+		borrowedDescriptions.show(snapshot)
+		if previous := snapshot.metadata.catalogPrevious; previous != nil && previous.metadata != nil && previous.metadata.columns != nil && previous.metadata.columns != snapshot.metadata.columns {
+			columns := previous.metadata.columns
+			descriptions.object(unsafe.Pointer(columns), schemaMemoryDefinition, uint(unsafe.Sizeof(columns.rawDistinctEstimates)))
+			schemaMemoryVectorOf(&descriptions, columns.rawDistinctEstimates)
 		}
 	}
 	if t.schema != nil {
@@ -2154,9 +2172,15 @@ func (t *table) metadataMemory() uint {
 		if publication.owner.Load() == nil {
 			descriptions.object(unsafe.Pointer(publication), schemaMemoryDefinition, uint(unsafe.Sizeof(*publication)))
 			descriptions.description(publication.base)
+			descriptions.acceptedMetadata(publication.accepted.Load())
+			descriptions.show(publication.metadata.Load())
 		} else {
 			// Its actual original journal already charges the frozen base.
 			borrowedDescriptions.description(publication.base)
+			borrowedDescriptions.acceptedMetadata(publication.accepted.Load())
+			// Independent statistics/runtime publishers replace this child without
+			// changing the original undo; its additional containers are table-owned.
+			descriptions.show(publication.metadata.Load())
 		}
 	}
 	size += descriptions.extra(&borrowedDescriptions)
@@ -2262,6 +2286,7 @@ func (t *table) metadataMemory() uint {
 		if snapshot.metadata.columns != nil {
 			// Names borrow the column strings; charge only the new pointer array.
 			size += uint(cap(snapshot.metadata.columns.names)) * uint(unsafe.Sizeof(""))
+			size += uint(unsafe.Sizeof(snapshot.metadata.columns.rawDistinctEstimates)) + uint(cap(snapshot.metadata.columns.rawDistinctEstimates))*uint(unsafe.Sizeof(uint64(0)))
 		}
 		// Descriptive data survives statistics renders. Count each owned wrapper
 		// or formatted type once even while current SHOW and the schema-owned
@@ -2403,6 +2428,7 @@ type tableShowColumnsSnapshot struct {
 }
 
 type tableShowColumnsSnapshotMetadata struct {
+	header                    *schemaMetadataHeader
 	description               *schemaTableDescription
 	logicalIndexes            []logicalIndexDeclaration
 	indexRows                 scm.Scmer
@@ -2481,9 +2507,10 @@ func plannerStatisticsFingerprint(rowEstimate, columnsFingerprint uint64) uint64
 }
 
 type tableShowColumnsMetadata struct {
-	names             []string
-	distinctEstimates []uint64
-	plannerStatistics []*columnPlannerStatistics
+	names                []string
+	distinctEstimates    []uint64
+	rawDistinctEstimates []uint64 // full SHOW's original marginal estimator, before display/domain normalization
+	plannerStatistics    []*columnPlannerStatistics
 }
 
 type tableColumnNamesSnapshot struct {
@@ -2519,6 +2546,7 @@ func (t *table) buildShowColumnsSnapshot(rowEstimate uint, columnNames *tableCol
 	plannerColumnsFingerprint := uint64(0x6a09e667f3bcc909)
 	names := make([]string, len(columns))
 	distinctEstimates := make([]uint64, len(columns))
+	rawDistinctEstimates := make([]uint64, len(columns))
 	plannerStatistics := make([]*columnPlannerStatistics, len(columns))
 	filterSchema := storedColumnFilterSchema(t.Collation, columns)
 	for i, c := range columns {
@@ -2536,6 +2564,7 @@ func (t *table) buildShowColumnsSnapshot(rowEstimate uint, columnNames *tableCol
 			}
 		}
 		distinctEstimate := atomic.LoadUint64(&c.DistinctEstimate)
+		rawDistinctEstimates[i] = distinctEstimate
 		if distinctEstimate == 0 {
 			distinctEstimate = uint64(rowEstimate)
 		}
@@ -2566,9 +2595,10 @@ func (t *table) buildShowColumnsSnapshot(rowEstimate uint, columnNames *tableCol
 		metadata: &tableShowColumnsSnapshotMetadata{
 			plannerColumnsFingerprint: plannerColumnsFingerprint,
 			columns: &tableShowColumnsMetadata{
-				names:             names,
-				distinctEstimates: distinctEstimates,
-				plannerStatistics: plannerStatistics,
+				names:                names,
+				distinctEstimates:    distinctEstimates,
+				rawDistinctEstimates: rawDistinctEstimates,
+				plannerStatistics:    plannerStatistics,
 			},
 			columnNames: columnNames,
 			columnRows:  scm.NewSlice(result),
@@ -2577,6 +2607,7 @@ func (t *table) buildShowColumnsSnapshot(rowEstimate uint, columnNames *tableCol
 	}
 	snapshot.metadata.description = buildSchemaTableDescription(columns, snapshot.metadata.columnRows)
 	if current := t.showColumnsSnapshot.Load(); current != nil {
+		snapshot.metadata.header = current.metadata.header
 		snapshot.metadata.catalogVersion = current.metadata.catalogVersion
 		snapshot.metadata.catalogPrevious = current.metadata.catalogPrevious
 		snapshot.metadata.statistics = current.metadata.statistics
@@ -2587,6 +2618,7 @@ func (t *table) buildShowColumnsSnapshot(rowEstimate uint, columnNames *tableCol
 		snapshot.metadata.foreignByID = current.metadata.foreignByID
 		snapshot.metadata.declarations = current.metadata.declarations
 	} else {
+		snapshot.metadata.header = t.schemaMetadataHeader()
 		snapshot.metadata.declarations = buildTableDeclarations(snapshot.metadata.columnRows, snapshot.metadata.constraints)
 	}
 	return snapshot
@@ -2835,7 +2867,7 @@ func (t *table) buildForeignConstraintMetadata(foreignDeclarations []foreignKey)
 // schema/table/shard lock, visits storage, rebuilds metadata, or updates counters.
 func (t *table) Constraints() scm.Scmer {
 	if t != nil {
-		if snapshot := t.catalogVisibleMetadata(); snapshot != nil && !snapshot.metadata.constraints.IsNil() {
+		if snapshot := t.acceptedSchemaMetadata(nil, t.catalogVisibleMetadata); snapshot != nil && !snapshot.metadata.constraints.IsNil() {
 			return snapshot.metadata.constraints
 		}
 	}
@@ -2861,6 +2893,7 @@ func (t *table) publishShowColumnsSnapshotData(constraintsChanged bool, declarat
 	for {
 		current := t.showColumnsSnapshot.Load()
 		snapshot := t.buildShowColumnsSnapshot(t.CountEstimate(), nil)
+		snapshot.metadata.header = t.schemaMetadataHeader()
 		if constraintsChanged {
 			snapshot.metadata.logicalIndexes = t.LogicalIndexes
 			snapshot.metadata.indexRows = logicalIndexRows(t.LogicalIndexes, snapshot.metadata.columnNames)
@@ -2952,6 +2985,7 @@ func (t *table) publishRestoredShowColumnsSnapshot(names *tableColumnNamesSnapsh
 		snapshot := t.buildShowColumnsSnapshot(rows, names)
 		// The original schema undo owns logical constraints. Independent runtime
 		// trigger programs do not replace this column/constraint description.
+		snapshot.metadata.header = before.metadata.header
 		snapshot.metadata.logicalIndexes = before.metadata.logicalIndexes
 		snapshot.metadata.indexRows = before.metadata.indexRows
 		snapshot.metadata.constraints = before.metadata.constraints
@@ -2995,6 +3029,7 @@ func (t *table) refreshShowColumnsStatistics() scm.Scmer {
 		if t.showColumnsSnapshot.CompareAndSwap(current, snapshot) {
 			t.columnNamesSnapshot.CompareAndSwap(names, snapshot.metadata.columnNames)
 			t.publishPlannerStatsToken()
+			t.publishSchemaMetadata()
 			visible := t.catalogVisibleMetadata()
 			if visible.value.IsNil() {
 				return visible.metadata.columnRows
@@ -3011,7 +3046,7 @@ func (t *table) Declarations(tx *TxContext) scm.Scmer {
 	if t == nil {
 		return scm.NewNil()
 	}
-	snapshot := t.declarationMetadataForTx(tx, nil)
+	snapshot := t.descriptiveMetadataForTx(tx)
 	if snapshot == nil || snapshot.metadata == nil {
 		return scm.NewNil()
 	}
@@ -3052,6 +3087,7 @@ func (t *table) invalidateShowColumnsSnapshot() {
 	for {
 		current := t.showColumnsSnapshot.Load()
 		snapshot := t.buildShowColumnsSnapshot(t.CountEstimate(), names)
+		snapshot.metadata.header = t.schemaMetadataHeader()
 		snapshot.metadata.declarations = buildTableDeclarations(snapshot.metadata.columnRows, snapshot.metadata.constraints)
 		if t.showColumnsSnapshot.CompareAndSwap(current, snapshot) {
 			t.publishSchemaDescription(snapshot)
@@ -3069,7 +3105,7 @@ func (t *table) ShowColumn(name string, ignoreCase bool, tx *TxContext) scm.Scme
 	if t == nil {
 		return scm.NewNil()
 	}
-	snapshot := t.declarationMetadataForTx(tx, nil)
+	snapshot := t.descriptiveMetadataForTx(tx)
 	if snapshot == nil || snapshot.metadata == nil || snapshot.metadata.columnNames == nil {
 		return scm.NewNil()
 	}
@@ -3093,7 +3129,7 @@ func (t *table) ShowComputation(name string, ignoreCase bool, tx *TxContext) scm
 	if t == nil {
 		return scm.NewNil()
 	}
-	snapshot := t.declarationMetadataForTx(tx, nil)
+	snapshot := t.descriptiveMetadataForTx(tx)
 	if snapshot == nil || snapshot.metadata == nil || snapshot.metadata.columnNames == nil {
 		return scm.NewNil()
 	}
@@ -3131,7 +3167,7 @@ func (t *table) ShowColumns(tx *TxContext) scm.Scmer {
 	if t == nil {
 		return scm.NewNil()
 	}
-	snapshot := t.declarationMetadataForTx(tx, nil)
+	snapshot := t.descriptiveMetadataForTx(tx)
 	if snapshot != nil && !snapshot.value.IsNil() {
 		return snapshot.value
 	}

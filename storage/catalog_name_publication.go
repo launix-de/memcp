@@ -116,7 +116,10 @@ func (db *database) publishLoadedNameMetadata() {
 	}
 	for _, t := range tables {
 		snapshot, _ := t.projectConstraintNames(views[t], views, nil)
-		t.showColumnsSnapshot.Store(snapshot)
+		replacement, metadata := *snapshot, *snapshot.metadata
+		metadata.header = t.schemaMetadataHeader()
+		replacement.metadata = &metadata
+		t.showColumnsSnapshot.Store(&replacement)
 		t.publishPlannerStatsToken()
 	}
 }

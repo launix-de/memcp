@@ -356,7 +356,7 @@ func (changes *publicCatalogChanges) validateConstraintStateEndpointsLocked(tx *
 }
 
 func replaceConstraintStateMetadata(base *tableShowColumnsSnapshot, updates map[string]*catalogConstraintState) (*tableShowColumnsSnapshot, uint) {
-	result := &tableShowColumnsSnapshot{metadata: &tableShowColumnsSnapshotMetadata{}}
+	result := &tableShowColumnsSnapshot{metadata: &tableShowColumnsSnapshotMetadata{header: base.metadata.header}}
 	result.metadata.columnNames = base.metadata.columnNames
 	result.metadata.columnRows = base.metadata.columnRows
 	result.metadata.logicalIndexes, result.metadata.indexRows = base.metadata.logicalIndexes, base.metadata.indexRows

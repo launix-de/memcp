@@ -89,9 +89,11 @@ func (description *schemaTableDescription) column(name string, ignoreCase bool) 
 // publication provenance only; it cannot grant an edit, data or trigger right.
 // Unknown completion drops the transaction pointer, keeping only immutable data.
 type schemaDescriptionPublication struct {
-	table *table
-	owner atomic.Pointer[transactionState]
-	base  *schemaTableDescription
+	table    *table
+	owner    atomic.Pointer[transactionState]
+	base     *schemaTableDescription
+	accepted atomic.Pointer[schemaAcceptedMetadata]
+	metadata atomic.Pointer[tableShowColumnsSnapshot]
 }
 
 func (tx *TxContext) captureSchemaDescription(before *schemaProjection) {
@@ -104,6 +106,9 @@ func (tx *TxContext) captureSchemaDescription(before *schemaProjection) {
 	if publication == nil {
 		publication = &schemaDescriptionPublication{table: t}
 		publication.owner.Store(tx.transactionState)
+		accepted := newSchemaAcceptedMetadata(before)
+		publication.accepted.Store(accepted)
+		publication.metadata.Store(accepted.show)
 		view := t.schema.catalogView()
 		if directory := view.descriptions.Load(); directory != nil {
 			publication.base = directory.tables[t]
@@ -168,6 +173,7 @@ func (t *table) publicSchemaDescription(working *schemaTableDescription) *schema
 // Hidden/private inputs retain their original scope; no public descriptor is
 // manufactured by seeing a current native table pointer.
 func (t *table) publishSchemaDescription(snapshot *tableShowColumnsSnapshot) {
+	t.publishSchemaMetadata()
 	if t.schema == nil || snapshot == nil || snapshot.metadata == nil {
 		return
 	}
@@ -268,6 +274,9 @@ func (tx *TxContext) restoreSchemaDescription(before *schemaProjection) {
 		if publication.table != before.table || publication.owner.Load() != tx.transactionState || !before.table.schemaDescription.CompareAndSwap(publication, before.descriptionPrevious) {
 			panic("schema description undo lost its original publication")
 		}
+		if publication != before.descriptionPrevious {
+			publication.releaseAcceptedMetadata()
+		}
 	}
 }
 
@@ -302,7 +311,9 @@ func (tx *TxContext) acceptSchemaDescriptions(finalization *nativeFinalization) 
 					db.schemalock.Unlock()
 					panic("accepted schema description lost its original journal")
 				}
-				before.table.schemaDescription.CompareAndSwap(p, nil)
+				if before.table.schemaDescription.CompareAndSwap(p, nil) {
+					p.releaseAcceptedMetadata()
+				}
 			}
 		}
 		tx.schemas.mu.Unlock()

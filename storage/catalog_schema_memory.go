@@ -193,6 +193,9 @@ func (g *schemaMemoryGraph) projection(p schemaProjection, containers bool) {
 	if publication := p.descriptionPublication; publication != nil {
 		g.object(unsafe.Pointer(publication), schemaMemoryDefinition, uint(unsafe.Sizeof(*publication)))
 		g.description(publication.base)
+		g.acceptedMetadata(publication.accepted.Load())
+		// The independently refreshed composed child belongs to table metadata,
+		// not this immutable original journal graph.
 	}
 	if source := p.creationSource; source != nil && p.table != nil && source.database == p.table.schema {
 		g.object(unsafe.Pointer(source), schemaMemoryDefinition, uint(unsafe.Sizeof(*source)))
@@ -412,6 +415,7 @@ func (g *schemaMemoryGraph) show(snapshot *tableShowColumnsSnapshot) {
 	if metadata := snapshot.metadata; metadata != nil {
 		g.object(unsafe.Pointer(metadata), schemaMemoryDefinition, uint(unsafe.Sizeof(*metadata)))
 		g.names(metadata.columnNames)
+		g.metadataHeader(metadata.header)
 		g.description(metadata.description)
 		if statistics := metadata.statistics; statistics != nil {
 			g.object(unsafe.Pointer(statistics), schemaMemoryDefinition, uint(unsafe.Sizeof(*statistics)))
@@ -426,6 +430,7 @@ func (g *schemaMemoryGraph) show(snapshot *tableShowColumnsSnapshot) {
 			g.object(unsafe.Pointer(columns), schemaMemoryDefinition, uint(unsafe.Sizeof(*columns)))
 			g.strings(columns.names, true)
 			schemaMemoryVectorOf(g, columns.distinctEstimates)
+			schemaMemoryVectorOf(g, columns.rawDistinctEstimates)
 			schemaMemoryVectorOf(g, columns.plannerStatistics)
 			for _, stats := range columns.plannerStatistics {
 				g.statistics(stats)
