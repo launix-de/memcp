@@ -2013,7 +2013,10 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html */
 		(atom "CREATE" true)
 		(atom "TABLE" true)
 		(define ifnotexists (? (parser '((atom "IF" true) (atom "NOT" true) (atom "EXISTS" true)) true)))
-		(define id (or (parser '((define schema2 sql_identifier) "." (define id sql_identifier)) id) sql_identifier))
+		/* Each child parser exports its VALUE, not its capture environment. */
+		(define target (or
+			(parser '((define schema2 sql_identifier) "." (define id sql_identifier)) (list schema2 id))
+			(parser (define id sql_identifier) (list nil id))))
 		"("
 		(define cols (* (or
 			(parser '((atom "PRIMARY" true) (atom "KEY" true) "(" (define cols (+ sql_identifier ",")) ")") '((quote list) "unique" "PRIMARY" (cons (quote list) cols)))
@@ -2060,9 +2063,10 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html */
 			(parser '((atom "COLLATE" true) (define collation (regex "[a-zA-Z0-9_]+"))) '("collation" collation))
 			(parser '((atom "AUTO_INCREMENT" true) "=" (define collation (regex "[0-9]+"))) '("auto_increment" collation))
 		) (? ",")))
-	) '((quote !begin) '((quote sql_create_table) (coalesce schema2 schema) id
-			(cons (quote list) (mysql_primary_columns (mysql_foreign_columns id cols)))
-			(cons (quote list) (merge options)) ifnotexists (quote tx)) 0)))
+	) (match target '(schema2 id)
+			'((quote !begin) '((quote sql_create_table) (coalesce schema2 schema) id
+				(cons (quote list) (mysql_primary_columns (mysql_foreign_columns id cols)))
+				(cons (quote list) (merge options)) ifnotexists (quote tx)) 0))))
 
 	(define sql_alter_table (parser '(
 		(atom "ALTER" true)
