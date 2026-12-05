@@ -1,0 +1,260 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Complete physical input cohorts finalize common guard dependencies after selected preparation coverage is known
+test_cases:
+- name: Public preparation covers the common cost bound without authorizing the caller arm
+  scm: |-
+    (begin
+      (define probe (lambda (public_input caller_input common_input selected_profile actual_caller metric present allowed standalone)
+        (begin
+          (define decision "complete-cohort-threshold")
+          (define key (planner_queryplan_observation_metric_key decision))
+          (define planning (sql_queryplan_initialize_collector (newsession) nil))
+          (planning "__memcp_queryplan_input_alternatives" (newsession))
+          (planner_record_guard_condition (list 'session "allowed") planning)
+          (define rows (planner_guard_runtime_binding
+            (list 'coalesceNil (planner_queryplan_observation_read_expr key) 40) planning (list)))
+          (planner_record_guard_condition (list '< rows 10) planning)
+          (define add_input (lambda (collector) (planner_register_queryplan_observation
+            decision (list 'quote 99) (symbol "__queryplan_observed_value") collector)))
+          (if common_input (add_input planning) true)
+          (define expression (if standalone (sql_queryplan_guard_from_session planning)
+            (begin
+              (define common (sql_queryplan_take_input_collector planning))
+              (define public (sql_queryplan_fork_collector planning))
+              (define caller (sql_queryplan_fork_collector planning))
+              (if public_input (add_input public) true)
+              (if caller_input (add_input caller) true)
+              (sql_queryplan_register_input_alternatives planning false common
+                (sql_queryplan_input_collector public) (sql_queryplan_input_collector caller) selected_profile)
+              (define body (sql_queryplan_input_guard (sql_queryplan_input_alternatives planning) true false))
+              (list (list 'lambda (list '__physical_input_context) body) (list 'list actual_caller)))))
+          (define metrics (newsession))
+          (if present (metrics key metric) true)
+          (define state (newsession)) (state "reads" 0)
+          (define session (lambda args
+            (if (equal? (car args) "get_or_compute_scoped")
+              (begin (state "reads" (+ (state "reads") 1)) metrics)
+              (equal? (car args) "allowed") allowed
+              (error "unexpected cohort guard session request"))))
+          (define guard (sql_queryplan_compile_formula nil expression))
+          (list (guard session nil nil nil) (state "reads")))))
+      (list
+          (probe true false false nil false 2 true true false)
+          (probe true false false nil true 2 true true false)
+          (probe true false false nil false 12 true true false)
+          (probe true false false nil false nil true true false)
+          (probe true false false nil false 2 false true false)))
+  expect:
+    data:
+    - - - true
+        - 1
+      - - false
+        - 0
+      - - false
+        - 1
+      - - false
+        - 1
+      - - false
+        - 1
+- name: Caller preparation covers only the caller cost bound
+  scm: |-
+    (begin
+      (define probe (lambda (public_input caller_input common_input selected_profile actual_caller metric present allowed standalone)
+        (begin
+          (define decision "complete-cohort-threshold")
+          (define key (planner_queryplan_observation_metric_key decision))
+          (define planning (sql_queryplan_initialize_collector (newsession) nil))
+          (planning "__memcp_queryplan_input_alternatives" (newsession))
+          (planner_record_guard_condition (list 'session "allowed") planning)
+          (define rows (planner_guard_runtime_binding
+            (list 'coalesceNil (planner_queryplan_observation_read_expr key) 40) planning (list)))
+          (planner_record_guard_condition (list '< rows 10) planning)
+          (define add_input (lambda (collector) (planner_register_queryplan_observation
+            decision (list 'quote 99) (symbol "__queryplan_observed_value") collector)))
+          (if common_input (add_input planning) true)
+          (define expression (if standalone (sql_queryplan_guard_from_session planning)
+            (begin
+              (define common (sql_queryplan_take_input_collector planning))
+              (define public (sql_queryplan_fork_collector planning))
+              (define caller (sql_queryplan_fork_collector planning))
+              (if public_input (add_input public) true)
+              (if caller_input (add_input caller) true)
+              (sql_queryplan_register_input_alternatives planning false common
+                (sql_queryplan_input_collector public) (sql_queryplan_input_collector caller) selected_profile)
+              (define body (sql_queryplan_input_guard (sql_queryplan_input_alternatives planning) true false))
+              (list (list 'lambda (list '__physical_input_context) body) (list 'list actual_caller)))))
+          (define metrics (newsession))
+          (if present (metrics key metric) true)
+          (define state (newsession)) (state "reads" 0)
+          (define session (lambda args
+            (if (equal? (car args) "get_or_compute_scoped")
+              (begin (state "reads" (+ (state "reads") 1)) metrics)
+              (equal? (car args) "allowed") allowed
+              (error "unexpected cohort guard session request"))))
+          (define guard (sql_queryplan_compile_formula nil expression))
+          (list (guard session nil nil nil) (state "reads")))))
+      (list
+          (probe false true false nil false 2 true true false)
+          (probe false true false nil true 2 true true false)
+          (probe false true false nil true 12 true true false)))
+  expect:
+    data:
+    - - - false
+        - 0
+      - - true
+        - 1
+      - - false
+        - 1
+- name: Common inputs cover both arms and earlier rejection prevents an observation read
+  scm: |-
+    (begin
+      (define probe (lambda (public_input caller_input common_input selected_profile actual_caller metric present allowed standalone)
+        (begin
+          (define decision "complete-cohort-threshold")
+          (define key (planner_queryplan_observation_metric_key decision))
+          (define planning (sql_queryplan_initialize_collector (newsession) nil))
+          (planning "__memcp_queryplan_input_alternatives" (newsession))
+          (planner_record_guard_condition (list 'session "allowed") planning)
+          (define rows (planner_guard_runtime_binding
+            (list 'coalesceNil (planner_queryplan_observation_read_expr key) 40) planning (list)))
+          (planner_record_guard_condition (list '< rows 10) planning)
+          (define add_input (lambda (collector) (planner_register_queryplan_observation
+            decision (list 'quote 99) (symbol "__queryplan_observed_value") collector)))
+          (if common_input (add_input planning) true)
+          (define expression (if standalone (sql_queryplan_guard_from_session planning)
+            (begin
+              (define common (sql_queryplan_take_input_collector planning))
+              (define public (sql_queryplan_fork_collector planning))
+              (define caller (sql_queryplan_fork_collector planning))
+              (if public_input (add_input public) true)
+              (if caller_input (add_input caller) true)
+              (sql_queryplan_register_input_alternatives planning false common
+                (sql_queryplan_input_collector public) (sql_queryplan_input_collector caller) selected_profile)
+              (define body (sql_queryplan_input_guard (sql_queryplan_input_alternatives planning) true false))
+              (list (list 'lambda (list '__physical_input_context) body) (list 'list actual_caller)))))
+          (define metrics (newsession))
+          (if present (metrics key metric) true)
+          (define state (newsession)) (state "reads" 0)
+          (define session (lambda args
+            (if (equal? (car args) "get_or_compute_scoped")
+              (begin (state "reads" (+ (state "reads") 1)) metrics)
+              (equal? (car args) "allowed") allowed
+              (error "unexpected cohort guard session request"))))
+          (define guard (sql_queryplan_compile_formula nil expression))
+          (list (guard session nil nil nil) (state "reads")))))
+      (list
+          (probe false false true nil false 2 true true false)
+          (probe false false true nil true 2 true true false)
+          (probe false false true nil false 2 true false false)
+          (probe false false true nil true 2 true false false)))
+  expect:
+    data:
+    - - - true
+        - 1
+      - - true
+        - 1
+      - - false
+        - 0
+      - - false
+        - 0
+- name: Dispatched profile admission rejects a mismatched arm before observation work
+  scm: |-
+    (begin
+      (define probe (lambda (public_input caller_input common_input selected_profile actual_caller metric present allowed standalone)
+        (begin
+          (define decision "complete-cohort-threshold")
+          (define key (planner_queryplan_observation_metric_key decision))
+          (define planning (sql_queryplan_initialize_collector (newsession) nil))
+          (planning "__memcp_queryplan_input_alternatives" (newsession))
+          (planner_record_guard_condition (list 'session "allowed") planning)
+          (define rows (planner_guard_runtime_binding
+            (list 'coalesceNil (planner_queryplan_observation_read_expr key) 40) planning (list)))
+          (planner_record_guard_condition (list '< rows 10) planning)
+          (define add_input (lambda (collector) (planner_register_queryplan_observation
+            decision (list 'quote 99) (symbol "__queryplan_observed_value") collector)))
+          (if common_input (add_input planning) true)
+          (define expression (if standalone (sql_queryplan_guard_from_session planning)
+            (begin
+              (define common (sql_queryplan_take_input_collector planning))
+              (define public (sql_queryplan_fork_collector planning))
+              (define caller (sql_queryplan_fork_collector planning))
+              (if public_input (add_input public) true)
+              (if caller_input (add_input caller) true)
+              (sql_queryplan_register_input_alternatives planning false common
+                (sql_queryplan_input_collector public) (sql_queryplan_input_collector caller) selected_profile)
+              (define body (sql_queryplan_input_guard (sql_queryplan_input_alternatives planning) true false))
+              (list (list 'lambda (list '__physical_input_context) body) (list 'list actual_caller)))))
+          (define metrics (newsession))
+          (if present (metrics key metric) true)
+          (define state (newsession)) (state "reads" 0)
+          (define session (lambda args
+            (if (equal? (car args) "get_or_compute_scoped")
+              (begin (state "reads" (+ (state "reads") 1)) metrics)
+              (equal? (car args) "allowed") allowed
+              (error "unexpected cohort guard session request"))))
+          (define guard (sql_queryplan_compile_formula nil expression))
+          (list (guard session nil nil nil) (state "reads")))))
+      (list
+          (probe true false false (list false) false 2 true true false)
+          (probe false true false (list true) true 2 true true false)))
+  expect:
+    data:
+    - - - true
+        - 1
+      - - false
+        - 0
+- name: Standalone guards still prune unused observations and enforce their own bound
+  scm: |-
+    (begin
+      (define probe (lambda (public_input caller_input common_input selected_profile actual_caller metric present allowed standalone)
+        (begin
+          (define decision "complete-cohort-threshold")
+          (define key (planner_queryplan_observation_metric_key decision))
+          (define planning (sql_queryplan_initialize_collector (newsession) nil))
+          (planning "__memcp_queryplan_input_alternatives" (newsession))
+          (planner_record_guard_condition (list 'session "allowed") planning)
+          (define rows (planner_guard_runtime_binding
+            (list 'coalesceNil (planner_queryplan_observation_read_expr key) 40) planning (list)))
+          (planner_record_guard_condition (list '< rows 10) planning)
+          (define add_input (lambda (collector) (planner_register_queryplan_observation
+            decision (list 'quote 99) (symbol "__queryplan_observed_value") collector)))
+          (if common_input (add_input planning) true)
+          (define expression (if standalone (sql_queryplan_guard_from_session planning)
+            (begin
+              (define common (sql_queryplan_take_input_collector planning))
+              (define public (sql_queryplan_fork_collector planning))
+              (define caller (sql_queryplan_fork_collector planning))
+              (if public_input (add_input public) true)
+              (if caller_input (add_input caller) true)
+              (sql_queryplan_register_input_alternatives planning false common
+                (sql_queryplan_input_collector public) (sql_queryplan_input_collector caller) selected_profile)
+              (define body (sql_queryplan_input_guard (sql_queryplan_input_alternatives planning) true false))
+              (list (list 'lambda (list '__physical_input_context) body) (list 'list actual_caller)))))
+          (define metrics (newsession))
+          (if present (metrics key metric) true)
+          (define state (newsession)) (state "reads" 0)
+          (define session (lambda args
+            (if (equal? (car args) "get_or_compute_scoped")
+              (begin (state "reads" (+ (state "reads") 1)) metrics)
+              (equal? (car args) "allowed") allowed
+              (error "unexpected cohort guard session request"))))
+          (define guard (sql_queryplan_compile_formula nil expression))
+          (list (guard session nil nil nil) (state "reads")))))
+      (list
+          (probe false false false nil false 2 true true true)
+          (probe false false true nil false 2 true true true)
+          (probe false false true nil false 12 true true true)
+          (probe false false true nil false nil true true true)))
+  expect:
+    data:
+    - - - false
+        - 0
+      - - true
+        - 1
+      - - false
+        - 1
+      - - false
+        - 1

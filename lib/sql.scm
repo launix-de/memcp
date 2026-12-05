@@ -208,7 +208,7 @@ it deliberately receives no sole-query grant even if it calls a builtin. */
 (define sql_queryplan_input_collector (lambda (planning)
 	(if (not (sql_queryplan_input_collector_active? planning)) (list true '() true)
 		(begin
-			(define guard (sql_queryplan_guard_from_session planning))
+			(define guard (sql_queryplan_guard_body planning))
 			(list guard (sql_queryplan_preparations_from_session planning)
 				(coalesceNil (planning "__memcp_queryplan_source_eligibility") true))))))
 (define sql_queryplan_take_input_collector (lambda (planning)
@@ -216,6 +216,15 @@ it deliberately receives no sole-query grant even if it calls a builtin. */
 		(define result (sql_queryplan_input_collector planning))
 		(if (sql_queryplan_input_collector_active? planning) (sql_queryplan_initialize_collector planning (planning "__memcp_queryplan_filter_observations")) true)
 		result)))
+/* A common dependency may be prepared by the selected physical arm.
+Finalize its guard together with that arm, never with the other arm's inputs. */
+(define sql_queryplan_finalize_input_arm (lambda (common arm)
+	(list
+		(sql_queryplan_runtime_guard_expr
+			(sql_queryplan_conjoin_guards (list (car common) (car arm)))
+			(map (merge (list (cadr common) (cadr arm)))
+				(lambda (preparation) (planner_queryplan_observation_metric_key (car preparation)))))
+		(cadr arm) (nth arm 2))))
 (define sql_queryplan_register_input_alternatives (lambda (planning caller_lifetime common public caller selected_profile)
 	(begin
 		(define records (planning "__memcp_queryplan_input_alternatives"))
@@ -228,6 +237,11 @@ it deliberately receives no sole-query grant even if it calls a builtin. */
 				(not (nil? (find (sql_queryplan_input_alternatives planning)
 					sql_queryplan_input_record_dispatched? nil)))))
 			(error "query plan requires one complete read dispatch region") true)
+		(define public (sql_queryplan_finalize_input_arm common public))
+		(define caller (sql_queryplan_finalize_input_arm common caller))
+		/* Both arms now own the common guard. Keep common preparation order
+		and source eligibility in their original tuple fields. */
+		(define common (list true (cadr common) (nth common 2)))
 		(records (concat "program:" index) (list caller_lifetime common public caller selected_profile))
 		(records "count" (+ index 1)))))
 (define sql_queryplan_input_alternatives (lambda (planning)
@@ -542,7 +556,7 @@ only inputs; quoted metadata never depends on a preparation or binding. */
 			(map (produceN (coalesceNil (accumulator "count") 0))
 				(lambda (idx) (accumulator (concat "condition:" idx))))))))
 
-(define sql_queryplan_guard_from_session (lambda (planning_session)
+(define sql_queryplan_guard_body (lambda (planning_session)
 	(begin
 		(planner_filter_observation_check planning_session)
 		(define conditions (sql_queryplan_guard_conditions_from_session planning_session))
@@ -589,11 +603,15 @@ only inputs; quoted metadata never depends on a preparation or binding. */
 					(map bindings (lambda (binding)
 						(list (quote define) (car binding) (cadr binding))))
 					(list scoped_guard))))))))
-		(sql_queryplan_runtime_guard_expr
-			(if (empty_list? leading) guard_body
-				(sql_queryplan_conjoin_guards (merge (list leading (list guard_body)))))
-			(map (sql_queryplan_preparations_from_session planning_session)
-				(lambda (preparation) (planner_queryplan_observation_metric_key (car preparation))))))))
+		(if (empty_list? leading) guard_body
+			(sql_queryplan_conjoin_guards (merge (list leading (list guard_body))))))))
+/* Standalone collectors finalize against their own complete preparation set.
+Physical alternatives instead retain this body until their full arm is known. */
+(define sql_queryplan_guard_from_session (lambda (planning_session)
+	(sql_queryplan_runtime_guard_expr
+		(sql_queryplan_guard_body planning_session)
+		(map (sql_queryplan_preparations_from_session planning_session)
+			(lambda (preparation) (planner_queryplan_observation_metric_key (car preparation)))))))
 
 /* A parser envelope is (parser [options]). The optional exact_guards flag
 collects generic compile-time dependencies on an exact-cache miss. Guard-free
