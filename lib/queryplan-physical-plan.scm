@@ -1401,7 +1401,11 @@ of the same canonical producer remains a genuine relational consumer. */
 		(define unbounded_probe_candidates (eligible_probe_sources nil))
 		(define unbounded_probe_aliases (map unbounded_probe_candidates source_alias))
 		(define probe_candidates (filter
-			(eligible_probe_sources (qb_limit block))
+			/* An absent LIMIT gives both consumers the same complete selection.
+			The first pass already recorded its guards in this collector; retain
+			the consumer filter without repeating that whole selection. */
+			(if (nil? (qb_limit block)) unbounded_probe_candidates
+				(eligible_probe_sources (qb_limit block)))
 			(lambda (src)
 				(or (not (contains? prelimit_aliases (source_alias src)))
 					(contains? unbounded_probe_aliases (source_alias src))))))
