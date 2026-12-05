@@ -691,3 +691,108 @@ test_cases:
       (and rejected (equal? (scan nil target '() '() '() (lambda () true)
         '("id") (lambda (acc id) (+ acc 1)) 0 +) 0)))
   expect: {result: true}
+
+- name: ACID Pending statement CREATE exposes owner rows and rewinds native effects with its declaration
+  critical: true
+  scm: |
+    (begin
+      (define owner (newsession)) (owner "username" "root") (tx_begin_acid owner)
+      (try (lambda () (begin
+        (define tx (owner "__memcp_tx"))
+        (define target (table "memcp-tests" false "statement_decl_other" false tx))
+        (define rows (lambda (read_tx)
+          (scan read_tx target '() '() '() (lambda () true) '("id" "value")
+            (lambda (acc id value) (cons (list id value) acc)) '()
+            (lambda (left right) (merge (list left right))))))
+        (define zero (tx_savepoint tx))
+        (createstatementtrigger target "statement_decl_pending" "after_statement" "statement-event-observer" "observe"
+          '("insert") false false tx)
+        (define own (equal? (count (show target "statement_triggers" tx)) 1))
+        (define hidden (empty_list? (show target "statement_triggers")))
+        (with_table_mutation (list target) (list "insert" '()) tx owner (lambda (tx)
+          (insert target '("id" "value") (list (list 91 17)) '() nil false nil tx)))
+        (define first_rows (rows tx))
+        (define first_observer (rows nil))
+        (define first_events (list (owner "calls") (owner "old_count") (owner "new_count")
+          (owner "old_total") (owner "new_total")))
+        (tx_rollback_to_savepoint tx zero)
+        (define rewound (and (empty_list? (rows tx)) (empty_list? (show target "statement_triggers" tx))))
+        (with_table_mutation (list target) (list "insert" '()) tx owner (lambda (tx)
+          (insert target '("id" "value") (list (list 91 23)) '() nil false nil tx)))
+        (define second_rows (rows tx))
+        (define second_observer (rows nil))
+        (define calls (owner "calls"))
+        (tx_rollback owner)
+        (and own hidden rewound (expression_equal? first_rows (list (list 91 17)))
+          (empty_list? first_observer) (expression_equal? first_events '(1 0 1 0 17))
+          (expression_equal? second_rows (list (list 91 23))) (empty_list? second_observer)
+          (equal? calls 1) (empty_list? (rows nil))
+          (empty_list? (show target "statement_triggers")))))
+        (lambda (failure) (begin (tx_rollback owner) (error failure)))))
+  expect:
+    result: true
+- name: ACID Pending statement ALTER executes its actual recipe and rewinds to the committed definition
+  critical: true
+  scm: |
+    (begin
+      (define owner (newsession)) (owner "username" "root") (tx_begin_acid owner)
+      (try (lambda () (begin
+        (define tx (owner "__memcp_tx"))
+        (define target (table "memcp-tests" false "statement_decl_large" false tx))
+        (define rows (lambda (read_tx)
+          (scan read_tx target '() '() '("id") (lambda (id) (equal? id 0)) '("id" "value")
+            (lambda (acc id value) (cons (list id value) acc)) '()
+            (lambda (left right) (merge (list left right))))))
+        (define zero (tx_savepoint tx))
+        (createstatementtrigger target "statement_decl_large_observe" "after_statement" "statement-event-observer" "observe"
+          '("update") true true tx)
+        (define own (car (show target "statement_triggers" tx)))
+        (define outside (car (show target "statement_triggers")))
+        (with_table_mutation (list target) (list "update" '("value")) tx owner (lambda (tx)
+          (scan tx target '() '() '("id") (lambda (id) (equal? id 0)) '("$update")
+            (lambda (acc update) (begin (update '("value" 99)) (+ acc 1))) 0 +)))
+        (define own_rows (rows tx))
+        (define outside_rows (rows nil))
+        (define events (list (owner "calls") (owner "old_count") (owner "new_count")
+          (owner "old_total") (owner "new_total")))
+        (tx_rollback_to_savepoint tx zero)
+        (define restored (car (show target "statement_triggers" tx)))
+        (define restored_rows (rows tx))
+        (tx_rollback owner)
+        (and (expression_equal? own_rows (list (list 0 99))) (expression_equal? outside_rows (list (list 0 7)))
+          (expression_equal? events '(1 1 1 7 99))
+          (equal? (own "language") "statement-event-observer")
+          (equal? (outside "language") "statement-transition-compression")
+          (equal? (restored "language") "statement-transition-compression")
+          (expression_equal? restored_rows (list (list 0 7))) (expression_equal? (rows nil) (list (list 0 7))))))
+        (lambda (failure) (begin (tx_rollback owner) (error failure)))))
+  expect:
+    result: true
+- name: ACID Pending statement DROP allows checked row effects without executing the retired program
+  critical: true
+  scm: |
+    (begin
+      (define owner (newsession)) (owner "username" "root") (tx_begin_acid owner)
+      (try (lambda () (begin
+        (define tx (owner "__memcp_tx"))
+        (define target (table "memcp-tests" false "statement_decl_large" false tx))
+        (define rows (lambda (read_tx)
+          (scan read_tx target '() '() '("id") (lambda (id) (equal? id 0)) '("id" "value")
+            (lambda (acc id value) (cons (list id value) acc)) '()
+            (lambda (left right) (merge (list left right))))))
+        (dropstatementtrigger "memcp-tests" "statement_decl_large_observe" false tx)
+        (define hidden (empty_list? (show target "statement_triggers" tx)))
+        (define visible (equal? (count (show target "statement_triggers")) 1))
+        (with_table_mutation (list target) (list "delete" '()) tx owner (lambda (tx)
+          (scan tx target '() '() '("id") (lambda (id) (equal? id 0)) '("$update")
+            (lambda (acc update) (begin (update) (+ acc 1))) 0 +)))
+        (define own_rows (rows tx))
+        (define outside_rows (rows nil))
+        (define calls (owner "calls"))
+        (tx_rollback owner)
+        (and hidden visible (empty_list? own_rows) (expression_equal? outside_rows (list (list 0 7)))
+          (nil? calls) (expression_equal? (rows nil) (list (list 0 7)))
+          (equal? ((car (show target "statement_triggers")) "language") "statement-transition-compression"))))
+        (lambda (failure) (begin (tx_rollback owner) (error failure)))))
+  expect:
+    result: true

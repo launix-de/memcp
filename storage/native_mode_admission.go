@@ -7,6 +7,7 @@ import "fmt"
 import "sort"
 import "sync"
 import "maps"
+import "context"
 
 // Match exactly the adapter that native schema writes actually use. System
 // bootstrap is intentionally excluded by the existing native database policy.
@@ -19,8 +20,9 @@ func effectiveSchemaReplication(db *database) *replicationManager {
 
 // This is a lifetime pin in the existing database owner, not another catalog
 // or transaction registry. Resource Close releases it only after endpoint gates.
-// Namespace/schema admission publishes all increments; final decrement is
-// lock-free and can only remove an already completed native owner.
+// Namespace/schema admission publishes all increments. Ordinary pin decrements
+// remain atomic; maintenance Close also notifies the existing definition wait
+// owner under its mutex after decrement.
 type databaseLocalDeclarationLease struct {
 	db          *database
 	maintenance bool
@@ -32,7 +34,12 @@ func (lease *databaseLocalDeclarationLease) Close() error {
 		db := lease.db
 		var remaining int64
 		if lease.maintenance {
+			// Fresh schema writers use this SAME definition wait owner for
+			// the whole reservation, including before/after publication locks.
+			db.definitionMu.mu.Lock()
 			remaining = db.localCatalogMaintenance.Add(-1)
+			db.definitionMu.notifyLocked()
+			db.definitionMu.mu.Unlock()
 		} else {
 			remaining = db.localCatalogPins.Add(-1)
 		}
@@ -86,15 +93,51 @@ func (db *database) admitLocalCatalogLocked(maintenance bool) *databaseLocalDecl
 // Caller may hold an actual definition read or schemas.mu. Take namespaceMu
 // ONLY; never schema/definition/publication locks or native rights here.
 func (db *database) admitSelectedLocalSchema(maintenance bool) *databaseLocalDeclarationLease {
+	lease, conflict := db.tryAdmitSelectedLocalSchema(maintenance)
+	if conflict {
+		panic("native database declaration conflicts with active maintenance; retry statement")
+	}
+	return lease
+}
+
+// Observe a conflict without granting a reservation or starting an original
+// resource factory. Only the existing fresh schema-writer scheduler may choose
+// to wait; all checked callers retain admitSelectedLocalSchema's exact refusal.
+func (db *database) tryAdmitSelectedLocalSchema(maintenance bool) (*databaseLocalDeclarationLease, bool) {
 	databases.namespaceMu.Lock()
 	defer databases.namespaceMu.Unlock()
 	if databases.ReadMap.Get(db.Name) != db {
 		panic("native database declaration owner was replaced")
 	}
 	if effectiveSchemaReplication(db) != nil {
-		return nil
+		return nil, false
 	}
-	return db.retainCatalogNamespaceLocked(maintenance)
+	if !maintenance && db.localCatalogMaintenance.Load() != 0 {
+		return nil, true
+	}
+	return db.retainCatalogNamespaceLocked(maintenance), false
+}
+
+// Wait ONLY on the atomic reservation predicate through the existing definition
+// queue notification. This grants no definition/schema/native right. Predicate
+// subscription and maintenance decrement+notify share definitionMu.mu, avoiding
+// a lost wake in either the pre-publication or final-defer window.
+func (db *database) waitLocalSchemaMaintenance(ctx context.Context) error {
+	m := &db.definitionMu
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for db.localCatalogMaintenance.Load() != 0 {
+		changed := m.waitLocked()
+		m.mu.Unlock()
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			m.mu.Lock()
+			return ctx.Err()
+		}
+		m.mu.Lock()
+	}
+	return nil
 }
 
 // Caller owns namespaceMu and has attested this exact registered database.

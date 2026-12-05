@@ -291,6 +291,37 @@ func (tx *TxContext) retainSchemaMutationMOSI(db *database) bool {
 		// M or mixed original rights must not wait for a foreign M. Fresh originals
 		// without rights and the unchanged ordered autocommit profile may wait.
 		blocking := readProof != nil || !priorMOSI && (waitable || !retainedRights)
+		var local *databaseLocalDeclarationLease
+		if selected == nil && standalone == nil {
+			var conflict bool
+			local, conflict = db.tryAdmitSelectedLocalSchema(false)
+			if conflict {
+				if !waitable || priorMOSI || !tx.relinquishSchemaReadForWriteLocked(db, current, previous) {
+					panic("native database declaration conflicts with active maintenance; retry statement")
+				}
+				// No MOSI entry exists yet. Reverse standalone construction may
+				// still need schemas.mu, and maintenance may need our actual read.
+				locked = false
+				scope.mu.Unlock()
+				if err := db.waitLocalSchemaMaintenance(scanQueryContext(tx, cacheMapContext(scm.NewAny(tx)))); err != nil {
+					panic(err)
+				}
+				continue // resample ALL original/namespace/read/native facts
+			}
+			if local == nil {
+				panic("schema mutation native adapter changed during admission")
+			}
+		}
+		transferred := false
+		if local != nil {
+			// getOrCompute can refuse before its producer starts (for example,
+			// an original decision won). The factory owns cleanup after transfer.
+			defer func() {
+				if !transferred {
+					_ = local.Close()
+				}
+			}()
+		}
 		value := tx.getOrComputeResource(schemaMutationMOSIKey(db), scm.NewFunc(func(...scm.Scmer) scm.Scmer {
 			lease := &schemaMutationMOSILease{transaction: tx.transactionState}
 			accepted := false
@@ -306,10 +337,8 @@ func (tx *TxContext) retainSchemaMutationMOSI(db *database) bool {
 				if standalone != nil {
 					lease.retainStandaloneMutation(db, standalone)
 				} else {
-					lease.local = db.admitSelectedLocalSchema(false)
-					if lease.local == nil {
-						panic("schema mutation native adapter changed during admission")
-					}
+					lease.local = local
+					transferred = true
 				}
 			}
 			native := db.acquireSchemaMOSI(tx, selected, readProof, blocking)
