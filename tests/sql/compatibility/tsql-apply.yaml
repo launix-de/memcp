@@ -315,7 +315,12 @@ test_cases:
       SELECT r.value FROM tsql_apply_outer p
       CROSS APPLY (SELECT p.id+1 AS value) q
       CROSS APPLY (SELECT x.value FROM (SELECT q.value AS value) x) r
-    expect: {error: true}
+    # The enclosing APPLY admits q from its left input into this nested query.
+    # Valid T-SQL implementation gap; promote to critical once implemented.
+    expect:
+      rows: 5
+      data: [{value: 2}, {value: 3}, {value: 4}, {value: 5}, {value: 6}]
+    noncritical: true
   - name: CROSS APPLY dimensions retain the left integer through a text cast
     scm: |-
       (begin
