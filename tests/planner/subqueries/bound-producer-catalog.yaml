@@ -606,6 +606,148 @@ test_cases:
     - {id: 5,total: null,computed: null}
     - {id: 6,total: 50,computed: null}
 
+- name: One projector reuses the same complete stage without losing fresh NULL caller values
+  scm: |-
+    (begin
+    (define coordinate (list 'get_column "caller" false "key" false))
+    (define parameter '__stage_graph_key)
+    (define source (make_group_stage "exact-shared-stage"
+      (list "l" "memcp-tests" "bpg_lines" false true nil)
+      (list coordinate) (list coordinate) (list (list coordinate '+ 0))
+      nil (list) (list) nil nil (list)))
+    (define column (car (group_stage_aggregate_columns source)))
+    (define project (scalar_query_probe_param_projector
+      (scalar_query_probe_param_index (list coordinate) (list coordinate) (list parameter))))
+    (define bound (project (list source source)))
+    (define read (lambda (stage value)
+      (eval (list (list 'lambda (list parameter)
+        (car (scalar_first_probe_aggregate stage column))) value))))
+    (list (read (car bound) 7) (read (cadr bound) nil)
+      (identical? (car bound) (cadr bound))
+      (identical? (car bound) (project source))
+      (not (nil? (qassoc_get (gs_facts (car bound)) 'aggregate_output_columns nil)))))
+  expect:
+    result: [7, null, true, true, true]
+- name: Equal stage IDs keep different exact aggregate variants in one projection scope
+  scm: |-
+    (begin
+    (define coordinate (list 'get_column "caller" false "key" false))
+    (define parameter '__stage_variant_key)
+    (define make_stage (lambda (value)
+      (make_group_stage "same-stage-id"
+        (list "l" "memcp-tests" "bpg_lines" false true nil)
+        (list coordinate) (list coordinate) (list (list value '+ 0))
+        nil (list) (list) nil nil (list))))
+    (define first (make_stage coordinate))
+    (define second (make_stage (list '+ coordinate 100)))
+    (define first_column (car (group_stage_aggregate_columns first)))
+    (define second_column (car (group_stage_aggregate_columns second)))
+    (define project (scalar_query_probe_param_projector
+      (scalar_query_probe_param_index (list coordinate) (list coordinate) (list parameter))))
+    (define bound (project (list first second first)))
+    (define read (lambda (stage column value)
+      (eval (list (list 'lambda (list parameter)
+        (car (scalar_first_probe_aggregate stage column))) value))))
+    (list (read (nth bound 0) first_column 5)
+      (read (nth bound 1) second_column 5)
+      (read (nth bound 2) first_column nil)
+      (identical? (nth bound 0) (nth bound 2))
+      (identical? (nth bound 0) (nth bound 1))))
+  expect:
+    result: [5, 105, null, true, false]
+- name: Exact-stage memo preserves distinct caller profiles and local before parent catalog reads
+  scm: |-
+    (begin
+    (define coordinate (list 'get_column "caller" false "key" false))
+    (define parameter '__stage_context_key)
+    (define make_stage (lambda (id value facts)
+      (make_group_stage id (list "l" "memcp-tests" "bpg_lines" false true nil)
+        (list coordinate) (list coordinate) (list (list value '+ 0))
+        nil (list) (list) nil nil facts)))
+    (define local (make_stage "winner" (list '+ coordinate 100) (list)))
+    (define shadowed (make_stage "winner" (list '+ coordinate 1000) (list)))
+    (define parent_only (make_stage "parent-only" (list '+ coordinate 10000) (list)))
+    (define parent (make_indexed_lowering_catalog (list shadowed parent_only) nil))
+    (define directory (make_indexed_lowering_catalog (list local) parent))
+    (lowering_catalog_id_index directory)
+    (lowering_catalog_id_index parent)
+    (define caller (lowering_catalog_with_input_profile directory 'caller))
+    (define public (lowering_catalog_with_input_profile directory 'public))
+    (define first (make_stage "context-holder" coordinate (list (list 'lowering_catalog caller))))
+    (define second (make_stage "context-holder" coordinate (list (list 'lowering_catalog public))))
+    (define project (scalar_query_probe_param_projector
+      (scalar_query_probe_param_index (list coordinate) (list coordinate) (list parameter))))
+    (define bound (project (list first second first)))
+    (define first_catalog (group_stage_lowering_catalog (nth bound 0)))
+    (define second_catalog (group_stage_lowering_catalog (nth bound 1)))
+    (define read (lambda (catalog source id value)
+      (eval (list (list 'lambda (list parameter)
+        (car (scalar_first_probe_aggregate (stage_by_id catalog id)
+          (car (group_stage_aggregate_columns source))))) value))))
+    (list (read first_catalog local "winner" 7)
+      (read second_catalog local "winner" 8)
+      (read first_catalog parent_only "parent-only" 7)
+      (expression_equal? (lowering_catalog_input_profile first_catalog) 'caller)
+      (expression_equal? (lowering_catalog_input_profile second_catalog) 'public)
+      (identical? (nth bound 0) (nth bound 2))
+      (identical? (nth bound 0) (nth bound 1))))
+  expect:
+    result: [107, 108, 10007, true, true, true, false]
+- name: Projector scopes preserve whole computed coordinates quoted data and one runtime caller evaluation
+  scm: |-
+    (begin
+    (define coordinate (list 'get_column "caller" false "key" false))
+    (define computed (list '+ coordinate 1))
+    (define first_parameter '__computed_first)
+    (define second_parameter '__computed_second)
+    (define value (list 'list computed computed (list 'quote computed)))
+    (define source (make_group_stage "computed-shared-stage"
+      (list "l" "memcp-tests" "bpg_lines" false true nil)
+      (list computed) (list computed) (list (list value '+ 0))
+      nil (list) (list) nil nil (list)))
+    (define column (car (group_stage_aggregate_columns source)))
+    (define first (scalar_query_probe_param_projector
+      (scalar_query_probe_param_index (list computed) (list computed) (list first_parameter))))
+    (define second (scalar_query_probe_param_projector
+      (scalar_query_probe_param_index (list computed) (list computed) (list second_parameter))))
+    (define bound_first (first source))
+    (define bound_second (second source))
+    (define observed (newsession))
+    (observed "calls" 0)
+    (define actual (close_procedure (lambda ()
+      (begin (observed "calls" (+ (observed "calls") 1)) 7))))
+    (define result (eval (list (list 'lambda (list first_parameter)
+      (car (scalar_first_probe_aggregate bound_first column))) (list actual))))
+    (define unknown (eval (list (list 'lambda (list second_parameter)
+      (car (scalar_first_probe_aggregate bound_second column))) nil)))
+    (list (nth result 0) (nth result 1) (nth unknown 0) (nth unknown 1)
+      (expression_equal? (nth result 2) computed)
+      (expression_equal? (nth unknown 2) computed)
+      (observed "calls") (identical? bound_first (first source))
+      (identical? bound_first bound_second)))
+  expect:
+    result: [7, 7, null, null, true, true, 1, true, false]
+- name: Empty coordinate projection still freezes outputs and rebuilds indices over shared stage values
+  scm: |-
+    (begin
+    (define source (make_group_stage "empty-shared-stage"
+      (list "l" "memcp-tests" "bpg_lines" false true nil)
+      (list) (list) (list (list 17 '+ 0)) nil (list) (list) nil nil (list)))
+    (define column (car (group_stage_aggregate_columns source)))
+    (define directory (make_indexed_lowering_catalog (list source) nil))
+    (lowering_catalog_id_index directory)
+    (define project (scalar_query_probe_param_projector (lambda (_coordinate) nil)))
+    (define bound (project (list source directory source)))
+    (define indexed (stage_by_id (nth bound 1) "empty-shared-stage"))
+    (list (eval (car (scalar_first_probe_aggregate (nth bound 0) column)))
+      (eval (car (scalar_first_probe_aggregate indexed column)))
+      (identical? (nth bound 0) indexed)
+      (identical? (nth bound 0) (nth bound 2))
+      (not (nil? (qassoc_get (gs_facts indexed) 'aggregate_output_columns nil)))
+      (nil? (qassoc_get (gs_facts source) 'aggregate_output_columns nil))))
+  expect:
+    result: [17, 17, true, true, true, true]
+
 cleanup:
 - sql: DROP TABLE IF EXISTS bpg_lines
 - sql: DROP TABLE IF EXISTS bpg_amounts

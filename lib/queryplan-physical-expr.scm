@@ -1844,6 +1844,10 @@ frames and explicit cloned views remain distinct. Nothing is keyed by a
 stage ID, printed procedure, or captured-environment equivalence. */
 (define scalar_query_probe_param_projector (lambda (index) (begin
 	(define frames (make_structural_catalog 'ast))
+	/* One fixed parameter scope may encounter the exact same immutable stage
+	through input and catalog paths. IDs select a bucket only: an explicit
+	same-ID variant must still be projected against its own complete facts. */
+	(define stage_views (make_structural_catalog 'ast))
 	(define project (lambda (expr) (begin
 		/* Whole computed caller coordinates bind before structural descent. */
 		(define bound (match expr
@@ -1871,11 +1875,17 @@ stage ID, printed procedure, or captured-environment equivalence. */
 			(match expr
 				((symbol group-stage) _id _input _domain _keys _aggregates _having _output _order _limit _offset _facts)
 				(begin
-					/* Freeze the original published columns even for an empty index.
-					All fields and non-catalog facts retain the same projection. An
-					explicit stage variant is never replaced by a same-ID catalog row. */
-					(define stage (freeze_group_stage_aggregate_outputs expr))
-					(cons (car stage) (map (cdr stage) project)))
+					(define id (gs_id expr))
+					(define previous (find (coalesceNil (stage_views id) '()) (lambda (entry)
+						(identical? (car entry) expr)) nil))
+					(if (not (nil? previous)) (cadr previous) (begin
+						/* Freeze original outputs even for an empty index. Publish only
+						a complete projected view; recursive descendants can add other
+						exact variants to this bucket before this traversal returns. */
+						(define stage (freeze_group_stage_aggregate_outputs expr))
+						(define projected (cons (car stage) (map (cdr stage) project)))
+						(stage_views id (cons (list expr projected) (coalesceNil (stage_views id) '())))
+						projected)))
 				((symbol get_column) _tblvar _tbl_ignorecase _col _col_ignorecase)
 				(coalesceNil (index expr) expr)
 				((quote get_column) tblvar tbl_ignorecase col col_ignorecase)
