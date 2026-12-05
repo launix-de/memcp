@@ -349,6 +349,709 @@ test_cases:
           _ false))
     expect: {result: true}
 
+# Retained relational operands use the same scalar once owner.
+  - name: sql retained implicit-row operand keeps duplicate and NULL caller values
+    syntax: sql
+    sql: |-
+      SELECT p.id,(SELECT d.value FROM (SELECT p.payload+1 AS value) d LIMIT 1) AS actual FROM vss_callers p ORDER BY p.id
+    expect:
+      rows: 6
+      data:
+      - id: 1
+        actual: 8
+      - id: 2
+        actual: null
+      - id: 3
+        actual: 8
+      - id: 4
+        actual: 10
+      - id: 5
+        actual: 4
+      - id: 6
+        actual: 8
+    setup:
+    - sql: DROP TABLE IF EXISTS vss_choices
+    - sql: DROP TABLE IF EXISTS vss_callers
+    - sql: CREATE TABLE vss_callers(id INT PRIMARY KEY,payload INT,gate INT)
+    - sql: CREATE TABLE vss_choices(owner_id INT,n INT)
+    - sql: INSERT INTO vss_callers VALUES(1,7,1),(2,NULL,1),(3,7,0),(4,9,NULL),(5,3,1),(6,7,1)
+    - sql: INSERT INTO vss_choices VALUES(1,10),(1,20),(2,30)
+  - name: psql retained implicit-row operand keeps duplicate and NULL caller values
+    syntax: psql
+    sql: |-
+      SELECT p.id,(SELECT d.value FROM (SELECT p.payload+1 AS value) d LIMIT 1) AS actual FROM vss_callers p ORDER BY p.id
+    expect:
+      rows: 6
+      data:
+      - id: 1
+        actual: 8
+      - id: 2
+        actual: null
+      - id: 3
+        actual: 8
+      - id: 4
+        actual: 10
+      - id: 5
+        actual: 4
+      - id: 6
+        actual: 8
+  - name: tsql retained implicit-row operand keeps duplicate and NULL caller values
+    syntax: tsql
+    sql: |-
+      SELECT p.id,(SELECT TOP(1) d.value FROM (SELECT p.payload+1 AS value) d) AS actual FROM vss_callers p ORDER BY p.id
+    expect:
+      rows: 6
+      data:
+      - id: 1
+        actual: 8
+      - id: 2
+        actual: null
+      - id: 3
+        actual: 8
+      - id: 4
+        actual: 10
+      - id: 5
+        actual: 4
+      - id: 6
+        actual: 8
+  - name: sql retained WHERE preserves empty versus actual NULL implicit rows
+    syntax: sql
+    sql: |-
+      SELECT p.id,(SELECT d.value FROM (SELECT p.payload AS value WHERE p.gate=1) d LIMIT 1) AS actual,(SELECT COUNT(*) FROM (SELECT p.payload AS value WHERE p.gate=1) d) AS n FROM vss_callers p ORDER BY p.id
+    expect:
+      rows: 6
+      data:
+      - id: 1
+        actual: 7
+        n: 1
+      - id: 2
+        actual: null
+        n: 1
+      - id: 3
+        actual: null
+        n: 0
+      - id: 4
+        actual: null
+        n: 0
+      - id: 5
+        actual: 3
+        n: 1
+      - id: 6
+        actual: 7
+        n: 1
+  - name: psql retained WHERE preserves empty versus actual NULL implicit rows
+    syntax: psql
+    sql: |-
+      SELECT p.id,(SELECT d.value FROM (SELECT p.payload AS value WHERE p.gate=1) d LIMIT 1) AS actual,(SELECT COUNT(*) FROM (SELECT p.payload AS value WHERE p.gate=1) d) AS n FROM vss_callers p ORDER BY p.id
+    expect:
+      rows: 6
+      data:
+      - id: 1
+        actual: 7
+        n: 1
+      - id: 2
+        actual: null
+        n: 1
+      - id: 3
+        actual: null
+        n: 0
+      - id: 4
+        actual: null
+        n: 0
+      - id: 5
+        actual: 3
+        n: 1
+      - id: 6
+        actual: 7
+        n: 1
+  - name: tsql retained WHERE preserves empty versus actual NULL implicit rows
+    syntax: tsql
+    sql: |-
+      SELECT p.id,(SELECT TOP(1) d.value FROM (SELECT p.payload AS value WHERE p.gate=1) d) AS actual,(SELECT COUNT(*) FROM (SELECT p.payload AS value WHERE p.gate=1) d) AS n FROM vss_callers p ORDER BY p.id
+    expect:
+      rows: 6
+      data:
+      - id: 1
+        actual: 7
+        n: 1
+      - id: 2
+        actual: null
+        n: 1
+      - id: 3
+        actual: null
+        n: 0
+      - id: 4
+        actual: null
+        n: 0
+      - id: 5
+        actual: 3
+        n: 1
+      - id: 6
+        actual: 7
+        n: 1
+  - name: TSQL retained property conversion consumes the current computed caller coordinate
+    syntax: tsql
+    sql: |-
+      SELECT p.id,(SELECT TOP(1) CONVERT(NVARCHAR(50),DATABASEPROPERTYEX(CASE WHEN p.id=1 THEN DB_NAME() WHEN p.id=2 THEN N'__vss_missing_database__' ELSE NULL END,'Collation'))) AS profile FROM vss_callers p WHERE p.id<=3 ORDER BY p.id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        profile: utf8mb4_general_ci
+      - id: 2
+        profile: null
+      - id: 3
+        profile: null
+  - name: Ordered LIMIT one still selects one native input row
+    sql: |-
+      SELECT p.id,(SELECT d.value FROM (SELECT n AS value FROM vss_choices v WHERE v.owner_id=p.id) d ORDER BY d.value DESC LIMIT 1) AS actual FROM vss_callers p ORDER BY p.id
+    expect:
+      rows: 6
+      data:
+      - id: 1
+        actual: 20
+      - id: 2
+        actual: 30
+      - id: 3
+        actual: null
+      - id: 4
+        actual: null
+      - id: 5
+        actual: null
+      - id: 6
+        actual: null
+  - name: A retained first operand can precede a native input without changing caller scope
+    sql: |-
+      SELECT p.id,(SELECT d.value+v.n FROM (SELECT p.payload AS value) d JOIN vss_choices v ON v.owner_id=p.id ORDER BY v.n LIMIT 1) AS actual FROM vss_callers p ORDER BY p.id
+    expect:
+      rows: 6
+      data:
+      - id: 1
+        actual: 17
+      - id: 2
+        actual: null
+      - id: 3
+        actual: null
+      - id: 4
+        actual: null
+      - id: 5
+        actual: null
+      - id: 6
+        actual: null
+  - name: Unbounded multiple scalar rows still raise the existing cardinality error
+    sql: |-
+      SELECT p.id,(SELECT d.value FROM (SELECT n AS value FROM vss_choices v WHERE v.owner_id=p.id) d) AS actual FROM vss_callers p WHERE p.id=1
+    expect:
+      error: true
+  - name: An unknown ancestor remains a binding error inside a retained implicit-row operand
+    sql: |-
+      SELECT p.id,(SELECT d.value FROM (SELECT missing.payload AS value) d LIMIT 1) AS actual FROM vss_callers p
+    expect:
+      error: true
+  - name: A local source alias shadows the outer alias through the complete scalar producer
+    sql: |-
+      SELECT p.id,(SELECT d.value FROM (SELECT p.n AS value FROM vss_choices p WHERE p.owner_id=1) d ORDER BY d.value DESC LIMIT 1) AS actual FROM vss_callers p ORDER BY p.id
+    expect:
+      rows: 6
+      data:
+      - id: 1
+        actual: 20
+      - id: 2
+        actual: 20
+      - id: 3
+        actual: 20
+      - id: 4
+        actual: 20
+      - id: 5
+        actual: 20
+      - id: 6
+        actual: 20
+  - name: A zero scalar cap still produces NULL for every caller
+    sql: |-
+      SELECT p.id,(SELECT d.value FROM (SELECT p.payload AS value) d LIMIT 0) AS actual FROM vss_callers p ORDER BY p.id
+    expect:
+      rows: 6
+      data:
+      - id: 1
+        actual: null
+      - id: 2
+        actual: null
+      - id: 3
+        actual: null
+      - id: 4
+        actual: null
+      - id: 5
+        actual: null
+      - id: 6
+        actual: null
+
+# Complete producer windows own the final accepted rows, including a zero cap.
+  - name: sql zero cap on a base scalar source preserves every caller
+    syntax: sql
+    sql: |-
+      SELECT p.id,(SELECT v.n FROM vss_choices v WHERE v.owner_id=p.id LIMIT 0) AS actual FROM vss_callers p ORDER BY p.id
+    expect: &id001
+      rows: 6
+      data:
+      - id: 1
+        actual: null
+      - id: 2
+        actual: null
+      - id: 3
+        actual: null
+      - id: 4
+        actual: null
+      - id: 5
+        actual: null
+      - id: 6
+        actual: null
+  - name: psql zero cap on a base scalar source preserves every caller
+    syntax: psql
+    sql: |-
+      SELECT p.id,(SELECT v.n FROM vss_choices v WHERE v.owner_id=p.id LIMIT 0) AS actual FROM vss_callers p ORDER BY p.id
+    expect: *id001
+  - name: tsql zero cap on a base scalar source preserves every caller
+    syntax: tsql
+    sql: |-
+      SELECT p.id,(SELECT TOP(0) v.n FROM vss_choices v WHERE v.owner_id=p.id) AS actual FROM vss_callers p ORDER BY p.id
+    expect: *id001
+  - name: psql zero cap on a retained implicit row preserves NULL results
+    syntax: psql
+    sql: |-
+      SELECT p.id,(SELECT d.value FROM (SELECT p.payload AS value) d LIMIT 0) AS actual FROM vss_callers p ORDER BY p.id
+    expect: *id001
+  - name: tsql zero cap on a retained implicit row preserves NULL results
+    syntax: tsql
+    sql: |-
+      SELECT p.id,(SELECT TOP(0) d.value FROM (SELECT p.payload AS value) d) AS actual FROM vss_callers p ORDER BY p.id
+    expect: *id001
+  - name: A complete UNION driver retains its zero scalar cap
+    sql: |-
+      SELECT p.id,(SELECT u.value FROM (SELECT p.payload AS value UNION ALL SELECT p.payload AS value) u LIMIT 0) AS actual FROM vss_callers p ORDER BY p.id
+    expect: *id001
+  - name: OFFSET consumes the retained implicit row before scalar reduction
+    sql: |-
+      SELECT p.id,(SELECT d.value FROM (SELECT p.payload AS value) d LIMIT 1 OFFSET 1) AS actual FROM vss_callers p ORDER BY p.id
+    expect: *id001
+  - name: A positive retained window keeps all current scalar values
+    sql: |-
+      SELECT p.id,(SELECT d.value FROM (SELECT p.payload AS value) d LIMIT 2) AS actual FROM vss_callers p ORDER BY p.id
+    expect:
+      rows: 6
+      data:
+      - id: 1
+        actual: 7
+      - id: 2
+        actual: null
+      - id: 3
+        actual: 7
+      - id: 4
+        actual: 9
+      - id: 5
+        actual: 3
+      - id: 6
+        actual: 7
+  - name: A zero window over a complete producer emits no public row
+    sql: |-
+      SELECT d.value FROM (SELECT 7 AS value) d LIMIT 0
+    expect:
+      rows: 0
+      data: []
+  - name: A skipped complete row emits no public result after OFFSET
+    sql: |-
+      SELECT d.value FROM (SELECT 7 AS value) d LIMIT 1 OFFSET 1
+    expect:
+      rows: 0
+      data: []
+  - name: Zero cap does not execute a retained projection with a scalar cardinality error
+    sql: |-
+      SELECT p.id,(SELECT d.value FROM (SELECT (SELECT v.n FROM vss_choices v WHERE v.owner_id=p.id) AS value) d LIMIT 0) AS actual FROM vss_callers p ORDER BY p.id
+    expect: *id001
+  - name: Zero cap preserves the unknown ancestor binding error
+    sql: |-
+      SELECT p.id,(SELECT d.value FROM (SELECT missing.payload AS value) d LIMIT 0) AS actual FROM vss_callers p
+    expect:
+      error: true
+  - name: Zero cap preserves the unknown caller column binding error
+    sql: |-
+      SELECT p.id,(SELECT d.value FROM (SELECT p.missing_payload AS value) d LIMIT 0) AS actual FROM vss_callers p
+    expect:
+      error: true
+  - name: Complete producer windows skip zero-cap effects and preserve accepted callback counts
+    scm: |-
+      (begin
+        (define run (lambda (offset cap) (begin
+          (define calls (newsession))
+          (define value (lambda () (begin (calls "count" (+ 1 (coalesceNil (calls "count") 0))) 7)))
+          (define input (make_query_block "memcp-tests" '() (list "value" (list value))
+            true '() nil '() nil nil '() '() '()))
+          (define fields (list "value" (list 'get_column "d" false "value" false)))
+          (define block (make_query_block "memcp-tests"
+            (list (list "d" "memcp-tests" input false nil nil)) fields
+            true '() nil '() cap offset '() '() '()))
+          (define plan (lower_query_block_as_dataset_reduce block fields
+            (lambda (item) item) '+ 0 nil))
+          (define compiled (close_procedure (eval (optimize (list 'lambda '() plan)))))
+          (list (compiled) (coalesceNil (calls "count") 0)))))
+        (list (run 0 0) (run 0 1) (run 1 1)))
+    expect:
+      result:
+      - - 0
+        - 0
+      - - 7
+        - 1
+      - - 0
+        - 1
+  - name: Retained zero and positive windows consume their current caller before mutation
+    sql: |-
+      SELECT p.id,(SELECT d.value FROM (SELECT p.payload AS value) d LIMIT 0) AS absent,(SELECT d.value FROM (SELECT p.payload AS value) d LIMIT 1) AS present FROM vss_callers p ORDER BY p.id
+    expect:
+      rows: 6
+      data:
+      - id: 1
+        absent: null
+        present: 7
+      - id: 2
+        absent: null
+        present: null
+      - id: 3
+        absent: null
+        present: 7
+      - id: 4
+        absent: null
+        present: 9
+      - id: 5
+        absent: null
+        present: 3
+      - id: 6
+        absent: null
+        present: 7
+  - name: Retained zero and positive windows consume fresh callers after mutation
+    setup:
+    - sql: UPDATE vss_callers SET payload=11 WHERE id=6
+    sql: |-
+      SELECT p.id,(SELECT d.value FROM (SELECT p.payload AS value) d LIMIT 0) AS absent,(SELECT d.value FROM (SELECT p.payload AS value) d LIMIT 1) AS present FROM vss_callers p ORDER BY p.id
+    expect:
+      rows: 6
+      data:
+      - id: 1
+        absent: null
+        present: 7
+      - id: 2
+        absent: null
+        present: null
+      - id: 3
+        absent: null
+        present: 7
+      - id: 4
+        absent: null
+        present: 9
+      - id: 5
+        absent: null
+        present: 3
+      - id: 6
+        absent: null
+        present: 11
+
+# Nested completed-row consumers retain separate lexical emit parameters.
+  - name: psql positive complete window preserves duplicate and NULL caller values
+    syntax: psql
+    sql: |-
+      SELECT p.id,(SELECT d.value FROM (SELECT p.payload AS value) d LIMIT 2) AS actual FROM vss_callers p ORDER BY p.id
+    expect:
+      rows: 6
+      data:
+      - id: 1
+        actual: 7
+      - id: 2
+        actual: null
+      - id: 3
+        actual: 7
+      - id: 4
+        actual: 9
+      - id: 5
+        actual: 3
+      - id: 6
+        actual: 7
+    setup:
+    - sql: UPDATE vss_callers SET payload=7 WHERE id=6
+  - name: tsql positive complete window preserves duplicate and NULL caller values
+    syntax: tsql
+    sql: |-
+      SELECT p.id,(SELECT TOP(2) d.value FROM (SELECT p.payload AS value) d) AS actual FROM vss_callers p ORDER BY p.id
+    expect:
+      rows: 6
+      data:
+      - id: 1
+        actual: 7
+      - id: 2
+        actual: null
+      - id: 3
+        actual: 7
+      - id: 4
+        actual: 9
+      - id: 5
+        actual: 3
+      - id: 6
+        actual: 7
+  - name: Three retained positive windows preserve their actual caller value
+    sql: |-
+      SELECT p.id,(SELECT e.value FROM (SELECT d.value FROM (SELECT p.payload AS value) d LIMIT 2) e LIMIT 2) AS actual FROM vss_callers p ORDER BY p.id
+    expect:
+      rows: 6
+      data:
+      - id: 1
+        actual: 7
+      - id: 2
+        actual: null
+      - id: 3
+        actual: 7
+      - id: 4
+        actual: 9
+      - id: 5
+        actual: 3
+      - id: 6
+        actual: 7
+  - name: A complete two-row scalar still raises overflow after its window
+    sql: |-
+      SELECT p.id,(SELECT u.value FROM (SELECT p.payload AS value UNION ALL SELECT p.payload AS value) u LIMIT 2) AS actual FROM vss_callers p WHERE p.id=1
+    expect:
+      error: true
+  - name: Nested complete windows preserve free compiler-prefix input and execute the projection once
+    scm: |-
+      (begin
+        (define calls (newsession))
+        (define value (lambda () (begin (calls "count" (+ 1 (coalesceNil (calls "count") 0))) 7)))
+        (define leaf (make_query_block "memcp-tests" '() (list "value" (list value))
+          true '() nil '() nil nil '() '() '()))
+        (define wrap (lambda (alias input) (begin
+          (define fields (list "value" (list 'get_column alias false "value" false)))
+          (make_query_block "memcp-tests" (list (list alias "memcp-tests" input false nil nil))
+            fields true '() nil '() 2 nil '() '() '()))))
+        (define block (wrap "e" (wrap "d" leaf)))
+        (define mapper (list 'lambda (list '__value)
+          (list '+ '__value '__published_callables_0)))
+        (define plan (lower_query_block_as_dataset_reduce block (qb_fields block) mapper '+ 0 nil))
+        (define compiled (close_procedure (eval (optimize
+          (list 'lambda (list '__published_callables_0) plan)))))
+        (list (compiled 100) (coalesceNil (calls "count") 0)))
+    expect:
+      result:
+      - 107
+      - 1
+
+# A dataset window admits a value before invoking downstream mapper effects.
+  - name: Dataset windows run downstream mapper effects only after row acceptance
+    scm: |-
+      (begin
+        (define run (lambda (offset cap missing) (begin
+          (define effects (newsession))
+          (define value (lambda () (begin
+            (effects "projection" (+ 1 (coalesceNil (effects "projection") 0)))
+            (if missing nil 7))))
+          (define mapper (lambda (item) (begin
+            (effects "mapper" (+ 1 (coalesceNil (effects "mapper") 0)))
+            item)))
+          (define leaf (make_query_block "memcp-tests" '() (list "value" (list value))
+            true '() nil '() nil nil '() '() '()))
+          (define fields (list "value" (list 'get_column "d" false "value" false)))
+          (define block (make_query_block "memcp-tests"
+            (list (list "d" "memcp-tests" leaf false nil nil)) fields
+            true '() nil '() cap offset '() '() '()))
+          (define reduce_value (lambda (acc item) (append acc item)))
+          (define plan (lower_query_block_as_dataset_reduce block fields mapper
+            reduce_value (list 'list) nil))
+          (define compiled (close_procedure (eval (optimize (list 'lambda '() plan)))))
+          (list (compiled) (coalesceNil (effects "projection") 0)
+            (coalesceNil (effects "mapper") 0)))))
+        (list (run 0 0 false) (run 1 1 false) (run 0 1 false) (run 0 1 true)))
+    expect:
+      result:
+      - - []
+        - 0
+        - 0
+      - - []
+        - 1
+        - 0
+      - - - 7
+        - 1
+        - 1
+      - - - null
+        - 1
+        - 1
+  - name: Nested dataset window preserves a caller-prefixed reducer binding on accepted and skipped rows
+    scm: |-
+      (begin
+        (define run (lambda (offset) (begin
+          (define leaf (make_query_block "memcp-tests" '() (list "value" 7)
+            true '() nil '() nil nil '() '() '()))
+          (define fields (list "value" (list 'get_column "d" false "value" false)))
+          (define block (make_query_block "memcp-tests"
+            (list (list "d" "memcp-tests" leaf false nil nil)) fields
+            true '() nil '() 1 offset '() '() '()))
+          (define mapper (list 'lambda (list '__item) (list '+ '__item '__published_callables_0)))
+          (define reduce_value (list 'lambda (list '__acc '__item)
+            (list '+ '__acc '__item '__published_callables_1)))
+          (define plan (lower_query_block_as_dataset_reduce block fields mapper reduce_value 0 nil))
+          (define compiled (close_procedure (eval (optimize
+            (list 'lambda (list '__published_callables_0 '__published_callables_1) plan)))))
+          (compiled 100 1000))))
+        (list (run 0) (run 1)))
+    expect:
+      result:
+      - 1107
+      - 0
+
+# Positive literal caps are neutral only over structurally nonmultiplying input.
+  - name: psql neutral positive caps preserve a three-deep implicit-row caller
+    syntax: psql
+    sql: |-
+      SELECT p.id,(SELECT e.value FROM (SELECT d.value FROM (SELECT p.payload AS value) d LIMIT 2) e LIMIT 2) AS actual FROM vss_callers p ORDER BY p.id
+    expect:
+      rows: 6
+      data:
+      - id: 1
+        actual: 7
+      - id: 2
+        actual: null
+      - id: 3
+        actual: 7
+      - id: 4
+        actual: 9
+      - id: 5
+        actual: 3
+      - id: 6
+        actual: 7
+  - name: tsql neutral positive caps preserve a three-deep implicit-row caller
+    syntax: tsql
+    sql: |-
+      SELECT p.id,(SELECT TOP(2) e.value FROM (SELECT TOP(2) d.value FROM (SELECT p.payload AS value) d) e) AS actual FROM vss_callers p ORDER BY p.id
+    expect:
+      rows: 6
+      data:
+      - id: 1
+        actual: 7
+      - id: 2
+        actual: null
+      - id: 3
+        actual: 7
+      - id: 4
+        actual: 9
+      - id: 5
+        actual: 3
+      - id: 6
+        actual: 7
+  - name: Neutral caps keep actual NULL rows distinct from a filtered-out implicit row
+    sql: |-
+      SELECT p.id,(SELECT e.value FROM (SELECT d.value FROM (SELECT p.payload AS value WHERE p.gate=1) d LIMIT 2) e LIMIT 2) AS actual,(SELECT COUNT(*) FROM (SELECT d.value FROM (SELECT p.payload AS value WHERE p.gate=1) d LIMIT 2) e) AS n FROM vss_callers p ORDER BY p.id
+    expect:
+      rows: 6
+      data:
+      - id: 1
+        actual: 7
+        n: 1
+      - id: 2
+        actual: null
+        n: 1
+      - id: 3
+        actual: null
+        n: 0
+      - id: 4
+        actual: null
+        n: 0
+      - id: 5
+        actual: 3
+        n: 1
+      - id: 6
+        actual: 7
+        n: 1
+  - name: Neutral cap proof runs after unknown caller validation
+    sql: |-
+      SELECT p.id,(SELECT e.value FROM (SELECT d.value FROM (SELECT missing.payload AS value) d LIMIT 2) e LIMIT 2) AS actual FROM vss_callers p
+    expect:
+      error: true
+  - name: A native multirow derived LIMIT two remains outside neutral one-row normalization
+    sql: |-
+      SELECT (SELECT e.value FROM (SELECT n AS value FROM vss_choices LIMIT 2) e) AS actual
+    expect:
+      error: true
+  - name: Neutral cap normalization rejects zero dynamic offset multiplying and owned producers
+    scm: |-
+      (begin
+        (define source (lambda (relation) (list "d" "memcp-tests" relation false nil nil)))
+        (define make (lambda (cap offset sources stages facts fields group having)
+          (make_query_block "memcp-tests" sources fields true group having '() cap offset '() stages facts)))
+        (define fields (list "value" 7))
+        (define leaf (make nil nil '() '() '() fields '() nil))
+        (define native (source "vss_choices"))
+        (define stage (make_group_stage "neutral-owned" native '() '() '() nil '() '() nil nil '()))
+        (define effects (newsession))
+        (define unknown (list (lambda () (begin (effects "calls" 1) 2))))
+        (define candidates (list
+          (make 0 nil (list (source leaf)) '() '() fields '() nil)
+          (make unknown nil (list (source leaf)) '() '() fields '() nil)
+          (make 2 0 (list (source leaf)) '() '() fields '() nil)
+          (make 2 1 (list (source leaf)) '() '() fields '() nil)
+          (make 2 nil (list native) '() '() fields '() nil)
+          (make 2 nil (list (source (list 'table-function 'json_each (list "[1,2]") (list "value")))) '() '() fields '() nil)
+          (make 2 nil (list (source (make_union_block 'all (list leaf leaf) '() nil nil '()))) '() '() fields '() nil)
+          (make 2 nil (list (source (make_stage_output_relation "neutral-owned"))) '() '() fields '() nil)
+          (make 2 nil (list (source leaf)) (list stage) '() fields '() nil)
+          (make 2 nil (list (source leaf)) (list stage) (list (list 'invocation_initializer "neutral-owned")) fields '() nil)
+          (make 2 nil (list (source leaf)) '() (list (list 'fresh_invocation true)) fields '() nil)
+          (make 2 nil (list (source leaf)) '() '() fields (list 7) nil)
+          (make 2 nil (list (source leaf)) '() '() fields '() false)
+          (make 2 nil '() '() '() (list "value" (list 'aggregate 1 '+ 0)) '() nil)
+          (make 2 nil (list native (list "m" "memcp-tests" "vss_choices" false nil nil)) '() '() fields '() nil)))
+        (list (map candidates (lambda (block)
+          (identical? block (derived_query_without_neutral_single_row_limit block))))
+          (coalesceNil (effects "calls") 0)))
+    expect:
+      result:
+      - - true
+        - true
+        - true
+        - true
+        - true
+        - true
+        - true
+        - true
+        - true
+        - true
+        - true
+        - true
+        - true
+        - true
+        - true
+      - 0
+  - name: Neutral limit normalization preserves owned query values and one projection effect
+    scm: |-
+      (begin
+        (define effects (newsession))
+        (define value (lambda () (begin
+          (effects "calls" (+ 1 (coalesceNil (effects "calls") 0))) 7)))
+        (define leaf (make_query_block "memcp-tests" '() (list "value" (list value))
+          true '() nil '() nil nil '() '() '()))
+        (define fields (list "value" (list 'get_column "d" false "value" false)))
+        (define facts (list (list 'neutral_test_owner "kept")))
+        (define block (make_query_block "memcp-tests"
+          (list (list "d" "memcp-tests" leaf false nil nil)) fields
+          true '() nil '() 2 nil (list "hidden" 9) '() facts))
+        (define normalized (derived_query_without_neutral_single_row_limit block))
+        (define preserved (and (nil? (qb_limit normalized))
+          (equal? (slice normalized 0 8) (slice block 0 8))
+          (equal? (slice normalized 9 13) (slice block 9 13))))
+        (define plan (lower_query_block_as_dataset_reduce normalized fields (lambda (item) item) '+ 0 nil))
+        (define compiled (close_procedure (eval (optimize (list 'lambda '() plan)))))
+        (list preserved (compiled) (coalesceNil (effects "calls") 0)))
+    expect:
+      result:
+      - true
+      - 7
+      - 1
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS espn_share"
   - sql: "DROP TABLE IF EXISTS espn_parent"
+  - sql: "DROP TABLE IF EXISTS vss_choices"
+  - sql: "DROP TABLE IF EXISTS vss_callers"

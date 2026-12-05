@@ -4737,9 +4737,6 @@ row producer publishes every real group; only the outer scalar stage owns
 		(define analysis (analyze_query_correlations inner outer_sources
 			exists_correlation_pair (session_domain_pairs inner) true))
 		(define inner_src (qassoc_get analysis (quote inner_src) nil))
-		(if (not (source_is_base_table? inner_src))
-			(neumann_fail "untangle_query" "scalar once_limit stage requires a base inner source after FROM flattening")
-			true)
 		(define inner_default (qassoc_get analysis (quote inner_default) nil))
 		(define raw_lookup_pairs (qassoc_get analysis (quote lookup_pairs) '()))
 		(define candidate_range_lookup_pairs
@@ -8371,6 +8368,31 @@ physical mutation sink later captures the actual native row references. */
 				(query_block? (source_relation input))
 				(logical_projection_mutation_target (source_relation input)) nil)))))
 
+/* Structural upper bound per actual caller binding, never a row-count estimate.
+A source-free projection/filter owns at most one candidate. Joining only such
+query producers cannot multiply that bound. Native/function/set/stage sources
+and invocation/group owners keep their existing cardinality contracts. */
+(define query_block_at_most_one_candidate? (lambda (block)
+	(and (query_block? block)
+		(empty_list? (qb_group block)) (nil? (qb_having block))
+		(not (query_block_has_aggregates? block))
+		(empty_list? (qb_stages block)) (not (query_block_invocation_scope? block))
+		(not (qassoc_get (qb_facts block) 'fresh_invocation false))
+		(reduce (qb_sources block) (lambda (bounded source)
+			(and bounded (query_block_at_most_one_candidate? (source_relation source)))) true))))
+
+/* Called only after the existing child binding/untangle owner. A positive
+literal window cannot reject the sole possible candidate. Preserve every
+other query field and all validation, source and invocation boundaries. */
+(define derived_query_without_neutral_single_row_limit (lambda (block)
+	(if (and (query_block? block) (int? (qb_limit block))
+		(>= (qb_limit block) 1) (nil? (qb_offset block))
+		(query_block_at_most_one_candidate? block))
+		(make_query_block (qb_schema block) (qb_sources block) (qb_fields block)
+			(qb_where block) (qb_group block) (qb_having block) (qb_order block)
+			nil (qb_offset block) (qb_hidden block) (qb_stages block) (qb_facts block))
+		block)))
+
 (define derived_block_needs_operator? (lambda (block)
 	(or (query_block_invocation_scope? block) (not (empty_list? (qb_group block)))
 		(or (not (nil? (qb_having block)))
@@ -8681,6 +8703,7 @@ projection, predicate and stage owners as the original constant elimination. */
 								(neumann_fail "untangle_query" "lateral ORDER/LIMIT or windows need partitioned domain lowering") true)
 							(define inner (untangle_query relation (if lateral
 								(make_uctx ctx (list (list (quote outer-sources) lateral_sources))) ctx)))
+							(define inner (derived_query_without_neutral_single_row_limit inner))
 							/* Complete correlated groups before their derived alias hides
 							the producer. The existing contextual group-row rewrite retains
 							D, the original GROUP keys, HAVING and the caller lookup. */

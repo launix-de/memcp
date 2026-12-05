@@ -1185,7 +1185,7 @@ existing access collector. Entries retain the unresolved immutable producer. */
 						/* Select the producer before constructing its closure. The ordinary
 						exact producer remains identical to its guard-free implementation;
 						its cold optimizer must not compile an unused variant producer. */
-						(if (or (and (list? parse_fn) (> (count parse_fn) 1) ((cadr parse_fn) "exact_guards"))
+						(if (or compile_diagnostic (and (list? parse_fn) (> (count parse_fn) 1) ((cadr parse_fn) "exact_guards"))
 							/* Every SELECT may consume declared type/name/key contracts.
 							The existing variant path collapses source-free constant
 							queries with no dependencies to a direct compiled procedure. */

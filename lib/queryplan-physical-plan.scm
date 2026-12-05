@@ -7048,10 +7048,15 @@ admission, while the chosen logical tree and executable predicates stay intact. 
 (define ordered_join_limit_requires_complete_rows? (lambda (sources default_alias final_condition offset_value limit_value stages planning_session)
 	(and
 		(query_limit_active? offset_value limit_value)
-		(and (not (driver_limit_cannot_brake?
-			sources default_alias final_condition offset_value limit_value stages planning_session))
-			(and (not (empty_list? (cdr sources)))
-				(not (downstream_sources_preserve_driver_rows? sources default_alias final_condition stages)))))))
+		/* A complete query/UNION producer has no native scan window. Its rows
+		must reach the existing completed-row window even without a later join. */
+		(or (and (not (empty_list? sources))
+			(or (query_block? (source_relation (car sources)))
+				(union_block? (source_relation (car sources)))))
+			(and (not (driver_limit_cannot_brake?
+				sources default_alias final_condition offset_value limit_value stages planning_session))
+				(and (not (empty_list? (cdr sources)))
+					(not (downstream_sources_preserve_driver_rows? sources default_alias final_condition stages))))))))
 
 (define driver_memberships_for_source (lambda (src expr)
 	(begin
@@ -9606,9 +9611,11 @@ until the caller has selected this physical alternative. */
 		(define projection_probe_work_rows (coalesceNil
 			(probe_limit_work_rows limit_value planning_session)
 			acceptance_probe_work_rows))
-		(define emit_value (quote __ordered_join_emit_value))
-		(define row_expr (list (quote stream_emit) emit_value
-			(value_builder projection_probe_work_rows scalar_probe)))
+		(define value (value_builder projection_probe_work_rows scalar_probe))
+		/* The value may already emit to an enclosing window. Reuse the common
+		collision-free parameter owner so this window cannot capture that input. */
+		(define emit_value (queryplan_callable_parameter (queryplan_code_symbols value) 0))
+		(define row_expr (list (quote stream_emit) emit_value value))
 		(define mapcols (join_cols_for_alias all_sources default_alias alias carrier_needed_exprs))
 		(define projection (if (or projected_join_projection_elidable antipresence_batch)
 			row_expr
@@ -9751,12 +9758,13 @@ until the caller has selected this physical alternative. */
 			the enclosing window alone owns OFFSET/LIMIT and scalar cardinality. */
 			(begin
 				(define work_rows (probe_limit_work_rows limit_value (planner_context_session facts)))
-				(define emit '__ordered_join_emit_value)
+				(define value (value_builder work_rows nil))
+				(define emit (queryplan_callable_parameter (queryplan_code_symbols value) 0))
 				(list 'stream_window_reduce (coalesceNil offset_value 0) (coalesceNil limit_value -1)
 					reduce_expr neutral_expr
 					(list 'lambda (list emit)
 						(build_join_scan_pipeline_using_recipe schema all_sources plan default_alias
-							needed_exprs final_condition (list 'stream_emit emit (value_builder work_rows nil))
+							needed_exprs final_condition (list 'stream_emit emit value)
 							'() 0 -1 true work_rows nil stages nil facts))))
 			(nil? spec)
 			(join_ordered_streaming_limit_legacy_plan schema all_sources plan default_alias
@@ -13186,12 +13194,28 @@ physical decision and preserve its runtime recompile gate. */
 				(define scalar_carrier_probe_work_rows (if direct_order_safe
 					projection_probe_work_rows
 					unbounded_probe_work_rows))
-				(if (or direct_order_safe
+				(define direct_window_safe (or direct_order_safe
 					(and hierarchical_order
 						(driver_limit_cannot_brake?
 							ordered_sources first_alias final_condition
 							(qb_offset block) (qb_limit block) (query_block_stage_catalog block)
-							(planner_context_session (qb_facts block)))))
+							(planner_context_session (qb_facts block))))))
+				(define partition_columns
+					(qassoc_get (qb_facts block) (quote limit_partition_columns) 0))
+				(define joined_limit_semantic
+					(qassoc_get (qb_facts block) (quote joined_limit_semantic) false))
+				/* A dataset mapper may execute its enclosing join continuation.
+				Window only the field tuple; invoke that mapper after acceptance.
+				Direct native/unbounded reducers retain their existing protocol. */
+				(define window_reduce_expr (if (and direct_window_safe
+					(not (or joined_limit_semantic (> partition_columns 0)))) nil
+					(begin
+						(define symbols (queryplan_code_symbols (list row_mapper reduce_expr)))
+						(define acc (queryplan_callable_parameter symbols 0))
+						(define row (queryplan_callable_parameter (cons acc symbols) 0))
+						(list 'lambda (list acc row)
+							(list reduce_expr acc (list 'apply row_mapper row))))))
+				(if direct_window_safe
 					(begin
 						(define scalar_plan (physical_scalar_truth_plan
 							scan_sources driver_source first_alias final_condition
@@ -13217,17 +13241,13 @@ physical decision and preserve its runtime recompile gate. */
 							(coalesceNil (qb_limit block) -1)
 							true projection_probe_work_rows nil (query_block_stage_catalog block)
 							reduce_expr neutral_expr shard_reduce_expr scalar_plan (qb_facts block)))
-						(define partition_columns
-							(qassoc_get (qb_facts block) (quote limit_partition_columns) 0))
-						(define joined_limit_semantic
-							(qassoc_get (qb_facts block) (quote joined_limit_semantic) false))
 						(if (or joined_limit_semantic (> partition_columns 0))
 							(join_partitioned_order_reduce_plan
 								scan_sources scan_plan first_alias effective_field_exprs
 								effective_condition order_items (qb_offset block) (qb_limit block)
 								(query_block_stage_catalog block) (qb_facts block)
-								(lambda (_probe_work_rows _scalar_probe) row_expr)
-								reduce_expr neutral_expr
+								(lambda (_probe_work_rows _scalar_probe) (cons 'list (cdr row_expr)))
+								window_reduce_expr neutral_expr
 								(if (> partition_columns 0) nil (lambda () nested_reduce_plan)))
 							(begin
 								(if (and (empty_list? order_items)
@@ -13245,10 +13265,10 @@ physical decision and preserve its runtime recompile gate. */
 							order_items (qb_offset block) (qb_limit block)
 							(query_block_stage_catalog block) (qb_facts block)
 							(lambda (probe_work_rows _scalar_probe)
-								(cons row_mapper (map field_exprs (lambda (expr)
+								(cons 'list (map field_exprs (lambda (expr)
 									(lower_column_expr_for_join_in_context
 										scan_sources first_alias expr probe_work_rows)))))
-							reduce_expr neutral_expr
+							window_reduce_expr neutral_expr
 							(lambda ()
 								(if hierarchical_order
 									(join_ordered_streaming_limit_plan
@@ -13256,11 +13276,11 @@ physical decision and preserve its runtime recompile gate. */
 										order_items (qb_offset block) (qb_limit block) (query_block_stage_catalog block)
 										(qb_facts block)
 										(lambda (probe_work_rows scalar_probe)
-											(cons row_mapper (map (if (nil? scalar_probe) field_exprs
+											(cons 'list (map (if (nil? scalar_probe) field_exprs
 												(rewrite_physical_scalar_probe_as_true scalar_probe field_exprs)) (lambda (expr)
 													(lower_column_expr_for_join_in_context
 														scan_sources first_alias expr probe_work_rows)))))
-										reduce_expr neutral_expr)
+										window_reduce_expr neutral_expr)
 									(neumann_fail "build_queryplan"
 										"ordered dataset reduction has no streamable join-tree order"))))
 						(if hierarchical_order
@@ -13269,11 +13289,11 @@ physical decision and preserve its runtime recompile gate. */
 								order_items (qb_offset block) (qb_limit block) (query_block_stage_catalog block)
 								(qb_facts block)
 								(lambda (probe_work_rows scalar_probe)
-									(cons row_mapper (map (if (nil? scalar_probe) field_exprs
+									(cons 'list (map (if (nil? scalar_probe) field_exprs
 										(rewrite_physical_scalar_probe_as_true scalar_probe field_exprs)) (lambda (expr)
 											(lower_column_expr_for_join_in_context
 												scan_sources first_alias expr probe_work_rows)))))
-								reduce_expr neutral_expr)
+								window_reduce_expr neutral_expr)
 							(neumann_fail "build_queryplan"
 								"ordered dataset reduction has no streamable join-tree order")))))))))
 
