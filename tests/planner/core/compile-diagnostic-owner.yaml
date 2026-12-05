@@ -3,6 +3,8 @@
 
 metadata:
   version: '1.0'
+  # This fixture owns explicit OriginalT catalog declarations in one database.
+  isolated: true
   description: Compile diagnostics use a fresh compiler owner and preserve ordinary request and transaction inputs
 setup:
 - sql: DROP TABLE IF EXISTS cdo_rows
@@ -88,40 +90,42 @@ test_cases:
     (begin
         (define request (newsession)) (request "username" "root")
         (tx_begin_acid request) (define tx (request "__memcp_tx"))
-        (createtable "memcp-tests" "cdo_private"
-            (list (list "column" "id" "INT" (list) (list))
-                (list "column" "value" "INT" (list) (list)))
-            (list "engine" "memory") false tx)
-        (define target (table "memcp-tests" false "cdo_private" false tx))
-        (insert target (list "id" "value") (list (list 1 10) (list 2 nil)))
-        (define state (newsession)) (state "owned" false) (state "flags" (list))
-        (define parser (lambda (db text policy planning context) (begin
-            (if (match text (regex "^EXPLAIN COMPILE" _) true _ false)
-                (begin
-                    (state "owned" (identical? context tx))
-                    (state "flags" (append (state "flags")
-                        (planning "__memcp_queryplan_diagnostic_statistics")))) true)
-            (parse_sql db text policy planning context))))
-        (define cache (newcachemap))
-        (define run (lambda (text) (begin
-            (define output (newsession)) (output "rows" (list))
-            (sql_execute_formula request tx
-                (cached_parse cache "sql" (list parser) "memcp-tests" text nil "root" request false tx)
-                (lambda (row) (output "rows" (append (output "rows") row)))
-                (lambda args true))
-            (output "rows"))))
-        (define query "SELECT (SELECT SUM(value) FROM cdo_private) AS total")
-        (define first (run query))
-        (define metrics (run (concat "EXPLAIN COMPILE " query)))
-        (insert target (list "id" "value") (list (list 3 7)))
-        (define changed (run query))
-        (define all_rows (run "SELECT id,value FROM cdo_private ORDER BY id"))
-        (define private (nil? (table "memcp-tests" false "cdo_private" false nil)))
-        (tx_rollback request)
-        (list first changed all_rows (state "owned") (state "flags") private
-            (and (equal? (count metrics) 1) (> ((car metrics) "compile_total_ns") 0))
-            (nil? (request "__memcp_queryplan_diagnostic_statistics"))
-            (nil? (table "memcp-tests" false "cdo_private" false nil))))
+        (try (lambda () (begin
+            (createtable "memcp-tests" "cdo_private"
+                (list (list "column" "id" "INT" (list) (list))
+                    (list "column" "value" "INT" (list) (list)))
+                (list "engine" "memory") false tx)
+            (define target (table "memcp-tests" false "cdo_private" false tx))
+            (insert target (list "id" "value") (list (list 1 10) (list 2 nil)))
+            (define state (newsession)) (state "owned" false) (state "flags" (list))
+            (define parser (lambda (db text policy planning context) (begin
+                (if (match text (regex "^EXPLAIN COMPILE" _) true _ false)
+                    (begin
+                        (state "owned" (identical? context tx))
+                        (state "flags" (append (state "flags")
+                            (planning "__memcp_queryplan_diagnostic_statistics")))) true)
+                (parse_sql db text policy planning context))))
+            (define cache (newcachemap))
+            (define run (lambda (text) (begin
+                (define output (newsession)) (output "rows" (list))
+                (sql_execute_formula request tx
+                    (cached_parse cache "sql" (list parser) "memcp-tests" text nil "root" request false tx)
+                    (lambda (row) (output "rows" (append (output "rows") row)))
+                    (lambda args true))
+                (output "rows"))))
+            (define query "SELECT (SELECT SUM(value) FROM cdo_private) AS total")
+            (define first (run query))
+            (define metrics (run (concat "EXPLAIN COMPILE " query)))
+            (insert target (list "id" "value") (list (list 3 7)))
+            (define changed (run query))
+            (define all_rows (run "SELECT id,value FROM cdo_private ORDER BY id"))
+            (define private (nil? (table "memcp-tests" false "cdo_private" false nil)))
+            (tx_rollback request)
+            (list first changed all_rows (state "owned") (state "flags") private
+                (and (equal? (count metrics) 1) (> ((car metrics) "compile_total_ns") 0))
+                (nil? (request "__memcp_queryplan_diagnostic_statistics"))
+                (nil? (table "memcp-tests" false "cdo_private" false nil)))
+        )) (lambda (failure) (begin (tx_rollback request) (error failure)))))
   expect:
     result:
     - [[total,10]]
