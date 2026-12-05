@@ -88,9 +88,9 @@ func (tx *TxContext) schemaWriterReadProof(db *database) *mosi.ReadLease {
 	return nil
 }
 
-// Caller holds tx.schemas.mu. This is the unchanged original writeSchema
-// waitability/relinquishment rule, shared with pre-definition M preparation.
-func (tx *TxContext) relinquishSchemaReadForWriteLocked(db *database, lease *schemaLease, previous *map[*database]*schemaLease) bool {
+// Caller holds tx.schemas.mu. Scheduling is derived from the actual original
+// rights at this boundary, never retained on a reusable native capability.
+func (tx *TxContext) schemaWriteWaitableLocked(db *database, previous *map[*database]*schemaLease) bool {
 	waitable := tx.autoCommit && tx.shards.Load() == nil && tx.readViews.Load() == nil
 	if previous != nil {
 		for dependency, held := range *previous {
@@ -99,6 +99,13 @@ func (tx *TxContext) relinquishSchemaReadForWriteLocked(db *database, lease *sch
 			}
 		}
 	}
+	return waitable
+}
+
+// Caller holds tx.schemas.mu. Keep the existing final writer-queue release
+// and the pre-M release for actual replicated acquisitions under this owner.
+func (tx *TxContext) relinquishSchemaReadForWriteLocked(db *database, lease *schemaLease, previous *map[*database]*schemaLease) bool {
+	waitable := tx.schemaWriteWaitableLocked(db, previous)
 	if waitable && lease != nil {
 		// A fresh declaration has no earlier row effects. Relinquish its
 		// compile-time read before joining the writer queue: another queued
@@ -140,7 +147,18 @@ func (tx *TxContext) retainSchemaMutationMOSI(db *database) bool {
 	if lease := tx.readySchemaLease(db); lease != nil {
 		return true
 	}
-	waitable := tx.relinquishSchemaReadForWriteLocked(db, current, previous)
+	// Selected absence has no native writer wait. Keep its actual definition
+	// read until writeSchema's final queue boundary, rather than releasing and
+	// then checked-reacquiring it between unrelated local declarations.
+	// Use this SAME selection for acquisition: resampling a positive adapter
+	// below could otherwise wait for native M while retaining the local read.
+	selected := effectiveSchemaReplication(db)
+	var waitable bool
+	if selected != nil {
+		waitable = tx.relinquishSchemaReadForWriteLocked(db, current, previous)
+	} else {
+		waitable = tx.schemaWriteWaitableLocked(db, previous)
+	}
 	var readProof *mosi.ReadLease
 	if current != nil {
 		readProof = current.reader.Load()
@@ -156,7 +174,7 @@ func (tx *TxContext) retainSchemaMutationMOSI(db *database) bool {
 	// without rights and the unchanged ordered autocommit profile may wait.
 	blocking := readProof != nil || !priorMOSI && (waitable || !retainedRights)
 	value := tx.getOrComputeResource(schemaMutationMOSIKey(db), scm.NewFunc(func(...scm.Scmer) scm.Scmer {
-		native := db.acquireSchemaMOSI(tx, effectiveSchemaReplication(db), readProof, blocking)
+		native := db.acquireSchemaMOSI(tx, selected, readProof, blocking)
 		lease := &schemaMutationMOSILease{schemaMOSIWriteAccess: native, transaction: tx.transactionState}
 		accepted := false
 		defer func() {

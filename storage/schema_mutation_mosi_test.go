@@ -5,6 +5,7 @@ package storage
 
 import (
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/launix-de/memcp/scm"
@@ -366,11 +367,15 @@ func TestSchemaMutationMOSITransientReadResultDoesNotRememberReleasedRead(t *tes
 				if actual == nil || !actual.readLocked.Load() {
 					t.Fatal("real complete definition read was not admitted")
 				}
-				if !owner.retainSchemaMutationMOSI(db) || owner.schemaLease(db) != actual || actual.readLocked.Load() || actual.reader.Load() != nil {
-					t.Fatal("this-call result did not describe/relinquish the actual current read")
+				if !owner.retainSchemaMutationMOSI(db) || owner.schemaLease(db) != actual || actual.reader.Load() != nil {
+					t.Fatal("this-call result lost the actual current read or original lease")
 				}
-				if owner.retainSchemaMutationMOSI(db) {
-					t.Fatal("reusable native capability remembered a historical definition read")
+				if replicated {
+					if actual.readLocked.Load() || owner.retainSchemaMutationMOSI(db) {
+						t.Fatal("reusable native capability remembered a relinquished definition read")
+					}
+				} else if !actual.readLocked.Load() || !owner.retainSchemaMutationMOSI(db) {
+					t.Fatal("selected absence released its actual read before the writer queue")
 				}
 				if owner.resources.schemaMOSIAdmitted != (manager != nil) {
 					t.Fatal("selected absence was confused with an actual positive M")
@@ -383,4 +388,106 @@ func TestSchemaMutationMOSITransientReadResultDoesNotRememberReleasedRead(t *tes
 			retirementAssertRows(t, target, nil, map[int64]string{1: "row-00000001"})
 		})
 	}
+}
+
+// Selected absence must not open a checked-read gap before the existing writer
+// queue. Two real originals establish the interleaving; no fake lease or retry.
+func TestLocalSchemaPreparationKeepsReadUntilActualWriterQueue(t *testing.T) {
+	target, _ := schemaMOSIFixture(t, "schema-local-read-queue", false)
+	db := target.schema
+	owner := NewTxContext(TxACID)
+	owner.autoCommit = true
+	original := owner.transactionState
+	defer owner.Rollback()
+	owner.readSchema(db, schemaReadDefinitions, nil, nil)
+	actual := owner.schemaLease(db)
+	if actual == nil || !actual.readLocked.Load() {
+		t.Fatal("fixture did not acquire its actual definition read")
+	}
+	owner.retainSchemaMutationMOSI(db)
+	if owner.schemaLease(db) != actual || !actual.readLocked.Load() {
+		t.Fatal("local native preparation released its read before the writer queue")
+	}
+	retained := owner.schemaMutationMOSI(db)
+	if retained == nil || retained.adapter != nil || retained.transaction != original {
+		t.Fatal("local selected absence lost its original native owner")
+	}
+
+	foreign := NewTxContext(TxACID)
+	foreign.autoCommit = true
+	foreignReady := make(chan struct{})
+	foreignDone := make(chan any, 1)
+	joinedForeign := false
+	defer func() {
+		// The owner's writer attempt runs synchronously below: no owner method
+		// can be active when cleanup releases its actual original read/writer.
+		owner.Rollback()
+		if !joinedForeign {
+			select {
+			case failure := <-foreignDone:
+				if failure != nil {
+					t.Error("foreign owner failed while draining", failure)
+				}
+			case <-time.After(4 * time.Second):
+				t.Error("foreign original did not drain after owner rollback")
+			}
+		}
+	}()
+	go func() {
+		foreignDone <- schemaMOSIFailure(func() {
+			defer foreign.Rollback()
+			foreign.writeSchema(db)
+			close(foreignReady)
+			// Hold the actual foreign writer until the owner has joined its
+			// definition wait; always release it on a bounded failed observation.
+			if !awaitDeclarationSetup(func() bool {
+				db.definitionMu.mu.Lock()
+				waiting := db.definitionMu.changed != nil
+				db.definitionMu.mu.Unlock()
+				return waiting
+			}) {
+				panic("owner did not join the actual foreign definition writer")
+			}
+		})
+	}()
+	if !awaitDeclarationSetup(func() bool {
+		db.definitionMu.mu.Lock()
+		waiting := db.definitionMu.changed != nil
+		db.definitionMu.mu.Unlock()
+		select {
+		case <-foreignReady:
+			return true
+		default:
+			return waiting
+		}
+	}) {
+		t.Fatal("foreign original never reached actual definition admission")
+	}
+	select {
+	case <-foreignReady:
+		t.Fatal("foreign writer overtook the retained local definition read")
+	default:
+	}
+
+	if failure := schemaMOSIFailure(func() { owner.writeSchema(db) }); failure != nil {
+		t.Fatal("fresh original failed instead of completing the existing writer queue", failure)
+	}
+	failure := awaitDeclarationResult(t, foreignDone)
+	joinedForeign = true
+	if failure != nil {
+		t.Fatal("foreign writer did not finish its actual original", failure)
+	}
+	select {
+	case <-foreignReady:
+	default:
+		t.Fatal("owner acquired definitions without the queued foreign writer finishing first")
+	}
+	if owner.transactionState != original || owner.readySchemaLease(db) == nil || owner.schemaMutationMOSI(db) != retained {
+		t.Fatal("writer queue replaced the original native owner or actual admission")
+	}
+	owner.Rollback()
+	if !retained.closed.Load() || owner.schemaLease(db) != nil || foreign.schemaLease(db) != nil {
+		t.Fatal("terminal cleanup retained an actual schema/native admission")
+	}
+	retirementAssertRows(t, target, nil, map[int64]string{1: "row-00000001"})
 }
