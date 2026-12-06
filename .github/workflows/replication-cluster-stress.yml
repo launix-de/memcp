@@ -156,11 +156,39 @@ jobs:
           python3 -u tools/replication_cluster_stress.py
           --binary "$RUNNER_TEMP/memcp-cluster-race"
           --artifacts "$RUNNER_TEMP/cluster-inserts-race" --cluster-inserts-only --seed 20261028
+      - name: Archive complete native cluster state
+        if: always()
+        shell: bash
+        run: |
+          # Native incarnation filenames may contain colons. Keep their exact
+          # paths and hidden transaction authority inside a portable archive,
+          # separate from the small independently downloadable diagnostics.
+          roots=()
+          manifest="$RUNNER_TEMP/cluster-placement-capture.txt"
+          printf 'executed_sha=%s\n' "$GITHUB_SHA" > "$manifest"
+          for root in cluster-placement cluster-placement-race cluster-inserts cluster-inserts-race cluster-contexts cluster-contexts-race; do
+            if [ -d "$RUNNER_TEMP/$root" ]; then
+              roots+=("$root")
+              printf '%s\tpresent\n' "$root" >> "$manifest"
+            else
+              printf '%s\tmissing\n' "$root" >> "$manifest"
+            fi
+          done
+          if [ "${#roots[@]}" -gt 0 ]; then
+            archive="$RUNNER_TEMP/cluster-placement-native-state.tar.gz"
+            tar -czf "$archive.next" -C "$RUNNER_TEMP" -- "${roots[@]}"
+            mv -- "$archive.next" "$archive"
+            printf 'archive=complete\n' >> "$manifest"
+            (cd "$RUNNER_TEMP" && sha256sum cluster-placement-native-state.tar.gz) >> "$manifest"
+          else
+            printf 'archive=absent\n' >> "$manifest"
+          fi
       - name: Upload cluster logs, budgets and result oracle
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: cluster-placement
+          include-hidden-files: true
           path: |
             ${{ runner.temp }}/cluster-placement
             ${{ runner.temp }}/cluster-placement-race
@@ -168,6 +196,22 @@ jobs:
             ${{ runner.temp }}/cluster-inserts-race
             ${{ runner.temp }}/cluster-contexts
             ${{ runner.temp }}/cluster-contexts-race
+            ${{ runner.temp }}/cluster-placement-capture.txt
+            !${{ runner.temp }}/cluster-placement/**/data/**
+            !${{ runner.temp }}/cluster-placement-race/**/data/**
+            !${{ runner.temp }}/cluster-inserts/**/data/**
+            !${{ runner.temp }}/cluster-inserts-race/**/data/**
+            !${{ runner.temp }}/cluster-contexts/**/data/**
+            !${{ runner.temp }}/cluster-contexts-race/**/data/**
+      - name: Upload complete native cluster state
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cluster-placement-native-state
+          compression-level: 0 # the native-state archive is already gzipped
+          path: |
+            ${{ runner.temp }}/cluster-placement-native-state.tar.gz
+            ${{ runner.temp }}/cluster-placement-capture.txt
 
   cluster-operators:
     name: Cluster SQL operator contracts
