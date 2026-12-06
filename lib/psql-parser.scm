@@ -109,7 +109,16 @@ https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/commands/ind
 	barrier, without preparing declarations for a relation already present. */
 	(createtable schema name
 		(if (and ifnotexists (not (nil? (table schema false name false tx)))) definitions
-			(psql_foreign_definitions schema name definitions tx)) options ifnotexists tx)))
+			/* Child parser actions have their own lexical scope. Complete omitted
+			UNIQUE names here, where the actual target relation is available, before
+			foreign-name allocation reserves all declaration names in this CREATE. */
+			(psql_foreign_definitions schema name
+				(map definitions (lambda (definition) (match definition
+					(cons "unique" (cons key (cons columns rest)))
+					(if (nil? key)
+						(cons "unique" (cons (reduce columns (lambda (a b) (concat a "_" b)) name)
+							(cons columns rest))) definition)
+					_ definition))) tx)) options ifnotexists tx)))
 
 (define psql_identifier_unquoted (parser (not
 	(regex "[a-zA-Z_][a-zA-Z0-9_]*")
@@ -1045,14 +1054,16 @@ arithmetic; leave expressions containing columns or functions untouched. */
 		(atom "CREATE" true)
 		(atom "TABLE" true)
 		(define ifnotexists (? (parser '((atom "IF" true) (atom "NOT" true) (atom "EXISTS" true)) true)))
-		(define id (or (parser '((define schema2 psql_identifier) "." (define id psql_identifier)) id) psql_identifier))
+		(define target (or
+			(parser '((define schema2 psql_identifier) "." (define id psql_identifier)) '(schema2 id))
+			(parser (define id psql_identifier) '(nil id))))
 		"("
 		(define cols (* (or
 			(parser '((atom "PRIMARY" true) (atom "KEY" true) "(" (define cols (+ psql_identifier ",")) ")") '((quote list) "unique" "PRIMARY" (cons (quote list) cols)))
 			(parser '((atom "UNIQUE" true) (atom "KEY" true) (define id psql_identifier) "(" (define cols (+ psql_identifier ",")) ")" (? (atom "USING" true) (atom "BTREE" true))) '((quote list) "unique" id (cons (quote list) cols)))
 			(parser '((? (atom "CONSTRAINT" true) (define key psql_identifier)) (atom "UNIQUE" true)
 				(define equalnulls psql_unique_null_policy) "(" (define cols (+ psql_identifier ",")) ")")
-				(list (quote list) "unique" (coalesce key (reduce cols (lambda (a b) (concat a "_" b)) id))
+				(list (quote list) "unique" key
 					(cons (quote list) cols) (list (quote list) "nulls_not_distinct" equalnulls)))
 			(parser '((atom "CONSTRAINT" true) (define id (? psql_identifier)) (atom "FOREIGN" true) (atom "KEY" true) "(" (define cols1 (+ psql_identifier ",")) ")" (atom "REFERENCES" true) (define tbl2 psql_identifier) "(" (define cols2 (+ psql_identifier ",")) ")" (? (atom "ON" true) (atom "DELETE" true) (define deletemode psql_foreign_key_mode)) (? (atom "ON" true) (atom "UPDATE" true) (define updatemode psql_foreign_key_mode))) '((quote list) "foreign" id (cons (quote list) cols1) tbl2 (cons (quote list) cols2) updatemode deletemode))
 			(parser '((atom "FOREIGN" true) (atom "KEY" true) (define id (? psql_identifier)) "(" (define cols1 (+ psql_identifier ",")) ")" (atom "REFERENCES" true) (define tbl2 psql_identifier) "(" (define cols2 (+ psql_identifier ",")) ")" (? (atom "ON" true) (atom "UPDATE" true) (define updatemode psql_foreign_key_mode)) (? (atom "ON" true) (atom "DELETE" true) (define deletemode psql_foreign_key_mode))) '((quote list) "foreign" id (cons (quote list) cols1) tbl2 (cons (quote list) cols2)))
@@ -1097,7 +1108,8 @@ arithmetic; leave expressions containing columns or functions untouched. */
 			(parser '((atom "COLLATE" true) (define collation (regex "[a-zA-Z0-9_]+"))) '("collation" collation))
 			(parser '((atom "AUTO_INCREMENT" true) "=" (define collation (regex "[0-9]+"))) '("auto_increment" collation))
 		)))
-	) (list '!begin '((quote psql_create_relation) (coalesce schema2 schema) id (cons (quote list) cols) (cons (quote list) (merge options)) ifnotexists (quote tx)) (list 'quote '("psql-command-complete" "CREATE TABLE")))))
+	) (match target '(schema2 id)
+			(list '!begin '((quote psql_create_relation) (coalesce schema2 schema) id (cons (quote list) cols) (cons (quote list) (merge options)) ifnotexists (quote tx)) (list 'quote '("psql-command-complete" "CREATE TABLE"))))))
 
 	(define psql_column_attributes (psql_make_column_attributes psql_expression))
 	(define psql_alter_table (parser '(
