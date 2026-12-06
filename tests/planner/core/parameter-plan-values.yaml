@@ -69,7 +69,8 @@ test_cases:
         (list (quote quote) '())
         (list (quote lambda) (list (quote a) (quote b))
           (list (quote merge) (list (quote list) (quote a) (quote b)))) false))
-      (define legacy (merge (list (slice lowered 0 2) (list source) (slice lowered 3 (count lowered)))))
+      (define legacy (merge (list (slice lowered 0 2)
+        (list (scan_plan_source_with_tx source (quote tx))) (slice lowered 3 (count lowered)))))
       (define make_recipe (lambda (program)
         (sql_queryplan_compile_formula nil (list (quote lambda) '() program))))
       (define control (close_procedure ((make_recipe legacy) (newsession) "request-marker" nil nil)))
@@ -106,8 +107,8 @@ test_cases:
       (createtable "memcp-tests" "parameter_values_initialized"
         (list (list "column" "id" "INT" '() '()))
         (list "oninit" (lambda (_tx)
-          (insert (table "memcp-tests" false "parameter_values_initialized" false nil)
-            '("id") (list (list 7))))) false)
+          (insert (table "memcp-tests" false "parameter_values_initialized" false _tx)
+            '("id") (list (list 7)) '() nil false nil _tx))) false)
       (define target (table "memcp-tests" false "parameter_values_initialized" false nil))
       (define session (newsession)) (define answer (newsession))
       (sql_execute_formula session nil (sql_queryplan_compile_formula nil
@@ -162,7 +163,8 @@ test_cases:
 - name: Projected coordinates retain explicit scan transaction arguments
   scm: |
     (list
-      (projected_truth_recipe_fixed_coordinate? (list (quote table) "memcp-tests" false "parameter_values_base" false))
+      (projected_truth_recipe_fixed_coordinate? (scan_plan_source_with_tx
+        (list (quote table) "memcp-tests" false "parameter_values_base" false) nil))
       (projected_truth_recipe_fixed_coordinate? (list (quote table) "memcp-tests" false "parameter_values_base" false (physical_query_tx_symbol)))
       (projected_truth_recipe_fixed_coordinate? (list (quote table) "memcp-tests" false "parameter_values_base" false nil))
       (projected_truth_recipe_fixed_coordinate? (list (quote table) "memcp-tests" false "parameter_values_base" false (list (quote opaque_context)))))
