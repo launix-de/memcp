@@ -226,7 +226,7 @@ jit-cross-test: jit-toolchain
 	@command -v "$(JIT_CROSS_EMULATOR)" >/dev/null
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(JIT_CROSS_ARCH) \
 		GOROOT="$(JIT_GOROOT)" GOEXPERIMENT=jit "$(JIT_GOROOT)/bin/go" \
-		test -tags=nophp -exec="$(JIT_CROSS_EMULATOR)" ./scm ./storage
+		test -v -tags=nophp -exec="$(JIT_CROSS_EMULATOR)" ./scm ./storage
 
 jitgen:
 	@set -eu; \

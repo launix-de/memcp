@@ -81,7 +81,10 @@ func indexOwnsKey(indexes []logicalIndexDeclaration, name string) bool {
 	return false
 }
 func validateLogicalIndex(d logicalIndexDeclaration) error {
-	if d.Name == "" || !utf8.ValidString(d.Name) || strings.EqualFold(d.Name, "PRIMARY") || len(d.Columns) == 0 {
+	if strings.EqualFold(d.Name, "PRIMARY") {
+		return fmt.Errorf("index name PRIMARY is reserved")
+	}
+	if d.Name == "" || !utf8.ValidString(d.Name) || len(d.Columns) == 0 {
 		return fmt.Errorf("invalid standalone index name or columns")
 	}
 	if len(d.Descending) != 0 && len(d.Descending) != len(d.Columns) {
@@ -93,8 +96,11 @@ func validateLogicalIndex(d logicalIndexDeclaration) error {
 	seen := map[string]bool{}
 	for _, cols := range [][]string{d.Columns, d.Included} {
 		for _, c := range cols {
-			if c == "" || !utf8.ValidString(c) || seen[c] {
+			if c == "" || !utf8.ValidString(c) {
 				return fmt.Errorf("invalid or repeated index column")
+			}
+			if seen[c] {
+				return fmt.Errorf("duplicate index column: %s", c)
 			}
 			seen[c] = true
 		}
@@ -307,6 +313,14 @@ func replaceLogicalIndexMetadata(base *tableShowColumnsSnapshot, indexes []logic
 func mutateLogicalIndex(t *table, index logicalIndexDeclaration, op string, tx *TxContext) bool {
 	if t.ScopedSchema {
 		return tx.mutateScopedLogicalIndex(t, index, op)
+	}
+	// A live zero-version constructor is private under both native visibility
+	// profiles. Refuse its foreign caller before waiting on that creator's
+	// definition writer. Positive/inconclusive states still need the old M
+	// refresh and complete endpoint validation below; this grants no access.
+	creator := t.creator.Load()
+	if creator != nil && t.CatalogVersion.Load() == 0 && (tx == nil || tx.transactionState != creator) {
+		panic("catalog declaration requires its original native endpoint owner")
 	}
 	return schemaMutation(tx, []*table{t}, schemaMutationDefinitions, func(tx *TxContext) bool {
 		tx.requireDeclarationEndpoint(t, maintenanceAlter)
