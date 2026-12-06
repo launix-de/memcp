@@ -29,6 +29,25 @@ type StorageDecimal struct {
 	storageJITFunctions
 	inner    StorageInt `jit:"immutable-after-finish"` // embedded, NOT pointer
 	scaleExp int8       `jit:"immutable-after-finish"` // real_value = stored_int * 10^scaleExp
+	// Analysis of the ORIGINAL values at this already chosen final scale.
+	exact, allFloats, hasNaN bool
+}
+
+// A rejected scaled codec must not re-enter the same heuristic chooser.
+// This is only an analysis endpoint: the existing SCMER writer/reader and JIT
+// owner remain unchanged, including their established persisted magic/version.
+type storageSCMERExactNumeric struct{ StorageSCMER }
+
+func (*storageSCMERExactNumeric) proposeCompression(uint32) ColumnStorage { return nil }
+
+// Integer codecs may consume a float only when the conversion itself is exact.
+// The exclusive upper bound matters: float64(MaxInt64) rounds to 2^63.
+func exactFloatInt64(f float64) (int64, bool) {
+	if math.IsNaN(f) || math.IsInf(f, 0) || f < -0x1p63 || f >= 0x1p63 ||
+		f != math.Trunc(f) || f == 0 && math.Signbit(f) {
+		return 0, false
+	}
+	return int64(f), true
 }
 
 // pow10f: precomputed float64 powers of ten, index 0 = 10^-15, index 15 = 10^0, ...
@@ -86,11 +105,15 @@ func detectFloatScale(f float64) int8 {
 		}
 		return math.MaxInt8
 	}
-	v := math.Abs(f)
-	// Phase 1: already integer? → positive direction (trailing zeros)
-	if isCloseToInt(v) {
-		return trailingZeroPow10(int64(math.Round(v)))
+	// Only exact safe integers may select StorageInt/StorageSeq directly.
+	// Epsilon remains a candidate-scale heuristic below, never value proof.
+	if integer, ok := exactFloatInt64(f); ok {
+		return trailingZeroPow10(integer)
 	}
+	if math.IsNaN(f) || math.IsInf(f, 0) || f == math.Trunc(f) {
+		return math.MinInt8
+	}
+	v := math.Abs(f)
 	// Phase 2: not integer → negative direction (× 10 until integer)
 	scaled := v
 	for exp := int8(-1); exp >= -15; exp-- {
@@ -168,31 +191,94 @@ func (s *StorageDecimal) rescaleInPlace(target []scm.Scmer, count uint32, stride
 	}
 }
 
-// scaleValue converts a scm.Scmer to the scaled integer representation
-func (s *StorageDecimal) scaleValue(value scm.Scmer) scm.Scmer {
+// exactScaleValue proves the actual existing GetValue arithmetic, not an
+// epsilon or an independently chosen per-value scale. It never converts an
+// out-of-range coefficient to int64 and never modifies a persisted decoder.
+func (s *StorageDecimal) exactScaleValue(value scm.Scmer) (scm.Scmer, bool) {
 	if value.IsNil() {
-		return value
+		return value, true
 	}
-	if s.scaleExp < 0 {
+	if s.scaleExp < -15 || s.scaleExp > 18 {
+		return scm.NewNil(), false
+	}
+	if s.scaleExp <= 0 {
+		// This decoder returns Float. Native integer inputs retain their exact
+		// representation through SCMER rather than a potentially lossy float.
+		if !value.IsFloat() {
+			return scm.NewNil(), false
+		}
 		f := value.Float()
-		scaled := math.Round(f * pow10f[int(-s.scaleExp)+15])
-		return scm.NewInt(int64(scaled))
+		coefficient, ok := exactFloatInt64(math.Round(f * pow10f[int(-s.scaleExp)+15]))
+		if !ok {
+			return scm.NewNil(), false
+		}
+		decoded := float64(coefficient) * pow10f[int(s.scaleExp)+15]
+		if math.Float64bits(decoded) != math.Float64bits(f) {
+			return scm.NewNil(), false
+		}
+		return scm.NewInt(coefficient), true
 	}
-	// scaleExp > 0: divide
-	v := value.Int()
-	return scm.NewInt(v / pow10i[s.scaleExp])
+	var integer int64
+	if value.IsInt() {
+		integer = value.Int()
+	} else if value.IsFloat() {
+		var ok bool
+		integer, ok = exactFloatInt64(value.Float())
+		if !ok {
+			return scm.NewNil(), false
+		}
+	} else {
+		return scm.NewNil(), false
+	}
+	factor := pow10i[s.scaleExp]
+	if integer%factor != 0 {
+		return scm.NewNil(), false
+	}
+	coefficient := integer / factor
+	if coefficient > math.MaxInt64/factor || coefficient < math.MinInt64/factor || coefficient*factor != integer {
+		return scm.NewNil(), false
+	}
+	return scm.NewInt(coefficient), true
+}
+
+func (s *StorageDecimal) scaleValue(value scm.Scmer) scm.Scmer {
+	coefficient, exact := s.exactScaleValue(value)
+	if !exact {
+		panic("scaled numeric codec cannot preserve source value")
+	}
+	return coefficient
 }
 
 func (s *StorageDecimal) prepare() {
+	s.exact, s.allFloats, s.hasNaN = true, true, false
 	s.inner.prepare()
 }
 
 func (s *StorageDecimal) scan(i uint32, value scm.Scmer) {
-	s.inner.scan(i, s.scaleValue(value))
+	if !value.IsNil() {
+		s.allFloats = s.allFloats && value.IsFloat()
+		if value.IsFloat() && math.IsNaN(value.Float()) {
+			s.hasNaN = true
+		}
+	}
+	coefficient, exact := s.exactScaleValue(value)
+	if !exact {
+		s.exact = false
+		return // Do not feed an unsafe/rounded integer to inner analysis.
+	}
+	s.inner.scan(i, coefficient)
 }
 
 func (s *StorageDecimal) proposeCompression(i uint32) ColumnStorage {
-	return nil // terminal format
+	if s.exact {
+		return nil // Every original value was proved at the FINAL scale.
+	}
+	if s.allFloats && !s.hasNaN {
+		return new(StorageFloat)
+	}
+	// Mixed native integers must not lose precision through StorageFloat;
+	// NaN must not become its NULL sentinel. Re-scan original values exactly.
+	return new(storageSCMERExactNumeric)
 }
 
 func (s *StorageDecimal) init(i uint32) {
