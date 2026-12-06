@@ -162,6 +162,216 @@ def check_current_dates():
         raise AssertionError(f'current native date values changed: {actual!r}')
 
 
+
+# Scalar storage compatibility is checked through the native public endpoint.
+# Keep old values bounded; the BSON array is an existing immutable composite
+# that prevents historical mixed-string choosers from destroying scalar types.
+SCALAR_TABLE_PRELUDE = r'''(define scalar_fixture_table_try (lambda (arguments)
+      (try (lambda () (apply table arguments))
+        (lambda (err)
+          (if (and (string? err) (or
+            (equal? err "table expects 5 arguments: database, database_ignorecase, name, name_ignorecase and native transaction")
+            (equal? err "table expects database, database_ignorecase, name, name_ignorecase")))
+            nil (error err))))))
+    (define scalar_fixture_table (lambda (database name)
+      (coalesceNil
+        (scalar_fixture_table_try (list database false name false nil))
+        (scalar_fixture_table_try (list database false name false))
+        (apply table (list database name)))))'''
+
+SCALAR_LEGACY_EXPECTED = [[1, '03', True, False, False, False],
+ [2, 3, False, True, True, False],
+ [3, 3.25, False, False, True, False],
+ [4, True, False, False, False, False],
+ [5, False, False, False, False, False],
+ [6, None, False, False, False, True],
+ [7, ['edge', 5, None], False, False, False, False],
+ [8, '', True, False, False, False],
+ [9, ['generic', 7, None], False, False, False, False]]
+
+SCALAR_LEGACY_FILL = r'''(begin
+  (createtable "memcp-tests" "up_scalar_legacy"
+    (list (list "column" "id" "INT" (list) (list))
+      (list "column" "cell" "ANY" (list) (list))) (list) false)
+  (insert (scalar_fixture_table "memcp-tests" "up_scalar_legacy")
+    (list "id" "cell") (list
+      (list 1 "03") (list 2 3) (list 3 (/ (float 13) (float 4)))
+      (list 4 true) (list 5 false) (list 6 nil)
+      (list 7 (list "edge" 5 nil)) (list 8 "")
+      (list 9 (json_parse_bson "[\"generic\",7,null]"))))
+  true)'''
+
+SCALAR_LEGACY_READ = r'''(sort
+  (scan nil (scalar_fixture_table "memcp-tests" "up_scalar_legacy") (list) (list) (list)
+    (lambda () true) (list "id" "cell")
+    (lambda (rows id cell) (merge rows (list
+      (list id cell (string? cell) (int? cell) (number? cell) (nil? cell)))))
+    (list) merge)
+  (lambda (a b) (< (car a) (car b))))'''
+
+SCALAR_LEGACY_MUTATE = r'''(begin
+  (insert (scalar_fixture_table "memcp-tests" "up_scalar_legacy")
+    (list "id" "cell") (list (list 10 (list "candidate" 9 nil))))
+  (rebuild (scalar_fixture_table "memcp-tests" "up_scalar_legacy") true false)
+  true)'''
+
+SCALAR_MUTATION_ROW = [10, ['candidate', 9, None], False, False, False, False]
+
+SCALAR_CURRENT_MIXED_FILL = r'''(begin
+  (createtable "memcp-tests" "up_current_scalar_mixed"
+    (list (list "column" "id" "INT" (list) (list))
+      (list "column" "cell" "ANY" (list) (list))) (list) false)
+  (insert (scalar_fixture_table "memcp-tests" "up_current_scalar_mixed")
+    (list "id" "cell") (list
+      (list 1 "03")
+      (list 2 3)
+      (list 3 (/ (float 13) (float 4)))
+      (list 4 "3.25")
+      (list 5 true)
+      (list 6 false)
+      (list 7 nil)
+      (list 8 "")
+      (list 9 9007199254740993)
+      (list 10 -9007199254740993)
+      (list 11 (json_decode "-0.0"))
+      (list 12 (float 1))
+      (list 13 (/ (float 29) (float 100)))
+      (list 14 (/ (float 10000000001) (float 10000000000)))
+    ) (list) nil false nil nil)
+  true)'''
+
+SCALAR_CURRENT_NUMERIC_FILL = r'''(begin
+  (createtable "memcp-tests" "up_current_scalar_numeric"
+    (list (list "column" "id" "INT" (list) (list))
+      (list "column" "cell" "ANY" (list) (list))) (list) false)
+  (insert (scalar_fixture_table "memcp-tests" "up_current_scalar_numeric")
+    (list "id" "cell") (list
+      (list 1 (/ (float 29) (float 100)))
+      (list 2 (/ (float 57) (float 100)))
+      (list 3 (/ (float 58) (float 100)))
+      (list 4 (/ (float 113) (float 100)))
+      (list 5 (/ (float 116) (float 100)))
+      (list 6 (/ (float 123) (float 100)))
+      (list 7 (/ (float 226) (float 100)))
+      (list 8 (/ (float 452) (float 100)))
+      (list 9 (/ (float 1257) (float 100)))
+      (list 10 (/ (float 314) (float 100)))
+      (list 11 nil)
+    ) (list) nil false nil nil)
+  true)'''
+
+SCALAR_CURRENT_READ = r'''(list
+(sort
+  (scan nil (scalar_fixture_table "memcp-tests" "up_current_scalar_mixed") (list) (list) (list)
+    (lambda () true) (list "id" "cell")
+    (lambda (rows id cell) (merge rows (list
+      (list id cell (string? cell) (int? cell) (number? cell) (nil? cell) (if (equal? id 11) (string cell) nil)))))
+    (list) merge)
+  (lambda (a b) (< (car a) (car b))))
+(sort
+  (scan nil (scalar_fixture_table "memcp-tests" "up_current_scalar_numeric") (list) (list) (list)
+    (lambda () true) (list "id" "cell")
+    (lambda (rows id cell) (merge rows (list
+      (list id cell (string? cell) (int? cell) (number? cell) (nil? cell)))))
+    (list) merge)
+  (lambda (a b) (< (car a) (car b))))
+)'''
+
+SCALAR_CURRENT_REBUILD_READ = r'''(begin
+  (rebuild (scalar_fixture_table "memcp-tests" "up_current_scalar_mixed") true false)
+  (rebuild (scalar_fixture_table "memcp-tests" "up_current_scalar_numeric") true false)
+  (list
+(sort
+  (scan nil (scalar_fixture_table "memcp-tests" "up_current_scalar_mixed") (list) (list) (list)
+    (lambda () true) (list "id" "cell")
+    (lambda (rows id cell) (merge rows (list
+      (list id cell (string? cell) (int? cell) (number? cell) (nil? cell) (if (equal? id 11) (string cell) nil)))))
+    (list) merge)
+  (lambda (a b) (< (car a) (car b))))
+(sort
+  (scan nil (scalar_fixture_table "memcp-tests" "up_current_scalar_numeric") (list) (list) (list)
+    (lambda () true) (list "id" "cell")
+    (lambda (rows id cell) (merge rows (list
+      (list id cell (string? cell) (int? cell) (number? cell) (nil? cell)))))
+    (list) merge)
+  (lambda (a b) (< (car a) (car b))))
+))'''
+
+SCALAR_CURRENT_EXPECTED = [[[1, '03', True, False, False, False, None],
+  [2, 3, False, True, True, False, None],
+  [3, 3.25, False, False, True, False, None],
+  [4, '3.25', True, False, False, False, None],
+  [5, True, False, False, False, False, None],
+  [6, False, False, False, False, False, None],
+  [7, None, False, False, False, True, None],
+  [8, '', True, False, False, False, None],
+  [9, 9007199254740993, False, True, True, False, None],
+  [10, -9007199254740993, False, True, True, False, None],
+  [11, -0.0, False, False, True, False, '-0'],
+  [12, 1.0, False, False, True, False, None],
+  [13, 0.29, False, False, True, False, None],
+  [14, 1.0000000001, False, False, True, False, None]],
+ [[1, 0.29, False, False, True, False],
+  [2, 0.57, False, False, True, False],
+  [3, 0.58, False, False, True, False],
+  [4, 1.13, False, False, True, False],
+  [5, 1.16, False, False, True, False],
+  [6, 1.23, False, False, True, False],
+  [7, 2.26, False, False, True, False],
+  [8, 4.52, False, False, True, False],
+  [9, 12.57, False, False, True, False],
+  [10, 3.14, False, False, True, False],
+  [11, None, False, False, False, True]]]
+
+
+def scalar_request(api_port, expression):
+    # The table adapter is exactly the existing predecessor fixture adapter.
+    # No new format/version matching, caught query failures or retries.
+    source = '(begin\n' + SCALAR_TABLE_PRELUDE + '\n' + expression + '\n)'
+    request = urllib.request.Request(
+        f'http://127.0.0.1:{int(api_port)}/scm', data=source.encode('utf-8'),
+        headers={'Authorization': 'Basic ' + base64.b64encode(b'root:admin').decode('ascii')})
+    with urllib.request.urlopen(request, timeout=60) as response:
+        return json.loads(response.read().decode('utf-8'))
+
+
+def scalar_exact(actual, expected, label):
+    # Numeric native tags and negative-zero sign have explicit predicate/text
+    # fields: JSON alone can render Float1 as 1 and Float(-0) as -0. Compare
+    # exact numeric values without tolerances, preserving bool versus number.
+    def equal(left, right):
+        if isinstance(left, bool) or isinstance(right, bool):
+            return type(left) is bool and type(right) is bool and left == right
+        if isinstance(left, (int, float)) and isinstance(right, (int, float)):
+            return left == right
+        if isinstance(left, list) and isinstance(right, list):
+            return len(left) == len(right) and all(equal(a, b) for a, b in zip(left, right))
+        return type(left) is type(right) and left == right
+    if not equal(actual, expected):
+        raise AssertionError(f'{label}: {actual!r} != {expected!r}')
+
+
+def scalar_reference(path):
+    value = json.loads(pathlib.Path(path).read_text(encoding='utf-8'))
+    if set(value) != {'format', 'rows'} or value['format'] != 'scalar-storage-upgrade-v1':
+        raise ValueError('unknown scalar storage oracle format')
+    scalar_exact(value['rows'], SCALAR_LEGACY_EXPECTED, 'immutable old reference')
+    return value['rows']
+
+
+def scalar_legacy_check(api_port, path, mutated=False):
+    expected = scalar_reference(path)
+    if mutated:
+        expected = expected + [SCALAR_MUTATION_ROW]
+    scalar_exact(scalar_request(api_port, SCALAR_LEGACY_READ), expected,
+                 'complete old-writer scalar rows' + (' plus specified mutation' if mutated else ''))
+
+
+def scalar_current_check(api_port):
+    scalar_exact(scalar_request(api_port, SCALAR_CURRENT_READ), SCALAR_CURRENT_EXPECTED,
+                 'complete candidate-only mixed and numeric scalar rows')
+
+
 if mode == 'record':
     write_oracle(args[0], run_cases())
 elif mode == 'check':
@@ -202,5 +412,39 @@ elif mode == 'current-date-write':
 elif mode == 'current-date-check':
     check_current_dates()
     query('DROP TABLE up_current_native_dates')
+elif mode == 'scalar-fill-record':
+    api_port, oracle_path = args
+    scalar_exact(scalar_request(api_port, SCALAR_LEGACY_FILL), True, 'old scalar fill')
+    rows = scalar_request(api_port, SCALAR_LEGACY_READ)
+    scalar_exact(rows, SCALAR_LEGACY_EXPECTED, 'old scalar values before first rebuild')
+    # Exclusive old-only write before the existing global rebuild. Candidate
+    # modes can only read this file; never repair or replace an old reference.
+    with pathlib.Path(oracle_path).open('x', encoding='utf-8') as output:
+        json.dump({'format': 'scalar-storage-upgrade-v1', 'rows': rows}, output,
+                  ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False)
+        output.write('\n')
+elif mode == 'scalar-legacy-check':
+    api_port, oracle_path = args
+    scalar_legacy_check(api_port, oracle_path)
+elif mode == 'scalar-candidate-write':
+    api_port, oracle_path = args
+    scalar_legacy_check(api_port, oracle_path)
+    scalar_exact(scalar_request(api_port, SCALAR_LEGACY_MUTATE), True, 'candidate legacy mutation')
+    scalar_legacy_check(api_port, oracle_path, mutated=True)
+    scalar_exact(scalar_request(api_port, SCALAR_CURRENT_MIXED_FILL), True, 'candidate mixed fill')
+    scalar_exact(scalar_request(api_port, SCALAR_CURRENT_NUMERIC_FILL), True, 'candidate numeric fill')
+    scalar_current_check(api_port)
+    scalar_exact(scalar_request(api_port, SCALAR_CURRENT_REBUILD_READ), SCALAR_CURRENT_EXPECTED,
+                 'candidate-only rows after rebuild')
+elif mode == 'scalar-candidate-check':
+    api_port, oracle_path = args
+    scalar_legacy_check(api_port, oracle_path, mutated=True)
+    scalar_current_check(api_port)
+    # Restore only this workload's specified candidate additions after every
+    # post-restart full-value assertion, before the existing final snapshot.
+    query('DELETE FROM up_scalar_legacy WHERE id=10')
+    scalar_legacy_check(api_port, oracle_path)
+    query('DROP TABLE up_current_scalar_mixed')
+    query('DROP TABLE up_current_scalar_numeric')
 else:
     raise ValueError('unknown mode: ' + mode)

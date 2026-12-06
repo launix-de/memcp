@@ -18,6 +18,8 @@ import "github.com/launix-de/memcp/scm"
 // Header: [magic,version,encoding] [count uint64 LE] [fraction scale uint32 LE],
 // followed by two [length uint64 LE] [complete column frame] records.
 // V2/encoding 2 remains a permanent three-StorageInt-component reader.
+const storagePackedDateVersion = 3
+
 const nativeDateSecondsBias = int64(1 << 44)
 const nativeDateSecondsMask = uint64(1<<45 - 1)
 
@@ -210,7 +212,7 @@ func (column *nativeDateColumn) serialize(f io.Writer) {
 		buildNativeDateColumn(column.count, scale, column.value).nativeDates.serialize(f)
 		return
 	}
-	for _, value := range []any{[3]byte{3, storageExactScalarVersion, 3}, uint64(column.count), uint32(column.fractionScale)} {
+	for _, value := range []any{[3]byte{3, storagePackedDateVersion, 3}, uint64(column.count), uint32(column.fractionScale)} {
 		if err := binary.Write(f, binary.LittleEndian, value); err != nil {
 			panic(err)
 		}

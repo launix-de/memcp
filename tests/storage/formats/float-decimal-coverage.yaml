@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Float and Decimal storage coverage
 # Exercises StorageFloat NULL paths, StorageDecimal scale detection,
 # float aggregation, decimal arithmetic, and type coercion edge cases.
@@ -387,6 +389,462 @@ test_cases:
       data:
         - price: -0.01
 
+
+  # Native scalar exactness through the public rebuild and restart lifecycle.
+  - name: Preclean only owned candidate mixed table
+    sql: DROP TABLE IF EXISTS codec_current_mixed
+  - name: Preclean only owned candidate numeric table
+    sql: DROP TABLE IF EXISTS codec_current_numeric
+  - name: Create current native mixed ANY values including signed zero and Float tag
+    scm: |-
+      (begin
+        (createtable "memcp-tests" "codec_current_mixed"
+          (list (list "column" "id" "INT" (list) (list))
+            (list "column" "cell" "ANY" (list) (list))) (list) false)
+        (insert (table "memcp-tests" false "codec_current_mixed" false nil)
+          (list "id" "cell") (list
+            (list 1 "03")
+            (list 2 3)
+            (list 3 (/ (float 13) (float 4)))
+            (list 4 "3.25")
+            (list 5 true)
+            (list 6 false)
+            (list 7 nil)
+            (list 8 "")
+            (list 9 9007199254740993)
+            (list 10 -9007199254740993)
+            (list 11 (json_decode "-0.0"))
+            (list 12 (float 1))
+            (list 13 (/ (float 29) (float 100)))
+            (list 14 (/ (float 10000000001) (float 10000000000)))
+          ) (list) nil false nil nil)
+        true)
+    expect:
+      result: true
+  - name: Create original decimal values for final-scale numeric rebuild
+    scm: |-
+      (begin
+        (createtable "memcp-tests" "codec_current_numeric"
+          (list (list "column" "id" "INT" (list) (list))
+            (list "column" "cell" "ANY" (list) (list))) (list) false)
+        (insert (table "memcp-tests" false "codec_current_numeric" false nil)
+          (list "id" "cell") (list
+            (list 1 (/ (float 29) (float 100)))
+            (list 2 (/ (float 57) (float 100)))
+            (list 3 (/ (float 58) (float 100)))
+            (list 4 (/ (float 113) (float 100)))
+            (list 5 (/ (float 116) (float 100)))
+            (list 6 (/ (float 123) (float 100)))
+            (list 7 (/ (float 226) (float 100)))
+            (list 8 (/ (float 452) (float 100)))
+            (list 9 (/ (float 1257) (float 100)))
+            (list 10 (/ (float 314) (float 100)))
+            (list 11 nil)
+          ) (list) nil false nil nil)
+        true)
+    expect:
+      result: true
+  - name: Current native mixed and numeric rows are complete before rebuild
+    scm: |-
+      (list
+      (sort
+        (scan nil (table "memcp-tests" false "codec_current_mixed" false nil) (list) (list) (list)
+          (lambda () true) (list "id" "cell")
+          (lambda (rows id cell) (merge rows (list
+            (list id cell (string? cell) (int? cell) (number? cell) (nil? cell) (if (equal? id 11) (string cell) nil)))))
+          (list) merge)
+        (lambda (a b) (< (car a) (car b))))
+      (sort
+        (scan nil (table "memcp-tests" false "codec_current_numeric" false nil) (list) (list) (list)
+          (lambda () true) (list "id" "cell")
+          (lambda (rows id cell) (merge rows (list
+            (list id cell (string? cell) (int? cell) (number? cell) (nil? cell)))))
+          (list) merge)
+        (lambda (a b) (< (car a) (car b))))
+      )
+    expect:
+      result:
+      - &id001
+        - - 1
+          - '03'
+          - true
+          - false
+          - false
+          - false
+          - null
+        - - 2
+          - 3
+          - false
+          - true
+          - true
+          - false
+          - null
+        - - 3
+          - 3.25
+          - false
+          - false
+          - true
+          - false
+          - null
+        - - 4
+          - '3.25'
+          - true
+          - false
+          - false
+          - false
+          - null
+        - - 5
+          - true
+          - false
+          - false
+          - false
+          - false
+          - null
+        - - 6
+          - false
+          - false
+          - false
+          - false
+          - false
+          - null
+        - - 7
+          - null
+          - false
+          - false
+          - false
+          - true
+          - null
+        - - 8
+          - ''
+          - true
+          - false
+          - false
+          - false
+          - null
+        - - 9
+          - 9007199254740993
+          - false
+          - true
+          - true
+          - false
+          - null
+        - - 10
+          - -9007199254740993
+          - false
+          - true
+          - true
+          - false
+          - null
+        - - 11
+          - -0.0
+          - false
+          - false
+          - true
+          - false
+          - '-0'
+        - - 12
+          - 1.0
+          - false
+          - false
+          - true
+          - false
+          - null
+        - - 13
+          - 0.29
+          - false
+          - false
+          - true
+          - false
+          - null
+        - - 14
+          - 1.0000000001
+          - false
+          - false
+          - true
+          - false
+          - null
+      - &id002
+        - - 1
+          - 0.29
+          - false
+          - false
+          - true
+          - false
+        - - 2
+          - 0.57
+          - false
+          - false
+          - true
+          - false
+        - - 3
+          - 0.58
+          - false
+          - false
+          - true
+          - false
+        - - 4
+          - 1.13
+          - false
+          - false
+          - true
+          - false
+        - - 5
+          - 1.16
+          - false
+          - false
+          - true
+          - false
+        - - 6
+          - 1.23
+          - false
+          - false
+          - true
+          - false
+        - - 7
+          - 2.26
+          - false
+          - false
+          - true
+          - false
+        - - 8
+          - 4.52
+          - false
+          - false
+          - true
+          - false
+        - - 9
+          - 12.57
+          - false
+          - false
+          - true
+          - false
+        - - 10
+          - 3.14
+          - false
+          - false
+          - true
+          - false
+        - - 11
+          - null
+          - false
+          - false
+          - false
+          - true
+  - name: Current native rebuild preserves all scalar values types and signed zero
+    scm: |-
+      (begin
+        (rebuild (table "memcp-tests" false "codec_current_mixed" false nil) true false)
+        (rebuild (table "memcp-tests" false "codec_current_numeric" false nil) true false)
+        (list
+      (sort
+        (scan nil (table "memcp-tests" false "codec_current_mixed" false nil) (list) (list) (list)
+          (lambda () true) (list "id" "cell")
+          (lambda (rows id cell) (merge rows (list
+            (list id cell (string? cell) (int? cell) (number? cell) (nil? cell) (if (equal? id 11) (string cell) nil)))))
+          (list) merge)
+        (lambda (a b) (< (car a) (car b))))
+      (sort
+        (scan nil (table "memcp-tests" false "codec_current_numeric" false nil) (list) (list) (list)
+          (lambda () true) (list "id" "cell")
+          (lambda (rows id cell) (merge rows (list
+            (list id cell (string? cell) (int? cell) (number? cell) (nil? cell)))))
+          (list) merge)
+        (lambda (a b) (< (car a) (car b))))
+      ))
+    expect:
+      result:
+      - *id001
+      - *id002
+  - name: Candidate shutdown and managed restart reads current generic and numeric frames
+    sql: SHUTDOWN
+    restart_timeout: 300
+    expect:
+      rows: 0
+  - name: Complete native mixed and numeric rows survive the real restart
+    scm: |-
+      (list
+      (sort
+        (scan nil (table "memcp-tests" false "codec_current_mixed" false nil) (list) (list) (list)
+          (lambda () true) (list "id" "cell")
+          (lambda (rows id cell) (merge rows (list
+            (list id cell (string? cell) (int? cell) (number? cell) (nil? cell) (if (equal? id 11) (string cell) nil)))))
+          (list) merge)
+        (lambda (a b) (< (car a) (car b))))
+      (sort
+        (scan nil (table "memcp-tests" false "codec_current_numeric" false nil) (list) (list) (list)
+          (lambda () true) (list "id" "cell")
+          (lambda (rows id cell) (merge rows (list
+            (list id cell (string? cell) (int? cell) (number? cell) (nil? cell)))))
+          (list) merge)
+        (lambda (a b) (< (car a) (car b))))
+      )
+    expect:
+      result:
+      - - - 1
+          - '03'
+          - true
+          - false
+          - false
+          - false
+          - null
+        - - 2
+          - 3
+          - false
+          - true
+          - true
+          - false
+          - null
+        - - 3
+          - 3.25
+          - false
+          - false
+          - true
+          - false
+          - null
+        - - 4
+          - '3.25'
+          - true
+          - false
+          - false
+          - false
+          - null
+        - - 5
+          - true
+          - false
+          - false
+          - false
+          - false
+          - null
+        - - 6
+          - false
+          - false
+          - false
+          - false
+          - false
+          - null
+        - - 7
+          - null
+          - false
+          - false
+          - false
+          - true
+          - null
+        - - 8
+          - ''
+          - true
+          - false
+          - false
+          - false
+          - null
+        - - 9
+          - 9007199254740993
+          - false
+          - true
+          - true
+          - false
+          - null
+        - - 10
+          - -9007199254740993
+          - false
+          - true
+          - true
+          - false
+          - null
+        - - 11
+          - -0.0
+          - false
+          - false
+          - true
+          - false
+          - '-0'
+        - - 12
+          - 1.0
+          - false
+          - false
+          - true
+          - false
+          - null
+        - - 13
+          - 0.29
+          - false
+          - false
+          - true
+          - false
+          - null
+        - - 14
+          - 1.0000000001
+          - false
+          - false
+          - true
+          - false
+          - null
+      - - - 1
+          - 0.29
+          - false
+          - false
+          - true
+          - false
+        - - 2
+          - 0.57
+          - false
+          - false
+          - true
+          - false
+        - - 3
+          - 0.58
+          - false
+          - false
+          - true
+          - false
+        - - 4
+          - 1.13
+          - false
+          - false
+          - true
+          - false
+        - - 5
+          - 1.16
+          - false
+          - false
+          - true
+          - false
+        - - 6
+          - 1.23
+          - false
+          - false
+          - true
+          - false
+        - - 7
+          - 2.26
+          - false
+          - false
+          - true
+          - false
+        - - 8
+          - 4.52
+          - false
+          - false
+          - true
+          - false
+        - - 9
+          - 12.57
+          - false
+          - false
+          - true
+          - false
+        - - 10
+          - 3.14
+          - false
+          - false
+          - true
+          - false
+        - - 11
+          - null
+          - false
+          - false
+          - false
+          - true
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS fdc_float"
   - sql: "DROP TABLE IF EXISTS fdc_decimal"
@@ -394,3 +852,5 @@ cleanup:
   - sql: "DROP TABLE IF EXISTS fdc_mixed"
   - sql: "DROP TABLE IF EXISTS fdc_allnull"
   - sql: "DROP TABLE IF EXISTS fdc_empty"
+  - sql: "DROP TABLE IF EXISTS codec_current_mixed"
+  - sql: "DROP TABLE IF EXISTS codec_current_numeric"
