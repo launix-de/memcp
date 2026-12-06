@@ -831,18 +831,28 @@ unresolved executable references remain non-reusable in the common visitor. */
 (define stages_with_shared_prepare_facts (lambda (stages)
 	(begin
 		(define dependency_graph (stage_dependency_graph stages))
-		(define counts (reduce stages (lambda (found stage)
-			(if (closed_group_prepare_stage? stages dependency_graph stage)
-				(begin
-					(define key (stage_prepare_backbone_signature (group_stage_lowering_catalog stage) stage))
-					(set_assoc found key (+ 1 (coalesceNil (get_assoc found key) 0))))
-				found)) '()))
-		(map stages (lambda (stage)
-			(if (and (closed_group_prepare_stage? stages dependency_graph stage)
-				(> (coalesceNil (get_assoc counts (stage_prepare_backbone_signature (group_stage_lowering_catalog stage) stage)) 0) 1))
-				(group_stage_with_facts stage
-					(qassoc_set (gs_facts stage) (quote shared_prepare) true))
-				stage))))))
+		(define __shared_eligibility_pass (reduce stages (lambda (__shared_eligibility_state stage)
+			(begin
+				(define found (car __shared_eligibility_state))
+				(define __shared_eligibility_value (closed_group_prepare_stage? stages dependency_graph stage))
+				(define __shared_eligibility_found
+					(if __shared_eligibility_value
+						(begin
+							(define key (stage_prepare_backbone_signature (group_stage_lowering_catalog stage) stage))
+							(set_assoc found key (+ 1 (coalesceNil (get_assoc found key) 0))))
+						found))
+				(list __shared_eligibility_found
+					(cons (list stage __shared_eligibility_value) (cadr __shared_eligibility_state)))))
+			(list '() '())))
+		(define counts (car __shared_eligibility_pass))
+		(map (reverse (cadr __shared_eligibility_pass)) (lambda (__shared_eligibility_record)
+			(begin
+				(define stage (car __shared_eligibility_record))
+				(if (and (cadr __shared_eligibility_record)
+					(> (coalesceNil (get_assoc counts (stage_prepare_backbone_signature (group_stage_lowering_catalog stage) stage)) 0) 1))
+					(group_stage_with_facts stage
+						(qassoc_set (gs_facts stage) (quote shared_prepare) true))
+					stage)))))))
 
 /* Collections which predate a query-block lookup still carry the existing
 physical handle on each selected stage. A selected cohort must never mix
@@ -15463,19 +15473,31 @@ Both AST walks are linear; no pairwise recipe comparison is performed. */
 				(define emitted_call_keys (emitted_prepare_call_keys plan '()))
 				(define emitted_strings (physical_string_set plan '()))
 				(define dependency_graph (stage_dependency_graph catalog))
-				(define consumers (filter catalog (lambda (stage)
-					(and (closed_group_prepare_stage? catalog dependency_graph stage)
-						(has_assoc? emitted_keys (stage_prepare_key stage))))))
+				(define __shared_eligibility_pass (reduce catalog (lambda (__shared_eligibility_state stage)
+					(begin
+						(define __shared_eligibility_value (closed_group_prepare_stage? catalog dependency_graph stage))
+						(define __shared_eligibility_consumer
+							(and __shared_eligibility_value
+								(has_assoc? emitted_keys (stage_prepare_key stage))))
+						(list
+							(if __shared_eligibility_consumer (cons stage (car __shared_eligibility_state))
+								(car __shared_eligibility_state))
+							(cons (list stage __shared_eligibility_value) (cadr __shared_eligibility_state)))))
+					(list '() '())))
+				(define consumers (reverse (car __shared_eligibility_pass)))
 				(define selected_backbones (stage_prepare_backbone_set catalog consumers))
 				/* A consumer can read an aggregate column without owning a prepare
 				binding. Once a carrier is reachable, collect every compatible column
 				requirement for it from the canonical catalog. */
-				(define selected (filter catalog (lambda (stage)
-					(and (closed_group_prepare_stage? catalog dependency_graph stage)
-						(and (has_assoc? selected_backbones (stage_prepare_backbone_signature (group_stage_lowering_catalog stage) stage))
-							(or (has_assoc? emitted_keys (stage_prepare_key stage))
-								(or (has_assoc? emitted_call_keys (stage_prepare_key stage))
-									(stage_aggregate_referenced? emitted_strings stage))))))))
+				(define selected (map (filter (reverse (cadr __shared_eligibility_pass)) (lambda (__shared_eligibility_record)
+					(begin
+						(define stage (car __shared_eligibility_record))
+						(and (cadr __shared_eligibility_record)
+							(and (has_assoc? selected_backbones (stage_prepare_backbone_signature (group_stage_lowering_catalog stage) stage))
+								(or (has_assoc? emitted_keys (stage_prepare_key stage))
+									(or (has_assoc? emitted_call_keys (stage_prepare_key stage))
+										(stage_aggregate_referenced? emitted_strings stage)))))
+				))) car))
 				(if (empty_list? selected)
 					plan
 					(begin
