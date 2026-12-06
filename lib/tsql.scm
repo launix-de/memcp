@@ -254,9 +254,12 @@ first and specialize this finite profile at the frontend cache boundary. */
 				(visit limit scope) (visit offset scope) (visit hidden scope) (visit stages scope) facts))
 		((symbol get_column) alias alias_ic column column_ic) (begin
 			(define source (source_for_alias outer (if (empty_list? outer) nil (source_alias (car outer))) alias alias_ic))
-			(define declaration (if (and source (source_is_base_table? source))
-				(source_column_declaration source column column_ic) nil))
-			(if (not (and declaration (declaration "Computed"))) node (begin
+			(define declaration (if (nil? source) nil
+				(if (source_is_base_table? source)
+					(source_column_declaration source column column_ic) nil)))
+			/* Derived exports have no native column declaration. SQL AND keeps
+			going after NULL, so test absence before calling this optional record. */
+			(if (if (nil? declaration) true (not (declaration "Computed"))) node (begin
 				(define handle (table (source_schema source) false (source_storage_relation source) false tx))
 				(define recipe (show handle "computation" (sql_column_storage_name declaration) false tx))
 				(if (nil? recipe) node (begin
