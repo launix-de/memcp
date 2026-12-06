@@ -66,6 +66,23 @@ exact fractional scale. Version-1 JSON and version-2 component readers remain.
 Fresh MEMORY-engine rebuilds also verify compact resident storage before any
 serialization, so a correct cold reader cannot hide an uncompressed writer.
 
+The `upgrade-release-before-scalar-record-v4-2026-12-06` pin retains
+`88badf8b3962417d92c8a5fe5e8d3637bf7ccde4`, the previous generic scalar
+version-3 writer. Version 4 adds bounded records with explicit IEEE-754 Float
+payloads; packed native dates retain their independent version-3 encoding.
+All historical generic scalar and date readers remain permanent.
+
+The upgrade fixture includes a mixed native scalar column which historical
+writers retain without text conversion. Complete values and native type
+predicates are recorded before its first rebuild and checked after the old
+restart and before candidate writes. The existing public SQL/schema snapshot
+also includes this table. Candidate-only fixtures separately check mixed values,
+large integers, integral Floats, signed zero and decimal-scale exactness through
+rebuild and restart. Their specified mutations are reversed only after full
+post-restart assertions, before the original final snapshot comparison. These
+public checks complement the literal historical binary frames and native
+bit-level tests; JSON alone does not prove every Float payload.
+
 ## What each matrix job proves
 
 The `upgrade-release-before-catalog-identities-2026-11-23` pin identifies
