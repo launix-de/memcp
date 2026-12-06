@@ -122,7 +122,7 @@ Only the actual chosen materializer asks for this bounded reducer contract. */
 		(reduce (gs_aggregates stage) (lambda (valid aggregate)
 			(and valid (nil? (scalar_order_aggregate_parts aggregate)))) true))))
 
-(define lower_runtime_group_relation (lambda (catalog database stage consume retain)
+(define lower_runtime_group_relation (lambda (catalog database stage computed_order_exprs consume retain)
 	(if (and (lowering_catalog_caller_input? catalog) (not (runtime_group_materializer_supported? stage)))
 		(begin
 			(define reason "native grouping requires executable bounded scalar or distinct value reducers")
@@ -257,7 +257,15 @@ Only the actual chosen materializer asks for this bounded reducer contract. */
 						(runtime_group_create_expr database (list 'concat name ":distinct:" i)
 							(merge (list key_names '("value"))) (merge (list keys (list (car (nth ags i)))))
 							(merge (list key_names '("value"))) src collations scope))))
-				initialize (list fill) fold_distinct (list emit)))))
+				initialize (list fill) fold_distinct
+				/* Publish the final consumer's demanded values only after reducers have
+				completed. Computed columns never enter the reducer row layout.
+				Their preparation hint stays empty: only the final HAVING/condition
+				consumer may demand ORDER values, including checked arithmetic. */
+				(map computed_order_exprs (lambda (expr)
+					(build_group_computed_order_column group_table database
+						(invocation_group_output_alias stage) expr (physical_query_tx_symbol) (list 'lambda '() false))))
+				(list emit)))))
 			(runtime_group_bind_domain stage
 				(list 'begin (if relation_input nil (list 'define '__runtime_group_input (source_scan_table_expr src condition)))
 					(list 'define name (list 'concat "." (list 'uuid) "#query-group"))
@@ -327,7 +335,7 @@ packet to the enclosing query's explicit lifetime owner. */
 		nil false)))
 	emit)))
 (define lower_runtime_rows_group_stage (lambda (catalog database stage fields order_items offset_value limit_value result_consumer)
-	(lower_runtime_group_relation catalog database stage
+	(lower_runtime_group_relation catalog database stage '()
 		(lambda (table _scope) (lower_runtime_group_output stage table fields order_items offset_value limit_value result_consumer)) false)))
 /* Physical carriers are lexical native handles. Their names and mutable
 lifetime resources never enter a logical source declaration or cache key. */
@@ -357,6 +365,8 @@ missing references still remain conservatively invocation-owned. */
 			not an eager maintained carrier with a free outer predicate. */
 			(and (grouped_scalar_rows_stage? stage) (stage_has_residual_outer_refs? stage))
 			(not (query_result_reusable_using_stages? (invocation_group_catalog stages stage) stage))))))
+(define invocation_group_output_alias (lambda (stage)
+	(concat "__invocation_group_output:" (gs_id stage))))
 (define invocation_group_packet_symbol (lambda (id)
 	(symbol (concat "__invocation_group_" (fnv_hash id)))))
 (define scoped_stage_table_relation? (lambda (relation) (match relation
@@ -382,13 +392,18 @@ missing references still remain conservatively invocation-owned. */
 			"Dimensions" '() "Key" (if (contains? keys name) "PRI" "")))))
 		"constraints" (list "Unique" (list (list "Name" "group" "Cols" keys)) "ForeignKeys" '())
 		"references" '()))))
-(define invocation_group_source_declarations (lambda (stage)
+(define invocation_group_source_declarations (lambda (stage computed_order_exprs) (begin
+	(define declarations (group_carrier_source_declarations stage
+		(qassoc_get (gs_facts stage) 'group-value-collations '())))
 	(merge (list
-		(group_carrier_source_declarations stage
-			(qassoc_get (gs_facts stage) 'group-value-collations '()))
-		(list "lifetime" "invocation")))))
+		(set_assoc declarations "columns" (merge (list (declarations "columns")
+			(map computed_order_exprs (lambda (expr)
+				(list "Field" (group_computed_order_col_name expr) "RawType" "any" "Type" "any"
+					"Null" true "Collation" nil "Dimensions" '() "Key" ""))))))
+		(list "lifetime" "invocation"))))))
 (define lower_runtime_group_carrier (lambda (catalog stage) (begin
 	(define value (lower_runtime_group_relation catalog (group_stage_schema stage) stage
+		(invocation_group_computed_order_exprs stage)
 		(lambda (table scope) (list 'list scope table)) true))
 	(define packet '__created_invocation_group)
 	(list (list 'lambda (list packet)

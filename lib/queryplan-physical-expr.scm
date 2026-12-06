@@ -1175,7 +1175,7 @@ preparing nested stages; no free caller SQL column may enter an inner program. *
 							(list (if (expression_equal? (car entry) ag) (count_distinct_descriptor key) (car entry)) (cadr entry))))))
 					(group_stage_with_facts mapped (qassoc_set (gs_facts mapped) 'group-value-collations
 						(cons (list key collation) collations))))))
-			(lower_runtime_group_relation catalog (group_stage_schema stage) physical_stage
+			(lower_runtime_group_relation catalog (group_stage_schema stage) physical_stage '()
 				(lambda (table _scope)
 					(compile_scan_plan 'scan (physical_query_tx_symbol) table
 						'(list) (list 'lambda '() true)
@@ -8485,6 +8485,29 @@ missing explicit group remains absent at its consumer (not COUNT zero). */
 					(replace_group_order_expr_tail_indexed input alias grouptbl keys key_names naming_stage key_index tail (cdr resolved)))
 				_ expr)))))
 
+/* One physical ORDER interface owns the exact replaced expression before a
+shared or invocation producer publishes its hidden computed value. */
+(define group_order_exprs_indexed (lambda (input alias grouptbl keys key_names naming_stage key_index order_items resolved_order_exprs)
+	(map (produceN (count order_items)) (lambda (i)
+		(replace_group_order_expr_indexed input alias grouptbl keys key_names naming_stage key_index
+			(car (nth order_items i)) (nth resolved_order_exprs i))))))
+(define group_computed_order_exprs (lambda (expressions)
+	(merge_unique (map expressions (lambda (expr)
+		(if (direct_group_order_expr? expr) '() (list expr)))))))
+
+/* The table handle is execution-local; the naming alias is the same immutable
+stage interface used by its final block and source declarations. */
+(define invocation_group_computed_order_exprs (lambda (stage) (begin
+	(define input (gs_input stage))
+	(define alias (group_stage_input_alias stage))
+	(define keys (if (empty_list? (gs_keys stage)) '(1) (gs_keys stage)))
+	(define order_items (coalesceNil (gs_order stage) '()))
+	(define resolved_order_exprs (map order_items (lambda (item)
+		(canonical_column_expr_for_alias alias (car item)))))
+	(group_computed_order_exprs (group_order_exprs_indexed input alias (invocation_group_output_alias stage)
+		keys (group_key_cols keys) stage (make_group_key_index keys resolved_order_exprs)
+		order_items resolved_order_exprs)))))
+
 (define replace_group_order_expr (lambda (input alias grouptbl keys key_names naming_stage expr)
 	(begin
 		(define resolved (canonical_column_expr_for_alias alias expr))
@@ -8513,20 +8536,24 @@ missing explicit group remains absent at its consumer (not COUNT zero). */
 		(cons head tail) (cons head (map tail lower_group_computed_order_expr))
 		_ expr)))
 
-(define build_group_computed_order_column (lambda (schema grouptbl expr)
+(define build_group_computed_order_column (lambda (target schema grouptbl expr query_tx preparation_filter)
 	(begin
 		(define src (list grouptbl schema grouptbl false nil nil))
 		(define cols (extract_columns_for_alias src expr))
 		(list (quote createcolumn)
-			(list (quote table) schema false grouptbl false (quote tx))
+			target
 			(group_computed_order_col_name expr)
 			"any"
 			(quoted_runtime_list '())
-			(quoted_runtime_list '("temp" true "runtime_only" true))
+			(if (nil? preparation_filter)
+				(quoted_runtime_list '("temp" true "runtime_only" true))
+				(list 'list "temp" true "runtime_only" true
+					"filtercols" (quoted_runtime_list '()) "filter" preparation_filter))
 			(cons (quote list) cols)
 			(list (quote lambda)
 				(map cols (lambda (col) (symbol col)))
-				(lower_group_computed_order_expr expr))))))
+				(lower_group_computed_order_expr expr))
+			query_tx))))
 
 (define group_key_equality_terms (lambda (alias key_names keys)
 	(begin
@@ -10212,7 +10239,7 @@ separate native state owner is implemented. */
 			(gs_id stage) input (gs_domain stage) keys ags (gs_having stage)
 			(gs_output stage) (gs_order stage) (gs_limit stage) (gs_offset stage)
 			(qassoc_set (gs_facts stage) (quote aggregate_output_columns) value_cols)))
-		(lower_runtime_group_relation (group_stage_lowering_catalog stage) schema native_stage
+		(lower_runtime_group_relation (group_stage_lowering_catalog stage) schema native_stage '()
 			(lambda (native_table _scope)
 				(list (quote begin)
 					(list (quote define) key_index
@@ -10497,7 +10524,7 @@ exactly; flattening the parent would change local-before-parent lookup order. */
 						(source_with_join_expr
 							(if (invocation_group_stage? stages stage)
 								(source_with_declarations (source_with_relation src (list 'scoped-stage-table id))
-									(invocation_group_source_declarations stage))
+									(invocation_group_source_declarations stage (invocation_group_computed_order_exprs stage)))
 								/* The physical carrier owns these exact key/value exports even
 								before native creation. Its names need no catalog fallback. */
 								(source_with_declarations

@@ -1955,7 +1955,7 @@ every lookup column; do not move future state ahead of an earlier lookup. */
 		(define invocation (invocation_group_stage? catalog stage))
 		(define cache (if invocation nil (group_stage_cache stage)))
 		(define schema (if invocation (group_stage_schema stage) (group_cache_schema cache)))
-		(define grouptbl (if invocation (concat "__invocation_group_output:" (gs_id stage))
+		(define grouptbl (if invocation (invocation_group_output_alias stage)
 			(group_cache_relation cache)))
 		(define original_output (gs_output stage))
 		(define resolved_output (map_assoc original_output (lambda (_title expr)
@@ -1986,12 +1986,14 @@ every lookup column; do not move future state ahead of an earlier lookup. */
 				(list (quote and) replaced_having count_check))))
 		(define session_filter (group_stage_session_filter_expr stage grouptbl keys key_names))
 		(define having_expr (combine_where_terms (list aggregate_having_expr session_filter) true))
+		(define order_exprs (group_order_exprs_indexed src alias grouptbl keys key_names stage key_index
+			order_items resolved_order_exprs))
 		(make_query_block
 			schema
 			(cons
 				(if invocation
 					(list grouptbl schema (list 'scoped-stage-table (gs_id stage)) false nil
-						(invocation_group_source_declarations stage))
+						(invocation_group_source_declarations stage (group_computed_order_exprs order_exprs)))
 					(list grouptbl schema grouptbl false nil nil))
 				(map (produceN (count extras)) (lambda (i)
 					(rewrite_source_for_group_domain_indexed src alias grouptbl keys key_names stage key_index
@@ -2001,9 +2003,7 @@ every lookup column; do not move future state ahead of an earlier lookup. */
 			nil nil
 			(map (produceN (count order_items)) (lambda (i)
 				(match (nth order_items i) '(expr dir) (begin
-					(define replaced_order_expr (replace_group_order_expr_indexed
-						src alias grouptbl keys key_names stage key_index expr
-						(nth resolved_order_exprs i)))
+					(define replaced_order_expr (nth order_exprs i))
 					(list (group_order_physical_expr grouptbl replaced_order_expr) (canonical_order_relation dir (physical_expr_collation src expr)))))))
 			(gs_limit stage)
 			(gs_offset stage)
@@ -2604,14 +2604,13 @@ outer joins. */
 								(list (build_group_session_key_insert_plan schema grouptbl key_names keys))
 								'()))
 						'()))
-					(define computed_order_exprs (merge_unique (map (produceN (count prepare_order_items)) (lambda (i)
-						(match (nth prepare_order_items i) '(expr _dir) (begin
-							(define replaced_order_expr (replace_group_order_expr_indexed
-								src alias grouptbl keys key_names stage key_index expr
-								(nth prepare_resolved_order_exprs i)))
-							(if (direct_group_order_expr? replaced_order_expr) '() (list replaced_order_expr))))))))
+					(define computed_order_exprs (group_computed_order_exprs
+						(group_order_exprs_indexed src alias grouptbl keys key_names stage key_index
+							prepare_order_items prepare_resolved_order_exprs)))
 					(define computed_order_plans (map computed_order_exprs (lambda (expr)
-						(build_group_computed_order_column schema grouptbl expr))))
+						(build_group_computed_order_column
+							(list 'table schema false grouptbl false (physical_query_tx_symbol))
+							schema grouptbl expr (physical_query_tx_symbol) nil))))
 					(define ensure_agg_expr (if (empty_list? ensure_agg_columns)
 						nil
 						(cons (quote !begin) ensure_agg_columns)))
@@ -3585,6 +3584,7 @@ kinds inherit the global aggregate consumer without expression-specific code. */
 												Keep their complete consumer in that SAME native group frame; a
 												packet does not escape merely because its table outlives the fill. */
 												(list (lower_runtime_group_relation main_stage_lookup (group_stage_schema main_stage) main_stage
+													(invocation_group_computed_order_exprs main_stage)
 													(lambda (table scope) (list '!begin
 														(list 'define (invocation_group_packet_symbol (gs_id main_stage)) (list 'list scope table))
 														(lower_query_block_core (group_stage_final_block main_stage_lookup main_stage final_stage_sources) result_consumer))) false))
@@ -15004,7 +15004,7 @@ only its finished unique relation receives the set node's final window. */
 					(if (number? expression) (nth (projection_exprs fields) (- expression 1))
 						(union_group_output_expr fields expression)) direction)
 				_ (neumann_fail "build_queryplan" "malformed UNION ORDER BY item")))))
-		(lower_runtime_group_relation nil (logical_relation_schema block) stage
+		(lower_runtime_group_relation nil (logical_relation_schema block) stage '()
 			(lambda (table _scope)
 				(lower_runtime_group_output stage table fields ordering (union_offset block) (union_limit block) result_consumer)) false))))
 (define lower_union_block (lambda (block result_consumer)
