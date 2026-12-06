@@ -1628,7 +1628,8 @@ func (s *StorageIndex) buildIndex(cols []colGetter, tx *TxContext, columnInput n
 		for i, v := range tmp {
 			state.mainIndexes.build(uint32(i), scm.NewInt(int64(v)))
 		}
-		state.mainIndexes.finish()
+		// Internal row-ID permutations use only native integer decoders;
+		// installing boxed Scmer JIT readers here would produce unused code.
 		// Capture min/max from sorted permutation for interpolation search
 		if len(tmp) > 0 {
 			state.minVals = make([]scm.Scmer, len(cols))
