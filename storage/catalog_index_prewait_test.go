@@ -75,7 +75,7 @@ func TestLogicalIndexFreshOriginalKeepsSavepointAndWholeRollback(t *testing.T) {
 	defer rollbackStatementAdmissionTransaction(owner)
 	target := schemaMemoryCreate(t, owner, db, "owned_index_target", scm.NewString("original"))
 	point := owner.CreateSavepoint()
-	index := logicalIndexDeclaration{Name: "IX_original", Columns: []string{"id"}, Included: []string{"payload"}}
+	index := logicalIndexDeclaration{Name: "IX_original", Columns: []string{"id"}, Included: []string{"payload"}, Descending: []bool{false}}
 	if !mutateLogicalIndex(target, index, "add", owner) || len(target.LogicalIndexes) != 1 || !sameLogicalIndex(target.LogicalIndexes[0], index) {
 		t.Fatal("actual original could not publish its own complete index declaration")
 	}
@@ -99,7 +99,7 @@ func TestLogicalIndexCommittedNilKeepsAutocommitAndCompleteRows(t *testing.T) {
 	if target.creator.Load() != nil {
 		t.Fatal("committed fixture retained a live constructor")
 	}
-	index := logicalIndexDeclaration{Name: "IX_implicit", Columns: []string{"id"}, Included: []string{"payload"}}
+	index := logicalIndexDeclaration{Name: "IX_implicit", Columns: []string{"id"}, Included: []string{"payload"}, Descending: []bool{false}}
 	if !mutateLogicalIndex(target, index, "add", nil) || len(target.logicalIndexesForTx(nil)) != 1 || !sameLogicalIndex(target.LogicalIndexes[0], index) {
 		t.Fatal("nil native call lost its existing autocommit declaration")
 	}
