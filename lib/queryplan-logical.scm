@@ -2050,13 +2050,15 @@ expression: ordinary unary calls are not session reads. */
 		((quote session) key) (if (expression_equal? key "__memcp_tx") nil (list (quote session) key))
 		((symbol session_globalvar) key) (list (quote session_globalvar) key)
 		((quote session_globalvar) key) (list (quote session_globalvar) key)
-		(cons head tail) (if (and (equal? (count tail) 1)
-			(not (equal? (car tail) "__memcp_tx")))
-			(if (equal? head session)
-				(list (quote session) (car tail))
-				(if (equal? head session_globalvar)
+		(cons head tail) (if (equal? (count tail) 1)
+			/* Executable heads require identity, not SQL truth coercion. Apply
+			the reserved session-key rule only after its actual owner matched;
+			global/iteration keys retain the same contract as symbolic reads. */
+			(if (expression_equal? head session)
+				(if (expression_equal? (car tail) "__memcp_tx") nil (list (quote session) (car tail)))
+				(if (identical? head session_globalvar)
 					(list (quote session_globalvar) (car tail))
-					(if (equal? head relational_iteration_parameter) expr nil)))
+					(if (identical? head relational_iteration_parameter) expr nil)))
 			nil)
 		_ nil)))
 
