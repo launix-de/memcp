@@ -183,6 +183,15 @@ func exactJITStorageFixtures() []struct {
 			}
 			return scm.NewFloat(float64(index-50) / 100)
 		}},
+		// Keep the original hundredths above, including values that a final
+		// scale cannot preserve. This additional profile exercises finished
+		// decimal readers with exactly representable quarter values.
+		{"StorageDecimalFixedScale", func() exactJITStorage { return &StorageDecimal{scaleExp: -2} }, func(index int) scm.Scmer {
+			if index%29 == 0 {
+				return scm.NewNil()
+			}
+			return scm.NewFloat(float64(index-50) / 4)
+		}},
 		{"StorageEnum", func() exactJITStorage { return &StorageEnum{} }, func(index int) scm.Scmer {
 			values := [...]scm.Scmer{scm.NewNil(), scm.NewString("a"), scm.NewString("beta"), scm.NewString("gamma")}
 			return values[index%len(values)]
@@ -209,7 +218,20 @@ func TestFinishedStorageJITReadersMatchAllThreeReadModes(t *testing.T) {
 			for index := range values {
 				values[index] = fixture.value(index)
 			}
-			column := buildExactStorage(t, fixture.create(), values)
+			column := fixture.create()
+			if decimal, ok := column.(*StorageDecimal); ok {
+				// Decimal analysis can reject its proposed final scale. Use the
+				// production rescan protocol and retain every ORIGINAL value;
+				// forcing build after rejection would test an invalid producer.
+				column = buildExactNumericFrom(t, decimal, values).(exactJITStorage)
+				if fixture.name == "StorageDecimalFixedScale" {
+					if _, ok := column.(*StorageDecimal); !ok {
+						t.Fatal("exact decimal fixture lost its fixed-format reader coverage")
+					}
+				}
+			} else {
+				column = buildExactStorage(t, column, values)
+			}
 			reader := directJITStorageReader{
 				getValue:      column.GetJITGetValue(),
 				getValueRange: column.GetJITGetValueRange(),

@@ -1014,7 +1014,7 @@ func TestHistoricalExactScalarFrameAndNestedProxy(t *testing.T) {
 	}
 	var saved bytes.Buffer
 	exact.Serialize(&saved)
-	if saved.Bytes()[0] != 3 || saved.Bytes()[1] != 3 || saved.Bytes()[2] != 1 {
+	if saved.Bytes()[0] != 3 || saved.Bytes()[1] != 4 || saved.Bytes()[2] != 4 {
 		t.Fatal("loaded exact scalar frame did not use current generic encoding")
 	}
 	var reread storageSCMERExact
@@ -1130,8 +1130,53 @@ func TestCompactNativeDateFrame(t *testing.T) {
 	mixed := &storageSCMERExact{StorageSCMER: StorageSCMER{values: []scm.Scmer{values[0], scm.NewInt(7)}}}
 	saved.Reset()
 	mixed.Serialize(&saved)
-	if saved.Bytes()[1] != 3 || saved.Bytes()[2] != 1 {
-		t.Fatal("mixed values lost their permanent JSON payload")
+	if !bytes.Equal(saved.Bytes()[:3], []byte{3, 4, 4}) {
+		t.Fatal("mixed values did not use current generic scalar records")
+	}
+	// Non-Float records retain the exact historical JSON payload. Only the
+	// explicitly versioned outer framing changes; old v3 data remains readable.
+	payloads := []string{`{"scmer_date_v1":[-1,999999999,2047]}`, `7`}
+	records := bytes.NewReader(saved.Bytes()[3:])
+	var count uint64
+	if err := binary.Read(records, binary.LittleEndian, &count); err != nil || count != 2 {
+		t.Fatalf("current mixed scalar count = %d (%v)", count, err)
+	}
+	legacy := []byte{3, 1} // historical version 3/encoding 1, magic consumed
+	legacy = binary.LittleEndian.AppendUint64(legacy, 2)
+	for _, payload := range payloads {
+		kind, err := records.ReadByte()
+		if err != nil || kind != 0 {
+			t.Fatalf("historical JSON scalar record kind = %d (%v)", kind, err)
+		}
+		var length uint64
+		if err := binary.Read(records, binary.LittleEndian, &length); err != nil || length != uint64(len(payload)) {
+			t.Fatalf("historical JSON scalar record length = %d (%v)", length, err)
+		}
+		actual := make([]byte, len(payload))
+		readStorageBytes(records, actual)
+		if string(actual) != payload {
+			t.Fatalf("historical JSON scalar payload changed: %q", actual)
+		}
+		legacy = binary.LittleEndian.AppendUint64(legacy, uint64(len(payload)))
+		legacy = append(legacy, payload...)
+	}
+	if records.Len() != 0 {
+		t.Fatal("current mixed scalar writer added unframed bytes")
+	}
+	for _, frame := range [][]byte{legacy, saved.Bytes()[1:]} {
+		input := bytes.NewBuffer(append(append([]byte(nil), frame...), 0xb5))
+		var decoded storageSCMERExact
+		if decoded.Deserialize(input) != 2 {
+			t.Fatal("mixed scalar reader changed row count")
+		}
+		got := decoded.GetValue(0)
+		if !got.IsDate() || got.Int() != -1 || got.DateNanosecond() != 999999999 || got.DateZone() != 2047 ||
+			!decoded.GetValue(1).IsInt() || decoded.GetValue(1).Int() != 7 {
+			t.Fatal("historical or current mixed scalar reader changed complete native values")
+		}
+		if tail, err := input.ReadByte(); err != nil || tail != 0xb5 || input.Len() != 0 {
+			t.Fatal("mixed scalar reader consumed the enclosing trailer")
+		}
 	}
 }
 

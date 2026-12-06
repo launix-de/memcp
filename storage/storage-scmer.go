@@ -36,8 +36,11 @@ type StorageSCMER struct {
 	minIntScale int8        // power-of-ten exponent of finest granularity
 	//   0 = pure ints, -2 = 2 decimal places, 2 = multiples of 100
 	//   math.MinInt8 = not representable as scaled int
-	hasString bool
-	hasBSON   bool
+	hasNativeInt bool // Numeric fallback must preserve native int64 values.
+	hasNaN       bool // StorageFloat reserves NaN for NULL.
+	hasString    bool
+	hasNonString bool // Non-NULL native values must not be encoded as text.
+	hasBSON      bool
 	// hasComposite marks lists, dictionaries and other non-scalar values.
 	// They have no string or numeric encoding and must keep a value storage.
 	hasComposite      bool
@@ -251,6 +254,9 @@ func storageValueEqual(a, b scm.Scmer) bool {
 }
 
 func (s *StorageSCMER) scan(i uint32, value scm.Scmer) {
+	if !value.IsNil() && !value.IsString() {
+		s.hasNonString = true
+	}
 	if value.IsDate() {
 		s.dateFractionScale = nativeDateGCD(s.dateFractionScale, value.DateNanosecond())
 	} else if !value.IsNil() {
@@ -292,6 +298,7 @@ func (s *StorageSCMER) scan(i uint32, value scm.Scmer) {
 		return
 	}
 	if value.IsInt() {
+		s.hasNativeInt = true
 		v2 := value.Int()
 		// scale detection: only if not yet abandoned
 		if s.minIntScale > math.MinInt8 {
@@ -309,6 +316,7 @@ func (s *StorageSCMER) scan(i uint32, value scm.Scmer) {
 	}
 	if value.IsFloat() {
 		f := value.Float()
+		s.hasNaN = s.hasNaN || math.IsNaN(f)
 		// scale detection: only if not yet abandoned
 		if s.minIntScale > math.MinInt8 {
 			exp := detectFloatScale(f)
@@ -317,8 +325,7 @@ func (s *StorageSCMER) scan(i uint32, value scm.Scmer) {
 			}
 		}
 		// sequence statistics for integer-valued floats
-		if _, frac := math.Modf(f); frac == 0.0 {
-			v := int64(f)
+		if v, exact := exactFloatInt64(f); exact {
 			if v-s.last1 == s.last1-s.last2 {
 				s.numSeq++
 			}
@@ -350,8 +357,9 @@ func (s *StorageSCMER) scan(i uint32, value scm.Scmer) {
 	}
 }
 func (s *StorageSCMER) prepare() {
+	s.hasNativeInt, s.hasNaN = false, false
 	s.minIntScale = math.MaxInt8 // neutral, gets driven down by scan
-	s.hasString = false
+	s.hasString, s.hasNonString = false, false
 	s.hasBSON = false
 	s.hasComposite = false
 	s.hasNativeDate = false
@@ -383,6 +391,14 @@ func (s *StorageSCMER) proposeCompression(i uint32) ColumnStorage {
 		return nil
 	}
 	if s.hasBSON {
+		return nil
+	}
+	// Text encodings stringify their inputs. A mixed column's existing native
+	// values are not interchangeable with their printed forms: SQL equality,
+	// booleans and exact scalar persistence can observe the difference. Keep
+	// the existing exact scalar writer instead of also selecting lossy legacy
+	// sparse/enum envelopes for this heterogeneous domain.
+	if s.hasString && s.hasNonString {
 		return nil
 	}
 	// const: all values identical — store only the single value (beats everything incl. sparse)
@@ -450,6 +466,9 @@ func (s *StorageSCMER) proposeCompression(i uint32) ColumnStorage {
 	}
 	// arbitrary floats (minIntScale == MinInt8 && !hasString)
 	if !s.hasString {
+		if s.hasNativeInt || s.hasNaN {
+			return nil // Keep original generic values; never narrow to float/NULL.
+		}
 		return new(StorageFloat)
 	}
 	if s.null*2 > uint(i) {
@@ -462,7 +481,7 @@ func (s *StorageSCMER) proposeCompression(i uint32) ColumnStorage {
 
 func (s *StorageSCMER) DistinctCount() uint { return uint(len(s.values)) }
 
-const storageExactScalarVersion = 3
+const storageExactScalarVersion = 4
 
 // storageSCMERExact preserves historical native scalar values. Magic 1 keeps
 // its independent permanent reader and never interprets private envelopes;
@@ -471,7 +490,9 @@ const storageExactScalarVersion = 3
 // adds an encoding byte: 1 retains that JSON payload, 2 stores native dates
 // as three bit-packed integer columns. Version 3 adds encoding 3: upper-zone
 // biased seconds and scaled nanoseconds, each in a bounded integer frame.
-// All current writers emit version 3; old version/encoding assignments remain.
+// Packed dates keep version 3/encoding 3. Generic values use version 4/encoding 4:
+// each bounded record has a kind byte (0 = historical persistent JSON, 1 =
+// exact IEEE-754 binary64). All prior versions/encodings remain read-only.
 type storageSCMERExact struct {
 	StorageSCMER
 	// Decoded packed columns stay compressed; generic v1/JSON values use values.
@@ -486,10 +507,11 @@ func (s *storageSCMERExact) Serialize(f io.Writer) {
 	if s.serializeNativeDates(f) {
 		return
 	}
-	// Magic 3 v3/encoding 1: header, uint64 row count, then byte length and
-	// complete private JSON for each scalar. Exact framing composes inside
-	// containers that have their own trailing fields; no stream read-ahead.
-	if err := binary.Write(f, binary.LittleEndian, [3]byte{3, storageExactScalarVersion, 1}); err != nil {
+	// Magic 3 v4/encoding 4: count, then kind + length + payload for each
+	// scalar. Actual Float values preserve their tag and all IEEE bits; other
+	// values keep the historical private JSON contract. This direct-scalar
+	// format does not add float envelopes to public or nested JSON values.
+	if err := binary.Write(f, binary.LittleEndian, [3]byte{3, storageExactScalarVersion, 4}); err != nil {
 		panic(err)
 	}
 	if err := binary.Write(f, binary.LittleEndian, uint64(len(s.values))); err != nil {
@@ -499,7 +521,11 @@ func (s *storageSCMERExact) Serialize(f io.Writer) {
 		value := s.values[i]
 		var v []byte
 		var err error
-		if value.IsBSON() {
+		kind := byte(0)
+		if value.IsFloat() {
+			kind = 1
+			v = binary.LittleEndian.AppendUint64(nil, math.Float64bits(value.Float()))
+		} else if value.IsBSON() {
 			typ, payload := value.BSONRaw()
 			v, err = json.Marshal(map[string]any{
 				"$memcp.scmer": "bson-v1",
@@ -510,6 +536,9 @@ func (s *storageSCMERExact) Serialize(f io.Writer) {
 			v, err = scm.MarshalPersistentJSON(value)
 		}
 		if err != nil {
+			panic(err)
+		}
+		if err := binary.Write(f, binary.LittleEndian, kind); err != nil {
 			panic(err)
 		}
 		if err := binary.Write(f, binary.LittleEndian, uint64(len(v))); err != nil {
@@ -528,6 +557,14 @@ func (s *storageSCMERExact) Deserialize(f io.Reader) uint {
 	s.storageJITFunctions = storageJITFunctions{}
 	var version [1]byte
 	readStorageBytes(f, version[:])
+	if version[0] == 4 {
+		var encoding [1]byte
+		readStorageBytes(f, encoding[:])
+		if encoding[0] != 4 {
+			panic("unknown version-4 scalar column encoding")
+		}
+		return s.deserializeScalarRecords(f)
+	}
 	if version[0] == 1 {
 		return s.deserializeExactJSON(f)
 	}

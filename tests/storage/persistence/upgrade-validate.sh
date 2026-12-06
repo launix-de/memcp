@@ -61,7 +61,7 @@ def encoding(sql_type):
         return "integer"
     if kind in {"float", "double", "real", "decimal", "numeric"}:
         return "number"
-    if kind in {"json", "bson"}:
+    if kind in {"json", "bson", "any"}:
         return "json-base64"
     if kind in {"varchar", "char", "text", "longtext", "mediumtext", "tinytext",
                 "blob", "longblob", "mediumblob", "tinyblob", "binary", "varbinary", "enum"}:
