@@ -52,7 +52,10 @@ func TestStorageDecimalFinishedJITReadersComposeInnerStorage(t *testing.T) {
 		t.Skip("requires the JIT experiment")
 	}
 	col := buildViaCompression(80, func(i int) scm.Scmer {
-		return scm.NewFloat(float64(i) / 100)
+		// This test specifically exercises the admitted fixed-format reader.
+		// Keep the original division-based input in the independent exactness
+		// case below: some hundredths require another codec to retain their bits.
+		return scm.NewFloat(float64(i) * 0.01)
 	})
 	decimal, ok := col.(*StorageDecimal)
 	if !ok {
@@ -72,6 +75,53 @@ func TestStorageDecimalFinishedJITReadersComposeInnerStorage(t *testing.T) {
 	for i := range got {
 		if !scm.Equal(got[i], scm.NewFloat(float64(i)/100)) {
 			t.Fatalf("decimal range[%d] = %v, want %v", i, got[i], float64(i)/100)
+		}
+	}
+}
+
+func TestInexactHundredthsFinishedJITReadersPreserveOriginalValues(t *testing.T) {
+	if !scm.JITEnabled() {
+		t.Skip("requires the JIT experiment")
+	}
+	const count = 80
+	values := make([]scm.Scmer, count)
+	for i := range values {
+		values[i] = scm.NewFloat(float64(i) / 100)
+	}
+	column := buildViaCompression(count, func(i int) scm.Scmer { return values[i] })
+	scalarReader := column.GetJITGetValue()
+	rangeReader := column.GetJITGetValueRange()
+	multiReader := column.GetJITGetValueMulti()
+	if scalarReader == nil || rangeReader == nil || multiReader == nil {
+		t.Fatal("negotiated hundredths column lost a finished native reader")
+	}
+	for i, want := range values {
+		requireExactNumericValue(t, column.GetValue(uint32(i)), want)
+		requireExactNumericValue(t, scalarReader(uint32(i)), want)
+	}
+	const stride = 3
+	sentinel := scm.NewString("untouched-hundredths-stride")
+	got := make([]scm.Scmer, count*stride)
+	for i := range got {
+		got[i] = sentinel
+	}
+	rangeReader(0, count, got, stride)
+	for i, want := range values {
+		requireExactNumericValue(t, got[i*stride], want)
+		for padding := 1; padding < stride; padding++ {
+			if !got[i*stride+padding].IsString() || got[i*stride+padding].String() != sentinel.String() {
+				t.Fatal("hundredths range reader overwrote stride padding")
+			}
+		}
+	}
+	recids := []uint32{79, 0, 35, 57, 35, 16, 1}
+	multiReader(recids, got, stride)
+	for i, recid := range recids {
+		requireExactNumericValue(t, got[i*stride], values[recid])
+		for padding := 1; padding < stride; padding++ {
+			if !got[i*stride+padding].IsString() || got[i*stride+padding].String() != sentinel.String() {
+				t.Fatal("hundredths gathered reader overwrote stride padding")
+			}
 		}
 	}
 }
