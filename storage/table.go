@@ -4174,11 +4174,13 @@ func (t *table) createColumnDDLLocked(name string, typ string, typdimensions []i
 			}
 		}
 	}
-	// A fresh nullable declaration whose old value is NULL needs only the
-	// existing sparse storage. Retired names and untracked restored schemas
-	// retain recovery extents so old files/WAL cannot resurrect an incarnation.
+	// A fresh nullable declaration whose old value is NULL needs only sparse
+	// storage unless its equal-NULL unique key must validate existing rows.
+	// Retired names and untracked restored schemas retain recovery extents so
+	// old files/WAL cannot resurrect an incarnation.
 	allowNull, fillExisting, isTemp := true, true, false
 	valueDefault, expressionDefault := false, false
+	unique, nullsNotDistinct := false, false
 	for i := 0; i+1 < len(extrainfo); i += 2 {
 		switch scm.String(extrainfo[i]) {
 		case "temp":
@@ -4187,13 +4189,17 @@ func (t *table) createColumnDDLLocked(name string, typ string, typdimensions []i
 			allowNull = scm.ToBool(extrainfo[i+1])
 		case "fill_existing":
 			fillExisting = scm.ToBool(extrainfo[i+1])
+		case "primary", "unique":
+			unique = true
+		case "nulls_not_distinct":
+			nullsNotDistinct = scm.ToBool(extrainfo[i+1])
 		case "default":
 			valueDefault = !extrainfo[i+1].IsNil()
 		case "default_expression":
 			expressionDefault = scm.String(extrainfo[i+1]) != ""
 		}
 	}
-	initializeExisting := !isTemp && (!allowNull || fillExisting && (valueDefault || expressionDefault) || t.DroppedColumns == nil || t.DroppedColumns[name])
+	initializeExisting := !isTemp && (!allowNull || unique && nullsNotDistinct || fillExisting && (valueDefault || expressionDefault) || t.DroppedColumns == nil || t.DroppedColumns[name])
 
 	if initializeExisting {
 		// Overflow append also owns maintenanceMu before schema publication.
