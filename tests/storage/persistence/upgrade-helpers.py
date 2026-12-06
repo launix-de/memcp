@@ -195,7 +195,7 @@ SCALAR_LEGACY_FILL = r'''(begin
       (list "column" "cell" "ANY" (list) (list))) (list) false)
   (insert (scalar_fixture_table "memcp-tests" "up_scalar_legacy")
     (list "id" "cell") (list
-      (list 1 "03") (list 2 3) (list 3 3.25)
+      (list 1 "03") (list 2 (count (list nil nil nil))) (list 3 3.25)
       (list 4 true) (list 5 false) (list 6 nil)
       (list 7 (list "edge" 5 nil)) (list 8 "")
       (list 9 (json_parse_bson "[\"generic\",7,null]"))))
