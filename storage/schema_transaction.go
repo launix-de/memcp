@@ -1307,6 +1307,11 @@ func (tx *TxContext) recordSchema(t *table, created bool, creationSource *schema
 		return -1
 	}
 	tx.writeSchema(t.schema)
+	// A new failed-statement preimage must not resurrect an earlier DROP or
+	// replace its same-original successor when native statement undo rewinds.
+	if !created && tx.ownsSchemaRetirement(t, t.Name, t.schema.tables.Get(t.Name)) {
+		panic("catalog declaration cannot use an endpoint in pending table retirement")
+	}
 	tx.claimSchemaMaintenance(t)
 	if !created {
 		defer tx.refreshSchemaMemory()
@@ -1831,8 +1836,8 @@ func (tx *TxContext) ownsSchemaNativeInput(t *table) bool {
 // read its replacement. Existing transaction resources retain the actual input
 // lease through savepoint rewind; only the surviving schema undo proves DROP.
 // No namespace proof is inferred from a public name or UUID alone.
-func (tx *TxContext) ownsSerializableSchemaRetirement(t *table, name string, current *table) bool {
-	if tx == nil || tx.transactionState == nil || tx.State != TxActive || tx.Mode != TxACID || t == nil || t.schema == nil ||
+func (tx *TxContext) ownsSchemaRetirement(t *table, name string, current *table) bool {
+	if tx == nil || tx.transactionState == nil || tx.State != TxActive || t == nil || t.schema == nil ||
 		t.Name != name || t.retired.Load() || t.RuntimeOnly || t.Ephemeral || t.ScopedSchema || t.dataOwner != nil ||
 		nativeCatalogRelation(t) || tx.readySchemaLease(t.schema) == nil || !tx.ownsSchemaNativeInput(t) {
 		return false

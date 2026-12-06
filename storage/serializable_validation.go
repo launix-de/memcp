@@ -77,7 +77,7 @@ func (witness *serializableReadWitness) current(tx *TxContext) bool {
 			validation.witness(&witness.table.writeAdmission) != witness {
 			return false
 		}
-		namespace = tx.ownsSerializableSchemaRetirement(witness.table, witness.name, current)
+		namespace = tx.Mode == TxACID && tx.ownsSchemaRetirement(witness.table, witness.name, current)
 	}
 	return namespace && witness.table.writeAdmission.revision.Load() == witness.revision.Load()
 }
