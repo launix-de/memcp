@@ -62,4 +62,41 @@ test_cases:
     scm: '(map (list 1) (lambda (x) (error "serial-callback-failure")))'
     expect:
       error: true
+  - name: Optimized variadic index callbacks return every argument
+    scm: (begin (define callback (eval (optimize (scheme "(lambda args args)")))) (mapIndex (list 10 20 30) callback))
+    expect:
+      result:
+      - - 0
+        - 10
+      - - 1
+        - 20
+      - - 2
+        - 30
+  - name: Optimized variadic singleton callbacks retain a whole list
+    scm: (begin (define callback (eval (optimize (scheme "(lambda args args)")))) (map (list 7) callback))
+    expect:
+      result:
+      - - 7
+  - name: Optimized variadic repeated callbacks retain separate complete lists
+    scm: (begin (define callback (eval (optimize (scheme "(lambda args args)")))) (map (list 7 11 19) callback))
+    expect:
+      result:
+      - - 7
+      - - 11
+      - - 19
+  - name: Optimized variadic reducers retain the accumulator and current value
+    scm: (begin (define callback (eval (optimize (scheme "(lambda args args)")))) (reduce (list 1 2 3) callback (list)))
+    expect:
+      result:
+      - - - []
+          - 1
+        - 2
+      - 3
+  - name: Optimized fixed-arity argument projections retain their fast-path values
+    scm: (begin (define callback (eval (optimize (scheme "(lambda (index value) value)")))) (mapIndex (list 10 20 30) callback))
+    expect:
+      result:
+      - 10
+      - 20
+      - 30
 cleanup: []

@@ -75,6 +75,28 @@ func TestPrepareSerialProcRecognizesDirectNative(t *testing.T) {
 	}
 }
 
+func TestSerialVariadicResultOwnsTheCompleteArgumentList(t *testing.T) {
+	for _, singleUse := range []bool{false, true} {
+		source := preparedTestProc(t, "(lambda args args)")
+		prepared := PrepareSerialProc(source)
+		if prepared.Kind == SerialProcArgument {
+			t.Fatal("variadic argument list was classified as one argument")
+		}
+		call := prepared.Call
+		if singleUse {
+			call = func(args []Scmer) Scmer { return ApplyOnce(source, args) }
+		}
+		frame := []Scmer{NewNil(), NewInt(7)}
+		first := call(frame)
+		frame[0], frame[1] = NewInt(9), NewInt(11)
+		second := call(frame)
+		if !Equal(first, NewSlice([]Scmer{NewNil(), NewInt(7)})) ||
+			!Equal(second, NewSlice([]Scmer{NewInt(9), NewInt(11)})) {
+			t.Fatalf("singleUse=%t: variadic results lost arguments or retained a borrowed frame: %s / %s", singleUse, String(first), String(second))
+		}
+	}
+}
+
 func TestPrepareSerialProcKeepsCompiledEntryPointAuthoritative(t *testing.T) {
 	source := preparedTestProc(t, "(lambda () 7)")
 	source.Proc().Compiled = &JITEntryPoint{Native: func(...Scmer) Scmer { return NewInt(99) }}

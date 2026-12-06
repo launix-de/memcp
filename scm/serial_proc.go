@@ -217,11 +217,18 @@ func serialProcConstantBody(v Scmer) bool {
 
 func serialProcArgumentIndex(proc *Proc, body Scmer) (int, bool) {
 	body = serialProcBody(body)
-	if body.IsNthLocalVar() {
-		return int(body.NthLocalVar()), true
-	}
 	params := serialProcBody(proc.Params)
-	if !body.IsSymbol() || !params.IsSlice() {
+	// A variadic procedure's numbered slot holds the complete owned argument
+	// list. Only fixed formal parameters project individual call arguments;
+	// later numbered slots can instead belong to locals or lexical captures.
+	if !params.IsSlice() {
+		return 0, false
+	}
+	if body.IsNthLocalVar() {
+		argument := int(body.NthLocalVar())
+		return argument, argument < len(params.Slice())
+	}
+	if !body.IsSymbol() {
 		return 0, false
 	}
 	for i, param := range params.Slice() {
