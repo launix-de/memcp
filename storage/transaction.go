@@ -2137,7 +2137,15 @@ func initTransaction(en scm.Env) {
 			tx := scmerToTxContext(a[0])
 			tx.checkQueryCancellation()
 			if err := tx.validateSerializableReads(); err != nil {
-				panic(err)
+				// Recovery admission is owned by the parsed statement boundary.
+				// A completed native decision retains its failure for data reads,
+				// but must not prevent that boundary's diagnostics/full rollback.
+				tx.mu.Lock()
+				terminal := (tx.State == TxAborted || tx.State == TxCommitted) && !tx.decisionPending()
+				tx.mu.Unlock()
+				if !terminal {
+					panic(err)
+				}
 			}
 			return scm.NewBool(true)
 		},
