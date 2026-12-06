@@ -1883,7 +1883,17 @@ stage ID, printed procedure, or captured-environment equivalence. */
 						a complete projected view; recursive descendants can add other
 						exact variants to this bucket before this traversal returns. */
 						(define stage (freeze_group_stage_aggregate_outputs expr))
-						(define projected (cons (car stage) (map (cdr stage) project)))
+						(define projected (cons (car stage)
+							(mapIndex (cdr stage) (lambda (__probe_input_position __probe_input_value)
+								(if (and (equal? __probe_input_position 1) (query_block? __probe_input_value))
+									(begin
+										/* Share only a completed projection of this exact input.
+										Other fields still belong to the current whole variant. */
+										(define __probe_input_previous (find (coalesceNil (stage_views id) '()) (lambda (entry)
+											(identical? (gs_input (car entry)) __probe_input_value)) nil))
+										(if (nil? __probe_input_previous) (project __probe_input_value)
+											(gs_input (cadr __probe_input_previous))))
+									(project __probe_input_value))))))
 						(stage_views id (cons (list expr projected) (coalesceNil (stage_views id) '())))
 						projected)))
 				((symbol get_column) _tblvar _tbl_ignorecase _col _col_ignorecase)
