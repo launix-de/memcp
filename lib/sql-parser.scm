@@ -1481,13 +1481,19 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html */
 			_ (error "INSERT VALUES requires at least one row")
 		)
 	))
-	(define sql_insert_select_plan (lambda (schema2 tbl coldesc inner ignoreexists updaterows updaterows2 updatecols) (begin
+	/* All top-level INSERT spellings share the existing collision/count
+	contract. Integer zero means an ignored collision; native Bool(true) means a
+	changed update and therefore reports two affected rows. */
+	(define sql_insert_collision_expr (lambda (ignoreexists updaterows updaterows2 updatecols)
+		(if (and ignoreexists (nil? updaterows))
+			'((quote lambda) '() 0)
+			(if ignoreexists '('lambda '() true) (if (nil? updaterows) nil '('lambda (map updatecols (lambda (c) (symbol c))) '('$update (cons 'list (map_assoc updaterows2 (lambda (k v) (replace_stupid v)))))))))))
+
+	(define sql_insert_select_plan (lambda (schema2 tbl coldesc inner updatecols collision_expr) (begin
 		(define emit_count (symbol "__insert_select_emit_count"))
 		(define inserted_var (symbol "__insert_select_inserted"))
 		(define insert_expr '('insert '('table schema2 false tbl false (quote tx)) (cons list coldesc) (cons list '((cons list (map (produceN (count coldesc)) (lambda (i) '('nth 'item (+ (* i 2) 1))))))) (cons list updatecols)
-			(if (and ignoreexists (nil? updaterows))
-				'((quote lambda) '() 0)
-				(if ignoreexists '('lambda '() true) (if (nil? updaterows) nil '('lambda (map updatecols (lambda (c) (symbol c))) '('$update (cons 'list (map_assoc updaterows2 (lambda (k v) (replace_stupid v)))))))))
+			collision_expr
 			nil '('lambda '('id) '('session "last_insert_id" 'id)) (quote tx)))
 		(define plan (build_queryplan_term (sql_expand_views inner policy planning_session tx) planning_session tx))
 		/* SELECT owns row production, not an affected-row reduction. Consume the
@@ -1504,6 +1510,22 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html */
 							(list (quote match) insert_expr inserted_var
 								(list (quote begin) (list emit_count inserted_var) inserted_var)))))))
 	)))
+
+	/* Datasets are bounded SQL syntax, not materialized query results. Validate
+	all rows before any cell executes; scalar-query cells use the existing logical
+	VALUES/SELECT pipeline, while ordinary rows retain the literal fast template. */
+	(define sql_insert_dataset_plan (lambda (schema2 tbl coldesc datasets updatecols collision_expr)
+		(begin
+			(if (reduce datasets (lambda (valid row)
+				(and valid (equal? (count row) (count coldesc)))) true)
+				true (error "INSERT column count does not match value count"))
+			(if (reduce datasets (lambda (found row) (or found (sql_dataset_contains_inner_select row))) false)
+				(begin
+					(define inner (sql_values_to_select_query schema2 coldesc datasets))
+					(sql_insert_select_plan schema2 tbl coldesc inner updatecols collision_expr))
+				(physical_insert_producer '('insert '('table schema2 false tbl false (quote tx)) (cons list coldesc) (sql_insert_values_expr datasets) (cons list updatecols)
+					collision_expr
+					false '('lambda '('id) '('session "last_insert_id" 'id)) (quote tx)))))))
 	(define sql_select_core (parser '(
 		(atom "SELECT" true)
 		(define calc_found_rows (? (atom "SQL_CALC_FOUND_ROWS" true)))
@@ -1843,22 +1865,8 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html */
 			(set updatecols (if (nil? updaterows) '() (cons "$update" (merge_unique (extract_assoc updaterows2 (lambda (k v) (extract_stupid v)))))))
 			(define coldesc (sql_storage_column_names target_columns
 				(coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl tx)) true))
-			/* Validate the complete statement before evaluating or inserting rows.
-			Both literal templates and general expression rows obey SQL arity. */
-			(if (reduce datasets (lambda (valid row)
-				(and valid (equal? (count row) (count coldesc)))) true)
-				true
-				(error "INSERT column count does not match value count"))
-			(if (reduce datasets (lambda (a b) (or a (sql_dataset_contains_inner_select b))) false)
-				(begin
-					(define inner (sql_values_to_select_query (coalesce schema2 schema) coldesc datasets))
-					(sql_insert_select_plan (coalesce schema2 schema) tbl coldesc inner ignoreexists updaterows updaterows2 updatecols))
-				(physical_insert_producer '('insert '('table (coalesce schema2 schema) false tbl false (quote tx)) (cons list coldesc) (sql_insert_values_expr datasets) (cons list updatecols)
-					(if (and ignoreexists (nil? updaterows))
-						'((quote lambda) '() 0)
-						(if ignoreexists '('lambda '() true) (if (nil? updaterows) nil '('lambda (map updatecols (lambda (c) (symbol c))) '('$update (cons 'list (map_assoc updaterows2 (lambda (k v) (replace_stupid v)))))))))
-					false '('lambda '('id) '('session "last_insert_id" 'id)) (quote tx))))
-	)))
+			(sql_insert_dataset_plan (coalesce schema2 schema) tbl coldesc datasets updatecols
+				(sql_insert_collision_expr ignoreexists updaterows updaterows2 updatecols)))))
 
 	/* MySQL REPLACE has INSERT syntax and overwrites every supplied column when
 	a unique-key collision selects an existing row. */
@@ -1880,13 +1888,9 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html */
 			(define updaterows2 (merge (map coldesc (lambda (col)
 				(list col (list (quote get_column) "VALUES" true col true))))))
 			(define updatecols (cons "$update" (map coldesc (lambda (col) (concat "NEW." col)))))
-			(physical_insert_producer '('insert '('table (coalesce schema2 schema) false tbl false (quote tx)) (cons list coldesc)
-				(cons list (map datasets (lambda (dataset) (cons list dataset))))
-				(cons list updatecols)
+			(sql_insert_dataset_plan (coalesce schema2 schema) tbl coldesc datasets updatecols
 				'('lambda (map updatecols (lambda (c) (symbol c)))
-					'('$update (cons 'list (map_assoc updaterows2 (lambda (k v) (replace_stupid v))))))
-				false '('lambda '('id) '('session "last_insert_id" 'id)) (quote tx)
-	)))))
+					'('$update (cons 'list (map_assoc updaterows2 (lambda (k v) (replace_stupid v))))))))))
 
 	(define sql_insert_values_select (parser '(
 		(atom "INSERT" true)
@@ -1918,7 +1922,8 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html */
 			(set updatecols (if (nil? updaterows) '() (cons "$update" (merge_unique (extract_assoc updaterows2 (lambda (k v) (extract_stupid v)))))))
 			(define coldesc (sql_storage_column_names target_columns
 				(coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl tx)) true))
-			(sql_insert_select_plan (coalesce schema2 schema) tbl coldesc inner ignoreexists updaterows updaterows2 updatecols)
+			(sql_insert_select_plan (coalesce schema2 schema) tbl coldesc inner updatecols
+				(sql_insert_collision_expr ignoreexists updaterows updaterows2 updatecols))
 	)))
 
 	(define sql_insert_select (parser '(
@@ -1957,7 +1962,8 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html */
 			(set updatecols (if (nil? updaterows) '() (cons "$update" (merge_unique (extract_assoc updaterows2 (lambda (k v) (extract_stupid v)))))))
 			(define coldesc (sql_storage_column_names target_columns
 				(coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl tx)) true))
-			(sql_insert_select_plan (coalesce schema2 schema) tbl coldesc inner ignoreexists updaterows updaterows2 updatecols)
+			(sql_insert_select_plan (coalesce schema2 schema) tbl coldesc inner updatecols
+				(sql_insert_collision_expr ignoreexists updaterows updaterows2 updatecols))
 	)))
 
 	/* INSERT [IGNORE] INTO table SET col=expr, col=expr, ...[;] (MySQL SET syntax) */
@@ -1975,9 +1981,8 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html */
 			(define coldesc (sql_storage_column_names target_columns
 				(map assignments (lambda (a) (match a '(col _) col))) true))
 			(define dataset (map assignments (lambda (a) (match a '(_ value) value))))
-			(physical_insert_producer '('insert '('table (coalesce schema2 schema) false tbl false (quote tx)) (cons list coldesc) '(list (cons list dataset)) '(list)
-				(if ignoreexists '('lambda '() true) nil)
-				false '('lambda '('id) '('session "last_insert_id" 'id)) (quote tx))))))
+			(sql_insert_dataset_plan (coalesce schema2 schema) tbl coldesc (list dataset) '()
+				(sql_insert_collision_expr ignoreexists nil nil '())))))
 
 	(define sql_foreign_key_mode (parser (or
 		(parser (atom "RESTRICT" true) "restrict")
