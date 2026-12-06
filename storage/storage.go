@@ -31,7 +31,6 @@ import "math/rand"
 import "sync/atomic"
 import "unicode/utf8"
 import "encoding/json"
-import "github.com/google/uuid"
 import "github.com/carli2/hybridsort"
 import units "github.com/docker/go-units"
 import "github.com/launix-de/memcp/scm"
@@ -130,19 +129,28 @@ func (f ColumnReaderFunc) GetValueRange(recid uint32, count uint32, target []scm
 // the legacy GetCachedReader path. The boolean records an already-held shard
 // lock and must propagate when binding computed-column dependencies.
 type TxColumnReaderProvider interface {
-	GetCachedReaderTx(*TxContext, bool, ColumnReadHints) ColumnReader
+	GetCachedReaderTx(*TxContext, bool, ColumnReadHints, nativeTableInput) ColumnReader
 }
 
 func scmerToTxContext(v scm.Scmer) *TxContext {
 	if v.IsNil() {
 		return nil
 	}
-	tx, _ := v.Any().(*TxContext)
-	return tx
+	switch value := v.Any().(type) {
+	case *TxContext:
+		return value
+	case *nativeMutationInput:
+		return value.originalExecution()
+	case *transactionState:
+		return &TxContext{transactionState: value}
+	default:
+		return nil
+	}
 }
 
 type scanArgLayout struct {
 	tx              *TxContext
+	producerInput   *nativeMutationInput
 	tableIdx        int
 	accessSchemaIdx int
 	accessValuesIdx int
@@ -165,6 +173,7 @@ type scanArgLayout struct {
 func scanLayout(a []scm.Scmer) scanArgLayout {
 	return scanArgLayout{
 		tx:              scmerToTxContext(a[0]),
+		producerInput:   producerInputFromScmer(a[0]),
 		tableIdx:        1,
 		accessSchemaIdx: 2,
 		accessValuesIdx: 3,
@@ -610,22 +619,21 @@ func lockTablePublicationShards(shards []*storageShard, write bool, snapshotFoll
 	}
 }
 
-// lockTable acquires a user-level read or write lock on the named table.
+// acquireTableLock locks an already selected native table generation.
 // The session's State is updated while waiting, and the unlock callback is
 // registered with the session so that ReleaseAllLocks() can free it later.
 // FIFO-adjacent READ requests share the lock. Owners drain admitted UNIQUE
 // batches after publication; exclusive locks also drain incompatible shard users.
-func acquireTableLock(schema, name string, write bool, snapshotFollows bool, ss *scm.SessionState, querySeq uint64) func() {
+func acquireTableLock(t *table, write bool, snapshotFollows bool, currentTx *TxContext, ss *scm.SessionState, querySeq uint64) func() {
 	if ss == nil {
 		panic("LOCK TABLES requires a query session")
 	}
-	db := GetDatabase(schema)
-	if db == nil {
-		panic("LOCK TABLES: unknown database: " + schema)
-	}
-	t := db.GetTable(name)
-	if t == nil {
-		panic("LOCK TABLES: unknown table: " + schema + "." + name)
+	// Cache sources and DDL already carry the selected physical generation;
+	// routing them through SQL name lookup could choose another table after a
+	// rename. Keep the same visibility owner, including scoped generations.
+	if t == nil || t.schema == nil || GetDatabase(t.schema.Name) != t.schema ||
+		t.schema.tables.Get(t.Name) != t || !t.visibleIn(currentTx, t.schema.catalogView().version) {
+		panic("table lock requires its current transaction-visible native generation")
 	}
 	cond := t.getTableLockCond()
 	ctx := tableLockQueryContext(ss, querySeq)
@@ -753,8 +761,19 @@ func acquireTableLock(schema, name string, write bool, snapshotFollows bool, ss 
 	})
 }
 
-func lockTable(schema, name string, write bool, ss *scm.SessionState, querySeq uint64) {
-	unlock := acquireTableLock(schema, name, write, false, ss, querySeq)
+func lockTable(schema, name string, write bool, currentTx *TxContext, ss *scm.SessionState, querySeq uint64) {
+	if ss == nil {
+		panic("LOCK TABLES requires a query session")
+	}
+	db := GetDatabase(schema)
+	if db == nil {
+		panic("LOCK TABLES: unknown database: " + schema)
+	}
+	t := db.GetTableForTx(name, false, currentTx)
+	if t == nil {
+		panic("LOCK TABLES: unknown table: " + schema + "." + name)
+	}
+	unlock := acquireTableLock(t, write, false, currentTx, ss, querySeq)
 	if ss != nil {
 		ss.AddLock(unlock)
 	}
@@ -784,7 +803,7 @@ func withComputeInvalidationWave(t *table, colName string, tx *TxContext, invali
 		}()
 	}
 	if invalidate() {
-		t.ExecuteTriggers(AfterInvalidate, nil, nil, tx)
+		t.ExecuteTriggers(AfterInvalidate, nil, nil, tx, nil)
 	}
 }
 
@@ -824,11 +843,14 @@ func invalidateComputedRows(proxy *StorageComputeProxy, recids map[uint32]struct
 }
 
 func Init(en scm.Env) {
+	initLogicalIndexes(&en)
+	initCatalogColumnInitialization(&en)
 	initIOInstrumentation(&en)
+	initRelationScopes(&en)
 	scm.HTTPAuthenticationHook = replicationHTTPAuthentication
 	scm.MySQLAuthenticationHook = replicationMySQLAuthentication
 	scm.MySQLDatabaseHook = replicationOpenDatabase
-	scm.SessionCleanupHook = replicationSessionClosed
+	scm.SessionCleanupHook = closeSessionResources
 	initReplicationAdmin(&en)
 	initNodeScans(&en)
 	const scanFilterColumnsDesc = "physical columns passed to filter before mapreduce; $recset_contains supplies a row-bound RecSet membership closure"
@@ -941,6 +963,7 @@ func Init(en scm.Env) {
 			"enum_values":        {Kind: "list", Description: "ordered permitted labels for an ENUM declaration", Element: &scm.TypeDescriptor{Kind: "string"}},
 			"collate":            {Kind: "string", Label: "collate", Description: "collation used for this column"},
 			"comment":            {Kind: "string", Label: "comment", Description: "user-visible column comment"},
+			"properties":         {Kind: "list|assoc", Description: "immutable namespaced scalar declaration metadata; storage does not interpret frontend keys"},
 			"default":            {Kind: "any", Label: "default", Description: "literal value used when an insert omits the column"},
 			"default_expression": {Kind: "string", Label: "default_expression", Description: "expression evaluated when an insert omits the column"},
 			"default_name":       {Kind: "string", Label: "default_name", Description: "optional public name of the existing column default"},
@@ -989,7 +1012,7 @@ func Init(en scm.Env) {
 			var mapColumns []string
 			if len(a) >= 10 {
 				mapperSlot = scm.ToInt(a[8])
-				mapColumns = scmerSliceToStrings(a[9].Slice())
+				mapColumns = scmerSliceToStrings(a[9].WithoutSourceInfo().Slice())
 			}
 			var order func(...scm.Scmer) scm.Scmer
 			metadata := ""
@@ -1044,27 +1067,68 @@ func Init(en scm.Env) {
 	})
 
 	scm.Declare(&en, &scm.Declaration{
+		Name: "catalog_scalar_value",
+		Fn: func(a ...scm.Scmer) scm.Scmer {
+			if len(a) != 2 {
+				panic("catalog_scalar_value requires encoded data and its explicit value version")
+			}
+			version := int64(0)
+			if !a[1].IsNil() {
+				if !a[1].IsInt() || (a[1].Int() != 0 && a[1].Int() != 1) {
+					panic("unsupported catalog scalar value version")
+				}
+				version = a[1].Int()
+			}
+			if a[0].IsNil() {
+				return scm.NewNil()
+			}
+			if !a[0].IsString() {
+				panic("catalog scalar requires encoded JSON data")
+			}
+			var value scm.Scmer
+			var err error
+			if version == 1 {
+				err = scm.UnmarshalPersistentJSON([]byte(a[0].String()), &value)
+			} else {
+				err = json.Unmarshal([]byte(a[0].String()), &value)
+			}
+			if err != nil {
+				panic(err)
+			}
+			return value
+		},
+		Type: &scm.TypeDescriptor{Kind: "func", Description: "Decodes one explicitly versioned native catalog value", Params: []*scm.TypeDescriptor{{Kind: "any", Label: "encoded"}, {Kind: "any", Label: "version"}}, Return: &scm.TypeDescriptor{Kind: "any"}},
+	})
+
+	scm.Declare(&en, &scm.Declaration{
 		Name: "table",
 
 		Fn: func(a ...scm.Scmer) scm.Scmer {
-			if len(a) < 4 || len(a) > 5 {
-				panic("table expects database, database_ignorecase, name, name_ignorecase and optional transaction")
+			if len(a) != 5 {
+				panic("table expects 5 arguments: database, database_ignorecase, name, name_ignorecase and native transaction")
 			}
+			tx := scmerToTxContext(a[4])
+			if !a[4].IsNil() && tx == nil {
+				panic("table requires a native transaction capability or nil")
+			}
+
 			db := GetDatabase(scm.String(a[0]), a[1].Bool())
 			if db == nil {
 				return scm.NewNil()
 			}
-			var tx *TxContext
-			if len(a) == 5 {
-				tx = scmerToTxContext(a[4])
+			// Only a factory-stamped registered global cache can take this
+			// runtime lookup. Its inert address still uses the existing strict
+			// generation decoder; private/user sources keep full admission.
+			if cache := db.sharedRuntimeCache(a[2], tx); cache != nil {
+				return NewTableScmer(cache)
 			}
-			tx.readSchema(db)
+			tx.readSchema(db, schemaReadDefinitions, nil, nil)
 			db.GetRead(tx)
 			var t *table
 			if a[2].IsSlice() {
-				t = db.resolvePersistedTableAddress(a[2], tx)
+				t = db.resolveNativeAddress(a[2], tx)
 			} else {
-				t = db.GetTable(scm.String(a[2]), a[3].Bool())
+				t = db.GetTableForTx(scm.String(a[2]), a[3].Bool(), tx)
 			}
 			if t == nil {
 				return scm.NewNil()
@@ -1077,7 +1141,7 @@ func Init(en scm.Env) {
 				{Kind: "bool", Label: "database_ignorecase"},
 				{Kind: "string|list", Label: "table"},
 				{Kind: "bool", Label: "table_ignorecase"},
-				{Kind: "any", Label: "transaction", Optional: true},
+				{Kind: "any", Label: "transaction"},
 			},
 			Return: &scm.TypeDescriptor{Kind: "table"},
 		},
@@ -1093,10 +1157,35 @@ func Init(en scm.Env) {
 	})
 
 	scm.Declare(&en, &scm.Declaration{
+		Name: "table_address",
+		Fn: func(a ...scm.Scmer) scm.Scmer {
+			if len(a) != 2 {
+				panic("table_address requires an actual table and transaction")
+			}
+			return TableFromScmer(a[0]).nativeAddress(scmerToTxContext(a[1]))
+		},
+		Type: &scm.TypeDescriptor{Kind: "func", Description: "bind an inert native generation address under actual visibility", Params: []*scm.TypeDescriptor{{Kind: "table", Label: "table"}, {Kind: "any", Label: "tx"}}, Return: &scm.TypeDescriptor{Kind: "list|nil"}},
+	})
+	scm.Declare(&en, &scm.Declaration{
+		Name: "table_address_visible?",
+		Fn: func(a ...scm.Scmer) scm.Scmer {
+			if len(a) != 3 || !a[1].IsString() {
+				panic("table_address_visible? requires a native transaction or nil, database and inert address")
+			}
+			tx := scmerToTxContext(a[0])
+			if !a[0].IsNil() && (tx == nil || tx.transactionState == nil) {
+				panic("table_address_visible? requires a native transaction capability or nil")
+			}
+			return scm.NewBool(nativeTableAddressVisible(a[1].String(), a[2], tx))
+		},
+		Type: &scm.TypeDescriptor{Kind: "func", Description: "test an inert generation against the installed native namespace without loading or granting a read", HasSideEffects: true,
+			Params: []*scm.TypeDescriptor{{Kind: "any", Label: "transaction"}, {Kind: "string", Label: "database"}, {Kind: "list", Label: "address"}}, Return: &scm.TypeDescriptor{Kind: "bool"}},
+	})
+	scm.Declare(&en, &scm.Declaration{
 		Name: "schema_read",
 		Fn: func(a ...scm.Scmer) scm.Scmer {
 			tx := scmerToTxContext(a[0])
-			tx.readSchema(GetDatabase(scm.String(a[1])))
+			tx.readSchema(GetDatabase(scm.String(a[1])), schemaReadDefinitions, nil, nil)
 			return scm.NewBool(true)
 		},
 		Type: &scm.TypeDescriptor{Kind: "func", Description: "retain the database definitions for the original transaction", HasSideEffects: true,
@@ -1127,6 +1216,77 @@ func Init(en scm.Env) {
 			Params: []*scm.TypeDescriptor{{Kind: "any", Label: "transaction"}, {Kind: "string", Label: "database"}}, Return: &scm.TypeDescriptor{Kind: "bool"}},
 	})
 	scm.Declare(&en, &scm.Declaration{
+		Name: "describe_table",
+		Fn: func(a ...scm.Scmer) scm.Scmer {
+			if len(a) != 4 || !a[1].IsString() || !a[3].IsBool() {
+				panic("describe_table requires original transaction, database, actual input and name case")
+			}
+			input := DescribeTable(scmerToTxContext(a[0]), a[1].String(), a[2], a[3].Bool())
+			if input == nil {
+				return scm.NewNil()
+			}
+			return scm.NewAny(input)
+		},
+		Type: &scm.TypeDescriptor{Kind: "func", Description: "effectful native descriptive-input construction: admit the actual original input and capture immutable name/header data; never a row/table/source grant", HasSideEffects: true,
+			Params: []*scm.TypeDescriptor{{Kind: "any", Label: "transaction"}, {Kind: "string", Label: "database"}, {Kind: "any", Label: "public name or already owned native table"}, {Kind: "bool", Label: "ignore table case"}}, Return: &scm.TypeDescriptor{Kind: "any"}},
+	})
+	scm.Declare(&en, &scm.Declaration{
+		Name: "describe_identity",
+		Fn: func(a ...scm.Scmer) scm.Scmer {
+			if len(a) != 1 {
+				panic("describe_identity requires captured descriptive data")
+			}
+			if a[0].IsNil() {
+				return scm.NewNil()
+			}
+			if a[0].GetTag() != schemaDescriptionInputTag {
+				panic("describe_identity requires an actual descriptive data input")
+			}
+			input, ok := a[0].Any().(*schemaTableDescriptionInput)
+			if !ok || input == nil {
+				panic("describe_identity requires an actual descriptive data input")
+			}
+			return DescribeIdentity(input)
+		},
+		Type: &scm.TypeDescriptor{Kind: "func", Description: "pure scalar incarnation data from the same immutable descriptive input; no current lookup or native table/row authority",
+			Params: []*scm.TypeDescriptor{{Kind: "any", Label: "captured descriptive data"}}, Return: &scm.TypeDescriptor{Kind: "string|nil"}},
+	})
+
+	scm.Declare(&en, &scm.Declaration{
+		Name: "describe_column",
+		Fn: func(a ...scm.Scmer) scm.Scmer {
+			if len(a) != 3 || !a[1].IsString() || !a[2].IsBool() {
+				panic("describe_column requires captured descriptive data, column and column case")
+			}
+			if a[0].IsNil() {
+				return scm.NewNil()
+			}
+			if a[0].GetTag() != schemaDescriptionInputTag {
+				panic("describe_column requires an actual descriptive data input")
+			}
+			input, ok := a[0].Any().(*schemaTableDescriptionInput)
+			if !ok || input == nil {
+				panic("describe_column requires an actual descriptive data input")
+			}
+			return DescribeColumn(input, a[1].String(), a[2].Bool())
+		},
+		Type: &scm.TypeDescriptor{Kind: "func", Description: "pure O(1) lookup in already captured immutable descriptive data; no DB/Tx lookup, admission, locks, loading or accounting",
+			Params: []*scm.TypeDescriptor{{Kind: "any", Label: "captured descriptive data"}, {Kind: "string", Label: "column"}, {Kind: "bool", Label: "ignore column case"}}, Return: &scm.TypeDescriptor{Kind: "list|nil"}},
+	})
+
+	scm.Declare(&en, &scm.Declaration{
+		Name: "schema_identity",
+		Fn: func(a ...scm.Scmer) scm.Scmer {
+			if len(a) != 2 || !a[1].IsString() {
+				panic("schema_identity requires an original transaction and database name")
+			}
+			return schemaIdentity(scmerToTxContext(a[0]), a[1].String())
+		},
+		Type: &scm.TypeDescriptor{Kind: "func", Description: "read an existing durable namespace identity under the original definition lease; never loads or adopts a catalog", HasSideEffects: true,
+			Params: []*scm.TypeDescriptor{{Kind: "any", Label: "transaction"}, {Kind: "string", Label: "database"}}, Return: &scm.TypeDescriptor{Kind: "string|nil"}},
+	})
+
+	scm.Declare(&en, &scm.Declaration{
 		Name: "schema_version",
 		Fn: func(a ...scm.Scmer) scm.Scmer {
 			if db := GetDatabase(scm.String(a[0])); db != nil {
@@ -1154,6 +1314,19 @@ func Init(en scm.Env) {
 			Return: &scm.TypeDescriptor{Kind: "int"},
 		},
 	})
+	scm.Declare(&en, &scm.Declaration{
+		Name: "table_read_version",
+		Fn: func(a ...scm.Scmer) scm.Scmer {
+			t := TableFromScmer(a[0])
+			if t == nil {
+				return scm.NewNil()
+			}
+			return t.contributionReadVersion()
+		},
+		Type: &scm.TypeDescriptor{Kind: "func", Description: "returns an opaque native table read version, or nil while a writer prevents a stable stamp",
+			Params: []*scm.TypeDescriptor{{Kind: "table", Label: "table"}}, Return: &scm.TypeDescriptor{Kind: "any"}},
+	})
+
 	scm.Declare(&en, &scm.Declaration{
 		Name: "table_shard_count",
 		Fn: func(a ...scm.Scmer) scm.Scmer {
@@ -1215,15 +1388,28 @@ func Init(en scm.Env) {
 			if txRequiresQueryLocalCache(currentTx) {
 				return scm.Apply(a[3])
 			}
+			sources := mustScmerSlice(a[1], "cache source tables")
+			tables := make([]*table, len(sources))
+			callerInput := false
+			for i, source := range sources {
+				tables[i] = TableFromScmer(source)
+				callerInput = callerInput || tables[i].callerRelationScope() != nil
+			}
+			// A committed lexical source still requires its actual caller input.
+			// Maintained computed recipes read independently with nil execution;
+			// they cannot consume this source even after its schema commits. Use
+			// the existing direct producer before shared rights or cache effects.
+			// Its normal readDataContext/beginCallerInput retains and attests the
+			// current invocation; a handle alone grants no scope or row authority.
+			if callerInput {
+				return scm.Apply(a[3])
+			}
 			ss := SessionStateFromTx(currentTx)
 			if ss == nil {
 				ss = &scm.SessionState{}
 			}
-			sources := mustScmerSlice(a[1], "cache source tables")
-			tables := make([]*table, len(sources))
-			for i, source := range sources {
-				tables[i] = TableFromScmer(source)
-				if !tables[i].acquireCacheSourceRights(currentTx) {
+			for _, source := range tables {
+				if !source.acquireCacheSourceRights(currentTx) {
 					return scm.Apply(a[3])
 				}
 			}
@@ -1237,7 +1423,7 @@ func Init(en scm.Env) {
 				}
 			}()
 			for _, source := range tables {
-				unlocks = append(unlocks, acquireTableLock(source.schema.Name, source.Name, false, true, ss, querySeqFromTx(currentTx)))
+				unlocks = append(unlocks, acquireTableLock(source, false, true, currentTx, ss, querySeqFromTx(currentTx)))
 			}
 			return scm.Apply(a[2])
 		},
@@ -1303,10 +1489,16 @@ func Init(en scm.Env) {
 		Name: "scan_selectivity_estimate",
 
 		Fn: func(a ...scm.Scmer) scm.Scmer {
+			purpose := filterEstimateCallPurpose(a)
 			currentTx := scmerToTxContext(a[0])
 			t := TableFromScmer(a[1])
 			accessSchema := a[2]
 			accessValues := mustScmerSlice(a[3], "scan_selectivity_estimate access values")
+			// An explicit compile sample must not coerce opaque bound values while
+			// obtaining feedback metadata before its physical-input proof.
+			if purpose == filterEstimateCompileLoaded && scm.ToInt(a[6]) != 0 && (!filterSamplePureValues(accessValues) || !filterSamplePureSchema(accessSchema)) {
+				return scm.NewNil()
+			}
 			input := int64(t.CountEstimate())
 			// One statistics entrance for reorder, physical costing and cache guards.
 			// The key describes the COMPLETE predicate, before residual pruning.
@@ -1367,13 +1559,28 @@ func Init(en scm.Env) {
 				}
 				return scm.NewNil()
 			}
+			var sampling *filterSampleInput
+			if purpose == filterEstimateCompileLoaded {
+				columns := scmerSliceToStrings(mustScmerSlice(a[4], "condition columns"))
+				sampling = newFilterSampleInput(columns, a[5], accessSchema, accessValues)
+				if sampling == nil || !sampling.retainLocalSource(t, currentTx) {
+					return scm.NewNil()
+				}
+				defer sampling.releaseLocalSource()
+			}
+			currentTx, columnInput, finishData := t.readDataContext(currentTx, scanAccess{})
+			defer finishData.release()
 			conditionCols := scmerSliceToStrings(mustScmerSlice(a[4], "condition columns"))
 			condition := a[5]
+			if sampling != nil {
+				sampling.input = columnInput
+				condition = sampling.condition
+			}
 			limit := scm.ToInt(a[6])
 			if limit <= 0 {
 				limit = 1024
 			}
-			shards := t.ActiveShards()
+			shards := columnInput.topology.shards
 			if len(shards) == 0 || input == 0 {
 				return scm.NewSlice([]scm.Scmer{
 					scm.NewSlice([]scm.Scmer{scm.NewSymbol("rows"), scm.NewInt(0)}),
@@ -1398,12 +1605,25 @@ func Init(en scm.Env) {
 				if shard == nil {
 					continue
 				}
+				deferred := false
 				estimate := func() filteredRowEstimate {
-					release := shard.GetRead(currentTx, false)
+					var release ReadAccess
+					if sampling == nil {
+						release = shard.GetRead(currentTx, false)
+					} else {
+						release = shard.getRead(currentTx, shardReadOptions{sampling: sampling})
+					}
+					if release.shard == nil {
+						deferred = true
+						return filteredRowEstimate{}
+					}
 					shard = release.shard
 					defer release.Release()
-					return shard.EstimateFilteredRows(conditionCols, condition, limit, currentTx, accessSchema, accessValues)
+					return shard.EstimateFilteredRows(conditionCols, condition, limit, currentTx, accessSchema, accessValues, columnInput, sampling)
 				}()
+				if deferred {
+					return scm.NewNil()
+				}
 				if estimate.examined == 0 {
 					continue
 				}
@@ -1466,6 +1686,7 @@ func Init(en scm.Env) {
 				columnList("condition_cols", "columns passed to the selectivity predicate"),
 				scanCallback("condition", "predicate sampled to estimate matching rows", "bool", "true when the sampled row matches"),
 				{Kind: "number", Label: "max_rows", Description: "0 reads metadata only and returns nil on a miss; positive values bound fallback sampling"},
+				{Kind: "symbol", Label: "purpose", Optional: true, Description: "compile_loaded_input requests effect-free loaded local sampling; unproved input returns unknown"},
 			},
 			Return: &scm.TypeDescriptor{Kind: "any"}, HasSideEffects: true,
 		},
@@ -1475,13 +1696,13 @@ func Init(en scm.Env) {
 		Name: "table_empty?",
 
 		Fn: func(a ...scm.Scmer) scm.Scmer {
-			t := TableFromScmer(a[0])
-			return scm.NewBool(t.CountExact() == 0)
+			tx := scmerToTxContext(a[0])
+			t := TableFromScmer(a[1])
+			return scm.NewBool(!t.scanExists(tx, newScanAccessSchema(scanAccessConsumerScan, nil, -1), nil,
+				nil, scm.NewBool(true)))
 		},
-		Type: &scm.TypeDescriptor{Kind: "func", Description: "returns true if a table currently has no rows",
-			Params: []*scm.TypeDescriptor{
-				{Kind: "table", Label: "table"},
-			},
+		Type: &scm.TypeDescriptor{Kind: "func", Description: "returns true when the actual transaction view contains no visible rows",
+			Params: []*scm.TypeDescriptor{{Kind: "any", Label: "tx"}, {Kind: "table", Label: "table"}},
 			Return: &scm.TypeDescriptor{Kind: "bool"},
 		},
 	})
@@ -1512,6 +1733,16 @@ func Init(en scm.Env) {
 			Return: &scm.TypeDescriptor{Kind: "recset"},
 		},
 		Optimize: optimizeScanExists,
+	})
+	scm.Declare(&en, &scm.Declaration{
+		Name: "collect_recset",
+		Fn: func(a ...scm.Scmer) scm.Scmer {
+			return NewRecSetScmer(collectRecSet(scmerToTxContext(a[0]), TableFromScmer(a[1]), a[2]))
+		},
+		Type: &scm.TypeDescriptor{Kind: "func", HasSideEffects: true,
+			Description: "drains a local native record-reference producer and returns the distinct target identities as an immutable query-local RecSet; the supplied collector callback expires when the producer returns",
+			Params:      []*scm.TypeDescriptor{{Kind: "any", Label: "tx"}, {Kind: "table", Label: "target"}, {Kind: "func", Label: "producer", NoEscape: true}},
+			Return:      &scm.TypeDescriptor{Kind: "recset"}},
 	})
 	scm.Declare(&en, &scm.Declaration{
 		Name: "recset_count",
@@ -1559,7 +1790,18 @@ func Init(en scm.Env) {
 			if len(sourceKeyCols) == 0 {
 				panic("recset_key_index requires at least one key column")
 			}
-			keys := source.collectProjectJoinKeys(currentTx, sourceKeyCols, SessionStateFromTx(currentTx))
+			if len(a) != 4 {
+				panic("recset_key_index requires an explicit key identity mode")
+			}
+			var identity *recSetKeyIdentity
+			switch scm.String(a[3]) {
+			case "join":
+			case "group":
+				identity = newRecSetKeyIdentity(source.table, sourceKeyCols, currentTx)
+			default:
+				panic("recset_key_index: unknown key identity mode")
+			}
+			keys := source.collectKeys(currentTx, sourceKeyCols, SessionStateFromTx(currentTx), identity)
 			return scm.NewFunc(func(values ...scm.Scmer) scm.Scmer {
 				if len(values) != keys.width {
 					panic("recset key lookup received the wrong number of key values")
@@ -1573,6 +1815,7 @@ func Init(en scm.Env) {
 				{Kind: "any", Label: "tx", Description: "transaction context used while reading source keys"},
 				{Kind: "recset", Label: "source_recset"},
 				{Kind: "list", Label: "source_key_columns"},
+				{Kind: "string", Label: "identity", Description: "join drops NULL tuples; group retains NULL tuples as equal and uses declared column collations"},
 			},
 			Return: &scm.TypeDescriptor{Kind: "func", Label: "lookup", Description: "tests whether the recset contains a row with the supplied composite key", Params: []*scm.TypeDescriptor{
 				{Kind: "any", Label: "key", Description: "one value for each source key column, in the same order", Variadic: true},
@@ -1725,10 +1968,10 @@ func Init(en scm.Env) {
 		Name: "recmap_image",
 
 		Fn: func(a ...scm.Scmer) scm.Scmer {
-			return NewRecSetScmer(RecMapFromScmer(a[0]).image())
+			return NewRecSetScmer(RecMapFromScmer(a[1]).image(scmerToTxContext(a[0])))
 		},
 		Type: &scm.TypeDescriptor{Kind: "func", Description: "returns the distinct non-NULL target rows reached by a query-local RecMap",
-			Params: []*scm.TypeDescriptor{{Kind: "recmap", Label: "recmap"}},
+			Params: []*scm.TypeDescriptor{{Kind: "any", Label: "tx"}, {Kind: "recmap", Label: "recmap"}},
 			Return: &scm.TypeDescriptor{Kind: "recset"},
 		},
 	})
@@ -1834,11 +2077,16 @@ func Init(en scm.Env) {
 			filtercols := scmerSliceToStrings(mustScmerSlice(a[4], "filterColumns"))
 			tableArg := a[1]
 			if list, ok := scmerSlice(tableArg); ok {
+				currentTx.checkQueryCancellation()
+				access := bindListScanAccess(accessSchema, accessValues)
 				filterfn := scm.PrepareSerialProc(a[5])
 				filterparams := make([]scm.Scmer, len(filtercols))
 				for _, val := range list {
 					row := mustScmerSlice(val, "scan_exists list row")
 					ds := dataset(row)
+					if !access.matches(ds) {
+						continue
+					}
 					for i, col := range filtercols {
 						filterparams[i], _ = ds.GetI(col)
 					}
@@ -1912,6 +2160,8 @@ func Init(en scm.Env) {
 			isOuter := len(a) > layout.outerIdx && scm.ToBool(a[layout.outerIdx])
 
 			if list, ok := scmerSlice(tableArg); ok {
+				layout.tx.checkQueryCancellation()
+				access := bindListScanAccess(accessSchema, accessValues)
 				neutral := scm.NewNil()
 				if len(a) > layout.neutralIdx {
 					neutral = a[layout.neutralIdx]
@@ -1925,6 +2175,9 @@ func Init(en scm.Env) {
 				for _, val := range list {
 					row := mustScmerSlice(val, "scan list row")
 					ds := dataset(row)
+					if !access.matches(ds) {
+						continue
+					}
 					for i, col := range filtercols {
 						filterparams[i], _ = ds.GetI(col)
 					}
@@ -1963,7 +2216,7 @@ func Init(en scm.Env) {
 				if len(a) > layout.combineIdx {
 					combine = a[layout.combineIdx]
 				}
-				return rs.scan(layout.tx, accessSchema, accessValues, filtercols, a[layout.filterFnIdx], mapcols, a[layout.mapReduceIdx], neutral, combine, isOuter)
+				return rs.scan(layout.tx, accessSchema, accessValues, filtercols, a[layout.filterFnIdx], mapcols, a[layout.mapReduceIdx], neutral, combine, isOuter, layout.producerInput)
 			}
 
 			t := TableFromScmer(tableArg)
@@ -1976,7 +2229,7 @@ func Init(en scm.Env) {
 			if len(a) > layout.combineIdx {
 				combine = a[layout.combineIdx]
 			}
-			return t.scanWithBatchFrom(layout.tx, nil, accessSchema, accessValues, scanAccess{}, filtercols, a[layout.filterFnIdx], mapcols,
+			return t.scanWithBatchFrom(layout.tx, nil, accessSchema, accessValues, scanAccess{producerInput: layout.producerInput}, filtercols, a[layout.filterFnIdx], mapcols,
 				a[layout.mapReduceIdx], neutral, combine, isOuter, 0, nil)
 		},
 		Type: &scm.TypeDescriptor{Kind: "func", Description: "does an unordered parallel filtered reduction on a single table and returns the reduced result",
@@ -2015,6 +2268,11 @@ func Init(en scm.Env) {
 			isOuter := len(a) > layout.outerIdx+sbShift && scm.ToBool(a[layout.outerIdx+sbShift])
 
 			if list, ok := scmerSlice(tableArg); ok {
+				layout.tx.checkQueryCancellation()
+				access, valid := scanAccessFromScheme(accessSchema, accessValues, nil)
+				if !valid {
+					panic("invalid list scan_batch access schema")
+				}
 				neutral := scm.NewNil()
 				if len(a) > layout.neutralIdx+sbShift {
 					neutral = a[layout.neutralIdx+sbShift]
@@ -2030,9 +2288,16 @@ func Init(en scm.Env) {
 					batchCount = len(batchdata) / stride
 				}
 				for batchid := 0; batchid < batchCount; batchid++ {
+					if access.impossibleBatch(stride, batchdata, batchid) {
+						continue
+					}
+					matcher := prepareListScanAccess(access.withBatch(stride, batchdata, batchid), batchdata[batchid*stride:(batchid+1)*stride])
 					for _, val := range list {
 						row := mustScmerSlice(val, "scan_batch list row")
 						ds := dataset(row)
+						if !matcher.matches(ds) {
+							continue
+						}
 						for i, col := range filtercols {
 							if subidx, ok := parseBatchPseudoColName(col); ok {
 								filterparams[i] = batchdata[batchid*stride+subidx]
@@ -2087,7 +2352,7 @@ func Init(en scm.Env) {
 			if len(a) > layout.combineIdx+sbShift {
 				combine = a[layout.combineIdx+sbShift]
 			}
-			return t.scanWithBatchFrom(layout.tx, source, accessSchema, accessValues, scanAccess{}, filtercols, a[layout.filterFnIdx], mapcols, a[layout.mapReduceIdx], neutral, combine, isOuter, stride, batchdata)
+			return t.scanWithBatchFrom(layout.tx, source, accessSchema, accessValues, scanAccess{producerInput: layout.producerInput}, filtercols, a[layout.filterFnIdx], mapcols, a[layout.mapReduceIdx], neutral, combine, isOuter, stride, batchdata)
 		},
 		Type: &scm.TypeDescriptor{Kind: "func", Description: "does an unordered parallel filtered reduction on a single table using batchdata-backed #N pseudo columns and returns the reduced result",
 			Params: []*scm.TypeDescriptor{
@@ -2113,7 +2378,7 @@ func Init(en scm.Env) {
 		Name: "scan_order_recset",
 		Fn: func(a ...scm.Scmer) scm.Scmer {
 			currentTx := scmerToTxContext(a[0])
-			source := scanOrderTableSpec{}
+			source := scanOrderTableSpec{producerInput: producerInputFromScmer(a[0])}
 			if a[1].IsCustom(TagRecSet) {
 				source.recset = RecSetFromScmer(a[1])
 			} else {
@@ -2191,7 +2456,7 @@ func Init(en scm.Env) {
 			if len(a) > 14 {
 				notFoundValue = a[14]
 			}
-			source := scanOrderTableSpec{}
+			source := scanOrderTableSpec{producerInput: producerInputFromScmer(a[0])}
 			if tableArg.IsCustom(TagRecSet) {
 				source.recset = RecSetFromScmer(tableArg)
 			} else {
@@ -2260,6 +2525,8 @@ func Init(en scm.Env) {
 			// metadata/RDF callers use physical scan sources. Query plans must never
 			// materialize cardinality-dependent rows into SCM lists.
 			if list, ok := scmerSlice(tableArg); ok {
+				layout.tx.checkQueryCancellation()
+				access := bindListScanAccess(accessSchema, accessValues)
 				result := scm.ApplyOnce(neutral, nil)
 				filterfn := scm.PrepareSerialProc(a[layout.filterFnIdx])
 				filterparams := make([]scm.Scmer, len(filtercols))
@@ -2274,6 +2541,9 @@ func Init(en scm.Env) {
 				for _, val := range list {
 					row := mustScmerSlice(val, "scan_order list row")
 					ds := dataset(row)
+					if !access.matches(ds) {
+						continue
+					}
 					for i, col := range filtercols {
 						filterparams[i], _ = ds.GetI(col)
 					}
@@ -2283,6 +2553,7 @@ func Init(en scm.Env) {
 				}
 				scols := make([]func(uint32) scm.Scmer, len(sortcolsVals))
 				for i, scol := range sortcolsVals {
+					scol = scol.WithoutSourceInfo()
 					if scol.IsString() {
 						colname := scol.String()
 						scols[i] = func(idx uint32) scm.Scmer {
@@ -2294,16 +2565,22 @@ func Init(en scm.Env) {
 						continue
 					}
 					proc := scm.PrepareSerialProc(scol)
-					var params []scm.Scmer
-					if slice, ok := scmerSlice(scol); ok {
-						params = slice
+					params := listScanSortParameters(scol)
+					columns := make([]string, len(params))
+					for j, parameter := range params {
+						columns[j] = scm.String(parameter.WithoutSourceInfo())
 					}
-					args := make([]scm.Scmer, len(params))
+					args := make([]scm.Scmer, len(columns))
+					txValue := txContextScmer(layout.tx)
 					scols[i] = func(idx uint32) scm.Scmer {
 						row := mustScmerSlice(filtered[idx], "sort row")
 						ds := dataset(row)
-						for j, p := range params {
-							args[j], _ = ds.GetI(scm.String(p))
+						for j, name := range columns {
+							if name == "$tx" {
+								args[j] = txValue
+							} else {
+								args[j], _ = ds.GetI(name)
+							}
 						}
 						return proc.Call(args)
 					}
@@ -2365,12 +2642,12 @@ func Init(en scm.Env) {
 			}
 
 			if tableArg.IsCustom(TagRecSet) {
-				return RecSetFromScmer(tableArg).scan_order(layout.tx, accessSchema, accessValues, filtercols, a[layout.filterFnIdx], sortcolsVals, sortdirs, limitPartitionCols, scm.ToInt(a[layout.offsetIdx]), scm.ToInt(a[layout.limitIdx]), mapcols, a[layout.limitIdx+2], neutral, isOuter, notFoundValue, postOrderCols, postOrderFilter)
+				return RecSetFromScmer(tableArg).scan_order(layout.tx, accessSchema, accessValues, filtercols, a[layout.filterFnIdx], sortcolsVals, sortdirs, limitPartitionCols, scm.ToInt(a[layout.offsetIdx]), scm.ToInt(a[layout.limitIdx]), mapcols, a[layout.limitIdx+2], neutral, isOuter, notFoundValue, postOrderCols, postOrderFilter, layout.producerInput)
 			}
 
 			t := TableFromScmer(a[layout.tableIdx])
 
-			return t.scan_order(layout.tx, accessSchema, accessValues, filtercols, a[layout.filterFnIdx], sortcolsVals, sortdirs, limitPartitionCols, scm.ToInt(a[layout.offsetIdx]), scm.ToInt(a[layout.limitIdx]), mapcols, a[layout.limitIdx+2], neutral, isOuter, notFoundValue, postOrderCols, postOrderFilter)
+			return t.scan_order(layout.tx, accessSchema, accessValues, filtercols, a[layout.filterFnIdx], sortcolsVals, sortdirs, limitPartitionCols, scm.ToInt(a[layout.offsetIdx]), scm.ToInt(a[layout.limitIdx]), mapcols, a[layout.limitIdx+2], neutral, isOuter, notFoundValue, postOrderCols, postOrderFilter, layout.producerInput)
 		},
 		Type: &scm.TypeDescriptor{Kind: "func", Description: "does an ordered parallel filter and serial reduction pass on a single table and returns the reduced result",
 			Params: []*scm.TypeDescriptor{
@@ -2461,6 +2738,7 @@ func Init(en scm.Env) {
 			specs := make([]scanOrderTableSpec, n)
 			for i := 0; i < n; i++ {
 				specs[i] = scanOrderTableSpec{
+					producerInput:  producerInputFromScmer(a[0]),
 					conditionCols:  scmerSliceToStrings(mustScmerSlice(filterColsArr[i], "filterColumns[i]")),
 					condition:      filterFnArr[i],
 					sortcols:       mustScmerSlice(sortcolsArr[i], "sortcols[i]"),
@@ -2518,13 +2796,7 @@ func Init(en scm.Env) {
 			}
 			if len(a) > 2 && !a[2].IsNil() {
 				items := a[2].Slice()
-				if len(items)%2 != 0 {
-					panic("database backend options must contain key/value pairs")
-				}
-				options := make(map[string]string, len(items)/2)
-				for index := 0; index < len(items); index += 2 {
-					options[scm.String(items[index])] = scm.String(items[index+1])
-				}
+				options := databaseBackendOptions(items)
 				return scm.NewBool(CreateDatabaseWithBackend(scm.String(a[0]), ignoreexists, options))
 			}
 			return scm.NewBool(CreateDatabase(scm.String(a[0]), ignoreexists))
@@ -2559,10 +2831,7 @@ func Init(en scm.Env) {
 				if len(items) == 0 || len(items)%2 != 0 {
 					panic("database backend options must contain key/value pairs")
 				}
-				options := make(map[string]string, len(items)/2)
-				for index := 0; index < len(items); index += 2 {
-					options[scm.String(items[index])] = scm.String(items[index+1])
-				}
+				options := databaseBackendOptions(items)
 				if options["backend"] == "" {
 					panic("database backend options require backend")
 				}
@@ -2636,341 +2905,15 @@ func Init(en scm.Env) {
 	scm.Declare(&en, &scm.Declaration{
 		Name: "createtable",
 
-		Fn: func(a ...scm.Scmer) scm.Scmer {
-			ifnotexists := len(a) > 4 && scm.ToBool(a[4])
-			currentTx := scm.NewNil()
-			if len(a) > 5 {
-				currentTx = a[5]
-			}
-			db := GetDatabase(scm.String(a[0]))
-			if db == nil {
-				panic("database " + scm.String(a[0]) + " does not exist")
-			}
-			db.ensureLoaded()
-			tblName := scm.String(a[1])
-			if db == systemSchemaDB && !strings.HasPrefix(tblName, ".") {
-				panic("schema catalog namespace is read-only")
-			}
-
-			// Software contract:
-			// createtable(..., ifnotexists=true) is the hot-path guard used by
-			// planner-generated keytable/prejoin initializers. When the table is
-			// already present, the fast path must stay extremely cheap:
-			// - no schema save
-			// - no table-definition rebuild
-			// - no options/columns parsing
-			//
-			// We still confirm under schemalock after the optimistic probe so the
-			// result stays race-free under concurrent creators.
-			if ifnotexists {
-				if existing := db.tables.Get(tblName); existing != nil {
-					if existing.cacheRowsInvalidated.Load() {
-						panic(cachePreparationDeferred{})
-					}
-					if (existing.OnInit.Load() != nil || existing.onInitComplete.Load()) && scmerToTxContext(currentTx).retainQueryTable(existing) {
-						// This also reruns persisted oninit for data-empty MEMORY/CACHE
-						// tables after restart. The local barrier affects no other table.
-						existing.awaitCreationInitialization(currentTx)
-						atomic.StoreUint64(&existing.lastAccessed, uint64(time.Now().UnixNano()))
-						return scm.NewBool(false)
-					}
-					// Legacy CACHE/MEMORY schemas did not persist oninit. Parse this
-					// invocation so its current closed callback can repair the table.
-				}
-			}
-			// parse options only after the fast existing-table probe
-			options := mustScmerSlice(a[3], "options")
-			var autoIncrement uint64
-			engine := Settings.DefaultEngine
-			collation := ""
-			charset := ""
-			comment := ""
-			nameIgnoreCase := false
-			oninit := scm.NewNil()
-			runtimeOnly := false
-			for i := 0; i+1 < len(options); i += 2 {
-				key := scm.String(options[i])
-				val := options[i+1]
-				switch key {
-				case "engine":
-					engine = scm.String(val)
-				case "collation":
-					collation = scm.String(val)
-				case "charset":
-					charset = scm.String(val)
-				case "comment":
-					comment = scm.String(val)
-				case "name_ignorecase":
-					nameIgnoreCase = scm.ToBool(val)
-				case "auto_increment":
-					nextAutoIncrement, _ := strconv.ParseUint(scm.String(val), 0, 64)
-					if nextAutoIncrement > 0 {
-						autoIncrement = nextAutoIncrement - 1
-					}
-				case "oninit":
-					oninit = val
-				case "runtime_only":
-					runtimeOnly = scm.ToBool(val)
-				default:
-					panic("unknown option: " + key)
-				}
-			}
-			pm := parsePersistencyMode(engine)
-			if runtimeOnly && (pm != Cache || !strings.HasPrefix(tblName, ".")) {
-				panic("runtime-only tables must be internal cache tables")
-			}
-			// Acquire schema ownership before native lifecycle locks or opening
-			// unpublished shard logs. A remote schema grant may need to install
-			// metadata through that same lifecycle boundary.
-			schemaTx := scmerToTxContext(currentTx)
-			if runtimeOnly {
-				schemaTx = nil
-			} else if schemaTx != nil {
-				schemaTx.writeSchema(db)
-			}
-			var schemaAccess WriteAccess
-			if !(pm == Cache && strings.HasPrefix(tblName, ".")) {
-				schemaAccess = db.GetWrite(schemaTx)
-				defer func() { schemaAccess.Release() }()
-			}
-			db.persistenceLifecycle.RLock()
-			persistenceLifecycleLocked := true
-			unlockPersistenceLifecycle := func() {
-				if persistenceLifecycleLocked {
-					persistenceLifecycleLocked = false
-					db.persistenceLifecycle.RUnlock()
-				}
-			}
-			defer unlockPersistenceLifecycle()
-
-			newTable := new(table)
-			newTable.RuntimeIdentity = uuid.NewString()
-			newTable.schema = db
-			newTable.Name = tblName
-			newTable.PersistencyMode = pm
-			newTable.RuntimeOnly = runtimeOnly
-			newTable.ShardMode = ShardModeFree
-			newTable.lastAccessed = uint64(time.Now().UnixNano())
-			newTable.Shards = make([]*storageShard, 1)
-			newTable.Shards[0] = NewShard(newTable)
-			newTable.publishTopologyLocked()
-			newTable.Collation = collation
-			newTable.Charset = charset
-			newTable.Comment = comment
-			newTable.Auto_increment = autoIncrement
-			if !oninit.IsNil() {
-				closedOnInit := scm.CloseProcedure(oninit)
-				newTable.OnInit.Store(&closedOnInit)
-			}
-
-			for _, coldef := range mustScmerSlice(a[2], "columns") {
-				def := mustScmerSlice(coldef, "column definition")
-				if len(def) == 0 {
-					continue
-				}
-				head := scm.String(def[0])
-				switch head {
-				case "unique":
-					cols := scmerSliceToStrings(mustScmerSlice(def[2], "unique columns"))
-					key := uniqueKey{Id: scm.String(def[1]), Cols: cols}
-					if len(def) > 3 {
-						key = uniqueKeyOptions(key, def[3])
-					}
-					newTable.Unique = append(newTable.Unique, key)
-				case "foreign":
-					cols1 := scmerSliceToStrings(mustScmerSlice(def[2], "foreign cols1"))
-					cols2 := scmerSliceToStrings(mustScmerSlice(def[4], "foreign cols2"))
-					var updatemode foreignKeyMode
-					if len(def) > 5 {
-						updatemode = getForeignKeyMode(def[5])
-					}
-					var deletemode foreignKeyMode
-					if len(def) > 6 {
-						deletemode = getForeignKeyMode(def[6])
-					}
-					newTable.Foreign = append(newTable.Foreign, foreignKey{
-						Id:         scm.String(def[1]),
-						Tbl1:       newTable.Name,
-						Cols1:      cols1,
-						Tbl2:       scm.String(def[3]),
-						Cols2:      cols2,
-						Updatemode: updatemode,
-						Deletemode: deletemode,
-					})
-				case "column":
-					colname := scm.String(def[1])
-					typename := scm.String(def[2])
-					dimVals := mustScmerSlice(def[3], "column dimensions")
-					dimensions := make([]int, len(dimVals))
-					for i, d := range dimVals {
-						dimensions[i] = scm.ToInt(d)
-					}
-					typeparams := mustScmerSlice(def[4], "column typeparams")
-					if _, ok := newTable.createColumnLocked(colname, typename, dimensions, typeparams, false, scmerToTxContext(currentTx)); !ok {
-						panic("column " + newTable.Name + "." + colname + " already exists")
-					}
-				default:
-					panic("unknown column definition: " + head)
-				}
-			}
-			validateUniqueConstraintNames(newTable.Unique)
-			newTable.publishShowColumnsSnapshot(true)
-			if schemaTx != nil {
-				schemaTx.recordSchema(newTable, true)
-				if existing := db.GetTable(tblName, nameIgnoreCase); existing != nil {
-					schemaTx.recordSchema(existing, false)
-				}
-				for _, fk := range newTable.Foreign {
-					if target := db.GetTable(fk.Tbl2); target != nil {
-						schemaTx.recordSchema(target, false)
-					}
-				}
-			}
-
-			existing := func() *table {
-				db.schemalock.Lock()
-				resolved := false
-				defer func() {
-					// Folded lookup can reject an ambiguous namespace. Only a
-					// successful lookup hands schema ownership to publication below.
-					if !resolved {
-						db.schemalock.Unlock()
-					}
-				}()
-				existing := db.tables.Get(tblName)
-				if nameIgnoreCase {
-					existing = db.GetTable(tblName, true)
-				}
-				resolved = true
-				return existing
-			}()
-			if existing != nil {
-				if existing.cacheRowsInvalidated.Load() {
-					db.schemalock.Unlock()
-					panic(cachePreparationDeferred{})
-				}
-				if !scmerToTxContext(currentTx).retainQueryTable(existing) {
-					db.schemalock.Unlock()
-					panic("cache table retired during creation")
-				}
-				// Keep the hot ifnotexists path free of schema saves. Planner-created
-				// helper tables deliberately re-issue createtable on every query; if
-				// the table already exists, "created=false" is the only signal the
-				// caller needs to skip collect/materialization work.
-				atomic.StoreUint64(&existing.lastAccessed, uint64(time.Now().UnixNano()))
-				if existing.OnInit.Load() == nil && !oninit.IsNil() {
-					closedOnInit := scm.CloseProcedure(oninit)
-					existing.OnInit.Store(&closedOnInit)
-					existing.publishReadProgramSnapshot()
-					db.saveLockedAndUnlock(schemaTx, schemaSaveBuffered, existing)
-				} else {
-					db.schemalock.Unlock()
-				}
-				unlockPersistenceLifecycle()
-				// The competing creator may have published the table after our
-				// optimistic probe. Its table-local barrier includes oninit.
-				existing.awaitCreationInitialization(currentTx)
-				if !ifnotexists {
-					panic("Table " + tblName + " already exists")
-				}
-				return scm.NewBool(false)
-			}
-
-			// Lock before publication. Every if-not-exists observer therefore waits
-			// until oninit and registered create-table triggers have both completed.
-			for _, c := range newTable.Columns {
-				if c.DefaultName != "" && (newTable.hasDeclarationName(c.DefaultName, c, true) || db.hasDeclarationNameLocked(c.DefaultName, nil)) {
-					db.schemalock.Unlock()
-					panic("declaration name already exists: " + c.DefaultName)
-				}
-			}
-			// Retain the unpublished carrier before cache registration can offer
-			// it for eviction. The caller still has initialization work to do.
-			scmerToTxContext(currentTx).retainQueryTable(newTable)
-			newTable.creationMu.Lock()
-			if prev := db.tables.Set(tblName, newTable); prev != nil {
-				newTable.creationMu.Unlock()
-				db.schemalock.Unlock()
-				panic("Table " + tblName + " already exists")
-			}
-			if !newTable.isHiddenFromShowTables() {
-				db.publishTableNamesLocked()
-			}
-
-			for _, fk := range newTable.Foreign {
-				if t2 := newTable.schema.GetTable(fk.Tbl2); t2 != nil {
-					t2.Foreign = append(t2.Foreign, fk)
-					installFKTriggers(newTable.schema, newTable, t2, fk)
-					t2.publishShowColumnsSnapshot(true)
-				}
-			}
-			// add constraints that are added onto us (forward-declared FKs)
-			forwardedConstraints := false
-			for _, t2 := range newTable.schema.tables.GetAll() {
-				if t2 != newTable {
-					for _, foreign := range t2.Foreign {
-						if foreign.Tbl2 == newTable.Name {
-							newTable.Foreign = append(newTable.Foreign, foreign)
-							forwardedConstraints = true
-							installFKTriggers(newTable.schema, t2, newTable, foreign)
-						}
-					}
-				}
-			}
-			// Only new incoming declarations need another metadata publication.
-			if forwardedConstraints {
-				newTable.publishShowColumnsSnapshot(true)
-			}
-			mode := newTable.schemaSaveMode()
-			if newTable.isEphemeralQueryTable() {
-				mode = schemaSaveBuffered
-			}
-			if newTable.RuntimeOnly {
-				db.schemalock.Unlock()
-			} else {
-				db.saveLockedAndUnlock(schemaTx, mode, append([]*table{newTable}, foreignCatalogTables(newTable)...)...)
-			}
-			// Dependency/oninit callbacks acquire their own schema rights.
-			// End publication ownership before invoking nested DDL.
-			schemaAccess.Release()
-			schemaAccess = WriteAccess{}
-			unlockPersistenceLifecycle()
-			registerCreatedTable(newTable)
-			var thisCallPanic any
-			func() {
-				defer func() {
-					thisCallPanic = recover()
-					// A transient per-query cancellation ("query killed") is
-					// not a genuine initialization failure: caching it as
-					// creationPanic would permanently break this table for
-					// every future caller, even though a fresh attempt would
-					// very likely succeed. Only deterministic OnInit/trigger
-					// failures are cached and replayed to later callers.
-					if thisCallPanic != nil && thisCallPanic != "query killed" && !deferredCachePreparation(thisCallPanic) {
-						newTable.creationPanic = thisCallPanic
-					}
-					// Publish the shared outcome before releasing concurrent creators.
-					newTable.creationMu.Unlock()
-				}()
-				if !oninit.IsNil() {
-					scm.Apply(oninit, currentTx)
-				}
-				newTable.onInitComplete.Store(true)
-				executeRegisteredCreateTableTriggers(newTable, scmerToTxContext(currentTx))
-			}()
-			if thisCallPanic != nil {
-				panic(thisCallPanic)
-			}
-			return scm.NewBool(true)
-		},
+		Fn: nativeCreateTable,
 		Type: &scm.TypeDescriptor{Kind: "func", Description: "creates a table, runs its oninit option and registered after-create-table lifecycle triggers synchronously, and returns only after initialization completes; concurrent if-not-exists callers wait for that same completion", HasSideEffects: true,
 			Params: []*scm.TypeDescriptor{
 				{Kind: "string", Label: "schema", Description: "name of the existing database that will contain the table"},
 				{Kind: "string", Label: "table", Description: "name of the table to create"},
-				{Kind: "list", Label: "cols", Description: "column and constraint definitions", Element: &scm.TypeDescriptor{Kind: "list", Label: "definition", Description: "one of (\"column\" name type dimensions typeparams), (\"unique\" name columns [options]), or (\"foreign\" name local_columns referenced_table referenced_columns update_mode delete_mode). Column lists contain strings; foreign-key modes are restrict, cascade, or set null. A column definition's dimensions contains integers and its typeparams uses the same fields documented by createcolumn options"}},
+				{Kind: "list", Label: "cols", Description: "column and constraint definitions", Element: &scm.TypeDescriptor{Kind: "list", Label: "definition", Description: "one of (\"column\" name type dimensions typeparams), (\"unique\" name columns [options]), or (\"foreign\" name local_columns referenced_table referenced_columns update_mode delete_mode). A column may append input_columns and a closed computation procedure, installed lazily before publication. Column lists contain strings; foreign-key modes are restrict, cascade, or set null. A column definition's dimensions contains integers and its typeparams uses the same fields documented by createcolumn options"}},
 				tableOptions,
 				{Kind: "bool", Label: "ifnotexists", Description: "when true, return false instead of failing if the table exists; if another caller is still creating it, wait for that caller's after-create-table initialization before returning false", Optional: true},
-				{Kind: "any", Label: "tx", Description: "explicit transaction context for oninit", Optional: true},
+				{Kind: "any", Label: "tx", Description: "native execution context; callback-free ordinary declarations in explicit transactions remain private until the native ACID decision", Optional: true},
 			},
 			Return: &scm.TypeDescriptor{Kind: "bool", Description: "true when this call created and initialized the table, false when ifnotexists reused an initialized table"},
 		},
@@ -2978,125 +2921,7 @@ func Init(en scm.Env) {
 	scm.Declare(&en, &scm.Declaration{
 		Name: "createcolumn",
 
-		Fn: func(a ...scm.Scmer) scm.Scmer {
-			t := TableFromScmer(a[0])
-			// normal column
-			colname := scm.String(a[1])
-			typename := scm.String(a[2])
-			dimensionsVals := mustScmerSlice(a[3], "dimensions")
-			dimensions := make([]int, len(dimensionsVals))
-			for i, d := range dimensionsVals {
-				dimensions[i] = scm.ToInt(d)
-			}
-			typeparams := mustScmerSlice(a[4], "typeparams")
-
-			// ORC column: sortcols in options signals ordered-reduce computed column.
-			// Extract ORC params from the options assoc list.
-			var orcSortCols []string
-			var orcSortDirs []bool
-			var orcPartCount int
-			var orcFilterCols []string
-			var orcMapCols []string
-			var orcFilterFn, orcMapReduceFn, orcReduceInit scm.Scmer
-			for i := 0; i+1 < len(typeparams); i += 2 {
-				key := scm.String(typeparams[i])
-				val := typeparams[i+1]
-				switch key {
-				case "sortcols":
-					orcSortCols = scmerSliceToStrings(mustScmerSlice(val, "sortcols"))
-				case "sortdirs":
-					dirs := mustScmerSlice(val, "sortdirs")
-					orcSortDirs = make([]bool, len(dirs))
-					for j, d := range dirs {
-						orcSortDirs[j] = scm.ToBool(d)
-					}
-				case "partitioncount":
-					orcPartCount = scm.ToInt(val)
-				case "filtercols":
-					orcFilterCols = scmerSliceToStrings(mustScmerSlice(val, "filtercols"))
-				case "filter":
-					orcFilterFn = val
-				case "mapcols":
-					orcMapCols = scmerSliceToStrings(mustScmerSlice(val, "mapcols"))
-				case "mapreducefn":
-					orcMapReduceFn = val
-				case "reduceinit":
-					orcReduceInit = val
-				}
-			}
-			temporary := false
-			for i := 0; i+1 < len(typeparams); i += 2 {
-				if scm.String(typeparams[i]) == "temp" && scm.ToBool(typeparams[i+1]) {
-					temporary = true
-				}
-			}
-			var queryTx *TxContext
-			if len(a) > 7 {
-				queryTx = scmerToTxContext(a[7])
-			}
-			var schemaAccess WriteAccess
-			if !temporary {
-				if queryTx != nil {
-					queryTx.writeSchema(t.schema)
-				}
-				t, schemaAccess = t.schemaWrite(queryTx)
-				defer schemaAccess.Release()
-				if queryTx != nil {
-					queryTx.recordSchema(t, false)
-				}
-			}
-
-			t.ddlMu.Lock()
-			defer t.ddlMu.Unlock()
-			created := t.createColumnDDLLocked(colname, typename, dimensions, typeparams, queryTx)
-
-			// Software contract:
-			// createcolumn is the table-local DDL entrypoint for both "create a new
-			// physical column" and "upgrade/configure an existing temp/base column".
-			//
-			// Planner/cache contract:
-			// 1. Query plans may predeclare canonical temp columns and later call
-			//    createcolumn again with the real computor/ORC metadata.
-			// 2. Reissuing createcolumn for the SAME canonical temp column must be
-			//    idempotent: if the cache/proxy is already valid, the call must not
-			//    eagerly recompute or destroy the cached values.
-			// 3. "Always materialize, but correctly" means the runtime path may reuse
-			//    an already-populated temp column; it must not silently fall back to a
-			//    throwaway one-shot computation because the column already exists.
-			// 4. filtercols/filter define an ordered column's input domain. The
-			//    planner therefore includes the predicate recipe in its canonical
-			//    temp-column name; this entrypoint must preserve that identity.
-			if len(orcSortCols) > 0 {
-				t.computeOrderedColumnDDLLocked(colname, orcSortCols, orcSortDirs, orcPartCount, orcFilterCols, orcFilterFn, orcMapCols, orcMapReduceFn, orcReduceInit)
-				return scm.NewBool(true)
-			}
-
-			// Regular per-row computed column.
-			if len(a) > 6 && !a[6].IsNil() {
-				paramNames := scmerSliceToStrings(mustScmerSlice(a[5], "computor param names"))
-				// extract filter from options
-				var filterCols []string
-				var filter scm.Scmer
-				var dependencies []string
-				for i := 0; i < len(typeparams); i += 2 {
-					key := scm.String(typeparams[i])
-					if key == "filtercols" {
-						filterCols = scmerSliceToStrings(mustScmerSlice(typeparams[i+1], "filter column names"))
-					} else if key == "filter" {
-						filter = typeparams[i+1]
-					} else if key == "dependencies" {
-						for _, source := range mustScmerSlice(typeparams[i+1], "computed dependencies") {
-							src := TableFromScmer(source)
-							dependencies = append(dependencies, src.schema.Name, src.Name)
-						}
-					}
-				}
-				t.computeColumnDDLLocked(queryTx, colname, paramNames, a[6], filterCols, filter, dependencies)
-				return scm.NewBool(true)
-			}
-
-			return scm.NewBool(created)
-		},
+		Fn: nativeCreateColumn,
 		Type: &scm.TypeDescriptor{Kind: "func", Description: "creates a new column in table", HasSideEffects: true,
 			Params: []*scm.TypeDescriptor{
 				{Kind: "table", Label: "table"},
@@ -3114,7 +2939,8 @@ func Init(en scm.Env) {
 					value.Optional = true
 					return value
 				}(),
-				{Kind: "any", Label: "queryTx", Optional: true, Description: "owning statement which retains a temporary column through query completion"},
+				{Kind: "any", Label: "queryTx", Optional: true, Description: "actual native execution context; explicit public ADD stages a fresh nullable declaration, temporary preparation retains its existing query lifetime"},
+				{Kind: "func|nil", Label: "initializer", Optional: true, NoEscape: true, Description: "zero-argument historical row initializer, evaluated once per visible row under original local ACID statement Undo; its realized values are journaled without ordinary DML triggers", Params: []*scm.TypeDescriptor{}, Return: &scm.TypeDescriptor{Kind: "any"}},
 			},
 			Return: &scm.TypeDescriptor{Kind: "bool"},
 		},
@@ -3148,11 +2974,14 @@ func Init(en scm.Env) {
 			if !scm.ToBool(a[2]) {
 				return scm.NewBool(true)
 			}
-			requireTableMaintenance(t.schema.Name, t.Name, maintenanceAlter)
 			key := uniqueKey{Id: scm.String(a[1]), Cols: scmerSliceToStrings(mustScmerSlice(a[3], "unique columns"))}
 			if len(a) > 5 {
 				key = uniqueKeyOptions(key, a[5])
 			}
+			if t.ScopedSchema {
+				return scm.NewBool(currentTx.createScopedRelationKey(t, key))
+			}
+			requireTableMaintenance(t.schema.Name, t.Name, maintenanceAlter)
 			return scm.NewBool(createTableKey(t, key, currentTx))
 		},
 		Type: &scm.TypeDescriptor{Kind: "func", Description: "creates a new key on a table", HasSideEffects: true,
@@ -3171,35 +3000,14 @@ func Init(en scm.Env) {
 		Name: "dropkey",
 		Fn: func(a ...scm.Scmer) scm.Scmer {
 			t := TableFromScmer(a[0])
-			name := scm.String(a[1])
-			var currentTx *TxContext
+			var tx *TxContext
 			if len(a) > 2 {
-				currentTx = scmerToTxContext(a[2])
+				tx = scmerToTxContext(a[2])
 			}
-			return schemaMutation(currentTx, []*table{t}, func(currentTx *TxContext) scm.Scmer {
-				requireTableMaintenance(t.schema.Name, t.Name, maintenanceAlter)
-
-				unlockTable := func() {}
-				if ss := SessionStateFromTx(currentTx); ss != nil {
-					unlockTable = acquireTableLock(t.schema.Name, t.Name, true, false, ss, querySeqFromTx(currentTx))
-				}
-				defer unlockTable()
-				t, schemaAccess := t.schemaWrite(currentTx)
-				defer schemaAccess.Release()
-				t.schema.schemalock.Lock()
-				t.ddlMu.Lock()
-				defer t.ddlMu.Unlock()
-				for i, key := range t.Unique {
-					if key.matchesName(name) {
-						t.Unique = append(t.Unique[:i], t.Unique[i+1:]...)
-						t.publishShowColumnsSnapshot(true)
-						t.schema.saveLockedAndUnlock(currentTx, t.schemaSaveMode(), t)
-						return scm.NewBool(true)
-					}
-				}
-				t.schema.schemalock.Unlock()
-				return scm.NewBool(false)
-			})
+			if t.ScopedSchema {
+				return scm.NewBool(tx.mutateScopedIndexOrKey(t, nil, uniqueKey{Id: scm.String(a[1])}, "drop"))
+			}
+			return scm.NewBool(dropTableKey(t, scm.String(a[1]), tx))
 		},
 		Type: &scm.TypeDescriptor{Kind: "func", Description: "drops a named unique key from a table", HasSideEffects: true,
 			Params: []*scm.TypeDescriptor{
@@ -3213,55 +3021,27 @@ func Init(en scm.Env) {
 	scm.Declare(&en, &scm.Declaration{
 		Name: "dropforeignkey",
 		Fn: func(a ...scm.Scmer) scm.Scmer {
+			if len(a) < 2 || len(a) > 3 {
+				panic("dropforeignkey requires table, name and optional transaction")
+			}
 			t := TableFromScmer(a[0])
 			name := scm.String(a[1])
 			var currentTx *TxContext
-			if len(a) > 2 {
+			if len(a) == 3 {
 				currentTx = scmerToTxContext(a[2])
 			}
-			return schemaMutation(currentTx, []*table{t}, func(currentTx *TxContext) scm.Scmer {
-				requireTableMaintenance(t.schema.Name, t.Name, maintenanceAlter)
-				for _, candidate := range t.schema.relatedSchemaTables(t.Name) {
-					currentTx.recordSchema(candidate, false)
-				}
-				t.ddlMu.Lock()
-				defer t.ddlMu.Unlock()
-				db := t.schema
-				defer db.GetWrite(currentTx).Release()
-				db.schemalock.Lock()
-				for _, fk := range t.Foreign {
-					// Parent-side copies do not belong to this table's constraints.
-					if fk.Tbl1 != t.Name || !strings.EqualFold(fk.Id, name) {
-						continue
-					}
-					parent := db.tables.Get(fk.Tbl2)
-					removeFKTriggers(t, parent, fk)
-					removeMetadata := func(tbl *table) {
-						kept := tbl.Foreign[:0]
-						for _, other := range tbl.Foreign {
-							if other.Tbl1 != fk.Tbl1 || other.Tbl2 != fk.Tbl2 || other.Id != fk.Id {
-								kept = append(kept, other)
-							}
-						}
-						tbl.Foreign = kept
-						tbl.publishShowColumnsSnapshot(true)
-					}
-					removeMetadata(t)
-					if parent != nil && parent != t {
-						removeMetadata(parent)
-					}
-					db.saveLockedAndUnlock(currentTx, schemaSaveModeForDurability(t.PersistencyMode == Safe || (parent != nil && parent.PersistencyMode == Safe)), t, parent)
-					return scm.NewBool(true)
-				}
-				db.schemalock.Unlock()
+			requireTableMaintenance(t.schema.Name, t.Name, maintenanceAlter)
+			t.schema.GetRead(currentTx).Release()
+			if !t.mayHaveForeignDeclaration(name, currentTx) {
 				return scm.NewBool(false)
-			})
+			}
+			return scm.NewBool(currentTx.dropCatalogForeign(t, name))
 		},
 		Type: &scm.TypeDescriptor{Kind: "func", Description: "drops a foreign key and its enforcement triggers", HasSideEffects: true,
 			Params: []*scm.TypeDescriptor{
 				{Kind: "table", Label: "table"},
 				{Kind: "string", Label: "keyname"},
-				{Kind: "any", Label: "transaction", Optional: true},
+				{Kind: "any", Label: "tx", Optional: true, Description: "explicit owning transaction; omitted or nil retains immediate maintenance"},
 			},
 			Return: &scm.TypeDescriptor{Kind: "bool"},
 		},
@@ -3270,6 +3050,15 @@ func Init(en scm.Env) {
 		Name: "createforeignkey",
 
 		Fn: func(a ...scm.Scmer) scm.Scmer {
+			if len(a) < 7 || len(a) > 9 {
+				panic("createforeignkey requires seven declarations, optional transaction and expected options")
+			}
+			var expected *foreignDeclarationExpectations
+			validateExisting := true
+			if len(a) == 9 {
+				expected, validateExisting = decodeForeignOptions(a[8])
+			}
+
 			t1 := TableFromScmer(a[0])
 			id := scm.String(a[1])
 			cols1 := scmerSliceToStrings(mustScmerSlice(a[2], "foreign cols1"))
@@ -3283,34 +3072,8 @@ func Init(en scm.Env) {
 			if len(a) > 7 {
 				currentTx = scmerToTxContext(a[7])
 			}
-			return schemaMutation(currentTx, []*table{t1, t2}, func(currentTx *TxContext) scm.Scmer {
-				requireTableMaintenance(t1.schema.Name, t1.Name, maintenanceAlter)
-				t1.ddlMu.Lock()
-				defer t1.ddlMu.Unlock()
-				db := t1.schema
-				defer db.GetWrite(currentTx).Release()
-				db.schemalock.Lock()
-				for _, u := range t1.Foreign {
-					if u.Id == id {
-						db.schemalock.Unlock()
-						return scm.NewBool(false)
-					}
-				}
-
-				k := foreignKey{id, t1.Name, cols1, t2.Name, cols2, getForeignKeyMode(a[5]), getForeignKeyMode(a[6])}
-				t1.Foreign = append(t1.Foreign, k)
-				t2.Foreign = append(t2.Foreign, k)
-				// auto-generate system triggers for FK enforcement
-				installFKTriggers(db, t1, t2, k)
-				t1.publishShowColumnsSnapshot(true)
-				if t2 != t1 {
-					t2.publishShowColumnsSnapshot(true)
-				}
-
-				db.saveLockedAndUnlock(currentTx, schemaSaveModeForDurability(t1.PersistencyMode == Safe || t2.PersistencyMode == Safe), t1, t2)
-
-				return scm.NewBool(true)
-			})
+			key := ownForeignPayload(foreignKey{Id: id, Tbl1: t1.Name, Cols1: cols1, Tbl2: t2.Name, Cols2: cols2, Updatemode: getForeignKeyMode(a[5]), Deletemode: getForeignKeyMode(a[6])})
+			return scm.NewBool(currentTx.stageCatalogForeign(t1, t2, key, expected, validateExisting))
 		},
 		Type: &scm.TypeDescriptor{Kind: "func", Description: "creates a new foreign key on a table", HasSideEffects: true,
 			Params: []*scm.TypeDescriptor{
@@ -3321,10 +3084,48 @@ func Init(en scm.Env) {
 				{Kind: "list", Label: "columns2", Description: "list of columns to include"},
 				{Kind: "string", Label: "updatemode", Description: "restrict|cascade|set null"},
 				{Kind: "string", Label: "deletemode", Description: "restrict|cascade|set null"},
-				{Kind: "any", Label: "transaction", Optional: true},
+				{Kind: "any", Label: "tx", Optional: true, Description: "explicit native transaction owner"},
+				{Kind: "list|assoc", Label: "options", Optional: true, Keys: map[string]*scm.TypeDescriptor{
+					"validate_existing": {Kind: "bool", Description: "validate historical rows before declaring trusted integrity; default true, requires a native transaction"},
+					"expected_child":    {Kind: "list", Description: "ordered six-field native column declaration preconditions"},
+					"expected_parent":   {Kind: "list", Description: "ordered six-field native column declaration preconditions"},
+				}},
 			},
 			Return: &scm.TypeDescriptor{Kind: "bool"},
 		},
+	})
+	scm.Declare(&en, &scm.Declaration{
+		Name: "constraint_state",
+		Fn: func(a ...scm.Scmer) scm.Scmer {
+			if len(a) != 6 || !a[2].IsBool() || !a[3].IsBool() {
+				panic("constraint_state requires table, names or true for all, enabled, validate, native transaction and invocation session")
+			}
+			var names []string
+			all := a[1].IsBool() && scm.ToBool(a[1])
+			if !all {
+				if !a[1].IsSlice() {
+					panic("foreign state names require a string list or true for all")
+				}
+				for _, name := range a[1].Slice() {
+					if !name.IsString() || name.String() == "" {
+						panic("foreign state requires nonempty names")
+					}
+					names = append(names, name.String())
+				}
+			}
+			invocation := bindConstraintDefinition(scmerToTxContext(a[4]), a[5])
+			defer invocation.finish()
+			return scm.NewBool(invocation.binding.stageConstraintState(TableFromScmer(a[0]), names, all, scm.ToBool(a[2]), scm.ToBool(a[3])))
+		},
+		Type: &scm.TypeDescriptor{Kind: "func", HasSideEffects: true, Description: "changes committed or pending native FK state in its original transaction; CHECK state remains limited to owned pending declarations",
+			Params: []*scm.TypeDescriptor{
+				{Kind: "table", Label: "table"},
+				{Kind: "any", Label: "names", Description: "exact native declaration names, or true for all child-owned FK/CHECK declarations"},
+				{Kind: "bool", Label: "enabled"},
+				{Kind: "bool", Label: "validate", Description: "stream historical rows before restoring trusted state"},
+				{Kind: "any", Label: "tx"},
+				{Kind: "any", Label: "session"},
+			}, Return: &scm.TypeDescriptor{Kind: "bool"}},
 	})
 	scm.Declare(&en, &scm.Declaration{
 		Name: "shardcolumn",
@@ -3448,28 +3249,37 @@ func Init(en scm.Env) {
 			t := TableFromScmer(a[0])
 			db := t.schema
 			operation := scm.String(a[1])
-			var currentTx *TxContext
+			expectedInput := scm.NewNil()
+			if len(a) > 4 {
+				expectedInput = a[4]
+			}
+			var tx *TxContext
 			if len(a) > 3 {
-				currentTx = scmerToTxContext(a[3])
+				tx = scmerToTxContext(a[3])
 			}
 
 			switch operation {
 			case "drop":
-				return scm.NewBool(t.DropColumn(currentTx, scm.String(a[2])))
+				if t.ScopedSchema {
+					return scm.NewBool(tx.alterScopedColumn(t, scm.String(a[2]), "drop", false, expectedInput))
+				}
+				return scm.NewBool(t.DropColumn(tx, scm.String(a[2]), expectedInput))
 			case "drop_if_exists":
-				return scm.NewBool(t.DropColumnIfExists(currentTx, scm.String(a[2])))
+				if t.ScopedSchema {
+					return scm.NewBool(tx.alterScopedColumn(t, scm.String(a[2]), "drop", true, expectedInput))
+				}
+				return scm.NewBool(t.DropColumnIfExists(tx, scm.String(a[2]), expectedInput))
 			case "engine":
-				return scm.NewBool(t.ChangeEngine(currentTx, parsePersistencyMode(scm.String(a[2]))))
+				return scm.NewBool(t.ChangeEngine(tx, parsePersistencyMode(scm.String(a[2]))))
 			case "owner":
 				return scm.NewBool(false) // ignore
 			case "auto_increment":
-				return schemaMutation(currentTx, []*table{t}, func(tx *TxContext) scm.Scmer {
+				return schemaMutation(tx, []*table{t}, schemaMutationDefinitions, func(tx *TxContext) scm.Scmer {
 					requireTableMaintenance(db.Name, t.Name, maintenanceAlter)
 					next := uint64(scm.ToInt(a[2]))
 					if next > 0 {
-						t.reserveAutoIncrement(next-1, 0)
-						db.schemalock.Lock()
-						db.saveLockedAndUnlock(tx, t.schemaSaveMode(), t)
+						t.reserveAutoIncrement(tableIDExplicit{High: next - 1, Advance: true}, 0, tx)
+						db.save(tx, nil, t)
 					}
 					return scm.NewBool(true)
 				})
@@ -3482,7 +3292,8 @@ func Init(en scm.Env) {
 				{Kind: "table", Label: "table"},
 				{Kind: "string", Label: "operation", Description: "one of owner|drop|engine|collation|auto_increment"},
 				{Kind: "any", Label: "parameter", Description: "name of the column to drop or value of the parameter"},
-				{Kind: "any", Label: "transaction", Optional: true},
+				{Kind: "any", Label: "tx", Description: "original transaction for stored-column retirement", Optional: true},
+				{Kind: "any", Label: "expected_input", Description: "optional exact stored-column input recipe inspected by the caller", Optional: true},
 			},
 			Return: &scm.TypeDescriptor{Kind: "bool"},
 		},
@@ -3492,26 +3303,26 @@ func Init(en scm.Env) {
 
 		Fn: func(a ...scm.Scmer) scm.Scmer {
 			t := TableFromScmer(a[0])
-			var tx *TxContext
+			var currentTx *TxContext
 			if len(a) > 4 {
-				tx = scmerToTxContext(a[4])
+				currentTx = scmerToTxContext(a[4])
 			}
-			if scm.String(a[2]) == "declaration" {
-				if !a[3].IsSlice() || len(a[3].Slice()) != 2 {
-					panic("declaration ALTER requires new and expected declarations")
-				}
-				parts := a[3].Slice()
-				return scm.NewBool(t.AlterColumnDeclaration(tx, scm.String(a[1]), parts[0], parts[1]))
+			if t.ScopedSchema && scm.String(a[2]) == "drop_default" {
+				return scm.NewBool(currentTx.alterScopedColumn(t, scm.String(a[1]), "drop_default", false, scm.NewNil()))
 			}
-			return t.AlterColumn(tx, scm.String(a[1]), scm.String(a[2]), a[3])
+			operation := scm.String(a[2])
+			if !t.RuntimeOnly && !t.ScopedSchema && (columnDeclarationOperation(operation) || columnDefaultOperation(operation) || operation == "drop_property" || operation == "claim_property") {
+				return currentTx.alterPublicStoredColumn(t, scm.String(a[1]), operation, a[3])
+			}
+			return t.AlterColumn(currentTx, scm.String(a[1]), scm.String(a[2]), a[3])
 		},
 		Type: &scm.TypeDescriptor{Kind: "func", Description: "alters a column", HasSideEffects: true,
 			Params: []*scm.TypeDescriptor{
 				{Kind: "table", Label: "table"},
 				{Kind: "string", Label: "column", Description: "name of the column"},
-				{Kind: "string", Label: "operation", Description: "one of drop|type|dimensions|null|default|default_expression|default_declaration|add_default|drop_default|collation|auto_increment|comment|temp|declaration"},
-				{Kind: "any", Label: "parameter", Description: "name of the column to drop or value of the parameter"},
-				{Kind: "any", Label: "transaction", Optional: true},
+				{Kind: "string", Label: "operation", Description: "one of drop|type|dimensions|null|default|default_expression|default_declaration|add_default|drop_default|collation|auto_increment|comment|properties|drop_property|claim_property|temp|declaration|validated_declaration|comparison_declaration"},
+				{Kind: "any", Label: "parameter", Description: "operation value; validated_declaration accepts [new, expected] declarations, an optional third one-value projection preserving native scalars, and an optional fourth expected [default value, expression, name, deferred flag] recipe"},
+				{Kind: "any", Label: "tx", Description: "explicit transaction context", Optional: true},
 			},
 			Return: &scm.TypeDescriptor{Kind: "bool"},
 		},
@@ -3533,7 +3344,7 @@ func Init(en scm.Env) {
 				{Kind: "string", Label: "schema"},
 				{Kind: "string", Label: "table"},
 				{Kind: "bool", Label: "ifexists", Description: "if true, don't throw an error if it already exists", Optional: true},
-				{Kind: "any", Label: "transaction", Optional: true},
+				{Kind: "any", Label: "tx", Description: "native execution context; implicit statements and nil retain immediate removal", Optional: true},
 			},
 			Return: &scm.TypeDescriptor{Kind: "bool"},
 		},
@@ -3543,27 +3354,59 @@ func Init(en scm.Env) {
 
 		Fn: func(a ...scm.Scmer) scm.Scmer {
 			t := TableFromScmer(a[0])
+			expectedInput := scm.NewNil()
+			if len(a) > 3 {
+				expectedInput = a[3]
+			}
 			var tx *TxContext
 			if len(a) > 2 {
 				tx = scmerToTxContext(a[2])
 			}
-			return scm.NewBool(t.DropColumn(tx, scm.String(a[1])))
+			if t.ScopedSchema {
+				return scm.NewBool(tx.alterScopedColumn(t, scm.String(a[1]), "drop", false, expectedInput))
+			}
+			if tx != nil && !t.implicitSharedColumnDrop(tx) {
+				return scm.NewBool(tx.dropPublicColumn(t, scm.String(a[1]), false, expectedInput))
+			}
+			return scm.NewBool(t.DropColumn(tx, scm.String(a[1]), expectedInput))
 		},
 		Type: &scm.TypeDescriptor{Kind: "func", Description: "drops a column from a table", HasSideEffects: true,
 			Params: []*scm.TypeDescriptor{
 				{Kind: "table", Label: "table"},
 				{Kind: "string", Label: "column", Description: "name of the column to drop"},
-				{Kind: "any", Label: "transaction", Optional: true},
+				{Kind: "any", Label: "tx", Optional: true},
+				{Kind: "any", Label: "expected_input", Optional: true},
 			},
 			Return: &scm.TypeDescriptor{Kind: "bool"},
 		},
 	})
 	scm.Declare(&en, &scm.Declaration{
+		Name: "migratealtercolumn",
+
+		Fn: func(a ...scm.Scmer) scm.Scmer {
+			if len(a) != 4 {
+				panic("column migration requires table, column, declaration and expected declaration")
+			}
+			t := TableFromScmer(a[0])
+			return scm.NewBool(t.migrateColumnDeclaration(scm.String(a[1]), a[2], a[3]))
+		},
+		Type: &scm.TypeDescriptor{Kind: "func", Description: "applies an expected column declaration during trusted startup migration, preserving native validation and atomic publication", HasSideEffects: true,
+			Params: []*scm.TypeDescriptor{
+				{Kind: "table", Label: "table"},
+				{Kind: "string", Label: "column", Description: "existing column name"},
+				{Kind: "list", Label: "declaration", Description: "type, dimensions, nullability and collation"},
+				{Kind: "list", Label: "expected", Description: "expected predecessor declaration"},
+			},
+			Return: &scm.TypeDescriptor{Kind: "bool"},
+		},
+	})
+
+	scm.Declare(&en, &scm.Declaration{
 		Name: "migratedropcolumn",
 
 		Fn: func(a ...scm.Scmer) scm.Scmer {
 			t := TableFromScmer(a[0])
-			return scm.NewBool(t.dropColumnForMigration(nil, scm.String(a[1])))
+			return scm.NewBool(t.dropColumnForMigration(nil, scm.String(a[1]), scm.NewNil()))
 		},
 		Type: &scm.TypeDescriptor{Kind: "func", Description: "drops a legacy system column during startup migration", HasSideEffects: true,
 			Params: []*scm.TypeDescriptor{
@@ -3659,15 +3502,29 @@ func Init(en scm.Env) {
 			}
 			baseTable.ddlMu.RUnlock()
 
-			// Helper: build (and (equal? x1 y1) (equal? x2 y2) ...) or just (equal? x y) for single key
+			// A maintained key compares NULL presence separately, while retaining
+			// ordinary non-NULL SCM equality. Bind each coordinate once: computed
+			// NEW keys may call their actual recipe and must not be re-evaluated.
 			buildAndEquals := func(xs, ys []scm.Scmer) scm.Scmer {
+				keyEquals := func(x, y scm.Scmer) scm.Scmer {
+					left, right := scm.NewSymbol("__kt_left"), scm.NewSymbol("__kt_right")
+					return scm.NewSlice([]scm.Scmer{
+						scm.NewSlice([]scm.Scmer{scm.NewSymbol("lambda"), scm.NewSlice([]scm.Scmer{left, right}),
+							scm.NewSlice([]scm.Scmer{scm.NewSymbol("and"),
+								scm.NewSlice([]scm.Scmer{scm.NewSymbol("equal?"),
+									scm.NewSlice([]scm.Scmer{scm.NewSymbol("nil?"), left}),
+									scm.NewSlice([]scm.Scmer{scm.NewSymbol("nil?"), right})}),
+								scm.NewSlice([]scm.Scmer{scm.NewSymbol("equal?"), left, right})})}),
+						x, y,
+					})
+				}
 				if len(xs) == 1 {
-					return scm.NewSlice([]scm.Scmer{scm.NewSymbol("equal?"), xs[0], ys[0]})
+					return keyEquals(xs[0], ys[0])
 				}
 				parts := make([]scm.Scmer, 1+len(xs))
 				parts[0] = scm.NewSymbol("and")
 				for i := range xs {
-					parts[1+i] = scm.NewSlice([]scm.Scmer{scm.NewSymbol("equal?"), xs[i], ys[i]})
+					parts[1+i] = keyEquals(xs[i], ys[i])
 				}
 				return scm.NewSlice(parts)
 			}
@@ -3738,7 +3595,7 @@ func Init(en scm.Env) {
 				return scm.NewSlice([]scm.Scmer{
 					scm.NewSymbol("scan"),
 					scm.NewSymbol("tx"),
-					scm.NewSlice([]scm.Scmer{scm.NewSymbol("table"), scm.NewString(baseSchema), scm.NewBool(false), scm.NewString(baseTable.Name), scm.NewBool(false)}),
+					scm.NewSlice([]scm.Scmer{scm.NewSymbol("table"), scm.NewString(baseSchema), scm.NewBool(false), scm.NewString(baseTable.Name), scm.NewBool(false), scm.NewNil()}),
 					accessSchema,
 					accessValues,
 					filterCols,
@@ -3759,7 +3616,7 @@ func Init(en scm.Env) {
 				return scm.NewSlice([]scm.Scmer{
 					scm.NewSymbol("scan"),
 					scm.NewSymbol("tx"),
-					scm.NewSlice([]scm.Scmer{scm.NewSymbol("table"), scm.NewString(ktSchema), scm.NewBool(false), scm.NewString(ktName), scm.NewBool(false)}),
+					scm.NewSlice([]scm.Scmer{scm.NewSymbol("table"), scm.NewString(ktSchema), scm.NewBool(false), scm.NewString(ktName), scm.NewBool(false), scm.NewNil()}),
 					accessSchema,
 					accessValues,
 					filterCols,
@@ -3777,7 +3634,7 @@ func Init(en scm.Env) {
 				values := append([]scm.Scmer{scm.NewSymbol("list")}, getAssocs(dictSym, baseCols)...)
 				return scm.NewSlice([]scm.Scmer{
 					scm.NewSymbol("insert"),
-					scm.NewSlice([]scm.Scmer{scm.NewSymbol("table"), scm.NewString(ktSchema), scm.NewBool(false), scm.NewString(ktName), scm.NewBool(false)}),
+					scm.NewSlice([]scm.Scmer{scm.NewSymbol("table"), scm.NewString(ktSchema), scm.NewBool(false), scm.NewString(ktName), scm.NewBool(false), scm.NewNil()}),
 					scanFilterCols(ktCols),
 					scm.NewSlice([]scm.Scmer{scm.NewSymbol("list"),
 						scm.NewSlice(values)}),
@@ -4002,7 +3859,7 @@ func Init(en scm.Env) {
 					}
 				}()
 				for _, source := range sourceTables {
-					unlocks = append(unlocks, acquireTableLock(source.schema.Name, source.Name, false, true, lockOwner, querySeqFromTx(currentTx)))
+					unlocks = append(unlocks, acquireTableLock(source, false, true, currentTx, lockOwner, querySeqFromTx(currentTx)))
 				}
 				if committedRows {
 					for _, source := range sourceTables {
@@ -4058,7 +3915,7 @@ func Init(en scm.Env) {
 				schema := scm.String(triple[0])
 				tbl := scm.String(triple[1])
 				write := triple[2].Bool()
-				lockTable(schema, tbl, write, ss, querySeq)
+				lockTable(schema, tbl, write, tx, ss, querySeq)
 			}
 			return scm.NewBool(true)
 		},
@@ -4107,26 +3964,67 @@ func Init(en scm.Env) {
 		},
 	})
 	scm.Declare(&en, &scm.Declaration{
-		Name: "renametable",
-
+		Name: "renamecolumn",
 		Fn: func(a ...scm.Scmer) scm.Scmer {
-			var tx *TxContext
-			if len(a) > 3 {
-				tx = scmerToTxContext(a[3])
+			if len(a) != 7 {
+				panic("renamecolumn requires a table, old and new visible names, expected physical key, declaration and original transaction")
 			}
-			RenameTable(tx, scm.String(a[0]), scm.String(a[1]), scm.String(a[2]))
-			return scm.NewBool(true)
+			return scm.NewBool(scmerToTxContext(a[6]).renamePublicColumn(TableFromScmer(a[0]), scm.String(a[1]), scm.String(a[2]), scm.String(a[4]), decodeStoredColumnType(a[5]), scm.ToBool(a[3])))
 		},
-		Type: &scm.TypeDescriptor{Kind: "func", Description: "renames a table", HasSideEffects: true,
-			Params: []*scm.TypeDescriptor{
-				{Kind: "string", Label: "schema", Description: "name of the database"},
-				{Kind: "string", Label: "oldname", Description: "current name of the table"},
-				{Kind: "string", Label: "newname", Description: "new name of the table"},
-				{Kind: "any", Label: "transaction", Optional: true},
-			},
+		Type: &scm.TypeDescriptor{Kind: "func", Description: "rename an actual native column without changing its physical identity", HasSideEffects: true,
+			Params: []*scm.TypeDescriptor{{Kind: "table", Label: "table"}, {Kind: "string", Label: "oldname"}, {Kind: "string", Label: "newname"}, {Kind: "bool", Label: "ignorecase"}, {Kind: "string", Label: "storage"}, {Kind: "list", Label: "expected"}, {Kind: "any", Label: "tx"}},
 			Return: &scm.TypeDescriptor{Kind: "bool"},
 		},
 	})
+	scm.Declare(&en, &scm.Declaration{
+		Name: "renametable",
+		Fn: func(a ...scm.Scmer) scm.Scmer {
+			if len(a) != 5 {
+				panic("renametable requires an actual table, new name, comparison policy, expected generation and original transaction")
+			}
+			return scm.NewBool(RenameTable(TableFromScmer(a[0]), scm.String(a[1]), scm.ToBool(a[2]), scm.String(a[3]), scmerToTxContext(a[4])))
+		},
+		Type: &scm.TypeDescriptor{Kind: "func", Description: "rename a native table namespace while retaining its physical generation", HasSideEffects: true,
+			Params: []*scm.TypeDescriptor{{Kind: "table", Label: "table"}, {Kind: "string", Label: "newname"}, {Kind: "bool", Label: "ignorecase"}, {Kind: "string", Label: "identity"}, {Kind: "any", Label: "tx"}}, Return: &scm.TypeDescriptor{Kind: "bool"}},
+	})
+
+	scm.Declare(&en, &scm.Declaration{
+		Name: "table_id_state",
+		Fn: func(a ...scm.Scmer) scm.Scmer {
+			if len(a) != 2 {
+				panic("table_id_state expects a table and actual native transaction or nil")
+			}
+			t := TableFromScmer(a[0])
+			tx := scmerToTxContext(a[1])
+			if !a[1].IsNil() && tx == nil {
+				panic("table_id_state requires a native transaction capability or nil")
+			}
+			if t.schema == nil || GetDatabase(t.schema.Name) != t.schema || t.schema.tables.Get(t.Name) != t || !t.visibleIn(tx, t.schema.catalogView().version) {
+				panic("table allocator handle is outside its visible native generation")
+			}
+			return tableAllocatorObservation(t.currentTableAllocator(tx))
+		},
+		Type: &scm.TypeDescriptor{Kind: "func", HasSideEffects: true,
+			Description: "Reads authoritative table UUID allocation provenance without reserving IDs. Unknown historical start/issued facts are returned as nil; the raw highwater and its actual allocation proof are separate fields; no row, metadata estimate or session identity is substituted. Reservations are nontransactional.",
+			Params:      []*scm.TypeDescriptor{{Kind: "table", Label: "table"}, {Kind: "any", Label: "tx"}}, Return: &scm.TypeDescriptor{Kind: "list"}},
+	})
+	scm.Declare(&en, &scm.Declaration{
+		Name: "reset_table_ids",
+		Fn: func(a ...scm.Scmer) scm.Scmer {
+			if len(a) != 6 || !a[1].IsString() || !a[2].IsString() || !a[3].IsString() || !a[4].IsNil() && !a[4].IsString() {
+				panic("reset_table_ids expects table, column, observation token, current, next-or-nil, native transaction")
+			}
+			t := TableFromScmer(a[0])
+			tx := scmerToTxContext(a[5])
+			current, next := allocatorSignedDecimal(a[3].String()), int64(0)
+			if !a[4].IsNil() {
+				next = allocatorSignedDecimal(a[4].String())
+			}
+			return scm.NewBool(t.resetTableIDs(a[1].String(), a[2].String(), current, next, !a[4].IsNil(), tx))
+		},
+		Type: &scm.TypeDescriptor{Kind: "func", HasSideEffects: true, Description: "Selects a new signed native table allocator epoch through the original local transaction decision; expected_token guards the complete observed state. Current and next are exact decimal strings; nil next means exhaustion. Original start and issued provenance remain unchanged.", Params: []*scm.TypeDescriptor{{Kind: "table", Label: "table"}, {Kind: "string", Label: "column"}, {Kind: "string", Label: "expected_token"}, {Kind: "string", Label: "current"}, {Kind: "any", Label: "next"}, {Kind: "any", Label: "tx"}}, Return: &scm.TypeDescriptor{Kind: "bool"}},
+	})
+
 	scm.Declare(&en, &scm.Declaration{
 		Name: "reserve_ids",
 		Fn: func(a ...scm.Scmer) scm.Scmer {
@@ -4134,17 +4032,29 @@ func Init(en scm.Env) {
 			if !a[1].IsInt() || a[1].Int() < 0 {
 				panic("reserve_ids: count must be a nonnegative integer")
 			}
+			var tx *TxContext
+			if len(a) > 2 {
+				tx = scmerToTxContext(a[2])
+			}
+			if finishInput := t.beginCallerInput(tx); finishInput != nil {
+				defer finishInput()
+			}
+			releaseAdmission := t.admitNativeWrite(tx, tableRowWriteAdmission)
+			defer releaseAdmission()
+			finishReservation := tx.admitAllocatorReservation()
+			defer finishReservation()
 			count := uint64(a[1].Int())
 			if count == 0 {
 				return scm.NewSlice(nil)
 			}
-			base := t.reserveAutoIncrement(0, count)
-			return scm.NewSlice([]scm.Scmer{scm.NewInt(int64(base + 1)), scm.NewInt(int64(base + count))})
+			reservation := t.reserveAutoIncrement(tableIDExplicit{}, count, tx)
+			return scm.NewSlice([]scm.Scmer{scm.NewInt(reservation.First), scm.NewInt(reservation.Last)})
 		},
-		Type: &scm.TypeDescriptor{Kind: "func", Description: "reserves a disjoint ID block from the existing table counter; returns inclusive (first last), or an empty list for zero. Unused reservations have no independent WAL durability; restart retains checkpointed counters and IDs reconstructed from persisted inserted values.", HasSideEffects: true,
+		Type: &scm.TypeDescriptor{Kind: "func", Description: "reserves a disjoint ID block from the existing table counter; returns inclusive (first last), or an empty list for zero. SAFE/LOGGED reservations have independent table-UUID WAL durability and survive rollback, savepoints and restart, including unused blocks. MEMORY/SLOPPY retain their existing engine durability guarantees.", HasSideEffects: true,
 			Params: []*scm.TypeDescriptor{
 				{Kind: "table", Label: "table"},
 				{Kind: "int", Label: "count", Description: "nonnegative number of IDs to reserve"},
+				{Kind: "any", Label: "tx", Optional: true, Description: "explicit native transaction owner"},
 			},
 			Return: &scm.TypeDescriptor{Kind: "list"},
 		},
@@ -4359,6 +4269,18 @@ func Init(en scm.Env) {
 			if len(a) != 0 && a[0].IsNil() {
 				return scm.NewNil()
 			}
+			if len(a) == 3 && a[0].IsString() && a[1].IsBool() {
+				tx := scmerToTxContext(a[2])
+				db := GetDatabase(a[0].String())
+				if db == nil {
+					return scm.NewNil()
+				}
+				db.GetRead(tx)
+				if !a[1].Bool() {
+					return db.ShowTables(tx)
+				}
+				return db.showTableMetadata(tx)
+			}
 			// table-based overloads: (show table) / (show recset) → columns,
 			// (show table "statistics") / (show recset "statistics") → index stats, etc.
 			if len(a) >= 1 && (a[0].IsCustom(TagTable) || a[0].IsCustom(TagRecSet)) {
@@ -4368,43 +4290,94 @@ func Init(en scm.Env) {
 				} else {
 					t = TableFromScmer(a[0])
 				}
-				if (len(a) == 3 || len(a) == 4) && a[1].IsString() && a[1].String() == "column" {
-					return t.ShowColumn(a[2].String(), len(a) == 4 && a[3].Bool())
+				if len(a) == 3 && a[1].IsString() && a[1].String() == "identity" {
+					return t.NativeIdentity(scmerToTxContext(a[2]), schemaReadDefinitions, nil)
+				}
+				if (len(a) == 2 || len(a) == 3) && a[1].IsString() && a[1].String() == "name" {
+					var tx *TxContext
+					if len(a) == 3 {
+						tx = scmerToTxContext(a[2])
+						t.requireCatalogDataVisibility(tx)
+					}
+					return scm.NewString(t.visibleNameAt(tx, t.schema.catalogView()))
+				}
+				if (len(a) == 2 || len(a) == 3) && a[1].IsString() && a[1].String() == "statement_triggers" {
+					var tx *TxContext
+					if len(a) == 3 {
+						tx = scmerToTxContext(a[2])
+					}
+					t.NativeIdentity(tx, schemaReadDefinitions, nil)
+					return t.statementTriggerDeclarations(tx)
+				}
+				if len(a) == 3 && a[1].IsString() && (a[1].String() == "constraints" || a[1].String() == "declarations" || a[1].String() == "logical_indexes") {
+					tx := scmerToTxContext(a[2])
+					if a[1].String() == "logical_indexes" {
+						return t.descriptiveMetadataForTx(tx).metadata.indexRows
+					}
+					if a[1].String() == "constraints" {
+						return t.descriptiveMetadataForTx(tx).metadata.constraints
+					}
+					return t.Declarations(tx)
+				}
+				if (len(a) == 2 || len(a) == 3) && a[1].IsString() && a[1].String() == "columns" {
+					var tx *TxContext
+					if len(a) == 3 {
+						tx = scmerToTxContext(a[2])
+					}
+					return t.ShowColumns(tx)
+				}
+				if (len(a) == 3 || len(a) == 4 || len(a) == 5) && a[1].IsString() && a[1].String() == "computation" {
+					var tx *TxContext
+					if len(a) == 5 {
+						tx = scmerToTxContext(a[4])
+					}
+					return t.ShowComputation(a[2].String(), len(a) >= 4 && a[3].Bool(), tx)
+				}
+				if (len(a) == 3 || len(a) == 4 || len(a) == 5) && a[1].IsString() && a[1].String() == "column" {
+					var tx *TxContext
+					if len(a) == 5 {
+						tx = scmerToTxContext(a[4])
+					}
+					return t.ShowColumn(a[2].String(), len(a) >= 4 && a[3].Bool(), tx)
+				}
+				if len(a) == 3 && a[1].IsString() && (a[1].String() == "statistics" || a[1].String() == "indexes") {
+					return showBuildIndexRows(t.schema, t, a[1].String() == "indexes", scmerToTxContext(a[2]))
 				}
 				if len(a) >= 2 && a[1].IsString() && a[1].String() == "identity" {
 					var tx *TxContext
 					if len(a) > 2 {
 						tx = scmerToTxContext(a[2])
 					}
-					return t.NativeIdentity(tx)
+					return t.NativeIdentity(tx, schemaReadDefinitions, nil)
 				}
 				if len(a) == 1 {
-					return t.ShowColumns()
+					return t.ShowColumns(nil)
 				}
 				if len(a) == 2 {
 					if a[1].IsString() && scm.String(a[1]) == "memory" {
 						return showBuildMemory(t.residentMemory())
 					}
-					if a[1].IsString() && a[1].String() == "name" {
-						if name := t.publishedName.Load(); name != nil {
-							return scm.NewString(*name)
-						}
-						return scm.NewNil()
+
+					if a[1].IsString() && a[1].String() == "logical_indexes" {
+						return t.descriptiveMetadataForTx(nil).metadata.indexRows
+					}
+					if a[1].IsString() && a[1].String() == "declarations" {
+						return t.Declarations(nil)
 					}
 					if a[1].IsString() && scm.String(a[1]) == "constraints" {
 						return t.Constraints()
 					}
 					if a[1].IsString() && scm.String(a[1]) == "statistics" {
-						return showBuildIndexRows(t.schema, t, false)
+						return showBuildIndexRows(t.schema, t, false, nil)
 					}
 					if a[1].IsString() && scm.String(a[1]) == "indexes" {
-						return showBuildIndexRows(t.schema, t, true)
+						return showBuildIndexRows(t.schema, t, true, nil)
 					}
 					if a[1].IsBool() && a[1].Bool() {
 						return showBuildMeta(t.schema, t)
 					}
 				}
-				return t.ShowColumns()
+				return t.ShowColumns(nil)
 			}
 			if len(a) == 0 {
 				// list databases
@@ -4430,25 +4403,7 @@ func Init(en scm.Env) {
 				db.GetRead(nil)
 				// (show schema true) → full table listing
 				if a[1].IsBool() && a[1].Bool() {
-					db.ensureLoaded()
-					tables := db.tables.GetAll()
-					rows := make([]scm.Scmer, 0, len(tables))
-					for _, t := range tables {
-						if t.isHiddenFromShowTables() {
-							continue
-						}
-						engine := showEngineStr(t)
-						stats := t.statistics()
-						memory := showBuildMemory(t.residentMemory()).Slice()
-						rows = append(rows, scm.NewSlice(append(memory, []scm.Scmer{
-							scm.NewString("name"), scm.NewString(t.Name),
-							scm.NewString("engine"), scm.NewString(engine),
-							scm.NewString("row_count"), scm.NewInt(stats.rowCount),
-							scm.NewString("collation"), scm.NewString(t.Collation),
-							scm.NewString("comment"), scm.NewString(t.Comment),
-						}...)))
-					}
-					return scm.NewSlice(rows)
+					return db.showTableMetadata(nil)
 				}
 				// (show schema tbl) → column defs
 				tableArg := a[1]
@@ -4463,7 +4418,7 @@ func Init(en scm.Env) {
 					}
 					panic("table " + scm.String(a[0]) + "." + scm.String(tableArg) + " does not exist")
 				}
-				return t.ShowColumns()
+				return t.ShowColumns(nil)
 			} else if len(a) == 3 {
 				db := GetDatabase(scm.String(a[0]))
 				if db == nil {
@@ -4477,15 +4432,24 @@ func Init(en scm.Env) {
 				if a[2].IsString() && scm.String(a[2]) == "memory" {
 					return showBuildMemory(t.residentMemory())
 				}
+				if a[2].IsString() && a[2].String() == "logical_indexes" {
+					return t.descriptiveMetadataForTx(nil).metadata.indexRows
+				}
+				if a[2].IsString() && a[2].String() == "declarations" {
+					return t.Declarations(nil)
+				}
 				if a[2].IsString() && scm.String(a[2]) == "constraints" {
 					return t.Constraints()
 				}
+				if a[2].IsString() && a[2].String() == "statement_triggers" {
+					return t.statementTriggerDeclarations(nil)
+				}
 				// (show schema tbl "statistics"|"indexes") → index metadata
 				if a[2].IsString() && scm.String(a[2]) == "statistics" {
-					return showBuildIndexRows(db, t, false)
+					return showBuildIndexRows(db, t, false, nil)
 				}
 				if a[2].IsString() && scm.String(a[2]) == "indexes" {
-					return showBuildIndexRows(db, t, true)
+					return showBuildIndexRows(db, t, true, nil)
 				}
 				// (show schema tbl true) → full table info {columns, meta, shards}
 				if a[2].IsBool() && a[2].Bool() {
@@ -4496,13 +4460,14 @@ func Init(en scm.Env) {
 					}
 					// build trigger info
 					t.mu.Lock()
-					triggers := append([]TriggerDescription(nil), t.Triggers...)
+					headers := t.descriptiveTriggerHeadersLocked(nil)
 					t.mu.Unlock()
-					triggerRows := make([]scm.Scmer, 0, len(triggers))
-					for _, tr := range triggers {
+					triggerRows := make([]scm.Scmer, 0, len(headers))
+					for _, tr := range headers {
 						triggerRows = append(triggerRows, scm.NewSlice([]scm.Scmer{
 							scm.NewString("name"), scm.NewString(tr.Name),
-							scm.NewString("timing"), scm.NewString(string(tr.Timing)),
+							scm.NewString("timing"), scm.NewString(tr.Timing.sourceName()),
+							scm.NewString("events"), statementTriggerEventNames(tr.StatementEvents),
 							scm.NewString("hidden"), scm.NewBool(tr.Hidden),
 							scm.NewString("system"), scm.NewBool(tr.IsSystem),
 							scm.NewString("priority"), scm.NewInt(int64(tr.Priority)),
@@ -4510,7 +4475,7 @@ func Init(en scm.Env) {
 					}
 					memory := showBuildMemory(t.residentMemory()).Slice()
 					return scm.NewSlice(append(memory, []scm.Scmer{
-						scm.NewString("columns"), t.ShowColumns(),
+						scm.NewString("columns"), t.ShowColumns(nil),
 						scm.NewString("meta"), showBuildMeta(db, t),
 						scm.NewString("shards"), scm.NewSlice(shardRows),
 						scm.NewString("triggers"), scm.NewSlice(triggerRows),
@@ -4617,12 +4582,13 @@ func Init(en scm.Env) {
 			}
 			panic("invalid call of show")
 		},
-		Type: &scm.TypeDescriptor{Kind: "func", Description: "show databases/tables/columns/shards\n\n(show schema tbl \"memory\") / (show table_handle \"memory\") explicitly traverses resident owners: data_size_bytes + index_size_bytes = size_bytes; data includes metadata, temporary columns, dictionaries and blob caches. Cold data is never loaded.\n(show schema tbl \"constraints\") / (show table_handle \"constraints\") borrows immutable unique/foreign-key declarations in O(1), without storage traversal.\n(show) lists database names\n(show schema) lists table names\n(show table_handle) lists the memoized column defs\n(show table_handle \"name\") returns the immutable published name\n(show table_handle true) returns table metadata\n(show table_handle \"column\" name [ignore_case]) borrows one immutable column description or returns nil\n(show table_handle \"statistics\") returns index statistics\n(show schema true) lists tables with full info: [{name,engine,row_count,size_bytes,collation,comment},...]\n(show schema tbl) lists column defs\n(show schema tbl true) returns full diagnostic assoc {columns,meta,shards,triggers} plus all memory fields\n(show schema tbl N) returns shard N overview assoc {shard,state,main_count,delta,deletions,size_bytes}\n(show schema tbl N true) returns shard N full assoc adding columns and indexes\n(show schema tbl \"statistics\") returns INFORMATION_SCHEMA index statistics\n(show schema tbl \"indexes\") returns MySQL SHOW INDEX rows",
+		Type: &scm.TypeDescriptor{Kind: "func", Description: "show databases/tables/columns/shards\n\n(show schema tbl \"memory\") / (show table_handle \"memory\") explicitly traverses resident owners: data_size_bytes + index_size_bytes = size_bytes; data includes metadata, temporary columns, dictionaries and blob caches. Cold data is never loaded.\n(show schema tbl \"declarations\") / (show table_handle \"declarations\") borrows one immutable descriptive columns/constraints publication without statistics.\n(show schema tbl \"constraints\") / (show table_handle \"constraints\") borrows immutable unique/foreign-key declarations in O(1), without storage traversal.\n(show) lists database names\n(show schema) lists table names\n(show table_handle) lists the memoized column defs\n(show table_handle \"name\") returns the immutable published name\n(show table_handle true) returns table metadata\n(show table_handle \"column\" name [ignore_case]) borrows one immutable column description or returns nil\n(show table_handle \"statistics\") returns index statistics\n(show schema true) lists tables with full info: [{name,engine,row_count,size_bytes,collation,comment},...]\n(show schema tbl) lists column defs\n(show schema tbl true) returns full diagnostic assoc {columns,meta,shards,triggers} plus all memory fields\n(show schema tbl N) returns shard N overview assoc {shard,state,main_count,delta,deletions,size_bytes}\n(show schema tbl N true) returns shard N full assoc adding columns and indexes\n(show schema tbl \"statistics\") returns INFORMATION_SCHEMA index statistics\n(show schema tbl \"indexes\") returns MySQL SHOW INDEX rows",
 			Params: []*scm.TypeDescriptor{
 				{Kind: "string|table|recset", Label: "schema_or_table", Description: "(optional) database name or resolved table/recset handle", Optional: true},
-				{Kind: "string|bool", Label: "table_or_property", Description: "(optional) table name, true for full info, or \"name\"/\"memory\"/\"constraints\"/\"statistics\"/\"column\" for a handle", Optional: true},
-				{Kind: "int|bool|string", Label: "property", Description: "(optional) shard index, column name, or table metadata selector", Optional: true},
+				{Kind: "string|bool", Label: "table_or_property", Description: "(optional) table name, true for full info, or \"name\"/\"memory\"/\"constraints\"/\"statistics\"/\"columns\"/\"column\" for a handle", Optional: true},
+				{Kind: "any", Label: "property_or_tx", Description: "(optional) shard index, column name, metadata selector, or transaction for a columns selector", Optional: true},
 				{Kind: "bool", Label: "full_or_ignore_case", Description: "(optional) full shard details, or case-insensitive column-name lookup for a column selector", Optional: true},
+				{Kind: "any", Label: "tx", Description: "(optional) transaction for a column selector", Optional: true},
 			},
 			Return: &scm.TypeDescriptor{Kind: "any", Transfer: false},
 		},
@@ -4636,14 +4602,23 @@ func Init(en scm.Env) {
 			if db == nil {
 				panic("database " + scm.String(a[0]) + " does not exist")
 			}
+			tx := sourceSCMTransaction(a, 2)
+			db.GetRead(tx)
+			db.ensureLoaded()
 			rows := make([]scm.Scmer, 0)
 			tables := db.tables.GetAll()
 			for _, t := range tables {
+				if !t.visibleIn(tx, db.catalogView().version) {
+					continue
+				}
 				// If table name specified, filter
 				if len(a) >= 2 && scm.String(a[1]) != t.Name {
 					continue
 				}
-				for _, tr := range t.Triggers {
+				t.mu.Lock()
+				headers := t.descriptiveTriggerHeadersLocked(tx)
+				t.mu.Unlock()
+				for _, tr := range headers {
 					// Skip system/internal triggers — only show user-visible ones
 					if tr.IsSystem || tr.Hidden {
 						continue
@@ -4665,18 +4640,24 @@ func Init(en scm.Env) {
 						timing, event = "BEFORE", "DELETE"
 					case AfterDelete:
 						timing, event = "AFTER", "DELETE"
+					case AfterStatement:
+						timing, event = "AFTER STATEMENT", strings.ToUpper(strings.Join(tr.StatementEvents, ","))
+					case ReplaceStatement:
+						timing, event = "REPLACE STATEMENT", strings.ToUpper(strings.Join(tr.StatementEvents, ","))
 					}
 					funcStr := ""
 					if !tr.Func.IsNil() {
 						funcStr = scm.String(tr.Func)
 					}
 					statement := ""
-					if tr.Language == "sql" {
+					if tr.Language == "sql" || tr.Timing.isStatement() {
 						statement = tr.Source
 					}
 					rows = append(rows, scm.NewSlice([]scm.Scmer{
 						scm.NewString("Trigger"), scm.NewString(tr.Name),
 						scm.NewString("Event"), scm.NewString(event),
+						scm.NewString("StatementEvents"), statementTriggerEventNames(tr.StatementEvents),
+						scm.NewString("Disabled"), scm.NewBool(tr.Disabled),
 						scm.NewString("Table"), scm.NewString(t.Name),
 						scm.NewString("Statement"), scm.NewString(statement),
 						scm.NewString("Timing"), scm.NewString(timing),
@@ -4696,6 +4677,7 @@ func Init(en scm.Env) {
 			Params: []*scm.TypeDescriptor{
 				{Kind: "string", Label: "schema", Description: "database name"},
 				{Kind: "string", Label: "table", Description: "(optional) table name, if omitted shows all triggers in schema", Optional: true},
+				{Kind: "any", Label: "transaction", Description: "native declaration visibility", Optional: true},
 			},
 			Return: &scm.TypeDescriptor{Kind: "any"},
 		},
@@ -4706,12 +4688,26 @@ func Init(en scm.Env) {
 
 		Fn: func(a ...scm.Scmer) scm.Scmer {
 			if len(a) > 0 && a[0].IsCustom(TagTable) {
+				if len(a) > 5 {
+					panic("table rebuild accepts table, all, repartition, transaction and completion requirement")
+				}
 				all := len(a) > 1 && scm.ToBool(a[1])
 				repartition := true
 				if len(a) > 2 {
 					repartition = scm.ToBool(a[2])
 				}
-				return scm.NewString(RebuildTable(TableFromScmer(a[0]), all, repartition))
+				var tx *TxContext
+				if len(a) > 3 {
+					tx = scmerToTxContext(a[3])
+				}
+				result := RebuildTable(TableFromScmer(a[0]), all, repartition, tx)
+				if result.err != nil {
+					panic(result.err)
+				}
+				if len(a) > 4 && scm.ToBool(a[4]) && !result.complete {
+					panic("native table rebuild did not complete")
+				}
+				return scm.NewString(result.duration)
 			}
 			if len(a) > 2 {
 				panic("global rebuild accepts at most all and repartition")
@@ -4732,6 +4728,8 @@ func Init(en scm.Env) {
 				{Kind: "bool|table", Label: "table_or_all", Description: "table handle for a table-local rebuild; otherwise whether to rebuild unchanged shards globally (default: false)", Optional: true},
 				{Kind: "bool", Label: "all_or_repartition", Description: "with a table: whether to rebuild unchanged shards; globally: whether to repartition (default: true)", Optional: true},
 				{Kind: "bool", Label: "repartition", Description: "with a table handle, whether to repartition that table (default: true)", Optional: true},
+				{Kind: "any", Label: "transaction", Description: "with a table handle, the actual invoking native transaction", Optional: true},
+				{Kind: "bool", Label: "require_complete", Description: "with a table handle, reject a busy, cold or delegated rebuild that did not complete", Optional: true},
 			},
 			Return: &scm.TypeDescriptor{Kind: "string"},
 		},
@@ -4857,13 +4855,14 @@ func Init(en scm.Env) {
 	})
 
 	initProcedureBuiltins(&en)
+	initCheckBuiltins(&en)
 
 	// Trigger management
 	scm.Declare(&en, &scm.Declaration{
 		Name: "registertriggerlanguage",
 
 		Fn: func(a ...scm.Scmer) scm.Scmer {
-			registerTriggerLanguage(scm.String(a[0]), a[1], len(a) > 2 && scm.ToBool(a[2]))
+			registerTriggerLanguage(scm.String(a[0]), a[1], len(a) > 2 && scm.ToBool(a[2]), len(a) > 3 && scm.ToBool(a[3]), len(a) > 4 && scm.ToBool(a[4]))
 			return scm.NewBool(true)
 		},
 		Type: &scm.TypeDescriptor{Kind: "func", Description: "registers or replaces a process-local compiler for persistent trigger source; compiler is called as (source context)", HasSideEffects: true,
@@ -4871,6 +4870,8 @@ func Init(en scm.Env) {
 				{Kind: "string", Label: "language", Description: "persistent trigger language identifier"},
 				{Kind: "func", Label: "compiler", Description: "compile lambda accepting source and an assoc context"},
 				{Kind: "bool", Label: "replication_safe", Optional: true, Description: "accept untrusted source and honor schema_only context"},
+				{Kind: "bool", Label: "row_predicate", Optional: true, Description: "trusted compiler promises a row-local four-argument scalar predicate returning BOOL or NULL"},
+				{Kind: "bool", Label: "statement_body", Optional: true, Description: "trusted compiler accepts event-specific after_statement timing and returns a four-argument native transition-relation body"},
 			},
 			Return: &scm.TypeDescriptor{Kind: "bool"},
 		},
@@ -5004,39 +5005,40 @@ func Init(en scm.Env) {
 				Priority: 0,
 			}
 			var currentTx *TxContext
-			if len(a) > 7 {
-				currentTx = scmerToTxContext(a[7])
+			if len(a) > 8 {
+				currentTx = scmerToTxContext(a[8])
 			}
-			if len(a) > 8 && !a[8].IsNil() {
-				target := TableFromScmer(a[8])
-				if visible || !target.RuntimeOnly || !target.isEphemeralQueryTable() {
-					panic("runtime trigger targets require an internal runtime-only cache")
+			if len(a) > 7 && !a[7].IsNil() {
+				target := TableFromScmer(a[7])
+				if visible || !target.isEphemeralQueryTable() {
+					panic("runtime trigger targets require an internal canonical cache")
 				}
-				trigger.cacheTarget = target
-				trigger.Acquire, trigger.Release = target.acquireCacheUseForTrigger, target.releaseCacheUse
-				// Runtime maintenance is still trigger-definition publication. Its
-				// lifetime follows the cache, like register_keytable_triggers; it
-				// must not enter the using transaction's declaration undo journal.
+				defer trigger.bindCacheTarget(target)()
 				finalizeTriggerCompilation(&trigger)
+				// Maintained canonical cache declarations outlive the using
+				// transaction and are retired only by the cache owner.
 				t.ddlMu.Lock()
 				defer t.ddlMu.Unlock()
 				db.schemalock.Lock()
 				defer db.schemalock.Unlock()
-				t.RemoveTrigger(name)
-				t.mu.Lock()
-				t.addTriggerLocked(trigger)
-				t.mu.Unlock()
+				t.replaceTrigger(trigger)
 				db.schemaDirty.Store(true)
 				return scm.NewBool(true)
 			}
-			return schemaMutation(currentTx, []*table{t}, func(currentTx *TxContext) scm.Scmer {
+			finalizeTriggerCompilation(&trigger)
+			return schemaMutation(currentTx, []*table{t}, schemaMutationTriggerDefinitions, func(currentTx *TxContext) scm.Scmer {
+				defer db.GetWrite(currentTx).Release()
 				t.ddlMu.Lock()
 				defer t.ddlMu.Unlock()
-				defer db.GetWrite(currentTx).Release()
 				db.schemalock.Lock()
-				// Idempotent: replace any existing trigger with the same name
-				t.RemoveTrigger(name)
-				t.AddTrigger(trigger)
+				locked := true
+				defer func() {
+					if locked {
+						db.schemalock.Unlock()
+					}
+				}()
+				t.replaceTrigger(trigger, currentTx)
+				locked = false
 				db.saveLockedAndUnlock(currentTx, t.schemaSaveMode(), t)
 				return scm.NewBool(true)
 			})
@@ -5050,8 +5052,8 @@ func Init(en scm.Env) {
 				{Kind: "string", Label: "language", Description: "registered source language, or empty when body is the durable definition"},
 				{Kind: "any", Label: "body", Description: "trigger body (parsed Scheme expression)"},
 				{Kind: "bool", Label: "visible", Description: "true = user trigger (shown in SHOW TRIGGERS), false = internal trigger (hidden)"},
+				{Kind: "table", Label: "cache_target", Optional: true, Description: "actual native cache target for compiled hidden AFTER maintenance; nil for ordinary triggers"},
 				{Kind: "any", Label: "transaction", Optional: true},
-				{Kind: "table", Label: "cache_target", Description: "optional runtime cache lifetime and eviction dependency", Optional: true},
 			},
 			Return: &scm.TypeDescriptor{Kind: "bool"},
 		},
@@ -5109,6 +5111,8 @@ func Init(en scm.Env) {
 	})
 	initTransaction(en)
 	initFKBuiltins(en)
+	initTriggerDeclarations(&en)
+	initDatabaseSequences(&en)
 }
 
 func PrintMemUsage() string {
@@ -5170,6 +5174,9 @@ func (db *database) PrintMemUsage() string {
 			units.BytesSize(float64(snapshot.total()))))
 		total.add(snapshot)
 	}
+	databaseMetadata := db.metadataMemoryBytes.Load() + uint64(db.schemaDescriptionDirectoryMemory())
+	total.metadata += uint(databaseMetadata)
+	b.WriteString(fmt.Sprintf("Database metadata bytes = %d\n", databaseMetadata))
 	b.WriteString(fmt.Sprintf("\ntotal owner payload estimate = %s\n", units.BytesSize(float64(total.total()))))
 	return b.String()
 }
@@ -5231,7 +5238,15 @@ func (t *table) memoryOwnerSnapshotLocked() memoryOwnerSnapshot {
 		// diagnostic resident total, never in the table's exclusive ledger size.
 		snapshot.metadata += uint(preparations.residentBytes.Load())
 	}
-	for _, shard := range t.ActiveShards() {
+	// Diagnostics may finish projecting an older catalog snapshot after DROP.
+	// They inspect the current immutable header, not acquire a new data input.
+	var shards []*storageShard
+	if topology := t.topology.Load(); topology != nil {
+		shards = topology.shards
+	} else {
+		shards = t.ActiveShards()
+	}
+	for _, shard := range shards {
 		if shard == nil {
 			continue
 		}
@@ -5252,37 +5267,96 @@ func (t *table) residentMemory() memoryOwnerSnapshot {
 	return t.memoryOwnerSnapshotLocked()
 }
 
-// fkExistenceCheck finds an actual non-NULL reference in tbl[filterCols].
-// Nullable child-key admission is handled by __fk_check_ref, not existence.
-func fkExistenceCheck(currentTx *TxContext, tbl *table, filterCols []string, vals []scm.Scmer) bool {
-	for _, v := range vals {
-		if v.IsNil() {
-			return false // NULL components do not identify a referencing row
+// foreignKeyLookup consumes the native UNIQUE column semantics. Its bounded
+// comparison snapshots and access schema are prepared once before historical
+// validation; every row probe normalizes values through that same native owner.
+// No SQL datatype or collation policy is interpreted here.
+type foreignKeyLookup struct {
+	table        *table
+	columns      []string
+	declarations []*column
+	access       scm.Scmer
+}
+
+func newForeignKeyLookup(t *table, columns []string) *foreignKeyLookup {
+	lookup := &foreignKeyLookup{table: t, columns: append([]string(nil), columns...),
+		access: scm.NewSlice(newExactScanAccessSchema(columns)), declarations: make([]*column, len(columns))}
+	for i, name := range columns {
+		declaration := t.uniqueColumnDeclaration(name)
+		if declaration == nil {
+			panic("foreign key references an unknown native column: " + name)
 		}
+		// UNIQUE normalization/equality consumes only these comparison fields.
+		// Snapshot them for every legacy or ordinary endpoint: no runtime
+		// Computor/ORC classification, whole mutable descriptor borrow, or
+		// unrelated properties/InitialValues copy belongs in a row lookup.
+		lookup.declarations[i] = &column{Typ: declaration.Typ, Collation: declaration.Collation,
+			sanitizer: declaration.sanitizer}
 	}
-	condition := scm.NewFunc(func(a ...scm.Scmer) scm.Scmer {
-		for i := range filterCols {
-			if a[i].IsNil() || !scm.Equal(a[i], vals[i]) {
+	return lookup
+}
+
+func (lookup *foreignKeyLookup) predicate(values []scm.Scmer) ([]scm.Scmer, scm.Scmer) {
+	if len(values) != len(lookup.columns) {
+		panic("foreign key value count does not match its native key")
+	}
+	key := make([]scm.Scmer, len(values))
+	for i, value := range values {
+		if value.IsNil() {
+			return nil, scm.NewNil()
+		}
+		key[i] = uniqueColumnValue(lookup.declarations[i], value)
+	}
+	condition := scm.NewFunc(func(row ...scm.Scmer) scm.Scmer {
+		for i, declaration := range lookup.declarations {
+			if row[i].IsNil() || !uniqueColumnValuesEqual(declaration, row[i], key[i]) {
 				return scm.NewBool(false)
 			}
 		}
 		return scm.NewBool(true)
 	})
-	// Foreign-key probes are exact equality lookups. Expose those bounds to
-	// the shared scan engine and stop after the first visible matching row.
-	return tbl.scanExists(currentTx, scm.NewSlice(newExactScanAccessSchema(filterCols)), vals, filterCols, condition)
+	return key, condition
+}
+
+func (lookup *foreignKeyLookup) exists(tx *TxContext, values []scm.Scmer) bool {
+	key, condition := lookup.predicate(values)
+	return key != nil && lookup.table.scanExists(tx, lookup.access, key, lookup.columns, condition)
+}
+
+// Nullable child-key admission is handled by the declaration/trigger caller;
+// NULL components never identify an actual referencing row.
+func fkExistenceCheck(tx *TxContext, tbl *table, columns []string, values []scm.Scmer) bool {
+	return newForeignKeyLookup(tbl, columns).exists(tx, values)
+}
+
+// A real child scan with statement declarations joins the existing native
+// producer owner. Its event/input belongs to this child scan, while nested
+// admission retains the original transaction and outer statement Undo. Parent
+// FK callbacks reach this helper only after releasing row/UNIQUE write locks.
+func fkCascadeScan(currentTx *TxContext, childTbl *table, event nativeMutationEvent, cols []string, condition scm.Scmer, mapCols []string, mapReduceFn scm.Scmer) {
+	produce := func(tx *TxContext) scm.Scmer {
+		return childTbl.scan(tx, newScanAccessSchema(scanAccessConsumerScan, nil, -1), nil, cols, condition, mapCols, mapReduceFn, scm.NewNil(), scm.NewNil(), false)
+	}
+	if childTbl.statementTriggerEvents.Load() == 0 && currentTx.privateMutationSource(childTbl) == nil && !currentTx.catalogCreationRowSource(childTbl) {
+		produce(currentTx)
+		return
+	}
+	descriptor := nativeMutationDescriptor{event: event}
+	if event == nativeMutationUpdate {
+		descriptor.columns = cols
+	}
+	withNativeTableMutation([]*table{childTbl}, descriptor, currentTx, txSessionScmer(currentTx), scm.NewFunc(func(a ...scm.Scmer) scm.Scmer {
+		return produce(scmerToTxContext(a[0]))
+	}))
 }
 
 // fkCascadeDelete deletes rows in childTbl where cols match vals.
 func fkCascadeDelete(currentTx *TxContext, childTbl *table, cols []string, vals []scm.Scmer) {
-	condition := scm.NewFunc(func(a ...scm.Scmer) scm.Scmer {
-		for i := range cols {
-			if a[i].IsNil() || !scm.Equal(a[i], vals[i]) {
-				return scm.NewBool(false)
-			}
-		}
-		return scm.NewBool(true)
-	})
+	lookup := newForeignKeyLookup(childTbl, cols)
+	key, condition := lookup.predicate(vals)
+	if key == nil {
+		return
+	}
 	mapCols := make([]string, len(cols)+1)
 	copy(mapCols, cols)
 	mapCols[len(cols)] = "$update"
@@ -5290,19 +5364,16 @@ func fkCascadeDelete(currentTx *TxContext, childTbl *table, cols []string, vals 
 		scm.Apply(a[len(cols)+1]) // $update() with no args = delete
 		return a[0]
 	})
-	childTbl.scan(currentTx, newScanAccessSchema(scanAccessConsumerScan, nil, -1), nil, cols, condition, mapCols, mapReduceFn, scm.NewNil(), scm.NewNil(), false)
+	fkCascadeScan(currentTx, childTbl, nativeMutationDelete, cols, condition, mapCols, mapReduceFn)
 }
 
 // fkCascadeSetNull sets FK cols to NULL in childTbl where cols match vals.
 func fkCascadeSetNull(currentTx *TxContext, childTbl *table, cols []string, vals []scm.Scmer) {
-	condition := scm.NewFunc(func(a ...scm.Scmer) scm.Scmer {
-		for i := range cols {
-			if a[i].IsNil() || !scm.Equal(a[i], vals[i]) {
-				return scm.NewBool(false)
-			}
-		}
-		return scm.NewBool(true)
-	})
+	lookup := newForeignKeyLookup(childTbl, cols)
+	key, condition := lookup.predicate(vals)
+	if key == nil {
+		return
+	}
 	payload := make([]scm.Scmer, len(cols)*2)
 	for i, col := range cols {
 		payload[i*2] = scm.NewString(col)
@@ -5315,19 +5386,16 @@ func fkCascadeSetNull(currentTx *TxContext, childTbl *table, cols []string, vals
 		scm.Apply(a[len(cols)+1], scm.NewSlice(payload))
 		return a[0]
 	})
-	childTbl.scan(currentTx, newScanAccessSchema(scanAccessConsumerScan, nil, -1), nil, cols, condition, mapCols, mapReduceFn, scm.NewNil(), scm.NewNil(), false)
+	fkCascadeScan(currentTx, childTbl, nativeMutationUpdate, cols, condition, mapCols, mapReduceFn)
 }
 
 // fkCascadeUpdate updates FK cols in childTbl from oldVals to newVals.
 func fkCascadeUpdate(currentTx *TxContext, childTbl *table, cols []string, oldVals, newVals []scm.Scmer) {
-	condition := scm.NewFunc(func(a ...scm.Scmer) scm.Scmer {
-		for i := range cols {
-			if a[i].IsNil() || !scm.Equal(a[i], oldVals[i]) {
-				return scm.NewBool(false)
-			}
-		}
-		return scm.NewBool(true)
-	})
+	lookup := newForeignKeyLookup(childTbl, cols)
+	key, condition := lookup.predicate(oldVals)
+	if key == nil {
+		return
+	}
 	payload := make([]scm.Scmer, len(cols)*2)
 	for i, col := range cols {
 		payload[i*2] = scm.NewString(col)
@@ -5340,7 +5408,7 @@ func fkCascadeUpdate(currentTx *TxContext, childTbl *table, cols []string, oldVa
 		scm.Apply(a[len(cols)+1], scm.NewSlice(payload))
 		return a[0]
 	})
-	childTbl.scan(currentTx, newScanAccessSchema(scanAccessConsumerScan, nil, -1), nil, cols, condition, mapCols, mapReduceFn, scm.NewNil(), scm.NewNil(), false)
+	fkCascadeScan(currentTx, childTbl, nativeMutationUpdate, cols, condition, mapCols, mapReduceFn)
 }
 
 // foreignKeyChecksEnabled reads the executing session, never the session that
@@ -5361,6 +5429,9 @@ func initFKBuiltins(en scm.Env) {
 		Name: "__fk_check_ref",
 
 		Fn: func(a ...scm.Scmer) scm.Scmer {
+			if len(a) != 6 && len(a) != 7 {
+				panic("foreign reference check requires its declarations, transaction and optional self candidate")
+			}
 			currentTx := scmerToTxContext(a[5])
 			if !foreignKeyChecksEnabled(currentTx) {
 				return scm.NewNil()
@@ -5370,21 +5441,46 @@ func initFKBuiltins(en scm.Env) {
 			parentCols := scmerSliceToStrings(mustScmerSlice(a[2], "parent_cols"))
 			values := mustScmerSlice(a[3], "values")
 			fkId := scm.String(a[4])
-			// NULL FK values are always valid
-			for _, v := range values {
-				if v.IsNil() {
-					return scm.NewNil()
-				}
+			// Keep the ordinary nullable-reference fast path. Optional self
+			// recipes are validated even when their child tuple contains NULL.
+			hasNull := slices.ContainsFunc(values, func(v scm.Scmer) bool { return v.IsNil() })
+			if hasNull && len(a) == 6 {
+				return scm.NewNil()
 			}
 			db := GetDatabase(schema)
 			if db == nil {
 				panic("foreign key " + fkId + ": database " + schema + " does not exist")
 			}
-			tbl := db.GetTable(parentTable)
-			if tbl == nil {
+			db.GetRead(currentTx)
+			// Generated FK recipes retain native storage keys. Resolving one as
+			// a public SQL spelling would lose its endpoint after a rename.
+			tbl := db.tables.Get(parentTable)
+			if tbl == nil || !tbl.visibleIn(currentTx, db.catalogView().version) {
 				panic("foreign key " + fkId + ": parent table " + schema + "." + parentTable + " does not exist")
 			}
-			if !fkExistenceCheck(currentTx, tbl, parentCols, values) {
+			lookup := newForeignKeyLookup(tbl, parentCols)
+			var oldIdentity []scm.Scmer
+			if len(a) == 7 {
+				candidate := mustScmerSlice(a[6], "self foreign candidate")
+				if len(candidate) != 3 || !candidate[2].IsSlice() || (!candidate[1].IsNil() && !candidate[1].IsSlice()) {
+					panic("self foreign candidate requires child columns, optional OLD key and NEW key")
+				}
+				requireSelfForeign(currentTx, tbl, fkId, selfForeignColumns(candidate[0]), parentCols)
+				newIdentity := candidate[2].Slice()
+				if len(newIdentity) != len(parentCols) || (!candidate[1].IsNil() && len(candidate[1].Slice()) != len(parentCols)) || len(values) != len(parentCols) {
+					panic("self foreign candidate does not match its declared arity")
+				}
+				if hasNull {
+					return scm.NewNil()
+				}
+				if foreignTupleMatches(lookup.declarations, values, newIdentity) {
+					return scm.NewNil()
+				}
+				if !candidate[1].IsNil() {
+					oldIdentity = candidate[1].Slice()
+				}
+			}
+			if !lookup.existsExceptUnique(currentTx, values, parentCols, oldIdentity) {
 				panic(sqldb.NewSQLError1(1452, "23000", "foreign key constraint %s failed: value does not exist in %s", fkId, parentTable))
 			}
 			return scm.NewNil()
@@ -5392,11 +5488,12 @@ func initFKBuiltins(en scm.Env) {
 		Type: &scm.TypeDescriptor{Kind: "func", Description: "check that FK values exist in the parent table, panic if not",
 			Params: []*scm.TypeDescriptor{
 				{Kind: "string", Label: "schema", Description: "database name"},
-				{Kind: "string", Label: "parent_table", Description: "parent table name"},
+				{Kind: "string", Label: "parent_table", Description: "native parent table storage key"},
 				{Kind: "list", Label: "parent_cols", Description: "parent column names"},
 				{Kind: "list", Label: "values", Description: "FK values to check"},
 				{Kind: "string", Label: "fk_id", Description: "FK constraint name"},
 				{Kind: "any", Label: "tx", Description: "explicit transaction context"},
+				{Kind: "list", Label: "self_candidate", Optional: true, Description: "generated self-only tuple: child columns, optional OLD unique values, NEW unique values"},
 			},
 			Return:    &scm.TypeDescriptor{Kind: "nil"},
 			Forbidden: true,
@@ -5407,6 +5504,9 @@ func initFKBuiltins(en scm.Env) {
 		Name: "__fk_on_parent_delete",
 
 		Fn: func(a ...scm.Scmer) scm.Scmer {
+			if len(a) != 7 && len(a) != 8 {
+				panic("foreign parent delete requires its declarations, transaction and optional self key")
+			}
 			currentTx := scmerToTxContext(a[6])
 			if !foreignKeyChecksEnabled(currentTx) {
 				return scm.NewNil()
@@ -5421,11 +5521,26 @@ func initFKBuiltins(en scm.Env) {
 			if db == nil {
 				return scm.NewNil()
 			}
-			tbl := db.GetTable(childTable)
-			if tbl == nil {
+			db.GetRead(currentTx)
+			tbl := db.tables.Get(childTable)
+			if tbl == nil || !tbl.visibleIn(currentTx, db.catalogView().version) {
 				return scm.NewNil()
 			}
-			if !fkExistenceCheck(currentTx, tbl, childCols, parentVals) {
+			lookup := newForeignKeyLookup(tbl, childCols)
+			var identityColumns []string
+			var oldIdentity []scm.Scmer
+			if len(a) == 8 {
+				identityColumns = selfForeignColumns(a[7])
+				requireSelfForeign(currentTx, tbl, fkId, childCols, identityColumns)
+				if mode != "RESTRICT" {
+					panic("self foreign parent action requires RESTRICT")
+				}
+				if len(parentVals) != len(identityColumns) {
+					panic("self foreign parent delete does not match its declared arity")
+				}
+				oldIdentity = parentVals
+			}
+			if !lookup.existsExceptUnique(currentTx, parentVals, identityColumns, oldIdentity) {
 				return scm.NewNil() // no references
 			}
 			switch mode {
@@ -5441,12 +5556,13 @@ func initFKBuiltins(en scm.Env) {
 		Type: &scm.TypeDescriptor{Kind: "func", Description: "enforce FK constraint when parent row is deleted",
 			Params: []*scm.TypeDescriptor{
 				{Kind: "string", Label: "schema", Description: "database name"},
-				{Kind: "string", Label: "child_table", Description: "child table name"},
+				{Kind: "string", Label: "child_table", Description: "native child table storage key"},
 				{Kind: "list", Label: "child_cols", Description: "child FK column names"},
 				{Kind: "list", Label: "parent_vals", Description: "old parent PK values"},
 				{Kind: "string", Label: "fk_id", Description: "FK constraint name"},
 				{Kind: "string", Label: "mode", Description: "RESTRICT, CASCADE, or SETNULL"},
 				{Kind: "any", Label: "tx", Description: "explicit transaction context"},
+				{Kind: "list", Label: "self_key", Optional: true, Description: "generated self-only canonical referenced UNIQUE columns"},
 			},
 			Return:    &scm.TypeDescriptor{Kind: "nil"},
 			Forbidden: true,
@@ -5457,6 +5573,9 @@ func initFKBuiltins(en scm.Env) {
 		Name: "__fk_on_parent_update",
 
 		Fn: func(a ...scm.Scmer) scm.Scmer {
+			if len(a) != 8 && len(a) != 9 {
+				panic("foreign parent update requires its declarations, transaction and optional self key")
+			}
 			currentTx := scmerToTxContext(a[7])
 			if !foreignKeyChecksEnabled(currentTx) {
 				return scm.NewNil()
@@ -5470,16 +5589,40 @@ func initFKBuiltins(en scm.Env) {
 			mode := scm.String(a[6])
 			// A nullable parent key has no referencing children. In particular,
 			// coercing numeric equality must not turn NULL into a zero key.
-			for _, value := range oldVals {
-				if value.IsNil() {
-					return scm.NewNil()
-				}
+			oldHasNull := slices.ContainsFunc(oldVals, func(v scm.Scmer) bool { return v.IsNil() })
+			if oldHasNull && len(a) == 8 {
+				return scm.NewNil()
 			}
-			// check if PK actually changed
+			db := GetDatabase(schema)
+			if db == nil {
+				return scm.NewNil()
+			}
+			db.GetRead(currentTx)
+			tbl := db.tables.Get(childTable)
+			if tbl == nil || !tbl.visibleIn(currentTx, db.catalogView().version) {
+				return scm.NewNil()
+			}
+			identityColumns := childCols
+			var oldIdentity []scm.Scmer
+			if len(a) == 9 {
+				identityColumns = selfForeignColumns(a[8])
+				requireSelfForeign(currentTx, tbl, fkId, childCols, identityColumns)
+				if mode != "RESTRICT" {
+					panic("self foreign parent action requires RESTRICT")
+				}
+				if len(oldVals) != len(identityColumns) || len(newVals) != len(identityColumns) {
+					panic("self foreign parent update does not match its declared arity")
+				}
+				oldIdentity = oldVals
+			}
+			if oldHasNull {
+				return scm.NewNil()
+			}
+			// Check the referenced key through its declared native equality.
 			if len(oldVals) == len(newVals) {
 				changed := false
 				for i := range oldVals {
-					if oldVals[i].IsNil() != newVals[i].IsNil() || !scm.Equal(oldVals[i], newVals[i]) {
+					if oldVals[i].IsNil() != newVals[i].IsNil() || !uniqueColumnValuesEqual(tbl.uniqueColumnDeclaration(identityColumns[i]), oldVals[i], newVals[i]) {
 						changed = true
 						break
 					}
@@ -5488,17 +5631,10 @@ func initFKBuiltins(en scm.Env) {
 					return scm.NewNil()
 				}
 			}
-			db := GetDatabase(schema)
-			if db == nil {
-				return scm.NewNil()
-			}
-			tbl := db.GetTable(childTable)
-			if tbl == nil {
-				return scm.NewNil()
-			}
+
 			switch mode {
 			case "RESTRICT":
-				if fkExistenceCheck(currentTx, tbl, childCols, oldVals) {
+				if newForeignKeyLookup(tbl, childCols).existsExceptUnique(currentTx, oldVals, identityColumns, oldIdentity) {
 					panic(sqldb.NewSQLError1(1451, "23000", "foreign key constraint %s failed: cannot update because rows in %s reference it", fkId, childTable))
 				}
 			case "CASCADE":
@@ -5511,13 +5647,14 @@ func initFKBuiltins(en scm.Env) {
 		Type: &scm.TypeDescriptor{Kind: "func", Description: "enforce FK constraint when parent PK is updated",
 			Params: []*scm.TypeDescriptor{
 				{Kind: "string", Label: "schema", Description: "database name"},
-				{Kind: "string", Label: "child_table", Description: "child table name"},
+				{Kind: "string", Label: "child_table", Description: "native child table storage key"},
 				{Kind: "list", Label: "child_cols", Description: "child FK column names"},
 				{Kind: "list", Label: "old_vals", Description: "old parent PK values"},
 				{Kind: "list", Label: "new_vals", Description: "new parent PK values"},
 				{Kind: "string", Label: "fk_id", Description: "FK constraint name"},
 				{Kind: "string", Label: "mode", Description: "RESTRICT, CASCADE, or SETNULL"},
 				{Kind: "any", Label: "tx", Description: "explicit transaction context"},
+				{Kind: "list", Label: "self_key", Optional: true, Description: "generated self-only canonical referenced UNIQUE columns"},
 			},
 			Return:    &scm.TypeDescriptor{Kind: "nil"},
 			Forbidden: true,
@@ -5572,49 +5709,64 @@ func fkTxExpr() scm.Scmer {
 // installFKTriggers creates system triggers on child (t1) and parent (t2) tables
 // to enforce the foreign key constraint. All trigger functions are serializable Procs
 // that call declared builtins (__fk_check_ref, __fk_on_parent_delete, __fk_on_parent_update).
-func installFKTriggers(db *database, t1, t2 *table, fk foreignKey) {
+type foreignKeyTrigger struct {
+	table   *table
+	trigger TriggerDescription
+}
+
+func buildFKTriggers(db *database, t1, t2 *table, fk foreignKey) []foreignKeyTrigger {
+	if fk.Disabled {
+		return nil
+	}
+	programs := make([]foreignKeyTrigger, 0, 4)
+
 	triggerPrefix := "__fk_" + fk.Id + "_"
 	dbName := db.Name
+	childCheck := func(oldIdentity scm.Scmer) scm.Scmer {
+		arguments := []scm.Scmer{scm.NewSymbol("__fk_check_ref"), scm.NewString(dbName), scm.NewString(fk.Tbl2),
+			fkQuotedList(fk.Cols2), fkValListExpr("NEW", fk.Cols1), scm.NewString(fk.Id), fkTxExpr()}
+		if t1 == t2 {
+			arguments = append(arguments, scm.NewSlice([]scm.Scmer{scm.NewSymbol("list"), fkQuotedList(fk.Cols1),
+				oldIdentity, fkValListExpr("NEW", fk.Cols2)}))
+		}
+		return scm.NewSlice(arguments)
+	}
+	parentCheck := func(arguments []scm.Scmer) scm.Scmer {
+		if t1 == t2 {
+			arguments = append(arguments, fkQuotedList(fk.Cols2))
+		}
+		return scm.NewSlice(arguments)
+	}
 
 	// User BEFORE triggers are published by createtrigger at priority zero.
 	// Validate their final NEW values and parent-side effects afterwards, while
 	// still in the existing BEFORE phase, before native row publication. This
 	// ordering does not provide cross-transaction reference protection.
 	// 1) BEFORE INSERT on child: (lambda (OLD NEW) (begin (__fk_check_ref ...) NEW))
-	t1.AddTrigger(TriggerDescription{
+	programs = append(programs, foreignKeyTrigger{t1, TriggerDescription{
 		Name:     triggerPrefix + "child_insert",
 		Timing:   BeforeInsert,
 		IsSystem: true,
 		Priority: 100,
 		Func: buildFKProc(scm.NewSlice([]scm.Scmer{
 			scm.NewSymbol("begin"),
-			scm.NewSlice([]scm.Scmer{
-				scm.NewSymbol("__fk_check_ref"),
-				scm.NewString(dbName), scm.NewString(fk.Tbl2),
-				fkQuotedList(fk.Cols2), fkValListExpr("NEW", fk.Cols1),
-				scm.NewString(fk.Id), fkTxExpr(),
-			}),
+			childCheck(scm.NewNil()),
 			scm.NewSymbol("NEW"),
 		})),
-	})
+	}})
 
 	// 2) BEFORE UPDATE on child: (lambda (OLD NEW) (begin (__fk_check_ref ...) NEW))
-	t1.AddTrigger(TriggerDescription{
+	programs = append(programs, foreignKeyTrigger{t1, TriggerDescription{
 		Name:     triggerPrefix + "child_update",
 		Timing:   BeforeUpdate,
 		IsSystem: true,
 		Priority: 100,
 		Func: buildFKProc(scm.NewSlice([]scm.Scmer{
 			scm.NewSymbol("begin"),
-			scm.NewSlice([]scm.Scmer{
-				scm.NewSymbol("__fk_check_ref"),
-				scm.NewString(dbName), scm.NewString(fk.Tbl2),
-				fkQuotedList(fk.Cols2), fkValListExpr("NEW", fk.Cols1),
-				scm.NewString(fk.Id), fkTxExpr(),
-			}),
+			childCheck(fkValListExpr("OLD", fk.Cols2)),
 			scm.NewSymbol("NEW"),
 		})),
-	})
+	}})
 
 	// 3) BEFORE DELETE on parent: (lambda (OLD NEW) (__fk_on_parent_delete ...))
 	modeStr := "RESTRICT"
@@ -5624,18 +5776,18 @@ func installFKTriggers(db *database, t1, t2 *table, fk foreignKey) {
 	case SETNULL:
 		modeStr = "SETNULL"
 	}
-	t2.AddTrigger(TriggerDescription{
+	programs = append(programs, foreignKeyTrigger{t2, TriggerDescription{
 		Name:     triggerPrefix + "parent_delete",
 		Timing:   BeforeDelete,
 		IsSystem: true,
 		Priority: 100,
-		Func: buildFKProc(scm.NewSlice([]scm.Scmer{
+		Func: buildFKProc(parentCheck([]scm.Scmer{
 			scm.NewSymbol("__fk_on_parent_delete"),
 			scm.NewString(dbName), scm.NewString(fk.Tbl1),
 			fkQuotedList(fk.Cols1), fkValListExpr("OLD", fk.Cols2),
 			scm.NewString(fk.Id), scm.NewString(modeStr), fkTxExpr(),
 		})),
-	})
+	}})
 
 	// 4) Parent UPDATE: RESTRICT uses BEFORE UPDATE, CASCADE/SET NULL use AFTER UPDATE
 	// (BEFORE UPDATE triggers run inside shard write lock; cascaded child updates
@@ -5653,14 +5805,14 @@ func installFKTriggers(db *database, t1, t2 *table, fk foreignKey) {
 		timing = AfterUpdate
 		priority = -100 // preserve the existing AFTER cascade/set-null ordering
 	}
-	t2.AddTrigger(TriggerDescription{
+	programs = append(programs, foreignKeyTrigger{t2, TriggerDescription{
 		Name:     triggerPrefix + "parent_update",
 		Timing:   timing,
 		IsSystem: true,
 		Priority: priority,
 		Func: buildFKProc(scm.NewSlice([]scm.Scmer{
 			scm.NewSymbol("begin"),
-			scm.NewSlice([]scm.Scmer{
+			parentCheck([]scm.Scmer{
 				scm.NewSymbol("__fk_on_parent_update"),
 				scm.NewString(dbName), scm.NewString(fk.Tbl1),
 				fkQuotedList(fk.Cols1),
@@ -5669,7 +5821,93 @@ func installFKTriggers(db *database, t1, t2 *table, fk foreignKey) {
 			}),
 			scm.NewSymbol("NEW"),
 		})),
-	})
+	}})
+	if t1 == t2 && supportsSelfForeign(t1, fk) {
+		programs[0].trigger.needsFinalInsertValues = true
+	} else if t1 == t2 {
+		// Reader compatibility is deliberately read-only, including when the
+		// session disables ordinary FK checks. Every guard runs BEFORE effects;
+		// an old CASCADE timing must not defer this error until AFTER UPDATE.
+		for i := range programs {
+			if programs[i].trigger.Timing == AfterUpdate {
+				programs[i].trigger.Timing = BeforeUpdate
+			}
+			// Public user BEFORE programs use priority zero. Refuse this legacy
+			// read-only profile before invoking them.
+			programs[i].trigger.Priority = -100
+			programs[i].trigger.Func = buildFKProc(scm.NewSlice([]scm.Scmer{
+				scm.NewSymbol("error"), scm.NewString("legacy self foreign declaration is read-only: " + fk.Id),
+			}))
+		}
+	}
+	for i := range programs {
+		// These generated checks either return the supplied NEW unchanged or
+		// fail. Reconstruct this runtime capability from the FK declaration.
+		programs[i].trigger.preservesUpdateValues = programs[i].trigger.Timing == BeforeUpdate
+		programs[i].trigger.scopedForeignLifetime = fk.scopedLifetime
+		finalizeTriggerCompilation(&programs[i].trigger)
+	}
+	return programs
+}
+
+func installFKTriggers(db *database, t1, t2 *table, fk foreignKey) {
+	programs := buildFKTriggers(db, t1, t2, fk)
+	publishForeignTriggerPrograms(programs)
+}
+
+func publishForeignTriggerPrograms(programs []foreignKeyTrigger) {
+	unlock := lockForeignTriggerTables(programs)
+	defer unlock()
+	validateForeignTriggerProgramsLocked(programs)
+	for _, program := range programs {
+		program.table.insertTriggerLocked(program.trigger)
+	}
+}
+
+// A foreign declaration has at most two endpoint owners. Lock each once in
+// canonical order so a complete name proof precedes every program publication.
+func lockForeignTriggerTables(programs []foreignKeyTrigger) func() {
+	var tables []*table
+	for _, program := range programs {
+		if !slices.Contains(tables, program.table) {
+			tables = append(tables, program.table)
+		}
+	}
+	sort.Slice(tables, func(i, j int) bool { return tables[i].Name < tables[j].Name })
+	for _, t := range tables {
+		t.mu.Lock()
+	}
+	return func() {
+		for i := len(tables) - 1; i >= 0; i-- {
+			tables[i].mu.Unlock()
+		}
+	}
+}
+
+func validateForeignTriggerProgramsLocked(programs []foreignKeyTrigger) {
+	for _, program := range programs {
+		for _, existing := range program.table.Triggers {
+			if existing.Name == program.trigger.Name {
+				panic("foreign declaration trigger name already exists: " + existing.Name)
+			}
+		}
+		release := program.table.admitTriggerMutationLocked(program.trigger.Name, true, program.trigger.Timing)
+		release()
+	}
+}
+
+// Caller owns schema mutation; payload and its descriptive publication retire
+// together. Both explicit FK DROP and child-table DROP use this same owner.
+func removeForeignMetadata(t *table, fk foreignKey) {
+	kept := t.Foreign[:0]
+	for _, other := range t.Foreign {
+		if other.Tbl1 != fk.Tbl1 || other.Tbl2 != fk.Tbl2 || other.Id != fk.Id {
+			kept = append(kept, other)
+		}
+	}
+	clear(t.Foreign[len(kept):])
+	t.Foreign = kept
+	t.publishShowColumnsSnapshot(true)
 }
 
 // removeFKTriggers removes only the generated programs belonging to this FK.
@@ -5688,7 +5926,9 @@ func removeFKTriggers(child, parent *table, fk foreignKey) {
 			}
 			kept = append(kept, tr)
 		}
+		clear(t.Triggers[len(kept):])
 		t.Triggers = kept
+		t.refreshTriggerMemoryLocked()
 	}
 	remove(child, prefix+"child_insert", prefix+"child_update")
 	remove(parent, prefix+"parent_delete", prefix+"parent_update")
@@ -5698,12 +5938,22 @@ func removeFKTriggers(child, parent *table, fk foreignKey) {
 // the canonical trigger programs emitted by this binary. Foreign-key metadata
 // is authoritative; its system triggers are derived code and must not retain an
 // obsolete builtin ABI forever merely because schema.json contains an older
-// compiled Proc. User triggers are untouched because only names owned by an
-// actual foreign-key declaration are replaced.
+// compiled Proc. The finite predecessor public recipe is recognized against
+// its complete authoritative declaration; arbitrary user bodies are untouched.
 func rebuildFKTriggersAfterLoad(db *database) {
+	type regeneration struct {
+		child, parent *table
+		foreign       foreignKey
+	}
+	var declarations []regeneration
+	normalized := loadedSelfForeignDeclarations(db)
 	seen := make(map[string]struct{})
 	for _, child := range db.tables.GetAll() {
-		for _, fk := range child.Foreign {
+		foreign := child.Foreign
+		if normalized[child] != nil {
+			foreign = normalized[child]
+		}
+		for _, fk := range foreign {
 			if fk.Tbl1 != child.Name {
 				continue
 			}
@@ -5717,23 +5967,38 @@ func rebuildFKTriggersAfterLoad(db *database) {
 			if parent == nil {
 				continue
 			}
-			prefix := "__fk_" + fk.Id + "_"
-			for child.RemoveTrigger(prefix + "child_insert") {
+			child.validateLoadedForeignTriggers(db, fk)
+			if parent != child {
+				parent.validateLoadedForeignTriggers(db, fk)
 			}
-			for child.RemoveTrigger(prefix + "child_update") {
-			}
-			for parent.RemoveTrigger(prefix + "parent_delete") {
-			}
-			for parent.RemoveTrigger(prefix + "parent_update") {
-			}
-			installFKTriggers(db, child, parent, fk)
+			declarations = append(declarations, regeneration{child, parent, fk})
 		}
+	}
+	// The private loader has validated every collision before the first change.
+	// No user callback is evaluated and no persisted schema input is rewritten.
+	for t, foreign := range normalized {
+		t.Foreign = foreign
+		t.publishShowColumnsSnapshot(true)
+	}
+	for _, declaration := range declarations {
+		declaration.child.retireLoadedForeignTriggers(db, declaration.foreign)
+		if declaration.parent != declaration.child {
+			declaration.parent.retireLoadedForeignTriggers(db, declaration.foreign)
+		}
+		programs := buildFKTriggers(db, declaration.child, declaration.parent, declaration.foreign)
+		// Generic lazy loading has no outside-lock caller contract (schema
+		// import, for example, holds the existing database's schema mutex).
+		// Keep derived code descriptor-absent/container-only here; only the
+		// explicit private ADD producers capture initial program footprints.
+		publishForeignTriggerPrograms(programs)
 	}
 }
 
 // showEngineStr returns the engine name string for a table (matches dashboard dropdown values).
-func showEngineStr(t *table) string {
-	switch t.PersistencyMode {
+func showEngineStr(t *table) string { return showPersistencyMode(t.PersistencyMode) }
+
+func showPersistencyMode(mode PersistencyMode) string {
+	switch mode {
 	case Logged:
 		return "logged"
 	case Sloppy:
@@ -5749,13 +6014,13 @@ func showEngineStr(t *table) string {
 // MySQL SHOW INDEX. Keeping the two wire spellings over the same immutable key
 // snapshot prevents schema synchronizers from seeing a different constraint
 // catalog than the SQL planner and insert path.
-func showBuildIndexRows(db *database, t *table, mysqlNames bool) scm.Scmer {
-	t.ddlMu.RLock()
-	keys := make([]uniqueKey, len(t.Unique))
-	for i, key := range t.Unique {
-		keys[i] = uniqueKey{Id: key.Id, Cols: append([]string(nil), key.Cols...), NullsNotDistinct: key.NullsNotDistinct}
+func showBuildIndexRows(db *database, t *table, mysqlNames bool, tx *TxContext) scm.Scmer {
+	snapshot := t.descriptiveMetadataForTx(tx)
+	rows := snapshot.metadata.constraints.Slice()[1].Slice()
+	keys := make([]uniqueKey, 0, len(rows))
+	for _, row := range rows {
+		keys = append(keys, uniqueKey{Id: foreignMetadataValue(row, "Id").String(), Cols: scmerSliceToStrings(mustScmerSlice(foreignMetadataValue(row, "Cols"), "unique columns")), NullsNotDistinct: foreignMetadataValue(row, "nulls_not_distinct").Bool()})
 	}
-	t.ddlMu.RUnlock()
 
 	result := make([]scm.Scmer, 0, len(keys))
 	for _, key := range keys {
@@ -5856,11 +6121,15 @@ func plannerDistinctForColumns(t *table, columns []string) (float64, float64, st
 // showBuildMeta builds table metadata including key, relationship, and
 // multi-column planner statistics. All statistics are immutable snapshots.
 func showBuildMeta(db *database, t *table) scm.Scmer {
-	engine := showEngineStr(t)
+	selected := t.acceptedSchemaMetadata(nil, t.catalogVisibleMetadata)
+	header := selected.metadata.header
+	engine := showPersistencyMode(header.mode)
+	name, collation, charset, comment := header.name, header.collation, header.charset, header.comment
+	keys, foreign := header.unique, header.foreign
 	maintenance := tableMaintenanceCapabilities(db.Name, t.Name)
 	nextAutoIncrement := atomic.LoadUint64(&t.Auto_increment) + 1
-	uniques := make([]scm.Scmer, len(t.Unique))
-	for i, uk := range t.Unique {
+	uniques := make([]scm.Scmer, len(keys))
+	for i, uk := range keys {
 		uniques[i] = scm.NewSlice([]scm.Scmer{
 			scm.NewString("Id"), scm.NewString(uk.Id),
 			scm.NewString("Cols"), showStringSlice(uk.Cols),
@@ -5868,8 +6137,8 @@ func showBuildMeta(db *database, t *table) scm.Scmer {
 			scm.NewString("nulls_not_distinct"), scm.NewBool(uk.NullsNotDistinct),
 		})
 	}
-	multiColumnDistinct := make([]scm.Scmer, 0, len(t.Unique))
-	for _, uk := range t.Unique {
+	multiColumnDistinct := make([]scm.Scmer, 0, len(keys))
+	for _, uk := range keys {
 		if len(uk.Cols) < 2 {
 			continue
 		}
@@ -5886,14 +6155,14 @@ func showBuildMeta(db *database, t *table) scm.Scmer {
 			scm.NewString("Source"), scm.NewString(source),
 		}))
 	}
-	foreignKeys := make([]scm.Scmer, 0, len(t.Foreign))
-	fanouts := make([]scm.Scmer, 0, len(t.Foreign))
-	for _, fk := range t.Foreign {
+	foreignKeys := make([]scm.Scmer, 0, len(foreign))
+	fanouts := make([]scm.Scmer, 0, len(foreign))
+	for _, fk := range foreign {
 		role := "referenced"
 		localColumns := fk.Cols2
 		otherTable := fk.Tbl1
 		otherColumns := fk.Cols1
-		if fk.Tbl1 == t.Name {
+		if fk.Tbl1 == name {
 			role = "referencing"
 			localColumns = fk.Cols1
 			otherTable = fk.Tbl2
@@ -5912,7 +6181,7 @@ func showBuildMeta(db *database, t *table) scm.Scmer {
 		confidenceValue := 0.0
 		sourceValue := "unknown"
 		if role == "referencing" {
-			distinct, confidence, source := plannerDistinctForColumns(t, localColumns)
+			distinct, confidence, source := plannerDistinctForMetadata(selected, localColumns, t.CountEstimate())
 			if distinct > 0 {
 				fanoutEstimate = scm.NewFloat(float64(t.CountEstimate()) / distinct)
 				confidenceValue = confidence
@@ -5939,11 +6208,11 @@ func showBuildMeta(db *database, t *table) scm.Scmer {
 		}
 	}
 	return scm.NewSlice([]scm.Scmer{
-		scm.NewString("Name"), scm.NewString(t.Name),
+		scm.NewString("Name"), scm.NewString(name),
 		scm.NewString("Engine"), scm.NewString(engine),
-		scm.NewString("Collation"), scm.NewString(t.Collation),
-		scm.NewString("Charset"), scm.NewString(t.Charset),
-		scm.NewString("Comment"), scm.NewString(t.Comment),
+		scm.NewString("Collation"), scm.NewString(collation),
+		scm.NewString("Charset"), scm.NewString(charset),
+		scm.NewString("Comment"), scm.NewString(comment),
 		scm.NewString("AutoIncrement"), scm.NewInt(int64(nextAutoIncrement)),
 		scm.NewString("Unique"), scm.NewSlice(uniques),
 		scm.NewString("ForeignKeys"), scm.NewSlice(foreignKeys),
@@ -6033,65 +6302,255 @@ func uniqueKeyOptions(key uniqueKey, options scm.Scmer) uniqueKey {
 // createTableKey publishes validated uniqueness metadata. Callers enforce user
 // maintenance policy; the fixed bootstrap key list is initialized before serving.
 func createTableKey(t *table, key uniqueKey, currentTx *TxContext) bool {
-	if currentTx == nil && !t.RuntimeOnly {
-		var result bool
-		schemaAutocommit(func(tx *TxContext) { result = createTableKey(t, key, tx) })
-		return result
-	}
-	if currentTx != nil && !t.RuntimeOnly {
-		currentTx.recordSchema(t, false)
-	}
-	t, schemaAccess := t.schemaWrite(currentTx)
-	defer schemaAccess.Release()
+	return schemaMutation(currentTx, []*table{t}, schemaMutationDefinitions, func(currentTx *TxContext) bool {
 
-	// SQL DDL runs with a query session. Its exclusive table lock closes the
-	// race with writers which selected the no-UNIQUE insert path before the
-	// metadata was published. Boot-time catalog creation is single-threaded
-	// and therefore does not require a user-level lock.
-	unlockTable := func() {}
-	if ss := SessionStateFromTx(currentTx); ss != nil {
-		unlockTable = acquireTableLock(t.schema.Name, t.Name, true, false, ss, querySeqFromTx(currentTx))
-	}
-	defer unlockTable()
+		if logicalIndexPosition(t.logicalIndexesForTx(currentTx), key.Id) >= 0 {
+			panic("key name belongs to standalone index")
+		}
+		t, schemaAccess := t.schemaWrite(currentTx)
+		defer schemaAccess.Release()
+		if t.RuntimeOnly {
+			defer t.admitNativeMaintenance()()
+		}
+		t.requireStoredUniqueKey(key)
 
-	// Validate under the table-local schema lock, but do not hold the
-	// database-wide catalog lock while scanning table data.
-	alreadyExists, hasDuplicates := func() (bool, bool) {
+		// SQL DDL runs with a query session. Its exclusive table lock closes the
+		// race with writers which selected the no-UNIQUE insert path before the
+		// metadata was published. Boot-time catalog creation is single-threaded
+		// and therefore does not require a user-level lock.
+		unlockTable := func() {}
+		if ss := SessionStateFromTx(currentTx); ss != nil {
+			unlockTable = acquireTableLock(t, true, false, currentTx, ss, querySeqFromTx(currentTx))
+		}
+		defer unlockTable()
+
+		// Validate under the table-local schema lock, but do not hold the
+		// database-wide catalog lock while scanning table data.
+		alreadyExists, hasDuplicates := func() (bool, bool) {
+			t.ddlMu.Lock()
+			defer t.ddlMu.Unlock()
+			for _, u := range t.Unique {
+				if u.matchesName(key.Id) || (key.ConstraintName != "" && u.matchesName(key.ConstraintName)) {
+					return true, false
+				}
+			}
+			return false, t.hasDuplicateUniqueValues(key.Cols, key.NullsNotDistinct, currentTx)
+		}()
+		if alreadyExists {
+			return false
+		}
+		if hasDuplicates {
+			panic(sqldb.NewSQLError1(1062, "23000", "Duplicate entry in table %s prevents unique key %s", t.Name, key.Id))
+		}
+
+		// Publication follows the documented database -> table DDL lock order.
+		// Recheck the name because another internal DDL operation may have
+		// published metadata between validation and catalog publication.
+		t.schema.schemalock.Lock()
 		t.ddlMu.Lock()
 		defer t.ddlMu.Unlock()
 		for _, u := range t.Unique {
 			if u.matchesName(key.Id) || (key.ConstraintName != "" && u.matchesName(key.ConstraintName)) {
-				return true, false
+				t.schema.schemalock.Unlock()
+				return false
 			}
 		}
-		return false, t.hasDuplicateUniqueValues(key.Cols, key.NullsNotDistinct, currentTx)
-	}()
-	if alreadyExists {
-		return false
-	}
-	if hasDuplicates {
-		panic(sqldb.NewSQLError1(1062, "23000", "Duplicate entry in table %s prevents unique key %s", t.Name, key.Id))
-	}
-
-	// Publication follows the documented database -> table DDL lock order.
-	// Recheck the name because another internal DDL operation may have
-	// published metadata between validation and catalog publication.
-	t.schema.schemalock.Lock()
-	t.ddlMu.Lock()
-	defer t.ddlMu.Unlock()
-	for _, u := range t.Unique {
-		if u.matchesName(key.Id) || (key.ConstraintName != "" && u.matchesName(key.ConstraintName)) {
+		if (key.ConstraintName != "" && t.schema.hasDeclarationNameLocked(key.ConstraintName, nil, nil)) ||
+			(t.hasDeclarationName(key.Id, nil, true)) {
 			t.schema.schemalock.Unlock()
-			return false
+			panic("declaration name already exists: " + key.Id)
+		}
+		t.Unique = append(t.Unique, key)
+		t.publishShowColumnsSnapshot(true)
+		t.schema.saveLockedAndUnlock(currentTx, t.schemaSaveMode(), t)
+		return true
+
+	})
+}
+
+func nativeCreateColumn(a ...scm.Scmer) scm.Scmer {
+	t := TableFromScmer(a[0])
+	// normal column
+	colname := scm.String(a[1])
+	typename := scm.String(a[2])
+	dimensionsVals := mustScmerSlice(a[3], "dimensions")
+	dimensions := make([]int, len(dimensionsVals))
+	for i, d := range dimensionsVals {
+		dimensions[i] = scm.ToInt(d)
+	}
+	typeparams := mustScmerSlice(a[4], "typeparams")
+
+	// ORC column: sortcols in options signals ordered-reduce computed column.
+	// Extract ORC params from the options assoc list.
+	var orcSortCols []string
+	var orcSortDirs []bool
+	var orcPartCount int
+	var orcFilterCols []string
+	var orcMapCols []string
+	var orcFilterFn, orcMapReduceFn, orcReduceInit scm.Scmer
+	for i := 0; i+1 < len(typeparams); i += 2 {
+		key := scm.String(typeparams[i])
+		val := typeparams[i+1]
+		switch key {
+		case "sortcols":
+			orcSortCols = scmerSliceToStrings(mustScmerSlice(val, "sortcols"))
+		case "sortdirs":
+			dirs := mustScmerSlice(val, "sortdirs")
+			orcSortDirs = make([]bool, len(dirs))
+			for j, d := range dirs {
+				orcSortDirs[j] = scm.ToBool(d)
+			}
+		case "partitioncount":
+			orcPartCount = scm.ToInt(val)
+		case "filtercols":
+			orcFilterCols = scmerSliceToStrings(mustScmerSlice(val, "filtercols"))
+		case "filter":
+			orcFilterFn = val
+		case "mapcols":
+			orcMapCols = scmerSliceToStrings(mustScmerSlice(val, "mapcols"))
+		case "mapreducefn":
+			orcMapReduceFn = val
+		case "reduceinit":
+			orcReduceInit = val
 		}
 	}
-	if (key.ConstraintName != "" && t.schema.hasDeclarationNameLocked(key.ConstraintName, nil)) ||
-		(t.hasDeclarationName(key.Id, nil, true)) {
-		t.schema.schemalock.Unlock()
-		panic("declaration name already exists: " + key.Id)
+	temporary := false
+	runtimeOnlyColumn := t.RuntimeOnly
+	for i := 0; i+1 < len(typeparams); i += 2 {
+		if scm.String(typeparams[i]) == "runtime_only" && scm.ToBool(typeparams[i+1]) {
+			runtimeOnlyColumn = true
+		}
+		if scm.String(typeparams[i]) == "temp" && scm.ToBool(typeparams[i+1]) {
+			temporary = true
+		}
 	}
-	t.Unique = append(t.Unique, key)
-	t.publishShowColumnsSnapshot(true)
-	t.schema.saveLockedAndUnlock(currentTx, t.schemaSaveMode(), t)
-	return true
+	var queryTx *TxContext
+	if len(a) > 7 {
+		queryTx = scmerToTxContext(a[7])
+	}
+	defer func() {
+		if queryTx != nil && !runtimeOnlyColumn {
+			queryTx.refreshSchemaMemory()
+		}
+	}()
+
+	if queryTx != nil && queryTx.scopedRelationLayout(t) != nil {
+		queryTx.requireScopedRelationOwner(t)
+		if temporary {
+			for _, column := range t.columnDeclarations() {
+				if column.displayName() == colname && !column.IsTemp {
+					panic("temporary preparation cannot replace a retained stored declaration")
+				}
+			}
+		}
+	}
+	if !temporary && queryTx != nil && queryTx.scopedRelationLayout(t) != nil {
+		panic("stored ADD cannot consume a pending lexical column declaration")
+	}
+	if len(a) > 8 && !a[8].IsNil() {
+		if temporary || len(orcSortCols) != 0 || len(a) > 6 && !a[6].IsNil() {
+			panic("row initializer cannot define a computed column")
+		}
+		definitions := scm.NewSlice([]scm.Scmer{scm.NewSlice([]scm.Scmer{a[1], a[2], a[3], a[4], a[8]})})
+		return scm.NewBool(queryTx.appendInitializedColumns(t, decodeNativeColumnInitialization(definitions)))
+	}
+	if !temporary && !t.RuntimeOnly && queryTx != nil && queryTx.transactionState != nil && !queryTx.autoCommit && !queryTx.ownsPendingTable(t) && !t.Ephemeral && !t.ScopedSchema {
+		if len(orcSortCols) != 0 || len(a) > 6 && !a[6].IsNil() {
+			panic("transactional append does not admit a computation")
+		}
+		return scm.NewBool(queryTx.appendPublicColumn(t, colname, typename, dimensions, typeparams))
+	}
+	if !temporary && !t.RuntimeOnly && !t.ScopedSchema && queryTx == nil {
+		var result scm.Scmer
+		schemaAutocommit(func(current *TxContext) {
+			args := append([]scm.Scmer(nil), a...)
+			for len(args) < 8 {
+				args = append(args, scm.NewNil())
+			}
+			args[7] = txContextScmer(current)
+			result = nativeCreateColumn(args...)
+		})
+		return result
+	}
+	t.requireCatalogDataVisibility(queryTx)
+
+	if !temporary && !t.RuntimeOnly && queryTx != nil && !queryTx.hasStatementUndo() {
+		return withSchemaStatement(queryTx, []*database{t.schema}, schemaMutationDefinitions, func(binding *TxContext) scm.Scmer {
+			args := append([]scm.Scmer(nil), a...)
+			for len(args) < 8 {
+				args = append(args, scm.NewNil())
+			}
+			args[7] = txContextScmer(binding)
+			return nativeCreateColumn(args...)
+		})
+	}
+	if !temporary && !t.RuntimeOnly && queryTx != nil {
+		finish := queryTx.beginCatalogConstruction(catalogValidationConstruction, nil, t)
+		defer finish()
+	}
+	if temporary && queryTx != nil && queryTx.scopedRelationLayout(t) != nil {
+		defer queryTx.refreshScopedRuntimeColumns(t)
+	}
+	var schemaAccess WriteAccess
+	if !temporary {
+		if queryTx != nil && !t.RuntimeOnly {
+			queryTx.recordSchema(t, false, nil)
+			queryTx.claimSchemaNativeInput(t)
+		}
+		t, schemaAccess = t.schemaWrite(queryTx)
+		defer schemaAccess.Release()
+		if t.RuntimeOnly {
+			defer t.admitNativeMaintenance()()
+		}
+	}
+	t.ddlMu.Lock()
+	defer t.ddlMu.Unlock()
+	created := t.createColumnDDLLocked(colname, typename, dimensions, typeparams, queryTx)
+
+	// Software contract:
+	// createcolumn is the table-local DDL entrypoint for both "create a new
+	// physical column" and "upgrade/configure an existing temp/base column".
+	//
+	// Planner/cache contract:
+	// 1. Query plans may predeclare canonical temp columns and later call
+	//    createcolumn again with the real computor/ORC metadata.
+	// 2. Reissuing createcolumn for the SAME canonical temp column must be
+	//    idempotent: if the cache/proxy is already valid, the call must not
+	//    eagerly recompute or destroy the cached values.
+	// 3. "Always materialize, but correctly" means the runtime path may reuse
+	//    an already-populated temp column; it must not silently fall back to a
+	//    throwaway one-shot computation because the column already exists.
+	// 4. filtercols/filter define an ordered column's input domain. The
+	//    planner therefore includes the predicate recipe in its canonical
+	//    temp-column name; this entrypoint must preserve that identity.
+	if len(orcSortCols) > 0 {
+		t.computeOrderedColumnDDLLocked(colname, orcSortCols, orcSortDirs, orcPartCount, orcFilterCols, orcFilterFn, orcMapCols, orcMapReduceFn, orcReduceInit)
+		return scm.NewBool(true)
+	}
+
+	// Regular per-row computed column.
+	if len(a) > 6 && !a[6].IsNil() {
+		paramNames := scmerSliceToStrings(mustScmerSlice(a[5], "computor param names"))
+		// extract filter from options
+		var filterCols []string
+		var filter scm.Scmer
+		var dependencies []string
+		for i := 0; i < len(typeparams); i += 2 {
+			key := scm.String(typeparams[i])
+			if key == "filtercols" {
+				filterCols = scmerSliceToStrings(mustScmerSlice(typeparams[i+1], "filter column names"))
+			} else if key == "filter" {
+				filter = typeparams[i+1]
+			} else if key == "dependencies" {
+				for _, source := range mustScmerSlice(typeparams[i+1], "computed dependencies") {
+					src := TableFromScmer(source)
+					dependencies = append(dependencies, src.schema.Name, src.Name)
+				}
+			}
+		}
+		t.computeColumnDDLLocked(queryTx, colname, paramNames, a[6], filterCols, filter, dependencies)
+		return scm.NewBool(true)
+	}
+
+	return scm.NewBool(created)
 }

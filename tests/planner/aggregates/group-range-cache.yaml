@@ -18,11 +18,11 @@ setup:
   - sql: "CREATE TABLE grc_windows (id INT PRIMARY KEY, tenant_id INT, range_from INT, range_to INT) ENGINE=memory"
   - scm: |
       (begin
-        (insert (table "memcp-tests" false "grc_events" false)
+        (insert (table "memcp-tests" false "grc_events" false nil)
           '("id" "tenant_id" "happened_at" "amount")
           (map (produceN 6000) (lambda (i)
             (list (+ i 1) (+ 1 (mod i 2)) i 2))))
-        (insert (table "memcp-tests" false "grc_windows" false)
+        (insert (table "memcp-tests" false "grc_windows" false nil)
           '("id" "tenant_id" "range_from" "range_to")
           (list (list 1 2 0 1000) (list 2 2 500 1500)
             (list 3 1 1000 3000) (list 4 1 0 3000)))
@@ -37,18 +37,20 @@ setup:
   - sql: "INSERT INTO grc_mixed_history VALUES (1,1,0,10),(2,2,0,20),(3,3,0,30),(4,2,15,40)"
   - scm: |
       (begin
-        (insert (table "memcp-tests" false "grc_mixed_entity" false) '("id" "category" "amount")
+        (insert (table "memcp-tests" false "grc_mixed_entity" false nil) '("id" "category" "amount")
           (map (produceN 4000) (lambda (i) (list (+ i 10) 1 (mod i 30)))))
-        (rebuild (table "memcp-tests" false "grc_mixed_entity" false))
-        (rebuild (table "memcp-tests" false "grc_mixed_history" false)) true)
+        (rebuild (table "memcp-tests" false "grc_mixed_entity" false nil))
+        (rebuild (table "memcp-tests" false "grc_mixed_history" false nil)) true)
 
-  - scm: |
+  - scm: |-
       (globalvars "__test_group_cache_cells" (lambda (query binding)
         (begin
           (define request (newsession))
           (request (car binding) (cadr binding))
           (define shape (sql_parameterize_select_literals query true))
           (mapIndex (cadr shape) (lambda (i value) (request (concat "v" (+ i 1)) value)))
+          (request "__memcp_sql_literal_parameters" (if (equal? (count shape) 4)
+            (list (car shape) (nth shape 3)) nil))
           (define plan (with_session request (lambda () (parse_sql "memcp-tests" (car shape) nil request nil))))
           (define collect (lambda (node)
             (match node
@@ -59,15 +61,15 @@ setup:
           (define caches (merge_unique (list (collect plan))))
           (sort (map caches (lambda (cache)
             (list (group_cache_relation cache)
-              (if (nil? (table (group_cache_schema cache) false (group_cache_relation cache) false)) 0
-                (scan_estimate (table (group_cache_schema cache) false (group_cache_relation cache) false))))))
+              (if (nil? (table (group_cache_schema cache) false (group_cache_relation cache) false nil)) 0
+                (scan_estimate (table (group_cache_schema cache) false (group_cache_relation cache) false nil))))))
             (lambda (a b) (< (car a) (car b)))))))
   - scm: |
       (globalvars "__test_group_cache_warm" (lambda (query binding)
         (begin
           (define request (newsession))
           (request (car binding) (cadr binding))
-          (define formula (cached_parse (newcachemap) (list parse_sql) "memcp-tests" query nil "root" request true nil))
+          (define formula (cached_parse (newcachemap) "sql" (list parse_sql) "memcp-tests" query nil "root" request true nil))
           (define warm (lambda (remaining)
             (begin
               (define cells ((globalvars "__test_group_cache_cells") query binding))
@@ -78,12 +80,14 @@ setup:
                       (sql_execute_formula request tx formula (lambda (row) true) (lambda (fields) true))))
                     (warm (- remaining 1))))))))
           (warm 256))))
-  - scm: |
+  - scm: |-
       (globalvars "__test_group_cache_identity" (lambda (query)
         (begin
           (define request (newsession))
           (define shape (sql_parameterize_select_literals query true))
           (mapIndex (cadr shape) (lambda (i value) (request (concat "v" (+ i 1)) value)))
+          (request "__memcp_sql_literal_parameters" (if (equal? (count shape) 4)
+            (list (car shape) (nth shape 3)) nil))
           (define plan (with_session request (lambda () (parse_sql "memcp-tests" (car shape) nil request nil))))
           (define collect (lambda (node)
             (match node
@@ -101,6 +105,24 @@ cleanup:
 
   - sql: "DROP TABLE IF EXISTS grc_windows"
   - sql: "DROP TABLE IF EXISTS grc_events"
+
+
+  # Cleanup only the appended cohorts own fixtures.
+  - sql: DROP TABLE IF EXISTS range_domain_single
+  - sql: DROP TABLE IF EXISTS range_domain_callers
+  - sql: DROP TABLE IF EXISTS range_domain_events
+  - sql: DROP TABLE IF EXISTS up_group_windows
+  - sql: DROP TABLE IF EXISTS up_group_events
+  - sql: DROP TABLE IF EXISTS range_domain_single
+  - sql: DROP TABLE IF EXISTS range_domain_callers
+  - sql: DROP TABLE IF EXISTS range_domain_events
+  - sql: DROP TABLE IF EXISTS up_group_windows
+  - sql: DROP TABLE IF EXISTS up_group_events
+  - sql: DROP TABLE IF EXISTS range_domain_single
+  - sql: DROP TABLE IF EXISTS range_domain_callers
+  - sql: DROP TABLE IF EXISTS range_domain_events
+  - sql: DROP TABLE IF EXISTS up_group_windows
+  - sql: DROP TABLE IF EXISTS up_group_events
 
 test_cases:
   - name: "Published cache coordinates keep independent axes in declared order"
@@ -160,7 +182,7 @@ test_cases:
         (define cache (make_group_cache "memcp-tests" ".grp:admission-snapshot" (list (list 'snapshot 0))))
         (define first (group_cache_execute cache 1 nil (lambda () 17) (lambda () (error "first use built a cache")) nil))
         (and (equal? first 17)
-          (nil? (table "memcp-tests" false ".grp:admission-snapshot" false))
+          (nil? (table "memcp-tests" false ".grp:admission-snapshot" false nil))
           (group_cache_work_paid? nil ".grp:admission-snapshot" 1)))
     expect:
       result: true
@@ -200,7 +222,7 @@ test_cases:
       (begin
         (define cache (make_group_cache "memcp-tests" ".grp:unpaid-point" (list (list 'point 'k))))
         (define value (group_cache_point cache "agg_value" 1000000000000 (lambda () '(7)) nil (lambda () '()) (lambda () 17)))
-        (and (equal? value 17) (nil? (table "memcp-tests" false ".grp:unpaid-point" false))
+        (and (equal? value 17) (nil? (table "memcp-tests" false ".grp:unpaid-point" false nil))
           (group_cache_work_paid? nil ".grp:unpaid-point" 1)))
     expect:
       result: true
@@ -210,11 +232,11 @@ test_cases:
       (!begin
         (createtable "memcp-tests" "grc_cache_dependency" (list (list "column" "id" "int" '() '())) '("engine" "memory") true nil)
         (define cache (make_group_cache "memcp-tests" ".grp:grc-admission-dependencies" (list (list 'point 'k))))
-        (define sources (lambda () (list (table "memcp-tests" false "grc_cache_dependency" false))))
+        (define sources (lambda () (list (table "memcp-tests" false "grc_cache_dependency" false nil))))
         (define first (group_cache_value cache "value" (lambda () '(7)) nil sources (lambda () 79)))
-        (rebuild (table "memcp-tests" false "grc_cache_dependency" false))
+        (rebuild (table "memcp-tests" false "grc_cache_dependency" false nil))
         (define warm (group_cache_value cache "value" (lambda () '(7)) nil sources (lambda () (error "rebuild discarded value"))))
-        (insert (table "memcp-tests" false "grc_cache_dependency" false) '("id") (list (list 1)))
+        (insert (table "memcp-tests" false "grc_cache_dependency" false nil) '("id") (list (list 1)))
         (define changed (group_cache_value cache "value" (lambda () '(7)) nil sources (lambda () 83)))
         (if (equal? warm first) (list first changed) (error "rebuild changed point")))
     expect:
@@ -365,12 +387,14 @@ test_cases:
       data: [{category: 1, lo: 0, hi: 20, x: 10, total: 30}, {category: 1, lo: 10, hi: 30, x: 20, total: 60}, {category: 2, lo: 0, hi: 20, x: 10, total: null}, {category: 2, lo: 10, hi: 30, x: 20, total: 30}]
 
   - name: "constant parameter filters remove unused scalar lookup sources"
-    scm: |
+    scm: |-
       (begin
         (define request (newsession))
         (define shaped (sql_parameterize_select_literals
           "SELECT d.lo,(SELECT COUNT(*) FROM grc_events e WHERE e.happened_at>=d.lo AND e.happened_at<d.hi AND (CASE WHEN p.mode=2 THEN TRUE ELSE (SELECT w.tenant_id FROM grc_windows w WHERE w.id=(SELECT x.tenant_id FROM grc_events x WHERE x.id=e.id LIMIT 1) LIMIT 1)=p.mode END) AND (p.tenant IS NULL OR e.tenant_id=p.tenant)) AS total FROM (SELECT 0 AS lo,1000 AS hi UNION ALL SELECT 500,1500) d CROSS JOIN (SELECT NULL AS tenant,0x32 AS mode) p ORDER BY d.lo" true))
         (mapIndex (cadr shaped) (lambda (i value) (request (concat "v" (+ i 1)) value)))
+        (request "__memcp_sql_literal_parameters" (if (equal? (count shaped) 4)
+          (list (car shaped) (nth shaped 3)) nil))
         (define plan (with_session request (lambda ()
           (parse_sql "memcp-tests" (car shaped) nil request nil))))
         (if (regexp_test (serialize plan) "grc_windows")
@@ -630,12 +654,12 @@ test_cases:
       (begin
         (define __snapshot_test_actual
           (begin
-            (define source '("e" "memcp-tests" "grc_events" false nil))
+            (define source '("e" "memcp-tests" "grc_events" false nil (sql_relation_declarations "memcp-tests" "grc_events" nil)))
             (define expression '('apply '('get_column "e" false "$recset_contains" false) '('list '__candidates)))
             (define filter (lower_column_expr_for_alias source expression))
             (define joined (lower_column_expr_for_join (list source) "e" expression))
             (if (not (equal? filter joined)) (error "membership callback lowering differs") true)
-            (serialize (compile_scan_plan 'scan_recset nil '('table "memcp-tests" false "grc_events" false)
+            (serialize (compile_scan_plan 'scan_recset nil '('table "memcp-tests" false "grc_events" false nil)
               '('quote '("$recset_contains"))
               (list 'lambda (list recset_contains_callback_symbol) filter))))
         )
@@ -828,11 +852,11 @@ test_cases:
       - sql: "CREATE TABLE grc_multi_windows (id INT PRIMARY KEY, tenant_id INT, range_from INT, range_to INT) ENGINE=memory"
       - scm: |
           (begin
-            (insert (table "memcp-tests" false "grc_multi_events" false)
+            (insert (table "memcp-tests" false "grc_multi_events" false nil)
               '("id" "tenant_id" "happened_at" "amount")
               (map (produceN 6000) (lambda (i)
                 (list (+ i 1) (+ 1 (mod i 2)) i 2))))
-            (insert (table "memcp-tests" false "grc_multi_windows" false)
+            (insert (table "memcp-tests" false "grc_multi_windows" false nil)
               '("id" "tenant_id" "range_from" "range_to")
               (list (list 1 2 0 1000) (list 2 2 500 1500)
                 (list 3 1 1000 3000) (list 4 1 0 3000)))
@@ -941,11 +965,11 @@ test_cases:
       - sql: "CREATE TABLE grc_upgrade_windows (id INT PRIMARY KEY, tenant_id INT, range_from INT, range_to INT) ENGINE=memory"
       - scm: |
           (begin
-            (insert (table "memcp-tests" false "grc_upgrade_events" false)
+            (insert (table "memcp-tests" false "grc_upgrade_events" false nil)
               '("id" "tenant_id" "happened_at")
               (map (produceN 6000) (lambda (i)
                 (list (+ i 1) (+ 1 (mod i 2)) i))))
-            (insert (table "memcp-tests" false "grc_upgrade_windows" false)
+            (insert (table "memcp-tests" false "grc_upgrade_windows" false nil)
               '("id" "tenant_id" "range_from" "range_to")
               (list (list 1 2 0 1000) (list 2 2 500 1500)
                 (list 3 1 1000 3000) (list 4 1 0 3000)))
@@ -1268,11 +1292,11 @@ test_cases:
       - sql: "CREATE TABLE grc_2d_windows (id INT PRIMARY KEY, tenant_id INT, time_from INT, time_to INT, score_from INT, score_to INT) ENGINE=memory"
       - scm: |
           (begin
-            (insert (table "memcp-tests" false "grc_2d_events" false)
+            (insert (table "memcp-tests" false "grc_2d_events" false nil)
               '("id" "tenant_id" "happened_at" "score" "amount")
               (map (produceN 6000) (lambda (i)
                 (list (+ i 1) (+ 1 (mod i 2)) i (mod i 10) 2))))
-            (insert (table "memcp-tests" false "grc_2d_windows" false)
+            (insert (table "memcp-tests" false "grc_2d_windows" false nil)
               '("id" "tenant_id" "time_from" "time_to" "score_from" "score_to")
               (list (list 1 1 1000 3000 2 5)
                 (list 2 1 1500 3500 4 9)
@@ -1392,15 +1416,15 @@ test_cases:
           (!begin
             (createtable "memcp-tests" "grc_cache_dependency" (list (list "column" "id" "int" '() '())) '("engine" "memory") true nil)
             (define cache (make_group_cache "memcp-tests" ".grp:grc-snapshot-dml" (list (list 'snapshot 'axis))))
-            (define sources (lambda () (list (table "memcp-tests" false "grc_cache_dependency" false))))
+            (define sources (lambda () (list (table "memcp-tests" false "grc_cache_dependency" false nil))))
             (define changes (lambda (lo hi) (error "stale anchor survived DML")))
             (define values (lambda (keys) (error "stale delta after DML")))
             (define direct (lambda () (error "unexpected fallback")))
             (define first (snapshot_group_cache cache "value" (lambda () '()) nil 1 4 sources (lambda () '(1 10)) changes values direct))
-            (rebuild (table "memcp-tests" false "grc_cache_dependency" false))
-            (rebuild (table "memcp-tests" false (group_cache_relation cache) false))
+            (rebuild (table "memcp-tests" false "grc_cache_dependency" false nil))
+            (rebuild (table "memcp-tests" false (group_cache_relation cache) false nil))
             (define warm (snapshot_group_cache cache "value" (lambda () '()) nil 1 4 sources (lambda () (error "rebuild discarded snapshot")) changes values direct))
-            (insert (table "memcp-tests" false "grc_cache_dependency" false) '("id") (list (list 4)))
+            (insert (table "memcp-tests" false "grc_cache_dependency" false nil) '("id") (list (list 4)))
             (define next (snapshot_group_cache cache "value" (lambda () '()) nil 2 4 sources (lambda () '(1 99)) changes values direct))
             (if (equal? warm 10) (list first next) (error "rebuild changed snapshot")))
         )
@@ -1439,7 +1463,7 @@ test_cases:
       (begin
         (define actual
           (!begin
-            (define source (table "memcp-tests" false "grc_cache_dependency" false))
+            (define source (table "memcp-tests" false "grc_cache_dependency" false nil))
             (define cache (make_group_cache "memcp-tests" ".grp:grc-rejected-snapshot" (list (list 'snapshot 'axis))))
             (define sources (lambda () (list source)))
             (define rejected (try (lambda ()
@@ -1548,13 +1572,13 @@ test_cases:
           (!begin
             (createtable "memcp-tests" "grc_cache_dependency" (list (list "column" "id" "int" '() '())) '("engine" "memory") true nil)
             (define cache (make_group_cache "memcp-tests" ".grp:grc-snapshot-dependencies" (list (list 'point 'k) (list 'snapshot 'axis))))
-            (define sources (lambda () (list (table "memcp-tests" false "grc_cache_dependency" false))))
+            (define sources (lambda () (list (table "memcp-tests" false "grc_cache_dependency" false nil))))
             (define bad (lambda () (error "unexpected fallback")))
             (define changes (lambda (lo hi) (error "stale snapshot used for delta")))
             (define evaluate (lambda (keys) (error "stale snapshot used for evaluation")))
             (define a (snapshot_group_cache cache "value" (lambda () '(1)) nil 0 4 sources (lambda () '(1 17)) changes evaluate bad))
             (define b (snapshot_group_cache cache "value" (lambda () '(2)) nil 0 4 sources (lambda () '(1 19)) changes evaluate bad))
-            (insert (table "memcp-tests" false "grc_cache_dependency" false) '("id") (list (list 3)))
+            (insert (table "memcp-tests" false "grc_cache_dependency" false nil) '("id") (list (list 3)))
             (define c (snapshot_group_cache cache "value" (lambda () '(1)) nil 0 4 sources (lambda () '(1 23)) changes evaluate bad))
             (if (equal? b 19) (list a c) (error "fixed domains collided")))
         )
@@ -1669,7 +1693,7 @@ test_cases:
       (begin
         (define actual
           (!begin
-            (define source (table "memcp-tests" false "grc_cache_dependency" false))
+            (define source (table "memcp-tests" false "grc_cache_dependency" false nil))
             (define cache (make_group_cache "memcp-tests" ".grp:grc-barrier-snapshot" (list (list 'snapshot 0))))
             (define sources (lambda () (list source)))
             (define rejected (try (lambda ()
@@ -1745,10 +1769,10 @@ test_cases:
           (!begin
             (createtable "memcp-tests" "grc_cache_dependency" (list (list "column" "id" "int" '() '())) '("engine" "memory") true nil)
             (define cache (make_group_cache "memcp-tests" ".grp:grc-point-null-dependencies" (list (list 'point 'k))))
-            (define sources (lambda () (list (table "memcp-tests" false "grc_cache_dependency" false))))
+            (define sources (lambda () (list (table "memcp-tests" false "grc_cache_dependency" false nil))))
             (define a (group_cache_value cache "value" (lambda () '(7)) nil sources (lambda () 43)))
             (define b (group_cache_value cache "value" (lambda () '(8)) nil sources (lambda () 47)))
-            (insert (table "memcp-tests" false "grc_cache_dependency" false) '("id") (list (list 2)))
+            (insert (table "memcp-tests" false "grc_cache_dependency" false nil) '("id") (list (list 2)))
             (define c (group_cache_value cache "value" (lambda () '(7)) nil sources (lambda () nil)))
             (define d (group_cache_value cache "value" (lambda () '(7)) nil sources (lambda () (error "cached NULL was recomputed"))))
             (if (equal? a 43) (list b c d) (error "first binding changed")))
@@ -1766,11 +1790,11 @@ test_cases:
           (!begin
             (createtable "memcp-tests" "grc_cache_dependency" (list (list "column" "id" "int" '() '())) '("engine" "memory") true nil)
             (define cache (make_group_cache "memcp-tests" ".grp:grc-point-dependencies" (list (list 'point 'k))))
-            (define sources (lambda () (list (table "memcp-tests" false "grc_cache_dependency" false))))
+            (define sources (lambda () (list (table "memcp-tests" false "grc_cache_dependency" false nil))))
             (define first (group_cache_value cache "value" (lambda () '(7)) nil sources (lambda () 79)))
-            (rebuild (table "memcp-tests" false "grc_cache_dependency" false))
+            (rebuild (table "memcp-tests" false "grc_cache_dependency" false nil))
             (define warm (group_cache_value cache "value" (lambda () '(7)) nil sources (lambda () (error "rebuild discarded value"))))
-            (insert (table "memcp-tests" false "grc_cache_dependency" false) '("id") (list (list 1)))
+            (insert (table "memcp-tests" false "grc_cache_dependency" false nil) '("id") (list (list 1)))
             (define changed (group_cache_value cache "value" (lambda () '(7)) nil sources (lambda () 83)))
             (if (equal? warm first) (list first changed) (error "rebuild changed point")))
         )
@@ -1785,7 +1809,7 @@ test_cases:
       (begin
         (define actual
           (!begin
-            (define source (table "memcp-tests" false "grc_cache_dependency" false))
+            (define source (table "memcp-tests" false "grc_cache_dependency" false nil))
             (define cache (make_group_cache "memcp-tests" ".grp:grc-barrier-point" (list (list 'point 0))))
             (define sources (lambda () (list source)))
             (define rejected (try (lambda ()
@@ -1921,14 +1945,14 @@ test_cases:
       - sql: "CREATE TABLE grc_topology_source (id INT PRIMARY KEY) ENGINE=memory"
       - scm: |
           (!begin
-            (insert (table "memcp-tests" false "grc_topology_source" false) '("id")
+            (insert (table "memcp-tests" false "grc_topology_source" false nil) '("id")
               (map (produceN 64) (lambda (i) (list i))))
-            (rebuild (table "memcp-tests" false "grc_topology_source" false) true false))
+            (rebuild (table "memcp-tests" false "grc_topology_source" false nil) true false))
       - sql: "DELETE FROM grc_topology_source WHERE id < 10"
       - sql: "INSERT INTO grc_topology_source VALUES (100), (101)"
     scm: |
       (!begin
-        (define source (table "memcp-tests" false "grc_topology_source" false))
+        (define source (table "memcp-tests" false "grc_topology_source" false nil))
         (define sources (lambda () (list source)))
         (define snapshot (make_group_cache "memcp-tests" ".grp:grc-topology-snapshot"
           (list (list 'snapshot 0))))
@@ -1943,8 +1967,8 @@ test_cases:
         (define initial_point (group_cache_value point "value" (lambda () '(10)) nil sources count_rows))
         (group_cache_value point "value" (lambda () '(20)) nil sources count_rows)
         (probe 20 forbidden)
-        (define snapshot_table (table "memcp-tests" false (group_cache_relation snapshot) false))
-        (define point_table (table "memcp-tests" false (group_cache_relation point) false))
+        (define snapshot_table (table "memcp-tests" false (group_cache_relation snapshot) false nil))
+        (define point_table (table "memcp-tests" false (group_cache_relation point) false nil))
         /* Source has real delta inserts and tombstones; cache rows are deltas too. */
         (rebuild source true false)
         (rebuild snapshot_table true false)
@@ -1974,10 +1998,10 @@ test_cases:
       - sql: "CREATE TABLE grc_retention_windows (id INT PRIMARY KEY, tenant_id INT, range_from INT, range_to INT) ENGINE=memory"
       - scm: |
           (!begin
-            (insert (table "memcp-tests" false "grc_retention_events" false)
+            (insert (table "memcp-tests" false "grc_retention_events" false nil)
               '("id" "tenant_id" "happened_at" "amount")
               (map (produceN 6000) (lambda (i) (list (+ i 1) 1 0 nil))))
-            (insert (table "memcp-tests" false "grc_retention_windows" false)
+            (insert (table "memcp-tests" false "grc_retention_windows" false nil)
               '("id" "tenant_id" "range_from" "range_to")
               (map (produceN 64) (lambda (i) (list (+ i 1) 1 (+ 10 i) (+ 11 i)))))
             (rebuild) true)
@@ -1999,7 +2023,7 @@ test_cases:
         (define names (merge_unique (list (collect (parse_sql "memcp-tests" query nil (newsession) nil)))))
         (globalvars "__test_retention_names" names)
         (define sizes (map names (lambda (name)
-          (scan nil (table "memcp-tests" false name false) '() '() '() (lambda () true)
+          (scan nil (table "memcp-tests" false name false nil) '() '() '() (lambda () true)
             '() scan_count 0 + false))))
         (if (and (not (empty_list? sizes))
           (reduce sizes (lambda (ok n) (and ok (> n 0) (<= n 3))) true)) true
@@ -2039,7 +2063,7 @@ test_cases:
   - name: "deleted rows restore empty aggregate semantics after rebuild"
     setup:
       - sql: "DELETE FROM grc_retention_events WHERE id=6001"
-      - scm: '(rebuild (table "memcp-tests" false "grc_retention_events" false))'
+      - scm: '(rebuild (table "memcp-tests" false "grc_retention_events" false nil))'
     sql: |
       SELECT w.id,
         (SELECT COUNT(*) FROM grc_retention_events e
@@ -2057,7 +2081,7 @@ test_cases:
     scm: |
       (begin
         (define sizes (map (globalvars "__test_retention_names") (lambda (name)
-          (scan nil (table "memcp-tests" false name false) '() '() '() (lambda () true)
+          (scan nil (table "memcp-tests" false name false nil) '() '() '() (lambda () true)
             '() scan_count 0 + false))))
         (if (and (not (empty_list? sizes))
           (reduce sizes (lambda (ok n) (and ok (equal? n 2))) true)) true
@@ -2106,7 +2130,7 @@ test_cases:
   - name: "first board establishes complete populated range coverage"
     setup:
       - scm: |
-          (insert (table "memcp-tests" false "grc_retention_events" false)
+          (insert (table "memcp-tests" false "grc_retention_events" false nil)
             '("id" "tenant_id" "happened_at" "amount")
             (map (produceN 64) (lambda (i) (list (+ 7000 i) 1 (+ 10 i) 1))))
     sql: |
@@ -2153,7 +2177,7 @@ test_cases:
             (lambda () (!begin (calls "full" (+ (calls "full") 1)) '(1 10 2 20)))
             (lambda (lo hi) '()) (lambda (keys) (error "empty delta evaluated"))
             (lambda () (error "unexpected fallback"))) values)) '()))
-        (define rows (scan nil (table "memcp-tests" false ".grp:retention-snapshot" false)
+        (define rows (scan nil (table "memcp-tests" false ".grp:retention-snapshot" false nil)
           '() '() '() (lambda () true) '() scan_count 0 + false))
         (if (and (equal? (calls "full") 1) (equal? rows 2)
           (reduce values (lambda (ok n) (and ok (equal? n 30))) true)
@@ -2175,7 +2199,7 @@ test_cases:
         (and (equal? value 30)
           (nil? (group_cache_read_cell cache '(1 63) "total" nil))
           (equal? (group_cache_read_cell cache '(1 63) "other" nil) '(99))
-          (equal? (discard_cache_value nil (table "memcp-tests" false ".grp:retention-snapshot" false)
+          (equal? (discard_cache_value nil (table "memcp-tests" false ".grp:retention-snapshot" false nil)
             (group_cache_dimension_names cache) '(1 63) "other" '(98)) 0)
           (equal? (group_cache_read_cell cache '(1 63) "other" nil) '(99)))))
     expect: {data: [true]}
@@ -2185,10 +2209,10 @@ test_cases:
       (!begin
         (define cache (make_group_cache "memcp-tests" ".grp:retention-snapshot"
           (list (list 'point 'tenant) (list 'snapshot 'time))))
-        (define retired (discard_cache_value nil (table "memcp-tests" false ".grp:retention-snapshot" false)
+        (define retired (discard_cache_value nil (table "memcp-tests" false ".grp:retention-snapshot" false nil)
           (group_cache_dimension_names cache) '(1 63) "other" '(99)))
         (and (equal? retired 1)
-          (equal? (scan nil (table "memcp-tests" false ".grp:retention-snapshot" false)
+          (equal? (scan nil (table "memcp-tests" false ".grp:retention-snapshot" false nil)
             '() '() '() (lambda () true) '() scan_count 0 + false) 2)
           (not (nil? (group_cache_read_cell cache '(1 0) "total" nil)))
           (not (nil? (group_cache_read_cell cache '(1 64) "total" nil))))))
@@ -2196,7 +2220,7 @@ test_cases:
 
   - name: "retained snapshot values survive physical compaction"
     setup:
-      - scm: '(rebuild (table "memcp-tests" false ".grp:retention-snapshot" false))'
+      - scm: '(rebuild (table "memcp-tests" false ".grp:retention-snapshot" false nil))'
     scm: |
       (snapshot_group_cache (make_group_cache "memcp-tests" ".grp:retention-snapshot"
         (list (list 'point 'tenant) (list 'snapshot 'time))) "total" (lambda () '(1)) nil 64 4
@@ -2207,12 +2231,12 @@ test_cases:
 
   - name: "cache retirement rejects application tables"
     scm: |
-      (discard_cache_value nil (table "memcp-tests" false "grc_events" false) '("id") '(1) "amount" 2)
+      (discard_cache_value nil (table "memcp-tests" false "grc_events" false nil) '("id") '(1) "amount" 2)
     expect: {error: true}
 
   - name: "cache retirement rejects incomplete coordinates"
     scm: |
-      (discard_cache_value nil (table "memcp-tests" false ".grp:retention-snapshot" false) '("snapshot_0") '(64) "total" '(1))
+      (discard_cache_value nil (table "memcp-tests" false ".grp:retention-snapshot" false nil) '("snapshot_0") '(64) "total" '(1))
     expect: {error: true}
 
   - name: "snapshot retention preserves all coordinates of the active SQL request"
@@ -2253,3 +2277,882 @@ test_cases:
         (and (equal? (count (merged)) 1)
           (equal? (merged (serialize '(0 0 0 20 0 0 0 5))) '(0 0 0 20 0 0 0 5))))
     expect: {data: [true]}
+
+  # Added complete-result range/count cohorts; fixture setup is case-scoped.
+  - name: large group before window
+    sql: SELECT tenant_id, COUNT(*) AS n, SUM(amount) AS amount FROM up_group_events GROUP BY tenant_id ORDER BY tenant_id
+    timeout: 30
+    expect:
+      rows: 2
+      data:
+      - tenant_id: 1
+        n: 3000
+        amount: 26992
+      - tenant_id: 2
+        n: 3000
+        amount: 27000
+    setup:
+    - sql: DROP TABLE IF EXISTS up_group_windows
+    - sql: DROP TABLE IF EXISTS up_group_events
+    - sql: CREATE TABLE up_group_events(id INT PRIMARY KEY,tenant_id INT,happened_at INT,amount INT)
+    - sql: CREATE TABLE up_group_windows(id INT PRIMARY KEY,tenant_id INT,range_to INT)
+    - scm: (!begin (insert (table "memcp-tests" false "up_group_events" false nil) (list "id" "tenant_id" "happened_at"
+        "amount") (map (produceN 6000) (lambda (i) (list (+ i 1) (+ 1 (mod i 2)) i (+ 1 (mod i 17)))))) (insert (table
+        "memcp-tests" false "up_group_windows" false nil) (list "id" "tenant_id" "range_to") (list (list 1 2 1000) (list
+        2 2 1500) (list 3 1 3000) (list 4 1 3000))) (rebuild (table "memcp-tests" false "up_group_events" false nil)) (rebuild
+        (table "memcp-tests" false "up_group_windows" false nil)) true)
+    - sql: DROP TABLE IF EXISTS range_domain_single
+    - sql: DROP TABLE IF EXISTS range_domain_callers
+    - sql: DROP TABLE IF EXISTS range_domain_events
+    - sql: CREATE TABLE range_domain_events(id INT PRIMARY KEY,k INT,position INT,amount INT)
+    - sql: CREATE TABLE range_domain_callers(id INT PRIMARY KEY,k INT,upper_bound INT)
+    - sql: CREATE TABLE range_domain_single(id INT PRIMARY KEY,k INT,upper_bound INT)
+    - scm: "(begin\n (insert (table \"memcp-tests\" false \"range_domain_events\" false nil) (list \"id\" \"k\" \"position\"\
+        \ \"amount\")\n   (map (produceN 6000) (lambda (i) (list (+ i 1) (+ 1 (mod i 2)) i (if (equal? (mod i 5) 0) nil\
+        \ (+ 1 (mod i 7)))))))\n (insert (table \"memcp-tests\" false \"range_domain_events\" false nil) (list \"id\" \"\
+        k\" \"position\" \"amount\")\n   (list (list 6001 nil 0 999) (list 6002 3 0 0) (list 6003 4 0 nil)))\n (rebuild\
+        \ (table \"memcp-tests\" false \"range_domain_events\" false nil)) true)"
+    - sql: INSERT INTO range_domain_callers VALUES (1,1,10),(2,1,10),(3,NULL,10),(4,99,10),(5,2,NULL),(6,1,-1),(7,1,20),(8,2,5999),(9,3,0),(10,4,0)
+    - sql: INSERT INTO range_domain_single VALUES(1,1,10)
+    - scm: (begin (rebuild (table "memcp-tests" false "range_domain_callers" false nil)) (rebuild (table "memcp-tests"
+        false "range_domain_single" false nil)) true)
+  - name: original upgrade grouped window totals
+    sql: SELECT grouped.* FROM (SELECT tenant_id, COUNT(*) AS n, SUM(COUNT(*)) OVER () AS total_n, SUM(amount) AS amount,
+      SUM(SUM(amount)) OVER () AS total FROM (SELECT tenant_id, amount FROM up_group_events) rows_in GROUP BY tenant_id)
+      grouped WHERE TRUE ORDER BY grouped.tenant_id LIMIT 72 OFFSET 0
+    timeout: 30
+    expect:
+      rows: 2
+      data:
+      - tenant_id: 1
+        n: 3000
+        total_n: 6000
+        amount: 26992
+        total: 53992
+      - tenant_id: 2
+        n: 3000
+        total_n: 6000
+        amount: 27000
+        total: 53992
+  - name: original upgrade correlated range sum
+    sql: SELECT w.id, (SELECT SUM(e.amount) FROM up_group_events e WHERE e.tenant_id=w.tenant_id AND e.happened_at<=w.range_to)
+      AS total FROM up_group_windows w ORDER BY w.id
+    timeout: 30
+    expect:
+      rows: 4
+      data:
+      - id: 1
+        total: 4493
+      - id: 2
+        total: 6738
+      - id: 3
+        total: 13489
+      - id: 4
+        total: 13489
+  - name: sql caller range SUM COUNT NULL and duplicate domains
+    sql: SELECT w.id,(SELECT SUM(e.amount) FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS total,(SELECT
+      COUNT(*) FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS matched,(SELECT COUNT(e.amount)
+      FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS nonnull FROM range_domain_callers w ORDER
+      BY w.id
+    timeout: 30
+    expect:
+      rows: 10
+      data:
+      - id: 1
+        total: 17
+        matched: 6
+        nonnull: 4
+      - id: 2
+        total: 17
+        matched: 6
+        nonnull: 4
+      - id: 3
+        total: null
+        matched: 0
+        nonnull: 0
+      - id: 4
+        total: null
+        matched: 0
+        nonnull: 0
+      - id: 5
+        total: null
+        matched: 0
+        nonnull: 0
+      - id: 6
+        total: null
+        matched: 0
+        nonnull: 0
+      - id: 7
+        total: 32
+        matched: 11
+        nonnull: 8
+      - id: 8
+        total: 9599
+        matched: 3000
+        nonnull: 2400
+      - id: 9
+        total: 0
+        matched: 1
+        nonnull: 1
+      - id: 10
+        total: null
+        matched: 1
+        nonnull: 0
+    syntax: sql
+  - name: psql caller range SUM COUNT NULL and duplicate domains
+    sql: SELECT w.id,(SELECT SUM(e.amount) FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS total,(SELECT
+      COUNT(*) FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS matched,(SELECT COUNT(e.amount)
+      FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS nonnull FROM range_domain_callers w ORDER
+      BY w.id
+    timeout: 30
+    expect:
+      rows: 10
+      data:
+      - id: 1
+        total: 17
+        matched: 6
+        nonnull: 4
+      - id: 2
+        total: 17
+        matched: 6
+        nonnull: 4
+      - id: 3
+        total: null
+        matched: 0
+        nonnull: 0
+      - id: 4
+        total: null
+        matched: 0
+        nonnull: 0
+      - id: 5
+        total: null
+        matched: 0
+        nonnull: 0
+      - id: 6
+        total: null
+        matched: 0
+        nonnull: 0
+      - id: 7
+        total: 32
+        matched: 11
+        nonnull: 8
+      - id: 8
+        total: 9599
+        matched: 3000
+        nonnull: 2400
+      - id: 9
+        total: 0
+        matched: 1
+        nonnull: 1
+      - id: 10
+        total: null
+        matched: 1
+        nonnull: 0
+    syntax: psql
+  - name: tsql caller range SUM COUNT NULL and duplicate domains
+    sql: SELECT w.id,(SELECT SUM(e.amount) FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS total,(SELECT
+      COUNT(*) FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS matched,(SELECT COUNT(e.amount)
+      FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS nonnull FROM range_domain_callers w ORDER
+      BY w.id
+    timeout: 30
+    expect:
+      rows: 10
+      data:
+      - id: 1
+        total: 17
+        matched: 6
+        nonnull: 4
+      - id: 2
+        total: 17
+        matched: 6
+        nonnull: 4
+      - id: 3
+        total: null
+        matched: 0
+        nonnull: 0
+      - id: 4
+        total: null
+        matched: 0
+        nonnull: 0
+      - id: 5
+        total: null
+        matched: 0
+        nonnull: 0
+      - id: 6
+        total: null
+        matched: 0
+        nonnull: 0
+      - id: 7
+        total: 32
+        matched: 11
+        nonnull: 8
+      - id: 8
+        total: 9599
+        matched: 3000
+        nonnull: 2400
+      - id: 9
+        total: 0
+        matched: 1
+        nonnull: 1
+      - id: 10
+        total: null
+        matched: 1
+        nonnull: 0
+    syntax: tsql
+  - name: Repeated range query retains complete results
+    sql: SELECT w.id,(SELECT SUM(e.amount) FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS total,(SELECT
+      COUNT(*) FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS matched,(SELECT COUNT(e.amount)
+      FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS nonnull FROM range_domain_callers w ORDER
+      BY w.id
+    timeout: 30
+    expect:
+      rows: 10
+      data:
+      - id: 1
+        total: 17
+        matched: 6
+        nonnull: 4
+      - id: 2
+        total: 17
+        matched: 6
+        nonnull: 4
+      - id: 3
+        total: null
+        matched: 0
+        nonnull: 0
+      - id: 4
+        total: null
+        matched: 0
+        nonnull: 0
+      - id: 5
+        total: null
+        matched: 0
+        nonnull: 0
+      - id: 6
+        total: null
+        matched: 0
+        nonnull: 0
+      - id: 7
+        total: 32
+        matched: 11
+        nonnull: 8
+      - id: 8
+        total: 9599
+        matched: 3000
+        nonnull: 2400
+      - id: 9
+        total: 0
+        matched: 1
+        nonnull: 1
+      - id: 10
+        total: null
+        matched: 1
+        nonnull: 0
+  - name: Range payload also reads the complete caller binding
+    sql: SELECT w.id,(SELECT SUM(e.amount*w.id) FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound)
+      AS total,(SELECT COUNT(*) FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS matched,(SELECT
+      COUNT(e.amount) FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS nonnull FROM range_domain_callers
+      w ORDER BY w.id
+    timeout: 30
+    expect:
+      rows: 10
+      data:
+      - id: 1
+        total: 17
+        matched: 6
+        nonnull: 4
+      - id: 2
+        total: 34
+        matched: 6
+        nonnull: 4
+      - id: 3
+        total: null
+        matched: 0
+        nonnull: 0
+      - id: 4
+        total: null
+        matched: 0
+        nonnull: 0
+      - id: 5
+        total: null
+        matched: 0
+        nonnull: 0
+      - id: 6
+        total: null
+        matched: 0
+        nonnull: 0
+      - id: 7
+        total: 224
+        matched: 11
+        nonnull: 8
+      - id: 8
+        total: 76792
+        matched: 3000
+        nonnull: 2400
+      - id: 9
+        total: 0
+        matched: 1
+        nonnull: 1
+      - id: 10
+        total: null
+        matched: 1
+        nonnull: 0
+  - name: Empty range domains retain caller rows under WHERE
+    sql: SELECT w.id FROM range_domain_callers w WHERE (SELECT COUNT(*) FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound)=0
+      ORDER BY w.id
+    timeout: 30
+    expect:
+      rows: 4
+      data:
+      - id: 3
+      - id: 4
+      - id: 5
+      - id: 6
+  - name: Single caller nonempty direct bounded range
+    sql: SELECT w.id,(SELECT SUM(e.amount) FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS total,(SELECT
+      COUNT(*) FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS matched,(SELECT COUNT(e.amount)
+      FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS nonnull FROM range_domain_single w ORDER
+      BY w.id
+    timeout: 30
+    expect:
+      rows: 1
+      data:
+      - id: 1
+        total: 17
+        matched: 6
+        nonnull: 4
+    setup:
+    - sql: UPDATE range_domain_single SET k=1,upper_bound=10 WHERE id=1
+  - name: Single caller NULL point rejects NULL RHS equality
+    sql: SELECT w.id,(SELECT SUM(e.amount) FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS total,(SELECT
+      COUNT(*) FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS matched,(SELECT COUNT(e.amount)
+      FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS nonnull FROM range_domain_single w ORDER
+      BY w.id
+    timeout: 30
+    expect:
+      rows: 1
+      data:
+      - id: 1
+        total: null
+        matched: 0
+        nonnull: 0
+    setup:
+    - sql: UPDATE range_domain_single SET k=NULL,upper_bound=10 WHERE id=1
+  - name: Single caller NULL upper has empty group
+    sql: SELECT w.id,(SELECT SUM(e.amount) FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS total,(SELECT
+      COUNT(*) FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS matched,(SELECT COUNT(e.amount)
+      FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS nonnull FROM range_domain_single w ORDER
+      BY w.id
+    timeout: 30
+    expect:
+      rows: 1
+      data:
+      - id: 1
+        total: null
+        matched: 0
+        nonnull: 0
+    setup:
+    - sql: UPDATE range_domain_single SET k=2,upper_bound=NULL WHERE id=1
+  - name: Single caller missing point has empty group
+    sql: SELECT w.id,(SELECT SUM(e.amount) FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS total,(SELECT
+      COUNT(*) FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS matched,(SELECT COUNT(e.amount)
+      FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS nonnull FROM range_domain_single w ORDER
+      BY w.id
+    timeout: 30
+    expect:
+      rows: 1
+      data:
+      - id: 1
+        total: null
+        matched: 0
+        nonnull: 0
+    setup:
+    - sql: UPDATE range_domain_single SET k=99,upper_bound=10 WHERE id=1
+  - name: Single caller actual zero SUM remains zero
+    sql: SELECT w.id,(SELECT SUM(e.amount) FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS total,(SELECT
+      COUNT(*) FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS matched,(SELECT COUNT(e.amount)
+      FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS nonnull FROM range_domain_single w ORDER
+      BY w.id
+    timeout: 30
+    expect:
+      rows: 1
+      data:
+      - id: 1
+        total: 0
+        matched: 1
+        nonnull: 1
+    setup:
+    - sql: UPDATE range_domain_single SET k=3,upper_bound=0 WHERE id=1
+  - name: Single caller matched all NULL payload retains count
+    sql: SELECT w.id,(SELECT SUM(e.amount) FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS total,(SELECT
+      COUNT(*) FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS matched,(SELECT COUNT(e.amount)
+      FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS nonnull FROM range_domain_single w ORDER
+      BY w.id
+    timeout: 30
+    expect:
+      rows: 1
+      data:
+      - id: 1
+        total: null
+        matched: 1
+        nonnull: 0
+    setup:
+    - sql: UPDATE range_domain_single SET k=4,upper_bound=0 WHERE id=1
+  - name: Native source value change invalidates range aggregate state
+    sql: SELECT w.id,(SELECT SUM(e.amount) FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS total,(SELECT
+      COUNT(*) FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS matched,(SELECT COUNT(e.amount)
+      FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS nonnull FROM range_domain_callers w ORDER
+      BY w.id
+    timeout: 30
+    expect:
+      rows: 10
+      data:
+      - id: 1
+        total: 117
+        matched: 6
+        nonnull: 5
+      - id: 2
+        total: 117
+        matched: 6
+        nonnull: 5
+      - id: 3
+        total: null
+        matched: 0
+        nonnull: 0
+      - id: 4
+        total: null
+        matched: 0
+        nonnull: 0
+      - id: 5
+        total: null
+        matched: 0
+        nonnull: 0
+      - id: 6
+        total: null
+        matched: 0
+        nonnull: 0
+      - id: 7
+        total: 132
+        matched: 11
+        nonnull: 9
+      - id: 8
+        total: 9599
+        matched: 3000
+        nonnull: 2400
+      - id: 9
+        total: 0
+        matched: 1
+        nonnull: 1
+      - id: 10
+        total: null
+        matched: 1
+        nonnull: 0
+    setup:
+    - sql: UPDATE range_domain_events SET amount=100 WHERE id=1
+  - name: Native source range coordinate change invalidates membership
+    sql: SELECT w.id,(SELECT SUM(e.amount) FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS total,(SELECT
+      COUNT(*) FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS matched,(SELECT COUNT(e.amount)
+      FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS nonnull FROM range_domain_callers w ORDER
+      BY w.id
+    timeout: 30
+    expect:
+      rows: 10
+      data:
+      - id: 1
+        total: 17
+        matched: 5
+        nonnull: 4
+      - id: 2
+        total: 17
+        matched: 5
+        nonnull: 4
+      - id: 3
+        total: null
+        matched: 0
+        nonnull: 0
+      - id: 4
+        total: null
+        matched: 0
+        nonnull: 0
+      - id: 5
+        total: null
+        matched: 0
+        nonnull: 0
+      - id: 6
+        total: null
+        matched: 0
+        nonnull: 0
+      - id: 7
+        total: 32
+        matched: 10
+        nonnull: 8
+      - id: 8
+        total: 9599
+        matched: 3000
+        nonnull: 2400
+      - id: 9
+        total: 0
+        matched: 1
+        nonnull: 1
+      - id: 10
+        total: null
+        matched: 1
+        nonnull: 0
+    setup:
+    - sql: UPDATE range_domain_events SET position=10000 WHERE id=1
+  - name: Caller boundary change uses its current domain
+    sql: SELECT w.id,(SELECT SUM(e.amount) FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS total,(SELECT
+      COUNT(*) FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS matched,(SELECT COUNT(e.amount)
+      FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS nonnull FROM range_domain_callers w ORDER
+      BY w.id
+    timeout: 30
+    expect:
+      rows: 10
+      data:
+      - id: 1
+        total: 8
+        matched: 2
+        nonnull: 2
+      - id: 2
+        total: 17
+        matched: 5
+        nonnull: 4
+      - id: 3
+        total: null
+        matched: 0
+        nonnull: 0
+      - id: 4
+        total: null
+        matched: 0
+        nonnull: 0
+      - id: 5
+        total: null
+        matched: 0
+        nonnull: 0
+      - id: 6
+        total: null
+        matched: 0
+        nonnull: 0
+      - id: 7
+        total: 32
+        matched: 10
+        nonnull: 8
+      - id: 8
+        total: 9599
+        matched: 3000
+        nonnull: 2400
+      - id: 9
+        total: 0
+        matched: 1
+        nonnull: 1
+      - id: 10
+        total: null
+        matched: 1
+        nonnull: 0
+    setup:
+    - sql: UPDATE range_domain_callers SET upper_bound=5 WHERE id=1
+  - name: Caller payload indicator preserves complete full rows
+    sql: SELECT w.id,(SELECT COUNT(CASE WHEN e.amount>w.id THEN e.amount END) FROM range_domain_events e WHERE e.k=w.k
+      AND e.position<=w.upper_bound) AS nonnull FROM range_domain_callers w ORDER BY w.id
+    expect:
+      rows: 10
+      data:
+      - id: 1
+        nonnull: 4
+      - id: 2
+        nonnull: 3
+      - id: 3
+        nonnull: 0
+      - id: 4
+        nonnull: 0
+      - id: 5
+        nonnull: 0
+      - id: 6
+        nonnull: 0
+      - id: 7
+        nonnull: 0
+      - id: 8
+        nonnull: 0
+      - id: 9
+        nonnull: 0
+      - id: 10
+        nonnull: 0
+    timeout: 30
+    setup:
+    - sql: DROP TABLE IF EXISTS up_group_windows
+    - sql: DROP TABLE IF EXISTS up_group_events
+    - sql: CREATE TABLE up_group_events(id INT PRIMARY KEY,tenant_id INT,happened_at INT,amount INT)
+    - sql: CREATE TABLE up_group_windows(id INT PRIMARY KEY,tenant_id INT,range_to INT)
+    - scm: (!begin (insert (table "memcp-tests" false "up_group_events" false nil) (list "id" "tenant_id" "happened_at"
+        "amount") (map (produceN 6000) (lambda (i) (list (+ i 1) (+ 1 (mod i 2)) i (+ 1 (mod i 17)))))) (insert (table
+        "memcp-tests" false "up_group_windows" false nil) (list "id" "tenant_id" "range_to") (list (list 1 2 1000) (list
+        2 2 1500) (list 3 1 3000) (list 4 1 3000))) (rebuild (table "memcp-tests" false "up_group_events" false nil)) (rebuild
+        (table "memcp-tests" false "up_group_windows" false nil)) true)
+    - sql: DROP TABLE IF EXISTS range_domain_single
+    - sql: DROP TABLE IF EXISTS range_domain_callers
+    - sql: DROP TABLE IF EXISTS range_domain_events
+    - sql: CREATE TABLE range_domain_events(id INT PRIMARY KEY,k INT,position INT,amount INT)
+    - sql: CREATE TABLE range_domain_callers(id INT PRIMARY KEY,k INT,upper_bound INT)
+    - sql: CREATE TABLE range_domain_single(id INT PRIMARY KEY,k INT,upper_bound INT)
+    - scm: "(begin\n (insert (table \"memcp-tests\" false \"range_domain_events\" false nil) (list \"id\" \"k\" \"position\"\
+        \ \"amount\")\n   (map (produceN 6000) (lambda (i) (list (+ i 1) (+ 1 (mod i 2)) i (if (equal? (mod i 5) 0) nil\
+        \ (+ 1 (mod i 7)))))))\n (insert (table \"memcp-tests\" false \"range_domain_events\" false nil) (list \"id\" \"\
+        k\" \"position\" \"amount\")\n   (list (list 6001 nil 0 999) (list 6002 3 0 0) (list 6003 4 0 nil)))\n (rebuild\
+        \ (table \"memcp-tests\" false \"range_domain_events\" false nil)) true)"
+    - sql: INSERT INTO range_domain_callers VALUES (1,1,10),(2,1,10),(3,NULL,10),(4,99,10),(5,2,NULL),(6,1,-1),(7,1,20),(8,2,5999),(9,3,0),(10,4,0)
+    - sql: INSERT INTO range_domain_single VALUES(1,1,10)
+    - scm: (begin (rebuild (table "memcp-tests" false "range_domain_callers" false nil)) (rebuild (table "memcp-tests"
+        false "range_domain_single" false nil)) true)
+  - name: Caller payload indicator remains fresh after NULL becomes value
+    setup:
+    - sql: UPDATE range_domain_events SET amount=100 WHERE id=1
+    sql: SELECT w.id,(SELECT COUNT(CASE WHEN e.amount>w.id THEN e.amount END) FROM range_domain_events e WHERE e.k=w.k
+      AND e.position<=w.upper_bound) AS nonnull FROM range_domain_callers w ORDER BY w.id
+    expect:
+      rows: 10
+      data:
+      - id: 1
+        nonnull: 5
+      - id: 2
+        nonnull: 4
+      - id: 3
+        nonnull: 0
+      - id: 4
+        nonnull: 0
+      - id: 5
+        nonnull: 0
+      - id: 6
+        nonnull: 0
+      - id: 7
+        nonnull: 1
+      - id: 8
+        nonnull: 0
+      - id: 9
+        nonnull: 0
+      - id: 10
+        nonnull: 0
+    timeout: 30
+  - name: Residual OR count remains a complete maintained predicate
+    sql: SELECT w.id,(SELECT COUNT(e.amount) FROM range_domain_events e WHERE (e.k=w.k OR e.id=w.id) AND e.position<=w.upper_bound)
+      AS nonnull FROM range_domain_callers w ORDER BY w.id
+    expect:
+      rows: 10
+      data:
+      - id: 1
+        nonnull: 5
+      - id: 2
+        nonnull: 6
+      - id: 3
+        nonnull: 1
+      - id: 4
+        nonnull: 1
+      - id: 5
+        nonnull: 0
+      - id: 6
+        nonnull: 0
+      - id: 7
+        nonnull: 9
+      - id: 8
+        nonnull: 2400
+      - id: 9
+        nonnull: 1
+      - id: 10
+        nonnull: 0
+    timeout: 30
+  - name: Session condition count 10 keeps actual invocation input
+    syntax: tsql
+    session_id: delta-indicator-session
+    sql: DECLARE @cut INT; SET @cut=10; SELECT w.id,(SELECT COUNT(CASE WHEN e.amount>@cut THEN e.amount END) FROM range_domain_events
+      e WHERE e.k=w.k AND e.position<=w.upper_bound) AS nonnull FROM range_domain_callers w ORDER BY w.id
+    expect:
+      rows: 10
+      data:
+      - id: 1
+        nonnull: 1
+      - id: 2
+        nonnull: 1
+      - id: 3
+        nonnull: 0
+      - id: 4
+        nonnull: 0
+      - id: 5
+        nonnull: 0
+      - id: 6
+        nonnull: 0
+      - id: 7
+        nonnull: 1
+      - id: 8
+        nonnull: 0
+      - id: 9
+        nonnull: 0
+      - id: 10
+        nonnull: 0
+    timeout: 30
+  - name: Session condition count NULL keeps actual invocation input
+    syntax: tsql
+    session_id: delta-indicator-session
+    sql: DECLARE @cut INT; SET @cut=NULL; SELECT w.id,(SELECT COUNT(CASE WHEN e.amount>@cut THEN e.amount END) FROM range_domain_events
+      e WHERE e.k=w.k AND e.position<=w.upper_bound) AS nonnull FROM range_domain_callers w ORDER BY w.id
+    expect:
+      rows: 10
+      data:
+      - id: 1
+        nonnull: 0
+      - id: 2
+        nonnull: 0
+      - id: 3
+        nonnull: 0
+      - id: 4
+        nonnull: 0
+      - id: 5
+        nonnull: 0
+      - id: 6
+        nonnull: 0
+      - id: 7
+        nonnull: 0
+      - id: 8
+        nonnull: 0
+      - id: 9
+        nonnull: 0
+      - id: 10
+        nonnull: 0
+    timeout: 30
+  - name: One carrier retains distinct upper-bound preparations
+    sql: SELECT w.id,(SELECT SUM(e.amount) FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS by_upper,(SELECT
+      SUM(e.amount) FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.id) AS by_id FROM range_domain_callers w
+      ORDER BY w.id
+    timeout: 30
+    expect:
+      rows: 10
+      data:
+      - id: 1
+        by_upper: 17
+        by_id: null
+      - id: 2
+        by_upper: 17
+        by_id: 3
+      - id: 3
+        by_upper: null
+        by_id: null
+      - id: 4
+        by_upper: null
+        by_id: null
+      - id: 5
+        by_upper: null
+        by_id: 6
+      - id: 6
+        by_upper: null
+        by_id: 15
+      - id: 7
+        by_upper: 32
+        by_id: 15
+      - id: 8
+        by_upper: 9599
+        by_id: 7
+      - id: 9
+        by_upper: 0
+        by_id: 0
+      - id: 10
+        by_upper: null
+        by_id: null
+    setup:
+    - sql: DROP TABLE IF EXISTS up_group_windows
+    - sql: DROP TABLE IF EXISTS up_group_events
+    - sql: CREATE TABLE up_group_events(id INT PRIMARY KEY,tenant_id INT,happened_at INT,amount INT)
+    - sql: CREATE TABLE up_group_windows(id INT PRIMARY KEY,tenant_id INT,range_to INT)
+    - scm: (!begin (insert (table "memcp-tests" false "up_group_events" false nil) (list "id" "tenant_id" "happened_at"
+        "amount") (map (produceN 6000) (lambda (i) (list (+ i 1) (+ 1 (mod i 2)) i (+ 1 (mod i 17)))))) (insert (table
+        "memcp-tests" false "up_group_windows" false nil) (list "id" "tenant_id" "range_to") (list (list 1 2 1000) (list
+        2 2 1500) (list 3 1 3000) (list 4 1 3000))) (rebuild (table "memcp-tests" false "up_group_events" false nil)) (rebuild
+        (table "memcp-tests" false "up_group_windows" false nil)) true)
+    - sql: DROP TABLE IF EXISTS range_domain_single
+    - sql: DROP TABLE IF EXISTS range_domain_callers
+    - sql: DROP TABLE IF EXISTS range_domain_events
+    - sql: CREATE TABLE range_domain_events(id INT PRIMARY KEY,k INT,position INT,amount INT)
+    - sql: CREATE TABLE range_domain_callers(id INT PRIMARY KEY,k INT,upper_bound INT)
+    - sql: CREATE TABLE range_domain_single(id INT PRIMARY KEY,k INT,upper_bound INT)
+    - scm: "(begin\n (insert (table \"memcp-tests\" false \"range_domain_events\" false nil) (list \"id\" \"k\" \"position\"\
+        \ \"amount\")\n   (map (produceN 6000) (lambda (i) (list (+ i 1) (+ 1 (mod i 2)) i (if (equal? (mod i 5) 0) nil\
+        \ (+ 1 (mod i 7)))))))\n (insert (table \"memcp-tests\" false \"range_domain_events\" false nil) (list \"id\" \"\
+        k\" \"position\" \"amount\")\n   (list (list 6001 nil 0 999) (list 6002 3 0 0) (list 6003 4 0 nil)))\n (rebuild\
+        \ (table \"memcp-tests\" false \"range_domain_events\" false nil)) true)"
+    - sql: INSERT INTO range_domain_callers VALUES (1,1,10),(2,1,10),(3,NULL,10),(4,99,10),(5,2,NULL),(6,1,-1),(7,1,20),(8,2,5999),(9,3,0),(10,4,0)
+    - sql: INSERT INTO range_domain_single VALUES(1,1,10)
+    - scm: (begin (rebuild (table "memcp-tests" false "range_domain_callers" false nil)) (rebuild (table "memcp-tests"
+        false "range_domain_single" false nil)) true)
+  - name: One carrier retains both distinct SUM payload recipes
+    sql: SELECT w.id,(SELECT SUM(e.amount) FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS original,(SELECT
+      SUM(e.amount*2) FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS doubled FROM range_domain_callers
+      w ORDER BY w.id
+    timeout: 30
+    expect:
+      rows: 10
+      data:
+      - id: 1
+        original: 17
+        doubled: 34
+      - id: 2
+        original: 17
+        doubled: 34
+      - id: 3
+        original: null
+        doubled: null
+      - id: 4
+        original: null
+        doubled: null
+      - id: 5
+        original: null
+        doubled: null
+      - id: 6
+        original: null
+        doubled: null
+      - id: 7
+        original: 32
+        doubled: 64
+      - id: 8
+        original: 9599
+        doubled: 19198
+      - id: 9
+        original: 0
+        doubled: 0
+      - id: 10
+        original: null
+        doubled: null
+  - name: Repeated output slots retain every scalar value and NULL row
+    sql: SELECT w.id,(SELECT SUM(e.amount) FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS first_total,(SELECT
+      SUM(e.amount) FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS second_total FROM range_domain_callers
+      w ORDER BY w.id
+    timeout: 30
+    expect:
+      rows: 10
+      data:
+      - id: 1
+        first_total: 17
+        second_total: 17
+      - id: 2
+        first_total: 17
+        second_total: 17
+      - id: 3
+        first_total: null
+        second_total: null
+      - id: 4
+        first_total: null
+        second_total: null
+      - id: 5
+        first_total: null
+        second_total: null
+      - id: 6
+        first_total: null
+        second_total: null
+      - id: 7
+        first_total: 32
+        second_total: 32
+      - id: 8
+        first_total: 9599
+        second_total: 9599
+      - id: 9
+        first_total: 0
+        second_total: 0
+      - id: 10
+        first_total: null
+        second_total: null

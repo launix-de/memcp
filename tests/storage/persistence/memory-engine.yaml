@@ -53,7 +53,10 @@ test_cases:
   - name: "Create SAFE table for engine change"
     sql: "CREATE TABLE alter_safe_to_mem (id INT, v TEXT) ENGINE=SAFE"
     expect:
-      rows: 0
+      affected_rows: 0
+      rows: 1
+      data: [{affected_rows: 0}]
+      result_contains: '"affected_rows"'
 
   - name: "Insert data into SAFE table"
     sql: "INSERT INTO alter_safe_to_mem (id, v) VALUES (1, 'a'), (2, 'b')"
@@ -90,7 +93,10 @@ test_cases:
   - name: "Create MEMORY table for engine change"
     sql: "CREATE TABLE alter_mem_to_safe (id INT, v TEXT) ENGINE=MEMORY"
     expect:
-      rows: 0
+      affected_rows: 0
+      rows: 1
+      data: [{affected_rows: 0}]
+      result_contains: '"affected_rows"'
 
   - name: "Insert data into MEMORY table for conversion"
     sql: "INSERT INTO alter_mem_to_safe (id, v) VALUES (10, 'x'), (20, 'y')"
@@ -132,7 +138,10 @@ test_cases:
   - name: "Create SLOPPY table for engine change"
     sql: "CREATE TABLE alter_sloppy_to_safe (id INT, v TEXT) ENGINE=SLOPPY"
     expect:
-      rows: 0
+      affected_rows: 0
+      rows: 1
+      data: [{affected_rows: 0}]
+      result_contains: '"affected_rows"'
 
   - name: "Insert data into SLOPPY table"
     sql: "INSERT INTO alter_sloppy_to_safe (id, v) VALUES (3, 'c')"
@@ -157,7 +166,10 @@ test_cases:
   - name: "Create table for no-op test"
     sql: "CREATE TABLE alter_noop (id INT) ENGINE=SAFE"
     expect:
-      rows: 0
+      affected_rows: 0
+      rows: 1
+      data: [{affected_rows: 0}]
+      result_contains: '"affected_rows"'
 
   - name: "ALTER TABLE ENGINE=SAFE on already-SAFE table"
     sql: "ALTER TABLE alter_noop ENGINE=SAFE"
@@ -195,7 +207,7 @@ test_cases:
         - id: 2
           value: 30
     - session_id: engine_tx_owner
-      sql: SELECT persistency_mode FROM system_schema.tables WHERE schema_name = 'memcp-tests' AND name = 'engine_tx_original'
+      sql: SELECT persistency_mode FROM system_schema.tables WHERE schema_name = 'memcp-tests' AND visible_name = 'engine_tx_original'
       expect:
         rows: 1
         data:
@@ -229,7 +241,7 @@ test_cases:
         - id: 2
           value: 30
     - session_id: engine_tx_owner
-      sql: SELECT persistency_mode FROM system_schema.tables WHERE schema_name = 'memcp-tests' AND name = 'engine_tx_original'
+      sql: SELECT persistency_mode FROM system_schema.tables WHERE schema_name = 'memcp-tests' AND visible_name = 'engine_tx_original'
       expect:
         rows: 1
         data:
@@ -280,7 +292,46 @@ test_cases:
       - id: 2
         value: 22
   - name: The accepted engine promotion recovers its matching declaration
-    sql: SELECT persistency_mode FROM system_schema.tables WHERE schema_name = 'memcp-tests' AND name = 'engine_tx_promoted'
+    sql: SELECT persistency_mode FROM system_schema.tables WHERE schema_name = 'memcp-tests' AND visible_name = 'engine_tx_promoted'
+    expect:
+      rows: 1
+      data:
+      - persistency_mode: safe
+  - name: Cursor stability commits earlier and later rows with its engine promotion
+    setup:
+    - sql: DROP TABLE IF EXISTS engine_cs_promoted
+    - sql: CREATE TABLE engine_cs_promoted(id INT PRIMARY KEY,value INT) ENGINE=MEMORY
+    - sql: INSERT INTO engine_cs_promoted VALUES(1,10)
+    steps:
+    - session_id: engine_cs_owner
+      sql: BEGIN
+    - session_id: engine_cs_owner
+      sql: UPDATE engine_cs_promoted SET value=11 WHERE id=1
+    - session_id: engine_cs_owner
+      sql: ALTER TABLE engine_cs_promoted ENGINE=SAFE
+    - session_id: engine_cs_owner
+      sql: INSERT INTO engine_cs_promoted VALUES(2,22)
+    - session_id: engine_cs_owner
+      sql: SELECT id,value FROM engine_cs_promoted ORDER BY id
+      expect: &id001
+        rows: 2
+        data:
+        - id: 1
+          value: 11
+        - id: 2
+          value: 22
+    - session_id: engine_cs_owner
+      sql: COMMIT
+    - sql: SELECT id,value FROM engine_cs_promoted ORDER BY id
+      expect: *id001
+  - name: Restart after accepting the cursor stability engine promotion
+    action: restart
+  - name: Cursor stability engine promotion recovers every original row
+    sql: SELECT id,value FROM engine_cs_promoted ORDER BY id
+    expect: *id001
+  - name: Cursor stability engine promotion recovers the SAFE declaration
+    sql: SELECT persistency_mode FROM system_schema.tables WHERE schema_name='memcp-tests'
+      AND visible_name='engine_cs_promoted'
     expect:
       rows: 1
       data:
@@ -293,3 +344,4 @@ cleanup:
   - sql: "DROP TABLE IF EXISTS alter_mem_to_safe"
   - sql: "DROP TABLE IF EXISTS alter_sloppy_to_safe"
   - sql: "DROP TABLE IF EXISTS alter_noop"
+  - sql: DROP TABLE IF EXISTS engine_cs_promoted

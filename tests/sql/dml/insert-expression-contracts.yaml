@@ -1,0 +1,589 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  description: Shared MySQL INSERT dataset conversion and logical scalar source ownership
+setup:
+- sql: DROP TABLE IF EXISTS insert_expression_target
+- sql: DROP TABLE IF EXISTS insert_expression_source
+- sql: CREATE TABLE insert_expression_target(id INT PRIMARY KEY AUTO_INCREMENT,name VARCHAR(64) COLLATE utf8mb4_general_ci,val
+    INT,amount DECIMAL(8,2),note TEXT COLLATE utf8mb4_general_ci DEFAULT 'default')
+- sql: CREATE TABLE insert_expression_source(k INT,label VARCHAR(32) COLLATE utf8mb4_general_ci,n INT)
+- sql: INSERT INTO insert_expression_source VALUES(1,'source-one',10),(2,NULL,NULL),(3,'overflow',30)
+cleanup:
+- sql: DROP TABLE IF EXISTS insert_expression_target
+- sql: DROP TABLE IF EXISTS insert_expression_source
+test_cases:
+- name: SET compiles first text cell arithmetic decimal and explicit NULL
+  sql: INSERT INTO insert_expression_target SET id=1,name='éß中',val=2+3,amount=CAST(1.25 AS DECIMAL(8,2)),note=NULL
+  session_id: insert_expr_main
+  expect:
+    affected_rows: 1
+- name: Read complete first SET row
+  sql: SELECT id,name,val,amount,note FROM insert_expression_target WHERE id IN(1) ORDER BY id
+  session_id: insert_expr_main
+  expect:
+    rows: 1
+    data:
+    - &id001
+      id: 1
+      name: éß中
+      val: 5
+      amount: 1.25
+      note: null
+- name: SET compiles text function CASE and explicit comparison collation
+  sql: INSERT INTO insert_expression_target SET id=2,name=CONCAT('alpha','beta'),val=CASE WHEN 'A' COLLATE utf8mb4_general_ci='a'
+    THEN 7 ELSE 9 END,amount=NULL
+  session_id: insert_expr_main
+  expect:
+    affected_rows: 1
+- name: Read complete expression row and omitted default
+  sql: SELECT id,name,val,amount,note FROM insert_expression_target WHERE id IN(2) ORDER BY id
+  session_id: insert_expr_main
+  expect:
+    rows: 1
+    data:
+    - &id004
+      id: 2
+      name: alphabeta
+      val: 7
+      amount: null
+      note: default
+- name: SET generated identity retains ordinary ID callback
+  sql: INSERT INTO insert_expression_target SET name='auto',val=3,amount=NULL
+  session_id: insert_expr_main
+  expect:
+    affected_rows: 1
+- name: Generated SET records last insert id
+  sql: SELECT LAST_INSERT_ID() AS id
+  session_id: insert_expr_main
+  expect:
+    rows: 1
+    data:
+    - id: 3
+- name: SET IGNORE collision evaluates its cells once and reports zero
+  sql: INSERT IGNORE INTO insert_expression_target SET id=1,name='ignored',val=(@ignored_once := COALESCE(@ignored_once,0)+1),amount=9
+  session_id: insert_expr_main
+  expect:
+    affected_rows: 0
+- name: Ignored collision preserves all existing values
+  sql: SELECT id,name,val,amount,note FROM insert_expression_target WHERE id IN(1) ORDER BY id
+  session_id: insert_expr_main
+  expect:
+    rows: 1
+    data:
+    - *id001
+- name: Ignored collision preserves last insert id
+  sql: SELECT LAST_INSERT_ID() AS id
+  session_id: insert_expr_main
+  expect:
+    rows: 1
+    data:
+    - id: 3
+- name: Ignored row expression is evaluated once
+  sql: SELECT @ignored_once AS calls
+  session_id: insert_expr_main
+  expect:
+    rows: 1
+    data:
+    - calls: 1
+- name: SET one NULL cell preserves omitted column declarations
+  sql: INSERT INTO insert_expression_target SET id=4,name=NULL
+  session_id: insert_expr_main
+  expect:
+    affected_rows: 1
+- name: Read NULL and defaults for one-cell SET
+  sql: SELECT id,name,val,amount,note FROM insert_expression_target WHERE id IN(4) ORDER BY id
+  session_id: insert_expr_main
+  expect:
+    rows: 1
+    data:
+    - &id005
+      id: 4
+      name: null
+      val: null
+      amount: null
+      note: default
+- name: SET current session expression 10
+  sql: INSERT INTO insert_expression_target SET id=10,name=(@insert_label := 'request-A'),val=(@insert_count := COALESCE(@insert_count,0)+1),amount=NULL
+  session_id: insert_expr_main
+  expect:
+    affected_rows: 1
+- name: SET current session expression 11
+  sql: INSERT INTO insert_expression_target SET id=11,name=(@insert_label := 'request-B'),val=(@insert_count := COALESCE(@insert_count,0)+1),amount=NULL
+  session_id: insert_expr_main
+  expect:
+    affected_rows: 1
+- name: SET current session expression 12
+  sql: INSERT INTO insert_expression_target SET id=12,name=(@insert_label := NULL),val=(@insert_count := COALESCE(@insert_count,0)+1),amount=NULL
+  session_id: insert_expr_main
+  expect:
+    affected_rows: 1
+- name: Read all changed-session SET rows
+  sql: SELECT id,name,val,amount,note FROM insert_expression_target WHERE id IN(10,11,12) ORDER BY id
+  session_id: insert_expr_main
+  expect:
+    rows: 3
+    data:
+    - &id006
+      id: 10
+      name: request-A
+      val: 1
+      amount: null
+      note: default
+    - &id007
+      id: 11
+      name: request-B
+      val: 2
+      amount: null
+      note: default
+    - &id008
+      id: 12
+      name: null
+      val: 3
+      amount: null
+      note: default
+- name: Main session keeps its latest NULL and exact call count
+  sql: SELECT @insert_label AS label,@insert_count AS calls
+  session_id: insert_expr_main
+  expect:
+    rows: 1
+    data:
+    - label: null
+      calls: 3
+- name: Other session binds its own current inputs
+  sql: INSERT INTO insert_expression_target SET id=13,name=(@insert_label := 'other'),val=(@insert_count := COALESCE(@insert_count,0)+1),amount=NULL
+  session_id: insert_expr_other
+  expect:
+    affected_rows: 1
+- name: Other session state is independent
+  sql: SELECT @insert_label AS label,@insert_count AS calls
+  session_id: insert_expr_other
+  expect:
+    rows: 1
+    data:
+    - label: other
+      calls: 1
+- name: Main session was not overwritten
+  sql: SELECT @insert_label AS label,@insert_count AS calls
+  session_id: insert_expr_main
+  expect:
+    rows: 1
+    data:
+    - label: null
+      calls: 3
+- name: SET scalar queries use complete relational value semantics
+  sql: INSERT INTO insert_expression_target SET id=20,name=(SELECT label FROM insert_expression_source WHERE k=1),val=(SELECT
+    n FROM insert_expression_source WHERE k=1),amount=NULL,note=(SELECT label FROM insert_expression_source WHERE k=404)
+  session_id: insert_expr_main
+  expect:
+    affected_rows: 1
+- name: Read one-row and empty scalar SET results
+  sql: SELECT id,name,val,amount,note FROM insert_expression_target WHERE id IN(20) ORDER BY id
+  session_id: insert_expr_main
+  expect:
+    rows: 1
+    data:
+    - &id009
+      id: 20
+      name: source-one
+      val: 10
+      amount: null
+      note: null
+- name: SET missing and NULL scalar rows remain NULL
+  sql: INSERT INTO insert_expression_target SET id=21,name=(SELECT label FROM insert_expression_source WHERE k=404),val=(SELECT
+    n FROM insert_expression_source WHERE k=2),amount=NULL,note='empty-and-null'
+  session_id: insert_expr_main
+  expect:
+    affected_rows: 1
+- name: Read complete empty and NULL scalar row
+  sql: SELECT id,name,val,amount,note FROM insert_expression_target WHERE id IN(21) ORDER BY id
+  session_id: insert_expr_main
+  expect:
+    rows: 1
+    data:
+    - &id010
+      id: 21
+      name: null
+      val: null
+      amount: null
+      note: empty-and-null
+- name: Scalar SET projection and nullable CAST input execute once
+  sql: INSERT INTO insert_expression_target SET id=22,name=(SELECT label FROM insert_expression_source WHERE k=404),val=(@scalar_once
+    := COALESCE(@scalar_once,0)+1),amount=CAST((@cast_once := COALESCE(@cast_once,0)+1) AS DECIMAL(8,2)),note='once'
+  session_id: insert_expr_main
+  expect:
+    affected_rows: 1
+- name: Read complete scalar-effect row
+  sql: SELECT id,name,val,amount,note FROM insert_expression_target WHERE id IN(22) ORDER BY id
+  session_id: insert_expr_main
+  expect:
+    rows: 1
+    data:
+    - &id011
+      id: 22
+      name: null
+      val: 1
+      amount: 1
+      note: once
+- name: Scalar and CAST expressions each executed once
+  sql: SELECT @scalar_once AS scalar_calls,@cast_once AS cast_calls
+  session_id: insert_expr_main
+  expect:
+    rows: 1
+    data:
+    - scalar_calls: 1
+      cast_calls: 1
+- name: REPLACE compiles supplied text numeric and NULL expressions
+  sql: REPLACE INTO insert_expression_target(id,name,val,amount,note) VALUES(1,'replaced',3+4,2.5,NULL)
+  session_id: insert_expr_main
+  expect:
+    affected_rows: 2
+- name: Read complete replaced row
+  sql: SELECT id,name,val,amount,note FROM insert_expression_target WHERE id IN(1) ORDER BY id
+  session_id: insert_expr_main
+  expect:
+    rows: 1
+    data:
+    - &id002
+      id: 1
+      name: replaced
+      val: 7
+      amount: 2.5
+      note: null
+- name: REPLACE scalar query cells use the shared logical source
+  sql: REPLACE INTO insert_expression_target(id,name,val,amount,note) VALUES(23,(SELECT label FROM insert_expression_source
+    WHERE k=1),(SELECT n FROM insert_expression_source WHERE k=1),3.5,'replace-source')
+  session_id: insert_expr_main
+  expect:
+    affected_rows: 1
+- name: Read complete scalar REPLACE row
+  sql: SELECT id,name,val,amount,note FROM insert_expression_target WHERE id IN(23) ORDER BY id
+  session_id: insert_expr_main
+  expect:
+    rows: 1
+    data:
+    - &id012
+      id: 23
+      name: source-one
+      val: 10
+      amount: 3.5
+      note: replace-source
+- name: REPLACE mixed rows compile every first and later cell
+  sql: REPLACE INTO insert_expression_target(id,name,val,amount,note) VALUES(24,CONCAT('multi','-row'),1+1,NULL,'batch'),(25,NULL,5,CAST(NULL
+    AS DECIMAL(8,2)),NULL)
+  session_id: insert_expr_main
+  expect:
+    affected_rows: 2
+- name: Read all mixed REPLACE values
+  sql: SELECT id,name,val,amount,note FROM insert_expression_target WHERE id IN(24,25) ORDER BY id
+  session_id: insert_expr_main
+  expect:
+    rows: 2
+    data:
+    - &id013
+      id: 24
+      name: multi-row
+      val: 2
+      amount: null
+      note: batch
+    - &id014
+      id: 25
+      name: null
+      val: 5
+      amount: null
+      note: null
+- name: Complete REPLACE arity is checked before any cell effect
+  sql: REPLACE INTO insert_expression_target(id,name,val,amount,note) VALUES(26,'arity',(@arity_once := COALESCE(@arity_once,0)+1),NULL,'first'),(27,'short',1,NULL)
+  session_id: insert_expr_main
+  expect:
+    error: true
+- name: Rejected arity did not execute a prior row cell
+  sql: SELECT COALESCE(@arity_once,0) AS calls
+  session_id: insert_expr_main
+  expect:
+    rows: 1
+    data:
+    - calls: 0
+- name: Rejected arity inserted no prefix
+  sql: SELECT id,name,val,amount,note FROM insert_expression_target WHERE id IN(26,27) ORDER BY id
+  session_id: insert_expr_main
+  expect:
+    rows: 0
+    data: []
+- name: A late scalar cardinality error restores earlier REPLACE effects
+  sql: REPLACE INTO insert_expression_target(id,name,val,amount,note) VALUES(1,'must-undo',99,9,'changed'),(28,(SELECT label
+    FROM insert_expression_source),1,NULL,'overflow')
+  session_id: insert_expr_main
+  expect:
+    error: true
+- name: Late error restores the complete collision row
+  sql: SELECT id,name,val,amount,note FROM insert_expression_target WHERE id IN(1) ORDER BY id
+  session_id: insert_expr_main
+  expect:
+    rows: 1
+    data:
+    - *id002
+- name: Late error inserts no overflowing row
+  sql: SELECT id,name,val,amount,note FROM insert_expression_target WHERE id IN(28) ORDER BY id
+  session_id: insert_expr_main
+  expect:
+    rows: 0
+    data: []
+- name: Unknown SET target column is rejected before expressions
+  sql: INSERT INTO insert_expression_target SET id=29,missing_target_column=(@should_not_run := 1)
+  session_id: insert_expr_main
+  expect:
+    error: true
+- name: Target binding failure did not execute the expression
+  sql: SELECT @should_not_run AS calls
+  session_id: insert_expr_main
+  expect:
+    rows: 1
+    data:
+    - calls: null
+- name: Invalid target field did not insert a row
+  sql: SELECT id,name,val,amount,note FROM insert_expression_target WHERE id IN(29) ORDER BY id
+  session_id: insert_expr_main
+  expect:
+    rows: 0
+    data: []
+- name: Unknown scalar source column is rejected by ordinary binding
+  sql: INSERT INTO insert_expression_target SET id=29,name=(SELECT missing_source_column FROM insert_expression_source)
+  session_id: insert_expr_main
+  expect:
+    error: true
+- name: Invalid scalar source did not insert a row
+  sql: SELECT id,name,val,amount,note FROM insert_expression_target WHERE id IN(29) ORDER BY id
+  session_id: insert_expr_main
+  expect:
+    rows: 0
+    data: []
+- name: Qualified scalar read denial preserves namespace and no effects
+  scm: "(begin\n\t(define seen (newsession)) (seen \"write\" false) (seen \"read\" false)\n\t(define policy (lambda (database\
+    \ relation writing) (begin\n\t\t(if (equal? database \"memcp-tests\") true (error \"unexpected insert namespace\"))\n\t\
+    \t(if writing (seen \"write\" true) (seen \"read\" true))\n\t\t(if (not writing) (error \"insert-expression-policy-denied\"\
+    ) true))))\n\t(define denied (try (lambda () (begin\n\t\t(parse_sql \"not_the_target\" \"INSERT INTO `memcp-tests`.insert_expression_target\
+    \ SET id=90,name=(SELECT label FROM `memcp-tests`.insert_expression_source WHERE k=1),val=1,amount=NULL\" policy nil nil)\n\
+    \t\tfalse)) (lambda (failure) (strlike (string failure) \"%insert-expression-policy-denied%\"))))\n\t(list denied (seen\
+    \ \"write\") (seen \"read\")))"
+  expect:
+    result:
+    - true
+    - false
+    - true
+- name: Denied policy leaves no target row False
+  sql: SELECT id,name,val,amount,note FROM insert_expression_target WHERE id IN(90) ORDER BY id
+  session_id: insert_expr_main
+  expect:
+    rows: 0
+    data: []
+- name: Target write denial preserves namespace and no effects
+  scm: "(begin\n\t(define seen (newsession)) (seen \"write\" false) (seen \"read\" false)\n\t(define policy (lambda (database\
+    \ relation writing) (begin\n\t\t(if (equal? database \"memcp-tests\") true (error \"unexpected insert namespace\"))\n\t\
+    \t(if writing (seen \"write\" true) (seen \"read\" true))\n\t\t(if writing (error \"insert-expression-policy-denied\"\
+    ) true))))\n\t(define denied (try (lambda () (begin\n\t\t(parse_sql \"not_the_target\" \"INSERT INTO `memcp-tests`.insert_expression_target\
+    \ SET id=91,name=(SELECT label FROM `memcp-tests`.insert_expression_source WHERE k=1),val=1,amount=NULL\" policy nil nil)\n\
+    \t\tfalse)) (lambda (failure) (strlike (string failure) \"%insert-expression-policy-denied%\"))))\n\t(list denied (seen\
+    \ \"write\") (seen \"read\")))"
+  expect:
+    result:
+    - true
+    - true
+    - true
+- name: Denied policy leaves no target row True
+  sql: SELECT id,name,val,amount,note FROM insert_expression_target WHERE id IN(91) ORDER BY id
+  session_id: insert_expr_main
+  expect:
+    rows: 0
+    data: []
+- name: Qualified target keeps its declaration and storage binding
+  sql: INSERT INTO `memcp-tests`.insert_expression_target SET id=30,name='qualified',val=30,amount=NULL
+  session_id: insert_expr_main
+  expect:
+    affected_rows: 1
+- name: Read complete qualified target row
+  sql: SELECT id,name,val,amount,note FROM insert_expression_target WHERE id IN(30) ORDER BY id
+  session_id: insert_expr_main
+  expect:
+    rows: 1
+    data:
+    - &id015
+      id: 30
+      name: qualified
+      val: 30
+      amount: null
+      note: default
+- name: Begin original ACID transaction
+  sql: START ACID TRANSACTION
+  session_id: insert_expr_owner
+- name: SET private row belongs to original transaction
+  sql: INSERT INTO insert_expression_target SET id=40,name='pending-insert',val=40,amount=NULL
+  session_id: insert_expr_owner
+  expect:
+    affected_rows: 1
+- name: Savepoint before collision
+  sql: SAVEPOINT insert_expr_save
+  session_id: insert_expr_owner
+- name: REPLACE collision belongs to original transaction
+  sql: REPLACE INTO insert_expression_target(id,name,val,amount,note) VALUES(1,'pending-replace',70,7.5,'pending')
+  session_id: insert_expr_owner
+  expect:
+    affected_rows: 2
+- name: Owner sees complete private insert and replacement
+  sql: SELECT id,name,val,amount,note FROM insert_expression_target WHERE id IN(1,40) ORDER BY id
+  session_id: insert_expr_owner
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      name: pending-replace
+      val: 70
+      amount: 7.5
+      note: pending
+    - id: 40
+      name: pending-insert
+      val: 40
+      amount: null
+      note: default
+- name: Observer sees neither private effect
+  sql: SELECT id,name,val,amount,note FROM insert_expression_target WHERE id IN(1,40) ORDER BY id
+  session_id: insert_expr_observer
+  expect:
+    rows: 1
+    data:
+    - *id002
+- name: Roll back collision to savepoint
+  sql: ROLLBACK TO SAVEPOINT insert_expr_save
+  session_id: insert_expr_owner
+- name: Savepoint restores replacement while preserving prior private insert
+  sql: SELECT id,name,val,amount,note FROM insert_expression_target WHERE id IN(1,40) ORDER BY id
+  session_id: insert_expr_owner
+  expect:
+    rows: 2
+    data:
+    - *id002
+    - id: 40
+      name: pending-insert
+      val: 40
+      amount: null
+      note: default
+- name: Roll back original transaction
+  sql: ROLLBACK
+  session_id: insert_expr_owner
+- name: Original rollback restores full committed rows
+  sql: SELECT id,name,val,amount,note FROM insert_expression_target WHERE id IN(1,40) ORDER BY id
+  session_id: insert_expr_owner
+  expect:
+    rows: 1
+    data:
+    - *id002
+- name: Ordinary VALUES retains the same expression owner
+  sql: INSERT INTO insert_expression_target(id,name,val,amount,note) VALUES(50,'values',5,NULL,'values')
+  session_id: insert_expr_main
+  expect:
+    affected_rows: 1
+- name: Ordinary upsert retains its collision callback fields
+  sql: INSERT INTO insert_expression_target(id,name,val,amount,note) VALUES(50,'updated-values',8,NULL,'values') ON DUPLICATE
+    KEY UPDATE name=VALUES(name),val=VALUES(val)+1
+  session_id: insert_expr_main
+  expect:
+    affected_rows: 2
+- name: Read complete existing VALUES upsert result
+  sql: SELECT id,name,val,amount,note FROM insert_expression_target WHERE id IN(50) ORDER BY id
+  session_id: insert_expr_main
+  expect:
+    rows: 1
+    data:
+    - &id003
+      id: 50
+      name: updated-values
+      val: 9
+      amount: null
+      note: values
+- name: INSERT SELECT retains one affected count per emitted row
+  sql: INSERT INTO insert_expression_target(id,name,val,amount,note) SELECT 60+k,label,n,NULL,'select' FROM insert_expression_source
+    WHERE k<3
+  session_id: insert_expr_main
+  expect:
+    affected_rows: 2
+- name: Read all ordinary INSERT SELECT rows
+  sql: SELECT id,name,val,amount,note FROM insert_expression_target WHERE id IN(61,62) ORDER BY id
+  session_id: insert_expr_main
+  expect:
+    rows: 2
+    data:
+    - &id016
+      id: 61
+      name: source-one
+      val: 10
+      amount: null
+      note: select
+    - &id017
+      id: 62
+      name: null
+      val: null
+      amount: null
+      note: select
+- name: VALUES SELECT retains its existing shared source path
+  sql: INSERT INTO insert_expression_target(id,name,val,amount,note) VALUES SELECT 70,'values-select',1,NULL,'values-select'
+  session_id: insert_expr_main
+  expect:
+    affected_rows: 1
+- name: Read complete VALUES SELECT row
+  sql: SELECT id,name,val,amount,note FROM insert_expression_target WHERE id IN(70) ORDER BY id
+  session_id: insert_expr_main
+  expect:
+    rows: 1
+    data:
+    - &id018
+      id: 70
+      name: values-select
+      val: 1
+      amount: null
+      note: values-select
+- name: Ordinary VALUES IGNORE retains zero collision count
+  sql: INSERT IGNORE INTO insert_expression_target(id,name,val,amount,note) VALUES(50,'ignored-values',999,9,'ignored')
+  session_id: insert_expr_main
+  expect:
+    affected_rows: 0
+- name: Read complete unchanged ignored VALUES row
+  sql: SELECT id,name,val,amount,note FROM insert_expression_target WHERE id IN(50) ORDER BY id
+  session_id: insert_expr_main
+  expect:
+    rows: 1
+    data:
+    - *id003
+- name: Final complete target values retain all prior results
+  sql: SELECT id,name,val,amount,note FROM insert_expression_target ORDER BY id
+  session_id: insert_expr_main
+  expect:
+    rows: 19
+    data:
+    - *id002
+    - *id004
+    - id: 3
+      name: auto
+      val: 3
+      amount: null
+      note: default
+    - *id005
+    - *id006
+    - *id007
+    - *id008
+    - id: 13
+      name: other
+      val: 1
+      amount: null
+      note: default
+    - *id009
+    - *id010
+    - *id011
+    - *id012
+    - *id013
+    - *id014
+    - *id015
+    - *id003
+    - *id016
+    - *id017
+    - *id018

@@ -408,7 +408,7 @@ func NewNthLocalVar(idx NthLocalVar) Scmer {
 func NewSourceInfo(si SourceInfo) Scmer {
 	ptr := new(SourceInfo)
 	*ptr = si
-	registerSourceCoverageInfo(ptr)
+	ptr.coverage = sourceCoveragePointFor(si.source, si.line, si.col)
 	return Scmer{(*byte)(unsafe.Pointer(ptr)), makeAux(tagSourceInfo, 0)}
 }
 
@@ -1221,18 +1221,28 @@ func ToBool(v Scmer) bool     { return v.Bool() }
 func ToInt(v Scmer) int       { return int(v.Int()) }
 func ToFloat(v Scmer) float64 { return v.Float() }
 
-// MarshalJSON encodes a Scmer into JSON by converting it to native Go
-// types first (nil, bool, float64/int64, string, []any, map-like assoc
-// list), ensuring stable and portable JSON output for persistence and APIs.
+// Document, versioned storage, and executable procedure graphs have distinct
+// owners. An ordinary document never gains callable/scalar envelope authority.
+type scmerJSONPurpose uint8
+
+const (
+	jsonDocument scmerJSONPurpose = iota
+	jsonPersistent
+	jsonProcedure
+)
+
+// MarshalJSON preserves the historical public/document representation.
 func (s Scmer) MarshalJSON() ([]byte, error) {
-	return s.marshalJSON(false)
+	return s.marshalJSON(jsonDocument)
 }
 
 // MarshalPersistentJSON preserves native calendar identity in storage codecs.
 // Public JSON keeps its existing date-text representation.
-func MarshalPersistentJSON(s Scmer) ([]byte, error) { return s.marshalJSON(true) }
+func MarshalPersistentJSON(s Scmer) ([]byte, error) { return s.marshalJSON(jsonPersistent) }
 
-func (s Scmer) marshalJSON(persistent bool) ([]byte, error) {
+func (s Scmer) marshalJSON(purpose scmerJSONPurpose) ([]byte, error) {
+	persistent := purpose == jsonPersistent
+	procedures := purpose != jsonDocument
 	if s.IsBSON() {
 		if persistent {
 			return json.Marshal(persistentBSONValue(s))
@@ -1397,7 +1407,7 @@ func (s Scmer) marshalJSON(persistent bool) ([]byte, error) {
 		case tagVector:
 			return v.Vector()
 		case tagFunc:
-			if code != nil && code.literal {
+			if code != nil && (code.literal || purpose == jsonProcedure) {
 				if proc := JITProcForFunction(v.Func()); proc != nil {
 					closed := CloseProcedure(Scmer{(*byte)(unsafe.Pointer(proc)), makeAux(tagProc, 0)})
 					return toJSONable(closed, code)
@@ -1406,7 +1416,7 @@ func (s Scmer) marshalJSON(persistent bool) ([]byte, error) {
 			// Unknown native functions retain their historical symbolic fallback.
 			decl := DeclarationForValue(v)
 			if decl != nil {
-				if code != nil && code.literal {
+				if code != nil && (code.literal || purpose == jsonProcedure) {
 					canonical, exists := Globalenv.Vars[Symbol(decl.Name)]
 					if declarations[decl.Name] != decl || decl.Fn == nil || !exists || !canonical.IsNativeFunc() ||
 						FunctionIdentity(canonical.Func()) != FunctionIdentity(v.Func()) {
@@ -1440,7 +1450,7 @@ func (s Scmer) marshalJSON(persistent bool) ([]byte, error) {
 			}
 			p := v.Proc()
 			var bodyContext *codeContext
-			if persistent {
+			if procedures {
 				bodyContext = &codeContext{bound: procedureWireBindings(p.Params, p.Body, nil), origin: p.En}
 			}
 			arr := make([]any, 0, 4)
@@ -1450,7 +1460,7 @@ func (s Scmer) marshalJSON(persistent bool) ([]byte, error) {
 			if p.NumVars > 0 {
 				arr = append(arr, p.NumVars)
 			}
-			if persistent {
+			if persistent || procedures && code != nil {
 				return map[string]any{"scmer_custom": jsonRuntimeProcedureKind,
 					"value": []any{jsonRuntimeValueVersion, arr}}
 			}
@@ -1461,15 +1471,27 @@ func (s Scmer) marshalJSON(persistent bool) ([]byte, error) {
 			if persistent {
 				return persistentBSONValue(v)
 			}
+			if procedures && code != nil {
+				data := TransformFromJSON(bsonAny(v))
+				if code.literal {
+					return toJSONable(data, code)
+				}
+				// A receiving parameter may itself be named quote. Construct the
+				// data in a real closed procedure, whose global lexical scope is
+				// restored by its typed value, rather than invoking that parameter.
+				literal := NewProcStruct(Proc{Params: NewSlice(nil), En: &Globalenv,
+					Body: NewSlice([]Scmer{NewSymbol("quote"), data})})
+				return toJSONable(NewSlice([]Scmer{literal}), code)
+			}
 			return json.RawMessage(bsonText(v))
 		case tagJIT:
 			jep := v.JIT()
 			p := jep.Proc
-			if code != nil && code.literal {
+			if code != nil && (code.literal || purpose == jsonProcedure) {
 				return toJSONable(NewProcStruct(p), code)
 			}
 			var bodyContext *codeContext
-			if persistent {
+			if procedures {
 				bodyContext = &codeContext{bound: procedureWireBindings(p.Params, p.Body, nil), origin: p.En}
 			}
 			arr := make([]any, 0, 4)
@@ -1479,7 +1501,7 @@ func (s Scmer) marshalJSON(persistent bool) ([]byte, error) {
 			if p.NumVars > 0 {
 				arr = append(arr, p.NumVars)
 			}
-			if persistent {
+			if persistent || procedures && code != nil {
 				return map[string]any{"scmer_custom": jsonRuntimeProcedureKind, "value": []any{1, arr}}
 			}
 			return arr
@@ -1589,18 +1611,21 @@ func (s *Scmer) Write(w io.Writer) {
 
 // UnmarshalJSON decodes JSON into a Scmer by first decoding into
 // interface{} and then transforming to Scmer using TransformFromJSON.
-func (s *Scmer) UnmarshalJSON(data []byte) error { return s.unmarshalJSON(data, false) }
+func (s *Scmer) UnmarshalJSON(data []byte) error { return s.unmarshalJSON(data, jsonDocument) }
 
 // UnmarshalPersistentJSON is selected by a versioned storage frame. Public and
 // historical JSON never interpret these native scalar envelopes.
-func UnmarshalPersistentJSON(data []byte, s *Scmer) error { return s.unmarshalJSON(data, true) }
+func UnmarshalPersistentJSON(data []byte, s *Scmer) error {
+	return s.unmarshalJSON(data, jsonPersistent)
+}
 
 func persistentBSONValue(value Scmer) any {
 	kind, payload := value.BSONRaw()
 	return map[string]any{"scmer_bson_v1": []any{kind, base64.StdEncoding.EncodeToString(payload)}}
 }
 
-func (s *Scmer) unmarshalJSON(data []byte, persistent bool) error {
+func (s *Scmer) unmarshalJSON(data []byte, purpose scmerJSONPurpose) error {
+	persistent := purpose == jsonPersistent
 	// Use decoder with UseNumber to preserve ints
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
@@ -1608,27 +1633,30 @@ func (s *Scmer) unmarshalJSON(data []byte, persistent bool) error {
 	if err := dec.Decode(&v); err != nil {
 		return err
 	}
-	var from func(any) Scmer
-	// fromBody is like from but does NOT pre-compile nested lambda forms into Procs.
+	var from func(any, bool) Scmer
+	// fromBody preserves nested lambda syntax. An actual legacy procedure body
+	// selects its historical callable-value reader in every JSON purpose; a
+	// generic top-level document does not gain that authority.
+	// It does NOT pre-compile nested lambda forms into Procs.
 	// Used for deserializing Proc bodies so that inner (lambda ...) forms are kept as
 	// raw S-expression slices. This preserves the env chain: when the outer Proc fires,
 	// inner lambdas are compiled by the evaluator with the correct enclosing env, so
 	// symbol lookup (e.g. OLD/NEW) and (outer depth NthLocalVar(N)) resolve correctly.
-	var fromBody func(any) Scmer
-	fromBody = func(x any) Scmer {
+	var fromBody func(any, bool) Scmer
+	fromBody = func(x any, callableValues bool) Scmer {
 		switch t := x.(type) {
 		case []any:
 			// Keep all arrays as raw slices — lambda forms included.
 			out := make([]Scmer, len(t))
 			for i := range t {
-				out[i] = fromBody(t[i])
+				out[i] = fromBody(t[i], callableValues)
 			}
 			return NewSlice(out)
 		default:
-			return from(x)
+			return from(x, callableValues)
 		}
 	}
-	from = func(x any) Scmer {
+	from = func(x any, callableValues bool) Scmer {
 		switch t := x.(type) {
 		case nil:
 			return NewNil()
@@ -1703,7 +1731,7 @@ func (s *Scmer) unmarshalJSON(data []byte, persistent bool) error {
 				case float64:
 					tag = int64(value)
 				}
-				if persistent && (tag == jsonRuntimeNativeKind || tag == jsonRuntimeProcedureKind) {
+				if (persistent || callableValues) && (tag == jsonRuntimeNativeKind || tag == jsonRuntimeProcedureKind) {
 					parts, ok := t["value"].([]any)
 					if !ok || len(parts) != 2 {
 						panic("invalid JSON runtime callable payload")
@@ -1733,7 +1761,7 @@ func (s *Scmer) unmarshalJSON(data []byte, persistent bool) error {
 							panic("invalid JSON runtime procedure local count")
 						}
 					}
-					procedure := from(encoded)
+					procedure := from(encoded, true)
 					if !procedure.IsProc() {
 						panic("invalid JSON runtime procedure payload")
 					}
@@ -1777,7 +1805,7 @@ func (s *Scmer) unmarshalJSON(data []byte, persistent bool) error {
 			// assoc map -> flatten to '("k" v ...)
 			pairs := make([]Scmer, 0, len(t)*2)
 			for k, v2 := range t {
-				pairs = append(pairs, NewString(k), from(v2))
+				pairs = append(pairs, NewString(k), from(v2, callableValues))
 			}
 			return NewSlice(pairs)
 		case []any:
@@ -1786,8 +1814,8 @@ func (s *Scmer) unmarshalJSON(data []byte, persistent bool) error {
 				if head, ok := t[0].(map[string]any); ok {
 					if sym, ok2 := head["symbol"]; ok2 {
 						if name, ok3 := sym.(string); ok3 && name == "lambda" {
-							params := fromBody(t[1])
-							body := fromBody(t[2])
+							params := fromBody(t[1], false)
+							body := fromBody(t[2], true)
 							proc := Proc{Params: params, Body: body, En: &Globalenv}
 							if len(t) > 3 {
 								switch nv := t[3].(type) {
@@ -1811,13 +1839,15 @@ func (s *Scmer) unmarshalJSON(data []byte, persistent bool) error {
 			// generic list
 			out := make([]Scmer, len(t))
 			for i := range t {
-				out[i] = from(t[i])
+				out[i] = from(t[i], callableValues)
 			}
 			return NewSlice(out)
 		default:
 			return FromAny(t)
 		}
 	}
-	*s = from(v)
+	// Explicit SCM procedure JSON retains its historical strict callable graph
+	// reader. Generic Go document JSON enters code only at an actual lambda body.
+	*s = from(v, purpose == jsonProcedure)
 	return nil
 }

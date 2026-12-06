@@ -491,7 +491,12 @@ func (r *replicationManager) coordinateAttempt(ctx context.Context, requester st
 				defer func() { c.liveTransfer.CompareAndSwap(capture, nil); capture.release() }()
 			}
 			if err == nil && requester != r.id && r.cluster == nil {
-				err = r.saveBackup(packet.Resource, content)
+				input, inputErr := r.completedCatalogInput(packet.Resource, content)
+				if inputErr != nil {
+					err = inputErr
+				} else {
+					err = r.saveBackup(packet.Resource, content, input)
+				}
 			}
 			if err == nil {
 				r.localRecord(packet.Resource, mosi.ParsePhase(oldState), content)

@@ -1,0 +1,392 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Compile-owned filter feedback observations preserve fresh guards and
+    full cached results
+setup:
+- sql: CREATE TABLE ffo_items (id INT PRIMARY KEY,label TEXT COLLATE utf8mb4_general_ci)
+- sql: INSERT INTO ffo_items VALUES (1,'alpha'),(2,'beta'),(3,'alpha beta'),(4,NULL)
+- sql: CREATE TABLE ffo_sample_items (id INT PRIMARY KEY,label TEXT NOT NULL COLLATE
+    utf8mb4_general_ci)
+- sql: INSERT INTO ffo_sample_items VALUES (1,'alpha'),(2,'beta'),(3,'alpha beta')
+- scm: (rebuild (table "memcp-tests" false "ffo_sample_items" false nil) true false
+    nil true)
+test_cases:
+- name: Metadata-first observation defers its later permitted sample and keeps a fresh
+    exact guard
+  scm: |+
+    (begin
+      (define actual (newsession))
+      (define planning (sql_queryplan_compile_session actual nil false nil))
+      (define source (list "f" "memcp-tests" "ffo_sample_items" false nil
+        (sql_relation_declarations "memcp-tests" "ffo_sample_items" nil)))
+      (define handle (table "memcp-tests" false "ffo_sample_items" false nil))
+      (define condition (lambda (pattern) (list 'strlike
+        (list 'get_column "f" false "label" false) pattern "utf8mb4_general_ci")))
+      (define callback (lambda (expr) (list 'lambda (list (symbol "f.label"))
+        (lower_column_expr_for_alias source expr))))
+      (define warm_scan (lambda () (begin
+        (define predicate (list (symbol "lambda") (list (symbol "text"))
+          (list (symbol "strlike") (symbol "text") "%alpha%" "utf8mb4_general_ci")))
+        (define access (eval (cons 'list (slice
+          (compile_scan_plan 'scan nil nil '("label") predicate '()) 3 5))))
+        (define bindings (map (nth access 1) (lambda (value) (eval value))))
+        (scan nil handle (nth access 0) bindings '("label") (lambda (text)
+          (strlike text "%alpha%" "utf8mb4_general_ci"))
+          '() scan_count 0 + false))))
+      (if (not (and (equal? (warm_scan) 2) (equal? (warm_scan) 2)))
+        (error "complete native warm scans changed rows") true)
+      (define evaluate_guard (lambda (plan input)
+        ((sql_queryplan_compile_formula nil (sql_queryplan_guard_from_session plan))
+          input nil nil nil)))
+
+      (planning "pattern" "%gamma%")
+      (define expr (condition (list 'session "pattern")))
+      (define first (planner_filter_feedback (list source) "f" expr planning))
+      (define later (planner_source_filter_estimate source expr 512 nil planning))
+      (define after (planner_filter_feedback (list source) "f" expr planning))
+      (list (expression_equal? (planner_filter_feedback_projection first)
+              (planner_filter_feedback_projection after))
+            (evaluate_guard planning planning)
+            (equal? (qassoc_get later 'rows nil) (qassoc_get first 'rows nil))))
+
+  expect:
+    result:
+    - true
+    - true
+    - true
+- name: Positive-first sampling freezes its returned estimate and exact post-read
+    metadata
+  scm: |+
+    (begin
+      (define actual (newsession))
+      (define planning (sql_queryplan_compile_session actual nil false nil))
+      (define source (list "f" "memcp-tests" "ffo_sample_items" false nil
+        (sql_relation_declarations "memcp-tests" "ffo_sample_items" nil)))
+      (define handle (table "memcp-tests" false "ffo_sample_items" false nil))
+      (define condition (lambda (value) (list 'or
+        (list '>= (list 'get_column "f" false "id" false) value)
+        (list '< (list 'get_column "f" false "id" false) 0))))
+      (define callback (lambda (expr) (list 'lambda (list (symbol "f.id"))
+        (lower_column_expr_for_alias source expr))))
+      (define warm_scan (lambda () (begin
+        (define predicate (list (symbol "lambda") (list (symbol "text"))
+          (list (symbol "strlike") (symbol "text") "%alpha%" "utf8mb4_general_ci")))
+        (define access (eval (cons 'list (slice
+          (compile_scan_plan 'scan nil nil '("label") predicate '()) 3 5))))
+        (define bindings (map (nth access 1) (lambda (value) (eval value))))
+        (scan nil handle (nth access 0) bindings '("label") (lambda (text)
+          (strlike text "%alpha%" "utf8mb4_general_ci"))
+          '() scan_count 0 + false))))
+      (if (not (and (equal? (warm_scan) 2) (equal? (warm_scan) 2)))
+        (error "complete native warm scans changed rows") true)
+      (define evaluate_guard (lambda (plan input)
+        ((sql_queryplan_compile_formula nil (sql_queryplan_guard_from_session plan))
+          input nil nil nil)))
+
+      (planning "pattern" 2)
+      (define expr (condition (list 'session "pattern")))
+      (define first (planner_source_filter_estimate source expr 512 nil planning))
+      (define metadata (planner_filter_feedback (list source) "f" expr planning))
+      (define later (planner_source_filter_estimate source expr 1024 nil planning))
+      (list (equal? (qassoc_get first 'rows nil) 2)
+            (expression_equal? first later)
+            (evaluate_guard planning planning)
+            (not (equal? (qassoc_get metadata 'source nil) 'range_unknown))))
+
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+- name: A sibling predicate cannot refine the source histogram after metadata consumption
+  scm: |+
+    (begin
+      (define actual (newsession))
+      (define planning (sql_queryplan_compile_session actual nil false nil))
+      (define source (list "f" "memcp-tests" "ffo_sample_items" false nil
+        (sql_relation_declarations "memcp-tests" "ffo_sample_items" nil)))
+      (define handle (table "memcp-tests" false "ffo_sample_items" false nil))
+      (define condition (lambda (pattern) (list 'strlike
+        (list 'get_column "f" false "label" false) pattern "utf8mb4_general_ci")))
+      (define callback (lambda (expr) (list 'lambda (list (symbol "f.label"))
+        (lower_column_expr_for_alias source expr))))
+      (define warm_scan (lambda () (begin
+        (define predicate (list (symbol "lambda") (list (symbol "text"))
+          (list (symbol "strlike") (symbol "text") "%alpha%" "utf8mb4_general_ci")))
+        (define access (eval (cons 'list (slice
+          (compile_scan_plan 'scan nil nil '("label") predicate '()) 3 5))))
+        (define bindings (map (nth access 1) (lambda (value) (eval value))))
+        (scan nil handle (nth access 0) bindings '("label") (lambda (text)
+          (strlike text "%alpha%" "utf8mb4_general_ci"))
+          '() scan_count 0 + false))))
+      (if (not (and (equal? (warm_scan) 2) (equal? (warm_scan) 2)))
+        (error "complete native warm scans changed rows") true)
+      (define evaluate_guard (lambda (plan input)
+        ((sql_queryplan_compile_formula nil (sql_queryplan_guard_from_session plan))
+          input nil nil nil)))
+
+      (planning "a" "%gamma%")
+      (planning "b" "%beta%")
+      (define a (condition (list 'session "a")))
+      (define b (condition (list 'session "b")))
+      (define before (planner_filter_feedback (list source) "f" a planning))
+      (define other (planner_source_filter_estimate source b 512 nil planning))
+      (define after (planner_filter_feedback (list source) "f" a planning))
+      (list (expression_equal? (planner_filter_feedback_projection before)
+              (planner_filter_feedback_projection after))
+            (evaluate_guard planning planning)))
+
+  expect:
+    result:
+    - true
+    - true
+- name: Forked input collectors share source seals but not observation records
+  scm: |+
+    (begin
+      (define actual (newsession))
+      (define planning (sql_queryplan_compile_session actual nil false nil))
+      (define source (list "f" "memcp-tests" "ffo_sample_items" false nil
+        (sql_relation_declarations "memcp-tests" "ffo_sample_items" nil)))
+      (define handle (table "memcp-tests" false "ffo_sample_items" false nil))
+      (define condition (lambda (pattern) (list 'strlike
+        (list 'get_column "f" false "label" false) pattern "utf8mb4_general_ci")))
+      (define callback (lambda (expr) (list 'lambda (list (symbol "f.label"))
+        (lower_column_expr_for_alias source expr))))
+      (define warm_scan (lambda () (begin
+        (define predicate (list (symbol "lambda") (list (symbol "text"))
+          (list (symbol "strlike") (symbol "text") "%alpha%" "utf8mb4_general_ci")))
+        (define access (eval (cons 'list (slice
+          (compile_scan_plan 'scan nil nil '("label") predicate '()) 3 5))))
+        (define bindings (map (nth access 1) (lambda (value) (eval value))))
+        (scan nil handle (nth access 0) bindings '("label") (lambda (text)
+          (strlike text "%alpha%" "utf8mb4_general_ci"))
+          '() scan_count 0 + false))))
+      (if (not (and (equal? (warm_scan) 2) (equal? (warm_scan) 2)))
+        (error "complete native warm scans changed rows") true)
+      (define evaluate_guard (lambda (plan input)
+        ((sql_queryplan_compile_formula nil (sql_queryplan_guard_from_session plan))
+          input nil nil nil)))
+
+      (define public (sql_queryplan_fork_collector planning))
+      (define caller (sql_queryplan_fork_collector planning))
+      (public "pattern" "%alpha%")
+      (caller "pattern" "%alpha%")
+      (define expr (condition (list 'session "pattern")))
+      (define public_record (planner_filter_feedback_observation source handle nil '("label")
+        (callback expr) 512 public (lambda (_budget)
+          (list (list 'rows 123) (list 'coverage 'feedback)))))
+      (define calls (newsession))
+      (calls "count" 0)
+      (define caller_record (planner_filter_feedback_observation source handle nil '("label")
+        (callback expr) 512 caller (lambda (_budget) (begin (calls "count" (+ (calls "count") 1))
+          (list (list 'rows 999) (list 'coverage 'feedback))))))
+      (list (equal? (calls "count") 0)
+            (not (identical? (car public_record) (car caller_record)))
+            (evaluate_guard public public) (evaluate_guard caller caller)))
+
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+- name: Reentrant observation refuses before waiting or publishing a cache guard
+  scm: |+
+    (begin
+      (define actual (newsession))
+      (define planning (sql_queryplan_compile_session actual nil false nil))
+      (define source (list "f" "memcp-tests" "ffo_sample_items" false nil
+        (sql_relation_declarations "memcp-tests" "ffo_sample_items" nil)))
+      (define handle (table "memcp-tests" false "ffo_sample_items" false nil))
+      (define condition (lambda (pattern) (list 'strlike
+        (list 'get_column "f" false "label" false) pattern "utf8mb4_general_ci")))
+      (define callback (lambda (expr) (list 'lambda (list (symbol "f.label"))
+        (lower_column_expr_for_alias source expr))))
+      (define warm_scan (lambda () (begin
+        (define predicate (list (symbol "lambda") (list (symbol "text"))
+          (list (symbol "strlike") (symbol "text") "%alpha%" "utf8mb4_general_ci")))
+        (define access (eval (cons 'list (slice
+          (compile_scan_plan 'scan nil nil '("label") predicate '()) 3 5))))
+        (define bindings (map (nth access 1) (lambda (value) (eval value))))
+        (scan nil handle (nth access 0) bindings '("label") (lambda (text)
+          (strlike text "%alpha%" "utf8mb4_general_ci"))
+          '() scan_count 0 + false))))
+      (if (not (and (equal? (warm_scan) 2) (equal? (warm_scan) 2)))
+        (error "complete native warm scans changed rows") true)
+      (define evaluate_guard (lambda (plan input)
+        ((sql_queryplan_compile_formula nil (sql_queryplan_guard_from_session plan))
+          input nil nil nil)))
+
+      (planning "pattern" "%alpha%")
+      (define expr (condition (list 'session "pattern")))
+      (define refused (try (lambda () (begin
+        (planner_filter_feedback_observation source handle nil '("label") (callback expr)
+          512 planning (lambda (_budget)
+            (planner_filter_feedback_observation source handle nil '("label") (callback expr)
+              512 planning (lambda (_nested) (error "recursive producer ran")))))
+        (planner_filter_observation_check planning)
+        false)) (lambda (failure) (equal? failure "filter observation was reentered during compilation"))))
+      refused)
+
+  expect:
+    result: true
+- name: Cached observation keeps complete alpha rows 5
+  session_id: ffo_cached
+  sql: SELECT id FROM ffo_items WHERE label LIKE '%alpha%' ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+    - id: 3
+  critical: true
+  max_time: 5
+- name: Cached observation keeps complete gamma rows 6
+  session_id: ffo_cached
+  sql: SELECT id FROM ffo_items WHERE label LIKE '%gamma%' ORDER BY id
+  expect:
+    rows: 0
+    data: []
+  critical: true
+  max_time: 5
+- name: Cached observation keeps complete beta rows 7
+  session_id: ffo_cached
+  sql: SELECT id FROM ffo_items WHERE label LIKE '%beta%' ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 2
+    - id: 3
+  critical: true
+  max_time: 5
+- name: Cached observation keeps complete alpha rows 8
+  session_id: ffo_cached
+  sql: SELECT id FROM ffo_items WHERE label LIKE '%alpha%' ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+    - id: 3
+  critical: true
+  max_time: 5
+- name: Cached observation retains NULL and all original values
+  session_id: ffo_cached
+  sql: SELECT id,label FROM ffo_items ORDER BY id
+  expect:
+    rows: 4
+    data:
+    - id: 1
+      label: alpha
+    - id: 2
+      label: beta
+    - id: 3
+      label: alpha beta
+    - id: 4
+      label: null
+  critical: true
+  max_time: 5
+- name: Sampling access unpacking preserves only exact quoted data without evaluating
+    bindings
+  scm: |-
+    (begin
+      (define schema (list (list "native" (list "feedback" 1))))
+      (define data (list 7 nil "alpha"))
+      (list
+        (expression_equal? (planner_static_scan_access_value (list 'list (list 'quote schema) (list 'quote data))) (list schema data))
+        (expression_equal? (planner_static_scan_access_value (list 'list (list 'quote schema) '())) (list schema '()))
+        (nil? (planner_static_scan_access_value (list 'list (list 'quote schema) (list 'list (list 'error "binding executed")))))
+        (nil? (planner_static_scan_access_value (list 'begin (list 'error "access executed") (list 'quote data))))))
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+- name: Observation guards keep distinct literal parameter keys despite equal current
+    values
+  scm: |-
+    (begin
+      (define actual (newsession))
+      (define planning (sql_queryplan_compile_session actual nil false nil))
+      (define source (list "f" "memcp-tests" "ffo_sample_items" false nil
+        (sql_relation_declarations "memcp-tests" "ffo_sample_items" nil)))
+      (define handle (table "memcp-tests" false "ffo_sample_items" false nil))
+      (define publish (lambda (pattern) (begin
+        (define predicate (list (symbol "lambda") (list (symbol "text"))
+          (list (symbol "strlike") (symbol "text") pattern "utf8mb4_general_ci")))
+        (define access (eval (compile_scan_access (list "label") predicate)))
+        (define values (map (cadr access) (lambda (value) (eval value))))
+        (scan nil handle (car access) values (list "label")
+          (eval (optimize predicate)) '() scan_count 0 + false)
+        (qassoc_get (scan_selectivity_estimate nil handle (car access) values
+          '() (lambda () true) 0) 'rows nil))))
+      (if (not (and (equal? (publish "%alpha%") 2) (equal? (publish "%gamma%") 0)))
+        (error "native parameter feedback did not retain complete observed counts") true)
+      (planning "v1" "%alpha%")
+      (planning "v2" "%alpha%")
+      (define first (list 'strlike (list 'get_column "f" false "label" false) (list 'session "v1") "utf8mb4_general_ci"))
+      (define second (list 'strlike (list 'get_column "f" false "label" false) (list 'session "v2") "utf8mb4_general_ci"))
+      (planner_filter_feedback (list source) "f" first planning)
+      (planner_filter_feedback (list source) "f" second planning)
+      (define guard (sql_queryplan_compile_formula nil
+        (sql_queryplan_guard_from_session planning)))
+      (define before (guard planning nil nil nil))
+      (planning "v2" "%gamma%")
+      (list before (not (guard planning nil nil nil))))
+  expect:
+    result:
+    - true
+    - true
+- name: Concurrent consumers either share one completed observation or refuse the
+    producing compile without waiting
+  scm: |-
+    (begin
+      (define planning (sql_queryplan_compile_session (newsession) nil false nil))
+      (define source (list "f" "memcp-tests" "ffo_sample_items" false nil
+        (sql_relation_declarations "memcp-tests" "ffo_sample_items" nil)))
+      (define handle (table "memcp-tests" false "ffo_sample_items" false nil))
+      (define callback (list 'lambda (list 'value) (list 'strlike 'value "%alpha%" "utf8mb4_general_ci")))
+      (define calls (newsession))
+      (calls "count" 0)
+      (define count_lock (mutex))
+      (define results (parallelN 2 (lambda (_worker)
+        (try (lambda () (list 'ready
+          (qassoc_get (car (planner_filter_feedback_observation source handle nil '("label") callback 512 planning
+            (lambda (_budget) (begin (count_lock (lambda () (calls "count" (+ (calls "count") 1)))) (list (list 'rows 123)))))) 'rows nil)))
+          (lambda (failure) (list 'refused failure))))))
+      (define invalid (try (lambda () (begin (planner_filter_observation_check planning) false))
+        (lambda (failure) (if (equal? failure "filter observation was reentered during compilation") true (error failure)))))
+      (list (equal? (calls "count") 1)
+        (reduce results (lambda (valid result) (and valid
+          (or (expression_equal? result (list 'ready 123))
+              (and invalid (expression_equal? result (list 'refused "filter observation was reentered during compilation")))))) true)
+        (if invalid true (expression_equal? results (list (list 'ready 123) (list 'ready 123))))))
+  expect:
+    result:
+    - true
+    - true
+    - true
+- name: Optional observation ownership accepts nil and ownerless contexts while retaining
+    exact invalidation
+  scm: |-
+    (begin
+      (define ownerless (newsession))
+      (define managed (sql_queryplan_compile_session (newsession) nil false nil))
+      (define owner (managed "__memcp_queryplan_filter_observations"))
+      (define before (planner_filter_observation_check managed))
+      ((nth owner 3) "invalid" true)
+      (list (planner_filter_observation_check nil)
+        (planner_filter_observation_check ownerless) before
+        (try (lambda () (begin (planner_filter_observation_check managed) false))
+          (lambda (failure) (equal? failure "filter observation was reentered during compilation")))))
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+cleanup:
+- sql: DROP TABLE ffo_sample_items
+- sql: DROP TABLE ffo_items

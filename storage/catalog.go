@@ -32,10 +32,10 @@ import (
 const systemSchemaName = "system_schema"
 
 // catalogFormatVersion is stored in the schema.json root. A reader accepts
-// every version up to its own; newer catalogs fall back to the legacy part.
+// every supported predecessor version; recognized newer roots fail closed.
 // Version 5 adds the predecessor database incarnation to the database relation;
 // versions 1-4 read an absent incarnation as NULL without inventing an identity.
-const catalogFormatVersion = 5
+const catalogFormatVersion = 6
 
 type catalogKind uint8
 
@@ -81,8 +81,14 @@ const (
 	catalogForeignKeyColumns
 	catalogTriggers
 	catalogProcedures
+	catalogChecks
+	catalogLogicalIndexes
+	catalogLogicalIndexColumns
 	catalogRelationCount
 )
+
+// Existing relation IDs stay stable for versions1–5; richer children append.
+var catalogTableRelations = []catalogRelationID{catalogTables, catalogColumns, catalogKeys, catalogKeyColumns, catalogForeignKeys, catalogForeignKeyColumns, catalogTriggers, catalogChecks, catalogLogicalIndexes, catalogLogicalIndexColumns}
 
 const catalogAllRelations uint16 = (1 << catalogRelationCount) - 1
 
@@ -106,19 +112,23 @@ var catalogRelations = func() [catalogRelationCount]catalogRelation {
 	relations := [catalogRelationCount]catalogRelation{
 		catalogDatabases: {name: "databases", fields: []catalogField{
 			{key: "revision", column: "revision", kind: catalogText, omitEmpty: true},
-			{key: "incarnation", column: "incarnation", kind: catalogText, omitEmpty: true}}},
+			{key: "incarnation", column: "incarnation", kind: catalogText, omitEmpty: true},
+			{key: "catalog_version", column: "legacy_catalog_version", kind: catalogInt, omitEmpty: true}}},
 		catalogTables: {name: "tables", fields: catalogRecordFields(reflect.TypeOf(persistedTable{}),
-			map[string]catalogKind{"Shards": catalogList, "PShards": catalogList},
-			"Columns", "Unique", "Foreign", "Triggers")},
-		catalogColumns: {name: "columns", identity: owner, fields: catalogRecordFields(reflect.TypeOf(persistedColumn{}), nil)},
+			map[string]catalogKind{"Shards": catalogList, "PShards": catalogList, "Name": catalogJSON, "Auto_increment": catalogJSON},
+			"Columns", "Unique", "Foreign", "Triggers", "Checks")},
+		catalogColumns: {name: "columns", identity: owner, fields: catalogRecordFields(reflect.TypeOf(persistedColumn{}), map[string]catalogKind{"Name": catalogJSON})},
 		catalogKeys:    {name: "keys", identity: owner, fields: catalogRecordFields(reflect.TypeOf(uniqueKey{}), nil, "Cols")},
 		catalogKeyColumns: {name: "key_columns", identity: []catalogField{
 			text("table_name"), ordinal("key_ordinal"), ordinal("ordinal"), text("column_name")}},
 		catalogForeignKeys: {name: "foreign_keys", identity: owner, fields: catalogRecordFields(reflect.TypeOf(foreignKey{}), nil, "Cols1", "Cols2")},
 		catalogForeignKeyColumns: {name: "foreign_key_columns", identity: []catalogField{
 			text("table_name"), ordinal("foreign_key_ordinal"), ordinal("ordinal"), text("column1"), text("column2")}},
-		catalogTriggers:   {name: "triggers", identity: owner, fields: catalogRecordFields(reflect.TypeOf(TriggerDescription{}), nil)},
-		catalogProcedures: {name: "procedures", identity: []catalogField{ordinal("ordinal")}, fields: catalogRecordFields(reflect.TypeOf(ProcedureDescription{}), nil)},
+		catalogTriggers:            {name: "triggers", identity: owner, fields: catalogRecordFields(reflect.TypeOf(TriggerDescription{}), nil)},
+		catalogChecks:              {name: "checks", identity: owner, fields: catalogRecordFields(reflect.TypeOf(catalogCheckRecord{}), nil)},
+		catalogLogicalIndexes:      {name: "logical_indexes", identity: owner, fields: catalogRecordFields(reflect.TypeOf(logicalIndexDeclaration{}), nil, "columns", "included", "descending")},
+		catalogLogicalIndexColumns: {name: "logical_index_columns", identity: []catalogField{text("table_name"), ordinal("index_ordinal"), ordinal("ordinal"), text("column_name"), {column: "descending", kind: catalogBool}, {column: "included", kind: catalogBool}}},
+		catalogProcedures:          {name: "procedures", identity: []catalogField{ordinal("ordinal")}, fields: catalogRecordFields(reflect.TypeOf(ProcedureDescription{}), nil)},
 	}
 	for i := range relations {
 		relation := &relations[i]
@@ -339,6 +349,14 @@ func catalogRaw(kind catalogKind, cell scm.Scmer) json.RawMessage {
 }
 
 // catalogRows holds one database's rows of every relation, in canonical order.
+// Only original-T row versions can carry a pending CHECK state. Accepted
+// catalog roots require both flags false; the legacy CHECK codec stays intact.
+type catalogCheckRecord struct {
+	*checkDeclaration
+	Disabled   bool `json:"disabled"`
+	NotTrusted bool `json:"not_trusted"`
+}
+
 type catalogRows [catalogRelationCount][][]scm.Scmer
 
 func (rows *catalogRows) add(relation catalogRelationID, schema string, identity []scm.Scmer, record map[string]json.RawMessage) {
@@ -407,8 +425,14 @@ func (rows *catalogRows) addRecord(relation catalogRelationID, schema string, id
 	rows[relation] = append(rows[relation], row)
 }
 
-func catalogRowsFromTable(t *table) (rows catalogRows) {
+func catalogRowsFromTable(t *table, transactions ...*TxContext) (rows catalogRows) {
 	definition := t.persistedDeclaration()
+	if len(transactions) != 0 && transactions[0] != nil {
+		if branch := transactions[0].schemaAllocator(t); branch != nil {
+			definition.Allocator = branch.state.Load()
+			definition.AutoIncrement = definition.Allocator.High
+		}
+	}
 	schema, owner := t.schema.Name, scm.NewString(t.Name)
 	rows.addRecord(catalogTables, schema, nil, definition)
 	identity := func(i int) []scm.Scmer { return []scm.Scmer{owner, scm.NewInt(int64(i))} }
@@ -437,8 +461,29 @@ func catalogRowsFromTable(t *table) (rows catalogRows) {
 			rows.add(catalogForeignKeyColumns, schema, []scm.Scmer{owner, scm.NewInt(int64(i)), scm.NewInt(int64(j)), local, remote}, nil)
 		}
 	}
+	var checkStates map[*checkDeclaration]schemaCheckState
+	if len(transactions) != 0 && transactions[0] != nil {
+		checkStates = transactions[0].schemaCheckStates(t)
+	}
+	for i, check := range definition.Checks {
+		record := catalogCheckRecord{checkDeclaration: check}
+		if state, present := checkStates[check]; present {
+			record.Disabled, record.NotTrusted = !state.enabled, !state.trusted
+		}
+		rows.addRecord(catalogChecks, schema, identity(i), record)
+	}
+	for i, index := range t.LogicalIndexes {
+		rows.addRecord(catalogLogicalIndexes, schema, identity(i), index)
+		for j, name := range index.Columns {
+			descending := j < len(index.Descending) && index.Descending[j]
+			rows.add(catalogLogicalIndexColumns, schema, []scm.Scmer{owner, scm.NewInt(int64(i)), scm.NewInt(int64(j)), scm.NewString(name), scm.NewBool(descending), scm.NewBool(false)}, nil)
+		}
+		for j, name := range index.Included {
+			rows.add(catalogLogicalIndexColumns, schema, []scm.Scmer{owner, scm.NewInt(int64(i)), scm.NewInt(int64(j)), scm.NewString(name), scm.NewBool(false), scm.NewBool(true)}, nil)
+		}
+	}
 	for _, trigger := range definition.Triggers {
-		if trigger.cacheTarget != nil || trigger.Acquire != nil || restoredTriggerRequiresRuntimeTarget(trigger.Name) {
+		if trigger.cacheTarget != nil || trigger.Acquire != nil || restoredTriggerRequiresRuntimeTarget(trigger.Name) || trigger.nativeRecipe.runtimeOnly() {
 			continue
 		}
 		// Trigger persistence chooses source or compiled code and restores its
@@ -453,10 +498,11 @@ func catalogRowsFromTable(t *table) (rows catalogRows) {
 }
 
 type catalogDocument struct {
-	Name        string                     `json:"name"`
-	Incarnation string                     `json:"incarnation,omitempty"`
-	Tables      map[string]json.RawMessage `json:"tables"`
-	Procedures  []json.RawMessage          `json:"procedures,omitempty"`
+	Name           string                     `json:"name"`
+	Incarnation    string                     `json:"incarnation,omitempty"`
+	CatalogVersion uint64                     `json:"catalog_version,omitempty"`
+	Tables         map[string]json.RawMessage `json:"tables"`
+	Procedures     []json.RawMessage          `json:"procedures,omitempty"`
 }
 
 func decodeCatalogRecords(raw json.RawMessage) []map[string]json.RawMessage {
@@ -490,6 +536,12 @@ func catalogRowsFromDocument(document []byte) (rows catalogRows) {
 	if doc.Incarnation != "" {
 		declaration = map[string]json.RawMessage{"incarnation": marshalCatalogValue(doc.Incarnation)}
 	}
+	if declaration == nil {
+		declaration = make(map[string]json.RawMessage)
+	}
+	if doc.CatalogVersion != 0 {
+		declaration["catalog_version"] = marshalCatalogValue(doc.CatalogVersion)
+	}
 	rows.add(catalogDatabases, schema, nil, declaration)
 	names := make([]string, 0, len(doc.Tables))
 	for name := range doc.Tables {
@@ -504,9 +556,16 @@ func catalogRowsFromDocument(document []byte) (rows catalogRows) {
 		if record["Name"] == nil {
 			record["Name"], _ = json.Marshal(name)
 		}
+		storage, visible := catalogNativeNameParts(record["Name"])
+		if storage != name {
+			panic("catalog table name does not match its physical directory")
+		}
+		record["storage_name"], record["visible_name"] = marshalCatalogValue(storage), marshalCatalogValue(visible)
 		rows.add(catalogTables, schema, nil, record)
 		owner := scm.NewString(name)
 		for i, column := range decodeCatalogRecords(record["Columns"]) {
+			storage, visible := catalogNativeNameParts(column["Name"])
+			column["storage_name"], column["visible_name"] = marshalCatalogValue(storage), marshalCatalogValue(visible)
 			rows.add(catalogColumns, schema, []scm.Scmer{owner, scm.NewInt(int64(i))}, column)
 		}
 		for i, key := range decodeCatalogRecords(record["Unique"]) {
@@ -515,9 +574,16 @@ func catalogRowsFromDocument(document []byte) (rows catalogRows) {
 				rows.add(catalogKeyColumns, schema, []scm.Scmer{owner, scm.NewInt(int64(i)), scm.NewInt(int64(j)), scm.NewString(column)}, nil)
 			}
 		}
-		for i, key := range decodeCatalogRecords(record["Foreign"]) {
-			rows.add(catalogForeignKeys, schema, []scm.Scmer{owner, scm.NewInt(int64(i))}, key)
-			local, remote := decodeCatalogStrings(key["Cols1"]), decodeCatalogStrings(key["Cols2"])
+		for i, record := range decodeCatalogRecords(record["Foreign"]) {
+			// Decode the complete native wire contract before projecting typed
+			// catalog fields. Disabled enforcement carries a required string
+			// discriminator on the wire, not a string-valued SQL update mode.
+			var key foreignKey
+			if err := json.Unmarshal(marshalCatalogValue(record), &key); err != nil {
+				panic(err)
+			}
+			rows.addRecord(catalogForeignKeys, schema, []scm.Scmer{owner, scm.NewInt(int64(i))}, key)
+			local, remote := key.Cols1, key.Cols2
 			for j := 0; j < max(len(local), len(remote)); j++ {
 				column1, column2 := scm.NewNil(), scm.NewNil()
 				if j < len(local) {
@@ -527,6 +593,26 @@ func catalogRowsFromDocument(document []byte) (rows catalogRows) {
 					column2 = scm.NewString(remote[j])
 				}
 				rows.add(catalogForeignKeyColumns, schema, []scm.Scmer{owner, scm.NewInt(int64(i)), scm.NewInt(int64(j)), column1, column2}, nil)
+			}
+		}
+		for i, check := range decodeCatalogRecords(record["Checks"]) {
+			check["disabled"], check["not_trusted"] = json.RawMessage("false"), json.RawMessage("false")
+			rows.add(catalogChecks, schema, []scm.Scmer{owner, scm.NewInt(int64(i))}, check)
+		}
+		var binding tableNameBinding
+		if raw := bytes.TrimSpace(record["Name"]); len(raw) > 0 && raw[0] == '{' {
+			if err := json.Unmarshal(raw, &binding); err != nil {
+				panic(err)
+			}
+		}
+		for i, index := range binding.Indexes {
+			rows.addRecord(catalogLogicalIndexes, schema, []scm.Scmer{owner, scm.NewInt(int64(i))}, index)
+			for j, name := range index.Columns {
+				descending := j < len(index.Descending) && index.Descending[j]
+				rows.add(catalogLogicalIndexColumns, schema, []scm.Scmer{owner, scm.NewInt(int64(i)), scm.NewInt(int64(j)), scm.NewString(name), scm.NewBool(descending), scm.NewBool(false)}, nil)
+			}
+			for j, name := range index.Included {
+				rows.add(catalogLogicalIndexColumns, schema, []scm.Scmer{owner, scm.NewInt(int64(i)), scm.NewInt(int64(j)), scm.NewString(name), scm.NewBool(false), scm.NewBool(true)}, nil)
 			}
 		}
 		for i, trigger := range decodeCatalogRecords(record["Triggers"]) {
@@ -541,6 +627,34 @@ func catalogRowsFromDocument(document []byte) (rows catalogRows) {
 		rows.add(catalogProcedures, schema, []scm.Scmer{scm.NewInt(int64(i))}, record)
 	}
 	return rows
+}
+
+// catalogNativeNameParts preserves physical coordinates independently of their
+// visible spelling. Full descriptor decoding retains the version/type proof.
+func catalogNativeNameParts(raw json.RawMessage) (string, string) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
+		panic("catalog declaration has no native name")
+	}
+	if raw[0] == '"' {
+		var name string
+		if err := json.Unmarshal(raw, &name); err != nil {
+			panic(err)
+		}
+		return name, name
+	}
+	var binding struct {
+		Version int    `json:"version"`
+		Storage string `json:"storage"`
+		Visible string `json:"visible"`
+	}
+	if err := json.Unmarshal(raw, &binding); err != nil {
+		panic(err)
+	}
+	if binding.Version < 1 || binding.Version > 3 || binding.Storage == "" || binding.Visible == "" {
+		panic("invalid required catalog name binding")
+	}
+	return binding.Storage, binding.Visible
 }
 
 // catalogRecord rebuilds the JSON record of one row.
@@ -609,6 +723,27 @@ func (encoder *catalogJSONEncoder) record(relation catalogRelationID, row []scm.
 		}
 	}
 	return record
+}
+
+// catalogForeignWireRecord exports already typed native catalog cells through
+// the authoritative whole-record foreign-key codec. The alias decodes native
+// numeric modes and state bits, not an untrusted wire declaration. Callers at
+// untrusted row admission propagate the codec error before publication.
+func catalogForeignWireRecord(record map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+	type nativeFields foreignKey
+	var fields nativeFields
+	if err := json.Unmarshal(marshalCatalogValue(record), &fields); err != nil {
+		return nil, err
+	}
+	encoded, err := json.Marshal(foreignKey(fields))
+	if err != nil {
+		return nil, err
+	}
+	var wire map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &wire); err != nil {
+		return nil, err
+	}
+	return wire, nil
 }
 
 func catalogOrdinal(row []scm.Scmer, column int) int {
@@ -731,11 +866,16 @@ func marshalCatalogRecords(records []json.RawMessage) json.RawMessage {
 func catalogRecordsFromRows(schema string, rows *catalogRows) catalogDocument {
 	encoder := catalogJSONEncoder{strings: make(map[string]json.RawMessage)}
 	type tableRecords struct {
-		record   map[string]json.RawMessage
-		children [4][]map[string]json.RawMessage
-		encoded  [4][]json.RawMessage
-		keyCols  map[int][]string
-		fkCols   map[int][2][]string
+		diagnosticRow *scm.Scmer // temporary input-vector token only, never a row value
+		record        map[string]json.RawMessage
+		children      [4][]map[string]json.RawMessage
+		encoded       [4][]json.RawMessage
+		keyCols       map[int][]string
+		fkCols        map[int][2][]string
+		checks        []map[string]json.RawMessage
+		indexes       []map[string]json.RawMessage
+		indexCols     map[int][2][]string
+		indexDirs     map[int][]bool
 	}
 	tables := make(map[string]*tableRecords)
 	lookup := func(name string) *tableRecords {
@@ -748,7 +888,7 @@ func catalogRecordsFromRows(schema string, rows *catalogRows) catalogDocument {
 	for _, row := range rows[catalogTables] {
 		record := encoder.record(catalogTables, row)
 		name := catalogTableName(row)
-		tables[name] = &tableRecords{record: record, keyCols: map[int][]string{}, fkCols: map[int][2][]string{}}
+		tables[name] = &tableRecords{diagnosticRow: &row[0], record: record, keyCols: map[int][]string{}, fkCols: map[int][2][]string{}, indexCols: map[int][2][]string{}, indexDirs: map[int][]bool{}}
 	}
 	place := func(list *[]map[string]json.RawMessage, ordinal int, record map[string]json.RawMessage) {
 		for len(*list) <= ordinal {
@@ -795,10 +935,40 @@ func catalogRecordsFromRows(schema string, rows *catalogRows) catalogDocument {
 		}
 		entry.fkCols[key] = pair
 	}
+	for _, row := range rows[catalogChecks] {
+		entry := lookup(row[1].String())
+		place(&entry.checks, catalogOrdinal(row, 2), encoder.record(catalogChecks, row))
+	}
+	for _, row := range rows[catalogLogicalIndexes] {
+		entry := lookup(row[1].String())
+		place(&entry.indexes, catalogOrdinal(row, 2), encoder.record(catalogLogicalIndexes, row))
+	}
+	for _, row := range rows[catalogLogicalIndexColumns] {
+		entry := lookup(row[1].String())
+		index, ordinal := catalogOrdinal(row, 2), catalogOrdinal(row, 3)
+		pair := entry.indexCols[index]
+		if scm.ToBool(row[6]) {
+			pair[1] = setList(pair[1], ordinal, row[4].String())
+		} else {
+			pair[0] = setList(pair[0], ordinal, row[4].String())
+			dirs := entry.indexDirs[index]
+			for len(dirs) <= ordinal {
+				dirs = append(dirs, false)
+			}
+			dirs[ordinal] = scm.ToBool(row[5])
+			entry.indexDirs[index] = dirs
+		}
+		entry.indexCols[index] = pair
+	}
 	childKeys := []string{"Columns", "Unique", "Foreign", "Triggers"}
 	doc := catalogDocument{Name: schema, Tables: make(map[string]json.RawMessage, len(tables))}
 	if len(rows[catalogDatabases]) == 1 {
 		record := encoder.record(catalogDatabases, rows[catalogDatabases][0])
+		if raw := record["catalog_version"]; len(raw) != 0 {
+			if err := json.Unmarshal(raw, &doc.CatalogVersion); err != nil {
+				panic(err)
+			}
+		}
 		if raw := record["incarnation"]; len(raw) != 0 {
 			if err := json.Unmarshal(raw, &doc.Incarnation); err != nil {
 				panic(err)
@@ -806,6 +976,23 @@ func catalogRecordsFromRows(schema string, rows *catalogRows) catalogDocument {
 		}
 	}
 	for name, entry := range tables {
+		entry.record["Checks"] = encoder.records(entry.checks)
+		for i, index := range entry.indexes {
+			if index == nil {
+				panic("catalog logical index ordinal is missing")
+			}
+			index["columns"], index["included"], index["descending"] = marshalCatalogValue(entry.indexCols[i][0]), marshalCatalogValue(entry.indexCols[i][1]), marshalCatalogValue(entry.indexDirs[i])
+		}
+		var indexes []logicalIndexDeclaration
+		if err := json.Unmarshal(encoder.records(entry.indexes), &indexes); err != nil {
+			panic(err)
+		}
+		storage, visible := catalogNativeNameParts(entry.record["Name"])
+		if storage != name {
+			diagnosticCatalogNameDirectory("catalog_records", entry.diagnosticRow, entry.record, storage, visible, name)
+			panic("catalog native name binding changed its physical directory")
+		}
+		entry.record["Name"] = marshalCatalogValue(tableNameBinding{Version: 3, Storage: storage, Visible: visible, Indexes: indexes})
 		for i, key := range entry.children[1] {
 			if key != nil {
 				key["Cols"] = marshalCatalogValue(entry.keyCols[i])
@@ -815,6 +1002,11 @@ func catalogRecordsFromRows(schema string, rows *catalogRows) catalogDocument {
 			if key != nil {
 				pair := entry.fkCols[i]
 				key["Cols1"], key["Cols2"] = marshalCatalogValue(pair[0]), marshalCatalogValue(pair[1])
+				encoded, err := catalogForeignWireRecord(key)
+				if err != nil {
+					panic(err)
+				}
+				entry.children[2][i] = encoded
 			}
 		}
 		for slot, key := range childKeys {
@@ -850,6 +1042,9 @@ func catalogDocumentFromRows(schema string, rows *catalogRows) []byte {
 	document := map[string]json.RawMessage{
 		"name":   marshalCatalogValue(doc.Name),
 		"tables": encoder.appendRecord(nil, doc.Tables),
+	}
+	if doc.CatalogVersion != 0 {
+		document["catalog_version"] = marshalCatalogValue(doc.CatalogVersion)
 	}
 	if doc.Incarnation != "" {
 		document["incarnation"] = marshalCatalogValue(doc.Incarnation)

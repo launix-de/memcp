@@ -14,7 +14,7 @@ setup:
         (list (list "column" "id" "int" '() '()) (list "column" "payload" "text" '() '()))
         '("engine" "memory") false)
       (define payload (string_repeat "x" 1024))
-      (insert (table "memcp-tests" false "catalog_delta_size" false) '("id" "payload")
+      (insert (table "memcp-tests" false "catalog_delta_size" false nil) '("id" "payload")
         (map (produceN 32768) (lambda (i) (list i payload)))) true)
 - scm: |-
     (begin

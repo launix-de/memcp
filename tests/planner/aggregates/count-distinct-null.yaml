@@ -1,0 +1,334 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  description: COUNT DISTINCT excludes SQL NULL before first grouped payload, scalar reduction and partial-state
+    combination
+setup:
+- sql: DROP TABLE IF EXISTS count_null_rows
+- sql: DROP TABLE IF EXISTS count_null_callers
+- sql: CREATE TABLE count_null_rows(id INT PRIMARY KEY,g INT,v INT,s VARCHAR(8))
+- sql: INSERT count_null_rows VALUES(1,1,NULL,NULL),(2,2,NULL,NULL),(3,2,NULL,NULL),(4,3,NULL,NULL),(5,3,5,'five'),(6,3,5,'five'),(7,3,7,'seven'),(8,4,0,''),(9,4,0,''),(10,NULL,NULL,NULL)
+- sql: CREATE TABLE count_null_callers(g INT)
+- sql: INSERT count_null_callers VALUES(NULL),(1),(2),(3),(4),(5)
+cleanup:
+- sql: DROP TABLE IF EXISTS count_null_rows
+- sql: DROP TABLE IF EXISTS count_null_callers
+test_cases:
+- name: One NULL first payload and repeated NULL groups have cardinality zero
+  sql: SELECT g,COUNT(DISTINCT v) AS n FROM count_null_rows GROUP BY g ORDER BY g
+  expect:
+    rows: 5
+    data: &id001
+    - &id002
+      g: null
+      n: 0
+    - &id003
+      g: 1
+      n: 0
+    - &id004
+      g: 2
+      n: 0
+    - &id005
+      g: 3
+      n: 2
+    - &id006
+      g: 4
+      n: 1
+  max_time: 5
+- name: Repeated completed group reads preserve NULL exclusion
+  sql: SELECT g,COUNT(DISTINCT v) AS n FROM count_null_rows GROUP BY g ORDER BY g
+  expect:
+    rows: 5
+    data: *id001
+  max_time: 5
+- name: All scalar values count only three distinct nonNULL values
+  sql: SELECT COUNT(DISTINCT v) AS n,COUNT(v) AS present,COUNT(*) AS total FROM count_null_rows
+  expect:
+    rows: 1
+    data:
+    - n: 3
+      present: 5
+      total: 10
+  max_time: 5
+- name: A scalar singleton NULL has no distinct value
+  sql: SELECT COUNT(DISTINCT v) AS n FROM count_null_rows WHERE id=1
+  expect:
+    rows: 1
+    data:
+    - n: 0
+  max_time: 5
+- name: Repeated scalar NULLs remain the empty value set
+  sql: SELECT COUNT(DISTINCT v) AS n FROM count_null_rows WHERE g=2
+  expect:
+    rows: 1
+    data:
+    - n: 0
+  max_time: 5
+- name: An actually empty scalar input retains zero
+  sql: SELECT COUNT(DISTINCT v) AS n,COUNT(*) AS total FROM count_null_rows WHERE id<0
+  expect:
+    rows: 1
+    data:
+    - n: 0
+      total: 0
+  max_time: 5
+- name: Empty explicit grouping emits no groups
+  sql: SELECT g,COUNT(DISTINCT v) AS n FROM count_null_rows WHERE id<0 GROUP BY g ORDER BY g
+  expect:
+    rows: 0
+    data: []
+  max_time: 5
+- name: A constant SQL NULL never enters the value set
+  sql: SELECT COUNT(DISTINCT CAST(NULL AS INT)) AS n FROM count_null_rows
+  expect:
+    rows: 1
+    data:
+    - n: 0
+  max_time: 5
+- name: An explicit nonNULL replacement remains a real distinct value
+  sql: SELECT g,COUNT(DISTINCT COALESCE(v,0)) AS n FROM count_null_rows GROUP BY g ORDER BY g
+  expect:
+    rows: 5
+    data:
+    - g: null
+      n: 1
+    - g: 1
+      n: 1
+    - g: 2
+      n: 1
+    - g: 3
+      n: 3
+    - g: 4
+      n: 1
+  max_time: 5
+- name: Computed operands retain NULL exclusion and zero as a value
+  sql: SELECT COUNT(DISTINCT CASE WHEN v=5 THEN NULL ELSE v END) AS n FROM count_null_rows
+  expect:
+    rows: 1
+    data:
+    - n: 2
+  max_time: 5
+- name: HAVING reads the completed zero cardinality
+  sql: SELECT g,COUNT(DISTINCT v) AS n FROM count_null_rows GROUP BY g HAVING COUNT(DISTINCT v)=0 ORDER BY g
+  expect:
+    rows: 3
+    data:
+    - *id002
+    - *id003
+    - *id004
+  max_time: 5
+- name: A real nullable joined second operand is excluded from COUNT DISTINCT
+  sql: SELECT c.g,COUNT(DISTINCT r.v) AS n FROM count_null_callers AS c LEFT JOIN count_null_rows AS r ON r.g=c.g
+    GROUP BY c.g ORDER BY c.g
+  expect:
+    rows: 6
+    data:
+    - *id002
+    - *id003
+    - *id004
+    - *id005
+    - *id006
+    - g: 5
+      n: 0
+  max_time: 5
+- name: A scalar correlated empty or NULL-only input returns zero
+  sql: SELECT c.g,(SELECT COUNT(DISTINCT r.v) FROM count_null_rows AS r WHERE r.g=c.g) AS n FROM count_null_callers
+    AS c ORDER BY c.g
+  expect:
+    rows: 6
+    data:
+    - *id002
+    - *id003
+    - *id004
+    - *id005
+    - *id006
+    - g: 5
+      n: 0
+  max_time: 5
+- name: A missing explicit correlated group remains NULL rather than scalar zero
+  sql: SELECT c.g,(SELECT COUNT(DISTINCT r.v) FROM count_null_rows AS r WHERE r.g=c.g GROUP BY r.g) AS n FROM count_null_callers
+    AS c ORDER BY c.g
+  expect:
+    rows: 6
+    data:
+    - g: null
+      n: null
+    - *id003
+    - *id004
+    - *id005
+    - *id006
+    - g: 5
+      n: null
+  max_time: 5
+- name: Multiple aggregate descriptors keep independent NULL policies
+  sql: SELECT g,COUNT(DISTINCT v) AS n,COUNT(DISTINCT s) AS words,COUNT(v) AS present,SUM(v) AS total FROM count_null_rows
+    GROUP BY g ORDER BY g
+  expect:
+    rows: 5
+    data:
+    - g: null
+      n: 0
+      words: 0
+      present: 0
+      total: null
+    - g: 1
+      n: 0
+      words: 0
+      present: 0
+      total: null
+    - g: 2
+      n: 0
+      words: 0
+      present: 0
+      total: null
+    - g: 3
+      n: 2
+      words: 2
+      present: 3
+      total: 17
+    - g: 4
+      n: 1
+      words: 1
+      present: 2
+      total: 0
+  max_time: 5
+- name: Stored UNION ALL distinct reduction excludes duplicate NULL operands
+  sql: SELECT COUNT(DISTINCT v) AS n FROM (SELECT v FROM count_null_rows WHERE id<5 UNION ALL SELECT v FROM count_null_rows
+    WHERE id>=5) AS u
+  expect:
+    rows: 1
+    data:
+    - n: 3
+  max_time: 5
+- name: Volatile catalog UNION uses its native distinct-value owner
+  sql: SELECT COUNT(DISTINCT v) AS n FROM (SELECT v FROM count_null_rows UNION ALL SELECT CAST(NULL AS INT) AS v
+    FROM information_schema.tables WHERE table_catalog='memcp-tests' AND table_name='count_null_rows') AS u
+  expect:
+    rows: 1
+    data:
+    - n: 3
+  max_time: 5
+- name: The MySQL frontend shares scalar and grouped NULL exclusion
+  sql: SELECT g,COUNT(DISTINCT v) AS n FROM count_null_rows GROUP BY g ORDER BY g
+  expect:
+    rows: 5
+    data: *id001
+  max_time: 5
+  syntax: sql
+- name: The PostgreSQL frontend shares grouped NULL exclusion
+  sql: SELECT g,COUNT(DISTINCT v) AS n FROM count_null_rows GROUP BY g ORDER BY g
+  expect:
+    rows: 5
+    data: *id001
+  max_time: 5
+  syntax: psql
+- name: The shared distinct string state still returns NULL for an allNULL group
+  sql: SELECT GROUP_CONCAT(DISTINCT s) AS words FROM count_null_rows WHERE g=2
+  expect:
+    rows: 1
+    data:
+    - words: null
+  max_time: 5
+  syntax: sql
+- name: Empty text remains one real COUNT DISTINCT string value
+  sql: SELECT COUNT(DISTINCT s) AS n FROM count_null_rows WHERE g=4
+  expect:
+    rows: 1
+    data:
+    - n: 1
+  max_time: 5
+- name: A warmed completed group follows committed insert and delete without a new cache policy
+  steps:
+  - sql: SELECT g,COUNT(DISTINCT v) AS n FROM count_null_rows WHERE g=1 GROUP BY g
+    expect:
+      rows: 1
+      data:
+      - g: 1
+        n: 0
+  - sql: INSERT count_null_rows VALUES(11,1,9,'nine')
+    expect:
+      affected_rows: 1
+  - sql: SELECT g,COUNT(DISTINCT v) AS n FROM count_null_rows WHERE g=1 GROUP BY g
+    expect:
+      rows: 1
+      data:
+      - g: 1
+        n: 1
+  - sql: DELETE FROM count_null_rows WHERE id=11
+    expect:
+      affected_rows: 1
+  - sql: SELECT g,COUNT(DISTINCT v) AS n FROM count_null_rows WHERE g=1 GROUP BY g
+    expect:
+      rows: 1
+      data:
+      - g: 1
+        n: 0
+- name: The shared mapper excludes NULL before a collision is possible
+  scm: |-
+    (begin
+      (define mapped (eval (aggregate_map_value_expr (count_distinct_descriptor nil) nil)))
+      (list (list? mapped) (count mapped)))
+  expect:
+    result:
+    - true
+    - 0
+- name: The shared mapper retains zero and empty text as singleton values
+  scm: |-
+    (begin
+      (define ag (count_distinct_descriptor nil))
+      (list (eval (aggregate_map_value_expr ag 0)) (eval (aggregate_map_value_expr ag ""))))
+  expect:
+    result:
+    - - 0
+    - - ''
+- name: A first dictionary insertion does not need a merge collision to exclude NULL
+  scm: |-
+    (begin
+      (define mapped (eval (aggregate_map_value_expr (count_distinct_descriptor nil) nil)))
+      (define entry (set_assoc (list) 1 mapped (eval (count_distinct_reduce))))
+      (count (get_assoc entry 1)))
+  expect:
+    result: 0
+- name: Both partial distinct sets normalize NULL before combination
+  scm: |-
+    (begin
+      (define combine (eval (count_distinct_combine)))
+      (list (combine (list nil 0 5) (list nil 5 7))
+        (combine (list nil) (list)) (combine (list) (list nil))))
+  expect:
+    result:
+    - - 0
+      - 5
+      - 7
+    - []
+    - []
+- name: Ordinary bag aggregate mapping remains exactly the original operand
+  scm: |-
+    (expression_equal? (aggregate_map_value_expr aggregate_count_descriptor
+      (list (quote get_column) "r" false "v" false))
+      (list (quote get_column) "r" false "v" false))
+  expect:
+    result: true
+- name: The executable correction changes actual aggregate column identity but preserves alias equivalence
+  scm: "(begin\n(define old_distinct_reduce (lambda ()\n\t(list (quote lambda) (list (quote a) (quote b))\n\t\t\
+    (list (quote begin)\n\t\t\t(list (quote define) (quote aa) (list (quote if)\n\t\t\t\t(list (quote list?) (quote\
+    \ a))\n\t\t\t\t(quote a)\n\t\t\t\t(list (quote if) (list (quote nil?) (quote a)) (list (quote list)) (list (quote\
+    \ cons) (quote a) (list (quote list))))))\n\t\t\t(list (quote define) (quote bb) (list (quote if)\n\t\t\t\t\
+    (list (quote list?) (quote b))\n\t\t\t\t/* Batch input may contain NULL; discard it while accumulating,\n\t\t\
+    \t\tnot on every read of the cached distinct cardinality. */\n\t\t\t\t(list (quote filter) (quote b)\n\t\t\t\
+    \t\t(list (quote lambda) (list (quote value)) (list (quote not) (list (quote nil?) (quote value)))))\n\t\t\t\
+    \t(list (quote if) (list (quote nil?) (quote b)) (list (quote list)) (list (quote cons) (quote b) (list (quote\
+    \ list))))))\n\t\t\t(list (quote merge_unique)\n\t\t\t\t(list (quote cons) (quote aa)\n\t\t\t\t\t(list (quote\
+    \ cons) (quote bb) (list (quote list)))))))))\n\n  (define src (list \"r\" \"memcp-tests\" \"count_null_rows\"\
+    \ false nil nil))\n  (define renamed (list \"again\" \"memcp-tests\" \"count_null_rows\" false nil nil))\n \
+    \ (define value (list (quote get_column) \"r\" false \"v\" false))\n  (define newag (count_distinct_descriptor\
+    \ value))\n  (define oldag (list value (old_distinct_reduce) (list (quote list))))\n  (list (not (equal? (aggregate_col_name_using\
+    \ src oldag)\n      (aggregate_col_name_using src newag)))\n    (equal? (aggregate_col_name_using src newag)\n\
+    \      (aggregate_col_name_using renamed (count_distinct_descriptor\n        (list (quote get_column) \"again\"\
+    \ false \"v\" false))))))"
+  expect:
+    result:
+    - true
+    - true

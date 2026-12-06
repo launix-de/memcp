@@ -1,0 +1,520 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+metadata:
+  isolated: true
+  description: UNION membership shares its keyed source across filter and full-value
+    consumers
+setup:
+- sql: DROP TABLE IF EXISTS umv_assignments
+- sql: DROP TABLE IF EXISTS umv_references
+- sql: DROP TABLE IF EXISTS umv_items
+- sql: CREATE TABLE umv_items(id INT PRIMARY KEY,parent_id INT,reference_id INT)
+- sql: CREATE TABLE umv_references(id INT PRIMARY KEY,label VARCHAR(32))
+- sql: CREATE TABLE umv_assignments(id INT PRIMARY KEY,actor_id INT,tenant_id INT,reference_id
+    INT,allowed BOOL)
+- sql: INSERT INTO umv_items VALUES(11,1,1000),(12,1,1001),(21,2,2000),(31,3,3000),(41,4,NULL),(61,6,1000),(71,7,1000),(81,8,1000),(91,9,2000),(101,10,1000)
+- sql: INSERT INTO umv_references VALUES(1000,'alpha'),(1001,'beta'),(2000,'gamma'),(3000,'delta')
+- sql: INSERT INTO umv_assignments VALUES(1,7,100,1000,TRUE),(2,7,100,1001,FALSE),(3,8,200,2000,TRUE),(4,7,NULL,NULL,TRUE),(5,9,300,NULL,NULL),(6,7,NULL,3000,TRUE)
+test_cases:
+- name: Parameterized UNION literals retain complete 7 membership on sql
+  syntax: sql
+  session_id: umv_literal_parameter_sql
+  sql: "SELECT r.id, r.id IN (\n  SELECT a.reference_id FROM umv_assignments a WHERE\
+    \ a.actor_id=7\n  UNION\n  SELECT a.reference_id FROM umv_assignments a\n  WHERE\
+    \ a.actor_id=7 AND a.allowed=TRUE\n) AS matches FROM umv_references r ORDER BY\
+    \ r.id"
+  expect:
+    rows: 4
+    data:
+    - id: 1000
+      matches: true
+    - id: 1001
+      matches: true
+    - id: 2000
+      matches: null
+    - id: 3000
+      matches: true
+  max_time: 5
+- name: Parameterized UNION literals retain complete 8 membership on sql
+  syntax: sql
+  session_id: umv_literal_parameter_sql
+  sql: "SELECT r.id, r.id IN (\n  SELECT a.reference_id FROM umv_assignments a WHERE\
+    \ a.actor_id=8\n  UNION\n  SELECT a.reference_id FROM umv_assignments a\n  WHERE\
+    \ a.actor_id=8 AND a.allowed=TRUE\n) AS matches FROM umv_references r ORDER BY\
+    \ r.id"
+  expect:
+    rows: 4
+    data:
+    - id: 1000
+      matches: false
+    - id: 1001
+      matches: false
+    - id: 2000
+      matches: true
+    - id: 3000
+      matches: false
+  max_time: 5
+- name: Parameterized UNION literals retain complete NULL membership on sql
+  syntax: sql
+  session_id: umv_literal_parameter_sql
+  sql: "SELECT r.id, r.id IN (\n  SELECT a.reference_id FROM umv_assignments a WHERE\
+    \ a.actor_id=NULL\n  UNION\n  SELECT a.reference_id FROM umv_assignments a\n \
+    \ WHERE a.actor_id=NULL AND a.allowed=TRUE\n) AS matches FROM umv_references r\
+    \ ORDER BY r.id"
+  expect:
+    rows: 4
+    data:
+    - id: 1000
+      matches: false
+    - id: 1001
+      matches: false
+    - id: 2000
+      matches: false
+    - id: 3000
+      matches: false
+  max_time: 5
+- name: Parameterized UNION literals retain complete 7 membership on psql
+  syntax: psql
+  session_id: umv_literal_parameter_psql
+  sql: "SELECT r.id, r.id IN (\n  SELECT a.reference_id FROM umv_assignments a WHERE\
+    \ a.actor_id=7\n  UNION\n  SELECT a.reference_id FROM umv_assignments a\n  WHERE\
+    \ a.actor_id=7 AND a.allowed=TRUE\n) AS matches FROM umv_references r ORDER BY\
+    \ r.id"
+  expect:
+    rows: 4
+    data:
+    - id: 1000
+      matches: true
+    - id: 1001
+      matches: true
+    - id: 2000
+      matches: null
+    - id: 3000
+      matches: true
+  max_time: 5
+- name: Parameterized UNION literals retain complete 8 membership on psql
+  syntax: psql
+  session_id: umv_literal_parameter_psql
+  sql: "SELECT r.id, r.id IN (\n  SELECT a.reference_id FROM umv_assignments a WHERE\
+    \ a.actor_id=8\n  UNION\n  SELECT a.reference_id FROM umv_assignments a\n  WHERE\
+    \ a.actor_id=8 AND a.allowed=TRUE\n) AS matches FROM umv_references r ORDER BY\
+    \ r.id"
+  expect:
+    rows: 4
+    data:
+    - id: 1000
+      matches: false
+    - id: 1001
+      matches: false
+    - id: 2000
+      matches: true
+    - id: 3000
+      matches: false
+  max_time: 5
+- name: Parameterized UNION literals retain complete NULL membership on psql
+  syntax: psql
+  session_id: umv_literal_parameter_psql
+  sql: "SELECT r.id, r.id IN (\n  SELECT a.reference_id FROM umv_assignments a WHERE\
+    \ a.actor_id=NULL\n  UNION\n  SELECT a.reference_id FROM umv_assignments a\n \
+    \ WHERE a.actor_id=NULL AND a.allowed=TRUE\n) AS matches FROM umv_references r\
+    \ ORDER BY r.id"
+  expect:
+    rows: 4
+    data:
+    - id: 1000
+      matches: false
+    - id: 1001
+      matches: false
+    - id: 2000
+      matches: false
+    - id: 3000
+      matches: false
+  max_time: 5
+- name: Parameterized UNION literals retain complete 7 membership on tsql
+  syntax: tsql
+  session_id: umv_literal_parameter_tsql
+  sql: "SELECT r.id, r.id IN (\n  SELECT a.reference_id FROM umv_assignments a WHERE\
+    \ a.actor_id=7\n  UNION\n  SELECT a.reference_id FROM umv_assignments a\n  WHERE\
+    \ a.actor_id=7 AND a.allowed=1\n) AS matches FROM umv_references r ORDER BY r.id"
+  expect:
+    rows: 4
+    data:
+    - id: 1000
+      matches: true
+    - id: 1001
+      matches: true
+    - id: 2000
+      matches: null
+    - id: 3000
+      matches: true
+  max_time: 5
+- name: Parameterized UNION literals retain complete 8 membership on tsql
+  syntax: tsql
+  session_id: umv_literal_parameter_tsql
+  sql: "SELECT r.id, r.id IN (\n  SELECT a.reference_id FROM umv_assignments a WHERE\
+    \ a.actor_id=8\n  UNION\n  SELECT a.reference_id FROM umv_assignments a\n  WHERE\
+    \ a.actor_id=8 AND a.allowed=1\n) AS matches FROM umv_references r ORDER BY r.id"
+  expect:
+    rows: 4
+    data:
+    - id: 1000
+      matches: false
+    - id: 1001
+      matches: false
+    - id: 2000
+      matches: true
+    - id: 3000
+      matches: false
+  max_time: 5
+- name: Parameterized UNION literals retain complete NULL membership on tsql
+  syntax: tsql
+  session_id: umv_literal_parameter_tsql
+  sql: "SELECT r.id, r.id IN (\n  SELECT a.reference_id FROM umv_assignments a WHERE\
+    \ a.actor_id=NULL\n  UNION\n  SELECT a.reference_id FROM umv_assignments a\n \
+    \ WHERE a.actor_id=NULL AND a.allowed=1\n) AS matches FROM umv_references r ORDER\
+    \ BY r.id"
+  expect:
+    rows: 4
+    data:
+    - id: 1000
+      matches: false
+    - id: 1001
+      matches: false
+    - id: 2000
+      matches: false
+    - id: 3000
+      matches: false
+  max_time: 5
+- name: Nullable UNION session domain retains nonempty RHS after binding 1
+  session_id: umv_nullable_domain
+  setup:
+  - sql: SET @umv_global_actor=NULL
+  sql: "SELECT r.id, r.id IN (\n  SELECT a.reference_id FROM umv_assignments a WHERE\
+    \ a.actor_id=COALESCE(@umv_global_actor,7)\n  UNION\n  SELECT a.reference_id FROM\
+    \ umv_assignments a\n  WHERE a.actor_id=COALESCE(@umv_global_actor,7) AND a.allowed=TRUE\n\
+    ) AS matches FROM umv_references r ORDER BY r.id"
+  expect:
+    rows: 4
+    data:
+    - id: 1000
+      matches: true
+    - id: 1001
+      matches: true
+    - id: 2000
+      matches: null
+    - id: 3000
+      matches: true
+  max_time: 5
+- name: Nullable UNION session domain retains nonempty RHS after binding 2
+  session_id: umv_nullable_domain
+  setup:
+  - sql: SET @umv_global_actor=8
+  sql: "SELECT r.id, r.id IN (\n  SELECT a.reference_id FROM umv_assignments a WHERE\
+    \ a.actor_id=COALESCE(@umv_global_actor,7)\n  UNION\n  SELECT a.reference_id FROM\
+    \ umv_assignments a\n  WHERE a.actor_id=COALESCE(@umv_global_actor,7) AND a.allowed=TRUE\n\
+    ) AS matches FROM umv_references r ORDER BY r.id"
+  expect:
+    rows: 4
+    data:
+    - id: 1000
+      matches: false
+    - id: 1001
+      matches: false
+    - id: 2000
+      matches: true
+    - id: 3000
+      matches: false
+  max_time: 5
+- name: Nullable UNION session domain retains nonempty RHS after binding 3
+  session_id: umv_nullable_domain
+  setup:
+  - sql: SET @umv_global_actor=NULL
+  sql: "SELECT r.id, r.id IN (\n  SELECT a.reference_id FROM umv_assignments a WHERE\
+    \ a.actor_id=COALESCE(@umv_global_actor,7)\n  UNION\n  SELECT a.reference_id FROM\
+    \ umv_assignments a\n  WHERE a.actor_id=COALESCE(@umv_global_actor,7) AND a.allowed=TRUE\n\
+    ) AS matches FROM umv_references r ORDER BY r.id"
+  expect:
+    rows: 4
+    data:
+    - id: 1000
+      matches: true
+    - id: 1001
+      matches: true
+    - id: 2000
+      matches: null
+    - id: 3000
+      matches: true
+  max_time: 5
+- name: Projected UNION membership and identical mandatory membership keep live output
+  sql: SELECT r.id, r.id IN (SELECT a.reference_id FROM umv_assignments a WHERE a.actor_id=7
+    UNION SELECT a.reference_id FROM umv_assignments a WHERE a.actor_id=7 AND a.allowed=TRUE)
+    AS matches FROM umv_references r WHERE r.id IN (SELECT a.reference_id FROM umv_assignments
+    a WHERE a.actor_id=7 UNION SELECT a.reference_id FROM umv_assignments a WHERE
+    a.actor_id=7 AND a.allowed=TRUE) ORDER BY r.id
+  expect:
+    data:
+    - id: 1000
+      matches: true
+    - id: 1001
+      matches: true
+    - id: 3000
+      matches: true
+    rows: 3
+  max_time: 5
+- name: Projected UNION membership and OR acceptance preserve UNKNOWN caller row
+  sql: SELECT r.id, r.id IN (SELECT a.reference_id FROM umv_assignments a WHERE a.actor_id=7
+    UNION SELECT a.reference_id FROM umv_assignments a WHERE a.actor_id=7 AND a.allowed=TRUE)
+    AS matches FROM umv_references r WHERE r.id IN (SELECT a.reference_id FROM umv_assignments
+    a WHERE a.actor_id=7 UNION SELECT a.reference_id FROM umv_assignments a WHERE
+    a.actor_id=7 AND a.allowed=TRUE) OR r.id=2000 ORDER BY r.id
+  expect:
+    data:
+    - id: 1000
+      matches: true
+    - id: 1001
+      matches: true
+    - id: 2000
+      matches: null
+    - id: 3000
+      matches: true
+    rows: 4
+  max_time: 5
+- name: Projected UNION anti-membership retains complete UNKNOWN output
+  sql: SELECT r.id, r.id NOT IN (SELECT a.reference_id FROM umv_assignments a WHERE
+    a.actor_id=7 UNION SELECT a.reference_id FROM umv_assignments a WHERE a.actor_id=7
+    AND a.allowed=TRUE) AS matches FROM umv_references r ORDER BY r.id
+  expect:
+    data:
+    - id: 1000
+      matches: false
+    - id: 1001
+      matches: false
+    - id: 2000
+      matches: null
+    - id: 3000
+      matches: false
+    rows: 4
+  max_time: 5
+- name: Projected UNION membership retains duplicate and NULL probe rows
+  sql: SELECT i.id, i.reference_id IN (SELECT a.reference_id FROM umv_assignments
+    a WHERE a.actor_id=7 UNION SELECT a.reference_id FROM umv_assignments a WHERE
+    a.actor_id=7 AND a.allowed=TRUE) AS matches FROM umv_items i ORDER BY i.id
+  expect:
+    data:
+    - id: 11
+      matches: true
+    - id: 12
+      matches: true
+    - id: 21
+      matches: null
+    - id: 31
+      matches: true
+    - id: 41
+      matches: null
+    - id: 61
+      matches: true
+    - id: 71
+      matches: true
+    - id: 81
+      matches: true
+    - id: 91
+      matches: null
+    - id: 101
+      matches: true
+    rows: 10
+  max_time: 5
+- name: Positive UNION filter remains required for literal 7
+  sql: SELECT r.id FROM umv_references r WHERE r.id IN (SELECT a.reference_id FROM
+    umv_assignments a WHERE a.actor_id=7 UNION SELECT a.reference_id FROM umv_assignments
+    a WHERE a.actor_id=7 AND a.allowed=TRUE) ORDER BY r.id
+  expect:
+    data:
+    - id: 1000
+    - id: 1001
+    - id: 3000
+    rows: 3
+  max_time: 5
+- name: Positive UNION filter remains required for literal 8
+  sql: SELECT r.id FROM umv_references r WHERE r.id IN (SELECT a.reference_id FROM
+    umv_assignments a WHERE a.actor_id=8 UNION SELECT a.reference_id FROM umv_assignments
+    a WHERE a.actor_id=8 AND a.allowed=TRUE) ORDER BY r.id
+  expect:
+    data:
+    - id: 2000
+    rows: 1
+  max_time: 5
+- name: Positive UNION filter remains required for literal NULL
+  sql: SELECT r.id FROM umv_references r WHERE r.id IN (SELECT a.reference_id FROM
+    umv_assignments a WHERE a.actor_id=NULL UNION SELECT a.reference_id FROM umv_assignments
+    a WHERE a.actor_id=NULL AND a.allowed=TRUE) ORDER BY r.id
+  expect:
+    data: []
+    rows: 0
+  max_time: 5
+- name: First projected value retains identical mandatory UNION lookup
+  sql: SELECT r.id IN (SELECT a.reference_id FROM umv_assignments a WHERE a.actor_id=7
+    UNION SELECT a.reference_id FROM umv_assignments a WHERE a.actor_id=7 AND a.allowed=TRUE)
+    AS matches, r.id FROM umv_references r WHERE r.id IN (SELECT a.reference_id FROM
+    umv_assignments a WHERE a.actor_id=7 UNION SELECT a.reference_id FROM umv_assignments
+    a WHERE a.actor_id=7 AND a.allowed=TRUE) ORDER BY r.id
+  expect:
+    data:
+    - id: 1000
+      matches: true
+    - id: 1001
+      matches: true
+    - id: 3000
+      matches: true
+    rows: 3
+  critical: true
+  max_time: 5
+- name: First projected value preserves UNKNOWN through OR acceptance
+  sql: SELECT r.id IN (SELECT a.reference_id FROM umv_assignments a WHERE a.actor_id=7
+    UNION SELECT a.reference_id FROM umv_assignments a WHERE a.actor_id=7 AND a.allowed=TRUE)
+    AS matches, r.id FROM umv_references r WHERE r.id IN (SELECT a.reference_id FROM
+    umv_assignments a WHERE a.actor_id=7 UNION SELECT a.reference_id FROM umv_assignments
+    a WHERE a.actor_id=7 AND a.allowed=TRUE) OR r.id=2000 ORDER BY r.id
+  expect:
+    data:
+    - id: 1000
+      matches: true
+    - id: 1001
+      matches: true
+    - id: 2000
+      matches: null
+    - id: 3000
+      matches: true
+    rows: 4
+  critical: true
+  max_time: 5
+- name: Empty UNION membership includes NULL probe rows
+  sql: SELECT i.id, i.reference_id IN (SELECT a.reference_id FROM umv_assignments
+    a WHERE a.actor_id=99 UNION SELECT a.reference_id FROM umv_assignments a WHERE
+    a.actor_id=99 AND a.allowed=TRUE) AS matches FROM umv_items i ORDER BY i.id
+  expect:
+    rows: 10
+    data:
+    - id: 11
+      matches: false
+    - id: 12
+      matches: false
+    - id: 21
+      matches: false
+    - id: 31
+      matches: false
+    - id: 41
+      matches: false
+    - id: 61
+      matches: false
+    - id: 71
+      matches: false
+    - id: 81
+      matches: false
+    - id: 91
+      matches: false
+    - id: 101
+      matches: false
+  max_time: 5
+- name: Empty UNION anti-membership includes NULL probe rows
+  sql: SELECT i.id, i.reference_id NOT IN (SELECT a.reference_id FROM umv_assignments
+    a WHERE a.actor_id=99 UNION SELECT a.reference_id FROM umv_assignments a WHERE
+    a.actor_id=99 AND a.allowed=TRUE) AS matches FROM umv_items i ORDER BY i.id
+  expect:
+    rows: 10
+    data:
+    - id: 11
+      matches: true
+    - id: 12
+      matches: true
+    - id: 21
+      matches: true
+    - id: 31
+      matches: true
+    - id: 41
+      matches: true
+    - id: 61
+      matches: true
+    - id: 71
+      matches: true
+    - id: 81
+      matches: true
+    - id: 91
+      matches: true
+    - id: 101
+      matches: true
+  max_time: 5
+- name: CASE consuming shared UNION membership keeps its value
+  sql: SELECT r.id, r.id IN (SELECT a.reference_id FROM umv_assignments a WHERE a.actor_id=7
+    UNION SELECT a.reference_id FROM umv_assignments a WHERE a.actor_id=7 AND a.allowed=TRUE)
+    AS matches FROM umv_references r WHERE CASE WHEN r.id IN (SELECT a.reference_id
+    FROM umv_assignments a WHERE a.actor_id=7 UNION SELECT a.reference_id FROM umv_assignments
+    a WHERE a.actor_id=7 AND a.allowed=TRUE) THEN 1 ELSE 0 END=1 ORDER BY r.id
+  expect:
+    data:
+    - id: 1000
+      matches: true
+    - id: 1001
+      matches: true
+    - id: 3000
+      matches: true
+    rows: 3
+  max_time: 5
+- name: CASE projection distinguishes UNKNOWN after accepted alternative
+  sql: SELECT r.id, CASE WHEN r.id IN (SELECT a.reference_id FROM umv_assignments
+    a WHERE a.actor_id=7 UNION SELECT a.reference_id FROM umv_assignments a WHERE
+    a.actor_id=7 AND a.allowed=TRUE) THEN 1 WHEN r.id=2000 THEN 2 ELSE 0 END AS matches
+    FROM umv_references r WHERE r.id IN (SELECT a.reference_id FROM umv_assignments
+    a WHERE a.actor_id=7 UNION SELECT a.reference_id FROM umv_assignments a WHERE
+    a.actor_id=7 AND a.allowed=TRUE) OR r.id=2000 ORDER BY r.id
+  expect:
+    rows: 4
+    data:
+    - id: 1000
+      matches: 1
+    - id: 1001
+      matches: 1
+    - id: 2000
+      matches: 2
+    - id: 3000
+      matches: 1
+  max_time: 5
+- name: Hidden ordered UNION membership remains a live consumer
+  sql: SELECT r.id FROM umv_references r ORDER BY CASE WHEN r.id IN (SELECT a.reference_id
+    FROM umv_assignments a WHERE a.actor_id=7 UNION SELECT a.reference_id FROM umv_assignments
+    a WHERE a.actor_id=7 AND a.allowed=TRUE) THEN 0 ELSE 1 END, r.id
+  expect:
+    rows: 4
+    data:
+    - id: 1000
+    - id: 1001
+    - id: 3000
+    - id: 2000
+  max_time: 5
+- name: Joined UNION branches preserve mandatory membership
+  sql: SELECT r.id FROM umv_references r WHERE r.id IN (SELECT a.reference_id FROM
+    umv_assignments a JOIN umv_references x ON x.id=a.reference_id WHERE a.actor_id=7
+    UNION SELECT a.reference_id FROM umv_assignments a JOIN umv_references x ON x.id=a.reference_id
+    WHERE a.actor_id=7 AND a.allowed=TRUE) ORDER BY r.id
+  max_time: 5
+  expect:
+    rows: 3
+    data:
+    - id: 1000
+    - id: 1001
+    - id: 3000
+- name: Joined UNION branches preserve a sibling OR alternative
+  sql: SELECT r.id FROM umv_references r WHERE r.id IN (SELECT a.reference_id FROM
+    umv_assignments a JOIN umv_references x ON x.id=a.reference_id WHERE a.actor_id=7
+    UNION SELECT a.reference_id FROM umv_assignments a JOIN umv_references x ON x.id=a.reference_id
+    WHERE a.actor_id=7 AND a.allowed=TRUE) OR r.id=2000 ORDER BY r.id
+  max_time: 5
+  expect:
+    rows: 4
+    data:
+    - id: 1000
+    - id: 1001
+    - id: 2000
+    - id: 3000
+cleanup:
+- sql: DROP TABLE umv_assignments
+- sql: DROP TABLE umv_references
+- sql: DROP TABLE umv_items

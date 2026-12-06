@@ -68,14 +68,14 @@ func projectionColumnReadHints(col ColumnStorage, rows int, tx *TxContext) Colum
 // Do not strip runtime overlays here: generic scan/read paths must still see
 // user-visible values (for example OverlayBlob must dereference its hash marker
 // back to the persisted blob payload after restart).
-func newCachedColumnReaderTx(col ColumnStorage, tx *TxContext, alreadyLocked bool, hints ColumnReadHints) ColumnReader {
+func newCachedColumnReaderTx(col ColumnStorage, tx *TxContext, alreadyLocked bool, hints ColumnReadHints, source *table, columnInput nativeTableInput) ColumnReader {
 	operatorOwned := hints&readOperatorOwned != 0
 	hints &^= readOperatorOwned
 	if provider, ok := col.(TxColumnReaderProvider); ok {
 		if operatorOwned {
 			hints |= readOperatorOwned
 		}
-		return provider.GetCachedReaderTx(tx, alreadyLocked, hints)
+		return provider.GetCachedReaderTx(tx, alreadyLocked, hints, columnInput)
 	}
 	// Without a statement owner, automatic reads retain no shared decoded
 	// dictionary. Explicit ReadDecoded consumers own and release their reader.
@@ -87,7 +87,7 @@ func newCachedColumnReaderTx(col ColumnStorage, tx *TxContext, alreadyLocked boo
 	// encodings may own an immutable private workspace; GC carries its values,
 	// so a row-bound point caller must not append a statement release per probe.
 	if leased, ok := reader.(interface{ release() }); ok && !operatorOwned && hints != ReadCompressed && tx != nil && tx.queryActive.Load() {
-		if !tx.retainQueryReader(leased.release) {
+		if !tx.retainQueryReader(leased.release, source) {
 			leased.release()
 			return col.GetCachedReader(ReadCompressed)
 		}
@@ -96,6 +96,7 @@ func newCachedColumnReaderTx(col ColumnStorage, tx *TxContext, alreadyLocked boo
 }
 
 func (t *table) computeColumnDDLLocked(tx *TxContext, name string, inputCols []string, computor scm.Scmer, filterCols []string, filter scm.Scmer, dependencies []string) {
+	t.requireCatalogDataVisibility(tx)
 	requireStatelessComputedCallback("computed-column function", computor)
 	requireStatelessComputedCallback("computed-column preparation filter", filter)
 	// Ordinary computed-column DDL installs one complete logical column.
@@ -117,6 +118,9 @@ func (t *table) computeColumnDDLLocked(tx *TxContext, name string, inputCols []s
 			t.ddlMu.Lock()
 		}
 	}()
+	if dependency := t.checkColumnDependency(name); dependency != nil {
+		panic("column declaration is required by check constraint " + dependency.Id + ": " + name)
+	}
 	for i, c := range t.Columns {
 		if c.Name == name {
 			// Software contract:
@@ -201,7 +205,14 @@ func (t *table) computeColumnDDLLocked(tx *TxContext, name string, inputCols []s
 				if c.IsTemp {
 					mode = schemaSaveBuffered
 				}
-				t.finishSchemaMutationLocked(nil, mode, !c.RuntimeOnly)
+				// A stored user declaration belongs to the same original schema
+				// decision that created its column. Reconstructible query/cache
+				// programs retain their independent existing publication lifetime.
+				var declarationTx *TxContext
+				if !c.IsTemp && !c.RuntimeOnly && !t.RuntimeOnly && !t.isEphemeralQueryTable() {
+					declarationTx = tx
+				}
+				t.finishSchemaMutationLocked(declarationTx, mode, !c.RuntimeOnly)
 				metadataLocked = false
 			}
 			if !ddlLocked {
@@ -332,6 +343,7 @@ func (s *storageShard) ComputeColumn(tx *TxContext, name string, inputCols []str
 // mapReduceFn: (lambda (acc $set mapCols...) ...) — calls ($set newVal), returns new acc
 // reduceInit: initial accumulator value
 func (t *table) computeOrderedColumnDDLLocked(name string, sortCols []string, sortDirs []bool, partCount int, filterCols []string, filterFn scm.Scmer, mapCols []string, mapReduceFn scm.Scmer, reduceInit scm.Scmer) {
+	t.requireCatalogDataVisibility(nil)
 	requireStatelessComputedCallback("ordered computed-column filter", filterFn)
 	requireStatelessComputedCallback("ordered computed-column reducer", mapReduceFn)
 	found := false
@@ -339,6 +351,10 @@ func (t *table) computeOrderedColumnDDLLocked(name string, sortCols []string, so
 	isTemp := false
 	runtimeOnly := false
 	t.schema.schemalock.Lock()
+	if dependency := t.checkColumnDependency(name); dependency != nil {
+		t.schema.schemalock.Unlock()
+		panic("column declaration is required by check constraint " + dependency.Id + ": " + name)
+	}
 	for i, c := range t.Columns {
 		if c.Name == name {
 			// Detect parameter changes (different OVER clause on same column).
@@ -438,12 +454,12 @@ func (t *table) initORCShard(s *storageShard, name string) {
 // The invalidation scan (run by triggers) has already set validMask bits to 0
 // for affected rows. This function finds the earliest invalid row's sort key,
 // predicts the accumulator from the last valid predecessor, and scans forward.
-func (t *table) incrementalRecomputeORC(name string, requestShard *storageShard, requestIdx uint32) {
+func (t *table) incrementalRecomputeORC(name string, requestShard *storageShard, requestIdx uint32, currentTx *TxContext, columnInput nativeTableInput) {
 	recomputeStart := time.Now()
 	defer func() {
 		// Record recompute cost for invalidation telemetry
 		recomputeNs := time.Since(recomputeStart).Nanoseconds()
-		for _, s := range t.maintenanceShards() {
+		for _, s := range columnInput.topology.shards {
 			s.mu.RLock()
 			if proxy, ok := s.columns[name].(*StorageComputeProxy); ok {
 				proxy.ResetInvalidationTelemetry(recomputeNs)
@@ -456,9 +472,9 @@ func (t *table) incrementalRecomputeORC(name string, requestShard *storageShard,
 	defer atomic.AddInt32(&t.orcRecomputing, -1)
 
 	var col *column
-	for i := range t.Columns {
-		if t.Columns[i].Name == name {
-			col = t.Columns[i]
+	for _, declared := range columnInput.names.declarations {
+		if declared.Name == name {
+			col = declared
 			break
 		}
 	}
@@ -466,20 +482,17 @@ func (t *table) incrementalRecomputeORC(name string, requestShard *storageShard,
 		panic("incrementalRecomputeORC: column '" + name + "' is not an ORC column on table " + t.Name)
 	}
 
-	// Build sort infrastructure.
+	// Bind each declared physical column's total order once. The same
+	// relation owns NULL placement, collation and partition equivalence.
 	sortcolsScmer := make([]scm.Scmer, len(col.OrcSortCols))
+	sortLess := make([]func(scm.Scmer, scm.Scmer) bool, len(col.OrcSortCols))
+	sortdirsFns := make([]func(...scm.Scmer) scm.Scmer, len(col.OrcSortCols))
 	for i, sc := range col.OrcSortCols {
 		sortcolsScmer[i] = scm.NewString(sc)
-	}
-	ltFn := scm.Globalenv.Vars[scm.Symbol("<")].Func()
-	gtFn := scm.Globalenv.Vars[scm.Symbol(">")].Func()
-	sortdirsFns := make([]func(...scm.Scmer) scm.Scmer, len(col.OrcSortDirs))
-	for i, desc := range col.OrcSortDirs {
-		if desc {
-			sortdirsFns[i] = gtFn
-		} else {
-			sortdirsFns[i] = ltFn
-		}
+		desc := i < len(col.OrcSortDirs) && col.OrcSortDirs[i]
+		order, _ := canonicalColumnOrder(columnInput, sc, desc)
+		sortdirsFns[i] = order
+		sortLess[i] = scm.OrderRelationLess(order)
 	}
 
 	// Determine if the reducer has the identity property (stored value == accumulator).
@@ -501,6 +514,7 @@ func (t *table) incrementalRecomputeORC(name string, requestShard *storageShard,
 		// Read partition key of the requested row
 		partCols = col.OrcSortCols[:partCount]
 		partKeys = make([]scm.Scmer, partCount)
+		initializedColumns := requestShard.initializedColumnInput(columnInput)
 		for i, pc := range partCols {
 			// Retain the existing column-directory ownership for both main and
 			// delta evaluation; only the delta row directory is published atomically.
@@ -509,7 +523,7 @@ func (t *table) incrementalRecomputeORC(name string, requestShard *storageShard,
 			if cs != nil && requestIdx < requestShard.main_count {
 				partKeys[i] = cs.GetValue(requestIdx)
 			} else if requestIdx >= requestShard.main_count {
-				partKeys[i] = requestShard.getDelta(int(requestIdx-requestShard.main_count), pc)
+				partKeys[i] = requestShard.getDeltaInput(int(requestIdx-requestShard.main_count), pc, initializedColumns)
 			}
 			requestShard.mu.RUnlock()
 		}
@@ -520,7 +534,7 @@ func (t *table) incrementalRecomputeORC(name string, requestShard *storageShard,
 	filterFn := scm.PrepareSerialProc(col.OrcFilterFn)
 	condFn := scm.NewFunc(func(a ...scm.Scmer) scm.Scmer {
 		for i := 0; i < partCount; i++ {
-			if scm.Less(a[i], partKeys[i]) || scm.Less(partKeys[i], a[i]) {
+			if sortLess[i](a[i], partKeys[i]) || sortLess[i](partKeys[i], a[i]) {
 				return scm.NewBool(false)
 			}
 		}
@@ -541,7 +555,7 @@ func (t *table) incrementalRecomputeORC(name string, requestShard *storageShard,
 			limit uint32
 		}
 		proxies := make([]filteredProxy, 0)
-		for _, s := range t.maintenanceShards() {
+		for _, s := range columnInput.topology.shards {
 			s.mu.RLock()
 			proxy, ok := s.columns[name].(*StorageComputeProxy)
 			limit := s.main_count + uint32(len(s.deltaRows()))
@@ -568,20 +582,7 @@ func (t *table) incrementalRecomputeORC(name string, requestShard *storageShard,
 		scanCallbackCols := make([]string, 0, 1+len(col.OrcMapCols))
 		scanCallbackCols = append(scanCallbackCols, "$set:"+name)
 		scanCallbackCols = append(scanCallbackCols, col.OrcMapCols...)
-		t.scan_order(
-			nil,
-			newScanAccessSchema(scanAccessConsumerScan, nil, -1), nil,
-			col.OrcFilterCols, domainCondFn,
-			sortcolsScmer, sortdirsFns,
-			0, 0, -1,
-			scanCallbackCols,
-			col.OrcMapReduceFn,
-			col.OrcReduceInit,
-			false,
-			col.OrcReduceInit,
-			nil,
-			scm.NewNil(),
-		)
+		scanOrderMulti(currentTx, []scanOrderTableSpec{{table: t, dataTx: currentTx, dataBound: true, columnInput: columnInput, accessSchema: newScanAccessSchema(scanAccessConsumerScan, nil, -1), accessValues: nil, conditionCols: col.OrcFilterCols, condition: domainCondFn, sortcols: sortcolsScmer, callbackCols: scanCallbackCols, callback: col.OrcMapReduceFn, perTableOffset: -1, perTableLimit: -1}}, sortdirsFns, 0, 0, -1, col.OrcReduceInit, false, col.OrcReduceInit)
 		// Speculative callback-column prefetch may read rows rejected by the
 		// predicate. Publish those holes as valid nils after every accepted row
 		// has been written, so it never starts a second domain rebuild.
@@ -639,20 +640,7 @@ func (t *table) incrementalRecomputeORC(name string, requestShard *storageShard,
 		return newAcc
 	})
 
-	t.scan_order(
-		nil,
-		newScanAccessSchema(scanAccessConsumerScan, nil, -1), nil,
-		condCols, condFn,
-		sortcolsScmer, sortdirsFns,
-		0, 0, -1,
-		scanCallbackCols,
-		scanMapReduceFn,
-		col.OrcReduceInit,
-		false,
-		col.OrcReduceInit,
-		nil,
-		scm.NewNil(),
-	)
+	scanOrderMulti(currentTx, []scanOrderTableSpec{{table: t, dataTx: currentTx, dataBound: true, columnInput: columnInput, accessSchema: newScanAccessSchema(scanAccessConsumerScan, nil, -1), accessValues: nil, conditionCols: condCols, condition: condFn, sortcols: sortcolsScmer, callbackCols: scanCallbackCols, callback: scanMapReduceFn, perTableOffset: -1, perTableLimit: -1}}, sortdirsFns, 0, 0, -1, col.OrcReduceInit, false, col.OrcReduceInit)
 }
 
 // invalidateORCFromSortKey clears validMask bits for rows affected by a mutation.
@@ -662,8 +650,9 @@ func (t *table) incrementalRecomputeORC(name string, requestShard *storageShard,
 // SAME partition are invalidated. Other partitions remain valid.
 // For unpartitioned ORCs, all rows from the mutation sort key onwards.
 func (t *table) invalidateORCFromSortKey(colName string, sortKeys []scm.Scmer) {
+	columnInput := t.bindColumnInput(nil)
 	var col *column
-	for _, c := range t.Columns {
+	for _, c := range columnInput.names.declarations {
 		if c.Name == colName {
 			col = c
 			break
@@ -704,18 +693,30 @@ func (t *table) invalidateORCFromSortKey(colName string, sortKeys []scm.Scmer) {
 	}
 	partCount := analyzeOrcPartition(col)
 
+	// Invalidation must use the same declared orders as recomputation,
+	// including collation-equivalent partition keys and NULL coordinates.
+	sortLess := make([]func(scm.Scmer, scm.Scmer) bool, nCols)
+	for i := range sortLess {
+		order, _ := canonicalColumnOrder(columnInput, col.OrcSortCols[i], false)
+		sortLess[i] = scm.OrderRelationLess(order)
+	}
+
 	// Build analyzer results for index-accelerated lookup.
 	// Partition columns → equality points; order columns → range from mutation key.
 	var bounds analyzedBoundaries
 	for i := 0; i < partCount && i < nCols; i++ {
 		bounds = append(bounds, analyzedBoundary{
-			col: col.OrcSortCols[i], matcher: EqualMatcher, lower: sortKeys[i], lowerInclusive: true,
+			col: col.OrcSortCols[i], matcher: EqualMatcher, nullSafe: true, lower: sortKeys[i], lowerInclusive: true,
 			upper: sortKeys[i], upperInclusive: true,
 		})
 	}
-	// Order columns: range from mutation key onwards.
-	// For ASC: [sortKey, ∞); for DESC: (∞, sortKey].
-	for i := partCount; i < nCols; i++ {
+	// A range on the first order coordinate is a superset of the
+	// lexicographic suffix. Later-coordinate ranges cannot be intersected:
+	// an earlier greater coordinate already admits every later value.
+	// For ASC: [sortKey, ∞); for DESC: (∞, sortKey]. NULL sentinels may
+	// widen this candidate set; the exact callback below still owns admission.
+	if partCount < nCols {
+		i := partCount
 		desc := i < len(col.OrcSortDirs) && col.OrcSortDirs[i]
 		if desc {
 			bounds = append(bounds, analyzedBoundary{
@@ -733,20 +734,20 @@ func (t *table) invalidateORCFromSortKey(colName string, sortKeys []scm.Scmer) {
 	// Build condition function for post-index filtering (index may return superset).
 	condFn := func(rowVals []scm.Scmer) bool {
 		for i := 0; i < partCount && i < len(rowVals); i++ {
-			if scm.Less(rowVals[i], sortKeys[i]) || scm.Less(sortKeys[i], rowVals[i]) {
+			if sortLess[i](rowVals[i], sortKeys[i]) || sortLess[i](sortKeys[i], rowVals[i]) {
 				return false
 			}
 		}
 		cmp := 0
 		for i := partCount; i < nCols && i < len(rowVals) && cmp == 0; i++ {
 			desc := i < len(col.OrcSortDirs) && col.OrcSortDirs[i]
-			if scm.Less(rowVals[i], sortKeys[i]) {
+			if sortLess[i](rowVals[i], sortKeys[i]) {
 				if desc {
 					cmp = 1
 				} else {
 					cmp = -1
 				}
-			} else if scm.Less(sortKeys[i], rowVals[i]) {
+			} else if sortLess[i](sortKeys[i], rowVals[i]) {
 				if desc {
 					cmp = -1
 				} else {
@@ -776,7 +777,11 @@ func (t *table) invalidateORCFromSortKey(colName string, sortKeys []scm.Scmer) {
 			if !ok {
 				return
 			}
+			s.ensureLoaded()
+			s.ensureMainCount(false, nil)
+			initializedColumns := s.initializedColumnInput(columnInput)
 			scanAccess := runtimeScanAccess(bounds)
+			scanAccess.columnInput = columnInput
 			preparedIndex := s.ensureScanAccessColumns(scanAccess, false, nil)
 			var buf [1024]uint32
 			rowVals := make([]scm.Scmer, nCols)
@@ -797,7 +802,7 @@ func (t *table) invalidateORCFromSortKey(colName string, sortKeys []scm.Scmer) {
 						if sortCSs[i] != nil && idx < s.main_count {
 							rowVals[i] = sortCSs[i].GetValue(idx)
 						} else if idx >= s.main_count {
-							rowVals[i] = s.getDelta(int(idx-s.main_count), col.OrcSortCols[i])
+							rowVals[i] = s.getDeltaInput(int(idx-s.main_count), col.OrcSortCols[i], initializedColumns)
 						}
 					}
 					if condFn(rowVals) {
@@ -867,6 +872,48 @@ func (t *table) registerORCSelfTriggers(name string) *column {
 			break
 		}
 	}
+
+	if col == nil {
+		panic("native ORC self trigger requires its actual column")
+	}
+
+	for _, timing := range []TriggerTiming{AfterInsert, AfterUpdate, AfterDelete} {
+		triggerName := ".orc:" + t.Name + ":" + name + "|" + timing.String()
+		exists := false
+		for _, tr := range t.Triggers {
+			if tr.Name == triggerName {
+				exists = true
+				break
+			}
+		}
+		if exists {
+			continue
+		}
+
+		recipe := newNativeGeneratedTriggerRecipe(nativeGeneratedORCSelf, t, col, triggerName, timing,
+			func(target scm.Scmer) scm.Scmer {
+				return t.orcInvalidationTriggerBodyForTarget(name, col, timing, target)
+			})
+		t.AddTrigger(TriggerDescription{
+			Name:         triggerName,
+			Timing:       timing,
+			IsSystem:     true,
+			Priority:     100,
+			nativeRecipe: recipe,
+			Func:         buildFKProc(t.orcInvalidationTriggerBody(name, col, timing)),
+		})
+	}
+	return col
+}
+
+// orcInvalidationTriggerBody derives only the native self-maintenance recipe
+// from the current column declaration. Both registration and unpublished reload
+// use this producer; persisted executable code is not declaration authority.
+func (t *table) orcInvalidationTriggerBody(name string, col *column, timing TriggerTiming) scm.Scmer {
+	return t.orcInvalidationTriggerBodyForTarget(name, col, timing, scm.NewSlice([]scm.Scmer{scm.NewSymbol("table"), scm.NewString(t.schema.Name), scm.NewBool(false), t.nativeAddressExpression(), scm.NewBool(false), scm.NewSymbol("tx")}))
+}
+
+func (t *table) orcInvalidationTriggerBodyForTarget(name string, col *column, timing TriggerTiming, target scm.Scmer) scm.Scmer {
 	hasSortKey := col != nil && len(col.OrcSortCols) > 0
 	relevantCols := []string(nil)
 	if col != nil {
@@ -887,83 +934,82 @@ func (t *table) registerORCSelfTriggers(name string) *column {
 		return scm.NewSlice(parts)
 	}
 
-	for _, timing := range []TriggerTiming{AfterInsert, AfterUpdate, AfterDelete} {
-		triggerName := ".orc:" + t.Name + ":" + name + "|" + timing.String()
-		exists := false
-		for _, tr := range t.Triggers {
-			if tr.Name == triggerName {
-				exists = true
-				break
-			}
-		}
-		if exists {
-			continue
-		}
-
-		var body scm.Scmer
-		if hasSortKey {
-			// Invalidate from composite sort key onwards via validMask scan
-			switch timing {
-			case AfterInsert:
-				tblExpr := scm.NewSlice([]scm.Scmer{scm.NewSymbol("table"), scm.NewString(t.schema.Name), scm.NewBool(false), scm.NewString(t.Name), scm.NewBool(false)})
-				body = scm.NewSlice([]scm.Scmer{scm.NewSymbol("invalidateorc"), tblExpr, scm.NewString(name), buildSortKeyExpr("NEW")})
-			case AfterDelete:
-				tblExpr := scm.NewSlice([]scm.Scmer{scm.NewSymbol("table"), scm.NewString(t.schema.Name), scm.NewBool(false), scm.NewString(t.Name), scm.NewBool(false)})
-				body = scm.NewSlice([]scm.Scmer{scm.NewSymbol("invalidateorc"), tblExpr, scm.NewString(name), buildSortKeyExpr("OLD")})
-			case AfterUpdate:
-				// For UPDATE: invalidate from both OLD and NEW positions
-				tblExpr := scm.NewSlice([]scm.Scmer{scm.NewSymbol("table"), scm.NewString(t.schema.Name), scm.NewBool(false), scm.NewString(t.Name), scm.NewBool(false)})
-				body = scm.NewSlice([]scm.Scmer{
-					scm.NewSymbol("begin"),
-					scm.NewSlice([]scm.Scmer{scm.NewSymbol("invalidateorc"), tblExpr, scm.NewString(name), buildSortKeyExpr("OLD")}),
-					scm.NewSlice([]scm.Scmer{scm.NewSymbol("invalidateorc"), tblExpr, scm.NewString(name), buildSortKeyExpr("NEW")}),
-				})
-			}
-		} else {
-			// No sort key: full column invalidation
-			tblExpr := scm.NewSlice([]scm.Scmer{scm.NewSymbol("table"), scm.NewString(t.schema.Name), scm.NewBool(false), scm.NewString(t.Name), scm.NewBool(false)})
+	var body scm.Scmer
+	if hasSortKey {
+		// Invalidate from composite sort key onwards via validMask scan
+		switch timing {
+		case AfterInsert:
+			tblExpr := target
+			body = scm.NewSlice([]scm.Scmer{scm.NewSymbol("invalidateorc"), tblExpr, scm.NewString(name), buildSortKeyExpr("NEW")})
+		case AfterDelete:
+			tblExpr := target
+			body = scm.NewSlice([]scm.Scmer{scm.NewSymbol("invalidateorc"), tblExpr, scm.NewString(name), buildSortKeyExpr("OLD")})
+		case AfterUpdate:
+			// For UPDATE: invalidate from both OLD and NEW positions
+			tblExpr := target
 			body = scm.NewSlice([]scm.Scmer{
-				scm.NewSymbol("invalidatecolumn"),
-				tblExpr,
-				scm.NewString(name),
+				scm.NewSymbol("begin"),
+				scm.NewSlice([]scm.Scmer{scm.NewSymbol("invalidateorc"), tblExpr, scm.NewString(name), buildSortKeyExpr("OLD")}),
+				scm.NewSlice([]scm.Scmer{scm.NewSymbol("invalidateorc"), tblExpr, scm.NewString(name), buildSortKeyExpr("NEW")}),
 			})
 		}
-		if timing == AfterUpdate {
-			body = wrapUpdateBodyWithRelevantChangeGuard(body, relevantCols)
-		}
-		t.AddTrigger(TriggerDescription{
-			Name:     triggerName,
-			Timing:   timing,
-			IsSystem: true,
-			Priority: 100,
-			Func:     buildFKProc(body),
+	} else {
+		// No sort key: full column invalidation
+		tblExpr := target
+		body = scm.NewSlice([]scm.Scmer{
+			scm.NewSymbol("invalidatecolumn"),
+			tblExpr,
+			scm.NewString(name),
+			scm.NewSymbol("tx"),
 		})
 	}
-	return col
+	if timing == AfterUpdate {
+		body = wrapUpdateBodyWithRelevantChangeGuard(body, relevantCols)
+	}
+	return body
 }
 
-type tableRef struct{ schema, table string }
+// Restore only this owner's exact self-header slot from the actual ORC
+// declaration. Dependency registration belongs to later cache preparation and
+// must not recurse into database acquisition while loading this database.
+func (t *table) regenerateORCTriggerAfterLoad(trigger *TriggerDescription) bool {
+	return t.decodeNativeORCSelfRecipe(trigger)
+}
+
+type tableRef struct {
+	schema, table         string
+	incarnation, identity string
+}
 
 func scanTableReference(expr scm.Scmer) (tableRef, bool) {
 	expr = stripSourceInfo(expr)
 	if expr.IsCustom(TagTable) {
 		t := TableFromScmer(expr)
-		return tableRef{schema: t.schema.Name, table: t.Name}, true
+		return tableRef{schema: t.schema.Name, table: t.Name, incarnation: t.schema.incarnationID(), identity: t.RuntimeIdentity}, true
 	}
 	if expr.IsSlice() {
 		items := expr.Slice()
 		if (len(items) == 5 || len(items) == 6) && callHeadIs(items[0], "table") {
-			schema, name := scm.String(items[1]), scm.String(items[3])
+			schema := scm.String(items[1])
+			if address, ok := staticNativeTableAddress(items[3]); ok {
+				f := address.Slice()
+				return tableRef{schema: schema, table: f[3].String(), incarnation: f[1].String(), identity: f[2].String()}, true
+			}
+			name := scm.String(items[3])
 			if items[2].Bool() || items[4].Bool() {
 				db := GetDatabase(schema, items[2].Bool())
 				if db == nil {
 					return tableRef{}, false
 				}
-				t := db.GetTable(name, items[4].Bool())
-				if t == nil || t.publishedName.Load() == nil {
+				// This is static dependency discovery, not expression
+				// execution. A concrete capability can resolve a private
+				// native source; dynamic transaction expressions stay opaque.
+				tx := scmerToTxContext(items[5])
+				t := db.GetTableForTx(name, items[4].Bool(), tx)
+				if t == nil {
 					return tableRef{}, false
 				}
-				return tableRef{schema: db.Name, table: *t.publishedName.Load()}, true
+				return tableRef{schema: db.Name, table: t.Name, incarnation: db.incarnationID(), identity: t.RuntimeIdentity}, true
 			}
 			return tableRef{schema: schema, table: name}, true
 		}
@@ -983,13 +1029,15 @@ func scanTableReference(expr scm.Scmer) (tableRef, bool) {
 // scanJoinInfo describes a source table scanned by a computor and the equality
 // join conditions connecting source columns to computor input columns.
 type scanJoinInfo struct {
-	schema       string
-	table        string
-	srcCols      []string // source table columns in equality filter
-	inputCols    []string // corresponding computor input column names
-	condCols     []string // complete filter readset supplied by the plan producer
-	unknownReads bool     // preparation-local: no complete filter dependency metadata available
-	mapCols      []string // source table columns read by the scan mapper
+	incarnation, identity string
+	schema                string
+	table                 string
+	srcCols               []string // source table columns in equality filter
+	inputCols             []string // corresponding computor input column names
+	condCols              []string // complete filter readset supplied by the plan producer
+	unknownReads          bool     // preparation-local: no complete filter dependency metadata available
+	mapCols               []string // source table columns read by the scan mapper
+	completeEqualityJoins bool     // full predicate is represented by key-only additive maintenance
 }
 
 // resolveComputeInputCols maps planner lambda parameter names to physical
@@ -998,6 +1046,12 @@ type scanJoinInfo struct {
 func (t *table) resolveComputeInputCols(inputCols []string) ([]string, bool) {
 	resolved := make([]string, len(inputCols))
 	for i, name := range inputCols {
+		if names := t.columnNamesSnapshot.Load(); names != nil {
+			if entry, ok := names.exact[name]; ok {
+				resolved[i] = entry.name
+				continue
+			}
+		}
 		if col, ok := t.ResolveColumnName(name, false); ok {
 			resolved[i] = col
 			continue
@@ -1006,7 +1060,14 @@ func (t *table) resolveComputeInputCols(inputCols []string) ([]string, bool) {
 		if dot < 0 {
 			return nil, false
 		}
-		col, ok := t.ResolveColumnName(name[dot+1:], false)
+		suffix := name[dot+1:]
+		if names := t.columnNamesSnapshot.Load(); names != nil {
+			if entry, ok := names.exact[suffix]; ok {
+				resolved[i] = entry.name
+				continue
+			}
+		}
+		col, ok := t.ResolveColumnName(suffix, false)
 		if !ok {
 			return nil, false
 		}
@@ -1083,7 +1144,7 @@ func extractScanJoinInfoBody(expr scm.Scmer, outerParams []scm.Scmer) []scanJoin
 			}
 		}
 		if ref, ok := scanTableReference(tableExpr); ok {
-			info.schema, info.table = ref.schema, ref.table
+			info.schema, info.table, info.incarnation, info.identity = ref.schema, ref.table, ref.incarnation, ref.identity
 		}
 		condCols := extractStringListFromAST(items[condColsIdx])
 		info.condCols = condCols
@@ -1105,12 +1166,24 @@ func extractScanJoinInfoBody(expr scm.Scmer, outerParams []scm.Scmer) []scanJoin
 		} else {
 			info.unknownReads = true
 		}
+		if callHeadIs(items[0], "scan_order", "scan_order_keys", "scalar_scan_order") {
+			// Ordered scans project operand 12; operand 7 supplies sort inputs.
+			// Both readsets can change the selected value, independently of the
+			// filter and of each other. A computed sort stays conservative.
+			info.mapCols = nil
+			if len(items) > 12 {
+				sortCols, knownSort := scanStaticColumns(items[7])
+				info.condCols = append(info.condCols, scmerSliceToStrings(sortCols)...)
+				info.unknownReads = info.unknownReads || !knownSort
+				mapCols, knownMap := scanStaticColumns(items[12])
+				info.mapCols = scmerSliceToStrings(mapCols)
+				info.unknownReads = info.unknownReads || !knownMap
+			} else {
+				info.unknownReads = true
+			}
+		}
 		if callHeadIs(items[0], "scan_order_keys") {
 			info.condCols = append(info.condCols, prefixCols...)
-			info.condCols = append(info.condCols, extractStringListFromAST(items[7])...)
-			if len(items) > 12 {
-				info.mapCols = extractStringListFromAST(items[12])
-			}
 			if len(prefixCols) == 0 {
 				info.unknownReads = true
 			}
@@ -1118,6 +1191,7 @@ func extractScanJoinInfoBody(expr scm.Scmer, outerParams []scm.Scmer) []scanJoin
 		if len(info.srcCols) == 0 {
 			info.srcCols, info.inputCols = extractCompiledScanEqualityJoins(items[3], items[4], outerParams)
 		}
+		info.completeEqualityJoins = scanEqualityMaintenanceComplete(items, outerParams)
 		// A physical table expression can itself be a plan (for example a
 		// recset_project_join whose producer prepares correlated stage caches).
 		// Those nested scans are dependencies of this computed column just as
@@ -1417,10 +1491,10 @@ func computorInputColumn(name string, computorParams []scm.Scmer) (string, bool)
 
 // findScanNode walks a computor expression and returns the scan AST node
 // (as a []Scmer slice) for the given source schema+table. Returns nil if not found.
-func findScanNode(expr scm.Scmer, schema, table string) []scm.Scmer {
+func findScanNode(expr scm.Scmer, target tableRef) []scm.Scmer {
 	expr = stripSourceInfo(expr)
 	if expr.IsProc() {
-		return findScanNode(expr.Proc().Body, schema, table)
+		return findScanNode(expr.Proc().Body, target)
 	}
 	if !expr.IsSlice() {
 		return nil
@@ -1436,34 +1510,297 @@ func findScanNode(expr scm.Scmer, schema, table string) []scm.Scmer {
 				}
 			}
 			ref, ok := scanTableReference(tableExpr)
-			if ok && ref.schema == schema && ref.table == table {
+			if ok && ref.sameSource(target) {
 				return items
 			}
 		}
 	}
 	for _, item := range items {
-		if found := findScanNode(item, schema, table); found != nil {
+		if found := findScanNode(item, target); found != nil {
 			return found
 		}
 	}
 	return nil
 }
 
+// equalityMaintenanceTerms counts the complete residual filter language handled by
+// key-only additive maintenance. A recognized equality is not evidence that an
+// AND/OR sibling, range cut or NULL predicate is represented by the delta scan.
+func equalityMaintenanceTerms(expr scm.Scmer) int {
+	expr = stripSourceInfo(expr)
+	if expr.IsBool() && expr.Bool() {
+		return 0
+	}
+	if !expr.IsSlice() {
+		return -1
+	}
+	items := expr.Slice()
+	if len(items) == 3 && callHeadIs(items[0], "equal?") {
+		return 1
+	}
+	if len(items) > 0 && callHeadIs(items[0], "and") {
+		count := 0
+		for _, child := range items[1:] {
+			terms := equalityMaintenanceTerms(child)
+			if terms < 0 {
+				return -1
+			}
+			count += terms
+		}
+		return count
+	}
+	return -1
+}
+
+// scanEqualityMaintenanceComplete proves the full predicate, not just the
+// reverse-key subset extracted for selective invalidation. Increment scans
+// reproduce only plain native equality keys; every other filter retains the
+// existing selective invalidator. Both source forms use the existing access
+// descriptor and lexical outer-column resolver without evaluating callbacks.
+func scanEqualityMaintenanceComplete(scan []scm.Scmer, outerParams []scm.Scmer) bool {
+	if len(scan) < 7 || !callHeadIs(scan[0], "scan") {
+		return false
+	}
+	filter := stripSourceInfo(scan[6])
+	var body scm.Scmer
+	if filter.IsProc() {
+		body = filter.Proc().Body
+	} else if filter.IsSlice() {
+		items := filter.Slice()
+		if len(items) >= 3 && callHeadIs(items[0], "lambda") {
+			body = items[2]
+		}
+	}
+	terms := equalityMaintenanceTerms(body)
+	if terms < 0 {
+		return false
+	}
+	schema, static := scanStaticListElements(scan[3])
+	if !static {
+		return false
+	}
+	boundaryCount := 0
+	if len(schema) != 0 {
+		meta, valid := decodeScanAccessHeader(stripSourceInfo(schema[0]))
+		if !valid || meta.projections != 0 || meta.mapperSlot != -1 ||
+			len(schema) != scanAccessSchemaHeaderSize+meta.count*scanAccessBoundaryStride {
+			return false
+		}
+		boundaryCount = meta.count
+		for i := 0; i < boundaryCount; i++ {
+			value := stripSourceInfo(schema[scanAccessSchemaHeaderSize+i*scanAccessBoundaryStride])
+			if !value.IsCustom(TagScanBoundary) {
+				return false
+			}
+			boundary := ScanBoundaryFromScmer(value)
+			if boundary.Analyzer() != EqualMatcher || boundary.NullSafe() ||
+				boundary.LowerSlot() < 0 || boundary.LowerSlot() != boundary.UpperSlot() ||
+				!boundary.LowerInclusive() || !boundary.UpperInclusive() ||
+				boundary.MapperSlot() >= 0 || len(boundary.MapColumns()) != 0 ||
+				boundary.Collation() != "" || boundary.Order() != nil {
+				return false
+			}
+		}
+	}
+	if boundaryCount != 0 {
+		// A residual equality alongside compiled keys is not part of the one
+		// reverse-key vector currently consumed by additive maintenance.
+		source, input := extractCompiledScanEqualityJoins(scan[3], scan[4], outerParams)
+		return terms == 0 && len(source) == boundaryCount && len(input) == boundaryCount
+	}
+	source, input := extractEqualityJoins(scan[6], extractStringListFromAST(scan[5]), outerParams)
+	return terms > 0 && len(source) == terms && len(input) == terms
+}
+
+// directComputorScan owns the complete published result. Finding an additive
+// scan somewhere inside a scaled, conditional or finalized expression does not
+// make that expression maintainable by the scan's untransformed delta.
+func directComputorScan(computor scm.Scmer, source tableRef) []scm.Scmer {
+	expr := stripSourceInfo(computor)
+	if expr.IsProc() {
+		expr = stripSourceInfo(expr.Proc().Body)
+	} else if expr.IsSlice() {
+		items := expr.Slice()
+		if len(items) < 3 || !callHeadIs(items[0], "lambda") {
+			return nil
+		}
+		expr = stripSourceInfo(items[2])
+	} else {
+		return nil
+	}
+	if expr.IsSlice() {
+		items := expr.Slice()
+		if len(items) >= 11 && callHeadIs(items[0], "scan") {
+			if actual, known := scanTableReference(items[2]); known && actual.sameSource(source) {
+				return items
+			}
+		}
+	}
+	return nil
+}
+
+// computeMaintenanceStoredColumns uses the published physical-name directory.
+// OLD/NEW carry stored fields, not runtime or declared computed projections.
+func (t *table) computeMaintenanceStoredColumns(columns []string) bool {
+	names := t.columnNamesSnapshot.Load()
+	if names == nil {
+		return false
+	}
+	for _, name := range columns {
+		entry, exists := names.exact[name]
+		if !exists || entry.computed || isRuntimeComputedColumn(names.declarations[entry.ordinal]) {
+			return false
+		}
+	}
+	return true
+}
+
+// additiveDeltaMapperSupported proves that the old/new substitution represents
+// a closed integer indicator (0/1). Nullable + is absorbing and floating
+// addition is not invertible;
+// arbitrary captured scopes/binders cannot be moved into the trigger frame.
+// Unknown expressions keep the existing invalidator, never a new evaluator.
+func additiveDeltaMapperSupported(scan []scm.Scmer, source *table, computor scm.Scmer) bool {
+	params, delta, shape := mapReduceParts(scan[8])
+	columns := scanMapColumns(scan[7])
+	if !shape || len(columns)+1 != len(params) || !source.computeMaintenanceStoredColumns(columns) {
+		return false
+	}
+	var outerEnv *scm.Env
+	var outerParams []scm.Scmer
+	computor = stripSourceInfo(computor)
+	if computor.IsProc() {
+		outerEnv = computor.Proc().En
+		if !computor.Proc().Params.IsSlice() {
+			return false
+		}
+		outerParams = computor.Proc().Params.Slice()
+	}
+	mapper := stripSourceInfo(scan[8])
+	mapperEnv := outerEnv
+	var mapperBody scm.Scmer
+	if mapper.IsProc() {
+		mapperEnv = mapper.Proc().En
+		mapperBody = mapper.Proc().Body
+	} else if mapper.IsSlice() && len(mapper.Slice()) >= 3 {
+		mapperBody = mapper.Slice()[2]
+	}
+	paramIndex := make(map[scm.Symbol]int, len(params))
+	for i, param := range params {
+		if !param.IsSymbol() {
+			return false
+		}
+		if _, duplicate := paramIndex[param.Symbol()]; duplicate {
+			return false
+		}
+		paramIndex[param.Symbol()] = i
+	}
+	// A symbolic global callable is safe only when the actual lexical lookup
+	// is the same native binding used in the generated trigger. No callback is
+	// invoked to guess purity, result type or capture values.
+	resolveHead := func(head scm.Scmer, env *scm.Env) (scm.Scmer, bool) {
+		if head.IsSourceInfo() {
+			return scm.NewNil(), false
+		}
+		if head.IsSymbol() {
+			if _, local := paramIndex[head.Symbol()]; local {
+				return scm.NewNil(), false
+			}
+			for _, outer := range outerParams {
+				if outer == head {
+					return scm.NewNil(), false
+				}
+			}
+			if env == nil {
+				return scm.NewNil(), false
+			}
+			actual, found := env.Lookup(head.Symbol())
+			global, globalFound := scm.Globalenv.Lookup(head.Symbol())
+			if !found || !globalFound || actual != global {
+				return scm.NewNil(), false
+			}
+			head = actual
+		}
+		decl := scm.DeclarationForValue(head)
+		return head, decl != nil && decl.Type != nil && decl.Type.Const && !decl.Type.HasSideEffects &&
+			(!decl.IsSpecialForm || callHeadIs(head, "if", "and", "or"))
+	}
+	if !mapperBody.IsSlice() || len(mapperBody.Slice()) != 3 {
+		return false
+	}
+	mapperReduce, mapperKnown := resolveHead(mapperBody.Slice()[0], mapperEnv)
+	combiner, combineKnown := resolveHead(scan[10], outerEnv)
+	if !mapperKnown || !combineKnown || !callHeadIs(mapperReduce, "+") || !callHeadIs(combiner, "+") {
+		return false
+	}
+	var scalar func(scm.Scmer) (closed, indicator bool)
+	scalar = func(expr scm.Scmer) (bool, bool) {
+		if expr.IsSourceInfo() {
+			// The existing substitution owner does not rewrite SourceInfo payloads.
+			return false, false
+		}
+		if expr.IsSymbol() || expr.IsNthLocalVar() {
+			idx := -1
+			if expr.IsSymbol() {
+				if i, exists := paramIndex[expr.Symbol()]; exists {
+					idx = i
+				}
+			} else {
+				idx = int(expr.NthLocalVar())
+			}
+			if idx <= 0 || idx >= len(params) {
+				return false, false
+			}
+			return true, false // input value is available, but not a proven 0/1 integer
+		}
+		if expr.IsNil() {
+			return true, false
+		}
+		if expr.IsInt() {
+			return true, expr.Int() == 0 || expr.Int() == 1
+		}
+		if expr.IsFloat() || expr.IsBool() || expr.IsString() || expr.IsDate() {
+			return true, false
+		}
+		if !expr.IsSlice() || len(expr.Slice()) == 0 {
+			return false, false
+		}
+		items := expr.Slice()
+		head, known := resolveHead(items[0], mapperEnv)
+		if !known {
+			return false, false
+		}
+		indicatorOperands := make([]bool, len(items)-1)
+		for i, child := range items[1:] {
+			closed, nonnull := scalar(child)
+			if !closed {
+				return false, false
+			}
+			indicatorOperands[i] = nonnull
+		}
+		if callHeadIs(head, "if") {
+			if len(items) < 4 || len(items)%2 != 0 {
+				return true, false // no explicit ELSE
+			}
+			for i := 2; i < len(items)-1; i += 2 {
+				if !indicatorOperands[i-1] {
+					return true, false
+				}
+			}
+			return true, indicatorOperands[len(indicatorOperands)-1]
+		}
+		// Pure native calls can be conditions, but their result is not a proven
+		// integer indicator. In particular FLOAT arithmetic has no exact inverse.
+		return true, false
+	}
+	closed, nonnull := scalar(delta)
+	return closed && nonnull
+}
+
 // isAdditiveReduce checks whether a reduce function is the + operator.
 // Handles both the unresolved symbol "+" and a resolved native function.
 func isAdditiveReduce(reduce scm.Scmer) bool {
-	if reduce.IsSymbol() && reduce.String() == "+" {
-		return true
-	}
-	// The query planner may resolve "+" to its native function at compile time.
-	// Detect it by testing: reduce(3, 4) == 7.
-	ok := false
-	func() {
-		defer func() { recover() }()
-		result := scm.Apply(reduce, scm.NewInt(3), scm.NewInt(4))
-		ok = result.IsInt() && result.Int() == 7
-	}()
-	return ok
+	return callHeadIs(reduce, "+")
 }
 
 // mapReduceParts extracts the accumulator parameters and mapped value from the
@@ -1490,7 +1827,7 @@ func mapReduceParts(mapReduceFn scm.Scmer) ([]scm.Scmer, scm.Scmer, bool) {
 		return nil, scm.NewNil(), false
 	}
 	call := body.Slice()
-	if len(call) != 3 {
+	if len(call) != 3 || !isAdditiveReduce(call[0]) {
 		return nil, scm.NewNil(), false
 	}
 	accRef := call[1]
@@ -1518,7 +1855,7 @@ func isAdditiveAggregate(scanNode []scm.Scmer) bool {
 	if !isAdditiveReduce(reduce) {
 		return false
 	}
-	isZero := (neutral.IsInt() && neutral.Int() == 0) || (neutral.IsFloat() && neutral.Float() == 0.0)
+	isZero := neutral.IsInt() && neutral.Int() == 0
 	if !isZero {
 		return false
 	}
@@ -1569,21 +1906,11 @@ func containsScan(expr scm.Scmer) bool {
 // list. These names are the authoritative keys for OLD/NEW trigger dicts and may
 // themselves be canonicalized expressions on materialized temp relations.
 func scanMapColumns(mapCols scm.Scmer) []string {
-	if !mapCols.IsSlice() {
+	columns, known := scanStaticColumns(mapCols)
+	if !known {
 		return nil
 	}
-	items := mapCols.Slice()
-	if len(items) == 0 || !items[0].IsSymbol() || items[0].String() != "list" {
-		return nil
-	}
-	cols := make([]string, 0, len(items)-1)
-	for _, item := range items[1:] {
-		if !item.IsString() {
-			return nil
-		}
-		cols = append(cols, item.String())
-	}
-	return cols
+	return scmerSliceToStrings(columns)
 }
 
 // extractDeltaExpr transforms a scan's fused callback value by substituting parameter
@@ -1681,7 +2008,9 @@ func buildKeytableScanFilter(targetTable string, srcCols, inputCols []string, di
 // buildIncrementScan builds a scan expression that walks the keytable, matches rows
 // by join key values from a trigger dict (OLD or NEW), and calls the $increment:
 // closure to update the proxy's cached value in-place. No shard rebuild needed.
-func buildIncrementScan(targetSchema, targetTable, colName string, srcCols, inputCols []string, dictSym string, deltaExpr scm.Scmer, negate bool) scm.Scmer {
+// All generated maintenance bodies run in buildFKProc's four-argument frame;
+// resolve and scan their targets with the actual native tx, never the session.
+func buildIncrementScan(target scm.Scmer, targetTable, colName string, srcCols, inputCols []string, dictSym string, deltaExpr scm.Scmer, negate bool) scm.Scmer {
 	filterColElems, filterParams, filterBody := buildKeytableScanFilter(targetTable, srcCols, inputCols, dictSym)
 	filterCols := scm.NewSlice(filterColElems)
 	filter := scm.NewSlice(append([]scm.Scmer{scm.NewSymbol("lambda"), scm.NewSlice(filterParams)}, filterBody))
@@ -1706,10 +2035,10 @@ func buildIncrementScan(targetSchema, targetTable, colName string, srcCols, inpu
 			scm.NewSlice([]scm.Scmer{scm.NewSymbol("$incr"), valueExpr})}),
 	})
 
-	tableExpr := scm.NewSlice([]scm.Scmer{scm.NewSymbol("table"), scm.NewString(targetSchema), scm.NewBool(false), scm.NewString(targetTable), scm.NewBool(false)})
+	tableExpr := target
 	return scm.NewSlice([]scm.Scmer{
 		scm.NewSymbol("scan"),
-		scm.NewSymbol("session"),
+		scm.NewSymbol("tx"),
 		tableExpr,
 		accessSchema,
 		accessValues,
@@ -1782,12 +2111,19 @@ func buildColsChangedExpr(cols []string) scm.Scmer {
 	}
 	checks := make([]scm.Scmer, len(cols))
 	for i, col := range cols {
+		// Match sameUpdateValue: NULL has its own stored presence, while
+		// non-NULL inputs retain Scheme's existing coercing/content equality.
+		// This is a value-change guard, not the computor's filter equality.
 		checks[i] = scm.NewSlice([]scm.Scmer{
-			scm.NewSymbol("not"),
-			scm.NewSlice([]scm.Scmer{
-				scm.NewSymbol("equal?"),
-				fkGetAssocExpr("OLD", col),
-				fkGetAssocExpr("NEW", col),
+			scm.NewSymbol("or"),
+			scm.NewSlice([]scm.Scmer{scm.NewSymbol("not"),
+				scm.NewSlice([]scm.Scmer{scm.NewSymbol("equal?"),
+					scm.NewSlice([]scm.Scmer{scm.NewSymbol("nil?"), fkGetAssocExpr("OLD", col)}),
+					scm.NewSlice([]scm.Scmer{scm.NewSymbol("nil?"), fkGetAssocExpr("NEW", col)}),
+				}),
+			}),
+			scm.NewSlice([]scm.Scmer{scm.NewSymbol("not"),
+				scm.NewSlice([]scm.Scmer{scm.NewSymbol("equal?"), fkGetAssocExpr("OLD", col), fkGetAssocExpr("NEW", col)}),
 			}),
 		})
 	}
@@ -1816,11 +2152,11 @@ func wrapUpdateBodyWithRelevantChangeGuard(body scm.Scmer, cols []string) scm.Sc
 // updates. For AfterInsert it adds the delta, for AfterUpdate it subtracts
 // OLD and adds NEW. For AfterDelete it falls back to selective invalidation
 // to ensure proper group removal when the last row in a group is deleted.
-func buildIncrementalBody(targetSchema, targetTable, colName string, srcCols, inputCols []string, mapCols, mapReduceFn scm.Scmer, timing TriggerTiming) scm.Scmer {
+func buildIncrementalBody(target scm.Scmer, targetTable, colName string, srcCols, inputCols []string, mapCols, mapReduceFn scm.Scmer, timing TriggerTiming) scm.Scmer {
 	switch timing {
 	case AfterInsert:
 		deltaExpr := extractDeltaExpr(mapCols, mapReduceFn, "NEW")
-		return buildIncrementScan(targetSchema, targetTable, colName, srcCols, inputCols, "NEW", deltaExpr, false)
+		return buildIncrementScan(target, targetTable, colName, srcCols, inputCols, "NEW", deltaExpr, false)
 	case AfterUpdate:
 		// Build runtime check: if group key unchanged → $increment, else → invalidate.
 		// When the group key changes, keytable rows may be created/deleted by the
@@ -1830,13 +2166,14 @@ func buildIncrementalBody(targetSchema, targetTable, colName string, srcCols, in
 		newDelta := extractDeltaExpr(mapCols, mapReduceFn, "NEW")
 		incrementBody := scm.NewSlice([]scm.Scmer{
 			scm.NewSymbol("begin"),
-			buildIncrementScan(targetSchema, targetTable, colName, srcCols, inputCols, "OLD", oldDelta, true),
-			buildIncrementScan(targetSchema, targetTable, colName, srcCols, inputCols, "NEW", newDelta, false),
+			buildIncrementScan(target, targetTable, colName, srcCols, inputCols, "OLD", oldDelta, true),
+			buildIncrementScan(target, targetTable, colName, srcCols, inputCols, "NEW", newDelta, false),
 		})
 		invalidateBody := scm.NewSlice([]scm.Scmer{
 			scm.NewSymbol("invalidatecolumn"),
-			scm.NewSlice([]scm.Scmer{scm.NewSymbol("table"), scm.NewString(targetSchema), scm.NewBool(false), scm.NewString(targetTable), scm.NewBool(false)}),
+			target,
 			scm.NewString(colName),
+			scm.NewSymbol("tx"),
 		})
 		// Build (and (equal? (get_assoc "OLD" "srcCol1") (get_assoc "NEW" "srcCol1")) ...)
 		keyEqualChecks := make([]scm.Scmer, len(srcCols))
@@ -1868,20 +2205,21 @@ func buildIncrementalBody(targetSchema, targetTable, colName string, srcCols, in
 		// when COUNT reaches 0, HAVING (COUNT > 0) excludes the empty group.
 		// The keytable cleanup trigger (priority 90) removes the row entirely.
 		oldDelta := extractDeltaExpr(mapCols, mapReduceFn, "OLD")
-		return buildIncrementScan(targetSchema, targetTable, colName, srcCols, inputCols, "OLD", oldDelta, true)
+		return buildIncrementScan(target, targetTable, colName, srcCols, inputCols, "OLD", oldDelta, true)
 	default:
 		// Fallback: full invalidation.
 		return scm.NewSlice([]scm.Scmer{
 			scm.NewSymbol("invalidatecolumn"),
-			scm.NewSlice([]scm.Scmer{scm.NewSymbol("table"), scm.NewString(targetSchema), scm.NewBool(false), scm.NewString(targetTable), scm.NewBool(false)}),
+			target,
 			scm.NewString(colName),
+			scm.NewSymbol("tx"),
 		})
 	}
 }
 
 // buildInvalidateScan builds a scan expression that walks the keytable, matches rows
 // by join key values from a trigger dict (OLD or NEW), and invokes $invalidate: closures.
-func buildInvalidateScan(targetSchema, targetTable, colName string, srcCols, inputCols []string, dictSym string) scm.Scmer {
+func buildInvalidateScan(target scm.Scmer, targetTable, colName string, srcCols, inputCols []string, dictSym string) scm.Scmer {
 	// Build filter column list: '("inputCol1" "inputCol2" ...)
 	filterColElems := make([]scm.Scmer, 1+len(inputCols))
 	filterColElems[0] = scm.NewSymbol("list")
@@ -1920,10 +2258,10 @@ func buildInvalidateScan(targetSchema, targetTable, colName string, srcCols, inp
 	// Build result col list: '("$invalidate:colName")
 	invColName := "$invalidate:" + colName
 
-	tableExpr := scm.NewSlice([]scm.Scmer{scm.NewSymbol("table"), scm.NewString(targetSchema), scm.NewBool(false), scm.NewString(targetTable), scm.NewBool(false)})
+	tableExpr := target
 	return scm.NewSlice([]scm.Scmer{
 		scm.NewSymbol("scan"),
-		scm.NewSymbol("session"),
+		scm.NewSymbol("tx"),
 		tableExpr,
 		accessSchema,
 		accessValues,
@@ -1940,29 +2278,30 @@ func buildInvalidateScan(targetSchema, targetTable, colName string, srcCols, inp
 // buildSelectiveInvalidationBody constructs the trigger body for selective cache
 // invalidation. For AfterInsert/AfterDelete it scans with NEW/OLD respectively.
 // For AfterUpdate it scans both OLD and NEW to invalidate both old and new group keys.
-func buildSelectiveInvalidationBody(targetSchema, targetTable, colName string, srcCols, inputCols []string, timing TriggerTiming) scm.Scmer {
+func buildSelectiveInvalidationBody(target scm.Scmer, targetTable, colName string, srcCols, inputCols []string, timing TriggerTiming) scm.Scmer {
 	switch timing {
 	case AfterInsert:
-		return buildInvalidateScan(targetSchema, targetTable, colName, srcCols, inputCols, "NEW")
+		return buildInvalidateScan(target, targetTable, colName, srcCols, inputCols, "NEW")
 	case AfterDelete:
-		return buildInvalidateScan(targetSchema, targetTable, colName, srcCols, inputCols, "OLD")
+		return buildInvalidateScan(target, targetTable, colName, srcCols, inputCols, "OLD")
 	case AfterUpdate:
 		return scm.NewSlice([]scm.Scmer{
 			scm.NewSymbol("begin"),
-			buildInvalidateScan(targetSchema, targetTable, colName, srcCols, inputCols, "OLD"),
-			buildInvalidateScan(targetSchema, targetTable, colName, srcCols, inputCols, "NEW"),
+			buildInvalidateScan(target, targetTable, colName, srcCols, inputCols, "OLD"),
+			buildInvalidateScan(target, targetTable, colName, srcCols, inputCols, "NEW"),
 		})
 	default:
 		// Fallback: full invalidation
 		return scm.NewSlice([]scm.Scmer{
 			scm.NewSymbol("invalidatecolumn"),
-			scm.NewSlice([]scm.Scmer{scm.NewSymbol("table"), scm.NewString(targetSchema), scm.NewBool(false), scm.NewString(targetTable), scm.NewBool(false)}),
+			target,
 			scm.NewString(colName),
+			scm.NewSymbol("tx"),
 		})
 	}
 }
 
-func buildInvalidateORCScan(targetSchema, targetTable, colName string, sortCols, srcCols, inputCols []string, dictSym string) scm.Scmer {
+func buildInvalidateORCScan(target scm.Scmer, targetTable, colName string, sortCols, srcCols, inputCols []string, dictSym string) scm.Scmer {
 	filterColElems, filterParams, filterBody := buildKeytableScanFilter(targetTable, srcCols, inputCols, dictSym)
 	filterCols := scm.NewSlice(filterColElems)
 	filter := scm.NewSlice(append([]scm.Scmer{scm.NewSymbol("lambda"), scm.NewSlice(filterParams)}, filterBody))
@@ -1983,7 +2322,7 @@ func buildInvalidateORCScan(targetSchema, targetTable, colName string, sortCols,
 		copy(parts[1:], mapParams)
 		sortKeyExpr = scm.NewSlice(parts)
 	}
-	tblExpr := scm.NewSlice([]scm.Scmer{scm.NewSymbol("table"), scm.NewString(targetSchema), scm.NewBool(false), scm.NewString(targetTable), scm.NewBool(false)})
+	tblExpr := target
 	mapReduceParams := append([]scm.Scmer{scm.NewSymbol("acc")}, mapParams...)
 	mapReduceBody := scm.NewSlice([]scm.Scmer{
 		scm.NewSymbol("begin"),
@@ -1992,7 +2331,7 @@ func buildInvalidateORCScan(targetSchema, targetTable, colName string, sortCols,
 	})
 	return scm.NewSlice([]scm.Scmer{
 		scm.NewSymbol("scan"),
-		scm.NewSymbol("session"),
+		scm.NewSymbol("tx"),
 		tblExpr,
 		accessSchema,
 		accessValues,
@@ -2004,29 +2343,76 @@ func buildInvalidateORCScan(targetSchema, targetTable, colName string, sortCols,
 	})
 }
 
-func buildSelectiveORCInvalidationBody(targetSchema, targetTable, colName string, sortCols, srcCols, inputCols []string, timing TriggerTiming) scm.Scmer {
+func buildSelectiveORCInvalidationBody(target scm.Scmer, targetTable, colName string, sortCols, srcCols, inputCols []string, timing TriggerTiming) scm.Scmer {
 	switch timing {
 	case AfterInsert:
-		return buildInvalidateORCScan(targetSchema, targetTable, colName, sortCols, srcCols, inputCols, "NEW")
+		return buildInvalidateORCScan(target, targetTable, colName, sortCols, srcCols, inputCols, "NEW")
 	case AfterDelete:
-		return buildInvalidateORCScan(targetSchema, targetTable, colName, sortCols, srcCols, inputCols, "OLD")
+		return buildInvalidateORCScan(target, targetTable, colName, sortCols, srcCols, inputCols, "OLD")
 	case AfterUpdate:
 		return scm.NewSlice([]scm.Scmer{
 			scm.NewSymbol("begin"),
-			buildInvalidateORCScan(targetSchema, targetTable, colName, sortCols, srcCols, inputCols, "OLD"),
-			buildInvalidateORCScan(targetSchema, targetTable, colName, sortCols, srcCols, inputCols, "NEW"),
+			buildInvalidateORCScan(target, targetTable, colName, sortCols, srcCols, inputCols, "OLD"),
+			buildInvalidateORCScan(target, targetTable, colName, sortCols, srcCols, inputCols, "NEW"),
 		})
 	default:
 		return scm.NewSlice([]scm.Scmer{
 			scm.NewSymbol("invalidatecolumn"),
-			scm.NewSlice([]scm.Scmer{scm.NewSymbol("table"), scm.NewString(targetSchema), scm.NewBool(false), scm.NewString(targetTable), scm.NewBool(false)}),
+			target,
 			scm.NewString(colName),
+			scm.NewSymbol("tx"),
 		})
 	}
 }
 
+func dependencyTriggerName(prefix string, target *table, column string, refIndex int, source *table, timing TriggerTiming) string {
+	name := prefix + target.Name + ":" + column
+	if refIndex >= 0 {
+		name += "|scan" + strconv.Itoa(refIndex)
+	}
+	return name + "|" + source.Name + "|" + timing.String()
+}
+
+// The current native computation definition owns cleanup code. In particular,
+// restored generated procedures must not retain an obsolete public DROP ABI.
+// This compiler only resolves metadata names; it does not scan user rows or
+// inspect/rewrite the previous executable or quoted payloads.
+func (t *table) dependencyCleanupProgram(name string, refs []scanJoinInfo, ordered bool) scm.Scmer {
+	prefix := ".cache:"
+	if ordered {
+		prefix = ".orcdep:"
+	}
+	var removals []systemTriggerRemoval
+	seen := make(map[string]bool)
+	appendRemoval := func(schema, name string) {
+		key := schema + "\x00" + name
+		if !seen[key] {
+			seen[key] = true
+			removals = append(removals, systemTriggerRemoval{schema, name})
+		}
+	}
+	for index, ref := range refs {
+		db := GetDatabase(ref.schema)
+		if db == nil {
+			continue
+		}
+		source := ref.sourceRef().resolve(nil)
+		if source == nil || source == t {
+			continue
+		}
+		for _, timing := range []TriggerTiming{AfterInsert, AfterUpdate, AfterDelete} {
+			appendRemoval(ref.schema, dependencyTriggerName(prefix, t, name, index, source, timing))
+		}
+		appendRemoval(ref.schema, dependencyTriggerName(prefix, t, name, -1, source, AfterInvalidate))
+		if !ordered && strings.HasPrefix(t.Name, ".") {
+			appendRemoval(ref.schema, dependencyTriggerName(prefix, t, name, -1, source, AfterDropTable))
+		}
+	}
+	return compileSystemTriggerRemovals(removals)
+}
+
 func registerInvalidationPropagationTrigger(prefix string, srcTable, targetTable *table, colName string, acquire func(*TxContext) bool, release func()) string {
-	triggerName := prefix + targetTable.Name + ":" + colName + "|" + srcTable.Name + "|" + AfterInvalidate.String()
+	triggerName := dependencyTriggerName(prefix, targetTable, colName, -1, srcTable, AfterInvalidate)
 	targetKey := targetTable.schema.Name + "\x00" + targetTable.Name + "\x00" + colName
 	propagationAcquire := func(tx *TxContext) bool {
 		if tx != nil {
@@ -2039,30 +2425,28 @@ func registerInvalidationPropagationTrigger(prefix string, srcTable, targetTable
 		}
 		return acquire(tx)
 	}
-	for _, tr := range srcTable.Triggers {
-		if tr.Name == triggerName {
-			srcTable.SetTriggerTarget(triggerName, targetTable, propagationAcquire, release)
-			return triggerName
-		}
+	if srcTable.reuseComputeDependencyTrigger(triggerName, targetTable, propagationAcquire, release) {
+		return triggerName
 	}
-	tblExpr := scm.NewSlice([]scm.Scmer{
+	canonicalTarget := scm.NewSlice([]scm.Scmer{
 		scm.NewSymbol("table"),
 		scm.NewString(targetTable.schema.Name), scm.NewBool(false),
-		scm.NewString(targetTable.Name), scm.NewBool(false),
-	})
-	srcTable.AddTrigger(TriggerDescription{
-		Name:     triggerName,
-		Timing:   AfterInvalidate,
-		IsSystem: true,
-		Priority: 100,
-		Func: buildFKProc(scm.NewSlice([]scm.Scmer{
-			scm.NewSymbol("invalidatecolumn"),
-			tblExpr,
-			scm.NewString(colName),
-		})),
-		cacheTarget: targetTable,
-		Acquire:     propagationAcquire,
-		Release:     release,
+		targetTable.nativeAddressExpression(), scm.NewBool(false),
+		scm.NewSymbol("tx")})
+	buildBody := func(target scm.Scmer) scm.Scmer {
+		return scm.NewSlice([]scm.Scmer{scm.NewSymbol("invalidatecolumn"), target, scm.NewString(colName), scm.NewSymbol("tx")})
+	}
+	recipe := nativeGeneratedCacheRecipe(srcTable, targetTable, triggerName, AfterInvalidate, colName, buildBody)
+	srcTable.installComputeDependencyTrigger(TriggerDescription{
+		Name:         triggerName,
+		Timing:       AfterInvalidate,
+		IsSystem:     true,
+		Priority:     100,
+		Func:         buildFKProc(buildBody(canonicalTarget)),
+		nativeRecipe: recipe,
+		cacheTarget:  targetTable,
+		Acquire:      propagationAcquire,
+		Release:      release,
 	})
 	return triggerName
 }
@@ -2077,7 +2461,13 @@ func (t *table) reuseComputeDependencyTrigger(name string, target *table, acquir
 	for i := range t.Triggers {
 		trigger := &t.Triggers[i]
 		if trigger.Name == name {
-			if trigger.needsRegeneration {
+			if !trigger.IsSystem {
+				panic("dependency trigger name collides with a user definition")
+			}
+			if trigger.needsRegeneration || trigger.nativeRecipe == nil || trigger.cacheTarget != target ||
+				trigger.nativeRecipe.kind != nativeGeneratedCache || trigger.nativeRecipe.source != t ||
+				trigger.nativeRecipe.name != trigger.Name || trigger.nativeRecipe.timing != trigger.Timing ||
+				nativeGeneratedColumn(target, trigger.nativeRecipe.column.Name) != trigger.nativeRecipe.column {
 				return false
 			}
 			target.rememberCacheTriggerSource(t)
@@ -2091,21 +2481,30 @@ func (t *table) reuseComputeDependencyTrigger(name string, target *table, acquir
 }
 
 func (t *table) installComputeDependencyTrigger(trigger TriggerDescription) {
+	if trigger.nativeGeneratedBinding != nil || trigger.nativeGeneratedOwner != nil {
+		panic("native generated event binding cannot be published")
+	}
 	// Compile outside the table lock, just like AddTrigger. Replacing the whole
 	// description also discards obsolete FuncPlan, native and vectorized bodies.
 	finalizeTriggerCompilation(&trigger)
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	release := t.admitTriggerMutationLocked(trigger.Name, trigger.IsSystem, trigger.Timing)
+	defer release()
 	for i := range t.Triggers {
 		if t.Triggers[i].Name == trigger.Name {
+			if !t.Triggers[i].IsSystem {
+				panic("dependency trigger name collides with a user definition")
+			}
 			// Generated dependency triggers keep their fixed priority and original
 			// slot; concurrent readers see either complete immutable description.
 			trigger.cacheTarget.rememberCacheTriggerSource(t)
 			t.Triggers[i] = trigger
+			t.refreshTriggerMemoryLocked()
 			return
 		}
 	}
-	t.addTriggerLocked(trigger)
+	t.insertTriggerLocked(trigger)
 }
 
 // registerComputeTriggers installs AfterInsert/AfterUpdate/AfterDelete triggers
@@ -2134,12 +2533,18 @@ func (t *table) registerComputeTriggersWithRefs(name string, computor scm.Scmer,
 	type triggerRef struct{ schema, name string }
 	var registeredNames []triggerRef
 	registeredInvalidationSources := make(map[*table]bool)
+	// The current delta builder consumes the first scan for a source. Multiple
+	// occurrences have distinct predicates/mappers and retain invalidation.
+	sourceScanCount := make(map[tableRef]int, len(refs))
+	for _, ref := range refs {
+		sourceScanCount[ref.sourceRef()]++
+	}
 	for refIdx, ref := range refs {
 		srcDB := GetDatabase(ref.schema)
 		if srcDB == nil {
 			continue
 		}
-		srcTable := srcDB.GetTable(ref.table)
+		srcTable := ref.sourceRef().resolve(nil)
 		if srcTable == nil {
 			continue
 		}
@@ -2162,65 +2567,75 @@ func (t *table) registerComputeTriggersWithRefs(name string, computor scm.Scmer,
 		if validSourceCols {
 			ref.srcCols = sourceCols
 		}
-		selective := validInputCols && validSourceCols && len(ref.srcCols) > 0 && len(ref.srcCols) == len(ref.inputCols)
+		selective := validInputCols && validSourceCols && len(ref.srcCols) > 0 && len(ref.srcCols) == len(ref.inputCols) &&
+			srcTable.computeMaintenanceStoredColumns(ref.srcCols) && t.computeMaintenanceStoredColumns(ref.inputCols)
 		relevantCols := scanRelevantSourceCols(ref, srcTable)
 
 		// Check if this scan is an additive aggregate eligible for incremental update.
 		var scanNode []scm.Scmer
 		incremental := false
 		if selective {
-			scanNode = findScanNode(computor, ref.schema, ref.table)
-			if scanNode != nil && isAdditiveAggregate(scanNode) {
+			scanNode = directComputorScan(computor, ref.sourceRef())
+			if scanNode != nil && sourceScanCount[ref.sourceRef()] == 1 && ref.completeEqualityJoins && isAdditiveAggregate(scanNode) &&
+				additiveDeltaMapperSupported(scanNode, srcTable, computor) {
 				incremental = true
 			}
 		}
 
 		for _, timing := range []TriggerTiming{AfterInsert, AfterUpdate, AfterDelete} {
-			triggerName := ".cache:" + t.Name + ":" + name + "|scan" + strconv.Itoa(refIdx) + "|" + srcTable.Name + "|" + timing.String()
+			triggerName := dependencyTriggerName(".cache:", t, name, refIdx, srcTable, timing)
 			if !srcTable.reuseComputeDependencyTrigger(triggerName, t, acquireTarget, releaseTarget) {
-				var body scm.Scmer
-				if incremental && timing != AfterInvalidate {
-					// scan layout: [fn, tx, table, accessSchema, accessValues,
-					// filterCols, filter, mapCols, mapreduce, ...]
-					mapColsIdx, mapReduceIdx := 7, 8
-					tblExpr := scm.NewSlice([]scm.Scmer{scm.NewSymbol("table"), scm.NewString(targetSchema), scm.NewBool(false), scm.NewString(t.Name), scm.NewBool(false)})
-					if isConstantOneAggregate(scanNode[mapReduceIdx]) {
+				buildBody := func(target scm.Scmer) scm.Scmer {
+					var body scm.Scmer
+					if incremental && timing != AfterInvalidate {
+						// scan layout: [fn, tx, table, accessSchema, accessValues,
+						// filterCols, filter, mapCols, mapreduce, ...]
+						mapColsIdx, mapReduceIdx := 7, 8
+						tblExpr := target
+						if isConstantOneAggregate(scanNode[mapReduceIdx]) {
+							body = scm.NewSlice([]scm.Scmer{
+								scm.NewSymbol("invalidatecolumn"),
+								tblExpr,
+								scm.NewString(name),
+								scm.NewSymbol("tx"),
+							})
+						} else {
+							body = buildIncrementalBody(target, t.Name, name, ref.srcCols, ref.inputCols, scanNode[mapColsIdx], scanNode[mapReduceIdx], timing)
+						}
+					} else if selective {
+						// A scalar/lookup computor with analyzable equality keys defines an
+						// exact reverse mapping from the changed source key to cache rows.
+						// Preserve that subset; $invalidate batches record IDs and applies
+						// the invalidations only after the maintenance scan releases locks.
+						body = buildSelectiveInvalidationBody(target, t.Name, name, ref.srcCols, ref.inputCols, timing)
+					} else {
+						// Opaque scans have no proven reverse mapping. They must retain the
+						// complete invalidation fallback for correctness.
+						tblExpr := target
 						body = scm.NewSlice([]scm.Scmer{
 							scm.NewSymbol("invalidatecolumn"),
 							tblExpr,
 							scm.NewString(name),
+							scm.NewSymbol("tx"),
 						})
-					} else {
-						body = buildIncrementalBody(targetSchema, t.Name, name, ref.srcCols, ref.inputCols, scanNode[mapColsIdx], scanNode[mapReduceIdx], timing)
 					}
-				} else if selective {
-					// A scalar/lookup computor with analyzable equality keys defines an
-					// exact reverse mapping from the changed source key to cache rows.
-					// Preserve that subset; $invalidate batches record IDs and applies
-					// the invalidations only after the maintenance scan releases locks.
-					body = buildSelectiveInvalidationBody(targetSchema, t.Name, name, ref.srcCols, ref.inputCols, timing)
-				} else {
-					// Opaque scans have no proven reverse mapping. They must retain the
-					// complete invalidation fallback for correctness.
-					tblExpr := scm.NewSlice([]scm.Scmer{scm.NewSymbol("table"), scm.NewString(targetSchema), scm.NewBool(false), scm.NewString(t.Name), scm.NewBool(false)})
-					body = scm.NewSlice([]scm.Scmer{
-						scm.NewSymbol("invalidatecolumn"),
-						tblExpr,
-						scm.NewString(name),
-					})
+					if timing == AfterUpdate {
+						body = wrapUpdateBodyWithRelevantChangeGuard(body, relevantCols)
+					}
+					return body
 				}
-				if timing == AfterUpdate {
-					body = wrapUpdateBodyWithRelevantChangeGuard(body, relevantCols)
-				}
+				recipe := nativeGeneratedCacheRecipe(srcTable, t, triggerName, timing, name, buildBody)
+				body := buildBody(scm.NewSlice([]scm.Scmer{scm.NewSymbol("table"), scm.NewString(targetSchema), scm.NewBool(false), t.nativeAddressExpression(), scm.NewBool(false), scm.NewSymbol("tx")}))
 				srcTable.installComputeDependencyTrigger(TriggerDescription{
-					Name:        triggerName,
-					Timing:      timing,
-					IsSystem:    true,
-					Priority:    100,
-					Func:        buildFKProc(body),
-					cacheTarget: t,
-					Acquire:     acquireTarget,
-					Release:     releaseTarget,
+					Name:         triggerName,
+					Timing:       timing,
+					IsSystem:     true,
+					Priority:     100,
+					Func:         buildFKProc(body),
+					nativeRecipe: recipe,
+					cacheTarget:  t,
+					Acquire:      acquireTarget,
+					Release:      releaseTarget,
 				})
 			}
 			registeredNames = append(registeredNames, triggerRef{ref.schema, triggerName})
@@ -2234,7 +2649,7 @@ func (t *table) registerComputeTriggersWithRefs(name string, computor scm.Scmer,
 		// AfterDropTable: when source table is dropped, drop the target table too
 		// Only for internal temp tables (dot-prefixed) — never drop user base tables
 		if strings.HasPrefix(t.Name, ".") {
-			dropTriggerName := ".cache:" + t.Name + ":" + name + "|" + srcTable.Name + "|" + AfterDropTable.String()
+			dropTriggerName := dependencyTriggerName(".cache:", t, name, -1, srcTable, AfterDropTable)
 			dropExists := false
 			for _, tr := range srcTable.Triggers {
 				if tr.Name == dropTriggerName {
@@ -2277,22 +2692,12 @@ func (t *table) registerComputeTriggersWithRefs(name string, computor scm.Scmer,
 			}
 		}
 		if !exists {
-			calls := []scm.Scmer{scm.NewSymbol("begin")}
-			for _, rn := range registeredNames {
-				calls = append(calls, scm.NewSlice([]scm.Scmer{
-					scm.NewSymbol("droptrigger"),
-					scm.NewString(rn.schema),
-					scm.NewString(rn.name),
-					scm.NewBool(true),
-					fkTxExpr(),
-				}))
-			}
 			t.AddTrigger(TriggerDescription{
 				Name:     selfCleanupName,
 				Timing:   AfterDropTable,
 				IsSystem: true,
 				Priority: 50,
-				Func:     buildFKProc(scm.NewSlice(calls)),
+				Func:     t.dependencyCleanupProgram(name, refs, false),
 			})
 		}
 	}
@@ -2313,7 +2718,7 @@ func (t *table) registerORCDependencyTriggers(name string, col *column, refs []s
 		if srcDB == nil {
 			continue
 		}
-		srcTable := srcDB.GetTable(ref.table)
+		srcTable := ref.sourceRef().resolve(nil)
 		if srcTable == nil {
 			continue
 		}
@@ -2331,31 +2736,38 @@ func (t *table) registerORCDependencyTriggers(name string, col *column, refs []s
 		selective := validInputCols && validSourceCols && len(ref.srcCols) > 0 && len(ref.srcCols) == len(ref.inputCols)
 		relevantCols := scanRelevantSourceCols(ref, srcTable)
 		for _, timing := range []TriggerTiming{AfterInsert, AfterUpdate, AfterDelete} {
-			triggerName := ".orcdep:" + t.Name + ":" + name + "|scan" + strconv.Itoa(refIdx) + "|" + srcTable.Name + "|" + timing.String()
+			triggerName := dependencyTriggerName(".orcdep:", t, name, refIdx, srcTable, timing)
 			if srcTable.reuseComputeDependencyTrigger(triggerName, t, acquireTarget, releaseTarget) {
 				continue
 			}
-			tblExpr := scm.NewSlice([]scm.Scmer{scm.NewSymbol("table"), scm.NewString(targetSchema), scm.NewBool(false), scm.NewString(t.Name), scm.NewBool(false)})
-			body := scm.NewSlice([]scm.Scmer{
-				scm.NewSymbol("invalidatecolumn"),
-				tblExpr,
-				scm.NewString(name),
-			})
-			if selective {
-				body = buildSelectiveORCInvalidationBody(targetSchema, t.Name, name, col.OrcSortCols, ref.srcCols, ref.inputCols, timing)
+			buildBody := func(target scm.Scmer) scm.Scmer {
+				tblExpr := target
+				body := scm.NewSlice([]scm.Scmer{
+					scm.NewSymbol("invalidatecolumn"),
+					tblExpr,
+					scm.NewString(name),
+					scm.NewSymbol("tx"),
+				})
+				if selective {
+					body = buildSelectiveORCInvalidationBody(target, t.Name, name, col.OrcSortCols, ref.srcCols, ref.inputCols, timing)
+				}
+				if timing == AfterUpdate {
+					body = wrapUpdateBodyWithRelevantChangeGuard(body, relevantCols)
+				}
+				return body
 			}
-			if timing == AfterUpdate {
-				body = wrapUpdateBodyWithRelevantChangeGuard(body, relevantCols)
-			}
+			recipe := nativeGeneratedCacheRecipe(srcTable, t, triggerName, timing, name, buildBody)
+			body := buildBody(scm.NewSlice([]scm.Scmer{scm.NewSymbol("table"), scm.NewString(targetSchema), scm.NewBool(false), t.nativeAddressExpression(), scm.NewBool(false), scm.NewSymbol("tx")}))
 			srcTable.installComputeDependencyTrigger(TriggerDescription{
-				Name:        triggerName,
-				Timing:      timing,
-				IsSystem:    true,
-				Priority:    100,
-				Func:        buildFKProc(body),
-				cacheTarget: t,
-				Acquire:     acquireTarget,
-				Release:     releaseTarget,
+				Name:         triggerName,
+				Timing:       timing,
+				IsSystem:     true,
+				Priority:     100,
+				Func:         buildFKProc(body),
+				nativeRecipe: recipe,
+				cacheTarget:  t,
+				Acquire:      acquireTarget,
+				Release:      releaseTarget,
 			})
 			if srcTable != t {
 				registeredNames = append(registeredNames, triggerRef{ref.schema, triggerName})
@@ -2382,22 +2794,12 @@ func (t *table) registerORCDependencyTriggers(name string, col *column, refs []s
 	if exists {
 		return
 	}
-	calls := []scm.Scmer{scm.NewSymbol("begin")}
-	for _, rn := range registeredNames {
-		calls = append(calls, scm.NewSlice([]scm.Scmer{
-			scm.NewSymbol("droptrigger"),
-			scm.NewString(rn.schema),
-			scm.NewString(rn.name),
-			scm.NewBool(true),
-			fkTxExpr(),
-		}))
-	}
 	t.AddTrigger(TriggerDescription{
 		Name:     selfCleanupName,
 		Timing:   AfterDropTable,
 		IsSystem: true,
 		Priority: 50,
-		Func:     buildFKProc(scm.NewSlice(calls)),
+		Func:     t.dependencyCleanupProgram(name, refs, true),
 	})
 }
 
@@ -2407,7 +2809,7 @@ func (t *table) removeORCDependencyTriggers(name string) {
 		changed := false
 		newTriggers := make([]TriggerDescription, 0, len(srcTable.Triggers))
 		for _, tr := range srcTable.Triggers {
-			if strings.HasPrefix(tr.Name, prefix) {
+			if tr.IsSystem && strings.HasPrefix(tr.Name, prefix) {
 				changed = true
 				continue
 			}
@@ -2415,13 +2817,14 @@ func (t *table) removeORCDependencyTriggers(name string) {
 		}
 		if changed {
 			srcTable.Triggers = newTriggers
+			srcTable.refreshTriggerMemoryLocked()
 		}
 	}
 	cleanupName := ".orcdep_cleanup:" + t.Name + ":" + name
 	changed := false
 	newTriggers := make([]TriggerDescription, 0, len(t.Triggers))
 	for _, tr := range t.Triggers {
-		if tr.Name == cleanupName {
+		if tr.IsSystem && tr.Name == cleanupName {
 			changed = true
 			continue
 		}
@@ -2429,6 +2832,7 @@ func (t *table) removeORCDependencyTriggers(name string) {
 	}
 	if changed {
 		t.Triggers = newTriggers
+		t.refreshTriggerMemoryLocked()
 	}
 }
 
@@ -2440,7 +2844,7 @@ func (t *table) removeComputeTriggers(name string) {
 		changed := false
 		newTriggers := make([]TriggerDescription, 0, len(srcTable.Triggers))
 		for _, tr := range srcTable.Triggers {
-			if strings.HasPrefix(tr.Name, prefix) {
+			if tr.IsSystem && strings.HasPrefix(tr.Name, prefix) {
 				changed = true
 				continue
 			}
@@ -2449,6 +2853,7 @@ func (t *table) removeComputeTriggers(name string) {
 		if changed {
 			srcTable.mu.Lock()
 			srcTable.Triggers = newTriggers
+			srcTable.refreshTriggerMemoryLocked()
 			srcTable.mu.Unlock()
 		}
 	}

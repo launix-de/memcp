@@ -1,0 +1,286 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: postgresql
+  isolated: true
+  description: PostgreSQL CREATE preserves qualified targets and execution-owned anonymous UNIQUE names
+setup:
+- sql: DROP DATABASE IF EXISTS pg_create_owner_left
+- sql: DROP DATABASE IF EXISTS pg_create_owner_right
+- sql: CREATE DATABASE pg_create_owner_left
+- sql: CREATE DATABASE pg_create_owner_right
+- sql: DROP TABLE IF EXISTS pg_owner_shadow
+- sql: DROP TABLE IF EXISTS pg_owner_rows
+- sql: CREATE TABLE pg_owner_shadow(id INT PRIMARY KEY,payload TEXT)
+- sql: INSERT INTO pg_owner_shadow VALUES(90,'default')
+cleanup:
+- sql: DROP DATABASE IF EXISTS pg_create_owner_left
+- sql: DROP DATABASE IF EXISTS pg_create_owner_right
+- sql: DROP TABLE IF EXISTS pg_owner_shadow
+- sql: DROP TABLE IF EXISTS pg_owner_rows
+test_cases:
+- name: Qualified PSQL CREATE retains its database and anonymous composite key
+  sql: CREATE TABLE pg_create_owner_left.pg_owner_rows(id INT PRIMARY KEY,a INT,b INT,UNIQUE NULLS NOT DISTINCT(a,b))
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - command_tag: CREATE TABLE
+- name: Native declarations belong only to the requested qualified database
+  scm: "(list\n  (map (show (table \"pg_create_owner_left\" false \"pg_owner_rows\" false nil) \"columns\" nil)\
+    \ (lambda (column) (column \"Field\")))\n  (map ((show (table \"pg_create_owner_left\" false \"pg_owner_rows\"\
+    \ false nil) \"constraints\" nil) \"Unique\")\n    (lambda (key) (list (key \"Id\") (key \"Cols\") (key \"nulls_not_distinct\"\
+    ))))\n  (nil? (table \"memcp-tests\" false \"pg_owner_rows\" false nil))\n  (nil? (table \"pg_create_owner_right\"\
+    \ false \"pg_owner_rows\" false nil)))"
+  max_time: 5
+  expect:
+    result:
+    - - id
+      - a
+      - b
+    - - - PRIMARY
+        - - id
+        - false
+      - - pg_owner_rows_a_b
+        - - a
+          - b
+        - true
+    - true
+    - true
+- name: Implicit insert consumes qualified PSQL column declarations
+  sql: INSERT INTO pg_create_owner_left.pg_owner_rows VALUES(1,1,NULL),(2,2,3)
+  max_time: 5
+- name: Generated composite key rejects a repeated NULL tuple
+  sql: INSERT INTO pg_create_owner_left.pg_owner_rows VALUES(3,1,NULL)
+  max_time: 5
+  expect: &id001
+    error: true
+    contains: Duplicate entry
+- name: Qualified data retains all values after rejected duplicate
+  sql: SELECT id,a,b FROM pg_create_owner_left.pg_owner_rows ORDER BY id
+  max_time: 5
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      a: 1
+      b: null
+    - id: 2
+      a: 2
+      b: 3
+- name: Sibling database creates the same leaf with a distinct NULL policy
+  sql: CREATE TABLE pg_create_owner_right.pg_owner_rows(id INT PRIMARY KEY,a INT,b INT,UNIQUE NULLS DISTINCT(a,b))
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - command_tag: CREATE TABLE
+- name: Distinct NULL policy accepts repeated tuples in the sibling
+  sql: INSERT INTO pg_create_owner_right.pg_owner_rows VALUES(10,1,NULL),(11,1,NULL)
+  max_time: 5
+- name: Sibling values remain independent of the first database
+  sql: SELECT id,a,b FROM pg_create_owner_right.pg_owner_rows ORDER BY id
+  max_time: 5
+  expect:
+    rows: 2
+    data:
+    - id: 10
+      a: 1
+      b: null
+    - id: 11
+      a: 1
+      b: null
+- name: Conditional CREATE preserves existing qualified columns and constraints
+  sql: CREATE TABLE IF NOT EXISTS pg_create_owner_left.pg_owner_rows(other TEXT,UNIQUE(other))
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - command_tag: CREATE TABLE
+- name: Conditional CREATE still accepts the original implicit columns
+  sql: INSERT INTO pg_create_owner_left.pg_owner_rows VALUES(4,4,5)
+  max_time: 5
+- name: All original qualified rows remain after conditional creation
+  sql: SELECT id,a,b FROM pg_create_owner_left.pg_owner_rows ORDER BY id
+  max_time: 5
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      a: 1
+      b: null
+    - id: 2
+      a: 2
+      b: 3
+    - id: 4
+      a: 4
+      b: 5
+- name: Qualified shadow does not replace the default database table
+  sql: CREATE TABLE pg_create_owner_left.pg_owner_shadow(id INT PRIMARY KEY,payload TEXT)
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - command_tag: CREATE TABLE
+- name: Qualified shadow stores its own complete row
+  sql: INSERT INTO pg_create_owner_left.pg_owner_shadow VALUES(7,'qualified')
+  max_time: 5
+- name: Default table keeps its independent row
+  sql: SELECT id,payload FROM pg_owner_shadow ORDER BY id
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - id: 90
+      payload: default
+- name: Quoted qualified target retains relation and composite column spelling
+  sql: CREATE TABLE pg_create_owner_left."PG_Owner_Quoted"("Left" INT,"Right" INT,UNIQUE NULLS NOT DISTINCT("Right","Left"))
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - command_tag: CREATE TABLE
+- name: Generated name uses the actual quoted target and declared column order
+  scm: "(map ((show (table \"pg_create_owner_left\" false \"PG_Owner_Quoted\" false nil) \"constraints\" nil) \"\
+    Unique\")\n (lambda (key) (list (key \"Id\") (key \"Cols\") (key \"nulls_not_distinct\"))))"
+  max_time: 5
+  expect:
+    result:
+    - - PG_Owner_Quoted_Right_Left
+      - - Right
+        - Left
+      - true
+- name: Explicit string nil remains an ordinary exact key name
+  sql: CREATE TABLE pg_create_owner_left.pg_owner_named(a INT,b INT,CONSTRAINT "nil" UNIQUE(a,b))
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - command_tag: CREATE TABLE
+- name: Explicit string nil is not replaced by an anonymous name
+  scm: "(map ((show (table \"pg_create_owner_left\" false \"pg_owner_named\" false nil) \"constraints\" nil) \"\
+    Unique\")\n (lambda (key) (list (key \"Id\") (key \"Cols\") (key \"nulls_not_distinct\"))))"
+  max_time: 5
+  expect:
+    result:
+    - - nil
+      - - a
+        - b
+      - false
+- name: Explicit named key preserves NULL distinct rows
+  sql: INSERT INTO pg_create_owner_left.pg_owner_named VALUES(2,NULL),(2,NULL)
+  max_time: 5
+- name: Both named-key NULL rows remain visible
+  sql: SELECT a,b FROM pg_create_owner_left.pg_owner_named ORDER BY a,b
+  max_time: 5
+  expect:
+    rows: 2
+    data:
+    - a: 2
+      b: null
+    - a: 2
+      b: null
+- name: Create same-database referenced relation
+  sql: CREATE TABLE pg_create_owner_left.pg_owner_parent(id INT PRIMARY KEY)
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - command_tag: CREATE TABLE
+- name: Seed referenced relation
+  sql: INSERT INTO pg_create_owner_left.pg_owner_parent VALUES(1)
+  max_time: 5
+- name: Generated UNIQUE names reserve the foreign-key namespace first
+  sql: CREATE TABLE pg_create_owner_left.pg_owner_label(id INT PRIMARY KEY,parent_id INT,parent_id_fkey INT,UNIQUE(parent_id_fkey),FOREIGN
+    KEY(parent_id) REFERENCES pg_owner_parent(id))
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - command_tag: CREATE TABLE
+- name: Actual UNIQUE and FK names remain distinct at native publication
+  scm: "(begin\n (define declarations (show (table \"pg_create_owner_left\" false \"pg_owner_label\" false nil)\
+    \ \"constraints\" nil))\n (list (map (declarations \"Unique\") (lambda (key) (key \"Id\")))\n       (map (declarations\
+    \ \"ForeignKeys\") (lambda (key) (list (key \"Id\") (key \"Role\"))))))"
+  max_time: 5
+  expect:
+    result:
+    - - PRIMARY
+      - pg_owner_label_parent_id_fkey
+    - - - pg_owner_label_parent_id_fkey1
+        - referencing
+- name: Generated foreign declaration enforces its original column
+  sql: INSERT INTO pg_create_owner_left.pg_owner_label VALUES(1,9,10)
+  max_time: 5
+  expect:
+    error: true
+    contains: foreign key constraint
+- name: Valid foreign row remains accepted
+  sql: INSERT INTO pg_create_owner_left.pg_owner_label VALUES(1,1,10)
+  max_time: 5
+- name: Existing explicit foreign declaration name still fails atomically
+  sql: CREATE TABLE pg_create_owner_left.pg_owner_conflict(id INT PRIMARY KEY,parent_id INT,CONSTRAINT pg_owner_label_parent_id_fkey1
+    FOREIGN KEY(parent_id) REFERENCES pg_owner_parent(id))
+  max_time: 5
+  expect:
+    error: true
+    contains: declaration name already exists
+- name: Rejected declaration name publishes no relation
+  scm: (nil? (table "pg_create_owner_left" false "pg_owner_conflict" false nil))
+  max_time: 5
+  expect:
+    result: true
+- name: Qualified PSQL CREATE retains original transaction savepoint and rollback ownership
+  scm: "(begin\n (define owner (newsession)) (owner \"username\" \"root\") (tx_begin_acid owner)\n (define tx (owner\
+    \ \"__memcp_tx\"))\n (define execute (lambda (text) (sql_execute_formula owner tx\n   (sql_queryplan_compile_formula\
+    \ tx (parse_psql \"memcp-tests\" text nil owner tx))\n   (lambda (row) true) (lambda fields true))))\n (try\
+    \ (lambda () (begin\n   (execute \"CREATE TABLE pg_create_owner_left.pg_owner_pending(a INT,b INT,UNIQUE NULLS\
+    \ NOT DISTINCT(a,b))\")\n   (define savepoint (tx_savepoint tx))\n   (execute \"CREATE TABLE pg_create_owner_left.pg_owner_later(id\
+    \ INT PRIMARY KEY)\")\n   (define before (list\n     (map ((show (table \"pg_create_owner_left\" false \"pg_owner_pending\"\
+    \ false tx) \"constraints\" tx) \"Unique\") (lambda (key) (key \"Id\")))\n     (not (nil? (table \"pg_create_owner_left\"\
+    \ false \"pg_owner_later\" false tx)))\n     (nil? (table \"pg_create_owner_left\" false \"pg_owner_pending\"\
+    \ false nil))))\n   (tx_rollback_to_savepoint tx savepoint)\n   (define after (list (not (nil? (table \"pg_create_owner_left\"\
+    \ false \"pg_owner_pending\" false tx)))\n     (nil? (table \"pg_create_owner_left\" false \"pg_owner_later\"\
+    \ false tx))))\n   (tx_rollback owner)\n   (list before after (nil? (table \"pg_create_owner_left\" false \"\
+    pg_owner_pending\" false nil))\n     (nil? (table \"pg_create_owner_left\" false \"pg_owner_later\" false nil)))))\n\
+    \   (lambda (failure) (begin (tx_rollback owner) (error failure)))))"
+  max_time: 5
+  expect:
+    result:
+    - - - pg_owner_pending_a_b
+      - true
+      - true
+    - - true
+      - true
+    - true
+    - true
+- name: Restart preserves qualified declarations and complete rows
+  action: restart
+- name: Recovered qualified table retains exact original values
+  sql: SELECT id,a,b FROM pg_create_owner_left.pg_owner_rows ORDER BY id
+  max_time: 5
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      a: 1
+      b: null
+    - id: 2
+      a: 2
+      b: 3
+    - id: 4
+      a: 4
+      b: 5
+- name: Recovered generated composite key still rejects duplicate NULL
+  sql: INSERT INTO pg_create_owner_left.pg_owner_rows VALUES(5,1,NULL)
+  max_time: 5
+  expect: *id001
+- name: Recovered foreign relation retains its complete row
+  sql: SELECT id,parent_id,parent_id_fkey FROM pg_create_owner_left.pg_owner_label ORDER BY id
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - id: 1
+      parent_id: 1
+      parent_id_fkey: 10

@@ -1,0 +1,144 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  isolated: true
+  description: Session read dependencies preserve operator identity and exact key data
+setup:
+- sql: DROP TABLE IF EXISTS session_identity_rows
+- sql: CREATE TABLE session_identity_rows(id INT PRIMARY KEY,value INT)
+- sql: INSERT INTO session_identity_rows VALUES(1,7),(2,11)
+test_cases:
+- name: Session dependency operators use exact syntax or actual callable identity
+  scm: |
+    (begin
+      (define unrelated (lambda (key) key))
+      (map (list
+        (list true "visible") (list false "visible") (list "session" "visible")
+        (list unrelated "visible") (list equal? "visible") (list 1 "visible")
+        (list 'session "visible") (list 'session true) (list 'session "__memcp_tx")
+        (list 'session_globalvar "visible") (list session_globalvar true)
+        (list session_globalvar "__memcp_tx")
+        (list relational_iteration_parameter true)
+        (list relational_iteration_parameter "__memcp_tx")
+        (list 'session) (list 'session "visible" "extra")
+        (list 'quote (list 'session "quoted")))
+        (lambda (expr) (begin
+          (define read (query_session_read_expr expr))
+          (if (nil? read) nil
+            (list (if (identical? (car read) relational_iteration_parameter)
+              "iteration" (string (car read))) (cadr read)))))))
+  expect:
+    result:
+    - null
+    - null
+    - null
+    - null
+    - null
+    - null
+    - - session
+      - visible
+    - - session
+      - true
+    - null
+    - - session_globalvar
+      - visible
+    - - session_globalvar
+      - true
+    - - session_globalvar
+      - __memcp_tx
+    - - iteration
+      - true
+    - - iteration
+      - __memcp_tx
+    - null
+    - null
+    - null
+- name: Session keys preserve FALSE NULL numbers and expression data without truth coercion
+  scm: |
+    (map (list false nil 0 1 (list "coordinate" "caller" false "key" false))
+      (lambda (key) (begin
+        (define local (query_session_read_expr (list 'session key)))
+        (define global (query_session_read_expr (list session_globalvar key)))
+        (list (string (car local)) (cadr local) (string (car global)) (cadr global)))))
+  expect:
+    result:
+    - - session
+      - false
+      - session_globalvar
+      - false
+    - - session
+      - null
+      - session_globalvar
+      - null
+    - - session
+      - 0
+      - session_globalvar
+      - 0
+    - - session
+      - 1
+      - session_globalvar
+      - 1
+    - - session
+      - - coordinate
+        - caller
+        - false
+        - key
+        - false
+      - session_globalvar
+      - - coordinate
+        - caller
+        - false
+        - key
+        - false
+- name: Quoted session-shaped data does not become an execution dependency
+  scm: |
+    (map (query_expr_session_reads
+      (list (list 'quote (list 'session "quoted"))
+        (list 'list (list true "truthy") (list 'session "visible")
+          (list session_globalvar true) (list 'session "__memcp_tx"))))
+      (lambda (read) (list (string (car read)) (cadr read))))
+  expect:
+    result:
+    - - session
+      - visible
+    - - session_globalvar
+      - true
+- name: Cached SQL consumes current boolean NULL and numeric session coordinates
+  scm: |
+    (begin
+      (define input (newsession)) (input "username" "root") (input "schema" "memcp-tests")
+      (define cache (newcachemap))
+      (define query "SELECT id,value FROM session_identity_rows WHERE (@pick AND id=1) OR (NOT @pick AND id=2) ORDER BY id")
+      (map (list true false nil 1 0 true) (lambda (pick) (begin
+        (input "pick" pick)
+        (define answer (newsession)) (answer "rows" '())
+        (sql_execute_formula input nil
+          (cached_parse cache "session-read-identity" (list parse_sql) "memcp-tests" query nil "root" input false nil)
+          (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true))
+        (answer "rows")))))
+  expect:
+    result:
+    - - - id
+        - 1
+        - value
+        - 7
+    - - - id
+        - 2
+        - value
+        - 11
+    - []
+    - - - id
+        - 1
+        - value
+        - 7
+    - - - id
+        - 2
+        - value
+        - 11
+    - - - id
+        - 1
+        - value
+        - 7
+cleanup:
+- sql: DROP TABLE IF EXISTS session_identity_rows

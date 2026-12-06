@@ -1,0 +1,158 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Native ADD COLUMN validates initialized equal-NULL UNIQUE rows before publishing a declaration
+setup:
+- sql: DROP TABLE IF EXISTS nnd_add_empty
+- sql: DROP TABLE IF EXISTS nnd_add_one
+- sql: DROP TABLE IF EXISTS nnd_add_many
+- sql: DROP TABLE IF EXISTS nnd_add_distinct
+- sql: CREATE TABLE nnd_add_empty(id INT PRIMARY KEY,payload TEXT)
+- sql: CREATE TABLE nnd_add_one(id INT PRIMARY KEY,payload TEXT)
+- sql: CREATE TABLE nnd_add_many(id INT PRIMARY KEY,payload TEXT)
+- sql: CREATE TABLE nnd_add_distinct(id INT PRIMARY KEY,payload TEXT)
+- sql: INSERT INTO nnd_add_one VALUES(1,'one')
+- sql: INSERT INTO nnd_add_many VALUES(1,'first'),(2,'second')
+- sql: INSERT INTO nnd_add_distinct VALUES(1,'first'),(2,'second')
+cleanup:
+- sql: DROP TABLE IF EXISTS nnd_add_empty
+- sql: DROP TABLE IF EXISTS nnd_add_one
+- sql: DROP TABLE IF EXISTS nnd_add_many
+- sql: DROP TABLE IF EXISTS nnd_add_distinct
+test_cases:
+- name: Native equal NULL unique ADD accepts an actually empty relation
+  scm: (createcolumn (table "memcp-tests" false "nnd_add_empty" false nil) "extra" "INT" (list) (list "unique" true
+    "nulls_not_distinct" true) nil nil nil)
+  max_time: 5
+  expect:
+    result: true
+- name: Native equal NULL unique ADD accepts exactly one existing NULL
+  scm: (createcolumn (table "memcp-tests" false "nnd_add_one" false nil) "extra" "INT" (list) (list "unique" true
+    "nulls_not_distinct" true) nil nil nil)
+  max_time: 5
+  expect:
+    result: true
+- name: The sole initialized row retains payload and actual NULL
+  sql: SELECT id,payload,extra FROM nnd_add_one ORDER BY id
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - id: 1
+      payload: one
+      extra: null
+- name: Native equal NULL unique ADD rejects two initialized NULLs before publication
+  scm: (createcolumn (table "memcp-tests" false "nnd_add_many" false nil) "extra" "INT" (list) (list "unique" true
+    "nulls_not_distinct" true) nil nil nil)
+  max_time: 5
+  expect:
+    error: true
+    contains: new unique column has duplicate values in existing rows
+- name: Rejected native ADD preserves the complete original column directory
+  scm: (map (show (table "memcp-tests" false "nnd_add_many" false nil) "columns" nil) (lambda (column) (column "Field")))
+  max_time: 5
+  expect:
+    result:
+    - id
+    - payload
+- name: Rejected ADD preserves every original row
+  sql: SELECT id,payload FROM nnd_add_many ORDER BY id
+  max_time: 5
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      payload: first
+    - id: 2
+      payload: second
+- name: Ordinary distinct NULL unique ADD retains its valid multirow fastpath
+  scm: (createcolumn (table "memcp-tests" false "nnd_add_distinct" false nil) "extra" "INT" (list) (list "unique"
+    true "nulls_not_distinct" false) nil nil nil)
+  max_time: 5
+  expect:
+    result: true
+- name: Both distinct NULL rows retain their payloads
+  sql: SELECT id,payload,extra FROM nnd_add_distinct ORDER BY id
+  max_time: 5
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      payload: first
+      extra: null
+    - id: 2
+      payload: second
+      extra: null
+- name: NULL equality option without a UNIQUE key does not invent an enforcement program
+  scm: (createcolumn (table "memcp-tests" false "nnd_add_many" false nil) "ordinary" "INT" (list) (list "nulls_not_distinct"
+    true) nil nil nil)
+  max_time: 5
+  expect:
+    result: true
+- name: The nonunique added NULL column retains all original values
+  sql: SELECT id,payload,ordinary FROM nnd_add_many ORDER BY id
+  max_time: 5
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      payload: first
+      ordinary: null
+    - id: 2
+      payload: second
+      ordinary: null
+- name: First NULL can enter the initially empty equal NULL key
+  sql: INSERT INTO nnd_add_empty VALUES(1,'first',NULL)
+  max_time: 5
+  expect:
+    affected_rows: 1
+- name: Second equal NULL is rejected after native ADD
+  sql: INSERT INTO nnd_add_empty VALUES(2,'second',NULL)
+  max_time: 5
+  expect:
+    error: true
+    contains: Duplicate entry
+- name: One initialized NULL also rejects a later duplicate
+  sql: INSERT INTO nnd_add_one VALUES(2,'second',NULL)
+  max_time: 5
+  expect:
+    error: true
+    contains: Duplicate entry
+- name: A later nonnull value remains distinct from the initialized NULL
+  sql: INSERT INTO nnd_add_one VALUES(3,'nonnull',9)
+  max_time: 5
+  expect:
+    affected_rows: 1
+- name: Restart actual native ADD declarations and initialized NULL values
+  action: restart
+- name: Recovered native ADD retains initialized NULL and later nonnull value
+  sql: SELECT id,payload,extra FROM nnd_add_one ORDER BY id
+  max_time: 5
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      payload: one
+      extra: null
+    - id: 3
+      payload: nonnull
+      extra: 9
+- name: Recovered equal NULL declaration still rejects duplicates
+  sql: INSERT INTO nnd_add_one VALUES(4,'later',NULL)
+  max_time: 5
+  expect:
+    error: true
+    contains: Duplicate entry
+- name: Recovered distinct NULL key retains both allowed tuples
+  sql: SELECT id,payload,extra FROM nnd_add_distinct ORDER BY id
+  max_time: 5
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      payload: first
+      extra: null
+    - id: 2
+      payload: second
+      extra: null

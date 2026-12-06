@@ -1,0 +1,95 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  description: UNION branch aggregates and HAVING complete before an enclosing projection
+    or filter
+setup:
+- sql: DROP TABLE IF EXISTS union_aggregate_sink
+- sql: DROP TABLE IF EXISTS union_aggregate_boundary
+- sql: CREATE TABLE union_aggregate_boundary(id INT PRIMARY KEY,grp INT,v INT)
+- sql: CREATE TABLE union_aggregate_sink(n INT,total INT)
+- sql: INSERT INTO union_aggregate_boundary VALUES(1,1,10),(2,1,20),(3,2,NULL)
+test_cases:
+- name: A selected scalar aggregate branch retains exactly its one neutral row
+  sql: SELECT n,total FROM (SELECT COUNT(*) AS n,SUM(v) AS total,N'D' AS kind FROM
+    union_aggregate_boundary WHERE 1=0 UNION ALL SELECT COUNT(*) AS n,SUM(v) AS total,N'L'
+    AS kind FROM union_aggregate_boundary) d WHERE kind=N'D'
+  expect:
+    rows: 1
+    data:
+    - n: 0
+      total: null
+- name: Filtering out a neutral branch keeps only the live scalar aggregate
+  sql: SELECT n,total FROM (SELECT COUNT(*) AS n,SUM(v) AS total,N'D' AS kind FROM
+    union_aggregate_boundary WHERE 1=0 UNION ALL SELECT COUNT(*) AS n,SUM(v) AS total,N'L'
+    AS kind FROM union_aggregate_boundary) d WHERE kind=N'L'
+  expect:
+    rows: 1
+    data:
+    - n: 3
+      total: 30
+- name: An enclosing aggregate-value predicate runs after both branch aggregates
+  sql: SELECT n,total FROM (SELECT COUNT(*) AS n,SUM(v) AS total,N'D' AS kind FROM
+    union_aggregate_boundary WHERE 1=0 UNION ALL SELECT COUNT(*) AS n,SUM(v) AS total,N'L'
+    AS kind FROM union_aggregate_boundary) d WHERE n>0
+  expect:
+    rows: 1
+    data:
+    - n: 3
+      total: 30
+- name: Explicit grouping retains its own counts before the wrapper predicate
+  sql: SELECT grp,n,total FROM (SELECT grp,COUNT(*) AS n,SUM(v) AS total,N'D' AS kind
+    FROM union_aggregate_boundary GROUP BY grp UNION ALL SELECT grp,COUNT(*) AS n,SUM(v)
+    AS total,N'L' AS kind FROM union_aggregate_boundary GROUP BY grp) d WHERE kind=N'D'
+    AND n=2 ORDER BY grp
+  expect:
+    rows: 1
+    data:
+    - grp: 1
+      n: 2
+      total: 30
+- name: Branch HAVING retains neutral-row admission before the outer family filter
+  sql: SELECT n FROM (SELECT COUNT(*) AS n,N'D' AS kind FROM union_aggregate_boundary
+    WHERE 1=0 HAVING COUNT(*)=0 UNION ALL SELECT COUNT(*) AS n,N'L' AS kind FROM union_aggregate_boundary
+    HAVING COUNT(*)>2) d WHERE kind=N'D'
+  expect:
+    rows: 1
+    data:
+    - n: 0
+- name: Two selected neutral branches remain two real duplicate rows
+  sql: SELECT n FROM (SELECT COUNT(*) AS n,N'D' AS kind FROM union_aggregate_boundary
+    WHERE 1=0 UNION ALL SELECT COUNT(*) AS n,N'D' AS kind FROM union_aggregate_boundary
+    WHERE 1=0) d WHERE kind=N'D' ORDER BY n
+  expect:
+    rows: 2
+    data:
+    - n: 0
+    - n: 0
+- name: UNKNOWN HAVING removes the aggregate row before outer projection
+  sql: SELECT n FROM (SELECT COUNT(*) AS n,N'D' AS kind FROM union_aggregate_boundary
+    WHERE 1=0 HAVING NULL UNION ALL SELECT COUNT(*) AS n,N'L' AS kind FROM union_aggregate_boundary)
+    d WHERE kind=N'D'
+  expect:
+    rows: 0
+    data: []
+- name: An unreachable aggregate branch still validates its original column
+  sql: SELECT n FROM (SELECT COUNT(no_such_column) AS n,N'D' AS kind FROM union_aggregate_boundary
+    WHERE 1=0 UNION ALL SELECT COUNT(*) AS n,N'L' AS kind FROM union_aggregate_boundary)
+    d WHERE kind=N'L'
+  expect:
+    error: true
+- name: An INSERT source consumes only the admitted neutral aggregate row
+  sql: INSERT INTO union_aggregate_sink(n,total) SELECT n,total FROM (SELECT COUNT(*)
+    AS n,SUM(v) AS total,N'D' AS kind FROM union_aggregate_boundary WHERE 1=0 UNION
+    ALL SELECT COUNT(*) AS n,SUM(v) AS total,N'L' AS kind FROM union_aggregate_boundary)
+    d WHERE kind=N'D'; SELECT n,total FROM union_aggregate_sink ORDER BY n
+  expect:
+    rows: 1
+    data:
+    - n: 0
+      total: null
+cleanup:
+- sql: DROP TABLE IF EXISTS union_aggregate_sink
+- sql: DROP TABLE IF EXISTS union_aggregate_boundary

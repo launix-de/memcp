@@ -1,0 +1,226 @@
+# Copyright (C) 2026 MemCP Contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: sql
+  isolated: true
+  requires_tds: true
+  requires_mysql: true
+  description: Warm scalar projections never replace original private aggregate input
+setup:
+- sql: DROP TABLE IF EXISTS spv_item
+- sql: DROP TABLE IF EXISTS spv_offer
+- sql: CREATE TABLE spv_offer(id INT PRIMARY KEY,created INT)
+- sql: CREATE TABLE spv_item(offer_id INT,quantity INT,price INT)
+- sql: INSERT INTO spv_offer VALUES(1,2),(2,3),(3,12),(4,13)
+- sql: INSERT INTO spv_item VALUES(1,2,10),(1,1,5),(2,3,10),(3,1,7),(4,NULL,7)
+- scm: (insert (table "memcp-tests" false "spv_offer" false nil) '("id" "created")
+    (map (produceN 2000) (lambda (i) (list (+ i 100) 1000))))
+- scm: "(begin\n (define planning (newsession)) (define sink (newsession))\n (planning\
+    \ \"__memcp_explain_physical\" sink)\n (parse_sql \"memcp-tests\" \"SELECT history.period,\\\
+    n (SELECT COUNT(*) FROM spv_offer o WHERE o.created BETWEEN history.lo AND history.hi)\
+    \ AS offers,\\n COALESCE((SELECT SUM((SELECT SUM(i.quantity*i.price) FROM spv_item\
+    \ i WHERE i.offer_id=o.id)) FROM spv_offer o WHERE o.created BETWEEN history.lo\
+    \ AND history.hi),0) AS total,\\n COALESCE((SELECT AVG((SELECT SUM(i.quantity*i.price)\
+    \ FROM spv_item i WHERE i.offer_id=o.id)) FROM spv_offer o WHERE o.created BETWEEN\
+    \ history.lo AND history.hi),0) AS average\\nFROM (SELECT 0 AS period,0 AS lo,9\
+    \ AS hi UNION SELECT 1,10,19 UNION SELECT 2,20,29) history\\nORDER BY history.period\"\
+    \ nil planning nil)\n (define choices (filter (planner_physical_explain_decisions\
+    \ sink)\n  (lambda (d) (equal? (qassoc_get d \"decision\" nil) \"scalar_group_projection\"\
+    ))))\n (if (empty_list? choices) (error \"scalar projection value consumer omitted\
+    \ its real cost choice\") true)\n (map choices (lambda (d) (begin\n  (if (> (qassoc_get\
+    \ (qassoc_get d \"inputs\" '()) \"build_ns\" 0) 0) true (error \"scalar projection\
+    \ omitted full build charge\"))\n  (group_cache_candidate_accumulate (qassoc_get\
+    \ d \"decision_id\" nil) 1000000000000 nil)))) true)"
+- sql: "SELECT history.period,\n (SELECT COUNT(*) FROM spv_offer o WHERE o.created\
+    \ BETWEEN history.lo AND history.hi) AS offers,\n COALESCE((SELECT SUM((SELECT\
+    \ SUM(i.quantity*i.price) FROM spv_item i WHERE i.offer_id=o.id)) FROM spv_offer\
+    \ o WHERE o.created BETWEEN history.lo AND history.hi),0) AS total,\n COALESCE((SELECT\
+    \ AVG((SELECT SUM(i.quantity*i.price) FROM spv_item i WHERE i.offer_id=o.id))\
+    \ FROM spv_offer o WHERE o.created BETWEEN history.lo AND history.hi),0) AS average\n\
+    FROM (SELECT 0 AS period,0 AS lo,9 AS hi UNION SELECT 1,10,19 UNION SELECT 2,20,29)\
+    \ history\nORDER BY history.period"
+  expect:
+    rows: 3
+    data: &id001
+    - period: 0
+      offers: 2
+      total: 55
+      average: 27.5
+    - period: 1
+      offers: 2
+      total: 7
+      average: 7
+    - period: 2
+      offers: 0
+      total: 0
+      average: 0
+cleanup:
+- sql: DROP TABLE IF EXISTS spv_text_child
+- sql: DROP TABLE IF EXISTS spv_text_driver
+- sql: DROP TABLE IF EXISTS spv_item
+- sql: DROP TABLE IF EXISTS spv_offer
+test_cases:
+- name: Scalar projection ready-cache fallback follows actual original writes savepoint
+    and rollback while observer stays committed
+  tds:
+    statements:
+    - connection: owner
+      sql: "SELECT history.period,\n (SELECT COUNT(*) FROM spv_offer o WHERE o.created\
+        \ BETWEEN history.lo AND history.hi) AS offers,\n COALESCE((SELECT SUM(amounts.amount)\
+        \ FROM (SELECT o.created,(SELECT SUM(i.quantity*i.price) FROM spv_item i WHERE\
+        \ i.offer_id=o.id) AS amount FROM spv_offer o) AS amounts WHERE amounts.created\
+        \ BETWEEN history.lo AND history.hi),0) AS total,\n COALESCE((SELECT AVG(CAST(amounts.amount\
+        \ AS DECIMAL(19,4))) FROM (SELECT o.created,(SELECT SUM(i.quantity*i.price)\
+        \ FROM spv_item i WHERE i.offer_id=o.id) AS amount FROM spv_offer o) AS amounts\
+        \ WHERE amounts.created BETWEEN history.lo AND history.hi),0) AS average\n\
+        FROM (SELECT 0 AS period,0 AS lo,9 AS hi UNION SELECT 1,10,19 UNION SELECT\
+        \ 2,20,29) AS history\nORDER BY history.period"
+      expect: &id003
+        rows: 3
+        data: *id001
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: UPDATE spv_item SET price=20 WHERE offer_id=1
+    - connection: owner
+      sql: "SELECT history.period,\n (SELECT COUNT(*) FROM spv_offer o WHERE o.created\
+        \ BETWEEN history.lo AND history.hi) AS offers,\n COALESCE((SELECT SUM(amounts.amount)\
+        \ FROM (SELECT o.created,(SELECT SUM(i.quantity*i.price) FROM spv_item i WHERE\
+        \ i.offer_id=o.id) AS amount FROM spv_offer o) AS amounts WHERE amounts.created\
+        \ BETWEEN history.lo AND history.hi),0) AS total,\n COALESCE((SELECT AVG(CAST(amounts.amount\
+        \ AS DECIMAL(19,4))) FROM (SELECT o.created,(SELECT SUM(i.quantity*i.price)\
+        \ FROM spv_item i WHERE i.offer_id=o.id) AS amount FROM spv_offer o) AS amounts\
+        \ WHERE amounts.created BETWEEN history.lo AND history.hi),0) AS average\n\
+        FROM (SELECT 0 AS period,0 AS lo,9 AS hi UNION SELECT 1,10,19 UNION SELECT\
+        \ 2,20,29) AS history\nORDER BY history.period"
+      expect:
+        rows: 3
+        data: &id002
+        - period: 0
+          offers: 2
+          total: 90
+          average: 45
+        - period: 1
+          offers: 2
+          total: 7
+          average: 7
+        - period: 2
+          offers: 0
+          total: 0
+          average: 0
+    - connection: owner
+      sql: "SELECT history.period,\n (SELECT COUNT(*) FROM spv_offer o WHERE o.created\
+        \ BETWEEN history.lo AND history.hi) AS offers,\n COALESCE((SELECT SUM(amounts.amount)\
+        \ FROM (SELECT o.created,(SELECT SUM(i.quantity*i.price) FROM spv_item i WHERE\
+        \ i.offer_id=o.id) AS amount FROM spv_offer o) AS amounts WHERE amounts.created\
+        \ BETWEEN history.lo AND history.hi),0) AS total,\n COALESCE((SELECT AVG(CAST(amounts.amount\
+        \ AS DECIMAL(19,4))) FROM (SELECT o.created,(SELECT SUM(i.quantity*i.price)\
+        \ FROM spv_item i WHERE i.offer_id=o.id) AS amount FROM spv_offer o) AS amounts\
+        \ WHERE amounts.created BETWEEN history.lo AND history.hi),0) AS average\n\
+        FROM (SELECT 0 AS period,0 AS lo,9 AS hi UNION SELECT 1,10,19 UNION SELECT\
+        \ 2,20,29) AS history\nORDER BY history.period"
+      expect:
+        rows: 3
+        data: *id002
+    - connection: observer
+      sql: "SELECT history.period,\n (SELECT COUNT(*) FROM spv_offer o WHERE o.created\
+        \ BETWEEN history.lo AND history.hi) AS offers,\n COALESCE((SELECT SUM(amounts.amount)\
+        \ FROM (SELECT o.created,(SELECT SUM(i.quantity*i.price) FROM spv_item i WHERE\
+        \ i.offer_id=o.id) AS amount FROM spv_offer o) AS amounts WHERE amounts.created\
+        \ BETWEEN history.lo AND history.hi),0) AS total,\n COALESCE((SELECT AVG(CAST(amounts.amount\
+        \ AS DECIMAL(19,4))) FROM (SELECT o.created,(SELECT SUM(i.quantity*i.price)\
+        \ FROM spv_item i WHERE i.offer_id=o.id) AS amount FROM spv_offer o) AS amounts\
+        \ WHERE amounts.created BETWEEN history.lo AND history.hi),0) AS average\n\
+        FROM (SELECT 0 AS period,0 AS lo,9 AS hi UNION SELECT 1,10,19 UNION SELECT\
+        \ 2,20,29) AS history\nORDER BY history.period"
+      expect:
+        rows: 3
+        data: *id001
+    - connection: owner
+      sql: SAVE TRANSACTION spv_before_second
+    - connection: owner
+      sql: UPDATE spv_item SET price=30 WHERE offer_id=1
+    - connection: owner
+      sql: "SELECT history.period,\n (SELECT COUNT(*) FROM spv_offer o WHERE o.created\
+        \ BETWEEN history.lo AND history.hi) AS offers,\n COALESCE((SELECT SUM(amounts.amount)\
+        \ FROM (SELECT o.created,(SELECT SUM(i.quantity*i.price) FROM spv_item i WHERE\
+        \ i.offer_id=o.id) AS amount FROM spv_offer o) AS amounts WHERE amounts.created\
+        \ BETWEEN history.lo AND history.hi),0) AS total,\n COALESCE((SELECT AVG(CAST(amounts.amount\
+        \ AS DECIMAL(19,4))) FROM (SELECT o.created,(SELECT SUM(i.quantity*i.price)\
+        \ FROM spv_item i WHERE i.offer_id=o.id) AS amount FROM spv_offer o) AS amounts\
+        \ WHERE amounts.created BETWEEN history.lo AND history.hi),0) AS average\n\
+        FROM (SELECT 0 AS period,0 AS lo,9 AS hi UNION SELECT 1,10,19 UNION SELECT\
+        \ 2,20,29) AS history\nORDER BY history.period"
+      expect:
+        rows: 3
+        data:
+        - period: 0
+          offers: 2
+          total: 120
+          average: 60
+        - period: 1
+          offers: 2
+          total: 7
+          average: 7
+        - period: 2
+          offers: 0
+          total: 0
+          average: 0
+    - connection: owner
+      sql: ROLLBACK TRANSACTION spv_before_second
+    - connection: owner
+      sql: "SELECT history.period,\n (SELECT COUNT(*) FROM spv_offer o WHERE o.created\
+        \ BETWEEN history.lo AND history.hi) AS offers,\n COALESCE((SELECT SUM(amounts.amount)\
+        \ FROM (SELECT o.created,(SELECT SUM(i.quantity*i.price) FROM spv_item i WHERE\
+        \ i.offer_id=o.id) AS amount FROM spv_offer o) AS amounts WHERE amounts.created\
+        \ BETWEEN history.lo AND history.hi),0) AS total,\n COALESCE((SELECT AVG(CAST(amounts.amount\
+        \ AS DECIMAL(19,4))) FROM (SELECT o.created,(SELECT SUM(i.quantity*i.price)\
+        \ FROM spv_item i WHERE i.offer_id=o.id) AS amount FROM spv_offer o) AS amounts\
+        \ WHERE amounts.created BETWEEN history.lo AND history.hi),0) AS average\n\
+        FROM (SELECT 0 AS period,0 AS lo,9 AS hi UNION SELECT 1,10,19 UNION SELECT\
+        \ 2,20,29) AS history\nORDER BY history.period"
+      expect:
+        rows: 3
+        data: *id002
+    - connection: observer
+      sql: "SELECT history.period,\n (SELECT COUNT(*) FROM spv_offer o WHERE o.created\
+        \ BETWEEN history.lo AND history.hi) AS offers,\n COALESCE((SELECT SUM(amounts.amount)\
+        \ FROM (SELECT o.created,(SELECT SUM(i.quantity*i.price) FROM spv_item i WHERE\
+        \ i.offer_id=o.id) AS amount FROM spv_offer o) AS amounts WHERE amounts.created\
+        \ BETWEEN history.lo AND history.hi),0) AS total,\n COALESCE((SELECT AVG(CAST(amounts.amount\
+        \ AS DECIMAL(19,4))) FROM (SELECT o.created,(SELECT SUM(i.quantity*i.price)\
+        \ FROM spv_item i WHERE i.offer_id=o.id) AS amount FROM spv_offer o) AS amounts\
+        \ WHERE amounts.created BETWEEN history.lo AND history.hi),0) AS average\n\
+        FROM (SELECT 0 AS period,0 AS lo,9 AS hi UNION SELECT 1,10,19 UNION SELECT\
+        \ 2,20,29) AS history\nORDER BY history.period"
+      expect:
+        rows: 3
+        data: *id001
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: owner
+      sql: "SELECT history.period,\n (SELECT COUNT(*) FROM spv_offer o WHERE o.created\
+        \ BETWEEN history.lo AND history.hi) AS offers,\n COALESCE((SELECT SUM(amounts.amount)\
+        \ FROM (SELECT o.created,(SELECT SUM(i.quantity*i.price) FROM spv_item i WHERE\
+        \ i.offer_id=o.id) AS amount FROM spv_offer o) AS amounts WHERE amounts.created\
+        \ BETWEEN history.lo AND history.hi),0) AS total,\n COALESCE((SELECT AVG(CAST(amounts.amount\
+        \ AS DECIMAL(19,4))) FROM (SELECT o.created,(SELECT SUM(i.quantity*i.price)\
+        \ FROM spv_item i WHERE i.offer_id=o.id) AS amount FROM spv_offer o) AS amounts\
+        \ WHERE amounts.created BETWEEN history.lo AND history.hi),0) AS average\n\
+        FROM (SELECT 0 AS period,0 AS lo,9 AS hi UNION SELECT 1,10,19 UNION SELECT\
+        \ 2,20,29) AS history\nORDER BY history.period"
+      expect:
+        rows: 3
+        data: *id001
+    - connection: observer
+      sql: "SELECT history.period,\n (SELECT COUNT(*) FROM spv_offer o WHERE o.created\
+        \ BETWEEN history.lo AND history.hi) AS offers,\n COALESCE((SELECT SUM(amounts.amount)\
+        \ FROM (SELECT o.created,(SELECT SUM(i.quantity*i.price) FROM spv_item i WHERE\
+        \ i.offer_id=o.id) AS amount FROM spv_offer o) AS amounts WHERE amounts.created\
+        \ BETWEEN history.lo AND history.hi),0) AS total,\n COALESCE((SELECT AVG(CAST(amounts.amount\
+        \ AS DECIMAL(19,4))) FROM (SELECT o.created,(SELECT SUM(i.quantity*i.price)\
+        \ FROM spv_item i WHERE i.offer_id=o.id) AS amount FROM spv_offer o) AS amounts\
+        \ WHERE amounts.created BETWEEN history.lo AND history.hi),0) AS average\n\
+        FROM (SELECT 0 AS period,0 AS lo,9 AS hi UNION SELECT 1,10,19 UNION SELECT\
+        \ 2,20,29) AS history\nORDER BY history.period"
+      expect: *id003
