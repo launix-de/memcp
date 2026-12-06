@@ -71,8 +71,12 @@ func TestTerminalSerializableInspectionRetainsFailureAndNativeAdmission(t *testi
 		t.Fatal("inspection cleared stored-data validation failure")
 	}
 	cause = schemaSourceCaught(func() { retirementAssertRows(t, target, reader, nil) })
-	if !isSerializationFailure(cause) {
-		t.Fatalf("terminal request inspection granted a retained stored-data read: %v", cause)
+	// Native retirement has closed the original local-mode resource directory
+	// before this retained scan can reach its later SSI validator.
+	if cause != "transaction resource scope is closed" || reader.State != TxAborted ||
+		reader.transactionState != original || reader.serializable.Load() != validation || !validation.failed.Load() ||
+		!isSerializationFailure(reader.validateSerializableReads()) {
+		t.Fatalf("retained read lost its exact closed-scope refusal or changed the failed original: %v", cause)
 	}
 	if _, err := newNativeMutationBinding(reader, session); err == nil {
 		t.Fatal("terminal request inspection granted native mutation authority")
