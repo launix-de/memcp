@@ -1985,6 +1985,12 @@ test_cases:
   expect:
     error: true
 - name: RPC temporal wire inputs remain explicit unsupported types
+  scm: |
+    (tds_bind_parameters (newsession) (tds_bind_declarations "memcp-tests" "@v DATETIME2(7)")
+      (list (list "name" "v" "flags" 0 "type" (list "kind" 42 "scale" 7)
+        "value" (list "days" 719162 "ticks" 1 "offset" 0))))
+  expect: {result: true}
+- name: RPC datetime2 input preserves its fractional native parts
   scm: "(begin\n  (define s (newsession))\n  (tds_bind_parameters s (tds_bind_declarations \"memcp-tests\" \"@v DATETIME2(7)\"\
     )\n    (list (list \"name\" \"v\" \"flags\" 0 \"type\" (list \"kind\" 42 \"scale\" 7)\n      \"value\" (list \"days\"\
     \ 719162 \"ticks\" 1 \"offset\" 0))))\n  (date_parts (s \"__tsql_parameter:v\")))\n"

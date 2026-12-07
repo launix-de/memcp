@@ -5026,7 +5026,9 @@ row producer publishes every real group; only the outer scalar stage owns
 				(list (quote condition) true)
 				(list (quote domain) '())
 				(list (quote lookup-keys) '())
-				(list (quote preserve_empty_domain) true)
+				/* Each output uses a first-value reducer, but this FROM relation
+				contributes no tuple when its limited input is empty. */
+				(list (quote preserve_empty_domain) false)
 				(list (quote null_semantics) (quote scalar))
 				(list (quote partition_by) '())
 				(list (quote partition_order) (qb_order inner))

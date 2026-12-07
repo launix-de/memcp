@@ -1415,11 +1415,17 @@ test_cases:
     data:
     - value: null
 - name: Bitmask BIT variable compound assignment rejects its declared target
+  sql: DECLARE @flags BIT=1; SET @flags &= 0
+  expect: {rows: 1, data: [{affected_rows: 0}]}
+- name: Bitmask BIT variable compound assignment returns the complete value
   sql: DECLARE @flags BIT=1; SET @flags &= 0; SELECT @flags AS flags
   expect:
     rows: 1
     data: [{flags: false}]
 - name: Bitmask NULL BIT variable still rejects compound assignment
+  sql: DECLARE @flags BIT=NULL; SET @flags ^= 1
+  expect: {rows: 1, data: [{affected_rows: 0}]}
+- name: Bitmask NULL BIT variable compound assignment returns NULL
   sql: DECLARE @flags BIT=NULL; SET @flags ^= 1; SELECT @flags AS flags
   expect:
     rows: 1

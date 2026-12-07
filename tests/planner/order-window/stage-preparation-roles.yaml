@@ -10,7 +10,7 @@ setup:
 - sql: INSERT INTO window_prepare_roles VALUES (1,1,10),(2,1,20),(3,2,30),(4,2,40)
 test_cases:
 - name: SQL retains separate opposing window preparation roles
-  lang: sql
+  syntax: sql
   sql: SELECT id, ROW_NUMBER() OVER (PARTITION BY bucket ORDER BY id ASC) AS ascending_rank, ROW_NUMBER() OVER (PARTITION
     BY bucket ORDER BY id DESC) AS descending_rank, LAG(value) OVER (PARTITION BY bucket ORDER BY id ASC) AS preceding_value,
     LAG(value) OVER (PARTITION BY bucket ORDER BY id DESC) AS following_value FROM window_prepare_roles ORDER BY id
@@ -38,7 +38,7 @@ test_cases:
       preceding_value: 30
       following_value: null
 - name: PSQL retains separate opposing window preparation roles
-  lang: psql
+  syntax: psql
   sql: SELECT id, ROW_NUMBER() OVER (PARTITION BY bucket ORDER BY id ASC) AS ascending_rank, ROW_NUMBER() OVER (PARTITION
     BY bucket ORDER BY id DESC) AS descending_rank, LAG(value) OVER (PARTITION BY bucket ORDER BY id ASC) AS preceding_value,
     LAG(value) OVER (PARTITION BY bucket ORDER BY id DESC) AS following_value FROM window_prepare_roles ORDER BY id
@@ -66,7 +66,7 @@ test_cases:
       preceding_value: 30
       following_value: null
 - name: TSQL retains separate opposing window preparation roles
-  lang: tsql
+  syntax: tsql
   sql: SELECT id, ROW_NUMBER() OVER (PARTITION BY bucket ORDER BY id ASC) AS ascending_rank, ROW_NUMBER() OVER (PARTITION
     BY bucket ORDER BY id DESC) AS descending_rank, LAG(value) OVER (PARTITION BY bucket ORDER BY id ASC) AS preceding_value,
     LAG(value) OVER (PARTITION BY bucket ORDER BY id DESC) AS following_value FROM window_prepare_roles ORDER BY id
@@ -94,7 +94,7 @@ test_cases:
       preceding_value: 30
       following_value: null
 - name: SQL keeps aggregate and ordered window prepares distinct
-  lang: sql
+  syntax: sql
   sql: SELECT id, SUM(value) OVER (PARTITION BY bucket) AS partition_total, ROW_NUMBER() OVER (PARTITION BY bucket ORDER BY
     id DESC) AS descending_rank FROM window_prepare_roles ORDER BY id
   expect:
@@ -113,7 +113,7 @@ test_cases:
       partition_total: 70
       descending_rank: 1
 - name: PSQL keeps aggregate and ordered window prepares distinct
-  lang: psql
+  syntax: psql
   sql: SELECT id, SUM(value) OVER (PARTITION BY bucket) AS partition_total, ROW_NUMBER() OVER (PARTITION BY bucket ORDER BY
     id DESC) AS descending_rank FROM window_prepare_roles ORDER BY id
   expect:
@@ -132,7 +132,7 @@ test_cases:
       partition_total: 70
       descending_rank: 1
 - name: TSQL keeps aggregate and ordered window prepares distinct
-  lang: tsql
+  syntax: tsql
   sql: SELECT id, SUM(value) OVER (PARTITION BY bucket) AS partition_total, ROW_NUMBER() OVER (PARTITION BY bucket ORDER BY
     id DESC) AS descending_rank FROM window_prepare_roles ORDER BY id
   expect:

@@ -786,6 +786,15 @@ test_cases:
       (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME2(7)")
           (list (list "name" "v" "flags" 0 "type" (list "kind" 42 "size" 8 "scale" 7)
             "value" (list "days" 719162 "ticks" 1 "offset" 0))))
+      (nil? (s "__tsql_parameter:v")))
+  expect: {result: false}
+- name: Datetime2 RPC preserves its fractional native parts
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME2(7)")
+          (list (list "name" "v" "flags" 0 "type" (list "kind" 42 "size" 8 "scale" 7)
+            "value" (list "days" 719162 "ticks" 1 "offset" 0))))
       (date_parts (s "__tsql_parameter:v")))
   expect:
     result:
@@ -799,6 +808,15 @@ test_cases:
       (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME")
           (list (list "name" "v" "flags" 0 "type" (list "kind" 111 "size" 8 "scale" 0)
             "value" (list "days" 25567 "ticks" 1 "offset" 0))))
+      (nil? (s "__tsql_parameter:v")))
+  expect: {result: false}
+- name: Legacy datetime RPC preserves its fractional native parts
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME")
+          (list (list "name" "v" "flags" 0 "type" (list "kind" 111 "size" 8 "scale" 0)
+            "value" (list "days" 25567 "ticks" 1 "offset" 0))))
       (date_parts (s "__tsql_parameter:v")))
   expect:
     result:
@@ -806,6 +824,15 @@ test_cases:
     - 3333333
     - 0
 - name: Time RPC refuses subsecond truncation
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v TIME(7)")
+          (list (list "name" "v" "flags" 0 "type" (list "kind" 41 "size" 5 "scale" 7)
+            "value" (list "days" 0 "ticks" 1 "offset" 0))))
+      (nil? (s "__tsql_parameter:v")))
+  expect: {result: false}
+- name: Time RPC preserves its fractional clock and wire payload
   scm: |
     (begin
       (define s (newsession))

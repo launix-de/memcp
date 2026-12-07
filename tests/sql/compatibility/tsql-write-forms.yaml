@@ -1048,6 +1048,22 @@ test_cases:
   setup:
   - sql: DROP TABLE IF EXISTS bitmask_boolean
   - sql: CREATE TABLE bitmask_boolean(id INT PRIMARY KEY,flags BIT)
+  - sql: INSERT bitmask_boolean VALUES(1,1)
+  sql: UPDATE bitmask_boolean SET flags &= 0
+  expect: {rows: 1, data: [{affected_rows: 1}]}
+- name: Bitmask rejected BIT column compound assignment leaves its value intact
+  sql: SELECT flags AS value,flags & CAST(1 AS BIT) AS masked FROM bitmask_boolean
+  expect:
+    rows: 1
+    data:
+    - value: false
+      masked: false
+  cleanup:
+  - sql: DROP TABLE bitmask_boolean
+- name: Bitmask BIT column compound assignment returns complete Boolean and NULL rows
+  setup:
+  - sql: DROP TABLE IF EXISTS bitmask_boolean
+  - sql: CREATE TABLE bitmask_boolean(id INT PRIMARY KEY,flags BIT)
   - sql: INSERT bitmask_boolean VALUES(1,1),(2,NULL)
   sql: UPDATE bitmask_boolean SET flags &= 0; SELECT id,flags AS value,flags & CAST(1 AS BIT) AS masked FROM bitmask_boolean
     ORDER BY id
@@ -1060,7 +1076,7 @@ test_cases:
     - id: 2
       value: null
       masked: null
-- name: Bitmask rejected BIT column compound assignment leaves its value intact
+- name: Bitmask BIT column compound assignment retains both Boolean and NULL rows
   sql: SELECT id,flags AS value,flags & CAST(1 AS BIT) AS masked FROM bitmask_boolean ORDER BY id
   expect:
     rows: 2
