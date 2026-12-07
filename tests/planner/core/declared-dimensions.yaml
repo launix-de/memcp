@@ -1,0 +1,223 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  description: Declared dimensions at column resolution and existing formula contracts; wire correction separate
+  syntax: mysql
+  isolated: true
+setup:
+- sql: DROP TABLE IF EXISTS mcp_declared_dimensions
+- sql: CREATE TABLE mcp_declared_dimensions(id INT PRIMARY KEY,fixed_char CHAR(5),short_text VARCHAR(4),national_char NCHAR(6),national_text NVARCHAR(9),fixed_bytes BINARY(3),bytes_value VARBINARY(7),scaled DECIMAL(12,2),whole NUMERIC(18,0),float_value FLOAT(24),clock_value TIME(2),datetime_value DATETIME2(4),offset_value DATETIMEOFFSET(3),rank_value ENUM('z','a'),free_text TEXT,display_integer INT(11))
+- sql: DROP TABLE IF EXISTS mcp_declared_values
+- sql: CREATE TABLE mcp_declared_values(id INT PRIMARY KEY,label VARCHAR(4),wide NVARCHAR(9),amount DECIMAL(12,2))
+- sql: INSERT INTO mcp_declared_values VALUES(1,'é','Σ',1.20),(2,NULL,NULL,NULL)
+- sql: DROP TABLE IF EXISTS mcp_declared_enum
+- sql: CREATE TABLE mcp_declared_enum(id INT PRIMARY KEY,rank_value ENUM('z','a'))
+- sql: INSERT INTO mcp_declared_enum VALUES(1,'z'),(2,'a')
+test_cases:
+- name: Actual declared dimensions enter the SQL descriptor without output rows
+  scm: |-
+    (begin
+     (define actor (newsession)) (actor "username" "root")
+     (with_autocommit actor nil nil "declared dimensions" (lambda (tx) (begin
+     (define source (list "d" "memcp-tests" "mcp_declared_dimensions" false nil))
+     (map '("fixed_char" "short_text" "national_char" "national_text" "fixed_bytes" "bytes_value" "scaled" "whole" "float_value" "clock_value" "datetime_value" "offset_value" "rank_value" "free_text" "display_integer") (lambda (column)
+      (sql_info_datatype (sql_source_column_info (list source) source
+       (list (quote get_column) "d" false column false) "d" column false))))))))
+  expect:
+    result:
+    - - CHAR
+      - - 5
+    - - VARCHAR
+      - - 4
+    - - NCHAR
+      - - 6
+    - - NVARCHAR
+      - - 9
+    - - BINARY
+      - - 3
+    - - VARBINARY
+      - - 7
+    - - DECIMAL
+      - - 12
+        - 2
+    - - NUMERIC
+      - - 18
+        - 0
+    - - FLOAT
+      - - 24
+    - - TIME
+      - - 2
+    - - DATETIME2
+      - - 4
+    - - DATETIMEOFFSET
+      - - 3
+    - - ENUM
+      - - z
+        - a
+    - TEXT
+    - - INT
+      - - 11
+- name: Changing only COLLATE retains the complete declaration datatype
+  scm: |-
+    (sql_info_datatype ((tsql_collation_compiler "bin")
+     (list (sql_info (quote value) (list "VARCHAR" (list 4)) '("utf8mb4_general_ci" 2)))))
+  expect:
+    result:
+    - VARCHAR
+    - - 4
+- name: Builtin alias compiler carries canonical declared national dimensions
+  scm: |-
+    (begin
+     (define info (tsql_compile_column (sql_info (quote value) "SYSNAME" nil)
+      (list "RawType" "SYSNAME" "Dimensions" (list 128) "Collation" "bin")))
+     (list (sql_info_datatype info) (equal? (sql_info_formula info) (quote value)) (sql_info_collation info)))
+  expect:
+    result:
+    - - NVARCHAR
+      - - 128
+    - true
+    - - bin
+      - 2
+- name: Explicit conversion keeps its own dimensions rather than operand dimensions
+  scm: |-
+    (begin
+     (define actor (newsession)) (actor "username" "root")
+     (with_autocommit actor nil nil "declared dimensions" (lambda (tx) (begin
+     (map (tds_describe "memcp-tests"
+     "SELECT TOP(0) CAST(label AS NVARCHAR(3)) AS converted,CAST(amount AS NUMERIC(20,4)) AS decimal_value FROM mcp_declared_values" "" actor tx)
+     (lambda (field) (list (field "name") (field "sql_type") (field "size") (field "precision") (field "scale"))))))))
+  expect:
+    result:
+    - - converted
+      - NVARCHAR
+      - 6
+      - 0
+      - 0
+    - - decimal_value
+      - NUMERIC
+      - 13
+      - 20
+      - 4
+- name: Zero-row declared binary decimal national and temporal dimensions remain independent
+  scm: |-
+    (begin
+     (define actor (newsession)) (actor "username" "root")
+     (with_autocommit actor nil nil "declared dimensions" (lambda (tx) (begin
+     (map (tds_describe "memcp-tests"
+     "SELECT TOP(0) fixed_bytes,bytes_value,scaled,whole,national_char,national_text,clock_value,datetime_value FROM mcp_declared_dimensions" "" actor tx)
+     (lambda (field) (list (field "name") (field "sql_type") (field "size") (field "precision") (field "scale"))))))))
+  expect:
+    result:
+    - - fixed_bytes
+      - BINARY
+      - 3
+      - 0
+      - 0
+    - - bytes_value
+      - VARBINARY
+      - 7
+      - 0
+      - 0
+    - - scaled
+      - DECIMAL
+      - 9
+      - 12
+      - 2
+    - - whole
+      - NUMERIC
+      - 9
+      - 18
+      - 0
+    - - national_char
+      - NCHAR
+      - 12
+      - 0
+      - 0
+    - - national_text
+      - NVARCHAR
+      - 18
+      - 0
+      - 0
+    - - clock_value
+      - TIME
+      - 3
+      - 0
+      - 2
+    - - datetime_value
+      - DATETIME2
+      - 7
+      - 0
+      - 4
+- name: National result retains dimensions with a collated ordering and no data rows
+  scm: |-
+    (begin
+     (define actor (newsession)) (actor "username" "root")
+     (with_autocommit actor nil nil "declared dimensions" (lambda (tx) (begin
+     (map (tds_describe "memcp-tests"
+     "SELECT TOP(0) wide AS selected FROM mcp_declared_values ORDER BY wide COLLATE bin" "" actor tx)
+     (lambda (field) (list (field "name") (field "sql_type") (field "size"))))))))
+  expect:
+    result:
+    - - selected
+      - NVARCHAR
+      - 18
+- name: ENUM label order remains its original declared comparison contract
+  sql: SELECT rank_value FROM mcp_declared_enum ORDER BY rank_value
+  expect:
+    rows: 2
+    data:
+    - rank_value: z
+    - rank_value: a
+- name: Complete declared text NULL and numeric conversion mysql
+  syntax: mysql
+  sql: SELECT id,label,wide,amount,CAST(id AS CHAR CHARACTER SET utf8) AS id_text FROM mcp_declared_values ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      label: é
+      wide: Σ
+      amount: 1.2
+      id_text: '1'
+    - id: 2
+      label: null
+      wide: null
+      amount: null
+      id_text: '2'
+- name: Complete declared text NULL and numeric conversion postgresql
+  syntax: postgresql
+  sql: SELECT id,label,wide,amount,id::TEXT AS id_text FROM mcp_declared_values ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      label: é
+      wide: Σ
+      amount: 1.2
+      id_text: '1'
+    - id: 2
+      label: null
+      wide: null
+      amount: null
+      id_text: '2'
+- name: Complete declared text NULL and numeric conversion tsql
+  syntax: tsql
+  sql: SELECT id,label,wide,amount,CAST(id AS NVARCHAR(20)) AS id_text FROM mcp_declared_values ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      label: é
+      wide: Σ
+      amount: 1.2
+      id_text: '1'
+    - id: 2
+      label: null
+      wide: null
+      amount: null
+      id_text: '2'
+cleanup:
+- sql: DROP TABLE IF EXISTS mcp_declared_dimensions
+- sql: DROP TABLE IF EXISTS mcp_declared_values
+- sql: DROP TABLE IF EXISTS mcp_declared_enum
