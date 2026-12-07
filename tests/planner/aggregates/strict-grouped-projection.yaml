@@ -148,3 +148,536 @@ test_cases:
     error: true
     contains:
     - non-aggregate output must be a GROUP BY key
+
+- name: mysql Optional grouped branches retain missing callers after ordering
+  syntax: mysql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION
+    ALL SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN (SELECT a,COUNT(*) AS
+    n,COUNT(c) AS present FROM distinct_visible_rows GROUP BY a) AS g ON q.a=g.a ORDER
+    BY q.a
+  expect:
+    rows: 4
+    data:
+    - a: null
+      n: null
+      present: null
+    - a: 1
+      n: 3
+      present: 0
+    - a: 2
+      n: 1
+      present: 1
+    - a: 3
+      n: null
+      present: null
+- name: mysql WHERE missing grouped rows selects NULL extensions
+  syntax: mysql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION
+    ALL SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN (SELECT a,COUNT(*) AS
+    n,COUNT(c) AS present FROM distinct_visible_rows GROUP BY a) AS g ON q.a=g.a WHERE
+    g.n IS NULL ORDER BY q.a
+  expect:
+    rows: 2
+    data:
+    - a: null
+      n: null
+      present: null
+    - a: 3
+      n: null
+      present: null
+- name: mysql WHERE present grouped rows rejects NULL extensions
+  syntax: mysql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION
+    ALL SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN (SELECT a,COUNT(*) AS
+    n,COUNT(c) AS present FROM distinct_visible_rows GROUP BY a) AS g ON q.a=g.a WHERE
+    g.n IS NOT NULL ORDER BY q.a
+  expect:
+    rows: 2
+    data:
+    - a: 1
+      n: 3
+      present: 0
+    - a: 2
+      n: 1
+      present: 1
+- name: mysql An inner grouped join does not manufacture missing rows
+  syntax: mysql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION
+    ALL SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q INNER JOIN (SELECT a,COUNT(*)
+    AS n,COUNT(c) AS present FROM distinct_visible_rows GROUP BY a) AS g ON q.a=g.a
+    ORDER BY q.a
+  expect:
+    rows: 2
+    data:
+    - a: 1
+      n: 3
+      present: 0
+    - a: 2
+      n: 1
+      present: 1
+- name: mysql Final OFFSET counts the preserved unmatched row
+  syntax: mysql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION
+    ALL SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN (SELECT a,COUNT(*) AS
+    n,COUNT(c) AS present FROM distinct_visible_rows GROUP BY a) AS g ON q.a=g.a ORDER
+    BY q.a LIMIT 2 OFFSET 1
+  expect:
+    rows: 2
+    data:
+    - a: 1
+      n: 3
+      present: 0
+    - a: 2
+      n: 1
+      present: 1
+- name: mysql Duplicate caller bindings retain all joined multiplicities
+  syntax: mysql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT NULL AS a
+    UNION ALL SELECT 1 AS a UNION ALL SELECT 1 AS a UNION ALL SELECT 2 AS a UNION
+    ALL SELECT 3 AS a) AS q LEFT JOIN (SELECT a,COUNT(*) AS n,COUNT(c) AS present
+    FROM distinct_visible_rows GROUP BY a) AS g ON q.a=g.a ORDER BY q.a
+  expect:
+    rows: 6
+    data:
+    - a: null
+      n: null
+      present: null
+    - a: null
+      n: null
+      present: null
+    - a: 1
+      n: 3
+      present: 0
+    - a: 1
+      n: 3
+      present: 0
+    - a: 2
+      n: 1
+      present: 1
+    - a: 3
+      n: null
+      present: null
+- name: mysql An empty grouped right side preserves each caller
+  syntax: mysql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION
+    ALL SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN (SELECT a,COUNT(*) AS
+    n,COUNT(c) AS present FROM distinct_visible_rows WHERE a<0 GROUP BY a) AS g ON
+    q.a=g.a ORDER BY q.a
+  expect:
+    rows: 4
+    data:
+    - a: null
+      n: null
+      present: null
+    - a: 1
+      n: null
+      present: null
+    - a: 2
+      n: null
+      present: null
+    - a: 3
+      n: null
+      present: null
+- name: postgresql Optional grouped branches retain missing callers after ordering
+  syntax: postgresql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION
+    ALL SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN (SELECT a,COUNT(*) AS
+    n,COUNT(c) AS present FROM distinct_visible_rows GROUP BY a) AS g ON q.a=g.a ORDER
+    BY q.a
+  expect:
+    rows: 4
+    data:
+    - a: null
+      n: null
+      present: null
+    - a: 1
+      n: 3
+      present: 0
+    - a: 2
+      n: 1
+      present: 1
+    - a: 3
+      n: null
+      present: null
+- name: postgresql WHERE missing grouped rows selects NULL extensions
+  syntax: postgresql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION
+    ALL SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN (SELECT a,COUNT(*) AS
+    n,COUNT(c) AS present FROM distinct_visible_rows GROUP BY a) AS g ON q.a=g.a WHERE
+    g.n IS NULL ORDER BY q.a
+  expect:
+    rows: 2
+    data:
+    - a: null
+      n: null
+      present: null
+    - a: 3
+      n: null
+      present: null
+- name: postgresql WHERE present grouped rows rejects NULL extensions
+  syntax: postgresql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION
+    ALL SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN (SELECT a,COUNT(*) AS
+    n,COUNT(c) AS present FROM distinct_visible_rows GROUP BY a) AS g ON q.a=g.a WHERE
+    g.n IS NOT NULL ORDER BY q.a
+  expect:
+    rows: 2
+    data:
+    - a: 1
+      n: 3
+      present: 0
+    - a: 2
+      n: 1
+      present: 1
+- name: postgresql An inner grouped join does not manufacture missing rows
+  syntax: postgresql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION
+    ALL SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q INNER JOIN (SELECT a,COUNT(*)
+    AS n,COUNT(c) AS present FROM distinct_visible_rows GROUP BY a) AS g ON q.a=g.a
+    ORDER BY q.a
+  expect:
+    rows: 2
+    data:
+    - a: 1
+      n: 3
+      present: 0
+    - a: 2
+      n: 1
+      present: 1
+- name: postgresql Final OFFSET counts the preserved unmatched row
+  syntax: postgresql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION
+    ALL SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN (SELECT a,COUNT(*) AS
+    n,COUNT(c) AS present FROM distinct_visible_rows GROUP BY a) AS g ON q.a=g.a ORDER
+    BY q.a LIMIT 2 OFFSET 1
+  expect:
+    rows: 2
+    data:
+    - a: 1
+      n: 3
+      present: 0
+    - a: 2
+      n: 1
+      present: 1
+- name: postgresql Duplicate caller bindings retain all joined multiplicities
+  syntax: postgresql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT NULL AS a
+    UNION ALL SELECT 1 AS a UNION ALL SELECT 1 AS a UNION ALL SELECT 2 AS a UNION
+    ALL SELECT 3 AS a) AS q LEFT JOIN (SELECT a,COUNT(*) AS n,COUNT(c) AS present
+    FROM distinct_visible_rows GROUP BY a) AS g ON q.a=g.a ORDER BY q.a
+  expect:
+    rows: 6
+    data:
+    - a: null
+      n: null
+      present: null
+    - a: null
+      n: null
+      present: null
+    - a: 1
+      n: 3
+      present: 0
+    - a: 1
+      n: 3
+      present: 0
+    - a: 2
+      n: 1
+      present: 1
+    - a: 3
+      n: null
+      present: null
+- name: postgresql An empty grouped right side preserves each caller
+  syntax: postgresql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION
+    ALL SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN (SELECT a,COUNT(*) AS
+    n,COUNT(c) AS present FROM distinct_visible_rows WHERE a<0 GROUP BY a) AS g ON
+    q.a=g.a ORDER BY q.a
+  expect:
+    rows: 4
+    data:
+    - a: null
+      n: null
+      present: null
+    - a: 1
+      n: null
+      present: null
+    - a: 2
+      n: null
+      present: null
+    - a: 3
+      n: null
+      present: null
+- name: tsql Optional grouped branches retain missing callers after ordering
+  syntax: tsql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION
+    ALL SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN (SELECT a,COUNT(*) AS
+    n,COUNT(c) AS present FROM distinct_visible_rows GROUP BY a) AS g ON q.a=g.a ORDER
+    BY q.a
+  expect:
+    rows: 4
+    data:
+    - a: null
+      n: null
+      present: null
+    - a: 1
+      n: 3
+      present: 0
+    - a: 2
+      n: 1
+      present: 1
+    - a: 3
+      n: null
+      present: null
+- name: tsql WHERE missing grouped rows selects NULL extensions
+  syntax: tsql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION
+    ALL SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN (SELECT a,COUNT(*) AS
+    n,COUNT(c) AS present FROM distinct_visible_rows GROUP BY a) AS g ON q.a=g.a WHERE
+    g.n IS NULL ORDER BY q.a
+  expect:
+    rows: 2
+    data:
+    - a: null
+      n: null
+      present: null
+    - a: 3
+      n: null
+      present: null
+- name: tsql WHERE present grouped rows rejects NULL extensions
+  syntax: tsql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION
+    ALL SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN (SELECT a,COUNT(*) AS
+    n,COUNT(c) AS present FROM distinct_visible_rows GROUP BY a) AS g ON q.a=g.a WHERE
+    g.n IS NOT NULL ORDER BY q.a
+  expect:
+    rows: 2
+    data:
+    - a: 1
+      n: 3
+      present: 0
+    - a: 2
+      n: 1
+      present: 1
+- name: tsql An inner grouped join does not manufacture missing rows
+  syntax: tsql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION
+    ALL SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q INNER JOIN (SELECT a,COUNT(*)
+    AS n,COUNT(c) AS present FROM distinct_visible_rows GROUP BY a) AS g ON q.a=g.a
+    ORDER BY q.a
+  expect:
+    rows: 2
+    data:
+    - a: 1
+      n: 3
+      present: 0
+    - a: 2
+      n: 1
+      present: 1
+- name: tsql Final OFFSET counts the preserved unmatched row
+  syntax: tsql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION
+    ALL SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN (SELECT a,COUNT(*) AS
+    n,COUNT(c) AS present FROM distinct_visible_rows GROUP BY a) AS g ON q.a=g.a ORDER
+    BY q.a OFFSET 1 ROWS FETCH NEXT 2 ROWS ONLY
+  expect:
+    rows: 2
+    data:
+    - a: 1
+      n: 3
+      present: 0
+    - a: 2
+      n: 1
+      present: 1
+- name: tsql Duplicate caller bindings retain all joined multiplicities
+  syntax: tsql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT NULL AS a
+    UNION ALL SELECT 1 AS a UNION ALL SELECT 1 AS a UNION ALL SELECT 2 AS a UNION
+    ALL SELECT 3 AS a) AS q LEFT JOIN (SELECT a,COUNT(*) AS n,COUNT(c) AS present
+    FROM distinct_visible_rows GROUP BY a) AS g ON q.a=g.a ORDER BY q.a
+  expect:
+    rows: 6
+    data:
+    - a: null
+      n: null
+      present: null
+    - a: null
+      n: null
+      present: null
+    - a: 1
+      n: 3
+      present: 0
+    - a: 1
+      n: 3
+      present: 0
+    - a: 2
+      n: 1
+      present: 1
+    - a: 3
+      n: null
+      present: null
+- name: tsql An empty grouped right side preserves each caller
+  syntax: tsql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION
+    ALL SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN (SELECT a,COUNT(*) AS
+    n,COUNT(c) AS present FROM distinct_visible_rows WHERE a<0 GROUP BY a) AS g ON
+    q.a=g.a ORDER BY q.a
+  expect:
+    rows: 4
+    data:
+    - a: null
+      n: null
+      present: null
+    - a: 1
+      n: null
+      present: null
+    - a: 2
+      n: null
+      present: null
+    - a: 3
+      n: null
+      present: null
+
+- name: mysql A nullable payload remains distinct from an absent match
+  syntax: mysql
+  sql: SELECT q.a,r.b,r.c FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION ALL
+    SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN distinct_visible_rows AS
+    r ON q.a=r.a WHERE r.c IS NULL ORDER BY q.a,r.b,r.c
+  expect:
+    rows: 5
+    data:
+    - a: null
+      b: null
+      c: null
+    - a: 1
+      b: 10
+      c: null
+    - a: 1
+      b: 10
+      c: null
+    - a: 1
+      b: 11
+      c: null
+    - a: 3
+      b: null
+      c: null
+- name: mysql A missing native key remains NULL after its own ON clause
+  syntax: mysql
+  sql: SELECT q.a,r.b,r.c FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION ALL
+    SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN distinct_visible_rows AS
+    r ON q.a=r.a WHERE r.b IS NULL ORDER BY q.a,r.b,r.c
+  expect:
+    rows: 2
+    data:
+    - a: null
+      b: null
+      c: null
+    - a: 3
+      b: null
+      c: null
+- name: mysql A rejecting post-join WHERE cannot create an unmatched row
+  syntax: mysql
+  sql: SELECT q.a,r.b,r.c FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION ALL
+    SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN distinct_visible_rows AS
+    r ON q.a=r.a WHERE r.b>15 ORDER BY q.a,r.b,r.c
+  expect:
+    rows: 1
+    data:
+    - a: 2
+      b: 20
+      c: 7
+- name: postgresql A nullable payload remains distinct from an absent match
+  syntax: postgresql
+  sql: SELECT q.a,r.b,r.c FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION ALL
+    SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN distinct_visible_rows AS
+    r ON q.a=r.a WHERE r.c IS NULL ORDER BY q.a,r.b,r.c
+  expect:
+    rows: 5
+    data:
+    - a: null
+      b: null
+      c: null
+    - a: 1
+      b: 10
+      c: null
+    - a: 1
+      b: 10
+      c: null
+    - a: 1
+      b: 11
+      c: null
+    - a: 3
+      b: null
+      c: null
+- name: postgresql A missing native key remains NULL after its own ON clause
+  syntax: postgresql
+  sql: SELECT q.a,r.b,r.c FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION ALL
+    SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN distinct_visible_rows AS
+    r ON q.a=r.a WHERE r.b IS NULL ORDER BY q.a,r.b,r.c
+  expect:
+    rows: 2
+    data:
+    - a: null
+      b: null
+      c: null
+    - a: 3
+      b: null
+      c: null
+- name: postgresql A rejecting post-join WHERE cannot create an unmatched row
+  syntax: postgresql
+  sql: SELECT q.a,r.b,r.c FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION ALL
+    SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN distinct_visible_rows AS
+    r ON q.a=r.a WHERE r.b>15 ORDER BY q.a,r.b,r.c
+  expect:
+    rows: 1
+    data:
+    - a: 2
+      b: 20
+      c: 7
+- name: tsql A nullable payload remains distinct from an absent match
+  syntax: tsql
+  sql: SELECT q.a,r.b,r.c FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION ALL
+    SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN distinct_visible_rows AS
+    r ON q.a=r.a WHERE r.c IS NULL ORDER BY q.a,r.b,r.c
+  expect:
+    rows: 5
+    data:
+    - a: null
+      b: null
+      c: null
+    - a: 1
+      b: 10
+      c: null
+    - a: 1
+      b: 10
+      c: null
+    - a: 1
+      b: 11
+      c: null
+    - a: 3
+      b: null
+      c: null
+- name: tsql A missing native key remains NULL after its own ON clause
+  syntax: tsql
+  sql: SELECT q.a,r.b,r.c FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION ALL
+    SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN distinct_visible_rows AS
+    r ON q.a=r.a WHERE r.b IS NULL ORDER BY q.a,r.b,r.c
+  expect:
+    rows: 2
+    data:
+    - a: null
+      b: null
+      c: null
+    - a: 3
+      b: null
+      c: null
+- name: tsql A rejecting post-join WHERE cannot create an unmatched row
+  syntax: tsql
+  sql: SELECT q.a,r.b,r.c FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION ALL
+    SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN distinct_visible_rows AS
+    r ON q.a=r.a WHERE r.b>15 ORDER BY q.a,r.b,r.c
+  expect:
+    rows: 1
+    data:
+    - a: 2
+      b: 20
+      c: 7

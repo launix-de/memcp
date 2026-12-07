@@ -3090,7 +3090,11 @@ SQL column declarations remain on the source, independently of row values. */
 			(lower_query_block_union_window block window_source result_consumer)
 			(empty_list? (qb_sources block)) (lower_zero_source_query_block block result_consumer)
 			(single_source? (qb_sources block))
-			(if (or (query_block? (source_relation (car (qb_sources block))))
+			/* Optional leaves own an ON match followed by NULL extension and
+			then WHERE. A scan combining ON and WHERE cannot preserve that
+			boundary; use the existing join producer even for a sole leaf. */
+			(if (or (source_outer? (car (qb_sources block)))
+				(query_block? (source_relation (car (qb_sources block))))
 				(union_block? (source_relation (car (qb_sources block)))))
 				(lower_multi_source_query_block block result_consumer)
 				(lower_single_source_query_block block result_consumer))
@@ -13552,6 +13556,10 @@ stars through the same catalog-aware path used by physical lowering. */
 	(and (query_block? branch)
 		(single_source? (qb_sources branch))
 		(source_is_native_table? (car (qb_sources branch)))
+		/* A native ordered scan emits real source rows only. An optional
+		sole source also owns the implicit caller's unmatched NULL row, so
+		it must use the existing complete-branch producer before merging. */
+		(not (source_outer? (car (qb_sources branch))))
 		(empty_list? (qb_stages branch))
 		(empty_list? (qb_group branch))
 		(nil? (qb_having branch))
