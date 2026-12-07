@@ -1225,6 +1225,11 @@ class SQLTestRunner:
             return "postgresql"
         return syntax_lower
 
+    @staticmethod
+    def _operation_syntax(operation: Dict, inherited: Optional[str]) -> Optional[str]:
+        selected = operation.get("syntax")
+        return inherited if selected is None else selected
+
     def execute_sparql(self, database: str, query: str, auth_header: Optional[Dict[str, str]] = None, timeout: int = 10) -> Optional[requests.Response]:
         self._test_context.request_timed_out = False
         try:
@@ -1687,6 +1692,7 @@ class SQLTestRunner:
         # Multi-step test case: steps list with per-step session_id + optional background
         steps = test_case.get("steps")
         if steps:
+            active_syntax = self._operation_syntax(test_case, self.suite_syntax)
             self.before_case_operation(test_case, database)
             bg_results: list = []  # [(step_dict, response_or_exception)]
             bg_threads: list = []
@@ -1696,11 +1702,42 @@ class SQLTestRunner:
                 step_timeout = int(step.get("timeout", 30))
                 if "scm" in step:
                     url = f"{self.base_url}/scm"
-                    return requests.post(url, data=self._table_abi_sources.get(step["scm"], step["scm"]).encode("utf-8"), headers=self.auth_header, timeout=step_timeout)
+                    headers = self.auth_header
+                    if step.get("session_id"):
+                        headers = {**headers, "X-Session-Id": step["session_id"]}
+                    return requests.post(url, data=self._table_abi_sources.get(step["scm"], step["scm"]).encode("utf-8"), headers=headers, timeout=step_timeout)
                 else:
-                    return self.execute_sql(database, step["sql"],
+                    syntax = self._operation_syntax(step, active_syntax)
+                    return self.execute_sql(database, step["sql"], syntax=syntax,
                                             session_id=step.get("session_id"),
                                             timeout=step_timeout)
+
+            def validate_step_response(step, resp):
+                # Step assertions have the same contract as ordinary cases,
+                # including exact values, DML completions and error messages.
+                expect = step.get("expect", {})
+                if self._expect_interrupted_ok(expect):
+                    return True
+                query = step.get("sql") or step.get("scm", "")
+                label = "Background step" if step.get("background") else "Step"
+                if isinstance(resp, Exception):
+                    return self._record_fail(name, f"{label} '{query[:60]}' raised: {resp}",
+                                             query, None, expect, is_noncritical)
+                rows = self.parse_jsonl_response(resp) if resp is not None else None
+                valid = resp is not None and self.validate_expectation(step, resp, rows)
+                # Preserve the step-specific row-text assertions. Error text
+                # assertions are handled by the common validator above.
+                if valid and not expect.get("error") and ("contains" in expect or "not_contains" in expect):
+                    flat = " ".join(str(row) for row in rows)
+                    for key, required in (("contains", True), ("not_contains", False)):
+                        if key in expect:
+                            needles = expect[key] if isinstance(expect[key], list) else [expect[key]]
+                            if any((str(needle) in flat) != required for needle in needles):
+                                valid = False
+                if not valid:
+                    return self._record_fail(name, f"{label} '{query[:60]}' failed expectation",
+                                             query, resp, expect, is_noncritical)
+                return True
 
             def run_bg_step(step, out: list):
                 try:
@@ -1710,10 +1747,7 @@ class SQLTestRunner:
                     out.append((step, exc))
 
             for step in steps:
-                step_sql = step.get("sql") or step.get("scm", "")
-                step_sid = step.get("session_id")
                 step_timeout = int(step.get("timeout", 30))
-                step_expect = step.get("expect", {})
                 if step.get("wait_for_background"):
                     for thread in bg_threads:
                         thread.join(timeout=step_timeout)
@@ -1732,62 +1766,25 @@ class SQLTestRunner:
                     t.start()
                     bg_threads.append(t)
                 else:
-                    resp = run_step_request(step)
-                    if step_expect:
-                        if self._expect_interrupted_ok(step_expect):
-                            continue
-                        if step_expect.get("error"):
-                            if not is_error_response(resp):
-                                return self._record_fail(name, f"Step '{step_sql[:60]}' expected error but succeeded", step_sql, resp, step_expect, is_noncritical)
-                        else:
-                            if resp is None or resp.status_code != 200 or "Error" in resp.text:
-                                return self._record_fail(name, f"Step '{step_sql[:60]}' failed", step_sql, resp, step_expect, is_noncritical)
-                            rows = self.parse_jsonl_response(resp)
-                            if "rows" in step_expect and len(rows) != step_expect["rows"]:
-                                return self._record_fail(name, f"Step '{step_sql[:60]}' expected {step_expect['rows']} rows, got {len(rows)}", step_sql, resp, step_expect, is_noncritical)
-                            if "contains" in step_expect:
-                                flat = " ".join(str(r) for r in rows)
-                                for needle in (step_expect["contains"] if isinstance(step_expect["contains"], list) else [step_expect["contains"]]):
-                                    if str(needle) not in flat:
-                                        return self._record_fail(name, f"Step '{step_sql[:60]}' missing '{needle}' in result", step_sql, resp, step_expect, is_noncritical)
-                            if "not_contains" in step_expect:
-                                flat = " ".join(str(r) for r in rows)
-                                for needle in (step_expect["not_contains"] if isinstance(step_expect["not_contains"], list) else [step_expect["not_contains"]]):
-                                    if str(needle) in flat:
-                                        return self._record_fail(name, f"Step '{step_sql[:60]}' unexpectedly contained '{needle}' in result", step_sql, resp, step_expect, is_noncritical)
+                    try:
+                        resp = run_step_request(step)
+                    except Exception as exc:
+                        resp = exc
+                    if not validate_step_response(step, resp):
+                        return False
 
-            # Wait for background threads to finish
+            # A missing background response cannot establish that its
+            # assertions passed, even without an explicit synchronization step.
             for t in bg_threads:
                 t.join(timeout=60)
+            if any(t.is_alive() for t in bg_threads):
+                return self._record_fail(
+                    name, "Background step did not finish before completion timeout",
+                    "steps", None, None, is_noncritical,
+                )
             for step, resp in bg_results:
-                step_expect = step.get("expect", {})
-                step_sql = step.get("sql", "")
-                if isinstance(resp, Exception):
-                    if self._expect_interrupted_ok(step_expect):
-                        continue
-                    return self._record_fail(name, f"Background step '{step_sql[:60]}' raised: {resp}", step_sql, None, step_expect, is_noncritical)
-                if step_expect:
-                    if self._expect_interrupted_ok(step_expect):
-                        continue
-                    if step_expect.get("error"):
-                        if not is_error_response(resp):
-                            return self._record_fail(name, f"Background step '{step_sql[:60]}' expected error but succeeded", step_sql, resp, step_expect, is_noncritical)
-                    else:
-                        if resp is None or resp.status_code != 200 or "Error" in resp.text:
-                            return self._record_fail(name, f"Background step '{step_sql[:60]}' failed", step_sql, resp, step_expect, is_noncritical)
-                        rows = self.parse_jsonl_response(resp)
-                        if "rows" in step_expect and len(rows) != step_expect["rows"]:
-                            return self._record_fail(name, f"Background step '{step_sql[:60]}' expected {step_expect['rows']} rows, got {len(rows)}", step_sql, resp, step_expect, is_noncritical)
-                        if "contains" in step_expect:
-                            flat = " ".join(str(r) for r in rows)
-                            for needle in (step_expect["contains"] if isinstance(step_expect["contains"], list) else [step_expect["contains"]]):
-                                if str(needle) not in flat:
-                                    return self._record_fail(name, f"Background step '{step_sql[:60]}' missing '{needle}' in result", step_sql, resp, step_expect, is_noncritical)
-                        if "not_contains" in step_expect:
-                            flat = " ".join(str(r) for r in rows)
-                            for needle in (step_expect["not_contains"] if isinstance(step_expect["not_contains"], list) else [step_expect["not_contains"]]):
-                                if str(needle) in flat:
-                                    return self._record_fail(name, f"Background step '{step_sql[:60]}' unexpectedly contained '{needle}' in result", step_sql, resp, step_expect, is_noncritical)
+                if not validate_step_response(step, resp):
+                    return False
             self._record_success(name, is_noncritical)
             return True
 
