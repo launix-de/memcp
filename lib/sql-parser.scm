@@ -17,6 +17,29 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 (define sql_builtins (coalesce sql_builtins (newsession)))
 
+/* MySQL removes a dropped column from each declared unique key. The native
+retirement owner deliberately keeps its dependency refusal for other callers.
+Read declarations inside the existing native statement lease, so a failed
+reduced key, foreign dependency or column retirement undoes the whole prefix. */
+(define mysql_drop_column (lambda (target name ifexists tx)
+	(with_schema_mutation (list target) tx (lambda (tx) (!begin
+		(define column (show target "column" name true tx))
+		(if (nil? column)
+			(altertable target (if ifexists "drop_if_exists" "drop") name tx nil true)
+			(!begin
+				(define declarations (show target "declarations" tx))
+				(define keys ((declarations "constraints") "Unique"))
+				(reduce (filter keys (lambda (key) (has? (key "Cols") (column "Field"))))
+					(lambda (_ key) (!begin
+						(define remaining (sql_storage_column_names (declarations "columns")
+							(filter (key "Cols") (lambda (col) (not (equal? col (column "Field"))))) false))
+						(dropkey target (key "Id") tx)
+						(if (empty_list? remaining) true
+							(createkey target (key "Id") true remaining tx
+								(list "constraint_name" (key "constraint_name")
+									"nulls_not_distinct" (key "nulls_not_distinct")))))) true)
+				(altertable target (if ifexists "drop_if_exists" "drop") name tx nil true))))))))
+
 /* Aggregate function registry: maps uppercase name → (reduce neutral ordered).
 ordered=false: ORDER BY in OVER() can be ignored (result independent of row order)
 ordered=true: ORDER BY matters → ORC running aggregate (e.g. GROUP_CONCAT)
@@ -1997,8 +2020,8 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 				(parser empty '((quote list)))
 			))) (lambda (id) '('!begin '((quote altercolumn) '((quote table) schema false id false) col "type" type) '((quote altercolumn) '((quote table) schema false id false) col "dimensions" dimensions) 1)))
 			(parser '((atom "CONVERT" true) (atom "TO" true) (atom "CHARACTER" true) (atom "SET" true) (define charset sql_identifier) (? (atom "COLLATE" true) (define coll sql_identifier))) (lambda (id) true))
-			(parser '((atom "DROP" true) (? (atom "COLUMN" true)) (atom "IF" true) (atom "EXISTS" true) (define col sql_identifier)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "drop_if_exists" col (quote tx) nil true)))
-			(parser '((atom "DROP" true) (? (atom "COLUMN" true)) (define col sql_identifier)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "drop" col (quote tx) nil true)))
+			(parser '((atom "DROP" true) (? (atom "COLUMN" true)) (atom "IF" true) (atom "EXISTS" true) (define col sql_identifier)) (lambda (id) (list (quote mysql_drop_column) (list (quote table) schema false id false (quote tx)) col true (quote tx))))
+			(parser '((atom "DROP" true) (? (atom "COLUMN" true)) (define col sql_identifier)) (lambda (id) (list (quote mysql_drop_column) (list (quote table) schema false id false (quote tx)) col false (quote tx))))
 			(parser '((atom "ENGINE" true) "=" (atom "MEMORY" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "memory" (quote tx))))
 			(parser '((atom "ENGINE" true) "=" (atom "SLOPPY" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "sloppy" (quote tx))))
 			(parser '((atom "ENGINE" true) "=" (atom "CACHE" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "cache" (quote tx))))
@@ -2345,7 +2368,11 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 			))
 			"(" (define cols (+ sql_index_column ",")) ")"
 			(? (atom "USING" true) (atom "BTREE" true))
-		) (match tbl '(schema2 t) (begin (if policy (policy (coalesce schema2 schema) t true) true) '('createkey '('table (coalesce schema2 schema) false t false) idx true (cons (quote list) cols) '(session "__memcp_tx") '('list "nulls_not_distinct" false)))))
+		) (match tbl '(schema2 t)
+				(list (quote createkey) (list (quote table) (coalesce schema2 schema) false t false (quote tx))
+					idx true (cons (quote list) (sql_storage_column_names
+						(sql_write_column_declarations (coalesce schema2 schema) t planning_session tx) cols true))
+					(quote tx) (list (quote list) "nulls_not_distinct" false))))
 		(parser '((atom "CREATE" true)
 			(atom "INDEX" true)
 			(define idx sql_identifier)
@@ -2367,7 +2394,11 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 			))
 			(atom "USING" true) (atom "BTREE" true)
 			"(" (define cols (+ sql_index_column ",")) ")"
-		) (match tbl '(schema2 t) (begin (if policy (policy (coalesce schema2 schema) t true) true) '('createkey '('table (coalesce schema2 schema) false t false) idx true (cons (quote list) cols) '(session "__memcp_tx") '('list "nulls_not_distinct" false)))))
+		) (match tbl '(schema2 t)
+				(list (quote createkey) (list (quote table) (coalesce schema2 schema) false t false (quote tx))
+					idx true (cons (quote list) (sql_storage_column_names
+						(sql_write_column_declarations (coalesce schema2 schema) t planning_session tx) cols true))
+					(quote tx) (list (quote list) "nulls_not_distinct" false))))
 		(parser '((atom "DROP" true) (atom "INDEX" true) (define idx sql_identifier)
 			(atom "ON" true)
 			(define target (or
