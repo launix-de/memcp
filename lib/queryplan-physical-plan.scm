@@ -3523,15 +3523,16 @@ per-row nested probe. */
 /* The storage projection currently compares physical scalar keys directly.
 Text equality must retain SQL collation semantics and therefore stays on the
 ordinary probe path until RecMap carries explicit equality relations. */
+(define recmap_direct_key_declaration? (lambda (meta)
+	(begin
+		(define rawtype (if (nil? meta) nil (toLower (meta "RawType"))))
+		(contains? (list "tinyint" "smallint" "mediumint" "int" "integer" "bigint"
+			"decimal" "float" "double" "bool" "boolean" "date" "datetime"
+			"timestamp" "time" "year") rawtype))))
+
 (define recmap_direct_key_column? (lambda (src col)
-	(if (not (source_is_base_table? src)) false
-		(begin
-			(define meta (find (source_columns src)
-				(lambda (candidate) (equal?? (candidate "Field") col)) nil))
-			(define rawtype (if (nil? meta) nil (toLower (meta "RawType"))))
-			(contains? (list "tinyint" "smallint" "mediumint" "int" "integer" "bigint"
-				"decimal" "float" "double" "bool" "boolean" "date" "datetime"
-				"timestamp" "time" "year") rawtype)))))
+	(and (source_is_base_table? src)
+		(recmap_direct_key_declaration? (source_storage_column_declaration src col)))))
 
 /* An already selected source window reads prepared query-local payload by
 record identity. Keep its storage acquisition out of the callback; the existing
@@ -10129,16 +10130,16 @@ preparation. Group coordinates refer to their immutable logical base key. */
 	(reduce columns (lambda (_ col)
 		(begin
 			(define key (join_truth_key_source stages src col))
-			(planner_record_guard_condition
-				(list 'recmap_direct_key_column? (list 'quote (car key)) (cadr key))
-				planning_session "semantic"))) nil)))
+			(define input (car key))
+			/* Named native/virtual sources have a current column owner. Lexical
+			inputs retain their immutable declaration contract from input binding. */
+			(define condition (if (string? (source_relation input))
+				(list 'recmap_direct_key_declaration?
+					(list 'get_column_schema (source_schema input) (source_relation input)
+						((source_storage_column_declaration input (cadr key)) "Field") 'tx))
+				(list 'recmap_direct_key_column? (list 'quote input) (cadr key))))
+			(planner_record_guard_condition condition planning_session "semantic"))) nil)))
 
-/* Compare projection setup plus a complete target scan against the point
-probes saved by the prefilter. The carrier count is exact and query-local;
-immutable row/shard metadata is read afresh on every invocation. A broad
-carrier therefore keeps ordinary probes without freezing a session-dependent
-choice in the query-plan cache. Use the calibrated primitive costs, charging
-scan setup per shard and continuation setup per invocation, never per match. */
 (define join_truth_projection_costs (lambda (driver_rows driver_shards lookup_rows matching_rows key_width probe_rows)
 	(begin
 		(define accepted_rows (if (<= lookup_rows 0) 0

@@ -978,6 +978,30 @@ test_cases:
   expect:
     data:
     - true
+- name: Projection key types follow exact declared storage spelling
+  scm: "(begin\n (define source (list \"keys\" \"memcp-tests\" \"declared_key_types\"\
+    \ false nil\n  (list \"columns\" (list\n   (list \"Field\" \"ID\" \"StorageField\"\
+    \ \"ID\" \"RawType\" \"INT\" \"Dimensions\" (list) \"Null\" false)\n   (list \"\
+    Field\" \"id\" \"StorageField\" \"id\" \"RawType\" \"VARCHAR\" \"Dimensions\"\
+    \ (list 20) \"Null\" false)))))\n (list (recmap_direct_key_column? source \"ID\"\
+    )\n  (recmap_direct_key_column? source \"id\")))"
+  expect:
+    result:
+    - true
+    - false
+- name: Virtual key guards require an explicit numeric declaration
+  scm: "(begin\n (define session (newsession))\n (define planning (sql_queryplan_compile_session\
+    \ session nil))\n (define source (sql_capture_source_declarations\n  (list \"\
+    c\" \"information_schema\" \"columns\" false nil nil) nil nil false))\n (join_truth_record_key_guards\
+    \ (list) source (list \"ordinal_position\") planning)\n (define guard (sql_queryplan_compile_formula\
+    \ nil\n  (sql_queryplan_guard_from_session planning)\n  (list (quote session)\
+    \ (quote tx) (quote resultrow) (quote resultfields))))\n (list (not (nil? (get_column_schema\
+    \ \"information_schema\" \"columns\" \"ordinal_position\" nil)))\n  (guard session\
+    \ nil nil nil)))"
+  expect:
+    result:
+    - true
+    - false
 cleanup:
 - sql: DROP TABLE IF EXISTS trace_asset
 - sql: DROP TABLE IF EXISTS trace_ref_a

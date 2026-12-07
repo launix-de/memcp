@@ -78,6 +78,15 @@ PostgreSQL parsers should both lower to the same combined operators.
 			(define handle (table schema false tbl false tx))
 			(if handle (show handle "columns" tx) '())))))
 
+/* One-column proof reads use native or fixed virtual declarations, never row values. */
+(define get_column_schema (lambda (schema tbl column tx)
+	(if (equal?? schema "information_schema")
+		(find (information_schema_column_catalog schema tbl)
+			(lambda (declaration) (equal?? (declaration "Field") column)) nil)
+		(begin
+			(define handle (table schema false tbl false tx))
+			(if handle (show handle "column" column true tx) nil)))))
+
 /* Runtime-only helper columns (window-function row-number caches, correlated
 lookup carriers) share the naming conventions already used elsewhere to keep
 them out of filter feedback and plan serialization: a "." or "$" prefix, or
