@@ -1880,7 +1880,7 @@ def run_cluster_sql_contexts(nodes, reference, journal, report_path, status=None
             for node in (host, other):
                 sql(node, "SELECT id,n,batch_flag FROM context_items WHERE id<2 ORDER BY id", None,
                     [{"id": 0, "n": 10, "batch_flag": 9}, {"id": 1, "n": 20, "batch_flag": 9}])
-                sql(node, f"SELECT ordinal,name FROM system_schema.columns WHERE schema_name='{DATABASE}' "
+                sql(node, f"SELECT ordinal,visible_name AS name FROM system_schema.columns WHERE schema_name='{DATABASE}' "
                           "AND table_name='context_items' ORDER BY ordinal", None,
                     [{"ordinal": 0, "name": "id"}, {"ordinal": 1, "name": "n"},
                      {"ordinal": 2, "name": "batch_flag"}])
