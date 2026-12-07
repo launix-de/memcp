@@ -5781,23 +5781,46 @@ topology nor statistics participate in this contract. */
 			found
 			(if (if col_ignorecase (equal?? candidate col) (equal? candidate col)) candidate nil))) nil)))
 
+/* Match declaration lookup: exact spelling wins before a SimpleFold fallback.
+The cold class directory retains the first source ordinal; warm lookups never
+scan the column directory or derive SQL types from a value. */
 (define binding_column_catalog (lambda (columns)
-	(reduce (coalesceNil columns '()) (lambda (catalog column)
-		(list
-			(if (has_assoc? (nth catalog 0) column)
-				(nth catalog 0)
-				(set_assoc (nth catalog 0) column column))
-			(begin
-				(define folded (toLower column))
-				(if (has_assoc? (nth catalog 1) folded)
-					(nth catalog 1)
-					(set_assoc (nth catalog 1) folded column)))))
-		(list '() '()))))
+	(begin
+		(define entries (mapIndex (coalesceNil columns '()) (lambda (position column)
+			(list column position))))
+		(define exact (reduce entries (lambda (catalog entry)
+			(if (has_assoc? catalog (car entry)) catalog
+				(set_assoc catalog (car entry) (car entry)))) '()))
+		(define less (collate "unicode-simple-fold" false))
+		(define ordered (sort entries (lambda (left right)
+			(if (equal?? (car left) (car right))
+				(< (cadr left) (cadr right))
+				(less (car left) (car right))))))
+		(define classes (reduce ordered (lambda (classes entry)
+			(match classes
+				(cons current _rest) (if (equal?? current (car entry)) classes
+					(cons (car entry) classes))
+				_ (list (car entry)))) '()))
+		(list exact (reverse classes)))))
+
+(define binding_folded_column_name (lambda (classes col low high)
+	(if (>= low high) nil
+		(begin
+			(define middle (floor (/ (+ low high) 2)))
+			(define current (nth classes middle))
+			(if (equal?? col current) current
+				((collate "unicode-simple-fold" false) col current)
+				(binding_folded_column_name classes col low middle)
+				(binding_folded_column_name classes col (+ middle 1) high))))))
 
 (define binding_catalog_column_name (lambda (catalog col col_ignorecase)
-	(if col_ignorecase
-		(get_assoc (nth catalog 1) (toLower col) nil)
-		(get_assoc (nth catalog 0) col nil))))
+	(begin
+		(define exact (get_assoc (nth catalog 0) col nil))
+		(if (nil? exact)
+			(if col_ignorecase
+				(binding_folded_column_name (nth catalog 1) col 0 (count (nth catalog 1)))
+				nil)
+			exact))))
 
 (define binding_entry_name (lambda (entry) (nth entry 0)))
 (define binding_entry_source (lambda (entry) (nth entry 1)))

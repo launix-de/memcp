@@ -1,0 +1,121 @@
+metadata:
+  version: '1.0'
+  description: Exact-first declared column binding full values and Unicode scope
+  syntax: mysql
+  isolated: true
+setup:
+- sql: DROP TABLE IF EXISTS mcp_name_upper
+- sql: DROP TABLE IF EXISTS mcp_name_lower
+- sql: DROP TABLE IF EXISTS mcp_name_sigma
+- sql: DROP TABLE IF EXISTS mcp_name_final
+- sql: DROP TABLE IF EXISTS mcp_name_other
+- sql: DROP TABLE IF EXISTS mcp_name_rename
+- sql: CREATE TABLE mcp_name_upper(id INT,`X` INT,`x` VARCHAR(4))
+- sql: CREATE TABLE mcp_name_lower(id INT,`x` VARCHAR(4),`X` INT)
+- sql: CREATE TABLE mcp_name_sigma(id INT,`Σ` INT,`ς` VARCHAR(4))
+- sql: CREATE TABLE mcp_name_final(id INT,`ς` VARCHAR(4),`Σ` INT)
+- sql: CREATE TABLE mcp_name_other(id INT,y INT)
+- sql: CREATE TABLE mcp_name_rename(id INT,`Y` INT,`X` INT)
+- sql: INSERT INTO mcp_name_upper VALUES(1,11,'low'),(2,NULL,NULL)
+- sql: INSERT INTO mcp_name_lower VALUES(1,'low',11),(2,NULL,NULL)
+- sql: INSERT INTO mcp_name_sigma VALUES(1,13,'fin'),(2,NULL,NULL)
+- sql: INSERT INTO mcp_name_final VALUES(1,'fin',13),(2,NULL,NULL)
+- sql: INSERT INTO mcp_name_other VALUES(1,31),(2,32)
+- sql: INSERT INTO mcp_name_rename VALUES(1,21,11),(2,NULL,NULL)
+test_cases:
+- name: Exact spelling selects complete values and NULL in upper order
+  sql: SELECT id,x AS selected,X AS other FROM mcp_name_upper ORDER BY id
+  syntax: mysql
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      selected: low
+      other: 11
+    - id: 2
+      selected: null
+      other: null
+- name: Exact spelling selects complete values and NULL in lower order
+  sql: SELECT id,x AS selected,X AS other FROM mcp_name_lower ORDER BY id
+  syntax: mysql
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      selected: low
+      other: 11
+    - id: 2
+      selected: null
+      other: null
+- name: Unmatched sigma spelling selects first SimpleFold class in sigma order
+  sql: SELECT id,`σ` AS selected FROM mcp_name_sigma ORDER BY id
+  syntax: mysql
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      selected: 13
+    - id: 2
+      selected: null
+- name: Unmatched sigma spelling selects first SimpleFold class in final order
+  sql: SELECT id,`σ` AS selected FROM mcp_name_final ORDER BY id
+  syntax: mysql
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      selected: fin
+    - id: 2
+      selected: null
+- name: Exact Unicode fields remain separate in sigma order
+  sql: SELECT id,"Σ" AS upper_value,"ς" AS final_value FROM mcp_name_sigma ORDER BY id
+  syntax: postgresql
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      upper_value: 13
+      final_value: fin
+    - id: 2
+      upper_value: null
+      final_value: null
+- name: Exact Unicode fields remain separate in final order
+  sql: SELECT id,"Σ" AS upper_value,"ς" AS final_value FROM mcp_name_final ORDER BY id
+  syntax: postgresql
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      upper_value: 13
+      final_value: fin
+    - id: 2
+      upper_value: null
+      final_value: null
+- name: Quoted exact spelling does not fold an absent field
+  sql: SELECT "σ" FROM mcp_name_sigma
+  syntax: postgresql
+  expect:
+    error: true
+- name: Qualified exact lookup ignores another source having a matching class
+  sql: SELECT a.id,a.x AS selected,b.y FROM mcp_name_upper a JOIN mcp_name_other b ON a.id=b.id ORDER BY a.id
+  syntax: mysql
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      selected: low
+      y: 31
+    - id: 2
+      selected: null
+      y: 32
+- name: Unqualified matching fields in separate source scopes remain ambiguous
+  sql: SELECT x FROM mcp_name_upper a JOIN mcp_name_lower b ON a.id=b.id
+  expect:
+    error: true
+cleanup:
+- sql: DROP TABLE IF EXISTS mcp_name_upper
+- sql: DROP TABLE IF EXISTS mcp_name_lower
+- sql: DROP TABLE IF EXISTS mcp_name_sigma
+- sql: DROP TABLE IF EXISTS mcp_name_final
+- sql: DROP TABLE IF EXISTS mcp_name_other
+- sql: DROP TABLE IF EXISTS mcp_name_rename
