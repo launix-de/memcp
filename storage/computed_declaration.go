@@ -159,10 +159,18 @@ func (t *table) bindDeclaredComputations() {
 // computation cannot be treated as an omitted/default NULL during admission.
 func (t *table) requireStoredUniqueKey(key uniqueKey) {
 	for _, name := range key.Cols {
+		found := false
 		for _, column := range t.columnDeclarations() {
-			if column.Name == name && column.ComputorDefinition != nil {
-				panic("unique keys on declared computed columns are not supported")
+			if column.Name == name {
+				if column.ComputorDefinition != nil {
+					panic("unique keys on declared computed columns are not supported")
+				}
+				found = true
+				break
 			}
+		}
+		if !found {
+			panic("unknown unique declaration column: " + name)
 		}
 	}
 }

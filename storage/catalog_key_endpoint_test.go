@@ -121,3 +121,20 @@ func TestRawPublicKeyRejectsCleanPromotedConstructorUntilActualRowInput(t *testi
 	}
 	tx.requireKeyEndpoint(public, nil)
 }
+
+func TestStoredUniqueKeysRequireCurrentPhysicalColumns(t *testing.T) {
+	target := &table{Columns: []*column{{Name: "id"}, {Name: ".column:current"}}}
+	target.requireStoredUniqueKey(uniqueKey{Id: "current", Cols: []string{"id", ".column:current"}})
+	for _, name := range []string{"missing", "visible_name", ".column:retired"} {
+		t.Run(name, func(t *testing.T) {
+			var cause any
+			func() {
+				defer func() { cause = recover() }()
+				target.requireStoredUniqueKey(uniqueKey{Id: "invalid", Cols: []string{"id", name}})
+			}()
+			if fmt.Sprint(cause) != "unknown unique declaration column: "+name {
+				t.Fatalf("missing physical column lost its declaration refusal: %v", cause)
+			}
+		})
+	}
+}

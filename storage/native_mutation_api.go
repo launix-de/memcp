@@ -290,6 +290,24 @@ func withNativeTableMutation(targets []*table, descriptor nativeMutationDescript
 
 func initMutationBuiltins(en *scm.Env) {
 	initMutationAbortBuiltins(en)
+	scm.Declare(en, &scm.Declaration{Name: "with_schema_mutation", Fn: func(a ...scm.Scmer) scm.Scmer {
+		if len(a) != 3 || !a[0].IsSlice() || len(a[0].Slice()) == 0 {
+			panic("with_schema_mutation requires targets, original transaction and producer")
+		}
+		targets := make([]*table, len(a[0].Slice()))
+		for i, value := range a[0].Slice() {
+			targets[i] = TableFromScmer(value)
+		}
+		// Frontends may compose declarations, but native admission, one statement
+		// Undo, original transaction and publication remain with the same owner.
+		return schemaMutation(scmerToTxContext(a[1]), targets, schemaMutationDefinitions, func(tx *TxContext) scm.Scmer {
+			return scm.Apply(a[2], txContextScmer(tx))
+		})
+	}, Type: &scm.TypeDescriptor{Kind: "func", HasSideEffects: true,
+		Description: "owns one compound declaration producer through existing native schema admission and statement undo",
+		Params: []*scm.TypeDescriptor{{Kind: "list", Label: "targets"}, {Kind: "any", Label: "tx"},
+			{Kind: "func", Label: "producer"}},
+		Return: &scm.TypeDescriptor{Kind: "any"}}})
 
 	scm.Declare(en, &scm.Declaration{Name: "with_independent_mutation_outcome", Fn: func(a ...scm.Scmer) scm.Scmer {
 		if len(a) != 5 || !a[0].IsSlice() {
