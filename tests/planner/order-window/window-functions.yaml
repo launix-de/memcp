@@ -765,6 +765,101 @@ test_cases:
       - id: 7
         all_rows: 2
 
+  - name: Window argument partition and order bind every first expression
+    scm: "(begin\n  (define relation (make_query_block \"memcp-tests\" '()\n    (list\
+      \ \"Amount\" 1 \"Category\" 2 \"Stamp\" 3) true '() nil '() nil nil '() '() '()))\n\
+      \  (define source (list \"WindowScope\" \"memcp-tests\" relation false nil))\n\
+      \  (define column (lambda (name) (list (quote get_column) nil true name true)))\n\
+      \  (define window (list (quote window_func) \"SUM\" (list (column \"aMOUNT\"))\n\
+      \    (list (list (column \"cATEGORY\")) (list (list (column \"sTAMP\") <)))))\n\
+      \  (define query (make_query_block \"memcp-tests\" (list source)\n    (list \"\
+      observed\" window) true '() nil '() nil nil '() '() '()))\n  (define bound (cadr\
+      \ (qb_fields (bind_query_names query '()))))\n  (define coords (lambda (column)\
+      \ (list (nth column 1) (nth column 2) (nth column 3) (nth column 4))))\n  (list\
+      \ (coords (car (nth bound 2)))\n    (coords (car (car (nth bound 3))))\n    (coords\
+      \ (car (car (cadr (nth bound 3)))))\n    (expression_equal? (cadr (car (cadr (nth\
+      \ bound 3)))) <)))"
+    expect:
+      result:
+      - - WindowScope
+        - false
+        - Amount
+        - false
+      - - WindowScope
+        - false
+        - Category
+        - false
+      - - WindowScope
+        - false
+        - Stamp
+        - false
+      - true
+  - name: Window binding refuses unknown first argument
+    scm: "(begin\n  (define relation (make_query_block \"memcp-tests\" '()\n    (list\
+      \ \"Amount\" 1 \"Category\" 2 \"Stamp\" 3) true '() nil '() nil nil '() '() '()))\n\
+      \  (define source (list \"WindowScope\" \"memcp-tests\" relation false nil))\n\
+      \  (define column (lambda (name) (list (quote get_column) nil true name true)))\n\
+      \  (define window (list (quote window_func) \"SUM\" (list (column \"AbsentAmount\"\
+      ))\n    (list '() '())))\n  (define query (make_query_block \"memcp-tests\" (list\
+      \ source)\n    (list \"observed\" window) true '() nil '() nil nil '() '() '()))\n\
+      \  (define bound (cadr (qb_fields (bind_query_names query '()))))\n  false)"
+    expect:
+      error: true
+      contains: bind_query_names
+  - name: Window binding refuses unknown first partition
+    scm: "(begin\n  (define relation (make_query_block \"memcp-tests\" '()\n    (list\
+      \ \"Amount\" 1 \"Category\" 2 \"Stamp\" 3) true '() nil '() nil nil '() '() '()))\n\
+      \  (define source (list \"WindowScope\" \"memcp-tests\" relation false nil))\n\
+      \  (define column (lambda (name) (list (quote get_column) nil true name true)))\n\
+      \  (define window (list (quote window_func) \"SUM\" (list (column \"Amount\"))\n\
+      \    (list (list (column \"AbsentCategory\")) '())))\n  (define query (make_query_block\
+      \ \"memcp-tests\" (list source)\n    (list \"observed\" window) true '() nil '()\
+      \ nil nil '() '() '()))\n  (define bound (cadr (qb_fields (bind_query_names query\
+      \ '()))))\n  false)"
+    expect:
+      error: true
+      contains: bind_query_names
+  - name: Window binding refuses unknown first order
+    scm: "(begin\n  (define relation (make_query_block \"memcp-tests\" '()\n    (list\
+      \ \"Amount\" 1 \"Category\" 2 \"Stamp\" 3) true '() nil '() nil nil '() '() '()))\n\
+      \  (define source (list \"WindowScope\" \"memcp-tests\" relation false nil))\n\
+      \  (define column (lambda (name) (list (quote get_column) nil true name true)))\n\
+      \  (define window (list (quote window_func) \"SUM\" (list (column \"Amount\"))\n\
+      \    (list '() (list (list (column \"AbsentStamp\") <)))))\n  (define query (make_query_block\
+      \ \"memcp-tests\" (list source)\n    (list \"observed\" window) true '() nil '()\
+      \ nil nil '() '() '()))\n  (define bound (cadr (qb_fields (bind_query_names query\
+      \ '()))))\n  false)"
+    expect:
+      error: true
+      contains: bind_query_names
+  - name: Window binding refuses ambiguous first argument
+    scm: "(begin\n  (define relation (make_query_block \"memcp-tests\" '()\n    (list\
+      \ \"Amount\" 1 \"Category\" 2 \"Stamp\" 3) true '() nil '() nil nil '() '() '()))\n\
+      \  (define source (list \"WindowScope\" \"memcp-tests\" relation false nil))\n\
+      \  (define column (lambda (name) (list (quote get_column) nil true name true)))\n\
+      \  (define window (list (quote window_func) \"SUM\" (list (column \"Amount\"))\n\
+      \    (list '() '())))\n  (define query (make_query_block \"memcp-tests\" (list\
+      \ source (list \"OtherScope\" \"memcp-tests\" relation false nil))\n    (list\
+      \ \"observed\" window) true '() nil '() nil nil '() '() '()))\n  (define bound\
+      \ (cadr (qb_fields (bind_query_names query '()))))\n  false)"
+    expect:
+      error: true
+      contains: bind_query_names
+  - name: Window binding retains quoted input data without interpreting column syntax
+    scm: "(begin\n  (define relation (make_query_block \"memcp-tests\" '()\n    (list\
+      \ \"Amount\" 1 \"Category\" 2 \"Stamp\" 3) true '() nil '() nil nil '() '() '()))\n\
+      \  (define source (list \"WindowScope\" \"memcp-tests\" relation false nil))\n\
+      \  (define column (lambda (name) (list (quote get_column) nil true name true)))\n\
+      \  (define window (list (quote window_func) \"SUM\" (list (list (quote quote)\
+      \ (list (quote get_column) nil true \"NotASQLReference\" true)))\n    (list '()\
+      \ '())))\n  (define query (make_query_block \"memcp-tests\" (list source)\n  \
+      \  (list \"observed\" window) true '() nil '() nil nil '() '() '()))\n  (define\
+      \ bound (cadr (qb_fields (bind_query_names query '()))))\n  (expression_equal?\
+      \ (car (nth bound 2)) (list (quote quote) (list (quote get_column) nil true \"\
+      NotASQLReference\" true))))"
+    expect:
+      result: true
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS win_null_keys"
   - sql: "DROP TABLE IF EXISTS win_emp"
