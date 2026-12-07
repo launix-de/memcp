@@ -805,8 +805,8 @@ arithmetic; leave expressions containing columns or functions untouched. */
 			(cons '!begin (list
 				(list (quote checktablemaintenance) trunc_schema tbl "truncate")
 				(build_dml_plan tbl nil
-				(make_query_block trunc_schema (list (list tbl trunc_schema tbl false nil nil)) nil true
-					nil nil nil nil nil nil nil nil) planning_session tx)))
+					(make_query_block trunc_schema (list (list tbl trunc_schema tbl false nil nil)) nil true
+						nil nil nil nil nil nil nil nil) planning_session tx)))
 	)))
 
 	(define psql_insert_into (parser '(
@@ -856,11 +856,11 @@ arithmetic; leave expressions containing columns or functions untouched. */
 			(set updaterows2 (sql_storage_assignments (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) updaterows2 false))
 			(set updatecols (if (nil? updaterows3) '() (cons "$update" (merge_unique (extract_assoc updaterows2 (lambda (k v) (extract_stupid v)))))))
 			(define coldesc (sql_storage_column_names (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) (coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl tx)) false))
-			'('insert '('table (coalesce schema2 schema) false tbl false) (cons list coldesc) (cons list (map datasets (lambda (dataset) (cons list dataset)))) (cons list updatecols)
+			(physical_insert_producer '('insert '('table (coalesce schema2 schema) false tbl false (quote tx)) (cons list coldesc) (cons list (map datasets (lambda (dataset) (cons list dataset)))) (cons list updatecols)
 				(if (or do_nothing (and ignoreexists (nil? updaterows3)))
 					'((quote lambda) '() 0)
 					(if ignoreexists '('lambda '() true) (if (nil? updaterows3) nil '('lambda (map updatecols (lambda (c) (symbol c))) '('$update (cons 'list (map_assoc updaterows2 (lambda (k v) (replace_stupid v)))))))))
-				false '('lambda '('id) '('session "last_insert_id" 'id)))
+				false '('lambda '('id) '('session "last_insert_id" 'id)) (quote tx)))
 	)))
 
 	(define psql_insert_select (parser '(
@@ -895,10 +895,10 @@ arithmetic; leave expressions containing columns or functions untouched. */
 			(set updaterows2 (sql_storage_assignments (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) updaterows2 false))
 			(set updatecols (if (nil? updaterows) '() (cons "$update" (merge_unique (extract_assoc updaterows2 (lambda (k v) (extract_stupid v)))))))
 			(define coldesc (sql_storage_column_names (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) (coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl tx)) false))
-			'('begin
-				'('set 'resultrow '('lambda '('item) '('insert '('table (coalesce schema2 schema) false tbl false) (cons list coldesc) (cons list '((cons list (map (produceN (count coldesc)) (lambda (i) '('nth 'item (+ (* i 2) 1))))))) (cons list updatecols) (if ignoreexists '('lambda '() true) (if (nil? updaterows) nil '('lambda (map updatecols (lambda (c) (symbol c))) '('$update (cons 'list (map_assoc updaterows2 (lambda (k v) (replace_stupid v)))))))) false '('lambda '('id) '('session "last_insert_id" 'id)))))
+			(physical_mutation_producer (list (list (quote table) (coalesce schema2 schema) false tbl false (quote tx))) (list "insert" (list)) '('begin
+				'('set 'resultrow '('lambda '('item) '('insert '('table (coalesce schema2 schema) false tbl false (quote tx)) (cons list coldesc) (cons list '((cons list (map (produceN (count coldesc)) (lambda (i) '('nth 'item (+ (* i 2) 1))))))) (cons list updatecols) (if ignoreexists '('lambda '() true) (if (nil? updaterows) nil '('lambda (map updatecols (lambda (c) (symbol c))) '('$update (cons 'list (map_assoc updaterows2 (lambda (k v) (replace_stupid v)))))))) false '('lambda '('id) '('session "last_insert_id" 'id)) (quote tx))))
 				(build_mutation_source_plan (sql_expand_views inner policy tx) planning_session tx)
-			)
+			))
 	)))
 
 	(define psql_foreign_key_mode (parser (or
@@ -1020,13 +1020,13 @@ arithmetic; leave expressions containing columns or functions untouched. */
 					'('or '('dropforeignkey '('table schema false id false) cname)
 						'('dropkey '('table schema false id false) cname)) cname (if if_exists true false))))
 			(parser '((atom "DROP" true) (? (atom "COLUMN" true)) (define col psql_identifier)) (lambda (id) '((quote altertable) '('table schema false id false) "drop" col (quote tx) nil false)))
-			(parser '((atom "ENGINE" true) "=" (atom "MEMORY" true)) (lambda (id) '((quote altertable) '('table schema false id false) "engine" "memory")))
-			(parser '((atom "ENGINE" true) "=" (atom "CACHE" true)) (lambda (id) '((quote altertable) '('table schema false id false) "engine" "cache")))
-			(parser '((atom "ENGINE" true) "=" (atom "SLOPPY" true)) (lambda (id) '((quote altertable) '('table schema false id false) "engine" "sloppy")))
-			(parser '((atom "ENGINE" true) "=" (atom "LOGGING" true)) (lambda (id) '((quote altertable) '('table schema false id false) "engine" "logged")))
-			(parser '((atom "ENGINE" true) "=" (atom "SAFE" true)) (lambda (id) '((quote altertable) '('table schema false id false) "engine" "safe")))
-			(parser '((atom "ENGINE" true) "=" (atom "MyISAM" true)) (lambda (id) '((quote altertable) '('table schema false id false) "engine" "safe")))
-			(parser '((atom "ENGINE" true) "=" (atom "InnoDB" true)) (lambda (id) '((quote altertable) '('table schema false id false) "engine" "safe")))
+			(parser '((atom "ENGINE" true) "=" (atom "MEMORY" true)) (lambda (id) '((quote altertable) '('table schema false id false) "engine" "memory" (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "CACHE" true)) (lambda (id) '((quote altertable) '('table schema false id false) "engine" "cache" (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "SLOPPY" true)) (lambda (id) '((quote altertable) '('table schema false id false) "engine" "sloppy" (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "LOGGING" true)) (lambda (id) '((quote altertable) '('table schema false id false) "engine" "logged" (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "SAFE" true)) (lambda (id) '((quote altertable) '('table schema false id false) "engine" "safe" (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "MyISAM" true)) (lambda (id) '((quote altertable) '('table schema false id false) "engine" "safe" (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "InnoDB" true)) (lambda (id) '((quote altertable) '('table schema false id false) "engine" "safe" (quote tx))))
 			(parser '((atom "COLLATE" true) "=" (define collation (regex "[a-zA-Z0-9_]+"))) (lambda (id) '((quote altertable) '('table schema false id false) "collation" collation)))
 			(parser '((atom "AUTO_INCREMENT" true) "=" (define ai (regex "[0-9]+"))) (lambda (id) '((quote altertable) '('table schema false id false) "auto_increment" ai)))
 			(parser '((atom "ALTER" true) (atom "COLUMN" true) (define col psql_identifier) (define body (or /* ALTER COLUMN */
