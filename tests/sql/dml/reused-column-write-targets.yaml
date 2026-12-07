@@ -12,7 +12,7 @@ setup:
 - sql: CREATE TABLE reused_write_psql(id INT PRIMARY KEY,payload INT DEFAULT 5)
 - sql: INSERT INTO reused_write_psql(id,payload) VALUES(1,7),(2,NULL)
 - sql: DROP TABLE IF EXISTS reused_write_tsql
-- sql: CREATE TABLE reused_write_tsql(id INT PRIMARY KEY,payload INT DEFAULT 5)
+- sql: CREATE TABLE reused_write_tsql(id INT PRIMARY KEY,payload INT)
 - sql: INSERT INTO reused_write_tsql(id,payload) VALUES(1,7),(2,NULL)
 test_cases:
 - name: sql retire previous column
@@ -190,6 +190,10 @@ test_cases:
 - name: tsql append current defaulted declaration
   syntax: tsql
   sql: ALTER TABLE reused_write_tsql ADD payload INT DEFAULT 12
+# Set the pre-existing rows explicitly: nullable ADD initialization is dialect policy.
+- name: tsql write the current declaration of pre-existing rows
+  syntax: tsql
+  sql: UPDATE reused_write_tsql SET payload=12 WHERE id IN (1,2)
 - name: tsql retain explicit NULL input
   syntax: tsql
   sql: INSERT INTO reused_write_tsql(id,payload) VALUES(3,NULL)

@@ -36,6 +36,7 @@ test_cases:
   syntax: tsql
   expect:
     error: true
+# Nullable ADD without WITH VALUES leaves existing rows NULL in TSQL.
 - name: A cold-present default remains a frontend policy refusal setup
   sql: ALTER TABLE named_drop_feature ADD guarded INT DEFAULT 7
   syntax: tsql
@@ -54,15 +55,15 @@ test_cases:
     - id: 1
       keep_text: A
       baseline: 10
-      guarded: 7
+      guarded: null
     - id: 2
       keep_text: null
       baseline: null
-      guarded: 7
+      guarded: null
     - id: 3
       keep_text: A
       baseline: 30
-      guarded: 7
+      guarded: null
 - name: An absent-at-compile later default is refused by the actual input witness
   sql: ALTER TABLE named_drop_feature ADD later_default INT DEFAULT 9, DROP COLUMN later_default
   syntax: tsql
@@ -82,15 +83,15 @@ test_cases:
     - id: 1
       keep_text: A
       baseline: 10
-      guarded: 7
+      guarded: null
     - id: 2
       keep_text: null
       baseline: null
-      guarded: 7
+      guarded: null
     - id: 3
       keep_text: A
       baseline: 30
-      guarded: 7
+      guarded: null
 - name: A missing named IF EXISTS remains an actual owner no-op
   sql: ALTER TABLE named_drop_feature DROP COLUMN IF EXISTS absent
   syntax: tsql
