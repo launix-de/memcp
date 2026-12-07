@@ -16,7 +16,7 @@ test_cases:
           (list (quote +) previous (list (quote session) "step")) planning '())) 0))
       (planner_record_guard_condition (list (quote equal?) last_value 256) planning)
       (define guard (sql_queryplan_guard_from_session planning))
-      (define compiled (sql_queryplan_compile_formula nil guard))
+      (define compiled (sql_queryplan_compile_formula nil guard (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))
       (if (equal? (jit? compiled) (jit-enabled?)) true (error "guard fell back from JIT"))
       (define first (compiled session nil nil nil))
       (session "step" 2)
@@ -42,7 +42,7 @@ test_cases:
       (planner_record_session_value_guards
         (list (quote session) "__prepare_stage_probe") planning)
       (if (equal? (cadr bound) payload) true (error "sampling rewrote quoted metadata"))
-      (define compiled (sql_queryplan_compile_formula nil (sql_queryplan_guard_from_session planning)))
+      (define compiled (sql_queryplan_compile_formula nil (sql_queryplan_guard_from_session planning) (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))
       (session "__prepare_stage_probe" (lambda () false))
       (define unchanged (compiled session nil nil nil))
       (session "value" 8)

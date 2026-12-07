@@ -92,7 +92,7 @@ the source row; otherwise this is a join equality, not a query-local value. */
 (define source_unique_point_condition? (lambda (src condition)
 	(if (not (source_is_base_table? src))
 		false
-		(reduce (source_unique_key_sets src) (lambda (found key_cols)
+		(reduce (source_storage_unique_key_sets src) (lambda (found key_cols)
 			(or found
 				(reduce key_cols (lambda (complete col)
 					(and complete (source_column_bound_by_equality? src col condition)))
@@ -756,7 +756,7 @@ for that scan. The same prepared table is reused by every guarded variant. */
 						(>= scan_ns probe_ns)))))) stage
 					(begin
 						(define carrier (list (source_alias src) (group_stage_cache_schema stage)
-							(group_stage_cache_relation stage) false nil))
+							(group_stage_cache_relation stage) false nil (group_stage_source_declarations stage)))
 						(define condition (reduce predicates (lambda (condition entry)
 							(combine_where condition (qassoc_get entry (quote predicate) true))) true))
 						(define cols (extract_columns_for_alias carrier condition))
@@ -1322,7 +1322,7 @@ cache scan for every output row. */
 			(map (qb_sources block) (lambda (src)
 				(list (source_alias src) (source_schema src) (source_relation src)
 					(source_outer? src)
-					(replace_range_lookup_with_cache candidates (source_join_expr src)))))
+					(replace_range_lookup_with_cache candidates (source_join_expr src)) (source_declarations src))))
 			(replace_range_lookup_with_cache candidates (qb_fields block))
 			(replace_range_lookup_with_cache candidates (qb_where block))
 			(replace_range_lookup_with_cache candidates (qb_group block))
@@ -1387,7 +1387,7 @@ cache scan for every output row. */
 		(make_query_block
 			schema
 			(cons
-				(list grouptbl schema grouptbl false nil)
+				(list grouptbl schema grouptbl false nil (group_stage_source_declarations stage))
 				(map (produceN (count extras)) (lambda (i)
 					(rewrite_source_for_group_domain_indexed src alias grouptbl keys key_names ags key_index
 						(nth extras i) (nth resolved_extra_joins i)))))
@@ -1651,7 +1651,7 @@ outer joins. */
 		(map (qb_sources input) (lambda (src)
 			(if (equal? (source_alias src) (source_alias domain_src))
 				(list (source_alias src) (source_schema src) (source_relation src)
-					false (source_join_expr src))
+					false (source_join_expr src) (source_declarations src))
 				src)))
 		(qb_fields input) (qb_where input) (qb_group input) (qb_having input)
 		(qb_order input) (qb_limit input) (qb_offset input) (qb_hidden input)
@@ -1922,7 +1922,7 @@ outer joins. */
 			bulk preparation seeds values through its computed setters. */
 			(define ensure_agg_columns (if scalar_order_base_stage
 				(map ags (lambda (ag)
-					(build_group_aggregate_column stage schema tbl alias grouptbl
+					(build_group_aggregate_column stage src grouptbl
 						keys key_names aggregate_condition ag)))
 				(if query_input
 					(map (produceN (count ags)) (lambda (i)
@@ -1962,10 +1962,10 @@ outer joins. */
 						(build_query_group_aggregates_insert_plan prepared_src grouptbl keys key_names lowering_ags aggregate_cols
 							(lowering_catalog_planning_session raw_stage_lookup)))))
 				(if scalar_order_base_stage
-					(list (build_group_ordered_scalar_columns_insert_plan schema tbl alias grouptbl keys key_names condition ags))
+					(list (build_group_ordered_scalar_columns_insert_plan src grouptbl keys key_names condition ags))
 					(map ags (lambda (ag)
 						(build_group_aggregate_column
-							stage schema tbl alias grouptbl keys key_names aggregate_condition ag))))))
+							stage src grouptbl keys key_names aggregate_condition ag))))))
 			(define empty_aggregate_seed_plans (if (and query_input
 				(and initializer_owner
 					(and (not scalar_single_stage)
@@ -2758,7 +2758,7 @@ logical window-stage remains unchanged and contains no createcolumn artifact. */
 			nil
 			(match stage
 				'(_ _id src col sortcols sortdirs _partitioncount mapcols _mapfn _reducefn _reduceinit _facts)
-				(match src '(alias schema relation _outer _join)
+				(match src '(alias schema relation _outer _join _declarations)
 					(begin
 						(define title (count_star_field_title (qb_fields block)))
 						(define filter (row_number_stage_filter_from_condition col (qb_where block)))
@@ -3258,7 +3258,7 @@ strictly cheaper. */
 		(and (not (empty_list? key_cols))
 			(and (not (reduce key_cols (lambda (missing col)
 				(or missing (nil? col))) false))
-				(contains? (source_unique_key_sets input) key_cols))))))
+				(contains? (source_storage_unique_key_sets input) key_cols))))))
 
 (define scalar_order_lookup_cache_eligible? (lambda (stage target input_cols parts)
 	(and (scalar_value_stage? stage)
@@ -3497,7 +3497,7 @@ ordinary probe path until RecMap carries explicit equality relations. */
 (define recmap_direct_key_column? (lambda (src col)
 	(if (not (source_is_base_table? src)) false
 		(begin
-			(define meta (find (get_schema (source_schema src) (source_relation src))
+			(define meta (find (source_columns src)
 				(lambda (candidate) (equal?? (candidate "Field") col)) nil))
 			(define rawtype (if (nil? meta) nil (toLower (meta "RawType"))))
 			(contains? (list "tinyint" "smallint" "mediumint" "int" "integer" "bigint"
@@ -3734,16 +3734,16 @@ outer CASE/short-circuit expression must keep its existing row-bound probe. */
 		(define middle (nth candidate 3))
 		(define target (nth candidate 6))
 		(define driver_rows (coalesceNil (planner_source_row_count driver)
-			(scan_estimate (table (source_schema driver) false (source_relation driver) false))))
+			(scan_estimate (table (source_schema driver) false (source_relation driver) false nil))))
 		(define window (nested_scalar_recmap_window candidate))
 		(define selected_rows (if (nil? window) driver_rows
 			(min driver_rows (nth window 4))))
 		(define middle_rows (min selected_rows
 			(coalesceNil (planner_source_row_count middle)
-				(scan_estimate (table (source_schema middle) false (source_relation middle) false)))))
+				(scan_estimate (table (source_schema middle) false (source_relation middle) false nil)))))
 		(define target_rows (min middle_rows
 			(coalesceNil (planner_source_row_count target)
-				(scan_estimate (table (source_schema target) false (source_relation target) false)))))
+				(scan_estimate (table (source_schema target) false (source_relation target) false nil)))))
 		(list selected_rows middle_rows target_rows))))
 
 (define nested_scalar_recmap_costs_for_rows (lambda (driver_rows middle_rows target_rows windowed)
@@ -3902,7 +3902,7 @@ outer CASE/short-circuit expression must keep its existing row-bound probe. */
 				(quoted_runtime_list (nth candidate 9)) (nth candidate 8))
 			(source_table_expr middle)))
 		(define right_expr (compile_scan_plan (quote scan_recmap)
-			(physical_query_tx_symbol) (list (quote recmap_image) left_var)
+			(physical_query_tx_symbol) (list (quote recmap_image) (physical_query_tx_symbol) left_var)
 			(quoted_runtime_list '()) (list (quote lambda) '() true)
 			(quoted_runtime_list (nth candidate 10))
 			(list (quote recmap_equi_first_mapper)
@@ -4692,7 +4692,7 @@ value mapper. */
 		(define outer_bound (group_range_recmap_outer_bound candidate))
 		(define bound_param (symbol "__group_range_bound"))
 		(define ref_param (symbol "__group_range_ref"))
-		(define target (list "__range_target" (source_schema (nth candidate 1)) (source_relation (nth candidate 1)) false nil))
+		(define target (list "__range_target" (source_schema (nth candidate 1)) (source_relation (nth candidate 1)) false nil (source_declarations (nth candidate 1))))
 		(define projections (map specs (lambda (item)
 			(group_range_recmap_range_signature_expr (nth item 3)
 				(group_range_recmap_stage_projection (nth item 2)
@@ -5312,7 +5312,7 @@ stage requested-column. The recursive result is ordered driver -> final. */
 							(source_table_expr (nth edge 0)))
 						(list (quote recmap_compose) prev_var
 							(compile_scan_plan (quote scan_recmap)
-								(physical_query_tx_symbol) (list (quote recmap_image) prev_var)
+								(physical_query_tx_symbol) (list (quote recmap_image) (physical_query_tx_symbol) prev_var)
 								(quoted_runtime_list '()) (list (quote lambda) '() true)
 								(quoted_runtime_list (nth edge 1))
 								(list (quote recmap_equi_first_mapper) (physical_query_tx_symbol)
@@ -6229,7 +6229,7 @@ lookup for each ordered driver candidate. */
 						(list (quote recset_key_index)
 							(physical_query_tx_symbol)
 							candidate_recset
-							(quoted_runtime_list (list (nth (car parts) 1))))))
+							(quoted_runtime_list (list (nth (car parts) 1))) "join")))
 					(map memberships (lambda (membership)
 						(list membership keyset_var keyset_expr)))))))))
 
@@ -6649,7 +6649,7 @@ protected by session-value guards before a split plan can enter the cache. */
 				(define col (if (nil? left_col) right_col left_col))
 				(define value (planner_literal_value (if (nil? left_col) left right) planning_session))
 				(define meta (if (or (nil? col) (not (source_is_base_table? src))) nil
-					(find (get_schema (source_schema src) (source_relation src))
+					(find (source_columns src)
 						(lambda (candidate) (equal?? (candidate "Field") col)) nil)))
 				(define typ (if (nil? meta) "" (toLower (meta "RawType"))))
 				/* Cross-type SQL coercion is not transitive: e.g. numeric 1
@@ -6887,7 +6887,7 @@ scalar comparison work rather than an uncalibrated multiplier. */
 				(define allow_ordered_batch_binding (and scan_order_supported
 					(and bounded
 						(or (empty_list? order_items)
-							(not (empty_list? (source_primary_key_columns src)))))))
+							(not (empty_list? (source_storage_primary_key_columns src)))))))
 				(define membership_plans (filter (map memberships (lambda (membership)
 					(begin
 						(define plan (recset_project_join_plan_for_membership_using
@@ -7047,7 +7047,7 @@ scalar comparison work rather than an uncalibrated multiplier. */
 				(define ordercols (if (empty_list? order_items) '() (scan_order_sort_columns_for_alias src order_items)))
 				(define batch_tiebreaker_cols (if (empty_list? order_items)
 					'()
-					(filter (source_primary_key_columns src)
+					(filter (source_storage_primary_key_columns src)
 						(lambda (col) (not (contains? ordercols col))))))
 				(define batch_ordercols (merge (list ordercols batch_tiebreaker_cols)))
 				(define batch_orderdirs (merge (list
@@ -8274,7 +8274,7 @@ until the caller has selected this physical alternative. */
 		(define ordercols (scan_order_sort_columns_for_join_driver
 			ordered_sources default_alias src driver_order_items stages carrier_condition))
 		(define tiebreaker_cols (if use_batch_accept
-			(filter (source_primary_key_columns src)
+			(filter (source_storage_primary_key_columns src)
 				(lambda (col) (not (contains? ordercols col)))) '()))
 		(define physical_ordercols (merge (list ordercols tiebreaker_cols)))
 		(define physical_orderdirs (merge (list
@@ -9590,7 +9590,7 @@ the costgen threshold. */
 			(list "engine" "sloppy") true)
 		(define claim (newsession))
 		(claim "build" (and (number? threshold_ns) (>= elapsed_ns threshold_ns)))
-		(insert (table "system_statistic" false "group_cache_candidates" false)
+		(insert (table "system_statistic" false "group_cache_candidates" false nil)
 			'("canonical_name" "accumulated_ns")
 			(list (list canonical_name (if (and (number? threshold_ns) (>= elapsed_ns threshold_ns)) 0 elapsed_ns)))
 			'("accumulated_ns" "NEW.accumulated_ns" "$update")
@@ -9607,7 +9607,7 @@ the costgen threshold. */
 
 (define group_cache_candidate_delete (lambda (current_tx canonical_name)
 	(begin
-		(define candidates (table "system_statistic" false "group_cache_candidates" false))
+		(define candidates (table "system_statistic" false "group_cache_candidates" false nil))
 		(if (nil? candidates)
 			0
 			(scan current_tx candidates
@@ -10523,7 +10523,7 @@ key lists as well as the optional-access workload that selects its producer. */
 							(begin
 								(define ordercols (scan_order_sort_columns_for_join_driver
 									ordered_sources default_alias src current_order_items stages final_condition))
-								(define tiebreaker_cols (filter (source_primary_key_columns src)
+								(define tiebreaker_cols (filter (source_storage_primary_key_columns src)
 									(lambda (col) (not (contains? ordercols col)))))
 								(list (quote scan_order_batch_accept)
 									(physical_query_tx_symbol)
@@ -10714,7 +10714,7 @@ only. Its predicates and aliases cannot prove a prefilter of preserved rows. */
 /* Canonical physical prejoin relations                                      */
 
 (define prejoin_primary_key_columns (lambda (src)
-	(source_primary_key_columns src)))
+	(source_storage_primary_key_columns src)))
 
 (define prejoin_source_position (lambda (sources alias)
 	(reduce (produceN (count sources)) (lambda (found i)
@@ -10863,7 +10863,7 @@ remain query-specific and are evaluated over the cached intermediate relation. *
 (define prejoin_primary_key_exprs (lambda (sources)
 	(merge (map sources (lambda (src)
 		(map (prejoin_primary_key_columns src) (lambda (col)
-			(list (quote get_column) (source_alias src) false col false))))))))
+			(list (quote get_column) (source_alias src) false (source_storage_column_visible_name src col) false))))))))
 
 (define prejoin_primary_key_names (lambda (sources)
 	(merge (map sources (lambda (src)
@@ -10992,8 +10992,8 @@ remain query-specific and are evaluated over the cached intermediate relation. *
 	(list (quote createtrigger)
 		(list (quote table) (source_schema src) false (source_relation src) false)
 		name timing "" "" (prejoin_deferred_trigger body) false
-		(physical_query_tx_symbol)
-		target)))
+		target
+		(physical_query_tx_symbol))))
 
 (define prejoin_trigger_registration_plans (lambda (block table_name)
 	(merge (map (qb_sources block) (lambda (src)
@@ -11060,7 +11060,7 @@ remain query-specific and are evaluated over the cached intermediate relation. *
 		(define alias table_name)
 		(make_query_block
 			(qb_schema block)
-			(list (list alias (qb_schema block) table_name false true))
+			(list (list alias (qb_schema block) table_name false true (prejoin_source_declarations block fields)))
 			(prejoin_rewrite_fields sources default_alias alias fields)
 			(prejoin_rewrite_expr sources default_alias alias (prejoin_residual_condition block))
 			(map (qb_group block) (lambda (expr) (prejoin_rewrite_expr sources default_alias alias expr)))
@@ -11967,7 +11967,7 @@ contain large subtrees. Volatile calls still execute once per occurrence. */
 (define multi_delete_target_scan_plan (lambda (target_src target_rows)
 	(begin
 		(define alias (source_alias target_src))
-		(define keycols (source_primary_key_columns target_src))
+		(define keycols (source_storage_primary_key_columns target_src))
 		(if (empty_list? keycols)
 			(neumann_fail "build_queryplan" "multi-target DELETE requires a primary key on every target")
 			true)
@@ -12057,7 +12057,7 @@ source of another target; a prepared membership stage may further restrict this
 identity. Other self aliases still require a frozen source snapshot. */
 (define mutation_same_target_identity? (lambda (sources default_alias target src condition planning_session)
 	(begin
-		(define constraints (show (source_schema src) (source_relation src) "constraints"))
+		(define constraints (source_constraints src))
 		(planner_record_guard_condition (list (quote expression_equal?)
 			(list (quote sql_mutation_key_contract)
 				(planner_guard_runtime_binding
@@ -13667,8 +13667,8 @@ ordering run. Storage artifacts begin in build_queryplan. */
 (define normalize_sql_syntax (lambda (ast)
 	(normalize_query_ast ast)))
 
-(define decorrelate_logical_query (lambda (ast)
-	(untangle_query_term (normalize_sql_syntax ast) nil)))
+(define decorrelate_logical_query (lambda (ast planning_session)
+	(untangle_query_term (normalize_sql_syntax ast) nil planning_session)))
 
 /* Aggregate partitioning is an equivalent logical alternative whose only
 benefit is reducing repeated stage evaluation. If the common physical
@@ -13761,25 +13761,29 @@ compilation break-even estimate smaller and hide a later specialization. */
 					(reduce sources (lambda (known src) (and known (source_is_base_table? src))) true))
 					(list sources scalar_work (count (qb_order root))) nil))))))
 
-(define parameter_plan_reuse_work (lambda (profile)
+(define parameter_plan_reuse_work (lambda (profile tx)
 	(if (nil? profile) nil
 		(begin
 			(define statistics (map (car profile) (lambda (src)
-				(table_planner_statistics (table (source_schema src) false (source_relation src) false)))))
-			(define rows (map statistics (lambda (stats) (stats "row_count"))))
-			(if (or (not (reduce statistics (lambda (known stats)
-				(and known (expression_equal? (stats "has_read_program") false))) true))
-				(not (reduce rows (lambda (known value) (and known (number? value))) true))) nil
+				(table_planner_statistics (table (source_schema src) false (source_relation src) false tx)))))
+			(if (reduce statistics (lambda (known stats)
+				(and known (not (nil? stats)))) true)
 				(begin
-					(define domain (reduce rows (lambda (total value) (* total (max 1 (+ 0.0 value)))) 1.0))
-					(+ (* (count rows) 4000)
-						(* (reduce rows + 0) 54.0)
-						(* domain (count rows) 1240.0)
-						(* domain (cadr profile) planner_membership_expression_operation_row_ns)
-						(if (equal? (nth profile 2) 0) 0
-							(+ planner_membership_ordered_scan_invocation_ns
-								(* (nth profile 2) (membership_ordered_recset_sort_work domain)
-									planner_membership_ordered_recset_sort_unit_ns))))))))))
+					(define rows (map statistics (lambda (stats) (stats "row_count"))))
+					(if (or (not (reduce statistics (lambda (known stats)
+						(and known (expression_equal? (stats "has_read_program") false))) true))
+						(not (reduce rows (lambda (known value) (and known (number? value))) true))) nil
+						(begin
+							(define domain (reduce rows (lambda (total value) (* total (max 1 (+ 0.0 value)))) 1.0))
+							(+ (* (count rows) 4000)
+								(* (reduce rows + 0) 54.0)
+								(* domain (count rows) 1240.0)
+								(* domain (cadr profile) planner_membership_expression_operation_row_ns)
+								(if (equal? (nth profile 2) 0) 0
+									(+ planner_membership_ordered_scan_invocation_ns
+										(* (nth profile 2) (membership_ordered_recset_sort_work domain)
+											planner_membership_ordered_recset_sort_unit_ns)))))))
+				nil)))))
 
 (define parameter_plan_execution_cost (lambda (ir)
 	(begin
@@ -13808,7 +13812,7 @@ compilation break-even estimate smaller and hide a later specialization. */
 		a specialization which will be discarded: those guards otherwise make
 		the ordinary plan depend on every changing literal from the trial. */
 		(define domain_ast (bind_parameter_row_domains ast nil))
-		(define ir (decorrelate_logical_query domain_ast))
+		(define ir (decorrelate_logical_query domain_ast planning_session))
 		(tx_check tx)
 		(define changed (not (expression_equal? ast domain_ast)))
 		(define eligible (or (not changed) (parameter_domain_ir_eligible? ir)))
@@ -13833,9 +13837,9 @@ compilation break-even estimate smaller and hide a later specialization. */
 							Do not decorrelate and prove that identical alternative twice. */
 							(if (expression_equal? candidate_ast domain_ast) nil
 								(begin
-									(define candidate (decorrelate_logical_query candidate_ast))
+									(define candidate (decorrelate_logical_query candidate_ast planning_session))
 									(if (parameter_domain_ir_eligible? candidate) candidate nil)))))) nil))
-				(if (nil? partial) (decorrelate_logical_query ast) partial))))
+				(if (nil? partial) (decorrelate_logical_query ast planning_session) partial))))
 		(define reordered (optimize_logical_query selected_ir planning_session tx))
 		(tx_check tx)
 		(define prepared (prepare_physical_queryplan reordered planning_session tx))
@@ -13867,8 +13871,28 @@ compilation break-even estimate smaller and hide a later specialization. */
 
 (define build_queryplan_term (lambda (query planning_session tx)
 	(begin
+		(define query (sql_bind_catalog_declarations query tx planning_session))
 		(planner_guard_star_columns query planning_session)
 		(neumann_compile_pipeline query planning_session tx))))
+
+/* A SELECT stream feeding mutation must validate its declaration receipts
+before emitting any row. Cost decisions retain the caller's original planning
+session; direct source recipes collect only their declaration/name contracts. */
+(define build_mutation_source_plan (lambda (query planning_session tx)
+	(begin
+		(define collected (if (nil? planning_session) nil
+			(planning_session "__memcp_queryplan_guard_conditions")))
+		(define declaration_session (if collected planning_session
+			(sql_queryplan_compile_session (coalesceNil planning_session (newsession)) tx)))
+		(define query (sql_bind_catalog_declarations query tx declaration_session))
+		(planner_guard_star_columns query declaration_session)
+		(define formula (neumann_compile_pipeline query planning_session tx))
+		(if collected formula
+			(begin
+				(define guard (sql_queryplan_guard_from_session declaration_session))
+				(if (equal? guard true) formula
+					(list (quote if) guard formula
+						(list (quote error) "DML declaration contract changed; compile the statement again"))))))))
 
 (define build_dml_plan (lambda (tbl tblalias query planning_session tx)
 	(begin
@@ -13885,6 +13909,7 @@ compilation break-even estimate smaller and hide a later specialization. */
 			(planning_session "__memcp_queryplan_guard_conditions")))
 		(define compile_session (if collected planning_session
 			(sql_queryplan_compile_session (coalesceNil planning_session (newsession)) tx)))
+		(define query (sql_bind_catalog_declarations query tx compile_session))
 		(define schema (qb_schema query))
 		(define all_defs (qb_sources query))
 		(define condition (qb_where query))
@@ -13906,7 +13931,7 @@ compilation break-even estimate smaller and hide a later specialization. */
 			(qb_group query) (qb_having query) (qb_order query) (qb_limit query) (qb_offset query)
 			(qb_hidden query) (qb_stages query) facts))
 		(define formula (neumann_compile_ir_pipeline
-			(ir_with_return (decorrelate_logical_query query) (list (quote dml) schema tbl))
+			(ir_with_return (decorrelate_logical_query query compile_session) (list (quote dml) schema tbl))
 			planning_session tx))
 		(if collected formula
 			(begin
@@ -13924,14 +13949,15 @@ compilation break-even estimate smaller and hide a later specialization. */
 			(coalesceNil condition true)
 			'() nil '() nil nil '() '()
 			(list (list (quote dml) true))))
+		(define query (sql_bind_catalog_declarations query tx planning_session))
 		(neumann_compile_ir_pipeline
-			(ir_with_return (decorrelate_logical_query query)
+			(ir_with_return (decorrelate_logical_query query planning_session)
 				(list (quote dml-many) target_specs))
 			planning_session tx))))
 
 (define sql_truncate (lambda (schema tbl planning_session tx)
 	(build_dml_plan tbl nil
-				(make_query_block schema (list (list tbl schema tbl false nil)) nil true
+				(make_query_block schema (list (list tbl schema tbl false nil nil)) nil true
 					nil nil nil nil nil nil nil nil) planning_session tx)))
 
 (define explain_union_ir_metadata (lambda (ir)
@@ -13941,9 +13967,10 @@ compilation break-even estimate smaller and hide a later specialization. */
 			(concat "\nbranches " (count (union_branches root)) " " (union_mode root))
 			""))))
 
-(define explain_queryplan_ir (lambda (query)
+(define explain_queryplan_ir (lambda (query tx)
 	(begin
-		(define ir (decorrelate_logical_query query))
+		(define query (sql_bind_catalog_declarations query tx nil))
+		(define ir (decorrelate_logical_query query nil))
 		(list (quote resultrow)
 			(list (quote list)
 				"ir"
@@ -13951,11 +13978,12 @@ compilation break-even estimate smaller and hide a later specialization. */
 					(pretty_print ir (settings "ExplainWidth"))
 					(explain_union_ir_metadata ir)))))))
 
-(define explain_queryplan_reorder (lambda (query planning_session)
+(define explain_queryplan_reorder (lambda (query planning_session tx)
 	(begin
+		(define query (sql_bind_catalog_declarations query tx planning_session))
 		(planning_session "__memcp_explain_reorder_selectivities" true)
 		(define reordered (optimize_logical_query
-			(decorrelate_logical_query query) planning_session nil))
+			(decorrelate_logical_query query planning_session) planning_session nil))
 		(planning_session "__memcp_explain_reorder_selectivities" nil)
 		(list (quote resultrow)
 			(list (quote list)
@@ -14430,10 +14458,11 @@ protocol callback receives only the calibration row. */
 							(number? (qassoc_get inputs "driver_rows" nil))))))))))
 
 
-(define explain_queryplan_physical_calibrate_discover (lambda (query planning_session)
+(define explain_queryplan_physical_calibrate_discover (lambda (query planning_session tx)
 	(begin
+		(define query (sql_bind_catalog_declarations query tx planning_session))
 		(define reordered (optimize_logical_query
-			(decorrelate_logical_query query) planning_session nil))
+			(decorrelate_logical_query query planning_session) planning_session nil))
 		(define compilation (compile_physical_explain_variant reordered nil planning_session))
 		(define decisions (filter (nth compilation 1) (lambda (decision)
 			(physical_decision_calibratable? decision))))
@@ -14451,10 +14480,11 @@ protocol callback receives only the calibration row. */
 						(map (qassoc_get decision "alternatives" '()) (lambda (alternative)
 							(qassoc_get (qassoc_get alternative "cost" '()) "total_ns" nil)))))))))))))
 
-(define explain_queryplan_physical_calibrate_variant (lambda (query decision_id variant planning_session)
+(define explain_queryplan_physical_calibrate_variant (lambda (query decision_id variant planning_session tx)
 	(begin
+		(define query (sql_bind_catalog_declarations query tx planning_session))
 		(define reordered (optimize_logical_query
-			(decorrelate_logical_query query) planning_session nil))
+			(decorrelate_logical_query query planning_session) planning_session nil))
 		(define compilation (compile_physical_explain_variant reordered
 			(list (list decision_id variant)) planning_session))
 		(define decision (physical_decision_by_id (nth compilation 1) decision_id))
@@ -14476,10 +14506,11 @@ protocol callback receives only the calibration row. */
 							(nth compilation 3) decision)
 						suite_var)))))))
 
-(define explain_queryplan_physical_calibrate (lambda (query planning_session)
+(define explain_queryplan_physical_calibrate (lambda (query planning_session tx)
 	(begin
+		(define query (sql_bind_catalog_declarations query tx planning_session))
 		(define reordered (optimize_logical_query
-			(decorrelate_logical_query query) planning_session nil))
+			(decorrelate_logical_query query planning_session) planning_session nil))
 		(define default_compilation (compile_physical_explain_variant reordered nil planning_session))
 		(define uncalibratable (filter (nth default_compilation 1) (lambda (decision)
 			(and (equal? (qassoc_get decision "decision" nil) "membership_carrier")
@@ -14501,10 +14532,11 @@ protocol callback receives only the calibration row. */
 						(list (quote define) suite_var (list (quote newsession)))
 						variants))))))))
 
-(define explain_queryplan_physical (lambda (query planning_session)
+(define explain_queryplan_physical (lambda (query planning_session tx)
 	(begin
+		(define query (sql_bind_catalog_declarations query tx planning_session))
 		(define reordered (optimize_logical_query
-			(decorrelate_logical_query query) planning_session nil))
+			(decorrelate_logical_query query planning_session) planning_session nil))
 		(define compilation (compile_physical_explain_variant reordered nil planning_session))
 		(define optimized_plan (nth compilation 0))
 		(define decisions (nth compilation 1))
@@ -14515,8 +14547,9 @@ protocol callback receives only the calibration row. */
 				"code"
 				(pretty_print optimized_plan (settings "ExplainWidth")))))))
 
-(define explain_queryplan_compile (lambda (query parse_started_ns sql_bytes planning_session)
+(define explain_queryplan_compile (lambda (query parse_started_ns sql_bytes planning_session tx)
 	(begin
+		(define query (sql_bind_catalog_declarations query tx planning_session))
 		(define logical_count (lambda (node target)
 			(begin
 				(define own (if (equal? (logical_op node) target) 1 0))
@@ -14571,7 +14604,7 @@ protocol callback receives only the calibration row. */
 						(+ total (static_scan_access_nodes item))) 0))
 				_ 0)))
 		(define started_ns (nanotime))
-		(define ir (decorrelate_logical_query query))
+		(define ir (decorrelate_logical_query query planning_session))
 		(define untangled_ns (nanotime))
 		(define reordered (optimize_logical_query ir planning_session nil))
 		(define reordered_ns (nanotime))
@@ -14693,8 +14726,8 @@ It is as stable as its symbolic form; other procedures remain unproven. */
 						(extract_assoc fields (lambda (_name expr) expr))))
 						(lambda (used expr) (or used (expr_refs_sources? default_alias (list lookup) expr))) false)))))
 			(define keys (map edges (lambda (term) (union_semijoin_equal_parts driver lookup term))))
-			(define lookup_unique (and (not (empty_list? (source_primary_key_columns lookup)))
-				(reduce (source_primary_key_columns lookup) (lambda (ok col)
+			(define lookup_unique (and (not (empty_list? (source_storage_primary_key_columns lookup)))
+				(reduce (source_storage_primary_key_columns lookup) (lambda (ok col)
 					(and ok (contains? (map keys car) col))) true)))
 			(if (and (source_is_base_table? driver) (source_is_base_table? lookup)
 				(not (source_outer? driver))
@@ -14847,9 +14880,15 @@ wrap a plan with it. The SQL frontend then omits its independent count plan. */
 				(define lookup (cadr spec))
 				(define default_alias (qassoc_get (qb_facts block) (quote default_alias) (source_alias (car sources))))
 				(define name (prejoin_table_name complete default_alias))
-				(define src (list name (qb_schema block) name false nil))
+				(define src (list name (qb_schema block) name false nil nil))
 				(define columns (map (extract_columns_for_alias lookup (nth spec 4))
 					(lambda (col) (prejoin_column_name sources (source_alias lookup) col))))
+				(define declarations (prejoin_source_declarations complete
+					(expand_query_block_fields (qb_sources complete) (qb_fields complete))))
+				(define selected_columns (merge_unique (list (prejoin_primary_key_names (qb_sources complete)) columns)))
+				(define src (source_with_declarations src (physical_helper_declarations
+					(filter (declarations "columns") (lambda (column) (contains? selected_columns (column "Field"))))
+					"rows" (prejoin_primary_key_names (qb_sources complete)))))
 				(define prepare (car (physical_prejoin_plan complete)))
 				(define narrow (lambda (expr)
 					(match expr
@@ -14860,7 +14899,7 @@ wrap a plan with it. The SQL frontend then omits its independent count plan. */
 						_ expr)))
 				(define matches (semijoin_filter_recset src (source_table_expr src)
 					(prejoin_rewrite_expr sources default_alias name (nth spec 4))))
-				(define keys (source_primary_key_columns driver))
+				(define keys (source_storage_primary_key_columns driver))
 				(list name (narrow prepare)
 					(candidate_recset_filter_source driver
 						(list (quote recset_project_join) (physical_query_tx_symbol) matches
@@ -14909,9 +14948,9 @@ without freezing a statistics-dependent decision in the SQL plan cache. */
 				(define decision_id (concat "semijoin_carrier:" (stable_structural_hash
 					(list (source_schema driver) (source_relation driver) (source_schema lookup) (source_relation lookup)
 						(nth spec 2) (nth spec 3) (nth spec 4) count_mode) true)))
-				(define driver_table (table (source_schema driver) false (source_relation driver) false))
-				(define lookup_table (table (source_schema lookup) false (source_relation lookup) false))
-				(define cache_table (if count_mode driver_table (table (qb_schema block) false name false)))
+				(define driver_table (table (source_schema driver) false (source_relation driver) false nil))
+				(define lookup_table (table (source_schema lookup) false (source_relation lookup) false nil))
+				(define cache_table (if count_mode driver_table (table (qb_schema block) false name false nil)))
 				(define is_ready (if count_mode
 					(not (nil? (resolve_column_name (source_schema driver) (source_relation driver) name false)))
 					(not (nil? cache_table))))
@@ -14972,7 +15011,7 @@ without freezing a statistics-dependent decision in the SQL plan cache. */
 
 (define semijoin_split_filter_wins? (lambda (src indexed residual_width execution_session)
 	(begin
-		(define input_rows (scan_estimate (table (source_schema src) false (source_relation src) false)))
+		(define input_rows (scan_estimate (table (source_schema src) false (source_relation src) false nil)))
 		(define selectivity (reduce indexed (lambda (value term)
 			(* value (join_optimizer_expr_selectivity (list src) (source_alias src) term execution_session))) 1))
 		(define matching_rows (* input_rows selectivity))
@@ -14984,8 +15023,8 @@ carrier. Guard this crossover as well as the runtime cache/direct decision. */
 (define semijoin_root_preferred? (lambda (spec cache_name)
 	(if (not (nth spec 5)) true
 		(begin
-			(define driver (table (source_schema (car spec)) false (source_relation (car spec)) false))
-			(define lookup (table (source_schema (cadr spec)) false (source_relation (cadr spec)) false))
+			(define driver (table (source_schema (car spec)) false (source_relation (car spec)) false nil))
+			(define lookup (table (source_schema (cadr spec)) false (source_relation (cadr spec)) false nil))
 			(if (or (nil? driver) (nil? lookup)) false
 				(or (and (not (nil? cache_name))
 					(not (nil? (resolve_column_name (source_schema (car spec)) (source_relation (car spec)) cache_name false)))
@@ -15016,7 +15055,7 @@ this also avoids preparing a whole computed column for a small subset. */
 
 (define group_cache_work_paid? (lambda (tx name threshold_ns)
 	(begin
-		(define candidates (table "system_statistic" false "group_cache_candidates" false))
+		(define candidates (table "system_statistic" false "group_cache_candidates" false tx))
 		(if (nil? candidates) false
 			(scan tx candidates
 				(list 369436175368192 (scan_boundary "equal" "canonical_name" 0 0 true true "" false)) (list name)

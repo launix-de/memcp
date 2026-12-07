@@ -98,12 +98,11 @@ setup:
       )
   - scm: |
       (begin
-        (insert (table "memcp-tests" false "lookup_group_items" false) '("id" "code" "bucket" "label")
+        (insert (table "memcp-tests" false "lookup_group_items" false nil) '("id" "code" "bucket" "label")
           (map (produceN 20000) (lambda (i)
             (list i (concat "c" i) (concat "b" (mod i 4)) (concat "label " i)))))
-        (rebuild (table "memcp-tests" false "lookup_group_items" false) true false)
+        (rebuild (table "memcp-tests" false "lookup_group_items" false nil) true false)
         20000)
-
 cleanup:
   - sql: "DROP TABLE IF EXISTS group_expression_items"
   - sql: "DROP TABLE IF EXISTS lookup_group_items"
@@ -255,9 +254,9 @@ test_cases:
       - sql: "CREATE TABLE ungrouped_aggregate_perf (id INT PRIMARY KEY, value INT)"
       - scm: |
           (begin
-            (insert (table "memcp-tests" false "ungrouped_aggregate_perf" false) '("id" "value")
+            (insert (table "memcp-tests" false "ungrouped_aggregate_perf" false nil) '("id" "value")
               (map (produceN {rows}) (lambda (i) (list i i))))
-            (rebuild (table "memcp-tests" false "ungrouped_aggregate_perf" false) true false)
+            (rebuild (table "memcp-tests" false "ungrouped_aggregate_perf" false nil) true false)
             {rows})
     sql: "SELECT SUM(value) AS total FROM ungrouped_aggregate_perf"
     expect:

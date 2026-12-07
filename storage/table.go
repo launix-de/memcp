@@ -59,15 +59,9 @@ func TableFromScmer(s scm.Scmer) *table {
 	return (*table)(s.Custom(TagTable))
 }
 
-// String implements serialization for table pointers: (table "schema" false "name" false)
+// String implements serialization for table pointers: (table "schema" false "name" false nil)
 func (t *table) String() string {
-	var name string
-	if published := t.publishedName.Load(); published != nil {
-		name = *published
-	} else {
-		name = t.Name // unpublished constructors own the fallback
-	}
-	return "(table " + strconv.Quote(t.schema.Name) + " false " + strconv.Quote(name) + " false)"
+	return "(table " + strconv.Quote(t.schema.Name) + " false " + t.nativeAddressCode() + " false nil)"
 }
 
 type dataset []scm.Scmer
@@ -109,12 +103,16 @@ func (estimate *atomicPlannerRowEstimate) UnmarshalJSON(data []byte) error {
 
 type column struct {
 	Name string
-	Typ  string
+	// Name is the immutable physical key used by rows, WAL, indexes and files.
+	// A logical rename changes only this immutable declaration projection.
+	visibleName string
+	Typ         string
 	// EnumValues is immutable declaration metadata; existing JSON schemas omit it.
-	EnumValues        []string  `json:",omitempty"`
-	Typdimensions     []int     // type dimensions for DECIMAL(10,3) and VARCHAR(5)
-	Computor          scm.Scmer `json:"-"`          // TODO: marshaljson -> serialize
-	ComputorInputCols []string  `json:",omitempty"` // input cols for computor (persisted in schema)
+	EnumValues         []string                  `json:",omitempty"`
+	Typdimensions      []int                     // type dimensions for DECIMAL(10,3) and VARCHAR(5)
+	ComputorDefinition *computedColumnDefinition `json:"computor_definition,omitempty"`
+	Computor           scm.Scmer                 `json:"-"`          // TODO: marshaljson -> serialize
+	ComputorInputCols  []string                  `json:",omitempty"` // input cols for computor (persisted in schema)
 	// Ordinary computed-column identity consists of its value recipe and source
 	// dependencies. Preparation filters are invocation-local, not that identity.
 	// Preparation hints are not stored. Ordered columns retain their separate OrcFilter.
@@ -124,23 +122,29 @@ type column struct {
 	partitioningTraffic      atomic.Int64 // runtime query/UNIQUE routing hints; never persisted
 	PartitioningScore        int          // count this up to increase the chance of partitioning for this column
 	AutoIncrement            bool
+	generatedIDs             *columnIDGeneration
 	Default                  scm.Scmer
 	DefaultExpression        string
+	// Deferred declarations require the owning frontend to supply invocation data.
+	// Storage retains only the opaque source; it never executes frontend syntax.
+	DefaultDeferred bool `json:",omitempty"`
 	// Optional declaration label; owned and published with the existing default.
-	DefaultName       string                         `json:"default_name,omitempty"`
-	InitialValue      scm.Scmer                      `json:"initial_value,omitempty"`
-	InitialValues     map[string]columnInitialExtent `json:"initial_values,omitempty"`
-	OnUpdate          scm.Scmer
-	AllowNull         bool
-	IsTemp            bool // cache-owned storage; computed recipes remain table metadata
-	RuntimeOnly       bool `json:"-"` // physical planner program, not a user declaration
-	cacheOwner        *table
-	cachePayloadEmpty atomic.Bool
-	Collation         string
-	Comment           string
-	sanitizer         func(scm.Scmer) scm.Scmer
-	lastAccessed      int64 // atomic; UnixNano timestamp for CacheManager LRU (lock-free via sync/atomic)
-	cacheUsers        int64 // atomic; -1 while/after CacheManager eviction, otherwise active trigger users
+	DefaultName           string                         `json:"default_name,omitempty"`
+	InitialValue          scm.Scmer                      `json:"initial_value,omitempty"`
+	InitialValues         map[string]columnInitialExtent `json:"initial_values,omitempty"`
+	OnUpdate              scm.Scmer
+	AllowNull             bool
+	IsTemp                bool // cache-owned storage; computed recipes remain table metadata
+	cacheOwner            *table
+	cachePayloadEmpty     atomic.Bool
+	Collation             string
+	Comment               string
+	DeclarationProperties columnDeclarationProperties `json:"declaration_properties,omitempty"`
+	sanitizer             func(scm.Scmer) scm.Scmer
+	recoverPersisted      func(scm.Scmer) scm.Scmer
+	lastAccessed          int64 // atomic; UnixNano timestamp for CacheManager LRU (lock-free via sync/atomic)
+	cacheUsers            int64 // atomic; -1 while/after CacheManager eviction, otherwise active trigger users
+	RuntimeOnly           bool  `json:"-"` // physical workspace definition, not persistent schema
 
 	// Statistics — updated at rebuild time, O(1) access for query planning.
 	// DistinctEstimate is the sum of per-shard DistinctCount() (upper bound).
@@ -167,16 +171,38 @@ func (c *column) hasDefault() bool {
 
 // Named defaults share the existing declaration namespace, not a second catalog.
 // Callers own schemalock; this is DDL admission only, never an execution check.
-func (t *table) hasDeclarationName(name string, excluded *column, includeKeyIDs bool) bool {
+func (t *table) hasColumnCheckDeclarationName(name string, excluded *column, excludedChecks ...*checkDeclaration) bool {
 	for _, c := range t.Columns {
 		if c != excluded && c.DefaultName != "" && strings.EqualFold(c.DefaultName, name) {
 			return true
 		}
 	}
+	for _, check := range t.Checks {
+		if check != nil && slices.Contains(excludedChecks, check) {
+			continue
+		}
+		if strings.EqualFold(check.Id, name) {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *table) hasNonForeignDeclarationName(name string, excluded *column, includeKeyIDs bool, excludedChecks ...*checkDeclaration) bool {
+	if t.hasColumnCheckDeclarationName(name, excluded, excludedChecks...) {
+		return true
+	}
 	for _, key := range t.Unique {
 		if (includeKeyIDs && strings.EqualFold(key.Id, name)) || (key.ConstraintName != "" && strings.EqualFold(key.ConstraintName, name)) {
 			return true
 		}
+	}
+	return false
+}
+
+func (t *table) hasDeclarationName(name string, excluded *column, includeKeyIDs bool, excludedChecks ...*checkDeclaration) bool {
+	if t.hasNonForeignDeclarationName(name, excluded, includeKeyIDs, excludedChecks...) {
+		return true
 	}
 	for _, key := range t.Foreign {
 		if key.Tbl1 == t.Name && strings.EqualFold(key.Id, name) {
@@ -186,9 +212,45 @@ func (t *table) hasDeclarationName(name string, excluded *column, includeKeyIDs 
 	return false
 }
 
-func (db *database) hasDeclarationNameLocked(name string, excluded *column) bool {
+func (db *database) hasDeclarationNameLocked(name string, excluded *column, views *publicCatalogViews, excludedChecks ...*checkDeclaration) bool {
 	for _, t := range db.tables.GetAll() {
-		if t.hasDeclarationName(name, excluded, false) {
+		if views != nil {
+			if _, dropped := views.dropped[t]; dropped {
+				continue
+			}
+			if snapshot := views.tables[t]; snapshot != nil {
+				// Only this original owner's immutable amendment cut replaces a
+				// registered header. Other pending constructors still reserve
+				// their names, even though SQL cannot see their generations.
+				for _, c := range snapshot.metadata.columnNames.declarations {
+					if c != excluded && c.DefaultName != "" && strings.EqualFold(c.DefaultName, name) {
+						return true
+					}
+				}
+				constraints := snapshot.nativeConstraints().Slice()
+				for i := 0; i+1 < len(constraints); i += 2 {
+					for _, declaration := range constraints[i+1].Slice() {
+						var declared string
+						switch constraints[i].String() {
+						case "Unique":
+							// Native index IDs remain table-local.
+							declared = foreignMetadataValue(declaration, "constraint_name").String()
+						case "Checks":
+							declared = foreignMetadataValue(declaration, "Id").String()
+						case "ForeignKeys":
+							if foreignMetadataValue(declaration, "Role").String() == "referencing" {
+								declared = foreignMetadataValue(declaration, "Id").String()
+							}
+						}
+						if declared != "" && strings.EqualFold(declared, name) {
+							return true
+						}
+					}
+				}
+				continue
+			}
+		}
+		if t.hasDeclarationName(name, excluded, false, excludedChecks...) {
 			return true
 		}
 	}
@@ -196,6 +258,9 @@ func (db *database) hasDeclarationNameLocked(name string, excluded *column) bool
 }
 
 func (c *column) defaultValue() scm.Scmer {
+	if c.DefaultDeferred {
+		panic("deferred default requires an explicit frontend value: " + c.Name)
+	}
 	if strings.EqualFold(c.DefaultExpression, "CURRENT_TIMESTAMP") {
 		return scm.NewDate(time.Now().Unix())
 	}
@@ -343,6 +408,7 @@ const (
 type tablePartitionRouting struct{ _ byte }
 
 type tableShardTopology struct {
+	dropped    bool // terminal logical table; never a rebuild successor
 	routing    *tablePartitionRouting
 	mode       ShardMode
 	shards     []*storageShard
@@ -360,6 +426,8 @@ type tableShardTopology struct {
 	previousDrained    <-chan struct{}
 	operationDrainOnce sync.Once
 	drainOnce          sync.Once
+	// Flat completion proofs, never references to earlier payload directories.
+	retirementDependencies []<-chan struct{}
 }
 
 // tableSchemaTopology is the immutable storage generation written to
@@ -512,13 +580,19 @@ const (
 )
 
 type foreignKey struct {
-	Id         string
-	Tbl1       string
-	Cols1      []string
-	Tbl2       string
-	Cols2      []string
-	Updatemode foreignKeyMode
-	Deletemode foreignKeyMode
+	scopedLifetime          *scopedForeignLifetime
+	Id                      string
+	Tbl1                    string
+	Cols1                   []string
+	Tbl2                    string
+	Cols2                   []string
+	Updatemode              foreignKeyMode
+	Deletemode              foreignKeyMode
+	Untrusted               bool `json:"Untrusted,omitempty"` // historical integrity has not been proven
+	Disabled                bool `json:"Disabled,omitempty"`  // declaration/dependencies remain; generated enforcement is absent
+	enforcementStatePresent bool // decoded field presence fences historical journal domains
+	validationStatePresent  bool // decoded field presence fences historical journal domains
+	payloadFootprint        uint // native allocation ownership only; never part of semantic equality or JSON
 }
 
 // hasDuplicateUniqueValues validates a proposed UNIQUE key against the current
@@ -527,6 +601,7 @@ type foreignKey struct {
 // one atomic DDL observation. The key option determines whether NULL-containing
 // tuples participate, matching the insert-time uniqueness contract.
 func (t *table) hasDuplicateUniqueValues(cols []string, nullsNotDistinct bool, currentTx *TxContext) bool {
+	columnInput := t.bindColumnInput(currentTx)
 	shards := t.ActiveShards()
 	accessSchema := newExactScanAccessSchema(cols)
 	rows := make([]uniqueValidationRow, 0, t.CountEstimate())
@@ -550,6 +625,7 @@ func (t *table) hasDuplicateUniqueValues(cols []string, nullsNotDistinct bool, c
 		readAccesses[i] = shard.GetRead(currentTx, false)
 		shard = readAccesses[i].shard
 		shards[i] = shard
+		initializedColumns := shard.initializedColumnInput(columnInput)
 		func() {
 			shard.mu.RLock()
 			defer shard.mu.RUnlock()
@@ -565,7 +641,7 @@ func (t *table) hasDuplicateUniqueValues(cols []string, nullsNotDistinct bool, c
 				key := make([]scm.Scmer, len(cols))
 				hasNull := false
 				for i, col := range cols {
-					key[i] = shard.rowValueByRecidLocked(recid, col)
+					key[i] = shard.rowValueByRecidLocked(recid, col, currentTx, initializedColumns)
 					if key[i].IsNil() {
 						hasNull = true
 					}
@@ -582,7 +658,9 @@ func (t *table) hasDuplicateUniqueValues(cols []string, nullsNotDistinct bool, c
 			if shard == nil {
 				continue
 			}
-			recid, present := shard.GetRecordidForUnique(exactScanAccess(accessSchema, row.key), currentTx, false)
+			access := exactScanAccess(accessSchema, row.key)
+			access.columnInput = columnInput
+			recid, present := shard.GetRecordidForUnique(access, currentTx, false, nil)
 			if present && (shard != row.shard || recid != row.recid) {
 				return true
 			}
@@ -626,7 +704,8 @@ func (initializer *atomicTableInitializer) UnmarshalJSON(data []byte) error {
 }
 
 type table struct {
-	retired atomic.Bool
+	retired               atomic.Bool
+	scopedForeignLifetime atomic.Pointer[scopedForeignLifetime]
 	// Published only when this table crosses its share of the node's shard RAM.
 	shardRAMFull atomic.Bool
 	// Query-local contribution reuse checks these atomics outside row loops.
@@ -641,25 +720,56 @@ type table struct {
 	pendingCacheMutations atomic.Int32
 
 	// Immutable, bounded filter observations, published after complete scans.
-	filterFeedback  atomic.Pointer[tableFilterFeedback]
-	schema          *database
-	Name            string
-	RuntimeIdentity string `json:"runtime_identity,omitempty"`
-	Columns         []*column
-	Unique          []uniqueKey            // unique keys
-	Foreign         []foreignKey           // foreign keys
-	Triggers        []TriggerDescription   // triggers on this table
-	PersistencyMode PersistencyMode        /* 0 = safe (default), 1 = sloppy, 2 = memory */
-	RuntimeOnly     bool                   `json:"-"`                // physical query workspace; no durable declaration
-	OnInit          atomicTableInitializer `json:"oninit,omitempty"` // immutable closed callback, atomically published
-	cacheUsers      int64                  // atomic; -1 while/after CacheManager eviction, otherwise active trigger users
+	filterFeedback                 atomic.Pointer[tableFilterFeedback]
+	schema                         *database
+	Name                           string
+	Columns                        []*column
+	LogicalIndexes                 []logicalIndexDeclaration `json:"-"`
+	Unique                         []uniqueKey               // unique keys
+	Foreign                        []foreignKey              // foreign keys
+	Checks                         []*checkDeclaration       `json:",omitempty"`
+	Triggers                       []TriggerDescription      // triggers on this table
+	triggerMemoryBytes             atomic.Uint64             // producer-owned container + optional finite FK program estimates
+	statementTriggerEvents         atomic.Uint32             // event mask derived by the trigger declaration owner
+	hasNonStatementTriggers        atomic.Bool
+	synchronousRowMutationEvents   atomic.Uint32
+	cascadingForeignMutationEvents atomic.Uint32
+	checkMemoryBytes               atomic.Uint64
+	hasCheckConstraints            atomic.Bool
+	foreignMemoryBytes             atomic.Uint64                    // native Foreign container + producer-owned payload facts
+	CreatorIncarnation             string                           `json:"creator_incarnation,omitempty"`
+	CreatorNamespace               string                           `json:"creator_namespace,omitempty"`
+	CatalogDecisionID              string                           `json:"catalog_decision,omitempty"`
+	CreatorTxID                    string                           `json:"creator_tx,omitempty"`
+	dropVersion                    atomic.Uint64                    // authoritative only at the shared catalog cut
+	CatalogVersion                 catalogVersion                   `json:"catalog_version,omitempty"`
+	creator                        atomic.Pointer[transactionState] `json:"-"`
+	catalogDataEntered             atomic.Bool                      `json:"-"`
+	RuntimeIdentity                string                           `json:"runtime_identity,omitempty"`
+	transitionRelation             *nativeTransitionRelation        // runtime-owned result lifetime, never schema authority
+	dataOwner                      *relationScope                   // explicitly independent private MEMORY data; native lifetime only
+	relationLifetime               *relationScope                   // actual lexical MEMORY identity owner, including caller-owned query scratch
+	mutationReadOnly               bool                             // immutable native result relation; only its owning scope may retire it
+	ScopedSchema                   bool                             `json:"scoped_schema,omitempty"`
+	Ephemeral                      bool                             `json:"ephemeral,omitempty"`
+	PersistencyMode                PersistencyMode                  /* 0 = safe (default), 1 = sloppy, 2 = memory */
+	OnInit                         atomicTableInitializer           `json:"oninit,omitempty"` // immutable closed callback, atomically published
+	cacheUsers                     int64                            // atomic; -1 while/after CacheManager eviction, otherwise active trigger users
 	// Immutable reverse dependency list, published by registration with CAS.
 	// Eviction visits only these sources; it never scans the whole catalog.
 	cacheTriggerSources atomic.Pointer[cacheTriggerSource]
-	// Native row-cache admission is separate from payload epoch invalidation.
-	cacheTracksSourceRows  atomic.Bool
-	cacheRowsInvalidated   atomic.Bool
-	cacheRetirementPending atomic.Bool
+	// Existing t.mu owns this runtime-only declaration admission count.
+	triggerDeclarationReaders uint64
+	triggerDeclarationWriter  *triggerDeclarationWriterLease
+	RuntimeOnly               bool `json:"-"` // physical workspace definition, not persistent schema
+	// Only a native global-cache constructor mints this immutable owner at
+	// directory publication. Private inputs and restored legacy declarations
+	// cannot acquire the cache exception from names or runtime_only options.
+	runtimeCacheDatabase    *database
+	runtimeCacheIncarnation string
+	cacheTracksSourceRows   atomic.Bool
+	cacheRowsInvalidated    atomic.Bool
+	cacheRetirementPending  atomic.Bool
 	// LOCK ORDER CONTRACT:
 	//   1. db.schemalock
 	//   2. t.ddlMu
@@ -701,7 +811,10 @@ type table struct {
 	tableLockState      atomic.Int64                     // 0 = unlocked, -1 = WRITE, positive = READ count
 	tableLockReadOwners map[*scm.SessionState]uint32     // guarded by tableLockMu
 	_                   [32]byte                         // separate table locks from insert traffic
-	Auto_increment      uint64                           // atomic runtime accesses; next generated ID is this value plus one
+	Allocator           *tableAllocatorState             `json:"allocator,omitempty"` // immutable imported header, never a guessed legacy seed
+	allocator           atomic.Pointer[tableAllocatorState]
+	allocatorRecovery   atomic.Bool
+	Auto_increment      uint64 // atomic runtime accesses; next generated ID is this value plus one
 	Collation           string
 	Charset             string
 	Comment             string
@@ -756,6 +869,7 @@ type table struct {
 	// showColumnsSnapshot is immutable after publication. SHOW/compiler reads
 	// load it without locking; metadata writers replace the complete snapshot.
 	showColumnsSnapshot atomic.Pointer[tableShowColumnsSnapshot]
+	schemaDescription   atomic.Pointer[schemaDescriptionPublication]
 	// DroppedColumns records only names retired by explicit DDL. Schema/DDL
 	// ownership protects it; it is never read by queries or INSERT. A nil map
 	// means a restored older schema has no complete history and ADD retains the
@@ -824,8 +938,11 @@ type table struct {
 	// Cold decode state, consumed before publication; keep out of hot field groups.
 	RestoredKeyFrequencies *persistedKeyFrequencies `json:"key_frequencies,omitempty"`
 	RestoredFilterFeedback *persistedFilterFeedback `json:"filter_feedback,omitempty"`
-	RestoredShardForwards  map[string]string        `json:"shard_forwards,omitempty"`
-	replicaRoutes          sync.Once                // cold restoration of persisted UUID edges, never granted reads
+	// Native declaration/write lifetime, separate from physical row readers.
+	writeAdmission tableWriteAdmission
+
+	RestoredShardForwards map[string]string `json:"shard_forwards,omitempty"`
+	replicaRoutes         sync.Once         // cold restoration of persisted UUID edges, never granted reads
 }
 
 var nextPlannerStatsToken atomic.Uint64
@@ -864,6 +981,11 @@ func (t *table) waitForTransactions(ctx context.Context, shards []*storageShard)
 		}
 		return false
 	}
+	return t.waitForShardDrain(ctx, hasActive)
+}
+
+// Physical journal and read owners share the existing cold drain condition.
+func (t *table) waitForShardDrain(ctx context.Context, hasActive func() bool) error {
 	if !hasActive() {
 		return ctx.Err()
 	}
@@ -979,8 +1101,30 @@ func (t *table) publishTopologyLocked() *tableShardTopology {
 		operationsDrained: make(chan struct{}),
 		drained:           make(chan struct{}),
 	}
+	// Reusing a physical UUID does not invalidate operation/transaction pins
+	// acquired through an earlier topology. Carry only their drain channels;
+	// retaining topology pointers would keep old payload chains alive.
 	if previous := t.topology.Load(); previous != nil {
-		topology.previousDrained = previous.drained
+		old := make(map[*storageShard]bool, len(previous.shards))
+		for _, shard := range previous.shards {
+			old[shard] = true
+		}
+		for _, shard := range topology.shards {
+			if shard == nil || !old[shard] {
+				continue
+			}
+			// Include the current predecessor before Swap/retire: checking its
+			// counters now would race a reader still acquiring that input.
+			topology.retirementDependencies = append(topology.retirementDependencies, previous.drained)
+			for _, dependency := range previous.retirementDependencies {
+				select {
+				case <-dependency:
+				default:
+					topology.retirementDependencies = append(topology.retirementDependencies, dependency)
+				}
+			}
+			break
+		}
 	}
 	for _, shard := range topology.shards {
 		if shard != nil {
@@ -1102,23 +1246,39 @@ func (t *table) publishSchemaTopology(mode ShardMode, shards []*storageShard, di
 // from exactly these records, so every persisted field has a catalog cell.
 type persistedColumn struct {
 	*column
+	StorageName       string `json:"storage_name"`
+	VisibleName       string `json:"visible_name"`
+	Name              any
 	PartitioningScore int
-	InitialValue      *scm.Scmer                     `json:"initial_value,omitempty"`
+	Default           json.RawMessage
+	ScmerValueVersion int                            `json:"scmer_value_version,omitempty"`
+	InitialValue      json.RawMessage                `json:"initial_value,omitempty"`
 	InitialValues     map[string]columnInitialExtent `json:"initial_values,omitempty"`
 }
 
 type persistedTable struct {
-	RuntimeIdentity    string            `json:"runtime_identity,omitempty"`
+	StorageName        string            `json:"storage_name"`
+	VisibleName        string            `json:"visible_name"`
 	ShardForwards      map[string]string `json:"shard_forwards,omitempty"`
-	Name               string
+	Name               any
 	Columns            []persistedColumn
 	DroppedColumns     map[string]bool `json:"dropped_columns"`
 	Unique             []uniqueKey
 	Foreign            []foreignKey
+	Checks             []*checkDeclaration `json:",omitempty"`
 	Triggers           []TriggerDescription
+	CreatorIncarnation string `json:"creator_incarnation,omitempty"`
+	CreatorNamespace   string `json:"creator_namespace,omitempty"`
+	CatalogDecisionID  string `json:"catalog_decision,omitempty"`
+	CreatorTxID        string `json:"creator_tx,omitempty"`
+	CatalogVersion     uint64 `json:"catalog_version,omitempty"`
+	RuntimeIdentity    string `json:"runtime_identity,omitempty"`
+	Ephemeral          bool   `json:"ephemeral,omitempty"`
+	ScopedSchema       bool   `json:"scoped_schema,omitempty"`
 	PersistencyMode    PersistencyMode
-	OnInit             *scm.Scmer `json:"oninit,omitempty"`
-	AutoIncrement      uint64     `json:"Auto_increment"`
+	OnInit             *scm.Scmer           `json:"oninit,omitempty"`
+	AutoIncrement      uint64               `json:"Auto_increment"`
+	Allocator          *tableAllocatorState `json:"allocator,omitempty"`
 	Collation          string
 	Charset            string
 	Comment            string
@@ -1141,6 +1301,18 @@ func (t *table) persistedDeclaration() *persistedTable {
 	// Reservations publish once per batch; snapshot the same counter without
 	// acquiring the topology mutex during schema persistence.
 	autoIncrement := atomic.LoadUint64(&t.Auto_increment)
+	allocator := t.allocatorSnapshot()
+	if allocator != nil {
+		if !allocator.IssuedKnown && autoIncrement > allocator.High {
+			// Legacy recovery can raise the historical highwater without
+			// inventing seed/issued provenance. Preserve that exact highwater
+			// when a checkpoint later retires its row WAL.
+			recovered := *allocator
+			recovered.High = autoIncrement
+			allocator = &recovered
+		}
+		autoIncrement = allocator.High
+	}
 	topology := t.schemaTopology.Load()
 	if topology == nil {
 		active := t.activeTopology()
@@ -1167,6 +1339,14 @@ func (t *table) persistedDeclaration() *persistedTable {
 	columns := make([]persistedColumn, len(t.Columns))
 	for i, c := range t.Columns {
 		columns[i].column = c
+		columns[i].ScmerValueVersion = 1
+		var err error
+		columns[i].Default, err = scm.MarshalPersistentJSON(c.Default)
+		if err != nil {
+			panic(err)
+		}
+		columns[i].Name = c.persistedName()
+		columns[i].StorageName, columns[i].VisibleName = c.Name, c.displayName()
 		columns[i].PartitioningScore = c.PartitioningScore + int(c.partitioningTraffic.Load())
 		if len(c.InitialValues) == 0 {
 			continue
@@ -1179,7 +1359,11 @@ func (t *table) persistedDeclaration() *persistedTable {
 			if extent, exists := c.InitialValues[id]; exists {
 				if columns[i].InitialValues == nil {
 					columns[i].InitialValues = make(map[string]columnInitialExtent)
-					columns[i].InitialValue = &c.InitialValue
+					var err error
+					columns[i].InitialValue, err = scm.MarshalPersistentJSON(c.InitialValue)
+					if err != nil {
+						panic(err)
+					}
 				}
 				columns[i].InitialValues[id] = extent
 			}
@@ -1188,7 +1372,7 @@ func (t *table) persistedDeclaration() *persistedTable {
 	// Lazy compilation updates runtime trigger fields under t.mu, independently
 	// of schema ownership. Copy the declarations before encoding outside the lock.
 	t.mu.Lock()
-	triggers := append([]TriggerDescription(nil), t.Triggers...)
+	triggers := t.visibleTriggerDescriptionsLocked(nil)
 	t.mu.Unlock()
 	if t.schema != nil && sharedClusterDatabase(t.schema.Name) {
 		// Generated computation edges bind a node's private cache objects. The
@@ -1202,18 +1386,29 @@ func (t *table) persistedDeclaration() *persistedTable {
 			}
 		}
 	}
+	foreign := durableForeignDeclarations(t.Foreign)
+	triggers = durableScopedForeignTriggers(triggers)
 	return &persistedTable{
-		RuntimeIdentity:    t.RuntimeIdentity,
-		ShardForwards:      topology.forwards,
-		Name:               t.Name,
+		ShardForwards: topology.forwards,
+		Name:          t.persistedCatalogName(),
+		StorageName:   t.Name, VisibleName: t.rawVisibleName(),
 		Columns:            columns,
 		DroppedColumns:     t.DroppedColumns,
 		Unique:             t.Unique,
-		Foreign:            t.Foreign,
+		Foreign:            foreign,
+		Checks:             t.Checks,
 		Triggers:           triggers,
+		CreatorIncarnation: t.CreatorIncarnation, CreatorNamespace: t.CreatorNamespace,
+		CatalogDecisionID:  t.CatalogDecisionID,
+		CreatorTxID:        t.CreatorTxID,
+		CatalogVersion:     t.CatalogVersion.Load(),
+		RuntimeIdentity:    t.RuntimeIdentity,
+		Ephemeral:          t.Ephemeral,
+		ScopedSchema:       t.ScopedSchema,
 		PersistencyMode:    t.PersistencyMode,
 		OnInit:             t.OnInit.Load(),
 		AutoIncrement:      autoIncrement,
+		Allocator:          allocator,
 		Collation:          t.Collation,
 		Charset:            t.Charset,
 		Comment:            t.Comment,
@@ -1283,7 +1478,13 @@ func (t *table) pinActiveTopology() *tableShardTopology {
 }
 
 func (t *table) activeTopology() *tableShardTopology {
+	if transition := t.transitionRelation; transition != nil && transition.retired.Load() {
+		panic("native transition relation is outside its completion scope")
+	}
 	if topology := t.topology.Load(); topology != nil {
+		if topology.dropped {
+			panic("table is outside its native catalog lifetime: " + t.Name)
+		}
 		return topology
 	}
 	// Tables are unpublished while constructors populate their initial shard.
@@ -1325,17 +1526,20 @@ func (t *table) collectStatisticsFromShards(shards []*storageShard) {
 			if t.showColumnsSnapshot.CompareAndSwap(nil, replacement) {
 				t.columnNamesSnapshot.CompareAndSwap(nil, replacement.metadata.columnNames)
 				t.publishPlannerStatsToken()
+				t.publishSchemaMetadata()
 				return
 			}
 			continue
 		}
 		replacement := t.buildShowColumnsSnapshot(uint(stats.rowCount), current.metadata.columnNames)
 		replacement.metadata.statistics = stats
+		replacement.metadata.description = current.metadata.description
 		if t.showColumnsSnapshot.CompareAndSwap(current, replacement) {
 			// Statistics retain the existing immutable directory. DDL may already
 			// have published its successor before its full SHOW snapshot; never
 			// replace that newer INSERT/name contract with this older generation.
 			t.publishPlannerStatsToken()
+			t.publishSchemaMetadata()
 			return
 		}
 	}
@@ -1614,7 +1818,14 @@ func (t *table) resolvePendingRepartitionSourceDeletes() {
 //   - if the table became partitioned while waiting, no new immediate repartition starts
 //   - otherwise maintenanceKind is set to 2 under maintenanceMu before returning
 func (t *table) beginManualRepartition() bool {
+	if scope := t.callerRelationScope(); scope != nil && scope.schemaClosed.Load() {
+		return false
+	}
 	t.maintenanceMu.Lock()
+	if scope := t.callerRelationScope(); scope != nil && scope.schemaClosed.Load() {
+		t.maintenanceMu.Unlock()
+		return false
+	}
 	t.mu.Lock()
 	if t.ShardMode != ShardModeFree {
 		t.mu.Unlock()
@@ -1918,6 +2129,74 @@ func (t *table) evict(mode evictionMode, currentSize int64, freedByType *[numEvi
 // Schema metadata belongs to the table, never to every referencing shard.
 func (t *table) metadataMemory() uint {
 	size := uint(unsafe.Sizeof(*t)) + uint(len(t.Name))
+	var descriptions, borrowedDescriptions schemaMemoryGraph
+	if snapshot := t.showColumnsSnapshot.Load(); snapshot != nil && snapshot.metadata != nil {
+		var currentOwned, currentBorrowed schemaMemoryGraph
+		description := snapshot.metadata.description
+		currentOwned.metadataHeader(snapshot.metadata.header)
+		if previous := snapshot.metadata.catalogPrevious; previous != nil && previous.metadata != nil {
+			currentOwned.metadataHeader(previous.metadata.header)
+		}
+		currentBorrowed.projection(schemaProjection{name: t.Name, collation: t.Collation, charset: t.Charset, comment: t.Comment, unique: t.Unique, foreign: t.Foreign}, true)
+		currentOwned.description(description)
+		if description != nil {
+			// These shallow data arrays/header copies own their containers;
+			// scalar children remain with the existing column/declaration owner.
+			for _, column := range description.columns {
+				currentBorrowed.text(column.physical)
+				currentBorrowed.text(column.visible)
+				for _, value := range column.value.Slice() {
+					currentBorrowed.value(value)
+				}
+			}
+		}
+		size += currentOwned.extra(&currentBorrowed)
+		// Everything in the current SHOW graph has its existing table owner
+		// (including the additional cold header above). Shared accepted/composed
+		// roots below must not charge that same current graph a second time.
+		borrowedDescriptions.show(snapshot)
+		if previous := snapshot.metadata.catalogPrevious; previous != nil && previous.metadata != nil && previous.metadata.columns != nil && previous.metadata.columns != snapshot.metadata.columns {
+			columns := previous.metadata.columns
+			descriptions.object(unsafe.Pointer(columns), schemaMemoryDefinition, uint(unsafe.Sizeof(columns.rawDistinctEstimates)))
+			schemaMemoryVectorOf(&descriptions, columns.rawDistinctEstimates)
+		}
+	}
+	if t.schema != nil {
+		if view := t.schema.legacyCatalog.Load(); view != nil {
+			if directory := view.descriptions.Load(); directory != nil {
+				descriptions.description(directory.tables[t])
+			}
+		}
+	}
+	if publication := t.schemaDescription.Load(); publication != nil {
+		if publication.owner.Load() == nil {
+			descriptions.object(unsafe.Pointer(publication), schemaMemoryDefinition, uint(unsafe.Sizeof(*publication)))
+			descriptions.description(publication.base)
+			descriptions.acceptedMetadata(publication.accepted.Load())
+			descriptions.show(publication.metadata.Load())
+		} else {
+			// Its actual original journal already charges the frozen base.
+			borrowedDescriptions.description(publication.base)
+			borrowedDescriptions.acceptedMetadata(publication.accepted.Load())
+			// Independent statistics/runtime publishers replace this child without
+			// changing the original undo; its additional containers are table-owned.
+			descriptions.show(publication.metadata.Load())
+		}
+	}
+	size += descriptions.extra(&borrowedDescriptions)
+	if topology := t.topology.Load(); topology != nil {
+		size += uint(cap(topology.retirementDependencies)) * uint(unsafe.Sizeof((<-chan struct{})(nil)))
+	}
+	if initial := t.Allocator; initial != nil {
+		size += uint(unsafe.Sizeof(*initial)) + uint(len(initial.Table)+len(initial.Epoch))
+	}
+	if current := t.allocator.Load(); current != nil && current != t.Allocator {
+		size += uint(unsafe.Sizeof(*current)) + uint(len(current.Table)+len(current.Epoch))
+	}
+	size += t.writeAdmission.metadataMemory()
+	size += uint(t.triggerMemoryBytes.Load())
+	size += uint(t.foreignMemoryBytes.Load())
+	size += uint(t.checkMemoryBytes.Load())
 	if t.publishedName.Load() != nil {
 		// The published descriptor shares Name's string payload.
 		size += uint(unsafe.Sizeof(""))
@@ -1928,14 +2207,28 @@ func (t *table) metadataMemory() uint {
 	for edge := t.cacheTriggerSources.Load(); edge != nil; edge = edge.next {
 		size += uint(unsafe.Sizeof(*edge))
 	}
+	size += uint(cap(t.LogicalIndexes)) * uint(unsafe.Sizeof(logicalIndexDeclaration{}))
+	for _, index := range t.LogicalIndexes {
+		size += index.memory()
+	}
+	size += uint(cap(t.Unique)) * uint(unsafe.Sizeof(uniqueKey{}))
+	for _, key := range t.Unique {
+		size += uint(cap(key.Cols)) * uint(unsafe.Sizeof(""))
+	}
 	size += uint(cap(t.Columns)) * uint(unsafe.Sizeof((*column)(nil)))
 	var declarationPayloads map[scm.Scmer]struct{}
 	for _, c := range t.Columns {
-		size += uint(unsafe.Sizeof(*c)) + uint(len(c.Name)+len(c.Typ)+len(c.Collation)+len(c.Comment)+len(c.DefaultExpression)+len(c.DefaultName))
+		if c.generatedIDs != nil {
+			size += uint(unsafe.Sizeof(*c.generatedIDs))
+		}
+		size += uint(unsafe.Sizeof(*c)) + uint(len(c.Name)+len(c.visibleName)+len(c.Typ)+len(c.Collation)+len(c.Comment)+len(c.DefaultExpression)+len(c.DefaultName))
 		size += uint(cap(c.Typdimensions)) * uint(unsafe.Sizeof(int(0)))
 		size += uint(cap(c.EnumValues)) * uint(unsafe.Sizeof(""))
 		for _, label := range c.EnumValues {
 			size += uint(len(label))
+		}
+		for key, value := range c.DeclarationProperties {
+			size += 64 + uint(len(key)) + scm.ComputeSize(value)
 		}
 		// As with shard bookkeeping, map entry/bucket overhead is an estimate.
 		size += 64 * uint(len(c.InitialValues))
@@ -1967,30 +2260,74 @@ func (t *table) metadataMemory() uint {
 		size += uint(cap(names.declarations)) * uint(unsafe.Sizeof((*column)(nil)))
 		// Ordinals extend the existing name-directory entries. Names still
 		// borrow column strings; there is no second column lookup directory.
+		size += names.initialBytes
 		size += uint(len(names.exact)+len(names.folded)) * uint(unsafe.Sizeof(int(0)))
 	}
 	if snapshot := t.showColumnsSnapshot.Load(); snapshot != nil && snapshot.metadata != nil {
+		size += uint(unsafe.Sizeof(*snapshot))
+		if previous := snapshot.metadata.catalogPrevious; previous != nil {
+			// A pending constraint delta shares column data, UNIQUE rows and old
+			// constraint row payloads. Only these immutable descriptor/wrapper roots
+			// remain additional owners until the database version is published.
+			size += uint(unsafe.Sizeof(*previous)) + uint(unsafe.Sizeof(*previous.metadata))
+			size += uint(len(previous.metadata.declarations.Slice())+len(previous.metadata.constraints.Slice())) * uint(unsafe.Sizeof(scm.Scmer{}))
+			size += uint(len(previous.metadata.constraints.Slice()[3].Slice())) * uint(unsafe.Sizeof(scm.Scmer{}))
+			if len(previous.metadata.constraints.Slice()) == 6 {
+				size += uint(len(previous.metadata.constraints.Slice()[5].Slice())) * uint(unsafe.Sizeof(scm.Scmer{}))
+			}
+		}
+		if directory := snapshot.metadata.foreignByID; directory != nil {
+			size += directory.metadataMemory()
+		}
+		if previous := snapshot.metadata.catalogPrevious; previous != nil && previous.metadata.foreignByID != snapshot.metadata.foreignByID && previous.metadata.foreignByID != nil {
+			size += previous.metadata.foreignByID.metadataMemory()
+		}
 		size += uint(unsafe.Sizeof(*snapshot.metadata))
 		if snapshot.metadata.columns != nil {
 			// Names borrow the column strings; charge only the new pointer array.
 			size += uint(cap(snapshot.metadata.columns.names)) * uint(unsafe.Sizeof(""))
+			size += uint(unsafe.Sizeof(snapshot.metadata.columns.rawDistinctEstimates)) + uint(cap(snapshot.metadata.columns.rawDistinctEstimates))*uint(unsafe.Sizeof(uint64(0)))
 		}
-		if rows := snapshot.metadata.columnRows; !rows.IsNil() {
-			// SHOW and point reads borrow the same row arrays. Property labels
-			// are package constants; names/defaults/type declarations belong to
-			// columns. Only row arrays, dimension arrays and formatted type text
-			// are owned by this render, charged once through this shared payload.
-			size += uint(cap(rows.Slice())) * uint(unsafe.Sizeof(scm.Scmer{}))
+		// Descriptive data survives statistics renders. Count each owned wrapper
+		// or formatted type once even while current SHOW and the schema-owned
+		// descriptor share it, and retain the charge after those renders diverge.
+		renderPayloads := make(map[scm.Scmer]struct{})
+		chargeRows := func(rows scm.Scmer) {
+			if rows.IsNil() {
+				return
+			}
+			size += uint(len(rows.Slice())) * uint(unsafe.Sizeof(scm.Scmer{}))
 			for _, row := range rows.Slice() {
 				fields := row.Slice()
-				size += uint(cap(fields)) * uint(unsafe.Sizeof(scm.Scmer{}))
-				// column.show publishes Type at 3 and Dimensions at 9.
-				dimensions := fields[9].Slice()
-				size += uint(cap(dimensions)) * uint(unsafe.Sizeof(scm.Scmer{}))
-				if len(dimensions) != 0 {
-					size += uint(len(fields[3].String()))
+				size += uint(len(fields)) * uint(unsafe.Sizeof(scm.Scmer{}))
+				for field := 0; field < len(fields); field += 2 {
+					switch fields[field].String() {
+					case "Dimensions", "EnumValues", "Properties":
+						value := fields[field+1]
+						if _, charged := renderPayloads[value]; !charged {
+							renderPayloads[value] = struct{}{}
+							size += uint(len(value.Slice())) * uint(unsafe.Sizeof(scm.Scmer{}))
+						}
+					}
+				}
+				// The native description owns formatted Type text only for dimensions.
+				if len(fields[9].Slice()) != 0 {
+					if _, charged := renderPayloads[fields[3]]; !charged {
+						renderPayloads[fields[3]] = struct{}{}
+						size += uint(len(fields[3].String()))
+					}
 				}
 			}
+		}
+		chargeRows(snapshot.metadata.columnRows)
+		if declaration := snapshot.metadata.declarations; !declaration.IsNil() {
+			fields := declaration.Slice()
+			size += uint(len(fields)) * uint(unsafe.Sizeof(scm.Scmer{}))
+			chargeRows(fields[1])
+		}
+
+		if rows := snapshot.metadata.indexRows; rows.IsSlice() {
+			size += scm.ComputeSize(rows)
 		}
 		if snapshot.metadata.constraints != emptyTableConstraints {
 			// The field is already included in the wrapper; only its retained
@@ -2091,12 +2428,21 @@ type tableShowColumnsSnapshot struct {
 }
 
 type tableShowColumnsSnapshotMetadata struct {
+	header                    *schemaMetadataHeader
+	description               *schemaTableDescription
+	logicalIndexes            []logicalIndexDeclaration
+	indexRows                 scm.Scmer
+	catalogVersion            uint64
+	catalogPrevious           *tableShowColumnsSnapshot
 	plannerColumnsFingerprint uint64
 	columns                   *tableShowColumnsMetadata
 	columnNames               *tableColumnNamesSnapshot
 	statistics                *tableStatisticsSnapshot
+	foreignByID               *tableForeignMetadata
+	storageConstraints        scm.Scmer // native physical dependency vectors
 	constraints               scm.Scmer // immutable declarations, replaced only by schema-owned DDL
 	columnRows                scm.Scmer // same full SHOW payload, retained during rendered-value invalidation
+	declarations              scm.Scmer // one schema-owned column/constraint publication, independent of statistics
 }
 
 func plannerFingerprintMix(fingerprint, value uint64) uint64 {
@@ -2161,27 +2507,35 @@ func plannerStatisticsFingerprint(rowEstimate, columnsFingerprint uint64) uint64
 }
 
 type tableShowColumnsMetadata struct {
-	names             []string
-	distinctEstimates []uint64
-	plannerStatistics []*columnPlannerStatistics
+	names                []string
+	distinctEstimates    []uint64
+	rawDistinctEstimates []uint64 // full SHOW's original marginal estimator, before display/domain normalization
+	plannerStatistics    []*columnPlannerStatistics
 }
 
 type tableColumnNamesSnapshot struct {
-	declarations []*column // immutable directory; column fields retain existing ownership
-	exact        map[string]tableColumnName
-	folded       map[string]tableColumnName
+	declarations            []*column // immutable directory; column fields retain existing ownership
+	hasDeclaredComputations bool
+	initialByShard          map[uuid.UUID]*nativeColumnInitialInput
+	appendedInitialInput    *nativeColumnInitialInput
+	initialBytes            uint
+	exact                   map[string]tableColumnName
+	visible                 map[string]tableColumnName
+	folded                  map[string]tableColumnName
 }
 
 // Name and ordinal are frozen together at declaration publication. The ordinal
 // addresses the matching full SHOW payload, never mutable column fields.
 type tableColumnName struct {
-	name    string
-	ordinal int
+	name        string
+	ordinal     int
+	computed    bool
+	computation scm.Scmer // immutable declared input names and closed pure procedure
 }
 
 func (t *table) buildShowColumnsSnapshot(rowEstimate uint, columnNames *tableColumnNamesSnapshot) *tableShowColumnsSnapshot {
 	if columnNames == nil {
-		columnNames = t.buildColumnNamesSnapshot() // unpublished constructor or schema mutation owner
+		columnNames = t.buildColumnNamesSnapshot(t.Columns, nil) // unpublished constructor or schema mutation owner
 	}
 	columns := columnNames.declarations
 	// Costing may price native rows without inspecting or invoking opaque
@@ -2192,20 +2546,11 @@ func (t *table) buildShowColumnsSnapshot(rowEstimate uint, columnNames *tableCol
 	plannerColumnsFingerprint := uint64(0x6a09e667f3bcc909)
 	names := make([]string, len(columns))
 	distinctEstimates := make([]uint64, len(columns))
+	rawDistinctEstimates := make([]uint64, len(columns))
 	plannerStatistics := make([]*columnPlannerStatistics, len(columns))
-	filterSchema := plannerFingerprintString(0x1d26d8e71, t.Collation)
+	filterSchema := storedColumnFilterSchema(t.Collation, columns)
 	for i, c := range columns {
-		names[i] = c.Name
-		filterSchema = plannerFingerprintString(filterSchema, c.Name)
-		filterSchema = plannerFingerprintString(filterSchema, c.Typ)
-		filterSchema = plannerFingerprintString(filterSchema, c.Collation)
-		for _, dimension := range c.Typdimensions {
-			filterSchema = plannerFingerprintMix(filterSchema, uint64(dimension))
-		}
-		filterSchema = plannerFingerprintMix(filterSchema, uint64(len(c.Typdimensions)))
-		for _, label := range c.EnumValues {
-			filterSchema = plannerFingerprintString(filterSchema, label)
-		}
+		names[i] = c.displayName()
 		keyType := ""
 		for _, uk := range t.Unique {
 			for _, col := range uk.Cols {
@@ -2219,6 +2564,7 @@ func (t *table) buildShowColumnsSnapshot(rowEstimate uint, columnNames *tableCol
 			}
 		}
 		distinctEstimate := atomic.LoadUint64(&c.DistinctEstimate)
+		rawDistinctEstimates[i] = distinctEstimate
 		if distinctEstimate == 0 {
 			distinctEstimate = uint64(rowEstimate)
 		}
@@ -2249,18 +2595,31 @@ func (t *table) buildShowColumnsSnapshot(rowEstimate uint, columnNames *tableCol
 		metadata: &tableShowColumnsSnapshotMetadata{
 			plannerColumnsFingerprint: plannerColumnsFingerprint,
 			columns: &tableShowColumnsMetadata{
-				names:             names,
-				distinctEstimates: distinctEstimates,
-				plannerStatistics: plannerStatistics,
+				names:                names,
+				distinctEstimates:    distinctEstimates,
+				rawDistinctEstimates: rawDistinctEstimates,
+				plannerStatistics:    plannerStatistics,
 			},
 			columnNames: columnNames,
 			columnRows:  scm.NewSlice(result),
 			constraints: emptyTableConstraints,
 		},
 	}
+	snapshot.metadata.description = buildSchemaTableDescription(columns, snapshot.metadata.columnRows)
 	if current := t.showColumnsSnapshot.Load(); current != nil {
+		snapshot.metadata.header = current.metadata.header
+		snapshot.metadata.catalogVersion = current.metadata.catalogVersion
+		snapshot.metadata.catalogPrevious = current.metadata.catalogPrevious
 		snapshot.metadata.statistics = current.metadata.statistics
+		snapshot.metadata.logicalIndexes = current.metadata.logicalIndexes
+		snapshot.metadata.indexRows = current.metadata.indexRows
 		snapshot.metadata.constraints = current.metadata.constraints
+		snapshot.metadata.storageConstraints = current.metadata.storageConstraints
+		snapshot.metadata.foreignByID = current.metadata.foreignByID
+		snapshot.metadata.declarations = current.metadata.declarations
+	} else {
+		snapshot.metadata.header = t.schemaMetadataHeader()
+		snapshot.metadata.declarations = buildTableDeclarations(snapshot.metadata.columnRows, snapshot.metadata.constraints)
 	}
 	return snapshot
 }
@@ -2292,29 +2651,136 @@ func (t *table) publishReadProgramSnapshot() {
 	t.publishShowColumnsSnapshot(false)
 }
 
-func (t *table) buildColumnNamesSnapshot() *tableColumnNamesSnapshot {
+// buildTableDeclarations copies only the descriptive fields of an immutable
+// SHOW render. Value payloads belong to that render or the native declarations;
+// no statistics, data traversal, SQL rules or catalog capabilities are added.
+// Schema mutation owners call it before publishing columns and constraints.
+func buildTableDeclarations(rows, constraints scm.Scmer) scm.Scmer {
+	columns := make([]scm.Scmer, len(rows.Slice()))
+	for index, row := range rows.Slice() {
+		fields := row.Slice()
+		length := 0
+		for field := 0; field < len(fields); field += 2 {
+			if !columnDescriptionStatistic(fields[field].String()) {
+				length += 2
+			}
+		}
+		declaration := make([]scm.Scmer, 0, length)
+		for field := 0; field < len(fields); field += 2 {
+			if !columnDescriptionStatistic(fields[field].String()) {
+				declaration = append(declaration, fields[field], fields[field+1])
+			}
+		}
+		columns[index] = scm.NewSlice(declaration)
+	}
+	return scm.NewSlice([]scm.Scmer{
+		scm.NewString("columns"), scm.NewSlice(columns),
+		scm.NewString("constraints"), constraints,
+	})
+}
+
+func columnDescriptionStatistic(name string) bool {
+	switch name {
+	case "DistinctEstimate", "RowEstimate", "StatisticsKnown", "StatisticsConfidence", "StatisticsSource", "DistinctEstimateSource", "NullFraction", "MinEstimate", "MaxEstimate", "AverageValueBytes":
+		return true
+	default:
+		return false
+	}
+}
+
+// Private declaration producers supply their actual committed predecessor.
+// Public constructor/load/publication owners pass nil; no private sparse input
+// is registered in public storage or reconstructed by a row reader.
+func (t *table) buildColumnNamesSnapshot(columns []*column, public *tableColumnNamesSnapshot) *tableColumnNamesSnapshot {
 	if t.publishedName.Load() == nil {
 		// The first column-directory publication belongs to the unpublished
 		// constructor/load. Later publications retain RENAME's immutable name.
 		name := t.Name
 		t.publishedName.CompareAndSwap(nil, &name)
 	}
-	exact := make(map[string]tableColumnName, len(t.Columns))
-	folded := make(map[string]tableColumnName, len(t.Columns))
-	for i, c := range t.Columns {
-		entry := tableColumnName{name: c.Name, ordinal: i}
+	exact := make(map[string]tableColumnName, len(columns))
+	renamed := false
+	folded := make(map[string]tableColumnName, len(columns))
+	hasDeclaredComputations := false
+	var initialByShard map[uuid.UUID]*nativeColumnInitialInput
+	var appendedInput *nativeColumnInitialInput
+	var initialBytes uint
+	for i, c := range columns {
+		if !isRuntimeComputedColumn(c) && c.ComputorDefinition == nil {
+			// Private appends have no public main storage. Their rows may already
+			// be realized original-T replacements, so this input provides only the
+			// sparse main side, never a default for those delta payloads. The
+			// actual constant extents below remain authoritative where present.
+			if public != nil {
+				if _, exists := public.exact[c.Name]; !exists {
+					if appendedInput == nil {
+						appendedInput = &nativeColumnInitialInput{fields: make(map[string]nativeColumnInitialValue)}
+						initialBytes += uint(unsafe.Sizeof(*appendedInput)) + 64
+					}
+					appendedInput.fields[c.Name] = nativeColumnInitialValue{main: new(StorageSparse)}
+					initialBytes += 128 + uint(unsafe.Sizeof(StorageSparse{}))
+				}
+			}
+			value := c.InitialValue
+			if c.recoverPersisted != nil && !value.IsNil() {
+				value = c.recoverPersisted(value)
+			}
+			for id, extent := range c.InitialValues {
+				identity, err := uuid.Parse(id)
+				if err != nil {
+					panic("invalid native column initialization identity")
+				}
+				if initialByShard == nil {
+					initialByShard = make(map[uuid.UUID]*nativeColumnInitialInput)
+					initialBytes += 64
+				}
+				input := initialByShard[identity]
+				if input == nil {
+					input = &nativeColumnInitialInput{fields: make(map[string]nativeColumnInitialValue)}
+					initialByShard[identity] = input
+					initialBytes += 128 + uint(unsafe.Sizeof(*input)) + 64
+				}
+				input.fields[c.Name] = nativeColumnInitialValue{columnRecoveryValue: columnRecoveryValue{Value: value, columnInitialExtent: extent}, main: &StorageConst{value: value, count: uint64(extent.MainRows)}}
+				initialBytes += 128 + uint(unsafe.Sizeof(StorageConst{})) + scm.ComputeSize(value) - uint(unsafe.Sizeof(scm.Scmer{}))
+			}
+		}
+		computed := c.ComputorDefinition != nil
+		hasDeclaredComputations = hasDeclaredComputations || computed
+		entry := tableColumnName{name: c.Name, ordinal: i, computed: computed}
+		if computed {
+			entry.computation = scm.NewSlice([]scm.Scmer{showStringSlice(c.ComputorInputCols), c.Computor})
+		}
 		exact[c.Name] = entry
-		foldedName := scm.CaseFoldKey(c.Name)
+		renamed = renamed || c.displayName() != c.Name
+		foldedName := scm.CaseFoldKey(c.displayName())
 		if _, exists := folded[foldedName]; !exists {
 			folded[foldedName] = entry
 		}
 	}
-	return &tableColumnNamesSnapshot{declarations: append([]*column(nil), t.Columns...), exact: exact, folded: folded}
+	if appendedInput != nil {
+		for _, input := range initialByShard {
+			for name, value := range appendedInput.fields {
+				if _, exists := input.fields[name]; !exists {
+					input.fields[name] = value
+					initialBytes += 128
+				}
+			}
+		}
+	}
+	visible := exact
+	if renamed {
+		visible = make(map[string]tableColumnName, len(columns))
+		for _, c := range columns {
+			visible[c.displayName()] = exact[c.Name]
+		}
+		initialBytes += 64 + uint(len(visible))*uint(unsafe.Sizeof(tableColumnName{}))
+	}
+	return &tableColumnNamesSnapshot{declarations: append([]*column(nil), columns...), exact: exact, visible: visible, folded: folded, hasDeclaredComputations: hasDeclaredComputations, initialByShard: initialByShard, appendedInitialInput: appendedInput, initialBytes: initialBytes}
 }
 
 func (t *table) publishColumnNamesSnapshot() *tableColumnNamesSnapshot {
 
-	snapshot := t.buildColumnNamesSnapshot()
+	snapshot := t.buildColumnNamesSnapshot(t.Columns, nil)
 	t.columnNamesSnapshot.Store(snapshot)
 	return snapshot
 }
@@ -2327,12 +2793,9 @@ var emptyTableConstraints = scm.NewSlice([]scm.Scmer{
 	scm.NewString("ForeignKeys"), scm.NewSlice(nil),
 })
 
-func (t *table) buildConstraintMetadata() scm.Scmer {
-	if len(t.Unique) == 0 && len(t.Foreign) == 0 {
-		return emptyTableConstraints
-	}
-	keys := make([]scm.Scmer, len(t.Unique))
-	for i, key := range t.Unique {
+func uniqueConstraintMetadata(definitions []uniqueKey) []scm.Scmer {
+	keys := make([]scm.Scmer, len(definitions))
+	for i, key := range definitions {
 		keys[i] = scm.NewSlice([]scm.Scmer{
 			scm.NewString("Id"), scm.NewString(key.Id),
 			scm.NewString("Cols"), showStringSlice(key.Cols),
@@ -2340,11 +2803,38 @@ func (t *table) buildConstraintMetadata() scm.Scmer {
 			scm.NewString("nulls_not_distinct"), scm.NewBool(key.NullsNotDistinct),
 		})
 	}
-	foreign := make([]scm.Scmer, 0, len(t.Foreign))
+	return keys
+}
+
+func (t *table) buildConstraintMetadata(foreignDeclarations []foreignKey) scm.Scmer {
+	if len(t.Unique) == 0 && len(foreignDeclarations) == 0 && len(t.Checks) == 0 {
+		return emptyTableConstraints
+	}
+	keys := uniqueConstraintMetadata(t.Unique)
+	for i, key := range t.Unique {
+		if indexOwnsKey(t.LogicalIndexes, key.Id) {
+			keys[i] = scm.NewSlice(append(keys[i].Slice(), scm.NewString("standalone_index"), scm.NewBool(true)))
+		}
+	}
+	constraints := []scm.Scmer{
+		scm.NewString("Unique"), scm.NewSlice(keys),
+		scm.NewString("ForeignKeys"), t.buildForeignConstraintMetadata(foreignDeclarations),
+	}
+	if len(t.Checks) != 0 {
+		constraints = append(constraints, scm.NewString("Checks"), checkConstraintMetadata(t.Checks, false))
+	}
+	return scm.NewSlice(constraints)
+}
+
+// Foreign descriptions consume only explicit declarations and this admitted
+// endpoint's stable name. Public amendments can build them outside schema locks
+// without reading or rebuilding unrelated UNIQUE metadata.
+func (t *table) buildForeignConstraintMetadata(foreignDeclarations []foreignKey) scm.Scmer {
+	foreign := make([]scm.Scmer, 0, len(foreignDeclarations))
 	// Self references can occur twice in the existing native endpoint directory.
 	// List each declaration once, without changing that enforcement directory.
-	seen := make(map[[3]string]bool, len(t.Foreign))
-	for _, key := range t.Foreign {
+	seen := make(map[[3]string]bool, len(foreignDeclarations))
+	for _, key := range foreignDeclarations {
 		identity := [3]string{key.Id, key.Tbl1, key.Tbl2}
 		if seen[identity] {
 			continue
@@ -2356,7 +2846,7 @@ func (t *table) buildConstraintMetadata() scm.Scmer {
 			role, other = "referencing", key.Tbl2
 			local, remote = key.Cols1, key.Cols2
 		}
-		foreign = append(foreign, scm.NewSlice([]scm.Scmer{
+		fields := []scm.Scmer{
 			scm.NewString("Id"), scm.NewString(key.Id),
 			scm.NewString("Role"), scm.NewString(role),
 			scm.NewString("LocalColumns"), showStringSlice(local),
@@ -2364,19 +2854,20 @@ func (t *table) buildConstraintMetadata() scm.Scmer {
 			scm.NewString("OtherColumns"), showStringSlice(remote),
 			scm.NewString("UpdateMode"), scm.NewString(showForeignKeyMode(key.Updatemode)),
 			scm.NewString("DeleteMode"), scm.NewString(showForeignKeyMode(key.Deletemode)),
-		}))
+		}
+		if key.Untrusted || key.Disabled {
+			fields = append(fields, scm.NewString("Enabled"), scm.NewBool(!key.Disabled), scm.NewString("Trusted"), scm.NewBool(!key.Untrusted && !key.Disabled))
+		}
+		foreign = append(foreign, scm.NewSlice(fields))
 	}
-	return scm.NewSlice([]scm.Scmer{
-		scm.NewString("Unique"), scm.NewSlice(keys),
-		scm.NewString("ForeignKeys"), scm.NewSlice(foreign),
-	})
+	return scm.NewSlice(foreign)
 }
 
 // Constraints borrows one immutable catalog publication. It never acquires a
 // schema/table/shard lock, visits storage, rebuilds metadata, or updates counters.
 func (t *table) Constraints() scm.Scmer {
 	if t != nil {
-		if snapshot := t.showColumnsSnapshot.Load(); snapshot != nil && !snapshot.metadata.constraints.IsNil() {
+		if snapshot := t.acceptedSchemaMetadata(nil, t.catalogVisibleMetadata); snapshot != nil && !snapshot.metadata.constraints.IsNil() {
 			return snapshot.metadata.constraints
 		}
 	}
@@ -2388,15 +2879,46 @@ func (t *table) Constraints() scm.Scmer {
 // lazy refresh carry forward immutable constraint metadata; they never inspect
 // mutable Foreign slices or acquire a catalog lock.
 func (t *table) publishShowColumnsSnapshot(constraintsChanged bool) scm.Scmer {
+	return t.publishShowColumnsSnapshotData(constraintsChanged, scm.NewNil())
+}
+
+// Imported unchanged logical cuts may retain ONLY their admitted descriptive
+// DATA token. Every physical/name/reader/statistics wrapper is still built and
+// published by this same owner. Normal declaration publishers always pass nil.
+func (t *table) publishShowColumnsSnapshotData(constraintsChanged bool, declarations scm.Scmer) scm.Scmer {
+	if constraintsChanged {
+		t.refreshForeignMemoryLocked()
+		t.refreshCheckMemoryLocked()
+	}
 	for {
 		current := t.showColumnsSnapshot.Load()
 		snapshot := t.buildShowColumnsSnapshot(t.CountEstimate(), nil)
+		snapshot.metadata.header = t.schemaMetadataHeader()
 		if constraintsChanged {
-			snapshot.metadata.constraints = t.buildConstraintMetadata()
+			snapshot.metadata.logicalIndexes = t.LogicalIndexes
+			snapshot.metadata.indexRows = logicalIndexRows(t.LogicalIndexes, snapshot.metadata.columnNames)
+			snapshot.metadata.constraints = t.buildConstraintMetadata(t.Foreign)
+			snapshot.metadata.storageConstraints = snapshot.metadata.constraints
+			snapshot.metadata.foreignByID = buildForeignMetadataDirectory(snapshot.metadata.constraints)
+			// Registered declaration publishers own schema/endpoint admission.
+			// A referenced endpoint's name change must acquire this table too;
+			// its immutable name/column packets therefore remain stable here.
+			// Unregistered constructors get their selected projection at their
+			// actual namespace publication; load also performs one final pass.
+			if t.schema != nil && t.schema.tables != nil && t.schema.tables.Get(t.Name) == t {
+				snapshot, _ = t.projectConstraintNames(snapshot, nil, nil)
+			}
+		}
+		if declarations.IsNil() {
+			snapshot.metadata.declarations = buildTableDeclarations(snapshot.metadata.columnRows, snapshot.metadata.constraints)
+		} else {
+			snapshot.metadata.declarations = declarations
+		}
+		if constraintsChanged {
 			t.columnNamesSnapshot.Store(snapshot.metadata.columnNames)
 			t.showColumnsSnapshot.Store(snapshot)
 		} else {
-			// A maintenance/lazy render must not overwrite a newer declaration.
+			// A column-only schema publication must not overwrite a newer owner.
 			if !t.showColumnsSnapshot.CompareAndSwap(current, snapshot) {
 				continue
 			}
@@ -2408,9 +2930,153 @@ func (t *table) publishShowColumnsSnapshot(constraintsChanged bool) scm.Scmer {
 			// its full snapshot. Never replace that directory with an older render.
 			t.columnNamesSnapshot.CompareAndSwap(oldNames, snapshot.metadata.columnNames)
 		}
+		t.publishSchemaDescription(snapshot)
 		t.publishPlannerStatsToken()
 		return snapshot.value
 	}
+}
+
+// A rollback can reuse its actual semantic predecessor only when every
+// restored physical column still has the captured immutable header/ordinal and
+// public name. Independent runtime additions/removals instead need a composed
+// successor; equal field values alone never authorize reuse of a publication.
+func restoredColumnSourcesMatch(columns []*column, previous *tableColumnNamesSnapshot) bool {
+	if previous == nil || len(columns) != len(previous.declarations) {
+		return false
+	}
+	for i, c := range columns {
+		// The original immutable profile is attested by the journal. A header
+		// which NOW acquired a mutable runtime role cannot retain that proof.
+		if c.IsTemp || c.RuntimeOnly || isRuntimeComputedColumn(c) {
+			return false
+		}
+		if c != previous.declarations[i] {
+			return false
+		}
+		physical, exact := previous.exact[c.Name]
+		visible, named := previous.visible[c.displayName()]
+		if !exact || !named || physical.name != c.Name || physical.ordinal != i || visible.ordinal != i || physical.computed != (c.ComputorDefinition != nil) {
+			return false
+		}
+	}
+	return true
+}
+
+// Only the original schema journal's restoration owner calls this publisher
+// after restoring logical fields under schemalock. Reuse its semantic packet,
+// never its old SHOW/statistics wrapper. Runtime columns and programs retain
+// their ordinary independent owner and current generation.
+func (t *table) publishRestoredShowColumnsSnapshot(names *tableColumnNamesSnapshot, before *tableShowColumnsSnapshot, mutableColumnSources bool) {
+	if before == nil || before.metadata == nil || names != before.metadata.columnNames {
+		panic("schema metadata restoration lost its captured column publication")
+	}
+	t.refreshForeignMemoryLocked()
+	t.refreshCheckMemoryLocked()
+	reuse := !mutableColumnSources && restoredColumnSourcesMatch(t.Columns, names)
+	if !reuse {
+		names = nil
+	}
+	for {
+		current := t.showColumnsSnapshot.Load()
+		rows := t.CountEstimate()
+		if current != nil {
+			rows = current.rowEstimate
+		}
+		snapshot := t.buildShowColumnsSnapshot(rows, names)
+		// The original schema undo owns logical constraints. Independent runtime
+		// trigger programs do not replace this column/constraint description.
+		snapshot.metadata.header = before.metadata.header
+		snapshot.metadata.logicalIndexes = before.metadata.logicalIndexes
+		snapshot.metadata.indexRows = before.metadata.indexRows
+		snapshot.metadata.constraints = before.metadata.constraints
+		snapshot.metadata.storageConstraints = before.metadata.storageConstraints
+		snapshot.metadata.foreignByID = before.metadata.foreignByID
+		if reuse {
+			snapshot.metadata.declarations = before.metadata.declarations
+		} else {
+			snapshot.metadata.declarations = buildTableDeclarations(snapshot.metadata.columnRows, snapshot.metadata.constraints)
+		}
+		if !t.showColumnsSnapshot.CompareAndSwap(current, snapshot) {
+			continue
+		}
+		// The schema lock excludes column publishers. Statistics may replace
+		// the wrapper but carry this same directory and declaration root.
+		t.columnNamesSnapshot.Store(snapshot.metadata.columnNames)
+		t.publishSchemaDescription(snapshot)
+		t.publishPlannerStatsToken()
+		return
+	}
+}
+
+// refreshShowColumnsStatistics publishes estimates while retaining the exact
+// schema-owned description. Maintenance never reconstructs declaration facts
+// from mutable columns or combines them with a different constraint revision.
+func (t *table) refreshShowColumnsStatistics() scm.Scmer {
+	for {
+		current := t.showColumnsSnapshot.Load()
+		var names *tableColumnNamesSnapshot
+		if current != nil {
+			names = current.metadata.columnNames
+		}
+		snapshot := t.buildShowColumnsSnapshot(t.CountEstimate(), names)
+		if current != nil {
+			snapshot.metadata.constraints = current.metadata.constraints
+			snapshot.metadata.storageConstraints = current.metadata.storageConstraints
+			snapshot.metadata.foreignByID = current.metadata.foreignByID
+			snapshot.metadata.declarations = current.metadata.declarations
+			snapshot.metadata.description = current.metadata.description
+		}
+		if t.showColumnsSnapshot.CompareAndSwap(current, snapshot) {
+			t.columnNamesSnapshot.CompareAndSwap(names, snapshot.metadata.columnNames)
+			t.publishPlannerStatsToken()
+			t.publishSchemaMetadata()
+			visible := t.catalogVisibleMetadata()
+			if visible.value.IsNil() {
+				return visible.metadata.columnRows
+			}
+			return visible.value
+		}
+	}
+}
+
+// Declarations borrows one immutable endpoint publication and adds its existing
+// semantic input lifetime/visibility facts. No native owner capability, lazy
+// schema construction or row/storage access enters the descriptive packet.
+func (t *table) Declarations(tx *TxContext) scm.Scmer {
+	if t == nil {
+		return scm.NewNil()
+	}
+	snapshot := t.descriptiveMetadataForTx(tx)
+	if snapshot == nil || snapshot.metadata == nil {
+		return scm.NewNil()
+	}
+	// These pure input facts describe this actual native generation,
+	// never its owner capability. A caller-owned source still needs
+	// its invocation after COMMIT; an unpublished public source needs
+	// its original transaction. The common logical lifetime owner
+	// excludes both from stateless maintained computations.
+	committed := t.committedAt(t.schema.catalogView().version)
+	callerInput := t.callerRelationScope() != nil
+	if committed && !callerInput {
+		return snapshot.metadata.declarations
+	}
+	declarations := snapshot.metadata.declarations.Slice()
+	extra := 0
+	if !committed {
+		extra += 2
+	}
+	if callerInput {
+		extra += 2
+	}
+	result := make([]scm.Scmer, len(declarations), len(declarations)+extra)
+	copy(result, declarations)
+	if !committed {
+		result = append(result, scm.NewString("visibility"), scm.NewString("transaction"))
+	}
+	if callerInput {
+		result = append(result, scm.NewString("lifetime"), scm.NewString("invocation"))
+	}
+	return scm.NewSlice(result)
 }
 
 func (t *table) invalidateShowColumnsSnapshot() {
@@ -2421,7 +3087,10 @@ func (t *table) invalidateShowColumnsSnapshot() {
 	for {
 		current := t.showColumnsSnapshot.Load()
 		snapshot := t.buildShowColumnsSnapshot(t.CountEstimate(), names)
+		snapshot.metadata.header = t.schemaMetadataHeader()
+		snapshot.metadata.declarations = buildTableDeclarations(snapshot.metadata.columnRows, snapshot.metadata.constraints)
 		if t.showColumnsSnapshot.CompareAndSwap(current, snapshot) {
+			t.publishSchemaDescription(snapshot)
 			break
 		}
 	}
@@ -2432,16 +3101,16 @@ func (t *table) invalidateShowColumnsSnapshot() {
 // name directory. Lookup is O(1) in column count, with no locks, shard access,
 // counters or lazy rendering. Constructors and DDL publish descriptions before
 // exposing the table; an unpublished/missing declaration returns nil.
-func (t *table) ShowColumn(name string, ignoreCase bool) scm.Scmer {
+func (t *table) ShowColumn(name string, ignoreCase bool, tx *TxContext) scm.Scmer {
 	if t == nil {
 		return scm.NewNil()
 	}
-	snapshot := t.showColumnsSnapshot.Load()
+	snapshot := t.descriptiveMetadataForTx(tx)
 	if snapshot == nil || snapshot.metadata == nil || snapshot.metadata.columnNames == nil {
 		return scm.NewNil()
 	}
 	names := snapshot.metadata.columnNames
-	resolved, ok := names.exact[name]
+	resolved, ok := names.visible[name]
 	if !ok && ignoreCase {
 		resolved, ok = names.folded[scm.CaseFoldKey(name)]
 	}
@@ -2453,6 +3122,28 @@ func (t *table) ShowColumn(name string, ignoreCase bool) scm.Scmer {
 	return scm.NewNil()
 }
 
+// ShowComputation borrows a declared computation from the same immutable
+// directory as ShowColumn. Runtime caches have no declaration and return nil.
+// The closed pure function retains no invocation, session or transaction.
+func (t *table) ShowComputation(name string, ignoreCase bool, tx *TxContext) scm.Scmer {
+	if t == nil {
+		return scm.NewNil()
+	}
+	snapshot := t.descriptiveMetadataForTx(tx)
+	if snapshot == nil || snapshot.metadata == nil || snapshot.metadata.columnNames == nil {
+		return scm.NewNil()
+	}
+	names := snapshot.metadata.columnNames
+	resolved, ok := names.exact[name]
+	if !ok && ignoreCase {
+		resolved, ok = names.folded[scm.CaseFoldKey(name)]
+	}
+	if !ok || !resolved.computed {
+		return scm.NewNil()
+	}
+	return resolved.computation
+}
+
 // ResolveColumnName reads immutable DDL metadata without scanning SHOW rows.
 func (t *table) ResolveColumnName(name string, ignoreCase bool) (string, bool) {
 	if t == nil {
@@ -2462,7 +3153,7 @@ func (t *table) ResolveColumnName(name string, ignoreCase bool) (string, bool) {
 	if snapshot == nil {
 		snapshot = t.publishColumnNamesSnapshot()
 	}
-	if resolved, ok := snapshot.exact[name]; ok {
+	if resolved, ok := snapshot.visible[name]; ok {
 		return resolved.name, true
 	}
 	if ignoreCase {
@@ -2472,15 +3163,20 @@ func (t *table) ResolveColumnName(name string, ignoreCase bool) (string, bool) {
 	return "", false
 }
 
-func (t *table) ShowColumns() scm.Scmer {
+func (t *table) ShowColumns(tx *TxContext) scm.Scmer {
 	if t == nil {
 		return scm.NewNil()
 	}
-	snapshot := t.showColumnsSnapshot.Load()
+	snapshot := t.descriptiveMetadataForTx(tx)
 	if snapshot != nil && !snapshot.value.IsNil() {
 		return snapshot.value
 	}
-	return t.publishShowColumnsSnapshot(false)
+	if snapshot != nil && snapshot.metadata != nil && !snapshot.metadata.columnRows.IsNil() {
+		return snapshot.metadata.columnRows
+	}
+	// Only an unpublished native constructor/test table can lack a declaration
+	// publication. Published and transactional metadata readers never render it.
+	return t.refreshShowColumnsStatistics()
 }
 
 // PlannerStatistics returns one immutable, atomically published catalog value.
@@ -2495,7 +3191,7 @@ func (t *table) PlannerStatistics() scm.Scmer {
 		if snapshot != nil && !snapshot.plannerValue.IsNil() {
 			return snapshot.plannerValue
 		}
-		t.publishShowColumnsSnapshot(false)
+		t.refreshShowColumnsStatistics()
 	}
 }
 
@@ -2514,7 +3210,7 @@ func (t *table) PlannerStatisticsFingerprint(includeFeedback bool) uint64 {
 			}
 			return snapshot.plannerFingerprint
 		}
-		t.publishShowColumnsSnapshot(false)
+		t.refreshShowColumnsStatistics()
 	}
 }
 
@@ -2600,8 +3296,8 @@ func (c *column) show(keyType string, distinctEstimate uint64, rowEstimate uint,
 		maxEstimate = plannerStats.MaxEstimate
 		averageValueBytes = scm.NewFloat(plannerStats.AverageValueBytes)
 	}
-	return scm.NewSlice([]scm.Scmer{
-		scm.NewString("Field"), scm.NewString(c.Name),
+	fields := []scm.Scmer{
+		scm.NewString("Field"), scm.NewString(c.displayName()),
 		scm.NewString("Type"), scm.NewString(typ),
 		scm.NewString("Collation"), scm.NewString(c.Collation),
 		scm.NewString("RawType"), scm.NewString(c.Typ),
@@ -2610,10 +3306,19 @@ func (c *column) show(keyType string, distinctEstimate uint64, rowEstimate uint,
 		scm.NewString("Key"), scm.NewString(keyType),
 		scm.NewString("Default"), c.Default,
 		scm.NewString("DefaultExpression"), scm.NewString(c.DefaultExpression),
+		scm.NewString("DefaultDeferred"), scm.NewBool(c.DefaultDeferred),
 		scm.NewString("DefaultName"), scm.NewString(c.DefaultName),
 		scm.NewString("Extra"), scm.NewString(extra),
+		scm.NewString("GenerationStart"), func() scm.Scmer {
+			if c.generatedIDs != nil {
+				return scm.NewString(strconv.FormatInt(c.generatedIDs.Start, 10))
+			}
+			return scm.NewNil()
+		}(),
+		scm.NewString("Computed"), scm.NewBool(isRuntimeComputedColumn(c)),
 		scm.NewString("Privileges"), scm.NewString("select,insert,update,references"),
 		scm.NewString("Comment"), scm.NewString(c.Comment),
+		scm.NewString("Properties"), c.DeclarationProperties.description(),
 		scm.NewString("DistinctEstimate"), scm.NewInt(int64(distinctEstimate)),
 		scm.NewString("RowEstimate"), scm.NewInt(int64(rowEstimate)),
 		scm.NewString("StatisticsKnown"), scm.NewBool(statisticsKnown),
@@ -2630,7 +3335,11 @@ func (c *column) show(keyType string, distinctEstimate uint64, rowEstimate uint,
 		scm.NewString("MaxEstimate"), maxEstimate,
 		scm.NewString("AverageValueBytes"), averageValueBytes,
 		scm.NewString("EnumValues"), showStringSlice(c.EnumValues),
-	})
+	}
+	if c.displayName() != c.Name {
+		fields = append(fields, scm.NewString("StorageField"), scm.NewString(c.Name))
+	}
+	return scm.NewSlice(fields)
 }
 
 // distinctEstimateFor returns the DistinctEstimate for this column.
@@ -2699,6 +3408,7 @@ func truncateStringCharacters(value string, limit int) string {
 }
 
 func (c *column) UpdateSanitizer() {
+	c.recoverPersisted = nil
 	typ := strings.ToUpper(c.Typ)
 	allowNull := c.AllowNull
 	name := c.Name
@@ -2745,6 +3455,11 @@ func (c *column) UpdateSanitizer() {
 				if _, err := strconv.ParseFloat(v.String(), 64); err != nil {
 					panic("cannot convert string to DECIMAL for column " + name + ": " + v.String())
 				}
+			}
+			// A scale-zero integer is already normalized. Passing it through
+			// float64 would discard low bits before either storage or WAL sees it.
+			if len(dims) >= 2 && dims[1] == 0 && v.IsInt() {
+				return v
 			}
 			f := v.Float()
 			if len(dims) >= 2 && dims[1] == 0 {
@@ -2796,6 +3511,10 @@ func (c *column) UpdateSanitizer() {
 			}
 			return scm.NewDate(v.Int())
 		}
+		// Historical calendar WAL used public JSON text. Restore only its
+		// native scalar representation; recovery never reruns defaults,
+		// identities, triggers, string limits or other assignment policies.
+		c.recoverPersisted = inner
 	case "ENUM":
 		if len(c.EnumValues) == 0 || len(c.EnumValues) > 65535 {
 			panic("ENUM requires between 1 and 65535 labels for column " + name)
@@ -2903,11 +3622,13 @@ func (c *column) Alter(key string, val scm.Scmer) scm.Scmer {
 	case "default":
 		c.Default = val
 		c.DefaultExpression = ""
+		c.DefaultDeferred = false
 		c.DefaultName = ""
 		return c.Default
 	case "default_expression":
 		c.Default = scm.NewNil()
 		c.DefaultExpression = scm.String(val)
+		c.DefaultDeferred = false
 		c.DefaultName = ""
 		return scm.NewString(c.DefaultExpression)
 	case "add_default", "default_declaration":
@@ -2915,13 +3636,17 @@ func (c *column) Alter(key string, val scm.Scmer) scm.Scmer {
 			panic("column already has a default")
 		}
 		parts := mustScmerSlice(val, "default declaration")
-		if len(parts) != 3 || !parts[1].IsString() || !parts[2].IsString() {
-			panic("default declaration requires value, expression and name")
+		if (len(parts) != 3 && len(parts) != 4) || !parts[1].IsString() || !parts[2].IsString() || len(parts) == 4 && !parts[3].IsBool() {
+			panic("default declaration requires value, expression, name and optional deferred flag")
 		}
-		c.Default, c.DefaultExpression, c.DefaultName = parts[0], parts[1].String(), parts[2].String()
+		deferred := len(parts) == 4 && parts[3].Bool()
+		if deferred && (!parts[0].IsNil() || parts[1].String() == "") {
+			panic("deferred default requires an opaque source and no constant value")
+		}
+		c.Default, c.DefaultExpression, c.DefaultName, c.DefaultDeferred = parts[0], parts[1].String(), parts[2].String(), deferred
 		return c.Default
 	case "drop_default":
-		c.Default, c.DefaultExpression, c.DefaultName = scm.NewNil(), "", ""
+		c.Default, c.DefaultExpression, c.DefaultName, c.DefaultDeferred = scm.NewNil(), "", "", false
 		return scm.NewBool(true)
 	case "null":
 		c.AllowNull = scm.ToBool(val)
@@ -2934,6 +3659,20 @@ func (c *column) Alter(key string, val scm.Scmer) scm.Scmer {
 		c.Collation = scm.String(val)
 		c.UpdateSanitizer()
 		return scm.NewString(c.Collation)
+	case "properties":
+		c.DeclarationProperties = columnPropertiesFromValue(val)
+		return scm.NewBool(true)
+	case "drop_property":
+		if !val.IsString() || val.String() == "" {
+			panic("column property removal requires a nonempty key")
+		}
+		if _, found := c.DeclarationProperties[val.String()]; !found {
+			return scm.NewBool(false)
+		}
+		properties := maps.Clone(c.DeclarationProperties)
+		delete(properties, val.String())
+		c.DeclarationProperties = properties
+		return scm.NewBool(true)
 	case "comment":
 		c.Comment = scm.String(val)
 		return scm.NewString(c.Comment)
@@ -2985,7 +3724,7 @@ func (t *table) columnDeclarations() []*column {
 // requires revalidation against the prepared output. INSERT IGNORE cannot skip it.
 func validateInsertColumns(columns []string, declarations []*column) {
 	for _, c := range declarations {
-		if c.AllowNull || c.AutoIncrement || c.hasDefault() {
+		if c.ComputorDefinition != nil || c.AllowNull || c.AutoIncrement || c.hasDefault() {
 			continue
 		}
 		found := false
@@ -3006,9 +3745,12 @@ func validateInsertColumns(columns []string, declarations []*column) {
 // shard locks, retained until the caller attaches the complete declaration,
 // so an overlapping INSERT cannot publish an uninitialized new-column slot.
 // No ordinary reader or INSERT needs to inspect these initialization records.
-func (t *table) initializeColumnRowsLocked(tx *TxContext, c *column, fillExisting, unique, nullsNotDistinct bool) (release func()) {
+func (t *table) initializeColumnRowsLocked(tx *TxContext, c *column, fillExisting, unique, nullsNotDistinct, prefixOnly bool) (release func()) {
 	value := scm.NewNil()
 	if c.hasDefault() {
+		if c.DefaultDeferred {
+			panic("deferred default requires explicit historical column initialization")
+		}
 		declared := c.defaultValue()
 		if c.sanitizer != nil {
 			declared = c.sanitizer(declared)
@@ -3089,6 +3831,12 @@ func (t *table) initializeColumnRowsLocked(tx *TxContext, c *column, fillExistin
 	rows := make([][][]scm.Scmer, len(shards))
 	initial := make(map[string]columnInitialExtent, len(shards))
 	for i, shard := range shards {
+		if prefixOnly {
+			// The immutable prefix supplies old values without overwriting an
+			// existing row or allocating a packed slot that undo could reuse.
+			initial[shard.uuid.String()] = columnInitialExtent{shard.main_count, uint32(len(shard.deltaRows()))}
+			continue
+		}
 		if shard.main_count == 0 && len(shard.deltaRows()) == 0 {
 			positions[i] = -1
 			continue
@@ -3116,6 +3864,10 @@ func (t *table) initializeColumnRowsLocked(tx *TxContext, c *column, fillExistin
 		c.InitialValues = initial
 	}
 	for i, shard := range shards {
+		if prefixOnly {
+			shard.columns[c.Name] = &StorageConst{value: value, count: uint64(shard.main_count)}
+			continue
+		}
 		if positions[i] == -1 {
 			shard.columns[c.Name] = new(StorageSparse)
 			continue
@@ -3128,23 +3880,38 @@ func (t *table) initializeColumnRowsLocked(tx *TxContext, c *column, fillExistin
 	return release
 }
 
-// createColumnLocked mutates table metadata while the database schemalock is
-// held. It does not persist schema.json yet; callers must follow up with a
-// single saveLockedAndUnlock once the whole DDL mutation is complete.
-func (t *table) createColumnLocked(name string, typ string, typdimensions []int, extrainfo []scm.Scmer, initializeExisting bool, tx *TxContext) (*column, bool) {
-	ignoreCase := false
-	for i := 0; i+1 < len(extrainfo); i += 2 {
-		if scm.String(extrainfo[i]) == "name_ignorecase" {
-			ignoreCase = scm.ToBool(extrainfo[i+1])
-		}
-	}
-	for _, c := range t.Columns {
-		if c.Name == name || (ignoreCase && strings.EqualFold(c.Name, name)) {
-			return nil, false // column already exists
-		}
-	}
+// This is a native declaration effect, independent of SQL syntax. No
+// callback, generated value, enforcement program or old physical name is
+// admitted by the weaker implicit append profile.
+func (definition decodedColumnDefinition) scalarAppend() bool {
+	c := definition.column
+	return c != nil && !c.IsTemp && !c.RuntimeOnly && !c.AutoIncrement && len(definition.unique) == 0 &&
+		!c.DefaultDeferred && c.DefaultExpression == "" && c.OnUpdate.IsNil() && len(c.DeclarationProperties) == 0 &&
+		validateColumnInitialScalar(c.Default) == nil
+}
 
-	var c column
+func nativeScalarAppendTarget(t *table) bool {
+	return t != nil && t.schema != nil && !t.RuntimeOnly && !t.Ephemeral && !t.ScopedSchema &&
+		t.dataOwner == nil && t.callerRelationScope() == nil && t.PersistencyMode != Cache && !nativeCatalogRelation(t) &&
+		!t.retired.Load() && GetDatabase(t.schema.Name) == t.schema && t.schema.tables.Get(t.Name) == t &&
+		activeReplication(t.schema) == nil && !sharedClusterDatabase(t.schema.Name)
+}
+
+type decodedColumnDefinition struct {
+	column           *column
+	unique           []uniqueKey
+	fillExisting     bool
+	hasDefault       bool
+	nullsNotDistinct bool
+}
+
+// Decode declaration data before either immediate or original-T publication.
+// This owner performs no table, shard, catalog or row mutation.
+func decodeColumnDefinition(name, typ string, typdimensions []int, extrainfo []scm.Scmer) decodedColumnDefinition {
+	if len(extrainfo)%2 != 0 {
+		panic("column attributes must be key/value pairs")
+	}
+	c := new(column)
 	var uniqueKeys []uniqueKey
 	constraintName := ""
 	nullsNotDistinct := false
@@ -3181,6 +3948,11 @@ func (t *table) createColumnLocked(name string, typ string, typdimensions []int,
 			c.Default = extrainfo[i+1]
 		case "default_expression":
 			c.DefaultExpression = scm.String(extrainfo[i+1])
+		case "default_deferred":
+			if !extrainfo[i+1].IsBool() {
+				panic("deferred default flag must be Boolean")
+			}
+			c.DefaultDeferred = extrainfo[i+1].Bool()
 		case "default_name":
 			c.DefaultName = scm.String(extrainfo[i+1])
 		case "update":
@@ -3190,6 +3962,8 @@ func (t *table) createColumnLocked(name string, typ string, typdimensions []int,
 			for i, label := range c.EnumValues {
 				c.EnumValues[i] = strings.TrimRight(label, " ")
 			}
+		case "properties":
+			c.DeclarationProperties = columnPropertiesFromValue(extrainfo[i+1])
 		case "comment":
 			c.Comment = scm.String(extrainfo[i+1])
 		case "collate":
@@ -3213,6 +3987,39 @@ func (t *table) createColumnLocked(name string, typ string, typdimensions []int,
 		uniqueKeys[i].NullsNotDistinct = nullsNotDistinct
 		uniqueKeys[i].ConstraintName = constraintName
 	}
+	if strings.EqualFold(c.Typ, "ENUM") && !c.AllowNull && !hasDefault && len(c.EnumValues) > 0 {
+		c.Default = scm.NewString(c.EnumValues[0])
+	}
+	if c.DefaultDeferred && (!c.Default.IsNil() || c.DefaultExpression == "") {
+		panic("deferred default requires an opaque source and no constant value")
+	}
+	c.UpdateSanitizer()
+	return decodedColumnDefinition{c, uniqueKeys, fillExisting, hasDefault, nullsNotDistinct}
+}
+
+// createColumnLocked mutates table metadata while the database schemalock is
+// held. It does not persist schema.json yet; callers must follow up with a
+// single saveLockedAndUnlock once the whole DDL mutation is complete.
+func (t *table) createColumnLocked(name string, typ string, typdimensions []int, extrainfo []scm.Scmer, initializeExisting bool, tx *TxContext) (*column, bool) {
+	ignoreCase := false
+	for i := 0; i+1 < len(extrainfo); i += 2 {
+		if scm.String(extrainfo[i]) == "name_ignorecase" {
+			ignoreCase = scm.ToBool(extrainfo[i+1])
+		}
+	}
+	for _, c := range t.Columns {
+		if c.displayName() == name || (ignoreCase && strings.EqualFold(c.displayName(), name)) {
+			return nil, false // column already exists
+		}
+	}
+
+	definition := decodeColumnDefinition(name, typ, typdimensions, extrainfo)
+	c, uniqueKeys, fillExisting := definition.column, definition.unique, definition.fillExisting
+	t.allocateColumnStorage(c, t.Columns)
+	for i := range uniqueKeys {
+		uniqueKeys[i].Cols = []string{c.Name}
+	}
+	nullsNotDistinct := definition.nullsNotDistinct
 	if len(uniqueKeys) != 0 {
 		validateUniqueConstraintNames(append(append([]uniqueKey(nil), t.Unique...), uniqueKeys...))
 	}
@@ -3224,17 +4031,13 @@ func (t *table) createColumnLocked(name string, typ string, typdimensions []int,
 		// An unpublished CREATE definition is checked against other tables at
 		// its atomic namespace publication. ADD already owns schema membership.
 		if t.schema.tables.Get(t.Name) == t {
-			conflict = conflict || t.schema.hasDeclarationNameLocked(c.DefaultName, nil)
+			conflict = conflict || t.schema.hasDeclarationNameLocked(c.DefaultName, nil, nil)
 		}
 		if conflict {
 			panic("declaration name already exists: " + c.DefaultName)
 		}
 	}
-	if strings.EqualFold(c.Typ, "ENUM") && !c.AllowNull && !hasDefault && len(c.EnumValues) > 0 {
-		c.Default = scm.NewString(c.EnumValues[0])
-	}
-	c.UpdateSanitizer()
-	if !initializeExisting && !c.IsTemp && c.hasDefault() {
+	if !initializeExisting && !c.IsTemp && c.hasDefault() && !c.DefaultDeferred {
 		declared := c.defaultValue()
 		if c.sanitizer != nil {
 			declared = c.sanitizer(declared)
@@ -3243,9 +4046,9 @@ func (t *table) createColumnLocked(name string, typ string, typdimensions []int,
 			c.Default = declared
 		}
 	}
-	cp := &c
+	cp := c
 	if initializeExisting && !c.IsTemp && !c.AutoIncrement {
-		release := t.initializeColumnRowsLocked(tx, cp, fillExisting, len(uniqueKeys) != 0, nullsNotDistinct)
+		release := t.initializeColumnRowsLocked(tx, cp, fillExisting, len(uniqueKeys) != 0, nullsNotDistinct, definition.scalarAppend())
 		defer release()
 		if len(uniqueKeys) != 0 {
 			t.Unique = append(t.Unique, uniqueKeys...)
@@ -3265,7 +4068,7 @@ func (t *table) createColumnLocked(name string, typ string, typdimensions []int,
 		}
 		// mutate shard column map under shard lock to avoid races with readers
 		s.mu.Lock()
-		s.columns[name] = new(StorageSparse)
+		s.columns[c.Name] = new(StorageSparse)
 		s.mu.Unlock()
 	}
 	for _, s := range t.PShards {
@@ -3274,7 +4077,7 @@ func (t *table) createColumnLocked(name string, typ string, typdimensions []int,
 		}
 		// mutate shard column map under shard lock to avoid races with readers
 		s.mu.Lock()
-		s.columns[name] = new(StorageSparse)
+		s.columns[c.Name] = new(StorageSparse)
 		s.mu.Unlock()
 	}
 	return cp, true
@@ -3361,20 +4164,23 @@ func (col *column) evict(_ evictionMode, currentSize int64, freedByType *[numEvi
 }
 
 func (t *table) createColumnDDLLocked(name string, typ string, typdimensions []int, extrainfo []scm.Scmer, queryTx *TxContext) bool {
+	t.requireCatalogDataVisibility(queryTx)
 	// Ordinary DDL retains its existing fast path. Statement preparation must
 	// find and pin the current definition atomically with cache eviction.
 	if queryTx == nil {
 		for _, c := range t.columnDeclarations() {
-			if c.Name == name {
+			if c.displayName() == name {
 				return false
 			}
 		}
 	}
-	// A fresh nullable declaration whose old value is NULL needs only the
-	// existing sparse storage. Retired names and untracked restored schemas
-	// retain recovery extents so old files/WAL cannot resurrect an incarnation.
+	// A fresh nullable declaration whose old value is NULL needs only sparse
+	// storage unless its equal-NULL unique key must validate existing rows.
+	// Retired names and untracked restored schemas retain recovery extents so
+	// old files/WAL cannot resurrect an incarnation.
 	allowNull, fillExisting, isTemp := true, true, false
 	valueDefault, expressionDefault := false, false
+	unique, nullsNotDistinct := false, false
 	for i := 0; i+1 < len(extrainfo); i += 2 {
 		switch scm.String(extrainfo[i]) {
 		case "temp":
@@ -3383,13 +4189,17 @@ func (t *table) createColumnDDLLocked(name string, typ string, typdimensions []i
 			allowNull = scm.ToBool(extrainfo[i+1])
 		case "fill_existing":
 			fillExisting = scm.ToBool(extrainfo[i+1])
+		case "primary", "unique":
+			unique = true
+		case "nulls_not_distinct":
+			nullsNotDistinct = scm.ToBool(extrainfo[i+1])
 		case "default":
 			valueDefault = !extrainfo[i+1].IsNil()
 		case "default_expression":
 			expressionDefault = scm.String(extrainfo[i+1]) != ""
 		}
 	}
-	initializeExisting := !isTemp && (!allowNull || fillExisting && (valueDefault || expressionDefault) || t.DroppedColumns == nil || t.DroppedColumns[name])
+	initializeExisting := !isTemp && (!allowNull || unique && nullsNotDistinct || fillExisting && (valueDefault || expressionDefault) || t.DroppedColumns == nil || t.DroppedColumns[name])
 
 	if initializeExisting {
 		// Overflow append also owns maintenanceMu before schema publication.
@@ -3422,7 +4232,7 @@ func (t *table) createColumnDDLLocked(name string, typ string, typdimensions []i
 		}
 	}()
 	for _, c := range t.Columns {
-		if c.Name == name {
+		if c.displayName() == name {
 			if c.IsTemp {
 				if !queryTx.retainQueryColumn(t, c) {
 					metadataLocked = false
@@ -3470,25 +4280,41 @@ func (t *table) CreateColumn(tx *TxContext, name string, typ string, typdimensio
 			temporary = true
 		}
 	}
-	if tx == nil && !temporary && !t.RuntimeOnly && !t.isEphemeralQueryTable() {
+	effect := schemaMutationDefinitions
+	original := t
+	body := func(tx *TxContext) bool {
+		var access WriteAccess
+		if !temporary {
+			t, access = t.schemaWrite(tx)
+			defer access.Release()
+		}
+		if effect == schemaMutationScalarAppend && (t != original || !nativeScalarAppendTarget(t) || t.DroppedColumns[name] ||
+			!decodeColumnDefinition(name, typ, typdimensions, extrainfo).scalarAppend()) {
+			panic("scalar append lost its original native declaration input")
+		}
+		t.ddlMu.Lock()
+		defer t.ddlMu.Unlock()
+		return t.createColumnDDLLocked(name, typ, typdimensions, extrainfo, tx)
+	}
+	if temporary || t.RuntimeOnly {
+		return body(tx)
+	}
+	if tx == nil {
 		var result bool
-		schemaAutocommit(func(current *TxContext) { result = t.CreateColumn(current, name, typ, typdimensions, extrainfo) })
+		schemaAutocommit(func(current *TxContext) {
+			result = withSchemaStatement(current, []*database{t.schema}, schemaMutationDefinitions, func(binding *TxContext) bool {
+				// Decide the native effect only after the original schema owner
+				// protects the actual header and physical retirement directory.
+				if nativeScalarAppendTarget(t) && !t.DroppedColumns[name] &&
+					decodeColumnDefinition(name, typ, typdimensions, extrainfo).scalarAppend() {
+					effect = schemaMutationScalarAppend
+				}
+				return schemaMutation(binding, []*table{t}, effect, body)
+			})
+		})
 		return result
 	}
-	var schemaAccess WriteAccess
-	if !temporary {
-		if tx != nil {
-			tx.writeSchema(t.schema)
-		}
-		t, schemaAccess = t.schemaWrite(tx)
-		defer schemaAccess.Release()
-		if tx != nil {
-			tx.recordSchema(t, false)
-		}
-	}
-	t.ddlMu.Lock()
-	defer t.ddlMu.Unlock()
-	return t.createColumnDDLLocked(name, typ, typdimensions, extrainfo, tx)
+	return schemaMutation(tx, []*table{t}, effect, body)
 }
 
 // cloneStoredColumnDeclaration preserves immutable persistence/default data.
@@ -3496,16 +4322,18 @@ func (t *table) CreateColumn(tx *TxContext, name string, typ string, typdimensio
 // traffic remain advisory snapshots, never moved authority or synchronization.
 func cloneStoredColumnDeclaration(current *column) *column {
 	replacement := &column{
-		Name: current.Name, Typ: current.Typ, Typdimensions: append([]int(nil), current.Typdimensions...),
+		Name: current.Name, visibleName: current.visibleName, Typ: current.Typ, Typdimensions: append([]int(nil), current.Typdimensions...),
 		EnumValues:        append([]string(nil), current.EnumValues...),
 		PartitioningScore: current.PartitioningScore,
-		AutoIncrement:     current.AutoIncrement, Default: current.Default,
-		DefaultExpression: current.DefaultExpression,
-		DefaultName:       current.DefaultName,
-		InitialValue:      current.InitialValue, InitialValues: current.InitialValues,
+		AutoIncrement:     current.AutoIncrement, generatedIDs: current.generatedIDs, Default: current.Default,
+		DefaultExpression: current.DefaultExpression, DefaultDeferred: current.DefaultDeferred,
+		DefaultName:  current.DefaultName,
+		InitialValue: current.InitialValue, InitialValues: current.InitialValues,
 		OnUpdate: current.OnUpdate, AllowNull: current.AllowNull,
 		Collation: current.Collation, Comment: current.Comment,
-		sanitizer: current.sanitizer,
+		DeclarationProperties: maps.Clone(current.DeclarationProperties),
+		sanitizer:             current.sanitizer,
+		recoverPersisted:      current.recoverPersisted,
 	}
 	replacement.partitioningTraffic.Store(current.partitioningTraffic.Load())
 	replacement.partitioningRangeTraffic.Store(current.partitioningRangeTraffic.Load())
@@ -3519,79 +4347,107 @@ func cloneStoredColumnDeclaration(current *column) *column {
 // schema owner and immutable stored-column publication as complete declarations.
 // Cache/computed columns retain their existing descriptor/lifecycle identity.
 func (t *table) AlterColumn(tx *TxContext, name, operation string, value scm.Scmer) scm.Scmer {
+	if operation == "auto_increment" && scm.ToInt(value) > 1 {
+		t.prepareAllocatorRecovery()
+	}
 	if operation == "drop" {
-		return scm.NewBool(t.DropColumn(tx, name))
-	}
-	if tx == nil && !t.RuntimeOnly {
-		var result scm.Scmer
-		schemaAutocommit(func(current *TxContext) { result = t.AlterColumn(current, name, operation, value) })
-		return result
-	}
-	if tx != nil && !t.RuntimeOnly {
-		tx.recordSchema(t, false)
-	}
-	t, schemaAccess := t.schemaWrite(tx)
-	defer schemaAccess.Release()
-	requireTableMaintenance(t.schema.Name, t.Name, maintenanceAlter)
-	t.ddlMu.Lock()
-	defer t.ddlMu.Unlock()
-	t.schema.schemalock.Lock()
-	metadataLocked := true
-	defer func() {
-		if metadataLocked {
-			t.schema.schemalock.Unlock()
-		}
-	}()
-	for index, current := range t.Columns {
-		if (operation != "drop_default" && current.Name != name) ||
-			(operation == "drop_default" && (current.DefaultName == "" || !strings.EqualFold(current.DefaultName, name))) {
-			continue
-		}
-		result := scm.NewBool(true)
-		if operation == "auto_increment" && scm.ToInt(value) > 1 {
-			// This is the existing allocator update; no column clone owns it.
-			atomic.StoreUint64(&t.Auto_increment, uint64(scm.ToInt(value)))
-		} else {
-			replacement := current
-			if !current.IsTemp && !isRuntimeComputedColumn(current) {
-				if atomic.LoadInt64(&current.cacheUsers) != 0 {
-					panic("column declaration has an active cache lifecycle owner")
-				}
-				replacement = cloneStoredColumnDeclaration(current)
-			}
-			if operation == "auto_increment" {
-				replacement.AutoIncrement = scm.ToBool(value)
-			} else {
-				if replacement != current && (operation == "type" || operation == "dimensions" || operation == "null") {
-					replacement.sanitizer = nil
-				}
-				result = scm.NewBool(scm.ToBool(replacement.Alter(operation, value)))
-				if replacement.DefaultName != "" && replacement.DefaultName != current.DefaultName &&
-					t.schema.hasDeclarationNameLocked(replacement.DefaultName, current) {
-					panic("declaration name already exists: " + replacement.DefaultName)
-				}
-				if operation == "add_default" || operation == "default_declaration" {
-					result = scm.NewBool(true)
-				}
-				if replacement != current && (operation == "type" || operation == "dimensions" || operation == "null") {
-					replacement.UpdateSanitizer()
-				}
-			}
-			if replacement != current {
-				columns := append([]*column(nil), t.Columns...)
-				columns[index] = replacement
-				t.Columns = columns
-			}
-		}
-		t.publishShowColumnsSnapshot(true)
-		metadataLocked = false
-		t.finishSchemaMutationLocked(tx, t.schemaSaveMode(), !current.RuntimeOnly)
-		return result
+		return scm.NewBool(t.DropColumn(tx, name, scm.NewNil()))
 	}
 	if operation == "drop_default" {
-		return scm.NewBool(false)
+		requireTableMaintenance(t.schema.Name, t.Name, maintenanceAlter)
+		t.schema.GetRead(tx).Release()
+		if !t.mayHaveDefaultDeclaration(name, tx) {
+			return scm.NewBool(false)
+		}
 	}
-	panic("column " + t.schema.Name + "." + t.Name + "." + name + " does not exist")
+	effect := schemaMutationDefinitions
+	if tx == nil && rawCompatibleColumnHeader(t, name, operation, value) {
+		effect = schemaMutationCompatibleHeader
+	}
+	original := t
+	return schemaMutation(tx, []*table{t}, effect, func(tx *TxContext) scm.Scmer {
+		t, schemaAccess := t.schemaWrite(tx)
+		defer schemaAccess.Release()
+		if effect == schemaMutationCompatibleHeader && (t != original || !rawCompatibleColumnHeader(t, name, operation, value)) {
+			panic("compatible column header lost its original declaration")
+		}
+		requireTableMaintenance(t.schema.Name, t.Name, maintenanceAlter)
+		if t.RuntimeOnly {
+			defer t.admitNativeMaintenance()()
+		}
+		t.ddlMu.Lock()
+		defer t.ddlMu.Unlock()
+		t.schema.schemalock.Lock()
+		metadataLocked := true
+		defer func() {
+			if metadataLocked {
+				t.schema.schemalock.Unlock()
+			}
+		}()
+		for index, current := range t.Columns {
+			if (operation != "drop_default" && current.Name != name) ||
+				(operation == "drop_default" && (current.DefaultName == "" || !strings.EqualFold(current.DefaultName, name))) {
+				continue
+			}
+			result := scm.NewBool(true)
+			t.requireDeclaredColumnAlter(current, operation, value)
+			if operation == "auto_increment" && scm.ToInt(value) > 1 {
+				// The actual schema access, maintenance admission and ddlMu retain
+				// this generation and declaration. Reservation may checkpoint the
+				// shared schema owner, which takes schemalock.RLock itself.
+				metadataLocked = false
+				t.schema.schemalock.Unlock()
+				func() {
+					defer func() {
+						t.schema.schemalock.Lock()
+						metadataLocked = true
+					}()
+					t.reserveAutoIncrement(tableIDExplicit{High: uint64(scm.ToInt(value)), Advance: true}, 0, nil)
+				}()
+			} else {
+				replacement := current
+				if !current.IsTemp && !isRuntimeComputedColumn(current) {
+					if atomic.LoadInt64(&current.cacheUsers) != 0 {
+						panic("column declaration has an active cache lifecycle owner")
+					}
+					replacement = cloneStoredColumnDeclaration(current)
+				}
+				if operation == "claim_property" {
+					replacement = t.claimColumnProperty(t.Columns, index, decodeColumnPropertyClaim(value))
+				} else if operation == "auto_increment" {
+					replacement.AutoIncrement = scm.ToBool(value)
+				} else {
+					if replacement != current && (operation == "type" || operation == "dimensions" || operation == "null") {
+						replacement.sanitizer = nil
+					}
+					result = scm.NewBool(scm.ToBool(replacement.Alter(operation, value)))
+					if replacement.DefaultName != "" && replacement.DefaultName != current.DefaultName &&
+						t.schema.hasDeclarationNameLocked(replacement.DefaultName, current, nil) {
+						panic("declaration name already exists: " + replacement.DefaultName)
+					}
+					if operation == "add_default" || operation == "default_declaration" {
+						result = scm.NewBool(true)
+					}
+					if replacement != current && (operation == "type" || operation == "dimensions" || operation == "null") {
+						replacement.UpdateSanitizer()
+					}
+				}
+				if replacement != current {
+					columns := append([]*column(nil), t.Columns...)
+					columns[index] = replacement
+					t.Columns = columns
+				}
+			}
+			t.publishShowColumnsSnapshot(true)
+			metadataLocked = false
+			t.finishSchemaMutationLocked(tx, t.schemaSaveMode(), !current.RuntimeOnly)
+			return result
+		}
+		if operation == "drop_default" {
+			return scm.NewBool(false)
+		}
+		panic("column " + t.schema.Name + "." + t.Name + "." + name + " does not exist")
+	})
 }
 
 // AlterColumnDeclaration replaces an ordinary stored column's complete
@@ -3602,36 +4458,29 @@ func (t *table) AlterColumn(tx *TxContext, name, operation string, value scm.Scm
 // replaced. Runtime statistics and partitioning traffic are advisory snapshots;
 // late observations on the old descriptor may be discarded.
 func (t *table) AlterColumnDeclaration(tx *TxContext, name string, declaration, expected scm.Scmer) bool {
-	if tx == nil && !t.RuntimeOnly {
-		var result bool
-		schemaAutocommit(func(current *TxContext) { result = t.AlterColumnDeclaration(current, name, declaration, expected) })
-		return result
-	}
-	if tx != nil && !t.RuntimeOnly {
-		tx.recordSchema(t, false)
-	}
-	t, schemaAccess := t.schemaWrite(tx)
+	return scm.ToBool(tx.alterPublicStoredColumn(t, name, "declaration", scm.NewSlice([]scm.Scmer{declaration, expected})))
+}
+
+// Startup migrations use the same current schema authority, expected declaration
+// and publication kernel. Public ALTER keeps its separate maintenance policy.
+func (t *table) migrateColumnDeclaration(name string, declaration, expected scm.Scmer) bool {
+	t, schemaAccess := t.schemaWrite(nil)
 	defer schemaAccess.Release()
-	decode := func(value scm.Scmer) (string, []int, bool, string) {
-		if !value.IsSlice() || len(value.Slice()) != 4 {
-			panic("column declaration requires type, dimensions, nullability and collation")
-		}
-		parts := value.Slice()
-		if !parts[0].IsString() || !parts[1].IsSlice() || !parts[2].IsBool() || !parts[3].IsString() {
-			panic("invalid column declaration shape")
-		}
-		dimensions := make([]int, len(parts[1].Slice()))
-		for i, dimension := range parts[1].Slice() {
-			if !dimension.IsInt() {
-				panic("column declaration dimensions must be integers")
-			}
-			dimensions[i] = int(dimension.Int())
-		}
-		return parts[0].String(), dimensions, parts[2].Bool(), parts[3].String()
+	if !t.committedAt(t.schema.catalogView().version) {
+		panic("column migration requires a published table")
 	}
-	typ, dimensions, nullable, collation := decode(declaration)
-	previousType, previousDimensions, previousNullable, previousCollation := decode(expected)
-	requireTableMaintenance(t.schema.Name, t.Name, maintenanceAlter)
+	return t.alterColumnDeclarationOwned(nil, name, declaration, expected)
+}
+
+// The caller owns the resolved table's schema write capability throughout.
+func (t *table) alterColumnDeclarationOwned(tx *TxContext, name string, declaration, expected scm.Scmer) bool {
+	declared, predecessor := decodeStoredColumnType(declaration), decodeStoredColumnType(expected)
+	typ, dimensions, nullable, collation := declared.Type, declared.Dimensions, declared.Nullable, declared.Collation
+	previousType, previousDimensions, previousNullable, previousCollation := predecessor.Type, predecessor.Dimensions, predecessor.Nullable, predecessor.Collation
+	defer t.admitNativeMaintenance()()
+	if previousNullable && !nullable {
+		validateColumnNotNull(nil, t, name)
+	}
 	t.ddlMu.Lock()
 	defer t.ddlMu.Unlock()
 	t.schema.schemalock.Lock()
@@ -3653,9 +4502,12 @@ func (t *table) AlterColumnDeclaration(tx *TxContext, name string, declaration, 
 		if current.Typ == typ && current.AllowNull == nullable && current.Collation == collation && slices.Equal(current.Typdimensions, dimensions) {
 			return true
 		}
+		t.requireNoConstraintColumnChange(name)
+		t.requireNoDeclaredComputationInput(name)
 		if current.Typ != previousType || current.AllowNull != previousNullable || current.Collation != previousCollation || !slices.Equal(current.Typdimensions, previousDimensions) {
 			panic("column declaration changed before ALTER publication")
 		}
+		t.requireColumnCollationChange(current, collation)
 		if nullable {
 			for _, key := range t.Unique {
 				if key.Id == "PRIMARY" && slices.Contains(key.Cols, name) {
@@ -3686,11 +4538,31 @@ func (t *table) AlterColumnDeclaration(tx *TxContext, name string, declaration, 
 	panic("column " + t.schema.Name + "." + t.Name + "." + name + " does not exist")
 }
 
-func (t *table) dropColumnDDLLocked(tx *TxContext, name string) bool {
+func (t *table) dropColumnDDLLocked(tx *TxContext, name string, expectedInput scm.Scmer) bool {
+	t.requireNoDeclaredComputationInput(name)
 	t.schema.schemalock.Lock()
+	if dependency := t.checkColumnDependency(name); dependency != nil {
+		t.schema.schemalock.Unlock()
+		panic("column declaration is required by check constraint " + dependency.Id + ": " + name)
+	}
+	if dependency := t.foreignColumnDependency(name); dependency != nil {
+		t.schema.schemalock.Unlock()
+		panic("column declaration is required by foreign key " + dependency.Id + ": " + name)
+	}
 	var removedCol *column
 	for i, c := range t.Columns {
 		if c.Name == name {
+			if !expectedInput.IsNil() {
+				func() {
+					defer func() {
+						if failure := recover(); failure != nil {
+							t.schema.schemalock.Unlock()
+							panic(failure)
+						}
+					}()
+					requireExpectedStoredColumnInput(c, expectedInput)
+				}()
+			}
 			removedCol = c
 			if t.DroppedColumns != nil && !c.IsTemp {
 				t.DroppedColumns[name] = true
@@ -3727,19 +4599,28 @@ func (t *table) dropColumnDDLLocked(tx *TxContext, name string) bool {
 	panic("drop column does not exist: " + t.Name + "." + name)
 }
 
-func (t *table) DropColumn(tx *TxContext, name string) bool {
+func (t *table) DropColumn(tx *TxContext, name string, expectedInput scm.Scmer) bool {
 	requireTableMaintenance(t.schema.Name, t.Name, maintenanceAlter)
-	return t.dropColumnForMigration(tx, name)
+	if !t.RuntimeOnly && !t.ScopedSchema {
+		return tx.dropPublicColumn(t, name, false, expectedInput)
+	}
+	defer t.admitNativeMaintenance()()
+	return t.dropColumnForMigration(tx, name, expectedInput)
 }
 
-func (t *table) dropColumnForMigration(tx *TxContext, name string) bool {
+func (t *table) dropColumnForMigration(tx *TxContext, name string, expectedInput scm.Scmer) bool {
 	if tx == nil && !t.RuntimeOnly {
 		var result bool
-		schemaAutocommit(func(current *TxContext) { result = t.dropColumnForMigration(current, name) })
+		schemaAutocommit(func(current *TxContext) { result = t.dropColumnForMigration(current, name, expectedInput) })
 		return result
 	}
+	if tx != nil && !t.RuntimeOnly && !tx.hasStatementUndo() {
+		return withSchemaStatement(tx, []*database{t.schema}, schemaMutationDefinitions, func(binding *TxContext) bool {
+			return t.dropColumnForMigration(binding, name, expectedInput)
+		})
+	}
 	if tx != nil && !t.RuntimeOnly {
-		tx.recordSchema(t, false)
+		tx.recordSchema(t, false, nil)
 	}
 	dropped := func() bool {
 		var schemaAccess WriteAccess
@@ -3747,13 +4628,13 @@ func (t *table) dropColumnForMigration(tx *TxContext, name string) bool {
 		defer schemaAccess.Release()
 		t.ddlMu.Lock()
 		defer t.ddlMu.Unlock()
-		return t.dropColumnDDLLocked(tx, name)
+		return t.dropColumnDDLLocked(tx, name, expectedInput)
 	}()
 	// Dependency callbacks can retire other columns on this same table.
 	// Publication and persistence finish first; callbacks own neither schema
 	// nor table DDL rights, so their existing native DDL cannot self-deadlock.
 	if dropped {
-		t.ExecuteTableLifecycleTriggers(AfterDropColumn, tx)
+		t.ExecuteTableLifecycleTriggers(AfterDropColumn, tx, nil)
 	}
 	return dropped
 }
@@ -3762,7 +4643,7 @@ func (t *table) ChangeEngine(tx *TxContext, mode PersistencyMode) bool {
 	if t.RuntimeOnly {
 		panic("physical query workspace cannot change its engine")
 	}
-	return schemaMutation(tx, []*table{t}, func(tx *TxContext) bool {
+	return schemaMutation(tx, []*table{t}, schemaMutationDefinitions, func(tx *TxContext) bool {
 		requireTableMaintenance(t.schema.Name, t.Name, maintenanceChangeEngine)
 		var access WriteAccess
 		t, access = t.schemaWrite(tx)
@@ -3777,6 +4658,7 @@ func (t *table) ChangeEngine(tx *TxContext, mode PersistencyMode) bool {
 		tx.recordEngineChange(t)
 		t.schema.persistenceLifecycle.RLock()
 		defer t.schema.persistenceLifecycle.RUnlock()
+		columnInput := t.bindColumnInput(tx)
 		shards := append([]*storageShard(nil), t.ActiveShards()...)
 		// Load under the predecessor engine. A later MEMORY definition must
 		// never reinterpret an unloaded persistent column as an empty column.
@@ -3785,8 +4667,8 @@ func (t *table) ChangeEngine(tx *TxContext, mode PersistencyMode) bool {
 			tx.mu.Lock()
 			tx.getOrCreateShardTxLocked(shard)
 			tx.mu.Unlock()
-			for _, col := range t.Columns {
-				shard.getColumnStorageOrPanic(col.Name, false, tx)
+			for _, col := range columnInput.names.declarations {
+				shard.getColumnStorageInput(col.Name, false, shard.initializedColumnInput(columnInput), tx)
 			}
 		}
 		t.PersistencyMode = mode
@@ -3810,14 +4692,15 @@ func (t *table) ChangeEngine(tx *TxContext, mode PersistencyMode) bool {
 	})
 }
 
-func (t *table) DropColumnIfExists(tx *TxContext, name string) bool {
-	tx.readSchema(t.schema)
-	t.schema.GetRead(tx)
+func (t *table) DropColumnIfExists(tx *TxContext, name string, expectedInput scm.Scmer) bool {
+	tx.readSchema(t.schema, schemaReadDefinitions, nil, nil)
+	access := t.schema.GetRead(tx)
+	defer access.Release()
 	t.schema.schemalock.Lock()
 	for _, c := range t.Columns {
 		if c.Name == name {
 			t.schema.schemalock.Unlock()
-			return t.DropColumn(tx, name)
+			return t.DropColumn(tx, name, expectedInput)
 		}
 	}
 	t.schema.schemalock.Unlock()
@@ -3848,7 +4731,7 @@ func (t *table) appendFreeShardDurably(currentTx *TxContext, topology *tableShar
 		// Adding a lane changes the database's shard directory. Invalidate
 		// shared schema copies before publication, without affecting ordinary
 		// INSERTs which can use an existing lane.
-		_, release, acquired := r.writeResource(mosiResource{Database: t.schema.Name}, currentTx, false)
+		_, release, acquired := r.writeResource(mosiResource{Database: t.schema.Name}, currentTx, false, currentTx.schemaWriterReadProof(t.schema))
 		if !acquired {
 			// A peer may start recalling M after the opportunistic preflight.
 			// Never join that flight while this insertion retains its S proof.
@@ -3886,6 +4769,19 @@ func (t *table) appendFreeShardDurably(currentTx *TxContext, topology *tableShar
 	newIndex := len(t.Shards) - 1
 	sourceIndex := newIndex - 1
 	t.mu.Unlock()
+
+	// A private native catalog generation has no durable directory yet. Keep
+	// every appended lane in the same transaction-owned topology; its complete
+	// declaration and WAL identities are published by the catalog decision.
+	// Rebuilding here would prematurely externalize uncommitted blobs and rows.
+	if !t.committedAt(t.schema.catalogView().version) {
+		t.mu.Lock()
+		published := t.publishTopologyLocked()
+		t.maintenanceKind = 0
+		t.mu.Unlock()
+		t.maintenanceMu.Unlock()
+		return published, newShard
+	}
 
 	var savePanic any
 	func() {
@@ -3960,6 +4856,7 @@ func (t *table) finishOverflowRebuild(index int, source *storageShard) {
 	}()
 
 	rebuilt := source.rebuild(false)
+	source.flushRebuildSuccessor(rebuilt)
 	source.mu.Lock()
 	t.mu.Lock()
 	if t.ShardMode != ShardModeFree || index >= len(t.Shards) || t.Shards[index] != source {
@@ -3996,45 +4893,75 @@ func (t *table) finishOverflowRebuild(index int, source *storageShard) {
 
 // Reserve one generated-ID range per batch without taking the topology mutex
 // from inside a shard writer. Explicit IDs advance the same monotonic counter.
-func (t *table) reserveAutoIncrement(explicit, generated uint64) uint64 {
+func (t *table) reserveAutoIncrement(input tableIDExplicit, generated uint64, tx *TxContext) tableIDReservation {
+	if branch := t.transactionAllocator(tx); branch != nil {
+		return branch.reserve(input, generated)
+	}
 	if sharedClusterSource(t) {
-		return activeNodeCluster().reserveInsertIDs(t, explicit, generated)
+		return activeNodeCluster().reserveInsertIDs(t, input, generated)
 	}
-	return t.reserveLocalAutoIncrement(explicit, generated)
-}
-
-func (t *table) reserveLocalAutoIncrement(explicit, generated uint64) uint64 {
-	for {
-		previous := atomic.LoadUint64(&t.Auto_increment)
-		base := max(previous, explicit)
-		// Generated values use the runtime's signed integer carrier. Recovery of
-		// old explicit counters remains unchanged when no IDs are requested.
-		if generated > 0 && (base > math.MaxInt64 || generated > math.MaxInt64-base) {
-			panic("generated ID block exceeds native integer capacity")
-		}
-		if base == previous && generated == 0 {
-			return base
-		}
-		if atomic.CompareAndSwapUint64(&t.Auto_increment, previous, base+generated) {
-			return base
-		}
-	}
+	return t.reserveLocalAutoIncrement(input, generated)
 }
 
 // Insert chooses the native execution site before evaluating defaults, allocating
 // IDs or taking UNIQUE guards. A delegated command is never replayed after send.
 func (t *table) Insert(columns []string, values [][]scm.Scmer, onCollisionCols []string, onCollision scm.Scmer, mergeNull bool, onFirstInsertId func(int64), currentTxArgs ...*TxContext) int {
+	if snapshot := t.columnNamesSnapshot.Load(); snapshot != nil && snapshot.hasDeclaredComputations {
+		for _, name := range columns {
+			if snapshot.exact[name].computed {
+				panic("cannot write declared computed column: " + name)
+			}
+		}
+	}
 	var tx *TxContext
 	if len(currentTxArgs) != 0 {
 		tx = currentTxArgs[0]
 	}
 	if !t.RuntimeOnly {
-		tx.readSchema(t.schema)
+		tx.readSchema(t.schema, schemaReadDefinitions, nil, nil)
 	}
 	if t.retired.Load() {
 		panic("table handle belongs to a rolled-back or dropped definition")
 	}
 	requireCatalogDML(t)
+	tx, finishData := t.insertDataContext(tx)
+	defer finishData()
+
+	if tx != nil && tx.mutationOperation != nil {
+		release := tx.mutationOperation.borrowMutation(tx)
+		defer func() {
+			failure := recover()
+			release(failure)
+			if failure != nil {
+				panic(failure)
+			}
+		}()
+	}
+	if input := tx.mutationInputFor(t); input != nil {
+		if input.event != nativeMutationInsert || !onCollision.IsNil() {
+			panic("private declaration input requires its checked INSERT producer without collision callbacks")
+		}
+	}
+	t.requireStatementTriggerMutation(tx, nativeMutationInsert)
+	t.admitCheckMutation(tx, "INSERT")
+	if tx != nil {
+		tx.admitCatalogMutation(t)
+		tx.noteNativeRowAccess(t)
+	}
+	var releaseAdmission func()
+	if !onCollision.IsNil() && collisionMutates(onCollisionCols) {
+		releaseAdmission = t.admitNativeMutationCallbacks(tx)
+	} else {
+		releaseAdmission = t.admitNativeWrite(tx, tableRowWriteAdmission)
+	}
+	defer releaseAdmission()
+	// Whole-statement undo also protects ordinary synchronous row callbacks.
+	// Collision support depends on this admitted target's declarations, not
+	// on whether an enclosing producer owns that same undo boundary.
+	if tx.hasStatementUndo() && !onCollision.IsNil() &&
+		(t.hasCheckConstraints.Load() || t.statementTriggerEvents.Load() != 0) {
+		panic("checked statement does not support INSERT collision handlers")
+	}
 	replicationCheckWriteTable(t, tx)
 	if count, handled := t.placeInsert(columns, values, onCollisionCols, onCollision, mergeNull, onFirstInsertId, tx); handled {
 		return count
@@ -4047,6 +4974,26 @@ func (t *table) insertLocal(columns []string, values [][]scm.Scmer, onCollisionC
 	if len(currentTxArgs) > 0 {
 		currentTx = currentTxArgs[0]
 	}
+	input := currentTx.mutationInputFor(t)
+	if input != nil && (input.event != nativeMutationInsert || !onCollision.IsNil()) {
+		panic("private declaration input requires its checked INSERT producer without collision callbacks")
+	}
+	keys := mutationUniqueKeys(t, input)
+	// Insert has already resolved and borrowed its exact writer invocation.
+	// Remote callers supply their public invocation; private data views are
+	// nonserializable. Resolving again here adds a lease to every streaming row.
+	t.admitCheckMutation(currentTx, "INSERT")
+	if currentTx != nil {
+		currentTx.admitCatalogMutation(t)
+		currentTx.noteNativeRowAccess(t)
+	}
+	var releaseAdmission func()
+	if !onCollision.IsNil() && collisionMutates(onCollisionCols) {
+		releaseAdmission = t.admitNativeMutationCallbacks(currentTx)
+	} else {
+		releaseAdmission = t.admitNativeWrite(currentTx, tableRowWriteAdmission)
+	}
+	defer releaseAdmission()
 	replicationCheckWriteTable(t, currentTx)
 	// A blocked request must not retain UNIQUE guards or routing reservations
 	// needed by the SQL LOCK TABLES owner. Shard mutation still rechecks races.
@@ -4060,29 +5007,37 @@ func (t *table) insertLocal(columns []string, values [][]scm.Scmer, onCollisionC
 
 	// Bind validation once to the existing declaration publication. A shard
 	// rechecks only if DDL replaces it while this INSERT is in flight.
-	validatedSchema := t.columnNamesSnapshot.Load()
+	var validatedSchema *tableColumnNamesSnapshot
+	if currentTx == nil {
+		validatedSchema = t.rawInsertColumnNames()
+	} else {
+		validatedSchema = t.columnNamesForTx(currentTx)
+	}
 	if validatedSchema == nil {
-		validatedSchema = t.buildColumnNamesSnapshot()
+		validatedSchema = t.buildColumnNamesSnapshot(t.Columns, nil)
 	}
 
 	t.beginContributionMutation()
 	defer t.endContributionMutation()
 
-	columns, values = t.prepareInsertDefaults(columns, values)
-	if len(t.Triggers) != 0 {
-		columns, values = t.ExecuteBeforeInsertTriggers(columns, values, isIgnore, currentTx)
-	}
+	columns, values = t.prepareInsertDefaults(columns, values, validatedSchema.declarations)
+	earlyTriggers, finalValidators := splitBeforeInsertTriggers(t.mutationTriggers(BeforeInsert, input, currentTx))
+	columns, values = t.ExecuteBeforeInsertTriggers(columns, values, earlyTriggers, isIgnore, currentTx, validatedSchema.declarations)
 	validateInsertColumns(columns, validatedSchema.declarations)
 	// sanitize values (per-row recovery for INSERT IGNORE)
-	values = t.sanitizeInsertRows(columns, values, isIgnore)
+	values = t.sanitizeInsertRows(columns, values, isIgnore, validatedSchema.declarations)
 	if len(values) == 0 {
 		return 0
 	}
 
 	var idsPrepared bool
-	columns, values, idsPrepared = t.prepareInsertIDs(columns, values, onFirstInsertId, t.activeTopology().dimensions)
+	columns, values, idsPrepared = t.prepareInsertIDs(columns, values, onFirstInsertId, validatedSchema.declarations, currentTx)
 	if idsPrepared {
 		onFirstInsertId = nil
+	}
+	values = t.validateFinalInsertRows(columns, values, finalValidators, isIgnore, currentTx)
+	if len(values) == 0 {
+		return 0
 	}
 
 	topology := t.pinActiveTopology()
@@ -4164,7 +5119,7 @@ func (t *table) insertLocal(columns []string, values [][]scm.Scmer, onCollisionC
 				}
 
 				// check unique constraints in a thread safe manner
-				if len(t.Unique) > 0 {
+				if len(keys) > 0 {
 					t.ProcessUniqueCollision(columns, chunk, mergeNull, func(chunk [][]scm.Scmer, validate *uniqueWriteGuard) {
 						insertRows(chunk, validate)
 					}, onCollisionCols, func(errmsg string, data []scm.Scmer) {
@@ -4191,7 +5146,7 @@ func (t *table) insertLocal(columns []string, values [][]scm.Scmer, onCollisionC
 						} else {
 							panic(sqldb.NewSQLError1(1062, "23000", "Duplicate entry in table %s: %s", t.Name, errmsg))
 						}
-					}, 0, currentTx, nil, []*storageShard{shard})
+					}, 0, currentTx, nil, []*storageShard{shard}, input, nil)
 				} else {
 					// physically insert (no unique constraints)
 					insertRows(chunk, nil)
@@ -4210,7 +5165,7 @@ func (t *table) insertLocal(columns []string, values [][]scm.Scmer, onCollisionC
 		// Free routing may have switched to a newly published hash topology.
 		// Bind generated routing values to that retained publication as well.
 		if !idsPrepared {
-			columns, values, idsPrepared = t.prepareInsertIDs(columns, values, onFirstInsertId, dims)
+			columns, values, idsPrepared = t.prepareInsertIDs(columns, values, onFirstInsertId, validatedSchema.declarations, currentTx)
 			if idsPrepared {
 				onFirstInsertId = nil
 			}
@@ -4230,7 +5185,7 @@ func (t *table) insertLocal(columns []string, values [][]scm.Scmer, onCollisionC
 				continue
 			}
 			defaultValue := scm.NewNil()
-			for _, col := range t.columnDeclarations() {
+			for _, col := range validatedSchema.declarations {
 				if cd.Column == col.Name {
 					defaultValue = col.defaultValue()
 					if col.AutoIncrement {
@@ -4336,7 +5291,7 @@ func (t *table) insertLocal(columns []string, values [][]scm.Scmer, onCollisionC
 					start = end
 				}
 			}
-			if len(t.Unique) > 0 {
+			if len(keys) > 0 {
 				t.ProcessUniqueCollision(columns, values, mergeNull, insertRows, onCollisionCols, func(errmsg string, data []scm.Scmer) {
 					if onCollision.IsNil() {
 						panic(sqldb.NewSQLError1(1062, "23000", "Duplicate entry in table %s: %s", t.Name, errmsg))
@@ -4356,7 +5311,7 @@ func (t *table) insertLocal(columns []string, values [][]scm.Scmer, onCollisionC
 					default:
 						result++
 					}
-				}, 0, currentTx, nil, targets)
+				}, 0, currentTx, nil, targets, input, nil)
 			} else {
 				insertRows(values, nil)
 			}
@@ -4370,7 +5325,7 @@ func (t *table) insertLocal(columns []string, values [][]scm.Scmer, onCollisionC
 			s = writeAccess.shard
 			defer rel()
 			// check unique constraints in a thread safe manner
-			if len(t.Unique) > 0 {
+			if len(keys) > 0 {
 				// this function will do the locking for us
 				t.ProcessUniqueCollision(columns, values, mergeNull, func(values [][]scm.Scmer, validate *uniqueWriteGuard) {
 					if !validate.validReads() {
@@ -4401,7 +5356,7 @@ func (t *table) insertLocal(columns []string, values [][]scm.Scmer, onCollisionC
 					} else {
 						panic(sqldb.NewSQLError1(1062, "23000", "Duplicate entry in table %s: %s", t.Name, errmsg))
 					}
-				}, 0, currentTx, nil, []*storageShard{s})
+				}, 0, currentTx, nil, []*storageShard{s}, input, nil)
 			} else {
 				// physically insert (parallel)
 				s.Insert(columns, values, false, validatedSchema, onFirstInsertId, isIgnore, currentTx, nil)
@@ -4431,14 +5386,13 @@ insertDone:
 	return result
 }
 
-func (t *table) sanitizeInsertRows(columns []string, values [][]scm.Scmer, isIgnore bool) [][]scm.Scmer {
+func (t *table) sanitizeInsertRows(columns []string, values [][]scm.Scmer, isIgnore bool, schemaColumns []*column) [][]scm.Scmer {
 	type sanitizerAt struct {
 		index         int
 		autoIncrement bool
 		apply         func(scm.Scmer) scm.Scmer
 	}
 	sanitizers := make([]sanitizerAt, 0, len(columns))
-	schemaColumns := t.columnDeclarations()
 	for i, col := range columns {
 		for _, colDesc := range schemaColumns {
 			if col == colDesc.Name && colDesc.sanitizer != nil {
@@ -4580,10 +5534,11 @@ checks a number of datasets for unique collisions.
 For each block of datasets that pass, success is called.
 For each single unique collision that fails, failure is called.
 */
-func (t *table) nextUniqueConstraint(columns []string, idx int) int {
-	for ; idx < len(t.Unique); idx++ {
+func (t *table) nextUniqueConstraint(columns []string, idx int, input *nativeMutationInput) int {
+	keys := mutationUniqueKeys(t, input)
+	for ; idx < len(keys); idx++ {
 		autoAssigned := false
-		for _, keyCol := range t.Unique[idx].Cols {
+		for _, keyCol := range keys[idx].Cols {
 			provided := false
 			for _, col := range columns {
 				if col == keyCol {
@@ -4594,7 +5549,13 @@ func (t *table) nextUniqueConstraint(columns []string, idx int) int {
 			if provided {
 				continue
 			}
-			for _, col := range t.columnDeclarations() {
+			var declarations []*column
+			if input != nil {
+				declarations = input.columns
+			} else {
+				declarations = t.columnDeclarations()
+			}
+			for _, col := range declarations {
 				if col.Name == keyCol && (col.AutoIncrement || col.hasDefault()) {
 					autoAssigned = true
 					break
@@ -4736,15 +5697,27 @@ func (t *table) uniqueUsesMOSI() bool {
 	return activeReplication(t.schema) != nil && validReplicaDatabase(t.schema.Name) && !t.isEphemeralQueryTable()
 }
 
-func (t *table) ProcessUniqueCollision(columns []string, values [][]scm.Scmer, mergeNull bool, success func([][]scm.Scmer, *uniqueWriteGuard), onCollisionCols []string, failure func(string, []scm.Scmer), idx int, currentTx *TxContext, borrowed *uniqueWriteGuard, targets []*storageShard) {
-	guard := t.guardUniqueWrites(columns, values, mergeNull, idx, currentTx)
+func (t *table) ProcessUniqueCollision(columns []string, values [][]scm.Scmer, mergeNull bool, success func([][]scm.Scmer, *uniqueWriteGuard), onCollisionCols []string, failure func(string, []scm.Scmer), idx int, currentTx *TxContext, borrowed *uniqueWriteGuard, targets []*storageShard, input *nativeMutationInput, exclude *recMapTarget) {
+	guard := t.guardUniqueWrites(columns, values, mergeNull, idx, currentTx, input)
+	if exclude != nil {
+		// Only the existing UPDATE callback may supply this local source. Its
+		// retained native writer and original guard own the lifetime; the row
+		// coordinate itself grants no mutation or declaration authority.
+		sameOwner := borrowed != nil && (borrowed.tx == nil && currentTx == nil || borrowed.tx != nil && currentTx != nil && borrowed.tx.transactionState == currentTx.transactionState)
+		if exclude.shard == nil || exclude.shard.t != t || borrowed == nil || borrowed.table != t || borrowed.input != input || !sameOwner || len(values) != 1 {
+			panic("UNIQUE exclusion requires its original native UPDATE source")
+		}
+	}
 	if borrowed != nil {
+		if borrowed.input != input {
+			panic("UNIQUE check lost its actual declaration input")
+		}
 		if t.uniqueUsesMOSI() && borrowed.ownedShard != nil && borrowed.reservations == nil {
-			t.processReservedUniqueCollision(columns, values, mergeNull, success, onCollisionCols, failure, idx, currentTx, borrowed, []*storageShard{borrowed.ownedShard})
+			t.processReservedUniqueCollision(columns, values, mergeNull, success, onCollisionCols, failure, idx, currentTx, borrowed, []*storageShard{borrowed.ownedShard}, exclude)
 			return
 		}
 		borrowed.extend(guard.mask)
-		t.processUniqueCollision(columns, values, mergeNull, success, onCollisionCols, failure, idx, currentTx, borrowed)
+		t.processUniqueCollision(columns, values, mergeNull, success, onCollisionCols, failure, idx, currentTx, borrowed, exclude)
 		return
 	}
 	defer guard.release()
@@ -4755,16 +5728,16 @@ func (t *table) ProcessUniqueCollision(columns []string, values [][]scm.Scmer, m
 				return
 			}
 		}
-		t.processReservedUniqueCollision(columns, values, mergeNull, success, onCollisionCols, failure, idx, currentTx, &guard, targets)
+		t.processReservedUniqueCollision(columns, values, mergeNull, success, onCollisionCols, failure, idx, currentTx, &guard, targets, exclude)
 		return
 	}
 	guard.lock()
-	t.processUniqueCollision(columns, values, mergeNull, success, onCollisionCols, failure, idx, currentTx, &guard)
+	t.processUniqueCollision(columns, values, mergeNull, success, onCollisionCols, failure, idx, currentTx, &guard, exclude)
 }
 
 // Replicated and shared-cluster batches acquire their native MOSI participants
 // before taking key stripes. Ordinary standalone batches retain the direct path.
-func (t *table) processReservedUniqueCollision(columns []string, values [][]scm.Scmer, mergeNull bool, success func([][]scm.Scmer, *uniqueWriteGuard), onCollisionCols []string, failure func(string, []scm.Scmer), idx int, currentTx *TxContext, guard *uniqueWriteGuard, targets []*storageShard) {
+func (t *table) processReservedUniqueCollision(columns []string, values [][]scm.Scmer, mergeNull bool, success func([][]scm.Scmer, *uniqueWriteGuard), onCollisionCols []string, failure func(string, []scm.Scmer), idx int, currentTx *TxContext, guard *uniqueWriteGuard, targets []*storageShard, exclude *recMapTarget) {
 	var retries uint
 	for {
 		retry := false
@@ -4802,7 +5775,7 @@ func (t *table) processReservedUniqueCollision(columns []string, values [][]scm.
 			t.processUniqueCollision(columns, values, mergeNull, func(rows [][]scm.Scmer, validate *uniqueWriteGuard) {
 				success(rows, validate)
 				guard.wrote = guard.wrote || len(rows) != 0
-			}, onCollisionCols, failure, idx, currentTx, guard)
+			}, onCollisionCols, failure, idx, currentTx, guard, exclude)
 			complete = true
 		}()
 		if !retry {
@@ -4827,17 +5800,19 @@ func (t *table) processReservedUniqueCollision(columns []string, values [][]scm.
 	}
 }
 
-func (t *table) processUniqueCollision(columns []string, values [][]scm.Scmer, mergeNull bool, success func([][]scm.Scmer, *uniqueWriteGuard), onCollisionCols []string, failure func(string, []scm.Scmer), idx int, currentTx *TxContext, guard *uniqueWriteGuard) {
+func (t *table) processUniqueCollision(columns []string, values [][]scm.Scmer, mergeNull bool, success func([][]scm.Scmer, *uniqueWriteGuard), onCollisionCols []string, failure func(string, []scm.Scmer), idx int, currentTx *TxContext, guard *uniqueWriteGuard, exclude *recMapTarget) {
+	columnInput := t.bindColumnInput(currentTx)
+	keys := mutationUniqueKeys(t, guard.input)
 	// An omitted generated key skips only its own constraint. Keep the outer
 	// invocation's lock ownership when the first checked key is a later UNIQUE.
 	checkedVersion := guard.version
-	idx = t.nextUniqueConstraint(columns, idx)
+	idx = t.nextUniqueConstraint(columns, idx, guard.input)
 	// check for duplicates
-	if idx >= len(t.Unique) {
+	if idx >= len(keys) {
 		success(values, guard) // we finally made it, these values have passed all unique checks
 		return
 	}
-	uniq := t.Unique[idx]
+	uniq := keys[idx]
 	compareNulls := mergeNull || uniq.NullsNotDistinct
 	accessSchema := newExactScanAccessSchema(uniq.Cols)
 	t.AddPartitioningScore(uniq.Cols, false) // increases partitioning score, so partitioning is improved
@@ -4852,6 +5827,9 @@ func (t *table) processUniqueCollision(columns []string, values [][]scm.Scmer, m
 				}
 			}
 		}
+
+		probeAccess := exactScanAccess(accessSchema, key)
+		probeAccess.columnInput = columnInput
 
 		topology := t.pinActiveTopology()
 		defer topology.releaseOperation()
@@ -4950,7 +5928,7 @@ func (t *table) processUniqueCollision(columns []string, values [][]scm.Scmer, m
 				if checkedVersion != guard.version {
 					nextConstraint = 0 // a callback admitted other writers; recheck keys
 				}
-				t.processUniqueCollision(columns, values[last_j:j], mergeNull, success, onCollisionCols, failure, nextConstraint, currentTx, guard)
+				t.processUniqueCollision(columns, values[last_j:j], mergeNull, success, onCollisionCols, failure, nextConstraint, currentTx, guard, exclude)
 				last_j = j
 				clear(pending.heads)
 				pending.remember(j, key)
@@ -4960,11 +5938,11 @@ func (t *table) processUniqueCollision(columns []string, values [][]scm.Scmer, m
 				var present bool
 				var reservedValues []scm.Scmer
 				if guard.reservations != nil {
-					uid, present, reservedValues = guard.reservations.probe(s, uniq.Cols, key, onCollisionCols)
+					uid, present, reservedValues = guard.reservations.probe(s, uniq.Cols, key, onCollisionCols, exclude)
 				} else if sharedClusterSource(t) {
-					present = s.probeUnique(exactScanAccess(accessSchema, key), currentTx)
+					present = s.probeUnique(probeAccess, currentTx, exclude)
 				} else {
-					uid, present = s.GetRecordidForUnique(exactScanAccess(accessSchema, key), currentTx, true)
+					uid, present = s.GetRecordidForUnique(probeAccess, currentTx, true, exclude)
 				}
 				if present {
 					// found a unique collision
@@ -4973,7 +5951,7 @@ func (t *table) processUniqueCollision(columns []string, values [][]scm.Scmer, m
 						if checkedVersion != guard.version {
 							nextConstraint = 0 // callback allowed another writer; recheck earlier keys
 						}
-						t.processUniqueCollision(columns, values[last_j:j], mergeNull, success, onCollisionCols, failure, nextConstraint, currentTx, guard) // flush
+						t.processUniqueCollision(columns, values[last_j:j], mergeNull, success, onCollisionCols, failure, nextConstraint, currentTx, guard, exclude) // flush
 					}
 					last_j = j + 1
 					clear(pending.heads)
@@ -5007,7 +5985,7 @@ func (t *table) processUniqueCollision(columns []string, values [][]scm.Scmer, m
 						goto nextrow
 					}
 					func() {
-						mutating := scanMutates(onCollisionCols) || slices.ContainsFunc(onCollisionCols, func(name string) bool { return strings.HasPrefix(name, "$set:") })
+						mutating := collisionMutates(onCollisionCols)
 						if !mutating {
 							guard.unlock()
 							defer guard.lock()
@@ -5021,13 +5999,13 @@ func (t *table) processUniqueCollision(columns []string, values [][]scm.Scmer, m
 							if access.shard != s {
 								panic(uniqueReadRetry{})
 							}
-							uid, present = s.GetRecordidForUnique(exactScanAccess(accessSchema, key), currentTx, true)
+							uid, present = s.GetRecordidForUnique(probeAccess, currentTx, true, exclude)
 							if !present {
 								panic(uniqueReadRetry{})
 							}
 						}
 						if mutating {
-							if activeReplication(t.schema) == nil && len(t.Triggers) != 0 && len(t.GetTriggers(BeforeUpdate)) != 0 {
+							if activeReplication(t.schema) == nil && len(t.Triggers) != 0 && len(t.mutationTriggers(BeforeUpdate, guard.input, currentTx)) != 0 {
 								batchMask := guard.mask
 								// Never wait for a native writer while retaining a stripe.
 								guard.releaseKeys()
@@ -5038,13 +6016,13 @@ func (t *table) processUniqueCollision(columns []string, values [][]scm.Scmer, m
 									guard.mask.include(batchMask)
 									guard.lock()
 								}()
-								uid, present = s.GetRecordidForUnique(exactScanAccess(accessSchema, key), currentTx, true)
+								uid, present = s.GetRecordidForUnique(probeAccess, currentTx, true, exclude)
 								if !present {
 									guard.mask.include(batchMask)
 									guard.lock()
 									// Recheck only this untouched row. Earlier collision
 									// callbacks in this batch must never be replayed.
-									t.processUniqueCollision(columns, values[j:j+1], mergeNull, success, onCollisionCols, failure, 0, currentTx, guard)
+									t.processUniqueCollision(columns, values[j:j+1], mergeNull, success, onCollisionCols, failure, 0, currentTx, guard, exclude)
 									return
 								}
 							}
@@ -5063,18 +6041,18 @@ func (t *table) processUniqueCollision(columns []string, values [][]scm.Scmer, m
 							}
 							if callbackGuard == nil {
 								var present bool
-								uid, present = s.GetRecordidForUnique(exactScanAccess(accessSchema, key), currentTx, true)
+								uid, present = s.GetRecordidForUnique(probeAccess, currentTx, true, exclude)
 								if !present {
 									panic(uniqueReadRetry{})
 								}
 							}
-							if callbackGuard != nil && len(t.Unique) > 1 && (len(t.Triggers) == 0 || len(t.GetTriggers(BeforeUpdate)) == 0) {
+							if callbackGuard != nil && len(keys) > 1 && (len(t.Triggers) == 0 || len(t.mutationTriggers(BeforeUpdate, guard.input, currentTx)) == 0) {
 								// Different constraints can collide with the same stored
 								// row. Include that row's canonical keys before reading
 								// callback values, not just this INSERT's proposed keys.
 								for {
 									var cols []string
-									for _, constraint := range t.Unique {
+									for _, constraint := range keys {
 										for _, name := range constraint.Cols {
 											if !slices.Contains(cols, name) {
 												cols = append(cols, name)
@@ -5083,11 +6061,11 @@ func (t *table) processUniqueCollision(columns []string, values [][]scm.Scmer, m
 									}
 									row := make([]scm.Scmer, len(cols))
 									for i, name := range cols {
-										reader := s.ColumnReaderTx(currentTx, name, false, ReadAuto)
+										reader := s.ColumnReaderTx(currentTx, name, false, ReadAuto, columnInput)
 										row[i] = reader.GetValue(uid)
 										ReleaseColumnReader(reader)
 									}
-									needed := t.guardUniqueWrites(cols, [][]scm.Scmer{row}, mergeNull, 0, currentTx)
+									needed := t.guardUniqueWrites(cols, [][]scm.Scmer{row}, mergeNull, 0, currentTx, guard.input)
 									if guard.mask.contains(needed.mask) {
 										break
 									}
@@ -5097,9 +6075,9 @@ func (t *table) processUniqueCollision(columns []string, values [][]scm.Scmer, m
 									guard.mask.include(needed.mask)
 									guard.lock()
 									var present bool
-									uid, present = s.GetRecordidForUnique(exactScanAccess(accessSchema, key), currentTx, true)
+									uid, present = s.GetRecordidForUnique(probeAccess, currentTx, true, exclude)
 									if !present {
-										t.processUniqueCollision(columns, values[j:j+1], mergeNull, success, onCollisionCols, failure, 0, currentTx, guard)
+										t.processUniqueCollision(columns, values[j:j+1], mergeNull, success, onCollisionCols, failure, 0, currentTx, guard, exclude)
 										return
 									}
 								}
@@ -5125,7 +6103,7 @@ func (t *table) processUniqueCollision(columns []string, values [][]scm.Scmer, m
 									}
 								}
 							} else {
-								params[i] = s.ColumnReaderTx(currentTx, p, false, ReadAuto).GetValue(uid)
+								params[i] = s.ColumnReaderTx(currentTx, p, false, ReadAuto, columnInput).GetValue(uid)
 							}
 						}
 						guard.wrote = true       // a collision callback may publish effects; never replay it
@@ -5142,7 +6120,7 @@ func (t *table) processUniqueCollision(columns []string, values [][]scm.Scmer, m
 			if checkedVersion != guard.version {
 				nextConstraint = 0
 			}
-			t.processUniqueCollision(columns, values[last_j:], mergeNull, success, onCollisionCols, failure, nextConstraint, currentTx, guard) // flush the rest
+			t.processUniqueCollision(columns, values[last_j:], mergeNull, success, onCollisionCols, failure, nextConstraint, currentTx, guard, exclude) // flush the rest
 		}
 	}
 }

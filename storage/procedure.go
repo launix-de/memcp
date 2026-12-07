@@ -10,6 +10,7 @@ import (
 	"sort"
 	"sync"
 	"sync/atomic"
+	"unicode/utf8"
 	"unsafe"
 
 	"github.com/launix-de/memcp/scm"
@@ -21,14 +22,20 @@ import (
 // compiled is a process-local artifact published once, outside catalog locks.
 // An invocation owns its session, transaction and result callbacks separately.
 type ProcedureDescription struct {
-	Name       string    `json:"name"`
-	SchemaOnly bool      `json:"schema_only,omitempty"`
-	Source     string    `json:"source"`
-	Language   string    `json:"language"`
-	Parameters scm.Scmer `json:"parameters"`
-	compile    sync.Once
-	compiled   atomic.Pointer[scm.Scmer]
-	compileErr any
+	Name               string    `json:"name"`
+	SchemaOnly         bool      `json:"schema_only,omitempty"`
+	Source             string    `json:"source"`
+	Language           string    `json:"language"`
+	Parameters         scm.Scmer `json:"parameters"`
+	compile            sync.Once
+	compiled           atomic.Pointer[scm.Scmer]
+	compileErr         any
+	memory             sourceDefinitionMemory
+	pendingDecision    string
+	publicationVersion atomic.Uint64
+	previousCommitted  atomic.Pointer[ProcedureDescription]
+	removed            bool
+	sourceReservation  bool
 }
 
 // ComputeSize includes the retained declaration and its transient callable.
@@ -65,6 +72,7 @@ func (p *ProcedureDescription) callable(schema string) scm.Scmer {
 		// Compiler-generated callables must use the ordinary plan/schema guards;
 		// they may retain source, never request-owned bindings or physical rows.
 		fn = scm.CompileJIT(scm.CloseProcedure(fn), true)
+		p.publishInitialCallableMemory(fn)
 		p.compiled.Store(&fn)
 	})
 	if p.compileErr != nil {
@@ -113,7 +121,11 @@ func freezeProcedureParameters(value scm.Scmer) scm.Scmer {
 	return frozen
 }
 
-func CreateProcedure(tx *TxContext, schema, name, language, source string, parameters scm.Scmer, replace bool) bool {
+func CreateProcedure(schema, name, language, source string, parameters scm.Scmer, replace bool, options ...sourceProcedureOptions) bool {
+	option := sourceCreationOptions(options)
+	if option.mustExist && !replace {
+		panic("must-exist source update requires replacement")
+	}
 	if isSystemSchemaName(schema, true) {
 		panic("schema catalog namespace is read-only")
 	}
@@ -121,70 +133,131 @@ func CreateProcedure(tx *TxContext, schema, name, language, source string, param
 	if db == nil {
 		panic("database does not exist: " + schema)
 	}
-	if tx == nil {
-		var result bool
-		schemaAutocommit(func(current *TxContext) {
-			result = CreateProcedure(current, schema, name, language, source, parameters, replace)
-		})
-		return result
-	}
-	tx.recordProcedure(db, name)
-	defer db.GetWrite(tx).Release()
 	db.ensureLoaded()
 	if name == "" || language == "" || source == "" {
 		panic("procedure name, language and source must not be empty")
 	}
-	definition := &ProcedureDescription{Name: name, Language: language, Source: source,
-		Parameters: freezeProcedureParameters(parameters)}
-	// Validate and compile before publication, without catalog ownership. A
-	// compiler may inspect the existing schema through ordinary metadata APIs.
+	// These are native declaration identifiers/source bytes, not SQL values.
+	// Reject before compiler callbacks or original-T schema admission, as the
+	// predecessor staged source owner required before catalog publication.
+	if !utf8.ValidString(name) {
+		panic("source declaration requires a nonempty UTF-8 name")
+	}
+	if !utf8.ValidString(source) || !utf8.ValidString(language) {
+		panic("source declaration requires UTF-8 source and language")
+	}
+	tx := option.transaction
+	defer func() {
+		if tx != nil {
+			tx.refreshSchemaMemory()
+		}
+	}()
+
+	if tx == nil {
+		var result bool
+		schemaAutocommit(func(current *TxContext) {
+			result = CreateProcedure(schema, name, language, source, parameters, replace, sourceProcedureOptions{transaction: current, mustExist: option.mustExist, expected: option.expected})
+		})
+		return result
+	}
+	if option.expected != nil {
+		option.expected.requireInvocation(tx, db, name)
+	}
+	definition := &ProcedureDescription{Name: name, Language: language, Source: source, Parameters: freezeProcedureParameters(parameters)}
+	if err := definition.initializeSourceMemory(); err != nil {
+		panic(err)
+	}
+	// Syntax/source compilation runs outside the definition writer; publication
+	// reattests the actual generation under the original transaction afterwards.
 	definition.callable(schema)
-	db.persistenceLifecycle.RLock()
-	defer db.persistenceLifecycle.RUnlock()
-	if GetDatabase(schema) != db {
-		panic("database was replaced before procedure publication: " + schema)
-	}
-	db.schemalock.Lock()
-	if db.procedures.Get(name) != nil && !replace {
-		db.schemalock.Unlock()
-		panic("procedure already exists: " + name)
-	}
-	definition = db.editCatalogProcedureLocked(tx, name, definition)
-	db.procedures.Set(name, definition)
-	db.saveLockedAndUnlock(tx, schemaSaveFsync)
-	return true
+	return withSchemaStatement(tx, []*database{db}, schemaMutationDefinitions, func(tx *TxContext) bool {
+		tx.recordProcedure(db, name)
+		defer db.GetWrite(tx).Release()
+		db.persistenceLifecycle.RLock()
+		defer db.persistenceLifecycle.RUnlock()
+		if GetDatabase(schema) != db {
+			panic("database was replaced before procedure publication: " + schema)
+		}
+		db.schemalock.Lock()
+		locked := true
+		defer func() {
+			if locked {
+				db.schemalock.Unlock()
+			}
+		}()
+		previous := db.procedures.Get(name)
+		if option.expected != nil {
+			option.expected.requirePredecessor(tx, db, name, previous)
+		}
+		if option.mustExist && previous == nil {
+			panic("procedure does not exist: " + name)
+		}
+		if previous != nil && !replace {
+			panic("procedure already exists: " + name)
+		}
+		definition = db.editCatalogProcedureLocked(tx, name, definition)
+		definition.retainSourceMemory(db)
+		db.procedures.Set(name, definition)
+		if previous != nil {
+			previous.releaseSourceMemory(db)
+		}
+		locked = false
+		db.saveLockedAndUnlock(tx, schemaSaveFsync)
+		return true
+	})
 }
 
-func DropProcedure(tx *TxContext, schema, name string, ifexists bool) bool {
+func DropProcedure(schema, name string, ifexists bool, transactions ...*TxContext) bool {
 	db := GetDatabase(schema)
 	if db == nil {
 		panic("database does not exist: " + schema)
 	}
+	tx := sourceTransaction(transactions)
+	// A missing/ignored DROP must not admit a malformed native endpoint name.
+	// Existing empty-name and IF EXISTS behavior remains unchanged.
+	if !utf8.ValidString(name) {
+		panic("source declaration requires a nonempty UTF-8 name")
+	}
+	defer func() {
+		if tx != nil {
+			tx.refreshSchemaMemory()
+		}
+	}()
+
 	if tx == nil {
 		var result bool
-		schemaAutocommit(func(current *TxContext) { result = DropProcedure(current, schema, name, ifexists) })
+		schemaAutocommit(func(current *TxContext) { result = DropProcedure(schema, name, ifexists, current) })
 		return result
 	}
-	tx.recordProcedure(db, name)
-	defer db.GetWrite(tx).Release()
-	db.ensureLoaded()
-	db.persistenceLifecycle.RLock()
-	defer db.persistenceLifecycle.RUnlock()
-	if GetDatabase(schema) != db {
-		panic("database was replaced before procedure publication: " + schema)
-	}
-	db.schemalock.Lock()
-	if db.procedures.Get(name) == nil {
-		db.schemalock.Unlock()
-		if ifexists {
-			return false
+	return withSchemaStatement(tx, []*database{db}, schemaMutationDefinitions, func(tx *TxContext) bool {
+		tx.recordProcedure(db, name)
+		defer db.GetWrite(tx).Release()
+		db.persistenceLifecycle.RLock()
+		defer db.persistenceLifecycle.RUnlock()
+		if GetDatabase(schema) != db {
+			panic("database was replaced before procedure publication: " + schema)
 		}
-		panic("procedure does not exist: " + name)
-	}
-	db.editCatalogProcedureLocked(tx, name, nil)
-	db.procedures.Remove(name)
-	db.saveLockedAndUnlock(tx, schemaSaveFsync)
-	return true
+		db.schemalock.Lock()
+		locked := true
+		defer func() {
+			if locked {
+				db.schemalock.Unlock()
+			}
+		}()
+		previous := db.procedures.Get(name)
+		if previous == nil {
+			if ifexists {
+				return false
+			}
+			panic("procedure does not exist: " + name)
+		}
+		db.editCatalogProcedureLocked(tx, name, nil)
+		db.procedures.Remove(name)
+		previous.releaseSourceMemory(db)
+		locked = false
+		db.saveLockedAndUnlock(tx, schemaSaveFsync)
+		return true
+	})
 }
 
 // procedureDeclaration returns invocation-owned data from one immutable entry.
@@ -198,15 +271,16 @@ func procedureDeclaration(definition *ProcedureDescription) scm.Scmer {
 	})
 }
 
-func Procedure(tx *TxContext, schema, name string, withDeclaration bool) scm.Scmer {
+func Procedure(schema, name string, withDeclaration bool, transactions ...*TxContext) scm.Scmer {
 	db := GetDatabase(schema)
 	if db == nil {
 		panic("database does not exist: " + schema)
 	}
-	tx.readSchema(db)
+	tx := sourceTransaction(transactions)
+	tx.readSchema(db, schemaReadDefinitions, nil, nil)
 	db.GetRead(tx)
 	db.ensureLoaded()
-	definition := db.procedures.Get(name)
+	definition := db.visibleProcedure(name, sourceTransaction(transactions))
 	if definition == nil {
 		panic("procedure does not exist: " + name)
 	}
@@ -220,18 +294,23 @@ func Procedure(tx *TxContext, schema, name string, withDeclaration bool) scm.Scm
 	return callable
 }
 
-func ShowProcedures(tx *TxContext, schema, name string) scm.Scmer {
+func ShowProcedures(schema, name string, transactions ...*TxContext) scm.Scmer {
 	db := GetDatabase(schema)
 	if db == nil {
 		panic("database does not exist: " + schema)
 	}
-	tx.readSchema(db)
+	tx := sourceTransaction(transactions)
+	tx.readSchema(db, schemaReadDefinitions, nil, nil)
 	db.GetRead(tx)
 	db.ensureLoaded()
 	var definitions []*ProcedureDescription
 	if name == "" {
-		definitions = db.procedures.GetAll()
-	} else if definition := db.procedures.Get(name); definition != nil {
+		for _, stored := range db.procedures.GetAll() {
+			if visible := db.visibleProcedure(stored.Name, sourceTransaction(transactions)); visible != nil {
+				definitions = append(definitions, visible)
+			}
+		}
+	} else if definition := db.visibleProcedure(name, sourceTransaction(transactions)); definition != nil {
 		definitions = []*ProcedureDescription{definition}
 	}
 	rows := make([]scm.Scmer, 0, len(definitions))
@@ -243,6 +322,14 @@ func ShowProcedures(tx *TxContext, schema, name string) scm.Scmer {
 }
 
 func initProcedureBuiltins(en *scm.Env) {
+
+	scm.Declare(en, &scm.Declaration{Name: "source_definition", Fn: func(a ...scm.Scmer) scm.Scmer {
+		if len(a) != 3 || !a[1].IsString() || !a[2].IsString() {
+			panic("source_definition requires an original transaction, database and source name")
+		}
+		return SourceDefinition(scmerToTxContext(a[0]), a[1].String(), a[2].String())
+	}, Type: &scm.TypeDescriptor{Kind: "func", Description: "retains one native source predecessor and its portable declaration under an owned definition lease", HasSideEffects: true,
+		Params: []*scm.TypeDescriptor{{Kind: "any", Label: "transaction"}, {Kind: "string", Label: "schema"}, {Kind: "string", Label: "name"}}, Return: &scm.TypeDescriptor{Kind: "list"}}})
 	scm.Declare(en, &scm.Declaration{Name: "registerprocedurelanguage", Fn: func(a ...scm.Scmer) scm.Scmer {
 		// Source triggers and procedures share one language compiler registry.
 		registerTriggerLanguage(a[0].String(), a[1])
@@ -250,27 +337,15 @@ func initProcedureBuiltins(en *scm.Env) {
 	}, Type: &scm.TypeDescriptor{Kind: "func", Description: "registers a source compiler (source context) for stored procedures", HasSideEffects: true,
 		Params: []*scm.TypeDescriptor{{Kind: "string", Label: "language"}, {Kind: "func", Label: "compiler"}}, Return: &scm.TypeDescriptor{Kind: "bool"}}})
 	scm.Declare(en, &scm.Declaration{Name: "createprocedure", Fn: func(a ...scm.Scmer) scm.Scmer {
-		var tx *TxContext
-		if len(a) > 6 {
-			tx = scmerToTxContext(a[6])
-		}
-		return scm.NewBool(CreateProcedure(tx, a[0].String(), a[1].String(), a[2].String(), a[3].String(), a[4], len(a) > 5 && a[5].Bool()))
+		return scm.NewBool(CreateProcedure(a[0].String(), a[1].String(), a[2].String(), a[3].String(), a[4], len(a) > 5 && a[5].Bool(), sourceSCMCreationOptions(a)))
 	}, Type: &scm.TypeDescriptor{Kind: "func", Description: "persists a language-owned procedure source definition", HasSideEffects: true,
-		Params: []*scm.TypeDescriptor{{Kind: "string", Label: "schema"}, {Kind: "string", Label: "name"}, {Kind: "string", Label: "language"}, {Kind: "string", Label: "source"}, {Kind: "any", Label: "parameters"}, {Kind: "bool", Label: "replace", Optional: true}, {Kind: "any", Label: "transaction", Optional: true}}, Return: &scm.TypeDescriptor{Kind: "bool"}}})
+		Params: []*scm.TypeDescriptor{{Kind: "string", Label: "schema"}, {Kind: "string", Label: "name"}, {Kind: "string", Label: "language"}, {Kind: "string", Label: "source"}, {Kind: "any", Label: "parameters"}, {Kind: "bool", Label: "replace", Optional: true}, {Kind: "any", Label: "transaction", Optional: true}, {Kind: "bool", Label: "must_exist", Optional: true}, {Kind: "any", Label: "expected_source", Optional: true}}, Return: &scm.TypeDescriptor{Kind: "bool"}}})
 	scm.Declare(en, &scm.Declaration{Name: "dropprocedure", Fn: func(a ...scm.Scmer) scm.Scmer {
-		var tx *TxContext
-		if len(a) > 3 {
-			tx = scmerToTxContext(a[3])
-		}
-		return scm.NewBool(DropProcedure(tx, a[0].String(), a[1].String(), len(a) > 2 && a[2].Bool()))
+		return scm.NewBool(DropProcedure(a[0].String(), a[1].String(), len(a) > 2 && a[2].Bool(), sourceSCMTransaction(a, 3)))
 	}, Type: &scm.TypeDescriptor{Kind: "func", Description: "drops a stored procedure definition", HasSideEffects: true,
 		Params: []*scm.TypeDescriptor{{Kind: "string", Label: "schema"}, {Kind: "string", Label: "name"}, {Kind: "bool", Label: "if_exists", Optional: true}, {Kind: "any", Label: "transaction", Optional: true}}, Return: &scm.TypeDescriptor{Kind: "bool"}}})
 	scm.Declare(en, &scm.Declaration{Name: "procedure", Fn: func(a ...scm.Scmer) scm.Scmer {
-		var tx *TxContext
-		if len(a) > 3 {
-			tx = scmerToTxContext(a[3])
-		}
-		return Procedure(tx, a[0].String(), a[1].String(), len(a) > 2 && a[2].Bool())
+		return Procedure(a[0].String(), a[1].String(), len(a) > 2 && a[2].Bool(), sourceSCMTransaction(a, 3))
 	}, Type: &scm.TypeDescriptor{Kind: "func", Description: "resolves and regenerates a stored source procedure", HasSideEffects: true,
 		Params: []*scm.TypeDescriptor{{Kind: "string", Label: "schema"}, {Kind: "string", Label: "name"}, {Kind: "bool", Label: "with_declaration", Optional: true}, {Kind: "any", Label: "transaction", Optional: true}}, Return: &scm.TypeDescriptor{Kind: "any"}}})
 	scm.Declare(en, &scm.Declaration{Name: "showprocedures", Fn: func(a ...scm.Scmer) scm.Scmer {
@@ -278,11 +353,7 @@ func initProcedureBuiltins(en *scm.Env) {
 		if len(a) > 1 {
 			name = a[1].String()
 		}
-		var tx *TxContext
-		if len(a) > 2 {
-			tx = scmerToTxContext(a[2])
-		}
-		return ShowProcedures(tx, a[0].String(), name)
+		return ShowProcedures(a[0].String(), name, sourceSCMTransaction(a, 2))
 	}, Type: &scm.TypeDescriptor{Kind: "func", Description: "lists native source declarations or looks up one named definition",
 		Params: []*scm.TypeDescriptor{{Kind: "string", Label: "schema"}, {Kind: "string", Label: "name", Optional: true}, {Kind: "any", Label: "transaction", Optional: true}}, Return: &scm.TypeDescriptor{Kind: "list"}}})
 }

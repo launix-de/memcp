@@ -89,14 +89,14 @@ snapshot through the stable handle for the rest of this compile only. */
 						intent on cached plans; admin commands route to the master. */
 						(if (or readonly (equal? schema "system")) true (replication_write tx)))
 					(begin
-						(define handle (table schema false tbl false))
+						(define handle (table schema false tbl false tx))
 						(if (and handle (catalog handle))
 							true
 							(begin
 								(if policy (policy schema tbl false) true)
 								(if handle
 									(begin
-										(show handle)
+										(show handle "columns" tx)
 										(catalog handle true))
 									true)
 								true)))))))))
@@ -185,10 +185,10 @@ uses structural equality: scalar coercion can mistake TRUE for a procedure
 and stringify complete lambda heads during this compiler walk. Literal operator
 arities use one native lookup rather than matching every DDL name at each call. */
 (define sql_queryplan_tx_call_arities
-	(list (quote droptable) 3 (quote renametable) 3 (quote altercolumn) 4
+	(list (quote droptable) 3 (quote renametable) 4 (quote altercolumn) 4
 		(quote altertable) 3 (quote createkey) 4 (quote dropkey) 2
 		(quote createforeignkey) 7 (quote dropforeignkey) 2
-		(quote dropcolumn) 2 (quote createtrigger) 7 (quote droptrigger) 3))
+		(quote dropcolumn) 2 (quote createtrigger) 8 (quote droptrigger) 3))
 
 (define sql_queryplan_bind_tx_call (lambda (head args) (begin
 	(define arity (if (symbol? head)
@@ -448,17 +448,19 @@ SQL value type or captured request object enters the resulting plan. */
 			(list rewritten))))
 )))
 
-(define sql_queryplan_compile_formula (lambda (compile_tx formula)
+(define sql_queryplan_compile_formula (lambda (compile_tx formula parameters)
 	(jit (close_procedure (eval (optimize (list
 		(quote lambda)
-		(list (quote session) (quote tx) (quote resultrow) (quote resultfields))
+		parameters
 		(source "SQL Query" 1 1 (sql_queryplan_prepare_search formula)))))) compile_tx)))
 
 (define sql_compile_queryplan_variant (lambda (parse_fn schema parse_query policy source_session tx parameter_mode)
 	(begin
 		(tx_check tx)
 		(define compile_started (nanotime))
+		(define compile_account_policy (sql_policy_spec_resolve policy))
 		(define planning_session (sql_queryplan_compile_session source_session tx))
+		(planning_session "__memcp_queryplan_runtime_policy" (quote __sql_runtime_policy))
 		(planning_session "__memcp_queryplan_parameter_mode" parameter_mode)
 		(define statistics_diagnostic (match (toUpper parse_query)
 			(regex "^\\s*EXPLAIN\\b" _) true
@@ -469,14 +471,14 @@ SQL value type or captured request object enters the resulting plan. */
 		(if statistics_diagnostic
 			(planning_session "__memcp_queryplan_diagnostic_guards" (newsession)) nil)
 		(define access (newsession))
-		(define compile_policy (sql_compile_table_policy policy tx access statistics_diagnostic planning_session))
+		(define compile_policy (sql_compile_table_policy compile_account_policy tx access statistics_diagnostic planning_session))
 		(define raw_plan (with_session planning_session (lambda ()
 			(sql_invoke_parse_fn parse_fn schema parse_query compile_policy planning_session tx))))
 		/* Parsing includes logical and physical planning. Never spend optimizer
 		work or install a variant after its requesting context was cancelled. */
 		(tx_check tx)
 		(define plan (sql_queryplan_compile_formula tx
-			(sql_queryplan_write_guard raw_plan access statistics_diagnostic schema parse_query parse_fn)))
+			(sql_queryplan_write_guard raw_plan access statistics_diagnostic schema parse_query parse_fn) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_policy))))
 		(tx_check tx)
 		/* Diagnostics must refresh their captured estimates when table statistics
 		change, but checking their cache must never execute candidate preparations. */
@@ -489,10 +491,10 @@ SQL value type or captured request object enters the resulting plan. */
 		(define preparations (if statistics_diagnostic '()
 			(sql_queryplan_preparations_from_session planning_session)))
 		(define guard_formula (sql_queryplan_compile_formula tx
-			(clone_optimizer_expression guard)))
+			(clone_optimizer_expression guard) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_policy))))
 		(define preparation_formulas (map preparations (lambda (preparation)
 			(list (car preparation) (sql_queryplan_compile_formula tx
-				(sql_queryplan_preparation_expr preparation))))))
+				(sql_queryplan_preparation_expr preparation) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_policy)))))))
 		(list
 			guard
 			plan
@@ -552,25 +554,25 @@ otherwise side-effect-free guard. */
 			(define bound_plan (if (sql_parameter_generic? variant)
 				(list (quote apply) sql_parameter_execute
 					(list (quote list) (list (quote quote) (nth variant 3))
-						(cadr variant) (quote session) (quote tx) (quote resultrow) (quote resultfields)))
+						(cadr variant) (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_policy)))
 				(list (quote apply) (cadr variant)
-					(list (quote list) (quote session) (quote tx) (quote resultrow) (quote resultfields)))))
+					(list (quote list) (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_policy)))))
 			(define dispatch (if (expression_equal? (car variant) true)
 				bound_plan
 				(list (quote if)
 					(list (quote apply) (nth variant 4)
-						(list (quote list) (quote session) (quote tx) (quote resultrow) (quote resultfields)))
+						(list (quote list) (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_policy)))
 					bound_plan tail_expr)))
 			(if (empty_list? new_preparations)
 				dispatch
 				(cons (quote !begin)
 					(merge (list (map new_preparations (lambda (preparation)
 						(list (quote apply) (cadr preparation)
-							(list (quote list) (quote session) (quote tx) (quote resultrow) (quote resultfields)))))
+							(list (quote list) (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_policy)))))
 						(list dispatch))))))
 		_ miss_expr)))
 
-(define sql_queryplan_miss_expr (lambda (queryplan_cache cache_key entry parse_fn schema parse_query policy)
+(define sql_queryplan_miss_expr (lambda (queryplan_cache cache_key entry parse_fn schema parse_query)
 	/* The miss arm invokes the Scheme compiler, not query work. Keep that cold
 	boundary behind apply so optimizing the hot dispatcher cannot specialize and
 	re-optimize the compiler procedure against cache/session literal arguments. */
@@ -579,43 +581,43 @@ otherwise side-effect-free guard. */
 		(cons (quote list) (list
 			queryplan_cache cache_key entry
 			(if (list? parse_fn) (list (quote quote) parse_fn) parse_fn)
-			schema parse_query policy
+			schema parse_query (quote __sql_runtime_policy)
 			(quote session) (quote tx) (quote resultrow) (quote resultfields))))))
 
-(define sql_queryplan_formula (lambda (queryplan_cache cache_key entry parse_fn schema parse_query policy variants)
+(define sql_queryplan_formula (lambda (queryplan_cache cache_key entry parse_fn schema parse_query variants)
 	(begin
 		(define miss_expr (sql_queryplan_miss_expr
-			queryplan_cache cache_key entry parse_fn schema parse_query policy))
+			queryplan_cache cache_key entry parse_fn schema parse_query))
 		(sql_queryplan_formula_dispatch variants
 			(make_structural_catalog (quote ast)) miss_expr))))
 
-(define sql_queryplan_install_variants (lambda (queryplan_cache cache_key entry parse_fn schema parse_query policy variants tx)
+(define sql_queryplan_install_variants (lambda (queryplan_cache cache_key entry parse_fn schema parse_query variants tx)
 	(begin
 		(define recent_variants (sql_queryplan_recent_variants variants))
 		(entry "variants" recent_variants)
 		(entry "formula" (sql_queryplan_compile_formula tx
-			(sql_queryplan_formula queryplan_cache cache_key entry parse_fn schema parse_query policy recent_variants)))
+			(sql_queryplan_formula queryplan_cache cache_key entry parse_fn schema parse_query recent_variants) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_policy))))
 		(entry "formula"))))
 
 (define sql_queryplan_new_entry (lambda (queryplan_cache cache_key parse_fn schema parse_query policy source_session tx initial_variant)
 	(begin
 		(define entry (newsession))
 		(entry "compile_lock" (mutex))
-		(define formula (sql_queryplan_install_variants queryplan_cache cache_key entry parse_fn schema parse_query policy
+		(define formula (sql_queryplan_install_variants queryplan_cache cache_key entry parse_fn schema parse_query
 			(list (if (nil? initial_variant) (sql_compile_queryplan_variant parse_fn schema parse_query policy source_session tx "specialized") initial_variant)) tx))
 		(list entry formula))))
 
-(define sql_queryplan_matching_variant (lambda (variants session tx resultrow resultfields)
+(define sql_queryplan_matching_variant (lambda (variants session tx resultrow resultfields policy)
 	(match variants
 		(cons variant rest) (begin
 			/* This request may hold an older formula while another request prepends a
 			variant under the compile lock. Prepare that newly visible variant before
 			rechecking its guard; preparation expressions are request-idempotent. */
 			(map (nth variant 2) (lambda (preparation)
-				((cadr preparation) session tx resultrow resultfields)))
-			(if ((nth variant 4) session tx resultrow resultfields)
+				((cadr preparation) session tx resultrow resultfields policy)))
+			(if ((nth variant 4) session tx resultrow resultfields policy)
 				variant
-				(sql_queryplan_matching_variant rest session tx resultrow resultfields)))
+				(sql_queryplan_matching_variant rest session tx resultrow resultfields policy)))
 		_ nil)))
 
 /* Called only by the final else branch of a cached plan. Recheck after taking
@@ -628,7 +630,7 @@ the common guard-dispatch path. */
 			(begin
 				(define current_variants (entry "variants"))
 				(define matching (sql_queryplan_matching_variant current_variants
-					session tx resultrow resultfields))
+					session tx resultrow resultfields policy))
 				/* Return the chosen variant directly. Re-entering entry.formula would
 				re-evaluate the guard which just missed and can recurse indefinitely;
 				another request's freshly installed matching variant is already safe to
@@ -639,7 +641,7 @@ the common guard-dispatch path. */
 						(define specialized (sql_compile_queryplan_variant parse_fn schema parse_query policy session tx "specialized"))
 						(define variant (sql_parameter_choose_candidate specialized entry current_variants
 							parse_fn schema parse_query policy session tx))
-						(define formula (sql_queryplan_install_variants queryplan_cache cache_key entry parse_fn schema parse_query policy
+						(define formula (sql_queryplan_install_variants queryplan_cache cache_key entry parse_fn schema parse_query
 							(cons variant current_variants) tx))
 						(queryplan_cache cache_key (list entry formula))
 						variant))))))
@@ -647,10 +649,10 @@ the common guard-dispatch path. */
 		Run them before the new consumer, outside the compile lock. Preparations
 		already checked by matching_variant are request-idempotent. */
 		(map (nth chosen_variant 2) (lambda (preparation)
-			((cadr preparation) session tx resultrow resultfields)))
+			((cadr preparation) session tx resultrow resultfields policy)))
 		(if (sql_parameter_generic? chosen_variant)
-			(sql_parameter_execute (nth chosen_variant 3) (cadr chosen_variant) session tx resultrow resultfields)
-			((cadr chosen_variant) session tx resultrow resultfields)))))
+			(sql_parameter_execute (nth chosen_variant 3) (cadr chosen_variant) session tx resultrow resultfields policy)
+			((cadr chosen_variant) session tx resultrow resultfields policy)))))
 
 /* cached_parse: wraps SELECT planning with a lazy polymorphic Scheme plan
 cache. DDL, DML and transaction-control formulas retain the original exact
@@ -664,13 +666,27 @@ On parse error the result is not cached. */
 runs. A warm plan already owns its compiled policy and must not rescan the
 user table merely to discard a newly constructed policy closure. */
 (define sql_policy_spec_resolve (lambda (policy_spec)
-	(if (and (list? policy_spec)
-		(equal? (car policy_spec) (quote sql-policy-for)))
-		(sql_policy (cadr policy_spec))
+	(if (list? policy_spec)
+		(match policy_spec
+			'((symbol sql-policy-for) username)
+			(if (string? username) (sql_policy username) (error "invalid SQL policy account"))
+			_ (error "invalid SQL policy specification"))
 		policy_spec)))
 
 (define sql_queryplan_cache_key (lambda (username schema query shape_hash)
 	(concat username ":" schema ":" shape_hash)))
+
+(define sql_runtime_policy (lambda (policy_spec)
+	(begin
+		(define current (once (lambda () (sql_policy_spec_resolve policy_spec))))
+		(lambda (database name write)
+			(begin
+				(define policy (current))
+				(if policy (policy database name write) true))))))
+
+(define sql_queryplan_bind_policy (lambda (formula policy)
+	(lambda (session tx resultrow resultfields)
+		(formula session tx resultrow resultfields (sql_runtime_policy policy)))))
 
 (define cached_parse (lambda (queryplan_cache parse_fn schema query policy username session parameterize_literals tx)
 	(begin
@@ -726,20 +742,20 @@ user table merely to discard a newly constructed policy closure. */
 						Scalar plans with no dependencies remain direct procedures. */
 						(begin
 							(define exact_compile (lambda (compile_tx) (begin
-								(define resolved_policy (sql_policy_spec_resolve policy))
-								(define variant (sql_compile_queryplan_variant parse_fn schema parse_query resolved_policy session compile_tx "specialized"))
+								(define original_policy policy)
+								(define variant (sql_compile_queryplan_variant parse_fn schema parse_query original_policy session compile_tx "specialized"))
 								(if (and (expression_equal? (car variant) true) (empty_list? (nth variant 2)))
 									(cadr variant)
-									(sql_queryplan_new_entry queryplan_cache cache_key parse_fn schema parse_query resolved_policy session compile_tx variant)))))
+									(sql_queryplan_new_entry queryplan_cache cache_key parse_fn schema parse_query original_policy session compile_tx variant)))))
 							(define compiled (if compile_diagnostic (exact_compile tx)
 								(queryplan_cache cache_key tx (lambda () (exact_compile tx)))))
 							(if (list? compiled) (cadr compiled) compiled))
 						(begin
 							(define cached_entry (queryplan_cache cache_key tx
 								(lambda () (sql_queryplan_new_entry queryplan_cache cache_key parse_fn schema parse_query
-									(sql_policy_spec_resolve policy) session tx nil))))
+									policy session tx nil))))
 							(cadr cached_entry))))))
-			formula)))))
+			(sql_queryplan_bind_policy formula policy))))))
 
 /* SQL owns named-savepoint policy; storage supplies opaque snapshots of the
 actual transaction, including native remote participants. Newest names come
@@ -782,7 +798,7 @@ first, so rollback keeps its target and every earlier savepoint. */
 
 /* Frontends supply parsed recovery admission to the generic request executor. */
 (define sql_with_statement (lambda (session state sequence text body)
-	(with_query_request session state sequence text (lambda (statement)
+	(with_query_request session state sequence text "cursor-stability" (lambda (statement)
 		(statement text (sql_recovery_statement? text) body)))))
 
 (define sql_execute_formula (lambda (session tx formula resultrow resultfields)
@@ -799,7 +815,7 @@ if the user is not allowed to access this property, the function will throw an e
 */
 (define sql_policy (lambda (username)
 	(begin
-		(define is_admin (scan_lookup nil (table "system" false "user" false)
+		(define is_admin (scan_lookup nil (table "system" false "user" false nil)
 			(list 372734710317056 (scan_boundary "equal" "username" 0 0 true true "" false) "admin") (list username)))
 		(if is_admin (lambda (schema tblname write) true) /* admin -> allow all */
 			/* else: complicated policy */
@@ -808,7 +824,7 @@ if the user is not allowed to access this property, the function will throw an e
 					/* Allow virtual INFORMATION_SCHEMA for all users */
 					(if (equal?? schema "information_schema") true (begin
 						/* Database-level check via system.access */
-						(define has_access (scan_lookup nil (table "system" false "access" false)
+						(define has_access (scan_lookup nil (table "system" false "access" false nil)
 							(list 371635467059200
 								(scan_boundary "equal" "username" 0 0 true true "" false)
 								(scan_boundary "equal" "database" 1 1 true true "" false)) (list username schema)))
@@ -828,7 +844,7 @@ if the user is not allowed to access this property, the function will throw an e
 (if (has? (show "system") "user") true (begin
 	(print "creating table system.user")
 	(eval (parse_sql "system" "CREATE TABLE `user`(username text, password text, admin boolean DEFAULT FALSE) ENGINE=SAFE" (lambda (schema tblname write) true)))
-	(insert (table "system" false "user" false) '("username" "password" "admin") '('("root" (password (arg "root-password" "admin")) true)))
+	(insert (table "system" false "user" false nil) '("username" "password" "admin") '('("root" (password (arg "root-password" "admin")) true)))
 ))
 
 /* migration: older instances may miss the admin column; add it and mark all existing users as admin */
@@ -837,8 +853,8 @@ if the user is not allowed to access this property, the function will throw an e
 		(if (has? (map (show "system" "user") (lambda (col) (get_assoc col "Field"))) "admin")
 			true
 			(begin
-				(createcolumn (table "system" false "user" false) "admin" "boolean" '() '())
-				(scan nil (table "system" false "user" false) '(369435906932736) '() '() (lambda () true) '("$update") (lambda (acc $update) (begin ($update '("admin" true)) acc)))
+				(createcolumn (table "system" false "user" false nil) "admin" "boolean" '() '())
+				(scan nil (table "system" false "user" false nil) '(369435906932736) '() '() (lambda () true) '("$update") (lambda (acc $update) (begin ($update '("admin" true)) acc)))
 			)
 		)
 	) true)
@@ -848,7 +864,7 @@ if the user is not allowed to access this property, the function will throw an e
 (try (lambda () (begin
 	(if (has? (show "system") "user") (begin
 		(if (has? (map (show "system" "user") (lambda (col) (get_assoc col "Field"))) "id")
-			(migratedropcolumn (table "system" false "user" false) "id")
+			(migratedropcolumn (table "system" false "user" false nil) "id")
 			true)
 	) true)
 )) (lambda (e) true))
@@ -856,7 +872,7 @@ if the user is not allowed to access this property, the function will throw an e
 /* migration: ensure root always has admin=true */
 (try (lambda () (begin
 	(if (has? (show "system") "user")
-		(scan nil (table "system" false "user" false) (list 369436175368192 (scan_boundary "equal" "username" 0 0 true true "" false)) '("root") '() (lambda () true) '("$update") (lambda (acc $update) (begin ($update '("admin" true)) acc)))
+		(scan nil (table "system" false "user" false nil) (list 369436175368192 (scan_boundary "equal" "username" 0 0 true true "" false)) '("root") '() (lambda () true) '("$update") (lambda (acc $update) (begin ($update '("admin" true)) acc)))
 		true)
 )) (lambda (e) true))
 
@@ -882,7 +898,7 @@ qry    — query text (pass "" when unknown) */
 	(error_log_counter "count" (+ (error_log_counter "count") 1))
 	(if (settings "ErrorQueryLog") (begin
 		(try (lambda () (begin
-			(insert (table "system_statistic" false "errors" false)
+			(insert (table "system_statistic" false "errors" false nil)
 				'("datetime" "database" "user" "query" "error")
 				(list (list (now) db usr qry (concat errmsg))))
 			/* trimming moved to 15-minute cron in dashboard.scm */
@@ -920,7 +936,7 @@ without them repeated grants create duplicate accounts and ambiguous authenticat
 	(set old_handler http_handler)
 	(define handle_query (lambda (req res schema query) (begin
 		/* check for password */
-		(set pw (scan_lookup nil (table "system" false "user" false) (list 372734710317056 (scan_boundary "equal" "username" 0 0 true true "" false) "password") (list (req "username"))))
+		(set pw (scan_lookup nil (table "system" false "user" false nil) (list 372734710317056 (scan_boundary "equal" "username" 0 0 true true "" false) "password") (list (req "username"))))
 		(if (and pw (equal? pw (password (req "password"))))
 			(begin
 				(try (lambda () (time (begin
@@ -965,7 +981,7 @@ without them repeated grants create duplicate accounts and ambiguous authenticat
 	)))
 	(define handle_query_postgres (lambda (req res schema query) (begin
 		/* check for password */
-		(set pw (scan_lookup nil (table "system" false "user" false) (list 372734710317056 (scan_boundary "equal" "username" 0 0 true true "" false) "password") (list (req "username"))))
+		(set pw (scan_lookup nil (table "system" false "user" false nil) (list 372734710317056 (scan_boundary "equal" "username" 0 0 true true "" false) "password") (list (req "username"))))
 		(if (and pw (equal? pw (password (req "password"))))
 			(begin
 				(try (lambda () (time (begin
@@ -1026,7 +1042,7 @@ without them repeated grants create duplicate accounts and ambiguous authenticat
 	/* handler for raw Scheme code execution (global, no schema) */
 	(define handle_scm (lambda (req res code) (begin
 		/* check for password - must be admin */
-		(set pw (scan_lookup nil (table "system" false "user" false)
+		(set pw (scan_lookup nil (table "system" false "user" false nil)
 			(list 373834222010370 (scan_boundary "equal" "username" 0 0 true true "" false) "password" "admin")
 			(list (req "username") (lambda (password admin) (list password admin)))))
 		(if (and pw (equal? (car pw) (password (req "password"))) (car (cdr pw)))
@@ -1098,7 +1114,7 @@ without them repeated grants create duplicate accounts and ambiguous authenticat
 
 /* shared callbacks for mysql protocol (TCP and Unix socket) */
 (set mysql_auth (lambda (username_)
-	(scan_lookup nil (table "system" false "user" false) (list 372734710317056 (scan_boundary "equal" "username" 0 0 true true "" false) "password") (list username_))))
+	(scan_lookup nil (table "system" false "user" false nil) (list 372734710317056 (scan_boundary "equal" "username" 0 0 true true "" false) "password") (list username_))))
 (set mysql_schema (lambda (username schema) (or (equal?? schema "information_schema") (list? (show schema)))))
 
 /* Top-level so the interpreter compiles this body once instead of rebuilding a
@@ -1128,7 +1144,7 @@ statement inside the per-query transaction callback. */
 		(if (equal? (session "syntax") "scheme") (begin
 			/* Recheck the authenticated user's current privilege for every Scheme
 			statement, including sessions switched before an admin revocation. */
-			(if (not (scan_lookup nil (table "system" false "user" false)
+			(if (not (scan_lookup nil (table "system" false "user" false nil)
 				(list 372734710317056 (scan_boundary "equal" "username" 0 0 true true "" false) "admin")
 				(list (session "username"))))
 				(error "Scheme execution requires administrator privileges"))

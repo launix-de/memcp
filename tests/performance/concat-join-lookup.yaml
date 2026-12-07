@@ -18,15 +18,15 @@ setup:
 - sql: CREATE TABLE cj_scalar (id INT PRIMARY KEY, encoded VARCHAR(500), payload VARCHAR(30)) ENGINE=memory
 - scm: |-
     (begin
-     (insert (table "memcp-tests" false "cj_doc" false) '("id" "mandant")
+     (insert (table "memcp-tests" false "cj_doc" false nil) '("id" "mandant")
       (map (produceN 40000) (lambda (i) (list i (mod i 20)))))
-     (insert (table "memcp-tests" false "cj_changes" false) '("id" "item" "selected")
+     (insert (table "memcp-tests" false "cj_changes" false nil) '("id" "item" "selected")
       (map (produceN 120000) (lambda (i) (list i
        (concat (if (< i 40000) "doc:" "other:") (mod i 40000))
        (if (< i 194) 1 0)))))
-     (insert (table "memcp-tests" false "cj_doc_text" false) '("id" "mandant")
+     (insert (table "memcp-tests" false "cj_doc_text" false nil) '("id" "mandant")
       (map (produceN 40000) (lambda (i) (list (concat i) (mod i 20)))))
-     (insert (table "memcp-tests" false "cj_scalar" false) '("id" "encoded" "payload")
+     (insert (table "memcp-tests" false "cj_scalar" false nil) '("id" "encoded" "payload")
       (map (produceN 120000) (lambda (i) (list i (concat (if (< i 40000) "document-prefix-document-prefix-document-prefix-document-prefix-document-prefix-document-prefix-document-prefix-document-prefix-document-prefix-document-prefix-document-prefix-document-prefix-document-prefix-document-prefix-document-prefix-document-prefix-document-prefix-document-prefix-document-prefix-document-prefix-document-prefix-document-prefix-document-prefix-document-prefix-" "other:") i) (concat i)))))
      (rebuild true false) true)
 test_cases:

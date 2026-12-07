@@ -524,11 +524,11 @@ arithmetic; leave expressions containing columns or functions untouched. */
 	(define tabledefs (parser (or
 		/* TODO: left [outer] join, right [outer] join recursive buildup */
 		(parser '((define l tabledefs) (define x (or
-			(parser '((atom "LEFT" true) (? (atom "OUTER" true)) (atom "JOIN" true) (define r tabledef) (atom "ON" true) (define e psql_expression)) (match r '(id schema tbl _ nil) '('(id schema tbl true e))))
-			(parser '((? (atom "INNER" true)) (atom "JOIN" true) (define r tabledef) (atom "ON" true) (define e psql_expression)) (match r '(id schema tbl _ nil) '('(id schema tbl false e))))
+			(parser '((atom "LEFT" true) (? (atom "OUTER" true)) (atom "JOIN" true) (define r tabledef) (atom "ON" true) (define e psql_expression)) (match r '(id schema tbl _ nil declarations) '('(id schema tbl true e declarations))))
+			(parser '((? (atom "INNER" true)) (atom "JOIN" true) (define r tabledef) (atom "ON" true) (define e psql_expression)) (match r '(id schema tbl _ nil declarations) '('(id schema tbl false e declarations))))
 			(parser '((? (atom "CROSS" true)) (atom "JOIN" true) (define r tabledefs)) r)
 		))) (merge l x))
-		(parser '((define l tabledef) (atom "RIGHT" true) (? (atom "OUTER" true)) (atom "JOIN" true) (define r tabledefs) (atom "ON" true) (define e psql_expression)) (match l '(id schema tbl _ nil) (cons '(id schema tbl true e) r)))
+		(parser '((define l tabledef) (atom "RIGHT" true) (? (atom "OUTER" true)) (atom "JOIN" true) (define r tabledefs) (atom "ON" true) (define e psql_expression)) (match l '(id schema tbl _ nil declarations) (cons '(id schema tbl true e declarations) r)))
 		(parser (define t tabledef) '(t))
 	)))
 	(define tabledef (parser (or
@@ -542,52 +542,52 @@ arithmetic; leave expressions containing columns or functions untouched. */
 			(begin
 				(define columns (map definitions (lambda (definition) (car definition))))
 				(list id schema (list (quote table-function) "json_table"
-					(list doc row_path (list (quote quote) definitions)) columns) false nil)))
+					(list doc row_path (list (quote quote) definitions)) columns) false nil nil)))
 		(parser '((or (atom "JSON_ARRAY_ELEMENTS" true) (atom "JSONB_ARRAY_ELEMENTS" true)) "(" (define doc psql_expression) ")")
-			(list "json_array_elements" schema (list (quote table-function) "array" (list doc) (list "value")) false nil))
+			(list "json_array_elements" schema (list (quote table-function) "array" (list doc) (list "value")) false nil nil))
 		(parser '((or (atom "JSON_ARRAY_ELEMENTS_TEXT" true) (atom "JSONB_ARRAY_ELEMENTS_TEXT" true)) "(" (define doc psql_expression) ")")
-			(list "json_array_elements_text" schema (list (quote table-function) "array_text" (list doc) (list "value")) false nil))
+			(list "json_array_elements_text" schema (list (quote table-function) "array_text" (list doc) (list "value")) false nil nil))
 		(parser '((or (atom "JSON_EACH" true) (atom "JSONB_EACH" true)) "(" (define doc psql_expression) ")")
-			(list "json_each" schema (list (quote table-function) "each" (list doc) (list "key" "value")) false nil))
+			(list "json_each" schema (list (quote table-function) "each" (list doc) (list "key" "value")) false nil nil))
 		(parser '((or (atom "JSON_EACH_TEXT" true) (atom "JSONB_EACH_TEXT" true)) "(" (define doc psql_expression) ")")
-			(list "json_each_text" schema (list (quote table-function) "each_text" (list doc) (list "key" "value")) false nil))
+			(list "json_each_text" schema (list (quote table-function) "each_text" (list doc) (list "key" "value")) false nil nil))
 		(parser '((atom "JSON_OBJECT_KEYS" true) "(" (define doc psql_expression) ")")
-			(list "json_object_keys" schema (list (quote table-function) "keys" (list doc) (list "json_object_keys")) false nil))
+			(list "json_object_keys" schema (list (quote table-function) "keys" (list doc) (list "json_object_keys")) false nil nil))
 		(parser '((atom "JSONB_OBJECT_KEYS" true) "(" (define doc psql_expression) ")")
-			(list "jsonb_object_keys" schema (list (quote table-function) "keys" (list doc) (list "jsonb_object_keys")) false nil))
+			(list "jsonb_object_keys" schema (list (quote table-function) "keys" (list doc) (list "jsonb_object_keys")) false nil nil))
 		(parser '((atom "JSONB_PATH_QUERY_TZ" true) "(" (define doc psql_expression) "," (define path psql_expression) ")")
-			(list "jsonb_path_query_tz" schema (list (quote table-function) "path" (list doc path) (list "jsonb_path_query_tz")) false nil))
+			(list "jsonb_path_query_tz" schema (list (quote table-function) "path" (list doc path) (list "jsonb_path_query_tz")) false nil nil))
 		(parser '((atom "JSONB_PATH_QUERY" true) "(" (define doc psql_expression) "," (define path psql_expression) ")")
-			(list "jsonb_path_query" schema (list (quote table-function) "path" (list doc path) (list "jsonb_path_query")) false nil))
+			(list "jsonb_path_query" schema (list (quote table-function) "path" (list doc path) (list "jsonb_path_query")) false nil nil))
 		(parser '((or (atom "JSON_POPULATE_RECORD" true) (atom "JSONB_POPULATE_RECORD" true)) "("
 			(atom "NULL" true) "::" (define record_type psql_identifier) "," (define doc psql_expression) ")")
 			(begin
-				(define columns (map (get_schema schema record_type) (lambda (column) (column "Field"))))
-				(list "json_populate_record" schema (list (quote table-function) "record" (list doc (list (quote quote) columns)) columns) false nil)))
+				(define columns (map (get_schema schema record_type tx) (lambda (column) (column "Field"))))
+				(list "json_populate_record" schema (list (quote table-function) "record" (list doc (list (quote quote) columns)) columns) false nil nil)))
 		(parser '((or (atom "JSON_POPULATE_RECORDSET" true) (atom "JSONB_POPULATE_RECORDSET" true)) "("
 			(atom "NULL" true) "::" (define record_type psql_identifier) "," (define doc psql_expression) ")")
 			(begin
-				(define columns (map (get_schema schema record_type) (lambda (column) (column "Field"))))
-				(list "json_populate_recordset" schema (list (quote table-function) "recordset" (list doc (list (quote quote) columns)) columns) false nil)))
+				(define columns (map (get_schema schema record_type tx) (lambda (column) (column "Field"))))
+				(list "json_populate_recordset" schema (list (quote table-function) "recordset" (list doc (list (quote quote) columns)) columns) false nil nil)))
 		(parser '((or (atom "JSON_TO_RECORD" true) (atom "JSONB_TO_RECORD" true)) "(" (define doc psql_expression) ")"
 			(atom "AS" true) (define id psql_identifier) "(" (define definitions (+ (parser '((define name psql_identifier) psql_type) name) ",")) ")")
-			(list id schema (list (quote table-function) "record" (list doc (list (quote quote) definitions)) definitions) false nil))
+			(list id schema (list (quote table-function) "record" (list doc (list (quote quote) definitions)) definitions) false nil nil))
 		(parser '((or (atom "JSON_TO_RECORDSET" true) (atom "JSONB_TO_RECORDSET" true)) "(" (define doc psql_expression) ")"
 			(atom "AS" true) (define id psql_identifier) "(" (define definitions (+ (parser '((define name psql_identifier) psql_type) name) ",")) ")")
-			(list id schema (list (quote table-function) "recordset" (list doc (list (quote quote) definitions)) definitions) false nil))
+			(list id schema (list (quote table-function) "recordset" (list doc (list (quote quote) definitions)) definitions) false nil nil))
 		(parser '((atom "(" true) (define query psql_select) (atom ")" true) (atom "AS" true) (define id psql_identifier) "(" (define aliases (+ psql_identifier ",")) ")")
-			(list id schema (psql_apply_derived_column_aliases query aliases) false nil)) /* inner select with relation and column aliases */
+			(list id schema (psql_apply_derived_column_aliases query aliases) false nil nil)) /* inner select with relation and column aliases */
 		(parser '((atom "(" true) (define query psql_select) (atom ")" true) (define id psql_identifier) "(" (define aliases (+ psql_identifier ",")) ")")
-			(list id schema (psql_apply_derived_column_aliases query aliases) false nil)) /* AS is optional */
-		(parser '((atom "(" true) (define query psql_select) (atom ")" true) (atom "AS" true) (define id psql_identifier)) '(id schema query false nil)) /* inner select as from */
-		(parser '((atom "(" true) (define query psql_select) (atom ")" true) (define id psql_identifier)) '(id schema query false nil)) /* inner select as from */
+			(list id schema (psql_apply_derived_column_aliases query aliases) false nil nil)) /* AS is optional */
+		(parser '((atom "(" true) (define query psql_select) (atom ")" true) (atom "AS" true) (define id psql_identifier)) '(id schema query false nil nil)) /* inner select as from */
+		(parser '((atom "(" true) (define query psql_select) (atom ")" true) (define id psql_identifier)) '(id schema query false nil nil)) /* inner select as from */
 		/* TODO: case insensititive table search */
-		(parser '((define schema psql_identifier) (atom "." true) (define tbl psql_identifier) (atom "AS" true) (define id psql_identifier)) (begin (if policy (policy schema tbl false) true) '(id schema tbl false nil)))
-		(parser '((define schema psql_identifier) (atom "." true) (define tbl psql_identifier) (define id psql_identifier)) (begin (if policy (policy schema tbl false) true) '(id schema tbl false nil)))
-		(parser '((define schema psql_identifier) (atom "." true) (define tbl psql_identifier)) (begin (if policy (policy schema tbl false) true) '(tbl schema tbl false nil)))
-		(parser '((define tbl psql_identifier) (atom "AS" true) (define id psql_identifier)) (begin (if policy (policy schema tbl false) true) '(id schema tbl false nil)))
-		(parser '((define tbl psql_identifier) (define id psql_identifier)) (begin (if policy (policy schema tbl false) true) '(id schema tbl false nil)))
-		(parser '((define tbl psql_identifier)) (begin (if policy (policy schema tbl false) true) '(tbl schema tbl false nil)))
+		(parser '((define schema psql_identifier) (atom "." true) (define tbl psql_identifier) (atom "AS" true) (define id psql_identifier)) (begin (if policy (policy schema tbl false) true) '(id schema tbl false nil nil)))
+		(parser '((define schema psql_identifier) (atom "." true) (define tbl psql_identifier) (define id psql_identifier)) (begin (if policy (policy schema tbl false) true) '(id schema tbl false nil nil)))
+		(parser '((define schema psql_identifier) (atom "." true) (define tbl psql_identifier)) (begin (if policy (policy schema tbl false) true) '(tbl schema tbl false nil nil)))
+		(parser '((define tbl psql_identifier) (atom "AS" true) (define id psql_identifier)) (begin (if policy (policy schema tbl false) true) '(id schema tbl false nil nil)))
+		(parser '((define tbl psql_identifier) (define id psql_identifier)) (begin (if policy (policy schema tbl false) true) '(id schema tbl false nil nil)))
+		(parser '((define tbl psql_identifier)) (begin (if policy (policy schema tbl false) true) '(tbl schema tbl false nil nil)))
 	)))
 
 	/* bring those variables into a defined state */
@@ -745,7 +745,7 @@ arithmetic; leave expressions containing columns or functions untouched. */
 	) (begin
 			(define tbl (car tables))
 			(if policy (policy schema tbl true) true)
-			(define all_defs (map tables (lambda (t) (list t schema t false nil))))
+			(define all_defs (map tables (lambda (t) (list t schema t false nil nil))))
 			(build_dml_plan tbl nil
 				(make_query_block schema all_defs (merge cols) (coalesceNil condition true)
 					nil nil nil nil nil nil nil nil) planning_session tx)
@@ -789,7 +789,7 @@ arithmetic; leave expressions containing columns or functions untouched. */
 			(if policy (policy (coalesce schema2 schema) tbl true) true)
 			(define del_schema (coalesce schema2 schema))
 			(build_dml_plan tbl nil
-				(make_query_block del_schema (list (list tbl del_schema tbl false nil)) nil (coalesceNil condition true)
+				(make_query_block del_schema (list (list tbl del_schema tbl false nil nil)) nil (coalesceNil condition true)
 					nil nil order limit offset nil nil nil) planning_session tx)
 	)))
 
@@ -804,7 +804,7 @@ arithmetic; leave expressions containing columns or functions untouched. */
 			(cons '!begin (list
 				(list (quote checktablemaintenance) trunc_schema tbl "truncate")
 				(build_dml_plan tbl nil
-				(make_query_block trunc_schema (list (list tbl trunc_schema tbl false nil)) nil true
+				(make_query_block trunc_schema (list (list tbl trunc_schema tbl false nil nil)) nil true
 					nil nil nil nil nil nil nil nil) planning_session tx)))
 	)))
 
@@ -853,7 +853,7 @@ arithmetic; leave expressions containing columns or functions untouched. */
 			(set updaterows3 (coalesce conflictupdates updaterows))
 			(set updaterows2 (if (nil? updaterows3) nil (merge updaterows3)))
 			(set updatecols (if (nil? updaterows3) '() (cons "$update" (merge_unique (extract_assoc updaterows2 (lambda (k v) (extract_stupid v)))))))
-			(define coldesc (coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl)))
+			(define coldesc (coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl tx)))
 			'('insert '('table (coalesce schema2 schema) false tbl false) (cons list coldesc) (cons list (map datasets (lambda (dataset) (cons list dataset)))) (cons list updatecols)
 				(if (or do_nothing (and ignoreexists (nil? updaterows3)))
 					'((quote lambda) '() 0)
@@ -891,10 +891,10 @@ arithmetic; leave expressions containing columns or functions untouched. */
 			(if policy (policy (coalesce schema2 schema) tbl true) true)
 			(set updaterows2 (if (nil? updaterows) nil (merge updaterows)))
 			(set updatecols (if (nil? updaterows) '() (cons "$update" (merge_unique (extract_assoc updaterows2 (lambda (k v) (extract_stupid v)))))))
-			(define coldesc (coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl)))
+			(define coldesc (coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl tx)))
 			'('begin
 				'('set 'resultrow '('lambda '('item) '('insert '('table (coalesce schema2 schema) false tbl false) (cons list coldesc) (cons list '((cons list (map (produceN (count coldesc)) (lambda (i) '('nth 'item (+ (* i 2) 1))))))) (cons list updatecols) (if ignoreexists '('lambda '() true) (if (nil? updaterows) nil '('lambda (map updatecols (lambda (c) (symbol c))) '('$update (cons 'list (map_assoc updaterows2 (lambda (k v) (replace_stupid v)))))))) false '('lambda '('id) '('session "last_insert_id" 'id)))))
-				(build_queryplan_term (sql_expand_views inner policy tx) planning_session tx)
+				(build_mutation_source_plan (sql_expand_views inner policy tx) planning_session tx)
 			)
 	)))
 
@@ -1046,13 +1046,13 @@ arithmetic; leave expressions containing columns or functions untouched. */
 		(parser '((atom "SELECT" true) (atom "pg_catalog" true) "." (atom "setval" true) "(" (define seq_name psql_string) "," (define val psql_expression) "," (define is_called psql_expression) ")")
 			(psql_setval_command seq_name val is_called))
 		(parser (define query psql_select) (build_queryplan_term (sql_expand_views query policy tx) planning_session tx))
-		(parser '((atom "EXPLAIN" true) (atom "IR" true) (define query psql_select)) (explain_queryplan_ir (sql_expand_views query policy tx)))
-		(parser '((atom "EXPLAIN" true) (atom "REORDER" true) (define query psql_select)) (explain_queryplan_reorder (sql_expand_views query policy tx) planning_session))
-		(parser '((atom "EXPLAIN" true) (atom "COMPILE" true) (define query psql_select)) (explain_queryplan_compile (sql_expand_views query policy tx) parse_started_ns (strlen s) planning_session))
-		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (atom "CALIBRATE" true) (atom "DISCOVER" true) (define query psql_select)) (explain_queryplan_physical_calibrate_discover (sql_expand_views query policy tx) planning_session))
-		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (atom "CALIBRATE" true) (atom "VARIANT" true) (define decision_id psql_string) (define variant psql_string) (define query psql_select)) (explain_queryplan_physical_calibrate_variant (sql_expand_views query policy tx) decision_id variant planning_session))
-		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (atom "CALIBRATE" true) (define query psql_select)) (explain_queryplan_physical_calibrate (sql_expand_views query policy tx) planning_session))
-		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (define query psql_select)) (explain_queryplan_physical (sql_expand_views query policy tx) planning_session))
+		(parser '((atom "EXPLAIN" true) (atom "IR" true) (define query psql_select)) (explain_queryplan_ir (sql_expand_views query policy tx) tx))
+		(parser '((atom "EXPLAIN" true) (atom "REORDER" true) (define query psql_select)) (explain_queryplan_reorder (sql_expand_views query policy tx) planning_session tx))
+		(parser '((atom "EXPLAIN" true) (atom "COMPILE" true) (define query psql_select)) (explain_queryplan_compile (sql_expand_views query policy tx) parse_started_ns (strlen s) planning_session tx))
+		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (atom "CALIBRATE" true) (atom "DISCOVER" true) (define query psql_select)) (explain_queryplan_physical_calibrate_discover (sql_expand_views query policy tx) planning_session tx))
+		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (atom "CALIBRATE" true) (atom "VARIANT" true) (define decision_id psql_string) (define variant psql_string) (define query psql_select)) (explain_queryplan_physical_calibrate_variant (sql_expand_views query policy tx) decision_id variant planning_session tx))
+		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (atom "CALIBRATE" true) (define query psql_select)) (explain_queryplan_physical_calibrate (sql_expand_views query policy tx) planning_session tx))
+		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (define query psql_select)) (explain_queryplan_physical (sql_expand_views query policy tx) planning_session tx))
 		(parser '((atom "EXPLAIN" true) (define query psql_select)) '('resultrow '('list "code" (pretty_print (optimize (build_queryplan_term (sql_expand_views query policy tx) planning_session tx)) (settings "ExplainWidth")))))
 		psql_insert_into
 		psql_insert_select
@@ -1334,7 +1334,11 @@ arithmetic; leave expressions containing columns or functions untouched. */
 				(define view_schema (coalesce schema2 schema))
 				(if policy (policy view_schema id true) true)
 				(list (quote drop_sql_view) (list (quote session) "__memcp_tx") view_schema id (if if_exists true false)))))
-		(parser '((atom "RENAME" true) (atom "TABLE" true) (define oldname psql_identifier) (atom "TO" true) (define newname psql_identifier)) '((quote renametable) schema oldname newname (quote tx)))
+		(parser '((atom "RENAME" true) (atom "TABLE" true) (define oldname psql_identifier) (atom "TO" true) (define newname psql_identifier))
+			(list (quote begin)
+				(list (quote define) (quote rename_target) (list (quote table) schema false oldname false (quote tx)))
+				(list (quote renametable) (quote rename_target) newname false
+					(list (quote show) (quote rename_target) "identity" (quote tx)) (quote tx))))
 		(parser '((atom "SET" true) (? (atom "SESSION" true)) (define vars (* (parser '((? "@") (define key psql_identifier) (or "=" (atom ":=" true)) (define value (or
 			(parser (atom "content" true) "content") /* quirks for SET xmloption = content */
 			(parser (atom "warning" true) "warning") /* quirks for SET client_min_messages = warning */
@@ -1441,7 +1445,7 @@ arithmetic; leave expressions containing columns or functions untouched. */
 	(if (empty_list? rows)
 		false
 		(begin
-			(insert (table schema false tbl false) columns (reverse rows))
+			(insert (table schema false tbl false nil) columns (reverse rows))
 			(state "copy_rows" '())
 			(state "copy_rows_count" 0)
 			true))
@@ -1559,7 +1563,7 @@ substring replace (which is the historical behaviour). */
 			(psql_handle_copy_path schema source_dir def path)
 			dump_schema)
 		(match (psql_import_plan schema dump_schema command policy tx) '(next_dump_schema plan) (begin
-			(eval plan)
+			(eval (sql_queryplan_bind_tx_calls plan))
 			next_dump_schema)))
 )))
 

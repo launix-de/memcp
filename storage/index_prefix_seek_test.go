@@ -37,7 +37,11 @@ func deltaPrefixSeek(shard *storageShard, parent int64, inclusive bool) []uint32
 	})
 	var buf [8]uint32
 	var rows []uint32
-	shard.iterateIndexForce(nil, bounds, nil, len(shard.deltaRows()), buf[:], false, func(batch []uint32) bool { rows = append(rows, batch...); return true })
+	_, columnInput101, finishColumnInput101 := shard.t.readDataContext(nil, scanAccess{})
+	defer finishColumnInput101.release()
+	columnAccess101 := bounds
+	columnAccess101.columnInput = columnInput101
+	shard.iterateIndexForce(nil, columnAccess101, nil, len(shard.deltaRows()), buf[:], false, func(batch []uint32) bool { rows = append(rows, batch...); return true })
 	return rows
 }
 
@@ -111,6 +115,8 @@ func TestIndexPrefixMinimizesColumnLoads(t *testing.T) {
 		{Name: "id"}, {Name: "a"}, {Name: "b"}, {Name: "c"}, {Name: "d"},
 		{Name: "computed", ComputorInputCols: []string{"b", "c"}},
 	}}
+	tbl.publishColumnNamesSnapshot()
+	columnInput := tbl.bindColumnInput(nil)
 	shard := &storageShard{t: tbl, columns: map[string]ColumnStorage{
 		"id": new(StorageSparse), "a": nil, "b": nil,
 		"c": new(StorageSparse), "d": new(StorageSparse), "computed": new(StorageSparse),
@@ -125,6 +131,7 @@ func TestIndexPrefixMinimizesColumnLoads(t *testing.T) {
 	access := runtimeScanAccess(analyzedBoundaries{
 		{col: "id", matcher: EqualMatcher, lower: scm.NewInt(1), upper: scm.NewInt(1), lowerInclusive: true, upperInclusive: true},
 	})
+	access.columnInput = columnInput
 	coldShort := makeIndex("id", "a")
 	coldWide := makeIndex("id", "a", "b")
 	warmWide := makeIndex("id", "c", "d")
@@ -163,6 +170,7 @@ func TestIndexPrefixMinimizesColumnLoads(t *testing.T) {
 		{col: "id", matcher: EqualMatcher, lower: scm.NewInt(1), upper: scm.NewInt(1), lowerInclusive: true, upperInclusive: true},
 		{col: "a", matcher: EqualMatcher, lower: scm.NewInt(2), upper: scm.NewInt(2), lowerInclusive: true, upperInclusive: true},
 	})
+	full.columnInput = columnInput
 	if got, _ := shard.leastColdIndex(full, 2, []*StorageIndex{makeIndex("id"), warmWide, coldWide}); got != coldWide {
 		t.Fatal("selected an index that did not cover the complete requested prefix")
 	}
@@ -196,6 +204,8 @@ func TestIndexPrefixStillCreatesAndBuildsMissingKeys(t *testing.T) {
 		rows[i] = []scm.Scmer{scm.NewInt(int64(i)), scm.NewString("value")}
 	}
 	tbl := setupScanLookupTable(t, "memcp-tests", rows)
+	_, columnInput, finishColumnInput := tbl.readDataContext(nil, scanAccess{})
+	defer finishColumnInput.release()
 	shard := tbl.ActiveShards()[0]
 	lease := shard.GetRead(nil, false)
 	defer lease.Release()
@@ -208,6 +218,7 @@ func TestIndexPrefixStillCreatesAndBuildsMissingKeys(t *testing.T) {
 				lower: scm.NewString("value"), upper: scm.NewString("value"), lowerInclusive: true, upperInclusive: true})
 		}
 		access := runtimeScanAccess(bounds)
+		access.columnInput = columnInput
 		for probe := 1; probe <= 2; probe++ {
 			if _, found := shard.scanFirstRecord(access, nil, scm.NewBool(true), nil, nil, nil); !found {
 				t.Fatal("missing fixture row")

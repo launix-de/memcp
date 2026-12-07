@@ -170,9 +170,8 @@ test_cases:
       (begin
         (set b (map (produceN 10000) (lambda (i)
           (if (equal? 99 (- i (* 100 (floor (/ i 100))))) (list i 1) (list i 0)))))
-        (insert (table "memcp-tests" false "se_bulk" false) '("id" "category") b)
+        (insert (table "memcp-tests" false "se_bulk" false nil) '("id" "category") b)
         10000)
-
   - name: "Bulk: verify cell id=0 (should be 0)"
     sql: "SELECT category FROM se_bulk WHERE id = 0"
     expect:
@@ -579,9 +578,8 @@ test_cases:
     scm: |
       (begin
         (set b (map (produceN 30) (lambda (i) (list i 42))))
-        (insert (table "memcp-tests" false "se_single" false) '("id" "val") b)
+        (insert (table "memcp-tests" false "se_single" false nil) '("id" "val") b)
         30)
-
   - name: "Single: verify cell id=0"
     sql: "SELECT val FROM se_single WHERE id = 0"
     expect:
@@ -629,9 +627,8 @@ test_cases:
                       (if (< i 196)
                         (list i "pink")
                         (list i "black")))))))))))
-        (insert (table "memcp-tests" false "se_max8" false) '("id" "color") b)
+        (insert (table "memcp-tests" false "se_max8" false nil) '("id" "color") b)
         200)
-
   - name: "Max8: verify red"
     sql: "SELECT color FROM se_max8 WHERE id = 0"
     expect:
@@ -960,9 +957,8 @@ test_cases:
           (if (equal? i 1) (list i "x")
             (if (equal? i 2) (list i "yz")
               (list i ""))))))
-        (insert (table "memcp-tests" false "se_overflow_chunk" false) '("id" "note") b)
+        (insert (table "memcp-tests" false "se_overflow_chunk" false nil) '("id" "note") b)
         70000)
-
   - name: "Overflow: count total before compression"
     sql: "SELECT COUNT(*) AS cnt FROM se_overflow_chunk"
     expect:

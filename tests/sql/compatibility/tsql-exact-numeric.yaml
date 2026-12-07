@@ -76,7 +76,7 @@ test_cases:
       amount: 12.35
   noncritical: true
 - name: Direct engine insertion accepts the native carrier without dialect validation
-  scm: (insert (table "memcp-tests" false "tsql_assignment_bounds" false) '("id" "tiny") (list (list 9 256)))
+  scm: "(insert (table \"memcp-tests\" false \"tsql_assignment_bounds\" false nil) '(\"id\" \"tiny\") (list (list 9 256)))"
   expect:
     result: 1
 - name: Remove the direct native insertion before further dialect tests
@@ -234,11 +234,7 @@ test_cases:
 - name: Unary exact literal update preserves signed maximum
   sql: UPDATE dbo.tsql_unary_exact_data SET d=-99999999999999999999.999999999999999999 WHERE id=1
 - name: Unary parameter update preserves maximum 38 digit integral coefficient
-  scm: "(begin\n  (define s (newsession))\n  (s \"tsql_bound:p\" true)\n  (s \"tsql_param_type:p\" '(\"DECIMAL\"\
-    \ 38 18))\n  (s \"tsql_param:p\" (tsql_cast_value \"99999999999999999999.999999999999999999\" '(\"DECIMAL\"\
-    \ 38 18)))\n  (sql_execute_formula s nil (sql_queryplan_compile_formula nil\n    (parse_tsql \"memcp-tests\"\
-    \ \"UPDATE dbo.tsql_unary_exact_data SET d=-@p WHERE id=1\" nil s nil))\n    (lambda rows true) (lambda fields\
-    \ true)))\n"
+  scm: "(begin\n  (define s (newsession))\n  (s \"tsql_bound:p\" true)\n  (s \"tsql_param_type:p\" '(\"DECIMAL\" 38 18))\n  (s \"tsql_param:p\" (tsql_cast_value \"99999999999999999999.999999999999999999\" '(\"DECIMAL\" 38 18)))\n  (sql_execute_formula s nil (sql_queryplan_compile_formula nil\n    (parse_tsql \"memcp-tests\" \"UPDATE dbo.tsql_unary_exact_data SET d=-@p WHERE id=1\" nil s nil) (list (quote session) (quote tx) (quote resultrow) (quote resultfields)))\n    (lambda rows true) (lambda fields true)))\n"
   noncritical: true
 - name: Unary updated maximum parameter remains exact
   sql: SELECT CAST(d AS VARCHAR(80)) AS value FROM dbo.tsql_unary_exact_data WHERE id=1
@@ -248,11 +244,7 @@ test_cases:
     - value: '-99999999999999999999.999999999999999999'
   noncritical: true
 - name: Unary parameter update uses its full declared scale
-  scm: "(begin\n  (define s (newsession))\n  (s \"tsql_bound:p\" true)\n  (s \"tsql_param_type:p\" '(\"NUMERIC\"\
-    \ 38 38))\n  (s \"tsql_param:p\" (tsql_cast_value \"0.12345678901234567890123456789012345678\" '(\"NUMERIC\"\
-    \ 38 38)))\n  (sql_execute_formula s nil (sql_queryplan_compile_formula nil\n    (parse_tsql \"memcp-tests\"\
-    \ \"UPDATE dbo.tsql_unary_exact_data SET f=-@p WHERE id=1\" nil s nil))\n    (lambda rows true) (lambda fields\
-    \ true)))\n"
+  scm: "(begin\n  (define s (newsession))\n  (s \"tsql_bound:p\" true)\n  (s \"tsql_param_type:p\" '(\"NUMERIC\" 38 38))\n  (s \"tsql_param:p\" (tsql_cast_value \"0.12345678901234567890123456789012345678\" '(\"NUMERIC\" 38 38)))\n  (sql_execute_formula s nil (sql_queryplan_compile_formula nil\n    (parse_tsql \"memcp-tests\" \"UPDATE dbo.tsql_unary_exact_data SET f=-@p WHERE id=1\" nil s nil) (list (quote session) (quote tx) (quote resultrow) (quote resultfields)))\n    (lambda rows true) (lambda fields true)))\n"
   noncritical: true
 - name: Unary updated parameter retains 38 fractional digits
   sql: SELECT CAST(f AS VARCHAR(80)) AS value FROM dbo.tsql_unary_exact_data WHERE id=1
@@ -272,7 +264,7 @@ test_cases:
       (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@p NUMERIC(38,38)")
         (list (list "name" "p" "flags" 0 "type" (list "kind" 31) "value" nil)))
       (sql_execute_formula s nil (sql_queryplan_compile_formula nil
-        (parse_tsql "memcp-tests" "UPDATE dbo.tsql_unary_exact_data SET f=-@p WHERE id=1" nil s nil))
+        (parse_tsql "memcp-tests" "UPDATE dbo.tsql_unary_exact_data SET f=-@p WHERE id=1" nil s nil) (list (quote session) (quote tx) (quote resultrow) (quote resultfields)))
         (lambda rows true) (lambda fields true)))
 - name: Unary bound NULL is stored through native UPDATE
   sql: SELECT f FROM dbo.tsql_unary_exact_data WHERE id=1
@@ -706,23 +698,12 @@ test_cases:
   expect:
     error: true
 - name: Window group stage retains exact declarations through common IR annotation
-  scm: "(begin\n  (define session (newsession))\n  (session \"tsql_describe_ast\" true)\n  (define query (parse_tsql\
-    \ \"memcp-tests\" \"SELECT SUM(CAST(amount AS DECIMAL(20,7))) OVER (PARTITION BY id) AS value FROM tsql_exact_data\"\
-    \ nil session nil))\n  (define typed (sql_type_annotate_ir (untangle_query_term query nil)))\n  (define fields\
-    \ (qassoc_get (qb_facts (ir_root typed)) 'result-types '()))\n  (define info (get_assoc fields \"value\"))\n\
-    \  (if (and (> (count (ir_stages typed)) 0) (equal? (sql_info_declaration info) '(\"DECIMAL\" 38 7))\n     \
-    \ (not (node_contains_physical_helper? (ir_root typed)))) true\n    (error \"stage descriptor lost precision\
-    \ or crossed physical lowering early\")))\n"
+  scm: "(begin\n  (define session (newsession))\n  (session \"tsql_describe_ast\" true)\n  (define query (parse_tsql \"memcp-tests\" \"SELECT SUM(CAST(amount AS DECIMAL(20,7))) OVER (PARTITION BY id) AS value FROM tsql_exact_data\" nil session nil))\n  (define typed (sql_type_annotate_ir (untangle_query_term (sql_bind_catalog_declarations query nil nil) nil nil)))\n  (define fields (qassoc_get (qb_facts (ir_root typed)) 'result-types '()))\n  (define info (get_assoc fields \"value\"))\n  (if (and (> (count (ir_stages typed)) 0) (equal? (sql_info_declaration info) '(\"DECIMAL\" 38 7))\n      (not (node_contains_physical_helper? (ir_root typed)))) true\n    (error \"stage descriptor lost precision or crossed physical lowering early\")))\n"
   expect:
     result: true
   noncritical: true
 - name: UNION retains full exact declarations including NULL branches
-  scm: "(begin\n  (define session (newsession))\n  (session \"tsql_describe_ast\" true)\n  (define query (parse_tsql\
-    \ \"memcp-tests\" \"SELECT CAST(NULL AS DECIMAL(38,17)) AS value UNION ALL SELECT CAST(1 AS DECIMAL(38,17))\"\
-    \ nil session nil))\n  (define typed (sql_type_annotate_ir (untangle_query_term query nil)))\n  (define fields\
-    \ (qassoc_get (union_facts (ir_root typed)) 'result-types '()))\n  (if (equal? (sql_info_declaration (get_assoc\
-    \ fields \"value\")) '(\"DECIMAL\" 38 17)) true\n    (error \"UNION descriptor inferred its type from NULL or\
-    \ dropped precision\")))\n"
+  scm: "(begin\n  (define session (newsession))\n  (session \"tsql_describe_ast\" true)\n  (define query (parse_tsql \"memcp-tests\" \"SELECT CAST(NULL AS DECIMAL(38,17)) AS value UNION ALL SELECT CAST(1 AS DECIMAL(38,17))\" nil session nil))\n  (define typed (sql_type_annotate_ir (untangle_query_term (sql_bind_catalog_declarations query nil nil) nil nil)))\n  (define fields (qassoc_get (union_facts (ir_root typed)) 'result-types '()))\n  (if (equal? (sql_info_declaration (get_assoc fields \"value\")) '(\"DECIMAL\" 38 17)) true\n    (error \"UNION descriptor inferred its type from NULL or dropped precision\")))\n"
   expect:
     result: true
   noncritical: true
@@ -2554,9 +2535,7 @@ test_cases:
     data:
     - value: 1.0e+100
 - name: ABS compiles a plain exact integer formula
-  scm: (begin (define info (sql_expr_info (list) (tsql_builtin_expr "ABS" (list (tsql_cast_expr (tsql_parse_integer "9007199254740993")
-    "BIGINT" (list)))))) (define syntax (json_encode (expression_syntax (sql_info_formula info)))) (list (sql_info_type
-    info) (string (eval (sql_info_formula info))) (not (strlike syntax "%sql_type_expr%")) (not (strlike syntax "%sql_compile_expr%"))))
+  scm: "(begin (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_builtin_expr \"ABS\" (list (tsql_cast_expr (tsql_parse_integer \"9007199254740993\") \"BIGINT\" (list)))))) (define syntax (json_encode (expression_syntax (sql_info_formula info)))) (list (sql_info_type info) (string (eval (sql_info_formula info))) (not (strlike syntax \"%sql_type_expr%\")) (not (strlike syntax \"%sql_compile_expr%\"))))"
   expect:
     result:
     - BIGINT
@@ -2564,10 +2543,7 @@ test_cases:
     - true
     - true
 - name: FLOOR compiles a plain exact integer formula
-  scm: (begin (define info (sql_expr_info (list) (tsql_builtin_expr "FLOOR" (list (tsql_cast_expr (tsql_parse_integer
-    "9007199254740993") "BIGINT" (list)))))) (define syntax (json_encode (expression_syntax (sql_info_formula info))))
-    (list (sql_info_type info) (string (eval (sql_info_formula info))) (not (strlike syntax "%sql_type_expr%")) (not
-    (strlike syntax "%sql_compile_expr%"))))
+  scm: "(begin (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_builtin_expr \"FLOOR\" (list (tsql_cast_expr (tsql_parse_integer \"9007199254740993\") \"BIGINT\" (list)))))) (define syntax (json_encode (expression_syntax (sql_info_formula info)))) (list (sql_info_type info) (string (eval (sql_info_formula info))) (not (strlike syntax \"%sql_type_expr%\")) (not (strlike syntax \"%sql_compile_expr%\"))))"
   expect:
     result:
     - BIGINT
@@ -2575,10 +2551,7 @@ test_cases:
     - true
     - true
 - name: CEILING compiles a plain exact integer formula
-  scm: (begin (define info (sql_expr_info (list) (tsql_builtin_expr "CEILING" (list (tsql_cast_expr (tsql_parse_integer
-    "9007199254740993") "BIGINT" (list)))))) (define syntax (json_encode (expression_syntax (sql_info_formula info))))
-    (list (sql_info_type info) (string (eval (sql_info_formula info))) (not (strlike syntax "%sql_type_expr%")) (not
-    (strlike syntax "%sql_compile_expr%"))))
+  scm: "(begin (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_builtin_expr \"CEILING\" (list (tsql_cast_expr (tsql_parse_integer \"9007199254740993\") \"BIGINT\" (list)))))) (define syntax (json_encode (expression_syntax (sql_info_formula info)))) (list (sql_info_type info) (string (eval (sql_info_formula info))) (not (strlike syntax \"%sql_type_expr%\")) (not (strlike syntax \"%sql_compile_expr%\"))))"
   expect:
     result:
     - BIGINT
@@ -2670,9 +2643,7 @@ test_cases:
   expect:
     error: true
 - name: SQUARE compiles a plain formula with a declared FLOAT result
-  scm: (begin (define info (sql_expr_info (list) (tsql_builtin_expr "SQUARE" (list (tsql_cast_expr "2.25" "NVARCHAR"
-    (list 8)))))) (define syntax (json_encode (expression_syntax (sql_info_formula info)))) (list (sql_info_type info)
-    (eval (sql_info_formula info)) (not (strlike syntax "%sql_type_expr%")) (not (strlike syntax "%sql_compile_expr%"))))
+  scm: "(begin (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_builtin_expr \"SQUARE\" (list (tsql_cast_expr \"2.25\" \"NVARCHAR\" (list 8)))))) (define syntax (json_encode (expression_syntax (sql_info_formula info)))) (list (sql_info_type info) (eval (sql_info_formula info)) (not (strlike syntax \"%sql_type_expr%\")) (not (strlike syntax \"%sql_compile_expr%\"))))"
   expect:
     result:
     - FLOAT
@@ -2764,9 +2735,7 @@ test_cases:
   expect:
     error: true
 - name: SQRT compiles a plain formula with a declared FLOAT result
-  scm: (begin (define info (sql_expr_info (list) (tsql_builtin_expr "SQRT" (list (tsql_cast_expr "2.25" "NVARCHAR" (list
-    8)))))) (define syntax (json_encode (expression_syntax (sql_info_formula info)))) (list (sql_info_type info) (eval
-    (sql_info_formula info)) (not (strlike syntax "%sql_type_expr%")) (not (strlike syntax "%sql_compile_expr%"))))
+  scm: "(begin (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_builtin_expr \"SQRT\" (list (tsql_cast_expr \"2.25\" \"NVARCHAR\" (list 8)))))) (define syntax (json_encode (expression_syntax (sql_info_formula info)))) (list (sql_info_type info) (eval (sql_info_formula info)) (not (strlike syntax \"%sql_type_expr%\")) (not (strlike syntax \"%sql_compile_expr%\"))))"
   expect:
     result:
     - FLOAT

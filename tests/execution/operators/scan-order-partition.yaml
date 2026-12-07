@@ -34,7 +34,7 @@ test_cases:
       (begin
         (set s (newsession))
         (s "cnt" 0)
-        (scan_order (session "__memcp_tx") (table "memcp-tests" false "part_test" false)
+        (scan_order (session "__memcp_tx") (table "memcp-tests" false "part_test" false nil)
           (car (eval (compile_scan_access '() (scheme "(lambda () true)")))) (cadr (eval (compile_scan_access '() (scheme "(lambda () true)")))) '() (lambda () true)
           '("dept" "salary") '(< >)
           1 0 1
@@ -42,13 +42,12 @@ test_cases:
           (lambda (acc dept name salary) (begin (s "cnt" (+ (s "cnt") 1)) nil))
           nil false)
         (if (equal? (s "cnt") 3) "ok" (error (concat "expected 3 rows but got " (s "cnt")))))
-
   - name: "per-partition LIMIT 2: top 2 earners per dept"
     scm: |
       (begin
         (set s (newsession))
         (s "cnt" 0)
-        (scan_order (session "__memcp_tx") (table "memcp-tests" false "part_test" false)
+        (scan_order (session "__memcp_tx") (table "memcp-tests" false "part_test" false nil)
           (car (eval (compile_scan_access '() (scheme "(lambda () true)")))) (cadr (eval (compile_scan_access '() (scheme "(lambda () true)")))) '() (lambda () true)
           '("dept" "salary") '(< >)
           1 0 2
@@ -56,13 +55,12 @@ test_cases:
           (lambda (acc dept name salary) (begin (s "cnt" (+ (s "cnt") 1)) nil))
           nil false)
         (if (equal? (s "cnt") 6) "ok" (error (concat "expected 6 rows but got " (s "cnt")))))
-
   - name: "per-partition OFFSET 1 LIMIT 1: second-best earner per dept"
     scm: |
       (begin
         (set s (newsession))
         (s "cnt" 0)
-        (scan_order (session "__memcp_tx") (table "memcp-tests" false "part_test" false)
+        (scan_order (session "__memcp_tx") (table "memcp-tests" false "part_test" false nil)
           (car (eval (compile_scan_access '() (scheme "(lambda () true)")))) (cadr (eval (compile_scan_access '() (scheme "(lambda () true)")))) '() (lambda () true)
           '("dept" "salary") '(< >)
           1 1 1
@@ -70,13 +68,12 @@ test_cases:
           (lambda (acc dept name salary) (begin (s "cnt" (+ (s "cnt") 1)) nil))
           nil false)
         (if (equal? (s "cnt") 3) "ok" (error (concat "expected 3 rows but got " (s "cnt")))))
-
   - name: "limitPartitionCols=0 is global limit (regression)"
     scm: |
       (begin
         (set s (newsession))
         (s "cnt" 0)
-        (scan_order (session "__memcp_tx") (table "memcp-tests" false "part_test" false)
+        (scan_order (session "__memcp_tx") (table "memcp-tests" false "part_test" false nil)
           (car (eval (compile_scan_access '() (scheme "(lambda () true)")))) (cadr (eval (compile_scan_access '() (scheme "(lambda () true)")))) '() (lambda () true)
           '("salary") '(>)
           0 0 2
@@ -84,13 +81,12 @@ test_cases:
           (lambda (acc salary) (begin (s "cnt" (+ (s "cnt") 1)) nil))
           nil false)
         (if (equal? (s "cnt") 2) "ok" (error (concat "expected 2 rows but got " (s "cnt")))))
-
   - name: "pruning: map called only limit*partitions times"
     scm: |
       (begin
         (set s (newsession))
         (s "cnt" 0)
-        (scan_order (session "__memcp_tx") (table "memcp-tests" false "part_test" false)
+        (scan_order (session "__memcp_tx") (table "memcp-tests" false "part_test" false nil)
           (car (eval (compile_scan_access '() (scheme "(lambda () true)")))) (cadr (eval (compile_scan_access '() (scheme "(lambda () true)")))) '() (lambda () true)
           '("dept" "salary") '(< >)
           1 0 1
@@ -98,6 +94,5 @@ test_cases:
           (lambda (acc dept salary) (begin (s "cnt" (+ (s "cnt") 1)) nil))
           nil false)
         (if (<= (s "cnt") 3) "ok" (error (concat "map called " (s "cnt") " times, expected at most 3"))))
-
 cleanup:
   - sql: "DROP TABLE IF EXISTS part_test"

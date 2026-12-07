@@ -367,16 +367,16 @@ keeps its existing (ignorecase-flagged) resolution for them. */
 			(if (nil? canonical)
 				(sql_info original "any" nil)
 				(begin
-					(define handle (table (source_schema src) false (source_relation src) false))
-					(define meta (if (nil? handle) nil (show handle "column" canonical false)))
+					(define meta (source_column_declaration src canonical false))
 					(define type (if (nil? meta) "any" (toUpper (coalesceNil (meta "RawType") "any"))))
 					(define collname (if (nil? meta) nil (meta "Collation")))
 					(sql_info
 						(list (quote get_column) (source_alias src) false canonical false)
 						(if (and (equal? type "ENUM") (not (nil? meta)))
 							(list type (meta "EnumValues"))
-							(if (and (has? '("DECIMAL" "NUMERIC") type) (not (nil? meta)))
-								(list type (coalesceNil (meta "Dimensions") '())) type))
+							(if (nil? meta) type
+								(empty_list? (coalesceNil (meta "Dimensions") '())) type
+								(list type (meta "Dimensions"))))
 						(if (and (sql_text_type? type) (string? collname) (not (equal? collname "")))
 							(list collname 2) nil))))))))
 
@@ -387,7 +387,7 @@ keeps its existing (ignorecase-flagged) resolution for them. */
 		column binder for unqualified joined inputs instead of assuming source 0. */
 		(define reference (if (and (nil? tblvar) (not (single_source? sources)))
 			(coalesceNil (try_bind_unqualified_column_in_scopes
-				(list (binding_scope_entries sources '() "types" (list '() '() "types") 0)) col col_ic) original)
+				(list (binding_scope_entries sources '() "types" (list '() '() "types" nil) 0)) col col_ic) original)
 			original))
 		(match reference
 			((symbol get_column) alias alias_ic column column_ic) (begin
@@ -407,8 +407,7 @@ Derived columns already carry their producer's expression contract. */
 			(define src (source_for_alias sources
 				(if (empty_list? sources) nil (source_alias (car sources))) alias alias_ic))
 			(if (nil? src) nil (not (source_is_base_table? src)) nil (begin
-				(define handle (table (source_schema src) false (source_relation src) false))
-				(if (nil? handle) nil (show handle "column" column column_ic)))))
+				(source_column_declaration src column column_ic))))
 		_ nil))
 	(define resolved ((sql_expression_compiler compiler) info declaration))
 	(if (expression_equal? (sql_info_formula info) (sql_info_formula resolved)) resolved
@@ -582,8 +581,8 @@ operand contract. Unknown registered reducers retain an explicit any contract. *
 		((symbol inner_select) query) (begin
 			/* Only metadata is read here. The original scalar query stays in the
 			logical AST for the common decorrelator and its cardinality checks. */
-			(define outer_scope (binding_scope_entries sources '() "types" (list '() '() "types") 0))
-			(define bound (bind_query_names query (list outer_scope)))
+			(define outer_scope (binding_scope_entries sources '() "types" (list '() '() "types" nil) 0))
+			(define bound (bind_query_names query (list outer_scope) nil))
 			(define info (if (equal? (count (queryplan_result_titles bound)) 1)
 				(sql_projection_info_at bound 0 sources) (sql_info nil "any" nil)))
 			(sql_info expr (sql_info_datatype info) (sql_info_collation info)))
@@ -752,7 +751,7 @@ O(k) for the k declared keys and never reads shard data or automatic indexes. */
 			((symbol get_column) nil _alias_ic col col_ic)
 			(if (single_source? sources) reference
 				(coalesceNil (try_bind_unqualified_column_in_scopes
-					(list (binding_scope_entries sources '() "types" (list '() '() "types") 0)) col col_ic) reference))
+					(list (binding_scope_entries sources '() "types" (list '() '() "types" nil) 0)) col col_ic) reference))
 			_ reference))
 		(match resolved
 			((symbol get_column) alias alias_ic col col_ic) (begin
@@ -761,8 +760,7 @@ O(k) for the k declared keys and never reads shard data or automatic indexes. */
 					(not (physical_helper_relation? (source_relation src)))
 					(not (equal?? (source_schema src) "information_schema")))
 					(begin
-						(define handle (table (source_schema src) false (source_relation src) false))
-						(define declaration (if handle (show handle "column" col col_ic) nil))
+						(define declaration (source_column_declaration src col col_ic))
 						(list (source_schema src) (source_relation src)
 							(if declaration (declaration "Field") col)
 							(sql_mutation_column_contract declaration))) nil))
@@ -911,3 +909,20 @@ fields and ordering retain their executable formulas and declared contracts. */
 
 (define annotate_sql_outputs (lambda (query)
 	(sql_annotate_query_outputs query true)))
+
+/* ON DUPLICATE formulas are compiled before the query-plan builder. The
+   existing write-policy check has already run at each of the three callers.
+   VALUES is the existing incoming-row role, not a second catalog table. */
+(define sql_duplicate_update_value (lambda (database name value tx planning_session)
+	(begin
+		(define declarations (sql_relation_declarations database name tx))
+		(sql_guard_source_declarations database name declarations planning_session)
+		(define source (source_with_declarations (list name database name false nil nil) declarations))
+		(define target_entries (binding_scope_entries (list source) '() "duplicate-update"
+			(list '() '() "duplicate-update" planning_session) 0))
+		(define entries (if (equal?? name "VALUES") target_entries
+			(append target_entries
+				(list "VALUES" (list "VALUES" nil nil false nil nil) (binding_column_catalog '()) false nil))))
+		(define bound (bind_query_expr (list entries) value "duplicate-update"
+			(list '() '() "duplicate-update" planning_session)))
+		(sql_type_formula (map entries binding_entry_source) bound))))

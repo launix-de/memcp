@@ -98,7 +98,7 @@ test_cases:
       (define calls (newsession))
       (define lookup (lambda (db db_ci name name_ci) (begin
         (calls "n" (+ (coalesceNil (calls "n") 0) 1))
-        (table db db_ci name name_ci))))
+        (table db db_ci name name_ci nil))))
       (define source (list (symbol "table") "memcp-tests" false "handle_left" false))
       (define filter (scheme "(lambda () true)"))
       (define inner (list scan nil source '() '() '() filter (list (symbol "quote") '("id"))

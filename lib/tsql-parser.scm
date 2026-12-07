@@ -95,22 +95,22 @@ The negative accumulator also represents the minimum int64 without overflow. */
 /* Resolve spelling at the frontend boundary. Native metadata owns table and
 column names; views remain definitions in the existing system.views table.
 Only consumed name bindings enter the shared plan guards, never catalog epochs. */
-(define tsql_view_name (lambda (database name)
-	(scan nil (table "system" false "views" false)
+(define tsql_view_name (lambda (database name tx)
+	(scan tx (table "system" false "views" false tx)
 		(list 369436175368192 (scan_boundary "equal" "database" 0 0 true true "" false))
 		(list database) '("name") (lambda (candidate) (equal?? candidate name)) '("name")
 		(lambda (acc canonical) (if (nil? acc) canonical (error "ambiguous view name: " name)))
 		nil (lambda (a b) (if (nil? a) b (nil? b) a (error "ambiguous view name: " name))))))
-(define tsql_relation_name (lambda (database name)
-	(coalesceNil (show (table database false name true) "name") (tsql_view_name database name) name)))
-(define tsql_table_name (lambda (database name planning_session) (begin
-	(define canonical (show (table database false name true) "name"))
+(define tsql_relation_name (lambda (database name tx)
+	(coalesceNil (show (table database false name true tx) "name" tx) (tsql_view_name database name tx) name)))
+(define tsql_table_name (lambda (database name planning_session tx) (begin
+	(define canonical (show (table database false name true tx) "name" tx))
 	(planner_record_guard_condition
-		(list (quote equal?) (list (quote show) (list (quote table) database false name true) "name") canonical)
+		(list (quote equal?) (list (quote show) (list (quote table) database false name true) "name" (quote tx)) canonical)
 		planning_session)
 	(coalesceNil canonical name))))
 (define tsql_create_relation (lambda (database name columns options ifnotexists tx) (begin
-	(if (tsql_view_name database name) (error "a view already owns this relation name: " name) true)
+	(if (tsql_view_name database name tx) (error "a view already owns this relation name: " name) true)
 	(define publish (lambda () (begin
 		(define published_columns (map columns (lambda (column) (match column
 			'("column" column_name type dimensions attributes)
@@ -125,8 +125,8 @@ Only consumed name bindings enter the shared plan guards, never catalog epochs. 
 			'("column" _name _type _dimensions attributes) (has_assoc? attributes "__tsql_alias_id") _ false)))
 		(tsql_type_ddl database tx publish) (publish)))))
 (define tsql_create_view_definition (lambda (tx database name dialect text query mode) (begin
-	(if (show (table database false name true) "name") (error "a table already owns this relation name: " name) true)
-	(define existing (tsql_view_name database name))
+	(if (show (table database false name true tx) "name" tx) (error "a table already owns this relation name: " name) true)
+	(define existing (tsql_view_name database name tx))
 	(if (and (nil? existing) (equal? mode "alter")) (error "view does not exist: " name) true)
 	(create_sql_view tx database (coalesceNil existing name) dialect text query
 		(if (equal? mode "alter") "replace" mode)))))
@@ -626,38 +626,38 @@ recompiles a variant after DDL, without a schema epoch or runtime SQL type tag. 
 		(column "Default") (coalesceNil (column "DefaultExpression") "") (column "Extra"))))
 (define tsql_declaration_matches? (lambda (column contract)
 	(if (nil? column) false (expression_equal? (tsql_declaration_contract column) contract))))
-(define tsql_column_description (lambda (database name column ignore_case planning_session) (begin
-	(define handle (table database false name false))
-	(if (nil? handle) nil (tsql_effective_column (show handle "column" column ignore_case) planning_session)))))
-(define tsql_target_column_declaration (lambda (database name column planning_session) (begin
-	(define declaration (tsql_column_description database name column true planning_session))
+(define tsql_column_description (lambda (database name column ignore_case planning_session tx) (begin
+	(define handle (table database false name false tx))
+	(if (nil? handle) nil (tsql_effective_column (show handle "column" column ignore_case tx) planning_session tx)))))
+(define tsql_target_column_declaration (lambda (database name column planning_session tx) (begin
+	(define declaration (tsql_column_description database name column true planning_session tx))
 	(if (nil? declaration) nil (begin
 		(if (declaration "AliasId")
 			(tsql_guard_type_alias (declaration "DeclaredType") (declaration "AliasId") planning_session) true)
 		(planner_record_guard_condition
 			(list (quote tsql_declaration_matches?)
-				(list (quote tsql_column_description) database name (declaration "Field") false nil)
+				(list (quote tsql_column_description) database name (declaration "Field") false nil 'tx)
 				(list (quote quote) (tsql_declaration_contract declaration))) planning_session)
 		declaration)))))
 /* An omitted target list supplies only writable ordinary columns. Generated
 identity/version declarations are frontend policy; their native storage and
 allocation stay unchanged. Other dialects keep their own implicit-list rules. */
-(define tsql_insert_target_columns (lambda (database name)
-	(map (filter (get_schema database name) (lambda (column)
+(define tsql_insert_target_columns (lambda (database name tx)
+	(map (filter (get_schema database name tx) (lambda (column)
 		(and (not (internal_column_name? (column "Field")))
 			(not (equal? (column "Extra") "auto_increment"))
 			(not (equal?? (column "RawType") "ROWVERSION")))))
 		(lambda (column) (column "Field")))))
-(define tsql_insert_declarations (lambda (database table_name columns planning_session) (begin	/* Resolve each target exactly once. Duplicate targets can overwrite an
+(define tsql_insert_declarations (lambda (database table_name columns planning_session tx) (begin	/* Resolve each target exactly once. Duplicate targets can overwrite an
 	already validated identity/default value in the native column vector. */
 	/* An empty vector has no column lookup that could reject an absent table. */
 	(if (empty_list? columns)
-		(if (table database false table_name false) true
+		(if (table database false table_name false tx) true
 			(error "INSERT target table does not exist: " table_name)) true)
 	(if (equal? (count columns) (count (merge_unique (list (map columns toLower)))))
 		true (error "duplicate INSERT column"))
 	(map columns (lambda (name) (begin
-		(define declaration (tsql_target_column_declaration database table_name name planning_session))
+		(define declaration (tsql_target_column_declaration database table_name name planning_session tx))
 		(if (nil? declaration) (error "unknown INSERT column: " name) declaration)))))))
 /* English legacy calendar text uses the existing Unix date primitives. The
 bounded month directory is frontend syntax, not a second temporal carrier. */
@@ -1490,13 +1490,13 @@ The current directory/name and column descriptors remain native metadata. */
 (define tsql_identity_mode_live? (lambda (mode)
 	(if (nil? mode) false (begin
 		(define handle (cadr mode))
-		(define current (table (car mode) false (show handle "name") false))
+		(define current (table (car mode) false (show handle "name") false nil))
 		(if (identical? current handle)
 			(begin (define declaration (show handle "column" (nth mode 2) false))
 				(if (nil? declaration) false (equal? (declaration "Extra") "auto_increment"))) false)))))
 (define tsql_set_identity_insert (lambda (session database name enabled) (begin
 	((sql_policy (coalesceNil (session "username") "root")) database name true)
-	(define handle (table database false name true))
+	(define handle (table database false name true nil))
 	(if (nil? handle) (tsql_raise_error 208 "IDENTITY_INSERT target does not exist" 1) true)
 	(define identity (find (show handle) (lambda (column) (equal? (column "Extra") "auto_increment")) nil))
 	(if (nil? identity) (tsql_raise_error 8106 "IDENTITY_INSERT requires an IDENTITY column" 1) true)
@@ -1519,16 +1519,16 @@ The current directory/name and column descriptors remain native metadata. */
 /* Only compile-time declarations choose identity policy and value bounds.
 The statement binds one native handle before either its source or allocator;
 parallel SELECT sinks borrow it without session-setting probes per row. */
-(define tsql_insert_identity (lambda (database name planning_session) (begin
-	(define identity (find (get_schema database name)
+(define tsql_insert_identity (lambda (database name planning_session tx) (begin
+	(define identity (find (get_schema database name tx)
 		(lambda (column) (equal? (column "Extra") "auto_increment")) nil))
-	(if identity (tsql_target_column_declaration database name (identity "Field") planning_session)
+	(if identity (tsql_target_column_declaration database name (identity "Field") planning_session tx)
 		(begin
 			/* Absence consumes a fact about every declaration, not only the
 			provided targets. Enumerate their immutable metadata, never rows:
 			DROP/CREATE or ADD may introduce identity beside unchanged targets. */
 			(planner_record_guard_condition
-				(list (quote nil?) (list (quote find) (list (quote get_schema) database name)
+				(list (quote nil?) (list (quote find) (list (quote get_schema) database name 'tx)
 					(list (quote lambda) (list (quote column))
 						(list (quote equal?) (list (quote column) "Extra") "auto_increment")) nil)) planning_session)
 			nil)))))
@@ -1727,7 +1727,7 @@ no runtime value tag determines a SQL type. A nested set keeps its boundary. */
 	(define recipes (map branches (lambda (branch)
 		(if (query_block? branch) branch
 			(make_query_block database
-				(list (list "__tsql_set_input" database branch false nil))
+				(list (list "__tsql_set_input" database branch false nil nil))
 				(merge (map (queryplan_result_titles branch) (lambda (title)
 					(list title (list (quote get_column) "__tsql_set_input" false title false)))))
 				true '() nil '() nil nil '() '() '())))))
@@ -1841,20 +1841,20 @@ contracts are resolved for every value before this ordinary expression exists. *
 /* Bind the shared logical tree for metadata only. No physical plan, compiled
 row evaluator or native mutation is constructed by this analysis path. The
 caller's policy remains explicit through every nested view expansion. */
-(define tsql_describe_sources (lambda (node) (match node
+(define tsql_describe_sources (lambda (node tx) (match node
 	((symbol quote) _datum) node
 	(cons (symbol query-block) _tail) (begin
 		(map (qb_sources node) (lambda (source)
 			(if (and (source_is_base_table? source)
-				(nil? (table (source_schema source) false (source_relation source) false)))
+				(nil? (table (source_schema source) false (source_relation source) false tx)))
 				(error "description table does not exist: " (source_relation source)) true)))
-		(map (cdr node) tsql_describe_sources)
+		(map (cdr node) (lambda (child) (tsql_describe_sources child tx)))
 		node)
-	(cons _head _tail) (begin (map node tsql_describe_sources) node)
+	(cons _head _tail) (begin (map node (lambda (child) (tsql_describe_sources child tx))) node)
 	_ node)))
 (define tsql_describe_query (lambda (query policy planning_session tx)
 	(bind_query_names (tsql_describe_sources (tsql_bind_column_compilers
-		(sql_expand_views query policy tx) (tsql_column_compiler planning_session))) '())))
+		(sql_bind_catalog_declarations (sql_expand_views query policy tx) tx planning_session) (tsql_column_compiler planning_session)) tx) '() planning_session)))
 /* Explicit wire descriptors come from the existing SQL expression metadata,
 never from the first row. Unknown expression types stay text in this first slice. */
 /* Width/scale originate in declaration syntax, never in the first output row.
@@ -1913,8 +1913,7 @@ dimensions are metadata only and are absent from the executable plan. */
 				(define src (source_for_alias sources (if (empty_list? sources) nil (source_alias (car sources))) bound_alias false))
 				(if (nil? src) nil (source_is_base_table? src)
 					(begin
-						(define handle (table (source_schema src) false (source_relation src) false))
-						(define metadata (if (nil? handle) nil (show handle "column" bound_column false)))
+						(define metadata (source_column_declaration src bound_column false))
 						(if metadata (metadata "Dimensions") nil))
 					(match (source_relation src)
 						((symbol query-block) _schema inner_sources fields _where _group _having _order _limit _offset _hidden _stages _facts)
@@ -1938,8 +1937,7 @@ column's editability, and an outer source remains nullable after binding. */
 		(define source (source_for_alias sources (if (empty_list? sources) nil (source_alias (car sources))) alias alias_ic))
 		(if (nil? source) nil
 			(source_is_base_table? source) (begin
-				(define handle (table (source_schema source) false (source_relation source) false))
-				(define column (if handle (show handle "column" name name_ic) nil))
+				(define column (source_column_declaration source name name_ic))
 				(if column (list source column) nil))
 			follow_derived (match (source_relation source)
 				((symbol query-block) _schema inner_sources fields _where _group _having _order _limit _offset _hidden _stages _facts)
@@ -2016,8 +2014,11 @@ row or supplied parameter value exists. */
 			(define origin (nth entry 3))
 			(define flags (tsql_result_flags origin editable))
 			(define type (sql_info_type info))
-			(define dimensions (coalesceNil (tsql_result_dimensions sources expression parameters)
-				(tsql_result_dimensions sources (sql_info_formula info) parameters) '()))
+			/* ENUM's descriptor payload is its ordered labels, not dimensions. */
+			(define declared_dimensions (if (equal? type "ENUM") '() (sql_info_dimensions info)))
+			(define dimensions (if (not (empty_list? declared_dimensions)) declared_dimensions
+				(coalesceNil (tsql_result_dimensions sources expression parameters)
+					(tsql_result_dimensions sources (sql_info_formula info) parameters) '())))
 			(define wire (tsql_wire_contract type dimensions))
 			(merge wire (list "name" name "flags" (car flags) "user_type" (coalesceNil (cadr flags) 0) "sql_type" type)
 				(if origin (list "source" (list (source_schema (car origin)) "dbo"
@@ -2055,7 +2056,7 @@ compiling; the emitted row callback contains no SQL type tags or dispatch. */
 
 (define tsql_collation_compiler (lambda (name) (lambda (infos) (begin
 	(define info (car infos))
-	(sql_info (sql_info_formula info) (sql_info_type info) (list name 0))))))
+	(sql_info (sql_info_formula info) (sql_info_datatype info) (list name 0))))))
 
 /* ROUND owns SQL length, truncation and return-width rules at this frontend
 compile boundary. Integer inputs never pass through floating-point scaling.
@@ -2372,15 +2373,24 @@ a separator is recognized only on a physical line containing no SQL text. */
 
 /* Metadata scalars require the current consuming policy. Direct queries pass
 that context explicitly; stored views refuse this scalar before publication. */
-(define tsql_column_length (lambda (database policy relation column)
+(define tsql_import_policy (lambda (account_policy import_target)
+	(if (nil? import_target) account_policy (lambda (database name write) (begin
+		(if (and (equal? database import_target)
+			(not (and (equal? database "system") (expression_equal? name true) write))) true
+			(error "import reference outside destination and source alias: " database))
+		(if account_policy (account_policy database name write) true))))))
+
+(define tsql_column_length (lambda (database runtime_policy relation column tx import_target)
 	(if (or (nil? relation) (nil? column)) nil (begin
 		(define object ((parser '( (? (define owner tsql_identifier) ".")
 			(define name tsql_identifier)) (list (if (or (nil? owner) (equal?? owner "dbo")) database owner) name)) relation))
 		(define object_schema (car object))
-		(define name (coalesceNil (show (table object_schema false (cadr object) true) "name") (cadr object)))
+		(schema_read tx object_schema)
+		(define name (coalesceNil (show (table object_schema false (cadr object) true tx) "name" tx) (cadr object)))
+		(define policy (tsql_import_policy runtime_policy import_target))
 		(if policy (policy object_schema name false) true)
-		(define handle (table object_schema false name false))
-		(define declaration (if (nil? handle) nil (tsql_effective_column (show handle "column" column true) nil)))
+		(define handle (table object_schema false name false tx))
+		(define declaration (if (nil? handle) nil (tsql_effective_column (show handle "column" column true tx) nil tx)))
 		(if (nil? declaration) nil (tsql_declared_byte_length declaration))))))
 
 (define tsql_view_has_metadata_scalar? (lambda (node) (match node
@@ -2395,13 +2405,16 @@ that context explicitly; stored views refuse this scalar before publication. */
 	(define frontend_options (if (nil? planning_session) (newsession) planning_session))
 	/* Import bindings are compile-time name contracts. Keep the authenticated
 	policy and confine every published dependency, including expanded views. */
-	(define account_policy policy)
+	(define account_policy_spec policy)
+	(define account_policy (sql_policy_spec_resolve account_policy_spec))
 	(define import_target (frontend_options "tsql_import_target"))
-	(define policy (if (nil? import_target) account_policy (lambda (database name write) (begin
-		(if (and (equal? database import_target)
-			(not (and (equal? database "system") (expression_equal? name true) write))) true
-			(error "import reference outside destination and source alias: " database))
-		(if account_policy (account_policy database name write) true)))))
+	(define policy (tsql_import_policy account_policy import_target))
+	(define runtime_policy (if (nil? planning_session)
+		(list (quote sql_runtime_policy) (list (quote quote) account_policy_spec))
+		(coalesceNil (planning_session "__memcp_queryplan_runtime_policy")
+			(list (quote sql_runtime_policy) (list (quote quote) account_policy_spec)))))
+	(define runtime_import_target (if (nil? planning_session) import_target
+		(coalesceNil (planning_session "__memcp_queryplan_runtime_import_target") import_target)))
 	(define describe (frontend_options "__tsql_describe"))
 	(define script_syntax (frontend_options "__tsql_script_syntax"))
 	(define expression_only (frontend_options "__tsql_expression_only"))
@@ -2416,10 +2429,8 @@ that context explicitly; stored views refuse this scalar before publication. */
 			(empty_list? declaration) (error "undeclared T-SQL parameter: @" name)
 			(list (quote sql_type_expr) (list (quote session) (concat "__tsql_parameter:" name))
 				(car (tsql_effective_parameter_contract (cadr (car declaration)))) nil)))))
-
 	(define placeholder_counter (newsession))
 	(placeholder_counter "n" 0)
-
 	(define extract_title_or_sql (lambda (captured_result)
 		(match (car (cdr captured_result))
 			((symbol sql_compile_column) _compiler ((symbol get_column) _alias _alias_ic column _column_ic)) column
@@ -2427,35 +2438,27 @@ that context explicitly; stored views refuse this scalar before publication. */
 			'((symbol get_column) tblvar _ col _) col
 			_ (begin
 				(define raw_sql (car captured_result))
-
 				(if (> (strlen raw_sql) 256)
 					(concat (substr raw_sql 0 200) "..." (fnv_hash raw_sql))
 					raw_sql))
 		)
 	))
-
 	(define tsql_expression (parser (or
 		(parser '((define a tsql_expression1) (atom "OR" true) (define b (+ tsql_expression1 (atom "OR" true)))) (cons (quote or) (cons a b)))
 		tsql_expression1
 	)))
-
 	(define tsql_expression1 (parser (or
 		(parser '((define a tsql_expression2) (atom "AND" true) (define b (+ tsql_expression2 (atom "AND" true)))) (cons (quote and) (cons a b)))
 		tsql_expression2
 	)))
-
 	(define tsql_in_values (parser (or
 		(parser '("(" "?*" ")") (sql_in_array_parameter placeholder_counter))
 		(parser '("(" (define values (+ tsql_expression ",")) ")") (cons list values)))))
-
 	(define tsql_expression2 (parser (or
-
 		(parser '((atom "NOT" true) (atom "EXISTS" true) "(" (define sub tsql_select) ")") (list (quote not) (tsql_predicate_expr (list (quote inner_select_exists) sub))))
 		(parser '((atom "NOT" true) (define expr tsql_expression2)) '('sql_not expr))
-
 		(parser '((define a tsql_expression3) (atom "IN" true) "(" (define sub tsql_select) ")") (tsql_predicate_expr '('inner_select_in a sub)))
 		(parser '((define a tsql_expression3) (atom "NOT" true) (atom "IN" true) "(" (define sub tsql_select) ")") (list (quote not) (tsql_predicate_expr (list (quote inner_select_in) a sub))))
-
 		(parser '((define a tsql_expression3) (atom "COLLATE" true) (define collation tsql_identifier) "=" (define b tsql_expression2)) '('equal_collate a b collation))
 		(parser '((define a tsql_expression3) (atom "COLLATE" true) (define collation tsql_identifier) "<>" (define b tsql_expression2)) '('notequal_collate a b collation))
 		(parser '((define a tsql_expression3) (atom "COLLATE" true) (define collation tsql_identifier) "!=" (define b tsql_expression2)) '('notequal_collate a b collation))
@@ -2469,31 +2472,25 @@ that context explicitly; stored views refuse this scalar before publication. */
 			(parser ">" "gt")
 		)) (define b tsql_expression2)) (tsql_comparison_expr op a b))
 		(parser '((define a tsql_expression3) (atom "COLLATE" true) (define collation tsql_identifier) (atom "LIKE" true) (define b tsql_expression2)) '('strlike a b collation))
-
 		(parser '((define a tsql_expression3) (atom "LIKE" true) (define b tsql_expression2)) '('strlike a b "utf8mb4_general_ci"))
 		(parser '((define a tsql_expression3) (atom "NOT" true) (atom "LIKE" true) (define b tsql_expression2)) '('sql_not '('strlike a b "utf8mb4_general_ci")))
-
 		(parser '((define a tsql_expression3) (atom "IN" true) (define b tsql_in_values)) (tsql_predicate_expr '('sql_in b a)))
 		(parser '((define a tsql_expression3) (atom "NOT" true) (atom "IN" true) (define b tsql_in_values)) (list (quote sql_not) (tsql_predicate_expr (list (quote sql_in) b a))))
-
 		(parser '((define a tsql_expression3) (atom "BETWEEN" true) (define low tsql_expression3) (atom "AND" true) (define high tsql_expression3)) (list (quote and) (list (quote >=) a low) (list (quote <=) a high)))
 		(parser '((define a tsql_expression3) (atom "NOT" true) (atom "BETWEEN" true) (define low tsql_expression3) (atom "AND" true) (define high tsql_expression3)) (list (quote sql_not) (list (quote and) (list (quote >=) a low) (list (quote <=) a high))))
 		tsql_expression3
 	)))
-
 	(define tsql_expression4 (parser '(
 		(define a tsql_expression5)
 		(define terms (* (parser '(
 			(define op (or
 				(parser "*" "multiply")
 				(parser "/" "divide")
-
 				(parser "%" "modulo")
 			))
 			(define value tsql_expression5)
 		) (list op value)) empty true))
 	) (reduce terms tsql_fold_multiplicative a)))
-
 	(define tsql_unary_expression (parser (or
 		(parser '("~" (define expr tsql_unary_expression)) (tsql_bit_expr "not" (list expr)))
 		/* Signed literals must retain the exact lexer carrier before generic unary syntax. */
@@ -2504,12 +2501,10 @@ that context explicitly; stored views refuse this scalar before publication. */
 		(parser '((define expr tsql_unary_expression) (atom "IS" true) (atom "NULL" true)) '('nil? expr))
 		(parser '((define expr tsql_unary_expression) (atom "IS" true) (atom "NOT" true) (atom "NULL" true)) '('not '('nil? expr)))
 		tsql_unary_expression)))
-
 	/* Both count spellings emit the same native COUNT descriptor. Only the
 	frontend result contract differs; ALL uses its ordinary non-NULL input. */
 	(define tsql_count_type (parser (or (atom "COUNT" true true "INT")
 		(atom "COUNT_BIG" true true "BIGINT"))))
-
 	(define tsql_window_orderby_item (parser '(
 		(define col tsql_expression)
 		(define dir (or
@@ -2518,18 +2513,14 @@ that context explicitly; stored views refuse this scalar before publication. */
 			(parser empty <)
 		))
 	) (list col dir)))
-
 	(define tsql_window_spec (parser '(
 		(? (atom "PARTITION" true) (atom "BY" true) (define partition_by (+ tsql_expression ",")))
 		(? (atom "ORDER" true) (atom "BY" true) (define order_by (+ tsql_window_orderby_item ",")))
 	) (list (coalesce partition_by '()) (coalesce order_by '()))))
-
 	(define column_length_expr (lambda (relation column)
 		(list (quote sql_type_expr)
-			(list (quote tsql_column_length) database policy relation column) "INT" nil)))
-
+			(list (quote tsql_column_length) database runtime_policy relation column (quote tx) runtime_import_target) "INT" nil)))
 	(define tsql_expression6 (parser (or
-
 		(parser '("(" (define sub tsql_select) ")") '('inner_select sub))
 		(parser '("(" (define a tsql_expression) ")") a)
 		(parser '((define operation (or (parser (atom "LEFT_SHIFT" true) "left")
@@ -2555,10 +2546,8 @@ that context explicitly; stored views refuse this scalar before publication. */
 			"," (define value tsql_expression) (? "," (define style (or tsql_int
 				(parser (atom "NULL" true) (quote sql_null_style))))) ")")
 			(tsql_convert_expr value type dimensions style))
-
 		(parser '((atom "COL_LENGTH" true) "(" (define relation tsql_expression) ","
 			(define column tsql_expression) ")") (column_length_expr relation column))
-
 		/* Atom result values encode constant contracts directly, so keyword
 		alternatives do not need their own parser generators. */
 		(parser '((define type (or (atom "GETDATE" true true "DATETIME")
@@ -2582,27 +2571,21 @@ that context explicitly; stored views refuse this scalar before publication. */
 		(parser '((define unit (or (atom "YEAR" true true "year")
 			(atom "MONTH" true true "month") (atom "DAY" true true "day")))
 			"(" (define value tsql_expression) ")") (tsql_calendar_scalar_expr unit value))
-
 		(parser '((atom "EXISTS" true) "(" (define sub tsql_select) ")") (tsql_predicate_expr '('inner_select_exists sub)))
-
 		(parser '((atom "CASE" true) (define conditions (+ (parser '((atom "WHEN" true) (define a tsql_expression) (atom "THEN" true) (define b tsql_expression)) '(a b)))) (? (atom "ELSE" true) (define elsebranch tsql_expression)) (atom "END" true)) (tsql_case_expr conditions elsebranch))
-
 		(parser '((atom "CASE" true) (define expr tsql_expression) (define conditions (+ (parser '((atom "WHEN" true) (define a tsql_expression) (atom "THEN" true) (define b tsql_expression)) '(a b)))) (? (atom "ELSE" true) (define elsebranch tsql_expression)) (atom "END" true)) (tsql_case_expr (map conditions (lambda (condition)
 			(list (tsql_comparison_expr "eq" expr (car condition)) (cadr condition)))) elsebranch))
-
 		(parser '((atom "IIF" true) "(" (define condition tsql_expression) ","
 			(define yes tsql_expression) "," (define no tsql_expression) ")")
 			(tsql_case_expr (list (list condition yes)) no))
 		(parser '((atom "CHOOSE" true) "(" (define index tsql_expression) ","
 			(define values (+ tsql_expression ",")) ")") (tsql_choose_expr index values))
-
 		(parser '((define count_type tsql_count_type) "(" "*" ")" (atom "OVER" true) "(" (define _over tsql_window_spec) ")") (list (quote sql_type_expr) (tsql_window_expr "COUNT" (list) _over) count_type nil))
 		(parser '((define count_type tsql_count_type) "(" (? (atom "ALL" true)) (define e tsql_expression) ")" (atom "OVER" true) "(" (define _over tsql_window_spec) ")") (list (quote sql_type_expr) (tsql_window_expr "COUNT" (list e) _over) count_type nil))
 		(parser '((atom "SUM" true) "(" (define s tsql_expression) ")" (atom "OVER" true) "(" (define _over tsql_window_spec) ")") (tsql_window_expr "SUM" (list s) _over))
 		(parser '((atom "AVG" true) "(" (define s tsql_expression) ")" (atom "OVER" true) "(" (define _over tsql_window_spec) ")") (tsql_window_expr "AVG" (list s) _over))
 		(parser '((atom "MIN" true) "(" (define s tsql_expression) ")" (atom "OVER" true) "(" (define _over tsql_window_spec) ")") (tsql_window_expr "MIN" (list s) _over))
 		(parser '((atom "MAX" true) "(" (define s tsql_expression) ")" (atom "OVER" true) "(" (define _over tsql_window_spec) ")") (tsql_window_expr "MAX" (list s) _over))
-
 		(parser '((define count_type tsql_count_type) "(" (atom "DISTINCT" true) (define e tsql_expression) ")")
 			'('sql_type_expr '('count_distinct e) count_type nil))
 		(parser '((define count_type tsql_count_type) "(" "*" ")")
@@ -2614,30 +2597,22 @@ that context explicitly; stored views refuse this scalar before publication. */
 			(tsql_aggregate_expr "AVG" (sql_avg_expr s (sql_aggregates "SUM") (sql_aggregates "COUNT")) s))
 		(parser '((atom "MIN" true) "(" (define s tsql_expression) ")") (begin (define d (sql_aggregates "MIN")) (tsql_aggregate_expr "MIN" '('aggregate s (car d) (cadr d)) s)))
 		(parser '((atom "MAX" true) "(" (define s tsql_expression) ")") (begin (define d (sql_aggregates "MAX")) (tsql_aggregate_expr "MAX" '('aggregate s (car d) (cadr d)) s)))
-
 		(parser '((define fn tsql_identifier_unquoted) "(" (define arg tsql_expression) ")" (atom "OVER" true) "(" (define _over tsql_window_spec) ")")
 			(tsql_window_expr (toUpper fn) (list arg) _over))
-
 		(parser '((define name (or (atom "LEFT" true true "LEFT")
 			(atom "RIGHT" true true "RIGHT") (atom "SUBSTRING" true true "SUBSTRING")))
 			"(" (define args (* tsql_expression ",")) ")") (tsql_builtin_expr name args))
-
 		(parser '((atom "CONCAT" true) "(" (define p (+ tsql_expression ",")) ")")
 			(cons (quote concat) (map p (lambda (value) (list (quote coalesceNil) value "")))))
-
 		(parser '((define name (or (atom "TRIM" true true "TRIM")
 			(atom "LTRIM" true true "LTRIM") (atom "RTRIM" true true "RTRIM")))
 			"(" (define args (* tsql_expression ",")) ")") (tsql_builtin_expr name args))
-
 		(parser '((atom "COALESCE" true) "(" (define args (* tsql_expression ",")) ")") (tsql_coalesce_expr args))
-
 		(parser '((atom "ISNULL" true) "(" (define args (* tsql_expression ",")) ")") (tsql_isnull_expr args))
 		(parser '((atom "NULLIF" true) "(" (define args (* tsql_expression ",")) ")") (tsql_nullif_expr args))
 		(parser '((atom "NCHAR" true) "(" (define value tsql_expression) ")") (tsql_nchar_expr value))
-
 		(parser (atom "NULL" true) (sql_null_literal))
 		(parser (atom "CURRENT_TIMESTAMP" true) (list (quote sql_type_expr) (list (quote now)) "DATETIME" nil))
-
 		/* Current database is invocation context, bound by the shared planner.
 		Its SQL declaration is independent of the session value carrier. */
 		(parser '((atom "DB_NAME" true) "(" ")")
@@ -2654,18 +2629,14 @@ that context explicitly; stored views refuse this scalar before publication. */
 			(list (quote sql_type_expr) (list (quote session)
 				(concat "__tsql_error_" name)) (if (equal? name "message") "NVARCHAR" "INT") nil))
 		(parser '((atom "@@IDENTITY" true)) (tsql_identity_expr false))
-
 		(parser (define token (capture tsql_variable_name))
 			(parameter_expression (nth token 1) (substr (car token) 1)))
-
 		(parser '((define fn tsql_identifier_unquoted) "(" (define args (* tsql_expression ",")) ")" (atom "OVER" true) "(" (define _over tsql_window_spec) ")") (tsql_window_expr (toUpper fn) args _over))
-
 		(parser '((define fn tsql_identifier_unquoted) "(" (define args (* tsql_expression ",")) ")")
 			(begin (define d (sql_aggregates (toUpper fn)))
 				(if (not (nil? d))
 					'('aggregate (car args) (car d) (cadr d))
 					(tsql_builtin_expr (toUpper fn) args))))
-
 		(parser "?" (begin
 			(define n (placeholder_counter "n"))
 			(placeholder_counter "n" (+ n 1))
@@ -2675,7 +2646,6 @@ that context explicitly; stored views refuse this scalar before publication. */
 		tsql_text_literal
 		tsql_column
 	)))
-
 	(define tsql_rename_derived_fields (lambda (fields aliases) (match aliases
 		(cons alias remaining_aliases) (match fields
 			(cons _title (cons expr remaining_fields))
@@ -2683,7 +2653,6 @@ that context explicitly; stored views refuse this scalar before publication. */
 			_ (error "derived table has more column aliases than columns"))
 		_ fields
 	)))
-
 	(define tsql_apply_derived_column_aliases (lambda (query aliases) (match query
 		((symbol query-block) schema2 tables fields condition group having order limit offset hidden stages facts)
 		(list (quote query-block) schema2 tables
@@ -2695,15 +2664,13 @@ that context explicitly; stored views refuse this scalar before publication. */
 			order limit offset facts)
 		_ (error "derived table column aliases require a SELECT query")
 	)))
-
 	(define tabledefs (parser (or
-
 		(parser '((define l tabledefs) (define x (or
 			(parser '((atom "CROSS" true) (atom "APPLY" true) (define r tabledef)) (list (list (source_alias r) (source_schema r)
-				(list (quote tsql_pending_apply) (source_relation r)) false nil)))
+				(list (quote tsql_pending_apply) (source_relation r)) false nil (source_declarations r))))
 			(parser '((atom "OUTER" true) (atom "APPLY" true) (define r tabledef)) (list (list (source_alias r) (source_schema r)
-				(list (quote tsql_pending_apply) (source_relation r)) true nil)))
-			(parser '((atom "LEFT" true) (? (atom "OUTER" true)) (atom "JOIN" true) (define r tabledef) (atom "ON" true) (define e tsql_expression)) (match r '(id schema tbl _ nil) '('(id schema tbl true e))))
+				(list (quote tsql_pending_apply) (source_relation r)) true nil (source_declarations r))))
+			(parser '((atom "LEFT" true) (? (atom "OUTER" true)) (atom "JOIN" true) (define r tabledef) (atom "ON" true) (define e tsql_expression)) (match r '(id schema tbl _ nil declarations) '('(id schema tbl true e declarations))))
 			(parser '((? (atom "INNER" true)) (atom "JOIN" true) (define r tabledefs) (atom "ON" true) (define e tsql_expression))
 				(begin
 					/* Associative inner joins share one logical predicate cloud.
@@ -2714,21 +2681,19 @@ that context explicitly; stored views refuse this scalar before publication. */
 					that input so the common binder sees every referenced alias. */
 					(mapIndex r (lambda (index src)
 						(if (equal? index (- (count r) 1))
-							(match src '(id database relation _ join)
-								(list id database relation false (combine_where join e))) src)))))
+							(match src '(id database relation _ join declarations)
+								(list id database relation false (combine_where join e) declarations)) src)))))
 			(parser '((? (atom "CROSS" true)) (atom "JOIN" true) (define r tabledefs)) r)
 		))) (merge l x))
-
 		(parser '((define l tabledef) (atom "RIGHT" true) (? (atom "OUTER" true)) (atom "JOIN" true) (define r tabledefs) (atom "ON" true) (define e tsql_expression))
-			(match l '(id schema tbl _ nil)
-				(merge r '('(id schema tbl true e)))))
+			(match l '(id schema tbl _ nil declarations)
+				(merge r '('(id schema tbl true e declarations)))))
 		(parser (define t tabledef) '(t))
 	)))
-
 	/* Lateral visibility is a logical source fact. The common binder and
 	decorrelator own dependency elimination; APPLY emits no execution code. */
 	(define tsql_apply_source (lambda (src outer) (match src
-		'(id database relation _outer _join) (list id database
+		'(id database relation _outer _join declarations) (list id database
 			(match relation
 				((symbol query-block) db sources fields condition group having order limit offset hidden stages facts)
 				/* Freeze exported contracts in the producer's lexical SQL scope.
@@ -2740,17 +2705,15 @@ that context explicitly; stored views refuse this scalar before publication. */
 					condition group having order limit offset hidden stages
 					(qassoc_set facts (quote lateral) true))
 				_ (error "APPLY currently requires a SELECT query"))
-			outer nil))))
-
+			outer nil nil))))
 	(define tsql_read_source (lambda (alias database name) (begin
-		(define canonical (tsql_relation_name database name))
+		(define canonical (tsql_relation_name database name tx))
 		(planner_record_guard_condition
-			(list (quote equal?) (list (quote tsql_relation_name) database name) canonical)
+			(list (quote equal?) (list (quote tsql_relation_name) database name 'tx) canonical)
 			planning_session)
 		(if policy (policy database canonical false) true)
-		(list alias database canonical false nil))))
+		(list alias database canonical false nil nil))))
 	(define tabledef (parser (or
-
 		/* VALUES is syntax data, lowered to the same logical SELECT/UNION
 		blocks as other inline relations. The common planner owns joins,
 		grouping, ordering, limits and physical execution. */
@@ -2758,45 +2721,34 @@ that context explicitly; stored views refuse this scalar before publication. */
 			(define rows (+ (parser '("(" (define row (+ tsql_expression ",")) ")") row) ","))
 			")" (? (atom "AS" true)) (define id tsql_identifier)
 			"(" (define aliases (+ tsql_identifier ",")) ")")
-			(list id schema (list (quote tsql_pending_values) aliases rows) false nil))
-
+			(list id schema (list (quote tsql_pending_values) aliases rows) false nil nil))
 		(parser '((atom "(" true) (define query tsql_select) (atom ")" true) (atom "AS" true) (define id tsql_identifier) "(" (define aliases (+ tsql_identifier ",")) ")")
-			(list id schema (list (quote tsql_pending_aliases) query aliases) false nil))
+			(list id schema (list (quote tsql_pending_aliases) query aliases) false nil nil))
 		(parser '((atom "(" true) (define query tsql_select) (atom ")" true) (define id tsql_identifier) "(" (define aliases (+ tsql_identifier ",")) ")")
-			(list id schema (list (quote tsql_pending_aliases) query aliases) false nil))
-		(parser '((atom "(" true) (define query tsql_select) (atom ")" true) (atom "AS" true) (define id tsql_identifier)) '(id schema query false nil))
-		(parser '((atom "(" true) (define query tsql_select) (atom ")" true) (define id tsql_identifier)) '(id schema query false nil))
-
+			(list id schema (list (quote tsql_pending_aliases) query aliases) false nil nil))
+		(parser '((atom "(" true) (define query tsql_select) (atom ")" true) (atom "AS" true) (define id tsql_identifier)) '(id schema query false nil nil))
+		(parser '((atom "(" true) (define query tsql_select) (atom ")" true) (define id tsql_identifier)) '(id schema query false nil nil))
 		(parser '((define owner tsql_schema_identifier) (define tbl tsql_identifier) (atom "AS" true) (define id tsql_identifier) (? tsql_table_hints)) (tsql_read_source id (tsql_qualifier_database owner database frontend_options) tbl))
 		(parser '((define owner tsql_schema_identifier) (define tbl tsql_identifier) (define id tsql_identifier) (? tsql_table_hints)) (tsql_read_source id (tsql_qualifier_database owner database frontend_options) tbl))
 		(parser '((define owner tsql_schema_identifier) (define tbl tsql_identifier) (? tsql_table_hints)) (tsql_read_source tbl (tsql_qualifier_database owner database frontend_options) tbl))
-		(parser '((define tbl tsql_identifier) (atom "AS" true) (define id tsql_identifier) (? tsql_table_hints)) (list id schema (list (quote tsql_source_name) tbl) false nil))
-		(parser '((define tbl tsql_identifier) (define id tsql_identifier) (? tsql_table_hints)) (list id schema (list (quote tsql_source_name) tbl) false nil))
-		(parser '((define tbl tsql_identifier) (? tsql_table_hints)) (list tbl schema (list (quote tsql_source_name) tbl) false nil))
+		(parser '((define tbl tsql_identifier) (atom "AS" true) (define id tsql_identifier) (? tsql_table_hints)) (list id schema (list (quote tsql_source_name) tbl) false nil nil))
+		(parser '((define tbl tsql_identifier) (define id tsql_identifier) (? tsql_table_hints)) (list id schema (list (quote tsql_source_name) tbl) false nil nil))
+		(parser '((define tbl tsql_identifier) (? tsql_table_hints)) (list tbl schema (list (quote tsql_source_name) tbl) false nil nil))
 	)))
-
 	(define from nil)
-
 	(define condition nil)
-
 	(define group nil)
-
 	(define having nil)
-
 	(define order nil)
-
 	(define limit nil)
-
 	(define offset nil)
-
 	/* A nested set expression is a normal derived relation. This preserves its
 	duplicate/window boundary using the shared binder and planner. */
 	(define tsql_query_from_source (lambda (query) (make_query_block schema
-		(list (list "__tsql_query_source" schema query false nil))
+		(list (list "__tsql_query_source" schema query false nil nil))
 		(list "*" (list (quote sql_compile_column) (quote tsql_compile_column)
 			(list (quote get_column) "__tsql_query_source" false "*" false)))
 		true nil nil nil nil nil '() '() '())))
-
 	/* UNION is left associative. Flatten only an adjacent union with the same
 	mode and no intervening result window; every branch keeps its own TOP. */
 	(define tsql_union_query (lambda (mode left right) (begin
@@ -2807,7 +2759,6 @@ that context explicitly; stored views refuse this scalar before publication. */
 				(list left right))
 			_ (list left right)))
 		(list (quote union-block) mode branches nil nil nil '()))))
-
 	(define tsql_inner_select_kind (lambda (sym) (begin
 		(if (equal?? sym "inner_select")
 			(quote inner_select)
@@ -2830,23 +2781,19 @@ that context explicitly; stored views refuse this scalar before publication. */
 			)
 		)
 	)))
-
 	(define tsql_expr_contains_inner_select (lambda (expr) (match expr
 		(cons sym args) (or
 			(not (nil? (tsql_inner_select_kind sym)))
 			(reduce args (lambda (a b) (or a (tsql_expr_contains_inner_select b))) false))
 		_ false
 	)))
-
 	(define tsql_dataset_contains_inner_select (lambda (dataset)
 		(reduce dataset (lambda (a b) (or a (tsql_expr_contains_inner_select b))) false)
 	))
-
 	(define tsql_values_row_query (lambda (database columns row)
 		(make_query_block database '()
 			(merge (map (produceN (count columns)) (lambda (i) (list (nth columns i) (nth row i)))))
 			true nil nil nil nil nil '() '() '())))
-
 	(define tsql_values_to_select_query (lambda (schema2 coldesc datasets)
 		(match datasets
 			(cons only '()) (tsql_values_row_query schema2 coldesc only)
@@ -2856,7 +2803,6 @@ that context explicitly; stored views refuse this scalar before publication. */
 			_ (error "INSERT VALUES requires at least one row")
 		)
 	))
-
 	(define tsql_inline_values_query (lambda (aliases rows) (begin
 		(define width (count aliases))
 		(if (reduce rows (lambda (valid row) (and valid (equal? (count row) width))) true)
@@ -2875,7 +2821,6 @@ that context explicitly; stored views refuse this scalar before publication. */
 					(sql_info_datatype info) (sql_info_collation info)))))))))
 		(match branches (cons only '()) only
 			_ (list (quote union-block) (quote all) branches nil nil nil '())))))
-
 	/* Export names belong to SELECT syntax, not the rendered expression title.
 	UNION uses its first branch's names; an explicit CTE column list supplies
 	the contract for otherwise unnamed expressions. */
@@ -2885,7 +2830,6 @@ that context explicitly; stored views refuse this scalar before publication. */
 		((symbol union-block) _mode branches _order _limit _offset _facts)
 		(tsql_cte_unnamed_output? (car branches))
 		_ false)))
-
 	/* Parser-only source recipes are bound once at the statement's compile
 	boundary. Local definitions become ordinary derived logical queries; native
 	names retain the existing catalog, policy and schema-guard path. Nothing here
@@ -2913,22 +2857,22 @@ that context explicitly; stored views refuse this scalar before publication. */
 							(error "duplicate CTE output column name"))
 						(cons (list name (if (nil? aliases) exported
 							(tsql_apply_derived_column_aliases exported aliases))) available)))) bindings))
-			"source" (match node '(id database relation outer join) (begin
+			"source" (match node '(id database relation outer join declarations) (begin
 				(define resolved (match relation
 					((symbol tsql_source_name) name) (begin
 						(define local (find bindings (lambda (entry) (equal?? (car entry) name)) nil))
-						(if local (list id database (cadr local) outer nil)
+						(if local (list id database (cadr local) outer nil nil)
 							(find blocked (lambda (entry) (equal?? entry name)) nil)
 							(error "recursive or forward CTE reference is unsupported: " name)
 							(begin
 								(define native (tsql_read_source id database name))
-								(list id database (source_relation native) outer nil))))
+								(list id database (source_relation native) outer nil nil))))
 					((symbol tsql_pending_apply) inner)
-					(tsql_apply_source (tsql_finalize_sources (list id database inner outer nil)
+					(tsql_apply_source (tsql_finalize_sources (list id database inner outer nil nil)
 						source_kind bindings blocked) outer)
-					_ (list id database (tsql_finalize_sources relation child_kind bindings blocked) outer nil)))
+					_ (list id database (tsql_finalize_sources relation child_kind bindings blocked) outer nil nil)))
 				(list (source_alias resolved) (source_schema resolved) (source_relation resolved)
-					(source_outer? resolved) (tsql_finalize_sources join child_kind bindings blocked))))
+					(source_outer? resolved) (tsql_finalize_sources join child_kind bindings blocked) (source_declarations resolved))))
 			_ (match node
 				((symbol quote) _literal) node
 				((symbol tsql_pending_with) definitions body) (begin
@@ -2971,7 +2915,6 @@ that context explicitly; stored views refuse this scalar before publication. */
 							(not (equal? (car fact) (quote tsql_parser_unnamed_output))))))))
 				(cons _head _tail) (map node (lambda (item) (tsql_finalize_sources item child_kind bindings blocked)))
 				_ node)))))
-
 	(define tsql_select_prefix (parser (? (atom "TOP" true)
 		(define top_count (or
 			(parser '("(" (define count tsql_int) ")") count)
@@ -2981,10 +2924,8 @@ that context explicitly; stored views refuse this scalar before publication. */
 				(list (quote sql_compile_expr) (quote tsql_compile_row_count) expression)))
 			tsql_int)))
 		(if (and (number? top_count) (< top_count 0)) (error "TOP requires a nonnegative count") top_count)))
-
 	(define tsql_select_core (parser '(
 		(atom "SELECT" true)
-
 		(define distinct (or (parser (atom "DISTINCT" true) true)
 			(parser (? (atom "ALL" true)) false)))
 		(define prefix_limit tsql_select_prefix)
@@ -2998,10 +2939,8 @@ that context explicitly; stored views refuse this scalar before publication. */
 				(list "*" (list (quote sql_compile_column) (quote tsql_compile_column) '('get_column tbl true "*" false))))
 			(parser '((define e tsql_expression) (atom "AS" true) (define title tsql_identifier)) '(title e))
 			(parser '((define e tsql_expression) (atom "AS" true) (define title tsql_string)) '(title e))
-
 			(parser '((define e tsql_expression) (define title tsql_identifier)) '(title e))
 			(parser '((define e tsql_expression) (define title tsql_string)) '(title e))
-
 			(parser (define captured (capture tsql_expression)) (begin
 				(define expr (nth captured 1))
 				(define named (match expr
@@ -3020,7 +2959,6 @@ that context explicitly; stored views refuse this scalar before publication. */
 			(atom "WHERE" true)
 			(define condition2 tsql_expression)
 		) condition2) (empty true)))
-
 		(?
 			(atom "GROUP" true)
 			(atom "BY" true)
@@ -3033,13 +2971,11 @@ that context explicitly; stored views refuse this scalar before publication. */
 			(atom "HAVING" true)
 			(define having tsql_expression)
 		)
-
 	) (begin
 			(define fields (merge (map cols (lambda (column) (slice column 0 2)))))
 			(define unnamed_output (not (nil? (find cols (lambda (column) (equal? (count column) 3)) nil))))
 			(define projected_exprs (extract_assoc fields (lambda (_title expr) expr)))
 			(define sources (if (nil? from) '() (merge from)))
-
 			(define distinct_preserved_by_group (and distinct
 				(or
 					(and (empty_list? group)
@@ -3059,7 +2995,6 @@ that context explicitly; stored views refuse this scalar before publication. */
 					(list (list (quote having_input_scope) true))
 					(if distinct (list (list (quote select_distinct) true)) '())
 					(if unnamed_output (list (list (quote tsql_parser_unnamed_output) true)) '())))))))
-
 	/* Parentheses delimit query expressions. Keep this parser-only bit until
 	the trailing window has been attached; it never enters logical planning. */
 	(define tsql_select_branch (parser (or
@@ -3089,7 +3024,6 @@ that context explicitly; stored views refuse this scalar before publication. */
 			(define mode (or (parser (atom "ALL" true) (quote all)) (parser empty (quote distinct))))
 			(define right tsql_select_branch)
 		) (list mode (car right))) empty true))
-
 		(?
 			(atom "ORDER" true)
 			(atom "BY" true)
@@ -3104,14 +3038,11 @@ that context explicitly; stored views refuse this scalar before publication. */
 					))
 				) (list (if coll
 						(list (quote sql_compile_expr) (list (quote tsql_collation_compiler) coll) col) col) direction_desc))
-
 				(atom "," true)
 			))
 		)
-
 		(define suffix_stage tsql_select_suffix)
 		(? (define query_hint tsql_query_hints))
-
 	) (begin
 			(define query (tsql_select_window
 				(reduce terms (lambda (query term) (tsql_union_query (car term) query (cadr term))) (car left))
@@ -3123,7 +3054,6 @@ that context explicitly; stored views refuse this scalar before publication. */
 				((symbol union-block) mode branches order limit offset facts)
 				(make_union_block mode branches order limit offset
 					(cons (list (quote tsql_parser_query_hint) true) facts))) query))))
-
 	(define tsql_cte_definitions (parser '(
 		(atom "WITH" true)
 		(define definitions (+ (parser '(
@@ -3136,7 +3066,6 @@ that context explicitly; stored views refuse this scalar before publication. */
 		(parser '((define definitions tsql_cte_definitions) (define body tsql_select))
 			(list (quote tsql_pending_with) definitions body))
 		tsql_select)))
-
 	/* A mutation target may name a FROM alias. Resolve that alias before checking
 	write permission; the grammar never creates a fictitious table for it. */
 	(define tsql_write_target (parser '(
@@ -3160,7 +3089,7 @@ that context explicitly; stored views refuse this scalar before publication. */
 			(define target_database (tsql_qualifier_database target_schema schema frontend_options))
 			(define source (coalesceNil alias_match table_match
 				(list target_name target_database
-					(tsql_table_name target_database target_name planning_session) false nil)))
+					(tsql_table_name target_database target_name planning_session tx) false nil)))
 			(if (source_is_base_table? source) source (error "write target must be a base table"))))))
 	(define tsql_write_sources (lambda (target sources)
 		(if (has? sources target) sources (cons target sources))))
@@ -3191,7 +3120,7 @@ that context explicitly; stored views refuse this scalar before publication. */
 			'(title qualifier op expression) (begin
 				(if (or (nil? qualifier) (equal?? qualifier (source_alias target))) true
 					(error "assignment qualifier must name the write target"))
-				(define declaration (tsql_target_column_declaration (source_schema target) (source_relation target) title planning_session))
+				(define declaration (tsql_target_column_declaration (source_schema target) (source_relation target) title planning_session tx))
 				(if (nil? declaration) (error "unknown UPDATE column: " title)
 					(equal? (declaration "Extra") "auto_increment") (error "IDENTITY column cannot be updated") true)
 				(define value (if (equal?? expression (quote sql_default))
@@ -3258,10 +3187,8 @@ that context explicitly; stored views refuse this scalar before publication. */
 				(list "__prepare" (list (quote sql_type_expr) 1 "INT" nil))))
 				(tsql_build_dml_plan (source_relation target) (source_alias target)
 					(tsql_write_query source_query target nil) planning_session tx))))))
-
 	(define tsql_truncate (parser '(
 		(atom "TRUNCATE" true) (? (atom "TABLE" true))
-
 		(? (define schema2 tsql_schema_identifier)) (define tbl tsql_identifier)
 	) (lambda () (begin
 			(if policy (policy (tsql_qualifier_database schema2 schema frontend_options) tbl true) true)
@@ -3269,14 +3196,12 @@ that context explicitly; stored views refuse this scalar before publication. */
 			(cons '!begin (list
 				(list (quote checktablemaintenance) trunc_schema tbl "truncate")
 				(tsql_build_dml_plan tbl nil (make_query_block trunc_schema
-					(list (list tbl trunc_schema tbl false nil)) nil true nil nil nil nil nil nil nil nil) planning_session tx)))
+					(list (list tbl trunc_schema tbl false nil nil)) nil true nil nil nil nil nil nil nil nil) planning_session tx)))
 	))))
-
 	(define tsql_insert_literal_cell (parser (or
 		(parser (atom "DEFAULT" true) (quote sql_default))
 		(parser "?" (quote sql_insert_placeholder))
 		tsql_literal)))
-
 	(define tsql_insert_values_row (parser (or
 		(parser '("(" (define dataset (* tsql_insert_literal_cell ",")) ")")
 			(map dataset (lambda (value)
@@ -3287,7 +3212,6 @@ that context explicitly; stored views refuse this scalar before publication. */
 						(list (quote session) (concat "v" (string (+ n 1)))))
 					value))))
 		(parser '("(" (define dataset (* tsql_expression ",")) ")") dataset))))
-
 	(define tsql_create_view (parser '(
 		(define mode (or
 			(parser '((atom "CREATE" true) (atom "OR" true) (atom "ALTER" true)) "replace")
@@ -3310,13 +3234,12 @@ that context explicitly; stored views refuse this scalar before publication. */
 				(tsql_finalize_sources (nth captured 1) "query" '() '()) aliases))
 			(if (tsql_view_has_metadata_scalar? query)
 				(error "COL_LENGTH in stored views requires a consuming compile policy") true)
-			(bind_query_names (tsql_bind_column_compilers (sql_expand_views query policy tx)
-				(tsql_column_compiler planning_session)) '())
+			(bind_query_names (tsql_bind_column_compilers (sql_bind_catalog_declarations (sql_expand_views query policy tx) tx planning_session)
+				(tsql_column_compiler planning_session)) '() planning_session)
 			(list (quote tsql_create_view_definition)
 				(list (quote session) "__memcp_tx")
 				view_schema id "tsql" (nth captured 0) (list (quote quote) query)
 				(if ifnotexists "ignore" mode)))))))
-
 	/* This one prefix grammar consumes its final separator in every caller.
 	Resolve only the default owner in a database-qualified name: MemCP has one
 	native relation namespace per database, not a parallel SQL schema registry.
@@ -3343,7 +3266,7 @@ that context explicitly; stored views refuse this scalar before publication. */
 		(if (list? fields) (list (quote quote) '()) (error "invalid prepared mutation contract")))))
 	(define tsql_build_select_plan (lambda (query) (begin
 		(define bound_query (tsql_finalize_sources query "query" '() '()))
-		(define expanded (tsql_bind_column_compilers (sql_expand_views bound_query policy tx) (tsql_column_compiler planning_session)))
+		(define expanded (tsql_bind_column_compilers (sql_bind_catalog_declarations (sql_expand_views bound_query policy tx) tx planning_session) (tsql_column_compiler planning_session)))
 		/* Binding validates names and contracts but lowers conversion callbacks.
 		Describe the original declared expressions so NULL folding cannot erase
 		their explicit widths or temporal precision. Analysis still consumes the
@@ -3358,10 +3281,10 @@ that context explicitly; stored views refuse this scalar before publication. */
 	/* INSERT SELECT consumes the existing planner's result stream and the native
 	insert operator. Identity allocation and constraints remain native. */
 	(define tsql_insert_select_plan (lambda (database tbl columns explicit_columns query) (begin
-		(define declarations (tsql_insert_declarations database tbl columns planning_session))
+		(define declarations (tsql_insert_declarations database tbl columns planning_session tx))
 		(define columns (map declarations (lambda (column) (column "Field"))))
-		(define expanded (tsql_bind_column_compilers (sql_expand_views query policy tx) (tsql_column_compiler planning_session)))
-		(define identity (tsql_insert_identity database tbl planning_session))
+		(define expanded (tsql_bind_column_compilers (sql_bind_catalog_declarations (sql_expand_views query policy tx) tx planning_session) (tsql_column_compiler planning_session)))
+		(define identity (tsql_insert_identity database tbl planning_session tx))
 		(define insert_expr (tsql_native_insert_expr (quote __tsql_insert_target) identity columns
 			(cons list '((cons list (map (produceN (count columns))
 				(lambda (i) (begin
@@ -3379,8 +3302,7 @@ that context explicitly; stored views refuse this scalar before publication. */
 			(define checked_fields (tsql_result_columns checked parameters))
 			(if (equal? (count checked_fields) (count declarations)) (list (quote quote) '())
 				(error "invalid prepared INSERT source"))) (begin
-				(define native_plan (build_queryplan_term expanded planning_session tx))
-
+				(define native_plan (build_mutation_source_plan expanded planning_session tx))
 				/* AND propagates SQL NULL and evaluates later terms. Missing declaration
 				metadata needs an explicit presence branch before reading its fields. */
 				(define generated (if (nil? identity) false (not (has? columns (identity "Field")))))
@@ -3432,12 +3354,12 @@ that context explicitly; stored views refuse this scalar before publication. */
 			(if (and (nil? schema2) (find cte_bindings (lambda (entry) (equal?? (car entry) tbl)) nil))
 				(error "INSERT target must be a base table, not a CTE") true)
 			(define database (tsql_qualifier_database schema2 schema frontend_options))
-			(define tbl (tsql_table_name database tbl planning_session))
+			(define tbl (tsql_table_name database tbl planning_session tx))
 			(if policy (policy database tbl true) true)
 			(define explicit_columns (not (nil? columns)))
-			(define identity (tsql_insert_identity database tbl planning_session))
+			(define identity (tsql_insert_identity database tbl planning_session tx))
 			(define declarations (tsql_insert_declarations database tbl
-				(coalesce columns (tsql_insert_target_columns database tbl)) planning_session))
+				(coalesce columns (tsql_insert_target_columns database tbl tx)) planning_session tx))
 			(define columns (map declarations (lambda (column) (column "Field"))))
 			(if (reduce rows (lambda (valid row) (and valid (equal? (count row) (count columns)))) true)
 				true (error "INSERT column count does not match value count"))
@@ -3471,11 +3393,11 @@ that context explicitly; stored views refuse this scalar before publication. */
 			(if (and (nil? schema2) (find cte_bindings (lambda (entry) (equal?? (car entry) tbl)) nil))
 				(error "INSERT target must be a base table, not a CTE") true)
 			(define database (tsql_qualifier_database schema2 schema frontend_options))
-			(define tbl (tsql_table_name database tbl planning_session))
+			(define tbl (tsql_table_name database tbl planning_session tx))
 			(if policy (policy database tbl true) true)
-			(define identity (tsql_insert_identity database tbl planning_session))
+			(define identity (tsql_insert_identity database tbl planning_session tx))
 			(if describe (begin
-				(tsql_insert_declarations database tbl '() planning_session)
+				(tsql_insert_declarations database tbl '() planning_session tx)
 				(list (quote quote) '()))
 				(tsql_identity_insert_statement database tbl identity false '()
 					(tsql_native_insert_expr (quote __tsql_insert_target) identity '()
@@ -3491,11 +3413,11 @@ that context explicitly; stored views refuse this scalar before publication. */
 			(if (and (nil? schema2) (find cte_bindings (lambda (entry) (equal?? (car entry) tbl)) nil))
 				(error "INSERT target must be a base table, not a CTE") true)
 			(define database (tsql_qualifier_database schema2 schema frontend_options))
-			(define tbl (tsql_table_name database tbl planning_session))
+			(define tbl (tsql_table_name database tbl planning_session tx))
 			(if policy (policy database tbl true) true)
-			(define identity (tsql_insert_identity database tbl planning_session))
+			(define identity (tsql_insert_identity database tbl planning_session tx))
 			(tsql_insert_select_plan database tbl (coalesce columns
-				(tsql_insert_target_columns database tbl)) (not (nil? columns))
+				(tsql_insert_target_columns database tbl tx)) (not (nil? columns))
 				(tsql_insert_limit_query (tsql_finalize_sources query "query" cte_bindings '()) limit))
 	))))
 	/* A WITH prefix supplies lexical source definitions to the existing
@@ -3517,14 +3439,14 @@ that context explicitly; stored views refuse this scalar before publication. */
 		(? tsql_index_location)
 	) (lambda () (begin
 			(define database (tsql_qualifier_database schema2 schema frontend_options))
-			(define tbl (tsql_table_name database tbl planning_session))
+			(define tbl (tsql_table_name database tbl planning_session tx))
 			(if policy (policy database tbl true) true)
 			(if (and unique predicate) (error "filtered UNIQUE requires native filtered-key support") true)
 			(tsql_check_index_options options unique)
 			/* PRIMARY is a reserved native key identity, not an index alias. */
 			(if (and unique (equal? (toUpper name) "PRIMARY"))
 				(error "index name PRIMARY is reserved") true)
-			(define declarations (get_schema database tbl))
+			(define declarations (get_schema database tbl tx))
 			(define columns (map columns (lambda (name) (begin
 				(define declaration (find declarations (lambda (column) (equal?? (column "Field") name)) nil))
 				(if declaration (declaration "Field") (error "unknown index column: " name))))))
@@ -3544,7 +3466,7 @@ that context explicitly; stored views refuse this scalar before publication. */
 		(? (define options tsql_index_options))
 	) (lambda () (begin
 			(if policy (policy (tsql_qualifier_database schema2 schema frontend_options) tbl true) true)
-			(get_schema (tsql_qualifier_database schema2 schema frontend_options) tbl)
+			(get_schema (tsql_qualifier_database schema2 schema frontend_options) tbl tx)
 			(if (equal? (toUpper action) "DISABLE") (error "DISABLE cannot bypass native constraints") true)
 			(tsql_check_index_options options true)
 			true))))
@@ -3638,7 +3560,7 @@ that context explicitly; stored views refuse this scalar before publication. */
 				(define nullable (or (parser '((atom "NOT" true) (atom "NULL" true)) false)
 					(parser (atom "NULL" true) true) (parser empty true)))
 			) (lambda (database name) (begin
-					(define handle (table database false name false))
+					(define handle (table database false name false tx))
 					(define previous (if (nil? handle) nil (show handle "column" column true)))
 					(if (nil? previous) (error "ALTER column does not exist: " column) true)
 					(define dimensions (tsql_decl_dimensions type dimensions))
@@ -3652,7 +3574,6 @@ that context explicitly; stored views refuse this scalar before publication. */
 						(previous "Field") "declaration"
 						(list (quote quote) (list (list type dimensions nullable collation)
 							(tsql_column_declaration_tuple previous)))) true))))
-
 			(parser '((atom "ADD" true) (? (atom "CONSTRAINT" true) (define key tsql_identifier))
 				(atom "PRIMARY" true) (atom "KEY" true) tsql_key_placement "(" (define columns tsql_key_columns) ")" tsql_key_layout)
 				(lambda (database name) (begin
@@ -3674,7 +3595,7 @@ that context explicitly; stored views refuse this scalar before publication. */
 				(atom "DEFAULT" true) (define default tsql_default_value)
 				(atom "FOR" true) (define column tsql_identifier))
 				(lambda (database name) (begin
-					(define declaration (tsql_column_description database name column true nil))
+					(define declaration (tsql_column_description database name column true nil tx))
 					(if (nil? declaration) (error "DEFAULT column does not exist: " column) true)
 					(define value (if (has_assoc? default "default")
 						(eval (sql_type_formula '() (tsql_assignment_expr
@@ -3716,7 +3637,7 @@ that context explicitly; stored views refuse this scalar before publication. */
 		) ","))
 	) (lambda () (begin
 			(define database (tsql_qualifier_database schema2 schema frontend_options))
-			(define name (tsql_table_name database name planning_session))
+			(define name (tsql_table_name database name planning_session tx))
 			(if policy (policy database name true) true)
 			(cons (quote !begin) (map changes (lambda (change) (change database name))))))))
 	(define tsql_transaction_keyword (if script_syntax
@@ -3728,10 +3649,10 @@ that context explicitly; stored views refuse this scalar before publication. */
 	(define p (parser (or
 		tsql_cte_mutation
 		(parser (define query tsql_root_select) (lambda () (tsql_build_select_plan query)))
-		(parser '((atom "EXPLAIN" true) (atom "IR" true) (define query tsql_root_select)) (lambda () (explain_queryplan_ir (sql_expand_views (tsql_finalize_sources query "query" '() '()) policy tx))))
-		(parser '((atom "EXPLAIN" true) (atom "REORDER" true) (define query tsql_root_select)) (lambda () (explain_queryplan_reorder (sql_expand_views (tsql_finalize_sources query "query" '() '()) policy tx) planning_session)))
-		(parser '((atom "EXPLAIN" true) (atom "COMPILE" true) (define query tsql_root_select)) (lambda () (explain_queryplan_compile (sql_expand_views (tsql_finalize_sources query "query" '() '()) policy tx) parse_started_ns (strlen s) planning_session)))
-		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (define query tsql_root_select)) (lambda () (explain_queryplan_physical (sql_expand_views (tsql_finalize_sources query "query" '() '()) policy tx) planning_session)))
+		(parser '((atom "EXPLAIN" true) (atom "IR" true) (define query tsql_root_select)) (lambda () (explain_queryplan_ir (sql_expand_views (tsql_finalize_sources query "query" '() '()) policy tx) tx)))
+		(parser '((atom "EXPLAIN" true) (atom "REORDER" true) (define query tsql_root_select)) (lambda () (explain_queryplan_reorder (sql_expand_views (tsql_finalize_sources query "query" '() '()) policy tx) planning_session tx)))
+		(parser '((atom "EXPLAIN" true) (atom "COMPILE" true) (define query tsql_root_select)) (lambda () (explain_queryplan_compile (sql_expand_views (tsql_finalize_sources query "query" '() '()) policy tx) parse_started_ns (strlen s) planning_session tx)))
+		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (define query tsql_root_select)) (lambda () (explain_queryplan_physical (sql_expand_views (tsql_finalize_sources query "query" '() '()) policy tx) planning_session tx)))
 		(parser '((atom "EXPLAIN" true) (define query tsql_root_select))
 			'(lambda () ('resultrow '('list "code" (pretty_print (optimize (build_queryplan_term (sql_expand_views (tsql_finalize_sources query "query" '() '()) policy tx) planning_session tx)) (settings "ExplainWidth"))))))
 		tsql_insert_into tsql_insert_default tsql_insert_select tsql_update tsql_delete tsql_truncate
@@ -3766,7 +3687,7 @@ that context explicitly; stored views refuse this scalar before publication. */
 			(? (define schema2 tsql_schema_identifier)) (define name tsql_identifier))
 			(lambda () (begin
 				(define database (tsql_qualifier_database schema2 schema frontend_options))
-				(define name (tsql_table_name database name planning_session))
+				(define name (tsql_table_name database name planning_session tx))
 				(if policy (policy database name true) true)
 				(list (quote droptable) database name (if ifexists true false) (quote tx)))))
 		(parser '((atom "DROP" true) (atom "VIEW" true)
@@ -3774,7 +3695,7 @@ that context explicitly; stored views refuse this scalar before publication. */
 			(? (define schema2 tsql_schema_identifier)) (define name tsql_identifier))
 			(lambda () (begin
 				(define database (tsql_qualifier_database schema2 schema frontend_options))
-				(define name (coalesceNil (tsql_view_name database name) name))
+				(define name (coalesceNil (tsql_view_name database name tx) name))
 				(if policy (policy database name true) true)
 				(list (quote drop_sql_view) (list (quote session) "__memcp_tx")
 					database name (if ifexists true false)))))
@@ -3807,8 +3728,6 @@ that context explicitly; stored views refuse this scalar before publication. */
 			(lambda () (list (quote tx_commit) (list (quote tsql_connection_session) (quote session)))))
 		tsql_rollback
 	)))
-
-
 	(define command_parser (if analyze_parameters
 		(parser (define query tsql_root_select) (lambda () (tsql_build_select_plan query)))
 		describe (parser (or (parser (define query tsql_root_select) (lambda () (tsql_build_select_plan query)))
@@ -3908,7 +3827,6 @@ that context explicitly; stored views refuse this scalar before publication. */
 				(parser '((* ";") (? (define first (or tsql_script_command tsql_script_invocation)))
 					(define commands (* tsql_script_item empty)) (* ";"))
 					(list "batch" (if first (cons first commands) commands))))) batch "^(?:/\\*(?s:.*?)\\*/|--[^\r\n]*[\r\n]|--[^\r\n]*$|[\r\n\t ]+)+"))
-
 			(script_parser s))
 		((parser '((* ";") (define command command_parser) (* ";")) (if (string? command) command (command)) "^(?:/\\*(?s:.*?)\\*/|--[^\r\n]*[\r\n]|--[^\r\n]*$|[\r\n\t ]+)+") s))
 )))

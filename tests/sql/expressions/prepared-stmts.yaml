@@ -430,7 +430,7 @@ test_cases:
           (equal? (count (compiles)) 2)
           (equal? (count (entry "variants")) 2)
           (strlike (pretty_print latest_formula 120) "%(lambda (session tx resultrow resultfields)%")
-          ((sql_queryplan_compile_formula nil (car (car (entry "variants"))))
+          ((sql_queryplan_compile_formula nil (car (car (entry "variants"))) (list (quote session) (quote tx) (quote resultrow) (quote resultfields)))
             sess nil (lambda (_row) nil) (lambda (_fields) nil)))
           "ok"
           (error (concat "unexpected guarded cache state: " first_result "/" second_result "/" third_result
@@ -579,7 +579,7 @@ test_cases:
         (define pattern (list (quote concat) "%" (list (quote session) "v1") "%"))
         (define compile_broad (planner_broad_like_expr? pattern planning))
         (define guard (sql_queryplan_compile_formula nil
-          (sql_queryplan_bind_execution_session (sql_queryplan_guard_from_session planning))))
+          (sql_queryplan_bind_execution_session (sql_queryplan_guard_from_session planning)) (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))
         (if (and compile_broad (guard planning nil (lambda (_row) nil) (lambda (_fields) nil)))
           "ok"
           (error (concat "variadic concat broad guard disagreed: " (string guard)))))
@@ -636,7 +636,7 @@ test_cases:
             (list (list '("left" "right") 0.01 nil nil true nil 0.01))
             '() planning))))
         (define guard (sql_queryplan_compile_formula nil
-          (sql_queryplan_bind_execution_session (sql_queryplan_guard_from_session planning))))
+          (sql_queryplan_bind_execution_session (sql_queryplan_guard_from_session planning)) (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))
         (define initially_valid (guard planning nil (lambda (_row) nil) (lambda (_fields) nil)))
         (planning "left" 10)
         (planning "right" 1000)
@@ -712,7 +712,7 @@ test_cases:
       (begin
         (define calls (list
           (list (quote droptable) "memcp-tests" "items" false)
-          (list (quote renametable) "memcp-tests" "items" "renamed")
+          (list (quote renametable) (quote handle) "renamed" false "expected-identity")
           (list (quote altercolumn) (quote handle) "value" "type" "INT")
           (list (quote altertable) "memcp-tests" "items" "memory")
           (list (quote createkey) (quote handle) "key" (list (quote quote) (list "value")) true)
@@ -720,7 +720,7 @@ test_cases:
           (list (quote createforeignkey) "fk" "memcp-tests" "child" (list (quote quote) (list "id")) "parent" (list (quote quote) (list "id")) (list (quote quote) (list)))
           (list (quote dropforeignkey) (quote handle) "fk")
           (list (quote dropcolumn) (quote handle) "value")
-          (list (quote createtrigger) "memcp-tests" "trigger" "items" "after_insert" "scheme" "body" (list (quote quote) (list)))
+          (list (quote createtrigger) "memcp-tests" "trigger" "items" "after_insert" "scheme" "body" (list (quote quote) (list)) nil)
           (list (quote droptrigger) "memcp-tests" "trigger" false)
           (list (quote table) "memcp-tests" false "items" false)
           (list (quote table) "memcp-tests" false "items" false (quote original_tx))
@@ -728,7 +728,7 @@ test_cases:
           (list (quote quote) (list (quote droptable) "memcp-tests" "items" false))))
         (define expected (list
           (list (quote droptable) "memcp-tests" "items" false (quote tx))
-          (list (quote renametable) "memcp-tests" "items" "renamed" (quote tx))
+          (list (quote renametable) (quote handle) "renamed" false "expected-identity" (quote tx))
           (list (quote altercolumn) (quote handle) "value" "type" "INT" (quote tx))
           (list (quote altertable) "memcp-tests" "items" "memory" (quote tx))
           (list (quote createkey) (quote handle) "key" (list (quote quote) (list "value")) true (quote tx))
@@ -736,7 +736,7 @@ test_cases:
           (list (quote createforeignkey) "fk" "memcp-tests" "child" (list (quote quote) (list "id")) "parent" (list (quote quote) (list "id")) (list (quote quote) (list)) (quote tx))
           (list (quote dropforeignkey) (quote handle) "fk" (quote tx))
           (list (quote dropcolumn) (quote handle) "value" (quote tx))
-          (list (quote createtrigger) "memcp-tests" "trigger" "items" "after_insert" "scheme" "body" (list (quote quote) (list)) (quote tx))
+          (list (quote createtrigger) "memcp-tests" "trigger" "items" "after_insert" "scheme" "body" (list (quote quote) (list)) nil (quote tx))
           (list (quote droptrigger) "memcp-tests" "trigger" false (quote tx))
           (list (quote table) "memcp-tests" false "items" false (quote tx))
           (list (quote table) "memcp-tests" false "items" false (quote original_tx))
@@ -752,7 +752,7 @@ test_cases:
   - name: "Truthy data cannot impersonate an executable operator"
     scm: |
       (sql_execute_formula (newsession) nil
-        (sql_queryplan_compile_formula nil (sql_queryplan_bind_tx_calls (list true)))
+        (sql_queryplan_compile_formula nil (sql_queryplan_bind_tx_calls (list true)) (list (quote session) (quote tx) (quote resultrow) (quote resultfields)))
         (lambda (_row) nil) (lambda (_fields) nil))
     expect:
       error: true
@@ -790,9 +790,9 @@ test_cases:
         (sql_execute_formula sess nil first_formula resultrow (lambda (_fields) nil))
         (define entry (car (cache (car (cache)))))
         (define variants_after_first (count (entry "variants")))
-        (insert (table "memcp-tests" false "ps_guard_right" false) '("id")
+        (insert (table "memcp-tests" false "ps_guard_right" false nil) '("id")
           (map (produceN 500) (lambda (i) (list (+ i 2)))))
-        (rebuild (table "memcp-tests" false "ps_guard_right" false) true false)
+        (rebuild (table "memcp-tests" false "ps_guard_right" false nil) true false)
         (define second_formula (cached_parse cache (list parse_sql) "memcp-tests" query nil "root" sess true))
         (sql_execute_formula sess nil second_formula resultrow (lambda (_fields) nil))
         (if (and (equal? variants_after_first 1) (equal? (count (entry "variants")) 2))
@@ -813,7 +813,7 @@ test_cases:
         /* ORDER BY fixes the left driver here. Rebuilding the right table changes
         its physical generation, but cannot change the winning plan. */
         (define query "SELECT l.id FROM ps_guard_left l JOIN ps_guard_right r ON r.id = l.rhs ORDER BY l.id")
-        (define right_table (table "memcp-tests" false "ps_guard_right" false))
+        (define right_table (table "memcp-tests" false "ps_guard_right" false nil))
         (rebuild right_table true false)
         (define first_statistics (table_planner_statistics right_table))
         (sql_execute_formula sess nil
@@ -853,9 +853,9 @@ test_cases:
         (sql_execute_formula sess nil first_formula resultrow (lambda (_fields) nil))
         (define entry (car (cache (car (cache)))))
         (define variants_after_first (count (entry "variants")))
-        (insert (table "memcp-tests" false "ps_guard_many" false) '("id")
+        (insert (table "memcp-tests" false "ps_guard_many" false nil) '("id")
           (map (produceN 500) (lambda (i) (list (+ i 2)))))
-        (rebuild (table "memcp-tests" false "ps_guard_many" false) true false)
+        (rebuild (table "memcp-tests" false "ps_guard_many" false nil) true false)
         (define second_formula (cached_parse cache (list parse_sql) "memcp-tests" query nil "root" sess true))
         (sql_execute_formula sess nil second_formula resultrow (lambda (_fields) nil))
         (if (and (equal? variants_after_first 1) (equal? (count (entry "variants")) 2))
@@ -1067,7 +1067,7 @@ test_cases:
             (list (list context "session") "probe")))
           (list (quote quote) (list (quote session) "probe"))
           (list connection_id)))
-        (define compiled (sql_queryplan_compile_formula nil source))
+        (define compiled (sql_queryplan_compile_formula nil source (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))
         (define first (newsession)) (first "probe" 7)
         (define second (newsession)) (second "probe" 9)
         (list (compiled first nil nil nil) (compiled second nil nil nil)))

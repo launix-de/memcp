@@ -317,9 +317,9 @@ test_cases:
   - name: bulk-update-rollback-history-fill
     scm: |
       (begin
-        (insert (table "memcp-tests" false "ud_rollback_history" false) '("id" "val")
+        (insert (table "memcp-tests" false "ud_rollback_history" false nil) '("id" "val")
           (map (produceN 60000) (lambda (i) (list i i))))
-        (rebuild (table "memcp-tests" false "ud_rollback_history" false) true false)
+        (rebuild (table "memcp-tests" false "ud_rollback_history" false nil) true false)
         true)
   - name: bulk-update-rollback-history-begin
     session_id: ud-rollback-history
