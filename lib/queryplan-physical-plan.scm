@@ -15127,4 +15127,3 @@ this also avoids preparing a whole computed column for a small subset. */
 
 (define source_scan_table_expr (lambda (src _condition)
 	(source_table_expr src)))
-
