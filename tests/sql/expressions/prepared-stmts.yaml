@@ -1,1212 +1,1240 @@
-# Copyright (C) 2026  Carl-Philip Haensch
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-
 metadata:
-  version: "1.0"
-  description: "Prepared statement / parameterized query tests"
-
+  version: '1.0'
+  description: Prepared statement / parameterized query tests
 setup:
-  - sql: "DROP TABLE IF EXISTS ps_guard_left"
-  - sql: "DROP TABLE IF EXISTS ps_guard_many"
-  - sql: "DROP TABLE IF EXISTS ps_guard_right"
-  - sql: "DROP TABLE IF EXISTS ps_search_docs"
-  - sql: "DROP TABLE IF EXISTS ps_search_files"
-  - sql: "DROP TABLE IF EXISTS ps_search_links"
-  - sql: "DROP TABLE IF EXISTS ps_unique"
-  - sql: "DROP TABLE IF EXISTS ps_test"
-  - sql: "CREATE TABLE ps_test (id int, name text, score float)"
-  - sql: "CREATE TABLE ps_guard_left (id int primary key, rhs int)"
-  - sql: "CREATE TABLE ps_guard_many (id int)"
-  - sql: "CREATE TABLE ps_guard_right (id int primary key)"
-  - sql: "INSERT INTO ps_guard_left (id, rhs) VALUES (1, 1), (2, 1)"
-  - sql: "INSERT INTO ps_guard_many (id) VALUES (1)"
-  - sql: "INSERT INTO ps_guard_right (id) VALUES (1)"
-  - sql: "CREATE TABLE ps_search_docs (id int primary key, file int, title text, sort_key int)"
-  - sql: "CREATE TABLE ps_search_files (id int primary key, filename text, search text)"
-  - sql: "CREATE TABLE ps_search_links (id int primary key, document_id int, file_id int)"
-  - sql: "INSERT INTO ps_search_docs (id, file, title, sort_key) VALUES (1, 10, NULL, 1), (2, 20, 'Ca direct', 2), (3, 30, NULL, 3)"
-  - sql: "INSERT INTO ps_search_files (id, filename, search) VALUES (10, 'Scan report.pdf', NULL), (20, 'other.pdf', NULL), (30, 'C-only report.pdf', NULL)"
-  - sql: "INSERT INTO ps_search_links (id, document_id, file_id) VALUES (100, 1, 10), (200, 2, 20), (300, 3, 30)"
-
+- sql: DROP TABLE IF EXISTS ps_guard_left
+- sql: DROP TABLE IF EXISTS ps_guard_many
+- sql: DROP TABLE IF EXISTS ps_guard_right
+- sql: DROP TABLE IF EXISTS ps_search_docs
+- sql: DROP TABLE IF EXISTS ps_search_files
+- sql: DROP TABLE IF EXISTS ps_search_links
+- sql: DROP TABLE IF EXISTS ps_unique
+- sql: DROP TABLE IF EXISTS ps_test
+- sql: CREATE TABLE ps_test (id int, name text, score float)
+- sql: CREATE TABLE ps_guard_left (id int primary key, rhs int)
+- sql: CREATE TABLE ps_guard_many (id int)
+- sql: CREATE TABLE ps_guard_right (id int primary key)
+- sql: INSERT INTO ps_guard_left (id, rhs) VALUES (1, 1), (2, 1)
+- sql: INSERT INTO ps_guard_many (id) VALUES (1)
+- sql: INSERT INTO ps_guard_right (id) VALUES (1)
+- sql: CREATE TABLE ps_search_docs (id int primary key, file int, title text, sort_key int)
+- sql: CREATE TABLE ps_search_files (id int primary key, filename text, search text)
+- sql: CREATE TABLE ps_search_links (id int primary key, document_id int, file_id int)
+- sql: INSERT INTO ps_search_docs (id, file, title, sort_key) VALUES (1, 10, NULL, 1), (2, 20, 'Ca direct', 2), (3, 30, NULL,
+    3)
+- sql: INSERT INTO ps_search_files (id, filename, search) VALUES (10, 'Scan report.pdf', NULL), (20, 'other.pdf', NULL), (30,
+    'C-only report.pdf', NULL)
+- sql: INSERT INTO ps_search_links (id, document_id, file_id) VALUES (100, 1, 10), (200, 2, 20), (300, 3, 30)
 cleanup:
-  - sql: "DROP TABLE IF EXISTS ps_guard_left"
-  - sql: "DROP TABLE IF EXISTS ps_guard_many"
-  - sql: "DROP TABLE IF EXISTS ps_guard_right"
-  - sql: "DROP TABLE IF EXISTS ps_search_docs"
-  - sql: "DROP TABLE IF EXISTS ps_search_files"
-  - sql: "DROP TABLE IF EXISTS ps_search_links"
-  - sql: "DROP TABLE IF EXISTS ps_unique"
-  - sql: "DROP TABLE IF EXISTS ps_test"
-
+- sql: DROP TABLE IF EXISTS ps_guard_left
+- sql: DROP TABLE IF EXISTS ps_guard_many
+- sql: DROP TABLE IF EXISTS ps_guard_right
+- sql: DROP TABLE IF EXISTS ps_search_docs
+- sql: DROP TABLE IF EXISTS ps_search_files
+- sql: DROP TABLE IF EXISTS ps_search_links
+- sql: DROP TABLE IF EXISTS ps_unique
+- sql: DROP TABLE IF EXISTS ps_test
 test_cases:
-  # --- Basic ? placeholder (HTTP v1= binding) ---
-
-  - name: "INSERT with ? placeholders"
-    sql: "INSERT INTO ps_test (id, name, score) VALUES (?, ?, ?)"
-    params: [1, "alice", 9.5]
-    expect:
-      affected_rows: 1
-
-  - name: "INSERT second row with ?"
-    sql: "INSERT INTO ps_test (id, name, score) VALUES (?, ?, ?)"
-    params: [2, "bob", 7.0]
-    expect:
-      affected_rows: 1
-
-  - name: "SELECT with ? in WHERE"
-    sql: "SELECT id, name FROM ps_test WHERE id = ?"
-    params: [1]
-    expect:
-      rows: 1
-      data:
-        - {id: 1, name: "alice"}
-
-  - name: "SELECT with two ? placeholders"
-    sql: "SELECT name FROM ps_test WHERE id >= ? AND score >= ?"
-    params: [1, 9.0]
-    expect:
-      rows: 1
-      data:
-        - {name: "alice"}
-
-  - name: "SELECT with ? LIKE placeholder"
-    sql: "SELECT id FROM ps_test WHERE name LIKE ?"
-    params: ["ali%"]
-    expect:
-      rows: 1
-      data:
-        - {id: 1}
-
-  - name: "? with string value"
-    sql: "SELECT id FROM ps_test WHERE name = ?"
-    params: ["bob"]
-    expect:
-      rows: 1
-      data:
-        - {id: 2}
-
-  - name: "Literal LIKE cache first value"
-    sql: "SELECT id FROM ps_test WHERE name LIKE 'ali%'"
-    expect:
-      rows: 1
-      data:
-        - {id: 1}
-
-  - name: "Literal LIKE cache second value"
-    sql: "SELECT id FROM ps_test WHERE name LIKE 'bo%'"
-    expect:
-      rows: 1
-      data:
-        - {id: 2}
-
-  - name: "Literal LIKE cache keeps string projection literal"
-    sql: "SELECT 'fixed' AS label, id FROM ps_test WHERE name LIKE 'ali%'"
-    expect:
-      rows: 1
-      data:
-        - {label: "fixed", id: 1}
-
-  - name: "Literal LIKE cache normalization"
-    scm: |
-      (match (sql_parameterize_select_like_strings
-        "SELECT id FROM ps_test WHERE name LIKE 'ali%'"
-        true)
-        '(normalized bindings)
-        (if (and
-          (equal? normalized "SELECT id FROM ps_test WHERE name LIKE ?")
-          (equal? bindings '("ali%")))
-          "ok"
-          (error (concat "unexpected normalization: " normalized " / " bindings))))
-    expect:
-      data: ["ok"]
-
-  - name: "Non-LIKE string literal cache key stays exact"
-    scm: |
-      (match (sql_parameterize_select_like_strings
-        "SELECT 'fixed' AS label, id FROM ps_test WHERE name = 'alice'"
-        true)
-        '(normalized bindings)
-        (if (and
-          (equal? normalized "SELECT 'fixed' AS label, id FROM ps_test WHERE name = 'alice'")
-          (equal? bindings '()))
-          "ok"
-          (error (concat "unexpected normalization: " normalized " / " bindings))))
-    expect:
-      data: ["ok"]
-
-  - name: "Already parameterized LIKE cache key stays exact"
-    scm: |
-      (match (sql_parameterize_select_like_strings
-        "SELECT id FROM ps_test WHERE name LIKE ?"
-        true)
-        '(normalized bindings)
-        (if (and
-          (equal? normalized "SELECT id FROM ps_test WHERE name LIKE ?")
-          (equal? bindings '()))
-          "ok"
-          (error (concat "unexpected normalization: " normalized " / " bindings))))
-    expect:
-      data: ["ok"]
-
-  - name: "SELECT literals normalize into runtime bindings"
-    scm: |
-      (match (sql_parameterize_select_literals
-        "SELECT id FROM ps_test WHERE id >= 1 AND name = 'alice' ORDER BY id LIMIT 2 OFFSET 0"
-        true)
-        '(normalized bindings shape_hash)
-        (if (and
-          (equal? normalized "SELECT id FROM ps_test WHERE id >= ? AND name = ? ORDER BY id LIMIT ? OFFSET ?")
-          (equal? bindings '(1 "alice" 2 0))
-          (equal? shape_hash (fnv_hash normalized)))
-          "ok"
-          (error (concat "unexpected normalization: " normalized " / " bindings))))
-    expect:
-      data: ["ok"]
-
-  - name: "Complex LIKE UNION search normalizes only search literals"
-    scm: |
-      (match (sql_parameterize_select_literals
-        "SELECT d.id FROM ps_guard_left d WHERE d.id = 7 OR d.rhs IN (SELECT f.id FROM ps_guard_right f WHERE CAST(f.id AS CHAR) LIKE '%Ca%' UNION SELECT f.id FROM ps_guard_right f WHERE CAST(f.id AS CHAR) LIKE '%Ca%')"
-        true)
-        '(normalized bindings shape_hash)
-        (if (and
-          (equal? normalized "SELECT d.id FROM ps_guard_left d WHERE d.id = ? OR d.rhs IN (SELECT f.id FROM ps_guard_right f WHERE CAST(f.id AS CHAR) LIKE ? UNION SELECT f.id FROM ps_guard_right f WHERE CAST(f.id AS CHAR) LIKE ?)")
-          (equal? bindings '(7 "%Ca%" "%Ca%"))
-          (equal? shape_hash (fnv_hash normalized)))
-          "ok"
-          (error (concat "unexpected complex normalization: " normalized " / " bindings))))
-    expect:
-      data: ["ok"]
-
-  - name: "Ordered OR search uses one source key index after RecSet union"
-    sql: "EXPLAIN SELECT d.id FROM ps_search_docs d WHERE d.title COLLATE utf8mb4_unicode_ci LIKE '%C%' OR d.file IN (SELECT f.id FROM ps_search_files f WHERE f.filename COLLATE utf8mb4_unicode_ci LIKE '%C%' UNION SELECT f.id FROM ps_search_files f WHERE f.search COLLATE utf8mb4_unicode_ci LIKE '%C%') ORDER BY d.sort_key LIMIT 10"
-    expect:
-      rows: 1
-      result_contains:
-        - "recset_key_index"
-        - "recset_union"
-        - "scan_order"
-      result_not_contains:
-        - "recset_project_join"
-        - "group_cache_create"
-        - "scan_exists"
-
-  - name: "Broad ordered search keeps file membership in a source key index"
-    sql: "SELECT d.id FROM ps_search_docs d WHERE d.title COLLATE utf8mb4_unicode_ci LIKE '%C%' OR d.file IN (SELECT f.id FROM ps_search_files f WHERE f.filename COLLATE utf8mb4_unicode_ci LIKE '%C%' UNION SELECT f.id FROM ps_search_files f WHERE f.search COLLATE utf8mb4_unicode_ci LIKE '%C%') ORDER BY d.sort_key LIMIT 10"
-    expect:
-      rows: 3
-      data:
-        - {id: 1}
-        - {id: 2}
-        - {id: 3}
-
-  - name: "Second broad literal reuses the guarded shape without losing membership rows"
-    sql: "SELECT d.id FROM ps_search_docs d WHERE d.title COLLATE utf8mb4_unicode_ci LIKE '%Ca%' OR d.file IN (SELECT f.id FROM ps_search_files f WHERE f.filename COLLATE utf8mb4_unicode_ci LIKE '%Ca%' UNION SELECT f.id FROM ps_search_files f WHERE f.search COLLATE utf8mb4_unicode_ci LIKE '%Ca%') ORDER BY d.sort_key LIMIT 10"
-    expect:
-      rows: 2
-      data:
-        - {id: 1}
-        - {id: 2}
-
-  - name: "Joined file search projects the complete candidate relation to documents"
-    sql: |
-      EXPLAIN SELECT d.id
-      FROM ps_search_docs d
-      WHERE d.title COLLATE utf8mb4_unicode_ci LIKE '%C%'
-        OR d.id IN (
-          SELECT l.document_id
-          FROM ps_search_links l
-          JOIN ps_search_files f ON f.id = l.file_id
-          WHERE f.filename COLLATE utf8mb4_unicode_ci LIKE '%C%'
-          UNION
-          SELECT l.document_id
-          FROM ps_search_links l
-          JOIN ps_search_files f ON f.id = l.file_id
-          WHERE f.search COLLATE utf8mb4_unicode_ci LIKE '%C%'
-        )
-      ORDER BY d.sort_key
-      LIMIT 10
-    expect:
-      rows: 1
-      result_contains:
-        - "recset_project_join"
-        - "recset_union"
-        - "scan_order"
-      result_not_contains:
-        - "scan_exists"
-
-  - name: "Joined file search returns document rows through the projected carrier"
-    sql: |
-      SELECT d.id
-      FROM ps_search_docs d
-      WHERE d.title COLLATE utf8mb4_unicode_ci LIKE '%Ca%'
-        OR d.id IN (
-          SELECT l.document_id
-          FROM ps_search_links l
-          JOIN ps_search_files f ON f.id = l.file_id
-          WHERE f.filename COLLATE utf8mb4_unicode_ci LIKE '%Ca%'
-          UNION
-          SELECT l.document_id
-          FROM ps_search_links l
-          JOIN ps_search_files f ON f.id = l.file_id
-          WHERE f.search COLLATE utf8mb4_unicode_ci LIKE '%Ca%'
-        )
-      ORDER BY d.sort_key
-      LIMIT 10
-    expect:
-      rows: 2
-      data:
-        - {id: 1}
-        - {id: 2}
-
-  - name: "Literal variants share one cached SELECT plan"
-    scm: |
+- name: INSERT with ? placeholders
+  sql: INSERT INTO ps_test (id, name, score) VALUES (?, ?, ?)
+  params:
+  - 1
+  - alice
+  - 9.5
+  expect:
+    affected_rows: 1
+- name: INSERT second row with ?
+  sql: INSERT INTO ps_test (id, name, score) VALUES (?, ?, ?)
+  params:
+  - 2
+  - bob
+  - 7.0
+  expect:
+    affected_rows: 1
+- name: SELECT with ? in WHERE
+  sql: SELECT id, name FROM ps_test WHERE id = ?
+  params:
+  - 1
+  expect:
+    rows: 1
+    data:
+    - id: 1
+      name: alice
+- name: SELECT with two ? placeholders
+  sql: SELECT name FROM ps_test WHERE id >= ? AND score >= ?
+  params:
+  - 1
+  - 9.0
+  expect:
+    rows: 1
+    data:
+    - name: alice
+- name: SELECT with ? LIKE placeholder
+  sql: SELECT id FROM ps_test WHERE name LIKE ?
+  params:
+  - ali%
+  expect:
+    rows: 1
+    data:
+    - id: 1
+- name: '? with string value'
+  sql: SELECT id FROM ps_test WHERE name = ?
+  params:
+  - bob
+  expect:
+    rows: 1
+    data:
+    - id: 2
+- name: Literal LIKE cache first value
+  sql: SELECT id FROM ps_test WHERE name LIKE 'ali%'
+  expect:
+    rows: 1
+    data:
+    - id: 1
+- name: Literal LIKE cache second value
+  sql: SELECT id FROM ps_test WHERE name LIKE 'bo%'
+  expect:
+    rows: 1
+    data:
+    - id: 2
+- name: Literal LIKE cache keeps string projection literal
+  sql: SELECT 'fixed' AS label, id FROM ps_test WHERE name LIKE 'ali%'
+  expect:
+    rows: 1
+    data:
+    - label: fixed
+      id: 1
+- name: Literal LIKE cache normalization
+  scm: |
+    (match (sql_parameterize_select_like_strings
+      "SELECT id FROM ps_test WHERE name LIKE 'ali%'"
+      true)
+      '(normalized bindings)
+      (if (and
+        (equal? normalized "SELECT id FROM ps_test WHERE name LIKE ?")
+        (equal? bindings '("ali%")))
+        "ok"
+        (error (concat "unexpected normalization: " normalized " / " bindings))))
+  expect:
+    data:
+    - ok
+- name: Non-LIKE string literal cache key stays exact
+  scm: |
+    (match (sql_parameterize_select_like_strings
+      "SELECT 'fixed' AS label, id FROM ps_test WHERE name = 'alice'"
+      true)
+      '(normalized bindings)
+      (if (and
+        (equal? normalized "SELECT 'fixed' AS label, id FROM ps_test WHERE name = 'alice'")
+        (equal? bindings '()))
+        "ok"
+        (error (concat "unexpected normalization: " normalized " / " bindings))))
+  expect:
+    data:
+    - ok
+- name: Already parameterized LIKE cache key stays exact
+  scm: |
+    (match (sql_parameterize_select_like_strings
+      "SELECT id FROM ps_test WHERE name LIKE ?"
+      true)
+      '(normalized bindings)
+      (if (and
+        (equal? normalized "SELECT id FROM ps_test WHERE name LIKE ?")
+        (equal? bindings '()))
+        "ok"
+        (error (concat "unexpected normalization: " normalized " / " bindings))))
+  expect:
+    data:
+    - ok
+- name: SELECT literals normalize into runtime bindings
+  scm: |
+    (match (sql_parameterize_select_literals
+      "SELECT id FROM ps_test WHERE id >= 1 AND name = 'alice' ORDER BY id LIMIT 2 OFFSET 0"
+      true)
+      '(normalized bindings shape_hash)
+      (if (and
+        (equal? normalized "SELECT id FROM ps_test WHERE id >= ? AND name = ? ORDER BY id LIMIT ? OFFSET ?")
+        (equal? bindings '(1 "alice" 2 0))
+        (equal? shape_hash (fnv_hash normalized)))
+        "ok"
+        (error (concat "unexpected normalization: " normalized " / " bindings))))
+  expect:
+    data:
+    - ok
+- name: Complex LIKE UNION search normalizes only search literals
+  scm: |
+    (match (sql_parameterize_select_literals
+      "SELECT d.id FROM ps_guard_left d WHERE d.id = 7 OR d.rhs IN (SELECT f.id FROM ps_guard_right f WHERE CAST(f.id AS CHAR) LIKE '%Ca%' UNION SELECT f.id FROM ps_guard_right f WHERE CAST(f.id AS CHAR) LIKE '%Ca%')"
+      true)
+      '(normalized bindings shape_hash)
+      (if (and
+        (equal? normalized "SELECT d.id FROM ps_guard_left d WHERE d.id = ? OR d.rhs IN (SELECT f.id FROM ps_guard_right f WHERE CAST(f.id AS CHAR) LIKE ? UNION SELECT f.id FROM ps_guard_right f WHERE CAST(f.id AS CHAR) LIKE ?)")
+        (equal? bindings '(7 "%Ca%" "%Ca%"))
+        (equal? shape_hash (fnv_hash normalized)))
+        "ok"
+        (error (concat "unexpected complex normalization: " normalized " / " bindings))))
+  expect:
+    data:
+    - ok
+- name: Ordered OR search uses one source key index after RecSet union
+  sql: EXPLAIN SELECT d.id FROM ps_search_docs d WHERE d.title COLLATE utf8mb4_unicode_ci LIKE '%C%' OR d.file IN (SELECT
+    f.id FROM ps_search_files f WHERE f.filename COLLATE utf8mb4_unicode_ci LIKE '%C%' UNION SELECT f.id FROM ps_search_files
+    f WHERE f.search COLLATE utf8mb4_unicode_ci LIKE '%C%') ORDER BY d.sort_key LIMIT 10
+  expect:
+    rows: 1
+    result_contains:
+    - recset_key_index
+    - recset_union
+    - scan_order
+    result_not_contains:
+    - recset_project_join
+    - group_cache_create
+    - scan_exists
+- name: Broad ordered search keeps file membership in a source key index
+  sql: SELECT d.id FROM ps_search_docs d WHERE d.title COLLATE utf8mb4_unicode_ci LIKE '%C%' OR d.file IN (SELECT f.id FROM
+    ps_search_files f WHERE f.filename COLLATE utf8mb4_unicode_ci LIKE '%C%' UNION SELECT f.id FROM ps_search_files f WHERE
+    f.search COLLATE utf8mb4_unicode_ci LIKE '%C%') ORDER BY d.sort_key LIMIT 10
+  expect:
+    rows: 3
+    data:
+    - id: 1
+    - id: 2
+    - id: 3
+- name: Second broad literal reuses the guarded shape without losing membership rows
+  sql: SELECT d.id FROM ps_search_docs d WHERE d.title COLLATE utf8mb4_unicode_ci LIKE '%Ca%' OR d.file IN (SELECT f.id FROM
+    ps_search_files f WHERE f.filename COLLATE utf8mb4_unicode_ci LIKE '%Ca%' UNION SELECT f.id FROM ps_search_files f WHERE
+    f.search COLLATE utf8mb4_unicode_ci LIKE '%Ca%') ORDER BY d.sort_key LIMIT 10
+  expect:
+    rows: 2
+    data:
+    - id: 1
+    - id: 2
+- name: Joined file search projects the complete candidate relation to documents
+  sql: |
+    EXPLAIN SELECT d.id
+    FROM ps_search_docs d
+    WHERE d.title COLLATE utf8mb4_unicode_ci LIKE '%C%'
+      OR d.id IN (
+        SELECT l.document_id
+        FROM ps_search_links l
+        JOIN ps_search_files f ON f.id = l.file_id
+        WHERE f.filename COLLATE utf8mb4_unicode_ci LIKE '%C%'
+        UNION
+        SELECT l.document_id
+        FROM ps_search_links l
+        JOIN ps_search_files f ON f.id = l.file_id
+        WHERE f.search COLLATE utf8mb4_unicode_ci LIKE '%C%'
+      )
+    ORDER BY d.sort_key
+    LIMIT 10
+  expect:
+    rows: 1
+    result_contains:
+    - recset_project_join
+    - recset_union
+    - scan_order
+    result_not_contains:
+    - scan_exists
+- name: Joined file search returns document rows through the projected carrier
+  sql: |
+    SELECT d.id
+    FROM ps_search_docs d
+    WHERE d.title COLLATE utf8mb4_unicode_ci LIKE '%Ca%'
+      OR d.id IN (
+        SELECT l.document_id
+        FROM ps_search_links l
+        JOIN ps_search_files f ON f.id = l.file_id
+        WHERE f.filename COLLATE utf8mb4_unicode_ci LIKE '%Ca%'
+        UNION
+        SELECT l.document_id
+        FROM ps_search_links l
+        JOIN ps_search_files f ON f.id = l.file_id
+        WHERE f.search COLLATE utf8mb4_unicode_ci LIKE '%Ca%'
+      )
+    ORDER BY d.sort_key
+    LIMIT 10
+  expect:
+    rows: 2
+    data:
+    - id: 1
+    - id: 2
+- name: Literal variants share one cached SELECT plan
+  scm: |
+    (begin
+      (define cache (newcachemap))
+      (define sess (newsession))
+      (cached_parse cache "sql" (lambda (_schema _query _policy) 7)
+        "memcp-tests" "SELECT id FROM ps_test WHERE id = 1 LIMIT 1 OFFSET 0"
+        nil "root" sess true nil)
+      (cached_parse cache "sql" (lambda (_schema _query _policy) 7)
+        "memcp-tests" "SELECT id FROM ps_test WHERE id = 2 LIMIT 2 OFFSET 1"
+        nil "root" sess true nil)
+      (if (and
+        (equal? (count (cache)) 1)
+        (equal? (sess "v1") 2)
+        (equal? (sess "v2") 2)
+        (equal? (sess "v3") 1))
+        "ok"
+        (error (concat "unexpected cache/bindings: " (count (cache)) " / " (sess "v1") "," (sess "v2") "," (sess "v3")))))
+  expect:
+    data:
+    - ok
+- name: Scalar SELECT keeps inner conditions structural
+  scm: |
+    (match (sql_parameterize_select_literals
+      "SELECT id, (SELECT 7 FROM ps_test inner_row WHERE inner_row.id = 1 OR inner_row.score = 6 LIMIT 1) AS marker FROM ps_test outer_row WHERE outer_row.score >= 8 LIMIT 2 OFFSET 0"
+      true)
+      '(normalized bindings shape_hash)
+      (if (and
+        (equal? normalized "SELECT id, (SELECT 7 FROM ps_test inner_row WHERE inner_row.id = 1 OR inner_row.score = 6 LIMIT 1) AS marker FROM ps_test outer_row WHERE outer_row.score >= ? LIMIT ? OFFSET ?")
+        (equal? bindings '(8 2 0))
+        (equal? shape_hash (fnv_hash normalized)))
+        "ok"
+        (error (concat "unexpected nested normalization: " normalized " / " bindings))))
+  expect:
+    data:
+    - ok
+- name: Non-aggregate OR uses runtime literals
+  sql: SELECT id FROM ps_test WHERE score >= 9 OR id = 2 ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+    - id: 2
+- name: Non-aggregate OR cache reuse keeps changed literals
+  sql: SELECT id FROM ps_test WHERE score >= 10 OR id = 99 ORDER BY id
+  expect:
+    rows: 0
+- name: Root aggregate conditions remain structural
+  scm: |
+    (match (sql_parameterize_select_literals
+      "SELECT COUNT(*) AS cnt FROM ps_test WHERE score >= 8 OR id = 2 HAVING COUNT(*) >= 1"
+      true)
+      '(normalized bindings shape_hash)
+      (if (and
+        (equal? normalized "SELECT COUNT(*) AS cnt FROM ps_test WHERE score >= 8 OR id = 2 HAVING COUNT(*) >= 1")
+        (equal? bindings '())
+        (equal? shape_hash (fnv_hash normalized)))
+        "ok"
+        (error (concat "unexpected aggregate normalization: " normalized " / " bindings))))
+  expect:
+    data:
+    - ok
+- name: Nested aggregate conditions remain structural
+  scm: |
+    (match (sql_parameterize_select_literals
+      "SELECT id, (SELECT COUNT(*) FROM ps_test inner_row WHERE inner_row.score >= 6) AS matches FROM ps_test outer_row WHERE outer_row.score >= 8 LIMIT 2"
+      true)
+      '(normalized bindings shape_hash)
+      (if (and
+        (equal? normalized "SELECT id, (SELECT COUNT(*) FROM ps_test inner_row WHERE inner_row.score >= 6) AS matches FROM ps_test outer_row WHERE outer_row.score >= ? LIMIT ?")
+        (equal? bindings '(8 2))
+        (equal? shape_hash (fnv_hash normalized)))
+        "ok"
+        (error (concat "unexpected nested aggregate normalization: " normalized " / " bindings))))
+  expect:
+    data:
+    - ok
+- name: Deep correlated conditions remain structural
+  scm: |
+    (match (sql_parameterize_select_literals
+      "SELECT wrapped.id FROM (SELECT outer_row.id, EXISTS (SELECT TRUE FROM ps_test inner_row WHERE inner_row.id = outer_row.id AND inner_row.score >= 6 LIMIT 1) AS visible FROM ps_test outer_row) wrapped WHERE wrapped.id = 1 LIMIT 2"
+      true)
+      '(normalized bindings shape_hash)
+      (if (and
+        (equal? normalized "SELECT wrapped.id FROM (SELECT outer_row.id, EXISTS (SELECT TRUE FROM ps_test inner_row WHERE inner_row.id = outer_row.id AND inner_row.score >= 6 LIMIT 1) AS visible FROM ps_test outer_row) wrapped WHERE wrapped.id = ? LIMIT ?")
+        (equal? bindings '(1 2))
+        (equal? shape_hash (fnv_hash normalized)))
+        "ok"
+        (error (concat "unexpected deep normalization: " normalized " / " bindings))))
+  expect:
+    data:
+    - ok
+- name: Window rank conditions remain structural
+  scm: |
+    (match (sql_parameterize_select_literals
+      "SELECT parent_row.id FROM ps_test parent_row LEFT JOIN (SELECT id, ROW_NUMBER() OVER (ORDER BY score DESC) AS rank_no FROM ps_test) ranked ON ranked.id = parent_row.id AND ranked.rank_no = 1 LIMIT 2"
+      true)
+      '(normalized bindings shape_hash)
+      (if (and
+        (equal? normalized "SELECT parent_row.id FROM ps_test parent_row LEFT JOIN (SELECT id, ROW_NUMBER() OVER (ORDER BY score DESC) AS rank_no FROM ps_test) ranked ON ranked.id = parent_row.id AND ranked.rank_no = 1 LIMIT 2")
+        (equal? bindings '())
+        (equal? shape_hash (fnv_hash normalized)))
+        "ok"
+        (error (concat "unexpected window normalization: " normalized " / " bindings))))
+  expect:
+    data:
+    - ok
+- name: Nested literal variants share one cached SELECT plan
+  scm: |
+    (begin
+      (define cache (newcachemap))
+      (define sess (newsession))
+      (cached_parse cache "sql" (lambda (_schema _query _policy) 7)
+        "memcp-tests" "SELECT wrapped.id FROM (SELECT inner_row.id FROM ps_test inner_row WHERE inner_row.score >= 6) wrapped WHERE wrapped.id >= 1 LIMIT 2"
+        nil "root" sess true nil)
+      (cached_parse cache "sql" (lambda (_schema _query _policy) 7)
+        "memcp-tests" "SELECT wrapped.id FROM (SELECT inner_row.id FROM ps_test inner_row WHERE inner_row.score >= 7) wrapped WHERE wrapped.id >= 2 LIMIT 4"
+        nil "root" sess true nil)
+      (if (and
+        (equal? (count (cache)) 1)
+        (equal? (sess "v1") 7)
+        (equal? (sess "v2") 2)
+        (equal? (sess "v3") 4))
+        "ok"
+        (error (concat "unexpected nested cache/bindings: " (count (cache)) " / "
+          (sess "v1") "," (sess "v2") "," (sess "v3")))))
+  expect:
+    data:
+    - ok
+- name: Guarded plan cache lazily prepends broad LIKE variants
+  scm: |
+    (begin
+      (define cache (newcachemap))
+      (define sess (newsession))
+      (define compiles (newsession))
+      (define parser (lambda (_schema _query _policy planning_session _tx) (begin
+        (define value (planner_literal_value (list (quote session) "v1") planning_session))
+        (define broad (planner_broad_like_expr?
+          (list (quote session) "v1") planning_session))
+        (compiles (string (count (compiles))) value)
+        (list (quote quote) (if broad "broad" "selective")))))
+      (sess "v1" "%C%")
+      (define first_formula (cached_parse cache "sql" (list parser) "memcp-tests"
+        "SELECT id FROM ps_test WHERE name LIKE ?" nil "root" sess true nil))
+      (define first_result (sql_execute_formula sess nil first_formula
+        (lambda (_row) nil) (lambda (_fields) nil) '()))
+      (sess "v1" "%Needle389%")
+      (define second_formula (cached_parse cache "sql" (list parser) "memcp-tests"
+        "SELECT id FROM ps_test WHERE name LIKE ?" nil "root" sess true nil))
+      (define second_result (sql_execute_formula sess nil second_formula
+        (lambda (_row) nil) (lambda (_fields) nil) '()))
+      (sess "v1" "%AnotherSelectiveValue%")
+      (define third_formula (cached_parse cache "sql" (list parser) "memcp-tests"
+        "SELECT id FROM ps_test WHERE name LIKE ?" nil "root" sess true nil))
+      (define third_result (sql_execute_formula sess nil third_formula
+        (lambda (_row) nil) (lambda (_fields) nil) '()))
+      (define entry (car (cache (car (cache)))))
+      (define latest_formula (entry "formula"))
+      (if (and
+        (equal? first_result "broad")
+        (equal? second_result "selective")
+        (equal? third_result "selective")
+        (equal? (count (compiles)) 2)
+        (equal? (count (entry "variants")) 2)
+        (strlike (pretty_print latest_formula 120) "%(lambda (session tx resultrow resultfields \\_\\_sql\\_runtime\\_policy \\_\\_sql\\_runtime\\_inputs)%")
+        ((sql_queryplan_compile_formula nil (car (car (entry "variants"))) (list (quote session) (quote tx) (quote resultrow) (quote resultfields)))
+          sess nil (lambda (_row) nil) (lambda (_fields) nil)))
+        "ok"
+        (error (concat "unexpected guarded cache state: " first_result "/" second_result "/" third_result
+          " compiles=" (count (compiles)) " values=" (string (map (compiles) (lambda (key) (compiles key))))
+          " variants=" (count (entry "variants"))))))
+  expect:
+    data:
+    - ok
+- name: Reinstalled guards and plans use each fresh request session
+  scm: |
+    (begin
+      (define cache (newcachemap))
+      (define compiles (newsession))
+      (define parser (lambda (_schema _query _policy planning _tx) (begin
+        (define broad (planner_broad_like_expr? (list (quote session) "v1") planning))
+        (compiles (string (count (compiles))) broad)
+        (list (quote list) (if broad "broad" "selective")
+          (list (quote session) "payload")))))
+      (define results (map (list (list "%C%" "first") (list "%Needle%" "second")
+        (list "%D%" "third") (list "%AnotherNeedle%" "fourth") (list "%E%" "fifth"))
+        (lambda (input) (begin
+          (define request (newsession))
+          (request "v1" (car input)) (request "payload" (cadr input))
+          (sql_execute_formula request nil
+            (cached_parse cache "sql" (list parser) "memcp-tests"
+              "SELECT id FROM ps_test WHERE name LIKE ?" nil "root" request true nil)
+            (lambda (_row) nil) (lambda (_fields) nil) '())))))
+      (if (equal? (count (compiles)) 2) results
+        (error "fresh request sessions caused unnecessary variant compilation")))
+  expect:
+    result:
+    - - broad
+      - first
+    - - selective
+      - second
+    - - broad
+      - third
+    - - selective
+      - fourth
+    - - broad
+      - fifth
+- name: Guarded plan cache bounds obsolete statistics variants
+  scm: |
+    (begin
+      (define cache (newcachemap))
+      (define sess (newsession))
+      (define compiles (newsession))
+      (compiles "count" 0)
+      (define parser (lambda (_schema _query _policy planning_session _tx) (begin
+        (define value (planner_literal_value (list (quote session) "v1") planning_session))
+        (planner_record_guard_condition
+          (list (quote equal?) (list (quote session) "v1") value) planning_session "semantic")
+        (compiles "count" (+ (compiles "count") 1))
+        (list (quote quote) value))))
+      (define query "SELECT id FROM ps_test WHERE EXISTS (SELECT id FROM ps_test) LIMIT ?")
+      (define results (map (produceN 12) (lambda (value) (begin
+        (sess "v1" value)
+        (sql_execute_formula sess nil
+          (cached_parse cache "sql" (list parser) "memcp-tests" query nil "root" sess true nil)
+          (lambda (_row) nil) (lambda (_fields) nil) '())))))
+      (define entry (car (cache (car (cache)))))
+      (define bounded_count (count (entry "variants")))
+      (sess "v1" 0)
+      (define revisited (sql_execute_formula sess nil
+        (cached_parse cache "sql" (list parser) "memcp-tests" query nil "root" sess true nil)
+        (lambda (_row) nil) (lambda (_fields) nil) '()))
+      (if (and
+        (equal? results (produceN 12))
+        (equal? revisited 0)
+        (<= bounded_count 4)
+        (<= (count (entry "variants")) 4)
+        (equal? (compiles "count") 13))
+        "ok"
+        (error (concat "guarded cache retained obsolete variants: count=" bounded_count
+          " final=" (count (entry "variants")) " compiles=" (compiles "count")))))
+  expect:
+    data:
+    - ok
+- name: Cancelled guarded-plan waiter never compiles after the gate opens
+  steps:
+  - scm: |
       (begin
         (define cache (newcachemap))
-        (define sess (newsession))
-        (cached_parse cache (lambda (_schema _query _policy) 7)
-          "memcp-tests" "SELECT id FROM ps_test WHERE id = 1 LIMIT 1 OFFSET 0"
-          nil "root" sess true)
-        (cached_parse cache (lambda (_schema _query _policy) 7)
-          "memcp-tests" "SELECT id FROM ps_test WHERE id = 2 LIMIT 2 OFFSET 1"
-          nil "root" sess true)
-        (if (and
-          (equal? (count (cache)) 1)
-          (equal? (sess "v1") 2)
-          (equal? (sess "v2") 2)
-          (equal? (sess "v3") 1))
-          "ok"
-          (error (concat "unexpected cache/bindings: " (count (cache)) " / " (sess "v1") "," (sess "v2") "," (sess "v3")))))
+        (define entry (newsession))
+        (define state (newsession))
+        (entry "compile_lock" (mutex))
+        (entry "variants" (list (list false nil)))
+        (globalvars "guarded_plan_cancel_cache" cache)
+        (globalvars "guarded_plan_cancel_entry" entry)
+        (globalvars "guarded_plan_cancel_state" state)
+        (globalvars "guarded_plan_cancel_parser"
+          (lambda (_schema _query _policy) (begin
+            (state "cancelled_waiter_compiled" true)
+            (list (quote quote) "compiled"))))
+        "ready")
     expect:
-      data: ["ok"]
-
-  - name: "Scalar SELECT keeps inner conditions structural"
-    scm: |
-      (match (sql_parameterize_select_literals
-        "SELECT id, (SELECT 7 FROM ps_test inner_row WHERE inner_row.id = 1 OR inner_row.score = 6 LIMIT 1) AS marker FROM ps_test outer_row WHERE outer_row.score >= 8 LIMIT 2 OFFSET 0"
-        true)
-        '(normalized bindings shape_hash)
-        (if (and
-          (equal? normalized "SELECT id, (SELECT 7 FROM ps_test inner_row WHERE inner_row.id = 1 OR inner_row.score = 6 LIMIT 1) AS marker FROM ps_test outer_row WHERE outer_row.score >= ? LIMIT ? OFFSET ?")
-          (equal? bindings '(8 2 0))
-          (equal? shape_hash (fnv_hash normalized)))
-          "ok"
-          (error (concat "unexpected nested normalization: " normalized " / " bindings))))
-    expect:
-      data: ["ok"]
-
-  - name: "Non-aggregate OR uses runtime literals"
-    sql: "SELECT id FROM ps_test WHERE score >= 9 OR id = 2 ORDER BY id"
-    expect:
-      rows: 2
-      data:
-        - {id: 1}
-        - {id: 2}
-
-  - name: "Non-aggregate OR cache reuse keeps changed literals"
-    sql: "SELECT id FROM ps_test WHERE score >= 10 OR id = 99 ORDER BY id"
-    expect:
-      rows: 0
-
-  - name: "Root aggregate conditions remain structural"
-    scm: |
-      (match (sql_parameterize_select_literals
-        "SELECT COUNT(*) AS cnt FROM ps_test WHERE score >= 8 OR id = 2 HAVING COUNT(*) >= 1"
-        true)
-        '(normalized bindings shape_hash)
-        (if (and
-          (equal? normalized "SELECT COUNT(*) AS cnt FROM ps_test WHERE score >= 8 OR id = 2 HAVING COUNT(*) >= 1")
-          (equal? bindings '())
-          (equal? shape_hash (fnv_hash normalized)))
-          "ok"
-          (error (concat "unexpected aggregate normalization: " normalized " / " bindings))))
-    expect:
-      data: ["ok"]
-
-  - name: "Nested aggregate conditions remain structural"
-    scm: |
-      (match (sql_parameterize_select_literals
-        "SELECT id, (SELECT COUNT(*) FROM ps_test inner_row WHERE inner_row.score >= 6) AS matches FROM ps_test outer_row WHERE outer_row.score >= 8 LIMIT 2"
-        true)
-        '(normalized bindings shape_hash)
-        (if (and
-          (equal? normalized "SELECT id, (SELECT COUNT(*) FROM ps_test inner_row WHERE inner_row.score >= 6) AS matches FROM ps_test outer_row WHERE outer_row.score >= ? LIMIT ?")
-          (equal? bindings '(8 2))
-          (equal? shape_hash (fnv_hash normalized)))
-          "ok"
-          (error (concat "unexpected nested aggregate normalization: " normalized " / " bindings))))
-    expect:
-      data: ["ok"]
-
-  - name: "Deep correlated conditions remain structural"
-    scm: |
-      (match (sql_parameterize_select_literals
-        "SELECT wrapped.id FROM (SELECT outer_row.id, EXISTS (SELECT TRUE FROM ps_test inner_row WHERE inner_row.id = outer_row.id AND inner_row.score >= 6 LIMIT 1) AS visible FROM ps_test outer_row) wrapped WHERE wrapped.id = 1 LIMIT 2"
-        true)
-        '(normalized bindings shape_hash)
-        (if (and
-          (equal? normalized "SELECT wrapped.id FROM (SELECT outer_row.id, EXISTS (SELECT TRUE FROM ps_test inner_row WHERE inner_row.id = outer_row.id AND inner_row.score >= 6 LIMIT 1) AS visible FROM ps_test outer_row) wrapped WHERE wrapped.id = ? LIMIT ?")
-          (equal? bindings '(1 2))
-          (equal? shape_hash (fnv_hash normalized)))
-          "ok"
-          (error (concat "unexpected deep normalization: " normalized " / " bindings))))
-    expect:
-      data: ["ok"]
-
-  - name: "Window rank conditions remain structural"
-    scm: |
-      (match (sql_parameterize_select_literals
-        "SELECT parent_row.id FROM ps_test parent_row LEFT JOIN (SELECT id, ROW_NUMBER() OVER (ORDER BY score DESC) AS rank_no FROM ps_test) ranked ON ranked.id = parent_row.id AND ranked.rank_no = 1 LIMIT 2"
-        true)
-        '(normalized bindings shape_hash)
-        (if (and
-          (equal? normalized "SELECT parent_row.id FROM ps_test parent_row LEFT JOIN (SELECT id, ROW_NUMBER() OVER (ORDER BY score DESC) AS rank_no FROM ps_test) ranked ON ranked.id = parent_row.id AND ranked.rank_no = 1 LIMIT 2")
-          (equal? bindings '())
-          (equal? shape_hash (fnv_hash normalized)))
-          "ok"
-          (error (concat "unexpected window normalization: " normalized " / " bindings))))
-    expect:
-      data: ["ok"]
-
-  - name: "Nested literal variants share one cached SELECT plan"
-    scm: |
+      rows: 1
+      contains: ready
+  - scm: |
       (begin
-        (define cache (newcachemap))
-        (define sess (newsession))
-        (cached_parse cache (lambda (_schema _query _policy) 7)
-          "memcp-tests" "SELECT wrapped.id FROM (SELECT inner_row.id FROM ps_test inner_row WHERE inner_row.score >= 6) wrapped WHERE wrapped.id >= 1 LIMIT 2"
-          nil "root" sess true)
-        (cached_parse cache (lambda (_schema _query _policy) 7)
-          "memcp-tests" "SELECT wrapped.id FROM (SELECT inner_row.id FROM ps_test inner_row WHERE inner_row.score >= 7) wrapped WHERE wrapped.id >= 2 LIMIT 4"
-          nil "root" sess true)
+        (define entry (globalvars "guarded_plan_cancel_entry"))
+        (define state (globalvars "guarded_plan_cancel_state"))
+        ((entry "compile_lock") (lambda () (begin
+          (state "holder" true)
+          (sleep 2)))))
+    background: true
+    timeout: 5
+    expect:
+      rows: 1
+  - scm: |
+      (begin
+        (define cache (globalvars "guarded_plan_cancel_cache"))
+        (define entry (globalvars "guarded_plan_cancel_entry"))
+        (define parser (globalvars "guarded_plan_cancel_parser"))
+        (sleep 0.2)
+        (sql_queryplan_variant_miss cache "cancel-test" entry parser
+          "memcp-tests" "SELECT 1" nil nil nil nil nil '()))
+    background: true
+    timeout: 1
+    expect:
+      interrupted_ok: true
+  - scm: (sleep 2.5)
+    timeout: 4
+    expect:
+      rows: 1
+  - wait_for_background: true
+    timeout: 5
+  - scm: |
+      (begin
+        (define state (globalvars "guarded_plan_cancel_state"))
         (if (and
-          (equal? (count (cache)) 1)
-          (equal? (sess "v1") 7)
-          (equal? (sess "v2") 2)
-          (equal? (sess "v3") 4))
+          (equal? (state "holder") true)
+          (nil? (state "cancelled_waiter_compiled")))
           "ok"
-          (error (concat "unexpected nested cache/bindings: " (count (cache)) " / "
-            (sess "v1") "," (sess "v2") "," (sess "v3")))))
+          (error "cancelled guarded-plan waiter ran after its request ended")))
     expect:
-      data: ["ok"]
-
-  - name: "Guarded plan cache lazily prepends broad LIKE variants"
-    scm: |
-      (begin
-        (define cache (newcachemap))
-        (define sess (newsession))
-        (define compiles (newsession))
-        (define parser (lambda (_schema _query _policy planning_session _tx) (begin
-          (define value (planner_literal_value (list (quote session) "v1") planning_session))
-          (define broad (planner_broad_like_expr?
-            (list (quote session) "v1") planning_session))
-          (compiles (string (count (compiles))) value)
-          (list (quote quote) (if broad "broad" "selective")))))
-        (sess "v1" "%C%")
-        (define first_formula (cached_parse cache (list parser) "memcp-tests"
-          "SELECT id FROM ps_test WHERE name LIKE ?" nil "root" sess true))
-        (define first_result (sql_execute_formula sess nil first_formula
-          (lambda (_row) nil) (lambda (_fields) nil)))
-        (sess "v1" "%Needle389%")
-        (define second_formula (cached_parse cache (list parser) "memcp-tests"
-          "SELECT id FROM ps_test WHERE name LIKE ?" nil "root" sess true))
-        (define second_result (sql_execute_formula sess nil second_formula
-          (lambda (_row) nil) (lambda (_fields) nil)))
-        (sess "v1" "%AnotherSelectiveValue%")
-        (define third_formula (cached_parse cache (list parser) "memcp-tests"
-          "SELECT id FROM ps_test WHERE name LIKE ?" nil "root" sess true))
-        (define third_result (sql_execute_formula sess nil third_formula
-          (lambda (_row) nil) (lambda (_fields) nil)))
-        (define entry (car (cache (car (cache)))))
-        (define latest_formula (entry "formula"))
-        (if (and
-          (equal? first_result "broad")
-          (equal? second_result "selective")
-          (equal? third_result "selective")
-          (equal? (count (compiles)) 2)
-          (equal? (count (entry "variants")) 2)
-          (strlike (pretty_print latest_formula 120) "%(lambda (session tx resultrow resultfields)%")
-          ((sql_queryplan_compile_formula nil (car (car (entry "variants"))) (list (quote session) (quote tx) (quote resultrow) (quote resultfields)))
-            sess nil (lambda (_row) nil) (lambda (_fields) nil)))
-          "ok"
-          (error (concat "unexpected guarded cache state: " first_result "/" second_result "/" third_result
-            " compiles=" (count (compiles)) " values=" (string (map (compiles) (lambda (key) (compiles key))))
-            " variants=" (count (entry "variants"))))))
-    expect:
-      data: ["ok"]
-
-  - name: "Reinstalled guards and plans use each fresh request session"
-    scm: |
-      (begin
-        (define cache (newcachemap))
-        (define compiles (newsession))
-        (define parser (lambda (_schema _query _policy planning _tx) (begin
-          (define broad (planner_broad_like_expr? (list (quote session) "v1") planning))
-          (compiles (string (count (compiles))) broad)
-          (list (quote list) (if broad "broad" "selective")
-            (list (quote session) "payload")))))
-        (define results (map (list (list "%C%" "first") (list "%Needle%" "second")
-          (list "%D%" "third") (list "%AnotherNeedle%" "fourth") (list "%E%" "fifth"))
-          (lambda (input) (begin
-            (define request (newsession))
-            (request "v1" (car input)) (request "payload" (cadr input))
-            (sql_execute_formula request nil
-              (cached_parse cache (list parser) "memcp-tests"
-                "SELECT id FROM ps_test WHERE name LIKE ?" nil "root" request true)
-              (lambda (_row) nil) (lambda (_fields) nil))))))
-        (if (equal? (count (compiles)) 2) results
-          (error "fresh request sessions caused unnecessary variant compilation")))
-    expect:
-      result:
-        - [broad, first]
-        - [selective, second]
-        - [broad, third]
-        - [selective, fourth]
-        - [broad, fifth]
-
-  - name: "Guarded plan cache bounds obsolete statistics variants"
-    scm: |
-      (begin
-        (define cache (newcachemap))
-        (define sess (newsession))
-        (define compiles (newsession))
-        (compiles "count" 0)
-        (define parser (lambda (_schema _query _policy planning_session _tx) (begin
-          (define value (planner_literal_value (list (quote session) "v1") planning_session))
-          (planner_record_guard_condition
-            (list (quote equal?) (list (quote session) "v1") value) planning_session)
-          (compiles "count" (+ (compiles "count") 1))
-          (list (quote quote) value))))
-        (define query "SELECT id FROM ps_test WHERE EXISTS (SELECT id FROM ps_test) LIMIT ?")
-        (define results (map (produceN 12) (lambda (value) (begin
-          (sess "v1" value)
-          (sql_execute_formula sess nil
-            (cached_parse cache (list parser) "memcp-tests" query nil "root" sess true)
-            (lambda (_row) nil) (lambda (_fields) nil))))))
-        (define entry (car (cache (car (cache)))))
-        (define bounded_count (count (entry "variants")))
-        (sess "v1" 0)
-        (define revisited (sql_execute_formula sess nil
-          (cached_parse cache (list parser) "memcp-tests" query nil "root" sess true)
-          (lambda (_row) nil) (lambda (_fields) nil)))
-        (if (and
-          (equal? results (produceN 12))
-          (equal? revisited 0)
-          (<= bounded_count 4)
-          (<= (count (entry "variants")) 4)
-          (equal? (compiles "count") 13))
-          "ok"
-          (error (concat "guarded cache retained obsolete variants: count=" bounded_count
-            " final=" (count (entry "variants")) " compiles=" (compiles "count")))))
-    expect:
-      data: ["ok"]
-
-  - name: "Cancelled guarded-plan waiter never compiles after the gate opens"
-    steps:
-      - scm: |
-          (begin
-            (define cache (newcachemap))
-            (define entry (newsession))
-            (define state (newsession))
-            (entry "compile_lock" (mutex))
-            (entry "variants" (list (list false nil)))
-            (globalvars "guarded_plan_cancel_cache" cache)
-            (globalvars "guarded_plan_cancel_entry" entry)
-            (globalvars "guarded_plan_cancel_state" state)
-            (globalvars "guarded_plan_cancel_parser"
-              (lambda (_schema _query _policy) (begin
-                (state "cancelled_waiter_compiled" true)
-                (list (quote quote) "compiled"))))
-            "ready")
-        expect:
-          rows: 1
-          contains: "ready"
-      - scm: |
-          (begin
-            (define entry (globalvars "guarded_plan_cancel_entry"))
-            (define state (globalvars "guarded_plan_cancel_state"))
-            ((entry "compile_lock") (lambda () (begin
-              (state "holder" true)
-              (sleep 2)))))
-        background: true
-        timeout: 5
-        expect:
-          rows: 1
-      - scm: |
-          (begin
-            (define cache (globalvars "guarded_plan_cancel_cache"))
-            (define entry (globalvars "guarded_plan_cancel_entry"))
-            (define parser (globalvars "guarded_plan_cancel_parser"))
-            (sleep 0.2)
-            (sql_queryplan_variant_miss cache "cancel-test" entry parser
-              "memcp-tests" "SELECT 1" nil))
-        background: true
-        timeout: 1
-        expect:
-          interrupted_ok: true
-      - scm: "(sleep 2.5)"
-        timeout: 4
-        expect:
-          rows: 1
-      - wait_for_background: true
-        timeout: 5
-      - scm: |
-          (begin
-            (define state (globalvars "guarded_plan_cancel_state"))
-            (if (and
-              (equal? (state "holder") true)
-              (nil? (state "cancelled_waiter_compiled")))
-              "ok"
-              (error "cancelled guarded-plan waiter ran after its request ended")))
-        expect:
-          rows: 1
-          contains: "ok"
-
-  - name: "Variadic concat uses the same broad class at compile and runtime"
-    scm: |
-      (begin
-        (define planning (newsession))
-        (planning "v1" "Ca")
-        (planning "__memcp_queryplan_compile_bindings" planning)
-        (planning "__memcp_queryplan_guard_conditions" (newsession))
-        (planning "__memcp_queryplan_guard_bindings" (newsession))
-        (planning "__memcp_queryplan_guarded_session_keys" (newsession))
-        (planning "__memcp_queryplan_observed_session_keys" (newsession))
-        (define pattern (list (quote concat) "%" (list (quote session) "v1") "%"))
-        (define compile_broad (planner_broad_like_expr? pattern planning))
-        (define guard (sql_queryplan_compile_formula nil
-          (sql_queryplan_bind_execution_session (sql_queryplan_guard_from_session planning)) (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))
-        (if (and compile_broad (guard planning nil (lambda (_row) nil) (lambda (_fields) nil)))
-          "ok"
-          (error (concat "variadic concat broad guard disagreed: " (string guard)))))
-    expect:
-      data: ["ok"]
-
-  - name: "Uncovered compile bindings fall back to exact guards"
-    scm: |
-      (begin
-        (define cache (newcachemap))
-        (define sess (newsession))
-        (define compiles (newsession))
-        (define parser (lambda (_schema _query _policy planning_session _tx) (begin
-          (define value (planner_literal_value (list (quote session) "v1") planning_session))
-          (compiles (string value) true)
-          (list (quote quote) value))))
-        (sess "v1" "first")
-        (define first_formula (cached_parse cache (list parser) "memcp-tests"
-          "SELECT id FROM ps_test WHERE name LIKE ?" nil "root" sess true))
-        (define first_result (sql_execute_formula sess nil first_formula
-          (lambda (_row) nil) (lambda (_fields) nil)))
-        (sess "v1" "second")
-        (define second_formula (cached_parse cache (list parser) "memcp-tests"
-          "SELECT id FROM ps_test WHERE name LIKE ?" nil "root" sess true))
-        (define second_result (sql_execute_formula sess nil second_formula
-          (lambda (_row) nil) (lambda (_fields) nil)))
-        (define entry (car (cache (car (cache)))))
-        (if (and
-          (equal? first_result "first")
-          (equal? second_result "second")
-          (equal? (count (compiles)) 2)
-          (equal? (count (entry "variants")) 2))
-          "ok"
-          (error (concat "exact fallback reused a specialized plan: " first_result "/" second_result))))
-    expect:
-      data: ["ok"]
-
-  - name: "Join reorder guard detects a cardinality crossover"
-    scm: |
-      (begin
-        (define planning (newsession))
-        (planning "left" 1000)
-        (planning "right" 10)
-        (planning "__memcp_queryplan_guard_conditions" (newsession))
-        (planning "__memcp_queryplan_guard_bindings" (newsession))
-        (planning "__memcp_queryplan_guarded_session_keys" (newsession))
-        (planning "__memcp_queryplan_observed_session_keys" (newsession))
-        (define result (with_session planning (lambda ()
-          (join_order_adaptive
-            '()
-            (list
-              (list "left" (planning "left") (list (quote session) "left"))
-              (list "right" (planning "right") (list (quote session) "right")))
-            (list (list '("left" "right") 0.01 nil nil true nil 0.01))
-            '() planning))))
-        (define guard (sql_queryplan_compile_formula nil
-          (sql_queryplan_bind_execution_session (sql_queryplan_guard_from_session planning)) (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))
-        (define initially_valid (guard planning nil (lambda (_row) nil) (lambda (_fields) nil)))
-        (planning "left" 10)
-        (planning "right" 1000)
-        (if (and
-          initially_valid
-          (not (guard planning nil (lambda (_row) nil) (lambda (_fields) nil)))
-          (equal? (qassoc_get result (quote strategy) nil) (quote dphyp)))
-          "ok"
-          (error (concat "join guard did not track cardinality crossover: " (string guard)))))
-    expect:
-      data: ["ok"]
-
-  - name: "Cached-plan guard omits unused planner bindings"
-    scm: |
-      (begin
-        (define planning (sql_queryplan_compile_session (newsession) nil))
-        (define guard (with_session planning (lambda ()
-          (begin
-            (planner_guard_runtime_binding (list (quote +) 1 2) planning nil)
-            (define used (planner_guard_runtime_binding (list (quote -) 5 3) planning nil))
-            (planner_record_guard_condition (list (quote equal?) used 2) planning)
-            (sql_queryplan_guard_from_session planning)))))
-        (match guard
-          (cons (cons (symbol lambda) (cons '() (cons (cons (symbol !begin) body) '()))) '())
-            (if (equal? (count body) 2) true
-              (error "guard retained discarded bindings"))
-          _ (error "guard omitted its required binding")))
-    expect:
-      data: [true]
-
-  - name: "Cached formula binds runtime session without rewriting quoted data"
-    scm: |
-      (begin
-        (define quoted_session_call (list (quote session) "quoted"))
-        (define bound (sql_queryplan_bind_execution_session
-          (list (quote begin)
-            (list (quote context) "session")
-            (list (quote session) "v1")
-            (list (quote quote) quoted_session_call))))
-        (equal? bound
-          (list (quote begin)
-            (quote session)
-            (list (quote session) "v1")
-            (list (quote quote) quoted_session_call))))
-    expect:
-      data: [true]
-
-  - name: "Session binding preserves unrelated lambda call heads"
-    scm: |
-      (begin
-        (define nullable_length
+      rows: 1
+      contains: ok
+- name: Variadic concat uses the same broad class at compile and runtime
+  scm: |
+    (begin
+      (define planning (newsession))
+      (planning "v1" "Ca")
+      (planning "__memcp_queryplan_compile_bindings" planning)
+      (planning "__memcp_queryplan_guard_conditions" (newsession))
+      (planning "__memcp_queryplan_guard_bindings" (newsession))
+      (planning "__memcp_queryplan_guarded_session_keys" (newsession))
+      (planning "__memcp_queryplan_observed_session_keys" (newsession))
+      (define pattern (list (quote concat) "%" (list (quote session) "v1") "%"))
+      (define compile_broad (planner_broad_like_expr? pattern planning))
+      (define guard (sql_queryplan_compile_formula nil
+        (sql_queryplan_bind_execution_session (sql_queryplan_guard_from_session planning)) (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))
+      (if (and compile_broad (guard planning nil (lambda (_row) nil) (lambda (_fields) nil)))
+        "ok"
+        (error (concat "variadic concat broad guard disagreed: " (string guard)))))
+  expect:
+    data:
+    - ok
+- name: Uncovered compile bindings fall back to exact guards
+  scm: |
+    (begin
+      (define cache (newcachemap))
+      (define sess (newsession))
+      (define compiles (newsession))
+      (define parser (lambda (_schema _query _policy planning_session _tx) (begin
+        (define value (planner_literal_value (list (quote session) "v1") planning_session))
+        (compiles (string value) true)
+        (list (quote quote) value))))
+      (sess "v1" "first")
+      (define first_formula (cached_parse cache "sql" (list parser) "memcp-tests"
+        "SELECT id FROM ps_test WHERE name LIKE ?" nil "root" sess true nil))
+      (define first_result (sql_execute_formula sess nil first_formula
+        (lambda (_row) nil) (lambda (_fields) nil) '()))
+      (sess "v1" "second")
+      (define second_formula (cached_parse cache "sql" (list parser) "memcp-tests"
+        "SELECT id FROM ps_test WHERE name LIKE ?" nil "root" sess true nil))
+      (define second_result (sql_execute_formula sess nil second_formula
+        (lambda (_row) nil) (lambda (_fields) nil) '()))
+      (define entry (car (cache (car (cache)))))
+      (if (and
+        (equal? first_result "first")
+        (equal? second_result "second")
+        (equal? (count (compiles)) 2)
+        (equal? (count (entry "variants")) 2))
+        "ok"
+        (error (concat "exact fallback reused a specialized plan: " first_result "/" second_result))))
+  expect:
+    data:
+    - ok
+- name: Join reorder guard detects a cardinality crossover
+  scm: |
+    (begin
+      (define planning (newsession))
+      (planning "left" 1000)
+      (planning "right" 10)
+      (planning "__memcp_queryplan_guard_conditions" (newsession))
+      (planning "__memcp_queryplan_guard_bindings" (newsession))
+      (planning "__memcp_queryplan_guarded_session_keys" (newsession))
+      (planning "__memcp_queryplan_observed_session_keys" (newsession))
+      (define result (with_session planning (lambda ()
+        (join_order_adaptive
+          '()
           (list
-            (list (quote lambda) (list (quote x))
-              (list (quote if)
-                (list (quote nil?) (quote x))
-                nil
-                (list (quote strlen) (quote x))))
-            "payload"))
-        (and
-          (equal? (sql_queryplan_bind_execution_session nullable_length) nullable_length)
-          (equal? (sql_queryplan_bind_tx_calls nullable_length) nullable_length)
-          (equal?
-            (sql_queryplan_bind_execution_session (list session_globalvar "time_zone"))
-            (list session_globalvar_explicit (quote session) "time_zone"))
-          (equal?
-            (sql_queryplan_bind_tx_calls (list connection_id))
-            (list (quote tx_connection_id) (quote tx)))))
-    expect:
-      data: [true]
+            (list "left" (planning "left") (list (quote session) "left"))
+            (list "right" (planning "right") (list (quote session) "right")))
+          (list (list '("left" "right") 0.01 nil nil true nil 0.01))
+          '() planning))))
+      (define guard (sql_queryplan_compile_formula nil
+        (sql_queryplan_bind_execution_session (sql_queryplan_guard_from_session planning)) (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))
+      (define initially_valid (guard planning nil (lambda (_row) nil) (lambda (_fields) nil)))
+      (planning "left" 10)
+      (planning "right" 1000)
+      (if (and
+        initially_valid
+        (not (guard planning nil (lambda (_row) nil) (lambda (_fields) nil)))
+        (equal? (qassoc_get result (quote strategy) nil) (quote dphyp)))
+        "ok"
+        (error (concat "join guard did not track cardinality crossover: " (string guard)))))
+  expect:
+    data:
+    - ok
+- name: Cached-plan guard omits unused planner bindings
+  scm: |
+    (begin
+      (define planning (sql_queryplan_compile_session (newsession) nil))
+      (define guard (with_session planning (lambda ()
+        (begin
+          (planner_guard_runtime_binding (list (quote +) 1 2) planning nil)
+          (define used (planner_guard_runtime_binding (list (quote -) 5 3) planning nil))
+          (planner_record_guard_condition (list (quote equal?) used 2) planning "semantic")
+          (sql_queryplan_guard_from_session planning)))))
+      (match guard
+        (cons (cons (symbol lambda) (cons '() (cons (cons (symbol !begin) body) '()))) '())
+          (if (equal? (count body) 2) true
+            (error "guard retained discarded bindings"))
+        _ (error "guard omitted its required binding")))
+  expect:
+    data:
+    - true
+- name: Cached formula binds runtime session without rewriting quoted data
+  scm: |
+    (begin
+      (define quoted_session_call (list (quote session) "quoted"))
+      (define bound (sql_queryplan_bind_execution_session
+        (list (quote begin)
+          (list (quote context) "session")
+          (list (quote session) "v1")
+          (list (quote quote) quoted_session_call))))
+      (equal? bound
+        (list (quote begin)
+          (quote session)
+          (list (quote session) "v1")
+          (list (quote quote) quoted_session_call))))
+  expect:
+    data:
+    - true
+- name: Session binding preserves unrelated lambda call heads
+  scm: |
+    (begin
+      (define nullable_length
+        (list
+          (list (quote lambda) (list (quote x))
+            (list (quote if)
+              (list (quote nil?) (quote x))
+              nil
+              (list (quote strlen) (quote x))))
+          "payload"))
+      (and
+        (equal? (sql_queryplan_bind_execution_session nullable_length) nullable_length)
+        (equal? (sql_queryplan_bind_tx_calls nullable_length) nullable_length)
+        (equal?
+          (sql_queryplan_bind_execution_session (list session_globalvar "time_zone"))
+          (list session_globalvar_explicit (quote session) "time_zone"))
+        (equal?
+          (sql_queryplan_bind_tx_calls (list connection_id))
+          (list (quote tx_connection_id) (quote tx)))))
+  expect:
+    data:
+    - true
+- name: Transaction binding preserves complete native call shapes and quoted data
+  scm: |
+    (begin
+      (define calls (list
+        (list (quote droptable) "memcp-tests" "items" false)
+        (list (quote renametable) (quote handle) "renamed" false "expected-identity")
+        (list (quote altercolumn) (quote handle) "value" "type" "INT")
+        (list (quote altertable) "memcp-tests" "items" "memory")
+        (list (quote createkey) (quote handle) "key" (list (quote quote) (list "value")) true)
+        (list (quote dropkey) (quote handle) "key")
+        (list (quote createforeignkey) "fk" "memcp-tests" "child" (list (quote quote) (list "id")) "parent" (list (quote quote) (list "id")) (list (quote quote) (list)))
+        (list (quote dropforeignkey) (quote handle) "fk")
+        (list (quote dropcolumn) (quote handle) "value")
+        (list (quote createtrigger) "memcp-tests" "trigger" "items" "after_insert" "scheme" "body" (list (quote quote) (list)) nil)
+        (list (quote droptrigger) "memcp-tests" "trigger" false)
+        (list (quote table) "memcp-tests" false "items" false)
+        (list (quote table) "memcp-tests" false "items" false (quote original_tx))
+        (list (quote droptable) "memcp-tests" "items" false (quote original_tx))
+        (list (quote quote) (list (quote droptable) "memcp-tests" "items" false))))
+      (define expected (list
+        (list (quote droptable) "memcp-tests" "items" false (quote tx))
+        (list (quote renametable) (quote handle) "renamed" false "expected-identity" (quote tx))
+        (list (quote altercolumn) (quote handle) "value" "type" "INT" (quote tx))
+        (list (quote altertable) "memcp-tests" "items" "memory" (quote tx))
+        (list (quote createkey) (quote handle) "key" (list (quote quote) (list "value")) true (quote tx))
+        (list (quote dropkey) (quote handle) "key" (quote tx))
+        (list (quote createforeignkey) "fk" "memcp-tests" "child" (list (quote quote) (list "id")) "parent" (list (quote quote) (list "id")) (list (quote quote) (list)) (quote tx))
+        (list (quote dropforeignkey) (quote handle) "fk" (quote tx))
+        (list (quote dropcolumn) (quote handle) "value" (quote tx))
+        (list (quote createtrigger) "memcp-tests" "trigger" "items" "after_insert" "scheme" "body" (list (quote quote) (list)) nil (quote tx))
+        (list (quote droptrigger) "memcp-tests" "trigger" false (quote tx))
+        (list (quote table) "memcp-tests" false "items" false (quote tx))
+        (list (quote table) "memcp-tests" false "items" false (quote original_tx))
+        (list (quote droptable) "memcp-tests" "items" false (quote original_tx))
+        (list (quote quote) (list (quote droptable) "memcp-tests" "items" false))))
+      (and
+        (equal? (map calls sql_queryplan_bind_tx_calls) expected)
+        (equal? (sql_queryplan_prepare_search (cons (quote begin) calls))
+          (list (quote !begin) (cons (quote begin) expected)))))
+  expect:
+    data:
+    - true
+- name: Truthy data cannot impersonate an executable operator
+  scm: |
+    (sql_execute_formula (newsession) nil
+      (sql_queryplan_compile_formula nil (sql_queryplan_bind_tx_calls (list true)) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs)))
+      (lambda (_row) nil) (lambda (_fields) nil) '())
+  expect:
+    error: true
+- name: Exact cached formula keeps optimizer-resolved session calls
+  scm: |
+    (begin
+      (define execution_session (newsession))
+      (execution_session "v1" 7)
+      (define formula
+        (cached_parse (newcachemap) "sql" (list parse_sql) "memcp-tests" "SELECT ?"
+          (lambda (_schema _table _write) true)
+          "root" execution_session false nil))
+      (define resultrow (lambda (row) (cadr row)))
+      (define first (sql_execute_formula execution_session nil formula resultrow (lambda (_fields) nil) '()))
+      (execution_session "v1" 9)
+      (define second (sql_execute_formula execution_session nil formula resultrow (lambda (_fields) nil) '()))
+      (and
+        (strlike (pretty_print formula 120) "%(lambda (session tx resultrow resultfields runtime\\_inputs)%")
+        (equal? first 7)
+        (equal? second 9)))
+  expect:
+    data:
+    - true
+- name: Cached SQL join recompiles after cardinality guard miss
+  scm: |
+    (begin
+      (define cache (newcachemap))
+      (define sess (newsession))
+      (sess "username" "root")
+      (sess "schema" "memcp-tests")
+      (define resultrow (lambda (_row) nil))
+      (define query "SELECT l.id FROM ps_guard_left l JOIN ps_guard_right r ON r.id = l.rhs ORDER BY l.id")
+      (define first_formula (cached_parse cache "sql" (list parse_sql) "memcp-tests" query nil "root" sess true nil))
+      (sql_execute_formula sess nil first_formula resultrow (lambda (_fields) nil) '())
+      (define entry (car (cache (car (cache)))))
+      (define variants_after_first (count (entry "variants")))
+      (insert (table "memcp-tests" false "ps_guard_right" false nil) '("id")
+        (map (produceN 500) (lambda (i) (list (+ i 2)))))
+      (rebuild (table "memcp-tests" false "ps_guard_right" false nil) true false)
+      (define second_formula (cached_parse cache "sql" (list parse_sql) "memcp-tests" query nil "root" sess true nil))
+      (sql_execute_formula sess nil second_formula resultrow (lambda (_fields) nil) '())
+      (if (and (equal? variants_after_first 1) (equal? (count (entry "variants")) 2))
+        "ok"
+        (error (concat "unexpected statistics variants: first=" variants_after_first
+          " final=" (count (entry "variants"))))))
+  expect:
+    data:
+    - ok
+- name: Cached SQL join survives a rebuild with unchanged statistics
+  scm: |
+    (begin
+      (define cache (newcachemap))
+      (define sess (newsession))
+      (sess "username" "root")
+      (sess "schema" "memcp-tests")
+      (define resultrow (lambda (_row) nil))
+      /* ORDER BY fixes the left driver here. Rebuilding the right table changes
+      its physical generation, but cannot change the winning plan. */
+      (define query "SELECT l.id FROM ps_guard_left l JOIN ps_guard_right r ON r.id = l.rhs ORDER BY l.id")
+      (define right_table (table "memcp-tests" false "ps_guard_right" false nil))
+      (rebuild right_table true false)
+      (define first_statistics (table_planner_statistics right_table))
+      (sql_execute_formula sess nil
+        (cached_parse cache "sql" (list parse_sql) "memcp-tests" query nil "root" sess true nil)
+        resultrow (lambda (_fields) nil) '())
+      (define entry (car (cache (car (cache)))))
+      (rebuild right_table true false)
+      (define second_statistics (table_planner_statistics right_table))
+      (sql_execute_formula sess nil
+        (cached_parse cache "sql" (list parse_sql) "memcp-tests" query nil "root" sess true nil)
+        resultrow (lambda (_fields) nil) '())
+      /* Rebuilding unchanged rows must preserve concrete statistics and must
+      not accumulate plan variants. No generation or hash is consulted. */
+      (rebuild right_table true false)
+      (sql_execute_formula sess nil
+        (cached_parse cache "sql" (list parse_sql) "memcp-tests" query nil "root" sess true nil)
+        resultrow (lambda (_fields) nil) '())
+      (if (and
+        (equal? first_statistics second_statistics)
+        (equal? (count (entry "variants")) 1))
+        "ok"
+        (error (concat "unchanged cost choices recompiled: variants="
+          (count (entry "variants"))))))
+  expect:
+    data:
+    - ok
+- name: Cached SQL join recompiles after a large cardinality change
+  scm: |
+    (begin
+      (define cache (newcachemap))
+      (define sess (newsession))
+      (sess "username" "root")
+      (sess "schema" "memcp-tests")
+      (define resultrow (lambda (_row) nil))
+      (define query "SELECT l.id FROM ps_guard_left l JOIN ps_guard_many r ON r.id = l.rhs")
+      (define first_formula (cached_parse cache "sql" (list parse_sql) "memcp-tests" query nil "root" sess true nil))
+      (sql_execute_formula sess nil first_formula resultrow (lambda (_fields) nil) '())
+      (define entry (car (cache (car (cache)))))
+      (define variants_after_first (count (entry "variants")))
+      (insert (table "memcp-tests" false "ps_guard_many" false nil) '("id")
+        (map (produceN 500) (lambda (i) (list (+ i 2)))))
+      (rebuild (table "memcp-tests" false "ps_guard_many" false nil) true false)
+      (define second_formula (cached_parse cache "sql" (list parse_sql) "memcp-tests" query nil "root" sess true nil))
+      (sql_execute_formula sess nil second_formula resultrow (lambda (_fields) nil) '())
+      (if (and (equal? variants_after_first 1) (equal? (count (entry "variants")) 2))
+        "ok"
+        (error (concat "unexpected statistics variants: first=" variants_after_first
+          " final=" (count (entry "variants"))))))
+  expect:
+    data:
+    - ok
+- name: Cached EXISTS projection recompiles across probe cost crossover
+  scm: |
+    (begin
+      (define cache (newcachemap))
+      (define sess (newsession))
+      (define compiles (newsession))
+      /* Direct-vs-RecSet crossover: a RecSet carrier's one-pass build cost
+      (planner_recset_carrier_cost) has a fixed startup plus a per-driving-row
+      rate lower than direct probing, so past a small break-even point it
+      wins on total_ns even though direct probing wins below it -- the same
+      "guard flips as the row estimate crosses a threshold" shape this test
+      has always exercised, now against the carrier that actually has a
+      crossover (a plain keytable carrier's per-row read cost turned out, once
+      honestly calibrated via tools/costgen, to always exceed direct probing
+      for a shallow EXISTS like this one -- see planner_presence_carrier_cost's
+      row_ns coefficient). */
+      (define domain_rows 20)
+      (define parser (lambda (_schema _query _policy planning_session _tx) (begin
+        (define limit_expr (list (quote session) "v1"))
+        (define limit_value (planner_literal_value limit_expr planning_session))
+        (define direct (planner_cost_better?
+          (planner_direct_presence_probe_cost limit_value)
+          (planner_recset_carrier_cost domain_rows limit_value)))
+        (planner_record_guard_condition
+          (list (quote equal?)
+            (list (quote planner_cost_better?)
+              (list (quote planner_direct_presence_probe_cost) limit_expr)
+              (list (quote planner_recset_carrier_cost) domain_rows limit_expr))
+            direct) planning_session "cost")
+        (compiles (string (count (compiles))) direct)
+        (list (quote quote) (if direct "probe" "carrier")))))
+      (sess "v1" 5)
+      (define first_formula (cached_parse cache "sql" (list parser) "memcp-tests"
+        "SELECT EXISTS (SELECT id FROM ps_test LIMIT 1) FROM ps_test LIMIT ?"
+        nil "root" sess true nil))
+      (define first_result (sql_execute_formula sess nil first_formula
+        (lambda (_row) nil) (lambda (_fields) nil) '()))
+      (sess "v1" 10000)
+      (define second_formula (cached_parse cache "sql" (list parser) "memcp-tests"
+        "SELECT EXISTS (SELECT id FROM ps_test LIMIT 1) FROM ps_test LIMIT ?"
+        nil "root" sess true nil))
+      (define second_result (sql_execute_formula sess nil second_formula
+        (lambda (_row) nil) (lambda (_fields) nil) '()))
+      (define entry (car (cache (car (cache)))))
+      (if (and
+        (equal? first_result "probe")
+        (equal? second_result "carrier")
+        (equal? (count (compiles)) 2)
+        (equal? (count (entry "variants")) 2))
+        "ok"
+        (error (concat "unexpected EXISTS cost variants: " first_result "/" second_result
+          " compiles=" (count (compiles))
+          " variants=" (count (entry "variants"))))))
+  expect:
+    data:
+    - ok
+- name: Literal front cache stores only generalized SELECTs
+  scm: |
+    (begin
+      (define cache (newcachemap))
+      (sql_parameterize_select_literals_cached cache
+        "UPDATE ps_test SET score = 5 WHERE id = 1" true)
+      (sql_parameterize_select_literals_cached cache
+        "SELECT COUNT(*) FROM ps_test WHERE id = 1" true)
+      (sql_parameterize_select_literals_cached cache
+        "SELECT id FROM ps_test WHERE id = 1" true)
+      (define cached_shape (sql_parameterize_select_literals_cached cache
+        "SELECT id FROM ps_test WHERE id = 1" true))
+      (if (and
+        (equal? (count (cache)) 2)
+        (equal? (count cached_shape) 3)
+        (equal? (nth cached_shape 2) (fnv_hash (car cached_shape))))
+        "ok"
+        (error (concat "unexpected literal front-cache size: " (count (cache))))))
+  expect:
+    data:
+    - ok
+- name: Literal equality first execution
+  sql: SELECT id FROM ps_test WHERE id = 1
+  expect:
+    rows: 1
+    data:
+    - id: 1
+- name: Literal equality second execution
+  sql: SELECT id FROM ps_test WHERE id = 2
+  expect:
+    rows: 1
+    data:
+    - id: 2
+- name: Projection literal keeps result metadata
+  sql: SELECT 1, 'fixed' AS label FROM ps_test LIMIT 1
+  expect:
+    rows: 1
+    data:
+    - '1': 1
+      label: fixed
+- name: Literal normalization leaves DML exact
+  scm: |
+    (match (sql_parameterize_select_literals
+      "UPDATE ps_test SET score = 5 WHERE id = 1"
+      true)
+      '(normalized bindings shape_hash)
+      (if (and
+        (equal? normalized "UPDATE ps_test SET score = ? WHERE id = ?")
+        (equal? bindings '(5 1))
+        (equal? shape_hash (fnv_hash normalized)))
+        "ok"
+        (error (concat "unexpected normalization: " normalized " / " bindings))))
+  expect:
+    data:
+    - ok
+- name: Literal LIMIT and OFFSET stay execution-local
+  sql: SELECT id FROM ps_test ORDER BY id LIMIT 1 OFFSET 0
+  expect:
+    rows: 1
+    data:
+    - id: 1
+- name: Literal LIMIT and OFFSET second execution
+  sql: SELECT id FROM ps_test ORDER BY id LIMIT 1 OFFSET 1
+  expect:
+    rows: 1
+    data:
+    - id: 2
+- name: '? placeholder: no match returns 0 rows'
+  sql: SELECT id FROM ps_test WHERE id = ?
+  params:
+  - 99
+  expect:
+    rows: 0
+- name: setup ps_unique table
+  sql: CREATE TABLE ps_unique (id int, val text, UNIQUE KEY id_unique (id))
+  expect:
+    affected_rows: 1
+- name: INSERT IGNORE with ? placeholders
+  sql: INSERT IGNORE INTO ps_unique (id, val) VALUES (?, ?)
+  params:
+  - 1
+  - first
+  expect:
+    affected_rows: 1
+- name: INSERT IGNORE duplicate with ? is silently skipped
+  sql: INSERT IGNORE INTO ps_unique (id, val) VALUES (?, ?)
+  params:
+  - 1
+  - second
+  expect:
+    affected_rows: 0
+- name: '? placeholder string coerced to match int column'
+  sql: SELECT id FROM ps_test WHERE id = ?
+  params:
+  - '1'
+  expect:
+    rows: 1
+- name: SELECT with $1 placeholder (psql syntax)
+  sql: SELECT id, name FROM ps_test WHERE id = $1
+  syntax: postgresql
+  params:
+  - 2
+  expect:
+    rows: 1
+    data:
+    - id: 2
+      name: bob
+- name: SELECT with $1 and $2 (psql)
+  sql: SELECT name FROM ps_test WHERE id = $1 OR id = $2 ORDER BY id
+  syntax: postgresql
+  params:
+  - 1
+  - 2
+  expect:
+    rows: 2
+    data:
+    - name: alice
+    - name: bob
+- name: Compiled binding visits lambda heads and keeps quoted calls inert
+  scm: |
+    (begin
+      (define source (list (quote list)
+        (list (list context "session") "probe")
+        (list (list (quote lambda) '()
+          (list (list context "session") "probe")))
+        (list (quote quote) (list (quote session) "probe"))
+        (list connection_id)))
+      (define compiled (sql_queryplan_compile_formula nil source (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))
+      (define first (newsession)) (first "probe" 7)
+      (define second (newsession)) (second "probe" 9)
+      (list (compiled first nil nil nil) (compiled second nil nil nil)))
+  expect:
+    result:
+    - - 7
+      - 7
+      - - symbol: session
+        - probe
+      - 0
+    - - 9
+      - 9
+      - - symbol: session
+        - probe
+      - 0
+- name: '? without params returns no rows (session key unset = nil, no match)'
+  sql: SELECT id FROM ps_test WHERE id = ?
+  expect:
+    rows: 0
 
-  - name: "Transaction binding preserves complete native call shapes and quoted data"
-    scm: |
-      (begin
-        (define calls (list
-          (list (quote droptable) "memcp-tests" "items" false)
-          (list (quote renametable) (quote handle) "renamed" false "expected-identity")
-          (list (quote altercolumn) (quote handle) "value" "type" "INT")
-          (list (quote altertable) "memcp-tests" "items" "memory")
-          (list (quote createkey) (quote handle) "key" (list (quote quote) (list "value")) true)
-          (list (quote dropkey) (quote handle) "key")
-          (list (quote createforeignkey) "fk" "memcp-tests" "child" (list (quote quote) (list "id")) "parent" (list (quote quote) (list "id")) (list (quote quote) (list)))
-          (list (quote dropforeignkey) (quote handle) "fk")
-          (list (quote dropcolumn) (quote handle) "value")
-          (list (quote createtrigger) "memcp-tests" "trigger" "items" "after_insert" "scheme" "body" (list (quote quote) (list)) nil)
-          (list (quote droptrigger) "memcp-tests" "trigger" false)
-          (list (quote table) "memcp-tests" false "items" false)
-          (list (quote table) "memcp-tests" false "items" false (quote original_tx))
-          (list (quote droptable) "memcp-tests" "items" false (quote original_tx))
-          (list (quote quote) (list (quote droptable) "memcp-tests" "items" false))))
-        (define expected (list
-          (list (quote droptable) "memcp-tests" "items" false (quote tx))
-          (list (quote renametable) (quote handle) "renamed" false "expected-identity" (quote tx))
-          (list (quote altercolumn) (quote handle) "value" "type" "INT" (quote tx))
-          (list (quote altertable) "memcp-tests" "items" "memory" (quote tx))
-          (list (quote createkey) (quote handle) "key" (list (quote quote) (list "value")) true (quote tx))
-          (list (quote dropkey) (quote handle) "key" (quote tx))
-          (list (quote createforeignkey) "fk" "memcp-tests" "child" (list (quote quote) (list "id")) "parent" (list (quote quote) (list "id")) (list (quote quote) (list)) (quote tx))
-          (list (quote dropforeignkey) (quote handle) "fk" (quote tx))
-          (list (quote dropcolumn) (quote handle) "value" (quote tx))
-          (list (quote createtrigger) "memcp-tests" "trigger" "items" "after_insert" "scheme" "body" (list (quote quote) (list)) nil (quote tx))
-          (list (quote droptrigger) "memcp-tests" "trigger" false (quote tx))
-          (list (quote table) "memcp-tests" false "items" false (quote tx))
-          (list (quote table) "memcp-tests" false "items" false (quote original_tx))
-          (list (quote droptable) "memcp-tests" "items" false (quote original_tx))
-          (list (quote quote) (list (quote droptable) "memcp-tests" "items" false))))
-        (and
-          (equal? (map calls sql_queryplan_bind_tx_calls) expected)
-          (equal? (sql_queryplan_prepare_search (cons (quote begin) calls))
-            (list (quote !begin) (cons (quote begin) expected)))))
-    expect:
-      data: [true]
+- name: Canonical compiler binds nested native metadata callbacks to their request
+  scm: "(begin\n  (define s (newsession)) (s \"username\" \"root\") (tx_begin s)\n  (define tx (s \"__memcp_tx\"\
+    ))\n  (createtable \"memcp-tests\" \"ps_private_callback\"\n    (list (list \"column\" \"id\" \"INT\" '() '()))\
+    \ '() false tx)\n  (define literal (list (quote show) \"memcp-tests\" \"ps_private_callback\"))\n  (define body\
+    \ (list (quote lambda) '()\n    (list (quote list) literal\n      (list (quote show) \"memcp-tests\" \"ps_private_callback\"\
+    \ \"constraints\")\n      (list (quote connection_id)) (list (quote quote) literal))))\n  (define compiled (sql_queryplan_compile_formula\
+    \ tx body (list 'session 'tx 'resultrow 'resultfields)))\n  (define callback (compiled s tx (lambda (_row) nil)\
+    \ (lambda (_fields) nil)))\n  (define values (callback))\n  (define result (and\n    (nil? (table \"memcp-tests\"\
+    \ false \"ps_private_callback\" false nil))\n    (equal? ((car (nth values 0)) \"Field\") \"id\")\n    (has_assoc?\
+    \ (nth values 1) \"Unique\")\n    (equal? (nth values 2) (tx_connection_id tx))\n    (expression_equal? (nth\
+    \ values 3) literal)))\n  (tx_rollback s) result)\n"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Canonical compiler preserves nil contexts and quoted search program values
+  scm: "(begin\n  (define literal (list (quote connection_id)))\n  (define program (list sql_text_search_prepare\n\
+    \    (list (quote concat) \"term\" (list (quote connection_id)))))\n  (define body (list (quote list) (list\
+    \ (quote connection_id))\n    program program (list (quote quote) literal)))\n  (define compiled (sql_queryplan_compile_formula\
+    \ nil body (list 'session 'tx 'resultrow 'resultfields)))\n  (define values (compiled (newsession) nil (lambda\
+    \ (_row) nil) (lambda (_fields) nil)))\n  (and (equal? (nth values 0) 0)\n    (expression_equal? (nth values\
+    \ 1) (sql_text_search_prepare \"term0\"))\n    (expression_equal? (nth values 1) (nth values 2))\n    (expression_equal?\
+    \ (nth values 3) literal)))\n"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Search preparation in a callable lambda head retains its lexical parameter
+  scm: "(begin\n  (define s (newsession))\n  (define body (list\n    (list (quote lambda) (list (quote term)) (list\
+    \ sql_text_search_prepare (quote term)))\n    (list (quote session) \"term\")))\n  (define compiled (sql_queryplan_compile_formula\
+    \ nil body (list 'session 'tx 'resultrow 'resultfields)))\n  (s \"term\" \"alpha\")\n  (define first (compiled\
+    \ s nil (lambda (_row) nil) (lambda (_fields) nil)))\n  (s \"term\" \"beta\")\n  (define second (compiled s\
+    \ nil (lambda (_row) nil) (lambda (_fields) nil)))\n  (and (expression_equal? first (sql_text_search_prepare\
+    \ \"alpha\"))\n    (expression_equal? second (sql_text_search_prepare \"beta\"))))\n"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Annotated callable heads retain request primitives and quoted data
+  scm: "(begin\n  (define s (newsession)) (s \"username\" \"root\") (tx_begin s)\n  (define tx (s \"__memcp_tx\"\
+    ))\n  (define literal (source \"literal\" 1 1 (list (quote connection_id))))\n  (define callable (source \"\
+    callback\" 2 1\n    (list (quote lambda) '()\n      (list (quote list)\n        (source \"request\" 3 1 (list\
+    \ (quote connection_id)))\n        (source \"quoted\" 4 1 (list (quote quote) literal))))))\n  (define compiled\
+    \ (sql_queryplan_compile_formula tx (list callable) (list 'session 'tx 'resultrow 'resultfields)))\n  (define\
+    \ values (compiled s tx (lambda (_row) nil) (lambda (_fields) nil)))\n  (define result (and (equal? (car values)\
+    \ (tx_connection_id tx))\n    (expression_equal? (cadr values) literal)))\n  (tx_rollback s) result)\n"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Invalid boolean call heads remain errors in compiled request formulas
+  scm: "(try (lambda () (begin\n  (define compiled (sql_queryplan_compile_formula nil (list true) (list 'session\
+    \ 'tx 'resultrow 'resultfields)))\n  (compiled (newsession) nil (lambda (_row) nil) (lambda (_fields) nil))\
+    \ false))\n  (lambda (_error) true))\n"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: String call heads cannot become session capabilities during binding
+  scm: "(try (lambda () (begin\n  (define bound (sql_queryplan_bind_execution_session (list \"context\" \"session\"\
+    )))\n  (define compiled (sql_queryplan_compile_formula nil bound (list 'session 'tx 'resultrow 'resultfields)))\n\
+    \  (compiled (newsession) nil (lambda (_row) nil) (lambda (_fields) nil)) false))\n  (lambda (_error) true))\n"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Nested callable heads retain shadowed search parameters and quoted data
+  scm: "(begin\n (define s (newsession))\n (define literal (list (quote sql_text_search_prepare) (quote term)))\n\
+    \ (define body (list (list (quote lambda) (list (quote term))\n  (list (quote list)\n   (list (list (quote lambda)\
+    \ (list (quote term))\n    (list sql_text_search_prepare (quote term))) \"inner\")\n   (list sql_text_search_prepare\
+    \ (quote term))\n   (list (quote quote) literal))) (list (quote session) \"term\")))\n (define compiled (sql_queryplan_compile_formula\
+    \ nil body (list 'session 'tx 'resultrow 'resultfields)))\n (s \"term\" \"alpha\")\n (define a (compiled s nil\
+    \ (lambda (_row) nil) (lambda (_fields) nil)))\n (s \"term\" \"beta\")\n (define b (compiled s nil (lambda (_row)\
+    \ nil) (lambda (_fields) nil)))\n (and (expression_equal? (car a) (sql_text_search_prepare \"inner\"))\n  (expression_equal?\
+    \ (car b) (sql_text_search_prepare \"inner\"))\n  (expression_equal? (cadr a) (sql_text_search_prepare \"alpha\"\
+    ))\n  (expression_equal? (cadr b) (sql_text_search_prepare \"beta\"))\n  (expression_equal? (nth a 2) literal)\
+    \ (expression_equal? (nth b 2) literal)))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
 
-  - name: "Truthy data cannot impersonate an executable operator"
-    scm: |
-      (sql_execute_formula (newsession) nil
-        (sql_queryplan_compile_formula nil (sql_queryplan_bind_tx_calls (list true)) (list (quote session) (quote tx) (quote resultrow) (quote resultfields)))
-        (lambda (_row) nil) (lambda (_fields) nil))
-    expect:
-      error: true
+- name: Search inputs in a lambda argument retain each row binding
+  scm: |-
+    (begin
+     (define s (newsession))
+     (define body (list 'map (list 'list "alpha" "beta")
+        (list 'lambda (list 'term) (list sql_text_search_prepare 'term))))
+     (define compiled (sql_queryplan_compile_formula nil body (list 'session 'tx 'resultrow 'resultfields)))
+     (s "term" "alpha")
+     (define a (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))
+     (s "term" "beta")
+     (define b (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))
+     (and (expression_equal? (car a) (sql_text_search_prepare "alpha"))
+      (expression_equal? (cadr a) (sql_text_search_prepare "beta"))
+      (expression_equal? a b)))
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Search inputs declared in a begin remain after their definition
+  scm: |-
+    (begin
+     (define s (newsession))
+     (define body (list 'begin
+        (list 'define 'term (list 'session "term"))
+        (list sql_text_search_prepare 'term)))
+     (define compiled (sql_queryplan_compile_formula nil body (list 'session 'tx 'resultrow 'resultfields)))
+     (s "term" "alpha")
+     (define a (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))
+     (s "term" "beta")
+     (define b (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))
+     (and (expression_equal? a (sql_text_search_prepare "alpha"))
+      (expression_equal? b (sql_text_search_prepare "beta"))))
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Search inputs bound by match keep their pattern scope
+  scm: |-
+    (begin
+     (define s (newsession))
+     (define body (list 'match (list 'session "term") 'term
+        (list sql_text_search_prepare 'term)))
+     (define compiled (sql_queryplan_compile_formula nil body (list 'session 'tx 'resultrow 'resultfields)))
+     (s "term" "alpha")
+     (define a (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))
+     (s "term" "beta")
+     (define b (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))
+     (and (expression_equal? a (sql_text_search_prepare "alpha"))
+      (expression_equal? b (sql_text_search_prepare "beta"))))
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Statement search sharing coexists with callable local search inputs
+  scm: |-
+    (begin
+     (define s (newsession))
+     (define body (begin
+        (define shared (list sql_text_search_prepare (list 'session "term")))
+        (list 'list shared shared
+          (list (list 'lambda (list 'term) (list sql_text_search_prepare 'term)) "inner"))))
+     (define compiled (sql_queryplan_compile_formula nil body (list 'session 'tx 'resultrow 'resultfields)))
+     (s "term" "alpha")
+     (define a (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))
+     (s "term" "beta")
+     (define b (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))
+     (and (expression_equal? (car a) (sql_text_search_prepare "alpha"))
+      (expression_equal? (cadr a) (car a))
+      (expression_equal? (car b) (sql_text_search_prepare "beta"))
+      (expression_equal? (cadr b) (car b))
+      (expression_equal? (nth a 2) (sql_text_search_prepare "inner"))
+      (expression_equal? (nth b 2) (sql_text_search_prepare "inner"))))
+  expect:
+    result: true
+  critical: true
+  max_time: 5
 
-  - name: "Exact cached formula keeps optimizer-resolved session calls"
-    scm: |
-      (begin
-        (define execution_session (newsession))
-        (execution_session "v1" 7)
-        (define formula
-          (cached_parse (newcachemap) (list parse_sql) "memcp-tests" "SELECT ?"
-            (lambda (_schema _table _write) true)
-            "root" execution_session false))
-        (define resultrow (lambda (row) (cadr row)))
-        (define first (sql_execute_formula execution_session nil formula resultrow (lambda (_fields) nil)))
-        (execution_session "v1" 9)
-        (define second (sql_execute_formula execution_session nil formula resultrow (lambda (_fields) nil)))
-        (and
-          (strlike (pretty_print formula 120) "%(lambda (session tx resultrow resultfields)%")
-          (equal? first 7)
-          (equal? second 9)))
-    expect:
-      data: [true]
-
-  - name: "Cached SQL join recompiles after cardinality guard miss"
-    scm: |
-      (begin
-        (define cache (newcachemap))
-        (define sess (newsession))
-        (sess "username" "root")
-        (sess "schema" "memcp-tests")
-        (define resultrow (lambda (_row) nil))
-        (define query "SELECT l.id FROM ps_guard_left l JOIN ps_guard_right r ON r.id = l.rhs ORDER BY l.id")
-        (define first_formula (cached_parse cache (list parse_sql) "memcp-tests" query nil "root" sess true))
-        (sql_execute_formula sess nil first_formula resultrow (lambda (_fields) nil))
-        (define entry (car (cache (car (cache)))))
-        (define variants_after_first (count (entry "variants")))
-        (insert (table "memcp-tests" false "ps_guard_right" false nil) '("id")
-          (map (produceN 500) (lambda (i) (list (+ i 2)))))
-        (rebuild (table "memcp-tests" false "ps_guard_right" false nil) true false)
-        (define second_formula (cached_parse cache (list parse_sql) "memcp-tests" query nil "root" sess true))
-        (sql_execute_formula sess nil second_formula resultrow (lambda (_fields) nil))
-        (if (and (equal? variants_after_first 1) (equal? (count (entry "variants")) 2))
-          "ok"
-          (error (concat "unexpected statistics variants: first=" variants_after_first
-            " final=" (count (entry "variants"))))))
-    expect:
-      data: ["ok"]
-
-  - name: "Cached SQL join survives a rebuild with unchanged statistics"
-    scm: |
-      (begin
-        (define cache (newcachemap))
-        (define sess (newsession))
-        (sess "username" "root")
-        (sess "schema" "memcp-tests")
-        (define resultrow (lambda (_row) nil))
-        /* ORDER BY fixes the left driver here. Rebuilding the right table changes
-        its physical generation, but cannot change the winning plan. */
-        (define query "SELECT l.id FROM ps_guard_left l JOIN ps_guard_right r ON r.id = l.rhs ORDER BY l.id")
-        (define right_table (table "memcp-tests" false "ps_guard_right" false nil))
-        (rebuild right_table true false)
-        (define first_statistics (table_planner_statistics right_table))
-        (sql_execute_formula sess nil
-          (cached_parse cache (list parse_sql) "memcp-tests" query nil "root" sess true)
-          resultrow (lambda (_fields) nil))
-        (define entry (car (cache (car (cache)))))
-        (rebuild right_table true false)
-        (define second_statistics (table_planner_statistics right_table))
-        (sql_execute_formula sess nil
-          (cached_parse cache (list parse_sql) "memcp-tests" query nil "root" sess true)
-          resultrow (lambda (_fields) nil))
-        /* Rebuilding unchanged rows must preserve concrete statistics and must
-        not accumulate plan variants. No generation or hash is consulted. */
-        (rebuild right_table true false)
-        (sql_execute_formula sess nil
-          (cached_parse cache (list parse_sql) "memcp-tests" query nil "root" sess true)
-          resultrow (lambda (_fields) nil))
-        (if (and
-          (equal? first_statistics second_statistics)
-          (equal? (count (entry "variants")) 1))
-          "ok"
-          (error (concat "unchanged cost choices recompiled: variants="
-            (count (entry "variants"))))))
-    expect:
-      data: ["ok"]
-
-  - name: "Cached SQL join recompiles after a large cardinality change"
-    scm: |
-      (begin
-        (define cache (newcachemap))
-        (define sess (newsession))
-        (sess "username" "root")
-        (sess "schema" "memcp-tests")
-        (define resultrow (lambda (_row) nil))
-        (define query "SELECT l.id FROM ps_guard_left l JOIN ps_guard_many r ON r.id = l.rhs")
-        (define first_formula (cached_parse cache (list parse_sql) "memcp-tests" query nil "root" sess true))
-        (sql_execute_formula sess nil first_formula resultrow (lambda (_fields) nil))
-        (define entry (car (cache (car (cache)))))
-        (define variants_after_first (count (entry "variants")))
-        (insert (table "memcp-tests" false "ps_guard_many" false nil) '("id")
-          (map (produceN 500) (lambda (i) (list (+ i 2)))))
-        (rebuild (table "memcp-tests" false "ps_guard_many" false nil) true false)
-        (define second_formula (cached_parse cache (list parse_sql) "memcp-tests" query nil "root" sess true))
-        (sql_execute_formula sess nil second_formula resultrow (lambda (_fields) nil))
-        (if (and (equal? variants_after_first 1) (equal? (count (entry "variants")) 2))
-          "ok"
-          (error (concat "unexpected statistics variants: first=" variants_after_first
-            " final=" (count (entry "variants"))))))
-    expect:
-      data: ["ok"]
-
-  - name: "Cached EXISTS projection recompiles across probe cost crossover"
-    scm: |
-      (begin
-        (define cache (newcachemap))
-        (define sess (newsession))
-        (define compiles (newsession))
-        /* Direct-vs-RecSet crossover: a RecSet carrier's one-pass build cost
-        (planner_recset_carrier_cost) has a fixed startup plus a per-driving-row
-        rate lower than direct probing, so past a small break-even point it
-        wins on total_ns even though direct probing wins below it -- the same
-        "guard flips as the row estimate crosses a threshold" shape this test
-        has always exercised, now against the carrier that actually has a
-        crossover (a plain keytable carrier's per-row read cost turned out, once
-        honestly calibrated via tools/costgen, to always exceed direct probing
-        for a shallow EXISTS like this one -- see planner_presence_carrier_cost's
-        row_ns coefficient). */
-        (define domain_rows 20)
-        (define parser (lambda (_schema _query _policy planning_session _tx) (begin
-          (define limit_expr (list (quote session) "v1"))
-          (define limit_value (planner_literal_value limit_expr planning_session))
-          (define direct (planner_cost_better?
-            (planner_direct_presence_probe_cost limit_value)
-            (planner_recset_carrier_cost domain_rows limit_value)))
-          (planner_record_guard_condition
-            (list (quote equal?)
-              (list (quote planner_cost_better?)
-                (list (quote planner_direct_presence_probe_cost) limit_expr)
-                (list (quote planner_recset_carrier_cost) domain_rows limit_expr))
-              direct) planning_session)
-          (compiles (string (count (compiles))) direct)
-          (list (quote quote) (if direct "probe" "carrier")))))
-        (sess "v1" 5)
-        (define first_formula (cached_parse cache (list parser) "memcp-tests"
-          "SELECT EXISTS (SELECT id FROM ps_test LIMIT 1) FROM ps_test LIMIT ?"
-          nil "root" sess true))
-        (define first_result (sql_execute_formula sess nil first_formula
-          (lambda (_row) nil) (lambda (_fields) nil)))
-        (sess "v1" 10000)
-        (define second_formula (cached_parse cache (list parser) "memcp-tests"
-          "SELECT EXISTS (SELECT id FROM ps_test LIMIT 1) FROM ps_test LIMIT ?"
-          nil "root" sess true))
-        (define second_result (sql_execute_formula sess nil second_formula
-          (lambda (_row) nil) (lambda (_fields) nil)))
-        (define entry (car (cache (car (cache)))))
-        (if (and
-          (equal? first_result "probe")
-          (equal? second_result "carrier")
-          (equal? (count (compiles)) 2)
-          (equal? (count (entry "variants")) 2))
-          "ok"
-          (error (concat "unexpected EXISTS cost variants: " first_result "/" second_result
-            " compiles=" (count (compiles))
-            " variants=" (count (entry "variants"))))))
-    expect:
-      data: ["ok"]
-
-  - name: "Literal front cache stores only generalized SELECTs"
-    # Name kept verbatim for protected-regression-policy's case-identity
-    # tracking (renaming a protected case reads as deleting it) even though
-    # it's stale now: UPDATE also generalizes since the DML literal-
-    # parameterization extension. UPDATE now folds its SET/WHERE literals
-    # (one shape), same as the plain identity SELECT (one shared shape
-    # reused by both calls below) -- 2 entries total. The COUNT(*) aggregate
-    # stays outside the front cache entirely (aggregate scopes are never
-    # generalized, DML or SELECT alike), so it does not add a third entry.
-    scm: |
-      (begin
-        (define cache (newcachemap))
-        (sql_parameterize_select_literals_cached cache
-          "UPDATE ps_test SET score = 5 WHERE id = 1" true)
-        (sql_parameterize_select_literals_cached cache
-          "SELECT COUNT(*) FROM ps_test WHERE id = 1" true)
-        (sql_parameterize_select_literals_cached cache
-          "SELECT id FROM ps_test WHERE id = 1" true)
-        (define cached_shape (sql_parameterize_select_literals_cached cache
-          "SELECT id FROM ps_test WHERE id = 1" true))
-        (if (and
-          (equal? (count (cache)) 2)
-          (equal? (count cached_shape) 3)
-          (equal? (nth cached_shape 2) (fnv_hash (car cached_shape))))
-          "ok"
-          (error (concat "unexpected literal front-cache size: " (count (cache))))))
-    expect:
-      data: ["ok"]
-
-  - name: "Literal equality first execution"
-    sql: "SELECT id FROM ps_test WHERE id = 1"
-    expect:
-      rows: 1
-      data:
-        - {id: 1}
-
-  - name: "Literal equality second execution"
-    sql: "SELECT id FROM ps_test WHERE id = 2"
-    expect:
-      rows: 1
-      data:
-        - {id: 2}
-
-  - name: "Projection literal keeps result metadata"
-    sql: "SELECT 1, 'fixed' AS label FROM ps_test LIMIT 1"
-    expect:
-      rows: 1
-      data:
-        - {"1": 1, label: "fixed"}
-
-  - name: "Literal normalization leaves DML exact"
-    # Name kept verbatim for protected-regression-policy's case-identity
-    # tracking (renaming a protected case reads as deleting it) even though
-    # it's stale now: the DML literal-parameterization extension makes this
-    # UPDATE's SET/WHERE literals fold into ? placeholders, same as a SELECT.
-    scm: |
-      (match (sql_parameterize_select_literals
-        "UPDATE ps_test SET score = 5 WHERE id = 1"
-        true)
-        '(normalized bindings shape_hash)
-        (if (and
-          (equal? normalized "UPDATE ps_test SET score = ? WHERE id = ?")
-          (equal? bindings '(5 1))
-          (equal? shape_hash (fnv_hash normalized)))
-          "ok"
-          (error (concat "unexpected normalization: " normalized " / " bindings))))
-    expect:
-      data: ["ok"]
-
-  - name: "Literal LIMIT and OFFSET stay execution-local"
-    sql: "SELECT id FROM ps_test ORDER BY id LIMIT 1 OFFSET 0"
-    expect:
-      rows: 1
-      data:
-        - {id: 1}
-
-  - name: "Literal LIMIT and OFFSET second execution"
-    sql: "SELECT id FROM ps_test ORDER BY id LIMIT 1 OFFSET 1"
-    expect:
-      rows: 1
-      data:
-        - {id: 2}
-
-  - name: "? placeholder: no match returns 0 rows"
-    sql: "SELECT id FROM ps_test WHERE id = ?"
-    params: [99]
-    expect:
-      rows: 0
-
-  # --- INSERT IGNORE with ? ---
-
-  - name: "setup ps_unique table"
-    sql: "CREATE TABLE ps_unique (id int, val text, UNIQUE KEY id_unique (id))"
-    expect:
-      affected_rows: 1
-
-  - name: "INSERT IGNORE with ? placeholders"
-    sql: "INSERT IGNORE INTO ps_unique (id, val) VALUES (?, ?)"
-    params: [1, "first"]
-    expect:
-      affected_rows: 1
-
-  - name: "INSERT IGNORE duplicate with ? is silently skipped"
-    sql: "INSERT IGNORE INTO ps_unique (id, val) VALUES (?, ?)"
-    params: [1, "second"]
-    expect:
-      affected_rows: 0
-
-  # --- ? placeholder with type coercion ---
-
-  - name: "? placeholder string coerced to match int column"
-    sql: "SELECT id FROM ps_test WHERE id = ?"
-    params: ["1"]
-    expect:
-      rows: 1
-
-  # --- PostgreSQL $N placeholder ---
-
-  - name: "SELECT with $1 placeholder (psql syntax)"
-    sql: "SELECT id, name FROM ps_test WHERE id = $1"
-    syntax: postgresql
-    params: [2]
-    expect:
-      rows: 1
-      data:
-        - {id: 2, name: "bob"}
-
-  - name: "SELECT with $1 and $2 (psql)"
-    sql: "SELECT name FROM ps_test WHERE id = $1 OR id = $2 ORDER BY id"
-    syntax: postgresql
-    params: [1, 2]
-    expect:
-      rows: 2
-      data:
-        - {name: "alice"}
-        - {name: "bob"}
-
-  - name: "Compiled binding visits lambda heads and keeps quoted calls inert"
-    scm: |
-      (begin
-        (define source (list (quote list)
-          (list (list context "session") "probe")
-          (list (list (quote lambda) '()
-            (list (list context "session") "probe")))
-          (list (quote quote) (list (quote session) "probe"))
-          (list connection_id)))
-        (define compiled (sql_queryplan_compile_formula nil source (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))
-        (define first (newsession)) (first "probe" 7)
-        (define second (newsession)) (second "probe" 9)
-        (list (compiled first nil nil nil) (compiled second nil nil nil)))
-    expect:
-      result: [[7, 7, [{symbol: session}, probe], 0], [9, 9, [{symbol: session}, probe], 0]]
-
-  # --- Error cases ---
-
-  - name: "? without params returns no rows (session key unset = nil, no match)"
-    sql: "SELECT id FROM ps_test WHERE id = ?"
-    expect:
-      rows: 0
-
-  - name: Search preparation in a callable lambda head retains its lexical parameter
-    scm: "(begin\n  (define s (newsession))\n  (define body (list\n    (list (quote lambda) (list (quote term)) (list\
-      \ sql_text_search_prepare (quote term)))\n    (list (quote session) \"term\")))\n  (define compiled (sql_queryplan_compile_formula\
-      \ nil body))\n  (s \"term\" \"alpha\")\n  (define first (compiled s nil (lambda (_row) nil) (lambda (_fields)\
-      \ nil)))\n  (s \"term\" \"beta\")\n  (define second (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))\n\
-      \  (and (expression_equal? first (sql_text_search_prepare \"alpha\"))\n    (expression_equal? second (sql_text_search_prepare\
-      \ \"beta\"))))\n"
-    expect:
-      result: true
-    critical: true
-    max_time: 5
-  - name: Nested callable heads retain shadowed search parameters and quoted data
-    scm: "(begin\n (define s (newsession))\n (define literal (list (quote sql_text_search_prepare) (quote term)))\n\
-      \ (define body (list (list (quote lambda) (list (quote term))\n  (list (quote list)\n   (list (list (quote lambda)\
-      \ (list (quote term))\n    (list sql_text_search_prepare (quote term))) \"inner\")\n   (list sql_text_search_prepare\
-      \ (quote term))\n   (list (quote quote) literal))) (list (quote session) \"term\")))\n (define compiled (sql_queryplan_compile_formula\
-      \ nil body))\n (s \"term\" \"alpha\")\n (define a (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))\n\
-      \ (s \"term\" \"beta\")\n (define b (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))\n (and (expression_equal?\
-      \ (car a) (sql_text_search_prepare \"inner\"))\n  (expression_equal? (car b) (sql_text_search_prepare \"inner\"\
-      ))\n  (expression_equal? (cadr a) (sql_text_search_prepare \"alpha\"))\n  (expression_equal? (cadr b) (sql_text_search_prepare\
-      \ \"beta\"))\n  (expression_equal? (nth a 2) literal) (expression_equal? (nth b 2) literal)))"
-    expect:
-      result: true
-    critical: true
-    max_time: 5
-  - name: Canonical compiler preserves nil contexts and quoted search program values
-    scm: "(begin\n  (define literal (list (quote connection_id)))\n  (define program (list sql_text_search_prepare\n\
-      \    (list (quote concat) \"term\" (list (quote connection_id)))))\n  (define body (list (quote list) (list\
-      \ (quote connection_id))\n    program program (list (quote quote) literal)))\n  (define compiled (sql_queryplan_compile_formula\
-      \ nil body))\n  (define values (compiled (newsession) nil (lambda (_row) nil) (lambda (_fields) nil)))\n  (and\
-      \ (equal? (nth values 0) 0)\n    (expression_equal? (nth values 1) (sql_text_search_prepare \"term0\"))\n  \
-      \  (expression_equal? (nth values 1) (nth values 2))\n    (expression_equal? (nth values 3) literal)))\n"
-    expect:
-      result: true
-    critical: true
-    max_time: 5
-
-  - name: Search inputs in a lambda argument retain each row binding
-    scm: |-
-      (begin
-       (define s (newsession))
-       (define body (list 'map (list 'list "alpha" "beta")
-          (list 'lambda (list 'term) (list sql_text_search_prepare 'term))))
-       (define compiled (sql_queryplan_compile_formula nil body))
-       (s "term" "alpha")
-       (define a (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))
-       (s "term" "beta")
-       (define b (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))
-       (and (expression_equal? (car a) (sql_text_search_prepare "alpha"))
-        (expression_equal? (cadr a) (sql_text_search_prepare "beta"))
-        (expression_equal? a b)))
-    expect:
-      result: true
-    critical: true
-    max_time: 5
-  - name: Search inputs declared in a begin remain after their definition
-    scm: |-
-      (begin
-       (define s (newsession))
-       (define body (list 'begin
-          (list 'define 'term (list 'session "term"))
-          (list sql_text_search_prepare 'term)))
-       (define compiled (sql_queryplan_compile_formula nil body))
-       (s "term" "alpha")
-       (define a (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))
-       (s "term" "beta")
-       (define b (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))
-       (and (expression_equal? a (sql_text_search_prepare "alpha"))
-        (expression_equal? b (sql_text_search_prepare "beta"))))
-    expect:
-      result: true
-    critical: true
-    max_time: 5
-  - name: Search inputs bound by match keep their pattern scope
-    scm: |-
-      (begin
-       (define s (newsession))
-       (define body (list 'match (list 'session "term") 'term
-          (list sql_text_search_prepare 'term)))
-       (define compiled (sql_queryplan_compile_formula nil body))
-       (s "term" "alpha")
-       (define a (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))
-       (s "term" "beta")
-       (define b (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))
-       (and (expression_equal? a (sql_text_search_prepare "alpha"))
-        (expression_equal? b (sql_text_search_prepare "beta"))))
-    expect:
-      result: true
-    critical: true
-    max_time: 5
-  - name: Statement search sharing coexists with callable local search inputs
-    scm: |-
-      (begin
-       (define s (newsession))
-       (define body (begin
-          (define shared (list sql_text_search_prepare (list 'session "term")))
-          (list 'list shared shared
-            (list (list 'lambda (list 'term) (list sql_text_search_prepare 'term)) "inner"))))
-       (define compiled (sql_queryplan_compile_formula nil body))
-       (s "term" "alpha")
-       (define a (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))
-       (s "term" "beta")
-       (define b (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))
-       (and (expression_equal? (car a) (sql_text_search_prepare "alpha"))
-        (expression_equal? (cadr a) (car a))
-        (expression_equal? (car b) (sql_text_search_prepare "beta"))
-        (expression_equal? (cadr b) (car b))
-        (expression_equal? (nth a 2) (sql_text_search_prepare "inner"))
-        (expression_equal? (nth b 2) (sql_text_search_prepare "inner"))))
-    expect:
-      result: true
-    critical: true
-    max_time: 5
-
-  - name: Search program temporaries cannot capture a caller parameter
-    scm: |-
-      (begin
-       (define s (newsession))
-       (define name (symbol (concat "search_program_" (sha256 (json_encode (list "alpha"))))))
-       (define body (list (list 'lambda (list name)
-        (list 'list (list sql_text_search_prepare "alpha") name)) 17))
-       (define compiled (sql_queryplan_compile_formula nil body))
-       (define result (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))
-       (and (expression_equal? (car result) (sql_text_search_prepare "alpha"))
-        (equal? (cadr result) 17)))
-    expect:
-      result: true
-    critical: true
-    max_time: 5
+- name: Search program temporaries cannot capture a caller parameter
+  scm: |-
+    (begin
+     (define s (newsession))
+     (define name (symbol (concat "search_program_" (sha256 (json_encode (list "alpha"))))))
+     (define body (list (list 'lambda (list name)
+      (list 'list (list sql_text_search_prepare "alpha") name)) 17))
+     (define compiled (sql_queryplan_compile_formula nil body (list 'session 'tx 'resultrow 'resultfields)))
+     (define result (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))
+     (and (expression_equal? (car result) (sql_text_search_prepare "alpha"))
+      (equal? (cadr result) 17)))
+  expect:
+    result: true
+  critical: true
+  max_time: 5

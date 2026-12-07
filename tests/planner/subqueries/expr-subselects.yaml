@@ -1,772 +1,689 @@
-# Copyright (C) 2026 Carl-Philip Haensch
-# Subselects in expressions (IN/EXISTS/scalar)
-
 metadata:
-  version: "1.0"
-  description: "IN/EXISTS and scalar subselects supported"
-
+  version: '1.0'
+  description: IN/EXISTS and scalar subselects supported
 setup:
-  - sql: "DROP TABLE IF EXISTS es_cache_tx"
-  - sql: "CREATE TABLE es_cache_tx (id INT PRIMARY KEY, bucket INT, amount INT, state VARCHAR(16)) ENGINE=memory"
-  - sql: "INSERT INTO es_cache_tx VALUES (1,0,10,'original'),(2,1,20,'original'),(3,0,30,'original')"
-  - sql: "DROP TABLE IF EXISTS t1"
-  - sql: "DROP TABLE IF EXISTS t2"
-  - sql: "DROP TABLE IF EXISTS t3"
-  - sql: "DROP TABLE IF EXISTS t4"
-  - sql: "DROP TABLE IF EXISTS es_doc"
-  - sql: "DROP TABLE IF EXISTS es_doc_revision"
-  - sql: "DROP TABLE IF EXISTS es_fop_files"
-  - sql: "DROP TABLE IF EXISTS docType"
-  - sql: "DROP TABLE IF EXISTS login"
-  - sql: "DROP TABLE IF EXISTS userconfig"
-  - sql: "CREATE TABLE t1 (id INT PRIMARY KEY)"
-  - sql: "CREATE TABLE t2 (owner INT, val INT)"
-  - sql: "CREATE TABLE t3 (id INT PRIMARY KEY, ref INT)"
-  - sql: "CREATE TABLE t4 (id INT PRIMARY KEY, description VARCHAR(20))"
-  - sql: "CREATE TABLE es_doc (id INT PRIMARY KEY, type INT, archive BOOL)"
-  - sql: "CREATE TABLE es_doc_revision (id INT PRIMARY KEY, es_doc INT, created INT, file INT)"
-  - sql: "CREATE TABLE es_fop_files (id INT PRIMARY KEY, filename VARCHAR(255), type VARCHAR(255))"
-  - sql: "CREATE TABLE docType (ID INT PRIMARY KEY, name VARCHAR(255))"
-  - sql: "CREATE TABLE login (ID INT PRIMARY KEY)"
-  - sql: "CREATE TABLE userconfig (ID INT PRIMARY KEY, Tables_Doc_defaultDoctype INT)"
-  - sql: "INSERT INTO t1 (id) VALUES (4)"
-  - sql: "INSERT INTO t2 (owner, val) VALUES (1, 42)"
-  - sql: "INSERT INTO t2 (owner, val) VALUES (2, 41)"
-  - sql: "INSERT INTO t2 (owner, val) VALUES (2, 42)"
-  - sql: "INSERT INTO t2 (owner, val) VALUES (3, 41)"
-  - sql: "INSERT INTO t2 (owner, val) VALUES (3, 42)"
-  - sql: "INSERT INTO t2 (owner, val) VALUES (4, 55)"
-  - sql: "INSERT INTO t3 (id, ref) VALUES (1, 10)"
-  - sql: "INSERT INTO t3 (id, ref) VALUES (2, 11)"
-  - sql: "INSERT INTO t3 (id, ref) VALUES (3, 12)"
-  - sql: "INSERT INTO t3 (id, ref) VALUES (4, NULL)"
-  - sql: "INSERT INTO t4 (id, description) VALUES (10, 'alpha')"
-  - sql: "INSERT INTO t4 (id, description) VALUES (11, 'beta')"
-  - sql: "INSERT INTO es_doc (id, type, archive) VALUES (1, 7, FALSE)"
-  - sql: "INSERT INTO es_doc (id, type, archive) VALUES (2, NULL, FALSE)"
-  - sql: "INSERT INTO es_fop_files (id, filename, type) VALUES (1, 'Basics.pdf', 'application/pdf')"
-  - sql: "INSERT INTO es_fop_files (id, filename, type) VALUES (3, 'Angebot.pdf', 'application/pdf')"
-  - sql: "INSERT INTO es_doc_revision (id, es_doc, created, file) VALUES (1, 1, 1000, 1)"
-  - sql: "INSERT INTO es_doc_revision (id, es_doc, created, file) VALUES (2, 2, 2000, 3)"
-  - sql: "INSERT INTO docType (ID, name) VALUES (7, 'General')"
-  - sql: "INSERT INTO login (ID) VALUES (1)"
-  - sql: "INSERT INTO userconfig (ID, Tables_Doc_defaultDoctype) VALUES (1, 7)"
-
+- sql: DROP TABLE IF EXISTS es_cache_tx
+- sql: CREATE TABLE es_cache_tx (id INT PRIMARY KEY, bucket INT, amount INT, state VARCHAR(16)) ENGINE=memory
+- sql: INSERT INTO es_cache_tx VALUES (1,0,10,'original'),(2,1,20,'original'),(3,0,30,'original')
+- sql: DROP TABLE IF EXISTS t1
+- sql: DROP TABLE IF EXISTS t2
+- sql: DROP TABLE IF EXISTS t3
+- sql: DROP TABLE IF EXISTS t4
+- sql: DROP TABLE IF EXISTS es_doc
+- sql: DROP TABLE IF EXISTS es_doc_revision
+- sql: DROP TABLE IF EXISTS es_fop_files
+- sql: DROP TABLE IF EXISTS docType
+- sql: DROP TABLE IF EXISTS login
+- sql: DROP TABLE IF EXISTS userconfig
+- sql: CREATE TABLE t1 (id INT PRIMARY KEY)
+- sql: CREATE TABLE t2 (owner INT, val INT)
+- sql: CREATE TABLE t3 (id INT PRIMARY KEY, ref INT)
+- sql: CREATE TABLE t4 (id INT PRIMARY KEY, description VARCHAR(20))
+- sql: CREATE TABLE es_doc (id INT PRIMARY KEY, type INT, archive BOOL)
+- sql: CREATE TABLE es_doc_revision (id INT PRIMARY KEY, es_doc INT, created INT, file INT)
+- sql: CREATE TABLE es_fop_files (id INT PRIMARY KEY, filename VARCHAR(255), type VARCHAR(255))
+- sql: CREATE TABLE docType (ID INT PRIMARY KEY, name VARCHAR(255))
+- sql: CREATE TABLE login (ID INT PRIMARY KEY)
+- sql: CREATE TABLE userconfig (ID INT PRIMARY KEY, Tables_Doc_defaultDoctype INT)
+- sql: INSERT INTO t1 (id) VALUES (4)
+- sql: INSERT INTO t2 (owner, val) VALUES (1, 42)
+- sql: INSERT INTO t2 (owner, val) VALUES (2, 41)
+- sql: INSERT INTO t2 (owner, val) VALUES (2, 42)
+- sql: INSERT INTO t2 (owner, val) VALUES (3, 41)
+- sql: INSERT INTO t2 (owner, val) VALUES (3, 42)
+- sql: INSERT INTO t2 (owner, val) VALUES (4, 55)
+- sql: INSERT INTO t3 (id, ref) VALUES (1, 10)
+- sql: INSERT INTO t3 (id, ref) VALUES (2, 11)
+- sql: INSERT INTO t3 (id, ref) VALUES (3, 12)
+- sql: INSERT INTO t3 (id, ref) VALUES (4, NULL)
+- sql: INSERT INTO t4 (id, description) VALUES (10, 'alpha')
+- sql: INSERT INTO t4 (id, description) VALUES (11, 'beta')
+- sql: INSERT INTO es_doc (id, type, archive) VALUES (1, 7, FALSE)
+- sql: INSERT INTO es_doc (id, type, archive) VALUES (2, NULL, FALSE)
+- sql: INSERT INTO es_fop_files (id, filename, type) VALUES (1, 'Basics.pdf', 'application/pdf')
+- sql: INSERT INTO es_fop_files (id, filename, type) VALUES (3, 'Angebot.pdf', 'application/pdf')
+- sql: INSERT INTO es_doc_revision (id, es_doc, created, file) VALUES (1, 1, 1000, 1)
+- sql: INSERT INTO es_doc_revision (id, es_doc, created, file) VALUES (2, 2, 2000, 3)
+- sql: INSERT INTO docType (ID, name) VALUES (7, 'General')
+- sql: INSERT INTO login (ID) VALUES (1)
+- sql: INSERT INTO userconfig (ID, Tables_Doc_defaultDoctype) VALUES (1, 7)
 test_cases:
-  - name: "Cold group initialization keeps transaction-local rows out of other sessions"
-    steps:
-      - session_id: "es_cache_isolation_writer"
-        sql: "START ACID TRANSACTION"
-      - session_id: "es_cache_isolation_writer"
-        sql: "UPDATE es_cache_tx SET amount=777,state='pending' WHERE id=1"
-        expect: {affected_rows: 1}
-      - session_id: "es_cache_isolation_writer"
-        sql: "SELECT bucket,SUM(amount) AS total FROM es_cache_tx WHERE state='pending' GROUP BY bucket"
-        expect: {rows: 1, data: [{bucket: 0, total: 777}]}
-      - session_id: "es_cache_isolation_reader"
-        sql: "SELECT bucket,SUM(amount) AS total FROM es_cache_tx WHERE state='pending' GROUP BY bucket"
-        expect: {rows: 0}
-      - session_id: "es_cache_isolation_writer"
-        sql: "SELECT (SELECT SUM(i.amount) FROM es_cache_tx i WHERE i.bucket=e.bucket AND i.state='pending') AS total FROM es_cache_tx e WHERE e.id=1"
-        expect: {rows: 1, data: [{total: 777}], contains: ["777"]}
-      - session_id: "es_cache_isolation_reader"
-        sql: "SELECT (SELECT SUM(i.amount) FROM es_cache_tx i WHERE i.bucket=e.bucket AND i.state='pending') AS total FROM es_cache_tx e WHERE e.id=1"
-        expect: {rows: 1, data: [{total: null}], contains: ["None"], not_contains: ["777"]}
-      - session_id: "es_cache_isolation_writer"
-        sql: "ROLLBACK"
-      - session_id: "es_cache_isolation_reader"
-        sql: "SELECT bucket,SUM(amount) AS total FROM es_cache_tx WHERE state='pending' GROUP BY bucket"
-        expect: {rows: 0}
-      - session_id: "es_cache_isolation_reader"
-        sql: "SELECT (SELECT SUM(i.amount) FROM es_cache_tx i WHERE i.bucket=e.bucket AND i.state='pending') AS total FROM es_cache_tx e WHERE e.id=1"
-        expect: {rows: 1, data: [{total: null}], contains: ["None"], not_contains: ["777"]}
-
-  - name: "Warm group cache preserves other-session visibility through rollback"
-    steps:
-      - session_id: "es_cache_isolation_reader"
-        sql: "SELECT bucket,SUM(amount) AS total FROM es_cache_tx GROUP BY bucket"
-        expect: {rows: 2, data: [{bucket: 0, total: 40}, {bucket: 1, total: 20}], contains: ["40", "20"], not_contains: ["807"]}
-      - session_id: "es_cache_isolation_writer"
-        sql: "START ACID TRANSACTION"
-      - session_id: "es_cache_isolation_writer"
-        sql: "UPDATE es_cache_tx SET amount=777 WHERE id=1"
-        expect: {affected_rows: 1}
-      - session_id: "es_cache_isolation_writer"
-        sql: "SELECT bucket,SUM(amount) AS total FROM es_cache_tx GROUP BY bucket"
-        expect: {rows: 2, data: [{bucket: 0, total: 807}, {bucket: 1, total: 20}], contains: ["807", "20"]}
-      - session_id: "es_cache_isolation_reader"
-        sql: "SELECT bucket,SUM(amount) AS total FROM es_cache_tx GROUP BY bucket"
-        expect: {rows: 2, data: [{bucket: 0, total: 40}, {bucket: 1, total: 20}], contains: ["40", "20"], not_contains: ["807"]}
-      - session_id: "es_cache_isolation_writer"
-        sql: "ROLLBACK"
-      - session_id: "es_cache_isolation_reader"
-        sql: "SELECT bucket,SUM(amount) AS total FROM es_cache_tx GROUP BY bucket"
-        expect: {rows: 2, data: [{bucket: 0, total: 40}, {bucket: 1, total: 20}], contains: ["40", "20"], not_contains: ["807"]}
-
-  - name: "Canonical scalar cache rows survive consumer rollback after initialization"
-    setup:
-      - scm: "(begin\n  (define src (sql_capture_source_declarations (list \"e\" \"memcp-tests\" \"es_cache_tx\" false nil nil) nil nil))\n  (define ag (list (list (quote get_column) \"e\" false \"amount\" false) (quote +) 0))\n  (define value_col (aggregate_col_name_using src ag))\n  (createtable \"memcp-tests\" \".cache-scalar-lifecycle\"\n    (list (list \"unique\" \"group\" (list \"k0\"))\n      (list \"column\" \"k0\" \"int\" (list) (list))\n      (list \"column\" value_col \"any\" (list) (list)))\n    '(\"engine\" \"cache\")))\n"
-    steps:
-      - scm: "(begin\n  (define source (sql_capture_source_declarations (list \"e\" \"memcp-tests\" \"es_cache_tx\" false nil nil) nil nil))\n  (define ag (list (list (quote get_column) \"e\" false \"amount\" false) (quote +) 0))\n  (define fill (sql_queryplan_compile_formula nil\n    (build_base_group_into_plan \"memcp-tests\" \"es_cache_tx\" \"e\" source \".cache-scalar-lifecycle\" '(1) '(\"k0\") true (list ag) (list)) (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))\n  (define consumer (newsession))\n  (with_autocommit consumer nil 0 \"scalar cache consumer\" (lambda (tx)\n    (begin\n      (initialize_cache_table tx (table \"memcp-tests\" false \".cache-scalar-lifecycle\" false nil)\n        (list (table \"memcp-tests\" false \"es_cache_tx\" false nil))\n        (lambda (_tx) true)\n        (lambda (tx) (sql_execute_formula consumer tx fill (lambda (_row) true) (lambda (_fields) true)))\n        (lambda (_tx) true))\n      (error \"consumer failed after canonical scalar initialization\")))))\n"
-        expect: {error: true}
-      - sql: "SELECT k0 FROM `.cache-scalar-lifecycle`"
-        expect: {rows: 1, contains: ["1"]}
-      - scm: |
-          (initialize_cache_table nil (table "memcp-tests" false ".cache-scalar-lifecycle" false nil)
-            (list (table "memcp-tests" false "es_cache_tx" false nil))
-            (lambda (_tx) (error "ready scalar cache must not register again"))
-            (lambda (_tx) (error "ready scalar cache must not fill again"))
-            (lambda (_tx) true))
-        expect: {rows: 1, contains: ["False"]}
-    cleanup:
-      - sql: "DROP TABLE `.cache-scalar-lifecycle`"
-
-  - name: "Global aggregate cache remains initialized after a consumer cardinality error"
-    steps:
-      - sql: "SELECT (SELECT SUM(amount) FROM es_cache_tx) AS total, (SELECT val FROM t2 WHERE owner=2) AS invalid_scalar FROM es_cache_tx WHERE id=1"
-        expect: {error: true}
-      - sql: "SELECT (SELECT SUM(amount) FROM es_cache_tx) AS total FROM es_cache_tx WHERE id=1"
-        expect: {rows: 1, data: [{total: 60}], contains: ["60"]}
-      - sql: "SELECT (SELECT SUM(amount) FROM es_cache_tx) AS total, (SELECT val FROM t2 WHERE owner=2) AS invalid_scalar FROM es_cache_tx WHERE id=1"
-        expect: {error: true}
-      - sql: "SELECT (SELECT SUM(amount) FROM es_cache_tx) AS total FROM es_cache_tx WHERE id=1"
-        expect: {rows: 1, data: [{total: 60}], contains: ["60"]}
-      - sql: "UPDATE es_cache_tx SET amount=11 WHERE id=1"
-        expect: {affected_rows: 1}
-      - sql: "SELECT (SELECT SUM(amount) FROM es_cache_tx) AS total FROM es_cache_tx WHERE id=1"
-        expect: {rows: 1, data: [{total: 61}], contains: ["61"]}
-      - sql: "UPDATE es_cache_tx SET amount=10 WHERE id=1"
-        expect: {affected_rows: 1}
-      - sql: "SELECT (SELECT SUM(amount) FROM es_cache_tx) AS total FROM es_cache_tx WHERE id=1"
-        expect: {rows: 1, data: [{total: 60}], contains: ["60"]}
-
-  - name: "IN subselect simple"
-    sql: "SELECT 1 WHERE 1 IN (SELECT 1)"
-    expect:
-      rows: 1
-
-  - name: "NOT IN subselect simple"
-    sql: "SELECT 1 WHERE 1 NOT IN (SELECT 1)"
-    expect:
-      rows: 0
-
-  - name: "EXISTS subselect"
-    sql: "SELECT 1 WHERE EXISTS (SELECT 1)"
-    expect:
-      rows: 1
-
-  - name: "Scalar subselect in SELECT list"
-    sql: "SELECT (SELECT 1) AS x"
-    expect:
-      rows: 1
-      data:
-        - x: 1
-
-  - name: "Scalar subselect without correlation"
-    sql: "SELECT (SELECT val FROM t2 WHERE owner = 1) AS v"
-    expect:
-      rows: 1
-      data:
-        - v: 42
-
-  - name: "EXPLAIN IR exposes uncorrelated scalar fallback reasons"
-    fail_comment: "query is not fully decorrelated anymore; logical IR must not contain subquery markers"
-    sql: "EXPLAIN IR SELECT (SELECT val FROM t2 WHERE owner = 1) AS v"
-    expect:
-      contains:
-        - "scalar-events"
-        - "inline-uncorrelated"
-        - "legacy-fallback-non-aggregate"
-
-      not_contains:
-        - "inner_select"
-        - "dependent-subquery"
-  - name: "Scalar subselect without LIMIT rejects multiple rows"
-    sql: "SELECT (SELECT val FROM t2 WHERE owner = 2) AS v"
-    expect:
-      error: true
-
-  - name: "Scalar subselect ORDER BY LIMIT 1"
-    sql: "SELECT (SELECT val FROM t2 WHERE owner = 3 ORDER BY val DESC LIMIT 1) AS v"
-    expect:
-      rows: 1
-      data:
-        - v: 42
-
-  - name: "Scalar subselect ORDER BY LIMIT 1 OFFSET 1"
-    sql: "SELECT (SELECT val FROM t2 WHERE owner = 3 ORDER BY val DESC LIMIT 1 OFFSET 1) AS v"
-    expect:
-      rows: 1
-      data:
-        - v: 41
-
-  - name: "Scalar subselect aggregate COUNT"
-    sql: "SELECT (SELECT COUNT(1) FROM t2 WHERE owner = 2 LIMIT 1) AS cnt"
-    expect:
-      rows: 1
-      data:
-        - cnt: 2
-
-  - name: "Scalar subselect aggregate COUNT star"
-    sql: "SELECT (SELECT COUNT(*) FROM t2 WHERE owner = 2 LIMIT 1) AS cnt"
-    expect:
-      rows: 1
-      data:
-        - cnt: 2
-
-  - name: "Scalar subselect aggregate HAVING false"
-    sql: "SELECT (SELECT COUNT(1) FROM t2 WHERE owner = 2 HAVING COUNT(1) > 5) AS cnt"
-    expect:
-      rows: 1
-      data:
-        - cnt: null
-
-  - name: "Scalar subselect GROUP BY with HAVING"
-    sql: "SELECT (SELECT COUNT(1) FROM t2 GROUP BY owner HAVING owner = 2) AS cnt"
-    expect:
-      rows: 1
-      data:
-        - cnt: 2
-
-  - name: "Scalar subselect GROUP BY ORDER+LIMIT"
-    sql: "SELECT (SELECT owner FROM t2 GROUP BY owner ORDER BY COUNT(1) DESC, owner ASC LIMIT 1) AS top_owner"
-    expect:
-      rows: 1
-      data:
-        - top_owner: 2
-
-  - name: "Scalar correlated subselect in SELECT list"
-    sql: "SELECT (SELECT val FROM t2 WHERE owner = t1.id) AS v FROM t1"
-    expect:
-      rows: 1
-      data:
-        - v: 55
-
-  - name: "Scalar correlated subselect without LIMIT rejects multiple rows"
-    sql: "SELECT id, (SELECT val FROM t2 WHERE owner = t3.id) AS v FROM t3 ORDER BY id"
-    expect:
-      error: true
-
-  - name: "Scalar correlated grouped subselect with non-equality rejects multiple rows"
-    sql: "SELECT id, (SELECT owner FROM t2 WHERE owner <= t3.id GROUP BY owner ORDER BY owner) AS o FROM t3 ORDER BY id"
-    expect:
-      error: true
-
-  - name: "Scalar correlated subselect ORDER BY LIMIT 1"
-    sql: "SELECT id, (SELECT val FROM t2 WHERE owner = t3.id ORDER BY val DESC LIMIT 1) AS v FROM t3 ORDER BY id"
-    expect:
-      rows: 4
-      data:
-        - id: 1
-          v: 42
-        - id: 2
-          v: 42
-        - id: 3
-          v: 42
-        - id: 4
-          v: 55
-
-  - name: "EXPLAIN IR exposes correlated scalar unnest reason"
-    fail_comment: "query is not fully decorrelated anymore; logical IR must not contain subquery markers"
-    sql: "EXPLAIN IR SELECT id, (SELECT val FROM t2 WHERE owner = t3.id ORDER BY val DESC LIMIT 1) AS v FROM t3 ORDER BY id"
-    expect:
-      contains:
-        - "scalar-events"
-        - "prefer-unnest"
-        - "limit-partition-cols 1"
-        - "partition-aliases (\"_unn_t2_0\")"
-      not_contains:
-        - "inner_select"
-        - "dependent-subquery"
-        - "__scalar_promise_"
-        - "scan-tagged-table"
-        - "inline-grouped-non-domain-correlation"
-
-  - name: "Derived table with scalar aggregate subselect"
-    sql: "SELECT t.* FROM (SELECT id, (SELECT COUNT(1) FROM t2 WHERE owner = t3.id LIMIT 1) AS cnt FROM t3) AS t ORDER BY id"
-    expect:
-      rows: 4
-      data:
-        - id: 1
-          cnt: 1
-        - id: 2
-          cnt: 2
-        - id: 3
-          cnt: 2
-        - id: 4
-          cnt: 1
-
-  - name: "EXPLAIN IR exposes correlated aggregate inline reason"
-    fail_comment: "query is not fully decorrelated anymore; logical IR must not contain subquery markers"
-    sql: "EXPLAIN IR SELECT (SELECT COUNT(1) FROM t2 WHERE owner = t1.id LIMIT 1) AS cnt FROM t1"
-    expect:
-      contains:
-        - "scalar-events"
-        - "inline-direct-agg-scan"
-
-      not_contains:
-        - "inner_select"
-        - "dependent-subquery"
-        - "scalar_aggregate_probe"
-  - name: "EXPLAIN IR exposes grouped scalar fallback reason"
-    fail_comment: "query is not fully decorrelated anymore; logical IR must not contain subquery markers"
-    sql: "EXPLAIN IR SELECT (SELECT COUNT(1) FROM t2 GROUP BY owner HAVING owner = t1.id) AS cnt FROM t1"
-    expect:
-      contains:
-        - "scalar-events"
-        - "inline-grouped-non-domain-correlation"
-
-      not_contains:
-        - "inner_select"
-        - "dependent-subquery"
-  - name: "Scalar subselect preserves outer rows on missing ref"
-    sql: "SELECT id, (SELECT description FROM t4 WHERE id = t3.ref) AS d FROM t3 ORDER BY id"
-    expect:
-      rows: 4
-      data:
-        - id: 1
-          d: alpha
-        - id: 2
-          d: beta
-        - id: 3
-          d: null
-        - id: 4
-          d: null
-
-  - name: "Scalar correlated subselect references derived-table computed column"
-    sql: >
-      SELECT x, (SELECT COUNT(1) FROM t2 WHERE owner = x) AS cnt
-      FROM (SELECT id AS x FROM t3) AS d
-      ORDER BY x
-    expect:
-      rows: 4
-      data:
-        - x: 1
-          cnt: 1
-        - x: 2
-          cnt: 2
-        - x: 3
-          cnt: 2
-        - x: 4
-          cnt: 1
-
-  - name: "Scalar subselect in boolean NULL-or-equals expression"
-    sql: >
-      SELECT COUNT(1) AS cnt
-      FROM es_doc
-      WHERE (((((SELECT Tables_Doc_defaultDoctype FROM userconfig WHERE userconfig.ID = 1 LIMIT 1)) IS NULL) AND ((es_doc.type) IS NULL))
-      OR ((es_doc.type) = ((SELECT Tables_Doc_defaultDoctype FROM userconfig WHERE userconfig.ID = 1 LIMIT 1))))
-      AND (NOT (es_doc.archive))
-    expect:
-      rows: 1
-      data:
-        - cnt: 1
-
-  - name: "Scalar COUNT subselect in SELECT list with outer FROM table"
-    sql: >
-      SELECT 1,
-      (SELECT COUNT(1) FROM es_doc
-      WHERE (((((SELECT Tables_Doc_defaultDoctype FROM userconfig WHERE userconfig.ID = 1 LIMIT 1)) IS NULL) AND ((es_doc.type) IS NULL))
-      OR ((es_doc.type) = ((SELECT Tables_Doc_defaultDoctype FROM userconfig WHERE userconfig.ID = 1 LIMIT 1))))
-      AND (NOT (es_doc.archive))
-      LIMIT 1) AS badgeDoc
-      FROM login WHERE ID = 1
-    expect:
-      rows: 1
-      data:
-        - badgeDoc: 1
-
-  - name: "Sibling scalar subselects in outer projection stay isolated"
-    sql: >
-      SELECT
-      (SELECT COUNT(1) FROM es_doc
-      WHERE (((((SELECT Tables_Doc_defaultDoctype FROM userconfig WHERE userconfig.ID = 1 LIMIT 1)) IS NULL) AND ((es_doc.type) IS NULL))
-      OR ((es_doc.type) = ((SELECT Tables_Doc_defaultDoctype FROM userconfig WHERE userconfig.ID = 1 LIMIT 1))))
-      AND (NOT (es_doc.archive))
-      LIMIT 1) AS badgeDoc,
-      (SELECT SUM(1) FROM t2 WHERE owner = 2 LIMIT 1) AS siblingCount
-      FROM login WHERE ID = 1
-    expect:
-      rows: 1
-      data:
-        - badgeDoc: 1
-          siblingCount: 2
-
-  - name: "Derived table star keeps aliases built from doubly nested scalar subselects"
-    sql: >
-      SELECT t.* FROM (
-        SELECT
-          id,
-          (SELECT file FROM es_doc_revision WHERE es_doc = es_doc.id ORDER BY created DESC LIMIT 1) AS file,
-          (SELECT filename FROM es_fop_files
-            WHERE id = (
-              SELECT file FROM es_doc_revision WHERE es_doc = es_doc.id ORDER BY created DESC LIMIT 1
-            )
-          ) AS filename
-        FROM es_doc
-      ) AS t
-      ORDER BY id
-    expect:
-      rows: 2
-      data:
-        - id: 1
-          file: 1
-          filename: Basics.pdf
-        - id: 2
-          file: 3
-          filename: Angebot.pdf
-
-  - name: "Raw lowercase columns resolve on derived table aliases with uppercase fields"
-    setup:
-      - sql: "DROP TABLE IF EXISTS expr32_alias_src"
-      - sql: "CREATE TABLE expr32_alias_src (id INT PRIMARY KEY, kind INT)"
-      - sql: "INSERT INTO expr32_alias_src (id, kind) VALUES (1, 7), (2, NULL)"
-    cleanup:
-      - sql: "DROP TABLE IF EXISTS expr32_alias_src"
-    sql: >
-      SELECT x.id, x.type
-      FROM (
-        SELECT ID AS ID, kind AS TYPE
-        FROM expr32_alias_src
-      ) AS x
-      WHERE x.id = 2
-    expect:
-      rows: 1
-      data:
-        - id: 2
-          type: null
-
-  - name: "Qualified uppercase column resolves in nested scalar subselect"
-    setup:
-      - sql: "DROP TABLE IF EXISTS expr32_ns_cmp_src"
-      - sql: "DROP TABLE IF EXISTS expr32_ns_cmp_rev"
-      - sql: "DROP TABLE IF EXISTS expr32_ns_cmp_file"
-      - sql: "CREATE TABLE expr32_ns_cmp_src (id INT PRIMARY KEY)"
-      - sql: "CREATE TABLE expr32_ns_cmp_rev (id INT PRIMARY KEY, src INT, created INT, file INT)"
-      - sql: "CREATE TABLE expr32_ns_cmp_file (id INT PRIMARY KEY, mime VARCHAR(255))"
-      - sql: "INSERT INTO expr32_ns_cmp_src (id) VALUES (2)"
-      - sql: "INSERT INTO expr32_ns_cmp_file (id, mime) VALUES (3, 'application/pdf')"
-      - sql: "INSERT INTO expr32_ns_cmp_rev (id, src, created, file) VALUES (1, 2, 2000, 3)"
-    cleanup:
-      - sql: "DROP TABLE IF EXISTS expr32_ns_cmp_src"
-      - sql: "DROP TABLE IF EXISTS expr32_ns_cmp_rev"
-      - sql: "DROP TABLE IF EXISTS expr32_ns_cmp_file"
-    sql: >
-      SELECT
-        (((SELECT f.mime FROM expr32_ns_cmp_file f
-        WHERE f.ID = (
-          SELECT r.file FROM expr32_ns_cmp_rev r WHERE r.src = expr32_ns_cmp_src.ID ORDER BY r.created DESC LIMIT 1
-        )
-        LIMIT 1)) = ('application/pdf')) AS is_pdf
-      FROM expr32_ns_cmp_src
-      WHERE ID = 2
-    expect:
-      rows: 1
-      data:
-        - is_pdf: true
-
-  - name: "Qualified uppercase column resolves in nested scalar and sibling projection"
-    setup:
-      - sql: "DROP TABLE IF EXISTS expr32_ns_proj_src"
-      - sql: "DROP TABLE IF EXISTS expr32_ns_proj_rev"
-      - sql: "DROP TABLE IF EXISTS expr32_ns_proj_file"
-      - sql: "CREATE TABLE expr32_ns_proj_src (id INT PRIMARY KEY)"
-      - sql: "CREATE TABLE expr32_ns_proj_rev (id INT PRIMARY KEY, src INT, created INT, file INT)"
-      - sql: "CREATE TABLE expr32_ns_proj_file (id INT PRIMARY KEY, filename VARCHAR(255), mime VARCHAR(255))"
-      - sql: "INSERT INTO expr32_ns_proj_src (id) VALUES (2)"
-      - sql: "INSERT INTO expr32_ns_proj_file (id, filename, mime) VALUES (3, 'sample.pdf', 'application/pdf')"
-      - sql: "INSERT INTO expr32_ns_proj_rev (id, src, created, file) VALUES (1, 2, 2000, 3)"
-    cleanup:
-      - sql: "DROP TABLE IF EXISTS expr32_ns_proj_src"
-      - sql: "DROP TABLE IF EXISTS expr32_ns_proj_rev"
-      - sql: "DROP TABLE IF EXISTS expr32_ns_proj_file"
-    sql: >
-      SELECT
-        (((SELECT f.mime FROM expr32_ns_proj_file f
-        WHERE f.ID = (
-          SELECT r.file FROM expr32_ns_proj_rev r WHERE r.src = expr32_ns_proj_src.ID ORDER BY r.created DESC LIMIT 1
-        )
-        LIMIT 1)) = ('application/pdf')) AS is_pdf,
-        (SELECT f.filename FROM expr32_ns_proj_file f
-        WHERE f.ID = (
-          SELECT r.file FROM expr32_ns_proj_rev r WHERE r.src = expr32_ns_proj_src.ID ORDER BY r.created DESC LIMIT 1
-        )
-        LIMIT 1) AS filename
-      FROM expr32_ns_proj_src
-      WHERE ID = 2
-    expect:
-      rows: 1
-      data:
-        - is_pdf: true
-          filename: sample.pdf
-
-  - name: "Derived join view subset keeps nested scalar file metadata"
-    setup:
-      - sql: "DROP TABLE IF EXISTS expr32_view_src"
-      - sql: "DROP TABLE IF EXISTS expr32_view_rev"
-      - sql: "DROP TABLE IF EXISTS expr32_view_file"
-      - sql: "DROP TABLE IF EXISTS expr32_view_kind"
-      - sql: "CREATE TABLE expr32_view_src (ID INT PRIMARY KEY, kind INT)"
-      - sql: "CREATE TABLE expr32_view_rev (id INT PRIMARY KEY, src INT, created INT, file INT)"
-      - sql: "CREATE TABLE expr32_view_file (id INT PRIMARY KEY, filename VARCHAR(255), mime VARCHAR(255))"
-      - sql: "CREATE TABLE expr32_view_kind (ID INT PRIMARY KEY, name VARCHAR(255))"
-      - sql: "INSERT INTO expr32_view_src (ID, kind) VALUES (2, NULL)"
-      - sql: "INSERT INTO expr32_view_file (id, filename, mime) VALUES (3, 'sample.pdf', 'application/pdf')"
-      - sql: "INSERT INTO expr32_view_rev (id, src, created, file) VALUES (1, 2, 2000, 3)"
-      - sql: "INSERT INTO expr32_view_kind (ID, name) VALUES (7, 'General')"
-    cleanup:
-      - sql: "DROP TABLE IF EXISTS expr32_view_src"
-      - sql: "DROP TABLE IF EXISTS expr32_view_rev"
-      - sql: "DROP TABLE IF EXISTS expr32_view_file"
-      - sql: "DROP TABLE IF EXISTS expr32_view_kind"
-    sql: >
-      SELECT
-        expr32_view_src.ID AS ID,
-        (SELECT r.file FROM expr32_view_rev r WHERE r.src = expr32_view_src.ID ORDER BY r.created DESC LIMIT 1) AS file,
-        (SELECT f.filename FROM expr32_view_file f
-          WHERE f.ID = (
-            SELECT r.file FROM expr32_view_rev r WHERE r.src = expr32_view_src.ID ORDER BY r.created DESC LIMIT 1
-          )
-          LIMIT 1) AS filename,
-        (((SELECT f.mime FROM expr32_view_file f
-          WHERE f.ID = (
-            SELECT r.file FROM expr32_view_rev r WHERE r.src = expr32_view_src.ID ORDER BY r.created DESC LIMIT 1
-          )
-          LIMIT 1)) = ('application/pdf')) AS `operation::60832d378812d11989e4915f`,
-        ref_type.`type:description` AS `type::description`,
-        ref_type.`type:canView` AS `type::canView`,
-        TRUE AS `operation::edit`,
-        TRUE AS `operation::view`
-      FROM expr32_view_src
-      LEFT JOIN (
-        SELECT ID AS `type:ID`, name AS `type:description`, TRUE AS `type:canView`
-        FROM expr32_view_kind
-      ) AS ref_type ON ref_type.`type:ID` = expr32_view_src.kind
-      WHERE ID = 2
-    expect:
-      rows: 1
-      data:
-        - ID: 2
-          file: 3
-          filename: sample.pdf
-          operation::60832d378812d11989e4915f: true
-          type::description: null
-          type::canView: null
-          operation::edit: true
-          operation::view: true
-
-  - name: "Wrapped derived view keeps nested scalar file metadata with inner LEFT JOIN"
-    setup:
-      - sql: "DROP TABLE IF EXISTS expr32_wrap_src"
-      - sql: "DROP TABLE IF EXISTS expr32_wrap_rev"
-      - sql: "DROP TABLE IF EXISTS expr32_wrap_file"
-      - sql: "DROP TABLE IF EXISTS expr32_wrap_kind"
-      - sql: "CREATE TABLE expr32_wrap_src (ID INT PRIMARY KEY, kind INT, archive BOOL)"
-      - sql: "CREATE TABLE expr32_wrap_rev (id INT PRIMARY KEY, src INT, created INT, file INT)"
-      - sql: "CREATE TABLE expr32_wrap_file (id INT PRIMARY KEY, filename VARCHAR(255), mime VARCHAR(255))"
-      - sql: "CREATE TABLE expr32_wrap_kind (ID INT PRIMARY KEY, name VARCHAR(255))"
-      - sql: "INSERT INTO expr32_wrap_src (ID, kind, archive) VALUES (1, 7, FALSE), (2, NULL, FALSE)"
-      - sql: "INSERT INTO expr32_wrap_file (id, filename, mime) VALUES (100, 'one.pdf', 'application/pdf'), (101, 'two.pdf', 'application/pdf')"
-      - sql: "INSERT INTO expr32_wrap_rev (id, src, created, file) VALUES (1, 1, 1000, 100), (2, 2, 2000, 101)"
-      - sql: "INSERT INTO expr32_wrap_kind (ID, name) VALUES (7, 'General')"
-    cleanup:
-      - sql: "DROP TABLE IF EXISTS expr32_wrap_src"
-      - sql: "DROP TABLE IF EXISTS expr32_wrap_rev"
-      - sql: "DROP TABLE IF EXISTS expr32_wrap_file"
-      - sql: "DROP TABLE IF EXISTS expr32_wrap_kind"
-    sql: >
-      SELECT t.ID, t.file, t.filename, t.`operation::pdf`, t.`type::description`, t.`type::canView`
-      FROM (
-        SELECT
-          expr32_wrap_src.ID AS ID,
-          expr32_wrap_src.archive AS archive,
-          (SELECT r.file FROM expr32_wrap_rev r WHERE r.src = expr32_wrap_src.ID ORDER BY r.created DESC LIMIT 1) AS file,
-          (SELECT f.filename FROM expr32_wrap_file f
-            WHERE f.ID = (
-              SELECT r.file FROM expr32_wrap_rev r WHERE r.src = expr32_wrap_src.ID ORDER BY r.created DESC LIMIT 1
-            )
-            LIMIT 1) AS filename,
-          (((SELECT f.mime FROM expr32_wrap_file f
-            WHERE f.ID = (
-              SELECT r.file FROM expr32_wrap_rev r WHERE r.src = expr32_wrap_src.ID ORDER BY r.created DESC LIMIT 1
-            )
-            LIMIT 1)) = ('application/pdf')) AS `operation::pdf`,
-          ref_type.`type:description` AS `type::description`,
-          ref_type.`type:canView` AS `type::canView`
-        FROM expr32_wrap_src
-        LEFT JOIN (
-          SELECT ID AS `type:ID`, name AS `type:description`, TRUE AS `type:canView`
-          FROM expr32_wrap_kind
-        ) AS ref_type ON ref_type.`type:ID` = expr32_wrap_src.kind
-        WHERE TRUE
-      ) AS t
-      WHERE COALESCE(t.archive, FALSE) IN (FALSE, NULL)
-      ORDER BY t.ID
-    expect:
-      rows: 2
-      data:
-        - ID: 1
-          file: 100
-          filename: one.pdf
-          operation::pdf: true
-          type::description: General
-          type::canView: true
-        - ID: 2
-          file: 101
-          filename: two.pdf
-          operation::pdf: true
-          type::description: null
-          type::canView: null
-
-  - name: "INSERT VALUES accepts scalar subselect in value expression"
-    setup:
-      - sql: "DROP TABLE IF EXISTS expr32_ins_src"
-      - sql: "DROP TABLE IF EXISTS expr32_ins_dst"
-      - sql: "CREATE TABLE expr32_ins_src (id INT PRIMARY KEY, val INT)"
-      - sql: "CREATE TABLE expr32_ins_dst (id INT PRIMARY KEY, picked INT)"
-      - sql: "INSERT INTO expr32_ins_src (id, val) VALUES (1, 10), (2, 20)"
-    cleanup:
-      - sql: "DROP TABLE IF EXISTS expr32_ins_src"
-      - sql: "DROP TABLE IF EXISTS expr32_ins_dst"
-    sql: >
-      INSERT INTO expr32_ins_dst (id, picked)
-      VALUES (1, (SELECT s.val FROM expr32_ins_src s ORDER BY s.id DESC LIMIT 1))
+- name: Cold group initialization keeps transaction-local rows out of other sessions
+  steps:
+  - session_id: es_cache_isolation_writer
+    sql: START ACID TRANSACTION
+  - session_id: es_cache_isolation_writer
+    sql: UPDATE es_cache_tx SET amount=777,state='pending' WHERE id=1
     expect:
       affected_rows: 1
-
-  - name: "No-FROM projection accepts scalar subselect alongside literal field"
-    setup:
-      - sql: "DROP TABLE IF EXISTS expr32_ins_src"
-      - sql: "CREATE TABLE expr32_ins_src (id INT PRIMARY KEY, val INT)"
-      - sql: "INSERT INTO expr32_ins_src (id, val) VALUES (1, 10), (2, 20)"
-    cleanup:
-      - sql: "DROP TABLE IF EXISTS expr32_ins_src"
-    sql: >
-      SELECT 1 AS id,
-        (SELECT s.val FROM expr32_ins_src s ORDER BY s.id DESC LIMIT 1) AS picked
+  - session_id: es_cache_isolation_writer
+    sql: SELECT bucket,SUM(amount) AS total FROM es_cache_tx WHERE state='pending' GROUP BY bucket
     expect:
       rows: 1
       data:
-        - id: 1
-          picked: 20
-
-  - name: "EXISTS with UNION ALL branches over outer file id in select list"
-    setup:
-      - sql: "DROP TABLE IF EXISTS expr32_exists_file"
-      - sql: "DROP TABLE IF EXISTS expr32_exists_refa"
-      - sql: "DROP TABLE IF EXISTS expr32_exists_refb"
-      - sql: "CREATE TABLE expr32_exists_file (id INT PRIMARY KEY, filename VARCHAR(255))"
-      - sql: "CREATE TABLE expr32_exists_refa (id INT PRIMARY KEY, file INT)"
-      - sql: "CREATE TABLE expr32_exists_refb (id INT PRIMARY KEY, file INT)"
-      - sql: "INSERT INTO expr32_exists_file (id, filename) VALUES (3, 'offer.pdf'), (4, 'other.pdf')"
-      - sql: "INSERT INTO expr32_exists_refa (id, file) VALUES (1, 3)"
-      - sql: "INSERT INTO expr32_exists_refb (id, file) VALUES (1, 4)"
-    cleanup:
-      - sql: "DROP TABLE IF EXISTS expr32_exists_file"
-      - sql: "DROP TABLE IF EXISTS expr32_exists_refa"
-      - sql: "DROP TABLE IF EXISTS expr32_exists_refb"
-    sql: >
-      SELECT f.id, f.filename, EXISTS (
-        SELECT a.id FROM expr32_exists_refa a WHERE a.file = f.id
-        UNION ALL
-        SELECT b.id FROM expr32_exists_refb b WHERE b.file = f.id
-      ) AS can_view
-      FROM expr32_exists_file f
-      ORDER BY f.id
+      - bucket: 0
+        total: 777
+  - session_id: es_cache_isolation_reader
+    sql: SELECT bucket,SUM(amount) AS total FROM es_cache_tx WHERE state='pending' GROUP BY bucket
+    expect:
+      rows: 0
+  - session_id: es_cache_isolation_writer
+    sql: SELECT (SELECT SUM(i.amount) FROM es_cache_tx i WHERE i.bucket=e.bucket AND i.state='pending') AS total FROM es_cache_tx e WHERE e.id=1
+    expect:
+      rows: 1
+      data:
+      - total: 777
+      contains:
+      - '777'
+  - session_id: es_cache_isolation_reader
+    sql: SELECT (SELECT SUM(i.amount) FROM es_cache_tx i WHERE i.bucket=e.bucket AND i.state='pending') AS total FROM es_cache_tx e WHERE e.id=1
+    expect:
+      rows: 1
+      data:
+      - total: null
+      contains:
+      - None
+      not_contains:
+      - '777'
+  - session_id: es_cache_isolation_writer
+    sql: ROLLBACK
+  - session_id: es_cache_isolation_reader
+    sql: SELECT bucket,SUM(amount) AS total FROM es_cache_tx WHERE state='pending' GROUP BY bucket
+    expect:
+      rows: 0
+  - session_id: es_cache_isolation_reader
+    sql: SELECT (SELECT SUM(i.amount) FROM es_cache_tx i WHERE i.bucket=e.bucket AND i.state='pending') AS total FROM es_cache_tx e WHERE e.id=1
+    expect:
+      rows: 1
+      data:
+      - total: null
+      contains:
+      - None
+      not_contains:
+      - '777'
+- name: Warm group cache preserves other-session visibility through rollback
+  steps:
+  - session_id: es_cache_isolation_reader
+    sql: SELECT bucket,SUM(amount) AS total FROM es_cache_tx GROUP BY bucket
     expect:
       rows: 2
       data:
-        - id: 3
-          filename: offer.pdf
-          can_view: true
-        - id: 4
-          filename: other.pdf
-          can_view: true
-
-  - name: "Aggregate over correlated scalar subselect keeps outer reference inputs"
-    setup:
-      - sql: "DROP TABLE IF EXISTS expr32_scalar_currency"
-      - sql: "DROP TABLE IF EXISTS expr32_scalar_offer"
-      - sql: "DROP TABLE IF EXISTS expr32_scalar_offer_element"
-      - sql: "CREATE TABLE expr32_scalar_currency (id INT PRIMARY KEY, wkz VARCHAR(10))"
-      - sql: "CREATE TABLE expr32_scalar_offer (id INT PRIMARY KEY, waehrung INT)"
-      - sql: "CREATE TABLE expr32_scalar_offer_element (id INT PRIMARY KEY, angebot INT, einzelpreis INT, menge INT)"
-      - sql: "INSERT INTO expr32_scalar_currency (id, wkz) VALUES (1, 'EUR')"
-      - sql: "INSERT INTO expr32_scalar_offer (id, waehrung) VALUES (1, 1)"
-      - sql: "INSERT INTO expr32_scalar_offer_element (id, angebot, einzelpreis, menge) VALUES (1, 1, 10, 2)"
-    cleanup:
-      - sql: "DROP TABLE IF EXISTS expr32_scalar_offer_element"
-      - sql: "DROP TABLE IF EXISTS expr32_scalar_offer"
-      - sql: "DROP TABLE IF EXISTS expr32_scalar_currency"
-    sql: >
-      SELECT MAX((
-        SELECT c.wkz FROM expr32_scalar_currency c
-        WHERE c.id = (SELECT o.waehrung FROM expr32_scalar_offer o WHERE o.id = oe.angebot LIMIT 1)
-        LIMIT 1
-      )) AS unit2
-      FROM expr32_scalar_offer_element oe
-      WHERE oe.angebot = 1
+      - bucket: 0
+        total: 40
+      - bucket: 1
+        total: 20
+      contains:
+      - '40'
+      - '20'
+      not_contains:
+      - '807'
+  - session_id: es_cache_isolation_writer
+    sql: START ACID TRANSACTION
+  - session_id: es_cache_isolation_writer
+    sql: UPDATE es_cache_tx SET amount=777 WHERE id=1
     expect:
-      rows: 1
+      affected_rows: 1
+  - session_id: es_cache_isolation_writer
+    sql: SELECT bucket,SUM(amount) AS total FROM es_cache_tx GROUP BY bucket
+    expect:
+      rows: 2
       data:
-        - unit2: EUR
-
-  - name: "Scalar subselect multiple rows errors"
-    sql: "SELECT (SELECT val FROM t2 WHERE owner = 2) AS v"
+      - bucket: 0
+        total: 807
+      - bucket: 1
+        total: 20
+      contains:
+      - '807'
+      - '20'
+  - session_id: es_cache_isolation_reader
+    sql: SELECT bucket,SUM(amount) AS total FROM es_cache_tx GROUP BY bucket
+    expect:
+      rows: 2
+      data:
+      - bucket: 0
+        total: 40
+      - bucket: 1
+        total: 20
+      contains:
+      - '40'
+      - '20'
+      not_contains:
+      - '807'
+  - session_id: es_cache_isolation_writer
+    sql: ROLLBACK
+  - session_id: es_cache_isolation_reader
+    sql: SELECT bucket,SUM(amount) AS total FROM es_cache_tx GROUP BY bucket
+    expect:
+      rows: 2
+      data:
+      - bucket: 0
+        total: 40
+      - bucket: 1
+        total: 20
+      contains:
+      - '40'
+      - '20'
+      not_contains:
+      - '807'
+- name: Canonical scalar cache rows survive consumer rollback after initialization
+  setup:
+  - scm: "(begin\n  (define src (sql_capture_source_declarations (list \"e\" \"memcp-tests\" \"es_cache_tx\" false nil nil) nil nil))\n  (define ag (list (list (quote get_column) \"e\" false \"amount\" false) (quote +) 0))\n  (define value_col (aggregate_col_name_using src ag))\n  (createtable \"memcp-tests\" \".cache-scalar-lifecycle\"\n    (list (list \"unique\" \"group\" (list \"k0\"))\n      (list \"column\" \"k0\" \"int\" (list) (list))\n      (list \"column\" value_col \"any\" (list) (list)))\n    '(\"engine\" \"cache\")))\n"
+  steps:
+  - scm: "(begin\n  (define source (sql_capture_source_declarations (list \"e\" \"memcp-tests\" \"es_cache_tx\" false nil nil) nil nil))\n  (define ag (list (list (quote get_column) \"e\" false \"amount\" false) (quote +) 0))\n  (define fill (sql_queryplan_compile_formula nil\n    (build_base_group_into_plan \"memcp-tests\" \"es_cache_tx\" \"e\" source \".cache-scalar-lifecycle\" '(1) '(\"k0\") true (list ag) (list)) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs))))\n  (define consumer (newsession))\n  (with_autocommit consumer nil 0 \"scalar cache consumer\" (lambda (tx)\n    (begin\n      (initialize_cache_table tx (table \"memcp-tests\" false \".cache-scalar-lifecycle\" false nil)\n        (list (table \"memcp-tests\" false \"es_cache_tx\" false nil))\n        (lambda (_tx) true)\n        (lambda (tx) (sql_execute_formula consumer tx fill (lambda (_row) true) (lambda (_fields) true) '()))\n        (lambda (_tx) true))\n      (error\
+      \ \"consumer failed after canonical scalar initialization\")))))\n"
     expect:
       error: true
-
-  - name: "Repeated scalar cardinality error does not leave an empty initialized cache"
-    sql: "SELECT (SELECT val FROM t2 WHERE owner = 2) AS v"
+  - sql: SELECT k0 FROM `.cache-scalar-lifecycle`
+    expect:
+      rows: 1
+      contains:
+      - '1'
+  - scm: "(initialize_cache_table nil (table \"memcp-tests\" false \".cache-scalar-lifecycle\" false nil)\n  (list (table \"memcp-tests\" false \"es_cache_tx\" false nil))\n  (lambda (_tx) (error \"ready scalar cache must not register again\"))\n  (lambda (_tx) (error \"ready scalar cache must not fill again\"))\n  (lambda (_tx) true))\n"
+    expect:
+      rows: 1
+      contains:
+      - 'False'
+  cleanup:
+  - sql: DROP TABLE `.cache-scalar-lifecycle`
+- name: Global aggregate cache remains initialized after a consumer cardinality error
+  steps:
+  - sql: SELECT (SELECT SUM(amount) FROM es_cache_tx) AS total, (SELECT val FROM t2 WHERE owner=2) AS invalid_scalar FROM es_cache_tx WHERE id=1
     expect:
       error: true
-
-  - name: "Correlated scalar subselect multiple rows errors"
-    sql: "SELECT (SELECT val FROM t2 WHERE owner = t1.id) AS v FROM (SELECT 2 AS id) AS t1"
+  - sql: SELECT (SELECT SUM(amount) FROM es_cache_tx) AS total FROM es_cache_tx WHERE id=1
+    expect:
+      rows: 1
+      data:
+      - total: 60
+      contains:
+      - '60'
+  - sql: SELECT (SELECT SUM(amount) FROM es_cache_tx) AS total, (SELECT val FROM t2 WHERE owner=2) AS invalid_scalar FROM es_cache_tx WHERE id=1
     expect:
       error: true
-
-  - name: "IN constant list still supported"
-    sql: "SELECT 1 WHERE 1 IN (1,2,3)"
-    expect:
-      rows: 1
-
-  - name: "IN subselect with DISTINCT parses and executes"
-    sql: "SELECT id FROM t1 WHERE id IN (SELECT DISTINCT owner FROM t2)"
+  - sql: SELECT (SELECT SUM(amount) FROM es_cache_tx) AS total FROM es_cache_tx WHERE id=1
     expect:
       rows: 1
       data:
-        - id: 4
-
-  - name: "NOT IN subselect with DISTINCT"
-    sql: "SELECT id FROM t1 WHERE id NOT IN (SELECT DISTINCT owner FROM t2 WHERE owner < 3)"
+      - total: 60
+      contains:
+      - '60'
+  - sql: UPDATE es_cache_tx SET amount=11 WHERE id=1
+    expect:
+      affected_rows: 1
+  - sql: SELECT (SELECT SUM(amount) FROM es_cache_tx) AS total FROM es_cache_tx WHERE id=1
     expect:
       rows: 1
       data:
-        - id: 4
-
-  - name: "IN subselect DISTINCT with derived table and LEFT JOIN parses"
-    sql: >
-      SELECT id FROM t1 WHERE id IN (
-        SELECT DISTINCT t.owner FROM (
-          SELECT owner, val FROM t2
-        ) AS t
-        LEFT JOIN t1 AS ref ON t.owner = ref.id
-        WHERE TRUE
-      )
+      - total: 61
+      contains:
+      - '61'
+  - sql: UPDATE es_cache_tx SET amount=10 WHERE id=1
+    expect:
+      affected_rows: 1
+  - sql: SELECT (SELECT SUM(amount) FROM es_cache_tx) AS total FROM es_cache_tx WHERE id=1
     expect:
       rows: 1
       data:
-        - id: 4
+      - total: 60
+      contains:
+      - '60'
+- name: IN subselect simple
+  sql: SELECT 1 WHERE 1 IN (SELECT 1)
+  expect:
+    rows: 1
+- name: NOT IN subselect simple
+  sql: SELECT 1 WHERE 1 NOT IN (SELECT 1)
+  expect:
+    rows: 0
+- name: EXISTS subselect
+  sql: SELECT 1 WHERE EXISTS (SELECT 1)
+  expect:
+    rows: 1
+- name: Scalar subselect in SELECT list
+  sql: SELECT (SELECT 1) AS x
+  expect:
+    rows: 1
+    data:
+    - x: 1
+- name: Scalar subselect without correlation
+  sql: SELECT (SELECT val FROM t2 WHERE owner = 1) AS v
+  expect:
+    rows: 1
+    data:
+    - v: 42
+- name: EXPLAIN IR exposes uncorrelated scalar fallback reasons
+  fail_comment: query is not fully decorrelated anymore; logical IR must not contain subquery markers
+  sql: EXPLAIN IR SELECT (SELECT val FROM t2 WHERE owner = 1) AS v
+  expect:
+    contains:
+    - scalar-events
+    - inline-uncorrelated
+    - legacy-fallback-non-aggregate
+    not_contains:
+    - inner_select
+    - dependent-subquery
+- name: Scalar subselect without LIMIT rejects multiple rows
+  sql: SELECT (SELECT val FROM t2 WHERE owner = 2) AS v
+  expect:
+    error: true
+- name: Scalar subselect ORDER BY LIMIT 1
+  sql: SELECT (SELECT val FROM t2 WHERE owner = 3 ORDER BY val DESC LIMIT 1) AS v
+  expect:
+    rows: 1
+    data:
+    - v: 42
+- name: Scalar subselect ORDER BY LIMIT 1 OFFSET 1
+  sql: SELECT (SELECT val FROM t2 WHERE owner = 3 ORDER BY val DESC LIMIT 1 OFFSET 1) AS v
+  expect:
+    rows: 1
+    data:
+    - v: 41
+- name: Scalar subselect aggregate COUNT
+  sql: SELECT (SELECT COUNT(1) FROM t2 WHERE owner = 2 LIMIT 1) AS cnt
+  expect:
+    rows: 1
+    data:
+    - cnt: 2
+- name: Scalar subselect aggregate COUNT star
+  sql: SELECT (SELECT COUNT(*) FROM t2 WHERE owner = 2 LIMIT 1) AS cnt
+  expect:
+    rows: 1
+    data:
+    - cnt: 2
+- name: Scalar subselect aggregate HAVING false
+  sql: SELECT (SELECT COUNT(1) FROM t2 WHERE owner = 2 HAVING COUNT(1) > 5) AS cnt
+  expect:
+    rows: 1
+    data:
+    - cnt: null
+- name: Scalar subselect GROUP BY with HAVING
+  sql: SELECT (SELECT COUNT(1) FROM t2 GROUP BY owner HAVING owner = 2) AS cnt
+  expect:
+    rows: 1
+    data:
+    - cnt: 2
+- name: Scalar subselect GROUP BY ORDER+LIMIT
+  sql: SELECT (SELECT owner FROM t2 GROUP BY owner ORDER BY COUNT(1) DESC, owner ASC LIMIT 1) AS top_owner
+  expect:
+    rows: 1
+    data:
+    - top_owner: 2
+- name: Scalar correlated subselect in SELECT list
+  sql: SELECT (SELECT val FROM t2 WHERE owner = t1.id) AS v FROM t1
+  expect:
+    rows: 1
+    data:
+    - v: 55
+- name: Scalar correlated subselect without LIMIT rejects multiple rows
+  sql: SELECT id, (SELECT val FROM t2 WHERE owner = t3.id) AS v FROM t3 ORDER BY id
+  expect:
+    error: true
+- name: Scalar correlated grouped subselect with non-equality rejects multiple rows
+  sql: SELECT id, (SELECT owner FROM t2 WHERE owner <= t3.id GROUP BY owner ORDER BY owner) AS o FROM t3 ORDER BY id
+  expect:
+    error: true
+- name: Scalar correlated subselect ORDER BY LIMIT 1
+  sql: SELECT id, (SELECT val FROM t2 WHERE owner = t3.id ORDER BY val DESC LIMIT 1) AS v FROM t3 ORDER BY id
+  expect:
+    rows: 4
+    data:
+    - id: 1
+      v: 42
+    - id: 2
+      v: 42
+    - id: 3
+      v: 42
+    - id: 4
+      v: 55
+- name: EXPLAIN IR exposes correlated scalar unnest reason
+  fail_comment: query is not fully decorrelated anymore; logical IR must not contain subquery markers
+  sql: EXPLAIN IR SELECT id, (SELECT val FROM t2 WHERE owner = t3.id ORDER BY val DESC LIMIT 1) AS v FROM t3 ORDER BY id
+  expect:
+    contains:
+    - scalar-events
+    - prefer-unnest
+    - limit-partition-cols 1
+    - partition-aliases ("_unn_t2_0")
+    not_contains:
+    - inner_select
+    - dependent-subquery
+    - __scalar_promise_
+    - scan-tagged-table
+    - inline-grouped-non-domain-correlation
+- name: Derived table with scalar aggregate subselect
+  sql: SELECT t.* FROM (SELECT id, (SELECT COUNT(1) FROM t2 WHERE owner = t3.id LIMIT 1) AS cnt FROM t3) AS t ORDER BY id
+  expect:
+    rows: 4
+    data:
+    - id: 1
+      cnt: 1
+    - id: 2
+      cnt: 2
+    - id: 3
+      cnt: 2
+    - id: 4
+      cnt: 1
+- name: EXPLAIN IR exposes correlated aggregate inline reason
+  fail_comment: query is not fully decorrelated anymore; logical IR must not contain subquery markers
+  sql: EXPLAIN IR SELECT (SELECT COUNT(1) FROM t2 WHERE owner = t1.id LIMIT 1) AS cnt FROM t1
+  expect:
+    contains:
+    - scalar-events
+    - inline-direct-agg-scan
+    not_contains:
+    - inner_select
+    - dependent-subquery
+    - scalar_aggregate_probe
+- name: EXPLAIN IR exposes grouped scalar fallback reason
+  fail_comment: query is not fully decorrelated anymore; logical IR must not contain subquery markers
+  sql: EXPLAIN IR SELECT (SELECT COUNT(1) FROM t2 GROUP BY owner HAVING owner = t1.id) AS cnt FROM t1
+  expect:
+    contains:
+    - scalar-events
+    - inline-grouped-non-domain-correlation
+    not_contains:
+    - inner_select
+    - dependent-subquery
+- name: Scalar subselect preserves outer rows on missing ref
+  sql: SELECT id, (SELECT description FROM t4 WHERE id = t3.ref) AS d FROM t3 ORDER BY id
+  expect:
+    rows: 4
+    data:
+    - id: 1
+      d: alpha
+    - id: 2
+      d: beta
+    - id: 3
+      d: null
+    - id: 4
+      d: null
+- name: Scalar correlated subselect references derived-table computed column
+  sql: 'SELECT x, (SELECT COUNT(1) FROM t2 WHERE owner = x) AS cnt FROM (SELECT id AS x FROM t3) AS d ORDER BY x
 
+    '
+  expect:
+    rows: 4
+    data:
+    - x: 1
+      cnt: 1
+    - x: 2
+      cnt: 2
+    - x: 3
+      cnt: 2
+    - x: 4
+      cnt: 1
+- name: Scalar subselect in boolean NULL-or-equals expression
+  sql: 'SELECT COUNT(1) AS cnt FROM es_doc WHERE (((((SELECT Tables_Doc_defaultDoctype FROM userconfig WHERE userconfig.ID = 1 LIMIT 1)) IS NULL) AND ((es_doc.type) IS NULL)) OR ((es_doc.type) = ((SELECT Tables_Doc_defaultDoctype FROM userconfig WHERE userconfig.ID = 1 LIMIT 1)))) AND (NOT (es_doc.archive))
+
+    '
+  expect:
+    rows: 1
+    data:
+    - cnt: 1
+- name: Scalar COUNT subselect in SELECT list with outer FROM table
+  sql: 'SELECT 1, (SELECT COUNT(1) FROM es_doc WHERE (((((SELECT Tables_Doc_defaultDoctype FROM userconfig WHERE userconfig.ID = 1 LIMIT 1)) IS NULL) AND ((es_doc.type) IS NULL)) OR ((es_doc.type) = ((SELECT Tables_Doc_defaultDoctype FROM userconfig WHERE userconfig.ID = 1 LIMIT 1)))) AND (NOT (es_doc.archive)) LIMIT 1) AS badgeDoc FROM login WHERE ID = 1
+
+    '
+  expect:
+    rows: 1
+    data:
+    - badgeDoc: 1
+- name: Sibling scalar subselects in outer projection stay isolated
+  sql: 'SELECT (SELECT COUNT(1) FROM es_doc WHERE (((((SELECT Tables_Doc_defaultDoctype FROM userconfig WHERE userconfig.ID = 1 LIMIT 1)) IS NULL) AND ((es_doc.type) IS NULL)) OR ((es_doc.type) = ((SELECT Tables_Doc_defaultDoctype FROM userconfig WHERE userconfig.ID = 1 LIMIT 1)))) AND (NOT (es_doc.archive)) LIMIT 1) AS badgeDoc, (SELECT SUM(1) FROM t2 WHERE owner = 2 LIMIT 1) AS siblingCount FROM login WHERE ID = 1
+
+    '
+  expect:
+    rows: 1
+    data:
+    - badgeDoc: 1
+      siblingCount: 2
+- name: Derived table star keeps aliases built from doubly nested scalar subselects
+  sql: "SELECT t.* FROM (\n  SELECT\n    id,\n    (SELECT file FROM es_doc_revision WHERE es_doc = es_doc.id ORDER BY created DESC LIMIT 1) AS file,\n    (SELECT filename FROM es_fop_files\n      WHERE id = (\n        SELECT file FROM es_doc_revision WHERE es_doc = es_doc.id ORDER BY created DESC LIMIT 1\n      )\n    ) AS filename\n  FROM es_doc\n) AS t ORDER BY id\n"
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      file: 1
+      filename: Basics.pdf
+    - id: 2
+      file: 3
+      filename: Angebot.pdf
+- name: Raw lowercase columns resolve on derived table aliases with uppercase fields
+  setup:
+  - sql: DROP TABLE IF EXISTS expr32_alias_src
+  - sql: CREATE TABLE expr32_alias_src (id INT PRIMARY KEY, kind INT)
+  - sql: INSERT INTO expr32_alias_src (id, kind) VALUES (1, 7), (2, NULL)
+  cleanup:
+  - sql: DROP TABLE IF EXISTS expr32_alias_src
+  sql: "SELECT x.id, x.type FROM (\n  SELECT ID AS ID, kind AS TYPE\n  FROM expr32_alias_src\n) AS x WHERE x.id = 2\n"
+  expect:
+    rows: 1
+    data:
+    - id: 2
+      type: null
+- name: Qualified uppercase column resolves in nested scalar subselect
+  setup:
+  - sql: DROP TABLE IF EXISTS expr32_ns_cmp_src
+  - sql: DROP TABLE IF EXISTS expr32_ns_cmp_rev
+  - sql: DROP TABLE IF EXISTS expr32_ns_cmp_file
+  - sql: CREATE TABLE expr32_ns_cmp_src (id INT PRIMARY KEY)
+  - sql: CREATE TABLE expr32_ns_cmp_rev (id INT PRIMARY KEY, src INT, created INT, file INT)
+  - sql: CREATE TABLE expr32_ns_cmp_file (id INT PRIMARY KEY, mime VARCHAR(255))
+  - sql: INSERT INTO expr32_ns_cmp_src (id) VALUES (2)
+  - sql: INSERT INTO expr32_ns_cmp_file (id, mime) VALUES (3, 'application/pdf')
+  - sql: INSERT INTO expr32_ns_cmp_rev (id, src, created, file) VALUES (1, 2, 2000, 3)
+  cleanup:
+  - sql: DROP TABLE IF EXISTS expr32_ns_cmp_src
+  - sql: DROP TABLE IF EXISTS expr32_ns_cmp_rev
+  - sql: DROP TABLE IF EXISTS expr32_ns_cmp_file
+  sql: "SELECT\n  (((SELECT f.mime FROM expr32_ns_cmp_file f\n  WHERE f.ID = (\n    SELECT r.file FROM expr32_ns_cmp_rev r WHERE r.src = expr32_ns_cmp_src.ID ORDER BY r.created DESC LIMIT 1\n  )\n  LIMIT 1)) = ('application/pdf')) AS is_pdf\nFROM expr32_ns_cmp_src WHERE ID = 2\n"
+  expect:
+    rows: 1
+    data:
+    - is_pdf: true
+- name: Qualified uppercase column resolves in nested scalar and sibling projection
+  setup:
+  - sql: DROP TABLE IF EXISTS expr32_ns_proj_src
+  - sql: DROP TABLE IF EXISTS expr32_ns_proj_rev
+  - sql: DROP TABLE IF EXISTS expr32_ns_proj_file
+  - sql: CREATE TABLE expr32_ns_proj_src (id INT PRIMARY KEY)
+  - sql: CREATE TABLE expr32_ns_proj_rev (id INT PRIMARY KEY, src INT, created INT, file INT)
+  - sql: CREATE TABLE expr32_ns_proj_file (id INT PRIMARY KEY, filename VARCHAR(255), mime VARCHAR(255))
+  - sql: INSERT INTO expr32_ns_proj_src (id) VALUES (2)
+  - sql: INSERT INTO expr32_ns_proj_file (id, filename, mime) VALUES (3, 'sample.pdf', 'application/pdf')
+  - sql: INSERT INTO expr32_ns_proj_rev (id, src, created, file) VALUES (1, 2, 2000, 3)
+  cleanup:
+  - sql: DROP TABLE IF EXISTS expr32_ns_proj_src
+  - sql: DROP TABLE IF EXISTS expr32_ns_proj_rev
+  - sql: DROP TABLE IF EXISTS expr32_ns_proj_file
+  sql: "SELECT\n  (((SELECT f.mime FROM expr32_ns_proj_file f\n  WHERE f.ID = (\n    SELECT r.file FROM expr32_ns_proj_rev r WHERE r.src = expr32_ns_proj_src.ID ORDER BY r.created DESC LIMIT 1\n  )\n  LIMIT 1)) = ('application/pdf')) AS is_pdf,\n  (SELECT f.filename FROM expr32_ns_proj_file f\n  WHERE f.ID = (\n    SELECT r.file FROM expr32_ns_proj_rev r WHERE r.src = expr32_ns_proj_src.ID ORDER BY r.created DESC LIMIT 1\n  )\n  LIMIT 1) AS filename\nFROM expr32_ns_proj_src WHERE ID = 2\n"
+  expect:
+    rows: 1
+    data:
+    - is_pdf: true
+      filename: sample.pdf
+- name: Derived join view subset keeps nested scalar file metadata
+  setup:
+  - sql: DROP TABLE IF EXISTS expr32_view_src
+  - sql: DROP TABLE IF EXISTS expr32_view_rev
+  - sql: DROP TABLE IF EXISTS expr32_view_file
+  - sql: DROP TABLE IF EXISTS expr32_view_kind
+  - sql: CREATE TABLE expr32_view_src (ID INT PRIMARY KEY, kind INT)
+  - sql: CREATE TABLE expr32_view_rev (id INT PRIMARY KEY, src INT, created INT, file INT)
+  - sql: CREATE TABLE expr32_view_file (id INT PRIMARY KEY, filename VARCHAR(255), mime VARCHAR(255))
+  - sql: CREATE TABLE expr32_view_kind (ID INT PRIMARY KEY, name VARCHAR(255))
+  - sql: INSERT INTO expr32_view_src (ID, kind) VALUES (2, NULL)
+  - sql: INSERT INTO expr32_view_file (id, filename, mime) VALUES (3, 'sample.pdf', 'application/pdf')
+  - sql: INSERT INTO expr32_view_rev (id, src, created, file) VALUES (1, 2, 2000, 3)
+  - sql: INSERT INTO expr32_view_kind (ID, name) VALUES (7, 'General')
+  cleanup:
+  - sql: DROP TABLE IF EXISTS expr32_view_src
+  - sql: DROP TABLE IF EXISTS expr32_view_rev
+  - sql: DROP TABLE IF EXISTS expr32_view_file
+  - sql: DROP TABLE IF EXISTS expr32_view_kind
+  sql: "SELECT\n  expr32_view_src.ID AS ID,\n  (SELECT r.file FROM expr32_view_rev r WHERE r.src = expr32_view_src.ID ORDER BY r.created DESC LIMIT 1) AS file,\n  (SELECT f.filename FROM expr32_view_file f\n    WHERE f.ID = (\n      SELECT r.file FROM expr32_view_rev r WHERE r.src = expr32_view_src.ID ORDER BY r.created DESC LIMIT 1\n    )\n    LIMIT 1) AS filename,\n  (((SELECT f.mime FROM expr32_view_file f\n    WHERE f.ID = (\n      SELECT r.file FROM expr32_view_rev r WHERE r.src = expr32_view_src.ID ORDER BY r.created DESC LIMIT 1\n    )\n    LIMIT 1)) = ('application/pdf')) AS `operation::60832d378812d11989e4915f`,\n  ref_type.`type:description` AS `type::description`,\n  ref_type.`type:canView` AS `type::canView`,\n  TRUE AS `operation::edit`,\n  TRUE AS `operation::view`\nFROM expr32_view_src LEFT JOIN (\n  SELECT ID AS `type:ID`, name AS `type:description`, TRUE AS `type:canView`\n  FROM expr32_view_kind\n) AS ref_type ON ref_type.`type:ID` = expr32_view_src.kind WHERE ID = 2\n"
+  expect:
+    rows: 1
+    data:
+    - ID: 2
+      file: 3
+      filename: sample.pdf
+      operation::60832d378812d11989e4915f: true
+      type::description: null
+      type::canView: null
+      operation::edit: true
+      operation::view: true
+- name: Wrapped derived view keeps nested scalar file metadata with inner LEFT JOIN
+  setup:
+  - sql: DROP TABLE IF EXISTS expr32_wrap_src
+  - sql: DROP TABLE IF EXISTS expr32_wrap_rev
+  - sql: DROP TABLE IF EXISTS expr32_wrap_file
+  - sql: DROP TABLE IF EXISTS expr32_wrap_kind
+  - sql: CREATE TABLE expr32_wrap_src (ID INT PRIMARY KEY, kind INT, archive BOOL)
+  - sql: CREATE TABLE expr32_wrap_rev (id INT PRIMARY KEY, src INT, created INT, file INT)
+  - sql: CREATE TABLE expr32_wrap_file (id INT PRIMARY KEY, filename VARCHAR(255), mime VARCHAR(255))
+  - sql: CREATE TABLE expr32_wrap_kind (ID INT PRIMARY KEY, name VARCHAR(255))
+  - sql: INSERT INTO expr32_wrap_src (ID, kind, archive) VALUES (1, 7, FALSE), (2, NULL, FALSE)
+  - sql: INSERT INTO expr32_wrap_file (id, filename, mime) VALUES (100, 'one.pdf', 'application/pdf'), (101, 'two.pdf', 'application/pdf')
+  - sql: INSERT INTO expr32_wrap_rev (id, src, created, file) VALUES (1, 1, 1000, 100), (2, 2, 2000, 101)
+  - sql: INSERT INTO expr32_wrap_kind (ID, name) VALUES (7, 'General')
+  cleanup:
+  - sql: DROP TABLE IF EXISTS expr32_wrap_src
+  - sql: DROP TABLE IF EXISTS expr32_wrap_rev
+  - sql: DROP TABLE IF EXISTS expr32_wrap_file
+  - sql: DROP TABLE IF EXISTS expr32_wrap_kind
+  sql: "SELECT t.ID, t.file, t.filename, t.`operation::pdf`, t.`type::description`, t.`type::canView` FROM (\n  SELECT\n    expr32_wrap_src.ID AS ID,\n    expr32_wrap_src.archive AS archive,\n    (SELECT r.file FROM expr32_wrap_rev r WHERE r.src = expr32_wrap_src.ID ORDER BY r.created DESC LIMIT 1) AS file,\n    (SELECT f.filename FROM expr32_wrap_file f\n      WHERE f.ID = (\n        SELECT r.file FROM expr32_wrap_rev r WHERE r.src = expr32_wrap_src.ID ORDER BY r.created DESC LIMIT 1\n      )\n      LIMIT 1) AS filename,\n    (((SELECT f.mime FROM expr32_wrap_file f\n      WHERE f.ID = (\n        SELECT r.file FROM expr32_wrap_rev r WHERE r.src = expr32_wrap_src.ID ORDER BY r.created DESC LIMIT 1\n      )\n      LIMIT 1)) = ('application/pdf')) AS `operation::pdf`,\n    ref_type.`type:description` AS `type::description`,\n    ref_type.`type:canView` AS `type::canView`\n  FROM expr32_wrap_src\n  LEFT JOIN (\n    SELECT ID AS `type:ID`, name AS `type:description`, TRUE AS `type:canView`\n\
+    \    FROM expr32_wrap_kind\n  ) AS ref_type ON ref_type.`type:ID` = expr32_wrap_src.kind\n  WHERE TRUE\n) AS t WHERE COALESCE(t.archive, FALSE) IN (FALSE, NULL) ORDER BY t.ID\n"
+  expect:
+    rows: 2
+    data:
+    - ID: 1
+      file: 100
+      filename: one.pdf
+      operation::pdf: true
+      type::description: General
+      type::canView: true
+    - ID: 2
+      file: 101
+      filename: two.pdf
+      operation::pdf: true
+      type::description: null
+      type::canView: null
+- name: INSERT VALUES accepts scalar subselect in value expression
+  setup:
+  - sql: DROP TABLE IF EXISTS expr32_ins_src
+  - sql: DROP TABLE IF EXISTS expr32_ins_dst
+  - sql: CREATE TABLE expr32_ins_src (id INT PRIMARY KEY, val INT)
+  - sql: CREATE TABLE expr32_ins_dst (id INT PRIMARY KEY, picked INT)
+  - sql: INSERT INTO expr32_ins_src (id, val) VALUES (1, 10), (2, 20)
+  cleanup:
+  - sql: DROP TABLE IF EXISTS expr32_ins_src
+  - sql: DROP TABLE IF EXISTS expr32_ins_dst
+  sql: 'INSERT INTO expr32_ins_dst (id, picked) VALUES (1, (SELECT s.val FROM expr32_ins_src s ORDER BY s.id DESC LIMIT 1))
+
+    '
+  expect:
+    affected_rows: 1
+- name: No-FROM projection accepts scalar subselect alongside literal field
+  setup:
+  - sql: DROP TABLE IF EXISTS expr32_ins_src
+  - sql: CREATE TABLE expr32_ins_src (id INT PRIMARY KEY, val INT)
+  - sql: INSERT INTO expr32_ins_src (id, val) VALUES (1, 10), (2, 20)
+  cleanup:
+  - sql: DROP TABLE IF EXISTS expr32_ins_src
+  sql: "SELECT 1 AS id,\n  (SELECT s.val FROM expr32_ins_src s ORDER BY s.id DESC LIMIT 1) AS picked\n"
+  expect:
+    rows: 1
+    data:
+    - id: 1
+      picked: 20
+- name: EXISTS with UNION ALL branches over outer file id in select list
+  setup:
+  - sql: DROP TABLE IF EXISTS expr32_exists_file
+  - sql: DROP TABLE IF EXISTS expr32_exists_refa
+  - sql: DROP TABLE IF EXISTS expr32_exists_refb
+  - sql: CREATE TABLE expr32_exists_file (id INT PRIMARY KEY, filename VARCHAR(255))
+  - sql: CREATE TABLE expr32_exists_refa (id INT PRIMARY KEY, file INT)
+  - sql: CREATE TABLE expr32_exists_refb (id INT PRIMARY KEY, file INT)
+  - sql: INSERT INTO expr32_exists_file (id, filename) VALUES (3, 'offer.pdf'), (4, 'other.pdf')
+  - sql: INSERT INTO expr32_exists_refa (id, file) VALUES (1, 3)
+  - sql: INSERT INTO expr32_exists_refb (id, file) VALUES (1, 4)
+  cleanup:
+  - sql: DROP TABLE IF EXISTS expr32_exists_file
+  - sql: DROP TABLE IF EXISTS expr32_exists_refa
+  - sql: DROP TABLE IF EXISTS expr32_exists_refb
+  sql: "SELECT f.id, f.filename, EXISTS (\n  SELECT a.id FROM expr32_exists_refa a WHERE a.file = f.id\n  UNION ALL\n  SELECT b.id FROM expr32_exists_refb b WHERE b.file = f.id\n) AS can_view FROM expr32_exists_file f ORDER BY f.id\n"
+  expect:
+    rows: 2
+    data:
+    - id: 3
+      filename: offer.pdf
+      can_view: true
+    - id: 4
+      filename: other.pdf
+      can_view: true
+- name: Aggregate over correlated scalar subselect keeps outer reference inputs
+  setup:
+  - sql: DROP TABLE IF EXISTS expr32_scalar_currency
+  - sql: DROP TABLE IF EXISTS expr32_scalar_offer
+  - sql: DROP TABLE IF EXISTS expr32_scalar_offer_element
+  - sql: CREATE TABLE expr32_scalar_currency (id INT PRIMARY KEY, wkz VARCHAR(10))
+  - sql: CREATE TABLE expr32_scalar_offer (id INT PRIMARY KEY, waehrung INT)
+  - sql: CREATE TABLE expr32_scalar_offer_element (id INT PRIMARY KEY, angebot INT, einzelpreis INT, menge INT)
+  - sql: INSERT INTO expr32_scalar_currency (id, wkz) VALUES (1, 'EUR')
+  - sql: INSERT INTO expr32_scalar_offer (id, waehrung) VALUES (1, 1)
+  - sql: INSERT INTO expr32_scalar_offer_element (id, angebot, einzelpreis, menge) VALUES (1, 1, 10, 2)
+  cleanup:
+  - sql: DROP TABLE IF EXISTS expr32_scalar_offer_element
+  - sql: DROP TABLE IF EXISTS expr32_scalar_offer
+  - sql: DROP TABLE IF EXISTS expr32_scalar_currency
+  sql: "SELECT MAX((\n  SELECT c.wkz FROM expr32_scalar_currency c\n  WHERE c.id = (SELECT o.waehrung FROM expr32_scalar_offer o WHERE o.id = oe.angebot LIMIT 1)\n  LIMIT 1\n)) AS unit2 FROM expr32_scalar_offer_element oe WHERE oe.angebot = 1\n"
+  expect:
+    rows: 1
+    data:
+    - unit2: EUR
+- name: Scalar subselect multiple rows errors
+  sql: SELECT (SELECT val FROM t2 WHERE owner = 2) AS v
+  expect:
+    error: true
+- name: Repeated scalar cardinality error does not leave an empty initialized cache
+  sql: SELECT (SELECT val FROM t2 WHERE owner = 2) AS v
+  expect:
+    error: true
+- name: Correlated scalar subselect multiple rows errors
+  sql: SELECT (SELECT val FROM t2 WHERE owner = t1.id) AS v FROM (SELECT 2 AS id) AS t1
+  expect:
+    error: true
+- name: IN constant list still supported
+  sql: SELECT 1 WHERE 1 IN (1,2,3)
+  expect:
+    rows: 1
+- name: IN subselect with DISTINCT parses and executes
+  sql: SELECT id FROM t1 WHERE id IN (SELECT DISTINCT owner FROM t2)
+  expect:
+    rows: 1
+    data:
+    - id: 4
+- name: NOT IN subselect with DISTINCT
+  sql: SELECT id FROM t1 WHERE id NOT IN (SELECT DISTINCT owner FROM t2 WHERE owner < 3)
+  expect:
+    rows: 1
+    data:
+    - id: 4
+- name: IN subselect DISTINCT with derived table and LEFT JOIN parses
+  sql: "SELECT id FROM t1 WHERE id IN (\n  SELECT DISTINCT t.owner FROM (\n    SELECT owner, val FROM t2\n  ) AS t\n  LEFT JOIN t1 AS ref ON t.owner = ref.id\n  WHERE TRUE\n)\n"
+  expect:
+    rows: 1
+    data:
+    - id: 4
 cleanup:
-  - sql: "DROP TABLE IF EXISTS es_cache_tx"
-  - sql: "DROP TABLE IF EXISTS userconfig"
-  - sql: "DROP TABLE IF EXISTS login"
-  - sql: "DROP TABLE IF EXISTS es_fop_files"
-  - sql: "DROP TABLE IF EXISTS es_doc_revision"
-  - sql: "DROP TABLE IF EXISTS es_doc"
-  - sql: "DROP TABLE IF EXISTS t4"
-  - sql: "DROP TABLE IF EXISTS t3"
-  - sql: "DROP TABLE IF EXISTS t2"
-  - sql: "DROP TABLE IF EXISTS t1"
+- sql: DROP TABLE IF EXISTS es_cache_tx
+- sql: DROP TABLE IF EXISTS userconfig
+- sql: DROP TABLE IF EXISTS login
+- sql: DROP TABLE IF EXISTS es_fop_files
+- sql: DROP TABLE IF EXISTS es_doc_revision
+- sql: DROP TABLE IF EXISTS es_doc
+- sql: DROP TABLE IF EXISTS t4
+- sql: DROP TABLE IF EXISTS t3
+- sql: DROP TABLE IF EXISTS t2
+- sql: DROP TABLE IF EXISTS t1

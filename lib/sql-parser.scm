@@ -394,15 +394,31 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 					(list (quote if) (show_index_where_expr where)
 						(list (quote resultrow) (quote row)) nil))))))
 
+	/* The native callback remains OLD/NEW/session/tx. Guarded source variants
+	compile the two row operands as explicit execution inputs, never session data. */
+	(define trigger_runtime_inputs (if (nil? planning_session) false (planning_session "__compile_trigger_source")))
+	(define trigger_row_input (lambda (row)
+		(if trigger_runtime_inputs
+			(list (quote nth) (quote __sql_runtime_inputs) (if (equal? row (quote OLD)) 0 1)) row)))
+	(define trigger_column_name (lambda (col)
+		(if (not trigger_runtime_inputs) col (begin
+			(define columns ((planning_session "__sql_trigger_context") "columns"))
+			(define declaration (coalesceNil
+				(find columns (lambda (item) (equal? (item "Field") col)) nil)
+				(find columns (lambda (item) (equal?? (item "Field") col)) nil)))
+			(if declaration (coalesceNil (declaration "StorageField") (declaration "Field")) col)))))
+	(define trigger_row_reference (lambda (row col)
+		(list (quote get_assoc) (trigger_row_input row) (trigger_column_name col))))
+
 	/* helper function for triggers: transform get_column to dict access */
 	/* (get_column "NEW" _ col _) -> (get_assoc NEW col) */
 	/* (get_column "OLD" _ col _) -> (get_assoc OLD col) */
 	/* (get_column nil _ col _) -> (get_assoc NEW col) for unqualified columns in trigger context */
 	/* ('session var) stays a normal session-function call in trigger scope */
 	(define transform_trigger_expr (lambda (expr) (match expr
-		'('get_column "NEW" _ col _) (list (symbol "get_assoc") (symbol "NEW") col)
-		'('get_column "OLD" _ col _) (list (symbol "get_assoc") (symbol "OLD") col)
-		'('get_column nil _ col _) (list (symbol "get_assoc") (symbol "NEW") col)
+		'('get_column "NEW" _ col _) (trigger_row_reference (quote NEW) col)
+		'('get_column "OLD" _ col _) (trigger_row_reference (quote OLD) col)
+		'('get_column nil _ col _) (trigger_row_reference (quote NEW) col)
 		'('session var) (list (symbol "session") var)
 		'('session var value) (list (symbol "session") var (transform_trigger_expr value))
 
@@ -413,8 +429,8 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 				/* Transform NEW/OLD refs in the subselect before passing to query planner.
 				Use a shallow transform that does NOT recurse into nested inner_selects. */
 				(define transform_new_old_shallow (lambda (e) (match e
-					'('get_column "NEW" _ col _) (list (symbol "get_assoc") (symbol "NEW") col)
-					'('get_column "OLD" _ col _) (list (symbol "get_assoc") (symbol "OLD") col)
+					'('get_column "NEW" _ col _) (trigger_row_reference (quote NEW) col)
+					'('get_column "OLD" _ col _) (trigger_row_reference (quote OLD) col)
 					(cons h t) (cons (transform_new_old_shallow h) (map t transform_new_old_shallow))
 					e)))
 				(define transformed_subquery (match subquery '(s tables fields condition group having order limit offset)
@@ -449,7 +465,7 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 		(match assignments
 			'() acc
 			(cons assignment rest) (match assignment '(col expr)
-				(build_trigger_sets (list (symbol "set_assoc") acc col (transform_trigger_expr expr)) rest)))))
+				(build_trigger_sets (list (symbol "set_assoc") acc (trigger_column_name col) (transform_trigger_expr expr)) rest)))))
 
 	/* compile_trigger_body: compile parsed trigger body to executable lambda */
 	/* Input: schema (database name for INSERT/UPDATE/DELETE statements) */
@@ -462,7 +478,7 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 	(define compile_trigger_body (lambda (schema timing body) (begin
 		/* The callback outlives CREATE TRIGGER's cached plan. Its DML guards
 		belong inside the callback, rather than the creator's guard dispatcher. */
-		(define planning_session (newsession))
+		(define planning_session (if trigger_runtime_inputs planning_session (newsession)))
 		(define params (list (symbol "OLD") (symbol "NEW") (symbol "session") (symbol "tx")))
 		(define is_after (or (equal? timing "after_insert") (equal? timing "after_update") (equal? timing "after_delete")))
 		(define changed_rows_sym (symbol "changed_rows"))
@@ -472,7 +488,7 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 		(define compile_set_assignments (lambda (assignments)
 			(map assignments (lambda (a) (match a '(col expr)
 				(list (symbol "set") changed_rows_sym
-					(list (symbol "set_assoc") changed_rows_sym col (transform_trigger_expr expr))))))))
+					(list (symbol "set_assoc") changed_rows_sym (trigger_column_name col) (transform_trigger_expr expr))))))))
 
 		/* Helper to compile a single statement */
 		/* For BEFORE triggers with SET: returns (set changed_rows ...) statements */
@@ -532,10 +548,10 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 						(define ignore (car (cdr (cdr (cdr (cdr stmt))))))
 						/* Transform: replace NEW/OLD column refs with get_assoc for trigger context */
 						(define transform_new_old (lambda (expr) (match expr
-							((symbol get_column) "NEW" _ col _) (list (symbol "get_assoc") (symbol "NEW") col)
-							((quote get_column) "NEW" _ col _) (list (symbol "get_assoc") (symbol "NEW") col)
-							((symbol get_column) "OLD" _ col _) (list (symbol "get_assoc") (symbol "OLD") col)
-							((quote get_column) "OLD" _ col _) (list (symbol "get_assoc") (symbol "OLD") col)
+							((symbol get_column) "NEW" _ col _) (trigger_row_reference (quote NEW) col)
+							((quote get_column) "NEW" _ col _) (trigger_row_reference (quote NEW) col)
+							((symbol get_column) "OLD" _ col _) (trigger_row_reference (quote OLD) col)
+							((quote get_column) "OLD" _ col _) (trigger_row_reference (quote OLD) col)
 							(cons h t) (cons (transform_new_old h) (map t transform_new_old))
 							expr)))
 						(define inner_t (transform_new_old inner))
@@ -575,8 +591,8 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 						(define where_raw (car (cdr (cdr (cdr stmt)))))
 						/* Transform NEW/OLD -> get_assoc */
 						(define fix_expr (lambda (expr) (match expr
-							'('get_column "NEW" _ col _) (list (symbol "get_assoc") (symbol "NEW") col)
-							'('get_column "OLD" _ col _) (list (symbol "get_assoc") (symbol "OLD") col)
+							'('get_column "NEW" _ col _) (trigger_row_reference (quote NEW) col)
+							'('get_column "OLD" _ col _) (trigger_row_reference (quote OLD) col)
 							(cons h t) (cons (fix_expr h) (map t fix_expr))
 							expr)))
 						(define t_cond (if (nil? where_raw) true (fix_expr where_raw)))
@@ -591,8 +607,8 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 						(define tbl (car (cdr stmt)))
 						(define where_raw (car (cdr (cdr stmt))))
 						(define fix_expr (lambda (expr) (match expr
-							'('get_column "NEW" _ col _) (list (symbol "get_assoc") (symbol "NEW") col)
-							'('get_column "OLD" _ col _) (list (symbol "get_assoc") (symbol "OLD") col)
+							'('get_column "NEW" _ col _) (trigger_row_reference (quote NEW) col)
+							'('get_column "OLD" _ col _) (trigger_row_reference (quote OLD) col)
 							(cons h t) (cons (fix_expr h) (map t fix_expr))
 							expr)))
 						(define t_cond (if (nil? where_raw) true (fix_expr where_raw)))
@@ -608,8 +624,8 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 						(define raw_defs (car (cdr (cdr stmt))))
 						(define where_raw (car (cdr (cdr (cdr stmt)))))
 						(define transform_dml (lambda (expr) (match expr
-							'('get_column "NEW" _ col _) (list (symbol "get_assoc") (symbol "NEW") col)
-							'('get_column "OLD" _ col _) (list (symbol "get_assoc") (symbol "OLD") col)
+							'('get_column "NEW" _ col _) (trigger_row_reference (quote NEW) col)
+							'('get_column "OLD" _ col _) (trigger_row_reference (quote OLD) col)
 							(cons head tail) (cons (transform_dml head) (map tail transform_dml))
 							expr
 						)))
@@ -632,8 +648,8 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 						(define assignments_raw (merge (car (cdr (cdr stmt)))))
 						(define where_raw (car (cdr (cdr (cdr stmt)))))
 						(define transform_dml (lambda (expr) (match expr
-							'('get_column "NEW" _ col _) (list (symbol "get_assoc") (symbol "NEW") col)
-							'('get_column "OLD" _ col _) (list (symbol "get_assoc") (symbol "OLD") col)
+							'('get_column "NEW" _ col _) (trigger_row_reference (quote NEW) col)
+							'('get_column "OLD" _ col _) (trigger_row_reference (quote OLD) col)
 							(cons head tail) (cons (transform_dml head) (map tail transform_dml))
 							expr
 						)))
@@ -672,12 +688,14 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 					/* Wrap in begin: define changed_rows, execute stmts, return changed_rows */
 					(list (symbol "lambda") params
 						(list (symbol "begin")
-							(list (symbol "define") changed_rows_sym (symbol "NEW"))
+							(list (symbol "define") changed_rows_sym (trigger_row_input (quote NEW)))
 							(cons '!begin (map valid_stmts (lambda (stmt) (begin
 								/* Later statements read the row after preceding SET NEW
 								assignments, including assignments inside IF branches. */
 								(define current_new (lambda (expr) (match expr
 									'('get_assoc 'NEW col) (list (quote get_assoc) changed_rows_sym col)
+									((symbol get_assoc) ((symbol nth) (symbol __sql_runtime_inputs) 1) col)
+									(list (quote get_assoc) changed_rows_sym col)
 									(cons head tail) (cons head (map tail current_new))
 									expr)))
 								(current_new stmt)))))
@@ -688,7 +706,7 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 				/* Validate: SET NEW is not allowed in AFTER triggers */
 				(if is_after
 					(error "SET NEW is not allowed in AFTER triggers - the row has already been written")
-					(list (symbol "lambda") params (build_trigger_sets (symbol "NEW") assignments)))
+					(list (symbol "lambda") params (build_trigger_sets (trigger_row_input (quote NEW)) assignments)))
 			)
 			/* Unknown body type - return no-op */
 			_ (list (symbol "lambda") params nil)
@@ -2375,19 +2393,20 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 			(atom "FOR" true) (atom "EACH" true) (atom "ROW" true)
 			(define body sql_trigger_body)
 		) (begin
-				/* MySQL validates trigger syntax now, but resolves referenced
-				relations when it fires. Retry unresolved names through the registered
-				source compiler; retain the error if the schema is still invalid. */
+				/* CREATE keeps cold validation. Physical code is not its durable
+				callback; current source variants are selected when the trigger fires. */
 				(define compiled (try (lambda () (compile_trigger_body schema timing (car (cdr body))))
-					(lambda (err) (if (and
-						(not (and planning_session (planning_session "__compile_trigger_source")))
+					(lambda (err) (if (and (not trigger_runtime_inputs)
 						(or (equal? err "table does not exist")
 							(match err (regex "^bind_query_names: (unknown relation alias:|Column does not exist:)" _ _) true _ false)))
-						/* The source compiler returns (quote (deferred_trigger plan)). */
-						'('eval '('nth '('nth '('sql_trigger_source_compile (car body)
-							'('list "schema" schema "table" tbl "name" name "timing" timing)) 1) 1))
-						(error err)))))
-				(list 'createtrigger (list 'table schema false tbl false) name timing (car body) "sql" (list 'quote (list 'deferred_trigger compiled)) true nil)
+						nil (error err)))))
+				(if trigger_runtime_inputs
+					compiled
+					(list (quote createtrigger) (list (quote table) schema false tbl false) name timing (car body) "sql"
+						(list (quote sql_trigger_source_compile) (car body)
+							(list (quote list) "schema" schema "table" tbl "name" name "timing" timing "schema_only" false
+								"columns" (list (quote sql_trigger_semantic_columns)
+									(list (quote show) (list (quote table) schema false tbl false (quote tx)) "columns" (quote tx))))) true nil))
 		))
 		/* DROP TRIGGER syntax */
 		(parser '((atom "DROP" true) (atom "TRIGGER" true) (define if_exists (? (atom "IF" true) (atom "EXISTS" true))) (define name sql_identifier))
@@ -2428,18 +2447,48 @@ different frontend (for example RDF) is used. */
 		"before_delete" "BEFORE DELETE"
 		"after_delete" "AFTER DELETE"
 		_ (error (concat "unsupported SQL trigger timing " timing)))))
-(define sql_trigger_source_compile (lambda (source context) (begin
-	(define sql (concat
-		"CREATE TRIGGER " (sql_trigger_quote_identifier (context "name")) " "
-		(sql_trigger_source_timing (context "timing")) " ON "
-		(sql_trigger_quote_identifier (context "table")) " FOR EACH ROW " source))
-	(define compile_session (newsession))
-	(compile_session "__compile_trigger_source" true)
-	(define source_policy (lambda (schema table write)
+(define sql_trigger_semantic_columns (lambda (columns)
+	(map (coalesceNil columns '()) (lambda (column)
+		(list "Field" (column "Field") "StorageField" (coalesceNil (column "StorageField") (column "Field"))
+			"RawType" (column "RawType") "Dimensions" (column "Dimensions")
+			"Collation" (column "Collation") "Null" (column "Null") "EnumValues" (column "EnumValues"))))))
+
+(define sql_trigger_semantic_context (lambda (context)
+	(list "schema" (context "schema") "table" (context "table") "name" (context "name")
+		"timing" (context "timing") "schema_only" (if (context "schema_only") true false)
+		"columns" (sql_trigger_semantic_columns (context "columns")))))
+
+(define sql_trigger_source_policy (lambda (context)
+	(lambda (schema table write)
 		(if (or (not (context "schema_only")) (equal? schema (context "schema"))) true
-			(error "replicated trigger may only access its own schema"))))
-	(define plan (parse_sql (context "schema") sql source_policy compile_session nil))
-	(nth plan 6))))
+			(error "replicated trigger may only access its own schema")))))
+
+(define sql_parse_trigger_invocation (lambda (schema input policy planning_session tx) (begin
+	(match (json_decode input) '(source context) (begin
+		(planning_session "__compile_trigger_source" true)
+		(planning_session "__sql_trigger_context" context)
+		(define statement (concat "CREATE TRIGGER " (sql_trigger_quote_identifier (context "name")) " "
+			(sql_trigger_source_timing (context "timing")) " ON "
+			(sql_trigger_quote_identifier (context "table")) " FOR EACH ROW " source))
+		(define callback (parse_sql schema statement policy planning_session tx))
+		(match callback
+			((symbol lambda) _parameters body) body
+			_ (error "SQL trigger compiler did not return a callback")))))))
+
+(define sql_trigger_discard_result (lambda (_value) nil))
+
+(define sql_trigger_invoke (lambda (source context OLD NEW session tx) (begin
+	(define formula (cached_parse sql_trigger_queryplan_cache
+		(list sql_parse_trigger_invocation (list "exact_guards" true)) (context "schema")
+		(json_encode (list source context)) (sql_trigger_source_policy context) "" session false tx))
+	(sql_execute_formula session tx formula sql_trigger_discard_result sql_trigger_discard_result (list OLD NEW)))))
+
+(define sql_trigger_source_compile (lambda (source context) (begin
+	(define semantic_context (sql_trigger_semantic_context context))
+	(list (quote quote) (list (quote deferred_trigger)
+		(list (quote lambda) (list (quote OLD) (quote NEW) (quote session) (quote tx))
+			(list (quote sql_trigger_invoke) source (list (quote quote) semantic_context)
+				(quote OLD) (quote NEW) (quote session) (quote tx))))))))
 (registertriggerlanguage "sql" sql_trigger_source_compile true)
 
 (define load_sql (lambda (schema stream) (begin

@@ -1,0 +1,178 @@
+metadata:
+  version: '1.0'
+  description: Invocation-owned grouping publishes descriptor-finalized values before consumers
+  isolated: true
+setup:
+- sql: DROP TABLE IF EXISTS invocation_finalize_states
+- sql: DROP TABLE IF EXISTS invocation_finalize_output
+- sql: DROP TABLE IF EXISTS invocation_finalize_input
+- scm: |-
+    (createtable "memcp-tests" "invocation_finalize_states"
+      (list (list "column" "id" "INT" (list) (list))
+        (list "column" "ordered" "any" (list) (list))
+        (list "column" "json_state" "any" (list) (list))
+        (list "column" "distinct_state" "any" (list) (list))
+        (list "column" "n" "INT" (list) (list)))
+      (list "engine" "memory") false nil)
+- sql: CREATE TABLE invocation_finalize_input(id INT PRIMARY KEY,grp INT,label VARCHAR(8))
+- sql: INSERT INTO invocation_finalize_input VALUES(1,1,'a'),(2,1,'b'),(3,1,'a'),(4,1,NULL),(5,2,'z'),(6,2,NULL),(8,4,NULL)
+- sql: CREATE TABLE invocation_finalize_output(id INT PRIMARY KEY,grp INT,n INT,note VARCHAR(50),bag VARCHAR(50),reverse_note
+    VARCHAR(50))
+- sql: |-
+    CREATE TRIGGER invocation_finalize_trigger BEFORE INSERT ON invocation_finalize_output FOR EACH ROW BEGIN
+    SET NEW.n=(SELECT COUNT(DISTINCT label) FROM invocation_finalize_input WHERE grp=NEW.grp);
+    SET NEW.note=(SELECT GROUP_CONCAT(DISTINCT label ORDER BY label SEPARATOR ',') FROM invocation_finalize_input WHERE grp=NEW.grp);
+    SET NEW.bag=(SELECT GROUP_CONCAT(label ORDER BY label SEPARATOR '|') FROM invocation_finalize_input WHERE grp=NEW.grp);
+    SET NEW.reverse_note=(SELECT GROUP_CONCAT(DISTINCT label ORDER BY label DESC SEPARATOR ';') FROM invocation_finalize_input WHERE grp=NEW.grp);
+    END
+test_cases:
+- name: No finalizer leaves a three-slot state untouched without evaluating the target
+  scm: |-
+    (nil? (runtime_group_finalize_expr 'not_a_runtime_target
+      (list (list 1 '+ 0) (count_distinct_descriptor 1)) (list "n" "distinct_state")))
+  expect:
+    result: true
+- name: Descriptor finalizers run once per group after state fill and preserve three-slot values
+  scm: |-
+    (begin
+      (define t (table "memcp-tests" false "invocation_finalize_states" false nil))
+      (define calls (newsession))
+      (calls "n" 0)
+      (calls "json" 0)
+      (insert t (list "id" "ordered" "json_state" "distinct_state" "n")
+        (list
+          (list 1 (list (list (list 3) "a") (list (list 1) "b") (list (list 2) "a"))
+            (list "a" nil "b" "a") (list "a" "b") 6)
+          (list 2 nil nil nil 0)) (list) (lambda () nil) false nil nil)
+      (define finalizer (lambda (state) (begin
+        (calls "n" (+ (calls "n") 1))
+        (if (nil? state) "empty" (sql_group_concat_ordered state "," (list <) true)))))
+      (define descriptors (list (list nil 'merge nil finalizer)
+        (list nil 'merge nil (lambda (state) (begin
+          (calls "json" (+ (calls "json") 1)) (json_arrayagg_finalize state))))
+        (count_distinct_descriptor 1) (list 1 '+ 0)))
+      (define code (runtime_group_finalize_expr 'carrier descriptors
+        (list "ordered" "json_state" "distinct_state" "n")))
+      (apply (eval (list 'lambda (list 'tx 'carrier) code)) (list nil t))
+      (define rows (sort (scan nil t (list) (list) (list) (lambda () true)
+        (list "id" "ordered" "json_state" "distinct_state" "n")
+        (lambda (rows id ordered json_state distinct_state n)
+          (merge (list rows (list (list id ordered (json_encode json_state) distinct_state n)))))
+        (list) (lambda (left right) (merge (list left right))) false)
+        (lambda (left right) (< (car left) (car right)))))
+      (and (equal? (calls "n") 2) (equal? (calls "json") 2)
+        (equal? rows (list
+          (list 1 "b,a" "[\"a\",null,\"b\",\"a\"]" (list "a" "b") 6)
+          (list 2 "empty" "null" nil 0)))))
+  expect:
+    result: true
+- name: Finalizer callback cannot capture the generated state parameter name
+  scm: |-
+    (begin
+      (define t (table "memcp-tests" false "invocation_finalize_states" false nil))
+      (scan nil t (list) (list) (list) (lambda () true) (list "$update")
+        (lambda (acc update) (begin (update) nil)) nil nil false)
+      (insert t (list "id" "n") (list (list 3 7)) (list) (lambda () nil) false nil nil)
+      (define finalizer (list 'lambda (list 'value) (list '+ '__runtime_finalize_0 'value)))
+      (define code (runtime_group_finalize_expr 'carrier (list (list nil '+ 0 finalizer)) (list "n")))
+      (apply (eval (list 'lambda (list 'tx 'carrier '__runtime_finalize_0) code)) (list nil t 9))
+      (equal? (scan nil t (list) (list) (list) (lambda () true) (list "id" "n")
+        (lambda (rows id n) (merge (list rows (list (list id n)))))
+        (list) (lambda (left right) (merge (list left right))) false) (list (list 3 16))))
+  expect:
+    result: true
+- name: An empty native group relation never invokes its finalizer
+  scm: |-
+    (begin
+      (define t (table "memcp-tests" false "invocation_finalize_states" false nil))
+      (scan nil t (list) (list) (list) (lambda () true) (list "$update")
+        (lambda (acc update) (begin (update) nil)) nil nil false)
+      (define calls (newsession))
+      (calls "n" 0)
+      (define finalizer (lambda (state) (begin (calls "n" (+ (calls "n") 1)) state)))
+      (define code (runtime_group_finalize_expr 'carrier (list (list nil '+ 0 finalizer)) (list "n")))
+      (apply (eval (list 'lambda (list 'tx 'carrier) code)) (list nil t))
+      (equal? (calls "n") 0))
+  expect:
+    result: true
+- name: Fresh stored callbacks complete each ordered state before publishing their rows
+  sql: INSERT INTO invocation_finalize_output VALUES(1,1,999,NULL,NULL,NULL),(2,2,999,NULL,NULL,NULL),(3,3,999,NULL,NULL,NULL),(4,4,999,NULL,NULL,NULL)
+  expect:
+    rows: 1
+    data:
+    - affected_rows: 4
+- name: Full groups preserve DISTINCT multiplicity NULL exclusion and empty domains
+  sql: SELECT id,grp,n,note,bag,reverse_note FROM invocation_finalize_output ORDER BY id
+  expect:
+    rows: 4
+    data:
+    - &id001
+      id: 1
+      grp: 1
+      n: 2
+      note: a,b
+      bag: a|a|b
+      reverse_note: b;a
+    - &id002
+      id: 2
+      grp: 2
+      n: 1
+      note: z
+      bag: z
+      reverse_note: z
+    - &id003
+      id: 3
+      grp: 3
+      n: 0
+      note: null
+      bag: null
+      reverse_note: null
+    - &id004
+      id: 4
+      grp: 4
+      n: 0
+      note: null
+      bag: null
+      reverse_note: null
+- name: Unchanged invocation code uses the next source state
+  sql: INSERT INTO invocation_finalize_input VALUES(7,1,'c')
+  expect:
+    rows: 1
+    data:
+    - affected_rows: 1
+- name: A second invocation finalizes current state without re-finalizing prior rows
+  sql: INSERT INTO invocation_finalize_output VALUES(5,1,999,NULL,NULL,NULL)
+  expect:
+    rows: 1
+    data:
+    - affected_rows: 1
+- name: Prior rows and all next values remain exact
+  sql: SELECT id,grp,n,note,bag,reverse_note FROM invocation_finalize_output ORDER BY id
+  expect:
+    rows: 5
+    data:
+    - *id001
+    - *id002
+    - *id003
+    - *id004
+    - id: 5
+      grp: 1
+      n: 3
+      note: a,b,c
+      bag: a|a|b|c
+      reverse_note: c;b;a
+- name: Consumers order by already finalized text values
+  sql: SELECT id,note FROM invocation_finalize_output WHERE note IS NOT NULL ORDER BY note DESC
+  expect:
+    rows: 3
+    data:
+    - id: 2
+      note: z
+    - id: 5
+      note: a,b,c
+    - id: 1
+      note: a,b
+cleanup:
+- sql: DROP TABLE IF EXISTS invocation_finalize_output
+- sql: DROP TABLE IF EXISTS invocation_finalize_input
+- sql: DROP TABLE IF EXISTS invocation_finalize_states

@@ -611,7 +611,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 		(list "mp" "memcp-tests" "memo_probe_source" false nil nil)
 		'() '(1) (list (list 1 (quote +) 0)) nil '() '() nil nil '()))
 	(define memo_probe_expr (memoize_scalar_query_probe
-		memo_probe_stage (list probe_param) (list (quote probe-body) probe_param)))
+		(list memo_probe_stage) memo_probe_stage (list probe_param) (list (quote probe-body) probe_param)))
 	(define memo_probe_key_expr (nth memo_probe_expr 3))
 	(define memo_probe_producer (nth memo_probe_expr 5))
 	(assert (and (equal? (nth memo_probe_expr 0) (physical_query_session_symbol))
@@ -624,13 +624,13 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 								(equal? (nth memo_probe_producer 2)
 									(list (quote probe-body) probe_param))))))))) true
 		"nested scalar probes memoize by correlation key in query scope")
-	(assert (memoize_scalar_query_probe memo_probe_stage '() 17) 17
+	(assert (memoize_scalar_query_probe (list memo_probe_stage) memo_probe_stage '() 17) 17
 		"uncorrelated scalar probes do not allocate a keyed memo")
 	(assert (equal?
 		(nth (nth (memoize_scalar_query_probe
-			memo_probe_stage (list probe_param) (list (quote probe-body) probe_param)) 3) 1)
+			(list memo_probe_stage) memo_probe_stage (list probe_param) (list (quote probe-body) probe_param)) 3) 1)
 		(nth (nth (memoize_scalar_query_probe
-			memo_probe_stage (list probe_param) (list (quote other-probe-body) probe_param)) 3) 1))
+			(list memo_probe_stage) memo_probe_stage (list probe_param) (list (quote other-probe-body) probe_param)) 3) 1))
 		false "nested scalar memo keys isolate different stage projections")
 	(define canonical_group_sum (list (list (quote get_column) "g" false "amount" false) (quote +) 0))
 	(define canonical_group_count (list 1 (quote +) 0))

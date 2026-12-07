@@ -1,450 +1,203 @@
-# Copyright (C) 2023-2026  Carl-Philip Hänsch
-# SPDX-License-Identifier: GPL-3.0-or-later
-# Regression test for large lookup-style GROUP BY queries observed in manual
-# build traces. Data and names are synthetic and anonymized.
-
 metadata:
-  # Million-row cold fixtures are rebuilt for every A/B verification pair.
-  # Reserve the complete fourteen-role cohort separately from the KPI fixture.
   performance_shard_weight: 19
-  version: "1.0"
-  description: "Large lookup GROUP BY performance"
+  version: '1.0'
+  description: Large lookup GROUP BY performance
   isolated: true
   max_time: 5
-
 setup:
-  - sql: "DROP TABLE IF EXISTS group_expression_items"
-  - sql: "DROP TABLE IF EXISTS lookup_group_items"
-  - sql: |
-      CREATE TABLE group_expression_items (
-        id INT PRIMARY KEY,
-        c1 INT,
-        c2 INT,
-        c3 INT,
-        c4 INT,
-        c5 INT,
-        c6 INT,
-        c7 INT,
-        c8 INT,
-        c9 INT,
-        c10 INT,
-        c11 INT,
-        c12 INT,
-        c13 INT,
-        c14 INT,
-        c15 INT,
-        c16 INT,
-        c17 INT,
-        c18 INT,
-        c19 INT,
-        c20 INT,
-        c21 INT,
-        c22 INT,
-        c23 INT,
-        c24 INT,
-        c25 INT,
-        c26 INT,
-        c27 INT,
-        c28 INT,
-        c29 INT,
-        c30 INT,
-        c31 INT,
-        c32 INT,
-        c33 INT,
-        c34 INT,
-        c35 INT,
-        c36 INT,
-        c37 INT,
-        c38 INT,
-        c39 INT,
-        c40 INT,
-        c41 INT,
-        c42 INT,
-        c43 INT,
-        c44 INT,
-        c45 INT,
-        c46 INT,
-        c47 INT,
-        c48 INT,
-        c49 INT,
-        c50 INT,
-        c51 INT,
-        c52 INT,
-        c53 INT,
-        c54 INT,
-        c55 INT,
-        c56 INT,
-        c57 INT,
-        c58 INT,
-        c59 INT,
-        c60 INT,
-        c61 INT,
-        c62 INT,
-        c63 INT,
-        c64 INT
-      )
-  - sql: |
-      INSERT INTO group_expression_items (
-        id, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15, c16, c17, c18, c19, c20, c21, c22, c23, c24, c25, c26, c27, c28, c29, c30, c31, c32, c33, c34, c35, c36, c37, c38, c39, c40, c41, c42, c43, c44, c45, c46, c47, c48, c49, c50, c51, c52, c53, c54, c55, c56, c57, c58, c59, c60, c61, c62, c63, c64
-      ) VALUES (
-        1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64
-      )
-  - sql: |
-      CREATE TABLE lookup_group_items (
-        id INT PRIMARY KEY,
-        code VARCHAR(16),
-        bucket VARCHAR(8),
-        label VARCHAR(64)
-      )
-  - scm: |
-      (begin
-        (insert (table "memcp-tests" false "lookup_group_items" false nil) '("id" "code" "bucket" "label")
-          (map (produceN 20000) (lambda (i)
-            (list i (concat "c" i) (concat "b" (mod i 4)) (concat "label " i)))))
-        (rebuild (table "memcp-tests" false "lookup_group_items" false nil) true false)
-        20000)
+- sql: DROP TABLE IF EXISTS group_expression_items
+- sql: DROP TABLE IF EXISTS lookup_group_items
+- sql: "CREATE TABLE group_expression_items (\n  id INT PRIMARY KEY,\n  c1 INT,\n  c2 INT,\n  c3 INT,\n  c4 INT,\n  c5 INT,\n  c6 INT,\n  c7 INT,\n  c8 INT,\n  c9 INT,\n  c10 INT,\n  c11 INT,\n  c12 INT,\n  c13 INT,\n  c14 INT,\n  c15 INT,\n  c16 INT,\n  c17 INT,\n  c18 INT,\n  c19 INT,\n  c20 INT,\n  c21 INT,\n  c22 INT,\n  c23 INT,\n  c24 INT,\n  c25 INT,\n  c26 INT,\n  c27 INT,\n  c28 INT,\n  c29 INT,\n  c30 INT,\n  c31 INT,\n  c32 INT,\n  c33 INT,\n  c34 INT,\n  c35 INT,\n  c36 INT,\n  c37 INT,\n  c38 INT,\n  c39 INT,\n  c40 INT,\n  c41 INT,\n  c42 INT,\n  c43 INT,\n  c44 INT,\n  c45 INT,\n  c46 INT,\n  c47 INT,\n  c48 INT,\n  c49 INT,\n  c50 INT,\n  c51 INT,\n  c52 INT,\n  c53 INT,\n  c54 INT,\n  c55 INT,\n  c56 INT,\n  c57 INT,\n  c58 INT,\n  c59 INT,\n  c60 INT,\n  c61 INT,\n  c62 INT,\n  c63 INT,\n  c64 INT\n)\n"
+- sql: "INSERT INTO group_expression_items (\n  id, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15, c16, c17, c18, c19, c20, c21, c22, c23, c24, c25, c26, c27, c28, c29, c30, c31, c32, c33, c34, c35, c36, c37, c38, c39, c40, c41, c42, c43, c44, c45, c46, c47, c48, c49, c50, c51, c52, c53, c54, c55, c56, c57, c58, c59, c60, c61, c62, c63, c64\n) VALUES (\n  1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64\n)\n"
+- sql: "CREATE TABLE lookup_group_items (\n  id INT PRIMARY KEY,\n  code VARCHAR(16),\n  bucket VARCHAR(8),\n  label VARCHAR(64)\n)\n"
+- scm: "(begin\n  (insert (table \"memcp-tests\" false \"lookup_group_items\" false nil) '(\"id\" \"code\" \"bucket\" \"label\")\n    (map (produceN 20000) (lambda (i)\n      (list i (concat \"c\" i) (concat \"b\" (mod i 4)) (concat \"label \" i)))))\n  (rebuild (table \"memcp-tests\" false \"lookup_group_items\" false nil) true false)\n  20000)\n"
 cleanup:
-  - sql: "DROP TABLE IF EXISTS group_expression_items"
-  - sql: "DROP TABLE IF EXISTS lookup_group_items"
-  - sql: "DROP TABLE IF EXISTS ungrouped_aggregate_perf"
-
+- sql: DROP TABLE IF EXISTS group_expression_items
+- sql: DROP TABLE IF EXISTS lookup_group_items
+- sql: DROP TABLE IF EXISTS ungrouped_aggregate_perf
 test_cases:
-  - name: "nested projection preserves every grouped key"
-    sql: |
-      SELECT
-        (((((((COALESCE(c1, 0) + COALESCE(c2, 0)) + COALESCE(c3, 0)) + COALESCE(c4, 0)) + COALESCE(c5, 0)) + COALESCE(c6, 0)) + COALESCE(c7, 0)) + COALESCE(c8, 0)) AS combined,
-        SUM(id) AS total
-      FROM group_expression_items
-      GROUP BY c1, c2, c3, c4, c5, c6, c7, c8
-      ORDER BY (((((((COALESCE(c1, 0) + COALESCE(c2, 0)) + COALESCE(c3, 0)) + COALESCE(c4, 0)) + COALESCE(c5, 0)) + COALESCE(c6, 0)) + COALESCE(c7, 0)) + COALESCE(c8, 0))
-    expect:
-      rows: 1
-      data:
-        - combined: 36
-          total: 1
+- name: nested projection preserves every grouped key
+  sql: "SELECT\n  (((((((COALESCE(c1, 0) + COALESCE(c2, 0)) + COALESCE(c3, 0)) + COALESCE(c4, 0)) + COALESCE(c5, 0)) + COALESCE(c6, 0)) + COALESCE(c7, 0)) + COALESCE(c8, 0)) AS combined,\n  SUM(id) AS total\nFROM group_expression_items\nGROUP BY c1, c2, c3, c4, c5, c6, c7, c8\nORDER BY (((((((COALESCE(c1, 0) + COALESCE(c2, 0)) + COALESCE(c3, 0)) + COALESCE(c4, 0)) + COALESCE(c5, 0)) + COALESCE(c6, 0)) + COALESCE(c7, 0)) + COALESCE(c8, 0))\n"
+  expect:
+    rows: 1
+    data:
+    - combined: 36
+      total: 1
+- name: structural group expression compile scaling
+  threshold_ms: 1000
+  warmup: false
+  timeout: 30
+  sql: "EXPLAIN COMPILE SELECT\n  (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((COALESCE(k1, 0) + COALESCE(k2, 0)) + COALESCE(k3, 0)) + COALESCE(k4, 0)) + COALESCE(k5, 0)) + COALESCE(k6, 0)) + COALESCE(k7, 0)) + COALESCE(k8, 0)) + COALESCE(k9, 0)) + COALESCE(k10, 0)) + COALESCE(k11, 0)) + COALESCE(k12, 0)) + COALESCE(k13, 0)) + COALESCE(k14, 0)) + COALESCE(k15, 0)) + COALESCE(k16, 0)) + COALESCE(k17, 0)) + COALESCE(k18, 0)) + COALESCE(k19, 0)) + COALESCE(k20, 0)) + COALESCE(k21, 0)) + COALESCE(k22, 0)) + COALESCE(k23, 0)) + COALESCE(k24, 0)) + COALESCE(k25, 0)) + COALESCE(k26, 0)) + COALESCE(k27, 0)) + COALESCE(k28, 0)) + COALESCE(k29, 0)) + COALESCE(k30, 0)) + COALESCE(k31, 0)) + COALESCE(k32, 0)) + COALESCE(k33, 0)) + COALESCE(k34, 0)) + COALESCE(k35, 0)) + COALESCE(k36, 0)) + COALESCE(k37, 0)) + COALESCE(k38, 0)) + COALESCE(k39, 0)) + COALESCE(k40, 0)) + COALESCE(k41, 0)) +\
+    \ COALESCE(k42, 0)) + COALESCE(k43, 0)) + COALESCE(k44, 0)) + COALESCE(k45, 0)) + COALESCE(k46, 0)) + COALESCE(k47, 0)) + COALESCE(k48, 0)) + COALESCE(k49, 0)) + COALESCE(k50, 0)) + COALESCE(k51, 0)) + COALESCE(k52, 0)) + COALESCE(k53, 0)) + COALESCE(k54, 0)) + COALESCE(k55, 0)) + COALESCE(k56, 0)) + COALESCE(k57, 0)) + COALESCE(k58, 0)) + COALESCE(k59, 0)) + COALESCE(k60, 0)) + COALESCE(k61, 0)) + COALESCE(k62, 0)) + COALESCE(k63, 0)) + COALESCE(k64, 0)) + COALESCE(k65, 0)) + COALESCE(k66, 0)) + COALESCE(k67, 0)) + COALESCE(k68, 0)) + COALESCE(k69, 0)) + COALESCE(k70, 0)) + COALESCE(k71, 0)) + COALESCE(k72, 0)) + COALESCE(k73, 0)) + COALESCE(k74, 0)) + COALESCE(k75, 0)) + COALESCE(k76, 0)) + COALESCE(k77, 0)) + COALESCE(k78, 0)) + COALESCE(k79, 0)) + COALESCE(k80, 0)) + COALESCE(k81, 0)) + COALESCE(k82, 0)) + COALESCE(k83, 0)) + COALESCE(k84, 0)) + COALESCE(k85, 0)) + COALESCE(k86, 0)) + COALESCE(k87, 0)) + COALESCE(k88, 0)) + COALESCE(k89, 0)) + COALESCE(k90, 0)) + COALESCE(k91, 0))\
+    \ + COALESCE(k92, 0)) + COALESCE(k93, 0)) + COALESCE(k94, 0)) + COALESCE(k95, 0)) + COALESCE(k96, 0)) + COALESCE(k97, 0)) + COALESCE(k98, 0)) + COALESCE(k99, 0)) + COALESCE(k100, 0)) + COALESCE(k101, 0)) + COALESCE(k102, 0)) + COALESCE(k103, 0)) + COALESCE(k104, 0)) + COALESCE(k105, 0)) + COALESCE(k106, 0)) + COALESCE(k107, 0)) + COALESCE(k108, 0)) + COALESCE(k109, 0)) + COALESCE(k110, 0)) + COALESCE(k111, 0)) + COALESCE(k112, 0)) + COALESCE(k113, 0)) + COALESCE(k114, 0)) + COALESCE(k115, 0)) + COALESCE(k116, 0)) + COALESCE(k117, 0)) + COALESCE(k118, 0)) + COALESCE(k119, 0)) + COALESCE(k120, 0)) + COALESCE(k121, 0)) + COALESCE(k122, 0)) + COALESCE(k123, 0)) + COALESCE(k124, 0)) + COALESCE(k125, 0)) + COALESCE(k126, 0)) + COALESCE(k127, 0)) + COALESCE(k128, 0)) + COALESCE(k129, 0)) + COALESCE(k130, 0)) + COALESCE(k131, 0)) + COALESCE(k132, 0)) + COALESCE(k133, 0)) + COALESCE(k134, 0)) + COALESCE(k135, 0)) + COALESCE(k136, 0)) + COALESCE(k137, 0)) + COALESCE(k138, 0)) + COALESCE(k139,\
+    \ 0)) + COALESCE(k140, 0)) + COALESCE(k141, 0)) + COALESCE(k142, 0)) + COALESCE(k143, 0)) + COALESCE(k144, 0)) + COALESCE(k145, 0)) + COALESCE(k146, 0)) + COALESCE(k147, 0)) + COALESCE(k148, 0)) + COALESCE(k149, 0)) + COALESCE(k150, 0)) + COALESCE(k151, 0)) + COALESCE(k152, 0)) + COALESCE(k153, 0)) + COALESCE(k154, 0)) + COALESCE(k155, 0)) + COALESCE(k156, 0)) + COALESCE(k157, 0)) + COALESCE(k158, 0)) + COALESCE(k159, 0)) + COALESCE(k160, 0)) AS combined,\n  SUM(id) AS total\nFROM (\n  SELECT id,\n    c1 AS k1, c2 AS k2, c3 AS k3, c4 AS k4, c5 AS k5, c6 AS k6, c7 AS k7, c8 AS k8,\n    c9 AS k9, c10 AS k10, c11 AS k11, c12 AS k12, c13 AS k13, c14 AS k14, c15 AS k15, c16 AS k16,\n    c17 AS k17, c18 AS k18, c19 AS k19, c20 AS k20, c21 AS k21, c22 AS k22, c23 AS k23, c24 AS k24,\n    c25 AS k25, c26 AS k26, c27 AS k27, c28 AS k28, c29 AS k29, c30 AS k30, c31 AS k31, c32 AS k32,\n    c33 AS k33, c34 AS k34, c35 AS k35, c36 AS k36, c37 AS k37, c38 AS k38, c39 AS k39, c40 AS k40,\n    c41\
+    \ AS k41, c42 AS k42, c43 AS k43, c44 AS k44, c45 AS k45, c46 AS k46, c47 AS k47, c48 AS k48,\n    c49 AS k49, c50 AS k50, c51 AS k51, c52 AS k52, c53 AS k53, c54 AS k54, c55 AS k55, c56 AS k56,\n    c57 AS k57, c58 AS k58, c59 AS k59, c60 AS k60, c61 AS k61, c62 AS k62, c63 AS k63, c64 AS k64,\n    c1 AS k65, c2 AS k66, c3 AS k67, c4 AS k68, c5 AS k69, c6 AS k70, c7 AS k71, c8 AS k72,\n    c9 AS k73, c10 AS k74, c11 AS k75, c12 AS k76, c13 AS k77, c14 AS k78, c15 AS k79, c16 AS k80,\n    c17 AS k81, c18 AS k82, c19 AS k83, c20 AS k84, c21 AS k85, c22 AS k86, c23 AS k87, c24 AS k88,\n    c25 AS k89, c26 AS k90, c27 AS k91, c28 AS k92, c29 AS k93, c30 AS k94, c31 AS k95, c32 AS k96,\n    c33 AS k97, c34 AS k98, c35 AS k99, c36 AS k100, c37 AS k101, c38 AS k102, c39 AS k103, c40 AS k104,\n    c41 AS k105, c42 AS k106, c43 AS k107, c44 AS k108, c45 AS k109, c46 AS k110, c47 AS k111, c48 AS k112,\n    c49 AS k113, c50 AS k114, c51 AS k115, c52 AS k116, c53 AS k117, c54 AS k118, c55 AS k119,\
+    \ c56 AS k120,\n    c57 AS k121, c58 AS k122, c59 AS k123, c60 AS k124, c61 AS k125, c62 AS k126, c63 AS k127, c64 AS k128,\n    c1 AS k129, c2 AS k130, c3 AS k131, c4 AS k132, c5 AS k133, c6 AS k134, c7 AS k135, c8 AS k136,\n    c9 AS k137, c10 AS k138, c11 AS k139, c12 AS k140, c13 AS k141, c14 AS k142, c15 AS k143, c16 AS k144,\n    c17 AS k145, c18 AS k146, c19 AS k147, c20 AS k148, c21 AS k149, c22 AS k150, c23 AS k151, c24 AS k152,\n    c25 AS k153, c26 AS k154, c27 AS k155, c28 AS k156, c29 AS k157, c30 AS k158, c31 AS k159, c32 AS k160\n  FROM group_expression_items\n) AS grouped_source\nGROUP BY\n  k1, k2, k3, k4, k5, k6, k7, k8, k9, k10, k11, k12, k13, k14, k15, k16,\n  k17, k18, k19, k20, k21, k22, k23, k24, k25, k26, k27, k28, k29, k30, k31, k32,\n  k33, k34, k35, k36, k37, k38, k39, k40, k41, k42, k43, k44, k45, k46, k47, k48,\n  k49, k50, k51, k52, k53, k54, k55, k56, k57, k58, k59, k60, k61, k62, k63, k64,\n  k65, k66, k67, k68, k69, k70, k71, k72, k73, k74, k75, k76,\
+    \ k77, k78, k79, k80,\n  k81, k82, k83, k84, k85, k86, k87, k88, k89, k90, k91, k92, k93, k94, k95, k96,\n  k97, k98, k99, k100, k101, k102, k103, k104, k105, k106, k107, k108, k109, k110, k111, k112,\n  k113, k114, k115, k116, k117, k118, k119, k120, k121, k122, k123, k124, k125, k126, k127, k128,\n  k129, k130, k131, k132, k133, k134, k135, k136, k137, k138, k139, k140, k141, k142, k143, k144,\n  k145, k146, k147, k148, k149, k150, k151, k152, k153, k154, k155, k156, k157, k158, k159, k160\nORDER BY (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((COALESCE(k1, 0) + COALESCE(k2, 0)) + COALESCE(k3, 0)) + COALESCE(k4, 0)) + COALESCE(k5, 0)) + COALESCE(k6, 0)) + COALESCE(k7, 0)) + COALESCE(k8, 0)) + COALESCE(k9, 0)) + COALESCE(k10, 0)) + COALESCE(k11, 0)) + COALESCE(k12, 0)) + COALESCE(k13, 0)) + COALESCE(k14, 0)) + COALESCE(k15, 0)) + COALESCE(k16, 0)) + COALESCE(k17, 0)) + COALESCE(k18,\
+    \ 0)) + COALESCE(k19, 0)) + COALESCE(k20, 0)) + COALESCE(k21, 0)) + COALESCE(k22, 0)) + COALESCE(k23, 0)) + COALESCE(k24, 0)) + COALESCE(k25, 0)) + COALESCE(k26, 0)) + COALESCE(k27, 0)) + COALESCE(k28, 0)) + COALESCE(k29, 0)) + COALESCE(k30, 0)) + COALESCE(k31, 0)) + COALESCE(k32, 0)) + COALESCE(k33, 0)) + COALESCE(k34, 0)) + COALESCE(k35, 0)) + COALESCE(k36, 0)) + COALESCE(k37, 0)) + COALESCE(k38, 0)) + COALESCE(k39, 0)) + COALESCE(k40, 0)) + COALESCE(k41, 0)) + COALESCE(k42, 0)) + COALESCE(k43, 0)) + COALESCE(k44, 0)) + COALESCE(k45, 0)) + COALESCE(k46, 0)) + COALESCE(k47, 0)) + COALESCE(k48, 0)) + COALESCE(k49, 0)) + COALESCE(k50, 0)) + COALESCE(k51, 0)) + COALESCE(k52, 0)) + COALESCE(k53, 0)) + COALESCE(k54, 0)) + COALESCE(k55, 0)) + COALESCE(k56, 0)) + COALESCE(k57, 0)) + COALESCE(k58, 0)) + COALESCE(k59, 0)) + COALESCE(k60, 0)) + COALESCE(k61, 0)) + COALESCE(k62, 0)) + COALESCE(k63, 0)) + COALESCE(k64, 0)) + COALESCE(k65, 0)) + COALESCE(k66, 0)) + COALESCE(k67, 0)) + COALESCE(k68,\
+    \ 0)) + COALESCE(k69, 0)) + COALESCE(k70, 0)) + COALESCE(k71, 0)) + COALESCE(k72, 0)) + COALESCE(k73, 0)) + COALESCE(k74, 0)) + COALESCE(k75, 0)) + COALESCE(k76, 0)) + COALESCE(k77, 0)) + COALESCE(k78, 0)) + COALESCE(k79, 0)) + COALESCE(k80, 0)) + COALESCE(k81, 0)) + COALESCE(k82, 0)) + COALESCE(k83, 0)) + COALESCE(k84, 0)) + COALESCE(k85, 0)) + COALESCE(k86, 0)) + COALESCE(k87, 0)) + COALESCE(k88, 0)) + COALESCE(k89, 0)) + COALESCE(k90, 0)) + COALESCE(k91, 0)) + COALESCE(k92, 0)) + COALESCE(k93, 0)) + COALESCE(k94, 0)) + COALESCE(k95, 0)) + COALESCE(k96, 0)) + COALESCE(k97, 0)) + COALESCE(k98, 0)) + COALESCE(k99, 0)) + COALESCE(k100, 0)) + COALESCE(k101, 0)) + COALESCE(k102, 0)) + COALESCE(k103, 0)) + COALESCE(k104, 0)) + COALESCE(k105, 0)) + COALESCE(k106, 0)) + COALESCE(k107, 0)) + COALESCE(k108, 0)) + COALESCE(k109, 0)) + COALESCE(k110, 0)) + COALESCE(k111, 0)) + COALESCE(k112, 0)) + COALESCE(k113, 0)) + COALESCE(k114, 0)) + COALESCE(k115, 0)) + COALESCE(k116, 0)) + COALESCE(k117,\
+    \ 0)) + COALESCE(k118, 0)) + COALESCE(k119, 0)) + COALESCE(k120, 0)) + COALESCE(k121, 0)) + COALESCE(k122, 0)) + COALESCE(k123, 0)) + COALESCE(k124, 0)) + COALESCE(k125, 0)) + COALESCE(k126, 0)) + COALESCE(k127, 0)) + COALESCE(k128, 0)) + COALESCE(k129, 0)) + COALESCE(k130, 0)) + COALESCE(k131, 0)) + COALESCE(k132, 0)) + COALESCE(k133, 0)) + COALESCE(k134, 0)) + COALESCE(k135, 0)) + COALESCE(k136, 0)) + COALESCE(k137, 0)) + COALESCE(k138, 0)) + COALESCE(k139, 0)) + COALESCE(k140, 0)) + COALESCE(k141, 0)) + COALESCE(k142, 0)) + COALESCE(k143, 0)) + COALESCE(k144, 0)) + COALESCE(k145, 0)) + COALESCE(k146, 0)) + COALESCE(k147, 0)) + COALESCE(k148, 0)) + COALESCE(k149, 0)) + COALESCE(k150, 0)) + COALESCE(k151, 0)) + COALESCE(k152, 0)) + COALESCE(k153, 0)) + COALESCE(k154, 0)) + COALESCE(k155, 0)) + COALESCE(k156, 0)) + COALESCE(k157, 0)) + COALESCE(k158, 0)) + COALESCE(k159, 0)) + COALESCE(k160, 0))\n"
+  expect:
+    rows: 1
+- name: large lookup group by without order
+  timeout: 30
+  max_time: 5
+  sql: 'SELECT code AS value, MIN(label) AS description
 
-  - name: "structural group expression compile scaling"
-    threshold_ms: 1000
-    warmup: false
-    timeout: 30
-    sql: |
-      EXPLAIN COMPILE SELECT
-        (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((COALESCE(k1, 0) + COALESCE(k2, 0)) + COALESCE(k3, 0)) + COALESCE(k4, 0)) + COALESCE(k5, 0)) + COALESCE(k6, 0)) + COALESCE(k7, 0)) + COALESCE(k8, 0)) + COALESCE(k9, 0)) + COALESCE(k10, 0)) + COALESCE(k11, 0)) + COALESCE(k12, 0)) + COALESCE(k13, 0)) + COALESCE(k14, 0)) + COALESCE(k15, 0)) + COALESCE(k16, 0)) + COALESCE(k17, 0)) + COALESCE(k18, 0)) + COALESCE(k19, 0)) + COALESCE(k20, 0)) + COALESCE(k21, 0)) + COALESCE(k22, 0)) + COALESCE(k23, 0)) + COALESCE(k24, 0)) + COALESCE(k25, 0)) + COALESCE(k26, 0)) + COALESCE(k27, 0)) + COALESCE(k28, 0)) + COALESCE(k29, 0)) + COALESCE(k30, 0)) + COALESCE(k31, 0)) + COALESCE(k32, 0)) + COALESCE(k33, 0)) + COALESCE(k34, 0)) + COALESCE(k35, 0)) + COALESCE(k36, 0)) + COALESCE(k37, 0)) + COALESCE(k38, 0)) + COALESCE(k39, 0)) + COALESCE(k40, 0)) + COALESCE(k41, 0)) + COALESCE(k42, 0)) + COALESCE(k43, 0)) + COALESCE(k44, 0)) + COALESCE(k45, 0)) + COALESCE(k46, 0)) + COALESCE(k47, 0)) + COALESCE(k48, 0)) + COALESCE(k49, 0)) + COALESCE(k50, 0)) + COALESCE(k51, 0)) + COALESCE(k52, 0)) + COALESCE(k53, 0)) + COALESCE(k54, 0)) + COALESCE(k55, 0)) + COALESCE(k56, 0)) + COALESCE(k57, 0)) + COALESCE(k58, 0)) + COALESCE(k59, 0)) + COALESCE(k60, 0)) + COALESCE(k61, 0)) + COALESCE(k62, 0)) + COALESCE(k63, 0)) + COALESCE(k64, 0)) + COALESCE(k65, 0)) + COALESCE(k66, 0)) + COALESCE(k67, 0)) + COALESCE(k68, 0)) + COALESCE(k69, 0)) + COALESCE(k70, 0)) + COALESCE(k71, 0)) + COALESCE(k72, 0)) + COALESCE(k73, 0)) + COALESCE(k74, 0)) + COALESCE(k75, 0)) + COALESCE(k76, 0)) + COALESCE(k77, 0)) + COALESCE(k78, 0)) + COALESCE(k79, 0)) + COALESCE(k80, 0)) + COALESCE(k81, 0)) + COALESCE(k82, 0)) + COALESCE(k83, 0)) + COALESCE(k84, 0)) + COALESCE(k85, 0)) + COALESCE(k86, 0)) + COALESCE(k87, 0)) + COALESCE(k88, 0)) + COALESCE(k89, 0)) + COALESCE(k90, 0)) + COALESCE(k91, 0)) + COALESCE(k92, 0)) + COALESCE(k93, 0)) + COALESCE(k94, 0)) + COALESCE(k95, 0)) + COALESCE(k96, 0)) + COALESCE(k97, 0)) + COALESCE(k98, 0)) + COALESCE(k99, 0)) + COALESCE(k100, 0)) + COALESCE(k101, 0)) + COALESCE(k102, 0)) + COALESCE(k103, 0)) + COALESCE(k104, 0)) + COALESCE(k105, 0)) + COALESCE(k106, 0)) + COALESCE(k107, 0)) + COALESCE(k108, 0)) + COALESCE(k109, 0)) + COALESCE(k110, 0)) + COALESCE(k111, 0)) + COALESCE(k112, 0)) + COALESCE(k113, 0)) + COALESCE(k114, 0)) + COALESCE(k115, 0)) + COALESCE(k116, 0)) + COALESCE(k117, 0)) + COALESCE(k118, 0)) + COALESCE(k119, 0)) + COALESCE(k120, 0)) + COALESCE(k121, 0)) + COALESCE(k122, 0)) + COALESCE(k123, 0)) + COALESCE(k124, 0)) + COALESCE(k125, 0)) + COALESCE(k126, 0)) + COALESCE(k127, 0)) + COALESCE(k128, 0)) + COALESCE(k129, 0)) + COALESCE(k130, 0)) + COALESCE(k131, 0)) + COALESCE(k132, 0)) + COALESCE(k133, 0)) + COALESCE(k134, 0)) + COALESCE(k135, 0)) + COALESCE(k136, 0)) + COALESCE(k137, 0)) + COALESCE(k138, 0)) + COALESCE(k139, 0)) + COALESCE(k140, 0)) + COALESCE(k141, 0)) + COALESCE(k142, 0)) + COALESCE(k143, 0)) + COALESCE(k144, 0)) + COALESCE(k145, 0)) + COALESCE(k146, 0)) + COALESCE(k147, 0)) + COALESCE(k148, 0)) + COALESCE(k149, 0)) + COALESCE(k150, 0)) + COALESCE(k151, 0)) + COALESCE(k152, 0)) + COALESCE(k153, 0)) + COALESCE(k154, 0)) + COALESCE(k155, 0)) + COALESCE(k156, 0)) + COALESCE(k157, 0)) + COALESCE(k158, 0)) + COALESCE(k159, 0)) + COALESCE(k160, 0)) AS combined,
-        SUM(id) AS total
-      FROM (
-        SELECT id,
-          c1 AS k1, c2 AS k2, c3 AS k3, c4 AS k4, c5 AS k5, c6 AS k6, c7 AS k7, c8 AS k8,
-          c9 AS k9, c10 AS k10, c11 AS k11, c12 AS k12, c13 AS k13, c14 AS k14, c15 AS k15, c16 AS k16,
-          c17 AS k17, c18 AS k18, c19 AS k19, c20 AS k20, c21 AS k21, c22 AS k22, c23 AS k23, c24 AS k24,
-          c25 AS k25, c26 AS k26, c27 AS k27, c28 AS k28, c29 AS k29, c30 AS k30, c31 AS k31, c32 AS k32,
-          c33 AS k33, c34 AS k34, c35 AS k35, c36 AS k36, c37 AS k37, c38 AS k38, c39 AS k39, c40 AS k40,
-          c41 AS k41, c42 AS k42, c43 AS k43, c44 AS k44, c45 AS k45, c46 AS k46, c47 AS k47, c48 AS k48,
-          c49 AS k49, c50 AS k50, c51 AS k51, c52 AS k52, c53 AS k53, c54 AS k54, c55 AS k55, c56 AS k56,
-          c57 AS k57, c58 AS k58, c59 AS k59, c60 AS k60, c61 AS k61, c62 AS k62, c63 AS k63, c64 AS k64,
-          c1 AS k65, c2 AS k66, c3 AS k67, c4 AS k68, c5 AS k69, c6 AS k70, c7 AS k71, c8 AS k72,
-          c9 AS k73, c10 AS k74, c11 AS k75, c12 AS k76, c13 AS k77, c14 AS k78, c15 AS k79, c16 AS k80,
-          c17 AS k81, c18 AS k82, c19 AS k83, c20 AS k84, c21 AS k85, c22 AS k86, c23 AS k87, c24 AS k88,
-          c25 AS k89, c26 AS k90, c27 AS k91, c28 AS k92, c29 AS k93, c30 AS k94, c31 AS k95, c32 AS k96,
-          c33 AS k97, c34 AS k98, c35 AS k99, c36 AS k100, c37 AS k101, c38 AS k102, c39 AS k103, c40 AS k104,
-          c41 AS k105, c42 AS k106, c43 AS k107, c44 AS k108, c45 AS k109, c46 AS k110, c47 AS k111, c48 AS k112,
-          c49 AS k113, c50 AS k114, c51 AS k115, c52 AS k116, c53 AS k117, c54 AS k118, c55 AS k119, c56 AS k120,
-          c57 AS k121, c58 AS k122, c59 AS k123, c60 AS k124, c61 AS k125, c62 AS k126, c63 AS k127, c64 AS k128,
-          c1 AS k129, c2 AS k130, c3 AS k131, c4 AS k132, c5 AS k133, c6 AS k134, c7 AS k135, c8 AS k136,
-          c9 AS k137, c10 AS k138, c11 AS k139, c12 AS k140, c13 AS k141, c14 AS k142, c15 AS k143, c16 AS k144,
-          c17 AS k145, c18 AS k146, c19 AS k147, c20 AS k148, c21 AS k149, c22 AS k150, c23 AS k151, c24 AS k152,
-          c25 AS k153, c26 AS k154, c27 AS k155, c28 AS k156, c29 AS k157, c30 AS k158, c31 AS k159, c32 AS k160
-        FROM group_expression_items
-      ) AS grouped_source
-      GROUP BY
-        k1, k2, k3, k4, k5, k6, k7, k8, k9, k10, k11, k12, k13, k14, k15, k16,
-        k17, k18, k19, k20, k21, k22, k23, k24, k25, k26, k27, k28, k29, k30, k31, k32,
-        k33, k34, k35, k36, k37, k38, k39, k40, k41, k42, k43, k44, k45, k46, k47, k48,
-        k49, k50, k51, k52, k53, k54, k55, k56, k57, k58, k59, k60, k61, k62, k63, k64,
-        k65, k66, k67, k68, k69, k70, k71, k72, k73, k74, k75, k76, k77, k78, k79, k80,
-        k81, k82, k83, k84, k85, k86, k87, k88, k89, k90, k91, k92, k93, k94, k95, k96,
-        k97, k98, k99, k100, k101, k102, k103, k104, k105, k106, k107, k108, k109, k110, k111, k112,
-        k113, k114, k115, k116, k117, k118, k119, k120, k121, k122, k123, k124, k125, k126, k127, k128,
-        k129, k130, k131, k132, k133, k134, k135, k136, k137, k138, k139, k140, k141, k142, k143, k144,
-        k145, k146, k147, k148, k149, k150, k151, k152, k153, k154, k155, k156, k157, k158, k159, k160
-      ORDER BY (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((COALESCE(k1, 0) + COALESCE(k2, 0)) + COALESCE(k3, 0)) + COALESCE(k4, 0)) + COALESCE(k5, 0)) + COALESCE(k6, 0)) + COALESCE(k7, 0)) + COALESCE(k8, 0)) + COALESCE(k9, 0)) + COALESCE(k10, 0)) + COALESCE(k11, 0)) + COALESCE(k12, 0)) + COALESCE(k13, 0)) + COALESCE(k14, 0)) + COALESCE(k15, 0)) + COALESCE(k16, 0)) + COALESCE(k17, 0)) + COALESCE(k18, 0)) + COALESCE(k19, 0)) + COALESCE(k20, 0)) + COALESCE(k21, 0)) + COALESCE(k22, 0)) + COALESCE(k23, 0)) + COALESCE(k24, 0)) + COALESCE(k25, 0)) + COALESCE(k26, 0)) + COALESCE(k27, 0)) + COALESCE(k28, 0)) + COALESCE(k29, 0)) + COALESCE(k30, 0)) + COALESCE(k31, 0)) + COALESCE(k32, 0)) + COALESCE(k33, 0)) + COALESCE(k34, 0)) + COALESCE(k35, 0)) + COALESCE(k36, 0)) + COALESCE(k37, 0)) + COALESCE(k38, 0)) + COALESCE(k39, 0)) + COALESCE(k40, 0)) + COALESCE(k41, 0)) + COALESCE(k42, 0)) + COALESCE(k43, 0)) + COALESCE(k44, 0)) + COALESCE(k45, 0)) + COALESCE(k46, 0)) + COALESCE(k47, 0)) + COALESCE(k48, 0)) + COALESCE(k49, 0)) + COALESCE(k50, 0)) + COALESCE(k51, 0)) + COALESCE(k52, 0)) + COALESCE(k53, 0)) + COALESCE(k54, 0)) + COALESCE(k55, 0)) + COALESCE(k56, 0)) + COALESCE(k57, 0)) + COALESCE(k58, 0)) + COALESCE(k59, 0)) + COALESCE(k60, 0)) + COALESCE(k61, 0)) + COALESCE(k62, 0)) + COALESCE(k63, 0)) + COALESCE(k64, 0)) + COALESCE(k65, 0)) + COALESCE(k66, 0)) + COALESCE(k67, 0)) + COALESCE(k68, 0)) + COALESCE(k69, 0)) + COALESCE(k70, 0)) + COALESCE(k71, 0)) + COALESCE(k72, 0)) + COALESCE(k73, 0)) + COALESCE(k74, 0)) + COALESCE(k75, 0)) + COALESCE(k76, 0)) + COALESCE(k77, 0)) + COALESCE(k78, 0)) + COALESCE(k79, 0)) + COALESCE(k80, 0)) + COALESCE(k81, 0)) + COALESCE(k82, 0)) + COALESCE(k83, 0)) + COALESCE(k84, 0)) + COALESCE(k85, 0)) + COALESCE(k86, 0)) + COALESCE(k87, 0)) + COALESCE(k88, 0)) + COALESCE(k89, 0)) + COALESCE(k90, 0)) + COALESCE(k91, 0)) + COALESCE(k92, 0)) + COALESCE(k93, 0)) + COALESCE(k94, 0)) + COALESCE(k95, 0)) + COALESCE(k96, 0)) + COALESCE(k97, 0)) + COALESCE(k98, 0)) + COALESCE(k99, 0)) + COALESCE(k100, 0)) + COALESCE(k101, 0)) + COALESCE(k102, 0)) + COALESCE(k103, 0)) + COALESCE(k104, 0)) + COALESCE(k105, 0)) + COALESCE(k106, 0)) + COALESCE(k107, 0)) + COALESCE(k108, 0)) + COALESCE(k109, 0)) + COALESCE(k110, 0)) + COALESCE(k111, 0)) + COALESCE(k112, 0)) + COALESCE(k113, 0)) + COALESCE(k114, 0)) + COALESCE(k115, 0)) + COALESCE(k116, 0)) + COALESCE(k117, 0)) + COALESCE(k118, 0)) + COALESCE(k119, 0)) + COALESCE(k120, 0)) + COALESCE(k121, 0)) + COALESCE(k122, 0)) + COALESCE(k123, 0)) + COALESCE(k124, 0)) + COALESCE(k125, 0)) + COALESCE(k126, 0)) + COALESCE(k127, 0)) + COALESCE(k128, 0)) + COALESCE(k129, 0)) + COALESCE(k130, 0)) + COALESCE(k131, 0)) + COALESCE(k132, 0)) + COALESCE(k133, 0)) + COALESCE(k134, 0)) + COALESCE(k135, 0)) + COALESCE(k136, 0)) + COALESCE(k137, 0)) + COALESCE(k138, 0)) + COALESCE(k139, 0)) + COALESCE(k140, 0)) + COALESCE(k141, 0)) + COALESCE(k142, 0)) + COALESCE(k143, 0)) + COALESCE(k144, 0)) + COALESCE(k145, 0)) + COALESCE(k146, 0)) + COALESCE(k147, 0)) + COALESCE(k148, 0)) + COALESCE(k149, 0)) + COALESCE(k150, 0)) + COALESCE(k151, 0)) + COALESCE(k152, 0)) + COALESCE(k153, 0)) + COALESCE(k154, 0)) + COALESCE(k155, 0)) + COALESCE(k156, 0)) + COALESCE(k157, 0)) + COALESCE(k158, 0)) + COALESCE(k159, 0)) + COALESCE(k160, 0))
-    expect:
-      rows: 1
-  - name: "large lookup group by without order"
-    timeout: 30
-    max_time: 5
-    sql: |
-      SELECT code AS value, MIN(label) AS description
-      FROM lookup_group_items
-      WHERE TRUE
-      GROUP BY code
-      LIMIT 20000
-    expect:
-      rows: 20000
+    FROM lookup_group_items
 
-  - name: "warm large lookup group repeats the direct aggregate scan"
-    timeout: 10
-    max_time: 2
-    sql: |
-      SELECT code AS value, MIN(label) AS description
-      FROM lookup_group_items
-      WHERE TRUE
-      GROUP BY code
-      LIMIT 20000
-    expect:
-      rows: 20000
+    WHERE TRUE
 
-  - name: "high-cardinality group uses a direct physical aggregate scan"
-    sql: |
-      EXPLAIN SELECT code AS value, MIN(label) AS description
-      FROM lookup_group_items
-      WHERE TRUE
-      GROUP BY code
-      LIMIT 20000
-    expect:
-      rows: 1
-      result_contains:
-        - "scan"
-        - "set_assoc_mut"
-        - "merge_assoc_mut"
-      result_not_contains:
-        - ".grp:lookup_group_items:"
-        - "scan_group"
-        - "scan_group_into"
-        - "assoc_keys_as_dataset_rows"
-        - "assoc_keys_values_as_dataset_rows"
-        - "(cons"
+    GROUP BY code
 
-  - name: "ungrouped SUM uses its reducer as scalar accumulator"
-    sql: "EXPLAIN SELECT SUM(id) AS total FROM lookup_group_items"
-    expect:
-      rows: 1
-      result_contains:
-        - "sql_sum_reduce"
-      result_not_contains:
-        - "set_assoc_mut"
-        - "merge_assoc_mut"
+    LIMIT 20000
 
-  - name: "ungrouped COUNT DISTINCT uses a generic scalar accumulator"
-    sql: "EXPLAIN SELECT COUNT(DISTINCT bucket) AS total FROM lookup_group_items"
-    expect:
-      rows: 1
-      result_contains:
-        - "merge_unique"
-      result_not_contains:
-        - "set_assoc_mut"
-        - "merge_assoc_mut"
+    '
+  expect:
+    rows: 20000
+- name: warm large lookup group repeats the direct aggregate scan
+  timeout: 10
+  max_time: 2
+  sql: 'SELECT code AS value, MIN(label) AS description
 
-  - name: "ungrouped COUNT DISTINCT scalar result"
-    sql: "SELECT COUNT(DISTINCT bucket) AS total FROM lookup_group_items"
-    expect:
-      rows: 1
-      data:
-        - total: 4
+    FROM lookup_group_items
 
-  - name: "cold ungrouped SUM scalar reduction"
-    performance_rows: 1000000
-    # Keep compilation/cache setup and ten further executions in one total.
-    timing_aggregation: total
-    warmup: 0
-    timing_samples: 11
-    threshold_ms: 10000
-    timeout: 30
-    setup:
-      - sql: "DROP TABLE IF EXISTS ungrouped_aggregate_perf"
-      - sql: "CREATE TABLE ungrouped_aggregate_perf (id INT PRIMARY KEY, value INT)"
-      - scm: |
-          (begin
-            (insert (table "memcp-tests" false "ungrouped_aggregate_perf" false nil) '("id" "value")
-              (map (produceN {rows}) (lambda (i) (list i i))))
-            (rebuild (table "memcp-tests" false "ungrouped_aggregate_perf" false nil) true false)
-            {rows})
-    sql: "SELECT SUM(value) AS total FROM ungrouped_aggregate_perf"
-    expect:
-      rows: 1
+    WHERE TRUE
 
-  - name: "cold low-cardinality group initializes the reusable keytable"
-    sql: |
-      SELECT bucket AS value, COUNT(*) AS amount
-      FROM lookup_group_items
-      WHERE TRUE
-      GROUP BY bucket
-    expect:
-      rows: 4
+    GROUP BY code
 
-  - name: "warm low-cardinality group reuses the maintained keytable"
-    sql: |
-      SELECT bucket AS value, COUNT(*) AS amount
-      FROM lookup_group_items
-      WHERE TRUE
-      GROUP BY bucket
-    expect:
-      rows: 4
+    LIMIT 20000
 
-  - name: "warm maintained group cache averages below one millisecond"
-    scm: |
-      (begin
-        (define iterations 200)
-        (define session (newsession))
-        (session "username" "root")
-        (session "schema" "memcp-tests")
-        (define resultrow (lambda (_row) true))
-        (define formula
-          (cached_parse (newcachemap) (list parse_sql) "memcp-tests"
-            "SELECT bucket AS value, COUNT(*) AS amount FROM lookup_group_items WHERE TRUE GROUP BY bucket"
-            (lambda (_schema _table _write) true) "root" session true))
-        (define elapsed
-          (with_session session (lambda ()
-            (with_autocommit session nil 0 "group lookup setup" (lambda (tx) (begin
-              (sql_execute_formula session tx formula resultrow (lambda (_fields) nil))
-              (define started (nanotime))
-              (reduce (produceN iterations)
-                (lambda (count _index) (begin
-                  (sql_execute_formula session tx formula resultrow (lambda (_fields) nil))
-                  (+ count 1))) 0)
-              (- (nanotime) started)))))))
-        (define average_ns (/ elapsed iterations))
-        (if (< average_ns 1000000)
-          "ok"
-          (error (concat "warm group cache average: " average_ns "ns"))))
-    expect: {}
+    '
+  expect:
+    rows: 20000
+- name: high-cardinality group uses a direct physical aggregate scan
+  sql: 'EXPLAIN SELECT code AS value, MIN(label) AS description
 
-  - name: "low-cardinality group keeps a reusable keytable"
-    sql: |
-      EXPLAIN SELECT bucket AS value, COUNT(*) AS amount
-      FROM lookup_group_items
-      WHERE TRUE
-      GROUP BY bucket
-    expect:
-      rows: 1
-      result_contains:
-        - ".grp:lookup_group_items:"
-        - "scan"
-        - "group_insert_batches"
-      result_not_contains:
-        - "scan_group_into"
-        - "assoc_keys_as_dataset_rows"
-        - "assoc_keys_values_as_dataset_rows"
+    FROM lookup_group_items
 
-  - name: "structural expression index preserves deep key equality"
-    scm: |
-      (begin
-        (define keys (map (produceN 12) (lambda (i)
-          (list (quote node) i (list (quote leaf) (* i 2))))))
-        (define equal_probe (list (quote node) 7 (list (quote leaf) 14)))
-        (define missing_probe (list (quote node) 7 (list (quote leaf) 15)))
-        (define index (make_structural_index keys (list equal_probe missing_probe)))
-        (if (not (equal? (index equal_probe) 7))
-          (error "equal structural key was not found"))
-        (if (not (nil? (index missing_probe)))
-          (error "different structural key matched"))
-        true)
+    WHERE TRUE
 
-  - name: "scan optimizer mutates only an owned projected map value"
-    scm: |
-      (begin
-        (define plan (serialize (optimize
-          (compile_scan_plan 'scan nil (list 'table "memcp-tests" false "lookup_group_items" false)
-            (list "id") (list 'lambda (list 'id) true)
-            (list "id") (list 'lambda (list 'acc 'id)
-              (list 'set_assoc 'acc 'id
-                (list 'set_assoc (list 'list) "seen" true)))
-            (list 'list) nil false))))
-        (if (not (match plan (regex "set_assoc_mut" _) true false))
-          (error (concat "owned projected value was not propagated: " plan)))
-        true)
+    GROUP BY code
 
-  - name: "scan optimizer keeps a borrowed projected map value immutable"
-    scm: |
-      (begin
-        (define plan (serialize (optimize
-          (compile_scan_plan 'scan nil (list 'table "memcp-tests" false "lookup_group_items" false)
-            (list "id") (list 'lambda (list 'id) true)
-            (list "id") (list 'lambda (list 'acc 'id)
-              (list 'begin
-                (list 'set_assoc (list 'car (list 'list 'id (list 'list))) "seen" true)
-                'acc))
-            0 nil false))))
-        (if (match plan (regex "set_assoc_mut" _) true false)
-          (error (concat "borrowed projected value became mutable: " plan)))
-        true)
+    LIMIT 20000
 
-  - name: "scan optimizer rejects a borrowed neutral accumulator"
-    scm: |
-      (begin
-        (define plan (serialize (optimize
-          (compile_scan_plan 'scan nil (list 'table "memcp-tests" false "lookup_group_items" false)
-            (list "id") (list 'lambda (list 'id) true)
-            (list "id") (list 'lambda (list 'acc 'id)
-              (list 'set_assoc 'acc 'id true))
-            (list 'quote (list "existing" true)) nil false))))
-        (if (match plan (regex "set_assoc_mut" _) true false)
-          (error (concat "borrowed neutral accumulator became mutable: " plan)))
-        true)
+    '
+  expect:
+    rows: 1
+    result_contains:
+    - scan
+    - set_assoc_mut
+    - merge_assoc_mut
+    result_not_contains:
+    - '.grp:lookup_group_items:'
+    - scan_group
+    - scan_group_into
+    - assoc_keys_as_dataset_rows
+    - assoc_keys_values_as_dataset_rows
+    - (cons
+- name: ungrouped SUM uses its reducer as scalar accumulator
+  sql: EXPLAIN SELECT SUM(id) AS total FROM lookup_group_items
+  expect:
+    rows: 1
+    result_contains:
+    - sql_sum_reduce
+    result_not_contains:
+    - set_assoc_mut
+    - merge_assoc_mut
+- name: ungrouped COUNT DISTINCT uses a generic scalar accumulator
+  sql: EXPLAIN SELECT COUNT(DISTINCT bucket) AS total FROM lookup_group_items
+  expect:
+    rows: 1
+    result_contains:
+    - merge_unique
+    result_not_contains:
+    - set_assoc_mut
+    - merge_assoc_mut
+- name: ungrouped COUNT DISTINCT scalar result
+  sql: SELECT COUNT(DISTINCT bucket) AS total FROM lookup_group_items
+  expect:
+    rows: 1
+    data:
+    - total: 4
+- name: cold ungrouped SUM scalar reduction
+  performance_rows: 1000000
+  timing_aggregation: total
+  warmup: 0
+  timing_samples: 11
+  threshold_ms: 10000
+  timeout: 30
+  setup:
+  - sql: DROP TABLE IF EXISTS ungrouped_aggregate_perf
+  - sql: CREATE TABLE ungrouped_aggregate_perf (id INT PRIMARY KEY, value INT)
+  - scm: "(begin\n  (insert (table \"memcp-tests\" false \"ungrouped_aggregate_perf\" false nil) '(\"id\" \"value\")\n    (map (produceN {rows}) (lambda (i) (list i i))))\n  (rebuild (table \"memcp-tests\" false \"ungrouped_aggregate_perf\" false nil) true false)\n  {rows})\n"
+  sql: SELECT SUM(value) AS total FROM ungrouped_aggregate_perf
+  expect:
+    rows: 1
+- name: cold low-cardinality group initializes the reusable keytable
+  sql: 'SELECT bucket AS value, COUNT(*) AS amount
 
-  - name: "scan optimizer rejects a reducer that returns borrowed input"
-    scm: |
-      (begin
-        (define plan (serialize (optimize
-          (compile_scan_plan 'scan nil (list 'table "memcp-tests" false "lookup_group_items" false)
-            (list "id") (list 'lambda (list 'id) true)
-            (list "id") (list 'lambda (list 'acc 'id)
-              (list 'begin (list 'set_assoc 'acc 'id true) 'id))
-            (list 'list) nil false))))
-        (if (match plan (regex "set_assoc_mut" _) true false)
-          (error (concat "non-preserving reducer received owned accumulator: " plan)))
-        true)
+    FROM lookup_group_items
 
-  - name: "join reducer wrapper preserves owned accumulator"
-    scm: |
-      (begin
-        (define merge (list 'lambda (list 'acc 'grouped)
-          (list 'merge_assoc 'acc 'grouped)))
-        (define wrapped (list 'lambda (list 'acc 'value)
-          (list 'if
-            (list 'and (list 'symbol? 'value)
-              (list 'equal? 'value (list 'quote '__join_scan_reduce_skip)))
-            'acc
-            (list merge 'acc 'value))))
-        (define plan (serialize (optimize
-          (compile_scan_plan 'scan nil (list 'table "memcp-tests" false "lookup_group_items" false)
-            (list "id") (list 'lambda (list 'id) true)
-            (list "id") (list 'lambda (list 'acc 'id)
-              (list wrapped 'acc
-                (list 'list (list 'list 'id) (list 'list 'id 1))))
-            (list 'list) wrapped false))))
-        (if (not (match plan (regex "merge_assoc_mut" _) true false))
-          (error (concat "join reducer wrapper lost accumulator ownership: " plan)))
-        (if (match plan (regex "\\(merge_assoc \\(var 0\\)" _) true false)
-          (error (concat "join reducer wrapper kept an immutable merge: " plan)))
-        true)
+    WHERE TRUE
 
-  - name: "slice-backed mutable assoc preserves a shared reducer neutral"
-    scm: |
-      (begin
-        (define neutral (list "existing" 1))
-        (define result (set_assoc_mut neutral "added" 2))
-        (if (has_assoc? neutral "added")
-          (error "set_assoc_mut changed its shared slice-backed input"))
-        (if (not (equal? (get_assoc result "added") 2))
-          (error "set_assoc_mut lost the added value"))
-        true)
+    GROUP BY bucket
 
-  - name: "constant folding does not execute invalid callback arity"
-    scm: |
-      (begin
-        (define plan (serialize (optimize (list '>))))
-        (if (not (equal? plan "(>)"))
-          (error (concat "invalid arity changed during optimization: " plan)))
-        true)
+    '
+  expect:
+    rows: 4
+- name: warm low-cardinality group reuses the maintained keytable
+  sql: 'SELECT bucket AS value, COUNT(*) AS amount
 
-  - name: "named callback ownership does not leak into a sibling lambda"
-    scm: |
-      (begin
-        (define plan (serialize (optimize
-          (list 'list
-            (list 'reduce (list 'list 1) 'named_reducer (list 'list))
-            (list 'lambda (list 'borrowed)
-              (list 'set_assoc 'borrowed "seen" true))))))
-        (if (match plan (regex "set_assoc_mut" _) true false)
-          (error (concat "callback ownership leaked into sibling lambda: " plan)))
-        true)
+    FROM lookup_group_items
+
+    WHERE TRUE
+
+    GROUP BY bucket
+
+    '
+  expect:
+    rows: 4
+- name: warm maintained group cache averages below one millisecond
+  scm: "(begin\n  (define iterations 200)\n  (define session (newsession))\n  (session \"username\" \"root\")\n  (session \"schema\" \"memcp-tests\")\n  (define resultrow (lambda (_row) true))\n  (define formula\n    (cached_parse (newcachemap) (list parse_sql) \"memcp-tests\"\n      \"SELECT bucket AS value, COUNT(*) AS amount FROM lookup_group_items WHERE TRUE GROUP BY bucket\"\n      (lambda (_schema _table _write) true) \"root\" session true))\n  (define elapsed\n    (with_session session (lambda ()\n      (with_autocommit session nil 0 \"group lookup setup\" (lambda (tx) (begin\n        (sql_execute_formula session tx formula resultrow (lambda (_fields) nil) '())\n        (define started (nanotime))\n        (reduce (produceN iterations)\n          (lambda (count _index) (begin\n            (sql_execute_formula session tx formula resultrow (lambda (_fields) nil) '())\n            (+ count 1))) 0)\n        (- (nanotime) started)))))))\n  (define average_ns (/ elapsed iterations))\n \
+    \ (if (< average_ns 1000000)\n    \"ok\"\n    (error (concat \"warm group cache average: \" average_ns \"ns\"))))\n"
+  expect: {}
+- name: low-cardinality group keeps a reusable keytable
+  sql: 'EXPLAIN SELECT bucket AS value, COUNT(*) AS amount
+
+    FROM lookup_group_items
+
+    WHERE TRUE
+
+    GROUP BY bucket
+
+    '
+  expect:
+    rows: 1
+    result_contains:
+    - '.grp:lookup_group_items:'
+    - scan
+    - group_insert_batches
+    result_not_contains:
+    - scan_group_into
+    - assoc_keys_as_dataset_rows
+    - assoc_keys_values_as_dataset_rows
+- name: structural expression index preserves deep key equality
+  scm: "(begin\n  (define keys (map (produceN 12) (lambda (i)\n    (list (quote node) i (list (quote leaf) (* i 2))))))\n  (define equal_probe (list (quote node) 7 (list (quote leaf) 14)))\n  (define missing_probe (list (quote node) 7 (list (quote leaf) 15)))\n  (define index (make_structural_index keys (list equal_probe missing_probe)))\n  (if (not (equal? (index equal_probe) 7))\n    (error \"equal structural key was not found\"))\n  (if (not (nil? (index missing_probe)))\n    (error \"different structural key matched\"))\n  true)\n"
+- name: scan optimizer mutates only an owned projected map value
+  scm: "(begin\n  (define plan (serialize (optimize\n    (compile_scan_plan 'scan nil (list 'table \"memcp-tests\" false \"lookup_group_items\" false)\n      (list \"id\") (list 'lambda (list 'id) true)\n      (list \"id\") (list 'lambda (list 'acc 'id)\n        (list 'set_assoc 'acc 'id\n          (list 'set_assoc (list 'list) \"seen\" true)))\n      (list 'list) nil false))))\n  (if (not (match plan (regex \"set_assoc_mut\" _) true false))\n    (error (concat \"owned projected value was not propagated: \" plan)))\n  true)\n"
+- name: scan optimizer keeps a borrowed projected map value immutable
+  scm: "(begin\n  (define plan (serialize (optimize\n    (compile_scan_plan 'scan nil (list 'table \"memcp-tests\" false \"lookup_group_items\" false)\n      (list \"id\") (list 'lambda (list 'id) true)\n      (list \"id\") (list 'lambda (list 'acc 'id)\n        (list 'begin\n          (list 'set_assoc (list 'car (list 'list 'id (list 'list))) \"seen\" true)\n          'acc))\n      0 nil false))))\n  (if (match plan (regex \"set_assoc_mut\" _) true false)\n    (error (concat \"borrowed projected value became mutable: \" plan)))\n  true)\n"
+- name: scan optimizer rejects a borrowed neutral accumulator
+  scm: "(begin\n  (define plan (serialize (optimize\n    (compile_scan_plan 'scan nil (list 'table \"memcp-tests\" false \"lookup_group_items\" false)\n      (list \"id\") (list 'lambda (list 'id) true)\n      (list \"id\") (list 'lambda (list 'acc 'id)\n        (list 'set_assoc 'acc 'id true))\n      (list 'quote (list \"existing\" true)) nil false))))\n  (if (match plan (regex \"set_assoc_mut\" _) true false)\n    (error (concat \"borrowed neutral accumulator became mutable: \" plan)))\n  true)\n"
+- name: scan optimizer rejects a reducer that returns borrowed input
+  scm: "(begin\n  (define plan (serialize (optimize\n    (compile_scan_plan 'scan nil (list 'table \"memcp-tests\" false \"lookup_group_items\" false)\n      (list \"id\") (list 'lambda (list 'id) true)\n      (list \"id\") (list 'lambda (list 'acc 'id)\n        (list 'begin (list 'set_assoc 'acc 'id true) 'id))\n      (list 'list) nil false))))\n  (if (match plan (regex \"set_assoc_mut\" _) true false)\n    (error (concat \"non-preserving reducer received owned accumulator: \" plan)))\n  true)\n"
+- name: join reducer wrapper preserves owned accumulator
+  scm: "(begin\n  (define merge (list 'lambda (list 'acc 'grouped)\n    (list 'merge_assoc 'acc 'grouped)))\n  (define wrapped (list 'lambda (list 'acc 'value)\n    (list 'if\n      (list 'and (list 'symbol? 'value)\n        (list 'equal? 'value (list 'quote '__join_scan_reduce_skip)))\n      'acc\n      (list merge 'acc 'value))))\n  (define plan (serialize (optimize\n    (compile_scan_plan 'scan nil (list 'table \"memcp-tests\" false \"lookup_group_items\" false)\n      (list \"id\") (list 'lambda (list 'id) true)\n      (list \"id\") (list 'lambda (list 'acc 'id)\n        (list wrapped 'acc\n          (list 'list (list 'list 'id) (list 'list 'id 1))))\n      (list 'list) wrapped false))))\n  (if (not (match plan (regex \"merge_assoc_mut\" _) true false))\n    (error (concat \"join reducer wrapper lost accumulator ownership: \" plan)))\n  (if (match plan (regex \"\\\\(merge_assoc \\\\(var 0\\\\)\" _) true false)\n    (error (concat \"join reducer wrapper kept an immutable merge: \" plan)))\n\
+    \  true)\n"
+- name: slice-backed mutable assoc preserves a shared reducer neutral
+  scm: "(begin\n  (define neutral (list \"existing\" 1))\n  (define result (set_assoc_mut neutral \"added\" 2))\n  (if (has_assoc? neutral \"added\")\n    (error \"set_assoc_mut changed its shared slice-backed input\"))\n  (if (not (equal? (get_assoc result \"added\") 2))\n    (error \"set_assoc_mut lost the added value\"))\n  true)\n"
+- name: constant folding does not execute invalid callback arity
+  scm: "(begin\n  (define plan (serialize (optimize (list '>))))\n  (if (not (equal? plan \"(>)\"))\n    (error (concat \"invalid arity changed during optimization: \" plan)))\n  true)\n"
+- name: named callback ownership does not leak into a sibling lambda
+  scm: "(begin\n  (define plan (serialize (optimize\n    (list 'list\n      (list 'reduce (list 'list 1) 'named_reducer (list 'list))\n      (list 'lambda (list 'borrowed)\n        (list 'set_assoc 'borrowed \"seen\" true))))))\n  (if (match plan (regex \"set_assoc_mut\" _) true false)\n    (error (concat \"callback ownership leaked into sibling lambda: \" plan)))\n  true)\n"

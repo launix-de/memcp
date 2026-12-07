@@ -19,6 +19,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 loaded into the shared Scheme namespace for compatibility with existing
 queryplan.scm importers. */
 (import "queryplan-logical.scm")
+(import "queryplan-invocation-lifetime.scm")
 (import "queryplan-optimize.scm")
 (import "queryplan-physical-scan.scm")
 (import "queryplan-physical-expr.scm")
@@ -27,3 +28,4 @@ queryplan.scm importers. */
 above. It is loaded last because its walk needs query-block/source helpers from
 every module above; optimize_logical_query resolves the call late. */
 (import "sql-types.scm")
+(import "queryplan-runtime-group.scm")

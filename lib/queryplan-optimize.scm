@@ -387,7 +387,7 @@ bounded scalar metadata; this lookup never scans, loads columns or builds indexe
 						(if (planning_session "__memcp_queryplan_diagnostic_statistics")
 							((planning_session "__memcp_queryplan_diagnostic_guards")
 								(string condition) condition) nil)
-						(planner_record_guard_condition condition planning_session))))))))
+						(planner_record_guard_condition condition planning_session "cost"))))))))
 
 (define planner_filter_feedback (lambda (sources default_alias expr planning_session)
 	(begin
@@ -395,7 +395,7 @@ bounded scalar metadata; this lookup never scans, loads columns or builds indexe
 		(if (or (not (single_source? aliases)) (planner_symbolic_inputs? expr planning_session)) nil
 			(begin
 				(define src (join_optimizer_source_by_alias sources (car aliases)))
-				(if (not (source_is_base_table? src)) nil
+				(if (not (source_is_native_table? src)) nil
 					(try (lambda ()
 						(begin
 							(define cols (extract_columns_for_alias src expr))
@@ -1918,7 +1918,7 @@ same row domain; that publication does not change a scan multiplicity. */
 	(planner_record_guard_condition
 		(list (quote equal?)
 			(list (quote planner_source_row_count) (list (quote quote) src))
-			rows) planning_session)))
+			rows) planning_session "cost")))
 
 (define planner_table_statistics_aliases (lambda (sources)
 	(map (filter sources source_is_base_table?) source_alias)))
@@ -1943,7 +1943,7 @@ value guards remain necessary for sampled or executable specialization. */
 					(planner_record_guard_condition
 						(list (quote equal?)
 							(if (> (count node) 2) (nth node 2) (cadr node))
-							(cadr node)) planning_session))) nil)
+							(cadr node)) planning_session "cost"))) nil)
 			(reduce predicates (lambda (_ predicate)
 				(begin
 					/* A changed SQL value is not itself a changed cost input. Keep the
@@ -1952,7 +1952,7 @@ value guards remain necessary for sampled or executable specialization. */
 					does not force recompilation for every clock tick/range threshold. */
 					(planner_record_guard_condition
 						(list (quote equal?) (join_order_pred_selectivity_expr predicate)
-							(join_order_pred_selectivity predicate)) planning_session))) nil)))))
+							(join_order_pred_selectivity predicate)) planning_session "cost"))) nil)))))
 
 /* Every subset containing one vertex and any selection of its regular-edge
 neighbors is connected. A degree d therefore proves at least 2^d connected
@@ -2940,7 +2940,7 @@ fully symbolic generic mode keeps every input unknown. */
 			(define value (planning_session key))
 			(if (and (int? value) (>= value 0))
 				(begin
-					(planner_record_guard_condition (list (quote equal?) expr value) planning_session)
+					(planner_record_guard_condition (list (quote equal?) expr value) planning_session "semantic")
 					value)
 				expr))
 		_ expr)))
@@ -3033,7 +3033,7 @@ guarded by the values observed while compiling the cached plan. */
 				(define value (planner_literal_value expr planning_session))
 				(planner_record_guard_condition
 					(list (quote equal?) expr
-						(if (list? value) (list (quote quote) value) value)) planning_session))) nil)))
+						(if (list? value) (list (quote quote) value) value)) planning_session "semantic"))) nil)))
 
 /* Physical stage preparations are generated query-local once closures, not
 request inputs. Sampling may invoke them, but their identity cannot guard a
@@ -3120,7 +3120,7 @@ floor avoids pretending that an unseen word is impossible. */
 		(define broad (broad_like_pattern? (planner_string_expr_value pattern planning_session)))
 		(if (expr_contains_session_dependency? pattern)
 			(planner_guarded_choice broad
-				(list (quote broad_like_pattern?) pattern) planning_session)
+				(list (quote broad_like_pattern?) pattern) planning_session "semantic")
 			broad))))
 
 (define expr_contains_broad_text_match? (lambda (expr planning_session)
@@ -3187,7 +3187,7 @@ floor avoids pretending that an unseen word is impossible. */
 		(if (nil? stats) nil (stats "row_count")))))
 
 (define planner_source_filter_estimate (lambda (src condition max_rows tx planning_session)
-	(if (or (not (source_is_base_table? src)) (planner_symbolic_inputs? condition planning_session))
+	(if (or (not (source_is_native_table? src)) (planner_symbolic_inputs? condition planning_session))
 		nil
 		(try
 			(lambda ()
@@ -3229,7 +3229,7 @@ floor avoids pretending that an unseen word is impossible. */
 			(lambda (_e) nil)))))
 
 (define planner_source_row_count (lambda (src)
-	(if (source_is_base_table? src)
+	(if (source_is_native_table? src)
 		(planner_table_row_count (source_schema src) (source_relation src))
 		(if (row_domain_relation? (source_relation src))
 			(count (row_domain_data (source_relation src)))
@@ -5557,7 +5557,7 @@ an ordered join pipeline against a selective join followed by sorting. */
 		(if (source_is_base_table? input)
 			(planner_record_guard_condition (list (quote equal?)
 				(list (quote planner_column_distinct_estimate) (planner_quoted_value input) input_col)
-				prior) planning_session) nil)
+				prior) planning_session "cost") nil)
 		(coalesceNil prior
 			(reduce (split_and_terms probe_condition) (lambda (found term)
 				(coalesceNil found
@@ -7616,7 +7616,7 @@ sampling guard for a choice that no cardinality change can reverse. */
 						(if (planner_guarded_choice chosen
 							(list (quote aggregate_pushdown_cost_preferred?)
 								driver_rows_expr group_rows_expr (planner_quoted_value probes))
-							planning_session)
+							planning_session "cost")
 							(aggregate_pushdown_build_rewrite ir block driver movable_terms residual_terms
 								probe_bindings columns driver_rows group_rows)
 							ir))))))))

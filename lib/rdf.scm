@@ -192,7 +192,7 @@ this is how rdf works:
 				(define formula (cached_parse sparql_queryplan_cache (list parse_sparql)
 					schema query (lambda (_schema _table _write) true)
 					(req "username") session false tx))
-				(sql_execute_formula session tx formula resultrow (lambda (_fields) true))
+				(sql_execute_formula session tx formula resultrow (lambda (_fields) true) '())
 			)))
 			(if buffered
 				(begin

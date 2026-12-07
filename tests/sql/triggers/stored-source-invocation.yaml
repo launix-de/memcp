@@ -1,0 +1,241 @@
+metadata:
+  version: '1.0'
+  description: Stored source invokers use current Original and explicit noncached row inputs
+  isolated: true
+setup:
+- sql: DROP VIEW IF EXISTS stored_invoker_view
+- sql: DROP TABLE IF EXISTS stored_invoker_source
+- sql: DROP TABLE IF EXISTS stored_invoker_lookup
+- sql: CREATE TABLE stored_invoker_source(id INT PRIMARY KEY,v INT,note VARCHAR(30))
+- sql: CREATE TABLE stored_invoker_lookup(id INT PRIMARY KEY,v INT,label VARCHAR(8) COLLATE utf8mb4_general_ci)
+- sql: INSERT INTO stored_invoker_lookup VALUES(1,10,'a'),(2,20,'b'),(3,NULL,'a')
+- sql: CREATE VIEW stored_invoker_view AS SELECT id,v FROM stored_invoker_lookup
+- sql: CREATE TRIGGER stored_invoker_before BEFORE INSERT ON stored_invoker_source FOR EACH ROW SET NEW.v=(SELECT v FROM stored_invoker_view WHERE id=NEW.id)
+test_cases:
+- name: CREATE supplied callback fires under its current native Original
+  sql: INSERT INTO stored_invoker_source VALUES(1,999,NULL)
+  expect:
+    rows: 1
+    data:
+    - affected_rows: 1
+- name: Initial callback full row
+  sql: SELECT id,v,note FROM stored_invoker_source ORDER BY id
+  expect:
+    rows: 1
+    data:
+    - id: 1
+      v: 10
+      note: null
+- name: Replace a read view after warming the stored source
+  sql: DROP VIEW stored_invoker_view
+  expect:
+    rows: 1
+- name: Install the next complete view declaration
+  sql: CREATE VIEW stored_invoker_view AS SELECT id,v+100 AS v FROM stored_invoker_lookup
+  expect:
+    rows: 1
+- name: Warm invoker reselects a variant for the new view
+  sql: INSERT INTO stored_invoker_source VALUES(2,999,NULL)
+  expect:
+    rows: 1
+    data:
+    - affected_rows: 1
+- name: New declaration is reflected in all rows
+  sql: SELECT id,v,note FROM stored_invoker_source ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      v: 10
+      note: null
+    - id: 2
+      v: 120
+      note: null
+- name: An actual NULL scalar remains NULL
+  sql: INSERT INTO stored_invoker_source VALUES(3,999,NULL)
+  expect:
+    rows: 1
+    data:
+    - affected_rows: 1
+- name: NULL and prior rows are exact
+  sql: SELECT id,v,note FROM stored_invoker_source ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      v: 10
+      note: null
+    - id: 2
+      v: 120
+      note: null
+    - id: 3
+      v: null
+      note: null
+- name: Remove the dependency before checking failclosed effects
+  sql: DROP VIEW stored_invoker_view
+  expect:
+    rows: 1
+- name: A stale view plan cannot execute after its dependency disappears
+  sql: INSERT INTO stored_invoker_source VALUES(4,999,NULL)
+  expect:
+    error: true
+- name: Rejected callback left every original row exact
+  sql: SELECT id,v,note FROM stored_invoker_source ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      v: 10
+      note: null
+    - id: 2
+      v: 120
+      note: null
+    - id: 3
+      v: null
+      note: null
+- name: Restore source dependency for subsequent invocations
+  sql: CREATE VIEW stored_invoker_view AS SELECT id,v FROM stored_invoker_lookup
+  expect:
+    rows: 1
+- name: All 85 warm executions carry fresh explicit inputs without result callback misuse
+  scm: |-
+    (begin
+      (define session (newsession))
+      (define cache (newcachemap))
+      (define counts (newsession))
+      (counts "parse" 0)
+      (define parser (lambda (schema query policy planning tx) (begin
+        (counts "parse" (+ 1 (counts "parse")))
+        (list 'list (list 'nth '__sql_runtime_inputs 0) (list 'nth '__sql_runtime_inputs 1)))))
+      (with_autocommit session nil 1 "input vector reuse" (lambda (tx) (begin
+        (define formula (cached_parse cache (list parser) "memcp-tests" "input vector reuse" nil "" session false tx))
+        (define values (map (produceN 85) (lambda (i)
+          (sql_execute_formula session tx formula (lambda (_) (error "row callback was misused"))
+            (lambda (_) (error "field callback was misused")) (list nil i)))))
+        (and (equal? (counts "parse") 1)
+          (equal? values (map (produceN 85) (lambda (i) (list nil i)))))))))
+  expect:
+    result: true
+- name: Policy result callbacks and row inputs retain distinct explicit roles
+  scm: |-
+    (begin
+      (define calls (newsession))
+      (calls "policy" 0)
+      (define policy (lambda (_db _table _write) (begin (calls "policy" (+ 1 (calls "policy"))) true)))
+      (define formula (sql_queryplan_bind_policy
+        (lambda (session tx resultrow resultfields runtime_policy runtime_inputs)
+          (list (runtime_policy "db" "table" false) runtime_inputs (resultrow 7) (resultfields 9))) policy))
+      (define first (sql_execute_formula (newsession) nil formula (lambda (x) (+ x 1)) (lambda (x) (+ x 2)) (list nil 3)))
+      (define second (sql_execute_formula (newsession) nil formula (lambda (x) (+ x 10)) (lambda (x) (+ x 20)) (list 4 nil)))
+      (and (equal? first (list true (list nil 3) 8 11))
+        (equal? second (list true (list 4 nil) 17 29)) (equal? (calls "policy") 2)))
+  expect:
+    result: true
+- name: Private view declarations use the actual Original and rollback restores all public rows
+  scm: |-
+    (begin
+      (define session (newsession))
+      (define execute (lambda (sql) (begin
+        (define rows (newsession))
+        (rows "values" (list))
+        (with_autocommit session nil nil sql (lambda (tx) (begin
+          (define formula (cached_parse sql_queryplan_cache (list parse_sql) "memcp-tests" sql nil "" session false tx))
+          (sql_execute_formula session tx formula
+            (lambda (row) (rows "values" (merge (rows "values") (list row))))
+            (lambda (_) nil) (list)))))
+        (rows "values"))))
+      (execute "START ACID TRANSACTION")
+      (define result (try (lambda () (begin
+        (execute "DROP VIEW stored_invoker_view")
+        (execute "CREATE VIEW stored_invoker_view AS SELECT id+3 AS id,v+1000 AS v FROM stored_invoker_lookup")
+        (execute "INSERT INTO stored_invoker_source VALUES(4,999,NULL)")
+        (define own (execute "SELECT id,v,note FROM stored_invoker_source WHERE id=4"))
+        (execute "ROLLBACK")
+        (define after (execute "SELECT id,v,note FROM stored_invoker_source ORDER BY id"))
+        (and (equal? own (list (list "id" 4 "v" 1010 "note" nil)))
+          (equal? after (list (list "id" 1 "v" 10 "note" nil)
+            (list "id" 2 "v" 120 "note" nil) (list "id" 3 "v" nil "note" nil))))))
+        (lambda (failure) (begin (execute "ROLLBACK") (error failure)))))
+      result)
+  expect:
+    result: true
+- name: Retire the first trigger before distinct callback controls
+  sql: DROP TRIGGER stored_invoker_before
+  expect:
+    rows: 0
+- name: Install mixed distinct and ordered scalar source consumers
+  sql: CREATE TRIGGER stored_invoker_distinct BEFORE INSERT ON stored_invoker_source FOR EACH ROW BEGIN SET NEW.v=(SELECT COUNT(DISTINCT label) FROM stored_invoker_lookup WHERE id<=NEW.id); SET NEW.note=(SELECT GROUP_CONCAT(DISTINCT label ORDER BY label SEPARATOR ',') FROM stored_invoker_lookup WHERE id<=NEW.id); END
+  expect:
+    rows: 0
+- name: Fire both distinct consumers on the same invocation inputs
+  sql: INSERT INTO stored_invoker_source VALUES(4,999,NULL)
+  expect:
+    rows: 1
+    data:
+    - affected_rows: 1
+- name: Distinct callback preserves complete scalar and ordered text values
+  sql: SELECT id,v,note FROM stored_invoker_source ORDER BY id
+  expect:
+    rows: 4
+    data:
+    - id: 1
+      v: 10
+      note: null
+    - id: 2
+      v: 120
+      note: null
+    - id: 3
+      v: null
+      note: null
+    - id: 4
+      v: 2
+      note: a,b
+- name: Native declaration context excludes opaque default properties and statistics
+  scm: |-
+    (begin
+      (define state (newsession))
+      (state "calls" 0)
+      (define opaque (lambda () (begin (state "calls" (+ 1 (state "calls"))) (error "opaque metadata executed"))))
+      (define column (list "Field" "value" "StorageField" ".value-owner" "RawType" "VARCHAR"
+        "Dimensions" (list 8) "Collation" "utf8mb4_general_ci" "Null" true "EnumValues" (list)
+        "Default" opaque "Properties" (list "opaque" opaque) "DistinctEstimate" opaque))
+      (define context (sql_trigger_semantic_context (list "schema" "db" "table" "target" "name" "trigger"
+        "timing" "before_insert" "schema_only" false "columns" (list column))))
+      (define encoded (json_encode context))
+      (and (equal? (state "calls") 0)
+        (equal? ((car (context "columns")) "StorageField") ".value-owner")
+        (equal? ((car (context "columns")) "Dimensions") (list 8))
+        (equal? (json_decode encoded) context)))
+  expect:
+    result: true
+- name: Registered native source authority preserves its exact schema-only boundary
+  scm: |-
+    (begin
+      (define unrestricted (sql_trigger_source_policy (list "schema" "db" "schema_only" false)))
+      (define restricted (sql_trigger_source_policy (list "schema" "db" "schema_only" true)))
+      (and (unrestricted "other" "source" false) (restricted "db" "source" false)
+        (equal? (try (lambda () (begin (restricted "other" "source" false) false))
+          (lambda (error) error)) "replicated trigger may only access its own schema")))
+  expect:
+    result: true
+- name: CREATE cold validation retains its exact custom policy denial
+  scm: |-
+    (begin
+      (define session (newsession))
+      (define state (newsession))
+      (state "denied" false)
+      (with_autocommit session nil nil "cold trigger policy" (lambda (tx) (begin
+        (define denied (try (lambda () (begin
+          (parse_sql "memcp-tests"
+            "CREATE TRIGGER stored_invoker_denied BEFORE INSERT ON stored_invoker_source FOR EACH ROW SET NEW.v=(SELECT v FROM stored_invoker_lookup WHERE id=NEW.id)"
+            (lambda (schema relation write) (if (and (equal? schema "memcp-tests") (equal? relation "stored_invoker_lookup"))
+              (begin (state "denied" true) (error "exact cold callback denial")) true))
+            (newsession) tx)
+          false)) (lambda (failure) (equal? failure "exact cold callback denial"))))
+        (and denied (state "denied"))))))
+  expect:
+    result: true
+cleanup:
+- sql: DROP TABLE IF EXISTS stored_invoker_source
+- sql: DROP VIEW IF EXISTS stored_invoker_view
+- sql: DROP TABLE IF EXISTS stored_invoker_lookup

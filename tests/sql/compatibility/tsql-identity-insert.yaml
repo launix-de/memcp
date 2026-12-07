@@ -1,5 +1,3 @@
-# Copyright (C) 2026 Carl-Philip Hänsch
-# SPDX-License-Identifier: GPL-3.0-or-later
 metadata:
   version: '1.0'
   syntax: tsql
@@ -15,24 +13,7 @@ test_cases:
   - sql: CREATE TABLE identity_mode_a(id INT IDENTITY PRIMARY KEY,value INT DEFAULT 7)
   - sql: CREATE TABLE identity_mode_b(id INT IDENTITY PRIMARY KEY,value INT)
   - sql: CREATE TABLE identity_mode_plain(value INT)
-  scm: |-
-    (begin
-      (define s (newsession))
-      (s "username" "root")
-      (s "schema" "memcp-tests")
-      (define run (lambda (text) (begin
-        (define out (newsession))
-        (tsql_execute_request "memcp-tests" text s nil 0
-          (lambda (row) (out "row" row)) (lambda fields true))
-        (out "row"))))
-      (define failure (lambda (text) (try
-        (lambda () (begin (run text) (error "expected failure")))
-        (lambda (cause) (match cause
-          '("tsql-error" number _message _state) number
-          _ (error "unexpected failure" cause))))))
-      (list (failure "INSERT identity_mode_a(id,value) VALUES(50,8)")
-        ((run "SELECT COUNT(*) AS n FROM identity_mode_a") "n"))
-    )
+  scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\")\n  (s \"schema\" \"memcp-tests\")\n  (define run (lambda (text) (begin\n    (define out (newsession))\n    (tsql_execute_request \"memcp-tests\" text s nil 0\n      (lambda (row) (out \"row\" row)) (lambda fields true))\n    (out \"row\"))))\n  (define failure (lambda (text) (try\n    (lambda () (begin (run text) (error \"expected failure\")))\n    (lambda (cause) (match cause\n      '(\"tsql-error\" number _message _state) number\n      _ (error \"unexpected failure\" cause))))))\n  (list (failure \"INSERT identity_mode_a(id,value) VALUES(50,8)\")\n    ((run \"SELECT COUNT(*) AS n FROM identity_mode_a\") \"n\"))\n)"
   expect:
     result:
     - 544
@@ -46,28 +27,7 @@ test_cases:
   - sql: CREATE TABLE identity_mode_a(id INT IDENTITY PRIMARY KEY,value INT DEFAULT 7)
   - sql: CREATE TABLE identity_mode_b(id INT IDENTITY PRIMARY KEY,value INT)
   - sql: CREATE TABLE identity_mode_plain(value INT)
-  scm: |-
-    (begin
-      (define s (newsession))
-      (s "username" "root")
-      (s "schema" "memcp-tests")
-      (define run (lambda (text) (begin
-        (define out (newsession))
-        (tsql_execute_request "memcp-tests" text s nil 0
-          (lambda (row) (out "row" row)) (lambda fields true))
-        (out "row"))))
-      (define failure (lambda (text) (try
-        (lambda () (begin (run text) (error "expected failure")))
-        (lambda (cause) (match cause
-          '("tsql-error" number _message _state) number
-          _ (error "unexpected failure" cause))))))
-      (run "SET IDENTITY_INSERT dbo.identity_mode_a ON")
-      (run "INSERT identity_mode_a(id,value) VALUES(50,8),(3,9),(0,10),(-1,11)")
-      (run "SET IDENTITY_INSERT dbo.identity_mode_a OFF")
-      (run "INSERT identity_mode_a(value) VALUES(12)")
-      (list ((run "SELECT id FROM identity_mode_a WHERE value=12") "id")
-        ((run "SELECT COUNT(*) AS n FROM identity_mode_a") "n"))
-    )
+  scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\")\n  (s \"schema\" \"memcp-tests\")\n  (define run (lambda (text) (begin\n    (define out (newsession))\n    (tsql_execute_request \"memcp-tests\" text s nil 0\n      (lambda (row) (out \"row\" row)) (lambda fields true))\n    (out \"row\"))))\n  (define failure (lambda (text) (try\n    (lambda () (begin (run text) (error \"expected failure\")))\n    (lambda (cause) (match cause\n      '(\"tsql-error\" number _message _state) number\n      _ (error \"unexpected failure\" cause))))))\n  (run \"SET IDENTITY_INSERT dbo.identity_mode_a ON\")\n  (run \"INSERT identity_mode_a(id,value) VALUES(50,8),(3,9),(0,10),(-1,11)\")\n  (run \"SET IDENTITY_INSERT dbo.identity_mode_a OFF\")\n  (run \"INSERT identity_mode_a(value) VALUES(12)\")\n  (list ((run \"SELECT id FROM identity_mode_a WHERE value=12\") \"id\")\n    ((run \"SELECT COUNT(*) AS n FROM identity_mode_a\") \"n\"))\n)"
   expect:
     result:
     - 51
@@ -81,27 +41,7 @@ test_cases:
   - sql: CREATE TABLE identity_mode_a(id INT IDENTITY PRIMARY KEY,value INT DEFAULT 7)
   - sql: CREATE TABLE identity_mode_b(id INT IDENTITY PRIMARY KEY,value INT)
   - sql: CREATE TABLE identity_mode_plain(value INT)
-  scm: |-
-    (begin
-      (define s (newsession))
-      (s "username" "root")
-      (s "schema" "memcp-tests")
-      (define run (lambda (text) (begin
-        (define out (newsession))
-        (tsql_execute_request "memcp-tests" text s nil 0
-          (lambda (row) (out "row" row)) (lambda fields true))
-        (out "row"))))
-      (define failure (lambda (text) (try
-        (lambda () (begin (run text) (error "expected failure")))
-        (lambda (cause) (match cause
-          '("tsql-error" number _message _state) number
-          _ (error "unexpected failure" cause))))))
-      (run "SET IDENTITY_INSERT identity_mode_a ON")
-      (list (failure "DECLARE @bad NVARCHAR(10)=N'bad'; INSERT identity_mode_a(value) VALUES(CAST(@bad AS INT))")
-        (failure "INSERT identity_mode_a DEFAULT VALUES")
-        ((run "SELECT COUNT(*) AS n FROM identity_mode_a") "n")
-        (reserve_ids (table "memcp-tests" false "identity_mode_a" false nil) 1))
-    )
+  scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\")\n  (s \"schema\" \"memcp-tests\")\n  (define run (lambda (text) (begin\n    (define out (newsession))\n    (tsql_execute_request \"memcp-tests\" text s nil 0\n      (lambda (row) (out \"row\" row)) (lambda fields true))\n    (out \"row\"))))\n  (define failure (lambda (text) (try\n    (lambda () (begin (run text) (error \"expected failure\")))\n    (lambda (cause) (match cause\n      '(\"tsql-error\" number _message _state) number\n      _ (error \"unexpected failure\" cause))))))\n  (run \"SET IDENTITY_INSERT identity_mode_a ON\")\n  (list (failure \"DECLARE @bad NVARCHAR(10)=N'bad'; INSERT identity_mode_a(value) VALUES(CAST(@bad AS INT))\")\n    (failure \"INSERT identity_mode_a DEFAULT VALUES\")\n    ((run \"SELECT COUNT(*) AS n FROM identity_mode_a\") \"n\")\n    (reserve_ids (table \"memcp-tests\" false \"identity_mode_a\" false nil) 1))\n)"
   expect:
     result:
     - 545
@@ -118,27 +58,7 @@ test_cases:
   - sql: CREATE TABLE identity_mode_a(id INT IDENTITY PRIMARY KEY,value INT DEFAULT 7)
   - sql: CREATE TABLE identity_mode_b(id INT IDENTITY PRIMARY KEY,value INT)
   - sql: CREATE TABLE identity_mode_plain(value INT)
-  scm: |-
-    (begin
-      (define s (newsession))
-      (s "username" "root")
-      (s "schema" "memcp-tests")
-      (define run (lambda (text) (begin
-        (define out (newsession))
-        (tsql_execute_request "memcp-tests" text s nil 0
-          (lambda (row) (out "row" row)) (lambda fields true))
-        (out "row"))))
-      (define failure (lambda (text) (try
-        (lambda () (begin (run text) (error "expected failure")))
-        (lambda (cause) (match cause
-          '("tsql-error" number _message _state) number
-          _ (error "unexpected failure" cause))))))
-      (run "SET IDENTITY_INSERT identity_mode_a ON")
-      (list (failure "INSERT identity_mode_a(value) SELECT value FROM identity_mode_plain")
-        (failure "INSERT TOP(0) identity_mode_a(value) VALUES(3)")
-        (failure "INSERT TOP(0) identity_mode_a DEFAULT VALUES")
-        (reserve_ids (table "memcp-tests" false "identity_mode_a" false nil) 1))
-    )
+  scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\")\n  (s \"schema\" \"memcp-tests\")\n  (define run (lambda (text) (begin\n    (define out (newsession))\n    (tsql_execute_request \"memcp-tests\" text s nil 0\n      (lambda (row) (out \"row\" row)) (lambda fields true))\n    (out \"row\"))))\n  (define failure (lambda (text) (try\n    (lambda () (begin (run text) (error \"expected failure\")))\n    (lambda (cause) (match cause\n      '(\"tsql-error\" number _message _state) number\n      _ (error \"unexpected failure\" cause))))))\n  (run \"SET IDENTITY_INSERT identity_mode_a ON\")\n  (list (failure \"INSERT identity_mode_a(value) SELECT value FROM identity_mode_plain\")\n    (failure \"INSERT TOP(0) identity_mode_a(value) VALUES(3)\")\n    (failure \"INSERT TOP(0) identity_mode_a DEFAULT VALUES\")\n    (reserve_ids (table \"memcp-tests\" false \"identity_mode_a\" false nil) 1))\n)"
   expect:
     result:
     - 545
@@ -155,25 +75,7 @@ test_cases:
   - sql: CREATE TABLE identity_mode_a(id INT IDENTITY PRIMARY KEY,value INT DEFAULT 7)
   - sql: CREATE TABLE identity_mode_b(id INT IDENTITY PRIMARY KEY,value INT)
   - sql: CREATE TABLE identity_mode_plain(value INT)
-  scm: |-
-    (begin
-      (define s (newsession))
-      (s "username" "root")
-      (s "schema" "memcp-tests")
-      (define run (lambda (text) (begin
-        (define out (newsession))
-        (tsql_execute_request "memcp-tests" text s nil 0
-          (lambda (row) (out "row" row)) (lambda fields true))
-        (out "row"))))
-      (define failure (lambda (text) (try
-        (lambda () (begin (run text) (error "expected failure")))
-        (lambda (cause) (match cause
-          '("tsql-error" number _message _state) number
-          _ (error "unexpected failure" cause))))))
-      (list (failure "INSERT identity_mode_a(id,value) SELECT value,value FROM identity_mode_plain")
-        (failure "INSERT TOP(0) identity_mode_a(id,value) VALUES(40,3)")
-        (reserve_ids (table "memcp-tests" false "identity_mode_a" false nil) 1))
-    )
+  scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\")\n  (s \"schema\" \"memcp-tests\")\n  (define run (lambda (text) (begin\n    (define out (newsession))\n    (tsql_execute_request \"memcp-tests\" text s nil 0\n      (lambda (row) (out \"row\" row)) (lambda fields true))\n    (out \"row\"))))\n  (define failure (lambda (text) (try\n    (lambda () (begin (run text) (error \"expected failure\")))\n    (lambda (cause) (match cause\n      '(\"tsql-error\" number _message _state) number\n      _ (error \"unexpected failure\" cause))))))\n  (list (failure \"INSERT identity_mode_a(id,value) SELECT value,value FROM identity_mode_plain\")\n    (failure \"INSERT TOP(0) identity_mode_a(id,value) VALUES(40,3)\")\n    (reserve_ids (table \"memcp-tests\" false \"identity_mode_a\" false nil) 1))\n)"
   expect:
     result:
     - 544
@@ -189,28 +91,7 @@ test_cases:
   - sql: CREATE TABLE identity_mode_a(id INT IDENTITY PRIMARY KEY,value INT DEFAULT 7)
   - sql: CREATE TABLE identity_mode_b(id INT IDENTITY PRIMARY KEY,value INT)
   - sql: CREATE TABLE identity_mode_plain(value INT)
-  scm: |-
-    (begin
-      (define s (newsession))
-      (s "username" "root")
-      (s "schema" "memcp-tests")
-      (define run (lambda (text) (begin
-        (define out (newsession))
-        (tsql_execute_request "memcp-tests" text s nil 0
-          (lambda (row) (out "row" row)) (lambda fields true))
-        (out "row"))))
-      (define failure (lambda (text) (try
-        (lambda () (begin (run text) (error "expected failure")))
-        (lambda (cause) (match cause
-          '("tsql-error" number _message _state) number
-          _ (error "unexpected failure" cause))))))
-      (run "SET IDENTITY_INSERT identity_mode_a ON")
-      (define second (failure "SET IDENTITY_INSERT identity_mode_b ON"))
-      (run "INSERT identity_mode_a(id,value) VALUES(40,3)")
-      (run "INSERT identity_mode_b(value) VALUES(4)")
-      (list second ((run "SELECT id FROM identity_mode_b") "id")
-        ((run "SELECT id FROM identity_mode_a") "id"))
-    )
+  scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\")\n  (s \"schema\" \"memcp-tests\")\n  (define run (lambda (text) (begin\n    (define out (newsession))\n    (tsql_execute_request \"memcp-tests\" text s nil 0\n      (lambda (row) (out \"row\" row)) (lambda fields true))\n    (out \"row\"))))\n  (define failure (lambda (text) (try\n    (lambda () (begin (run text) (error \"expected failure\")))\n    (lambda (cause) (match cause\n      '(\"tsql-error\" number _message _state) number\n      _ (error \"unexpected failure\" cause))))))\n  (run \"SET IDENTITY_INSERT identity_mode_a ON\")\n  (define second (failure \"SET IDENTITY_INSERT identity_mode_b ON\"))\n  (run \"INSERT identity_mode_a(id,value) VALUES(40,3)\")\n  (run \"INSERT identity_mode_b(value) VALUES(4)\")\n  (list second ((run \"SELECT id FROM identity_mode_b\") \"id\")\n    ((run \"SELECT id FROM identity_mode_a\") \"id\"))\n)"
   expect:
     result:
     - 8107
@@ -225,29 +106,8 @@ test_cases:
   - sql: CREATE TABLE identity_mode_a(id INT IDENTITY PRIMARY KEY,value INT DEFAULT 7)
   - sql: CREATE TABLE identity_mode_b(id INT IDENTITY PRIMARY KEY,value INT)
   - sql: CREATE TABLE identity_mode_plain(value INT)
-  scm: |-
-    (begin
-      (define s (newsession))
-      (s "username" "root")
-      (s "schema" "memcp-tests")
-      (define run (lambda (text) (begin
-        (define out (newsession))
-        (tsql_execute_request "memcp-tests" text s nil 0
-          (lambda (row) (out "row" row)) (lambda fields true))
-        (out "row"))))
-      (define failure (lambda (text) (try
-        (lambda () (begin (run text) (error "expected failure")))
-        (lambda (cause) (match cause
-          '("tsql-error" number _message _state) number
-          _ (error "unexpected failure" cause))))))
-      (run "SET IDENTITY_INSERT identity_mode_a ON")
-      (define absent (failure "SET IDENTITY_INSERT identity_mode_absent ON"))
-      (define ordinary (failure "SET IDENTITY_INSERT identity_mode_plain ON"))
-      (run "SET IDENTITY_INSERT identity_mode_b OFF")
-      (run "SET IDENTITY_INSERT identity_mode_a ON")
-      (run "INSERT identity_mode_a(id,value) VALUES(22,3)")
-      (list absent ordinary ((run "SELECT id FROM identity_mode_a") "id"))
-    )
+  scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\")\n  (s \"schema\" \"memcp-tests\")\n  (define run (lambda (text) (begin\n    (define out (newsession))\n    (tsql_execute_request \"memcp-tests\" text s nil 0\n      (lambda (row) (out \"row\" row)) (lambda fields true))\n    (out \"row\"))))\n  (define failure (lambda (text) (try\n    (lambda () (begin (run text) (error \"expected failure\")))\n    (lambda (cause) (match cause\n      '(\"tsql-error\" number _message _state) number\n      _ (error \"unexpected failure\" cause))))))\n  (run \"SET IDENTITY_INSERT identity_mode_a ON\")\n  (define absent (failure \"SET IDENTITY_INSERT identity_mode_absent ON\"))\n  (define ordinary (failure \"SET IDENTITY_INSERT identity_mode_plain ON\"))\n  (run \"SET IDENTITY_INSERT identity_mode_b OFF\")\n  (run \"SET IDENTITY_INSERT identity_mode_a ON\")\n  (run \"INSERT identity_mode_a(id,value) VALUES(22,3)\")\n  (list absent ordinary ((run \"SELECT id FROM identity_mode_a\") \"id\"\
+    ))\n)"
   expect:
     result:
     - 208
@@ -262,28 +122,7 @@ test_cases:
   - sql: CREATE TABLE identity_mode_a(id INT IDENTITY PRIMARY KEY,value INT DEFAULT 7)
   - sql: CREATE TABLE identity_mode_b(id INT IDENTITY PRIMARY KEY,value INT)
   - sql: CREATE TABLE identity_mode_plain(value INT)
-  scm: |-
-    (begin
-      (define s (newsession))
-      (s "username" "root")
-      (s "schema" "memcp-tests")
-      (define run (lambda (text) (begin
-        (define out (newsession))
-        (tsql_execute_request "memcp-tests" text s nil 0
-          (lambda (row) (out "row" row)) (lambda fields true))
-        (out "row"))))
-      (define failure (lambda (text) (try
-        (lambda () (begin (run text) (error "expected failure")))
-        (lambda (cause) (match cause
-          '("tsql-error" number _message _state) number
-          _ (error "unexpected failure" cause))))))
-      (define text "INSERT identity_mode_a(id,value) VALUES(42,3)")
-      (define first (failure text))
-      (run "SET IDENTITY_INSERT identity_mode_a ON")
-      (run text)
-      (run "SET IDENTITY_INSERT identity_mode_a OFF")
-      (list first (failure text) ((run "SELECT COUNT(*) AS n FROM identity_mode_a") "n"))
-    )
+  scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\")\n  (s \"schema\" \"memcp-tests\")\n  (define run (lambda (text) (begin\n    (define out (newsession))\n    (tsql_execute_request \"memcp-tests\" text s nil 0\n      (lambda (row) (out \"row\" row)) (lambda fields true))\n    (out \"row\"))))\n  (define failure (lambda (text) (try\n    (lambda () (begin (run text) (error \"expected failure\")))\n    (lambda (cause) (match cause\n      '(\"tsql-error\" number _message _state) number\n      _ (error \"unexpected failure\" cause))))))\n  (define text \"INSERT identity_mode_a(id,value) VALUES(42,3)\")\n  (define first (failure text))\n  (run \"SET IDENTITY_INSERT identity_mode_a ON\")\n  (run text)\n  (run \"SET IDENTITY_INSERT identity_mode_a OFF\")\n  (list first (failure text) ((run \"SELECT COUNT(*) AS n FROM identity_mode_a\") \"n\"))\n)"
   expect:
     result:
     - 544
@@ -298,29 +137,7 @@ test_cases:
   - sql: CREATE TABLE identity_mode_a(id INT IDENTITY PRIMARY KEY,value INT DEFAULT 7)
   - sql: CREATE TABLE identity_mode_b(id INT IDENTITY PRIMARY KEY,value INT)
   - sql: CREATE TABLE identity_mode_plain(value INT)
-  scm: |-
-    (begin
-      (define s (newsession))
-      (s "username" "root")
-      (s "schema" "memcp-tests")
-      (define run (lambda (text) (begin
-        (define out (newsession))
-        (tsql_execute_request "memcp-tests" text s nil 0
-          (lambda (row) (out "row" row)) (lambda fields true))
-        (out "row"))))
-      (define failure (lambda (text) (try
-        (lambda () (begin (run text) (error "expected failure")))
-        (lambda (cause) (match cause
-          '("tsql-error" number _message _state) number
-          _ (error "unexpected failure" cause))))))
-      (run "SET IDENTITY_INSERT identity_mode_a ON
-    GO
-    INSERT identity_mode_a(id,value) VALUES(33,4)
-    GO
-    SET IDENTITY_INSERT identity_mode_a OFF")
-      (list ((run "SELECT id FROM identity_mode_a") "id")
-        (failure "INSERT identity_mode_a(id,value) VALUES(34,4)"))
-    )
+  scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\")\n  (s \"schema\" \"memcp-tests\")\n  (define run (lambda (text) (begin\n    (define out (newsession))\n    (tsql_execute_request \"memcp-tests\" text s nil 0\n      (lambda (row) (out \"row\" row)) (lambda fields true))\n    (out \"row\"))))\n  (define failure (lambda (text) (try\n    (lambda () (begin (run text) (error \"expected failure\")))\n    (lambda (cause) (match cause\n      '(\"tsql-error\" number _message _state) number\n      _ (error \"unexpected failure\" cause))))))\n  (run \"SET IDENTITY_INSERT identity_mode_a ON\nGO\nINSERT identity_mode_a(id,value) VALUES(33,4)\nGO\nSET IDENTITY_INSERT identity_mode_a OFF\")\n  (list ((run \"SELECT id FROM identity_mode_a\") \"id\")\n    (failure \"INSERT identity_mode_a(id,value) VALUES(34,4)\"))\n)"
   expect:
     result:
     - 33
@@ -334,32 +151,8 @@ test_cases:
   - sql: CREATE TABLE identity_mode_a(id INT IDENTITY PRIMARY KEY,value INT DEFAULT 7)
   - sql: CREATE TABLE identity_mode_b(id INT IDENTITY PRIMARY KEY,value INT)
   - sql: CREATE TABLE identity_mode_plain(value INT)
-  scm: |-
-    (begin
-      (define s (newsession))
-      (s "username" "root")
-      (s "schema" "memcp-tests")
-      (define run (lambda (text) (begin
-        (define out (newsession))
-        (tsql_execute_request "memcp-tests" text s nil 0
-          (lambda (row) (out "row" row)) (lambda fields true))
-        (out "row"))))
-      (define failure (lambda (text) (try
-        (lambda () (begin (run text) (error "expected failure")))
-        (lambda (cause) (match cause
-          '("tsql-error" number _message _state) number
-          _ (error "unexpected failure" cause))))))
-      (run "SET IDENTITY_INSERT identity_mode_a ON")
-      (define other (newsession))
-      (other "username" "root")
-      (other "schema" "memcp-tests")
-      (define denied (try (lambda () (begin
-        (tsql_execute_request "memcp-tests" "INSERT identity_mode_a(id,value) VALUES(8,3)" other nil 0
-          (lambda (row) true) (lambda fields true)) 0))
-        (lambda (cause) (match cause '("tsql-error" number _message _state) number _ (error cause)))))
-      (run "INSERT identity_mode_a(id,value) VALUES(9,4)")
-      (list denied ((run "SELECT id FROM identity_mode_a") "id"))
-    )
+  scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\")\n  (s \"schema\" \"memcp-tests\")\n  (define run (lambda (text) (begin\n    (define out (newsession))\n    (tsql_execute_request \"memcp-tests\" text s nil 0\n      (lambda (row) (out \"row\" row)) (lambda fields true))\n    (out \"row\"))))\n  (define failure (lambda (text) (try\n    (lambda () (begin (run text) (error \"expected failure\")))\n    (lambda (cause) (match cause\n      '(\"tsql-error\" number _message _state) number\n      _ (error \"unexpected failure\" cause))))))\n  (run \"SET IDENTITY_INSERT identity_mode_a ON\")\n  (define other (newsession))\n  (other \"username\" \"root\")\n  (other \"schema\" \"memcp-tests\")\n  (define denied (try (lambda () (begin\n    (tsql_execute_request \"memcp-tests\" \"INSERT identity_mode_a(id,value) VALUES(8,3)\" other nil 0\n      (lambda (row) true) (lambda fields true)) 0))\n    (lambda (cause) (match cause '(\"tsql-error\" number _message _state) number _ (error cause)))))\n\
+    \  (run \"INSERT identity_mode_a(id,value) VALUES(9,4)\")\n  (list denied ((run \"SELECT id FROM identity_mode_a\") \"id\"))\n)"
   expect:
     result:
     - 544
@@ -373,28 +166,7 @@ test_cases:
   - sql: CREATE TABLE identity_mode_a(id INT IDENTITY PRIMARY KEY,value INT DEFAULT 7)
   - sql: CREATE TABLE identity_mode_b(id INT IDENTITY PRIMARY KEY,value INT)
   - sql: CREATE TABLE identity_mode_plain(value INT)
-  scm: |-
-    (begin
-      (define s (newsession))
-      (s "username" "root")
-      (s "schema" "memcp-tests")
-      (define run (lambda (text) (begin
-        (define out (newsession))
-        (tsql_execute_request "memcp-tests" text s nil 0
-          (lambda (row) (out "row" row)) (lambda fields true))
-        (out "row"))))
-      (define failure (lambda (text) (try
-        (lambda () (begin (run text) (error "expected failure")))
-        (lambda (cause) (match cause
-          '("tsql-error" number _message _state) number
-          _ (error "unexpected failure" cause))))))
-      (run "SET IDENTITY_INSERT identity_mode_a ON")
-      (run "INSERT identity_mode_a(id,value) SELECT 70,4 UNION ALL SELECT 71,5")
-      (run "SET IDENTITY_INSERT identity_mode_a OFF")
-      (run "INSERT identity_mode_a(value) VALUES(6)")
-      (list ((run "SELECT COUNT(*) AS n FROM identity_mode_a") "n")
-        ((run "SELECT id FROM identity_mode_a WHERE value=6") "id"))
-    )
+  scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\")\n  (s \"schema\" \"memcp-tests\")\n  (define run (lambda (text) (begin\n    (define out (newsession))\n    (tsql_execute_request \"memcp-tests\" text s nil 0\n      (lambda (row) (out \"row\" row)) (lambda fields true))\n    (out \"row\"))))\n  (define failure (lambda (text) (try\n    (lambda () (begin (run text) (error \"expected failure\")))\n    (lambda (cause) (match cause\n      '(\"tsql-error\" number _message _state) number\n      _ (error \"unexpected failure\" cause))))))\n  (run \"SET IDENTITY_INSERT identity_mode_a ON\")\n  (run \"INSERT identity_mode_a(id,value) SELECT 70,4 UNION ALL SELECT 71,5\")\n  (run \"SET IDENTITY_INSERT identity_mode_a OFF\")\n  (run \"INSERT identity_mode_a(value) VALUES(6)\")\n  (list ((run \"SELECT COUNT(*) AS n FROM identity_mode_a\") \"n\")\n    ((run \"SELECT id FROM identity_mode_a WHERE value=6\") \"id\"))\n)"
   expect:
     result:
     - 3
@@ -408,26 +180,7 @@ test_cases:
   - sql: CREATE TABLE identity_mode_a(id INT IDENTITY PRIMARY KEY,value INT DEFAULT 7)
   - sql: CREATE TABLE identity_mode_b(id INT IDENTITY PRIMARY KEY,value INT)
   - sql: CREATE TABLE identity_mode_plain(value INT)
-  scm: |-
-    (begin
-      (define s (newsession))
-      (s "username" "root")
-      (s "schema" "memcp-tests")
-      (define run (lambda (text) (begin
-        (define out (newsession))
-        (tsql_execute_request "memcp-tests" text s nil 0
-          (lambda (row) (out "row" row)) (lambda fields true))
-        (out "row"))))
-      (define failure (lambda (text) (try
-        (lambda () (begin (run text) (error "expected failure")))
-        (lambda (cause) (match cause
-          '("tsql-error" number _message _state) number
-          _ (error "unexpected failure" cause))))))
-      (run "SET IDENTITY_INSERT identity_mode_a ON")
-      (run "INSERT identity_mode_a(id,value) SELECT 81 AS id,4 AS value UNION ALL SELECT 80,5 ORDER BY id")
-      (list ((run "SELECT COUNT(*) AS n FROM identity_mode_a") "n")
-        ((run "SELECT id FROM identity_mode_a WHERE value=4") "id"))
-    )
+  scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\")\n  (s \"schema\" \"memcp-tests\")\n  (define run (lambda (text) (begin\n    (define out (newsession))\n    (tsql_execute_request \"memcp-tests\" text s nil 0\n      (lambda (row) (out \"row\" row)) (lambda fields true))\n    (out \"row\"))))\n  (define failure (lambda (text) (try\n    (lambda () (begin (run text) (error \"expected failure\")))\n    (lambda (cause) (match cause\n      '(\"tsql-error\" number _message _state) number\n      _ (error \"unexpected failure\" cause))))))\n  (run \"SET IDENTITY_INSERT identity_mode_a ON\")\n  (run \"INSERT identity_mode_a(id,value) SELECT 81 AS id,4 AS value UNION ALL SELECT 80,5 ORDER BY id\")\n  (list ((run \"SELECT COUNT(*) AS n FROM identity_mode_a\") \"n\")\n    ((run \"SELECT id FROM identity_mode_a WHERE value=4\") \"id\"))\n)"
   expect:
     result:
     - 2
@@ -441,25 +194,7 @@ test_cases:
   - sql: CREATE TABLE identity_mode_a(id INT IDENTITY PRIMARY KEY,value INT DEFAULT 7)
   - sql: CREATE TABLE identity_mode_b(id INT IDENTITY PRIMARY KEY,value INT)
   - sql: CREATE TABLE identity_mode_plain(value INT)
-  scm: |-
-    (begin
-      (define s (newsession))
-      (s "username" "root")
-      (s "schema" "memcp-tests")
-      (define run (lambda (text) (begin
-        (define out (newsession))
-        (tsql_execute_request "memcp-tests" text s nil 0
-          (lambda (row) (out "row" row)) (lambda fields true))
-        (out "row"))))
-      (define failure (lambda (text) (try
-        (lambda () (begin (run text) (error "expected failure")))
-        (lambda (cause) (match cause
-          '("tsql-error" number _message _state) number
-          _ (error "unexpected failure" cause))))))
-      (run "EXEC(N'SET IDENTITY_INSERT identity_mode_a ON; INSERT identity_mode_a(id,value) VALUES(60,3)')")
-      (list (failure "INSERT identity_mode_a(id,value) VALUES(61,4)")
-        ((run "SELECT id FROM identity_mode_a") "id"))
-    )
+  scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\")\n  (s \"schema\" \"memcp-tests\")\n  (define run (lambda (text) (begin\n    (define out (newsession))\n    (tsql_execute_request \"memcp-tests\" text s nil 0\n      (lambda (row) (out \"row\" row)) (lambda fields true))\n    (out \"row\"))))\n  (define failure (lambda (text) (try\n    (lambda () (begin (run text) (error \"expected failure\")))\n    (lambda (cause) (match cause\n      '(\"tsql-error\" number _message _state) number\n      _ (error \"unexpected failure\" cause))))))\n  (run \"EXEC(N'SET IDENTITY_INSERT identity_mode_a ON; INSERT identity_mode_a(id,value) VALUES(60,3)')\")\n  (list (failure \"INSERT identity_mode_a(id,value) VALUES(61,4)\")\n    ((run \"SELECT id FROM identity_mode_a\") \"id\"))\n)"
   expect:
     result:
     - 544
@@ -473,27 +208,7 @@ test_cases:
   - sql: CREATE TABLE identity_mode_a(id INT IDENTITY PRIMARY KEY,value INT DEFAULT 7)
   - sql: CREATE TABLE identity_mode_b(id INT IDENTITY PRIMARY KEY,value INT)
   - sql: CREATE TABLE identity_mode_plain(value INT)
-  scm: |-
-    (begin
-      (define s (newsession))
-      (s "username" "root")
-      (s "schema" "memcp-tests")
-      (define run (lambda (text) (begin
-        (define out (newsession))
-        (tsql_execute_request "memcp-tests" text s nil 0
-          (lambda (row) (out "row" row)) (lambda fields true))
-        (out "row"))))
-      (define failure (lambda (text) (try
-        (lambda () (begin (run text) (error "expected failure")))
-        (lambda (cause) (match cause
-          '("tsql-error" number _message _state) number
-          _ (error "unexpected failure" cause))))))
-      (run "SET IDENTITY_INSERT identity_mode_a ON")
-      (run "EXEC(N'SET IDENTITY_INSERT identity_mode_a OFF; INSERT identity_mode_a(value) VALUES(4)')")
-      (run "INSERT identity_mode_a(id,value) VALUES(65,5)")
-      (list ((run "SELECT id FROM identity_mode_a WHERE value=4") "id")
-        ((run "SELECT id FROM identity_mode_a WHERE value=5") "id"))
-    )
+  scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\")\n  (s \"schema\" \"memcp-tests\")\n  (define run (lambda (text) (begin\n    (define out (newsession))\n    (tsql_execute_request \"memcp-tests\" text s nil 0\n      (lambda (row) (out \"row\" row)) (lambda fields true))\n    (out \"row\"))))\n  (define failure (lambda (text) (try\n    (lambda () (begin (run text) (error \"expected failure\")))\n    (lambda (cause) (match cause\n      '(\"tsql-error\" number _message _state) number\n      _ (error \"unexpected failure\" cause))))))\n  (run \"SET IDENTITY_INSERT identity_mode_a ON\")\n  (run \"EXEC(N'SET IDENTITY_INSERT identity_mode_a OFF; INSERT identity_mode_a(value) VALUES(4)')\")\n  (run \"INSERT identity_mode_a(id,value) VALUES(65,5)\")\n  (list ((run \"SELECT id FROM identity_mode_a WHERE value=4\") \"id\")\n    ((run \"SELECT id FROM identity_mode_a WHERE value=5\") \"id\"))\n)"
   expect:
     result:
     - 1
@@ -507,25 +222,7 @@ test_cases:
   - sql: CREATE TABLE identity_mode_a(id INT IDENTITY PRIMARY KEY,value INT DEFAULT 7)
   - sql: CREATE TABLE identity_mode_b(id INT IDENTITY PRIMARY KEY,value INT)
   - sql: CREATE TABLE identity_mode_plain(value INT)
-  scm: |-
-    (begin
-      (define s (newsession))
-      (s "username" "root")
-      (s "schema" "memcp-tests")
-      (define run (lambda (text) (begin
-        (define out (newsession))
-        (tsql_execute_request "memcp-tests" text s nil 0
-          (lambda (row) (out "row" row)) (lambda fields true))
-        (out "row"))))
-      (define failure (lambda (text) (try
-        (lambda () (begin (run text) (error "expected failure")))
-        (lambda (cause) (match cause
-          '("tsql-error" number _message _state) number
-          _ (error "unexpected failure" cause))))))
-      (run "BEGIN TRY EXEC(N'SET IDENTITY_INSERT identity_mode_a ON; THROW 51011, N''stop'', 1'); END TRY BEGIN CATCH SELECT ERROR_NUMBER() AS caught; END CATCH")
-      (list (failure "INSERT identity_mode_a(id,value) VALUES(66,3)")
-        ((run "SELECT COUNT(*) AS n FROM identity_mode_a") "n"))
-    )
+  scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\")\n  (s \"schema\" \"memcp-tests\")\n  (define run (lambda (text) (begin\n    (define out (newsession))\n    (tsql_execute_request \"memcp-tests\" text s nil 0\n      (lambda (row) (out \"row\" row)) (lambda fields true))\n    (out \"row\"))))\n  (define failure (lambda (text) (try\n    (lambda () (begin (run text) (error \"expected failure\")))\n    (lambda (cause) (match cause\n      '(\"tsql-error\" number _message _state) number\n      _ (error \"unexpected failure\" cause))))))\n  (run \"BEGIN TRY EXEC(N'SET IDENTITY_INSERT identity_mode_a ON; THROW 51011, N''stop'', 1'); END TRY BEGIN CATCH SELECT ERROR_NUMBER() AS caught; END CATCH\")\n  (list (failure \"INSERT identity_mode_a(id,value) VALUES(66,3)\")\n    ((run \"SELECT COUNT(*) AS n FROM identity_mode_a\") \"n\"))\n)"
   expect:
     result:
     - 544
@@ -539,26 +236,7 @@ test_cases:
   - sql: CREATE TABLE identity_mode_a(id INT IDENTITY PRIMARY KEY,value INT DEFAULT 7)
   - sql: CREATE TABLE identity_mode_b(id INT IDENTITY PRIMARY KEY,value INT)
   - sql: CREATE TABLE identity_mode_plain(value INT)
-  scm: |-
-    (begin
-      (define s (newsession))
-      (s "username" "root")
-      (s "schema" "memcp-tests")
-      (define run (lambda (text) (begin
-        (define out (newsession))
-        (tsql_execute_request "memcp-tests" text s nil 0
-          (lambda (row) (out "row" row)) (lambda fields true))
-        (out "row"))))
-      (define failure (lambda (text) (try
-        (lambda () (begin (run text) (error "expected failure")))
-        (lambda (cause) (match cause
-          '("tsql-error" number _message _state) number
-          _ (error "unexpected failure" cause))))))
-      (run "CREATE PROCEDURE identity_mode_proc AS BEGIN SET IDENTITY_INSERT identity_mode_a ON; INSERT identity_mode_a(id,value) VALUES(90,3); RETURN; END")
-      (run "EXEC identity_mode_proc")
-      (list (failure "INSERT identity_mode_a(id,value) VALUES(91,4)")
-        ((run "SELECT id FROM identity_mode_a") "id"))
-    )
+  scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\")\n  (s \"schema\" \"memcp-tests\")\n  (define run (lambda (text) (begin\n    (define out (newsession))\n    (tsql_execute_request \"memcp-tests\" text s nil 0\n      (lambda (row) (out \"row\" row)) (lambda fields true))\n    (out \"row\"))))\n  (define failure (lambda (text) (try\n    (lambda () (begin (run text) (error \"expected failure\")))\n    (lambda (cause) (match cause\n      '(\"tsql-error\" number _message _state) number\n      _ (error \"unexpected failure\" cause))))))\n  (run \"CREATE PROCEDURE identity_mode_proc AS BEGIN SET IDENTITY_INSERT identity_mode_a ON; INSERT identity_mode_a(id,value) VALUES(90,3); RETURN; END\")\n  (run \"EXEC identity_mode_proc\")\n  (list (failure \"INSERT identity_mode_a(id,value) VALUES(91,4)\")\n    ((run \"SELECT id FROM identity_mode_a\") \"id\"))\n)"
   expect:
     result:
     - 544
@@ -572,28 +250,7 @@ test_cases:
   - sql: CREATE TABLE identity_mode_a(id INT IDENTITY PRIMARY KEY,value INT DEFAULT 7)
   - sql: CREATE TABLE identity_mode_b(id INT IDENTITY PRIMARY KEY,value INT)
   - sql: CREATE TABLE identity_mode_plain(value INT)
-  scm: |-
-    (begin
-      (define s (newsession))
-      (s "username" "root")
-      (s "schema" "memcp-tests")
-      (define run (lambda (text) (begin
-        (define out (newsession))
-        (tsql_execute_request "memcp-tests" text s nil 0
-          (lambda (row) (out "row" row)) (lambda fields true))
-        (out "row"))))
-      (define failure (lambda (text) (try
-        (lambda () (begin (run text) (error "expected failure")))
-        (lambda (cause) (match cause
-          '("tsql-error" number _message _state) number
-          _ (error "unexpected failure" cause))))))
-      (run "CREATE PROCEDURE identity_mode_proc AS BEGIN SET IDENTITY_INSERT identity_mode_a OFF; INSERT identity_mode_a(value) VALUES(4); RETURN; END")
-      (run "SET IDENTITY_INSERT identity_mode_a ON")
-      (run "EXEC identity_mode_proc")
-      (run "INSERT identity_mode_a(id,value) VALUES(95,5)")
-      (list ((run "SELECT id FROM identity_mode_a WHERE value=4") "id")
-        ((run "SELECT id FROM identity_mode_a WHERE value=5") "id"))
-    )
+  scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\")\n  (s \"schema\" \"memcp-tests\")\n  (define run (lambda (text) (begin\n    (define out (newsession))\n    (tsql_execute_request \"memcp-tests\" text s nil 0\n      (lambda (row) (out \"row\" row)) (lambda fields true))\n    (out \"row\"))))\n  (define failure (lambda (text) (try\n    (lambda () (begin (run text) (error \"expected failure\")))\n    (lambda (cause) (match cause\n      '(\"tsql-error\" number _message _state) number\n      _ (error \"unexpected failure\" cause))))))\n  (run \"CREATE PROCEDURE identity_mode_proc AS BEGIN SET IDENTITY_INSERT identity_mode_a OFF; INSERT identity_mode_a(value) VALUES(4); RETURN; END\")\n  (run \"SET IDENTITY_INSERT identity_mode_a ON\")\n  (run \"EXEC identity_mode_proc\")\n  (run \"INSERT identity_mode_a(id,value) VALUES(95,5)\")\n  (list ((run \"SELECT id FROM identity_mode_a WHERE value=4\") \"id\")\n    ((run \"SELECT id FROM identity_mode_a WHERE value=5\") \"id\"))\n)"
   expect:
     result:
     - 1
@@ -607,28 +264,7 @@ test_cases:
   - sql: CREATE TABLE identity_mode_a(id INT IDENTITY PRIMARY KEY,value INT DEFAULT 7)
   - sql: CREATE TABLE identity_mode_b(id INT IDENTITY PRIMARY KEY,value INT)
   - sql: CREATE TABLE identity_mode_plain(value INT)
-  scm: |-
-    (begin
-      (define s (newsession))
-      (s "username" "root")
-      (s "schema" "memcp-tests")
-      (define run (lambda (text) (begin
-        (define out (newsession))
-        (tsql_execute_request "memcp-tests" text s nil 0
-          (lambda (row) (out "row" row)) (lambda fields true))
-        (out "row"))))
-      (define failure (lambda (text) (try
-        (lambda () (begin (run text) (error "expected failure")))
-        (lambda (cause) (match cause
-          '("tsql-error" number _message _state) number
-          _ (error "unexpected failure" cause))))))
-      (run "SET IDENTITY_INSERT identity_mode_a ON")
-      (run "ALTER TABLE identity_mode_a ADD note NVARCHAR(10) NULL")
-      (run "ALTER TABLE identity_mode_a ALTER COLUMN note NVARCHAR(20) NULL")
-      (run "INSERT identity_mode_a(id,value,note) VALUES(96,4,N'ok')")
-      (list ((run "SELECT id FROM identity_mode_a") "id")
-        ((run "SELECT note FROM identity_mode_a") "note"))
-    )
+  scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\")\n  (s \"schema\" \"memcp-tests\")\n  (define run (lambda (text) (begin\n    (define out (newsession))\n    (tsql_execute_request \"memcp-tests\" text s nil 0\n      (lambda (row) (out \"row\" row)) (lambda fields true))\n    (out \"row\"))))\n  (define failure (lambda (text) (try\n    (lambda () (begin (run text) (error \"expected failure\")))\n    (lambda (cause) (match cause\n      '(\"tsql-error\" number _message _state) number\n      _ (error \"unexpected failure\" cause))))))\n  (run \"SET IDENTITY_INSERT identity_mode_a ON\")\n  (run \"ALTER TABLE identity_mode_a ADD note NVARCHAR(10) NULL\")\n  (run \"ALTER TABLE identity_mode_a ALTER COLUMN note NVARCHAR(20) NULL\")\n  (run \"INSERT identity_mode_a(id,value,note) VALUES(96,4,N'ok')\")\n  (list ((run \"SELECT id FROM identity_mode_a\") \"id\")\n    ((run \"SELECT note FROM identity_mode_a\") \"note\"))\n)"
   expect:
     result:
     - 96
@@ -642,29 +278,7 @@ test_cases:
   - sql: CREATE TABLE identity_mode_a(id INT IDENTITY PRIMARY KEY,value INT DEFAULT 7)
   - sql: CREATE TABLE identity_mode_b(id INT IDENTITY PRIMARY KEY,value INT)
   - sql: CREATE TABLE identity_mode_plain(value INT)
-  scm: |-
-    (begin
-      (define s (newsession))
-      (s "username" "root")
-      (s "schema" "memcp-tests")
-      (define run (lambda (text) (begin
-        (define out (newsession))
-        (tsql_execute_request "memcp-tests" text s nil 0
-          (lambda (row) (out "row" row)) (lambda fields true))
-        (out "row"))))
-      (define failure (lambda (text) (try
-        (lambda () (begin (run text) (error "expected failure")))
-        (lambda (cause) (match cause
-          '("tsql-error" number _message _state) number
-          _ (error "unexpected failure" cause))))))
-      (run "SET IDENTITY_INSERT identity_mode_a ON")
-      (run "DROP TABLE identity_mode_a")
-      (run "CREATE TABLE identity_mode_a(id INT IDENTITY PRIMARY KEY,value INT)")
-      (define denied (failure "INSERT identity_mode_a(id,value) VALUES(98,4)"))
-      (run "SET IDENTITY_INSERT identity_mode_a ON")
-      (run "INSERT identity_mode_a(id,value) VALUES(99,5)")
-      (list denied ((run "SELECT id FROM identity_mode_a") "id"))
-    )
+  scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\")\n  (s \"schema\" \"memcp-tests\")\n  (define run (lambda (text) (begin\n    (define out (newsession))\n    (tsql_execute_request \"memcp-tests\" text s nil 0\n      (lambda (row) (out \"row\" row)) (lambda fields true))\n    (out \"row\"))))\n  (define failure (lambda (text) (try\n    (lambda () (begin (run text) (error \"expected failure\")))\n    (lambda (cause) (match cause\n      '(\"tsql-error\" number _message _state) number\n      _ (error \"unexpected failure\" cause))))))\n  (run \"SET IDENTITY_INSERT identity_mode_a ON\")\n  (run \"DROP TABLE identity_mode_a\")\n  (run \"CREATE TABLE identity_mode_a(id INT IDENTITY PRIMARY KEY,value INT)\")\n  (define denied (failure \"INSERT identity_mode_a(id,value) VALUES(98,4)\"))\n  (run \"SET IDENTITY_INSERT identity_mode_a ON\")\n  (run \"INSERT identity_mode_a(id,value) VALUES(99,5)\")\n  (list denied ((run \"SELECT id FROM identity_mode_a\") \"id\"))\n)"
   expect:
     result:
     - 544
@@ -678,27 +292,7 @@ test_cases:
   - sql: CREATE TABLE identity_mode_a(id INT IDENTITY PRIMARY KEY,value INT DEFAULT 7)
   - sql: CREATE TABLE identity_mode_b(id INT IDENTITY PRIMARY KEY,value INT)
   - sql: CREATE TABLE identity_mode_plain(value INT)
-  scm: |-
-    (begin
-      (define s (newsession))
-      (s "username" "root")
-      (s "schema" "memcp-tests")
-      (define run (lambda (text) (begin
-        (define out (newsession))
-        (tsql_execute_request "memcp-tests" text s nil 0
-          (lambda (row) (out "row" row)) (lambda fields true))
-        (out "row"))))
-      (define failure (lambda (text) (try
-        (lambda () (begin (run text) (error "expected failure")))
-        (lambda (cause) (match cause
-          '("tsql-error" number _message _state) number
-          _ (error "unexpected failure" cause))))))
-      (run "SET IDENTITY_INSERT identity_mode_a ON")
-      (run "INSERT identity_mode_a(id,value) VALUES(17,3)")
-      (define duplicate (try (lambda () (begin (run "INSERT identity_mode_a(id,value) VALUES(17,4)") false))
-        (lambda (cause) (strlike (toLower (string cause)) "%duplicate entry%"))))
-      (list duplicate ((run "SELECT COUNT(*) AS n FROM identity_mode_a") "n"))
-    )
+  scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\")\n  (s \"schema\" \"memcp-tests\")\n  (define run (lambda (text) (begin\n    (define out (newsession))\n    (tsql_execute_request \"memcp-tests\" text s nil 0\n      (lambda (row) (out \"row\" row)) (lambda fields true))\n    (out \"row\"))))\n  (define failure (lambda (text) (try\n    (lambda () (begin (run text) (error \"expected failure\")))\n    (lambda (cause) (match cause\n      '(\"tsql-error\" number _message _state) number\n      _ (error \"unexpected failure\" cause))))))\n  (run \"SET IDENTITY_INSERT identity_mode_a ON\")\n  (run \"INSERT identity_mode_a(id,value) VALUES(17,3)\")\n  (define duplicate (try (lambda () (begin (run \"INSERT identity_mode_a(id,value) VALUES(17,4)\") false))\n    (lambda (cause) (strlike (toLower (string cause)) \"%duplicate entry%\"))))\n  (list duplicate ((run \"SELECT COUNT(*) AS n FROM identity_mode_a\") \"n\"))\n)"
   expect:
     result:
     - true
@@ -712,28 +306,7 @@ test_cases:
   - sql: CREATE TABLE identity_mode_a(id INT IDENTITY PRIMARY KEY,value INT DEFAULT 7)
   - sql: CREATE TABLE identity_mode_b(id INT IDENTITY PRIMARY KEY,value INT)
   - sql: CREATE TABLE identity_mode_plain(value INT)
-  scm: |-
-    (begin
-      (define s (newsession))
-      (s "username" "root")
-      (s "schema" "memcp-tests")
-      (define run (lambda (text) (begin
-        (define out (newsession))
-        (tsql_execute_request "memcp-tests" text s nil 0
-          (lambda (row) (out "row" row)) (lambda fields true))
-        (out "row"))))
-      (define failure (lambda (text) (try
-        (lambda () (begin (run text) (error "expected failure")))
-        (lambda (cause) (match cause
-          '("tsql-error" number _message _state) number
-          _ (error "unexpected failure" cause))))))
-      (run "SET IDENTITY_INSERT identity_mode_a ON")
-      (define rejected (try (lambda () (begin
-        (run "INSERT identity_mode_a(id,value) VALUES(18,3),(NULL,4)") false))
-        (lambda (cause) (strlike (string cause) "%IDENTITY cannot be assigned NULL%"))))
-      (list rejected ((run "SELECT COUNT(*) AS n FROM identity_mode_a") "n")
-        (reserve_ids (table "memcp-tests" false "identity_mode_a" false nil) 1))
-    )
+  scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\")\n  (s \"schema\" \"memcp-tests\")\n  (define run (lambda (text) (begin\n    (define out (newsession))\n    (tsql_execute_request \"memcp-tests\" text s nil 0\n      (lambda (row) (out \"row\" row)) (lambda fields true))\n    (out \"row\"))))\n  (define failure (lambda (text) (try\n    (lambda () (begin (run text) (error \"expected failure\")))\n    (lambda (cause) (match cause\n      '(\"tsql-error\" number _message _state) number\n      _ (error \"unexpected failure\" cause))))))\n  (run \"SET IDENTITY_INSERT identity_mode_a ON\")\n  (define rejected (try (lambda () (begin\n    (run \"INSERT identity_mode_a(id,value) VALUES(18,3),(NULL,4)\") false))\n    (lambda (cause) (strlike (string cause) \"%IDENTITY cannot be assigned NULL%\"))))\n  (list rejected ((run \"SELECT COUNT(*) AS n FROM identity_mode_a\") \"n\")\n    (reserve_ids (table \"memcp-tests\" false \"identity_mode_a\" false nil) 1))\n)"
   expect:
     result:
     - true
@@ -749,28 +322,7 @@ test_cases:
   - sql: CREATE TABLE identity_mode_a(id INT IDENTITY PRIMARY KEY,value INT DEFAULT 7)
   - sql: CREATE TABLE identity_mode_b(id INT IDENTITY PRIMARY KEY,value INT)
   - sql: CREATE TABLE identity_mode_plain(value INT)
-  scm: |-
-    (begin
-      (define s (newsession))
-      (s "username" "root")
-      (s "schema" "memcp-tests")
-      (define run (lambda (text) (begin
-        (define out (newsession))
-        (tsql_execute_request "memcp-tests" text s nil 0
-          (lambda (row) (out "row" row)) (lambda fields true))
-        (out "row"))))
-      (define failure (lambda (text) (try
-        (lambda () (begin (run text) (error "expected failure")))
-        (lambda (cause) (match cause
-          '("tsql-error" number _message _state) number
-          _ (error "unexpected failure" cause))))))
-      (run "SET IDENTITY_INSERT identity_mode_a ON")
-      (define rejected (try (lambda () (begin
-        (run "INSERT identity_mode_a(id,value) VALUES(DEFAULT,3)") false))
-        (lambda (_cause) true)))
-      (list rejected ((run "SELECT COUNT(*) AS n FROM identity_mode_a") "n")
-        (reserve_ids (table "memcp-tests" false "identity_mode_a" false nil) 1))
-    )
+  scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\")\n  (s \"schema\" \"memcp-tests\")\n  (define run (lambda (text) (begin\n    (define out (newsession))\n    (tsql_execute_request \"memcp-tests\" text s nil 0\n      (lambda (row) (out \"row\" row)) (lambda fields true))\n    (out \"row\"))))\n  (define failure (lambda (text) (try\n    (lambda () (begin (run text) (error \"expected failure\")))\n    (lambda (cause) (match cause\n      '(\"tsql-error\" number _message _state) number\n      _ (error \"unexpected failure\" cause))))))\n  (run \"SET IDENTITY_INSERT identity_mode_a ON\")\n  (define rejected (try (lambda () (begin\n    (run \"INSERT identity_mode_a(id,value) VALUES(DEFAULT,3)\") false))\n    (lambda (_cause) true)))\n  (list rejected ((run \"SELECT COUNT(*) AS n FROM identity_mode_a\") \"n\")\n    (reserve_ids (table \"memcp-tests\" false \"identity_mode_a\" false nil) 1))\n)"
   expect:
     result:
     - true
@@ -786,27 +338,7 @@ test_cases:
   - sql: CREATE TABLE identity_mode_a(id INT IDENTITY PRIMARY KEY,value INT DEFAULT 7)
   - sql: CREATE TABLE identity_mode_b(id INT IDENTITY PRIMARY KEY,value INT)
   - sql: CREATE TABLE identity_mode_plain(value INT)
-  scm: |-
-    (begin
-      (define s (newsession))
-      (s "username" "root")
-      (s "schema" "memcp-tests")
-      (define run (lambda (text) (begin
-        (define out (newsession))
-        (tsql_execute_request "memcp-tests" text s nil 0
-          (lambda (row) (out "row" row)) (lambda fields true))
-        (out "row"))))
-      (define failure (lambda (text) (try
-        (lambda () (begin (run text) (error "expected failure")))
-        (lambda (cause) (match cause
-          '("tsql-error" number _message _state) number
-          _ (error "unexpected failure" cause))))))
-      (parse_tsql "memcp-tests" "INSERT identity_mode_a(id,value) VALUES(19,3)" nil (newsession) nil)
-      (define denied (failure "INSERT identity_mode_a(id,value) VALUES(19,3)"))
-      (run "SET IDENTITY_INSERT identity_mode_a ON")
-      (run "INSERT identity_mode_a(id,value) VALUES(19,3)")
-      (list denied ((run "SELECT id FROM identity_mode_a") "id"))
-    )
+  scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\")\n  (s \"schema\" \"memcp-tests\")\n  (define run (lambda (text) (begin\n    (define out (newsession))\n    (tsql_execute_request \"memcp-tests\" text s nil 0\n      (lambda (row) (out \"row\" row)) (lambda fields true))\n    (out \"row\"))))\n  (define failure (lambda (text) (try\n    (lambda () (begin (run text) (error \"expected failure\")))\n    (lambda (cause) (match cause\n      '(\"tsql-error\" number _message _state) number\n      _ (error \"unexpected failure\" cause))))))\n  (parse_tsql \"memcp-tests\" \"INSERT identity_mode_a(id,value) VALUES(19,3)\" nil (newsession) nil)\n  (define denied (failure \"INSERT identity_mode_a(id,value) VALUES(19,3)\"))\n  (run \"SET IDENTITY_INSERT identity_mode_a ON\")\n  (run \"INSERT identity_mode_a(id,value) VALUES(19,3)\")\n  (list denied ((run \"SELECT id FROM identity_mode_a\") \"id\"))\n)"
   expect:
     result:
     - 544
@@ -820,27 +352,7 @@ test_cases:
   - sql: CREATE TABLE identity_mode_a(id INT IDENTITY PRIMARY KEY,value INT DEFAULT 7)
   - sql: CREATE TABLE identity_mode_b(id INT IDENTITY PRIMARY KEY,value INT)
   - sql: CREATE TABLE identity_mode_plain(value INT)
-  scm: |-
-    (begin
-      (define s (newsession))
-      (s "username" "root")
-      (s "schema" "memcp-tests")
-      (define run (lambda (text) (begin
-        (define out (newsession))
-        (tsql_execute_request "memcp-tests" text s nil 0
-          (lambda (row) (out "row" row)) (lambda fields true))
-        (out "row"))))
-      (define failure (lambda (text) (try
-        (lambda () (begin (run text) (error "expected failure")))
-        (lambda (cause) (match cause
-          '("tsql-error" number _message _state) number
-          _ (error "unexpected failure" cause))))))
-      (run "SET IDENTITY_INSERT identity_mode_a ON")
-      (run "BEGIN TRANSACTION; INSERT identity_mode_a(id,value) VALUES(20,3); ROLLBACK")
-      (run "INSERT identity_mode_a(id,value) VALUES(21,4)")
-      (list ((run "SELECT COUNT(*) AS n FROM identity_mode_a") "n")
-        ((run "SELECT id FROM identity_mode_a") "id"))
-    )
+  scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\")\n  (s \"schema\" \"memcp-tests\")\n  (define run (lambda (text) (begin\n    (define out (newsession))\n    (tsql_execute_request \"memcp-tests\" text s nil 0\n      (lambda (row) (out \"row\" row)) (lambda fields true))\n    (out \"row\"))))\n  (define failure (lambda (text) (try\n    (lambda () (begin (run text) (error \"expected failure\")))\n    (lambda (cause) (match cause\n      '(\"tsql-error\" number _message _state) number\n      _ (error \"unexpected failure\" cause))))))\n  (run \"SET IDENTITY_INSERT identity_mode_a ON\")\n  (run \"BEGIN TRANSACTION; INSERT identity_mode_a(id,value) VALUES(20,3); ROLLBACK\")\n  (run \"INSERT identity_mode_a(id,value) VALUES(21,4)\")\n  (list ((run \"SELECT COUNT(*) AS n FROM identity_mode_a\") \"n\")\n    ((run \"SELECT id FROM identity_mode_a\") \"id\"))\n)"
   expect:
     result:
     - 1
@@ -982,8 +494,7 @@ test_cases:
     affected_rows: 0
 - name: GO identity state and OFF are verified independently of final SET completion
   session_id: script-identity-mode
-  sql: BEGIN TRY INSERT script_identity_mode(id,value) VALUES(146,6); END TRY BEGIN CATCH SELECT ERROR_NUMBER()
-    AS code,(SELECT COUNT(*) FROM script_identity_mode WHERE id=46) AS n; END CATCH
+  sql: BEGIN TRY INSERT script_identity_mode(id,value) VALUES(146,6); END TRY BEGIN CATCH SELECT ERROR_NUMBER() AS code,(SELECT COUNT(*) FROM script_identity_mode WHERE id=46) AS n; END CATCH
   expect:
     rows: 1
     data:
@@ -991,9 +502,7 @@ test_cases:
       n: 1
 - name: Dynamic SQL restores the caller identity mode on return
   session_id: script-identity-mode
-  sql: SET IDENTITY_INSERT script_identity_mode ON; EXEC(N'SET IDENTITY_INSERT script_identity_mode OFF; SET IDENTITY_INSERT
-    script_identity_other ON; INSERT script_identity_other(id,value) VALUES(60,6)'); INSERT script_identity_mode(id,value)
-    VALUES(47,7)
+  sql: SET IDENTITY_INSERT script_identity_mode ON; EXEC(N'SET IDENTITY_INSERT script_identity_mode OFF; SET IDENTITY_INSERT script_identity_other ON; INSERT script_identity_other(id,value) VALUES(60,6)'); INSERT script_identity_mode(id,value) VALUES(47,7)
   expect:
     affected_rows: 1
 - name: Dynamic SQL does not leave its alternate identity mode enabled
@@ -1005,15 +514,13 @@ test_cases:
     - IDENTITY_INSERT
 - name: A failed dynamic batch also restores the caller identity mode
   session_id: script-identity-mode
-  sql: BEGIN TRY EXEC(N'SET IDENTITY_INSERT script_identity_mode OFF; THROW 51000,N''mode marker'',1'); END TRY
-    BEGIN CATCH SELECT ERROR_MESSAGE() AS message; END CATCH; INSERT script_identity_mode(id,value) VALUES(48,8)
+  sql: BEGIN TRY EXEC(N'SET IDENTITY_INSERT script_identity_mode OFF; THROW 51000,N''mode marker'',1'); END TRY BEGIN CATCH SELECT ERROR_MESSAGE() AS message; END CATCH; INSERT script_identity_mode(id,value) VALUES(48,8)
   expect:
     rows: 1
     data:
     - message: mode marker
 - name: Source procedure definitions retain ordinary SET syntax
-  sql: CREATE PROCEDURE script_identity_scope AS BEGIN SET IDENTITY_INSERT script_identity_mode OFF; SET IDENTITY_INSERT
-    script_identity_other ON; INSERT script_identity_other(id,value) VALUES(62,6); END
+  sql: CREATE PROCEDURE script_identity_scope AS BEGIN SET IDENTITY_INSERT script_identity_mode OFF; SET IDENTITY_INSERT script_identity_other ON; INSERT script_identity_other(id,value) VALUES(62,6); END
 - name: A procedure restores the caller identity mode on return
   session_id: script-identity-mode
   sql: EXEC script_identity_scope; INSERT script_identity_mode(id,value) VALUES(49,9)
@@ -1077,31 +584,8 @@ test_cases:
   - sql: CREATE TABLE identity_mode_a(id INT IDENTITY PRIMARY KEY,value INT DEFAULT 7)
   - sql: CREATE TABLE identity_mode_b(id INT IDENTITY PRIMARY KEY,value INT)
   - sql: CREATE TABLE identity_mode_plain(value INT)
-  scm: |-
-    (begin
-      (define s (newsession))
-      (s "username" "root")
-      (s "schema" "memcp-tests")
-      (define run (lambda (text) (begin
-        (define out (newsession))
-        (tsql_execute_request "memcp-tests" text s nil 0
-          (lambda (row) (out "row" row)) (lambda fields true))
-        (out "row"))))
-      (define failure (lambda (text) (try
-        (lambda () (begin (run text) (error "expected failure")))
-        (lambda (cause) (match cause
-          '("tsql-error" number _message _state) number
-          _ (error "unexpected failure" cause))))))
-      (run "DROP TABLE identity_mode_a")
-      (run "CREATE TABLE identity_mode_a(value INT)")
-      (define text "INSERT identity_mode_a(value) VALUES(7)")
-      (run text)
-      (run "DROP TABLE identity_mode_a")
-      (run "CREATE TABLE identity_mode_a(id TINYINT IDENTITY(255,1),value INT)")
-      (run "SET IDENTITY_INSERT identity_mode_a ON")
-      (list (failure text) ((run "SELECT COUNT(*) AS n FROM identity_mode_a") "n")
-        (reserve_ids (table "memcp-tests" false "identity_mode_a" false nil) 1))
-    )
+  scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\")\n  (s \"schema\" \"memcp-tests\")\n  (define run (lambda (text) (begin\n    (define out (newsession))\n    (tsql_execute_request \"memcp-tests\" text s nil 0\n      (lambda (row) (out \"row\" row)) (lambda fields true))\n    (out \"row\"))))\n  (define failure (lambda (text) (try\n    (lambda () (begin (run text) (error \"expected failure\")))\n    (lambda (cause) (match cause\n      '(\"tsql-error\" number _message _state) number\n      _ (error \"unexpected failure\" cause))))))\n  (run \"DROP TABLE identity_mode_a\")\n  (run \"CREATE TABLE identity_mode_a(value INT)\")\n  (define text \"INSERT identity_mode_a(value) VALUES(7)\")\n  (run text)\n  (run \"DROP TABLE identity_mode_a\")\n  (run \"CREATE TABLE identity_mode_a(id TINYINT IDENTITY(255,1),value INT)\")\n  (run \"SET IDENTITY_INSERT identity_mode_a ON\")\n  (list (failure text) ((run \"SELECT COUNT(*) AS n FROM identity_mode_a\") \"n\")\n    (reserve_ids (table\
+    \ \"memcp-tests\" false \"identity_mode_a\" false nil) 1))\n)"
   expect:
     result:
     - 545
@@ -1117,33 +601,8 @@ test_cases:
   - sql: CREATE TABLE identity_mode_a(id INT IDENTITY PRIMARY KEY,value INT DEFAULT 7)
   - sql: CREATE TABLE identity_mode_b(id INT IDENTITY PRIMARY KEY,value INT)
   - sql: CREATE TABLE identity_mode_plain(value INT)
-  scm: |-
-    (begin
-      (define s (newsession))
-      (s "username" "root")
-      (s "schema" "memcp-tests")
-      (define run (lambda (text) (begin
-        (define out (newsession))
-        (tsql_execute_request "memcp-tests" text s nil 0
-          (lambda (row) (out "row" row)) (lambda fields true))
-        (out "row"))))
-      (define failure (lambda (text) (try
-        (lambda () (begin (run text) (error "expected failure")))
-        (lambda (cause) (match cause
-          '("tsql-error" number _message _state) number
-          _ (error "unexpected failure" cause))))))
-      (run "DROP TABLE identity_mode_a")
-      (run "CREATE TABLE identity_mode_a(value INT)")
-      (define text "INSERT identity_mode_a(value) VALUES(7)")
-      (run text)
-      (run "DROP TABLE identity_mode_a")
-      (run "CREATE TABLE identity_mode_a(id TINYINT IDENTITY(255,1),value INT)")
-      (run text)
-      (define rejected (try (lambda () (begin (run text) false))
-        (lambda (cause) (strlike (string cause) "%IDENTITY exceeds the declared range%"))))
-      (list rejected ((run "SELECT COUNT(*) AS n FROM identity_mode_a") "n")
-        ((run "SELECT id FROM identity_mode_a") "id"))
-    )
+  scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\")\n  (s \"schema\" \"memcp-tests\")\n  (define run (lambda (text) (begin\n    (define out (newsession))\n    (tsql_execute_request \"memcp-tests\" text s nil 0\n      (lambda (row) (out \"row\" row)) (lambda fields true))\n    (out \"row\"))))\n  (define failure (lambda (text) (try\n    (lambda () (begin (run text) (error \"expected failure\")))\n    (lambda (cause) (match cause\n      '(\"tsql-error\" number _message _state) number\n      _ (error \"unexpected failure\" cause))))))\n  (run \"DROP TABLE identity_mode_a\")\n  (run \"CREATE TABLE identity_mode_a(value INT)\")\n  (define text \"INSERT identity_mode_a(value) VALUES(7)\")\n  (run text)\n  (run \"DROP TABLE identity_mode_a\")\n  (run \"CREATE TABLE identity_mode_a(id TINYINT IDENTITY(255,1),value INT)\")\n  (run text)\n  (define rejected (try (lambda () (begin (run text) false))\n    (lambda (cause) (strlike (string cause) \"%IDENTITY exceeds the declared range%\"\
+    ))))\n  (list rejected ((run \"SELECT COUNT(*) AS n FROM identity_mode_a\") \"n\")\n    ((run \"SELECT id FROM identity_mode_a\") \"id\"))\n)"
   expect:
     result:
     - true
@@ -1159,33 +618,8 @@ test_cases:
   - sql: CREATE TABLE identity_mode_b(id INT IDENTITY PRIMARY KEY,value INT)
   - sql: CREATE TABLE identity_mode_plain(value INT)
   - sql: DROP TABLE IF EXISTS identity_mode_renamed
-  scm: |-
-    (begin
-      (define s (newsession))
-      (s "username" "root")
-      (s "schema" "memcp-tests")
-      (define run (lambda (text) (begin
-        (define out (newsession))
-        (tsql_execute_request "memcp-tests" text s nil 0
-          (lambda (row) (out "row" row)) (lambda fields true))
-        (out "row"))))
-      (define failure (lambda (text) (try
-        (lambda () (begin (run text) (error "expected failure")))
-        (lambda (cause) (match cause
-          '("tsql-error" number _message _state) number
-          _ (error "unexpected failure" cause))))))
-      (run "SET IDENTITY_INSERT identity_mode_a ON")
-      (begin (define before_rename (table "memcp-tests" false "identity_mode_a" false nil))
-        (renametable before_rename "identity_mode_renamed" false (show before_rename "identity" nil) nil))
-      (define blocked (failure "SET IDENTITY_INSERT identity_mode_b ON"))
-      (run "INSERT identity_mode_renamed(id,value) VALUES(29,4)")
-      (run "SET IDENTITY_INSERT identity_mode_renamed OFF")
-      (define denied (failure "INSERT identity_mode_renamed(id,value) VALUES(30,5)"))
-      (define value ((run "SELECT id FROM identity_mode_renamed") "id"))
-      (begin (define before_restore (table "memcp-tests" false "identity_mode_renamed" false nil))
-        (renametable before_restore "identity_mode_a" false (show before_restore "identity" nil) nil))
-      (list blocked denied value)
-    )
+  scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\")\n  (s \"schema\" \"memcp-tests\")\n  (define run (lambda (text) (begin\n    (define out (newsession))\n    (tsql_execute_request \"memcp-tests\" text s nil 0\n      (lambda (row) (out \"row\" row)) (lambda fields true))\n    (out \"row\"))))\n  (define failure (lambda (text) (try\n    (lambda () (begin (run text) (error \"expected failure\")))\n    (lambda (cause) (match cause\n      '(\"tsql-error\" number _message _state) number\n      _ (error \"unexpected failure\" cause))))))\n  (run \"SET IDENTITY_INSERT identity_mode_a ON\")\n  (begin (define before_rename (table \"memcp-tests\" false \"identity_mode_a\" false nil))\n    (renametable before_rename \"identity_mode_renamed\" false (show before_rename \"identity\" nil) nil))\n  (define blocked (failure \"SET IDENTITY_INSERT identity_mode_b ON\"))\n  (run \"INSERT identity_mode_renamed(id,value) VALUES(29,4)\")\n  (run \"SET IDENTITY_INSERT identity_mode_renamed OFF\"\
+    )\n  (define denied (failure \"INSERT identity_mode_renamed(id,value) VALUES(30,5)\"))\n  (define value ((run \"SELECT id FROM identity_mode_renamed\") \"id\"))\n  (begin (define before_restore (table \"memcp-tests\" false \"identity_mode_renamed\" false nil))\n    (renametable before_restore \"identity_mode_a\" false (show before_restore \"identity\" nil) nil))\n  (list blocked denied value)\n)"
   expect:
     result:
     - 8107
@@ -1203,32 +637,8 @@ test_cases:
   - sql: CREATE TABLE identity_mode_b(id INT IDENTITY PRIMARY KEY,value INT)
   - sql: CREATE TABLE identity_mode_plain(value INT)
   - sql: DROP VIEW IF EXISTS identity_mode_view
-  scm: |-
-    (begin
-      (define s (newsession))
-      (s "username" "root")
-      (s "schema" "memcp-tests")
-      (define run (lambda (text) (begin
-        (define out (newsession))
-        (tsql_execute_request "memcp-tests" text s nil 0
-          (lambda (row) (out "row" row)) (lambda fields true))
-        (out "row"))))
-      (define failure (lambda (text) (try
-        (lambda () (begin (run text) (error "expected failure")))
-        (lambda (cause) (match cause
-          '("tsql-error" number _message _state) number
-          _ (error "unexpected failure" cause))))))
-      (run "INSERT identity_mode_a(value) VALUES(4)")
-      (run "CREATE VIEW identity_mode_view AS SELECT id,value FROM identity_mode_a")
-      (define ir (nth (sql_find_view nil "memcp-tests" "identity_mode_view") 2))
-      (define out (newsession))
-      (with_autocommit s nil nil "ordinary view consumer" (lambda (tx)
-        (sql_execute_formula s tx (sql_queryplan_compile_formula tx
-          (parse_sql "memcp-tests" "SELECT id,value FROM identity_mode_view" nil (newsession) tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields)))
-          (lambda (row) (out "row" row)) (lambda fields true))))
-      (list (not (regexp_test ir "NthLocalVar|lambda"))
-        ((out "row") "id") ((out "row") "value"))
-    )
+  scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\")\n  (s \"schema\" \"memcp-tests\")\n  (define run (lambda (text) (begin\n    (define out (newsession))\n    (tsql_execute_request \"memcp-tests\" text s nil 0\n      (lambda (row) (out \"row\" row)) (lambda fields true))\n    (out \"row\"))))\n  (define failure (lambda (text) (try\n    (lambda () (begin (run text) (error \"expected failure\")))\n    (lambda (cause) (match cause\n      '(\"tsql-error\" number _message _state) number\n      _ (error \"unexpected failure\" cause))))))\n  (run \"INSERT identity_mode_a(value) VALUES(4)\")\n  (run \"CREATE VIEW identity_mode_view AS SELECT id,value FROM identity_mode_a\")\n  (define ir (nth (sql_find_view nil \"memcp-tests\" \"identity_mode_view\") 2))\n  (define out (newsession))\n  (with_autocommit s nil nil \"ordinary view consumer\" (lambda (tx)\n    (sql_execute_formula s tx (sql_queryplan_compile_formula tx\n      (parse_sql \"memcp-tests\" \"SELECT id,value FROM identity_mode_view\"\
+    \ nil (newsession) tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs)))\n      (lambda (row) (out \"row\" row)) (lambda fields true) '())))\n  (list (not (regexp_test ir \"NthLocalVar|lambda\"))\n    ((out \"row\") \"id\") ((out \"row\") \"value\"))\n)"
   expect:
     result:
     - true
@@ -1245,29 +655,7 @@ test_cases:
   - sql: CREATE TABLE identity_mode_a(id INT IDENTITY PRIMARY KEY,value INT DEFAULT 7)
   - sql: CREATE TABLE identity_mode_b(id INT IDENTITY PRIMARY KEY,value INT)
   - sql: CREATE TABLE identity_mode_plain(value INT)
-  scm: |-
-    (begin
-      (define s (newsession))
-      (s "username" "root")
-      (s "schema" "memcp-tests")
-      (define run (lambda (text) (begin
-        (define out (newsession))
-        (tsql_execute_request "memcp-tests" text s nil 0
-          (lambda (row) (out "row" row)) (lambda fields true))
-        (out "row"))))
-      (define failure (lambda (text) (try
-        (lambda () (begin (run text) (error "expected failure")))
-        (lambda (cause) (match cause
-          '("tsql-error" number _message _state) number
-          _ (error "unexpected failure" cause))))))
-      (run "INSERT identity_mode_a VALUES(4)")
-      (run "INSERT identity_mode_a SELECT 5")
-      (run "SET IDENTITY_INSERT identity_mode_a ON")
-      (list ((run "SELECT id FROM identity_mode_a WHERE value=4") "id")
-        ((run "SELECT id FROM identity_mode_a WHERE value=5") "id")
-        (failure "INSERT identity_mode_a VALUES(6)")
-        (failure "INSERT identity_mode_a SELECT 7"))
-    )
+  scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\")\n  (s \"schema\" \"memcp-tests\")\n  (define run (lambda (text) (begin\n    (define out (newsession))\n    (tsql_execute_request \"memcp-tests\" text s nil 0\n      (lambda (row) (out \"row\" row)) (lambda fields true))\n    (out \"row\"))))\n  (define failure (lambda (text) (try\n    (lambda () (begin (run text) (error \"expected failure\")))\n    (lambda (cause) (match cause\n      '(\"tsql-error\" number _message _state) number\n      _ (error \"unexpected failure\" cause))))))\n  (run \"INSERT identity_mode_a VALUES(4)\")\n  (run \"INSERT identity_mode_a SELECT 5\")\n  (run \"SET IDENTITY_INSERT identity_mode_a ON\")\n  (list ((run \"SELECT id FROM identity_mode_a WHERE value=4\") \"id\")\n    ((run \"SELECT id FROM identity_mode_a WHERE value=5\") \"id\")\n    (failure \"INSERT identity_mode_a VALUES(6)\")\n    (failure \"INSERT identity_mode_a SELECT 7\"))\n)"
   expect:
     result:
     - 1
@@ -1283,26 +671,7 @@ test_cases:
   - sql: CREATE TABLE identity_mode_a(id INT IDENTITY PRIMARY KEY,value INT DEFAULT 7)
   - sql: CREATE TABLE identity_mode_b(id INT IDENTITY PRIMARY KEY,value INT)
   - sql: CREATE TABLE identity_mode_plain(value INT)
-  scm: |-
-    (begin
-      (define s (newsession))
-      (s "username" "root")
-      (s "schema" "memcp-tests")
-      (define run (lambda (text) (begin
-        (define out (newsession))
-        (tsql_execute_request "memcp-tests" text s nil 0
-          (lambda (row) (out "row" row)) (lambda fields true))
-        (out "row"))))
-      (define failure (lambda (text) (try
-        (lambda () (begin (run text) (error "expected failure")))
-        (lambda (cause) (match cause
-          '("tsql-error" number _message _state) number
-          _ (error "unexpected failure" cause))))))
-      (run "SET IDENTITY_INSERT identity_mode_a ON")
-      (define rejected (try (lambda () (begin (run "INSERT identity_mode_a VALUES(9,4)") false))
-        (lambda (cause) (strlike (string cause) "%column count%"))))
-      (list rejected ((run "SELECT COUNT(*) AS n FROM identity_mode_a") "n"))
-    )
+  scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\")\n  (s \"schema\" \"memcp-tests\")\n  (define run (lambda (text) (begin\n    (define out (newsession))\n    (tsql_execute_request \"memcp-tests\" text s nil 0\n      (lambda (row) (out \"row\" row)) (lambda fields true))\n    (out \"row\"))))\n  (define failure (lambda (text) (try\n    (lambda () (begin (run text) (error \"expected failure\")))\n    (lambda (cause) (match cause\n      '(\"tsql-error\" number _message _state) number\n      _ (error \"unexpected failure\" cause))))))\n  (run \"SET IDENTITY_INSERT identity_mode_a ON\")\n  (define rejected (try (lambda () (begin (run \"INSERT identity_mode_a VALUES(9,4)\") false))\n    (lambda (cause) (strlike (string cause) \"%column count%\"))))\n  (list rejected ((run \"SELECT COUNT(*) AS n FROM identity_mode_a\") \"n\"))\n)"
   expect:
     result:
     - true

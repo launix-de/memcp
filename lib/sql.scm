@@ -51,6 +51,8 @@ transaction checks have run, including for PostgreSQL IF EXISTS. */
 /* query plan caches: separate cachemap per parser dialect */
 (set sql_queryplan_cache (newcachemap))
 (set psql_queryplan_cache (newcachemap))
+(set sql_trigger_queryplan_cache (newcachemap))
+
 (set sql_literal_shape_cache (newcachemap))
 
 /* Statistics guards deliberately specialize physical plans, but exact row
@@ -79,7 +81,7 @@ snapshot through the stable handle for the rest of this compile only. */
 					(planner_record_guard_condition
 						(list (quote !begin) (list (quote schema_read) (quote tx) schema)
 							(list (quote equal?) (list (quote schema_version) schema) (schema_version schema)))
-						planning_session)))
+						planning_session "semantic")))
 				(if write
 					(begin
 						(if policy (policy schema tbl true) true)
@@ -305,7 +307,22 @@ adding a raw value equality would needlessly partition the cache per user. */
 				(or needed (sql_queryplan_guard_references_symbol? (cadr consumer) (car binding)))) false))
 			(cons binding live) live)) '())))
 
-(define sql_queryplan_guard_from_session (lambda (planning_session)
+(define sql_queryplan_ordered_eligibility (lambda (conditions all_bindings introduced)
+	(match conditions
+		(cons condition rest) (begin
+			(define required (filter (sql_queryplan_guard_live_bindings condition all_bindings)
+				(lambda (binding) (nil? (find introduced
+					(lambda (name) (expression_equal? name (car binding))) nil)))))
+			(define tail (sql_queryplan_ordered_eligibility rest all_bindings
+				(merge (list introduced (map required car)))))
+			(define body (sql_queryplan_conjoin_guards (list condition tail)))
+			(if (empty_list? required) body
+				(cons (quote begin) (merge (list
+					(map required (lambda (binding) (list (quote define) (car binding) (cadr binding))))
+					(list body))))))
+		_ true)))
+
+(define sql_queryplan_guard_expression (lambda (planning_session phase)
 	(begin
 		(define condition_accumulator (planning_session "__memcp_queryplan_guard_conditions"))
 		(define condition_catalog (planning_session "__memcp_queryplan_guard_condition_catalog"))
@@ -325,25 +342,42 @@ adding a raw value equality would needlessly partition the cache per user. */
 		/* Cost enumeration may bind expressions which no surviving guard uses.
 		Materializing those lambda arguments would retain the discarded planning
 		work on every cached execution. */
-		(define bindings (sql_queryplan_guard_live_bindings raw_guard all_bindings))
+		(define complete_bindings (sql_queryplan_guard_live_bindings raw_guard all_bindings))
 		(define covered (planning_session "__memcp_queryplan_guarded_session_keys"))
-		(reduce bindings (lambda (_ binding)
+		(reduce complete_bindings (lambda (_ binding)
 			(reduce (nth binding 2) (lambda (_ expr)
 				(covered (if (nil? condition_catalog) (string expr) expr) true)) nil)) nil)
-		(define complete_guard (sql_queryplan_conjoin_guards
-			(cons raw_guard (sql_queryplan_uncovered_binding_conditions planning_session))))
+		(define uncovered (sql_queryplan_uncovered_binding_conditions planning_session))
+		(define selected_conditions (if (nil? phase) conditions
+			(filter conditions (lambda (condition) (begin
+				(define cost (if (nil? condition_catalog) false
+					(expression_equal? (condition_catalog condition) "cost")))
+				(if (expression_equal? phase "cost") cost (not cost)))))))
+		(define selected_statistics (if (or (nil? phase) (expression_equal? phase "cost")) statistics_guard true))
+		(define selected_uncovered (if (expression_equal? phase "cost") '() uncovered))
+		(define selected_raw (sql_queryplan_conjoin_guards
+			(merge (list selected_conditions (list selected_statistics)))))
+		(define bindings (if (nil? phase) complete_bindings
+			(sql_queryplan_guard_live_bindings selected_raw all_bindings)))
+		(define complete_guard (sql_queryplan_conjoin_guards (cons selected_raw selected_uncovered)))
 		/* Bind producers in dependency order inside one lexical scope. A lambda
 		per binding duplicates the remaining guard through nested compilation;
 		sequential definitions preserve dependencies without that nesting. */
 		(sql_queryplan_runtime_guard_expr
-			(if (empty_list? bindings) complete_guard
-				(list (list (quote lambda) '()
-					(cons (quote !begin) (merge (list
-						(map bindings (lambda (binding)
-							(list (quote define) (car binding) (cadr binding))))
-						(list complete_guard)))))))
+			(if (expression_equal? phase "semantic")
+				(sql_queryplan_ordered_eligibility
+					(merge (list selected_conditions (list true) selected_uncovered)) all_bindings '())
+				(if (empty_list? bindings) complete_guard
+					(list (list (quote lambda) '()
+						(cons (quote !begin) (merge (list
+							(map bindings (lambda (binding)
+								(list (quote define) (car binding) (cadr binding))))
+							(list complete_guard))))))))
 			(map (sql_queryplan_preparations_from_session planning_session)
 				(lambda (preparation) (planner_queryplan_observation_metric_key (car preparation))))))))
+
+(define sql_queryplan_guard_from_session (lambda (planning_session)
+	(sql_queryplan_guard_expression planning_session nil)))
 
 /* A parser envelope is (parser [options]). The optional exact_guards flag
 collects generic compile-time dependencies on an exact-cache miss. Guard-free
@@ -478,7 +512,7 @@ SQL value type or captured request object enters the resulting plan. */
 		work or install a variant after its requesting context was cancelled. */
 		(tx_check tx)
 		(define plan (sql_queryplan_compile_formula tx
-			(sql_queryplan_write_guard raw_plan access statistics_diagnostic schema parse_query parse_fn) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_policy))))
+			(sql_queryplan_write_guard raw_plan access statistics_diagnostic schema parse_query parse_fn) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_policy) (quote __sql_runtime_inputs))))
 		(tx_check tx)
 		/* Diagnostics must refresh their captured estimates when table statistics
 		change, but checking their cache must never execute candidate preparations. */
@@ -490,17 +524,25 @@ SQL value type or captured request object enters the resulting plan. */
 		installing another variant must not compile old guards again. */
 		(define preparations (if statistics_diagnostic '()
 			(sql_queryplan_preparations_from_session planning_session)))
+		(define eligibility (sql_queryplan_guard_expression planning_session "semantic"))
+		(define post_guard (if statistics_diagnostic guard
+			(sql_queryplan_guard_expression planning_session "cost")))
+		(define eligibility_formula (if (expression_equal? eligibility true) true
+			(sql_queryplan_compile_formula tx (clone_optimizer_expression eligibility)
+				(list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_policy) (quote __sql_runtime_inputs)))))
 		(define guard_formula (sql_queryplan_compile_formula tx
-			(clone_optimizer_expression guard) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_policy))))
+			(clone_optimizer_expression post_guard) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_policy) (quote __sql_runtime_inputs))))
 		(define preparation_formulas (map preparations (lambda (preparation)
 			(list (car preparation) (sql_queryplan_compile_formula tx
-				(sql_queryplan_preparation_expr preparation) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_policy)))))))
+				(sql_queryplan_preparation_expr preparation) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_policy) (quote __sql_runtime_inputs)))))))
 		(list
 			guard
 			plan
 			preparation_formulas
 			(list
 				(list (quote parameter_mode) parameter_mode)
+				(list (quote source_eligibility) eligibility_formula)
+				(list (quote post_guard) post_guard)
 				(list (quote compile_ns) (- (nanotime) compile_started))
 				(list (quote execution_cost) (planning_session "__memcp_queryplan_candidate_cost"))
 				(list (quote work_profile) (planning_session "__memcp_queryplan_parameter_work"))
@@ -540,36 +582,38 @@ SQL value type or captured request object enters the resulting plan. */
 an older expensive observation is prepared. Once a variant needs an
 observation, prepare each physical decision at most once and then evaluate its
 otherwise side-effect-free guard. */
+(define sql_queryplan_eligibility_kernel (lambda (variant)
+	(qassoc_get (nth variant 3) (quote source_eligibility) true)))
+
 (define sql_queryplan_formula_dispatch (lambda (variants prepared_catalog miss_expr)
 	(match variants
 		(cons variant rest) (begin
+			(define eligibility (sql_queryplan_eligibility_kernel variant))
+			(define unconditional (expression_equal? eligibility true))
+			/* A conditional source arm may be skipped. Only guaranteed preparations
+			can cover later arms; other wrappers use the existing observation sentinel. */
 			(define new_preparations (filter (nth variant 2) (lambda (preparation)
-				(if (prepared_catalog (car preparation))
-					false
-					(begin (prepared_catalog (car preparation) true) true)))))
+				(if (prepared_catalog (car preparation)) false
+					(begin (if unconditional (prepared_catalog (car preparation) true) nil) true)))))
 			(define tail_expr (sql_queryplan_formula_dispatch rest prepared_catalog miss_expr))
-			/* Plans already own their optimized, closed procedure. Preserve that
-			call boundary while compiling a dispatcher instead of specializing
-			and optimizing every retained plan again. */
+			(define operands (lambda () (list (quote list) (quote session) (quote tx) (quote resultrow)
+				(quote resultfields) (quote __sql_runtime_policy) (quote __sql_runtime_inputs))))
 			(define bound_plan (if (sql_parameter_generic? variant)
 				(list (quote apply) sql_parameter_execute
-					(list (quote list) (list (quote quote) (nth variant 3))
-						(cadr variant) (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_policy)))
-				(list (quote apply) (cadr variant)
-					(list (quote list) (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_policy)))))
-			(define dispatch (if (expression_equal? (car variant) true)
-				bound_plan
-				(list (quote if)
-					(list (quote apply) (nth variant 4)
-						(list (quote list) (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_policy)))
-					bound_plan tail_expr)))
-			(if (empty_list? new_preparations)
-				dispatch
-				(cons (quote !begin)
-					(merge (list (map new_preparations (lambda (preparation)
-						(list (quote apply) (cadr preparation)
-							(list (quote list) (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_policy)))))
-						(list dispatch))))))
+					(list (quote list) (list (quote quote) (nth variant 3)) (cadr variant)
+						(quote session) (quote tx) (quote resultrow) (quote resultfields)
+						(quote __sql_runtime_policy) (quote __sql_runtime_inputs)))
+				(list (quote apply) (cadr variant) (operands))))
+			(define post_guard (if (expression_equal? (car variant) true) true
+				(list (quote apply) (nth variant 4) (operands))))
+			(define prepared_guard (if (empty_list? new_preparations) post_guard
+				(cons (quote !begin) (merge (list
+					(map new_preparations (lambda (preparation) (list (quote apply) (cadr preparation) (operands))))
+					(list post_guard))))))
+			(define admitted (if unconditional prepared_guard
+				(list (quote and) (list (quote apply) eligibility (operands)) prepared_guard)))
+			(if (expression_equal? admitted true) bound_plan
+				(list (quote if) admitted bound_plan tail_expr)))
 		_ miss_expr)))
 
 (define sql_queryplan_miss_expr (lambda (queryplan_cache cache_key entry parse_fn schema parse_query)
@@ -582,7 +626,7 @@ otherwise side-effect-free guard. */
 			queryplan_cache cache_key entry
 			(if (list? parse_fn) (list (quote quote) parse_fn) parse_fn)
 			schema parse_query (quote __sql_runtime_policy)
-			(quote session) (quote tx) (quote resultrow) (quote resultfields))))))
+			(quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs))))))
 
 (define sql_queryplan_formula (lambda (queryplan_cache cache_key entry parse_fn schema parse_query variants)
 	(begin
@@ -596,7 +640,7 @@ otherwise side-effect-free guard. */
 		(define recent_variants (sql_queryplan_recent_variants variants))
 		(entry "variants" recent_variants)
 		(entry "formula" (sql_queryplan_compile_formula tx
-			(sql_queryplan_formula queryplan_cache cache_key entry parse_fn schema parse_query recent_variants) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_policy))))
+			(sql_queryplan_formula queryplan_cache cache_key entry parse_fn schema parse_query recent_variants) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_policy) (quote __sql_runtime_inputs))))
 		(entry "formula"))))
 
 (define sql_queryplan_new_entry (lambda (queryplan_cache cache_key parse_fn schema parse_query policy source_session tx initial_variant)
@@ -607,30 +651,30 @@ otherwise side-effect-free guard. */
 			(list (if (nil? initial_variant) (sql_compile_queryplan_variant parse_fn schema parse_query policy source_session tx "specialized") initial_variant)) tx))
 		(list entry formula))))
 
-(define sql_queryplan_matching_variant (lambda (variants session tx resultrow resultfields policy)
+(define sql_queryplan_matching_variant (lambda (variants session tx resultrow resultfields policy runtime_inputs)
 	(match variants
 		(cons variant rest) (begin
-			/* This request may hold an older formula while another request prepends a
-			variant under the compile lock. Prepare that newly visible variant before
-			rechecking its guard; preparation expressions are request-idempotent. */
-			(map (nth variant 2) (lambda (preparation)
-				((cadr preparation) session tx resultrow resultfields policy)))
-			(if ((nth variant 4) session tx resultrow resultfields policy)
-				variant
-				(sql_queryplan_matching_variant rest session tx resultrow resultfields policy)))
+			(define eligibility (sql_queryplan_eligibility_kernel variant))
+			(if (and (if (expression_equal? eligibility true) true
+				(eligibility session tx resultrow resultfields policy runtime_inputs))
+				(begin
+					(map (nth variant 2) (lambda (preparation)
+						((cadr preparation) session tx resultrow resultfields policy runtime_inputs)))
+					((nth variant 4) session tx resultrow resultfields policy runtime_inputs)))
+				variant (sql_queryplan_matching_variant rest session tx resultrow resultfields policy runtime_inputs)))
 		_ nil)))
 
 /* Called only by the final else branch of a cached plan. Recheck after taking
 the entry lock because another request may already have installed a matching
 variant. New variants are prepended so the most recent statistics regime wins
 the common guard-dispatch path. */
-(define sql_queryplan_variant_miss (lambda (queryplan_cache cache_key entry parse_fn schema parse_query policy session tx resultrow resultfields)
+(define sql_queryplan_variant_miss (lambda (queryplan_cache cache_key entry parse_fn schema parse_query policy session tx resultrow resultfields runtime_inputs)
 	(begin
 		(define chosen_variant ((entry "compile_lock") tx (lambda ()
 			(begin
 				(define current_variants (entry "variants"))
 				(define matching (sql_queryplan_matching_variant current_variants
-					session tx resultrow resultfields policy))
+					session tx resultrow resultfields policy runtime_inputs))
 				/* Return the chosen variant directly. Re-entering entry.formula would
 				re-evaluate the guard which just missed and can recurse indefinitely;
 				another request's freshly installed matching variant is already safe to
@@ -641,6 +685,12 @@ the common guard-dispatch path. */
 						(define specialized (sql_compile_queryplan_variant parse_fn schema parse_query policy session tx "specialized"))
 						(define variant (sql_parameter_choose_candidate specialized entry current_variants
 							parse_fn schema parse_query policy session tx))
+						/* Matching returns an attested variant. A fresh candidate must
+						attest its actual current source once before publication/effects. */
+						(define eligibility (sql_queryplan_eligibility_kernel variant))
+						(if (or (expression_equal? eligibility true)
+							(eligibility session tx resultrow resultfields policy runtime_inputs)) true
+							(error "query plan source changed during compilation"))
 						(define formula (sql_queryplan_install_variants queryplan_cache cache_key entry parse_fn schema parse_query
 							(cons variant current_variants) tx))
 						(queryplan_cache cache_key (list entry formula))
@@ -649,10 +699,10 @@ the common guard-dispatch path. */
 		Run them before the new consumer, outside the compile lock. Preparations
 		already checked by matching_variant are request-idempotent. */
 		(map (nth chosen_variant 2) (lambda (preparation)
-			((cadr preparation) session tx resultrow resultfields policy)))
+			((cadr preparation) session tx resultrow resultfields policy runtime_inputs)))
 		(if (sql_parameter_generic? chosen_variant)
-			(sql_parameter_execute (nth chosen_variant 3) (cadr chosen_variant) session tx resultrow resultfields policy)
-			((cadr chosen_variant) session tx resultrow resultfields policy)))))
+			(sql_parameter_execute (nth chosen_variant 3) (cadr chosen_variant) session tx resultrow resultfields policy runtime_inputs)
+			((cadr chosen_variant) session tx resultrow resultfields policy runtime_inputs)))))
 
 /* cached_parse: wraps SELECT planning with a lazy polymorphic Scheme plan
 cache. DDL, DML and transaction-control formulas retain the original exact
@@ -685,8 +735,8 @@ user table merely to discard a newly constructed policy closure. */
 				(if policy (policy database name write) true))))))
 
 (define sql_queryplan_bind_policy (lambda (formula policy)
-	(lambda (session tx resultrow resultfields)
-		(formula session tx resultrow resultfields (sql_runtime_policy policy)))))
+	(lambda (session tx resultrow resultfields runtime_inputs)
+		(formula session tx resultrow resultfields (sql_runtime_policy policy) runtime_inputs))))
 
 (define cached_parse (lambda (queryplan_cache parse_fn schema query policy username session parameterize_literals tx)
 	(begin
@@ -801,8 +851,8 @@ first, so rollback keeps its target and every earlier savepoint. */
 	(with_query_request session state sequence text "cursor-stability" (lambda (statement)
 		(statement text (sql_recovery_statement? text) body)))))
 
-(define sql_execute_formula (lambda (session tx formula resultrow resultfields)
-	(formula session tx resultrow resultfields)))
+(define sql_execute_formula (lambda (session tx formula resultrow resultfields runtime_inputs)
+	(formula session tx resultrow resultfields runtime_inputs)))
 
 /* helper: build a policy function for table-level access checks
 usage: create a policy by (set policy (sql_policy "username")),
@@ -959,7 +1009,7 @@ without them repeated grants create duplicate accounts and ambiguous authenticat
 						(lambda (tx) (begin
 							(define formula (cached_parse sql_queryplan_cache (list parse_sql) schema query
 								(list (quote sql-policy-for) (req "username")) (req "username") session true tx))
-							(sql_execute_formula session tx formula resultrow (lambda (_fields) true))))))
+							(sql_execute_formula session tx formula resultrow (lambda (_fields) true) '())))))
 					/* If no resultrow was called and we got a number, return it as affected_rows */
 					(if (and (not resultrow_called) (number? query_result)) (begin
 						(original_resultrow '("affected_rows" query_result))
@@ -1019,7 +1069,7 @@ without them repeated grants create duplicate accounts and ambiguous authenticat
 							(extract_assoc (req "query") (lambda (k v) (session k v)))
 							(define formula (cached_parse psql_queryplan_cache (list parse_psql) schema query
 								(list (quote sql-policy-for) (req "username")) (req "username") session false tx))
-							(sql_execute_formula session tx formula resultrow (lambda (_fields) true)))))))
+							(sql_execute_formula session tx formula resultrow (lambda (_fields) true) '()))))))
 					/* If no resultrow was called and we got a number, return it as affected_rows */
 					(if (and (not resultrow_called) (number? query_result)) (begin
 						(original_resultrow '("affected_rows" query_result))
@@ -1135,7 +1185,7 @@ statement inside the per-query transaction callback. */
 			(list (quote sql-policy-for) mysql_username) mysql_username session false tx)
 		(cached_parse sql_queryplan_cache (list parse_sql) schema sql_parse_input
 			(list (quote sql-policy-for) mysql_username) mysql_username session true tx)))
-	(sql_execute_formula session tx formula resultrow resultfields_sql))))
+	(sql_execute_formula session tx formula resultrow resultfields_sql '()))))
 
 (set mysql_handler (lambda (schema sql resultrow_sql resultfields_sql session session_state query_seq) (begin
 	(session "schema" schema)
