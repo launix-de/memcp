@@ -271,15 +271,19 @@ ORDER column reads the carrier. Three-slot states retain their existing contract
 	(define acc (symbol (binding_fresh_alias symbols "__runtime_finalize_acc")))
 	(define update (symbol (binding_fresh_alias symbols "__runtime_finalize_update")))
 	(if (empty_list? indices) nil
-		(compile_scan_plan 'scan (physical_query_tx_symbol) target
-			(quoted_runtime_list '()) (list 'lambda '() true)
-			(quoted_runtime_list (cons "$update" columns))
-			(list 'lambda (cons acc (cons update params))
-				(list 'begin
-					(list update
-						(runtime_cons_list_expr (merge (mapIndex indices (lambda (j i)
-							(list (nth names i) (aggregate_finalize_expr (nth aggregates i) (nth params j))))))))
-					nil)) nil nil false)))))
+		/* Final state publication mutates this actual invocation carrier. Use
+		the same native producer so nested trigger execution borrows its real
+		scope input and keeps the executing Original and drain boundary. */
+		(physical_mutation_producer (list target) (list "update" columns)
+			(compile_scan_plan 'scan (physical_query_tx_symbol) target
+				(quoted_runtime_list '()) (list 'lambda '() true)
+				(quoted_runtime_list (cons "$update" columns))
+				(list 'lambda (cons acc (cons update params))
+					(list 'begin
+						(list update
+							(runtime_cons_list_expr (merge (mapIndex indices (lambda (j i)
+								(list (nth names i) (aggregate_finalize_expr (nth aggregates i) (nth params j))))))))
+						nil)) nil nil false))))))
 
 
 (define runtime_group_bind_domain (lambda (stage formula)
