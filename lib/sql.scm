@@ -161,17 +161,10 @@ functional planner return value. */
 					(planning_session key (source_session key))))) nil)
 		(planning_session "__memcp_queryplan_compile_bindings" compile_bindings)
 		(planning_session "__memcp_queryplan_observation_scope" observation_scope)
-		(planning_session "__memcp_queryplan_guard_conditions" (newsession))
-		(planning_session "__memcp_queryplan_guard_condition_catalog" (make_structural_catalog (quote ast)))
-		(planning_session "__memcp_queryplan_guard_bindings" (newsession))
-		(planning_session "__memcp_queryplan_guard_binding_catalog" (make_structural_catalog (quote ast)))
-		(planning_session "__memcp_queryplan_statistics_dependencies" (newsession))
-		(planning_session "__memcp_queryplan_statistics_dependency_catalog"
-			(make_structural_catalog (quote ast)))
-		(planning_session "__memcp_queryplan_guarded_session_keys" (make_structural_catalog (quote ast)))
-		(planning_session "__memcp_queryplan_observed_session_keys" (newsession))
-		(planning_session "__memcp_queryplan_preparations" (newsession))
-		planning_session)))
+		/* All collector arms share this compile's feedback owner. Keep its
+		metadata/producer records with the same guard and preparation stores. */
+		(sql_queryplan_initialize_collector planning_session nil))))
+
 
 /* Physical records are compile-only. Existing ordinary declaration eligibility
 stays outside source resolution; actual input mode is an immutable execution
