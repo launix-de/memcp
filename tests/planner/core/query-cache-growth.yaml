@@ -10,47 +10,108 @@ setup:
 - scm: (rebuild (table "memcp-tests" false "cg_rows" false nil) true false)
 test_cases:
 - name: Literal IN arrays share one shape across lengths and whitespace
-  scm: "(begin\n  (define queries (list \"SELECT id FROM cg_rows WHERE id IN (1)\" \"SELECT id FROM cg_rows WHERE id IN(1, 2,3)\" \"SELECT id FROM cg_rows WHERE id in (4,3,2,1)\"))\n  (map queries (lambda (query)\n    (match (parameterize_sql_select_literals query) '(normalized bindings shape_hash)\n      (if (and (equal? normalized \"SELECT id FROM cg_rows WHERE id IN (?*)\")\n        (equal? (count bindings) 1) (list? (car bindings)) (equal? shape_hash (fnv_hash normalized)))\n        true (error (concat \"not an array template: \" normalized \" / \" bindings))))))\n  \"ok\")"
+  scm: |-
+    (begin
+      (define queries (list "SELECT id FROM cg_rows WHERE id IN (1)" "SELECT id FROM cg_rows WHERE id IN(1, 2,3)" "SELECT id FROM cg_rows WHERE id in (4,3,2,1)"))
+      (map queries (lambda (query)
+        (match (parameterize_sql_select_literals query) '(normalized bindings shape_hash)
+          (if (and (equal? normalized "SELECT id FROM cg_rows WHERE id IN (?*)")
+            (equal? (count bindings) 1) (list? (car bindings)) (equal? shape_hash (fnv_hash normalized)))
+            true (error (concat "not an array template: " normalized " / " bindings))))))
+      "ok")
   expect:
     data:
     - ok
 - name: Array and scalar parameters retain left-to-right binding order
-  scm: "(match (parameterize_sql_select_literals \"SELECT id FROM cg_rows WHERE id > 0 AND id IN (1,2,3) AND label NOT IN ('x','y') LIMIT 4\") '(normalized bindings shape_hash)\n  (if (and (equal? normalized \"SELECT id FROM cg_rows WHERE id > ? AND id IN (?*) AND label NOT IN (?*) LIMIT ?\")\n    (equal? bindings (list 0 (list 1 2 3) (list \"x\" \"y\") 4)))\n    \"ok\" (error (concat normalized \" / \" bindings))))"
+  scm: |-
+    (match (parameterize_sql_select_literals "SELECT id FROM cg_rows WHERE id > 0 AND id IN (1,2,3) AND label NOT IN ('x','y') LIMIT 4") '(normalized bindings shape_hash)
+      (if (and (equal? normalized "SELECT id FROM cg_rows WHERE id > ? AND id IN (?*) AND label NOT IN (?*) LIMIT ?")
+        (equal? bindings (list 0 (list 1 2 3) (list "x" "y") 4)))
+        "ok" (error (concat normalized " / " bindings))))
   expect:
     data:
     - ok
 - name: IN literal decoding preserves NULL booleans hex decimals and escaped strings
-  scm: "(match (parameterize_sql_select_literals \"SELECT id FROM cg_rows WHERE id IN (NULL,TRUE,FALSE,0x4142,-2,.5,1e-2,'it''s','a,b)','line\\\\n')\") '(normalized bindings shape_hash)\n  (if (and (equal? normalized \"SELECT id FROM cg_rows WHERE id IN (?*)\")\n    (equal? bindings (list (list nil true false \"AB\" -2 0.5 (sql_number \"1e-2\") \"it's\" \"a,b)\" \"line\\n\"))))\n    \"ok\" (error (concat normalized \" / \" bindings))))"
+  scm: |-
+    (match (parameterize_sql_select_literals "SELECT id FROM cg_rows WHERE id IN (NULL,TRUE,FALSE,0x4142,-2,.5,1e-2,'it''s','a,b)','line\\n')") '(normalized bindings shape_hash)
+      (if (and (equal? normalized "SELECT id FROM cg_rows WHERE id IN (?*)")
+        (equal? bindings (list (list nil true false "AB" -2 0.5 (sql_number "1e-2") "it's" "a,b)" "line\n"))))
+        "ok" (error (concat normalized " / " bindings))))
   expect:
     data:
     - ok
 - name: IN extraction never swallows calculations references subqueries or malformed lists
-  scm: "(begin\n  (map (list \"1+2,4\" \"1,2+3\" \"1,2*3\" \"1,2 /* separator */ + 3\" \"1,2,3+4\" \"1,- -2\" \"1,2/3\" \"1,2-3\" \"1,2%3\" \"1,ABS(-2)\" \"1,COALESCE(NULL,2)\" \"1,id+2\" \"1,@x\" \"1,(2+3)\" \"1,CASE WHEN id=1 THEN 2 ELSE 3 END\" \"1,CAST(2 AS DECIMAL(10,2))\" \"1,'a' COLLATE utf8mb4_general_ci\" \"SELECT id FROM cg_rows\" \"1,?\" \"1,2,\" \"1,,2\" \"1,2 +\" \"1,0x123\" \"1,12abc\" \"1,+2\" \"1,--2\" \"(1,2),(3,4)\") (lambda (rhs)\n    (match (parameterize_sql_select_literals (concat \"SELECT id FROM cg_rows WHERE id IN (\" rhs \")\")) '(normalized bindings shape_hash)\n      (if (or (regexp_test normalized \"IN \\\\(\\\\?\\\\*\\\\)\")\n        (reduce bindings (lambda (found value) (or found (list? value))) false))\n        (error (concat \"expression swallowed: \" rhs \" -> \" normalized)) true))))\n  \"ok\")"
+  scm: |-
+    (begin
+      (map (list "1+2,4" "1,2+3" "1,2*3" "1,2 /* separator */ + 3" "1,2,3+4" "1,- -2" "1,2/3" "1,2-3" "1,2%3" "1,ABS(-2)" "1,COALESCE(NULL,2)" "1,id+2" "1,@x" "1,(2+3)" "1,CASE WHEN id=1 THEN 2 ELSE 3 END" "1,CAST(2 AS DECIMAL(10,2))" "1,'a' COLLATE utf8mb4_general_ci" "SELECT id FROM cg_rows" "1,?" "1,2," "1,,2" "1,2 +" "1,0x123" "1,12abc" "1,+2" "1,--2" "(1,2),(3,4)") (lambda (rhs)
+        (match (parameterize_sql_select_literals (concat "SELECT id FROM cg_rows WHERE id IN (" rhs ")")) '(normalized bindings shape_hash)
+          (if (or (regexp_test normalized "IN \\(\\?\\*\\)")
+            (reduce bindings (lambda (found value) (or found (list? value))) false))
+            (error (concat "expression swallowed: " rhs " -> " normalized)) true))))
+      "ok")
   expect:
     data:
     - ok
 - name: Arithmetic operators remain present after scalar parameter extraction
-  scm: "(match (parameterize_sql_select_literals \"SELECT id FROM cg_rows WHERE id IN (1+2, 8/2, id-1, ABS(-4)) AND id IN (3,4)\") '(normalized bindings shape_hash)\n  (if (and (equal? normalized \"SELECT id FROM cg_rows WHERE id IN (?+?, ?/?, id-?, ABS(?)) AND id IN (?*)\")\n    (equal? bindings (list 1 2 8 2 1 -4 (list 3 4))))\n    \"ok\" (error (concat normalized \" / \" bindings))))"
+  scm: |-
+    (match (parameterize_sql_select_literals "SELECT id FROM cg_rows WHERE id IN (1+2, 8/2, id-1, ABS(-4)) AND id IN (3,4)") '(normalized bindings shape_hash)
+      (if (and (equal? normalized "SELECT id FROM cg_rows WHERE id IN (?+?, ?/?, id-?, ABS(?)) AND id IN (?*)")
+        (equal? bindings (list 1 2 8 2 1 -4 (list 3 4))))
+        "ok" (error (concat normalized " / " bindings))))
   expect:
     data:
     - ok
 - name: Quoted IN text and comments never become array parameters
-  scm: "(match (parameterize_sql_select_literals \"SELECT `IN(1,2)` FROM cg_rows /* IN(3,4) */ WHERE label = 'IN(5,6)' AND id IN (1, /* 9+9 */ 2)\") '(normalized bindings shape_hash)\n  (if (and (equal? normalized \"SELECT `IN(1,2)` FROM cg_rows /* IN(3,4) */ WHERE label = ? AND id IN (?*)\")\n    (equal? bindings (list \"IN(5,6)\" (list 1 2))))\n    \"ok\" (error (concat normalized \" / \" bindings))))"
+  scm: |-
+    (match (parameterize_sql_select_literals "SELECT `IN(1,2)` FROM cg_rows /* IN(3,4) */ WHERE label = 'IN(5,6)' AND id IN (1, /* 9+9 */ 2)") '(normalized bindings shape_hash)
+      (if (and (equal? normalized "SELECT `IN(1,2)` FROM cg_rows /* IN(3,4) */ WHERE label = ? AND id IN (?*)")
+        (equal? bindings (list "IN(5,6)" (list 1 2))))
+        "ok" (error (concat normalized " / " bindings))))
   expect:
     data:
     - ok
 - name: Cached IN template executes current arrays across lengths and numeric regimes
-  scm: "(begin\n  (define cache (newcachemap))\n  (define sess (newsession))\n  (map (list (list \"1\" 1) (list \"1,2,3\" 6) (list \"4,4,NULL\" 4) (list \"2,4\" 6) (list \"'3','4'\" 7) (list \"NULL\" 0))\n    (lambda (fixture) (begin\n      (define result (newsession)) (result \"sum\" 0)\n      (sql_execute_formula sess nil\n        (cached_parse cache (list parse_sql) \"memcp-tests\"\n          (concat \"SELECT id FROM cg_rows WHERE id IN (\" (car fixture) \")\") nil \"root\" sess true)\n        (lambda (row) (result \"sum\" (+ (result \"sum\") (cadr row)))) (lambda (_fields) nil) '())\n      (if (equal? (result \"sum\") (cadr fixture)) true (error (concat \"stale array: \" fixture))))))\n  (if (equal? (count (cache)) 1) \"ok\" (error \"IN lengths made distinct cache entries\")))"
+  scm: |-
+    (begin
+      (define cache (newcachemap))
+      (define sess (newsession))
+      (map (list (list "1" 1) (list "1,2,3" 6) (list "4,4,NULL" 4) (list "2,4" 6) (list "'3','4'" 7) (list "NULL" 0))
+        (lambda (fixture) (begin
+          (define result (newsession)) (result "sum" 0)
+          (sql_execute_formula sess nil
+            (cached_parse cache "sql" (list parse_sql) "memcp-tests"
+              (concat "SELECT id FROM cg_rows WHERE id IN (" (car fixture) ")") nil "root" sess true nil)
+            (lambda (row) (result "sum" (+ (result "sum") (cadr row)))) (lambda (_fields) nil) '())
+          (if (equal? (result "sum") (cadr fixture)) true (error (concat "stale array: " fixture))))))
+      (if (equal? (count (cache)) 1) "ok" (error "IN lengths made distinct cache entries")))
   expect:
     data:
     - ok
 - name: Exact cache hits bind current point values before dispatch
-  scm: "(begin\n  (define cache (newcachemap))\n  (define sess (newsession))\n  (map (list 1 4 2) (lambda (id) (begin\n    (define result (newsession))\n    (sql_execute_formula sess nil\n      (cached_parse cache (list parse_sql) \"memcp-tests\"\n        (concat \"SELECT id FROM cg_rows WHERE id = \" id) nil \"root\" sess true)\n      (lambda (row) (result \"id\" (cadr row))) (lambda (_fields) nil) '())\n    (if (equal? (result \"id\") id) true (error \"stale point binding\")))))\n  (if (equal? (count (cache)) 1) \"ok\" (error \"point template was not reused\")))"
+  scm: |-
+    (begin
+      (define cache (newcachemap))
+      (define sess (newsession))
+      (map (list 1 4 2) (lambda (id) (begin
+        (define result (newsession))
+        (sql_execute_formula sess nil
+          (cached_parse cache "sql" (list parse_sql) "memcp-tests"
+            (concat "SELECT id FROM cg_rows WHERE id = " id) nil "root" sess true nil)
+          (lambda (row) (result "id" (cadr row))) (lambda (_fields) nil) '())
+        (if (equal? (result "id") id) true (error "stale point binding")))))
+      (if (equal? (count (cache)) 1) "ok" (error "point template was not reused")))
   expect:
     data:
     - ok
 - name: Compile diagnostics bypass both cache lookup and insertion
-  scm: "(begin\n  (define cache (newcachemap))\n  (define sess (newsession))\n  (map (produceN 2) (lambda (_)\n    (cached_parse cache (list parse_sql) \"memcp-tests\"\n      \"EXPLAIN COMPILE SELECT id FROM cg_rows WHERE id IN (1,2,3)\" nil \"root\" sess true)))\n  (if (equal? (count (cache)) 0) \"ok\" (error \"compile diagnostic entered query cache\")))"
+  scm: |-
+    (begin
+      (define cache (newcachemap))
+      (define sess (newsession))
+      (map (produceN 2) (lambda (_)
+        (cached_parse cache "sql" (list parse_sql) "memcp-tests"
+          "EXPLAIN COMPILE SELECT id FROM cg_rows WHERE id IN (1,2,3)" nil "root" sess true nil)))
+      (if (equal? (count (cache)) 0) "ok" (error "compile diagnostic entered query cache")))
   expect:
     data:
     - ok
@@ -180,12 +241,32 @@ test_cases:
     - id: 2
     - id: 4
 - name: Numeric IN lengths reuse the guarded physical variant
-  scm: "(begin\n  (define cache (newcachemap)) (define sess (newsession))\n  (map (list \"1,2,3\" \"1,2,3,4\" \"2,3\" \"4\") (lambda (rhs)\n    (begin\n      (define formula (cached_parse cache (list parse_sql) \"memcp-tests\"\n        (concat \"SELECT id FROM cg_rows WHERE id IN (\" rhs \")\") nil \"root\" sess true))\n      (sql_execute_formula sess nil formula (lambda (_row) nil) (lambda (_fields) nil) '()))))\n  (define entry (car (cache (car (cache)))))\n  (if (equal? (count (entry \"variants\")) 1) \"ok\"\n    (error (concat \"length specialized variants=\" (count (entry \"variants\"))))))"
+  scm: |-
+    (begin
+      (define cache (newcachemap)) (define sess (newsession))
+      (map (list "1,2,3" "1,2,3,4" "2,3" "4") (lambda (rhs)
+        (begin
+          (define formula (cached_parse cache "sql" (list parse_sql) "memcp-tests"
+            (concat "SELECT id FROM cg_rows WHERE id IN (" rhs ")") nil "root" sess true nil))
+          (sql_execute_formula sess nil formula (lambda (_row) nil) (lambda (_fields) nil) '()))))
+      (define entry (car (cache (car (cache)))))
+      (if (equal? (count (entry "variants")) 1) "ok"
+        (error (concat "length specialized variants=" (count (entry "variants"))))))
   expect:
     data:
     - ok
 - name: PostgreSQL frontend consumes the same literal-array template
-  scm: "(begin\n  (define cache (newcachemap)) (define sess (newsession))\n  (define result (newsession)) (result \"sum\" 0)\n  (map '(\"1,2\" \"3,4,4\") (lambda (rhs)\n    (sql_execute_formula sess nil\n      (cached_parse cache (list parse_psql) \"memcp-tests\"\n        (concat \"SELECT id FROM cg_rows WHERE id IN (\" rhs \")\") nil \"root\" sess true)\n      (lambda (row) (result \"sum\" (+ (result \"sum\") (cadr row)))) (lambda (_fields) nil) '())))\n  (if (and (equal? (result \"sum\") 10) (equal? (count (cache)) 1)) \"ok\"\n    (error \"PostgreSQL array binding mismatch\")))"
+  scm: |-
+    (begin
+      (define cache (newcachemap)) (define sess (newsession))
+      (define result (newsession)) (result "sum" 0)
+      (map '("1,2" "3,4,4") (lambda (rhs)
+        (sql_execute_formula sess nil
+          (cached_parse cache "sql" (list parse_psql) "memcp-tests"
+            (concat "SELECT id FROM cg_rows WHERE id IN (" rhs ")") nil "root" sess true nil)
+          (lambda (row) (result "sum" (+ (result "sum") (cadr row)))) (lambda (_fields) nil) '())))
+      (if (and (equal? (result "sum") 10) (equal? (count (cache)) 1)) "ok"
+        (error "PostgreSQL array binding mismatch")))
   expect:
     data:
     - ok
@@ -207,31 +288,124 @@ test_cases:
     - id: 2
     - id: 3
 - name: Reused computed IN index formula reads each current array
-  scm: "(begin\n  (define cache (newcachemap)) (define sess (newsession))\n  (define result (newsession)) (result \"sum\" 0)\n  (map '(\"1,2\" \"3,4\" \"2,4\" \"4,4,NULL\" \"1\") (lambda (rhs)\n    (sql_execute_formula sess nil\n      (cached_parse cache (list parse_sql) \"memcp-tests\"\n        (concat \"SELECT id FROM cg_rows WHERE (id IN (\" rhs \"))+1 = 2\") nil \"root\" sess true)\n      (lambda (row) (result \"sum\" (+ (result \"sum\") (cadr row)))) (lambda (_fields) nil) '())))\n  (if (and (equal? (result \"sum\") 21) (equal? (count (cache)) 1)) \"ok\"\n    (error \"computed IN formula retained an earlier array\")))\n"
+  scm: |
+    (begin
+      (define cache (newcachemap)) (define sess (newsession))
+      (define result (newsession)) (result "sum" 0)
+      (map '("1,2" "3,4" "2,4" "4,4,NULL" "1") (lambda (rhs)
+        (sql_execute_formula sess nil
+          (cached_parse cache "sql" (list parse_sql) "memcp-tests"
+            (concat "SELECT id FROM cg_rows WHERE (id IN (" rhs "))+1 = 2") nil "root" sess true nil)
+          (lambda (row) (result "sum" (+ (result "sum") (cadr row)))) (lambda (_fields) nil) '())))
+      (if (and (equal? (result "sum") 21) (equal? (count (cache)) 1)) "ok"
+        (error "computed IN formula retained an earlier array")))
   expect:
     data:
     - ok
 - name: Literal parameterizer compiles natively
-  scm: "(if (equal? (jit? (jit parameterize_sql_select_literals)) (jit-enabled?))\n  true (error \"literal parameterizer fell back to the interpreter\"))\n"
+  scm: |
+    (if (equal? (jit? (jit parameterize_sql_select_literals)) (jit-enabled?))
+      true (error "literal parameterizer fell back to the interpreter"))
 - name: Same cached LIKE plan recompiles after cardinality growth
-  scm: "(begin\n  (define cache (newcachemap))\n  (define sess (newsession))\n  (sess \"username\" \"root\")\n  (sess \"schema\" \"memcp-tests\")\n  (define results (newsession))\n  (results \"count\" 0)\n  (results \"sum\" 0)\n  (define resultrow (lambda (row) (begin\n    (results \"count\" (+ (results \"count\") 1))\n    (results \"sum\" (+ (results \"sum\") (cadr row))))))\n  (define query \"SELECT id FROM cg_rows WHERE label LIKE '%needle%' ORDER BY id LIMIT 4\")\n  (define first_formula (cached_parse cache (list parse_sql) \"memcp-tests\" query nil \"root\" sess true))\n  (sql_execute_formula sess nil first_formula resultrow (lambda (_fields) nil) '())\n  (define entry (car (cache (car (cache)))))\n  (define first_variants (count (entry \"variants\")))\n  (define first_guard (car (car (entry \"variants\"))))\n  (insert (table \"memcp-tests\" false \"cg_rows\" false nil) '(\"id\" \"label\")\n    (map (produceN 4096) (lambda (i) (list (+ i 10) (concat \"other-\" i)))))\n  (rebuild (table\
-    \ \"memcp-tests\" false \"cg_rows\" false nil) true false)\n  (define guard_after_growth\n    ((sql_queryplan_compile_formula nil first_guard (list (quote session) (quote tx) (quote resultrow) (quote resultfields)))\n      sess nil (lambda (_row) nil) (lambda (_fields) nil)))\n  (define second_formula (cached_parse cache (list parse_sql) \"memcp-tests\" query nil \"root\" sess true))\n  (sql_execute_formula sess nil second_formula resultrow (lambda (_fields) nil) '())\n  (if (and (equal? first_variants 1) (not guard_after_growth)\n    (equal? (count (entry \"variants\")) 2)\n    (equal? (results \"count\") 4) (equal? (results \"sum\") 6))\n    \"ok\"\n    (error (concat \"cached growth mismatch: guard=\" guard_after_growth\n      \" variants=\" (count (entry \"variants\"))\n      \" count=\" (results \"count\") \" sum=\" (results \"sum\")))))\n"
+  scm: |
+    (begin
+      (define cache (newcachemap))
+      (define sess (newsession))
+      (sess "username" "root")
+      (sess "schema" "memcp-tests")
+      (define results (newsession))
+      (results "count" 0)
+      (results "sum" 0)
+      (define resultrow (lambda (row) (begin
+        (results "count" (+ (results "count") 1))
+        (results "sum" (+ (results "sum") (cadr row))))))
+      (define query "SELECT id FROM cg_rows WHERE label LIKE '%needle%' ORDER BY id LIMIT 4")
+      (define first_formula (cached_parse cache "sql" (list parse_sql) "memcp-tests" query nil "root" sess true nil))
+      (sql_execute_formula sess nil first_formula resultrow (lambda (_fields) nil) '())
+      (define entry (car (cache (car (cache)))))
+      (define first_variants (count (entry "variants")))
+      (define first_guard (car (car (entry "variants"))))
+      (insert (table "memcp-tests" false "cg_rows" false nil) '("id" "label")
+        (map (produceN 4096) (lambda (i) (list (+ i 10) (concat "other-" i)))))
+      (rebuild (table "memcp-tests" false "cg_rows" false nil) true false)
+      (define guard_after_growth
+        ((sql_queryplan_compile_formula nil first_guard (list (quote session) (quote tx) (quote resultrow) (quote resultfields)))
+          sess nil (lambda (_row) nil) (lambda (_fields) nil)))
+      (define second_formula (cached_parse cache "sql" (list parse_sql) "memcp-tests" query nil "root" sess true nil))
+      (sql_execute_formula sess nil second_formula resultrow (lambda (_fields) nil) '())
+      (if (and (equal? first_variants 1) (not guard_after_growth)
+        (equal? (count (entry "variants")) 2)
+        (equal? (results "count") 4) (equal? (results "sum") 6))
+        "ok"
+        (error (concat "cached growth mismatch: guard=" guard_after_growth
+          " variants=" (count (entry "variants"))
+          " count=" (results "count") " sum=" (results "sum")))))
   expect:
     data:
     - ok
 - name: IN subquery without JOIN keyword recompiles after cardinality growth
-  scm: "(begin\n  (define cache (newcachemap))\n  (define sess (newsession))\n  (sess \"username\" \"root\")\n  (sess \"schema\" \"memcp-tests\")\n  (define results (newsession))\n  (results \"count\" 0)\n  (results \"sum\" 0)\n  (define resultrow (lambda (row) (begin\n    (results \"count\" (+ (results \"count\") 1))\n    (results \"sum\" (+ (results \"sum\") (cadr row))))))\n  (define query \"SELECT id FROM cg_rows WHERE id IN (SELECT id FROM cg_rows WHERE label IN ('needle-a', 'needle-b')) ORDER BY id LIMIT 4\")\n  (define first_formula (cached_parse cache (list parse_sql) \"memcp-tests\" query nil \"root\" sess true))\n  (sql_execute_formula sess nil first_formula resultrow (lambda (_fields) nil) '())\n  (define entry (car (cache (car (cache)))))\n  (define first_variants (count (entry \"variants\")))\n  (define first_guard (car (car (entry \"variants\"))))\n  (insert (table \"memcp-tests\" false \"cg_rows\" false nil) '(\"id\" \"label\")\n    (map (produceN 4096) (lambda (i) (list (+\
-    \ i 10000) (concat \"other-\" i)))))\n  (rebuild (table \"memcp-tests\" false \"cg_rows\" false nil) true false)\n  (define guard_after_growth\n    ((sql_queryplan_compile_formula nil first_guard (list (quote session) (quote tx) (quote resultrow) (quote resultfields)))\n      sess nil (lambda (_row) nil) (lambda (_fields) nil)))\n  (define second_formula (cached_parse cache (list parse_sql) \"memcp-tests\" query nil \"root\" sess true))\n  (sql_execute_formula sess nil second_formula resultrow (lambda (_fields) nil) '())\n  (if (and (>= first_variants 1) (not guard_after_growth)\n    (> (count (entry \"variants\")) first_variants)\n    (equal? (results \"count\") 4) (equal? (results \"sum\") 6))\n    \"ok\"\n    (error (concat \"cached growth mismatch: guard=\" guard_after_growth\n      \" variants=\" (count (entry \"variants\"))\n      \" count=\" (results \"count\") \" sum=\" (results \"sum\")))))\n"
+  scm: |
+    (begin
+      (define cache (newcachemap))
+      (define sess (newsession))
+      (sess "username" "root")
+      (sess "schema" "memcp-tests")
+      (define results (newsession))
+      (results "count" 0)
+      (results "sum" 0)
+      (define resultrow (lambda (row) (begin
+        (results "count" (+ (results "count") 1))
+        (results "sum" (+ (results "sum") (cadr row))))))
+      (define query "SELECT id FROM cg_rows WHERE id IN (SELECT id FROM cg_rows WHERE label IN ('needle-a', 'needle-b')) ORDER BY id LIMIT 4")
+      (define first_formula (cached_parse cache "sql" (list parse_sql) "memcp-tests" query nil "root" sess true nil))
+      (sql_execute_formula sess nil first_formula resultrow (lambda (_fields) nil) '())
+      (define entry (car (cache (car (cache)))))
+      (define first_variants (count (entry "variants")))
+      (define first_guard (car (car (entry "variants"))))
+      (insert (table "memcp-tests" false "cg_rows" false nil) '("id" "label")
+        (map (produceN 4096) (lambda (i) (list (+ i 10000) (concat "other-" i)))))
+      (rebuild (table "memcp-tests" false "cg_rows" false nil) true false)
+      (define guard_after_growth
+        ((sql_queryplan_compile_formula nil first_guard (list (quote session) (quote tx) (quote resultrow) (quote resultfields)))
+          sess nil (lambda (_row) nil) (lambda (_fields) nil)))
+      (define second_formula (cached_parse cache "sql" (list parse_sql) "memcp-tests" query nil "root" sess true nil))
+      (sql_execute_formula sess nil second_formula resultrow (lambda (_fields) nil) '())
+      (if (and (>= first_variants 1) (not guard_after_growth)
+        (> (count (entry "variants")) first_variants)
+        (equal? (results "count") 4) (equal? (results "sum") 6))
+        "ok"
+        (error (concat "cached growth mismatch: guard=" guard_after_growth
+          " variants=" (count (entry "variants"))
+          " count=" (results "count") " sum=" (results "sum")))))
   expect:
     data:
     - ok
 - name: Exact aggregate cache entries retain their literal identity
-  scm: "(begin\n  (define cache (newcachemap))\n  (define sess (newsession))\n  (sess \"username\" \"root\")\n  (sess \"schema\" \"memcp-tests\")\n  (define counts (newsession))\n  (counts \"sum\" 0)\n  (map '(2 4 2 4) (lambda (minimum)\n    (sql_execute_formula sess nil\n      (cached_parse cache (list parse_sql) \"memcp-tests\"\n        (concat \"SELECT COUNT(*) AS n FROM cg_rows WHERE id < 10 AND id >= \" minimum) nil \"root\" sess true)\n      (lambda (row) (counts \"sum\" (+ (counts \"sum\") (cadr row))))\n      (lambda (_fields) nil) '())))\n  (if (and (equal? (counts \"sum\") 8) (equal? (count (cache)) 2))\n    \"ok\" (error \"exact aggregate literals shared the wrong plan\")))\n"
+  scm: |
+    (begin
+      (define cache (newcachemap))
+      (define sess (newsession))
+      (sess "username" "root")
+      (sess "schema" "memcp-tests")
+      (define counts (newsession))
+      (counts "sum" 0)
+      (map '(2 4 2 4) (lambda (minimum)
+        (sql_execute_formula sess nil
+          (cached_parse cache "sql" (list parse_sql) "memcp-tests"
+            (concat "SELECT COUNT(*) AS n FROM cg_rows WHERE id < 10 AND id >= " minimum) nil "root" sess true nil)
+          (lambda (row) (counts "sum" (+ (counts "sum") (cadr row))))
+          (lambda (_fields) nil) '())))
+      (if (and (equal? (counts "sum") 8) (equal? (count (cache)) 2))
+        "ok" (error "exact aggregate literals shared the wrong plan")))
   expect:
     data:
     - ok
 - name: Literal parameterization preserves conditions and bounds
-  scm: "(match (parameterize_sql_select_literals \"SELECT id FROM items WHERE id >= 12 AND label = 'open' ORDER BY id LIMIT 5 OFFSET 2\") '(normalized bindings shape_hash)\n  (if (and (equal? normalized \"SELECT id FROM items WHERE id >= ? AND label = ? ORDER BY id LIMIT ? OFFSET ?\")\n    (equal? bindings (list 12 \"open\" 5 2)) (equal? shape_hash (fnv_hash normalized)))\n    \"ok\" (error (concat \"parameterization mismatch: \" normalized \" / \" bindings))))\n"
+  scm: |
+    (match (parameterize_sql_select_literals "SELECT id FROM items WHERE id >= 12 AND label = 'open' ORDER BY id LIMIT 5 OFFSET 2") '(normalized bindings shape_hash)
+      (if (and (equal? normalized "SELECT id FROM items WHERE id >= ? AND label = ? ORDER BY id LIMIT ? OFFSET ?")
+        (equal? bindings (list 12 "open" 5 2)) (equal? shape_hash (fnv_hash normalized)))
+        "ok" (error (concat "parameterization mismatch: " normalized " / " bindings))))
   expect:
     data:
     - ok
@@ -239,62 +413,138 @@ test_cases:
   warmup: 3
   timing_samples: 7
   threshold_ms: 100
-  scm: "(reduce (produceN 100) (lambda (_ idx)\n  (match (parameterize_sql_select_literals\n    \"SELECT id FROM items WHERE id >= 12 AND label = 'open' ORDER BY id LIMIT 5 OFFSET 2\")\n    '(normalized bindings shape_hash)\n    (if (and\n      (equal? normalized \"SELECT id FROM items WHERE id >= ? AND label = ? ORDER BY id LIMIT ? OFFSET ?\")\n      (equal? bindings (list 12 \"open\" 5 2))\n      (equal? shape_hash (fnv_hash normalized)))\n      \"ok\" (error \"parameterization batch changed the query\")))) nil)\n"
+  scm: |
+    (reduce (produceN 100) (lambda (_ idx)
+      (match (parameterize_sql_select_literals
+        "SELECT id FROM items WHERE id >= 12 AND label = 'open' ORDER BY id LIMIT 5 OFFSET 2")
+        '(normalized bindings shape_hash)
+        (if (and
+          (equal? normalized "SELECT id FROM items WHERE id >= ? AND label = ? ORDER BY id LIMIT ? OFFSET ?")
+          (equal? bindings (list 12 "open" 5 2))
+          (equal? shape_hash (fnv_hash normalized)))
+          "ok" (error "parameterization batch changed the query")))) nil)
   expect:
     data:
     - ok
 - name: Literal parameterization preserves comments and identifiers
-  scm: "(match (parameterize_sql_select_literals \"SELECT `value2` FROM `items7` /* 99 ? */ WHERE note = 'line\\\\nvalue' -- 42\\nLIMIT 3\") '(normalized bindings shape_hash)\n  (if (and (equal? normalized \"SELECT `value2` FROM `items7` /* 99 ? */ WHERE note = ? -- 42\\nLIMIT ?\")\n    (equal? bindings (list \"line\\nvalue\" 3)) (equal? shape_hash (fnv_hash normalized)))\n    \"ok\" (error (concat \"parameterization mismatch: \" normalized \" / \" bindings))))\n"
+  scm: |
+    (match (parameterize_sql_select_literals "SELECT `value2` FROM `items7` /* 99 ? */ WHERE note = 'line\\nvalue' -- 42\nLIMIT 3") '(normalized bindings shape_hash)
+      (if (and (equal? normalized "SELECT `value2` FROM `items7` /* 99 ? */ WHERE note = ? -- 42\nLIMIT ?")
+        (equal? bindings (list "line\nvalue" 3)) (equal? shape_hash (fnv_hash normalized)))
+        "ok" (error (concat "parameterization mismatch: " normalized " / " bindings))))
   expect:
     data:
     - ok
 - name: Literal parameterization preserves ordinal and cast width
-  scm: "(match (parameterize_sql_select_literals \"SELECT CAST(score AS DECIMAL(10,2)) AS 'amount' FROM items WHERE score > 4 ORDER BY 1 LIMIT 6\") '(normalized bindings shape_hash)\n  (if (and (equal? normalized \"SELECT CAST(score AS DECIMAL(10,2)) AS 'amount' FROM items WHERE score > ? ORDER BY 1 LIMIT ?\")\n    (equal? bindings (list 4 6)) (equal? shape_hash (fnv_hash normalized)))\n    \"ok\" (error (concat \"parameterization mismatch: \" normalized \" / \" bindings))))\n"
+  scm: |
+    (match (parameterize_sql_select_literals "SELECT CAST(score AS DECIMAL(10,2)) AS 'amount' FROM items WHERE score > 4 ORDER BY 1 LIMIT 6") '(normalized bindings shape_hash)
+      (if (and (equal? normalized "SELECT CAST(score AS DECIMAL(10,2)) AS 'amount' FROM items WHERE score > ? ORDER BY 1 LIMIT ?")
+        (equal? bindings (list 4 6)) (equal? shape_hash (fnv_hash normalized)))
+        "ok" (error (concat "parameterization mismatch: " normalized " / " bindings))))
   expect:
     data:
     - ok
 - name: Literal parameterization preserves escaped string
-  scm: "(match (parameterize_sql_select_literals \"SELECT id FROM items WHERE note = 'it\\\\'s\\\\\\\\ok'\") '(normalized bindings shape_hash)\n  (if (and (equal? normalized \"SELECT id FROM items WHERE note = ?\")\n    (equal? bindings (list \"it's\\\\ok\")) (equal? shape_hash (fnv_hash normalized)))\n    \"ok\" (error (concat \"parameterization mismatch: \" normalized \" / \" bindings))))\n"
+  scm: |
+    (match (parameterize_sql_select_literals "SELECT id FROM items WHERE note = 'it\\'s\\\\ok'") '(normalized bindings shape_hash)
+      (if (and (equal? normalized "SELECT id FROM items WHERE note = ?")
+        (equal? bindings (list "it's\\ok")) (equal? shape_hash (fnv_hash normalized)))
+        "ok" (error (concat "parameterization mismatch: " normalized " / " bindings))))
   expect:
     data:
     - ok
 - name: Literal parameterization preserves projection and negative literal
-  scm: "(match (parameterize_sql_select_literals \"SELECT 1, 'fixed' AS label, score - 2 AS adjusted FROM items WHERE score >= -4\") '(normalized bindings shape_hash)\n  (if (and (equal? normalized \"SELECT 1, 'fixed' AS label, score - 2 AS adjusted FROM items WHERE score >= ?\")\n    (equal? bindings (list -4)) (equal? shape_hash (fnv_hash normalized)))\n    \"ok\" (error (concat \"parameterization mismatch: \" normalized \" / \" bindings))))\n"
+  scm: |
+    (match (parameterize_sql_select_literals "SELECT 1, 'fixed' AS label, score - 2 AS adjusted FROM items WHERE score >= -4") '(normalized bindings shape_hash)
+      (if (and (equal? normalized "SELECT 1, 'fixed' AS label, score - 2 AS adjusted FROM items WHERE score >= ?")
+        (equal? bindings (list -4)) (equal? shape_hash (fnv_hash normalized)))
+        "ok" (error (concat "parameterization mismatch: " normalized " / " bindings))))
   expect:
     data:
     - ok
 - name: Unsafe or incomplete literal shapes retain exact cache keys
-  scm: "(begin\n  (map (list \"SELECT id FROM items WHERE id = ?\" \"SELECT id FROM items WHERE created_at >= DATE '2026-01-01'\" \"SELECT category, COUNT(*) FROM items WHERE state = 'open' GROUP BY category\" \"SELECT COUNT(*) FROM items WHERE state = 'open'\" \"SELECT DISTINCT state FROM items WHERE score >= 2\" \"SELECT id FROM items WHERE id = 1 UNION SELECT id FROM items WHERE id = 2\" \"EXPLAIN COMPILE SELECT id FROM items WHERE id = 1\" \"SELECT id FROM items WHERE label = 'unterminated\" \"SELECT id FROM items WHERE id = 1 /* unterminated\") (lambda (query)\n    (match (parameterize_sql_select_literals query) '(normalized bindings shape_hash)\n      (if (and (equal? normalized query) (equal? bindings '()) (equal? shape_hash (fnv_hash query)))\n        true (error (concat \"unsafe parameterization: \" query))))))\n  \"ok\")\n"
+  scm: |
+    (begin
+      (map (list "SELECT id FROM items WHERE id = ?" "SELECT id FROM items WHERE created_at >= DATE '2026-01-01'" "SELECT category, COUNT(*) FROM items WHERE state = 'open' GROUP BY category" "SELECT COUNT(*) FROM items WHERE state = 'open'" "SELECT DISTINCT state FROM items WHERE score >= 2" "SELECT id FROM items WHERE id = 1 UNION SELECT id FROM items WHERE id = 2" "EXPLAIN COMPILE SELECT id FROM items WHERE id = 1" "SELECT id FROM items WHERE label = 'unterminated" "SELECT id FROM items WHERE id = 1 /* unterminated") (lambda (query)
+        (match (parameterize_sql_select_literals query) '(normalized bindings shape_hash)
+          (if (and (equal? normalized query) (equal? bindings '()) (equal? shape_hash (fnv_hash query)))
+            true (error (concat "unsafe parameterization: " query))))))
+      "ok")
   expect:
     data:
     - ok
 - name: UPDATE SET literals fold the same as SELECT literals
-  scm: "(match (parameterize_sql_select_literals \"UPDATE items SET score = 2 WHERE id = 1\") '(normalized bindings shape_hash)\n  (if (and (equal? normalized \"UPDATE items SET score = ? WHERE id = ?\")\n    (equal? bindings (list 2 1)) (equal? shape_hash (fnv_hash normalized)))\n    \"ok\" (error (concat \"parameterization mismatch: \" normalized \" / \" bindings))))\n"
+  scm: |
+    (match (parameterize_sql_select_literals "UPDATE items SET score = 2 WHERE id = 1") '(normalized bindings shape_hash)
+      (if (and (equal? normalized "UPDATE items SET score = ? WHERE id = ?")
+        (equal? bindings (list 2 1)) (equal? shape_hash (fnv_hash normalized)))
+        "ok" (error (concat "parameterization mismatch: " normalized " / " bindings))))
   expect:
     data:
     - ok
 - name: Constant projection row folds to shared placeholders
-  scm: "(match (parameterize_sql_select_literals \"SELECT h.i FROM (SELECT 0 AS i, 1704067200 AS s, 1789037871 AS e UNION SELECT 1 AS i, 1672531200 AS s, 1704067199 AS e) h\") '(normalized bindings shape_hash)\n  (if (and (equal? normalized \"SELECT h.i FROM (SELECT ? AS i, ? AS s, ? AS e UNION SELECT ? AS i, ? AS s, ? AS e) h\")\n    (equal? bindings (list 0 1704067200 1789037871 1 1672531200 1704067199))\n    (equal? shape_hash (fnv_hash normalized)))\n    \"ok\" (error (concat \"const-row mismatch: \" normalized \" / \" bindings))))\n"
+  scm: |
+    (match (parameterize_sql_select_literals "SELECT h.i FROM (SELECT 0 AS i, 1704067200 AS s, 1789037871 AS e UNION SELECT 1 AS i, 1672531200 AS s, 1704067199 AS e) h") '(normalized bindings shape_hash)
+      (if (and (equal? normalized "SELECT h.i FROM (SELECT ? AS i, ? AS s, ? AS e UNION SELECT ? AS i, ? AS s, ? AS e) h")
+        (equal? bindings (list 0 1704067200 1789037871 1 1672531200 1704067199))
+        (equal? shape_hash (fnv_hash normalized)))
+        "ok" (error (concat "const-row mismatch: " normalized " / " bindings))))
   expect:
     data:
     - ok
 - name: Constant projection row shape is now()-invariant
-  scm: "(if (equal?\n  (nth (parameterize_sql_select_literals \"SELECT 0 AS i, 1704067200 AS s, 1789037871 AS e FROM dual\") 2)\n  (nth (parameterize_sql_select_literals \"SELECT 0 AS i, 1704067200 AS s, 1789099999 AS e FROM dual\") 2))\n  \"ok\" (error \"const-row shape hash still varies with the literal\"))\n"
+  scm: |
+    (if (equal?
+      (nth (parameterize_sql_select_literals "SELECT 0 AS i, 1704067200 AS s, 1789037871 AS e FROM dual") 2)
+      (nth (parameterize_sql_select_literals "SELECT 0 AS i, 1704067200 AS s, 1789099999 AS e FROM dual") 2))
+      "ok" (error "const-row shape hash still varies with the literal"))
   expect:
     data:
     - ok
 - name: Hex literals in KPI parameter rows share a shape
-  scm: "(begin\n  (define first (parameterize_sql_select_literals \"SELECT h.i FROM (SELECT 0x32 AS i, 1704067200 AS s UNION SELECT 0x30 AS i, 1672531200 AS s) h\"))\n  (define second (parameterize_sql_select_literals \"SELECT h.i FROM (SELECT 0x33 AS i, 1704067200 AS s UNION SELECT 0x31 AS i, 1672531200 AS s) h\"))\n  (if (and\n    (equal? (car first) \"SELECT h.i FROM (SELECT ? AS i, ? AS s UNION SELECT ? AS i, ? AS s) h\")\n    (equal? (car first) (car second))\n    (equal? (nth first 2) (nth second 2))\n    (equal? (cadr first) (list \"2\" 1704067200 \"0\" 1672531200))\n    (equal? (cadr second) (list \"3\" 1704067200 \"1\" 1672531200)))\n    \"ok\" (error \"hex constant rows did not share a plan shape\")))\n"
+  scm: |
+    (begin
+      (define first (parameterize_sql_select_literals "SELECT h.i FROM (SELECT 0x32 AS i, 1704067200 AS s UNION SELECT 0x30 AS i, 1672531200 AS s) h"))
+      (define second (parameterize_sql_select_literals "SELECT h.i FROM (SELECT 0x33 AS i, 1704067200 AS s UNION SELECT 0x31 AS i, 1672531200 AS s) h"))
+      (if (and
+        (equal? (car first) "SELECT h.i FROM (SELECT ? AS i, ? AS s UNION SELECT ? AS i, ? AS s) h")
+        (equal? (car first) (car second))
+        (equal? (nth first 2) (nth second 2))
+        (equal? (cadr first) (list "2" 1704067200 "0" 1672531200))
+        (equal? (cadr second) (list "3" 1704067200 "1" 1672531200)))
+        "ok" (error "hex constant rows did not share a plan shape")))
   expect:
     data:
     - ok
 - name: Incomplete hex literals retain exact cache keys
-  scm: "(begin\n  (map (list \"SELECT id FROM items WHERE id = 0x3\" \"SELECT id FROM items WHERE id = 0xZZ\" \"SELECT id FROM items WHERE id = -0x32\") (lambda (query)\n    (match (parameterize_sql_select_literals query) '(normalized bindings shape_hash)\n      (if (and (equal? normalized query) (equal? bindings '()) (equal? shape_hash (fnv_hash query)))\n        true (error (concat \"invalid hex was parameterized: \" query))))))\n  \"ok\")\n"
+  scm: |
+    (begin
+      (map (list "SELECT id FROM items WHERE id = 0x3" "SELECT id FROM items WHERE id = 0xZZ" "SELECT id FROM items WHERE id = -0x32") (lambda (query)
+        (match (parameterize_sql_select_literals query) '(normalized bindings shape_hash)
+          (if (and (equal? normalized query) (equal? bindings '()) (equal? shape_hash (fnv_hash query)))
+            true (error (concat "invalid hex was parameterized: " query))))))
+      "ok")
   expect:
     data:
     - ok
 - name: Hex literal variants execute from one cached plan
-  scm: "(begin\n  (define cache (newcachemap))\n  (define sess (newsession))\n  (sess \"username\" \"root\")\n  (sess \"schema\" \"memcp-tests\")\n  (define results (newsession))\n  (results \"value\" \"\")\n  (map (list \"0x32\" \"0x33\") (lambda (hex)\n    (sql_execute_formula sess nil\n      (cached_parse cache (list parse_sql) \"memcp-tests\"\n        (concat \"SELECT h.i FROM (SELECT \" hex \" AS i) h WHERE h.i = \" hex)\n        nil \"root\" sess true)\n      (lambda (row) (results \"value\" (concat (results \"value\") (cadr row))))\n      (lambda (_fields) nil) '())))\n  (if (and (equal? (count (cache)) 1) (equal? (results \"value\") \"23\"))\n    \"ok\" (error (concat \"hex cached execution: entries=\" (count (cache)) \" value=\" (results \"value\")))))\n"
+  scm: |
+    (begin
+      (define cache (newcachemap))
+      (define sess (newsession))
+      (sess "username" "root")
+      (sess "schema" "memcp-tests")
+      (define results (newsession))
+      (results "value" "")
+      (map (list "0x32" "0x33") (lambda (hex)
+        (sql_execute_formula sess nil
+          (cached_parse cache "sql" (list parse_sql) "memcp-tests"
+            (concat "SELECT h.i FROM (SELECT " hex " AS i) h WHERE h.i = " hex)
+            nil "root" sess true nil)
+          (lambda (row) (results "value" (concat (results "value") (cadr row))))
+          (lambda (_fields) nil) '())))
+      (if (and (equal? (count (cache)) 1) (equal? (results "value") "23"))
+        "ok" (error (concat "hex cached execution: entries=" (count (cache)) " value=" (results "value")))))
   expect:
     data:
     - ok
@@ -302,12 +552,33 @@ test_cases:
   warmup: 0
   timing_samples: 5
   threshold_ms: 1000
-  scm: "(begin\n  (define cache (newcachemap))\n  (define sess (newsession))\n  (sess \"username\" \"root\")\n  (sess \"schema\" \"memcp-tests\")\n  (map (list \"30\" \"31\" \"32\" \"33\" \"34\" \"35\" \"36\" \"37\" \"38\" \"39\"\n    \"41\" \"42\" \"43\" \"44\" \"45\" \"46\" \"47\" \"48\" \"49\" \"4a\")\n    (lambda (hex)\n      (cached_parse cache (list parse_sql) \"memcp-tests\"\n        (concat \"SELECT h.i FROM (SELECT 0x\" hex \" AS i, 1704067200 AS s UNION SELECT 0x30 AS i, 1672531200 AS s) h WHERE h.i = 0x\" hex)\n        nil \"root\" sess true)))\n  \"ok\")\n"
+  scm: |
+    (begin
+      (define cache (newcachemap))
+      (define sess (newsession))
+      (sess "username" "root")
+      (sess "schema" "memcp-tests")
+      (map (list "30" "31" "32" "33" "34" "35" "36" "37" "38" "39"
+        "41" "42" "43" "44" "45" "46" "47" "48" "49" "4a")
+        (lambda (hex)
+          (cached_parse cache "sql" (list parse_sql) "memcp-tests"
+            (concat "SELECT h.i FROM (SELECT 0x" hex " AS i, 1704067200 AS s UNION SELECT 0x30 AS i, 1672531200 AS s) h WHERE h.i = 0x" hex)
+            nil "root" sess true nil)))
+      "ok")
   expect:
     data:
     - ok
 - name: Mixed projection keeps a lone carrier literal exact
-  scm: "(begin\n  (map (list\n    \"SELECT d.id, 1 AS _count FROM items d WHERE d.label LIKE '%x%'\"\n    \"SELECT 1 AS marker, id FROM items WHERE id = 3\"\n    \"SELECT count(*), 5 AS n FROM items\") (lambda (query)\n    (match (parameterize_sql_select_literals query) '(normalized bindings shape_hash)\n      (if (match normalized (regex \"(?s)^SELECT (?:count\\\\(\\\\*\\\\)|d\\\\.id, 1 AS _count|1 AS marker, id)\" _) true false)\n        true (error (concat \"carrier literal was folded: \" normalized))))))\n  \"ok\")\n"
+  scm: |
+    (begin
+      (map (list
+        "SELECT d.id, 1 AS _count FROM items d WHERE d.label LIKE '%x%'"
+        "SELECT 1 AS marker, id FROM items WHERE id = 3"
+        "SELECT count(*), 5 AS n FROM items") (lambda (query)
+        (match (parameterize_sql_select_literals query) '(normalized bindings shape_hash)
+          (if (match normalized (regex "(?s)^SELECT (?:count\\(\\*\\)|d\\.id, 1 AS _count|1 AS marker, id)" _) true false)
+            true (error (concat "carrier literal was folded: " normalized))))))
+      "ok")
   expect:
     data:
     - ok
@@ -316,7 +587,24 @@ test_cases:
   - sql: DROP TABLE IF EXISTS cg_dml_rows
   - sql: CREATE TABLE cg_dml_rows (id INT PRIMARY KEY, col INT) ENGINE=sloppy
   - scm: (rebuild (table "memcp-tests" false "cg_dml_rows" false nil) true false)
-  scm: "(begin\n  (define sess (newsession))\n  (sess \"username\" \"root\")\n  (sess \"schema\" \"memcp-tests\")\n  (define cache (newcachemap))\n  (define exec (lambda (q) (sql_execute_formula sess nil\n    (cached_parse cache (list parse_sql) \"memcp-tests\" q nil \"root\" sess true)\n    (lambda (row) nil) (lambda (_fields) nil) '())))\n  (map (produceN 500) (lambda (i)\n    (exec (concat \"INSERT INTO cg_dml_rows VALUES (\" (string i) \", \" (string (* i 2)) \")\"))))\n  (define acc (newsession)) (acc \"n\" 0)\n  (sql_execute_formula sess nil\n    (cached_parse cache (list parse_sql) \"memcp-tests\" \"SELECT COUNT(*) AS n FROM cg_dml_rows\" nil \"root\" sess true)\n    (lambda (row) (acc \"n\" (get_assoc row \"n\"))) (lambda (_fields) nil) '())\n  (if (and (<= (count (cache)) 2) (equal? (acc \"n\") 500))\n    true\n    (error (concat \"cachekeys=\" (count (cache)) \" rows=\" (acc \"n\")))))\n"
+  scm: |
+    (begin
+      (define sess (newsession))
+      (sess "username" "root")
+      (sess "schema" "memcp-tests")
+      (define cache (newcachemap))
+      (define exec (lambda (q) (sql_execute_formula sess nil
+        (cached_parse cache "sql" (list parse_sql) "memcp-tests" q nil "root" sess true nil)
+        (lambda (row) nil) (lambda (_fields) nil) '())))
+      (map (produceN 500) (lambda (i)
+        (exec (concat "INSERT INTO cg_dml_rows VALUES (" (string i) ", " (string (* i 2)) ")"))))
+      (define acc (newsession)) (acc "n" 0)
+      (sql_execute_formula sess nil
+        (cached_parse cache "sql" (list parse_sql) "memcp-tests" "SELECT COUNT(*) AS n FROM cg_dml_rows" nil "root" sess true nil)
+        (lambda (row) (acc "n" (get_assoc row "n"))) (lambda (_fields) nil) '())
+      (if (and (<= (count (cache)) 2) (equal? (acc "n") 500))
+        true
+        (error (concat "cachekeys=" (count (cache)) " rows=" (acc "n")))))
   expect:
     rows: 1
     result_contains:
@@ -325,9 +613,33 @@ test_cases:
   setup:
   - sql: DROP TABLE IF EXISTS cg_dml_rows
   - sql: CREATE TABLE cg_dml_rows (id INT PRIMARY KEY, col INT) ENGINE=sloppy
-  - scm: "(begin\n  (insert (table \"memcp-tests\" false \"cg_dml_rows\" false nil) '(\"id\" \"col\")\n    (map (produceN 500) (lambda (i) (list i (* i 2)))))\n  (rebuild (table \"memcp-tests\" false \"cg_dml_rows\" false nil) true false)\n  true)\n"
-  scm: "(begin\n  (define sess (newsession))\n  (sess \"username\" \"root\")\n  (sess \"schema\" \"memcp-tests\")\n  (define cache (newcachemap))\n  (map (produceN 500) (lambda (i)\n    (sql_execute_formula sess nil\n      (cached_parse cache (list parse_sql) \"memcp-tests\"\n        (concat \"UPDATE cg_dml_rows SET col = col + 1 WHERE id = \" (string i))\n        nil \"root\" sess true)\n      (lambda (row) nil) (lambda (_fields) nil) '())))\n  (define acc (newsession)) (acc \"s\" 0)\n  (sql_execute_formula sess nil\n    (cached_parse cache (list parse_sql) \"memcp-tests\" \"SELECT SUM(col) AS s FROM cg_dml_rows\" nil \"root\" sess true)\n    (lambda (row) (acc \"s\" (get_assoc row \"s\"))) (lambda (_fields) nil) '())\n  /* every row's col was 2*id, then incremented by exactly 1 once each:\n  sum(2*id for id in [0,500)) + 500 = 2*124750 + 500 = 250000 */\n  (if (and (<= (count (cache)) 2) (equal? (acc \"s\") 250000))\n    true\n    (error (concat \"cachekeys=\" (count (cache)) \" sum=\"\
-    \ (acc \"s\")))))\n"
+  - scm: |
+      (begin
+        (insert (table "memcp-tests" false "cg_dml_rows" false nil) '("id" "col")
+          (map (produceN 500) (lambda (i) (list i (* i 2)))))
+        (rebuild (table "memcp-tests" false "cg_dml_rows" false nil) true false)
+        true)
+  scm: |
+    (begin
+      (define sess (newsession))
+      (sess "username" "root")
+      (sess "schema" "memcp-tests")
+      (define cache (newcachemap))
+      (map (produceN 500) (lambda (i)
+        (sql_execute_formula sess nil
+          (cached_parse cache "sql" (list parse_sql) "memcp-tests"
+            (concat "UPDATE cg_dml_rows SET col = col + 1 WHERE id = " (string i))
+            nil "root" sess true nil)
+          (lambda (row) nil) (lambda (_fields) nil) '())))
+      (define acc (newsession)) (acc "s" 0)
+      (sql_execute_formula sess nil
+        (cached_parse cache "sql" (list parse_sql) "memcp-tests" "SELECT SUM(col) AS s FROM cg_dml_rows" nil "root" sess true nil)
+        (lambda (row) (acc "s" (get_assoc row "s"))) (lambda (_fields) nil) '())
+      /* every row's col was 2*id, then incremented by exactly 1 once each:
+      sum(2*id for id in [0,500)) + 500 = 2*124750 + 500 = 250000 */
+      (if (and (<= (count (cache)) 2) (equal? (acc "s") 250000))
+        true
+        (error (concat "cachekeys=" (count (cache)) " sum=" (acc "s")))))
   expect:
     rows: 1
     result_contains:
@@ -336,28 +648,114 @@ test_cases:
   setup:
   - sql: DROP TABLE IF EXISTS cg_dml_rows
   - sql: CREATE TABLE cg_dml_rows (id INT PRIMARY KEY, col INT) ENGINE=sloppy
-  - scm: "(begin\n  (insert (table \"memcp-tests\" false \"cg_dml_rows\" false nil) '(\"id\" \"col\")\n    (map (produceN 250) (lambda (i) (list i i))))\n  (rebuild (table \"memcp-tests\" false \"cg_dml_rows\" false nil) true false)\n  true)\n"
-  scm: "(begin\n  (define sess (newsession))\n  (sess \"username\" \"root\")\n  (sess \"schema\" \"memcp-tests\")\n  (define cache (newcachemap))\n  (define q \"DELETE FROM cg_dml_rows WHERE TRUE LIMIT 1\")\n  (map (produceN 250) (lambda (i)\n    (sql_execute_formula sess nil\n      (cached_parse cache (list parse_sql) \"memcp-tests\" q nil \"root\" sess true)\n      (lambda (row) nil) (lambda (_fields) nil) '())))\n  (define acc (newsession)) (acc \"n\" 0)\n  (sql_execute_formula sess nil\n    (cached_parse cache (list parse_sql) \"memcp-tests\" \"SELECT COUNT(*) AS n FROM cg_dml_rows\" nil \"root\" sess true)\n    (lambda (row) (acc \"n\" (get_assoc row \"n\"))) (lambda (_fields) nil) '())\n  (if (and (<= (count (cache)) 2) (equal? (acc \"n\") 0))\n    true\n    (error (concat \"cachekeys=\" (count (cache)) \" remaining=\" (acc \"n\")))))\n"
+  - scm: |
+      (begin
+        (insert (table "memcp-tests" false "cg_dml_rows" false nil) '("id" "col")
+          (map (produceN 250) (lambda (i) (list i i))))
+        (rebuild (table "memcp-tests" false "cg_dml_rows" false nil) true false)
+        true)
+  scm: |
+    (begin
+      (define sess (newsession))
+      (sess "username" "root")
+      (sess "schema" "memcp-tests")
+      (define cache (newcachemap))
+      (define q "DELETE FROM cg_dml_rows WHERE TRUE LIMIT 1")
+      (map (produceN 250) (lambda (i)
+        (sql_execute_formula sess nil
+          (cached_parse cache "sql" (list parse_sql) "memcp-tests" q nil "root" sess true nil)
+          (lambda (row) nil) (lambda (_fields) nil) '())))
+      (define acc (newsession)) (acc "n" 0)
+      (sql_execute_formula sess nil
+        (cached_parse cache "sql" (list parse_sql) "memcp-tests" "SELECT COUNT(*) AS n FROM cg_dml_rows" nil "root" sess true nil)
+        (lambda (row) (acc "n" (get_assoc row "n"))) (lambda (_fields) nil) '())
+      (if (and (<= (count (cache)) 2) (equal? (acc "n") 0))
+        true
+        (error (concat "cachekeys=" (count (cache)) " remaining=" (acc "n")))))
   expect:
     rows: 1
     result_contains:
     - 'true'
 - name: Exact cache opt-in guards recompile only when their declared dependency changes
-  scm: "(begin\n  (define cache (newcachemap))\n  (define state (newsession))\n  (define sess (newsession))\n  (state \"contract\" 10) (state \"compiles\" 0)\n  (define parser (lambda (_schema _sql _policy planning _tx) (begin\n    (define value (state \"contract\"))\n    (state \"compiles\" (+ (state \"compiles\") 1))\n    (planner_record_guard_condition\n      (list (quote expression_equal?) (list state \"contract\") value) planning \"semantic\")\n    (list (quote quote) value))))\n  (define execute (lambda () (sql_execute_formula sess nil\n    (cached_parse cache (list parser (list \"exact_guards\" true)) \"memcp-tests\"\n      \"exact contract probe\" nil \"root\" sess false nil)\n    (lambda (_row) nil) (lambda (_fields) nil) '())))\n  (define first (execute)) (define warm (execute))\n  (state \"contract\" 20)\n  (define changed (execute)) (define changed_warm (execute))\n  (state \"contract\" 10)\n  (define restored (execute))\n  (and (equal? first 10) (equal? warm 10) (equal? changed\
-    \ 20)\n    (equal? changed_warm 20) (equal? restored 10) (equal? (state \"compiles\") 2)))\n"
+  scm: |
+    (begin
+      (define cache (newcachemap))
+      (define state (newsession))
+      (define sess (newsession))
+      (state "contract" 10) (state "compiles" 0)
+      (define parser (lambda (_schema _sql _policy planning _tx) (begin
+        (define value (state "contract"))
+        (state "compiles" (+ (state "compiles") 1))
+        (planner_record_guard_condition
+          (list (quote expression_equal?) (list state "contract") value) planning "semantic")
+        (list (quote quote) value))))
+      (define execute (lambda () (sql_execute_formula sess nil
+        (cached_parse cache "sql" (list parser (list "exact_guards" true)) "memcp-tests"
+          "exact contract probe" nil "root" sess false nil)
+        (lambda (_row) nil) (lambda (_fields) nil) '())))
+      (define first (execute)) (define warm (execute))
+      (state "contract" 20)
+      (define changed (execute)) (define changed_warm (execute))
+      (state "contract" 10)
+      (define restored (execute))
+      (and (equal? first 10) (equal? warm 10) (equal? changed 20)
+        (equal? changed_warm 20) (equal? restored 10) (equal? (state "compiles") 2)))
   expect:
     result: true
 - name: Opt-in exact formulas without dependencies keep a direct warm callable
-  scm: "(begin\n  (define cache (newcachemap)) (define sess (newsession)) (define state (newsession))\n  (state \"compiles\" 0)\n  (define parser (lambda (_schema _sql _policy _planning _tx) (begin\n    (state \"compiles\" (+ (state \"compiles\") 1)) (list (quote quote) 42))))\n  (define formula (cached_parse cache (list parser (list \"exact_guards\" true))\n    \"memcp-tests\" \"exact unguarded probe\" nil \"root\" sess false nil))\n  (define warm (cached_parse cache (list parser (list \"exact_guards\" true))\n    \"memcp-tests\" \"exact unguarded probe\" nil \"root\" sess false nil))\n  (and (not (list? (cache (car (cache))))) (equal? (state \"compiles\") 1)\n    (equal? (sql_execute_formula sess nil formula (lambda (_row) nil) (lambda (_fields) nil) '()) 42)\n    (equal? (sql_execute_formula sess nil warm (lambda (_row) nil) (lambda (_fields) nil) '()) 42)))\n"
+  scm: |
+    (begin
+      (define cache (newcachemap)) (define sess (newsession)) (define state (newsession))
+      (state "compiles" 0)
+      (define parser (lambda (_schema _sql _policy _planning _tx) (begin
+        (state "compiles" (+ (state "compiles") 1)) (list (quote quote) 42))))
+      (define formula (cached_parse cache "sql" (list parser (list "exact_guards" true))
+        "memcp-tests" "exact unguarded probe" nil "root" sess false nil))
+      (define warm (cached_parse cache "sql" (list parser (list "exact_guards" true))
+        "memcp-tests" "exact unguarded probe" nil "root" sess false nil))
+      (and (not (list? (cache (car (cache))))) (equal? (state "compiles") 1)
+        (equal? (sql_execute_formula sess nil formula (lambda (_row) nil) (lambda (_fields) nil) '()) 42)
+        (equal? (sql_execute_formula sess nil warm (lambda (_row) nil) (lambda (_fields) nil) '()) 42)))
   expect:
     result: true
 - name: Existing parser envelopes retain their direct exact cache path
-  scm: "(begin\n  (define cache (newcachemap)) (define sess (newsession)) (define state (newsession))\n  (state \"compiles\" 0)\n  (define parser (lambda (_schema _sql _policy _planning _tx) (begin\n    (state \"compiles\" (+ (state \"compiles\") 1)) (list (quote quote) 23))))\n  (define formula (cached_parse cache (list parser) \"memcp-tests\" \"existing exact probe\" nil \"root\" sess false nil))\n  (define warm (cached_parse cache (list parser) \"memcp-tests\" \"existing exact probe\" nil \"root\" sess false nil))\n  (and (not (list? (cache (car (cache))))) (equal? (state \"compiles\") 1)\n    (equal? (sql_execute_formula sess nil formula (lambda (_row) nil) (lambda (_fields) nil) '()) 23)\n    (equal? (sql_execute_formula sess nil warm (lambda (_row) nil) (lambda (_fields) nil) '()) 23)))\n"
+  scm: |
+    (begin
+      (define cache (newcachemap)) (define sess (newsession)) (define state (newsession))
+      (state "compiles" 0)
+      (define parser (lambda (_schema _sql _policy _planning _tx) (begin
+        (state "compiles" (+ (state "compiles") 1)) (list (quote quote) 23))))
+      (define formula (cached_parse cache "sql" (list parser) "memcp-tests" "existing exact probe" nil "root" sess false nil))
+      (define warm (cached_parse cache "sql" (list parser) "memcp-tests" "existing exact probe" nil "root" sess false nil))
+      (and (not (list? (cache (car (cache))))) (equal? (state "compiles") 1)
+        (equal? (sql_execute_formula sess nil formula (lambda (_row) nil) (lambda (_fields) nil) '()) 23)
+        (equal? (sql_execute_formula sess nil warm (lambda (_row) nil) (lambda (_fields) nil) '()) 23)))
   expect:
     result: true
 - name: Exact dependency guards recompile typed native DML after width alteration
-  scm: "(begin\n  (eval (parse_tsql \"memcp-tests\" \"CREATE TABLE cg_decl_contract (id INT PRIMARY KEY, value NVARCHAR(2))\" nil (newsession) nil))\n  (eval (parse_tsql \"memcp-tests\" \"INSERT INTO cg_decl_contract VALUES (1,N'old')\" nil (newsession) nil))\n  (define cache (newcachemap)) (define sess (newsession))\n  (define parser (lambda (schema text policy planning tx) (begin\n    (define dimensions ((nth (show (table schema false \"cg_decl_contract\" false nil)) 1) \"Dimensions\"))\n    (planner_record_guard_condition\n      (list (quote expression_equal?)\n        (list (quote get_assoc) (list (quote nth) (list (quote show) (list (quote table) schema false \"cg_decl_contract\" false)) 1) \"Dimensions\")\n        (list (quote quote) dimensions)) planning \"semantic\")\n    (parse_tsql schema text policy planning tx))))\n  (define execute (lambda () (sql_execute_formula sess nil\n    (cached_parse cache (list parser (list \"exact_guards\" true)) \"memcp-tests\"\n      \"UPDATE cg_decl_contract\
-    \ SET value=N'longer' WHERE id=1\" nil \"root\" sess false nil)\n    (lambda (_row) nil) (lambda (_fields) nil) '())))\n  (execute)\n  (altercolumn (table \"memcp-tests\" false \"cg_decl_contract\" false nil) \"value\" \"dimensions\" '(8))\n  (execute)\n  (define value (scan_lookup nil (table \"memcp-tests\" false \"cg_decl_contract\" false nil)\n    (list 372734710317056 (scan_boundary \"equal\" \"id\" 0 0 true true \"\" false) \"value\") '(1)))\n  (droptable \"memcp-tests\" \"cg_decl_contract\" true)\n  (equal? value \"longer\"))\n"
+  scm: |
+    (begin
+      (eval (parse_tsql "memcp-tests" "CREATE TABLE cg_decl_contract (id INT PRIMARY KEY, value NVARCHAR(2))" nil (newsession) nil))
+      (eval (parse_tsql "memcp-tests" "INSERT INTO cg_decl_contract VALUES (1,N'old')" nil (newsession) nil))
+      (define cache (newcachemap)) (define sess (newsession))
+      (define parser (lambda (schema text policy planning tx) (begin
+        (define dimensions ((nth (show (table schema false "cg_decl_contract" false nil)) 1) "Dimensions"))
+        (planner_record_guard_condition
+          (list (quote expression_equal?)
+            (list (quote get_assoc) (list (quote nth) (list (quote show) (list (quote table) schema false "cg_decl_contract" false)) 1) "Dimensions")
+            (list (quote quote) dimensions)) planning "semantic")
+        (parse_tsql schema text policy planning tx))))
+      (define execute (lambda () (sql_execute_formula sess nil
+        (cached_parse cache "sql" (list parser (list "exact_guards" true)) "memcp-tests"
+          "UPDATE cg_decl_contract SET value=N'longer' WHERE id=1" nil "root" sess false nil)
+        (lambda (_row) nil) (lambda (_fields) nil) '())))
+      (execute)
+      (altercolumn (table "memcp-tests" false "cg_decl_contract" false nil) "value" "dimensions" '(8))
+      (execute)
+      (define value (scan_lookup nil (table "memcp-tests" false "cg_decl_contract" false nil)
+        (list 372734710317056 (scan_boundary "equal" "id" 0 0 true true "" false) "value") '(1)))
+      (droptable "memcp-tests" "cg_decl_contract" true)
+      (equal? value "longer"))
   expect:
     result: true
 - name: Cached wildcard tracks ADD and DROP without changing the query text

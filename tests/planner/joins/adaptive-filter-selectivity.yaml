@@ -5,17 +5,49 @@ metadata:
 setup:
 - sql: DROP TABLE IF EXISTS afs_check
 - sql: CREATE TABLE afs_check (id INT PRIMARY KEY, label VARCHAR(64)) ENGINE=sloppy
-- scm: "(begin\n  (insert (table \"memcp-tests\" false \"afs_check\" false nil) '(\"id\" \"label\")\n    (map (produceN 1000) (lambda (i)\n      (list i (if (< i 900) \"common\" nil)))))\n  (rebuild))\n"
+- scm: |
+    (begin
+      (insert (table "memcp-tests" false "afs_check" false nil) '("id" "label")
+        (map (produceN 1000) (lambda (i)
+          (list i (if (< i 900) "common" nil)))))
+      (rebuild))
 cleanup:
 - sql: DROP TABLE IF EXISTS afs_check
 test_cases:
 - name: Unified estimator reads measured feedback without evaluating the predicate again
-  scm: "(begin\n  (define tbl (table \"memcp-tests\" false \"afs_check\" false nil))\n  (define callback (list 'lambda (list 'x) (list '>= 'x 200)))\n  (define access (eval (compile_scan_access '(\"id\") callback)))\n  (define values (map (nth access 1) (lambda (v) (eval v))))\n  (scan nil tbl (nth access 0) values '(\"id\") (eval callback) '() scan_count 0 + false)\n  (define forbidden (lambda (x) (error \"measured selectivity must not rescan\")))\n  (define measured (scan_selectivity_estimate nil tbl (nth access 0) values '(\"id\") forbidden 512))\n  (define metadata (scan_selectivity_estimate nil tbl (nth access 0) values '(\"id\") forbidden 0))\n  (if (and (equal? measured metadata)\n    (equal? (qassoc_get measured 'source nil) 'scan_feedback)\n    (equal? (qassoc_get measured 'value nil) 0.8)\n    (equal? (qassoc_get measured 'rows nil) 800)\n    (equal? (qassoc_get measured 'sampled nil) 0)) true\n    (error \"unified estimator failed to reuse measured feedback\")))\n"
+  scm: |
+    (begin
+      (define tbl (table "memcp-tests" false "afs_check" false nil))
+      (define callback (list 'lambda (list 'x) (list '>= 'x 200)))
+      (define access (eval (compile_scan_access '("id") callback)))
+      (define values (map (nth access 1) (lambda (v) (eval v))))
+      (scan nil tbl (nth access 0) values '("id") (eval callback) '() scan_count 0 + false)
+      (define forbidden (lambda (x) (error "measured selectivity must not rescan")))
+      (define measured (scan_selectivity_estimate nil tbl (nth access 0) values '("id") forbidden 512))
+      (define metadata (scan_selectivity_estimate nil tbl (nth access 0) values '("id") forbidden 0))
+      (if (and (equal? measured metadata)
+        (equal? (qassoc_get measured 'source nil) 'scan_feedback)
+        (equal? (qassoc_get measured 'value nil) 0.8)
+        (equal? (qassoc_get measured 'rows nil) 800)
+        (equal? (qassoc_get measured 'sampled nil) 0)) true
+        (error "unified estimator failed to reuse measured feedback")))
   expect:
     data:
     - true
 - name: Unified estimator preserves unknown bindings and permits bounded fallback explicitly
-  scm: "(begin\n  (define tbl (table \"memcp-tests\" false \"afs_check\" false nil))\n  (define callback (list 'lambda (list 'x) (list '>= 'x 201)))\n  (define access (eval (compile_scan_access '(\"id\") callback)))\n  (define values (map (nth access 1) (lambda (v) (eval v))))\n  (define unknown (scan_selectivity_estimate nil tbl (nth access 0) values '(\"id\")\n    (lambda (x) (error \"metadata miss must not sample\")) 0))\n  (define sampled (scan_selectivity_estimate nil tbl (nth access 0) values '(\"id\") (eval callback) 1024))\n  (if (and (nil? unknown)\n    (equal? (qassoc_get sampled 'rows nil) 799)\n    (> (qassoc_get sampled 'sampled 0) 0)) true\n    (error \"unified estimator mixed bindings or failed its bounded fallback\")))\n"
+  scm: |
+    (begin
+      (define tbl (table "memcp-tests" false "afs_check" false nil))
+      (define callback (list 'lambda (list 'x) (list '>= 'x 201)))
+      (define access (eval (compile_scan_access '("id") callback)))
+      (define values (map (nth access 1) (lambda (v) (eval v))))
+      (define unknown (scan_selectivity_estimate nil tbl (nth access 0) values '("id")
+        (lambda (x) (error "metadata miss must not sample")) 0))
+      (define sampled (scan_selectivity_estimate nil tbl (nth access 0) values '("id") (eval callback) 1024))
+      (if (and (nil? unknown)
+        (equal? (qassoc_get sampled 'rows nil) 799)
+        (> (qassoc_get sampled 'sampled 0) 0)) true
+        (error "unified estimator mixed bindings or failed its bounded fallback")))
   expect:
     data:
     - true
@@ -37,18 +69,50 @@ test_cases:
     data:
     - true
 - name: Bound scalar literals share feedback with their unquoted scan predicate
-  scm: "(begin\n  (define tbl (table \"memcp-tests\" false \"afs_check\" false nil))\n  (define callback (list 'lambda (list 'x) (list '>= 'x (list 'quote 200))))\n  (define access (eval (compile_scan_access '(\"id\") callback)))\n  (define estimate (scan_selectivity_estimate nil tbl (car access)\n    (map (cadr access) (lambda (v) (eval v))) '()\n    (lambda () (error \"quoted binding must reuse metadata without sampling\")) 0))\n  (if (and (equal? (qassoc_get estimate 'source nil) 'scan_feedback)\n    (equal? (qassoc_get estimate 'value nil) 0.8)) true\n    (error \"quoted binding lost the measured predicate identity\")))\n"
+  scm: |
+    (begin
+      (define tbl (table "memcp-tests" false "afs_check" false nil))
+      (define callback (list 'lambda (list 'x) (list '>= 'x (list 'quote 200))))
+      (define access (eval (compile_scan_access '("id") callback)))
+      (define estimate (scan_selectivity_estimate nil tbl (car access)
+        (map (cadr access) (lambda (v) (eval v))) '()
+        (lambda () (error "quoted binding must reuse metadata without sampling")) 0))
+      (if (and (equal? (qassoc_get estimate 'source nil) 'scan_feedback)
+        (equal? (qassoc_get estimate 'value nil) 0.8)) true
+        (error "quoted binding lost the measured predicate identity")))
   expect:
     result_contains:
     - 'true'
 - name: Quoted lists must not be interpreted as scalar feedback parameters
-  scm: "(begin\n  (define callback (list 'lambda (list 'x) (list '>= 'x (list 'quote '(200)))))\n  (define access (eval (compile_scan_access '(\"id\") callback)))\n  (define header (car (car access)))\n  (if (and (equal? (nth header 1) nil)\n    (equal? (nth header 2) '(\"id\"))) true\n    (error \"quoted list must retain its readset without a scalar feedback identity\")))\n"
+  scm: |
+    (begin
+      (define callback (list 'lambda (list 'x) (list '>= 'x (list 'quote '(200)))))
+      (define access (eval (compile_scan_access '("id") callback)))
+      (define header (car (car access)))
+      (if (and (equal? (nth header 1) nil)
+        (equal? (nth header 2) '("id"))) true
+        (error "quoted list must retain its readset without a scalar feedback identity")))
   expect:
     result_contains:
     - 'true'
 - name: A different-word length prior must not suppress permitted sampling
-  scm: "(begin\n  (define tbl (table \"memcp-tests\" false \"afs_check\" false nil))\n  (define rare (list 'lambda (list 'x) (list 'strlike 'x \"%rarexx%\" \"utf8mb4_general_ci\")))\n  (define rare_access (eval (compile_scan_access '(\"label\") rare)))\n  (scan_recset nil tbl (nth rare_access 0)\n    (map (nth rare_access 1) (lambda (v) (eval v))) '(\"label\") (eval rare))\n  (define common (list 'lambda (list 'x) (list 'strlike 'x \"%common%\" \"utf8mb4_general_ci\")))\n  (define access (eval (compile_scan_access '(\"label\") common)))\n  (define values (map (nth access 1) (lambda (v) (eval v))))\n  (define prior (scan_selectivity_estimate nil tbl (nth access 0) values '(\"label\") (eval common) 0))\n  (define measured (scan_selectivity_estimate nil tbl (nth access 0) values '(\"label\") (eval common) 1024))\n  (if (and (equal? (qassoc_get prior 'source nil) 'like_length_histogram)\n    (equal? (qassoc_get prior 'value nil) 0)\n    (equal? (qassoc_get measured 'rows nil) 900)\n    (> (qassoc_get\
-    \ measured 'sampled 0) 0)) true\n    (error \"a different-word prior displaced the permitted measurement\")))\n"
+  scm: |
+    (begin
+      (define tbl (table "memcp-tests" false "afs_check" false nil))
+      (define rare (list 'lambda (list 'x) (list 'strlike 'x "%rarexx%" "utf8mb4_general_ci")))
+      (define rare_access (eval (compile_scan_access '("label") rare)))
+      (scan_recset nil tbl (nth rare_access 0)
+        (map (nth rare_access 1) (lambda (v) (eval v))) '("label") (eval rare))
+      (define common (list 'lambda (list 'x) (list 'strlike 'x "%common%" "utf8mb4_general_ci")))
+      (define access (eval (compile_scan_access '("label") common)))
+      (define values (map (nth access 1) (lambda (v) (eval v))))
+      (define prior (scan_selectivity_estimate nil tbl (nth access 0) values '("label") (eval common) 0))
+      (define measured (scan_selectivity_estimate nil tbl (nth access 0) values '("label") (eval common) 1024))
+      (if (and (equal? (qassoc_get prior 'source nil) 'like_length_histogram)
+        (equal? (qassoc_get prior 'value nil) 0)
+        (equal? (qassoc_get measured 'rows nil) 900)
+        (> (qassoc_get measured 'sampled 0) 0)) true
+        (error "a different-word prior displaced the permitted measurement")))
   expect:
     data:
     - true
@@ -75,13 +139,41 @@ test_cases:
     data:
     - true
 - name: LIKE length buckets interpolate unknown patterns without crossing wildcard topology
-  scm: "(begin\n  (define tbl (table \"memcp-tests\" false \"afs_check\" false nil))\n  (define access_for (lambda (pattern)\n    (eval (compile_scan_access '(\"label\") (list 'lambda (list 'x)\n      (list 'strlike 'x pattern \"utf8mb4_general_ci\"))))))\n  (define train (lambda (pattern) (begin\n    (define callback (list 'lambda (list 'x) (list 'strlike 'x pattern \"utf8mb4_general_ci\")))\n    (define access (access_for pattern))\n    (scan nil tbl (nth access 0) (map (nth access 1) (lambda (v) (eval v)))\n      '(\"label\") (eval callback) '() scan_count 0 + false))))\n  (train \"%co%\")\n  (train \"%comm%\")\n  (define estimate_for (lambda (pattern) (begin\n    (define access (access_for pattern))\n    (scan_selectivity_estimate nil tbl (nth access 0)\n      (map (nth access 1) (lambda (v) (eval v))) '() (lambda () true) 0))))\n  (define interpolated (estimate_for \"%com%\"))\n  (and (equal? (qassoc_get interpolated 'source nil) 'like_length_histogram)\n    (equal? (qassoc_get interpolated\
-    \ 'value nil) 0.9)\n    (nil? (estimate_for \"com%\")))))\n"
+  scm: |
+    (begin
+      (define tbl (table "memcp-tests" false "afs_check" false nil))
+      (define access_for (lambda (pattern)
+        (eval (compile_scan_access '("label") (list 'lambda (list 'x)
+          (list 'strlike 'x pattern "utf8mb4_general_ci"))))))
+      (define train (lambda (pattern) (begin
+        (define callback (list 'lambda (list 'x) (list 'strlike 'x pattern "utf8mb4_general_ci")))
+        (define access (access_for pattern))
+        (scan nil tbl (nth access 0) (map (nth access 1) (lambda (v) (eval v)))
+          '("label") (eval callback) '() scan_count 0 + false))))
+      (train "%co%")
+      (train "%comm%")
+      (define estimate_for (lambda (pattern) (begin
+        (define access (access_for pattern))
+        (scan_selectivity_estimate nil tbl (nth access 0)
+          (map (nth access 1) (lambda (v) (eval v))) '() (lambda () true) 0))))
+      (define interpolated (estimate_for "%com%"))
+      (and (equal? (qassoc_get interpolated 'source nil) 'like_length_histogram)
+        (equal? (qassoc_get interpolated 'value nil) 0.9)
+        (nil? (estimate_for "com%")))))
   expect:
     data:
     - true
 - name: Observed zero LIKE matches override the nonzero text prior
-  scm: "(begin\n  (define tbl (table \"memcp-tests\" false \"afs_check\" false nil))\n  (define callback (list 'lambda (list 'x) (list 'strlike 'x \"%absent%\" \"utf8mb4_general_ci\")))\n  (define access (eval (compile_scan_access '(\"label\") callback)))\n  (define values (map (nth access 1) (lambda (v) (eval v))))\n  (scan nil tbl (nth access 0) values '(\"label\") (eval callback) '() scan_count 0 + false)\n  (define estimate (scan_selectivity_estimate nil tbl (nth access 0) values '() (lambda () true) 0))\n  (and (equal? (qassoc_get estimate 'source nil) 'scan_feedback)\n    (equal? (qassoc_get estimate 'value nil) 0))))\n"
+  scm: |
+    (begin
+      (define tbl (table "memcp-tests" false "afs_check" false nil))
+      (define callback (list 'lambda (list 'x) (list 'strlike 'x "%absent%" "utf8mb4_general_ci")))
+      (define access (eval (compile_scan_access '("label") callback)))
+      (define values (map (nth access 1) (lambda (v) (eval v))))
+      (scan nil tbl (nth access 0) values '("label") (eval callback) '() scan_count 0 + false)
+      (define estimate (scan_selectivity_estimate nil tbl (nth access 0) values '() (lambda () true) 0))
+      (and (equal? (qassoc_get estimate 'source nil) 'scan_feedback)
+        (equal? (qassoc_get estimate 'value nil) 0))))
   expect:
     data:
     - true
@@ -117,18 +209,75 @@ test_cases:
     data:
     - true
 - name: EXPLAIN cache checks never execute candidate preparations
-  scm: "(begin\n  (define sess (newsession))\n  (define cache (newcachemap))\n  (define diagnostic_parser (lambda (schema query policy planning tx) (begin\n    (define preparations (planning \"__memcp_queryplan_preparations\"))\n    (preparations \"count\" 1)\n    (preparations \"preparation:0\" (list \"must-not-prepare\"\n      (list 'error \"candidate preparation must not run for EXPLAIN\") 0))\n    (list 'resultrow (list 'list \"ok\" true)))))\n  (with_autocommit sess nil 1 \"explain feedback guard test\" (lambda (tx) (begin\n    (define formula (cached_parse cache (list diagnostic_parser) \"memcp-tests\"\n      \"EXPLAIN SELECT 1\" nil \"root\" sess false tx))\n    (sql_execute_formula sess tx formula (lambda (_row) true) (lambda (_fields) nil) '())))))\n"
+  scm: |
+    (begin
+      (define sess (newsession))
+      (define cache (newcachemap))
+      (define diagnostic_parser (lambda (schema query policy planning tx) (begin
+        (define preparations (planning "__memcp_queryplan_preparations"))
+        (preparations "count" 1)
+        (preparations "preparation:0" (list "must-not-prepare"
+          (list 'error "candidate preparation must not run for EXPLAIN") 0))
+        (list 'resultrow (list 'list "ok" true)))))
+      (with_autocommit sess nil 1 "explain feedback guard test" (lambda (tx) (begin
+        (define formula (cached_parse cache "sql" (list diagnostic_parser) "memcp-tests"
+          "EXPLAIN SELECT 1" nil "root" sess false tx))
+        (sql_execute_formula sess tx formula (lambda (_row) true) (lambda (_fields) nil) '())))))
   expect:
     data:
     - true
 - name: A cache miss prepares the newly compiled variant before its first execution
-  scm: "(begin\n  (define sess (newsession))\n  (define cache (newcachemap))\n  (define entry (newsession))\n  (entry \"compile_lock\" (mutex))\n  (entry \"variants\" '())\n  (sess \"v1\" 17)\n  (define parser (lambda (schema query policy planning tx) (begin\n    (define preparations (planning \"__memcp_queryplan_preparations\"))\n    (preparations \"count\" 1)\n    (preparations \"preparation:0\" (list \"new-variant-input\" (list 'session \"v1\")\n      (symbol \"__queryplan_observed_value\")))\n    (list 'equal?\n      (planner_queryplan_observation_current_read_expr\n        (planner_queryplan_observation_value_key \"new-variant-input\"))\n      17))))\n  (with_autocommit sess nil 1 \"cache miss preparation test\" (lambda (tx)\n    (if (sql_queryplan_variant_miss cache \"new-variant\" entry (list parser)\n      \"memcp-tests\" \"SELECT 1\" nil sess tx\n      (lambda (_row) true) (lambda (_fields) nil) '())\n      true (error \"newly compiled plan ran without its prepared input\")))))\n"
+  scm: |
+    (begin
+      (define sess (newsession))
+      (define cache (newcachemap))
+      (define entry (newsession))
+      (entry "compile_lock" (mutex))
+      (entry "variants" '())
+      (sess "v1" 17)
+      (define parser (lambda (schema query policy planning tx) (begin
+        (define preparations (planning "__memcp_queryplan_preparations"))
+        (preparations "count" 1)
+        (preparations "preparation:0" (list "new-variant-input" (list 'session "v1")
+          (symbol "__queryplan_observed_value")))
+        (list 'equal?
+          (planner_queryplan_observation_current_read_expr
+            (planner_queryplan_observation_value_key "new-variant-input"))
+          17))))
+      (with_autocommit sess nil 1 "cache miss preparation test" (lambda (tx)
+        (if (sql_queryplan_variant_miss cache "new-variant" entry (list parser)
+          "memcp-tests" "SELECT 1" nil sess tx
+          (lambda (_row) true) (lambda (_fields) nil) '())
+          true (error "newly compiled plan ran without its prepared input")))))
   expect:
     data:
     - true
 - name: Physical diagnostics follow observation producers without executing or unquoting them
-  scm: "(begin\n  (define planning (newsession))\n  (define preparations (newsession))\n  (planning \"__memcp_queryplan_preparations\" preparations)\n  (define producer (list 'error \"diagnostics must not execute prepared inputs\"))\n  (preparations \"count\" 1)\n  (preparations \"preparation:0\" (list \"diagnostic-input\" producer 0))\n  (define key (planner_queryplan_observation_value_key \"diagnostic-input\"))\n  (define source (planner_queryplan_observation_read_expr key))\n  (define quoted (list 'quote source))\n  (preparations \"count\" 3)\n  (preparations \"preparation:1\" (list \"dependent-input\" (list '+ source 1) 0))\n  (preparations \"preparation:2\" (list \"unused-input\" producer 0))\n  (define dependent (planner_queryplan_observation_read_expr\n    (planner_queryplan_observation_value_key \"dependent-input\")))\n  (define view (physical_queryplan_observation_view (list 'list dependent source) planning))\n  (if (and\n    (equal? (map (cadr view) car) '(\"diagnostic-input\"\
-    \ \"dependent-input\"))\n    (empty_list? (cadr (physical_queryplan_observation_view quoted planning)))\n    (equal? (car (physical_queryplan_observation_view source planning)) producer)\n    (equal? (car (physical_queryplan_observation_view\n      (planner_queryplan_observation_current_read_expr key) planning)) producer)\n    (equal? (car (physical_queryplan_observation_view quoted planning)) quoted))\n    true (error \"physical diagnostics lost prepared input provenance or quoting\"))))\n"
+  scm: |
+    (begin
+      (define planning (newsession))
+      (define preparations (newsession))
+      (planning "__memcp_queryplan_preparations" preparations)
+      (define producer (list 'error "diagnostics must not execute prepared inputs"))
+      (preparations "count" 1)
+      (preparations "preparation:0" (list "diagnostic-input" producer 0))
+      (define key (planner_queryplan_observation_value_key "diagnostic-input"))
+      (define source (planner_queryplan_observation_read_expr key))
+      (define quoted (list 'quote source))
+      (preparations "count" 3)
+      (preparations "preparation:1" (list "dependent-input" (list '+ source 1) 0))
+      (preparations "preparation:2" (list "unused-input" producer 0))
+      (define dependent (planner_queryplan_observation_read_expr
+        (planner_queryplan_observation_value_key "dependent-input")))
+      (define view (physical_queryplan_observation_view (list 'list dependent source) planning))
+      (if (and
+        (equal? (map (cadr view) car) '("diagnostic-input" "dependent-input"))
+        (empty_list? (cadr (physical_queryplan_observation_view quoted planning)))
+        (equal? (car (physical_queryplan_observation_view source planning)) producer)
+        (equal? (car (physical_queryplan_observation_view
+          (planner_queryplan_observation_current_read_expr key) planning)) producer)
+        (equal? (car (physical_queryplan_observation_view quoted planning)) quoted))
+        true (error "physical diagnostics lost prepared input provenance or quoting"))))
   expect:
     data:
     - true

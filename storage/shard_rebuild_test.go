@@ -2809,7 +2809,7 @@ func TestRebuildInsideActiveTransactionDoesNotWaitForItself(t *testing.T) {
 	}
 }
 
-func TestEphemeralCacheColumnDDLBuffersSchemaPublicationUntilRebuild(t *testing.T) {
+func TestCanonicalRuntimeCacheColumnDDLDoesNotPublishSchema(t *testing.T) {
 	dir, err := os.MkdirTemp("", "memcp-cache-schema-batching-*")
 	if err != nil {
 		t.Fatal(err)
@@ -2830,7 +2830,13 @@ func TestEphemeralCacheColumnDDLBuffersSchemaPublicationUntilRebuild(t *testing.
 	if !created {
 		t.Fatal("ephemeral cache table was not created")
 	}
+	defer GlobalCache.Remove(tbl)
 	db.ensureBlobTable()
+	identity := tbl.RuntimeIdentity
+	if identity == "" {
+		t.Fatal("canonical runtime cache has no native identity")
+	}
+	durableSchema := string(db.persistence.ReadSchema())
 	counting := &countingSchemaWritePersistence{PersistenceEngine: db.persistence}
 	db.persistence = counting
 
@@ -2839,25 +2845,58 @@ func TestEphemeralCacheColumnDDLBuffersSchemaPublicationUntilRebuild(t *testing.
 			t.Fatalf("cache column %d was not created", i)
 		}
 	}
-	if got := counting.calls.Load(); got != 0 {
-		t.Fatalf("ephemeral cache column DDL published schema %d times, want 0 before rebuild", got)
+	columns := showColumnProperty(tbl.Declarations(nil), "columns")
+	if got := len(columns.Slice()); got != 32 {
+		t.Fatalf("live cache table has %d columns, want 32 before rebuild", got)
 	}
-	if !db.schemaDirty.Load() {
-		t.Fatal("buffered ephemeral cache columns did not mark the schema dirty")
+	for i, row := range columns.Slice() {
+		if got, want := showColumnProperty(row, "Field").String(), fmt.Sprintf("agg_%d", i); got != want {
+			t.Fatalf("cache column %d is %q, want %q", i, got, want)
+		}
 	}
-	if got := len(tbl.Columns); got != 32 {
-		t.Fatalf("live cache table has %d columns, want 32 before schema publication", got)
+	// Declarations retains every schema-owned header field and excludes only
+	// independently refreshed statistics. Serialize now to avoid aliasing the
+	// publication being checked after rebuild.
+	headers, err := json.Marshal(columns)
+	if err != nil {
+		t.Fatal(err)
 	}
+	assertRuntimeOnly := func(cut string) {
+		t.Helper()
+		if !tbl.RuntimeOnly || tbl.RuntimeIdentity != identity || db.tables.Get(tbl.Name) != tbl {
+			t.Fatalf("%s changed the canonical runtime cache generation or role", cut)
+		}
+		if db.schemaDirty.Load() || db.schemaExportPending.Load() {
+			t.Fatalf("%s marked runtime cache declarations for native catalog export", cut)
+		}
+		if got := counting.calls.Load(); got != 0 {
+			t.Fatalf("%s published schema %d times, want 0", cut, got)
+		}
+		if string(db.persistence.ReadSchema()) != durableSchema {
+			t.Fatalf("%s changed the durable schema snapshot", cut)
+		}
+		db.schemalock.Lock()
+		rows := db.catalogRowsLocked(nil)
+		db.schemalock.Unlock()
+		for _, row := range rows[catalogTables] {
+			if catalogTableName(row) == tbl.Name {
+				t.Fatalf("%s published the runtime cache in the authoritative native catalog", cut)
+			}
+		}
+		current, err := json.Marshal(showColumnProperty(tbl.Declarations(nil), "columns"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(current) != string(headers) || len(tbl.Columns) != 32 {
+			t.Fatalf("%s changed the complete 32-column cache declaration header", cut)
+		}
+	}
+	assertRuntimeOnly("before rebuild")
 
 	if result := RebuildTable(tbl, true, false, nil); result.err != nil {
 		t.Fatalf("cache table rebuild failed: %v", result.err)
 	}
-	if got := counting.calls.Load(); got != 1 {
-		t.Fatalf("rebuild published schema %d times, want one deduplicated snapshot", got)
-	}
-	if db.schemaDirty.Load() {
-		t.Fatal("rebuild left the buffered schema dirty")
-	}
+	assertRuntimeOnly("after rebuild")
 }
 
 func TestOverflowRebuildSchemaFailureKeepsWritesRecoverable(t *testing.T) {

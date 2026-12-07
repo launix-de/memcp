@@ -14,12 +14,32 @@ setup:
 - scm: (rebuild (table "memcp-tests" false "qfc_clock" false nil) true false)
 - sql: DROP TABLE IF EXISTS qfc_document
 - sql: CREATE TABLE qfc_document (id INT PRIMARY KEY, category INT) ENGINE=sloppy
-- scm: "(begin\n  (insert (table \"memcp-tests\" false \"qfc_document\" false nil) '(\"id\" \"category\")\n    (map (produceN 1000) (lambda (i) (list i (mod i 10)))))\n  (rebuild (table \"memcp-tests\" false \"qfc_document\" false nil) true false)\n  (globalvars \"qfc_sequence\" 1000))\n"
+- scm: |
+    (begin
+      (insert (table "memcp-tests" false "qfc_document" false nil) '("id" "category")
+        (map (produceN 1000) (lambda (i) (list i (mod i 10)))))
+      (rebuild (table "memcp-tests" false "qfc_document" false nil) true false)
+      (globalvars "qfc_sequence" 1000))
 test_cases:
 - name: ACL counts share a cost regime across different named session bindings
   performance_rows: 1000
   threshold_ms: 5000
-  scm: "(begin\n  (define cache (newcachemap))\n  (define sess (newsession))\n  (sess \"username\" \"root\")\n  (sess \"schema\" \"memcp-tests\")\n  (define q \"SELECT COUNT(*) AS n FROM qfc_clock a LEFT JOIN qfc_document z ON z.id=a.id WHERE a.id>@clock AND COALESCE((SELECT CASE WHEN EXISTS(SELECT 1 FROM qfc_access x WHERE x.viewer=@viewer AND x.domain_id IS NULL LIMIT 1) THEN TRUE ELSE EXISTS(SELECT 1 FROM qfc_access y WHERE y.viewer=@viewer AND y.domain_id=b.id LIMIT 1) END FROM qfc_document b WHERE b.id=a.id LIMIT 1),FALSE)\")\n  (define rows (newsession))\n  (rows \"n\" 0)\n  (reduce (produceN 16) (lambda (_ i) (begin\n    (sess \"viewer\" (+ 999 i))\n    (sess \"clock\" i)\n    (sql_execute_formula sess nil\n      (cached_parse cache (list parse_sql) \"memcp-tests\" q nil \"root\" sess true)\n      (lambda (row) (rows \"n\" (+ (rows \"n\") (cadr row)))) (lambda (_fields) nil) '()))) nil)\n  (if (equal? (rows \"n\") 1) true (error \"changing named ACL bindings changed counts\")))\n"
+  scm: |
+    (begin
+      (define cache (newcachemap))
+      (define sess (newsession))
+      (sess "username" "root")
+      (sess "schema" "memcp-tests")
+      (define q "SELECT COUNT(*) AS n FROM qfc_clock a LEFT JOIN qfc_document z ON z.id=a.id WHERE a.id>@clock AND COALESCE((SELECT CASE WHEN EXISTS(SELECT 1 FROM qfc_access x WHERE x.viewer=@viewer AND x.domain_id IS NULL LIMIT 1) THEN TRUE ELSE EXISTS(SELECT 1 FROM qfc_access y WHERE y.viewer=@viewer AND y.domain_id=b.id LIMIT 1) END FROM qfc_document b WHERE b.id=a.id LIMIT 1),FALSE)")
+      (define rows (newsession))
+      (rows "n" 0)
+      (reduce (produceN 16) (lambda (_ i) (begin
+        (sess "viewer" (+ 999 i))
+        (sess "clock" i)
+        (sql_execute_formula sess nil
+          (cached_parse cache "sql" (list parse_sql) "memcp-tests" q nil "root" sess true nil)
+          (lambda (row) (rows "n" (+ (rows "n") (cadr row)))) (lambda (_fields) nil) '()))) nil)
+      (if (equal? (rows "n") 1) true (error "changing named ACL bindings changed counts")))
   expect:
     rows: 1
     result_contains:
@@ -27,7 +47,21 @@ test_cases:
 - name: Named session ACL counts do not recompile on every cached execution
   performance_rows: 1000
   threshold_ms: 5000
-  scm: "(begin\n  (define cache (newcachemap))\n  (define sess (newsession))\n  (sess \"username\" \"root\")\n  (sess \"schema\" \"memcp-tests\")\n  (sess \"viewer\" 999)\n  (define q \"SELECT COUNT(*) AS n FROM qfc_clock a LEFT JOIN qfc_document z ON z.id=a.id WHERE COALESCE((SELECT CASE WHEN EXISTS(SELECT 1 FROM qfc_access x WHERE x.viewer=@viewer AND x.domain_id IS NULL LIMIT 1) THEN TRUE ELSE EXISTS(SELECT 1 FROM qfc_access y WHERE y.viewer=@viewer AND y.domain_id=b.id LIMIT 1) END FROM qfc_document b WHERE b.id=a.id LIMIT 1),FALSE)\")\n  (define rows (newsession))\n  (rows \"n\" 0)\n  (reduce (produceN 16) (lambda (_ i)\n    (sql_execute_formula sess nil\n      (cached_parse cache (list parse_sql) \"memcp-tests\" q nil \"root\" sess true)\n      (lambda (row) (rows \"n\" (+ (rows \"n\") (cadr row)))) (lambda (_fields) nil) '())) nil)\n  (if (equal? (rows \"n\") 16) true (error \"named session ACL count changed results\")))\n"
+  scm: |
+    (begin
+      (define cache (newcachemap))
+      (define sess (newsession))
+      (sess "username" "root")
+      (sess "schema" "memcp-tests")
+      (sess "viewer" 999)
+      (define q "SELECT COUNT(*) AS n FROM qfc_clock a LEFT JOIN qfc_document z ON z.id=a.id WHERE COALESCE((SELECT CASE WHEN EXISTS(SELECT 1 FROM qfc_access x WHERE x.viewer=@viewer AND x.domain_id IS NULL LIMIT 1) THEN TRUE ELSE EXISTS(SELECT 1 FROM qfc_access y WHERE y.viewer=@viewer AND y.domain_id=b.id LIMIT 1) END FROM qfc_document b WHERE b.id=a.id LIMIT 1),FALSE)")
+      (define rows (newsession))
+      (rows "n" 0)
+      (reduce (produceN 16) (lambda (_ i)
+        (sql_execute_formula sess nil
+          (cached_parse cache "sql" (list parse_sql) "memcp-tests" q nil "root" sess true nil)
+          (lambda (row) (rows "n" (+ (rows "n") (cadr row)))) (lambda (_fields) nil) '())) nil)
+      (if (equal? (rows "n") 16) true (error "named session ACL count changed results")))
   expect:
     rows: 1
     result_contains:
@@ -35,7 +69,23 @@ test_cases:
 - name: Changing runtime cutoffs retain a singleton ordered plan
   performance_rows: 1000
   threshold_ms: 1000
-  scm: "(begin\n  (define cache (newcachemap))\n  (define sess (newsession))\n  (sess \"username\" \"root\")\n  (sess \"schema\" \"memcp-tests\")\n  (define q \"SELECT a.id,b.category,c.category,d.category FROM qfc_clock a LEFT JOIN qfc_document b ON b.id=a.id LEFT JOIN qfc_document c ON c.id=a.id LEFT JOIN qfc_document d ON d.id=a.id WHERE a.id > @cutoff ORDER BY a.id LIMIT 72\")\n  (define rows (newsession))\n  (rows \"n\" 0)\n  (reduce (produceN 16) (lambda (_ i)\n    (begin\n      (sess \"cutoff\" (+ 998 i))\n      (sql_execute_formula sess nil\n        (cached_parse cache (list parse_sql) \"memcp-tests\" q nil \"root\" sess true)\n        (lambda (_row) (rows \"n\" (+ (rows \"n\") 1)))\n        (lambda (_fields) nil) '()))) nil)\n  (if (equal? (rows \"n\") 1) true (error \"runtime cutoff changed query results\")))\n"
+  scm: |
+    (begin
+      (define cache (newcachemap))
+      (define sess (newsession))
+      (sess "username" "root")
+      (sess "schema" "memcp-tests")
+      (define q "SELECT a.id,b.category,c.category,d.category FROM qfc_clock a LEFT JOIN qfc_document b ON b.id=a.id LEFT JOIN qfc_document c ON c.id=a.id LEFT JOIN qfc_document d ON d.id=a.id WHERE a.id > @cutoff ORDER BY a.id LIMIT 72")
+      (define rows (newsession))
+      (rows "n" 0)
+      (reduce (produceN 16) (lambda (_ i)
+        (begin
+          (sess "cutoff" (+ 998 i))
+          (sql_execute_formula sess nil
+            (cached_parse cache "sql" (list parse_sql) "memcp-tests" q nil "root" sess true nil)
+            (lambda (_row) (rows "n" (+ (rows "n") 1)))
+            (lambda (_fields) nil) '()))) nil)
+      (if (equal? (rows "n") 1) true (error "runtime cutoff changed query results")))
   expect:
     rows: 1
     result_contains:
@@ -43,7 +93,23 @@ test_cases:
 - name: Changing runtime cutoffs retain an ACL count plan
   performance_rows: 1000
   threshold_ms: 5000
-  scm: "(begin\n  (define cache (newcachemap))\n  (define sess (newsession))\n  (sess \"username\" \"root\")\n  (sess \"schema\" \"memcp-tests\")\n  (define q \"SELECT COUNT(*) AS n FROM qfc_clock a WHERE a.id > @cutoff AND COALESCE((SELECT CASE WHEN b.category=9 THEN TRUE ELSE EXISTS(SELECT 1 FROM qfc_document c WHERE c.id=b.id AND c.category=9) END FROM qfc_document b WHERE b.id=a.id LIMIT 1),FALSE)\")\n  (define rows (newsession))\n  (rows \"n\" 0)\n  (reduce (produceN 16) (lambda (_ i)\n    (begin\n      (sess \"cutoff\" (+ 998 i))\n      (sql_execute_formula sess nil\n        (cached_parse cache (list parse_sql) \"memcp-tests\" q nil \"root\" sess true)\n        (lambda (row) (rows \"n\" (+ (rows \"n\") (cadr row))))\n        (lambda (_fields) nil) '()))) nil)\n  (if (equal? (rows \"n\") 1) true (error \"runtime cutoff changed ACL count results\")))\n"
+  scm: |
+    (begin
+      (define cache (newcachemap))
+      (define sess (newsession))
+      (sess "username" "root")
+      (sess "schema" "memcp-tests")
+      (define q "SELECT COUNT(*) AS n FROM qfc_clock a WHERE a.id > @cutoff AND COALESCE((SELECT CASE WHEN b.category=9 THEN TRUE ELSE EXISTS(SELECT 1 FROM qfc_document c WHERE c.id=b.id AND c.category=9) END FROM qfc_document b WHERE b.id=a.id LIMIT 1),FALSE)")
+      (define rows (newsession))
+      (rows "n" 0)
+      (reduce (produceN 16) (lambda (_ i)
+        (begin
+          (sess "cutoff" (+ 998 i))
+          (sql_execute_formula sess nil
+            (cached_parse cache "sql" (list parse_sql) "memcp-tests" q nil "root" sess true nil)
+            (lambda (row) (rows "n" (+ (rows "n") (cadr row))))
+            (lambda (_fields) nil) '()))) nil)
+      (if (equal? (rows "n") 1) true (error "runtime cutoff changed ACL count results")))
   expect:
     rows: 1
     result_contains:
@@ -51,8 +117,37 @@ test_cases:
 - name: Ordered cache reuse survives a sequence of unrelated learned filters
   performance_rows: 1000
   threshold_ms: 1000
-  scm: "(begin\n  (define cache (newcachemap))\n  (define sess (newsession))\n  (sess \"username\" \"root\")\n  (sess \"schema\" \"memcp-tests\")\n  (define q \"SELECT a.id FROM qfc_document a LEFT JOIN qfc_document b ON b.id=a.id LEFT JOIN qfc_document c ON c.id=b.id ORDER BY a.id LIMIT 2\")\n  (define rows (newsession))\n  (rows \"n\" 0)\n  (define emit (lambda (_row) (rows \"n\" (+ (rows \"n\") 1))))\n  (define run (lambda ()\n    (sql_execute_formula sess nil\n      (cached_parse cache (list parse_sql) \"memcp-tests\" q nil \"root\" sess true)\n      emit (lambda (_fields) nil) '())))\n  (run)\n  (define start (globalvars \"qfc_sequence\"))\n  (globalvars \"qfc_sequence\" (+ start 16))\n  /* This measures learned-value churn against a warm query plan. Compile\n  the independent learning scan once, as production parameterized scans do;\n  each iteration must bind a different value and publish its observation. */\n  (define session (newsession))\n  (define callback (scheme \"(lambda (x)\
-    \ (< x (session \\\"learned_cutoff\\\")))\"))\n  (define access_program (cons (quote list)\n    (slice (compile_scan_plan (quote scan) nil nil '(\"category\") callback '()) 3 5)))\n  (map (produceN 16) (lambda (i) (begin\n    (session \"learned_cutoff\" (+ start i))\n    (define access (eval access_program))\n    (scan_recset nil (table \"memcp-tests\" false \"qfc_document\" false nil) (car access)\n      (map (cadr access) (lambda (v) (eval v))) '(\"category\") (eval callback))\n    (run))))\n  (if (equal? (rows \"n\") 34) true (error \"ordered cache churn changed results\")))\n"
+  scm: |
+    (begin
+      (define cache (newcachemap))
+      (define sess (newsession))
+      (sess "username" "root")
+      (sess "schema" "memcp-tests")
+      (define q "SELECT a.id FROM qfc_document a LEFT JOIN qfc_document b ON b.id=a.id LEFT JOIN qfc_document c ON c.id=b.id ORDER BY a.id LIMIT 2")
+      (define rows (newsession))
+      (rows "n" 0)
+      (define emit (lambda (_row) (rows "n" (+ (rows "n") 1))))
+      (define run (lambda ()
+        (sql_execute_formula sess nil
+          (cached_parse cache "sql" (list parse_sql) "memcp-tests" q nil "root" sess true nil)
+          emit (lambda (_fields) nil) '())))
+      (run)
+      (define start (globalvars "qfc_sequence"))
+      (globalvars "qfc_sequence" (+ start 16))
+      /* This measures learned-value churn against a warm query plan. Compile
+      the independent learning scan once, as production parameterized scans do;
+      each iteration must bind a different value and publish its observation. */
+      (define session (newsession))
+      (define callback (scheme "(lambda (x) (< x (session \"learned_cutoff\")))"))
+      (define access_program (cons (quote list)
+        (slice (compile_scan_plan (quote scan) nil nil '("category") callback '()) 3 5)))
+      (map (produceN 16) (lambda (i) (begin
+        (session "learned_cutoff" (+ start i))
+        (define access (eval access_program))
+        (scan_recset nil (table "memcp-tests" false "qfc_document" false nil) (car access)
+          (map (cadr access) (lambda (v) (eval v))) '("category") (eval callback))
+        (run))))
+      (if (equal? (rows "n") 34) true (error "ordered cache churn changed results")))
   expect:
     rows: 1
     result_contains:

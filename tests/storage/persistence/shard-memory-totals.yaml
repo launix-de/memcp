@@ -7,43 +7,102 @@ setup:
 - sql: DROP TABLE IF EXISTS ram_multishard
 - sql: DROP TABLE IF EXISTS ram_totals
 - sql: CREATE TABLE ram_totals (id INT, payload TEXT) ENGINE=SAFE
-- scm: "(begin\n  (insert (table \"memcp-tests\" false \"ram_totals\" false nil) '(\"id\" \"payload\")\n    (map (produceN 2000) (lambda (i) (list i (sha256 (string i)))))\n    '() (lambda () true) false)\n  (rebuild (table \"memcp-tests\" false \"ram_totals\" false nil) true false))\n"
+- scm: |
+    (begin
+      (insert (table "memcp-tests" false "ram_totals" false nil) '("id" "payload")
+        (map (produceN 2000) (lambda (i) (list i (sha256 (string i)))))
+        '() (lambda () true) false)
+      (rebuild (table "memcp-tests" false "ram_totals" false nil) true false))
 test_cases:
 - name: Build LIKE index on a small base column
   sql: SELECT COUNT(*) AS n FROM ram_totals WHERE payload LIKE '%abcd%'
   expect:
     rows: 1
 - name: Shard total includes all columns and indexes
-  scm: "(begin\n  (define shard (show \"memcp-tests\" \"ram_totals\" 0 true))\n  (define columns (reduce (shard \"columns\") (lambda (n c) (+ n (c \"size_bytes\"))) 0))\n  (define indexes (reduce (shard \"indexes\") (lambda (n i) (+ n (i \"size_bytes\"))) 0))\n  (if (and (> indexes 0) (>= (shard \"size_bytes\") (+ columns indexes))) true\n    (error \"shard total omits index memory\")))\n"
+  scm: |
+    (begin
+      (define shard (show "memcp-tests" "ram_totals" 0 true))
+      (define columns (reduce (shard "columns") (lambda (n c) (+ n (c "size_bytes"))) 0))
+      (define indexes (reduce (shard "indexes") (lambda (n i) (+ n (i "size_bytes"))) 0))
+      (if (and (> indexes 0) (>= (shard "size_bytes") (+ columns indexes))) true
+        (error "shard total omits index memory")))
   expect:
     result_contains:
     - 'true'
 - name: Explicit memory selector partitions resident table RAM
-  scm: "(begin\n  (define m (show \"memcp-tests\" \"ram_totals\" \"memory\"))\n  (if (and (> (m \"index_size_bytes\") 0)\n    (equal? (m \"size_bytes\") (+ (m \"data_size_bytes\") (m \"index_size_bytes\")))\n    (equal? (m \"data_size_bytes\") (+ (m \"base_size_bytes\") (m \"temp_column_size_bytes\")\n      (m \"dictionary_size_bytes\") (m \"blob_cache_size_bytes\") (m \"metadata_size_bytes\")))) true\n    (error \"table memory categories do not partition resident RAM\")))\n"
+  scm: |
+    (begin
+      (define m (show "memcp-tests" "ram_totals" "memory"))
+      (if (and (> (m "index_size_bytes") 0)
+        (equal? (m "size_bytes") (+ (m "data_size_bytes") (m "index_size_bytes")))
+        (equal? (m "data_size_bytes") (+ (m "base_size_bytes") (m "temp_column_size_bytes")
+          (m "dictionary_size_bytes") (m "blob_cache_size_bytes") (m "metadata_size_bytes")))) true
+        (error "table memory categories do not partition resident RAM")))
 - name: Table handle supports explicit memory diagnostics
-  scm: "(begin\n  (define t (table \"memcp-tests\" false \"ram_totals\" false nil))\n  (define m (show t \"memory\"))\n  (if (and (> (m \"data_size_bytes\") 0)\n    (equal? (m \"size_bytes\") ((show \"memcp-tests\" \"ram_totals\" \"memory\") \"size_bytes\"))) true\n    (error \"handle memory diagnostics disagree\")))\n"
+  scm: |
+    (begin
+      (define t (table "memcp-tests" false "ram_totals" false nil))
+      (define m (show t "memory"))
+      (if (and (> (m "data_size_bytes") 0)
+        (equal? (m "size_bytes") ((show "memcp-tests" "ram_totals" "memory") "size_bytes"))) true
+        (error "handle memory diagnostics disagree")))
 - name: Memory diagnostics reject missing tables
   scm: (show "memcp-tests" "ram_totals_missing" "memory")
   expect:
     error: true
 - name: Temporary column remains part of shard RAM
-  scm: "(begin\n  (createcolumn (table \"memcp-tests\" false \"ram_totals\" false nil) \"cached_length\" \"int\" '() '(\"temp\" true)\n    '(\"payload\") (lambda (payload) (strlen payload)))\n  (define shard (show \"memcp-tests\" \"ram_totals\" 0 true))\n  (if (>= (shard \"size_bytes\")\n    (+ (reduce (shard \"columns\") (lambda (n c) (+ n (c \"size_bytes\"))) 0)\n       (reduce (shard \"indexes\") (lambda (n i) (+ n (i \"size_bytes\"))) 0))) true\n    (error \"shard total omits temporary column memory\")))\n"
+  scm: |
+    (begin
+      (createcolumn (table "memcp-tests" false "ram_totals" false nil) "cached_length" "int" '() '("temp" true)
+        '("payload") (lambda (payload) (strlen payload)))
+      (define shard (show "memcp-tests" "ram_totals" 0 true))
+      (if (>= (shard "size_bytes")
+        (+ (reduce (shard "columns") (lambda (n c) (+ n (c "size_bytes"))) 0)
+           (reduce (shard "indexes") (lambda (n i) (+ n (i "size_bytes"))) 0))) true
+        (error "shard total omits temporary column memory")))
   expect:
     result_contains:
     - 'true'
 - name: Table listing includes current child owners without rebuild
-  scm: "(begin\n  (define rows (show \"memcp-tests\" true))\n  (define tbl (car (filter rows (lambda (r) (equal? (r \"name\") \"ram_totals\")))))\n  (if (equal? (tbl \"size_bytes\") (+ (tbl \"data_size_bytes\") (tbl \"index_size_bytes\"))) true\n    (error \"table listing omits memory breakdown\"))\n  (define shards ((show \"memcp-tests\" \"ram_totals\" true) \"shards\"))\n  (if (>= (tbl \"size_bytes\") (reduce shards (lambda (n s) (+ n (s \"size_bytes\"))) 0)) true\n    (error \"table total is stale or incomplete\")))\n"
+  scm: |
+    (begin
+      (define rows (show "memcp-tests" true))
+      (define tbl (car (filter rows (lambda (r) (equal? (r "name") "ram_totals")))))
+      (if (equal? (tbl "size_bytes") (+ (tbl "data_size_bytes") (tbl "index_size_bytes"))) true
+        (error "table listing omits memory breakdown"))
+      (define shards ((show "memcp-tests" "ram_totals" true) "shards"))
+      (if (>= (tbl "size_bytes") (reduce shards (lambda (n s) (+ n (s "size_bytes"))) 0)) true
+        (error "table total is stale or incomplete")))
   expect:
     result_contains:
     - 'true'
 - name: Resident categories partition the shard total
-  scm: "(begin\n  (define s (show \"memcp-tests\" \"ram_totals\" 0 true))\n  (if (equal? (s \"size_bytes\") (+ (s \"base_size_bytes\") (s \"index_size_bytes\")\n    (s \"temp_column_size_bytes\") (s \"dictionary_size_bytes\") (s \"blob_cache_size_bytes\"))) true\n    (error \"resident categories overlap or omit memory\")))\n"
+  scm: |
+    (begin
+      (define s (show "memcp-tests" "ram_totals" 0 true))
+      (if (equal? (s "size_bytes") (+ (s "base_size_bytes") (s "index_size_bytes")
+        (s "temp_column_size_bytes") (s "dictionary_size_bytes") (s "blob_cache_size_bytes"))) true
+        (error "resident categories overlap or omit memory")))
 - name: Prepare external blob payload
   sql: UPDATE ram_totals SET payload = REPEAT('a long blob value ', 200) WHERE id < 4
 - name: Publish blob column and populate its decoded cache
-  scm: "(begin\n  (rebuild (table \"memcp-tests\" false \"ram_totals\" false nil) true false)\n  (for '(0) (lambda (i) (< i 3)) (lambda (i)\n    (begin\n      (scan nil (table \"memcp-tests\" false \"ram_totals\" false nil) '() '() '() (lambda () true)\n        '(\"payload\") (lambda (acc payload) (+ acc (strlen payload))) 0 + false)\n      (list (+ i 1))))))\n"
+  scm: |
+    (begin
+      (rebuild (table "memcp-tests" false "ram_totals" false nil) true false)
+      (for '(0) (lambda (i) (< i 3)) (lambda (i)
+        (begin
+          (scan nil (table "memcp-tests" false "ram_totals" false nil) '() '() '() (lambda () true)
+            '("payload") (lambda (acc payload) (+ acc (strlen payload))) 0 + false)
+          (list (+ i 1))))))
 - name: Blob RAM participates in inclusive column and shard totals
-  scm: "(begin\n  (define s (show \"memcp-tests\" \"ram_totals\" 0 true))\n  (if (and (> (s \"blob_cache_size_bytes\") 0)\n    (>= (s \"size_bytes\") (+\n      (reduce (s \"columns\") (lambda (n c) (+ n (c \"size_bytes\"))) 0)\n      (reduce (s \"indexes\") (lambda (n i) (+ n (i \"size_bytes\"))) 0)))) true\n    (error \"decoded blob RAM is omitted\")))\n"
+  scm: |
+    (begin
+      (define s (show "memcp-tests" "ram_totals" 0 true))
+      (if (and (> (s "blob_cache_size_bytes") 0)
+        (>= (s "size_bytes") (+
+          (reduce (s "columns") (lambda (n c) (+ n (c "size_bytes"))) 0)
+          (reduce (s "indexes") (lambda (n i) (+ n (i "size_bytes"))) 0)))) true
+        (error "decoded blob RAM is omitted")))
 - name: Invalid shard lookup fails explicitly
   scm: (show "memcp-tests" "ram_totals" 999999 true)
   expect:
@@ -51,9 +110,19 @@ test_cases:
 - name: Create small multishard fixture
   sql: CREATE TABLE ram_multishard (id INT, payload TEXT) ENGINE=SAFE
 - name: Split only 256 rows across small shards
-  scm: "(begin\n  (settings \"ShardSize\" 64)\n  (insert (table \"memcp-tests\" false \"ram_multishard\" false nil) '(\"id\" \"payload\")\n    (map (produceN 256) (lambda (i) (list i (sha256 (string i)))))\n    '() (lambda () true) false)\n  (rebuild (table \"memcp-tests\" false \"ram_multishard\" false nil) true false)\n  (settings \"ShardSize\" 60000))\n"
+  scm: |
+    (begin
+      (settings "ShardSize" 64)
+      (insert (table "memcp-tests" false "ram_multishard" false nil) '("id" "payload")
+        (map (produceN 256) (lambda (i) (list i (sha256 (string i)))))
+        '() (lambda () true) false)
+      (rebuild (table "memcp-tests" false "ram_multishard" false nil) true false)
+      (settings "ShardSize" 60000))
 - name: Build multi-shard child owners
-  scm: "(begin\n  (createcolumn (table \"memcp-tests\" false \"ram_multishard\" false nil) \"cached_length\" \"int\" '() '(\"temp\" true)\n    '(\"payload\") (lambda (payload) (strlen payload))))\n"
+  scm: |
+    (begin
+      (createcolumn (table "memcp-tests" false "ram_multishard" false nil) "cached_length" "int" '() '("temp" true)
+        '("payload") (lambda (payload) (strlen payload))))
 - name: Warm multi-shard LIKE access
   sql: SELECT id FROM ram_multishard WHERE payload LIKE '%ab%'
 - name: Build multi-shard LIKE index
@@ -61,7 +130,17 @@ test_cases:
 - name: Reuse multi-shard LIKE index
   sql: SELECT id FROM ram_multishard WHERE payload LIKE '%ef%'
 - name: All shards and child allocations contribute exactly once
-  scm: "(begin\n  (define t (show \"memcp-tests\" \"ram_multishard\" true))\n  (define shards (t \"shards\"))\n  (if (equal? (t \"size_bytes\") (+ (t \"data_size_bytes\") (t \"index_size_bytes\"))) true\n    (error \"full table diagnostics omit memory breakdown\"))\n  (if (and (> (count shards) 1)\n    (> (reduce shards (lambda (n s) (+ n (s \"index_size_bytes\"))) 0) 0)\n    (> (reduce shards (lambda (n s) (+ n (s \"temp_column_size_bytes\"))) 0) 0)\n    (>= (t \"size_bytes\") (reduce shards (lambda (n s) (+ n (s \"size_bytes\"))) 0))) true\n    (error (concat \"multi-shard owner accounting incomplete: \" (serialize t)))))\n"
+  scm: |
+    (begin
+      (define t (show "memcp-tests" "ram_multishard" true))
+      (define shards (t "shards"))
+      (if (equal? (t "size_bytes") (+ (t "data_size_bytes") (t "index_size_bytes"))) true
+        (error "full table diagnostics omit memory breakdown"))
+      (if (and (> (count shards) 1)
+        (> (reduce shards (lambda (n s) (+ n (s "index_size_bytes"))) 0) 0)
+        (> (reduce shards (lambda (n s) (+ n (s "temp_column_size_bytes"))) 0) 0)
+        (>= (t "size_bytes") (reduce shards (lambda (n s) (+ n (s "size_bytes"))) 0))) true
+        (error (concat "multi-shard owner accounting incomplete: " (serialize t)))))
 - name: Allow owners to become evictable
   scm: (sleep 1.1)
 - name: Exercise recursive eviction under pressure
@@ -69,7 +148,18 @@ test_cases:
 - name: Restore normal budget
   scm: (settings "MaxRamBytes" 0)
 - name: Resident display must not reload evicted columns
-  scm: "(begin\n  (define first (show \"memcp-tests\" \"ram_multishard\" true))\n  (define second (show \"memcp-tests\" \"ram_multishard\" true))\n  (define memory (show \"memcp-tests\" \"ram_multishard\" \"memory\"))\n  (if (equal? (memory \"size_bytes\") (second \"size_bytes\")) true\n    (error \"memory-only diagnostics reload cold payloads\"))\n  (if (and\n    (> (count (filter (first \"shards\") (lambda (s) (equal? (s \"state\") \"COLD\")))) 0)\n    (equal? (first \"size_bytes\") (second \"size_bytes\"))) true\n    (error (concat \"diagnostic loads cold data or eviction did not run: \"\n      (serialize first) \" / \" (serialize second)))))\n"
+  scm: |
+    (begin
+      (define first (show "memcp-tests" "ram_multishard" true))
+      (define second (show "memcp-tests" "ram_multishard" true))
+      (define memory (show "memcp-tests" "ram_multishard" "memory"))
+      (if (equal? (memory "size_bytes") (second "size_bytes")) true
+        (error "memory-only diagnostics reload cold payloads"))
+      (if (and
+        (> (count (filter (first "shards") (lambda (s) (equal? (s "state") "COLD")))) 0)
+        (equal? (first "size_bytes") (second "size_bytes"))) true
+        (error (concat "diagnostic loads cold data or eviction did not run: "
+          (serialize first) " / " (serialize second)))))
 - name: All persisted rows survive eviction and reload
   sql: SELECT COUNT(*) AS n, SUM(id) AS total, SUM(LENGTH(payload)) AS bytes FROM ram_multishard
   expect:
@@ -85,9 +175,36 @@ test_cases:
 - name: Rebuild cache-cleanup fixture
   scm: (rebuild (table "memcp-tests" false "ram_cleanup" false nil) true false)
 - name: Group-cache cleanup must not block unrelated rebuilds
-  scm: "(begin\n  (define session (newsession))\n  (session \"username\" \"root\")\n  (session \"schema\" \"memcp-tests\")\n  (define execute (lambda (i)\n    (begin\n      (define formula\n        (cached_parse (newcachemap) (list parse_sql) \"memcp-tests\"\n          (concat \"SELECT COUNT(*) AS n FROM ram_cleanup WHERE id < \" (+ i 100))\n          (lambda (_schema _table _write) true) \"root\" session true))\n      (with_session session (lambda ()\n        (with_autocommit session nil 0 \"cache cleanup regression\" (lambda (tx)\n          (sql_execute_formula session tx formula\n            (lambda (row) (if (equal? (row \"n\") 2) true\n              (error \"cache cleanup changed persisted rows\")))\n            (lambda (_fields) nil) '()))))))))\n  (reduce (produceN 40) (lambda (_ i) (execute i)) true)\n  (sleep 1.1)\n  (settings \"MaxRamBytes\" 1024)\n  (reduce (produceN 200) (lambda (_ i) (execute (+ i 40))) true)\n  (settings \"MaxRamBytes\" 0))\n"
+  scm: |
+    (begin
+      (define session (newsession))
+      (session "username" "root")
+      (session "schema" "memcp-tests")
+      (define execute (lambda (i)
+        (begin
+          (define formula
+            (cached_parse (newcachemap) "sql" (list parse_sql) "memcp-tests"
+              (concat "SELECT COUNT(*) AS n FROM ram_cleanup WHERE id < " (+ i 100))
+              (lambda (_schema _table _write) true) "root" session true nil))
+          (with_session session (lambda ()
+            (with_autocommit session nil 0 "cache cleanup regression" (lambda (tx)
+              (sql_execute_formula session tx formula
+                (lambda (row) (if (equal? (row "n") 2) true
+                  (error "cache cleanup changed persisted rows")))
+                (lambda (_fields) nil) '()))))))))
+      (reduce (produceN 40) (lambda (_ i) (execute i)) true)
+      (sleep 1.1)
+      (settings "MaxRamBytes" 1024)
+      (reduce (produceN 200) (lambda (_ i) (execute (+ i 40))) true)
+      (settings "MaxRamBytes" 0))
 - name: Runtime accounting remains a distinct nonnegative view
-  scm: "(begin\n  (define s (stat))\n  (if (and (> (s \"process_memory\") 0) (> (s \"go_heap_allocated\") 0)\n    (>= (s \"go_heap_inuse\") (s \"go_heap_allocated\"))\n    (>= (s \"cache_accounting_over_rss\") 0)) true\n    (error \"invalid process/runtime memory diagnostics\")))\n"
+  scm: |
+    (begin
+      (define s (stat))
+      (if (and (> (s "process_memory") 0) (> (s "go_heap_allocated") 0)
+        (>= (s "go_heap_inuse") (s "go_heap_allocated"))
+        (>= (s "cache_accounting_over_rss") 0)) true
+        (error "invalid process/runtime memory diagnostics")))
 - name: Rebuild publication overlaps transaction commits
   parallel: ram_rebuild_commit
   repetitions: 30

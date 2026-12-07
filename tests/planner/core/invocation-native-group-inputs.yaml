@@ -6,38 +6,43 @@ metadata:
   syntax: tsql
   isolated: true
 setup:
-- scm: "(begin\n  (define actor (newsession)) (actor \"username\" \"root\")\n  (with_autocommit\
-    \ actor nil 0 \"owned metadata policy account fixture\"\n    (lambda (actual_tx)\n\
-    \      (mysql_run_sql_statement actual_tx \"memcp-tests\" \"DROP USER IF EXISTS\
-    \ mcp_cr_actor\" actor\n        (lambda (_row) true) (lambda args true)))))\n"
-- scm: "(begin\n  (define actor (newsession)) (actor \"username\" \"root\")\n  (with_autocommit\
-    \ actor nil 0 \"owned metadata policy account fixture\"\n    (lambda (actual_tx)\n\
-    \      (mysql_run_sql_statement actual_tx \"memcp-tests\" \"CREATE USER mcp_cr_actor\
-    \ IDENTIFIED BY 'private-policy-fixture'\" actor\n        (lambda (_row) true)\
-    \ (lambda args true)))))\n"
-- scm: "(begin\n  (define actor (newsession)) (actor \"username\" \"root\")\n  (with_autocommit\
-    \ actor nil 0 \"owned metadata policy account fixture\"\n    (lambda (actual_tx)\n\
-    \      (mysql_run_sql_statement actual_tx \"memcp-tests\" \"GRANT ALL ON *.* TO\
-    \ mcp_cr_actor\" actor\n        (lambda (_row) true) (lambda args true)))))\n"
+- scm: |
+    (begin
+      (define actor (newsession)) (actor "username" "root")
+      (with_autocommit actor nil 0 "owned metadata policy account fixture"
+        (lambda (actual_tx)
+          (mysql_run_sql_statement actual_tx "memcp-tests" "DROP USER IF EXISTS mcp_cr_actor" actor
+            (lambda (_row) true) (lambda args true)))))
+- scm: |
+    (begin
+      (define actor (newsession)) (actor "username" "root")
+      (with_autocommit actor nil 0 "owned metadata policy account fixture"
+        (lambda (actual_tx)
+          (mysql_run_sql_statement actual_tx "memcp-tests" "CREATE USER mcp_cr_actor IDENTIFIED BY 'private-policy-fixture'" actor
+            (lambda (_row) true) (lambda args true)))))
+- scm: |
+    (begin
+      (define actor (newsession)) (actor "username" "root")
+      (with_autocommit actor nil 0 "owned metadata policy account fixture"
+        (lambda (actual_tx)
+          (mysql_run_sql_statement actual_tx "memcp-tests" "GRANT ALL ON *.* TO mcp_cr_actor" actor
+            (lambda (_row) true) (lambda args true)))))
 - sql: DROP TABLE IF EXISTS dbo.mcp_cr_driver
 - sql: DROP TABLE IF EXISTS dbo.mcp_cr_target
 - sql: DROP TABLE IF EXISTS dbo.mcp_cr_other
 - sql: CREATE TABLE dbo.mcp_cr_target(id INT PRIMARY KEY,label NVARCHAR(9))
 - sql: CREATE TABLE dbo.mcp_cr_other(id INT PRIMARY KEY,label VARCHAR(13))
-- sql: CREATE TABLE dbo.mcp_cr_driver(id INT PRIMARY KEY,grp INT,object_name NVARCHAR(128),column_name
-    NVARCHAR(128))
+- sql: CREATE TABLE dbo.mcp_cr_driver(id INT PRIMARY KEY,grp INT,object_name NVARCHAR(128),column_name NVARCHAR(128))
 - sql: INSERT INTO dbo.mcp_cr_target VALUES(1,N'kept'),(2,NULL)
 - sql: INSERT INTO dbo.mcp_cr_other VALUES(1,'other')
 - sql: INSERT INTO dbo.mcp_cr_driver VALUES(1,1,N'dbo.mcp_cr_target',N'label'),(2,1,N'dbo.mcp_cr_target',N'label'),(3,1,N'dbo.mcp_cr_other',N'label'),(4,1,N'dbo.mcp_cr_target',N'absent')
 test_cases:
 - name: Free callable runtime policy
-  scm: (query_requires_fresh_invocation? (quote (__sql_runtime_policy 1 2 false))
-    nil false)
+  scm: (query_requires_fresh_invocation? (quote (__sql_runtime_policy 1 2 false)) nil false)
   expect:
     result: true
 - name: Free OLD NEW input vector
-  scm: (query_requires_fresh_invocation? (quote (get_assoc (nth __sql_runtime_inputs
-    1) "amount")) nil false)
+  scm: (query_requires_fresh_invocation? (quote (get_assoc (nth __sql_runtime_inputs 1) "amount")) nil false)
   expect:
     result: true
 - name: Import target is an execution operand
@@ -45,38 +50,32 @@ test_cases:
   expect:
     result: true
 - name: Quoted policy name is data
-  scm: (query_requires_fresh_invocation? (quote (quote __sql_runtime_policy)) nil
-    false)
+  scm: (query_requires_fresh_invocation? (quote (quote __sql_runtime_policy)) nil false)
   expect:
     result: false
 - name: Quoted input vector is data
-  scm: (query_requires_fresh_invocation? (quote (quote (__sql_runtime_inputs 0)))
-    nil false)
+  scm: (query_requires_fresh_invocation? (quote (quote (__sql_runtime_inputs 0))) nil false)
   expect:
     result: false
 - name: Lambda local policy is lexical
-  scm: (query_requires_fresh_invocation? (quote (lambda (__sql_runtime_policy) (__sql_runtime_policy
-    1 2 false))) nil false)
+  scm: (query_requires_fresh_invocation? (quote (lambda (__sql_runtime_policy) (__sql_runtime_policy 1 2 false))) nil false)
   expect:
     result: false
 - name: Lambda input vector is lexical
-  scm: (query_requires_fresh_invocation? (quote (lambda (__sql_runtime_inputs) (nth
-    __sql_runtime_inputs 1))) nil false)
+  scm: (query_requires_fresh_invocation? (quote (lambda (__sql_runtime_inputs) (nth __sql_runtime_inputs 1))) nil false)
   expect:
     result: false
 - name: Definition followed by local use stays local
-  scm: (query_requires_fresh_invocation? (quote (begin (define __sql_runtime_inputs
-    (list 1 2)) (nth __sql_runtime_inputs 1))) nil false)
+  scm: (query_requires_fresh_invocation? (quote (begin (define __sql_runtime_inputs (list 1 2)) (nth __sql_runtime_inputs
+    1))) nil false)
   expect:
     result: false
 - name: Definition initializer still reads actual input
-  scm: (query_requires_fresh_invocation? (quote (begin (define local (nth __sql_runtime_inputs
-    0)) local)) nil false)
+  scm: (query_requires_fresh_invocation? (quote (begin (define local (nth __sql_runtime_inputs 0)) local)) nil false)
   expect:
     result: true
 - name: Nested lambda retains external runtime read
-  scm: (query_requires_fresh_invocation? (quote (lambda (x) (lambda (y) (+ x y (nth
-    __sql_runtime_inputs 0))))) nil false)
+  scm: (query_requires_fresh_invocation? (quote (lambda (x) (lambda (y) (+ x y (nth __sql_runtime_inputs 0))))) nil false)
   expect:
     result: true
 - name: Ordinary native formula stays reusable
@@ -84,36 +83,39 @@ test_cases:
   expect:
     result: false
 - name: Binding vector names are not runtime reads
-  scm: (query_requires_fresh_invocation? (quote (lambda (__sql_runtime_policy __sql_runtime_inputs)
-    (list __sql_runtime_policy __sql_runtime_inputs))) nil false)
+  scm: (query_requires_fresh_invocation? (quote (lambda (__sql_runtime_policy __sql_runtime_inputs) (list __sql_runtime_policy
+    __sql_runtime_inputs))) nil false)
   expect:
     result: false
-- name: Distinct state and ordinary extrema retain NULL duplicate semantics across
-    policy changes
-  scm: "(begin\n\n  (define actor (newsession)) (actor \"username\" \"root\") (actor\
-    \ \"schema\" \"memcp-tests\")\n  (define cache (newcachemap))\n  (define state\
-    \ (newsession)) (state \"allow\" true) (state \"target_checks\" 0)\n  (define\
-    \ policy (lambda (database name write) (begin\n    (if (has? '(\"mcp_cr_target\"\
-    \ \"mcp_cr_other\") name) (begin\n      (state \"target_checks\" (+ (state \"\
-    target_checks\") 1))\n      (if (state \"allow\") true (error \"metadata policy\
-    \ denied\"))) true))))\n  (define execute (lambda (formula actual_tx) (begin\n\
-    \    (define out (newsession)) (out \"rows\" '())\n    (sql_execute_formula actor\
-    \ actual_tx formula\n      (lambda (row) (out \"rows\" (append (out \"rows\")\
-    \ row))) (lambda args true) '())\n    (out \"rows\"))))\n  (define deny? (lambda\
-    \ (formula actual_tx) (try (lambda () (begin (execute formula actual_tx) false))\n\
-    \    (lambda (failure) (match (concat failure) (regex \"metadata policy denied\"\
-    \ _) true _ (error failure))))))\n  (tx_begin_acid actor) (define actual_tx (actor\
-    \ \"__memcp_tx\"))\n  (define answer (try (lambda () (list true (begin\n    (define\
-    \ formula (cached_parse cache (list parse_tsql) \"memcp-tests\" \"SELECT w.grp,COUNT(DISTINCT\
-    \ w.width) AS distinct_count,SUM(w.width) AS distinct_sum,MIN(w.width) AS lo,MAX(w.width)\
-    \ AS hi FROM (SELECT DISTINCT grp,COL_LENGTH(object_name,column_name) AS width\
-    \ FROM dbo.mcp_cr_driver) AS w GROUP BY w.grp ORDER BY w.grp\" policy \"same-policy-key\"\
-    \ actor false actual_tx))\n    (define first (execute formula actual_tx))\n  \
-    \  (define warm (execute formula actual_tx))\n    (state \"allow\" false) (define\
-    \ denied (deny? formula actual_tx))\n    (state \"allow\" true)\n    (list first\
-    \ warm denied (execute formula actual_tx))\n  ))) (lambda (failure) (list false\
-    \ failure))))\n  (tx_rollback actor)\n  (if (car answer) (cadr answer) (error\
-    \ (cadr answer))))\n"
+- name: Distinct state and ordinary extrema retain NULL duplicate semantics across policy changes
+  scm: |
+    (begin
+
+      (define actor (newsession)) (actor "username" "root") (actor "schema" "memcp-tests")
+      (define cache (newcachemap))
+      (define state (newsession)) (state "allow" true) (state "target_checks" 0)
+      (define policy (lambda (database name write) (begin
+        (if (has? '("mcp_cr_target" "mcp_cr_other") name) (begin
+          (state "target_checks" (+ (state "target_checks") 1))
+          (if (state "allow") true (error "metadata policy denied"))) true))))
+      (define execute (lambda (formula actual_tx) (begin
+        (define out (newsession)) (out "rows" '())
+        (sql_execute_formula actor actual_tx formula
+          (lambda (row) (out "rows" (append (out "rows") row))) (lambda args true) '())
+        (out "rows"))))
+      (define deny? (lambda (formula actual_tx) (try (lambda () (begin (execute formula actual_tx) false))
+        (lambda (failure) (match (concat failure) (regex "metadata policy denied" _) true _ (error failure))))))
+      (tx_begin_acid actor) (define actual_tx (actor "__memcp_tx"))
+      (define answer (try (lambda () (list true (begin
+        (define formula (cached_parse cache "tsql" (list parse_tsql) "memcp-tests" "SELECT w.grp,COUNT(DISTINCT w.width) AS distinct_count,SUM(w.width) AS distinct_sum,MIN(w.width) AS lo,MAX(w.width) AS hi FROM (SELECT DISTINCT grp,COL_LENGTH(object_name,column_name) AS width FROM dbo.mcp_cr_driver) AS w GROUP BY w.grp ORDER BY w.grp" policy "same-policy-key" actor false actual_tx))
+        (define first (execute formula actual_tx))
+        (define warm (execute formula actual_tx))
+        (state "allow" false) (define denied (deny? formula actual_tx))
+        (state "allow" true)
+        (list first warm denied (execute formula actual_tx))
+      ))) (lambda (failure) (list false failure))))
+      (tx_rollback actor)
+      (if (car answer) (cadr answer) (error (cadr answer))))
   expect:
     result:
     - - - grp
@@ -148,29 +150,34 @@ test_cases:
         - hi
         - 18
 - name: Computed aggregate ordering preserves the current runtime callback
-  scm: "(begin\n\n  (define actor (newsession)) (actor \"username\" \"root\") (actor\
-    \ \"schema\" \"memcp-tests\")\n  (define cache (newcachemap))\n  (define state\
-    \ (newsession)) (state \"allow\" true) (state \"target_checks\" 0)\n  (define\
-    \ policy (lambda (database name write) (begin\n    (if (has? '(\"mcp_cr_target\"\
-    \ \"mcp_cr_other\") name) (begin\n      (state \"target_checks\" (+ (state \"\
-    target_checks\") 1))\n      (if (state \"allow\") true (error \"metadata policy\
-    \ denied\"))) true))))\n  (define execute (lambda (formula actual_tx) (begin\n\
-    \    (define out (newsession)) (out \"rows\" '())\n    (sql_execute_formula actor\
-    \ actual_tx formula\n      (lambda (row) (out \"rows\" (append (out \"rows\")\
-    \ row))) (lambda args true) '())\n    (out \"rows\"))))\n  (define deny? (lambda\
-    \ (formula actual_tx) (try (lambda () (begin (execute formula actual_tx) false))\n\
-    \    (lambda (failure) (match (concat failure) (regex \"metadata policy denied\"\
-    \ _) true _ (error failure))))))\n  (tx_begin_acid actor) (define actual_tx (actor\
-    \ \"__memcp_tx\"))\n  (define answer (try (lambda () (list true (begin\n    (define\
-    \ formula (cached_parse cache (list parse_tsql) \"memcp-tests\" \"SELECT grp,SUM(COL_LENGTH(object_name,column_name))\
-    \ AS total FROM dbo.mcp_cr_driver GROUP BY grp HAVING COUNT(COL_LENGTH(object_name,column_name))>0\
-    \ ORDER BY SUM(COL_LENGTH(object_name,column_name))+1 DESC,grp ASC\" policy \"\
-    same-policy-key\" actor false actual_tx))\n    (define first (execute formula\
-    \ actual_tx))\n    (define warm (execute formula actual_tx))\n    (state \"allow\"\
-    \ false) (define denied (deny? formula actual_tx))\n    (state \"allow\" true)\n\
-    \    (list first warm denied (execute formula actual_tx))\n  ))) (lambda (failure)\
-    \ (list false failure))))\n  (tx_rollback actor)\n  (if (car answer) (cadr answer)\
-    \ (error (cadr answer))))\n"
+  scm: |
+    (begin
+
+      (define actor (newsession)) (actor "username" "root") (actor "schema" "memcp-tests")
+      (define cache (newcachemap))
+      (define state (newsession)) (state "allow" true) (state "target_checks" 0)
+      (define policy (lambda (database name write) (begin
+        (if (has? '("mcp_cr_target" "mcp_cr_other") name) (begin
+          (state "target_checks" (+ (state "target_checks") 1))
+          (if (state "allow") true (error "metadata policy denied"))) true))))
+      (define execute (lambda (formula actual_tx) (begin
+        (define out (newsession)) (out "rows" '())
+        (sql_execute_formula actor actual_tx formula
+          (lambda (row) (out "rows" (append (out "rows") row))) (lambda args true) '())
+        (out "rows"))))
+      (define deny? (lambda (formula actual_tx) (try (lambda () (begin (execute formula actual_tx) false))
+        (lambda (failure) (match (concat failure) (regex "metadata policy denied" _) true _ (error failure))))))
+      (tx_begin_acid actor) (define actual_tx (actor "__memcp_tx"))
+      (define answer (try (lambda () (list true (begin
+        (define formula (cached_parse cache "tsql" (list parse_tsql) "memcp-tests" "SELECT grp,SUM(COL_LENGTH(object_name,column_name)) AS total FROM dbo.mcp_cr_driver GROUP BY grp HAVING COUNT(COL_LENGTH(object_name,column_name))>0 ORDER BY SUM(COL_LENGTH(object_name,column_name))+1 DESC,grp ASC" policy "same-policy-key" actor false actual_tx))
+        (define first (execute formula actual_tx))
+        (define warm (execute formula actual_tx))
+        (state "allow" false) (define denied (deny? formula actual_tx))
+        (state "allow" true)
+        (list first warm denied (execute formula actual_tx))
+      ))) (lambda (failure) (list false failure))))
+      (tx_rollback actor)
+      (if (car answer) (cadr answer) (error (cadr answer))))
   expect:
     result:
     - - - grp
@@ -186,30 +193,35 @@ test_cases:
         - 1
         - total
         - 49
-- name: Pure joined keys retain reusable prejoin semantics while projection checks
-    current policy
-  scm: "(begin\n\n  (define actor (newsession)) (actor \"username\" \"root\") (actor\
-    \ \"schema\" \"memcp-tests\")\n  (define cache (newcachemap))\n  (define state\
-    \ (newsession)) (state \"allow\" true) (state \"target_checks\" 0)\n  (define\
-    \ policy (lambda (database name write) (begin\n    (if (has? '(\"mcp_cr_target\"\
-    \ \"mcp_cr_other\") name) (begin\n      (state \"target_checks\" (+ (state \"\
-    target_checks\") 1))\n      (if (state \"allow\") true (error \"metadata policy\
-    \ denied\"))) true))))\n  (define execute (lambda (formula actual_tx) (begin\n\
-    \    (define out (newsession)) (out \"rows\" '())\n    (sql_execute_formula actor\
-    \ actual_tx formula\n      (lambda (row) (out \"rows\" (append (out \"rows\")\
-    \ row))) (lambda args true) '())\n    (out \"rows\"))))\n  (define deny? (lambda\
-    \ (formula actual_tx) (try (lambda () (begin (execute formula actual_tx) false))\n\
-    \    (lambda (failure) (match (concat failure) (regex \"metadata policy denied\"\
-    \ _) true _ (error failure))))))\n  (tx_begin_acid actor) (define actual_tx (actor\
-    \ \"__memcp_tx\"))\n  (define answer (try (lambda () (list true (begin\n    (define\
-    \ formula (cached_parse cache (list parse_tsql) \"memcp-tests\" \"SELECT d.id,COL_LENGTH(d.object_name,d.column_name)\
-    \ AS width FROM dbo.mcp_cr_driver AS d JOIN dbo.mcp_cr_other AS o ON o.id=d.id\
-    \ ORDER BY d.id\" policy \"same-policy-key\" actor false actual_tx))\n    (define\
-    \ first (execute formula actual_tx))\n    (define warm (execute formula actual_tx))\n\
-    \    (state \"allow\" false) (define denied (deny? formula actual_tx))\n    (state\
-    \ \"allow\" true)\n    (list first warm denied (execute formula actual_tx))\n\
-    \  ))) (lambda (failure) (list false failure))))\n  (tx_rollback actor)\n  (if\
-    \ (car answer) (cadr answer) (error (cadr answer))))\n"
+- name: Pure joined keys retain reusable prejoin semantics while projection checks current policy
+  scm: |
+    (begin
+
+      (define actor (newsession)) (actor "username" "root") (actor "schema" "memcp-tests")
+      (define cache (newcachemap))
+      (define state (newsession)) (state "allow" true) (state "target_checks" 0)
+      (define policy (lambda (database name write) (begin
+        (if (has? '("mcp_cr_target" "mcp_cr_other") name) (begin
+          (state "target_checks" (+ (state "target_checks") 1))
+          (if (state "allow") true (error "metadata policy denied"))) true))))
+      (define execute (lambda (formula actual_tx) (begin
+        (define out (newsession)) (out "rows" '())
+        (sql_execute_formula actor actual_tx formula
+          (lambda (row) (out "rows" (append (out "rows") row))) (lambda args true) '())
+        (out "rows"))))
+      (define deny? (lambda (formula actual_tx) (try (lambda () (begin (execute formula actual_tx) false))
+        (lambda (failure) (match (concat failure) (regex "metadata policy denied" _) true _ (error failure))))))
+      (tx_begin_acid actor) (define actual_tx (actor "__memcp_tx"))
+      (define answer (try (lambda () (list true (begin
+        (define formula (cached_parse cache "tsql" (list parse_tsql) "memcp-tests" "SELECT d.id,COL_LENGTH(d.object_name,d.column_name) AS width FROM dbo.mcp_cr_driver AS d JOIN dbo.mcp_cr_other AS o ON o.id=d.id ORDER BY d.id" policy "same-policy-key" actor false actual_tx))
+        (define first (execute formula actual_tx))
+        (define warm (execute formula actual_tx))
+        (state "allow" false) (define denied (deny? formula actual_tx))
+        (state "allow" true)
+        (list first warm denied (execute formula actual_tx))
+      ))) (lambda (failure) (list false failure))))
+      (tx_rollback actor)
+      (if (car answer) (cadr answer) (error (cadr answer))))
   expect:
     result:
     - - - id
@@ -225,30 +237,35 @@ test_cases:
         - 1
         - width
         - 18
-- name: Query-input cardinality consumes the existing plain key state without changing
-    the row result
-  scm: "(begin\n\n  (define actor (newsession)) (actor \"username\" \"root\") (actor\
-    \ \"schema\" \"memcp-tests\")\n  (define cache (newcachemap))\n  (define state\
-    \ (newsession)) (state \"allow\" true) (state \"target_checks\" 0)\n  (define\
-    \ policy (lambda (database name write) (begin\n    (if (has? '(\"mcp_cr_target\"\
-    \ \"mcp_cr_other\") name) (begin\n      (state \"target_checks\" (+ (state \"\
-    target_checks\") 1))\n      (if (state \"allow\") true (error \"metadata policy\
-    \ denied\"))) true))))\n  (define execute (lambda (formula actual_tx) (begin\n\
-    \    (define out (newsession)) (out \"rows\" '())\n    (sql_execute_formula actor\
-    \ actual_tx formula\n      (lambda (row) (out \"rows\" (append (out \"rows\")\
-    \ row))) (lambda args true) '())\n    (out \"rows\"))))\n  (define deny? (lambda\
-    \ (formula actual_tx) (try (lambda () (begin (execute formula actual_tx) false))\n\
-    \    (lambda (failure) (match (concat failure) (regex \"metadata policy denied\"\
-    \ _) true _ (error failure))))))\n  (tx_begin_acid actor) (define actual_tx (actor\
-    \ \"__memcp_tx\"))\n  (define answer (try (lambda () (list true (begin\n    (define\
-    \ formula (cached_parse cache (list parse_tsql) \"memcp-tests\" \"SELECT COUNT(*)\
-    \ AS n FROM dbo.mcp_cr_driver AS d JOIN dbo.mcp_cr_other AS o ON o.id=d.id WHERE\
-    \ COL_LENGTH(d.object_name,d.column_name)>0\" policy \"same-policy-key\" actor\
-    \ false actual_tx))\n    (define first (execute formula actual_tx))\n    (define\
-    \ warm (execute formula actual_tx))\n    (state \"allow\" false) (define denied\
-    \ (deny? formula actual_tx))\n    (state \"allow\" true)\n    (list first warm\
-    \ denied (execute formula actual_tx))\n  ))) (lambda (failure) (list false failure))))\n\
-    \  (tx_rollback actor)\n  (if (car answer) (cadr answer) (error (cadr answer))))\n"
+- name: Query-input cardinality consumes the existing plain key state without changing the row result
+  scm: |
+    (begin
+
+      (define actor (newsession)) (actor "username" "root") (actor "schema" "memcp-tests")
+      (define cache (newcachemap))
+      (define state (newsession)) (state "allow" true) (state "target_checks" 0)
+      (define policy (lambda (database name write) (begin
+        (if (has? '("mcp_cr_target" "mcp_cr_other") name) (begin
+          (state "target_checks" (+ (state "target_checks") 1))
+          (if (state "allow") true (error "metadata policy denied"))) true))))
+      (define execute (lambda (formula actual_tx) (begin
+        (define out (newsession)) (out "rows" '())
+        (sql_execute_formula actor actual_tx formula
+          (lambda (row) (out "rows" (append (out "rows") row))) (lambda args true) '())
+        (out "rows"))))
+      (define deny? (lambda (formula actual_tx) (try (lambda () (begin (execute formula actual_tx) false))
+        (lambda (failure) (match (concat failure) (regex "metadata policy denied" _) true _ (error failure))))))
+      (tx_begin_acid actor) (define actual_tx (actor "__memcp_tx"))
+      (define answer (try (lambda () (list true (begin
+        (define formula (cached_parse cache "tsql" (list parse_tsql) "memcp-tests" "SELECT COUNT(*) AS n FROM dbo.mcp_cr_driver AS d JOIN dbo.mcp_cr_other AS o ON o.id=d.id WHERE COL_LENGTH(d.object_name,d.column_name)>0" policy "same-policy-key" actor false actual_tx))
+        (define first (execute formula actual_tx))
+        (define warm (execute formula actual_tx))
+        (state "allow" false) (define denied (deny? formula actual_tx))
+        (state "allow" true)
+        (list first warm denied (execute formula actual_tx))
+      ))) (lambda (failure) (list false failure))))
+      (tx_rollback actor)
+      (if (car answer) (cadr answer) (error (cadr answer))))
   expect:
     result:
     - - - n
@@ -259,29 +276,34 @@ test_cases:
     - - - n
         - 1
 - name: True nil-original native groups unwind before reusing the invoker after denial
-  scm: "(begin\n\n  (define actor (newsession)) (actor \"username\" \"root\") (actor\
-    \ \"schema\" \"memcp-tests\")\n  (define cache (newcachemap))\n  (define state\
-    \ (newsession)) (state \"allow\" true) (state \"target_checks\" 0)\n  (define\
-    \ policy (lambda (database name write) (begin\n    (if (has? '(\"mcp_cr_target\"\
-    \ \"mcp_cr_other\") name) (begin\n      (state \"target_checks\" (+ (state \"\
-    target_checks\") 1))\n      (if (state \"allow\") true (error \"metadata policy\
-    \ denied\"))) true))))\n  (define execute (lambda (formula actual_tx) (begin\n\
-    \    (define out (newsession)) (out \"rows\" '())\n    (sql_execute_formula actor\
-    \ actual_tx formula\n      (lambda (row) (out \"rows\" (append (out \"rows\")\
-    \ row))) (lambda args true) '())\n    (out \"rows\"))))\n  (define deny? (lambda\
-    \ (formula actual_tx) (try (lambda () (begin (execute formula actual_tx) false))\n\
-    \    (lambda (failure) (match (concat failure) (regex \"metadata policy denied\"\
-    \ _) true _ (error failure))))))\n  (define actual_tx nil)\n  (define answer (try\
-    \ (lambda () (list true (begin\n    (define formula (cached_parse cache (list\
-    \ parse_tsql) \"memcp-tests\" \"SELECT w.grp,COUNT(DISTINCT w.width) AS distinct_count,SUM(w.width)\
-    \ AS distinct_sum,MIN(w.width) AS lo,MAX(w.width) AS hi FROM (SELECT DISTINCT\
-    \ grp,COL_LENGTH(object_name,column_name) AS width FROM dbo.mcp_cr_driver) AS\
-    \ w GROUP BY w.grp ORDER BY w.grp\" policy \"same-policy-key\" actor false actual_tx))\n\
-    \    (define first (execute formula actual_tx))\n    (define warm (execute formula\
-    \ actual_tx))\n    (state \"allow\" false) (define denied (deny? formula actual_tx))\n\
-    \    (state \"allow\" true)\n    (list first warm denied (execute formula actual_tx))\n\
-    \  ))) (lambda (failure) (list false failure))))\n  nil\n  (if (car answer) (cadr\
-    \ answer) (error (cadr answer))))\n"
+  scm: |
+    (begin
+
+      (define actor (newsession)) (actor "username" "root") (actor "schema" "memcp-tests")
+      (define cache (newcachemap))
+      (define state (newsession)) (state "allow" true) (state "target_checks" 0)
+      (define policy (lambda (database name write) (begin
+        (if (has? '("mcp_cr_target" "mcp_cr_other") name) (begin
+          (state "target_checks" (+ (state "target_checks") 1))
+          (if (state "allow") true (error "metadata policy denied"))) true))))
+      (define execute (lambda (formula actual_tx) (begin
+        (define out (newsession)) (out "rows" '())
+        (sql_execute_formula actor actual_tx formula
+          (lambda (row) (out "rows" (append (out "rows") row))) (lambda args true) '())
+        (out "rows"))))
+      (define deny? (lambda (formula actual_tx) (try (lambda () (begin (execute formula actual_tx) false))
+        (lambda (failure) (match (concat failure) (regex "metadata policy denied" _) true _ (error failure))))))
+      (define actual_tx nil)
+      (define answer (try (lambda () (list true (begin
+        (define formula (cached_parse cache "tsql" (list parse_tsql) "memcp-tests" "SELECT w.grp,COUNT(DISTINCT w.width) AS distinct_count,SUM(w.width) AS distinct_sum,MIN(w.width) AS lo,MAX(w.width) AS hi FROM (SELECT DISTINCT grp,COL_LENGTH(object_name,column_name) AS width FROM dbo.mcp_cr_driver) AS w GROUP BY w.grp ORDER BY w.grp" policy "same-policy-key" actor false actual_tx))
+        (define first (execute formula actual_tx))
+        (define warm (execute formula actual_tx))
+        (state "allow" false) (define denied (deny? formula actual_tx))
+        (state "allow" true)
+        (list first warm denied (execute formula actual_tx))
+      ))) (lambda (failure) (list false failure))))
+      nil
+      (if (car answer) (cadr answer) (error (cadr answer))))
   expect:
     result:
     - - - grp
@@ -316,17 +338,21 @@ test_cases:
         - hi
         - 18
 - name: Fresh range candidates preserve a real empty list through the selector
-  scm: "(begin\n  (define source (list \"a\" \"memcp-tests\" \"guard_absence_source\"\
-    \ false nil nil))\n  (define make_stage (lambda (value condition extra)\n    (make_group_stage\
-    \ \"guard-absence-stage\" source (list) (list 1)\n      (list (list value (quote\
-    \ +) 0)) nil (list) (list) nil nil\n      (cons (list (quote condition) condition)\
-    \ extra))))\n  (define make_block (lambda ()\n    (make_query_block \"memcp-tests\"\
-    \ (list source) (list \"v\" 1)\n      true (list) nil (list) nil nil (list) (list)\
-    \ (list))))\n  (define stage (make_stage (list (quote nth) (quote __sql_runtime_inputs)\
-    \ 0) true (list)))\n  (define ranges (group_range_recmap_candidate (list stage)\
-    \ stage (make_block)))\n  (define selected (select_group_range_recmap_candidate\
-    \ (list stage) stage (make_block) nil))\n  (list (stage_result_reusable? stage)\
-    \ (list? ranges) (count ranges) ranges selected)\n)"
+  scm: |-
+    (begin
+      (define source (list "a" "memcp-tests" "guard_absence_source" false nil nil))
+      (define make_stage (lambda (value condition extra)
+        (make_group_stage "guard-absence-stage" source (list) (list 1)
+          (list (list value (quote +) 0)) nil (list) (list) nil nil
+          (cons (list (quote condition) condition) extra))))
+      (define make_block (lambda ()
+        (make_query_block "memcp-tests" (list source) (list "v" 1)
+          true (list) nil (list) nil nil (list) (list) (list))))
+      (define stage (make_stage (list (quote nth) (quote __sql_runtime_inputs) 0) true (list)))
+      (define ranges (group_range_recmap_candidate (list stage) stage (make_block)))
+      (define selected (select_group_range_recmap_candidate (list stage) stage (make_block) nil))
+      (list (stage_result_reusable? stage) (list? ranges) (count ranges) ranges selected)
+    )
   expect:
     result:
     - false
@@ -335,32 +361,41 @@ test_cases:
     - []
     - []
 - name: Fresh nested scalar candidate preserves actual nil rather than Boolean false
-  scm: "(begin\n  (define source (list \"a\" \"memcp-tests\" \"guard_absence_source\"\
-    \ false nil nil))\n  (define make_stage (lambda (value condition extra)\n    (make_group_stage\
-    \ \"guard-absence-stage\" source (list) (list 1)\n      (list (list value (quote\
-    \ +) 0)) nil (list) (list) nil nil\n      (cons (list (quote condition) condition)\
-    \ extra))))\n  (define make_block (lambda ()\n    (make_query_block \"memcp-tests\"\
-    \ (list source) (list \"v\" 1)\n      true (list) nil (list) nil nil (list) (list)\
-    \ (list))))\n  (define stage (make_stage (list (quote __sql_runtime_policy) \"\
-    memcp-tests\" \"guard_absence_source\" false) true (list)))\n  (define candidate\
-    \ (group_stage_nested_scalar_recmap_candidate (list stage) stage))\n  (list (stage_result_reusable?\
-    \ stage) (nil? candidate) candidate)\n)"
+  scm: |-
+    (begin
+      (define source (list "a" "memcp-tests" "guard_absence_source" false nil nil))
+      (define make_stage (lambda (value condition extra)
+        (make_group_stage "guard-absence-stage" source (list) (list 1)
+          (list (list value (quote +) 0)) nil (list) (list) nil nil
+          (cons (list (quote condition) condition) extra))))
+      (define make_block (lambda ()
+        (make_query_block "memcp-tests" (list source) (list "v" 1)
+          true (list) nil (list) nil nil (list) (list) (list))))
+      (define stage (make_stage (list (quote __sql_runtime_policy) "memcp-tests" "guard_absence_source" false) true (list)))
+      (define candidate (group_stage_nested_scalar_recmap_candidate (list stage) stage))
+      (list (stage_result_reusable? stage) (nil? candidate) candidate)
+    )
   expect:
     result:
     - false
     - true
     - null
 - name: Pure negative candidates retain the complete original absence behavior
-  scm: "(begin\n  (define source (list \"a\" \"memcp-tests\" \"guard_absence_source\"\
-    \ false nil nil))\n  (define make_stage (lambda (value condition extra)\n    (make_group_stage\
-    \ \"guard-absence-stage\" source (list) (list 1)\n      (list (list value (quote\
-    \ +) 0)) nil (list) (list) nil nil\n      (cons (list (quote condition) condition)\
-    \ extra))))\n  (define make_block (lambda ()\n    (make_query_block \"memcp-tests\"\
-    \ (list source) (list \"v\" 1)\n      true (list) nil (list) nil nil (list) (list)\
-    \ (list))))\n  (define stage (make_stage 1 true (list)))\n  (define ranges (group_range_recmap_candidate\
-    \ (list stage) stage (make_block)))\n  (define candidate (group_stage_nested_scalar_recmap_candidate\
-    \ (list stage) stage))\n  (list (stage_result_reusable? stage) (list? ranges)\
-    \ ranges (nil? candidate))\n)"
+  scm: |-
+    (begin
+      (define source (list "a" "memcp-tests" "guard_absence_source" false nil nil))
+      (define make_stage (lambda (value condition extra)
+        (make_group_stage "guard-absence-stage" source (list) (list 1)
+          (list (list value (quote +) 0)) nil (list) (list) nil nil
+          (cons (list (quote condition) condition) extra))))
+      (define make_block (lambda ()
+        (make_query_block "memcp-tests" (list source) (list "v" 1)
+          true (list) nil (list) nil nil (list) (list) (list))))
+      (define stage (make_stage 1 true (list)))
+      (define ranges (group_range_recmap_candidate (list stage) stage (make_block)))
+      (define candidate (group_stage_nested_scalar_recmap_candidate (list stage) stage))
+      (list (stage_result_reusable? stage) (list? ranges) ranges (nil? candidate))
+    )
   expect:
     result:
     - true
@@ -368,59 +403,80 @@ test_cases:
     - []
     - true
 - name: The actual group WHERE producer is an execution-input dependency
-  scm: "(begin\n  (define source (list \"a\" \"memcp-tests\" \"guard_absence_source\"\
-    \ false nil nil))\n  (define make_stage (lambda (value condition extra)\n    (make_group_stage\
-    \ \"guard-absence-stage\" source (list) (list 1)\n      (list (list value (quote\
-    \ +) 0)) nil (list) (list) nil nil\n      (cons (list (quote condition) condition)\
-    \ extra))))\n  (define make_block (lambda ()\n    (make_query_block \"memcp-tests\"\
-    \ (list source) (list \"v\" 1)\n      true (list) nil (list) nil nil (list) (list)\
-    \ (list))))\n  (define stage (make_stage 1 (list (quote >) (list (quote nth) (quote\
-    \ __sql_runtime_inputs) 0) 0) (list)))\n  (list (query_result_reusable_using_stages?\
-    \ (list stage) stage)\n    (group_range_recmap_candidate (list stage) stage (make_block)))\n\
-    )"
+  scm: |-
+    (begin
+      (define source (list "a" "memcp-tests" "guard_absence_source" false nil nil))
+      (define make_stage (lambda (value condition extra)
+        (make_group_stage "guard-absence-stage" source (list) (list 1)
+          (list (list value (quote +) 0)) nil (list) (list) nil nil
+          (cons (list (quote condition) condition) extra))))
+      (define make_block (lambda ()
+        (make_query_block "memcp-tests" (list source) (list "v" 1)
+          true (list) nil (list) nil nil (list) (list) (list))))
+      (define stage (make_stage 1 (list (quote >) (list (quote nth) (quote __sql_runtime_inputs) 0) 0) (list)))
+      (list (query_result_reusable_using_stages? (list stage) stage)
+        (group_range_recmap_candidate (list stage) stage (make_block)))
+    )
   expect:
     result:
     - false
     - []
 - name: Quoted input names inside the group condition remain data
-  scm: "(begin\n  (define source (list \"a\" \"memcp-tests\" \"guard_absence_source\"\
-    \ false nil nil))\n  (define make_stage (lambda (value condition extra)\n    (make_group_stage\
-    \ \"guard-absence-stage\" source (list) (list 1)\n      (list (list value (quote\
-    \ +) 0)) nil (list) (list) nil nil\n      (cons (list (quote condition) condition)\
-    \ extra))))\n  (define make_block (lambda ()\n    (make_query_block \"memcp-tests\"\
-    \ (list source) (list \"v\" 1)\n      true (list) nil (list) nil nil (list) (list)\
-    \ (list))))\n  (define stage (make_stage 1 (list (quote quote) (list (quote __sql_runtime_inputs)))\
-    \ (list)))\n  (query_result_reusable_using_stages? (list stage) stage)\n)"
+  scm: |-
+    (begin
+      (define source (list "a" "memcp-tests" "guard_absence_source" false nil nil))
+      (define make_stage (lambda (value condition extra)
+        (make_group_stage "guard-absence-stage" source (list) (list 1)
+          (list (list value (quote +) 0)) nil (list) (list) nil nil
+          (cons (list (quote condition) condition) extra))))
+      (define make_block (lambda ()
+        (make_query_block "memcp-tests" (list source) (list "v" 1)
+          true (list) nil (list) nil nil (list) (list) (list))))
+      (define stage (make_stage 1 (list (quote quote) (list (quote __sql_runtime_inputs))) (list)))
+      (query_result_reusable_using_stages? (list stage) stage)
+    )
   expect:
     result: true
 - name: A pure condition does not force invocation lifetime
-  scm: "(begin\n  (define source (list \"a\" \"memcp-tests\" \"guard_absence_source\"\
-    \ false nil nil))\n  (define make_stage (lambda (value condition extra)\n    (make_group_stage\
-    \ \"guard-absence-stage\" source (list) (list 1)\n      (list (list value (quote\
-    \ +) 0)) nil (list) (list) nil nil\n      (cons (list (quote condition) condition)\
-    \ extra))))\n  (define make_block (lambda ()\n    (make_query_block \"memcp-tests\"\
-    \ (list source) (list \"v\" 1)\n      true (list) nil (list) nil nil (list) (list)\
-    \ (list))))\n  (define stage (make_stage 1 (list (quote equal??) 1 1) (list)))\n\
-    \  (query_result_reusable_using_stages? (list stage) stage)\n)"
+  scm: |-
+    (begin
+      (define source (list "a" "memcp-tests" "guard_absence_source" false nil nil))
+      (define make_stage (lambda (value condition extra)
+        (make_group_stage "guard-absence-stage" source (list) (list 1)
+          (list (list value (quote +) 0)) nil (list) (list) nil nil
+          (cons (list (quote condition) condition) extra))))
+      (define make_block (lambda ()
+        (make_query_block "memcp-tests" (list source) (list "v" 1)
+          true (list) nil (list) nil nil (list) (list) (list))))
+      (define stage (make_stage 1 (list (quote equal??) 1 1) (list)))
+      (query_result_reusable_using_stages? (list stage) stage)
+    )
   expect:
     result: true
 - name: Nonexecutable metadata still does not become an invocation dependency
-  scm: "(begin\n  (define source (list \"a\" \"memcp-tests\" \"guard_absence_source\"\
-    \ false nil nil))\n  (define make_stage (lambda (value condition extra)\n    (make_group_stage\
-    \ \"guard-absence-stage\" source (list) (list 1)\n      (list (list value (quote\
-    \ +) 0)) nil (list) (list) nil nil\n      (cons (list (quote condition) condition)\
-    \ extra))))\n  (define make_block (lambda ()\n    (make_query_block \"memcp-tests\"\
-    \ (list source) (list \"v\" 1)\n      true (list) nil (list) nil nil (list) (list)\
-    \ (list))))\n  (define stage (make_stage 1 true (list (list (quote diagnostic_fixture)\
-    \ (list (quote __sql_runtime_inputs))))))\n  (query_result_reusable_using_stages?\
-    \ (list stage) stage)\n)"
+  scm: |-
+    (begin
+      (define source (list "a" "memcp-tests" "guard_absence_source" false nil nil))
+      (define make_stage (lambda (value condition extra)
+        (make_group_stage "guard-absence-stage" source (list) (list 1)
+          (list (list value (quote +) 0)) nil (list) (list) nil nil
+          (cons (list (quote condition) condition) extra))))
+      (define make_block (lambda ()
+        (make_query_block "memcp-tests" (list source) (list "v" 1)
+          true (list) nil (list) nil nil (list) (list) (list))))
+      (define stage (make_stage 1 true (list (list (quote diagnostic_fixture) (list (quote __sql_runtime_inputs))))))
+      (query_result_reusable_using_stages? (list stage) stage)
+    )
   expect:
     result: true
 cleanup:
 - sql: DROP TABLE IF EXISTS dbo.mcp_cr_driver
 - sql: DROP TABLE IF EXISTS dbo.mcp_cr_target
 - sql: DROP TABLE IF EXISTS dbo.mcp_cr_other
-- scm: "(begin\n  (define actor (newsession)) (actor \"username\" \"root\")\n  (with_autocommit\
-    \ actor nil 0 \"owned metadata policy account fixture\"\n    (lambda (actual_tx)\n\
-    \      (mysql_run_sql_statement actual_tx \"memcp-tests\" \"DROP USER IF EXISTS\
-    \ mcp_cr_actor\" actor\n        (lambda (_row) true) (lambda args true)))))\n"
+- scm: |
+    (begin
+      (define actor (newsession)) (actor "username" "root")
+      (with_autocommit actor nil 0 "owned metadata policy account fixture"
+        (lambda (actual_tx)
+          (mysql_run_sql_statement actual_tx "memcp-tests" "DROP USER IF EXISTS mcp_cr_actor" actor
+            (lambda (_row) true) (lambda args true)))))

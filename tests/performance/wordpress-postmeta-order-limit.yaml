@@ -9,10 +9,31 @@ metadata:
 setup:
 - sql: DROP TABLE IF EXISTS wordpress_perf_postmeta
 - sql: DROP TABLE IF EXISTS wordpress_perf_posts
-- sql: CREATE TABLE wordpress_perf_posts (ID BIGINT PRIMARY KEY, post_title VARCHAR(64), post_status VARCHAR(20), post_type VARCHAR(20)) ENGINE=sloppy
-- sql: CREATE TABLE wordpress_perf_postmeta (meta_id BIGINT PRIMARY KEY, post_id BIGINT, meta_key VARCHAR(255), meta_value VARCHAR(64)) ENGINE=sloppy
-- scm: "(insert (table \"memcp-tests\" false \"wordpress_perf_posts\" false nil)\n  '(\"ID\" \"post_title\" \"post_status\" \"post_type\")\n  (map (produceN 8214) (lambda (i)\n    (begin\n      (define id (+ i 1))\n      (list id (concat \"Benchmark Post \" (string id))\n        (if (equal? (mod id 20) 0) \"draft\" \"publish\") \"post\")))))\n"
-- scm: "(insert (table \"memcp-tests\" false \"wordpress_perf_postmeta\" false nil)\n  '(\"meta_id\" \"post_id\" \"meta_key\" \"meta_value\")\n  (map (produceN 75000) (lambda (i)\n    (begin\n      (define id (+ i 1))\n      (define key_mod (mod i 5))\n      (list id (+ 1 (mod i 8214))\n        (if (equal? key_mod 0) \"_edit_lock\"\n          (if (equal? key_mod 1) \"_thumbnail_id\"\n            (if (equal? key_mod 2) \"_yoast_wpseo_title\"\n              (if (equal? key_mod 3) \"custom_color\" \"view_count\"))))\n        (concat \"meta-value-\" (string id)))))))\n"
+- sql: CREATE TABLE wordpress_perf_posts (ID BIGINT PRIMARY KEY, post_title VARCHAR(64), post_status VARCHAR(20), post_type
+    VARCHAR(20)) ENGINE=sloppy
+- sql: CREATE TABLE wordpress_perf_postmeta (meta_id BIGINT PRIMARY KEY, post_id BIGINT, meta_key VARCHAR(255), meta_value
+    VARCHAR(64)) ENGINE=sloppy
+- scm: |
+    (insert (table "memcp-tests" false "wordpress_perf_posts" false nil)
+      '("ID" "post_title" "post_status" "post_type")
+      (map (produceN 8214) (lambda (i)
+        (begin
+          (define id (+ i 1))
+          (list id (concat "Benchmark Post " (string id))
+            (if (equal? (mod id 20) 0) "draft" "publish") "post")))))
+- scm: |
+    (insert (table "memcp-tests" false "wordpress_perf_postmeta" false nil)
+      '("meta_id" "post_id" "meta_key" "meta_value")
+      (map (produceN 75000) (lambda (i)
+        (begin
+          (define id (+ i 1))
+          (define key_mod (mod i 5))
+          (list id (+ 1 (mod i 8214))
+            (if (equal? key_mod 0) "_edit_lock"
+              (if (equal? key_mod 1) "_thumbnail_id"
+                (if (equal? key_mod 2) "_yoast_wpseo_title"
+                  (if (equal? key_mod 3) "custom_color" "view_count"))))
+            (concat "meta-value-" (string id)))))))
 - scm: (rebuild)
 test_cases:
 - name: WordPress post point select
@@ -76,7 +97,8 @@ test_cases:
   timing_samples: 30
   performance_rows: 75000
   threshold_ms: 3
-  sql: SELECT post_id, meta_key, meta_value FROM wordpress_perf_postmeta WHERE post_id IN (4249,4248,4247,4246,4245,4244,4243,4242,4241,4240) ORDER BY meta_id
+  sql: SELECT post_id, meta_key, meta_value FROM wordpress_perf_postmeta WHERE post_id IN (4249,4248,4247,4246,4245,4244,4243,4242,4241,4240)
+    ORDER BY meta_id
   expect:
     rows: 90
 - name: WordPress post ordered limit
@@ -90,36 +112,64 @@ test_cases:
   warmup: 10
   timing_samples: 50
   threshold_ms: 5
-  sql: 'SELECT SQL_CALC_FOUND_ROWS ID, post_title
-
+  sql: |
+    SELECT SQL_CALC_FOUND_ROWS ID, post_title
     FROM wordpress_perf_posts
-
-    WHERE post_type = ''post'' AND post_status = ''publish''
-
+    WHERE post_type = 'post' AND post_status = 'publish'
     ORDER BY ID DESC
-
     LIMIT 20
-
-    '
   expect:
     rows: 20
 - name: WordPress filtered postmeta join ordered by newest post
   warmup: 10
   timing_samples: 30
   threshold_ms: 6
-  sql: "SELECT p.ID, p.post_title, pm.meta_value\nFROM wordpress_perf_posts p\nJOIN wordpress_perf_postmeta pm ON pm.post_id = p.ID\nWHERE p.post_type = 'post'\n  AND p.post_status = 'publish'\n  AND pm.meta_key = 'custom_color'\nORDER BY p.ID DESC\nLIMIT 20\n"
+  sql: |
+    SELECT p.ID, p.post_title, pm.meta_value
+    FROM wordpress_perf_posts p
+    JOIN wordpress_perf_postmeta pm ON pm.post_id = p.ID
+    WHERE p.post_type = 'post'
+      AND p.post_status = 'publish'
+      AND pm.meta_key = 'custom_color'
+    ORDER BY p.ID DESC
+    LIMIT 20
   expect:
     rows: 20
 - name: WordPress point-query literal variants share one compiled shape
   performance_rows: 100
   threshold_ms: 1000
-  scm: "(begin\n  (define cache (newcachemap))\n  (define sess (newsession))\n  (sess \"username\" \"root\")\n  (sess \"schema\" \"memcp-tests\")\n  (define results (newsession))\n  (results \"count\" 0)\n  (map (produceN 100) (lambda (i)\n    (sql_execute_formula sess nil\n      (cached_parse cache (list parse_sql) \"memcp-tests\"\n        (concat \"SELECT ID FROM wordpress_perf_posts WHERE ID = \" (+ i 1000)) nil \"root\" sess true)\n      (lambda (row) (if (equal? (cadr row) (+ i 1000))\n        (results \"count\" (+ (results \"count\") 1)) (error \"literal binding changed\")))\n      (lambda (_fields) nil) '())))\n  (if (and (equal? (results \"count\") 100) (equal? (count (cache)) 1))\n    true (error \"literal variants did not share their compiled shape\")))\n"
+  scm: |
+    (begin
+      (define cache (newcachemap))
+      (define sess (newsession))
+      (sess "username" "root")
+      (sess "schema" "memcp-tests")
+      (define results (newsession))
+      (results "count" 0)
+      (map (produceN 100) (lambda (i)
+        (sql_execute_formula sess nil
+          (cached_parse cache "sql" (list parse_sql) "memcp-tests"
+            (concat "SELECT ID FROM wordpress_perf_posts WHERE ID = " (+ i 1000)) nil "root" sess true nil)
+          (lambda (row) (if (equal? (cadr row) (+ i 1000))
+            (results "count" (+ (results "count") 1)) (error "literal binding changed")))
+          (lambda (_fields) nil) '())))
+      (if (and (equal? (results "count") 100) (equal? (count (cache)) 1))
+        true (error "literal variants did not share their compiled shape")))
   expect:
     rows: 1
     result_contains:
     - 'true'
 - name: WordPress filtered postmeta join physical plan
-  sql: "EXPLAIN PHYSICAL\nSELECT p.ID, p.post_title, pm.meta_value\nFROM wordpress_perf_posts p\nJOIN wordpress_perf_postmeta pm ON pm.post_id = p.ID\nWHERE p.post_type = 'post'\n  AND p.post_status = 'publish'\n  AND pm.meta_key = 'custom_color'\nORDER BY p.ID DESC\nLIMIT 20\n"
+  sql: |
+    EXPLAIN PHYSICAL
+    SELECT p.ID, p.post_title, pm.meta_value
+    FROM wordpress_perf_posts p
+    JOIN wordpress_perf_postmeta pm ON pm.post_id = p.ID
+    WHERE p.post_type = 'post'
+      AND p.post_status = 'publish'
+      AND pm.meta_key = 'custom_color'
+    ORDER BY p.ID DESC
+    LIMIT 20
   expect:
     rows: 1
     result_contains:
@@ -131,7 +181,16 @@ test_cases:
     - (1 \"post_type\")
     - (1 \"post_status\")
 - name: WordPress ordered join uses the equivalent postmeta driver
-  sql: "EXPLAIN REORDER\nSELECT p.ID, p.post_title, pm.meta_value\nFROM wordpress_perf_posts p\nJOIN wordpress_perf_postmeta pm ON pm.post_id = p.ID\nWHERE p.post_type = 'post'\n  AND p.post_status = 'publish'\n  AND pm.meta_key = 'custom_color'\nORDER BY p.ID DESC\nLIMIT 20\n"
+  sql: |
+    EXPLAIN REORDER
+    SELECT p.ID, p.post_title, pm.meta_value
+    FROM wordpress_perf_posts p
+    JOIN wordpress_perf_postmeta pm ON pm.post_id = p.ID
+    WHERE p.post_type = 'post'
+      AND p.post_status = 'publish'
+      AND pm.meta_key = 'custom_color'
+    ORDER BY p.ID DESC
+    LIMIT 20
   expect:
     rows: 1
     result_contains:
@@ -143,11 +202,34 @@ test_cases:
   timing_samples: 100
   threshold_ms: 1
   timeout: 120
-  sql: "SELECT p.ID\nFROM wordpress_perf_posts p\nJOIN wordpress_perf_postmeta pm ON pm.post_id = p.ID\nWHERE pm.meta_key = '_elementor_template_type'\n  AND pm.meta_value = 'landing-page'\n  AND p.post_type = 'e-landing-page'\n  AND p.post_status <> 'trash'\n  AND p.post_status <> 'auto-draft'\nGROUP BY p.ID\nORDER BY p.ID DESC\nLIMIT 1\n"
+  sql: |
+    SELECT p.ID
+    FROM wordpress_perf_posts p
+    JOIN wordpress_perf_postmeta pm ON pm.post_id = p.ID
+    WHERE pm.meta_key = '_elementor_template_type'
+      AND pm.meta_value = 'landing-page'
+      AND p.post_type = 'e-landing-page'
+      AND p.post_status <> 'trash'
+      AND p.post_status <> 'auto-draft'
+    GROUP BY p.ID
+    ORDER BY p.ID DESC
+    LIMIT 1
   expect:
     rows: 0
 - name: Elementor grouped metadata cache physical plan
-  sql: "EXPLAIN PHYSICAL\nSELECT p.ID\nFROM wordpress_perf_posts p\nJOIN wordpress_perf_postmeta pm ON pm.post_id = p.ID\nWHERE pm.meta_key = '_elementor_template_type'\n  AND pm.meta_value = 'landing-page'\n  AND p.post_type = 'e-landing-page'\n  AND p.post_status <> 'trash'\n  AND p.post_status <> 'auto-draft'\nGROUP BY p.ID\nORDER BY p.ID DESC\nLIMIT 1\n"
+  sql: |
+    EXPLAIN PHYSICAL
+    SELECT p.ID
+    FROM wordpress_perf_posts p
+    JOIN wordpress_perf_postmeta pm ON pm.post_id = p.ID
+    WHERE pm.meta_key = '_elementor_template_type'
+      AND pm.meta_value = 'landing-page'
+      AND p.post_type = 'e-landing-page'
+      AND p.post_status <> 'trash'
+      AND p.post_status <> 'auto-draft'
+    GROUP BY p.ID
+    ORDER BY p.ID DESC
+    LIMIT 1
   expect:
     rows: 1
     result_contains:
@@ -160,8 +242,34 @@ test_cases:
   timing_samples: 100
   threshold_ms: 8
   revision_specific_scm: true
-  scm: "(begin\n  (define posts (table \"memcp-tests\" false \"wordpress_perf_posts\" false nil))\n  (define postmeta (table \"memcp-tests\" false \"wordpress_perf_postmeta\" false nil))\n  (define found\n    (scan_join_order (session \"__memcp_tx\")\n      (list postmeta posts)\n      (list\n        (list 370535686995968 (scan_boundary \"equal\" \"meta_key\" 0 0 true true \"\" false))\n        (list 370535955431424\n          /* Slots address the single shared accessValues array below,\n          not an array per input. Dropping unique-probe boundaries\n          used to hide incorrect slots here (status=custom_color). */\n          (scan_boundary \"equal\" \"post_status\" 1 1 true true \"\" false)\n          (scan_boundary \"equal\" \"post_type\" 2 2 true true \"\" false)))\n      (list \"custom_color\" \"publish\" \"post\")\n      (list (list) (list))\n      (list (lambda () true) (lambda () true))\n      (list (list (list 0 \"post_id\" \"ID\")))\n      (list) nil\n      (list (list 0\
-    \ \"post_id\"))\n      (list (collate \"utf8mb4\" true))\n      0 0 20\n      (list (list 1 \"ID\") (list 1 \"post_title\") (list 0 \"meta_value\"))\n      (lambda (acc _id _title _value) (+ acc 1))\n      0 nil false 0 true))\n  (if (equal? found 20) \"ok\"\n    (error \"wrong WordPress scan_join_order row count\")))\n"
+  scm: |
+    (begin
+      (define posts (table "memcp-tests" false "wordpress_perf_posts" false nil))
+      (define postmeta (table "memcp-tests" false "wordpress_perf_postmeta" false nil))
+      (define found
+        (scan_join_order (session "__memcp_tx")
+          (list postmeta posts)
+          (list
+            (list 370535686995968 (scan_boundary "equal" "meta_key" 0 0 true true "" false))
+            (list 370535955431424
+              /* Slots address the single shared accessValues array below,
+              not an array per input. Dropping unique-probe boundaries
+              used to hide incorrect slots here (status=custom_color). */
+              (scan_boundary "equal" "post_status" 1 1 true true "" false)
+              (scan_boundary "equal" "post_type" 2 2 true true "" false)))
+          (list "custom_color" "publish" "post")
+          (list (list) (list))
+          (list (lambda () true) (lambda () true))
+          (list (list (list 0 "post_id" "ID")))
+          (list) nil
+          (list (list 0 "post_id"))
+          (list (collate "utf8mb4" true))
+          0 0 20
+          (list (list 1 "ID") (list 1 "post_title") (list 0 "meta_value"))
+          (lambda (acc _id _title _value) (+ acc 1))
+          0 nil false 0 true))
+      (if (equal? found 20) "ok"
+        (error "wrong WordPress scan_join_order row count")))
   expect:
     data:
     - ok
