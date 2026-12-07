@@ -139,11 +139,14 @@ func (tx *TxContext) requireScopedColumnOwner(t *table) *relationScope {
 // The existing column layout owner admits only retirement and removal of an
 // exact named default. Both publish immutable headers in the SAME schema
 // journal; no public catalog decision, row rewrite or independent owner exists.
-func (tx *TxContext) alterScopedColumn(t *table, name, operation string, ifExists bool, expectedInput scm.Scmer) bool {
+func (tx *TxContext) alterScopedColumn(t *table, name, operation string, ifExists bool, expectedInput scm.Scmer, comparison *bool) bool {
 	if operation != "drop" && operation != "drop_default" {
 		panic("unsupported scoped stored-column declaration operation")
 	}
 	retiring := operation == "drop"
+	if !retiring && comparison != nil {
+		panic("column name comparison is only valid for column DROP")
+	}
 	scope := tx.requireScopedColumnOwner(t)
 	finish := tx.beginCatalogConstruction(catalogValidationConstruction, nil, t)
 	defer finish()
@@ -168,10 +171,14 @@ func (tx *TxContext) alterScopedColumn(t *table, name, operation string, ifExist
 	before := tx.scopedRelationLayout(t)
 	columns := before.view.metadata.columnNames.declarations
 	ordinal := -1
-	for i, c := range columns {
-		if retiring && c.Name == name || !retiring && c.DefaultName != "" && strings.EqualFold(c.DefaultName, name) {
-			ordinal = i
-			break
+	if retiring {
+		ordinal = columnDropOrdinal(columns, name, comparison)
+	} else {
+		for i, c := range columns {
+			if c.DefaultName != "" && strings.EqualFold(c.DefaultName, name) {
+				ordinal = i
+				break
+			}
 		}
 	}
 	if ordinal < 0 {

@@ -9627,12 +9627,6 @@ measured direct-probe time and resets the counter for the query that crosses
 the costgen threshold. */
 (define group_cache_candidate_accumulate (lambda (canonical_name elapsed_ns threshold_ns)
 	(begin
-		(createtable "system_statistic" "group_cache_candidates"
-			(list
-				(list "unique" "PRIMARY" (list "canonical_name"))
-				(list "column" "canonical_name" "text" (list) (list))
-				(list "column" "accumulated_ns" "int" (list) (list)))
-			(list "engine" "sloppy") true)
 		(define claim (newsession))
 		(claim "build" (and (number? threshold_ns) (>= elapsed_ns threshold_ns)))
 		(insert (table "system_statistic" false "group_cache_candidates" false nil)
@@ -11978,8 +11972,12 @@ contain large subtrees. Volatile calls still execute once per occurrence. */
 (define dml_assignment_exprs (lambda (cols)
 	(extract_assoc (coalesceNil cols '()) (lambda (_title expr) expr))))
 
+(define dml_storage_assignments (lambda (src cols)
+	(merge (extract_assoc (coalesceNil cols '()) (lambda (title expression)
+		(list (sql_column_storage_name (sql_bound_column (source_columns src) title false)) expression))))))
+
 (define lower_dml_update_values (lambda (src cols)
-	(map_assoc (coalesceNil cols '()) (lambda (_title expr)
+	(map_assoc (dml_storage_assignments src cols) (lambda (_title expr)
 		(lower_column_expr_for_alias src expr)))))
 
 (define dml_target_source (lambda (sources target_schema target_tbl target_alias)
@@ -12196,7 +12194,7 @@ identity. Other self aliases still require a frozen source snapshot. */
 							(expr_refs_any_alias? first_alias other_aliases term)))))
 				(define bound_target_columns (merge_unique (map target_join_terms (lambda (term)
 					(extract_columns_for_join_alias sources first_alias target_alias term)))))
-				(if (reduce (extract_assoc (coalesceNil cols '()) (lambda (title _expr) title))
+				(if (reduce (extract_assoc (dml_storage_assignments target_src cols) (lambda (title _expr) title))
 					(lambda (safe title) (and safe (not (contains? bound_target_columns title)))) true) true
 					(neumann_fail "build_queryplan" "joined UPDATE cannot change its target join columns yet"))
 
@@ -12208,7 +12206,7 @@ identity. Other self aliases still require a frozen source snapshot. */
 				/* Prepared stages have their own immutable input. Direct aliases of the
 				mutation table do not: changing a column read through another alias would
 				make a later nested probe consume this statement's new values. */
-				(define target_writes (extract_assoc (coalesceNil cols '()) (lambda (title _expr) title)))
+				(define target_writes (extract_assoc (dml_storage_assignments target_src cols) (lambda (title _expr) title)))
 				(if (reduce sources (lambda (safe src) (and safe
 					(or (not (and (source_is_base_table? src)
 						(equal? (source_schema src) target_schema) (equal? (source_relation src) target_tbl)
@@ -12226,7 +12224,7 @@ identity. Other self aliases still require a frozen source snapshot. */
 				(define update_fn (lower_column_expr_for_join sources first_alias update_ref))
 				(define update_values (if delete_mode
 					nil
-					(cons (quote list) (map_assoc (coalesceNil cols '()) (lambda (_title expr)
+					(cons (quote list) (map_assoc (dml_storage_assignments target_src cols) (lambda (_title expr)
 						(lower_column_expr_for_join sources first_alias expr))))))
 				(define row_expr (if delete_mode
 					(list (quote if) (list update_fn) 1 0)

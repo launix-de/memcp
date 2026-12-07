@@ -4351,7 +4351,7 @@ func (t *table) AlterColumn(tx *TxContext, name, operation string, value scm.Scm
 		t.prepareAllocatorRecovery()
 	}
 	if operation == "drop" {
-		return scm.NewBool(t.DropColumn(tx, name, scm.NewNil()))
+		return scm.NewBool(t.DropColumn(tx, name, scm.NewNil(), nil))
 	}
 	if operation == "drop_default" {
 		requireTableMaintenance(t.schema.Name, t.Name, maintenanceAlter)
@@ -4538,7 +4538,17 @@ func (t *table) alterColumnDeclarationOwned(tx *TxContext, name string, declarat
 	panic("column " + t.schema.Name + "." + t.Name + "." + name + " does not exist")
 }
 
-func (t *table) dropColumnDDLLocked(tx *TxContext, name string, expectedInput scm.Scmer) bool {
+func (t *table) dropColumnDDLLocked(tx *TxContext, name string, expectedInput scm.Scmer, ifExists bool, comparison *bool) bool {
+	if comparison != nil {
+		ordinal := columnDropOrdinal(t.Columns, name, comparison)
+		if ordinal < 0 {
+			if ifExists {
+				return false
+			}
+			panic("drop column does not exist: " + t.Name + "." + name)
+		}
+		name = t.Columns[ordinal].Name
+	}
 	t.requireNoDeclaredComputationInput(name)
 	t.schema.schemalock.Lock()
 	if dependency := t.checkColumnDependency(name); dependency != nil {
@@ -4596,27 +4606,35 @@ func (t *table) dropColumnDDLLocked(tx *TxContext, name string, expectedInput sc
 		}
 	}
 	t.schema.schemalock.Unlock()
+	if ifExists {
+		return false
+	}
 	panic("drop column does not exist: " + t.Name + "." + name)
 }
 
-func (t *table) DropColumn(tx *TxContext, name string, expectedInput scm.Scmer) bool {
+func (t *table) DropColumn(tx *TxContext, name string, expectedInput scm.Scmer, comparison *bool) bool {
+	if comparison != nil && t.ScopedSchema {
+		return tx.alterScopedColumn(t, name, "drop", false, expectedInput, comparison)
+	}
 	requireTableMaintenance(t.schema.Name, t.Name, maintenanceAlter)
 	if !t.RuntimeOnly && !t.ScopedSchema {
-		return tx.dropPublicColumn(t, name, false, expectedInput)
+		return tx.dropPublicColumn(t, name, false, expectedInput, comparison)
 	}
 	defer t.admitNativeMaintenance()()
-	return t.dropColumnForMigration(tx, name, expectedInput)
+	return t.dropColumnForMigration(tx, name, expectedInput, false, comparison)
 }
 
-func (t *table) dropColumnForMigration(tx *TxContext, name string, expectedInput scm.Scmer) bool {
+func (t *table) dropColumnForMigration(tx *TxContext, name string, expectedInput scm.Scmer, ifExists bool, comparison *bool) bool {
 	if tx == nil && !t.RuntimeOnly {
 		var result bool
-		schemaAutocommit(func(current *TxContext) { result = t.dropColumnForMigration(current, name, expectedInput) })
+		schemaAutocommit(func(current *TxContext) {
+			result = t.dropColumnForMigration(current, name, expectedInput, ifExists, comparison)
+		})
 		return result
 	}
 	if tx != nil && !t.RuntimeOnly && !tx.hasStatementUndo() {
 		return withSchemaStatement(tx, []*database{t.schema}, schemaMutationDefinitions, func(binding *TxContext) bool {
-			return t.dropColumnForMigration(binding, name, expectedInput)
+			return t.dropColumnForMigration(binding, name, expectedInput, ifExists, comparison)
 		})
 	}
 	if tx != nil && !t.RuntimeOnly {
@@ -4628,7 +4646,7 @@ func (t *table) dropColumnForMigration(tx *TxContext, name string, expectedInput
 		defer schemaAccess.Release()
 		t.ddlMu.Lock()
 		defer t.ddlMu.Unlock()
-		return t.dropColumnDDLLocked(tx, name, expectedInput)
+		return t.dropColumnDDLLocked(tx, name, expectedInput, ifExists, comparison)
 	}()
 	// Dependency callbacks can retire other columns on this same table.
 	// Publication and persistence finish first; callbacks own neither schema
@@ -4692,7 +4710,18 @@ func (t *table) ChangeEngine(tx *TxContext, mode PersistencyMode) bool {
 	})
 }
 
-func (t *table) DropColumnIfExists(tx *TxContext, name string, expectedInput scm.Scmer) bool {
+func (t *table) DropColumnIfExists(tx *TxContext, name string, expectedInput scm.Scmer, comparison *bool) bool {
+	if comparison != nil {
+		if t.ScopedSchema {
+			return tx.alterScopedColumn(t, name, "drop", true, expectedInput, comparison)
+		}
+		requireTableMaintenance(t.schema.Name, t.Name, maintenanceAlter)
+		if !t.RuntimeOnly && !t.ScopedSchema {
+			return tx.dropPublicColumn(t, name, true, expectedInput, comparison)
+		}
+		defer t.admitNativeMaintenance()()
+		return t.dropColumnForMigration(tx, name, expectedInput, true, comparison)
+	}
 	tx.readSchema(t.schema, schemaReadDefinitions, nil, nil)
 	access := t.schema.GetRead(tx)
 	defer access.Release()
@@ -4700,7 +4729,7 @@ func (t *table) DropColumnIfExists(tx *TxContext, name string, expectedInput scm
 	for _, c := range t.Columns {
 		if c.Name == name {
 			t.schema.schemalock.Unlock()
-			return t.DropColumn(tx, name, expectedInput)
+			return t.DropColumn(tx, name, expectedInput, nil)
 		}
 	}
 	t.schema.schemalock.Unlock()

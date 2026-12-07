@@ -22,7 +22,7 @@ func TestStoredColumnRetirementFencesLifecyclePublication(t *testing.T) {
 				}
 			}()
 			sp := tx.CreateSavepoint()
-			if !tx.dropPublicColumn(tbl, "payload", false, scm.NewNil()) {
+			if !tx.dropPublicColumn(tbl, "payload", false, scm.NewNil(), nil) {
 				t.Fatal("stored declaration was not retired")
 			}
 			trigger := TriggerDescription{Name: ".retire-lifecycle-proof", Timing: AfterDropColumn, IsSystem: true,
@@ -70,7 +70,7 @@ func TestStoredColumnRetirementAndLifecyclePublicationHaveOneWinner(t *testing.T
 				var failure any
 				defer func() { failure = recover(); retired <- failure }()
 				<-start
-				if !tx.dropPublicColumn(target, "payload", false, scm.NewNil()) {
+				if !tx.dropPublicColumn(target, "payload", false, scm.NewNil(), nil) {
 					panic("stored declaration was not retired")
 				}
 			}()
@@ -124,7 +124,7 @@ func TestSchemaColumnRetirementIntrinsicallyRetiresDefaultAtomically(t *testing.
 			target.Insert([]string{"id", "payload"}, [][]scm.Scmer{{scm.NewInt(12), scm.NewString("private")}}, nil, scm.NewNil(), false, nil, tx)
 			before := target.schema.catalogRowsLocked(tx)
 			point := tx.CreateSavepoint()
-			if !tx.dropPublicColumn(target, "payload", false, scm.NewSlice(recipe)) {
+			if !tx.dropPublicColumn(target, "payload", false, scm.NewSlice(recipe), nil) {
 				t.Fatal("defaulted column was not retired")
 			}
 			if len(target.Columns) != 1 || target.Columns[0].Name != "id" {
@@ -180,7 +180,7 @@ func TestRejectedColumnRetirementNeverPublishesDefaultClearPrefix(t *testing.T) 
 			var failure any
 			func() {
 				defer func() { failure = recover() }()
-				tx.dropPublicColumn(target, "payload", false, expected)
+				tx.dropPublicColumn(target, "payload", false, expected, nil)
 			}()
 			if failure == nil {
 				t.Fatal("dependency/stale recipe did not refuse the retirement")
@@ -214,7 +214,7 @@ func TestSchemaColumnRetirementRestoresExactNativeCalendarDefault(t *testing.T) 
 	tx := NewTxContext(TxACID)
 	defer tx.Rollback()
 	point := tx.CreateSavepoint()
-	if !tx.dropPublicColumn(target, "created_at", false, recipe) {
+	if !tx.dropPublicColumn(target, "created_at", false, recipe, nil) {
 		t.Fatal("native-date default retirement failed")
 	}
 	tx.RollbackToSavepoint(point)

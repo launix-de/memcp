@@ -56,7 +56,7 @@ func TestLifecyclePublicationSurvivesRejectedStatementAndOriginalRewind(t *testi
 					if fault := <-done; fault != nil {
 						panic(fault)
 					}
-					return current.dropPublicColumn(target, "payload", false, scm.NewNil())
+					return current.dropPublicColumn(target, "payload", false, scm.NewNil(), nil)
 				})
 			}()
 			if fmt.Sprint(failure) != "transactional column retirement requires lifecycle consumers to be removed" || tx.State != TxActive || len(target.Columns) != 2 {

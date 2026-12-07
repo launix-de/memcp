@@ -944,7 +944,7 @@ if the user is not allowed to access this property, the function will throw an e
 ))
 (if (has? (show "system") "user") true (begin
 	(print "creating table system.user")
-	(eval (parse_sql "system" "CREATE TABLE `user`(username text, password text, admin boolean DEFAULT FALSE) ENGINE=SAFE" (lambda (schema tblname write) true)))
+	((lambda (tx) (eval (sql_queryplan_bind_tx_calls (parse_sql "system" "CREATE TABLE `user`(username text, password text, admin boolean DEFAULT FALSE) ENGINE=SAFE" (lambda (schema tblname write) true))))) nil)
 	(insert (table "system" false "user" false nil) '("username" "password" "admin") '('("root" (password (arg "root-password" "admin")) true)))
 ))
 
@@ -980,8 +980,18 @@ if the user is not allowed to access this property, the function will throw an e
 /* error query log table */
 (if (not (has? (show "system_statistic") "errors")) (begin
 	(print "creating table system_statistic.errors")
-	(eval (parse_sql "system_statistic" "CREATE TABLE errors(datetime text, database text, user text, query text, error text) ENGINE=SLOPPY" (lambda (schema tblname write) true)))
+	((lambda (tx) (eval (sql_queryplan_bind_tx_calls (parse_sql "system_statistic" "CREATE TABLE errors(datetime text, database text, user text, query text, error text) ENGINE=SLOPPY" (lambda (schema tblname write) true))))) nil)
 ))
+
+/* Adaptive cache telemetry has one process bootstrap declaration. Query
+execution may already retain this database's definition read while deciding
+whether a shared cache has paid for itself; it must only update its rows. */
+(createtable "system_statistic" "group_cache_candidates"
+	(list
+		(list "unique" "PRIMARY" (list "canonical_name"))
+		(list "column" "canonical_name" "text" (list) (list))
+		(list "column" "accumulated_ns" "int" (list) (list)))
+	(list "engine" "sloppy") true)
 
 /* global counter incremented on each logged error — used by dashboard WebSocket to trigger refresh */
 (set error_log_counter (newsession))
@@ -1010,20 +1020,20 @@ qry    — query text (pass "" when unknown) */
 /* print log table */
 (if (not (has? (show "system_statistic") "logs")) (begin
 	(print "creating table system_statistic.logs")
-	(eval (parse_sql "system_statistic" "CREATE TABLE logs(datetime text, message text) ENGINE=SLOPPY" (lambda (schema tblname write) true)))
+	((lambda (tx) (eval (sql_queryplan_bind_tx_calls (parse_sql "system_statistic" "CREATE TABLE logs(datetime text, message text) ENGINE=SLOPPY" (lambda (schema tblname write) true))))) nil)
 ))
 
 /* access control: which user can access which database */
 (if (has? (show "system") "access") true (begin
 	(print "creating table system.access")
-	(eval (parse_sql "system" "CREATE TABLE `access`(username text, database text) ENGINE=SAFE" (lambda (schema tblname write) true)))
+	((lambda (tx) (eval (sql_queryplan_bind_tx_calls (parse_sql "system" "CREATE TABLE `access`(username text, database text) ENGINE=SAFE" (lambda (schema tblname write) true))))) nil)
 ))
 
 /* Logical SQL views. Both the original SELECT and neutral parser IR are kept;
 the latter is expanded before logical planning and never materialized. */
 (if (has? (show "system") "views") true (begin
 	(print "creating table system.views")
-	(eval (parse_sql "system" "CREATE TABLE `views`(`database` text, `name` text, `dialect` text, `sql` text, `ir` text) ENGINE=SAFE" (lambda (schema tblname write) true)))
+	((lambda (tx) (eval (sql_queryplan_bind_tx_calls (parse_sql "system" "CREATE TABLE `views`(`database` text, `name` text, `dialect` text, `sql` text, `ir` text) ENGINE=SAFE" (lambda (schema tblname write) true))))) nil)
 ))
 
 

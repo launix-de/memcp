@@ -122,7 +122,7 @@ func TestLogicalIndexOriginalDecisionAndConstraintSafety(t *testing.T) {
 	if !mutateLogicalIndex(tbl, first, "add", tx) || len(tbl.LogicalIndexes) != 1 || len(tbl.logicalIndexesForTx(tx)) != 1 {
 		t.Fatal("index addition failed the original-T common header selection")
 	}
-	requirePanic(t, func() { tx.dropPublicColumn(tbl, "payload", false, scm.NewNil()) })
+	requirePanic(t, func() { tx.dropPublicColumn(tbl, "payload", false, scm.NewNil(), nil) })
 	tx.RollbackToSavepoint(sp)
 	if len(tbl.logicalIndexesForTx(tx)) != 0 || len(tbl.LogicalIndexes) != 0 {
 		t.Fatal("index savepoint did not restore selected header")

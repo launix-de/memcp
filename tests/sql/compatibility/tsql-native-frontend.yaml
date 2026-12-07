@@ -3486,7 +3486,7 @@ test_cases:
 - name: ISNULL converts a selected textual replacement to the first numeric declaration
   setup:
   - sql: DROP TABLE IF EXISTS tsql_null_contract_input
-  - scm: "(eval (parse_sql \"memcp-tests\"\n  \"CREATE TABLE tsql_null_contract_input(id INT PRIMARY KEY,i SMALLINT,txt NVARCHAR(8) COLLATE utf8mb4_general_ci,cs NVARCHAR(8) COLLATE bin,natural NVARCHAR(8) COLLATE en_ci)\"\n  nil (newsession) nil))\n"
+  - scm: "((lambda (tx) (eval (sql_queryplan_bind_tx_calls (parse_sql \"memcp-tests\"\n  \"CREATE TABLE tsql_null_contract_input(id INT PRIMARY KEY,i SMALLINT,txt NVARCHAR(8) COLLATE utf8mb4_general_ci,cs NVARCHAR(8) COLLATE bin,natural NVARCHAR(8) COLLATE en_ci)\"\n  nil (newsession) nil)))) nil)\n"
   - sql: INSERT tsql_null_contract_input VALUES(1,7,N'A',N'A',N'a2'),(2,NULL,NULL,NULL,NULL)
   - sql: DROP TABLE IF EXISTS tsql_null_money
   - sql: CREATE TABLE tsql_null_money(id INT PRIMARY KEY,m MONEY,s SMALLMONEY)

@@ -391,17 +391,7 @@ test_cases:
     data:
     - true
 - name: Generated join truth access preserves nonempty and empty runtime carriers
-  scm: |
-    (begin
-      (define src (sql_capture_source_declarations '("a" "memcp-tests" "trace_asset" false nil nil) nil nil false))
-      (define input (source_table_expr src))
-      (define narrow (scheme "(scan_recset nil (table \"memcp-tests\" false \"trace_asset\" false nil) '() '() '(\"id\") (lambda (id) (equal? id 1)))"))
-      (define absent (scheme "(scan_recset nil (table \"memcp-tests\" false \"trace_asset\" false nil) '() '() '(\"id\") (lambda (id) (equal? id -1)))"))
-      (list
-        (recset_count (eval (join_truth_access_source '() src input (list nil narrow))))
-        (recset_count (eval (join_truth_access_source '() src input (list absent))))
-        (equal? (eval (join_truth_access_source '() src input (list nil)))
-                (table "memcp-tests" false "trace_asset" false nil))))
+  scm: "(begin\n  (define src (sql_capture_source_declarations '(\"a\" \"memcp-tests\" \"trace_asset\" false nil nil) nil nil false))\n  (define input (source_table_expr src))\n  (define narrow (scheme \"(scan_recset nil (table \\\"memcp-tests\\\" false \\\"trace_asset\\\" false nil) '() '() '(\\\"id\\\") (lambda (id) (equal? id 1)))\"))\n  (define absent (scheme \"(scan_recset nil (table \\\"memcp-tests\\\" false \\\"trace_asset\\\" false nil) '() '() '(\\\"id\\\") (lambda (id) (equal? id -1)))\"))\n  (list\n    (recset_count ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (join_truth_access_source '() src input (list nil narrow))))) nil))\n    (recset_count ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (join_truth_access_source '() src input (list absent))))) nil))\n    (equal? ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (join_truth_access_source '() src input (list nil))))) nil)\n            (table \"memcp-tests\" false \"trace_asset\" false nil))))\n"
   expect:
     data:
     - - 1

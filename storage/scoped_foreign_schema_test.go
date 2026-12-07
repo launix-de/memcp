@@ -263,7 +263,7 @@ func TestScopedForeignDefiniteCommitAbortRestoresBothEndpoints(t *testing.T) {
 	probe := &compatibleHeaderWALProbe{mode: "abort", hook: func() {}}
 	restore := compatibleHeaderInstallWALProbe(t, anchor.schema, probe)
 	defer restore()
-	if !anchor.DropColumn(tx, "payload", scm.NewNil()) || probe.faultSeen {
+	if !anchor.DropColumn(tx, "payload", scm.NewNil(), nil) || probe.faultSeen {
 		t.Fatal("real column retirement did not stage before the COMMIT-only WAL fault")
 	}
 	err := tx.Commit()
@@ -372,7 +372,7 @@ func TestScopedForeignNilConstructorCommitAbortHasNoUnreturnedChild(t *testing.T
 	staged := false
 	initializer := scm.NewFunc(func(args ...scm.Scmer) scm.Scmer {
 		original := scmerToTxContext(args[0])
-		staged = anchor.DropColumn(original, "payload", scm.NewNil())
+		staged = anchor.DropColumn(original, "payload", scm.NewNil(), nil)
 		return scm.NewNil()
 	})
 	failure := schemaSourceCaught(func() { scopedForeignCreate(anchor.schema, scope, ".nil_commit_abort", nil, initializer) })

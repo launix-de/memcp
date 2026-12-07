@@ -7,10 +7,10 @@ metadata:
   requires_tds: true
   isolated: true
 setup:
-- scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS dbaccess_reader" nil (newsession) nil))
-- scm: (eval (parse_sql "memcp-tests" "CREATE USER dbaccess_reader IDENTIFIED BY 'pw'" nil (newsession) nil))
+- scm: "((lambda (tx) (eval (sql_queryplan_bind_tx_calls (parse_sql \"memcp-tests\" \"DROP USER IF EXISTS dbaccess_reader\" nil (newsession) nil)))) nil)"
+- scm: "((lambda (tx) (eval (sql_queryplan_bind_tx_calls (parse_sql \"memcp-tests\" \"CREATE USER dbaccess_reader IDENTIFIED BY 'pw'\" nil (newsession) nil)))) nil)"
 cleanup:
-- scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS dbaccess_reader" nil (newsession) nil))
+- scm: "((lambda (tx) (eval (sql_queryplan_bind_tx_calls (parse_sql \"memcp-tests\" \"DROP USER IF EXISTS dbaccess_reader\" nil (newsession) nil)))) nil)"
 test_cases:
 - name: Administrator can access the existing database using mixed case
   sql: SELECT HAS_DBACCESS(N'MEMCP-TESTS') AS allowed
@@ -32,7 +32,7 @@ test_cases:
   sql: SELECT HAS_DBACCESS(N'dbaccess_missing') AS allowed
   expect: {rows: 1, data: [{allowed: null}]}
 - name: Grant native database access
-  scm: (eval (parse_sql "memcp-tests" "GRANT ALL ON `memcp-tests`.* TO dbaccess_reader" nil (newsession) nil))
+  scm: "((lambda (tx) (eval (sql_queryplan_bind_tx_calls (parse_sql \"memcp-tests\" \"GRANT ALL ON `memcp-tests`.* TO dbaccess_reader\" nil (newsession) nil)))) nil)"
 - name: Cached access probe observes a new grant
   username: dbaccess_reader
   password: pw
@@ -62,7 +62,7 @@ test_cases:
         data: [{allowed: null}]
         column_types: [{name: allowed, type: INT}]
 - name: Revoke native database access
-  scm: (eval (parse_sql "memcp-tests" "REVOKE ALL ON `memcp-tests`.* FROM dbaccess_reader" nil (newsession) nil))
+  scm: "((lambda (tx) (eval (sql_queryplan_bind_tx_calls (parse_sql \"memcp-tests\" \"REVOKE ALL ON `memcp-tests`.* FROM dbaccess_reader\" nil (newsession) nil)))) nil)"
 - name: Cached access probe observes revocation
   username: dbaccess_reader
   password: pw

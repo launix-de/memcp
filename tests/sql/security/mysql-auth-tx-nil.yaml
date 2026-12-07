@@ -241,12 +241,7 @@ test_cases:
           expect:
             rows: 1
             data: [{result: 42}]
-        - sql: |
-            (scan nil (table "system" false "user" false)
-              (list 369436175368192 (scan_boundary "equal" "username" 0 0 true true "" false))
-              '("auth_scan_nil_other") '() (lambda () true) '("$update")
-              (lambda (acc update) (begin (update '("admin" false)) (+ acc 1)))
-              0 +)
+        - sql: "(scan nil (table \"system\" false \"user\" false nil)\n  (list 369436175368192 (scan_boundary \"equal\" \"username\" 0 0 true true \"\" false))\n  '(\"auth_scan_nil_other\") '() (lambda () true) '(\"$update\")\n  (lambda (acc update) (begin (update '(\"admin\" false)) (+ acc 1)))\n  0 +)\n"
           expect:
             rows: 1
             data: [{result: 1}]

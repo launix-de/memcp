@@ -246,3 +246,48 @@ func (t *table) allocateColumnStorage(c *column, columns []*column) {
 		c.Name, c.visibleName = ".column:"+uuid.NewString(), requested
 	}
 }
+
+// A present bool is an explicit native visible-name comparison request. False
+// means exact spelling; true adds the same generic Unicode fold used by the
+// existing column namespace. Nil/omission retains strict physical names.
+func columnDropNameComparison(arguments []scm.Scmer, index int) *bool {
+	if len(arguments) <= index || arguments[index].IsNil() {
+		return nil
+	}
+	if !arguments[index].IsBool() {
+		panic("column name comparison requires bool or nil")
+	}
+	ignoreCase := arguments[index].Bool()
+	return &ignoreCase
+}
+
+// The caller owns the actual working declarations under its existing writer
+// or scoped layout lease. Never substitute a public metadata snapshot here.
+func columnDropOrdinal(columns []*column, name string, comparison *bool) int {
+	if comparison == nil {
+		for i, c := range columns {
+			if c.Name == name {
+				return i
+			}
+		}
+		return -1
+	}
+	// Match the existing visible directory: exact names win before folding;
+	// a folded collision retains the first source ordinal.
+	exact := -1
+	for i, c := range columns {
+		if c.displayName() == name {
+			exact = i
+		}
+	}
+	if exact >= 0 || !*comparison {
+		return exact
+	}
+	folded := scm.CaseFoldKey(name)
+	for i, c := range columns {
+		if scm.CaseFoldKey(c.displayName()) == folded {
+			return i
+		}
+	}
+	return -1
+}

@@ -920,9 +920,14 @@ fields and ordering retain their executable formulas and declared contracts. */
 		(define source (source_with_declarations (list name database name false nil nil) declarations))
 		(define target_entries (binding_scope_entries (list source) '() "duplicate-update"
 			(list '() '() "duplicate-update" planning_session) 0))
-		(define entries (if (equal?? name "VALUES") target_entries
-			(append target_entries
-				(list "VALUES" (list "VALUES" nil nil false nil nil) (binding_column_catalog '()) false nil))))
-		(define bound (bind_query_expr (list entries) value "duplicate-update"
+		/* VALUES is a qualified incoming-row namespace, not a second FROM
+		source competing with ordinary target references. Its known directory
+		and SQL declarations come from the same selected target metadata. */
+		(define incoming (source_with_declarations (list "VALUES" nil nil false nil nil) declarations))
+		(define incoming_entries (list (list "VALUES" incoming
+			(binding_column_catalog (map (source_columns incoming) (lambda (column) (column "Field")))) true nil)))
+		(define scopes (if (equal?? name "VALUES") (list target_entries)
+			(list target_entries incoming_entries)))
+		(define bound (bind_query_expr scopes value "duplicate-update"
 			(list '() '() "duplicate-update" planning_session)))
-		(sql_type_formula (map entries binding_entry_source) bound))))
+		(sql_type_formula (map (merge scopes) binding_entry_source) bound))))

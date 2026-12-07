@@ -44,7 +44,7 @@ func TestDefiniteACIDCommitAbortRestoresOriginalSchemaAndDrainsOwner(t *testing.
 			probe := &compatibleHeaderWALProbe{mode: "abort", hook: func() {}}
 			restore := compatibleHeaderInstallWALProbe(t, target.schema, probe)
 			defer restore()
-			if !target.DropColumn(tx, "payload", scm.NewNil()) || tx.State != TxActive || len(target.Columns) != 1 || probe.columnSeen || probe.faultSeen {
+			if !target.DropColumn(tx, "payload", scm.NewNil(), nil) || tx.State != TxActive || len(target.Columns) != 1 || probe.columnSeen || probe.faultSeen {
 				t.Fatal("actual column producer did not stage before the COMMIT-only WAL fault")
 			}
 			if target.showColumnsSnapshot.Load().metadata.declarations == before {

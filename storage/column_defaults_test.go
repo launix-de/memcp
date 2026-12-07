@@ -504,7 +504,7 @@ func TestAddedNullableRetiredNameDoesNotRestoreOldValues(t *testing.T) {
 	if result := RebuildTable(tbl, true, false, nil); result.err != nil {
 		t.Fatal(result)
 	}
-	tbl.DropColumn(nil, "reused", scm.NewNil())
+	tbl.DropColumn(nil, "reused", scm.NewNil(), nil)
 	// This reload is about to perform real DDL. Use its actual registered
 	// native owner, rather than the read-only private reload helper.
 	db := newDatabase()
