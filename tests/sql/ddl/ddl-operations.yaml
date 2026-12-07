@@ -486,6 +486,73 @@ test_cases:
         - true
     cleanup:
     - sql: DROP TABLE IF EXISTS ddl_policy_probe
+  - name: SET completion retains numeric value
+    session_id: set-completion-probe
+    sql: SET @completion_value = 10
+    expect:
+      affected_rows: 0
+  - name: SET readback retains numeric value
+    session_id: set-completion-probe
+    sql: SELECT @completion_value AS value
+    expect:
+      rows: 1
+      data:
+      - value: 10
+  - name: SET completion retains ordered assignments
+    session_id: set-completion-probe
+    sql: SET @completion_value = @completion_value + 1, @completion_copy := @completion_value
+      + 2
+    expect:
+      affected_rows: 0
+  - name: SET readback retains ordered assignments
+    session_id: set-completion-probe
+    sql: SELECT @completion_value AS value, @completion_copy AS copy
+    expect:
+      rows: 1
+      data:
+      - value: 11
+        copy: 13
+  - name: SET completion retains string value
+    session_id: set-completion-probe
+    sql: SET SESSION @completion_text = 'complete'
+    expect:
+      affected_rows: 0
+  - name: SET readback retains string value
+    session_id: set-completion-probe
+    sql: SELECT @completion_text AS value
+    expect:
+      rows: 1
+      data:
+      - value: complete
+  - name: SET completion retains NULL value
+    session_id: set-completion-probe
+    sql: SET @completion_value = NULL
+    expect:
+      affected_rows: 0
+  - name: SET readback retains NULL value
+    session_id: set-completion-probe
+    sql: SELECT @completion_value AS value
+    expect:
+      rows: 1
+      data:
+      - value: null
+  - name: SET completion retains DEFAULT value
+    session_id: set-completion-probe
+    sql: SET @completion_text = DEFAULT
+    expect:
+      affected_rows: 0
+  - name: SET readback retains DEFAULT value
+    session_id: set-completion-probe
+    sql: SELECT @completion_text AS value
+    expect:
+      rows: 1
+      data:
+      - value: null
+  - name: SET completion retains runtime failures
+    session_id: set-completion-probe
+    sql: SET @completion_value = (SELECT value FROM completion_missing_relation)
+    expect:
+      error: true
 
 cleanup:
   # Clean up created users to keep suite idempotent
