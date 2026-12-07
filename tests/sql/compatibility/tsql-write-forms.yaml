@@ -14,14 +14,13 @@ setup:
 - sql: INSERT INTO write_ambiguous VALUES(2,10)
 - sql: DROP TABLE IF EXISTS write_target
 - sql: DROP TABLE IF EXISTS write_source
-- sql: CREATE TABLE write_target(id INT PRIMARY KEY,value INT DEFAULT 7,label NVARCHAR(30)
-    DEFAULT N'new',tiny TINYINT)
+- sql: CREATE TABLE write_target(id INT PRIMARY KEY,value INT DEFAULT 7,label NVARCHAR(30) DEFAULT N'new',tiny TINYINT)
 - sql: CREATE TABLE write_source(id INT PRIMARY KEY,target_id INT,value INT)
 - sql: INSERT INTO write_target VALUES(1,10,N'a',2),(2,20,N'b',3),(3,30,NULL,NULL)
 - sql: INSERT INTO write_source VALUES(1,1,4),(2,2,5),(3,2,5)
 - sql: DROP TABLE IF EXISTS write_contract
-- sql: CREATE TABLE write_contract(id INT IDENTITY PRIMARY KEY,value INT NOT NULL
-    DEFAULT 8,label NVARCHAR(30),clock DATETIME DEFAULT GETDATE())
+- sql: CREATE TABLE write_contract(id INT IDENTITY PRIMARY KEY,value INT NOT NULL DEFAULT 8,label NVARCHAR(30),clock DATETIME
+    DEFAULT GETDATE())
 - sql: INSERT INTO write_contract(value,label) VALUES(10,N'x'),(20,NULL)
 - sql: DROP TABLE IF EXISTS write_composite
 - sql: CREATE TABLE write_composite(tenant INT,id INT,value INT,PRIMARY KEY(tenant,id))
@@ -47,16 +46,15 @@ setup:
 - sql: DROP TABLE IF EXISTS write_limit
 - sql: CREATE TABLE write_limit(id INT IDENTITY PRIMARY KEY,value INT DEFAULT 7)
 - sql: DROP TABLE IF EXISTS write_defaults
-- sql: CREATE TABLE write_defaults(id INT PRIMARY KEY,value INT DEFAULT 7,label NVARCHAR(20)
-    DEFAULT N'new',nullable_value INT,clock DATETIME DEFAULT GETDATE())
+- sql: CREATE TABLE write_defaults(id INT PRIMARY KEY,value INT DEFAULT 7,label NVARCHAR(20) DEFAULT N'new',nullable_value
+    INT,clock DATETIME DEFAULT GETDATE())
 - sql: DROP TABLE IF EXISTS write_merge
 - sql: CREATE TABLE write_merge(id INT PRIMARY KEY,value INT)
 - sql: INSERT INTO write_merge VALUES(1,10),(2,20)
 - sql: DROP TABLE IF EXISTS write_guard_source
 - sql: DROP TABLE IF EXISTS write_guard_update
 - sql: DROP TABLE IF EXISTS write_guard_delete
-- sql: CREATE TABLE write_guard_source(id INT PRIMARY KEY,code INT,CONSTRAINT unique_write_source
-    UNIQUE(code))
+- sql: CREATE TABLE write_guard_source(id INT PRIMARY KEY,code INT,CONSTRAINT unique_write_source UNIQUE(code))
 - sql: CREATE TABLE write_guard_update(id INT PRIMARY KEY,value INT)
 - sql: CREATE TABLE write_guard_delete(id INT PRIMARY KEY,value INT)
 - sql: INSERT INTO write_guard_source VALUES(1,1),(2,2)
@@ -64,15 +62,13 @@ setup:
 - sql: INSERT INTO write_guard_delete VALUES(1,20)
 - sql: DROP TABLE IF EXISTS write_guard_common_source
 - sql: DROP TABLE IF EXISTS write_guard_common
-- sql: CREATE TABLE write_guard_common_source(id INT PRIMARY KEY,code INT,CONSTRAINT
-    unique_write_common UNIQUE(code))
+- sql: CREATE TABLE write_guard_common_source(id INT PRIMARY KEY,code INT,CONSTRAINT unique_write_common UNIQUE(code))
 - sql: CREATE TABLE write_guard_common(id INT PRIMARY KEY,value INT)
 - sql: INSERT INTO write_guard_common_source VALUES(1,1),(2,2)
 - sql: INSERT INTO write_guard_common VALUES(1,10)
 - sql: DROP TABLE IF EXISTS write_guard_null_source
 - sql: DROP TABLE IF EXISTS write_guard_null_target
-- sql: CREATE TABLE write_guard_null_source(id INT PRIMARY KEY,code INT,CONSTRAINT
-    unique_write_null UNIQUE(code))
+- sql: CREATE TABLE write_guard_null_source(id INT PRIMARY KEY,code INT,CONSTRAINT unique_write_null UNIQUE(code))
 - sql: CREATE TABLE write_guard_null_target(id INT PRIMARY KEY,code INT,value INT)
 - sql: INSERT INTO write_guard_null_source VALUES(1,NULL)
 - sql: INSERT INTO write_guard_null_target VALUES(1,NULL,10)
@@ -80,14 +76,12 @@ setup:
 - sql: DROP TABLE IF EXISTS write_guard_text_target
 - sql: DROP TABLE IF EXISTS write_guard_float_source
 - sql: DROP TABLE IF EXISTS write_guard_float_target
-- sql: CREATE TABLE write_guard_text_source(code VARCHAR(20) PRIMARY KEY,value INT)
-- sql: CREATE TABLE write_guard_text_target(id INT PRIMARY KEY,code VARCHAR(20),value
-    INT)
+- sql: CREATE TABLE write_guard_text_source(code VARCHAR(20) COLLATE Latin1_General_BIN2 PRIMARY KEY,value INT)
+- sql: CREATE TABLE write_guard_text_target(id INT PRIMARY KEY,code VARCHAR(20),value INT)
 - sql: INSERT INTO write_guard_text_source VALUES('row',1),('ROW',2)
 - sql: INSERT INTO write_guard_text_target VALUES(1,'row',10)
 - sql: CREATE TABLE write_guard_float_source(id BIGINT PRIMARY KEY,value INT)
-- sql: CREATE TABLE write_guard_float_target(id INT PRIMARY KEY,probe FLOAT,value
-    INT)
+- sql: CREATE TABLE write_guard_float_target(id INT PRIMARY KEY,probe FLOAT,value INT)
 - sql: INSERT INTO write_guard_float_source VALUES(9007199254740992,1),(9007199254740993,2)
 - sql: INSERT INTO write_guard_float_target VALUES(1,9007199254740992.0,10)
 - sql: DROP TABLE IF EXISTS write_guard_empty_source
@@ -100,15 +94,14 @@ setup:
 - sql: DROP TABLE IF EXISTS write_guard_trigger_target
 - sql: CREATE TABLE write_guard_trigger_event(id INT PRIMARY KEY)
 - sql: CREATE TABLE write_guard_trigger_audit(value INT)
-- sql: CREATE TABLE write_guard_trigger_source(id INT PRIMARY KEY,code INT,amount
-    INT,CONSTRAINT unique_write_trigger_source UNIQUE(code))
+- sql: CREATE TABLE write_guard_trigger_source(id INT PRIMARY KEY,code INT,amount INT,CONSTRAINT unique_write_trigger_source
+    UNIQUE(code))
 - sql: CREATE TABLE write_guard_trigger_target(id INT PRIMARY KEY,value INT)
 - sql: INSERT INTO write_guard_trigger_source VALUES(1,1,1)
 - sql: INSERT INTO write_guard_trigger_target VALUES(1,20)
 test_cases:
 - name: UPDATE alias resolves its actual native target
-  sql: UPDATE t SET value=s.value FROM write_target AS t JOIN write_source AS s ON
-    t.id=s.id WHERE t.id=1
+  sql: UPDATE t SET value=s.value FROM write_target AS t JOIN write_source AS s ON t.id=s.id WHERE t.id=1
   expect:
     affected_rows: 1
 - name: Joined update changes only the target row
@@ -123,8 +116,7 @@ test_cases:
     - id: 3
       value: 30
 - name: Repeated source matches update one native target once
-  sql: UPDATE t SET value=t.value+1 FROM write_ambiguous t JOIN write_source s ON
-    t.id=s.target_id WHERE t.id=2
+  sql: UPDATE t SET value=t.value+1 FROM write_ambiguous t JOIN write_source s ON t.id=s.target_id WHERE t.id=2
   expect:
     affected_rows: 1
   noncritical: true
@@ -136,8 +128,7 @@ test_cases:
     - value: 11
   noncritical: true
 - name: UPDATE target need not be listed in FROM
-  sql: UPDATE write_target SET value=s.value+1 FROM write_source s WHERE write_target.id=s.id
-    AND write_target.id=1
+  sql: UPDATE write_target SET value=s.value+1 FROM write_source s WHERE write_target.id=s.id AND write_target.id=1
   expect:
     affected_rows: 1
 - name: Unchanged UPDATE counts matched native rows
@@ -146,8 +137,7 @@ test_cases:
     affected_rows: 1
   noncritical: true
 - name: Self join honors the specified mutation target alias
-  sql: UPDATE dst SET value=src.value FROM write_target src JOIN write_target dst
-    ON dst.id=3 AND src.id=1
+  sql: UPDATE dst SET value=src.value FROM write_target src JOIN write_target dst ON dst.id=3 AND src.id=1
   expect:
     affected_rows: 1
   noncritical: true
@@ -228,22 +218,20 @@ test_cases:
   expect:
     affected_rows: 1
 - name: Different source matches still update the target once
-  sql: UPDATE t SET value=s.value FROM write_ambiguous t JOIN write_source s ON t.id=s.target_id
-    WHERE t.id=2
+  sql: UPDATE t SET value=s.value FROM write_ambiguous t JOIN write_source s ON t.id=s.target_id WHERE t.id=2
   expect:
     affected_rows: 1
   noncritical: true
 - name: Ambiguous source match selects one valid source value
-  sql: SELECT CASE WHEN value IN(5,6) THEN 1 ELSE 0 END AS valid FROM write_ambiguous
-    WHERE id=2
+  sql: SELECT CASE WHEN value IN(5,6) THEN 1 ELSE 0 END AS valid FROM write_ambiguous WHERE id=2
   expect:
     rows: 1
     data:
     - valid: 1
   noncritical: true
 - name: Grouped source relation feeds one native target mutation
-  sql: UPDATE t SET value=s.total FROM write_target t JOIN (SELECT target_id,SUM(value)
-    AS total FROM write_source GROUP BY target_id) s ON t.id=s.target_id WHERE t.id=2
+  sql: UPDATE t SET value=s.total FROM write_target t JOIN (SELECT target_id,SUM(value) AS total FROM write_source GROUP BY
+    target_id) s ON t.id=s.target_id WHERE t.id=2
   expect:
     affected_rows: 1
 - name: Grouped source assignments persist their aggregate value
@@ -253,8 +241,7 @@ test_cases:
     data:
     - value: 11
 - name: Left joined native targets preserve unmatched rows
-  sql: UPDATE t SET value=COALESCE(s.value,0) FROM write_target t LEFT JOIN write_source
-    s ON t.id=s.id AND s.id=0 WHERE t.id=3
+  sql: UPDATE t SET value=COALESCE(s.value,0) FROM write_target t LEFT JOIN write_source s ON t.id=s.id AND s.id=0 WHERE t.id=3
   expect:
     affected_rows: 1
 - name: Left joined missing source uses declared fallback
@@ -269,8 +256,7 @@ test_cases:
     affected_rows: 0
   session_id: write-forms-transaction
 - name: Joined mutation participates in existing native transaction
-  sql: UPDATE t SET value=15 FROM write_target t JOIN write_source s ON t.id=s.id
-    WHERE t.id=2
+  sql: UPDATE t SET value=15 FROM write_target t JOIN write_source s ON t.id=s.id WHERE t.id=2
   expect:
     affected_rows: 1
   session_id: write-forms-transaction
@@ -372,8 +358,7 @@ test_cases:
   expect:
     affected_rows: 1
 - name: Default expression writes retain nonnull datetime
-  sql: SELECT value,CASE WHEN clock IS NOT NULL THEN 1 ELSE 0 END AS present FROM
-    write_contract WHERE id=1
+  sql: SELECT value,CASE WHEN clock IS NOT NULL THEN 1 ELSE 0 END AS present FROM write_contract WHERE id=1
   expect:
     rows: 1
     data:
@@ -394,8 +379,7 @@ test_cases:
     data:
     - n: 1
 - name: Joined updates deduplicate the complete composite native key
-  sql: UPDATE t SET value=25 FROM write_composite t JOIN write_source s ON t.id=s.id
-    WHERE t.tenant=2
+  sql: UPDATE t SET value=25 FROM write_composite t JOIN write_source s ON t.id=s.id WHERE t.tenant=2
   expect:
     affected_rows: 1
 - name: Composite native mutation retains its tenant boundary
@@ -419,8 +403,7 @@ test_cases:
     - tenant: 2
       value: 25
 - name: UPDATE OUTPUT needs actual claimed old and new row images
-  sql: UPDATE write_return SET value=value+1 OUTPUT deleted.value AS old_value,inserted.value
-    AS new_value WHERE id=1
+  sql: UPDATE write_return SET value=value+1 OUTPUT deleted.value AS old_value,inserted.value AS new_value WHERE id=1
   expect:
     rows: 1
     data:
@@ -442,21 +425,18 @@ test_cases:
     - id: 2
   noncritical: true
 - name: MERGE matched update uses a consistent native match domain
-  sql: MERGE INTO write_merge AS t USING write_source AS s ON t.id=s.id WHEN MATCHED
-    THEN UPDATE SET value=s.value;
+  sql: MERGE INTO write_merge AS t USING write_source AS s ON t.id=s.id WHEN MATCHED THEN UPDATE SET value=s.value;
   expect:
     affected_rows: 2
   noncritical: true
 - name: MERGE rejects several sources updating one target
-  sql: MERGE INTO write_merge AS t USING write_source AS s ON t.id=s.target_id WHEN
-    MATCHED THEN UPDATE SET value=s.value;
+  sql: MERGE INTO write_merge AS t USING write_source AS s ON t.id=s.target_id WHEN MATCHED THEN UPDATE SET value=s.value;
   expect:
     error: true
     contains: multiple source rows
   noncritical: true
 - name: Qualified object cannot select an arbitrary self join alias
-  sql: UPDATE dbo.write_return SET value=1 FROM write_return a JOIN write_return b
-    ON a.id=b.id
+  sql: UPDATE dbo.write_return SET value=1 FROM write_return a JOIN write_return b ON a.id=b.id
   expect:
     error: true
     contains: ambiguous write target
@@ -485,16 +465,25 @@ test_cases:
   sql: UPDATE write_return SET id+=2147483647 WHERE id=1
   expect:
     error: true
-    contains: integer conversion overflow
+    contains:
+    - '8115'
+    - arithmetic integer overflow
+- name: Rejected compound integer overflow preserves the native row identity
+  sql: SELECT id FROM write_return WHERE id=1
+  expect:
+    rows: 1
+    data:
+    - id: 1
 - name: Native distinct NULL key retains its generic declaration
-  scm: "(createkey (table \"memcp-tests\" false \"write_null_distinct\" false nil) \"nullable_key\" true '(\"code\") nil '(\"nulls_not_distinct\" false))"
+  scm: (createkey (table "memcp-tests" false "write_null_distinct" false nil) "nullable_key" true '("code") nil '("nulls_not_distinct"
+    false))
   expect:
     result: true
 - name: Null safe lookup honors distinct native NULL keys
   scm: |-
     (begin
-      (define t (sql_capture_source_declarations '("t" "memcp-tests" "write_null_target" false nil nil) nil nil false))
-      (define s (sql_capture_source_declarations '("s" "memcp-tests" "write_null_distinct" false nil nil) nil nil false))
+      (define t '("t" "memcp-tests" "write_null_target" false nil (sql_relation_declarations "memcp-tests" "write_null_target" nil)))
+      (define s '("s" "memcp-tests" "write_null_distinct" false nil (sql_relation_declarations "memcp-tests" "write_null_distinct" nil)))
       (define scol (list (quote get_column) "s" false "code" false))
       (define tcol (list (quote get_column) "t" false "code" false))
       (source_is_unique_lookup_from_sources? (list t s) "t" (list t) s '()
@@ -505,8 +494,8 @@ test_cases:
 - name: Null safe lookup honors equal native NULL keys
   scm: |-
     (begin
-      (define t (sql_capture_source_declarations '("t" "memcp-tests" "write_null_target" false nil nil) nil nil false))
-      (define s (sql_capture_source_declarations '("s" "memcp-tests" "write_null_equal" false nil nil) nil nil false))
+      (define t '("t" "memcp-tests" "write_null_target" false nil (sql_relation_declarations "memcp-tests" "write_null_target" nil)))
+      (define s '("s" "memcp-tests" "write_null_equal" false nil (sql_relation_declarations "memcp-tests" "write_null_equal" nil)))
       (define scol (list (quote get_column) "s" false "code" false))
       (define tcol (list (quote get_column) "t" false "code" false))
       (source_is_unique_lookup_from_sources? (list t s) "t" (list t) s '()
@@ -515,8 +504,8 @@ test_cases:
   expect:
     result: true
 - name: Nullable distinct NULL source cannot authorize repeated mutation
-  sql: UPDATE t SET value=s.value FROM write_null_target t JOIN write_null_distinct
-    s ON t.code=s.code OR (t.code IS NULL AND s.code IS NULL)
+  sql: UPDATE t SET value=s.value FROM write_null_target t JOIN write_null_distinct s ON t.code=s.code OR (t.code IS NULL
+    AND s.code IS NULL)
   expect:
     error: true
     contains: one proven source match
@@ -527,8 +516,7 @@ test_cases:
     data:
     - value: 10
 - name: Changing a joined target binding mutates its frozen native identity once
-  sql: UPDATE t SET match_key=s.id+1 FROM write_halloween t JOIN write_source s ON
-    t.match_key=s.id
+  sql: UPDATE t SET match_key=s.id+1 FROM write_halloween t JOIN write_source s ON t.match_key=s.id
   expect:
     affected_rows: 1
   noncritical: true
@@ -540,8 +528,7 @@ test_cases:
     - match_key: 2
   noncritical: true
 - name: Self join can mutate columns disjoint from its source readset
-  sql: UPDATE dst SET value=25 FROM write_self src JOIN write_self dst ON dst.id=2
-    AND src.id=1
+  sql: UPDATE dst SET value=25 FROM write_self src JOIN write_self dst ON dst.id=2 AND src.id=1
   expect:
     affected_rows: 1
 - name: Disjoint self join honors its declared target alias
@@ -602,8 +589,8 @@ test_cases:
   expect:
     affected_rows: 0
 - name: Optional INTO preserves bounded native rows and identity reservation
-  sql: SELECT COUNT(*) AS n,MIN(id) AS first_id,MAX(id) AS last_id,MIN(value) AS first_value,MAX(value) AS last_value
-    FROM write_limit WHERE value>=90
+  sql: SELECT COUNT(*) AS n,MIN(id) AS first_id,MAX(id) AS last_id,MIN(value) AS first_value,MAX(value) AS last_value FROM
+    write_limit WHERE value>=90
   expect:
     rows: 1
     data:
@@ -629,8 +616,8 @@ test_cases:
   expect:
     affected_rows: 2
 - name: Explicit DEFAULT cells retain typed values and clock expressions
-  sql: SELECT id,value,label,nullable_value,CASE WHEN clock IS NOT NULL THEN 1 ELSE
-    0 END AS has_clock FROM write_defaults ORDER BY id
+  sql: SELECT id,value,label,nullable_value,CASE WHEN clock IS NOT NULL THEN 1 ELSE 0 END AS has_clock FROM write_defaults
+    ORDER BY id
   expect:
     rows: 2
     data:
@@ -655,8 +642,7 @@ test_cases:
     error: true
     contains: nonnullable column has no usable DEFAULT
 - name: A cached UPDATE records its native source unique contract
-  sql: UPDATE t SET value=value+1 FROM write_guard_update t JOIN write_guard_source
-    s ON t.id=s.code
+  sql: UPDATE t SET value=value+1 FROM write_guard_update t JOIN write_guard_source s ON t.id=s.code
   expect:
     affected_rows: 1
 - name: A cached DELETE records its native source unique contract
@@ -676,8 +662,7 @@ test_cases:
   expect:
     affected_rows: 1
 - name: Cached UPDATE cannot retain a dropped single match proof
-  sql: UPDATE t SET value=value+1 FROM write_guard_update t JOIN write_guard_source
-    s ON t.id=s.code
+  sql: UPDATE t SET value=value+1 FROM write_guard_update t JOIN write_guard_source s ON t.id=s.code
   expect:
     error: true
     contains: one proven source match
@@ -699,14 +684,12 @@ test_cases:
     data:
     - value: 20
 - name: mysql native joined UPDATE caches its source contract
-  sql: UPDATE write_guard_common, write_guard_common_source SET value=value+1 WHERE
-    write_guard_common.id=write_guard_common_source.code
+  sql: UPDATE write_guard_common, write_guard_common_source SET value=value+1 WHERE write_guard_common.id=write_guard_common_source.code
   syntax: mysql
   expect:
     affected_rows: 1
 - name: psql native joined UPDATE caches its source contract
-  sql: UPDATE write_guard_common, write_guard_common_source SET value=value+1 WHERE
-    write_guard_common.id=write_guard_common_source.code
+  sql: UPDATE write_guard_common, write_guard_common_source SET value=value+1 WHERE write_guard_common.id=write_guard_common_source.code
   syntax: psql
   expect:
     affected_rows: 1
@@ -719,15 +702,13 @@ test_cases:
   expect:
     affected_rows: 1
 - name: mysql cached joined UPDATE refuses a dropped native proof
-  sql: UPDATE write_guard_common, write_guard_common_source SET value=value+1 WHERE
-    write_guard_common.id=write_guard_common_source.code
+  sql: UPDATE write_guard_common, write_guard_common_source SET value=value+1 WHERE write_guard_common.id=write_guard_common_source.code
   syntax: mysql
   expect:
     error: true
     contains: one proven source match
 - name: psql cached joined UPDATE refuses a dropped native proof
-  sql: UPDATE write_guard_common, write_guard_common_source SET value=value+1 WHERE
-    write_guard_common.id=write_guard_common_source.code
+  sql: UPDATE write_guard_common, write_guard_common_source SET value=value+1 WHERE write_guard_common.id=write_guard_common_source.code
   syntax: psql
   expect:
     error: true
@@ -739,8 +720,8 @@ test_cases:
     data:
     - value: 12
 - name: A cached null safe write requires equal NULL uniqueness
-  sql: UPDATE t SET value=value+1 FROM write_guard_null_target t JOIN write_guard_null_source
-    s ON t.code=s.code OR (t.code IS NULL AND s.code IS NULL)
+  sql: UPDATE t SET value=value+1 FROM write_guard_null_target t JOIN write_guard_null_source s ON t.code=s.code OR (t.code
+    IS NULL AND s.code IS NULL)
   expect:
     affected_rows: 1
 - name: Retire the original equal NULL declaration
@@ -748,7 +729,8 @@ test_cases:
   expect:
     affected_rows: 0
 - name: Replace source uniqueness with distinct NULL semantics
-  scm: "(createkey (table \"memcp-tests\" false \"write_guard_null_source\" false nil) \"unique_write_null\" true '(\"code\") nil '(\"nulls_not_distinct\" false))"
+  scm: (createkey (table "memcp-tests" false "write_guard_null_source" false nil) "unique_write_null" true '("code") nil '("nulls_not_distinct"
+    false))
   expect:
     result: true
 - name: A distinct NULL source can publish another NULL key
@@ -756,8 +738,8 @@ test_cases:
   expect:
     affected_rows: 1
 - name: Cached null safe UPDATE cannot retain old key options
-  sql: UPDATE t SET value=value+1 FROM write_guard_null_target t JOIN write_guard_null_source
-    s ON t.code=s.code OR (t.code IS NULL AND s.code IS NULL)
+  sql: UPDATE t SET value=value+1 FROM write_guard_null_target t JOIN write_guard_null_source s ON t.code=s.code OR (t.code
+    IS NULL AND s.code IS NULL)
   expect:
     error: true
     contains: one proven source match
@@ -768,8 +750,8 @@ test_cases:
     data:
     - value: 11
 - name: text comparison cannot authorize mutation from a different native key relation
-  sql: UPDATE t SET value=t.value+1 FROM write_guard_text_target t JOIN write_guard_text_source
-    s ON t.code=s.code
+  sql: UPDATE t SET value=t.value+1 FROM write_guard_text_target t JOIN write_guard_text_source s ON t.code COLLATE Latin1_General_CI_AS=s.code
+    COLLATE Latin1_General_CI_AS
   expect:
     error: true
     contains: one proven source match
@@ -780,8 +762,8 @@ test_cases:
     data:
     - value: 10
 - name: text comparison needs a native frozen target domain for one mutation
-  sql: UPDATE t SET value=t.value+1 FROM write_guard_text_target t JOIN write_guard_text_source
-    s ON t.code=s.code
+  sql: UPDATE t SET value=t.value+1 FROM write_guard_text_target t JOIN write_guard_text_source s ON t.code COLLATE Latin1_General_CI_AS=s.code
+    COLLATE Latin1_General_CI_AS
   expect:
     affected_rows: 1
   noncritical: true
@@ -793,8 +775,7 @@ test_cases:
     - value: 11
   noncritical: true
 - name: float comparison cannot authorize mutation from a different native key relation
-  sql: UPDATE t SET value=t.value+1 FROM write_guard_float_target t JOIN write_guard_float_source
-    s ON t.probe=s.id
+  sql: UPDATE t SET value=t.value+1 FROM write_guard_float_target t JOIN write_guard_float_source s ON t.probe=s.id
   expect:
     error: true
     contains: one proven source match
@@ -805,8 +786,7 @@ test_cases:
     data:
     - value: 10
 - name: float comparison needs a native frozen target domain for one mutation
-  sql: UPDATE t SET value=t.value+1 FROM write_guard_float_target t JOIN write_guard_float_source
-    s ON t.probe=s.id
+  sql: UPDATE t SET value=t.value+1 FROM write_guard_float_target t JOIN write_guard_float_source s ON t.probe=s.id
   expect:
     affected_rows: 1
   noncritical: true
@@ -818,8 +798,7 @@ test_cases:
     - value: 11
   noncritical: true
 - name: An integral valued FLOAT literal retains its approximate frontend contract
-  sql: UPDATE t SET value=t.value+1 FROM write_guard_float_target t JOIN write_guard_float_source
-    s ON s.id=9007199254740992e0
+  sql: UPDATE t SET value=t.value+1 FROM write_guard_float_target t JOIN write_guard_float_source s ON s.id=9007199254740992e0
   expect:
     error: true
     contains: one proven source match
@@ -830,8 +809,7 @@ test_cases:
     data:
     - value: 10
 - name: A declared exact integer literal selects one native large key
-  sql: UPDATE t SET value=t.value+1 FROM write_guard_float_target t JOIN write_guard_float_source
-    s ON s.id=9007199254740992
+  sql: UPDATE t SET value=t.value+1 FROM write_guard_float_target t JOIN write_guard_float_source s ON s.id=9007199254740992
   expect:
     affected_rows: 1
 - name: Large exact integer key mutation changes its target once
@@ -841,8 +819,8 @@ test_cases:
     data:
     - value: 11
 - name: Frontend numeric literal terminals are distinct from Boolean syntax nodes
-  scm: |-
-    (map '(0 1 true false) (lambda (literal) (sql_info_type (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil false))) literal))))
+  scm: (map '(0 1 true false) (lambda (literal) (sql_info_type (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations
+    source nil nil false))) literal))))
   expect:
     result:
     - BIGINT
@@ -850,38 +828,49 @@ test_cases:
     - BOOLEAN
     - BOOLEAN
 - name: An actual empty native target cannot produce an unproved joined mutation
-  sql: UPDATE e SET value=s.value FROM write_guard_empty_target e JOIN write_guard_empty_source
-    s ON e.id=s.id
+  sql: UPDATE e SET value=s.value FROM write_guard_empty_target e JOIN write_guard_empty_source s ON e.id=s.id
   expect:
     affected_rows: 0
 - name: Empty target does not suppress source column binding errors
-  sql: UPDATE e SET value=s.missing FROM write_guard_empty_target e JOIN write_guard_empty_source
-    s ON e.id=s.id
+  sql: UPDATE e SET value=s.missing FROM write_guard_empty_target e JOIN write_guard_empty_source s ON e.id=s.id
   expect:
     error: true
 - name: Empty target does not suppress invalid assignment columns
-  sql: UPDATE e SET missing=s.value FROM write_guard_empty_target e JOIN write_guard_empty_source
-    s ON e.id=s.id
+  sql: UPDATE e SET missing=s.value FROM write_guard_empty_target e JOIN write_guard_empty_source s ON e.id=s.id
   expect:
     error: true
 - name: A language-defined trigger retains its joined source contract
   syntax: mysql
-  sql: CREATE TRIGGER write_guard_trigger_mutation AFTER INSERT ON write_guard_trigger_event
-    FOR EACH ROW BEGIN UPDATE write_guard_trigger_target t JOIN write_guard_trigger_source
-    s ON t.id=s.code SET value=t.value+s.amount; END
+  sql: CREATE TRIGGER write_guard_trigger_mutation AFTER INSERT ON write_guard_trigger_event FOR EACH ROW BEGIN UPDATE write_guard_trigger_target
+    t JOIN write_guard_trigger_source s ON t.id=s.code SET value=t.value+s.amount; END
   expect:
-    affected_rows: 1
+    affected_rows: 0
+    result_contains: '"affected_rows"'
+- name: 'Completed MySQL declaration is present: A language-defined trigger retains its joined source contract'
+  syntax: mysql
+  sql: SHOW CREATE TRIGGER write_guard_trigger_mutation
+  expect:
+    rows: 1
+    data:
+    - Trigger: write_guard_trigger_mutation
 - name: Record actual trigger target mutations
   syntax: mysql
-  sql: CREATE TRIGGER write_guard_trigger_changes AFTER UPDATE ON write_guard_trigger_target
-    FOR EACH ROW BEGIN INSERT INTO write_guard_trigger_audit (`value`) VALUES(NEW.`value`);
-    END
+  sql: CREATE TRIGGER write_guard_trigger_changes AFTER UPDATE ON write_guard_trigger_target FOR EACH ROW BEGIN INSERT INTO
+    write_guard_trigger_audit (`value`) VALUES(NEW.`value`); END
   expect:
-    affected_rows: 1
+    affected_rows: 0
+    result_contains: '"affected_rows"'
+- name: 'Completed MySQL declaration is present: Record actual trigger target mutations'
+  syntax: mysql
+  sql: SHOW CREATE TRIGGER write_guard_trigger_changes
+  expect:
+    rows: 1
+    data:
+    - Trigger: write_guard_trigger_changes
 - name: Refresh source statistics without changing the declaration contract
-  scm: "(rebuild (table \"memcp-tests\" false \"write_guard_trigger_source\" false nil) true false)"
+  scm: (rebuild (table "memcp-tests" false "write_guard_trigger_source" false nil) true false)
 - name: Refresh target statistics without invalidating inline mutation contracts
-  scm: "(rebuild (table \"memcp-tests\" false \"write_guard_trigger_target\" false nil) true false)"
+  scm: (rebuild (table "memcp-tests" false "write_guard_trigger_target" false nil) true false)
 - name: Initial trigger invocation has one declared source match
   sql: INSERT INTO write_guard_trigger_event VALUES(1)
   expect:
@@ -1059,18 +1048,29 @@ test_cases:
   setup:
   - sql: DROP TABLE IF EXISTS bitmask_boolean
   - sql: CREATE TABLE bitmask_boolean(id INT PRIMARY KEY,flags BIT)
-  - sql: INSERT bitmask_boolean VALUES(1,1)
-  sql: UPDATE bitmask_boolean SET flags &= 0
-  noncritical: true
-  expect: {rows: 1, data: [{affected_rows: 1}]}
-- name: Bitmask rejected BIT column compound assignment leaves its value intact
-  sql: SELECT flags AS value,flags & CAST(1 AS BIT) AS masked FROM bitmask_boolean
-  noncritical: true
+  - sql: INSERT bitmask_boolean VALUES(1,1),(2,NULL)
+  sql: UPDATE bitmask_boolean SET flags &= 0; SELECT id,flags AS value,flags & CAST(1 AS BIT) AS masked FROM bitmask_boolean
+    ORDER BY id
   expect:
-    rows: 1
+    rows: 2
     data:
-    - value: false
+    - id: 1
+      value: false
       masked: false
+    - id: 2
+      value: null
+      masked: null
+- name: Bitmask rejected BIT column compound assignment leaves its value intact
+  sql: SELECT id,flags AS value,flags & CAST(1 AS BIT) AS masked FROM bitmask_boolean ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      value: false
+      masked: false
+    - id: 2
+      value: null
+      masked: null
   cleanup:
   - sql: DROP TABLE bitmask_boolean
 - name: A stable unique join allows changing a cross source residual predicate
@@ -1098,27 +1098,73 @@ test_cases:
   expect:
     affected_rows: 0
 - name: A NULL aware residual can initialize a value without changing key bindings
-  sql: UPDATE t SET value=s.value FROM write_composite t JOIN write_source s ON t.id=s.id WHERE t.value IS NULL
-    OR t.value<>s.value
+  sql: UPDATE t SET value=s.value FROM write_composite t JOIN write_source s ON t.id=s.id WHERE t.value IS NULL OR t.value<>s.value
   expect:
     affected_rows: 2
 - name: mysql joined UPDATE preserves stable bindings while replacing a compared value
   syntax: mysql
   setup:
   - sql: UPDATE write_composite SET value=10
-  sql: UPDATE write_composite,write_source SET value=write_source.value WHERE write_composite.id=write_source.id
-    AND write_composite.value<>write_source.value
+  sql: UPDATE write_composite,write_source SET value=write_source.value WHERE write_composite.id=write_source.id AND write_composite.value<>write_source.value
   expect:
     affected_rows: 2
 - name: psql joined UPDATE preserves stable bindings while replacing a compared value
   syntax: psql
   setup:
   - sql: UPDATE write_composite SET value=10
-  sql: UPDATE write_composite,write_source SET value=write_source.value WHERE write_composite.id=write_source.id
-    AND write_composite.value<>write_source.value
+  sql: UPDATE write_composite,write_source SET value=write_source.value WHERE write_composite.id=write_source.id AND write_composite.value<>write_source.value
   expect:
     affected_rows: 2
+- name: TSQL UPDATE counts changed and unchanged matches including NULL assignments
+  setup:
+  - sql: CREATE TABLE write_count_target(id INT PRIMARY KEY,value INT)
+  - sql: CREATE TABLE write_count_source(id INT PRIMARY KEY)
+  - sql: INSERT INTO write_count_target VALUES(1,10),(2,NULL),(3,30)
+  - sql: INSERT INTO write_count_source VALUES(1),(2),(3)
+  sql: UPDATE write_count_target SET value=COALESCE(value,20)
+  expect:
+    rows: 1
+    data:
+    - affected_rows: 3
+- name: Bounded unchanged TSQL UPDATE counts only its admitted target
+  sql: UPDATE TOP(1) write_count_target SET value=value WHERE id=1
+  expect:
+    rows: 1
+    data:
+    - affected_rows: 1
+- name: Joined unchanged TSQL UPDATE counts each unique target match once
+  sql: UPDATE t SET value=t.value FROM write_count_target AS t JOIN write_count_source AS s ON t.id=s.id
+  expect:
+    rows: 1
+    data:
+    - affected_rows: 3
+- name: Unmatched TSQL UPDATE returns an explicit zero count
+  sql: UPDATE write_count_target SET value=99 WHERE id=99
+  expect:
+    rows: 1
+    data:
+    - affected_rows: 0
+- name: MySQL unchanged UPDATE preserves changed row counting on the same native relation
+  syntax: mysql
+  sql: UPDATE write_count_target SET value=value
+  expect:
+    rows: 1
+    data:
+    - affected_rows: 0
+- name: Count selection preserves every native value after all update paths
+  sql: SELECT id,value FROM write_count_target ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      value: 10
+    - id: 2
+      value: 20
+    - id: 3
+      value: 30
 cleanup:
+- sql: DROP TABLE IF EXISTS write_count_source
+- sql: DROP TABLE IF EXISTS write_count_target
 - sql: DROP TABLE IF EXISTS write_guard_trigger_event
 - sql: DROP TABLE IF EXISTS write_guard_trigger_audit
 - sql: DROP TABLE IF EXISTS write_guard_trigger_source

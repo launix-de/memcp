@@ -33,6 +33,7 @@ setup:
           '("a" "b" "c")
           (map (produceN 60000) (lambda (i) (list i 2 3))))
         (rebuild))
+
 test_cases:
   - name: "Sixteen bound integer columns preserve comparison results"
     sql: "SELECT COUNT(*) AS n FROM typed_filter_wide WHERE c0<c1 AND c2<c3 AND c4<c5 AND c6<c7 AND c8<c9 AND c10<c11 AND c12<c13 AND c14<c15"

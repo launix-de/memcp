@@ -1,3 +1,13 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Compare identical literal INSERT/UPDATE/DELETE workloads on base and candidate.
+# Assert data effects here; query-cache-growth.yaml separately enforces the DML
+# cache-key bounds introduced by literal parameterization. Requiring those new
+# bounds during baseline measurement would abort A/B before comparison.
+#
+# Each case rebuilds its table, disables warmup and runs once because INSERT,
+# increment and DELETE workloads cannot safely reuse their mutated fixture.
 metadata:
   performance_shard_weight: 2
   version: '1.0'
@@ -12,24 +22,14 @@ test_cases:
   - sql: DROP TABLE IF EXISTS dlc_bench
   - sql: CREATE TABLE dlc_bench (id INT PRIMARY KEY, col INT) ENGINE=sloppy
   - scm: (rebuild (table "memcp-tests" false "dlc_bench" false nil) true false)
-  scm: |
-    (begin
-      (define sess (newsession))
-      (sess "username" "root")
-      (sess "schema" "memcp-tests")
-      (define cache (newcachemap))
-      (define exec (lambda (q) (sql_execute_formula sess nil
-        (cached_parse cache "sql" (list parse_sql) "memcp-tests" q nil "root" sess true nil)
-        (lambda (row) nil) (lambda (_fields) nil) '())))
-      (map (produceN 500) (lambda (i)
-        (exec (concat "INSERT INTO dlc_bench VALUES (" (string i) ", " (string (* i 2)) ")"))))
-      (define acc (newsession)) (acc "n" 0)
-      (sql_execute_formula sess nil
-        (cached_parse cache "sql" (list parse_sql) "memcp-tests" "SELECT COUNT(*) AS n FROM dlc_bench" nil "root" sess true nil)
-        (lambda (row) (acc "n" (get_assoc row "n"))) (lambda (_fields) nil) '())
-      (if (equal? (acc "n") 500)
-        true
-        (error (concat "rows=" (acc "n")))))
+  scm: "(begin\n  (define sess (newsession))\n  (sess \"username\" \"root\")\n  (sess \"schema\" \"memcp-tests\")\n  (define\
+    \ cache (newcachemap))\n  (define exec (lambda (q) (sql_execute_formula sess nil\n    (cached_parse cache \"sql\" (list\
+    \ parse_sql) \"memcp-tests\" q nil \"root\" sess true nil)\n    (lambda (row) nil) (lambda (_fields) nil) (list))))\n\
+    \  (map (produceN 500) (lambda (i)\n    (exec (concat \"INSERT INTO dlc_bench VALUES (\" (string i) \", \" (string (*\
+    \ i 2)) \")\"))))\n  (define acc (newsession)) (acc \"n\" 0)\n  (sql_execute_formula sess nil\n    (cached_parse cache\
+    \ \"sql\" (list parse_sql) \"memcp-tests\" \"SELECT COUNT(*) AS n FROM dlc_bench\" nil \"root\" sess true nil)\n    (lambda\
+    \ (row) (acc \"n\" (get_assoc row \"n\"))) (lambda (_fields) nil) (list))\n  (if (equal? (acc \"n\") 500)\n    true\n\
+    \    (error (concat \"rows=\" (acc \"n\")))))\n"
   expect:
     rows: 1
     result_contains:
@@ -41,33 +41,17 @@ test_cases:
   setup:
   - sql: DROP TABLE IF EXISTS dlc_bench
   - sql: CREATE TABLE dlc_bench (id INT PRIMARY KEY, col INT) ENGINE=sloppy
-  - scm: |
-      (begin
-        (insert (table "memcp-tests" false "dlc_bench" false nil) '("id" "col")
-          (map (produceN 500) (lambda (i) (list i (* i 2)))))
-        (rebuild (table "memcp-tests" false "dlc_bench" false nil) true false)
-        true)
-  scm: |
-    (begin
-      (define sess (newsession))
-      (sess "username" "root")
-      (sess "schema" "memcp-tests")
-      (define cache (newcachemap))
-      (map (produceN 500) (lambda (i)
-        (sql_execute_formula sess nil
-          (cached_parse cache "sql" (list parse_sql) "memcp-tests"
-            (concat "UPDATE dlc_bench SET col = col + 1 WHERE id = " (string i))
-            nil "root" sess true nil)
-          (lambda (row) nil) (lambda (_fields) nil) '())))
-      (define acc (newsession)) (acc "s" 0)
-      (sql_execute_formula sess nil
-        (cached_parse cache "sql" (list parse_sql) "memcp-tests" "SELECT SUM(col) AS s FROM dlc_bench" nil "root" sess true nil)
-        (lambda (row) (acc "s" (get_assoc row "s"))) (lambda (_fields) nil) '())
-      /* every row's col was 2*id, then incremented by exactly 1 once each:
-      sum(2*id for id in [0,500)) + 500 = 2*124750 + 500 = 250000 */
-      (if (equal? (acc "s") 250000)
-        true
-        (error (concat "sum=" (acc "s")))))
+  - scm: "(begin\n  (insert (table \"memcp-tests\" false \"dlc_bench\" false nil) '(\"id\" \"col\")\n    (map (produceN 500)\
+      \ (lambda (i) (list i (* i 2)))))\n  (rebuild (table \"memcp-tests\" false \"dlc_bench\" false nil) true false)\n  true)\n"
+  scm: "(begin\n  (define sess (newsession))\n  (sess \"username\" \"root\")\n  (sess \"schema\" \"memcp-tests\")\n  (define\
+    \ cache (newcachemap))\n  (map (produceN 500) (lambda (i)\n    (sql_execute_formula sess nil\n      (cached_parse cache\
+    \ \"sql\" (list parse_sql) \"memcp-tests\"\n        (concat \"UPDATE dlc_bench SET col = col + 1 WHERE id = \" (string\
+    \ i))\n        nil \"root\" sess true nil)\n      (lambda (row) nil) (lambda (_fields) nil) (list))))\n  (define acc (newsession))\
+    \ (acc \"s\" 0)\n  (sql_execute_formula sess nil\n    (cached_parse cache \"sql\" (list parse_sql) \"memcp-tests\" \"\
+    SELECT SUM(col) AS s FROM dlc_bench\" nil \"root\" sess true nil)\n    (lambda (row) (acc \"s\" (get_assoc row \"s\")))\
+    \ (lambda (_fields) nil) (list))\n  /* every row's col was 2*id, then incremented by exactly 1 once each:\n  sum(2*id\
+    \ for id in [0,500)) + 500 = 2*124750 + 500 = 250000 */\n  (if (equal? (acc \"s\") 250000)\n    true\n    (error (concat\
+    \ \"sum=\" (acc \"s\")))))\n"
   expect:
     rows: 1
     result_contains:
@@ -79,30 +63,15 @@ test_cases:
   setup:
   - sql: DROP TABLE IF EXISTS dlc_bench
   - sql: CREATE TABLE dlc_bench (id INT PRIMARY KEY, col INT) ENGINE=sloppy
-  - scm: |
-      (begin
-        (insert (table "memcp-tests" false "dlc_bench" false nil) '("id" "col")
-          (map (produceN 250) (lambda (i) (list i i))))
-        (rebuild (table "memcp-tests" false "dlc_bench" false nil) true false)
-        true)
-  scm: |
-    (begin
-      (define sess (newsession))
-      (sess "username" "root")
-      (sess "schema" "memcp-tests")
-      (define cache (newcachemap))
-      (define q "DELETE FROM dlc_bench WHERE TRUE LIMIT 1")
-      (map (produceN 250) (lambda (i)
-        (sql_execute_formula sess nil
-          (cached_parse cache "sql" (list parse_sql) "memcp-tests" q nil "root" sess true nil)
-          (lambda (row) nil) (lambda (_fields) nil) '())))
-      (define acc (newsession)) (acc "n" 0)
-      (sql_execute_formula sess nil
-        (cached_parse cache "sql" (list parse_sql) "memcp-tests" "SELECT COUNT(*) AS n FROM dlc_bench" nil "root" sess true nil)
-        (lambda (row) (acc "n" (get_assoc row "n"))) (lambda (_fields) nil) '())
-      (if (equal? (acc "n") 0)
-        true
-        (error (concat "remaining=" (acc "n")))))
+  - scm: "(begin\n  (insert (table \"memcp-tests\" false \"dlc_bench\" false nil) '(\"id\" \"col\")\n    (map (produceN 250)\
+      \ (lambda (i) (list i i))))\n  (rebuild (table \"memcp-tests\" false \"dlc_bench\" false nil) true false)\n  true)\n"
+  scm: "(begin\n  (define sess (newsession))\n  (sess \"username\" \"root\")\n  (sess \"schema\" \"memcp-tests\")\n  (define\
+    \ cache (newcachemap))\n  (define q \"DELETE FROM dlc_bench WHERE TRUE LIMIT 1\")\n  (map (produceN 250) (lambda (i)\n\
+    \    (sql_execute_formula sess nil\n      (cached_parse cache \"sql\" (list parse_sql) \"memcp-tests\" q nil \"root\"\
+    \ sess true nil)\n      (lambda (row) nil) (lambda (_fields) nil) (list))))\n  (define acc (newsession)) (acc \"n\" 0)\n\
+    \  (sql_execute_formula sess nil\n    (cached_parse cache \"sql\" (list parse_sql) \"memcp-tests\" \"SELECT COUNT(*) AS\
+    \ n FROM dlc_bench\" nil \"root\" sess true nil)\n    (lambda (row) (acc \"n\" (get_assoc row \"n\"))) (lambda (_fields)\
+    \ nil) (list))\n  (if (equal? (acc \"n\") 0)\n    true\n    (error (concat \"remaining=\" (acc \"n\")))))\n"
   expect:
     rows: 1
     result_contains:

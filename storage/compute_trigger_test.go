@@ -1178,6 +1178,9 @@ func TestCompactNativeDateFrame(t *testing.T) {
 			t.Fatal("mixed scalar reader consumed the enclosing trailer")
 		}
 	}
+	var mixedRestored storageSCMERExact
+	mixedRestored.Deserialize(bytes.NewReader(saved.Bytes()[1:]))
+	assertMixedTextScalarReaders(t, &mixedRestored, []scm.Scmer{values[0], scm.NewInt(7)})
 }
 
 func TestCompactNativeDateReaders(t *testing.T) {

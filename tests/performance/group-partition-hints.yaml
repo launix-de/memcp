@@ -22,6 +22,7 @@ setup:
           (map (produceN 60000) (lambda (i)
             (list i (+ 1700000000 i) (mod i 40) (mod (floor (/ i 40)) 40) (floor (/ i 1600))))))
         (rebuild (table "memcp-tests" false "partition_hint_source" false nil)) true)
+
 test_cases:
   - name: Correlated ID and time group initialization
     # Measure fresh group-table initialization once; do not hide it in warmups.
@@ -32,7 +33,7 @@ test_cases:
     timeout: 30
     setup:
       - scm: '(settings "ShardSize" 12000)'
-    scm: "((lambda (tx) (eval (sql_queryplan_bind_tx_calls (group_cache_partition_plan \"memcp-tests\" \"partition_hint_source\" \"s\"\n  (sql_capture_source_declarations '(\"s\" \"memcp-tests\" \"partition_hint_source\" false true nil) nil nil false)\n  \"partition_hint_diagonal\"\n  (list (list 'get_column \"s\" false \"id\" false) (list 'get_column \"s\" false \"event_time\" false))\n  '(\"k0\" \"k1\"))))) nil)\n"
+    scm: "(begin\n  /* This consumer only asks whether the source is a base relation.\n  Use the runtime's existing source selector to preserve its tuple ABI;\n  the newer declarations slot is unused, so it honestly remains nil. */\n  (define source '(\"s\" \"memcp-tests\" \"partition_hint_source\" false true))\n  (define source (if (source_is_base_table? source) source (merge (list source (list nil)))))\n  ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (group_cache_partition_plan \"memcp-tests\" \"partition_hint_source\" \"s\" source\n    \"partition_hint_diagonal\"\n    (list (list 'get_column \"s\" false \"id\" false) (list 'get_column \"s\" false \"event_time\" false))\n    '(\"k0\" \"k1\"))))) nil))\n"
     expect: {data: [true]}
 
   - name: Independent three-dimensional group initialization
@@ -44,7 +45,7 @@ test_cases:
     timeout: 30
     setup:
       - scm: '(settings "ShardSize" 12000)'
-    scm: "((lambda (tx) (eval (sql_queryplan_bind_tx_calls (group_cache_partition_plan \"memcp-tests\" \"partition_hint_source\" \"s\"\n  (sql_capture_source_declarations '(\"s\" \"memcp-tests\" \"partition_hint_source\" false true nil) nil nil false)\n  \"partition_hint_uniform\"\n  (list (list 'get_column \"s\" false \"a\" false) (list 'get_column \"s\" false \"b\" false) (list 'get_column \"s\" false \"c\" false))\n  '(\"k0\" \"k1\" \"k2\"))))) nil)\n"
+    scm: "(begin\n  /* This consumer only asks whether the source is a base relation.\n  Use the runtime's existing source selector to preserve its tuple ABI;\n  the newer declarations slot is unused, so it honestly remains nil. */\n  (define source '(\"s\" \"memcp-tests\" \"partition_hint_source\" false true))\n  (define source (if (source_is_base_table? source) source (merge (list source (list nil)))))\n  ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (group_cache_partition_plan \"memcp-tests\" \"partition_hint_source\" \"s\" source\n    \"partition_hint_uniform\"\n    (list (list 'get_column \"s\" false \"a\" false) (list 'get_column \"s\" false \"b\" false) (list 'get_column \"s\" false \"c\" false))\n    '(\"k0\" \"k1\" \"k2\"))))) nil))\n"
     expect: {data: [true]}
 
   - name: Oversized three-dimensional group initialization
@@ -56,7 +57,7 @@ test_cases:
     timeout: 30
     setup:
       - scm: '(settings "ShardSize" 4000)'
-    scm: "((lambda (tx) (eval (sql_queryplan_bind_tx_calls (group_cache_partition_plan \"memcp-tests\" \"partition_hint_source\" \"s\"\n  (sql_capture_source_declarations '(\"s\" \"memcp-tests\" \"partition_hint_source\" false true nil) nil nil false)\n  \"partition_hint_oversized\"\n  (list (list 'get_column \"s\" false \"a\" false) (list 'get_column \"s\" false \"b\" false) (list 'get_column \"s\" false \"c\" false))\n  '(\"k0\" \"k1\" \"k2\"))))) nil)\n"
+    scm: "(begin\n  /* This consumer only asks whether the source is a base relation.\n  Use the runtime's existing source selector to preserve its tuple ABI;\n  the newer declarations slot is unused, so it honestly remains nil. */\n  (define source '(\"s\" \"memcp-tests\" \"partition_hint_source\" false true))\n  (define source (if (source_is_base_table? source) source (merge (list source (list nil)))))\n  ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (group_cache_partition_plan \"memcp-tests\" \"partition_hint_source\" \"s\" source\n    \"partition_hint_oversized\"\n    (list (list 'get_column \"s\" false \"a\" false) (list 'get_column \"s\" false \"b\" false) (list 'get_column \"s\" false \"c\" false))\n    '(\"k0\" \"k1\" \"k2\"))))) nil))\n"
     expect: {data: [true]}
 
 cleanup:

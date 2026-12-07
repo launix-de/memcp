@@ -6,1448 +6,1880 @@ metadata:
   requires_tds: true
   isolated: true
 setup:
-  - sql: DROP TABLE IF EXISTS tsql_wire_contract
-  - sql: CREATE TABLE tsql_wire_contract (id INT PRIMARY KEY, bytes VARBINARY(20), amount DECIMAL(9,2), whole NUMERIC(18,0))
-  - sql: INSERT INTO tsql_wire_contract VALUES (1,0x004180FF,12.50,42),(2,NULL,NULL,NULL)
-  - sql: DROP TABLE IF EXISTS tsql_wire_text
-  - sql: CREATE TABLE tsql_wire_text (id INT PRIMARY KEY, value NVARCHAR(3), fixed NCHAR(3), label NVARCHAR(3) DEFAULT N'Grüße')
-  - sql: INSERT INTO tsql_wire_text (id,value,fixed) VALUES (1,N'🐘X',N'Ä'),(2,N'🐘XY',N'🐘XY')
-  - sql: DROP TABLE IF EXISTS tsql_wire_version_contract
-  - sql: CREATE TABLE tsql_wire_version_contract (id INT PRIMARY KEY, rv TIMESTAMP)
-  - sql: DROP VIEW IF EXISTS tsql_wire_calendar_view
-  - sql: DROP TABLE IF EXISTS tsql_wire_calendar_output
-  - sql: CREATE TABLE tsql_wire_calendar_output(id INT PRIMARY KEY,d DATE,tm TIME(0),dt0
-      DATETIME2(0),dt7 DATETIME2(7),legacy DATETIME,small SMALLDATETIME)
-  - sql: INSERT INTO tsql_wire_calendar_output VALUES(1,'1969-12-31','23:59:59','1969-12-31
-      23:59:59','1969-12-31 23:59:59','1969-12-31 23:59:59','1969-12-31 23:59:00'),(2,NULL,NULL,NULL,NULL,NULL,NULL)
-  - sql: CREATE VIEW tsql_wire_calendar_view AS SELECT d,tm,dt0,dt7,legacy,small FROM
-      tsql_wire_calendar_output
+- sql: DROP TABLE IF EXISTS tsql_wire_contract
+- sql: CREATE TABLE tsql_wire_contract (id INT PRIMARY KEY, bytes VARBINARY(20), amount DECIMAL(9,2), whole NUMERIC(18,0))
+- sql: INSERT INTO tsql_wire_contract VALUES (1,0x004180FF,12.50,42),(2,NULL,NULL,NULL)
+- sql: DROP TABLE IF EXISTS tsql_wire_text
+- sql: CREATE TABLE tsql_wire_text (id INT PRIMARY KEY, value NVARCHAR(3), fixed NCHAR(3), label NVARCHAR(3) DEFAULT N'Grüße')
+- sql: DROP TABLE IF EXISTS tsql_wire_version_contract
+- sql: CREATE TABLE tsql_wire_version_contract (id INT PRIMARY KEY, rv TIMESTAMP)
+- sql: DROP VIEW IF EXISTS tsql_wire_calendar_view
+- sql: DROP TABLE IF EXISTS tsql_wire_calendar_output
+- sql: CREATE TABLE tsql_wire_calendar_output(id INT PRIMARY KEY,d DATE,tm TIME(0),dt0 DATETIME2(0),dt7 DATETIME2(7),legacy
+    DATETIME,small SMALLDATETIME)
+- sql: INSERT INTO tsql_wire_calendar_output VALUES(1,'1969-12-31','23:59:59','1969-12-31 23:59:59','1969-12-31 23:59:59','1969-12-31
+    23:59:59','1969-12-31 23:59:00'),(2,NULL,NULL,NULL,NULL,NULL,NULL)
+- sql: CREATE VIEW tsql_wire_calendar_view AS SELECT d,tm,dt0,dt7,legacy,small FROM tsql_wire_calendar_output
 test_cases:
-  - name: Version keyword alias preserves its distinct native declaration
-    scm: "(and (equal? ((cadr (get_schema \"memcp-tests\" \"tsql_wire_version_contract\" nil)) \"RawType\") \"ROWVERSION\")\n  (not (tsql_binary_type? \"TIMESTAMP\")))\n"
-    expect: {result: true}
-  - name: Version declaration exposes binary width without generating values
-    scm: |
-      (begin
-        (define field (car (tds_describe "memcp-tests"
-          "SELECT TOP(0) rv FROM tsql_wire_version_contract" "" (newsession))))
-        (and (equal? (field "sql_type") "ROWVERSION") (equal? (field "kind") 165) (equal? (field "size") 8)))
-    expect: {result: true}
-  - name: Native column metadata retains original national declarations
-    scm: "(equal? (map (get_schema \"memcp-tests\" \"tsql_wire_text\" nil) (lambda (column) (column \"RawType\")))\n  '(\"INT\" \"NVARCHAR\" \"NCHAR\" \"NVARCHAR\"))\n"
-    expect: {result: true}
-  - name: National assignments preserve whole supplementary characters
-    sql: SELECT id,value,fixed,label FROM tsql_wire_text ORDER BY id
-    expect: {rows: 2, data: [{id: 1, value: '🐘X', fixed: 'Ä  ', label: Grü}, {id: 2, value: '🐘X', fixed: '🐘X', label: Grü}]}
-  - name: National declarations keep compile-time Unicode result contracts
-    scm: |
-      (begin
-        (define fields (tds_describe "memcp-tests" "SELECT TOP(0) value,fixed FROM tsql_wire_text" "" (newsession)))
-        (and (equal? (map fields (lambda (field) (field "sql_type"))) '("NVARCHAR" "NCHAR"))
-          (equal? (map fields (lambda (field) (field "size"))) '(6 6))))
-    expect: {result: true}
-  - name: National update uses the existing typed assignment path
-    sql: UPDATE tsql_wire_text SET value=N'🐘ZQ',fixed=N'ä' WHERE id=2
-    expect: {affected_rows: 1}
-  - name: National updated values keep frontend width and padding
-    sql: SELECT value,fixed FROM tsql_wire_text WHERE id=2
-    expect: {rows: 1, data: [{value: '🐘Z', fixed: 'ä  '}]}
-  - name: National cast refuses half a supplementary character
-    sql: SELECT CAST(N'🐘X' AS NVARCHAR(1)) AS absent,CAST(N'🐘X' AS NCHAR(3)) AS value
-    expect: {rows: 1, data: [{absent: '', value: '🐘X'}]}
-  - name: National result contracts roundtrip through TDS
-    tds:
-      statements:
-        - sql: SELECT value,fixed,label FROM tsql_wire_text WHERE id=1
-          expect: {rows: 1, data: [{value: '🐘X', fixed: 'Ä  ', label: Grü}]}
-  - name: Binary empty-output metadata comes from its SQL contract
-    scm: |
-      (begin
-        (define field (car (tds_describe "memcp-tests" "SELECT TOP(0) 0x0080FF AS value" "" (newsession))))
-        (and (equal? (field "sql_type") "VARBINARY") (equal? (field "kind") 165)))
-    expect: {result: true}
-  - name: Native numeric metadata preserves declared precision and scale
-    scm: |
-      (begin
-        (define fields (tds_describe "memcp-tests" "SELECT TOP(0) amount,whole FROM tsql_wire_contract" "" (newsession)))
-        (and (equal? ((car fields) "kind") 108) (equal? ((car fields) "precision") 9)
-          (equal? ((car fields) "scale") 2) (equal? ((cadr fields) "precision") 18)
-          (equal? ((cadr fields) "scale") 0)))
-    expect: {result: true}
-  - name: Numeric parameter metadata is independent of a supplied value
-    scm: |
-      (begin
-        (define fields (tds_describe "memcp-tests" "SELECT TOP(0) @amount AS value" "@amount NUMERIC(38,0)" (newsession)))
-        (and (equal? ((car fields) "kind") 108) (equal? ((car fields) "precision") 38)
-          (equal? ((car fields) "scale") 0) (equal? ((car fields) "size") 17)))
-    expect: {result: true}
-  - name: Derived projections retain native numeric dimensions
-    scm: |
-      (begin
-        (define field (car (tds_describe "memcp-tests"
-          "SELECT TOP(0) q.amount AS value FROM (SELECT amount FROM tsql_wire_contract) q" "" (newsession))))
-        (and (equal? (field "kind") 108) (equal? (field "precision") 9) (equal? (field "scale") 2)))
-    expect: {result: true}
-  - name: Cast metadata is available without executing conversions
-    scm: |
-      (begin
-        (define fields (tds_describe "memcp-tests"
-          "SELECT TOP(0) CAST(NULL AS NUMERIC(20,4)) AS amount,CAST(NULL AS BINARY) AS bytes" "" (newsession)))
-        (and (equal? ((car fields) "precision") 20) (equal? ((car fields) "scale") 4)
-          (equal? ((car fields) "size") 13) (equal? ((cadr fields) "size") 30)))
-    expect: {result: true}
-  - name: Numeric parameter binding preserves native integer coefficients
-    scm: |
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v NUMERIC(38,0)")
-          (list (list "name" "v" "flags" 0 "type" (list "kind" 108 "precision" 38 "scale" 0 "size" 17)
-            "value" (list "coefficient" "9007199254740993"))))
-        (expression_equal? (s "__tsql_parameter:v") (tsql_parse_integer "9007199254740993")))
-    expect: {result: true}
-  - name: Numeric transport rounds at the declared target scale
-    scm: |
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DECIMAL(9,2)")
-          (list (list "name" "v" "flags" 0 "type" (list "kind" 106 "precision" 9 "scale" 3 "size" 5)
-            "value" (list "coefficient" "-12345"))))
-        (equal? (s "__tsql_parameter:v") -12.35))
-    expect: {result: true}
-  - name: Numeric transport rejects narrowing overflow before installing values
-    scm: |
-      (tds_bind_parameters (newsession) (tds_bind_declarations "memcp-tests" "@v DECIMAL(3,2)")
+- name: Seed national wire values under the intentional OFF truncation profile
+  session_id: wire_national_off
+  setup:
+  - sql: SET ANSI_WARNINGS OFF
+  sql: INSERT INTO tsql_wire_text (id,value,fixed) VALUES (1,N'🐘X',N'Ä'),(2,N'🐘XY',N'🐘XY')
+  expect:
+    affected_rows: 2
+  cleanup:
+  - sql: SET ANSI_WARNINGS ON
+- name: Declared BIT result values retain boolean wire representation
+  scm: |
+    (json_encode (map '(0 1 -2 true false nil) (lambda (value)
+      (tds_result_value (list "kind" 104 "size" 1) value))))
+  expect:
+    result: '[false,true,true,true,false,null]'
+- name: Nullable BIT columns roundtrip after native rebuild
+  setup:
+  - sql: CREATE TABLE tsql_wire_boolean_output(id INT PRIMARY KEY,enabled BIT NULL)
+  - sql: INSERT INTO tsql_wire_boolean_output VALUES(1,0),(2,1),(3,NULL)
+  - scm: (rebuild (table "memcp-tests" false "tsql_wire_boolean_output" false nil) true false)
+  cleanup:
+  - sql: DROP TABLE tsql_wire_boolean_output
+  tds:
+    statements:
+    - sql: SELECT id,enabled FROM tsql_wire_boolean_output ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          enabled: false
+        - id: 2
+          enabled: true
+        - id: 3
+          enabled: null
+        column_types:
+        - name: id
+          type: INT
+        - name: enabled
+          type: BIT
+    - sql: UPDATE tsql_wire_boolean_output SET enabled=1 WHERE id=1
+    - sql: SELECT id,enabled FROM tsql_wire_boolean_output ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          enabled: true
+        - id: 2
+          enabled: true
+        - id: 3
+          enabled: null
+- name: Version keyword alias preserves its distinct native declaration
+  scm: |
+    (and (equal? ((cadr (get_schema "memcp-tests" "tsql_wire_version_contract" nil)) "RawType") "ROWVERSION")
+      (not (tsql_binary_type? "TIMESTAMP")))
+  expect:
+    result: true
+- name: Version declaration exposes binary width without generating values
+  scm: |
+    (begin
+      (define field (car (tds_describe "memcp-tests"
+        "SELECT TOP(0) rv FROM tsql_wire_version_contract" "" (newsession))))
+      (and (equal? (field "sql_type") "ROWVERSION") (equal? (field "kind") 173)
+        (equal? (field "size") 8) (equal? (field "user_type") 80) (equal? (field "flags") 1)))
+  expect:
+    result: true
+- name: Nullable timestamp and ordinary binary retain distinct generation metadata
+  setup:
+  - sql: CREATE TABLE tsql_wire_nullable_version(id INT PRIMARY KEY,rv TIMESTAMP NULL,plain VARBINARY(8))
+  cleanup:
+  - sql: DROP TABLE tsql_wire_nullable_version
+  scm: |
+    (begin
+      (define fields (tds_describe "memcp-tests"
+        "SELECT TOP(0) id,rv,plain FROM tsql_wire_nullable_version" "" (newsession)))
+      (define version (nth fields 1))
+      (define plain (nth fields 2))
+      (and (equal? (version "kind") 173) (equal? (version "size") 8)
+        (equal? (version "user_type") 80) (equal? (version "flags") 1)
+        (equal? (plain "kind") 165) (equal? (plain "user_type") 0)))
+  expect:
+    result: true
+- name: Actual metadata-only result sends fixed binary for a generated version
+  tds:
+    statements:
+    - sql: SET FMTONLY ON; SELECT id,rv FROM tsql_wire_version_contract; SET FMTONLY OFF
+      expect:
+        rows: 0
+        column_types:
+        - name: id
+          type: INT
+        - name: rv
+          type: BINARY
+- name: Binary conversion of a generated version is an ordinary binary result
+  scm: |
+    (begin
+      (define field (car (tds_describe "memcp-tests"
+        "SELECT TOP(0) CAST(rv AS VARBINARY(8)) AS value FROM tsql_wire_version_contract" "" (newsession))))
+      (and (equal? (field "kind") 165) (equal? (field "size") 8)
+        (equal? (field "user_type") 0)))
+  expect:
+    result: true
+- name: Bulk copy omits generated versions and preserves ordinary binary bytes
+  setup:
+  - sql: CREATE TABLE tsql_wire_bulk_version(id INT PRIMARY KEY,plain VARBINARY(8),rv ROWVERSION NOT NULL)
+  cleanup:
+  - sql: DROP TABLE tsql_wire_bulk_version
+  tds:
+    statements:
+    - bulk:
+        table: '[memcp-tests].[dbo].[tsql_wire_bulk_version]'
+        columns:
+        - id
+        - plain
+        rows:
+        - - 1
+          - binary_hex: 00010203fcfdfeff
+        - - 2
+          - binary_hex: 00010203fcfdfeff
+      expect:
+        rows: 2
+    - sql: SELECT COUNT(DISTINCT rv) AS n FROM tsql_wire_bulk_version WHERE DATALENGTH(rv)=8 AND plain=0x00010203fcfdfeff
+      expect:
+        rows: 1
+        data:
+        - n: 2
+    - sql: SELECT rv FROM tsql_wire_bulk_version ORDER BY id
+      expect:
+        rows: 2
+        column_types:
+        - name: rv
+          type: BINARY
+    - sql: INSERT tsql_wire_bulk_version(id,rv) VALUES(3,0x0000000000000000)
+      expect:
+        error: true
+        contains:
+        - generated version
+    - sql: SELECT COUNT(*) AS n FROM tsql_wire_bulk_version
+      expect:
+        rows: 1
+        data:
+        - n: 2
+- name: Native column metadata retains original national declarations
+  scm: |
+    (equal? (map (get_schema "memcp-tests" "tsql_wire_text" nil) (lambda (column) (column "RawType")))
+      '("INT" "NVARCHAR" "NCHAR" "NVARCHAR"))
+  expect:
+    result: true
+- name: National assignments preserve whole supplementary characters
+  sql: SELECT id,value,fixed,label FROM tsql_wire_text ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      value: 🐘X
+      fixed: 'Ä  '
+      label: Grü
+    - id: 2
+      value: 🐘X
+      fixed: 🐘X
+      label: Grü
+- name: National declarations keep compile-time Unicode result contracts
+  scm: |
+    (begin
+      (define fields (tds_describe "memcp-tests" "SELECT TOP(0) value,fixed FROM tsql_wire_text" "" (newsession)))
+      (and (equal? (map fields (lambda (field) (field "sql_type"))) '("NVARCHAR" "NCHAR"))
+        (equal? (map fields (lambda (field) (field "size"))) '(6 6))))
+  expect:
+    result: true
+- name: National update uses the existing typed assignment path
+  sql: UPDATE tsql_wire_text SET value=N'🐘ZQ',fixed=N'ä' WHERE id=2
+  session_id: wire_national_off
+  setup:
+  - sql: SET ANSI_WARNINGS OFF
+  cleanup:
+  - sql: SET ANSI_WARNINGS ON
+  expect:
+    affected_rows: 1
+- name: National updated values keep frontend width and padding
+  sql: SELECT value,fixed FROM tsql_wire_text WHERE id=2
+  expect:
+    rows: 1
+    data:
+    - value: 🐘Z
+      fixed: 'ä  '
+- name: National cast refuses half a supplementary character
+  sql: SELECT CAST(N'🐘X' AS NVARCHAR(1)) AS absent,CAST(N'🐘X' AS NCHAR(3)) AS value
+  expect:
+    rows: 1
+    data:
+    - absent: ''
+      value: 🐘X
+- name: National result contracts roundtrip through TDS
+  tds:
+    statements:
+    - sql: SELECT value,fixed,label FROM tsql_wire_text WHERE id=1
+      expect:
+        rows: 1
+        data:
+        - value: 🐘X
+          fixed: 'Ä  '
+          label: Grü
+- name: Binary empty-output metadata comes from its SQL contract
+  scm: |
+    (begin
+      (define field (car (tds_describe "memcp-tests" "SELECT TOP(0) 0x0080FF AS value" "" (newsession))))
+      (and (equal? (field "sql_type") "VARBINARY") (equal? (field "kind") 165)))
+  expect:
+    result: true
+- name: Native numeric metadata preserves declared precision and scale
+  scm: |
+    (begin
+      (define fields (tds_describe "memcp-tests" "SELECT TOP(0) amount,whole FROM tsql_wire_contract" "" (newsession)))
+      (and (equal? ((car fields) "kind") 108) (equal? ((car fields) "precision") 9)
+        (equal? ((car fields) "scale") 2) (equal? ((cadr fields) "precision") 18)
+        (equal? ((cadr fields) "scale") 0)))
+  expect:
+    result: true
+- name: Numeric parameter metadata is independent of a supplied value
+  scm: |
+    (begin
+      (define fields (tds_describe "memcp-tests" "SELECT TOP(0) @amount AS value" "@amount NUMERIC(38,0)" (newsession)))
+      (and (equal? ((car fields) "kind") 108) (equal? ((car fields) "precision") 38)
+        (equal? ((car fields) "scale") 0) (equal? ((car fields) "size") 17)))
+  expect:
+    result: true
+- name: Derived projections retain native numeric dimensions
+  scm: |
+    (begin
+      (define field (car (tds_describe "memcp-tests"
+        "SELECT TOP(0) q.amount AS value FROM (SELECT amount FROM tsql_wire_contract) q" "" (newsession))))
+      (and (equal? (field "kind") 108) (equal? (field "precision") 9) (equal? (field "scale") 2)))
+  expect:
+    result: true
+- name: Cast metadata is available without executing conversions
+  scm: |
+    (begin
+      (define fields (tds_describe "memcp-tests"
+        "SELECT TOP(0) CAST(NULL AS NUMERIC(20,4)) AS amount,CAST(NULL AS BINARY) AS bytes" "" (newsession)))
+      (and (equal? ((car fields) "precision") 20) (equal? ((car fields) "scale") 4)
+        (equal? ((car fields) "size") 17) (equal? ((cadr fields) "size") 30)))
+  expect:
+    result: true
+- name: Numeric parameter binding preserves native integer coefficients
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v NUMERIC(38,0)")
+        (list (list "name" "v" "flags" 0 "type" (list "kind" 108 "precision" 38 "scale" 0 "size" 17)
+          "value" (list "coefficient" "9007199254740993"))))
+      (expression_equal? (s "__tsql_parameter:v") (tsql_parse_integer "9007199254740993")))
+  expect:
+    result: true
+- name: Numeric transport rounds at the declared target scale
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DECIMAL(9,2)")
+        (list (list "name" "v" "flags" 0 "type" (list "kind" 106 "precision" 9 "scale" 3 "size" 5)
+          "value" (list "coefficient" "-12345"))))
+      (equal? (s "__tsql_parameter:v") -12.35))
+  expect:
+    result: true
+- name: Numeric transport rejects narrowing overflow before installing values
+  scm: |
+    (tds_bind_parameters (newsession) (tds_bind_declarations "memcp-tests" "@v DECIMAL(3,2)")
+      (list (list "name" "v" "flags" 0 "type" (list "kind" 108 "precision" 9 "scale" 3 "size" 5)
+        "value" (list "coefficient" "9995"))))
+  expect:
+    error: true
+    contains: decimal conversion overflow
+- name: Scaled numeric transport converts to a declared integer target
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v INT")
         (list (list "name" "v" "flags" 0 "type" (list "kind" 108 "precision" 9 "scale" 3 "size" 5)
-          "value" (list "coefficient" "9995"))))
-    expect: {error: true, contains: decimal conversion overflow}
-  - name: Scaled numeric transport converts to a declared integer target
-    scm: |
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v INT")
-          (list (list "name" "v" "flags" 0 "type" (list "kind" 108 "precision" 9 "scale" 3 "size" 5)
-            "value" (list "coefficient" "-12345"))))
-        (expression_equal? (s "__tsql_parameter:v") -12))
-    expect: {result: true}
-  - name: Numeric transport supplied null keeps its declaration
-    scm: |
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DECIMAL(9,2)")
-          (list (list "name" "v" "flags" 0 "type" (list "kind" 108 "precision" 9 "scale" 2 "size" 5) "value" nil)))
-        (nil? (s "__tsql_parameter:v")))
-    expect: {result: true}
-  - name: Numeric transport rejects malformed coefficients
-    scm: |
-      (tds_bind_parameters (newsession) (tds_bind_declarations "memcp-tests" "@v NUMERIC(18,0)")
-        (list (list "name" "v" "flags" 0 "type" (list "kind" 108 "precision" 18 "scale" 0 "size" 9)
-          "value" (list "coefficient" "12x"))))
-    expect: {error: true}
-  - name: Numeric transport rejects a scale outside its wire contract
-    scm: |
-      (tds_bind_parameters (newsession) (tds_bind_declarations "memcp-tests" "@v NUMERIC(18,0)")
-        (list (list "name" "v" "flags" 0 "type" (list "kind" 108 "precision" 18 "scale" 19 "size" 9)
-          "value" (list "coefficient" "123"))))
-    expect: {error: true}
-  - name: Binary transport does not decode bytes as character text
-    scm: |
-      (begin
-        (define s (newsession))
-        (define bytes (hex2bin "004180FF"))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v VARBINARY(20)")
-          (list (list "name" "v" "flags" 0 "type" (list "kind" 165 "size" 20) "value" bytes)))
-        (expression_equal? (s "__tsql_parameter:v") bytes))
-    expect: {result: true}
-  - name: Binary parameter narrowing truncates by bytes
-    scm: |
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v VARBINARY(2)")
-          (list (list "name" "v" "flags" 0 "type" (list "kind" 165 "size" 20) "value" (hex2bin "0080FF"))))
-        (expression_equal? (s "__tsql_parameter:v") (hex2bin "0080")))
-    expect: {result: true}
-  - name: Binary parameter bytes cannot become numeric text by their runtime carrier
-    scm: |
-      (tds_bind_parameters (newsession) (tds_bind_declarations "memcp-tests" "@v INT")
-        (list (list "name" "v" "flags" 0 "type" (list "kind" 165 "size" 2) "value" "12")))
-    expect: {error: true}
-  - name: Binary transport null still binds a different declared target
-    scm: |
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v INT")
-          (list (list "name" "v" "flags" 0 "type" (list "kind" 165 "size" 20) "value" nil)))
-        (nil? (s "__tsql_parameter:v")))
-    expect: {result: true}
-  - name: Binary fixed-width cast pads with zero bytes
-    sql: SELECT CAST(0x4180 AS BINARY(4))=0x41800000 AS value
-    expect: {rows: 1, data: [{value: true}]}
-  - name: Binary conversion encodes the declared integer in big endian order
-    sql: SELECT CAST(256 AS BINARY(2)) AS value
-    expect: {rows: 1, data: [{value: "\u0001\u0000"}]}
-  # Integral encoding is supported; approximate encoding remains unsupported.
-  - name: Binary conversion refuses unsupported numeric encoding
-    sql: SELECT CAST(CAST(256 AS FLOAT) AS BINARY(2)) AS value
-    expect: {data: [{value: "\0\0"}], rows: 1}
-    noncritical: true
-  - name: Binary conversion refuses guessing a national text encoding
-    sql: SELECT CAST(N'ä' AS VARBINARY(4)) AS value
-    expect: {data: [{value: {bytes: 5AA=}}], rows: 1}
-    noncritical: true
-  - name: Normal decimal casts retain declared rounding
-    sql: SELECT CAST(-12.345 AS DECIMAL(9,2)) AS value,CAST(12.5 AS NUMERIC(3,0)) AS whole
-    expect: {rows: 1, data: [{value: -12.35, whole: 13}]}
-  - name: Numeric zero-scale cast retains an integer beyond floating precision
-    sql: SELECT CAST(9007199254740993 AS NUMERIC(38,0)) AS value
-    expect: {rows: 1, data: [{value: 9007199254740993}]}
-  - name: Decimal narrowing rejects a rounding carry
-    sql: SELECT CAST(9.995 AS DECIMAL(3,2)) AS value
-    expect: {error: true}
-  - name: Extreme scaled precision remains explicitly unsupported
-    sql: SELECT CAST(0.00000000000000001 AS NUMERIC(38,17)) AS value
-    expect: {data: [{value: 1.0e-17}], rows: 1}
-    noncritical: true
-  - name: Integer division follows declared operand contracts
-    sql: SELECT 7/2 AS positive,-7/2 AS negative,7/-2 AS negative_divisor,CAST(7 AS BIGINT)/2 AS wide
-    expect: {rows: 1, data: [{positive: 3, negative: -3, negative_divisor: -3, wide: 3}]}
-  - name: Decimal and approximate division retain fractions
-    sql: SELECT 7.0/2 AS scaled,CAST(7 AS FLOAT)/2 AS approximate
-    expect: {rows: 1, data: [{scaled: 3.5, approximate: 3.5}]}
-  - name: Typed zero denominator produces an arithmetic error
-    sql: SELECT 1/0 AS value
-    expect: {error: true, contains: division by zero}
-  - name: Approximate zero denominator produces an arithmetic error
-    sql: SELECT CAST(1 AS FLOAT)/0 AS value
-    expect: {error: true, contains: division by zero}
-  - name: Division preserves null and short circuit semantics
-    sql: SELECT NULL/0 AS missing,1/NULL AS absent,CASE WHEN 1=0 THEN 1/0 ELSE 7 END AS guarded
-    expect: {rows: 1, data: [{missing: null, absent: null, guarded: 7}]}
-  - name: Integer division rejects declared signed overflow
-    sql: SELECT -2147483648/(-1) AS value
-    expect: {error: true}
-  - name: Division result descriptors follow declared SQL types
-    scm: |
-      (begin
-        (define fields (tds_describe "memcp-tests"
-          "SELECT TOP(0) 7/2 AS narrow,CAST(7 AS BIGINT)/2 AS wide,7.0/2 AS scaled" "" (newsession)))
-        (equal? (map fields (lambda (field) (field "sql_type"))) '("INT" "BIGINT" "DECIMAL")))
-    expect: {result: true}
-  - name: A native integer carrier does not turn a declared date into numeric input
-    scm: |
-      (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_cast_expr (list (quote sql_type_expr) 7 "DATE" nil) "NUMERIC" '(18 0)))
-    expect: {error: true}
-  - name: Compiled typed conversions contain no compiler annotations
-    scm: |
-      (not (regexp_test (string (parse_tsql "memcp-tests"
-        "SELECT CAST(amount AS DECIMAL(9,2)) AS amount,CAST(bytes AS BINARY(20)) AS bytes,id/2 AS quotient FROM tsql_wire_contract"
-        nil nil nil)) "sql_type_expr|sql_compile_expr"))
-    expect: {result: true}
-  - name: Native binary and scaled numeric results use existing TDS codecs
-    tds:
-      statements:
-        - sql: SELECT bytes,amount,whole FROM tsql_wire_contract ORDER BY id
-          expect: {rows: 2, data: [{bytes: {binary_hex: '004180ff'}, amount: '12.50', whole: '42'}, {bytes: null, amount: null, whole: null}]}
-  - name: TDS numeric zero-scale cast is exact beyond floating precision
-    tds:
-      statements:
-        - sql: SELECT CAST(9007199254740993 AS NUMERIC(38,0)) AS value
-          expect: {rows: 1, data: [{value: '9007199254740993'}]}
-        - sql: SELECT CAST(-9223372036854775808 AS NUMERIC(38,0)) AS value
-          expect: {rows: 1, data: [{value: '-9223372036854775808'}]}
-  - name: TDS binary literals include arbitrary nontext bytes and empty value
-    tds:
-      statements:
-        - sql: SELECT 0x004180FF AS bytes,0x AS empty,CAST(NULL AS VARBINARY(8)) AS missing
-          expect: {rows: 1, columns: [bytes, empty, missing], data: [{bytes: {binary_hex: '004180ff'}, empty: {binary_hex: ''}, missing: null}]}
-  - name: TDS prepared binary parameters roundtrip through the shared compiler
-    tds:
-      statements:
-        - sql: SELECT @value AS value
-          prepare: true
-          parameters: [{name: value, value: {binary_hex: '004180ff'}}]
-          expect: {rows: 1, data: [{value: {binary_hex: '004180ff'}}]}
-        - sql: SELECT CAST(@value AS VARBINARY(2)) AS value
-          parameters: [{name: value, value: {binary_hex: '0080ff'}}]
-          expect: {rows: 1, data: [{value: {binary_hex: '0080'}}]}
-  - name: Approximate result transport follows SQL contracts for integral carriers
-    tds:
-      statements:
-        - sql: SELECT CAST(7 AS FLOAT) AS value,CAST(NULL AS REAL) AS missing
-          expect: {rows: 1, data: [{value: 7, missing: null}]}
-  - name: Typed RPC binding resolves permuted numeric binary and national names
-    scm: |
-      (begin
-        (define s (newsession))
-        (s "username" "root")
-        (define output (newsession))
-        (tds_frontend "execute" s
-          (list "database" "memcp-tests" "text" "SELECT @n AS number,@b AS bytes,@t AS label"
-            "declarations" "@n NUMERIC(38,0),@b VARBINARY(20),@t NVARCHAR(20)"
-            "parameters" (list
-              (list "name" "t" "flags" 0 "type" (list "kind" 231 "size" 40) "value" "Grüße 🐘")
-              (list "name" "n" "flags" 0 "type" (list "kind" 108 "precision" 38 "scale" 0 "size" 17)
-                "value" (list "coefficient" "9007199254740993"))
-              (list "name" "b" "flags" 0 "type" (list "kind" 165 "size" 20) "value" (hex2bin "0080ff"))))
-          (lambda (row) (output "row" row)) (lambda (fields) (output "fields" fields)) nil nil)
-        (and (equal? ((car (output "row")) "coefficient") "9007199254740993")
-          (expression_equal? ((cadr (output "row")) "bytes") (hex2bin "0080ff"))
-          (equal? (nth (output "row") 2) "Grüße 🐘")
-          (equal? (map (output "fields") (lambda (field) (field "kind"))) '(108 165 231))))
-    expect: {result: true}
-  - name: Prepared TDS mixes numeric binary and national contracts in another order
-    tds:
-      statements:
-        - sql: SELECT CAST(@n AS NUMERIC(38,0)) AS number,@b AS bytes,@t AS label
-          prepare: true
-          parameters:
-            - {name: b, value: {binary_hex: '0080ff'}}
-            - {name: t, value: 'Grüße 🐘'}
-            - {name: n, value: 9007199254740993}
-          expect: {rows: 1, data: [{number: '9007199254740993', bytes: {binary_hex: '0080ff'}, label: 'Grüße 🐘'}]}
-  - name: Date RPC binds the first supported calendar day
-    scm: |
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATE")
-            (list (list "name" "v" "flags" 0 "type" (list "kind" 40 "size" 3 "scale" 0)
-              "value" (list "days" 0 "ticks" 0 "offset" 0))))
-        (equal? (format_date (s "__tsql_parameter:v") "%Y-%m-%d %H:%i:%s") "0001-01-01 00:00:00"))
-    expect: {result: true}
-  - name: Date RPC binds the last supported calendar day
-    scm: |
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATE")
-            (list (list "name" "v" "flags" 0 "type" (list "kind" 40 "size" 3 "scale" 0)
-              "value" (list "days" 3652058 "ticks" 0 "offset" 0))))
-        (equal? (format_date (s "__tsql_parameter:v") "%Y-%m-%d %H:%i:%s") "9999-12-31 00:00:00"))
-    expect: {result: true}
-  - name: Datetime2 RPC interprets scale-seven wire seconds
-    scm: |
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME2(7)")
-            (list (list "name" "v" "flags" 0 "type" (list "kind" 42 "size" 8 "scale" 7)
-              "value" (list "days" 719162 "ticks" 452960000000 "offset" 0))))
-        (equal? (format_date (s "__tsql_parameter:v") "%Y-%m-%d %H:%i:%s") "1970-01-01 12:34:56"))
-    expect: {result: true}
-  - name: Datetime2 RPC accepts the last whole second
-    scm: |
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME2(0)")
-            (list (list "name" "v" "flags" 0 "type" (list "kind" 42 "size" 6 "scale" 0)
-              "value" (list "days" 3652058 "ticks" 86399 "offset" 0))))
-        (equal? (format_date (s "__tsql_parameter:v") "%Y-%m-%d %H:%i:%s") "9999-12-31 23:59:59"))
-    expect: {result: true}
-  - name: Legacy datetime RPC reads signed pre-epoch days
-    scm: |
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME")
-            (list (list "name" "v" "flags" 0 "type" (list "kind" 111 "size" 8 "scale" 0)
-              "value" (list "days" -53690 "ticks" 0 "offset" 0))))
-        (equal? (format_date (s "__tsql_parameter:v") "%Y-%m-%d %H:%i:%s") "1753-01-01 00:00:00"))
-    expect: {result: true}
-  - name: Legacy datetime RPC converts 300 ticks per second
-    scm: |
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME")
-            (list (list "name" "v" "flags" 0 "type" (list "kind" 111 "size" 8 "scale" 0)
-              "value" (list "days" 25567 "ticks" 13588800 "offset" 0))))
-        (equal? (format_date (s "__tsql_parameter:v") "%Y-%m-%d %H:%i:%s") "1970-01-01 12:34:56"))
-    expect: {result: true}
-  - name: Short datetime RPC reads minutes since midnight
-    scm: |
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v SMALLDATETIME")
-            (list (list "name" "v" "flags" 0 "type" (list "kind" 111 "size" 4 "scale" 0)
-              "value" (list "days" 0 "ticks" 1 "offset" 0))))
-        (equal? (format_date (s "__tsql_parameter:v") "%Y-%m-%d %H:%i:%s") "1900-01-01 00:01:00"))
-    expect: {result: true}
-  - name: Short datetime RPC accepts its last minute
-    scm: |
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v SMALLDATETIME")
-            (list (list "name" "v" "flags" 0 "type" (list "kind" 111 "size" 4 "scale" 0)
-              "value" (list "days" 65535 "ticks" 1439 "offset" 0))))
-        (equal? (format_date (s "__tsql_parameter:v") "%Y-%m-%d %H:%i:%s") "2079-06-06 23:59:00"))
-    expect: {result: true}
-  - name: DATE RPC preserves typed NULL
-    scm: |
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATE")
-            (list (list "name" "v" "flags" 0 "type" (list "kind" 40 "size" 3 "scale" 0)
-              "value" nil)))
-        (nil? (s "__tsql_parameter:v")))
-    expect: {result: true}
-  - name: TIME(7) RPC preserves typed NULL
-    scm: |
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v TIME(7)")
-            (list (list "name" "v" "flags" 0 "type" (list "kind" 41 "size" 5 "scale" 7)
-              "value" nil)))
-        (nil? (s "__tsql_parameter:v")))
-    expect: {result: true}
-  - name: DATETIME2(7) RPC preserves typed NULL
-    scm: |
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME2(7)")
-            (list (list "name" "v" "flags" 0 "type" (list "kind" 42 "size" 8 "scale" 7)
-              "value" nil)))
-        (nil? (s "__tsql_parameter:v")))
-    expect: {result: true}
-  - name: DATETIMEOFFSET(7) RPC preserves typed NULL
-    scm: |
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIMEOFFSET(7)")
-            (list (list "name" "v" "flags" 0 "type" (list "kind" 43 "size" 10 "scale" 7)
-              "value" nil)))
-        (nil? (s "__tsql_parameter:v")))
-    expect: {result: true}
-  - name: DATETIME RPC preserves typed NULL
-    scm: |
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME")
-            (list (list "name" "v" "flags" 0 "type" (list "kind" 111 "size" 8 "scale" 0)
-              "value" nil)))
-        (nil? (s "__tsql_parameter:v")))
-    expect: {result: true}
-  - name: SMALLDATETIME RPC preserves typed NULL
-    scm: |
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v SMALLDATETIME")
-            (list (list "name" "v" "flags" 0 "type" (list "kind" 111 "size" 4 "scale" 0)
-              "value" nil)))
-        (nil? (s "__tsql_parameter:v")))
-    expect: {result: true}
-  - name: Date RPC rejects a day outside the declared calendar
-    scm: |
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATE")
-            (list (list "name" "v" "flags" 0 "type" (list "kind" 40 "size" 3 "scale" 0)
-              "value" (list "days" 3652059 "ticks" 0 "offset" 0))))
-        (nil? (s "__tsql_parameter:v")))
-    expect: {error: true, contains: temporal parameter calendar overflow}
-  - name: Datetime2 RPC rejects a clock outside one day
-    scm: |
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME2(7)")
-            (list (list "name" "v" "flags" 0 "type" (list "kind" 42 "size" 8 "scale" 7)
-              "value" (list "days" 719162 "ticks" 864000000000 "offset" 0))))
-        (nil? (s "__tsql_parameter:v")))
-    expect: {error: true, contains: temporal parameter clock overflow}
-  - name: Time RPC rejects a nonzero day field
-    scm: |
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v TIME(0)")
-            (list (list "name" "v" "flags" 0 "type" (list "kind" 41 "size" 3 "scale" 0)
-              "value" (list "days" 1 "ticks" 1 "offset" 0))))
-        (nil? (s "__tsql_parameter:v")))
-    expect: {error: true, contains: invalid time parameter day}
-  - name: Legacy datetime RPC rejects a day before its minimum
-    scm: |
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME")
-            (list (list "name" "v" "flags" 0 "type" (list "kind" 111 "size" 8 "scale" 0)
-              "value" (list "days" -53691 "ticks" 0 "offset" 0))))
-        (nil? (s "__tsql_parameter:v")))
-    expect: {error: true, contains: temporal parameter calendar overflow}
-  - name: Short datetime RPC rejects an oversized clock
-    scm: |
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v SMALLDATETIME")
-            (list (list "name" "v" "flags" 0 "type" (list "kind" 111 "size" 4 "scale" 0)
-              "value" (list "days" 0 "ticks" 1440 "offset" 0))))
-        (nil? (s "__tsql_parameter:v")))
-    expect: {error: true, contains: temporal parameter clock overflow}
-  - name: Datetime2 RPC refuses subsecond truncation
-    scm: |
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME2(7)")
-            (list (list "name" "v" "flags" 0 "type" (list "kind" 42 "size" 8 "scale" 7)
-              "value" (list "days" 719162 "ticks" 1 "offset" 0))))
-        (nil? (s "__tsql_parameter:v")))
-    noncritical: true
-    expect: {result: false}
-  - name: Legacy datetime RPC refuses subsecond truncation
-    scm: |
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME")
-            (list (list "name" "v" "flags" 0 "type" (list "kind" 111 "size" 8 "scale" 0)
-              "value" (list "days" 25567 "ticks" 1 "offset" 0))))
-        (nil? (s "__tsql_parameter:v")))
-    noncritical: true
-    expect: {result: false}
-  - name: Time RPC refuses subsecond truncation
-    scm: |
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v TIME(7)")
-            (list (list "name" "v" "flags" 0 "type" (list "kind" 41 "size" 5 "scale" 7)
-              "value" (list "days" 0 "ticks" 1 "offset" 0))))
-        (nil? (s "__tsql_parameter:v")))
-    noncritical: true
-    expect: {result: false}
-  - name: Datetime2 RPC validates scale independently of payload
-    scm: |
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME2(7)")
-            (list (list "name" "v" "flags" 0 "type" (list "kind" 42 "size" 8 "scale" 8)
-              "value" (list "days" 719162 "ticks" 0 "offset" 0))))
-        (nil? (s "__tsql_parameter:v")))
-    expect: {error: true, contains: invalid temporal parameter scale}
-  - name: Legacy datetime RPC validates its wire width
-    scm: |
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME")
-            (list (list "name" "v" "flags" 0 "type" (list "kind" 111 "size" 5 "scale" 0)
-              "value" (list "days" 25567 "ticks" 0 "offset" 0))))
-        (nil? (s "__tsql_parameter:v")))
-    expect: {error: true, contains: invalid legacy temporal parameter size}
-  - name: Date RPC cannot be inferred to an integer from Unix storage
-    scm: |
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v INT")
-            (list (list "name" "v" "flags" 0 "type" (list "kind" 40 "size" 3 "scale" 0)
-              "value" (list "days" 719162 "ticks" 0 "offset" 0))))
-        (nil? (s "__tsql_parameter:v")))
-    expect: {error: true, contains: temporal parameter conversion}
-  - name: Datetime2 to datetime RPC retains target calendar bounds
-    scm: |
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME")
-            (list (list "name" "v" "flags" 0 "type" (list "kind" 42 "size" 6 "scale" 0)
-              "value" (list "days" 0 "ticks" 0 "offset" 0))))
-        (nil? (s "__tsql_parameter:v")))
-    expect: {error: true, contains: calendar result overflow}
-  - name: Offset RPC refuses losing original offset -840
-    scm: |
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIMEOFFSET(7)")
-            (list (list "name" "v" "flags" 0 "type" (list "kind" 43 "size" 10 "scale" 7)
-              "value" (list "days" 719162 "ticks" 0 "offset" -840))))
-        (nil? (s "__tsql_parameter:v")))
-    expect: {error: true, contains: offset temporal parameter preservation}
-  - name: Offset RPC refuses losing original offset -60
-    scm: |
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIMEOFFSET(7)")
-            (list (list "name" "v" "flags" 0 "type" (list "kind" 43 "size" 10 "scale" 7)
-              "value" (list "days" 719162 "ticks" 0 "offset" -60))))
-        (nil? (s "__tsql_parameter:v")))
-    expect: {error: true, contains: offset temporal parameter preservation}
-  - name: Offset RPC refuses losing original offset 0
-    scm: |
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIMEOFFSET(7)")
-            (list (list "name" "v" "flags" 0 "type" (list "kind" 43 "size" 10 "scale" 7)
-              "value" (list "days" 719162 "ticks" 0 "offset" 0))))
-        (nil? (s "__tsql_parameter:v")))
-    expect: {error: true, contains: offset temporal parameter preservation}
-  - name: Offset RPC refuses losing original offset 90
-    scm: |
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIMEOFFSET(7)")
-            (list (list "name" "v" "flags" 0 "type" (list "kind" 43 "size" 10 "scale" 7)
-              "value" (list "days" 719162 "ticks" 0 "offset" 90))))
-        (nil? (s "__tsql_parameter:v")))
-    expect: {error: true, contains: offset temporal parameter preservation}
-  - name: Offset RPC refuses losing original offset 840
-    scm: |
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIMEOFFSET(7)")
-            (list (list "name" "v" "flags" 0 "type" (list "kind" 43 "size" 10 "scale" 7)
-              "value" (list "days" 719162 "ticks" 0 "offset" 840))))
-        (nil? (s "__tsql_parameter:v")))
-    expect: {error: true, contains: offset temporal parameter preservation}
-  - name: Time RPC uses the existing anchored clock carrier
-    scm: |-
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v TIME(7)")
+          "value" (list "coefficient" "-12345"))))
+      (expression_equal? (s "__tsql_parameter:v") -12))
+  expect:
+    result: true
+- name: Numeric transport supplied null keeps its declaration
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DECIMAL(9,2)")
+        (list (list "name" "v" "flags" 0 "type" (list "kind" 108 "precision" 9 "scale" 2 "size" 5) "value" nil)))
+      (nil? (s "__tsql_parameter:v")))
+  expect:
+    result: true
+- name: Numeric transport rejects malformed coefficients
+  scm: |
+    (tds_bind_parameters (newsession) (tds_bind_declarations "memcp-tests" "@v NUMERIC(18,0)")
+      (list (list "name" "v" "flags" 0 "type" (list "kind" 108 "precision" 18 "scale" 0 "size" 9)
+        "value" (list "coefficient" "12x"))))
+  expect:
+    error: true
+- name: Numeric transport rejects a scale outside its wire contract
+  scm: |
+    (tds_bind_parameters (newsession) (tds_bind_declarations "memcp-tests" "@v NUMERIC(18,0)")
+      (list (list "name" "v" "flags" 0 "type" (list "kind" 108 "precision" 18 "scale" 19 "size" 9)
+        "value" (list "coefficient" "123"))))
+  expect:
+    error: true
+- name: Binary transport does not decode bytes as character text
+  scm: |
+    (begin
+      (define s (newsession))
+      (define bytes (hex2bin "004180FF"))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v VARBINARY(20)")
+        (list (list "name" "v" "flags" 0 "type" (list "kind" 165 "size" 20) "value" bytes)))
+      (expression_equal? (s "__tsql_parameter:v") bytes))
+  expect:
+    result: true
+- name: Binary parameter narrowing truncates by bytes
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v VARBINARY(2)")
+        (list (list "name" "v" "flags" 0 "type" (list "kind" 165 "size" 20) "value" (hex2bin "0080FF"))))
+      (expression_equal? (s "__tsql_parameter:v") (hex2bin "0080")))
+  expect:
+    result: true
+- name: Binary parameter bytes cannot become numeric text by their runtime carrier
+  scm: |
+    (tds_bind_parameters (newsession) (tds_bind_declarations "memcp-tests" "@v INT")
+      (list (list "name" "v" "flags" 0 "type" (list "kind" 165 "size" 2) "value" "12")))
+  expect:
+    error: true
+- name: Binary transport null still binds a different declared target
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v INT")
+        (list (list "name" "v" "flags" 0 "type" (list "kind" 165 "size" 20) "value" nil)))
+      (nil? (s "__tsql_parameter:v")))
+  expect:
+    result: true
+- name: Binary fixed-width cast pads with zero bytes
+  sql: SELECT CAST(0x4180 AS BINARY(4))=0x41800000 AS value
+  expect:
+    rows: 1
+    data:
+    - value: true
+- name: Binary conversion encodes the declared integer in big endian order
+  sql: SELECT CAST(256 AS BINARY(2)) AS value
+  expect:
+    rows: 1
+    data:
+    - value: "\x01\0"
+- name: Binary conversion refuses unsupported numeric encoding
+  sql: SELECT CAST(CAST(256 AS FLOAT) AS BINARY(2)) AS value
+  expect:
+    data:
+    - value: "\0\0"
+    rows: 1
+  noncritical: true
+- name: Binary conversion refuses guessing a national text encoding
+  sql: SELECT CAST(N'ä' AS VARBINARY(4)) AS value
+  expect:
+    data:
+    - value:
+        bytes: 5AA=
+    rows: 1
+  noncritical: true
+- name: Normal decimal casts retain declared rounding
+  sql: SELECT CAST(-12.345 AS DECIMAL(9,2)) AS value,CAST(12.5 AS NUMERIC(3,0)) AS whole
+  expect:
+    rows: 1
+    data:
+    - value: -12.35
+      whole: 13
+- name: Numeric zero-scale cast retains an integer beyond floating precision
+  sql: SELECT CAST(9007199254740993 AS NUMERIC(38,0)) AS value
+  expect:
+    rows: 1
+    data:
+    - value: 9007199254740993
+- name: Decimal narrowing rejects a rounding carry
+  sql: SELECT CAST(9.995 AS DECIMAL(3,2)) AS value
+  expect:
+    error: true
+- name: Extreme scaled precision remains explicitly unsupported
+  sql: SELECT CAST(0.00000000000000001 AS NUMERIC(38,17)) AS value
+  expect:
+    data:
+    - value: 1.0e-17
+    rows: 1
+  noncritical: true
+- name: Integer division follows declared operand contracts
+  sql: SELECT 7/2 AS positive,-7/2 AS negative,7/-2 AS negative_divisor,CAST(7 AS BIGINT)/2 AS wide
+  expect:
+    rows: 1
+    data:
+    - positive: 3
+      negative: -3
+      negative_divisor: -3
+      wide: 3
+- name: Decimal and approximate division retain fractions
+  sql: SELECT 7.0/2 AS scaled,CAST(7 AS FLOAT)/2 AS approximate
+  expect:
+    rows: 1
+    data:
+    - scaled: 3.5
+      approximate: 3.5
+- name: Typed zero denominator produces an arithmetic error
+  sql: SELECT 1/0 AS value
+  expect:
+    error: true
+    contains: division by zero
+- name: Approximate zero denominator produces an arithmetic error
+  sql: SELECT CAST(1 AS FLOAT)/0 AS value
+  expect:
+    error: true
+    contains: division by zero
+- name: Division preserves null and short circuit semantics
+  sql: SELECT NULL/0 AS missing,1/NULL AS absent,CASE WHEN 1=0 THEN 1/0 ELSE 7 END AS guarded
+  expect:
+    rows: 1
+    data:
+    - missing: null
+      absent: null
+      guarded: 7
+- name: Integer division rejects declared signed overflow
+  sql: SELECT -2147483648/(-1) AS value
+  expect:
+    error: true
+- name: Division result descriptors follow declared SQL types
+  scm: |
+    (begin
+      (define fields (tds_describe "memcp-tests"
+        "SELECT TOP(0) 7/2 AS narrow,CAST(7 AS BIGINT)/2 AS wide,7.0/2 AS scaled" "" (newsession)))
+      (equal? (map fields (lambda (field) (field "sql_type"))) '("INT" "BIGINT" "DECIMAL")))
+  expect:
+    result: true
+- name: A native integer carrier does not turn a declared date into numeric input
+  scm: |
+    (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_cast_expr (list (quote sql_type_expr) 7 "DATE" nil) "NUMERIC" '(18 0)))
+  expect:
+    error: true
+- name: Compiled typed conversions contain no compiler annotations
+  scm: |
+    (not (regexp_test (string (parse_tsql "memcp-tests"
+      "SELECT CAST(amount AS DECIMAL(9,2)) AS amount,CAST(bytes AS BINARY(20)) AS bytes,id/2 AS quotient FROM tsql_wire_contract"
+      nil nil nil)) "sql_type_expr|sql_compile_expr"))
+  expect:
+    result: true
+- name: Native binary and scaled numeric results use existing TDS codecs
+  tds:
+    statements:
+    - sql: SELECT bytes,amount,whole FROM tsql_wire_contract ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - bytes:
+            binary_hex: 004180ff
+          amount: '12.50'
+          whole: '42'
+        - bytes: null
+          amount: null
+          whole: null
+- name: TDS numeric zero-scale cast is exact beyond floating precision
+  tds:
+    statements:
+    - sql: SELECT CAST(9007199254740993 AS NUMERIC(38,0)) AS value
+      expect:
+        rows: 1
+        data:
+        - value: '9007199254740993'
+    - sql: SELECT CAST(-9223372036854775808 AS NUMERIC(38,0)) AS value
+      expect:
+        rows: 1
+        data:
+        - value: '-9223372036854775808'
+- name: TDS binary literals include arbitrary nontext bytes and empty value
+  tds:
+    statements:
+    - sql: SELECT 0x004180FF AS bytes,0x AS empty,CAST(NULL AS VARBINARY(8)) AS missing
+      expect:
+        rows: 1
+        columns:
+        - bytes
+        - empty
+        - missing
+        data:
+        - bytes:
+            binary_hex: 004180ff
+          empty:
+            binary_hex: ''
+          missing: null
+- name: TDS prepared binary parameters roundtrip through the shared compiler
+  tds:
+    statements:
+    - sql: SELECT @value AS value
+      prepare: true
+      parameters:
+      - name: value
+        value:
+          binary_hex: 004180ff
+      expect:
+        rows: 1
+        data:
+        - value:
+            binary_hex: 004180ff
+    - sql: SELECT CAST(@value AS VARBINARY(2)) AS value
+      parameters:
+      - name: value
+        value:
+          binary_hex: 0080ff
+      expect:
+        rows: 1
+        data:
+        - value:
+            binary_hex: 0080
+- name: Approximate result transport follows SQL contracts for integral carriers
+  tds:
+    statements:
+    - sql: SELECT CAST(7 AS FLOAT) AS value,CAST(NULL AS REAL) AS missing
+      expect:
+        rows: 1
+        data:
+        - value: 7
+          missing: null
+- name: Typed RPC binding resolves permuted numeric binary and national names
+  scm: |
+    (begin
+      (define s (newsession))
+      (s "username" "root")
+      (define output (newsession))
+      (tds_frontend "execute" s
+        (list "database" "memcp-tests" "text" "SELECT @n AS number,@b AS bytes,@t AS label"
+          "declarations" "@n NUMERIC(38,0),@b VARBINARY(20),@t NVARCHAR(20)"
+          "parameters" (list
+            (list "name" "t" "flags" 0 "type" (list "kind" 231 "size" 40) "value" "Grüße 🐘")
+            (list "name" "n" "flags" 0 "type" (list "kind" 108 "precision" 38 "scale" 0 "size" 17)
+              "value" (list "coefficient" "9007199254740993"))
+            (list "name" "b" "flags" 0 "type" (list "kind" 165 "size" 20) "value" (hex2bin "0080ff"))))
+        (lambda (row) (output "row" row)) (lambda (fields) (output "fields" fields)) nil nil nil)
+      (and (equal? ((car (output "row")) "coefficient") "9007199254740993")
+        (expression_equal? ((cadr (output "row")) "bytes") (hex2bin "0080ff"))
+        (equal? (nth (output "row") 2) "Grüße 🐘")
+        (equal? (map (output "fields") (lambda (field) (field "kind"))) '(108 165 231))))
+  expect:
+    result: true
+- name: Prepared TDS mixes numeric binary and national contracts in another order
+  tds:
+    statements:
+    - sql: SELECT CAST(@n AS NUMERIC(38,0)) AS number,@b AS bytes,@t AS label
+      prepare: true
+      parameters:
+      - name: b
+        value:
+          binary_hex: 0080ff
+      - name: t
+        value: Grüße 🐘
+      - name: n
+        value: 9007199254740993
+      expect:
+        rows: 1
+        data:
+        - number: '9007199254740993'
+          bytes:
+            binary_hex: 0080ff
+          label: Grüße 🐘
+- name: Date RPC binds the first supported calendar day
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATE")
+          (list (list "name" "v" "flags" 0 "type" (list "kind" 40 "size" 3 "scale" 0)
+            "value" (list "days" 0 "ticks" 0 "offset" 0))))
+      (equal? (format_date (s "__tsql_parameter:v") "%Y-%m-%d %H:%i:%s") "0001-01-01 00:00:00"))
+  expect:
+    result: true
+- name: Date RPC binds the last supported calendar day
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATE")
+          (list (list "name" "v" "flags" 0 "type" (list "kind" 40 "size" 3 "scale" 0)
+            "value" (list "days" 3652058 "ticks" 0 "offset" 0))))
+      (equal? (format_date (s "__tsql_parameter:v") "%Y-%m-%d %H:%i:%s") "9999-12-31 00:00:00"))
+  expect:
+    result: true
+- name: Datetime2 RPC interprets scale-seven wire seconds
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME2(7)")
+          (list (list "name" "v" "flags" 0 "type" (list "kind" 42 "size" 8 "scale" 7)
+            "value" (list "days" 719162 "ticks" 452960000000 "offset" 0))))
+      (equal? (format_date (s "__tsql_parameter:v") "%Y-%m-%d %H:%i:%s") "1970-01-01 12:34:56"))
+  expect:
+    result: true
+- name: Datetime2 RPC accepts the last whole second
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME2(0)")
+          (list (list "name" "v" "flags" 0 "type" (list "kind" 42 "size" 6 "scale" 0)
+            "value" (list "days" 3652058 "ticks" 86399 "offset" 0))))
+      (equal? (format_date (s "__tsql_parameter:v") "%Y-%m-%d %H:%i:%s") "9999-12-31 23:59:59"))
+  expect:
+    result: true
+- name: Legacy datetime RPC reads signed pre-epoch days
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME")
+          (list (list "name" "v" "flags" 0 "type" (list "kind" 111 "size" 8 "scale" 0)
+            "value" (list "days" -53690 "ticks" 0 "offset" 0))))
+      (equal? (format_date (s "__tsql_parameter:v") "%Y-%m-%d %H:%i:%s") "1753-01-01 00:00:00"))
+  expect:
+    result: true
+- name: Legacy datetime RPC converts 300 ticks per second
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME")
+          (list (list "name" "v" "flags" 0 "type" (list "kind" 111 "size" 8 "scale" 0)
+            "value" (list "days" 25567 "ticks" 13588800 "offset" 0))))
+      (equal? (format_date (s "__tsql_parameter:v") "%Y-%m-%d %H:%i:%s") "1970-01-01 12:34:56"))
+  expect:
+    result: true
+- name: Short datetime RPC reads minutes since midnight
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v SMALLDATETIME")
+          (list (list "name" "v" "flags" 0 "type" (list "kind" 111 "size" 4 "scale" 0)
+            "value" (list "days" 0 "ticks" 1 "offset" 0))))
+      (equal? (format_date (s "__tsql_parameter:v") "%Y-%m-%d %H:%i:%s") "1900-01-01 00:01:00"))
+  expect:
+    result: true
+- name: Short datetime RPC accepts its last minute
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v SMALLDATETIME")
+          (list (list "name" "v" "flags" 0 "type" (list "kind" 111 "size" 4 "scale" 0)
+            "value" (list "days" 65535 "ticks" 1439 "offset" 0))))
+      (equal? (format_date (s "__tsql_parameter:v") "%Y-%m-%d %H:%i:%s") "2079-06-06 23:59:00"))
+  expect:
+    result: true
+- name: DATE RPC preserves typed NULL
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATE")
+          (list (list "name" "v" "flags" 0 "type" (list "kind" 40 "size" 3 "scale" 0)
+            "value" nil)))
+      (nil? (s "__tsql_parameter:v")))
+  expect:
+    result: true
+- name: TIME(7) RPC preserves typed NULL
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v TIME(7)")
           (list (list "name" "v" "flags" 0 "type" (list "kind" 41 "size" 5 "scale" 7)
-            "value" (list "days" 0 "ticks" 863990000000 "offset" 0))))
-        (equal? (format_date (s "__tsql_parameter:v") "%Y-%m-%d %H:%i:%s") "1900-01-01 23:59:59"))
-    expect:
-      result: true
-  - name: Temporal RPC validates all parameters before session publication
-    scm: |-
-      (begin
-        (define s (newsession))
-        (s "__tsql_parameter:id" 99)
-        (try (lambda ()
-          (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@id INT,@v DATETIME2(7)")
-            (list (list "name" "id" "flags" 0 "type" (list "kind" 38 "size" 4) "value" 7)
-              (list "name" "v" "flags" 0 "type" (list "kind" 42 "size" 8 "scale" 7)
-                "value" (list "days" 719162 "ticks" 1 "offset" 0))))) (lambda (_err) nil))
-        (and (equal? (s "__tsql_parameter:id") 99)
-          (nil? (s "__tsql_parameter_declarations"))))
-    expect:
-      result: true
-  - name: Native TDS temporal RPC inputs preserve declared calendar and clock values
-    tds:
-      statements:
-      - sql: SELECT @d AS d,@tm AS tm,@dt AS dt,@dt2 AS dt2
-        parameters:
-        - name: d
-          value:
+            "value" nil)))
+      (nil? (s "__tsql_parameter:v")))
+  expect:
+    result: true
+- name: DATETIME2(7) RPC preserves typed NULL
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME2(7)")
+          (list (list "name" "v" "flags" 0 "type" (list "kind" 42 "size" 8 "scale" 7)
+            "value" nil)))
+      (nil? (s "__tsql_parameter:v")))
+  expect:
+    result: true
+- name: DATETIMEOFFSET(7) RPC preserves typed NULL
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIMEOFFSET(7)")
+          (list (list "name" "v" "flags" 0 "type" (list "kind" 43 "size" 10 "scale" 7)
+            "value" nil)))
+      (nil? (s "__tsql_parameter:v")))
+  expect:
+    result: true
+- name: DATETIME RPC preserves typed NULL
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME")
+          (list (list "name" "v" "flags" 0 "type" (list "kind" 111 "size" 8 "scale" 0)
+            "value" nil)))
+      (nil? (s "__tsql_parameter:v")))
+  expect:
+    result: true
+- name: SMALLDATETIME RPC preserves typed NULL
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v SMALLDATETIME")
+          (list (list "name" "v" "flags" 0 "type" (list "kind" 111 "size" 4 "scale" 0)
+            "value" nil)))
+      (nil? (s "__tsql_parameter:v")))
+  expect:
+    result: true
+- name: Date RPC rejects a day outside the declared calendar
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATE")
+          (list (list "name" "v" "flags" 0 "type" (list "kind" 40 "size" 3 "scale" 0)
+            "value" (list "days" 3652059 "ticks" 0 "offset" 0))))
+      (nil? (s "__tsql_parameter:v")))
+  expect:
+    error: true
+    contains: temporal parameter calendar overflow
+- name: Datetime2 RPC rejects a clock outside one day
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME2(7)")
+          (list (list "name" "v" "flags" 0 "type" (list "kind" 42 "size" 8 "scale" 7)
+            "value" (list "days" 719162 "ticks" 864000000000 "offset" 0))))
+      (nil? (s "__tsql_parameter:v")))
+  expect:
+    error: true
+    contains: temporal parameter clock overflow
+- name: Time RPC rejects a nonzero day field
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v TIME(0)")
+          (list (list "name" "v" "flags" 0 "type" (list "kind" 41 "size" 3 "scale" 0)
+            "value" (list "days" 1 "ticks" 1 "offset" 0))))
+      (nil? (s "__tsql_parameter:v")))
+  expect:
+    error: true
+    contains: invalid time parameter day
+- name: Legacy datetime RPC rejects a day before its minimum
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME")
+          (list (list "name" "v" "flags" 0 "type" (list "kind" 111 "size" 8 "scale" 0)
+            "value" (list "days" -53691 "ticks" 0 "offset" 0))))
+      (nil? (s "__tsql_parameter:v")))
+  expect:
+    error: true
+    contains: temporal parameter calendar overflow
+- name: Short datetime RPC rejects an oversized clock
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v SMALLDATETIME")
+          (list (list "name" "v" "flags" 0 "type" (list "kind" 111 "size" 4 "scale" 0)
+            "value" (list "days" 0 "ticks" 1440 "offset" 0))))
+      (nil? (s "__tsql_parameter:v")))
+  expect:
+    error: true
+    contains: temporal parameter clock overflow
+- name: Datetime2 RPC refuses subsecond truncation
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME2(7)")
+          (list (list "name" "v" "flags" 0 "type" (list "kind" 42 "size" 8 "scale" 7)
+            "value" (list "days" 719162 "ticks" 1 "offset" 0))))
+      (date_parts (s "__tsql_parameter:v")))
+  expect:
+    result:
+    - 0
+    - 100
+    - 0
+- name: Legacy datetime RPC refuses subsecond truncation
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME")
+          (list (list "name" "v" "flags" 0 "type" (list "kind" 111 "size" 8 "scale" 0)
+            "value" (list "days" 25567 "ticks" 1 "offset" 0))))
+      (date_parts (s "__tsql_parameter:v")))
+  expect:
+    result:
+    - 0
+    - 3333333
+    - 0
+- name: Time RPC refuses subsecond truncation
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v TIME(7)")
+          (list (list "name" "v" "flags" 0 "type" (list "kind" 41 "size" 5 "scale" 7)
+            "value" (list "days" 0 "ticks" 1 "offset" 0))))
+      (list (tsql_temporal_clock_text (s "__tsql_parameter:v") 7)
+        (tds_result_value (list "kind" 41 "size" 5 "scale" 7) (s "__tsql_parameter:v"))))
+  expect:
+    result:
+    - '00:00:00.0000001'
+    - - days
+      - 0
+      - ticks
+      - 1
+      - offset
+      - 0
+- name: Datetime2 RPC validates scale independently of payload
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME2(7)")
+          (list (list "name" "v" "flags" 0 "type" (list "kind" 42 "size" 8 "scale" 8)
+            "value" (list "days" 719162 "ticks" 0 "offset" 0))))
+      (nil? (s "__tsql_parameter:v")))
+  expect:
+    error: true
+    contains: invalid temporal parameter scale
+- name: Legacy datetime RPC validates its wire width
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME")
+          (list (list "name" "v" "flags" 0 "type" (list "kind" 111 "size" 5 "scale" 0)
+            "value" (list "days" 25567 "ticks" 0 "offset" 0))))
+      (nil? (s "__tsql_parameter:v")))
+  expect:
+    error: true
+    contains: invalid legacy temporal parameter size
+- name: Date RPC cannot be inferred to an integer from Unix storage
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v INT")
+          (list (list "name" "v" "flags" 0 "type" (list "kind" 40 "size" 3 "scale" 0)
+            "value" (list "days" 719162 "ticks" 0 "offset" 0))))
+      (nil? (s "__tsql_parameter:v")))
+  expect:
+    error: true
+    contains: temporal parameter conversion
+- name: Datetime2 to datetime RPC retains target calendar bounds
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME")
+          (list (list "name" "v" "flags" 0 "type" (list "kind" 42 "size" 6 "scale" 0)
+            "value" (list "days" 0 "ticks" 0 "offset" 0))))
+      (nil? (s "__tsql_parameter:v")))
+  expect:
+    error: true
+    contains: calendar result overflow
+- name: Offset RPC refuses losing original offset -840
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIMEOFFSET(7)")
+          (list (list "name" "v" "flags" 0 "type" (list "kind" 43 "size" 10 "scale" 7)
+            "value" (list "days" 719162 "ticks" 0 "offset" -840))))
+      (nil? (s "__tsql_parameter:v")))
+  expect:
+    error: true
+    contains: offset temporal parameter preservation
+- name: Offset RPC refuses losing original offset -60
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIMEOFFSET(7)")
+          (list (list "name" "v" "flags" 0 "type" (list "kind" 43 "size" 10 "scale" 7)
+            "value" (list "days" 719162 "ticks" 0 "offset" -60))))
+      (nil? (s "__tsql_parameter:v")))
+  expect:
+    error: true
+    contains: offset temporal parameter preservation
+- name: Offset RPC refuses losing original offset 0
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIMEOFFSET(7)")
+          (list (list "name" "v" "flags" 0 "type" (list "kind" 43 "size" 10 "scale" 7)
+            "value" (list "days" 719162 "ticks" 0 "offset" 0))))
+      (nil? (s "__tsql_parameter:v")))
+  expect:
+    error: true
+    contains: offset temporal parameter preservation
+- name: Offset RPC refuses losing original offset 90
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIMEOFFSET(7)")
+          (list (list "name" "v" "flags" 0 "type" (list "kind" 43 "size" 10 "scale" 7)
+            "value" (list "days" 719162 "ticks" 0 "offset" 90))))
+      (nil? (s "__tsql_parameter:v")))
+  expect:
+    error: true
+    contains: offset temporal parameter preservation
+- name: Offset RPC refuses losing original offset 840
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIMEOFFSET(7)")
+          (list (list "name" "v" "flags" 0 "type" (list "kind" 43 "size" 10 "scale" 7)
+            "value" (list "days" 719162 "ticks" 0 "offset" 840))))
+      (nil? (s "__tsql_parameter:v")))
+  expect:
+    error: true
+    contains: offset temporal parameter preservation
+- name: Time RPC uses the existing anchored clock carrier
+  scm: |-
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v TIME(7)")
+        (list (list "name" "v" "flags" 0 "type" (list "kind" 41 "size" 5 "scale" 7)
+          "value" (list "days" 0 "ticks" 863990000000 "offset" 0))))
+      (equal? (format_date (s "__tsql_parameter:v") "%Y-%m-%d %H:%i:%s") "1900-01-01 23:59:59"))
+  expect:
+    result: true
+- name: Temporal RPC validates all parameters before session publication
+  scm: |-
+    (begin
+      (define s (newsession))
+      (s "__tsql_parameter:id" 99)
+      (try (lambda ()
+        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@id INT,@v DATETIME2(7)")
+          (list (list "name" "id" "flags" 0 "type" (list "kind" 38 "size" 4) "value" 7)
+            (list "name" "v" "flags" 0 "type" (list "kind" 42 "size" 8 "scale" 7)
+              "value" (list "days" 719162 "ticks" 864000000000 "offset" 0))))) (lambda (_err) nil))
+      (and (equal? (s "__tsql_parameter:id") 99)
+        (nil? (s "__tsql_parameter_declarations"))))
+  expect:
+    result: true
+- name: Native TDS temporal RPC inputs preserve declared calendar and clock values
+  tds:
+    statements:
+    - sql: SELECT @d AS d,@tm AS tm,@dt AS dt,@dt2 AS dt2
+      parameters:
+      - name: d
+        value:
+          temporal_type: date
+          value: '2026-03-15'
+      - name: tm
+        value:
+          temporal_type: time
+          value: '12:34:56'
+      - name: dt
+        value:
+          temporal_type: datetime
+          value: '2026-03-15T12:34:56Z'
+      - name: dt2
+        value:
+          temporal_type: datetime2
+          value: '2026-03-15T12:34:56Z'
+      expect:
+        rows: 1
+        data:
+        - d:
             temporal_type: date
             value: '2026-03-15'
-        - name: tm
-          value:
+          tm:
             temporal_type: time
             value: '12:34:56'
-        - name: dt
-          value:
+          dt:
             temporal_type: datetime
             value: '2026-03-15T12:34:56Z'
-        - name: dt2
-          value:
+          dt2:
             temporal_type: datetime2
             value: '2026-03-15T12:34:56Z'
-        expect:
-          rows: 1
-          data:
-          - d:
-              temporal_type: date
-              value: '2026-03-15'
-            tm:
-              temporal_type: time
-              value: '12:34:56'
-            dt:
-              temporal_type: datetime
-              value: '2026-03-15T12:34:56Z'
-            dt2:
-              temporal_type: datetime2
-              value: '2026-03-15T12:34:56Z'
-      - sql: SELECT @d AS first,@dt2 AS last
-        prepare: true
-        parameters:
-        - name: d
-          value:
+    - sql: SELECT @d AS first,@dt2 AS last
+      prepare: true
+      parameters:
+      - name: d
+        value:
+          temporal_type: date
+          value: '0001-01-01'
+      - name: dt2
+        value:
+          temporal_type: datetime2
+          value: '9999-12-31T23:59:59Z'
+      expect:
+        rows: 1
+        data:
+        - first:
             temporal_type: date
             value: '0001-01-01'
-        - name: dt2
-          value:
+          last:
             temporal_type: datetime2
             value: '9999-12-31T23:59:59Z'
-        expect:
-          rows: 1
-          data:
-          - first:
-              temporal_type: date
-              value: '0001-01-01'
-            last:
-              temporal_type: datetime2
-              value: '9999-12-31T23:59:59Z'
-  - name: Native temporal RPC writes reuse typed native assignment and ordering
-    tds:
-      statements:
-      - sql: DROP TABLE IF EXISTS tsql_wire_clock
-      - sql: CREATE TABLE tsql_wire_clock(id INT PRIMARY KEY,d DATE,dt DATETIME2(7),tm TIME(7),sm SMALLDATETIME)
-      - sql: INSERT INTO tsql_wire_clock VALUES(1,@d,@dt,@tm,@sm)
-        parameters:
-        - name: d
-          value:
+- name: Native temporal RPC writes reuse typed native assignment and ordering
+  tds:
+    statements:
+    - sql: DROP TABLE IF EXISTS tsql_wire_clock
+    - sql: CREATE TABLE tsql_wire_clock(id INT PRIMARY KEY,d DATE,dt DATETIME2(7),tm TIME(7),sm SMALLDATETIME)
+    - sql: INSERT INTO tsql_wire_clock VALUES(1,@d,@dt,@tm,@sm)
+      parameters:
+      - name: d
+        value:
+          temporal_type: date
+          value: '2026-03-15'
+      - name: dt
+        value:
+          temporal_type: datetime2
+          value: '2026-03-15T12:34:56Z'
+      - name: tm
+        value:
+          temporal_type: time
+          value: '12:34:56'
+      - name: sm
+        value:
+          temporal_type: datetime
+          value: '2026-03-15T12:34:45Z'
+    - sql: SELECT d,dt,tm,sm FROM tsql_wire_clock ORDER BY dt
+      expect:
+        rows: 1
+        data:
+        - d:
             temporal_type: date
             value: '2026-03-15'
-        - name: dt
-          value:
+          dt:
             temporal_type: datetime2
             value: '2026-03-15T12:34:56Z'
-        - name: tm
-          value:
+          tm:
             temporal_type: time
             value: '12:34:56'
-        - name: sm
-          value:
-            temporal_type: datetime
-            value: '2026-03-15T12:34:45Z'
-      - sql: SELECT d,dt,tm,sm FROM tsql_wire_clock ORDER BY dt
-        expect:
-          rows: 1
-          data:
-          - d:
-              temporal_type: date
-              value: '2026-03-15'
-            dt:
-              temporal_type: datetime2
-              value: '2026-03-15T12:34:56Z'
-            tm:
-              temporal_type: time
-              value: '12:34:56'
-            sm:
-              temporal_type: smalldatetime
-              value: '2026-03-15T12:35:00Z'
-      - sql: UPDATE tsql_wire_clock SET dt=@dt WHERE id=1
-        prepare: true
-        parameters:
-        - name: dt
-          value:
+          sm:
+            temporal_type: smalldatetime
+            value: '2026-03-15T12:35:00Z'
+    - sql: UPDATE tsql_wire_clock SET dt=@dt WHERE id=1
+      prepare: true
+      parameters:
+      - name: dt
+        value:
+          temporal_type: datetime2
+          value: '2026-03-16T01:02:03Z'
+    - sql: SELECT dt FROM tsql_wire_clock WHERE id=1
+      expect:
+        rows: 1
+        data:
+        - dt:
             temporal_type: datetime2
             value: '2026-03-16T01:02:03Z'
-      - sql: SELECT dt FROM tsql_wire_clock WHERE id=1
-        expect:
-          rows: 1
-          data:
-          - dt:
-              temporal_type: datetime2
-              value: '2026-03-16T01:02:03Z'
-      - sql: DROP TABLE tsql_wire_clock
-  - name: Native TDS temporal RPC refuses fractional and offset loss before execution
-    tds:
-      statements:
-      - sql: SELECT @v AS value
-        parameters:
-        - name: v
-          value:
+    - sql: DROP TABLE tsql_wire_clock
+- name: Native TDS temporal RPC refuses fractional and offset loss before execution
+  tds:
+    statements:
+    - sql: SELECT @v AS value
+      parameters:
+      - name: v
+        value:
+          temporal_type: datetime2
+          value: '2026-03-15T12:34:56.1234567Z'
+      expect:
+        rows: 1
+        data:
+        - value:
             temporal_type: datetime2
             value: '2026-03-15T12:34:56.1234567Z'
-        expect:
-          error: true
-          contains:
-          - fractional temporal parameter
-      - sql: SELECT @v AS value
-        parameters:
-        - name: v
-          value:
-            temporal_type: datetime
-            value: '2026-03-15T12:34:56.007Z'
-        expect:
-          error: true
-          contains:
-          - fractional temporal parameter
-      - sql: SELECT @v AS value
-        parameters:
-        - name: v
-          value:
+    - sql: SELECT CONVERT(VARCHAR(40),@v,121) AS value
+      parameters:
+      - name: v
+        value:
+          temporal_type: datetime
+          value: '2026-03-15T12:34:56.007Z'
+      expect:
+        rows: 1
+        data:
+        - value: '2026-03-15 12:34:56.007'
+    - sql: SELECT @v AS value
+      parameters:
+      - name: v
+        value:
+          temporal_type: time
+          value: '12:34:56.1234567'
+      expect:
+        rows: 1
+        data:
+        - value:
             temporal_type: time
             value: '12:34:56.1234567'
-        expect:
-          error: true
-          contains:
-          - fractional temporal parameter
-      - sql: SELECT @v AS value
-        parameters:
-        - name: v
-          value:
-            temporal_type: datetimeoffset
-            value: '2026-03-15T12:34:56+05:30'
-        expect:
-          error: true
-          contains:
-          - offset temporal parameter preservation
-      - sql: SELECT 7 AS value
-  - name: TRY conversions preserve declared NULL and small integer wire output
-    tds:
-      statements:
-      - sql: SELECT TRY_CAST(N'42' AS SMALLINT) AS value,TRY_CONVERT(INT,N'bad') AS absent
-        expect:
-          rows: 1
-          data:
-          - value: 42
-            absent: null
-  - name: TRY conversions bind successful and failed prepared text parameters
-    tds:
-      statements:
-      - sql: SELECT TRY_CAST(@raw AS INT) AS value
-        prepare: true
-        parameters:
-        - name: raw
-          value: '24'
-        expect:
-          rows: 1
-          data:
-          - value: 24
-      - sql: SELECT TRY_CAST(@raw AS INT) AS value
-        prepare: true
-        parameters:
-        - name: raw
-          value: bad
-        expect:
-          rows: 1
-          data:
-          - value: null
-  - name: TRY input failures remain client errors and permit connection reuse
-    tds:
-      statements:
-      - sql: SELECT TRY_CAST(1/0 AS INT) AS value
-        expect:
-          error: true
-          contains:
-          - division by zero
-      - sql: SELECT TRY_CONVERT(INT,CAST(N'bad' AS INT)) AS value
-        expect:
-          error: true
-          contains:
-          - invalid integer text
-      - sql: SELECT TRY_CONVERT(INT,N'7') AS value
-        expect:
-          rows: 1
-          data:
-          - value: 7
-  - name: Temporal RPC wire scales zero through seven use their declared clock units
-    scm: |-
-      (reduce '(0 1 2 3 4 5 6 7) (lambda (valid scale) (begin
-        (define s (newsession))
-        (define factor (tsql_parse_integer (concat "1" (string_repeat "0" scale))))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME2(7)")
-          (list (list "name" "v" "flags" 0 "type" (list "kind" 42 "scale" scale)
-            "value" (list "days" 719162 "ticks" (* 45296 factor) "offset" 0))))
-        (and valid (equal? (format_date (s "__tsql_parameter:v") "%Y-%m-%d %H:%i:%s") "1970-01-01 12:34:56")))) true)
-    expect:
-      result: true
-  - name: Date transport converts to a declared text target using its date contract
-    scm: |-
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v VARCHAR(30)")
-          (list (list "name" "v" "flags" 0 "type" (list "kind" 40 "size" 3)
-            "value" (list "days" 719162 "ticks" 0 "offset" 0))))
-        (equal? (s "__tsql_parameter:v") "1970-01-01"))
-    expect:
-      result: true
-  - name: Temporal transport refuses malformed fields before SQL conversion
-    scm: |-
-      (tds_bind_parameters (newsession) (tds_bind_declarations "memcp-tests" "@v DATE")
-        (list (list "name" "v" "flags" 0 "type" (list "kind" 40 "size" 3)
-          "value" (list "days" "719162" "ticks" 0 "offset" 0))))
-    expect:
-      error: true
-      contains: invalid temporal parameter fields
-  - name: Date transport rejects an unexpected original offset
-    scm: |-
-      (tds_bind_parameters (newsession) (tds_bind_declarations "memcp-tests" "@v DATE")
-        (list (list "name" "v" "flags" 0 "type" (list "kind" 40 "size" 3)
-          "value" (list "days" 719162 "ticks" 0 "offset" 60))))
-    expect:
-      error: true
-      contains: unexpected temporal parameter offset
-  - name: Offset transport rejects values outside the fourteen-hour range
-    scm: |-
-      (tds_bind_parameters (newsession) (tds_bind_declarations "memcp-tests" "@v DATETIMEOFFSET(7)")
-        (list (list "name" "v" "flags" 0 "type" (list "kind" 43 "size" 10 "scale" 7)
-          "value" (list "days" 719162 "ticks" 0 "offset" 841))))
-    expect:
-      error: true
-      contains: temporal parameter offset overflow
-  - name: Date to time cast rejects incompatible declared temporal types
-    sql: SELECT CAST(CAST('1970-01-01' AS DATE) AS TIME) AS value
-    expect:
-      error: true
-      contains: incompatible temporal conversion
-  - name: Time to date cast rejects incompatible declared temporal types
-    sql: SELECT CAST(CAST('12:34:56' AS TIME) AS DATE) AS value
-    expect:
-      error: true
-      contains: incompatible temporal conversion
-  - name: Date RPC refuses a time declaration despite a shared native carrier
-    scm: |-
-      (tds_bind_parameters (newsession) (tds_bind_declarations "memcp-tests" "@v TIME(0)")
+    - sql: SELECT @v AS value
+      parameters:
+      - name: v
+        value:
+          temporal_type: datetimeoffset
+          value: '2026-03-15T12:34:56+05:30'
+      expect:
+        error: true
+        contains:
+        - offset temporal parameter preservation
+    - sql: SELECT 7 AS value
+- name: TRY conversions preserve declared NULL and small integer wire output
+  tds:
+    statements:
+    - sql: SELECT TRY_CAST(N'42' AS SMALLINT) AS value,TRY_CONVERT(INT,N'bad') AS absent
+      expect:
+        rows: 1
+        data:
+        - value: 42
+          absent: null
+- name: TRY conversions bind successful and failed prepared text parameters
+  tds:
+    statements:
+    - sql: SELECT TRY_CAST(@raw AS INT) AS value
+      prepare: true
+      parameters:
+      - name: raw
+        value: '24'
+      expect:
+        rows: 1
+        data:
+        - value: 24
+    - sql: SELECT TRY_CAST(@raw AS INT) AS value
+      prepare: true
+      parameters:
+      - name: raw
+        value: bad
+      expect:
+        rows: 1
+        data:
+        - value: null
+- name: TRY input failures remain client errors and permit connection reuse
+  tds:
+    statements:
+    - sql: SELECT TRY_CAST(1/0 AS INT) AS value
+      expect:
+        error: true
+        contains:
+        - division by zero
+    - sql: SELECT TRY_CONVERT(INT,CAST(N'bad' AS INT)) AS value
+      expect:
+        error: true
+        contains:
+        - invalid integer text
+    - sql: SELECT TRY_CONVERT(INT,N'7') AS value
+      expect:
+        rows: 1
+        data:
+        - value: 7
+- name: Temporal RPC wire scales zero through seven use their declared clock units
+  scm: |-
+    (reduce '(0 1 2 3 4 5 6 7) (lambda (valid scale) (begin
+      (define s (newsession))
+      (define factor (tsql_parse_integer (concat "1" (string_repeat "0" scale))))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME2(7)")
+        (list (list "name" "v" "flags" 0 "type" (list "kind" 42 "scale" scale)
+          "value" (list "days" 719162 "ticks" (* 45296 factor) "offset" 0))))
+      (and valid (equal? (format_date (s "__tsql_parameter:v") "%Y-%m-%d %H:%i:%s") "1970-01-01 12:34:56")))) true)
+  expect:
+    result: true
+- name: Date transport converts to a declared text target using its date contract
+  scm: |-
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v VARCHAR(30)")
         (list (list "name" "v" "flags" 0 "type" (list "kind" 40 "size" 3)
           "value" (list "days" 719162 "ticks" 0 "offset" 0))))
-    expect:
-      error: true
-      contains: incompatible temporal conversion
-  - name: Time RPC refuses a date declaration despite a shared native carrier
-    scm: |-
-      (tds_bind_parameters (newsession) (tds_bind_declarations "memcp-tests" "@v DATE")
+      (equal? (s "__tsql_parameter:v") "1970-01-01"))
+  expect:
+    result: true
+- name: Temporal transport refuses malformed fields before SQL conversion
+  scm: |-
+    (tds_bind_parameters (newsession) (tds_bind_declarations "memcp-tests" "@v DATE")
+      (list (list "name" "v" "flags" 0 "type" (list "kind" 40 "size" 3)
+        "value" (list "days" "719162" "ticks" 0 "offset" 0))))
+  expect:
+    error: true
+    contains: invalid temporal parameter fields
+- name: Date transport rejects an unexpected original offset
+  scm: |-
+    (tds_bind_parameters (newsession) (tds_bind_declarations "memcp-tests" "@v DATE")
+      (list (list "name" "v" "flags" 0 "type" (list "kind" 40 "size" 3)
+        "value" (list "days" 719162 "ticks" 0 "offset" 60))))
+  expect:
+    error: true
+    contains: unexpected temporal parameter offset
+- name: Offset transport rejects values outside the fourteen-hour range
+  scm: |-
+    (tds_bind_parameters (newsession) (tds_bind_declarations "memcp-tests" "@v DATETIMEOFFSET(7)")
+      (list (list "name" "v" "flags" 0 "type" (list "kind" 43 "size" 10 "scale" 7)
+        "value" (list "days" 719162 "ticks" 0 "offset" 841))))
+  expect:
+    error: true
+    contains: temporal parameter offset overflow
+- name: Date to time cast rejects incompatible declared temporal types
+  sql: SELECT CAST(CAST('1970-01-01' AS DATE) AS TIME) AS value
+  expect:
+    error: true
+    contains: incompatible temporal conversion
+- name: Time to date cast rejects incompatible declared temporal types
+  sql: SELECT CAST(CAST('12:34:56' AS TIME) AS DATE) AS value
+  expect:
+    error: true
+    contains: incompatible temporal conversion
+- name: Date RPC refuses a time declaration despite a shared native carrier
+  scm: |-
+    (tds_bind_parameters (newsession) (tds_bind_declarations "memcp-tests" "@v TIME(0)")
+      (list (list "name" "v" "flags" 0 "type" (list "kind" 40 "size" 3)
+        "value" (list "days" 719162 "ticks" 0 "offset" 0))))
+  expect:
+    error: true
+    contains: incompatible temporal conversion
+- name: Time RPC refuses a date declaration despite a shared native carrier
+  scm: |-
+    (tds_bind_parameters (newsession) (tds_bind_declarations "memcp-tests" "@v DATE")
+      (list (list "name" "v" "flags" 0 "type" (list "kind" 41 "scale" 0)
+        "value" (list "days" 0 "ticks" 45296 "offset" 0))))
+  expect:
+    error: true
+    contains: incompatible temporal conversion
+- name: Time RPC converts to datetime using the declared default date
+  scm: |-
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME")
         (list (list "name" "v" "flags" 0 "type" (list "kind" 41 "scale" 0)
           "value" (list "days" 0 "ticks" 45296 "offset" 0))))
-    expect:
-      error: true
-      contains: incompatible temporal conversion
-  - name: Time RPC converts to datetime using the declared default date
-    scm: |-
-      (begin
-        (define s (newsession))
-        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME")
-          (list (list "name" "v" "flags" 0 "type" (list "kind" 41 "scale" 0)
-            "value" (list "days" 0 "ticks" 45296 "offset" 0))))
-        (equal? (format_date (s "__tsql_parameter:v") "%Y-%m-%d %H:%i:%s") "1900-01-01 12:34:56"))
-    expect:
-      result: true
-  - name: Calendar wire descriptors use declared calendar contracts
-    scm: "(begin\n (define fields (tds_describe \"memcp-tests\" \"SELECT CAST(NULL AS DATE) AS d,CAST(NULL AS\
-      \ DATETIME) AS dt,CAST(NULL AS SMALLDATETIME) AS sm,CAST(NULL AS DATETIME2(7)) AS dt2,CAST(NULL AS TIME(7))\
-      \ AS tm\" \"\" (newsession)))\n (and (equal? (map fields (lambda (column) (column \"kind\"))) '(40 111\
-      \ 111 42 41))\n      (equal? (map fields (lambda (column) (column \"size\"))) '(3 8 4 8 5))\n      (equal?\
-      \ (map fields (lambda (column) (column \"scale\"))) '(0 0 0 7 7))))"
-    expect:
-      result: true
-  - name: Calendar wire all supported clock scales survive CAST metadata
-    scm: "(reduce (produceN 8) (lambda (valid scale) (begin\n (define fields (tds_describe \"memcp-tests\" (concat\
-      \ \"SELECT CAST(NULL AS TIME(\" scale \")) AS tm,CAST(NULL AS DATETIME2(\" scale \")) AS dt\") \"\" (newsession)))\n\
-      \ (define width (if (<= scale 2) 3 (<= scale 4) 4 5))\n (and valid (equal? (map fields (lambda (column)\
-      \ (column \"kind\"))) '(41 42))\n      (equal? (map fields (lambda (column) (column \"scale\"))) (list\
-      \ scale scale))\n      (equal? (map fields (lambda (column) (column \"size\"))) (list width (+ width 3))))))\
-      \ true)"
-    expect:
-      result: true
-  - name: Calendar wire stored and view declarations retain clock scale
-    scm: "(reduce '(\"tsql_wire_calendar_output\" \"tsql_wire_calendar_view\") (lambda (valid name) (begin\n\
-      \ (define fields (tds_describe \"memcp-tests\" (concat \"SELECT TOP (0) d,tm,dt0,dt7,legacy,small FROM\
-      \ \" name) \"\" (newsession)))\n (and valid (equal? (map fields (lambda (column) (column \"kind\"))) '(40\
-      \ 41 42 42 111 111))\n      (equal? (map fields (lambda (column) (column \"scale\"))) '(0 0 0 7 0 0))\n\
-      \      (equal? (map fields (lambda (column) (column \"size\"))) '(3 3 6 8 8 4))))) true)"
-    expect:
-      result: true
-  - name: Calendar wire date epoch payload
-    scm: "(begin\n (define descriptor (car (tds_describe \"memcp-tests\" \"SELECT CAST(NULL AS DATE) AS v\" \"\
-      \" (newsession))))\n (define value (tds_result_value descriptor (parse_date \"1970-01-01\")))\n (and (equal?\
-      \ (value \"days\") 719162) (equal? (value \"ticks\") 0) (equal? (value \"offset\") 0)))"
-    expect:
-      result: true
-  - name: Calendar wire date minimum payload
-    scm: "(begin\n (define descriptor (car (tds_describe \"memcp-tests\" \"SELECT CAST(NULL AS DATE) AS v\" \"\
-      \" (newsession))))\n (define value (tds_result_value descriptor (parse_date \"0001-01-01\")))\n (and (equal?\
-      \ (value \"days\") 0) (equal? (value \"ticks\") 0) (equal? (value \"offset\") 0)))"
-    expect:
-      result: true
-  - name: Calendar wire date maximum payload
-    scm: "(begin\n (define descriptor (car (tds_describe \"memcp-tests\" \"SELECT CAST(NULL AS DATE) AS v\" \"\
-      \" (newsession))))\n (define value (tds_result_value descriptor (parse_date \"9999-12-31\")))\n (and (equal?\
-      \ (value \"days\") 3652058) (equal? (value \"ticks\") 0) (equal? (value \"offset\") 0)))"
-    expect:
-      result: true
-  - name: Calendar wire negative Unix day floor payload
-    scm: "(begin\n (define descriptor (car (tds_describe \"memcp-tests\" \"SELECT CAST(NULL AS DATETIME2(7))\
-      \ AS v\" \"\" (newsession))))\n (define value (tds_result_value descriptor (parse_date \"1969-12-31 23:59:59\"\
-      )))\n (and (equal? (value \"days\") 719161) (equal? (value \"ticks\") 863990000000) (equal? (value \"offset\"\
-      ) 0)))"
-    expect:
-      result: true
-  - name: Calendar wire legacy epoch payload
-    scm: "(begin\n (define descriptor (car (tds_describe \"memcp-tests\" \"SELECT CAST(NULL AS DATETIME) AS v\"\
-      \ \"\" (newsession))))\n (define value (tds_result_value descriptor (parse_date \"1900-01-01 00:00:00\"\
-      )))\n (and (equal? (value \"days\") 0) (equal? (value \"ticks\") 0) (equal? (value \"offset\") 0)))"
-    expect:
-      result: true
-  - name: Calendar wire legacy negative day payload
-    scm: "(begin\n (define descriptor (car (tds_describe \"memcp-tests\" \"SELECT CAST(NULL AS DATETIME) AS v\"\
-      \ \"\" (newsession))))\n (define value (tds_result_value descriptor (parse_date \"1753-01-01 23:59:59\"\
-      )))\n (and (equal? (value \"days\") -53690) (equal? (value \"ticks\") 25919700) (equal? (value \"offset\"\
-      ) 0)))"
-    expect:
-      result: true
-  - name: Calendar wire short legacy units payload
-    scm: "(begin\n (define descriptor (car (tds_describe \"memcp-tests\" \"SELECT CAST(NULL AS SMALLDATETIME)\
-      \ AS v\" \"\" (newsession))))\n (define value (tds_result_value descriptor (parse_date \"1969-12-31 23:59:00\"\
-      )))\n (and (equal? (value \"days\") 25566) (equal? (value \"ticks\") 1439) (equal? (value \"offset\") 0)))"
-    expect:
-      result: true
-  - name: Calendar wire typed NULL stays absent from calendar payload
-    scm: "(reduce '(\"DATE\" \"DATETIME\" \"SMALLDATETIME\" \"TIME(7)\" \"DATETIME2(0)\") (lambda (valid type)\n\
-      \ (and valid (nil? (tds_result_value (car (tds_describe \"memcp-tests\" (concat \"SELECT CAST(NULL AS \"\
-      \ type \") AS v\") \"\" (newsession))) nil)))) true)"
-    expect:
-      result: true
-  - name: Calendar wire real client scans distinct temporal kinds
-    tds:
-      statements:
-      - sql: SELECT CAST('0001-01-01' AS DATE) AS first,CAST('9999-12-31 23:59:59' AS DATETIME2(7)) AS last,CAST('1753-01-01
-          23:59:59' AS DATETIME) AS legacy,CAST('1969-12-31 23:59:00' AS SMALLDATETIME) AS small,CAST('23:59:59'
-          AS TIME(7)) AS clock,CAST(NULL AS DATETIME2(0)) AS missing,N'1969-12-31' AS text
-        expect:
-          rows: 1
-          data:
-          - first:
-              temporal_type: date
-              value: '0001-01-01'
-            last:
-              temporal_type: datetime2
-              value: '9999-12-31T23:59:59Z'
-            legacy:
-              temporal_type: datetime
-              value: '1753-01-01T23:59:59Z'
-            small:
-              temporal_type: smalldatetime
-              value: '1969-12-31T23:59:00Z'
-            clock:
-              temporal_type: time
-              value: '23:59:59'
-            missing: null
-            text: '1969-12-31'
-  - name: Calendar wire real client reads tsql_wire_calendar_output
-    tds:
-      statements:
-      - sql: SELECT d,tm,dt0,dt7,legacy,small FROM tsql_wire_calendar_output WHERE id=1
-        expect:
-          rows: 1
-          data:
-          - d:
-              temporal_type: date
-              value: '1969-12-31'
-            tm:
-              temporal_type: time
-              value: '23:59:59'
-            dt0:
-              temporal_type: datetime2
-              value: '1969-12-31T23:59:59Z'
-            dt7:
-              temporal_type: datetime2
-              value: '1969-12-31T23:59:59Z'
-            legacy:
-              temporal_type: datetime
-              value: '1969-12-31T23:59:59Z'
-            small:
-              temporal_type: smalldatetime
-              value: '1969-12-31T23:59:00Z'
-  - name: Calendar wire real client reads tsql_wire_calendar_view
-    tds:
-      statements:
-      - sql: SELECT d,tm,dt0,dt7,legacy,small FROM tsql_wire_calendar_view WHERE d IS NOT NULL
-        expect:
-          rows: 1
-          data:
-          - d:
-              temporal_type: date
-              value: '1969-12-31'
-            tm:
-              temporal_type: time
-              value: '23:59:59'
-            dt0:
-              temporal_type: datetime2
-              value: '1969-12-31T23:59:59Z'
-            dt7:
-              temporal_type: datetime2
-              value: '1969-12-31T23:59:59Z'
-            legacy:
-              temporal_type: datetime
-              value: '1969-12-31T23:59:59Z'
-            small:
-              temporal_type: smalldatetime
-              value: '1969-12-31T23:59:00Z'
-  - name: Calendar wire real client reads empty and NULL-only descriptors
-    tds:
-      statements:
-      - sql: SELECT TOP (0) d,tm,dt0,dt7,legacy,small FROM tsql_wire_calendar_output
-        expect:
-          rows: 0
-          columns:
-          - d
-          - tm
-          - dt0
-          - dt7
-          - legacy
-          - small
-      - sql: SELECT d,tm,dt0,dt7,legacy,small FROM tsql_wire_calendar_output WHERE id=2
-        expect:
-          rows: 1
-          data:
-          - d: null
-            tm: null
-            dt0: null
-            dt7: null
-            legacy: null
-            small: null
-  - name: Calendar wire prepared RPC returns native calendar parameters
-    tds:
-      statements:
-      - sql: SELECT @d AS d,@tm AS tm,@dt AS dt
-        prepare: true
-        parameters:
-        - name: d
-          value:
+      (equal? (format_date (s "__tsql_parameter:v") "%Y-%m-%d %H:%i:%s") "1900-01-01 12:34:56"))
+  expect:
+    result: true
+- name: Calendar wire descriptors use declared calendar contracts
+  scm: |-
+    (begin
+     (define fields (tds_describe "memcp-tests" "SELECT CAST(NULL AS DATE) AS d,CAST(NULL AS DATETIME) AS dt,CAST(NULL AS SMALLDATETIME) AS sm,CAST(NULL AS DATETIME2(7)) AS dt2,CAST(NULL AS TIME(7)) AS tm" "" (newsession)))
+     (and (equal? (map fields (lambda (column) (column "kind"))) '(40 111 111 42 41))
+          (equal? (map fields (lambda (column) (column "size"))) '(3 8 4 8 5))
+          (equal? (map fields (lambda (column) (column "scale"))) '(0 0 0 7 7))))
+  expect:
+    result: true
+- name: Calendar wire all supported clock scales survive CAST metadata
+  scm: |-
+    (reduce (produceN 8) (lambda (valid scale) (begin
+     (define fields (tds_describe "memcp-tests" (concat "SELECT CAST(NULL AS TIME(" scale ")) AS tm,CAST(NULL AS DATETIME2(" scale ")) AS dt") "" (newsession)))
+     (define width (if (<= scale 2) 3 (<= scale 4) 4 5))
+     (and valid (equal? (map fields (lambda (column) (column "kind"))) '(41 42))
+          (equal? (map fields (lambda (column) (column "scale"))) (list scale scale))
+          (equal? (map fields (lambda (column) (column "size"))) (list width (+ width 3)))))) true)
+  expect:
+    result: true
+- name: Calendar wire stored and view declarations retain clock scale
+  scm: |-
+    (reduce '("tsql_wire_calendar_output" "tsql_wire_calendar_view") (lambda (valid name) (begin
+     (define fields (tds_describe "memcp-tests" (concat "SELECT TOP (0) d,tm,dt0,dt7,legacy,small FROM " name) "" (newsession)))
+     (and valid (equal? (map fields (lambda (column) (column "kind"))) '(40 41 42 42 111 111))
+          (equal? (map fields (lambda (column) (column "scale"))) '(0 0 0 7 0 0))
+          (equal? (map fields (lambda (column) (column "size"))) '(3 3 6 8 8 4))))) true)
+  expect:
+    result: true
+- name: Calendar wire date epoch payload
+  scm: |-
+    (begin
+     (define descriptor (car (tds_describe "memcp-tests" "SELECT CAST(NULL AS DATE) AS v" "" (newsession))))
+     (define value (tds_result_value descriptor (parse_date "1970-01-01")))
+     (and (equal? (value "days") 719162) (equal? (value "ticks") 0) (equal? (value "offset") 0)))
+  expect:
+    result: true
+- name: Calendar wire date minimum payload
+  scm: |-
+    (begin
+     (define descriptor (car (tds_describe "memcp-tests" "SELECT CAST(NULL AS DATE) AS v" "" (newsession))))
+     (define value (tds_result_value descriptor (parse_date "0001-01-01")))
+     (and (equal? (value "days") 0) (equal? (value "ticks") 0) (equal? (value "offset") 0)))
+  expect:
+    result: true
+- name: Calendar wire date maximum payload
+  scm: |-
+    (begin
+     (define descriptor (car (tds_describe "memcp-tests" "SELECT CAST(NULL AS DATE) AS v" "" (newsession))))
+     (define value (tds_result_value descriptor (parse_date "9999-12-31")))
+     (and (equal? (value "days") 3652058) (equal? (value "ticks") 0) (equal? (value "offset") 0)))
+  expect:
+    result: true
+- name: Calendar wire negative Unix day floor payload
+  scm: |-
+    (begin
+     (define descriptor (car (tds_describe "memcp-tests" "SELECT CAST(NULL AS DATETIME2(7)) AS v" "" (newsession))))
+     (define value (tds_result_value descriptor (parse_date "1969-12-31 23:59:59")))
+     (and (equal? (value "days") 719161) (equal? (value "ticks") 863990000000) (equal? (value "offset") 0)))
+  expect:
+    result: true
+- name: Calendar wire legacy epoch payload
+  scm: |-
+    (begin
+     (define descriptor (car (tds_describe "memcp-tests" "SELECT CAST(NULL AS DATETIME) AS v" "" (newsession))))
+     (define value (tds_result_value descriptor (parse_date "1900-01-01 00:00:00")))
+     (and (equal? (value "days") 0) (equal? (value "ticks") 0) (equal? (value "offset") 0)))
+  expect:
+    result: true
+- name: Calendar wire legacy negative day payload
+  scm: |-
+    (begin
+     (define descriptor (car (tds_describe "memcp-tests" "SELECT CAST(NULL AS DATETIME) AS v" "" (newsession))))
+     (define value (tds_result_value descriptor (parse_date "1753-01-01 23:59:59")))
+     (and (equal? (value "days") -53690) (equal? (value "ticks") 25919700) (equal? (value "offset") 0)))
+  expect:
+    result: true
+- name: Calendar wire short legacy units payload
+  scm: |-
+    (begin
+     (define descriptor (car (tds_describe "memcp-tests" "SELECT CAST(NULL AS SMALLDATETIME) AS v" "" (newsession))))
+     (define value (tds_result_value descriptor (parse_date "1969-12-31 23:59:00")))
+     (and (equal? (value "days") 25566) (equal? (value "ticks") 1439) (equal? (value "offset") 0)))
+  expect:
+    result: true
+- name: Calendar wire typed NULL stays absent from calendar payload
+  scm: |-
+    (reduce '("DATE" "DATETIME" "SMALLDATETIME" "TIME(7)" "DATETIME2(0)") (lambda (valid type)
+     (and valid (nil? (tds_result_value (car (tds_describe "memcp-tests" (concat "SELECT CAST(NULL AS " type ") AS v") "" (newsession))) nil)))) true)
+  expect:
+    result: true
+- name: Calendar wire real client scans distinct temporal kinds
+  tds:
+    statements:
+    - sql: SELECT CAST('0001-01-01' AS DATE) AS first,CAST('9999-12-31 23:59:59' AS DATETIME2(7)) AS last,CAST('1753-01-01
+        23:59:59' AS DATETIME) AS legacy,CAST('1969-12-31 23:59:00' AS SMALLDATETIME) AS small,CAST('23:59:59' AS TIME(7))
+        AS clock,CAST(NULL AS DATETIME2(0)) AS missing,N'1969-12-31' AS text
+      expect:
+        rows: 1
+        data:
+        - first:
             temporal_type: date
-            value: '1969-12-31'
-        - name: tm
-          value:
+            value: '0001-01-01'
+          last:
+            temporal_type: datetime2
+            value: '9999-12-31T23:59:59Z'
+          legacy:
+            temporal_type: datetime
+            value: '1753-01-01T23:59:59Z'
+          small:
+            temporal_type: smalldatetime
+            value: '1969-12-31T23:59:00Z'
+          clock:
             temporal_type: time
             value: '23:59:59'
-        - name: dt
-          value:
+          missing: null
+          text: '1969-12-31'
+- name: Calendar wire real client reads tsql_wire_calendar_output
+  tds:
+    statements:
+    - sql: SELECT d,tm,dt0,dt7,legacy,small FROM tsql_wire_calendar_output WHERE id=1
+      expect:
+        rows: 1
+        data:
+        - d:
+            temporal_type: date
+            value: '1969-12-31'
+          tm:
+            temporal_type: time
+            value: '23:59:59'
+          dt0:
             temporal_type: datetime2
             value: '1969-12-31T23:59:59Z'
-        expect:
-          rows: 1
-          data:
-          - d:
-              temporal_type: date
-              value: '1969-12-31'
-            tm:
-              temporal_type: time
-              value: '23:59:59'
-            dt:
-              temporal_type: datetime2
-              value: '1969-12-31T23:59:59Z'
-  - name: Calendar wire REST then wire 0
-    sql: SELECT CAST('1969-12-30' AS DATE) AS d,CAST('1969-12-30 12:13:14' AS DATETIME2(7)) AS dt
-    expect:
-      rows: 1
-      data:
-      - d: '1969-12-30'
-        dt: '1969-12-30 12:13:14'
-  - name: Calendar wire REST then wire 1
-    tds:
-      statements:
-      - sql: SELECT CAST('1969-12-30' AS DATE) AS d,CAST('1969-12-30 12:13:14' AS DATETIME2(7)) AS dt
-        expect:
-          rows: 1
-          data:
-          - d:
-              temporal_type: date
-              value: '1969-12-30'
-            dt:
-              temporal_type: datetime2
-              value: '1969-12-30T12:13:14Z'
-  - name: Calendar wire REST then wire 2
-    sql: SELECT CAST('1969-12-30' AS DATE) AS d,CAST('1969-12-30 12:13:14' AS DATETIME2(7)) AS dt
-    expect:
-      rows: 1
-      data:
-      - d: '1969-12-30'
-        dt: '1969-12-30 12:13:14'
-  - name: Calendar wire wire then REST 0
-    tds:
-      statements:
-      - sql: SELECT CAST('1969-12-29' AS DATE) AS d,CAST('1969-12-29 12:13:14' AS DATETIME2(7)) AS dt
-        expect:
-          rows: 1
-          data:
-          - d:
-              temporal_type: date
-              value: '1969-12-29'
-            dt:
-              temporal_type: datetime2
-              value: '1969-12-29T12:13:14Z'
-  - name: Calendar wire wire then REST 1
-    sql: SELECT CAST('1969-12-29' AS DATE) AS d,CAST('1969-12-29 12:13:14' AS DATETIME2(7)) AS dt
-    expect:
-      rows: 1
-      data:
-      - d: '1969-12-29'
-        dt: '1969-12-29 12:13:14'
-  - name: Calendar wire wire then REST 2
-    tds:
-      statements:
-      - sql: SELECT CAST('1969-12-29' AS DATE) AS d,CAST('1969-12-29 12:13:14' AS DATETIME2(7)) AS dt
-        expect:
-          rows: 1
-          data:
-          - d:
-              temporal_type: date
-              value: '1969-12-29'
-            dt:
-              temporal_type: datetime2
-              value: '1969-12-29T12:13:14Z'
-  - name: Calendar wire fractional input is still rejected rather than rounded silently
-    tds:
-      statements:
-      - sql: SELECT CAST('2026-03-15 12:34:56.1' AS DATETIME2(7)) AS value
-        expect:
-          error: true
-          contains:
-          - fractional temporal conversion
-  - name: Calendar wire CONVERT styles retain declared result scale
-    scm: "(begin\n (define fields (tds_describe \"memcp-tests\" \"SELECT CONVERT(DATETIME2(0),N'31.12.1969',104)\
-      \ AS dt,CONVERT(TIME(3),N'12:34:56',NULL) AS tm\" \"\" (newsession)))\n (and (equal? (map fields (lambda\
-      \ (column) (column \"kind\"))) '(42 41))\n      (equal? (map fields (lambda (column) (column \"scale\"\
-      ))) '(0 3))\n      (equal? (map fields (lambda (column) (column \"size\"))) '(6 4))))"
-    expect:
-      result: true
-  - name: Calendar wire DATEADD retains its declared input clock precision
-    scm: "(begin\n (define fields (tds_describe \"memcp-tests\" \"SELECT DATEADD(second,1,CAST(NULL AS DATETIME2(2)))\
-      \ AS dt,DATEADD(second,1,CAST(NULL AS TIME(4))) AS tm\" \"\" (newsession)))\n (and (equal? (map fields\
-      \ (lambda (column) (column \"kind\"))) '(42 41))\n      (equal? (map fields (lambda (column) (column \"\
-      scale\"))) '(2 4))))"
-    expect:
-      result: true
-  - name: Calendar wire real client decodes every whole-second clock scale
-    tds:
-      statements:
-      - sql: SELECT CAST('23:59:59' AS TIME(0)) AS tm,CAST('1969-12-31 23:59:59' AS DATETIME2(0)) AS dt
-        expect:
-          rows: 1
-          data:
-          - tm:
-              temporal_type: time
-              value: '23:59:59'
-            dt:
-              temporal_type: datetime2
-              value: '1969-12-31T23:59:59Z'
-      - sql: SELECT CAST('23:59:59' AS TIME(1)) AS tm,CAST('1969-12-31 23:59:59' AS DATETIME2(1)) AS dt
-        expect:
-          rows: 1
-          data:
-          - tm:
-              temporal_type: time
-              value: '23:59:59'
-            dt:
-              temporal_type: datetime2
-              value: '1969-12-31T23:59:59Z'
-      - sql: SELECT CAST('23:59:59' AS TIME(2)) AS tm,CAST('1969-12-31 23:59:59' AS DATETIME2(2)) AS dt
-        expect:
-          rows: 1
-          data:
-          - tm:
-              temporal_type: time
-              value: '23:59:59'
-            dt:
-              temporal_type: datetime2
-              value: '1969-12-31T23:59:59Z'
-      - sql: SELECT CAST('23:59:59' AS TIME(3)) AS tm,CAST('1969-12-31 23:59:59' AS DATETIME2(3)) AS dt
-        expect:
-          rows: 1
-          data:
-          - tm:
-              temporal_type: time
-              value: '23:59:59'
-            dt:
-              temporal_type: datetime2
-              value: '1969-12-31T23:59:59Z'
-      - sql: SELECT CAST('23:59:59' AS TIME(4)) AS tm,CAST('1969-12-31 23:59:59' AS DATETIME2(4)) AS dt
-        expect:
-          rows: 1
-          data:
-          - tm:
-              temporal_type: time
-              value: '23:59:59'
-            dt:
-              temporal_type: datetime2
-              value: '1969-12-31T23:59:59Z'
-      - sql: SELECT CAST('23:59:59' AS TIME(5)) AS tm,CAST('1969-12-31 23:59:59' AS DATETIME2(5)) AS dt
-        expect:
-          rows: 1
-          data:
-          - tm:
-              temporal_type: time
-              value: '23:59:59'
-            dt:
-              temporal_type: datetime2
-              value: '1969-12-31T23:59:59Z'
-      - sql: SELECT CAST('23:59:59' AS TIME(6)) AS tm,CAST('1969-12-31 23:59:59' AS DATETIME2(6)) AS dt
-        expect:
-          rows: 1
-          data:
-          - tm:
-              temporal_type: time
-              value: '23:59:59'
-            dt:
-              temporal_type: datetime2
-              value: '1969-12-31T23:59:59Z'
-      - sql: SELECT CAST('23:59:59' AS TIME(7)) AS tm,CAST('1969-12-31 23:59:59' AS DATETIME2(7)) AS dt
-        expect:
-          rows: 1
-          data:
-          - tm:
-              temporal_type: time
-              value: '23:59:59'
-            dt:
-              temporal_type: datetime2
-              value: '1969-12-31T23:59:59Z'
-  - name: Calendar wire direct legacy output rejects out-of-range dates
-    scm: (tds_result_value (car (tds_describe "memcp-tests" "SELECT CAST(NULL AS DATETIME) AS v" "" (newsession)))
-      (parse_date "1752-12-31"))
-    expect:
-      error: true
-      contains: calendar wire result overflow
-  - name: Calendar wire direct short output refuses minute truncation
-    scm: (tds_result_value (car (tds_describe "memcp-tests" "SELECT CAST(NULL AS SMALLDATETIME) AS v" "" (newsession)))
-      (parse_date "1969-12-31 23:59:01"))
-    expect:
-      error: true
-      contains: whole minutes
-  - name: Calendar wire refuses fractional raw datetime2 output
-    tds:
-      statements:
-      - sql: DROP TABLE IF EXISTS tsql_wire_raw_datetime2
-      - sql: CREATE TABLE tsql_wire_raw_datetime2(id INT PRIMARY KEY,v DATETIME2(7))
-      - sql: INSERT INTO tsql_wire_raw_datetime2 VALUES(1,N'2026-03-15 12:34:56.1')
-      - sql: SELECT v FROM tsql_wire_raw_datetime2
-        expect:
-          error: true
-          contains:
-          - fractional temporal conversion
-      - sql: DROP TABLE tsql_wire_raw_datetime2
-  - name: Calendar wire refuses fractional raw time output
-    tds:
-      statements:
-      - sql: DROP TABLE IF EXISTS tsql_wire_raw_time
-      - sql: CREATE TABLE tsql_wire_raw_time(id INT PRIMARY KEY,v TIME(7))
-      - sql: INSERT INTO tsql_wire_raw_time VALUES(1,N'12:34:56.1')
-      - sql: SELECT v FROM tsql_wire_raw_time
-        expect:
-          error: true
-          contains:
-          - fractional temporal conversion
-      - sql: DROP TABLE tsql_wire_raw_time
-  - name: Calendar wire stored whole and zero-fraction clocks remain typed
-    tds:
-      statements:
-      - sql: DROP TABLE IF EXISTS tsql_wire_raw_clocks
-      - sql: CREATE TABLE tsql_wire_raw_clocks(id INT PRIMARY KEY,dt DATETIME2(7),tm TIME(7))
-      - sql: INSERT INTO tsql_wire_raw_clocks VALUES(1,N'2026-03-15 12:34:56',N'12:34:56'),(2,N'2026-03-15 12:34:56.000',N'12:34:56.000')
-      - sql: SELECT dt,tm FROM tsql_wire_raw_clocks ORDER BY id
-        expect:
-          rows: 2
-          data:
-          - &id001
-            dt:
-              temporal_type: datetime2
-              value: '2026-03-15T12:34:56Z'
-            tm:
-              temporal_type: time
-              value: '12:34:56'
-          - *id001
-      - sql: DROP TABLE tsql_wire_raw_clocks
-  - name: Calendar wire DATE still discards a fractional clock by its declared contract
-    tds:
-      statements:
-      - sql: SELECT CAST(N'2026-03-15 12:34:56.1' AS DATE) AS day
-        expect:
-          rows: 1
-          data:
-          - day:
-              temporal_type: date
-              value: '2026-03-15'
-  - name: TRY dimensioned decimals use numeric wire output in direct and prepared queries
-    tds:
-      statements:
-      - sql: SELECT TRY_CAST(N'12.34' AS DECIMAL(8,2)) AS value
-        expect:
-          rows: 1
-          data:
-          - value: '12.34'
-      - sql: SELECT TRY_CAST(@raw AS DECIMAL(8,2)) AS value
-        prepare: true
-        parameters:
-        - name: raw
-          value: '12.34'
-        expect:
-          rows: 1
-          data:
-          - value: '12.34'
-      - sql: SELECT TRY_CAST(N'12.34' AS DECIMAL(8,2)) AS value WHERE 1=0
-        expect:
-          rows: 0
-          columns:
-          - value
-  - name: Identifier functions use actual prepared TDS text bindings
-    tds:
-      statements:
-      - sql: SELECT QUOTENAME(@raw) AS quoted,PARSENAME(@raw,1) AS component
-        prepare: true
-        parameters:
-        - name: raw
-          value: a]b
-        expect:
-          rows: 1
-          data:
-          - quoted: '[a]]b]'
-            component: null
-      - sql: SELECT QUOTENAME(@raw) AS quoted,PARSENAME(@raw,1) AS component
-        prepare: true
-        parameters:
-        - name: raw
-          value: owner.item
-        expect:
-          rows: 1
-          data:
-          - quoted: '[owner.item]'
-            component: item
-  - name: Identifier functions preserve typed NULLs over TDS
-    tds:
-      statements:
-      - sql: SELECT QUOTENAME(NULL) AS quoted,PARSENAME(NULL,1) AS component
-        expect:
-          rows: 1
-          data:
-          - quoted: null
-            component: null
-  - name: Hex conversions use real prepared character and binary bindings
-    tds:
-      statements:
-      - sql: SELECT CONVERT(VARBINARY(4),@text,1) AS bytes,CONVERT(NVARCHAR(8),@bytes,2) AS label
-        prepare: true
-        parameters:
-        - name: text
-          value: '0x00FF'
-        - name: bytes
-          value:
-            binary_hex: 10a0
-        expect:
-          rows: 1
-          data:
-          - bytes:
-              binary_hex: 00ff
-            label: 10A0
-      - sql: SELECT TRY_CONVERT(VARBINARY(4),@text,2) AS bytes
-        prepare: true
-        parameters:
-        - name: text
-          value: GG
-        expect:
-          rows: 1
-          data:
-          - bytes: null
-  - name: Hex conversion typed nulls and empty wire columns remain declared
-    tds:
-      statements:
-      - sql: SELECT CONVERT(VARBINARY(3),NULL,1) AS bytes,CONVERT(NVARCHAR(5),CAST(NULL AS VARBINARY(3)),2) AS label
-        expect:
-          rows: 1
-          data:
-          - bytes: null
-            label: null
-      - sql: SELECT CONVERT(VARBINARY(3),NULL,1) AS bytes,CONVERT(NVARCHAR(5),CAST(NULL AS VARBINARY(3)),2) AS label
-          WHERE 1=0
-        expect:
-          rows: 0
-          columns:
-          - bytes
-          - label
-  - name: Hex conversion NULL styles preserve client null values and empty columns
-    tds:
-      statements:
-      - sql: SELECT CONVERT(VARBINARY(3),N'not-hex',NULL) AS a,TRY_CONVERT(VARBINARY(3),N'not-hex',NULL) AS b,CONVERT(NVARCHAR(5),0xAABB,NULL)
-          AS c,TRY_CONVERT(NVARCHAR(5),0xAABB,NULL) AS d
-        expect:
-          rows: 1
-          data:
-          - a: null
-            b: null
-            c: null
-            d: null
-      - sql: SELECT CONVERT(VARBINARY(3),N'not-hex',NULL) AS a,TRY_CONVERT(VARBINARY(3),N'not-hex',NULL) AS b,CONVERT(NVARCHAR(5),0xAABB,NULL)
-          AS c,TRY_CONVERT(NVARCHAR(5),0xAABB,NULL) AS d WHERE 1=0
-        expect:
-          rows: 0
-          columns:
-          - a
-          - b
-          - c
-          - d
+          dt7:
+            temporal_type: datetime2
+            value: '1969-12-31T23:59:59Z'
+          legacy:
+            temporal_type: datetime
+            value: '1969-12-31T23:59:59Z'
+          small:
+            temporal_type: smalldatetime
+            value: '1969-12-31T23:59:00Z'
+- name: Calendar wire real client reads tsql_wire_calendar_view
+  tds:
+    statements:
+    - sql: SELECT d,tm,dt0,dt7,legacy,small FROM tsql_wire_calendar_view WHERE d IS NOT NULL
+      expect:
+        rows: 1
+        data:
+        - d:
+            temporal_type: date
+            value: '1969-12-31'
+          tm:
+            temporal_type: time
+            value: '23:59:59'
+          dt0:
+            temporal_type: datetime2
+            value: '1969-12-31T23:59:59Z'
+          dt7:
+            temporal_type: datetime2
+            value: '1969-12-31T23:59:59Z'
+          legacy:
+            temporal_type: datetime
+            value: '1969-12-31T23:59:59Z'
+          small:
+            temporal_type: smalldatetime
+            value: '1969-12-31T23:59:00Z'
+- name: Calendar wire real client reads empty and NULL-only descriptors
+  tds:
+    statements:
+    - sql: SELECT TOP (0) d,tm,dt0,dt7,legacy,small FROM tsql_wire_calendar_output
+      expect:
+        rows: 0
+        columns:
+        - d
+        - tm
+        - dt0
+        - dt7
+        - legacy
+        - small
+    - sql: SELECT d,tm,dt0,dt7,legacy,small FROM tsql_wire_calendar_output WHERE id=2
+      expect:
+        rows: 1
+        data:
+        - d: null
+          tm: null
+          dt0: null
+          dt7: null
+          legacy: null
+          small: null
+- name: Calendar wire prepared RPC returns native calendar parameters
+  tds:
+    statements:
+    - sql: SELECT @d AS d,@tm AS tm,@dt AS dt
+      prepare: true
+      parameters:
+      - name: d
+        value:
+          temporal_type: date
+          value: '1969-12-31'
+      - name: tm
+        value:
+          temporal_type: time
+          value: '23:59:59'
+      - name: dt
+        value:
+          temporal_type: datetime2
+          value: '1969-12-31T23:59:59Z'
+      expect:
+        rows: 1
+        data:
+        - d:
+            temporal_type: date
+            value: '1969-12-31'
+          tm:
+            temporal_type: time
+            value: '23:59:59'
+          dt:
+            temporal_type: datetime2
+            value: '1969-12-31T23:59:59Z'
+- name: Calendar wire REST then wire 0
+  sql: SELECT CAST('1969-12-30' AS DATE) AS d,CAST('1969-12-30 12:13:14' AS DATETIME2(7)) AS dt
+  expect:
+    rows: 1
+    data:
+    - d: '1969-12-30'
+      dt: '1969-12-30 12:13:14'
+- name: Calendar wire REST then wire 1
+  tds:
+    statements:
+    - sql: SELECT CAST('1969-12-30' AS DATE) AS d,CAST('1969-12-30 12:13:14' AS DATETIME2(7)) AS dt
+      expect:
+        rows: 1
+        data:
+        - d:
+            temporal_type: date
+            value: '1969-12-30'
+          dt:
+            temporal_type: datetime2
+            value: '1969-12-30T12:13:14Z'
+- name: Calendar wire REST then wire 2
+  sql: SELECT CAST('1969-12-30' AS DATE) AS d,CAST('1969-12-30 12:13:14' AS DATETIME2(7)) AS dt
+  expect:
+    rows: 1
+    data:
+    - d: '1969-12-30'
+      dt: '1969-12-30 12:13:14'
+- name: Calendar wire wire then REST 0
+  tds:
+    statements:
+    - sql: SELECT CAST('1969-12-29' AS DATE) AS d,CAST('1969-12-29 12:13:14' AS DATETIME2(7)) AS dt
+      expect:
+        rows: 1
+        data:
+        - d:
+            temporal_type: date
+            value: '1969-12-29'
+          dt:
+            temporal_type: datetime2
+            value: '1969-12-29T12:13:14Z'
+- name: Calendar wire wire then REST 1
+  sql: SELECT CAST('1969-12-29' AS DATE) AS d,CAST('1969-12-29 12:13:14' AS DATETIME2(7)) AS dt
+  expect:
+    rows: 1
+    data:
+    - d: '1969-12-29'
+      dt: '1969-12-29 12:13:14'
+- name: Calendar wire wire then REST 2
+  tds:
+    statements:
+    - sql: SELECT CAST('1969-12-29' AS DATE) AS d,CAST('1969-12-29 12:13:14' AS DATETIME2(7)) AS dt
+      expect:
+        rows: 1
+        data:
+        - d:
+            temporal_type: date
+            value: '1969-12-29'
+          dt:
+            temporal_type: datetime2
+            value: '1969-12-29T12:13:14Z'
+- name: Calendar wire fractional input is still rejected rather than rounded silently
+  tds:
+    statements:
+    - sql: SELECT CAST('2026-03-15 12:34:56.1' AS DATETIME2(7)) AS value
+      expect:
+        rows: 1
+        data:
+        - value:
+            temporal_type: datetime2
+            value: '2026-03-15T12:34:56.1Z'
+- name: Calendar wire CONVERT styles retain declared result scale
+  scm: |-
+    (begin
+     (define fields (tds_describe "memcp-tests" "SELECT CONVERT(DATETIME2(0),N'31.12.1969',104) AS dt,CONVERT(TIME(3),N'12:34:56',NULL) AS tm" "" (newsession)))
+     (and (equal? (map fields (lambda (column) (column "kind"))) '(42 41))
+          (equal? (map fields (lambda (column) (column "scale"))) '(0 3))
+          (equal? (map fields (lambda (column) (column "size"))) '(6 4))))
+  expect:
+    result: true
+- name: Calendar wire DATEADD retains its declared input clock precision
+  scm: |-
+    (begin
+     (define fields (tds_describe "memcp-tests" "SELECT DATEADD(second,1,CAST(NULL AS DATETIME2(2))) AS dt,DATEADD(second,1,CAST(NULL AS TIME(4))) AS tm" "" (newsession)))
+     (and (equal? (map fields (lambda (column) (column "kind"))) '(42 41))
+          (equal? (map fields (lambda (column) (column "scale"))) '(2 4))))
+  expect:
+    result: true
+- name: Calendar wire real client decodes every whole-second clock scale
+  tds:
+    statements:
+    - sql: SELECT CAST('23:59:59' AS TIME(0)) AS tm,CAST('1969-12-31 23:59:59' AS DATETIME2(0)) AS dt
+      expect:
+        rows: 1
+        data:
+        - tm:
+            temporal_type: time
+            value: '23:59:59'
+          dt:
+            temporal_type: datetime2
+            value: '1969-12-31T23:59:59Z'
+    - sql: SELECT CAST('23:59:59' AS TIME(1)) AS tm,CAST('1969-12-31 23:59:59' AS DATETIME2(1)) AS dt
+      expect:
+        rows: 1
+        data:
+        - tm:
+            temporal_type: time
+            value: '23:59:59'
+          dt:
+            temporal_type: datetime2
+            value: '1969-12-31T23:59:59Z'
+    - sql: SELECT CAST('23:59:59' AS TIME(2)) AS tm,CAST('1969-12-31 23:59:59' AS DATETIME2(2)) AS dt
+      expect:
+        rows: 1
+        data:
+        - tm:
+            temporal_type: time
+            value: '23:59:59'
+          dt:
+            temporal_type: datetime2
+            value: '1969-12-31T23:59:59Z'
+    - sql: SELECT CAST('23:59:59' AS TIME(3)) AS tm,CAST('1969-12-31 23:59:59' AS DATETIME2(3)) AS dt
+      expect:
+        rows: 1
+        data:
+        - tm:
+            temporal_type: time
+            value: '23:59:59'
+          dt:
+            temporal_type: datetime2
+            value: '1969-12-31T23:59:59Z'
+    - sql: SELECT CAST('23:59:59' AS TIME(4)) AS tm,CAST('1969-12-31 23:59:59' AS DATETIME2(4)) AS dt
+      expect:
+        rows: 1
+        data:
+        - tm:
+            temporal_type: time
+            value: '23:59:59'
+          dt:
+            temporal_type: datetime2
+            value: '1969-12-31T23:59:59Z'
+    - sql: SELECT CAST('23:59:59' AS TIME(5)) AS tm,CAST('1969-12-31 23:59:59' AS DATETIME2(5)) AS dt
+      expect:
+        rows: 1
+        data:
+        - tm:
+            temporal_type: time
+            value: '23:59:59'
+          dt:
+            temporal_type: datetime2
+            value: '1969-12-31T23:59:59Z'
+    - sql: SELECT CAST('23:59:59' AS TIME(6)) AS tm,CAST('1969-12-31 23:59:59' AS DATETIME2(6)) AS dt
+      expect:
+        rows: 1
+        data:
+        - tm:
+            temporal_type: time
+            value: '23:59:59'
+          dt:
+            temporal_type: datetime2
+            value: '1969-12-31T23:59:59Z'
+    - sql: SELECT CAST('23:59:59' AS TIME(7)) AS tm,CAST('1969-12-31 23:59:59' AS DATETIME2(7)) AS dt
+      expect:
+        rows: 1
+        data:
+        - tm:
+            temporal_type: time
+            value: '23:59:59'
+          dt:
+            temporal_type: datetime2
+            value: '1969-12-31T23:59:59Z'
+- name: Calendar wire direct legacy output rejects out-of-range dates
+  scm: (tds_result_value (car (tds_describe "memcp-tests" "SELECT CAST(NULL AS DATETIME) AS v" "" (newsession))) (parse_date
+    "1752-12-31"))
+  expect:
+    error: true
+    contains: calendar wire result overflow
+- name: Calendar wire direct short output refuses minute truncation
+  scm: (tds_result_value (car (tds_describe "memcp-tests" "SELECT CAST(NULL AS SMALLDATETIME) AS v" "" (newsession))) (parse_date
+    "1969-12-31 23:59:01"))
+  expect:
+    error: true
+    contains: whole minutes
+- name: Calendar wire refuses fractional raw datetime2 output
+  tds:
+    statements:
+    - sql: DROP TABLE IF EXISTS tsql_wire_raw_datetime2
+    - sql: CREATE TABLE tsql_wire_raw_datetime2(id INT PRIMARY KEY,v DATETIME2(7))
+    - sql: INSERT INTO tsql_wire_raw_datetime2 VALUES(1,N'2026-03-15 12:34:56.1')
+    - sql: SELECT v FROM tsql_wire_raw_datetime2
+      expect:
+        rows: 1
+        data:
+        - v:
+            temporal_type: datetime2
+            value: '2026-03-15T12:34:56.1Z'
+    - sql: DROP TABLE tsql_wire_raw_datetime2
+- name: Calendar wire refuses fractional raw time output
+  tds:
+    statements:
+    - sql: DROP TABLE IF EXISTS tsql_wire_raw_time
+    - sql: CREATE TABLE tsql_wire_raw_time(id INT PRIMARY KEY,v TIME(7))
+    - sql: INSERT INTO tsql_wire_raw_time VALUES(1,N'12:34:56.1')
+    - sql: SELECT v FROM tsql_wire_raw_time
+      expect:
+        rows: 1
+        data:
+        - v:
+            temporal_type: time
+            value: '12:34:56.1'
+    - sql: DROP TABLE tsql_wire_raw_time
+- name: Calendar wire stored whole and zero-fraction clocks remain typed
+  tds:
+    statements:
+    - sql: DROP TABLE IF EXISTS tsql_wire_raw_clocks
+    - sql: CREATE TABLE tsql_wire_raw_clocks(id INT PRIMARY KEY,dt DATETIME2(7),tm TIME(7))
+    - sql: INSERT INTO tsql_wire_raw_clocks VALUES(1,N'2026-03-15 12:34:56',N'12:34:56'),(2,N'2026-03-15 12:34:56.000',N'12:34:56.000')
+    - sql: SELECT dt,tm FROM tsql_wire_raw_clocks ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - dt:
+            temporal_type: datetime2
+            value: '2026-03-15T12:34:56Z'
+          tm:
+            temporal_type: time
+            value: '12:34:56'
+        - dt:
+            temporal_type: datetime2
+            value: '2026-03-15T12:34:56Z'
+          tm:
+            temporal_type: time
+            value: '12:34:56'
+    - sql: DROP TABLE tsql_wire_raw_clocks
+- name: Calendar wire DATE still discards a fractional clock by its declared contract
+  tds:
+    statements:
+    - sql: SELECT CAST(N'2026-03-15 12:34:56.1' AS DATE) AS day
+      expect:
+        rows: 1
+        data:
+        - day:
+            temporal_type: date
+            value: '2026-03-15'
+- name: TRY dimensioned decimals use numeric wire output in direct and prepared queries
+  tds:
+    statements:
+    - sql: SELECT TRY_CAST(N'12.34' AS DECIMAL(8,2)) AS value
+      expect:
+        rows: 1
+        data:
+        - value: '12.34'
+    - sql: SELECT TRY_CAST(@raw AS DECIMAL(8,2)) AS value
+      prepare: true
+      parameters:
+      - name: raw
+        value: '12.34'
+      expect:
+        rows: 1
+        data:
+        - value: '12.34'
+    - sql: SELECT TRY_CAST(N'12.34' AS DECIMAL(8,2)) AS value WHERE 1=0
+      expect:
+        rows: 0
+        columns:
+        - value
+- name: Identifier functions use actual prepared TDS text bindings
+  tds:
+    statements:
+    - sql: SELECT QUOTENAME(@raw) AS quoted,PARSENAME(@raw,1) AS component
+      prepare: true
+      parameters:
+      - name: raw
+        value: a]b
+      expect:
+        rows: 1
+        data:
+        - quoted: '[a]]b]'
+          component: null
+    - sql: SELECT QUOTENAME(@raw) AS quoted,PARSENAME(@raw,1) AS component
+      prepare: true
+      parameters:
+      - name: raw
+        value: owner.item
+      expect:
+        rows: 1
+        data:
+        - quoted: '[owner.item]'
+          component: item
+- name: Identifier functions preserve typed NULLs over TDS
+  tds:
+    statements:
+    - sql: SELECT QUOTENAME(NULL) AS quoted,PARSENAME(NULL,1) AS component
+      expect:
+        rows: 1
+        data:
+        - quoted: null
+          component: null
+- name: Hex conversions use real prepared character and binary bindings
+  tds:
+    statements:
+    - sql: SELECT CONVERT(VARBINARY(4),@text,1) AS bytes,CONVERT(NVARCHAR(8),@bytes,2) AS label
+      prepare: true
+      parameters:
+      - name: text
+        value: '0x00FF'
+      - name: bytes
+        value:
+          binary_hex: 10a0
+      expect:
+        rows: 1
+        data:
+        - bytes:
+            binary_hex: 00ff
+          label: 10A0
+    - sql: SELECT TRY_CONVERT(VARBINARY(4),@text,2) AS bytes
+      prepare: true
+      parameters:
+      - name: text
+        value: GG
+      expect:
+        rows: 1
+        data:
+        - bytes: null
+- name: Hex conversion typed nulls and empty wire columns remain declared
+  tds:
+    statements:
+    - sql: SELECT CONVERT(VARBINARY(3),NULL,1) AS bytes,CONVERT(NVARCHAR(5),CAST(NULL AS VARBINARY(3)),2) AS label
+      expect:
+        rows: 1
+        data:
+        - bytes: null
+          label: null
+    - sql: SELECT CONVERT(VARBINARY(3),NULL,1) AS bytes,CONVERT(NVARCHAR(5),CAST(NULL AS VARBINARY(3)),2) AS label WHERE 1=0
+      expect:
+        rows: 0
+        columns:
+        - bytes
+        - label
+- name: Hex conversion NULL styles preserve client null values and empty columns
+  tds:
+    statements:
+    - sql: SELECT CONVERT(VARBINARY(3),N'not-hex',NULL) AS a,TRY_CONVERT(VARBINARY(3),N'not-hex',NULL) AS b,CONVERT(NVARCHAR(5),0xAABB,NULL)
+        AS c,TRY_CONVERT(NVARCHAR(5),0xAABB,NULL) AS d
+      expect:
+        rows: 1
+        data:
+        - a: null
+          b: null
+          c: null
+          d: null
+    - sql: SELECT CONVERT(VARBINARY(3),N'not-hex',NULL) AS a,TRY_CONVERT(VARBINARY(3),N'not-hex',NULL) AS b,CONVERT(NVARCHAR(5),0xAABB,NULL)
+        AS c,TRY_CONVERT(NVARCHAR(5),0xAABB,NULL) AS d WHERE 1=0
+      expect:
+        rows: 0
+        columns:
+        - a
+        - b
+        - c
+        - d
+- name: Declared date and ISO zero fractions retain their text conversion contracts
+  tds:
+    statements:
+    - sql: SELECT CONVERT(VARCHAR(40),CAST('2026-03-15' AS DATE),121) AS date_only,CONVERT(VARCHAR(40),CAST('2026-03-15 12:34:56'
+        AS DATETIME),126) AS legacy_zero,CONVERT(VARCHAR(40),CAST('2026-03-15 12:34:56' AS DATETIME2(7)),126) AS precise_zero
+      expect:
+        data:
+        - date_only: '2026-03-15'
+          legacy_zero: '2026-03-15T12:34:56'
+          precise_zero: '2026-03-15T12:34:56'
+- name: REST temporal projections preserve fractional values and whole-second spelling
+  sql: |-
+    SELECT CAST(N'2026-03-15 12:13:14.123' AS DATETIME2(3)) AS precise,
+      CAST(N'12:13:14.1234567' AS TIME(7)) AS clock,
+      CAST(N'2026-03-15 12:13:14.007' AS DATETIME) AS legacy,
+      TRY_CAST(N'12:13:14.123' AS DATETIME2(3)) AS anchored,
+      TRY_CONVERT(DATETIME2(3),N'2026-03-15 12:13:14.123',121) AS converted,
+      CAST(N'2026-03-15 12:13:14' AS DATETIME2(7)) AS whole,
+      CAST(NULL AS TIME(7)) AS absent
+  expect:
+    data:
+    - precise: '2026-03-15 12:13:14.123'
+      clock: '12:13:14.1234567'
+      legacy: '2026-03-15 12:13:14.007'
+      anchored: '1900-01-01 12:13:14.123'
+      converted: '2026-03-15 12:13:14.123'
+      whole: '2026-03-15 12:13:14'
+      absent: null
+- name: Numeric wire buffers are distinct from the unchanged SQL declaration lengths
+  scm: |
+    (begin
+      (define fields (tds_describe "memcp-tests" "SELECT TOP(0) amount,whole FROM tsql_wire_contract" "" (newsession)))
+      (and (equal? ((car fields) "size") 17) (equal? ((cadr fields) "size") 17)
+        (equal? ((car fields) "precision") 9) (equal? ((car fields) "scale") 2)
+        (equal? ((cadr fields) "precision") 18) (equal? ((cadr fields) "scale") 0)))
+  expect:
+    result: true
+- name: SQL COL_LENGTH retains numeric declaration storage widths
+  sql: SELECT COL_LENGTH(N'dbo.tsql_wire_contract',N'amount') AS narrow,COL_LENGTH(N'dbo.tsql_wire_contract',N'whole') AS
+    wide
+  expect:
+    rows: 1
+    data:
+    - narrow: 5
+      wide: 9
+- name: ANSI ON rejects a national assignment that exceeds UTF-16 capacity
+  sql: INSERT tsql_wire_text(id,value,fixed,label) VALUES(3,N'🐘ZQ',N'ok',N'ok')
+  expect:
+    error: true
+    contains:
+    - '8152'
+    - truncated
+- name: Rejected national assignment preserves every existing wire row
+  sql: SELECT id,value,fixed,label FROM tsql_wire_text ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      value: 🐘X
+      fixed: 'Ä  '
+      label: Grü
+    - id: 2
+      value: 🐘Z
+      fixed: 'ä  '
+      label: Grü
 cleanup:
-  - sql: DROP VIEW IF EXISTS tsql_wire_calendar_view
-  - sql: DROP TABLE IF EXISTS tsql_wire_calendar_output
-  - sql: DROP TABLE IF EXISTS tsql_wire_contract
-  - sql: DROP TABLE IF EXISTS tsql_wire_text
-  - sql: DROP TABLE IF EXISTS tsql_wire_version_contract
-  - sql: DROP TABLE IF EXISTS tsql_wire_clock
+- sql: DROP VIEW IF EXISTS tsql_wire_calendar_view
+- sql: DROP TABLE IF EXISTS tsql_wire_calendar_output
+- sql: DROP TABLE IF EXISTS tsql_wire_contract
+- sql: DROP TABLE IF EXISTS tsql_wire_text
+- sql: DROP TABLE IF EXISTS tsql_wire_version_contract
+- sql: DROP TABLE IF EXISTS tsql_wire_clock

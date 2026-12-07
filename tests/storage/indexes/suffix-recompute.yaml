@@ -37,6 +37,7 @@ test_cases:
                         ($set new_acc)
                         new_acc))
           "reduceinit" 0))
+
   - name: "Verify initial running SUM"
     sql: "SELECT id, day, amount, running FROM suf_sum ORDER BY day"
     expect:

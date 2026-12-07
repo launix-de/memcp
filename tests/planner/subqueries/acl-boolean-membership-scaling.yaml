@@ -94,6 +94,7 @@ setup:
         (rebuild (table "memcp-tests" false "bqm_standort_assignment" false nil) true false)
         (rebuild (table "memcp-tests" false "bqm_projection_assignment" false nil) true false)
         40000)
+
 test_cases:
   - name: "Compound SQL-coerced ACL prunes folded stage dependencies"
     sql: |

@@ -1,0 +1,280 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  requires_tds: true
+  isolated: true
+  description: TSQL server-local clocks and UTC clocks retain independent civil-field, default and invocation contracts
+setup:
+- sql: DROP TABLE IF EXISTS tsql_system_clock_defaults
+- sql: DROP TABLE IF EXISTS tsql_system_clock_add
+- sql: DROP TABLE IF EXISTS tsql_system_clock_utc_add
+- sql: DROP TABLE IF EXISTS tsql_system_clock_wire
+- sql: DROP TABLE IF EXISTS tsql_system_clock_bounds
+- sql: CREATE TABLE tsql_system_clock_defaults(id INT PRIMARY KEY,local_clock DATETIME DEFAULT ((GETDATE())),local_precise
+    DATETIME2(7) DEFAULT SYSDATETIME(),local_standard DATETIME DEFAULT CURRENT_TIMESTAMP,utc_clock DATETIME DEFAULT GETUTCDATE(),utc_precise
+    DATETIME2(7) DEFAULT SYSUTCDATETIME(),literal_clock DATETIME DEFAULT N'2000-01-02 03:04:05')
+- sql: CREATE TABLE tsql_system_clock_add(id INT PRIMARY KEY,payload INT)
+- sql: INSERT tsql_system_clock_add VALUES(1,10),(2,20)
+- sql: CREATE TABLE tsql_system_clock_utc_add(id INT PRIMARY KEY,payload INT)
+- sql: INSERT tsql_system_clock_utc_add VALUES(1,10),(2,20)
+- sql: CREATE TABLE tsql_system_clock_wire(id INT PRIMARY KEY,payload INT,last_action DATETIME,utc_action DATETIME)
+- sql: INSERT tsql_system_clock_wire VALUES(1,10,N'2000-01-02 03:04:05',N'2000-01-02 03:04:05')
+- sql: CREATE TABLE tsql_system_clock_bounds(id INT PRIMARY KEY,local_lo DATETIME,local_hi DATETIME,utc_lo DATETIME,utc_hi
+    DATETIME)
+test_cases:
+- name: All five TSQL clocks match independent SYSTEM or UTC format_date bounds
+  critical: true
+  max_time: 5
+  scm: "(begin\n  (define s (newsession))\n  (define run (lambda (text) (begin\n    (define output (newsession))\n    (with_autocommit\
+    \ s nil nil text (lambda (tx)\n      (sql_execute_formula s tx (sql_queryplan_compile_formula tx (parse_tsql \"memcp-tests\"\
+    \ text nil s tx) (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_inputs))\n        (lambda (row) (output \"\
+    row\" row)) (lambda fields true) (list))))\n    (output \"row\"))))\n  (define wall (lambda (zone) (unix_timestamp (parse_date\
+    \ (format_date (now) \"%Y-%m-%d %H:%i:%s\" zone)))))\n  (define bounded (lambda (value lo hi) (and (>= (unix_timestamp\
+    \ (parse_date value)) lo)\n    (<= (unix_timestamp (parse_date value)) hi))))\n  (define local_lo (wall \"SYSTEM\")) (define\
+    \ utc_lo (wall \"UTC\"))\n  (define row (run \"SELECT CONVERT(VARCHAR(30),GETDATE(),121) AS local_clock,CONVERT(VARCHAR(30),SYSDATETIME(),121)\
+    \ AS local_precise,CONVERT(VARCHAR(30),CURRENT_TIMESTAMP,121) AS local_standard,CONVERT(VARCHAR(30),GETUTCDATE(),121)\
+    \ AS utc_clock,CONVERT(VARCHAR(30),SYSUTCDATETIME(),121) AS utc_precise\"))\n  (define local_hi (wall \"SYSTEM\")) (define\
+    \ utc_hi (wall \"UTC\"))\n  (list (bounded (row \"local_clock\") local_lo local_hi)\n    (bounded (row \"local_precise\"\
+    ) local_lo local_hi)\n    (bounded (row \"local_standard\") local_lo local_hi)\n    (bounded (row \"utc_clock\") utc_lo\
+    \ utc_hi)\n    (bounded (row \"utc_precise\") utc_lo utc_hi)))"
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+    - true
+- name: One held cached clock plan samples again for the next execution
+  critical: true
+  max_time: 5
+  scm: "(begin\n  (define s (newsession))\n  (define run (lambda (text) (begin\n    (define output (newsession))\n    (with_autocommit\
+    \ s nil nil text (lambda (tx)\n      (sql_execute_formula s tx (sql_queryplan_compile_formula tx (parse_tsql \"memcp-tests\"\
+    \ text nil s tx) (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_inputs))\n        (lambda (row) (output \"\
+    row\" row)) (lambda fields true) (list))))\n    (output \"row\"))))\n  (define wall (lambda (zone) (unix_timestamp (parse_date\
+    \ (format_date (now) \"%Y-%m-%d %H:%i:%s\" zone)))))\n  (define bounded (lambda (value lo hi) (and (>= (unix_timestamp\
+    \ (parse_date value)) lo)\n    (<= (unix_timestamp (parse_date value)) hi))))\n  (define cache (newcachemap))\n  (define\
+    \ formula (cached_parse cache \"tsql\" (list parse_tsql) \"memcp-tests\" \"SELECT CONVERT(VARCHAR(30),GETDATE(),121) AS\
+    \ local_clock,CONVERT(VARCHAR(30),SYSDATETIME(),121) AS local_precise,CONVERT(VARCHAR(30),CURRENT_TIMESTAMP,121) AS local_standard,CONVERT(VARCHAR(30),GETUTCDATE(),121)\
+    \ AS utc_clock,CONVERT(VARCHAR(30),SYSUTCDATETIME(),121) AS utc_precise\" nil nil s false nil))\n  (define invoke (lambda\
+    \ () (begin\n    (define output (newsession))\n    (with_autocommit s nil nil \"held system clock\" (lambda (tx)\n   \
+    \   (sql_execute_formula s tx formula (lambda (row) (output \"row\" row)) (lambda fields true) (list))))\n    (output\
+    \ \"row\"))))\n  (define first (invoke)) (sleep 1.05)\n  (define lo (wall \"SYSTEM\")) (define utc_lo (wall \"UTC\"))\n\
+    \  (define second (invoke))\n  (list (bounded (second \"local_clock\") lo (wall \"SYSTEM\"))\n    (bounded (second \"\
+    utc_clock\") utc_lo (wall \"UTC\"))\n    (> (unix_timestamp (second \"utc_clock\")) (unix_timestamp (first \"utc_clock\"\
+    )))))"
+  expect:
+    result:
+    - true
+    - true
+    - true
+- name: Local default markers and deferred UTC defaults sample at INSERT
+  critical: true
+  max_time: 5
+  scm: "(begin\n  (define s (newsession))\n  (define run (lambda (text) (begin\n    (define output (newsession))\n    (with_autocommit\
+    \ s nil nil text (lambda (tx)\n      (sql_execute_formula s tx (sql_queryplan_compile_formula tx (parse_tsql \"memcp-tests\"\
+    \ text nil s tx) (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_inputs))\n        (lambda (row) (output \"\
+    row\" row)) (lambda fields true) (list))))\n    (output \"row\"))))\n  (define wall (lambda (zone) (unix_timestamp (parse_date\
+    \ (format_date (now) \"%Y-%m-%d %H:%i:%s\" zone)))))\n  (define bounded (lambda (value lo hi) (and (>= (unix_timestamp\
+    \ (parse_date value)) lo)\n    (<= (unix_timestamp (parse_date value)) hi))))\n  (define local_lo (wall \"SYSTEM\")) (define\
+    \ utc_lo (wall \"UTC\"))\n  (run \"INSERT tsql_system_clock_defaults(id) VALUES(1)\")\n  (define row (run \"SELECT id,CONVERT(VARCHAR(30),local_clock,121)\
+    \ AS local_clock,CONVERT(VARCHAR(30),local_precise,121) AS local_precise,CONVERT(VARCHAR(30),local_standard,121) AS local_standard,CONVERT(VARCHAR(30),utc_clock,121)\
+    \ AS utc_clock,CONVERT(VARCHAR(30),utc_precise,121) AS utc_precise,CONVERT(VARCHAR(19),literal_clock,120) AS literal_clock\
+    \ FROM tsql_system_clock_defaults WHERE id=1\"))\n  (list (row \"id\") (bounded (row \"local_clock\") local_lo (wall \"\
+    SYSTEM\"))\n    (bounded (row \"local_precise\") local_lo (wall \"SYSTEM\"))\n    (bounded (row \"local_standard\") local_lo\
+    \ (wall \"SYSTEM\"))\n    (bounded (row \"utc_clock\") utc_lo (wall \"UTC\"))\n    (bounded (row \"utc_precise\") utc_lo\
+    \ (wall \"UTC\")) (row \"literal_clock\")))"
+  expect:
+    result:
+    - 1
+    - true
+    - true
+    - true
+    - true
+    - true
+    - '2000-01-02 03:04:05'
+- name: Local markers retain exact old normalization and UTC source stays deferred
+  critical: true
+  max_time: 5
+  scm: "(begin\n  (define target (table \"memcp-tests\" false \"tsql_system_clock_defaults\" false nil))\n  (define local\
+    \ (show target \"column\" \"local_clock\" false))\n  (define precise (show target \"column\" \"local_precise\" false))\n\
+    \  (define standard (show target \"column\" \"local_standard\" false))\n  (define utc (show target \"column\" \"utc_clock\"\
+    \ false))\n  (define utc_precise (show target \"column\" \"utc_precise\" false))\n  (list (local \"DefaultExpression\"\
+    ) (precise \"DefaultExpression\") (standard \"DefaultExpression\")\n    (utc \"DefaultExpression\") (utc \"DefaultDeferred\"\
+    )\n    (utc_precise \"DefaultExpression\") (utc_precise \"DefaultDeferred\")\n    (precise \"RawType\") (precise \"Dimensions\"\
+    )))"
+  expect:
+    result:
+    - CURRENT_TIMESTAMP
+    - CURRENT_TIMESTAMP
+    - CURRENT_TIMESTAMP
+    - GETUTCDATE()
+    - true
+    - SYSUTCDATETIME()
+    - true
+    - DATETIME2
+    - - 7
+- name: Historical local ADD uses one admitted shared civil clock and preserves every row
+  critical: true
+  max_time: 5
+  scm: "(begin\n  (define s (newsession))\n  (define run (lambda (text) (begin\n    (define output (newsession))\n    (with_autocommit\
+    \ s nil nil text (lambda (tx)\n      (sql_execute_formula s tx (sql_queryplan_compile_formula tx (parse_tsql \"memcp-tests\"\
+    \ text nil s tx) (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_inputs))\n        (lambda (row) (output \"\
+    row\" row)) (lambda fields true) (list))))\n    (output \"row\"))))\n  (define wall (lambda (zone) (unix_timestamp (parse_date\
+    \ (format_date (now) \"%Y-%m-%d %H:%i:%s\" zone)))))\n  (define bounded (lambda (value lo hi) (and (>= (unix_timestamp\
+    \ (parse_date value)) lo)\n    (<= (unix_timestamp (parse_date value)) hi))))\n  (try (lambda () (begin\n  (define lo\
+    \ (wall \"SYSTEM\"))\n  (run \"BEGIN TRANSACTION\")\n  (run \"ALTER TABLE tsql_system_clock_add ADD local_clock DATETIME\
+    \ NOT NULL DEFAULT GETDATE(),local_precise DATETIME2(7) NOT NULL DEFAULT SYSDATETIME(),local_standard DATETIME NOT NULL\
+    \ DEFAULT CURRENT_TIMESTAMP\")\n  (define hi (wall \"SYSTEM\"))\n  (run \"COMMIT TRANSACTION\")\n  (define first (run\
+    \ \"SELECT id,payload,CONVERT(VARCHAR(30),local_clock,121) AS local_clock,CASE WHEN local_clock=local_precise AND local_clock=local_standard\
+    \ THEN 1 ELSE 0 END AS shared FROM tsql_system_clock_add WHERE id=1\"))\n  (define second (run \"SELECT id,payload,CONVERT(VARCHAR(30),local_clock,121)\
+    \ AS local_clock,CASE WHEN local_clock=local_precise AND local_clock=local_standard THEN 1 ELSE 0 END AS shared FROM tsql_system_clock_add\
+    \ WHERE id=2\"))\n  (list (first \"id\") (first \"payload\") (bounded (first \"local_clock\") lo hi) (first \"shared\"\
+    )\n    (second \"id\") (second \"payload\") (bounded (second \"local_clock\") lo hi) (second \"shared\")\n    (equal?\
+    \ (first \"local_clock\") (second \"local_clock\")))\n  )) (lambda (cause) (begin (tx_rollback s) (error cause)))))"
+  expect:
+    result:
+    - 1
+    - 10
+    - true
+    - 1
+    - 2
+    - 20
+    - true
+    - 1
+    - true
+- name: Nullable UTC ADD preserves historical NULL and evaluates only future inserts
+  critical: true
+  max_time: 5
+  scm: "(begin\n  (define s (newsession))\n  (define run (lambda (text) (begin\n    (define output (newsession))\n    (with_autocommit\
+    \ s nil nil text (lambda (tx)\n      (sql_execute_formula s tx (sql_queryplan_compile_formula tx (parse_tsql \"memcp-tests\"\
+    \ text nil s tx) (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_inputs))\n        (lambda (row) (output \"\
+    row\" row)) (lambda fields true) (list))))\n    (output \"row\"))))\n  (define wall (lambda (zone) (unix_timestamp (parse_date\
+    \ (format_date (now) \"%Y-%m-%d %H:%i:%s\" zone)))))\n  (define bounded (lambda (value lo hi) (and (>= (unix_timestamp\
+    \ (parse_date value)) lo)\n    (<= (unix_timestamp (parse_date value)) hi))))\n  (run \"ALTER TABLE tsql_system_clock_utc_add\
+    \ ADD utc_clock DATETIME NULL DEFAULT GETUTCDATE()\")\n  (define lo (wall \"UTC\"))\n  (run \"INSERT tsql_system_clock_utc_add(id,payload)\
+    \ VALUES(3,30)\")\n  (define first (run \"SELECT id,payload,utc_clock FROM tsql_system_clock_utc_add WHERE id=1\"))\n\
+    \  (define second (run \"SELECT id,payload,utc_clock FROM tsql_system_clock_utc_add WHERE id=2\"))\n  (define third (run\
+    \ \"SELECT id,payload,CONVERT(VARCHAR(30),utc_clock,121) AS utc_clock FROM tsql_system_clock_utc_add WHERE id=3\"))\n\
+    \  (list (first \"id\") (first \"payload\") (first \"utc_clock\")\n    (second \"id\") (second \"payload\") (second \"\
+    utc_clock\")\n    (third \"id\") (third \"payload\") (bounded (third \"utc_clock\") lo (wall \"UTC\"))))"
+  expect:
+    result:
+    - 1
+    - 10
+    - null
+    - 2
+    - 20
+    - null
+    - 3
+    - 30
+    - true
+- name: Real TDS clocks satisfy independent native bounds and preserve temporal transport types
+  critical: true
+  max_time: 5
+  setup:
+  - sql: DELETE FROM tsql_system_clock_bounds
+  - scm: "(begin\n  (define target (table \"memcp-tests\" false \"tsql_system_clock_bounds\" false nil))\n  (define instant\
+      \ (now))\n  (define local (parse_date (format_date instant \"%Y-%m-%d %H:%i:%s\" \"SYSTEM\")))\n  (define utc (parse_date\
+      \ (format_date instant \"%Y-%m-%d %H:%i:%s\" \"UTC\")))\n  (insert target (list \"id\" \"local_lo\" \"local_hi\" \"\
+      utc_lo\" \"utc_hi\")\n    (list (list 1 (date_add local -30 \"SECOND\") (date_add local 120 \"SECOND\")\n      (date_add\
+      \ utc -30 \"SECOND\") (date_add utc 120 \"SECOND\"))) (list) nil false nil nil)\n  true)"
+  tds:
+    statements:
+    - sql: SELECT CASE WHEN GETDATE()>=b.local_lo AND GETDATE()<=b.local_hi THEN CAST(N'2000-01-02 03:04:05' AS DATETIME)
+        ELSE NULL END AS local_clock,CASE WHEN SYSDATETIME()>=b.local_lo AND SYSDATETIME()<=b.local_hi THEN CAST(N'2000-01-02
+        03:04:05' AS DATETIME2) ELSE NULL END AS local_precise,CASE WHEN CURRENT_TIMESTAMP>=b.local_lo AND CURRENT_TIMESTAMP<=b.local_hi
+        THEN CAST(N'2000-01-02 03:04:05' AS DATETIME) ELSE NULL END AS local_standard,CASE WHEN GETUTCDATE()>=b.utc_lo AND
+        GETUTCDATE()<=b.utc_hi THEN CAST(N'2000-01-02 03:04:05' AS DATETIME) ELSE NULL END AS utc_clock,CASE WHEN SYSUTCDATETIME()>=b.utc_lo
+        AND SYSUTCDATETIME()<=b.utc_hi THEN CAST(N'2000-01-02 03:04:05' AS DATETIME2) ELSE NULL END AS utc_precise FROM tsql_system_clock_bounds
+        b WHERE b.id=1
+      expect:
+        rows: 1
+        data:
+        - local_clock:
+            temporal_type: datetime
+            value: '2000-01-02T03:04:05Z'
+          local_precise:
+            temporal_type: datetime2
+            value: '2000-01-02T03:04:05Z'
+          local_standard:
+            temporal_type: datetime
+            value: '2000-01-02T03:04:05Z'
+          utc_clock:
+            temporal_type: datetime
+            value: '2000-01-02T03:04:05Z'
+          utc_precise:
+            temporal_type: datetime2
+            value: '2000-01-02T03:04:05Z'
+        column_types:
+        - name: local_clock
+          type: DATETIME
+        - name: local_precise
+          type: DATETIME2
+        - name: local_standard
+          type: DATETIME
+        - name: utc_clock
+          type: DATETIME
+        - name: utc_precise
+          type: DATETIME2
+- name: A real private transaction reads fresh local action then rolls back exact full state
+  critical: true
+  max_time: 5
+  setup:
+  - sql: DELETE FROM tsql_system_clock_bounds
+  - scm: "(begin\n  (define target (table \"memcp-tests\" false \"tsql_system_clock_bounds\" false nil))\n  (define instant\
+      \ (now))\n  (define local (parse_date (format_date instant \"%Y-%m-%d %H:%i:%s\" \"SYSTEM\")))\n  (define utc (parse_date\
+      \ (format_date instant \"%Y-%m-%d %H:%i:%s\" \"UTC\")))\n  (insert target (list \"id\" \"local_lo\" \"local_hi\" \"\
+      utc_lo\" \"utc_hi\")\n    (list (list 1 (date_add local -30 \"SECOND\") (date_add local 120 \"SECOND\")\n      (date_add\
+      \ utc -30 \"SECOND\") (date_add utc 120 \"SECOND\"))) (list) nil false nil nil)\n  true)"
+  tds:
+    statements:
+    - sql: BEGIN TRANSACTION
+    - sql: UPDATE tsql_system_clock_wire SET payload=11,last_action=GETDATE(),utc_action=GETUTCDATE() WHERE id=1
+    - sql: SELECT t.id,t.payload,CASE WHEN t.last_action>=b.local_lo AND t.last_action<=b.local_hi THEN 1 ELSE 0 END AS local_valid,CASE
+        WHEN t.utc_action>=b.utc_lo AND t.utc_action<=b.utc_hi THEN 1 ELSE 0 END AS utc_valid,CASE WHEN DATEADD(minute,20,t.last_action)>=b.local_lo
+        THEN 1 ELSE 0 END AS session_valid,CASE WHEN DATEADD(minute,20,DATEADD(minute,-21,b.local_lo))>=b.local_lo THEN 1
+        ELSE 0 END AS expired_valid FROM tsql_system_clock_wire t CROSS JOIN tsql_system_clock_bounds b WHERE t.id=1 AND b.id=1
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          payload: 11
+          local_valid: 1
+          utc_valid: 1
+          session_valid: 1
+          expired_valid: 0
+    - sql: ROLLBACK TRANSACTION
+    - sql: SELECT id,payload,CONVERT(VARCHAR(19),last_action,120) AS last_action,CONVERT(VARCHAR(19),utc_action,120) AS utc_action
+        FROM tsql_system_clock_wire ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          payload: 10
+          last_action: '2000-01-02 03:04:05'
+          utc_action: '2000-01-02 03:04:05'
+- name: Clock lowering leaves literal DATETIME and NULL values unchanged
+  critical: true
+  max_time: 5
+  tds:
+    statements:
+    - sql: SELECT CAST(N'2026-03-29 01:59:59' AS DATETIME) AS literal_clock,CAST(NULL AS DATETIME) AS null_clock
+      expect:
+        rows: 1
+        data:
+        - literal_clock:
+            temporal_type: datetime
+            value: '2026-03-29T01:59:59Z'
+          null_clock: null
+        column_types:
+        - name: literal_clock
+          type: DATETIME
+        - name: null_clock
+          type: DATETIME
+cleanup:
+- sql: DROP TABLE IF EXISTS tsql_system_clock_defaults
+- sql: DROP TABLE IF EXISTS tsql_system_clock_add
+- sql: DROP TABLE IF EXISTS tsql_system_clock_utc_add
+- sql: DROP TABLE IF EXISTS tsql_system_clock_wire
+- sql: DROP TABLE IF EXISTS tsql_system_clock_bounds

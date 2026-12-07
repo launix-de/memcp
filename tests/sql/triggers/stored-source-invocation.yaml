@@ -99,65 +99,39 @@ test_cases:
   expect:
     rows: 1
 - name: All 85 warm executions carry fresh explicit inputs without result callback misuse
-  scm: |-
-    (begin
-      (define session (newsession))
-      (define cache (newcachemap))
-      (define counts (newsession))
-      (counts "parse" 0)
-      (define parser (lambda (schema query policy planning tx) (begin
-        (counts "parse" (+ 1 (counts "parse")))
-        (list 'list (list 'nth '__sql_runtime_inputs 0) (list 'nth '__sql_runtime_inputs 1)))))
-      (with_autocommit session nil 1 "input vector reuse" (lambda (tx) (begin
-        (define formula (cached_parse cache "sql" (list parser) "memcp-tests" "input vector reuse" nil "" session false tx))
-        (define values (map (produceN 85) (lambda (i)
-          (sql_execute_formula session tx formula (lambda (_) (error "row callback was misused"))
-            (lambda (_) (error "field callback was misused")) (list nil i)))))
-        (and (equal? (counts "parse") 1)
-          (equal? values (map (produceN 85) (lambda (i) (list nil i)))))))))
+  scm: "(begin\n  (define session (newsession))\n  (define cache (newcachemap))\n  (define counts (newsession))\n  (counts\
+    \ \"parse\" 0)\n  (define parser (lambda (schema query policy planning tx) (begin\n    (counts \"parse\" (+ 1 (counts\
+    \ \"parse\")))\n    (list 'list (list 'nth '__sql_runtime_inputs 0) (list 'nth '__sql_runtime_inputs 1)))))\n  (with_autocommit\
+    \ session nil 1 \"input vector reuse\" (lambda (tx) (begin\n    (define formula (cached_parse cache \"sql\" (list parser)\
+    \ \"memcp-tests\" \"input vector reuse\" nil \"\" session false tx))\n    (define values (map (produceN 85) (lambda (i)\n\
+    \      (sql_execute_formula session tx formula (lambda (_) (error \"row callback was misused\"))\n        (lambda (_)\
+    \ (error \"field callback was misused\")) (list nil i)))))\n    (and (equal? (counts \"parse\") 1)\n      (equal? values\
+    \ (map (produceN 85) (lambda (i) (list nil i)))))))))"
   expect:
     result: true
 - name: Policy result callbacks and row inputs retain distinct explicit roles
-  scm: |-
-    (begin
-      (define calls (newsession))
-      (calls "policy" 0)
-      (define policy (lambda (_db _table _write) (begin (calls "policy" (+ 1 (calls "policy"))) true)))
-      (define formula (sql_queryplan_bind_policy
-        (lambda (session tx resultrow resultfields runtime_policy runtime_inputs)
-          (list (runtime_policy "db" "table" false) runtime_inputs (resultrow 7) (resultfields 9))) policy))
-      (define first (sql_execute_formula (newsession) nil formula (lambda (x) (+ x 1)) (lambda (x) (+ x 2)) (list nil 3)))
-      (define second (sql_execute_formula (newsession) nil formula (lambda (x) (+ x 10)) (lambda (x) (+ x 20)) (list 4 nil)))
-      (and (equal? first (list true (list nil 3) 8 11))
-        (equal? second (list true (list 4 nil) 17 29)) (equal? (calls "policy") 2)))
+  scm: "(begin\n  (define calls (newsession))\n  (calls \"policy\" 0)\n  (define policy (lambda (_db _table _write) (begin\
+    \ (calls \"policy\" (+ 1 (calls \"policy\"))) true)))\n  (define formula (sql_queryplan_bind_policy\n    (lambda (session\
+    \ tx resultrow resultfields runtime_policy runtime_inputs)\n      (list (runtime_policy \"db\" \"table\" false) runtime_inputs\
+    \ (resultrow 7) (resultfields 9))) policy))\n  (define first (sql_execute_formula (newsession) nil formula (lambda (x)\
+    \ (+ x 1)) (lambda (x) (+ x 2)) (list nil 3)))\n  (define second (sql_execute_formula (newsession) nil formula (lambda\
+    \ (x) (+ x 10)) (lambda (x) (+ x 20)) (list 4 nil)))\n  (and (equal? first (list true (list nil 3) 8 11))\n    (equal?\
+    \ second (list true (list 4 nil) 17 29)) (equal? (calls \"policy\") 2)))"
   expect:
     result: true
 - name: Private view declarations use the actual Original and rollback restores all public rows
-  scm: |-
-    (begin
-      (define session (newsession))
-      (define execute (lambda (sql) (begin
-        (define rows (newsession))
-        (rows "values" (list))
-        (with_autocommit session nil nil sql (lambda (tx) (begin
-          (define formula (cached_parse sql_queryplan_cache "sql" (list parse_sql) "memcp-tests" sql nil "" session false tx))
-          (sql_execute_formula session tx formula
-            (lambda (row) (rows "values" (merge (rows "values") (list row))))
-            (lambda (_) nil) (list)))))
-        (rows "values"))))
-      (execute "START ACID TRANSACTION")
-      (define result (try (lambda () (begin
-        (execute "DROP VIEW stored_invoker_view")
-        (execute "CREATE VIEW stored_invoker_view AS SELECT id+3 AS id,v+1000 AS v FROM stored_invoker_lookup")
-        (execute "INSERT INTO stored_invoker_source VALUES(4,999,NULL)")
-        (define own (execute "SELECT id,v,note FROM stored_invoker_source WHERE id=4"))
-        (execute "ROLLBACK")
-        (define after (execute "SELECT id,v,note FROM stored_invoker_source ORDER BY id"))
-        (and (equal? own (list (list "id" 4 "v" 1010 "note" nil)))
-          (equal? after (list (list "id" 1 "v" 10 "note" nil)
-            (list "id" 2 "v" 120 "note" nil) (list "id" 3 "v" nil "note" nil))))))
-        (lambda (failure) (begin (execute "ROLLBACK") (error failure)))))
-      result)
+  scm: "(begin\n  (define session (newsession))\n  (define execute (lambda (sql) (begin\n    (define rows (newsession))\n\
+    \    (rows \"values\" (list))\n    (with_autocommit session nil nil sql (lambda (tx) (begin\n      (define formula (cached_parse\
+    \ sql_queryplan_cache \"sql\" (list parse_sql) \"memcp-tests\" sql nil \"\" session false tx))\n      (sql_execute_formula\
+    \ session tx formula\n        (lambda (row) (rows \"values\" (merge (rows \"values\") (list row))))\n        (lambda (_)\
+    \ nil) (list)))))\n    (rows \"values\"))))\n  (execute \"START ACID TRANSACTION\")\n  (define result (try (lambda ()\
+    \ (begin\n    (execute \"DROP VIEW stored_invoker_view\")\n    (execute \"CREATE VIEW stored_invoker_view AS SELECT id+3\
+    \ AS id,v+1000 AS v FROM stored_invoker_lookup\")\n    (execute \"INSERT INTO stored_invoker_source VALUES(4,999,NULL)\"\
+    )\n    (define own (execute \"SELECT id,v,note FROM stored_invoker_source WHERE id=4\"))\n    (execute \"ROLLBACK\")\n\
+    \    (define after (execute \"SELECT id,v,note FROM stored_invoker_source ORDER BY id\"))\n    (and (equal? own (list\
+    \ (list \"id\" 4 \"v\" 1010 \"note\" nil)))\n      (equal? after (list (list \"id\" 1 \"v\" 10 \"note\" nil)\n       \
+    \ (list \"id\" 2 \"v\" 120 \"note\" nil) (list \"id\" 3 \"v\" nil \"note\" nil))))))\n    (lambda (failure) (begin (execute\
+    \ \"ROLLBACK\") (error failure)))))\n  result)"
   expect:
     result: true
 - name: Retire the first trigger before distinct callback controls
@@ -194,48 +168,31 @@ test_cases:
       v: 2
       note: a,b
 - name: Native declaration context excludes opaque default properties and statistics
-  scm: |-
-    (begin
-      (define state (newsession))
-      (state "calls" 0)
-      (define opaque (lambda () (begin (state "calls" (+ 1 (state "calls"))) (error "opaque metadata executed"))))
-      (define column (list "Field" "value" "StorageField" ".value-owner" "RawType" "VARCHAR"
-        "Dimensions" (list 8) "Collation" "utf8mb4_general_ci" "Null" true "EnumValues" (list)
-        "Default" opaque "Properties" (list "opaque" opaque) "DistinctEstimate" opaque))
-      (define context (sql_trigger_semantic_context (list "schema" "db" "table" "target" "name" "trigger"
-        "timing" "before_insert" "schema_only" false "columns" (list column))))
-      (define encoded (json_encode context))
-      (and (equal? (state "calls") 0)
-        (equal? ((car (context "columns")) "StorageField") ".value-owner")
-        (equal? ((car (context "columns")) "Dimensions") (list 8))
-        (equal? (json_decode encoded) context)))
+  scm: "(begin\n  (define state (newsession))\n  (state \"calls\" 0)\n  (define opaque (lambda () (begin (state \"calls\"\
+    \ (+ 1 (state \"calls\"))) (error \"opaque metadata executed\"))))\n  (define column (list \"Field\" \"value\" \"StorageField\"\
+    \ \".value-owner\" \"RawType\" \"VARCHAR\"\n    \"Dimensions\" (list 8) \"Collation\" \"utf8mb4_general_ci\" \"Null\"\
+    \ true \"EnumValues\" (list)\n    \"Default\" opaque \"Properties\" (list \"opaque\" opaque) \"DistinctEstimate\" opaque))\n\
+    \  (define context (sql_trigger_semantic_context (list \"schema\" \"db\" \"table\" \"target\" \"name\" \"trigger\"\n \
+    \   \"timing\" \"before_insert\" \"schema_only\" false \"columns\" (list column))))\n  (define encoded (json_encode context))\n\
+    \  (and (equal? (state \"calls\") 0)\n    (equal? ((car (context \"columns\")) \"StorageField\") \".value-owner\")\n \
+    \   (equal? ((car (context \"columns\")) \"Dimensions\") (list 8))\n    (equal? (json_decode encoded) context)))"
   expect:
     result: true
 - name: Registered native source authority preserves its exact schema-only boundary
-  scm: |-
-    (begin
-      (define unrestricted (sql_trigger_source_policy (list "schema" "db" "schema_only" false)))
-      (define restricted (sql_trigger_source_policy (list "schema" "db" "schema_only" true)))
-      (and (unrestricted "other" "source" false) (restricted "db" "source" false)
-        (equal? (try (lambda () (begin (restricted "other" "source" false) false))
-          (lambda (error) error)) "replicated trigger may only access its own schema")))
+  scm: "(begin\n  (define unrestricted (sql_trigger_source_policy (list \"schema\" \"db\" \"schema_only\" false)))\n  (define\
+    \ restricted (sql_trigger_source_policy (list \"schema\" \"db\" \"schema_only\" true)))\n  (and (unrestricted \"other\"\
+    \ \"source\" false) (restricted \"db\" \"source\" false)\n    (equal? (try (lambda () (begin (restricted \"other\" \"\
+    source\" false) false))\n      (lambda (error) error)) \"replicated trigger may only access its own schema\")))"
   expect:
     result: true
 - name: CREATE cold validation retains its exact custom policy denial
-  scm: |-
-    (begin
-      (define session (newsession))
-      (define state (newsession))
-      (state "denied" false)
-      (with_autocommit session nil nil "cold trigger policy" (lambda (tx) (begin
-        (define denied (try (lambda () (begin
-          (parse_sql "memcp-tests"
-            "CREATE TRIGGER stored_invoker_denied BEFORE INSERT ON stored_invoker_source FOR EACH ROW SET NEW.v=(SELECT v FROM stored_invoker_lookup WHERE id=NEW.id)"
-            (lambda (schema relation write) (if (and (equal? schema "memcp-tests") (equal? relation "stored_invoker_lookup"))
-              (begin (state "denied" true) (error "exact cold callback denial")) true))
-            (newsession) tx)
-          false)) (lambda (failure) (equal? failure "exact cold callback denial"))))
-        (and denied (state "denied"))))))
+  scm: "(begin\n  (define session (newsession))\n  (define state (newsession))\n  (state \"denied\" false)\n  (with_autocommit\
+    \ session nil nil \"cold trigger policy\" (lambda (tx) (begin\n    (define denied (try (lambda () (begin\n      (parse_sql\
+    \ \"memcp-tests\"\n        \"CREATE TRIGGER stored_invoker_denied BEFORE INSERT ON stored_invoker_source FOR EACH ROW\
+    \ SET NEW.v=(SELECT v FROM stored_invoker_lookup WHERE id=NEW.id)\"\n        (lambda (schema relation write) (if (and\
+    \ (equal? schema \"memcp-tests\") (equal? relation \"stored_invoker_lookup\"))\n          (begin (state \"denied\" true)\
+    \ (error \"exact cold callback denial\")) true))\n        (newsession) tx)\n      false)) (lambda (failure) (equal? failure\
+    \ \"exact cold callback denial\"))))\n    (and denied (state \"denied\"))))))"
   expect:
     result: true
 cleanup:

@@ -44,6 +44,7 @@ setup:
         (insert (table "memcp-tests" false "psql_decimal_range" false nil)
           '("id" "extended_price" "discount" "quantity" "ship_date") rows)
         5000)
+
 test_cases:
   - name: "PostgreSQL parser division of native integers returns a fractional value"
     sql: "SELECT LENGTH('abcde') / LENGTH('ab') AS result"
@@ -731,6 +732,17 @@ test_cases:
     sql: SELECT RANK() OVER () FROM psql_data
     expect: {error: true}
 
+  - name: PostgreSQL NULL is a SQL value in direct projections
+    sql: SELECT NULL AS missing, COALESCE(NULL,7) AS fallback
+    expect: {rows: 1, data: [{missing: null, fallback: 7}]}
+
+  - name: PostgreSQL UNION retains a NULL branch beside integer values
+    sql: SELECT category FROM (SELECT NULL AS category UNION SELECT 0 UNION SELECT 1) p ORDER BY COALESCE(category,-1)
+    expect: {rows: 3, data: [{category: null}, {category: 0}, {category: 1}]}
+
+  - name: PostgreSQL NULL branches retain IS NULL and COUNT semantics
+    sql: SELECT COUNT(*) AS matched,COUNT(category) AS valued FROM (SELECT NULL AS category UNION ALL SELECT 0 UNION ALL SELECT 1) p WHERE category IS NULL OR category=0
+    expect: {rows: 1, data: [{matched: 2, valued: 1}]}
   - name: PostgreSQL catalog table and column queries share native logical views
     sql: >-
       SELECT c.column_name FROM information_schema.tables t

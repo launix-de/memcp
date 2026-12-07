@@ -1,0 +1,98 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+metadata:
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+  description: Independent projected scalar choices retain complete caller and local
+    state
+setup:
+- sql: DROP TABLE IF EXISTS return_choice_dates
+- sql: DROP TABLE IF EXISTS return_choice_callers
+- sql: DROP TABLE IF EXISTS return_choice_public
+- sql: DROP FUNCTION IF EXISTS dbo.terminal_calendar_month
+- sql: DROP FUNCTION IF EXISTS dbo.return_choice_mixed
+- sql: DROP FUNCTION IF EXISTS dbo.return_choice_nested
+- sql: DROP FUNCTION IF EXISTS dbo.return_choice_query
+- sql: DROP FUNCTION IF EXISTS dbo.return_choice_dead
+- sql: DROP FUNCTION IF EXISTS dbo.return_choice_lazy
+- sql: DROP FUNCTION IF EXISTS dbo.return_choice_text
+- sql: DROP FUNCTION IF EXISTS dbo.return_choice_bad_write
+- sql: DROP FUNCTION IF EXISTS dbo.return_choice_bad_local
+- sql: DROP FUNCTION IF EXISTS dbo.return_choice_bad_loop
+- sql: 'CREATE FUNCTION dbo.terminal_calendar_month(@date DATETIME) RETURNS DATETIME
+    AS BEGIN
+
+    DECLARE @next DATETIME;
+
+    SELECT @next=DATEADD(month,1,@date);
+
+    IF DAY(@date)>DAY(@next) BEGIN RETURN(@next); END
+
+    ELSE BEGIN RETURN(DATEADD(day,-1,@next)); END
+
+    RETURN(@next);
+
+    END'
+- sql: CREATE TABLE return_choice_dates(id INT PRIMARY KEY,moment DATETIME NULL)
+- sql: INSERT return_choice_dates VALUES(1,'1753-01-01 00:00:00.000'),(2,'1900-01-31
+    00:00:00.000'),(3,'2000-01-31 00:00:00.000'),(4,'2023-01-31 00:00:00.000'),(5,'2024-01-31
+    00:00:00.000'),(6,'2024-01-30 00:00:00.000'),(7,'2024-01-29 00:00:00.000'),(8,'2024-01-28
+    00:00:00.000'),(9,'2024-02-29 00:00:00.000'),(10,'2024-02-28 00:00:00.000'),(11,'2024-03-31
+    00:00:00.000'),(12,'2024-04-30 00:00:00.000'),(13,'2024-12-31 00:00:00.000'),(14,'2024-01-15
+    12:34:56.003'),(15,'2024-01-31 23:59:59.997'),(16,'9998-12-31 00:00:00.000'),(17,NULL)
+- sql: CREATE TABLE return_choice_callers(id INT PRIMARY KEY,n INT)
+- sql: INSERT return_choice_callers VALUES(1,-2),(2,-1),(3,0),(4,1),(5,NULL),(6,1)
+- sql: CREATE TABLE return_choice_public(id INT PRIMARY KEY,v INT)
+- sql: INSERT return_choice_public VALUES(1,7)
+- sql: "CREATE FUNCTION dbo.return_choice_mixed(@early INT) RETURNS INT AS BEGIN\n\
+    \ DECLARE @rows TABLE(v INT NOT NULL);\n INSERT INTO @rows(v) SELECT 1;\n IF @early=1\
+    \ BEGIN INSERT INTO @rows(v) SELECT 10; RETURN(SELECT SUM(v) FROM @rows); END\n\
+    \ ELSE BEGIN INSERT INTO @rows(v) SELECT 20; END\n INSERT INTO @rows(v) SELECT\
+    \ 100;\n RETURN(SELECT SUM(v) FROM @rows);\nEND"
+- sql: "CREATE FUNCTION dbo.return_choice_nested(@n INT) RETURNS INT AS BEGIN\n DECLARE\
+    \ @rows TABLE(v INT NOT NULL);\n INSERT INTO @rows(v) SELECT 1;\n IF @n<0 BEGIN\n\
+    \   IF @n=-1 BEGIN RETURN(NULL); END ELSE BEGIN RETURN(SELECT SUM(v) FROM @rows);\
+    \ END\n END ELSE BEGIN\n   IF @n=0 BEGIN INSERT INTO @rows(v) SELECT 20; END\n\
+    \   ELSE BEGIN INSERT INTO @rows(v) SELECT 30; RETURN(SELECT SUM(v) FROM @rows);\
+    \ END\n END\n INSERT INTO @rows(v) SELECT 100;\n RETURN(SELECT SUM(v) FROM @rows);\n\
+    END"
+- sql: "CREATE FUNCTION dbo.return_choice_query(@n INT) RETURNS INT AS BEGIN\n DECLARE\
+    \ @rows TABLE(v INT NOT NULL);\n INSERT INTO @rows(v) SELECT 1;\n INSERT INTO\
+    \ @rows(v) SELECT 2;\n IF EXISTS(SELECT v FROM @rows WHERE v=@n) BEGIN RETURN(SELECT\
+    \ SUM(v) FROM @rows); END\n INSERT INTO @rows(v) SELECT 10;\n RETURN(SELECT SUM(v)\
+    \ FROM @rows);\nEND"
+- sql: "CREATE FUNCTION dbo.return_choice_dead(@n INT) RETURNS INT AS BEGIN\n DECLARE\
+    \ @rows TABLE(v INT NOT NULL);\n INSERT INTO @rows(v) SELECT 1;\n IF @n=1 BEGIN\
+    \ RETURN(SELECT SUM(v) FROM @rows); END\n ELSE BEGIN RETURN(NULL); END\n INSERT\
+    \ INTO @rows(v) SELECT NULL;\n RETURN(999);\nEND"
+- sql: "CREATE FUNCTION dbo.return_choice_lazy(@n INT) RETURNS INT AS BEGIN\n DECLARE\
+    \ @rows TABLE(v INT NOT NULL);\n INSERT INTO @rows(v) SELECT 3;\n IF @n=1 BEGIN\
+    \ RETURN(SELECT SUM(v) FROM @rows); END\n ELSE BEGIN INSERT INTO @rows(v) SELECT\
+    \ NULL; RETURN(9); END\n RETURN(999);\nEND"
+- sql: "CREATE FUNCTION dbo.return_choice_text(@choose INT,@word VARCHAR(8)) RETURNS\
+    \ VARCHAR(3) AS BEGIN\n DECLARE @r VARCHAR(8);\n SELECT @r=@word;\n IF @choose=1\
+    \ BEGIN RETURN(@r); END ELSE BEGIN RETURN('xyzz'); END\n RETURN('tail');\nEND"
+test_cases:
+- name: Several projected scalar choices preserve independent results
+  sql: SELECT dbo.return_choice_lazy(1) AS result,dbo.return_choice_mixed(1) AS early,dbo.return_choice_mixed(0)
+    AS continued
+  expect:
+    rows: 1
+    data:
+    - result: 3
+      early: 11
+      continued: 121
+cleanup:
+- sql: DROP FUNCTION IF EXISTS dbo.terminal_calendar_month
+- sql: DROP FUNCTION IF EXISTS dbo.return_choice_mixed
+- sql: DROP FUNCTION IF EXISTS dbo.return_choice_nested
+- sql: DROP FUNCTION IF EXISTS dbo.return_choice_query
+- sql: DROP FUNCTION IF EXISTS dbo.return_choice_dead
+- sql: DROP FUNCTION IF EXISTS dbo.return_choice_lazy
+- sql: DROP FUNCTION IF EXISTS dbo.return_choice_text
+- sql: DROP FUNCTION IF EXISTS dbo.return_choice_bad_write
+- sql: DROP FUNCTION IF EXISTS dbo.return_choice_bad_local
+- sql: DROP FUNCTION IF EXISTS dbo.return_choice_bad_loop
+- sql: DROP TABLE IF EXISTS return_choice_dates
+- sql: DROP TABLE IF EXISTS return_choice_callers
+- sql: DROP TABLE IF EXISTS return_choice_public

@@ -29,6 +29,7 @@ setup:
               (if (equal? (mod i 2) 0) (concat "needle-" i) (concat "other-" i))
               (- 4096 i)))))
         (rebuild (table "memcp-tests" false "wicm_rows" false nil) true false))
+
 test_cases:
   - name: "Warm longer equality and LIKE indexes"
     scm: |
@@ -107,6 +108,7 @@ test_cases:
         (define tbl (table "memcp-tests" false "wicm_rows" false nil))
         (insert tbl '("id" "enabled" "label" "sort_key")
           (list (list 4097 true "needle-delta" -1) (list 4098 true "other-delta" -2))))
+
   - name: "Delta RecSet can be built with warm indexes"
     scm: |
       (begin

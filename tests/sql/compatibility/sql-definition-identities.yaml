@@ -1,0 +1,558 @@
+metadata:
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+  description: Durable declaration UUIDs, exact native source predecessors, original-T numeric rekeys and persistent compatibility
+    identity
+setup:
+- sql: DROP VIEW IF EXISTS definition_identity_psql_view
+- sql: DROP VIEW IF EXISTS definition_identity_sql_view
+- sql: DROP TABLE IF EXISTS definition_identity_registry_witness
+- sql: DROP TABLE IF EXISTS definition_identity_foreign_allocator
+- sql: DROP PROCEDURE IF EXISTS definition_identity_foreign
+- sql: DROP TABLE IF EXISTS definition_identity_serializable
+- sql: DROP VIEW IF EXISTS definition_identity_view
+- sql: DROP VIEW IF EXISTS definition_identity_old_view
+- sql: DROP PROCEDURE IF EXISTS definition_identity_proc
+- sql: DROP PROCEDURE IF EXISTS definition_identity_legacy
+- sql: DROP PROCEDURE IF EXISTS definition_identity_unmapped
+- sql: DROP FUNCTION IF EXISTS definition_identity_fn
+- sql: DROP FUNCTION IF EXISTS definition_identity_tf
+- sql: DROP FUNCTION IF EXISTS definition_identity_if
+- sql: DROP FUNCTION IF EXISTS definition_identity_legacy_fn
+- sql: DROP FUNCTION IF EXISTS definition_identity_legacy_tf
+- sql: DROP FUNCTION IF EXISTS definition_identity_legacy_if
+- sql: DROP TABLE IF EXISTS definition_identity_base
+- sql: DROP TABLE IF EXISTS definition_identity_saved
+- sql: CREATE TABLE definition_identity_base(id INT NOT NULL,label NVARCHAR(16))
+- sql: INSERT definition_identity_base VALUES(1,N'first'),(2,NULL)
+- sql: CREATE TABLE definition_identity_saved(name NVARCHAR(128) PRIMARY KEY,epoch NVARCHAR(36),display_id INT)
+- sql: CREATE VIEW definition_identity_view AS SELECT id,label FROM definition_identity_base
+- sql: CREATE PROCEDURE definition_identity_proc AS SELECT 7 AS value
+- sql: CREATE FUNCTION definition_identity_fn(@value INT) RETURNS INT AS BEGIN RETURN @value+1; END
+- sql: CREATE FUNCTION definition_identity_tf(@value INT) RETURNS @result TABLE(item INT) AS BEGIN INSERT @result(item) SELECT
+    @value; RETURN; END
+- sql: CREATE FUNCTION definition_identity_if(@value INT) RETURNS TABLE AS RETURN SELECT @value AS item
+- scm: "(begin\n\t(globalvars \"__definition_identity_run\" (lambda (s text) (begin\n\t\t(define out (newsession)) (out \"\
+    rows\" '())\n\t\t(tsql_execute_request \"memcp-tests\" text s nil 0\n\t\t\t(lambda (row) (out \"rows\" (append (out \"\
+    rows\") row))) (lambda fields true))\n\t\t(out \"rows\"))))\n\t(globalvars \"__definition_identity_session\" (lambda ()\
+    \ (begin\n\t\t(define s (newsession)) (s \"username\" \"root\") (s \"schema\" \"memcp-tests\") s)))\n\t(globalvars \"\
+    __definition_identity_epoch\" (lambda (s name kind)\n\t\t(with_autocommit s nil nil \"definition identity\" (lambda (tx)\
+    \ (begin\n\t\t\t(schema_read tx \"system\") (schema_read tx \"memcp-tests\")\n\t\t\t(if (equal? kind \"VIEW\") (nth (sql_view_definition_identity\
+    \ tx \"memcp-tests\" name) 1)\n\t\t\t\t(tsql_module_parameter_identity ((cadr (tsql_module_definition_binding tx \"memcp-tests\"\
+    \ name)) \"parameters\"))))))))\n\t(globalvars \"__definition_identity_number\" (lambda (s name kind) (begin\n\t\t(define\
+    \ rows ((globalvars \"__definition_identity_run\") s\n\t\t\t(concat \"SELECT OBJECT_ID(N'\" name \"',N'\" kind \"') AS\
+    \ id\")))\n\t\t((car rows) \"id\"))))\n\t(globalvars \"__definition_identity_registry_rows\" (lambda (tx keys)\n\t\t(scan\
+    \ tx (table \"system\" false \"tsql_object_ids\" false tx) '() '()\n\t\t\t'(\"database\" \"incarnation\") (lambda (database\
+    \ key) (and (equal? database \"memcp-tests\") (has? keys key)))\n\t\t\t'(\"id\" \"incarnation\") (lambda (rows id key)\
+    \ (append rows (list id key))) '()\n\t\t\t(lambda (a b) (merge (list a b))))))\n\t(globalvars \"__definition_identity_registry_rows_equal\"\
+    \ (lambda (actual expected)\n\t(if (and (list? actual) (list? expected))\n\t\t(if (equal? (count actual) (count expected))\n\
+    \t\t\t(reduce (produceN (count actual)) (lambda (ok index) (if ok (begin\n\t\t\t\t(define left (nth actual index))\n\t\
+    \t\t\t(define right (nth expected index))\n\t\t\t\t(if (and (list? left) (list? right))\n\t\t\t\t\t(if (and (equal? (count\
+    \ left) 2) (equal? (count right) 2))\n\t\t\t\t\t\t(and (int? (car left)) (int? (car right))\n\t\t\t\t\t\t\t(string? (cadr\
+    \ left)) (string? (cadr right))\n\t\t\t\t\t\t\t(equal? (car left) (car right))\n\t\t\t\t\t\t\t(equal? (cadr left) (cadr\
+    \ right))) false) false)) false)) true)\n\t\t\tfalse) false)))\n\ttrue)"
+- sql: CREATE TABLE definition_identity_serializable(id INT NOT NULL,label NVARCHAR(8))
+- sql: INSERT definition_identity_serializable VALUES(1,N'one'),(2,NULL)
+test_cases:
+- name: Opaque definition envelope preserves all historical inner signature forms
+  scm: "(begin\n\t(define epoch \"11111111-2222-4333-8444-555555555555\")\n\t(define historic (list '() (list (list \"input\"\
+    \ \"INT\"))\n\t\t(list \"__tsql_procedure_declaration\" 1 \"parameters\" '() \"execute_as\" (list \"kind\" \"CALLER\"\
+    ))\n\t\t(list (list (list \"input\" \"INT\")) (list \"INT\"))\n\t\t(list (list (list \"input\" \"INT\")) (list (list \"\
+    item\" \"INT\")))))\n\t(reduce historic (lambda (ok signature) (begin\n\t\t(define envelope (tsql_module_parameters_with_identity\
+    \ signature epoch (list \"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\" \"origin\" (sql_definition_slot_key \"P\" epoch nil))))\n\
+    \t\t(and ok (nil? (tsql_module_parameter_identity signature))\n\t\t\t(expression_equal? (tsql_module_parameters signature)\
+    \ signature)\n\t\t\t(expression_equal? (tsql_module_parameters envelope) signature)\n\t\t\t(equal? (tsql_module_parameter_identity\
+    \ envelope) epoch)\n\t\t\t(equal? (tsql_module_catalog_parameter_identity (json_encode envelope)) epoch)))) true))"
+  critical: true
+  max_time: 5
+  expect:
+    result: true
+- name: Malformed or unknown declaration envelopes fail without a repair identity
+  scm: "(begin\n\t(define invalid (list\n\t\t(list \"__tsql_object_declaration\" \"1\" \"definition_id\" \"11111111-2222-4333-8444-555555555555\"\
+    \ \"parameters\" (list))\n\t\t(list \"__tsql_object_declaration\" \"2\" \"definition_id\" nil \"display_reference\" (list\
+    \ \"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\" \"db\" \"key\") \"parameters\" (list))\n\t\t(list \"__tsql_object_declaration\"\
+    \ \"2\" \"definition_id\" \"11111111-2222-4333-8444-555555555555\" \"display_reference\" nil \"parameters\" (list))\n\t\
+    \t(list \"__tsql_object_declaration\" \"2\" \"definition_id\" \"11111111-2222-4333-8444-555555555555\" \"display_reference\"\
+    \ (list \"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\" \"key\") \"parameters\" (list))\n\t\t(list \"__tsql_object_declaration\"\
+    \ \"2\" \"definition_id\" \"not-a-uuid\" \"display_reference\" (list \"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\" \"db\" \"\
+    key\") \"parameters\" (list))))\n\t(and (nil? (tsql_module_parameter_identity (list)))\n\t\t(nil? (tsql_module_catalog_parameter_identity\
+    \ nil))\n\t\t(reduce invalid (lambda (ok declaration)\n\t\t\t(and ok (try (lambda () (begin (tsql_module_parameter_identity\
+    \ declaration) false)) (lambda (_failure) true)))) true)))"
+  critical: true
+  max_time: 5
+  expect:
+    result: true
+- name: Every new SQL declaration receives its own generation and matching compatibility number
+  scm: "(begin\n\t(define s ((globalvars \"__definition_identity_session\")))\n\t(define epochs (map '(\"definition_identity_view\"\
+    \ \"definition_identity_proc\" \"definition_identity_fn\" \"definition_identity_tf\" \"definition_identity_if\")\n\t\t\
+    (lambda (name) ((globalvars \"__definition_identity_epoch\") s name (if (equal? name \"definition_identity_view\") \"\
+    VIEW\" \"SOURCE\")))))\n\t(define ids (map (list (list \"definition_identity_view\" \"V\") (list \"definition_identity_proc\"\
+    \ \"P\") (list \"definition_identity_fn\" \"FN\") (list \"definition_identity_tf\" \"TF\") (list \"definition_identity_if\"\
+    \ \"IF\"))\n\t\t(lambda (entry) ((globalvars \"__definition_identity_number\") s (car entry) (cadr entry)))))\n\t(and\
+    \ (equal? (count (reduce epochs (lambda (seen epoch) (if (has? seen epoch) seen (append seen epoch))) '())) 5) (equal?\
+    \ (count (reduce ids (lambda (seen id) (if (has? seen id) seen (append seen id))) '())) 5)\n\t\t(reduce epochs (lambda\
+    \ (ok epoch) (and ok (string? epoch) (equal? (sql_definition_id epoch) epoch))) true)\n\t\t(reduce ids (lambda (ok id)\
+    \ (and ok (> id 0))) true)))"
+  critical: true
+  max_time: 5
+  expect:
+    result: true
+- name: Save actual generations for restart and replacement comparisons
+  scm: "(begin\n\t(define s ((globalvars \"__definition_identity_session\")))\n\t(map (list (list \"definition_identity_view\"\
+    \ \"V\") (list \"definition_identity_proc\" \"P\") (list \"definition_identity_fn\" \"FN\") (list \"definition_identity_tf\"\
+    \ \"TF\") (list \"definition_identity_if\" \"IF\"))\n\t\t(lambda (entry) (begin\n\t\t\t(define name (car entry))\n\t\t\
+    \t(define epoch ((globalvars \"__definition_identity_epoch\") s name (if (equal? (cadr entry) \"V\") \"VIEW\" \"SOURCE\"\
+    )))\n\t\t\t(define id ((globalvars \"__definition_identity_number\") s name (cadr entry)))\n\t\t\t((globalvars \"__definition_identity_run\"\
+    ) s (concat \"INSERT definition_identity_saved VALUES(N'\" name \"',N'\" epoch \"',\" id \")\")))))\n\ttrue)"
+  critical: true
+  max_time: 5
+  expect:
+    result: true
+- name: Legacy native source remains readable and executable before write-owned adoption
+  scm: "(begin\n\t(createprocedure \"memcp-tests\" \"definition_identity_legacy\" \"tsql-procedure\" \"SELECT 17 AS value\"\
+    \ '() false)\n\t(createprocedure \"memcp-tests\" \"definition_identity_unmapped\" \"tsql-procedure\" \"SELECT 19 AS value\"\
+    \ '() false)\n\t(define s ((globalvars \"__definition_identity_session\")))\n\t(and (nil? ((globalvars \"__definition_identity_epoch\"\
+    ) s \"definition_identity_legacy\" \"SOURCE\"))\n\t\t(nil? ((globalvars \"__definition_identity_epoch\") s \"definition_identity_unmapped\"\
+    \ \"SOURCE\"))\n\t\t(equal? ((car ((globalvars \"__definition_identity_run\") s \"EXEC definition_identity_legacy\"))\
+    \ \"value\") 17)))"
+  critical: true
+  max_time: 5
+  expect:
+    result: true
+- name: First display ID inside a rolled-back transaction remains durably stable
+  scm: "(begin\n\t(define s ((globalvars \"__definition_identity_session\")))\n\t(define run (globalvars \"__definition_identity_run\"\
+    ))\n\t(run s \"CREATE PROCEDURE definition_identity_first_number AS SELECT 23 AS value\")\n\t(try (lambda () (begin\n\t\
+    \t(run s \"BEGIN TRANSACTION\")\n\t\t(define first ((globalvars \"__definition_identity_number\") s \"definition_identity_first_number\"\
+    \ \"P\"))\n\t\t(run s \"ROLLBACK TRANSACTION\")\n\t\t(define after ((globalvars \"__definition_identity_number\") s \"\
+    definition_identity_first_number\" \"P\"))\n\t\t(define complete (run s \"EXEC definition_identity_first_number\"))\n\t\
+    \t(run s \"DROP PROCEDURE definition_identity_first_number\")\n\t\t(and (> first 0) (equal? first after) (equal? ((car\
+    \ complete) \"value\") 23))\n\t)) (lambda (cause) (begin (try (lambda () (tx_rollback s)) (lambda (_rollback) nil)) (error\
+    \ cause)))))"
+  critical: true
+  max_time: 5
+  expect:
+    result: true
+- name: Legacy adoption keeps the exact numeric row visible in its original transaction and rollback
+  scm: "(begin\n\t(define s ((globalvars \"__definition_identity_session\")))\n\t(define run (globalvars \"__definition_identity_run\"\
+    ))\n\t(define before ((globalvars \"__definition_identity_number\") s \"definition_identity_legacy\" \"P\"))\n\t(try (lambda\
+    \ () (begin\n\t\t(run s \"BEGIN TRANSACTION\")\n\t\t(define tx (s \"__memcp_tx\"))\n\t\t(define binding (tsql_module_definition_binding\
+    \ tx \"memcp-tests\" \"definition_identity_legacy\"))\n\t\t(define adopted (tsql_adopt_module_definition_identity tx \"\
+    memcp-tests\" \"definition_identity_legacy\" binding))\n\t\t(define epoch (nth adopted 1))\n\t\t(define own ((globalvars\
+    \ \"__definition_identity_number\") s \"definition_identity_legacy\" \"P\"))\n\t\t(define old_key (tsql_declaration_identity_key\
+    \ \"P\" nil \"definition_identity_legacy\"))\n\t\t(define new_key (tsql_declaration_identity_key \"P\" epoch \"definition_identity_legacy\"\
+    ))\n\t\t(define own_rows ((globalvars \"__definition_identity_registry_rows\") tx (list old_key new_key)))\n\t\t(define\
+    \ metadata (run s \"SELECT object_id FROM sys.objects WHERE name=N'definition_identity_legacy' AND type=N'P'\"))\n\t\t\
+    (run s \"ROLLBACK TRANSACTION\")\n\t\t(define after_rows ((globalvars \"__definition_identity_registry_rows\") nil (list\
+    \ old_key new_key)))\n\t\t(and (string? epoch) (equal? before own) (equal? ((car metadata) \"object_id\") before)\n\t\t\
+    \t((globalvars \"__definition_identity_registry_rows_equal\") own_rows (list (list before old_key)))\n\t\t\t((globalvars\
+    \ \"__definition_identity_registry_rows_equal\") after_rows (list (list before old_key)))\n\t\t\t(nil? ((globalvars \"\
+    __definition_identity_epoch\") s \"definition_identity_legacy\" \"SOURCE\"))\n\t\t\t(equal? ((globalvars \"__definition_identity_number\"\
+    ) s \"definition_identity_legacy\" \"P\") before)\n\t\t\t(equal? ((car (run s \"EXEC definition_identity_legacy\")) \"\
+    value\") 17))\n\t)) (lambda (cause) (begin (try (lambda () (tx_rollback s)) (lambda (_rollback) nil)) (error cause)))))"
+  critical: true
+  max_time: 5
+  expect:
+    result: true
+- name: Legacy commit preserves one primary display row and genuine adopted source generation
+  scm: "(begin\n\t(define s ((globalvars \"__definition_identity_session\")))\n\t(define run (globalvars \"__definition_identity_run\"\
+    ))\n\t(define before ((globalvars \"__definition_identity_number\") s \"definition_identity_legacy\" \"P\"))\n\t(try (lambda\
+    \ () (begin\n\t\t(run s \"BEGIN TRANSACTION\")\n\t\t(define tx (s \"__memcp_tx\"))\n\t\t(define binding (tsql_module_definition_binding\
+    \ tx \"memcp-tests\" \"definition_identity_legacy\"))\n\t\t(define adopted (tsql_adopt_module_definition_identity tx \"\
+    memcp-tests\" \"definition_identity_legacy\" binding))\n\t\t(define epoch (nth adopted 1))\n\t\t(run s \"COMMIT TRANSACTION\"\
+    )\n\t\t(define old_key (tsql_declaration_identity_key \"P\" nil \"definition_identity_legacy\"))\n\t\t(define new_key\
+    \ (tsql_declaration_identity_key \"P\" epoch \"definition_identity_legacy\"))\n\t\t(and (equal? ((globalvars \"__definition_identity_epoch\"\
+    ) s \"definition_identity_legacy\" \"SOURCE\") epoch)\n\t\t\t(equal? ((globalvars \"__definition_identity_number\") s\
+    \ \"definition_identity_legacy\" \"P\") before)\n\t\t\t((globalvars \"__definition_identity_registry_rows_equal\") ((globalvars\
+    \ \"__definition_identity_registry_rows\") nil (list old_key new_key)) (list (list before old_key)))\n\t\t\t(equal? ((car\
+    \ (run s \"EXEC definition_identity_legacy\")) \"value\") 17))\n\t)) (lambda (cause) (begin (try (lambda () (tx_rollback\
+    \ s)) (lambda (_rollback) nil)) (error cause)))))"
+  critical: true
+  max_time: 5
+  expect:
+    result: true
+- name: Unmapped legacy adoption reserves a durable display number before its private rekey
+  scm: "(begin\n\t(define s ((globalvars \"__definition_identity_session\")))\n\t(define run (globalvars \"__definition_identity_run\"\
+    ))\n\t(try (lambda () (begin\n\t\t(run s \"BEGIN TRANSACTION\")\n\t\t(define tx (s \"__memcp_tx\"))\n\t\t(define binding\
+    \ (tsql_module_definition_binding tx \"memcp-tests\" \"definition_identity_unmapped\"))\n\t\t(define adopted (tsql_adopt_module_definition_identity\
+    \ tx \"memcp-tests\" \"definition_identity_unmapped\" binding))\n\t\t(define epoch (nth adopted 1))\n\t\t(define own ((globalvars\
+    \ \"__definition_identity_number\") s \"definition_identity_unmapped\" \"P\"))\n\t\t(run s \"ROLLBACK TRANSACTION\")\n\
+    \t\t(define old_key (tsql_declaration_identity_key \"P\" nil \"definition_identity_unmapped\"))\n\t\t(define new_key (tsql_declaration_identity_key\
+    \ \"P\" epoch \"definition_identity_unmapped\"))\n\t\t(and (> own 0) (nil? ((globalvars \"__definition_identity_epoch\"\
+    ) s \"definition_identity_unmapped\" \"SOURCE\"))\n\t\t\t(equal? ((globalvars \"__definition_identity_number\") s \"definition_identity_unmapped\"\
+    \ \"P\") own)\n\t\t\t((globalvars \"__definition_identity_registry_rows_equal\") ((globalvars \"__definition_identity_registry_rows\"\
+    ) nil (list old_key new_key)) (list (list own old_key)))\n\t\t\t(equal? ((car (run s \"EXEC definition_identity_unmapped\"\
+    )) \"value\") 19))\n\t)) (lambda (cause) (begin (try (lambda () (tx_rollback s)) (lambda (_rollback) nil)) (error cause)))))"
+  critical: true
+  max_time: 5
+  expect:
+    result: true
+- name: Metadata guard permits the existing late primary-key and private CREATE sequence
+  scm: "(begin\n\t(define s ((globalvars \"__definition_identity_session\")))\n\t(define run (globalvars \"__definition_identity_run\"\
+    ))\n\t(try (lambda () (begin\n\t\t(run s \"BEGIN TRANSACTION\")\n\t\t(define id ((globalvars \"__definition_identity_number\"\
+    ) s \"definition_identity_base\" \"U\"))\n\t\t(define catalog (run s \"SELECT object_id FROM sys.objects WHERE name=N'definition_identity_base'\"\
+    ))\n\t\t(run s \"ALTER TABLE definition_identity_base ADD CONSTRAINT definition_identity_pk PRIMARY KEY(id)\")\n\t\t(run\
+    \ s \"CREATE TABLE definition_identity_private(id INT PRIMARY KEY)\")\n\t\t(run s \"INSERT definition_identity_private\
+    \ VALUES(31)\")\n\t\t(define private (run s \"SELECT id FROM definition_identity_private\"))\n\t\t(run s \"ROLLBACK TRANSACTION\"\
+    )\n\t\t(and (> id 0) (equal? ((car catalog) \"object_id\") id)\n\t\t\t(and (equal? (count private) 1) (equal? ((car private)\
+    \ \"id\") 31))\n\t\t\t(nil? ((globalvars \"__definition_identity_number\") s \"definition_identity_private\" \"U\"))\n\
+    \t\t\t(equal? ((car (run s \"SELECT COUNT(*) AS n FROM definition_identity_base\")) \"n\") 2))\n\t)) (lambda (cause) (begin\
+    \ (try (lambda () (tx_rollback s)) (lambda (_rollback) nil)) (error cause)))))"
+  critical: true
+  max_time: 5
+  expect:
+    result: true
+- name: Historical function signatures compile and execute through the original native constructor
+  scm: "(begin\n\t(define s ((globalvars \"__definition_identity_session\")))\n\t(with_autocommit s nil nil \"historical native\
+    \ function declarations\" (lambda (tx) (begin\n\t\t(map (list (list \"definition_identity_fn\" \"definition_identity_legacy_fn\"\
+    )\n\t\t\t(list \"definition_identity_tf\" \"definition_identity_legacy_tf\")\n\t\t\t(list \"definition_identity_if\" \"\
+    definition_identity_legacy_if\")) (lambda (names) (begin\n\t\t\t\t(define definition (cadr (tsql_module_definition_binding\
+    \ tx \"memcp-tests\" (car names))))\n\t\t\t\t/* The preexisting native API persists the genuine inner historical\n\t\t\
+    \t\tdeclaration without the new outer envelope; compiler/language unchanged. */\n\t\t\t\t(createprocedure \"memcp-tests\"\
+    \ (cadr names) (definition \"language\") (definition \"source\")\n\t\t\t\t\t(tsql_module_parameters (definition \"parameters\"\
+    )) false tx)))) true)))\n\t(define run (globalvars \"__definition_identity_run\"))\n\t(and (nil? ((globalvars \"__definition_identity_epoch\"\
+    ) s \"definition_identity_legacy_fn\" \"SOURCE\"))\n\t\t(nil? ((globalvars \"__definition_identity_epoch\") s \"definition_identity_legacy_tf\"\
+    \ \"SOURCE\"))\n\t\t(nil? ((globalvars \"__definition_identity_epoch\") s \"definition_identity_legacy_if\" \"SOURCE\"\
+    ))\n\t\t(equal? ((car (run s \"SELECT dbo.definition_identity_legacy_fn(5) AS value\")) \"value\") 6)\n\t\t(equal? ((car\
+    \ (run s \"SELECT item FROM dbo.definition_identity_legacy_tf(5)\")) \"item\") 5)\n\t\t(equal? ((car (run s \"SELECT item\
+    \ FROM dbo.definition_identity_legacy_if(5)\")) \"item\") 5)))"
+  critical: true
+  max_time: 5
+  expect:
+    result: true
+- name: ALTER preserves every view and module generation while changing actual executable results
+  scm: "(begin\n\t(define s ((globalvars \"__definition_identity_session\")))\n\t(define run (globalvars \"__definition_identity_run\"\
+    ))\n\t(run s \"ALTER VIEW definition_identity_view AS SELECT id,label FROM definition_identity_base WHERE id=2\")\n\t\
+    (run s \"ALTER PROCEDURE definition_identity_proc AS SELECT 9 AS value\")\n\t(run s \"ALTER FUNCTION definition_identity_fn(@value\
+    \ INT) RETURNS INT AS BEGIN RETURN @value+2; END\")\n\t(run s \"ALTER FUNCTION definition_identity_tf(@value INT) RETURNS\
+    \ @result TABLE(item INT) AS BEGIN INSERT @result(item) SELECT @value+2; RETURN; END\")\n\t(run s \"ALTER FUNCTION definition_identity_if(@value\
+    \ INT) RETURNS TABLE AS RETURN SELECT @value+2 AS item\")\n\t(define saved (run s \"SELECT name,epoch,display_id FROM\
+    \ definition_identity_saved ORDER BY name\"))\n\t(and (reduce saved (lambda (ok row) (begin\n\t\t(define name (row \"\
+    name\"))\n\t\t(define kind (if (equal? name \"definition_identity_view\") \"V\" (equal? name \"definition_identity_proc\"\
+    ) \"P\" (equal? name \"definition_identity_fn\") \"FN\" (equal? name \"definition_identity_tf\") \"TF\" \"IF\"))\n\t\t\
+    (and ok (equal? (row \"epoch\") ((globalvars \"__definition_identity_epoch\") s name (if (equal? kind \"V\") \"VIEW\"\
+    \ \"SOURCE\")))\n\t\t\t(equal? (row \"display_id\") ((globalvars \"__definition_identity_number\") s name kind))))) true)\n\
+    \t\t(begin (define visible (run s \"SELECT id,label FROM definition_identity_view\"))\n\t\t\t(and (equal? (count visible)\
+    \ 1) (equal? ((car visible) \"id\") 2) (nil? ((car visible) \"label\"))))\n\t\t(equal? ((car (run s \"EXEC definition_identity_proc\"\
+    )) \"value\") 9)\n\t\t(equal? ((car (run s \"SELECT dbo.definition_identity_fn(5) AS value\")) \"value\") 7)\n\t\t(equal?\
+    \ ((car (run s \"SELECT item FROM dbo.definition_identity_tf(5)\")) \"item\") 7)\n\t\t(equal? ((car (run s \"SELECT item\
+    \ FROM dbo.definition_identity_if(5)\")) \"item\") 7)))"
+  critical: true
+  max_time: 5
+  expect:
+    result: true
+- name: Savepoint restores original executable declarations and their generation identities
+  scm: "(begin\n\t(define s ((globalvars \"__definition_identity_session\")))\n\t(define run (globalvars \"__definition_identity_run\"\
+    ))\n\t(define before ((globalvars \"__definition_identity_epoch\") s \"definition_identity_proc\" \"SOURCE\"))\n\t(define\
+    \ id ((globalvars \"__definition_identity_number\") s \"definition_identity_proc\" \"P\"))\n\t(try (lambda () (begin\n\
+    \t\t(run s \"BEGIN TRANSACTION\") (run s \"SAVE TRANSACTION definition_identity_sp\")\n\t\t(run s \"ALTER PROCEDURE definition_identity_proc\
+    \ AS SELECT 999 AS value\")\n\t\t(define own (run s \"EXEC definition_identity_proc\"))\n\t\t(run s \"ROLLBACK TRANSACTION\
+    \ definition_identity_sp\")\n\t\t(define restored (run s \"EXEC definition_identity_proc\"))\n\t\t(define same ((globalvars\
+    \ \"__definition_identity_epoch\") s \"definition_identity_proc\" \"SOURCE\"))\n\t\t(define own_id ((globalvars \"__definition_identity_number\"\
+    ) s \"definition_identity_proc\" \"P\"))\n\t\t(run s \"COMMIT TRANSACTION\")\n\t\t(and (equal? ((car own) \"value\") 999)\
+    \ (equal? ((car restored) \"value\") 9)\n\t\t\t(equal? before same) (equal? id own_id))\n\t)) (lambda (cause) (begin (try\
+    \ (lambda () (tx_rollback s)) (lambda (_rollback) nil)) (error cause)))))"
+  critical: true
+  max_time: 5
+  expect:
+    result: true
+- name: DROP and recreate gives fresh source and view generations and fresh display IDs
+  scm: "(begin\n\t(define s ((globalvars \"__definition_identity_session\")))\n\t(define run (globalvars \"__definition_identity_run\"\
+    ))\n\t(define old_view ((globalvars \"__definition_identity_epoch\") s \"definition_identity_view\" \"VIEW\"))\n\t(define\
+    \ old_proc ((globalvars \"__definition_identity_epoch\") s \"definition_identity_proc\" \"SOURCE\"))\n\t(define old_view_id\
+    \ ((globalvars \"__definition_identity_number\") s \"definition_identity_view\" \"V\"))\n\t(define old_proc_id ((globalvars\
+    \ \"__definition_identity_number\") s \"definition_identity_proc\" \"P\"))\n\t(run s \"DROP VIEW definition_identity_view\"\
+    ) (run s \"DROP PROCEDURE definition_identity_proc\")\n\t(define gone_view ((globalvars \"__definition_identity_number\"\
+    ) s \"definition_identity_view\" \"V\"))\n\t(define gone_proc ((globalvars \"__definition_identity_number\") s \"definition_identity_proc\"\
+    \ \"P\"))\n\t(run s \"CREATE VIEW definition_identity_view AS SELECT id,label FROM definition_identity_base\")\n\t(run\
+    \ s \"CREATE PROCEDURE definition_identity_proc AS SELECT 11 AS value\")\n\t(define new_view ((globalvars \"__definition_identity_epoch\"\
+    ) s \"definition_identity_view\" \"VIEW\"))\n\t(define new_proc ((globalvars \"__definition_identity_epoch\") s \"definition_identity_proc\"\
+    \ \"SOURCE\"))\n\t(define new_view_id ((globalvars \"__definition_identity_number\") s \"definition_identity_view\" \"\
+    V\"))\n\t(define new_proc_id ((globalvars \"__definition_identity_number\") s \"definition_identity_proc\" \"P\"))\n\t\
+    (run s (concat \"UPDATE definition_identity_saved SET epoch=N'\" new_view \"',display_id=\" new_view_id \" WHERE name=N'definition_identity_view'\"\
+    ))\n\t(run s (concat \"UPDATE definition_identity_saved SET epoch=N'\" new_proc \"',display_id=\" new_proc_id \" WHERE\
+    \ name=N'definition_identity_proc'\"))\n\t(and (nil? gone_view) (nil? gone_proc) (not (equal? old_view new_view)) (not\
+    \ (equal? old_proc new_proc))\n\t\t(not (equal? old_view_id new_view_id)) (not (equal? old_proc_id new_proc_id))\n\t\t\
+    (equal? ((car (run s \"EXEC definition_identity_proc\")) \"value\") 11)))"
+  critical: true
+  max_time: 5
+  expect:
+    result: true
+- name: Portable module identity survives actual declaration JSON without interpreting inner signatures
+  scm: "(begin\n\t(define parameters (list \"__tsql_procedure_declaration\" 1 \"parameters\" '() \"execute_as\" (list \"kind\"\
+    \ \"CALLER\")))\n\t(define epoch \"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\")\n\t(define wrapped (tsql_module_parameters_with_identity\
+    \ parameters epoch (list \"11111111-2222-4333-8444-555555555555\" \"origin\" (sql_definition_slot_key \"P\" epoch nil))))\n\
+    \t(and (equal? (tsql_module_catalog_parameter_identity (json_encode wrapped)) epoch)\n\t\t(expression_equal? (tsql_procedure_parameters\
+    \ wrapped) '())\n\t\t(expression_equal? (tsql_procedure_execution wrapped) (list \"kind\" \"CALLER\"))\n\t\t(equal? (tsql_module_catalog_parameter_identity\
+    \ (json_encode parameters)) nil)))"
+  critical: true
+  max_time: 5
+  expect:
+    result: true
+- name: Historical missing-view identity is explicitly adopted under the actual view writer
+  scm: "(begin\n\t(define source (sql_find_view nil \"memcp-tests\" \"definition_identity_view\"))\n\t/* This ordinary SAFE\
+    \ row is the historical declaration grammar with an\n\texplicit missing new field. No native codec/phase/identity flags\
+    \ are set. */\n\t(insert (table \"system\" false \"views\" false nil)\n\t\t'(\"database\" \"name\" \"dialect\" \"sql\"\
+    \ \"ir\" \"definition_id\" \"display_allocator\" \"display_database\" \"display_key\")\n\t\t(list (list \"memcp-tests\"\
+    \ \"definition_identity_old_view\" (car source) (cadr source) (nth source 2) nil nil nil nil)) '() nil false nil nil)\n\
+    \t(define s ((globalvars \"__definition_identity_session\")))\n\t(define run (globalvars \"__definition_identity_run\"\
+    ))\n\t(define missing ((globalvars \"__definition_identity_epoch\") s \"definition_identity_old_view\" \"VIEW\"))\n\t\
+    (define before ((globalvars \"__definition_identity_number\") s \"definition_identity_old_view\" \"V\"))\n\t(try (lambda\
+    \ () (begin\n\t\t(run s \"BEGIN TRANSACTION\")\n\t\t(define adopted (tsql_adopt_view_definition_identity (s \"__memcp_tx\"\
+    ) \"memcp-tests\" \"definition_identity_old_view\"))\n\t\t(define own ((globalvars \"__definition_identity_number\") s\
+    \ \"definition_identity_old_view\" \"V\"))\n\t\t(run s \"ROLLBACK TRANSACTION\")\n\t\t(define rolled ((globalvars \"__definition_identity_epoch\"\
+    ) s \"definition_identity_old_view\" \"VIEW\"))\n\t\t(define rolled_id ((globalvars \"__definition_identity_number\")\
+    \ s \"definition_identity_old_view\" \"V\"))\n\t\t(run s \"BEGIN TRANSACTION\")\n\t\t(define committed (tsql_adopt_view_definition_identity\
+    \ (s \"__memcp_tx\") \"memcp-tests\" \"definition_identity_old_view\"))\n\t\t(run s \"COMMIT TRANSACTION\")\n\t\t(define\
+    \ old_key (tsql_declaration_identity_key \"VIEW\" nil \"definition_identity_old_view\"))\n\t\t(define new_key (tsql_declaration_identity_key\
+    \ \"VIEW\" (nth committed 1) \"definition_identity_old_view\"))\n\t\t(define values (run s \"SELECT id,label FROM definition_identity_old_view\
+    \ ORDER BY id\"))\n\t\t(and (nil? missing) (nil? rolled) (string? (nth adopted 1))\n\t\t\t(equal? before own) (equal?\
+    \ before rolled_id)\n\t\t\t(equal? ((globalvars \"__definition_identity_number\") s \"definition_identity_old_view\" \"\
+    V\") before)\n\t\t\t((globalvars \"__definition_identity_registry_rows_equal\") ((globalvars \"__definition_identity_registry_rows\"\
+    ) nil (list old_key new_key)) (list (list before old_key)))\n\t\t\t(equal? (count values) 2) (equal? ((car values) \"\
+    id\") 1) (equal? ((car values) \"label\") \"first\")\n\t\t\t(equal? ((cadr values) \"id\") 2) (nil? ((cadr values) \"\
+    label\")))\n\t)) (lambda (cause) (begin (try (lambda () (tx_rollback s)) (lambda (_rollback) nil)) (error cause)))))"
+  critical: true
+  max_time: 5
+  expect:
+    result: true
+- name: SERIALIZABLE first display allocation keeps ordinary metadata DDL and COMMIT valid
+  scm: "(begin\n\t(define s ((globalvars \"__definition_identity_session\")))\n\t(define run (globalvars \"__definition_identity_run\"\
+    ))\n\t(try (lambda () (begin\n\t\t(run s \"SET TRANSACTION ISOLATION LEVEL SERIALIZABLE\")\n\t\t(run s \"BEGIN TRANSACTION\"\
+    )\n\t\t(define id ((globalvars \"__definition_identity_number\") s \"definition_identity_serializable\" \"U\"))\n\t\t\
+    (run s \"ALTER TABLE definition_identity_serializable ADD CONSTRAINT definition_identity_serializable_pk PRIMARY KEY(id)\"\
+    )\n\t\t(run s \"COMMIT TRANSACTION\")\n\t\t(define rows (run s \"SELECT id,label FROM definition_identity_serializable\
+    \ ORDER BY id\"))\n\t\t(define rejected (try (lambda () (begin (run s \"INSERT definition_identity_serializable VALUES(1,N'dup')\"\
+    ) false)) (lambda (_duplicate) true)))\n\t\t(and (> id 0) rejected (equal? (count rows) 2)\n\t\t\t(equal? ((car rows)\
+    \ \"id\") 1) (equal? ((car rows) \"label\") \"one\")\n\t\t\t(equal? ((cadr rows) \"id\") 2) (nil? ((cadr rows) \"label\"\
+    ))\n\t\t\t(equal? ((globalvars \"__definition_identity_number\") s \"definition_identity_serializable\" \"U\") id))\n\t\
+    )) (lambda (cause) (begin (try (lambda () (tx_rollback s)) (lambda (_rollback) nil)) (error cause)))))"
+  critical: true
+  max_time: 5
+  expect:
+    result: true
+- name: Same allocator uses the complete captured slot database rather than the current database
+  scm: "(begin\n\t(define owner (sql_display_registry))\n\t(define identity \"12345678-2222-4333-8444-555555555555\")\n\t\
+    (define key (sql_definition_slot_key \"P\" nil \"original_slot_name\"))\n\t(define original (sql_allocate_registry_number\
+    \ (car owner) \"original-slot-database\" key))\n\t(define reference (list (cadr owner) \"original-slot-database\" key))\n\
+    \t(and (expression_equal? (sql_display_coordinate (cadr owner) \"different-current-database\" \"P\" identity \"renamed\"\
+    \ reference)\n\t\t(list \"original-slot-database\" key))\n\t\t(equal? (sql_definition_display_id \"different-current-database\"\
+    \ \"P\" identity \"renamed\" reference) original)))"
+  critical: true
+  max_time: 5
+  expect:
+    result: true
+- name: Modern display references refuse partial tuples and keys from a different object or kind
+  scm: "(begin\n\t(define owner (sql_display_registry))\n\t(define identity \"12345678-2222-4333-8444-555555555555\")\n\t\
+    (define bad (list nil (list (cadr owner)) (list (cadr owner) \"database\")\n\t\t(list nil \"database\" \"key\")\n\t\t\
+    (list (cadr owner) nil (sql_definition_slot_key \"P\" identity nil))\n\t\t(list (cadr owner) \"database\" (sql_definition_slot_key\
+    \ \"P\" \"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\" nil))\n\t\t(list (cadr owner) \"database\" (sql_definition_slot_key \"\
+    VIEW\" identity nil))))\n\t(and (nil? (sql_checked_display_reference \"P\" nil nil))\n\t\t(reduce bad (lambda (ok reference)\
+    \ (and ok\n\t\t\t(try (lambda () (begin (sql_checked_display_reference \"P\" identity reference) false)) (lambda (_failure)\
+    \ true)))) true)))"
+  critical: true
+  max_time: 5
+  expect:
+    result: true
+- name: A foreign source reference survives destination ALTER and still resolves its original coordinate at origin
+  scm: "(begin\n\t(eval (parse_sql \"memcp-tests\" \"CREATE TABLE definition_identity_foreign_allocator (id INT NOT NULL AUTO_INCREMENT\
+    \ PRIMARY KEY,database VARCHAR(255) COLLATE utf8mb4_bin NOT NULL,incarnation TEXT COLLATE utf8mb4_bin NOT NULL,UNIQUE\
+    \ KEY slot(database,incarnation)) ENGINE=SAFE AUTO_INCREMENT=300000\" nil))\n\t(define foreign (table \"memcp-tests\"\
+    \ false \"definition_identity_foreign_allocator\" false nil))\n\t(define foreign_namespace (sql_display_allocator_id (show\
+    \ foreign \"identity\" nil)))\n\t(define key (sql_definition_slot_key \"P\" nil \"original_procedure_name\"))\n\t(define\
+    \ origin_number (sql_allocate_registry_number foreign \"original-database\" key))\n\t(define reference (list foreign_namespace\
+    \ \"original-database\" key))\n\t(define identity (uuid_v4))\n\t(createprocedure \"memcp-tests\" \"definition_identity_foreign\"\
+    \ \"tsql-procedure\" \"SELECT 29 AS value\"\n\t\t(tsql_module_parameters_with_identity '() identity reference) false)\n\
+    \t(define s ((globalvars \"__definition_identity_session\")))\n\t(define run (globalvars \"__definition_identity_run\"\
+    ))\n\t(define first ((globalvars \"__definition_identity_number\") s \"definition_identity_foreign\" \"P\"))\n\t(run s\
+    \ \"ALTER PROCEDURE definition_identity_foreign AS SELECT 31 AS value\")\n\t(define second ((globalvars \"__definition_identity_number\"\
+    ) s \"definition_identity_foreign\" \"P\"))\n\t(define actual (with_autocommit s nil nil \"foreign reference observation\"\
+    \ (lambda (tx)\n\t\t(tsql_module_definition_identity (cadr (tsql_module_definition_binding tx \"memcp-tests\" \"definition_identity_foreign\"\
+    ))))))\n\t(define origin_coordinate (sql_display_coordinate foreign_namespace \"renamed-current-database\" \"P\" identity\
+    \ \"renamed\" (nth actual 3)))\n\t(define returned_origin (sql_allocate_registry_number foreign (car origin_coordinate)\
+    \ (cadr origin_coordinate)))\n\t(and (equal? first second) (equal? (nth actual 1) identity) (expression_equal? (nth actual\
+    \ 3) reference)\n\t\t(expression_equal? origin_coordinate (list \"original-database\" key))\n\t\t(equal? returned_origin\
+    \ origin_number)\n\t\t(equal? ((car (run s \"EXEC definition_identity_foreign\")) \"value\") 31)))"
+  critical: true
+  max_time: 5
+  expect:
+    result: true
+- name: Same-namespace display reads use current registry history rather than a stored numeric hint
+  scm: "(begin\n\t(define s ((globalvars \"__definition_identity_session\")))\n\t(define run (globalvars \"__definition_identity_run\"\
+    ))\n\t(define observe (lambda () (with_autocommit s nil nil \"registry source declaration\" (lambda (tx)\n\t\t(tsql_module_definition_identity\
+    \ (cadr (tsql_module_definition_binding tx \"memcp-tests\" \"definition_identity_proc\")))))))\n\t(define declaration\
+    \ (observe))\n\t(define identity (nth declaration 1))\n\t(define reference (nth declaration 3))\n\t(define key (nth reference\
+    \ 2))\n\t(define registry (table \"system\" false \"tsql_object_ids\" false nil))\n\t(define access (list (compiled_scan_access_header\
+    \ 2 \"\" 0 -1)\n\t\t(scan_boundary \"equal\" \"incarnation\" 1 1 true true \"\" false)\n\t\t(scan_boundary \"equal\" \"\
+    database\" 0 0 true true \"\" false)))\n\t(define before ((globalvars \"__definition_identity_number\") s \"definition_identity_proc\"\
+    \ \"P\"))\n\t(define high ((car (run s \"SELECT MAX(id) AS n FROM [system].dbo.tsql_object_ids\")) \"n\"))\n\t(define\
+    \ next (+ high 1000))\n\t/* Trusted test kernel data mutation, not a TSQL IDENTITY UPDATE. The actual\n\toriginal ACID\
+    \ statement owns one native row update; no flags/counters change. */\n\t(define rewrite (lambda (number) (with_query_request\
+    \ s nil 0 \"allocator history fixture\" \"acid\"\n\t\t(lambda (statement) (statement \"allocator history fixture\" false\
+    \ (lambda (tx)\n\t\t\t(scan tx registry access (list (nth reference 1) key) (list) (lambda () true) (list \"$update\"\
+    )\n\t\t\t\t(lambda (count update) (begin (update (list \"id\" number)) (+ count 1))) 0 +)))))))\n\t(define history_rows\
+    \ (lambda () ((globalvars \"__definition_identity_registry_rows\") nil (list key))))\n\t(if (and (equal? (car reference)\
+    \ (cadr (sql_display_registry))) (equal? (nth reference 1) \"memcp-tests\")) true\n\t\t(error \"history fixture requires\
+    \ the actual current local allocation slot\"))\n\t(try (lambda () (begin\n\t\t(if (equal? (rewrite next) 1) true (error\
+    \ \"history fixture did not update exactly one actual row\"))\n\t\t(define current ((globalvars \"__definition_identity_number\"\
+    ) s \"definition_identity_proc\" \"P\"))\n\t\t(define rows_changed (history_rows))\n\t\t(define unchanged (observe))\n\
+    \t\t(if (equal? (rewrite before) 1) true (error \"history fixture did not restore exactly one actual row\"))\n\t\t(and\
+    \ (equal? current next) (equal? (nth unchanged 1) identity) (expression_equal? unchanged declaration)\n\t\t\t((globalvars\
+    \ \"__definition_identity_registry_rows_equal\") rows_changed (list (list next key)))\n\t\t\t((globalvars \"__definition_identity_registry_rows_equal\"\
+    ) (history_rows) (list (list before key)))\n\t\t\t(equal? ((globalvars \"__definition_identity_number\") s \"definition_identity_proc\"\
+    \ \"P\") before))\n\t)) (lambda (cause) (begin (try (lambda () (rewrite before)) (lambda (_restore) nil)) (error cause)))))"
+  critical: true
+  max_time: 5
+  expect:
+    result: true
+- name: An explicit ordinary SERIALIZABLE registry read still detects foreign dictionary allocation
+  scm: "(begin\n\t(define s ((globalvars \"__definition_identity_session\")))\n\t(define run (globalvars \"__definition_identity_run\"\
+    ))\n\t(run s \"CREATE TABLE definition_identity_registry_witness(id INT NOT NULL)\")\n\t(define target (table \"memcp-tests\"\
+    \ false \"definition_identity_registry_witness\" false nil))\n\t(define key (show target \"identity\" nil))\n\t(define\
+    \ registry (table \"system\" false \"tsql_object_ids\" false nil))\n\t(define lookup_access (list (compiled_scan_access_header\
+    \ 2 \"value\" 1 -1)\n\t\t(scan_boundary \"equal\" \"incarnation\" 1 1 true true \"\" false)\n\t\t(scan_boundary \"equal\"\
+    \ \"database\" 0 0 true true \"\" false) \"id\"))\n\t(define lookup (lambda () (scan_lookup nil registry lookup_access\
+    \ (list \"memcp-tests\" key))))\n\t(if (nil? (lookup)) true (error \"serializable registry fixture was already allocated\"\
+    ))\n\t(try (lambda () (begin\n\t\t(run s \"SET TRANSACTION ISOLATION LEVEL SERIALIZABLE\") (run s \"BEGIN TRANSACTION\"\
+    )\n\t\t/* Read actual stored id values through the SAME original owner. This is\n\t\tnot a statistics COUNT or a derived\
+    \ aggregate/cache relation. */\n\t\t(define read_ids (run s \"SELECT id FROM [system].dbo.tsql_object_ids ORDER BY id\"\
+    ))\n\t\t(if (> (count read_ids) 0) true (error \"ordinary registry witness did not read actual rows\"))\n\t\t(define refused\
+    \ (try (lambda () (begin\n\t\t\t((globalvars \"__definition_identity_number\") s \"definition_identity_registry_witness\"\
+    \ \"U\")\n\t\t\t(run s \"COMMIT TRANSACTION\") false))\n\t\t\t/* COMMIT crosses the T-SQL diagnostic owner: compare its\
+    \ actual\n\t\t\t41325 record rather than a native failure after it was adapted. */\n\t\t\t(lambda (cause) (match (tsql_diagnostic_failure_value\
+    \ cause)\n\t\t\t\t'(\"tsql-error\" 41325 _message 1 17) true _ false))))\n\t\t(try (lambda () (tx_rollback s)) (lambda\
+    \ (_finished) nil))\n\t\t/* Nonmutating postlookup precedes any fresh OBJECT_ID consumer: the test\n\t\tcannot manufacture\
+    \ the write it is trying to prove after the failure. */\n\t\t(define number (lookup))\n\t\t(and refused (number? number)\
+    \ (> number 0)\n\t\t\t(equal? ((globalvars \"__definition_identity_number\") s \"definition_identity_registry_witness\"\
+    \ \"U\") number))\n\t)) (lambda (cause) (begin (try (lambda () (tx_rollback s)) (lambda (_rollback) nil)) (error cause)))))"
+  critical: true
+  max_time: 5
+  expect:
+    result: true
+- name: SQL and PSQL view writers own and preserve the same complete slot-reference declaration
+  scm: "(begin\n\t(define s ((globalvars \"__definition_identity_session\")))\n\t(define execute (lambda (dialect text) (with_autocommit\
+    \ s nil nil text (lambda (tx)\n\t\t(sql_execute_formula s tx (sql_queryplan_compile_formula tx\n\t\t\t((if (equal? dialect\
+    \ \"psql\") parse_psql parse_sql) \"memcp-tests\" text nil s tx) (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_inputs))\n\
+    \t\t\t(lambda (row) true) (lambda fields true) (list))))))\n\t(define observe (lambda (name) (with_autocommit s nil nil\
+    \ \"shared view declaration\" (lambda (tx)\n\t\t(sql_view_definition_identity tx \"memcp-tests\" name)))))\n\t(execute\
+    \ \"sql\" \"CREATE VIEW definition_identity_sql_view AS SELECT id,label FROM definition_identity_base\")\n\t(execute \"\
+    psql\" \"CREATE VIEW definition_identity_psql_view AS SELECT id,label FROM definition_identity_base\")\n\t(define sql_before\
+    \ (observe \"definition_identity_sql_view\"))\n\t(define psql_before (observe \"definition_identity_psql_view\"))\n\t\
+    (execute \"sql\" \"CREATE OR REPLACE VIEW definition_identity_sql_view AS SELECT id,label FROM definition_identity_base\
+    \ WHERE id=2\")\n\t(execute \"psql\" \"CREATE OR REPLACE VIEW definition_identity_psql_view AS SELECT id,label FROM definition_identity_base\
+    \ WHERE id=2\")\n\t(define rows_sql ((globalvars \"__definition_identity_run\") s \"SELECT id,label FROM definition_identity_sql_view\"\
+    ))\n\t(define rows_psql ((globalvars \"__definition_identity_run\") s \"SELECT id,label FROM definition_identity_psql_view\"\
+    ))\n\t(and (string? (nth sql_before 1)) (string? (nth psql_before 1))\n\t\t(expression_equal? sql_before (observe \"definition_identity_sql_view\"\
+    ))\n\t\t(expression_equal? psql_before (observe \"definition_identity_psql_view\"))\n\t\t(equal? (count rows_sql) 1) (equal?\
+    \ ((car rows_sql) \"id\") 2) (nil? ((car rows_sql) \"label\"))\n\t\t(equal? (count rows_psql) 1) (equal? ((car rows_psql)\
+    \ \"id\") 2) (nil? ((car rows_psql) \"label\"))))"
+  critical: true
+  max_time: 5
+  expect:
+    result: true
+- name: Typed registry row equality rejects coercion shape and order changes
+  scm: "(begin\n\t(define same (globalvars \"__definition_identity_registry_rows_equal\"))\n\t(define key (json_encode (list\
+    \ \"source\" \"P\" \"strict_comparer\")))\n\t(define row (list 42 key))\n\t(define other (list 43 (concat key \"!\")))\n\
+    \t(define rows (list row))\n\t(and (same rows (list (list 42 key))) (same (list row other) (list row other))\n\t\t(same\
+    \ (list) (list))\n\t\t(not (same (list (list \"42\" key)) rows))\n\t\t(not (same (list (list true key)) rows))\n\t\t(not\
+    \ (same (list (list nil key)) rows))\n\t\t(not (same (list (list (date_from_parts 42 0 0) key)) rows))\n\t\t(not (same\
+    \ (list (list 42 (symbol key))) rows))\n\t\t(not (same (list (list 42 nil)) rows))\n\t\t(not (same (list (list 42 (concat\
+    \ key \"!\"))) rows))\n\t\t(not (same (list (list 43 key)) rows))\n\t\t(not (same (list (list 42 key nil)) rows))\n\t\t\
+    (not (same (list row other) rows))\n\t\t(not (same (list other row) (list row other)))\n\t\t(not (same (list row row)\
+    \ (list row other)))\n\t\t(not (same row rows)) (not (same nil (list)))))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Restart the normal engine with actual SAFE generation rows and native sources
+  action: restart
+  critical: true
+  max_time: 5
+- name: Recovered metadata keeps exact saved numeric identities for all five declaration families
+  sql: SELECT s.name,CASE WHEN o.object_id=s.display_id AND OBJECT_ID(N'dbo.'+s.name)=s.display_id THEN 1 ELSE 0 END AS same_id
+    FROM definition_identity_saved s INNER JOIN sys.objects o ON o.name=s.name ORDER BY s.name
+  critical: true
+  max_time: 5
+  expect:
+    rows: 5
+    data:
+    - name: definition_identity_fn
+      same_id: 1
+    - name: definition_identity_if
+      same_id: 1
+    - name: definition_identity_proc
+      same_id: 1
+    - name: definition_identity_tf
+      same_id: 1
+    - name: definition_identity_view
+      same_id: 1
+- name: Recovered portable definitions retain saved UUIDs without read-side adoption
+  scm: "(begin\n\t(define s (newsession)) (s \"username\" \"root\") (s \"schema\" \"memcp-tests\")\n\t(define out (newsession))\
+    \ (out \"rows\" '())\n\t(tsql_execute_request \"memcp-tests\" \"SELECT name,epoch FROM definition_identity_saved ORDER\
+    \ BY name\" s nil 0\n\t\t(lambda (row) (out \"rows\" (append (out \"rows\") row))) (lambda fields true))\n\t(reduce (out\
+    \ \"rows\") (lambda (ok row) (and ok\n\t\t(with_autocommit s nil nil \"recovered declaration identity\" (lambda (tx) (begin\n\
+    \t\t\t(schema_read tx \"system\") (schema_read tx \"memcp-tests\")\n\t\t\t(define actual (if (equal? (row \"name\") \"\
+    definition_identity_view\")\n\t\t\t\t(nth (sql_view_definition_identity tx \"memcp-tests\" (row \"name\")) 1)\n\t\t\t\t\
+    (tsql_module_parameter_identity ((cadr (tsql_module_definition_binding tx \"memcp-tests\" (row \"name\"))) \"parameters\"\
+    ))))\n\t\t\t(equal? actual (row \"epoch\"))))))) true))"
+  critical: true
+  max_time: 5
+  expect:
+    result: true
+- name: Recovered actual values remain complete and correctly typed
+  sql: SELECT id,label FROM definition_identity_view ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      label: first
+    - id: 2
+      label: null
+- name: Recovered scalar and table declarations execute their changed definitions
+  sql: SELECT dbo.definition_identity_fn(5) AS value
+  critical: true
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - value: 7
+- name: Recovered procedure keeps actual result contract
+  tds:
+    statements:
+    - sql: EXEC definition_identity_proc
+      expect:
+        rows: 1
+        data:
+        - value: 11
+    - sql: EXEC definition_identity_legacy
+      expect:
+        rows: 1
+        data:
+        - value: 17
+  critical: true
+  max_time: 5
+cleanup:
+- scm: "(begin\n\t(map '(\"__definition_identity_run\" \"__definition_identity_session\" \"__definition_identity_epoch\" \"\
+    __definition_identity_number\" \"__definition_identity_registry_rows\" \"__definition_identity_registry_rows_equal\")\n\
+    \t\t(lambda (name) (globalvars name nil))) true)"
+- sql: DROP VIEW IF EXISTS definition_identity_view
+- sql: DROP VIEW IF EXISTS definition_identity_old_view
+- sql: DROP PROCEDURE IF EXISTS definition_identity_proc
+- sql: DROP PROCEDURE IF EXISTS definition_identity_legacy
+- sql: DROP PROCEDURE IF EXISTS definition_identity_unmapped
+- sql: DROP FUNCTION IF EXISTS definition_identity_fn
+- sql: DROP FUNCTION IF EXISTS definition_identity_tf
+- sql: DROP FUNCTION IF EXISTS definition_identity_if
+- sql: DROP FUNCTION IF EXISTS definition_identity_legacy_fn
+- sql: DROP FUNCTION IF EXISTS definition_identity_legacy_tf
+- sql: DROP FUNCTION IF EXISTS definition_identity_legacy_if
+- sql: DROP TABLE IF EXISTS definition_identity_base
+- sql: DROP TABLE IF EXISTS definition_identity_saved
+- sql: DROP TABLE IF EXISTS definition_identity_serializable
+- sql: DROP PROCEDURE IF EXISTS definition_identity_foreign
+- sql: DROP TABLE IF EXISTS definition_identity_foreign_allocator
+- sql: DROP TABLE IF EXISTS definition_identity_registry_witness
+- sql: DROP VIEW IF EXISTS definition_identity_sql_view
+- sql: DROP VIEW IF EXISTS definition_identity_psql_view

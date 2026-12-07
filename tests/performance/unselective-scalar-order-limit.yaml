@@ -89,6 +89,7 @@ setup:
             (list (+ i 1) (+ i 1) (+ i 1) (+ (mod i 4) 1)))))
         (rebuild)
         10000)
+
   # Imported keys need not have declared uniqueness. Exercise the scalar LIMIT
   # contract with 100,000 items, selective permissions, and unrestricted access.
   - sql: DROP TABLE IF EXISTS usol_notice_item

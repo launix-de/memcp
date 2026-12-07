@@ -35,6 +35,7 @@ setup:
           '() (lambda () true) false)
         (rebuild (table "memcp-tests" false "lookup_invalidation_source" false nil) true false)
         (rebuild (table "memcp-tests" false "lookup_invalidation_driver" false nil) true false))
+
 test_cases:
   - name: "Build and warm the canonical lookup cache"
     scm: |
@@ -53,6 +54,7 @@ test_cases:
           (car (eval (cons (quote list) (slice (compile_scan_plan (quote scan) nil nil '() (scheme "(lambda () true)") '()) 3 5)))) (cadr (eval (cons (quote list) (slice (compile_scan_plan (quote scan) nil nil '() (scheme "(lambda () true)") '()) 3 5)))) '() (lambda () true)
           '(".lookup:value") (lambda (acc value) (+ acc value))
           0 + false))
+
   - name: "Mutate one lookup source"
     sql: "UPDATE lookup_invalidation_source SET val = 999999 WHERE id = 4000"
     expect:

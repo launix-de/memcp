@@ -34,6 +34,7 @@ setup:
           (list (list "A" true) (list "B" true)))
         (rebuild)
         20000)
+
   - sql: "DROP TABLE IF EXISTS rfa_deep_account"
   - sql: "DROP TABLE IF EXISTS rfa_deep_event"
   - sql: "CREATE TABLE rfa_deep_account (id INT PRIMARY KEY) ENGINE=memory"
@@ -47,6 +48,7 @@ setup:
             (list i (floor (/ i 128)) (mod i 128) (+ 1 (mod i 128))))))
         (rebuild)
         65536)
+
 test_cases:
   - name: "Eight period aggregates reuse range-first row identities"
     sql: |

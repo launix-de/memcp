@@ -112,6 +112,7 @@ test_cases:
         (insert (table "memcp-tests" false "cca_item" false nil) '("id" "domain_id" "bucket_id" "sort_key")
           (list (list 9 1 7 -1) (list 10 2 7 -2) (list 11 3 7 -3) (list 12 4 7 -4)))
         (rebuild (table "memcp-tests" false "cca_item" false nil) true false))
+
   - <<: *deep_acl
     name: "Warm cached ACL query rebinds the restricted actor"
     session_id: "cca-limited"

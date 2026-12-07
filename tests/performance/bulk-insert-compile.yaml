@@ -8,18 +8,11 @@ setup:
 test_cases:
 - name: Compile 1000 parameterized rows without emitting each cell as code
   max_time: 5
-  scm: |
-    (begin
-      (define rows (map (produceN 1000) (lambda (i)
-        (concat "(" i ",'hello'," (+ i 1) ",'world',NULL,'value'," (+ i 2) ",'tail')"))))
-      (define query (concat "INSERT INTO bic_values VALUES " (reduce rows
-        (lambda (a b) (concat a (if (equal? a "") "" ",") b)) "")))
-      (define session (newsession))
-      (session "username" "root")
-      (session "schema" "memcp-tests")
-      (cached_parse (newcachemap) "sql" (list parse_sql) "memcp-tests" query
-        (lambda (_schema _table _write) true) "root" session true nil)
-      "compiled")
+  scm: "(begin\n  (define rows (map (produceN 1000) (lambda (i)\n    (concat \"(\" i \",'hello',\" (+ i 1) \",'world',NULL,'value',\"\
+    \ (+ i 2) \",'tail')\"))))\n  (define query (concat \"INSERT INTO bic_values VALUES \" (reduce rows\n    (lambda (a b)\
+    \ (concat a (if (equal? a \"\") \"\" \",\") b)) \"\")))\n  (define session (newsession))\n  (session \"username\" \"root\"\
+    )\n  (session \"schema\" \"memcp-tests\")\n  (cached_parse (newcachemap) \"sql\" (list parse_sql) \"memcp-tests\" query\n\
+    \    (lambda (_schema _table _write) true) \"root\" session true nil)\n  \"compiled\")\n"
   expect:
     data:
     - compiled

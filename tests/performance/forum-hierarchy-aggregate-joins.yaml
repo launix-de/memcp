@@ -235,10 +235,10 @@ test_cases:
     scm: |
       (begin
         (define tx (session "__memcp_tx"))
-        (define forums (table "memcp-tests" false "forum_hierarchy_forums" false nil))
-        (define threads (table "memcp-tests" false "forum_hierarchy_threads" false nil))
-        (define posts (table "memcp-tests" false "forum_hierarchy_posts" false nil))
-        (define users (table "memcp-tests" false "forum_hierarchy_users" false nil))
+        (define forums (table "memcp-tests" false "forum_hierarchy_forums" false tx))
+        (define threads (table "memcp-tests" false "forum_hierarchy_threads" false tx))
+        (define posts (table "memcp-tests" false "forum_hierarchy_posts" false tx))
+        (define users (table "memcp-tests" false "forum_hierarchy_users" false tx))
         (define selected_heritage
           (scan tx forums (car (eval (cons (quote list) (slice (compile_scan_plan (quote scan) nil nil '("forumID") (scheme "(lambda (forumID) (equal? forumID 8))") '()) 3 5)))) (cadr (eval (cons (quote list) (slice (compile_scan_plan (quote scan) nil nil '("forumID") (scheme "(lambda (forumID) (equal? forumID 8))") '()) 3 5)))) '("forumID") (lambda (forumID) (equal? forumID 8))
             '("heritage") (lambda (_old heritage) heritage)
@@ -277,6 +277,7 @@ test_cases:
                 (+ count 1)))
             0 + false))
         (if (equal? found 8) "ok" (error (concat "wrong hierarchy row count: " found))))
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS forum_hierarchy_users"
   - sql: "DROP TABLE IF EXISTS forum_hierarchy_posts"

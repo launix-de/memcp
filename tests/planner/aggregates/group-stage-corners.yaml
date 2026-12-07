@@ -24,9 +24,9 @@ test_cases:
     scm: |
       (begin
         (define value (list (quote coalesceNil) (list (quote get_column) "g" false "n" false) 0))
-        (define source (sql_capture_source_declarations (list "g" "memcp-tests" (list (quote stage-output) "counts") true
+        (define source (list "g" "memcp-tests" (list (quote stage-output) "counts") true
           (list (quote equal??) (list (quote get_column) "g" false "k0" false)
-            (list (quote get_column) "c" false "id" false)) nil) nil nil false))
+            (list (quote get_column) "c" false "id" false)) nil))
         (define stage (make_group_stage "distribution" nil '() (list value) '() nil
           (list "n" value) '() nil nil '()))
         (define uncovered (make_group_stage "distribution" nil '() (list value) '() nil
@@ -34,6 +34,7 @@ test_cases:
         (if (and (not (source_needed_after_group_stage? "c" stage source))
             (source_needed_after_group_stage? "c" uncovered source)) true
           (error "group-key source liveness mismatch")))
+
   - name: Grouped correlated counts retain their values when the carrier plan is selected
     setup:
       - sql: DROP TABLE IF EXISTS gs_count_customers
@@ -416,8 +417,8 @@ test_cases:
             (insert (table "memcp-tests" false "gs_distinct_attributes" false nil) '("attribute_id" "entity_id" "attribute_key") rows '() (lambda () true) false))
       - sql: "SELECT COUNT(*) AS n FROM gs_distinct_entities WHERE id > 0"
       - sql: "SELECT COUNT(*) AS n FROM gs_distinct_attributes WHERE entity_id > 0"
-      - scm: "(rebuild (table \"memcp-tests\" false \"gs_distinct_entities\" false nil) true true)"
-      - scm: "(rebuild (table \"memcp-tests\" false \"gs_distinct_attributes\" false nil) true true)"
+      - scm: '(rebuild (table "memcp-tests" false "gs_distinct_entities" false nil) true true)'
+      - scm: '(rebuild (table "memcp-tests" false "gs_distinct_attributes" false nil) true true)'
       - scm: '(settings "ShardSize" 60000)'
     sql: |
       SELECT a.attribute_key,

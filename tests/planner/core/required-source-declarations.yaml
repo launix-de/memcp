@@ -10,60 +10,42 @@ setup:
 - sql: INSERT INTO required_capture_present VALUES(1,7),(2,NULL)
 test_cases:
 - name: Passive actual absence remains known empty while required acquisition raises the native name error
-  scm: |-
-    (begin
-      (define actor (newsession)) (actor "username" "root")
-      (with_query_request actor nil 0 "required source absence" "cursor-stability"
-        (lambda (statement) (statement "required source absence" false (lambda (tx) (begin
-          (define original (list "a" "memcp-tests" "required_capture_missing" false nil nil))
-          (define captured (sql_capture_source_declarations original tx nil false))
-          (define denied (try (lambda () (begin
-            (sql_capture_source_declarations original tx nil true) false))
-            (lambda (failure) (equal? failure "table does not exist"))))
-          (and denied
-            (expression_equal? (source_declarations captured)
-              (list "columns" (list) "constraints" (list "Unique" (list) "ForeignKeys" (list)) "references" (list)))
-            (nil? (table "memcp-tests" false "required_capture_missing" false tx))
-            (tx_check tx))))))))
+  scm: "(begin\n  (define actor (newsession)) (actor \"username\" \"root\")\n  (with_query_request actor nil 0 \"required\
+    \ source absence\" \"cursor-stability\"\n    (lambda (statement) (statement \"required source absence\" false (lambda\
+    \ (tx) (begin\n      (define original (list \"a\" \"memcp-tests\" \"required_capture_missing\" false nil nil))\n     \
+    \ (define captured (sql_capture_source_declarations original tx nil false))\n      (define denied (try (lambda () (begin\n\
+    \        (sql_capture_source_declarations original tx nil true) false))\n        (lambda (failure) (equal? failure \"\
+    table does not exist\"))))\n      (and denied\n        (expression_equal? (source_declarations captured)\n          (list\
+    \ \"columns\" (list) \"constraints\" (list \"Unique\" (list) \"ForeignKeys\" (list)) \"references\" (list)))\n       \
+    \ (nil? (table \"memcp-tests\" false \"required_capture_missing\" false tx))\n        (tx_check tx))))))))"
   expect:
     result: true
 - name: An actual zero-column relation is present in both modes and still rejects a missing column
-  scm: |-
-    (begin
-      (define actor (newsession)) (actor "username" "root")
-      (tx_begin_acid actor) (define actual_tx (actor "__memcp_tx"))
-      (define answer (try (lambda () (begin
-        (createtable "memcp-tests" "required_capture_zero" (list) (list) false actual_tx)
-        (define original (list "z" "memcp-tests" "required_capture_zero" false nil nil))
-        (define passive (sql_capture_source_declarations original actual_tx nil false))
-        (define required (sql_capture_source_declarations original actual_tx nil true))
-        (define entry (car (binding_scope_entries (list required) (list) "required-zero" (list (list) (list) "required-zero" nil) 0)))
-        (define missing_column (try (lambda () (begin
-          (bind_query_expr (list (list entry)) (list 'get_column nil false "id" false)
-            "required-zero" (list (list) (list) "required-zero" nil)) false))
-          (lambda (failure) (strlike (string failure) "%bind_query_names: Column does not exist: id%"))))
-        (list true (and (expression_equal? (source_declarations passive) (source_declarations required))
-          (empty_list? (source_columns required)) (binding_entry_catalog_known? entry) missing_column))))
-        (lambda (failure) (list false failure))))
-      (tx_rollback actor)
-      (if (car answer) (cadr answer) (error (cadr answer))))
+  scm: "(begin\n  (define actor (newsession)) (actor \"username\" \"root\")\n  (tx_begin_acid actor) (define actual_tx (actor\
+    \ \"__memcp_tx\"))\n  (define answer (try (lambda () (begin\n    (createtable \"memcp-tests\" \"required_capture_zero\"\
+    \ (list) (list) false actual_tx)\n    (define original (list \"z\" \"memcp-tests\" \"required_capture_zero\" false nil\
+    \ nil))\n    (define passive (sql_capture_source_declarations original actual_tx nil false))\n    (define required (sql_capture_source_declarations\
+    \ original actual_tx nil true))\n    (define entry (car (binding_scope_entries (list required) (list) \"required-zero\"\
+    \ (list (list) (list) \"required-zero\" nil) 0)))\n    (define missing_column (try (lambda () (begin\n      (bind_query_expr\
+    \ (list (list entry)) (list 'get_column nil false \"id\" false)\n        \"required-zero\" (list (list) (list) \"required-zero\"\
+    \ nil)) false))\n      (lambda (failure) (expression_equal? (failure_value failure)\n        (list \"sql-binding-error\"\
+    \ \"missing-column\" \"Column does not exist: id\")))))\n    (list true (and (expression_equal? (source_declarations passive)\
+    \ (source_declarations required))\n      (empty_list? (source_columns required)) (binding_entry_catalog_known? entry)\
+    \ missing_column))))\n    (lambda (failure) (list false failure))))\n  (tx_rollback actor)\n  (if (car answer) (cadr answer)\
+    \ (error (cadr answer))))"
   expect:
     result: true
 - name: Required and passive declarations use the actual present relation and preserve full nullable rows
-  scm: |-
-    (begin
-      (define actor (newsession)) (actor "username" "root")
-      (with_query_request actor nil 0 "required source present" "cursor-stability"
-        (lambda (statement) (statement "required source present" false (lambda (tx) (begin
-          (define original (list "p" "memcp-tests" "required_capture_present" false nil nil))
-          (define passive (sql_capture_source_declarations original tx nil false))
-          (define required (sql_capture_source_declarations original tx nil true))
-          (define rows (newsession)) (rows "values" (list))
-          (mysql_run_sql_statement tx "memcp-tests" "SELECT id,value FROM required_capture_present ORDER BY id" actor
-            (lambda (row) (rows "values" (append (rows "values") row))) (lambda (_fields) true))
-          (and (expression_equal? (source_declarations passive) (source_declarations required))
-            (equal? (map (source_columns required) (lambda (column) (column "Field"))) (list "id" "value"))
-            (equal? (rows "values") (list (list "id" 1 "value" 7) (list "id" 2 "value" nil))))))))))
+  scm: "(begin\n  (define actor (newsession)) (actor \"username\" \"root\")\n  (with_query_request actor nil 0 \"required\
+    \ source present\" \"cursor-stability\"\n    (lambda (statement) (statement \"required source present\" false (lambda\
+    \ (tx) (begin\n      (define original (list \"p\" \"memcp-tests\" \"required_capture_present\" false nil nil))\n     \
+    \ (define passive (sql_capture_source_declarations original tx nil false))\n      (define required (sql_capture_source_declarations\
+    \ original tx nil true))\n      (define rows (newsession)) (rows \"values\" (list))\n      (mysql_run_sql_statement tx\
+    \ \"memcp-tests\" \"SELECT id,value FROM required_capture_present ORDER BY id\" actor\n        (lambda (row) (rows \"\
+    values\" (append (rows \"values\") row))) (lambda (_fields) true))\n      (and (expression_equal? (source_declarations\
+    \ passive) (source_declarations required))\n        (equal? (map (source_columns required) (lambda (column) (column \"\
+    Field\"))) (list \"id\" \"value\"))\n        (equal? (rows \"values\") (list (list \"id\" 1 \"value\" 7) (list \"id\"\
+    \ 2 \"value\" nil))))))))))"
   expect:
     result: true
 - name: Ordinary required SQL source compilation reports the table error before column lookup
@@ -71,6 +53,30 @@ test_cases:
   expect:
     error: true
     contains: table does not exist
+- name: Literal join folding retains relation identity and its nullable declaration contract
+  scm: "(begin\n  (define declarations (list \"columns\" (list (list \"Field\" \"id\" \"Type\" \"int\" \"Null\" true))\n \
+    \   \"constraints\" (list \"Unique\" (list) \"ForeignKeys\" (list)) \"references\" (list)))\n  (define src (list \"i\"\
+    \ \"memcp-tests\" \"source_contract\" false true declarations))\n  (expression_equal? (fold_single_literal_source_join\
+    \ (list) src) src))"
+  expect:
+    result: true
+- name: Correlation analysis retains full local source identity after predicate extraction
+  scm: "(begin\n  (define declarations (list \"columns\" (list (list \"Field\" \"id\" \"Type\" \"int\" \"Null\" true))\n \
+    \   \"constraints\" (list \"Unique\" (list) \"ForeignKeys\" (list)) \"references\" (list)))\n  (define src (list \"i\"\
+    \ \"memcp-tests\" \"source_contract\" false true declarations))\n  (define query (make_query_block \"memcp-tests\" (list\
+    \ src) (list \"value\" 1)\n    true nil nil nil nil nil nil nil nil))\n  (define analyzed (analyze_query_correlations\
+    \ query (list) exists_correlation_pair (list) true))\n  (expression_equal? (qassoc_get analyzed (quote local_sources)\
+    \ nil) (list src)))"
+  expect:
+    result: true
+- name: Group domain rewriting retains the declared source while mapping its join expression
+  scm: "(begin\n  (define declarations (list \"columns\" (list (list \"Field\" \"id\" \"Type\" \"int\" \"Null\" true))\n \
+    \   \"constraints\" (list \"Unique\" (list) \"ForeignKeys\" (list)) \"references\" (list)))\n  (define src (list \"i\"\
+    \ \"memcp-tests\" \"source_contract\" false true declarations))\n  (define stage (make_group_stage \"source-contract-group\"\
+    \ src (list) (list) (list)\n    nil \"source-contract-output\" nil nil nil nil))\n  (expression_equal? (rewrite_source_for_group_domain\
+    \ src \"i\" \"source-contract-output\"\n    (list) (list) stage src) src))"
+  expect:
+    result: true
 cleanup:
 - sql: DROP TABLE IF EXISTS required_capture_present
 - sql: DROP TABLE IF EXISTS required_capture_zero

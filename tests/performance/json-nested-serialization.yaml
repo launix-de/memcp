@@ -86,6 +86,7 @@ x-delivery-setup: &delivery_setup
         (rebuild)
         (define mem (memstats))
         (list (+ inserted_deliveries inserted_items inserted_serials) (mem "heap_alloc")))
+
 test_cases:
   - name: "Perf JSON delivery: emit complete flat object list"
     setup: *delivery_setup

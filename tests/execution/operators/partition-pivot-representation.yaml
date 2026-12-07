@@ -26,6 +26,7 @@ setup:
   - scm: |
       (insert (table "memcp-tests" false "pp_group_source" false nil) '("a" "b" "c")
         (map (produceN 100) (lambda (i) (list i i i))))
+
 test_cases:
   - name: Flat partition spec accepts exactly two string pivots
     scm: |
@@ -124,7 +125,7 @@ test_cases:
               (map (produceN 5000) (lambda (i) (list i i i))))
             (rebuild (table "memcp-tests" false "pp_plan_source" false nil))
             (settings "ShardSize" 400))
-    scm: "((lambda (tx) (eval (sql_queryplan_bind_tx_calls (group_cache_partition_plan \"memcp-tests\" \"pp_plan_source\" \"s\"\n  (sql_capture_source_declarations '(\"s\" \"memcp-tests\" \"pp_plan_source\" false true nil) nil nil false) \"pp_plan_cache\"\n  (list (list 'get_column \"s\" false \"a\" false)\n        (list 'get_column \"s\" false \"b\" false)\n        (list 'get_column \"s\" false \"c\" false))\n  '(\"k0\" \"k1\" \"k2\"))))) nil)\n"
+    scm: "((lambda (tx) (eval (sql_queryplan_bind_tx_calls (group_cache_partition_plan \"memcp-tests\" \"pp_plan_source\" \"s\"\n  '(\"s\" \"memcp-tests\" \"pp_plan_source\" false true (sql_relation_declarations \"memcp-tests\" \"pp_plan_source\" nil)) \"pp_plan_cache\"\n  (list (list 'get_column \"s\" false \"a\" false)\n        (list 'get_column \"s\" false \"b\" false)\n        (list 'get_column \"s\" false \"c\" false))\n  '(\"k0\" \"k1\" \"k2\"))))) nil)\n"
     expect: {data: [true]}
 
   - name: Empty cache keeps all three group key dimensions

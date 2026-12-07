@@ -75,6 +75,8 @@ fixture_setup: &ordered_acl_fixture
               (+ (mod i 256) 1) (+ (mod i 512) 1)
               (concat "payload-" (string i))))))
         (rebuild))
+
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS oap_file"
   - sql: "DROP TABLE IF EXISTS oap_assignment"

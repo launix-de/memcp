@@ -42,7 +42,10 @@ test_cases:
         birthdate DATE
       )
     expect:
-      rows: 0
+      affected_rows: 0
+      rows: 1
+      data: [{affected_rows: 0}]
+      result_contains: '"affected_rows"'
 
   - name: "Insert customer data"
     setup:
@@ -125,6 +128,7 @@ test_cases:
         (if bad
           (error "point lookup built a full-table LIKE matcher index")
           true))
+
   # --- Incremental search pattern ---
   - name: "Incremental search step 1"
     sql: "SELECT COUNT(*) AS cnt FROM ft_customers WHERE vorname LIKE '%K%'"
@@ -167,7 +171,10 @@ test_cases:
         name TEXT
       )
     expect:
-      rows: 0
+      affected_rows: 0
+      rows: 1
+      data: [{affected_rows: 0}]
+      result_contains: '"affected_rows"'
 
   - name: "Insert 30000 rows (needle-in-a-haystack)"
     setup:
@@ -563,7 +570,10 @@ test_cases:
         name TEXT
       )
     expect:
-      rows: 0
+      affected_rows: 0
+      rows: 1
+      data: [{affected_rows: 0}]
+      result_contains: '"affected_rows"'
 
   - name: "Insert alternating data"
     setup:
@@ -623,7 +633,7 @@ test_cases:
         name TEXT,
         tag TEXT
       )
-    expect: { rows: 0 }
+    expect: { affected_rows: 0 , result_contains: '"affected_rows"', rows: 1, data: [{affected_rows: 0}]}
 
   - name: "Insert exact match-set data"
     scm: |
@@ -637,6 +647,7 @@ test_cases:
         (insert (table "memcp-tests" false "ft_matchset" false nil) (list "id" "name" "tag") rows)
         (rebuild)
         30000)
+
   - name: "Exact match-set fixture is visible through SQL"
     sql: "SELECT COUNT(*) AS cnt FROM ft_matchset WHERE tag LIKE '%zzzz%'"
     expect: { rows: 1, data: [{ cnt: 30000 }] }
@@ -656,6 +667,7 @@ test_cases:
         (if (and (equal? first 30000) (equal? built 30000) (equal? warm 30000))
           true
           (error (concat "LIKE match-set counts: " first ", " built ", " warm))))
+
   - name: "LIKE match sets keep collation semantics separate"
     scm: |
       (begin
@@ -671,6 +683,7 @@ test_cases:
         (if (and (equal? binary-count 0) (equal? ci-count 105))
           true
           (error (concat "LIKE collation counts: " binary-count ", " ci-count))))
+
   - name: "Cached LIKE match sets still evaluate delta rows"
     setup:
       - sql: "INSERT INTO ft_matchset (id, name, tag) VALUES (30000, 'klaus-delta', 'delta')"
@@ -688,6 +701,7 @@ test_cases:
         (if (and (equal? binary-count 1) (equal? ci-count 106))
           true
           (error (concat "LIKE delta counts: " binary-count ", " ci-count))))
+
   - name: "Case-insensitive prefix LIKE does not use binary range semantics"
     sql: "SELECT COUNT(*) AS cnt FROM ft_matchset WHERE name LIKE 'klaus%'"
     expect: { rows: 1, data: [{ cnt: 6 }] }
@@ -699,7 +713,7 @@ test_cases:
     setup:
       - scm: '(settings "ShardSize" 32)'
     sql: "CREATE TABLE ft_multishard (id INT PRIMARY KEY, search TEXT)"
-    expect: { rows: 0 }
+    expect: { affected_rows: 0 , result_contains: '"affected_rows"', rows: 1, data: [{affected_rows: 0}]}
 
   - name: "Insert multi-shard LIKE candidate data"
     setup:
@@ -800,7 +814,7 @@ test_cases:
     expect: {data: [{id: 7}, {id: 512}]}
   - name: Rebuilt text rows retain search semantics
     setup:
-      - scm: "(rebuild (table \"memcp-tests\" false \"ft_boolean\" false nil) true false)"
+      - scm: '(rebuild (table "memcp-tests" false "ft_boolean" false nil) true false)'
     sql: SELECT id FROM ft_boolean WHERE MATCH(title,body) AGAINST('+alpha +needle' IN BOOLEAN MODE)>0 ORDER BY id
     expect: {data: [{id: 7}, {id: 512}]}
   - name: Row-dependent search programs are explicitly rejected

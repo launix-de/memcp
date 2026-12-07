@@ -1,0 +1,81 @@
+# Copyright (C) 2026 Carl-Philip Haensch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: sql
+  isolated: true
+  description: Cached source applicability preserves declaration guards and strict native generations
+setup:
+- sql: DROP TABLE IF EXISTS native_generation_guard_public
+- sql: CREATE TABLE native_generation_guard_public(value INT)
+- sql: INSERT INTO native_generation_guard_public VALUES(7)
+cleanup:
+- sql: DROP TABLE IF EXISTS native_generation_guard_public
+test_cases:
+- name: Public declaration changes and same-name replacements recompile the retained source
+  scm: "(begin\n  (define s (newsession)) (s \"username\" \"root\")\n  (define cache (newcachemap))\n  (define query \"SELECT\
+    \ * FROM native_generation_guard_public\")\n  (define formula (cached_parse cache \"sql\" (list parse_sql) \"memcp-tests\"\
+    \ query nil \"root\" s false nil))\n  (define capture (lambda () (begin\n    (define output (newsession)) (output \"rows\"\
+    \ (list))\n    (sql_execute_formula s nil formula\n      (lambda (row) (output \"rows\" (append (output \"rows\")\n  \
+    \      (list (get_assoc row \"value\") (get_assoc row \"extra\")))))\n      (lambda args true) (list))\n    (output \"\
+    rows\"))))\n  (define execute (lambda (text)\n    (with_autocommit s nil nil text (lambda (actual_tx)\n      (sql_execute_formula\
+    \ s actual_tx\n        (cached_parse (newcachemap) \"sql\" (list parse_sql) \"memcp-tests\" text nil \"root\" s false\
+    \ actual_tx)\n        (lambda (_row) (error \"write fixture emitted rows\")) (lambda args true) (list))))))\n  (define\
+    \ first (table \"memcp-tests\" false \"native_generation_guard_public\" false nil))\n  (define address (table_address\
+    \ first nil))\n  (define revision (schema_version \"memcp-tests\"))\n  (define cold (capture)) (define warm (capture))\n\
+    \  (execute \"ALTER TABLE native_generation_guard_public ADD COLUMN extra INT DEFAULT 9\")\n  (define same_generation\
+    \ (table_address_visible? nil \"memcp-tests\" address))\n  (define new_declaration (not (expression_equal? revision (schema_version\
+    \ \"memcp-tests\"))))\n  (define declared (capture))\n  (execute \"DROP TABLE native_generation_guard_public\")\n  (execute\
+    \ \"CREATE TABLE native_generation_guard_public(value INT,extra INT)\")\n  (execute \"INSERT INTO native_generation_guard_public\
+    \ VALUES(13,11)\")\n  (define stale (table_address_visible? nil \"memcp-tests\" address))\n  (define strict (try (lambda\
+    \ () (begin (table \"memcp-tests\" false address false nil) false))\n    (lambda (failure) (strlike (concat failure) \"\
+    %native table address generation is not visible%\"))))\n  (list cold warm same_generation new_declaration declared stale\
+    \ strict (capture) (capture)))\n"
+  expect:
+    result:
+    - - - 7
+        - null
+    - - - 7
+        - null
+    - true
+    - true
+    - - - 7
+        - 9
+    - false
+    - true
+    - - - 13
+        - 11
+    - - - 13
+        - 11
+- name: Inert address guards reject malformed addresses and forged transaction capabilities
+  scm: "(begin\n  (define actual (table_address (table \"memcp-tests\" false \"native_generation_guard_public\" false nil)\
+    \ nil))\n  (define reject (lambda (tx address pattern)\n    (try (lambda () (begin (table_address_visible? tx \"memcp-tests\"\
+    \ address) false))\n      (lambda (failure) (strlike (concat failure) pattern)))))\n  (list\n    (table_address_visible?\
+    \ nil \"memcp-tests\" actual)\n    (reject nil (list) \"%invalid native table address%\")\n    (reject nil (list \"unknown\"\
+    \ (nth actual 1) (nth actual 2) (nth actual 3)) \"%unsupported native table address version%\")\n    (reject nil (list\
+    \ (car actual) (nth actual 1) \"invalid\" (nth actual 3)) \"%invalid native table address generation%\")\n    (reject\
+    \ \"forged-tx\" actual \"%native transaction capability%\")))\n"
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+    - true
+- name: Direct EXPLAIN statistics guards reject stale generations before statistic getters
+  scm: "(begin\n  (define s (newsession)) (s \"username\" \"root\")\n  (define scope (new_relation_scope s))\n  (define name\
+    \ (concat \".\" (uuid) \"#statistics-address\"))\n  (define effects (newsession)) (effects \"statistics\" 0)\n  (s \"\
+    __statistics_address_effect\" (lambda ()\n    (effects \"statistics\" (+ (effects \"statistics\") 1))))\n  (try (lambda\
+    \ () (begin\n    (createtable \"memcp-tests\" name (list (list \"column\" \"value\" \"INT\" (list) (list)))\n      (list\
+    \ \"engine\" \"memory\" \"ephemeral\" true \"scope\" scope) false nil)\n    (define address (table_address (table \"memcp-tests\"\
+    \ false name false nil) nil))\n    (define planning (sql_queryplan_compile_session s nil))\n    (planning \"__memcp_queryplan_diagnostic_statistics\"\
+    \ true)\n    (sql_guard_native_source_generation \"memcp-tests\" (list \"storage_address\" address) planning)\n    (planner_record_statistics_dependency\n\
+    \      (list 'begin (list (list 'session \"__statistics_address_effect\"))\n        (list 'table \"memcp-tests\" false\
+    \ (list 'quote address) false 'tx))\n      (list \"row_count\" 0) planning)\n    (define guard (sql_queryplan_compile_formula\
+    \ nil\n      (sql_queryplan_statistics_guard_from_session planning) (list 'session 'tx 'resultrow 'resultfields)))\n \
+    \   (close_relation_scope scope)\n    (define accepted (guard s nil (lambda (_row) (error \"guard emitted rows\")) (lambda\
+    \ args true)))\n    (list accepted (effects \"statistics\"))))\n    (lambda (failure) (begin\n      (try (lambda () (close_relation_scope\
+    \ scope)) (lambda (_cleanup) true))\n      (error failure)))))\n"
+  expect:
+    result:
+    - false
+    - 0

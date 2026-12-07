@@ -67,6 +67,7 @@ test_cases:
                           ($set new_acc)
                           new_acc))
           "reduceinit" 0))
+
   - name: "Initial nested-scan ORC result"
     sql: "SELECT id, running FROM orc_dep_base ORDER BY sortk"
     expect:
@@ -163,6 +164,7 @@ test_cases:
                           ($set new_acc)
                           new_acc))
           "reduceinit" 0))
+
   - name: "Fallback source table still gets three system triggers"
     scm: |
       (begin

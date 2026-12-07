@@ -1,0 +1,349 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+metadata:
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+  description: Explicit intrinsic variant text conversions preserve declared contracts through binding and final emission
+setup:
+- sql: DROP TABLE IF EXISTS typed_operation_context
+- sql: CREATE TABLE typed_operation_context(id INT PRIMARY KEY,database_name NVARCHAR(64),label NVARCHAR(20))
+- sql: INSERT INTO typed_operation_context VALUES(1,DB_NAME(),N'present'),(2,N'__typed_operation_missing_database__',N'missing'),(3,NULL,N'null')
+test_cases:
+- name: Only executable operands contribute free columns; descriptors stay quoted data
+  scm: "(begin\n (define reference (list 'get_column \"caller\" false \"payload\" false))\n (define info (sql_typed_operation_info\
+    \ reference (list (sql_info reference \"SQL_VARIANT\" nil))\n  (list \"NVARCHAR\" (list 7)) (list \"utf8mb4_general_ci\"\
+    \ 4)))\n (define node (sql_info_formula info))\n (list (expression_equal? (logical_relation_free_column_refs node) (list\
+    \ reference))\n  (expression_equal? (sql_typed_operation_output node)\n   (list (list \"NVARCHAR\" (list 7)) (list \"\
+    utf8mb4_general_ci\" 4)))\n  (expression_equal? (sql_info_formula (sql_expr_info (list) node)) node)))"
+  expect:
+    result:
+    - true
+    - true
+    - true
+- name: Parameter rewrite changes the actual caller coordinate once and leaves contracts intact
+  scm: "(begin\n (define reference (list 'get_column \"caller\" false \"payload\" false))\n (define info (sql_typed_operation_info\
+    \ reference (list (sql_info reference \"SQL_VARIANT\" nil))\n  (list \"NVARCHAR\" (list 7)) (list \"utf8mb4_general_ci\"\
+    \ 4)))\n (define node (sql_info_formula info))\n (define replaced ((scalar_query_probe_param_projector (lambda (coordinate)\
+    \ (if (expression_equal? coordinate reference) 'bound_parameter nil))) node))\n (list (expression_equal? (sql_typed_operation_formula\
+    \ replaced) 'bound_parameter)\n  (expression_equal? (nth replaced 2) (nth node 2))\n  (empty_list? (logical_relation_free_column_refs\
+    \ replaced))))"
+  expect:
+    result:
+    - true
+    - true
+    - true
+- name: Unowned caller coordinates remain visible and never become metadata closure
+  scm: "(begin\n (define reference (list 'get_column \"caller\" false \"payload\" false))\n (define info (sql_typed_operation_info\
+    \ reference (list (sql_info reference \"SQL_VARIANT\" nil))\n  (list \"NVARCHAR\" (list 7)) (list \"utf8mb4_general_ci\"\
+    \ 4)))\n (define node (sql_info_formula info))\n (define replaced ((scalar_query_probe_param_projector (lambda (_coordinate)\
+    \ nil)) node))\n (list (expression_equal? replaced node)\n  (expression_equal? (logical_relation_free_column_refs replaced)\
+    \ (list reference))))"
+  expect:
+    result:
+    - true
+    - true
+- name: Real session dependency survives but descriptor data adds no session read
+  scm: "(begin\n (define actual (list 'session \"typed-operation-public-session-input\"))\n (define node (sql_info_formula\
+    \ (sql_typed_operation_info actual\n  (list (sql_info actual \"SQL_VARIANT\" nil)) \"VARCHAR\" nil)))\n (expression_equal?\
+    \ (query_expr_session_reads node) (list actual)))"
+  expect:
+    result: true
+- name: Quoted canonical syntax remains data through every newly extended final boundary
+  scm: "(begin\n (define reference (list 'get_column \"caller\" false \"payload\" false))\n (define info (sql_typed_operation_info\
+    \ reference (list (sql_info reference \"SQL_VARIANT\" nil))\n  (list \"NVARCHAR\" (list 7)) (list \"utf8mb4_general_ci\"\
+    \ 4)))\n (define node (sql_info_formula info))\n (define data (list 'quote node))\n (list (expression_equal? (sql_typed_operation_emit\
+    \ data) data)\n  (expression_equal? (lower_scalar_marker_expr data) data)\n  (expression_equal? (canonical_column_expr_for_alias\
+    \ \"caller\" data) data)\n  (not (sql_typed_operation_present? data))))"
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+- name: Full node, quote, input/output descriptor, dimension and collation shapes reject hidden programs
+  scm: "(begin\n (define inputs (list (list \"SQL_VARIANT\" nil)))\n (define output (list (list \"NVARCHAR\" (list 7)) (list\
+    \ \"utf8mb4_general_ci\" 4)))\n (define metadata (list inputs output))\n (define valid (list 'sql-typed-operation \"value\"\
+    \ (list 'quote metadata)))\n (define invalid (list\n  (list 'sql-typed-operation \"value\" metadata)\n  (list 'sql-typed-operation\
+    \ \"value\" (list 'quote metadata) \"extra\")\n  (list 'sql-typed-operation \"value\" (list 'quote (list inputs)))\n \
+    \ (list 'sql-typed-operation \"value\" (list 'quote (list\n   (list (list \"SQL_VARIANT\" nil \"extra\")) output)))\n\
+    \  (list 'sql-typed-operation \"value\" (list 'quote (list\n   (list (list (list 'get_column \"hidden\" false \"payload\"\
+    \ false) nil)) output)))\n  (list 'sql-typed-operation \"value\" (list 'quote (list inputs\n   (list (list \"NVARCHAR\"\
+    \ (list (list 'session \"hidden\"))) nil))))\n  (list 'sql-typed-operation \"value\" (list 'quote (list inputs\n   (list\
+    \ \"NVARCHAR\" (list \"utf8mb4_general_ci\" (list 'get_column \"hidden\" false \"priority\" false))))))\n  (list 'sql-typed-operation\
+    \ \"value\" (list 'quote (list (list \"not-a-descriptor\") output)))))\n (and (expression_equal? (sql_typed_operation_metadata\
+    \ valid) metadata)\n  (reduce invalid (lambda (refused node)\n   (and refused (try (lambda () (begin (sql_typed_operation_metadata\
+    \ node) false))\n    (lambda (_failure) true)))) true)))"
+  expect:
+    result: true
+- name: Actual alias and join lowerers remove only the wrapper and use the same bound column symbol
+  scm: "(begin\n (define src (list \"caller\" \"memcp-tests\" \"typed_operation_fixture\" false nil\n  (list \"columns\" (list\
+    \ (list \"Field\" \"payload\" \"Type\" \"varchar\" \"RawType\" \"VARCHAR\"\n   \"Dimensions\" (list 7) \"Null\" true \"\
+    Collation\" \"utf8mb4_general_ci\")))))\n (define reference (list 'get_column \"caller\" false \"payload\" false))\n (define\
+    \ node (sql_info_formula (sql_typed_operation_info reference\n  (list (sql_info reference \"SQL_VARIANT\" nil)) (list\
+    \ \"NVARCHAR\" (list 7)) nil)))\n (list (expression_equal? (lower_column_expr_for_alias src node) (lower_column_expr_for_alias\
+    \ src reference))\n  (expression_equal? (lower_column_expr_for_join (list src) \"caller\" node)\n   (lower_column_expr_for_join\
+    \ (list src) \"caller\" reference))\n  (not (sql_typed_operation_present? (lower_column_expr_for_alias src node)))))"
+  expect:
+    result:
+    - true
+    - true
+    - true
+- name: The physical final residue guard rejects an unported contract-bearing expression
+  scm: "(begin\n (define reference (list 'get_column \"caller\" false \"payload\" false))\n (define info (sql_typed_operation_info\
+    \ reference (list (sql_info reference \"SQL_VARIANT\" nil))\n  (list \"NVARCHAR\" (list 7)) (list \"utf8mb4_general_ci\"\
+    \ 4)))\n (define node (sql_info_formula info))\n (try (lambda () (begin (require_physical_scan_relations node) false))\
+    \ (lambda (_failure) true)))"
+  expect:
+    result: true
+- name: Completed conversions do not bypass existing persisted CHECK or computed-column safety
+  scm: "(begin\n (define reference (list 'get_column \"caller\" false \"payload\" false))\n (define info (sql_typed_operation_info\
+    \ reference (list (sql_info reference \"SQL_VARIANT\" nil))\n  (list \"NVARCHAR\" (list 7)) (list \"utf8mb4_general_ci\"\
+    \ 4)))\n (define node (sql_info_formula info))\n (list (not (tsql_check_formula_safe? node)) (not (tsql_computed_formula_safe?\
+    \ node))))"
+  expect:
+    result:
+    - true
+    - true
+- name: Final admitted standalone lambda preserves lazy branches and single evaluation in its actual session
+  scm: "(begin\n (define state (newsession)) (state \"calls\" 0)\n (define producer (lambda () (begin (state \"calls\" (+\
+    \ (state \"calls\") 1))\n  (list \"variant\" (list \"kind\" 231 \"size\" 6) \"value\" \"007\"))))\n (define converted\
+    \ ((tsql_text_compiler 3 true false)\n  (list (sql_info (list producer) \"SQL_VARIANT\" nil))))\n (define compiled (sql_queryplan_compile_formula\
+    \ nil\n  (sql_typed_operation_emit (list 'if false (list 'error \"unselected operation\") (sql_info_formula converted)))\
+    \ (list 'session 'tx 'resultrow 'resultfields)))\n (define value (compiled state nil (lambda (_row) true) (lambda args\
+    \ true)))\n (list value (state \"calls\")))"
+  expect:
+    result:
+    - '007'
+    - 1
+- name: Generic SQL and PSQL CAST compilation does not acquire a TSQL intrinsic conversion permission
+  scm: "(begin\n (define query (make_query_block \"memcp-tests\" (list)\n  (list \"value\" (list 'sql_type_expr (list 'quote\
+    \ (list \"variant\" (list \"kind\" 231) \"value\" \"007\"))\n   \"SQL_VARIANT\" nil)) true nil nil nil nil nil (list)\
+    \ (list) (list)))\n (define converted (sql_expr_info (list) (sql_cast_expr (list 'inner_select query) \"VARCHAR\" (list\
+    \ 7))))\n (try (lambda () (begin (sql_expr_info (list) (sql_info_formula converted)) false))\n  (lambda (_failure) true)))"
+  expect:
+    result: true
+- name: Actual intrinsic text conversion preserves NULL and refuses a numeric variant payload
+  scm: "(begin\n (define null_info ((tsql_text_compiler 7 true false) (list (sql_info nil \"SQL_VARIANT\" nil))))\n (define\
+    \ numeric_info ((tsql_text_compiler 7 true false)\n  (list (sql_info (list 'quote (list \"variant\" (list \"kind\" 56\
+    \ \"size\" 4 \"precision\" 0 \"scale\" 0)\n    \"value\" 7)) \"SQL_VARIANT\" nil))))\n (list (nil? (eval (sql_typed_operation_emit\
+    \ (sql_info_formula null_info))))\n  (try (lambda () (begin (eval (sql_typed_operation_emit (sql_info_formula numeric_info)))\
+    \ false))\n   (lambda (_failure) true))))"
+  expect:
+    result:
+    - true
+    - true
+- name: Common final query compiler refuses residual operations instead of globally stripping binding evidence
+  scm: "(begin\n (define node (sql_info_formula (sql_typed_operation_info \"value\"\n  (list (sql_info \"value\" \"SQL_VARIANT\"\
+    \ nil)) \"VARCHAR\" nil)))\n (try (lambda () (begin (sql_queryplan_compile_formula nil node (list 'session 'tx 'resultrow\
+    \ 'resultfields)) false)) (lambda (_failure) true)))"
+  expect:
+    result: true
+- name: CAST conversion retains its resolved output across the later common type owner
+  scm: "(begin\n(define query (make_query_block \"memcp-tests\" (list)\n  (list \"value\" (list 'sql_type_expr\n    (list\
+    \ 'quote (list \"variant\" (list \"kind\" 231 \"size\" 14 \"precision\" 0 \"scale\" 0) \"value\" \"public7\"))\n    \"\
+    SQL_VARIANT\" nil)) true nil nil nil nil nil (list) (list) (list)))\n(define operand (list 'inner_select query))\n (define\
+    \ first (sql_expr_info (list) (tsql_cast_expr operand \"NVARCHAR\" (list 7))))\n (define second (sql_expr_info (list)\
+    \ (sql_info_formula first)))\n (define request (newsession)) (request \"username\" \"root\")\n (define answer (newsession))\
+    \ (answer \"rows\" (list))\n (define lowered (with_session request (lambda () (begin\n  (define output (make_query_block\
+    \ \"memcp-tests\" (list)\n   (list \"value\" (sql_info_formula second)) true nil nil nil nil nil (list) (list) (list)))\n\
+    \  (define plan (build_queryplan_term output (newsession) nil))\n  (define program (sql_queryplan_compile_formula nil\
+    \ plan (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_inputs)))\n  (sql_execute_formula request nil program\n\
+    \   (lambda (row) (answer \"rows\" (append (answer \"rows\") row))) (lambda args true) (list))\n  plan))))\n (list (expression_equal?\
+    \ (sql_info_datatype second) (list \"NVARCHAR\" (list 7)))\n  (expression_equal? (sql_info_collation second) (list \"\
+    utf8mb4_general_ci\" 4))\n  (and (not (sql_type_annotations_present? lowered))\n   (not (sql_typed_operation_present?\
+    \ lowered))\n   (expression_equal? (answer \"rows\") (list (list \"value\" \"public7\"))))))"
+  expect:
+    result:
+    - true
+    - true
+    - true
+- name: CONVERT conversion retains its resolved output across the later common type owner
+  scm: "(begin\n(define query (make_query_block \"memcp-tests\" (list)\n  (list \"value\" (list 'sql_type_expr\n    (list\
+    \ 'quote (list \"variant\" (list \"kind\" 231 \"size\" 14 \"precision\" 0 \"scale\" 0) \"value\" \"public7\"))\n    \"\
+    SQL_VARIANT\" nil)) true nil nil nil nil nil (list) (list) (list)))\n(define operand (list 'inner_select query))\n (define\
+    \ first (sql_expr_info (list) (tsql_convert_expr operand \"NVARCHAR\" (list 7) nil)))\n (define second (sql_expr_info\
+    \ (list) (sql_info_formula first)))\n (define request (newsession)) (request \"username\" \"root\")\n (define answer (newsession))\
+    \ (answer \"rows\" (list))\n (define lowered (with_session request (lambda () (begin\n  (define output (make_query_block\
+    \ \"memcp-tests\" (list)\n   (list \"value\" (sql_info_formula second)) true nil nil nil nil nil (list) (list) (list)))\n\
+    \  (define plan (build_queryplan_term output (newsession) nil))\n  (define program (sql_queryplan_compile_formula nil\
+    \ plan (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_inputs)))\n  (sql_execute_formula request nil program\n\
+    \   (lambda (row) (answer \"rows\" (append (answer \"rows\") row))) (lambda args true) (list))\n  plan))))\n (list (expression_equal?\
+    \ (sql_info_datatype second) (list \"NVARCHAR\" (list 7)))\n  (expression_equal? (sql_info_collation second) (list \"\
+    utf8mb4_general_ci\" 4))\n  (and (not (sql_type_annotations_present? lowered))\n   (not (sql_typed_operation_present?\
+    \ lowered))\n   (expression_equal? (answer \"rows\") (list (list \"value\" \"public7\"))))))"
+  expect:
+    result:
+    - true
+    - true
+    - true
+- name: Explicit property CAST and CONVERT keep the real default profile and target width
+  sql: SELECT CAST(DATABASEPROPERTYEX(DB_NAME(),'Collation') AS NVARCHAR(128)) AS cast_profile,CONVERT(NVARCHAR(128),DATABASEPROPERTYEX(DB_NAME(),'Collation'))
+    AS convert_profile,CONVERT(NVARCHAR(7),DATABASEPROPERTYEX(DB_NAME(),'Collation')) AS bounded_profile
+  expect:
+    rows: 1
+    data:
+    - cast_profile: utf8mb4_general_ci
+      convert_profile: utf8mb4_general_ci
+      bounded_profile: utf8mb4
+- name: Actual unknown database and property variants retain NULL after explicit conversion
+  sql: SELECT CAST(DATABASEPROPERTYEX(N'absent_variant_conversion_database','Collation') AS NVARCHAR(128)) AS missing,CONVERT(VARCHAR(20),DATABASEPROPERTYEX(NULL,'Collation'))
+    AS null_database,CAST(SERVERPROPERTY('UnknownVariantConversionProperty') AS NVARCHAR(20)) AS null_property
+  expect:
+    rows: 1
+    data:
+    - missing: null
+      null_database: null
+      null_property: null
+- name: Selected intrinsic character payload stays text with leading zeros and declared width
+  sql: SELECT CONVERT(NVARCHAR(3),ISNULL(SERVERPROPERTY('UnknownVariantConversionProperty'),CAST(N'0075' AS NVARCHAR(4))))
+    AS kept,CAST(ISNULL(SERVERPROPERTY('UnknownVariantConversionProperty'),CAST('0075' AS VARCHAR(4))) AS VARCHAR(2)) AS bounded
+  expect:
+    rows: 1
+    data:
+    - kept: '007'
+      bounded: '00'
+- name: Variant scalar extraction preserves NULL and rejects unsupported intrinsic subtype
+  scm: "(begin\n (define refused (try (lambda () (begin (tsql_variant_text\n  (list \"variant\" (list \"kind\" 999) \"value\"\
+    \ \"not-a-supported-intrinsic\")) false)) (lambda (_failure) true)))\n (list (nil? (tsql_variant_text nil)) refused\n\
+    \  (tsql_variant_text (list \"variant\" (list \"kind\" 231) \"value\" \"007\"))))"
+  expect:
+    result:
+    - true
+    - true
+    - '007'
+- name: The generic shared call owner still refuses variant container stringification
+  scm: "(begin\n (define refused (try (lambda () (begin\n  (sql_call_info 'concat (list (sql_info (list 'session \"private-variant-input\"\
+    ) \"SQL_VARIANT\" nil))) false))\n  (lambda (_failure) true))) refused)"
+  expect:
+    result: true
+- name: Generic shared comparisons remain rejected instead of using SCM list order
+  scm: "(begin\n (define refused (try (lambda () (begin (sql_comparison_info 'equal?\n  (sql_info (list 'session \"private-variant-input\"\
+    ) \"SQL_VARIANT\" nil)\n  (sql_info \"007\" (list \"VARCHAR\" (list 3)) (list \"utf8mb4_general_ci\" 4))) false))\n  (lambda\
+    \ (_failure) true))) refused)"
+  expect:
+    result: true
+- name: Explicit text conversion evaluates its actual variant operand once
+  scm: "(begin\n (define state (newsession))\n (state \"calls\" 0)\n (define producer (lambda () (begin (state \"calls\" (+\
+    \ (state \"calls\") 1))\n  (list \"variant\" (list \"kind\" 231 \"size\" 8) \"value\" \"0075\"))))\n (define compiled\
+    \ ((tsql_text_compiler 3 true false)\n  (list (sql_info (list producer) \"SQL_VARIANT\" nil))))\n (define formula (lower_scalar_marker_expr\
+    \ (sql_type_lower_annotations (list) (sql_info_formula compiled))))\n (define value (eval formula))\n (list value (state\
+    \ \"calls\") (not (sql_type_annotations_present? formula))))"
+  expect:
+    result:
+    - '007'
+    - 1
+    - true
+- name: Original pre and post SET conversion width receives a declared property variant
+  sql: 'DECLARE @audit_database_collation SYSNAME;
+
+    SET @audit_database_collation=CONVERT(NVARCHAR(50),DATABASEPROPERTYEX(DB_NAME(),''Collation''));
+
+    SELECT CASE WHEN @audit_database_collation IS NOT NULL AND LEN(@audit_database_collation)>0 AND LEN(@audit_database_collation)<=50
+    THEN 1 ELSE 0 END AS actual;
+
+    '
+  expect:
+    rows: 1
+    data:
+    - actual: 1
+- name: Original metadata collation inequality preserves equal unequal and NULL truth
+  sql: 'DECLARE @audit_database_collation SYSNAME;
+
+    SET @audit_database_collation=CONVERT(NVARCHAR(50),DATABASEPROPERTYEX(DB_NAME(),''Collation''));
+
+    DECLARE @audit_columns TABLE(id INT,collation_name NVARCHAR(256) NULL);
+
+    INSERT INTO @audit_columns VALUES(1,@audit_database_collation),(2,NULL),(3,N''__metadata_audit_different__'');
+
+    SELECT id,CASE WHEN collation_name<>@audit_database_collation THEN 1 WHEN collation_name=@audit_database_collation THEN
+    0 ELSE -1 END AS actual FROM @audit_columns ORDER BY id;
+
+    '
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      actual: 0
+    - id: 2
+      actual: -1
+    - id: 3
+      actual: 1
+- name: Original positive WHERE metadata inequality excludes NULL and matching values
+  sql: 'DECLARE @audit_database_collation SYSNAME;
+
+    SET @audit_database_collation=CONVERT(NVARCHAR(50),DATABASEPROPERTYEX(DB_NAME(),''Collation''));
+
+    DECLARE @audit_columns TABLE(id INT,table_type NVARCHAR(60),collation_name NVARCHAR(256) NULL);
+
+    INSERT INTO @audit_columns VALUES(1,N''BASE TABLE'',@audit_database_collation),(2,N''BASE TABLE'',NULL),(3,N''BASE TABLE'',N''__metadata_audit_different__''),(4,N''VIEW'',N''__metadata_audit_different__'');
+
+    SELECT id FROM @audit_columns WHERE table_type=''BASE TABLE'' AND collation_name<>@audit_database_collation ORDER BY id;
+
+    '
+  expect:
+    rows: 1
+    data:
+    - id: 3
+- name: Nested CASE and string parent consume a completed variant conversion as declared text
+  sql: SELECT CASE WHEN CONVERT(NVARCHAR(50),DATABASEPROPERTYEX(DB_NAME(),'Collation'))=N'utf8mb4_general_ci' THEN N'matched'
+    ELSE N'wrong' END AS selected,ISNULL(CONVERT(NVARCHAR(50),DATABASEPROPERTYEX(NULL,'Collation')),N'fallback') AS absent
+  expect:
+    rows: 1
+    data:
+    - selected: matched
+      absent: fallback
+- name: Ordinary join and LEFT null extension retain caller-dependent converted properties
+  sql: SELECT p.id,CONVERT(NVARCHAR(50),DATABASEPROPERTYEX(p.database_name,'Collation')) AS profile,q.label FROM typed_operation_context
+    p LEFT JOIN typed_operation_context q ON q.id=p.id AND q.id=1 ORDER BY p.id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      profile: utf8mb4_general_ci
+      label: present
+    - id: 2
+      profile: null
+      label: null
+    - id: 3
+      profile: null
+      label: null
+- name: Retained correlated scalar conversion keeps its actual caller rather than hoisting one property
+  sql: SELECT p.id,(SELECT TOP(1) CONVERT(NVARCHAR(50),DATABASEPROPERTYEX(p.database_name,'Collation'))) AS profile FROM typed_operation_context
+    p ORDER BY p.id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      profile: utf8mb4_general_ci
+    - id: 2
+      profile: null
+    - id: 3
+      profile: null
+- name: INSERT EXEC and dynamic scalar execution retain their existing result/assignment owners
+  sql: 'CREATE TABLE #typed_operation_sink(value NVARCHAR(50)); INSERT INTO #typed_operation_sink EXEC sp_executesql N''SELECT
+    CONVERT(NVARCHAR(50),DATABASEPROPERTYEX(DB_NAME(),''''Collation'''')) AS value''; SELECT value FROM #typed_operation_sink;
+    DROP TABLE #typed_operation_sink'
+  expect:
+    rows: 1
+    data:
+    - value: utf8mb4_general_ci
+- name: Description publishes the conversion target and width without executing its producer
+  scm: "(begin\n (define fields (tds_describe \"memcp-tests\"\n  \"SELECT CONVERT(NVARCHAR(50),DATABASEPROPERTYEX(DB_NAME(),'Collation'))\
+    \ AS value\" \"\" (newsession)))\n (define column (car fields))\n (list (count fields) (column \"name\") (column \"sql_type\"\
+    ) (column \"sql_datatype\")\n  (column \"sql_collation\")))"
+  expect:
+    result:
+    - 1
+    - value
+    - NVARCHAR
+    - - NVARCHAR
+      - - 50
+    - - utf8mb4_general_ci
+      - 4
+- name: Explicit conversion cannot hide an unknown caller column from binding
+  sql: SELECT CONVERT(NVARCHAR(50),DATABASEPROPERTYEX(unknown_owner.database_name,'Collation')) AS profile FROM typed_operation_context
+    p
+  expect:
+    error: true
+cleanup:
+- sql: DROP TABLE IF EXISTS typed_operation_context

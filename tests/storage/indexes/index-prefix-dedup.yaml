@@ -557,6 +557,7 @@ test_cases:
         (insert target '("id" "tenant" "label")
           (map (produceN 200)
             (lambda (i) (list i 1 (concat "value-" i))))))
+
   - name: "Build DESC compound delta index hit 1"
     sql: "SELECT id FROM idx_desc_delta_prefix WHERE tenant = 1 ORDER BY label DESC LIMIT 5"
     expect:

@@ -936,3 +936,36 @@ func TestProcComputeSizeConcurrentSourcePublication(t *testing.T) {
 		}
 	}
 }
+
+// Optimization facts may be shared by procedures whose retained source differs.
+// Accounting must follow each actual body, including a warm smaller sibling.
+func TestProcSourceSizeDistinguishesBodiesWithSharedOptimizerMetadata(t *testing.T) {
+	meta := &ProcOptimizerMeta{}
+	small := NewProcStruct(Proc{Params: NewSlice(nil), Body: NewString("short"), OptimizerMeta: meta})
+	large := NewProcStruct(Proc{Params: NewSlice(nil), Body: NewString(strings.Repeat("x", 16384)), OptimizerMeta: meta})
+	before := ComputeSize(small)
+	if got := ComputeSize(large); got < before+8192 {
+		t.Fatalf("larger source disappeared behind shared optimization facts: small=%d large=%d", before, got)
+	}
+	if got := ComputeSize(small); got != before {
+		t.Fatalf("measuring a sibling changed retained source accounting: before=%d after=%d", before, got)
+	}
+}
+
+func TestClosedProcedureAccountsFreshCapturedSourceAfterWarmSizing(t *testing.T) {
+	captured := NewString(strings.Repeat("fresh captured source", 1024))
+	env := &Env{Vars: Vars{Symbol("captured"): captured}, Outer: &Globalenv}
+	original := Eval(Read(t.Name(), `(lambda () captured)`, true), env)
+	original.Proc().OptimizerMeta = &ProcOptimizerMeta{}
+	before := ComputeSize(original)
+	closed := CloseProcedure(original)
+	if got := Apply(closed); !Equal(got, captured) {
+		t.Fatal("closing changed the actual captured value")
+	}
+	if got := ComputeSize(closed); got < before+8192 {
+		t.Fatalf("closing retained a larger source but reused its old size: before=%d closed=%d", before, got)
+	}
+	if got := ComputeSize(original); got != before {
+		t.Fatalf("closing changed the original source accounting: before=%d after=%d", before, got)
+	}
+}

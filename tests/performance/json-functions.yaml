@@ -62,6 +62,7 @@ x-json-setup: &json_setup
         (rebuild)
         (define mem (memstats))
         (list inserted (mem "heap_alloc")))
+
 test_cases:
   - name: "Perf JSON: BSON nested path traversal"
     setup: *json_setup

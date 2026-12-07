@@ -381,7 +381,7 @@ test_cases:
         (define plan (serialize (optimize
           (compile_scan_plan 'scan
             nil
-            (list 'table "memcp-tests" false "exists_orders" false)
+            (list 'table "memcp-tests" false "exists_orders" false nil)
             (list "customer_id" "total")
             (list 'lambda (list 'customer_id 'total)
               (list 'and (list 'equal?? 'customer_id 1) (list '> 'total 150)))
@@ -402,7 +402,7 @@ test_cases:
         (define plan (serialize (optimize
           (compile_scan_plan 'scan
             nil
-            (list 'table "memcp-tests" false "exists_orders" false)
+            (list 'table "memcp-tests" false "exists_orders" false nil)
             (list "customer_id")
             (list 'lambda (list 'customer_id) (list 'equal?? 'customer_id 1))
             (list "ID")
@@ -420,7 +420,7 @@ test_cases:
         (define plan (serialize (optimize
           (compile_scan_plan 'scan
             nil
-            (list 'table "memcp-tests" false "exists_orders" false)
+            (list 'table "memcp-tests" false "exists_orders" false nil)
             (list "customer_id")
             (list 'lambda (list 'customer_id) (list 'equal?? 'customer_id 1))
             (list "ID")

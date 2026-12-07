@@ -19,6 +19,7 @@ setup:
         )
         (insert (table "memcp-tests" false "rc_data" false nil) '("id" "val") rows)
         20000)
+
 test_cases:
 
   - name: "baseline count before rebuild"

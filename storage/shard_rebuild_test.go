@@ -17,19 +17,20 @@ Copyright (C) 2026  Carl-Philip Hänsch
 package storage
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/launix-de/memcp/scm"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/launix-de/memcp/scm"
 )
 
 func TestColdShardLoadWaitObservesQueryCancellation(t *testing.T) {
@@ -3559,5 +3560,358 @@ func TestORCInvalidationReadsReloadedSortColumn(t *testing.T) {
 	tbl.invalidateORCFromSortKey("running", []scm.Scmer{scm.NewString("row-00000002")})
 	if !proxy.validMask.AtomicGet(0) || proxy.validMask.AtomicGet(1) {
 		t.Fatal("invalidation did not compare the reloaded sort values against the suffix boundary")
+	}
+}
+func runtimeCacheSchemaFixture(t *testing.T, name string) (*database, *countingSchemaWritePersistence, func()) {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "memcp-cache-schema-batching-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldBasepath := Basepath
+	Basepath = dir
+	t.Cleanup(func() { Basepath = oldBasepath })
+	Init(scm.Globalenv)
+	LoadDatabases()
+	CreateDatabase(name, false)
+	db := GetDatabase(name)
+	db.ensureBlobTable()
+	counting := &countingSchemaWritePersistence{PersistenceEngine: db.persistence}
+	db.persistence = counting
+	return db, counting, func() {
+		db.closeTransactionLog()
+		databases.Remove(name)
+		Basepath = oldBasepath
+		if err := os.RemoveAll(dir); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// Snapshot the actual filesystem backend owner, including schema backups,
+// column/WAL files and blobs. Do not infer a backend path from Basepath or a name.
+func runtimeCacheBackendBytes(t *testing.T, persistence PersistenceEngine) map[string][]byte {
+	t.Helper()
+	if counted, ok := persistence.(*countingSchemaWritePersistence); ok {
+		persistence = counted.PersistenceEngine
+	}
+	filesystem, ok := persistence.(*FileStorage)
+	if !ok {
+		t.Fatal("runtime cache fixture requires its actual filesystem backend")
+	}
+	contents := make(map[string][]byte)
+	if err := filepath.WalkDir(filesystem.path, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		if !entry.Type().IsRegular() {
+			return fmt.Errorf("fixture backend has a non-regular object")
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		name, err := filepath.Rel(filesystem.path, path)
+		if err != nil {
+			return err
+		}
+		contents[name] = data
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return contents
+}
+
+// Capture ONLY this fixture tenant's actual already-retiring native catalog
+// generations. The existing ledger removes an entry after its synchronous
+// physical cleanup succeeds; waiting for those exact entries joins prior I/O
+// without assuming that the shared catalog backend becomes globally idle.
+func runtimeCacheAwaitCatalogRetirement(t *testing.T, db *database, backend PersistenceEngine) {
+	t.Helper()
+	pending := make(map[string]*storageShard)
+	retiringCatalogGenerations.Range(func(key any, value any) bool {
+		shard := value.(*storageShard)
+		if shard.catalogOwner == db.Name && GetDatabase(shard.catalogOwner) == db && shard.home().persistence.StorageIdentity() == backend.StorageIdentity() {
+			pending[key.(string)] = shard
+		}
+		return true
+	})
+	if len(pending) == 0 {
+		return
+	}
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	for len(pending) > 0 {
+		for key, shard := range pending {
+			actual, present := retiringCatalogGenerations.Load(key)
+			if !present {
+				delete(pending, key)
+			} else if actual != shard {
+				t.Fatal("fixture retirement ledger changed its exact native generation")
+			}
+		}
+		if len(pending) == 0 {
+			return
+		}
+		select {
+		case <-timer.C:
+			t.Fatal("fixture-owned catalog generation did not complete physical retirement")
+		case <-tick.C:
+		}
+	}
+}
+
+func assertRuntimeCacheBackendBytes(t *testing.T, persistence PersistenceEngine, before map[string][]byte) {
+	t.Helper()
+	after := runtimeCacheBackendBytes(t, persistence)
+	if len(before) != len(after) {
+		t.Fatalf("runtime cache changed backend object count: %d -> %d", len(before), len(after))
+	}
+	for name, old := range before {
+		if current, exists := after[name]; !exists || !bytes.Equal(old, current) {
+			t.Fatal("runtime cache changed an accepted backend object")
+		}
+	}
+}
+
+func assertRuntimeCacheColumns(t *testing.T, target *table) []string {
+	t.Helper()
+	rows := target.ShowColumns(nil).Slice()
+	columns := target.columnDeclarations()
+	if len(rows) != 32 || len(columns) != 32 {
+		t.Fatalf("live cache has metadata/native columns %d/%d, want 32/32", len(rows), len(columns))
+	}
+	names := make([]string, 32)
+	for i := range names {
+		names[i] = fmt.Sprintf("agg_%d", i)
+		name, typ, nullable := showColumnProperty(rows[i], "Field"), showColumnProperty(rows[i], "RawType"), showColumnProperty(rows[i], "Null")
+		if !name.IsString() || name.String() != names[i] || !typ.IsString() || typ.String() != "int" || !nullable.IsBool() || !nullable.Bool() ||
+			columns[i].Name != names[i] || columns[i].Typ != "int" || !columns[i].AllowNull {
+			t.Fatalf("cache column %d lost its exact name/type/null declaration", i)
+		}
+	}
+	return names
+}
+
+func runtimeCacheExpectedCell(row, column int) scm.Scmer {
+	if column == 0 {
+		return scm.NewInt(int64(row + 1))
+	}
+	if (row+column)%7 == 0 {
+		return scm.NewNil()
+	}
+	return scm.NewInt(int64((row+1)*100 + column))
+}
+
+func assertRuntimeCacheTypedRows(t *testing.T, target *table, names []string) {
+	t.Helper()
+	var mu sync.Mutex
+	seen := make([]bool, 4096)
+	count := 0
+	mapper := scm.NewFunc(func(values ...scm.Scmer) scm.Scmer {
+		mu.Lock()
+		defer mu.Unlock()
+		if len(values) != 33 || !values[1].IsInt() || values[1].Int() < 1 || values[1].Int() > 4096 {
+			t.Error("cache scan returned an invalid typed full row")
+			return scm.NewBool(false)
+		}
+		row := int(values[1].Int()) - 1
+		if seen[row] {
+			t.Error("cache scan returned a duplicate row")
+		}
+		seen[row] = true
+		count++
+		for column, actual := range values[1:] {
+			want := runtimeCacheExpectedCell(row, column)
+			if want.IsNil() {
+				if !actual.IsNil() {
+					t.Errorf("cache row %d column %d lost NULL", row, column)
+				}
+			} else if !actual.IsInt() || actual.Int() != want.Int() {
+				t.Errorf("cache row %d column %d lost its exact integer", row, column)
+			}
+		}
+		return scm.NewBool(true)
+	})
+	// Keep the original raw nil native data profile. The enclosing real query
+	// owns the CACHE lifetime, not an unrelated row snapshot across rebuild.
+	target.scan(nil, newScanAccessSchema(scanAccessConsumerScan, nil, -1), nil, nil,
+		scm.NewFunc(func(...scm.Scmer) scm.Scmer { return scm.NewBool(true) }), names, mapper, scm.NewBool(true),
+		scm.NewFunc(func(v ...scm.Scmer) scm.Scmer { return scm.NewBool(scm.ToBool(v[0]) && scm.ToBool(v[1])) }), false)
+	if count != 4096 {
+		t.Fatalf("cache scan has %d complete rows, want 4096", count)
+	}
+	for _, present := range seen {
+		if !present {
+			t.Fatal("cache scan lost an expected row")
+		}
+	}
+}
+
+func assertRuntimeCacheHasNoCatalogRows(t *testing.T, db *database, name string) {
+	t.Helper()
+	for _, relation := range catalogTableRelations {
+		if shard := db.catalog.live[relation]; shard != nil {
+			_, rows := catalogShardRecords(nil, shard, catalogRelationColumns(relation), []string{name})
+			if len(rows) != 0 {
+				t.Fatalf("runtime cache published logical catalog rows in relation %d", relation)
+			}
+		}
+	}
+}
+
+func TestRawDotCacheConstructorPublishesRuntimeOnlyProfile(t *testing.T) {
+	db, counting, cleanup := runtimeCacheSchemaFixture(t, "tcachecolumnrawprofile")
+	var cache *table
+	t.Cleanup(func() {
+		if cache != nil {
+			if atomic.LoadInt64(&cache.cacheUsers) > 0 {
+				t.Error("raw constructor unexpectedly retained an active cache user; fixture preserved")
+				return
+			}
+			GlobalCache.Remove(cache)
+		}
+		cleanup()
+	})
+	var created bool
+	cache, created = CreateTable(nil, db.Name, ".grp:query:test", Cache, false)
+	// A bare handle is not an indefinite use lease. Only immutable constructor
+	// profile fields are inspected; no row/namespace use after eviction is required.
+	if !created || cache.PersistencyMode != Cache || !cache.RuntimeOnly || cache.runtimeCacheDatabase != db ||
+		cache.runtimeCacheIncarnation != db.incarnationID() || cache.RuntimeIdentity == "" {
+		t.Fatal("fresh raw dot-CACHE lost its actual runtime constructor profile")
+	}
+	if counting.calls.Load() != 0 {
+		t.Fatal("raw runtime cache constructor published durable schema")
+	}
+}
+
+func TestRuntimeOnlyCacheColumnDDLAndRebuildDoNotPublishSchema(t *testing.T) {
+	db, counting, cleanup := runtimeCacheSchemaFixture(t, "tcachecolumnbatch")
+	var cache *table
+	t.Cleanup(func() {
+		if cache != nil {
+			if atomic.LoadInt64(&cache.cacheUsers) > 0 {
+				t.Error("query cache use did not drain; fixture preserved")
+				return
+			}
+			GlobalCache.Remove(cache)
+		}
+		cleanup()
+	})
+	if db.schemaDirty.Load() {
+		t.Fatal("fresh accepted database unexpectedly starts dirty")
+	}
+	catalogBackend := catalogBackendDatabase().persistence
+	runtimeCacheAwaitCatalogRetirement(t, db, catalogBackend)
+	tenantBefore := runtimeCacheBackendBytes(t, db.persistence)
+	catalogBefore := runtimeCacheBackendBytes(t, catalogBackend)
+	session := scm.NewSession()
+	scm.Apply(session, scm.NewString("username"), scm.NewString("root"))
+	WithQueryRequest(session, nil, 0, "runtime cache schema control", TxCursorStability,
+		scm.NewFunc(func(request ...scm.Scmer) scm.Scmer {
+			return scm.Apply(request[0], scm.NewString("runtime cache construction and rebuild"), scm.NewBool(false),
+				scm.NewFunc(func(statement ...scm.Scmer) scm.Scmer {
+					tx := scmerToTxContext(statement[0])
+					// The real SCM constructor retains the unpublished carrier under
+					// this actual active statement BEFORE CacheManager registration.
+					created := scm.Apply(scm.Globalenv.Vars["createtable"], scm.NewString(db.Name), scm.NewString(".grp:query:test"),
+						scm.NewSlice(nil), scm.NewSlice([]scm.Scmer{scm.NewString("engine"), scm.NewString("cache")}), scm.NewBool(false), statement[0])
+					cache = db.tables.Get(".grp:query:test")
+					if !scm.ToBool(created) || cache == nil || !tx.queryActive.Load() || atomic.LoadInt64(&cache.cacheUsers) <= 0 || !cache.RuntimeOnly {
+						t.Fatal("actual constructor did not retain the using query's cache generation")
+					}
+					identity := cache.RuntimeIdentity
+					for i := 0; i < 32; i++ {
+						if !cache.CreateColumn(nil, fmt.Sprintf("agg_%d", i), "int", nil, nil) {
+							t.Fatalf("cache column %d was not created", i)
+						}
+					}
+					names := assertRuntimeCacheColumns(t, cache)
+					rows := make([][]scm.Scmer, 4096)
+					for row := range rows {
+						rows[row] = make([]scm.Scmer, 32)
+						for column := range rows[row] {
+							rows[row][column] = runtimeCacheExpectedCell(row, column)
+						}
+					}
+					if got := cache.Insert(names, rows, nil, scm.NewNil(), false, nil); got != 4096 {
+						t.Fatalf("cache INSERT wrote %d rows, want 4096", got)
+					}
+					assertRuntimeCacheTypedRows(t, cache, names)
+					assertRuntimeCacheHasNoCatalogRows(t, db, cache.Name)
+					if counting.calls.Load() != 0 || db.schemaDirty.Load() {
+						t.Fatal("runtime-only column DDL published or dirtied logical schema")
+					}
+					assertRuntimeCacheBackendBytes(t, db.persistence, tenantBefore)
+					assertRuntimeCacheBackendBytes(t, catalogBackend, catalogBefore)
+					if result := RebuildTable(cache, true, false, nil); result.err != nil || !result.complete {
+						t.Fatalf("cache rebuild did not complete: %v", result)
+					}
+					if cache.RuntimeIdentity != identity || db.tables.Get(cache.Name) != cache {
+						t.Fatal("rebuild replaced the native cache identity")
+					}
+					assertRuntimeCacheColumns(t, cache)
+					assertRuntimeCacheTypedRows(t, cache, names)
+					assertRuntimeCacheHasNoCatalogRows(t, db, cache.Name)
+					if counting.calls.Load() != 0 || db.schemaDirty.Load() {
+						t.Fatal("runtime-only rebuild published or dirtied logical schema")
+					}
+					assertRuntimeCacheBackendBytes(t, db.persistence, tenantBefore)
+					assertRuntimeCacheBackendBytes(t, catalogBackend, catalogBefore)
+					return scm.NewBool(true)
+				}))
+		}))
+	// Do not demand row survival after an unretained generation is evicted.
+	// endStatement has joined invocation work and released its actual cache use.
+	if atomic.LoadInt64(&cache.cacheUsers) > 0 {
+		t.Fatal("real statement cache use survived query drain")
+	}
+}
+
+func TestOrdinarySafeDDLAndRebuildStillPublishDurableSchema(t *testing.T) {
+	db, counting, cleanup := runtimeCacheSchemaFixture(t, "tcachecolumndurable")
+	var target *table
+	t.Cleanup(func() {
+		if target != nil {
+			for _, shard := range target.ActiveShards() {
+				GlobalCache.Remove(shard)
+			}
+		}
+		cleanup()
+	})
+	before := append([]byte(nil), db.persistence.ReadSchema()...)
+	target, _ = CreateTable(nil, db.Name, "ordinary_safe", Safe, false)
+	if target.RuntimeOnly || !target.CreateColumn(nil, "id", "int", nil, nil) {
+		t.Fatal("ordinary SAFE table lost its durable declaration profile")
+	}
+	target.Insert([]string{"id"}, [][]scm.Scmer{{scm.NewInt(1)}}, nil, scm.NewNil(), false, nil)
+	ddlWrites := counting.calls.Load()
+	if ddlWrites <= 0 || bytes.Equal(before, db.persistence.ReadSchema()) {
+		t.Fatal("ordinary durable DDL was suppressed with runtime-only schema")
+	}
+	if result := RebuildTable(target, true, false, nil); result.err != nil || !result.complete {
+		t.Fatalf("ordinary SAFE rebuild failed: %v", result)
+	}
+	if counting.calls.Load() <= ddlWrites || target.Count() != 1 || db.schemaDirty.Load() {
+		t.Fatal("ordinary SAFE rebuild failed to checkpoint its complete row/schema")
+	}
+	values := ordinaryNativeResultRows(target, nil, []string{"id"})
+	if len(values) != 1 || len(values[0]) != 1 || !values[0][0].IsInt() || values[0][0].Int() != 1 {
+		t.Fatal("ordinary SAFE full typed row changed across rebuild")
+	}
+	shard := db.catalog.live[catalogTables]
+	if shard == nil {
+		t.Fatal("ordinary SAFE table has no native logical catalog")
+	}
+	_, rows := catalogShardRecords(nil, shard, catalogRelationColumns(catalogTables), []string{target.Name})
+	if len(rows) != 1 {
+		t.Fatal("ordinary SAFE table did not retain its logical catalog row")
 	}
 }

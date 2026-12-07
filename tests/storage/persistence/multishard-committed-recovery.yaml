@@ -35,6 +35,7 @@ setup:
             (list (+ i 1) (mod i 4) (* (+ i 1) 10) "original"))))
         (rebuild)
         true)
+
 test_cases:
   - name: "Commit mixed DML across main and delta shards"
     steps:
@@ -113,7 +114,7 @@ test_cases:
           total_amount: 6345
 
   - name: "Rebuild recovered main and delta shards"
-    scm: "(rebuild (table \"memcp-tests\" false \"mcr_entry\" false nil) true true)"
+    scm: '(rebuild (table "memcp-tests" false "mcr_entry" false nil) true true)'
 
   - name: "Publish rebuilt recovery generation"
     sql: "SHUTDOWN"

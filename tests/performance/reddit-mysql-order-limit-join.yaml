@@ -93,6 +93,7 @@ test_cases:
             (list (list 0 "id"))
             (lambda (acc _id) (+ acc 1)) 0))
         (if (equal? found 20) "ok" (error "wrong scan_join_order row count")))
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS reddit_mysql_test2"
   - sql: "DROP TABLE IF EXISTS reddit_mysql_account"

@@ -1,0 +1,246 @@
+metadata:
+  isolated: true
+  description: Shared bounded feedback grammar rejects impossible prebinding work and preserves actual bound feedback and
+    cached values
+setup:
+- sql: DROP TABLE IF EXISTS fba_access
+- sql: DROP TABLE IF EXISTS fba_items
+- sql: CREATE TABLE fba_items(id INT PRIMARY KEY,owner_id INT,label TEXT)
+- sql: INSERT INTO fba_items VALUES(1,7,'one'),(2,8,'two'),(3,NULL,'three'),(4,7,NULL),(5,9,'five')
+- sql: CREATE TABLE fba_access(viewer INT,owner_id INT)
+- sql: INSERT INTO fba_access VALUES(101,7),(101,NULL),(102,8),(103,9)
+test_cases:
+- name: A retained relational descriptor has no scalar feedback and consumes no binding or sample
+  scm: "(begin\n  (define source (list \"f\" \"memcp-tests\" \"fba_items\" false nil (sql_relation_declarations \"memcp-tests\"\
+    \ \"fba_items\" nil)))\n  (define stage (make_group_stage \"fba-retained\" source (list (list 'session \"fba_trap\"))\n\
+    \    '() (list aggregate_count_descriptor) nil '(\"n\") '() nil nil '()))\n  (define callback (list 'lambda (list (symbol\
+    \ \"x\")) (logical_membership_probe_expr stage (symbol \"x\"))))\n  (define planning (sql_queryplan_compile_session (newsession)\
+    \ nil))\n  (planning \"fba_trap\" 7)\n  (define calls (newsession)) (calls \"count\" 0)\n  (define possible (scan_plan_feedback_possible?\
+    \ '(\"id\") callback \"planner-session-values\"))\n  (define actual (eval (compile_scan_access '(\"id\") callback true\
+    \ false)))\n  (define handle (table \"memcp-tests\" false \"fba_items\" false nil))\n  (define observed (planner_filter_feedback_observation\
+    \ source\n    handle nil '(\"id\") callback 512 planning\n    (lambda (_budget) (begin (calls \"count\" (+ (calls \"count\"\
+    ) 1)) (error \"unsupported feedback sampled\")))))\n  (define owner (planning \"__memcp_queryplan_filter_observations\"\
+    ))\n  (and (not possible) (empty_list? (car actual))\n    (expression_equal? observed (list nil nil)) (equal? (calls \"\
+    count\") 0)\n    (nil? ((planning \"__memcp_queryplan_observed_session_keys\") \"fba_trap\"))\n    (nil? ((cadr owner)\
+    \ handle))\n    (empty_list? ((planning \"__memcp_queryplan_guard_conditions\")))))\n"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Session and global fallback leaves remain potential before their scalar values bind
+  scm: "(begin\n  (define previous (globalvars \"__fba_global_value\"))\n  (try (lambda () (begin\n    (globalvars \"__fba_global_value\"\
+    \ 7)\n    (define actual (newsession)) (actual \"fba_owner\" 8)\n    (define planning (sql_queryplan_compile_session actual\
+    \ nil))\n    (define callback (lambda (head key) (list 'lambda (list (symbol \"x\"))\n      (list 'equal?? (symbol \"\
+    x\") (list head key)))))\n    (define session_callback (callback (symbol \"session\") \"fba_owner\"))\n    (define global_callback\
+    \ (callback (symbol \"session_globalvar\") \"__fba_global_value\"))\n    (define session_bound (planner_bind_session_values\
+    \ session_callback planning))\n    (define global_bound (planner_bind_session_values global_callback planning))\n    (define\
+    \ session_access (eval (compile_scan_access '(\"owner_id\") session_bound true)))\n    (define global_access (eval (compile_scan_access\
+    \ '(\"owner_id\") global_bound true)))\n    (define result (and\n      (scan_plan_feedback_possible? '(\"owner_id\") session_callback\
+    \ \"planner-session-values\")\n      (scan_plan_feedback_possible? '(\"owner_id\") global_callback \"planner-session-values\"\
+    )\n      (not (empty_list? (car session_access))) (not (empty_list? (car global_access)))\n      (expression_equal? (cadr\
+    \ session_access) (list 8))\n      (expression_equal? (cadr global_access) (list 7))))\n    (globalvars \"__fba_global_value\"\
+    \ previous) result))\n    (lambda (failure) (begin (globalvars \"__fba_global_value\" previous) (error failure)))))\n"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: An abstract global leaf never certifies a list-valued bound feedback key
+  scm: "(begin\n  (define previous (globalvars \"__fba_global_list\"))\n  (try (lambda () (begin\n    (globalvars \"__fba_global_list\"\
+    \ (list 7 8))\n    (define planning (sql_queryplan_compile_session (newsession) nil))\n    (define callback (list 'lambda\
+    \ (list (symbol \"x\"))\n      (list 'equal?? (symbol \"x\") (list 'session_globalvar \"__fba_global_list\"))))\n    (define\
+    \ potential (scan_plan_feedback_possible? '(\"owner_id\") callback \"planner-session-values\"))\n    (define bound (planner_bind_session_values\
+    \ callback planning))\n    (define compiled (eval (compile_scan_access '(\"owner_id\") bound true)))\n    (globalvars\
+    \ \"__fba_global_list\" previous)\n    (and potential (empty_list? (car compiled)))))\n    (lambda (failure) (begin (globalvars\
+    \ \"__fba_global_list\" previous) (error failure)))))\n"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: A complete bindable key form is one abstract leaf rather than an executable key subtree
+  scm: "(begin\n  (define opaque (lambda () (error \"abstract preflight evaluated a key\")))\n  (define unsupported_key (list\
+    \ opaque (list 'membership_requirement_probe opaque opaque)))\n  (define session_callback (list 'lambda (list (symbol\
+    \ \"x\"))\n    (list 'equal?? (symbol \"x\") (list 'session unsupported_key))))\n  (define global_callback (list 'lambda\
+    \ (list (symbol \"x\"))\n    (list 'equal?? (symbol \"x\") (list 'session_globalvar unsupported_key))))\n  (and (scan_plan_feedback_possible?\
+    \ '(\"id\") session_callback \"planner-session-values\")\n    (scan_plan_feedback_possible? '(\"id\") global_callback\
+    \ \"planner-session-values\")))\n"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Quotes parameters and opaque heads keep their actual scalar grammar
+  scm: "(begin\n  (define opaque (lambda () (error \"preflight invoked opaque expression\")))\n  (define params (list (symbol\
+    \ \"x\")))\n  (define callback (lambda (body) (list 'lambda params body)))\n  (define resolved (callback (list (eval (symbol\
+    \ \"and\")) (symbol \"x\") true)))\n  (and (scan_plan_feedback_possible? '(\"id\") (callback (symbol \"x\")) \"planner-session-values\"\
+    )\n    (scan_plan_feedback_possible? '(\"id\") (callback (list 'quote 7)) \"planner-session-values\")\n    (not (scan_plan_feedback_possible?\
+    \ '(\"id\") (callback (list 'quote (list 'session \"ignored\"))) \"planner-session-values\"))\n    (scan_plan_feedback_possible?\
+    \ '(\"id\") (callback (list opaque (symbol \"x\"))) \"planner-session-values\")\n    (scan_plan_feedback_possible? '(\"\
+    id\") (callback (list 'quote opaque)) \"planner-session-values\")\n    (scan_plan_feedback_possible? '(\"id\") resolved\
+    \ \"planner-session-values\")\n    (not (empty_list? (car (eval (compile_scan_access '(\"id\") resolved true false)))))\n\
+    \    (empty_list? (car (eval (compile_scan_access '(\"id\") (callback (list opaque (symbol \"x\"))) true false))))))\n"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: The same bounded visitor accepts 64 scalar nodes and refuses the next one
+  scm: "(begin\n  (define params (list (symbol \"x\")))\n  (define exact (cons 'and (append (produceN 62) (symbol \"x\"))))\n\
+    \  (define over (cons 'and (append (produceN 63) (symbol \"x\"))))\n  (define exact_callback (list 'lambda params exact))\n\
+    \  (define over_callback (list 'lambda params over))\n  (and (scan_plan_feedback_possible? '(\"id\") exact_callback \"\
+    planner-session-values\")\n    (not (scan_plan_feedback_possible? '(\"id\") over_callback \"planner-session-values\"))\n\
+    \    (not (nil? (scan_plan_feedback_visit exact params '(\"id\") (list '() '() 0) nil)))\n    (nil? (scan_plan_feedback_visit\
+    \ over params '(\"id\") (list '() '() 0) nil))))\n"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Potential binding is a lower bound and does not waive the actual 64-node compiler limit
+  scm: "(begin\n  (define planning (sql_queryplan_compile_session (newsession) nil)) (planning \"fba_small\" 7)\n  (define\
+    \ body (cons 'and (append (map (produceN 62) (lambda (_i) (list 'session \"fba_small\"))) (symbol \"x\"))))\n  (define\
+    \ callback (list 'lambda (list (symbol \"x\")) body))\n  (define bound (planner_bind_session_values callback planning))\n\
+    \  (and (scan_plan_feedback_possible? '(\"id\") callback \"planner-session-values\")\n    (empty_list? (car (eval (compile_scan_access\
+    \ '(\"id\") bound true))))))\n"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Unsupported branches remain unsupported even inside a literal dead IF arm
+  scm: "(begin\n  (define params (list (symbol \"x\")))\n  (define callback (list 'lambda params\n    (list 'if false (list\
+    \ 'membership_requirement_probe (lambda () (error \"descriptor executed\")) (symbol \"x\"))\n      (list 'equal?? (symbol\
+    \ \"x\") 7))))\n  (and (not (scan_plan_feedback_possible? '(\"id\") callback \"planner-session-values\"))\n    (empty_list?\
+    \ (car (eval (compile_scan_access '(\"id\") callback true false))))))\n"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: An owner-absent producer keeps the original positive-budget contract
+  scm: "(begin\n  (define calls (newsession)) (calls \"count\" 0)\n  (define callback (list 'lambda (list (symbol \"x\"))\n\
+    \    (list 'membership_requirement_probe (lambda () (error \"not a scalar\")) (symbol \"x\"))))\n  (define value (list\
+    \ (list 'value 0.375) (list 'known true)))\n  (define result (planner_filter_feedback_observation nil nil nil '(\"id\"\
+    ) callback 512 nil\n    (lambda (budget) (begin (calls \"count\" (+ (calls \"count\") 1))\n      (if (equal? budget 512)\
+    \ value (error \"producer budget changed\"))))))\n  (and (equal? (calls \"count\") 1) (expression_equal? result (list\
+    \ value nil))))\n"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: An invalid existing observation owner still refuses before unsupported preflight
+  scm: "(begin\n  (define planning (sql_queryplan_compile_session (newsession) nil))\n  (define owner (planning \"__memcp_queryplan_filter_observations\"\
+    )) (define status (nth owner 3))\n  (define callback (list 'lambda (list (symbol \"x\")) (list 'membership_requirement_probe\
+    \ nil (symbol \"x\"))))\n  (status \"invalid\" true)\n  (try (lambda () (begin\n    (define refused (try (lambda () (begin\n\
+    \      (planner_filter_feedback_observation nil nil nil '(\"id\") callback 0 planning\n        (lambda (_budget) (error\
+    \ \"invalid owner producer ran\"))) false))\n      (lambda (failure) (regexp_test (concat failure) \"filter observation\
+    \ was reentered during compilation\"))))\n    (status \"invalid\" nil) refused))\n    (lambda (failure) (begin (status\
+    \ \"invalid\" nil) (error failure)))))\n"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Unknown abstract profiles refuse while unproved formals retain the full old path
+  scm: "(begin\n  (define ordinary (list 'lambda (list (symbol \"x\")) (list '+ (symbol \"x\") 7)))\n  (define non_symbol\
+    \ (list 'lambda (list (list 'session \"formal\")) (list '+ (symbol \"x\") 7)))\n  (define too_many (list 'lambda (map\
+    \ (produceN 65) (lambda (n) (symbol (concat \"x\" n))))\n    (list 'membership_requirement_probe nil nil)))\n  (define\
+    \ indirect_columns (list 'quote (list \"id\")))\n  (define bad_profile (try (lambda () (begin\n    (scan_plan_feedback_possible?\
+    \ '(\"id\") ordinary \"unknown-profile\") false))\n    (lambda (failure) (regexp_test (concat failure) \"unsupported scan\
+    \ feedback binding profile\"))))\n  (define bad_visitor (try (lambda () (begin\n    (scan_plan_feedback_visit (symbol\
+    \ \"x\") (list (symbol \"x\")) '(\"id\") (list '() '() 0) \"unknown-profile\") false))\n    (lambda (failure) (regexp_test\
+    \ (concat failure) \"unsupported scan feedback binding profile\"))))\n  (define rejects_profile (lambda (profile) (and\n\
+    \    (try (lambda () (begin\n      (scan_plan_feedback_possible? '(\"id\") ordinary profile) false))\n      (lambda (failure)\
+    \ (regexp_test (concat failure) \"unsupported scan feedback binding profile\")))\n    (try (lambda () (begin\n      (scan_plan_feedback_visit\
+    \ (symbol \"x\") (list (symbol \"x\")) '(\"id\") (list '() '() 0) profile) false))\n      (lambda (failure) (regexp_test\
+    \ (concat failure) \"unsupported scan feedback binding profile\"))))))\n  (and bad_profile bad_visitor (rejects_profile\
+    \ true) (rejects_profile 0)\n    (scan_plan_feedback_possible? '(\"id\") non_symbol \"planner-session-values\")\n    (scan_plan_feedback_possible?\
+    \ '(\"id\") too_many \"planner-session-values\")\n    (scan_plan_feedback_possible? indirect_columns ordinary \"planner-session-values\"\
+    )\n    (scan_plan_feedback_possible? '(\"id\") (lambda (x) x) \"planner-session-values\")\n    (expression_equal?\n  \
+    \    (scan_plan_feedback_visit (list '+ (symbol \"x\") 7) (list (symbol \"x\")) '(\"id\") (list '() '() 0) nil)\n    \
+    \  (scan_plan_feedback_visit (list '+ (symbol \"x\") 7) (list (symbol \"x\")) '(\"id\") (list '() '() 0) \"planner-session-values\"\
+    ))))\n"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Accepted scalar feedback still carries exact runtime binding and generation guards
+  scm: "(begin\n  (define handle (table \"memcp-tests\" false \"fba_items\" false nil))\n  (define source (list \"f\" \"memcp-tests\"\
+    \ \"fba_items\" false nil (sql_relation_declarations \"memcp-tests\" \"fba_items\" nil)))\n  (define actual (newsession))\
+    \ (actual \"owner\" 7)\n  (define planning (sql_queryplan_compile_session actual nil))\n  (define callback (list 'lambda\
+    \ (list (symbol \"x\")) (list 'equal?? (symbol \"x\") (list 'session \"owner\"))))\n  (define bound (planner_bind_session_values\
+    \ callback planning))\n  (define access (eval (compile_scan_access '(\"owner_id\") bound)))\n  (define values (map (cadr\
+    \ access) (lambda (value) (eval value))))\n  (define count (scan nil handle (car access) values '(\"owner_id\") (eval\
+    \ (optimize bound))\n    '() scan_count 0 + false))\n  (define observation (planner_filter_feedback_observation source\
+    \ handle nil '(\"owner_id\") callback 0 planning\n    (lambda (_budget) (error \"metadata consumer sampled\"))))\n  (define\
+    \ estimate (cadr observation))\n  (define guard (sql_queryplan_compile_formula nil (sql_queryplan_guard_from_session planning)\
+    \ (list 'session 'tx 'resultrow 'resultfields)))\n  (define before (guard actual nil nil nil))\n  (actual \"owner\" 8)\
+    \ (define changed (guard actual nil nil nil))\n  (actual \"owner\" 7) (define restored (guard actual nil nil nil))\n \
+    \ (and (equal? count 2) (equal? (qassoc_get estimate 'value nil) 0.4)\n    (equal? (qassoc_get estimate 'source nil) 'scan_feedback)\n\
+    \    before (not changed) restored))\n"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Actual cached SQL keeps complete membership values across session bindings
+  scm: "(begin\n  (define cache (newcachemap)) (define session (newsession))\n  (session \"username\" \"root\") (session \"\
+    schema\" \"memcp-tests\")\n  (define state (newsession))\n  (define sql \"SELECT i.id,i.label FROM fba_items i WHERE i.id>@floor\
+    \ AND EXISTS(SELECT 1 FROM fba_access a WHERE a.viewer=@viewer AND a.owner_id=i.owner_id) ORDER BY i.id\")\n  (define\
+    \ run (lambda (viewer floor) (begin\n    (session \"viewer\" viewer) (session \"floor\" floor) (state \"rows\" '())\n\
+    \    (sql_execute_formula session nil\n      (cached_parse cache \"sql\" (list parse_sql) \"memcp-tests\" sql nil \"root\"\
+    \ session true nil)\n      (lambda (row) (state \"rows\" (append (state \"rows\") (list (cadr row) (nth row 3)))))\n \
+    \     (lambda (_fields) nil) (list))\n    (state \"rows\"))))\n  (list (run 101 0) (run 102 0) (run 103 4) (run nil 0)\
+    \ (run 101 0)))\n"
+  expect:
+    result:
+    - - - 1
+        - one
+      - - 4
+        - null
+    - - - 2
+        - two
+    - - - 5
+        - five
+    - []
+    - - - 1
+        - one
+      - - 4
+        - null
+  critical: true
+  max_time: 5
+- name: Complete ordinary stored rows retain their original INT TEXT and NULL values
+  sql: SELECT id,owner_id,label FROM fba_items ORDER BY id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      owner_id: 7
+      label: one
+    - id: 2
+      owner_id: 8
+      label: two
+    - id: 3
+      owner_id: null
+      label: three
+    - id: 4
+      owner_id: 7
+      label: null
+    - id: 5
+      owner_id: 9
+      label: five
+  critical: true
+  max_time: 5
+- name: Bindable two-formal lists retain the actual bound-codec path
+  scm: "(begin\n  (define planning (sql_queryplan_compile_session (newsession) nil))\n  (planning (symbol \"fba_formal\")\
+    \ 7)\n  (map (list (symbol \"session\") (symbol \"session_globalvar\")) (lambda (head) (begin\n    (define params (list\
+    \ head (symbol \"fba_formal\")))\n    (define callback (list 'lambda params (symbol \"quote\")))\n    (define bound (planner_bind_session_values\
+    \ callback planning))\n    (define unbound_access (eval (compile_scan_access '(\"id\" \"owner_id\") callback true false)))\n\
+    \    (define bound_access (eval (compile_scan_access '(\"id\" \"owner_id\") bound true false)))\n    (list (empty_list?\
+    \ (car unbound_access))\n      (not (empty_list? (car bound_access)))\n      (scan_plan_feedback_possible? '(\"id\" \"\
+    owner_id\") callback \"planner-session-values\"))))))\n"
+  expect:
+    result:
+    - - true
+      - true
+      - true
+    - - true
+      - true
+      - true
+  critical: true
+  max_time: 5
+cleanup:
+- sql: DROP TABLE IF EXISTS fba_access
+- sql: DROP TABLE IF EXISTS fba_items

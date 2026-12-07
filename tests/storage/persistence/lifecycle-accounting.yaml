@@ -69,6 +69,7 @@ test_cases:
         (table "memcp-tests" false "lifecycle_accounting" false nil)
         "cached_length" "int" '() '("temp" true)
         '("payload") (lambda (payload) (strlen payload)))
+
   - name: "Repeated temp-column preparation sets rather than accumulates its size"
     scm: |
       (begin

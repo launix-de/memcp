@@ -55,6 +55,7 @@ setup:
         (rebuild (table "memcp-tests" false "so_730_large_products" false nil) true true)
         (rebuild (table "memcp-tests" false "so_730_large_images" false nil) true true)
         true)
+
 test_cases:
   - name: "original-scale planner exposes all ordered join alternatives"
     sql: "EXPLAIN PHYSICAL SELECT i.id FROM so_730_large_products p JOIN so_730_large_images i ON i.product_unique_id = p.unique_id WHERE p.project_1 = 1 ORDER BY i.id LIMIT 1000 OFFSET 0"
@@ -83,8 +84,8 @@ test_cases:
     scm: |
       (begin
         (define tx (session "__memcp_tx"))
-        (define products (table "memcp-tests" false "so_730_large_products" false nil))
-        (define images (table "memcp-tests" false "so_730_large_images" false nil))
+        (define products (table "memcp-tests" false "so_730_large_products" false tx))
+        (define images (table "memcp-tests" false "so_730_large_images" false tx))
         (define selected (scan_recset tx products (car (eval (cons (quote list) (slice (compile_scan_plan (quote scan) nil nil '("project_1") (scheme "(lambda (project_1) (equal? project_1 1))") '()) 3 5)))) (cadr (eval (cons (quote list) (slice (compile_scan_plan (quote scan) nil nil '("project_1") (scheme "(lambda (project_1) (equal? project_1 1))") '()) 3 5)))) '("project_1")
           (lambda (project_1) (equal? project_1 1))))
         (define lookup (recset_key_index tx selected '("unique_id") "join"))
@@ -93,12 +94,13 @@ test_cases:
             (lambda (product_unique_id) (lookup product_unique_id))))
           '("id") '(<) 0 0 1000 '() (lambda () 1) + 0 false 0))
         (if (equal? found 1000) "ok" (error "wrong batch result")))
+
   - name: "original-scale handwritten complete projected plan"
     scm: |
       (begin
         (define tx (session "__memcp_tx"))
-        (define products (table "memcp-tests" false "so_730_large_products" false nil))
-        (define images (table "memcp-tests" false "so_730_large_images" false nil))
+        (define products (table "memcp-tests" false "so_730_large_products" false tx))
+        (define images (table "memcp-tests" false "so_730_large_images" false tx))
         (define selected (scan_recset tx products (car (eval (cons (quote list) (slice (compile_scan_plan (quote scan) nil nil '("project_late") (scheme "(lambda (project_late) (equal? project_late 1))") '()) 3 5)))) (cadr (eval (cons (quote list) (slice (compile_scan_plan (quote scan) nil nil '("project_late") (scheme "(lambda (project_late) (equal? project_late 1))") '()) 3 5)))) '("project_late")
           (lambda (project_late) (equal? project_late 1))))
         (define projected (recset_project_join tx selected '("unique_id")
@@ -106,6 +108,7 @@ test_cases:
         (define found (scan_order tx projected (car (eval (cons (quote list) (slice (compile_scan_plan (quote scan) nil nil '() (scheme "(lambda () true)") '()) 3 5)))) (cadr (eval (cons (quote list) (slice (compile_scan_plan (quote scan) nil nil '() (scheme "(lambda () true)") '()) 3 5)))) '() (lambda () true)
           '("id") '(<) 0 0 1000 '() (lambda () 1) + 0 false 0))
         (if (equal? found 1000) "ok" (error "wrong projected result")))
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS so_730_large_images"
   - sql: "DROP TABLE IF EXISTS so_730_large_products"

@@ -1,0 +1,591 @@
+metadata:
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+  description: Exact-endpoint retirement-only declaration composition and unchanged mixed profile guards; commit rollback savepoint and recovery
+setup:
+- sql: DROP TRIGGER IF EXISTS TR_retire_cut_trigger
+- &id001
+  sql: DROP TABLE IF EXISTS retire_cut_child
+- &id002
+  sql: DROP TABLE IF EXISTS retire_cut_add
+- &id003
+  sql: DROP TABLE IF EXISTS retire_cut_check
+- &id004
+  sql: DROP TABLE IF EXISTS retire_cut_commit
+- &id005
+  sql: DROP TABLE IF EXISTS retire_cut_index
+- &id006
+  sql: DROP TABLE IF EXISTS retire_cut_marker
+- &id007
+  sql: DROP TABLE IF EXISTS retire_cut_other
+- &id008
+  sql: DROP TABLE IF EXISTS retire_cut_parent
+- &id009
+  sql: DROP TABLE IF EXISTS retire_cut_prefix
+- &id010
+  sql: DROP TABLE IF EXISTS retire_cut_reverse
+- &id011
+  sql: DROP TABLE IF EXISTS retire_cut_rewind_all
+- &id012
+  sql: DROP TABLE IF EXISTS retire_cut_rollback
+- &id013
+  sql: DROP TABLE IF EXISTS retire_cut_state
+- &id014
+  sql: DROP TABLE IF EXISTS retire_cut_trigger
+- &id015
+  sql: DROP TABLE IF EXISTS retire_cut_trigger_audit
+- &id016
+  sql: DROP TABLE IF EXISTS retire_cut_unrelated
+- &id017
+  sql: DROP TABLE IF EXISTS retire_cut_wal
+- &id018
+  sql: DROP TABLE IF EXISTS retire_cut_wal_new
+- &id019
+  sql: DROP TABLE IF EXISTS retire_cut_wal_old
+- &id020
+  sql: DROP TABLE IF EXISTS retire_cut_wal_prefix
+cleanup:
+- sql: DROP TRIGGER IF EXISTS TR_retire_cut_trigger
+- *id001
+- *id002
+- *id003
+- *id004
+- *id005
+- *id006
+- *id007
+- *id008
+- *id009
+- *id010
+- *id011
+- *id012
+- *id013
+- *id014
+- *id015
+- *id016
+- *id017
+- *id018
+- *id019
+- *id020
+test_cases:
+- name: Exact key and default retirement commits without a namespace constructor
+  tds:
+    statements:
+    - connection: owner
+      sql: CREATE TABLE retire_cut_commit(id INT NOT NULL,note INT NULL CONSTRAINT DF_retire_cut_commit DEFAULT(9),CONSTRAINT
+        PK_retire_cut_commit PRIMARY KEY(id)); INSERT INTO retire_cut_commit(id,note) VALUES(1,10),(2,NULL); CREATE
+        TABLE retire_cut_marker(id INT PRIMARY KEY,note INT); INSERT INTO retire_cut_marker VALUES(1,0)
+    - connection: owner
+      sql: BEGIN TRANSACTION; UPDATE retire_cut_marker SET note=7 WHERE id=1; ALTER TABLE retire_cut_commit DROP
+        CONSTRAINT PK_retire_cut_commit; ALTER TABLE retire_cut_commit DROP CONSTRAINT DF_retire_cut_commit; DROP
+        TABLE retire_cut_commit; COMMIT TRANSACTION
+    - connection: owner
+      sql: SELECT CASE WHEN OBJECT_ID(N'dbo.retire_cut_commit',N'U') IS NULL THEN 1 ELSE 0 END AS absent,@@TRANCOUNT
+        AS depth
+      expect:
+        rows: 1
+        data:
+        - absent: 1
+          depth: 0
+    - connection: observer
+      sql: SELECT id,note FROM retire_cut_marker ORDER BY id,note
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          note: 7
+- name: Whole rollback restores old rows primary key and named default
+  tds:
+    statements:
+    - connection: owner
+      sql: CREATE TABLE retire_cut_rollback(id INT NOT NULL,note INT NULL CONSTRAINT DF_retire_cut_rollback DEFAULT(9),CONSTRAINT
+        PK_retire_cut_rollback PRIMARY KEY(id)); INSERT INTO retire_cut_rollback(id,note) VALUES(1,10),(2,NULL)
+    - connection: owner
+      sql: BEGIN TRANSACTION; ALTER TABLE retire_cut_rollback DROP CONSTRAINT PK_retire_cut_rollback; ALTER TABLE
+        retire_cut_rollback DROP CONSTRAINT DF_retire_cut_rollback; DROP TABLE retire_cut_rollback
+    - connection: owner
+      sql: SELECT CASE WHEN OBJECT_ID(N'dbo.retire_cut_rollback',N'U') IS NULL THEN 1 ELSE 0 END AS absent,@@TRANCOUNT
+        AS depth
+      expect:
+        rows: 1
+        data:
+        - absent: 1
+          depth: 1
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY INSERT INTO retire_cut_rollback(id,note) VALUES(1,99);
+        END TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: INSERT INTO retire_cut_rollback(id) VALUES(3)
+    - connection: owner
+      sql: SELECT id,note FROM retire_cut_rollback ORDER BY id,note
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          note: 10
+        - id: 2
+          note: null
+        - id: 3
+          note: 9
+- name: Rewinding only the table cut revives the exact key and default removal prefix
+  tds:
+    statements:
+    - connection: owner
+      sql: CREATE TABLE retire_cut_prefix(id INT NOT NULL,note INT NULL CONSTRAINT DF_retire_cut_prefix DEFAULT(9),CONSTRAINT
+        PK_retire_cut_prefix PRIMARY KEY(id)); INSERT INTO retire_cut_prefix(id,note) VALUES(1,10),(2,NULL)
+    - connection: owner
+      sql: BEGIN TRANSACTION; ALTER TABLE retire_cut_prefix DROP CONSTRAINT PK_retire_cut_prefix; ALTER TABLE retire_cut_prefix
+        DROP CONSTRAINT DF_retire_cut_prefix; SAVE TRANSACTION before_cut; DROP TABLE retire_cut_prefix; ROLLBACK
+        TRANSACTION before_cut; COMMIT TRANSACTION
+    - connection: owner
+      sql: INSERT INTO retire_cut_prefix(id) VALUES(1),(3)
+    - connection: owner
+      sql: SELECT id,note FROM retire_cut_prefix ORDER BY id,note
+      expect:
+        rows: 4
+        data:
+        - id: 1
+          note: null
+        - id: 1
+          note: 10
+        - id: 2
+          note: null
+        - id: 3
+          note: null
+- name: Rewinding before predecessor removals restores full original enforcement
+  tds:
+    statements:
+    - connection: owner
+      sql: CREATE TABLE retire_cut_rewind_all(id INT NOT NULL,note INT NULL CONSTRAINT DF_retire_cut_rewind_all
+        DEFAULT(9),CONSTRAINT PK_retire_cut_rewind_all PRIMARY KEY(id)); INSERT INTO retire_cut_rewind_all(id,note)
+        VALUES(1,10),(2,NULL)
+    - connection: owner
+      sql: BEGIN TRANSACTION; SAVE TRANSACTION before_all; ALTER TABLE retire_cut_rewind_all DROP CONSTRAINT PK_retire_cut_rewind_all;
+        ALTER TABLE retire_cut_rewind_all DROP CONSTRAINT DF_retire_cut_rewind_all; DROP TABLE retire_cut_rewind_all;
+        ROLLBACK TRANSACTION before_all; COMMIT TRANSACTION
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY INSERT INTO retire_cut_rewind_all(id,note) VALUES(1,99);
+        END TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: INSERT INTO retire_cut_rewind_all(id) VALUES(3)
+    - connection: owner
+      sql: SELECT id,note FROM retire_cut_rewind_all ORDER BY id,note
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          note: 10
+        - id: 2
+          note: null
+        - id: 3
+          note: 9
+- name: Standalone nonunique index retirement is dead at the exact table cut
+  tds:
+    statements:
+    - connection: owner
+      sql: CREATE TABLE retire_cut_index(id INT,note INT); INSERT INTO retire_cut_index VALUES(1,10),(2,NULL); CREATE
+        INDEX IX_retire_cut_index ON retire_cut_index(note)
+    - connection: owner
+      sql: BEGIN TRANSACTION; DROP INDEX IX_retire_cut_index ON retire_cut_index; DROP TABLE retire_cut_index; COMMIT
+        TRANSACTION
+    - connection: owner
+      sql: SELECT CASE WHEN OBJECT_ID(N'dbo.retire_cut_index',N'U') IS NULL THEN 1 ELSE 0 END AS absent,@@TRANCOUNT
+        AS depth
+      expect:
+        rows: 1
+        data:
+        - absent: 1
+          depth: 0
+- name: An enforcing ADD cannot borrow the retirement-only profile
+  tds:
+    statements:
+    - connection: owner
+      sql: CREATE TABLE retire_cut_add(id INT NOT NULL,note INT NULL CONSTRAINT DF_retire_cut_add DEFAULT(9),CONSTRAINT
+        PK_retire_cut_add PRIMARY KEY(id)); INSERT INTO retire_cut_add(id,note) VALUES(1,10),(2,NULL)
+    - connection: owner
+      sql: BEGIN TRANSACTION; ALTER TABLE retire_cut_add ADD CONSTRAINT UQ_retire_cut_add UNIQUE(note)
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY DROP TABLE retire_cut_add; END TRY BEGIN CATCH
+        SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: IF @@TRANCOUNT>0 ROLLBACK TRANSACTION
+    - connection: owner
+      sql: SELECT id,note FROM retire_cut_add ORDER BY id,note
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          note: 10
+        - id: 2
+          note: null
+- name: A predecessor removal on another endpoint does not authorize this cut
+  tds:
+    statements:
+    - connection: owner
+      sql: CREATE TABLE retire_cut_other(id INT NOT NULL,note INT NULL CONSTRAINT DF_retire_cut_other DEFAULT(9),CONSTRAINT
+        PK_retire_cut_other PRIMARY KEY(id)); INSERT INTO retire_cut_other(id,note) VALUES(1,10),(2,NULL); CREATE
+        TABLE retire_cut_unrelated(id INT NOT NULL,note INT NULL CONSTRAINT DF_retire_cut_unrelated DEFAULT(9),CONSTRAINT
+        PK_retire_cut_unrelated PRIMARY KEY(id)); INSERT INTO retire_cut_unrelated(id,note) VALUES(1,10),(2,NULL)
+    - connection: owner
+      sql: BEGIN TRANSACTION; ALTER TABLE retire_cut_unrelated DROP CONSTRAINT PK_retire_cut_unrelated
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY DROP TABLE retire_cut_other; END TRY BEGIN CATCH
+        SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: IF @@TRANCOUNT>0 ROLLBACK TRANSACTION
+    - connection: owner
+      sql: SELECT id,note FROM retire_cut_other ORDER BY id,note
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          note: 10
+        - id: 2
+          note: null
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY INSERT INTO retire_cut_unrelated(id,note) VALUES(1,99);
+        END TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: SELECT id,note FROM retire_cut_unrelated ORDER BY id,note
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          note: 10
+        - id: 2
+          note: null
+- name: Foreign retirement remains under its existing joint endpoint owner
+  tds:
+    statements:
+    - connection: owner
+      sql: CREATE TABLE retire_cut_parent(id INT NOT NULL,note INT NULL CONSTRAINT DF_retire_cut_parent DEFAULT(9),CONSTRAINT
+        PK_retire_cut_parent PRIMARY KEY(id)); INSERT INTO retire_cut_parent(id,note) VALUES(1,10),(2,NULL); CREATE
+        TABLE retire_cut_child(id INT PRIMARY KEY,parent_id INT,CONSTRAINT FK_retire_cut_child FOREIGN KEY(parent_id)
+        REFERENCES retire_cut_parent(id)); INSERT INTO retire_cut_child VALUES(1,1)
+    - connection: owner
+      sql: BEGIN TRANSACTION; ALTER TABLE retire_cut_child DROP CONSTRAINT FK_retire_cut_child; ALTER TABLE retire_cut_parent
+        DROP CONSTRAINT PK_retire_cut_parent
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY DROP TABLE retire_cut_parent; END TRY BEGIN CATCH
+        SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: IF @@TRANCOUNT>0 ROLLBACK TRANSACTION
+    - connection: owner
+      sql: SELECT id,note FROM retire_cut_parent ORDER BY id,note
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          note: 10
+        - id: 2
+          note: null
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY INSERT INTO retire_cut_child VALUES(2,999); END
+        TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: SELECT id,parent_id FROM retire_cut_child ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          parent_id: 1
+- name: CHECK removal does not become exact-key retirement authority
+  tds:
+    statements:
+    - connection: owner
+      sql: CREATE TABLE retire_cut_check(id INT NOT NULL,note INT NULL CONSTRAINT DF_retire_cut_check DEFAULT(9),CONSTRAINT
+        PK_retire_cut_check PRIMARY KEY(id)); ALTER TABLE retire_cut_check ADD CONSTRAINT CK_retire_cut_check CHECK(note>=0);
+        INSERT INTO retire_cut_check(id,note) VALUES(1,10),(2,NULL)
+    - connection: owner
+      sql: BEGIN TRANSACTION; ALTER TABLE retire_cut_check DROP CONSTRAINT CK_retire_cut_check
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY DROP TABLE retire_cut_check; END TRY BEGIN CATCH
+        SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: IF @@TRANCOUNT>0 ROLLBACK TRANSACTION
+    - connection: owner
+      sql: SELECT id,note FROM retire_cut_check ORDER BY id,note
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          note: 10
+        - id: 2
+          note: null
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY INSERT INTO retire_cut_check(id,note) VALUES(3,-1);
+        END TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+- name: Constraint state changes retain their existing publication profile
+  tds:
+    statements:
+    - connection: owner
+      sql: CREATE TABLE retire_cut_state(id INT NOT NULL,note INT NULL CONSTRAINT DF_retire_cut_state DEFAULT(9),CONSTRAINT
+        PK_retire_cut_state PRIMARY KEY(id)); ALTER TABLE retire_cut_state ADD CONSTRAINT CK_retire_cut_state CHECK(note>=0);
+        INSERT INTO retire_cut_state(id,note) VALUES(1,10),(2,NULL)
+    - connection: owner
+      sql: BEGIN TRANSACTION; ALTER TABLE retire_cut_state ADD CONSTRAINT CK_retire_cut_state_pending CHECK(note<100);
+        ALTER TABLE retire_cut_state NOCHECK CONSTRAINT CK_retire_cut_state_pending
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY DROP TABLE retire_cut_state; END TRY BEGIN CATCH
+        SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: IF @@TRANCOUNT>0 ROLLBACK TRANSACTION
+    - connection: owner
+      sql: SELECT id,note FROM retire_cut_state ORDER BY id,note
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          note: 10
+        - id: 2
+          note: null
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY INSERT INTO retire_cut_state(id,note) VALUES(3,-1);
+        END TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+- name: A retired endpoint cannot accept a later key mutation
+  tds:
+    statements:
+    - connection: owner
+      sql: CREATE TABLE retire_cut_reverse(id INT NOT NULL,note INT NULL CONSTRAINT DF_retire_cut_reverse DEFAULT(9),CONSTRAINT
+        PK_retire_cut_reverse PRIMARY KEY(id)); INSERT INTO retire_cut_reverse(id,note) VALUES(1,10),(2,NULL)
+    - connection: owner
+      sql: BEGIN TRANSACTION; ALTER TABLE retire_cut_reverse DROP CONSTRAINT PK_retire_cut_reverse; ALTER TABLE
+        retire_cut_reverse DROP CONSTRAINT DF_retire_cut_reverse; DROP TABLE retire_cut_reverse
+    - connection: owner
+      sql: ALTER TABLE retire_cut_reverse ADD CONSTRAINT UQ_retire_cut_reverse UNIQUE(note)
+      expect:
+        error: true
+        contains:
+        - missing-column
+        - 'Column does not exist: note'
+    - connection: owner
+      sql: IF @@TRANCOUNT>0 ROLLBACK TRANSACTION
+    - connection: owner
+      sql: SELECT id,note FROM retire_cut_reverse ORDER BY id,note
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          note: 10
+        - id: 2
+          note: null
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY INSERT INTO retire_cut_reverse(id,note) VALUES(1,99);
+        END TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+- name: User trigger removals cannot borrow exact-key retirement authority
+  tds:
+    statements:
+    - connection: owner
+      sql: CREATE TABLE retire_cut_trigger(id INT NOT NULL,note INT NULL CONSTRAINT DF_retire_cut_trigger DEFAULT(9),CONSTRAINT
+        PK_retire_cut_trigger PRIMARY KEY(id)); INSERT INTO retire_cut_trigger(id,note) VALUES(1,10),(2,NULL); CREATE
+        TABLE retire_cut_trigger_audit(id INT,note INT)
+    - connection: owner
+      sql: CREATE TRIGGER TR_retire_cut_trigger ON retire_cut_trigger AFTER UPDATE AS BEGIN INSERT INTO retire_cut_trigger_audit(id,note)
+        SELECT id,note FROM inserted; END
+    - connection: owner
+      sql: BEGIN TRANSACTION; DROP TRIGGER TR_retire_cut_trigger
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY DROP TABLE retire_cut_trigger; END TRY BEGIN CATCH
+        SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: IF @@TRANCOUNT>0 ROLLBACK TRANSACTION
+    - connection: owner
+      sql: SELECT id,note FROM retire_cut_trigger ORDER BY id,note
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          note: 10
+        - id: 2
+          note: null
+    - connection: owner
+      sql: UPDATE retire_cut_trigger SET note=11 WHERE id=1
+    - connection: owner
+      sql: SELECT id,note FROM retire_cut_trigger_audit ORDER BY id,note
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          note: 11
+- name: Prepare committed pure cut mixed namespace and rewound key prefix for real recovery
+  tds:
+    statements:
+    - connection: owner
+      sql: CREATE TABLE retire_cut_wal(id INT NOT NULL,note INT NULL CONSTRAINT DF_retire_cut_wal DEFAULT(9),CONSTRAINT
+        PK_retire_cut_wal PRIMARY KEY(id)); INSERT INTO retire_cut_wal(id,note) VALUES(1,10),(2,NULL); CREATE TABLE
+        retire_cut_wal_old(id INT NOT NULL,note INT NULL CONSTRAINT DF_retire_cut_wal_old DEFAULT(9),CONSTRAINT
+        PK_retire_cut_wal_old PRIMARY KEY(id)); INSERT INTO retire_cut_wal_old(id,note) VALUES(1,10),(2,NULL); CREATE
+        TABLE retire_cut_wal_prefix(id INT NOT NULL,note INT NULL CONSTRAINT DF_retire_cut_wal_prefix DEFAULT(9),CONSTRAINT
+        PK_retire_cut_wal_prefix PRIMARY KEY(id)); INSERT INTO retire_cut_wal_prefix(id,note) VALUES(1,10),(2,NULL)
+    - connection: owner
+      sql: BEGIN TRANSACTION; ALTER TABLE retire_cut_wal DROP CONSTRAINT PK_retire_cut_wal; ALTER TABLE retire_cut_wal
+        DROP CONSTRAINT DF_retire_cut_wal; DROP TABLE retire_cut_wal; COMMIT TRANSACTION
+    - connection: owner
+      sql: BEGIN TRANSACTION; ALTER TABLE retire_cut_wal_old DROP CONSTRAINT PK_retire_cut_wal_old; ALTER TABLE
+        retire_cut_wal_old DROP CONSTRAINT DF_retire_cut_wal_old; DROP TABLE retire_cut_wal_old; CREATE TABLE retire_cut_wal_new(id
+        INT NOT NULL,note INT NULL CONSTRAINT DF_retire_cut_wal_new DEFAULT(4),CONSTRAINT PK_retire_cut_wal_new
+        PRIMARY KEY(id)); INSERT INTO retire_cut_wal_new(id) VALUES(7); COMMIT TRANSACTION
+    - connection: owner
+      sql: BEGIN TRANSACTION; ALTER TABLE retire_cut_wal_prefix DROP CONSTRAINT PK_retire_cut_wal_prefix; ALTER
+        TABLE retire_cut_wal_prefix DROP CONSTRAINT DF_retire_cut_wal_prefix; SAVE TRANSACTION keep_prefix; DROP
+        TABLE retire_cut_wal_prefix; ROLLBACK TRANSACTION keep_prefix; COMMIT TRANSACTION
+    - connection: owner
+      sql: INSERT INTO retire_cut_wal_prefix(id) VALUES(1),(3)
+- name: Hard crash after committed retirement decisions
+  scm: (crash)
+  expect:
+    interrupted_ok: true
+- name: Restart through the existing runner-owned lifecycle
+  action: restart
+- name: WAL replay retains only the accepted cut and preserves the rewound prefix
+  tds:
+    statements:
+    - connection: owner
+      sql: SELECT CASE WHEN OBJECT_ID(N'dbo.retire_cut_wal',N'U') IS NULL THEN 1 ELSE 0 END AS absent,@@TRANCOUNT
+        AS depth
+      expect:
+        rows: 1
+        data:
+        - absent: 1
+          depth: 0
+    - connection: owner
+      sql: SELECT CASE WHEN OBJECT_ID(N'dbo.retire_cut_wal_old',N'U') IS NULL THEN 1 ELSE 0 END AS absent,@@TRANCOUNT
+        AS depth
+      expect:
+        rows: 1
+        data:
+        - absent: 1
+          depth: 0
+    - connection: owner
+      sql: SELECT id,note FROM retire_cut_wal_new ORDER BY id,note
+      expect:
+        rows: 1
+        data:
+        - id: 7
+          note: 4
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY INSERT INTO retire_cut_wal_new(id) VALUES(7);
+        END TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: SELECT id,note FROM retire_cut_wal_prefix ORDER BY id,note
+      expect:
+        rows: 4
+        data:
+        - id: 1
+          note: null
+        - id: 1
+          note: 10
+        - id: 2
+          note: null
+        - id: 3
+          note: null
+- name: Checkpoint rebuild through ordinary shutdown
+  syntax: mysql
+  sql: SHUTDOWN
+  restart_timeout: 60
+  expect:
+    rows: 0
+- name: Checkpoint recovery retains all committed rows defaults keys and absence facts
+  tds:
+    statements:
+    - connection: owner
+      sql: SELECT CASE WHEN OBJECT_ID(N'dbo.retire_cut_wal',N'U') IS NULL THEN 1 ELSE 0 END AS absent,@@TRANCOUNT
+        AS depth
+      expect:
+        rows: 1
+        data:
+        - absent: 1
+          depth: 0
+    - connection: owner
+      sql: SELECT CASE WHEN OBJECT_ID(N'dbo.retire_cut_wal_old',N'U') IS NULL THEN 1 ELSE 0 END AS absent,@@TRANCOUNT
+        AS depth
+      expect:
+        rows: 1
+        data:
+        - absent: 1
+          depth: 0
+    - connection: owner
+      sql: SELECT id,note FROM retire_cut_wal_new ORDER BY id,note
+      expect:
+        rows: 1
+        data:
+        - id: 7
+          note: 4
+    - connection: owner
+      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY INSERT INTO retire_cut_wal_new(id) VALUES(7);
+        END TRY BEGIN CATCH SET @rejected=1; END CATCH; SELECT @rejected AS rejected
+      expect:
+        rows: 1
+        data:
+        - rejected: 1
+    - connection: owner
+      sql: SELECT id,note FROM retire_cut_wal_prefix ORDER BY id,note
+      expect:
+        rows: 4
+        data:
+        - id: 1
+          note: null
+        - id: 1
+          note: 10
+        - id: 2
+          note: null
+        - id: 3
+          note: null

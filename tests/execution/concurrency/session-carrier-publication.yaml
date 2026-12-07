@@ -303,6 +303,7 @@ test_cases:
             (car (eval (compile_scan_access '() (scheme "(lambda () true)")))) (cadr (eval (compile_scan_access '() (scheme "(lambda () true)")))) '() (lambda () true)
             '("amount") (lambda (acc amount) (+ acc amount))
             0 +)))
+
   - name: "Build a second computed cache over the first cache"
     scm: |
       (createcolumn
@@ -315,6 +316,7 @@ test_cases:
             (car (eval (compile_scan_access '() (scheme "(lambda () true)")))) (cadr (eval (compile_scan_access '() (scheme "(lambda () true)")))) '() (lambda () true)
             '("total") (lambda (acc total) (+ acc (* total 2)))
             0 +)))
+
   - name: "Nested computed cache has its initial value"
     sql: "SELECT doubled_total FROM scp_outer_cache WHERE id = 1"
     expect:
@@ -355,6 +357,7 @@ test_cases:
               '("id")
               (lambda (inner_id) (+ inner_id 1)))
             (+ id 2))))
+
   - name: "Nested same-table column preparation publishes both values"
     sql: "SELECT nested_inner, nested_outer FROM scp_middle_cache WHERE id = 1"
     expect:

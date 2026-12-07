@@ -1,3 +1,10 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Fixture preparation and cleanup are explicit cases so unsupported DDL stays visible.
+# Unimplemented exact decimal/money specifications remain noncritical.
+# Existing critical specifications retain their regression gates.
+# Future generic multi-precision integers can carry coefficients; frontend compile-time
+# type information can apply scale corrections without storage/runtime type checks.
 metadata:
   version: '1.0'
   description: Exact numeric values, casts and arithmetic in t-sql mode
@@ -17,7 +24,8 @@ test_cases:
 - sql: DROP TABLE IF EXISTS dbo.tsql_unary_exact_data
   name: 'Fixture setup 005: DROP TABLE IF EXISTS dbo.tsql_unary_exact_data'
 - sql: CREATE TABLE dbo.tsql_unary_exact_data (id INT PRIMARY KEY,d DECIMAL(38,18),f NUMERIC(38,38),m MONEY,sm SMALLMONEY)
-  name: 'Fixture setup 006: CREATE TABLE dbo.tsql_unary_exact_data (id INT PRIMARY KEY,d DECIMAL(38,18),f NUMERIC(38,38),m MONEY'
+  name: 'Fixture setup 006: CREATE TABLE dbo.tsql_unary_exact_data (id INT PRIMARY KEY,d DECIMAL(38,18),f NUMERIC(38,38),m
+    MONEY'
 - sql: INSERT dbo.tsql_unary_exact_data VALUES (1,99999999999999999999.999999999999999999,0.12345678901234567890123456789012345678,922337203685477.5807,214748.3647)
   name: 'Fixture setup 007: INSERT dbo.tsql_unary_exact_data VALUES (1,99999999999999999999.999999999999999999,0.123456789012345'
   noncritical: true
@@ -139,7 +147,18 @@ test_cases:
   expect:
     error: true
 - name: Actual booleans retain zero and one numeric conversion
-  scm: "(begin\n  (define decimal_text (lambda (value)\n    (tsql_cast_bound (tsql_cast_bound value '(\"BIT\") '(\"DECIMAL\" 5 2)) '(\"DECIMAL\" 5 2) '(\"VARCHAR\" 20))))\n  (and (expression_equal? (decimal_text true) \"1.00\")\n    (expression_equal? (decimal_text false) \"0.00\")\n    (expression_equal? (tsql_cast_bound true '(\"BIT\") '(\"INT\")) tsql_i1)\n    (expression_equal? (tsql_cast_bound false '(\"BIT\") '(\"INT\")) tsql_i0)\n    (expression_equal? (tsql_cast_bound true '(\"BIT\") '(\"FLOAT\")) tsql_i1)\n    (expression_equal? (tsql_cast_bound false '(\"BIT\") '(\"FLOAT\")) tsql_i0)\n    (expression_equal? (tsql_cast_bound true '(\"BIT\") '(\"BIT\")) true)\n    (expression_equal? (tsql_cast_bound false '(\"BIT\") '(\"BIT\")) false)))\n"
+  scm: |
+    (begin
+      (define decimal_text (lambda (value)
+        (tsql_cast_bound (tsql_cast_bound value '("BIT") '("DECIMAL" 5 2)) '("DECIMAL" 5 2) '("VARCHAR" 20))))
+      (and (expression_equal? (decimal_text true) "1.00")
+        (expression_equal? (decimal_text false) "0.00")
+        (expression_equal? (tsql_cast_bound true '("BIT") '("INT")) tsql_i1)
+        (expression_equal? (tsql_cast_bound false '("BIT") '("INT")) tsql_i0)
+        (expression_equal? (tsql_cast_bound true '("BIT") '("FLOAT")) tsql_i1)
+        (expression_equal? (tsql_cast_bound false '("BIT") '("FLOAT")) tsql_i0)
+        (expression_equal? (tsql_cast_bound true '("BIT") '("BIT")) true)
+        (expression_equal? (tsql_cast_bound false '("BIT") '("BIT")) false)))
   expect:
     result: true
   noncritical: true
@@ -206,7 +225,8 @@ test_cases:
 - name: Unary exact column update retains all coefficients
   sql: UPDATE dbo.tsql_unary_exact_data SET d=-d,f=-f,m=-m,sm=-sm WHERE id=1
 - name: Unary exact updated values retain monetary scale
-  sql: SELECT CAST(d AS VARCHAR(80)) AS d,CAST(f AS VARCHAR(80)) AS f,CONVERT(VARCHAR(40),m,2) AS m,CONVERT(VARCHAR(40),sm,2) AS sm FROM dbo.tsql_unary_exact_data WHERE id=1
+  sql: SELECT CAST(d AS VARCHAR(80)) AS d,CAST(f AS VARCHAR(80)) AS f,CONVERT(VARCHAR(40),m,2) AS m,CONVERT(VARCHAR(40),sm,2)
+    AS sm FROM dbo.tsql_unary_exact_data WHERE id=1
   expect:
     rows: 1
     data:
@@ -218,7 +238,15 @@ test_cases:
 - name: Unary exact literal update preserves signed maximum
   sql: UPDATE dbo.tsql_unary_exact_data SET d=-99999999999999999999.999999999999999999 WHERE id=1
 - name: Unary parameter update preserves maximum 38 digit integral coefficient
-  scm: "(begin\n  (define s (newsession))\n  (s \"tsql_bound:p\" true)\n  (s \"tsql_param_type:p\" '(\"DECIMAL\" 38 18))\n  (s \"tsql_param:p\" (tsql_cast_value \"99999999999999999999.999999999999999999\" '(\"DECIMAL\" 38 18)))\n  (sql_execute_formula s nil (sql_queryplan_compile_formula nil\n    (parse_tsql \"memcp-tests\" \"UPDATE dbo.tsql_unary_exact_data SET d=-@p WHERE id=1\" nil s nil) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs)))\n    (lambda rows true) (lambda fields true) '()))\n"
+  scm: |
+    (begin
+      (define s (newsession))
+      (s "tsql_bound:p" true)
+      (s "tsql_param_type:p" '("DECIMAL" 38 18))
+      (s "tsql_param:p" (tsql_cast_value "99999999999999999999.999999999999999999" '("DECIMAL" 38 18)))
+      (sql_execute_formula s nil (sql_queryplan_compile_formula nil
+        (parse_tsql "memcp-tests" "UPDATE dbo.tsql_unary_exact_data SET d=-@p WHERE id=1" nil s nil) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs)))
+        (lambda rows true) (lambda fields true) '()))
   noncritical: true
 - name: Unary updated maximum parameter remains exact
   sql: SELECT CAST(d AS VARCHAR(80)) AS value FROM dbo.tsql_unary_exact_data WHERE id=1
@@ -228,7 +256,15 @@ test_cases:
     - value: '-99999999999999999999.999999999999999999'
   noncritical: true
 - name: Unary parameter update uses its full declared scale
-  scm: "(begin\n  (define s (newsession))\n  (s \"tsql_bound:p\" true)\n  (s \"tsql_param_type:p\" '(\"NUMERIC\" 38 38))\n  (s \"tsql_param:p\" (tsql_cast_value \"0.12345678901234567890123456789012345678\" '(\"NUMERIC\" 38 38)))\n  (sql_execute_formula s nil (sql_queryplan_compile_formula nil\n    (parse_tsql \"memcp-tests\" \"UPDATE dbo.tsql_unary_exact_data SET f=-@p WHERE id=1\" nil s nil) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs)))\n    (lambda rows true) (lambda fields true) '()))\n"
+  scm: |
+    (begin
+      (define s (newsession))
+      (s "tsql_bound:p" true)
+      (s "tsql_param_type:p" '("NUMERIC" 38 38))
+      (s "tsql_param:p" (tsql_cast_value "0.12345678901234567890123456789012345678" '("NUMERIC" 38 38)))
+      (sql_execute_formula s nil (sql_queryplan_compile_formula nil
+        (parse_tsql "memcp-tests" "UPDATE dbo.tsql_unary_exact_data SET f=-@p WHERE id=1" nil s nil) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs)))
+        (lambda rows true) (lambda fields true) '()))
   noncritical: true
 - name: Unary updated parameter retains 38 fractional digits
   sql: SELECT CAST(f AS VARCHAR(80)) AS value FROM dbo.tsql_unary_exact_data WHERE id=1
@@ -241,7 +277,14 @@ test_cases:
   setup:
   - sql: DELETE FROM dbo.tsql_unary_exact_data WHERE id=1
   - sql: INSERT INTO dbo.tsql_unary_exact_data (id,f) VALUES (1,0.5)
-  scm: "(begin\n  (define s (newsession))\n  (tds_bind_parameters s (tds_bind_declarations \"memcp-tests\" \"@p NUMERIC(38,38)\")\n    (list (list \"name\" \"p\" \"flags\" 0 \"type\" (list \"kind\" 31) \"value\" nil)))\n  (sql_execute_formula s nil (sql_queryplan_compile_formula nil\n    (parse_tsql \"memcp-tests\" \"UPDATE dbo.tsql_unary_exact_data SET f=-@p WHERE id=1\" nil s nil) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs)))\n    (lambda rows true) (lambda fields true) '()))\n"
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@p NUMERIC(38,38)")
+        (list (list "name" "p" "flags" 0 "type" (list "kind" 31) "value" nil)))
+      (sql_execute_formula s nil (sql_queryplan_compile_formula nil
+        (parse_tsql "memcp-tests" "UPDATE dbo.tsql_unary_exact_data SET f=-@p WHERE id=1" nil s nil) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs)))
+        (lambda rows true) (lambda fields true) '()))
 - name: Unary bound NULL is stored through native UPDATE
   sql: SELECT f FROM dbo.tsql_unary_exact_data WHERE id=1
   expect:
@@ -297,13 +340,36 @@ test_cases:
   expect:
     error: true
 - name: Empty unary projection preserves exact types and promotes byte operands
-  scm: "(begin\n  (define fields (tds_describe \"memcp-tests\" \"SELECT TOP (0) -d AS d,-f AS f,-m AS m,-sm AS sm,-CAST(255 AS TINYINT) AS b FROM dbo.tsql_unary_exact_data\" \"\" (newsession)))\n  (define specs (map fields (lambda (field) (list (field \"sql_type\") (field \"precision\") (field \"scale\")))))\n  (if (equal? (slice specs 0 4) '('(\"DECIMAL\" 38 18) '(\"NUMERIC\" 38 38) '(\"MONEY\" nil 4) '(\"SMALLMONEY\" nil 4)))\n    (if (equal? ((nth fields 4) \"sql_type\") \"SMALLINT\") true (error \"unsigned negation did not promote metadata\"))\n    (error (concat \"empty unary projection changed exact metadata \" specs))))\n"
+  scm: |
+    (begin
+      (define fields (tds_describe "memcp-tests" "SELECT TOP (0) -d AS d,-f AS f,-m AS m,-sm AS sm,-CAST(255 AS TINYINT) AS b FROM dbo.tsql_unary_exact_data" "" (newsession)))
+      (define specs (map fields (lambda (field) (list (field "sql_type") (field "precision") (field "scale")))))
+      (if (equal? (slice specs 0 4) '('("DECIMAL" 38 18) '("NUMERIC" 38 38) '("MONEY" nil 4) '("SMALLMONEY" nil 4)))
+        (if (equal? ((nth fields 4) "sql_type") "SMALLINT") true (error "unsigned negation did not promote metadata"))
+        (error (concat "empty unary projection changed exact metadata " specs))))
   noncritical: true
 - name: Empty unary parameter metadata preserves null declarations
-  scm: "(begin\n  (define check (lambda (declaration) (begin\n    (define s (newsession))\n    (s \"tsql_bound:p\" true)\n    (s \"tsql_param:p\" nil)\n    (s \"tsql_param_type:p\" declaration)\n    (define field (car (tds_describe \"memcp-tests\" \"SELECT TOP (0) -@p AS value FROM dbo.tsql_unary_exact_data\" \"\" s)))\n    (list (field \"sql_type\") (field \"precision\") (field \"scale\")))))\n  (if (and (equal? (check '(\"DECIMAL\" 38 38)) '(\"DECIMAL\" 38 38))\n      (equal? (check '(\"DECIMAL\" 18 4)) '(\"DECIMAL\" 18 4))\n      (equal? (check '(\"SMALLMONEY\")) '(\"SMALLMONEY\" nil 4))) true\n    (error (concat \"unary null parameter changed declared metadata \" (check '(\"DECIMAL\" 38 38)) \" / \" (check '(\"DECIMAL\" 18 4)) \" / \" (check '(\"SMALLMONEY\"))))))\n"
+  scm: |
+    (begin
+      (define check (lambda (declaration) (begin
+        (define s (newsession))
+        (s "tsql_bound:p" true)
+        (s "tsql_param:p" nil)
+        (s "tsql_param_type:p" declaration)
+        (define field (car (tds_describe "memcp-tests" "SELECT TOP (0) -@p AS value FROM dbo.tsql_unary_exact_data" "" s)))
+        (list (field "sql_type") (field "precision") (field "scale")))))
+      (if (and (equal? (check '("DECIMAL" 38 38)) '("DECIMAL" 38 38))
+          (equal? (check '("DECIMAL" 18 4)) '("DECIMAL" 18 4))
+          (equal? (check '("SMALLMONEY")) '("SMALLMONEY" nil 4))) true
+        (error (concat "unary null parameter changed declared metadata " (check '("DECIMAL" 38 38)) " / " (check '("DECIMAL" 18 4)) " / " (check '("SMALLMONEY"))))))
   noncritical: true
 - name: Empty binary subtraction retains its independent precision rules
-  scm: "(begin\n  (define fields (tds_describe \"memcp-tests\" \"SELECT TOP (0) 0-f AS f,0-d AS d,0-CAST(1 AS DECIMAL(18,4)) AS small FROM dbo.tsql_unary_exact_data\" \"\" (newsession)))\n  (define specs (map fields (lambda (field) (list (field \"precision\") (field \"scale\")))))\n  (if (equal? specs '('(38 27) '(38 17) '(19 4))) true\n    (error \"unary fix changed binary subtraction metadata\")))\n"
+  scm: |
+    (begin
+      (define fields (tds_describe "memcp-tests" "SELECT TOP (0) 0-f AS f,0-d AS d,0-CAST(1 AS DECIMAL(18,4)) AS small FROM dbo.tsql_unary_exact_data" "" (newsession)))
+      (define specs (map fields (lambda (field) (list (field "precision") (field "scale")))))
+      (if (equal? specs '('(38 27) '(38 17) '(19 4))) true
+        (error "unary fix changed binary subtraction metadata")))
   noncritical: true
 - name: Unary negative Unicode text rejects before execution
   sql: SELECT -N'5' AS value
@@ -602,12 +668,23 @@ test_cases:
       amount: -12.35
   noncritical: true
 - name: Direct default column metadata preserves its declared precision and scale
-  scm: "(begin\n  (define field (cadr (tds_describe \"memcp-tests\" \"SELECT id,amount FROM dbo.exact_default_probe\" \"\" (newsession))))\n  (and (equal? (field \"sql_type\") \"DECIMAL\")\n    (equal? (field \"precision\") 12)\n    (equal? (field \"scale\") 2)\n    (equal? (field \"source\") '(\"memcp-tests\" \"dbo\" \"exact_default_probe\" \"amount\"))))\n"
+  scm: |
+    (begin
+      (define field (cadr (tds_describe "memcp-tests" "SELECT id,amount FROM dbo.exact_default_probe" "" (newsession))))
+      (and (equal? (field "sql_type") "DECIMAL")
+        (equal? (field "precision") 12)
+        (equal? (field "scale") 2)
+        (equal? (field "source") '("memcp-tests" "dbo" "exact_default_probe" "amount"))))
   expect:
     result: true
   noncritical: true
 - name: Empty exact average preserves precision and scale metadata
-  scm: "(begin\n  (define fields (tds_describe \"memcp-tests\" \"SELECT TOP (0) AVG(amount) AS value FROM tsql_exact_data\" \"\" (newsession)))\n  (define field (car fields))\n  (if (and (equal? (field \"sql_type\") \"DECIMAL\") (equal? (field \"precision\") 38)\n      (equal? (field \"scale\") 6)) true (error \"exact average lost declared metadata\")))\n"
+  scm: |
+    (begin
+      (define fields (tds_describe "memcp-tests" "SELECT TOP (0) AVG(amount) AS value FROM tsql_exact_data" "" (newsession)))
+      (define field (car fields))
+      (if (and (equal? (field "sql_type") "DECIMAL") (equal? (field "precision") 38)
+          (equal? (field "scale") 6)) true (error "exact average lost declared metadata")))
   noncritical: true
 - name: Literal scale identity
   sql: SELECT CAST(1.0 AS VARCHAR(40)) AS a, CAST(1.0000 AS VARCHAR(40)) AS b
@@ -634,12 +711,21 @@ test_cases:
       b: '0.3333333333'
   noncritical: true
 - name: Decimal precision stays in frontend descriptors with neutral coefficient carriers
-  scm: "(begin\n  (define spec '(\"DECIMAL\" 38 0))\n  (define value (tsql_cast_bound \"99999999999999999999999999999999999999\" '(\"VARCHAR\" 38) spec))\n  (define field (tsql_expr_description '() (list 'tsql_parameter value (list 'quote spec)) (newsession)))\n  (if (and (string? value) (equal? (sql_runtime_value_type value) \"VARCHAR\")\n      (equal? (coefficient_decode value) \"99999999999999999999999999999999999999\")\n      (equal? (field \"sql_type\") \"DECIMAL\") (equal? (field \"precision\") 38) (equal? (field \"scale\") 0)) true\n    (error \"precision was lost or a SQL runtime value tag was required\")))\n"
+  scm: |
+    (begin
+      (define spec '("DECIMAL" 38 0))
+      (define value (tsql_cast_bound "99999999999999999999999999999999999999" '("VARCHAR" 38) spec))
+      (define field (tsql_expr_description '() (list 'tsql_parameter value (list 'quote spec)) (newsession)))
+      (if (and (string? value) (equal? (sql_runtime_value_type value) "VARCHAR")
+          (equal? (coefficient_decode value) "99999999999999999999999999999999999999")
+          (equal? (field "sql_type") "DECIMAL") (equal? (field "precision") 38) (equal? (field "scale") 0)) true
+        (error "precision was lost or a SQL runtime value tag was required")))
   expect:
     result: true
   noncritical: true
 - name: Cross scale exact comparisons do not overflow intermediate coefficients
-  sql: SELECT CASE WHEN CAST(99999999999999999999999999999999999999 AS DECIMAL(38,0)) > CAST(0.99999999999999999999999999999999999999 AS DECIMAL(38,38)) THEN 1 ELSE 0 END AS value
+  sql: SELECT CASE WHEN CAST(99999999999999999999999999999999999999 AS DECIMAL(38,0)) > CAST(0.99999999999999999999999999999999999999
+    AS DECIMAL(38,38)) THEN 1 ELSE 0 END AS value
   expect:
     rows: 1
     data:
@@ -650,12 +736,30 @@ test_cases:
   expect:
     error: true
 - name: Window group stage retains exact declarations through common IR annotation
-  scm: "(begin\n  (define session (newsession))\n  (session \"tsql_describe_ast\" true)\n  (define query (parse_tsql \"memcp-tests\" \"SELECT SUM(CAST(amount AS DECIMAL(20,7))) OVER (PARTITION BY id) AS value FROM tsql_exact_data\" nil session nil))\n  (define typed (sql_type_annotate_ir (untangle_query_term (sql_bind_catalog_declarations query nil nil) nil nil)))\n  (define fields (qassoc_get (qb_facts (ir_root typed)) 'result-types '()))\n  (define info (get_assoc fields \"value\"))\n  (if (and (> (count (ir_stages typed)) 0) (equal? (sql_info_declaration info) '(\"DECIMAL\" 38 7))\n      (not (node_contains_physical_helper? (ir_root typed)))) true\n    (error \"stage descriptor lost precision or crossed physical lowering early\")))\n"
+  scm: |
+    (begin
+      (define session (newsession))
+      (session "tsql_describe_ast" true)
+      (define query (parse_tsql "memcp-tests" "SELECT SUM(CAST(amount AS DECIMAL(20,7))) OVER (PARTITION BY id) AS value FROM tsql_exact_data" nil session nil))
+      (define typed (sql_type_annotate_ir (untangle_query_term (sql_bind_catalog_declarations query nil nil) nil nil)))
+      (define fields (qassoc_get (qb_facts (ir_root typed)) 'result-types '()))
+      (define info (get_assoc fields "value"))
+      (if (and (> (count (ir_stages typed)) 0) (equal? (sql_info_declaration info) '("DECIMAL" 38 7))
+          (not (node_contains_physical_helper? (ir_root typed)))) true
+        (error "stage descriptor lost precision or crossed physical lowering early")))
   expect:
     result: true
   noncritical: true
 - name: UNION retains full exact declarations including NULL branches
-  scm: "(begin\n  (define session (newsession))\n  (session \"tsql_describe_ast\" true)\n  (define query (parse_tsql \"memcp-tests\" \"SELECT CAST(NULL AS DECIMAL(38,17)) AS value UNION ALL SELECT CAST(1 AS DECIMAL(38,17))\" nil session nil))\n  (define typed (sql_type_annotate_ir (untangle_query_term (sql_bind_catalog_declarations query nil nil) nil nil)))\n  (define fields (qassoc_get (union_facts (ir_root typed)) 'result-types '()))\n  (if (equal? (sql_info_declaration (get_assoc fields \"value\")) '(\"DECIMAL\" 38 17)) true\n    (error \"UNION descriptor inferred its type from NULL or dropped precision\")))\n"
+  scm: |
+    (begin
+      (define session (newsession))
+      (session "tsql_describe_ast" true)
+      (define query (parse_tsql "memcp-tests" "SELECT CAST(NULL AS DECIMAL(38,17)) AS value UNION ALL SELECT CAST(1 AS DECIMAL(38,17))" nil session nil))
+      (define typed (sql_type_annotate_ir (untangle_query_term (sql_bind_catalog_declarations query nil nil) nil nil)))
+      (define fields (qassoc_get (union_facts (ir_root typed)) 'result-types '()))
+      (if (equal? (sql_info_declaration (get_assoc fields "value")) '("DECIMAL" 38 17)) true
+        (error "UNION descriptor inferred its type from NULL or dropped precision")))
   expect:
     result: true
   noncritical: true
@@ -973,11 +1077,27 @@ test_cases:
   cleanup:
   - sql: DROP TABLE tsql_round_inputs
 - name: ROUND empty descriptions preserve each declared return family
-  scm: "(begin\n  (define fields (tds_describe \"memcp-tests\"\n    \"SELECT TOP(0) ROUND(CAST(NULL AS TINYINT),0) AS t,ROUND(CAST(NULL AS SMALLINT),0) AS s,ROUND(CAST(NULL AS INT),0) AS i,ROUND(CAST(NULL AS BIGINT),0) AS b,ROUND(CAST(NULL AS REAL),0) AS r,ROUND(CAST(NULL AS FLOAT),0) AS f,ROUND(CAST(NULL AS SMALLMONEY),0) AS sm,ROUND(CAST(NULL AS MONEY),0) AS m\" \"\" (newsession)))\n  (if (and\n    (equal? (map fields (lambda (field) (field \"sql_type\"))) '(\"INT\" \"INT\" \"INT\" \"BIGINT\" \"FLOAT\" \"FLOAT\" \"MONEY\" \"MONEY\"))\n    (equal? (map fields (lambda (field) (field \"kind\"))) '(38 38 38 38 109 109 110 110))\n    (equal? (map fields (lambda (field) (field \"size\"))) '(4 4 4 8 8 8 8 8))) true\n    (error \"ROUND result family or width was not compiled from its declaration\")))"
+  scm: |-
+    (begin
+      (define fields (tds_describe "memcp-tests"
+        "SELECT TOP(0) ROUND(CAST(NULL AS TINYINT),0) AS t,ROUND(CAST(NULL AS SMALLINT),0) AS s,ROUND(CAST(NULL AS INT),0) AS i,ROUND(CAST(NULL AS BIGINT),0) AS b,ROUND(CAST(NULL AS REAL),0) AS r,ROUND(CAST(NULL AS FLOAT),0) AS f,ROUND(CAST(NULL AS SMALLMONEY),0) AS sm,ROUND(CAST(NULL AS MONEY),0) AS m" "" (newsession)))
+      (if (and
+        (equal? (map fields (lambda (field) (field "sql_type"))) '("INT" "INT" "INT" "BIGINT" "FLOAT" "FLOAT" "MONEY" "MONEY"))
+        (equal? (map fields (lambda (field) (field "kind"))) '(38 38 38 38 109 109 110 110))
+        (equal? (map fields (lambda (field) (field "size"))) '(4 4 4 8 8 8 8 8))) true
+        (error "ROUND result family or width was not compiled from its declaration")))
   expect:
     result: true
 - name: ROUND executable formulas contain no compiletime type wrappers
-  scm: "(begin\n  (define formula (sql_type_formula '() (tsql_builtin_expr \"ROUND\"\n    (list (tsql_cast_expr 125 \"BIGINT\" '()) -1))))\n  (if (and (not (regexp_test (string formula) \"sql_type_expr|sql_compile_expr\"))\n    (expression_equal? (cadr (car formula))\n      (list (quote round_value) (quote round_length) (quote round_function)))\n    (equal? (eval formula) 130)) true\n    (error \"ROUND lost its parameters or leaked annotations into executable arithmetic\")))\n"
+  scm: |
+    (begin
+      (define formula (sql_type_formula '() (tsql_builtin_expr "ROUND"
+        (list (tsql_cast_expr 125 "BIGINT" '()) -1))))
+      (if (and (not (regexp_test (string formula) "sql_type_expr|sql_compile_expr"))
+        (expression_equal? (cadr (car formula))
+          (list (quote round_value) (quote round_length) (quote round_function)))
+        (equal? (eval formula) 130)) true
+        (error "ROUND lost its parameters or leaked annotations into executable arithmetic")))
   expect:
     result: true
 - name: ROUND portable view binds ordinary projected integer declarations
@@ -1342,7 +1462,8 @@ test_cases:
   expect:
     error: true
 - name: Stored calendar factory keeps its pattern argument contract
-  scm: (begin (define info ((tsql_styled_text_compiler "%Y-%m-%d %H:%i:%s" "VARCHAR" (list 19)) (list (sql_info 1704164645 "DATETIME" nil)))) (list (sql_info_type info) (eval (sql_info_formula info))))
+  scm: (begin (define info ((tsql_styled_text_compiler "%Y-%m-%d %H:%i:%s" "VARCHAR" (list 19)) (list (sql_info 1704164645
+    "DATETIME" nil)))) (list (sql_info_type info) (eval (sql_info_formula info))))
   expect:
     result:
     - VARCHAR
@@ -1350,7 +1471,8 @@ test_cases:
 - name: Remove previous currency declaration fixture
   sql: DROP TABLE IF EXISTS money_contract_values
 - name: Prepare native currency columns
-  sql: CREATE TABLE money_contract_values (id INT PRIMARY KEY, amount MONEY, small_amount SMALLMONEY, omitted MONEY DEFAULT 1.23456)
+  sql: CREATE TABLE money_contract_values (id INT PRIMARY KEY, amount MONEY, small_amount SMALLMONEY, omitted MONEY DEFAULT
+    1.23456)
 - name: Insert ordinary currency values through the shared sink
   sql: INSERT INTO money_contract_values(id,amount,small_amount) VALUES (1,12.34565,-12.34565)
 - name: Declared currency assignments round before native insertion
@@ -1377,7 +1499,8 @@ test_cases:
     data:
     - value: '-2.5556'
 - name: Empty currency result declares nullable wire types
-  scm: (map (tds_describe "memcp-tests" "SELECT TOP 0 amount,small_amount FROM money_contract_values" "" (newsession)) (lambda (c) (list (c "kind") (c "size") (c "precision") (c "scale") (c "sql_type"))))
+  scm: (map (tds_describe "memcp-tests" "SELECT TOP 0 amount,small_amount FROM money_contract_values" "" (newsession)) (lambda
+    (c) (list (c "kind") (c "size") (c "precision") (c "scale") (c "sql_type"))))
   expect:
     result:
     - - 110
@@ -1391,42 +1514,51 @@ test_cases:
       - 4
       - SMALLMONEY
 - name: MONEY wire input keeps implicit scale for positive
-  scm: (begin (define s (newsession)) (tds_bind_parameters s (list (list "p" (list "MONEY"))) (list (list "name" "p" "flags" 0 "type" (list "kind" 110 "size" 8 "scale" 0) "value" 123456))) (s "__tsql_parameter:p"))
+  scm: (begin (define s (newsession)) (tds_bind_parameters s (list (list "p" (list "MONEY"))) (list (list "name" "p" "flags"
+    0 "type" (list "kind" 110 "size" 8 "scale" 0) "value" 123456))) (s "__tsql_parameter:p"))
   expect:
     result: 12.3456
 - name: MONEY wire input keeps implicit scale for negative
-  scm: (begin (define s (newsession)) (tds_bind_parameters s (list (list "p" (list "MONEY"))) (list (list "name" "p" "flags" 0 "type" (list "kind" 110 "size" 8 "scale" 0) "value" -123456))) (s "__tsql_parameter:p"))
+  scm: (begin (define s (newsession)) (tds_bind_parameters s (list (list "p" (list "MONEY"))) (list (list "name" "p" "flags"
+    0 "type" (list "kind" 110 "size" 8 "scale" 0) "value" -123456))) (s "__tsql_parameter:p"))
   expect:
     result: -12.3456
 - name: MONEY wire input keeps implicit scale for NULL
-  scm: (begin (define s (newsession)) (tds_bind_parameters s (list (list "p" (list "MONEY"))) (list (list "name" "p" "flags" 0 "type" (list "kind" 110 "size" 8 "scale" 0) "value" nil))) (s "__tsql_parameter:p"))
+  scm: (begin (define s (newsession)) (tds_bind_parameters s (list (list "p" (list "MONEY"))) (list (list "name" "p" "flags"
+    0 "type" (list "kind" 110 "size" 8 "scale" 0) "value" nil))) (s "__tsql_parameter:p"))
   expect:
     result: null
 - name: SMALLMONEY wire input keeps implicit scale for positive
-  scm: (begin (define s (newsession)) (tds_bind_parameters s (list (list "p" (list "SMALLMONEY"))) (list (list "name" "p" "flags" 0 "type" (list "kind" 110 "size" 4 "scale" 0) "value" 123456))) (s "__tsql_parameter:p"))
+  scm: (begin (define s (newsession)) (tds_bind_parameters s (list (list "p" (list "SMALLMONEY"))) (list (list "name" "p"
+    "flags" 0 "type" (list "kind" 110 "size" 4 "scale" 0) "value" 123456))) (s "__tsql_parameter:p"))
   expect:
     result: 12.3456
 - name: SMALLMONEY wire input keeps implicit scale for negative
-  scm: (begin (define s (newsession)) (tds_bind_parameters s (list (list "p" (list "SMALLMONEY"))) (list (list "name" "p" "flags" 0 "type" (list "kind" 110 "size" 4 "scale" 0) "value" -123456))) (s "__tsql_parameter:p"))
+  scm: (begin (define s (newsession)) (tds_bind_parameters s (list (list "p" (list "SMALLMONEY"))) (list (list "name" "p"
+    "flags" 0 "type" (list "kind" 110 "size" 4 "scale" 0) "value" -123456))) (s "__tsql_parameter:p"))
   expect:
     result: -12.3456
 - name: SMALLMONEY wire input keeps implicit scale for NULL
-  scm: (begin (define s (newsession)) (tds_bind_parameters s (list (list "p" (list "SMALLMONEY"))) (list (list "name" "p" "flags" 0 "type" (list "kind" 110 "size" 4 "scale" 0) "value" nil))) (s "__tsql_parameter:p"))
+  scm: (begin (define s (newsession)) (tds_bind_parameters s (list (list "p" (list "SMALLMONEY"))) (list (list "name" "p"
+    "flags" 0 "type" (list "kind" 110 "size" 4 "scale" 0) "value" nil))) (s "__tsql_parameter:p"))
   expect:
     result: null
 - name: Currency wire input rejects invalid byte width
-  scm: (tds_bind_parameters (newsession) (list (list "p" (list "MONEY"))) (list (list "name" "p" "flags" 0 "type" (list "kind" 110 "size" 5) "value" nil)))
+  scm: (tds_bind_parameters (newsession) (list (list "p" (list "MONEY"))) (list (list "name" "p" "flags" 0 "type" (list "kind"
+    110 "size" 5) "value" nil)))
   expect:
     error: true
 - name: Currency output emits an integer coefficient
-  scm: (list (tds_result_value (list "kind" 110 "size" 8) 12.3456) (tds_result_value (list "kind" 110 "size" 4) -12.3456) (tds_result_value (list "kind" 110 "size" 8) nil))
+  scm: (list (tds_result_value (list "kind" 110 "size" 8) 12.3456) (tds_result_value (list "kind" 110 "size" 4) -12.3456)
+    (tds_result_value (list "kind" 110 "size" 8) nil))
   expect:
     result:
     - 123456
     - -123456
     - null
 - name: Prepare styled currency view
-  sql: CREATE VIEW money_styled_contract AS SELECT CONVERT(NVARCHAR(40),amount,2) AS value FROM money_contract_values WHERE id=1
+  sql: CREATE VIEW money_styled_contract AS SELECT CONVERT(NVARCHAR(40),amount,2) AS value FROM money_contract_values WHERE
+    id=1
 - name: Stored currency conversion retains declared style
   sql: SELECT value FROM money_styled_contract
   expect:
@@ -1434,7 +1566,8 @@ test_cases:
     data:
     - value: '-2.5556'
 - name: Styled currency view preserves its declared text width
-  scm: (map (tds_describe "memcp-tests" "SELECT TOP 0 value FROM money_styled_contract" "" (newsession)) (lambda (c) (list (c "size") (c "sql_type"))))
+  scm: (map (tds_describe "memcp-tests" "SELECT TOP 0 value FROM money_styled_contract" "" (newsession)) (lambda (c) (list
+    (c "size") (c "sql_type"))))
   expect:
     result:
     - - 80
@@ -1494,14 +1627,11 @@ test_cases:
     - value: null
 - name: Streaming currency assignment retains numeric syntax contract
   setup:
-  - &id001
-    sql: DROP TABLE IF EXISTS tsql_numeric_sink_source
-  - &id002
-    sql: DROP TABLE IF EXISTS tsql_numeric_sink_target
-  - &id003
-    sql: CREATE TABLE tsql_numeric_sink_source (id INT PRIMARY KEY,m MONEY,sm SMALLMONEY,txt NVARCHAR(32),n INT,b VARBINARY(2),d DATE)
-  - &id004
-    sql: INSERT tsql_numeric_sink_source VALUES (1,12.34565,-12.34565,N'$23.45675',42,0x3132,NULL),(2,NULL,NULL,NULL,NULL,NULL,NULL)
+  - sql: DROP TABLE IF EXISTS tsql_numeric_sink_source
+  - sql: DROP TABLE IF EXISTS tsql_numeric_sink_target
+  - sql: CREATE TABLE tsql_numeric_sink_source (id INT PRIMARY KEY,m MONEY,sm SMALLMONEY,txt NVARCHAR(32),n INT,b VARBINARY(2),d
+      DATE)
+  - sql: INSERT tsql_numeric_sink_source VALUES (1,12.34565,-12.34565,N'$23.45675',42,0x3132,NULL),(2,NULL,NULL,NULL,NULL,NULL,NULL)
   - sql: CREATE TABLE tsql_numeric_sink_target (id INT PRIMARY KEY,amount MONEY)
   - sql: INSERT tsql_numeric_sink_target (id,amount) SELECT 1,1.23456
   sql: SELECT id,amount FROM tsql_numeric_sink_target
@@ -1510,17 +1640,16 @@ test_cases:
     data:
     - id: 1
       amount: 1.2346
-  cleanup: &id005
-  - &id006
-    sql: DROP TABLE tsql_numeric_sink_target
-  - &id007
-    sql: DROP TABLE tsql_numeric_sink_source
+  cleanup:
+  - sql: DROP TABLE tsql_numeric_sink_target
+  - sql: DROP TABLE tsql_numeric_sink_source
 - name: Streaming currency assignment retains national text syntax contract
   setup:
-  - *id001
-  - *id002
-  - *id003
-  - *id004
+  - sql: DROP TABLE IF EXISTS tsql_numeric_sink_source
+  - sql: DROP TABLE IF EXISTS tsql_numeric_sink_target
+  - sql: CREATE TABLE tsql_numeric_sink_source (id INT PRIMARY KEY,m MONEY,sm SMALLMONEY,txt NVARCHAR(32),n INT,b VARBINARY(2),d
+      DATE)
+  - sql: INSERT tsql_numeric_sink_source VALUES (1,12.34565,-12.34565,N'$23.45675',42,0x3132,NULL),(2,NULL,NULL,NULL,NULL,NULL,NULL)
   - sql: CREATE TABLE tsql_numeric_sink_target (id INT PRIMARY KEY,amount MONEY)
   - sql: INSERT tsql_numeric_sink_target (id,amount) SELECT 1,N'$12.34565'
   sql: SELECT id,amount FROM tsql_numeric_sink_target
@@ -1529,13 +1658,16 @@ test_cases:
     data:
     - id: 1
       amount: 12.3457
-  cleanup: *id005
+  cleanup:
+  - sql: DROP TABLE tsql_numeric_sink_target
+  - sql: DROP TABLE tsql_numeric_sink_source
 - name: Streaming currency assignment retains explicit money source
   setup:
-  - *id001
-  - *id002
-  - *id003
-  - *id004
+  - sql: DROP TABLE IF EXISTS tsql_numeric_sink_source
+  - sql: DROP TABLE IF EXISTS tsql_numeric_sink_target
+  - sql: CREATE TABLE tsql_numeric_sink_source (id INT PRIMARY KEY,m MONEY,sm SMALLMONEY,txt NVARCHAR(32),n INT,b VARBINARY(2),d
+      DATE)
+  - sql: INSERT tsql_numeric_sink_source VALUES (1,12.34565,-12.34565,N'$23.45675',42,0x3132,NULL),(2,NULL,NULL,NULL,NULL,NULL,NULL)
   - sql: CREATE TABLE tsql_numeric_sink_target (id INT PRIMARY KEY,amount MONEY)
   - sql: INSERT tsql_numeric_sink_target (id,amount) SELECT 1,CAST(12.34565 AS MONEY)
   sql: SELECT id,amount FROM tsql_numeric_sink_target
@@ -1544,13 +1676,16 @@ test_cases:
     data:
     - id: 1
       amount: 12.3457
-  cleanup: *id005
+  cleanup:
+  - sql: DROP TABLE tsql_numeric_sink_target
+  - sql: DROP TABLE tsql_numeric_sink_source
 - name: Streaming currency assignment retains explicit small money source
   setup:
-  - *id001
-  - *id002
-  - *id003
-  - *id004
+  - sql: DROP TABLE IF EXISTS tsql_numeric_sink_source
+  - sql: DROP TABLE IF EXISTS tsql_numeric_sink_target
+  - sql: CREATE TABLE tsql_numeric_sink_source (id INT PRIMARY KEY,m MONEY,sm SMALLMONEY,txt NVARCHAR(32),n INT,b VARBINARY(2),d
+      DATE)
+  - sql: INSERT tsql_numeric_sink_source VALUES (1,12.34565,-12.34565,N'$23.45675',42,0x3132,NULL),(2,NULL,NULL,NULL,NULL,NULL,NULL)
   - sql: CREATE TABLE tsql_numeric_sink_target (id INT PRIMARY KEY,amount MONEY)
   - sql: INSERT tsql_numeric_sink_target (id,amount) SELECT 1,CAST(-12.34565 AS SMALLMONEY)
   sql: SELECT id,amount FROM tsql_numeric_sink_target
@@ -1559,13 +1694,16 @@ test_cases:
     data:
     - id: 1
       amount: -12.3457
-  cleanup: *id005
+  cleanup:
+  - sql: DROP TABLE tsql_numeric_sink_target
+  - sql: DROP TABLE tsql_numeric_sink_source
 - name: Streaming currency assignment retains native integer column
   setup:
-  - *id001
-  - *id002
-  - *id003
-  - *id004
+  - sql: DROP TABLE IF EXISTS tsql_numeric_sink_source
+  - sql: DROP TABLE IF EXISTS tsql_numeric_sink_target
+  - sql: CREATE TABLE tsql_numeric_sink_source (id INT PRIMARY KEY,m MONEY,sm SMALLMONEY,txt NVARCHAR(32),n INT,b VARBINARY(2),d
+      DATE)
+  - sql: INSERT tsql_numeric_sink_source VALUES (1,12.34565,-12.34565,N'$23.45675',42,0x3132,NULL),(2,NULL,NULL,NULL,NULL,NULL,NULL)
   - sql: CREATE TABLE tsql_numeric_sink_target (id INT PRIMARY KEY,amount MONEY)
   - sql: INSERT tsql_numeric_sink_target (id,amount) SELECT id,n FROM tsql_numeric_sink_source WHERE id=1
   sql: SELECT id,amount FROM tsql_numeric_sink_target
@@ -1574,13 +1712,16 @@ test_cases:
     data:
     - id: 1
       amount: 42
-  cleanup: *id005
+  cleanup:
+  - sql: DROP TABLE tsql_numeric_sink_target
+  - sql: DROP TABLE tsql_numeric_sink_source
 - name: Streaming currency assignment retains native text column
   setup:
-  - *id001
-  - *id002
-  - *id003
-  - *id004
+  - sql: DROP TABLE IF EXISTS tsql_numeric_sink_source
+  - sql: DROP TABLE IF EXISTS tsql_numeric_sink_target
+  - sql: CREATE TABLE tsql_numeric_sink_source (id INT PRIMARY KEY,m MONEY,sm SMALLMONEY,txt NVARCHAR(32),n INT,b VARBINARY(2),d
+      DATE)
+  - sql: INSERT tsql_numeric_sink_source VALUES (1,12.34565,-12.34565,N'$23.45675',42,0x3132,NULL),(2,NULL,NULL,NULL,NULL,NULL,NULL)
   - sql: CREATE TABLE tsql_numeric_sink_target (id INT PRIMARY KEY,amount SMALLMONEY)
   - sql: INSERT tsql_numeric_sink_target (id,amount) SELECT id,txt FROM tsql_numeric_sink_source WHERE id=1
   sql: SELECT id,amount FROM tsql_numeric_sink_target
@@ -1589,13 +1730,16 @@ test_cases:
     data:
     - id: 1
       amount: 23.4568
-  cleanup: *id005
+  cleanup:
+  - sql: DROP TABLE tsql_numeric_sink_target
+  - sql: DROP TABLE tsql_numeric_sink_source
 - name: Streaming currency assignment retains native money column
   setup:
-  - *id001
-  - *id002
-  - *id003
-  - *id004
+  - sql: DROP TABLE IF EXISTS tsql_numeric_sink_source
+  - sql: DROP TABLE IF EXISTS tsql_numeric_sink_target
+  - sql: CREATE TABLE tsql_numeric_sink_source (id INT PRIMARY KEY,m MONEY,sm SMALLMONEY,txt NVARCHAR(32),n INT,b VARBINARY(2),d
+      DATE)
+  - sql: INSERT tsql_numeric_sink_source VALUES (1,12.34565,-12.34565,N'$23.45675',42,0x3132,NULL),(2,NULL,NULL,NULL,NULL,NULL,NULL)
   - sql: CREATE TABLE tsql_numeric_sink_target (id INT PRIMARY KEY,amount MONEY)
   - sql: INSERT tsql_numeric_sink_target (id,amount) SELECT id,m FROM tsql_numeric_sink_source WHERE id=1
   sql: SELECT id,amount FROM tsql_numeric_sink_target
@@ -1604,13 +1748,16 @@ test_cases:
     data:
     - id: 1
       amount: 12.3457
-  cleanup: *id005
+  cleanup:
+  - sql: DROP TABLE tsql_numeric_sink_target
+  - sql: DROP TABLE tsql_numeric_sink_source
 - name: Streaming currency assignment retains native small money column
   setup:
-  - *id001
-  - *id002
-  - *id003
-  - *id004
+  - sql: DROP TABLE IF EXISTS tsql_numeric_sink_source
+  - sql: DROP TABLE IF EXISTS tsql_numeric_sink_target
+  - sql: CREATE TABLE tsql_numeric_sink_source (id INT PRIMARY KEY,m MONEY,sm SMALLMONEY,txt NVARCHAR(32),n INT,b VARBINARY(2),d
+      DATE)
+  - sql: INSERT tsql_numeric_sink_source VALUES (1,12.34565,-12.34565,N'$23.45675',42,0x3132,NULL),(2,NULL,NULL,NULL,NULL,NULL,NULL)
   - sql: CREATE TABLE tsql_numeric_sink_target (id INT PRIMARY KEY,amount MONEY)
   - sql: INSERT tsql_numeric_sink_target (id,amount) SELECT id,sm FROM tsql_numeric_sink_source WHERE id=1
   sql: SELECT id,amount FROM tsql_numeric_sink_target
@@ -1619,13 +1766,16 @@ test_cases:
     data:
     - id: 1
       amount: -12.3457
-  cleanup: *id005
+  cleanup:
+  - sql: DROP TABLE tsql_numeric_sink_target
+  - sql: DROP TABLE tsql_numeric_sink_source
 - name: Streaming currency assignment retains untyped null syntax contract
   setup:
-  - *id001
-  - *id002
-  - *id003
-  - *id004
+  - sql: DROP TABLE IF EXISTS tsql_numeric_sink_source
+  - sql: DROP TABLE IF EXISTS tsql_numeric_sink_target
+  - sql: CREATE TABLE tsql_numeric_sink_source (id INT PRIMARY KEY,m MONEY,sm SMALLMONEY,txt NVARCHAR(32),n INT,b VARBINARY(2),d
+      DATE)
+  - sql: INSERT tsql_numeric_sink_source VALUES (1,12.34565,-12.34565,N'$23.45675',42,0x3132,NULL),(2,NULL,NULL,NULL,NULL,NULL,NULL)
   - sql: CREATE TABLE tsql_numeric_sink_target (id INT PRIMARY KEY,amount MONEY)
   - sql: INSERT tsql_numeric_sink_target (id,amount) SELECT 1,NULL
   sql: SELECT id,amount FROM tsql_numeric_sink_target
@@ -1634,13 +1784,16 @@ test_cases:
     data:
     - id: 1
       amount: null
-  cleanup: *id005
+  cleanup:
+  - sql: DROP TABLE tsql_numeric_sink_target
+  - sql: DROP TABLE tsql_numeric_sink_source
 - name: Streaming currency assignment retains typed null money source
   setup:
-  - *id001
-  - *id002
-  - *id003
-  - *id004
+  - sql: DROP TABLE IF EXISTS tsql_numeric_sink_source
+  - sql: DROP TABLE IF EXISTS tsql_numeric_sink_target
+  - sql: CREATE TABLE tsql_numeric_sink_source (id INT PRIMARY KEY,m MONEY,sm SMALLMONEY,txt NVARCHAR(32),n INT,b VARBINARY(2),d
+      DATE)
+  - sql: INSERT tsql_numeric_sink_source VALUES (1,12.34565,-12.34565,N'$23.45675',42,0x3132,NULL),(2,NULL,NULL,NULL,NULL,NULL,NULL)
   - sql: CREATE TABLE tsql_numeric_sink_target (id INT PRIMARY KEY,amount MONEY)
   - sql: INSERT tsql_numeric_sink_target (id,amount) SELECT 1,CAST(NULL AS MONEY)
   sql: SELECT id,amount FROM tsql_numeric_sink_target
@@ -1649,13 +1802,16 @@ test_cases:
     data:
     - id: 1
       amount: null
-  cleanup: *id005
+  cleanup:
+  - sql: DROP TABLE tsql_numeric_sink_target
+  - sql: DROP TABLE tsql_numeric_sink_source
 - name: Streaming currency assignment retains null native money column
   setup:
-  - *id001
-  - *id002
-  - *id003
-  - *id004
+  - sql: DROP TABLE IF EXISTS tsql_numeric_sink_source
+  - sql: DROP TABLE IF EXISTS tsql_numeric_sink_target
+  - sql: CREATE TABLE tsql_numeric_sink_source (id INT PRIMARY KEY,m MONEY,sm SMALLMONEY,txt NVARCHAR(32),n INT,b VARBINARY(2),d
+      DATE)
+  - sql: INSERT tsql_numeric_sink_source VALUES (1,12.34565,-12.34565,N'$23.45675',42,0x3132,NULL),(2,NULL,NULL,NULL,NULL,NULL,NULL)
   - sql: CREATE TABLE tsql_numeric_sink_target (id INT PRIMARY KEY,amount MONEY)
   - sql: INSERT tsql_numeric_sink_target (id,amount) SELECT 1,m FROM tsql_numeric_sink_source WHERE id=2
   sql: SELECT id,amount FROM tsql_numeric_sink_target
@@ -1664,14 +1820,17 @@ test_cases:
     data:
     - id: 1
       amount: null
-  cleanup: *id005
+  cleanup:
+  - sql: DROP TABLE tsql_numeric_sink_target
+  - sql: DROP TABLE tsql_numeric_sink_source
 - name: Streaming currency assignment retains logical view source declarations
   setup:
   - sql: DROP VIEW IF EXISTS tsql_numeric_sink_view
-  - *id001
-  - *id002
-  - *id003
-  - *id004
+  - sql: DROP TABLE IF EXISTS tsql_numeric_sink_source
+  - sql: DROP TABLE IF EXISTS tsql_numeric_sink_target
+  - sql: CREATE TABLE tsql_numeric_sink_source (id INT PRIMARY KEY,m MONEY,sm SMALLMONEY,txt NVARCHAR(32),n INT,b VARBINARY(2),d
+      DATE)
+  - sql: INSERT tsql_numeric_sink_source VALUES (1,12.34565,-12.34565,N'$23.45675',42,0x3132,NULL),(2,NULL,NULL,NULL,NULL,NULL,NULL)
   - sql: CREATE TABLE tsql_numeric_sink_target (id INT PRIMARY KEY,amount MONEY)
   - sql: CREATE VIEW tsql_numeric_sink_view AS SELECT id,m AS value FROM tsql_numeric_sink_source WHERE id=1
   - sql: INSERT tsql_numeric_sink_target (id,amount) SELECT id,value FROM tsql_numeric_sink_view
@@ -1683,71 +1842,163 @@ test_cases:
       amount: 12.3457
   cleanup:
   - sql: DROP VIEW tsql_numeric_sink_view
-  - *id006
-  - *id007
+  - sql: DROP TABLE tsql_numeric_sink_target
+  - sql: DROP TABLE tsql_numeric_sink_source
 - name: Streaming currency assignment rejects binary source declaration without mutation
   setup:
-  - *id001
-  - *id002
-  - *id003
-  - *id004
+  - sql: DROP TABLE IF EXISTS tsql_numeric_sink_source
+  - sql: DROP TABLE IF EXISTS tsql_numeric_sink_target
+  - sql: CREATE TABLE tsql_numeric_sink_source (id INT PRIMARY KEY,m MONEY,sm SMALLMONEY,txt NVARCHAR(32),n INT,b VARBINARY(2),d
+      DATE)
+  - sql: INSERT tsql_numeric_sink_source VALUES (1,12.34565,-12.34565,N'$23.45675',42,0x3132,NULL),(2,NULL,NULL,NULL,NULL,NULL,NULL)
   - sql: CREATE TABLE tsql_numeric_sink_target (id INT PRIMARY KEY,amount MONEY)
   - sql: INSERT tsql_numeric_sink_target VALUES (99,88.5)
-  scm: "(begin\n  (define session (newsession))\n  (session \"schema\" \"memcp-tests\")\n  (session \"username\" \"root\")\n  (define failed (try (lambda () (begin\n    (tsql_execute_request \"memcp-tests\" \"INSERT tsql_numeric_sink_target (id,amount) SELECT id,CAST(b AS BINARY(2)) FROM tsql_numeric_sink_source WHERE id=1\" session nil 0\n      (lambda (_row) true) (lambda args true))\n    false)) (lambda (cause) (regexp_test (string cause) \"currency conversion from BINARY is not implemented\"))))\n  (define observed (newsession))\n  (tsql_execute_request \"memcp-tests\"\n    \"SELECT COUNT(*) AS n,MIN(id) AS low,MAX(id) AS high,SUM(amount) AS total FROM tsql_numeric_sink_target\"\n    session nil 0 (lambda (row) (observed \"summary\" row)) (lambda args true))\n  (define row (observed \"summary\"))\n  (if (and failed (not (nil? row)) (equal? (row \"n\") 1)\n    (equal? (row \"low\") 99) (equal? (row \"high\") 99) (equal? (row \"total\") 88.5)) true\n    (error \"streaming assignment did\
-    \ not preserve the source contract or existing native rows\")))"
+  scm: |-
+    (begin
+      (define session (newsession))
+      (session "schema" "memcp-tests")
+      (session "username" "root")
+      (define failed (try (lambda () (begin
+        (tsql_execute_request "memcp-tests" "INSERT tsql_numeric_sink_target (id,amount) SELECT id,CAST(b AS BINARY(2)) FROM tsql_numeric_sink_source WHERE id=1" session nil 0
+          (lambda (_row) true) (lambda args true))
+        false)) (lambda (cause) (regexp_test (string cause) "currency conversion from BINARY is not implemented"))))
+      (define observed (newsession))
+      (tsql_execute_request "memcp-tests"
+        "SELECT COUNT(*) AS n,MIN(id) AS low,MAX(id) AS high,SUM(amount) AS total FROM tsql_numeric_sink_target"
+        session nil 0 (lambda (row) (observed "summary" row)) (lambda args true))
+      (define row (observed "summary"))
+      (if (and failed (not (nil? row)) (equal? (row "n") 1)
+        (equal? (row "low") 99) (equal? (row "high") 99) (equal? (row "total") 88.5)) true
+        (error "streaming assignment did not preserve the source contract or existing native rows")))
   expect:
     result: true
-  cleanup: *id005
+  cleanup:
+  - sql: DROP TABLE tsql_numeric_sink_target
+  - sql: DROP TABLE tsql_numeric_sink_source
 - name: Streaming currency assignment rejects variable binary source declaration without mutation
   setup:
-  - *id001
-  - *id002
-  - *id003
-  - *id004
+  - sql: DROP TABLE IF EXISTS tsql_numeric_sink_source
+  - sql: DROP TABLE IF EXISTS tsql_numeric_sink_target
+  - sql: CREATE TABLE tsql_numeric_sink_source (id INT PRIMARY KEY,m MONEY,sm SMALLMONEY,txt NVARCHAR(32),n INT,b VARBINARY(2),d
+      DATE)
+  - sql: INSERT tsql_numeric_sink_source VALUES (1,12.34565,-12.34565,N'$23.45675',42,0x3132,NULL),(2,NULL,NULL,NULL,NULL,NULL,NULL)
   - sql: CREATE TABLE tsql_numeric_sink_target (id INT PRIMARY KEY,amount MONEY)
   - sql: INSERT tsql_numeric_sink_target VALUES (99,88.5)
-  scm: "(begin\n  (define session (newsession))\n  (session \"schema\" \"memcp-tests\")\n  (session \"username\" \"root\")\n  (define failed (try (lambda () (begin\n    (tsql_execute_request \"memcp-tests\" \"INSERT tsql_numeric_sink_target (id,amount) SELECT id,b FROM tsql_numeric_sink_source WHERE id=1\" session nil 0\n      (lambda (_row) true) (lambda args true))\n    false)) (lambda (cause) (regexp_test (string cause) \"currency conversion from VARBINARY is not implemented\"))))\n  (define observed (newsession))\n  (tsql_execute_request \"memcp-tests\"\n    \"SELECT COUNT(*) AS n,MIN(id) AS low,MAX(id) AS high,SUM(amount) AS total FROM tsql_numeric_sink_target\"\n    session nil 0 (lambda (row) (observed \"summary\" row)) (lambda args true))\n  (define row (observed \"summary\"))\n  (if (and failed (not (nil? row)) (equal? (row \"n\") 1)\n    (equal? (row \"low\") 99) (equal? (row \"high\") 99) (equal? (row \"total\") 88.5)) true\n    (error \"streaming assignment did not preserve the\
-    \ source contract or existing native rows\")))"
+  scm: |-
+    (begin
+      (define session (newsession))
+      (session "schema" "memcp-tests")
+      (session "username" "root")
+      (define failed (try (lambda () (begin
+        (tsql_execute_request "memcp-tests" "INSERT tsql_numeric_sink_target (id,amount) SELECT id,b FROM tsql_numeric_sink_source WHERE id=1" session nil 0
+          (lambda (_row) true) (lambda args true))
+        false)) (lambda (cause) (regexp_test (string cause) "currency conversion from VARBINARY is not implemented"))))
+      (define observed (newsession))
+      (tsql_execute_request "memcp-tests"
+        "SELECT COUNT(*) AS n,MIN(id) AS low,MAX(id) AS high,SUM(amount) AS total FROM tsql_numeric_sink_target"
+        session nil 0 (lambda (row) (observed "summary" row)) (lambda args true))
+      (define row (observed "summary"))
+      (if (and failed (not (nil? row)) (equal? (row "n") 1)
+        (equal? (row "low") 99) (equal? (row "high") 99) (equal? (row "total") 88.5)) true
+        (error "streaming assignment did not preserve the source contract or existing native rows")))
   expect:
     result: true
-  cleanup: *id005
+  cleanup:
+  - sql: DROP TABLE tsql_numeric_sink_target
+  - sql: DROP TABLE tsql_numeric_sink_source
 - name: Streaming currency assignment rejects calendar source declaration without mutation
   setup:
-  - *id001
-  - *id002
-  - *id003
-  - *id004
+  - sql: DROP TABLE IF EXISTS tsql_numeric_sink_source
+  - sql: DROP TABLE IF EXISTS tsql_numeric_sink_target
+  - sql: CREATE TABLE tsql_numeric_sink_source (id INT PRIMARY KEY,m MONEY,sm SMALLMONEY,txt NVARCHAR(32),n INT,b VARBINARY(2),d
+      DATE)
+  - sql: INSERT tsql_numeric_sink_source VALUES (1,12.34565,-12.34565,N'$23.45675',42,0x3132,NULL),(2,NULL,NULL,NULL,NULL,NULL,NULL)
   - sql: CREATE TABLE tsql_numeric_sink_target (id INT PRIMARY KEY,amount MONEY)
   - sql: INSERT tsql_numeric_sink_target VALUES (99,88.5)
-  scm: "(begin\n  (define session (newsession))\n  (session \"schema\" \"memcp-tests\")\n  (session \"username\" \"root\")\n  (define failed (try (lambda () (begin\n    (tsql_execute_request \"memcp-tests\" \"INSERT tsql_numeric_sink_target (id,amount) SELECT id,d FROM tsql_numeric_sink_source WHERE id=1\" session nil 0\n      (lambda (_row) true) (lambda args true))\n    false)) (lambda (cause) (regexp_test (string cause) \"currency conversion from DATE is not implemented\"))))\n  (define observed (newsession))\n  (tsql_execute_request \"memcp-tests\"\n    \"SELECT COUNT(*) AS n,MIN(id) AS low,MAX(id) AS high,SUM(amount) AS total FROM tsql_numeric_sink_target\"\n    session nil 0 (lambda (row) (observed \"summary\" row)) (lambda args true))\n  (define row (observed \"summary\"))\n  (if (and failed (not (nil? row)) (equal? (row \"n\") 1)\n    (equal? (row \"low\") 99) (equal? (row \"high\") 99) (equal? (row \"total\") 88.5)) true\n    (error \"streaming assignment did not preserve the source\
-    \ contract or existing native rows\")))"
+  scm: |-
+    (begin
+      (define session (newsession))
+      (session "schema" "memcp-tests")
+      (session "username" "root")
+      (define failed (try (lambda () (begin
+        (tsql_execute_request "memcp-tests" "INSERT tsql_numeric_sink_target (id,amount) SELECT id,d FROM tsql_numeric_sink_source WHERE id=1" session nil 0
+          (lambda (_row) true) (lambda args true))
+        false)) (lambda (cause) (regexp_test (string cause) "currency conversion from DATE is not implemented"))))
+      (define observed (newsession))
+      (tsql_execute_request "memcp-tests"
+        "SELECT COUNT(*) AS n,MIN(id) AS low,MAX(id) AS high,SUM(amount) AS total FROM tsql_numeric_sink_target"
+        session nil 0 (lambda (row) (observed "summary" row)) (lambda args true))
+      (define row (observed "summary"))
+      (if (and failed (not (nil? row)) (equal? (row "n") 1)
+        (equal? (row "low") 99) (equal? (row "high") 99) (equal? (row "total") 88.5)) true
+        (error "streaming assignment did not preserve the source contract or existing native rows")))
   expect:
     result: true
-  cleanup: *id005
+  cleanup:
+  - sql: DROP TABLE tsql_numeric_sink_target
+  - sql: DROP TABLE tsql_numeric_sink_source
 - name: Streaming currency assignment rejects invalid character payload without mutation
   setup:
-  - *id001
-  - *id002
-  - *id003
-  - *id004
+  - sql: DROP TABLE IF EXISTS tsql_numeric_sink_source
+  - sql: DROP TABLE IF EXISTS tsql_numeric_sink_target
+  - sql: CREATE TABLE tsql_numeric_sink_source (id INT PRIMARY KEY,m MONEY,sm SMALLMONEY,txt NVARCHAR(32),n INT,b VARBINARY(2),d
+      DATE)
+  - sql: INSERT tsql_numeric_sink_source VALUES (1,12.34565,-12.34565,N'$23.45675',42,0x3132,NULL),(2,NULL,NULL,NULL,NULL,NULL,NULL)
   - sql: CREATE TABLE tsql_numeric_sink_target (id INT PRIMARY KEY,amount MONEY)
   - sql: INSERT tsql_numeric_sink_target VALUES (99,88.5)
-  scm: "(begin\n  (define session (newsession))\n  (session \"schema\" \"memcp-tests\")\n  (session \"username\" \"root\")\n  (define failed (try (lambda () (begin\n    (tsql_execute_request \"memcp-tests\" \"INSERT tsql_numeric_sink_target (id,amount) SELECT 2,N'bad money'\" session nil 0\n      (lambda (_row) true) (lambda args true))\n    false)) (lambda (cause) (regexp_test (string cause) \"invalid currency text\"))))\n  (define observed (newsession))\n  (tsql_execute_request \"memcp-tests\"\n    \"SELECT COUNT(*) AS n,MIN(id) AS low,MAX(id) AS high,SUM(amount) AS total FROM tsql_numeric_sink_target\"\n    session nil 0 (lambda (row) (observed \"summary\" row)) (lambda args true))\n  (define row (observed \"summary\"))\n  (if (and failed (not (nil? row)) (equal? (row \"n\") 1)\n    (equal? (row \"low\") 99) (equal? (row \"high\") 99) (equal? (row \"total\") 88.5)) true\n    (error \"streaming assignment did not preserve the source contract or existing native rows\")))"
+  scm: |-
+    (begin
+      (define session (newsession))
+      (session "schema" "memcp-tests")
+      (session "username" "root")
+      (define failed (try (lambda () (begin
+        (tsql_execute_request "memcp-tests" "INSERT tsql_numeric_sink_target (id,amount) SELECT 2,N'bad money'" session nil 0
+          (lambda (_row) true) (lambda args true))
+        false)) (lambda (cause) (regexp_test (string cause) "invalid currency text"))))
+      (define observed (newsession))
+      (tsql_execute_request "memcp-tests"
+        "SELECT COUNT(*) AS n,MIN(id) AS low,MAX(id) AS high,SUM(amount) AS total FROM tsql_numeric_sink_target"
+        session nil 0 (lambda (row) (observed "summary" row)) (lambda args true))
+      (define row (observed "summary"))
+      (if (and failed (not (nil? row)) (equal? (row "n") 1)
+        (equal? (row "low") 99) (equal? (row "high") 99) (equal? (row "total") 88.5)) true
+        (error "streaming assignment did not preserve the source contract or existing native rows")))
   expect:
     result: true
-  cleanup: *id005
+  cleanup:
+  - sql: DROP TABLE tsql_numeric_sink_target
+  - sql: DROP TABLE tsql_numeric_sink_source
 - name: Streaming currency assignment rejects small currency range overflow without mutation
   setup:
-  - *id001
-  - *id002
-  - *id003
-  - *id004
+  - sql: DROP TABLE IF EXISTS tsql_numeric_sink_source
+  - sql: DROP TABLE IF EXISTS tsql_numeric_sink_target
+  - sql: CREATE TABLE tsql_numeric_sink_source (id INT PRIMARY KEY,m MONEY,sm SMALLMONEY,txt NVARCHAR(32),n INT,b VARBINARY(2),d
+      DATE)
+  - sql: INSERT tsql_numeric_sink_source VALUES (1,12.34565,-12.34565,N'$23.45675',42,0x3132,NULL),(2,NULL,NULL,NULL,NULL,NULL,NULL)
   - sql: CREATE TABLE tsql_numeric_sink_target (id INT PRIMARY KEY,amount SMALLMONEY)
   - sql: INSERT tsql_numeric_sink_target VALUES (99,88.5)
-  scm: "(begin\n  (define session (newsession))\n  (session \"schema\" \"memcp-tests\")\n  (session \"username\" \"root\")\n  (define failed (try (lambda () (begin\n    (tsql_execute_request \"memcp-tests\" \"INSERT tsql_numeric_sink_target (id,amount) SELECT 2,300000\" session nil 0\n      (lambda (_row) true) (lambda args true))\n    false)) (lambda (cause) (regexp_test (string cause) \"small currency conversion overflow\"))))\n  (define observed (newsession))\n  (tsql_execute_request \"memcp-tests\"\n    \"SELECT COUNT(*) AS n,MIN(id) AS low,MAX(id) AS high,SUM(amount) AS total FROM tsql_numeric_sink_target\"\n    session nil 0 (lambda (row) (observed \"summary\" row)) (lambda args true))\n  (define row (observed \"summary\"))\n  (if (and failed (not (nil? row)) (equal? (row \"n\") 1)\n    (equal? (row \"low\") 99) (equal? (row \"high\") 99) (equal? (row \"total\") 88.5)) true\n    (error \"streaming assignment did not preserve the source contract or existing native rows\")))"
+  scm: |-
+    (begin
+      (define session (newsession))
+      (session "schema" "memcp-tests")
+      (session "username" "root")
+      (define failed (try (lambda () (begin
+        (tsql_execute_request "memcp-tests" "INSERT tsql_numeric_sink_target (id,amount) SELECT 2,300000" session nil 0
+          (lambda (_row) true) (lambda args true))
+        false)) (lambda (cause) (regexp_test (string cause) "small currency conversion overflow"))))
+      (define observed (newsession))
+      (tsql_execute_request "memcp-tests"
+        "SELECT COUNT(*) AS n,MIN(id) AS low,MAX(id) AS high,SUM(amount) AS total FROM tsql_numeric_sink_target"
+        session nil 0 (lambda (row) (observed "summary" row)) (lambda args true))
+      (define row (observed "summary"))
+      (if (and failed (not (nil? row)) (equal? (row "n") 1)
+        (equal? (row "low") 99) (equal? (row "high") 99) (equal? (row "total") 88.5)) true
+        (error "streaming assignment did not preserve the source contract or existing native rows")))
   expect:
     result: true
-  cleanup: *id005
+  cleanup:
+  - sql: DROP TABLE tsql_numeric_sink_target
+  - sql: DROP TABLE tsql_numeric_sink_source
 - name: ABS preserves byte input
   sql: SELECT ABS(CAST(255 AS TINYINT)) AS value
   expect:
@@ -1881,7 +2132,10 @@ test_cases:
   expect:
     error: true
 - name: ABS empty output follows declared return families
-  scm: (map (tds_describe "memcp-tests" "SELECT TOP(0) ABS(CAST(NULL AS TINYINT)) AS c0,ABS(CAST(NULL AS SMALLINT)) AS c1,ABS(CAST(NULL AS INT)) AS c2,ABS(CAST(NULL AS BIGINT)) AS c3,ABS(CAST(NULL AS REAL)) AS c4,ABS(CAST(NULL AS FLOAT)) AS c5,ABS(CAST(NULL AS MONEY)) AS c6,ABS(CAST(NULL AS SMALLMONEY)) AS c7,ABS(CAST(NULL AS BIT)) AS c8" "" (newsession)) (lambda (c) (list (c "sql_type") (c "kind") (c "size"))))
+  scm: (map (tds_describe "memcp-tests" "SELECT TOP(0) ABS(CAST(NULL AS TINYINT)) AS c0,ABS(CAST(NULL AS SMALLINT)) AS c1,ABS(CAST(NULL
+    AS INT)) AS c2,ABS(CAST(NULL AS BIGINT)) AS c3,ABS(CAST(NULL AS REAL)) AS c4,ABS(CAST(NULL AS FLOAT)) AS c5,ABS(CAST(NULL
+    AS MONEY)) AS c6,ABS(CAST(NULL AS SMALLMONEY)) AS c7,ABS(CAST(NULL AS BIT)) AS c8" "" (newsession)) (lambda (c) (list
+    (c "sql_type") (c "kind") (c "size"))))
   expect:
     result:
     - - INT
@@ -1916,7 +2170,8 @@ test_cases:
   - sql: DROP TABLE IF EXISTS tsql_scalar_values
   - sql: CREATE TABLE tsql_scalar_values (id INT PRIMARY KEY,n BIGINT,x FLOAT,m SMALLMONEY)
   - sql: INSERT tsql_scalar_values VALUES(1,-9007199254740993,-12.75,-12.3456),(2,NULL,NULL,NULL)
-  sql: SELECT id,CAST(ABS(n) AS VARCHAR(32)) AS n,ABS(x) AS x,CONVERT(VARCHAR(40),ABS(m),2) AS m FROM tsql_scalar_values ORDER BY id
+  sql: SELECT id,CAST(ABS(n) AS VARCHAR(32)) AS n,ABS(x) AS x,CONVERT(VARCHAR(40),ABS(m),2) AS m FROM tsql_scalar_values ORDER
+    BY id
   expect:
     rows: 2
     data:
@@ -2080,7 +2335,10 @@ test_cases:
   expect:
     error: true
 - name: FLOOR empty output follows declared return families
-  scm: (map (tds_describe "memcp-tests" "SELECT TOP(0) FLOOR(CAST(NULL AS TINYINT)) AS c0,FLOOR(CAST(NULL AS SMALLINT)) AS c1,FLOOR(CAST(NULL AS INT)) AS c2,FLOOR(CAST(NULL AS BIGINT)) AS c3,FLOOR(CAST(NULL AS REAL)) AS c4,FLOOR(CAST(NULL AS FLOAT)) AS c5,FLOOR(CAST(NULL AS MONEY)) AS c6,FLOOR(CAST(NULL AS SMALLMONEY)) AS c7,FLOOR(CAST(NULL AS BIT)) AS c8" "" (newsession)) (lambda (c) (list (c "sql_type") (c "kind") (c "size"))))
+  scm: (map (tds_describe "memcp-tests" "SELECT TOP(0) FLOOR(CAST(NULL AS TINYINT)) AS c0,FLOOR(CAST(NULL AS SMALLINT)) AS
+    c1,FLOOR(CAST(NULL AS INT)) AS c2,FLOOR(CAST(NULL AS BIGINT)) AS c3,FLOOR(CAST(NULL AS REAL)) AS c4,FLOOR(CAST(NULL AS
+    FLOAT)) AS c5,FLOOR(CAST(NULL AS MONEY)) AS c6,FLOOR(CAST(NULL AS SMALLMONEY)) AS c7,FLOOR(CAST(NULL AS BIT)) AS c8" ""
+    (newsession)) (lambda (c) (list (c "sql_type") (c "kind") (c "size"))))
   expect:
     result:
     - - INT
@@ -2115,7 +2373,8 @@ test_cases:
   - sql: DROP TABLE IF EXISTS tsql_scalar_values
   - sql: CREATE TABLE tsql_scalar_values (id INT PRIMARY KEY,n BIGINT,x FLOAT,m SMALLMONEY)
   - sql: INSERT tsql_scalar_values VALUES(1,-9007199254740993,-12.75,-12.3456),(2,NULL,NULL,NULL)
-  sql: SELECT id,CAST(FLOOR(n) AS VARCHAR(32)) AS n,FLOOR(x) AS x,CONVERT(VARCHAR(40),FLOOR(m),2) AS m FROM tsql_scalar_values ORDER BY id
+  sql: SELECT id,CAST(FLOOR(n) AS VARCHAR(32)) AS n,FLOOR(x) AS x,CONVERT(VARCHAR(40),FLOOR(m),2) AS m FROM tsql_scalar_values
+    ORDER BY id
   expect:
     rows: 2
     data:
@@ -2279,7 +2538,10 @@ test_cases:
   expect:
     error: true
 - name: CEILING empty output follows declared return families
-  scm: (map (tds_describe "memcp-tests" "SELECT TOP(0) CEILING(CAST(NULL AS TINYINT)) AS c0,CEILING(CAST(NULL AS SMALLINT)) AS c1,CEILING(CAST(NULL AS INT)) AS c2,CEILING(CAST(NULL AS BIGINT)) AS c3,CEILING(CAST(NULL AS REAL)) AS c4,CEILING(CAST(NULL AS FLOAT)) AS c5,CEILING(CAST(NULL AS MONEY)) AS c6,CEILING(CAST(NULL AS SMALLMONEY)) AS c7,CEILING(CAST(NULL AS BIT)) AS c8" "" (newsession)) (lambda (c) (list (c "sql_type") (c "kind") (c "size"))))
+  scm: (map (tds_describe "memcp-tests" "SELECT TOP(0) CEILING(CAST(NULL AS TINYINT)) AS c0,CEILING(CAST(NULL AS SMALLINT))
+    AS c1,CEILING(CAST(NULL AS INT)) AS c2,CEILING(CAST(NULL AS BIGINT)) AS c3,CEILING(CAST(NULL AS REAL)) AS c4,CEILING(CAST(NULL
+    AS FLOAT)) AS c5,CEILING(CAST(NULL AS MONEY)) AS c6,CEILING(CAST(NULL AS SMALLMONEY)) AS c7,CEILING(CAST(NULL AS BIT))
+    AS c8" "" (newsession)) (lambda (c) (list (c "sql_type") (c "kind") (c "size"))))
   expect:
     result:
     - - INT
@@ -2314,7 +2576,8 @@ test_cases:
   - sql: DROP TABLE IF EXISTS tsql_scalar_values
   - sql: CREATE TABLE tsql_scalar_values (id INT PRIMARY KEY,n BIGINT,x FLOAT,m SMALLMONEY)
   - sql: INSERT tsql_scalar_values VALUES(1,-9007199254740993,-12.75,-12.3456),(2,NULL,NULL,NULL)
-  sql: SELECT id,CAST(CEILING(n) AS VARCHAR(32)) AS n,CEILING(x) AS x,CONVERT(VARCHAR(40),CEILING(m),2) AS m FROM tsql_scalar_values ORDER BY id
+  sql: SELECT id,CAST(CEILING(n) AS VARCHAR(32)) AS n,CEILING(x) AS x,CONVERT(VARCHAR(40),CEILING(m),2) AS m FROM tsql_scalar_values
+    ORDER BY id
   expect:
     rows: 2
     data:
@@ -2366,8 +2629,10 @@ test_cases:
     data:
     - value: 1.0e+100
 - name: ABS compiles a plain exact integer formula
-  scm: |-
-    (begin (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_builtin_expr "ABS" (list (tsql_cast_expr (tsql_parse_integer "9007199254740993") "BIGINT" (list)))))) (define syntax (json_encode (expression_syntax (sql_info_formula info)))) (list (sql_info_type info) (string (eval (sql_info_formula info))) (not (strlike syntax "%sql_type_expr%")) (not (strlike syntax "%sql_compile_expr%"))))
+  scm: (begin (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false)))
+    (tsql_builtin_expr "ABS" (list (tsql_cast_expr (tsql_parse_integer "9007199254740993") "BIGINT" (list)))))) (define syntax
+    (json_encode (expression_syntax (sql_info_formula info)))) (list (sql_info_type info) (string (eval (sql_info_formula
+    info))) (not (strlike syntax "%sql_type_expr%")) (not (strlike syntax "%sql_compile_expr%"))))
   expect:
     result:
     - BIGINT
@@ -2375,8 +2640,10 @@ test_cases:
     - true
     - true
 - name: FLOOR compiles a plain exact integer formula
-  scm: |-
-    (begin (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_builtin_expr "FLOOR" (list (tsql_cast_expr (tsql_parse_integer "9007199254740993") "BIGINT" (list)))))) (define syntax (json_encode (expression_syntax (sql_info_formula info)))) (list (sql_info_type info) (string (eval (sql_info_formula info))) (not (strlike syntax "%sql_type_expr%")) (not (strlike syntax "%sql_compile_expr%"))))
+  scm: (begin (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false)))
+    (tsql_builtin_expr "FLOOR" (list (tsql_cast_expr (tsql_parse_integer "9007199254740993") "BIGINT" (list)))))) (define
+    syntax (json_encode (expression_syntax (sql_info_formula info)))) (list (sql_info_type info) (string (eval (sql_info_formula
+    info))) (not (strlike syntax "%sql_type_expr%")) (not (strlike syntax "%sql_compile_expr%"))))
   expect:
     result:
     - BIGINT
@@ -2384,8 +2651,10 @@ test_cases:
     - true
     - true
 - name: CEILING compiles a plain exact integer formula
-  scm: |-
-    (begin (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_builtin_expr "CEILING" (list (tsql_cast_expr (tsql_parse_integer "9007199254740993") "BIGINT" (list)))))) (define syntax (json_encode (expression_syntax (sql_info_formula info)))) (list (sql_info_type info) (string (eval (sql_info_formula info))) (not (strlike syntax "%sql_type_expr%")) (not (strlike syntax "%sql_compile_expr%"))))
+  scm: (begin (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false)))
+    (tsql_builtin_expr "CEILING" (list (tsql_cast_expr (tsql_parse_integer "9007199254740993") "BIGINT" (list)))))) (define
+    syntax (json_encode (expression_syntax (sql_info_formula info)))) (list (sql_info_type info) (string (eval (sql_info_formula
+    info))) (not (strlike syntax "%sql_type_expr%")) (not (strlike syntax "%sql_compile_expr%"))))
   expect:
     result:
     - BIGINT
@@ -2477,8 +2746,10 @@ test_cases:
   expect:
     error: true
 - name: SQUARE compiles a plain formula with a declared FLOAT result
-  scm: |-
-    (begin (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_builtin_expr "SQUARE" (list (tsql_cast_expr "2.25" "NVARCHAR" (list 8)))))) (define syntax (json_encode (expression_syntax (sql_info_formula info)))) (list (sql_info_type info) (eval (sql_info_formula info)) (not (strlike syntax "%sql_type_expr%")) (not (strlike syntax "%sql_compile_expr%"))))
+  scm: (begin (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false)))
+    (tsql_builtin_expr "SQUARE" (list (tsql_cast_expr "2.25" "NVARCHAR" (list 8)))))) (define syntax (json_encode (expression_syntax
+    (sql_info_formula info)))) (list (sql_info_type info) (eval (sql_info_formula info)) (not (strlike syntax "%sql_type_expr%"))
+    (not (strlike syntax "%sql_compile_expr%"))))
   expect:
     result:
     - FLOAT
@@ -2570,8 +2841,10 @@ test_cases:
   expect:
     error: true
 - name: SQRT compiles a plain formula with a declared FLOAT result
-  scm: |-
-    (begin (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_builtin_expr "SQRT" (list (tsql_cast_expr "2.25" "NVARCHAR" (list 8)))))) (define syntax (json_encode (expression_syntax (sql_info_formula info)))) (list (sql_info_type info) (eval (sql_info_formula info)) (not (strlike syntax "%sql_type_expr%")) (not (strlike syntax "%sql_compile_expr%"))))
+  scm: (begin (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false)))
+    (tsql_builtin_expr "SQRT" (list (tsql_cast_expr "2.25" "NVARCHAR" (list 8)))))) (define syntax (json_encode (expression_syntax
+    (sql_info_formula info)))) (list (sql_info_type info) (eval (sql_info_formula info)) (not (strlike syntax "%sql_type_expr%"))
+    (not (strlike syntax "%sql_compile_expr%"))))
   expect:
     result:
     - FLOAT
@@ -2628,7 +2901,8 @@ test_cases:
   cleanup:
   - sql: DROP TABLE floating_math_values
 - name: Floating math descriptions keep FLOAT for empty typed results
-  scm: (map (tds_describe "memcp-tests" "SELECT TOP(0) SQUARE(CAST(NULL AS INT)) AS squared,SQRT(CAST(NULL AS NVARCHAR(8))) AS root" "" (newsession)) (lambda (field) (list (field "name") (field "sql_type") (field "kind") (field "size"))))
+  scm: (map (tds_describe "memcp-tests" "SELECT TOP(0) SQUARE(CAST(NULL AS INT)) AS squared,SQRT(CAST(NULL AS NVARCHAR(8)))
+    AS root" "" (newsession)) (lambda (field) (list (field "name") (field "sql_type") (field "kind") (field "size"))))
   expect:
     result:
     - - squared
@@ -2703,7 +2977,8 @@ test_cases:
   cleanup:
   - sql: DROP VIEW IF EXISTS floating_math_view
 - name: TRY_CAST converts bounded declared integer targets
-  sql: SELECT TRY_CAST(N'255' AS TINYINT) AS tiny_value,TRY_CAST(N'-32768' AS SMALLINT) AS small_value,TRY_CAST(N'2147483647' AS INT) AS int_value,TRY_CAST(N'9223372036854775807' AS BIGINT) AS big_value
+  sql: SELECT TRY_CAST(N'255' AS TINYINT) AS tiny_value,TRY_CAST(N'-32768' AS SMALLINT) AS small_value,TRY_CAST(N'2147483647'
+    AS INT) AS int_value,TRY_CAST(N'9223372036854775807' AS BIGINT) AS big_value
   expect:
     rows: 1
     data:
@@ -2726,7 +3001,8 @@ test_cases:
     - first_value: null
       second_value: null
 - name: TRY conversions return NULL at integer overflow boundaries
-  sql: SELECT TRY_CAST(N'256' AS TINYINT) AS tiny_value,TRY_CAST(N'-32769' AS SMALLINT) AS small_value,TRY_CONVERT(INT,N'2147483648') AS int_value,TRY_CONVERT(BIGINT,N'9223372036854775808') AS big_value
+  sql: SELECT TRY_CAST(N'256' AS TINYINT) AS tiny_value,TRY_CAST(N'-32769' AS SMALLINT) AS small_value,TRY_CONVERT(INT,N'2147483648')
+    AS int_value,TRY_CONVERT(BIGINT,N'9223372036854775808') AS big_value
   expect:
     rows: 1
     data:
@@ -2735,7 +3011,8 @@ test_cases:
       int_value: null
       big_value: null
 - name: TRY conversions preserve typed NULL inputs
-  sql: SELECT TRY_CAST(NULL AS INT) AS integer_value,TRY_CONVERT(DECIMAL(8,2),NULL) AS decimal_value,TRY_CAST(NULL AS NVARCHAR(8)) AS text_value
+  sql: SELECT TRY_CAST(NULL AS INT) AS integer_value,TRY_CONVERT(DECIMAL(8,2),NULL) AS decimal_value,TRY_CAST(NULL AS NVARCHAR(8))
+    AS text_value
   expect:
     rows: 1
     data:
@@ -2743,7 +3020,8 @@ test_cases:
       decimal_value: null
       text_value: null
 - name: TRY conversions reuse existing floating decimal and Boolean casts
-  sql: SELECT TRY_CAST(N'1.25' AS FLOAT) AS approximate,TRY_CONVERT(DECIMAL(8,2),N'12.345') AS scaled,TRY_CAST(N'false' AS BIT) AS flag
+  sql: SELECT TRY_CAST(N'1.25' AS FLOAT) AS approximate,TRY_CONVERT(DECIMAL(8,2),N'12.345') AS scaled,TRY_CAST(N'false' AS
+    BIT) AS flag
   expect:
     rows: 1
     data:
@@ -2751,7 +3029,8 @@ test_cases:
       scaled: 12.35
       flag: false
 - name: TRY conversions reject malformed numbers without hiding declarations
-  sql: SELECT TRY_CAST(N'bad' AS FLOAT) AS approximate,TRY_CONVERT(DECIMAL(8,2),N'bad') AS scaled,TRY_CAST(N'not-a-flag' AS BIT) AS flag
+  sql: SELECT TRY_CAST(N'bad' AS FLOAT) AS approximate,TRY_CONVERT(DECIMAL(8,2),N'bad') AS scaled,TRY_CAST(N'not-a-flag' AS
+    BIT) AS flag
   expect:
     rows: 1
     data:
@@ -2771,7 +3050,8 @@ test_cases:
     data:
     - value: -1
 - name: TRY character conversions reuse fixed width and Unicode rules
-  sql: SELECT TRY_CAST(N'box' AS NCHAR(5)) AS fixed_value,TRY_CONVERT(NVARCHAR(2),N'😀x') AS national_value,TRY_CAST(N'abcdef' AS VARCHAR(3)) AS shortened
+  sql: SELECT TRY_CAST(N'box' AS NCHAR(5)) AS fixed_value,TRY_CONVERT(NVARCHAR(2),N'😀x') AS national_value,TRY_CAST(N'abcdef'
+    AS VARCHAR(3)) AS shortened
   expect:
     rows: 1
     data:
@@ -2785,7 +3065,8 @@ test_cases:
     data:
     - value: null
 - name: TRY binary conversions preserve byte contracts
-  sql: SELECT CASE WHEN TRY_CAST(0x010203 AS BINARY(5))=0x0102030000 THEN 1 ELSE 0 END AS fixed_value,CASE WHEN TRY_CONVERT(VARBINARY(2),0x010203)=0x0102 THEN 1 ELSE 0 END AS shortened
+  sql: SELECT CASE WHEN TRY_CAST(0x010203 AS BINARY(5))=0x0102030000 THEN 1 ELSE 0 END AS fixed_value,CASE WHEN TRY_CONVERT(VARBINARY(2),0x010203)=0x0102
+    THEN 1 ELSE 0 END AS shortened
   expect:
     rows: 1
     data:
@@ -2866,17 +3147,20 @@ test_cases:
     data:
     - value: 15
 - name: TRY_CAST enforces its bounded varying input limit
-  scm: (eval (sql_type_formula (list) (tsql_try_convert_expr (list (quote sql_type_expr) (string_repeat "1" 4001) "NVARCHAR" nil) "INT" (list) nil true)))
+  scm: (eval (sql_type_formula (list) (tsql_try_convert_expr (list (quote sql_type_expr) (string_repeat "1" 4001) "NVARCHAR"
+    nil) "INT" (list) nil true)))
   expect:
     error: true
     contains: length
 - name: TRY_CAST counts supplementary characters in its input limit
-  scm: (eval (sql_type_formula (list) (tsql_try_convert_expr (list (quote sql_type_expr) (string_repeat "😀" 2001) "NVARCHAR" nil) "NVARCHAR" (list -1) nil true)))
+  scm: (eval (sql_type_formula (list) (tsql_try_convert_expr (list (quote sql_type_expr) (string_repeat "😀" 2001) "NVARCHAR"
+    nil) "NVARCHAR" (list -1) nil true)))
   expect:
     error: true
     contains: length
 - name: TRY_CAST permits supplementary text exactly at its input limit
-  scm: (begin (define value (string_repeat "😀" 2000)) (equal? (eval (sql_type_formula (list) (tsql_try_convert_expr (list (quote sql_type_expr) value "NVARCHAR" nil) "NVARCHAR" (list -1) nil true))) value))
+  scm: (begin (define value (string_repeat "😀" 2000)) (equal? (eval (sql_type_formula (list) (tsql_try_convert_expr (list
+    (quote sql_type_expr) value "NVARCHAR" nil) "NVARCHAR" (list -1) nil true))) value))
   expect:
     result: true
 - name: TRY decimal conversions allow ordinary values in wide declarations
@@ -2891,7 +3175,8 @@ test_cases:
     error: true
     contains: overflow
 - name: Small integer ASCII width uses a single marker and fixed padding
-  sql: SELECT CAST(1234 AS VARCHAR(2)) AS a,CONVERT(CHAR(3),-1234) AS b,TRY_CAST(CAST(1234 AS SMALLINT) AS VARCHAR(2)) AS c,TRY_CONVERT(VARCHAR(1),CAST(255 AS TINYINT)) AS d
+  sql: SELECT CAST(1234 AS VARCHAR(2)) AS a,CONVERT(CHAR(3),-1234) AS b,TRY_CAST(CAST(1234 AS SMALLINT) AS VARCHAR(2)) AS
+    c,TRY_CONVERT(VARCHAR(1),CAST(255 AS TINYINT)) AS d
   expect:
     rows: 1
     data:
@@ -2912,7 +3197,8 @@ test_cases:
     error: true
     contains: overflow
 - name: Numeric text conversion NULL and declared Boolean spelling
-  sql: SELECT CAST(CAST(1 AS BIT) AS VARCHAR(4)) AS a,TRY_CAST(CAST(0 AS BIT) AS NVARCHAR(4)) AS b,CONVERT(CHAR(3),CAST(1 AS BIT)) AS c,TRY_CONVERT(VARCHAR(2),CAST(NULL AS INT)) AS d
+  sql: SELECT CAST(CAST(1 AS BIT) AS VARCHAR(4)) AS a,TRY_CAST(CAST(0 AS BIT) AS NVARCHAR(4)) AS b,CONVERT(CHAR(3),CAST(1
+    AS BIT)) AS c,TRY_CONVERT(VARCHAR(2),CAST(NULL AS INT)) AS d
   expect:
     rows: 1
     data:
@@ -2921,7 +3207,8 @@ test_cases:
       c: '1  '
       d: null
 - name: National numeric text widths reject rather than use ASCII marker
-  sql: SELECT TRY_CAST(-1234 AS NVARCHAR(2)) AS a,TRY_CONVERT(NCHAR(2),1234) AS b,TRY_CAST(CAST(12.34 AS DECIMAL(6,2)) AS VARCHAR(2)) AS c
+  sql: SELECT TRY_CAST(-1234 AS NVARCHAR(2)) AS a,TRY_CONVERT(NCHAR(2),1234) AS b,TRY_CAST(CAST(12.34 AS DECIMAL(6,2)) AS
+    VARCHAR(2)) AS c
   expect:
     rows: 1
     data:
@@ -2946,4 +3233,105 @@ test_cases:
   expect:
     error: true
     contains: invalid numeric text
-cleanup: []
+- name: Scale zero decimal casts keep exact 18 digit limits and reject the adjacent integers
+  sql: SELECT CONVERT(VARCHAR(30),CAST(N'999999999999999999' AS NUMERIC(18,0))) AS maximum,CONVERT(VARCHAR(30),CAST(N'-999999999999999999'
+    AS DECIMAL(18,0))) AS minimum,TRY_CAST(N'1000000000000000000' AS NUMERIC(18,0)) AS overflow_positive,TRY_CAST(N'-1000000000000000000'
+    AS DECIMAL(18,0)) AS overflow_negative,CAST(NULL AS NUMERIC(18,0)) AS missing,TRY_CAST(9.5 AS DECIMAL(1,0)) AS rounded_overflow,TRY_CAST(-9.5
+    AS DECIMAL(1,0)) AS rounded_underflow,CONVERT(VARCHAR(10),CAST(9.49 AS DECIMAL(1,0))) AS rounded_valid
+  expect:
+    rows: 1
+    data:
+    - maximum: '999999999999999999'
+      minimum: '-999999999999999999'
+      overflow_positive: null
+      overflow_negative: null
+      missing: null
+      rounded_overflow: null
+      rounded_underflow: null
+      rounded_valid: '9'
+- name: Scale zero INSERT and UPDATE retain exact integer values and reject overflow before effects
+  setup:
+  - sql: DROP TABLE IF EXISTS tsql_scale_zero_exact
+  - sql: CREATE TABLE tsql_scale_zero_exact(id INT PRIMARY KEY,amount NUMERIC(18,0))
+  tds:
+    statements:
+    - sql: INSERT INTO tsql_scale_zero_exact VALUES(1,999999999999999999),(2,-999999999999999999),(3,NULL),(4,0),(5,0)
+    - sql: UPDATE tsql_scale_zero_exact SET amount=123456789012345678 WHERE id=4
+    - sql: UPDATE tsql_scale_zero_exact SET amount=-123456789012345678 WHERE id=5
+    - sql: INSERT INTO tsql_scale_zero_exact VALUES(6,1000000000000000000)
+      expect:
+        error: true
+        contains:
+        - decimal conversion overflow
+    - sql: UPDATE tsql_scale_zero_exact SET amount=-1000000000000000000 WHERE id=1
+      expect:
+        error: true
+        contains:
+        - decimal conversion overflow
+    - sql: SELECT id,CONVERT(VARCHAR(30),amount) AS amount FROM tsql_scale_zero_exact ORDER BY id
+      expect:
+        rows: 5
+        data:
+        - id: 1
+          amount: '999999999999999999'
+        - id: 2
+          amount: '-999999999999999999'
+        - id: 3
+          amount: null
+        - id: 4
+          amount: '123456789012345678'
+        - id: 5
+          amount: '-123456789012345678'
+- name: Scale zero exact rows cross a real WAL shutdown before rebuilding
+  syntax: mysql
+  sql: SHUTDOWN
+- name: Scale zero WAL recovery preserves all exact values and NULL
+  tds:
+    statements:
+    - sql: SELECT id,CONVERT(VARCHAR(30),amount) AS amount FROM tsql_scale_zero_exact ORDER BY id
+      expect:
+        rows: 5
+        data:
+        - id: 1
+          amount: '999999999999999999'
+        - id: 2
+          amount: '-999999999999999999'
+        - id: 3
+          amount: null
+        - id: 4
+          amount: '123456789012345678'
+        - id: 5
+          amount: '-123456789012345678'
+- name: Scale zero rebuild keeps native integer payloads rather than rounded floats
+  scm: |-
+    (begin
+      (define handle (table "memcp-tests" false "tsql_scale_zero_exact" false nil))
+      (rebuild handle true false)
+      (define lookup (lambda (id) (scan_lookup nil handle
+        (list 372734710317056 (scan_boundary "equal" "id" 0 0 true true "" false) "amount") (list id))))
+      (and (expression_equal? (lookup 1) (tsql_parse_integer "999999999999999999"))
+        (expression_equal? (lookup 2) (tsql_parse_integer "-999999999999999999"))
+        (nil? (lookup 3))
+        (expression_equal? (lookup 4) (tsql_parse_integer "123456789012345678"))
+        (expression_equal? (lookup 5) (tsql_parse_integer "-123456789012345678"))))
+  expect:
+    result: true
+- name: Scale zero rebuilt rows retain the same exact SQL text
+  tds:
+    statements:
+    - sql: SELECT id,CONVERT(VARCHAR(30),amount) AS amount FROM tsql_scale_zero_exact ORDER BY id
+      expect:
+        rows: 5
+        data:
+        - id: 1
+          amount: '999999999999999999'
+        - id: 2
+          amount: '-999999999999999999'
+        - id: 3
+          amount: null
+        - id: 4
+          amount: '123456789012345678'
+        - id: 5
+          amount: '-123456789012345678'
+cleanup:
+- sql: DROP TABLE IF EXISTS tsql_scale_zero_exact

@@ -7,35 +7,35 @@ setup:
 - sql: DROP TABLE IF EXISTS temporal_order_value
 - sql: DROP TABLE IF EXISTS temporal_order_types
 - sql: CREATE TABLE temporal_order_value (id INT PRIMARY KEY, stamp DATETIME) ENGINE=memory
-- sql: INSERT INTO temporal_order_value VALUES (1,NULL),(2,'0000-00-00 00:00:00'),(3,'2024-10-27 00:59:59'),(4,'2024-10-27 01:00:00'),(5,'2024-10-27 00:59:59')
+- sql: INSERT INTO temporal_order_value VALUES (1,NULL),(2,'0000-00-00 00:00:00'),(3,'2024-10-27 00:59:59'),(4,'2024-10-27
+    01:00:00'),(5,'2024-10-27 00:59:59')
 - sql: CREATE TABLE temporal_order_types (id INT PRIMARY KEY, day_value DATE, instant TIMESTAMP) ENGINE=memory
-- sql: INSERT INTO temporal_order_types VALUES (1,NULL,NULL),(2,'2024-10-26','2024-10-27 00:59:59'),(3,'2024-10-27','2024-10-27 01:00:00')
+- sql: INSERT INTO temporal_order_types VALUES (1,NULL,NULL),(2,'2024-10-26','2024-10-27 00:59:59'),(3,'2024-10-27','2024-10-27
+    01:00:00')
 - scm: (rebuild)
 test_cases:
 - name: Logical ordering keeps the value while projection retains its formatter
-  scm: |
-    (begin
-      (define value (list (quote get_column) "temporal_order_value" false "stamp" false))
-      (define query (make_query_block "memcp-tests"
-        (list (sql_capture_source_declarations (list "temporal_order_value" "memcp-tests" "temporal_order_value" false nil nil) nil nil false))
-        (list "displayed" value) true nil nil
-        (list (list (list (quote get_column) nil false "displayed" false) >))
-        3 nil '() '() '()))
-      (define block (ir_root (decorrelate_logical_query (sql_bind_catalog_declarations query nil nil) nil)))
-      (if (and (expression_equal? (car (car (qb_order block))) value)
-        (match (cadr (qb_fields block))
-          ((symbol sql_temporal_output) emitted "DATETIME" _timezone)
-            (expression_equal? emitted value)
-          _ false))
-        true (error "temporal formatting crossed the relational ordering boundary")))
-  expect: {result_contains: ['true']}
+  scm: "(begin\n  (define value (list (quote get_column) \"temporal_order_value\" false \"stamp\" false))\n  (define query\
+    \ (make_query_block \"memcp-tests\"\n    (list (list \"temporal_order_value\" \"memcp-tests\" \"temporal_order_value\"\
+    \ false nil (sql_relation_declarations \"memcp-tests\" \"temporal_order_value\" nil)))\n    (list \"displayed\" value)\
+    \ true nil nil\n    (list (list (list (quote get_column) nil false \"displayed\" false) >))\n    3 nil '() '() '()))\n\
+    \  (define block (ir_root (decorrelate_logical_query query nil)))\n  (if (and (expression_equal? (car (car (qb_order block)))\
+    \ value)\n    (match (cadr (qb_fields block))\n      ((symbol sql_temporal_output) emitted \"DATETIME\" _timezone)\n \
+    \       (expression_equal? emitted value)\n      _ false))\n    true (error \"temporal formatting crossed the relational\
+    \ ordering boundary\")))\n"
+  expect:
+    result_contains:
+    - 'true'
 - name: Bare temporal column preserves output and descending ties
   sql: SELECT id, stamp FROM temporal_order_value ORDER BY stamp DESC, id ASC LIMIT 3
   expect:
     data:
-    - {id: 4, stamp: '2024-10-27 01:00:00'}
-    - {id: 3, stamp: '2024-10-27 00:59:59'}
-    - {id: 5, stamp: '2024-10-27 00:59:59'}
+    - id: 4
+      stamp: '2024-10-27 01:00:00'
+    - id: 3
+      stamp: '2024-10-27 00:59:59'
+    - id: 5
+      stamp: '2024-10-27 00:59:59'
 - name: Temporal alias is ordered before session timezone formatting
   session_id: temporal-order-dst
   setup:
@@ -43,114 +43,151 @@ test_cases:
   sql: SELECT id, stamp AS displayed FROM temporal_order_value ORDER BY displayed DESC, id ASC LIMIT 3
   expect:
     data:
-    - {id: 4, displayed: '2024-10-27 02:00:00'}
-    - {id: 3, displayed: '2024-10-27 02:59:59'}
-    - {id: 5, displayed: '2024-10-27 02:59:59'}
+    - id: 4
+      displayed: '2024-10-27 02:00:00'
+    - id: 3
+      displayed: '2024-10-27 02:59:59'
+    - id: 5
+      displayed: '2024-10-27 02:59:59'
 - name: Qualified temporal column agrees with alias ordering
   session_id: temporal-order-dst
   sql: SELECT id, stamp AS displayed FROM temporal_order_value t ORDER BY t.stamp DESC, id ASC LIMIT 3
   expect:
     data:
-    - {id: 4, displayed: '2024-10-27 02:00:00'}
-    - {id: 3, displayed: '2024-10-27 02:59:59'}
-    - {id: 5, displayed: '2024-10-27 02:59:59'}
+    - id: 4
+      displayed: '2024-10-27 02:00:00'
+    - id: 3
+      displayed: '2024-10-27 02:59:59'
+    - id: 5
+      displayed: '2024-10-27 02:59:59'
 - name: Ascending temporal alias keeps NULL and zero date before real values
   sql: SELECT id, stamp AS value FROM temporal_order_value ORDER BY value, id
   expect:
     data:
-    - {id: 1, value: null}
-    - {id: 2, value: '0000-00-00 00:00:00'}
-    - {id: 3, value: '2024-10-27 00:59:59'}
-    - {id: 5, value: '2024-10-27 00:59:59'}
-    - {id: 4, value: '2024-10-27 01:00:00'}
+    - id: 1
+      value: null
+    - id: 2
+      value: '0000-00-00 00:00:00'
+    - id: 3
+      value: '2024-10-27 00:59:59'
+    - id: 5
+      value: '2024-10-27 00:59:59'
+    - id: 4
+      value: '2024-10-27 01:00:00'
 - name: Explicit DATE_FORMAT alias keeps its requested string ordering
   sql: SELECT id, DATE_FORMAT(stamp,'%i:%s') AS clock FROM temporal_order_value WHERE id>=3 ORDER BY clock, id
   expect:
     data:
-    - {id: 4, clock: '00:00'}
-    - {id: 3, clock: '59:59'}
-    - {id: 5, clock: '59:59'}
+    - id: 4
+      clock: 00:00
+    - id: 3
+      clock: '59:59'
+    - id: 5
+      clock: '59:59'
 - name: Delta insert participates in temporal page order
   setup:
   - sql: INSERT INTO temporal_order_value VALUES (6,'2024-10-28 00:00:00')
   sql: SELECT id, stamp FROM temporal_order_value ORDER BY stamp DESC LIMIT 1
   expect:
     data:
-    - {id: 6, stamp: '2024-10-28 00:00:00'}
+    - id: 6
+      stamp: '2024-10-28 00:00:00'
 - name: Unknown order alias fails explicitly
   sql: SELECT id, stamp AS displayed FROM temporal_order_value ORDER BY missing_stamp
-  expect: {error: true}
+  expect:
+    error: true
 - name: DATE alias keeps date values and NULL placement
   sql: SELECT id, day_value AS day FROM temporal_order_types ORDER BY day
   expect:
     data:
-    - {id: 1, day: null}
-    - {id: 2, day: '2024-10-26'}
-    - {id: 3, day: '2024-10-27'}
+    - id: 1
+      day: null
+    - id: 2
+      day: '2024-10-26'
+    - id: 3
+      day: '2024-10-27'
 - name: TIMESTAMP alias keeps chronological order across DST fallback
   session_id: temporal-order-dst
   sql: SELECT id, instant AS displayed FROM temporal_order_types WHERE id>=2 ORDER BY displayed DESC
   expect:
     data:
-    - {id: 3, displayed: '2024-10-27 02:00:00'}
-    - {id: 2, displayed: '2024-10-27 02:59:59'}
+    - id: 3
+      displayed: '2024-10-27 02:00:00'
+    - id: 2
+      displayed: '2024-10-27 02:59:59'
 - name: Mixed decimal and temporal UNION outputs share one normalization boundary
-  setup: &mixed_output_setup
+  setup: &id001
   - sql: DROP TABLE IF EXISTS mixed_output_values
   - sql: CREATE TABLE mixed_output_values (amount DECIMAL(10,2), factor DECIMAL(10,2), stamp DATETIME) ENGINE=memory
   - sql: INSERT INTO mixed_output_values VALUES (0.10,1.03,'2024-10-26 00:00:00'),(0.20,1.03,'2024-10-27 00:00:00')
-  sql: |
-    SELECT SUM(amount * factor) AS total, MIN(stamp) AS first_stamp FROM mixed_output_values
+  sql: 'SELECT SUM(amount * factor) AS total, MIN(stamp) AS first_stamp FROM mixed_output_values
+
     UNION ALL
+
     SELECT SUM(amount * factor), MIN(stamp) FROM mixed_output_values
+
     UNION ALL
+
     SELECT SUM(amount * factor), MIN(stamp) FROM mixed_output_values
+
     UNION ALL
+
     SELECT SUM(amount * factor), MIN(stamp) FROM mixed_output_values
+
+    '
   expect:
     rows: 4
     data:
-    - {total: 0.31, first_stamp: '2024-10-26 00:00:00'}
-    - {total: 0.31, first_stamp: '2024-10-26 00:00:00'}
-    - {total: 0.31, first_stamp: '2024-10-26 00:00:00'}
-    - {total: 0.31, first_stamp: '2024-10-26 00:00:00'}
+    - total: 0.31
+      first_stamp: '2024-10-26 00:00:00'
+    - total: 0.31
+      first_stamp: '2024-10-26 00:00:00'
+    - total: 0.31
+      first_stamp: '2024-10-26 00:00:00'
+    - total: 0.31
+      first_stamp: '2024-10-26 00:00:00'
   cleanup:
   - sql: DROP TABLE IF EXISTS mixed_output_values
 - name: Mixed derived outputs retain unrounded relational intermediate values
-  setup: *mixed_output_setup
-  sql: |
-    SELECT SUM(value * 10) AS total, MAX(stamp) AS last_stamp
+  setup: *id001
+  sql: 'SELECT SUM(value * 10) AS total, MAX(stamp) AS last_stamp
+
     FROM (SELECT amount * factor AS value, stamp FROM mixed_output_values) d
+
+    '
   expect:
     data:
-    - {total: 3.09, last_stamp: '2024-10-27 00:00:00'}
+    - total: 3.09
+      last_stamp: '2024-10-27 00:00:00'
   cleanup:
   - sql: DROP TABLE IF EXISTS mixed_output_values
 - name: Output normalization retains unresolved column errors
-  setup: *mixed_output_setup
+  setup: *id001
   sql: SELECT SUM(missing_amount) AS total, MIN(stamp) AS first_stamp FROM mixed_output_values
-  expect: {error: true}
+  expect:
+    error: true
   cleanup:
   - sql: DROP TABLE IF EXISTS mixed_output_values
 - name: CASE consumes the temporal operand contract before output formatting
   sql: SELECT CASE WHEN id=3 THEN stamp ELSE NULL END AS chosen FROM temporal_order_value WHERE id=3
   expect:
     data:
-    - {chosen: '2024-10-27 00:59:59'}
+    - chosen: '2024-10-27 00:59:59'
 - name: DATE arithmetic consumes the merged CASE datatype
-  sql: SELECT DATE_ADD(CASE WHEN id=3 THEN day_value ELSE NULL END,INTERVAL 1 HOUR) AS chosen FROM temporal_order_types WHERE id=3
+  sql: SELECT DATE_ADD(CASE WHEN id=3 THEN day_value ELSE NULL END,INTERVAL 1 HOUR) AS chosen FROM temporal_order_types WHERE
+    id=3
   expect:
     data:
-    - {chosen: '2024-10-27 01:00:00'}
+    - chosen: '2024-10-27 01:00:00'
 - name: CAST dimensions survive CASE and the output descriptor
   sql: SELECT CASE WHEN id=3 THEN CAST('1.239' AS DECIMAL(6,2)) ELSE NULL END AS chosen FROM temporal_order_types WHERE id=3
   expect:
     data:
-    - {chosen: 1.24}
+    - chosen: 1.24
 - name: CAST rejects an invalid declared decimal scale
   sql: SELECT CAST('1' AS DECIMAL(2,3)) AS value
-  expect: {error: true}
-
+  expect:
+    error: true
 cleanup:
 - sql: DROP TABLE IF EXISTS temporal_order_value
 - sql: DROP TABLE IF EXISTS temporal_order_types

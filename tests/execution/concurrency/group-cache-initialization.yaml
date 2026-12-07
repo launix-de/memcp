@@ -1,3 +1,18 @@
+# Copyright (C) 2026 Carl-Philip Haensch
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+
 metadata:
   version: '1.0'
   description: Concurrent callers wait for cold canonical group-cache initialization
@@ -8,18 +23,83 @@ setup:
 - sql: DROP TABLE IF EXISTS `.transactionless_stream_cache`
 - sql: DROP TABLE IF EXISTS stream_cache_source
 - sql: DROP TABLE IF EXISTS aggregate_source
-- sql: "CREATE TABLE aggregate_source (\n  id INT PRIMARY KEY,\n  nullable_key INT,\n  value DECIMAL(12,2)\n)\n"
+- sql: |
+    CREATE TABLE aggregate_source (
+      id INT PRIMARY KEY,
+      nullable_key INT,
+      value DECIMAL(12,2)
+    )
 - sql: CREATE TABLE stream_cache_source (id INT PRIMARY KEY)
-- scm: "(begin\n  (insert (table \"memcp-tests\" false \"stream_cache_source\" false nil)\n    '(\"id\")\n    (map (produceN 64) (lambda (id) (list id))))\n  (partitiontable\n    (table \"memcp-tests\" false \"stream_cache_source\" false nil)\n    (list (list \"id\"\n      (list 8 16 24 32 40 48 56)))))\n"
+- scm: |
+    (begin
+      (insert (table "memcp-tests" false "stream_cache_source" false nil)
+        '("id")
+        (map (produceN 64) (lambda (id) (list id))))
+      (partitiontable
+        (table "memcp-tests" false "stream_cache_source" false nil)
+        (list (list "id"
+          (list 8 16 24 32 40 48 56)))))
 test_cases:
 - name: Transactionless cache serializes emissions from parallel source shards
-  scm: "(begin\n  (createtable\n    \"memcp-tests\"\n    \".transactionless_stream_cache\"\n    (list (list \"column\" \"row_count\" \"int\" (list) (list)))\n    (list \"engine\" \"cache\")\n    true nil)\n  (define cache (table \"memcp-tests\" false \".transactionless_stream_cache\" false nil))\n  (initialize_cache_table nil cache\n    (list (table \"memcp-tests\" false \"stream_cache_source\" false nil))\n    (lambda (_tx) true)\n    (lambda (_tx)\n      (insert cache '(\"row_count\")\n        (list (list\n          (stream_window_reduce 0 -1\n            (lambda (acc value)\n              (+ (begin (sleep 0.001) acc) value))\n            0\n            (lambda (emit)\n              (scan nil\n                (table \"memcp-tests\" false \"stream_cache_source\" false nil)\n                (car (eval (compile_scan_access '() (scheme \"(lambda () true)\")))) (cadr (eval (compile_scan_access '() (scheme \"(lambda () true)\")))) '() (lambda () true)\n                '(\"id\") (lambda (acc\
-    \ id) (begin (emit 1) acc)))))))\n        '() (lambda () true) false nil nil)))\n  (scan nil cache\n    (car (eval (compile_scan_access '() (scheme \"(lambda () true)\")))) (cadr (eval (compile_scan_access '() (scheme \"(lambda () true)\")))) '() (lambda () true)\n    '(\"row_count\") (lambda (acc row_count) (+ acc row_count))\n    0 +))\n"
+  scm: |
+    (begin
+      (createtable
+        "memcp-tests"
+        ".transactionless_stream_cache"
+        (list (list "column" "row_count" "int" (list) (list)))
+        (list "engine" "cache")
+        true nil)
+      (define cache (table "memcp-tests" false ".transactionless_stream_cache" false nil))
+      (initialize_cache_table nil cache
+        (list (table "memcp-tests" false "stream_cache_source" false nil))
+        (lambda (_tx) true)
+        (lambda (_tx)
+          (insert cache '("row_count")
+            (list (list
+              (stream_window_reduce 0 -1
+                (lambda (acc value)
+                  (+ (begin (sleep 0.001) acc) value))
+                0
+                (lambda (emit)
+                  (scan nil
+                    (table "memcp-tests" false "stream_cache_source" false nil)
+                    (car (eval (compile_scan_access '() (scheme "(lambda () true)")))) (cadr (eval (compile_scan_access '() (scheme "(lambda () true)")))) '() (lambda () true)
+                    '("id") (lambda (acc id) (begin (emit 1) acc)))))))
+            '() (lambda () true) false nil nil)))
+      (scan nil cache
+        (car (eval (compile_scan_access '() (scheme "(lambda () true)")))) (cadr (eval (compile_scan_access '() (scheme "(lambda () true)")))) '() (lambda () true)
+        '("row_count") (lambda (acc row_count) (+ acc row_count))
+        0 +))
   expect:
     data:
     - 64
 - name: Internal cache initialization needs no client query session
-  scm: "(begin\n  (define cache\n    (createtable\n      \"memcp-tests\"\n      \".transactionless_cache_init\"\n      (list (list \"column\" \"id\" \"int\" (list) (list)))\n      (list \"engine\" \"cache\")\n      true nil))\n  (initialize_cache_table nil\n    (table \"memcp-tests\" false \".transactionless_cache_init\" false nil)\n    (list (table \"memcp-tests\" false \"aggregate_source\" false nil))\n    (lambda (tx) true)\n    (lambda (tx)\n      (insert\n        (table \"memcp-tests\" false \".transactionless_cache_init\" false nil)\n        (list \"id\")\n        (list (list 1))\n        (list)\n        (lambda () true)\n        false nil nil)))\n  (scan nil\n    (table \"memcp-tests\" false \".transactionless_cache_init\" false nil)\n    (car (eval (compile_scan_access (list) (scheme \"(lambda () true)\")))) (cadr (eval (compile_scan_access (list) (scheme \"(lambda () true)\")))) (list) (lambda () true)\n    (list) (lambda (acc) (+ acc 1))\n    0 +))\n"
+  scm: |
+    (begin
+      (define cache
+        (createtable
+          "memcp-tests"
+          ".transactionless_cache_init"
+          (list (list "column" "id" "int" (list) (list)))
+          (list "engine" "cache")
+          true nil))
+      (initialize_cache_table nil
+        (table "memcp-tests" false ".transactionless_cache_init" false nil)
+        (list (table "memcp-tests" false "aggregate_source" false nil))
+        (lambda (tx) true)
+        (lambda (tx)
+          (insert
+            (table "memcp-tests" false ".transactionless_cache_init" false tx)
+            (list "id")
+            (list (list 1))
+            (list)
+            (lambda () true)
+            false nil nil)))
+      (scan nil
+        (table "memcp-tests" false ".transactionless_cache_init" false nil)
+        (car (eval (compile_scan_access (list) (scheme "(lambda () true)")))) (cadr (eval (compile_scan_access (list) (scheme "(lambda () true)")))) (list) (lambda () true)
+        (list) (lambda (acc) (+ acc 1))
+        0 +))
   expect:
     data:
     - 1
@@ -27,12 +107,12 @@ test_cases:
   scm: |
     (begin
       (define narrow (make_group_stage "shared-window-carrier"
-        (sql_capture_source_declarations (list "src" "memcp-tests" "aggregate_source" false nil nil) nil nil false)
+        (list "src" "memcp-tests" "aggregate_source" false nil (sql_relation_declarations "memcp-tests" "aggregate_source" nil))
         (list) (list 1) (list "count-aggregate") nil
         (list "count" "count-expression") (list) nil nil
         (list (list (quote merge-aggregate-extensions) true))))
       (define extended (make_group_stage "shared-window-carrier"
-        (sql_capture_source_declarations (list "src" "memcp-tests" "aggregate_source" false nil nil) nil nil false)
+        (list "src" "memcp-tests" "aggregate_source" false nil (sql_relation_declarations "memcp-tests" "aggregate_source" nil))
         (list) (list 1) (list "count-aggregate" "sum-aggregate") nil
         (list "count" "count-expression" "sum" "sum-expression") (list) nil nil
         (list (list (quote merge-aggregate-extensions) true))))
@@ -45,11 +125,11 @@ test_cases:
   scm: |
     (begin
       (define retained (make_group_stage "canonical-scalar-carrier"
-        (sql_capture_source_declarations (list "first" "memcp-tests" "aggregate_source" false nil nil) nil nil false)
+        (list "first" "memcp-tests" "aggregate_source" false nil (sql_relation_declarations "memcp-tests" "aggregate_source" nil))
         (list "first-domain") (list 1) (list "count-aggregate") nil
         (list "count" "count-expression") (list) 1 nil (list)))
       (define alias_variant (make_group_stage "canonical-scalar-carrier"
-        (sql_capture_source_declarations (list "first" "memcp-tests" "aggregate_source" false nil nil) nil nil false)
+        (list "first" "memcp-tests" "aggregate_source" false nil (sql_relation_declarations "memcp-tests" "aggregate_source" nil))
         (list "first-domain") (list 1) (list "sum-aggregate") nil
         (list "sum" "sum-expression") (list) 1 nil (list)))
       (define stages (unique_stages_by_id (list retained alias_variant)))
@@ -60,10 +140,50 @@ test_cases:
         (error "deduplicating an alias variant changed the scalar carrier contract")))
 - name: Creator waits for existing table initialization 1/2
   parallel: existing_creation_barrier
-  scm: "(begin\n  (createtable\n    \"memcp-tests\"\n    \".creation_barrier\"\n    (list (list \"column\" \"id\" \"int\" (list) (list)))\n    (list \"engine\" \"memory\" \"oninit\"\n      (lambda (initialization_tx)\n        (begin\n          (sleep 0.2)\n          (insert\n            (table \"memcp-tests\" false \".creation_barrier\" false initialization_tx)\n            (list \"id\")\n            (list (list 1))\n            (list)\n            (lambda () true)\n            false nil initialization_tx))))\n    true)\n  (if (table_empty? nil (table \"memcp-tests\" false \".creation_barrier\" false nil))\n    (error \"createtable returned before oninit completed\")\n    true))\n"
+  scm: |
+    (begin
+      (createtable
+        "memcp-tests"
+        ".creation_barrier"
+        (list (list "column" "id" "int" (list) (list)))
+        (list "engine" "memory" "oninit"
+          (lambda ()
+            (begin
+              (sleep 0.2)
+              (insert
+                (table "memcp-tests" false ".creation_barrier" false nil)
+                (list "id")
+                (list (list 1))
+                (list)
+                (lambda () true)
+                false))))
+        true)
+      (if (table_empty? nil (table "memcp-tests" false ".creation_barrier" false nil))
+        (error "createtable returned before oninit completed")
+        true))
 - name: Creator waits for existing table initialization 2/2
   parallel: existing_creation_barrier
-  scm: "(begin\n  (createtable\n    \"memcp-tests\"\n    \".creation_barrier\"\n    (list (list \"column\" \"id\" \"int\" (list) (list)))\n    (list \"engine\" \"memory\" \"oninit\"\n      (lambda (initialization_tx)\n        (begin\n          (sleep 0.2)\n          (insert\n            (table \"memcp-tests\" false \".creation_barrier\" false initialization_tx)\n            (list \"id\")\n            (list (list 1))\n            (list)\n            (lambda () true)\n            false nil initialization_tx))))\n    true)\n  (if (table_empty? nil (table \"memcp-tests\" false \".creation_barrier\" false nil))\n    (error \"createtable returned before oninit completed\")\n    true))\n"
+  scm: |
+    (begin
+      (createtable
+        "memcp-tests"
+        ".creation_barrier"
+        (list (list "column" "id" "int" (list) (list)))
+        (list "engine" "memory" "oninit"
+          (lambda ()
+            (begin
+              (sleep 0.2)
+              (insert
+                (table "memcp-tests" false ".creation_barrier" false nil)
+                (list "id")
+                (list (list 1))
+                (list)
+                (lambda () true)
+                false))))
+        true)
+      (if (table_empty? nil (table "memcp-tests" false ".creation_barrier" false nil))
+        (error "createtable returned before oninit completed")
+        true))
 - name: Initializer ran exactly once
   sql: SELECT COUNT(*) AS marker_count FROM `.creation_barrier`
   expect:
@@ -73,63 +193,113 @@ test_cases:
 - name: Cold aggregate caller 1/12
   parallel: cold_group_cache
   sql: SELECT SUM(value) AS total FROM aggregate_source WHERE nullable_key = NULL
-  expect: &id001
+  expect:
     rows: 1
     data:
     - total: null
 - name: Cold aggregate caller 2/12
   parallel: cold_group_cache
   sql: SELECT SUM(value) AS total FROM aggregate_source WHERE nullable_key = NULL
-  expect: *id001
+  expect:
+    rows: 1
+    data:
+    - total: null
 - name: Cold aggregate caller 3/12
   parallel: cold_group_cache
   sql: SELECT SUM(value) AS total FROM aggregate_source WHERE nullable_key = NULL
-  expect: *id001
+  expect:
+    rows: 1
+    data:
+    - total: null
 - name: Cold aggregate caller 4/12
   parallel: cold_group_cache
   sql: SELECT SUM(value) AS total FROM aggregate_source WHERE nullable_key = NULL
-  expect: *id001
+  expect:
+    rows: 1
+    data:
+    - total: null
 - name: Cold aggregate caller 5/12
   parallel: cold_group_cache
   sql: SELECT SUM(value) AS total FROM aggregate_source WHERE nullable_key = NULL
-  expect: *id001
+  expect:
+    rows: 1
+    data:
+    - total: null
 - name: Cold aggregate caller 6/12
   parallel: cold_group_cache
   sql: SELECT SUM(value) AS total FROM aggregate_source WHERE nullable_key = NULL
-  expect: *id001
+  expect:
+    rows: 1
+    data:
+    - total: null
 - name: Cold aggregate caller 7/12
   parallel: cold_group_cache
   sql: SELECT SUM(value) AS total FROM aggregate_source WHERE nullable_key = NULL
-  expect: *id001
+  expect:
+    rows: 1
+    data:
+    - total: null
 - name: Cold aggregate caller 8/12
   parallel: cold_group_cache
   sql: SELECT SUM(value) AS total FROM aggregate_source WHERE nullable_key = NULL
-  expect: *id001
+  expect:
+    rows: 1
+    data:
+    - total: null
 - name: Cold aggregate caller 9/12
   parallel: cold_group_cache
   sql: SELECT SUM(value) AS total FROM aggregate_source WHERE nullable_key = NULL
-  expect: *id001
+  expect:
+    rows: 1
+    data:
+    - total: null
 - name: Cold aggregate caller 10/12
   parallel: cold_group_cache
   sql: SELECT SUM(value) AS total FROM aggregate_source WHERE nullable_key = NULL
-  expect: *id001
+  expect:
+    rows: 1
+    data:
+    - total: null
 - name: Cold aggregate caller 11/12
   parallel: cold_group_cache
   sql: SELECT SUM(value) AS total FROM aggregate_source WHERE nullable_key = NULL
-  expect: *id001
+  expect:
+    rows: 1
+    data:
+    - total: null
 - name: Cold aggregate caller 12/12
   parallel: cold_group_cache
   sql: SELECT SUM(value) AS total FROM aggregate_source WHERE nullable_key = NULL
-  expect: *id001
+  expect:
+    rows: 1
+    data:
+    - total: null
 - name: Warm aggregate remains usable
   sql: SELECT SUM(value) AS total FROM aggregate_source WHERE nullable_key = NULL
-  expect: *id001
+  expect:
+    rows: 1
+    data:
+    - total: null
 - name: Parallel unique inserts and cold aggregate snapshots finish without a stripe cycle
   setup:
   - sql: DROP TABLE IF EXISTS snapshot_unique_source
   - sql: CREATE TABLE snapshot_unique_source(id INT PRIMARY KEY,writer INT) ENGINE=memory
-  scm: "(begin\n  (define execute (lambda (s sql) (begin\n    (define out (newsession))\n    (with_autocommit s nil nil sql (lambda (tx)\n      (sql_execute_formula s tx (sql_queryplan_compile_formula\n        tx (parse_sql \"memcp-tests\" sql nil s tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs)))\n        (lambda (row) (out \"row\" row)) (lambda fields true) '())))\n    (out \"row\"))))\n  (define results (parallelN 8 (lambda (writer) (begin\n    (define s (newsession))\n    (execute s (concat \"INSERT INTO snapshot_unique_source VALUES (\" (* writer 3) \",\" writer \"),(\" (+ (* writer 3) 1) \",\" writer \"),(\" (+ (* writer 3) 2) \",\" writer \")\"))\n    (define own (execute s (concat \"SELECT MIN(id) AS first,MAX(id) AS last,COUNT(*) AS n FROM snapshot_unique_source WHERE writer=\" writer)))\n    (and (equal? (own \"n\") 3) (equal? (- (own \"last\") (own \"first\")) 2))))))\n  (and (reduce results (lambda (valid result) (and\
-    \ valid result)) true)\n    (equal? ((execute (newsession) \"SELECT COUNT(*) AS n FROM snapshot_unique_source\") \"n\") 24)))\n"
+  scm: |
+    (begin
+      (define execute (lambda (s sql) (begin
+        (define out (newsession))
+        (with_autocommit s nil nil sql (lambda (tx)
+          (sql_execute_formula s tx (sql_queryplan_compile_formula
+            tx (parse_sql "memcp-tests" sql nil s tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs)))
+            (lambda (row) (out "row" row)) (lambda fields true) '())))
+        (out "row"))))
+      (define results (parallelN 8 (lambda (writer) (begin
+        (define s (newsession))
+        (execute s (concat "INSERT INTO snapshot_unique_source VALUES (" (* writer 3) "," writer "),(" (+ (* writer 3) 1) "," writer "),(" (+ (* writer 3) 2) "," writer ")"))
+        (define own (execute s (concat "SELECT MIN(id) AS first,MAX(id) AS last,COUNT(*) AS n FROM snapshot_unique_source WHERE writer=" writer)))
+        (and (equal? (own "n") 3) (equal? (- (own "last") (own "first")) 2))))))
+      (and (reduce results (lambda (valid result) (and valid result)) true)
+        (equal? ((execute (newsession) "SELECT COUNT(*) AS n FROM snapshot_unique_source") "n") 24)))
   expect:
     result: true
   cleanup:

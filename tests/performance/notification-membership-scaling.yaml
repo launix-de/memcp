@@ -59,6 +59,7 @@ setup:
               (+ 2000 (mod i 26)) (+ (mod i 32) 1) (+ (mod i 128) 1)))))
         (rebuild)
         4000)
+
 test_cases:
   - name: "Scalar notification order uses a canonical lookup carrier"
     sql: |

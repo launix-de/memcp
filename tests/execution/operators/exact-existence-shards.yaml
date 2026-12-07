@@ -16,6 +16,7 @@ setup:
   - scm: |
       (partitiontable (table "memcp-tests" false "es_child" false nil)
         (list (list "id" (list 1 4))))
+
 test_cases:
   - name: Exact existence accepts matches in two shards
     scm: |

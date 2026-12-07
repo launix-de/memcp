@@ -40,6 +40,7 @@ reduced key, foreign dependency or column retirement undoes the whole prefix. */
 									"nulls_not_distinct" (key "nulls_not_distinct")))))) true)
 				(altertable target (if ifexists "drop_if_exists" "drop") name tx nil true))))))))
 
+
 /* Aggregate function registry: maps uppercase name → (reduce neutral ordered).
 ordered=false: ORDER BY in OVER() can be ignored (result independent of row order)
 ordered=true: ORDER BY matters → ORC running aggregate (e.g. GROUP_CONCAT)
@@ -51,6 +52,11 @@ NULL on an empty group (count 0) or all-NULL input (sum nil) comes from div_null
 	(div_null sum count)))
 (define sql_nonnull_count_expr (lambda (expr)
 	(list (quote if) (list (quote nil?) expr) 0 1)))
+/* DISTINCT qualifies the aggregate input, independently of the reducer.
+The shared physical group owner consumes this logical modifier using native
+unique value relations; it is never an executable accumulator factory. */
+(define sql_distinct_aggregate_expr (lambda (expr descriptor)
+	(list 'aggregate expr (list 'distinct_reduce (car descriptor)) (cadr descriptor))))
 (define sql_avg_expr (lambda (expr sum_descriptor count_descriptor)
 	(list (quote sql_avg_divide)
 		(list (quote aggregate) expr (car sum_descriptor) (cadr sum_descriptor))
@@ -81,6 +87,7 @@ makes the JIT allocator state grow with the complete bulk statement. */
 (define sql_insert_value_template (lambda (value)
 	(match value
 		'('session name) (if (string? name) (list true name) nil)
+		'('sql_type_expr expression _type _collation) (sql_insert_value_template expression)
 		_ (if (and (list? value) (equal? value (sql_null_literal)))
 			(list false nil)
 			(if (or (number? value) (string? value) (nil? value)
@@ -93,7 +100,7 @@ makes the JIT allocator state grow with the complete bulk statement. */
 		(if (reduce template (lambda (valid row)
 			(and valid (reduce row (lambda (valid cell) (and valid (not (nil? cell)))) true))) true)
 			(list (quote sql_bind_insert_values) (quote session) (list (quote quote) template))
-			(cons list (map datasets (lambda (dataset) (cons list dataset))))))))
+			(cons list (map datasets (lambda (dataset) (cons list (sql_type_lower_annotations '() dataset)))))))))
 
 /* Internal literal-array placeholder emitted by the query-cache lexer. It
 is distinct from IN (?), whose parameter remains a single scalar SQL value. */
@@ -192,7 +199,7 @@ Extracts only the username portion; the @host part is accepted but ignored. */
 /* Account creation is emitted as part of the same statement as GRANT. */
 (define sql_grant_account_plan (lambda (username identified)
 	(if identified
-		'('insert '('table "system" false "user" false) '('list "username" "password" "admin")
+		'('insert '('table "system" false "user" false (quote tx)) '('list "username" "password" "admin")
 			'('list '('list username '('password (car identified)) false))
 			'('list "$update")
 			'('lambda '('$update) '('$update '('list "password" '('password (car identified))))))
@@ -208,9 +215,10 @@ Extracts only the username portion; the @host part is accepted but ignored. */
 )))
 
 /* Recovery admission uses the SQL grammar, including SQL comments.
-Only a complete transaction rollback may execute after a statement abort. */
+The native transaction owner decides whether parsed COMMIT or ROLLBACK may
+recover its parked decision; arbitrary statements receive no such capability. */
 (define sql_recovery_statement? (parser (define recovery (or
-	(parser '((atom "ROLLBACK" true) (? (atom "WORK" true)) (? ";") (regex "$")) true)
+	(parser '((or (atom "ROLLBACK" true) (atom "COMMIT" true)) (? (atom "WORK" true)) (? ";") (regex "$")) true)
 	(parser (regex "(?s:.*)") false))) recovery "^(?:/\\*.*?\\*/|--[^\r\n]*[\r\n]|--[^\r\n]*$|[\r\n\t ]+)+"))
 
 (define sql_int (parser (define x (regex "-?[0-9]+")) (simplify x)))
@@ -303,7 +311,7 @@ arithmetic; leave expressions containing columns or functions untouched. */
 /* SET accepts unquoted names such as character_set_client=utf8mb4. Compile
 frontend expression contracts before publishing executable assignment code. */
 (define sql_set_value (lambda (value)
-	(sql_type_lower_annotations (match value
+	(sql_type_lower_annotations '() (match value
 		'('get_column nil _ name _) name
 		_ value))))
 
@@ -329,9 +337,57 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 					(not (nil? (find primary_columns (lambda (key) (equal?? key name)) nil)))))))
 		_ definition))))))
 
+/* Omitted FOREIGN KEY symbols need real declaration names, never the textual
+representation of SQL/parser NULL. Reserve explicit symbols before numbering
+so later declarations cannot collide with an earlier generated name. Native
+publication still owns schema-wide duplicate admission.
+https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html */
+(define mysql_foreign_columns (lambda (table_name definitions) (begin
+	(define prefix (concat table_name "_ibfk_"))
+	(define reserved (newsession))
+	(map definitions (lambda (definition) (match definition
+		((symbol list) "foreign" name _columns _parent _references _update _delete)
+		(if (string? name) (match name
+			(regex "(?is)^(.*)_ibfk_([1-9][0-9]*)$" _ table number)
+			(if (equal?? table table_name) (reserved number true) nil)
+			_ nil) nil)
+		_ nil)))
+	(define available (lambda (number)
+		(if (reserved (concat number)) (available (+ number 1)) number)))
+	(define result (reduce definitions (lambda (state definition) (match definition
+		((symbol list) "foreign" name columns parent references update_mode delete_mode)
+		(if (nil? name) (begin
+			(define number (available (car state)))
+			(list (+ number 1) (cons
+				(list 'list "foreign" (concat prefix number) columns parent references update_mode delete_mode)
+				(cadr state))))
+			(list (car state) (cons definition (cadr state))))
+		_ (list (car state) (cons definition (cadr state))))) (list 1 '())))
+	(reverse (cadr result)))))
 
 (define parse_sql (lambda (schema s policy planning_session tx) (begin
 	(define parse_started_ns (nanotime))
+	/* Match the ORIGINAL incoming source before syntax/comment rewriting. A
+	stored view or a rewriting parser cannot consume the caller's slot profile. */
+	(define literal_profile (if (nil? planning_session) nil
+		(planning_session "__memcp_sql_literal_parameters")))
+	(define literal_contracts (if (nil? literal_profile) nil
+		(match literal_profile '(source contracts)
+			(if (not (string? source)) (error "invalid SQL literal parameter profile")
+				(equal? source s)
+				(if (nil? contracts) nil
+					(if (list? contracts) (map contracts (lambda (contract)
+						(if (nil? contract) nil
+							(match contract '(datatype collation)
+								(if (and (or (string? datatype)
+									(match datatype '(name dimensions) (and (string? name) (list? dimensions)) _ false))
+									(or (nil? collation) (match collation '(name coercibility)
+										(and (string? name) (number? coercibility)) _ false)))
+									(sql_declaration_data contract)
+									(error "invalid SQL literal parameter contract"))
+								_ (error "invalid SQL literal parameter contract")))))
+						(error "invalid SQL literal parameter profile"))) nil)
+			_ (error "invalid SQL literal parameter profile"))))
 	/* mysqldump wraps CREATE TRIGGER in a versioned executable comment. MariaDB
 	splits CREATE, DEFINER, and TRIGGER across three comments; discard the
 	account-specific DEFINER while reconstructing executable trigger DDL. SET
@@ -360,6 +416,16 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 	/* counter for positional ? placeholders: each ? compiles to (session "vN") */
 	(define placeholder_counter (newsession))
 	(placeholder_counter "n" 0)
+	(define literal_parameter_contract (lambda (index)
+		(if (nil? literal_contracts) nil
+			(if (< index (count literal_contracts)) (nth literal_contracts index)
+				(error "SQL literal parameter count mismatch")))))
+	(define literal_parameter_expr (lambda (index)
+		(begin
+			(define expression (list (quote session) (concat "v" (+ index 1))))
+			(define contract (literal_parameter_contract index))
+			(if (nil? contract) expression
+				(list (quote sql_type_expr) expression (car contract) (cadr contract))))))
 
 	/* derive the description of a column from its expression */
 	/* For single column: use raw column name (most apps rely on this) */
@@ -410,7 +476,9 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 			_ expr)))
 	(define show_index_plan (lambda (target_schema target_table where)
 		(list (quote map)
-			(list (quote show) target_schema target_table "indexes")
+			(list (quote show) (list (quote coalesceNil)
+				(list (quote table) target_schema false target_table false (quote tx))
+				(list (quote error) (concat "table " target_schema "." target_table " does not exist"))) "indexes" (quote tx))
 			(list (quote lambda) (list (quote row))
 				(if (nil? where)
 					(list (quote resultrow) (quote row))
@@ -471,7 +539,7 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 						(list (symbol "lambda") (list (symbol "row"))
 							(list _psym "once" (list (symbol "nth") (symbol "row") 1) "scalar subselect returned more than one row")))
 					(list (symbol "set") (symbol "resultrow") _rrsym)
-					(build_queryplan_term (sql_expand_views transformed_subquery policy tx) planning_session tx)
+					(build_queryplan_term (sql_expand_views transformed_subquery policy planning_session tx) planning_session tx)
 					(list _psym "value")))
 				expr)
 			(if (or (equal?? head "inner_select_in") (equal?? head (quote inner_select_in))
@@ -604,7 +672,7 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 										(list (symbol "list"))
 										(if ignore (list (symbol "lambda") '() 0) nil)
 										false nil (symbol "tx"))))
-							(build_mutation_source_plan (sql_expand_views inner_t policy tx) planning_session tx))))
+							(build_mutation_source_plan (sql_expand_views inner_t policy planning_session tx) planning_session tx))))
 
 					/* UPDATE table SET ... WHERE ... - stmt is (!update tbl assignments where) */
 					'!update
@@ -737,81 +805,7 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 	)))
 
 	/* Simple trigger statements (non-IF) */
-	(define sql_trigger_simple_stmt (parser (or
-		/* MySQL no-op used in generated empty trigger branches. Other DO
-		expressions remain unsupported rather than silently dropping evaluation. */
-		(parser '((atom "DO" true) (atom "NULL" true) (? (atom ";" false))) '!nop)
-		/* SET NEW.col = expr[;] */
-		(parser '(
-			(atom "SET" true)
-			(define assignments (+ (parser '(
-				(atom "NEW" true) "." (define col sql_identifier) "=" (define expr sql_expression)
-			) '(col expr)) ","))
-			(? (atom ";" false))
-		) (cons '!set assignments))
-		/* SET @var = expr[;] (session variable assignment, ignored in trigger context) */
-		(parser '(
-			(atom "SET" true)
-			(+ (parser '(
-				"@" sql_identifier "=" sql_expression
-			) true) ",")
-			(? (atom ";" false))
-		) '!nop)
-		/* INSERT [IGNORE] INTO table SET col=expr, col=expr, ...[;] (MySQL SET syntax) */
-		(parser '(
-			(atom "INSERT" true) (define ignore (? (atom "IGNORE" true))) (atom "INTO" true) (define tbl sql_identifier)
-			(atom "SET" true) (define assignments (+ (parser '((define col sql_identifier) "=" (define expr sql_expression)) '(col expr)) ","))
-			(? (atom ";" false))
-		) (list '!insert tbl
-				(map assignments (lambda (a) (match a '(col expr) col)))
-				(list (map assignments (lambda (a) (match a '(col expr) expr))))
-				ignore))
-		/* INSERT [IGNORE] INTO table (...) VALUES (...)[;] */
-		(parser '(
-			(atom "INSERT" true) (define ignore (? (atom "IGNORE" true))) (atom "INTO" true) (define tbl sql_identifier)
-			"(" (define cols (+ sql_identifier ",")) ")"
-			(atom "VALUES" true)
-			(define values (+ (parser '("(" (define v (+ sql_expression ",")) ")") v) ","))
-			(? (atom ";" false))
-		) (list '!insert tbl cols values ignore))
-		/* INSERT [IGNORE] INTO table (...) SELECT ...[;] (full SELECT, handles FROM/WHERE/JOIN/etc.) */
-		(parser '(
-			(atom "INSERT" true) (define ignore (? (atom "IGNORE" true))) (atom "INTO" true) (define tbl sql_identifier)
-			"(" (define cols (+ sql_identifier ",")) ")"
-			(define inner sql_select)
-			(? (atom ";" false))
-		) (list '!insert_select tbl cols inner ignore))
-		/* UPDATE tbl1, tbl2 [AS alias], ... SET tbl1.col = expr WHERE ...[;] (multi-table in trigger) */
-		(parser '(
-			(atom "UPDATE" true)
-			(define tbldefs (+ tabledefs ","))
-			(atom "SET" true) (define assignments (+ (or
-				(parser '(sql_identifier "." (define col sql_identifier) "=" (define expr sql_expression)) '(col expr))
-				(parser '((define col sql_identifier) "=" (define expr sql_expression)) '(col expr))
-			) ","))
-			(? (atom "WHERE" true) (define where sql_expression))
-			(? (atom ";" false))
-		) (begin
-				(define defs (merge tbldefs))
-				(if (> (count defs) 1)
-					(list '!update_multi defs assignments where)
-					(list '!update (match (car defs) '(alias _ _ _ _ _declarations) alias) assignments where))))
-		/* DELETE FROM table USING table, table2 [AS alias] WHERE condition[;] (multi-table in trigger) */
-		/* Must be before simple DELETE FROM — otherwise the simple variant greedily matches the table name */
-		(parser '(
-			(atom "DELETE" true) (atom "FROM" true) (define target sql_identifier)
-			(atom "USING" true)
-			(define tbldefs (+ tabledefs ","))
-			(? (atom "WHERE" true) (define where sql_expression))
-			(? (atom ";" false))
-		) (list '!delete_using target (merge tbldefs) where))
-		/* DELETE FROM table WHERE condition[;] */
-		(parser '(
-			(atom "DELETE" true) (atom "FROM" true) (define tbl sql_identifier)
-			(? (atom "WHERE" true) (define where sql_expression))
-			(? (atom ";" false))
-		) (list '!delete tbl where))
-	)))
+	(define sql_trigger_simple_stmt (parser (or (parser (list (atom "DO" true) (atom "NULL" true) (? (atom ";" false))) (quote !nop)) (parser (list (atom "SET" true) (define assignments (+ (parser (list (atom "NEW" true) "." (define col sql_identifier) "=" (define expr sql_expression)) (list col expr)) ",")) (? (atom ";" false))) (cons (quote !set) assignments)) (parser (list (atom "SET" true) (+ (parser (list "@" sql_identifier "=" sql_expression) true) ",") (? (atom ";" false))) (quote !nop)) (parser (list (atom "INSERT" true) (define ignore (? (atom "IGNORE" true))) (atom "INTO" true) (define tbl sql_identifier) (atom "SET" true) (define assignments (+ (parser (list (define col sql_identifier) "=" (define expr sql_expression)) (list col expr)) ",")) (? (atom ";" false))) (list (quote !insert) tbl (map assignments (lambda (a) (match a (list col expr) col))) (list (map assignments (lambda (a) (match a (list col expr) expr)))) ignore)) (parser (list (atom "INSERT" true) (define ignore (? (atom "IGNORE" true))) (atom "INTO" true) (define tbl sql_identifier) "(" (define cols (+ sql_identifier ",")) ")" (atom "VALUES" true) (define values (+ (parser (list "(" (define v (+ sql_expression ",")) ")") v) ",")) (? (atom ";" false))) (list (quote !insert) tbl cols values ignore)) (parser (list (atom "INSERT" true) (define ignore (? (atom "IGNORE" true))) (atom "INTO" true) (define tbl sql_identifier) "(" (define cols (+ sql_identifier ",")) ")" (define inner sql_select) (? (atom ";" false))) (list (quote !insert_select) tbl cols inner ignore)) (parser (list (atom "UPDATE" true) (define tbldefs (+ tabledefs ",")) (atom "SET" true) (define assignments (+ (or (parser (list sql_identifier "." (define col sql_identifier) "=" (define expr sql_expression)) (list col expr)) (parser (list (define col sql_identifier) "=" (define expr sql_expression)) (list col expr))) ",")) (? (atom "WHERE" true) (define where sql_expression)) (? (atom ";" false))) (begin (define defs (merge tbldefs)) (if (> (count defs) 1) (list (quote !update_multi) defs assignments where) (list (quote !update) (match (car defs) (list alias _ _ _ _ declarations) alias) assignments where)))) (parser (list (atom "DELETE" true) (atom "FROM" true) (define target sql_identifier) (atom "USING" true) (define tbldefs (+ tabledefs ",")) (? (atom "WHERE" true) (define where sql_expression)) (? (atom ";" false))) (list (quote !delete_using) target (merge tbldefs) where)) (parser (list (atom "DELETE" true) (atom "FROM" true) (define tbl sql_identifier) (? (atom "WHERE" true) (define where sql_expression)) (? (atom ";" false))) (list (quote !delete) tbl where)))))
 
 	/* Full trigger statement parser including IF...THEN...[ELSE...]END IF */
 	/* IF body can contain nested IF statements recursively */
@@ -893,7 +887,10 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 	)))
 
 	(define sql_in_values (parser (or
-		(parser '("(" "?*" ")") (sql_in_array_parameter placeholder_counter))
+		(parser '("(" "?*" ")") (begin
+			(if (nil? (literal_parameter_contract (placeholder_counter "n"))) true
+				(error "SQL literal array cannot have a scalar contract"))
+			(sql_in_array_parameter placeholder_counter)))
 		(parser '("(" (define values (+ sql_expression ",")) ")") (cons list values)))))
 
 	(define sql_expression2 (parser (or
@@ -909,10 +906,14 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 		(parser '((define a sql_expression3) (atom "IN" true) "(" (define sub sql_select) ")") '('inner_select_in a sub))
 		(parser '((define a sql_expression3) (atom "NOT" true) (atom "IN" true) "(" (define sub sql_select) ")") (list (quote not) (list (quote inner_select_in) a sub)))
 		/* Collation-aware comparisons (MySQL): enforce given collation on string comparisons */
-		(parser '((define a sql_expression3) (atom "COLLATE" true) (define collation sql_identifier) "=" (define b sql_expression2)) '('equal_collate a b collation))
-		(parser '((define a sql_expression3) (atom "COLLATE" true) (define collation sql_identifier) "==" (define b sql_expression2)) '('equal_collate a b collation))
-		(parser '((define a sql_expression3) (atom "COLLATE" true) (define collation sql_identifier) "<>" (define b sql_expression2)) '('notequal_collate a b collation))
-		(parser '((define a sql_expression3) (atom "COLLATE" true) (define collation sql_identifier) "!=" (define b sql_expression2)) '('notequal_collate a b collation))
+		(parser '((define a sql_expression3) (atom "COLLATE" true) (define collation sql_identifier) "=" (define b sql_expression2))
+			(list (quote sql_compile_expr) (list (quote sql_collation_comparison_compiler) collation false) a b))
+		(parser '((define a sql_expression3) (atom "COLLATE" true) (define collation sql_identifier) "==" (define b sql_expression2))
+			(list (quote sql_compile_expr) (list (quote sql_collation_comparison_compiler) collation false) a b))
+		(parser '((define a sql_expression3) (atom "COLLATE" true) (define collation sql_identifier) "<>" (define b sql_expression2))
+			(list (quote sql_compile_expr) (list (quote sql_collation_comparison_compiler) collation true) a b))
+		(parser '((define a sql_expression3) (atom "COLLATE" true) (define collation sql_identifier) "!=" (define b sql_expression2))
+			(list (quote sql_compile_expr) (list (quote sql_collation_comparison_compiler) collation true) a b))
 		(parser '((define a sql_expression3) (define op (or
 			(parser "==" "eq")
 			(parser "=" "eq")
@@ -1033,7 +1034,9 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 		(parser '((atom "COUNT" true) "(" (atom "DISTINCT" true) (define e sql_expression) ")") '('count_distinct e))
 		(parser '((atom "COUNT" true) "(" "*" ")") '((quote aggregate) 1 (quote +) 0))
 		(parser '((atom "COUNT" true) "(" (define e sql_expression) ")") '('aggregate '((quote if) '((quote nil?) e) 0 1) (quote +) 0))
-		(parser '((atom "SUM" true) "(" (define s sql_expression) ")") (begin (define d (sql_aggregates "SUM")) '('aggregate s (car d) (cadr d))))
+		(parser '((atom "SUM" true) "(" (atom "DISTINCT" true) (define s sql_expression) ")")
+			(sql_distinct_aggregate_expr s (sql_aggregates "SUM")))
+		(parser '((atom "SUM" true) "(" (? (atom "ALL" true)) (define s sql_expression) ")") (begin (define d (sql_aggregates "SUM")) '('aggregate s (car d) (cadr d))))
 		(parser '((atom "AVG" true) "(" (define s sql_expression) ")")
 			(sql_avg_expr s (sql_aggregates "SUM") (sql_aggregates "COUNT")))
 		(parser '((atom "MIN" true) "(" (define s sql_expression) ")") (begin (define d (sql_aggregates "MIN")) '('aggregate s (car d) (cadr d))))
@@ -1133,7 +1136,7 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 		(parser '((atom "VALUES" true) "(" (define e sql_identifier_unquoted) ")") '('get_column "VALUES" true e true)) /* passthrough VALUES for now, the extract_stupid and replace_stupid will do their job for now */
 		(parser '((atom "VALUES" true) "(" (define e sql_identifier_quoted) ")") '('get_column "VALUES" true e true)) /* passthrough VALUES for now, the extract_stupid and replace_stupid will do their job for now */
 		(parser '((atom "pg_catalog" true) "." (atom "set_config" true) "(" sql_expression "," sql_expression "," sql_expression ")") nil) /* ignore */
-		(parser '((atom "pg_catalog" true) "." (atom "setval" true) "(" "'" sql_identifier "." (define key sql_identifier) "'" "," (define val sql_expression) "," sql_expression ")") (match key (regex "(.*)_(.*?)_seq" _ tbl col) '('altercolumn '('table schema false tbl false) col "auto_increment" val) (error "unknown pg_catalog key: " key)))
+		(parser '((atom "pg_catalog" true) "." (atom "setval" true) "(" "'" sql_identifier "." (define key sql_identifier) "'" "," (define val sql_expression) "," sql_expression ")") (match key (regex "(.*)_(.*?)_seq" _ tbl col) '('altercolumn '('table schema false tbl false (quote tx)) col "auto_increment" val (quote tx)) (error "unknown pg_catalog key: " key)))
 
 		(parser (atom "NULL" true) (sql_null_literal))
 		(parser (atom "TRUE" true) true)
@@ -1168,7 +1171,7 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 		(parser "?" (begin
 			(define n (placeholder_counter "n"))
 			(placeholder_counter "n" (+ n 1))
-			(list (quote session) (concat "v" (string (+ n 1))))))
+			(literal_parameter_expr n)))
 		sql_hex_literal
 		sql_number
 		sql_string
@@ -1272,7 +1275,13 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 	)))
 	(define sql_select_clear_stage (lambda (query) (match query
 		((symbol query-block) schema tables fields condition group having order limit offset hidden stages facts)
-		(list (quote query-block) schema tables fields condition group having nil nil nil '() '() '())
+		(list (quote query-block) schema tables fields condition group having nil nil nil '() '()
+			/* Clearing a window preserves both kinds of semantic dedup. */
+			(merge (list
+				(if (qassoc_get facts 'distinct_after_group false)
+					(list (list 'distinct_after_group true)) '())
+				(if (qassoc_get facts 'distinct_projection_group false)
+					(list (list 'distinct_projection_group true)) '()))))
 		'(schema tables fields condition group having order limit offset) (list schema tables fields condition group having nil nil nil)
 		_ query
 	)))
@@ -1297,26 +1306,30 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 				(list (list "__found_rows_source" schema2 (sql_select_clear_stage query) false nil nil))
 				(list "found_rows" (list (quote aggregate) 1 (quote +) 0))
 				true nil nil nil nil nil '() '() '())))))
-	(define sql_build_select_plan (lambda (query) (begin
-		(define expanded_query (sql_expand_views query policy tx))
-		(define actual_plan (build_queryplan_term expanded_query planning_session tx))
-		(define execution_plan (if (and (sql_select_calc_found_rows? query)
-			(not (equal? (car actual_plan) (quote found_rows_result))))
-			(begin
-				(define count_plan (build_queryplan_term (sql_select_found_rows_count_query expanded_query) planning_session tx))
-				(list (quote !begin)
-					(list (quote session) "found_rows" 0)
-					(list
-						(list (quote lambda) (list (quote resultrow)) count_plan)
-						(list (quote lambda) (list (quote item))
-							(list (quote session) "found_rows"
-								(list (quote get_assoc) (quote item) "found_rows"))))
+	(define sql_build_select_plan (lambda (query planning_session) (begin
+		(define expanded_query (sql_expand_views query policy planning_session tx))
+		(build_queryplan_term_using_result expanded_query planning_session tx nil
+			(physical_result_consumer nil (lambda (actual_plan context) (begin
+				(define execution_plan (if (and (sql_select_calc_found_rows? query)
+					(not (equal? (car actual_plan) (quote found_rows_result))))
+					(begin
+						/* The count is part of this consumer, not a separately admitted
+						query. Its ordinary builder inherits the same cohort context. */
+						(define count_plan (build_queryplan_term_using_result
+							(sql_select_found_rows_count_query expanded_query) planning_session tx nil
+							(physical_result_consumer context nil)))
+						(list (quote !begin)
+							(list (quote session) "found_rows" 0)
+							(list
+								(list (quote lambda) (list (quote resultrow)) count_plan)
+								(list (quote lambda) (list (quote item))
+									(list (quote session) "found_rows"
+										(list (quote get_assoc) (quote item) "found_rows"))))
+							actual_plan))
 					actual_plan))
-			actual_plan))
-		(list (quote !begin)
-			(list (quote resultfields) (list (quote quote) (queryplan_result_titles expanded_query)))
-			execution_plan)
-	)))
+				(list (quote !begin)
+					(list (quote resultfields) (list (quote quote) (queryplan_result_titles expanded_query)))
+					execution_plan))))))))
 	(define sql_union_all_parts (lambda (query)
 		(match query
 			((symbol union-block) (symbol all) branches order limit offset facts) (list branches order limit offset)
@@ -1398,35 +1411,51 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 			_ (error "INSERT VALUES requires at least one row")
 		)
 	))
-	(define sql_insert_select_plan (lambda (schema2 tbl coldesc inner ignoreexists updaterows updaterows2 updatecols) (physical_mutation_producer (list (list (quote table) schema2 false tbl false (quote tx))) (list "insert" (list)) (begin
-		(define count_var (symbol "__insert_select_count"))
+	/* All top-level INSERT spellings share the existing collision/count
+	contract. Integer zero means an ignored collision; native Bool(true) means a
+	changed update and therefore reports two affected rows. */
+	(define sql_insert_collision_expr (lambda (ignoreexists updaterows updaterows2 updatecols)
+		(if (and ignoreexists (nil? updaterows))
+			'((quote lambda) '() 0)
+			(if ignoreexists '('lambda '() true) (if (nil? updaterows) nil '('lambda (map updatecols (lambda (c) (symbol c))) '('$update (cons 'list (map_assoc updaterows2 (lambda (k v) (replace_stupid v)))))))))))
+
+	(define sql_insert_select_plan (lambda (schema2 tbl coldesc inner updatecols collision_expr) (begin
+		(define emit_count (symbol "__insert_select_emit_count"))
 		(define inserted_var (symbol "__insert_select_inserted"))
 		(define insert_expr '('insert '('table schema2 false tbl false (quote tx)) (cons list coldesc) (cons list '((cons list (map (produceN (count coldesc)) (lambda (i) '('nth 'item (+ (* i 2) 1))))))) (cons list updatecols)
-			(if (and ignoreexists (nil? updaterows))
-				'((quote lambda) '() 0)
-				(if ignoreexists '('lambda '() true) (if (nil? updaterows) nil '('lambda (map updatecols (lambda (c) (symbol c))) '('$update (cons 'list (map_assoc updaterows2 (lambda (k v) (replace_stupid v)))))))))
+			collision_expr
 			nil '('lambda '('id) '('session "last_insert_id" 'id)) (quote tx)))
-		(define plan (build_mutation_source_plan (sql_expand_views inner policy tx) planning_session tx))
-		(define ordered (or
-			(and (query_block? inner) (not (empty_list? (coalesceNil (qb_order inner) '()))))
-			(and (union_block? inner) (not (empty_list? (coalesceNil (union_order inner) '()))))))
-		(if ordered
-			(list (quote begin)
-				(list (quote set) count_var (list (quote newsession)))
-				(list count_var "count" 0)
-				(list (quote set) (quote resultrow)
-					(list (quote lambda) (list (quote item))
-						(list (quote begin)
-							(list (quote set) inserted_var insert_expr)
-							(list count_var "count" (list (quote +) (list count_var "count") inserted_var))
-							inserted_var)))
-				plan
-				(list count_var "count"))
-			(list (quote begin)
-				(list (quote set) (quote resultrow)
-					(list (quote lambda) (list (quote item)) insert_expr))
-				plan))
-	))))
+		(define plan (build_mutation_source_plan (sql_expand_views inner policy planning_session tx) planning_session tx))
+		/* SELECT owns row production, not an affected-row reduction. Consume the
+		actual INSERT count once after each mutation, outside the stream reducer's
+		serial boundary. Preserve that row callback's value for its producer, and
+		ignore the producer's independent completion value. No session RMW is safe
+		for an unordered producer which fans out across shards. */
+		(physical_mutation_producer (list (list (quote table) schema2 false tbl false (quote tx))) (list "insert" '())
+			(list (quote stream_window_reduce) 0 -1 (quote +)
+				(list (quote lambda) '() 0)
+				(list (quote lambda) (list emit_count)
+					(list (list (quote lambda) (list (quote resultrow)) plan)
+						(list (quote lambda) (list (quote item))
+							(list (quote match) insert_expr inserted_var
+								(list (quote begin) (list emit_count inserted_var) inserted_var)))))))
+	)))
+
+	/* Datasets are bounded SQL syntax, not materialized query results. Validate
+	all rows before any cell executes; scalar-query cells use the existing logical
+	VALUES/SELECT pipeline, while ordinary rows retain the literal fast template. */
+	(define sql_insert_dataset_plan (lambda (schema2 tbl coldesc datasets updatecols collision_expr)
+		(begin
+			(if (reduce datasets (lambda (valid row)
+				(and valid (equal? (count row) (count coldesc)))) true)
+				true (error "INSERT column count does not match value count"))
+			(if (reduce datasets (lambda (found row) (or found (sql_dataset_contains_inner_select row))) false)
+				(begin
+					(define inner (sql_values_to_select_query schema2 coldesc datasets))
+					(sql_insert_select_plan schema2 tbl coldesc inner updatecols collision_expr))
+				(physical_insert_producer '('insert '('table schema2 false tbl false (quote tx)) (cons list coldesc) (sql_insert_values_expr datasets) (cons list updatecols)
+					collision_expr
+					false '('lambda '('id) '('session "last_insert_id" 'id)) (quote tx)))))))
 	(define sql_select_core (parser '(
 		(atom "SELECT" true)
 		(define calc_found_rows (? (atom "SQL_CALC_FOUND_ROWS" true)))
@@ -1507,8 +1536,15 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 						(and (not (empty_list? group))
 							(reduce group (lambda (preserved expr)
 								(and preserved (contains? projected_exprs expr))) true))))))
+			(define grouped_distinct (and distinct (not distinct_preserved_by_group)
+				(or (not (empty_list? group))
+					(reduce projected_exprs (lambda (found expr) (or found (expr_has_local_aggregates? expr))) false))))
+			/* Only this parser-owned GROUP stands for the whole DISTINCT output.
+			The common binder must expand its keys together with visible stars. */
+			(define distinct_projection_group (and distinct (not distinct_preserved_by_group)
+				(empty_list? group) (not grouped_distinct)))
 			(list (quote query-block) schema sources (merge cols) condition
-				(if (and distinct (not distinct_preserved_by_group)) projected_exprs group)
+				(if distinct_projection_group projected_exprs group)
 				having order limit offset '() '()
 				(merge (list
 					/* Relaxed grouping is relevant only to an aggregating block.
@@ -1519,7 +1555,10 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 						(list (list (quote group_projection_mode) (quote representative)))
 						'())
 					(if calc_found_rows (list (list (quote sql_calc_found_rows) true)) '())
-					(if distinct (list (list (quote select_distinct) true)) '())))))))
+					(if distinct (list (list (quote select_distinct) true)) '())
+					(if distinct_projection_group (list (list 'distinct_projection_group true)) '())
+					(if grouped_distinct
+						(list (list (quote distinct_after_group) true)) '())))))))
 	(define sql_select (parser (or
 		(parser '(
 			(define left sql_select_core)
@@ -1578,10 +1617,11 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 			(define tbl (match first_def '(_ _ t _ _ _declarations) t))
 			(define tblalias (match first_def '(id _ _ _ _ _declarations) id))
 			/* policy: write access check */
-			(if policy (policy schema tbl true) true)
+			(if policy (policy (source_schema first_def) tbl true) true)
 			/* Route ALL UPDATE (single + multi-table) through the query planner.
 			The planner handles column resolution, inner_selects, joins. */
-			(define assignments (sql_canonical_assignments (sql_write_column_declarations (source_schema first_def) tbl planning_session tx) (merge cols) true))
+			(define assignments (sql_canonical_assignments
+				(sql_write_column_declarations (source_schema first_def) tbl planning_session tx) (merge cols) true))
 			(build_dml_plan tbl tblalias
 				(make_query_block schema all_defs assignments (coalesceNil condition true)
 					nil nil order limit offset nil nil nil) planning_session tx)
@@ -1728,146 +1768,15 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 					value))))
 		(parser '("(" (define dataset (* sql_expression ",")) ")") dataset))))
 
-	(define sql_insert_into (parser '(
-		(atom "INSERT" true)
-		(define ignoreexists (? (atom "IGNORE" true true true)))
-		(atom "INTO" true)
-		(? (define schema2 sql_identifier) ".")
-		(define tbl sql_identifier) /* TODO: ignorecase */
-		(? "("
-			(define coldesc (*
-				sql_identifier
-				","))
-			")")
-		(atom "VALUES" true)
-		(define datasets (* sql_insert_values_row ","))
-		(define updaterows (? (parser '(
-			(atom "ON" true)
-			(atom "DUPLICATE" true)
-			(atom "KEY" true)
-			(atom "UPDATE" true)
-			/* TODO: ignorecase */
-			(define updaterows (+ (parser '((define col sql_identifier) (atom "=" false) (define value sql_expression)) '(col value)) ","))
-		) updaterows)))
-	) (begin
-			/* policy: write access check */
-			(if policy (policy (coalesce schema2 schema) tbl true) true)
-			(set updaterows2 (if (nil? updaterows) nil
-				(map_assoc (merge updaterows) (lambda (col value)
-					(sql_duplicate_update_value (coalesce schema2 schema) tbl value tx planning_session)))))
-			(set updaterows2 (sql_storage_assignments (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) updaterows2 true))
-			(set updatecols (if (nil? updaterows) '() (cons "$update" (merge_unique (extract_assoc updaterows2 (lambda (k v) (extract_stupid v)))))))
-			(define coldesc (sql_storage_column_names (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) (coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl tx)) true))
-			/* Validate the complete statement before evaluating or inserting rows.
-			Both literal templates and general expression rows obey SQL arity. */
-			(if (reduce datasets (lambda (valid row)
-				(and valid (equal? (count row) (count coldesc)))) true)
-				true
-				(error "INSERT column count does not match value count"))
-			(if (reduce datasets (lambda (a b) (or a (sql_dataset_contains_inner_select b))) false)
-				(begin
-					(define inner (sql_values_to_select_query (coalesce schema2 schema) coldesc datasets))
-					(sql_insert_select_plan (coalesce schema2 schema) tbl coldesc inner ignoreexists updaterows updaterows2 updatecols))
-				(physical_insert_producer '('insert '('table (coalesce schema2 schema) false tbl false (quote tx)) (cons list coldesc) (sql_insert_values_expr datasets) (cons list updatecols)
-					(if (and ignoreexists (nil? updaterows))
-						'((quote lambda) '() 0)
-						(if ignoreexists '('lambda '() true) (if (nil? updaterows) nil '('lambda (map updatecols (lambda (c) (symbol c))) '('$update (cons 'list (map_assoc updaterows2 (lambda (k v) (replace_stupid v)))))))))
-					false '('lambda '('id) '('session "last_insert_id" 'id)) (quote tx))))
-	)))
+	(define sql_insert_into (parser (list (atom "INSERT" true) (define ignoreexists (? (atom "IGNORE" true true true))) (atom "INTO" true) (? (define schema2 sql_identifier) ".") (define tbl sql_identifier) (? "(" (define coldesc (* sql_identifier ",")) ")") (atom "VALUES" true) (define datasets (* sql_insert_values_row ",")) (define updaterows (? (parser (list (atom "ON" true) (atom "DUPLICATE" true) (atom "KEY" true) (atom "UPDATE" true) (define updaterows (+ (parser (list (define col sql_identifier) (atom "=" false) (define value sql_expression)) (list col value)) ","))) updaterows)))) (begin (if policy (policy (coalesce schema2 schema) tbl true) true) (define target_columns (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx)) (set updaterows2 (if (nil? updaterows) nil (map_assoc (merge updaterows) (lambda (col value) (sql_type_formula (list (list tbl (coalesce schema2 schema) tbl false nil nil)) value))))) (set updaterows2 (sql_storage_assignments target_columns updaterows2 true)) (set updatecols (if (nil? updaterows) (list) (cons "$update" (merge_unique (extract_assoc updaterows2 (lambda (k v) (extract_stupid v))))))) (define coldesc (sql_storage_column_names target_columns (coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl tx)) true)) (sql_insert_dataset_plan (coalesce schema2 schema) tbl coldesc datasets updatecols (sql_insert_collision_expr ignoreexists updaterows updaterows2 updatecols)))))
 
 	/* MySQL REPLACE has INSERT syntax and overwrites every supplied column when
 	a unique-key collision selects an existing row. */
-	(define sql_replace_into (parser '(
-		(atom "REPLACE" true)
-		(atom "INTO" true)
-		(? (define schema2 sql_identifier) ".")
-		(define tbl sql_identifier)
-		(? "("
-			(define coldesc (* sql_identifier ","))
-			")")
-		(atom "VALUES" true)
-		(define datasets (* (parser '("(" (define dataset (* sql_expression ",")) ")") dataset) ","))
-	) (begin
-			(if policy (policy (coalesce schema2 schema) tbl true) true)
-			(define coldesc (sql_storage_column_names (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) (coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl tx)) true))
-			(define updaterows2 (merge (map coldesc (lambda (col)
-				(list col (list (quote get_column) "VALUES" true col true))))))
-			(define updatecols (cons "$update" (map coldesc (lambda (col) (concat "NEW." col)))))
-			(physical_insert_producer '('insert '('table (coalesce schema2 schema) false tbl false (quote tx)) (cons list coldesc)
-				(cons list (map datasets (lambda (dataset) (cons list dataset))))
-				(cons list updatecols)
-				'('lambda (map updatecols (lambda (c) (symbol c)))
-					'('$update (cons 'list (map_assoc updaterows2 (lambda (k v) (replace_stupid v))))))
-				false '('lambda '('id) '('session "last_insert_id" 'id)) (quote tx)
-	)))))
+	(define sql_replace_into (parser (list (atom "REPLACE" true) (atom "INTO" true) (? (define schema2 sql_identifier) ".") (define tbl sql_identifier) (? "(" (define coldesc (* sql_identifier ",")) ")") (atom "VALUES" true) (define datasets (* (parser (list "(" (define dataset (* sql_expression ",")) ")") dataset) ","))) (begin (if policy (policy (coalesce schema2 schema) tbl true) true) (define target_columns (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx)) (define coldesc (sql_storage_column_names target_columns (coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl tx)) true)) (define updaterows2 (merge (map coldesc (lambda (col) (list col (list (quote get_column) "VALUES" true col true)))))) (define updatecols (cons "$update" (map coldesc (lambda (col) (concat "NEW." col))))) (sql_insert_dataset_plan (coalesce schema2 schema) tbl coldesc datasets updatecols (list (quote lambda) (map updatecols (lambda (c) (symbol c))) (list (quote $update) (cons (quote list) (map_assoc updaterows2 (lambda (k v) (replace_stupid v))))))))))
 
-	(define sql_insert_values_select (parser '(
-		(atom "INSERT" true)
-		(define ignoreexists (? (atom "IGNORE" true true true)))
-		(atom "INTO" true)
-		(? (define schema2 sql_identifier) ".")
-		(define tbl sql_identifier) /* TODO: ignorecase */
-		(? "("
-			(define coldesc (*
-				sql_identifier
-				","))
-			")")
-		(atom "VALUES" true)
-		(define inner sql_select)
-		(define updaterows (? (parser '(
-			(atom "ON" true)
-			(atom "DUPLICATE" true)
-			(atom "KEY" true)
-			(atom "UPDATE" true)
-			(define updaterows (+ (parser '((define col sql_identifier) (atom "=" false) (define value sql_expression)) '(col value)) ","))
-		) updaterows)))
-	) (begin
-			(if policy (policy (coalesce schema2 schema) tbl true) true)
-			(set updaterows2 (if (nil? updaterows) nil
-				(map_assoc (merge updaterows) (lambda (col value)
-					(sql_duplicate_update_value (coalesce schema2 schema) tbl value tx planning_session)))))
-			(set updaterows2 (sql_storage_assignments (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) updaterows2 true))
-			(set updatecols (if (nil? updaterows) '() (cons "$update" (merge_unique (extract_assoc updaterows2 (lambda (k v) (extract_stupid v)))))))
-			(define coldesc (sql_storage_column_names (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) (coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl tx)) true))
-			(sql_insert_select_plan (coalesce schema2 schema) tbl coldesc inner ignoreexists updaterows updaterows2 updatecols)
-	)))
+	(define sql_insert_values_select (parser (list (atom "INSERT" true) (define ignoreexists (? (atom "IGNORE" true true true))) (atom "INTO" true) (? (define schema2 sql_identifier) ".") (define tbl sql_identifier) (? "(" (define coldesc (* sql_identifier ",")) ")") (atom "VALUES" true) (define inner sql_select) (define updaterows (? (parser (list (atom "ON" true) (atom "DUPLICATE" true) (atom "KEY" true) (atom "UPDATE" true) (define updaterows (+ (parser (list (define col sql_identifier) (atom "=" false) (define value sql_expression)) (list col value)) ","))) updaterows)))) (begin (if policy (policy (coalesce schema2 schema) tbl true) true) (define target_columns (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx)) (set updaterows2 (if (nil? updaterows) nil (map_assoc (merge updaterows) (lambda (col value) (sql_type_formula (list (list tbl (coalesce schema2 schema) tbl false nil nil)) value))))) (set updaterows2 (sql_storage_assignments target_columns updaterows2 true)) (set updatecols (if (nil? updaterows) (list) (cons "$update" (merge_unique (extract_assoc updaterows2 (lambda (k v) (extract_stupid v))))))) (define coldesc (sql_storage_column_names target_columns (coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl tx)) true)) (sql_insert_select_plan (coalesce schema2 schema) tbl coldesc inner updatecols (sql_insert_collision_expr ignoreexists updaterows updaterows2 updatecols)))))
 
-	(define sql_insert_select (parser '(
-		(atom "INSERT" true)
-		(define ignoreexists (? (atom "IGNORE" true true true)))
-		(atom "INTO" true)
-		(? (define schema2 sql_identifier) ".")
-		(define tbl sql_identifier) /* TODO: ignorecase */
-		(? "("
-			(define coldesc (*
-				sql_identifier
-				","))
-			")")
-		(define inner sql_select) /* INNER SELECT */
-		(define datasets (* (parser '(
-			"("
-			(define dataset (* sql_expression ","))
-			")"
-		) dataset) ","))
-		(define updaterows (? (parser '(
-			(atom "ON" true)
-			(atom "DUPLICATE" true)
-			(atom "KEY" true)
-			(atom "UPDATE" true)
-			/* TODO: ignorecase */
-			(define updaterows (+ (parser '((define col sql_identifier) (atom "=" false) (define value sql_expression)) '(col value)) ","))
-		) updaterows)))
-	) (begin
-			/* policy: write access check */
-			(if policy (policy (coalesce schema2 schema) tbl true) true)
-			(set updaterows2 (if (nil? updaterows) nil
-				(map_assoc (merge updaterows) (lambda (col value)
-					(sql_duplicate_update_value (coalesce schema2 schema) tbl value tx planning_session)))))
-			(set updaterows2 (sql_storage_assignments (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) updaterows2 true))
-			(set updatecols (if (nil? updaterows) '() (cons "$update" (merge_unique (extract_assoc updaterows2 (lambda (k v) (extract_stupid v)))))))
-			(define coldesc (sql_storage_column_names (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) (coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl tx)) true))
-			(sql_insert_select_plan (coalesce schema2 schema) tbl coldesc inner ignoreexists updaterows updaterows2 updatecols)
-	)))
+	(define sql_insert_select (parser (list (atom "INSERT" true) (define ignoreexists (? (atom "IGNORE" true true true))) (atom "INTO" true) (? (define schema2 sql_identifier) ".") (define tbl sql_identifier) (? "(" (define coldesc (* sql_identifier ",")) ")") (define inner sql_select) (define datasets (* (parser (list "(" (define dataset (* sql_expression ",")) ")") dataset) ",")) (define updaterows (? (parser (list (atom "ON" true) (atom "DUPLICATE" true) (atom "KEY" true) (atom "UPDATE" true) (define updaterows (+ (parser (list (define col sql_identifier) (atom "=" false) (define value sql_expression)) (list col value)) ","))) updaterows)))) (begin (if policy (policy (coalesce schema2 schema) tbl true) true) (define target_columns (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx)) (set updaterows2 (if (nil? updaterows) nil (map_assoc (merge updaterows) (lambda (col value) (sql_type_formula (list (list tbl (coalesce schema2 schema) tbl false nil nil)) value))))) (set updaterows2 (sql_storage_assignments target_columns updaterows2 true)) (set updatecols (if (nil? updaterows) (list) (cons "$update" (merge_unique (extract_assoc updaterows2 (lambda (k v) (extract_stupid v))))))) (define coldesc (sql_storage_column_names target_columns (coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl tx)) true)) (sql_insert_select_plan (coalesce schema2 schema) tbl coldesc inner updatecols (sql_insert_collision_expr ignoreexists updaterows updaterows2 updatecols)))))
 
 	/* INSERT [IGNORE] INTO table SET col=expr, col=expr, ...[;] (MySQL SET syntax) */
 	(define sql_insert_set (parser '(
@@ -1880,11 +1789,12 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 		(define assignments (+ (parser '((define col sql_identifier) (atom "=" false) (define value sql_expression)) '(col value)) ","))
 	) (begin
 			(if policy (policy (coalesce schema2 schema) tbl true) true)
-			(define coldesc (sql_storage_column_names (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) (map assignments (lambda (a) (match a '(col _) col))) true))
+			(define target_columns (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx))
+			(define coldesc (sql_storage_column_names target_columns
+				(map assignments (lambda (a) (match a '(col _) col))) true))
 			(define dataset (map assignments (lambda (a) (match a '(_ value) value))))
-			(physical_insert_producer '('insert '('table (coalesce schema2 schema) false tbl false (quote tx)) (cons list coldesc) '(list (cons list dataset)) '(list)
-				(if ignoreexists '('lambda '() true) nil)
-				false '('lambda '('id) '('session "last_insert_id" 'id)) (quote tx))))))
+			(sql_insert_dataset_plan (coalesce schema2 schema) tbl coldesc (list dataset) '()
+				(sql_insert_collision_expr ignoreexists nil nil '())))))
 
 	(define sql_foreign_key_mode (parser (or
 		(parser (atom "RESTRICT" true) "restrict")
@@ -1912,11 +1822,18 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 				view_schema id "sql" (nth captured 0) (list (quote quote) query)
 				(if replace "replace" (if ifnotexists "ignore" "error")))))))
 
+	/* Ordinary MySQL table/trigger DDL completes with zero affected rows,
+	even when it changes a declaration. Native errors still propagate before
+	the numeric completion. Both HTTP and MySQL execute these same formulas.
+	https://dev.mysql.com/doc/refman/8.0/en/information-functions.html#function_row-count */
 	(define sql_create_table (parser '(
 		(atom "CREATE" true)
 		(atom "TABLE" true)
-		(define ifnotexists (parser (? (atom "IF" true) (atom "NOT" true) (atom "EXISTS" true)) true))
-		(define id (or (parser '((define schema2 sql_identifier) "." (define id sql_identifier)) id) sql_identifier))
+		(define ifnotexists (? (parser '((atom "IF" true) (atom "NOT" true) (atom "EXISTS" true)) true)))
+		/* Each child parser exports its VALUE, not its capture environment. */
+		(define target (or
+			(parser '((define schema2 sql_identifier) "." (define id sql_identifier)) (list schema2 id))
+			(parser (define id sql_identifier) (list nil id))))
 		"("
 		(define cols (* (or
 			(parser '((atom "PRIMARY" true) (atom "KEY" true) "(" (define cols (+ sql_identifier ",")) ")") '((quote list) "unique" "PRIMARY" (cons (quote list) cols)))
@@ -1963,7 +1880,10 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 			(parser '((atom "COLLATE" true) (define collation (regex "[a-zA-Z0-9_]+"))) '("collation" collation))
 			(parser '((atom "AUTO_INCREMENT" true) "=" (define collation (regex "[0-9]+"))) '("auto_increment" collation))
 		) (? ",")))
-	) '((quote sql_create_table) (coalesce schema2 schema) id (cons (quote list) (mysql_primary_columns cols)) (cons (quote list) (merge options)) ifnotexists (quote tx))))
+	) (match target '(schema2 id)
+			'((quote !begin) '((quote sql_create_table) (coalesce schema2 schema) id
+				(cons (quote list) (mysql_primary_columns (mysql_foreign_columns id cols)))
+				(cons (quote list) (merge options)) ifnotexists (quote tx)) nil))))
 
 	(define sql_alter_table (parser '(
 		(atom "ALTER" true)
@@ -1976,13 +1896,12 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 			(parser '((atom "ADD" true) (atom "FOREIGN" true) (atom "KEY" true) (define id (? sql_identifier)) "(" (define cols1 (+ sql_identifier ",")) ")" (atom "REFERENCES" true) (define tbl2 sql_identifier) "(" (define cols2 (+ sql_identifier ",")) ")" (? (atom "ON" true) (atom "DELETE" true) (or (atom "RESTRICT" true) (atom "CASCADE" true) (atom "SET NULL" true))) (? (atom "ON" true) (atom "UPDATE" true) (or (atom "RESTRICT" true) (atom "CASCADE" true) (atom "SET NULL" true)))) '((quote list) "foreign" id (cons (quote list) cols1) tbl2 (cons (quote list) cols2))) */
 			(parser '((atom "ADD" true) (or (atom "KEY" true) (atom "INDEX" true)) sql_identifier "(" (+ (parser '((define col sql_identifier) (? "(" sql_int ")")) col) ",") ")" (? (atom "USING" true) (atom "BTREE" true))) (lambda (id) true)) /* ignore index definitions */
 			(parser '((atom "ADD" true) (atom "FULLTEXT" true) (? (atom "INDEX" true)) (? sql_identifier) "(" (+ sql_identifier ",") ")") (lambda (id) true)) /* ignore fulltext index */
-			(parser '((atom "ADD" true) (? (atom "CONSTRAINT" true) (define cname (? sql_identifier))) (atom "FOREIGN" true) (atom "KEY" true) (? (define fkname sql_identifier)) "(" (define cols1 (+ sql_identifier ",")) ")" (atom "REFERENCES" true) (define tbl2 sql_identifier) "(" (define cols2 (+ sql_identifier ",")) ")" (? (atom "ON" true) (atom "UPDATE" true) (define updatemode sql_foreign_key_mode)) (? (atom "ON" true) (atom "DELETE" true) (define deletemode sql_foreign_key_mode))) (lambda (id) '('createforeignkey '('table schema false id false) (coalesce cname fkname (concat id "_" (car cols1) "_fk")) (cons (quote list) cols1) '('table schema false tbl2 false) (cons (quote list) cols2) updatemode deletemode)))
-			(parser '((atom "DROP" true) (atom "FOREIGN" true) (atom "KEY" true) (define fk sql_identifier)) (lambda (id) '('sql_constraint_drop_result '('dropforeignkey '('table schema false id false) fk) fk false)))
-			(parser '((atom "DROP" true) (atom "CONSTRAINT" true) (define fk sql_identifier)) (lambda (id) '('sql_constraint_drop_result '('or '('dropforeignkey '('table schema false id false) fk) '('dropkey '('table schema false id false) fk)) fk false)))
+			(parser '((atom "ADD" true) (? (atom "CONSTRAINT" true) (define cname (? sql_identifier))) (atom "FOREIGN" true) (atom "KEY" true) (? (define fkname sql_identifier)) "(" (define cols1 (+ sql_identifier ",")) ")" (atom "REFERENCES" true) (define tbl2 sql_identifier) "(" (define cols2 (+ sql_identifier ",")) ")" (? (atom "ON" true) (atom "UPDATE" true) (define updatemode sql_foreign_key_mode)) (? (atom "ON" true) (atom "DELETE" true) (define deletemode sql_foreign_key_mode))) (lambda (id) '('createforeignkey '('table schema false id false (quote tx)) (coalesce cname fkname (concat id "_" (car cols1) "_fk")) (cons (quote list) (sql_storage_column_names (sql_write_column_declarations schema id planning_session tx) cols1 true)) '('table schema false tbl2 false (quote tx)) (cons (quote list) (sql_storage_column_names (sql_write_column_declarations schema tbl2 planning_session tx) cols2 true)) updatemode deletemode (quote tx))))
+			(parser '((atom "DROP" true) (atom "FOREIGN" true) (atom "KEY" true) (define fk sql_identifier)) (lambda (id) '('dropforeignkey '('table schema false id false (quote tx)) fk (quote tx))))
+			(parser '((atom "DROP" true) (atom "CONSTRAINT" true) (define fk sql_identifier)) (lambda (id) '('or '('dropforeignkey '('table schema false id false (quote tx)) fk (quote tx)) '('dropkey '('table schema false id false (quote tx)) fk (quote tx)))))
 			(parser '((atom "DROP" true) (atom "PRIMARY" true) (atom "KEY" true)) (lambda (id) true))
 			(parser '((atom "DROP" true) (atom "INDEX" true) (define idx sql_identifier))
-				(lambda (id) (list (quote sql_constraint_drop_result)
-					(list (quote dropkey) (list (quote table) schema false id false) idx) idx false)))
+				(lambda (id) (list (quote dropkey) (list (quote table) schema false id false (quote tx)) idx (quote tx))))
 			(parser '((atom "ADD" true) (?(atom "COLUMN" true))
 				(define col sql_identifier)
 				(define type sql_column_type)
@@ -1992,7 +1911,8 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 					(parser empty '((quote list)))
 				))
 				(define typeparams sql_column_attributes)
-			) (lambda (id) '((quote sql_create_column) '((quote table) schema false id false) col type dimensions (cons 'list (mysql_primary_column_attributes (sql_add_column_attributes typeparams) (if (typeparams "primary") true false))) 'tx)))
+			) (lambda (id) '((quote sql_create_column) '((quote table) schema false id false (quote tx)) col type dimensions
+					(cons 'list (mysql_primary_column_attributes (sql_add_column_attributes typeparams) (if (typeparams "primary") true false))) (quote tx))))
 			(parser '((atom "MODIFY" true) (?(atom "COLUMN" true))
 				(define col sql_identifier)
 				(define type sql_column_type)
@@ -2002,7 +1922,7 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 					(parser empty '((quote list)))
 				))
 				(define typeparams sql_column_attributes)
-			) (lambda (id) '('!begin '((quote altercolumn) '((quote table) schema false id false) col "type" type) '((quote altercolumn) '((quote table) schema false id false) col "dimensions" dimensions) 1)))
+			) (lambda (id) '('!begin '((quote altercolumn) '((quote table) schema false id false (quote tx)) (sql_bind_storage_column schema id col true planning_session tx) "type" type (quote tx)) '((quote altercolumn) '((quote table) schema false id false (quote tx)) (sql_bind_storage_column schema id col true planning_session tx) "dimensions" dimensions (quote tx)) 1)))
 			(parser '((atom "CHANGE" true)
 				(define oldcol sql_identifier)
 				(define col sql_identifier)
@@ -2013,458 +1933,56 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 					(parser empty '((quote list)))
 				))
 				(define typeparams sql_column_attributes)
-			) (lambda (id) '('!begin '((quote altercolumn) '((quote table) schema false id false) col "type" type) '((quote altercolumn) '((quote table) schema false id false) col "dimensions" dimensions) 1)))
+			) (lambda (id) '('!begin '((quote altercolumn) '((quote table) schema false id false (quote tx)) (sql_bind_storage_column schema id col true planning_session tx) "type" type (quote tx)) '((quote altercolumn) '((quote table) schema false id false (quote tx)) (sql_bind_storage_column schema id col true planning_session tx) "dimensions" dimensions (quote tx)) 1)))
 			(parser '((atom "ALTER" true) (atom "COLUMN" true) (define col sql_identifier) (atom "TYPE" true) (define type sql_column_type) (define dimensions (or
 				(parser '("(" (define a sql_int) "," (define b sql_int) ")") '((quote list) a b))
 				(parser '("(" (define a sql_int) ")") '((quote list) a))
 				(parser empty '((quote list)))
-			))) (lambda (id) '('!begin '((quote altercolumn) '((quote table) schema false id false) col "type" type) '((quote altercolumn) '((quote table) schema false id false) col "dimensions" dimensions) 1)))
+			))) (lambda (id) '('!begin '((quote altercolumn) '((quote table) schema false id false (quote tx)) (sql_bind_storage_column schema id col true planning_session tx) "type" type (quote tx)) '((quote altercolumn) '((quote table) schema false id false (quote tx)) (sql_bind_storage_column schema id col true planning_session tx) "dimensions" dimensions (quote tx)) 1)))
 			(parser '((atom "CONVERT" true) (atom "TO" true) (atom "CHARACTER" true) (atom "SET" true) (define charset sql_identifier) (? (atom "COLLATE" true) (define coll sql_identifier))) (lambda (id) true))
 			(parser '((atom "DROP" true) (? (atom "COLUMN" true)) (atom "IF" true) (atom "EXISTS" true) (define col sql_identifier)) (lambda (id) (list (quote mysql_drop_column) (list (quote table) schema false id false (quote tx)) col true (quote tx))))
 			(parser '((atom "DROP" true) (? (atom "COLUMN" true)) (define col sql_identifier)) (lambda (id) (list (quote mysql_drop_column) (list (quote table) schema false id false (quote tx)) col false (quote tx))))
-			(parser '((atom "ENGINE" true) "=" (atom "MEMORY" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "memory" (quote tx))))
-			(parser '((atom "ENGINE" true) "=" (atom "SLOPPY" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "sloppy" (quote tx))))
-			(parser '((atom "ENGINE" true) "=" (atom "CACHE" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "cache" (quote tx))))
-			(parser '((atom "ENGINE" true) "=" (atom "LOGGING" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "logged" (quote tx))))
-			(parser '((atom "ENGINE" true) "=" (atom "LOGGED" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "logged" (quote tx))))
-			(parser '((atom "ENGINE" true) "=" (atom "CSV" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "safe" (quote tx))))
-			(parser '((atom "ENGINE" true) "=" (atom "SAFE" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "safe" (quote tx))))
-			(parser '((atom "ENGINE" true) "=" (atom "MyISAM" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "safe" (quote tx))))
-			(parser '((atom "ENGINE" true) "=" (atom "InnoDB" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "safe" (quote tx))))
-			(parser '((atom "ENGINE" true) "=" (atom "CSV" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "safe" (quote tx))))
-			(parser '((atom "COLLATE" true) "=" (define collation (regex "[a-zA-Z0-9_]+"))) (lambda (id) '((quote altertable) '((quote table) schema false id false) "collation" collation)))
-			(parser '((atom "AUTO_INCREMENT" true) "=" (define ai (regex "[0-9]+"))) (lambda (id) '((quote altertable) '((quote table) schema false id false) "auto_increment" ai)))
+			(parser '((atom "ENGINE" true) "=" (atom "MEMORY" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false (quote tx)) "engine" "memory" (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "SLOPPY" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false (quote tx)) "engine" "sloppy" (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "CACHE" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false (quote tx)) "engine" "cache" (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "LOGGING" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false (quote tx)) "engine" "logged" (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "LOGGED" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false (quote tx)) "engine" "logged" (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "CSV" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false (quote tx)) "engine" "safe" (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "SAFE" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false (quote tx)) "engine" "safe" (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "MyISAM" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false (quote tx)) "engine" "safe" (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "InnoDB" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false (quote tx)) "engine" "safe" (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "CSV" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false (quote tx)) "engine" "safe" (quote tx))))
+			(parser '((atom "COLLATE" true) "=" (define collation (regex "[a-zA-Z0-9_]+"))) (lambda (id) '((quote altertable) '((quote table) schema false id false (quote tx)) "collation" collation (quote tx))))
+			(parser '((atom "AUTO_INCREMENT" true) "=" (define ai (regex "[0-9]+"))) (lambda (id) '((quote altertable) '((quote table) schema false id false (quote tx)) "auto_increment" ai (quote tx))))
 			/* ALTER COLUMN operations for defaults */
-			(parser '((atom "ALTER" true) (atom "COLUMN" true) (define col sql_identifier) (atom "SET" true) (atom "DEFAULT" true) (define def sql_uuid_default)) (lambda (id) '((quote altercolumn) '((quote table) schema false id false) col "default_expression" def)))
-			(parser '((atom "ALTER" true) (atom "COLUMN" true) (define col sql_identifier) (atom "SET" true) (atom "DEFAULT" true) (define def sql_expression)) (lambda (id) '((quote altercolumn) '((quote table) schema false id false) col "default" def)))
-			(parser '((atom "ALTER" true) (atom "COLUMN" true) (define col sql_identifier) (atom "DROP" true) (atom "DEFAULT" true)) (lambda (id) '((quote altercolumn) '((quote table) schema false id false) col "default" nil)))
-			(parser '((atom "ALTER" true) (atom "COLUMN" true) (define col sql_identifier) (atom "COLLATE" true) (define coll sql_identifier)) (lambda (id) '((quote altercolumn) '((quote table) schema false id false) col "collation" coll)))
+			(parser '((atom "ALTER" true) (atom "COLUMN" true) (define col sql_identifier) (atom "SET" true) (atom "DEFAULT" true) (define def sql_uuid_default)) (lambda (id) '((quote altercolumn) '((quote table) schema false id false (quote tx)) (sql_bind_storage_column schema id col true planning_session tx) "default_expression" def (quote tx))))
+			(parser '((atom "ALTER" true) (atom "COLUMN" true) (define col sql_identifier) (atom "SET" true) (atom "DEFAULT" true) (define def sql_expression)) (lambda (id) '((quote altercolumn) '((quote table) schema false id false (quote tx)) (sql_bind_storage_column schema id col true planning_session tx) "default" def (quote tx))))
+			(parser '((atom "ALTER" true) (atom "COLUMN" true) (define col sql_identifier) (atom "DROP" true) (atom "DEFAULT" true)) (lambda (id) '((quote altercolumn) '((quote table) schema false id false (quote tx)) (sql_bind_storage_column schema id col true planning_session tx) "default" nil (quote tx))))
+			(parser '((atom "ALTER" true) (atom "COLUMN" true) (define col sql_identifier) (atom "COLLATE" true) (define coll sql_identifier)) (lambda (id) (sql_column_comparison_expr schema id col coll planning_session tx)))
 		) ","))
 	) (begin (if policy (policy schema id true) true) (cons '!begin (map alters (lambda (alter) (alter id)))))))
 
 	/* TODO: ignore comments wherever they occur --> Lexer */
-	(define p (parser (or
-		(parser (atom "SHUTDOWN" true) (begin (if policy (policy "system" true true) true) '(shutdown)))
-		(parser (define query sql_select) (sql_build_select_plan query))
-		(parser '((atom "EXPLAIN" true) (atom "IR" true) (define query sql_select)) (explain_queryplan_ir (sql_expand_views query policy tx) tx))
-		(parser '((atom "EXPLAIN" true) (atom "REORDER" true) (define query sql_select)) (explain_queryplan_reorder (sql_expand_views query policy tx) planning_session tx))
-		(parser '((atom "EXPLAIN" true) (atom "COMPILE" true) (define query sql_select)) (explain_queryplan_compile (sql_expand_views query policy tx) parse_started_ns (strlen s) planning_session tx))
-		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (atom "CALIBRATE" true) (atom "DISCOVER" true) (define query sql_select)) (explain_queryplan_physical_calibrate_discover (sql_expand_views query policy tx) planning_session tx))
-		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (atom "CALIBRATE" true) (atom "VARIANT" true) (define decision_id sql_string) (define variant sql_string) (define query sql_select)) (explain_queryplan_physical_calibrate_variant (sql_expand_views query policy tx) decision_id variant planning_session tx))
-		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (atom "CALIBRATE" true) (define query sql_select)) (explain_queryplan_physical_calibrate (sql_expand_views query policy tx) planning_session tx))
-		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (define query sql_select)) (explain_queryplan_physical (sql_expand_views query policy tx) planning_session tx))
-		(parser '((atom "EXPLAIN" true) (define query sql_select)) '('resultrow '('list "code" (pretty_print (optimize (build_queryplan_term (sql_expand_views query policy tx) planning_session tx)) (settings "ExplainWidth")))))
-		sql_insert_set
-		sql_insert_values_select
-		sql_insert_into
-		sql_replace_into
-		sql_insert_select
-		sql_create_view
-		sql_create_table
-		sql_alter_table
-		sql_update
-		sql_multi_delete
-		sql_delete
-		sql_truncate
-
-		/* ALTER DATABASE name SET STORAGE key=val, ... */
-		(parser '((atom "ALTER" true) (or (atom "DATABASE" true) (atom "SCHEMA" true)) (define id sql_identifier)
-			(atom "SET" true) (atom "STORAGE" true)
-			(define opts (+ (parser '((define k sql_identifier) "=" (define v sql_literal)) '(k v)) ",")))
-			(begin (if policy (policy "system" true true) true)
-				'((quote alterdatabase_storage) id (cons (quote list) (merge opts)) nil nil (list (quote session) "__memcp_tx"))))
-		/* ALTER DATABASE name SET STORAGE FROM DATABASE source */
-		(parser '((atom "ALTER" true) (or (atom "DATABASE" true) (atom "SCHEMA" true)) (define id sql_identifier)
-			(atom "SET" true) (atom "STORAGE" true) (atom "FROM" true) (or (atom "DATABASE" true) (atom "SCHEMA" true)) (define source sql_identifier))
-			(begin (if policy (policy "system" true true) true)
-				'((quote alterdatabase_storage) id nil source nil (list (quote session) "__memcp_tx"))))
-		/* ALTER DATABASE name SET STORAGE FROM TABLE [schema.]table */
-		(parser '((atom "ALTER" true) (or (atom "DATABASE" true) (atom "SCHEMA" true)) (define id sql_identifier)
-			(atom "SET" true) (atom "STORAGE" true) (atom "FROM" true) (atom "TABLE" true)
-			(define source (or
-				(parser '((define source_schema sql_identifier) "." (define source_table sql_identifier)) '(source_schema source_table))
-				(parser (define source_table sql_identifier) '(nil source_table)))))
-			(match source '(source_schema source_table) (begin
-				(if policy (policy (coalesce source_schema schema) source_table false) true)
-				(if policy (policy "system" true true) true)
-				'((quote alterdatabase_storage) id nil (coalesce source_schema schema) source_table (list (quote session) "__memcp_tx")))))
-
-		/* CREATE {DATABASE | SCHEMA} name FROM source_db */
-		(parser '((atom "CREATE" true) (or (atom "DATABASE" true) (atom "SCHEMA" true)) (define ifnot (? (atom "IF" true) (atom "NOT" true) (atom "EXISTS" true))) (define id sql_identifier) (atom "FROM" true) (define from_db sql_identifier)) (begin (if policy (policy "system" true true) true) '((quote create_sql_database) (quote tx) id (if ifnot true false) nil from_db)))
-		/* CREATE {DATABASE | SCHEMA} name [DEFAULT] CHARACTER SET charset [COLLATE collation] — charset/collation ignored */
-		(parser '((atom "CREATE" true) (or (atom "DATABASE" true) (atom "SCHEMA" true)) (define ifnot (? (atom "IF" true) (atom "NOT" true) (atom "EXISTS" true))) (define id sql_identifier) (? (atom "DEFAULT" true)) (atom "CHARACTER" true) (atom "SET" true) sql_identifier (? (atom "COLLATE" true) sql_identifier)) (begin (if policy (policy "system" true true) true) '((quote create_sql_database) (quote tx) id (if ifnot true false) nil nil)))
-		/* CREATE {DATABASE | SCHEMA} name [SET key=val, ...] */
-		(parser '((atom "CREATE" true) (or (atom "DATABASE" true) (atom "SCHEMA" true)) (define ifnot (? (atom "IF" true) (atom "NOT" true) (atom "EXISTS" true))) (define id sql_identifier) (? (atom "SET" true) (define opts (+ (parser '((define k sql_identifier) "=" (define v sql_literal)) '(k v)) ",")))) (begin (if policy (policy "system" true true) true) '((quote create_sql_database) (quote tx) id (if ifnot true false) (if opts (cons (quote list) (merge opts)) nil) nil)))
-		/* DROP USER [IF EXISTS] user — deletes from system.user and cascades to system.access */
-		(parser '((atom "DROP" true) (atom "USER" true) (? (atom "IF" true) (atom "EXISTS" true)) (define username sql_user_ident))
-			(begin (if policy (policy "system" true true) true)
-				(cons '!begin (list
-					'((quote protect_sql_root_admin) username "drop")
-					(compile_scan_plan (quote scan) '(session "__memcp_tx") '('table "system" false "access" false)
-						'('list "username")
-						'((quote lambda) '('username) '((quote equal??) (quote username) username))
-						'(list "$update")
-						'((quote lambda) '((quote __scan_acc) (quote $update)) '((quote +) (quote __scan_acc) '((quote if) '((quote $update)) 1 0)))
-						0
-						(quote +)
-						false)
-					(compile_scan_plan (quote scan) '(session "__memcp_tx") '('table "system" false "user" false)
-						'('list "username")
-						'((quote lambda) '('username) '((quote equal??) (quote username) username))
-						'(list "$update")
-						'((quote lambda) '((quote __scan_acc) (quote $update)) '((quote +) (quote __scan_acc) '((quote if) '((quote $update)) 1 0)))
-						0
-						(quote +)
-						false)
-				))
-		))
-		(parser '((atom "CREATE" true) (atom "USER" true) (? (atom "IF" true) (atom "NOT" true) (atom "EXISTS" true)) (define username sql_user_ident)
-			(? '((atom "IDENTIFIED" true) (atom "BY" true) (define password sql_expression))))
-			(begin (if policy (policy "system" true true) true)
-				'('insert '('table "system" false "user" false) '(list "username" "password" "admin") '(list '(list username '('password password) false)) '(list) '((quote lambda) '() '((quote error) "user already exists")))
-		))
-		(parser '((atom "ALTER" true) (atom "USER" true) (define username sql_user_ident)
-			(? '((atom "IDENTIFIED" true) (atom "BY" true) (define password sql_expression))))
-			(begin (if policy (policy "system" true true) true)
-				(compile_scan_plan (quote scan) '(session "__memcp_tx") '('table "system" false "user" false) '('list "username") '((quote lambda) '('username) '((quote equal?) (quote username) username)) '('list "$update") '('lambda '('__scan_acc '$update) '('begin '('$update '('list "password" '('password password))) '__scan_acc)) nil nil false)
-		))
-
-		/* FLUSH PRIVILEGES / FLUSH TABLES / FLUSH ... — no-op in memcp */
-		(parser '((atom "FLUSH" true) (+ (or sql_identifier (atom "TABLES" true) (atom "PRIVILEGES" true) ","))) true)
-
-		/* MySQL/MariaDB legacy GRANT ... IDENTIFIED BY creates an account or
-		updates its password. Permission checks precede both account and grant writes;
-		an existing account's admin flag must be preserved on a database grant. */
-		(parser '((atom "GRANT" true) (atom "ALL" true) (? (atom "PRIVILEGES" true)) (atom "ON" true) (atom "*" true) (atom "." true) (atom "*" true) (atom "TO" true) (define username sql_user_ident)
-			(define identified (? (parser '((atom "IDENTIFIED" true) (atom "BY" true) (define password sql_expression)) (list password)))))
-			(begin (if policy (policy "system" true true) true)
-				(cons '!begin (list (sql_grant_account_plan username identified)
-					(compile_scan_plan (quote scan) '(session "__memcp_tx") '('table "system" false "user" false) '('list "username") '((quote lambda) '('username) '((quote equal?) (quote username) username)) '('list "$update") '('lambda '('__scan_acc '$update) '('begin '('$update '('list "admin" true)) '__scan_acc)) nil nil false)))))
-		/* Existing MemCP grants are database-wide, including db.table syntax. */
-		(parser '((atom "GRANT" true) (+ (or sql_identifier "," (atom "SELECT" true) (atom "ALL" true) (atom "PRIVILEGES" true))) (atom "ON" true) (define db sql_identifier) (atom "." true) (or (atom "*" true) sql_identifier) (atom "TO" true) (define username sql_user_ident)
-			(define identified (? (parser '((atom "IDENTIFIED" true) (atom "BY" true) (define password sql_expression)) (list password)))))
-			(begin (if policy (policy "system" true true) true)
-				(cons '!begin (list (sql_grant_account_plan username identified)
-					'('insert '('table "system" false "access" false) '('list "username" "database") '('list '('list username db)) '(list) '((quote lambda) '() false))))))
-
-		/* REVOKE syntax (MySQL-style) -> mirror GRANT behavior */
-		/* REVOKE ALL [PRIVILEGES] ON *.* FROM user -> set admin false */
-		(parser '((atom "REVOKE" true) (atom "ALL" true) (? (atom "PRIVILEGES" true)) (atom "ON" true) (atom "*" true) (atom "." true) (atom "*" true) (atom "FROM" true) (define username sql_user_ident))
-			(begin (if policy (policy "system" true true) true)
-				(compile_scan_plan (quote scan) '(session "__memcp_tx") '('table "system" false "user" false) '('list "username") '((quote lambda) '('username) '((quote equal?) (quote username) username)) '('list "$update") '('lambda '('__scan_acc '$update) '('begin '('$update '('list "admin" '('protected_sql_admin_revoke_value username))) '__scan_acc)) nil nil false)
-		))
-		/* REVOKE <anything> ON db.* FROM user -> delete access entry */
-		(parser '((atom "REVOKE" true) (+ (or sql_identifier "," (atom "SELECT" true) (atom "ALL" true) (atom "PRIVILEGES" true))) (atom "ON" true) (define db sql_identifier) (atom "." true) (or (atom "*" true) sql_identifier) (atom "FROM" true) (define username sql_user_ident))
-			(begin (if policy (policy "system" true true) true)
-				(compile_scan_plan (quote scan)
-					'(session "__memcp_tx")
-					'('table "system" false "access" false)
-					'(list "username" "database")
-					'((quote lambda) '('username 'database) '((quote and) '((quote equal??) (quote username) username) '((quote equal??) (quote database) db)))
-					'(list "$update")
-					'((quote lambda) '((quote __scan_acc) (quote $update)) '((quote +) (quote __scan_acc) '((quote if) '((quote $update)) 1 0)))
-					0
-					(quote +)
-					false
-		)))
-		/* REVOKE <anything> ON db.table FROM user -> treat as db-level and delete access entry */
-		(parser '((atom "REVOKE" true) (+ (or sql_identifier "," (atom "SELECT" true) (atom "ALL" true) (atom "PRIVILEGES" true))) (atom "ON" true) (define db sql_identifier) (atom "." true) sql_identifier (atom "FROM" true) (define username sql_user_ident))
-			(begin (if policy (policy "system" true true) true)
-				(compile_scan_plan (quote scan)
-					'(session "__memcp_tx")
-					'('table "system" false "access" false)
-					'(list "username" "database")
-					'((quote lambda) '('username 'database) '((quote and) '((quote equal??) (quote username) username) '((quote equal??) (quote database) db)))
-					'(list "$update")
-					'((quote lambda) '((quote __scan_acc) (quote $update)) '((quote +) (quote __scan_acc) '((quote if) '((quote $update)) 1 0)))
-					0
-					(quote +)
-					false
-		)))
-
-		/* SHOW CREATE DATABASE [IF NOT EXISTS] database */
-		(parser '((atom "SHOW" true) (atom "CREATE" true) (or (atom "DATABASE" true) (atom "SCHEMA" true))
-			(define if_not_exists (? (atom "IF" true) (atom "NOT" true) (atom "EXISTS" true)))
-			(define id sql_identifier))
-			'((quote resultrow) '((quote list) "Database" id "Create Database" '((quote format_create_database) id (if if_not_exists true false)))))
-
-		/* SHOW CREATE TABLE [schema.]table */
-		(parser '((atom "SHOW" true) (atom "CREATE" true) (atom "TABLE" true) (define schema2 sql_identifier) (atom "." true) (define id sql_identifier))
-			'((quote resultrow) '((quote list) "Table" id "Create Table" '((quote format_create_table) schema2 id))))
-		(parser '((atom "SHOW" true) (atom "CREATE" true) (atom "TABLE" true) (define id sql_identifier))
-			'((quote resultrow) '((quote list) "Table" id "Create Table" '((quote format_create_table) schema id))))
-		(parser '((atom "SHOW" true) (atom "DATABASES" true)) '((quote map) '((quote show)) '((quote lambda) '((quote schema)) '((quote resultrow) '((quote list) "Database" (quote schema))))))
-		(parser '((atom "SHOW" true) (atom "TABLES" true)
-			(? (or (atom "FROM" true) (atom "IN" true)) (define schema2 sql_identifier))
-			(? (atom "LIKE" true) (define likepattern sql_expression)))
-			'((quote map) '((quote show) (coalesce schema2 schema))
-				'((quote lambda) '((quote tbl))
-					'((quote if) '((quote strlike) (quote tbl) (coalesce likepattern "%"))
-						'((quote resultrow) '((quote list) "Table" (quote tbl))) nil))))
-		(parser '((atom "SHOW" true) (atom "TABLE" true) (atom "STATUS" true) (? (atom "FROM" true) (define schema2 sql_identifier)) (? (atom "LIKE" true) (define likepattern sql_expression))) '((quote map) '((quote show) (coalesce schema2 schema)) '((quote lambda) '((quote tbl)) '('if '('strlike 'tbl '('coalesce 'likepattern "%")) '((quote resultrow) '('list "name" 'tbl "rows" "1")))))) /* TODO: engine version row_format avg_row_length data_length max_data_length index_length data_free auto_increment create_time update_time check_time collation checksum create_options comment max_index_length temporary */
-		(parser '((or (atom "DESCRIBE" true) (atom "DESC" true)) (define schema2 sql_identifier) (atom "." true) (define id sql_identifier)) '((quote map) '((quote show) schema2 id) '((quote lambda) '((quote line)) '((quote resultrow) (quote line)))))
-		(parser '((or (atom "DESCRIBE" true) (atom "DESC" true)) (define id sql_identifier)) '((quote map) '((quote show) schema id) '((quote lambda) '((quote line)) '((quote resultrow) (quote line)))))
-		(parser '((atom "SHOW" true) (? (atom "FULL" true)) (atom "COLUMNS" true) (atom "FROM" true) (define schema2 sql_identifier) (atom "." true) (define id sql_identifier) (atom "LIKE" true) (define likepattern sql_expression))
-			'((quote map) '((quote show) schema2 id) '((quote lambda) '((quote line)) '((quote if) '((quote strlike) '((quote get_assoc) (quote line) "Field") likepattern) '((quote resultrow) (quote line)) nil))))
-		(parser '((atom "SHOW" true) (? (atom "FULL" true)) (atom "COLUMNS" true) (atom "FROM" true) (define id sql_identifier) (atom "LIKE" true) (define likepattern sql_expression))
-			'((quote map) '((quote show) schema id) '((quote lambda) '((quote line)) '((quote if) '((quote strlike) '((quote get_assoc) (quote line) "Field") likepattern) '((quote resultrow) (quote line)) nil))))
-		(parser '((atom "SHOW" true) (? (atom "FULL" true)) (atom "COLUMNS" true) (atom "FROM" true) (define schema2 sql_identifier) (atom "." true) (define id sql_identifier) (? (atom "WHERE" true) (define where sql_expression))) (begin
-			(define transform_col (lambda (expr) (match expr
-				'('get_column _ _ col _) (list (quote get_assoc) (quote line) col)
-				(cons head tail) (cons (transform_col head) (map tail transform_col))
-				expr
-			)))
-			(if (nil? where)
-				'((quote map) '((quote show) schema2 id) '((quote lambda) '((quote line)) '((quote resultrow) (quote line))))
-				'((quote map) '((quote show) schema2 id) (list (quote lambda) '((quote line)) (list (quote if) (transform_col where) (list (quote resultrow) (quote line)) nil))))
-		))
-		(parser '((atom "SHOW" true) (? (atom "FULL" true)) (atom "COLUMNS" true) (atom "FROM" true) (define id sql_identifier) (? (atom "WHERE" true) (define where sql_expression))) (begin
-			(define transform_col (lambda (expr) (match expr
-				'('get_column _ _ col _) (list (quote get_assoc) (quote line) col)
-				(cons head tail) (cons (transform_col head) (map tail transform_col))
-				expr
-			)))
-			(if (nil? where)
-				'((quote map) '((quote show) schema id) '((quote lambda) '((quote line)) '((quote resultrow) (quote line))))
-				'((quote map) '((quote show) schema id) (list (quote lambda) '((quote line)) (list (quote if) (transform_col where) (list (quote resultrow) (quote line)) nil))))
-		))
-
-		/* SHOW TRIGGERS [FROM schema] [LIKE pattern] */
-		(parser '((atom "SHOW" true) (atom "TRIGGERS" true)
-			(? (or (atom "FROM" true) (atom "IN" true)) (define tgtschema sql_identifier))
-			(? (atom "LIKE" true) (define likepattern sql_expression)))
-			'((quote map) '((quote show_triggers) (coalesce tgtschema schema))
-				'((quote lambda) '((quote tr))
-					'((quote if) '((quote strlike) '((quote tr) "Trigger") (coalesce likepattern "%"))
-						'((quote resultrow) (quote tr)) nil))))
-
-		/* SHOW CREATE TRIGGER [schema.]trigger */
-		(parser '((atom "SHOW" true) (atom "CREATE" true) (atom "TRIGGER" true)
-			(define schema2 sql_identifier) (atom "." true) (define id sql_identifier))
-			'((quote resultrow) '((quote format_create_trigger) schema2 id)))
-		(parser '((atom "SHOW" true) (atom "CREATE" true) (atom "TRIGGER" true) (define id sql_identifier))
-			'((quote resultrow) '((quote format_create_trigger) schema id)))
-
-		/* SHOW INDEXES FROM [schema.]table [FROM schema] [WHERE ...] */
-		(parser '((atom "SHOW" true)
-			(or (atom "INDEXES" true) (atom "INDEX" true) (atom "KEYS" true))
-			(atom "FROM" true)
-			(define target (or
-				(parser '((define schema2 sql_identifier) "." (define id sql_identifier)) '(schema2 id))
-				(parser (define id sql_identifier) '(nil id))))
-			(? (or (atom "FROM" true) (atom "IN" true)) (define schema3 sql_identifier))
-			(? (atom "WHERE" true) (define where sql_expression)))
-			(match target '(schema2 id)
-				(show_index_plan (coalesce schema3 (coalesce schema2 schema)) id where)))
-
-		/* SHOW ENGINES: list engines recognized by CREATE/ALTER TABLE */
-		(parser '((atom "SHOW" true) (atom "ENGINES" true)) (cons '!begin '(
-			'((quote resultrow) '((quote list) "Engine" "SAFE"    "Support" "DEFAULT" "Comment" "Safe durable engine"              "Transactions" "NO" "XA" "NO" "Savepoints" "NO"))
-			'((quote resultrow) '((quote list) "Engine" "LOGGING" "Support" "YES"     "Comment" "Append-only logging engine"      "Transactions" "NO" "XA" "NO" "Savepoints" "NO"))
-			'((quote resultrow) '((quote list) "Engine" "MEMORY"  "Support" "YES"     "Comment" "In-memory engine"               "Transactions" "NO" "XA" "NO" "Savepoints" "NO"))
-			'((quote resultrow) '((quote list) "Engine" "SLOPPY"  "Support" "YES"     "Comment" "Relaxed engine"                 "Transactions" "NO" "XA" "NO" "Savepoints" "NO"))
-			'((quote resultrow) '((quote list) "Engine" "MyISAM"  "Support" "YES"     "Comment" "Alias of SAFE"                  "Transactions" "NO" "XA" "NO" "Savepoints" "NO"))
-			'((quote resultrow) '((quote list) "Engine" "InnoDB"  "Support" "YES"     "Comment" "Alias of SAFE"                  "Transactions" "NO" "XA" "NO" "Savepoints" "NO"))
-			'((quote resultrow) '((quote list) "Engine" "CSV"     "Support" "YES"     "Comment" "Alias of SAFE"                  "Transactions" "NO" "XA" "NO" "Savepoints" "NO"))
-		)))
-		/* SHOW {CHARSET|CHARACTER SET} [LIKE pattern] */
-		(parser '((atom "SHOW" true) (or (atom "CHARSET" true) '((atom "CHARACTER" true) (atom "SET" true))) (? (atom "LIKE" true) (define likepattern sql_expression))) (cons '!begin '(
-			'((quote resultrow) '((quote list) "Charset" "utf8mb4" "Description" "UTF-8 Unicode" "Default collation" "utf8mb4_general_ci" "Maxlen" 4))
-		)))
-		/* SHOW COLLATION [LIKE pattern] */
-		(parser '((atom "SHOW" true) (atom "COLLATION" true) (? (atom "LIKE" true) (define likepattern sql_expression))) (cons '!begin '(
-			'((quote resultrow) '((quote list) "Collation" "utf8mb4_general_ci" "Charset" "utf8mb4" "Id" 255 "Default" "YES" "Compiled" "YES" "Sortlen" 1))
-			'((quote resultrow) '((quote list) "Collation" "utf8mb4_bin"        "Charset" "utf8mb4" "Id" 254 "Default" "NO"  "Compiled" "YES" "Sortlen" 1))
-		)))
-		/* SHOW PLUGINS: return empty set (ok for most clients) */
-		(parser '((atom "SHOW" true) (atom "PLUGINS" true)) (quote true))
-
-		/* SHOW [FULL] PROCESSLIST */
-		(parser '((atom "SHOW" true) (atom "PROCESSLIST" true))
-			'((quote map) '((quote show_processlist)) '((quote lambda) '((quote row)) '((quote resultrow) (quote row)))))
-		(parser '((atom "SHOW" true) (atom "FULL" true) (atom "PROCESSLIST" true))
-			'((quote map) '((quote show_processlist) true) '((quote lambda) '((quote row)) '((quote resultrow) (quote row)))))
-
-		/* KILL [QUERY|CONNECTION] id */
-		(parser '((atom "KILL" true) (? (or (atom "QUERY" true) (atom "CONNECTION" true))) (define id sql_expression))
-			'((quote kill_query) id))
-
-		/* SHOW [GLOBAL|SESSION] VARIABLES [LIKE pattern] — filter at parse time, dynamic values at query time */
-		(parser '((atom "SHOW" true) (? (or (atom "GLOBAL" true) (atom "SESSION" true))) (atom "VARIABLES" true) (atom "WHERE" true) (define where sql_expression))
-			(begin
-				(define all_rows (sql_system_variable_rows))
-				(define transform_col (lambda (expr row_expr) (match expr
-					'('get_column _ _ col _) (list (quote get_assoc) row_expr col)
-					(cons head tail) (cons (transform_col head row_expr) (map tail (lambda (item) (transform_col item row_expr))))
-					expr
-				)))
-				(cons (quote !begin) (cons (list (quote resultfields) (list (quote quote) '("Variable_name" "Value"))) (map all_rows (lambda (row) (begin
-					(define row_expr (list (quote list) "Variable_name" (nth row 0) "Value" (nth row 1)))
-					(list (quote if) (transform_col where row_expr) (list (quote resultrow) row_expr) nil)
-				)))))
-			)
-		)
-		(parser '((atom "SHOW" true) (? (or (atom "GLOBAL" true) (atom "SESSION" true))) (atom "VARIABLES" true) (? (atom "LIKE" true) (define likepattern sql_expression)))
-			(begin
-				(define all_rows (sql_system_variable_rows))
-				(define pat (coalesce likepattern "%"))
-				(define filtered (filter all_rows (lambda (row) (strlike (nth row 0) pat "utf8mb4_general_ci"))))
-				(cons (quote !begin) (cons (list (quote resultfields) (list (quote quote) '("Variable_name" "Value"))) (map filtered (lambda (row)
-					(list (quote resultrow) (list (quote list) "Variable_name" (nth row 0) "Value" (nth row 1)))
-				))))
-			)
-		)
-		/* SHOW timezone — PostgreSQL syntax */
-		(parser '((atom "SHOW" true) (atom "timezone" true)) (list (quote resultrow) (list (quote list) "TimeZone" (list (quote session_globalvar) "time_zone"))))
-		/* SET GLOBAL time_zone */
-		(parser '((atom "SET" true) (atom "GLOBAL" true) (define key sql_identifier) "=" (define value sql_expression)) '((quote globalvars) (toLower key) (sql_set_value value)))
-		(parser '((atom "SET" true) (atom "NAMES" true) (define charset sql_expression) (? (atom "COLLATE" true) (or sql_identifier sql_string))) (quote true)) /* ignore */
-
-
-		(parser '((atom "DROP" true) (or (atom "DATABASE" true) (atom "SCHEMA" true)) (define if_exists (? (atom "IF" true) (atom "EXISTS" true))) (define id sql_identifier))
-			(begin (if policy (policy "system" true true) true)
-				(list (quote drop_sql_database) (list (quote session) "__memcp_tx") id (if if_exists true false))))
-		(parser '((atom "DROP" true) (atom "TABLE" true) (define if_exists (? (atom "IF" true) (atom "EXISTS" true))) (define schema sql_identifier) (atom "." true) (define id sql_identifier)) '((quote droptable) schema id (if if_exists true false) (quote tx)))
-		(parser '((atom "DROP" true) (atom "TABLE" true) (define if_exists (? (atom "IF" true) (atom "EXISTS" true))) (define id sql_identifier)) '((quote droptable) schema id (if if_exists true false) (quote tx)))
-		(parser '((atom "DROP" true) (atom "VIEW" true) (define if_exists (? (atom "IF" true) (atom "EXISTS" true)))
-			(define target (or
-				(parser '((define schema2 sql_identifier) "." (define id sql_identifier)) '(schema2 id))
-				(parser (define id sql_identifier) '(nil id)))))
-			(match target '(schema2 id) (begin
-				(define view_schema (coalesce schema2 schema))
-				(if policy (policy view_schema id true) true)
-				(list (quote drop_sql_view) (list (quote session) "__memcp_tx") view_schema id (if if_exists true false)))))
-		(parser '((atom "RENAME" true) (atom "TABLE" true) (define oldname sql_identifier) (atom "TO" true) (define newname sql_identifier))
-			(list (quote begin)
-				(list (quote define) (quote rename_target) (list (quote table) schema false oldname false (quote tx)))
-				(list (quote renametable) (quote rename_target) newname false
-					(list (quote show) (quote rename_target) "identity" (quote tx)) (quote tx))))
-		/* mysqldump --single-transaction establishes this before START TRANSACTION. */
-		(parser '((atom "SET" true) (atom "SESSION" true) (atom "TRANSACTION" true)
-			(atom "ISOLATION" true) (atom "LEVEL" true) (atom "REPEATABLE" true) (atom "READ" true)) (quote true))
-		(parser '((atom "SET" true) (? (atom "SESSION" true)) (or (atom "@@" true) (? "@")) (define key sql_identifier)
-			(or "=" (atom ":=" true)) (atom "DEFAULT" true))
-			(list (quote !begin) (list (quote session) (toLower key) nil) 0))
-		(parser '((atom "SET" true) (? (atom "SESSION" true)) (define vars (* (parser '((or (atom "@@" true) (? "@")) (define key sql_identifier) (or "=" (atom ":=" true)) (define value sql_expression)) (list (quote session) (toLower key) (sql_set_value value))) ","))) (cons '!begin (append vars 0)))
-
-		(parser '((atom "LOCK" true) (or (atom "TABLES" true) (atom "TABLE" true))
-			(define locks (+ (parser '((define tbl sql_identifier) (? (atom "AS" true) (define alias sql_identifier)) (define mode sql_lock_table_mode)) (list tbl (not (nil? mode)))) ",")))
-			(list
-				(quote locktables)
-				(cons (quote list)
-					(map locks (lambda (l)
-						(cons (quote list) (list schema (nth l 0) (nth l 1))))))
-				(quote tx)))
-		(parser '((atom "UNLOCK" true) (or (atom "TABLES" true) (atom "TABLE" true))) '((quote unlocktables) (quote tx)))
-
-		/* CREATE INDEX syntax acceptance (no-op unless UNIQUE; MemCP auto-indexes) */
-		(parser '((atom "CREATE" true)
-			(atom "UNIQUE" true) (atom "INDEX" true)
-			(define idx sql_identifier)
-			(atom "ON" true)
-			(define tbl (or
-				(parser '((define schema2 sql_identifier) (atom "." true) (define t sql_identifier)) '(schema2 t))
-				(parser (define t sql_identifier) '(nil t))
-			))
-			"(" (define cols (+ sql_index_column ",")) ")"
-			(? (atom "USING" true) (atom "BTREE" true))
-		) (match tbl '(schema2 t)
-				(list (quote createkey) (list (quote table) (coalesce schema2 schema) false t false (quote tx))
-					idx true (cons (quote list) (sql_storage_column_names
-						(sql_write_column_declarations (coalesce schema2 schema) t planning_session tx) cols true))
-					(quote tx) (list (quote list) "nulls_not_distinct" false))))
-		(parser '((atom "CREATE" true)
-			(atom "INDEX" true)
-			(define idx sql_identifier)
-			(atom "ON" true)
-			(define tbl (or
-				(parser '((define schema2 sql_identifier) (atom "." true) (define t sql_identifier)) '(schema2 t))
-				(parser (define t sql_identifier) '(nil t))
-			))
-			"(" (define cols (+ sql_index_column ",")) ")"
-			(? (atom "USING" true) (atom "BTREE" true))
-		) "ignore")
-		(parser '((atom "CREATE" true)
-			(atom "UNIQUE" true) (atom "INDEX" true)
-			(define idx sql_identifier)
-			(atom "ON" true)
-			(define tbl (or
-				(parser '((define schema2 sql_identifier) (atom "." true) (define t sql_identifier)) '(schema2 t))
-				(parser (define t sql_identifier) '(nil t))
-			))
-			(atom "USING" true) (atom "BTREE" true)
-			"(" (define cols (+ sql_index_column ",")) ")"
-		) (match tbl '(schema2 t)
-				(list (quote createkey) (list (quote table) (coalesce schema2 schema) false t false (quote tx))
-					idx true (cons (quote list) (sql_storage_column_names
-						(sql_write_column_declarations (coalesce schema2 schema) t planning_session tx) cols true))
-					(quote tx) (list (quote list) "nulls_not_distinct" false))))
-		(parser '((atom "DROP" true) (atom "INDEX" true) (define idx sql_identifier)
-			(atom "ON" true)
-			(define target (or
-				(parser '((define schema2 sql_identifier) "." (define tbl sql_identifier)) '(schema2 tbl))
-				(parser (define tbl sql_identifier) '(nil tbl)))))
-			(match target '(schema2 tbl) (begin
-				(if policy (policy (coalesce schema2 schema) tbl true) true)
-				(list (quote sql_constraint_drop_result)
-					(list (quote dropkey) (list (quote table) (coalesce schema2 schema) false tbl false) idx) idx false))))
-
-		/* CREATE TRIGGER syntax */
-		/* body from sql_trigger_body is (raw_sql parsed_body) due to capture wrapper */
-		(parser '(
-			(atom "CREATE" true)
-			(atom "TRIGGER" true)
-			(define name sql_identifier)
-			(define timing (or
-				(parser '((atom "BEFORE" true) (atom "INSERT" true)) "before_insert")
-				(parser '((atom "AFTER" true) (atom "INSERT" true)) "after_insert")
-				(parser '((atom "BEFORE" true) (atom "UPDATE" true)) "before_update")
-				(parser '((atom "AFTER" true) (atom "UPDATE" true)) "after_update")
-				(parser '((atom "BEFORE" true) (atom "DELETE" true)) "before_delete")
-				(parser '((atom "AFTER" true) (atom "DELETE" true)) "after_delete")
-			))
-			(atom "ON" true)
-			(define tbl sql_identifier)
-			(atom "FOR" true) (atom "EACH" true) (atom "ROW" true)
-			(define body sql_trigger_body)
-		) (begin
-				/* CREATE keeps cold validation. Physical code is not its durable
-				callback; current source variants are selected when the trigger fires. */
-				(define compiled (try (lambda () (compile_trigger_body schema timing (car (cdr body))))
-					(lambda (err) (if (and (not trigger_runtime_inputs)
-						(or (equal? err "table does not exist")
-							(match err (regex "^bind_query_names: (unknown relation alias:|Column does not exist:)" _ _) true _ false)))
-						nil (error err)))))
-				(if trigger_runtime_inputs
-					compiled
-					(list (quote createtrigger) (list (quote table) schema false tbl false) name timing (car body) "sql"
-						(list (quote sql_trigger_source_compile) (car body)
-							(list (quote list) "schema" schema "table" tbl "name" name "timing" timing "schema_only" false
-								"columns" (list (quote sql_trigger_semantic_columns)
-									(list (quote show) (list (quote table) schema false tbl false (quote tx)) "columns" (quote tx))))) true nil))
-		))
-		/* DROP TRIGGER syntax */
-		(parser '((atom "DROP" true) (atom "TRIGGER" true) (define if_exists (? (atom "IF" true) (atom "EXISTS" true))) (define name sql_identifier))
-			'((quote droptrigger) schema name (if if_exists true false)))
-
-		/* USE database - change current schema */
-		(parser '((atom "USE" true) (define db sql_identifier)) (list (quote session) "schema" db))
-
-		/* ANALYZE TABLE (no-op) */
-		(parser '((atom "ANALYZE" true) (atom "TABLE" true) sql_identifier) "ignore")
-
-		/* transaction control */
-		(parser '((atom "START" true) (atom "ACID" true) (atom "TRANSACTION" true)) (list (quote sql_transaction_begin) (quote session) (quote tx) true))
-		(parser '((atom "START" true) (atom "TRANSACTION" true)) (list (quote sql_transaction_begin) (quote session) (quote tx) false))
-		(parser '((atom "BEGIN" true)) (list (quote sql_transaction_begin) (quote session) (quote tx) false))
-		(parser '((atom "COMMIT" true)) (list (quote sql_transaction_end) (quote session) true))
-		(parser '((atom "SAVEPOINT" true) (define name sql_identifier)) (list (quote sql_savepoint) (quote session) (quote tx) (toLower name)))
-		(parser '((atom "ROLLBACK" true) (atom "TO" true) (? (atom "SAVEPOINT" true)) (define name sql_identifier)) (list (quote sql_rollback_to_savepoint) (quote session) (quote tx) (toLower name)))
-		(parser '((atom "RELEASE" true) (atom "SAVEPOINT" true) (define name sql_identifier)) (list (quote sql_release_savepoint) (quote session) (toLower name)))
-		(parser '((atom "ROLLBACK" true) (? (atom "WORK" true))) (list (quote sql_transaction_end) (quote session) false))
-		"" /* comment only command */
-	)))
-	((parser (define command p) command "^(?:/\\*.*?\\*/|--[^\r\n]*[\r\n]|--[^\r\n]*$|[\r\n\t ]+)+") s)
+	(define p (parser (or (parser (atom "SHUTDOWN" true) (begin (if policy (policy "system" true true) true) (list shutdown))) (parser (define query sql_select) (sql_build_select_plan query (sql_queryplan_read_dispatch_session planning_session parse_sql))) (parser (list (atom "EXPLAIN" true) (atom "IR" true) (define query sql_select)) (explain_queryplan_ir (sql_expand_views query policy planning_session tx) tx)) (parser (list (atom "EXPLAIN" true) (atom "REORDER" true) (define query sql_select)) (explain_queryplan_reorder (sql_expand_views query policy planning_session tx) planning_session tx)) (parser (list (atom "EXPLAIN" true) (atom "COMPILE" true) (define query sql_select)) (explain_queryplan_compile (sql_expand_views query policy planning_session tx) parse_started_ns (strlen s) planning_session tx)) (parser (list (atom "EXPLAIN" true) (atom "PHYSICAL" true) (atom "CALIBRATE" true) (atom "DISCOVER" true) (define query sql_select)) (explain_queryplan_physical_calibrate_discover (sql_expand_views query policy planning_session tx) planning_session tx)) (parser (list (atom "EXPLAIN" true) (atom "PHYSICAL" true) (atom "CALIBRATE" true) (atom "VARIANT" true) (define decision_id sql_string) (define variant sql_string) (define query sql_select)) (explain_queryplan_physical_calibrate_variant (sql_expand_views query policy planning_session tx) decision_id variant planning_session tx)) (parser (list (atom "EXPLAIN" true) (atom "PHYSICAL" true) (atom "CALIBRATE" true) (define query sql_select)) (explain_queryplan_physical_calibrate (sql_expand_views query policy planning_session tx) planning_session tx)) (parser (list (atom "EXPLAIN" true) (atom "PHYSICAL" true) (define query sql_select)) (explain_queryplan_physical (sql_expand_views query policy planning_session tx) planning_session tx)) (parser (list (atom "EXPLAIN" true) (define query sql_select)) (list (quote resultrow) (list (quote list) "code" (pretty_print (optimize (build_queryplan_term (sql_expand_views query policy planning_session tx) planning_session tx)) (settings "ExplainWidth"))))) sql_insert_set sql_insert_values_select sql_insert_into sql_replace_into sql_insert_select sql_create_view sql_create_table sql_alter_table sql_update sql_multi_delete sql_delete sql_truncate (parser (list (atom "ALTER" true) (or (atom "DATABASE" true) (atom "SCHEMA" true)) (define id sql_identifier) (atom "SET" true) (atom "STORAGE" true) (define opts (+ (parser (list (define k sql_identifier) "=" (define v sql_literal)) (list k v)) ","))) (begin (if policy (policy "system" true true) true) (list (quote alterdatabase_storage) id (cons (quote list) (merge opts)) nil nil (list (quote session) "__memcp_tx")))) (parser (list (atom "ALTER" true) (or (atom "DATABASE" true) (atom "SCHEMA" true)) (define id sql_identifier) (atom "SET" true) (atom "STORAGE" true) (atom "FROM" true) (or (atom "DATABASE" true) (atom "SCHEMA" true)) (define source sql_identifier)) (begin (if policy (policy "system" true true) true) (list (quote alterdatabase_storage) id nil source nil (list (quote session) "__memcp_tx")))) (parser (list (atom "ALTER" true) (or (atom "DATABASE" true) (atom "SCHEMA" true)) (define id sql_identifier) (atom "SET" true) (atom "STORAGE" true) (atom "FROM" true) (atom "TABLE" true) (define source (or (parser (list (define source_schema sql_identifier) "." (define source_table sql_identifier)) (list source_schema source_table)) (parser (define source_table sql_identifier) (list nil source_table))))) (match source (list source_schema source_table) (begin (if policy (policy (coalesce source_schema schema) source_table false) true) (if policy (policy "system" true true) true) (list (quote alterdatabase_storage) id nil (coalesce source_schema schema) source_table (list (quote session) "__memcp_tx"))))) (parser (list (atom "CREATE" true) (or (atom "DATABASE" true) (atom "SCHEMA" true)) (define ifnot (? (atom "IF" true) (atom "NOT" true) (atom "EXISTS" true))) (define id sql_identifier) (atom "FROM" true) (define from_db sql_identifier)) (list (quote create_sql_database) (quote tx) id (if ifnot true false) nil from_db (list (quote quote) (sql_database_create_authorization policy id (if ifnot true false))))) (parser (list (atom "CREATE" true) (or (atom "DATABASE" true) (atom "SCHEMA" true)) (define ifnot (? (atom "IF" true) (atom "NOT" true) (atom "EXISTS" true))) (define id sql_identifier) (? (atom "DEFAULT" true)) (atom "CHARACTER" true) (atom "SET" true) sql_identifier (? (atom "COLLATE" true) sql_identifier)) (list (quote create_sql_database) (quote tx) id (if ifnot true false) nil nil (list (quote quote) (sql_database_create_authorization policy id (if ifnot true false))))) (parser (list (atom "CREATE" true) (or (atom "DATABASE" true) (atom "SCHEMA" true)) (define ifnot (? (atom "IF" true) (atom "NOT" true) (atom "EXISTS" true))) (define id sql_identifier) (? (atom "SET" true) (define opts (+ (parser (list (define k sql_identifier) "=" (define v sql_literal)) (list k v)) ",")))) (list (quote create_sql_database) (quote tx) id (if ifnot true false) (if opts (cons (quote list) (merge opts)) nil) nil (list (quote quote) (sql_database_create_authorization policy id (if ifnot true false))))) (parser (list (atom "DROP" true) (atom "USER" true) (? (atom "IF" true) (atom "EXISTS" true)) (define username sql_user_ident)) (begin (if policy (policy "system" true true) true) (cons (quote !begin) (list (list (quote protect_sql_root_admin) username "drop") (compile_scan_plan (quote scan) (list session "__memcp_tx") (list (quote table) "system" false "access" false (quote tx)) (list (quote list) "username") (list (quote lambda) (list (quote username)) (list (quote equal??) (quote username) username)) (list list "$update") (list (quote lambda) (list (quote __scan_acc) (quote $update)) (list (quote +) (quote __scan_acc) (list (quote if) (list (quote $update)) 1 0))) 0 (quote +) false) (compile_scan_plan (quote scan) (list session "__memcp_tx") (list (quote table) "system" false "user" false (quote tx)) (list (quote list) "username") (list (quote lambda) (list (quote username)) (list (quote equal??) (quote username) username)) (list list "$update") (list (quote lambda) (list (quote __scan_acc) (quote $update)) (list (quote +) (quote __scan_acc) (list (quote if) (list (quote $update)) 1 0))) 0 (quote +) false))))) (parser (list (atom "CREATE" true) (atom "USER" true) (? (atom "IF" true) (atom "NOT" true) (atom "EXISTS" true)) (define username sql_user_ident) (? (list (atom "IDENTIFIED" true) (atom "BY" true) (define password sql_expression)))) (begin (if policy (policy "system" true true) true) (list (quote insert) (list (quote table) "system" false "user" false (quote tx)) (list list "username" "password" "admin") (list list (list list username (list (quote password) password) false)) (list list) (list (quote lambda) (list) (list (quote error) "user already exists"))))) (parser (list (atom "ALTER" true) (atom "USER" true) (define username sql_user_ident) (? (list (atom "IDENTIFIED" true) (atom "BY" true) (define password sql_expression)))) (begin (if policy (policy "system" true true) true) (compile_scan_plan (quote scan) (list session "__memcp_tx") (list (quote table) "system" false "user" false (quote tx)) (list (quote list) "username") (list (quote lambda) (list (quote username)) (list (quote equal?) (quote username) username)) (list (quote list) "$update") (list (quote lambda) (list (quote __scan_acc) (quote $update)) (list (quote begin) (list (quote $update) (list (quote list) "password" (list (quote password) password))) (quote __scan_acc))) nil nil false))) (parser (list (atom "FLUSH" true) (+ (or sql_identifier (atom "TABLES" true) (atom "PRIVILEGES" true) ","))) true) (parser (list (atom "GRANT" true) (atom "ALL" true) (? (atom "PRIVILEGES" true)) (atom "ON" true) (atom "*" true) (atom "." true) (atom "*" true) (atom "TO" true) (define username sql_user_ident) (define identified (? (parser (list (atom "IDENTIFIED" true) (atom "BY" true) (define password sql_expression)) (list password))))) (begin (if policy (policy "system" true true) true) (cons (quote !begin) (list (sql_grant_account_plan username identified) (compile_scan_plan (quote scan) (list session "__memcp_tx") (list (quote table) "system" false "user" false (quote tx)) (list (quote list) "username") (list (quote lambda) (list (quote username)) (list (quote equal?) (quote username) username)) (list (quote list) "$update") (list (quote lambda) (list (quote __scan_acc) (quote $update)) (list (quote begin) (list (quote $update) (list (quote list) "admin" true)) (quote __scan_acc))) nil nil false))))) (parser (list (atom "GRANT" true) (+ (or sql_identifier "," (atom "SELECT" true) (atom "ALL" true) (atom "PRIVILEGES" true))) (atom "ON" true) (define db sql_identifier) (atom "." true) (or (atom "*" true) sql_identifier) (atom "TO" true) (define username sql_user_ident) (define identified (? (parser (list (atom "IDENTIFIED" true) (atom "BY" true) (define password sql_expression)) (list password))))) (begin (if policy (policy "system" true true) true) (cons (quote !begin) (list (sql_grant_account_plan username identified) (list (quote insert) (list (quote table) "system" false "access" false (quote tx)) (list (quote list) "username" "database") (list (quote list) (list (quote list) username db)) (list list) (list (quote lambda) (list) false)))))) (parser (list (atom "REVOKE" true) (atom "ALL" true) (? (atom "PRIVILEGES" true)) (atom "ON" true) (atom "*" true) (atom "." true) (atom "*" true) (atom "FROM" true) (define username sql_user_ident)) (begin (if policy (policy "system" true true) true) (compile_scan_plan (quote scan) (list session "__memcp_tx") (list (quote table) "system" false "user" false (quote tx)) (list (quote list) "username") (list (quote lambda) (list (quote username)) (list (quote equal?) (quote username) username)) (list (quote list) "$update") (list (quote lambda) (list (quote __scan_acc) (quote $update)) (list (quote begin) (list (quote $update) (list (quote list) "admin" (list (quote protected_sql_admin_revoke_value) username))) (quote __scan_acc))) nil nil false))) (parser (list (atom "REVOKE" true) (+ (or sql_identifier "," (atom "SELECT" true) (atom "ALL" true) (atom "PRIVILEGES" true))) (atom "ON" true) (define db sql_identifier) (atom "." true) (or (atom "*" true) sql_identifier) (atom "FROM" true) (define username sql_user_ident)) (begin (if policy (policy "system" true true) true) (compile_scan_plan (quote scan) (list session "__memcp_tx") (list (quote table) "system" false "access" false (quote tx)) (list list "username" "database") (list (quote lambda) (list (quote username) (quote database)) (list (quote and) (list (quote equal??) (quote username) username) (list (quote equal??) (quote database) db))) (list list "$update") (list (quote lambda) (list (quote __scan_acc) (quote $update)) (list (quote +) (quote __scan_acc) (list (quote if) (list (quote $update)) 1 0))) 0 (quote +) false))) (parser (list (atom "REVOKE" true) (+ (or sql_identifier "," (atom "SELECT" true) (atom "ALL" true) (atom "PRIVILEGES" true))) (atom "ON" true) (define db sql_identifier) (atom "." true) sql_identifier (atom "FROM" true) (define username sql_user_ident)) (begin (if policy (policy "system" true true) true) (compile_scan_plan (quote scan) (list session "__memcp_tx") (list (quote table) "system" false "access" false (quote tx)) (list list "username" "database") (list (quote lambda) (list (quote username) (quote database)) (list (quote and) (list (quote equal??) (quote username) username) (list (quote equal??) (quote database) db))) (list list "$update") (list (quote lambda) (list (quote __scan_acc) (quote $update)) (list (quote +) (quote __scan_acc) (list (quote if) (list (quote $update)) 1 0))) 0 (quote +) false))) (parser (list (atom "SHOW" true) (atom "CREATE" true) (or (atom "DATABASE" true) (atom "SCHEMA" true)) (define if_not_exists (? (atom "IF" true) (atom "NOT" true) (atom "EXISTS" true))) (define id sql_identifier)) (list (quote resultrow) (list (quote list) "Database" id "Create Database" (list (quote format_create_database) id (if if_not_exists true false))))) (parser (list (atom "SHOW" true) (atom "CREATE" true) (atom "TABLE" true) (define schema2 sql_identifier) (atom "." true) (define id sql_identifier)) (list (quote resultrow) (list (quote list) "Table" id "Create Table" (list (quote format_create_table) schema2 id)))) (parser (list (atom "SHOW" true) (atom "CREATE" true) (atom "TABLE" true) (define id sql_identifier)) (list (quote resultrow) (list (quote list) "Table" id "Create Table" (list (quote format_create_table) schema id)))) (parser (list (atom "SHOW" true) (atom "DATABASES" true)) (list (quote map) (list (quote show)) (list (quote lambda) (list (quote schema)) (list (quote resultrow) (list (quote list) "Database" (quote schema)))))) (parser (list (atom "SHOW" true) (atom "TABLES" true) (? (or (atom "FROM" true) (atom "IN" true)) (define schema2 sql_identifier)) (? (atom "LIKE" true) (define likepattern sql_expression))) (list (quote map) (list (quote show) (coalesce schema2 schema)) (list (quote lambda) (list (quote tbl)) (list (quote if) (list (quote strlike) (quote tbl) (coalesce likepattern "%")) (list (quote resultrow) (list (quote list) "Table" (quote tbl))) nil)))) (parser (list (atom "SHOW" true) (atom "TABLE" true) (atom "STATUS" true) (? (atom "FROM" true) (define schema2 sql_identifier)) (? (atom "LIKE" true) (define likepattern sql_expression))) (list (quote map) (list (quote show) (coalesce schema2 schema)) (list (quote lambda) (list (quote tbl)) (list (quote if) (list (quote strlike) (quote tbl) (list (quote coalesce) (quote likepattern) "%")) (list (quote resultrow) (list (quote list) "name" (quote tbl) "rows" "1")))))) (parser (list (or (atom "DESCRIBE" true) (atom "DESC" true)) (define schema2 sql_identifier) (atom "." true) (define id sql_identifier)) (list (quote map) (list (quote show) schema2 id) (list (quote lambda) (list (quote line)) (list (quote resultrow) (quote line))))) (parser (list (or (atom "DESCRIBE" true) (atom "DESC" true)) (define id sql_identifier)) (list (quote map) (list (quote show) schema id) (list (quote lambda) (list (quote line)) (list (quote resultrow) (quote line))))) (parser (list (atom "SHOW" true) (? (atom "FULL" true)) (atom "COLUMNS" true) (atom "FROM" true) (define schema2 sql_identifier) (atom "." true) (define id sql_identifier) (atom "LIKE" true) (define likepattern sql_expression)) (list (quote map) (list (quote show) schema2 id) (list (quote lambda) (list (quote line)) (list (quote if) (list (quote strlike) (list (quote get_assoc) (quote line) "Field") likepattern) (list (quote resultrow) (quote line)) nil)))) (parser (list (atom "SHOW" true) (? (atom "FULL" true)) (atom "COLUMNS" true) (atom "FROM" true) (define id sql_identifier) (atom "LIKE" true) (define likepattern sql_expression)) (list (quote map) (list (quote show) schema id) (list (quote lambda) (list (quote line)) (list (quote if) (list (quote strlike) (list (quote get_assoc) (quote line) "Field") likepattern) (list (quote resultrow) (quote line)) nil)))) (parser (list (atom "SHOW" true) (? (atom "FULL" true)) (atom "COLUMNS" true) (atom "FROM" true) (define schema2 sql_identifier) (atom "." true) (define id sql_identifier) (? (atom "WHERE" true) (define where sql_expression))) (begin (define transform_col (lambda (expr) (match expr (list (quote get_column) _ _ col _) (list (quote get_assoc) (quote line) col) (cons head tail) (cons (transform_col head) (map tail transform_col)) expr))) (if (nil? where) (list (quote map) (list (quote show) schema2 id) (list (quote lambda) (list (quote line)) (list (quote resultrow) (quote line)))) (list (quote map) (list (quote show) schema2 id) (list (quote lambda) (list (quote line)) (list (quote if) (transform_col where) (list (quote resultrow) (quote line)) nil)))))) (parser (list (atom "SHOW" true) (? (atom "FULL" true)) (atom "COLUMNS" true) (atom "FROM" true) (define id sql_identifier) (? (atom "WHERE" true) (define where sql_expression))) (begin (define transform_col (lambda (expr) (match expr (list (quote get_column) _ _ col _) (list (quote get_assoc) (quote line) col) (cons head tail) (cons (transform_col head) (map tail transform_col)) expr))) (if (nil? where) (list (quote map) (list (quote show) schema id) (list (quote lambda) (list (quote line)) (list (quote resultrow) (quote line)))) (list (quote map) (list (quote show) schema id) (list (quote lambda) (list (quote line)) (list (quote if) (transform_col where) (list (quote resultrow) (quote line)) nil)))))) (parser (list (atom "SHOW" true) (atom "TRIGGERS" true) (? (or (atom "FROM" true) (atom "IN" true)) (define tgtschema sql_identifier)) (? (atom "LIKE" true) (define likepattern sql_expression))) (list (quote map) (list (quote show_triggers) (coalesce tgtschema schema)) (list (quote lambda) (list (quote tr)) (list (quote if) (list (quote strlike) (list (quote tr) "Trigger") (coalesce likepattern "%")) (list (quote resultrow) (quote tr)) nil)))) (parser (list (atom "SHOW" true) (atom "CREATE" true) (atom "TRIGGER" true) (define schema2 sql_identifier) (atom "." true) (define id sql_identifier)) (list (quote resultrow) (list (quote format_create_trigger) schema2 id))) (parser (list (atom "SHOW" true) (atom "CREATE" true) (atom "TRIGGER" true) (define id sql_identifier)) (list (quote resultrow) (list (quote format_create_trigger) schema id))) (parser (list (atom "SHOW" true) (or (atom "INDEXES" true) (atom "INDEX" true) (atom "KEYS" true)) (atom "FROM" true) (define target (or (parser (list (define schema2 sql_identifier) "." (define id sql_identifier)) (list schema2 id)) (parser (define id sql_identifier) (list nil id)))) (? (or (atom "FROM" true) (atom "IN" true)) (define schema3 sql_identifier)) (? (atom "WHERE" true) (define where sql_expression))) (match target (list schema2 id) (show_index_plan (coalesce schema3 (coalesce schema2 schema)) id where))) (parser (list (atom "SHOW" true) (atom "ENGINES" true)) (cons (quote !begin) (list (list (quote resultrow) (list (quote list) "Engine" "SAFE" "Support" "DEFAULT" "Comment" "Safe durable engine" "Transactions" "NO" "XA" "NO" "Savepoints" "NO")) (list (quote resultrow) (list (quote list) "Engine" "LOGGING" "Support" "YES" "Comment" "Append-only logging engine" "Transactions" "NO" "XA" "NO" "Savepoints" "NO")) (list (quote resultrow) (list (quote list) "Engine" "MEMORY" "Support" "YES" "Comment" "In-memory engine" "Transactions" "NO" "XA" "NO" "Savepoints" "NO")) (list (quote resultrow) (list (quote list) "Engine" "SLOPPY" "Support" "YES" "Comment" "Relaxed engine" "Transactions" "NO" "XA" "NO" "Savepoints" "NO")) (list (quote resultrow) (list (quote list) "Engine" "MyISAM" "Support" "YES" "Comment" "Alias of SAFE" "Transactions" "NO" "XA" "NO" "Savepoints" "NO")) (list (quote resultrow) (list (quote list) "Engine" "InnoDB" "Support" "YES" "Comment" "Alias of SAFE" "Transactions" "NO" "XA" "NO" "Savepoints" "NO")) (list (quote resultrow) (list (quote list) "Engine" "CSV" "Support" "YES" "Comment" "Alias of SAFE" "Transactions" "NO" "XA" "NO" "Savepoints" "NO"))))) (parser (list (atom "SHOW" true) (or (atom "CHARSET" true) (list (atom "CHARACTER" true) (atom "SET" true))) (? (atom "LIKE" true) (define likepattern sql_expression))) (cons (quote !begin) (list (list (quote resultrow) (list (quote list) "Charset" "utf8mb4" "Description" "UTF-8 Unicode" "Default collation" "utf8mb4_general_ci" "Maxlen" 4))))) (parser (list (atom "SHOW" true) (atom "COLLATION" true) (? (atom "LIKE" true) (define likepattern sql_expression))) (cons (quote !begin) (list (list (quote resultrow) (list (quote list) "Collation" "utf8mb4_general_ci" "Charset" "utf8mb4" "Id" 255 "Default" "YES" "Compiled" "YES" "Sortlen" 1)) (list (quote resultrow) (list (quote list) "Collation" "utf8mb4_bin" "Charset" "utf8mb4" "Id" 254 "Default" "NO" "Compiled" "YES" "Sortlen" 1))))) (parser (list (atom "SHOW" true) (atom "PLUGINS" true)) (quote true)) (parser (list (atom "SHOW" true) (atom "PROCESSLIST" true)) (list (quote map) (list (quote show_processlist)) (list (quote lambda) (list (quote row)) (list (quote resultrow) (quote row))))) (parser (list (atom "SHOW" true) (atom "FULL" true) (atom "PROCESSLIST" true)) (list (quote map) (list (quote show_processlist) true) (list (quote lambda) (list (quote row)) (list (quote resultrow) (quote row))))) (parser (list (atom "KILL" true) (? (or (atom "QUERY" true) (atom "CONNECTION" true))) (define id sql_expression)) (list (quote kill_query) id)) (parser (list (atom "SHOW" true) (? (or (atom "GLOBAL" true) (atom "SESSION" true))) (atom "VARIABLES" true) (atom "WHERE" true) (define where sql_expression)) (begin (define all_rows (sql_system_variable_rows)) (define transform_col (lambda (expr row_expr) (match expr (list (quote get_column) _ _ col _) (list (quote get_assoc) row_expr col) (cons head tail) (cons (transform_col head row_expr) (map tail (lambda (item) (transform_col item row_expr)))) expr))) (cons (quote !begin) (cons (list (quote resultfields) (list (quote quote) (list "Variable_name" "Value"))) (map all_rows (lambda (row) (begin (define row_expr (list (quote list) "Variable_name" (nth row 0) "Value" (nth row 1))) (list (quote if) (transform_col where row_expr) (list (quote resultrow) row_expr) nil)))))))) (parser (list (atom "SHOW" true) (? (or (atom "GLOBAL" true) (atom "SESSION" true))) (atom "VARIABLES" true) (? (atom "LIKE" true) (define likepattern sql_expression))) (begin (define all_rows (sql_system_variable_rows)) (define pat (coalesce likepattern "%")) (define filtered (filter all_rows (lambda (row) (strlike (nth row 0) pat "utf8mb4_general_ci")))) (cons (quote !begin) (cons (list (quote resultfields) (list (quote quote) (list "Variable_name" "Value"))) (map filtered (lambda (row) (list (quote resultrow) (list (quote list) "Variable_name" (nth row 0) "Value" (nth row 1))))))))) (parser (list (atom "SHOW" true) (atom "timezone" true)) (list (quote resultrow) (list (quote list) "TimeZone" (list (quote session_globalvar) "time_zone")))) (parser (list (atom "SET" true) (atom "GLOBAL" true) (define key sql_identifier) "=" (define value sql_expression)) (list (quote globalvars) (toLower key) (sql_set_value value))) (parser (list (atom "SET" true) (atom "NAMES" true) (define charset sql_expression) (? (atom "COLLATE" true) (or sql_identifier sql_string))) (quote true)) (parser (list (atom "DROP" true) (or (atom "DATABASE" true) (atom "SCHEMA" true)) (define if_exists (? (atom "IF" true) (atom "EXISTS" true))) (define id sql_identifier)) (begin (if policy (policy "system" true true) true) (list (quote drop_sql_database) (list (quote session) "__memcp_tx") id (if if_exists true false)))) (parser (list (atom "DROP" true) (atom "TABLE" true) (define if_exists (? (atom "IF" true) (atom "EXISTS" true))) (define schema sql_identifier) (atom "." true) (define id sql_identifier)) (list (quote !begin) (list (quote droptable) schema id (if if_exists true false) (quote tx)) 0)) (parser (list (atom "DROP" true) (atom "TABLE" true) (define if_exists (? (atom "IF" true) (atom "EXISTS" true))) (define id sql_identifier)) (list (quote !begin) (list (quote droptable) schema id (if if_exists true false) (quote tx)) 0)) (parser (list (atom "DROP" true) (atom "VIEW" true) (define if_exists (? (atom "IF" true) (atom "EXISTS" true))) (define target (or (parser (list (define schema2 sql_identifier) "." (define id sql_identifier)) (list schema2 id)) (parser (define id sql_identifier) (list nil id))))) (match target (list schema2 id) (begin (define view_schema (coalesce schema2 schema)) (if policy (policy view_schema id true) true) (list (quote drop_sql_view) (list (quote session) "__memcp_tx") view_schema id (if if_exists true false))))) (parser (list (atom "RENAME" true) (atom "TABLE" true) (define oldname sql_identifier) (atom "TO" true) (define newname sql_identifier)) (list (quote begin) (list (quote define) (quote rename_target) (list (quote table) schema false oldname true (quote tx))) (list (quote renametable) (quote rename_target) newname true (list (quote show) (quote rename_target) "identity" (quote tx)) (quote tx)))) (parser (list (atom "SET" true) (atom "SESSION" true) (atom "TRANSACTION" true) (atom "ISOLATION" true) (atom "LEVEL" true) (atom "REPEATABLE" true) (atom "READ" true)) (quote true)) (parser (list (atom "SET" true) (? (atom "SESSION" true)) (or (atom "@@" true) (? "@")) (define key sql_identifier) (or "=" (atom ":=" true)) (atom "DEFAULT" true)) (list (quote session) (toLower key) nil)) (parser (list (atom "SET" true) (? (atom "SESSION" true)) (define vars (* (parser (list (or (atom "@@" true) (? "@")) (define key sql_identifier) (or "=" (atom ":=" true)) (define value sql_expression)) (list (quote session) (toLower key) (sql_set_value value))) ","))) (cons (quote !begin) (append vars 0))) (parser (list (atom "LOCK" true) (or (atom "TABLES" true) (atom "TABLE" true)) (define locks (+ (parser (list (define tbl sql_identifier) (? (atom "AS" true) (define alias sql_identifier)) (define mode sql_lock_table_mode)) (list tbl (not (nil? mode)))) ","))) (list (quote locktables) (cons (quote list) (map locks (lambda (l) (cons (quote list) (list schema (nth l 0) (nth l 1)))))) (quote tx))) (parser (list (atom "UNLOCK" true) (or (atom "TABLES" true) (atom "TABLE" true))) (list (quote unlocktables) (quote tx))) (parser (list (atom "CREATE" true) (atom "UNIQUE" true) (atom "INDEX" true) (define idx sql_identifier) (atom "ON" true) (define tbl (or (parser (list (define schema2 sql_identifier) (atom "." true) (define t sql_identifier)) (list schema2 t)) (parser (define t sql_identifier) (list nil t)))) "(" (define cols (+ sql_index_column ",")) ")" (? (atom "USING" true) (atom "BTREE" true))) (match tbl (list schema2 t) (list (quote createkey) (list (quote table) (coalesce schema2 schema) false t false (quote tx)) idx true (cons (quote list) (sql_storage_column_names (sql_write_column_declarations (coalesce schema2 schema) t planning_session tx) cols true)) (quote tx) (list (quote list) "nulls_not_distinct" false)))) (parser (list (atom "CREATE" true) (atom "INDEX" true) (define idx sql_identifier) (atom "ON" true) (define tbl (or (parser (list (define schema2 sql_identifier) (atom "." true) (define t sql_identifier)) (list schema2 t)) (parser (define t sql_identifier) (list nil t)))) "(" (define cols (+ sql_index_column ",")) ")" (? (atom "USING" true) (atom "BTREE" true))) "ignore") (parser (list (atom "CREATE" true) (atom "UNIQUE" true) (atom "INDEX" true) (define idx sql_identifier) (atom "ON" true) (define tbl (or (parser (list (define schema2 sql_identifier) (atom "." true) (define t sql_identifier)) (list schema2 t)) (parser (define t sql_identifier) (list nil t)))) (atom "USING" true) (atom "BTREE" true) "(" (define cols (+ sql_index_column ",")) ")") (match tbl (list schema2 t) (list (quote createkey) (list (quote table) (coalesce schema2 schema) false t false (quote tx)) idx true (cons (quote list) (sql_storage_column_names (sql_write_column_declarations (coalesce schema2 schema) t planning_session tx) cols true)) (quote tx) (list (quote list) "nulls_not_distinct" false)))) (parser (list (atom "DROP" true) (atom "INDEX" true) (define idx sql_identifier) (atom "ON" true) (define target (or (parser (list (define schema2 sql_identifier) "." (define tbl sql_identifier)) (list schema2 tbl)) (parser (define tbl sql_identifier) (list nil tbl))))) (match target (list schema2 tbl) (list (quote dropkey) (list (quote table) (coalesce schema2 schema) false tbl false (quote tx)) idx (quote tx)))) (parser (list (atom "CREATE" true) (atom "TRIGGER" true) (define name sql_identifier) (define timing (or (parser (list (atom "BEFORE" true) (atom "INSERT" true)) "before_insert") (parser (list (atom "AFTER" true) (atom "INSERT" true)) "after_insert") (parser (list (atom "BEFORE" true) (atom "UPDATE" true)) "before_update") (parser (list (atom "AFTER" true) (atom "UPDATE" true)) "after_update") (parser (list (atom "BEFORE" true) (atom "DELETE" true)) "before_delete") (parser (list (atom "AFTER" true) (atom "DELETE" true)) "after_delete"))) (atom "ON" true) (define tbl sql_identifier) (atom "FOR" true) (atom "EACH" true) (atom "ROW" true) (define body sql_trigger_body)) (begin
+		/* CREATE keeps cold validation. Physical code is not its durable
+		callback; current source variants are selected when the trigger fires. */
+		(define compiled (try (lambda () (compile_trigger_body schema timing (car (cdr body))))
+			(lambda (err) (if (and (not trigger_runtime_inputs)
+				(or (equal? err "table does not exist")
+					(match err (regex "^bind_query_names: (unknown relation alias:|Column does not exist:)" _ _) true _ false)))
+				nil (error err)))))
+		(if trigger_runtime_inputs
+			compiled
+			(list (quote createtrigger) (list (quote table) schema false tbl false) name timing (car body) "sql"
+				(list (quote sql_trigger_source_compile) (car body)
+					(list (quote list) "schema" schema "table" tbl "name" name "timing" timing "schema_only" false
+						"columns" (list (quote sql_trigger_semantic_columns)
+							(list (quote show) (list (quote table) schema false tbl false (quote tx)) "columns" (quote tx))))) true nil))
+	)) (parser (list (atom "DROP" true) (atom "TRIGGER" true) (define if_exists (? (atom "IF" true) (atom "EXISTS" true))) (define name sql_identifier)) (list (quote !begin) (list (quote droptrigger) schema name (if if_exists true false) (quote tx)) 0)) (parser (list (atom "USE" true) (define db sql_identifier)) (list (quote session) "schema" db)) (parser (list (atom "ANALYZE" true) (atom "TABLE" true) sql_identifier) "ignore") (parser (list (atom "START" true) (atom "ACID" true) (atom "TRANSACTION" true)) (list (quote sql_transaction_begin) (quote session) (quote tx) true)) (parser (list (atom "START" true) (atom "TRANSACTION" true)) (list (quote sql_transaction_begin) (quote session) (quote tx) false)) (parser (list (atom "BEGIN" true)) (list (quote sql_transaction_begin) (quote session) (quote tx) false)) (parser (list (atom "COMMIT" true)) (list (quote sql_transaction_end) (quote session) true)) (parser (list (atom "SAVEPOINT" true) (define name sql_identifier)) (list (quote sql_savepoint) (quote session) (quote tx) (toLower name))) (parser (list (atom "ROLLBACK" true) (atom "TO" true) (? (atom "SAVEPOINT" true)) (define name sql_identifier)) (list (quote sql_rollback_to_savepoint) (quote session) (quote tx) (toLower name))) (parser (list (atom "RELEASE" true) (atom "SAVEPOINT" true) (define name sql_identifier)) (list (quote sql_release_savepoint) (quote session) (toLower name))) (parser (list (atom "ROLLBACK" true) (? (atom "WORK" true))) (list (quote sql_transaction_end) (quote session) false)) "")))
+	(define parsed ((parser (define command p) command "^(?:/\\*.*?\\*/|--[^\r\n]*[\r\n]|--[^\r\n]*$|[\r\n\t ]+)+") s))
+	(if (if (nil? literal_contracts) false
+		(not (equal? (count literal_contracts) (placeholder_counter "n"))))
+		(error "SQL literal parameter count mismatch") parsed)
 )))
 
 /* Trigger source belongs to its language frontend. Storage only persists the

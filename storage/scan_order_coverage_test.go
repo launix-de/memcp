@@ -17,9 +17,10 @@ Copyright (C) 2026  Carl-Philip Haensch
 package storage
 
 import (
-	"testing"
-
+	"fmt"
 	"github.com/launix-de/memcp/scm"
+	"strings"
+	"testing"
 )
 
 func serialTestCallable(value scm.Scmer) func(...scm.Scmer) scm.Scmer {
@@ -31,6 +32,8 @@ func persistableTestOrder(reverse bool) (scm.Scmer, func(...scm.Scmer) scm.Scmer
 	return value, serialTestCallable(value)
 }
 
+// The access descriptor is immutable data. Assert its complete native contract
+// instead of the historical short spelling, which omitted its actual order.
 func TestScanOrderOptimizerCompilesOrderIntoAccessSchema(t *testing.T) {
 	Init(scm.Globalenv)
 	expr := scm.Read(t.Name(), `(lambda (table_value)
@@ -605,4 +608,86 @@ func requireStaticRankOrderBoundary(t *testing.T, expression scm.Scmer) {
 	if !found {
 		t.Fatal("optimizer omitted the static rank order boundary")
 	}
+}
+func TestLocalSourceBoundaryKeepsCompleteAccessContract(t *testing.T) {
+	Init(scm.Globalenv)
+	for _, kind := range []string{"plain", "mapped", "mandatory", "collation", "declared"} {
+		t.Run(kind, func(t *testing.T) {
+			mapper := -1
+			var columns []string
+			var order func(...scm.Scmer) scm.Scmer
+			metadata := ""
+			mandatory := false
+			if kind != "plain" {
+				mapper = 2
+				columns = []string{"visible_name", "schema_name"}
+			}
+			if kind == "mandatory" {
+				mandatory = true
+			}
+			if kind == "collation" {
+				order = serialTestCallable(scm.Collate(scm.NewString("unicode-string"), scm.NewBool(true)))
+				metadata = "unicode-string:desc"
+			}
+			if kind == "declared" {
+				order = scanJoinKeyLess
+				metadata = orderRelationMeta(order)
+			}
+			boundary := newScanBoundarySpec(".source-map", RangeMatcher, -2, -3, false, true, "utf8mb4_general_ci", true, mapper, columns, order, metadata, mandatory)
+			original := scm.NewProcStruct(scm.Proc{Params: scm.NewSlice(nil), En: &scm.Globalenv, Body: scm.NewSlice([]scm.Scmer{scm.NewSymbol("quote"), boundary})})
+			wire := scm.SerializeToString(original, &scm.Globalenv)
+			restored := scm.Eval(scm.Optimize(scm.Read(t.Name(), wire, true), &scm.Globalenv, nil), &scm.Globalenv)
+			got := ScanBoundaryFromScmer(scm.Apply(restored))
+			if got.ColumnName() != ".source-map" || got.Analyzer() != RangeMatcher || got.LowerSlot() != -2 || got.UpperSlot() != -3 || got.LowerInclusive() || !got.UpperInclusive() || got.Collation() != "utf8mb4_general_ci" || !got.NullSafe() || got.MapperSlot() != mapper || fmt.Sprint(got.MapColumns()) != fmt.Sprint(columns) || got.Mandatory() != mandatory || got.OrderMetadata() != metadata {
+				t.Fatalf("complete boundary contract changed: %s", wire)
+			}
+			if (got.Order() == nil) != (order == nil) {
+				t.Fatal("ordering presence changed")
+			}
+			if order != nil && got.Order()(scm.NewString("a"), scm.NewString("b")).Bool() != order(scm.NewString("a"), scm.NewString("b")).Bool() {
+				t.Fatal("ordering behavior changed")
+			}
+			if kind == "plain" && !strings.Contains(wire, `(scan_boundary "range" ".source-map" -2 -3 false true "utf8mb4_general_ci" true)`) {
+				t.Fatal("lossless historical compact spelling changed")
+			}
+		})
+	}
+}
+
+func TestLocalSourceBoundaryKeepsOldConstructorsAndQuotedData(t *testing.T) {
+	Init(scm.Globalenv)
+	for _, wire := range []string{
+		`(scan_boundary "equal" "id" 0 0 true true "" false)`,
+		`(scan_boundary "equal" ".mapped" 0 0 true true "" false 1 '("label"))`,
+		`(scan_boundary "equal" ".mapped" 0 0 true true "" false 1 '("label") (collate "unicode-string" false) "unicode-string:asc" true)`,
+	} {
+		value := scm.Eval(scm.Read(t.Name(), wire, true), &scm.Globalenv)
+		got := ScanBoundaryFromScmer(value)
+		if got.ColumnName() == "id" {
+			if got.MapperSlot() != -1 || len(got.MapColumns()) != 0 || got.Mandatory() || got.Order() != nil {
+				t.Fatal("historical eight-field defaults changed")
+			}
+		} else if got.MapperSlot() != 1 || fmt.Sprint(got.MapColumns()) != "[label]" {
+			t.Fatal("historical mapped constructor changed")
+		}
+	}
+	raw := scm.Read(t.Name(), `(scan_boundary "equal" "id" 0 0 true true "" false)`, false)
+	proc := scm.NewProcStruct(scm.Proc{Params: scm.NewSlice(nil), En: &scm.Globalenv, Body: scm.NewSlice([]scm.Scmer{scm.NewSymbol("quote"), raw})})
+	restored := scm.Eval(scm.Read(t.Name(), scm.SerializeToString(proc, &scm.Globalenv), true), &scm.Globalenv)
+	if got := scm.Apply(restored).WithoutSourceInfo(); !got.IsSlice() || !scm.Equal(got, raw) {
+		t.Fatal("quoted constructor lookalike became an executable boundary")
+	}
+}
+
+func TestLocalSourceBoundaryRejectsLostPrivateOrder(t *testing.T) {
+	Init(scm.Globalenv)
+	offset := int64(1)
+	private := func(v ...scm.Scmer) scm.Scmer { return scm.NewBool(v[0].Int()+offset < v[1].Int()) }
+	boundary := newScanBoundarySpec("id", RangeMatcher, -1, -1, true, true, "", false, -1, nil, private, "private", false)
+	defer func() {
+		if recover() == nil {
+			t.Fatal("unportable order was silently dropped from local source")
+		}
+	}()
+	scm.SerializeToString(boundary, &scm.Globalenv)
 }

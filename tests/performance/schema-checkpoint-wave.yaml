@@ -1,0 +1,69 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Frozen before A/B: 512 SAFE tables, three integer declarations and one row
+# each; one forced global rebuild, no repartition, no warmup, one sample.
+# Do not rebuild or restart during setup: the regression requires a whole
+# dirty-table wave, rather than repeatedly checkpointing only a few new tables.
+metadata:
+  isolated: true
+  perf_ci: true
+  performance_shard_weight: 4
+  max_regression_pct: 20
+  description: A broad dirty-table wave coalesces durable schema capture without losing table contents
+setup:
+- scm: "(begin\n  /* Use the ordinary SQL pipeline on both revisions. Handwritten native\n     table/column ABI differences\
+    \ must not make the baseline unsupported. */\n  (globalvars \"__checkpoint_wave_sql\" (lambda (text row_fn) (begin\n \
+    \   (define session (newsession))\n    (session \"schema\" \"memcp-tests\") (session \"username\" \"root\")\n    (with_autocommit\
+    \ session nil nil text (lambda (tx)\n      (sql_execute_formula session tx\n        (sql_queryplan_compile_formula tx\
+    \ (parse_sql \"memcp-tests\" text nil session tx) (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_inputs))\n\
+    \        row_fn (lambda (_fields) true) (list))))\n    true)))\n  (globalvars \"__checkpoint_wave_name\" (lambda (index)\
+    \ (concat \"checkpoint_wave_\" index)))\n  true)\n"
+- scm: "(begin\n  (define execute (globalvars \"__checkpoint_wave_sql\"))\n  (define table_name (globalvars \"__checkpoint_wave_name\"\
+    ))\n  (define no_rows (lambda (_row) (error \"checkpoint fixture emitted an unexpected row\")))\n  /* Populate sequentially,\
+    \ leaving all 512 native generations dirty until\n     the measured wave. Data volume is only 512 rows; the catalog is\
+    \ wide. */\n  (reduce (produceN 512) (lambda (_done index) (begin\n    (execute (concat \"CREATE TABLE \" (table_name\
+    \ index)\n      \"(id INT PRIMARY KEY,payload INT,marker INT) ENGINE=SAFE\") no_rows)\n    (execute (concat \"INSERT INTO\
+    \ \" (table_name index) \" VALUES(\"\n      index \",\" (+ (* 3 index) 7) \",\" (if (equal? (mod index 2) 0) \"NULL\"\
+    \ 7) \")\") no_rows)\n    true)) true)\n  /* Eight ordinary table sources per query keep planning bounded; final\n   \
+    \  row callbacks verify every table instead of checking a few sentinels. */\n  (globalvars \"__checkpoint_wave_reads\"\
+    \ (map (produceN 64) (lambda (chunk)\n    (concat (reduce (produceN 8) (lambda (sql offset)\n      (concat sql (if (equal?\
+    \ offset 0) \"\" \" UNION ALL \")\n        \"SELECT id,payload,marker FROM \" (table_name (+ (* chunk 8) offset)))) \"\
+    \")\n      \" ORDER BY id\"))))\n  (globalvars \"__checkpoint_wave_verify\" (lambda () (begin\n    (define observed (newsession))\n\
+    \    (observed \"next\" 0) (observed \"ids\" 0)\n    (observed \"payloads\" 0) (observed \"nulls\" 0)\n    (define accept\
+    \ (lambda (row) (begin\n      (define id (row \"id\")) (define payload (row \"payload\"))\n      (define marker (row \"\
+    marker\"))\n      (if (and (equal? id (observed \"next\"))\n          (equal? payload (+ (* 3 id) 7))\n          (equal?\
+    \ marker (if (equal? (mod id 2) 0) nil 7))) true\n        (error \"checkpoint wave changed a table row or its NULL value\"\
+    ))\n      (observed \"next\" (+ (observed \"next\") 1))\n      (observed \"ids\" (+ (observed \"ids\") id))\n      (observed\
+    \ \"payloads\" (+ (observed \"payloads\") payload))\n      (observed \"nulls\" (+ (observed \"nulls\") (if (nil? marker)\
+    \ 1 0)))\n      true)))\n    (reduce (globalvars \"__checkpoint_wave_reads\") (lambda (_done text)\n      (execute text\
+    \ accept)) true)\n    (list (observed \"next\") (observed \"ids\")\n      (observed \"payloads\") (observed \"nulls\"\
+    )))))\n  true)\n"
+test_cases:
+- name: One broad checkpoint wave preserves all acknowledged rows and NULLs
+  scm: "(begin\n  (rebuild true false)\n  ((globalvars \"__checkpoint_wave_verify\")))\n"
+  expect:
+    data:
+    - - 512
+      - 130816
+      - 396032
+      - 256
+  performance_rows: 512
+  threshold_ms: 10000
+  timeout: 120
+  warmup: 0
+  timing_samples: 1
+  timing_aggregation: total
+- name: Ordinary execution retains every table row after the checkpoint
+  scm: ((globalvars "__checkpoint_wave_verify"))
+  expect:
+    data:
+    - - 512
+      - 130816
+      - 396032
+      - 256
+cleanup:
+- scm: "(begin\n  (define execute (globalvars \"__checkpoint_wave_sql\"))\n  (define table_name (globalvars \"__checkpoint_wave_name\"\
+    ))\n  (reduce (produceN 512) (lambda (_done index)\n    (execute (concat \"DROP TABLE IF EXISTS \" (table_name index))\n\
+    \      (lambda (_row) (error \"checkpoint fixture cleanup emitted a row\")))) true)\n  (globalvars \"__checkpoint_wave_verify\"\
+    \ nil)\n  (globalvars \"__checkpoint_wave_reads\" nil)\n  (globalvars \"__checkpoint_wave_sql\" nil)\n  (globalvars \"\
+    __checkpoint_wave_name\" nil)\n  true)\n"

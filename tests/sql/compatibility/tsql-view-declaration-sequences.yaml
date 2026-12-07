@@ -1,0 +1,330 @@
+# Copyright (C) 2026 Carl-Philip Haensch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+  description: Stored-view metadata scalar admission consumes matched sequence tails while preserving native declaration and policy
+    contracts
+setup:
+- scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS view_guard_native_member" nil (newsession) nil))
+- scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS view_guard_native_outsider" nil (newsession) nil))
+- scm: (eval (parse_sql "memcp-tests" "CREATE USER view_guard_native_member IDENTIFIED BY 'pw'" nil (newsession) nil))
+- scm: (eval (parse_sql "memcp-tests" "CREATE USER view_guard_native_outsider IDENTIFIED BY 'pw'" nil (newsession) nil))
+- scm: (eval (parse_sql "memcp-tests" "GRANT ALL ON `memcp-tests`.* TO view_guard_native_member" nil (newsession) nil))
+- sql: DROP VIEW IF EXISTS view_guard_forbidden
+- sql: DROP VIEW IF EXISTS view_guard_union
+- sql: DROP VIEW IF EXISTS view_guard_function
+- sql: DROP VIEW IF EXISTS view_guard_pivot
+- sql: DROP VIEW IF EXISTS view_guard_source
+- sql: DROP FUNCTION IF EXISTS view_guard_lookup
+- sql: DROP TABLE IF EXISTS view_guard_names
+- sql: DROP TABLE IF EXISTS view_guard_rows
+- sql: CREATE TABLE view_guard_rows(grp INT,category VARCHAR(8),value INT)
+- sql: INSERT view_guard_rows VALUES(1,'a',5),(1,'a',7),(1,'b',NULL),(2,'a',NULL),(2,'b',3),(NULL,'b',4)
+- sql: CREATE TABLE view_guard_names(id INT PRIMARY KEY,label VARCHAR(8))
+- sql: INSERT view_guard_names VALUES(1,'first'),(2,'second')
+- sql: CREATE VIEW view_guard_source AS SELECT grp,category,value FROM view_guard_rows
+- sql: CREATE FUNCTION dbo.view_guard_lookup(@id INT) RETURNS VARCHAR(8) AS BEGIN DECLARE @label VARCHAR(8); SET @label=(SELECT label
+    FROM view_guard_names WHERE id=@id); RETURN @label END
+test_cases:
+- name: Actual dictionary representation is searched without converting the native find contract
+  scm: (begin (define declaration (set_assoc (list) "columns" (list (list "Field" "id" "RawType" "INT")) "constraints" (list) "lifetime"
+    "public" "visibility" "public" "storage_address" (list "ordinary"))) (list (list? declaration) (tsql_view_has_metadata_scalar? declaration)))
+  expect:
+    result:
+    - false
+    - false
+- name: The native list-only find still rejects the exact dictionary carrier
+  scm: (find (set_assoc (list) "columns" (list (list "Field" "id" "RawType" "INT")) "constraints" (list) "lifetime" "public" "visibility"
+    "public" "storage_address" (list "ordinary")) (lambda (item) false) nil)
+  expect:
+    error: true
+    contains: find expects a list
+- name: A retained metadata scalar in the first executable slot is still rejected
+  scm: (tsql_view_has_metadata_scalar? (list 'tsql_column_length "database" nil "table" "column" nil))
+  expect:
+    result: true
+- name: A retained scalar in a final dictionary value remains visible to the same guard
+  scm: (tsql_view_has_metadata_scalar? (set_assoc (set_assoc (list) "columns" (list (list "Field" "id" "RawType" "INT")) "constraints"
+    (list) "lifetime" "public" "visibility" "public" "storage_address" (list "ordinary")) "last" (list (quote tsql_column_length) "database"
+    nil "table" "column" nil)))
+  expect:
+    result: true
+- name: Quoted declaration data is opaque to the scalar guard
+  scm: (tsql_view_has_metadata_scalar? (list (quote quote) (set_assoc (set_assoc (list) "columns" (list (list "Field" "id" "RawType"
+    "INT")) "constraints" (list) "lifetime" "public" "visibility" "public" "storage_address" (list "ordinary")) "last" (list (quote
+    tsql_column_length)))))
+  expect:
+    result: false
+- name: A real original-transaction native declaration preserves all columns
+  scm: (begin (define declaration (sql_relation_declarations "memcp-tests" "view_guard_rows" nil)) (list (tsql_view_has_metadata_scalar?
+    declaration) (map (declaration "columns") (lambda (column) (column "Field")))))
+  expect:
+    result:
+    - false
+    - - grp
+      - category
+      - value
+- name: Persistent PIVOT declaration consumes genuine prebound view metadata
+  sql: CREATE VIEW view_guard_pivot AS WITH b AS (SELECT grp,category,value FROM view_guard_source) SELECT grp,[a],[b] FROM b PIVOT(SUM(value)
+    FOR category IN([a],[b])) AS p
+- name: Stored PIVOT full tuples retain duplicate and NULL semantics
+  sql: SELECT grp,[a],[b] FROM view_guard_pivot ORDER BY grp
+  expect:
+    rows: 3
+    data:
+    - grp: null
+      a: null
+      b: 4
+    - &id001
+      grp: 1
+      a: 12
+      b: null
+    - &id002
+      grp: 2
+      a: null
+      b: 3
+- name: A relational UDF and typed nested view consume the same source declarations
+  sql: CREATE VIEW view_guard_function AS SELECT grp,[a],[b],dbo.view_guard_lookup(grp) AS picked FROM view_guard_pivot
+- name: UDF source scope preserves missing and NULL results
+  sql: SELECT grp,[a],[b],picked FROM view_guard_function ORDER BY grp
+  expect:
+    rows: 3
+    data:
+    - grp: null
+      a: null
+      b: 4
+      picked: null
+    - grp: 1
+      a: 12
+      b: null
+      picked: first
+    - grp: 2
+      a: null
+      b: 3
+      picked: second
+- name: A UNION view keeps declarations in both branches
+  sql: CREATE VIEW view_guard_union AS SELECT grp,[a],[b] FROM view_guard_pivot WHERE grp=1 UNION ALL SELECT grp,[a],[b] FROM view_guard_pivot
+    WHERE grp=2
+- name: Both UNION branches return complete visible tuples
+  sql: SELECT grp,[a],[b] FROM view_guard_union ORDER BY grp
+  expect:
+    rows: 2
+    data:
+    - *id001
+    - *id002
+- name: COL_LENGTH in the first stored projection remains forbidden
+  sql: CREATE VIEW view_guard_forbidden AS SELECT COL_LENGTH(N'view_guard_rows',N'grp') AS width,grp FROM view_guard_rows
+  expect:
+    error: true
+    contains: COL_LENGTH in stored views requires a consuming compile policy
+- name: COL_LENGTH in the final UNION branch remains forbidden
+  sql: CREATE VIEW view_guard_forbidden AS SELECT grp AS width FROM view_guard_rows UNION ALL SELECT COL_LENGTH(N'view_guard_rows',N'grp')
+    AS width
+  expect:
+    error: true
+    contains: COL_LENGTH in stored views requires a consuming compile policy
+- name: COL_LENGTH in a PIVOT executable input remains forbidden
+  sql: CREATE VIEW view_guard_forbidden AS SELECT [a],[b] FROM (SELECT category,COL_LENGTH(N'view_guard_rows',N'grp') AS value FROM
+    view_guard_rows) AS input PIVOT(SUM(value) FOR category IN([a],[b])) AS p
+  expect:
+    error: true
+    contains: COL_LENGTH in stored views requires a consuming compile policy
+- name: Missing source columns still fail ordinary lexical binding
+  sql: CREATE VIEW view_guard_forbidden AS SELECT absent FROM view_guard_rows
+  expect:
+    error: true
+    contains: Column does not exist
+- name: An added nullable declaration invalidates the consumed directory without corrupting view values
+  sql: ALTER TABLE view_guard_rows ADD later_value INT NULL
+- name: A warm view continues to return exact values after actual DDL
+  sql: SELECT grp,[a],[b],picked FROM view_guard_function ORDER BY grp
+  expect:
+    rows: 3
+    data:
+    - grp: null
+      a: null
+      b: 4
+      picked: null
+    - grp: 1
+      a: 12
+      b: null
+      picked: first
+    - grp: 2
+      a: null
+      b: 3
+      picked: second
+- name: Source row changes remain visible rather than frozen into metadata
+  sql: INSERT view_guard_rows(grp,category,value) VALUES(2,'a',9)
+- name: Future rows recompute the full typed view result
+  sql: SELECT grp,[a],[b],picked FROM view_guard_function WHERE grp=2
+  expect:
+    rows: 1
+    data:
+    - grp: 2
+      a: 9
+      b: 3
+      picked: second
+- name: A private PIVOT replacement retains owner observer and rollback versions
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: ALTER VIEW view_guard_pivot AS SELECT grp,[a],[b] FROM view_guard_rows PIVOT(MAX(value) FOR category IN([a],[b])) AS p
+    - connection: owner
+      sql: SELECT grp,[a],[b] FROM view_guard_pivot WHERE grp=1
+      expect:
+        rows: 1
+        data:
+        - grp: 1
+          a: 7
+          b: null
+    - connection: observer
+      sql: SELECT grp,[a],[b] FROM view_guard_pivot WHERE grp=1
+      expect:
+        rows: 1
+        data:
+        - grp: 1
+          a: 12
+          b: null
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: observer
+      sql: SELECT grp,[a],[b] FROM view_guard_pivot WHERE grp=1
+      expect:
+        rows: 1
+        data:
+        - grp: 1
+          a: 12
+          b: null
+- name: Actual database member consumes current full PIVOT tuples
+  username: view_guard_native_member
+  password: pw
+  sql: SELECT grp,[a],[b] FROM view_guard_pivot ORDER BY grp
+  expect:
+    rows: 3
+    data: &id003
+    - grp: null
+      a: null
+      b: 4
+    - grp: 1
+      a: 12
+      b: null
+    - grp: 2
+      a: 9
+      b: 3
+- name: An actual nonmember cannot consume view or base declarations
+  username: view_guard_native_outsider
+  password: pw
+  sql: SELECT grp,[a],[b] FROM view_guard_pivot ORDER BY grp
+  expect:
+    error: true
+    contains: access denied
+- name: A native membership revocation uses the existing authority owner
+  scm: (eval (parse_sql "memcp-tests" "REVOKE ALL ON `memcp-tests`.* FROM view_guard_native_member" nil (newsession) nil))
+- name: A warmed consuming plan cannot outlive actual membership revocation
+  username: view_guard_native_member
+  password: pw
+  sql: SELECT grp,[a],[b] FROM view_guard_pivot ORDER BY grp
+  expect:
+    error: true
+    contains: access denied
+- name: Native membership can be granted again without changing the declaration
+  scm: (eval (parse_sql "memcp-tests" "GRANT ALL ON `memcp-tests`.* TO view_guard_native_member" nil (newsession) nil))
+- name: Regrant restores exact current rows through the same public view
+  username: view_guard_native_member
+  password: pw
+  sql: SELECT grp,[a],[b] FROM view_guard_pivot ORDER BY grp
+  expect:
+    rows: 3
+    data: *id003
+- name: Savepoint rewind restores the prior private view before original transaction commit
+  tds:
+    statements:
+    - connection: save_owner
+      sql: BEGIN TRANSACTION
+    - connection: save_owner
+      sql: UPDATE view_guard_names SET label='revised' WHERE id=1
+    - connection: save_owner
+      sql: SAVE TRANSACTION view_guard_point
+    - connection: save_owner
+      sql: ALTER VIEW view_guard_pivot AS SELECT grp,[a],[b] FROM view_guard_rows PIVOT(MAX(value) FOR category IN([a],[b])) AS p
+    - connection: save_owner
+      sql: SELECT grp,[a],[b] FROM view_guard_pivot WHERE grp=1
+      expect:
+        rows: 1
+        data:
+        - grp: 1
+          a: 7
+          b: null
+    - connection: save_owner
+      sql: ROLLBACK TRANSACTION view_guard_point
+    - connection: save_owner
+      sql: SELECT grp,[a],[b],picked FROM view_guard_function WHERE grp=1
+      expect:
+        rows: 1
+        data:
+        - grp: 1
+          a: 12
+          b: null
+          picked: revised
+    - connection: save_owner
+      sql: COMMIT TRANSACTION
+    - connection: save_observer
+      sql: SELECT grp,[a],[b],picked FROM view_guard_function WHERE grp=1
+      expect:
+        rows: 1
+        data:
+        - grp: 1
+          a: 12
+          b: null
+          picked: revised
+- name: Temporary source guard accepts ordinary declaration dictionaries without stripping them
+  scm: (tsql_temporary_query? (set_assoc (list) "columns" (list) "constraints" (list) "lifetime" "public" "visibility" "public" "storage_address"
+    (list "ordinary")))
+  expect:
+    result: false
+- name: A private relation under an embedded query remains a forbidden persistent-view dependency
+  scm: (tsql_temporary_query? (list "carrier" (make_query_block "memcp-tests" (list (list "private_source" "memcp-tests" ".00000000-0000-4000-8000-000000000001#view_guard_private"
+    false nil nil)) (list "id" 1) true nil nil nil nil nil nil nil nil)))
+  expect:
+    result: true
+- name: A quoted private query remains inert declaration data
+  scm: (tsql_temporary_query? (list (quote quote) (make_query_block "memcp-tests" (list (list "private_source" "memcp-tests" ".00000000-0000-4000-8000-000000000001#view_guard_private"
+    false nil nil)) (list "id" 1) true nil nil nil nil nil nil nil nil)))
+  expect:
+    result: false
+- name: Actual persistent view cannot capture a caller-owned local temporary input
+  tds:
+    statements:
+    - connection: temporary_owner
+      sql: 'CREATE TABLE #view_guard_private(id INT)'
+    - connection: temporary_owner
+      sql: 'INSERT #view_guard_private VALUES(7)'
+    - connection: temporary_owner
+      sql: 'CREATE VIEW view_guard_forbidden AS SELECT id FROM #view_guard_private'
+      expect:
+        error: true
+        contains:
+        - persistent views cannot reference temporary relations
+    - connection: temporary_owner
+      sql: 'SELECT id FROM #view_guard_private'
+      expect:
+        rows: 1
+        data:
+        - id: 7
+    - connection: temporary_owner
+      sql: 'DROP TABLE #view_guard_private'
+cleanup:
+- sql: DROP VIEW IF EXISTS view_guard_forbidden
+- sql: DROP VIEW IF EXISTS view_guard_union
+- sql: DROP VIEW IF EXISTS view_guard_function
+- sql: DROP VIEW IF EXISTS view_guard_pivot
+- sql: DROP VIEW IF EXISTS view_guard_source
+- sql: DROP FUNCTION IF EXISTS view_guard_lookup
+- sql: DROP TABLE IF EXISTS view_guard_names
+- sql: DROP TABLE IF EXISTS view_guard_rows
+- scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS view_guard_native_member" nil (newsession) nil))
+- scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS view_guard_native_outsider" nil (newsession) nil))

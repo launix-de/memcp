@@ -54,7 +54,7 @@ test_cases:
     data:
     - o_custkey: 3
 - name: Rebuild all regression tables
-  scm: "(begin (rebuild (table \"memcp-tests\" false \"seq_null_values\" false nil) true false) (rebuild (table \"memcp-tests\" false \"qa_customer\" false nil) true false) (rebuild (table \"memcp-tests\" false \"qa_orders\" false nil) true false) true)"
+  scm: (begin (rebuild (table "memcp-tests" false "seq_null_values" false nil) true false) (rebuild (table "memcp-tests" false "qa_customer" false nil) true false) (rebuild (table "memcp-tests" false "qa_orders" false nil) true false) true)
   expect:
     data:
     - true

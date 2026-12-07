@@ -64,6 +64,7 @@ setup:
         (rebuild (table "memcp-tests" false "cbr_node_acl" false nil) true false)
         (rebuild (table "memcp-tests" false "cbr_global_acl" false nil) true false)
         900)
+
 test_cases:
   - name: "compound scalar boolean projection preserves CASE and OR results"
     sql: |

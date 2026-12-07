@@ -752,8 +752,8 @@ test_cases:
             (insert (table "memcp-tests" false "cov_fanout_lookup" false nil) '("id" "value" "bucket") rows '() (lambda () true) false))
       - sql: "SELECT COUNT(*) AS n FROM cov_fanout_outer WHERE bucket >= 0"
       - sql: "SELECT COUNT(*) AS n FROM cov_fanout_lookup WHERE bucket >= 0"
-      - scm: "(rebuild (table \"memcp-tests\" false \"cov_fanout_outer\" false nil) true true)"
-      - scm: "(rebuild (table \"memcp-tests\" false \"cov_fanout_lookup\" false nil) true true)"
+      - scm: '(rebuild (table "memcp-tests" false "cov_fanout_outer" false nil) true true)'
+      - scm: '(rebuild (table "memcp-tests" false "cov_fanout_lookup" false nil) true true)'
     sql: |
       SELECT SUM((
         SELECT l.value

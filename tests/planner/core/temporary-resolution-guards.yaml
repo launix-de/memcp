@@ -1,0 +1,82 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Physical name dependencies preserve query values across selected and absent admission bindings
+setup:
+- sql: DROP TABLE IF EXISTS resolution_first
+- sql: DROP TABLE IF EXISTS resolution_second
+- sql: DROP TABLE IF EXISTS resolution_fallback
+- sql: CREATE TABLE resolution_first(id INT PRIMARY KEY,value INT)
+- sql: CREATE TABLE resolution_second(id INT PRIMARY KEY,value INT)
+- sql: CREATE TABLE resolution_fallback(id INT PRIMARY KEY,value INT)
+- sql: INSERT INTO resolution_first VALUES(1,11)
+- sql: INSERT INTO resolution_second VALUES(1,22)
+- sql: INSERT INTO resolution_fallback VALUES(1,33)
+test_cases:
+- name: Retained queries follow selected and absent physical name bindings
+  scm: "(begin\n  (define probe (lambda (transition) (begin\n    (define cache (newcachemap))\n    (define name (if transition\
+    \ \"inserted\" \"#selected\"))\n    (define parser (lambda (database _text policy planning tx) (begin\n      (planning\
+    \ \"__tsql_temporary_planning\" true)\n      (planning \"__tsql_typed_namespace\" true)\n      (define binding (if transition\n\
+    \        (tsql_transition_binding database name planning)\n        (tsql_temporary_binding name planning)))\n      (define\
+    \ physical (if binding (nth binding 2) \"resolution_fallback\"))\n      (parse_sql database (concat \"SELECT value FROM\
+    \ \" physical \" WHERE id=1\") policy planning tx))))\n    (define request (newsession)) (request \"username\" \"root\"\
+    )\n    (define output (newsession))\n    (define run (lambda (physical) (begin\n      (request \"__tsql_temporary_bindings\"\
+    \ (if physical\n        (list (list name \"memcp-tests\" physical (if transition \"transition\" \"trigger_temporary\"\
+    ))) '()))\n      (output \"rows\" 0)\n      (define text \"SELECT value FROM resolution_input\")\n      (define formula\
+    \ (cached_parse cache \"sql\" (list parser) \"memcp-tests\" text nil \"root\" request false nil))\n      (with_autocommit\
+    \ request nil nil text (lambda (tx)\n        (sql_execute_formula request tx formula (lambda (row) (begin\n          (output\
+    \ \"rows\" (+ 1 (output \"rows\"))) (output \"value\" (row \"value\"))))\n          (lambda fields true) (list))))\n \
+    \     (list (output \"rows\") (output \"value\")))))\n    (list (run nil) (run \"resolution_first\") (run \"resolution_second\"\
+    ) (run nil)))))\n  (list (probe false) (probe true)))\n"
+  expect:
+    result:
+    - - - 1
+        - 33
+      - - 1
+        - 11
+      - - 1
+        - 22
+      - - 1
+        - 33
+    - - - 1
+        - 33
+      - - 1
+        - 11
+      - - 1
+        - 22
+      - - 1
+        - 33
+- name: An opaque namespace consumer retains its complete admitted metadata dependency
+  scm: "(begin\n  (define cache (newcachemap))\n  (define parser (lambda (database _text policy planning tx) (begin\n    (planning\
+    \ \"__tsql_temporary_planning\" true)\n    (planning \"__tsql_typed_namespace\" true)\n    (tsql_record_full_temporary_guard\
+    \ planning)\n    (define metadata (nth (car (planning \"__tsql_temporary_bindings\")) 2))\n    (parse_sql database (concat\
+    \ \"SELECT value,'\" metadata\n      \"' AS namespace_name FROM resolution_fallback WHERE id=1\") policy planning tx))))\n\
+    \  (define request (newsession)) (request \"username\" \"root\")\n  (define run (lambda (metadata) (begin\n    (request\
+    \ \"__tsql_temporary_bindings\" (list (list \"#metadata\" \"memcp-tests\" metadata \"trigger_temporary\")))\n    (define\
+    \ output (newsession)) (output \"rows\" 0)\n    (define text \"SELECT value,namespace_name FROM resolution_input\")\n\
+    \    (define formula (cached_parse cache \"sql\" (list parser) \"memcp-tests\" text nil \"root\" request false nil))\n\
+    \    (with_autocommit request nil nil text (lambda (tx)\n      (sql_execute_formula request tx formula (lambda (row) (begin\n\
+    \        (output \"rows\" (+ 1 (output \"rows\")))\n        (output \"value\" (row \"value\")) (output \"namespace\" (row\
+    \ \"namespace_name\"))))\n        (lambda fields true) (list))))\n    (list (output \"rows\") (output \"value\") (output\
+    \ \"namespace\")))))\n  (list (run \"resolution_first\") (run \"resolution_second\")))\n"
+  expect:
+    result:
+    - - 1
+      - 33
+      - resolution_first
+    - - 1
+      - 33
+      - resolution_second
+- name: Absent optional planning inputs permit pure recovery compilation
+  scm: "(begin\n  /* Recovery syntax is compiled without a planning callback. Do not\n  constrain its returned plan shape\
+    \ or execute its transaction control. */\n  (parse_tsql \"memcp-tests\" \"ROLLBACK TRANSACTION\" nil nil nil)\n  (list\
+    \ (tsql_record_full_temporary_guard nil)\n    (tsql_record_temporary_lookup_guard nil nil nil)))\n"
+  expect:
+    result:
+    - true
+    - true
+cleanup:
+- sql: DROP TABLE IF EXISTS resolution_first
+- sql: DROP TABLE IF EXISTS resolution_second
+- sql: DROP TABLE IF EXISTS resolution_fallback

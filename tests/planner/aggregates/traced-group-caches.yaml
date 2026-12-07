@@ -122,11 +122,12 @@ setup:
         (rebuild (table "memcp-tests" false "trace_multi_document" false nil) true false)
         (rebuild (table "memcp-tests" false "trace_multi_access" false nil) true false)
         (rebuild (table "memcp-tests" false "trace_multi_tenant" false nil) true false))
+
 test_cases:
   - name: "Aggregate partitioning compares the eligible bulk boolean carrier"
     scm: |
       (begin
-        (define domain (sql_capture_source_declarations (list "access" "memcp-tests" "trace_partition_access" false nil nil) nil nil false))
+        (define domain (list "access" "memcp-tests" "trace_partition_access" false nil (sql_relation_declarations "memcp-tests" "trace_partition_access" nil)))
         (and
           (not (aggregate_pushdown_cost_preferred? 2000 3 (list domain)))
           (aggregate_pushdown_cost_preferred? 2000 3 (list nil))
@@ -173,8 +174,8 @@ test_cases:
   - name: "FK metadata bounds partition groups when column NDV is unknown"
     scm: |
       (begin
-        (define driver (sql_capture_source_declarations (list "document" "memcp-tests"
-          "trace_partition_document" false nil nil) nil nil false))
+        (define driver (list "document" "memcp-tests"
+          "trace_partition_document" false nil (sql_relation_declarations "memcp-tests" "trace_partition_document" nil)))
         (define keys (list (list (quote get_column)
           "document" false "reference_id" false)))
         (and
@@ -188,8 +189,8 @@ test_cases:
   - name: "Only request-independent equalities become aggregate probe bindings"
     scm: |
       (begin
-        (define driver (sql_capture_source_declarations (list "document" "memcp-tests"
-          "trace_multi_document" false nil nil) nil nil false))
+        (define driver (list "document" "memcp-tests"
+          "trace_multi_document" false nil (sql_relation_declarations "memcp-tests" "trace_multi_document" nil)))
         (define tenant_col (list (quote get_column)
           "document" false "tenant_id" true))
         (and
@@ -252,8 +253,8 @@ test_cases:
   - name: "Independent FK bounds estimate a multidimensional partition"
     scm: |
       (begin
-        (define driver (sql_capture_source_declarations (list "document" "memcp-tests"
-          "trace_multi_document" false nil nil) nil nil false))
+        (define driver (list "document" "memcp-tests"
+          "trace_multi_document" false nil (sql_relation_declarations "memcp-tests" "trace_multi_document" nil)))
         (define columns '("access_id" "tenant_id"))
         (define keys (map columns (lambda (column)
           (list (quote get_column) "document" false column false))))
@@ -590,6 +591,31 @@ test_cases:
         - "dependent-subquery"
         - ".grp:"
         - "(scan"
+
+  - name: "Referenced key declarations are finite pure compile facts"
+    scm: |
+      (begin
+        (define declarations (sql_relation_declarations "memcp-tests" "trace_partition_document" nil))
+        (define driver (list "document" "memcp-tests" "trace_partition_document" false nil declarations))
+        (define referenced (source_referenced_declarations driver "trace_partition_access"))
+        (define target (list "target" "memcp-tests" "trace_partition_access" false nil referenced))
+        (and referenced (not (has_assoc? referenced "references"))
+          (expression_equal? referenced (sql_declaration_data referenced))
+          (equal? (source_primary_key_columns target) '("id"))))
+    expect: {result: true}
+
+  - name: "Declaration guards include consumed referenced target metadata"
+    scm: |
+      (!begin
+        (define expected (sql_relation_declarations "memcp-tests" "trace_partition_document" nil))
+        (define before (sql_relation_declarations_match? "memcp-tests" "trace_partition_document" nil expected))
+        (define target (table "memcp-tests" false "trace_partition_access" false nil))
+        (createcolumn target "declaration_guard_probe" "INT" '() '())
+        (define invalidated (not (sql_relation_declarations_match? "memcp-tests" "trace_partition_document" nil expected)))
+        (dropcolumn target "declaration_guard_probe")
+        (and before invalidated
+          (sql_relation_declarations_match? "memcp-tests" "trace_partition_document" nil expected)))
+    expect: {result: true}
 
 cleanup:
   - sql: "DROP TABLE IF EXISTS trace_multi_document"

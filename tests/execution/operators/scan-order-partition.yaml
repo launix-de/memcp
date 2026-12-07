@@ -42,6 +42,7 @@ test_cases:
           (lambda (acc dept name salary) (begin (s "cnt" (+ (s "cnt") 1)) nil))
           nil false)
         (if (equal? (s "cnt") 3) "ok" (error (concat "expected 3 rows but got " (s "cnt")))))
+
   - name: "per-partition LIMIT 2: top 2 earners per dept"
     scm: |
       (begin
@@ -55,6 +56,7 @@ test_cases:
           (lambda (acc dept name salary) (begin (s "cnt" (+ (s "cnt") 1)) nil))
           nil false)
         (if (equal? (s "cnt") 6) "ok" (error (concat "expected 6 rows but got " (s "cnt")))))
+
   - name: "per-partition OFFSET 1 LIMIT 1: second-best earner per dept"
     scm: |
       (begin
@@ -68,6 +70,7 @@ test_cases:
           (lambda (acc dept name salary) (begin (s "cnt" (+ (s "cnt") 1)) nil))
           nil false)
         (if (equal? (s "cnt") 3) "ok" (error (concat "expected 3 rows but got " (s "cnt")))))
+
   - name: "limitPartitionCols=0 is global limit (regression)"
     scm: |
       (begin
@@ -81,6 +84,7 @@ test_cases:
           (lambda (acc salary) (begin (s "cnt" (+ (s "cnt") 1)) nil))
           nil false)
         (if (equal? (s "cnt") 2) "ok" (error (concat "expected 2 rows but got " (s "cnt")))))
+
   - name: "pruning: map called only limit*partitions times"
     scm: |
       (begin
@@ -94,5 +98,74 @@ test_cases:
           (lambda (acc dept salary) (begin (s "cnt" (+ (s "cnt") 1)) nil))
           nil false)
         (if (<= (s "cnt") 3) "ok" (error (concat "map called " (s "cnt") " times, expected at most 3"))))
+
+  - name: Ordered batch candidate bounds precede range partition window
+    scm: |-
+      (begin
+      (define native (table "memcp-tests" false "part_test" false nil))
+      (rebuild native true false)
+      (define partitioned (partitiontable native (list "id" (list 3 6))))
+      (define source native)
+      (define rows (scan_order_batch_accept nil source (scan_access_schema (list (scan_boundary "range" "id" 0 1 true true "" false)) (list) nil false) (list 3 7) (lambda (batch) batch) (list "id") (list <) 0 1 3 (list "id") (lambda (acc id) (append acc id)) (list) false (list)))
+      (list partitioned rows))
+    expect:
+      result:
+      - true
+      - - 4
+        - 5
+        - 6
+  - name: Descending batch candidate bounds preserve strict range and accepted offset
+    scm: |-
+      (begin
+      (define native (table "memcp-tests" false "part_test" false nil))
+      (define source native)
+      (define rows (scan_order_batch_accept nil source (scan_access_schema (list (scan_boundary "range" "id" 0 1 false true "" false)) (list) nil false) (list 2 6) (lambda (batch) batch) (list "id") (list >) 0 1 3 (list "id") (lambda (acc id) (append acc id)) (list) false (list)))
+      rows)
+    expect:
+      result:
+      - 5
+      - 4
+      - 3
+  - name: Candidate access does not replace sparse residual acceptance
+    scm: |-
+      (begin
+      (define native (table "memcp-tests" false "part_test" false nil))
+      (define source native)
+      (define rows (scan_order_batch_accept nil source (scan_access_schema (list (scan_boundary "range" "id" 0 1 true true "" false)) (list) nil false) (list 3 8) (lambda (batch) (scan_recset nil batch (list) (list) (list "salary") (lambda (salary) (>= salary 75000)))) (list "id") (list <) 0 1 1 (list "id") (lambda (acc id) (append acc id)) (list) false (list)))
+      rows)
+    expect:
+      result:
+      - 5
+  - name: Impossible partition candidate range remains empty
+    scm: |-
+      (begin
+      (define native (table "memcp-tests" false "part_test" false nil))
+      (define source native)
+      (define rows (scan_order_batch_accept nil source (scan_access_schema (list (scan_boundary "range" "id" 0 1 true true "" false)) (list) nil false) (list 7 3) (lambda (batch) batch) (list "id") (list <) 0 0 8 (list "id") (lambda (acc id) (append acc id)) (list) false (list)))
+      rows)
+    expect:
+      result: []
+  - name: SQL NULL candidate bound does not publish rows
+    scm: |-
+      (begin
+      (define native (table "memcp-tests" false "part_test" false nil))
+      (define source native)
+      (define rows (scan_order_batch_accept nil source (scan_access_schema (list (scan_boundary "range" "id" 0 1 true true "" false)) (list) nil false) (list nil 6) (lambda (batch) batch) (list "id") (list <) 0 0 8 (list "id") (lambda (acc id) (append acc id)) (list) false (list)))
+      rows)
+    expect:
+      result: []
+  - name: RecSet candidate input retains access bounds and its membership
+    scm: |-
+      (begin
+      (define native (table "memcp-tests" false "part_test" false nil))
+      (define source (scan_recset nil native (list) (list) (list "id") (lambda (id) (not (equal? id 4)))))
+      (define rows (scan_order_batch_accept nil source (scan_access_schema (list (scan_boundary "range" "id" 0 1 true true "" false)) (list) nil false) (list 3 7) (lambda (batch) batch) (list "id") (list <) 0 1 3 (list "id") (lambda (acc id) (append acc id)) (list) false (list)))
+      rows)
+    expect:
+      result:
+      - 5
+      - 6
+      - 7
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS part_test"

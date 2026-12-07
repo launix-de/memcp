@@ -71,6 +71,7 @@ setup:
             (list (+ i 1) (concat (if (< i 18) "queue/a/" "queue/b/") i)))))
         (rebuild)
         true)
+
 test_cases:
   - name: "Ordered notification source crosses shards and keeps scalar lookup order"
     sql: |

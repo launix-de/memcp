@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Fixture preparation and cleanup are explicit cases so unsupported DDL stays visible.
 metadata:
   version: '1.0'
   description: Durable t-sql alias types and column declarations
@@ -8,7 +11,8 @@ test_cases:
 - sql: DROP TABLE IF EXISTS aa_catalog_other_frontend
   name: 'Fixture setup 001: DROP TABLE IF EXISTS aa_catalog_other_frontend'
 - scm: "((lambda (tx) (eval (sql_queryplan_bind_tx_calls (parse_sql \"memcp-tests\" \"CREATE TABLE aa_catalog_other_frontend (id INT)\" nil (newsession) nil)))) nil)"
-  name: 'Fixture setup 002: (eval (parse_sql "memcp-tests" "CREATE TABLE aa_catalog_other_frontend (id INT)" nil (newsession) ni'
+  name: 'Fixture setup 002: (eval (parse_sql "memcp-tests" "CREATE TABLE aa_catalog_other_frontend (id INT)" nil (newsession)
+    ni'
 - sql: DROP TABLE IF EXISTS dbo.catalog_items
   name: 'Fixture setup 003: DROP TABLE IF EXISTS dbo.catalog_items'
 - sql: DROP TYPE IF EXISTS dbo.catalog_flag
@@ -19,8 +23,10 @@ test_cases:
   name: 'Fixture setup 006: CREATE TYPE dbo.catalog_flag FROM SMALLINT NOT NULL'
 - sql: CREATE TYPE dbo.catalog_text FROM NVARCHAR(24) NULL
   name: 'Fixture setup 007: CREATE TYPE dbo.catalog_text FROM NVARCHAR(24) NULL'
-- sql: CREATE TABLE dbo.catalog_items (id INT PRIMARY KEY, flag dbo.catalog_flag, title dbo.catalog_text, amount DECIMAL(12,2), fixed NCHAR(4), unlimited NVARCHAR(MAX))
-  name: 'Fixture setup 008: CREATE TABLE dbo.catalog_items (id INT PRIMARY KEY, flag dbo.catalog_flag, title dbo.catalog_text, a'
+- sql: CREATE TABLE dbo.catalog_items (id INT PRIMARY KEY, flag dbo.catalog_flag, title dbo.catalog_text, amount DECIMAL(12,2),
+    fixed NCHAR(4), unlimited NVARCHAR(MAX))
+  name: 'Fixture setup 008: CREATE TABLE dbo.catalog_items (id INT PRIMARY KEY, flag dbo.catalog_flag, title dbo.catalog_text,
+    a'
 - sql: DROP TABLE IF EXISTS dbo.catalog_saved_ids
   name: 'Fixture setup 009: DROP TABLE IF EXISTS dbo.catalog_saved_ids'
 - sql: CREATE TABLE dbo.catalog_saved_ids (table_id INT,alias_id INT)
@@ -30,14 +36,19 @@ test_cases:
   noncritical: true
 - sql: DROP TABLE IF EXISTS dbo.catalog_constraints
   name: 'Fixture setup 012: DROP TABLE IF EXISTS dbo.catalog_constraints'
-- sql: CREATE TABLE dbo.catalog_constraints (id INT NOT NULL,value INT CONSTRAINT [DF value]]escaped] DEFAULT 4,nullable INT,CONSTRAINT UQ_catalog_constraint_id UNIQUE(id))
-  name: 'Fixture setup 013: CREATE TABLE dbo.catalog_constraints (id INT NOT NULL,value INT CONSTRAINT [DF value]]escaped] DEFAU'
+- sql: CREATE TABLE dbo.catalog_constraints (id INT NOT NULL,value INT CONSTRAINT [DF value]]escaped] DEFAULT 4,nullable INT,CONSTRAINT
+    UQ_catalog_constraint_id UNIQUE(id))
+  name: 'Fixture setup 013: CREATE TABLE dbo.catalog_constraints (id INT NOT NULL,value INT CONSTRAINT [DF value]]escaped]
+    DEFAU'
 - sql: DROP TABLE IF EXISTS dbo.catalog_nullable_unique
   name: 'Fixture setup 014: DROP TABLE IF EXISTS dbo.catalog_nullable_unique'
 - sql: CREATE TABLE dbo.catalog_nullable_unique (id INT,value INT,CONSTRAINT UQ_catalog_nullable_fixture UNIQUE(value))
-  name: 'Fixture setup 015: CREATE TABLE dbo.catalog_nullable_unique (id INT,value INT,CONSTRAINT UQ_catalog_nullable_fixture UN'
+  name: 'Fixture setup 015: CREATE TABLE dbo.catalog_nullable_unique (id INT,value INT,CONSTRAINT UQ_catalog_nullable_fixture
+    UN'
 - name: Catalog declarations coexist with tables from other frontends
-  scm: "(begin\n  (define snapshot (schema_metadata \"memcp-tests\"))\n  (define relation (find (snapshot \"tables\") (lambda (candidate) (equal? (candidate \"Name\") \"aa_catalog_other_frontend\")) nil))\n  (and (not (nil? relation)) (nil? (tsql_relation_object_id relation))))\n"
+  scm: "(begin\n  (define snapshot (schema_metadata \"memcp-tests\"))\n  (define relation (find (snapshot \"tables\") (lambda\
+    \ (candidate) (equal? (candidate \"Name\") \"aa_catalog_other_frontend\")) nil))\n  (and (not (nil? relation)) (nil? (tsql_relation_object_id\
+    \ relation))))\n"
   expect:
     result: true
   noncritical: true
@@ -57,7 +68,8 @@ test_cases:
     - object_id: null
   noncritical: true
 - name: Native and alias type catalogs expose real declarations
-  sql: SELECT name,max_length,is_nullable,is_user_defined FROM sys.types WHERE name IN (N'catalog_flag',N'catalog_text') ORDER BY name
+  sql: SELECT name,max_length,is_nullable,is_user_defined FROM sys.types WHERE name IN (N'catalog_flag',N'catalog_text') ORDER
+    BY name
   expect:
     rows: 2
     data:
@@ -87,7 +99,8 @@ test_cases:
       type: U
   noncritical: true
 - name: Column catalog exposes the original declarations and dimensions
-  sql: SELECT name,max_length,precision,scale,is_nullable FROM sys.columns WHERE object_id = OBJECT_ID(N'dbo.catalog_items') AND name IN (N'amount',N'flag',N'title') ORDER BY name
+  sql: SELECT name,max_length,precision,scale,is_nullable FROM sys.columns WHERE object_id = OBJECT_ID(N'dbo.catalog_items')
+    AND name IN (N'amount',N'flag',N'title') ORDER BY name
   expect:
     rows: 3
     data:
@@ -108,7 +121,8 @@ test_cases:
       is_nullable: 1
   noncritical: true
 - name: Sys column and type catalogs join through alias identity
-  sql: SELECT c.name,t.name AS alias_name FROM sys.columns AS c JOIN sys.types AS t ON c.user_type_id=t.user_type_id WHERE c.object_id=OBJECT_ID(N'dbo.catalog_items') AND t.is_user_defined=1 ORDER BY c.name
+  sql: SELECT c.name,t.name AS alias_name FROM sys.columns AS c JOIN sys.types AS t ON c.user_type_id=t.user_type_id WHERE
+    c.object_id=OBJECT_ID(N'dbo.catalog_items') AND t.is_user_defined=1 ORDER BY c.name
   expect:
     rows: 2
     data:
@@ -118,7 +132,8 @@ test_cases:
       alias_name: catalog_text
   noncritical: true
 - name: Initial joined catalog column count
-  sql: SELECT COUNT(*) AS n FROM sys.columns AS c JOIN sys.types AS t ON c.user_type_id=t.user_type_id WHERE c.object_id=OBJECT_ID(N'dbo.catalog_items') AND t.is_user_defined=1
+  sql: SELECT COUNT(*) AS n FROM sys.columns AS c JOIN sys.types AS t ON c.user_type_id=t.user_type_id WHERE c.object_id=OBJECT_ID(N'dbo.catalog_items')
+    AND t.is_user_defined=1
   expect:
     rows: 1
     data:
@@ -180,7 +195,8 @@ test_cases:
       missing: null
   noncritical: true
 - name: Alias metadata preserves unicode byte lengths and decimal storage size
-  sql: SELECT COL_LENGTH(N'dbo.catalog_items',N'title') AS title, COL_LENGTH(N'dbo.catalog_items',N'fixed') AS fixed, COL_LENGTH(N'dbo.catalog_items',N'amount') AS amount, COL_LENGTH(N'dbo.catalog_items',N'unlimited') AS unlimited
+  sql: SELECT COL_LENGTH(N'dbo.catalog_items',N'title') AS title, COL_LENGTH(N'dbo.catalog_items',N'fixed') AS fixed, COL_LENGTH(N'dbo.catalog_items',N'amount')
+    AS amount, COL_LENGTH(N'dbo.catalog_items',N'unlimited') AS unlimited
   expect:
     rows: 1
     data:
@@ -188,8 +204,25 @@ test_cases:
       fixed: 8
       amount: 9
       unlimited: -1
+- name: Mixed-case COL_LENGTH uses the normal live database metadata policy
+  critical: true
+  max_time: 5
+  sql: SELECT COL_LENGTH(N'DBO.CATALOG_ITEMS',N'TITLE') AS title,COL_LENGTH(N'dbo.CATALOG_ITEMS',N'FIXED') AS fixed
+  expect:
+    rows: 1
+    data:
+    - title: 48
+      fixed: 8
 - name: Alias length metadata preserves native declarations
-  scm: "(begin\n  (define handle (table \"memcp-tests\" false \"catalog_items\" false nil))\n  (define before (show handle \"column\" \"title\" false))\n  (define length (tsql_column_length \"memcp-tests\" (sql_policy \"root\") \"dbo.catalog_items\" \"title\" nil nil))\n  (define after (show handle \"column\" \"title\" false))\n  (list length (before \"Dimensions\")\n    (equal? (before \"RawType\") \"[memcp-tests].[dbo].[catalog_text]\")\n    (expression_equal? before after)))"
+  scm: "(begin\n  (define owning_session (newsession))\n  (owning_session \"username\" \"root\")\n  (owning_session \"schema\"\
+    \ \"memcp-tests\")\n  (tx_begin_acid owning_session)\n  (define original (owning_session \"__memcp_tx\"))\n  (try (lambda\
+    \ () (begin\n    (if (nil? original) (error \"native BEGIN did not retain its actual original transaction\") true)\n \
+    \   (define result\n      (begin\n        (define handle (table \"memcp-tests\" false \"catalog_items\" false original))\n\
+    \        (define before (show handle \"column\" \"title\" false))\n        (define length (tsql_column_length \"memcp-tests\"\
+    \ (sql_policy \"root\") \"dbo.catalog_items\" \"title\" original nil))\n        (define after (show handle \"column\"\
+    \ \"title\" false))\n        (list length (before \"Dimensions\")\n          (equal? (before \"RawType\") \"[memcp-tests].[dbo].[catalog_text]\"\
+    )\n          (expression_equal? before after)))\n    )\n    (tx_rollback owning_session)\n    result))\n    (lambda (failure)\
+    \ (begin (tx_rollback owning_session) (error failure)))))\n"
   expect:
     result:
     - 48
@@ -202,12 +235,18 @@ test_cases:
     data:
     - size: 2
 - name: Alias metadata length honors the consuming relation policy
-  scm: (tsql_column_length "memcp-tests" (lambda (_database _relation _write) (error "length access denied")) "dbo.catalog_items" "title" nil nil)
+  scm: "(begin\n  (define owning_session (newsession))\n  (owning_session \"username\" \"root\")\n  (owning_session \"schema\"\
+    \ \"memcp-tests\")\n  (tx_begin_acid owning_session)\n  (define original (owning_session \"__memcp_tx\"))\n  (try (lambda\
+    \ () (begin\n    (if (nil? original) (error \"native BEGIN did not retain its actual original transaction\") true)\n \
+    \   (define result\n      (tsql_column_length \"memcp-tests\" (lambda (_database _relation _write) (error \"length access\
+    \ denied\")) \"dbo.catalog_items\" \"title\" original nil)\n    )\n    (tx_rollback owning_session)\n    result))\n  \
+    \  (lambda (failure) (begin (tx_rollback owning_session) (error failure)))))\n"
   expect:
     error: true
     contains: length access denied
 - name: Alias metadata length preserves missing and NULL arguments
-  sql: SELECT COL_LENGTH(N'dbo.catalog_items',N'absent') AS missing,COL_LENGTH(NULL,N'title') AS no_table,COL_LENGTH(N'dbo.catalog_items',NULL) AS no_column
+  sql: SELECT COL_LENGTH(N'dbo.catalog_items',N'absent') AS missing,COL_LENGTH(NULL,N'title') AS no_table,COL_LENGTH(N'dbo.catalog_items',NULL)
+    AS no_column
   expect:
     data:
     - missing: null
@@ -258,7 +297,8 @@ test_cases:
 - name: Add columns through the persisted alias
   sql: ALTER TABLE dbo.catalog_items ADD extra dbo.catalog_text
 - name: Cached joined catalog queries see newly added columns
-  sql: SELECT COUNT(*) AS n FROM sys.columns AS c JOIN sys.types AS t ON c.user_type_id=t.user_type_id WHERE c.object_id=OBJECT_ID(N'dbo.catalog_items') AND t.is_user_defined=1
+  sql: SELECT COUNT(*) AS n FROM sys.columns AS c JOIN sys.types AS t ON c.user_type_id=t.user_type_id WHERE c.object_id=OBJECT_ID(N'dbo.catalog_items')
+    AND t.is_user_defined=1
   expect:
     rows: 1
     data:
@@ -280,7 +320,8 @@ test_cases:
 - name: Drop alias column
   sql: ALTER TABLE dbo.catalog_items DROP COLUMN extra
 - name: Cached joined catalog queries see dropped columns
-  sql: SELECT COUNT(*) AS n FROM sys.columns AS c JOIN sys.types AS t ON c.user_type_id=t.user_type_id WHERE c.object_id=OBJECT_ID(N'dbo.catalog_items') AND t.is_user_defined=1
+  sql: SELECT COUNT(*) AS n FROM sys.columns AS c JOIN sys.types AS t ON c.user_type_id=t.user_type_id WHERE c.object_id=OBJECT_ID(N'dbo.catalog_items')
+    AND t.is_user_defined=1
   expect:
     rows: 1
     data:
@@ -306,7 +347,6 @@ test_cases:
     data:
     - edition: MemCP
       missing: null
-  noncritical: true
 - name: Named column DEFAULT is a real catalog object
   sql: SELECT name,type_desc,definition,is_system_named FROM sys.default_constraints WHERE parent_object_id=OBJECT_ID(N'dbo.catalog_constraints')
   expect:
@@ -318,7 +358,8 @@ test_cases:
       is_system_named: 0
   noncritical: true
 - name: Column default object identity agrees with its constraint
-  sql: SELECT CASE WHEN c.default_object_id=d.object_id THEN 1 ELSE 0 END AS value FROM sys.columns AS c JOIN sys.default_constraints AS d ON c.object_id=d.parent_object_id AND c.column_id=d.parent_column_id WHERE d.name=N'DF value]escaped'
+  sql: SELECT CASE WHEN c.default_object_id=d.object_id THEN 1 ELSE 0 END AS value FROM sys.columns AS c JOIN sys.default_constraints
+    AS d ON c.object_id=d.parent_object_id AND c.column_id=d.parent_column_id WHERE d.name=N'DF value]escaped'
   expect:
     rows: 1
     data:
@@ -413,7 +454,8 @@ test_cases:
   sql: SHUTDOWN
   syntax: mysql
 - name: Restored table and alias identities match their persisted values
-  sql: SELECT CASE WHEN table_id=OBJECT_ID(N'dbo.catalog_items') AND alias_id=TYPE_ID(N'dbo.catalog_flag') THEN 1 ELSE 0 END AS value FROM dbo.catalog_saved_ids
+  sql: SELECT CASE WHEN table_id=OBJECT_ID(N'dbo.catalog_items') AND alias_id=TYPE_ID(N'dbo.catalog_flag') THEN 1 ELSE 0 END
+    AS value FROM dbo.catalog_saved_ids
   expect:
     rows: 1
     data:
@@ -424,7 +466,13 @@ test_cases:
   - sql: DROP TABLE IF EXISTS dbo.catalog_stale_alias
   - sql: DROP TYPE IF EXISTS dbo.catalog_transient_alias
   - sql: CREATE TYPE dbo.catalog_transient_alias FROM INT
-  scm: "(begin\n  (define session (newsession))\n  (define formula (sql_queryplan_compile_formula nil\n    (parse_tsql \"memcp-tests\" \"CREATE TABLE dbo.catalog_stale_alias(value dbo.catalog_transient_alias)\" nil session nil) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs))))\n  (drop_sql_type_alias \"memcp-tests\" \"catalog_transient_alias\" false nil)\n  (create_sql_type_alias \"memcp-tests\" \"catalog_transient_alias\" \"INT\" '() true nil)\n  (define rejected (try (lambda () (begin\n    (sql_execute_formula session nil formula (lambda row true) (lambda fields true) '()) false)) (lambda (_) true)))\n  (if (and rejected (nil? (table \"memcp-tests\" false \"catalog_stale_alias\" false nil))) true\n    (error \"cached CREATE published an obsolete alias declaration\")))\n"
+  scm: "(begin\n  (define session (newsession))\n  (define formula (sql_queryplan_compile_formula nil\n    (parse_tsql \"\
+    memcp-tests\" \"CREATE TABLE dbo.catalog_stale_alias(value dbo.catalog_transient_alias)\" nil session nil) (list 'session\
+    \ 'tx 'resultrow 'resultfields '__sql_runtime_inputs)))\n  (drop_sql_type_alias \"memcp-tests\" \"catalog_transient_alias\"\
+    \ false nil (newsession))\n  (create_sql_type_alias \"memcp-tests\" \"catalog_transient_alias\" \"INT\" '() true nil (newsession))\n\
+    \  (define rejected (try (lambda () (begin\n    (sql_execute_formula session nil formula (lambda row true) (lambda fields\
+    \ true) (list)) false)) (lambda (_) true)))\n  (if (and rejected (nil? (table \"memcp-tests\" false \"catalog_stale_alias\"\
+    \ false nil))) true\n    (error \"cached CREATE published an obsolete alias declaration\")))\n"
   expect:
     result: true
 - sql: DROP TABLE IF EXISTS dbo.catalog_stale_alias
@@ -458,9 +506,11 @@ test_cases:
 - name: Remove previous native DDL fixture
   sql: DROP TABLE IF EXISTS dbo.ddl_native_defaults
 - name: Qualified CREATE retains ordinary native columns and named constant defaults
-  sql: CREATE TABLE [memcp-tests].dbo.ddl_native_defaults (id INT PRIMARY KEY, value INT CONSTRAINT [DF value]]native] DEFAULT ((2+3)*2), label NVARCHAR(12) DEFAULT (N'initial'))
+  sql: CREATE TABLE [memcp-tests].dbo.ddl_native_defaults (id INT PRIMARY KEY, value INT CONSTRAINT [DF value]]native] DEFAULT
+    ((2+3)*2), label NVARCHAR(12) DEFAULT (N'initial'))
 - name: Named default is part of the existing column snapshot
-  scm: "(begin\n  (define c (show (table \"memcp-tests\" false \"ddl_native_defaults\" false nil) \"column\" \"value\" false))\n  (and (equal? (c \"DefaultName\") \"DF value]native\") (equal? (c \"Default\") 10)))\n"
+  scm: "(begin\n  (define c (show (table \"memcp-tests\" false \"ddl_native_defaults\" false nil) \"column\" \"value\" false))\n\
+    \  (and (equal? (c \"DefaultName\") \"DF value]native\") (equal? (c \"Default\") 10)))\n"
   expect:
     result: true
 - name: Qualified INSERT consumes the native defaults
@@ -523,7 +573,7 @@ test_cases:
   expect:
     error: true
 - name: Volatile compound defaults are not frozen during CREATE
-  sql: CREATE TABLE dbo.ddl_duplicate_defaults(id DATETIME DEFAULT DATEADD(day,1,GETDATE()))
+  sql: CREATE TABLE dbo.ddl_duplicate_defaults(id DATETIME DEFAULT DATEADD(day,1,(SELECT GETDATE())))
   expect:
     error: true
 - name: Remove previous view alteration fixture
@@ -573,9 +623,12 @@ test_cases:
   cleanup:
   - sql: DROP TABLE IF EXISTS dbo.ddl_alias_primary
 - name: Alias defaults and explicit nullability share native columns
-  sql: CREATE TABLE dbo.ddl_alias_values(id INT PRIMARY KEY, number dbo.ddl_alias_number DEFAULT (2+3), label dbo.ddl_alias_text DEFAULT N'text')
+  sql: CREATE TABLE dbo.ddl_alias_values(id INT PRIMARY KEY, number dbo.ddl_alias_number DEFAULT (2+3), label dbo.ddl_alias_text
+    DEFAULT N'text')
 - name: Native metadata preserves the original qualified alias
-  scm: "(begin\n  (define column (show (table \"memcp-tests\" false \"ddl_alias_values\" false nil) \"column\" \"label\" false))\n  (and (equal? (column \"RawType\") \"[memcp-tests].[dbo].[ddl_alias_text]\")\n    (expression_equal? (column \"Dimensions\") '(8)) (column \"Null\")))\n"
+  scm: "(begin\n  (define column (show (table \"memcp-tests\" false \"ddl_alias_values\" false nil) \"column\" \"label\" false))\n\
+    \  (and (equal? (column \"RawType\") \"[memcp-tests].[dbo].[ddl_alias_text]\")\n    (expression_equal? (column \"Dimensions\"\
+    ) '(8)) (column \"Null\")))\n"
   expect:
     result: true
 - name: Column catalog reports alias names and underlying native contracts
@@ -674,8 +727,29 @@ test_cases:
   sql: INSERT dbo.ddl_alias_values(id,number) VALUES (2,NULL)
   expect:
     error: true
-- name: Alias assignments and native storage preserve integer values
+- name: Enabled warnings reject overlong alias assignments
+  session_id: ddl_alias_truncation
+  setup:
+  - sql: SET ANSI_WARNINGS ON
   sql: INSERT dbo.ddl_alias_values(id,number,label) VALUES (2,7,N'123456789')
+  expect:
+    error: true
+    contains: truncated
+- name: Rejected alias truncation leaves no published row
+  sql: SELECT COUNT(*) AS n FROM dbo.ddl_alias_values WHERE id=2
+  expect:
+    rows: 1
+    data:
+    - n: 0
+- name: Alias assignments and native storage preserve integer values
+  session_id: ddl_alias_truncation
+  setup:
+  - sql: SET ANSI_WARNINGS OFF
+  sql: INSERT dbo.ddl_alias_values(id,number,label) VALUES (2,7,N'123456789')
+  expect:
+    affected_rows: 1
+  cleanup:
+  - sql: SET ANSI_WARNINGS ON
 - name: Alias text conversion respects the declaration
   sql: SELECT label FROM dbo.ddl_alias_values WHERE id=2
   expect:
@@ -693,7 +767,8 @@ test_cases:
       number: 6
       label: text
 - name: Derived aliases keep the producer contract
-  sql: SELECT d.label+N'!' AS text,d.number+1 AS number FROM (SELECT label,number FROM dbo.ddl_alias_values WHERE id=1) AS d
+  sql: SELECT d.label+N'!' AS text,d.number+1 AS number FROM (SELECT label,number FROM dbo.ddl_alias_values WHERE id=1) AS
+    d
   expect:
     rows: 1
     data:
@@ -754,10 +829,14 @@ test_cases:
   sql: DROP TYPE dbo.ddl_alias_text
   expect:
     error: true
+- name: Remove previous nested alias view fixture
+  sql: DROP VIEW IF EXISTS dbo.DdlNestedAliasView
 - name: Remove previous alias view fixture
   sql: DROP VIEW IF EXISTS dbo.DdlAliasView
 - name: Alias view persists logical SQL through the existing view catalog
   sql: CREATE VIEW dbo.DdlAliasView AS SELECT number,label FROM dbo.ddl_alias_values
+- name: Nested alias view persists its qualified source declaration
+  sql: CREATE VIEW dbo.DdlNestedAliasView AS SELECT dbo.DdlAliasView.number,dbo.DdlAliasView.label FROM dbo.DdlAliasView
 - name: Alias declarations survive a graceful restart
   sql: SHUTDOWN
   syntax: mysql
@@ -775,6 +854,16 @@ test_cases:
     data:
     - number: 7
       text: text!
+- name: Restored nested alias view resolves its saved qualified producer
+  sql: SELECT dbo.DdlNestedAliasView.number+1 AS number,dbo.DdlNestedAliasView.label+N'!' AS text FROM dbo.DdlNestedAliasView
+    WHERE dbo.DdlNestedAliasView.number=6
+  expect:
+    rows: 1
+    data:
+    - number: 7
+      text: text!
+- name: Remove restored nested alias view
+  sql: DROP VIEW dbo.DdlNestedAliasView
 - name: Remove restored alias view
   sql: DROP VIEW dbo.ddlaliasview
 - name: Restored alias defaults remain native defaults
@@ -795,7 +884,8 @@ test_cases:
 - name: Conditional type DROP accepts a missing alias
   sql: DROP TYPE IF EXISTS dbo.ddl_alias_text
 - name: Declaration compilers cannot replace a column expression
-  scm: "(try (lambda () (begin\n  (sql_compile_column_info '() (lambda (info declaration) (sql_info 123 \"INT\" nil))\n    (list (quote get_column) nil false \"missing\" false)) false)) (lambda (_) true))\n"
+  scm: "(try (lambda () (begin\n  (sql_compile_column_info '() (lambda (info declaration) (sql_info 123 \"INT\" nil))\n  \
+    \  (list (quote get_column) nil false \"missing\" false)) false)) (lambda (_) true))\n"
   expect:
     result: true
 - name: Remove alias expression fixture
@@ -941,19 +1031,37 @@ test_cases:
 - name: Source contract cleanup removes the alias
   sql: DROP TYPE dbo.ddl_source_float
 - name: Alias lookup caches one compiler session and reloads in the next
-  scm: "(begin\n  (drop_sql_type_alias \"memcp-tests\" \"ddl_session_alias\" true nil)\n  (create_sql_type_alias \"memcp-tests\" \"ddl_session_alias\" \"INT\" '() true nil)\n  (define first (newsession))\n  (define initial (tsql_find_type_alias \"memcp-tests\" \"ddl_session_alias\" first))\n  (drop_sql_type_alias \"memcp-tests\" \"ddl_session_alias\" false nil)\n  (create_sql_type_alias \"memcp-tests\" \"ddl_session_alias\" \"FLOAT\" '() true nil)\n  (define retained (tsql_find_type_alias \"memcp-tests\" \"ddl_session_alias\" first))\n  (define second (sql_queryplan_compile_session first nil))\n  (define refreshed (tsql_find_type_alias \"memcp-tests\" \"ddl_session_alias\" second))\n  (drop_sql_type_alias \"memcp-tests\" \"ddl_session_alias\" false nil)\n  (and (equal? (initial \"id\") (retained \"id\"))\n    (equal? (retained \"base_type\") \"INT\")\n    (not (equal? (initial \"id\") (refreshed \"id\")))\n    (equal? (refreshed \"base_type\") \"FLOAT\")))\n"
+  scm: "(begin\n  (drop_sql_type_alias \"memcp-tests\" \"ddl_session_alias\" true nil (newsession))\n  (create_sql_type_alias\
+    \ \"memcp-tests\" \"ddl_session_alias\" \"INT\" '() true nil (newsession))\n  (define first (newsession))\n  (define initial\
+    \ (tsql_find_type_alias \"memcp-tests\" \"ddl_session_alias\" first))\n  (drop_sql_type_alias \"memcp-tests\" \"ddl_session_alias\"\
+    \ false nil (newsession))\n  (create_sql_type_alias \"memcp-tests\" \"ddl_session_alias\" \"FLOAT\" '() true nil (newsession))\n\
+    \  (define retained (tsql_find_type_alias \"memcp-tests\" \"ddl_session_alias\" first))\n  (define second (sql_queryplan_compile_session\
+    \ first nil))\n  (define refreshed (tsql_find_type_alias \"memcp-tests\" \"ddl_session_alias\" second))\n  (drop_sql_type_alias\
+    \ \"memcp-tests\" \"ddl_session_alias\" false nil (newsession))\n  (and (equal? (initial \"id\") (retained \"id\"))\n\
+    \    (equal? (retained \"base_type\") \"INT\")\n    (not (equal? (initial \"id\") (refreshed \"id\")))\n    (equal? (refreshed\
+    \ \"base_type\") \"FLOAT\")))\n"
   expect:
     result: true
 - name: Absent alias is cached locally and discovered by a new compiler session
-  scm: "(begin\n  (drop_sql_type_alias \"memcp-tests\" \"ddl_session_missing\" true nil)\n  (define first (newsession))\n  (define absent (tsql_find_type_alias \"memcp-tests\" \"ddl_session_missing\" first))\n  (create_sql_type_alias \"memcp-tests\" \"ddl_session_missing\" \"SMALLINT\" '() true nil)\n  (define retained (tsql_find_type_alias \"memcp-tests\" \"ddl_session_missing\" first))\n  (define fresh (tsql_find_type_alias \"memcp-tests\" \"ddl_session_missing\" (newsession)))\n  (drop_sql_type_alias \"memcp-tests\" \"ddl_session_missing\" false nil)\n  (and (nil? absent) (nil? retained) (equal? (fresh \"base_type\") \"SMALLINT\")))\n"
+  scm: "(begin\n  (drop_sql_type_alias \"memcp-tests\" \"ddl_session_missing\" true nil (newsession))\n  (define first (newsession))\n\
+    \  (define absent (tsql_find_type_alias \"memcp-tests\" \"ddl_session_missing\" first))\n  (create_sql_type_alias \"memcp-tests\"\
+    \ \"ddl_session_missing\" \"SMALLINT\" '() true nil (newsession))\n  (define retained (tsql_find_type_alias \"memcp-tests\"\
+    \ \"ddl_session_missing\" first))\n  (define fresh (tsql_find_type_alias \"memcp-tests\" \"ddl_session_missing\" (newsession)))\n\
+    \  (drop_sql_type_alias \"memcp-tests\" \"ddl_session_missing\" false nil (newsession))\n  (and (nil? absent) (nil? retained)\
+    \ (equal? (fresh \"base_type\") \"SMALLINT\")))\n"
   expect:
     result: true
 - name: Alias cache keys preserve Unicode identifier spelling
-  scm: "(begin\n  (drop_sql_type_alias \"memcp-tests\" \"ddl_İ\" true nil)\n  (create_sql_type_alias \"memcp-tests\" \"ddl_İ\" \"INT\" '() true nil)\n  (define declaration (tsql_find_type_alias \"memcp-tests\" \"ddl_İ\" (newsession)))\n  (drop_sql_type_alias \"memcp-tests\" \"ddl_İ\" false nil)\n  (equal? (declaration \"name\") \"ddl_İ\"))\n"
+  scm: "(begin\n  (drop_sql_type_alias \"memcp-tests\" \"ddl_İ\" true nil (newsession))\n  (create_sql_type_alias \"memcp-tests\"\
+    \ \"ddl_İ\" \"INT\" '() true nil (newsession))\n  (define declaration (tsql_find_type_alias \"memcp-tests\" \"ddl_İ\"\
+    \ (newsession)))\n  (drop_sql_type_alias \"memcp-tests\" \"ddl_İ\" false nil (newsession))\n  (equal? (declaration \"\
+    name\") \"ddl_İ\"))\n"
   expect:
     result: true
 - name: Alias creation rejects an absent database context
-  scm: (create_sql_type_alias "" "ddl_absent_owner" "INT" '() true nil)
+  scm: '(create_sql_type_alias "" "ddl_absent_owner" "INT" ''() true nil (newsession))
+
+    '
   expect:
     error: true
     contains: database does not exist
@@ -962,20 +1070,31 @@ test_cases:
   expect:
     result: true
 - name: Conditional alias removal still requires an existing database
-  scm: (drop_sql_type_alias "" "ddl_absent_owner" true nil)
+  scm: '(drop_sql_type_alias "" "ddl_absent_owner" true nil (newsession))
+
+    '
   expect:
     error: true
     contains: database does not exist
 - name: Transactional alias creation is rejected before publishing metadata
-  scm: "(begin\n  (define session (newsession))\n  (session \"username\" \"root\")\n  (tx_begin session)\n  (define rejected (try (lambda () (begin\n    (tsql_execute_request \"memcp-tests\" \"CREATE TYPE dbo.ddl_tx_creation FROM INT\" session nil 0\n      (lambda (_row) true) (lambda args true))\n    false)) (lambda (failure) (strlike (concat failure) \"%alias DDL inside explicit transactions%\"))))\n  (tx_rollback session)\n  (and rejected (nil? (tsql_find_type_alias \"memcp-tests\" \"ddl_tx_creation\" nil))))\n"
+  scm: "(begin\n  (define session (newsession))\n  (session \"username\" \"root\")\n  (tx_begin session)\n  (define rejected\
+    \ (try (lambda () (begin\n    (tsql_execute_request \"memcp-tests\" \"CREATE TYPE dbo.ddl_tx_creation FROM INT\" session\
+    \ nil 0\n      (lambda (_row) true) (lambda args true))\n    false)) (lambda (failure) (strlike (concat failure) \"%alias\
+    \ DDL inside explicit transactions%\"))))\n  (tx_rollback session)\n  (and rejected (nil? (tsql_find_type_alias \"memcp-tests\"\
+    \ \"ddl_tx_creation\" nil))))\n"
   expect:
     result: true
 - name: Transactional alias removal preserves the committed declaration
-  scm: "(begin\n  (create_sql_type_alias \"memcp-tests\" \"ddl_tx_removal\" \"INT\" '() true nil)\n  (define session (newsession))\n  (session \"username\" \"root\")\n  (tx_begin session)\n  (define rejected (try (lambda () (begin\n    (tsql_execute_request \"memcp-tests\" \"DROP TYPE dbo.ddl_tx_removal\" session nil 0\n      (lambda (_row) true) (lambda args true))\n    false)) (lambda (failure) (strlike (concat failure) \"%alias DDL inside explicit transactions%\"))))\n  (tx_rollback session)\n  (define retained (tsql_find_type_alias \"memcp-tests\" \"ddl_tx_removal\" nil))\n  (drop_sql_type_alias \"memcp-tests\" \"ddl_tx_removal\" false nil)\n  (and rejected (not (nil? retained))))\n"
+  scm: "(begin\n  (create_sql_type_alias \"memcp-tests\" \"ddl_tx_removal\" \"INT\" '() true nil (newsession))\n  (define\
+    \ session (newsession))\n  (session \"username\" \"root\")\n  (tx_begin session)\n  (define rejected (try (lambda () (begin\n\
+    \    (tsql_execute_request \"memcp-tests\" \"DROP TYPE dbo.ddl_tx_removal\" session nil 0\n      (lambda (_row) true)\
+    \ (lambda args true))\n    false)) (lambda (failure) (strlike (concat failure) \"%alias DDL inside explicit transactions%\"\
+    ))))\n  (tx_rollback session)\n  (define retained (tsql_find_type_alias \"memcp-tests\" \"ddl_tx_removal\" nil))\n  (drop_sql_type_alias\
+    \ \"memcp-tests\" \"ddl_tx_removal\" false nil (newsession))\n  (and rejected (not (nil? retained))))\n"
   expect:
     result: true
 - name: Database lifecycle retires aliases across all SQL frontends
-  scm: "(begin\n  (define tx nil)\n  (define session (newsession))\n  (define outcome (try (lambda () (begin\n    (map (list (list parse_sql \"`memcp-tests`\") (list parse_psql \"\\\"memcp-tests\\\"\")\n      (list parse_tsql \"[memcp-tests]\")) (lambda (frontend) (begin\n      (define parse (car frontend))\n      (define quoted_name (cadr frontend))\n      (create_sql_type_alias \"memcp-tests\" \"ddl_lifecycle_alias\" \"INT\" '() true nil)\n      ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (parse \"memcp-tests\" (concat \"CREATE DATABASE IF NOT EXISTS \" quoted_name) nil (newsession) nil)))) nil)\n      (if (tsql_find_type_alias \"memcp-tests\" \"ddl_lifecycle_alias\" nil) true\n        (error \"existing-database create removed its alias\"))\n      (define rejected (try (lambda () (begin\n        ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (parse \"memcp-tests\" (concat \"CREATE DATABASE \" quoted_name) nil (newsession) nil)))) nil)\n        false)) (lambda (_failure) true)))\n      (if (and rejected (tsql_find_type_alias \"memcp-tests\" \"ddl_lifecycle_alias\" nil)) true\n        (error \"failed database create changed its alias\"))\n      ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (parse \"memcp-tests\" (concat \"DROP DATABASE \" quoted_name) nil (newsession) nil)))) nil)\n      (if (nil? (tsql_find_type_alias \"memcp-tests\" \"ddl_lifecycle_alias\" nil)) true\n        (error \"database drop retained its alias\"))\n      ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (parse \"memcp-tests\" (concat \"CREATE DATABASE \" quoted_name) nil (newsession) nil)))) nil)\n      (create_sql_type_alias \"memcp-tests\" \"ddl_lifecycle_alias\" \"INT\" '() true nil)\n      /* Model a crash between physical DROP and frontend catalog cleanup.\n      Privileged native DDL intentionally bypasses the SQL lifecycle. */\n      (dropdatabase \"memcp-tests\" false)\n      (define failed_drop (try (lambda () (begin\n        ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (parse \"memcp-tests\" (concat \"DROP DATABASE \" quoted_name) nil (newsession) nil)))) nil)\n        false)) (lambda (_failure) true)))\n      (if (and failed_drop (tsql_find_type_alias \"memcp-tests\" \"ddl_lifecycle_alias\" nil)) true\n        (error \"failed database drop changed its alias\"))\n      ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (parse \"memcp-tests\" (concat \"CREATE DATABASE \" quoted_name) nil (newsession) nil)))) nil)\n      (if (nil? (tsql_find_type_alias \"memcp-tests\" \"ddl_lifecycle_alias\" nil)) true\n        (error \"database recreation inherited an orphan alias\")))))\n    true)) (lambda (failure) (list failure))))\n  (createdatabase \"memcp-tests\" true)\n  (drop_sql_type_alias \"memcp-tests\" \"ddl_lifecycle_alias\" true nil)\n  (if (equal? outcome true) true (error (car outcome))))\n"
+  scm: "(begin\n  (define tx nil)\n  (define session (newsession))\n(session \"username\" \"root\")\n  (define outcome (try (lambda () (begin\n    (map (list (list parse_sql \"`memcp-tests`\") (list parse_psql \"\\\"memcp-tests\\\"\")\n      (list parse_tsql \"[memcp-tests]\")) (lambda (frontend) (begin\n      (define parse (car frontend))\n      (define quoted_name (cadr frontend))\n      (create_sql_type_alias \"memcp-tests\" \"ddl_lifecycle_alias\" \"INT\" '() true nil (newsession))\n      (eval (sql_queryplan_bind_tx_calls (parse \"memcp-tests\" (concat \"CREATE DATABASE IF NOT EXISTS \" quoted_name) nil (newsession) nil)))\n      (if (tsql_find_type_alias \"memcp-tests\" \"ddl_lifecycle_alias\" nil) true\n        (error \"existing-database create removed its alias\"))\n      (define rejected (try (lambda () (begin\n        (eval (sql_queryplan_bind_tx_calls (parse \"memcp-tests\" (concat \"CREATE DATABASE \" quoted_name) nil (newsession) nil)))\n        false)) (lambda (_failure) true)))\n      (if (and rejected (tsql_find_type_alias \"memcp-tests\" \"ddl_lifecycle_alias\" nil)) true\n        (error \"failed database create changed its alias\"))\n      (eval (sql_queryplan_bind_tx_calls (parse \"memcp-tests\" (concat \"DROP DATABASE \" quoted_name) nil (newsession) nil)))\n      (if (nil? (tsql_find_type_alias \"memcp-tests\" \"ddl_lifecycle_alias\" nil)) true\n        (error \"database drop retained its alias\"))\n      (eval (sql_queryplan_bind_tx_calls (parse \"memcp-tests\" (concat \"CREATE DATABASE \" quoted_name) nil (newsession) nil)))\n      (create_sql_type_alias \"memcp-tests\" \"ddl_lifecycle_alias\" \"INT\" '() true nil (newsession))\n      /* Model a crash between physical DROP and frontend catalog cleanup.\n      Privileged native DDL intentionally bypasses the SQL lifecycle. */\n      (dropdatabase \"memcp-tests\" false)\n      (define failed_drop (try (lambda () (begin\n        (eval (sql_queryplan_bind_tx_calls (parse \"memcp-tests\" (concat \"DROP DATABASE \" quoted_name) nil (newsession) nil)))\n        false)) (lambda (_failure) true)))\n      (if (and failed_drop (tsql_find_type_alias \"memcp-tests\" \"ddl_lifecycle_alias\" nil)) true\n        (error \"failed database drop changed its alias\"))\n      (eval (sql_queryplan_bind_tx_calls (parse \"memcp-tests\" (concat \"CREATE DATABASE \" quoted_name) nil (newsession) nil)))\n      (if (nil? (tsql_find_type_alias \"memcp-tests\" \"ddl_lifecycle_alias\" nil)) true\n        (error \"database recreation inherited an orphan alias\")))))\n    true)) (lambda (failure) (list failure))))\n  (createdatabase \"memcp-tests\" true)\n  (drop_sql_type_alias \"memcp-tests\" \"ddl_lifecycle_alias\" true nil (newsession))\n  (if (equal? outcome true) true (error (car outcome))))\n"
   expect:
     result: true
 cleanup: []

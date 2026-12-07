@@ -129,6 +129,7 @@ setup:
           (list (list 10 "ten" 100) (list 20 "twenty" 200) (list 30 nil 300)))
         (insert (table "memcp-tests" false "pc_lookup_composite" false nil) '("tenant_id" "lookup_id" "score")
           (list (list 1 10 100) (list 2 10 900) (list 1 20 200))))
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS pc_files_small"
   - sql: "DROP TABLE IF EXISTS pc_docs_small"

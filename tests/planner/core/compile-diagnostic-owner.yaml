@@ -1,0 +1,130 @@
+# Copyright (C) 2026 MemCP Contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+metadata:
+  version: '1.0'
+  isolated: true
+  description: Compile diagnostics use a fresh compiler owner and preserve ordinary request and transaction inputs
+setup:
+- sql: DROP TABLE IF EXISTS cdo_rows
+- sql: DROP TABLE IF EXISTS cdo_private
+- sql: CREATE TABLE cdo_rows(id INT PRIMARY KEY,value INT)
+- sql: INSERT INTO cdo_rows VALUES(1,10),(2,20)
+cleanup:
+- sql: DROP TABLE IF EXISTS cdo_rows
+- sql: DROP TABLE IF EXISTS cdo_private
+test_cases:
+- name: Repeated COMPILE requests own diagnostics without contaminating an ordinary cache hit
+  critical: true
+  max_time: 5
+  scm: "(begin\n    (define request (newsession)) (request \"username\" \"root\")\n    (request \"__memcp_queryplan_diagnostic_statistics\"\
+    \ false)\n    (define cache (newcachemap)) (define state (newsession))\n    (state \"flags\" (list))\n    (define parser\
+    \ (lambda (db text policy planning tx) (begin\n        (if (match text (regex \"^EXPLAIN COMPILE\" _) true _ false)\n\
+    \            (begin\n                (state \"flags\" (append (state \"flags\")\n                    (planning \"__memcp_queryplan_diagnostic_statistics\"\
+    )))\n                (planning \"compile-owner-scratch\" 91)) true)\n        (parse_sql db text policy planning tx))))\n\
+    \    (define run (lambda (text) (begin\n        (define output (newsession)) (output \"rows\" (list))\n        (sql_execute_formula\
+    \ request nil\n            (cached_parse cache \"sql\" (list parser) \"memcp-tests\" text nil \"root\" request false nil)\n\
+    \            (lambda (row) (output \"rows\" (append (output \"rows\") row)))\n            (lambda args true) (list))\n\
+    \        (output \"rows\"))))\n    (define query \"SELECT id,value FROM cdo_rows ORDER BY id\")\n    (define first (run\
+    \ query))\n    (define diagnostics (map (produceN 2) (lambda (_)\n        (begin (define rows (run (concat \"EXPLAIN COMPILE\
+    \ \" query)))\n            (and (equal? (count rows) 1) (> ((car rows) \"planner_total_ns\") 0)\n                (> ((car\
+    \ rows) \"compile_total_ns\") 0))))))\n    (define warm (run query))\n    (list first warm diagnostics (state \"flags\"\
+    )\n        (nil? (request \"compile-owner-scratch\"))\n        (request \"__memcp_queryplan_diagnostic_statistics\") (count\
+    \ (cache))))\n"
+  expect:
+    result:
+    - - - id
+        - 1
+        - value
+        - 10
+      - - id
+        - 2
+        - value
+        - 20
+    - - - id
+        - 1
+        - value
+        - 10
+      - - id
+        - 2
+        - value
+        - 20
+    - - true
+      - true
+    - - true
+      - true
+    - true
+    - false
+    - 1
+- name: COMPILE policy refusal leaves the following ordinary query and request intact
+  critical: true
+  max_time: 5
+  scm: "(begin\n    (define request (newsession)) (request \"username\" \"root\")\n    (define cache (newcachemap))\n    (define\
+    \ denied (try (lambda () (begin\n        (cached_parse cache \"sql\" (list parse_sql) \"memcp-tests\"\n            \"\
+    EXPLAIN COMPILE SELECT id,value FROM cdo_rows ORDER BY id\"\n            (lambda (_db _table _write) (error \"compile-owner-denied\"\
+    ))\n            \"root\" request false nil)\n        \"unexpected-success\")) (lambda (failure) (string failure))))\n\
+    \    (define output (newsession)) (output \"rows\" (list))\n    (sql_execute_formula request nil\n        (cached_parse\
+    \ cache \"sql\" (list parse_sql) \"memcp-tests\"\n            \"SELECT id,value FROM cdo_rows ORDER BY id\" nil \"root\"\
+    \ request false nil)\n        (lambda (row) (output \"rows\" (append (output \"rows\") row))) (lambda args true) (list))\n\
+    \    (list denied (output \"rows\")\n        (nil? (request \"__memcp_queryplan_diagnostic_statistics\")) (count (cache))))\n"
+  expect:
+    result:
+    - compile-owner-denied
+    - - - id
+        - 1
+        - value
+        - 10
+      - - id
+        - 2
+        - value
+        - 20
+    - true
+    - 1
+- name: COMPILE keeps the original private transaction and subsequent fresh aggregate rows
+  critical: true
+  max_time: 5
+  scm: "(begin\n    (define request (newsession)) (request \"username\" \"root\")\n    (tx_begin_acid request) (define tx\
+    \ (request \"__memcp_tx\"))\n    (try (lambda () (begin\n        (createtable \"memcp-tests\" \"cdo_private\"\n      \
+    \      (list (list \"column\" \"id\" \"INT\" (list) (list))\n                (list \"column\" \"value\" \"INT\" (list)\
+    \ (list)))\n            (list \"engine\" \"memory\") false tx)\n        (define target (table \"memcp-tests\" false \"\
+    cdo_private\" false tx))\n        (insert target (list \"id\" \"value\") (list (list 1 10) (list 2 nil)))\n        (define\
+    \ state (newsession)) (state \"owned\" false) (state \"flags\" (list))\n        (define parser (lambda (db text policy\
+    \ planning context) (begin\n            (if (match text (regex \"^EXPLAIN COMPILE\" _) true _ false)\n               \
+    \ (begin\n                    (state \"owned\" (identical? context tx))\n                    (state \"flags\" (append\
+    \ (state \"flags\")\n                        (planning \"__memcp_queryplan_diagnostic_statistics\")))) true)\n       \
+    \     (parse_sql db text policy planning context))))\n        (define cache (newcachemap))\n        (define run (lambda\
+    \ (text) (begin\n            (define output (newsession)) (output \"rows\" (list))\n            (sql_execute_formula request\
+    \ tx\n                (cached_parse cache \"sql\" (list parser) \"memcp-tests\" text nil \"root\" request false tx)\n\
+    \                (lambda (row) (output \"rows\" (append (output \"rows\") row)))\n                (lambda args true) (list))\n\
+    \            (output \"rows\"))))\n        (define query \"SELECT (SELECT SUM(value) FROM cdo_private) AS total\")\n \
+    \       (define first (run query))\n        (define metrics (run (concat \"EXPLAIN COMPILE \" query)))\n        (insert\
+    \ target (list \"id\" \"value\") (list (list 3 7)))\n        (define changed (run query))\n        (define all_rows (run\
+    \ \"SELECT id,value FROM cdo_private ORDER BY id\"))\n        (define private (nil? (table \"memcp-tests\" false \"cdo_private\"\
+    \ false nil)))\n        (tx_rollback request)\n        (list first changed all_rows (state \"owned\") (state \"flags\"\
+    ) private\n            (and (equal? (count metrics) 1) (> ((car metrics) \"compile_total_ns\") 0))\n            (nil?\
+    \ (request \"__memcp_queryplan_diagnostic_statistics\"))\n            (nil? (table \"memcp-tests\" false \"cdo_private\"\
+    \ false nil)))\n    )) (lambda (failure) (begin (tx_rollback request) (error failure)))))\n"
+  expect:
+    result:
+    - - - total
+        - 10
+    - - - total
+        - 17
+    - - - id
+        - 1
+        - value
+        - 10
+      - - id
+        - 2
+        - value
+        - null
+      - - id
+        - 3
+        - value
+        - 7
+    - true
+    - - true
+    - true
+    - true
+    - true
+    - true

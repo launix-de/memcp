@@ -89,7 +89,7 @@ test_cases:
     timing_samples: 1
     threshold_ms: 10000
     setup:
-    - scm: "(begin (rebuild (table \"memcp-tests\" false \"ds_entity\" false nil)) (rebuild (table \"memcp-tests\" false \"ds_history\" false nil)) (rebuild (table \"memcp-tests\" false \"ds_kind\" false nil)) true)"
+    - scm: (begin (rebuild (table "memcp-tests" false "ds_entity" false nil)) (rebuild (table "memcp-tests" false "ds_history" false nil)) (rebuild (table "memcp-tests" false "ds_kind" false nil)) true)
 cleanup:
 - sql: DROP TABLE IF EXISTS ds_history
 - sql: DROP TABLE IF EXISTS ds_entity

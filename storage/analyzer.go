@@ -1464,6 +1464,10 @@ func singleLikeBoundaryCoversCondition(conditionCols []string, condition scm.Scm
 	if !items[0].SymbolEquals("strlike") && (declaration == nil || declaration.Name != "strlike") {
 		return false
 	}
+	// Extended suffix modes are not the exact predicate owned by old LIKE indexes.
+	if len(items) > 5 {
+		return false
+	}
 	if items[1].IsNthLocalVar() {
 		idx := int(items[1].NthLocalVar())
 		return idx < len(conditionCols) && conditionCols[idx] == access.boundaryColumn(boundaryIndex)

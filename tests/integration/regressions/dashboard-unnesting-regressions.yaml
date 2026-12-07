@@ -36,8 +36,8 @@ setup:
         (1, 1, 10, 1),
         (2, 1, 20, 5),
         (3, 2, 10, 9)
-  - scm: "(rebuild (table \"memcp-tests\" false \"u3_main\" false nil) true true)"
-  - scm: "(rebuild (table \"memcp-tests\" false \"u3_dyn\" false nil) true true)"
+  - scm: '(rebuild (table "memcp-tests" false "u3_main" false nil) true true)'
+  - scm: '(rebuild (table "memcp-tests" false "u3_dyn" false nil) true true)'
 
 cleanup:
   - sql: "DROP TABLE IF EXISTS u3_dyn"
@@ -50,6 +50,7 @@ test_cases:
         (car (eval (compile_scan_access '() (scheme "(lambda () true)")))) (cadr (eval (compile_scan_access '() (scheme "(lambda () true)")))) '() (lambda () true)
         '("username") (lambda (acc u) u)
         "" (lambda (a b) b))
+
   - name: "boolean expression head is not a subquery marker"
     fail_comment: "symbol marker detection must not compare TRUE equal to inner_select"
     scm: |
@@ -68,10 +69,11 @@ test_cases:
         (require_unnested_node "regression"
           (make_query_block
             "memcp-tests"
-            (list (sql_capture_source_declarations (list "m" "memcp-tests" "u3_main" false nil nil) nil nil false))
+            (list (list "m" "memcp-tests" "u3_main" false nil (sql_relation_declarations "memcp-tests" "u3_main" nil)))
             (list "ID" (list (quote get_column) "m" false "ID" false))
             requirement
             '() nil '() nil nil '() '() '())))
+
   - name: "set session variables for duplicate-helper regression"
     session_id: "u3_sess"
     sql: "SET @fop_user = 1, @fop_time = 15"

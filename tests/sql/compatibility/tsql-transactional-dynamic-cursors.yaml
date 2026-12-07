@@ -1,0 +1,322 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+  description: Dynamic cursors retain native keys and current rows across transaction publication
+
+test_cases:
+- name: Unordered composite anti join uses newly created transactional sources
+  sql: |
+    BEGIN TRANSACTION;
+    CREATE TABLE #declared(object_name VARCHAR(20) NOT NULL,permission_name VARCHAR(20) NOT NULL,PRIMARY KEY(object_name,permission_name));
+    CREATE TABLE #current(object_name VARCHAR(20) NOT NULL,permission_name VARCHAR(20) NOT NULL,PRIMARY KEY(object_name,permission_name));
+    CREATE TABLE #seen(object_name VARCHAR(20),permission_name VARCHAR(20));
+    INSERT #declared VALUES('alpha','SELECT'),('alpha','UPDATE'),('beta','SELECT');
+    INSERT #current VALUES('beta','SELECT');
+    DECLARE c CURSOR FOR SELECT d.object_name,d.permission_name FROM #declared d
+      LEFT OUTER JOIN #current r ON d.object_name COLLATE Latin1_General_CI_AS=r.object_name
+        AND d.permission_name COLLATE Latin1_General_CI_AS=r.permission_name
+      WHERE r.object_name IS NULL;
+    DECLARE @name VARCHAR(20),@permission VARCHAR(20);
+    OPEN c;
+    FETCH NEXT FROM c INTO @name,@permission;
+    WHILE @@FETCH_STATUS=0
+    BEGIN
+      INSERT #seen VALUES(@name,@permission);
+      FETCH NEXT FROM c INTO @name,@permission;
+    END;
+    CLOSE c;
+    DEALLOCATE c;
+    COMMIT;
+    SELECT object_name,permission_name FROM #seen ORDER BY object_name,permission_name;
+  expect:
+    rows: 2
+    data: [{object_name: alpha, permission_name: SELECT}, {object_name: alpha, permission_name: UPDATE}]
+- name: Transactional dynamic cursor observes newly inserted keys and updated values
+  sql: |
+    BEGIN TRANSACTION;
+    CREATE TABLE #rows(id INT PRIMARY KEY,value INT);
+    INSERT #rows VALUES(1,10),(3,30),(5,50);
+    DECLARE c CURSOR FOR SELECT id,value FROM #rows ORDER BY id;
+    DECLARE @first INT,@fv INT,@second INT,@sv INT,@last INT,@lv INT;
+    OPEN c;
+    FETCH NEXT FROM c INTO @first,@fv;
+    INSERT #rows VALUES(2,20);
+    DELETE #rows WHERE id=3;
+    UPDATE #rows SET value=500 WHERE id=5;
+    FETCH NEXT FROM c INTO @second,@sv;
+    FETCH NEXT FROM c INTO @last,@lv;
+    CLOSE c;
+    DEALLOCATE c;
+    COMMIT;
+    SELECT @first AS first_id,@fv AS first_value,@second AS second_id,@sv AS second_value,@last AS last_id,@lv AS last_value;
+  expect:
+    rows: 1
+    data: [{first_id: 1, first_value: 10, second_id: 2, second_value: 20, last_id: 5, last_value: 500}]
+- name: Publishing the same native generation preserves an open dynamic cursor
+  sql: |
+    BEGIN TRANSACTION;
+    CREATE TABLE #published(id INT PRIMARY KEY,value INT);
+    INSERT #published VALUES(1,10),(3,30);
+    DECLARE c CURSOR FOR SELECT id,value FROM #published ORDER BY id;
+    DECLARE @first INT,@fv INT,@second INT,@sv INT;
+    OPEN c;
+    FETCH NEXT FROM c INTO @first,@fv;
+    COMMIT;
+    UPDATE #published SET value=300 WHERE id=3;
+    FETCH NEXT FROM c INTO @second,@sv;
+    DECLARE @status INT=@@FETCH_STATUS,@rows INT=@@CURSOR_ROWS;
+    CLOSE c;
+    DEALLOCATE c;
+    SELECT @first AS first_id,@fv AS first_value,@second AS second_id,@sv AS second_value,@status AS status,@rows AS dynamic_rows;
+  expect:
+    rows: 1
+    data: [{first_id: 1, first_value: 10, second_id: 3, second_value: 300, status: 0, dynamic_rows: -1}]
+- name: Scoped composite anti cursors consume current rows and retain sticky EOF
+  sql: "BEGIN TRANSACTION;\nCREATE TABLE #cursor_declared(object_name VARCHAR(30)\
+    \ NOT NULL,permission_name VARCHAR(30) NOT NULL);\nALTER TABLE #cursor_declared\
+    \ ADD CONSTRAINT cursor_declared_pk PRIMARY KEY(object_name,permission_name);\n\
+    CREATE TABLE #cursor_current(object_name VARCHAR(30) NOT NULL,permission_name\
+    \ VARCHAR(30) NOT NULL);\nALTER TABLE #cursor_current ADD CONSTRAINT cursor_current_pk\
+    \ PRIMARY KEY(object_name,permission_name);\nINSERT #cursor_declared VALUES('A0','SELECT'),('A0','UPDATE'),('B0','SELECT'),('D0','DELETE');\n\
+    INSERT #cursor_current VALUES('a0','select'),('d0','delete');\nDECLARE current_cursor\
+    \ CURSOR FOR\n  SELECT d.object_name,d.permission_name FROM #cursor_declared d\n\
+    \  LEFT OUTER JOIN #cursor_current r\n    ON d.object_name COLLATE Latin1_General_CI_AS=r.object_name\n\
+    \    AND d.permission_name COLLATE Latin1_General_CI_AS=r.permission_name\n  WHERE\
+    \ r.object_name IS NULL;\nDECLARE @first_name VARCHAR(30),@first_permission VARCHAR(30),@second_name\
+    \ VARCHAR(30),@second_permission VARCHAR(30);\nDECLARE @third_name VARCHAR(30),@third_permission\
+    \ VARCHAR(30);\nOPEN current_cursor;\nFETCH NEXT FROM current_cursor INTO @first_name,@first_permission;\n\
+    INSERT #cursor_current VALUES('b0','select');\nINSERT #cursor_declared VALUES('C0','EXECUTE');\n\
+    DELETE FROM #cursor_current WHERE object_name='d0';\nFETCH NEXT FROM current_cursor\
+    \ INTO @second_name,@second_permission;\nFETCH NEXT FROM current_cursor INTO @third_name,@third_permission;\n\
+    FETCH NEXT FROM current_cursor INTO @third_name,@third_permission;\nDECLARE @first_eof\
+    \ INT=@@FETCH_STATUS;\nINSERT #cursor_declared VALUES('Z0','SELECT');\nFETCH NEXT\
+    \ FROM current_cursor INTO @third_name,@third_permission;\nDECLARE @last_eof INT=@@FETCH_STATUS,@dynamic_rows\
+    \ INT=@@CURSOR_ROWS;\nCLOSE current_cursor;\nDEALLOCATE current_cursor;\nCOMMIT;\n\
+    SELECT @first_name AS first_name,@first_permission AS first_permission,\n  @second_name\
+    \ AS second_name,@second_permission AS second_permission,\n  @third_name AS third_name,@third_permission\
+    \ AS third_permission,\n  @first_eof AS first_eof,@last_eof AS last_eof,@dynamic_rows\
+    \ AS dynamic_rows,@@TRANCOUNT AS depth;\n"
+  expect:
+    rows: 1
+    data:
+    - first_name: A0
+      first_permission: UPDATE
+      second_name: C0
+      second_permission: EXECUTE
+      third_name: D0
+      third_permission: DELETE
+      first_eof: -1
+      last_eof: -1
+      dynamic_rows: -1
+      depth: 0
+- name: A scoped cursor retains original transaction visibility savepoints and foreign
+    namespace exclusion
+  tds:
+    statements:
+    - connection: owner
+      sql: CREATE TABLE scoped_cursor_owner_audit(id INT PRIMARY KEY,value INT)
+    - connection: owner
+      sql: "BEGIN TRANSACTION;\nCREATE TABLE #cursor_owned(id INT PRIMARY KEY,value\
+        \ INT);\nINSERT #cursor_owned VALUES(1,10),(3,30);\nINSERT scoped_cursor_owner_audit\
+        \ VALUES(1,10);\nDECLARE owned_cursor CURSOR GLOBAL FOR SELECT id,value FROM\
+        \ #cursor_owned ORDER BY id;\nDECLARE @first_id INT,@first_value INT,@second_id\
+        \ INT,@second_value INT,@third_id INT,@third_value INT;\nOPEN owned_cursor;\n\
+        FETCH NEXT FROM owned_cursor INTO @first_id,@first_value;\nSAVE TRANSACTION\
+        \ cursor_save;\nINSERT #cursor_owned VALUES(2,20);\nINSERT scoped_cursor_owner_audit\
+        \ VALUES(2,20);\nFETCH NEXT FROM owned_cursor INTO @second_id,@second_value;\n\
+        ROLLBACK TRANSACTION cursor_save;\nFETCH NEXT FROM owned_cursor INTO @third_id,@third_value;\n\
+        DEALLOCATE owned_cursor;\nSELECT @first_id AS first_id,@first_value AS first_value,@second_id\
+        \ AS second_id,@second_value AS second_value,\n  @third_id AS third_id,@third_value\
+        \ AS third_value,@@TRANCOUNT AS depth,XACT_STATE() AS state;\n"
+      expect:
+        rows: 1
+        data:
+        - first_id: 1
+          first_value: 10
+          second_id: 2
+          second_value: 20
+          third_id: 3
+          third_value: 30
+          depth: 1
+          state: 1
+    - connection: observer
+      sql: SELECT id,value FROM scoped_cursor_owner_audit ORDER BY id
+      expect:
+        rows: 0
+        data: []
+    - connection: observer
+      sql: 'SELECT id,value FROM #cursor_owned'
+      expect:
+        error: true
+        contains:
+        - local temporary table does not exist
+    - connection: owner
+      sql: SELECT id,value FROM scoped_cursor_owner_audit ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          value: 10
+    - connection: owner
+      sql: 'SELECT id,value FROM #cursor_owned ORDER BY id'
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          value: 10
+        - id: 3
+          value: 30
+    - connection: owner
+      sql: ROLLBACK TRANSACTION; SELECT @@TRANCOUNT AS depth,XACT_STATE() AS state
+      expect:
+        rows: 1
+        data:
+        - depth: 0
+          state: 0
+    - connection: observer
+      sql: SELECT id,value FROM scoped_cursor_owner_audit ORDER BY id
+      expect:
+        rows: 0
+        data: []
+    - connection: owner
+      sql: DROP TABLE scoped_cursor_owner_audit
+  setup:
+  - sql: DROP TABLE IF EXISTS scoped_cursor_owner_audit
+  cleanup:
+  - sql: DROP TABLE IF EXISTS scoped_cursor_owner_audit
+- name: Fresh module invocations bind actual scoped rows within one transaction and
+    after commit
+  tds:
+    statements:
+    - sql: "CREATE PROCEDURE scoped_cursor_invocation @value INT AS\nBEGIN\n  CREATE\
+        \ TABLE #invocation_cursor(id INT PRIMARY KEY,value INT);\n  INSERT #invocation_cursor\
+        \ VALUES(1,@value),(3,NULL);\n  DECLARE invocation_cursor CURSOR LOCAL FOR\
+        \ SELECT id,value FROM #invocation_cursor;\n  DECLARE @first_id INT,@first_value\
+        \ INT,@next_id INT,@next_value INT;\n  OPEN invocation_cursor;\n  FETCH NEXT\
+        \ FROM invocation_cursor INTO @first_id,@first_value;\n  UPDATE #invocation_cursor\
+        \ SET value=@value+10 WHERE id=3;\n  FETCH NEXT FROM invocation_cursor INTO\
+        \ @next_id,@next_value;\n  DEALLOCATE invocation_cursor;\n  SELECT @first_id\
+        \ AS first_id,@first_value AS first_value,@next_id AS next_id,@next_value\
+        \ AS next_value;\nEND\n"
+    - sql: BEGIN TRANSACTION
+    - sql: EXEC scoped_cursor_invocation @value=10
+      expect:
+        rows: 1
+        data:
+        - first_id: 1
+          first_value: 10
+          next_id: 3
+          next_value: 20
+    - sql: EXEC scoped_cursor_invocation @value=30
+      expect:
+        rows: 1
+        data:
+        - first_id: 1
+          first_value: 30
+          next_id: 3
+          next_value: 40
+    - sql: COMMIT TRANSACTION
+    - sql: EXEC scoped_cursor_invocation @value=50
+      expect:
+        rows: 1
+        data:
+        - first_id: 1
+          first_value: 50
+          next_id: 3
+          next_value: 60
+    - sql: DROP PROCEDURE scoped_cursor_invocation
+- name: Scoped source lifetime does not manufacture a missing primary key
+  sql: 'CREATE TABLE #cursor_unkeyed(id INT NOT NULL,value INT);
+
+    INSERT #cursor_unkeyed VALUES(1,10),(1,20);
+
+    DECLARE unkeyed_cursor CURSOR FOR SELECT id,value FROM #cursor_unkeyed;
+
+    '
+  expect:
+    error: true
+    contains:
+    - dynamic cursor requires an admitted native primary-key traversal
+- name: Scoped dynamic admission retains the existing external parameter boundary
+  sql: 'CREATE TABLE #cursor_parameter(id INT PRIMARY KEY,value INT);
+
+    INSERT #cursor_parameter VALUES(1,10),(2,20);
+
+    DECLARE @cutoff INT=0;
+
+    DECLARE parameter_cursor CURSOR FOR SELECT id,value FROM #cursor_parameter WHERE
+    id>@cutoff;
+
+    '
+  expect:
+    error: true
+    contains:
+    - dynamic cursor requires an admitted native primary-key traversal
+- name: Scoped dynamic admission still rejects a volatile predicate
+  sql: "CREATE TABLE #cursor_volatile(id INT PRIMARY KEY,value INT);\nINSERT #cursor_volatile\
+    \ VALUES(1,10),(2,20);\nDECLARE volatile_cursor CURSOR FOR\n  SELECT id,value\
+    \ FROM #cursor_volatile WHERE id>0 AND GETDATE()>'1900-01-01';\n"
+  expect:
+    error: true
+    contains:
+    - dynamic cursor requires an admitted native primary-key traversal
+- name: Replacing a scoped source cannot retarget its already open dynamic cursor
+  sql: 'CREATE TABLE #cursor_replaced(id INT PRIMARY KEY,value INT);
+
+    INSERT #cursor_replaced VALUES(1,10);
+
+    DECLARE replacement_cursor CURSOR FOR SELECT id,value FROM #cursor_replaced;
+
+    OPEN replacement_cursor;
+
+    DROP TABLE #cursor_replaced;
+
+    CREATE TABLE #cursor_replaced(id INT PRIMARY KEY,value INT);
+
+    INSERT #cursor_replaced VALUES(9,90);
+
+    DECLARE @error INT;
+
+    BEGIN TRY FETCH NEXT FROM replacement_cursor;
+
+    END TRY BEGIN CATCH SET @error=ERROR_NUMBER(); END CATCH;
+
+    DEALLOCATE replacement_cursor;
+
+    SELECT @error AS error_number,id,value FROM #cursor_replaced;
+
+    '
+  expect:
+    rows: 1
+    data:
+    - error_number: 16943
+      id: 9
+      value: 90
+- name: A collated anti witness excludes every actual right match without duplicating
+    left rows
+  sql: "CREATE TABLE #cursor_binary_left(object_name VARCHAR(20) COLLATE Latin1_General_BIN2\
+    \ NOT NULL,\n  permission_name VARCHAR(20) COLLATE Latin1_General_BIN2 NOT NULL,PRIMARY\
+    \ KEY(object_name,permission_name));\nCREATE TABLE #cursor_binary_right(object_name\
+    \ VARCHAR(20) COLLATE Latin1_General_BIN2 NOT NULL,\n  permission_name VARCHAR(20)\
+    \ COLLATE Latin1_General_BIN2 NOT NULL,PRIMARY KEY(object_name,permission_name));\n\
+    INSERT #cursor_binary_left VALUES('A','SELECT'),('B','UPDATE');\nINSERT #cursor_binary_right\
+    \ VALUES('A','SELECT'),('a','select');\nDECLARE collated_cursor CURSOR FOR\n \
+    \ SELECT l.object_name,l.permission_name FROM #cursor_binary_left l\n  LEFT JOIN\
+    \ #cursor_binary_right r\n    ON l.object_name COLLATE Latin1_General_CI_AS=r.object_name\
+    \ COLLATE Latin1_General_CI_AS\n    AND l.permission_name COLLATE Latin1_General_CI_AS=r.permission_name\
+    \ COLLATE Latin1_General_CI_AS\n  WHERE r.object_name IS NULL;\nDECLARE @name\
+    \ VARCHAR(20),@permission VARCHAR(20);\nOPEN collated_cursor;\nFETCH NEXT FROM\
+    \ collated_cursor INTO @name,@permission;\nDECLARE @first_status INT=@@FETCH_STATUS;\n\
+    FETCH NEXT FROM collated_cursor INTO @name,@permission;\nDECLARE @last_status\
+    \ INT=@@FETCH_STATUS;\nDEALLOCATE collated_cursor;\nSELECT @name AS object_name,@permission\
+    \ AS permission_name,@first_status AS first_status,@last_status AS last_status;\n"
+  expect:
+    rows: 1
+    data:
+    - object_name: B
+      permission_name: UPDATE
+      first_status: 0
+      last_status: -1

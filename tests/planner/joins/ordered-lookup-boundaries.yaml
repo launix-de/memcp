@@ -36,6 +36,10 @@ test_cases:
     sql: "SELECT a.id FROM olb_lookup a JOIN olb_driver b ON b.id=a.id WHERE a.enabled=1 AND b.label IS NOT NULL ORDER BY a.id LIMIT 2"
     expect:
       data: [{id: 999}]
+  - name: A unique lookup supplies its non-key value to the ordered driver
+    sql: SELECT a.id,b.label FROM olb_lookup a JOIN olb_driver b ON b.id=a.id WHERE a.enabled=1 ORDER BY b.label,a.id DESC LIMIT 1
+    expect:
+      data: [{id: 999,label: ordinary}]
 cleanup:
   - sql: "DROP TABLE IF EXISTS olb_lookup"
   - sql: "DROP TABLE IF EXISTS olb_driver"

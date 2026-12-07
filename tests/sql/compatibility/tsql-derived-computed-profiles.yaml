@@ -1,0 +1,190 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  description: OFF arithmetic profiles keep derived exports separate from native computed declarations
+setup:
+- &id002
+  sql: DROP VIEW IF EXISTS derived_profile_view
+- &id003
+  sql: DROP TABLE IF EXISTS derived_profile_candidates
+- &id004
+  sql: DROP TABLE IF EXISTS derived_profile_rows
+- sql: CREATE TABLE derived_profile_rows(id INT PRIMARY KEY,lookup_key INT,denominator INT,value AS (8/denominator))
+- sql: CREATE TABLE derived_profile_candidates(v INT)
+- sql: INSERT derived_profile_rows(id,lookup_key,denominator) VALUES(1,1,2),(2,1,0),(3,2,NULL),(4,NULL,4),(5,5,1)
+- sql: INSERT derived_profile_candidates VALUES(3),(3),(4),(NULL),(9)
+- sql: CREATE VIEW derived_profile_view AS SELECT id,lookup_key,denominator,value FROM derived_profile_rows
+test_cases:
+- name: OFF constant arithmetic retains both NULL conditions
+  syntax: tsql
+  session_id: derived_profile
+  sql: SET ANSI_WARNINGS,ARITHABORT OFF; SELECT 2147483647+1 AS overflowed,8/0 AS divided
+  expect:
+    rows: 1
+    data:
+    - overflowed: null
+      divided: null
+- name: Actual native row arithmetic retains every current NULL coordinate
+  syntax: tsql
+  session_id: derived_profile
+  sql: SET ANSI_WARNINGS,ARITHABORT OFF; SELECT id,lookup_key+2147483647 AS k FROM derived_profile_rows ORDER BY id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      k: null
+    - id: 2
+      k: null
+    - id: 3
+      k: null
+    - id: 4
+      k: null
+    - id: 5
+      k: null
+- name: Derived exports retain NULL arithmetic without a native declaration
+  syntax: tsql
+  session_id: derived_profile
+  sql: SET ANSI_WARNINGS,ARITHABORT OFF; SELECT p.id,p.k FROM (SELECT id,lookup_key+2147483647 AS k FROM derived_profile_rows)
+    p ORDER BY p.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      k: null
+    - id: 2
+      k: null
+    - id: 3
+      k: null
+    - id: 4
+      k: null
+    - id: 5
+      k: null
+- name: A literal NULL derived coordinate preserves every empty COUNT
+  syntax: tsql
+  session_id: derived_profile
+  sql: SET ANSI_WARNINGS,ARITHABORT OFF; SELECT p.id,q.n FROM (SELECT id,CAST(NULL AS INT) AS k FROM derived_profile_rows)
+    p CROSS APPLY (SELECT COUNT(*) AS n FROM derived_profile_candidates c WHERE c.v=p.k) q ORDER BY p.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      n: 0
+    - id: 2
+      n: 0
+    - id: 3
+      n: 0
+    - id: 4
+      n: 0
+    - id: 5
+      n: 0
+- name: Error-produced NULL coordinates preserve every empty COUNT
+  syntax: tsql
+  session_id: derived_profile
+  sql: SET ANSI_WARNINGS,ARITHABORT OFF; SELECT p.id,q.n FROM (SELECT id,lookup_key+2147483647 AS k FROM derived_profile_rows)
+    p CROSS APPLY (SELECT COUNT(*) AS n FROM derived_profile_candidates c WHERE c.v=p.k) q ORDER BY p.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      n: 0
+    - id: 2
+      n: 0
+    - id: 3
+      n: 0
+    - id: 4
+      n: 0
+    - id: 5
+      n: 0
+- name: Inner arithmetic NULL values stay excluded from COUNT
+  syntax: tsql
+  session_id: derived_profile
+  sql: SET ANSI_WARNINGS,ARITHABORT OFF; SELECT p.id,q.n FROM (SELECT id,lookup_key+2 AS k FROM derived_profile_rows) p CROSS
+    APPLY (SELECT COUNT(2147483647+c.v) AS n FROM derived_profile_candidates c WHERE c.v=p.k) q ORDER BY p.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      n: 0
+    - id: 2
+      n: 0
+    - id: 3
+      n: 0
+    - id: 4
+      n: 0
+    - id: 5
+      n: 0
+- name: Native computed columns still expand under the OFF profile
+  syntax: tsql
+  session_id: derived_profile
+  sql: SET ANSI_WARNINGS,ARITHABORT OFF; SELECT id,value FROM derived_profile_rows ORDER BY id
+  expect:
+    rows: 5
+    data: &id001
+    - id: 1
+      value: 4
+    - id: 2
+      value: null
+    - id: 3
+      value: null
+    - id: 4
+      value: 2
+    - id: 5
+      value: 8
+- name: A derived computed export retains its real native computation
+  syntax: tsql
+  session_id: derived_profile
+  sql: SET ANSI_WARNINGS,ARITHABORT OFF; SELECT p.id,p.value FROM (SELECT id,value FROM derived_profile_rows) p ORDER BY p.id
+  expect:
+    rows: 5
+    data: *id001
+- name: Two derived scopes preserve computed values and NULL rows
+  syntax: tsql
+  session_id: derived_profile
+  sql: SET ANSI_WARNINGS,ARITHABORT OFF; SELECT q.id,q.value FROM (SELECT p.id,p.value FROM (SELECT id,value FROM derived_profile_rows)
+    p) q ORDER BY q.id
+  expect:
+    rows: 5
+    data: *id001
+- name: Stored view exports preserve the same computed profile
+  syntax: tsql
+  session_id: derived_profile
+  sql: SET ANSI_WARNINGS,ARITHABORT OFF; SELECT id,value FROM derived_profile_view ORDER BY id
+  expect:
+    rows: 5
+    data: *id001
+- name: The ON profile still reports the original computed divide error
+  syntax: tsql
+  session_id: derived_profile
+  sql: SET ANSI_WARNINGS,ARITHABORT ON; BEGIN TRY SELECT p.value FROM (SELECT id,value FROM derived_profile_rows) p WHERE
+    p.id=2; END TRY BEGIN CATCH SELECT ERROR_NUMBER() AS number; END CATCH;
+  expect:
+    rows: 1
+    data:
+    - number: 8134
+- name: Returning to OFF reads every fresh computed value
+  syntax: tsql
+  session_id: derived_profile
+  sql: SET ANSI_WARNINGS,ARITHABORT OFF; SELECT p.id,p.value FROM (SELECT id,value FROM derived_profile_rows) p ORDER BY p.id
+  expect:
+    rows: 5
+    data: *id001
+- name: An absent alias remains an SQL binding error
+  syntax: tsql
+  session_id: derived_profile
+  sql: SET ANSI_WARNINGS,ARITHABORT OFF; SELECT absent.id FROM derived_profile_rows
+  expect:
+    error: true
+    contains: 'unknown relation alias:'
+- name: An absent derived column remains an SQL binding error
+  syntax: tsql
+  session_id: derived_profile
+  sql: SET ANSI_WARNINGS,ARITHABORT OFF; SELECT p.missing FROM (SELECT id FROM derived_profile_rows) p
+  expect:
+    error: true
+    contains: 'Column does not exist:'
+cleanup:
+- *id002
+- *id003
+- *id004

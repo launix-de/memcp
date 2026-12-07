@@ -489,7 +489,7 @@ test_cases:
             (map (produceN 4096) (lambda (i)
               (list i (concat "trace " (string i) " ns SELECT payload FROM fop_session WHERE id = "
                 (string i) " /* Prüfbericht ÄÖß */ " (string_repeat "abcdef0123456789" 23))))))
-      - scm: "(rebuild (table \"memcp-tests\" false \"sc_concat\" false nil) true false)"
+      - scm: '(rebuild (table "memcp-tests" false "sc_concat" false nil) true false)'
     sql: "SELECT COUNT(*) AS n FROM sc_concat"
     expect: {data: [{n: 4096}]}
 
@@ -526,7 +526,7 @@ test_cases:
             (map (produceN 512) (lambda (i)
               (list i (concat "!Dokument " (string i) ": "
                 (string_repeat "Prüfbericht wartung Gerät 0123456789abcdefghijklmnopqrstuvwxyz " 100))))))
-      - scm: "(rebuild (table \"memcp-tests\" false \"sc_adaptive\" false nil) true false)"
+      - scm: '(rebuild (table "memcp-tests" false "sc_adaptive" false nil) true false)'
     sql: "SHUTDOWN"
     expect: {rows: 0}
 

@@ -239,3 +239,36 @@ func TestIndexPrefixStillCreatesAndBuildsMissingKeys(t *testing.T) {
 		}
 	}
 }
+
+// A prepared public prefix index cannot encode an ADD COLUMN's private initial
+// values. This admission also covers computed keys which read that column.
+func TestPrivateInitialValuesNeverSelectPublicPrefixIndexes(t *testing.T) {
+	owner := &table{}
+	input := nativeTableInput{table: owner, names: &tableColumnNamesSnapshot{
+		appendedInitialInput: &nativeColumnInitialInput{fields: map[string]nativeColumnInitialValue{"added": {}}},
+	}}
+	for _, tc := range []struct {
+		name     string
+		boundary analyzedBoundary
+		want     bool
+	}{
+		{"direct added field", analyzedBoundary{col: "added", matcher: EqualMatcher}, true},
+		{"mapped added field", analyzedBoundary{col: ".mapped", matcher: EqualMatcher, mapCols: []string{"id", "added"}}, true},
+		{"original field", analyzedBoundary{col: "id", matcher: EqualMatcher}, false},
+		{"mapped original field", analyzedBoundary{col: ".mapped", matcher: EqualMatcher, mapCols: []string{"id"}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			access := runtimeScanAccess(analyzedBoundaries{tc.boundary})
+			access.columnInput = input
+			if got := scanAccessHasPrivateInitialInput(access); got != tc.want {
+				t.Fatalf("private initialization classification = %t, want %t", got, tc.want)
+			}
+			if tc.want {
+				shard := &storageShard{t: owner}
+				if index := shard.prepareIndexColumns(access, false, nil); index != nil {
+					t.Fatal("transaction-private initial values reused a public prefix index")
+				}
+			}
+		})
+	}
+}

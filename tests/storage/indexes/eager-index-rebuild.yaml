@@ -151,7 +151,7 @@ test_cases:
     expect: {rows: 1, data: [{id: 49999}]}
 
   - name: "Repartition with a warmed favorite index"
-    scm: "(partitiontable (table \"memcp-tests\" false \"repartition_favorites\" false nil) (list (list \"bucket\" (list 0))))"
+    scm: '(partitiontable (table "memcp-tests" false "repartition_favorites" false nil) (list (list "bucket" (list 0))))'
 
   - name: "First point probe retains favorite after repartition"
     warmup: 0

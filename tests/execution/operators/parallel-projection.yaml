@@ -29,6 +29,7 @@ test_cases:
           (insert (table "memcp-tests" false tbl false nil) '("id" "score")
             (map (produceN 30000) (lambda (i) (list i (* i 7)))))))
         (* 4 30000))
+
   - name: "PP: verify data"
     sql: |
       SELECT

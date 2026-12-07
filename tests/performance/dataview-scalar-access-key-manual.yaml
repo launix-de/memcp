@@ -49,6 +49,7 @@ setup:
             (list (+ i 1) (+ i 1) (+ i 1) (+ (mod i 4) 1)))))
         (rebuild)
         1880)
+
 test_cases:
   - name: "Manual full-size DataView projected scalar access keys"
     max_time: 5

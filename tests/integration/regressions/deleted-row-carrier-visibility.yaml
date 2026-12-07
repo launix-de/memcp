@@ -45,6 +45,7 @@ setup:
       (rebuild (table "memcp-tests" false "drcv_tenant" false nil) true false)
       (rebuild (table "memcp-tests" false "drcv_item" false nil) true false)
       (rebuild (table "memcp-tests" false "drcv_access" false nil) true false))
+
 test_cases:
   - name: "A warm longer base index cannot consume a request-local RecSet boundary"
     scm: |
@@ -78,6 +79,7 @@ test_cases:
       (if (equal? counted 4096)
         "ok"
         (error "a query-local RecSet boundary was aligned with a longer base-index column")))
+
   - name: "Build a RecSet before deleting one of its rows"
     scm: |
       (begin
@@ -126,6 +128,7 @@ test_cases:
           (lambda (id) (equal? id 12)))))
         "ok"
         (error "a RecSet consumer emitted a row deleted after RecSet construction")))
+
   - name: "Bind the unrestricted request session"
     session_id: "drcv_unrestricted"
     sql: "SET @drcv_actor = 101"

@@ -46,6 +46,7 @@ setup:
         (insert (table "memcp-tests" false "ncs_rm_final" false nil) '("id" "value")
           (map (produceN 200) (lambda (i) (list i 4))))
         (rebuild))
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS ncs_acc"
   - sql: "DROP TABLE IF EXISTS ncs_ent"

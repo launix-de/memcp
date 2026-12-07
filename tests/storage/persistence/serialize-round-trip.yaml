@@ -5,315 +5,485 @@
 # invalidation still works after deserialization.
 
 metadata:
-  version: "1.0"
-  description: "StorageComputeProxy serialize round-trip: persist, restart, verify"
+  version: '1.0'
+  description: 'StorageComputeProxy serialize round-trip: persist, restart, verify'
   isolated: true
-
 test_cases:
-  - name: Drop leftover fractional dates
-    sql: DROP TABLE IF EXISTS sr_date_ns
-  - name: Create native fractional date storage
-    sql: CREATE TABLE sr_date_ns (id INT PRIMARY KEY, stamp DATETIME)
-  - name: Insert exact native fractional dates
-    scm: |
-      (insert (table "memcp-tests" false "sr_date_ns" false nil) '("id" "stamp")
-        (list (list 1 (date_from_parts 1700000000 1 17))
-          (list 2 (date_from_parts 1700000000 2 17))
-          (list 3 (date_from_parts -1 999999999 2047))))
-  - name: Date column coercion preserves supplied nanoseconds
-    sql: INSERT INTO sr_date_ns VALUES (4, '2023-11-14 22:13:20.000000003')
-  - name: Begin exact native date rollback
-    session_id: native-date-rollback
-    sql: BEGIN
-  - name: Write fractional date in rolled back transaction
-    session_id: native-date-rollback
-    sql: UPDATE sr_date_ns SET stamp='2023-11-14 22:13:20.999999999' WHERE id=1
-  - name: Roll back fractional date write
-    session_id: native-date-rollback
-    sql: ROLLBACK
-  - name: Begin exact native date commit
-    session_id: native-date-commit
-    sql: BEGIN
-  - name: Write fractional date in committed transaction
-    session_id: native-date-commit
-    sql: UPDATE sr_date_ns SET stamp='2023-11-14 22:13:20.000000004' WHERE id=4
-  - name: Commit fractional date write
-    session_id: native-date-commit
-    sql: COMMIT
-  - name: Crash with native fractional dates in WAL
-    scm: (crash)
-    expect: {interrupted_ok: true}
-  - name: Restart native fractional date WAL
-    action: restart
-  - name: Complete native date rows after WAL replay
-    sql: SELECT id, stamp FROM sr_date_ns ORDER BY id
-    expect:
-      rows: 4
-      data:
-      - {id: 1, stamp: '2023-11-14 22:13:20.000000001'}
-      - {id: 2, stamp: '2023-11-14 22:13:20.000000002'}
-      - {id: 3, stamp: '1969-12-31 23:59:59.999999999'}
-      - {id: 4, stamp: '2023-11-14 22:13:20.000000004'}
-  - name: Rebuild retains native fractional date parts
-    scm: (rebuild true false)
-  - name: Complete native date rows before restart
-    sql: SELECT id, stamp FROM sr_date_ns ORDER BY id
-    expect: &native_date_rows
-      rows: 4
-      data:
-      - {id: 1, stamp: '2023-11-14 22:13:20.000000001'}
-      - {id: 2, stamp: '2023-11-14 22:13:20.000000002'}
-      - {id: 3, stamp: '1969-12-31 23:59:59.999999999'}
-      - {id: 4, stamp: '2023-11-14 22:13:20.000000004'}
-  - name: Native date sort keeps adjacent nanoseconds distinct
-    sql: SELECT id FROM sr_date_ns ORDER BY stamp
-    expect: {rows: 4, data: [{id: 3}, {id: 1}, {id: 2}, {id: 4}]}
-  - name: Nanosecond group equality does not collapse adjacent dates
-    sql: SELECT COUNT(DISTINCT stamp) AS n FROM sr_date_ns
-    expect: {rows: 1, data: [{n: 4}]}
-  - name: Invalid fractional date parts fail
-    scm: (date_from_parts 1700000000 1000000000 0)
-    expect: {error: true}
-
-  # --- Setup ---
-  - name: "Drop leftover table"
-    sql: "DROP TABLE IF EXISTS sr_data"
-
-  - name: "Create base table"
-    sql: "CREATE TABLE sr_data (id INT PRIMARY KEY, category VARCHAR(20), amount INT)"
-
-  - name: "Insert initial data"
-    sql: |
-      INSERT INTO sr_data (id, category, amount) VALUES
-        (1, 'Alpha', 100),
-        (2, 'Alpha', 200),
-        (3, 'Beta', 150),
-        (4, 'Beta', 50),
-        (5, 'Gamma', 300)
-
-  - name: "Create persistent scalar computed column"
-    scm: |
-      (createcolumn (table "memcp-tests" false "sr_data" false nil) "doubled" "INT" '() '()
-        '("amount") (lambda (amount) (* amount 2)))
-  - name: "Baseline: scalar computed values are cached"
-    sql: "SELECT id, doubled FROM sr_data ORDER BY id"
-    expect:
-      rows: 5
-      data: [{id: 1, doubled: 200}, {id: 2, doubled: 400}, {id: 3, doubled: 300}, {id: 4, doubled: 100}, {id: 5, doubled: 600}]
-
-  - name: "Create hidden sloppy table"
-    scm: |
-      (createtable "memcp-tests" ".sr_hidden"
-        (list
-          (list "column" "id" "int" (list "primary") (list))
-          (list "column" "note" "text" (list) (list)))
-        (list "engine" "sloppy")
-        true)
-
-  - name: "Insert hidden sloppy rows"
-    sql: |
-      INSERT INTO `.sr_hidden` (id, note) VALUES
-        (1, 'ephemeral-a'),
-        (2, 'ephemeral-b')
-
-  - name: "Baseline: hidden sloppy table readable"
-    sql: "SELECT COUNT(*) AS c FROM `.sr_hidden`"
-    expect:
-      rows: 1
-      data:
-        - c: 2
-
-  # --- Baseline GROUP BY (creates keytable + StorageComputeProxy) ---
-  - name: "Baseline: SUM per category"
-    sql: "SELECT category, SUM(amount) AS s FROM sr_data GROUP BY category ORDER BY category"
-    expect:
-      rows: 3
-      data:
-        - category: "Alpha"
-          s: 300
-        - category: "Beta"
-          s: 200
-        - category: "Gamma"
-          s: 300
-
-  - name: "Baseline: COUNT per category"
-    sql: "SELECT category, COUNT(*) AS c FROM sr_data GROUP BY category ORDER BY category"
-    expect:
-      rows: 3
-      data:
-        - category: "Alpha"
-          c: 2
-        - category: "Beta"
-          c: 2
-        - category: "Gamma"
-          c: 1
-
-  # --- SHUTDOWN to persist computed columns ---
-  - name: "SHUTDOWN to persist StorageComputeProxy"
-    sql: "SHUTDOWN"
-    restart_timeout: 300
-    expect:
-      rows: 0
-
-  # --- Re-query after restart: must return identical results ---
-  - name: Complete native date rows after restart
-    sql: SELECT id, stamp FROM sr_date_ns ORDER BY id
-    expect: *native_date_rows
-  - name: Exact date parts remain native after restart
-    scm: |
-      (scan nil (table "memcp-tests" false "sr_date_ns" false nil) '() '() '("id")
-        (lambda (id) (equal? id 1)) '("stamp")
-        (lambda (acc stamp)
-          (if (equal? (date_parts stamp) '(1700000000 1 17))
-            (+ acc 1) (error "native date parts changed"))) 0 + false)
-    expect: {data: [1]}
-
-  - name: "After restart: persisted scalar values unchanged"
-    sql: "SELECT id, doubled FROM sr_data ORDER BY id"
-    expect:
-      rows: 5
-      data: [{id: 1, doubled: 200}, {id: 2, doubled: 400}, {id: 3, doubled: 300}, {id: 4, doubled: 100}, {id: 5, doubled: 600}]
-
-  - name: "After restart: SUM per category unchanged"
-    sql: "SELECT category, SUM(amount) AS s FROM sr_data GROUP BY category ORDER BY category"
-    expect:
-      rows: 3
-      data:
-        - category: "Alpha"
-          s: 300
-        - category: "Beta"
-          s: 200
-        - category: "Gamma"
-          s: 300
-
-  - name: "After restart: COUNT per category unchanged"
-    sql: "SELECT category, COUNT(*) AS c FROM sr_data GROUP BY category ORDER BY category"
-    expect:
-      rows: 3
-      data:
-        - category: "Alpha"
-          c: 2
-        - category: "Beta"
-          c: 2
-        - category: "Gamma"
-          c: 1
-
-  - name: "After restart: hidden sloppy table survived shutdown rebuild"
-    sql: "SELECT id, note FROM `.sr_hidden` ORDER BY id"
-    expect:
-      rows: 2
-      data:
-        - id: 1
-          note: "ephemeral-a"
-        - id: 2
-          note: "ephemeral-b"
-
-  # --- DML after restart: verify invalidation still works ---
-  - name: "Insert new row after restart"
-    sql: "INSERT INTO sr_data (id, category, amount) VALUES (6, 'Alpha', 400)"
-
-  - name: "After post-restart INSERT: SUM updated"
-    sql: "SELECT category, SUM(amount) AS s FROM sr_data GROUP BY category ORDER BY category"
-    expect:
-      rows: 3
-      data:
-        - category: "Alpha"
-          s: 700
-        - category: "Beta"
-          s: 200
-        - category: "Gamma"
-          s: 300
-
-  - name: "Update row after restart"
-    sql: "UPDATE sr_data SET amount = 999 WHERE id = 3"
-
-  - name: "After post-restart UPDATE: restored scalar procedure executes"
-    sql: "SELECT id, doubled FROM sr_data ORDER BY id"
-    expect:
-      rows: 6
-      data: [{id: 1, doubled: 200}, {id: 2, doubled: 400}, {id: 3, doubled: 1998}, {id: 4, doubled: 100}, {id: 5, doubled: 600}, {id: 6, doubled: 800}]
-
-  - name: "After post-restart UPDATE: SUM reflects change"
-    sql: "SELECT category, SUM(amount) AS s FROM sr_data GROUP BY category ORDER BY category"
-    expect:
-      rows: 3
-      data:
-        - category: "Alpha"
-          s: 700
-        - category: "Beta"
-          s: 1049
-        - category: "Gamma"
-          s: 300
-
-  - name: "Delete row after restart"
-    sql: "DELETE FROM sr_data WHERE id = 5"
-
-  - name: "After post-restart DELETE: Gamma removed (no source rows)"
-    sql: "SELECT category, SUM(amount) AS s FROM sr_data GROUP BY category ORDER BY category"
-    expect:
-      rows: 2
-      data:
-        - category: "Alpha"
-          s: 700
-        - category: "Beta"
-          s: 1049
-
-  - name: "Insert new hidden sloppy row after restart"
-    sql: "INSERT INTO `.sr_hidden` (id, note) VALUES (3, 'ephemeral-c')"
-
-  - name: "Second SHUTDOWN keeps hidden sloppy table durable"
-    sql: "SHUTDOWN"
-    restart_timeout: 300
-    expect:
-      rows: 0
-
-  - name: "After second restart: hidden sloppy rows still present"
-    sql: "SELECT COUNT(*) AS c FROM `.sr_hidden`"
-    expect:
-      rows: 1
-      data:
-        - c: 3
-
-  - name: Complete native date rows after second restart
-    sql: SELECT id, stamp FROM sr_date_ns ORDER BY id
-    expect: *native_date_rows
-  - name: Cleanup fractional dates
-    sql: DROP TABLE sr_date_ns
-
-  # --- Cleanup ---
-  - name: "After second restart: recomputed scalar value survived"
-    sql: "SELECT doubled FROM sr_data WHERE id = 3"
-    expect: {rows: 1, data: [{doubled: 1998}]}
-
-  - name: "Cleanup sr_data"
-    sql: "DROP TABLE IF EXISTS sr_data"
-  - name: "Cleanup hidden sloppy table"
-    scm: '(droptable "memcp-tests" ".sr_hidden" true)'
-
-  - name: Create fresh MEMORY dates for compression
-    sql: CREATE TABLE sr_memory_dates (id INT, stamp DATETIME) ENGINE=memory
-  - name: Insert complete native fractional MEMORY fixture
-    scm: |
-      (insert (table "memcp-tests" false "sr_memory_dates" false nil) '("id" "stamp")
-        (map (produceN 60000) (lambda (i)
-          (list i (date_from_parts (+ 1700000000 i) (* 500 (mod i 2)) 17)))))
-  - name: Rebuild native dates into compressed RAM without persistence
-    scm: "(rebuild (table \"memcp-tests\" false \"sr_memory_dates\" false nil) true false)"
-  - name: Fresh native dates remain compact before any serialization
-    scm: (< (get_assoc (show "memcp-tests" "sr_memory_dates" true) "base_size_bytes") 60000)
-    expect: {result: true}
-  - name: Compressed MEMORY dates retain every row and exact boundaries
-    sql: SELECT COUNT(*) AS n,SUM(id) AS ids,MIN(stamp) AS first_stamp,MAX(stamp) AS last_stamp FROM sr_memory_dates
-    expect:
-      rows: 1
-      data: [{n: 60000, ids: 1799970000, first_stamp: '2023-11-14 22:13:20', last_stamp: '2023-11-15 14:53:19.0000005'}]
-  - name: Compressed MEMORY values retain native zone and nanos
-    scm: |
-      (scan nil (table "memcp-tests" false "sr_memory_dates" false nil) '() '() '("id")
-        (lambda (id) (equal? id 1)) '("stamp")
-        (lambda (acc stamp)
-          (if (equal? (date_parts stamp) '(1700000001 500 17))
-            (+ acc 1) (error "native MEMORY date parts changed"))) 0 + false)
-    expect: {data: [1]}
-  - name: Cleanup native MEMORY compression fixture
-    sql: DROP TABLE sr_memory_dates
+- name: Drop leftover fractional dates
+  sql: DROP TABLE IF EXISTS sr_date_ns
+- name: Create native fractional date storage
+  sql: CREATE TABLE sr_date_ns (id INT PRIMARY KEY, stamp DATETIME)
+- name: Insert exact native fractional dates
+  scm: |
+    (insert (table "memcp-tests" false "sr_date_ns" false nil) '("id" "stamp")
+      (list (list 1 (date_from_parts 1700000000 1 17))
+        (list 2 (date_from_parts 1700000000 2 17))
+        (list 3 (date_from_parts -1 999999999 2047))))
+- name: Date column coercion preserves supplied nanoseconds
+  sql: INSERT INTO sr_date_ns VALUES (4, '2023-11-14 22:13:20.000000003')
+- name: Begin exact native date rollback
+  session_id: native-date-rollback
+  sql: BEGIN
+- name: Write fractional date in rolled back transaction
+  session_id: native-date-rollback
+  sql: UPDATE sr_date_ns SET stamp='2023-11-14 22:13:20.999999999' WHERE id=1
+- name: Roll back fractional date write
+  session_id: native-date-rollback
+  sql: ROLLBACK
+- name: Begin exact native date commit
+  session_id: native-date-commit
+  sql: BEGIN
+- name: Write fractional date in committed transaction
+  session_id: native-date-commit
+  sql: UPDATE sr_date_ns SET stamp='2023-11-14 22:13:20.000000004' WHERE id=4
+- name: Commit fractional date write
+  session_id: native-date-commit
+  sql: COMMIT
+- name: Crash with native fractional dates in WAL
+  scm: (crash)
+  expect:
+    interrupted_ok: true
+- name: Restart native fractional date WAL
+  action: restart
+- name: Complete native date rows after WAL replay
+  sql: SELECT id, stamp FROM sr_date_ns ORDER BY id
+  expect:
+    rows: 4
+    data:
+    - id: 1
+      stamp: '2023-11-14 22:13:20.000000001'
+    - id: 2
+      stamp: '2023-11-14 22:13:20.000000002'
+    - id: 3
+      stamp: '1969-12-31 23:59:59.999999999'
+    - id: 4
+      stamp: '2023-11-14 22:13:20.000000004'
+- name: Rebuild retains native fractional date parts
+  scm: (rebuild true false)
+- name: Complete native date rows before restart
+  sql: SELECT id, stamp FROM sr_date_ns ORDER BY id
+  expect:
+    rows: 4
+    data:
+    - id: 1
+      stamp: '2023-11-14 22:13:20.000000001'
+    - id: 2
+      stamp: '2023-11-14 22:13:20.000000002'
+    - id: 3
+      stamp: '1969-12-31 23:59:59.999999999'
+    - id: 4
+      stamp: '2023-11-14 22:13:20.000000004'
+- name: Native date sort keeps adjacent nanoseconds distinct
+  sql: SELECT id FROM sr_date_ns ORDER BY stamp
+  expect:
+    rows: 4
+    data:
+    - id: 3
+    - id: 1
+    - id: 2
+    - id: 4
+- name: Nanosecond group equality does not collapse adjacent dates
+  sql: SELECT COUNT(DISTINCT stamp) AS n FROM sr_date_ns
+  expect:
+    rows: 1
+    data:
+    - n: 4
+- name: Invalid fractional date parts fail
+  scm: (date_from_parts 1700000000 1000000000 0)
+  expect:
+    error: true
+- name: Drop leftover table
+  sql: DROP TABLE IF EXISTS sr_data
+- name: Create base table
+  sql: CREATE TABLE sr_data (id INT PRIMARY KEY, category VARCHAR(20), amount INT)
+- name: Insert initial data
+  sql: |
+    INSERT INTO sr_data (id, category, amount) VALUES
+      (1, 'Alpha', 100),
+      (2, 'Alpha', 200),
+      (3, 'Beta', 150),
+      (4, 'Beta', 50),
+      (5, 'Gamma', 300)
+- name: Create persistent scalar computed column
+  scm: |
+    (createcolumn (table "memcp-tests" false "sr_data" false nil) "doubled" "INT" '() '()
+      '("amount") (lambda (amount) (* amount 2)))
+- name: 'Baseline: scalar computed values are cached'
+  sql: SELECT id, doubled FROM sr_data ORDER BY id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      doubled: 200
+    - id: 2
+      doubled: 400
+    - id: 3
+      doubled: 300
+    - id: 4
+      doubled: 100
+    - id: 5
+      doubled: 600
+- name: Create hidden sloppy table
+  scm: |
+    (createtable "memcp-tests" ".sr_hidden"
+      (list
+        (list "column" "id" "int" (list "primary") (list))
+        (list "column" "note" "text" (list) (list)))
+      (list "engine" "sloppy")
+      true)
+- name: Insert hidden sloppy rows
+  sql: |
+    INSERT INTO `.sr_hidden` (id, note) VALUES
+      (1, 'ephemeral-a'),
+      (2, 'ephemeral-b')
+- name: 'Baseline: hidden sloppy table readable'
+  sql: SELECT COUNT(*) AS c FROM `.sr_hidden`
+  expect:
+    rows: 1
+    data:
+    - c: 2
+- name: 'Baseline: SUM per category'
+  sql: SELECT category, SUM(amount) AS s FROM sr_data GROUP BY category ORDER BY category
+  expect:
+    rows: 3
+    data:
+    - category: Alpha
+      s: 300
+    - category: Beta
+      s: 200
+    - category: Gamma
+      s: 300
+- name: 'Baseline: COUNT per category'
+  sql: SELECT category, COUNT(*) AS c FROM sr_data GROUP BY category ORDER BY category
+  expect:
+    rows: 3
+    data:
+    - category: Alpha
+      c: 2
+    - category: Beta
+      c: 2
+    - category: Gamma
+      c: 1
+- name: SHUTDOWN to persist StorageComputeProxy
+  sql: SHUTDOWN
+  restart_timeout: 300
+  expect:
+    rows: 0
+- name: Complete native date rows after restart
+  sql: SELECT id, stamp FROM sr_date_ns ORDER BY id
+  expect:
+    rows: 4
+    data:
+    - id: 1
+      stamp: '2023-11-14 22:13:20.000000001'
+    - id: 2
+      stamp: '2023-11-14 22:13:20.000000002'
+    - id: 3
+      stamp: '1969-12-31 23:59:59.999999999'
+    - id: 4
+      stamp: '2023-11-14 22:13:20.000000004'
+- name: Exact date parts remain native after restart
+  scm: |
+    (scan nil (table "memcp-tests" false "sr_date_ns" false nil) '() '() '("id")
+      (lambda (id) (equal? id 1)) '("stamp")
+      (lambda (acc stamp)
+        (if (equal? (date_parts stamp) '(1700000000 1 17))
+          (+ acc 1) (error "native date parts changed"))) 0 + false)
+  expect:
+    data:
+    - 1
+- name: 'After restart: persisted scalar values unchanged'
+  sql: SELECT id, doubled FROM sr_data ORDER BY id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      doubled: 200
+    - id: 2
+      doubled: 400
+    - id: 3
+      doubled: 300
+    - id: 4
+      doubled: 100
+    - id: 5
+      doubled: 600
+- name: 'After restart: SUM per category unchanged'
+  sql: SELECT category, SUM(amount) AS s FROM sr_data GROUP BY category ORDER BY category
+  expect:
+    rows: 3
+    data:
+    - category: Alpha
+      s: 300
+    - category: Beta
+      s: 200
+    - category: Gamma
+      s: 300
+- name: 'After restart: COUNT per category unchanged'
+  sql: SELECT category, COUNT(*) AS c FROM sr_data GROUP BY category ORDER BY category
+  expect:
+    rows: 3
+    data:
+    - category: Alpha
+      c: 2
+    - category: Beta
+      c: 2
+    - category: Gamma
+      c: 1
+- name: 'After restart: hidden sloppy table survived shutdown rebuild'
+  sql: SELECT id, note FROM `.sr_hidden` ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      note: ephemeral-a
+    - id: 2
+      note: ephemeral-b
+- name: Insert new row after restart
+  sql: INSERT INTO sr_data (id, category, amount) VALUES (6, 'Alpha', 400)
+- name: 'After post-restart INSERT: SUM updated'
+  sql: SELECT category, SUM(amount) AS s FROM sr_data GROUP BY category ORDER BY category
+  expect:
+    rows: 3
+    data:
+    - category: Alpha
+      s: 700
+    - category: Beta
+      s: 200
+    - category: Gamma
+      s: 300
+- name: Update row after restart
+  sql: UPDATE sr_data SET amount = 999 WHERE id = 3
+- name: 'After post-restart UPDATE: restored scalar procedure executes'
+  sql: SELECT id, doubled FROM sr_data ORDER BY id
+  expect:
+    rows: 6
+    data:
+    - id: 1
+      doubled: 200
+    - id: 2
+      doubled: 400
+    - id: 3
+      doubled: 1998
+    - id: 4
+      doubled: 100
+    - id: 5
+      doubled: 600
+    - id: 6
+      doubled: 800
+- name: 'After post-restart UPDATE: SUM reflects change'
+  sql: SELECT category, SUM(amount) AS s FROM sr_data GROUP BY category ORDER BY category
+  expect:
+    rows: 3
+    data:
+    - category: Alpha
+      s: 700
+    - category: Beta
+      s: 1049
+    - category: Gamma
+      s: 300
+- name: Delete row after restart
+  sql: DELETE FROM sr_data WHERE id = 5
+- name: 'After post-restart DELETE: Gamma removed (no source rows)'
+  sql: SELECT category, SUM(amount) AS s FROM sr_data GROUP BY category ORDER BY category
+  expect:
+    rows: 2
+    data:
+    - category: Alpha
+      s: 700
+    - category: Beta
+      s: 1049
+- name: Insert new hidden sloppy row after restart
+  sql: INSERT INTO `.sr_hidden` (id, note) VALUES (3, 'ephemeral-c')
+- name: Second SHUTDOWN keeps hidden sloppy table durable
+  sql: SHUTDOWN
+  restart_timeout: 300
+  expect:
+    rows: 0
+- name: 'After second restart: hidden sloppy rows still present'
+  sql: SELECT COUNT(*) AS c FROM `.sr_hidden`
+  expect:
+    rows: 1
+    data:
+    - c: 3
+- name: Complete native date rows after second restart
+  sql: SELECT id, stamp FROM sr_date_ns ORDER BY id
+  expect:
+    rows: 4
+    data:
+    - id: 1
+      stamp: '2023-11-14 22:13:20.000000001'
+    - id: 2
+      stamp: '2023-11-14 22:13:20.000000002'
+    - id: 3
+      stamp: '1969-12-31 23:59:59.999999999'
+    - id: 4
+      stamp: '2023-11-14 22:13:20.000000004'
+- name: Cleanup fractional dates
+  sql: DROP TABLE sr_date_ns
+- name: 'After second restart: recomputed scalar value survived'
+  sql: SELECT doubled FROM sr_data WHERE id = 3
+  expect:
+    rows: 1
+    data:
+    - doubled: 1998
+- name: Cleanup sr_data
+  sql: DROP TABLE IF EXISTS sr_data
+- name: Cleanup hidden sloppy table
+  scm: (droptable "memcp-tests" ".sr_hidden" true)
+- name: Create mixed native scalar computation fixture
+  sql: CREATE TABLE sr_mixed_clock (id INT PRIMARY KEY, base INT)
+- name: Seed mixed computation inputs
+  sql: INSERT INTO sr_mixed_clock VALUES (1,1),(2,2),(3,3)
+- name: Declare mixed calendar text and NULL computation
+  scm: |
+    (createcolumn (table "memcp-tests" false "sr_mixed_clock" false nil) "derived" "ANY" '() '()
+      '("base") (lambda (base)
+        (if (equal? base 1) (parse_date "9999-12-31 23:59:59.1234567")
+          (equal? base 2) "ordinary text" nil)))
+- name: Warm and check mixed computed scalar values
+  scm: |
+    (scan nil (table "memcp-tests" false "sr_mixed_clock" false nil) '() '() '() (lambda () true)
+      '("base" "derived") (lambda (total base derived)
+        (if (if (equal? base 1) (and (number? derived) (equal? (date_parts derived) '(253402300799 123456700 0)))
+              (equal? base 2) (equal? derived "ordinary text") (nil? derived))
+          (+ total 1) (error "mixed computed value changed"))) 0 +)
+  expect:
+    result: 3
+- name: Rebuild warmed mixed computation
+  scm: (rebuild (table "memcp-tests" false "sr_mixed_clock" false nil) true false)
+- name: Persist mixed computation and its enclosing validity state
+  sql: SHUTDOWN
+- name: Restart retains mixed calendar text NULL and enclosing validity
+  scm: |
+    (scan nil (table "memcp-tests" false "sr_mixed_clock" false nil) '() '() '() (lambda () true)
+      '("base" "derived") (lambda (total base derived)
+        (if (if (equal? base 1) (and (number? derived) (equal? (date_parts derived) '(253402300799 123456700 0)))
+              (equal? base 2) (equal? derived "ordinary text") (nil? derived))
+          (+ total 1) (error "reloaded mixed computation changed"))) 0 +)
+  expect:
+    result: 3
+- name: Invalidate a reloaded mixed computation
+  sql: UPDATE sr_mixed_clock SET base=2 WHERE id=1
+  expect:
+    affected_rows: 1
+- name: Reloaded recipe recomputes after its source changes
+  sql: SELECT derived FROM sr_mixed_clock WHERE id=1
+  expect:
+    data:
+    - derived: ordinary text
+- name: Drop mixed computation fixture
+  sql: DROP TABLE sr_mixed_clock
+- name: Create bounded computed tuple inputs
+  sql: CREATE TABLE sr_tuple_data (id INT PRIMARY KEY, value INT)
+- name: Seed distinct bounded tuple inputs
+  sql: INSERT INTO sr_tuple_data VALUES (1,10),(2,20)
+- name: Rebuild scalar inputs before declaring the tuple computation
+  scm: (rebuild (table "memcp-tests" false "sr_tuple_data" false nil) true false)
+- name: Declare a computed tuple with a nullable field
+  scm: |
+    (createcolumn (table "memcp-tests" false "sr_tuple_data" false nil) "packet" "ANY" '() '()
+      '("value") (lambda (value) (list true value (if (equal? value 10) "ten" nil))))
+- name: Computed tuple values preserve all fields before rebuild
+  sql: SELECT id,packet FROM sr_tuple_data ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      packet:
+      - true
+      - 10
+      - ten
+    - id: 2
+      packet:
+      - true
+      - 20
+      - null
+- name: Rebuild the warmed computed tuples
+  scm: (rebuild (table "memcp-tests" false "sr_tuple_data" false nil) true false)
+- name: Rebuilt computed tuples preserve complete values and NULL fields
+  sql: SELECT id,packet FROM sr_tuple_data ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      packet:
+      - true
+      - 10
+      - ten
+    - id: 2
+      packet:
+      - true
+      - 20
+      - null
+- name: Persist the rebuilt computed tuples
+  sql: SHUTDOWN
+- name: Reloaded computed tuples preserve complete values and NULL fields
+  sql: SELECT id,packet FROM sr_tuple_data ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      packet:
+      - true
+      - 10
+      - ten
+    - id: 2
+      packet:
+      - true
+      - 20
+      - null
+- name: Invalidate one reloaded computed tuple
+  sql: UPDATE sr_tuple_data SET value=30 WHERE id=1
+  expect:
+    affected_rows: 1
+- name: Updated tuples preserve recomputed values and untouched tuple fields
+  sql: SELECT id,packet FROM sr_tuple_data ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      packet:
+      - true
+      - 30
+      - null
+    - id: 2
+      packet:
+      - true
+      - 20
+      - null
+- name: Drop the computed tuple fixture
+  sql: DROP TABLE sr_tuple_data
+- name: Create fresh MEMORY dates for compression
+  sql: CREATE TABLE sr_memory_dates (id INT, stamp DATETIME) ENGINE=memory
+- name: Insert complete native fractional MEMORY fixture
+  scm: |
+    (insert (table "memcp-tests" false "sr_memory_dates" false nil) '("id" "stamp")
+      (map (produceN 60000) (lambda (i)
+        (list i (date_from_parts (+ 1700000000 i) (* 500 (mod i 2)) 17)))))
+- name: Rebuild native dates into compressed RAM without persistence
+  scm: (rebuild (table "memcp-tests" false "sr_memory_dates" false nil) true false)
+- name: Fresh native dates remain compact before any serialization
+  scm: (< (get_assoc (show "memcp-tests" "sr_memory_dates" true) "base_size_bytes") 60000)
+  expect:
+    result: true
+- name: Compressed MEMORY dates retain every row and exact boundaries
+  sql: SELECT COUNT(*) AS n,SUM(id) AS ids,MIN(stamp) AS first_stamp,MAX(stamp) AS last_stamp FROM sr_memory_dates
+  expect:
+    rows: 1
+    data:
+    - n: 60000
+      ids: 1799970000
+      first_stamp: '2023-11-14 22:13:20'
+      last_stamp: '2023-11-15 14:53:19.0000005'
+- name: Compressed MEMORY values retain native zone and nanos
+  scm: |
+    (scan nil (table "memcp-tests" false "sr_memory_dates" false nil) '() '() '("id")
+      (lambda (id) (equal? id 1)) '("stamp")
+      (lambda (acc stamp)
+        (if (equal? (date_parts stamp) '(1700000001 500 17))
+          (+ acc 1) (error "native MEMORY date parts changed"))) 0 + false)
+  expect:
+    data:
+    - 1
+- name: Cleanup native MEMORY compression fixture
+  sql: DROP TABLE sr_memory_dates

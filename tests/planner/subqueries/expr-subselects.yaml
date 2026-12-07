@@ -1,4 +1,6 @@
-# Copyright (C) 2026 Carl-Philip Hänsch
+# Copyright (C) 2026 Carl-Philip Haensch
+# Subselects in expressions (IN/EXISTS/scalar)
+
 metadata:
   version: '1.0'
   description: IN/EXISTS and scalar subselects supported
@@ -51,6 +53,8 @@ setup:
 test_cases:
 - name: Cold group initialization keeps transaction-local rows out of other sessions
   session_id: es_cache_isolation_writer
+  cleanup:
+  - sql: ROLLBACK
   steps:
   - session_id: es_cache_isolation_writer
     sql: START ACID TRANSACTION
@@ -70,7 +74,8 @@ test_cases:
     expect:
       rows: 0
   - session_id: es_cache_isolation_writer
-    sql: SELECT (SELECT SUM(i.amount) FROM es_cache_tx i WHERE i.bucket=e.bucket AND i.state='pending') AS total FROM es_cache_tx e WHERE e.id=1
+    sql: SELECT (SELECT SUM(i.amount) FROM es_cache_tx i WHERE i.bucket=e.bucket AND i.state='pending') AS total FROM es_cache_tx
+      e WHERE e.id=1
     expect:
       rows: 1
       data:
@@ -78,7 +83,8 @@ test_cases:
       contains:
       - '777'
   - session_id: es_cache_isolation_reader
-    sql: SELECT (SELECT SUM(i.amount) FROM es_cache_tx i WHERE i.bucket=e.bucket AND i.state='pending') AS total FROM es_cache_tx e WHERE e.id=1
+    sql: SELECT (SELECT SUM(i.amount) FROM es_cache_tx i WHERE i.bucket=e.bucket AND i.state='pending') AS total FROM es_cache_tx
+      e WHERE e.id=1
     expect:
       rows: 1
       data:
@@ -94,7 +100,8 @@ test_cases:
     expect:
       rows: 0
   - session_id: es_cache_isolation_reader
-    sql: SELECT (SELECT SUM(i.amount) FROM es_cache_tx i WHERE i.bucket=e.bucket AND i.state='pending') AS total FROM es_cache_tx e WHERE e.id=1
+    sql: SELECT (SELECT SUM(i.amount) FROM es_cache_tx i WHERE i.bucket=e.bucket AND i.state='pending') AS total FROM es_cache_tx
+      e WHERE e.id=1
     expect:
       rows: 1
       data:
@@ -103,15 +110,14 @@ test_cases:
       - None
       not_contains:
       - '777'
-  cleanup:
-  - sql: ROLLBACK
 - name: Warm group cache preserves other-session visibility through rollback
   session_id: es_cache_isolation_writer
+  cleanup:
+  - sql: ROLLBACK
   steps:
   - session_id: es_cache_isolation_reader
-    sql: SELECT bucket,SUM(amount) AS total FROM es_cache_tx GROUP BY bucket
+    sql: SELECT bucket,SUM(amount) AS total FROM es_cache_tx GROUP BY bucket ORDER BY bucket
     expect:
-      unordered: true
       rows: 2
       data:
       - bucket: 0
@@ -130,9 +136,8 @@ test_cases:
     expect:
       affected_rows: 1
   - session_id: es_cache_isolation_writer
-    sql: SELECT bucket,SUM(amount) AS total FROM es_cache_tx GROUP BY bucket
+    sql: SELECT bucket,SUM(amount) AS total FROM es_cache_tx GROUP BY bucket ORDER BY bucket
     expect:
-      unordered: true
       rows: 2
       data:
       - bucket: 0
@@ -143,9 +148,8 @@ test_cases:
       - '807'
       - '20'
   - session_id: es_cache_isolation_reader
-    sql: SELECT bucket,SUM(amount) AS total FROM es_cache_tx GROUP BY bucket
+    sql: SELECT bucket,SUM(amount) AS total FROM es_cache_tx GROUP BY bucket ORDER BY bucket
     expect:
-      unordered: true
       rows: 2
       data:
       - bucket: 0
@@ -160,9 +164,8 @@ test_cases:
   - session_id: es_cache_isolation_writer
     sql: ROLLBACK
   - session_id: es_cache_isolation_reader
-    sql: SELECT bucket,SUM(amount) AS total FROM es_cache_tx GROUP BY bucket
+    sql: SELECT bucket,SUM(amount) AS total FROM es_cache_tx GROUP BY bucket ORDER BY bucket
     expect:
-      unordered: true
       rows: 2
       data:
       - bucket: 0
@@ -174,36 +177,24 @@ test_cases:
       - '20'
       not_contains:
       - '807'
-  cleanup:
-  - sql: ROLLBACK
 - name: Canonical scalar cache rows survive consumer rollback after initialization
   setup:
-  - scm: |
-      (begin
-        (define src (sql_capture_source_declarations (list "e" "memcp-tests" "es_cache_tx" false nil nil) nil nil false))
-        (define ag (list (list (quote get_column) "e" false "amount" false) (quote +) 0))
-        (define value_col (aggregate_col_name_using src ag))
-        (createtable "memcp-tests" ".cache-scalar-lifecycle"
-          (list (list "unique" "group" (list "k0"))
-            (list "column" "k0" "int" (list) (list))
-            (list "column" value_col "any" (list) (list)))
-          '("engine" "cache")))
+  - scm: "(begin\n  (define src (list \"e\" \"memcp-tests\" \"es_cache_tx\" false nil (sql_relation_declarations \"memcp-tests\"\
+      \ \"es_cache_tx\" nil)))\n  (define ag (list (list (quote get_column) \"e\" false \"amount\" false) (quote +) 0))\n\
+      \  (define value_col (aggregate_col_name_using src ag))\n  (createtable \"memcp-tests\" \".cache-scalar-lifecycle\"\n\
+      \    (list (list \"unique\" \"group\" (list \"k0\"))\n      (list \"column\" \"k0\" \"int\" (list) (list))\n      (list\
+      \ \"column\" value_col \"any\" (list) (list)))\n    '(\"engine\" \"cache\")))\n"
   steps:
-  - scm: |
-      (begin
-        (define source (sql_capture_source_declarations (list "e" "memcp-tests" "es_cache_tx" false nil nil) nil nil false))
-        (define ag (list (list (quote get_column) "e" false "amount" false) (quote +) 0))
-        (define fill (sql_queryplan_compile_formula nil
-          (build_base_group_into_plan "memcp-tests" "es_cache_tx" "e" source ".cache-scalar-lifecycle" '(1) '("k0") true (list ag) (list)) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs))))
-        (define consumer (newsession))
-        (with_autocommit consumer nil 0 "scalar cache consumer" (lambda (tx)
-          (begin
-            (initialize_cache_table tx (table "memcp-tests" false ".cache-scalar-lifecycle" false nil)
-              (list (table "memcp-tests" false "es_cache_tx" false nil))
-              (lambda (_tx) true)
-              (lambda (tx) (sql_execute_formula consumer tx fill (lambda (_row) true) (lambda (_fields) true) '()))
-              (lambda (_tx) true))
-            (error "consumer failed after canonical scalar initialization")))))
+  - scm: "(begin\n  (define source (list \"e\" \"memcp-tests\" \"es_cache_tx\" false nil (sql_relation_declarations \"memcp-tests\"\
+      \ \"es_cache_tx\" nil)))\n  (define ag (list (list (quote get_column) \"e\" false \"amount\" false) (quote +) 0))\n\
+      \  (define stage (make_group_stage \"scalar-lifecycle\" source (list) '(1) (list ag)\n    nil (list) (list) nil nil\
+      \ (list)))\n  (define fill (sql_queryplan_compile_formula nil\n    (build_base_group_into_plan stage \".cache-scalar-lifecycle\"\
+      \ '(1) '(\"k0\") true (list ag)) (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_inputs)))\n  (define consumer\
+      \ (newsession))\n  (with_autocommit consumer nil 0 \"scalar cache consumer\" (lambda (tx)\n    (begin\n      (initialize_cache_table\
+      \ tx (table \"memcp-tests\" false \".cache-scalar-lifecycle\" false tx)\n        (list (table \"memcp-tests\" false\
+      \ \"es_cache_tx\" false tx))\n        (lambda (_tx) true)\n        (lambda (tx) (sql_execute_formula consumer tx fill\
+      \ (lambda (_row) true) (lambda (_fields) true) (list)))\n        (lambda (_tx) true))\n      (error \"consumer failed\
+      \ after canonical scalar initialization\")))))\n"
     expect:
       error: true
   - sql: SELECT k0 FROM `.cache-scalar-lifecycle`
@@ -211,7 +202,9 @@ test_cases:
       rows: 1
       contains:
       - '1'
-  - scm: "(initialize_cache_table nil (table \"memcp-tests\" false \".cache-scalar-lifecycle\" false nil)\n  (list (table \"memcp-tests\" false \"es_cache_tx\" false nil))\n  (lambda (_tx) (error \"ready scalar cache must not register again\"))\n  (lambda (_tx) (error \"ready scalar cache must not fill again\"))\n  (lambda (_tx) true))\n"
+  - scm: "(initialize_cache_table nil (table \"memcp-tests\" false \".cache-scalar-lifecycle\" false nil)\n  (list (table\
+      \ \"memcp-tests\" false \"es_cache_tx\" false nil))\n  (lambda (_tx) (error \"ready scalar cache must not register again\"\
+      ))\n  (lambda (_tx) (error \"ready scalar cache must not fill again\"))\n  (lambda (_tx) true))\n"
     expect:
       rows: 1
       contains:
@@ -220,7 +213,8 @@ test_cases:
   - sql: DROP TABLE `.cache-scalar-lifecycle`
 - name: Global aggregate cache remains initialized after a consumer cardinality error
   steps:
-  - sql: SELECT (SELECT SUM(amount) FROM es_cache_tx) AS total, (SELECT val FROM t2 WHERE owner=2) AS invalid_scalar FROM es_cache_tx WHERE id=1
+  - sql: SELECT (SELECT SUM(amount) FROM es_cache_tx) AS total, (SELECT val FROM t2 WHERE owner=2) AS invalid_scalar FROM
+      es_cache_tx WHERE id=1
     expect:
       error: true
   - sql: SELECT (SELECT SUM(amount) FROM es_cache_tx) AS total FROM es_cache_tx WHERE id=1
@@ -230,7 +224,8 @@ test_cases:
       - total: 60
       contains:
       - '60'
-  - sql: SELECT (SELECT SUM(amount) FROM es_cache_tx) AS total, (SELECT val FROM t2 WHERE owner=2) AS invalid_scalar FROM es_cache_tx WHERE id=1
+  - sql: SELECT (SELECT SUM(amount) FROM es_cache_tx) AS total, (SELECT val FROM t2 WHERE owner=2) AS invalid_scalar FROM
+      es_cache_tx WHERE id=1
     expect:
       error: true
   - sql: SELECT (SELECT SUM(amount) FROM es_cache_tx) AS total FROM es_cache_tx WHERE id=1
@@ -446,7 +441,9 @@ test_cases:
     - x: 4
       cnt: 1
 - name: Scalar subselect in boolean NULL-or-equals expression
-  sql: 'SELECT COUNT(1) AS cnt FROM es_doc WHERE (((((SELECT Tables_Doc_defaultDoctype FROM userconfig WHERE userconfig.ID = 1 LIMIT 1)) IS NULL) AND ((es_doc.type) IS NULL)) OR ((es_doc.type) = ((SELECT Tables_Doc_defaultDoctype FROM userconfig WHERE userconfig.ID = 1 LIMIT 1)))) AND (NOT (es_doc.archive))
+  sql: 'SELECT COUNT(1) AS cnt FROM es_doc WHERE (((((SELECT Tables_Doc_defaultDoctype FROM userconfig WHERE userconfig.ID
+    = 1 LIMIT 1)) IS NULL) AND ((es_doc.type) IS NULL)) OR ((es_doc.type) = ((SELECT Tables_Doc_defaultDoctype FROM userconfig
+    WHERE userconfig.ID = 1 LIMIT 1)))) AND (NOT (es_doc.archive))
 
     '
   expect:
@@ -454,7 +451,9 @@ test_cases:
     data:
     - cnt: 1
 - name: Scalar COUNT subselect in SELECT list with outer FROM table
-  sql: 'SELECT 1, (SELECT COUNT(1) FROM es_doc WHERE (((((SELECT Tables_Doc_defaultDoctype FROM userconfig WHERE userconfig.ID = 1 LIMIT 1)) IS NULL) AND ((es_doc.type) IS NULL)) OR ((es_doc.type) = ((SELECT Tables_Doc_defaultDoctype FROM userconfig WHERE userconfig.ID = 1 LIMIT 1)))) AND (NOT (es_doc.archive)) LIMIT 1) AS badgeDoc FROM login WHERE ID = 1
+  sql: 'SELECT 1, (SELECT COUNT(1) FROM es_doc WHERE (((((SELECT Tables_Doc_defaultDoctype FROM userconfig WHERE userconfig.ID
+    = 1 LIMIT 1)) IS NULL) AND ((es_doc.type) IS NULL)) OR ((es_doc.type) = ((SELECT Tables_Doc_defaultDoctype FROM userconfig
+    WHERE userconfig.ID = 1 LIMIT 1)))) AND (NOT (es_doc.archive)) LIMIT 1) AS badgeDoc FROM login WHERE ID = 1
 
     '
   expect:
@@ -462,7 +461,10 @@ test_cases:
     data:
     - badgeDoc: 1
 - name: Sibling scalar subselects in outer projection stay isolated
-  sql: 'SELECT (SELECT COUNT(1) FROM es_doc WHERE (((((SELECT Tables_Doc_defaultDoctype FROM userconfig WHERE userconfig.ID = 1 LIMIT 1)) IS NULL) AND ((es_doc.type) IS NULL)) OR ((es_doc.type) = ((SELECT Tables_Doc_defaultDoctype FROM userconfig WHERE userconfig.ID = 1 LIMIT 1)))) AND (NOT (es_doc.archive)) LIMIT 1) AS badgeDoc, (SELECT SUM(1) FROM t2 WHERE owner = 2 LIMIT 1) AS siblingCount FROM login WHERE ID = 1
+  sql: 'SELECT (SELECT COUNT(1) FROM es_doc WHERE (((((SELECT Tables_Doc_defaultDoctype FROM userconfig WHERE userconfig.ID
+    = 1 LIMIT 1)) IS NULL) AND ((es_doc.type) IS NULL)) OR ((es_doc.type) = ((SELECT Tables_Doc_defaultDoctype FROM userconfig
+    WHERE userconfig.ID = 1 LIMIT 1)))) AND (NOT (es_doc.archive)) LIMIT 1) AS badgeDoc, (SELECT SUM(1) FROM t2 WHERE owner
+    = 2 LIMIT 1) AS siblingCount FROM login WHERE ID = 1
 
     '
   expect:
@@ -471,7 +473,9 @@ test_cases:
     - badgeDoc: 1
       siblingCount: 2
 - name: Derived table star keeps aliases built from doubly nested scalar subselects
-  sql: "SELECT t.* FROM (\n  SELECT\n    id,\n    (SELECT file FROM es_doc_revision WHERE es_doc = es_doc.id ORDER BY created DESC LIMIT 1) AS file,\n    (SELECT filename FROM es_fop_files\n      WHERE id = (\n        SELECT file FROM es_doc_revision WHERE es_doc = es_doc.id ORDER BY created DESC LIMIT 1\n      )\n    ) AS filename\n  FROM es_doc\n) AS t ORDER BY id\n"
+  sql: "SELECT t.* FROM (\n  SELECT\n    id,\n    (SELECT file FROM es_doc_revision WHERE es_doc = es_doc.id ORDER BY created\
+    \ DESC LIMIT 1) AS file,\n    (SELECT filename FROM es_fop_files\n      WHERE id = (\n        SELECT file FROM es_doc_revision\
+    \ WHERE es_doc = es_doc.id ORDER BY created DESC LIMIT 1\n      )\n    ) AS filename\n  FROM es_doc\n) AS t ORDER BY id\n"
   expect:
     rows: 2
     data:
@@ -509,7 +513,9 @@ test_cases:
   - sql: DROP TABLE IF EXISTS expr32_ns_cmp_src
   - sql: DROP TABLE IF EXISTS expr32_ns_cmp_rev
   - sql: DROP TABLE IF EXISTS expr32_ns_cmp_file
-  sql: "SELECT\n  (((SELECT f.mime FROM expr32_ns_cmp_file f\n  WHERE f.ID = (\n    SELECT r.file FROM expr32_ns_cmp_rev r WHERE r.src = expr32_ns_cmp_src.ID ORDER BY r.created DESC LIMIT 1\n  )\n  LIMIT 1)) = ('application/pdf')) AS is_pdf\nFROM expr32_ns_cmp_src WHERE ID = 2\n"
+  sql: "SELECT\n  (((SELECT f.mime FROM expr32_ns_cmp_file f\n  WHERE f.ID = (\n    SELECT r.file FROM expr32_ns_cmp_rev r\
+    \ WHERE r.src = expr32_ns_cmp_src.ID ORDER BY r.created DESC LIMIT 1\n  )\n  LIMIT 1)) = ('application/pdf')) AS is_pdf\n\
+    FROM expr32_ns_cmp_src WHERE ID = 2\n"
   expect:
     rows: 1
     data:
@@ -529,7 +535,11 @@ test_cases:
   - sql: DROP TABLE IF EXISTS expr32_ns_proj_src
   - sql: DROP TABLE IF EXISTS expr32_ns_proj_rev
   - sql: DROP TABLE IF EXISTS expr32_ns_proj_file
-  sql: "SELECT\n  (((SELECT f.mime FROM expr32_ns_proj_file f\n  WHERE f.ID = (\n    SELECT r.file FROM expr32_ns_proj_rev r WHERE r.src = expr32_ns_proj_src.ID ORDER BY r.created DESC LIMIT 1\n  )\n  LIMIT 1)) = ('application/pdf')) AS is_pdf,\n  (SELECT f.filename FROM expr32_ns_proj_file f\n  WHERE f.ID = (\n    SELECT r.file FROM expr32_ns_proj_rev r WHERE r.src = expr32_ns_proj_src.ID ORDER BY r.created DESC LIMIT 1\n  )\n  LIMIT 1) AS filename\nFROM expr32_ns_proj_src WHERE ID = 2\n"
+  sql: "SELECT\n  (((SELECT f.mime FROM expr32_ns_proj_file f\n  WHERE f.ID = (\n    SELECT r.file FROM expr32_ns_proj_rev\
+    \ r WHERE r.src = expr32_ns_proj_src.ID ORDER BY r.created DESC LIMIT 1\n  )\n  LIMIT 1)) = ('application/pdf')) AS is_pdf,\n\
+    \  (SELECT f.filename FROM expr32_ns_proj_file f\n  WHERE f.ID = (\n    SELECT r.file FROM expr32_ns_proj_rev r WHERE\
+    \ r.src = expr32_ns_proj_src.ID ORDER BY r.created DESC LIMIT 1\n  )\n  LIMIT 1) AS filename\nFROM expr32_ns_proj_src\
+    \ WHERE ID = 2\n"
   expect:
     rows: 1
     data:
@@ -554,7 +564,15 @@ test_cases:
   - sql: DROP TABLE IF EXISTS expr32_view_rev
   - sql: DROP TABLE IF EXISTS expr32_view_file
   - sql: DROP TABLE IF EXISTS expr32_view_kind
-  sql: "SELECT\n  expr32_view_src.ID AS ID,\n  (SELECT r.file FROM expr32_view_rev r WHERE r.src = expr32_view_src.ID ORDER BY r.created DESC LIMIT 1) AS file,\n  (SELECT f.filename FROM expr32_view_file f\n    WHERE f.ID = (\n      SELECT r.file FROM expr32_view_rev r WHERE r.src = expr32_view_src.ID ORDER BY r.created DESC LIMIT 1\n    )\n    LIMIT 1) AS filename,\n  (((SELECT f.mime FROM expr32_view_file f\n    WHERE f.ID = (\n      SELECT r.file FROM expr32_view_rev r WHERE r.src = expr32_view_src.ID ORDER BY r.created DESC LIMIT 1\n    )\n    LIMIT 1)) = ('application/pdf')) AS `operation::60832d378812d11989e4915f`,\n  ref_type.`type:description` AS `type::description`,\n  ref_type.`type:canView` AS `type::canView`,\n  TRUE AS `operation::edit`,\n  TRUE AS `operation::view`\nFROM expr32_view_src LEFT JOIN (\n  SELECT ID AS `type:ID`, name AS `type:description`, TRUE AS `type:canView`\n  FROM expr32_view_kind\n) AS ref_type ON ref_type.`type:ID` = expr32_view_src.kind WHERE ID = 2\n"
+  sql: "SELECT\n  expr32_view_src.ID AS ID,\n  (SELECT r.file FROM expr32_view_rev r WHERE r.src = expr32_view_src.ID ORDER\
+    \ BY r.created DESC LIMIT 1) AS file,\n  (SELECT f.filename FROM expr32_view_file f\n    WHERE f.ID = (\n      SELECT\
+    \ r.file FROM expr32_view_rev r WHERE r.src = expr32_view_src.ID ORDER BY r.created DESC LIMIT 1\n    )\n    LIMIT 1)\
+    \ AS filename,\n  (((SELECT f.mime FROM expr32_view_file f\n    WHERE f.ID = (\n      SELECT r.file FROM expr32_view_rev\
+    \ r WHERE r.src = expr32_view_src.ID ORDER BY r.created DESC LIMIT 1\n    )\n    LIMIT 1)) = ('application/pdf')) AS `operation::60832d378812d11989e4915f`,\n\
+    \  ref_type.`type:description` AS `type::description`,\n  ref_type.`type:canView` AS `type::canView`,\n  TRUE AS `operation::edit`,\n\
+    \  TRUE AS `operation::view`\nFROM expr32_view_src LEFT JOIN (\n  SELECT ID AS `type:ID`, name AS `type:description`,\
+    \ TRUE AS `type:canView`\n  FROM expr32_view_kind\n) AS ref_type ON ref_type.`type:ID` = expr32_view_src.kind WHERE ID\
+    \ = 2\n"
   expect:
     rows: 1
     data:
@@ -585,8 +603,16 @@ test_cases:
   - sql: DROP TABLE IF EXISTS expr32_wrap_rev
   - sql: DROP TABLE IF EXISTS expr32_wrap_file
   - sql: DROP TABLE IF EXISTS expr32_wrap_kind
-  sql: "SELECT t.ID, t.file, t.filename, t.`operation::pdf`, t.`type::description`, t.`type::canView` FROM (\n  SELECT\n    expr32_wrap_src.ID AS ID,\n    expr32_wrap_src.archive AS archive,\n    (SELECT r.file FROM expr32_wrap_rev r WHERE r.src = expr32_wrap_src.ID ORDER BY r.created DESC LIMIT 1) AS file,\n    (SELECT f.filename FROM expr32_wrap_file f\n      WHERE f.ID = (\n        SELECT r.file FROM expr32_wrap_rev r WHERE r.src = expr32_wrap_src.ID ORDER BY r.created DESC LIMIT 1\n      )\n      LIMIT 1) AS filename,\n    (((SELECT f.mime FROM expr32_wrap_file f\n      WHERE f.ID = (\n        SELECT r.file FROM expr32_wrap_rev r WHERE r.src = expr32_wrap_src.ID ORDER BY r.created DESC LIMIT 1\n      )\n      LIMIT 1)) = ('application/pdf')) AS `operation::pdf`,\n    ref_type.`type:description` AS `type::description`,\n    ref_type.`type:canView` AS `type::canView`\n  FROM expr32_wrap_src\n  LEFT JOIN (\n    SELECT ID AS `type:ID`, name AS `type:description`, TRUE AS `type:canView`\n\
-    \    FROM expr32_wrap_kind\n  ) AS ref_type ON ref_type.`type:ID` = expr32_wrap_src.kind\n  WHERE TRUE\n) AS t WHERE COALESCE(t.archive, FALSE) IN (FALSE, NULL) ORDER BY t.ID\n"
+  sql: "SELECT t.ID, t.file, t.filename, t.`operation::pdf`, t.`type::description`, t.`type::canView` FROM (\n  SELECT\n \
+    \   expr32_wrap_src.ID AS ID,\n    expr32_wrap_src.archive AS archive,\n    (SELECT r.file FROM expr32_wrap_rev r WHERE\
+    \ r.src = expr32_wrap_src.ID ORDER BY r.created DESC LIMIT 1) AS file,\n    (SELECT f.filename FROM expr32_wrap_file f\n\
+    \      WHERE f.ID = (\n        SELECT r.file FROM expr32_wrap_rev r WHERE r.src = expr32_wrap_src.ID ORDER BY r.created\
+    \ DESC LIMIT 1\n      )\n      LIMIT 1) AS filename,\n    (((SELECT f.mime FROM expr32_wrap_file f\n      WHERE f.ID =\
+    \ (\n        SELECT r.file FROM expr32_wrap_rev r WHERE r.src = expr32_wrap_src.ID ORDER BY r.created DESC LIMIT 1\n \
+    \     )\n      LIMIT 1)) = ('application/pdf')) AS `operation::pdf`,\n    ref_type.`type:description` AS `type::description`,\n\
+    \    ref_type.`type:canView` AS `type::canView`\n  FROM expr32_wrap_src\n  LEFT JOIN (\n    SELECT ID AS `type:ID`, name\
+    \ AS `type:description`, TRUE AS `type:canView`\n    FROM expr32_wrap_kind\n  ) AS ref_type ON ref_type.`type:ID` = expr32_wrap_src.kind\n\
+    \  WHERE TRUE\n) AS t WHERE COALESCE(t.archive, FALSE) IN (FALSE, NULL) ORDER BY t.ID\n"
   expect:
     rows: 2
     data:
@@ -645,7 +671,8 @@ test_cases:
   - sql: DROP TABLE IF EXISTS expr32_exists_file
   - sql: DROP TABLE IF EXISTS expr32_exists_refa
   - sql: DROP TABLE IF EXISTS expr32_exists_refb
-  sql: "SELECT f.id, f.filename, EXISTS (\n  SELECT a.id FROM expr32_exists_refa a WHERE a.file = f.id\n  UNION ALL\n  SELECT b.id FROM expr32_exists_refb b WHERE b.file = f.id\n) AS can_view FROM expr32_exists_file f ORDER BY f.id\n"
+  sql: "SELECT f.id, f.filename, EXISTS (\n  SELECT a.id FROM expr32_exists_refa a WHERE a.file = f.id\n  UNION ALL\n  SELECT\
+    \ b.id FROM expr32_exists_refb b WHERE b.file = f.id\n) AS can_view FROM expr32_exists_file f ORDER BY f.id\n"
   expect:
     rows: 2
     data:
@@ -670,7 +697,8 @@ test_cases:
   - sql: DROP TABLE IF EXISTS expr32_scalar_offer_element
   - sql: DROP TABLE IF EXISTS expr32_scalar_offer
   - sql: DROP TABLE IF EXISTS expr32_scalar_currency
-  sql: "SELECT MAX((\n  SELECT c.wkz FROM expr32_scalar_currency c\n  WHERE c.id = (SELECT o.waehrung FROM expr32_scalar_offer o WHERE o.id = oe.angebot LIMIT 1)\n  LIMIT 1\n)) AS unit2 FROM expr32_scalar_offer_element oe WHERE oe.angebot = 1\n"
+  sql: "SELECT MAX((\n  SELECT c.wkz FROM expr32_scalar_currency c\n  WHERE c.id = (SELECT o.waehrung FROM expr32_scalar_offer\
+    \ o WHERE o.id = oe.angebot LIMIT 1)\n  LIMIT 1\n)) AS unit2 FROM expr32_scalar_offer_element oe WHERE oe.angebot = 1\n"
   expect:
     rows: 1
     data:
@@ -704,7 +732,8 @@ test_cases:
     data:
     - id: 4
 - name: IN subselect DISTINCT with derived table and LEFT JOIN parses
-  sql: "SELECT id FROM t1 WHERE id IN (\n  SELECT DISTINCT t.owner FROM (\n    SELECT owner, val FROM t2\n  ) AS t\n  LEFT JOIN t1 AS ref ON t.owner = ref.id\n  WHERE TRUE\n)\n"
+  sql: "SELECT id FROM t1 WHERE id IN (\n  SELECT DISTINCT t.owner FROM (\n    SELECT owner, val FROM t2\n  ) AS t\n  LEFT\
+    \ JOIN t1 AS ref ON t.owner = ref.id\n  WHERE TRUE\n)\n"
   expect:
     rows: 1
     data:

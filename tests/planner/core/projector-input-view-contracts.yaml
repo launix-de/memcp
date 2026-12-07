@@ -1,0 +1,127 @@
+# Source-only proposed finite falsifiers. UNRUN; Root may execute after review.
+metadata:
+  isolated: true
+  description: Existing projector/catalog contracts before any input-field reuse proposal
+test_cases:
+- name: Compact root and its same-ID directory base share input but retain distinct caller authority
+  scm: "(begin\n (define schema \"memcp-tests\")\n (define source (list \"e\" schema \"bound_review_rows\" false nil nil))\n\
+    \ (define ref (list 'get_column \"e\" false \"v\" false))\n (define block (lambda (value)\n  (make_query_block schema\
+    \ (list source) (list \"value\" value) true (list) nil (list) nil nil (list) (list) (list))))\n (define stage (lambda\
+    \ (id input value)\n  (make_group_stage id input (list) (list) (list (list value '+ 0)) nil (list) (list) nil nil\n  \
+    \ (list (list 'group_cache (list schema \".bound-review:shared\"))))))\n (define empty_projector (lambda () (scalar_query_probe_param_projector\n\
+    \  (scalar_query_probe_param_index (list) (list) (list)))))\n (define original (stage \"root\" (block ref) 1))\n (define\
+    \ owner (lowering_catalog_with_input_profile (make_lowering_catalog (list original)) 'caller))\n (define compact (scalar_query_probe_compact_stages\
+    \ owner (freeze_group_stage_aggregate_outputs original) (list)))\n (define actual (car compact))\n (define catalog (group_stage_lowering_catalog\
+    \ actual))\n (define base (stage_by_id catalog \"root\"))\n (define project (empty_projector))\n (define bound_catalog\
+    \ (lowering_catalog_rebind catalog (map (lowering_catalog_stages catalog) project)))\n (define bound_root (project actual))\n\
+    \ (define directory_root (stage_by_id bound_catalog \"root\"))\n (list (equal? (gs_id actual) (gs_id base)) (identical?\
+    \ (gs_input actual) (gs_input base))\n  (invocation_group_stage? nil bound_root) (invocation_group_stage? nil directory_root))\n\
+    )"
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - false
+- name: Identical producer input does not authorize replacing a whole stage with another profile
+  scm: "(begin\n (define schema \"memcp-tests\")\n (define source (list \"e\" schema \"bound_review_rows\" false nil nil))\n\
+    \ (define ref (list 'get_column \"e\" false \"v\" false))\n (define block (lambda (value)\n  (make_query_block schema\
+    \ (list source) (list \"value\" value) true (list) nil (list) nil nil (list) (list) (list))))\n (define stage (lambda\
+    \ (id input value)\n  (make_group_stage id input (list) (list) (list (list value '+ 0)) nil (list) (list) nil nil\n  \
+    \ (list (list 'group_cache (list schema \".bound-review:shared\"))))))\n (define empty_projector (lambda () (scalar_query_probe_param_projector\n\
+    \  (scalar_query_probe_param_index (list) (list) (list)))))\n (define input (block ref))\n (define original (stage \"\
+    same\" input 1))\n (define pub (lowering_catalog_with_input_profile (make_lowering_catalog (list original)) 'public))\n\
+    \ (define caller (lowering_catalog_with_input_profile (make_lowering_catalog (list original)) 'caller))\n (define left\
+    \ (group_stage_with_lowering_catalog original pub))\n (define right (group_stage_with_lowering_catalog original caller))\n\
+    \ (define project (empty_projector))\n (define left_bound (project left))\n (define right_bound (project right))\n (list\
+    \ (identical? (gs_input left) (gs_input right))\n  (invocation_group_stage? nil left_bound) (invocation_group_stage? nil\
+    \ right_bound)\n  (expression_equal? (group_stage_aggregate_columns left_bound) (group_stage_aggregate_columns right_bound)))\n\
+    )"
+  expect:
+    result:
+    - true
+    - false
+    - true
+    - true
+- name: Same stage identifier with different complete input retains both payloads
+  scm: "(begin\n (define schema \"memcp-tests\")\n (define source (list \"e\" schema \"bound_review_rows\" false nil nil))\n\
+    \ (define ref (list 'get_column \"e\" false \"v\" false))\n (define block (lambda (value)\n  (make_query_block schema\
+    \ (list source) (list \"value\" value) true (list) nil (list) nil nil (list) (list) (list))))\n (define stage (lambda\
+    \ (id input value)\n  (make_group_stage id input (list) (list) (list (list value '+ 0)) nil (list) (list) nil nil\n  \
+    \ (list (list 'group_cache (list schema \".bound-review:shared\"))))))\n (define empty_projector (lambda () (scalar_query_probe_param_projector\n\
+    \  (scalar_query_probe_param_index (list) (list) (list)))))\n (define left (stage \"same\" (block 7) 1))\n (define right\
+    \ (stage \"same\" (block 9) 1))\n (define project (empty_projector))\n (define a (project left))\n (define b (project\
+    \ right))\n (list (cadr (qb_fields (gs_input a))) (cadr (qb_fields (gs_input b))))\n)"
+  expect:
+    result:
+    - 7
+    - 9
+- name: Separate fixed parameter scopes preserve complete operands and original output names
+  scm: "(begin\n (define schema \"memcp-tests\")\n (define source (list \"e\" schema \"bound_review_rows\" false nil nil))\n\
+    \ (define ref (list 'get_column \"e\" false \"v\" false))\n (define block (lambda (value)\n  (make_query_block schema\
+    \ (list source) (list \"value\" value) true (list) nil (list) nil nil (list) (list) (list))))\n (define stage (lambda\
+    \ (id input value)\n  (make_group_stage id input (list) (list) (list (list value '+ 0)) nil (list) (list) nil nil\n  \
+    \ (list (list 'group_cache (list schema \".bound-review:shared\"))))))\n (define empty_projector (lambda () (scalar_query_probe_param_projector\n\
+    \  (scalar_query_probe_param_index (list) (list) (list)))))\n (define original (stage \"scope\" (block ref) ref))\n (define\
+    \ make_projector (lambda (name)\n  (scalar_query_probe_param_projector (scalar_query_probe_param_index (list ref) (list\
+    \ ref) (list name)))))\n (define a ((make_projector '__caller_a) original))\n (define b ((make_projector '__caller_b)\
+    \ original))\n (list (expression_equal? (car (car (gs_aggregates a))) (list relational_iteration_parameter '__caller_a))\n\
+    \  (expression_equal? (car (car (gs_aggregates b))) (list relational_iteration_parameter '__caller_b))\n  (not (expression_equal?\
+    \ (gs_aggregates a) (gs_aggregates b)))\n  (expression_equal? (group_stage_aggregate_columns original) (group_stage_aggregate_columns\
+    \ a))\n  (expression_equal? (group_stage_aggregate_columns original) (group_stage_aggregate_columns b)))\n)"
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+    - true
+- name: Indexed and raw directories have distinct duplicate-ID precedence at the real crossover
+  scm: "(begin\n (define schema \"memcp-tests\")\n (define source (list \"e\" schema \"bound_review_rows\" false nil nil))\n\
+    \ (define ref (list 'get_column \"e\" false \"v\" false))\n (define block (lambda (value)\n  (make_query_block schema\
+    \ (list source) (list \"value\" value) true (list) nil (list) nil nil (list) (list) (list))))\n (define stage (lambda\
+    \ (id input value)\n  (make_group_stage id input (list) (list) (list (list value '+ 0)) nil (list) (list) nil nil\n  \
+    \ (list (list 'group_cache (list schema \".bound-review:shared\"))))))\n (define empty_projector (lambda () (scalar_query_probe_param_projector\n\
+    \  (scalar_query_probe_param_index (list) (list) (list)))))\n (define left (stage \"duplicate\" (block 7) 7))\n (define\
+    \ right (stage \"duplicate\" (block 9) 9))\n (define fillers (map (produceN 23) (lambda (i) (stage (concat \"filler:\"\
+    \ i) (block i) i))))\n (define stages (merge (list (list left) fillers (list right))))\n (define catalog (make_lowering_catalog\
+    \ stages))\n (define project (empty_projector))\n (define bound (map (lowering_catalog_stages catalog) project))\n (define\
+    \ value (lambda (s) (car (car (gs_aggregates s)))))\n (list (value (stage_by_id catalog \"duplicate\"))\n  (value (stage_by_id\
+    \ bound \"duplicate\"))\n  (value (stage_by_id (make_lowering_catalog bound) \"duplicate\")))\n)"
+  expect:
+    result:
+    - 9
+    - 7
+    - 9
+- name: Projected nested catalogs keep local-before-parent directories
+  scm: "(begin\n (define schema \"memcp-tests\")\n (define source (list \"e\" schema \"bound_review_rows\" false nil nil))\n\
+    \ (define ref (list 'get_column \"e\" false \"v\" false))\n (define block (lambda (value)\n  (make_query_block schema\
+    \ (list source) (list \"value\" value) true (list) nil (list) nil nil (list) (list) (list))))\n (define stage (lambda\
+    \ (id input value)\n  (make_group_stage id input (list) (list) (list (list value '+ 0)) nil (list) (list) nil nil\n  \
+    \ (list (list 'group_cache (list schema \".bound-review:shared\"))))))\n (define empty_projector (lambda () (scalar_query_probe_param_projector\n\
+    \  (scalar_query_probe_param_index (list) (list) (list)))))\n (define local (stage \"same\" (block 7) 7))\n (define parent_stage\
+    \ (stage \"same\" (block 9) 9))\n (define parent (make_indexed_lowering_catalog (list parent_stage) nil))\n (define frame\
+    \ (make_indexed_lowering_catalog (list local) parent))\n (define projected ((empty_projector) frame))\n (define value\
+    \ (lambda (s) (car (car (gs_aggregates s)))))\n (list (value (stage_by_id projected \"same\"))\n  (value (stage_by_id\
+    \ (lowering_catalog_parent projected) \"same\")))\n)"
+  expect:
+    result:
+    - 7
+    - 9
+- name: Quoted column data and literal NULL survive complete input projection
+  scm: "(begin\n (define schema \"memcp-tests\")\n (define source (list \"e\" schema \"bound_review_rows\" false nil nil))\n\
+    \ (define ref (list 'get_column \"e\" false \"v\" false))\n (define block (lambda (value)\n  (make_query_block schema\
+    \ (list source) (list \"value\" value) true (list) nil (list) nil nil (list) (list) (list))))\n (define stage (lambda\
+    \ (id input value)\n  (make_group_stage id input (list) (list) (list (list value '+ 0)) nil (list) (list) nil nil\n  \
+    \ (list (list 'group_cache (list schema \".bound-review:shared\"))))))\n (define empty_projector (lambda () (scalar_query_probe_param_projector\n\
+    \  (scalar_query_probe_param_index (list) (list) (list)))))\n (define fields (list \"literal\" (list 'quote ref) \"unknown\"\
+    \ nil))\n (define input (make_query_block schema (list source) fields true (list) nil (list) nil nil (list) (list) (list)))\n\
+    \ (define original (stage \"quoted\" input 1))\n (define project (scalar_query_probe_param_projector (scalar_query_probe_param_index\
+    \ (list ref) (list ref) (list '__unused))))\n (define projected (project original))\n (list (expression_equal? (qb_fields\
+    \ (gs_input projected)) fields)\n  (nil? (nth (qb_fields (gs_input projected)) 3))\n  (expression_equal? (group_stage_aggregate_columns\
+    \ projected) (group_stage_aggregate_columns original)))\n)"
+  expect:
+    result:
+    - true
+    - true
+    - true

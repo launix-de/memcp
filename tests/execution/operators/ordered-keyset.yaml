@@ -123,7 +123,7 @@ test_cases:
     - id: 9701
 - name: a long delta prefix refills bounded cursor pages past OFFSET
   setup:
-  - scm: "(insert (table \"memcp-tests\" false \"ordered_key_item\" false nil) '(\"id\" \"owner_id\" \"stamp\") (map (produceN 128) (lambda (i) (list (+ 20000 i) 1 (+ 80000 i)))))"
+  - scm: (insert (table "memcp-tests" false "ordered_key_item" false nil) '("id" "owner_id" "stamp") (map (produceN 128) (lambda (i) (list (+ 20000 i) 1 (+ 80000 i)))))
   sql: SELECT id FROM ordered_key_item WHERE COALESCE((SELECT TRUE FROM ordered_key_grant WHERE ordered_key_grant.owner_id=ordered_key_item.owner_id
     LIMIT 1),FALSE) ORDER BY stamp DESC,owner_id ASC,id ASC LIMIT 5 OFFSET 64
   expect:

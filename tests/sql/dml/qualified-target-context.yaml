@@ -1,0 +1,220 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Qualified DML selects its actual sink while unqualified inputs retain the caller database and write policy
+setup:
+- sql: CREATE DATABASE qualified_dml_left
+- sql: CREATE DATABASE qualified_dml_right
+- sql: CREATE TABLE qualified_dml_lookup(id INT PRIMARY KEY,value INT)
+- sql: INSERT INTO qualified_dml_lookup VALUES(1,7),(2,NULL),(3,9)
+- sql: CREATE TABLE qualified_dml_rows(id INT PRIMARY KEY,payload INT)
+- sql: INSERT INTO qualified_dml_rows VALUES(99,999)
+- sql: CREATE TABLE qualified_dml_left.qualified_dml_lookup(id INT PRIMARY KEY,value INT)
+- sql: INSERT INTO qualified_dml_left.qualified_dml_lookup VALUES(1,70),(2,80),(3,90)
+- sql: CREATE TABLE qualified_dml_left.qualified_dml_rows(id INT PRIMARY KEY,payload INT)
+- sql: INSERT INTO qualified_dml_left.qualified_dml_rows VALUES(1,1),(2,2),(3,3),(4,4)
+- sql: CREATE TABLE qualified_dml_right.qualified_dml_rows(id INT PRIMARY KEY,payload INT)
+- sql: INSERT INTO qualified_dml_right.qualified_dml_rows VALUES(5,500)
+cleanup:
+- sql: DROP DATABASE IF EXISTS qualified_dml_left
+- sql: DROP DATABASE IF EXISTS qualified_dml_right
+- sql: DROP TABLE IF EXISTS qualified_dml_lookup
+- sql: DROP TABLE IF EXISTS qualified_dml_rows
+test_cases:
+- name: A qualified target keeps unqualified correlated inputs in the caller database
+  sql: UPDATE qualified_dml_left.qualified_dml_rows AS t SET payload=(SELECT value FROM qualified_dml_lookup WHERE qualified_dml_lookup.id=t.id)
+    WHERE t.id IN(1,2,3)
+  max_time: 5
+- name: The sink receives every caller-context scalar value including NULL
+  sql: SELECT id,payload FROM qualified_dml_left.qualified_dml_rows ORDER BY id
+  max_time: 5
+  expect:
+    rows: 4
+    data:
+    - id: 1
+      payload: 7
+    - id: 2
+      payload: null
+    - id: 3
+      payload: 9
+    - id: 4
+      payload: 4
+- name: A same-named current-database table is not the mutation target
+  sql: SELECT id,payload FROM qualified_dml_rows ORDER BY id
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - id: 99
+      payload: 999
+- name: A same-named sibling table is not the mutation target
+  sql: SELECT id,payload FROM qualified_dml_right.qualified_dml_rows ORDER BY id
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - id: 5
+      payload: 500
+- name: A fresh caller-context source change remains visible
+  sql: UPDATE qualified_dml_lookup SET value=17 WHERE id=1
+  max_time: 5
+- name: A qualified joined target retains its unqualified lookup source
+  sql: UPDATE qualified_dml_left.qualified_dml_rows AS t JOIN qualified_dml_lookup AS c ON c.id=t.id SET payload=c.value WHERE
+    t.id=1
+  max_time: 5
+- name: All target rows retain the fresh joined value and untouched NULL
+  sql: SELECT id,payload FROM qualified_dml_left.qualified_dml_rows ORDER BY id
+  max_time: 5
+  expect:
+    rows: 4
+    data:
+    - id: 1
+      payload: 17
+    - id: 2
+      payload: null
+    - id: 3
+      payload: 9
+    - id: 4
+      payload: 4
+- name: A denied target write checks its actual source database
+  scm: "(begin\n  (define actor (newsession)) (actor \"username\" \"root\")\n  (define observed (newsession)) (observed \"\
+    writes\" (list))\n  (define statement \"UPDATE qualified_dml_left.qualified_dml_rows SET payload=123 WHERE id=1\")\n \
+    \ (define policy (lambda (database relation writing) (begin\n    (if writing (begin\n      (observed \"writes\" (append\
+    \ (observed \"writes\") (list database relation writing)))\n      (if (equal? database \"qualified_dml_left\") (error\
+    \ \"qualified-dml-target-denied\") true)) true))))\n  (define outcome (try (lambda () (begin\n    (with_autocommit actor\
+    \ nil nil statement (lambda (tx)\n      (sql_execute_formula actor tx\n        (sql_queryplan_compile_formula tx (parse_sql\
+    \ \"memcp-tests\" statement policy actor tx) (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_inputs))\n   \
+    \     (lambda (row) true) (lambda fields true) (list))))\n    \"unexpected-success\")) (lambda (cause) (string cause))))\n\
+    \  (list outcome (observed \"writes\")))"
+  max_time: 5
+  expect:
+    result:
+    - qualified-dml-target-denied
+    - - - qualified_dml_left
+        - qualified_dml_rows
+        - true
+- name: Denied compilation leaves every target row intact
+  sql: SELECT id,payload FROM qualified_dml_left.qualified_dml_rows ORDER BY id
+  max_time: 5
+  expect:
+    rows: 4
+    data:
+    - id: 1
+      payload: 17
+    - id: 2
+      payload: null
+    - id: 3
+      payload: 9
+    - id: 4
+      payload: 4
+- name: An allowed target write does not request caller-database write permission
+  scm: "(begin\n  (define actor (newsession)) (actor \"username\" \"root\")\n  (define observed (newsession)) (observed \"\
+    writes\" (list))\n  (define statement \"UPDATE qualified_dml_left.qualified_dml_rows SET payload=123 WHERE id=1\")\n \
+    \ (define policy (lambda (database relation writing) (begin\n    (if writing (begin\n      (observed \"writes\" (append\
+    \ (observed \"writes\") (list database relation writing)))\n      (if (equal? database \"memcp-tests\") (error \"caller-database-write-denied\"\
+    ) true)) true))))\n  (with_autocommit actor nil nil statement (lambda (tx)\n    (sql_execute_formula actor tx\n      (sql_queryplan_compile_formula\
+    \ tx (parse_sql \"memcp-tests\" statement policy actor tx) (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_inputs))\n\
+    \      (lambda (row) true) (lambda fields true) (list))))\n  (observed \"writes\"))"
+  max_time: 5
+  expect:
+    result:
+    - - qualified_dml_left
+      - qualified_dml_rows
+      - true
+- name: The allowed policy executes only the actual qualified target
+  sql: SELECT id,payload FROM qualified_dml_left.qualified_dml_rows ORDER BY id
+  max_time: 5
+  expect:
+    rows: 4
+    data:
+    - id: 1
+      payload: 123
+    - id: 2
+      payload: null
+    - id: 3
+      payload: 9
+    - id: 4
+      payload: 4
+- name: The caller table still retains its full unchanged row
+  sql: SELECT id,payload FROM qualified_dml_rows ORDER BY id
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - id: 99
+      payload: 999
+- name: An unknown explicit target alias retains the strict refusal
+  scm: "(build_dml_plan \"qualified_dml_rows\" \"absent_alias\"\n  (make_query_block \"memcp-tests\" (list (list \"t\" \"\
+    qualified_dml_left\" \"qualified_dml_rows\" false nil nil)) (list \"payload\" 5) true\n    nil nil nil nil nil nil nil\
+    \ nil) nil nil)"
+  max_time: 5
+  expect:
+    error: true
+    contains: DML target relation mismatch
+- name: A matching alias cannot silently select another relation name
+  scm: "(build_dml_plan \"not_the_selected_relation\" \"t\"\n  (make_query_block \"memcp-tests\" (list (list \"t\" \"qualified_dml_left\"\
+    \ \"qualified_dml_rows\" false nil nil)) (list \"payload\" 5) true\n    nil nil nil nil nil nil nil nil) nil nil)"
+  max_time: 5
+  expect:
+    error: true
+    contains: DML target relation mismatch
+- name: The nil alias contract does not infer a foreign database target
+  scm: "(build_dml_plan \"qualified_dml_rows\" nil\n  (make_query_block \"memcp-tests\" (list (list \"t\" \"qualified_dml_left\"\
+    \ \"qualified_dml_rows\" false nil nil)) (list \"payload\" 5) true\n    nil nil nil nil nil nil nil nil) nil nil)"
+  max_time: 5
+  expect:
+    error: true
+    contains: DML target relation mismatch
+- name: Duplicate source aliases still fail the common name-binding owner
+  scm: "(build_dml_plan \"qualified_dml_rows\" \"t\"\n  (make_query_block \"memcp-tests\" (list (list \"t\" \"qualified_dml_left\"\
+    \ \"qualified_dml_rows\" false nil nil) (list \"t\" \"qualified_dml_right\" \"qualified_dml_rows\" false nil nil)) (list\
+    \ \"payload\" 5) true\n    nil nil nil nil nil nil nil nil) nil nil)"
+  max_time: 5
+  expect:
+    error: true
+    contains: duplicate relation alias
+- name: All strict refusal paths preserve every qualified row
+  sql: SELECT id,payload FROM qualified_dml_left.qualified_dml_rows ORDER BY id
+  max_time: 5
+  expect:
+    rows: 4
+    data:
+    - id: 1
+      payload: 123
+    - id: 2
+      payload: null
+    - id: 3
+      payload: 9
+    - id: 4
+      payload: 4
+- name: Existing qualified DELETE keeps its nil-alias target contract
+  sql: DELETE FROM qualified_dml_left.qualified_dml_rows WHERE id=4
+  max_time: 5
+- name: Qualified DELETE removes only its selected row
+  sql: SELECT id,payload FROM qualified_dml_left.qualified_dml_rows ORDER BY id
+  max_time: 5
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      payload: 123
+    - id: 2
+      payload: null
+    - id: 3
+      payload: 9
+- name: The sibling survives all qualified mutations
+  sql: SELECT id,payload FROM qualified_dml_right.qualified_dml_rows ORDER BY id
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - id: 5
+      payload: 500
+- name: The current-database leaf survives all qualified mutations
+  sql: SELECT id,payload FROM qualified_dml_rows ORDER BY id
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - id: 99
+      payload: 999
