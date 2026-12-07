@@ -2697,7 +2697,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 	/* JIT match: compile-time pattern pruning and direct list destructuring */
 	(define _jit_match_source (jit (lambda (src)
 		(match src
-			'((symbol alias) schema relation outer join _declarations) (list schema relation outer join)
+			'((symbol alias) schema relation outer join) (list schema relation outer join)
 			_ nil))))
 	(jit-warn-if-fallback _jit_match_source "jit: fixed-list match")
 	(assert (equal? (_jit_match_source (list (symbol "alias") "sales" "orders" false nil)) '("sales" "orders" false nil)) true "jit: fixed-list match binds fields")
