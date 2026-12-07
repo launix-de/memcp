@@ -1701,16 +1701,6 @@ when classifying filters for join placement and base-table selectivity. */
 	(reduce (coalesceNil aliases '()) (lambda (found alias)
 		(or found (expr_refs_alias? default_alias alias expr))) false)))
 
-/* Window aggregates over flattened derived expressions can read a scalar
-stage output while their row domain is still carried by one base table. Keep
-those stage outputs as explicit relational inputs: the physical dependency
-graph can then prepare and join them before evaluating the window aggregate. */
-(define window_stage_dependency_sources (lambda (sources default_alias exprs)
-	(filter (coalesceNil sources '()) (lambda (src)
-		(and (stage_output_relation? (source_relation src))
-			(reduce (coalesceNil exprs '()) (lambda (found expr)
-				(or found (expr_refs_alias? default_alias (source_alias src) expr))) false))))))
-
 /* These facts are immutable lookup directories, not additional relational
 producers. Executable operators remain in the canonical query/stage graph. */
 (define logical_stage_catalog_fact? (lambda (key)
@@ -5819,48 +5809,39 @@ key. This is distinct from SQL's forbidden bare ORDER BY ordinal spelling. */
 
 (define make_row_number_orc_stage_rewrite (lambda (args over outer_sources ctx) (begin (if (not (empty_list? args)) (neumann_fail "untangle_query" "ROW_NUMBER does not accept arguments") true) (define condition (coalesceNil (uctx_get ctx (quote window-row-condition) true) true)) (define local_sources (window_stage_sources outer_sources)) (if (not (single_source? local_sources)) (neumann_fail "untangle_query" "ROW_NUMBER ORC stage currently supports one base source") true) (match local_sources (cons src _rest) (match src (list alias _schema relation _outer _join declarations) (if (not (string? relation)) (neumann_fail "untangle_query" "ROW_NUMBER ORC stage requires a base source") (match over (list partition_exprs order_items) (begin (if (empty_list? order_items) (neumann_fail "untangle_query" "ROW_NUMBER requires ORDER BY for ORC lowering") true) (define effective_orders (filter order_items (lambda (item) (not (row_number_invariant_scalar_order? (sql_type_formula outer_sources (car item))))))) (define partition_cols (map partition_exprs (lambda (expr) (order_column_for_alias src expr)))) (define order_cols (map (window_order_exprs effective_orders) (lambda (expr) (order_column_for_alias src expr)))) (define sortcols (merge (list partition_cols order_cols))) (if (empty_list? sortcols) (neumann_fail "untangle_query" "ROW_NUMBER invariant order needs a native partition key") true) (define sortdirs (merge (list (map partition_exprs (lambda (_expr) false)) (window_order_dirs_for_orc effective_orders)))) (define col (canonical_orc_column_name "row_number" src (list sortcols sortdirs (count partition_exprs) (canonical_helper_expr_using src condition)))) (define stage (make_window_stage (concat "window-row-number:" col) src col sortcols sortdirs (count partition_exprs) partition_cols (if (empty_list? partition_exprs) (list (quote lambda) (list (quote $set)) (list (quote cons) (symbol "$set") (list (quote list)))) (list (quote lambda) (cons (quote $set) (map partition_cols (lambda (colname) (symbol colname)))) (list (quote cons) (if (single_source? partition_cols) (symbol (car partition_cols)) (cons (quote list) (map partition_cols (lambda (colname) (symbol colname))))) (list (quote cons) (symbol "$set") (list (quote list)))))) (if (empty_list? partition_exprs) (list (quote lambda) (list (quote acc) (quote mapped) (quote partition_equivalent) (quote order_equivalent)) (list (quote begin) (list (list (quote car) (quote mapped)) (list (quote +) (quote acc) 1)) (list (quote +) (quote acc) 1))) (list (quote lambda) (list (quote acc) (quote mapped) (quote partition_equivalent) (quote order_equivalent)) (list (quote begin) (list (quote define) (quote row_partition) (list (quote car) (quote mapped))) (list (quote define) (quote writer) (list (quote car) (list (quote cdr) (quote mapped)))) (list (quote define) (quote prev_partition) (list (quote cadr) (quote acc))) (list (quote define) (quote inner_acc) (list (quote car) (quote acc))) (list (quote define) (quote eff_acc) (list (quote if) (list (quote and) (list (quote >) (quote inner_acc) 0) (list (quote partition_equivalent) (quote row_partition) (quote prev_partition))) (quote inner_acc) 0)) (list (quote writer) (list (quote +) (quote eff_acc) 1)) (list (quote cons) (list (quote +) (quote eff_acc) 1) (list (quote cons) (quote row_partition) (list (quote list))))))) (if (empty_list? partition_exprs) 0 (list (quote list) 0 nil)) (list (list (quote kind) (quote ordered-window)) (list (quote condition) condition)))) (list (list (quote get_column) alias false col false) (list stage) (list)))))) _ (neumann_fail "untangle_query" "ROW_NUMBER ORC stage requires one source")))))
 
-(define make_window_aggregate_stage_rewrite (lambda (fn args over outer_sources ctx)
+(define make_window_aggregate_stage_rewrite (lambda (fn args over ctx)
 	(begin
-		(define local_sources (window_stage_sources outer_sources))
-		(if (not (single_source? local_sources))
-			(neumann_fail "untangle_query" "window aggregate stage currently supports one base source")
-			true)
-		(define src (car local_sources))
-		(if (not (source_is_base_table? src))
-			(neumann_fail "untangle_query" "window aggregate stage requires a base source")
-			true)
-		(define alias (source_alias src))
-		/* Window arguments contain a list-of-expressions below the window node.
-		Keep the active derived projections in the logical context so aliases in
-		nested aggregate arguments are expanded before the stage sees a base
-		source. This remains an expression tree walk; it never builds an
-		alternative physical plan. */
-		(define derived_rewrites (uctx_get ctx (quote derived-rewrites) '()))
+		/* The owning query supplies its complete pre-window row relation.
+		Joins affect multiplicity and membership even when the argument reads
+		only one side; they cannot be reconstructed from column references. */
+		(define row_input (uctx_get ctx 'window-row-input nil))
+		(if (query_block? row_input) true
+			(neumann_fail "untangle_query" "window aggregate requires its row input context"))
+		(define local_sources (qb_sources row_input))
+		(define src (if (empty_list? local_sources) nil (car local_sources)))
+		(define schema (qb_schema row_input))
+		(define alias (if (nil? src) nil (source_alias src)))
+		(define derived_rewrites (uctx_get ctx 'derived-rewrites '()))
 		(define rewrite_window_expr (lambda (expr)
-			/* Compile argument contracts with the bound sources before deriving
-			aggregate identities and reducer parameters. The result stays a logical
-			expression; no scan/storage lowering occurs at this boundary. */
-			(sql_type_formula outer_sources (canonical_column_expr_for_alias alias
-				(rewrite_window_derived_ref_chain derived_rewrites expr)))))
+			(sql_type_formula local_sources (canonical_column_expr_for_alias alias
+				(rewrite_derived_ref_chain derived_rewrites expr)))))
 		(define partition_exprs (map (nth over 0) rewrite_window_expr))
 		(define canonical_args (map (coalesceNil args '()) rewrite_window_expr))
-		/* The window reads the same filtered row domain as its query block.
-		Carry WHERE through logical decorrelation, including EXISTS/IN inputs;
-		filtering only the output scan would leave the window total unfiltered. */
-		(define condition (coalesceNil (uctx_get ctx (quote window-row-condition) true) true))
+		(define condition (qb_where row_input))
+		(define stages (qb_stages row_input))
+		(define input_facts (qb_facts row_input))
 		(define dependency_exprs (merge (list partition_exprs canonical_args (list condition))))
-		(define dependency_sources (window_stage_dependency_sources
-			outer_sources alias dependency_exprs))
-		(define dependency_hidden (merge (map (zip (produceN (count dependency_exprs)) dependency_exprs)
-			(lambda (entry) (list (concat "__window_dependency_" (car entry)) (cadr entry))))))
-		(define stage_input (if (and (empty_list? dependency_sources) (equal? condition true))
+		(define dependency_hidden (merge (mapIndex dependency_exprs
+			(lambda (index expr) (list (concat "__window_dependency_" index) expr)))))
+		/* A bare native source retains its existing direct reduction. Every
+		other input uses the same combined query/group reducer, with all source
+		bindings, joins, predicates and stage declarations kept together. */
+		(define stage_input (if (and (single_source? local_sources) (source_is_base_table? src)
+			(not (source_outer? src)) (nil? (source_join_expr src))
+			(expression_equal? condition true) (empty_list? stages))
 			src
-			(btw2025_decorrelate_query_block (make_query_block
-				(source_schema src)
-				(cons src dependency_sources)
-				'() condition '() nil '() nil nil dependency_hidden
-				(uctx_get ctx (quote window-row-stages) '())
-				(list (list (quote default_alias) alias))) ctx)))
+			(btw2025_decorrelate_query_block (make_query_block schema local_sources '() condition
+				'() nil '() nil nil dependency_hidden stages input_facts) ctx)))
 		(define ags (dedupe_aggregates_by_col (window_aggregate_descriptor fn canonical_args)))
 		(define keys (if (empty_list? partition_exprs)
 			'(1)
@@ -5894,9 +5875,9 @@ key. This is distinct from SQL's forbidden bare ORDER BY ordinal spelling. */
 		(define key_names (group_key_cols keys))
 		(define source (list
 			stage_alias
-			(source_schema src)
+			schema
 			(make_stage_output_relation stage_id)
-			true
+			(stage_source_outer? local_sources)
 			(make_exists_stage_join_condition stage_alias key_names outer_domain true) nil))
 		(list
 			(window_aggregate_value_expr stage_input fn canonical_args ags stage_alias)
@@ -6329,7 +6310,7 @@ membership_truth rather than adding another physical lowering path. */
 					(make_window_offset_orc_stage_rewrite fn args over window_sources ctx)
 					(if (or (equal? fn "RANK") (equal? fn "DENSE_RANK"))
 						(make_window_rank_orc_stage_rewrite fn args over window_sources ctx)
-						(make_window_aggregate_stage_rewrite fn args over window_sources ctx)))))
+						(make_window_aggregate_stage_rewrite fn args over ctx)))))
 		(cons head tail) (if (equal? head (quote if))
 			(untangle_if_expr_with_stages head tail outer_sources ctx)
 			(combine_stage_rewrite_results head (map tail (lambda (item) (untangle_expr_with_stages item outer_sources ctx)))))
@@ -7211,6 +7192,7 @@ other expressions before decorrelation can move a key into a group-stage. */
 
 (define bind_query_expr (lambda (scopes expr path all_strings)
 	(match expr
+		((symbol quote) _datum) expr
 		((symbol sql_compile_column) compiler expression) (begin
 			(define bound (bind_query_expr scopes expression path all_strings))
 			(define sources (map (merge scopes) binding_entry_source))
@@ -7221,6 +7203,16 @@ other expressions before decorrelation can move a key into a group-stage. */
 		(cons (symbol sql_compile_expr) (cons compiler arguments))
 		(bind_sql_expression_contract (map (merge scopes) binding_entry_source) compiler
 			(bind_query_expr_tail scopes arguments path all_strings 0))
+		/* A window owns expression lists, not application tails. Bind every
+		argument, partition expression and order value in this SQL scope. */
+		((symbol window_func) fn arguments over)
+		(list (quote window_func) fn
+			(bind_query_expr_tail scopes arguments (binding_path path "window-argument" 0) all_strings 0)
+			(list
+				(bind_query_expr_tail scopes (car over) (binding_path path "window-partition" 0) all_strings 0)
+				(mapIndex (cadr over) (lambda (index item)
+					(list (bind_query_expr scopes (car item) (binding_path path "window-order" index) all_strings)
+						(cadr item))))))
 		((symbol inner_select) subquery)
 		(list (quote inner_select) (bind_query_names_at subquery scopes (binding_path path "subquery" 0) all_strings))
 		((quote inner_select) subquery)
@@ -8143,30 +8135,6 @@ already been consumed. Bound alias identities keep nested scopes separate. */
 (define prepend_derived_rewrite (lambda (alias projection rewrites)
 	(cons (list alias projection)
 		(map rewrites (lambda (rewrite) (rewrite_derived_ref alias projection rewrite))))))
-
-/* Aggregate arguments below a window node can retain an unqualified output
-alias after name binding. Resolve that alias against a flattened derived
-projection before the physical base-source alias is applied. Only a projection
-that actually owns the title consumes the reference. */
-(define rewrite_window_derived_ref (lambda (alias projection expr)
-	(match expr
-		((symbol get_column) tblvar _tbl_ignorecase col col_ignorecase) (if (or (nil? tblvar) (equal? tblvar alias))
-			(coalesceNil (field_expr_by_title projection col col_ignorecase) expr)
-			expr)
-		((quote get_column) tblvar _tbl_ignorecase col col_ignorecase) (if (or (nil? tblvar) (equal? tblvar alias))
-			(coalesceNil (field_expr_by_title projection col col_ignorecase) expr)
-			expr)
-		(cons head tail) (cons
-			(rewrite_window_derived_ref alias projection head)
-			(map tail (lambda (item) (rewrite_window_derived_ref alias projection item))))
-		_ expr)))
-
-(define rewrite_window_derived_ref_chain (lambda (rewrites expr)
-	(reduce (coalesceNil rewrites '()) (lambda (acc rewrite)
-		(match rewrite
-			'(alias projection) (rewrite_window_derived_ref alias projection acc)
-			_ acc))
-		expr)))
 
 (define rewrite_derived_fields_chain (lambda (rewrites fields)
 	(reduce (coalesceNil rewrites '()) (lambda (acc rewrite)
@@ -9134,8 +9102,83 @@ expects ordinary query blocks; aggregation keeps its existing whole-bag owner. *
 					(empty_list? (union_order relation)) (nil? (union_limit relation)) (nil? (union_offset relation)))
 					(coalesceNil (rewrite_query_block_over_union_source block union_source) block) block)) block))))))
 
+/* Window evaluation consumes completed groups, including HAVING. Keep that
+SQL phase as an ordinary logical relation: window-free grouped expressions
+become its declared exports; projection, windows and row selection consume
+those exports. Quoted data and nested query scopes own their own windows. */
+(define query_expr_has_local_window? (lambda (expr)
+	(match expr
+		((symbol quote) _datum) false
+		((quote quote) _datum) false
+		(cons head tail) (if (subquery_head? head) false
+			(or (equal? head 'window_func)
+				(reduce tail (lambda (found item) (or found (query_expr_has_local_window? item))) false)))
+		_ false)))
+
+/* Visit executable operands only. Window argument/partition/order lists are
+records, not function applications; SQL type and collation records stay data. */
+(define map_group_window_operands (lambda (expr rewrite)
+	(match expr
+		((symbol window_func) fn args over)
+		(list 'window_func fn (map args rewrite)
+			(list (map (car over) rewrite)
+				(map (cadr over) (lambda (item) (list (rewrite (car item)) (cadr item))))))
+		((symbol sql_type_expr) value datatype collation)
+		(list 'sql_type_expr (rewrite value) datatype collation)
+		(cons head tail) (cons head (map tail rewrite))
+		_ expr)))
+
+(define grouped_window_projection_roots (lambda (expr)
+	(if (not (query_expr_has_local_window? expr)) (list expr)
+		(match expr
+			((symbol window_func) _fn args over)
+			(merge (map (merge (list args (car over) (map (cadr over) car))) grouped_window_projection_roots))
+			((symbol sql_type_expr) value _datatype _collation)
+			(grouped_window_projection_roots value)
+			(cons _head tail) (merge (map tail grouped_window_projection_roots))
+			_ '()))))
+
+(define normalize_grouped_window_block (lambda (block outer_sources)
+	(if (and (grouped_derived_relation? block)
+		(reduce (merge (list (projection_exprs (qb_fields block))
+			(projection_exprs (qb_hidden block)) (order_item_exprs (qb_order block))))
+			(lambda (found expr) (or found (query_expr_has_local_window? expr))) false))
+		(begin
+			(define expressions (merge (list (projection_exprs (qb_fields block))
+				(projection_exprs (qb_hidden block)) (order_item_exprs (qb_order block)))))
+			(define roots (merge (map expressions grouped_window_projection_roots)))
+			(define seen (make_structural_catalog 'ast))
+			(define inputs (filter roots (lambda (expr)
+				(if (seen expr) false (begin (seen expr true) true)))))
+			(define input_names (mapIndex inputs (lambda (index _expr) (concat "__grouped_window_value_" index))))
+			(define input_fields (merge (mapIndex inputs (lambda (index expr) (list (nth input_names index) expr)))))
+			(define facts (filter (qb_facts block) (lambda (entry)
+				(not (has? (list 'select_distinct 'sql_calc_found_rows 'tsql_select_assignments 'tsql_parser_top_all) (car entry))))))
+			(define producer (make_query_block (qb_schema block) (qb_sources block) input_fields
+				(qb_where block) (qb_group block) (qb_having block) '() nil nil '() (qb_stages block) facts))
+			(define projection (logical_relation_projection_query producer outer_sources))
+			(define alias (source_alias (car (qb_sources projection))))
+			(define index (make_structural_index inputs expressions))
+			(define rewrite (lambda (expr)
+				(if (query_expr_has_local_window? expr)
+					(map_group_window_operands expr rewrite)
+					(list 'get_column alias false (nth input_names (index expr)) false))))
+			(make_query_block (qb_schema block) (qb_sources projection)
+				(map_assoc (qb_fields block) (lambda (_title expr) (rewrite expr))) true '() nil
+				(map (coalesceNil (qb_order block) '()) (lambda (item) (list (rewrite (car item)) (cadr item))))
+				(qb_limit block) (qb_offset block)
+				(map_assoc (qb_hidden block) (lambda (_title expr) (rewrite expr))) '()
+				(qassoc_set (qb_facts block) 'default_alias alias)))
+		block)))
+
 (define untangle_query_block (lambda (raw_block ctx)
 	(begin
+		(if (reduce (merge (list (list (qb_where raw_block) (qb_having raw_block))
+			(coalesceNil (qb_group raw_block) '()) (map (qb_sources raw_block) source_join_expr)))
+			(lambda (found expr) (or found (query_expr_has_local_window? expr))) false)
+			(neumann_fail "untangle_query" "window function is not allowed in WHERE, JOIN, GROUP BY or HAVING") true)
+		(define raw_block (normalize_grouped_window_block raw_block
+			(uctx_get ctx (quote outer-sources) '())))
 		(define block (normalize_group_representatives
 			(make_query_block (qb_schema raw_block)
 				(map (qb_sources raw_block) (lambda (source)
@@ -9262,9 +9305,6 @@ expects ordinary query blocks; aggregation keeps its existing whole-bag owner. *
 									(list (quote derived-rewrites) active_rewrites))))
 								/* SQL name ownership ends in bind_query_names. Derived flattening
 								only rewrites references carrying an explicit bound alias. */
-								(if (expr_contains_window? rewritten_where)
-									(neumann_fail "untangle_query" "window function is not allowed in WHERE")
-									true)
 								(define where_result (untangle_where_with_stages rewritten_where joined_expr_outer_sources joined_expr_ctx))
 								/* Queries without window expressions do not need the additional
 								row-domain context or its stage/source unions. */
@@ -9274,6 +9314,11 @@ expects ordinary query blocks; aggregation keeps its existing whole-bag owner. *
 										(or found (expr_contains_window? (car item)))) false)
 									(expr_contains_window? rewritten_hidden)))
 								(define window_expr_ctx (if has_window_expr (make_uctx joined_expr_ctx (list
+									(list 'window-row-input (make_query_block (qb_schema block)
+										(merge_unique (list untangled_sources source_join_stage_sources (nth where_result 2)))
+										'() (nth where_result 0) '() nil '() nil nil '()
+										(merge_unique (list source_stages (qb_stages block) (nth source_join_result 1) (nth where_result 1)))
+										(qassoc_set (qb_facts block) 'join_relation_units (nth source_join_result 3))))
 									(list (quote window-row-condition) (nth where_result 0))
 									(list (quote window-row-stages) (merge_unique (list
 										source_stages (qb_stages block) (nth source_join_result 1) (nth where_result 1))))
