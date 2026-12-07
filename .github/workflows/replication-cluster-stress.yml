@@ -169,12 +169,19 @@ jobs:
             ${{ runner.temp }}/cluster-contexts
             ${{ runner.temp }}/cluster-contexts-race
 
-  cluster-operators:
-    name: Cluster SQL operator contracts
+  cluster-operator-mode:
+    name: Cluster SQL operator contracts (${{ matrix.mode }})
     needs: changes
     if: ${{ needs.changes.outputs.relevant == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [normal, race]
+    outputs:
+      normal: ${{ steps.completed.outputs.normal }}
+      race: ${{ steps.completed.outputs.race }}
     steps:
       - name: Check out MemCP
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -189,16 +196,17 @@ jobs:
       - name: Build standalone fixture builder and servers
         run: go build -tags=nophp -o "$RUNNER_TEMP/memcp-cluster-operators" .
       - name: Compare SQL operator results with mandatory remote execution
+        if: ${{ matrix.mode == 'normal' }}
         run: >-
           python3 -u tools/replication_cluster_stress.py
           --binary "$RUNNER_TEMP/memcp-cluster-operators"
           --cluster-suites --seed 20261028
           --artifacts "$RUNNER_TEMP/cluster-operators"
       - name: Build race-instrumented servers
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.mode == 'race' }}
         run: go build -race -tags=nophp -o "$RUNNER_TEMP/memcp-cluster-operators-race" .
       - name: Compare SQL operator results with the race detector
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.mode == 'race' }}
         env:
           GORACE: halt_on_error=1 exitcode=66
         run: >-
@@ -211,7 +219,46 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: cluster-sql-operator-contracts
+          name: cluster-sql-operator-contracts-${{ matrix.mode }}
           path: |
             ${{ runner.temp }}/cluster-operators
             ${{ runner.temp }}/cluster-operators-race
+      - name: Record successful operator mode
+        id: completed
+        env:
+          MODE: ${{ matrix.mode }}
+        run: echo "${MODE}=success" >> "$GITHUB_OUTPUT"
+
+  cluster-operators:
+    name: Cluster SQL operator contracts
+    needs: [changes, cluster-operator-mode]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - name: Require both operator build modes
+        env:
+          CHANGE_RESULT: ${{ needs.changes.result }}
+          RELEVANT: ${{ needs.changes.outputs.relevant }}
+          MODE_RESULT: ${{ needs.cluster-operator-mode.result }}
+          NORMAL_RESULT: ${{ needs.cluster-operator-mode.outputs.normal }}
+          RACE_RESULT: ${{ needs.cluster-operator-mode.outputs.race }}
+        run: |
+          set -eu
+          if [ "$CHANGE_RESULT" != success ]; then
+            echo "Change detection did not succeed."
+            exit 1
+          fi
+          if [ "$RELEVANT" = false ]; then
+            if [ "$MODE_RESULT" = skipped ] && [ -z "$NORMAL_RESULT" ] && [ -z "$RACE_RESULT" ]; then
+              exit 0
+            fi
+            echo "Irrelevant changes must skip both operator modes."
+            exit 1
+          fi
+          if [ "$RELEVANT" = true ] && [ "$MODE_RESULT" = success ] &&
+             [ "$NORMAL_RESULT" = success ] && [ "$RACE_RESULT" = success ]; then
+            exit 0
+          fi
+          echo "Both normal and race operator modes must succeed."
+          exit 1
