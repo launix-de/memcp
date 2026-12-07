@@ -370,8 +370,9 @@ keeps its existing (ignorecase-flagged) resolution for them. */
 						(list (quote get_column) (source_alias src) false canonical false)
 						(if (and (equal? type "ENUM") (not (nil? meta)))
 							(list type (meta "EnumValues"))
-							(if (and (has? '("DECIMAL" "NUMERIC") type) (not (nil? meta)))
-								(list type (coalesceNil (meta "Dimensions") '())) type))
+							(if (nil? meta) type
+								(empty_list? (coalesceNil (meta "Dimensions") '())) type
+								(list type (meta "Dimensions"))))
 						(if (and (sql_text_type? type) (string? collname) (not (equal? collname "")))
 							(list collname 2) nil))))))))
 

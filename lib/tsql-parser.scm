@@ -2016,8 +2016,11 @@ row or supplied parameter value exists. */
 			(define origin (nth entry 3))
 			(define flags (tsql_result_flags origin editable))
 			(define type (sql_info_type info))
-			(define dimensions (coalesceNil (tsql_result_dimensions sources expression parameters)
-				(tsql_result_dimensions sources (sql_info_formula info) parameters) '()))
+			/* ENUM's descriptor payload is its ordered labels, not dimensions. */
+			(define declared_dimensions (if (equal? type "ENUM") '() (sql_info_dimensions info)))
+			(define dimensions (if (not (empty_list? declared_dimensions)) declared_dimensions
+				(coalesceNil (tsql_result_dimensions sources expression parameters)
+					(tsql_result_dimensions sources (sql_info_formula info) parameters) '())))
 			(define wire (tsql_wire_contract type dimensions))
 			(merge wire (list "name" name "flags" (car flags) "user_type" (coalesceNil (cadr flags) 0) "sql_type" type)
 				(if origin (list "source" (list (source_schema (car origin)) "dbo"
@@ -2055,7 +2058,7 @@ compiling; the emitted row callback contains no SQL type tags or dispatch. */
 
 (define tsql_collation_compiler (lambda (name) (lambda (infos) (begin
 	(define info (car infos))
-	(sql_info (sql_info_formula info) (sql_info_type info) (list name 0))))))
+	(sql_info (sql_info_formula info) (sql_info_datatype info) (list name 0))))))
 
 /* ROUND owns SQL length, truncation and return-width rules at this frontend
 compile boundary. Integer inputs never pass through floating-point scaling.

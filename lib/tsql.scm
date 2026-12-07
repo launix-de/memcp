@@ -91,7 +91,9 @@ the common binder consumes the temporary callback before planning. */
 		(define alias (tsql_alias_declaration (declaration "RawType") planning_session))
 		(if (nil? alias) info (begin
 			(if (alias "id") (tsql_guard_type_alias (declaration "RawType") (alias "id") planning_session) true)
-			(sql_info (sql_info_formula info) (alias "base_type")
+			(sql_info (sql_info_formula info)
+				(if (empty_list? (alias "dimensions")) (alias "base_type")
+					(list (alias "base_type") (alias "dimensions")))
 				(if (sql_text_type? (alias "base_type"))
 					(list (coalesce (declaration "Collation") "utf8mb4_general_ci") 2) nil)))))))))
 (define tsql_compile_column (tsql_column_compiler nil))
