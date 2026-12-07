@@ -28,7 +28,13 @@ test_cases:
   timing_samples: 11
   timing_aggregation: total
   threshold_ms: 5000
-  scm: "(begin\n  (define results (map (produceN 32) (lambda (i)\n    (source_unique_key_sets (sql_capture_source_declarations (list (string i) \"memcp-tests\" \"dash_storage_metadata\" false nil nil) nil nil)))))\n  (if (and (equal? (count results) 32)\n    (reduce results (lambda (ok keys) (and ok (contains? keys '(\"id\")))) true)) true\n    (error \"planner lost unique constraint metadata\")))\n"
+  scm: |
+    (begin
+      (define results (map (produceN 32) (lambda (i)
+        (source_unique_key_sets (sql_capture_source_declarations (list (string i) "memcp-tests" "dash_storage_metadata" false nil nil) nil nil false)))))
+      (if (and (equal? (count results) 32)
+        (reduce results (lambda (ok keys) (and ok (contains? keys '("id")))) true)) true
+        (error "planner lost unique constraint metadata")))
 - name: Database API exposes balanced resident RAM for each table
   scm: |-
     (begin

@@ -889,7 +889,7 @@ prepare stage creates. */
 			(lambda (key value) (if (equal? key "view-bindings") '() (list key value)))))
 		(merge (list (merge fields) (list "view-bindings" bindings))))))
 
-(define sql_capture_source_declarations (lambda (source tx planning_session)
+(define sql_capture_source_declarations (lambda (source tx planning_session required)
 	(begin
 		(define original_declarations (source_declarations source))
 		(define view_bindings (if (nil? original_declarations) '()
@@ -904,6 +904,10 @@ prepare stage creates. */
 		(if (string? (source_relation source))
 			(begin
 				(define declarations (sql_relation_declarations (source_schema source) (source_relation source) tx))
+				/* Passive metadata can retain actual absence. Required compilation
+				raises the native name error before the empty directory reaches binding;
+				cold CREATE TRIGGER retains its existing deferred-validation catch. */
+				(if required (if (nil? declarations) (error "table does not exist") true) true)
 				(sql_guard_source_declarations (source_schema source) (source_relation source) declarations planning_session)
 				/* An actual acquisition of an absent relation has a known empty
 				column directory. Keep that distinct from an unacquired nil slot;
@@ -923,7 +927,7 @@ prepare stage creates. */
 	(begin
 		(define selected (sql_bind_catalog_declarations input tx planning_session))
 		(make_group_stage id
-			(if (source_is_base_table? selected) (sql_capture_source_declarations selected tx planning_session) selected)
+			(if (source_is_base_table? selected) (sql_capture_source_declarations selected tx planning_session true) selected)
 			(sql_bind_catalog_declarations domain tx planning_session)
 			(sql_bind_catalog_declarations keys tx planning_session)
 			(sql_bind_catalog_declarations aggregates tx planning_session)
@@ -934,7 +938,7 @@ prepare stage creates. */
 	(begin
 		(define selected (sql_bind_catalog_declarations input tx planning_session))
 		(make_window_stage id
-			(if (source_is_base_table? selected) (sql_capture_source_declarations selected tx planning_session) selected)
+			(if (source_is_base_table? selected) (sql_capture_source_declarations selected tx planning_session true) selected)
 			column sortcols sortdirs partitioncount mapcols mapfn reducefn reduceinit facts))
 	((symbol query-block) database sources fields condition grouping having ordering limit offset hidden stages facts)
 	(make_query_block database
@@ -942,7 +946,7 @@ prepare stage creates. */
 			(sql_capture_source_declarations
 				(source_with_join_expr (source_with_relation source
 					(sql_bind_catalog_declarations (source_relation source) tx planning_session))
-					(sql_bind_catalog_declarations (source_join_expr source) tx planning_session)) tx planning_session)))
+					(sql_bind_catalog_declarations (source_join_expr source) tx planning_session)) tx planning_session true)))
 		(sql_bind_catalog_declarations fields tx planning_session)
 		(sql_bind_catalog_declarations condition tx planning_session)
 		(sql_bind_catalog_declarations grouping tx planning_session)

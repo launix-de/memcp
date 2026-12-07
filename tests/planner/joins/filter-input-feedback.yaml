@@ -100,6 +100,17 @@ test_cases:
       result_contains: ["true"]
 
   - name: "Membership cost guard preserves learned zero instead of reverting to a text prior"
-    scm: "(begin\n  (define tbl (table \"memcp-tests\" false \"fif_rows\" false nil))\n  (define callback (quote (lambda (label) (strlike label \"%absent%\" \"utf8mb4_general_ci\"))))\n  (define access (eval (compile_scan_access '(\"label\") callback)))\n  (scan_recset nil tbl (car access) (map (cadr access) (lambda (v) (eval v))) '(\"label\") (eval callback))\n  (define src (sql_capture_source_declarations (list \"a\" \"memcp-tests\" \"fif_rows\" false nil nil) nil nil))\n  (define predicate (list 'strlike (list 'get_column \"a\" false \"label\" false) \"%absent%\" \"utf8mb4_general_ci\"))\n  (define expression (membership_runtime_source_rows_expr src predicate 1000))\n  (define compiled (sql_queryplan_compile_formula nil expression (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))\n  (if (equal? (compiled (newsession) nil nil nil) 0) true\n    (error \"guard replaced measured zero with a text prior\")))\n"
+    scm: |
+      (begin
+        (define tbl (table "memcp-tests" false "fif_rows" false nil))
+        (define callback (quote (lambda (label) (strlike label "%absent%" "utf8mb4_general_ci"))))
+        (define access (eval (compile_scan_access '("label") callback)))
+        (scan_recset nil tbl (car access) (map (cadr access) (lambda (v) (eval v))) '("label") (eval callback))
+        (define src (sql_capture_source_declarations (list "a" "memcp-tests" "fif_rows" false nil nil) nil nil false))
+        (define predicate (list 'strlike (list 'get_column "a" false "label" false) "%absent%" "utf8mb4_general_ci"))
+        (define expression (membership_runtime_source_rows_expr src predicate 1000))
+        (define compiled (sql_queryplan_compile_formula nil expression (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))
+        (if (equal? (compiled (newsession) nil nil nil) 0) true
+          (error "guard replaced measured zero with a text prior")))
     expect:
       result_contains: ["true"]

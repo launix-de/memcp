@@ -1,0 +1,97 @@
+metadata:
+  version: '1.0'
+  description: Parallel preparation publishes bounded result values into the consuming lexical scope
+  isolated: true
+test_cases:
+- name: Two parallel declaration values remain visible to the outer consumer
+  scm: |-
+    (begin
+
+    (define prepares (parallel_stage_prepare_exprs (list (list 'define 'packet_a (list 'list 3 nil)) (list 'define 'packet_b (list 'list 7 9)))))
+    (eval (cons (quote begin) (merge prepares (list (list 'list (list 'car 'packet_a) (list 'cadr 'packet_a) (list 'car 'packet_b) (list 'cadr 'packet_b)))))))
+  expect:
+    result:
+    - 3
+    - null
+    - 7
+    - 9
+- name: Mixed declaration and effect preparations each execute once
+  scm: |-
+    (begin
+      (define a (newsession)) (define b (newsession)) (define effect (newsession))
+      (a "n" 0) (b "n" 0) (effect "n" 0)
+      (define left (list 'begin (list a "n" (list '+ (list a "n") 1)) (list 'list 4 nil)))
+      (define right (list 'begin (list b "n" (list '+ (list b "n") 1)) (list 'list 8 12)))
+      (define side (list effect "n" (list '+ (list effect "n") 1)))
+      (define prepares (parallel_stage_prepare_exprs
+        (list (list 'define 'packet_a left) side (list 'define 'packet_b right))))
+      (eval (cons 'begin (merge prepares
+        (list (list 'list (list 'car 'packet_a) (list 'cadr 'packet_a)
+          (list 'car 'packet_b) (list 'cadr 'packet_b)
+          (list a "n") (list b "n") (list effect "n")))))))
+  expect:
+    result:
+    - 4
+    - null
+    - 8
+    - 12
+    - 1
+    - 1
+    - 1
+- name: Independent effect-only preparations retain all effects and existing path
+  scm: |-
+    (begin
+    (define a (newsession)) (define b (newsession))
+    (define prepares (parallel_stage_prepare_exprs (list (list a "v" 5) (list b "v" 9))))
+    (eval (cons (quote begin) (merge prepares (list (list 'list (list a "v") (list b "v")))))))
+  expect:
+    result:
+    - 5
+    - 9
+- name: One value preparation keeps its declaration in the original outer scope
+  scm: |-
+    (begin
+
+    (define prepares (parallel_stage_prepare_exprs (list (list 'define 'packet_a (list 'list nil 13)))))
+    (eval (cons (quote begin) (merge prepares (list (list 'list (list 'car 'packet_a) (list 'cadr 'packet_a)))))))
+  expect:
+    result:
+    - null
+    - 13
+- name: Nested quoted DEFINE data remains inert and unchanged
+  scm: |-
+    (begin
+
+    (define prepares (parallel_stage_prepare_exprs (list (list 'define 'packet_a (list 'quote (list 'define 'inert 99))) (list 'define 'packet_b 7))))
+    (eval (cons (quote begin) (merge prepares (list (list 'list (list 'expression_equal? 'packet_a (list 'quote (list 'define 'inert 99))) 'packet_b))))))
+  expect:
+    result:
+    - true
+    - 7
+- name: Reserved-looking free names and quoted names cannot be captured
+  scm: |-
+    (begin
+
+    (define prepares (parallel_stage_prepare_exprs (list (list 'define '__parallel_prepare_results (list 'list 21 nil)) (list 'define '__prepare_thunk (list 'quote (list '__parallel_prepare_results: 17))))))
+    (eval (cons (quote begin) (merge prepares (list (list 'list (list 'car '__parallel_prepare_results) (list 'cadr '__parallel_prepare_results) (list 'expression_equal? '__prepare_thunk (list 'quote (list '__parallel_prepare_results: 17)))))))))
+  expect:
+    result:
+    - 21
+    - null
+    - true
+- name: RHS exception remains an actual execution error without consumer fallback
+  scm: |-
+    (begin
+
+    (define prepares (parallel_stage_prepare_exprs (list (list 'define 'packet_a 1) (list 'define 'packet_b (list 'error "prepare expected failure")))))
+    (eval (cons (quote begin) (merge prepares (list (list 'list 'packet_a 'packet_b))))))
+  expect:
+    error: true
+    contains: prepare expected failure
+- name: Empty and one prepare lists retain their exact existing list identity
+  scm: (begin (define empty (list)) (define single (list (list 'define 'packet 4))) (list (identical? (parallel_stage_prepare_exprs
+    empty) empty) (identical? (parallel_stage_prepare_exprs single) single)))
+  expect:
+    result:
+    - true
+    - true

@@ -61,7 +61,22 @@ test_cases:
   setup:
   - sql: DROP TABLE IF EXISTS trace_key_guard
   - sql: CREATE TABLE trace_key_guard (id INT) ENGINE=memory
-  scm: "(begin\n  (define sess (newsession))\n  (define planning (sql_queryplan_compile_session sess nil))\n  (define src (sql_capture_source_declarations '(\"key\" \"memcp-tests\" \"trace_key_guard\" false nil nil) nil nil))\n  (join_truth_record_key_guards '() src '(\"id\") planning)\n  (define guard (sql_queryplan_compile_formula nil\n    (sql_queryplan_guard_from_session planning) (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))\n  (define original (guard sess nil nil nil))\n  (createcolumn (table \"memcp-tests\" false \"trace_key_guard\" false nil)\n    \"unrelated_aggregate\" \"INT\" '() '(\"temp\" true) '(\"id\") (lambda (id) (+ id 1)))\n  (define published (guard sess nil nil nil))\n  (droptable \"memcp-tests\" \"trace_key_guard\")\n  (createtable \"memcp-tests\" \"trace_key_guard\"\n    (list (list \"column\" \"id\" \"varchar\" (list 20) '())) '(\"engine\" \"memory\") false nil)\n  (list original published (guard sess nil nil nil)))\n"
+  scm: |
+    (begin
+      (define sess (newsession))
+      (define planning (sql_queryplan_compile_session sess nil))
+      (define src (sql_capture_source_declarations '("key" "memcp-tests" "trace_key_guard" false nil nil) nil nil false))
+      (join_truth_record_key_guards '() src '("id") planning)
+      (define guard (sql_queryplan_compile_formula nil
+        (sql_queryplan_guard_from_session planning) (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))
+      (define original (guard sess nil nil nil))
+      (createcolumn (table "memcp-tests" false "trace_key_guard" false nil)
+        "unrelated_aggregate" "INT" '() '("temp" true) '("id") (lambda (id) (+ id 1)))
+      (define published (guard sess nil nil nil))
+      (droptable "memcp-tests" "trace_key_guard")
+      (createtable "memcp-tests" "trace_key_guard"
+        (list (list "column" "id" "varchar" (list 20) '())) '("engine" "memory") false nil)
+      (list original published (guard sess nil nil nil)))
   expect:
     data:
     - - true
@@ -107,12 +122,36 @@ test_cases:
     - null_rejected_aliases
     - join_plan
 - name: A scan cost charges indexed startup per invocation rather than visited row
-  scm: "(begin\n  (define src (sql_capture_source_declarations '(\"a\" \"memcp-tests\" \"trace_asset\" false nil nil) nil nil))\n  (define block (make_query_block \"memcp-tests\" (list src) '(\"id\" 1)\n    true '() nil '() nil nil '() '() '()))\n  (define cost (join_optimizer_nested_scan_cost '() (list src) \"a\"\n    (join_optimizer_costed_predicates (extract_join_hypergraph block))\n    (list (list 'tree (make_join_optimizer_leaf \"a\"))) nil))\n  (and (equal? (qassoc_get cost 'startup_ns 0) planner_membership_scan_invocation_ns)\n    (equal? (qassoc_get cost 'probe_ns 0) 0)\n    (equal? (qassoc_get cost 'row_ns 0)\n      (* 2048 (+ planner_membership_scan_row_ns planner_membership_map_column_row_ns)))))\n"
+  scm: |
+    (begin
+      (define src (sql_capture_source_declarations '("a" "memcp-tests" "trace_asset" false nil nil) nil nil false))
+      (define block (make_query_block "memcp-tests" (list src) '("id" 1)
+        true '() nil '() nil nil '() '() '()))
+      (define cost (join_optimizer_nested_scan_cost '() (list src) "a"
+        (join_optimizer_costed_predicates (extract_join_hypergraph block))
+        (list (list 'tree (make_join_optimizer_leaf "a"))) nil))
+      (and (equal? (qassoc_get cost 'startup_ns 0) planner_membership_scan_invocation_ns)
+        (equal? (qassoc_get cost 'probe_ns 0) 0)
+        (equal? (qassoc_get cost 'row_ns 0)
+          (* 2048 (+ planner_membership_scan_row_ns planner_membership_map_column_row_ns)))))
   expect:
     data:
     - true
 - name: Composite lookup domain counts each binding relation once
-  scm: "(begin\n  (define left (sql_capture_source_declarations '(\"a\" \"memcp-tests\" \"trace_host\" false nil nil) nil nil))\n  (define right (sql_capture_source_declarations '(\"b\" \"memcp-tests\" \"trace_box\" false nil nil) nil nil))\n  (define fact (sql_capture_source_declarations (list \"f\" \"memcp-tests\" \"trace_message\" true\n    (list 'and\n      (list 'equal?? (list 'get_column \"f\" false \"box_id\" false) (list 'get_column \"a\" false \"id\" false))\n      (list 'equal?? (list 'get_column \"f\" false \"folder_id\" false) (list 'get_column \"a\" false \"kind\" false))\n      (list 'equal?? (list 'get_column \"f\" false \"id\" false) (list 'get_column \"b\" false \"id\" false))) nil) nil nil))\n  (define sources (list left right fact))\n  (define block (make_query_block \"memcp-tests\" sources '(\"id\" 1)\n    true '() nil '() nil nil '() '() '()))\n  (equal? (join_optimizer_composite_lookup_rows '() sources \"a\"\n    (extract_join_hypergraph block) fact nil) 4))\n"
+  scm: |
+    (begin
+      (define left (sql_capture_source_declarations '("a" "memcp-tests" "trace_host" false nil nil) nil nil false))
+      (define right (sql_capture_source_declarations '("b" "memcp-tests" "trace_box" false nil nil) nil nil false))
+      (define fact (sql_capture_source_declarations (list "f" "memcp-tests" "trace_message" true
+        (list 'and
+          (list 'equal?? (list 'get_column "f" false "box_id" false) (list 'get_column "a" false "id" false))
+          (list 'equal?? (list 'get_column "f" false "folder_id" false) (list 'get_column "a" false "kind" false))
+          (list 'equal?? (list 'get_column "f" false "id" false) (list 'get_column "b" false "id" false))) nil) nil nil false))
+      (define sources (list left right fact))
+      (define block (make_query_block "memcp-tests" sources '("id" 1)
+        true '() nil '() nil nil '() '() '()))
+      (equal? (join_optimizer_composite_lookup_rows '() sources "a"
+        (extract_join_hypergraph block) fact nil) 4))
   expect:
     data:
     - true
@@ -150,15 +189,34 @@ test_cases:
   - sql: DROP TABLE IF EXISTS presence_preparation_fact
   - sql: CREATE TABLE presence_preparation_fact (id INT) ENGINE=memory
   - sql: INSERT INTO presence_preparation_fact VALUES (1),(2),(3)
-  scm: "(begin\n  (define planning (sql_queryplan_compile_session (newsession) nil))\n  (define source (sql_capture_source_declarations '(\"f\" \"memcp-tests\" \"presence_preparation_fact\" false nil nil) nil nil))\n  (define stage (make_group_stage \"producer\" source '() '() '() nil '() '() nil nil '()))\n  (define first (sql_capture_source_declarations (list \"p\" \"memcp-tests\" (make_stage_output_relation \"producer\") true true nil) nil nil))\n  (define second (sql_capture_source_declarations (list \"q\" \"memcp-tests\" (make_stage_output_relation \"producer\") true true nil) nil nil))\n  (define cost (join_optimizer_composite_presence_preparation_cost\n    (list stage) (list first second) planning))\n  (define guard (sql_queryplan_compile_formula nil (sql_queryplan_guard_from_session planning) (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))\n  (define original (guard (newsession) nil nil nil))\n  (insert (table \"memcp-tests\" false \"presence_preparation_fact\"\
-    \ false nil) '(\"id\") (list (list 4)))\n  (define changed (guard (newsession) nil nil nil))\n  (if (and original (not changed)\n    (equal? (qassoc_get cost 'build_ns 0) (* 3 planner_group_relation_build_row_ns))) true\n    (error \"shared producer lower bound lost its row-count guard or charged aliases twice\")))\n"
+  scm: |
+    (begin
+      (define planning (sql_queryplan_compile_session (newsession) nil))
+      (define source (sql_capture_source_declarations '("f" "memcp-tests" "presence_preparation_fact" false nil nil) nil nil false))
+      (define stage (make_group_stage "producer" source '() '() '() nil '() '() nil nil '()))
+      (define first (sql_capture_source_declarations (list "p" "memcp-tests" (make_stage_output_relation "producer") true true nil) nil nil false))
+      (define second (sql_capture_source_declarations (list "q" "memcp-tests" (make_stage_output_relation "producer") true true nil) nil nil false))
+      (define cost (join_optimizer_composite_presence_preparation_cost
+        (list stage) (list first second) planning))
+      (define guard (sql_queryplan_compile_formula nil (sql_queryplan_guard_from_session planning) (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))
+      (define original (guard (newsession) nil nil nil))
+      (insert (table "memcp-tests" false "presence_preparation_fact" false nil) '("id") (list (list 4)))
+      (define changed (guard (newsession) nil nil nil))
+      (if (and original (not changed)
+        (equal? (qassoc_get cost 'build_ns 0) (* 3 planner_group_relation_build_row_ns))) true
+        (error "shared producer lower bound lost its row-count guard or charged aliases twice")))
   expect:
     data:
     - true
   cleanup:
   - sql: DROP TABLE presence_preparation_fact
 - name: Unknown producer size cannot justify pruning a joined search
-  scm: "(begin\n  (define source (sql_capture_source_declarations (list \"f\" \"memcp-tests\" (make_stage_output_relation \"unknown-input\") false nil nil) nil nil))\n  (define stage (make_group_stage \"producer\" source '() '() '() nil '() '() nil nil '()))\n  (define target (sql_capture_source_declarations (list \"p\" \"memcp-tests\" (make_stage_output_relation \"producer\") true true nil) nil nil))\n  (nil? (join_optimizer_composite_presence_preparation_cost (list stage) (list target) nil)))\n"
+  scm: |
+    (begin
+      (define source (sql_capture_source_declarations (list "f" "memcp-tests" (make_stage_output_relation "unknown-input") false nil nil) nil nil false))
+      (define stage (make_group_stage "producer" source '() '() '() nil '() '() nil nil '()))
+      (define target (sql_capture_source_declarations (list "p" "memcp-tests" (make_stage_output_relation "producer") true true nil) nil nil false))
+      (nil? (join_optimizer_composite_presence_preparation_cost (list stage) (list target) nil)))
   expect:
     data:
     - true
@@ -221,7 +279,17 @@ test_cases:
     data:
     - true
 - name: Generated join truth access preserves nonempty and empty runtime carriers
-  scm: "(begin\n  (define src (sql_capture_source_declarations '(\"a\" \"memcp-tests\" \"trace_asset\" false nil nil) nil nil))\n  (define input (source_table_expr src))\n  (define narrow (scheme \"(scan_recset nil (table \\\"memcp-tests\\\" false \\\"trace_asset\\\" false nil) '() '() '(\\\"id\\\") (lambda (id) (equal? id 1)))\"))\n  (define absent (scheme \"(scan_recset nil (table \\\"memcp-tests\\\" false \\\"trace_asset\\\" false nil) '() '() '(\\\"id\\\") (lambda (id) (equal? id -1)))\"))\n  (list\n    (recset_count (eval (join_truth_access_source '() src input (list nil narrow))))\n    (recset_count (eval (join_truth_access_source '() src input (list absent))))\n    (equal? (eval (join_truth_access_source '() src input (list nil)))\n            (table \"memcp-tests\" false \"trace_asset\" false nil))))\n"
+  scm: |
+    (begin
+      (define src (sql_capture_source_declarations '("a" "memcp-tests" "trace_asset" false nil nil) nil nil false))
+      (define input (source_table_expr src))
+      (define narrow (scheme "(scan_recset nil (table \"memcp-tests\" false \"trace_asset\" false nil) '() '() '(\"id\") (lambda (id) (equal? id 1)))"))
+      (define absent (scheme "(scan_recset nil (table \"memcp-tests\" false \"trace_asset\" false nil) '() '() '(\"id\") (lambda (id) (equal? id -1)))"))
+      (list
+        (recset_count (eval (join_truth_access_source '() src input (list nil narrow))))
+        (recset_count (eval (join_truth_access_source '() src input (list absent))))
+        (equal? (eval (join_truth_access_source '() src input (list nil)))
+                (table "memcp-tests" false "trace_asset" false nil))))
   expect:
     data:
     - - 1
@@ -240,15 +308,30 @@ test_cases:
     data:
     - true
 - name: Join truth projection excludes text equality from physical key comparison
-  scm: '(join_truth_direct_key_column? ''() (sql_capture_source_declarations ''("a" "memcp-tests" "trace_asset" false nil nil) nil nil) "filename")
-
-    '
+  scm: |
+    (join_truth_direct_key_column? '() (sql_capture_source_declarations '("a" "memcp-tests" "trace_asset" false nil nil) nil nil false) "filename")
   expect:
     data:
     - false
 - name: Join truth memo identity distinguishes aligned projection keys
-  scm: "(begin\n  (define src (sql_capture_source_declarations '(\"a\" \"memcp-tests\" \"trace_asset\" false nil nil) nil nil))\n  (define lookup (sql_capture_source_declarations '(\"d\" \"memcp-tests\" \"trace_ref_dense\" false nil nil) nil nil))\n  (define driver (table \"memcp-tests\" false \"trace_asset\" false nil))\n  (define relation (table \"memcp-tests\" false \"trace_ref_dense\" false nil))\n  (define predicate (list 'equal?? (list 'get_column \"d\" false \"id\" false) 2))\n  (define carrier (scan_recset nil relation '() '() '(\"id\") (lambda (id) (equal? id 2))))\n  (define session (newsession))\n  (define memo (lambda (keys)\n    (session \"get_or_compute_scoped\" (tx_query nil)\n      (join_truth_projection_key src lookup predicate keys '(\"id\") 2048) nil\n      (lambda (tx) (join_truth_project_if_cheaper tx (lambda () carrier)\n        relation keys driver '(\"id\") 2048)))))\n  (define first (memo '(\"asset_id\")))\n  (define second (memo '(\"id\")))\n  (list (recset_count\
-    \ first) (recset_count second)\n    (recset_count (recset_intersect nil (list first second)))))\n"
+  scm: |
+    (begin
+      (define src (sql_capture_source_declarations '("a" "memcp-tests" "trace_asset" false nil nil) nil nil false))
+      (define lookup (sql_capture_source_declarations '("d" "memcp-tests" "trace_ref_dense" false nil nil) nil nil false))
+      (define driver (table "memcp-tests" false "trace_asset" false nil))
+      (define relation (table "memcp-tests" false "trace_ref_dense" false nil))
+      (define predicate (list 'equal?? (list 'get_column "d" false "id" false) 2))
+      (define carrier (scan_recset nil relation '() '() '("id") (lambda (id) (equal? id 2))))
+      (define session (newsession))
+      (define memo (lambda (keys)
+        (session "get_or_compute_scoped" (tx_query nil)
+          (join_truth_projection_key src lookup predicate keys '("id") 2048) nil
+          (lambda (tx) (join_truth_project_if_cheaper tx (lambda () carrier)
+            relation keys driver '("id") 2048)))))
+      (define first (memo '("asset_id")))
+      (define second (memo '("id")))
+      (list (recset_count first) (recset_count second)
+        (recset_count (recset_intersect nil (list first second)))))
   expect:
     data:
     - - 1

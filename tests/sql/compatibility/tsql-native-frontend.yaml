@@ -266,7 +266,19 @@ test_cases:
   expect:
     result: SMALLINT
 - name: Addition chooses operators from declared contracts for identical formulas
-  scm: "(begin\n  (define numeric (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil)))\n    (tsql_add_expr (list (quote sql_type_expr) nil \"INT\" nil)\n      (list (quote sql_type_expr) nil \"SMALLINT\" nil))))\n  (define text (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil)))\n    (tsql_add_expr (list (quote sql_type_expr) nil \"NVARCHAR\" '(\"bin\" 2))\n      (list (quote sql_type_expr) nil \"VARCHAR\" '(\"bin\" 4)))))\n  (and (equal? (sql_info_type numeric) \"INT\")\n    (expression_equal? (sql_info_formula numeric) (list (quote +) nil nil))\n    (equal? (sql_info_type text) \"NVARCHAR\")\n    (expression_equal? (sql_info_formula text) (list (quote concat) nil nil))\n    (expression_equal? (sql_info_collation text) '(\"bin\" 2))))\n"
+  scm: |
+    (begin
+      (define numeric (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil false)))
+        (tsql_add_expr (list (quote sql_type_expr) nil "INT" nil)
+          (list (quote sql_type_expr) nil "SMALLINT" nil))))
+      (define text (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil false)))
+        (tsql_add_expr (list (quote sql_type_expr) nil "NVARCHAR" '("bin" 2))
+          (list (quote sql_type_expr) nil "VARCHAR" '("bin" 4)))))
+      (and (equal? (sql_info_type numeric) "INT")
+        (expression_equal? (sql_info_formula numeric) (list (quote +) nil nil))
+        (equal? (sql_info_type text) "NVARCHAR")
+        (expression_equal? (sql_info_formula text) (list (quote concat) nil nil))
+        (expression_equal? (sql_info_collation text) '("bin" 2))))
   expect:
     result: true
 - name: Addition compiler refuses unresolved contracts
@@ -576,7 +588,15 @@ test_cases:
     error: true
     contains: numeric aggregate requires a declared numeric input
 - name: Aggregate and count descriptions use frontend contracts before lowering
-  scm: "(begin\n  (define small (tsql_cast_expr nil \"SMALLINT\" '()))\n  (define aggregate (list (quote aggregate) small (quote +) 0))\n  (define text (list (quote sql_type_expr) nil \"NVARCHAR\" '(\"bin\" 2)))\n  (and (equal? (sql_info_type (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_aggregate_expr \"SUM\" aggregate small))) \"INT\")\n    (equal? (sql_info_type (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_aggregate_expr \"COUNT\" aggregate small))) \"INT\")\n    (nil? (sql_info_collation (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_aggregate_expr \"COUNT\" aggregate text))))\n    (equal? (sql_info_type (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_window_expr \"COUNT\" '() '('() '())))) \"INT\")))\n"
+  scm: |
+    (begin
+      (define small (tsql_cast_expr nil "SMALLINT" '()))
+      (define aggregate (list (quote aggregate) small (quote +) 0))
+      (define text (list (quote sql_type_expr) nil "NVARCHAR" '("bin" 2)))
+      (and (equal? (sql_info_type (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_aggregate_expr "SUM" aggregate small))) "INT")
+        (equal? (sql_info_type (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_aggregate_expr "COUNT" aggregate small))) "INT")
+        (nil? (sql_info_collation (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_aggregate_expr "COUNT" aggregate text))))
+        (equal? (sql_info_type (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_window_expr "COUNT" '() '('() '())))) "INT")))
   expect:
     result: true
 - name: Aggregate addition plans remove all compiler callbacks
@@ -796,7 +816,10 @@ test_cases:
     - id: 3
       value: 0
 - name: National default strings accept leading lexical whitespace
-  scm: "(begin\n  (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_default_literal \"   N'spaces'\")))\n  (list (eval (sql_info_formula info)) (sql_info_type info) (sql_info_collation info)))\n"
+  scm: |
+    (begin
+      (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_default_literal "   N'spaces'")))
+      (list (eval (sql_info_formula info)) (sql_info_type info) (sql_info_collation info)))
   expect:
     result:
     - spaces
@@ -1680,7 +1703,15 @@ test_cases:
     data:
     - value: FOO
 - name: Text cast compiler returns its type and collation separately from code
-  scm: "(begin\n  (define sources (list (sql_capture_source_declarations (list \"c\" \"memcp-tests\" \"tsql_cast_collation\" false nil nil) nil nil)))\n  (define expr (list (quote get_column) \"c\" true \"value\" true))\n  (define info (sql_expr_info (map sources (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_cast_expr expr \"NVARCHAR\" (list 20))))\n  (if (and (equal? (sql_info_type info) \"NVARCHAR\")\n      (equal? (sql_info_collation info) (list \"bin\" 2))\n      (equal? (car (sql_info_formula info)) (quote tsql_cast_text)))\n    true (error \"text conversion lost its compiler contract\")))"
+  scm: |-
+    (begin
+      (define sources (list (sql_capture_source_declarations (list "c" "memcp-tests" "tsql_cast_collation" false nil nil) nil nil false)))
+      (define expr (list (quote get_column) "c" true "value" true))
+      (define info (sql_expr_info (map sources (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_cast_expr expr "NVARCHAR" (list 20))))
+      (if (and (equal? (sql_info_type info) "NVARCHAR")
+          (equal? (sql_info_collation info) (list "bin" 2))
+          (equal? (car (sql_info_formula info)) (quote tsql_cast_text)))
+        true (error "text conversion lost its compiler contract")))
   expect:
     result: true
 - name: Having aggregate operand binds to the second joined source before its output alias
@@ -1700,27 +1731,63 @@ test_cases:
     data:
     - amount: 14
 - name: cast result types come from declarations including null operands
-  scm: "(begin\n  (define types '(\"INT\" \"INTEGER\" \"SMALLINT\" \"TINYINT\" \"BIGINT\" \"FLOAT\" \"REAL\" \"BIT\"))\n  (reduce (map types (lambda (type) (begin\n    (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_cast_expr nil type (list))))\n    (and (equal? (sql_info_type info) type)\n      (nil? (sql_info_collation info))\n      (nil? (eval (sql_info_formula info)))))))\n    (lambda (ok item) (and ok item)) true))\n"
+  scm: |
+    (begin
+      (define types '("INT" "INTEGER" "SMALLINT" "TINYINT" "BIGINT" "FLOAT" "REAL" "BIT"))
+      (reduce (map types (lambda (type) (begin
+        (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_cast_expr nil type (list))))
+        (and (equal? (sql_info_type info) type)
+          (nil? (sql_info_collation info))
+          (nil? (eval (sql_info_formula info)))))))
+        (lambda (ok item) (and ok item)) true))
   expect:
     result: true
 - name: integer cast emits only its conversion without a division marker
-  scm: "(begin\n  (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_cast_expr \"42\" \"SMALLINT\" (list))))\n  (and (equal? (sql_info_type info) \"SMALLINT\")\n    (expression_equal? (sql_info_formula info) (list (quote tsql_cast_integer) \"42\" -32768 32767))\n    (equal? (eval (sql_info_formula info)) 42)))\n"
+  scm: |
+    (begin
+      (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_cast_expr "42" "SMALLINT" (list))))
+      (and (equal? (sql_info_type info) "SMALLINT")
+        (expression_equal? (sql_info_formula info) (list (quote tsql_cast_integer) "42" -32768 32767))
+        (equal? (eval (sql_info_formula info)) 42)))
   expect:
     result: true
 - name: bit cast emits only its conversion without boolean markers
-  scm: "(begin\n  (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_cast_expr \"1\" \"BIT\" (list))))\n  (and (equal? (sql_info_type info) \"BIT\")\n    (expression_equal? (sql_info_formula info) (list (quote tsql_cast_bit) \"1\"))\n    (equal? (eval (sql_info_formula info)) true)))\n"
+  scm: |
+    (begin
+      (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_cast_expr "1" "BIT" (list))))
+      (and (equal? (sql_info_type info) "BIT")
+        (expression_equal? (sql_info_formula info) (list (quote tsql_cast_bit) "1"))
+        (equal? (eval (sql_info_formula info)) true)))
   expect:
     result: true
 - name: float cast emits only its conversion without type markers
-  scm: "(begin\n  (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_cast_expr 1 \"FLOAT\" (list))))\n  (and (equal? (sql_info_type info) \"FLOAT\")\n    (expression_equal? (sql_info_formula info) (list (quote tsql_cast_float) 1))\n    (equal? (eval (sql_info_formula info)) 1)))\n"
+  scm: |
+    (begin
+      (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_cast_expr 1 "FLOAT" (list))))
+      (and (equal? (sql_info_type info) "FLOAT")
+        (expression_equal? (sql_info_formula info) (list (quote tsql_cast_float) 1))
+        (equal? (eval (sql_info_formula info)) 1)))
   expect:
     result: true
 - name: outer cast declaration determines nested conversion type
-  scm: "(begin\n  (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil)))\n    (tsql_cast_expr (tsql_cast_expr \"42\" \"SMALLINT\" (list)) \"FLOAT\" (list))))\n  (and (equal? (sql_info_type info) \"FLOAT\")\n    (expression_equal? (sql_info_formula info)\n      (list (quote tsql_cast_float) (list (quote tsql_cast_integer) \"42\" -32768 32767)))\n    (equal? (eval (sql_info_formula info)) 42)))\n"
+  scm: |
+    (begin
+      (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false)))
+        (tsql_cast_expr (tsql_cast_expr "42" "SMALLINT" (list)) "FLOAT" (list))))
+      (and (equal? (sql_info_type info) "FLOAT")
+        (expression_equal? (sql_info_formula info)
+          (list (quote tsql_cast_float) (list (quote tsql_cast_integer) "42" -32768 32767)))
+        (equal? (eval (sql_info_formula info)) 42)))
   expect:
     result: true
 - name: case and coalesce merge declared cast types rather than helper contracts
-  scm: "(begin\n  (define small (tsql_cast_expr \"42\" \"SMALLINT\" (list)))\n  (define absent (tsql_cast_expr nil \"SMALLINT\" (list)))\n  (and (equal? (sql_info_type (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) (list (quote if) false absent small))) \"SMALLINT\")\n    (equal? (sql_info_type (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) (list coalesceNil absent small))) \"SMALLINT\")\n    (equal? (sql_info_type (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) (list (quote +) small small))) \"BIGINT\")))\n"
+  scm: |
+    (begin
+      (define small (tsql_cast_expr "42" "SMALLINT" (list)))
+      (define absent (tsql_cast_expr nil "SMALLINT" (list)))
+      (and (equal? (sql_info_type (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false))) (list (quote if) false absent small))) "SMALLINT")
+        (equal? (sql_info_type (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false))) (list coalesceNil absent small))) "SMALLINT")
+        (equal? (sql_info_type (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false))) (list (quote +) small small))) "BIGINT")))
   expect:
     result: true
 - name: conversions inside case and isnull execute through the shared compiler
@@ -1823,7 +1890,13 @@ test_cases:
   expect:
     rows: 1
 - name: window cast result carries the frontend integer contract
-  scm: "(begin\n  (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil)))\n    (tsql_window_expr \"SUM\" (list (tsql_cast_expr \"42\" \"SMALLINT\" (list))) (list))))\n  (and (equal? (sql_info_type info) \"INT\")\n    (expression_equal? (sql_info_formula info)\n      (list (quote window_func) \"SUM\" (list (list (quote tsql_cast_integer) \"42\" -32768 32767)) (list)))))\n"
+  scm: |
+    (begin
+      (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false)))
+        (tsql_window_expr "SUM" (list (tsql_cast_expr "42" "SMALLINT" (list))) (list))))
+      (and (equal? (sql_info_type info) "INT")
+        (expression_equal? (sql_info_formula info)
+          (list (quote window_func) "SUM" (list (list (quote tsql_cast_integer) "42" -32768 32767)) (list)))))
   expect:
     result: true
 - name: executable window plan contains no frontend type annotations
@@ -2925,7 +2998,15 @@ test_cases:
   setup:
   - sql: DROP TABLE IF EXISTS portable_case_contract
   - scm: (createtable "memcp-tests" "portable_case_contract" (list (list "column" "value" "VARCHAR" (list 8) (list "collate" "bin")) (list "column" "VALUE" "INT" (list) (list))) (list) false nil)
-  scm: "(begin\n  (define sources (list (sql_capture_source_declarations (list \"c\" \"memcp-tests\" \"portable_case_contract\" false nil nil) nil nil)))\n  (define lower (sql_expr_info (map sources (lambda (source) (sql_capture_source_declarations source nil nil))) (list (quote get_column) \"c\" false \"value\" false)))\n  (define upper (sql_expr_info (map sources (lambda (source) (sql_capture_source_declarations source nil nil))) (list (quote get_column) \"c\" false \"VALUE\" false)))\n  (and (equal? (sql_info_type lower) \"VARCHAR\") (equal? (sql_info_collation lower) '(\"bin\" 2))\n    (equal? (sql_info_type upper) \"INT\") (nil? (sql_info_collation upper))\n    (expression_equal? (sql_info_formula lower) (list (quote get_column) \"c\" false \"value\" false))\n    (expression_equal? (sql_info_formula upper) (list (quote get_column) \"c\" false \"VALUE\" false))))\n"
+  scm: |
+    (begin
+      (define sources (list (sql_capture_source_declarations (list "c" "memcp-tests" "portable_case_contract" false nil nil) nil nil false)))
+      (define lower (sql_expr_info (map sources (lambda (source) (sql_capture_source_declarations source nil nil false))) (list (quote get_column) "c" false "value" false)))
+      (define upper (sql_expr_info (map sources (lambda (source) (sql_capture_source_declarations source nil nil false))) (list (quote get_column) "c" false "VALUE" false)))
+      (and (equal? (sql_info_type lower) "VARCHAR") (equal? (sql_info_collation lower) '("bin" 2))
+        (equal? (sql_info_type upper) "INT") (nil? (sql_info_collation upper))
+        (expression_equal? (sql_info_formula lower) (list (quote get_column) "c" false "value" false))
+        (expression_equal? (sql_info_formula upper) (list (quote get_column) "c" false "VALUE" false))))
   expect:
     result: true
   cleanup:
@@ -4186,7 +4267,14 @@ test_cases:
     data:
     - value: 0
 - name: Binary integer compile callback retains only a plain typed formula
-  scm: "(begin\n  (define value (tsql_cast_expr 219 \"TINYINT\" (list)))\n  (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_cast_expr value \"VARBINARY\" (list 8))))\n  (and (equal? (sql_info_type info) \"VARBINARY\") (nil? (sql_info_collation info))\n    (expression_equal? (sql_info_formula info)\n      (list 'tsql_integer_to_binary (list 'tsql_cast_integer 219 0 255) 1 8 false))\n    (equal? (bin2hex (eval (sql_info_formula info))) \"db\")))"
+  scm: |-
+    (begin
+      (define value (tsql_cast_expr 219 "TINYINT" (list)))
+      (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_cast_expr value "VARBINARY" (list 8))))
+      (and (equal? (sql_info_type info) "VARBINARY") (nil? (sql_info_collation info))
+        (expression_equal? (sql_info_formula info)
+          (list 'tsql_integer_to_binary (list 'tsql_cast_integer 219 0 255) 1 8 false))
+        (equal? (bin2hex (eval (sql_info_formula info))) "db")))
   expect:
     result: true
 - name: Binary integer empty result metadata retains declared widths and types
@@ -4526,7 +4614,14 @@ test_cases:
     - - NVARCHAR
       - 400
 - name: UPPER compiles to an ordinary unwrapped string expression
-  scm: "(begin\n      (define info (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_builtin_expr \"UPPER\"\n        (list (tsql_cast_expr \" aBc \" \"NVARCHAR\" '(5))))))\n      (define formula (sql_info_formula info))\n      (list (sql_info_type info) (eval formula)\n        (not (strlike (string formula) \"%sql_compile_expr%\"))\n        (not (strlike (string formula) \"%sql_type_expr%\"))))"
+  scm: |-
+    (begin
+          (define info (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_builtin_expr "UPPER"
+            (list (tsql_cast_expr " aBc " "NVARCHAR" '(5))))))
+          (define formula (sql_info_formula info))
+          (list (sql_info_type info) (eval formula)
+            (not (strlike (string formula) "%sql_compile_expr%"))
+            (not (strlike (string formula) "%sql_type_expr%"))))
   expect:
     result:
     - NVARCHAR
@@ -4578,7 +4673,14 @@ test_cases:
     - - NVARCHAR
       - 400
 - name: LOWER compiles to an ordinary unwrapped string expression
-  scm: "(begin\n      (define info (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_builtin_expr \"LOWER\"\n        (list (tsql_cast_expr \" aBc \" \"NVARCHAR\" '(5))))))\n      (define formula (sql_info_formula info))\n      (list (sql_info_type info) (eval formula)\n        (not (strlike (string formula) \"%sql_compile_expr%\"))\n        (not (strlike (string formula) \"%sql_type_expr%\"))))"
+  scm: |-
+    (begin
+          (define info (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_builtin_expr "LOWER"
+            (list (tsql_cast_expr " aBc " "NVARCHAR" '(5))))))
+          (define formula (sql_info_formula info))
+          (list (sql_info_type info) (eval formula)
+            (not (strlike (string formula) "%sql_compile_expr%"))
+            (not (strlike (string formula) "%sql_type_expr%"))))
   expect:
     result:
     - NVARCHAR
@@ -4630,7 +4732,14 @@ test_cases:
     - - NVARCHAR
       - 400
 - name: LTRIM compiles to an ordinary unwrapped string expression
-  scm: "(begin\n      (define info (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_builtin_expr \"LTRIM\"\n        (list (tsql_cast_expr \" aBc \" \"NVARCHAR\" '(5))))))\n      (define formula (sql_info_formula info))\n      (list (sql_info_type info) (eval formula)\n        (not (strlike (string formula) \"%sql_compile_expr%\"))\n        (not (strlike (string formula) \"%sql_type_expr%\"))))"
+  scm: |-
+    (begin
+          (define info (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_builtin_expr "LTRIM"
+            (list (tsql_cast_expr " aBc " "NVARCHAR" '(5))))))
+          (define formula (sql_info_formula info))
+          (list (sql_info_type info) (eval formula)
+            (not (strlike (string formula) "%sql_compile_expr%"))
+            (not (strlike (string formula) "%sql_type_expr%"))))
   expect:
     result:
     - NVARCHAR
@@ -4682,7 +4791,14 @@ test_cases:
     - - NVARCHAR
       - 400
 - name: RTRIM compiles to an ordinary unwrapped string expression
-  scm: "(begin\n      (define info (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_builtin_expr \"RTRIM\"\n        (list (tsql_cast_expr \" aBc \" \"NVARCHAR\" '(5))))))\n      (define formula (sql_info_formula info))\n      (list (sql_info_type info) (eval formula)\n        (not (strlike (string formula) \"%sql_compile_expr%\"))\n        (not (strlike (string formula) \"%sql_type_expr%\"))))"
+  scm: |-
+    (begin
+          (define info (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_builtin_expr "RTRIM"
+            (list (tsql_cast_expr " aBc " "NVARCHAR" '(5))))))
+          (define formula (sql_info_formula info))
+          (list (sql_info_type info) (eval formula)
+            (not (strlike (string formula) "%sql_compile_expr%"))
+            (not (strlike (string formula) "%sql_type_expr%"))))
   expect:
     result:
     - NVARCHAR
@@ -4734,7 +4850,14 @@ test_cases:
     - - NVARCHAR
       - 400
 - name: TRIM compiles to an ordinary unwrapped string expression
-  scm: "(begin\n      (define info (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_builtin_expr \"TRIM\"\n        (list (tsql_cast_expr \" aBc \" \"NVARCHAR\" '(5))))))\n      (define formula (sql_info_formula info))\n      (list (sql_info_type info) (eval formula)\n        (not (strlike (string formula) \"%sql_compile_expr%\"))\n        (not (strlike (string formula) \"%sql_type_expr%\"))))"
+  scm: |-
+    (begin
+          (define info (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_builtin_expr "TRIM"
+            (list (tsql_cast_expr " aBc " "NVARCHAR" '(5))))))
+          (define formula (sql_info_formula info))
+          (list (sql_info_type info) (eval formula)
+            (not (strlike (string formula) "%sql_compile_expr%"))
+            (not (strlike (string formula) "%sql_type_expr%"))))
   expect:
     result:
     - NVARCHAR
@@ -4842,61 +4965,91 @@ test_cases:
   cleanup:
   - sql: DROP VIEW IF EXISTS string_normalization_view
 - name: UPPER retains capacity after expression annotations are consumed
-  scm: "(begin\n      (define ast (tsql_builtin_expr \"UPPER\" (list (tsql_cast_expr \" a \" \"NVARCHAR\" '(5)))))\n      (define compiled (sql_info_formula (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil))) ast)))\n      (list (tsql_result_dimensions '() ast '()) (tsql_result_dimensions '() compiled '())))"
+  scm: |-
+    (begin
+          (define ast (tsql_builtin_expr "UPPER" (list (tsql_cast_expr " a " "NVARCHAR" '(5)))))
+          (define compiled (sql_info_formula (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil false))) ast)))
+          (list (tsql_result_dimensions '() ast '()) (tsql_result_dimensions '() compiled '())))
   expect:
     result:
     - - 5
     - - 5
 - name: UPPER retains the declared input collation at compilation
-  scm: "(sql_info_collation (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_builtin_expr \"UPPER\"\n      (list (list (quote sql_type_expr) \" a \" \"NVARCHAR\" '(\"bin\" 0))))))"
+  scm: |-
+    (sql_info_collation (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_builtin_expr "UPPER"
+          (list (list (quote sql_type_expr) " a " "NVARCHAR" '("bin" 0))))))
   expect:
     result:
     - bin
     - 0
 - name: LOWER retains capacity after expression annotations are consumed
-  scm: "(begin\n      (define ast (tsql_builtin_expr \"LOWER\" (list (tsql_cast_expr \" a \" \"NVARCHAR\" '(5)))))\n      (define compiled (sql_info_formula (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil))) ast)))\n      (list (tsql_result_dimensions '() ast '()) (tsql_result_dimensions '() compiled '())))"
+  scm: |-
+    (begin
+          (define ast (tsql_builtin_expr "LOWER" (list (tsql_cast_expr " a " "NVARCHAR" '(5)))))
+          (define compiled (sql_info_formula (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil false))) ast)))
+          (list (tsql_result_dimensions '() ast '()) (tsql_result_dimensions '() compiled '())))
   expect:
     result:
     - - 5
     - - 5
 - name: LOWER retains the declared input collation at compilation
-  scm: "(sql_info_collation (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_builtin_expr \"LOWER\"\n      (list (list (quote sql_type_expr) \" a \" \"NVARCHAR\" '(\"bin\" 0))))))"
+  scm: |-
+    (sql_info_collation (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_builtin_expr "LOWER"
+          (list (list (quote sql_type_expr) " a " "NVARCHAR" '("bin" 0))))))
   expect:
     result:
     - bin
     - 0
 - name: LTRIM retains capacity after expression annotations are consumed
-  scm: "(begin\n      (define ast (tsql_builtin_expr \"LTRIM\" (list (tsql_cast_expr \" a \" \"NVARCHAR\" '(5)))))\n      (define compiled (sql_info_formula (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil))) ast)))\n      (list (tsql_result_dimensions '() ast '()) (tsql_result_dimensions '() compiled '())))"
+  scm: |-
+    (begin
+          (define ast (tsql_builtin_expr "LTRIM" (list (tsql_cast_expr " a " "NVARCHAR" '(5)))))
+          (define compiled (sql_info_formula (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil false))) ast)))
+          (list (tsql_result_dimensions '() ast '()) (tsql_result_dimensions '() compiled '())))
   expect:
     result:
     - - 5
     - - 5
 - name: LTRIM retains the declared input collation at compilation
-  scm: "(sql_info_collation (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_builtin_expr \"LTRIM\"\n      (list (list (quote sql_type_expr) \" a \" \"NVARCHAR\" '(\"bin\" 0))))))"
+  scm: |-
+    (sql_info_collation (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_builtin_expr "LTRIM"
+          (list (list (quote sql_type_expr) " a " "NVARCHAR" '("bin" 0))))))
   expect:
     result:
     - bin
     - 0
 - name: RTRIM retains capacity after expression annotations are consumed
-  scm: "(begin\n      (define ast (tsql_builtin_expr \"RTRIM\" (list (tsql_cast_expr \" a \" \"NVARCHAR\" '(5)))))\n      (define compiled (sql_info_formula (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil))) ast)))\n      (list (tsql_result_dimensions '() ast '()) (tsql_result_dimensions '() compiled '())))"
+  scm: |-
+    (begin
+          (define ast (tsql_builtin_expr "RTRIM" (list (tsql_cast_expr " a " "NVARCHAR" '(5)))))
+          (define compiled (sql_info_formula (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil false))) ast)))
+          (list (tsql_result_dimensions '() ast '()) (tsql_result_dimensions '() compiled '())))
   expect:
     result:
     - - 5
     - - 5
 - name: RTRIM retains the declared input collation at compilation
-  scm: "(sql_info_collation (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_builtin_expr \"RTRIM\"\n      (list (list (quote sql_type_expr) \" a \" \"NVARCHAR\" '(\"bin\" 0))))))"
+  scm: |-
+    (sql_info_collation (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_builtin_expr "RTRIM"
+          (list (list (quote sql_type_expr) " a " "NVARCHAR" '("bin" 0))))))
   expect:
     result:
     - bin
     - 0
 - name: TRIM retains capacity after expression annotations are consumed
-  scm: "(begin\n      (define ast (tsql_builtin_expr \"TRIM\" (list (tsql_cast_expr \" a \" \"NVARCHAR\" '(5)))))\n      (define compiled (sql_info_formula (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil))) ast)))\n      (list (tsql_result_dimensions '() ast '()) (tsql_result_dimensions '() compiled '())))"
+  scm: |-
+    (begin
+          (define ast (tsql_builtin_expr "TRIM" (list (tsql_cast_expr " a " "NVARCHAR" '(5)))))
+          (define compiled (sql_info_formula (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil false))) ast)))
+          (list (tsql_result_dimensions '() ast '()) (tsql_result_dimensions '() compiled '())))
   expect:
     result:
     - - 5
     - - 5
 - name: TRIM retains the declared input collation at compilation
-  scm: "(sql_info_collation (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_builtin_expr \"TRIM\"\n      (list (list (quote sql_type_expr) \" a \" \"NVARCHAR\" '(\"bin\" 0))))))"
+  scm: |-
+    (sql_info_collation (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_builtin_expr "TRIM"
+          (list (list (quote sql_type_expr) " a " "NVARCHAR" '("bin" 0))))))
   expect:
     result:
     - bin
@@ -5414,7 +5567,19 @@ test_cases:
     result:
     - NVARCHAR
 - name: Declared string slices LEFT consumes each operand once
-  scm: "(begin\n (define observed (newsession))\n (define tick (lambda (key value) (begin (observed key (+ 1 (coalesceNil (observed key) 0))) value)))\n (define input (list (quote sql_type_expr) (list tick \"input\" \"a£中\") \"NVARCHAR\" nil))\n (define count (list (quote sql_type_expr) (list tick \"count\" 2) \"INT\" nil))\n (define start (list (quote sql_type_expr) (list tick \"start\" 2) \"INT\" nil))\n (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_builtin_expr \"LEFT\" (list input count))))\n (and (equal? (eval (sql_info_formula info)) \"a£\")\n  (equal? (observed \"input\") 1) (equal? (observed \"count\") 1)\n  (nil? (observed \"start\"))\n  (equal? (sql_info_type info) \"NVARCHAR\")\n  (not (regexp_test (string (sql_info_formula info)) \"sql_compile_expr|sql_type_expr\"))))"
+  scm: |-
+    (begin
+     (define observed (newsession))
+     (define tick (lambda (key value) (begin (observed key (+ 1 (coalesceNil (observed key) 0))) value)))
+     (define input (list (quote sql_type_expr) (list tick "input" "a£中") "NVARCHAR" nil))
+     (define count (list (quote sql_type_expr) (list tick "count" 2) "INT" nil))
+     (define start (list (quote sql_type_expr) (list tick "start" 2) "INT" nil))
+     (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_builtin_expr "LEFT" (list input count))))
+     (and (equal? (eval (sql_info_formula info)) "a£")
+      (equal? (observed "input") 1) (equal? (observed "count") 1)
+      (nil? (observed "start"))
+      (equal? (sql_info_type info) "NVARCHAR")
+      (not (regexp_test (string (sql_info_formula info)) "sql_compile_expr|sql_type_expr"))))
   expect:
     result: true
 - name: Declared string slices RIGHT empty result keeps national type
@@ -5423,7 +5588,19 @@ test_cases:
     result:
     - NVARCHAR
 - name: Declared string slices RIGHT consumes each operand once
-  scm: "(begin\n (define observed (newsession))\n (define tick (lambda (key value) (begin (observed key (+ 1 (coalesceNil (observed key) 0))) value)))\n (define input (list (quote sql_type_expr) (list tick \"input\" \"a£中\") \"NVARCHAR\" nil))\n (define count (list (quote sql_type_expr) (list tick \"count\" 2) \"INT\" nil))\n (define start (list (quote sql_type_expr) (list tick \"start\" 2) \"INT\" nil))\n (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_builtin_expr \"RIGHT\" (list input count))))\n (and (equal? (eval (sql_info_formula info)) \"£中\")\n  (equal? (observed \"input\") 1) (equal? (observed \"count\") 1)\n  (nil? (observed \"start\"))\n  (equal? (sql_info_type info) \"NVARCHAR\")\n  (not (regexp_test (string (sql_info_formula info)) \"sql_compile_expr|sql_type_expr\"))))"
+  scm: |-
+    (begin
+     (define observed (newsession))
+     (define tick (lambda (key value) (begin (observed key (+ 1 (coalesceNil (observed key) 0))) value)))
+     (define input (list (quote sql_type_expr) (list tick "input" "a£中") "NVARCHAR" nil))
+     (define count (list (quote sql_type_expr) (list tick "count" 2) "INT" nil))
+     (define start (list (quote sql_type_expr) (list tick "start" 2) "INT" nil))
+     (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_builtin_expr "RIGHT" (list input count))))
+     (and (equal? (eval (sql_info_formula info)) "£中")
+      (equal? (observed "input") 1) (equal? (observed "count") 1)
+      (nil? (observed "start"))
+      (equal? (sql_info_type info) "NVARCHAR")
+      (not (regexp_test (string (sql_info_formula info)) "sql_compile_expr|sql_type_expr"))))
   expect:
     result: true
 - name: Declared string slices SUBSTRING empty result keeps national type
@@ -5432,7 +5609,19 @@ test_cases:
     result:
     - NVARCHAR
 - name: Declared string slices SUBSTRING consumes each operand once
-  scm: "(begin\n (define observed (newsession))\n (define tick (lambda (key value) (begin (observed key (+ 1 (coalesceNil (observed key) 0))) value)))\n (define input (list (quote sql_type_expr) (list tick \"input\" \"a£中\") \"NVARCHAR\" nil))\n (define count (list (quote sql_type_expr) (list tick \"count\" 2) \"INT\" nil))\n (define start (list (quote sql_type_expr) (list tick \"start\" 2) \"INT\" nil))\n (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_builtin_expr \"SUBSTRING\" (list input start count))))\n (and (equal? (eval (sql_info_formula info)) \"£中\")\n  (equal? (observed \"input\") 1) (equal? (observed \"count\") 1)\n  (equal? (observed \"start\") 1)\n  (equal? (sql_info_type info) \"NVARCHAR\")\n  (not (regexp_test (string (sql_info_formula info)) \"sql_compile_expr|sql_type_expr\"))))"
+  scm: |-
+    (begin
+     (define observed (newsession))
+     (define tick (lambda (key value) (begin (observed key (+ 1 (coalesceNil (observed key) 0))) value)))
+     (define input (list (quote sql_type_expr) (list tick "input" "a£中") "NVARCHAR" nil))
+     (define count (list (quote sql_type_expr) (list tick "count" 2) "INT" nil))
+     (define start (list (quote sql_type_expr) (list tick "start" 2) "INT" nil))
+     (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_builtin_expr "SUBSTRING" (list input start count))))
+     (and (equal? (eval (sql_info_formula info)) "£中")
+      (equal? (observed "input") 1) (equal? (observed "count") 1)
+      (equal? (observed "start") 1)
+      (equal? (sql_info_type info) "NVARCHAR")
+      (not (regexp_test (string (sql_info_formula info)) "sql_compile_expr|sql_type_expr"))))
   expect:
     result: true
 - name: Declared string slices SUBSTRING binary data keeps byte extents
@@ -5507,11 +5696,22 @@ test_cases:
     error: true
     contains: surrogate pair
 - name: Declared string slices national output follows the declared contract
-  scm: "(begin\n (define value (list (quote sql_type_expr) \"a£中\" \"NVARCHAR\" '(\"bin\" 0)))\n (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_builtin_expr \"LEFT\" (list value (list (quote sql_type_expr) 2 \"INT\" nil)))))\n (and (equal? (sql_info_type info) \"NVARCHAR\")\n  (expression_equal? (sql_info_collation info) '(\"bin\" 0))\n  (equal? (eval (sql_info_formula info)) \"a£\")))"
+  scm: |-
+    (begin
+     (define value (list (quote sql_type_expr) "a£中" "NVARCHAR" '("bin" 0)))
+     (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_builtin_expr "LEFT" (list value (list (quote sql_type_expr) 2 "INT" nil)))))
+     (and (equal? (sql_info_type info) "NVARCHAR")
+      (expression_equal? (sql_info_collation info) '("bin" 0))
+      (equal? (eval (sql_info_formula info)) "a£")))
   expect:
     result: true
 - name: Declared string slices identical payload cannot override the SQL source contract
-  scm: "(begin\n (define arguments (list (list (quote sql_type_expr) \"12345\" \"INT\" nil)\n  (list (quote sql_type_expr) 2 \"INT\" nil) (list (quote sql_type_expr) 2 \"INT\" nil)))\n (try (lambda () (begin (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_builtin_expr \"SUBSTRING\" arguments)) false))\n  (lambda (_cause) true)))"
+  scm: |-
+    (begin
+     (define arguments (list (list (quote sql_type_expr) "12345" "INT" nil)
+      (list (quote sql_type_expr) 2 "INT" nil) (list (quote sql_type_expr) 2 "INT" nil)))
+     (try (lambda () (begin (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_builtin_expr "SUBSTRING" arguments)) false))
+      (lambda (_cause) true)))
   expect:
     result: true
 - name: Bitmask integer AND
@@ -6387,15 +6587,35 @@ test_cases:
   cleanup:
   - sql: DROP TABLE text_national_cast
 - name: TRY conversion compile triples retain NULL target types and collation
-  scm: "(begin\n  (define integer (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_try_convert_expr nil \"INT\" (list) nil false)))\n  (define text (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_try_convert_expr\n    (list (quote sql_type_expr) \"box\" \"NVARCHAR\" '(\"en_ci\" 0)) \"NVARCHAR\" '(8) nil false)))\n  (and (equal? (sql_info_type integer) \"INT\") (nil? (eval (sql_info_formula integer)))\n    (equal? (sql_info_type text) \"NVARCHAR\") (equal? (sql_info_collation text) '(\"en_ci\" 0))\n    (not (regexp_test (string (sql_info_formula text)) \"sql_type_expr|sql_compile_expr\"))))"
+  scm: |-
+    (begin
+      (define integer (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_try_convert_expr nil "INT" (list) nil false)))
+      (define text (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_try_convert_expr
+        (list (quote sql_type_expr) "box" "NVARCHAR" '("en_ci" 0)) "NVARCHAR" '(8) nil false)))
+      (and (equal? (sql_info_type integer) "INT") (nil? (eval (sql_info_formula integer)))
+        (equal? (sql_info_type text) "NVARCHAR") (equal? (sql_info_collation text) '("en_ci" 0))
+        (not (regexp_test (string (sql_info_formula text)) "sql_type_expr|sql_compile_expr"))))
   expect:
     result: true
 - name: TRY conversion operand evaluation occurs exactly once before recovery
-  scm: "(begin\n  (define observed (newsession))\n  (define operand (lambda () (begin (observed \"calls\" (+ 1 (coalesceNil (observed \"calls\") 0))) \"invalid\")))\n  (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_try_convert_expr\n    (list (quote sql_type_expr) (list operand) \"NVARCHAR\" nil) \"INT\" (list) nil false)))\n  (and (nil? (eval (sql_info_formula info))) (equal? (observed \"calls\") 1)))"
+  scm: |-
+    (begin
+      (define observed (newsession))
+      (define operand (lambda () (begin (observed "calls" (+ 1 (coalesceNil (observed "calls") 0))) "invalid")))
+      (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_try_convert_expr
+        (list (quote sql_type_expr) (list operand) "NVARCHAR" nil) "INT" (list) nil false)))
+      (and (nil? (eval (sql_info_formula info))) (equal? (observed "calls") 1)))
   expect:
     result: true
 - name: TRY conversion input failures stay outside the recovery closure
-  scm: "(begin\n  (define observed (newsession))\n  (define operand (lambda () (begin (observed \"calls\" (+ 1 (coalesceNil (observed \"calls\") 0))) (error \"operand failure\"))))\n  (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_try_convert_expr\n    (list (quote sql_type_expr) (list operand) \"NVARCHAR\" nil) \"INT\" (list) nil false)))\n  (and (try (lambda () (begin (eval (sql_info_formula info)) false)) (lambda (_cause) true))\n    (equal? (observed \"calls\") 1)))"
+  scm: |-
+    (begin
+      (define observed (newsession))
+      (define operand (lambda () (begin (observed "calls" (+ 1 (coalesceNil (observed "calls") 0))) (error "operand failure"))))
+      (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_try_convert_expr
+        (list (quote sql_type_expr) (list operand) "NVARCHAR" nil) "INT" (list) nil false)))
+      (and (try (lambda () (begin (eval (sql_info_formula info)) false)) (lambda (_cause) true))
+        (equal? (observed "calls") 1)))
   expect:
     result: true
 - name: TRY conversion wire descriptors follow target declarations on empty results
@@ -6592,11 +6812,19 @@ test_cases:
   cleanup:
   - sql: DROP TABLE try_text_policy
 - name: TRY NULL style preserves declared character collation
-  scm: "(begin\n (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_try_convert_expr\n  (list (quote sql_type_expr) \"box\" \"NVARCHAR\" '(\"en_ci\" 0)) \"NVARCHAR\" '(8) (quote sql_null_style) false)))\n (and (equal? (sql_info_type info) \"NVARCHAR\") (equal? (sql_info_collation info) '(\"en_ci\" 0)) (nil? (eval (sql_info_formula info)))))"
+  scm: |-
+    (begin
+     (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_try_convert_expr
+      (list (quote sql_type_expr) "box" "NVARCHAR" '("en_ci" 0)) "NVARCHAR" '(8) (quote sql_null_style) false)))
+     (and (equal? (sql_info_type info) "NVARCHAR") (equal? (sql_info_collation info) '("en_ci" 0)) (nil? (eval (sql_info_formula info)))))
   expect:
     result: true
 - name: TRY does not recover unexpected converter failures
-  scm: "(begin\n (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_try_convert_expr 7 \"INT\" (list) nil false)))\n (eval (list (list (quote lambda) (list (quote tsql_cast_integer)) (sql_info_formula info))\n  (lambda (_value _minimum _maximum) (error \"unexpected-converter-failure\")))))"
+  scm: |-
+    (begin
+     (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_try_convert_expr 7 "INT" (list) nil false)))
+     (eval (list (list (quote lambda) (list (quote tsql_cast_integer)) (sql_info_formula info))
+      (lambda (_value _minimum _maximum) (error "unexpected-converter-failure")))))
   expect:
     error: true
     contains: unexpected-converter-failure
