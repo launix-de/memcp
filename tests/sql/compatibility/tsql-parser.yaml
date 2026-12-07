@@ -1,6 +1,3 @@
-# Copyright (C) 2026 Carl-Philip Hänsch
-# SPDX-License-Identifier: GPL-3.0-or-later
-# Fixture preparation and cleanup are explicit cases so unsupported DDL stays visible.
 metadata:
   version: '1.0'
   description: T-SQL syntax through the shared MemCP planner
@@ -19,42 +16,21 @@ test_cases:
 - sql: INSERT INTO dbo.tsql_data VALUES (1,N'Alice',10),(2,N'Bob',30),(3,N'Charlie',50),(4,N'Alice',20)
   name: 'Fixture setup 005: INSERT INTO dbo.tsql_data VALUES (1,N''Alice'',10),(2,N''Bob'',30),(3,N''Charlie'',50),(4,N''Alice'',20)'
 - name: MySQL transport binds t-sql metadata before exporting null rows
-  scm: "(begin\n  (define s (newsession))\n  (define output (newsession))\n  (s \"syntax\" \"tsql\")\n  (mysql_run_sql_statement\
-    \ nil \"memcp-tests\"\n    \"SELECT TOP(1) 42 AS [answer],CAST(NULL AS DECIMAL(20,2)) AS [missing]\"\n    s\n\
-    \    (lambda (row) (begin\n      (if (equal? (output \"fields\") '(\"answer\" \"missing\")) true\n        (error\
-    \ \"row preceded its MySQL field declaration\"))\n      (if (output \"row\") (error \"unexpected second MySQL\
-    \ row\") true)\n      (output \"row\" row)))\n    (lambda args (begin\n      (if (and (equal? (count args) 1)\
-    \ (nil? (output \"fields\"))) true\n        (error \"MySQL metadata requires one argument and one declaration\"\
-    ))\n      (output \"fields\" (car args)))))\n  (if (equal? (output \"row\") (list \"answer\" 42 \"missing\"\
-    \ nil)) true\n    (error \"MySQL transport lost t-sql null presentation\")))\n"
+  scm: "(begin\n  (define s (newsession))\n  (define output (newsession))\n  (s \"syntax\" \"tsql\")\n  (mysql_run_sql_statement nil \"memcp-tests\"\n    \"SELECT TOP(1) 42 AS [answer],CAST(NULL AS DECIMAL(20,2)) AS [missing]\"\n    s\n    (lambda (row) (begin\n      (if (equal? (output \"fields\") '(\"answer\" \"missing\")) true\n        (error \"row preceded its MySQL field declaration\"))\n      (if (output \"row\") (error \"unexpected second MySQL row\") true)\n      (output \"row\" row)))\n    (lambda args (begin\n      (if (and (equal? (count args) 1) (nil? (output \"fields\"))) true\n        (error \"MySQL metadata requires one argument and one declaration\"))\n      (output \"fields\" (car args)))))\n  (if (equal? (output \"row\") (list \"answer\" 42 \"missing\" nil)) true\n    (error \"MySQL transport lost t-sql null presentation\")))\n"
   expect:
     result: true
   noncritical: true
 - name: MySQL transport declares t-sql columns for an empty result
-  scm: "(begin\n  (define s (newsession))\n  (define output (newsession))\n  (s \"syntax\" \"tsql\")\n  (mysql_run_sql_statement\
-    \ nil \"memcp-tests\" \"SELECT TOP(0) 42 AS [answer]\" s\n    (lambda (_) (error \"TOP zero returned a row\"\
-    ))\n    (lambda args (begin\n      (if (and (equal? (count args) 1) (nil? (output \"fields\"))) true\n     \
-    \   (error \"MySQL metadata requires one argument and one declaration\"))\n      (output \"fields\" (car args)))))\n\
-    \  (if (equal? (output \"fields\") '(\"answer\")) true\n    (error \"empty t-sql result lost its MySQL column\
-    \ names\")))\n"
+  scm: "(begin\n  (define s (newsession))\n  (define output (newsession))\n  (s \"syntax\" \"tsql\")\n  (mysql_run_sql_statement nil \"memcp-tests\" \"SELECT TOP(0) 42 AS [answer]\" s\n    (lambda (_) (error \"TOP zero returned a row\"))\n    (lambda args (begin\n      (if (and (equal? (count args) 1) (nil? (output \"fields\"))) true\n        (error \"MySQL metadata requires one argument and one declaration\"))\n      (output \"fields\" (car args)))))\n  (if (equal? (output \"fields\") '(\"answer\")) true\n    (error \"empty t-sql result lost its MySQL column names\")))\n"
   expect:
     result: true
   noncritical: true
 - name: Prepared declarations share qualified CAST precision and scale
-  scm: |
-    (begin
-      (define fields (tds_describe "memcp-tests" "SELECT @amount AS amount"
-        "@amount [sys].[DECIMAL](20,2)" (newsession)))
-      (define field (car fields))
-      (and (equal? (field "sql_type") "DECIMAL")
-        (equal? (field "precision") 20) (equal? (field "scale") 2)))
+  scm: "(begin\n  (define fields (tds_describe \"memcp-tests\" \"SELECT @amount AS amount\"\n    \"@amount [sys].[DECIMAL](20,2)\" (newsession)))\n  (define field (car fields))\n  (and (equal? (field \"sql_type\") \"DECIMAL\")\n    (equal? (field \"precision\") 20) (equal? (field \"scale\") 2)))\n"
   expect:
     result: true
 - name: Metadata declarations share qualified type and MAX grammar
-  scm: "(begin\n  (define declarations (tsql_metadata_declared_parameters \"memcp-tests\"\n    \"@amount [sys].[DECIMAL](20,2),@label\
-    \ [sys].[NVARCHAR](MAX)\"))\n  (define amount (declarations \"amount\")) (define label (declarations \"label\"\
-    ))\n  (and (equal? (amount \"type\") \"DECIMAL\") (equal? (amount \"dimensions\") '(20 2))\n    (equal? (label\
-    \ \"type\") \"NVARCHAR\") (equal? (label \"dimensions\") '(-1))))\n"
+  scm: "(begin\n  (define declarations (tsql_metadata_declared_parameters \"memcp-tests\"\n    \"@amount [sys].[DECIMAL](20,2),@label [sys].[NVARCHAR](MAX)\"))\n  (define amount (declarations \"amount\")) (define label (declarations \"label\"))\n  (and (equal? (amount \"type\") \"DECIMAL\") (equal? (amount \"dimensions\") '(20 2))\n    (equal? (label \"type\") \"NVARCHAR\") (equal? (label \"dimensions\") '(-1))))\n"
   expect:
     result: true
   noncritical: true
@@ -100,8 +76,7 @@ test_cases:
     - n: 8
   noncritical: true
 - name: IF preserves CASE ELSE and quoted control words
-  sql: IF (1=1) SELECT CASE WHEN 1=0 THEN N'ignored' ELSE N'ELSE; BEGIN IF' END AS value ELSE SELECT N'wrong' AS
-    value
+  sql: IF (1=1) SELECT CASE WHEN 1=0 THEN N'ignored' ELSE N'ELSE; BEGIN IF' END AS value ELSE SELECT N'wrong' AS value
   expect:
     rows: 1
     data:
@@ -120,8 +95,7 @@ test_cases:
     - ELSE]value: 5
       ELSE: 6
 - name: IF preserves escaped strings and nested CASE
-  sql: IF 1=1 SELECT CASE WHEN 1=1 THEN CASE WHEN 1=0 THEN N'wrong' ELSE N'it''s ELSE' END ELSE N'wrong' END AS
-    value ELSE SELECT N'wrong' AS value
+  sql: IF 1=1 SELECT CASE WHEN 1=1 THEN CASE WHEN 1=0 THEN N'wrong' ELSE N'it''s ELSE' END ELSE N'wrong' END AS value ELSE SELECT N'wrong' AS value
   expect:
     rows: 1
     data:
@@ -149,14 +123,9 @@ test_cases:
 - name: Conditional describe cannot run DDL
   setup:
   - sql: DROP TABLE IF EXISTS dbo.tsql_if_describe
-  scm: |
-    (begin
-      (define session (newsession))
-      (define failed (try (lambda () (begin
-        (tds_describe "memcp-tests" "IF 1=1 CREATE TABLE dbo.tsql_if_describe(id INT)" "" session)
-        false)) (lambda (_err) true)))
-      (and failed (nil? (table "memcp-tests" false "tsql_if_describe" false nil))))
-  expect: {result: true}
+  scm: "(begin\n  (define session (newsession))\n  (define failed (try (lambda () (begin\n    (tds_describe \"memcp-tests\" \"IF 1=1 CREATE TABLE dbo.tsql_if_describe(id INT)\" \"\" session)\n    false)) (lambda (_err) true)))\n  (and failed (nil? (table \"memcp-tests\" false \"tsql_if_describe\" false nil))))\n"
+  expect:
+    result: true
 - sql: DROP TABLE IF EXISTS dbo.tsql_if_describe
   name: Fixture cleanup for Conditional describe cannot run DDL (1)
 - name: Selected IF table error remains visible
@@ -172,16 +141,22 @@ test_cases:
   expect:
     error: true
 - name: IF rejects relational EXISTS until logical support exists
-  sql: |
-    IF EXISTS(SELECT id FROM dbo.tsql_data) SELECT 5 AS n
-  # Valid SQL implementation gap: check behavior, warn until implemented.
-  expect: {"rows": 1, "data": [{"n": 5}]}
+  sql: 'IF EXISTS(SELECT id FROM dbo.tsql_data) SELECT 5 AS n
+
+    '
+  expect:
+    rows: 1
+    data:
+    - n: 5
   noncritical: true
 - name: IF rejects scalar subqueries
-  sql: |
-    IF (SELECT 1)=1 SELECT 5 AS n
-  # Valid SQL implementation gap: check behavior, warn until implemented.
-  expect: {"rows": 1, "data": [{"n": 5}]}
+  sql: 'IF (SELECT 1)=1 SELECT 5 AS n
+
+    '
+  expect:
+    rows: 1
+    data:
+    - n: 5
   noncritical: true
 - name: IF rejects unbound column predicates
   sql: IF id=1 SELECT 5 AS n
@@ -196,102 +171,59 @@ test_cases:
   expect:
     error: true
 - name: IF rejects BEGIN END blocks
-  # Retain the existing regression identity; blocks are now supported.
   sql: IF 1=1 BEGIN SELECT 5 AS n END
   expect:
     rows: 1
-    data: [{n: 5}]
+    data:
+    - n: 5
 - name: IF rejects nested control statements
-  # Retain the existing regression identity; blocks are now supported.
   sql: IF 1=1 IF 1=1 SELECT 5 AS n
   expect:
     rows: 1
-    data: [{n: 5}]
+    data:
+    - n: 5
 - name: IF rejects an internal semicolon before ELSE
-  sql: |
-    IF 1=1 SELECT 5 AS n; ELSE SELECT 6 AS n
-  # Valid SQL implementation gap: check behavior, warn until implemented.
-  expect: {"rows": 1, "data": [{"n": 5}]}
+  sql: 'IF 1=1 SELECT 5 AS n; ELSE SELECT 6 AS n
+
+    '
+  expect:
+    rows: 1
+    data:
+    - n: 5
   noncritical: true
 - name: IF does not dispatch arbitrary procedure text
-  # Unselected EXEC must not look up or invoke a procedure.
   sql: IF 1=0 EXEC unknown_installation_procedure ELSE SELECT 5 AS n
   expect:
     rows: 1
-    data: [{n: 5}]
+    data:
+    - n: 5
 - name: Cached IF catalog conditions observe create and drop
   setup:
   - sql: DROP TABLE IF EXISTS dbo.tsql_if_catalog
-  scm: "(begin\n  (define s (newsession))\n  (define cache (newcachemap))\n  (define execute (lambda (sql) (with_autocommit\
-    \ s nil nil sql (lambda (tx)\n    (sql_execute_formula s tx (cached_parse cache (list parse_tsql) \"memcp-tests\"\
-    \ sql nil \"root\" s false tx)\n      (lambda (row) true) (lambda fields true))))))\n  (define create \"IF OBJECT_ID(N'dbo.tsql_if_catalog',N'U')\
-    \ IS NULL CREATE TABLE dbo.tsql_if_catalog(id INT PRIMARY KEY)\")\n  (define drop \"IF OBJECT_ID(N'dbo.tsql_if_catalog',N'U')\
-    \ IS NOT NULL DROP TABLE dbo.tsql_if_catalog\")\n  (execute drop)\n  (execute create)\n  (if (nil? (sql_object_id\
-    \ \"memcp-tests\" \"tsql_if_catalog\")) (error \"IF CREATE was skipped\") true)\n  (execute create)\n  (execute\
-    \ drop)\n  (if (nil? (sql_object_id \"memcp-tests\" \"tsql_if_catalog\")) true (error \"cached IF retained missing\
-    \ object\"))\n  (execute create)\n  (execute drop)\n  (if (nil? (sql_object_id \"memcp-tests\" \"tsql_if_catalog\"\
-    )) true (error \"cached IF retained old object identity\")))\n"
+  scm: "(begin\n  (define s (newsession))\n  (define cache (newcachemap))\n  (define execute (lambda (sql) (with_autocommit s nil nil sql (lambda (tx)\n    (sql_execute_formula s tx (cached_parse cache (list parse_tsql) \"memcp-tests\" sql nil \"root\" s false tx)\n      (lambda (row) true) (lambda fields true) '())))))\n  (define create \"IF OBJECT_ID(N'dbo.tsql_if_catalog',N'U') IS NULL CREATE TABLE dbo.tsql_if_catalog(id INT PRIMARY KEY)\")\n  (define drop \"IF OBJECT_ID(N'dbo.tsql_if_catalog',N'U') IS NOT NULL DROP TABLE dbo.tsql_if_catalog\")\n  (execute drop)\n  (execute create)\n  (if (nil? (sql_object_id \"memcp-tests\" \"tsql_if_catalog\")) (error \"IF CREATE was skipped\") true)\n  (execute create)\n  (execute drop)\n  (if (nil? (sql_object_id \"memcp-tests\" \"tsql_if_catalog\")) true (error \"cached IF retained missing object\"))\n  (execute create)\n  (execute drop)\n  (if (nil? (sql_object_id \"memcp-tests\" \"tsql_if_catalog\")) true (error \"cached IF retained old object\
+    \ identity\")))\n"
   expect:
     result: true
   noncritical: true
 - sql: DROP TABLE IF EXISTS dbo.tsql_if_catalog
   name: Fixture cleanup for Cached IF catalog conditions observe create and drop (1)
 - name: Cached IF uses the current invocation session and result sink
-  scm: |
-    (begin
-      (define a (newsession))
-      (define b (newsession))
-      (map (list a b) (lambda (session) (begin
-        (session "username" "root")
-        (session "__tsql_parameter_declarations" (list (list "gate" (list "INT")) (list "payload" (list "INT")))))))
-      (a "__tsql_parameter:gate" 1) (a "__tsql_parameter:payload" 17)
-      (b "__tsql_parameter:gate" 0) (b "__tsql_parameter:payload" 99)
-      (define sql "IF @gate=1 SELECT @payload AS n ELSE SELECT -1 AS n")
-      (define execute (lambda (session) (begin
-        (define output (newsession))
-        (tsql_execute_request "memcp-tests" sql session nil 0
-          (lambda (row) (output "row" row)) (lambda args true))
-        ((output "row") "n"))))
-      (define first (execute a))
-      (define second (execute b))
-      (a "__tsql_parameter:payload" 23)
-      (define third (execute a))
-      (and (equal? first 17) (equal? second -1) (equal? third 23)))
-  expect: {result: true}
+  scm: "(begin\n  (define a (newsession))\n  (define b (newsession))\n  (map (list a b) (lambda (session) (begin\n    (session \"username\" \"root\")\n    (session \"__tsql_parameter_declarations\" (list (list \"gate\" (list \"INT\")) (list \"payload\" (list \"INT\")))))))\n  (a \"__tsql_parameter:gate\" 1) (a \"__tsql_parameter:payload\" 17)\n  (b \"__tsql_parameter:gate\" 0) (b \"__tsql_parameter:payload\" 99)\n  (define sql \"IF @gate=1 SELECT @payload AS n ELSE SELECT -1 AS n\")\n  (define execute (lambda (session) (begin\n    (define output (newsession))\n    (tsql_execute_request \"memcp-tests\" sql session nil 0\n      (lambda (row) (output \"row\" row)) (lambda args true))\n    ((output \"row\") \"n\"))))\n  (define first (execute a))\n  (define second (execute b))\n  (a \"__tsql_parameter:payload\" 23)\n  (define third (execute a))\n  (and (equal? first 17) (equal? second -1) (equal? third 23)))\n"
+  expect:
+    result: true
 - name: IF DML retains its existing explicit transaction and skipped writes
   setup:
   - sql: DROP TABLE IF EXISTS dbo.tsql_if_transaction
   - sql: CREATE TABLE dbo.tsql_if_transaction(id INT PRIMARY KEY)
-  scm: |
-    (begin
-      (define session (newsession))
-      (session "username" "root")
-      (define execute (lambda (sql) (begin
-        (define output (newsession))
-        (tsql_execute_request "memcp-tests" sql session nil 0
-          (lambda (row) (output "row" row)) (lambda args true))
-        (output "row"))))
-      (execute "BEGIN TRANSACTION")
-      (execute "IF 1=0 INSERT INTO dbo.tsql_if_transaction VALUES(10)")
-      (execute "IF 1=1 INSERT INTO dbo.tsql_if_transaction VALUES(20)")
-      (define inside (execute "SELECT COUNT(*) AS n FROM dbo.tsql_if_transaction"))
-      (execute "ROLLBACK")
-      (define outside (execute "SELECT COUNT(*) AS n FROM dbo.tsql_if_transaction"))
-      (and (equal? (inside "n") 1) (equal? (outside "n") 0) (nil? (session "transaction"))))
-  expect: {result: true}
+  scm: "(begin\n  (define session (newsession))\n  (session \"username\" \"root\")\n  (define execute (lambda (sql) (begin\n    (define output (newsession))\n    (tsql_execute_request \"memcp-tests\" sql session nil 0\n      (lambda (row) (output \"row\" row)) (lambda args true))\n    (output \"row\"))))\n  (execute \"BEGIN TRANSACTION\")\n  (execute \"IF 1=0 INSERT INTO dbo.tsql_if_transaction VALUES(10)\")\n  (execute \"IF 1=1 INSERT INTO dbo.tsql_if_transaction VALUES(20)\")\n  (define inside (execute \"SELECT COUNT(*) AS n FROM dbo.tsql_if_transaction\"))\n  (execute \"ROLLBACK\")\n  (define outside (execute \"SELECT COUNT(*) AS n FROM dbo.tsql_if_transaction\"))\n  (and (equal? (inside \"n\") 1) (equal? (outside \"n\") 0) (nil? (session \"transaction\"))))\n"
+  expect:
+    result: true
 - sql: DROP TABLE IF EXISTS dbo.tsql_if_transaction
   name: Fixture cleanup for IF DML retains its existing explicit transaction and skipped writes (1)
 - name: IF selected permission errors are not masked
-  scm: |
-    (begin
-      (define session (newsession))
-      (session "username" "script_unprivileged")
-      (define failure (try (lambda () (begin
-        (tsql_execute_request "memcp-tests" "IF 1=1 UPDATE dbo.tsql_data SET val=1"
-          session nil 0 (lambda (_row) true) (lambda args true))
-        "unexpected success")) (lambda (message) (concat message))))
-      (strlike failure "%access denied%"))
-  expect: {result: true}
+  scm: "(begin\n  (define session (newsession))\n  (session \"username\" \"script_unprivileged\")\n  (define failure (try (lambda () (begin\n    (tsql_execute_request \"memcp-tests\" \"IF 1=1 UPDATE dbo.tsql_data SET val=1\"\n      session nil 0 (lambda (_row) true) (lambda args true))\n    \"unexpected success\")) (lambda (message) (concat message))))\n  (strlike failure \"%access denied%\"))\n"
+  expect:
+    result: true
 - name: Mixed integer and string addition converts numeric input
   sql: SELECT 2 + '3' AS n
   expect:
@@ -425,8 +357,7 @@ test_cases:
     data:
     - value: 10
 - name: TSQL correlated EXISTS
-  sql: SELECT a.id FROM tsql_data a WHERE EXISTS (SELECT 1 FROM tsql_data b WHERE b.id=a.id AND b.val>20) ORDER
-    BY a.id
+  sql: SELECT a.id FROM tsql_data a WHERE EXISTS (SELECT 1 FROM tsql_data b WHERE b.id=a.id AND b.val>20) ORDER BY a.id
   expect:
     rows: 2
     data:
@@ -503,12 +434,15 @@ test_cases:
   sql: SELECT 1/0 AS value
   expect:
     error: true
-# The formerly unsupported constant APPLY shape now checks the actual result.
 - name: Unsupported APPLY
   sql: SELECT a.id FROM tsql_data a CROSS APPLY (SELECT 1 AS value) b ORDER BY a.id
   expect:
     rows: 4
-    data: [{id: 1}, {id: 2}, {id: 3}, {id: 4}]
+    data:
+    - id: 1
+    - id: 2
+    - id: 3
+    - id: 4
 - name: TSQL CREATE TABLE with IDENTITY
   sql: CREATE TABLE dbo.tsql_copy (id INT IDENTITY(1,1) PRIMARY KEY, name NVARCHAR(MAX))
   expect:
@@ -609,10 +543,16 @@ test_cases:
   expect:
     error: true
 - name: Ordered aggregate window is explicitly unsupported
-  sql: |
-    SELECT SUM(val) OVER (ORDER BY id) AS total FROM tsql_data ORDER BY total
-  # Valid SQL implementation gap: check behavior, warn until implemented.
-  expect: {"rows": 4, "data": [{"total": 10}, {"total": 40}, {"total": 90}, {"total": 110}]}
+  sql: 'SELECT SUM(val) OVER (ORDER BY id) AS total FROM tsql_data ORDER BY total
+
+    '
+  expect:
+    rows: 4
+    data:
+    - total: 10
+    - total: 40
+    - total: 90
+    - total: 110
   noncritical: true
 - name: Missing USE database is rejected
   sql: USE tsql_missing_database
@@ -654,17 +594,13 @@ test_cases:
   cleanup:
   - sql: DROP TABLE dbo.tsql_implicit_copy
 - name: Describe empty SELECT preserves declared integer metadata
-  scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\")\n  (define fields (tds_describe \"memcp-tests\"\
-    \ \"SELECT TOP (0) id FROM dbo.tsql_data\" \"\" s))\n  (if (and (equal? (count fields) 1) (equal? ((car fields)\
-    \ \"name\") \"id\")\n      (equal? ((car fields) \"sql_type\") \"INT\")) true (error \"empty SELECT lost its\
-    \ declared type\")))\n"
+  scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\")\n  (define fields (tds_describe \"memcp-tests\" \"SELECT TOP (0) id FROM dbo.tsql_data\" \"\" s))\n  (if (and (equal? (count fields) 1) (equal? ((car fields) \"name\") \"id\")\n      (equal? ((car fields) \"sql_type\") \"INT\")) true (error \"empty SELECT lost its declared type\")))\n"
 - name: Describe never executes INSERT
-  scm: |
-    (empty_list? (tds_describe "memcp-tests"
-      "INSERT INTO dbo.tsql_data VALUES (999,N'unexecuted',1)" "" (newsession)))
-
+  scm: "(empty_list? (tds_describe \"memcp-tests\"\n  \"INSERT INTO dbo.tsql_data VALUES (999,N'unexecuted',1)\" \"\" (newsession)))\n"
   expect:
-    {rows: 1, data: [true]}
+    rows: 1
+    data:
+    - true
 - name: Failed describe leaves rows unchanged
   sql: SELECT COUNT(*) AS n FROM dbo.tsql_data WHERE id=999
   expect:
@@ -672,34 +608,20 @@ test_cases:
     data:
     - n: 0
 - name: Describe derived star keeps exported columns
-  scm: "(begin\n  (define fields (tds_describe \"memcp-tests\" \"SELECT TOP (0) d.* FROM (SELECT id,name FROM dbo.tsql_data)\
-    \ AS d\" \"\" (newsession)))\n  (if (and (equal? (count fields) 2) (equal? ((car fields) \"sql_type\") \"INT\"\
-    )\n      (equal? ((cadr fields) \"name\") \"name\")) true (error \"derived star lost its exported metadata\"\
-    )))\n"
+  scm: "(begin\n  (define fields (tds_describe \"memcp-tests\" \"SELECT TOP (0) d.* FROM (SELECT id,name FROM dbo.tsql_data) AS d\" \"\" (newsession)))\n  (if (and (equal? (count fields) 2) (equal? ((car fields) \"sql_type\") \"INT\")\n      (equal? ((cadr fields) \"name\") \"name\")) true (error \"derived star lost its exported metadata\")))\n"
 - name: Numeric zero and one retain numeric result metadata
-  scm: "(begin\n  (define s (newsession))\n  (define fields (tds_describe \"memcp-tests\" \"SELECT 0 AS zero,1 AS\
-    \ one,2 AS two\" \"\" s))\n  (if (equal? (map fields (lambda (field) (field \"sql_type\"))) '(\"INT\" \"INT\"\
-    \ \"INT\")) true\n    (error \"numeric literal became a boolean\")))\n"
+  scm: "(begin\n  (define s (newsession))\n  (define fields (tds_describe \"memcp-tests\" \"SELECT 0 AS zero,1 AS one,2 AS two\" \"\" s))\n  (if (equal? (map fields (lambda (field) (field \"sql_type\"))) '(\"INT\" \"INT\" \"INT\")) true\n    (error \"numeric literal became a boolean\")))\n"
 - name: Describe empty virtual catalog retains declared field types
-  scm: "(begin\n  (define s (newsession))\n  (define fields (tds_describe \"memcp-tests\" \"SELECT TOP (0) object_id,name\
-    \ FROM sys.tables\" \"\" s))\n  (if (equal? (map fields (lambda (field) (field \"sql_type\"))) '(\"INT\" \"\
-    NVARCHAR\")) true\n    (error \"virtual catalog lost declared result metadata\")))\n"
+  scm: "(begin\n  (define s (newsession))\n  (define fields (tds_describe \"memcp-tests\" \"SELECT TOP (0) object_id,name FROM sys.tables\" \"\" s))\n  (if (equal? (map fields (lambda (field) (field \"sql_type\"))) '(\"INT\" \"NVARCHAR\")) true\n    (error \"virtual catalog lost declared result metadata\")))\n"
   noncritical: true
 - name: Unicode literal retains its national character result type
-  scm: "(begin\n  (define s (newsession))\n  (define fields (tds_describe \"memcp-tests\" \"SELECT N'Grüße \U0001F418\
-    ' AS label\" \"\" s))\n  (if (equal? ((car fields) \"sql_type\") \"NVARCHAR\") true\n    (error \"Unicode literal\
-    \ was described as narrow text\")))\n"
+  scm: "(begin\n  (define s (newsession))\n  (define fields (tds_describe \"memcp-tests\" \"SELECT N'Grüße \U0001F418' AS label\" \"\" s))\n  (if (equal? ((car fields) \"sql_type\") \"NVARCHAR\") true\n    (error \"Unicode literal was described as narrow text\")))\n"
 - name: Guarded RPC parameter retains its declaration without reading a value
-  scm: "(begin\n  (define s (newsession))\n  (s \"tsql_bound:v\" true)\n  (s \"tsql_param:v\" nil)\n  (s \"tsql_param_type:v\"\
-    \ '(\"BIGINT\"))\n  (define fields (tds_describe \"memcp-tests\" \"SELECT @v AS value\" \"@v BIGINT\" s))\n\
-    \  (if (equal? ((car fields) \"sql_type\") \"BIGINT\") true\n    (error \"guarded parameter lost its declared\
-    \ type\")))\n"
+  scm: "(begin\n  (define s (newsession))\n  (s \"tsql_bound:v\" true)\n  (s \"tsql_param:v\" nil)\n  (s \"tsql_param_type:v\" '(\"BIGINT\"))\n  (define fields (tds_describe \"memcp-tests\" \"SELECT @v AS value\" \"@v BIGINT\" s))\n  (if (equal? ((car fields) \"sql_type\") \"BIGINT\") true\n    (error \"guarded parameter lost its declared type\")))\n"
 - name: Binary literals retain bytes and empty binary values
-  scm: "(begin\n  (define s (newsession))\n  (define expression (parse_tsql \"memcp-tests\" \"SELECT 0x00FF0102 AS bytes,0x AS empty\" nil s nil))\n  (define output (newsession))\n  (sql_execute_formula s nil (sql_queryplan_compile_formula nil expression (list (quote session) (quote tx) (quote resultrow) (quote resultfields)))\n    (lambda (row) (output \"row\" row)) (lambda fields true))\n  (define row (output \"row\"))\n  (if (and (equal? (base64_encode (row \"bytes\")) \"AP8BAg==\")\n      (equal? (strlen (row \"empty\")) 0)) true (error \"binary literal was transcoded\")))\n"
+  scm: "(begin\n  (define s (newsession))\n  (define expression (parse_tsql \"memcp-tests\" \"SELECT 0x00FF0102 AS bytes,0x AS empty\" nil s nil))\n  (define output (newsession))\n  (sql_execute_formula s nil (sql_queryplan_compile_formula nil expression (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs)))\n    (lambda (row) (output \"row\" row)) (lambda fields true) '())\n  (define row (output \"row\"))\n  (if (and (equal? (base64_encode (row \"bytes\")) \"AP8BAg==\")\n      (equal? (strlen (row \"empty\")) 0)) true (error \"binary literal was transcoded\")))\n"
 - name: Binary literal descriptions preserve type and byte width
-  scm: "(begin\n  (define s (newsession))\n  (define fields (tds_describe \"memcp-tests\" \"SELECT TOP (0) 0x00FF0102\
-    \ AS bytes\" \"\" s))\n  (if (and (equal? ((car fields) \"sql_type\") \"VARBINARY\")\n      (equal? ((car fields)\
-    \ \"size\") 4)) true (error \"binary literal lost metadata\")))\n"
+  scm: "(begin\n  (define s (newsession))\n  (define fields (tds_describe \"memcp-tests\" \"SELECT TOP (0) 0x00FF0102 AS bytes\" \"\" s))\n  (if (and (equal? ((car fields) \"sql_type\") \"VARBINARY\")\n      (equal? ((car fields) \"size\") 4)) true (error \"binary literal lost metadata\")))\n"
 - name: Invalid hexadecimal digits fail
   sql: SELECT 0x00GG AS bytes
   expect:
@@ -723,41 +645,20 @@ test_cases:
       missing: null
   noncritical: true
 - name: National character metadata retains a Unicode result
-  scm: "(begin\n  (define fields (tds_describe \"memcp-tests\" \"SELECT TOP (0) NCHAR(13) AS value\" \"\" (newsession)))\n\
-    \  (if (and (equal? ((car fields) \"sql_type\") \"NVARCHAR\")\n      (equal? ((car fields) \"size\") 2)) true\
-    \ (error \"national character metadata lost Unicode type\")))\n"
+  scm: "(begin\n  (define fields (tds_describe \"memcp-tests\" \"SELECT TOP (0) NCHAR(13) AS value\" \"\" (newsession)))\n  (if (and (equal? ((car fields) \"sql_type\") \"NVARCHAR\")\n      (equal? ((car fields) \"size\") 2)) true (error \"national character metadata lost Unicode type\")))\n"
   noncritical: true
 - name: Fractional cast and DATEADD descriptions preserve declared clock precision
-  scm: "(begin\n  (define fields (tds_describe \"memcp-tests\" \"SELECT TOP (0) CAST(N'2026-03-15 12:13:14.12' AS\
-    \ DATETIME2(2)) AS stamp,DATEADD(second,1,CAST(N'12:13:14.1234' AS TIME(4))) AS clock\" \"\" (newsession)))\n\
-    \  (if (and (equal? ((car fields) \"sql_type\") \"DATETIME2\") (equal? ((car fields) \"scale\") 2)\n      (equal?\
-    \ ((cadr fields) \"sql_type\") \"TIME\") (equal? ((cadr fields) \"scale\") 4)) true\n    (error \"fractional\
-    \ expression lost declared clock precision\")))\n"
+  scm: "(begin\n  (define fields (tds_describe \"memcp-tests\" \"SELECT TOP (0) CAST(N'2026-03-15 12:13:14.12' AS DATETIME2(2)) AS stamp,DATEADD(second,1,CAST(N'12:13:14.1234' AS TIME(4))) AS clock\" \"\" (newsession)))\n  (if (and (equal? ((car fields) \"sql_type\") \"DATETIME2\") (equal? ((car fields) \"scale\") 2)\n      (equal? ((cadr fields) \"sql_type\") \"TIME\") (equal? ((cadr fields) \"scale\") 4)) true\n    (error \"fractional expression lost declared clock precision\")))\n"
   noncritical: true
 - name: Fractional clocks use Unix integers and frontend declarations
-  scm: "(begin\n  (define value (tsql_cast_value \"2026-03-15 12:13:14.123\" '(\"DATETIME2\" 3)))\n  (define typed\
-    \ (list 'tsql_parameter value (list 'quote '(\"DATETIME2\" 3))))\n  (define field (tsql_expr_description '()\
-    \ typed (newsession)))\n  (if (and (int? value) (equal? (sql_runtime_value_type value) \"BIGINT\")\n      (equal?\
-    \ (field \"sql_type\") \"DATETIME2\") (equal? (field \"scale\") 3)) true\n    (error \"frontend declaration\
-    \ was lost or temporal policy leaked into value tags\")))\n"
+  scm: "(begin\n  (define value (tsql_cast_value \"2026-03-15 12:13:14.123\" '(\"DATETIME2\" 3)))\n  (define typed (list 'tsql_parameter value (list 'quote '(\"DATETIME2\" 3))))\n  (define field (tsql_expr_description '() typed (newsession)))\n  (if (and (int? value) (equal? (sql_runtime_value_type value) \"BIGINT\")\n      (equal? (field \"sql_type\") \"DATETIME2\") (equal? (field \"scale\") 3)) true\n    (error \"frontend declaration was lost or temporal policy leaked into value tags\")))\n"
   noncritical: true
 - name: Exact SELECT cache separates full parameter declarations without retaining values
-  scm: "(begin\n  (define cache (newcachemap))\n  (define run (lambda (declaration) (begin\n    (define s (newsession))\n\
-    \    (s \"tsql_bound:v\" true)\n    (s \"tsql_param:v\" nil)\n    (s \"tsql_param_type:v\" declaration)\n  \
-    \  (define output (newsession))\n    (define formula (cached_parse cache (list parse_tsql) \"memcp-tests\" \"\
-    SELECT TOP (0) @v AS value\" nil \"root\" s false nil))\n    (sql_execute_formula s nil formula (lambda rows\
-    \ true)\n      (lambda args (if (> (count args) 1) (output \"field\" (car (cadr args))) true)))\n    (define\
-    \ field (output \"field\"))\n    (list (field \"sql_type\") (field \"precision\") (field \"scale\")))))\n  (define\
-    \ first (run '(\"DECIMAL\" 38 10)))\n  (define second (run '(\"DECIMAL\" 18 4)))\n  (define repeated (run '(\"\
-    DECIMAL\" 38 10)))\n  (define time (run '(\"TIME\" 2)))\n  (if (and (equal? first '(\"DECIMAL\" 38 10)) (equal?\
-    \ second '(\"DECIMAL\" 18 4))\n      (equal? repeated first) (equal? time '(\"TIME\" nil 2)) (equal? (count\
-    \ (cache)) 3)) true\n    (error \"exact cache reused stale input type precision\")))\n"
+  scm: "(begin\n  (define cache (newcachemap))\n  (define run (lambda (declaration) (begin\n    (define s (newsession))\n    (s \"tsql_bound:v\" true)\n    (s \"tsql_param:v\" nil)\n    (s \"tsql_param_type:v\" declaration)\n    (define output (newsession))\n    (define formula (cached_parse cache (list parse_tsql) \"memcp-tests\" \"SELECT TOP (0) @v AS value\" nil \"root\" s false nil))\n    (sql_execute_formula s nil formula (lambda rows true)\n      (lambda args (if (> (count args) 1) (output \"field\" (car (cadr args))) true)) '())\n    (define field (output \"field\"))\n    (list (field \"sql_type\") (field \"precision\") (field \"scale\")))))\n  (define first (run '(\"DECIMAL\" 38 10)))\n  (define second (run '(\"DECIMAL\" 18 4)))\n  (define repeated (run '(\"DECIMAL\" 38 10)))\n  (define time (run '(\"TIME\" 2)))\n  (if (and (equal? first '(\"DECIMAL\" 38 10)) (equal? second '(\"DECIMAL\" 18 4))\n      (equal? repeated first) (equal? time '(\"TIME\" nil 2)) (equal? (count (cache))\
+    \ 3)) true\n    (error \"exact cache reused stale input type precision\")))\n"
   noncritical: true
 - name: Calendar aliases keep integer metadata for empty results
-  scm: "(begin\n  (define fields (tds_describe \"memcp-tests\" \"SELECT TOP (0) YEAR(CAST('12:13:14' AS TIME)) AS\
-    \ y,MONTH(CAST('12:13:14' AS TIME)) AS m,DAY(CAST('12:13:14' AS TIME)) AS d\" \"\" (newsession)))\n  (if (equal?\
-    \ (map fields (lambda (field) (field \"sql_type\"))) '(\"INT\" \"INT\" \"INT\")) true\n    (error \"calendar\
-    \ aliases lost their integer result declarations\")))\n"
+  scm: "(begin\n  (define fields (tds_describe \"memcp-tests\" \"SELECT TOP (0) YEAR(CAST('12:13:14' AS TIME)) AS y,MONTH(CAST('12:13:14' AS TIME)) AS m,DAY(CAST('12:13:14' AS TIME)) AS d\" \"\" (newsession)))\n  (if (equal? (map fields (lambda (field) (field \"sql_type\"))) '(\"INT\" \"INT\" \"INT\")) true\n    (error \"calendar aliases lost their integer result declarations\")))\n"
 - name: Identity functions begin with typed NULL
   sql: SELECT @@IDENTITY AS session_id,SCOPE_IDENTITY() AS scoped_id
   expect:
@@ -766,14 +667,13 @@ test_cases:
     - session_id: null
       scoped_id: null
 - name: Identity describe remains NUMERIC 38 zero even for empty output
-  scm: "(begin (define fields (tds_describe \"memcp-tests\" \"SELECT TOP(0) @@IDENTITY AS value,SCOPE_IDENTITY()\
-    \ AS scoped\" \"\" (newsession)))\n   (if (reduce fields (lambda (valid field) (and valid (equal? (field \"\
-    sql_type\") \"NUMERIC\") (equal? (field \"precision\") 38) (equal? (field \"scale\") 0))) true) true (error\
-    \ \"identity metadata lost exact numeric type\")))"
+  scm: "(begin (define fields (tds_describe \"memcp-tests\" \"SELECT TOP(0) @@IDENTITY AS value,SCOPE_IDENTITY() AS scoped\" \"\" (newsession)))\n   (if (reduce fields (lambda (valid field) (and valid (equal? (field \"sql_type\") \"NUMERIC\") (equal? (field \"precision\") 38) (equal? (field \"scale\") 0))) true) true (error \"identity metadata lost exact numeric type\")))"
   expect:
     result: true
 - name: Multirow identity returns last allocated ID and survives rollback
-  scm: "(begin\n  (define s (newsession))\n  (s \"schema\" \"memcp-tests\")\n  (define execute (lambda (sql) (begin\n    (define output (newsession))\n    (with_autocommit s nil nil sql (lambda (tx)\n      (sql_execute_formula s tx (sql_queryplan_compile_formula tx\n        (parse_tsql \"memcp-tests\" sql nil s tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields)))\n        (lambda (row) (output \"row\" row)) (lambda fields true))))\n    (output \"row\"))))\n  (execute \"CREATE TABLE dbo.tsql_identity_probe (id BIGINT IDENTITY(1,1) PRIMARY KEY, v INT)\")\n  (execute \"INSERT INTO dbo.tsql_identity_probe(v) VALUES (10),(20),(30)\")\n  (define initial (execute \"SELECT @@IDENTITY AS value,SCOPE_IDENTITY() AS scoped\"))\n  (if (and (equal? (initial \"value\") 3) (equal? (initial \"scoped\") 3)) true (error \"multirow identity reported first id\"))\n  (execute \"BEGIN TRANSACTION\")\n  (execute \"INSERT INTO dbo.tsql_identity_probe(v) VALUES (40),(50)\")\n  (execute \"ROLLBACK\")\n  (define rolled (execute \"SELECT @@IDENTITY AS value,SCOPE_IDENTITY() AS scoped\"))\n  (if (and (equal? (rolled \"value\") 5) (equal? (rolled \"scoped\") 5)) true (error \"rollback erased generated identity\"))\n  (s \"tsql_scope_identity\" nil)\n  (define next_scope (execute \"SELECT @@IDENTITY AS value,SCOPE_IDENTITY() AS scoped\"))\n  (if (and (equal? (next_scope \"value\") 5) (nil? (next_scope \"scoped\"))) true (error \"scope identity leaked across batch\"))\n  (execute \"INSERT INTO dbo.tsql_identity_probe(v) VALUES (60)\")\n  (define next (execute \"SELECT @@IDENTITY AS value\"))\n  (if (equal? (next \"value\") 6) true (error \"rolled-back generated IDs were reused\"))\n  (execute \"INSERT INTO dbo.tsql_identity_probe(v) SELECT 10 UNION ALL SELECT 20\")\n  (define copied (execute \"SELECT @@IDENTITY AS value\"))\n  (if (equal? (copied \"value\") 8) true (error \"INSERT SELECT lost last generated identity\"))\n  (execute \"INSERT INTO dbo.tsql_identity_probe(v) SELECT v FROM dbo.tsql_identity_probe WHERE id=-1\")\n  (define empty_insert (execute \"SELECT @@IDENTITY AS value,SCOPE_IDENTITY() AS scoped\"))\n  (if (and (nil? (empty_insert \"value\")) (equal? (empty_insert \"scoped\") 8)) true (error \"empty INSERT identity completion was wrong\"))\n  (execute \"DROP TABLE dbo.tsql_identity_probe\")\n  true)"
+  scm: "(begin\n  (define s (newsession))\n  (s \"schema\" \"memcp-tests\")\n  (define execute (lambda (sql) (begin\n    (define output (newsession))\n    (with_autocommit s nil nil sql (lambda (tx)\n      (sql_execute_formula s tx (sql_queryplan_compile_formula tx\n        (parse_tsql \"memcp-tests\" sql nil s tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs)))\n        (lambda (row) (output \"row\" row)) (lambda fields true) '())))\n    (output \"row\"))))\n  (execute \"CREATE TABLE dbo.tsql_identity_probe (id BIGINT IDENTITY(1,1) PRIMARY KEY, v INT)\")\n  (execute \"INSERT INTO dbo.tsql_identity_probe(v) VALUES (10),(20),(30)\")\n  (define initial (execute \"SELECT @@IDENTITY AS value,SCOPE_IDENTITY() AS scoped\"))\n  (if (and (equal? (initial \"value\") 3) (equal? (initial \"scoped\") 3)) true (error \"multirow identity reported first id\"))\n  (execute \"BEGIN TRANSACTION\")\n  (execute \"INSERT INTO dbo.tsql_identity_probe(v) VALUES\
+    \ (40),(50)\")\n  (execute \"ROLLBACK\")\n  (define rolled (execute \"SELECT @@IDENTITY AS value,SCOPE_IDENTITY() AS scoped\"))\n  (if (and (equal? (rolled \"value\") 5) (equal? (rolled \"scoped\") 5)) true (error \"rollback erased generated identity\"))\n  (s \"tsql_scope_identity\" nil)\n  (define next_scope (execute \"SELECT @@IDENTITY AS value,SCOPE_IDENTITY() AS scoped\"))\n  (if (and (equal? (next_scope \"value\") 5) (nil? (next_scope \"scoped\"))) true (error \"scope identity leaked across batch\"))\n  (execute \"INSERT INTO dbo.tsql_identity_probe(v) VALUES (60)\")\n  (define next (execute \"SELECT @@IDENTITY AS value\"))\n  (if (equal? (next \"value\") 6) true (error \"rolled-back generated IDs were reused\"))\n  (execute \"INSERT INTO dbo.tsql_identity_probe(v) SELECT 10 UNION ALL SELECT 20\")\n  (define copied (execute \"SELECT @@IDENTITY AS value\"))\n  (if (equal? (copied \"value\") 8) true (error \"INSERT SELECT lost last generated identity\"))\n  (execute \"INSERT INTO\
+    \ dbo.tsql_identity_probe(v) SELECT v FROM dbo.tsql_identity_probe WHERE id=-1\")\n  (define empty_insert (execute \"SELECT @@IDENTITY AS value,SCOPE_IDENTITY() AS scoped\"))\n  (if (and (nil? (empty_insert \"value\")) (equal? (empty_insert \"scoped\") 8)) true (error \"empty INSERT identity completion was wrong\"))\n  (execute \"DROP TABLE dbo.tsql_identity_probe\")\n  true)"
   setup:
   - sql: DROP TABLE IF EXISTS dbo.tsql_identity_probe
   expect:
@@ -782,7 +682,8 @@ test_cases:
 - sql: DROP TABLE IF EXISTS dbo.tsql_identity_probe
   name: Fixture cleanup for Multirow identity returns last allocated ID and survives rollback (1)
 - name: Identity metadata marks only direct auto columns
-  scm: "(begin\n  (define s (newsession))\n  (s \"schema\" \"memcp-tests\")\n  (define execute (lambda (sql) (begin\n    (define output (newsession))\n    (with_autocommit s nil nil sql (lambda (tx)\n      (sql_execute_formula s tx (sql_queryplan_compile_formula tx\n        (parse_tsql \"memcp-tests\" sql nil s tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields)))\n        (lambda (row) (output \"row\" row)) (lambda fields true))))\n    (output \"row\"))))\n  (execute \"CREATE TABLE dbo.tsql_identity_probe (id INT IDENTITY(1,1) PRIMARY KEY, v INT)\")\n  (s \"username\" \"root\")\n  (define direct (tds_describe \"memcp-tests\" \"SELECT TOP(0) id,v,id+1 AS expression FROM dbo.tsql_identity_probe\" \"\" (newsession)))\n  (if (and ((car direct) \"identity\") (not ((nth direct 1) \"identity\")) (not ((nth direct 2) \"identity\"))) true (error \"identity flag guessed for expression\"))\n  (define metadata (tsql_metadata_rpc \"memcp-tests\" \"sp_columns\" (list \"table_name\" \"tsql_identity_probe\" \"column_name\" \"id\" \"odbcver\" 3) s))\n  (if (equal? ((car (metadata \"rows\")) \"TYPE_NAME\") \"int identity\") true (error \"column catalog hid identity declaration\"))\n  (execute \"DROP TABLE dbo.tsql_identity_probe\")\n  true)"
+  scm: "(begin\n  (define s (newsession))\n  (s \"schema\" \"memcp-tests\")\n  (define execute (lambda (sql) (begin\n    (define output (newsession))\n    (with_autocommit s nil nil sql (lambda (tx)\n      (sql_execute_formula s tx (sql_queryplan_compile_formula tx\n        (parse_tsql \"memcp-tests\" sql nil s tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs)))\n        (lambda (row) (output \"row\" row)) (lambda fields true) '())))\n    (output \"row\"))))\n  (execute \"CREATE TABLE dbo.tsql_identity_probe (id INT IDENTITY(1,1) PRIMARY KEY, v INT)\")\n  (s \"username\" \"root\")\n  (define direct (tds_describe \"memcp-tests\" \"SELECT TOP(0) id,v,id+1 AS expression FROM dbo.tsql_identity_probe\" \"\" (newsession)))\n  (if (and ((car direct) \"identity\") (not ((nth direct 1) \"identity\")) (not ((nth direct 2) \"identity\"))) true (error \"identity flag guessed for expression\"))\n  (define metadata (tsql_metadata_rpc \"memcp-tests\"\
+    \ \"sp_columns\" (list \"table_name\" \"tsql_identity_probe\" \"column_name\" \"id\" \"odbcver\" 3) s))\n  (if (equal? ((car (metadata \"rows\")) \"TYPE_NAME\") \"int identity\") true (error \"column catalog hid identity declaration\"))\n  (execute \"DROP TABLE dbo.tsql_identity_probe\")\n  true)"
   setup:
   - sql: DROP TABLE IF EXISTS dbo.tsql_identity_probe
   expect:
@@ -791,10 +692,7 @@ test_cases:
 - sql: DROP TABLE IF EXISTS dbo.tsql_identity_probe
   name: Fixture cleanup for Identity metadata marks only direct auto columns (1)
 - name: Prepare metadata for one INSERT has no fields and no side effects
-  scm: |
-    (empty_list? (tds_describe "memcp-tests"
-      "INSERT INTO dbo.tsql_data VALUES (999,N'unexecuted',1)" "" (newsession)))
-
+  scm: "(empty_list? (tds_describe \"memcp-tests\"\n  \"INSERT INTO dbo.tsql_data VALUES (999,N'unexecuted',1)\" \"\" (newsession)))\n"
   expect:
     result: true
 - name: Pure INSERT prepare did not execute its body
@@ -804,13 +702,15 @@ test_cases:
     data:
     - n: 0
 - name: INSERT followed by SELECT cannot receive empty prepare metadata
-  scm: |
-    (tds_describe "memcp-tests" "INSERT INTO dbo.tsql_data VALUES (999,N'unexecuted',1); SELECT id FROM dbo.tsql_data" "" (newsession))
+  scm: '(tds_describe "memcp-tests" "INSERT INTO dbo.tsql_data VALUES (999,N''unexecuted'',1); SELECT id FROM dbo.tsql_data" "" (newsession))
+
+    '
   expect:
     error: true
 - name: DDL cannot pass the single INSERT prepare shape gate
-  scm: |
-    (tds_describe "memcp-tests" "DROP TABLE dbo.tsql_data" "" (newsession))
+  scm: '(tds_describe "memcp-tests" "DROP TABLE dbo.tsql_data" "" (newsession))
+
+    '
   expect:
     error: true
 - name: Identity rejects approximate type declarations
@@ -833,16 +733,17 @@ test_cases:
   sql: CREATE TABLE dbo.tsql_bad_identity (id BIT IDENTITY(1,1))
   expect:
     error: true
-# Preserve this existing regression identity; consumed reservations may leave
-# gaps and must not rewind the shared native allocator.
 - name: Declared identity boundaries reject before rows and retain last allocated value
   setup:
   - sql: DROP TABLE IF EXISTS dbo.tsql_identity_limit
-  scm: "(begin\n  (define s (newsession))\n  (define execute (lambda (sql) (begin\n    (define out (newsession))\n    (with_autocommit s nil nil sql (lambda (tx)\n      (sql_execute_formula s tx (sql_queryplan_compile_formula\n        tx (parse_tsql \"memcp-tests\" sql nil s tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields)))\n        (lambda (row) (out \"row\" row)) (lambda fields true))))\n    (out \"row\"))))\n  (execute \"CREATE TABLE dbo.tsql_identity_limit (id TINYINT IDENTITY(1,1),value INT)\")\n  (define metadata (car (get_schema \"memcp-tests\" \"tsql_identity_limit\" nil)))\n  (if (metadata \"Null\") (error \"identity remained nullable\") true)\n  (altertable (table \"memcp-tests\" false \"tsql_identity_limit\" false nil) \"auto_increment\" 255)\n  (define failed (try (lambda () (begin\n    (execute \"INSERT INTO dbo.tsql_identity_limit(value) VALUES (1),(2)\") false)) (lambda (_) true)))\n  (if failed true (error \"tiny identity overflow was accepted\"))\n  (define empty (execute \"SELECT COUNT(*) AS n FROM dbo.tsql_identity_limit\"))\n  (if (equal? (empty \"n\") 0) true (error \"failed identity batch partially inserted\"))\n  /* Failed reservations can leave gaps. Rewinding would race other writers. */\n  (if (equal? (reserve_ids (table \"memcp-tests\" false \"tsql_identity_limit\" false nil) 1) '(257 257))\n    true (error \"failed identity batch rewound its consumed reservation\"))\n  (execute \"SET IDENTITY_INSERT dbo.tsql_identity_limit ON\")\n      (execute \"INSERT INTO dbo.tsql_identity_limit(id,value) VALUES (255,3)\")\n  (define updated (try (lambda () (begin\n    (execute \"UPDATE dbo.tsql_identity_limit SET id=1\") false)) (lambda (_) true)))\n  (if updated true (error \"identity was writable through UPDATE\"))\n  (define unchanged (execute \"SELECT id FROM dbo.tsql_identity_limit\"))\n  (if (equal? (unchanged \"id\") 255) true (error \"identity changed after rejected UPDATE\"))\n  (execute \"DROP TABLE dbo.tsql_identity_limit\")\n  true)\n"
+  scm: "(begin\n  (define s (newsession))\n  (define execute (lambda (sql) (begin\n    (define out (newsession))\n    (with_autocommit s nil nil sql (lambda (tx)\n      (sql_execute_formula s tx (sql_queryplan_compile_formula\n        tx (parse_tsql \"memcp-tests\" sql nil s tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs)))\n        (lambda (row) (out \"row\" row)) (lambda fields true) '())))\n    (out \"row\"))))\n  (execute \"CREATE TABLE dbo.tsql_identity_limit (id TINYINT IDENTITY(1,1),value INT)\")\n  (define metadata (car (get_schema \"memcp-tests\" \"tsql_identity_limit\" nil)))\n  (if (metadata \"Null\") (error \"identity remained nullable\") true)\n  (altertable (table \"memcp-tests\" false \"tsql_identity_limit\" false nil) \"auto_increment\" 255)\n  (define failed (try (lambda () (begin\n    (execute \"INSERT INTO dbo.tsql_identity_limit(value) VALUES (1),(2)\") false)) (lambda (_) true)))\n  (if failed true (error \"tiny\
+    \ identity overflow was accepted\"))\n  (define empty (execute \"SELECT COUNT(*) AS n FROM dbo.tsql_identity_limit\"))\n  (if (equal? (empty \"n\") 0) true (error \"failed identity batch partially inserted\"))\n  /* Failed reservations can leave gaps. Rewinding would race other writers. */\n  (if (equal? (reserve_ids (table \"memcp-tests\" false \"tsql_identity_limit\" false nil) 1) '(257 257))\n    true (error \"failed identity batch rewound its consumed reservation\"))\n  (execute \"SET IDENTITY_INSERT dbo.tsql_identity_limit ON\")\n      (execute \"INSERT INTO dbo.tsql_identity_limit(id,value) VALUES (255,3)\")\n  (define updated (try (lambda () (begin\n    (execute \"UPDATE dbo.tsql_identity_limit SET id=1\") false)) (lambda (_) true)))\n  (if updated true (error \"identity was writable through UPDATE\"))\n  (define unchanged (execute \"SELECT id FROM dbo.tsql_identity_limit\"))\n  (if (equal? (unchanged \"id\") 255) true (error \"identity changed after rejected UPDATE\"))\n  (execute\
+    \ \"DROP TABLE dbo.tsql_identity_limit\")\n  true)\n"
   expect:
     result: true
 - sql: DROP TABLE IF EXISTS dbo.tsql_identity_limit
-  scm: "(begin\n  (define s (newsession))\n  (define execute (lambda (sql) (begin\n    (define out (newsession))\n    (with_autocommit s nil nil sql (lambda (tx)\n      (sql_execute_formula s tx (sql_queryplan_compile_formula tx (parse_tsql \"memcp-tests\" sql nil s tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields)))\n        (lambda (row) (out \"row\" row)) (lambda fields true))))\n    (out \"row\"))))\n  (execute \"CREATE TABLE dbo.tsql_identity_limit (id TINYINT IDENTITY(1,1),value INT)\")\n  (define metadata (car (get_schema \"memcp-tests\" \"tsql_identity_limit\" nil)))\n  (if (metadata \"Null\") (error \"identity remained nullable\") true)\n  (altertable (table \"memcp-tests\" false \"tsql_identity_limit\" false nil) \"auto_increment\" 255)\n  (define failed (try (lambda () (begin (execute \"INSERT INTO dbo.tsql_identity_limit(value) VALUES (1),(2)\") false)) (lambda (_) true)))\n  (if failed true (error \"tiny identity overflow was accepted\"))\n  (define empty (execute \"SELECT COUNT(*) AS n FROM dbo.tsql_identity_limit\"))\n  (if (equal? (empty \"n\") 0) true (error \"failed identity batch partially inserted\"))\n  (execute \"INSERT INTO dbo.tsql_identity_limit(value) VALUES (3)\")\n  (define allocated (execute \"SELECT id FROM dbo.tsql_identity_limit\"))\n  (if (equal? (allocated \"id\") 255) true (error \"failed identity batch advanced the counter\"))\n  (define updated (try (lambda () (begin (execute \"UPDATE dbo.tsql_identity_limit SET id=1\") false)) (lambda (_) true)))\n  (if updated true (error \"identity was writable through UPDATE\"))\n  (define unchanged (execute \"SELECT id FROM dbo.tsql_identity_limit\"))\n  (if (equal? (unchanged \"id\") 255) true (error \"identity changed after rejected UPDATE\"))\n  (execute \"DROP TABLE dbo.tsql_identity_limit\")\n  true)\n"
+  scm: "(begin\n  (define s (newsession))\n  (define execute (lambda (sql) (begin\n    (define out (newsession))\n    (with_autocommit s nil nil sql (lambda (tx)\n      (sql_execute_formula s tx (sql_queryplan_compile_formula tx (parse_tsql \"memcp-tests\" sql nil s tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs)))\n        (lambda (row) (out \"row\" row)) (lambda fields true) '())))\n    (out \"row\"))))\n  (execute \"CREATE TABLE dbo.tsql_identity_limit (id TINYINT IDENTITY(1,1),value INT)\")\n  (define metadata (car (get_schema \"memcp-tests\" \"tsql_identity_limit\" nil)))\n  (if (metadata \"Null\") (error \"identity remained nullable\") true)\n  (altertable (table \"memcp-tests\" false \"tsql_identity_limit\" false nil) \"auto_increment\" 255)\n  (define failed (try (lambda () (begin (execute \"INSERT INTO dbo.tsql_identity_limit(value) VALUES (1),(2)\") false)) (lambda (_) true)))\n  (if failed true (error \"tiny identity overflow\
+    \ was accepted\"))\n  (define empty (execute \"SELECT COUNT(*) AS n FROM dbo.tsql_identity_limit\"))\n  (if (equal? (empty \"n\") 0) true (error \"failed identity batch partially inserted\"))\n  (execute \"INSERT INTO dbo.tsql_identity_limit(value) VALUES (3)\")\n  (define allocated (execute \"SELECT id FROM dbo.tsql_identity_limit\"))\n  (if (equal? (allocated \"id\") 255) true (error \"failed identity batch advanced the counter\"))\n  (define updated (try (lambda () (begin (execute \"UPDATE dbo.tsql_identity_limit SET id=1\") false)) (lambda (_) true)))\n  (if updated true (error \"identity was writable through UPDATE\"))\n  (define unchanged (execute \"SELECT id FROM dbo.tsql_identity_limit\"))\n  (if (equal? (unchanged \"id\") 255) true (error \"identity changed after rejected UPDATE\"))\n  (execute \"DROP TABLE dbo.tsql_identity_limit\")\n  true)\n"
   expect:
     result: true
   noncritical: true
@@ -851,27 +752,8 @@ test_cases:
 - name: Zero-scale decimal identity stores exact generated values
   setup:
   - sql: DROP TABLE IF EXISTS dbo.tsql_identity_decimal
-  scm: |
-    (begin
-      (define s (newsession))
-      (define execute (lambda (sql) (begin
-        (define out (newsession))
-        (with_autocommit s nil nil sql (lambda (tx)
-          (sql_execute_formula s tx (sql_queryplan_compile_formula tx (parse_tsql "memcp-tests" sql nil s tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields)))
-            (lambda (row) (out "row" row)) (lambda fields true))))
-        (out "row"))))
-      (execute "CREATE TABLE dbo.tsql_identity_decimal (id NUMERIC(9,0) IDENTITY(1,1),value INT)")
-      (execute "INSERT INTO dbo.tsql_identity_decimal(value) VALUES (10),(20)")
-      (define generated (execute "SELECT id FROM dbo.tsql_identity_decimal WHERE value=20"))
-      (if (and (string? (generated "id")) (equal? (coefficient_decode (generated "id")) "2")) true (error "generated decimal identity lacked exact representation"))
-      (execute "SET IDENTITY_INSERT dbo.tsql_identity_decimal ON")
-      (execute "INSERT INTO dbo.tsql_identity_decimal(id,value) VALUES (99,30)")
-      (execute "SET IDENTITY_INSERT dbo.tsql_identity_decimal OFF")
-      (execute "INSERT INTO dbo.tsql_identity_decimal(value) VALUES (40)")
-      (define next (execute "SELECT id FROM dbo.tsql_identity_decimal WHERE value=40"))
-      (if (equal? (coefficient_decode (next "id")) "100") true (error "exact imported identity failed to advance allocator"))
-      (execute "DROP TABLE dbo.tsql_identity_decimal")
-      true)
+  scm: "(begin\n  (define s (newsession))\n  (define execute (lambda (sql) (begin\n    (define out (newsession))\n    (with_autocommit s nil nil sql (lambda (tx)\n      (sql_execute_formula s tx (sql_queryplan_compile_formula tx (parse_tsql \"memcp-tests\" sql nil s tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs)))\n        (lambda (row) (out \"row\" row)) (lambda fields true) '())))\n    (out \"row\"))))\n  (execute \"CREATE TABLE dbo.tsql_identity_decimal (id NUMERIC(9,0) IDENTITY(1,1),value INT)\")\n  (execute \"INSERT INTO dbo.tsql_identity_decimal(value) VALUES (10),(20)\")\n  (define generated (execute \"SELECT id FROM dbo.tsql_identity_decimal WHERE value=20\"))\n  (if (and (string? (generated \"id\")) (equal? (coefficient_decode (generated \"id\")) \"2\")) true (error \"generated decimal identity lacked exact representation\"))\n  (execute \"SET IDENTITY_INSERT dbo.tsql_identity_decimal ON\")\n  (execute \"INSERT INTO dbo.tsql_identity_decimal(id,value)\
+    \ VALUES (99,30)\")\n  (execute \"SET IDENTITY_INSERT dbo.tsql_identity_decimal OFF\")\n  (execute \"INSERT INTO dbo.tsql_identity_decimal(value) VALUES (40)\")\n  (define next (execute \"SELECT id FROM dbo.tsql_identity_decimal WHERE value=40\"))\n  (if (equal? (coefficient_decode (next \"id\")) \"100\") true (error \"exact imported identity failed to advance allocator\"))\n  (execute \"DROP TABLE dbo.tsql_identity_decimal\")\n  true)\n"
   expect:
     result: true
   noncritical: true
@@ -881,7 +763,8 @@ test_cases:
   setup:
   - sql: DROP TABLE IF EXISTS dbo.tsql_identity_sink
   - sql: CREATE TABLE dbo.tsql_identity_sink(id BIGINT IDENTITY(1,1),v INT)
-  scm: "(begin\n  (define s (newsession))\n  (define sql \"INSERT INTO dbo.tsql_identity_sink(v) SELECT 10 UNION ALL SELECT 20\")\n  (with_autocommit s nil nil sql (lambda (tx)\n    (sql_execute_formula s tx (sql_queryplan_compile_formula tx (parse_tsql \"memcp-tests\" sql nil s tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields)))\n      (lambda (row) (error \"INSERT SELECT leaked source rows to frontend\"))\n      (lambda fields (error \"INSERT SELECT leaked source metadata to frontend\")))))\n  (define observed (newsession))\n  (define check \"SELECT COUNT(*) AS n,MAX(id) AS last_id FROM dbo.tsql_identity_sink\")\n  (with_autocommit s nil nil check (lambda (tx)\n    (sql_execute_formula s tx (sql_queryplan_compile_formula tx (parse_tsql \"memcp-tests\" check nil s tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields)))\n      (lambda (row) (observed \"row\" row)) (lambda fields true))))\n  (define row (observed \"row\"))\n  (if (and (equal? (row \"n\") 2) (equal? (row \"last_id\") 2) (equal? (s \"tsql_last_identity\") 2))\n    true (error \"INSERT SELECT sink did not insert and report both rows\")))\n"
+  scm: "(begin\n  (define s (newsession))\n  (define sql \"INSERT INTO dbo.tsql_identity_sink(v) SELECT 10 UNION ALL SELECT 20\")\n  (with_autocommit s nil nil sql (lambda (tx)\n    (sql_execute_formula s tx (sql_queryplan_compile_formula tx (parse_tsql \"memcp-tests\" sql nil s tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs)))\n      (lambda (row) (error \"INSERT SELECT leaked source rows to frontend\"))\n      (lambda fields (error \"INSERT SELECT leaked source metadata to frontend\")) '())))\n  (define observed (newsession))\n  (define check \"SELECT COUNT(*) AS n,MAX(id) AS last_id FROM dbo.tsql_identity_sink\")\n  (with_autocommit s nil nil check (lambda (tx)\n    (sql_execute_formula s tx (sql_queryplan_compile_formula tx (parse_tsql \"memcp-tests\" check nil s tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs)))\n      (lambda (row) (observed \"row\" row)) (lambda fields\
+    \ true) '())))\n  (define row (observed \"row\"))\n  (if (and (equal? (row \"n\") 2) (equal? (row \"last_id\") 2) (equal? (s \"tsql_last_identity\") 2))\n    true (error \"INSERT SELECT sink did not insert and report both rows\")))\n"
   expect:
     result: true
   noncritical: true
@@ -926,7 +809,8 @@ test_cases:
 - name: Failed insert select publishes only its own consumed identity
   setup:
   - sql: DROP TABLE IF EXISTS dbo.tsql_identity_failure
-  scm: "(begin\n  (define s (newsession))\n  (define execute (lambda (sql) (begin\n    (define output (newsession))\n    (with_autocommit s nil nil sql (lambda (tx)\n      (sql_execute_formula s tx (sql_queryplan_compile_formula tx (parse_tsql \"memcp-tests\" sql nil s tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields)))\n        (lambda (row) (output \"row\" row)) (lambda fields true))))\n    (output \"row\"))))\n  (execute \"CREATE TABLE dbo.tsql_identity_failure(id BIGINT IDENTITY(1,1) PRIMARY KEY,v INT UNIQUE)\")\n  (define failed (try (lambda () (begin (execute \"INSERT INTO dbo.tsql_identity_failure(v) SELECT 10 UNION ALL SELECT 10\") false)) (lambda (_) true)))\n  (if failed true (error \"duplicate source row unexpectedly succeeded\"))\n  (define remaining (execute \"SELECT COUNT(*) AS n FROM dbo.tsql_identity_failure\"))\n  (define observed (execute \"SELECT @@IDENTITY AS last_id,SCOPE_IDENTITY() AS scoped\"))\n  (if (and (equal? (remaining \"n\") 0) (equal? (observed \"last_id\") 1) (equal? (observed \"scoped\") 1))\n    true (error \"failed insert lost its consumed identity or retained its row\"))\n  (execute \"INSERT INTO dbo.tsql_identity_failure(v) VALUES(42)\")\n  (define next (execute \"SELECT id FROM dbo.tsql_identity_failure\"))\n  (if (equal? (next \"id\") 2) true (error \"failed insert reused a consumed identity\"))\n  (execute \"DROP TABLE dbo.tsql_identity_failure\")\n  true)\n"
+  scm: "(begin\n  (define s (newsession))\n  (define execute (lambda (sql) (begin\n    (define output (newsession))\n    (with_autocommit s nil nil sql (lambda (tx)\n      (sql_execute_formula s tx (sql_queryplan_compile_formula tx (parse_tsql \"memcp-tests\" sql nil s tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs)))\n        (lambda (row) (output \"row\" row)) (lambda fields true) '())))\n    (output \"row\"))))\n  (execute \"CREATE TABLE dbo.tsql_identity_failure(id BIGINT IDENTITY(1,1) PRIMARY KEY,v INT UNIQUE)\")\n  (define failed (try (lambda () (begin (execute \"INSERT INTO dbo.tsql_identity_failure(v) SELECT 10 UNION ALL SELECT 10\") false)) (lambda (_) true)))\n  (if failed true (error \"duplicate source row unexpectedly succeeded\"))\n  (define remaining (execute \"SELECT COUNT(*) AS n FROM dbo.tsql_identity_failure\"))\n  (define observed (execute \"SELECT @@IDENTITY AS last_id,SCOPE_IDENTITY() AS scoped\"))\n  (if (and\
+    \ (equal? (remaining \"n\") 0) (equal? (observed \"last_id\") 1) (equal? (observed \"scoped\") 1))\n    true (error \"failed insert lost its consumed identity or retained its row\"))\n  (execute \"INSERT INTO dbo.tsql_identity_failure(v) VALUES(42)\")\n  (define next (execute \"SELECT id FROM dbo.tsql_identity_failure\"))\n  (if (equal? (next \"id\") 2) true (error \"failed insert reused a consumed identity\"))\n  (execute \"DROP TABLE dbo.tsql_identity_failure\")\n  true)\n"
   expect:
     result: true
   noncritical: true
@@ -946,12 +830,7 @@ test_cases:
     data:
     - text: Grüße 🐘
 - name: Empty concatenation descriptions retain character types
-  scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\")\n  (define fields (tds_describe \"memcp-tests\"\
-    \ \"SELECT TOP (0) CONVERT(VARCHAR,id)+'-'+CONVERT(VARCHAR,val) AS code,name+'!' AS label,N'Grüße '+'\U0001F418\
-    ' AS wide,2+'3' AS n FROM dbo.tsql_data\" \"\" s))\n  (if (and (equal? ((nth fields 0) \"sql_type\") \"VARCHAR\"\
-    )\n      (equal? ((nth fields 1) \"sql_type\") \"NVARCHAR\")\n      (equal? ((nth fields 2) \"sql_type\") \"\
-    NVARCHAR\")\n      (equal? ((nth fields 3) \"sql_type\") \"INT\")\n      (nil? ((nth fields 0) \"source\")))\
-    \ true (error \"concatenation lost character metadata\")))\n"
+  scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\")\n  (define fields (tds_describe \"memcp-tests\" \"SELECT TOP (0) CONVERT(VARCHAR,id)+'-'+CONVERT(VARCHAR,val) AS code,name+'!' AS label,N'Grüße '+'\U0001F418' AS wide,2+'3' AS n FROM dbo.tsql_data\" \"\" s))\n  (if (and (equal? ((nth fields 0) \"sql_type\") \"VARCHAR\")\n      (equal? ((nth fields 1) \"sql_type\") \"NVARCHAR\")\n      (equal? ((nth fields 2) \"sql_type\") \"NVARCHAR\")\n      (equal? ((nth fields 3) \"sql_type\") \"INT\")\n      (nil? ((nth fields 0) \"source\"))) true (error \"concatenation lost character metadata\")))\n"
 - name: CTE binds a literal source
   sql: WITH local_rows(n) AS (SELECT 7) SELECT n FROM local_rows
   expect:
@@ -981,22 +860,19 @@ test_cases:
     - code: 2
       amount: 30
 - name: CTE resolves preceding definitions
-  sql: WITH first_rows(n) AS (SELECT 3), second_rows AS (SELECT n+4 AS result FROM first_rows) SELECT result FROM
-    second_rows
+  sql: WITH first_rows(n) AS (SELECT 3), second_rows AS (SELECT n+4 AS result FROM first_rows) SELECT result FROM second_rows
   expect:
     rows: 1
     data:
     - result: 7
 - name: CTE supports independent definitions and joins
-  sql: WITH left_rows(n) AS (SELECT 2), right_rows(m) AS (SELECT 3) SELECT l.n+r.m AS result FROM left_rows AS l
-    CROSS JOIN right_rows AS r
+  sql: WITH left_rows(n) AS (SELECT 2), right_rows(m) AS (SELECT 3) SELECT l.n+r.m AS result FROM left_rows AS l CROSS JOIN right_rows AS r
   expect:
     rows: 1
     data:
     - result: 5
 - name: CTE supports two aliases of the same source
-  sql: WITH local_rows AS (SELECT id,val FROM dbo.tsql_data WHERE id<3) SELECT a.id,b.val FROM local_rows a INNER
-    JOIN local_rows b ON a.id=b.id ORDER BY a.id
+  sql: WITH local_rows AS (SELECT id,val FROM dbo.tsql_data WHERE id<3) SELECT a.id,b.val FROM local_rows a INNER JOIN local_rows b ON a.id=b.id ORDER BY a.id
   expect:
     rows: 2
     data:
@@ -1005,8 +881,7 @@ test_cases:
     - id: 2
       val: 30
 - name: CTE preserves a grouped producer
-  sql: WITH totals AS (SELECT name,SUM(val) AS amount FROM dbo.tsql_data GROUP BY name) SELECT name,amount FROM
-    totals WHERE amount=30 ORDER BY name
+  sql: WITH totals AS (SELECT name,SUM(val) AS amount FROM dbo.tsql_data GROUP BY name) SELECT name,amount FROM totals WHERE amount=30 ORDER BY name
   expect:
     rows: 2
     data:
@@ -1015,16 +890,14 @@ test_cases:
     - name: Bob
       amount: 30
 - name: CTE preserves an inner ordered TOP boundary
-  sql: WITH local_rows AS (SELECT TOP(2) id,val FROM dbo.tsql_data ORDER BY id DESC) SELECT id FROM local_rows ORDER
-    BY id
+  sql: WITH local_rows AS (SELECT TOP(2) id,val FROM dbo.tsql_data ORDER BY id DESC) SELECT id FROM local_rows ORDER BY id
   expect:
     rows: 2
     data:
     - id: 3
     - id: 4
 - name: CTE preserves a window output filter
-  sql: WITH local_rows AS (SELECT id,ROW_NUMBER() OVER(ORDER BY id) AS rn FROM dbo.tsql_data) SELECT id FROM local_rows
-    WHERE rn=2
+  sql: WITH local_rows AS (SELECT id,ROW_NUMBER() OVER(ORDER BY id) AS rn FROM dbo.tsql_data) SELECT id FROM local_rows WHERE rn=2
   expect:
     rows: 1
     data:
@@ -1043,8 +916,7 @@ test_cases:
     data:
     - n: 2
 - name: CTE binds names inside an EXISTS subquery
-  sql: WITH local_rows(n) AS (SELECT 1) SELECT id FROM dbo.tsql_data AS d WHERE EXISTS(SELECT 1 FROM local_rows
-    AS r WHERE r.n=d.id)
+  sql: WITH local_rows(n) AS (SELECT 1) SELECT id FROM dbo.tsql_data AS d WHERE EXISTS(SELECT 1 FROM local_rows AS r WHERE r.n=d.id)
   expect:
     rows: 1
     data:
@@ -1109,10 +981,15 @@ test_cases:
   expect:
     error: true
 - name: CTE rejects recursion explicitly until supported
-  sql: |
-    WITH local_rows(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM local_rows WHERE n<3) SELECT n FROM local_rows ORDER BY n
-  # Valid SQL implementation gap: check behavior, warn until implemented.
-  expect: {"rows": 3, "data": [{"n": 1}, {"n": 2}, {"n": 3}]}
+  sql: 'WITH local_rows(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM local_rows WHERE n<3) SELECT n FROM local_rows ORDER BY n
+
+    '
+  expect:
+    rows: 3
+    data:
+    - n: 1
+    - n: 2
+    - n: 3
   noncritical: true
 - name: CTE rejects a self reference even when a native relation exists
   sql: WITH tsql_data AS (SELECT id FROM tsql_data) SELECT id FROM tsql_data
@@ -1133,8 +1010,7 @@ test_cases:
     data:
     - id: 2
 - name: CTE declares a view through the existing view owner
-  sql: CREATE VIEW dbo.tsql_cte_view AS WITH local_rows AS (SELECT id,val FROM dbo.tsql_data WHERE id<3) SELECT
-    id,val FROM local_rows
+  sql: CREATE VIEW dbo.tsql_cte_view AS WITH local_rows AS (SELECT id,val FROM dbo.tsql_data WHERE id<3) SELECT id,val FROM local_rows
 - name: CTE reads the ordinary persisted view definition
   sql: SELECT id,val FROM dbo.tsql_cte_view ORDER BY id
   expect:
@@ -1149,8 +1025,7 @@ test_cases:
 - name: CTE creates a native mutation fixture
   sql: CREATE TABLE dbo.tsql_cte_copy(id INT PRIMARY KEY,val INT)
 - name: CTE feeds the existing INSERT SELECT sink
-  sql: WITH selected AS (SELECT id,val FROM dbo.tsql_data WHERE id<3) INSERT INTO dbo.tsql_cte_copy(id,val) SELECT
-    id,val FROM selected
+  sql: WITH selected AS (SELECT id,val FROM dbo.tsql_data WHERE id<3) INSERT INTO dbo.tsql_cte_copy(id,val) SELECT id,val FROM selected
 - name: CTE checks rows written through the existing sink
   sql: SELECT id,val FROM dbo.tsql_cte_copy ORDER BY id
   expect:
@@ -1161,8 +1036,7 @@ test_cases:
     - id: 2
       val: 30
 - name: CTE feeds the existing UPDATE FROM source
-  sql: WITH changes AS (SELECT id,val+1 AS val FROM dbo.tsql_data WHERE id=1) UPDATE target SET val=changes.val
-    FROM dbo.tsql_cte_copy AS target INNER JOIN changes ON target.id=changes.id
+  sql: WITH changes AS (SELECT id,val+1 AS val FROM dbo.tsql_data WHERE id=1) UPDATE target SET val=changes.val FROM dbo.tsql_cte_copy AS target INNER JOIN changes ON target.id=changes.id
 - name: CTE checks the native UPDATE result
   sql: SELECT id,val FROM dbo.tsql_cte_copy ORDER BY id
   expect:
@@ -1173,8 +1047,7 @@ test_cases:
     - id: 2
       val: 30
 - name: CTE feeds the existing DELETE FROM source
-  sql: WITH changes AS (SELECT id FROM dbo.tsql_data WHERE id=2) DELETE target FROM dbo.tsql_cte_copy AS target
-    INNER JOIN changes ON target.id=changes.id
+  sql: WITH changes AS (SELECT id FROM dbo.tsql_data WHERE id=2) DELETE target FROM dbo.tsql_cte_copy AS target INNER JOIN changes ON target.id=changes.id
 - name: CTE checks the native DELETE result
   sql: SELECT id,val FROM dbo.tsql_cte_copy ORDER BY id
   expect:
@@ -1185,30 +1058,19 @@ test_cases:
 - name: CTE drops its native mutation fixture
   sql: DROP TABLE dbo.tsql_cte_copy
 - name: CTE describes declared parameters and empty national text
-  scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\")\n  (define fields (tds_describe \"memcp-tests\"\
-    \n    \"WITH selected AS (SELECT id,name FROM dbo.tsql_data WHERE id=@wanted) SELECT id,name FROM selected WHERE\
-    \ 1=0\"\n    \"@wanted INT\" s))\n  (and (equal? (count fields) 2)\n    (equal? ((nth fields 0) \"name\") \"\
-    id\")\n    (equal? ((nth fields 0) \"sql_type\") \"INT\")\n    (equal? ((nth fields 1) \"name\") \"name\")\n\
-    \    (equal? ((nth fields 1) \"sql_type\") \"NVARCHAR\")\n    (equal? ((nth fields 1) \"size\") 100)))"
+  scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\")\n  (define fields (tds_describe \"memcp-tests\"\n    \"WITH selected AS (SELECT id,name FROM dbo.tsql_data WHERE id=@wanted) SELECT id,name FROM selected WHERE 1=0\"\n    \"@wanted INT\" s))\n  (and (equal? (count fields) 2)\n    (equal? ((nth fields 0) \"name\") \"id\")\n    (equal? ((nth fields 0) \"sql_type\") \"INT\")\n    (equal? ((nth fields 1) \"name\") \"name\")\n    (equal? ((nth fields 1) \"sql_type\") \"NVARCHAR\")\n    (equal? ((nth fields 1) \"size\") 100)))"
   expect:
     result: true
 - name: CTE authorizes native sources instead of local names
-  scm: "(begin\n  (define planning (newsession))\n  (planning \"__tsql_describe\" true)\n  (define checks (newsession))\n\
-    \  (define policy (lambda (database name write) (begin\n    (if (and (equal? database \"memcp-tests\") (equal?\
-    \ name \"tsql_data\") (not write))\n      (checks \"native\" true) (error \"non-native name reached authorization\"\
-    )))))\n  (parse_tsql \"memcp-tests\"\n    \"WITH selected AS (SELECT id FROM dbo.tsql_data) SELECT id FROM selected\"\
-    \n    policy planning nil)\n  (equal? (checks \"native\") true))"
+  scm: "(begin\n  (define planning (newsession))\n  (planning \"__tsql_describe\" true)\n  (define checks (newsession))\n  (define policy (lambda (database name write) (begin\n    (if (and (equal? database \"memcp-tests\") (equal? name \"tsql_data\") (not write))\n      (checks \"native\" true) (error \"non-native name reached authorization\")))))\n  (parse_tsql \"memcp-tests\"\n    \"WITH selected AS (SELECT id FROM dbo.tsql_data) SELECT id FROM selected\"\n    policy planning nil)\n  (equal? (checks \"native\") true))"
   expect:
     result: true
 - name: CTE does not bypass native authorization
-  scm: "(begin\n  (define planning (newsession))\n  (planning \"__tsql_describe\" true)\n  (parse_tsql \"memcp-tests\"\
-    \n    \"WITH selected AS (SELECT id FROM dbo.tsql_data) SELECT id FROM selected\"\n    (lambda (_database _name\
-    \ _write) (error \"native access denied\")) planning nil))"
+  scm: "(begin\n  (define planning (newsession))\n  (planning \"__tsql_describe\" true)\n  (parse_tsql \"memcp-tests\"\n    \"WITH selected AS (SELECT id FROM dbo.tsql_data) SELECT id FROM selected\"\n    (lambda (_database _name _write) (error \"native access denied\")) planning nil))"
   expect:
     error: true
 - name: CTE compiles inside a stored procedure
-  sql: CREATE PROCEDURE dbo.tsql_cte_proc @wanted INT AS WITH selected AS (SELECT id,val FROM dbo.tsql_data WHERE
-    id=@wanted) SELECT id,val FROM selected
+  sql: CREATE PROCEDURE dbo.tsql_cte_proc @wanted INT AS WITH selected AS (SELECT id,val FROM dbo.tsql_data WHERE id=@wanted) SELECT id,val FROM selected
 - name: CTE binds the first procedure invocation
   sql: EXEC dbo.tsql_cte_proc @wanted=1
   expect:
@@ -1287,13 +1149,11 @@ test_cases:
     - n: 1
     - n: 2
 - name: CTE rejects OPTION nested in a derived producer
-  sql: WITH local_rows AS (SELECT d.id FROM (SELECT id FROM dbo.tsql_data OPTION(RECOMPILE)) AS d) SELECT id FROM
-    local_rows
+  sql: WITH local_rows AS (SELECT d.id FROM (SELECT id FROM dbo.tsql_data OPTION(RECOMPILE)) AS d) SELECT id FROM local_rows
   expect:
     error: true
 - name: CTE rejects OPTION nested in a predicate producer
-  sql: WITH local_rows AS (SELECT id FROM dbo.tsql_data WHERE EXISTS(SELECT 1 OPTION(RECOMPILE))) SELECT id FROM
-    local_rows
+  sql: WITH local_rows AS (SELECT id FROM dbo.tsql_data WHERE EXISTS(SELECT 1 OPTION(RECOMPILE))) SELECT id FROM local_rows
   expect:
     error: true
 - name: CTE allows a qualified native UPDATE despite shadowing
@@ -1328,83 +1188,161 @@ test_cases:
   name: 'Fixture cleanup 003: DROP TABLE IF EXISTS dbo.tsql_data'
 - name: Set query preserves each branch TOP independently
   sql: SELECT TOP(1) id AS value FROM tsql_data WHERE id=1 UNION ALL SELECT TOP(1) id AS value FROM tsql_data WHERE id=3 ORDER BY value
-  expect: {rows: 2, data: [{value: 1},{value: 3}]}
+  expect:
+    rows: 2
+    data:
+    - value: 1
+    - value: 3
   setup:
   - sql: DROP TABLE IF EXISTS tsql_data
   - sql: CREATE TABLE tsql_data(id INT PRIMARY KEY,name NVARCHAR(50),val INT)
   - sql: INSERT tsql_data VALUES(1,N'Alice',10),(2,N'Bob',30),(3,N'Charlie',50),(4,N'Alice',20)
 - name: Set query right TOP zero leaves the left branch
   sql: SELECT 7 AS value FROM tsql_data WHERE id=1 UNION ALL SELECT TOP(0) 9 AS value FROM tsql_data WHERE id=1
-  expect: {rows: 1, data: [{value: 7}]}
+  expect:
+    rows: 1
+    data:
+    - value: 7
 - name: Set query left TOP zero leaves the right branch
   sql: SELECT TOP(0) 7 AS value FROM tsql_data WHERE id=1 UNION ALL SELECT 9 AS value FROM tsql_data WHERE id=1
-  expect: {rows: 1, data: [{value: 9}]}
+  expect:
+    rows: 1
+    data:
+    - value: 9
 - name: Set query does not apply the right TOP to all branches
   sql: SELECT 7 AS value FROM tsql_data WHERE id=1 UNION ALL SELECT TOP(2) id AS value FROM tsql_data WHERE id>=3 ORDER BY value
-  expect: {rows: 3, data: [{value: 3},{value: 4},{value: 7}]}
+  expect:
+    rows: 3
+    data:
+    - value: 3
+    - value: 4
+    - value: 7
 - name: Set query mixed distinct then all retains the final duplicate
   sql: SELECT 7 AS value FROM tsql_data WHERE id=1 UNION SELECT 7 AS value FROM tsql_data WHERE id=1 UNION ALL SELECT 7 AS value FROM tsql_data WHERE id=1
-  expect: {rows: 2, data: [{value: 7},{value: 7}]}
+  expect:
+    rows: 2
+    data:
+    - value: 7
+    - value: 7
 - name: Set query mixed all then distinct removes prior duplicates
   sql: SELECT 7 AS value FROM tsql_data WHERE id=1 UNION ALL SELECT 7 AS value FROM tsql_data WHERE id=1 UNION SELECT 7 AS value FROM tsql_data WHERE id=1
-  expect: {rows: 1, data: [{value: 7}]}
+  expect:
+    rows: 1
+    data:
+    - value: 7
 - name: Set query homogeneous all keeps every branch
   sql: SELECT 7 AS value FROM tsql_data WHERE id=1 UNION ALL SELECT 7 AS value FROM tsql_data WHERE id=1 UNION ALL SELECT 7 AS value FROM tsql_data WHERE id=1
-  expect: {rows: 3, data: [{value: 7},{value: 7},{value: 7}]}
+  expect:
+    rows: 3
+    data:
+    - value: 7
+    - value: 7
+    - value: 7
 - name: Set query homogeneous distinct removes every duplicate
   sql: SELECT 7 AS value FROM tsql_data WHERE id=1 UNION SELECT 7 AS value FROM tsql_data WHERE id=1 UNION SELECT 7 AS value FROM tsql_data WHERE id=1
-  expect: {rows: 1, data: [{value: 7}]}
+  expect:
+    rows: 1
+    data:
+    - value: 7
 - name: Set query final order belongs to the whole union
   sql: SELECT TOP(1) id AS value FROM tsql_data WHERE id=3 UNION ALL SELECT TOP(1) id AS value FROM tsql_data WHERE id=1 ORDER BY value DESC
-  expect: {rows: 2, data: [{value: 3},{value: 1}]}
+  expect:
+    rows: 2
+    data:
+    - value: 3
+    - value: 1
 - name: Set query final offset does not conflict with branch TOP
   sql: SELECT TOP(1) id AS value FROM tsql_data WHERE id=1 UNION ALL SELECT TOP(1) id AS value FROM tsql_data WHERE id=3 ORDER BY value OFFSET 1 ROWS FETCH NEXT 1 ROWS ONLY
-  expect: {rows: 1, data: [{value: 3}]}
+  expect:
+    rows: 1
+    data:
+    - value: 3
 - name: Set query offset applies after the complete union
   sql: SELECT 7 AS value FROM tsql_data WHERE id=1 UNION ALL SELECT 3 AS value FROM tsql_data WHERE id=1 UNION ALL SELECT 9 AS value FROM tsql_data WHERE id=1 ORDER BY value OFFSET 1 ROWS
-  expect: {rows: 2, data: [{value: 7},{value: 9}]}
+  expect:
+    rows: 2
+    data:
+    - value: 7
+    - value: 9
 - name: Set query parenthesized all branch remains below outer distinct
   sql: SELECT 7 AS value FROM tsql_data WHERE id=1 UNION (SELECT 7 AS value FROM tsql_data WHERE id=1 UNION ALL SELECT 7 AS value FROM tsql_data WHERE id=1)
-  expect: {rows: 1, data: [{value: 7}]}
+  expect:
+    rows: 1
+    data:
+    - value: 7
 - name: Set query parenthesized distinct branch remains below outer all
   sql: SELECT 7 AS value FROM tsql_data WHERE id=1 UNION ALL (SELECT 7 AS value FROM tsql_data WHERE id=1 UNION SELECT 7 AS value FROM tsql_data WHERE id=1)
-  expect: {rows: 2, data: [{value: 7},{value: 7}]}
+  expect:
+    rows: 2
+    data:
+    - value: 7
+    - value: 7
 - name: Set query parenthesized ordered TOP keeps its local boundary
   sql: SELECT 7 AS value FROM tsql_data WHERE id=1 UNION ALL (SELECT TOP(1) id AS value FROM tsql_data ORDER BY id DESC) ORDER BY value
-  expect: {rows: 2, data: [{value: 4},{value: 7}]}
+  expect:
+    rows: 2
+    data:
+    - value: 4
+    - value: 7
 - name: Set query nested materialized orders keep independent collectors
   sql: SELECT 7 AS value FROM tsql_data WHERE id=1 UNION ALL (SELECT TOP(1) id AS value FROM tsql_data WHERE id=1 UNION ALL SELECT TOP(1) id AS value FROM tsql_data WHERE id=3 ORDER BY value DESC) ORDER BY value
-  expect: {rows: 3, data: [{value: 1},{value: 3},{value: 7}]}
+  expect:
+    rows: 3
+    data:
+    - value: 1
+    - value: 3
+    - value: 7
 - name: Set query rejects order before an unparenthesized union
   sql: SELECT id AS value FROM tsql_data ORDER BY value UNION ALL SELECT 7 AS value FROM tsql_data WHERE id=1
-  expect: {error: true}
+  expect:
+    error: true
 - name: Set query rejects offset without a final order
   sql: SELECT 7 AS value FROM tsql_data WHERE id=1 UNION ALL SELECT 9 AS value FROM tsql_data WHERE id=1 OFFSET 1 ROWS
-  expect: {error: true}
+  expect:
+    error: true
 - name: Set query retains the single select TOP OFFSET exclusion
   sql: SELECT TOP(1) id FROM tsql_data ORDER BY id OFFSET 1 ROWS
-  expect: {error: true}
+  expect:
+    error: true
 - name: Set query retains a single select ordered TOP
   sql: SELECT TOP(2) id AS value FROM tsql_data ORDER BY id DESC
-  expect: {rows: 2, data: [{value: 4},{value: 3}]}
+  expect:
+    rows: 2
+    data:
+    - value: 4
+    - value: 3
 - name: Set query final alias comes from its first branch
   sql: SELECT 7 AS first_value FROM tsql_data WHERE id=1 UNION ALL SELECT 3 AS other_value FROM tsql_data WHERE id=1 ORDER BY first_value
-  expect: {rows: 2, data: [{first_value: 3},{first_value: 7}]}
+  expect:
+    rows: 2
+    data:
+    - first_value: 3
+    - first_value: 7
 - name: Set query final hints leave the same logical operator structure
-  scm: |
-    (expression_equal?
-      (parse_tsql "memcp-tests" "EXPLAIN IR SELECT TOP(1) id FROM tsql_data UNION ALL SELECT TOP(1) id FROM tsql_data ORDER BY id" nil nil nil)
-      (parse_tsql "memcp-tests" "EXPLAIN IR SELECT TOP(1) id FROM tsql_data UNION ALL SELECT TOP(1) id FROM tsql_data ORDER BY id OPTION(MAXDOP 1,RECOMPILE)" nil nil nil))
-  expect: {result: true}
+  scm: "(expression_equal?\n  (parse_tsql \"memcp-tests\" \"EXPLAIN IR SELECT TOP(1) id FROM tsql_data UNION ALL SELECT TOP(1) id FROM tsql_data ORDER BY id\" nil nil nil)\n  (parse_tsql \"memcp-tests\" \"EXPLAIN IR SELECT TOP(1) id FROM tsql_data UNION ALL SELECT TOP(1) id FROM tsql_data ORDER BY id OPTION(MAXDOP 1,RECOMPILE)\" nil nil nil))\n"
+  expect:
+    result: true
 - name: Set query outer order retains an inner ordered TOP boundary
   sql: (SELECT TOP(2) id AS value FROM tsql_data ORDER BY id DESC) ORDER BY value
-  expect: {rows: 2, data: [{value: 3},{value: 4}]}
+  expect:
+    rows: 2
+    data:
+    - value: 3
+    - value: 4
 - name: Set query outer offset retains an inner ordered TOP boundary
   sql: (SELECT TOP(2) id AS value FROM tsql_data ORDER BY id DESC) ORDER BY value OFFSET 1 ROWS FETCH NEXT 1 ROWS ONLY
-  expect: {rows: 1, data: [{value: 4}]}
+  expect:
+    rows: 1
+    data:
+    - value: 4
 - name: Set query parenthesized star keeps its declared native columns
   sql: (SELECT * FROM tsql_data WHERE id=3) ORDER BY id
-  expect: {rows: 1, data: [{id: 3,name: Charlie,val: 50}]}
+  expect:
+    rows: 1
+    data:
+    - id: 3
+      name: Charlie
+      val: 50
 - name: Set query fixture cleanup
   sql: DROP TABLE IF EXISTS tsql_data
 - name: Omitted identity target columns leave allocation to the native sink

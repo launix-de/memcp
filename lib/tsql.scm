@@ -83,7 +83,7 @@ relation as the case-insensitive declaration lookup. */
 	(define alias (tsql_find_type_alias (car parts) (cadr parts) nil))
 	(if (nil? alias) false (equal? (alias "id") identity)))))
 (define tsql_guard_type_alias (lambda (type identity planning_session)
-	(planner_record_guard_condition (list (quote tsql_type_alias_matches?) type identity) planning_session)))
+	(planner_record_guard_condition (list (quote tsql_type_alias_matches?) type identity) planning_session "semantic")))
 /* Context is attached only to a consuming compilation, after stored views
 have expanded. Persisted parser definitions retain the context-free compiler;
 the common binder consumes the temporary callback before planning. */
@@ -421,7 +421,7 @@ execution paths. The cache, transaction owner and compiled evaluator are shared.
 	(define parser (tsql_statement_parser declarations import_target import_source))
 	(define formula (cached_parse tsql_queryplan_cache (list parser (list "exact_guards" true)) schema input
 		(tsql_actor_policy_spec username) cache_scope session false tx))
-	(sql_execute_formula session tx formula resultrow resultfields))))
+	(sql_execute_formula session tx formula resultrow resultfields '()))))
 
 /* Syntax recipes retain only source and declaration data. Query compilation
 and all row execution stay in the existing shared SQL compiler and planner. */

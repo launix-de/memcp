@@ -45,10 +45,10 @@ specialization without a fresh candidate cost comparison. */
 		(and (number? budget) (number? work) (<= work budget)
 			(<= (coalesceNil (observation "execution_ns") 0) budget)))))
 
-(define sql_parameter_execute (lambda (info plan session tx resultrow resultfields policy)
+(define sql_parameter_execute (lambda (info plan session tx resultrow resultfields policy runtime_inputs)
 	(begin
 		(define started (nanotime))
-		(define result (plan session tx resultrow resultfields policy))
+		(define result (plan session tx resultrow resultfields policy runtime_inputs))
 		((qassoc_get info (quote observation) nil) "execution_ns" (- (nanotime) started))
 		result)))
 
@@ -87,7 +87,9 @@ specialization without a fresh candidate cost comparison. */
 					(begin
 						(define guard (list (quote and) (car generic)
 							(list (quote sql_parameter_reusable?) (list (quote quote) info) (quote tx))))
-						(list guard (cadr generic) (nth generic 2) info
+						(define post_guard (list (quote and) (qassoc_get info (quote post_guard) true)
+							(list (quote sql_parameter_reusable?) (list (quote quote) info) (quote tx))))
+						(list guard (cadr generic) (nth generic 2) (qassoc_set info (quote post_guard) post_guard)
 							(sql_queryplan_compile_formula tx
-								(clone_optimizer_expression guard) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_policy)))))
+								(clone_optimizer_expression post_guard) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_policy) (quote __sql_runtime_inputs)))))
 					specialized))))))

@@ -125,7 +125,7 @@ runtime recipe is emitted. */
 valid in a compile-local newsession. cached_parse installs the accumulator;
 direct planner users deliberately remain unaffected. The structural catalogs
 deduplicate immutable ASTs without serializing the growing expressions. */
-(define planner_record_guard_condition (lambda (condition planning_session)
+(define planner_record_guard_condition (lambda (condition planning_session phase)
 	(begin
 		(define planning_session (planner_effective_session planning_session))
 		(define condition_accumulator (if (nil? planning_session) nil
@@ -134,13 +134,19 @@ deduplicate immutable ASTs without serializing the growing expressions. */
 			condition
 			(begin
 				(define condition_catalog (planning_session "__memcp_queryplan_guard_condition_catalog"))
+				/* The constructor declares observational work. Unknown/legacy tags are
+				semantic; a semantic duplicate always dominates a prior cost tag. */
+				(define guard_phase (if (expression_equal? phase "cost") "cost" "semantic"))
+				(if (nil? condition_catalog) nil
+					(and (condition_catalog condition) (not (expression_equal? guard_phase "cost")))
+					(condition_catalog condition "semantic") nil)
 				(if (nil? condition_catalog)
 					(condition_accumulator (string condition) condition)
 					(if (condition_catalog condition)
 						nil
 						(begin
 							(define count (coalesceNil (condition_accumulator "count") 0))
-							(condition_catalog condition true)
+							(condition_catalog condition guard_phase)
 							(condition_accumulator (concat "condition:" count) condition)
 							(condition_accumulator "count" (+ count 1)))))
 				(define covered_bindings (planning_session "__memcp_queryplan_guarded_session_keys"))
@@ -171,10 +177,10 @@ statistics and must never decide whether a physical plan remains applicable. */
 							(list table_expr statistics))
 						(dependencies "count" (+ count 1)))))))))
 
-(define planner_guarded_choice (lambda (chosen condition planning_session)
+(define planner_guarded_choice (lambda (chosen condition planning_session phase)
 	(begin
 		(planner_record_guard_condition
-			(if chosen condition (list (quote not) condition)) planning_session)
+			(if chosen condition (list (quote not) condition)) planning_session phase)
 		chosen)))
 
 /* EXPLAIN PHYSICAL installs this compile-local event sink. Physical lowering
@@ -864,13 +870,13 @@ prepare stage creates. */
 			(planner_record_guard_condition
 				(list 'sql_relation_identity_matches? database name 'tx
 					(list 'quote (if (nil? declarations) nil (declarations "generation")))
-					(list 'quote (if (nil? declarations) nil (declarations "storage_address")))) planning_session)
+					(list 'quote (if (nil? declarations) nil (declarations "storage_address")))) planning_session "semantic")
 			(if (nil? declarations) true
 				(begin
 					(if (equal?? database "information_schema") true
 						(planner_record_guard_condition
 							(list 'sql_source_constraints_match? database name 'tx
-								(list 'quote (declarations "constraints"))) planning_session))
+								(list 'quote (declarations "constraints"))) planning_session "semantic"))
 					(extract_assoc (coalesceNil (declarations "references") '()) (lambda (target expected)
 						(sql_guard_source_declarations database target expected planning_session)))))
 			true))))
@@ -894,7 +900,7 @@ prepare stage creates. */
 			(map view_bindings (lambda (binding)
 				(planner_record_guard_condition
 					(list 'sql_view_binding_matches? (car binding) (cadr binding) 'tx
-						(list 'quote (nth binding 2))) planning_session))))
+						(list 'quote (nth binding 2))) planning_session "semantic"))))
 		(if (string? (source_relation source))
 			(begin
 				(define declarations (sql_relation_declarations (source_schema source) (source_relation source) tx))
@@ -3265,7 +3271,7 @@ general recursive boolean proof above. */
 			(group_stage_schema stage)
 			(make_stage_output_relation stage_id)
 			(stage_source_outer? outer_sources)
-			(make_exists_stage_join_condition stage_alias key_names lookup_keys false)))
+			(make_exists_stage_join_condition stage_alias key_names lookup_keys false) nil))
 		(define count_col (aggregate_col_name aggregate_count_descriptor))
 		(list
 			(list (quote >)
@@ -3346,7 +3352,7 @@ general recursive boolean proof above. */
 			(group_stage_schema stage)
 			(make_stage_output_relation stage_id)
 			(stage_source_outer? outer_sources)
-			(make_stage_lookup_condition stage_alias key_names lookup_keys having_expr)))
+			(make_stage_lookup_condition stage_alias key_names lookup_keys having_expr) nil))
 		(define count_col (aggregate_col_name aggregate_count_descriptor))
 		(list
 			(list (quote >)
@@ -3492,7 +3498,7 @@ general recursive boolean proof above. */
 			(group_stage_schema stage)
 			(make_stage_output_relation stage_id)
 			(stage_source_outer? outer_sources)
-			(make_exists_stage_join_condition stage_alias (group_key_cols keys) lookup_keys false)))
+			(make_exists_stage_join_condition stage_alias (group_key_cols keys) lookup_keys false) nil))
 		(list
 			(list (quote >)
 				(list (quote coalesceNil)
@@ -3686,7 +3692,7 @@ without separately proving two-valued semantics. */
 			(or truth_membership (not semijoin_where))
 			(if semijoin_where
 				(make_positive_in_join_condition (gs_input stage) stage_alias key_names (list probe) probe aggregate_count_descriptor)
-				(make_exists_stage_join_condition stage_alias key_names (list probe) false))))
+				(make_exists_stage_join_condition stage_alias key_names (list probe) false)) nil))
 		(define null_source (list
 			null_stage_alias
 			(group_stage_schema null_stage)
@@ -3814,7 +3820,7 @@ without separately proving two-valued semantics. */
 			(or truth_membership (not semijoin_where))
 			(if semijoin_where
 				(make_positive_in_join_condition (gs_input stage) stage_alias key_names lookup_keys probe aggregate_count_descriptor)
-				(make_exists_stage_join_condition stage_alias key_names lookup_keys false))))
+				(make_exists_stage_join_condition stage_alias key_names lookup_keys false)) nil))
 		(define null_source (list
 			null_stage_alias
 			(group_stage_schema null_stage)
@@ -4022,7 +4028,7 @@ without separately proving two-valued semantics. */
 			(group_stage_schema stage)
 			(make_stage_output_relation stage_id)
 			(or (stage_source_outer? outer_sources) (not (equal? local_having true)) ags_have_list_accumulator)
-			(make_stage_lookup_condition stage_alias key_names lookup_keys post_condition)))
+			(make_stage_lookup_condition stage_alias key_names lookup_keys post_condition) nil))
 		(define presence_expr (list (quote get_column) stage_alias false (aggregate_col_name aggregate_count_descriptor) false))
 		(define scalar_value_expr (replace_group_expr stage_input inner_default stage_alias keys key_names ags local_value_expr))
 		(list
@@ -4147,7 +4153,7 @@ without separately proving two-valued semantics. */
 			(group_stage_schema stage)
 			(make_stage_output_relation stage_id)
 			(stage_source_outer? outer_sources)
-			(make_exists_stage_join_condition stage_alias key_names lookup_keys false)))
+			(make_exists_stage_join_condition stage_alias key_names lookup_keys false) nil))
 		(define output_exprs (map values_for_inner (lambda (value_for_inner)
 			(scalar_once_value_expr stage_input stage_alias
 				(scalar_once_descriptor value_for_inner order_for_inner (qb_offset inner))))))
@@ -4570,7 +4576,7 @@ IDs. Give each instance its own IDs and source aliases before their plans meet. 
 			(group_stage_schema stage)
 			(make_stage_output_relation stage_id)
 			(stage_source_outer? outer_sources)
-			(make_exists_stage_join_condition stage_alias key_names lookup_keys false)))
+			(make_exists_stage_join_condition stage_alias key_names lookup_keys false) nil))
 		(define output_exprs (map (produceN (count value_ags)) (lambda (i)
 			(begin
 				(define output_ag (nth value_ags i))
@@ -6005,7 +6011,7 @@ topology nor statistics participate in this contract. */
 							(planner_record_guard_condition
 								(list (quote expression_equal?)
 									(list (quote planner_star_column_names) (source_schema src) (source_relation src) 'tx)
-									(list (quote quote) (binding_source_columns src))) planning_session)
+									(list (quote quote) (binding_source_columns src))) planning_session "semantic")
 							nil)
 						(if (string? (source_relation src)) nil
 							(planner_guard_star_columns (source_relation src) planning_session)))) nil))
@@ -6088,7 +6094,7 @@ its first source ordinal and the complete Unicode equivalence stay unchanged. */
 						(list 'sql_source_lookup_matches? (source_schema source) (source_relation source)
 							column ignorecase 'tx (list 'quote
 								(if (nil? canonical) nil (source_column_declaration source canonical false))))
-						planning))))
+						planning "semantic"))))
 		canonical)))
 
 (define binding_entry_name (lambda (entry) (nth entry 0)))
@@ -7703,3 +7709,11 @@ Do not generalize this proof to joins, nullable UNIQUE keys or partial PKs. */
 		(require_flat_stage_dependencies "untangle_query" (normalize_stage_dependencies ir)))))
 
 /* ------------------------------------------------------------------------- */
+(define source_invocation_lifetime? (lambda (src)
+	(or (information_schema_source? (source_schema src) (source_relation src))
+		(table_function_relation? (source_relation src))
+		/* A logical producer's input lifetime is not a native header fact.
+		Keep both contracts: guards still attest the actual native lifetime. */
+		(equal? (get_assoc (coalesceNil (source_declarations src) '()) "input_lifetime" nil) "invocation")
+		(equal? (get_assoc (coalesceNil (source_declarations src) '()) "lifetime" nil) "invocation"))))
+

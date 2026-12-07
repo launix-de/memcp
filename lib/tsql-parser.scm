@@ -107,7 +107,7 @@ Only consumed name bindings enter the shared plan guards, never catalog epochs. 
 	(define canonical (show (table database false name true tx) "name" tx))
 	(planner_record_guard_condition
 		(list (quote equal?) (list (quote show) (list (quote table) database false name true) "name" (quote tx)) canonical)
-		planning_session)
+		planning_session "semantic")
 	(coalesceNil canonical name))))
 (define tsql_create_relation (lambda (database name columns options ifnotexists tx) (begin
 	(if (tsql_view_name database name tx) (error "a view already owns this relation name: " name) true)
@@ -637,7 +637,7 @@ recompiles a variant after DDL, without a schema epoch or runtime SQL type tag. 
 		(planner_record_guard_condition
 			(list (quote tsql_declaration_matches?)
 				(list (quote tsql_column_description) database name (declaration "Field") false nil 'tx)
-				(list (quote quote) (tsql_declaration_contract declaration))) planning_session)
+				(list (quote quote) (tsql_declaration_contract declaration))) planning_session "semantic")
 		declaration)))))
 /* An omitted target list supplies only writable ordinary columns. Generated
 identity/version declarations are frontend policy; their native storage and
@@ -1530,7 +1530,7 @@ parallel SELECT sinks borrow it without session-setting probes per row. */
 			(planner_record_guard_condition
 				(list (quote nil?) (list (quote find) (list (quote get_schema) database name 'tx)
 					(list (quote lambda) (list (quote column))
-						(list (quote equal?) (list (quote column) "Extra") "auto_increment")) nil)) planning_session)
+						(list (quote equal?) (list (quote column) "Extra") "auto_increment")) nil)) planning_session "semantic")
 			nil)))))
 (define tsql_identity_insert_statement (lambda (database name identity explicit_columns columns body)
 	(list (quote begin)
@@ -2710,7 +2710,7 @@ that context explicitly; stored views refuse this scalar before publication. */
 		(define canonical (tsql_relation_name database name tx))
 		(planner_record_guard_condition
 			(list (quote equal?) (list (quote tsql_relation_name) database name 'tx) canonical)
-			planning_session)
+			planning_session "semantic")
 		(if policy (policy database canonical false) true)
 		(list alias database canonical false nil nil))))
 	(define tabledef (parser (or
@@ -3089,7 +3089,7 @@ that context explicitly; stored views refuse this scalar before publication. */
 			(define target_database (tsql_qualifier_database target_schema schema frontend_options))
 			(define source (coalesceNil alias_match table_match
 				(list target_name target_database
-					(tsql_table_name target_database target_name planning_session tx) false nil)))
+					(tsql_table_name target_database target_name planning_session tx) false nil nil)))
 			(if (source_is_base_table? source) source (error "write target must be a base table"))))))
 	(define tsql_write_sources (lambda (target sources)
 		(if (has? sources target) sources (cons target sources))))
