@@ -1,0 +1,22 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  syntax: postgresql
+  description: PostgreSQL HTTP results and errors declare their UTF-8 encoding
+test_cases:
+- name: PostgreSQL HTTP preserves Unicode scalar result text
+  sql: "SELECT 'Grüße Σ 東京' AS value"
+  expect:
+    rows: 1
+    data: [{value: 'Grüße Σ 東京'}]
+- name: PostgreSQL HTTP preserves Unicode result column names
+  sql: 'SELECT 7 AS "résultat_Σ"'
+  expect:
+    rows: 1
+    data: [{résultat_Σ: 7}]
+- name: PostgreSQL HTTP preserves Unicode binding diagnostics
+  sql: 'SELECT "Σ_missing"'
+  expect:
+    error: true
+    contains: Σ_missing

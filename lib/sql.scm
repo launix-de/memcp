@@ -915,7 +915,7 @@ without them repeated grants create duplicate accounts and ambiguous authenticat
 		(if (and pw (equal? pw (password (req "password"))))
 			(begin
 				(try (lambda () (time (begin
-					((res "header") "Content-Type" "text/plain")
+					((res "header") "Content-Type" "text/plain; charset=utf-8")
 					(define resultrow (res "jsonl"))
 					(define session (req "__session"))
 					(define session_state (req "__session_state"))
@@ -956,13 +956,13 @@ without them repeated grants create duplicate accounts and ambiguous authenticat
 					))
 				) query)) (lambda(e) (begin
 						(error_log (concat e) schema (req "username") query)
-						((res "header") "Content-Type" "text/plain")
+						((res "header") "Content-Type" "text/plain; charset=utf-8")
 						((res "status") 500)
 						((res "print") "SQL Error: " e)
 				)))
 			)
 			(begin
-				((res "header") "Content-Type" "text/plain")
+				((res "header") "Content-Type" "text/plain; charset=utf-8")
 				((res "header") "WWW-Authenticate" "Basic realm=\"authorization required\"")
 				((res "status") 401)
 				((res "print") "Unauthorized")
