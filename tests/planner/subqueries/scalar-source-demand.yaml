@@ -1,0 +1,290 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+metadata:
+  description: Logical scalar-source demand and derived predicate rebinding
+  isolated: true
+setup:
+- sql: DROP TABLE IF EXISTS demand_gate
+- sql: DROP TABLE IF EXISTS demand_inner
+- sql: DROP TABLE IF EXISTS demand_host
+- sql: DROP TABLE IF EXISTS psql_data
+- sql: CREATE TABLE demand_host (id INT PRIMARY KEY,keyid INT)
+- sql: CREATE TABLE demand_inner (keyid INT,payload INT)
+- sql: CREATE TABLE demand_gate (keyid INT)
+- sql: CREATE TABLE psql_data (id INT PRIMARY KEY,name VARCHAR(50),val INT)
+- sql: INSERT INTO demand_host VALUES (1,10),(2,20),(3,NULL),(4,30),(5,10)
+- sql: INSERT INTO demand_inner VALUES (10,7),(20,NULL),(30,9)
+- sql: INSERT INTO demand_gate VALUES (10),(20),(10)
+test_cases:
+- name: Forward and transitive scalar demand survives source-catalog order
+  scm: "(begin\n (define col (lambda (alias) (list (quote get_column) alias \"v\" nil nil)))\n (define stage (lambda\
+    \ (id maxrows) (make_group_stage id nil (list) (list) (list) nil (list) (list) nil nil\n   (list (list (quote\
+    \ null_semantics) (quote scalar)) (list (quote lookup-keys) (list))\n     (list (quote result_max_rows_per_partition)\
+    \ maxrows)))))\n (define index (reduce (list (stage \"a\" 1) (stage \"b\" 1) (stage \"c\" 1) (stage \"many\"\
+    \ 2))\n   (lambda (acc s) (set_assoc acc (gs_id s) s)) (list)))\n (define source (lambda (id predicate) (list\
+    \ id \"memcp-tests\" (make_stage_output_relation id) true predicate nil)))\n (define base (list \"root\" \"\
+    memcp-tests\" \"demand_host\" false true nil))\n (map (prune_unused_stage_output_sources (list base (source\
+    \ \"a\" (col \"b\")) (source \"b\" (col \"c\")) (source \"c\" true)) \"root\" index (list (col \"a\"))) source_alias))"
+  expect:
+    result:
+    - root
+    - a
+    - b
+    - c
+- name: Unreachable scalar cycles and self labels do not create demand
+  scm: "(begin\n (define col (lambda (alias) (list (quote get_column) alias \"v\" nil nil)))\n (define stage (lambda\
+    \ (id maxrows) (make_group_stage id nil (list) (list) (list) nil (list) (list) nil nil\n   (list (list (quote\
+    \ null_semantics) (quote scalar)) (list (quote lookup-keys) (list))\n     (list (quote result_max_rows_per_partition)\
+    \ maxrows)))))\n (define index (reduce (list (stage \"a\" 1) (stage \"b\" 1) (stage \"c\" 1) (stage \"many\"\
+    \ 2))\n   (lambda (acc s) (set_assoc acc (gs_id s) s)) (list)))\n (define source (lambda (id predicate) (list\
+    \ id \"memcp-tests\" (make_stage_output_relation id) true predicate nil)))\n (define base (list \"root\" \"\
+    memcp-tests\" \"demand_host\" false true nil))\n (map (prune_unused_stage_output_sources (list base (source\
+    \ \"a\" (col \"b\")) (source \"b\" (col \"a\")) (source \"c\" (col \"c\"))) \"root\" index (list (col \"root\"\
+    ))) source_alias))"
+  expect:
+    result:
+    - root
+- name: A retained native JOIN predicate roots later scalar dependencies
+  scm: "(begin\n (define col (lambda (alias) (list (quote get_column) alias \"v\" nil nil)))\n (define stage (lambda\
+    \ (id maxrows) (make_group_stage id nil (list) (list) (list) nil (list) (list) nil nil\n   (list (list (quote\
+    \ null_semantics) (quote scalar)) (list (quote lookup-keys) (list))\n     (list (quote result_max_rows_per_partition)\
+    \ maxrows)))))\n (define index (reduce (list (stage \"a\" 1) (stage \"b\" 1) (stage \"c\" 1) (stage \"many\"\
+    \ 2))\n   (lambda (acc s) (set_assoc acc (gs_id s) s)) (list)))\n (define source (lambda (id predicate) (list\
+    \ id \"memcp-tests\" (make_stage_output_relation id) true predicate nil)))\n (define base (list \"root\" \"\
+    memcp-tests\" \"demand_host\" false true nil))\n (map (prune_unused_stage_output_sources (list (list \"root\"\
+    \ \"memcp-tests\" \"demand_host\" false (col \"a\") nil) (source \"a\" (col \"b\")) (source \"b\" true) (source\
+    \ \"c\" true)) \"root\" index (list (col \"root\"))) source_alias))"
+  expect:
+    result:
+    - root
+    - a
+    - b
+- name: An unused multirow relation retains its multiplicity and dependencies
+  scm: "(begin\n (define col (lambda (alias) (list (quote get_column) alias \"v\" nil nil)))\n (define stage (lambda\
+    \ (id maxrows) (make_group_stage id nil (list) (list) (list) nil (list) (list) nil nil\n   (list (list (quote\
+    \ null_semantics) (quote scalar)) (list (quote lookup-keys) (list))\n     (list (quote result_max_rows_per_partition)\
+    \ maxrows)))))\n (define index (reduce (list (stage \"a\" 1) (stage \"b\" 1) (stage \"c\" 1) (stage \"many\"\
+    \ 2))\n   (lambda (acc s) (set_assoc acc (gs_id s) s)) (list)))\n (define source (lambda (id predicate) (list\
+    \ id \"memcp-tests\" (make_stage_output_relation id) true predicate nil)))\n (define base (list \"root\" \"\
+    memcp-tests\" \"demand_host\" false true nil))\n (map (prune_unused_stage_output_sources (list base (source\
+    \ \"many\" (col \"a\")) (source \"a\" true) (source \"b\" true)) \"root\" index (list (col \"root\"))) source_alias))"
+  expect:
+    result:
+    - root
+    - many
+    - a
+- name: Source-catalog order and original JOIN predicates stay intact
+  scm: "(begin\n (define col (lambda (alias) (list (quote get_column) alias \"v\" nil nil)))\n (define stage (lambda\
+    \ (id maxrows) (make_group_stage id nil (list) (list) (list) nil (list) (list) nil nil\n   (list (list (quote\
+    \ null_semantics) (quote scalar)) (list (quote lookup-keys) (list))\n     (list (quote result_max_rows_per_partition)\
+    \ maxrows)))))\n (define index (reduce (list (stage \"a\" 1) (stage \"b\" 1) (stage \"c\" 1) (stage \"many\"\
+    \ 2))\n   (lambda (acc s) (set_assoc acc (gs_id s) s)) (list)))\n (define source (lambda (id predicate) (list\
+    \ id \"memcp-tests\" (make_stage_output_relation id) true predicate nil)))\n (define base (list \"root\" \"\
+    memcp-tests\" \"demand_host\" false true nil))\n (begin (define sources (list (source \"c\" true) base (source\
+    \ \"b\" (col \"c\")) (source \"a\" (col \"b\")))) (equal? (prune_unused_stage_output_sources sources \"root\"\
+    \ index (list (col \"a\"))) sources)))"
+  expect:
+    result: true
+- name: mysql derived scalar filter keeps its rebound producer under INNER JOIN
+  syntax: mysql
+  sql: SELECT h.id, ref.payload FROM demand_host h JOIN (SELECT i.keyid,i.payload FROM demand_inner i WHERE (SELECT
+    COUNT(*) FROM demand_gate g WHERE g.keyid=i.keyid)>0) ref ON ref.keyid=h.keyid ORDER BY h.id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      payload: 7
+    - id: 2
+      payload: null
+    - id: 5
+      payload: 7
+- name: mysql derived scalar filter keeps its rebound producer under LEFT JOIN
+  syntax: mysql
+  sql: SELECT h.id, ref.payload FROM demand_host h LEFT JOIN (SELECT i.keyid,i.payload FROM demand_inner i WHERE
+    (SELECT COUNT(*) FROM demand_gate g WHERE g.keyid=i.keyid)>0) ref ON ref.keyid=h.keyid ORDER BY h.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      payload: 7
+    - id: 2
+      payload: null
+    - id: 3
+      payload: null
+    - id: 4
+      payload: null
+    - id: 5
+      payload: 7
+- name: postgresql derived scalar filter keeps its rebound producer under INNER JOIN
+  syntax: postgresql
+  sql: SELECT h.id, ref.payload FROM demand_host h JOIN (SELECT i.keyid,i.payload FROM demand_inner i WHERE (SELECT
+    COUNT(*) FROM demand_gate g WHERE g.keyid=i.keyid)>0) ref ON ref.keyid=h.keyid ORDER BY h.id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      payload: 7
+    - id: 2
+      payload: null
+    - id: 5
+      payload: 7
+- name: postgresql derived scalar filter keeps its rebound producer under LEFT JOIN
+  syntax: postgresql
+  sql: SELECT h.id, ref.payload FROM demand_host h LEFT JOIN (SELECT i.keyid,i.payload FROM demand_inner i WHERE
+    (SELECT COUNT(*) FROM demand_gate g WHERE g.keyid=i.keyid)>0) ref ON ref.keyid=h.keyid ORDER BY h.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      payload: 7
+    - id: 2
+      payload: null
+    - id: 3
+      payload: null
+    - id: 4
+      payload: null
+    - id: 5
+      payload: 7
+- name: tsql derived scalar filter keeps its rebound producer under INNER JOIN
+  syntax: tsql
+  sql: SELECT h.id, ref.payload FROM demand_host h JOIN (SELECT i.keyid,i.payload FROM demand_inner i WHERE (SELECT
+    COUNT(*) FROM demand_gate g WHERE g.keyid=i.keyid)>0) ref ON ref.keyid=h.keyid ORDER BY h.id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      payload: 7
+    - id: 2
+      payload: null
+    - id: 5
+      payload: 7
+- name: tsql derived scalar filter keeps its rebound producer under LEFT JOIN
+  syntax: tsql
+  sql: SELECT h.id, ref.payload FROM demand_host h LEFT JOIN (SELECT i.keyid,i.payload FROM demand_inner i WHERE
+    (SELECT COUNT(*) FROM demand_gate g WHERE g.keyid=i.keyid)>0) ref ON ref.keyid=h.keyid ORDER BY h.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      payload: 7
+    - id: 2
+      payload: null
+    - id: 3
+      payload: null
+    - id: 4
+      payload: null
+    - id: 5
+      payload: 7
+- name: Native information-schema table identity remains visible
+  sql: SELECT table_schema,table_name FROM information_schema.tables WHERE table_schema='memcp-tests' AND table_name='psql_data'
+  expect:
+    rows: 1
+    data:
+    - table_schema: memcp-tests
+      table_name: psql_data
+  syntax: postgresql
+- name: Native information-schema columns retain complete declared identities
+  sql: SELECT table_schema,table_name,column_name,ordinal_position FROM information_schema.columns WHERE table_schema='memcp-tests'
+    AND table_name='psql_data' ORDER BY ordinal_position
+  expect:
+    rows: 3
+    data:
+    - table_schema: memcp-tests
+      table_name: psql_data
+      column_name: id
+      ordinal_position: 1
+    - table_schema: memcp-tests
+      table_name: psql_data
+      column_name: name
+      ordinal_position: 2
+    - table_schema: memcp-tests
+      table_name: psql_data
+      column_name: val
+      ordinal_position: 3
+  syntax: postgresql
+- name: PostgreSQL catalog table and column queries share native logical views
+  sql: SELECT c.column_name FROM information_schema.tables t JOIN information_schema.columns c ON c.table_schema=t.table_schema
+    AND c.table_name=t.table_name WHERE t.table_schema='memcp-tests' AND t.table_name='psql_data' ORDER BY c.ordinal_position
+  expect:
+    rows: 3
+    data:
+    - column_name: id
+    - column_name: name
+    - column_name: val
+  syntax: postgresql
+- name: mysql unused joined relation retains duplicate-row multiplicity
+  syntax: mysql
+  sql: SELECT COUNT(*) AS n FROM demand_host h JOIN (SELECT keyid FROM demand_gate) ref ON 1=1
+  expect:
+    rows: 1
+    data:
+    - n: 15
+- name: mysql LEFT JOIN predicate reads the complete derived scalar export
+  syntax: mysql
+  sql: SELECT h.id, ref.payload FROM demand_host h LEFT JOIN (SELECT i.keyid,i.payload,(SELECT COUNT(*) FROM demand_gate
+    g WHERE g.keyid=i.keyid) AS n FROM demand_inner i) ref ON ref.keyid=h.keyid AND ref.n>0 ORDER BY h.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      payload: 7
+    - id: 2
+      payload: null
+    - id: 3
+      payload: null
+    - id: 4
+      payload: null
+    - id: 5
+      payload: 7
+- name: postgresql unused joined relation retains duplicate-row multiplicity
+  syntax: postgresql
+  sql: SELECT COUNT(*) AS n FROM demand_host h JOIN (SELECT keyid FROM demand_gate) ref ON 1=1
+  expect:
+    rows: 1
+    data:
+    - n: 15
+- name: postgresql LEFT JOIN predicate reads the complete derived scalar export
+  syntax: postgresql
+  sql: SELECT h.id, ref.payload FROM demand_host h LEFT JOIN (SELECT i.keyid,i.payload,(SELECT COUNT(*) FROM demand_gate
+    g WHERE g.keyid=i.keyid) AS n FROM demand_inner i) ref ON ref.keyid=h.keyid AND ref.n>0 ORDER BY h.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      payload: 7
+    - id: 2
+      payload: null
+    - id: 3
+      payload: null
+    - id: 4
+      payload: null
+    - id: 5
+      payload: 7
+- name: tsql unused joined relation retains duplicate-row multiplicity
+  syntax: tsql
+  sql: SELECT COUNT(*) AS n FROM demand_host h JOIN (SELECT keyid FROM demand_gate) ref ON 1=1
+  expect:
+    rows: 1
+    data:
+    - n: 15
+- name: tsql LEFT JOIN predicate reads the complete derived scalar export
+  syntax: tsql
+  sql: SELECT h.id, ref.payload FROM demand_host h LEFT JOIN (SELECT i.keyid,i.payload,(SELECT COUNT(*) FROM demand_gate
+    g WHERE g.keyid=i.keyid) AS n FROM demand_inner i) ref ON ref.keyid=h.keyid AND ref.n>0 ORDER BY h.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      payload: 7
+    - id: 2
+      payload: null
+    - id: 3
+      payload: null
+    - id: 4
+      payload: null
+    - id: 5
+      payload: 7
+cleanup:
+- sql: DROP TABLE IF EXISTS demand_gate
+- sql: DROP TABLE IF EXISTS demand_inner
+- sql: DROP TABLE IF EXISTS demand_host
+- sql: DROP TABLE IF EXISTS psql_data

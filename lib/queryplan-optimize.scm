@@ -6775,20 +6775,35 @@ deliberately retained: dropping one would change COUNT and other aggregates. */
 								(and (equal? (stage_result_max_rows_per_partition stage) 1)
 									(not (has_assoc? referenced_aliases (source_alias src)))))))))))))
 
-(define prune_unused_stage_outputs_reversed (lambda (reversed_sources default_alias stage_index referenced_aliases)
-	(match (coalesceNil reversed_sources '())
-		(cons src rest) (if (unused_single_row_stage_output? stage_index referenced_aliases src)
-			(prune_unused_stage_outputs_reversed rest default_alias stage_index referenced_aliases)
+/* A JOIN may consume a scalar source that follows it in the source catalog.
+Reachability, rather than a left/right walk, determines demand. Unconditionally
+retained sources seed the same closure as projection/filter consumers; dead
+single-row cycles have no root and remain removable. */
+(define stage_source_demand_visit (lambda (source_index default_alias pending seen)
+	(match (coalesceNil pending '())
+		(cons alias rest) (if (has_assoc? seen alias)
+			(stage_source_demand_visit source_index default_alias rest seen)
 			(begin
-				(define tail (prune_unused_stage_outputs_reversed rest default_alias stage_index
-					(query_expr_alias_set default_alias (source_join_expr src) referenced_aliases)))
-				(cons src tail)))
-		_ '())))
+				(define src (get_assoc source_index alias nil))
+				(define dependencies (if (nil? src) '()
+					(extract_assoc (query_expr_alias_set default_alias (source_join_expr src) '())
+						(lambda (dependency _present) dependency))))
+				(stage_source_demand_visit source_index default_alias
+					(merge (list dependencies rest)) (set_assoc seen alias true))))
+		_ seen)))
 
 (define prune_unused_stage_output_sources (lambda (sources default_alias stage_index consumers)
-	(reverse (prune_unused_stage_outputs_reversed
-		(reverse (coalesceNil sources '())) default_alias stage_index
-		(query_exprs_alias_set default_alias consumers)))))
+	(begin
+		(define source_index (reduce (coalesceNil sources '()) (lambda (index src)
+			(set_assoc index (source_alias src) src)) '()))
+		(define consumer_aliases (extract_assoc (query_exprs_alias_set default_alias consumers)
+			(lambda (alias _present) alias)))
+		(define retained_aliases (map (filter (coalesceNil sources '()) (lambda (src)
+			(not (unused_single_row_stage_output? stage_index '() src)))) source_alias))
+		(define referenced_aliases (stage_source_demand_visit source_index default_alias
+			(merge (list consumer_aliases retained_aliases)) '()))
+		(filter (coalesceNil sources '()) (lambda (src)
+			(not (unused_single_row_stage_output? stage_index referenced_aliases src)))))))
 
 (define query_block_stage_consumers (lambda (block extra_consumers)
 	(merge (list
