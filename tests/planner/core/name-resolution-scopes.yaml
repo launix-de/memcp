@@ -727,3 +727,45 @@ test_cases:
     sql: SELECT MISSING.* FROM nr_inner i
     expect:
       error: true
+
+  - name: TSQL UNION wildcard uses a stored views declared output
+    syntax: tsql
+    sql: SELECT d.ID,d.inner_only FROM (SELECT i.* FROM nr_union_export i UNION ALL SELECT ID,inner_only FROM nr_inner)
+      d ORDER BY d.ID
+    expect:
+      rows: 4
+      data:
+      - ID: 10
+        inner_only: 201
+      - ID: 10
+        inner_only: 201
+      - ID: 20
+        inner_only: 202
+      - ID: 20
+        inner_only: 202
+    setup:
+    - sql: DROP VIEW IF EXISTS nr_union_export
+      syntax: mysql
+    - sql: CREATE VIEW nr_union_export AS SELECT ID,inner_only FROM nr_inner
+      syntax: mysql
+    cleanup:
+    - sql: DROP VIEW IF EXISTS nr_union_export
+      syntax: mysql
+  - name: TSQL UNION conversion uses declared numeric precedence
+    syntax: tsql
+    sql: SELECT d.value FROM (SELECT CAST('42' AS INT) AS value UNION ALL SELECT N'7' AS value) d ORDER BY d.value
+    expect:
+      rows: 2
+      data:
+      - value: 7
+      - value: 42
+  - name: TSQL nested UNION wildcard retains the declared first branch output
+    syntax: tsql
+    sql: SELECT d.ID FROM (SELECT i.* FROM (SELECT * FROM nr_outer UNION ALL SELECT * FROM nr_outer) i UNION ALL SELECT
+      * FROM nr_outer) d WHERE d.ID=2
+    expect:
+      rows: 3
+      data:
+      - ID: 2
+      - ID: 2
+      - ID: 2
