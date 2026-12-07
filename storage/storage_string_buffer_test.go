@@ -15,6 +15,7 @@ import "runtime"
 import "encoding/binary"
 import "sync/atomic"
 import "github.com/launix-de/memcp/scm"
+import "github.com/pierrec/lz4/v4"
 
 func TestStorageStringBuffer(t *testing.T) {
 	codec := scm.StringCodecConcat
