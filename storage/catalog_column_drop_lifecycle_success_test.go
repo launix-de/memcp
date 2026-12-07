@@ -107,7 +107,7 @@ func TestPublicColumnRetirementLifecycleRunsAfterOwnedSuccess(t *testing.T) {
 			}
 			return scm.NewNil()
 		})})
-	if !target.DropColumn(nil, "payload", scm.NewNil()) {
+	if !target.DropColumn(nil, "payload", scm.NewNil(), nil) {
 		t.Fatal("actual public nil retirement did not change its declaration")
 	}
 	if calls != 1 || !released || !nilTx || !probe.columnSeen || !probe.commitSeen {
@@ -117,7 +117,7 @@ func TestPublicColumnRetirementLifecycleRunsAfterOwnedSuccess(t *testing.T) {
 	if rows := ordinaryNativeResultRows(target, nil, []string{"id"}); !columnLifecycleRowsEqual(rows, want) || len(target.Columns) != 1 || target.Columns[0].Name != "id" {
 		t.Fatalf("accepted retirement changed surviving complete rows/header: %v", rows)
 	}
-	if (*TxContext)(nil).dropPublicColumn(target, "payload", true, scm.NewNil()) || calls != 1 {
+	if (*TxContext)(nil).dropPublicColumn(target, "payload", true, scm.NewNil(), nil) || calls != 1 {
 		t.Fatal("no-op retirement dispatched a second lifecycle event")
 	}
 }
@@ -132,7 +132,7 @@ func TestPublicColumnRetirementExplicitOwnerKeepsLifecycleRefusal(t *testing.T) 
 			tx := NewTxContext(TxACID)
 			tx.autoCommit = auto
 			defer tx.Rollback()
-			failure := compatibleHeaderFailure(func() { target.DropColumn(tx, "payload", scm.NewNil()) })
+			failure := compatibleHeaderFailure(func() { target.DropColumn(tx, "payload", scm.NewNil(), nil) })
 			if fmt.Sprint(failure) != "transactional column retirement requires lifecycle consumers to be removed" || calls != 0 || tx.State != TxActive || len(target.Columns) != 2 {
 				t.Fatalf("explicit owner borrowed a nil lifecycle boundary: %v calls=%d", failure, calls)
 			}
@@ -166,7 +166,7 @@ func TestPublicColumnRetirementFailureNeverDispatchesLifecycle(t *testing.T) {
 			if mode == "checkpoint" {
 				target.schema.persistence = &compatibleHeaderCheckpointFailure{backend, probe}
 			}
-			failure := compatibleHeaderFailure(func() { target.DropColumn(nil, "payload", scm.NewNil()) })
+			failure := compatibleHeaderFailure(func() { target.DropColumn(nil, "payload", scm.NewNil(), nil) })
 			target.schema.persistence = backend
 			restore()
 			if failure == nil || !probe.columnSeen || !probe.faultSeen || calls != 0 {

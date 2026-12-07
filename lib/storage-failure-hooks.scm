@@ -19,7 +19,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 evaluate to a one-argument callback. Runtime dispatch never reads this table. */
 (if (has? (show "system") "storage_failure_hooks") true (begin
 	(print "creating table system.storage_failure_hooks")
-	(eval (parse_sql "system" "CREATE TABLE storage_failure_hooks(name text, enabled boolean, classes text, cooldown_seconds int, source text, UNIQUE KEY uniq_name (name)) ENGINE=SAFE" (lambda (schema tblname write) true)))
+	((lambda (tx) (eval (sql_queryplan_bind_tx_calls (parse_sql "system" "CREATE TABLE storage_failure_hooks(name text, enabled boolean, classes text, cooldown_seconds int, source text, UNIQUE KEY uniq_name (name)) ENGINE=SAFE" (lambda (schema tblname write) true))))) nil)
 	(insert (table "system" false "storage_failure_hooks" false nil)
 		'("name" "enabled" "classes" "cooldown_seconds" "source")
 		(list

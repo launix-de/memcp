@@ -3329,17 +3329,25 @@ func Init(en scm.Env) {
 				tx = scmerToTxContext(a[3])
 			}
 
+			var comparison *bool
+			if len(a) > 5 {
+				if operation != "drop" && operation != "drop_if_exists" {
+					panic("column name comparison is only valid for column DROP")
+				}
+				comparison = columnDropNameComparison(a, 5)
+			}
+
 			switch operation {
 			case "drop":
 				if t.ScopedSchema {
-					return scm.NewBool(tx.alterScopedColumn(t, scm.String(a[2]), "drop", false, expectedInput))
+					return scm.NewBool(tx.alterScopedColumn(t, scm.String(a[2]), "drop", false, expectedInput, comparison))
 				}
-				return scm.NewBool(t.DropColumn(tx, scm.String(a[2]), expectedInput))
+				return scm.NewBool(t.DropColumn(tx, scm.String(a[2]), expectedInput, comparison))
 			case "drop_if_exists":
 				if t.ScopedSchema {
-					return scm.NewBool(tx.alterScopedColumn(t, scm.String(a[2]), "drop", true, expectedInput))
+					return scm.NewBool(tx.alterScopedColumn(t, scm.String(a[2]), "drop", true, expectedInput, comparison))
 				}
-				return scm.NewBool(t.DropColumnIfExists(tx, scm.String(a[2]), expectedInput))
+				return scm.NewBool(t.DropColumnIfExists(tx, scm.String(a[2]), expectedInput, comparison))
 			case "engine":
 				return scm.NewBool(t.ChangeEngine(tx, parsePersistencyMode(scm.String(a[2]))))
 			case "owner":
@@ -3365,6 +3373,7 @@ func Init(en scm.Env) {
 				{Kind: "any", Label: "parameter", Description: "name of the column to drop or value of the parameter"},
 				{Kind: "any", Label: "tx", Description: "original transaction for stored-column retirement", Optional: true},
 				{Kind: "any", Label: "expected_input", Description: "optional exact stored-column input recipe inspected by the caller", Optional: true},
+				{Kind: "bool|nil", Label: "column_name_comparison", Description: "DROP only: nil/omitted uses the exact physical name; false selects exact visible name; true adds generic Unicode folding", Optional: true},
 			},
 			Return: &scm.TypeDescriptor{Kind: "bool"},
 		},
@@ -3379,7 +3388,7 @@ func Init(en scm.Env) {
 				currentTx = scmerToTxContext(a[4])
 			}
 			if t.ScopedSchema && scm.String(a[2]) == "drop_default" {
-				return scm.NewBool(currentTx.alterScopedColumn(t, scm.String(a[1]), "drop_default", false, scm.NewNil()))
+				return scm.NewBool(currentTx.alterScopedColumn(t, scm.String(a[1]), "drop_default", false, scm.NewNil(), nil))
 			}
 			operation := scm.String(a[2])
 			if !t.RuntimeOnly && !t.ScopedSchema && (columnDeclarationOperation(operation) || columnDefaultOperation(operation) || operation == "drop_property" || operation == "claim_property") {
@@ -3425,6 +3434,7 @@ func Init(en scm.Env) {
 
 		Fn: func(a ...scm.Scmer) scm.Scmer {
 			t := TableFromScmer(a[0])
+			comparison := columnDropNameComparison(a, 4)
 			expectedInput := scm.NewNil()
 			if len(a) > 3 {
 				expectedInput = a[3]
@@ -3434,12 +3444,12 @@ func Init(en scm.Env) {
 				tx = scmerToTxContext(a[2])
 			}
 			if t.ScopedSchema {
-				return scm.NewBool(tx.alterScopedColumn(t, scm.String(a[1]), "drop", false, expectedInput))
+				return scm.NewBool(tx.alterScopedColumn(t, scm.String(a[1]), "drop", false, expectedInput, comparison))
 			}
 			if tx != nil && !t.implicitSharedColumnDrop(tx) {
-				return scm.NewBool(tx.dropPublicColumn(t, scm.String(a[1]), false, expectedInput))
+				return scm.NewBool(tx.dropPublicColumn(t, scm.String(a[1]), false, expectedInput, comparison))
 			}
-			return scm.NewBool(t.DropColumn(tx, scm.String(a[1]), expectedInput))
+			return scm.NewBool(t.DropColumn(tx, scm.String(a[1]), expectedInput, comparison))
 		},
 		Type: &scm.TypeDescriptor{Kind: "func", Description: "drops a column from a table", HasSideEffects: true,
 			Params: []*scm.TypeDescriptor{
@@ -3447,6 +3457,7 @@ func Init(en scm.Env) {
 				{Kind: "string", Label: "column", Description: "name of the column to drop"},
 				{Kind: "any", Label: "tx", Optional: true},
 				{Kind: "any", Label: "expected_input", Optional: true},
+				{Kind: "bool|nil", Label: "column_name_comparison", Description: "nil/omitted uses the exact physical name; false selects exact visible name; true adds generic Unicode folding", Optional: true},
 			},
 			Return: &scm.TypeDescriptor{Kind: "bool"},
 		},
@@ -3477,7 +3488,7 @@ func Init(en scm.Env) {
 
 		Fn: func(a ...scm.Scmer) scm.Scmer {
 			t := TableFromScmer(a[0])
-			return scm.NewBool(t.dropColumnForMigration(nil, scm.String(a[1]), scm.NewNil()))
+			return scm.NewBool(t.dropColumnForMigration(nil, scm.String(a[1]), scm.NewNil(), false, nil))
 		},
 		Type: &scm.TypeDescriptor{Kind: "func", Description: "drops a legacy system column during startup migration", HasSideEffects: true,
 			Params: []*scm.TypeDescriptor{

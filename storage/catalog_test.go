@@ -2690,7 +2690,7 @@ func TestCatalogScopedEditsPreserveUnrelatedDefinitions(t *testing.T) {
 	before := read()
 	tbl.AlterColumn(nil, "payload", "comment", scm.NewString("changed"))
 	tbl.CreateColumn(nil, "temporary", "INT", nil, nil)
-	tbl.DropColumn(nil, "temporary", scm.NewNil())
+	tbl.DropColumn(nil, "temporary", scm.NewNil(), nil)
 	if after := read(); len(before) == 0 || !reflect.DeepEqual(before, after) {
 		t.Fatal("scoped catalog edits changed another table's authoritative rows")
 	}

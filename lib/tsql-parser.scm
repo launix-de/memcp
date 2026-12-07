@@ -1545,9 +1545,10 @@ scan/count/materialize SELECT input to reserve IDs, or rewind consumed blocks.
 The frontend checks the complete reserved block before any row publication.
 Explicit NULL must fail here: native auto_increment would otherwise allocate
 an unchecked replacement. Completion uses only this invocation's reserved range. */
-(define tsql_native_insert_expr (lambda (relation identity columns values row_count capture_identity) (begin
+(define tsql_native_insert_expr (lambda (relation identity columns values row_count capture_identity storage_declarations) (begin
 	(define native_insert (lambda (names rows callback)
-		(list (quote insert) relation (list (quote quote) names) rows
+		(list (quote insert) relation
+			(list (quote quote) (sql_storage_column_names storage_declarations names true)) rows
 			'(list) nil false callback (quote tx))))
 	(define without_generated_identity (lambda (formula)
 		(if capture_identity
@@ -3293,7 +3294,7 @@ that context explicitly; stored views refuse this scalar before publication. */
 					(sql_type_formula '() (tsql_assignment_expr
 						(list (quote sql_type_expr) '('nth 'item (+ (* i 2) 1))
 							(sql_info_datatype info) (sql_info_collation info))
-						(nth declarations i))))))))) 1 false))
+						(nth declarations i))))))))) 1 false (sql_write_column_declarations database tbl planning_session tx)))
 		(if (equal? (count (queryplan_result_titles expanded)) (count columns)) true
 			(error "INSERT column count does not match SELECT column count"))
 		(if describe (begin
@@ -3380,7 +3381,7 @@ that context explicitly; stored views refuse this scalar before publication. */
 								(list (nth columns i) (nth row i)))))))) true nil nil nil nil nil nil nil nil))
 						(tsql_identity_insert_statement database tbl identity explicit_columns columns
 							(tsql_native_insert_expr (quote __tsql_insert_target) identity columns (sql_insert_values_expr
-								(map typed_rows (lambda (row) (map row (lambda (value) (sql_type_formula '() value)))))) (count rows) true)))))
+								(map typed_rows (lambda (row) (map row (lambda (value) (sql_type_formula '() value)))))) (count rows) true (sql_write_column_declarations database tbl planning_session tx))))))
 	))))
 	/* An all-default row is the native empty-column INSERT. Defaults and
 	generated values are filled by the same operator as ordinary insertion. */
@@ -3402,7 +3403,7 @@ that context explicitly; stored views refuse this scalar before publication. */
 				(tsql_identity_insert_statement database tbl identity false '()
 					(tsql_native_insert_expr (quote __tsql_insert_target) identity '()
 						(if (equal?? limit 0) '('list) '('list '(list)))
-						(if (equal?? limit 0) 0 1) true)))))))
+						(if (equal?? limit 0) 0 1) true (sql_write_column_declarations database tbl planning_session tx))))))))
 	(define tsql_insert_select (parser '(
 		(atom "INSERT" true) (define limit tsql_write_limit) (? (atom "INTO" true))
 		(? (define schema2 tsql_schema_identifier)) (define tbl tsql_identifier)
@@ -3624,7 +3625,7 @@ that context explicitly; stored views refuse this scalar before publication. */
 					(cons (quote !begin) (map columns (lambda (col)
 						(list (quote altertable) (list (quote table) database false name false)
 							(if ifexists "drop_if_exists" "drop")
-							(coalesceNil (resolve_column_name database name col true) col)))))))
+							col (quote tx) nil true))))))
 			(parser '((atom "DROP" true) (atom "CONSTRAINT" true)
 				(define ifexists (? (atom "IF" true) (atom "EXISTS" true)))
 				(define keys (+ tsql_identifier ",")))

@@ -812,6 +812,50 @@ prepare stage creates. */
 (define sql_column_storage_name (lambda (column)
 	(coalesceNil (column "StorageField") (column "Field"))))
 
+(define sql_schema_definition_matches? (lambda (tx database expected) (begin
+	(schema_read tx database)
+	(expression_equal? (schema_version database) expected))))
+
+(define sql_guard_schema_definition (lambda (database tx planning) (begin
+	(schema_read tx database)
+	(if (nil? planning) true
+		(planner_record_guard_condition (list 'sql_schema_definition_matches? 'tx database (schema_version database)) planning "semantic")))))
+
+(define sql_bound_column (lambda (declarations name ignorecase) (begin
+	/* The same exact-first rule as ordinary source-column resolution applies
+	to writes; folding must never redirect an exact SQL spelling. */
+	(define exact (find declarations (lambda (column) (equal? (column "Field") name)) nil))
+	(define declaration (if exact exact
+		(if ignorecase (find declarations (lambda (column) (equal?? (column "Field") name)) nil) nil)))
+	(if declaration declaration (sql_binding_error "missing-column" (concat "Column does not exist: " name))))))
+
+(define sql_storage_column_names (lambda (declarations names ignorecase)
+	(map names (lambda (name)
+		(sql_column_storage_name (sql_bound_column declarations name ignorecase))))))
+
+(define sql_storage_column_references (lambda (declarations expression) (match expression
+	((symbol quote) _literal) expression
+	((symbol get_column) alias alias_ic name column_ic)
+	(list 'get_column alias alias_ic
+		(sql_column_storage_name (sql_bound_column declarations name column_ic)) false)
+	(cons head arguments) (cons head (map arguments (lambda (argument)
+		(sql_storage_column_references declarations argument))))
+	_ expression)))
+
+(define sql_storage_assignments (lambda (declarations assignments ignorecase)
+	(merge (extract_assoc (coalesceNil assignments '()) (lambda (name expression)
+		(list (sql_column_storage_name (sql_bound_column declarations name ignorecase))
+			(sql_storage_column_references declarations expression)))))))
+
+(define sql_write_column_declarations (lambda (database name planning_session tx) (begin
+ (sql_guard_schema_definition database tx planning_session)
+ (define declarations (sql_relation_local_declarations database name tx))
+ (if (nil? declarations) (error "INSERT target table does not exist: " name) (declarations "columns")))))
+
+(define sql_canonical_assignments (lambda (declarations assignments ignorecase)
+	(merge (extract_assoc assignments (lambda (name expression)
+		(list ((sql_bound_column declarations name ignorecase) "Field") expression))))))
+
 (define source_storage_column_declaration (lambda (src name)
 	(find (source_columns src) (lambda (column)
 		(equal? (sql_column_storage_name column) name)) nil)))

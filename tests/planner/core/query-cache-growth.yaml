@@ -733,29 +733,7 @@ test_cases:
   expect:
     result: true
 - name: Exact dependency guards recompile typed native DML after width alteration
-  scm: |
-    (begin
-      (eval (parse_tsql "memcp-tests" "CREATE TABLE cg_decl_contract (id INT PRIMARY KEY, value NVARCHAR(2))" nil (newsession) nil))
-      (eval (parse_tsql "memcp-tests" "INSERT INTO cg_decl_contract VALUES (1,N'old')" nil (newsession) nil))
-      (define cache (newcachemap)) (define sess (newsession))
-      (define parser (lambda (schema text policy planning tx) (begin
-        (define dimensions ((nth (show (table schema false "cg_decl_contract" false nil)) 1) "Dimensions"))
-        (planner_record_guard_condition
-          (list (quote expression_equal?)
-            (list (quote get_assoc) (list (quote nth) (list (quote show) (list (quote table) schema false "cg_decl_contract" false)) 1) "Dimensions")
-            (list (quote quote) dimensions)) planning "semantic")
-        (parse_tsql schema text policy planning tx))))
-      (define execute (lambda () (sql_execute_formula sess nil
-        (cached_parse cache "sql" (list parser (list "exact_guards" true)) "memcp-tests"
-          "UPDATE cg_decl_contract SET value=N'longer' WHERE id=1" nil "root" sess false nil)
-        (lambda (_row) nil) (lambda (_fields) nil) '())))
-      (execute)
-      (altercolumn (table "memcp-tests" false "cg_decl_contract" false nil) "value" "dimensions" '(8))
-      (execute)
-      (define value (scan_lookup nil (table "memcp-tests" false "cg_decl_contract" false nil)
-        (list 372734710317056 (scan_boundary "equal" "id" 0 0 true true "" false) "value") '(1)))
-      (droptable "memcp-tests" "cg_decl_contract" true)
-      (equal? value "longer"))
+  scm: "(begin\n  ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (parse_tsql \"memcp-tests\" \"CREATE TABLE cg_decl_contract (id INT PRIMARY KEY, value NVARCHAR(2))\" nil (newsession) nil)))) nil)\n  ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (parse_tsql \"memcp-tests\" \"INSERT INTO cg_decl_contract VALUES (1,N'old')\" nil (newsession) nil)))) nil)\n  (define cache (newcachemap)) (define sess (newsession))\n  (define parser (lambda (schema text policy planning tx) (begin\n    (define dimensions ((nth (show (table schema false \"cg_decl_contract\" false nil)) 1) \"Dimensions\"))\n    (planner_record_guard_condition\n      (list (quote expression_equal?)\n        (list (quote get_assoc) (list (quote nth) (list (quote show) (list (quote table) schema false \"cg_decl_contract\" false)) 1) \"Dimensions\")\n        (list (quote quote) dimensions)) planning \"semantic\")\n    (parse_tsql schema text policy planning tx))))\n  (define execute (lambda () (sql_execute_formula sess nil\n    (cached_parse cache \"sql\" (list parser (list \"exact_guards\" true)) \"memcp-tests\"\n      \"UPDATE cg_decl_contract SET value=N'longer' WHERE id=1\" nil \"root\" sess false nil)\n    (lambda (_row) nil) (lambda (_fields) nil) '())))\n  (execute)\n  (altercolumn (table \"memcp-tests\" false \"cg_decl_contract\" false nil) \"value\" \"dimensions\" '(8))\n  (execute)\n  (define value (scan_lookup nil (table \"memcp-tests\" false \"cg_decl_contract\" false nil)\n    (list 372734710317056 (scan_boundary \"equal\" \"id\" 0 0 true true \"\" false) \"value\") '(1)))\n  (droptable \"memcp-tests\" \"cg_decl_contract\" true)\n  (equal? value \"longer\"))\n"
   expect:
     result: true
 - name: Cached wildcard tracks ADD and DROP without changing the query text

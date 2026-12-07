@@ -228,7 +228,7 @@ func TestSchemaMetadataUncertainDecisionRetainsAcceptedSourceMemory(t *testing.T
 	restore := compatibleHeaderInstallWALProbe(t, target.schema, probe)
 	defer restore()
 	createStatementTrigger(target, "metadata_recipe", AfterStatement, language, "12", []string{"update"}, true, true, owner)
-	if !target.DropColumn(owner, "payload", scm.NewNil()) {
+	if !target.DropColumn(owner, "payload", scm.NewNil(), nil) {
 		t.Fatal("actual pending column retirement failed")
 	}
 	err := owner.Commit()

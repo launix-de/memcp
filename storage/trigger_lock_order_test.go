@@ -986,9 +986,9 @@ func TestDropColumnLifecycleReleasesDDLOwnership(t *testing.T) {
 					return scm.NewNil()
 				})})
 			if migration {
-				tbl.dropColumnForMigration(nil, "payload", scm.NewNil())
+				tbl.dropColumnForMigration(nil, "payload", scm.NewNil(), false, nil)
 			} else {
-				tbl.DropColumn(nil, "payload", scm.NewNil())
+				tbl.DropColumn(nil, "payload", scm.NewNil(), nil)
 			}
 			if !called || !unlocked {
 				t.Fatalf("DROP lifecycle ran under DDL ownership: called=%v unlocked=%v", called, unlocked)

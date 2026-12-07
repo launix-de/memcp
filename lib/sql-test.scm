@@ -38,7 +38,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 		(define resultrow (lambda (row) (begin
 			(query-results "rows" (append (query-results "rows") (list row)))
 		)))
-		(eval (parse_sql "memcp-tests" query))
+		((lambda (tx) (eval (sql_queryplan_bind_tx_calls (parse_sql "memcp-tests" query)))) nil)
 		(query-results "rows")
 	)))
 

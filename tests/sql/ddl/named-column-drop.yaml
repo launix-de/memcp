@@ -1,0 +1,172 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  isolated: true
+  description: Display-name column retirement resolves under the native mutation owner
+setup:
+- sql: DROP TABLE IF EXISTS named_drop_mysql
+- sql: CREATE TABLE named_drop_mysql(id INT,keep_text VARCHAR(20),payload INT)
+- sql: INSERT INTO named_drop_mysql VALUES(1,'A',7),(2,NULL,NULL),(3,'A',9)
+- sql: DROP TABLE IF EXISTS named_drop_pg
+  syntax: psql
+- sql: CREATE TABLE named_drop_pg(id INT,keep_text VARCHAR(20),payload INT)
+  syntax: psql
+- sql: INSERT INTO named_drop_pg VALUES(1,'A',7),(2,NULL,NULL),(3,'A',9)
+  syntax: psql
+- sql: DROP TABLE IF EXISTS named_drop_tsql
+  syntax: tsql
+- sql: CREATE TABLE named_drop_tsql(id INT,keep_text VARCHAR(20),payload INT)
+  syntax: tsql
+- sql: INSERT INTO named_drop_tsql VALUES(1,'A',7),(2,NULL,NULL),(3,'A',9)
+  syntax: tsql
+- sql: DROP TABLE IF EXISTS named_drop_native
+- sql: CREATE TABLE named_drop_native(id INT,keep_text VARCHAR(20),payload INT)
+- sql: INSERT INTO named_drop_native VALUES(1,'A',7),(2,NULL,NULL),(3,'A',9)
+- sql: DROP TABLE IF EXISTS named_drop_fold
+- sql: CREATE TABLE named_drop_fold(id INT,keep_text VARCHAR(20),Payload INT)
+- sql: INSERT INTO named_drop_fold VALUES(1,'A',7),(2,NULL,NULL),(3,'A',9)
+- sql: ALTER TABLE named_drop_native DROP COLUMN payload
+- sql: ALTER TABLE named_drop_native ADD COLUMN payload INT
+test_cases:
+- name: sql retires the original visible payload
+  sql: ALTER TABLE named_drop_mysql DROP COLUMN payload
+- name: sql re-adds the same visible name with a new physical incarnation
+  sql: ALTER TABLE named_drop_mysql ADD COLUMN payload INT
+- name: sql re-add retains complete surviving rows and NULL fresh values
+  sql: SELECT id,keep_text,payload FROM named_drop_mysql ORDER BY id
+  expect:
+    rows: 3
+    data: &id001
+    - id: 1
+      keep_text: A
+      payload: null
+    - id: 2
+      keep_text: null
+      payload: null
+    - id: 3
+      keep_text: A
+      payload: null
+- name: sql retires the new physical incarnation by its visible name
+  sql: ALTER TABLE named_drop_mysql DROP COLUMN payload
+- name: sql repeated retirement retains exact bag and NULL values
+  sql: SELECT id,keep_text FROM named_drop_mysql ORDER BY id
+  expect:
+    rows: 3
+    data: &id002
+    - id: 1
+      keep_text: A
+    - id: 2
+      keep_text: null
+    - id: 3
+      keep_text: A
+- name: psql retires the original visible payload
+  sql: ALTER TABLE named_drop_pg DROP COLUMN payload
+  syntax: psql
+- name: psql re-adds the same visible name with a new physical incarnation
+  sql: ALTER TABLE named_drop_pg ADD COLUMN payload INT
+  syntax: psql
+- name: psql re-add retains complete surviving rows and NULL fresh values
+  sql: SELECT id,keep_text,payload FROM named_drop_pg ORDER BY id
+  syntax: psql
+  expect:
+    rows: 3
+    data: *id001
+- name: psql retires the new physical incarnation by its visible name
+  sql: ALTER TABLE named_drop_pg DROP COLUMN payload
+  syntax: psql
+- name: psql repeated retirement retains exact bag and NULL values
+  sql: SELECT id,keep_text FROM named_drop_pg ORDER BY id
+  syntax: psql
+  expect:
+    rows: 3
+    data: *id002
+- name: tsql retires the original visible payload
+  sql: ALTER TABLE named_drop_tsql DROP COLUMN payload
+  syntax: tsql
+- name: tsql re-adds the same visible name with a new physical incarnation
+  sql: ALTER TABLE named_drop_tsql ADD payload INT
+  syntax: tsql
+- name: tsql re-add retains complete surviving rows and NULL fresh values
+  sql: SELECT id,keep_text,payload FROM named_drop_tsql ORDER BY id
+  syntax: tsql
+  expect:
+    rows: 3
+    data: *id001
+- name: tsql retires the new physical incarnation by its visible name
+  sql: ALTER TABLE named_drop_tsql DROP COLUMN payload
+  syntax: tsql
+- name: tsql repeated retirement retains exact bag and NULL values
+  sql: SELECT id,keep_text FROM named_drop_tsql ORDER BY id
+  syntax: tsql
+  expect:
+    rows: 3
+    data: *id002
+- name: A comma ADD then DROP consumes the actual working declaration
+  sql: ALTER TABLE named_drop_mysql ADD COLUMN scratch INT, DROP COLUMN scratch
+- name: Comma ADD DROP preserves complete original rows
+  sql: SELECT id,keep_text FROM named_drop_mysql ORDER BY id
+  expect:
+    rows: 3
+    data: *id002
+- name: Named IF EXISTS is a no-op on an absent working declaration
+  sql: ALTER TABLE named_drop_mysql DROP COLUMN IF EXISTS absent
+- name: A missing named DROP remains an execution error
+  sql: ALTER TABLE named_drop_mysql DROP COLUMN absent
+  expect:
+    error: true
+- name: No-op and missing-error paths preserve complete rows
+  sql: SELECT id,keep_text FROM named_drop_mysql ORDER BY id
+  expect:
+    rows: 3
+    data: *id002
+- name: Explicit nil retains physical namespace and cannot guess a reused visible name
+  scm: |
+    (altertable (table "memcp-tests" false "named_drop_native" false nil)
+      "drop" "payload" nil nil nil)
+  expect:
+    error: true
+- name: Explicit false is a named exact request through the dropcolumn API
+  scm: |
+    (dropcolumn (table "memcp-tests" false "named_drop_native" false nil)
+      "payload" nil nil false)
+  expect:
+    result: true
+- name: Named false IF EXISTS reports the actual absent declaration
+  scm: |
+    (altertable (table "memcp-tests" false "named_drop_native" false nil)
+      "drop_if_exists" "payload" nil nil false)
+  expect:
+    result: false
+- name: Namespace flags reject truth coercion before mutation
+  scm: |
+    (altertable (table "memcp-tests" false "named_drop_native" false nil)
+      "drop_if_exists" "absent" nil nil 0)
+  expect:
+    error: true
+- name: Unrelated ALTER operations reject an extra comparison operand even nil
+  scm: |
+    (altertable (table "memcp-tests" false "named_drop_native" false nil)
+      "engine" "memory" nil nil nil)
+  expect:
+    error: true
+- name: Low-level physical and named controls preserve full native rows
+  sql: SELECT id,keep_text FROM named_drop_native ORDER BY id
+  expect:
+    rows: 3
+    data: *id002
+- name: Frontend comparison selects the existing folded visible namespace
+  sql: ALTER TABLE named_drop_fold DROP COLUMN payload
+- name: Folded named retirement preserves complete values
+  sql: SELECT id,keep_text FROM named_drop_fold ORDER BY id
+  expect:
+    rows: 3
+    data: *id002
+cleanup:
+- sql: DROP TABLE IF EXISTS named_drop_mysql
+- sql: DROP TABLE IF EXISTS named_drop_pg
+  syntax: psql
+- sql: DROP TABLE IF EXISTS named_drop_tsql
+  syntax: tsql
+- sql: DROP TABLE IF EXISTS named_drop_native
+- sql: DROP TABLE IF EXISTS named_drop_fold

@@ -1143,7 +1143,7 @@ projection and BIND layers already surface as an unbound variable. */
 		work, concurrent CREATE IF NOT EXISTS requests can publish a fresh table
 		generation while a point/index plan is being compiled. */
 		(if (table schema false "rdf" false nil) true
-			(eval (parse_sql schema "CREATE TABLE IF NOT EXISTS rdf (s TEXT, p TEXT, o TEXT, UNIQUE KEY rdf_spo (s, p, o))" (lambda (schema tblname write) true))))
+			((lambda (tx) (eval (sql_queryplan_bind_tx_calls (parse_sql schema "CREATE TABLE IF NOT EXISTS rdf (s TEXT, p TEXT, o TEXT, UNIQUE KEY rdf_spo (s, p, o))" (lambda (schema tblname write) true))))) nil))
 		(define info (show schema "rdf" true))
 		(define unique_keys ((info "meta") "Unique"))
 		(define has_spo (find unique_keys (lambda (key)
@@ -1173,9 +1173,9 @@ projection and BIND layers already surface as an unbound variable. */
 (define rdf_ensure_named_table (lambda (schema)
 	(begin
 		(if (table schema false "rdf_named" false nil) true
-			(eval (parse_sql schema "CREATE TABLE IF NOT EXISTS rdf_named (g TEXT, s TEXT, p TEXT, o TEXT, UNIQUE KEY rdf_gspo (g, s, p, o))" (lambda (schema tblname write) true))))
+			((lambda (tx) (eval (sql_queryplan_bind_tx_calls (parse_sql schema "CREATE TABLE IF NOT EXISTS rdf_named (g TEXT, s TEXT, p TEXT, o TEXT, UNIQUE KEY rdf_gspo (g, s, p, o))" (lambda (schema tblname write) true))))) nil))
 		(if (table schema false "rdf_graphs" false nil) true
-			(eval (parse_sql schema "CREATE TABLE IF NOT EXISTS rdf_graphs (g TEXT, UNIQUE KEY rdf_graph_name (g))" (lambda (schema tblname write) true)))))
+			((lambda (tx) (eval (sql_queryplan_bind_tx_calls (parse_sql schema "CREATE TABLE IF NOT EXISTS rdf_graphs (g TEXT, UNIQUE KEY rdf_graph_name (g))" (lambda (schema tblname write) true))))) nil)))
 ))
 (define rdf_graph_exists (lambda (schema graph)
 	(begin

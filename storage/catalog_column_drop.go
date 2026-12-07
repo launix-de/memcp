@@ -147,7 +147,7 @@ func (t *table) projectStoredColumnDrop(d *catalogColumnDrop, columns []*column,
 	return updated
 }
 
-func (tx *TxContext) dropPublicColumn(t *table, name string, ifExists bool, expectedInput scm.Scmer) bool {
+func (tx *TxContext) dropPublicColumn(t *table, name string, ifExists bool, expectedInput scm.Scmer, comparison *bool) bool {
 	// Only the original nil entry owns this whole implicit statement. An
 	// explicit context retains its caller's lifecycle refusal, even if it is
 	// otherwise shaped like an autocommit transaction.
@@ -163,8 +163,9 @@ func (tx *TxContext) dropPublicColumn(t *table, name string, ifExists bool, expe
 				t.schema.schemalock.Unlock()
 			}
 		}()
+		ordinal := columnDropOrdinal(t.Columns, name, comparison)
 		for i, c := range t.Columns {
-			if c.Name != name {
+			if i != ordinal {
 				continue
 			}
 			if !expectedInput.IsNil() {

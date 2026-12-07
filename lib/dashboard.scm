@@ -488,7 +488,7 @@ eviction registrations or planner snapshots as a substitute for resident RAM. */
 /* Metrics tracing: periodically insert rows into system_statistic.perf_metrics */
 (if (not (has? (show "system_statistic") "perf_metrics")) (begin
 	(print "creating table system_statistic.perf_metrics")
-	(eval (parse_sql "system_statistic" "CREATE TABLE perf_metrics(time text, cpu float, mem_available bigint, mem_total bigint, shard_memory bigint, shard_budget bigint, connections int, max_connections int, rps float, eps float) ENGINE=SLOPPY" (lambda (schema tblname write) true)))
+	((lambda (tx) (eval (sql_queryplan_bind_tx_calls (parse_sql "system_statistic" "CREATE TABLE perf_metrics(time text, cpu float, mem_available bigint, mem_total bigint, shard_memory bigint, shard_budget bigint, connections int, max_connections int, rps float, eps float) ENGINE=SLOPPY" (lambda (schema tblname write) true))))) nil)
 ))
 
 /* Upgrade persisted metrics tables without dropping their history. */

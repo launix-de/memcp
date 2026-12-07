@@ -242,7 +242,7 @@ func TestSchemaDescriptionActualAbortUnknownAndAcceptedExport(t *testing.T) {
 			probe := &compatibleHeaderWALProbe{mode: mode, hook: func() {}}
 			restore := compatibleHeaderInstallWALProbe(t, db, probe)
 			defer restore()
-			if !target.DropColumn(owner, "payload", scm.NewNil()) {
+			if !target.DropColumn(owner, "payload", scm.NewNil(), nil) {
 				t.Fatal("real declaration failed")
 			}
 			if schemaDescriptionColumn(t, observer, target, "payload").IsNil() {
