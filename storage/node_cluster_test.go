@@ -1080,7 +1080,11 @@ func TestClusterSchemaLocationKeepsAcceptedOwnerAfterStaleSelfHint(t *testing.T)
 			if fixture.handoff {
 				expectedOwner = "local"
 			}
-			if cell.ownstate.Phase() != mosi.IO || cluster.report(resource).Owner != expectedOwner {
+			if cell.ownstate.Phase() != mosi.IO {
+				t.Fatal("stale hint changed native permission or accepted route")
+			}
+			reported, _ := cluster.report(resource)
+			if reported.Owner != expectedOwner {
 				t.Fatal("stale hint changed native permission or accepted route")
 			}
 		})
@@ -1106,7 +1110,7 @@ func TestClusterReportJoinsUUIDDirectoryPublication(t *testing.T) {
 	delete(r.directory.Records, old.key())
 	r.cells[next.key()] = cell
 	done := make(chan replicaRecord, 1)
-	go func() { done <- cluster.report(next) }()
+	go func() { report, _ := cluster.report(next); done <- report }()
 	var early *replicaRecord
 	select {
 	case report := <-done:
@@ -1991,7 +1995,7 @@ func TestClusterIssuedAcquisitionSurvivesUUIDFolding(t *testing.T) {
 			if original.resolved() != successor {
 				t.Fatal("fixture did not replace the issuing cell")
 			}
-			record := cluster.report(to)
+			record, _ := cluster.report(to)
 			answer := mosiPacket{Resource: from, ID: request.ID, State: "S", Owner: owner, Epoch: 5}
 			if _, err := cluster.referenceSource(owner, answer, successor, record); err != nil {
 				t.Fatalf("known read reply lost across UUID folding: %v", err)
@@ -2050,8 +2054,11 @@ func TestClusterIssuedAcquisitionSurvivesUUIDFolding(t *testing.T) {
 				if successor.ownstate.Phase() != mosi.M {
 					t.Fatal("late read confirmation downgraded already granted M")
 				}
-				if pending == mosi.M && cluster.report(to).Epoch != 7 {
-					t.Fatal("already granted M lost the later request's authority epoch")
+				if pending == mosi.M {
+					confirmed, _ := cluster.report(to)
+					if confirmed.Epoch != 7 {
+						t.Fatal("already granted M lost the later request's authority epoch")
+					}
 				}
 			}
 			if len(r.acquisitions) != 0 {
@@ -2184,7 +2191,7 @@ func TestClusterLocationReplyRefreshesRequestedAlias(t *testing.T) {
 			if err != nil || owner != lookupWant {
 				t.Fatalf("next owner grouping reused stale alias owner: %s, %v; want %s", owner, err, lookupWant)
 			}
-			if record := cluster.report(from); record.Epoch != epoch || record.Content != content {
+			if record, _ := cluster.report(from); record.Epoch != epoch || record.Content != content {
 				t.Fatal("alias lost the accepted canonical publication", record)
 			}
 			if original.resolved() != original || r.lookupCell(to) == original || *original.resource.Load() != from || original.ownstate.Phase() != phase || r.lookupCell(to).ownstate.Phase() != mosi.IO {

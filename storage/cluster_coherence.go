@@ -228,7 +228,7 @@ func (cluster *nodeCluster) locate(ctx context.Context, resource mosiResource) (
 	r.restoreResourceRoutes(resource)
 	resource = r.canonicalResource(resource)
 	cluster.bootstrapCell(resource)
-	own := cluster.report(resource)
+	own, _ := cluster.report(resource)
 	phase := mosi.ParsePhase(own.State)
 	if phase == mosi.M || phase == mosi.O {
 		return r.id, nil
@@ -295,7 +295,7 @@ func (cluster *nodeCluster) locate(ctx context.Context, resource mosiResource) (
 	// establish a permission from IO or turn an in-flight handover into recovery.
 	// An unchanged directory hint must not override a newer live peer report,
 	// especially when the hinted owner is unavailable.
-	latest := cluster.report(resource)
+	latest, _ := cluster.report(resource)
 	latestPhase := mosi.ParsePhase(latest.State)
 	if latestPhase == mosi.M || latestPhase == mosi.O {
 		return r.id, nil
@@ -562,7 +562,9 @@ func (cluster *nodeCluster) obtain(parent context.Context, resource mosiResource
 	}
 }
 
-func (cluster *nodeCluster) report(resource mosiResource) replicaRecord {
+// report returns the route and raw permission from one directory-owned
+// publication. Requested permission is local metadata, never a wire grant.
+func (cluster *nodeCluster) report(resource mosiResource) (replicaRecord, mosi.Phase) {
 	cluster.bootstrapCell(resource)
 	r := cluster.manager
 	r.mu.Lock()
@@ -572,7 +574,7 @@ func (cluster *nodeCluster) report(resource mosiResource) replicaRecord {
 	c := r.cells[resource.key()]
 	if c == nil {
 		r.mu.Unlock()
-		return replicaRecord{Resource: resource, State: "IO"}
+		return replicaRecord{Resource: resource, State: "IO"}, mosi.IO
 	}
 	c = c.resolved()
 	resource = r.canonicalResource(resource)
@@ -592,7 +594,7 @@ func (cluster *nodeCluster) report(resource mosiResource) replicaRecord {
 	}
 	record.State = phase.String()
 	record.Resource = resource
-	return record
+	return record, publication.Phase()
 }
 
 func (cluster *nodeCluster) receive(source string, packet *mosiPacket, connection *mosiPeer) error {
