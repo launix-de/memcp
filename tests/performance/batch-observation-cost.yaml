@@ -50,11 +50,20 @@ test_cases:
       (define cache (newcachemap))
       (define sess (newsession))
       (define query "SELECT d.id, label.allowed FROM boc_document d LEFT JOIN boc_acl label ON label.id = d.domain_id WHERE d.file_id IN (SELECT id FROM boc_file WHERE filename LIKE '%alternate%' UNION SELECT id FROM boc_file WHERE body LIKE '%commonneedle%') AND EXISTS (SELECT 1 FROM boc_acl a WHERE a.id = d.domain_id AND a.allowed = 1) ORDER BY d.rank_value DESC LIMIT 5")
-      (define formula (with_autocommit sess nil 1 query (lambda (tx)
+      /* Inspect the stored variants, not the policy-bound dispatcher shell.
+         The cache entry/variant tuple is shared by the baseline and current API. */
+      (define inspected (with_autocommit sess nil 1 query (lambda (tx) (begin
         (cached_parse cache "sql" (list parse_sql) "memcp-tests" query
-          (sql_policy "root") "root" sess true tx))))
-      (define code (serialize formula))
-      (if (and (strlike code "%scan_order_batch_accept%")
+          (sql_policy "root") "root" sess true tx)
+        (define entries (cache))
+        (if (equal? (count entries) 1) true (error "expected one captured cache entry"))
+        (define entry (car (cache (car entries))))
+        (define variants (entry "variants"))
+        (list (serialize variants)
+          (and (not (empty_list? variants))
+            (reduce variants (lambda (valid variant) (and valid (empty_list? (nth variant 2)))) true)))))))
+      (define code (car inspected))
+      (if (and (cadr inspected) (strlike code "%scan_order_batch_accept%")
         (not (strlike code "%__memcp_queryplan_observation_value_%")))
         true (error "cached plan replaced LIMIT batching with an expensive exact observation")))
 - name: Batch search with ACL returns the exact ordered page
@@ -154,11 +163,20 @@ test_cases:
       (define cache (newcachemap))
       (define sess (newsession))
       (define query "SELECT d.id, label.allowed FROM boc_document d LEFT JOIN boc_acl label ON label.id = d.domain_id WHERE d.file_id IN (SELECT id FROM boc_file WHERE filename LIKE '%alternate%' UNION SELECT id FROM boc_file WHERE body LIKE '%commonneedle%') AND EXISTS (SELECT 1 FROM boc_acl a WHERE a.id = d.domain_id AND a.allowed = 1) ORDER BY d.rank_value DESC LIMIT 5")
-      (define formula (with_autocommit sess nil 1 query (lambda (tx)
+      /* Inspect the stored variants, not the policy-bound dispatcher shell.
+         The cache entry/variant tuple is shared by the baseline and current API. */
+      (define inspected (with_autocommit sess nil 1 query (lambda (tx) (begin
         (cached_parse cache "sql" (list parse_sql) "memcp-tests" query
-          (sql_policy "root") "root" sess true tx))))
-      (define code (serialize formula))
-      (if (and (strlike code "%scan_order_batch_accept%")
+          (sql_policy "root") "root" sess true tx)
+        (define entries (cache))
+        (if (equal? (count entries) 1) true (error "expected one captured cache entry"))
+        (define entry (car (cache (car entries))))
+        (define variants (entry "variants"))
+        (list (serialize variants)
+          (and (not (empty_list? variants))
+            (reduce variants (lambda (valid variant) (and valid (empty_list? (nth variant 2)))) true)))))))
+      (define code (car inspected))
+      (if (and (cadr inspected) (strlike code "%scan_order_batch_accept%")
         (not (strlike code "%__memcp_queryplan_observation_value_%")))
         true (error "cached plan replaced LIMIT batching with an expensive exact observation")))
 - name: Revoke an ACL value enforced entirely by compiled scan access
