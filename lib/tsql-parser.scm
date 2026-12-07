@@ -1584,7 +1584,9 @@ an unchecked replacement. Completion uses only this invocation's reserved range.
 							'('lambda '('index) '('cons '('+ '('car '__tsql_ids) 'index) '('nth '__tsql_rows 'index))))))
 					'('begin
 						'('define '__tsql_rows values)
-						'('define '__tsql_ids '('reserve_ids relation row_count))
+						/* Allocation remains durable outside SQL rollback. Its native
+						admission still consumes this producer's executing original. */
+						'('define '__tsql_ids '('reserve_ids relation row_count (quote tx)))
 						'('if '('> '('cadr '__tsql_ids) maximum) '('error "IDENTITY exceeds the declared range") true)
 						'('define '__tsql_inserted (native_insert (cons (identity "Field") columns) own_rows nil))
 						/* Preserve completion only after successful native admission. */
