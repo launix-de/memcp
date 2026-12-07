@@ -10419,4 +10419,3 @@ bounds. Expose that access geometry to the common RecMap candidate builder. */
 	'(value ((symbol distinct_reduce) reducer) neutral) true
 	'(value ((symbol distinct_reduce) reducer) neutral finalize) true
 	_ false)))
-

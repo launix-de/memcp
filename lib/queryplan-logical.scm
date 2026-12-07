@@ -7720,4 +7720,3 @@ Do not generalize this proof to joins, nullable UNIQUE keys or partial PKs. */
 		Keep both contracts: guards still attest the actual native lifetime. */
 		(equal? (get_assoc (coalesceNil (source_declarations src) '()) "input_lifetime" nil) "invocation")
 		(equal? (get_assoc (coalesceNil (source_declarations src) '()) "lifetime" nil) "invocation"))))
-
