@@ -1883,7 +1883,7 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html */
 	) (match target '(schema2 id)
 			'((quote !begin) '((quote sql_create_table) (coalesce schema2 schema) id
 				(cons (quote list) (mysql_primary_columns (mysql_foreign_columns id cols)))
-				(cons (quote list) (merge options)) ifnotexists (quote tx)) nil))))
+				(cons (quote list) (merge options)) ifnotexists (quote tx)) 0))))
 
 	(define sql_alter_table (parser '(
 		(atom "ALTER" true)
@@ -1973,11 +1973,11 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html */
 				nil (error err)))))
 		(if trigger_runtime_inputs
 			compiled
-			(list (quote createtrigger) (list (quote table) schema false tbl false) name timing (car body) "sql"
+			(list (quote !begin) (list (quote createtrigger) (list (quote table) schema false tbl false) name timing (car body) "sql"
 				(list (quote sql_trigger_source_compile) (car body)
 					(list (quote list) "schema" schema "table" tbl "name" name "timing" timing "schema_only" false
 						"columns" (list (quote sql_trigger_semantic_columns)
-							(list (quote show) (list (quote table) schema false tbl false (quote tx)) "columns" (quote tx))))) true nil))
+							(list (quote show) (list (quote table) schema false tbl false (quote tx)) "columns" (quote tx))))) true nil) 0))
 	)) (parser (list (atom "DROP" true) (atom "TRIGGER" true) (define if_exists (? (atom "IF" true) (atom "EXISTS" true))) (define name sql_identifier)) (list (quote !begin) (list (quote droptrigger) schema name (if if_exists true false) (quote tx)) 0)) (parser (list (atom "USE" true) (define db sql_identifier)) (list (quote session) "schema" db)) (parser (list (atom "ANALYZE" true) (atom "TABLE" true) sql_identifier) "ignore") (parser (list (atom "START" true) (atom "ACID" true) (atom "TRANSACTION" true)) (list (quote sql_transaction_begin) (quote session) (quote tx) true)) (parser (list (atom "START" true) (atom "TRANSACTION" true)) (list (quote sql_transaction_begin) (quote session) (quote tx) false)) (parser (list (atom "BEGIN" true)) (list (quote sql_transaction_begin) (quote session) (quote tx) false)) (parser (list (atom "COMMIT" true)) (list (quote sql_transaction_end) (quote session) true)) (parser (list (atom "SAVEPOINT" true) (define name sql_identifier)) (list (quote sql_savepoint) (quote session) (quote tx) (toLower name))) (parser (list (atom "ROLLBACK" true) (atom "TO" true) (? (atom "SAVEPOINT" true)) (define name sql_identifier)) (list (quote sql_rollback_to_savepoint) (quote session) (quote tx) (toLower name))) (parser (list (atom "RELEASE" true) (atom "SAVEPOINT" true) (define name sql_identifier)) (list (quote sql_release_savepoint) (quote session) (toLower name))) (parser (list (atom "ROLLBACK" true) (? (atom "WORK" true))) (list (quote sql_transaction_end) (quote session) false)) "")))
 	(define parsed ((parser (define command p) command "^(?:/\\*.*?\\*/|--[^\r\n]*[\r\n]|--[^\r\n]*$|[\r\n\t ]+)+") s))
 	(if (if (nil? literal_contracts) false
