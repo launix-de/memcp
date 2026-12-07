@@ -120,7 +120,7 @@ func TestKernelSourceDecorationRetainsActualCauseAndOriginalLanguageValue(t *tes
 	if !ok || failureOriginalValue(FromAny(decorated)).Any() != cause || !errors.Is(decorated, cause) {
 		t.Fatal("actual source evaluator flattened the native cause")
 	}
-	failure = kernelCaught(func() { Eval(Read(t.Name(), `(error '(user 1))`, true), &Globalenv) })
+	failure = kernelCaught(func() { Eval(Read(t.Name(), `(error (quote (user 1)))`, true), &Globalenv) })
 	want := NewSlice([]Scmer{NewSymbol("user"), NewInt(1)})
 	if !astStructuralEqual(failureOriginalValue(FromAny(failure)), want) {
 		t.Fatal("source decoration changed the original plain language datum")
