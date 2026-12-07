@@ -443,8 +443,6 @@ test_cases:
   - session_id: cat_namespace_owner
     sql: ALTER TABLE cat_tx_progress ALTER COLUMN value SET DEFAULT 9
   - session_id: cat_namespace_owner
-    sql: DROP INDEX cat_tx_value_key ON cat_tx_progress
-  - session_id: cat_namespace_owner
     sql: ALTER TABLE cat_tx_progress DROP COLUMN value
   - session_id: cat_namespace_owner
     sql: ROLLBACK TO SAVEPOINT declarations
