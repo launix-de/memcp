@@ -2762,6 +2762,12 @@ func jitExpressionConsumesRuntimeEnv(expr Scmer) bool {
 	switch jitSyntaxKind(items[0]) {
 	case SyntaxQuote:
 		return false
+	case SyntaxLambda:
+		// Parameters and recognized compiler metadata are not body expressions.
+		operands := lambdaSyntaxOperands(items)
+		if len(operands) == 3 || len(operands) == 4 {
+			return jitExpressionConsumesRuntimeEnv(items[2])
+		}
 	case SyntaxEval, SyntaxParser:
 		return true
 	}
