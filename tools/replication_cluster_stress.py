@@ -88,10 +88,16 @@ def configure_cluster_io(node, config, shared):
     node.node_args += [f"--cluster-bandwidth-mbps={config['cluster_bandwidth_mbps']}",
                        f"--cluster-latency-ms={config['cluster_latency_ms']}"]
     backend = {"backend": config["storage_backend"]}
-    if config["storage_backend"] == "FakeRemote":
+    if config["storage_backend"] == "filesystem":
+        payload = shared.resolve()
+        if payload.name != node.database:
+            raise DrillFailure("shared filesystem directory must match its logical database component")
+        backend["root"] = str(payload.parent)
+    elif config["storage_backend"] == "FakeRemote":
         backend.update(prefix=str(shared.resolve()), latency_ms=config["storage_latency_ms"],
                        bandwidth_mbps=config["storage_bandwidth_mbps"])
     (node.data_dir / f"{node.database}.json").write_text(json.dumps(backend))
+    node.database_dir = shared.resolve()
 
 
 def io_stats(node):
@@ -439,6 +445,7 @@ class Node(OwnedServer):
         super().__init__(args.binary, ROOT / "lib/main.scm", data, directory, args.timeout)
         self.name = name
         self.database = database
+        self.database_dir = data / database
         self.port, self.mysql_port = free_port(), free_port()
         self.replication = replication
         self.password = local_password
@@ -535,7 +542,7 @@ class Node(OwnedServer):
         return json.loads(result)
 
     def records(self, table):
-        schema = json.loads((self.data_dir / self.database / "schema.json").read_text())["tables"][table]
+        schema = json.loads((self.database_dir / "schema.json").read_text())["tables"][table]
         shards = schema.get("PShards" if schema["ShardMode"] == "partition" else "Shards") or []
         snapshot = self.snapshot()
         resources = database_records(self.database, {"tables": {table: schema}}, snapshot)
@@ -551,7 +558,8 @@ class Node(OwnedServer):
 
     def database_records(self, database=None):
         name = self.database if database is None else database
-        schema = json.loads((self.data_dir / name / "schema.json").read_text())
+        directory = self.database_dir if name == self.database else self.data_dir / name
+        schema = json.loads((directory / "schema.json").read_text())
         return database_records(name, schema, self.snapshot())
 
     def assert_exclusive(self, database=None, owner=None, state="M"):
@@ -1971,8 +1979,6 @@ def run_cluster_inserts(args, artifacts, journal, hash_partitioned=False):
             # generations in the system backend. Seed that backend privately;
             # only ordinary tenant payload remains shared between live nodes.
             shutil.copytree(builder.data_dir / "system", node.data_dir / "system", dirs_exist_ok=True)
-            (node.data_dir / DATABASE).symlink_to(shared, target_is_directory=True)
-            (node.data_dir / f"{DATABASE}.json").write_text(json.dumps({"backend": "filesystem"}))
             node.process_env["GOMAXPROCS"] = "2"
             (node.data_dir / "settings.json").write_text(json.dumps({"UniqueScaleFactor": 0}))
             seed = "" if index == 0 else f"http://127.0.0.1:{nodes[0].port}/cluster"
@@ -2302,7 +2308,7 @@ def run_cluster_placement(args, artifacts, journal):
             # Rollback restores visibility, but not physical delta generations;
             # copying after the oracle would also propagate committed changes.
             builder.kill()
-            operator_shared = directory / "shared-operator-fixture"
+            operator_shared = directory / "shared-operator-fixture" / DATABASE
             shutil.copytree(builder.data_dir / DATABASE, operator_shared)
             operator_system = directory / "system-operator-fixture"
             shutil.copytree(builder.data_dir / "system", operator_system)
@@ -2345,8 +2351,6 @@ def run_cluster_placement(args, artifacts, journal):
             # generations in the system backend. Seed that backend privately;
             # only ordinary tenant payload remains shared between live nodes.
             shutil.copytree(system_fixture, node.data_dir / "system", dirs_exist_ok=True)
-            (node.data_dir / DATABASE).symlink_to(shared, target_is_directory=True)
-            (node.data_dir / f"{DATABASE}.json").write_text(json.dumps({"backend": "filesystem"}))
             # The coordinator uses a deliberately tiny shard share below its
             # native system-data baseline; workers retain the default 50%.
             # No payload/header estimate or overlap timing forces delegation.
@@ -2619,8 +2623,6 @@ def run_cluster_suite(args, path, artifacts, journal):
         for index, node in enumerate(nodes):
             cleanup.callback(lambda node=node: node.kill() if node.process is not None else None)
             shutil.copytree(catalog.data_dir / "system", node.data_dir / "system", dirs_exist_ok=True)
-            (node.data_dir / database).symlink_to(shared, target_is_directory=True)
-            (node.data_dir / f"{database}.json").write_text(json.dumps({"backend": "filesystem"}))
             ram = config["coordinator_ram_limit_bytes"] if index == 0 else config["ram_limit_bytes"]
             fraction = config["coordinator_shard_ram_percent"] if index == 0 else config["shard_ram_percent"]
             (node.data_dir / "settings.json").write_text(json.dumps({

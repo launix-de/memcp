@@ -2866,6 +2866,18 @@ func TestCanonicalRuntimeCacheColumnDDLDoesNotPublishSchema(t *testing.T) {
 		if !tbl.RuntimeOnly || tbl.RuntimeIdentity != identity || db.tables.Get(tbl.Name) != tbl {
 			t.Fatalf("%s changed the canonical runtime cache generation or role", cut)
 		}
+		func() {
+			cold := newDatabase()
+			cold.Name, cold.persistence, cold.srState = db.Name, db.persistence, COLD
+			defer cold.closeTransactionLog()
+			cold.ensureLoaded()
+			if cold.GetTable(".blobs") == nil {
+				t.Fatalf("%s cold catalog lost its durable blob relation", cut)
+			}
+			if cold.GetTable(tbl.Name) != nil {
+				t.Fatalf("%s restored the runtime cache from the durable catalog", cut)
+			}
+		}()
 		if db.schemaDirty.Load() || db.schemaExportPending.Load() {
 			t.Fatalf("%s marked runtime cache declarations for native catalog export", cut)
 		}
