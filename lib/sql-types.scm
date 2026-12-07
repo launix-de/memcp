@@ -871,19 +871,27 @@ fields and ordering retain their executable formulas and declared contracts. */
 					(define sources (map (qb_sources block) (lambda (src)
 						(if (or (query_block? (source_relation src)) (union_block? (source_relation src)))
 							(source_with_relation src (sql_annotate_query_outputs (source_relation src) false)) src))))
-					(define infos (map_assoc (expand_query_block_fields sources (qb_fields block))
-						(lambda (_title expr) (sql_expr_info sources expr))))
+					/* Keep each original expression next to its one resolved triple. The
+					pair is positional, so duplicate titles cannot select an earlier value. */
+					(define outputs (map_assoc (expand_query_block_fields sources (qb_fields block))
+						(lambda (_title expr) (list expr (sql_expr_info sources expr)))))
 					(make_query_block (qb_schema block) sources
 						(if external_output
-							(map_assoc infos (lambda (_title info) (sql_output_formula info)))
-							/* Publish the executable formulas with their contracts. Internal
-							outputs omit presentation formatting, not type-directed compilation. */
-							(map_assoc infos (lambda (_title info) (sql_info_formula info))))
+							(map_assoc outputs (lambda (_title output) (sql_output_formula (cadr output))))
+							/* An unchanged bound expression already carries its contract in its
+							SQL syntax/source. Preserve its canonical logical identity. Changed
+							compiler formulas keep the resolved triple until late lowering. */
+							(map_assoc outputs (lambda (_title output) (begin
+								(define expression (car output))
+								(define info (cadr output))
+								(if (expression_equal? expression (sql_info_formula info)) expression
+									(list (quote sql_type_expr) (sql_info_formula info)
+										(sql_info_datatype info) (sql_info_collation info)))))))
 						(qb_where block) (qb_group block) (qb_having block) (qb_order block)
 						(qb_limit block) (qb_offset block) (qb_hidden block) (qb_stages block)
 						(qassoc_set (qb_facts block) (quote result-types)
-							(map_assoc infos (lambda (_title info)
-								(sql_info nil (sql_info_datatype info) (sql_info_collation info)))))))
+							(map_assoc outputs (lambda (_title output)
+								(sql_info nil (sql_info_datatype (cadr output)) (sql_info_collation (cadr output))))))))
 					(union_block? block)
 					(make_union_block (union_mode block) (map (union_branches block) (lambda (branch) (sql_annotate_query_outputs branch external_output)))
 						(union_order block) (union_limit block) (union_offset block) (union_facts block))
