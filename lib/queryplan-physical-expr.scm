@@ -615,7 +615,8 @@ complete nested probe inside every candidate-row callback. */
 			recursively_prepared_input
 			(query_block_without_stages_after_eager_prepare_using nested_stages probe_input)))
 		(define prepared_input (if (empty_list? effective_prepare_stages)
-			(query_block_with_stage_catalog raw_prepared_input '())
+			(query_block_with_stage_catalog raw_prepared_input '()
+				(query_block_lowering_catalog raw_prepared_input))
 			raw_prepared_input))
 		(define bounded_prepared_input (make_query_block
 			(qb_schema prepared_input)
@@ -5423,9 +5424,10 @@ filters; membership does not require the source key to be unique. */
 							(stage_catalog_with_nested (merge_stage_catalogs (list
 								(qassoc_get (gs_facts stage) (quote stage_catalog) '())
 								(query_block_stage_catalog input) (list stage))))))
-						(define producer_catalog (make_indexed_lowering_catalog
-							(filter (stage_dependency_closure_using_graph (stage_dependency_graph catalog) stage)
-								(lambda (dependency) (not (equal? (gs_id dependency) (gs_id stage)))))
+						(define producer_catalog (lowering_catalog_with_planning_session
+							(make_indexed_lowering_catalog
+								(filter (stage_dependency_closure_using_graph (stage_dependency_graph catalog) stage)
+									(lambda (dependency) (not (equal? (gs_id dependency) (gs_id stage))))) nil)
 							(lowering_catalog_planning_session catalog)))
 						(define parts (map (produceN (count keys)) (lambda (i)
 							(begin
@@ -5465,7 +5467,7 @@ filters; membership does not require the source key to be unique. */
 					(stage_by_id catalog (stage_output_relation_id (source_relation src)))))
 			(query_block_facts_with_lowering_catalog input (lowering_catalog_stages catalog) catalog)))
 		(define prepared (prepare_simple_query_block_physical_core
-			(query_block_with_stage_catalog block (lowering_catalog_stages catalog))))
+			(query_block_with_stage_catalog block (lowering_catalog_stages catalog) catalog)))
 		(define core (nth prepared 1))
 		(define keys (symbol "__presence_projection_keys"))
 		(define payload (lower_query_block_as_dataset_reduce core (qb_fields core)
