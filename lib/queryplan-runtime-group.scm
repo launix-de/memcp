@@ -118,15 +118,19 @@ session forwarding closure. Other calls remain at their original row boundary. *
 	(define acc (symbol (binding_fresh_alias symbols "__runtime_finalize_acc")))
 	(define update (symbol (binding_fresh_alias symbols "__runtime_finalize_update")))
 	(if (empty_list? indices) nil
-		(compile_scan_plan 'scan (physical_query_tx_symbol) target
-			(quoted_runtime_list '()) (list 'lambda '() true)
-			(quoted_runtime_list (cons "$update" columns))
-			(list 'lambda (cons acc (cons update params))
-				(list 'begin
-					(list update
-						(runtime_cons_list_expr (merge (mapIndex indices (lambda (j i)
-							(list (nth names i) (aggregate_finalize_expr (nth aggregates i) (nth params j))))))))
-					nil)) nil nil false)))))
+		/* Final state publication mutates this actual invocation carrier. Use
+		the same native producer so nested trigger execution borrows its real
+		scope input and keeps the executing Original and drain boundary. */
+		(physical_mutation_producer (list target) (list "update" columns)
+			(compile_scan_plan 'scan (physical_query_tx_symbol) target
+				(quoted_runtime_list '()) (list 'lambda '() true)
+				(quoted_runtime_list (cons "$update" columns))
+				(list 'lambda (cons acc (cons update params))
+					(list 'begin
+						(list update
+							(runtime_cons_list_expr (merge (mapIndex indices (lambda (j i)
+								(list (nth names i) (aggregate_finalize_expr (nth aggregates i) (nth params j))))))))
+						nil)) nil nil false))))))
 
 (define runtime_group_bind_domain (lambda (stage formula)
 	(bind_invocation_scalar_reads (group_stage_session_domain_keys stage)
@@ -150,103 +154,103 @@ Only the actual chosen materializer asks for this bounded reducer contract. */
 
 (define lower_runtime_group_relation (lambda (catalog database stage computed_order_exprs consume retain)
 	(begin
-			(define src (gs_input stage))
-			(define union_input (union_block? src))
-			(define query_input (query_block? src))
-			(define relation_input (or union_input query_input))
-			(define alias (group_stage_input_alias stage))
-			(define keys (if (empty_list? (gs_keys stage)) '(1) (gs_keys stage)))
-			(define key_names (group_key_cols keys))
-			(define ags (group_stage_source_aggregates stage))
-			(define collations (qassoc_get (gs_facts stage) 'group-value-collations '()))
-			(if (runtime_group_reducers_supported? ags)
-				true (neumann_fail "build_queryplan" "native grouping requires bounded scalar or distinct value reducers"))
-			(define value_names (map ags (lambda (ag) (group_stage_aggregate_column stage ag))))
-			(define group_names (merge (list key_names value_names)))
-			(define distinct_indices (filter (produceN (count ags)) (lambda (i) (runtime_distinct_aggregate? (nth ags i)))))
-			(define group_table '__runtime_group_table)
-			(define scope '__runtime_group_scope)
-			(define name '__runtime_group_name)
-			(define distinct_vars (map distinct_indices (lambda (i) (symbol (concat "__runtime_distinct_" i)))))
-			(define key_params (map key_names (lambda (column) (symbol (concat "__runtime_key_" column)))))
-			(define value_params (mapIndex ags (lambda (i _ag) (symbol (concat "__runtime_value_" i)))))
-			(define key_values (if relation_input key_params (map keys (lambda (expr) (lower_column_expr_for_alias src expr)))))
-			(define condition (coalesceNil (qassoc_get (gs_facts stage) 'condition true) true))
-			(if (and union_input (not (expression_equal? condition true)))
-				(neumann_fail "build_queryplan" "volatile UNION grouping requires its input condition in the UNION branches") true)
-			(define input_columns (if relation_input '() (merge_unique (list (extract_columns_for_alias src condition)
-				(merge (map keys (lambda (expr) (extract_columns_for_alias src expr))))
-				(merge (map ags (lambda (ag) (extract_columns_for_alias src (car ag)))))))))
-			(define input_params (map input_columns (lambda (col) (scan_callback_symbol_for_alias alias col))))
-			(define row_values (mapIndex ags (lambda (i ag)
-				(if (runtime_distinct_aggregate? ag) (runtime_distinct_neutral ag)
-					(and union_input (equal? ag aggregate_count_descriptor)) 1
-					(if relation_input (nth value_params i) (lower_column_expr_for_alias src (car ag)))))))
-			(define old_params (mapIndex ags (lambda (i _ag) (symbol (concat "__old_" i)))))
-			(define new_params (mapIndex ags (lambda (i _ag) (symbol (concat "__new_" i)))))
-			(define collision (list 'lambda (cons '$update (merge (list old_params new_params)))
-				(list '$update (runtime_cons_list_expr (merge (mapIndex ags (lambda (i ag)
-					(list (nth value_names i) (if (runtime_distinct_aggregate? ag) (nth old_params i)
-						(list (cadr ag) (nth old_params i) (nth new_params i)))))))))))
-			(define insert_group (runtime_group_insert_expr group_table group_names
-				(merge (list key_values row_values))
-				(merge (list '("$update") value_names (map value_names (lambda (col) (concat "NEW." col))))) collision key_names nil))
-			(define fill_distinct (mapIndex distinct_indices (lambda (j i) (begin
-				(define value (if relation_input (nth value_params i) (lower_column_expr_for_alias src (car (nth ags i)))))
-				(list 'if (list 'nil? value) nil
-					(runtime_group_insert_expr (nth distinct_vars j) (merge (list key_names '("value")))
-						(merge (list key_values (list value))) '() (list 'lambda '() nil)
-						(merge (list key_names '("value"))) nil))))))
-			(define fill_row (cons 'begin (merge (list (list insert_group) fill_distinct (list nil)))))
-			/* Each branch emits a bounded key/operand tuple straight into the native
-			scope-owned relations. Scalar nil reduction carries no accumulated row bag. */
-			(define fill (if union_input
-				(lower_union_block_as_dataset_reduce src keys key_names ags
-					(mapIndex ags (lambda (i _ag) (concat "__runtime_operand_" i)))
-					(list 'lambda (merge (list key_params value_params)) fill_row)
-					(list 'lambda (list 'acc 'row) nil) nil (list 'lambda (list 'left 'right) nil))
-				query_input (begin
-					(define input_fields (merge (list
-						(merge (mapIndex keys (lambda (i expression) (list (nth key_names i) expression))))
-						(merge (mapIndex ags (lambda (i ag) (list (concat "__runtime_operand_" i) (car ag))))))))
-					(define catalog (invocation_group_catalog catalog stage))
-					/* A source may already name its invocation carrier rather than its
-					logical stage-output. Recover its producer from the same catalog before
-					consumption, unless the enclosing preparation already owns that packet. */
-					(define input_stages (unique_stages_by_id (merge (list (qb_stages src)
-						(stage_outputs_from_sources_using catalog (qb_sources src))
-						(filter (group_cache_stages_from_sources catalog (qb_sources src))
-							(lambda (dependency) (and (invocation_group_stage? catalog dependency)
-								(not (qassoc_get (gs_facts dependency) 'eager_prepared false)))))))))
-					(define input (make_query_block (qb_schema src) (qb_sources src) input_fields
-						(combine_where (qb_where src) condition) (qb_group src) (qb_having src)
-						(qb_order src) (qb_limit src) (qb_offset src) (qb_hidden src) input_stages
-						(query_block_facts_with_lowering_catalog src (lowering_catalog_stages catalog)
-							(lowering_catalog_with_planning_session catalog
-								(planner_context_session (qb_facts src))))))
-					(define prepared (prepare_simple_query_block_physical_core input))
-					(cons '!begin (merge (list (nth prepared 0)
-						(list (if (query_group_cardinality_domain? keys ags)
-							/* One invocation has one constant key tuple. Keep the complete
-							chosen input, reduce its cardinality as a scalar, then insert the
-							completed state once instead of updating a native row per input. */
-							(list 'reduce_assoc
-								(build_query_grouped_assoc_plan (nth prepared 1) keys key_names ags false)
-								(list 'lambda (list '__count_acc '__count_keys '__count_values)
-									(list 'apply (list 'lambda (merge (list key_params value_params)) fill_row)
-										(list 'merge (list 'list (list 'group_state_key_values '__count_keys) '__count_values)))) nil)
-							(lower_query_block_as_dataset_reduce (nth prepared 1) (qb_fields (nth prepared 1))
-								(list 'lambda (merge (list key_params value_params)) fill_row)
-								(list 'lambda (list 'acc 'row) nil) nil (list 'lambda (list 'left 'right) nil))))
-						(nth prepared 2)))))
-				(compile_scan_plan 'scan (physical_query_tx_symbol) '__runtime_group_input
-					(quoted_runtime_list input_columns) (list 'lambda input_params (lower_column_expr_for_alias src condition))
-					(quoted_runtime_list input_columns) (list 'lambda (cons '__acc input_params)
-						fill_row) nil nil false)))
-			/* Native keys deduplicate complete (group,value) tuples. Fold each surviving
-			value once through the original bounded reducer; ordinary bag aggregates
-			have already consumed their full input and are not touched by this pass. */
-			(define fold_distinct (mapIndex distinct_indices (lambda (j i) (begin
+		(define src (gs_input stage))
+		(define union_input (union_block? src))
+		(define query_input (query_block? src))
+		(define relation_input (or union_input query_input))
+		(define alias (group_stage_input_alias stage))
+		(define keys (if (empty_list? (gs_keys stage)) '(1) (gs_keys stage)))
+		(define key_names (group_key_cols keys))
+		(define ags (group_stage_source_aggregates stage))
+		(define collations (qassoc_get (gs_facts stage) 'group-value-collations '()))
+		(if (runtime_group_reducers_supported? ags)
+			true (neumann_fail "build_queryplan" "native grouping requires bounded scalar or distinct value reducers"))
+		(define value_names (map ags (lambda (ag) (group_stage_aggregate_column stage ag))))
+		(define group_names (merge (list key_names value_names)))
+		(define distinct_indices (filter (produceN (count ags)) (lambda (i) (runtime_distinct_aggregate? (nth ags i)))))
+		(define group_table '__runtime_group_table)
+		(define scope '__runtime_group_scope)
+		(define name '__runtime_group_name)
+		(define distinct_vars (map distinct_indices (lambda (i) (symbol (concat "__runtime_distinct_" i)))))
+		(define key_params (map key_names (lambda (column) (symbol (concat "__runtime_key_" column)))))
+		(define value_params (mapIndex ags (lambda (i _ag) (symbol (concat "__runtime_value_" i)))))
+		(define key_values (if relation_input key_params (map keys (lambda (expr) (lower_column_expr_for_alias src expr)))))
+		(define condition (coalesceNil (qassoc_get (gs_facts stage) 'condition true) true))
+		(if (and union_input (not (expression_equal? condition true)))
+			(neumann_fail "build_queryplan" "volatile UNION grouping requires its input condition in the UNION branches") true)
+		(define input_columns (if relation_input '() (merge_unique (list (extract_columns_for_alias src condition)
+			(merge (map keys (lambda (expr) (extract_columns_for_alias src expr))))
+			(merge (map ags (lambda (ag) (extract_columns_for_alias src (car ag)))))))))
+		(define input_params (map input_columns (lambda (col) (scan_callback_symbol_for_alias alias col))))
+		(define row_values (mapIndex ags (lambda (i ag)
+			(if (runtime_distinct_aggregate? ag) (runtime_distinct_neutral ag)
+				(and union_input (equal? ag aggregate_count_descriptor)) 1
+				(if relation_input (nth value_params i) (lower_column_expr_for_alias src (car ag)))))))
+		(define old_params (mapIndex ags (lambda (i _ag) (symbol (concat "__old_" i)))))
+		(define new_params (mapIndex ags (lambda (i _ag) (symbol (concat "__new_" i)))))
+		(define collision (list 'lambda (cons '$update (merge (list old_params new_params)))
+			(list '$update (runtime_cons_list_expr (merge (mapIndex ags (lambda (i ag)
+				(list (nth value_names i) (if (runtime_distinct_aggregate? ag) (nth old_params i)
+					(list (cadr ag) (nth old_params i) (nth new_params i)))))))))))
+		(define insert_group (runtime_group_insert_expr group_table group_names
+			(merge (list key_values row_values))
+			(merge (list '("$update") value_names (map value_names (lambda (col) (concat "NEW." col))))) collision key_names nil))
+		(define fill_distinct (mapIndex distinct_indices (lambda (j i) (begin
+			(define value (if relation_input (nth value_params i) (lower_column_expr_for_alias src (car (nth ags i)))))
+			(list 'if (list 'nil? value) nil
+				(runtime_group_insert_expr (nth distinct_vars j) (merge (list key_names '("value")))
+					(merge (list key_values (list value))) '() (list 'lambda '() nil)
+					(merge (list key_names '("value"))) nil))))))
+		(define fill_row (cons 'begin (merge (list (list insert_group) fill_distinct (list nil)))))
+		/* Each branch emits a bounded key/operand tuple straight into the native
+		scope-owned relations. Scalar nil reduction carries no accumulated row bag. */
+		(define fill (if union_input
+			(lower_union_block_as_dataset_reduce src keys key_names ags
+				(mapIndex ags (lambda (i _ag) (concat "__runtime_operand_" i)))
+				(list 'lambda (merge (list key_params value_params)) fill_row)
+				(list 'lambda (list 'acc 'row) nil) nil (list 'lambda (list 'left 'right) nil))
+			query_input (begin
+				(define input_fields (merge (list
+					(merge (mapIndex keys (lambda (i expression) (list (nth key_names i) expression))))
+					(merge (mapIndex ags (lambda (i ag) (list (concat "__runtime_operand_" i) (car ag))))))))
+				(define catalog (invocation_group_catalog catalog stage))
+				/* A source may already name its invocation carrier rather than its
+				logical stage-output. Recover its producer from the same catalog before
+				consumption, unless the enclosing preparation already owns that packet. */
+				(define input_stages (unique_stages_by_id (merge (list (qb_stages src)
+					(stage_outputs_from_sources_using catalog (qb_sources src))
+					(filter (group_cache_stages_from_sources catalog (qb_sources src))
+						(lambda (dependency) (and (invocation_group_stage? catalog dependency)
+							(not (qassoc_get (gs_facts dependency) 'eager_prepared false)))))))))
+				(define input (make_query_block (qb_schema src) (qb_sources src) input_fields
+					(combine_where (qb_where src) condition) (qb_group src) (qb_having src)
+					(qb_order src) (qb_limit src) (qb_offset src) (qb_hidden src) input_stages
+					(query_block_facts_with_lowering_catalog src (lowering_catalog_stages catalog)
+						(lowering_catalog_with_planning_session catalog
+							(planner_context_session (qb_facts src))))))
+				(define prepared (prepare_simple_query_block_physical_core input))
+				(cons '!begin (merge (list (nth prepared 0)
+					(list (if (query_group_cardinality_domain? keys ags)
+						/* One invocation has one constant key tuple. Keep the complete
+						chosen input, reduce its cardinality as a scalar, then insert the
+						completed state once instead of updating a native row per input. */
+						(list 'reduce_assoc
+							(build_query_grouped_assoc_plan (nth prepared 1) keys key_names ags false)
+							(list 'lambda (list '__count_acc '__count_keys '__count_values)
+								(list 'apply (list 'lambda (merge (list key_params value_params)) fill_row)
+									(list 'merge (list 'list (list 'group_state_key_values '__count_keys) '__count_values)))) nil)
+						(lower_query_block_as_dataset_reduce (nth prepared 1) (qb_fields (nth prepared 1))
+							(list 'lambda (merge (list key_params value_params)) fill_row)
+							(list 'lambda (list 'acc 'row) nil) nil (list 'lambda (list 'left 'right) nil))))
+					(nth prepared 2)))))
+			(compile_scan_plan 'scan (physical_query_tx_symbol) '__runtime_group_input
+				(quoted_runtime_list input_columns) (list 'lambda input_params (lower_column_expr_for_alias src condition))
+				(quoted_runtime_list input_columns) (list 'lambda (cons '__acc input_params)
+					fill_row) nil nil false)))
+		/* Native keys deduplicate complete (group,value) tuples. Fold each surviving
+		value once through the original bounded reducer; ordinary bag aggregates
+		have already consumed their full input and are not touched by this pass. */
+		(define fold_distinct (mapIndex distinct_indices (lambda (j i) (begin
 			(define ag (nth ags i))
 			(define value_set (count_distinct_descriptor? ag))
 			(define reducer (if value_set (count_distinct_reduce) (cadr (distinct_aggregate_underlying ag))))
@@ -263,49 +267,49 @@ Only the actual chosen materializer asks for this bounded reducer contract. */
 				(list 'lambda (cons '__acc (append params '__distinct_value))
 					(list 'begin (runtime_group_insert_expr group_table group_names (merge (list params payload))
 						(list "$update" (nth value_names i)) update key_names nil) nil)) nil nil false)))))
-			(define emit (consume group_table scope))
-			(define initialize (if (and (qassoc_get (gs_facts stage) 'preserve_empty_domain false)
-				(not (reduce keys (lambda (columns key) (or columns (expr_contains_column_ref? key))) false)))
-				(list (runtime_group_insert_expr group_table group_names
-					(merge (list (if relation_input keys key_values) (map ags runtime_distinct_neutral)))
-					'() (list 'lambda '() nil) key_names nil)) '()))
-			(define execution (cons 'begin (merge (list
-				(list (list 'define group_table (runtime_group_create_expr database name group_names
-					(merge (list keys (map ags car))) key_names src collations scope)))
-				(mapIndex distinct_indices (lambda (j i)
-					(list 'define (nth distinct_vars j)
-						(runtime_group_create_expr database (list 'concat name ":distinct:" i)
-							(merge (list key_names '("value"))) (merge (list keys (list (car (nth ags i)))))
-							(merge (list key_names '("value"))) src collations scope))))
-				initialize (list fill) fold_distinct
- (list (runtime_group_finalize_expr group_table ags value_names))
-				/* Publish the final consumer's demanded values only after reducers have
-				completed. Computed columns never enter the reducer row layout.
-				Their preparation hint stays empty: only the final HAVING/condition
-				consumer may demand ORDER values, including checked arithmetic. */
-				(map computed_order_exprs (lambda (expr)
-					(build_group_computed_order_column group_table database
-						(invocation_group_output_alias stage) expr (physical_query_tx_symbol) (list 'lambda '() false))))
-				(list emit)))))
-			(runtime_group_bind_domain stage
-				(list 'begin (if relation_input nil (list 'define '__runtime_group_input (source_scan_table_expr src condition)))
-					(list 'define name (list 'concat "." (list 'uuid) "#query-group"))
-					/* Scratch rows have their own ordinary nil-writer visibility. The
-					original query still retains this exact scope through its decision, so
-					readers and any prepared carrier keep their existing native lifetime. */
-					(list 'define scope (list 'if (list 'nil? (physical_query_tx_symbol))
-						(list 'new_relation_scope (physical_query_session_symbol))
-						(list 'tx_get_or_compute_resource (physical_query_tx_symbol)
-							(list 'concat "query-group/" name)
-							(list 'lambda '() (list 'new_relation_scope (physical_query_session_symbol))))))
-					(list 'try (list 'lambda '()
-						(list (list 'lambda (list 'result)
-							(list 'begin (if retain true
-								(list 'if (list 'nil? (physical_query_tx_symbol)) (list 'close_relation_scope scope) true))
-								'result)) execution))
-						(list 'lambda (list 'failure) (list 'begin
-							(list 'if (list 'nil? (physical_query_tx_symbol)) (list 'close_relation_scope scope) true)
-							(list 'error 'failure)))))))))
+		(define emit (consume group_table scope))
+		(define initialize (if (and (qassoc_get (gs_facts stage) 'preserve_empty_domain false)
+			(not (reduce keys (lambda (columns key) (or columns (expr_contains_column_ref? key))) false)))
+			(list (runtime_group_insert_expr group_table group_names
+				(merge (list (if relation_input keys key_values) (map ags runtime_distinct_neutral)))
+				'() (list 'lambda '() nil) key_names nil)) '()))
+		(define execution (cons 'begin (merge (list
+			(list (list 'define group_table (runtime_group_create_expr database name group_names
+				(merge (list keys (map ags car))) key_names src collations scope)))
+			(mapIndex distinct_indices (lambda (j i)
+				(list 'define (nth distinct_vars j)
+					(runtime_group_create_expr database (list 'concat name ":distinct:" i)
+						(merge (list key_names '("value"))) (merge (list keys (list (car (nth ags i)))))
+						(merge (list key_names '("value"))) src collations scope))))
+			initialize (list fill) fold_distinct
+			(list (runtime_group_finalize_expr group_table ags value_names))
+			/* Publish the final consumer's demanded values only after reducers have
+			completed. Computed columns never enter the reducer row layout.
+			Their preparation hint stays empty: only the final HAVING/condition
+			consumer may demand ORDER values, including checked arithmetic. */
+			(map computed_order_exprs (lambda (expr)
+				(build_group_computed_order_column group_table database
+					(invocation_group_output_alias stage) expr (physical_query_tx_symbol) (list 'lambda '() false))))
+			(list emit)))))
+		(runtime_group_bind_domain stage
+			(list 'begin (if relation_input nil (list 'define '__runtime_group_input (source_scan_table_expr src condition)))
+				(list 'define name (list 'concat "." (list 'uuid) "#query-group"))
+				/* Scratch rows have their own ordinary nil-writer visibility. The
+				original query still retains this exact scope through its decision, so
+				readers and any prepared carrier keep their existing native lifetime. */
+				(list 'define scope (list 'if (list 'nil? (physical_query_tx_symbol))
+					(list 'new_relation_scope (physical_query_session_symbol))
+					(list 'tx_get_or_compute_resource (physical_query_tx_symbol)
+						(list 'concat "query-group/" name)
+						(list 'lambda '() (list 'new_relation_scope (physical_query_session_symbol))))))
+				(list 'try (list 'lambda '()
+					(list (list 'lambda (list 'result)
+						(list 'begin (if retain true
+							(list 'if (list 'nil? (physical_query_tx_symbol)) (list 'close_relation_scope scope) true))
+							'result)) execution))
+					(list 'lambda (list 'failure) (list 'begin
+						(list 'if (list 'nil? (physical_query_tx_symbol)) (list 'close_relation_scope scope) true)
+						(list 'error 'failure)))))))))
 
 /* The native relation owner is shared by terminal GROUP/DISTINCT emission and
 prepared stage-output consumers. Only the latter transfer their scope/table
