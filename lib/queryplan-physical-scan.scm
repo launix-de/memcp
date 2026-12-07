@@ -49,14 +49,26 @@ callbacks. Local operator optimizer hooks may subsequently transform the plan. *
 		(list? items) (map items scan_plan_lift)
 		_ expr)))
 
+/* Bind only literal construction data here. LIKE access tuples can contain
+nested list constructors after a session value becomes a guarded literal.
+Opaque calls, computed index builders and unbound parameters remain programs. */
+(define scan_plan_literal_binding (lambda (value)
+	(match value
+		((quote quote) literal) (list true literal)
+		(cons (quote list) values) (begin
+			(define bindings (map values scan_plan_literal_binding))
+			(if (reduce bindings (lambda (known binding) (and known (car binding))) true)
+				(list true (map bindings cadr)) (list false nil)))
+		_ (if (or (symbol? value) (list? value))
+			(list false nil) (list true value)))))
+
 (define scan_plan_values (lambda (values)
 	(if (equal? values '()) '()
-		(if (reduce values (lambda (static value)
-			(and static (not (symbol? value))
-				(if (list? value) (match value ((quote quote) _) true _ false) true))) true)
-			(list (quote quote) (map values (lambda (value)
-				(match value ((quote quote) literal) literal _ value))))
-			(cons (quote list) values)))))
+		(begin
+			(define bindings (map values scan_plan_literal_binding))
+			(if (reduce bindings (lambda (known binding) (and known (car binding))) true)
+				(list (quote quote) (map bindings cadr))
+				(cons (quote list) values))))))
 
 (define scan_plan_true (lambda (expr)
 	(or (expression_equal? expr true) (expression_equal? expr (quote true)))))
