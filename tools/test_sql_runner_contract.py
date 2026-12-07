@@ -3389,6 +3389,20 @@ class StepResponseContractTest(unittest.TestCase):
                     self.assertEqual(post.call_args.args[0], f"http://localhost:19991/{route}/memcp-tests")
                     self.assertEqual(post.call_args.kwargs["headers"]["X-Session-Id"], "step-session")
 
+    def test_steps_inherit_case_session_and_preserve_explicit_override(self):
+        for operation, query in (("sql", "SELECT 1 AS value"), ("scm", "true")):
+            for background in (False, True):
+                for options, wanted in (({}, "case-session"),
+                                        ({"session_id": None}, "case-session"),
+                                        ({"session_id": "step-session"}, "step-session")):
+                    with self.subTest(operation=operation, background=background, options=options):
+                        ok, post = self.run_steps([{
+                            operation: query, "background": background, **options,
+                            "expect": {"rows": 1, "data": [{"value": 1}]},
+                        }], self.response('{"value":1}'), session_id="case-session")
+                        self.assertTrue(ok)
+                        self.assertEqual(post.call_args.kwargs["headers"]["X-Session-Id"], wanted)
+
     def test_step_assertions_validate_values_and_protocol_completions(self):
         cases = (
             ({"rows": 1, "data": [{"value": 7}]}, '{"value":7}', True),

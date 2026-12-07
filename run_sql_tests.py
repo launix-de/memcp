@@ -1701,16 +1701,19 @@ class SQLTestRunner:
             def run_step_request(step):
                 """Execute a single step (sql or scm) and return the response."""
                 step_timeout = int(step.get("timeout", 30))
+                step_session_id = step.get("session_id")
+                if step_session_id is None:
+                    step_session_id = session_id
                 if "scm" in step:
                     url = f"{self.base_url}/scm"
                     headers = self.auth_header
-                    if step.get("session_id"):
-                        headers = {**headers, "X-Session-Id": step["session_id"]}
+                    if step_session_id:
+                        headers = {**headers, "X-Session-Id": step_session_id}
                     return requests.post(url, data=self._table_abi_sources.get(step["scm"], step["scm"]).encode("utf-8"), headers=headers, timeout=step_timeout)
                 else:
                     syntax = self._operation_syntax(step, active_syntax)
                     return self.execute_sql(database, step["sql"], syntax=syntax,
-                                            session_id=step.get("session_id"),
+                                            session_id=step_session_id,
                                             timeout=step_timeout)
 
             def validate_step_response(step, resp):
