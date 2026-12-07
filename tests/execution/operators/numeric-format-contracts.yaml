@@ -1,0 +1,191 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Native numeric representation formatting; callers own coercion and precision selection.
+test_cases:
+- name: Fixed formatting preserves 12.50
+  scm: |-
+    (begin
+      (define expression (scheme "(lambda (value precision) (format_fixed value precision))"))
+      (define direct (eval (scheme "(lambda (value precision) (format_fixed value precision))")))
+      (define optimized (eval (optimize expression)))
+      (define compiled (jit optimized))
+      (and
+          (and (equal? (direct 12.5 2) "12.50"))
+          (and (equal? (optimized 12.5 2) "12.50"))
+          (and (equal? (compiled 12.5 2) "12.50"))))
+  expect:
+    result: true
+- name: Fixed formatting preserves 100000000000000000000
+  scm: |-
+    (begin
+      (define expression (scheme "(lambda (value precision) (format_fixed value precision))"))
+      (define direct (eval (scheme "(lambda (value precision) (format_fixed value precision))")))
+      (define optimized (eval (optimize expression)))
+      (define compiled (jit optimized))
+      (and
+          (and (equal? (direct 1e20 0) "100000000000000000000"))
+          (and (equal? (optimized 1e20 0) "100000000000000000000"))
+          (and (equal? (compiled 1e20 0) "100000000000000000000"))))
+  expect:
+    result: true
+- name: Fixed formatting preserves -1.25
+  scm: |-
+    (begin
+      (define expression (scheme "(lambda (value precision) (format_fixed value precision))"))
+      (define direct (eval (scheme "(lambda (value precision) (format_fixed value precision))")))
+      (define optimized (eval (optimize expression)))
+      (define compiled (jit optimized))
+      (and
+          (and (equal? (direct -1.25 2) "-1.25"))
+          (and (equal? (optimized -1.25 2) "-1.25"))
+          (and (equal? (compiled -1.25 2) "-1.25"))))
+  expect:
+    result: true
+- name: Fixed formatting preserves 1.5000000000000000
+  scm: |-
+    (begin
+      (define expression (scheme "(lambda (value precision) (format_fixed value precision))"))
+      (define direct (eval (scheme "(lambda (value precision) (format_fixed value precision))")))
+      (define optimized (eval (optimize expression)))
+      (define compiled (jit optimized))
+      (and
+          (and (equal? (direct 1.5 16) "1.5000000000000000"))
+          (and (equal? (optimized 1.5 16) "1.5000000000000000"))
+          (and (equal? (compiled 1.5 16) "1.5000000000000000"))))
+  expect:
+    result: true
+- name: Fixed formatting preserves 0.0000
+  scm: |-
+    (begin
+      (define expression (scheme "(lambda (value precision) (format_fixed value precision))"))
+      (define direct (eval (scheme "(lambda (value precision) (format_fixed value precision))")))
+      (define optimized (eval (optimize expression)))
+      (define compiled (jit optimized))
+      (and
+          (and (equal? (direct 0 4) "0.0000"))
+          (and (equal? (optimized 0 4) "0.0000"))
+          (and (equal? (compiled 0 4) "0.0000"))))
+  expect:
+    result: true
+- name: Native fixed formatting rejects negative precision
+  scm: (format_fixed 1 -1)
+  expect:
+    error: true
+    contains: precision must be nonnegative
+- name: General numeric formatting uses significant digits and preserves exponent carry
+  scm: |
+    (expression_equal?
+      (list (format_general 20240101 6) (format_general 999999.5 6)
+        (format_general 0.00001 6) (format_general -12.5 6) (format_general 0 6))
+      (list "2.02401e+07" "1e+06" "1e-05" "-12.5" "0"))
+  expect:
+    result: true
+- name: General numeric formatting has the same direct optimized and JIT call contract
+  scm: |
+    (begin
+      (define direct (eval (scheme "(lambda (value precision) (format_general value precision))")))
+      (define optimized (eval (optimize (scheme "(lambda (value precision) (format_general value precision))"))))
+      (define compiled (jit optimized))
+      (and (equal? (direct 1.234567 4) "1.235")
+        (equal? (optimized 1.234567 4) "1.235") (equal? (compiled 1.234567 4) "1.235")
+        (equal? (direct 999999.5 6) "1e+06")
+        (equal? (optimized 999999.5 6) "1e+06") (equal? (compiled 999999.5 6) "1e+06")
+        (equal? (direct 1.234567 -1) "1.234567")
+        (equal? (optimized 1.234567 -1) "1.234567") (equal? (compiled 1.234567 -1) "1.234567")))
+  expect:
+    result: true
+- name: General numeric formatting rejects invalid significant precision
+  scm: (format_general 1 -2)
+  expect:
+    error: true
+    contains: precision must be positive or -1
+- name: Native integers retain digits beyond binary64 in both notations
+  scm: (list (format_fixed 9007199254740993 2) (format_general 9007199254740993 17) (format_general 9223372036854775807 -1) (format_fixed -9223372036854775808 0))
+  expect:
+    result:
+    - '9007199254740993.00'
+    - '9007199254740993'
+    - '9223372036854775807'
+    - '-9223372036854775808'
+- name: Explicit binary64 conversion has its own general-format contract
+  scm: (list (format_general 1152921504606846976 -1) (format_general (float 1152921504606846976) -1) (format_fixed 1152921504606846976 2) (format_fixed (float 1152921504606846976) 2))
+  expect:
+    result:
+    - '1152921504606846976'
+    - '1.152921504606847e+18'
+    - '1152921504606846976.00'
+    - '1152921504606846976.00'
+- name: Significant integer rounding carries and uses nearest even
+  scm: (list (format_general 25 1) (format_general 35 1) (format_general 999999 3) (format_general -25 1))
+  expect:
+    result:
+    - 2e+01
+    - 4e+01
+    - 1e+06
+    - -2e+01
+- name: Negative floating zero remains signed in each notation
+  scm: (list (format_fixed (json_decode "-0.0") 2) (format_general (json_decode "-0.0") -1) (format_fixed 0 2))
+  expect:
+    result:
+    - '-0.00'
+    - '-0'
+    - '0.00'
+- name: Both formatter operands execute once in caller order
+  scm: |-
+    (begin
+     (define state (newsession))
+     (state "order" "")
+     (define text (format_fixed
+      (begin (state "order" (concat (state "order") "v")) 1.2)
+      (begin (state "order" (concat (state "order") "p")) 2)))
+     (list text (state "order")))
+  expect:
+    result:
+    - '1.20'
+    - vp
+- name: Fixed rejects missing numeric value
+  scm: (format_fixed nil 2)
+  expect:
+    error: true
+    contains: value must be a native number
+- name: General rejects Boolean coercion
+  scm: (format_general true 6)
+  expect:
+    error: true
+    contains: value must be a native number
+- name: Fixed rejects numeric text coercion
+  scm: (format_fixed "12.5" 2)
+  expect:
+    error: true
+    contains: value must be a native number
+- name: General rejects list coercion
+  scm: (format_general (list 1) 6)
+  expect:
+    error: true
+    contains: value must be a native number
+- name: Fixed rejects fractional precision
+  scm: (format_fixed 1 2.5)
+  expect:
+    error: true
+    contains: precision must be a native integer
+- name: General rejects integral floating precision
+  scm: (format_general 1 (float 6))
+  expect:
+    error: true
+    contains: precision must be a native integer
+- name: Fixed rejects precision text
+  scm: (format_fixed 1 "2")
+  expect:
+    error: true
+    contains: precision must be a native integer
+- name: General rejects missing precision
+  scm: (format_general 1 nil)
+  expect:
+    error: true
+    contains: precision must be a native integer
+- name: General rejects zero significant digits
+  scm: (format_general 1 0)
+  expect:
+    error: true
+    contains: precision must be positive or -1
