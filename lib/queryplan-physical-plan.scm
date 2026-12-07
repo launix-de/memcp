@@ -1999,7 +1999,7 @@ key-fill recipe per carrier. */
 		(filter (coalesceNil stages '()) (lambda (stage)
 			(not (has_assoc? prepared_backbones (stage_prepare_backbone_signature catalog stage))))))))
 
-(define stage_prepare_identity (lambda (catalog stage) (if (not (group_stage? stage)) (begin (define cache (group_stage_cache stage)) (list (if (invocation_group_stage? catalog stage) (gs_id stage) (quote group)) (group_cache_schema cache) (group_cache_relation cache) (filter (gs_domain stage) query_session_read?) (map (gs_aggregates stage) (lambda (ag) (group_stage_aggregate_column stage ag))) (map (gs_order stage) (lambda (item) (stable_structural_hash item true))) (if (source_is_base_table? (gs_input stage)) nil (list (qassoc_get (gs_facts stage) (quote null_semantics) nil) (qassoc_get (gs_facts stage) (quote partition_by) (list)) (qassoc_get (gs_facts stage) (quote partition_limit) nil) (qassoc_get (gs_facts stage) (quote on_overflow) nil))))) (if (invocation_group_stage? (group_stage_lowering_catalog stage) stage) (list (quote invocation) (gs_id stage)) (begin (define cache (group_stage_cache stage)) (list (quote group) (group_cache_schema cache) (group_cache_relation cache) (filter (gs_domain stage) query_session_read?) (map (gs_aggregates stage) (lambda (ag) (aggregate_col_name_using (gs_input stage) ag))) (map (gs_order stage) (lambda (item) (stable_structural_hash item true))) (if (source_is_base_table? (gs_input stage)) nil (list (qassoc_get (gs_facts stage) (quote null_semantics) nil) (qassoc_get (gs_facts stage) (quote partition_by) (list)) (qassoc_get (gs_facts stage) (quote partition_limit) nil) (qassoc_get (gs_facts stage) (quote on_overflow) nil)))))))))
+(define stage_prepare_identity (lambda (stage) (if (not (group_stage? stage)) (logical_stage_key stage) (if (invocation_group_stage? (group_stage_lowering_catalog stage) stage) (list (quote invocation) (gs_id stage)) (begin (define cache (group_stage_cache stage)) (list (quote group) (group_cache_schema cache) (group_cache_relation cache) (filter (gs_domain stage) query_session_read?) (map (gs_aggregates stage) (lambda (ag) (aggregate_col_name_using (gs_input stage) ag))) (map (gs_order stage) (lambda (item) (stable_structural_hash item true))) (if (source_is_base_table? (gs_input stage)) nil (list (qassoc_get (gs_facts stage) (quote null_semantics) nil) (qassoc_get (gs_facts stage) (quote partition_by) (list)) (qassoc_get (gs_facts stage) (quote partition_limit) nil) (qassoc_get (gs_facts stage) (quote on_overflow) nil)))))))))
 
 (define lower_unique_stage_prepares_acc (lambda (catalog stages seen initialized_group_caches prepare)
 	(match (coalesceNil stages '())
@@ -2018,7 +2018,7 @@ key-fill recipe per carrier. */
 			(define prepared_stage (if (and (not invocation) (group_stage? stage))
 				(group_stage_with_initializer_owner stage initializer_owner cache)
 				stage))
-			(define identity (stage_prepare_identity catalog prepared_stage))
+			(define identity (stage_prepare_identity prepared_stage))
 			(define next_group_caches (if (and shared_group_cache initializer_owner)
 				(set_assoc initialized_group_caches group_cache_key true)
 				initialized_group_caches))
