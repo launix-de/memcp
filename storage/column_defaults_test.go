@@ -228,7 +228,7 @@ func TestAddedDefaultExcludesExistingRebuildPublication(t *testing.T) {
 	retry := false
 	select {
 	case failure := <-added:
-		if failure == nil || !strings.Contains(fmt.Sprint(failure), "schema change conflicts with another transaction") {
+		if failure == nil || !strings.Contains(fmt.Sprint(failure), "schema change conflicts with table maintenance; retry transaction") {
 			close(blocking.release)
 			<-rebuilt
 			t.Fatalf("ADD bypassed in-progress rebuild publication: %v", failure)

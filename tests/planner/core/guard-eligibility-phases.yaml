@@ -126,7 +126,7 @@ test_cases:
         (list state "sink" (list '+ (list state "sink") 1)))))
       (with_autocommit session nil nil "fresh source contradiction" (lambda (tx) (begin
         (define rejected (try (lambda () (begin
-          (define formula (cached_parse (newcachemap) (list parser) "memcp-tests" "fresh source contradiction" nil "" session false tx))
+          (define formula (cached_parse (newcachemap) "sql" (list parser) "memcp-tests" "fresh source contradiction" nil "" session false tx))
           (sql_execute_formula session tx formula (lambda (_) nil) (lambda (_) nil) '()) false)) (lambda (failure) failure)))
         (and (equal? rejected "query plan source changed during compilation")
           (equal? (state "parse") 2) (equal? (state "prepared") 0) (equal? (state "sink") 0))))))
@@ -155,7 +155,7 @@ test_cases:
       (state "prepared" 0)
       (define execute (lambda (sql) (with_autocommit session nil nil sql (lambda (tx)
         (sql_execute_formula session tx
-          (cached_parse sql_queryplan_cache (list parse_sql) "memcp-tests" sql nil "" session false tx)
+          (cached_parse sql_queryplan_cache "sql" (list parse_sql) "memcp-tests" sql nil "" session false tx)
           (lambda (_) nil) (lambda (_) nil) '())))))
       (execute "DROP VIEW eligibility_view")
       (execute "CREATE VIEW eligibility_view AS SELECT id,value+100 AS value FROM eligibility_source")
@@ -187,7 +187,7 @@ test_cases:
       (state "prepared" 0)
       (define execute (lambda (sql) (with_autocommit session nil nil sql (lambda (tx)
         (sql_execute_formula session tx
-          (cached_parse sql_queryplan_cache (list parse_sql) "memcp-tests" sql nil "" session false tx)
+          (cached_parse sql_queryplan_cache "sql" (list parse_sql) "memcp-tests" sql nil "" session false tx)
           (lambda (_) nil) (lambda (_) nil) '())))))
       (execute "ALTER TABLE eligibility_type_source MODIFY value VARCHAR(12)")
       (with_autocommit session nil nil "check stale source" (lambda (tx)
@@ -196,15 +196,17 @@ test_cases:
   expect:
     result: true
 - name: A legacy condition collector without a structural catalog remains semantic
-  scm: "(begin\n (define session (newsession))\n (with_autocommit session nil nil\
-    \ \"legacy semantic collector\" (lambda (tx) (begin\n  (define planning (sql_queryplan_compile_session\
-    \ session tx))\n  (planning \"__memcp_queryplan_guard_condition_catalog\" nil)\n\
-    \  (planner_record_guard_condition false planning \"cost\")\n  (define formals\
-    \ (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_policy '__sql_runtime_inputs))\n\
-    \  (define semantic (sql_queryplan_compile_formula tx (sql_queryplan_guard_expression\
-    \ planning \"semantic\") formals))\n  (define cost (sql_queryplan_compile_formula\
-    \ tx (sql_queryplan_guard_expression planning \"cost\") formals))\n  (list (semantic\
-    \ session tx nil nil nil '()) (cost session tx nil nil nil '()))))))"
+  scm: |-
+    (begin
+     (define session (newsession))
+     (with_autocommit session nil nil "legacy semantic collector" (lambda (tx) (begin
+      (define planning (sql_queryplan_compile_session session tx))
+      (planning "__memcp_queryplan_guard_condition_catalog" nil)
+      (planner_record_guard_condition false planning "cost")
+      (define formals (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_policy '__sql_runtime_inputs))
+      (define semantic (sql_queryplan_compile_formula tx (sql_queryplan_guard_expression planning "semantic") formals))
+      (define cost (sql_queryplan_compile_formula tx (sql_queryplan_guard_expression planning "cost") formals))
+      (list (semantic session tx nil nil nil '()) (cost session tx nil nil nil '()))))))
   expect:
     result:
     - false

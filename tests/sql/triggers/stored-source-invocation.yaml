@@ -10,7 +10,8 @@ setup:
 - sql: CREATE TABLE stored_invoker_lookup(id INT PRIMARY KEY,v INT,label VARCHAR(8) COLLATE utf8mb4_general_ci)
 - sql: INSERT INTO stored_invoker_lookup VALUES(1,10,'a'),(2,20,'b'),(3,NULL,'a')
 - sql: CREATE VIEW stored_invoker_view AS SELECT id,v FROM stored_invoker_lookup
-- sql: CREATE TRIGGER stored_invoker_before BEFORE INSERT ON stored_invoker_source FOR EACH ROW SET NEW.v=(SELECT v FROM stored_invoker_view WHERE id=NEW.id)
+- sql: CREATE TRIGGER stored_invoker_before BEFORE INSERT ON stored_invoker_source FOR EACH ROW SET NEW.v=(SELECT v FROM stored_invoker_view
+    WHERE id=NEW.id)
 test_cases:
 - name: CREATE supplied callback fires under its current native Original
   sql: INSERT INTO stored_invoker_source VALUES(1,999,NULL)
@@ -108,7 +109,7 @@ test_cases:
         (counts "parse" (+ 1 (counts "parse")))
         (list 'list (list 'nth '__sql_runtime_inputs 0) (list 'nth '__sql_runtime_inputs 1)))))
       (with_autocommit session nil 1 "input vector reuse" (lambda (tx) (begin
-        (define formula (cached_parse cache (list parser) "memcp-tests" "input vector reuse" nil "" session false tx))
+        (define formula (cached_parse cache "sql" (list parser) "memcp-tests" "input vector reuse" nil "" session false tx))
         (define values (map (produceN 85) (lambda (i)
           (sql_execute_formula session tx formula (lambda (_) (error "row callback was misused"))
             (lambda (_) (error "field callback was misused")) (list nil i)))))
@@ -139,7 +140,7 @@ test_cases:
         (define rows (newsession))
         (rows "values" (list))
         (with_autocommit session nil nil sql (lambda (tx) (begin
-          (define formula (cached_parse sql_queryplan_cache (list parse_sql) "memcp-tests" sql nil "" session false tx))
+          (define formula (cached_parse sql_queryplan_cache "sql" (list parse_sql) "memcp-tests" sql nil "" session false tx))
           (sql_execute_formula session tx formula
             (lambda (row) (rows "values" (merge (rows "values") (list row))))
             (lambda (_) nil) (list)))))
@@ -164,7 +165,9 @@ test_cases:
   expect:
     rows: 0
 - name: Install mixed distinct and ordered scalar source consumers
-  sql: CREATE TRIGGER stored_invoker_distinct BEFORE INSERT ON stored_invoker_source FOR EACH ROW BEGIN SET NEW.v=(SELECT COUNT(DISTINCT label) FROM stored_invoker_lookup WHERE id<=NEW.id); SET NEW.note=(SELECT GROUP_CONCAT(DISTINCT label ORDER BY label SEPARATOR ',') FROM stored_invoker_lookup WHERE id<=NEW.id); END
+  sql: CREATE TRIGGER stored_invoker_distinct BEFORE INSERT ON stored_invoker_source FOR EACH ROW BEGIN SET NEW.v=(SELECT
+    COUNT(DISTINCT label) FROM stored_invoker_lookup WHERE id<=NEW.id); SET NEW.note=(SELECT GROUP_CONCAT(DISTINCT label ORDER
+    BY label SEPARATOR ',') FROM stored_invoker_lookup WHERE id<=NEW.id); END
   expect:
     rows: 0
 - name: Fire both distinct consumers on the same invocation inputs
