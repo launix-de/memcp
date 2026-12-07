@@ -5782,26 +5782,27 @@ topology nor statistics participate in this contract. */
 			(if (if col_ignorecase (equal?? candidate col) (equal? candidate col)) candidate nil))) nil)))
 
 /* Match declaration lookup: exact spelling wins before a SimpleFold fallback.
-The cold class directory retains the first source ordinal; warm lookups never
-scan the column directory or derive SQL types from a value. */
+Only a nonexact ignorecase lookup constructs the compile-local folded directory;
+its first source ordinal and the complete Unicode equivalence stay unchanged. */
 (define binding_column_catalog (lambda (columns)
-	(begin
-		(define entries (mapIndex (coalesceNil columns '()) (lambda (position column)
-			(list column position))))
-		(define exact (reduce entries (lambda (catalog entry)
-			(if (has_assoc? catalog (car entry)) catalog
-				(set_assoc catalog (car entry) (car entry)))) '()))
-		(define less (collate "unicode-simple-fold" false))
-		(define ordered (sort entries (lambda (left right)
-			(if (equal?? (car left) (car right))
-				(< (cadr left) (cadr right))
-				(less (car left) (car right))))))
-		(define classes (reduce ordered (lambda (classes entry)
-			(match classes
-				(cons current _rest) (if (equal?? current (car entry)) classes
-					(cons (car entry) classes))
-				_ (list (car entry)))) '()))
-		(list exact (reverse classes)))))
+	(list
+		(reduce (coalesceNil columns '()) (lambda (catalog column)
+			(if (has_assoc? catalog column) catalog
+				(set_assoc catalog column column))) '())
+		(once (lambda () (begin
+			(define entries (mapIndex (coalesceNil columns '()) (lambda (position column)
+				(list column position))))
+			(define less (collate "unicode-simple-fold" false))
+			(define ordered (sort entries (lambda (left right)
+				(if (equal?? (car left) (car right))
+					(< (cadr left) (cadr right))
+					(less (car left) (car right))))))
+			(define classes (reduce ordered (lambda (classes entry)
+				(match classes
+					(cons current _rest) (if (equal?? current (car entry)) classes
+						(cons (car entry) classes))
+					_ (list (car entry)))) '()))
+			(reverse classes)))))))
 
 (define binding_folded_column_name (lambda (classes col low high)
 	(if (>= low high) nil
@@ -5818,7 +5819,9 @@ scan the column directory or derive SQL types from a value. */
 		(define exact (get_assoc (nth catalog 0) col nil))
 		(if (nil? exact)
 			(if col_ignorecase
-				(binding_folded_column_name (nth catalog 1) col 0 (count (nth catalog 1)))
+				(begin
+					(define classes ((nth catalog 1)))
+					(binding_folded_column_name classes col 0 (count classes)))
 				nil)
 			exact))))
 
