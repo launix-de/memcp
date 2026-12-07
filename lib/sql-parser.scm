@@ -558,8 +558,8 @@ frontend expression contracts before publishing executable assignment code. */
 						(define t_cond (if (nil? where_raw) true (fix_expr where_raw)))
 						(define t_cols (map_assoc assignments (lambda (col expr) (fix_expr expr))))
 						(list (build_dml_plan tbl nil
-				(make_query_block schema (list (list tbl schema tbl false nil)) t_cols t_cond
-					nil nil nil nil nil nil nil nil) planning_session tx)))
+							(make_query_block schema (list (list tbl schema tbl false nil)) t_cols t_cond
+								nil nil nil nil nil nil nil nil) planning_session tx)))
 
 					/* DELETE FROM table WHERE ... - stmt is (!delete tbl where) */
 					'!delete
@@ -573,8 +573,8 @@ frontend expression contracts before publishing executable assignment code. */
 							expr)))
 						(define t_cond (if (nil? where_raw) true (fix_expr where_raw)))
 						(list (build_dml_plan tbl nil
-				(make_query_block schema (list (list tbl schema tbl false nil)) nil t_cond
-					nil nil nil nil nil nil nil nil) planning_session tx)))
+							(make_query_block schema (list (list tbl schema tbl false nil)) nil t_cond
+								nil nil nil nil nil nil nil nil) planning_session tx)))
 
 					/* DELETE FROM target USING target, other [AS alias] WHERE condition */
 					/* stmt is (!delete_using target tabledefs where) */
@@ -597,8 +597,8 @@ frontend expression contracts before publishing executable assignment code. */
 						(define target_tbl (match target_def '(_ _ tbl _ _) tbl))
 						(define t_where (if (nil? where_raw) true (transform_dml where_raw)))
 						(list (build_dml_plan target_tbl target_alias
-				(make_query_block schema all_defs nil t_where
-					nil nil nil nil nil nil nil nil) planning_session tx)))
+							(make_query_block schema all_defs nil t_where
+								nil nil nil nil nil nil nil nil) planning_session tx)))
 
 					/* UPDATE tbl1, tbl2 [AS alias], ... SET tbl1.col = expr WHERE condition; */
 					/* stmt is (!update_multi tbls assignments where) */
@@ -620,8 +620,8 @@ frontend expression contracts before publishing executable assignment code. */
 						(define t_where (if (nil? where_raw) true (transform_dml where_raw)))
 						(define t_cols (map_assoc assignments_raw (lambda (col expr) (transform_dml expr))))
 						(list (build_dml_plan target_tbl target_alias
-				(make_query_block schema all_defs t_cols t_where
-					nil nil nil nil nil nil nil nil) planning_session tx)))
+							(make_query_block schema all_defs t_cols t_where
+								nil nil nil nil nil nil nil nil) planning_session tx)))
 
 					/* No-op statement (e.g. SET @var) - return empty list */
 					'!nop
@@ -1574,8 +1574,8 @@ frontend expression contracts before publishing executable assignment code. */
 			(cons '!begin (list
 				(list (quote checktablemaintenance) trunc_schema tbl "truncate")
 				(build_dml_plan tbl nil
-				(make_query_block trunc_schema (list (list tbl trunc_schema tbl false nil)) nil true
-					nil nil nil nil nil nil nil nil) planning_session tx)))
+					(make_query_block trunc_schema (list (list tbl trunc_schema tbl false nil)) nil true
+						nil nil nil nil nil nil nil nil) planning_session tx)))
 	)))
 
 	/* Multi-table DELETE: retain every target alias through physical lowering. */
@@ -1966,7 +1966,7 @@ frontend expression contracts before publishing executable assignment code. */
 			(parser '((atom "ALTER" true) (atom "COLUMN" true) (define col sql_identifier) (atom "DROP" true) (atom "DEFAULT" true)) (lambda (id) '((quote altercolumn) '((quote table) schema false id false) col "default" nil)))
 			(parser '((atom "ALTER" true) (atom "COLUMN" true) (define col sql_identifier) (atom "COLLATE" true) (define coll sql_identifier)) (lambda (id) '((quote altercolumn) '((quote table) schema false id false) col "collation" coll)))
 		) ","))
-	) (cons '!begin (map alters (lambda (alter) (alter id))))))
+	) (begin (if policy (policy schema id true) true) (cons '!begin (map alters (lambda (alter) (alter id)))))))
 
 	/* TODO: ignore comments wherever they occur --> Lexer */
 	(define p (parser (or
@@ -2290,7 +2290,7 @@ frontend expression contracts before publishing executable assignment code. */
 			))
 			"(" (define cols (+ sql_index_column ",")) ")"
 			(? (atom "USING" true) (atom "BTREE" true))
-		) (match tbl '(schema2 t) '('createkey '('table (coalesce schema2 schema) false t false) idx true (cons (quote list) cols) '(session "__memcp_tx") '('list "nulls_not_distinct" false))))
+		) (match tbl '(schema2 t) (begin (if policy (policy (coalesce schema2 schema) t true) true) '('createkey '('table (coalesce schema2 schema) false t false) idx true (cons (quote list) cols) '(session "__memcp_tx") '('list "nulls_not_distinct" false)))))
 		(parser '((atom "CREATE" true)
 			(atom "INDEX" true)
 			(define idx sql_identifier)
@@ -2312,7 +2312,7 @@ frontend expression contracts before publishing executable assignment code. */
 			))
 			(atom "USING" true) (atom "BTREE" true)
 			"(" (define cols (+ sql_index_column ",")) ")"
-		) (match tbl '(schema2 t) '('createkey '('table (coalesce schema2 schema) false t false) idx true (cons (quote list) cols) '(session "__memcp_tx") '('list "nulls_not_distinct" false))))
+		) (match tbl '(schema2 t) (begin (if policy (policy (coalesce schema2 schema) t true) true) '('createkey '('table (coalesce schema2 schema) false t false) idx true (cons (quote list) cols) '(session "__memcp_tx") '('list "nulls_not_distinct" false)))))
 		(parser '((atom "DROP" true) (atom "INDEX" true) (define idx sql_identifier)
 			(atom "ON" true)
 			(define target (or

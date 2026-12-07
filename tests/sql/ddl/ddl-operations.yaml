@@ -1,3 +1,4 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
 # DDL Operations Test Suite
 # Data Definition Language: CREATE, DROP, ALTER operations with affected_rows
 
@@ -386,6 +387,102 @@ test_cases:
   #   sql: "ALTER USER testuser IDENTIFIED BY 'newpassword'"
   #   expect:
   #     affected_rows: 1
+
+  - name: ALTER TABLE records the exact frontend write request
+    setup:
+    - sql: DROP TABLE IF EXISTS ddl_policy_probe
+    - sql: CREATE TABLE ddl_policy_probe(id INT PRIMARY KEY,payload INT)
+    - sql: INSERT INTO ddl_policy_probe VALUES(1,7),(2,8)
+    scm: (begin (define observed (newsession)) (parse_sql "memcp-tests" "ALTER TABLE ddl_policy_probe DROP COLUMN payload" (lambda
+      (database relation write) (!begin (observed "write" (list database relation write)) true)) nil nil) (observed "write"))
+    expect:
+      result:
+      - memcp-tests
+      - ddl_policy_probe
+      - true
+    cleanup:
+    - sql: DROP TABLE IF EXISTS ddl_policy_probe
+  - name: ALTER TABLE obeys a denied frontend write policy
+    setup:
+    - sql: DROP TABLE IF EXISTS ddl_policy_probe
+    - sql: CREATE TABLE ddl_policy_probe(id INT PRIMARY KEY,payload INT)
+    - sql: INSERT INTO ddl_policy_probe VALUES(1,7),(2,8)
+    scm: (begin (define observed (newsession)) (define refused (try (lambda () (!begin (parse_sql "memcp-tests" "ALTER TABLE
+      ddl_policy_probe DROP COLUMN payload" (lambda (database relation write) (!begin (observed "write" (list database relation
+      write)) (if write (error "declaration-write-denied") true))) nil nil) false)) (lambda (cause) (equal? (string cause) "declaration-write-denied"))))
+      (list refused (observed "write")))
+    expect:
+      result:
+      - true
+      - - memcp-tests
+        - ddl_policy_probe
+        - true
+    cleanup:
+    - sql: DROP TABLE IF EXISTS ddl_policy_probe
+  - name: CREATE INDEX suffix records the exact frontend write request
+    setup:
+    - sql: DROP TABLE IF EXISTS ddl_policy_probe
+    - sql: CREATE TABLE ddl_policy_probe(id INT PRIMARY KEY,payload INT)
+    - sql: INSERT INTO ddl_policy_probe VALUES(1,7),(2,8)
+    scm: (begin (define observed (newsession)) (parse_sql "memcp-tests" "CREATE UNIQUE INDEX policy_value ON ddl_policy_probe(payload)
+      USING BTREE" (lambda (database relation write) (!begin (observed "write" (list database relation write)) true)) nil nil)
+      (observed "write"))
+    expect:
+      result:
+      - memcp-tests
+      - ddl_policy_probe
+      - true
+    cleanup:
+    - sql: DROP TABLE IF EXISTS ddl_policy_probe
+  - name: CREATE INDEX suffix obeys a denied frontend write policy
+    setup:
+    - sql: DROP TABLE IF EXISTS ddl_policy_probe
+    - sql: CREATE TABLE ddl_policy_probe(id INT PRIMARY KEY,payload INT)
+    - sql: INSERT INTO ddl_policy_probe VALUES(1,7),(2,8)
+    scm: (begin (define observed (newsession)) (define refused (try (lambda () (!begin (parse_sql "memcp-tests" "CREATE UNIQUE
+      INDEX policy_value ON ddl_policy_probe(payload) USING BTREE" (lambda (database relation write) (!begin (observed "write"
+      (list database relation write)) (if write (error "declaration-write-denied") true))) nil nil) false)) (lambda (cause)
+      (equal? (string cause) "declaration-write-denied")))) (list refused (observed "write")))
+    expect:
+      result:
+      - true
+      - - memcp-tests
+        - ddl_policy_probe
+        - true
+    cleanup:
+    - sql: DROP TABLE IF EXISTS ddl_policy_probe
+  - name: CREATE INDEX prefix records the exact frontend write request
+    setup:
+    - sql: DROP TABLE IF EXISTS ddl_policy_probe
+    - sql: CREATE TABLE ddl_policy_probe(id INT PRIMARY KEY,payload INT)
+    - sql: INSERT INTO ddl_policy_probe VALUES(1,7),(2,8)
+    scm: (begin (define observed (newsession)) (parse_sql "memcp-tests" "CREATE UNIQUE INDEX policy_value ON ddl_policy_probe
+      USING BTREE(payload)" (lambda (database relation write) (!begin (observed "write" (list database relation write)) true))
+      nil nil) (observed "write"))
+    expect:
+      result:
+      - memcp-tests
+      - ddl_policy_probe
+      - true
+    cleanup:
+    - sql: DROP TABLE IF EXISTS ddl_policy_probe
+  - name: CREATE INDEX prefix obeys a denied frontend write policy
+    setup:
+    - sql: DROP TABLE IF EXISTS ddl_policy_probe
+    - sql: CREATE TABLE ddl_policy_probe(id INT PRIMARY KEY,payload INT)
+    - sql: INSERT INTO ddl_policy_probe VALUES(1,7),(2,8)
+    scm: (begin (define observed (newsession)) (define refused (try (lambda () (!begin (parse_sql "memcp-tests" "CREATE UNIQUE
+      INDEX policy_value ON ddl_policy_probe USING BTREE(payload)" (lambda (database relation write) (!begin (observed "write"
+      (list database relation write)) (if write (error "declaration-write-denied") true))) nil nil) false)) (lambda (cause)
+      (equal? (string cause) "declaration-write-denied")))) (list refused (observed "write")))
+    expect:
+      result:
+      - true
+      - - memcp-tests
+        - ddl_policy_probe
+        - true
+    cleanup:
+    - sql: DROP TABLE IF EXISTS ddl_policy_probe
 
 cleanup:
   # Clean up created users to keep suite idempotent
