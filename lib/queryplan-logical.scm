@@ -6979,8 +6979,9 @@ bindings are stable here, unlike mutable SQL session variables. */
 												(null_extend_projection_fields projection
 													(derived_projection_presence only_inner alias projection lateral))
 												projection))
-											(define inner_where (requalify_single_source_expr inner_alias alias
-												(combine_where (qb_where inner) (source_join_expr only_inner))))
+											(define inner_where (rebind_derived_stage_expr stage_rebinding
+												(requalify_single_source_expr inner_alias alias
+													(combine_where (qb_where inner) (source_join_expr only_inner)))))
 											/* The ON predicate tests real rows from the right relation, before
 											NULL extension. Rewriting it through effective_projection would wrap
 											even a key column in IF(IS NULL, NULL, key), hiding equality bounds
@@ -7016,8 +7017,9 @@ bindings are stable here, unlike mutable SQL session variables. */
 														(null_extend_projection_fields projection
 															(derived_projection_presence only_inner alias projection lateral))
 														projection))
-													(define inner_where (requalify_single_source_expr inner_alias alias
-														(combine_where (qb_where inner) (source_join_expr only_inner))))
+													(define inner_where (rebind_derived_stage_expr stage_rebinding
+														(requalify_single_source_expr inner_alias alias
+															(combine_where (qb_where inner) (source_join_expr only_inner)))))
 													/* ON sees candidate rows; only consumers above the LEFT JOIN
 													boundary see the NULL-extended projection. */
 													(define outer_join (rewrite_derived_ref alias projection (source_join_expr src)))
