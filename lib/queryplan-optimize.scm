@@ -8226,36 +8226,34 @@ filter-only aggregate dependencies do not require such a value carrier. */
 				(and (not (nil? dependency))
 					(equal? (qassoc_get (gs_facts dependency) (quote null_semantics) nil) (quote aggregate)))))) false)))
 
+(define annotate_contribution_stage (lambda (catalog graph mapped)
+	(begin
+		(define mapped (if (aggregate_payload_dependency? graph mapped)
+			(group_stage_with_facts mapped (qassoc_set (gs_facts mapped) (quote aggregate-payload-dependency) true)) mapped))
+		(define stable (stable_aggregate_domain graph mapped))
+		(define mapped (if (nil? stable) mapped
+			(group_stage_with_facts mapped (qassoc_set (gs_facts mapped) (quote stable-aggregate-domain) stable))))
+		(define property (invariant_property_cover catalog graph mapped))
+		(define mapped (if (nil? property) mapped
+			(group_stage_with_facts mapped (qassoc_set (gs_facts mapped) (quote invariant-property-cover) property))))
+		(define proof (contribution_domain_proof catalog graph mapped))
+		(define mapped (if (nil? proof) mapped
+			(group_stage_with_facts mapped (qassoc_set (gs_facts mapped) (quote snapshot-fixed-cuts)
+				(ordered_binding_cuts (stage_dependency_closure_using_graph graph mapped)
+					(car proof) (nth proof 4))))))
+		(if (nil? proof) mapped
+			(group_stage_with_facts mapped (qassoc_set
+				(qassoc_set (gs_facts mapped) (quote contribution-domain) proof)
+				(quote snapshot-domains) (list (list (quote snapshot) (nth proof 2)))))))))
+
 (define annotate_contribution_domains (lambda (ir)
 	(begin
 		(define catalog (stage_catalog_with_nested (ir_stages ir)))
 		(define graph (stage_dependency_graph catalog))
-		(define visit (lambda (node)
-			(match node
-				(cons head tail)
-				(begin
-					(define mapped (cons (visit head) (map tail visit)))
-					(if (not (and (symbol? head) (equal? head (quote group-stage)))) mapped
-						(begin
-							(define mapped (if (aggregate_payload_dependency? graph mapped)
-								(group_stage_with_facts mapped (qassoc_set (gs_facts mapped) (quote aggregate-payload-dependency) true)) mapped))
-							(define stable (stable_aggregate_domain graph mapped))
-							(define mapped (if (nil? stable) mapped
-								(group_stage_with_facts mapped (qassoc_set (gs_facts mapped) (quote stable-aggregate-domain) stable))))
-							(define property (invariant_property_cover catalog graph mapped))
-							(define mapped (if (nil? property) mapped
-								(group_stage_with_facts mapped (qassoc_set (gs_facts mapped) (quote invariant-property-cover) property))))
-							(define proof (contribution_domain_proof catalog graph mapped))
-							(define mapped (if (nil? proof) mapped
-								(group_stage_with_facts mapped (qassoc_set (gs_facts mapped) (quote snapshot-fixed-cuts)
-									(ordered_binding_cuts (stage_dependency_closure_using_graph graph mapped)
-										(car proof) (nth proof 4))))))
-							(if (nil? proof) mapped
-								(group_stage_with_facts mapped (qassoc_set
-									(qassoc_set (gs_facts mapped) (quote contribution-domain) proof)
-									(quote snapshot-domains) (list (list (quote snapshot) (nth proof 2)))))))))
-				_ node)))
-		(visit ir))))
+		(map_logical_group_stages ir (lambda (stage)
+			(annotate_contribution_stage catalog graph stage))))))
+
+
 
 /* Only independent, unfiltered literal/placeholder branches can be a runtime
 VALUES domain. Aggregate/domain eligibility is checked by the pipeline before

@@ -1,0 +1,113 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+metadata:
+  description: Contribution analysis respects canonical operators, data and lookup directories
+  isolated: true
+setup:
+- sql: DROP TABLE IF EXISTS annotation_values
+- sql: CREATE TABLE annotation_values (id INT PRIMARY KEY,bucket INT,val INT)
+- sql: INSERT INTO annotation_values VALUES (1,10,7),(2,10,NULL),(3,20,5),(4,NULL,NULL)
+test_cases:
+- name: Quoted relation-shaped SQL values remain literal data during contribution annotation
+  scm: "(begin\n (define col (list (quote get_column) \"a\" false \"id\" false))\n (define source (list \"a\" \"\
+    memcp-tests\" \"annotation_values\" false true))\n (define input (make_query_block \"memcp-tests\" (list source)\
+    \ (list \"id\" col) true nil nil nil nil nil (list) (list) (list)))\n (define stage (make_group_stage \"annotation-count\"\
+    \ input (list) (list col)\n   (list aggregate_count_descriptor) nil (list) (list) nil nil\n   (list (list (quote\
+    \ null_semantics) (quote aggregate))\n     (list (quote result_max_rows_per_partition) 1) (list (quote lookup-keys)\
+    \ (list)))))\n (define root (lambda (fields facts sources) (make_query_block \"memcp-tests\" sources fields\
+    \ true nil nil nil nil nil (list) (list) facts)))\n (define run (lambda (query stages) (annotate_contribution_domains\
+    \ (make_ir (quote select) query stages nil (quote rows)))))\n (define value (list (quote quote) (list (quote\
+    \ group-stage) \"literal-value\")))\n (define query (root (list \"value\" value) (list) (list)))\n (expression_equal?\
+    \ (qb_fields (ir_root (run query (list)))) (qb_fields query)))"
+  expect:
+    result: true
+- name: Saved stage lookup directories remain immutable during contribution annotation
+  scm: "(begin\n (define col (list (quote get_column) \"a\" false \"id\" false))\n (define source (list \"a\" \"\
+    memcp-tests\" \"annotation_values\" false true))\n (define input (make_query_block \"memcp-tests\" (list source)\
+    \ (list \"id\" col) true nil nil nil nil nil (list) (list) (list)))\n (define stage (make_group_stage \"annotation-count\"\
+    \ input (list) (list col)\n   (list aggregate_count_descriptor) nil (list) (list) nil nil\n   (list (list (quote\
+    \ null_semantics) (quote aggregate))\n     (list (quote result_max_rows_per_partition) 1) (list (quote lookup-keys)\
+    \ (list)))))\n (define root (lambda (fields facts sources) (make_query_block \"memcp-tests\" sources fields\
+    \ true nil nil nil nil nil (list) (list) facts)))\n (define run (lambda (query stages) (annotate_contribution_domains\
+    \ (make_ir (quote select) query stages nil (quote rows)))))\n (define facts (list (list (quote stage_catalog)\
+    \ (list stage))\n   (list (quote lowering_catalog) (make_lowering_catalog (list stage)))\n   (list (quote probe_catalog)\
+    \ (list stage)) (list (quote semantic_probe) stage)))\n (define result (run (root (list \"value\" 1) facts (list))\
+    \ (list stage)))\n (reduce (list (quote stage_catalog) (quote lowering_catalog) (quote probe_catalog))\n   (lambda\
+    \ (ok key) (and ok (expression_equal? (qassoc_get (qb_facts (ir_root result)) key nil) (qassoc_get facts key\
+    \ nil)))) true))"
+  expect:
+    result: true
+- name: Actual stages and noncatalog semantic operands still receive contribution analysis
+  scm: "(begin\n (define col (list (quote get_column) \"a\" false \"id\" false))\n (define source (list \"a\" \"\
+    memcp-tests\" \"annotation_values\" false true))\n (define input (make_query_block \"memcp-tests\" (list source)\
+    \ (list \"id\" col) true nil nil nil nil nil (list) (list) (list)))\n (define stage (make_group_stage \"annotation-count\"\
+    \ input (list) (list col)\n   (list aggregate_count_descriptor) nil (list) (list) nil nil\n   (list (list (quote\
+    \ null_semantics) (quote aggregate))\n     (list (quote result_max_rows_per_partition) 1) (list (quote lookup-keys)\
+    \ (list)))))\n (define root (lambda (fields facts sources) (make_query_block \"memcp-tests\" sources fields\
+    \ true nil nil nil nil nil (list) (list) facts)))\n (define run (lambda (query stages) (annotate_contribution_domains\
+    \ (make_ir (quote select) query stages nil (quote rows)))))\n (define facts (list (list (quote stage_catalog)\
+    \ (list stage))\n   (list (quote lowering_catalog) (make_lowering_catalog (list stage)))\n   (list (quote probe_catalog)\
+    \ (list stage)) (list (quote semantic_probe) stage)))\n (define result (run (root (list \"value\" 1) facts (list))\
+    \ (list stage)))\n (and\n  (not (nil? (qassoc_get (gs_facts (car (ir_stages result))) (quote stable-aggregate-domain)\
+    \ nil)))\n  (not (nil? (qassoc_get (gs_facts (qassoc_get (qb_facts (ir_root result)) (quote semantic_probe)\
+    \ nil)) (quote stable-aggregate-domain) nil)))))"
+  expect:
+    result: true
+- name: mysql ordinary contribution analysis preserves complete nullable aggregate rows
+  syntax: mysql
+  sql: SELECT bucket,COUNT(*) AS n,COUNT(val) AS populated,SUM(val) AS total FROM annotation_values GROUP BY bucket
+    ORDER BY CASE WHEN bucket IS NULL THEN 1 ELSE 0 END,bucket
+  expect:
+    rows: 3
+    data:
+    - bucket: 10
+      n: 2
+      populated: 1
+      total: 7
+    - bucket: 20
+      n: 1
+      populated: 1
+      total: 5
+    - bucket: null
+      n: 1
+      populated: 0
+      total: null
+- name: postgresql ordinary contribution analysis preserves complete nullable aggregate rows
+  syntax: postgresql
+  sql: SELECT bucket,COUNT(*) AS n,COUNT(val) AS populated,SUM(val) AS total FROM annotation_values GROUP BY bucket
+    ORDER BY CASE WHEN bucket IS NULL THEN 1 ELSE 0 END,bucket
+  expect:
+    rows: 3
+    data:
+    - bucket: 10
+      n: 2
+      populated: 1
+      total: 7
+    - bucket: 20
+      n: 1
+      populated: 1
+      total: 5
+    - bucket: null
+      n: 1
+      populated: 0
+      total: null
+- name: tsql ordinary contribution analysis preserves complete nullable aggregate rows
+  syntax: tsql
+  sql: SELECT bucket,COUNT(*) AS n,COUNT(val) AS populated,SUM(val) AS total FROM annotation_values GROUP BY bucket
+    ORDER BY CASE WHEN bucket IS NULL THEN 1 ELSE 0 END,bucket
+  expect:
+    rows: 3
+    data:
+    - bucket: 10
+      n: 2
+      populated: 1
+      total: 7
+    - bucket: 20
+      n: 1
+      populated: 1
+      total: 5
+    - bucket: null
+      n: 1
+      populated: 0
+      total: null
+cleanup:
+- sql: DROP TABLE IF EXISTS annotation_values
