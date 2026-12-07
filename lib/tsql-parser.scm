@@ -3041,10 +3041,14 @@ that context explicitly; stored views refuse this scalar before publication. */
 			(define sources (if (nil? from) '() (merge from)))
 
 			(define distinct_preserved_by_group (and distinct
-				(and (not (nil? group))
-					(and (not (empty_list? group))
-						(reduce group (lambda (preserved expr)
-							(and preserved (contains? projected_exprs expr))) true)))))
+				(or
+					(and (empty_list? group)
+						(reduce projected_exprs (lambda (found expr)
+							(or found (expr_has_local_aggregates? expr))) false))
+					(and (not (nil? group))
+						(and (not (empty_list? group))
+							(reduce group (lambda (preserved expr)
+								(and preserved (contains? projected_exprs expr))) true))))))
 			(list (quote query-block) schema sources fields condition
 				(if (and distinct (not distinct_preserved_by_group)) projected_exprs group)
 				having

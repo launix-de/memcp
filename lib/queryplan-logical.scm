@@ -3717,7 +3717,10 @@ without separately proving two-valued semantics. */
 		(if (not (scalar_aggregate_supported? inner))
 			(neumann_fail "untangle_query" "scalar aggregate group-stage(D) currently supports one plain inner query-block")
 			true)
-		(define value_expr (query_block_first_expr inner))
+		/* Resolve the actual bound inner/ancestor declarations before aggregate
+		identity/extraction. Scalar metadata reads do not compile the child formula. */
+		(define value_expr (sql_type_formula
+			(merge (list (qb_sources inner) outer_sources)) (query_block_first_expr inner)))
 		(define analysis (analyze_query_correlations inner outer_sources
 			exists_correlation_pair (session_domain_pairs inner) true))
 		(define inner_src (qassoc_get analysis (quote inner_src) nil))

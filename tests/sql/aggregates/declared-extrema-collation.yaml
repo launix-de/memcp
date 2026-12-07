@@ -1,0 +1,536 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  description: Ordinary character extrema consume declared SQL collation after binding; windows separate
+  isolated: true
+setup:
+- sql: DROP VIEW IF EXISTS collated_extrema_postgresql_view
+- sql: DROP VIEW IF EXISTS collated_extrema_tsql_view
+- sql: DROP VIEW IF EXISTS collated_extrema_repeated_view
+- sql: DROP VIEW IF EXISTS collated_extrema_view
+- sql: DROP TABLE IF EXISTS collated_extrema
+- sql: DROP TABLE IF EXISTS collated_multiplicity
+- sql: CREATE TABLE collated_extrema(id INT,g INT,c_ci VARCHAR(16) COLLATE utf8mb4_general_ci,c_bin VARCHAR(16) COLLATE utf8mb4_bin,n INT)
+- sql: INSERT INTO collated_extrema VALUES(1,1,'B','B',10),(2,1,'a','a',20),(3,1,'a','a',30),(4,1,NULL,NULL,NULL),(5,2,'d','d',-3),(6,2,'C','C',40),(7,2,NULL,NULL,NULL),(8,3,NULL,NULL,NULL)
+- sql: CREATE TABLE collated_multiplicity(g INT,copy_no INT)
+- sql: INSERT INTO collated_multiplicity VALUES(1,1),(1,2),(2,3)
+- sql: CREATE VIEW collated_extrema_view AS SELECT g,MIN(c_ci) AS lo,MAX(c_ci) AS hi FROM collated_extrema GROUP BY g
+- sql: CREATE VIEW collated_extrema_postgresql_view AS SELECT g,MIN(c_ci) AS lo,MAX(c_ci) AS hi FROM collated_extrema GROUP BY g
+  syntax: postgresql
+- sql: CREATE VIEW collated_extrema_tsql_view AS SELECT g,MIN(c_ci) AS lo,MAX(c_ci) AS hi FROM collated_extrema GROUP BY g
+  syntax: tsql
+- sql: CREATE VIEW collated_extrema_repeated_view AS SELECT MIN(c_ci) AS lo1,MIN(c_ci) AS lo2,MAX(c_ci) AS hi FROM collated_extrema WHERE g=1
+test_cases:
+- name: Declared general and binary extrema mysql
+  sql: SELECT MIN(c_ci) AS lo,MAX(c_ci) AS hi,MIN(c_bin) AS binary_lo,MAX(c_bin) AS binary_hi FROM collated_extrema WHERE g=1
+  syntax: mysql
+  expect:
+    rows: 1
+    data:
+    - lo: a
+      hi: B
+      binary_lo: B
+      binary_hi: a
+- name: Grouped values and NULL-only group mysql
+  sql: SELECT g,MIN(c_ci) AS lo,MAX(c_ci) AS hi,COUNT(*) AS n FROM collated_extrema GROUP BY g ORDER BY g
+  syntax: mysql
+  expect:
+    rows: 3
+    data:
+    - g: 1
+      lo: a
+      hi: B
+      n: 4
+    - g: 2
+      lo: C
+      hi: d
+      n: 3
+    - g: 3
+      lo: null
+      hi: null
+      n: 1
+- name: Empty ordinary domain remains NULL mysql
+  sql: SELECT MIN(c_ci) AS lo,MAX(c_ci) AS hi FROM collated_extrema WHERE id=99
+  syntax: mysql
+  expect:
+    rows: 1
+    data:
+    - lo: null
+      hi: null
+- name: LEFT join keeps the full bag before aggregation mysql
+  sql: SELECT t.g,MIN(t.c_ci) AS lo,MAX(t.c_ci) AS hi,COUNT(*) AS n FROM collated_extrema t LEFT JOIN collated_multiplicity m ON t.g=m.g GROUP BY t.g ORDER BY t.g
+  syntax: mysql
+  expect:
+    rows: 3
+    data:
+    - g: 1
+      lo: a
+      hi: B
+      n: 8
+    - g: 2
+      lo: C
+      hi: d
+      n: 3
+    - g: 3
+      lo: null
+      hi: null
+      n: 1
+- name: SELECT DISTINCT keeps ordinary aggregate semantics mysql
+  sql: SELECT DISTINCT MIN(c_ci) AS lo,MAX(c_ci) AS hi FROM collated_extrema WHERE g=1
+  syntax: mysql
+  expect:
+    rows: 1
+    data:
+    - lo: a
+      hi: B
+- name: Nested scalar extrema keep their producer collation mysql
+  sql: SELECT (SELECT MIN(c_ci) FROM collated_extrema WHERE g=1) AS lo,(SELECT MAX(c_ci) FROM collated_extrema WHERE g=1) AS hi
+  syntax: mysql
+  expect:
+    rows: 1
+    data:
+    - lo: a
+      hi: B
+- name: Numeric extrema retain their existing reducer mysql
+  sql: SELECT MIN(n) AS lo,MAX(n) AS hi FROM collated_extrema
+  syntax: mysql
+  expect:
+    rows: 1
+    data:
+    - lo: -3
+      hi: 40
+- name: Unsupported DISTINCT operand grammar is not broadened mysql
+  sql: SELECT MIN(DISTINCT c_ci) AS lo FROM collated_extrema
+  syntax: mysql
+  expect:
+    error: true
+- name: Declared general and binary extrema postgresql
+  sql: SELECT MIN(c_ci) AS lo,MAX(c_ci) AS hi,MIN(c_bin) AS binary_lo,MAX(c_bin) AS binary_hi FROM collated_extrema WHERE g=1
+  syntax: postgresql
+  expect:
+    rows: 1
+    data:
+    - lo: a
+      hi: B
+      binary_lo: B
+      binary_hi: a
+- name: Grouped values and NULL-only group postgresql
+  sql: SELECT g,MIN(c_ci) AS lo,MAX(c_ci) AS hi,COUNT(*) AS n FROM collated_extrema GROUP BY g ORDER BY g
+  syntax: postgresql
+  expect:
+    rows: 3
+    data:
+    - g: 1
+      lo: a
+      hi: B
+      n: 4
+    - g: 2
+      lo: C
+      hi: d
+      n: 3
+    - g: 3
+      lo: null
+      hi: null
+      n: 1
+- name: Empty ordinary domain remains NULL postgresql
+  sql: SELECT MIN(c_ci) AS lo,MAX(c_ci) AS hi FROM collated_extrema WHERE id=99
+  syntax: postgresql
+  expect:
+    rows: 1
+    data:
+    - lo: null
+      hi: null
+- name: LEFT join keeps the full bag before aggregation postgresql
+  sql: SELECT t.g,MIN(t.c_ci) AS lo,MAX(t.c_ci) AS hi,COUNT(*) AS n FROM collated_extrema t LEFT JOIN collated_multiplicity m ON t.g=m.g GROUP BY t.g ORDER BY t.g
+  syntax: postgresql
+  expect:
+    rows: 3
+    data:
+    - g: 1
+      lo: a
+      hi: B
+      n: 8
+    - g: 2
+      lo: C
+      hi: d
+      n: 3
+    - g: 3
+      lo: null
+      hi: null
+      n: 1
+- name: SELECT DISTINCT keeps ordinary aggregate semantics postgresql
+  sql: SELECT DISTINCT MIN(c_ci) AS lo,MAX(c_ci) AS hi FROM collated_extrema WHERE g=1
+  syntax: postgresql
+  expect:
+    rows: 1
+    data:
+    - lo: a
+      hi: B
+- name: Nested scalar extrema keep their producer collation postgresql
+  sql: SELECT (SELECT MIN(c_ci) FROM collated_extrema WHERE g=1) AS lo,(SELECT MAX(c_ci) FROM collated_extrema WHERE g=1) AS hi
+  syntax: postgresql
+  expect:
+    rows: 1
+    data:
+    - lo: a
+      hi: B
+- name: Numeric extrema retain their existing reducer postgresql
+  sql: SELECT MIN(n) AS lo,MAX(n) AS hi FROM collated_extrema
+  syntax: postgresql
+  expect:
+    rows: 1
+    data:
+    - lo: -3
+      hi: 40
+- name: Unsupported DISTINCT operand grammar is not broadened postgresql
+  sql: SELECT MIN(DISTINCT c_ci) AS lo FROM collated_extrema
+  syntax: postgresql
+  expect:
+    error: true
+- name: Declared general and binary extrema tsql
+  sql: SELECT MIN(c_ci) AS lo,MAX(c_ci) AS hi,MIN(c_bin) AS binary_lo,MAX(c_bin) AS binary_hi FROM collated_extrema WHERE g=1
+  syntax: tsql
+  expect:
+    rows: 1
+    data:
+    - lo: a
+      hi: B
+      binary_lo: B
+      binary_hi: a
+- name: Grouped values and NULL-only group tsql
+  sql: SELECT g,MIN(c_ci) AS lo,MAX(c_ci) AS hi,COUNT(*) AS n FROM collated_extrema GROUP BY g ORDER BY g
+  syntax: tsql
+  expect:
+    rows: 3
+    data:
+    - g: 1
+      lo: a
+      hi: B
+      n: 4
+    - g: 2
+      lo: C
+      hi: d
+      n: 3
+    - g: 3
+      lo: null
+      hi: null
+      n: 1
+- name: Empty ordinary domain remains NULL tsql
+  sql: SELECT MIN(c_ci) AS lo,MAX(c_ci) AS hi FROM collated_extrema WHERE id=99
+  syntax: tsql
+  expect:
+    rows: 1
+    data:
+    - lo: null
+      hi: null
+- name: LEFT join keeps the full bag before aggregation tsql
+  sql: SELECT t.g,MIN(t.c_ci) AS lo,MAX(t.c_ci) AS hi,COUNT(*) AS n FROM collated_extrema t LEFT JOIN collated_multiplicity m ON t.g=m.g GROUP BY t.g ORDER BY t.g
+  syntax: tsql
+  expect:
+    rows: 3
+    data:
+    - g: 1
+      lo: a
+      hi: B
+      n: 8
+    - g: 2
+      lo: C
+      hi: d
+      n: 3
+    - g: 3
+      lo: null
+      hi: null
+      n: 1
+- name: SELECT DISTINCT keeps ordinary aggregate semantics tsql
+  sql: SELECT DISTINCT MIN(c_ci) AS lo,MAX(c_ci) AS hi FROM collated_extrema WHERE g=1
+  syntax: tsql
+  expect:
+    rows: 1
+    data:
+    - lo: a
+      hi: B
+- name: Nested scalar extrema keep their producer collation tsql
+  sql: SELECT (SELECT MIN(c_ci) FROM collated_extrema WHERE g=1) AS lo,(SELECT MAX(c_ci) FROM collated_extrema WHERE g=1) AS hi
+  syntax: tsql
+  expect:
+    rows: 1
+    data:
+    - lo: a
+      hi: B
+- name: Numeric extrema retain their existing reducer tsql
+  sql: SELECT MIN(n) AS lo,MAX(n) AS hi FROM collated_extrema
+  syntax: tsql
+  expect:
+    rows: 1
+    data:
+    - lo: -3
+      hi: 40
+- name: Unsupported DISTINCT operand grammar is not broadened tsql
+  sql: SELECT MIN(DISTINCT c_ci) AS lo FROM collated_extrema
+  syntax: tsql
+  expect:
+    error: true
+- name: A stored view retains the compiled comparison contract
+  sql: SELECT g,lo,hi FROM collated_extrema_view ORDER BY g
+  syntax: mysql
+  expect:
+    rows: 3
+    data:
+    - g: 1
+      lo: a
+      hi: B
+    - g: 2
+      lo: C
+      hi: d
+    - g: 3
+      lo: null
+      hi: null
+- name: The same view can be read again with complete values
+  sql: SELECT g,lo,hi FROM collated_extrema_view ORDER BY g
+  syntax: mysql
+  expect:
+    rows: 3
+    data:
+    - g: 1
+      lo: a
+      hi: B
+    - g: 2
+      lo: C
+      hi: d
+    - g: 3
+      lo: null
+      hi: null
+- name: Stored view uses the same collation across postgresql
+  sql: SELECT g,lo,hi FROM collated_extrema_view ORDER BY g
+  syntax: postgresql
+  expect:
+    rows: 3
+    data:
+    - g: 1
+      lo: a
+      hi: B
+    - g: 2
+      lo: C
+      hi: d
+    - g: 3
+      lo: null
+      hi: null
+- name: Stored view uses the same collation across tsql
+  sql: SELECT g,lo,hi FROM collated_extrema_view ORDER BY g
+  syntax: tsql
+  expect:
+    rows: 3
+    data:
+    - g: 1
+      lo: a
+      hi: B
+    - g: 2
+      lo: C
+      hi: d
+    - g: 3
+      lo: null
+      hi: null
+- name: A postgresql writer view survives its stored IR roundtrip
+  sql: SELECT g,lo,hi FROM collated_extrema_postgresql_view ORDER BY g
+  syntax: postgresql
+  expect:
+    rows: 3
+    data:
+    - g: 1
+      lo: a
+      hi: B
+    - g: 2
+      lo: C
+      hi: d
+    - g: 3
+      lo: null
+      hi: null
+- name: A tsql writer view survives its stored IR roundtrip
+  sql: SELECT g,lo,hi FROM collated_extrema_tsql_view ORDER BY g
+  syntax: tsql
+  expect:
+    rows: 3
+    data:
+    - g: 1
+      lo: a
+      hi: B
+    - g: 2
+      lo: C
+      hi: d
+    - g: 3
+      lo: null
+      hi: null
+- name: Repeated MIN in stored IR shares one semantic recipe
+  sql: SELECT lo1,lo2,hi FROM collated_extrema_repeated_view
+  syntax: mysql
+  expect:
+    rows: 1
+    data:
+    - lo1: a
+      lo2: a
+      hi: B
+- name: Native and symbol reducers retain NULL and direct tie contracts
+  scm: |-
+    (map (list min (quote min) max (quote max)) (lambda (reducer) (begin
+     (define info (sql_aggregate_info (quote aggregate)
+      (list (sql_info "value" (list "VARCHAR" (list 16)) (list "utf8mb4_general_ci" 2))
+       (sql_info reducer "any" nil) (sql_info nil "NULL" nil))))
+     (define fn (eval (nth (sql_info_formula info) 2)))
+     (list (fn nil "a") (fn "B" nil) (fn "B" "a") (fn "a" "B") (fn "a" "A")
+      (sql_info_datatype info) (sql_info_collation info)))))
+  expect:
+    result:
+    - - a
+      - B
+      - a
+      - a
+      - a
+      - - VARCHAR
+        - - 16
+      - - utf8mb4_general_ci
+        - 2
+    - - a
+      - B
+      - a
+      - a
+      - a
+      - - VARCHAR
+        - - 16
+      - - utf8mb4_general_ci
+        - 2
+    - - a
+      - B
+      - B
+      - B
+      - a
+      - - VARCHAR
+        - - 16
+      - - utf8mb4_general_ci
+        - 2
+    - - a
+      - B
+      - B
+      - B
+      - a
+      - - VARCHAR
+        - - 16
+      - - utf8mb4_general_ci
+        - 2
+- name: Binary numeric temporal and unknown input keep native reducer identity
+  scm: |-
+    (map (list
+     (sql_info "a" "VARCHAR" (list "bin" 2))
+     (sql_info "a" "VARCHAR" (list "utf8mb4_bin" 2))
+     (sql_info 1 "BIGINT" nil)
+     (sql_info (quote value) "DATE" nil)
+     (sql_info (quote value) "any" nil)) (lambda (input) (begin
+      (define info (sql_aggregate_info (quote aggregate) (list input (sql_info min "any" nil) (sql_info nil "NULL" nil))))
+      (list (identical? (nth (sql_info_formula info) 2) min) (sql_info_datatype info) (sql_info_collation info)))))
+  expect:
+    result:
+    - - true
+      - VARCHAR
+      - - bin
+        - 2
+    - - true
+      - VARCHAR
+      - - utf8mb4_bin
+        - 2
+    - - true
+      - BIGINT
+      - null
+    - - true
+      - DATE
+      - null
+    - - true
+      - any
+      - null
+- name: Repeated typing recognizes only the certified reducer AST
+  scm: |-
+    (begin
+     (define input (sql_info "a" (list "VARCHAR" (list 16)) (list "utf8mb4_general_ci" 2)))
+     (define first (sql_aggregate_info (quote aggregate) (list input (sql_info min "any" nil) (sql_info nil "NULL" nil))))
+     (define second (sql_aggregate_info (quote aggregate) (list input (sql_info (nth (sql_info_formula first) 2) "any" nil) (sql_info nil "NULL" nil))))
+     (list (expression_equal? (sql_info_formula first) (sql_info_formula second))
+      (sql_info_datatype second) (sql_info_collation second)))
+  expect:
+    result:
+    - true
+    - - VARCHAR
+      - - 16
+    - - utf8mb4_general_ci
+      - 2
+- name: Captured callback lookalikes are neither executed nor reclassified
+  scm: |-
+    (begin
+     (define state (newsession)) (state "n" 0)
+     (define callback (lambda (a b) (begin (state "n" (+ 1 (state "n"))) false)))
+     (define fake (sql_collated_extremum_reducer callback false))
+     (define info (sql_aggregate_info (quote aggregate)
+      (list (sql_info "a" "VARCHAR" (list "utf8mb4_general_ci" 2)) (sql_info fake "any" nil) (sql_info nil "NULL" nil))))
+     (list (identical? fake (nth (sql_info_formula info) 2)) (sql_info_datatype info) (state "n")))
+  expect:
+    result:
+    - true
+    - any
+    - 0
+- name: Actual row callback evaluates the mapped source once including NULL
+  scm: |-
+    (begin
+     (define state (newsession)) (state "n" 0)
+     (define source (lambda (value) (begin (state "n" (+ 1 (state "n"))) value)))
+     (define mapped (list source (quote item)))
+     (define info (sql_aggregate_info (quote aggregate)
+      (list (sql_info mapped "VARCHAR" (list "utf8mb4_general_ci" 2)) (sql_info min "any" nil) (sql_info nil "NULL" nil))))
+     (define callback (eval (scan_mapreduce_expr (list (quote item)) (nth (sql_info_formula info) 2) (cadr (sql_info_formula info)))))
+     (define result (reduce (list "B" "a" nil "a") (lambda (acc value) (callback acc value)) nil))
+     (list result (state "n")))
+  expect:
+    result:
+    - a
+    - 4
+- name: Existing merge precedence and explicit conflicts remain exact
+  scm: |-
+    (list
+     (sql_merge_collation nil (list "x_ci" 2))
+     (sql_merge_collation (list "utf8mb4_general_ci" 2) (list "utf8mb4_bin" 2))
+     (sql_merge_collation (list "binary" 2) (list "x_ci" 2))
+     (try (lambda () (sql_merge_collation (list "a_ci" 0) (list "b_ci" 0))) (lambda (cause) (list "conflict" (strlike (string cause) "%Illegal mix of explicit collations%")))))
+  expect:
+    result:
+    - - x_ci
+      - 2
+    - - utf8mb4_bin
+      - 2
+    - - binary
+      - 2
+    - - conflict
+      - true
+- name: An optional finalizer retains its actual once-only owner
+  scm: |-
+    (begin
+     (define state (newsession)) (state "n" 0)
+     (define finish (lambda (value) (begin (state "n" (+ 1 (state "n"))) (concat "[" value "]"))))
+     (define info (sql_aggregate_info (quote aggregate)
+      (list (sql_info "a" "VARCHAR" (list "utf8mb4_general_ci" 2))
+       (sql_info min "any" nil) (sql_info nil "NULL" nil) (sql_info finish "any" nil))))
+     (define ag (cdr (sql_info_formula info)))
+     (define fn (eval (nth ag 1)))
+     (define value (fn "B" "a"))
+     (define before (state "n"))
+     (define result (eval (aggregate_finalize_expr ag value)))
+     (list result before (state "n") (identical? (nth ag 3) finish)))
+  expect:
+    result:
+    - '[a]'
+    - 0
+    - 1
+    - true
+cleanup:
+- sql: DROP VIEW IF EXISTS collated_extrema_postgresql_view
+- sql: DROP VIEW IF EXISTS collated_extrema_tsql_view
+- sql: DROP VIEW IF EXISTS collated_extrema_repeated_view
+- sql: DROP VIEW IF EXISTS collated_extrema_view
+- sql: DROP TABLE IF EXISTS collated_extrema
+- sql: DROP TABLE IF EXISTS collated_multiplicity

@@ -1,0 +1,133 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The existing general_ci relation ranks letters before other characters.
+metadata:
+  version: '1.0'
+  description: Declared extrema in stored views survive actual restart and fresh source
+    mutations
+  isolated: true
+setup:
+- sql: DROP VIEW IF EXISTS aex_restart_mysql
+- sql: DROP VIEW IF EXISTS aex_restart_pg
+- sql: DROP VIEW IF EXISTS aex_restart_tsql
+- sql: DROP TABLE IF EXISTS aex_restart_values
+- sql: CREATE TABLE aex_restart_values(g INT,word VARCHAR(16) COLLATE utf8mb4_general_ci)
+- sql: INSERT INTO aex_restart_values VALUES(1,'a'),(1,'B'),(2,'C'),(2,'d'),(3,NULL)
+- syntax: mysql
+  sql: CREATE VIEW aex_restart_mysql AS SELECT g,MIN(word) AS lo,MAX(word) AS hi,COUNT(*)
+    AS n FROM aex_restart_values GROUP BY g
+- syntax: postgresql
+  sql: CREATE VIEW aex_restart_pg AS SELECT g,MIN(word) AS lo,MAX(word) AS hi,COUNT(*)
+    AS n FROM aex_restart_values GROUP BY g
+- syntax: tsql
+  sql: CREATE VIEW aex_restart_tsql AS SELECT g,MIN(word) AS lo,MAX(word) AS hi,COUNT(*)
+    AS n FROM aex_restart_values GROUP BY g
+test_cases:
+- name: Existing declared relation selects letter and nonletter order
+  scm: (list ((collate "utf8mb4_general_ci" false) "0" "a") ((collate "utf8mb4_general_ci"
+    false) "a" "0") (sort (list "0" "a" "B") (collate "utf8mb4_general_ci" false)))
+  expect:
+    result:
+    - false
+    - true
+    - - a
+      - B
+      - '0'
+- name: Declared extrema view before restart mysql
+  syntax: mysql
+  sql: SELECT g,lo,hi,n FROM aex_restart_mysql ORDER BY g
+  expect:
+    rows: 3
+    data: &id001
+    - g: 1
+      lo: a
+      hi: B
+      n: 2
+    - g: 2
+      lo: C
+      hi: d
+      n: 2
+    - g: 3
+      lo: null
+      hi: null
+      n: 1
+- name: Declared extrema view before restart postgresql
+  syntax: postgresql
+  sql: SELECT g,lo,hi,n FROM aex_restart_pg ORDER BY g
+  expect:
+    rows: 3
+    data: *id001
+- name: Declared extrema view before restart tsql
+  syntax: tsql
+  sql: SELECT g,lo,hi,n FROM aex_restart_tsql ORDER BY g
+  expect:
+    rows: 3
+    data: *id001
+- name: Restart actual stored view definitions and group inputs
+  sql: SHUTDOWN
+  restart_timeout: 90
+  expect:
+    rows: 0
+- name: Fresh writes invalidate every restored aggregate reader
+  sql: INSERT INTO aex_restart_values VALUES(1,'0'),(2,'Z')
+  expect:
+    affected_rows: 2
+- name: Restored extrema view rebinds and sees fresh writes aex_restart_mysql
+  syntax: postgresql
+  sql: SELECT g,lo,hi,n FROM aex_restart_mysql ORDER BY g
+  expect:
+    rows: 3
+    data:
+    - g: 1
+      lo: a
+      hi: '0'
+      n: 3
+    - g: 2
+      lo: C
+      hi: Z
+      n: 3
+    - g: 3
+      lo: null
+      hi: null
+      n: 1
+- name: Restored extrema view rebinds and sees fresh writes aex_restart_pg
+  syntax: tsql
+  sql: SELECT g,lo,hi,n FROM aex_restart_pg ORDER BY g
+  expect:
+    rows: 3
+    data:
+    - g: 1
+      lo: a
+      hi: '0'
+      n: 3
+    - g: 2
+      lo: C
+      hi: Z
+      n: 3
+    - g: 3
+      lo: null
+      hi: null
+      n: 1
+- name: Restored extrema view rebinds and sees fresh writes aex_restart_tsql
+  syntax: mysql
+  sql: SELECT g,lo,hi,n FROM aex_restart_tsql ORDER BY g
+  expect:
+    rows: 3
+    data:
+    - g: 1
+      lo: a
+      hi: '0'
+      n: 3
+    - g: 2
+      lo: C
+      hi: Z
+      n: 3
+    - g: 3
+      lo: null
+      hi: null
+      n: 1
+cleanup:
+- sql: DROP VIEW IF EXISTS aex_restart_mysql
+- sql: DROP VIEW IF EXISTS aex_restart_pg
+- sql: DROP VIEW IF EXISTS aex_restart_tsql
+- sql: DROP TABLE IF EXISTS aex_restart_values

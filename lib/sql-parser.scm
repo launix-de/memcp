@@ -1434,10 +1434,14 @@ frontend expression contracts before publishing executable assignment code. */
 			projected. Preserve that explicit group instead of replacing it with the
 			DISTINCT projection (which may contain aggregate expressions). */
 			(define distinct_preserved_by_group (and distinct
-				(and (not (nil? group))
-					(and (not (empty_list? group))
-						(reduce group (lambda (preserved expr)
-							(and preserved (contains? projected_exprs expr))) true)))))
+				(or
+					(and (empty_list? group)
+						(reduce projected_exprs (lambda (found expr)
+							(or found (expr_has_local_aggregates? expr))) false))
+					(and (not (nil? group))
+						(and (not (empty_list? group))
+							(reduce group (lambda (preserved expr)
+								(and preserved (contains? projected_exprs expr))) true))))))
 			(list (quote query-block) schema sources (merge cols) condition
 				(if (and distinct (not distinct_preserved_by_group)) projected_exprs group)
 				having order limit offset '() '()

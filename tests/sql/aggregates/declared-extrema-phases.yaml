@@ -1,0 +1,161 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  description: Bound aggregate formulas are compiled before publication and scalar descriptor extraction
+  isolated: true
+setup:
+- sql: DROP TABLE IF EXISTS extrema_phase_source
+- sql: DROP TABLE IF EXISTS extrema_phase_keys
+- sql: CREATE TABLE extrema_phase_source(id INT,g INT,c_ci VARCHAR(16) COLLATE utf8mb4_general_ci,c_bin VARCHAR(16) COLLATE utf8mb4_bin)
+- sql: INSERT INTO extrema_phase_source VALUES(1,1,'B','B'),(2,1,'a','a'),(3,1,'a','a'),(4,1,NULL,NULL),(5,2,'d','d'),(6,2,'C','C'),(7,2,NULL,NULL),(8,3,NULL,NULL)
+- sql: CREATE TABLE extrema_phase_keys(g INT)
+- sql: INSERT INTO extrema_phase_keys VALUES(1),(2),(3)
+test_cases:
+- name: DISTINCT global aggregate preserves the empty-domain row mysql
+  sql: SELECT DISTINCT MIN(c_ci) AS lo,MAX(c_ci) AS hi,COUNT(*) AS n FROM extrema_phase_source WHERE id=99
+  syntax: mysql
+  expect:
+    rows: 1
+    data:
+    - lo: null
+      hi: null
+      n: 0
+- name: Correlated scalar extrema read their actual declared source mysql
+  sql: SELECT k.g,(SELECT MIN(t.c_ci) FROM extrema_phase_source t WHERE t.g=k.g) AS lo,(SELECT MAX(t.c_ci) FROM extrema_phase_source t WHERE t.g=k.g) AS hi FROM extrema_phase_keys k ORDER BY k.g
+  syntax: mysql
+  expect:
+    rows: 3
+    data:
+    - g: 1
+      lo: a
+      hi: B
+    - g: 2
+      lo: C
+      hi: d
+    - g: 3
+      lo: null
+      hi: null
+- name: Separate child aliases retain their distinct lexical bindings mysql
+  sql: SELECT s.g,(SELECT MIN(s.c_ci) FROM extrema_phase_source s WHERE s.g=1) AS lo,(SELECT MAX(s.c_ci) FROM extrema_phase_source s WHERE s.g=2) AS hi FROM extrema_phase_keys s ORDER BY s.g
+  syntax: mysql
+  expect:
+    rows: 3
+    data:
+    - g: 1
+      lo: a
+      hi: d
+    - g: 2
+      lo: a
+      hi: d
+    - g: 3
+      lo: a
+      hi: d
+- name: DISTINCT global aggregate preserves the input bag and binary reducer mysql
+  sql: SELECT DISTINCT MIN(c_bin) AS lo,MAX(c_bin) AS hi,COUNT(*) AS n FROM extrema_phase_source WHERE g=1
+  syntax: mysql
+  expect:
+    rows: 1
+    data:
+    - lo: B
+      hi: a
+      n: 4
+- name: DISTINCT global aggregate preserves the empty-domain row postgresql
+  sql: SELECT DISTINCT MIN(c_ci) AS lo,MAX(c_ci) AS hi,COUNT(*) AS n FROM extrema_phase_source WHERE id=99
+  syntax: postgresql
+  expect:
+    rows: 1
+    data:
+    - lo: null
+      hi: null
+      n: 0
+- name: Correlated scalar extrema read their actual declared source postgresql
+  sql: SELECT k.g,(SELECT MIN(t.c_ci) FROM extrema_phase_source t WHERE t.g=k.g) AS lo,(SELECT MAX(t.c_ci) FROM extrema_phase_source t WHERE t.g=k.g) AS hi FROM extrema_phase_keys k ORDER BY k.g
+  syntax: postgresql
+  expect:
+    rows: 3
+    data:
+    - g: 1
+      lo: a
+      hi: B
+    - g: 2
+      lo: C
+      hi: d
+    - g: 3
+      lo: null
+      hi: null
+- name: Separate child aliases retain their distinct lexical bindings postgresql
+  sql: SELECT s.g,(SELECT MIN(s.c_ci) FROM extrema_phase_source s WHERE s.g=1) AS lo,(SELECT MAX(s.c_ci) FROM extrema_phase_source s WHERE s.g=2) AS hi FROM extrema_phase_keys s ORDER BY s.g
+  syntax: postgresql
+  expect:
+    rows: 3
+    data:
+    - g: 1
+      lo: a
+      hi: d
+    - g: 2
+      lo: a
+      hi: d
+    - g: 3
+      lo: a
+      hi: d
+- name: DISTINCT global aggregate preserves the input bag and binary reducer postgresql
+  sql: SELECT DISTINCT MIN(c_bin) AS lo,MAX(c_bin) AS hi,COUNT(*) AS n FROM extrema_phase_source WHERE g=1
+  syntax: postgresql
+  expect:
+    rows: 1
+    data:
+    - lo: B
+      hi: a
+      n: 4
+- name: DISTINCT global aggregate preserves the empty-domain row tsql
+  sql: SELECT DISTINCT MIN(c_ci) AS lo,MAX(c_ci) AS hi,COUNT(*) AS n FROM extrema_phase_source WHERE id=99
+  syntax: tsql
+  expect:
+    rows: 1
+    data:
+    - lo: null
+      hi: null
+      n: 0
+- name: Correlated scalar extrema read their actual declared source tsql
+  sql: SELECT k.g,(SELECT MIN(t.c_ci) FROM extrema_phase_source t WHERE t.g=k.g) AS lo,(SELECT MAX(t.c_ci) FROM extrema_phase_source t WHERE t.g=k.g) AS hi FROM extrema_phase_keys k ORDER BY k.g
+  syntax: tsql
+  expect:
+    rows: 3
+    data:
+    - g: 1
+      lo: a
+      hi: B
+    - g: 2
+      lo: C
+      hi: d
+    - g: 3
+      lo: null
+      hi: null
+- name: Separate child aliases retain their distinct lexical bindings tsql
+  sql: SELECT s.g,(SELECT MIN(s.c_ci) FROM extrema_phase_source s WHERE s.g=1) AS lo,(SELECT MAX(s.c_ci) FROM extrema_phase_source s WHERE s.g=2) AS hi FROM extrema_phase_keys s ORDER BY s.g
+  syntax: tsql
+  expect:
+    rows: 3
+    data:
+    - g: 1
+      lo: a
+      hi: d
+    - g: 2
+      lo: a
+      hi: d
+    - g: 3
+      lo: a
+      hi: d
+- name: DISTINCT global aggregate preserves the input bag and binary reducer tsql
+  sql: SELECT DISTINCT MIN(c_bin) AS lo,MAX(c_bin) AS hi,COUNT(*) AS n FROM extrema_phase_source WHERE g=1
+  syntax: tsql
+  expect:
+    rows: 1
+    data:
+    - lo: B
+      hi: a
+      n: 4
+cleanup:
+- sql: DROP TABLE IF EXISTS extrema_phase_source
+- sql: DROP TABLE IF EXISTS extrema_phase_keys
