@@ -2746,6 +2746,11 @@ func (c *column) UpdateSanitizer() {
 					panic("cannot convert string to DECIMAL for column " + name + ": " + v.String())
 				}
 			}
+			// An integer is already normalized for a declared scale of zero.
+			// A binary64 round trip would discard bits before storage or WAL.
+			if len(dims) >= 2 && dims[1] == 0 && v.IsInt() {
+				return v
+			}
 			f := v.Float()
 			if len(dims) >= 2 && dims[1] == 0 {
 				// DECIMAL(n,0) → round to integer
