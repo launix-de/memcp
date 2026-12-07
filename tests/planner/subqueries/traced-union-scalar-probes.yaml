@@ -1002,6 +1002,39 @@ test_cases:
     result:
     - true
     - false
+- name: Ordered truth fusion accepts only fixed relation coordinates and explicit request context
+  scm: |
+    (and
+      (projected_truth_recipe_fixed_coordinate? '(table "memcp-tests" false "trace_asset" false nil))
+      (projected_truth_recipe_fixed_coordinate? (list 'table "memcp-tests" false "trace_asset" false (physical_query_tx_symbol)))
+      (projected_truth_recipe_fixed_coordinate? (scheme "(table \"memcp-tests\" false \"trace_asset\" false nil)"))
+      (not (projected_truth_recipe_fixed_coordinate? (list 'table "memcp-tests" false "trace_asset" false (symbol "other_context"))))
+      (not (projected_truth_recipe_fixed_coordinate? '(table "memcp-tests" false "trace_asset" false true)))
+      (not (projected_truth_recipe_fixed_coordinate? (list 'table (symbol "runtime_schema") false "trace_asset" false (physical_query_tx_symbol))))
+      (not (projected_truth_recipe_fixed_coordinate? (list 'table "memcp-tests" (symbol "runtime_mode") "trace_asset" false (physical_query_tx_symbol)))))
+  expect:
+    result: true
+- name: Shared projected truth retains the private native target transaction
+  scm: |
+    (begin
+      (define session (newsession))
+      (session "username" "root") (session "schema" "memcp-tests") (session "actor" 1)
+      (tx_begin session)
+      (define valid (with_autocommit session nil nil "private projected target" (lambda (tx)
+        (begin
+          (createtable "memcp-tests" "truth_private_target"
+            (list (list "column" "id" "INT" '() '())) (list "engine" "safe") false tx)
+          (insert (table "memcp-tests" false "truth_private_target" false tx)
+            '("id") (list (list 1)) '() nil false nil tx)
+          (define recipe (scheme "(session \"get_or_compute_scoped\" (tx_query tx) (concat \"__projected_scalar_recset_private:\" (serialize (list (session \"actor\")))) tx (lambda (tx) (begin (define local_carrier (scan_recset tx (table \"memcp-tests\" false \"trace_ref_dense\" false tx) '() '() '(\"id\") (lambda (id) (equal? id (session \"actor\"))))) (recset_project_join tx local_carrier '(\"asset_id\") (table \"memcp-tests\" false \"truth_private_target\" false tx) '(\"id\")))))"))
+          (define run (eval (list 'lambda (list 'tx 'session)
+            (deduplicate_projected_truth_recipes (list 'list recipe recipe)))))
+          (and (equal? (map (run tx session) recset_count) '(1 1))
+            (nil? (table "memcp-tests" false "truth_private_target" false nil)))))))
+      (tx_rollback session)
+      (and valid (nil? (table "memcp-tests" false "truth_private_target" false nil))))
+  expect:
+    result: true
 cleanup:
 - sql: DROP TABLE IF EXISTS trace_asset
 - sql: DROP TABLE IF EXISTS trace_ref_a

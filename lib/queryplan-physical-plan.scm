@@ -13327,14 +13327,20 @@ and binds its shared booleans outside these helpers. */
 /* Keep the projection visible to ordered scan fusion. Only its closed RHS
 producer is shared; target and key coordinates must be literal, so moving the
 preparation prefix into that producer cannot hide a local binding. */
+(define projected_truth_recipe_fixed_boolean? (lambda (expr)
+	(or (expression_equal? expr false) (expression_equal? expr true)
+		(expression_equal? expr (symbol "false")) (expression_equal? expr (symbol "true")))))
+
 (define projected_truth_recipe_fixed_coordinate? (lambda (expr)
 	(match expr
 		'(quote _value) true
-		'(table schema _database_ignorecase tbl _table_ignorecase) (and (string? schema) (string? tbl))
-		'(table schema _database_ignorecase tbl _table_ignorecase lookup_tx)
+		'(table schema database_ignorecase tbl table_ignorecase context)
 		(and (string? schema) (string? tbl)
-			(or (nil? lookup_tx) (expression_equal? lookup_tx (physical_query_tx_symbol))))
-		(cons head tail) (and (expression_equal? head 'list) (reduce tail (lambda (ok item) (and ok (string? item))) true))
+			(projected_truth_recipe_fixed_boolean? database_ignorecase)
+			(projected_truth_recipe_fixed_boolean? table_ignorecase)
+			(or (nil? context) (expression_equal? context (symbol "nil"))
+				(expression_equal? context (physical_query_tx_symbol))))
+		(cons head tail) (and (equal? head 'list) (reduce tail (lambda (ok item) (and ok (string? item))) true))
 		_ (string? expr))))
 
 (define projected_truth_recipe_carrier (lambda (body)
