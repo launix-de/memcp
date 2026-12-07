@@ -598,8 +598,8 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 						(define t_cond (if (nil? where_raw) true (fix_expr where_raw)))
 						(define t_cols (map_assoc assignments (lambda (col expr) (fix_expr expr))))
 						(list (build_dml_plan tbl nil
-				(make_query_block schema (list (list tbl schema tbl false nil nil)) t_cols t_cond
-					nil nil nil nil nil nil nil nil) planning_session tx)))
+							(make_query_block schema (list (list tbl schema tbl false nil nil)) t_cols t_cond
+								nil nil nil nil nil nil nil nil) planning_session tx)))
 
 					/* DELETE FROM table WHERE ... - stmt is (!delete tbl where) */
 					'!delete
@@ -613,8 +613,8 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 							expr)))
 						(define t_cond (if (nil? where_raw) true (fix_expr where_raw)))
 						(list (build_dml_plan tbl nil
-				(make_query_block schema (list (list tbl schema tbl false nil nil)) nil t_cond
-					nil nil nil nil nil nil nil nil) planning_session tx)))
+							(make_query_block schema (list (list tbl schema tbl false nil nil)) nil t_cond
+								nil nil nil nil nil nil nil nil) planning_session tx)))
 
 					/* DELETE FROM target USING target, other [AS alias] WHERE condition */
 					/* stmt is (!delete_using target tabledefs where) */
@@ -1620,8 +1620,8 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 			(cons '!begin (list
 				(list (quote checktablemaintenance) trunc_schema tbl "truncate")
 				(build_dml_plan tbl nil
-				(make_query_block trunc_schema (list (list tbl trunc_schema tbl false nil nil)) nil true
-					nil nil nil nil nil nil nil nil) planning_session tx)))
+					(make_query_block trunc_schema (list (list tbl trunc_schema tbl false nil nil)) nil true
+						nil nil nil nil nil nil nil nil) planning_session tx)))
 	)))
 
 	/* Multi-table DELETE: retain every target alias through physical lowering. */
@@ -2478,7 +2478,7 @@ different frontend (for example RDF) is used. */
 (define sql_trigger_discard_result (lambda (_value) nil))
 
 (define sql_trigger_invoke (lambda (source context OLD NEW session tx) (begin
-	(define formula (cached_parse sql_trigger_queryplan_cache
+	(define formula (cached_parse sql_trigger_queryplan_cache "sql-trigger"
 		(list sql_parse_trigger_invocation (list "exact_guards" true)) (context "schema")
 		(json_encode (list source context)) (sql_trigger_source_policy context) "" session false tx))
 	(sql_execute_formula session tx formula sql_trigger_discard_result sql_trigger_discard_result (list OLD NEW)))))

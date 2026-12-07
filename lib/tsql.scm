@@ -419,7 +419,7 @@ execution paths. The cache, transaction owner and compiled evaluator are shared.
 	(define import_source (session "tsql_import_source"))
 	(define cache_scope (json_encode (list username declarations import_target import_source)))
 	(define parser (tsql_statement_parser declarations import_target import_source))
-	(define formula (cached_parse tsql_queryplan_cache (list parser (list "exact_guards" true)) schema input
+	(define formula (cached_parse tsql_queryplan_cache "tsql" (list parser (list "exact_guards" true)) schema input
 		(tsql_actor_policy_spec username) cache_scope session false tx))
 	(sql_execute_formula session tx formula resultrow resultfields '()))))
 
