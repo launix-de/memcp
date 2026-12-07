@@ -1414,6 +1414,26 @@ class ResponseExpectationContractTest(unittest.TestCase):
         return SQLTestRunner("http://unused").validate_expectation(
             {"expect": expect}, response, results)
 
+    def test_explicit_unordered_data_requires_the_complete_multiset(self) -> None:
+        wanted = [{"bucket": 0, "total": 807}, {"bucket": 1, "total": 20}]
+        expect = {"rows": 2, "data": wanted, "unordered": True}
+        self.assertTrue(self.matches(expect, list(reversed(wanted))))
+        self.assertFalse(self.matches({"rows": 2, "data": wanted}, list(reversed(wanted))))
+        for actual in (
+            wanted[:1], wanted + wanted[:1], [wanted[0], wanted[0]],
+            [{"bucket": 0, "total": 20}, {"bucket": 1, "total": 807}],
+            [{"bucket": 0}, wanted[1]],
+        ):
+            with self.subTest(actual=actual):
+                self.assertFalse(self.matches(expect, actual))
+        duplicate = {"data": [wanted[0], wanted[0]], "unordered": True}
+        self.assertTrue(self.matches(duplicate, [wanted[0], wanted[0]]))
+        self.assertFalse(self.matches(duplicate, [wanted[0]]))
+        for invalid in ({"unordered": True}, {"data": wanted, "unordered": "true"}):
+            self.assertFalse(self.matches(invalid, wanted))
+        self.assertFalse(self.matches({"data": [], "unordered": True}, wanted))
+        self.assertTrue(self.matches({"data": [], "unordered": True}, []))
+
     def test_affected_rows_compares_the_declared_count(self) -> None:
         for count in (0, 1, 7):
             with self.subTest(count=count):
@@ -1953,6 +1973,23 @@ class SuiteIsolationContractTest(unittest.TestCase):
                 self.assertEqual(bool(result), status == 200)
                 self.assertEqual(post.call_count, 2)
                 self.assertEqual(post.call_args.kwargs["data"], b'(settings "ScanDebugging" false)')
+
+    def test_failed_step_rolls_back_the_case_writer_not_the_step_reader(self) -> None:
+        runner = SQLTestRunner("http://localhost:1")
+        wrong = SimpleNamespace(status_code=200, text='{"total": 0}', headers={})
+        ok = SimpleNamespace(status_code=200, text='0', headers={})
+        with mock.patch.object(runner, "execute_sql", side_effect=[wrong, ok]) as sql:
+            self.assertFalse(runner.run_test_case({
+                "name": "failed grouped read", "session_id": "case-writer",
+                "steps": [{"sql": "SELECT SUM(amount) AS total FROM rows",
+                           "session_id": "step-reader",
+                           "expect": {"rows": 1, "data": [{"total": 807}]} }],
+                "cleanup": [{"sql": "ROLLBACK"}],
+            }, "memcp-tests"))
+        self.assertEqual(sql.call_count, 2)
+        self.assertEqual(sql.call_args_list[0].kwargs["session_id"], "step-reader")
+        self.assertEqual(sql.call_args_list[1].args[1], "ROLLBACK")
+        self.assertEqual(sql.call_args_list[1].kwargs["session_id"], "case-writer")
 
     def test_case_cleanup_runs_after_partial_setup(self) -> None:
         runner = SQLTestRunner("http://localhost:1")

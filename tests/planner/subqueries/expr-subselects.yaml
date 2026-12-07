@@ -1,3 +1,4 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
 metadata:
   version: '1.0'
   description: IN/EXISTS and scalar subselects supported
@@ -49,6 +50,7 @@ setup:
 - sql: INSERT INTO userconfig (ID, Tables_Doc_defaultDoctype) VALUES (1, 7)
 test_cases:
 - name: Cold group initialization keeps transaction-local rows out of other sessions
+  session_id: es_cache_isolation_writer
   steps:
   - session_id: es_cache_isolation_writer
     sql: START ACID TRANSACTION
@@ -101,11 +103,15 @@ test_cases:
       - None
       not_contains:
       - '777'
+  cleanup:
+  - sql: ROLLBACK
 - name: Warm group cache preserves other-session visibility through rollback
+  session_id: es_cache_isolation_writer
   steps:
   - session_id: es_cache_isolation_reader
     sql: SELECT bucket,SUM(amount) AS total FROM es_cache_tx GROUP BY bucket
     expect:
+      unordered: true
       rows: 2
       data:
       - bucket: 0
@@ -126,6 +132,7 @@ test_cases:
   - session_id: es_cache_isolation_writer
     sql: SELECT bucket,SUM(amount) AS total FROM es_cache_tx GROUP BY bucket
     expect:
+      unordered: true
       rows: 2
       data:
       - bucket: 0
@@ -138,6 +145,7 @@ test_cases:
   - session_id: es_cache_isolation_reader
     sql: SELECT bucket,SUM(amount) AS total FROM es_cache_tx GROUP BY bucket
     expect:
+      unordered: true
       rows: 2
       data:
       - bucket: 0
@@ -154,6 +162,7 @@ test_cases:
   - session_id: es_cache_isolation_reader
     sql: SELECT bucket,SUM(amount) AS total FROM es_cache_tx GROUP BY bucket
     expect:
+      unordered: true
       rows: 2
       data:
       - bucket: 0
@@ -165,6 +174,8 @@ test_cases:
       - '20'
       not_contains:
       - '807'
+  cleanup:
+  - sql: ROLLBACK
 - name: Canonical scalar cache rows survive consumer rollback after initialization
   setup:
   - scm: |
