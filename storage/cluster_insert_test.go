@@ -868,7 +868,7 @@ func TestClusterReportFollowsPublishedSuccessor(t *testing.T) {
 		t.Fatal("forwarding rewrote the captured predecessor identity")
 	}
 	for _, resource := range []mosiResource{from, to} {
-		report := cluster.report(resource)
+		report, _ := cluster.report(resource)
 		if report.Resource != to || report.Owner != "remote" || report.State != "S" || report.Epoch != 7 {
 			t.Fatalf("forwarded authority lost: %+v", report)
 		}
@@ -881,7 +881,7 @@ func TestClusterReportBeforeAuthorityInitialization(t *testing.T) {
 	resource := mosiResource{Database: "tenant", Table: "items", Shard: uuid.NewString()}
 	check := func() {
 		t.Helper()
-		report := cluster.report(resource)
+		report, _ := cluster.report(resource)
 		if report.Resource != resource || report.State != "IO" || report.Owner != "" {
 			t.Fatalf("uninitialized authority acquired rights: %+v", report)
 		}

@@ -166,7 +166,8 @@ func (cluster *nodeCluster) handle(session *scanRPCSession, ctx context.Context,
 		if !resource.valid() || resource != globalResource && !cluster.databases[resource.Database] {
 			return nil, fmt.Errorf("invalid cluster report")
 		}
-		return cluster.report(resource), nil
+		record, _ := cluster.report(resource)
+		return record, nil
 	case "cluster.hello":
 		var hello clusterHello
 		if err := unmarshalNode(data, &hello); err != nil {
