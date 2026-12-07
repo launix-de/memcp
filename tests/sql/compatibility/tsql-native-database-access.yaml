@@ -434,3 +434,134 @@ test_cases:
     \ (sql_policy \"root\")))\n  (and (not (nil? (show \"native_db_create_admin\"))) (expression_equal? (eval ensure) false)))\n"
   expect:
     result: true
+
+- name: Database creation compile policy retains the complete authenticated actor
+    and request
+  scm: "(begin\n  (define access (newsession))\n  (define original_actor (list \"\
+    collector-user\" \"collector-principal\" true))\n  (define policy (sql_compile_table_policy\n\
+    \    (lambda (database request write) original_actor) nil access false nil))\n\
+    \  (define received (policy \"memcp-tests\" (list \"database-create\" true) true))\n\
+    \  (list received (access \"database-create\")))"
+  expect:
+    result:
+    - - collector-user
+      - collector-principal
+      - true
+    - - - memcp-tests
+        - true
+        - - collector-user
+          - collector-principal
+          - true
+- name: Database creation collector retains nil policy
+  scm: "(begin\n  (define access (newsession))\n  (define policy (sql_compile_table_policy\
+    \ nil nil access false nil))\n  (define result (policy \"memcp-tests\" (list \"\
+    database-create\" true) true))\n  (list result (access \"database-create\")))"
+  expect:
+    result:
+    - null
+    - - - memcp-tests
+        - true
+        - null
+- name: Database creation collector retains trusted true policy
+  scm: "(begin\n  (define access (newsession))\n  (define policy (sql_compile_table_policy\
+    \ (lambda (schema request write) true) nil access false nil))\n  (define result\
+    \ (policy \"memcp-tests\" (list \"database-create\" true) true))\n  (list result\
+    \ (access \"database-create\")))"
+  expect:
+    result:
+    - null
+    - - - memcp-tests
+        - true
+        - null
+- name: Denied database creation cannot publish a dispatch request
+  scm: "(begin\n  (define access (newsession))\n  (define policy (sql_compile_table_policy\
+    \ (lambda (schema request write) (error \"creation-denied\")) nil access false\
+    \ nil))\n  (define denied (try (lambda () (begin (policy \"memcp-tests\" (list\
+    \ \"database-create\" true) true) false))\n    (lambda (failure) (equal? failure\
+    \ \"creation-denied\"))))\n  (list denied (access \"write\") (access \"database-create\"\
+    )))"
+  expect:
+    result:
+    - true
+    - null
+    - null
+- name: Creation collection does not require the missing namespace to exist
+  scm: "(begin\n  (define access (newsession))\n  (define actor (list \"collector-user\"\
+    \ \"collector-principal\" false))\n  (define policy (sql_compile_table_policy\
+    \ (lambda (schema request write) actor) nil access false nil))\n  (define result\
+    \ (policy \"memcp-tests-creation-unpublished\" (list \"database-create\" false)\
+    \ true))\n  (list result (access \"database-create\")))"
+  expect:
+    result:
+    - - collector-user
+      - collector-principal
+      - false
+    - - - memcp-tests-creation-unpublished
+        - false
+        - - collector-user
+          - collector-principal
+          - false
+- name: Database creation dispatch preserves the master execution contract
+  scm: "(begin\n  (define access (newsession))\n  (access \"write\" true)\n  (access\
+    \ \"database-create\" (list (list \"memcp-tests\" true (list \"collector-user\"\
+    \ \"collector-principal\" true))))\n  (define tx nil)\n  (define session (newsession))\n\
+    \  (define resultrow (lambda args true))\n  (define resultfields (lambda args\
+    \ true))\n  (define replication_slave (lambda () false))\n  (define sql_database_create_replica\
+    \ (lambda (actual_tx requests actual_session schema query postgresql rows fields)\n\
+    \    (list requests schema query postgresql)))\n  (eval (sql_queryplan_write_guard\
+    \ (list (quote quote) \"local-declaration\") access false\n    \"memcp-tests\"\
+    \ \"CREATE DATABASE IF NOT EXISTS `memcp-tests`\" (list parse_sql))))"
+  expect:
+    result: local-declaration
+- name: Database creation dispatch preserves the replica execution contract
+  scm: "(begin\n  (define access (newsession))\n  (access \"write\" true)\n  (access\
+    \ \"database-create\" (list (list \"memcp-tests\" true (list \"collector-user\"\
+    \ \"collector-principal\" true))))\n  (define tx nil)\n  (define session (newsession))\n\
+    \  (define resultrow (lambda args true))\n  (define resultfields (lambda args\
+    \ true))\n  (define replication_slave (lambda () true))\n  (define sql_database_create_replica\
+    \ (lambda (actual_tx requests actual_session schema query postgresql rows fields)\n\
+    \    (list requests schema query postgresql)))\n  (eval (sql_queryplan_write_guard\
+    \ (list (quote quote) \"local-declaration\") access false\n    \"memcp-tests\"\
+    \ \"CREATE DATABASE IF NOT EXISTS `memcp-tests`\" (list parse_sql))))"
+  expect:
+    result:
+    - - - memcp-tests
+        - true
+        - - collector-user
+          - collector-principal
+          - true
+    - memcp-tests
+    - CREATE DATABASE IF NOT EXISTS `memcp-tests`
+    - false
+- name: Database creation dispatch preserves the PostgreSQL replica execution contract
+  scm: "(begin\n  (define access (newsession))\n  (access \"write\" true)\n  (access\
+    \ \"database-create\" (list (list \"memcp-tests\" true (list \"collector-user\"\
+    \ \"collector-principal\" true))))\n  (define tx nil)\n  (define session (newsession))\n\
+    \  (define resultrow (lambda args true))\n  (define resultfields (lambda args\
+    \ true))\n  (define replication_slave (lambda () true))\n  (define sql_database_create_replica\
+    \ (lambda (actual_tx requests actual_session schema query postgresql rows fields)\n\
+    \    (list requests schema query postgresql)))\n  (eval (sql_queryplan_write_guard\
+    \ (list (quote quote) \"local-declaration\") access false\n    \"memcp-tests\"\
+    \ \"CREATE DATABASE IF NOT EXISTS `memcp-tests`\" (list parse_psql))))"
+  expect:
+    result:
+    - - - memcp-tests
+        - true
+        - - collector-user
+          - collector-principal
+          - true
+    - memcp-tests
+    - CREATE DATABASE IF NOT EXISTS `memcp-tests`
+    - true
+- name: Database creation dispatch preserves the readonly diagnostic execution contract
+  scm: "(begin\n  (define access (newsession))\n  (access \"write\" true)\n  (access\
+    \ \"database-create\" (list (list \"memcp-tests\" true (list \"collector-user\"\
+    \ \"collector-principal\" true))))\n  (define tx nil)\n  (define session (newsession))\n\
+    \  (define resultrow (lambda args true))\n  (define resultfields (lambda args\
+    \ true))\n  (define replication_slave (lambda () true))\n  (define sql_database_create_replica\
+    \ (lambda (actual_tx requests actual_session schema query postgresql rows fields)\n\
+    \    (list requests schema query postgresql)))\n  (eval (sql_queryplan_write_guard\
+    \ (list (quote quote) \"local-declaration\") access true\n    \"memcp-tests\"\
+    \ \"CREATE DATABASE IF NOT EXISTS `memcp-tests`\" (list parse_sql))))"
+  expect:
+    result: local-declaration

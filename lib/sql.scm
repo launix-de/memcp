@@ -73,35 +73,46 @@ snapshot through the stable handle for the rest of this compile only. */
 	(begin
 		(define catalog (newsession))
 		(lambda (schema tbl write)
-			(begin
-				(schema_read tx schema)
-				(define schema_key (concat "schema:" schema))
-				(if (access schema_key) true (begin
-					(access schema_key true)
-					(planner_record_guard_condition
-						(list (quote !begin) (list (quote schema_read) (quote tx) schema)
-							(list (quote equal?) (list (quote schema_version) schema) (schema_version schema)))
-						planning_session "semantic")))
-				(if write
-					(begin
-						(if policy (policy schema tbl true) true)
-						(access "write" true)
-						(if (and (equal? schema "system") (equal? tbl true)) (access "admin" true) true)
-						/* Native schema/shard access acquires ownership. Keep write
-						intent on cached plans; admin commands route to the master. */
-						(if (or readonly (equal? schema "system")) true (replication_write tx)))
-					(begin
-						(define handle (table schema false tbl false tx))
-						(if (and handle (catalog handle))
-							true
-							(begin
-								(if policy (policy schema tbl false) true)
-								(if handle
-									(begin
-										(show handle "columns" tx)
-										(catalog handle true))
-									true)
-								true)))))))))
+			/* Creation has a server-level admission result, not a table handle.
+			Retain its immutable actor and syntax so execution can revalidate an
+			existing-member no-op or forward an actual creation on a replica. */
+			(if (and write (sql_database_create_request? tbl))
+				(begin
+					(define authorization (sql_database_create_policy_result
+						(if policy (policy schema tbl true) nil)))
+					(access "write" true)
+					(access "database-create" (append (coalesce (access "database-create") '())
+						(list schema (cadr tbl) authorization)))
+					authorization)
+				(begin
+					(schema_read tx schema)
+					(define schema_key (concat "schema:" schema))
+					(if (access schema_key) true (begin
+						(access schema_key true)
+						(planner_record_guard_condition
+							(list (quote !begin) (list (quote schema_read) (quote tx) schema)
+								(list (quote equal?) (list (quote schema_version) schema) (schema_version schema)))
+							planning_session "semantic")))
+					(if write
+						(begin
+							(if policy (policy schema tbl true) true)
+							(access "write" true)
+							(if (and (equal? schema "system") (equal? tbl true)) (access "admin" true) true)
+							/* Native schema/shard access acquires ownership. Keep write
+							intent on cached plans; admin commands route to the master. */
+							(if (or readonly (equal? schema "system")) true (replication_write tx)))
+						(begin
+							(define handle (table schema false tbl false tx))
+							(if (and handle (catalog handle))
+								true
+								(begin
+									(if policy (policy schema tbl false) true)
+									(if handle
+										(begin
+											(show handle "columns" tx)
+											(catalog handle true))
+										true)
+									true))))))))))
 
 /* Copy request bindings and catalog context into an isolated planning session.
 The request transaction is deliberately excluded: cached plans must obtain
@@ -716,19 +727,27 @@ request and makes the complete dispatcher eligible for native compilation.
 The Proc retains its optimized Scheme body, so cachemap memory accounting and
 serialization still see the complete plan. */
 (define sql_queryplan_write_guard (lambda (formula access readonly schema parse_query parse_fn)
-	(if (and (not readonly) (access "write")
-		(not (match formula
-			(cons head tail) (and (empty_list? tail)
-				(or (expression_equal? head shutdown) (expression_equal? head (quote shutdown))))
-			_ false)))
-		(if (access "admin")
-			(list (quote if) (list (quote replication_slave))
-				(list (quote replication_admin) (quote session) schema parse_query
-					(if (list? parse_fn) (equal? (car parse_fn) parse_psql) false)
-					(quote resultrow) (quote resultfields))
-				formula)
-			(list (quote !begin) (list (quote replication_write) (quote tx)) formula))
-		formula)))
+	(if (and (not readonly) (not (nil? (access "database-create"))))
+		(list (quote if) (list (quote replication_slave))
+			(list (quote sql_database_create_replica) (quote tx)
+				(list (quote quote) (access "database-create"))
+				(quote session) schema parse_query
+				(if (list? parse_fn) (equal? (car parse_fn) parse_psql) false)
+				(quote resultrow) (quote resultfields))
+			formula)
+		(if (and (not readonly) (access "write")
+			(not (match formula
+				(cons head tail) (and (empty_list? tail)
+					(or (expression_equal? head shutdown) (expression_equal? head (quote shutdown))))
+				_ false)))
+			(if (access "admin")
+				(list (quote if) (list (quote replication_slave))
+					(list (quote replication_admin) (quote session) schema parse_query
+						(if (list? parse_fn) (equal? (car parse_fn) parse_psql) false)
+						(quote resultrow) (quote resultfields))
+					formula)
+				(list (quote !begin) (list (quote replication_write) (quote tx)) formula))
+			formula))))
 
 /* Search programs depend on statement inputs, never on the scanned row. Bind
 identical programs once outside row closures, including parameterized plans. */
