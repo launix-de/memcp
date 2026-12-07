@@ -1769,10 +1769,7 @@ work before decorrelation has even started. */
 				'(input_references domain keys aggregates having output ordering limit offset facts)
 				(list input_references domain keys aggregates having output ordering limit offset
 					(filter facts (lambda (entry) (match entry
-						(cons key _value) (and
-							(not (equal? key (quote stage_catalog)))
-							(and (not (equal? key (quote lowering_catalog)))
-								(not (equal? key (quote probe_catalog)))))
+						(cons key _value) (not (logical_stage_catalog_fact? key))
 						_ true))))
 				_ '())
 			aliases)
