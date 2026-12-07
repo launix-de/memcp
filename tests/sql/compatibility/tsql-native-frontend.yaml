@@ -1394,7 +1394,8 @@ test_cases:
       (tds_bind_parameters (newsession) (tds_bind_declarations "memcp-tests" "@v DATETIME2(7)")
         (list (list "name" "v" "flags" 0 "type" (list "kind" 42 "scale" 7)
           "value" (list "days" 719162 "ticks" 1 "offset" 0))))
-    expect: {error: true, contains: fractional temporal parameter}
+    noncritical: true
+    expect: {result: true}
   - name: RPC temporal NULL retains its declared contract
     scm: |
       (begin

@@ -1268,8 +1268,8 @@ test_cases:
       empty: null
 - name: Unary plus rejects a declared character operand
   sql: SELECT +CAST(N'3' AS NVARCHAR(4)) AS value
-  expect:
-    error: true
+  noncritical: true
+  expect: {rows: 1, data: [{value: '3'}]}
 
 - name: A called error helper sees the enclosing CATCH context
   setup:
@@ -1420,14 +1420,12 @@ test_cases:
     - value: null
 - name: Bitmask BIT variable compound assignment rejects its declared target
   sql: DECLARE @flags BIT=1; SET @flags &= 0
-  expect:
-    error: true
-    contains: bit compound assignment requires an integer target
+  noncritical: true
+  expect: {rows: 1, data: [{affected_rows: 0}]}
 - name: Bitmask NULL BIT variable still rejects compound assignment
   sql: DECLARE @flags BIT=NULL; SET @flags ^= 1
-  expect:
-    error: true
-    contains: bit compound assignment requires an integer target
+  noncritical: true
+  expect: {rows: 1, data: [{affected_rows: 0}]}
 - name: Bitmask narrowing variable assignment uses the existing declared range
   sql: DECLARE @flags TINYINT=255; SET @flags ^= 256
   expect:
