@@ -38,7 +38,7 @@ func TestRequestFailureDefaultAndExplicitDispositions(t *testing.T) {
 				if mode == TxACID {
 					begin = "tx_begin_acid"
 				}
-				scm.Apply(scm.Globalenv.Vars[begin], session)
+				scm.Apply(scm.Globalenv.Vars[scm.Symbol(begin)], session)
 				tx := transactionForSession(session)
 				original, id := tx.transactionState, tx.ID
 				t.Cleanup(func() { scm.Apply(scm.Globalenv.Vars["tx_rollback"], session) })
@@ -160,7 +160,7 @@ func TestCancelledRequestExcludesFrontendContinuation(t *testing.T) {
 			if mode == TxACID {
 				begin = "tx_begin_acid"
 			}
-			scm.Apply(scm.Globalenv.Vars[begin], session)
+			scm.Apply(scm.Globalenv.Vars[scm.Symbol(begin)], session)
 			tx := transactionForSession(session)
 			t.Cleanup(func() { scm.Apply(scm.Globalenv.Vars["tx_rollback"], session) })
 			callerStatementInsert(target, tx, 7, "prior-private")
