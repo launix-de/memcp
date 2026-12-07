@@ -848,9 +848,9 @@ prepare stage creates. */
 			(sql_storage_column_references declarations expression)))))))
 
 (define sql_write_column_declarations (lambda (database name planning_session tx) (begin
- (sql_guard_schema_definition database tx planning_session)
- (define declarations (sql_relation_local_declarations database name tx))
- (if (nil? declarations) (error "INSERT target table does not exist: " name) (declarations "columns")))))
+	(sql_guard_schema_definition database tx planning_session)
+	(define declarations (sql_relation_local_declarations database name tx))
+	(if (nil? declarations) (error "INSERT target table does not exist: " name) (declarations "columns")))))
 
 (define sql_canonical_assignments (lambda (declarations assignments ignorecase)
 	(merge (extract_assoc assignments (lambda (name expression)
@@ -1543,7 +1543,7 @@ work before decorrelation has even started. */
 			(equal?? (col "Key") "PRI"))) (lambda (col) (col "Field"))))))
 
 /* Native row/index coordinates are separate from logical SQL names. The
-   declaration was selected before compilation; no namespace is re-read. */
+declaration was selected before compilation; no namespace is re-read. */
 (define source_storage_primary_key_columns (lambda (src)
 	(source_storage_column_names src (source_primary_key_columns src))))
 (define source_storage_unique_key_sets (lambda (src)
@@ -5060,7 +5060,7 @@ IDs. Give each instance its own IDs and source aliases before their plans meet. 
 			aggregate identities and reducer parameters. The result stays a logical
 			expression; no scan/storage lowering occurs at this boundary. */
 			(sql_type_formula outer_sources (canonical_column_expr_for_alias alias
-				(rewrite_window_derived_ref_chain derived_rewrites expr)))))
+				(rewrite_derived_ref_chain derived_rewrites expr)))))
 		(define partition_exprs (map (nth over 0) rewrite_window_expr))
 		(define canonical_args (map (coalesceNil args '()) rewrite_window_expr))
 		/* The window reads the same filtered row domain as its query block.
@@ -6281,6 +6281,7 @@ subqueries and operator stages keep separate namespaces and canonical names. */
 
 (define bind_query_expr (lambda (scopes expr path all_strings)
 	(match expr
+		((symbol quote) _datum) expr
 		((symbol sql_compile_column) compiler expression) (begin
 			(define bound (bind_query_expr scopes expression path all_strings))
 			(define info (sql_compile_column_info (map (merge scopes) binding_entry_source) compiler bound))
@@ -6303,6 +6304,16 @@ subqueries and operator stages keep separate namespaces and canonical names. */
 					_ false))
 				formula
 				(list (quote sql_type_expr) formula (sql_info_datatype info) (sql_info_collation info))))
+		/* A window owns expression lists, not application tails. Bind every
+		argument, partition expression and order value in this SQL scope. */
+		((symbol window_func) fn arguments over)
+		(list (quote window_func) fn
+			(bind_query_expr_tail scopes arguments (binding_path path "window-argument" 0) all_strings 0)
+			(list
+				(bind_query_expr_tail scopes (car over) (binding_path path "window-partition" 0) all_strings 0)
+				(mapIndex (cadr over) (lambda (index item)
+					(list (bind_query_expr scopes (car item) (binding_path path "window-order" index) all_strings)
+						(cadr item))))))
 		((symbol inner_select) subquery)
 		(list (quote inner_select) (bind_query_names_at subquery scopes (binding_path path "subquery" 0) all_strings))
 		((quote inner_select) subquery)
@@ -6702,30 +6713,6 @@ already been consumed. Bound alias identities keep nested scopes separate. */
 (define prepend_derived_rewrite (lambda (alias projection rewrites)
 	(cons (list alias projection)
 		(map rewrites (lambda (rewrite) (rewrite_derived_ref alias projection rewrite))))))
-
-/* Aggregate arguments below a window node can retain an unqualified output
-alias after name binding. Resolve that alias against a flattened derived
-projection before the physical base-source alias is applied. Only a projection
-that actually owns the title consumes the reference. */
-(define rewrite_window_derived_ref (lambda (alias projection expr)
-	(match expr
-		((symbol get_column) tblvar _tbl_ignorecase col col_ignorecase) (if (or (nil? tblvar) (equal? tblvar alias))
-			(coalesceNil (field_expr_by_title projection col col_ignorecase) expr)
-			expr)
-		((quote get_column) tblvar _tbl_ignorecase col col_ignorecase) (if (or (nil? tblvar) (equal? tblvar alias))
-			(coalesceNil (field_expr_by_title projection col col_ignorecase) expr)
-			expr)
-		(cons head tail) (cons
-			(rewrite_window_derived_ref alias projection head)
-			(map tail (lambda (item) (rewrite_window_derived_ref alias projection item))))
-		_ expr)))
-
-(define rewrite_window_derived_ref_chain (lambda (rewrites expr)
-	(reduce (coalesceNil rewrites '()) (lambda (acc rewrite)
-		(match rewrite
-			'(alias projection) (rewrite_window_derived_ref alias projection acc)
-			_ acc))
-		expr)))
 
 (define rewrite_derived_fields_chain (lambda (rewrites fields)
 	(reduce (coalesceNil rewrites '()) (lambda (acc rewrite)
