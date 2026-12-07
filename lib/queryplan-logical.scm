@@ -5379,21 +5379,11 @@ No physical relation, row evaluation or implicit limit enters this phase. */
 			(map (os_facts stage) (lambda (fact)
 				(requalify_stage_fact_for_derived old_alias new_alias fact))))
 		(group_stage? stage)
-		(make_group_stage
-			(gs_id stage)
-			(gs_input stage)
-			(map (gs_domain stage) (lambda (expr)
-				(requalify_single_source_expr old_alias new_alias expr)))
-			(map (gs_keys stage) (lambda (expr)
-				(requalify_single_source_expr old_alias new_alias expr)))
-			(gs_aggregates stage)
-			(requalify_single_source_expr old_alias new_alias (gs_having stage))
-			(gs_output stage)
-			(gs_order stage)
-			(gs_limit stage)
-			(gs_offset stage)
-			(map (gs_facts stage) (lambda (fact)
-				(requalify_stage_fact_for_derived old_alias new_alias fact))))
+		/* Flattening changes the helper's free caller coordinates in every
+		executable position, including retained child JOINs and their domains.
+		The existing lexical renamer preserves local shadows, quoted data and
+		published aggregate output names. */
+		(rename_derived_capture_reference old_alias new_alias stage)
 		stage)))
 
 (define requalify_stages_for_derived (lambda (old_alias new_alias stages)
