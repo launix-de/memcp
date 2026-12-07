@@ -151,7 +151,9 @@ test_cases:
           (list (list "column" "payload" "ANY" '()
             (list "default" (list "get_column" "d" false "*" false))))
           (list "engine" "memory" "ephemeral" true "scope" scope) false nil)
-        (define declarations (sql_relation_declarations "memcp-tests" "dtef_native_payload" nil))
+        /* Inspect the full native definition: the SQL read-source profile
+        deliberately omits defaults, whose data these assertions must see. */
+        (define declarations (show (table "memcp-tests" false "dtef_native_payload" false nil) "declarations" nil))
         (define src (list "payload" "memcp-tests" "dtef_native_payload" false nil declarations))
         (define relation (make_query_block "memcp-tests" (list src) '("value" 1)
           true nil nil nil nil nil nil nil nil))
@@ -223,7 +225,9 @@ test_cases:
           (list (list "column" "__binding:column" "ANY" '()
             '("default" "__binding:default")))
           (list "engine" "memory" "ephemeral" true "scope" scope) false nil)
-        (define declarations (sql_relation_declarations "memcp-tests" "dtef_identifier_payload" nil))
+        /* Inspect the full native definition: the SQL read-source profile
+        deliberately omits defaults, whose data these assertions must see. */
+        (define declarations (show (table "memcp-tests" false "dtef_identifier_payload" false nil) "declarations" nil))
         (define source (list "__binding:alias" "memcp-tests" "dtef_identifier_payload" false nil declarations))
         (define query (make_query_block "memcp-tests" (list source) '("exported" 1)
           true nil nil nil nil nil '() '() '()))
