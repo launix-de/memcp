@@ -875,6 +875,7 @@ func init_strings() {
 	initUTF8Prefix()
 	initNumericFormatting()
 	initTextEncoding()
+	initHashDigest()
 	initTextSearch()
 	init_uuid()
 	// Encode one scalar value independently of any frontend character type or
