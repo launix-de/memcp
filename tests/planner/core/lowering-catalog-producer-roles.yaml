@@ -1,0 +1,300 @@
+metadata:
+  version: '1.0'
+  description: Selected stage list, indexed lookup and compile context retain distinct producer roles
+  isolated: true
+test_cases:
+- name: 0 selected stages keep query fields and list facts separate from catalog lookup
+  scm: |-
+    (begin
+    (define input (make_query_block "catalog-proof" (list) (list (list "value" 7)) true
+      (list) nil (list) 3 1 (list "hidden") (list) (list (list 'kept "yes"))))
+    (define stage (lambda (id) (make_group_stage id input (list) (list) (list)
+      nil (list) (list) nil nil (list))))
+    (define stages (lambda (n) (map (produceN n) (lambda (i) (stage (concat "g" i))))))
+    (define selected (stages 0))
+    (define catalog (make_lowering_catalog selected))
+    (define result (query_block_with_stage_catalog input selected catalog))
+    (list (count (query_block_stage_catalog result))
+      (expression_equal? (slice result 0 12) (slice input 0 12))
+      (expression_equal? (query_block_stage_catalog result) selected)
+      (equal? (qassoc_get (qb_facts result) 'kept nil) "yes")
+      (equal? (lowering_catalog? (query_block_lowering_catalog result)) false)
+      (if (equal? 0 0) true (identical? (stage_by_id (query_block_stage_lookup result) "g0") (car selected))))
+    )
+  expect:
+    result:
+    - 0
+    - true
+    - true
+    - true
+    - true
+    - true
+- name: 24 selected stages keep query fields and list facts separate from catalog lookup
+  scm: |-
+    (begin
+    (define input (make_query_block "catalog-proof" (list) (list (list "value" 7)) true
+      (list) nil (list) 3 1 (list "hidden") (list) (list (list 'kept "yes"))))
+    (define stage (lambda (id) (make_group_stage id input (list) (list) (list)
+      nil (list) (list) nil nil (list))))
+    (define stages (lambda (n) (map (produceN n) (lambda (i) (stage (concat "g" i))))))
+    (define selected (stages 24))
+    (define catalog (make_lowering_catalog selected))
+    (define result (query_block_with_stage_catalog input selected catalog))
+    (list (count (query_block_stage_catalog result))
+      (expression_equal? (slice result 0 12) (slice input 0 12))
+      (expression_equal? (query_block_stage_catalog result) selected)
+      (equal? (qassoc_get (qb_facts result) 'kept nil) "yes")
+      (equal? (lowering_catalog? (query_block_lowering_catalog result)) false)
+      (if (equal? 24 0) true (identical? (stage_by_id (query_block_stage_lookup result) "g0") (car selected))))
+    )
+  expect:
+    result:
+    - 24
+    - true
+    - true
+    - true
+    - true
+    - true
+- name: 25 selected stages keep query fields and list facts separate from catalog lookup
+  scm: |-
+    (begin
+    (define input (make_query_block "catalog-proof" (list) (list (list "value" 7)) true
+      (list) nil (list) 3 1 (list "hidden") (list) (list (list 'kept "yes"))))
+    (define stage (lambda (id) (make_group_stage id input (list) (list) (list)
+      nil (list) (list) nil nil (list))))
+    (define stages (lambda (n) (map (produceN n) (lambda (i) (stage (concat "g" i))))))
+    (define selected (stages 25))
+    (define catalog (make_lowering_catalog selected))
+    (define result (query_block_with_stage_catalog input selected catalog))
+    (list (count (query_block_stage_catalog result))
+      (expression_equal? (slice result 0 12) (slice input 0 12))
+      (expression_equal? (query_block_stage_catalog result) selected)
+      (equal? (qassoc_get (qb_facts result) 'kept nil) "yes")
+      (equal? (lowering_catalog? (query_block_lowering_catalog result)) true)
+      (if (equal? 25 0) true (identical? (stage_by_id (query_block_stage_lookup result) "g0") (car selected))))
+    )
+  expect:
+    result:
+    - 25
+    - true
+    - true
+    - true
+    - true
+    - true
+- name: A new plain 0 stage selection supersedes an older indexed descriptor view
+  scm: |-
+    (begin
+    (define input (make_query_block "catalog-proof" (list) (list (list "value" 7)) true
+      (list) nil (list) 3 1 (list "hidden") (list) (list (list 'kept "yes"))))
+    (define stage (lambda (id) (make_group_stage id input (list) (list) (list)
+      nil (list) (list) nil nil (list))))
+    (define stages (lambda (n) (map (produceN n) (lambda (i) (stage (concat "g" i))))))
+    (define old (make_indexed_lowering_catalog (stages 25) nil))
+    (define before (query_block_with_stage_catalog input (lowering_catalog_stages old) old))
+    (define selected (stages 0))
+    (define result (query_block_with_stage_catalog before selected selected))
+    (list (count (query_block_stage_catalog result)) (nil? (query_block_lowering_catalog result))
+      (nil? (stage_by_id (query_block_stage_lookup result) "g24"))
+      (if (equal? 0 0) true (identical? (stage_by_id (query_block_stage_lookup result) "g0") (car selected))))
+
+    )
+  expect:
+    result:
+    - 0
+    - true
+    - true
+    - true
+- name: A new plain 24 stage selection supersedes an older indexed descriptor view
+  scm: |-
+    (begin
+    (define input (make_query_block "catalog-proof" (list) (list (list "value" 7)) true
+      (list) nil (list) 3 1 (list "hidden") (list) (list (list 'kept "yes"))))
+    (define stage (lambda (id) (make_group_stage id input (list) (list) (list)
+      nil (list) (list) nil nil (list))))
+    (define stages (lambda (n) (map (produceN n) (lambda (i) (stage (concat "g" i))))))
+    (define old (make_indexed_lowering_catalog (stages 25) nil))
+    (define before (query_block_with_stage_catalog input (lowering_catalog_stages old) old))
+    (define selected (stages 24))
+    (define result (query_block_with_stage_catalog before selected selected))
+    (list (count (query_block_stage_catalog result)) (nil? (query_block_lowering_catalog result))
+      (nil? (stage_by_id (query_block_stage_lookup result) "g24"))
+      (if (equal? 24 0) true (identical? (stage_by_id (query_block_stage_lookup result) "g0") (car selected))))
+
+    )
+  expect:
+    result:
+    - 24
+    - true
+    - true
+    - true
+- name: A plain replacement facts producer cannot retain a stale indexed lookup
+  scm: |-
+    (begin
+    (define input (make_query_block "catalog-proof" (list) (list (list "value" 7)) true
+      (list) nil (list) 3 1 (list "hidden") (list) (list (list 'kept "yes"))))
+    (define stage (lambda (id) (make_group_stage id input (list) (list) (list)
+      nil (list) (list) nil nil (list))))
+    (define stages (lambda (n) (map (produceN n) (lambda (i) (stage (concat "g" i))))))
+    (define old (make_indexed_lowering_catalog (stages 25) nil))
+    (define before (make_query_block "catalog-proof" (list) (list) true (list) nil
+      (list) nil nil (list) (list)
+      (query_block_facts_with_lowering_catalog input (lowering_catalog_stages old) old)))
+    (define chosen (group_stage_with_facts (stage "g0") (list (list 'selected true))))
+    (define result (make_query_block "catalog-proof" (list) (list) true (list) nil
+      (list) nil nil (list) (list)
+      (query_block_facts_with_lowering_catalog before (list chosen) (list chosen))))
+    (list (nil? (query_block_lowering_catalog result))
+      (identical? (stage_by_id (query_block_stage_lookup result) "g0") chosen)
+      (qassoc_get (gs_facts (stage_by_id (query_block_stage_lookup result) "g0")) 'selected false))
+    )
+  expect:
+    result:
+    - true
+    - true
+    - true
+- name: Raw empty prepare facts retain an explicitly supplied existing indexed context
+  scm: |-
+    (begin
+    (define input (make_query_block "catalog-proof" (list) (list (list "value" 7)) true
+      (list) nil (list) 3 1 (list "hidden") (list) (list (list 'kept "yes"))))
+    (define stage (lambda (id) (make_group_stage id input (list) (list) (list)
+      nil (list) (list) nil nil (list))))
+    (define stages (lambda (n) (map (produceN n) (lambda (i) (stage (concat "g" i))))))
+    (define context (newsession)) (context "role" "raw")
+    (define catalog (lowering_catalog_with_planning_session (make_indexed_lowering_catalog (stages 25) nil) context))
+    (define before (query_block_with_stage_catalog input (lowering_catalog_stages catalog) catalog))
+    (define result (query_block_with_stage_catalog before (list) (query_block_lowering_catalog before)))
+    (list (count (query_block_stage_catalog result))
+      (identical? (query_block_lowering_catalog result) catalog)
+      (identical? (lowering_catalog_planning_session (query_block_stage_lookup result)) context)
+      (identical? (stage_by_id (query_block_stage_lookup result) "g0") (car (lowering_catalog_stages catalog))))
+    )
+  expect:
+    result:
+    - 0
+    - true
+    - true
+    - true
+- name: Local descriptor identity wins over parent while inherited context and parent lookup survive
+  scm: |-
+    (begin
+    (define input (make_query_block "catalog-proof" (list) (list (list "value" 7)) true
+      (list) nil (list) 3 1 (list "hidden") (list) (list (list 'kept "yes"))))
+    (define stage (lambda (id) (make_group_stage id input (list) (list) (list)
+      nil (list) (list) nil nil (list))))
+    (define stages (lambda (n) (map (produceN n) (lambda (i) (stage (concat "g" i))))))
+    (define context (newsession)) (context "role" "parent")
+    (define parent_stage (stage "parent"))
+    (define old_same_id (stage "local"))
+    (define parent (lowering_catalog_with_planning_session (make_indexed_lowering_catalog (list parent_stage old_same_id) nil) context))
+    (define chosen (group_stage_with_facts (stage "local") (list (list 'selected true))))
+    (define catalog (make_indexed_lowering_catalog (list chosen) parent))
+    (define result (query_block_with_stage_catalog input (lowering_catalog_stages catalog) catalog))
+    (list (count (query_block_stage_catalog result))
+      (identical? (stage_by_id (query_block_stage_lookup result) "local") chosen)
+      (identical? (stage_by_id (query_block_stage_lookup result) "parent") parent_stage)
+      (identical? (lowering_catalog_planning_session (query_block_stage_lookup result)) context)
+      (identical? (stage_by_id parent "local") old_same_id))
+    )
+  expect:
+    result:
+    - 2
+    - true
+    - true
+    - true
+    - true
+- name: Explicit child planning context overrides inherited context without modifying parent
+  scm: |-
+    (begin
+    (define input (make_query_block "catalog-proof" (list) (list (list "value" 7)) true
+      (list) nil (list) 3 1 (list "hidden") (list) (list (list 'kept "yes"))))
+    (define stage (lambda (id) (make_group_stage id input (list) (list) (list)
+      nil (list) (list) nil nil (list))))
+    (define stages (lambda (n) (map (produceN n) (lambda (i) (stage (concat "g" i))))))
+    (define parent_context (newsession)) (parent_context "role" "parent")
+    (define child_context (newsession)) (child_context "role" "child")
+    (define parent (lowering_catalog_with_planning_session (make_indexed_lowering_catalog (list (stage "parent")) nil) parent_context))
+    (define child (lowering_catalog_with_planning_session (make_indexed_lowering_catalog (list (stage "child")) parent) child_context))
+    (list (identical? (lowering_catalog_planning_session child) child_context)
+      (identical? (lowering_catalog_planning_session parent) parent_context)
+      (expression_equal? (map (lowering_catalog_stages child) gs_id) (list "child" "parent"))
+      (identical? (nth child 4) parent))
+    )
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+- name: Empty and both crossover sides store session in context and never in parent
+  scm: |-
+    (begin
+    (define input (make_query_block "catalog-proof" (list) (list (list "value" 7)) true
+      (list) nil (list) 3 1 (list "hidden") (list) (list (list 'kept "yes"))))
+    (define stage (lambda (id) (make_group_stage id input (list) (list) (list)
+      nil (list) (list) nil nil (list))))
+    (define stages (lambda (n) (map (produceN n) (lambda (i) (stage (concat "g" i))))))
+    (define context0 (newsession))
+    (context0 "ordinal" 0)
+    (define selected0 (stages 0))
+    (define catalog0 (lowering_catalog_with_planning_session (make_indexed_lowering_catalog selected0 nil) context0))
+    (define result0 (list (count (lowering_catalog_stages catalog0)) (nil? (nth catalog0 4))
+        (identical? (lowering_catalog_planning_session catalog0) context0)
+        (if (equal? 0 0) true (identical? (stage_by_id catalog0 "g0") (car selected0)))))
+    (define context24 (newsession))
+    (context24 "ordinal" 24)
+    (define selected24 (stages 24))
+    (define catalog24 (lowering_catalog_with_planning_session (make_indexed_lowering_catalog selected24 nil) context24))
+    (define result24 (list (count (lowering_catalog_stages catalog24)) (nil? (nth catalog24 4))
+        (identical? (lowering_catalog_planning_session catalog24) context24)
+        (if (equal? 24 0) true (identical? (stage_by_id catalog24 "g0") (car selected24)))))
+    (define context25 (newsession))
+    (context25 "ordinal" 25)
+    (define selected25 (stages 25))
+    (define catalog25 (lowering_catalog_with_planning_session (make_indexed_lowering_catalog selected25 nil) context25))
+    (define result25 (list (count (lowering_catalog_stages catalog25)) (nil? (nth catalog25 4))
+        (identical? (lowering_catalog_planning_session catalog25) context25)
+        (if (equal? 25 0) true (identical? (stage_by_id catalog25 "g0") (car selected25)))))
+    (list result0 result24 result25)
+    )
+  expect:
+    result:
+    - - 0
+      - true
+      - true
+      - true
+    - - 24
+      - true
+      - true
+      - true
+    - - 25
+      - true
+      - true
+      - true
+- name: Selected replacement above crossover preserves actual descriptors and active compile context
+  scm: |-
+    (begin
+    (define input (make_query_block "catalog-proof" (list) (list (list "value" 7)) true
+      (list) nil (list) 3 1 (list "hidden") (list) (list (list 'kept "yes"))))
+    (define stage (lambda (id) (make_group_stage id input (list) (list) (list)
+      nil (list) (list) nil nil (list))))
+    (define stages (lambda (n) (map (produceN n) (lambda (i) (stage (concat "g" i))))))
+    (define context (newsession)) (context "role" "selected")
+    (define original (stages 25))
+    (define chosen (group_stage_with_facts (car original) (list (list 'selected true))))
+    (define selected (cons chosen (cdr original)))
+    (define physical (lowering_catalog_with_planning_session (make_lowering_catalog selected) context))
+    (define result (query_block_with_stage_catalog input (lowering_catalog_stages physical) physical))
+    (list (count (query_block_stage_catalog result))
+      (identical? (stage_by_id (query_block_stage_lookup result) "g0") chosen)
+      (qassoc_get (gs_facts (stage_by_id (query_block_stage_lookup result) "g0")) 'selected false)
+      (identical? (lowering_catalog_planning_session (query_block_stage_lookup result)) context)
+      (expression_equal? (slice result 0 12) (slice input 0 12)))
+    )
+  expect:
+    result:
+    - 25
+    - true
+    - true
+    - true
+    - true

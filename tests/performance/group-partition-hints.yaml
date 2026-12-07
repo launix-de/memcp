@@ -32,7 +32,12 @@ test_cases:
     timeout: 30
     setup:
       - scm: '(settings "ShardSize" 12000)'
-    scm: "(eval (group_cache_partition_plan \"memcp-tests\" \"partition_hint_source\" \"s\"\n  (sql_capture_source_declarations '(\"s\" \"memcp-tests\" \"partition_hint_source\" false true nil) nil nil)\n  \"partition_hint_diagonal\"\n  (list (list 'get_column \"s\" false \"id\" false) (list 'get_column \"s\" false \"event_time\" false))\n  '(\"k0\" \"k1\")))\n"
+    scm: |
+      (eval (group_cache_partition_plan "memcp-tests" "partition_hint_source" "s"
+        (sql_capture_source_declarations '("s" "memcp-tests" "partition_hint_source" false true nil) nil nil false)
+        "partition_hint_diagonal"
+        (list (list 'get_column "s" false "id" false) (list 'get_column "s" false "event_time" false))
+        '("k0" "k1")))
     expect: {data: [true]}
 
   - name: Independent three-dimensional group initialization
@@ -44,7 +49,12 @@ test_cases:
     timeout: 30
     setup:
       - scm: '(settings "ShardSize" 12000)'
-    scm: "(eval (group_cache_partition_plan \"memcp-tests\" \"partition_hint_source\" \"s\"\n  (sql_capture_source_declarations '(\"s\" \"memcp-tests\" \"partition_hint_source\" false true nil) nil nil)\n  \"partition_hint_uniform\"\n  (list (list 'get_column \"s\" false \"a\" false) (list 'get_column \"s\" false \"b\" false) (list 'get_column \"s\" false \"c\" false))\n  '(\"k0\" \"k1\" \"k2\")))\n"
+    scm: |
+      (eval (group_cache_partition_plan "memcp-tests" "partition_hint_source" "s"
+        (sql_capture_source_declarations '("s" "memcp-tests" "partition_hint_source" false true nil) nil nil false)
+        "partition_hint_uniform"
+        (list (list 'get_column "s" false "a" false) (list 'get_column "s" false "b" false) (list 'get_column "s" false "c" false))
+        '("k0" "k1" "k2")))
     expect: {data: [true]}
 
   - name: Oversized three-dimensional group initialization
@@ -56,7 +66,12 @@ test_cases:
     timeout: 30
     setup:
       - scm: '(settings "ShardSize" 4000)'
-    scm: "(eval (group_cache_partition_plan \"memcp-tests\" \"partition_hint_source\" \"s\"\n  (sql_capture_source_declarations '(\"s\" \"memcp-tests\" \"partition_hint_source\" false true nil) nil nil)\n  \"partition_hint_oversized\"\n  (list (list 'get_column \"s\" false \"a\" false) (list 'get_column \"s\" false \"b\" false) (list 'get_column \"s\" false \"c\" false))\n  '(\"k0\" \"k1\" \"k2\")))\n"
+    scm: |
+      (eval (group_cache_partition_plan "memcp-tests" "partition_hint_source" "s"
+        (sql_capture_source_declarations '("s" "memcp-tests" "partition_hint_source" false true nil) nil nil false)
+        "partition_hint_oversized"
+        (list (list 'get_column "s" false "a" false) (list 'get_column "s" false "b" false) (list 'get_column "s" false "c" false))
+        '("k0" "k1" "k2")))
     expect: {data: [true]}
 
 cleanup:

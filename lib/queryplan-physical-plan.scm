@@ -610,9 +610,10 @@ only partitioned FROM source would erase the block's row multiplicity
 			(query_block_facts_with_stage_catalog block stages)
 			(quote lowering_catalog)
 			catalog)
-		(query_block_facts_with_stage_catalog block stages))))
+		/* A plain selected list supersedes an older indexed view too. */
+		(qassoc_set_without (qb_facts block) (quote stage_catalog) stages (quote lowering_catalog)))))
 
-(define query_block_with_stage_catalog (lambda (block stages)
+(define query_block_with_stage_catalog (lambda (block stages catalog)
 	(make_query_block
 		(qb_schema block)
 		(qb_sources block)
@@ -625,7 +626,7 @@ only partitioned FROM source would erase the block's row multiplicity
 		(qb_offset block)
 		(qb_hidden block)
 		(qb_stages block)
-		(query_block_facts_with_stage_catalog block stages))))
+		(query_block_facts_with_lowering_catalog block stages catalog))))
 
 (define group_stage_with_lowering_catalog (lambda (stage catalog)
 	(if (not (group_stage? stage))
@@ -1589,9 +1590,34 @@ a worker-pool fan-out bounded by NumCPU instead of one metric at a time. */
 (define parallel_stage_prepare_exprs (lambda (exprs)
 	(if (or (empty_list? exprs) (equal? (count exprs) 1))
 		exprs
-		(list (list (quote parallel_map)
-			(cons (quote list) (map exprs (lambda (expr) (list (quote lambda) '() expr))))
-			(list (quote lambda) (list (quote __prepare_thunk)) (list (quote __prepare_thunk))))))))
+		(begin
+			(define value_prepares (filter exprs (lambda (expr) (match expr
+				((symbol define) _name _value) true _ false))))
+			(if (empty_list? value_prepares)
+				(list (list (quote parallel_map)
+					(cons (quote list) (map exprs (lambda (expr) (list (quote lambda) '() expr))))
+					(list (quote lambda) (list (quote __prepare_thunk)) (list (quote __prepare_thunk)))))
+				(begin
+					/* Workers own a lexical frame. Return declaration values instead
+					of publishing their DEFINE bindings in that disappearing frame. */
+					(define reserve (lambda (expr symbols) (match expr
+						(cons head tail) (reduce tail (lambda (symbols item) (reserve item symbols))
+							(reserve head symbols))
+						_ (if (symbol? expr) (set_assoc symbols (string expr) true) symbols))))
+					(define symbols (reserve exprs '()))
+					(define results (symbol (binding_fresh_alias symbols "__parallel_prepare_results")))
+					(define thunk (symbol (binding_fresh_alias
+						(set_assoc symbols (string results) true) "__prepare_thunk")))
+					(define workers (map exprs (lambda (expr)
+						(list (quote lambda) '() (match expr
+							((symbol define) _name value) value _ expr)))))
+					(define values (list (quote parallel_map) (cons (quote list) workers)
+						(list (quote lambda) (list thunk) (list thunk))))
+					(cons (list (quote define) results values)
+						(merge (map (produceN (count exprs)) (lambda (i) (match (nth exprs i)
+							((symbol define) name _value)
+							(list (list (quote define) name (list (quote nth) results i)))
+							_ '())))))))))))
 
 (define lower_presence_stage_prepares_with_graph (lambda (dependency_graph stage_lookup stages)
 	(begin
@@ -5523,14 +5549,16 @@ stage requested-column. The recursive result is ordered driver -> final. */
 				/* The selected direct stages carry compile-local physical context.
 				Publish those exact stage values into the lowering catalog so the
 				leaf emitter sees the same selection made above. */
-				(define physical_stage_catalog (if (empty_list? direct_group_join_stages)
-					stage_catalog
-					(make_lowering_catalog
-						(map (lowering_catalog_stages stage_catalog) (lambda (stage)
-							(begin
-								(define selected (if (group_stage? stage)
-									(stage_by_id direct_group_join_stages (gs_id stage)) nil))
-								(if (nil? selected) stage selected)))))))
+				(define physical_stage_catalog (lowering_catalog_with_planning_session
+					(if (empty_list? direct_group_join_stages)
+						stage_catalog
+						(make_lowering_catalog
+							(map (lowering_catalog_stages stage_catalog) (lambda (stage)
+								(begin
+									(define selected (if (group_stage? stage)
+										(stage_by_id direct_group_join_stages (gs_id stage)) nil))
+									(if (nil? selected) stage selected))))))
+					(lowering_catalog_planning_session stage_lookup)))
 				(define invocation_inputs (filter (group_cache_stages_from_sources stage_lookup (qb_sources raw_prepared_block))
 					(lambda (stage) (invocation_group_stage? stage_lookup stage))))
 				(define eager_stages (filter (unique_stages_by_id (merge (list candidate_eager_stages invocation_inputs))) (lambda (stage)
@@ -5565,7 +5593,7 @@ stage requested-column. The recursive result is ordered driver -> final. */
 							(query_block_with_recmap_source_domain
 								(query_block_without_window_limit prepared_block)
 								recmap_domain_var))
-						physical_stage_catalog)))
+						(lowering_catalog_stages physical_stage_catalog) physical_stage_catalog)))
 				(define lazy_stages (group_cache_stages_from_sources lazy_catalog (qb_sources core_block)))
 				(list
 					(merge (list

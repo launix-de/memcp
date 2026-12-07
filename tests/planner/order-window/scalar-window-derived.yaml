@@ -134,7 +134,26 @@ test_cases:
           total: 500
 
   - name: "Aggregate names ignore probe planning sessions and preserve correlation keys"
-    scm: "(begin\n  (define input (sql_capture_source_declarations '(\"h\" \"memcp-tests\" \"swd_hist\" false nil nil) nil nil))\n  (define value_ag (list '(get_column \"h\" false \"val\" false) (scalar_once_reduce_first) nil))\n  (define stage (make_group_stage \"naming-probe\" input\n    (list '(get_column \"m\" false \"ID\" false))\n    (list '(get_column \"h\" false \"parent\" false))\n    (list value_ag aggregate_count_descriptor) nil '() '() nil nil '()))\n  (define recipe (lambda (probe)\n    (list (list 'scalar_cardinality_probe probe (aggregate_col_name_using input value_ag))\n      'sql_sum_reduce nil)))\n  (define name (lambda (probe)\n    (aggregate_col_name_using (sql_capture_source_declarations '(\"m\" \"memcp-tests\" \"swd_main\" false nil nil) nil nil) (recipe probe))))\n  (define other (make_group_stage \"naming-probe\" input\n    (list '(get_column \"m\" false \"other_id\" false)) (gs_keys stage)\n    (gs_aggregates stage) nil '() '() nil nil '()))\n  (and\n    (equal? (name stage)\n      (name (group_stage_with_physical_planning_session stage (newsession))))\n    (not (equal? (name stage) (name other)))))\n"
+    scm: |
+      (begin
+        (define input (sql_capture_source_declarations '("h" "memcp-tests" "swd_hist" false nil nil) nil nil false))
+        (define value_ag (list '(get_column "h" false "val" false) (scalar_once_reduce_first) nil))
+        (define stage (make_group_stage "naming-probe" input
+          (list '(get_column "m" false "ID" false))
+          (list '(get_column "h" false "parent" false))
+          (list value_ag aggregate_count_descriptor) nil '() '() nil nil '()))
+        (define recipe (lambda (probe)
+          (list (list 'scalar_cardinality_probe probe (aggregate_col_name_using input value_ag))
+            'sql_sum_reduce nil)))
+        (define name (lambda (probe)
+          (aggregate_col_name_using (sql_capture_source_declarations '("m" "memcp-tests" "swd_main" false nil nil) nil nil false) (recipe probe))))
+        (define other (make_group_stage "naming-probe" input
+          (list '(get_column "m" false "other_id" false)) (gs_keys stage)
+          (gs_aggregates stage) nil '() '() nil nil '()))
+        (and
+          (equal? (name stage)
+            (name (group_stage_with_physical_planning_session stage (newsession))))
+          (not (equal? (name stage) (name other)))))
     expect:
       data: [true]
 

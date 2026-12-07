@@ -167,10 +167,32 @@ test_cases:
       - '807'
 - name: Canonical scalar cache rows survive consumer rollback after initialization
   setup:
-  - scm: "(begin\n  (define src (sql_capture_source_declarations (list \"e\" \"memcp-tests\" \"es_cache_tx\" false nil nil) nil nil))\n  (define ag (list (list (quote get_column) \"e\" false \"amount\" false) (quote +) 0))\n  (define value_col (aggregate_col_name_using src ag))\n  (createtable \"memcp-tests\" \".cache-scalar-lifecycle\"\n    (list (list \"unique\" \"group\" (list \"k0\"))\n      (list \"column\" \"k0\" \"int\" (list) (list))\n      (list \"column\" value_col \"any\" (list) (list)))\n    '(\"engine\" \"cache\")))\n"
+  - scm: |
+      (begin
+        (define src (sql_capture_source_declarations (list "e" "memcp-tests" "es_cache_tx" false nil nil) nil nil false))
+        (define ag (list (list (quote get_column) "e" false "amount" false) (quote +) 0))
+        (define value_col (aggregate_col_name_using src ag))
+        (createtable "memcp-tests" ".cache-scalar-lifecycle"
+          (list (list "unique" "group" (list "k0"))
+            (list "column" "k0" "int" (list) (list))
+            (list "column" value_col "any" (list) (list)))
+          '("engine" "cache")))
   steps:
-  - scm: "(begin\n  (define source (sql_capture_source_declarations (list \"e\" \"memcp-tests\" \"es_cache_tx\" false nil nil) nil nil))\n  (define ag (list (list (quote get_column) \"e\" false \"amount\" false) (quote +) 0))\n  (define fill (sql_queryplan_compile_formula nil\n    (build_base_group_into_plan \"memcp-tests\" \"es_cache_tx\" \"e\" source \".cache-scalar-lifecycle\" '(1) '(\"k0\") true (list ag) (list)) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs))))\n  (define consumer (newsession))\n  (with_autocommit consumer nil 0 \"scalar cache consumer\" (lambda (tx)\n    (begin\n      (initialize_cache_table tx (table \"memcp-tests\" false \".cache-scalar-lifecycle\" false nil)\n        (list (table \"memcp-tests\" false \"es_cache_tx\" false nil))\n        (lambda (_tx) true)\n        (lambda (tx) (sql_execute_formula consumer tx fill (lambda (_row) true) (lambda (_fields) true) '()))\n        (lambda (_tx) true))\n      (error\
-      \ \"consumer failed after canonical scalar initialization\")))))\n"
+  - scm: |
+      (begin
+        (define source (sql_capture_source_declarations (list "e" "memcp-tests" "es_cache_tx" false nil nil) nil nil false))
+        (define ag (list (list (quote get_column) "e" false "amount" false) (quote +) 0))
+        (define fill (sql_queryplan_compile_formula nil
+          (build_base_group_into_plan "memcp-tests" "es_cache_tx" "e" source ".cache-scalar-lifecycle" '(1) '("k0") true (list ag) (list)) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs))))
+        (define consumer (newsession))
+        (with_autocommit consumer nil 0 "scalar cache consumer" (lambda (tx)
+          (begin
+            (initialize_cache_table tx (table "memcp-tests" false ".cache-scalar-lifecycle" false nil)
+              (list (table "memcp-tests" false "es_cache_tx" false nil))
+              (lambda (_tx) true)
+              (lambda (tx) (sql_execute_formula consumer tx fill (lambda (_row) true) (lambda (_fields) true) '()))
+              (lambda (_tx) true))
+            (error "consumer failed after canonical scalar initialization")))))
     expect:
       error: true
   - sql: SELECT k0 FROM `.cache-scalar-lifecycle`

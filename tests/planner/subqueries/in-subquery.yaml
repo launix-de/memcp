@@ -71,7 +71,33 @@ setup:
         true)
 test_cases:
   - name: "Membership normalization publishes the final source catalog before join search"
-    scm: "(begin\n  (define driver (sql_capture_source_declarations '(\"d\" \"memcp-tests\" \"membership_item\" false nil nil) nil nil))\n  (define peer (sql_capture_source_declarations '(\"p\" \"memcp-tests\" \"membership_item\" false nil nil) nil nil))\n  (define input (sql_capture_source_declarations '(\"r\" \"memcp-tests\" \"membership_assignment\" false nil nil) nil nil))\n  (define probe (list 'get_column \"d\" false \"ID\" false))\n  (define key (list 'get_column \"r\" false \"result\" false))\n  (define stage (make_group_stage \"membership-contract\" input (list probe) (list key)\n    (list aggregate_count_descriptor) nil nil nil nil nil\n    (list (list 'purpose 'in_membership) (list 'condition true)\n      (list 'lookup-keys (list probe)))))\n  (define output (sql_capture_source_declarations (list \"lookup\" \"memcp-tests\" (make_stage_output_relation (gs_id stage)) true nil nil) nil nil))\n  (define block (make_query_block \"memcp-tests\" (list driver peer output) (list \"ID\" probe)\n    (list 'or (list 'equal? probe 2) (list 'membership_truth probe \"lookup\" \"count\"))\n    nil nil nil nil nil nil (list stage) nil))\n  (define reordered (join_reorder_node_using (list stage) block nil nil))\n  (define tree (qassoc_get (qb_facts reordered) 'join_plan nil))\n  (define physical (apply_join_optimizer_plan_node reordered))\n  (if (and (equal? (qb_sources reordered) (list driver peer))\n        (not (expr_contains_membership_truth? (qb_where reordered)))\n        (strlike (serialize (qb_where reordered)) \"%membership_requirement_probe%\")\n        (not (strlike (serialize (qb_where reordered)) \"%driver_membership_probe%\"))\n        (equal? (qb_sources physical) (qb_sources reordered))\n        (equal? (sort (join_optimizer_tree_aliases tree) <) '(\"d\" \"p\"))\n        (equal? (join_optimizer_tree_aliases (qassoc_get (qb_facts physical) 'join_plan nil))\n          (join_optimizer_tree_aliases tree)))\n    true (error \"membership source elimination escaped logical planning\")))\n"
+    scm: |
+      (begin
+        (define driver (sql_capture_source_declarations '("d" "memcp-tests" "membership_item" false nil nil) nil nil false))
+        (define peer (sql_capture_source_declarations '("p" "memcp-tests" "membership_item" false nil nil) nil nil false))
+        (define input (sql_capture_source_declarations '("r" "memcp-tests" "membership_assignment" false nil nil) nil nil false))
+        (define probe (list 'get_column "d" false "ID" false))
+        (define key (list 'get_column "r" false "result" false))
+        (define stage (make_group_stage "membership-contract" input (list probe) (list key)
+          (list aggregate_count_descriptor) nil nil nil nil nil
+          (list (list 'purpose 'in_membership) (list 'condition true)
+            (list 'lookup-keys (list probe)))))
+        (define output (sql_capture_source_declarations (list "lookup" "memcp-tests" (make_stage_output_relation (gs_id stage)) true nil nil) nil nil false))
+        (define block (make_query_block "memcp-tests" (list driver peer output) (list "ID" probe)
+          (list 'or (list 'equal? probe 2) (list 'membership_truth probe "lookup" "count"))
+          nil nil nil nil nil nil (list stage) nil))
+        (define reordered (join_reorder_node_using (list stage) block nil nil))
+        (define tree (qassoc_get (qb_facts reordered) 'join_plan nil))
+        (define physical (apply_join_optimizer_plan_node reordered))
+        (if (and (equal? (qb_sources reordered) (list driver peer))
+              (not (expr_contains_membership_truth? (qb_where reordered)))
+              (strlike (serialize (qb_where reordered)) "%membership_requirement_probe%")
+              (not (strlike (serialize (qb_where reordered)) "%driver_membership_probe%"))
+              (equal? (qb_sources physical) (qb_sources reordered))
+              (equal? (sort (join_optimizer_tree_aliases tree) <) '("d" "p"))
+              (equal? (join_optimizer_tree_aliases (qassoc_get (qb_facts physical) 'join_plan nil))
+                (join_optimizer_tree_aliases tree)))
+          true (error "membership source elimination escaped logical planning")))
   - name: "Normalized membership preserves a sibling OR and duplicate RHS keys"
     sql: |
       SELECT ID FROM membership_item

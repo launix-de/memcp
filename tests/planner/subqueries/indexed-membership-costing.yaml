@@ -65,12 +65,44 @@ cleanup:
 
 test_cases:
   - name: "Both membership projection directions preserve every invocation key and duplicate target row"
-    scm: "(begin\n  (define target (sql_capture_source_declarations '(\"d\" \"memcp-tests\" \"imc_projection_key\" false nil nil) nil nil))\n  (define rhs (sql_capture_source_declarations '(\"r\" \"memcp-tests\" \"imc_projection_value\" false nil nil) nil nil))\n  (define col (lambda (a c) (list 'get_column a false c false)))\n  (define stage (make_group_stage \"projection-direction-domain\" rhs '()\n    (list (col \"r\" \"k\") (col \"r\" \"epoch\") (col \"r\" \"actor\"))\n    (list (list 1 '+ 0)) nil '() '() nil nil\n    (list (list 'lookup-keys (list (col \"d\" \"k\") (list 'session \"epoch\") (list 'session \"actor\"))))))\n  (define batch (scan_recset nil (table \"memcp-tests\" false \"imc_projection_key\" false nil)\n    '() '() '(\"enabled\") (lambda (enabled) (equal? enabled 1))))\n  (define run (lambda (direction epoch actor) (begin\n    (define invocation (newsession))\n    (with_session invocation (lambda () (begin\n      (invocation \"epoch\" epoch)\n      (invocation \"actor\" actor)\n      (define code (batch_membership_base_expr target stage \"k\" '__batch direction))\n      (define selected (apply (eval (list 'lambda (list 'tx '__batch 'session) (sql_queryplan_bind_tx_calls code))) (list nil batch invocation)))\n      (sort (scan nil selected '() '() '() (lambda () true) '(\"id\")\n        (lambda (acc id) (append acc id)) '() (lambda (a b) (merge (list a b)))) <)))))))\n  (map '(false true) (lambda (direction)\n    (list (run direction 0 7) (run direction 0 8)\n      (run direction 1 7) (run direction 2 7) (run direction 0 99)))))\n"
+    scm: |
+      (begin
+        (define target (sql_capture_source_declarations '("d" "memcp-tests" "imc_projection_key" false nil nil) nil nil false))
+        (define rhs (sql_capture_source_declarations '("r" "memcp-tests" "imc_projection_value" false nil nil) nil nil false))
+        (define col (lambda (a c) (list 'get_column a false c false)))
+        (define stage (make_group_stage "projection-direction-domain" rhs '()
+          (list (col "r" "k") (col "r" "epoch") (col "r" "actor"))
+          (list (list 1 '+ 0)) nil '() '() nil nil
+          (list (list 'lookup-keys (list (col "d" "k") (list 'session "epoch") (list 'session "actor"))))))
+        (define batch (scan_recset nil (table "memcp-tests" false "imc_projection_key" false nil)
+          '() '() '("enabled") (lambda (enabled) (equal? enabled 1))))
+        (define run (lambda (direction epoch actor) (begin
+          (define invocation (newsession))
+          (with_session invocation (lambda () (begin
+            (invocation "epoch" epoch)
+            (invocation "actor" actor)
+            (define code (batch_membership_base_expr target stage "k" '__batch direction))
+            (define selected (apply (eval (list 'lambda (list 'tx '__batch 'session) (sql_queryplan_bind_tx_calls code))) (list nil batch invocation)))
+            (sort (scan nil selected '() '() '() (lambda () true) '("id")
+              (lambda (acc id) (append acc id)) '() (lambda (a b) (merge (list a b)))) <)))))))
+        (map '(false true) (lambda (direction)
+          (list (run direction 0 7) (run direction 0 8)
+            (run direction 1 7) (run direction 2 7) (run direction 0 99)))))
     expect:
       data: [[[[1, 2], [3], [5], [], []], [[1, 2], [3], [5], [], []]]]
 
   - name: "Membership projection rejects computed driver correlations rather than dropping them"
-    scm: "(begin\n  (define target (sql_capture_source_declarations '(\"d\" \"memcp-tests\" \"imc_projection_key\" false nil nil) nil nil))\n  (define rhs (sql_capture_source_declarations '(\"r\" \"memcp-tests\" \"imc_projection_value\" false nil nil) nil nil))\n  (define col (lambda (a c) (list 'get_column a false c false)))\n  (define stage (make_group_stage \"projection-computed-domain\" rhs '()\n    (list (col \"r\" \"k\") (col \"r\" \"epoch\"))\n    (list (list 1 '+ 0)) nil '() '() nil nil\n    (list (list 'lookup-keys (list (col \"d\" \"k\") (list '+ (col \"d\" \"id\") 1))))))\n  (and (nil? (batch_membership_base_expr target stage \"k\" '__batch true))\n    (nil? (batch_membership_base_expr target stage \"k\" '__batch false)))))\n"
+    scm: |
+      (begin
+        (define target (sql_capture_source_declarations '("d" "memcp-tests" "imc_projection_key" false nil nil) nil nil false))
+        (define rhs (sql_capture_source_declarations '("r" "memcp-tests" "imc_projection_value" false nil nil) nil nil false))
+        (define col (lambda (a c) (list 'get_column a false c false)))
+        (define stage (make_group_stage "projection-computed-domain" rhs '()
+          (list (col "r" "k") (col "r" "epoch"))
+          (list (list 1 '+ 0)) nil '() '() nil nil
+          (list (list 'lookup-keys (list (col "d" "k") (list '+ (col "d" "id") 1))))))
+        (and (nil? (batch_membership_base_expr target stage "k" '__batch true))
+          (nil? (batch_membership_base_expr target stage "k" '__batch false)))))
     expect:
       data: [true]
 
@@ -128,7 +160,11 @@ test_cases:
       data: [true]
 
   - name: "Partition dominance requires every non-null unique key component"
-    scm: "(begin\n  (define src (sql_capture_source_declarations '(\"d\" \"memcp-tests\" \"imc_domain\" false nil nil) nil nil))\n  (and (aggregate_pushdown_identity_partition? src '(\"id\" \"direct_flag\"))\n    (not (aggregate_pushdown_identity_partition? src '(\"direct_flag\")))))\n"
+    scm: |
+      (begin
+        (define src (sql_capture_source_declarations '("d" "memcp-tests" "imc_domain" false nil nil) nil nil false))
+        (and (aggregate_pushdown_identity_partition? src '("id" "direct_flag"))
+          (not (aggregate_pushdown_identity_partition? src '("direct_flag")))))
     expect:
       data: [true]
 

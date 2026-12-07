@@ -20,7 +20,19 @@ test_cases:
     data:
     - true
 - name: Physical source costing consumes the same learned selectivity as reorder
-  scm: "(begin\n  (define src (sql_capture_source_declarations (list \"a\" \"memcp-tests\" \"afs_check\" false nil nil) nil nil))\n  (define predicate (list '>= (list 'get_column \"a\" false \"id\" false) 200))\n  (define reorder (join_optimizer_expr_selectivity_estimate (list src) \"a\" predicate nil))\n  (define physical (planner_source_filter_estimate src predicate 512 nil nil))\n  (if (and (equal? (qassoc_get reorder 'source nil) 'scan_feedback)\n    (equal? (qassoc_get physical 'source nil) 'scan_feedback)\n    (equal? (qassoc_get reorder 'value nil) (qassoc_get physical 'value nil))\n    (equal? (qassoc_get physical 'estimated_rows nil) 800)\n    (equal? (planner_merge_estimate_coverage\n      (list physical (list (list 'coverage 'exact)))) 'feedback)) true\n    (error \"reorder and physical costing did not consume the same measured rate\")))\n"
+  scm: |
+    (begin
+      (define src (sql_capture_source_declarations (list "a" "memcp-tests" "afs_check" false nil nil) nil nil false))
+      (define predicate (list '>= (list 'get_column "a" false "id" false) 200))
+      (define reorder (join_optimizer_expr_selectivity_estimate (list src) "a" predicate nil))
+      (define physical (planner_source_filter_estimate src predicate 512 nil nil))
+      (if (and (equal? (qassoc_get reorder 'source nil) 'scan_feedback)
+        (equal? (qassoc_get physical 'source nil) 'scan_feedback)
+        (equal? (qassoc_get reorder 'value nil) (qassoc_get physical 'value nil))
+        (equal? (qassoc_get physical 'estimated_rows nil) 800)
+        (equal? (planner_merge_estimate_coverage
+          (list physical (list (list 'coverage 'exact)))) 'feedback)) true
+        (error "reorder and physical costing did not consume the same measured rate")))
   expect:
     data:
     - true
@@ -41,8 +53,24 @@ test_cases:
     data:
     - true
 - name: Complete filter feedback replaces a range constant and participates in plan guards
-  scm: "(begin\n  (define tbl (table \"memcp-tests\" false \"afs_check\" false nil))\n  (define src (sql_capture_source_declarations (list \"a\" \"memcp-tests\" \"afs_check\" false nil nil) nil nil))\n  (define expr (list '< (list 'get_column \"a\" false \"id\" false) 100))\n  (define callback (list 'lambda (list 'x) (list '< 'x 100)))\n  (define access (eval (compile_scan_access '(\"id\") callback)))\n  (define values (map (nth access 1) (lambda (value) (eval value))))\n  (define guards (sql_queryplan_compile_session (newsession) nil))\n  (planner_record_filter_feedback_guard src '(\"id\") callback guards)\n  (define guard (sql_queryplan_guard_from_session guards))\n  (define matches (scan nil tbl (nth access 0) values '(\"id\") (eval callback)\n    '() scan_count 0 + false))\n  (define estimate (join_optimizer_expr_selectivity_estimate (list src) \"a\" expr nil))\n  (and (equal? matches 100)\n    (equal? (qassoc_get estimate 'source nil) 'scan_feedback)\n    (equal? (qassoc_get estimate\
-    \ 'value nil) 0.1)\n    (not (eval guard))))\n"
+  scm: |
+    (begin
+      (define tbl (table "memcp-tests" false "afs_check" false nil))
+      (define src (sql_capture_source_declarations (list "a" "memcp-tests" "afs_check" false nil nil) nil nil false))
+      (define expr (list '< (list 'get_column "a" false "id" false) 100))
+      (define callback (list 'lambda (list 'x) (list '< 'x 100)))
+      (define access (eval (compile_scan_access '("id") callback)))
+      (define values (map (nth access 1) (lambda (value) (eval value))))
+      (define guards (sql_queryplan_compile_session (newsession) nil))
+      (planner_record_filter_feedback_guard src '("id") callback guards)
+      (define guard (sql_queryplan_guard_from_session guards))
+      (define matches (scan nil tbl (nth access 0) values '("id") (eval callback)
+        '() scan_count 0 + false))
+      (define estimate (join_optimizer_expr_selectivity_estimate (list src) "a" expr nil))
+      (and (equal? matches 100)
+        (equal? (qassoc_get estimate 'source nil) 'scan_feedback)
+        (equal? (qassoc_get estimate 'value nil) 0.1)
+        (not (eval guard))))
   expect:
     data:
     - true
@@ -68,8 +96,23 @@ test_cases:
   expect:
     error: true
 - name: Complete indexed RecSet learns a table rate and refreshes plan guards
-  scm: "(begin\n  (define tbl (table \"memcp-tests\" false \"afs_check\" false nil))\n  (define callback (list 'lambda (list 'x) (list 'strlike 'x \"%common%\" \"utf8mb4_general_ci\")))\n  (define access (eval (compile_scan_access '(\"label\") callback)))\n  (define values (map (nth access 1) (lambda (v) (eval v))))\n  (define src (sql_capture_source_declarations (list \"a\" \"memcp-tests\" \"afs_check\" false nil nil) nil nil))\n  (define guards (sql_queryplan_compile_session (newsession) nil))\n  (planner_record_filter_feedback_guard src '(\"label\") callback guards)\n  (define guard (sql_queryplan_guard_from_session guards))\n  (define matches (recset_count (scan_recset nil tbl (nth access 0) values '(\"label\") (eval callback))))\n  (define estimate (scan_selectivity_estimate nil tbl (nth access 0) values '() (lambda () true) 0))\n  (if (and (equal? matches 900)\n    (equal? (qassoc_get estimate 'source nil) 'scan_feedback)\n    (equal? (qassoc_get estimate 'value nil) 0.9)\n    (not\
-    \ (eval guard)))\n    true (error \"complete RecSet feedback did not invalidate the planner guard\"))))\n"
+  scm: |
+    (begin
+      (define tbl (table "memcp-tests" false "afs_check" false nil))
+      (define callback (list 'lambda (list 'x) (list 'strlike 'x "%common%" "utf8mb4_general_ci")))
+      (define access (eval (compile_scan_access '("label") callback)))
+      (define values (map (nth access 1) (lambda (v) (eval v))))
+      (define src (sql_capture_source_declarations (list "a" "memcp-tests" "afs_check" false nil nil) nil nil false))
+      (define guards (sql_queryplan_compile_session (newsession) nil))
+      (planner_record_filter_feedback_guard src '("label") callback guards)
+      (define guard (sql_queryplan_guard_from_session guards))
+      (define matches (recset_count (scan_recset nil tbl (nth access 0) values '("label") (eval callback))))
+      (define estimate (scan_selectivity_estimate nil tbl (nth access 0) values '() (lambda () true) 0))
+      (if (and (equal? matches 900)
+        (equal? (qassoc_get estimate 'source nil) 'scan_feedback)
+        (equal? (qassoc_get estimate 'value nil) 0.9)
+        (not (eval guard)))
+        true (error "complete RecSet feedback did not invalidate the planner guard"))))
   expect:
     data:
     - true
@@ -90,8 +133,28 @@ test_cases:
     data:
     - true
 - name: EXPLAIN guards refresh concrete feedback without executing cost guards
-  scm: "(begin\n  (define src (sql_capture_source_declarations (list \"a\" \"memcp-tests\" \"afs_check\" false nil nil) nil nil))\n  (define callback (list 'lambda (list 'x) (list '< 'x 321)))\n  (define parser (lambda (schema query policy planning tx) (begin\n    (planner_record_filter_feedback_guard src '(\"id\") callback planning)\n    (planner_record_guard_condition (list 'error \"diagnostic evaluated a cost guard\") planning \"cost\")\n    (define preparations (planning \"__memcp_queryplan_preparations\"))\n    (preparations \"count\" 1)\n    (preparations \"preparation:0\" (list \"unused-diagnostic-input\"\n      (list 'error \"diagnostic prepared a candidate\") 0))\n    (list 'quote true))))\n  (define variant (sql_compile_queryplan_variant (list parser) \"memcp-tests\"\n    \"EXPLAIN SELECT id FROM afs_check WHERE id < 321\" nil (newsession) nil \"specialized\"))\n  (define guard (car variant))\n  (define before (eval guard))\n  (define access (eval (compile_scan_access '(\"id\"\
-    ) callback)))\n  (define values (map (nth access 1) (lambda (value) (eval value))))\n  (define matches (scan nil (table \"memcp-tests\" false \"afs_check\" false nil)\n    (nth access 0) values '(\"id\") (eval callback) '() scan_count 0 + false))\n  (if (and before (equal? matches 321) (not (eval guard)) (empty_list? (nth variant 2)))\n    true (error (concat \"diagnostic feedback guard failed: \" (serialize (list before matches (eval guard) (nth variant 2) guard))))))\n"
+  scm: |
+    (begin
+      (define src (sql_capture_source_declarations (list "a" "memcp-tests" "afs_check" false nil nil) nil nil false))
+      (define callback (list 'lambda (list 'x) (list '< 'x 321)))
+      (define parser (lambda (schema query policy planning tx) (begin
+        (planner_record_filter_feedback_guard src '("id") callback planning)
+        (planner_record_guard_condition (list 'error "diagnostic evaluated a cost guard") planning "cost")
+        (define preparations (planning "__memcp_queryplan_preparations"))
+        (preparations "count" 1)
+        (preparations "preparation:0" (list "unused-diagnostic-input"
+          (list 'error "diagnostic prepared a candidate") 0))
+        (list 'quote true))))
+      (define variant (sql_compile_queryplan_variant (list parser) "memcp-tests"
+        "EXPLAIN SELECT id FROM afs_check WHERE id < 321" nil (newsession) nil "specialized"))
+      (define guard (car variant))
+      (define before (eval guard))
+      (define access (eval (compile_scan_access '("id") callback)))
+      (define values (map (nth access 1) (lambda (value) (eval value))))
+      (define matches (scan nil (table "memcp-tests" false "afs_check" false nil)
+        (nth access 0) values '("id") (eval callback) '() scan_count 0 + false))
+      (if (and before (equal? matches 321) (not (eval guard)) (empty_list? (nth variant 2)))
+        true (error (concat "diagnostic feedback guard failed: " (serialize (list before matches (eval guard) (nth variant 2) guard))))))
   expect:
     data:
     - true

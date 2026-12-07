@@ -491,11 +491,27 @@ test_cases:
   expect:
     result: true
 - name: Null safe lookup honors distinct native NULL keys
-  scm: "(begin\n  (define t (sql_capture_source_declarations '(\"t\" \"memcp-tests\" \"write_null_target\" false nil nil) nil nil))\n  (define s (sql_capture_source_declarations '(\"s\" \"memcp-tests\" \"write_null_distinct\" false nil nil) nil nil))\n  (define scol (list (quote get_column) \"s\" false \"code\" false))\n  (define tcol (list (quote get_column) \"t\" false \"code\" false))\n  (source_is_unique_lookup_from_sources? (list t s) \"t\" (list t) s '()\n    (list (quote or) (list (quote equal??) scol tcol)\n      (list (quote and) (list (quote nil?) scol) (list (quote nil?) tcol))) nil false '()))"
+  scm: |-
+    (begin
+      (define t (sql_capture_source_declarations '("t" "memcp-tests" "write_null_target" false nil nil) nil nil false))
+      (define s (sql_capture_source_declarations '("s" "memcp-tests" "write_null_distinct" false nil nil) nil nil false))
+      (define scol (list (quote get_column) "s" false "code" false))
+      (define tcol (list (quote get_column) "t" false "code" false))
+      (source_is_unique_lookup_from_sources? (list t s) "t" (list t) s '()
+        (list (quote or) (list (quote equal??) scol tcol)
+          (list (quote and) (list (quote nil?) scol) (list (quote nil?) tcol))) nil false '()))
   expect:
     result: false
 - name: Null safe lookup honors equal native NULL keys
-  scm: "(begin\n  (define t (sql_capture_source_declarations '(\"t\" \"memcp-tests\" \"write_null_target\" false nil nil) nil nil))\n  (define s (sql_capture_source_declarations '(\"s\" \"memcp-tests\" \"write_null_equal\" false nil nil) nil nil))\n  (define scol (list (quote get_column) \"s\" false \"code\" false))\n  (define tcol (list (quote get_column) \"t\" false \"code\" false))\n  (source_is_unique_lookup_from_sources? (list t s) \"t\" (list t) s '()\n    (list (quote or) (list (quote equal??) scol tcol)\n      (list (quote and) (list (quote nil?) scol) (list (quote nil?) tcol))) nil false '()))"
+  scm: |-
+    (begin
+      (define t (sql_capture_source_declarations '("t" "memcp-tests" "write_null_target" false nil nil) nil nil false))
+      (define s (sql_capture_source_declarations '("s" "memcp-tests" "write_null_equal" false nil nil) nil nil false))
+      (define scol (list (quote get_column) "s" false "code" false))
+      (define tcol (list (quote get_column) "t" false "code" false))
+      (source_is_unique_lookup_from_sources? (list t s) "t" (list t) s '()
+        (list (quote or) (list (quote equal??) scol tcol)
+          (list (quote and) (list (quote nil?) scol) (list (quote nil?) tcol))) nil false '()))
   expect:
     result: true
 - name: Nullable distinct NULL source cannot authorize repeated mutation
@@ -825,7 +841,8 @@ test_cases:
     data:
     - value: 11
 - name: Frontend numeric literal terminals are distinct from Boolean syntax nodes
-  scm: "(map '(0 1 true false) (lambda (literal) (sql_info_type (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil))) literal))))"
+  scm: |-
+    (map '(0 1 true false) (lambda (literal) (sql_info_type (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil false))) literal))))
   expect:
     result:
     - BIGINT

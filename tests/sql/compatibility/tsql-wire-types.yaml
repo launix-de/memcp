@@ -233,7 +233,8 @@ test_cases:
         (equal? (map fields (lambda (field) (field "sql_type"))) '("INT" "BIGINT" "DECIMAL")))
     expect: {result: true}
   - name: A native integer carrier does not turn a declared date into numeric input
-    scm: "(sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_cast_expr (list (quote sql_type_expr) 7 \"DATE\" nil) \"NUMERIC\" '(18 0)))\n"
+    scm: |
+      (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_cast_expr (list (quote sql_type_expr) 7 "DATE" nil) "NUMERIC" '(18 0)))
     expect: {error: true}
   - name: Compiled typed conversions contain no compiler annotations
     scm: |

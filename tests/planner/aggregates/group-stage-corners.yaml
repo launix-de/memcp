@@ -21,7 +21,19 @@ metadata:
 
 test_cases:
   - name: A grouped scalar value does not require its source after aggregation
-    scm: "(begin\n  (define value (list (quote coalesceNil) (list (quote get_column) \"g\" false \"n\" false) 0))\n  (define source (sql_capture_source_declarations (list \"g\" \"memcp-tests\" (list (quote stage-output) \"counts\") true\n    (list (quote equal??) (list (quote get_column) \"g\" false \"k0\" false)\n      (list (quote get_column) \"c\" false \"id\" false)) nil) nil nil))\n  (define stage (make_group_stage \"distribution\" nil '() (list value) '() nil\n    (list \"n\" value) '() nil nil '()))\n  (define uncovered (make_group_stage \"distribution\" nil '() (list value) '() nil\n    (list \"other\" (list (quote get_column) \"g\" false \"other\" false)) '() nil nil '()))\n  (if (and (not (source_needed_after_group_stage? \"c\" stage source))\n      (source_needed_after_group_stage? \"c\" uncovered source)) true\n    (error \"group-key source liveness mismatch\")))\n"
+    scm: |
+      (begin
+        (define value (list (quote coalesceNil) (list (quote get_column) "g" false "n" false) 0))
+        (define source (sql_capture_source_declarations (list "g" "memcp-tests" (list (quote stage-output) "counts") true
+          (list (quote equal??) (list (quote get_column) "g" false "k0" false)
+            (list (quote get_column) "c" false "id" false)) nil) nil nil false))
+        (define stage (make_group_stage "distribution" nil '() (list value) '() nil
+          (list "n" value) '() nil nil '()))
+        (define uncovered (make_group_stage "distribution" nil '() (list value) '() nil
+          (list "other" (list (quote get_column) "g" false "other" false)) '() nil nil '()))
+        (if (and (not (source_needed_after_group_stage? "c" stage source))
+            (source_needed_after_group_stage? "c" uncovered source)) true
+          (error "group-key source liveness mismatch")))
   - name: Grouped correlated counts retain their values when the carrier plan is selected
     setup:
       - sql: DROP TABLE IF EXISTS gs_count_customers

@@ -2366,7 +2366,8 @@ test_cases:
     data:
     - value: 1.0e+100
 - name: ABS compiles a plain exact integer formula
-  scm: (begin (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_builtin_expr "ABS" (list (tsql_cast_expr (tsql_parse_integer "9007199254740993") "BIGINT" (list)))))) (define syntax (json_encode (expression_syntax (sql_info_formula info)))) (list (sql_info_type info) (string (eval (sql_info_formula info))) (not (strlike syntax "%sql_type_expr%")) (not (strlike syntax "%sql_compile_expr%"))))
+  scm: |-
+    (begin (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_builtin_expr "ABS" (list (tsql_cast_expr (tsql_parse_integer "9007199254740993") "BIGINT" (list)))))) (define syntax (json_encode (expression_syntax (sql_info_formula info)))) (list (sql_info_type info) (string (eval (sql_info_formula info))) (not (strlike syntax "%sql_type_expr%")) (not (strlike syntax "%sql_compile_expr%"))))
   expect:
     result:
     - BIGINT
@@ -2374,7 +2375,8 @@ test_cases:
     - true
     - true
 - name: FLOOR compiles a plain exact integer formula
-  scm: (begin (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_builtin_expr "FLOOR" (list (tsql_cast_expr (tsql_parse_integer "9007199254740993") "BIGINT" (list)))))) (define syntax (json_encode (expression_syntax (sql_info_formula info)))) (list (sql_info_type info) (string (eval (sql_info_formula info))) (not (strlike syntax "%sql_type_expr%")) (not (strlike syntax "%sql_compile_expr%"))))
+  scm: |-
+    (begin (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_builtin_expr "FLOOR" (list (tsql_cast_expr (tsql_parse_integer "9007199254740993") "BIGINT" (list)))))) (define syntax (json_encode (expression_syntax (sql_info_formula info)))) (list (sql_info_type info) (string (eval (sql_info_formula info))) (not (strlike syntax "%sql_type_expr%")) (not (strlike syntax "%sql_compile_expr%"))))
   expect:
     result:
     - BIGINT
@@ -2382,7 +2384,8 @@ test_cases:
     - true
     - true
 - name: CEILING compiles a plain exact integer formula
-  scm: (begin (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_builtin_expr "CEILING" (list (tsql_cast_expr (tsql_parse_integer "9007199254740993") "BIGINT" (list)))))) (define syntax (json_encode (expression_syntax (sql_info_formula info)))) (list (sql_info_type info) (string (eval (sql_info_formula info))) (not (strlike syntax "%sql_type_expr%")) (not (strlike syntax "%sql_compile_expr%"))))
+  scm: |-
+    (begin (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_builtin_expr "CEILING" (list (tsql_cast_expr (tsql_parse_integer "9007199254740993") "BIGINT" (list)))))) (define syntax (json_encode (expression_syntax (sql_info_formula info)))) (list (sql_info_type info) (string (eval (sql_info_formula info))) (not (strlike syntax "%sql_type_expr%")) (not (strlike syntax "%sql_compile_expr%"))))
   expect:
     result:
     - BIGINT
@@ -2474,7 +2477,8 @@ test_cases:
   expect:
     error: true
 - name: SQUARE compiles a plain formula with a declared FLOAT result
-  scm: (begin (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_builtin_expr "SQUARE" (list (tsql_cast_expr "2.25" "NVARCHAR" (list 8)))))) (define syntax (json_encode (expression_syntax (sql_info_formula info)))) (list (sql_info_type info) (eval (sql_info_formula info)) (not (strlike syntax "%sql_type_expr%")) (not (strlike syntax "%sql_compile_expr%"))))
+  scm: |-
+    (begin (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_builtin_expr "SQUARE" (list (tsql_cast_expr "2.25" "NVARCHAR" (list 8)))))) (define syntax (json_encode (expression_syntax (sql_info_formula info)))) (list (sql_info_type info) (eval (sql_info_formula info)) (not (strlike syntax "%sql_type_expr%")) (not (strlike syntax "%sql_compile_expr%"))))
   expect:
     result:
     - FLOAT
@@ -2566,7 +2570,8 @@ test_cases:
   expect:
     error: true
 - name: SQRT compiles a plain formula with a declared FLOAT result
-  scm: (begin (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_builtin_expr "SQRT" (list (tsql_cast_expr "2.25" "NVARCHAR" (list 8)))))) (define syntax (json_encode (expression_syntax (sql_info_formula info)))) (list (sql_info_type info) (eval (sql_info_formula info)) (not (strlike syntax "%sql_type_expr%")) (not (strlike syntax "%sql_compile_expr%"))))
+  scm: |-
+    (begin (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_builtin_expr "SQRT" (list (tsql_cast_expr "2.25" "NVARCHAR" (list 8)))))) (define syntax (json_encode (expression_syntax (sql_info_formula info)))) (list (sql_info_type info) (eval (sql_info_formula info)) (not (strlike syntax "%sql_type_expr%")) (not (strlike syntax "%sql_compile_expr%"))))
   expect:
     result:
     - FLOAT

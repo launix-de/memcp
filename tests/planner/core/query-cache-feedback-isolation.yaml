@@ -116,8 +116,27 @@ test_cases:
     data:
     - true
 - name: Numeric frequency guard reads the executing binding and rebuilt snapshot
-  scm: "(begin\n  (define sess (newsession))\n  (sess \"owner\" 1)\n  (define planning (sql_queryplan_compile_session sess nil))\n  (define src (sql_capture_source_declarations (list \"f\" \"memcp-tests\" \"qfi_frequency\" false nil nil) nil nil))\n  (define pred (list 'lambda (list 'x) (list 'equal?? 'x (list 'session \"owner\"))))\n  (planner_record_filter_feedback_guard src '(\"owner_id\") pred planning)\n  (define guard (sql_queryplan_compile_formula nil (sql_queryplan_guard_from_session planning) (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))\n  (define original (guard sess nil nil nil))\n  (sess \"owner\" 2)\n  (define other (guard sess nil nil nil))\n  (sess \"owner\" 1)\n  (define restored (guard sess nil nil nil))\n  (insert (table \"memcp-tests\" false \"qfi_frequency\" false nil) '(\"owner_id\")\n    (map (produceN 6000) (lambda (i) (list 3))))\n  (rebuild (table \"memcp-tests\" false \"qfi_frequency\" false nil) true false)\n  (define changed (guard\
-    \ sess nil nil nil))\n  (if (and original (not other) restored (not changed)) true\n    (error (concat \"frequency guard ignored binding or rebuild: \"\n      (serialize (list original other restored changed))))))\n"
+  scm: |
+    (begin
+      (define sess (newsession))
+      (sess "owner" 1)
+      (define planning (sql_queryplan_compile_session sess nil))
+      (define src (sql_capture_source_declarations (list "f" "memcp-tests" "qfi_frequency" false nil nil) nil nil false))
+      (define pred (list 'lambda (list 'x) (list 'equal?? 'x (list 'session "owner"))))
+      (planner_record_filter_feedback_guard src '("owner_id") pred planning)
+      (define guard (sql_queryplan_compile_formula nil (sql_queryplan_guard_from_session planning) (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))
+      (define original (guard sess nil nil nil))
+      (sess "owner" 2)
+      (define other (guard sess nil nil nil))
+      (sess "owner" 1)
+      (define restored (guard sess nil nil nil))
+      (insert (table "memcp-tests" false "qfi_frequency" false nil) '("owner_id")
+        (map (produceN 6000) (lambda (i) (list 3))))
+      (rebuild (table "memcp-tests" false "qfi_frequency" false nil) true false)
+      (define changed (guard sess nil nil nil))
+      (if (and original (not other) restored (not changed)) true
+        (error (concat "frequency guard ignored binding or rebuild: "
+          (serialize (list original other restored changed))))))
   expect:
     data:
     - true
@@ -126,8 +145,23 @@ test_cases:
   - sql: DROP TABLE IF EXISTS qfi_cardinality
   - sql: CREATE TABLE qfi_cardinality (id INT PRIMARY KEY) ENGINE=memory
   - sql: INSERT INTO qfi_cardinality VALUES (1),(2),(3)
-  scm: "(begin\n  (define sess (newsession))\n  (define planning (sql_queryplan_compile_session sess nil))\n  (define src (sql_capture_source_declarations '(\"cache\" \"memcp-tests\" \"qfi_cardinality\" false true nil) nil nil))\n  (planner_record_source_row_count_guard src (planner_source_row_count src) planning)\n  (define guard (sql_queryplan_compile_formula nil\n    (sql_queryplan_guard_from_session planning) (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))\n  (define original (guard sess nil nil nil))\n  (createcolumn (table \"memcp-tests\" false \"qfi_cardinality\" false nil)\n    \"extra_aggregate\" \"INT\" '() '(\"temp\" true) '(\"id\") (lambda (id) (+ id 1)))\n  (define published (guard sess nil nil nil))\n  (insert (table \"memcp-tests\" false \"qfi_cardinality\" false nil) '(\"id\") (list (list 4)))\n  (define changed (guard sess nil nil nil))\n  (if (and original published (not changed)) true\n    (error (concat \"cardinality guard followed unrelated\
-    \ schema or missed rows: \"\n      (serialize (list original published changed))))))\n"
+  scm: |
+    (begin
+      (define sess (newsession))
+      (define planning (sql_queryplan_compile_session sess nil))
+      (define src (sql_capture_source_declarations '("cache" "memcp-tests" "qfi_cardinality" false true nil) nil nil false))
+      (planner_record_source_row_count_guard src (planner_source_row_count src) planning)
+      (define guard (sql_queryplan_compile_formula nil
+        (sql_queryplan_guard_from_session planning) (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))
+      (define original (guard sess nil nil nil))
+      (createcolumn (table "memcp-tests" false "qfi_cardinality" false nil)
+        "extra_aggregate" "INT" '() '("temp" true) '("id") (lambda (id) (+ id 1)))
+      (define published (guard sess nil nil nil))
+      (insert (table "memcp-tests" false "qfi_cardinality" false nil) '("id") (list (list 4)))
+      (define changed (guard sess nil nil nil))
+      (if (and original published (not changed)) true
+        (error (concat "cardinality guard followed unrelated schema or missed rows: "
+          (serialize (list original published changed))))))
   expect:
     data:
     - true

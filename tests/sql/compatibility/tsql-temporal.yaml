@@ -838,7 +838,17 @@ test_cases:
     - days: 25567
       seconds: 1
 - name: Calendar column declarations control the same Unix carrier
-  scm: "(begin\n  (define timestamp (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil)))\n    (tsql_datepart_expr \"year\" (list (quote sql_type_expr) 0 \"DATETIME\" nil))))\n  (define numeric (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil)))\n    (tsql_datepart_expr \"year\" (list (quote sql_type_expr) 0 \"INT\" nil))))\n  (if (and (equal? (eval (sql_info_formula timestamp)) 1970)\n           (equal? (eval (sql_info_formula numeric)) 1900)\n           (equal? (sql_info_type timestamp) \"INT\")\n           (equal? (sql_info_type numeric) \"INT\")) true\n    (error \"calendar semantics were selected from a runtime value\")))\n"
+  scm: |
+    (begin
+      (define timestamp (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false)))
+        (tsql_datepart_expr "year" (list (quote sql_type_expr) 0 "DATETIME" nil))))
+      (define numeric (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false)))
+        (tsql_datepart_expr "year" (list (quote sql_type_expr) 0 "INT" nil))))
+      (if (and (equal? (eval (sql_info_formula timestamp)) 1970)
+               (equal? (eval (sql_info_formula numeric)) 1900)
+               (equal? (sql_info_type timestamp) "INT")
+               (equal? (sql_info_type numeric) "INT")) true
+        (error "calendar semantics were selected from a runtime value")))
 - name: Calendar negative Unix boundaries use floor
   sql: SELECT DATEDIFF(day,N'1969-12-31 23:59:59',N'1970-01-01 00:00:00') AS days,DATEDIFF(hour,N'1969-12-31 23:59:59',N'1970-01-01 00:00:00') AS hours
   expect:
@@ -937,15 +947,13 @@ test_cases:
   expect:
     error: true
 - name: Calendar addition rejects untyped interval expressions
-  scm: '(sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_dateadd_expr "day" (list (quote session) "interval") "2026-03-15"))
-
-    '
+  scm: |
+    (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_dateadd_expr "day" (list (quote session) "interval") "2026-03-15"))
   expect:
     error: true
 - name: Calendar compilation rejects unresolved date contracts
-  scm: '(sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_datepart_expr "year" (list (quote session) "date")))
-
-    '
+  scm: |
+    (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_datepart_expr "year" (list (quote session) "date")))
   expect:
     error: true
 - name: Calendar unary expression resolves the source declaration
