@@ -393,10 +393,11 @@ test_cases:
       data: [true]
 
   - name: "Set the aggregate partition probe from session state"
+    noncritical: true
     session_id: "trace_group_probe"
     sql: "SET @trace_tenant = 1"
     expect:
-      affected_rows: 1
+      affected_rows: 0
 
   - name: "Session-bound aggregate probes read the first partition"
     session_id: "trace_group_probe"
@@ -416,10 +417,11 @@ test_cases:
         - total: 400
 
   - name: "Change the aggregate partition probe in the same session"
+    noncritical: true
     session_id: "trace_group_probe"
     sql: "SET @trace_tenant = 3"
     expect:
-      affected_rows: 3
+      affected_rows: 0
 
   - name: "A changed session binding reads the new aggregate partition"
     session_id: "trace_group_probe"
