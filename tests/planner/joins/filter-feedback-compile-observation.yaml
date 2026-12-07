@@ -250,6 +250,68 @@ test_cases:
     - true
     - true
     - true
+- name: Literal LIKE access bindings retain the complete native sampling input
+  scm: "(begin\n  (define callback (list 'lambda (list 'value)\n    (list 'strlike\
+    \ 'value (list 'quote \"%alpha%\") \"utf8mb4_general_ci\" \"\\\\\")))\n  (define\
+    \ program (compile_scan_access (list \"label\") callback))\n  (define unpacked\
+    \ (planner_static_scan_access_value program))\n  (list (and (not (nil? unpacked))\
+    \ (expression_equal? unpacked (eval program)))))"
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - true
+- name: Nested literal bindings preserve NULL FALSE zero and quoted call-shaped data
+  scm: "(begin\n  (define payload (list 'error \"quoted data must not execute\"))\n\
+    \  (define value (list 'list nil false 0 (list 'quote payload)\n    (list 'list\
+    \ \"nested\" (list 'quote (list 7 nil)))))\n  (define program (list 'list (list\
+    \ 'quote (list \"schema\"))\n    (scan_plan_values (list value))))\n  (define\
+    \ unpacked (planner_static_scan_access_value program))\n  (list (and (not (nil?\
+    \ unpacked)) (expression_equal? unpacked\n    (list (list \"schema\") (list (list\
+    \ nil false 0 payload (list \"nested\" (list 7 nil)))))))))"
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - true
+- name: Executing parameter bindings remain outside static sampling inputs
+  scm: "(begin\n  (define calls (newsession)) (calls \"reads\" 0)\n  (define binding\
+    \ (list 'list \"nested\" (list 'session \"word\")))\n  (define program (list 'list\
+    \ (list 'quote (list \"schema\"))\n    (scan_plan_values (list binding))))\n \
+    \ (list (nil? (planner_static_scan_access_value program))\n    (equal? (calls\
+    \ \"reads\") 0)))"
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - true
+    - true
+- name: Opaque nested binding programs are never evaluated by static access compilation
+  scm: "(begin\n  (define calls (newsession)) (calls \"reads\" 0)\n  (define effect\
+    \ (list 'begin (list calls \"reads\" 1) (list 'error \"binding executed\")))\n\
+    \  (define mapper (list 'compile_scan_computed_index effect (list 'quote (list\
+    \ \"label\"))))\n  (define program (list 'list (list 'quote (list \"schema\"))\n\
+    \    (scan_plan_values (list (list 'list mapper)))))\n  (list (nil? (planner_static_scan_access_value\
+    \ program))\n    (equal? (calls \"reads\") 0)))"
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - true
+    - true
+- name: Literal LIKE escape tuples retain all exact pattern bytes
+  scm: "(begin\n  (define patterns (list \"%a!_b%\" \"%a!%b%\" \"%a!!b%\" \"%alpha%\"\
+    ))\n  (list (reduce patterns (lambda (valid pattern) (begin\n    (define callback\
+    \ (list 'lambda (list 'value)\n      (list 'strlike 'value (list 'quote pattern)\
+    \ \"utf8mb4_general_ci\" \"!\")))\n    (define program (compile_scan_access (list\
+    \ \"label\") callback))\n    (define unpacked (planner_static_scan_access_value\
+    \ program))\n    (and valid (not (nil? unpacked)) (expression_equal? unpacked\
+    \ (eval program))))) true)))"
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - true
 cleanup:
 - sql: DROP TABLE ffo_sample_items
 - sql: DROP TABLE ffo_items
