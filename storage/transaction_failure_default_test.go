@@ -75,7 +75,9 @@ func TestRequestFailureDefaultAndExplicitDispositions(t *testing.T) {
 					})
 				}
 				var generation uint64
-				failure := schemaSourceCaught(func() {
+				var failure any
+				func() {
+					defer func() { failure = recover() }()
 					run("failing statement", false, scm.NewFunc(func(values ...scm.Scmer) scm.Scmer {
 						current := scmerToTxContext(values[0])
 						generation = current.statementGeneration.Load()
@@ -91,7 +93,7 @@ func TestRequestFailureDefaultAndExplicitDispositions(t *testing.T) {
 						}
 						panic(cause)
 					}), policy)
-				})
+				}()
 				observed, ok := failure.(error)
 				if !ok || !errors.Is(observed, cause) || tx.transactionState != original || tx.ID != id || tx.Mode != mode {
 					t.Fatalf("failure replaced its cause/original/mode: %v", failure)
