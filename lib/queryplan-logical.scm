@@ -830,6 +830,10 @@ prepare stage creates. */
 	(if (nil? planning) true
 		(planner_record_guard_condition (list 'sql_schema_definition_matches? 'tx database (schema_version database)) planning "semantic")))))
 
+/* Keep the semantic name-binding category shared by frontend callers. */
+(define sql_binding_error (lambda (kind message)
+	(error (list "sql-binding-error" kind message))))
+
 (define sql_bound_column (lambda (declarations name ignorecase) (begin
 	/* The same exact-first rule as ordinary source-column resolution applies
 	to writes; folding must never redirect an exact SQL spelling. */
