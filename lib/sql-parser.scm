@@ -2369,10 +2369,10 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 			"(" (define cols (+ sql_index_column ",")) ")"
 			(? (atom "USING" true) (atom "BTREE" true))
 		) (match tbl '(schema2 t)
-				(list (quote createkey) (list (quote table) (coalesce schema2 schema) false t false (quote tx))
+				(begin (if policy (policy (coalesce schema2 schema) t true) true) (list (quote createkey) (list (quote table) (coalesce schema2 schema) false t false (quote tx))
 					idx true (cons (quote list) (sql_storage_column_names
 						(sql_write_column_declarations (coalesce schema2 schema) t planning_session tx) cols true))
-					(quote tx) (list (quote list) "nulls_not_distinct" false))))
+					(quote tx) (list (quote list) "nulls_not_distinct" false)))))
 		(parser '((atom "CREATE" true)
 			(atom "INDEX" true)
 			(define idx sql_identifier)
@@ -2395,10 +2395,10 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 			(atom "USING" true) (atom "BTREE" true)
 			"(" (define cols (+ sql_index_column ",")) ")"
 		) (match tbl '(schema2 t)
-				(list (quote createkey) (list (quote table) (coalesce schema2 schema) false t false (quote tx))
+				(begin (if policy (policy (coalesce schema2 schema) t true) true) (list (quote createkey) (list (quote table) (coalesce schema2 schema) false t false (quote tx))
 					idx true (cons (quote list) (sql_storage_column_names
 						(sql_write_column_declarations (coalesce schema2 schema) t planning_session tx) cols true))
-					(quote tx) (list (quote list) "nulls_not_distinct" false))))
+					(quote tx) (list (quote list) "nulls_not_distinct" false)))))
 		(parser '((atom "DROP" true) (atom "INDEX" true) (define idx sql_identifier)
 			(atom "ON" true)
 			(define target (or
