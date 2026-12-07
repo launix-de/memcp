@@ -3318,5 +3318,120 @@ class ClusterSuiteSelectionContractTest(unittest.TestCase):
             suite_requires_cluster({"cluster": "yes"})
 
 
+class StepResponseContractTest(unittest.TestCase):
+    def run_steps(self, steps, response, **case_options):
+        runner = SQLTestRunner("http://localhost:19991")
+        runner.suite_syntax = "tsql"
+        with mock.patch.object(runner, "ensure_database"), \
+                mock.patch.object(runner, "_record_fail", return_value=False), \
+                mock.patch("run_sql_tests.requests.post", return_value=response) as post, \
+                redirect_stdout(io.StringIO()):
+            result = runner.run_test_case({"steps": steps, **case_options}, "memcp-tests")
+        return result, post
+
+    @staticmethod
+    def response(text, status=200):
+        return SimpleNamespace(status_code=status, text=text, headers={})
+
+    def test_sql_steps_use_suite_case_and_step_dialect_precedence(self):
+        for case_options, step_options, route in (
+            ({}, {}, "tsql"),
+            ({"syntax": "psql"}, {}, "psql"),
+            ({"syntax": "psql"}, {"syntax": "mysql"}, "sql"),
+            ({"syntax": "mysql"}, {"syntax": "tsql"}, "tsql"),
+            ({"syntax": None}, {"syntax": None}, "tsql"),
+        ):
+            for background in (False, True):
+                with self.subTest(case=case_options, step=step_options, background=background):
+                    ok, post = self.run_steps([{
+                        "sql": "SELECT 1 AS value", "session_id": "step-session",
+                        "background": background, **step_options,
+                        "expect": {"rows": 1, "data": [{"value": 1}]},
+                    }], self.response('{"value":1}'), **case_options)
+                    self.assertTrue(ok)
+                    self.assertEqual(post.call_args.args[0], f"http://localhost:19991/{route}/memcp-tests")
+                    self.assertEqual(post.call_args.kwargs["headers"]["X-Session-Id"], "step-session")
+
+    def test_step_assertions_validate_values_and_protocol_completions(self):
+        cases = (
+            ({"rows": 1, "data": [{"value": 7}]}, '{"value":7}', True),
+            ({"rows": 1, "data": [{"value": 7}]}, '{"value":8}', False),
+            ({"result": True}, "true", True),
+            ({"result": True}, "false", False),
+            ({"result": True}, "1", False),
+            ({"affected_rows": 2}, '{"affected_rows":2}', True),
+            ({"affected_rows": 2}, '{"affected_rows":1}', False),
+            ({"result_contains": "wanted"}, '"other"', False),
+            ({"contains": ["wanted"], "not_contains": "other"}, '{"value":"wanted"}', True),
+            ({"contains": "wanted"}, '{"value":"other"}', False),
+            ({"not_contains": "other"}, '{"value":"other"}', False),
+        )
+        for background in (False, True):
+            for expect, text, wanted in cases:
+                with self.subTest(background=background, expect=expect, text=text):
+                    ok, _ = self.run_steps([{
+                        "scm": "true", "background": background, "expect": expect,
+                    }], self.response(text))
+                    self.assertEqual(ok, wanted)
+
+    def test_unasserted_errors_and_missing_responses_do_not_pass(self):
+        for background in (False, True):
+            for response in (None, self.response("Error: failed"), self.response("failed", 500)):
+                with self.subTest(background=background, response=response):
+                    ok, _ = self.run_steps([{"scm": "true", "background": background}], response)
+                    self.assertFalse(ok)
+
+    def test_expected_error_checks_message_and_requires_a_response(self):
+        expect = {"error": True, "contains": "wanted", "not_contains": "forbidden"}
+        for background in (False, True):
+            for response, wanted in (
+                (self.response("Error: wanted", 500), True),
+                (self.response("Error: other", 500), False),
+                (self.response("Error: wanted forbidden", 500), False),
+                (self.response("true"), False),
+                (None, False),
+            ):
+                with self.subTest(background=background, response=response):
+                    ok, _ = self.run_steps([{
+                        "scm": "true", "background": background, "expect": expect,
+                    }], response)
+                    self.assertEqual(ok, wanted)
+
+    def test_explicit_interrupted_step_retains_its_contract(self):
+        for background in (False, True):
+            with self.subTest(background=background):
+                ok, _ = self.run_steps([{
+                    "scm": "true", "background": background,
+                    "expect": {"interrupted_ok": True},
+                }], None)
+                self.assertTrue(ok)
+
+    def test_step_transport_exceptions_require_explicit_interruption(self):
+        for background in (False, True):
+            for interrupted in (False, True):
+                with self.subTest(background=background, interrupted=interrupted):
+                    runner = SQLTestRunner("http://localhost:19991")
+                    with mock.patch("run_sql_tests.requests.post", side_effect=requests.ConnectionError("lost reply")), \
+                            mock.patch.object(runner, "_record_fail", return_value=False), \
+                            redirect_stdout(io.StringIO()):
+                        self.assertEqual(runner.run_test_case({"steps": [{
+                            "scm": "true", "background": background,
+                            "expect": {"interrupted_ok": interrupted},
+                        }]}, "memcp-tests"), interrupted)
+
+    def test_background_worker_must_finish_even_without_explicit_wait(self):
+        runner = SQLTestRunner("http://localhost:19991")
+        worker = mock.Mock()
+        worker.is_alive.return_value = True
+        with mock.patch("run_sql_tests.threading.Thread", return_value=worker), \
+                mock.patch.object(runner, "_record_fail", return_value=False), \
+                redirect_stdout(io.StringIO()):
+            self.assertFalse(runner.run_test_case({"steps": [{
+                "sql": "SELECT 1", "background": True,
+            }]}, "memcp-tests"))
+        worker.join.assert_called_once_with(timeout=60)
+
+
+
 if __name__ == "__main__":
     unittest.main()
