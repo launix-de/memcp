@@ -1,0 +1,193 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  description: Exact-first SimpleFold declaration lookup owner controls
+  isolated: true
+test_cases:
+- name: Exact spelling wins in both physical declaration orders
+  scm: |-
+    (list
+     (binding_catalog_column_name (binding_column_catalog '("X" "x")) "x" true)
+     (binding_catalog_column_name (binding_column_catalog '("x" "X")) "X" true)
+     (binding_catalog_column_name (binding_column_catalog '("X" "x")) "X" false)
+     (binding_catalog_column_name (binding_column_catalog '("X")) "x" false))
+  expect:
+    result:
+    - x
+    - X
+    - X
+    - null
+- name: SimpleFold retains the first source member only after exact lookup misses
+  scm: |-
+    (list
+     (binding_catalog_column_name (binding_column_catalog '("Σ" "ς")) "σ" true)
+     (binding_catalog_column_name (binding_column_catalog '("ς" "Σ")) "σ" true)
+     (binding_catalog_column_name (binding_column_catalog '("Σ" "ς")) "ς" true)
+     (binding_catalog_column_name (binding_column_catalog '("ς" "Σ")) "Σ" true)
+     (binding_catalog_column_name (binding_column_catalog '("Σ")) "ς" true)
+     (binding_catalog_column_name (binding_column_catalog '("Σ")) "ς" false))
+  expect:
+    result:
+    - Σ
+    - ς
+    - ς
+    - Σ
+    - Σ
+    - null
+- name: Appending an exact member changes lookup while unrelated additions do not
+  scm: |-
+    (list
+     (binding_catalog_column_name (binding_column_catalog '("X")) "x" true)
+     (binding_catalog_column_name (binding_column_catalog '("X" "unused")) "x" true)
+     (binding_catalog_column_name (binding_column_catalog '("X" "x")) "x" true)
+     (binding_catalog_column_name (binding_column_catalog '("Y" "X")) "x" true)
+     (binding_catalog_column_name (binding_column_catalog '("x" "X")) "x" true))
+  expect:
+    result:
+    - X
+    - X
+    - x
+    - X
+    - x
+- name: Absent empty duplicate and class boundaries remain exact
+  scm: |-
+    (list
+     (binding_catalog_column_name (binding_column_catalog '()) "x" true)
+     (binding_catalog_column_name (binding_column_catalog '("a" "a" "Z" "z")) "B" true)
+     (binding_catalog_column_name (binding_column_catalog '("a" "a" "Z" "z")) "A" true)
+     (binding_catalog_column_name (binding_column_catalog '("a" "a" "Z" "z")) "z" true)
+     (binding_catalog_column_name (binding_column_catalog '("a" "a" "Z" "z")) "Z" false))
+  expect:
+    result:
+    - null
+    - null
+    - a
+    - z
+    - Z
+- name: Unicode SimpleFold does not become locale lowercase or full-fold expansion
+  scm: |-
+    (list
+     (binding_catalog_column_name (binding_column_catalog '("K")) "K" true)
+     (binding_catalog_column_name (binding_column_catalog '("K" "K")) "k" true)
+     (binding_catalog_column_name (binding_column_catalog '("İ")) "i" true)
+     (binding_catalog_column_name (binding_column_catalog '("ß")) "ss" true))
+  expect:
+    result:
+    - K
+    - K
+    - null
+    - null
+- name: Repeated lookup consumes the same immutable directory
+  scm: |-
+    (begin
+     (define catalog (binding_column_catalog '("Σ" "ς" "X" "x")))
+     (map (produceN 100) (lambda (_)
+      (list (binding_catalog_column_name catalog "σ" true)
+       (binding_catalog_column_name catalog "x" true)
+       (binding_catalog_column_name catalog "absent" true)))))
+  expect:
+    result:
+    - &id001
+      - Σ
+      - x
+      - null
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
+    - *id001
