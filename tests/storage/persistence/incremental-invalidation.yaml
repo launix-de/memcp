@@ -79,7 +79,7 @@ test_cases:
 
   - name: "Create partitioned ORC column"
     scm: |
-      (createcolumn (table "memcp-tests" false "inv_part" false) "rn" "INT" '()
+      (createcolumn (table "memcp-tests" false "inv_part" false nil) "rn" "INT" '()
         (list
           "sortcols"  '("grp" "val")
           "sortdirs"  (list false false)
@@ -93,7 +93,6 @@ test_cases:
                           ($set (+ eff_acc 1))
                           (list (+ eff_acc 1) pk)))
           "reduceinit" (list 0 nil)))
-
   - name: "Initial partitioned rank"
     sql: "SELECT id, grp, val, rn FROM inv_part ORDER BY grp, val"
     expect:
@@ -149,8 +148,7 @@ test_cases:
     scm: |
       (begin
         (define rows (produceN 100 (lambda (i) (list (+ i 1) (mod (+ i 1) 10) (* (+ i 1) 7)))))
-        (insert (table "memcp-tests" false "inv_conc" false) '("id" "grp" "val") rows '() (lambda () true) false))
-
+        (insert (table "memcp-tests" false "inv_conc" false nil) '("id" "grp" "val") rows '() (lambda () true) false))
   - name: "Create large cross-join table for slow queries"
     sql: |
       CREATE TABLE inv_big (id INT PRIMARY KEY, v INT)
@@ -159,8 +157,7 @@ test_cases:
     scm: |
       (begin
         (define rows (produceN 200 (lambda (i) (list (+ i 1) (+ i 1)))))
-        (insert (table "memcp-tests" false "inv_big" false) '("id" "v") rows '() (lambda () true) false))
-
+        (insert (table "memcp-tests" false "inv_big" false nil) '("id" "v") rows '() (lambda () true) false))
   - name: "Warm up aggregate cache"
     sql: "SELECT grp, SUM(val) AS total FROM inv_conc GROUP BY grp ORDER BY grp"
     expect:
@@ -230,8 +227,7 @@ test_cases:
     scm: |
       (begin
         (define rows (produceN 10000 (lambda (i) (list (+ i 1) (mod (* (+ i 1) 37) 9973)))))
-        (insert (table "memcp-tests" false "inv_orc_big" false) '("id" "val") rows '() (lambda () true) false))
-
+        (insert (table "memcp-tests" false "inv_orc_big" false nil) '("id" "val") rows '() (lambda () true) false))
   - name: "Concurrent: INSERT during ORC scan_order"
     steps:
       # Background: ROW_NUMBER over 10k rows — triggers scan_order + recompute

@@ -65,26 +65,9 @@ test_cases:
           (error (concat "type predicate mismatch: " (string checks)))))
 
   - name: "declared expression contracts override the operand representation"
-    scm: |
-      (begin
-        (define integral (sql_expr_info (list) (list (quote sql_type_expr) 1 "FLOAT" nil)))
-        (define nullable (sql_expr_info (list) (list (quote sql_type_expr) nil "INT" nil)))
-        (if (and (equal? (sql_info_type integral) "FLOAT")
-                 (equal? (sql_info_formula integral) 1)
-                 (equal? (sql_info_type nullable) "INT")
-                 (nil? (sql_info_formula nullable))) true
-          (error "SQL declaration must control the type independently of the formula value")))
-
+    scm: "(begin\n  (define integral (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) (list (quote sql_type_expr) 1 \"FLOAT\" nil)))\n  (define nullable (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) (list (quote sql_type_expr) nil \"INT\" nil)))\n  (if (and (equal? (sql_info_type integral) \"FLOAT\")\n           (equal? (sql_info_formula integral) 1)\n           (equal? (sql_info_type nullable) \"INT\")\n           (nil? (sql_info_formula nullable))) true\n    (error \"SQL declaration must control the type independently of the formula value\")))\n"
   - name: "declared text collation is compile-time information only"
-    scm: |
-      (begin
-        (define info (sql_expr_info (list)
-          (list (quote sql_type_expr) "x" "VARCHAR" (list "utf8mb4_bin" 0))))
-        (if (and (equal? (sql_info_formula info) "x")
-                 (equal? (sql_info_type info) "VARCHAR")
-                 (equal? (sql_info_collation info) (list "utf8mb4_bin" 0))) true
-          (error "declared expression contract leaked into the executable formula")))
-
+    scm: "(begin\n  (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil)))\n    (list (quote sql_type_expr) \"x\" \"VARCHAR\" (list \"utf8mb4_bin\" 0))))\n  (if (and (equal? (sql_info_formula info) \"x\")\n           (equal? (sql_info_type info) \"VARCHAR\")\n           (equal? (sql_info_collation info) (list \"utf8mb4_bin\" 0))) true\n    (error \"declared expression contract leaked into the executable formula\")))\n"
   - name: "annotation-free logical structure has no replacement"
     scm: |
       (begin
@@ -167,71 +150,13 @@ test_cases:
           (error (concat "function contract mismatch: " (string checks)))))
 
   - name: "sql_expr_info canonicalizes get_column and reads catalog type/collation"
-    scm: |
-      (begin
-        (define src (list "d" "memcp-tests" "stf_doc" false true))
-        (define title_info (sql_expr_info (list src)
-          (list (quote get_column) "d" true "TITLE" true)))
-        (define weight_info (sql_expr_info (list src)
-          (list (quote get_column) "d" true "weight" true)))
-        (define checks (list
-          /* case-corrected name, ignorecase flags dropped */
-          (equal? (sql_info_formula title_info) (list (quote get_column) "d" false "title" false))
-          (equal? (sql_info_type title_info) "VARCHAR")
-          (not (nil? (sql_info_collation title_info)))
-          (equal? (sql_info_type weight_info) "INT")
-          (nil? (sql_info_collation weight_info))))
-        (if (reduce checks (lambda (acc c) (and acc c)) true) true
-          (error (concat "get_column resolution mismatch: "
-            (string title_info) " / " (string weight_info)))))
-
+    scm: "(begin\n  (define src (sql_capture_source_declarations (list \"d\" \"memcp-tests\" \"stf_doc\" false true nil) nil nil))\n  (define title_info (sql_expr_info (map (list src) (lambda (source) (sql_capture_source_declarations source nil nil)))\n    (list (quote get_column) \"d\" true \"TITLE\" true)))\n  (define weight_info (sql_expr_info (map (list src) (lambda (source) (sql_capture_source_declarations source nil nil)))\n    (list (quote get_column) \"d\" true \"weight\" true)))\n  (define checks (list\n    /* case-corrected name, ignorecase flags dropped */\n    (equal? (sql_info_formula title_info) (list (quote get_column) \"d\" false \"title\" false))\n    (equal? (sql_info_type title_info) \"VARCHAR\")\n    (not (nil? (sql_info_collation title_info)))\n    (equal? (sql_info_type weight_info) \"INT\")\n    (nil? (sql_info_collation weight_info))))\n  (if (reduce checks (lambda (acc c) (and acc c)) true) true\n    (error (concat \"get_column resolution mismatch: \"\n      (string title_info) \" / \" (string weight_info)))))\n"
   - name: "arithmetic over resolved columns fuses to a numeric type"
-    scm: |
-      (begin
-        (define src (list "d" "memcp-tests" "stf_doc" false true))
-        (define info (sql_expr_info (list src)
-          (list (quote +) (list (quote get_column) "d" true "weight" true) 10)))
-        (if (and (sql_numeric_type? (sql_info_type info))
-                 (nil? (sql_info_collation info))) true
-          (error (concat "arith over columns: " (string info)))))
-
+    scm: "(begin\n  (define src (sql_capture_source_declarations (list \"d\" \"memcp-tests\" \"stf_doc\" false true nil) nil nil))\n  (define info (sql_expr_info (map (list src) (lambda (source) (sql_capture_source_declarations source nil nil)))\n    (list (quote +) (list (quote get_column) \"d\" true \"weight\" true) 10)))\n  (if (and (sql_numeric_type? (sql_info_type info))\n           (nil? (sql_info_collation info))) true\n    (error (concat \"arith over columns: \" (string info)))))\n"
   - name: "text comparison stays plain but carries the merged operand collation"
-    scm: |
-      (begin
-        (define src (list "d" "memcp-tests" "stf_doc" false true))
-        (define info (sql_expr_info (list src)
-          (list (quote equal??) (list (quote get_column) "d" true "title" true) "needle")))
-        (define f (sql_info_formula info))
-        (if (and (equal? (car f) (quote equal??))
-                 (equal? (cadr f) (list (quote get_column) "d" false "title" false))
-                 (equal? (sql_info_type info) "BOOLEAN")
-                 (not (nil? (sql_info_collation info)))) true
-          (error (concat "text comparison info wrong: " (string info)))))
-
+    scm: "(begin\n  (define src (sql_capture_source_declarations (list \"d\" \"memcp-tests\" \"stf_doc\" false true nil) nil nil))\n  (define info (sql_expr_info (map (list src) (lambda (source) (sql_capture_source_declarations source nil nil)))\n    (list (quote equal??) (list (quote get_column) \"d\" true \"title\" true) \"needle\")))\n  (define f (sql_info_formula info))\n  (if (and (equal? (car f) (quote equal??))\n           (equal? (cadr f) (list (quote get_column) \"d\" false \"title\" false))\n           (equal? (sql_info_type info) \"BOOLEAN\")\n           (not (nil? (sql_info_collation info)))) true\n    (error (concat \"text comparison info wrong: \" (string info)))))\n"
   - name: "sql_type_query_block canonicalizes all positions and records result-types"
-    scm: |
-      (begin
-        (define block (make_query_block "memcp-tests"
-          (list (list "d" "memcp-tests" "stf_doc" false true))
-          (list "t" (list (quote get_column) "d" true "TITLE" true)
-                "w2" (list (quote +) (list (quote get_column) "d" true "WEIGHT" true) 1))
-          (list (quote equal??) (list (quote get_column) "d" true "id" true) 5)
-          nil nil nil nil nil nil nil nil))
-        (define typed (sql_type_query_block block nil))
-        (define rtypes (qassoc_get (qb_facts typed) (quote result-types) nil))
-        (define checks (list
-          (equal? (qb_fields typed)
-            (list "t" (list (quote get_column) "d" false "title" false)
-                  "w2" (list (quote +) (list (quote get_column) "d" false "weight" false) 1)))
-          (equal? (qb_where typed)
-            (list (quote equal??) (list (quote get_column) "d" false "id" false) 5))
-          (equal? (sql_info_type (nth rtypes 1)) "VARCHAR")
-          (not (nil? (sql_info_collation (nth rtypes 1))))
-          (equal? (sql_info_type (nth rtypes 3)) "BIGINT")))
-        (if (reduce checks (lambda (acc c) (and acc c)) true) true
-          (error (concat "query block typing mismatch: " (string (qb_fields typed))
-            " | rtypes " (string rtypes)))))
-
+    scm: "(begin\n  (define block (make_query_block \"memcp-tests\"\n    (list (sql_capture_source_declarations (list \"d\" \"memcp-tests\" \"stf_doc\" false true nil) nil nil))\n    (list \"t\" (list (quote get_column) \"d\" true \"TITLE\" true)\n          \"w2\" (list (quote +) (list (quote get_column) \"d\" true \"WEIGHT\" true) 1))\n    (list (quote equal??) (list (quote get_column) \"d\" true \"id\" true) 5)\n    nil nil nil nil nil nil nil nil))\n  (define typed (sql_type_query_block block nil))\n  (define rtypes (qassoc_get (qb_facts typed) (quote result-types) nil))\n  (define checks (list\n    (equal? (qb_fields typed)\n      (list \"t\" (list (quote get_column) \"d\" false \"title\" false)\n            \"w2\" (list (quote +) (list (quote get_column) \"d\" false \"weight\" false) 1)))\n    (equal? (qb_where typed)\n      (list (quote equal??) (list (quote get_column) \"d\" false \"id\" false) 5))\n    (equal? (sql_info_type (nth rtypes 1)) \"VARCHAR\")\n    (not (nil? (sql_info_collation (nth rtypes 1))))\n    (equal? (sql_info_type (nth rtypes 3)) \"BIGINT\")))\n  (if (reduce checks (lambda (acc c) (and acc c)) true) true\n    (error (concat \"query block typing mismatch: \" (string (qb_fields typed))\n      \" | rtypes \" (string rtypes)))))\n"
   # End-to-end: a case-preserving computed text ORDER BY key inherits its
   # column's collation. On master physical_expr_collation only understood a bare
   # get_column and treated SUBSTR(nm, ...) / CONCAT(...) as "bin", so these
@@ -263,23 +188,7 @@ test_cases:
         - {title: "beta"}
 
   - name: "sql_type_order_item resolves a computed text key to its collation callback"
-    scm: |
-      (begin
-        (define src (list "d" "memcp-tests" "stf_ci" false true))
-        (define computed (sql_type_order_item (list src)
-          (list (list (quote sql_substr) (list (quote get_column) "d" true "nm" true) 1 5) <)))
-        (define bare (sql_type_order_item (list src)
-          (list (list (quote get_column) "d" true "nm" true) <)))
-        (define checks (list
-          /* computed key: direction replaced by a resolved callback */
-          (not (or (equal? (cadr computed) <) (equal? (cadr computed) >)))
-          /* bare column: raw direction kept for the native scan-order path */
-          (equal? (cadr bare) <)
-          (equal? (car bare) (list (quote get_column) "d" false "nm" false))))
-        (if (reduce checks (lambda (acc c) (and acc c)) true) true
-          (error (concat "order item resolution mismatch: "
-            (string computed) " | " (string bare)))))
-
+    scm: "(begin\n  (define src (sql_capture_source_declarations (list \"d\" \"memcp-tests\" \"stf_ci\" false true nil) nil nil))\n  (define computed (sql_type_order_item (list src)\n    (list (list (quote sql_substr) (list (quote get_column) \"d\" true \"nm\" true) 1 5) <)))\n  (define bare (sql_type_order_item (list src)\n    (list (list (quote get_column) \"d\" true \"nm\" true) <)))\n  (define checks (list\n    /* computed key: direction replaced by a resolved callback */\n    (not (or (equal? (cadr computed) <) (equal? (cadr computed) >)))\n    /* bare column: raw direction kept for the native scan-order path */\n    (equal? (cadr bare) <)\n    (equal? (car bare) (list (quote get_column) \"d\" false \"nm\" false))))\n  (if (reduce checks (lambda (acc c) (and acc c)) true) true\n    (error (concat \"order item resolution mismatch: \"\n      (string computed) \" | \" (string bare)))))\n"
   # Central get_column canonicalization: a mixed-case column name resolves in
   # every clause position, not just where the physical lowerer happened to.
   - name: "mixed-case column resolves in WHERE"
@@ -302,22 +211,7 @@ test_cases:
         - {nm: "Date"}
 
   - name: "result-types fact is populated for plain, grouped and joined queries"
-    scm: |
-      (begin
-        (define ci (list "c" "memcp-tests" "stf_ci" false true))
-        (define plain (sql_type_query_block (make_query_block "memcp-tests" (list ci)
-          (list "nm" (list (quote get_column) "c" true "nm" true)
-                "d" (list (quote get_column) "c" true "dept" true))
-          true nil nil nil nil nil nil nil nil) nil))
-        (define rt (qassoc_get (qb_facts plain) (quote result-types) nil))
-        (define checks (list
-          (equal? (sql_info_type (nth rt 1)) "VARCHAR")
-          (not (nil? (sql_info_collation (nth rt 1))))
-          (equal? (sql_info_type (nth rt 3)) "INT")
-          (nil? (sql_info_collation (nth rt 3)))))
-        (if (reduce checks (lambda (acc c) (and acc c)) true) true
-          (error (concat "result-types fact wrong: " (string rt)))))
-
+    scm: "(begin\n  (define ci (sql_capture_source_declarations (list \"c\" \"memcp-tests\" \"stf_ci\" false true nil) nil nil))\n  (define plain (sql_type_query_block (make_query_block \"memcp-tests\" (list ci)\n    (list \"nm\" (list (quote get_column) \"c\" true \"nm\" true)\n          \"d\" (list (quote get_column) \"c\" true \"dept\" true))\n    true nil nil nil nil nil nil nil nil) nil))\n  (define rt (qassoc_get (qb_facts plain) (quote result-types) nil))\n  (define checks (list\n    (equal? (sql_info_type (nth rt 1)) \"VARCHAR\")\n    (not (nil? (sql_info_collation (nth rt 1))))\n    (equal? (sql_info_type (nth rt 3)) \"INT\")\n    (nil? (sql_info_collation (nth rt 3)))))\n  (if (reduce checks (lambda (acc c) (and acc c)) true) true\n    (error (concat \"result-types fact wrong: \" (string rt)))))\n"
   - name: sql computed text equality uses declared binary collation
     syntax: sql
     sql: SELECT id FROM stf_bin_compare WHERE SUBSTRING(nm,1,3)='FOO' ORDER BY id
@@ -420,63 +314,18 @@ test_cases:
       - id: 3
         same: null
   - name: Column versus constant expression keeps its boundary operator shape
-    scm: "(begin\n (define sources (list (list \"b\" \"memcp-tests\" \"stf_bin_compare\" false nil)))\n\
-      \ (define column (list (quote get_column) \"b\" false \"nm\" false))\n (define expression (list (quote\
-      \ equal??) column (list (quote concat) \"F\" \"OO\")))\n (define info (sql_expr_info sources expression))\n\
-      \ (if (equal? (car (sql_info_formula info)) (quote equal??)) true\n   (error \"constant comparison\
-      \ lost its scan boundary shape\")))"
+    scm: "(begin\n (define sources (list (sql_capture_source_declarations (list \"b\" \"memcp-tests\" \"stf_bin_compare\" false nil nil) nil nil)))\n (define column (list (quote get_column) \"b\" false \"nm\" false))\n (define expression (list (quote equal??) column (list (quote concat) \"F\" \"OO\")))\n (define info (sql_expr_info (map sources (lambda (source) (sql_capture_source_declarations source nil nil))) expression))\n (if (equal? (car (sql_info_formula info)) (quote equal??)) true\n   (error \"constant comparison lost its scan boundary shape\")))"
     expect:
       result: true
 
   - name: "frontend compiler receives declared column triples"
-    scm: |
-      (begin
-        (define sources (list (list "d" "memcp-tests" "stf_doc" false nil)))
-        (define compiler (lambda (infos)
-          (if (and (equal? (sql_info_type (car infos)) "INT")
-                   (equal? (sql_info_type (cadr infos)) "VARCHAR"))
-            (sql_info 41 "INT" nil)
-            (error "frontend compiler did not receive catalog types"))))
-        (define expression (list (quote sql_compile_expr) compiler
-          (list (quote get_column) "d" false "weight" false)
-          (list (quote get_column) "d" false "title" false)))
-        (define info (sql_expr_info sources expression))
-        (if (and (equal? (sql_info_formula info) 41)
-                 (equal? (sql_info_type info) "INT")) true
-          (error "frontend compiler survived into the executable expression")))
-
+    scm: "(begin\n  (define sources (list (sql_capture_source_declarations (list \"d\" \"memcp-tests\" \"stf_doc\" false nil nil) nil nil)))\n  (define compiler (lambda (infos)\n    (if (and (equal? (sql_info_type (car infos)) \"INT\")\n             (equal? (sql_info_type (cadr infos)) \"VARCHAR\"))\n      (sql_info 41 \"INT\" nil)\n      (error \"frontend compiler did not receive catalog types\"))))\n  (define expression (list (quote sql_compile_expr) compiler\n    (list (quote get_column) \"d\" false \"weight\" false)\n    (list (quote get_column) \"d\" false \"title\" false)))\n  (define info (sql_expr_info (map sources (lambda (source) (sql_capture_source_declarations source nil nil))) expression))\n  (if (and (equal? (sql_info_formula info) 41)\n           (equal? (sql_info_type info) \"INT\")) true\n    (error \"frontend compiler survived into the executable expression\")))\n"
   - name: "nested frontend compilers preserve declared text collation"
-    scm: |
-      (begin
-        (define compiler (lambda (infos) (car infos)))
-        (define contract (list (quote sql_type_expr) "x" "NVARCHAR" (list "utf8mb4_bin" 0)))
-        (define inner (list (quote sql_compile_expr) compiler contract))
-        (define outer (list (quote sql_compile_expr) compiler inner))
-        (define info (sql_expr_info (list) outer))
-        (if (and (equal? (sql_info_formula info) "x")
-                 (equal? (sql_info_type info) "NVARCHAR")
-                 (equal? (sql_info_collation info) (list "utf8mb4_bin" 0))
-                 (equal? (sql_type_lower_annotations outer) "x")) true
-          (error "nested compilation lost a SQL contract or retained a compiler")))
-
+    scm: "(begin\n  (define compiler (lambda (infos) (car infos)))\n  (define contract (list (quote sql_type_expr) \"x\" \"NVARCHAR\" (list \"utf8mb4_bin\" 0)))\n  (define inner (list (quote sql_compile_expr) compiler contract))\n  (define outer (list (quote sql_compile_expr) compiler inner))\n  (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) outer))\n  (if (and (equal? (sql_info_formula info) \"x\")\n           (equal? (sql_info_type info) \"NVARCHAR\")\n           (equal? (sql_info_collation info) (list \"utf8mb4_bin\" 0))\n           (equal? (sql_type_lower_annotations outer) \"x\")) true\n    (error \"nested compilation lost a SQL contract or retained a compiler\")))\n"
   - name: "frontend compiler can return a typed NULL without losing replacement"
-    scm: |
-      (begin
-        (define compiler (lambda (infos) (car infos)))
-        (define expression (list (quote sql_compile_expr) compiler
-          (list (quote sql_type_expr) nil "BIGINT" nil)))
-        (define info (sql_expr_info (list) expression))
-        (if (and (nil? (sql_info_formula info))
-                 (equal? (sql_info_type info) "BIGINT")
-                 (expression_equal? (sql_type_annotation_replacement '() expression) (list nil))
-                 (nil? (sql_type_annotation_replacement '() (list (quote quote) expression)))) true
-          (error "typed NULL or quoted compiler handling is incorrect")))
-
+    scm: "(begin\n  (define compiler (lambda (infos) (car infos)))\n  (define expression (list (quote sql_compile_expr) compiler\n    (list (quote sql_type_expr) nil \"BIGINT\" nil)))\n  (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) expression))\n  (if (and (nil? (sql_info_formula info))\n           (equal? (sql_info_type info) \"BIGINT\")\n           (expression_equal? (sql_type_annotation_replacement '() expression) (list nil))\n           (nil? (sql_type_annotation_replacement '() (list (quote quote) expression)))) true\n    (error \"typed NULL or quoted compiler handling is incorrect\")))\n"
   - name: "frontend compiler errors fail expression compilation"
-    scm: |
-      (sql_expr_info (list) (list (quote sql_compile_expr)
-        (lambda (infos) (error "unsupported frontend argument contract"))
-        (list (quote sql_type_expr) 1 "INT" nil)))
+    scm: "(sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) (list (quote sql_compile_expr)\n  (lambda (infos) (error \"unsupported frontend argument contract\"))\n  (list (quote sql_type_expr) 1 \"INT\" nil)))\n"
     expect: {error: true}
 
 
@@ -511,46 +360,15 @@ test_cases:
 
 
   - name: Stored compiler names resolve declared contracts before execution
-    scm: |
-      (begin
-        (define expression (list (quote sql_compile_expr) (quote car)
-          (list (quote sql_type_expr) 1 "FLOAT" nil)))
-        (define restored (eval (scheme (serialize (list (quote quote) expression)))))
-        (define info (sql_expr_info (list) restored))
-        (and (equal? (sql_info_type info) "FLOAT")
-          (equal? (sql_info_formula info) 1)
-          (equal? (sql_type_lower_annotations restored) 1)))
+    scm: "(begin\n  (define expression (list (quote sql_compile_expr) (quote car)\n    (list (quote sql_type_expr) 1 \"FLOAT\" nil)))\n  (define restored (eval (scheme (serialize (list (quote quote) expression)))))\n  (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) restored))\n  (and (equal? (sql_info_type info) \"FLOAT\")\n    (equal? (sql_info_formula info) 1)\n    (equal? (sql_type_lower_annotations restored) 1)))\n"
     expect: {result: true}
 
   - name: Stored compiler factories receive the producing scope contracts
-    scm: |
-      (begin
-        (define factory (list
-          (list (quote lambda) (list (quote kind))
-            (list (quote lambda) (list (quote infos))
-              (list (quote sql_info)
-                (list (quote sql_info_formula) (list (quote car) (quote infos)))
-                (quote kind) nil))) "FLOAT"))
-        (define expression (list (quote sql_compile_expr) factory
-          (list (quote sql_type_expr) 1 "INT" nil)))
-        (define restored (eval (scheme (serialize (list (quote quote) expression)))))
-        (define bound (bind_query_expr '() restored "stored-compiler" '()))
-        (define info (sql_expr_info (list) bound))
-        (and (equal? (sql_info_type info) "FLOAT")
-          (equal? (sql_info_formula info) 1)
-          (equal? (sql_type_lower_annotations bound) 1)))
+    scm: "(begin\n  (define factory (list\n    (list (quote lambda) (list (quote kind))\n      (list (quote lambda) (list (quote infos))\n        (list (quote sql_info)\n          (list (quote sql_info_formula) (list (quote car) (quote infos)))\n          (quote kind) nil))) \"FLOAT\"))\n  (define expression (list (quote sql_compile_expr) factory\n    (list (quote sql_type_expr) 1 \"INT\" nil)))\n  (define restored (eval (scheme (serialize (list (quote quote) expression)))))\n  (define bound (bind_query_expr '() restored \"stored-compiler\" '()))\n  (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) bound))\n  (and (equal? (sql_info_type info) \"FLOAT\")\n    (equal? (sql_info_formula info) 1)\n    (equal? (sql_type_lower_annotations bound) 1)))\n"
     expect: {result: true}
 
   - name: Persisted order symbols select the same explicit column collation
-    scm: |
-      (begin
-        (define source (list "c" "memcp-tests" "stf_ci" false nil))
-        (define column (list (quote sql_type_expr)
-          (list (quote get_column) "c" false "nm" false) "VARCHAR" (list "bin" 0)))
-        (define order (sql_type_order_item (list source) (list column (quote <))))
-        (and (expression_equal? (car order) (sql_info_formula (sql_expr_info (list source) column)))
-          ((cadr order) "A" "a")
-          (not ((cadr order) "a" "A"))))
+    scm: "(begin\n  (define source (sql_capture_source_declarations (list \"c\" \"memcp-tests\" \"stf_ci\" false nil nil) nil nil))\n  (define column (list (quote sql_type_expr)\n    (list (quote get_column) \"c\" false \"nm\" false) \"VARCHAR\" (list \"bin\" 0)))\n  (define order (sql_type_order_item (list source) (list column (quote <))))\n  (and (expression_equal? (car order) (sql_info_formula (sql_expr_info (map (list source) (lambda (source) (sql_capture_source_declarations source nil nil))) column)))\n    ((cadr order) \"A\" \"a\")\n    (not ((cadr order) \"a\" \"A\"))))\n"
     expect: {result: true}
 
   - name: Published derived output contracts support exact and folded names

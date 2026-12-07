@@ -33,14 +33,13 @@ setup:
   - sql: "CREATE TABLE stream_cache_source (id INT PRIMARY KEY)"
   - scm: |
       (begin
-        (insert (table "memcp-tests" false "stream_cache_source" false)
+        (insert (table "memcp-tests" false "stream_cache_source" false nil)
           '("id")
           (map (produceN 64) (lambda (id) (list id))))
         (partitiontable
-          (table "memcp-tests" false "stream_cache_source" false)
+          (table "memcp-tests" false "stream_cache_source" false nil)
           (list (list "id"
             (list 8 16 24 32 40 48 56)))))
-
 test_cases:
   - name: "Transactionless cache serializes emissions from parallel source shards"
     scm: |
@@ -51,9 +50,9 @@ test_cases:
           (list (list "column" "row_count" "int" (list) (list)))
           (list "engine" "cache")
           true nil)
-        (define cache (table "memcp-tests" false ".transactionless_stream_cache" false))
+        (define cache (table "memcp-tests" false ".transactionless_stream_cache" false nil))
         (initialize_cache_table nil cache
-          (list (table "memcp-tests" false "stream_cache_source" false))
+          (list (table "memcp-tests" false "stream_cache_source" false nil))
           (lambda (_tx) true)
           (lambda (_tx)
             (insert cache '("row_count")
@@ -64,7 +63,7 @@ test_cases:
                   0
                   (lambda (emit)
                     (scan nil
-                      (table "memcp-tests" false "stream_cache_source" false)
+                      (table "memcp-tests" false "stream_cache_source" false nil)
                       (car (eval (compile_scan_access '() (scheme "(lambda () true)")))) (cadr (eval (compile_scan_access '() (scheme "(lambda () true)")))) '() (lambda () true)
                       '("id") (lambda (acc id) (begin (emit 1) acc)))))))
               '() (lambda () true) false nil nil)))
@@ -86,19 +85,19 @@ test_cases:
             (list "engine" "cache")
             true nil))
         (initialize_cache_table nil
-          (table "memcp-tests" false ".transactionless_cache_init" false)
-          (list (table "memcp-tests" false "aggregate_source" false))
+          (table "memcp-tests" false ".transactionless_cache_init" false nil)
+          (list (table "memcp-tests" false "aggregate_source" false nil))
           (lambda (tx) true)
           (lambda (tx)
             (insert
-              (table "memcp-tests" false ".transactionless_cache_init" false)
+              (table "memcp-tests" false ".transactionless_cache_init" false nil)
               (list "id")
               (list (list 1))
               (list)
               (lambda () true)
               false nil nil)))
         (scan nil
-          (table "memcp-tests" false ".transactionless_cache_init" false)
+          (table "memcp-tests" false ".transactionless_cache_init" false nil)
           (car (eval (compile_scan_access (list) (scheme "(lambda () true)")))) (cadr (eval (compile_scan_access (list) (scheme "(lambda () true)")))) (list) (lambda () true)
           (list) (lambda (acc) (+ acc 1))
           0 +))
@@ -106,42 +105,9 @@ test_cases:
       data: [1]
 
   - name: "Duplicate logical stage IDs retain every aggregate extension"
-    scm: |
-      (begin
-        (define narrow (make_group_stage "shared-window-carrier"
-          (list "src" "memcp-tests" "aggregate_source" false nil)
-          (list) (list 1) (list "count-aggregate") nil
-          (list "count" "count-expression") (list) nil nil
-          (list (list (quote merge-aggregate-extensions) true))))
-        (define extended (make_group_stage "shared-window-carrier"
-          (list "src" "memcp-tests" "aggregate_source" false nil)
-          (list) (list 1) (list "count-aggregate" "sum-aggregate") nil
-          (list "count" "count-expression" "sum" "sum-expression") (list) nil nil
-          (list (list (quote merge-aggregate-extensions) true))))
-        (define retained (unique_stages_by_id (list narrow extended)))
-        (if (and (equal? (count retained) 1)
-            (equal? (count (gs_aggregates (car retained))) 2))
-          true
-          (error "deduplicating a shared stage discarded aggregate columns")))
-
+    scm: "(begin\n  (define narrow (make_group_stage \"shared-window-carrier\"\n    (sql_capture_source_declarations (list \"src\" \"memcp-tests\" \"aggregate_source\" false nil nil) nil nil)\n    (list) (list 1) (list \"count-aggregate\") nil\n    (list \"count\" \"count-expression\") (list) nil nil\n    (list (list (quote merge-aggregate-extensions) true))))\n  (define extended (make_group_stage \"shared-window-carrier\"\n    (sql_capture_source_declarations (list \"src\" \"memcp-tests\" \"aggregate_source\" false nil nil) nil nil)\n    (list) (list 1) (list \"count-aggregate\" \"sum-aggregate\") nil\n    (list \"count\" \"count-expression\" \"sum\" \"sum-expression\") (list) nil nil\n    (list (list (quote merge-aggregate-extensions) true))))\n  (define retained (unique_stages_by_id (list narrow extended)))\n  (if (and (equal? (count retained) 1)\n      (equal? (count (gs_aggregates (car retained))) 2))\n    true\n    (error \"deduplicating a shared stage discarded aggregate columns\")))\n"
   - name: "Same stage ID does not merge unrelated aggregate variants"
-    scm: |
-      (begin
-        (define retained (make_group_stage "canonical-scalar-carrier"
-          (list "first" "memcp-tests" "aggregate_source" false nil)
-          (list "first-domain") (list 1) (list "count-aggregate") nil
-          (list "count" "count-expression") (list) 1 nil (list)))
-        (define alias_variant (make_group_stage "canonical-scalar-carrier"
-          (list "first" "memcp-tests" "aggregate_source" false nil)
-          (list "first-domain") (list 1) (list "sum-aggregate") nil
-          (list "sum" "sum-expression") (list) 1 nil (list)))
-        (define stages (unique_stages_by_id (list retained alias_variant)))
-        (if (and (equal? (count stages) 1)
-            (equal? (gs_input (car stages)) (gs_input retained))
-            (equal? (gs_aggregates (car stages)) (gs_aggregates retained)))
-          true
-          (error "deduplicating an alias variant changed the scalar carrier contract")))
-
+    scm: "(begin\n  (define retained (make_group_stage \"canonical-scalar-carrier\"\n    (sql_capture_source_declarations (list \"first\" \"memcp-tests\" \"aggregate_source\" false nil nil) nil nil)\n    (list \"first-domain\") (list 1) (list \"count-aggregate\") nil\n    (list \"count\" \"count-expression\") (list) 1 nil (list)))\n  (define alias_variant (make_group_stage \"canonical-scalar-carrier\"\n    (sql_capture_source_declarations (list \"first\" \"memcp-tests\" \"aggregate_source\" false nil nil) nil nil)\n    (list \"first-domain\") (list 1) (list \"sum-aggregate\") nil\n    (list \"sum\" \"sum-expression\") (list) 1 nil (list)))\n  (define stages (unique_stages_by_id (list retained alias_variant)))\n  (if (and (equal? (count stages) 1)\n      (equal? (gs_input (car stages)) (gs_input retained))\n      (equal? (gs_aggregates (car stages)) (gs_aggregates retained)))\n    true\n    (error \"deduplicating an alias variant changed the scalar carrier contract\")))\n"
   - name: "Creator waits for existing table initialization 1/2"
     parallel: existing_creation_barrier
     scm: &create_with_initializer |
@@ -151,21 +117,20 @@ test_cases:
           ".creation_barrier"
           (list (list "column" "id" "int" (list) (list)))
           (list "engine" "memory" "oninit"
-            (lambda ()
+            (lambda (initialization_tx)
               (begin
                 (sleep 0.2)
                 (insert
-                  (table "memcp-tests" false ".creation_barrier" false)
+                  (table "memcp-tests" false ".creation_barrier" false initialization_tx)
                   (list "id")
                   (list (list 1))
                   (list)
                   (lambda () true)
-                  false))))
+                  false nil initialization_tx))))
           true)
-        (if (table_empty? (table "memcp-tests" false ".creation_barrier" false))
+        (if (table_empty? nil (table "memcp-tests" false ".creation_barrier" false nil))
           (error "createtable returned before oninit completed")
           true))
-
   - name: "Creator waits for existing table initialization 2/2"
     parallel: existing_creation_barrier
     scm: *create_with_initializer
@@ -254,7 +219,7 @@ test_cases:
           (define out (newsession))
           (with_autocommit s nil nil sql (lambda (tx)
             (sql_execute_formula s tx (sql_queryplan_compile_formula
-              tx (parse_sql "memcp-tests" sql nil s tx))
+              tx (parse_sql "memcp-tests" sql nil s tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields)))
               (lambda (row) (out "row" row)) (lambda fields true))))
           (out "row"))))
         (define results (parallelN 8 (lambda (writer) (begin

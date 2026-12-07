@@ -20,6 +20,7 @@ package scm
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math"
 	"math/bits"
 	"os"
@@ -2674,7 +2675,7 @@ func jitAddMatchPatternBoundSymbols(pattern Scmer, bound map[Symbol]struct{}) {
 }
 
 func jitCollectLambdaFreeSymbols(expr Scmer, bound map[Symbol]struct{}, seen map[Symbol]struct{}, out *[]Symbol) {
-	if expr.IsSourceInfo() {
+	for expr.IsSourceInfo() {
 		expr = expr.SourceInfo().value
 	}
 	switch expr.GetTag() {
@@ -2699,14 +2700,18 @@ func jitCollectLambdaFreeSymbols(expr Scmer, bound map[Symbol]struct{}, seen map
 		switch jitSyntaxKind(list[0]) {
 		case SyntaxQuote:
 			return
+		case SyntaxParser:
+			// Keep generator captures without treating grammar definitions
+			// as publications in the surrounding Scheme scope.
+			for _, item := range list[1:] {
+				jitCollectLambdaFreeSymbols(item, maps.Clone(bound), seen, out)
+			}
+			return
 		case SyntaxLambda:
 			if len(list) < 3 {
 				return
 			}
-			innerBound := make(map[Symbol]struct{}, len(bound)+4)
-			for k := range bound {
-				innerBound[k] = struct{}{}
-			}
+			innerBound := maps.Clone(bound)
 			jitAddLambdaBoundParams(list[1], innerBound)
 			jitCollectLambdaFreeSymbols(list[2], innerBound, seen, out)
 			return
@@ -2716,10 +2721,7 @@ func jitCollectLambdaFreeSymbols(expr Scmer, bound map[Symbol]struct{}, seen map
 			}
 			index := 2
 			for index+1 < len(list) {
-				branchBound := make(map[Symbol]struct{}, len(bound)+4)
-				for symbol := range bound {
-					branchBound[symbol] = struct{}{}
-				}
+				branchBound := maps.Clone(bound)
 				jitAddMatchPatternBoundSymbols(list[index], branchBound)
 				jitCollectLambdaFreeSymbols(list[index+1], branchBound, seen, out)
 				index += 2
@@ -2727,6 +2729,28 @@ func jitCollectLambdaFreeSymbols(expr Scmer, bound map[Symbol]struct{}, seen map
 			if index < len(list) {
 				jitCollectLambdaFreeSymbols(list[index], bound, seen, out)
 			}
+			return
+		}
+		if start, scoped := jitLexicalSequence(list[0]); start != 0 {
+			if start == 2 && len(list) > 1 {
+				jitCollectLambdaFreeSymbols(list[1], bound, seen, out)
+			}
+			if scoped {
+				bound = maps.Clone(bound)
+			}
+			for index := start; index < len(list); index++ {
+				jitCollectLambdaFreeSymbols(list[index], bound, seen, out)
+			}
+			return
+		}
+		if name, defined := jitNamedDefinition(list); defined {
+			rhsBound := bound
+			if jitIsLambdaForm(list[2]) {
+				rhsBound = maps.Clone(bound)
+				rhsBound[name] = struct{}{}
+			}
+			jitCollectLambdaFreeSymbols(list[2], rhsBound, seen, out)
+			bound[name] = struct{}{}
 			return
 		}
 		for _, item := range list {
@@ -2751,6 +2775,15 @@ func jitLambdaFreeSymbols(params, body Scmer) []Symbol {
 func jitExpressionConsumesRuntimeEnv(expr Scmer) bool {
 	for expr.IsSourceInfo() {
 		expr = expr.SourceInfo().value
+	}
+	// A computed call head can select an actual special-form value. These
+	// values retain caller syntax even when they are not the immediate head.
+	// Symbol aliases require lexical scope analysis, not declaration spelling.
+	if expr.GetTag() == tagSpecialForm {
+		switch jitSyntaxKind(expr) {
+		case SyntaxEval, SyntaxParser:
+			return true
+		}
 	}
 	if !expr.IsSlice() {
 		return false

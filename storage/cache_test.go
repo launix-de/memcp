@@ -364,8 +364,16 @@ func TestCacheMapFactoriesRetryFailuresAndRetainNil(t *testing.T) {
 	}))
 	func() {
 		defer func() {
-			if recovered := recover(); recovered != "factory failed" {
+			recovered := recover()
+			failure, ok := recovered.(interface {
+				OriginalFailure() any
+				OriginalStack() string
+			})
+			if !ok || failure.OriginalFailure() != "factory failed" {
 				t.Fatalf("factory panic was not forwarded: %v", recovered)
+			}
+			if failure.OriginalStack() == "" {
+				t.Fatal("factory panic lost its origin stack")
 			}
 		}()
 		scm.Apply(cache, scm.NewString("missing"))
@@ -402,7 +410,7 @@ func TestCacheMapAccessFactoryOverridesConstructorAndStoresCallables(t *testing.
 }
 
 func TestCacheMapResidentBytesFollowReplacementAndEviction(t *testing.T) {
-	cache := &cacheMap{entries: make(map[string]*cacheMapEntry)}
+	cache := &cacheMap{entries: make(map[string]*cacheMapEntry), factories: processCacheMapFactories}
 	cache.store("domain", scm.NewString("small"))
 	old := cache.entries["domain"]
 	if cache.residentBytes.Load() != old.size {
@@ -750,8 +758,8 @@ func TestCanonicalPrejoinDependencySurvivesRollbackAndEviction(t *testing.T) {
 	owner, observer := NewTxContext(TxACID), NewTxContext(TxACID)
 	defer owner.Rollback()
 	defer observer.Rollback()
-	owner.readSchema(db)
-	observer.readSchema(db)
+	owner.readSchema(db, schemaReadDefinitions, nil, nil)
+	observer.readSchema(db, schemaReadDefinitions, nil, nil)
 	calls := 0
 	register := func() {
 		scm.Apply(scm.Globalenv.Vars[scm.Symbol("createtrigger")],
@@ -759,7 +767,7 @@ func TestCanonicalPrejoinDependencySurvivesRollbackAndEviction(t *testing.T) {
 			scm.NewString(""), scm.NewString(""), scm.NewFunc(func(...scm.Scmer) scm.Scmer {
 				calls++
 				return scm.NewBool(true)
-			}), scm.NewBool(false), scm.NewAny(owner), NewTableScmer(cache))
+			}), scm.NewBool(false), NewTableScmer(cache), scm.NewAny(owner))
 	}
 	cache.initializeCache(nil, func(*scm.SessionState) { register() })
 	if owner.hasSchemaWriter(db) {
@@ -769,13 +777,13 @@ func TestCanonicalPrejoinDependencySurvivesRollbackAndEviction(t *testing.T) {
 	if db.GetTable(cache.Name) != cache || !cache.cacheInitialized {
 		t.Fatal("using transaction rollback discarded the canonical cache")
 	}
-	source.ExecuteTriggers(AfterInsert, nil, dataset{scm.NewInt(1), scm.NewString("committed")}, nil)
+	source.ExecuteTriggers(AfterInsert, nil, dataset{scm.NewInt(1), scm.NewString("committed")}, nil, nil)
 	if calls != 1 || cache.cacheTriggerSources.Load() == nil {
 		t.Fatal("rollback removed maintenance or its reverse dependency")
 	}
 	GlobalCache.Stop()
 	defer resumeOwnershipTestCache()
-	if !keytableCleanup(cache, nil) || len(source.GetTriggers(AfterInsert)) != 0 {
+	if !keytableCleanup(cache, nil) || len(source.GetTriggers(AfterInsert, nil, nativeAllTriggers, nil)) != 0 {
 		t.Fatal("eviction left stale maintenance dependencies")
 	}
 	if cache.acquireCacheUse() {
@@ -804,9 +812,11 @@ func TestCanonicalPrejoinPrivateMaterialization(t *testing.T) {
 		if source.schema.GetTable(private.Name) != nil {
 			t.Fatal("private values entered the shared namespace")
 		}
+		readTx, columnInput, finishInput := private.readDataContext(nil, scanAccess{})
+		defer finishInput.release()
 		seen, sum := make(map[int64]bool), int64(0)
 		for _, shard := range private.ActiveShards() {
-			reader := shard.ColumnReaderTx(nil, "value", false, ReadCompressed)
+			reader := shard.ColumnReaderTx(readTx, "value", false, ReadCompressed, columnInput)
 			for row := uint32(0); row < shard.main_count+uint32(len(shard.deltaRows())); row++ {
 				value := reader.GetValue(row).Int()
 				if seen[value] || value < 0 || value >= 64 {
@@ -938,7 +948,7 @@ func TestCanonicalPrejoinRetiresAfterUntrackedOwnershipChange(t *testing.T) {
 	if source.schema.tables.Get(root.Name) != nil {
 		t.Fatal("native owner retained an unpinned invalid cache")
 	}
-	remaining := source.GetTriggers(AfterInsert)
+	remaining := source.GetTriggers(AfterInsert, nil, nativeAllTriggers, nil)
 	if len(remaining) != 1 || remaining[0].Name != "user_trigger" {
 		t.Fatal("retirement removed a user trigger or retained a cache edge")
 	}

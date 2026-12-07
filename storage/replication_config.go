@@ -22,9 +22,10 @@ import "github.com/launix-de/memcp/scm"
 // Only configuration and completed data-placement metadata cross persistence.
 // No MOSI phase, owner, reader set, request, epoch or sequence appears here.
 type replicaBackup struct {
-	Forwards []shardForward `json:"forwards,omitempty"`
-	Resource mosiResource   `json:"resource"`
-	Content  string         `json:"content"`
+	Native   *replicaCatalogBackup `json:"native_catalog,omitempty"`
+	Forwards []shardForward        `json:"forwards,omitempty"`
+	Resource mosiResource          `json:"resource"`
+	Content  string                `json:"content"`
 }
 
 type replicaConfigEntry struct {
@@ -135,7 +136,7 @@ func (r *replicationManager) loadConfig(t *table) error {
 			r.directory.Users[entry.Name] = *entry.Auth
 		case "retired":
 			r.directory.Retired[entry.Name] = entry.Value
-		case "backup":
+		case "backup", nativeCatalogBackupKind:
 			if entry.Backup == nil {
 				delete(r.backups, entry.Name)
 				continue
@@ -145,6 +146,13 @@ func (r *replicationManager) loadConfig(t *table) error {
 			}
 			if _, err := uuid.Parse(entry.Backup.Content); entry.Backup.Resource.Shard != "" && err != nil {
 				return err
+			}
+			if entry.Kind == nativeCatalogBackupKind {
+				if err := entry.Backup.Native.validate(mosiPacket{Resource: entry.Backup.Resource, Content: entry.Backup.Content}); err != nil {
+					return err
+				}
+			} else if entry.Backup.Native != nil {
+				return fmt.Errorf("native catalog placement requires its versioned record")
 			}
 			placements = append(placements, *entry.Backup)
 		default:
@@ -166,7 +174,15 @@ func (r *replicationManager) loadConfig(t *table) error {
 
 // saveBackup records a completed copy by its actual shard UUID (or a schema
 // digest). Routing metadata describes old-to-new UUIDs, never MOSI permissions.
-func (r *replicationManager) saveBackup(resource mosiResource, content string) error {
+func (r *replicationManager) saveBackup(resource mosiResource, content string, input *replicaCatalogInput) error {
+	var native *replicaCatalogBackup
+	if input != nil {
+		var err error
+		native, err = catalogBackupFromInput(mosiPacket{Resource: resource, Content: content}, input)
+		if err != nil {
+			return err
+		}
+	}
 	actual := resource
 	if resource.Shard != "" {
 		if _, err := uuid.Parse(content); err != nil {
@@ -177,14 +193,23 @@ func (r *replicationManager) saveBackup(resource mosiResource, content string) e
 			r.forwardResource(resource, actual)
 		}
 	}
-	backup := replicaBackup{Resource: actual, Content: content, Forwards: r.shardRoutes(resource)}
+	backup := replicaBackup{Resource: actual, Content: content, Forwards: r.shardRoutes(resource), Native: native}
 	r.mu.Lock()
 	previous, exists := r.backups[r.resourceKey(resource)]
 	r.mu.Unlock()
+	if backup.Native == nil && exists && previous.Content == content && previous.Native != nil {
+		if err := previous.Native.validate(mosiPacket{Resource: resource, Content: content}); err != nil {
+			return err
+		}
+		backup.Native = previous.Native // exact completed-copy receipt, never inferred
+	}
 	if r.config != nil {
-		entries := []replicaConfigEntry{{Kind: "backup", Name: actual.key(), Backup: &backup}}
+		entries := []replicaConfigEntry{{Kind: replicaBackupKind(backup), Name: actual.key(), Backup: &backup}}
+		if backup.Native != nil {
+			entries = append(entries, replicaConfigEntry{Kind: "backup", Name: actual.key()})
+		}
 		if exists && previous.Resource.key() != actual.key() {
-			entries = append(entries, replicaConfigEntry{Kind: "backup", Name: previous.Resource.key()})
+			entries = append(entries, replicaConfigEntry{Kind: replicaBackupKind(previous), Name: previous.Resource.key()})
 		}
 		if err := r.writeConfig(entries...); err != nil {
 			return err
@@ -224,9 +249,12 @@ func (r *replicationManager) clearBackup(resource mosiResource) error {
 			names = append(names, name)
 		}
 		sort.Strings(names)
-		entries := make([]replicaConfigEntry, len(names))
-		for i, name := range names {
-			entries[i] = replicaConfigEntry{Kind: "backup", Name: name}
+		entries := make([]replicaConfigEntry, 0, len(names)*2)
+		for _, name := range names {
+			entries = append(entries, replicaConfigEntry{Kind: "backup", Name: name})
+			if backup.Native != nil {
+				entries = append(entries, replicaConfigEntry{Kind: nativeCatalogBackupKind, Name: name})
+			}
 		}
 		if err := r.writeConfig(entries...); err != nil {
 			return err

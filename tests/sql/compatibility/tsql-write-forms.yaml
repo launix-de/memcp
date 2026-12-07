@@ -487,27 +487,15 @@ test_cases:
     error: true
     contains: integer conversion overflow
 - name: Native distinct NULL key retains its generic declaration
-  scm: (createkey (table "memcp-tests" false "write_null_distinct" false) "nullable_key" true '("code") nil '("nulls_not_distinct" false))
+  scm: "(createkey (table \"memcp-tests\" false \"write_null_distinct\" false nil) \"nullable_key\" true '(\"code\") nil '(\"nulls_not_distinct\" false))"
   expect:
     result: true
 - name: Null safe lookup honors distinct native NULL keys
-  scm: "(begin\n  (define t '(\"t\" \"memcp-tests\" \"write_null_target\" false nil))\n\
-    \  (define s '(\"s\" \"memcp-tests\" \"write_null_distinct\" false nil))\n  (define\
-    \ scol (list (quote get_column) \"s\" false \"code\" false))\n  (define tcol (list\
-    \ (quote get_column) \"t\" false \"code\" false))\n  (source_is_unique_lookup_from_sources?\
-    \ (list t s) \"t\" (list t) s '()\n    (list (quote or) (list (quote equal??)\
-    \ scol tcol)\n      (list (quote and) (list (quote nil?) scol) (list (quote nil?)\
-    \ tcol))) nil false '()))"
+  scm: "(begin\n  (define t (sql_capture_source_declarations '(\"t\" \"memcp-tests\" \"write_null_target\" false nil nil) nil nil))\n  (define s (sql_capture_source_declarations '(\"s\" \"memcp-tests\" \"write_null_distinct\" false nil nil) nil nil))\n  (define scol (list (quote get_column) \"s\" false \"code\" false))\n  (define tcol (list (quote get_column) \"t\" false \"code\" false))\n  (source_is_unique_lookup_from_sources? (list t s) \"t\" (list t) s '()\n    (list (quote or) (list (quote equal??) scol tcol)\n      (list (quote and) (list (quote nil?) scol) (list (quote nil?) tcol))) nil false '()))"
   expect:
     result: false
 - name: Null safe lookup honors equal native NULL keys
-  scm: "(begin\n  (define t '(\"t\" \"memcp-tests\" \"write_null_target\" false nil))\n\
-    \  (define s '(\"s\" \"memcp-tests\" \"write_null_equal\" false nil))\n  (define\
-    \ scol (list (quote get_column) \"s\" false \"code\" false))\n  (define tcol (list\
-    \ (quote get_column) \"t\" false \"code\" false))\n  (source_is_unique_lookup_from_sources?\
-    \ (list t s) \"t\" (list t) s '()\n    (list (quote or) (list (quote equal??)\
-    \ scol tcol)\n      (list (quote and) (list (quote nil?) scol) (list (quote nil?)\
-    \ tcol))) nil false '()))"
+  scm: "(begin\n  (define t (sql_capture_source_declarations '(\"t\" \"memcp-tests\" \"write_null_target\" false nil nil) nil nil))\n  (define s (sql_capture_source_declarations '(\"s\" \"memcp-tests\" \"write_null_equal\" false nil nil) nil nil))\n  (define scol (list (quote get_column) \"s\" false \"code\" false))\n  (define tcol (list (quote get_column) \"t\" false \"code\" false))\n  (source_is_unique_lookup_from_sources? (list t s) \"t\" (list t) s '()\n    (list (quote or) (list (quote equal??) scol tcol)\n      (list (quote and) (list (quote nil?) scol) (list (quote nil?) tcol))) nil false '()))"
   expect:
     result: true
 - name: Nullable distinct NULL source cannot authorize repeated mutation
@@ -744,7 +732,7 @@ test_cases:
   expect:
     affected_rows: 0
 - name: Replace source uniqueness with distinct NULL semantics
-  scm: (createkey (table "memcp-tests" false "write_guard_null_source" false) "unique_write_null" true '("code") nil '("nulls_not_distinct" false))
+  scm: "(createkey (table \"memcp-tests\" false \"write_guard_null_source\" false nil) \"unique_write_null\" true '(\"code\") nil '(\"nulls_not_distinct\" false))"
   expect:
     result: true
 - name: A distinct NULL source can publish another NULL key
@@ -837,8 +825,7 @@ test_cases:
     data:
     - value: 11
 - name: Frontend numeric literal terminals are distinct from Boolean syntax nodes
-  scm: (map '(0 1 true false) (lambda (literal) (sql_info_type (sql_expr_info '()
-    literal))))
+  scm: "(map '(0 1 true false) (lambda (literal) (sql_info_type (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil))) literal))))"
   expect:
     result:
     - BIGINT
@@ -875,9 +862,9 @@ test_cases:
   expect:
     affected_rows: 1
 - name: Refresh source statistics without changing the declaration contract
-  scm: (rebuild (table "memcp-tests" false "write_guard_trigger_source" false) true false)
+  scm: "(rebuild (table \"memcp-tests\" false \"write_guard_trigger_source\" false nil) true false)"
 - name: Refresh target statistics without invalidating inline mutation contracts
-  scm: (rebuild (table "memcp-tests" false "write_guard_trigger_target" false) true false)
+  scm: "(rebuild (table \"memcp-tests\" false \"write_guard_trigger_target\" false nil) true false)"
 - name: Initial trigger invocation has one declared source match
   sql: INSERT INTO write_guard_trigger_event VALUES(1)
   expect:

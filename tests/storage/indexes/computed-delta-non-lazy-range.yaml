@@ -27,13 +27,12 @@ test_cases:
   - name: "Filtered non-lazy range evaluates matching delta rows"
     scm: |
       (createcolumn
-        (table "memcp-tests" false "computed_delta_rows" false)
+        (table "memcp-tests" false "computed_delta_rows" false nil)
         "filtered_amount" "INT" '() '("temp" true)
         '("amount")
         (lambda (amount) (* amount 10))
         '("amount")
         (lambda (amount) (> amount 10)))
-
   - name: "Filtered computed delta values are immediately readable"
     sql: "SELECT id, filtered_amount FROM computed_delta_rows WHERE amount > 10 ORDER BY id"
     expect:
@@ -55,11 +54,10 @@ test_cases:
   - name: "Unfiltered non-lazy range evaluates every delta row"
     scm: |
       (createcolumn
-        (table "memcp-tests" false "computed_delta_rows" false)
+        (table "memcp-tests" false "computed_delta_rows" false nil)
         "amount_copy" "INT" '() '("temp" true)
         '("amount")
         (lambda (amount) amount))
-
   - name: "Unfiltered computed delta values preserve their inputs"
     sql: "SELECT id, amount_copy FROM computed_delta_rows ORDER BY id"
     expect:

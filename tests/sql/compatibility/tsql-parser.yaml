@@ -155,7 +155,7 @@ test_cases:
       (define failed (try (lambda () (begin
         (tds_describe "memcp-tests" "IF 1=1 CREATE TABLE dbo.tsql_if_describe(id INT)" "" session)
         false)) (lambda (_err) true)))
-      (and failed (nil? (table "memcp-tests" false "tsql_if_describe" false))))
+      (and failed (nil? (table "memcp-tests" false "tsql_if_describe" false nil))))
   expect: {result: true}
 - sql: DROP TABLE IF EXISTS dbo.tsql_if_describe
   name: Fixture cleanup for Conditional describe cannot run DDL (1)
@@ -695,11 +695,7 @@ test_cases:
     \  (if (equal? ((car fields) \"sql_type\") \"BIGINT\") true\n    (error \"guarded parameter lost its declared\
     \ type\")))\n"
 - name: Binary literals retain bytes and empty binary values
-  scm: "(begin\n  (define s (newsession))\n  (define expression (parse_tsql \"memcp-tests\" \"SELECT 0x00FF0102\
-    \ AS bytes,0x AS empty\" nil s nil))\n  (define output (newsession))\n  (sql_execute_formula s nil (sql_queryplan_compile_formula\
-    \ nil expression)\n    (lambda (row) (output \"row\" row)) (lambda fields true))\n  (define row (output \"row\"\
-    ))\n  (if (and (equal? (base64_encode (row \"bytes\")) \"AP8BAg==\")\n      (equal? (strlen (row \"empty\"))\
-    \ 0)) true (error \"binary literal was transcoded\")))\n"
+  scm: "(begin\n  (define s (newsession))\n  (define expression (parse_tsql \"memcp-tests\" \"SELECT 0x00FF0102 AS bytes,0x AS empty\" nil s nil))\n  (define output (newsession))\n  (sql_execute_formula s nil (sql_queryplan_compile_formula nil expression (list (quote session) (quote tx) (quote resultrow) (quote resultfields)))\n    (lambda (row) (output \"row\" row)) (lambda fields true))\n  (define row (output \"row\"))\n  (if (and (equal? (base64_encode (row \"bytes\")) \"AP8BAg==\")\n      (equal? (strlen (row \"empty\")) 0)) true (error \"binary literal was transcoded\")))\n"
 - name: Binary literal descriptions preserve type and byte width
   scm: "(begin\n  (define s (newsession))\n  (define fields (tds_describe \"memcp-tests\" \"SELECT TOP (0) 0x00FF0102\
     \ AS bytes\" \"\" s))\n  (if (and (equal? ((car fields) \"sql_type\") \"VARBINARY\")\n      (equal? ((car fields)\
@@ -777,27 +773,7 @@ test_cases:
   expect:
     result: true
 - name: Multirow identity returns last allocated ID and survives rollback
-  scm: "(begin\n  (define s (newsession))\n  (s \"schema\" \"memcp-tests\")\n  (define execute (lambda (sql) (begin\n\
-    \    (define output (newsession))\n    (with_autocommit s nil nil sql (lambda (tx)\n      (sql_execute_formula\
-    \ s tx (sql_queryplan_compile_formula tx\n        (parse_tsql \"memcp-tests\" sql nil s tx))\n        (lambda\
-    \ (row) (output \"row\" row)) (lambda fields true))))\n    (output \"row\"))))\n  (execute \"CREATE TABLE dbo.tsql_identity_probe\
-    \ (id BIGINT IDENTITY(1,1) PRIMARY KEY, v INT)\")\n  (execute \"INSERT INTO dbo.tsql_identity_probe(v) VALUES\
-    \ (10),(20),(30)\")\n  (define initial (execute \"SELECT @@IDENTITY AS value,SCOPE_IDENTITY() AS scoped\"))\n\
-    \  (if (and (equal? (initial \"value\") 3) (equal? (initial \"scoped\") 3)) true (error \"multirow identity\
-    \ reported first id\"))\n  (execute \"BEGIN TRANSACTION\")\n  (execute \"INSERT INTO dbo.tsql_identity_probe(v)\
-    \ VALUES (40),(50)\")\n  (execute \"ROLLBACK\")\n  (define rolled (execute \"SELECT @@IDENTITY AS value,SCOPE_IDENTITY()\
-    \ AS scoped\"))\n  (if (and (equal? (rolled \"value\") 5) (equal? (rolled \"scoped\") 5)) true (error \"rollback\
-    \ erased generated identity\"))\n  (s \"tsql_scope_identity\" nil)\n  (define next_scope (execute \"SELECT @@IDENTITY\
-    \ AS value,SCOPE_IDENTITY() AS scoped\"))\n  (if (and (equal? (next_scope \"value\") 5) (nil? (next_scope \"\
-    scoped\"))) true (error \"scope identity leaked across batch\"))\n  (execute \"INSERT INTO dbo.tsql_identity_probe(v)\
-    \ VALUES (60)\")\n  (define next (execute \"SELECT @@IDENTITY AS value\"))\n  (if (equal? (next \"value\") 6)\
-    \ true (error \"rolled-back generated IDs were reused\"))\n  (execute \"INSERT INTO dbo.tsql_identity_probe(v)\
-    \ SELECT 10 UNION ALL SELECT 20\")\n  (define copied (execute \"SELECT @@IDENTITY AS value\"))\n  (if (equal?\
-    \ (copied \"value\") 8) true (error \"INSERT SELECT lost last generated identity\"))\n  (execute \"INSERT INTO\
-    \ dbo.tsql_identity_probe(v) SELECT v FROM dbo.tsql_identity_probe WHERE id=-1\")\n  (define empty_insert (execute\
-    \ \"SELECT @@IDENTITY AS value,SCOPE_IDENTITY() AS scoped\"))\n  (if (and (nil? (empty_insert \"value\")) (equal?\
-    \ (empty_insert \"scoped\") 8)) true (error \"empty INSERT identity completion was wrong\"))\n  (execute \"\
-    DROP TABLE dbo.tsql_identity_probe\")\n  true)"
+  scm: "(begin\n  (define s (newsession))\n  (s \"schema\" \"memcp-tests\")\n  (define execute (lambda (sql) (begin\n    (define output (newsession))\n    (with_autocommit s nil nil sql (lambda (tx)\n      (sql_execute_formula s tx (sql_queryplan_compile_formula tx\n        (parse_tsql \"memcp-tests\" sql nil s tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields)))\n        (lambda (row) (output \"row\" row)) (lambda fields true))))\n    (output \"row\"))))\n  (execute \"CREATE TABLE dbo.tsql_identity_probe (id BIGINT IDENTITY(1,1) PRIMARY KEY, v INT)\")\n  (execute \"INSERT INTO dbo.tsql_identity_probe(v) VALUES (10),(20),(30)\")\n  (define initial (execute \"SELECT @@IDENTITY AS value,SCOPE_IDENTITY() AS scoped\"))\n  (if (and (equal? (initial \"value\") 3) (equal? (initial \"scoped\") 3)) true (error \"multirow identity reported first id\"))\n  (execute \"BEGIN TRANSACTION\")\n  (execute \"INSERT INTO dbo.tsql_identity_probe(v) VALUES (40),(50)\")\n  (execute \"ROLLBACK\")\n  (define rolled (execute \"SELECT @@IDENTITY AS value,SCOPE_IDENTITY() AS scoped\"))\n  (if (and (equal? (rolled \"value\") 5) (equal? (rolled \"scoped\") 5)) true (error \"rollback erased generated identity\"))\n  (s \"tsql_scope_identity\" nil)\n  (define next_scope (execute \"SELECT @@IDENTITY AS value,SCOPE_IDENTITY() AS scoped\"))\n  (if (and (equal? (next_scope \"value\") 5) (nil? (next_scope \"scoped\"))) true (error \"scope identity leaked across batch\"))\n  (execute \"INSERT INTO dbo.tsql_identity_probe(v) VALUES (60)\")\n  (define next (execute \"SELECT @@IDENTITY AS value\"))\n  (if (equal? (next \"value\") 6) true (error \"rolled-back generated IDs were reused\"))\n  (execute \"INSERT INTO dbo.tsql_identity_probe(v) SELECT 10 UNION ALL SELECT 20\")\n  (define copied (execute \"SELECT @@IDENTITY AS value\"))\n  (if (equal? (copied \"value\") 8) true (error \"INSERT SELECT lost last generated identity\"))\n  (execute \"INSERT INTO dbo.tsql_identity_probe(v) SELECT v FROM dbo.tsql_identity_probe WHERE id=-1\")\n  (define empty_insert (execute \"SELECT @@IDENTITY AS value,SCOPE_IDENTITY() AS scoped\"))\n  (if (and (nil? (empty_insert \"value\")) (equal? (empty_insert \"scoped\") 8)) true (error \"empty INSERT identity completion was wrong\"))\n  (execute \"DROP TABLE dbo.tsql_identity_probe\")\n  true)"
   setup:
   - sql: DROP TABLE IF EXISTS dbo.tsql_identity_probe
   expect:
@@ -806,17 +782,7 @@ test_cases:
 - sql: DROP TABLE IF EXISTS dbo.tsql_identity_probe
   name: Fixture cleanup for Multirow identity returns last allocated ID and survives rollback (1)
 - name: Identity metadata marks only direct auto columns
-  scm: "(begin\n  (define s (newsession))\n  (s \"schema\" \"memcp-tests\")\n  (define execute (lambda (sql) (begin\n\
-    \    (define output (newsession))\n    (with_autocommit s nil nil sql (lambda (tx)\n      (sql_execute_formula\
-    \ s tx (sql_queryplan_compile_formula tx\n        (parse_tsql \"memcp-tests\" sql nil s tx))\n        (lambda\
-    \ (row) (output \"row\" row)) (lambda fields true))))\n    (output \"row\"))))\n  (execute \"CREATE TABLE dbo.tsql_identity_probe\
-    \ (id INT IDENTITY(1,1) PRIMARY KEY, v INT)\")\n  (s \"username\" \"root\")\n  (define direct (tds_describe\
-    \ \"memcp-tests\" \"SELECT TOP(0) id,v,id+1 AS expression FROM dbo.tsql_identity_probe\" \"\" (newsession)))\n\
-    \  (if (and ((car direct) \"identity\") (not ((nth direct 1) \"identity\")) (not ((nth direct 2) \"identity\"\
-    ))) true (error \"identity flag guessed for expression\"))\n  (define metadata (tsql_metadata_rpc \"memcp-tests\"\
-    \ \"sp_columns\" (list \"table_name\" \"tsql_identity_probe\" \"column_name\" \"id\" \"odbcver\" 3) s))\n  (if\
-    \ (equal? ((car (metadata \"rows\")) \"TYPE_NAME\") \"int identity\") true (error \"column catalog hid identity\
-    \ declaration\"))\n  (execute \"DROP TABLE dbo.tsql_identity_probe\")\n  true)"
+  scm: "(begin\n  (define s (newsession))\n  (s \"schema\" \"memcp-tests\")\n  (define execute (lambda (sql) (begin\n    (define output (newsession))\n    (with_autocommit s nil nil sql (lambda (tx)\n      (sql_execute_formula s tx (sql_queryplan_compile_formula tx\n        (parse_tsql \"memcp-tests\" sql nil s tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields)))\n        (lambda (row) (output \"row\" row)) (lambda fields true))))\n    (output \"row\"))))\n  (execute \"CREATE TABLE dbo.tsql_identity_probe (id INT IDENTITY(1,1) PRIMARY KEY, v INT)\")\n  (s \"username\" \"root\")\n  (define direct (tds_describe \"memcp-tests\" \"SELECT TOP(0) id,v,id+1 AS expression FROM dbo.tsql_identity_probe\" \"\" (newsession)))\n  (if (and ((car direct) \"identity\") (not ((nth direct 1) \"identity\")) (not ((nth direct 2) \"identity\"))) true (error \"identity flag guessed for expression\"))\n  (define metadata (tsql_metadata_rpc \"memcp-tests\" \"sp_columns\" (list \"table_name\" \"tsql_identity_probe\" \"column_name\" \"id\" \"odbcver\" 3) s))\n  (if (equal? ((car (metadata \"rows\")) \"TYPE_NAME\") \"int identity\") true (error \"column catalog hid identity declaration\"))\n  (execute \"DROP TABLE dbo.tsql_identity_probe\")\n  true)"
   setup:
   - sql: DROP TABLE IF EXISTS dbo.tsql_identity_probe
   expect:
@@ -872,41 +838,11 @@ test_cases:
 - name: Declared identity boundaries reject before rows and retain last allocated value
   setup:
   - sql: DROP TABLE IF EXISTS dbo.tsql_identity_limit
-  scm: |
-    (begin
-      (define s (newsession))
-      (define execute (lambda (sql) (begin
-        (define out (newsession))
-        (with_autocommit s nil nil sql (lambda (tx)
-          (sql_execute_formula s tx (sql_queryplan_compile_formula
-            tx (parse_tsql "memcp-tests" sql nil s tx))
-            (lambda (row) (out "row" row)) (lambda fields true))))
-        (out "row"))))
-      (execute "CREATE TABLE dbo.tsql_identity_limit (id TINYINT IDENTITY(1,1),value INT)")
-      (define metadata (car (get_schema "memcp-tests" "tsql_identity_limit")))
-      (if (metadata "Null") (error "identity remained nullable") true)
-      (altertable (table "memcp-tests" false "tsql_identity_limit" false) "auto_increment" 255)
-      (define failed (try (lambda () (begin
-        (execute "INSERT INTO dbo.tsql_identity_limit(value) VALUES (1),(2)") false)) (lambda (_) true)))
-      (if failed true (error "tiny identity overflow was accepted"))
-      (define empty (execute "SELECT COUNT(*) AS n FROM dbo.tsql_identity_limit"))
-      (if (equal? (empty "n") 0) true (error "failed identity batch partially inserted"))
-      /* Failed reservations can leave gaps. Rewinding would race other writers. */
-      (if (equal? (reserve_ids (table "memcp-tests" false "tsql_identity_limit" false) 1) '(257 257))
-        true (error "failed identity batch rewound its consumed reservation"))
-      (execute "SET IDENTITY_INSERT dbo.tsql_identity_limit ON")
-          (execute "INSERT INTO dbo.tsql_identity_limit(id,value) VALUES (255,3)")
-      (define updated (try (lambda () (begin
-        (execute "UPDATE dbo.tsql_identity_limit SET id=1") false)) (lambda (_) true)))
-      (if updated true (error "identity was writable through UPDATE"))
-      (define unchanged (execute "SELECT id FROM dbo.tsql_identity_limit"))
-      (if (equal? (unchanged "id") 255) true (error "identity changed after rejected UPDATE"))
-      (execute "DROP TABLE dbo.tsql_identity_limit")
-      true)
+  scm: "(begin\n  (define s (newsession))\n  (define execute (lambda (sql) (begin\n    (define out (newsession))\n    (with_autocommit s nil nil sql (lambda (tx)\n      (sql_execute_formula s tx (sql_queryplan_compile_formula\n        tx (parse_tsql \"memcp-tests\" sql nil s tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields)))\n        (lambda (row) (out \"row\" row)) (lambda fields true))))\n    (out \"row\"))))\n  (execute \"CREATE TABLE dbo.tsql_identity_limit (id TINYINT IDENTITY(1,1),value INT)\")\n  (define metadata (car (get_schema \"memcp-tests\" \"tsql_identity_limit\" nil)))\n  (if (metadata \"Null\") (error \"identity remained nullable\") true)\n  (altertable (table \"memcp-tests\" false \"tsql_identity_limit\" false nil) \"auto_increment\" 255)\n  (define failed (try (lambda () (begin\n    (execute \"INSERT INTO dbo.tsql_identity_limit(value) VALUES (1),(2)\") false)) (lambda (_) true)))\n  (if failed true (error \"tiny identity overflow was accepted\"))\n  (define empty (execute \"SELECT COUNT(*) AS n FROM dbo.tsql_identity_limit\"))\n  (if (equal? (empty \"n\") 0) true (error \"failed identity batch partially inserted\"))\n  /* Failed reservations can leave gaps. Rewinding would race other writers. */\n  (if (equal? (reserve_ids (table \"memcp-tests\" false \"tsql_identity_limit\" false nil) 1) '(257 257))\n    true (error \"failed identity batch rewound its consumed reservation\"))\n  (execute \"SET IDENTITY_INSERT dbo.tsql_identity_limit ON\")\n      (execute \"INSERT INTO dbo.tsql_identity_limit(id,value) VALUES (255,3)\")\n  (define updated (try (lambda () (begin\n    (execute \"UPDATE dbo.tsql_identity_limit SET id=1\") false)) (lambda (_) true)))\n  (if updated true (error \"identity was writable through UPDATE\"))\n  (define unchanged (execute \"SELECT id FROM dbo.tsql_identity_limit\"))\n  (if (equal? (unchanged \"id\") 255) true (error \"identity changed after rejected UPDATE\"))\n  (execute \"DROP TABLE dbo.tsql_identity_limit\")\n  true)\n"
   expect:
     result: true
 - sql: DROP TABLE IF EXISTS dbo.tsql_identity_limit
-  scm: "(begin\n  (define s (newsession))\n  (define execute (lambda (sql) (begin\n    (define out (newsession))\n    (with_autocommit s nil nil sql (lambda (tx)\n      (sql_execute_formula s tx (sql_queryplan_compile_formula tx (parse_tsql \"memcp-tests\" sql nil s tx))\n        (lambda (row) (out \"row\" row)) (lambda fields true))))\n    (out \"row\"))))\n  (execute \"CREATE TABLE dbo.tsql_identity_limit (id TINYINT IDENTITY(1,1),value INT)\")\n  (define metadata (car (get_schema \"memcp-tests\" \"tsql_identity_limit\")))\n  (if (metadata \"Null\") (error \"identity remained nullable\") true)\n  (altertable (table \"memcp-tests\" false \"tsql_identity_limit\" false) \"auto_increment\" 255)\n  (define failed (try (lambda () (begin (execute \"INSERT INTO dbo.tsql_identity_limit(value) VALUES (1),(2)\") false)) (lambda (_) true)))\n  (if failed true (error \"tiny identity overflow was accepted\"))\n  (define empty (execute \"SELECT COUNT(*) AS n FROM dbo.tsql_identity_limit\"))\n  (if (equal? (empty \"n\") 0) true (error \"failed identity batch partially inserted\"))\n  (execute \"INSERT INTO dbo.tsql_identity_limit(value) VALUES (3)\")\n  (define allocated (execute \"SELECT id FROM dbo.tsql_identity_limit\"))\n  (if (equal? (allocated \"id\") 255) true (error \"failed identity batch advanced the counter\"))\n  (define updated (try (lambda () (begin (execute \"UPDATE dbo.tsql_identity_limit SET id=1\") false)) (lambda (_) true)))\n  (if updated true (error \"identity was writable through UPDATE\"))\n  (define unchanged (execute \"SELECT id FROM dbo.tsql_identity_limit\"))\n  (if (equal? (unchanged \"id\") 255) true (error \"identity changed after rejected UPDATE\"))\n  (execute \"DROP TABLE dbo.tsql_identity_limit\")\n  true)\n"
+  scm: "(begin\n  (define s (newsession))\n  (define execute (lambda (sql) (begin\n    (define out (newsession))\n    (with_autocommit s nil nil sql (lambda (tx)\n      (sql_execute_formula s tx (sql_queryplan_compile_formula tx (parse_tsql \"memcp-tests\" sql nil s tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields)))\n        (lambda (row) (out \"row\" row)) (lambda fields true))))\n    (out \"row\"))))\n  (execute \"CREATE TABLE dbo.tsql_identity_limit (id TINYINT IDENTITY(1,1),value INT)\")\n  (define metadata (car (get_schema \"memcp-tests\" \"tsql_identity_limit\" nil)))\n  (if (metadata \"Null\") (error \"identity remained nullable\") true)\n  (altertable (table \"memcp-tests\" false \"tsql_identity_limit\" false nil) \"auto_increment\" 255)\n  (define failed (try (lambda () (begin (execute \"INSERT INTO dbo.tsql_identity_limit(value) VALUES (1),(2)\") false)) (lambda (_) true)))\n  (if failed true (error \"tiny identity overflow was accepted\"))\n  (define empty (execute \"SELECT COUNT(*) AS n FROM dbo.tsql_identity_limit\"))\n  (if (equal? (empty \"n\") 0) true (error \"failed identity batch partially inserted\"))\n  (execute \"INSERT INTO dbo.tsql_identity_limit(value) VALUES (3)\")\n  (define allocated (execute \"SELECT id FROM dbo.tsql_identity_limit\"))\n  (if (equal? (allocated \"id\") 255) true (error \"failed identity batch advanced the counter\"))\n  (define updated (try (lambda () (begin (execute \"UPDATE dbo.tsql_identity_limit SET id=1\") false)) (lambda (_) true)))\n  (if updated true (error \"identity was writable through UPDATE\"))\n  (define unchanged (execute \"SELECT id FROM dbo.tsql_identity_limit\"))\n  (if (equal? (unchanged \"id\") 255) true (error \"identity changed after rejected UPDATE\"))\n  (execute \"DROP TABLE dbo.tsql_identity_limit\")\n  true)\n"
   expect:
     result: true
   noncritical: true
@@ -921,7 +857,7 @@ test_cases:
       (define execute (lambda (sql) (begin
         (define out (newsession))
         (with_autocommit s nil nil sql (lambda (tx)
-          (sql_execute_formula s tx (sql_queryplan_compile_formula tx (parse_tsql "memcp-tests" sql nil s tx))
+          (sql_execute_formula s tx (sql_queryplan_compile_formula tx (parse_tsql "memcp-tests" sql nil s tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields)))
             (lambda (row) (out "row" row)) (lambda fields true))))
         (out "row"))))
       (execute "CREATE TABLE dbo.tsql_identity_decimal (id NUMERIC(9,0) IDENTITY(1,1),value INT)")
@@ -945,16 +881,7 @@ test_cases:
   setup:
   - sql: DROP TABLE IF EXISTS dbo.tsql_identity_sink
   - sql: CREATE TABLE dbo.tsql_identity_sink(id BIGINT IDENTITY(1,1),v INT)
-  scm: "(begin\n  (define s (newsession))\n  (define sql \"INSERT INTO dbo.tsql_identity_sink(v) SELECT 10 UNION\
-    \ ALL SELECT 20\")\n  (with_autocommit s nil nil sql (lambda (tx)\n    (sql_execute_formula s tx (sql_queryplan_compile_formula\
-    \ tx (parse_tsql \"memcp-tests\" sql nil s tx))\n      (lambda (row) (error \"INSERT SELECT leaked source rows\
-    \ to frontend\"))\n      (lambda fields (error \"INSERT SELECT leaked source metadata to frontend\")))))\n \
-    \ (define observed (newsession))\n  (define check \"SELECT COUNT(*) AS n,MAX(id) AS last_id FROM dbo.tsql_identity_sink\"\
-    )\n  (with_autocommit s nil nil check (lambda (tx)\n    (sql_execute_formula s tx (sql_queryplan_compile_formula\
-    \ tx (parse_tsql \"memcp-tests\" check nil s tx))\n      (lambda (row) (observed \"row\" row)) (lambda fields\
-    \ true))))\n  (define row (observed \"row\"))\n  (if (and (equal? (row \"n\") 2) (equal? (row \"last_id\") 2)\
-    \ (equal? (s \"tsql_last_identity\") 2))\n    true (error \"INSERT SELECT sink did not insert and report both\
-    \ rows\")))\n"
+  scm: "(begin\n  (define s (newsession))\n  (define sql \"INSERT INTO dbo.tsql_identity_sink(v) SELECT 10 UNION ALL SELECT 20\")\n  (with_autocommit s nil nil sql (lambda (tx)\n    (sql_execute_formula s tx (sql_queryplan_compile_formula tx (parse_tsql \"memcp-tests\" sql nil s tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields)))\n      (lambda (row) (error \"INSERT SELECT leaked source rows to frontend\"))\n      (lambda fields (error \"INSERT SELECT leaked source metadata to frontend\")))))\n  (define observed (newsession))\n  (define check \"SELECT COUNT(*) AS n,MAX(id) AS last_id FROM dbo.tsql_identity_sink\")\n  (with_autocommit s nil nil check (lambda (tx)\n    (sql_execute_formula s tx (sql_queryplan_compile_formula tx (parse_tsql \"memcp-tests\" check nil s tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields)))\n      (lambda (row) (observed \"row\" row)) (lambda fields true))))\n  (define row (observed \"row\"))\n  (if (and (equal? (row \"n\") 2) (equal? (row \"last_id\") 2) (equal? (s \"tsql_last_identity\") 2))\n    true (error \"INSERT SELECT sink did not insert and report both rows\")))\n"
   expect:
     result: true
   noncritical: true
@@ -999,19 +926,7 @@ test_cases:
 - name: Failed insert select publishes only its own consumed identity
   setup:
   - sql: DROP TABLE IF EXISTS dbo.tsql_identity_failure
-  scm: "(begin\n  (define s (newsession))\n  (define execute (lambda (sql) (begin\n    (define output (newsession))\n\
-    \    (with_autocommit s nil nil sql (lambda (tx)\n      (sql_execute_formula s tx (sql_queryplan_compile_formula\
-    \ tx (parse_tsql \"memcp-tests\" sql nil s tx))\n        (lambda (row) (output \"row\" row)) (lambda fields\
-    \ true))))\n    (output \"row\"))))\n  (execute \"CREATE TABLE dbo.tsql_identity_failure(id BIGINT IDENTITY(1,1)\
-    \ PRIMARY KEY,v INT UNIQUE)\")\n  (define failed (try (lambda () (begin (execute \"INSERT INTO dbo.tsql_identity_failure(v)\
-    \ SELECT 10 UNION ALL SELECT 10\") false)) (lambda (_) true)))\n  (if failed true (error \"duplicate source\
-    \ row unexpectedly succeeded\"))\n  (define remaining (execute \"SELECT COUNT(*) AS n FROM dbo.tsql_identity_failure\"\
-    ))\n  (define observed (execute \"SELECT @@IDENTITY AS last_id,SCOPE_IDENTITY() AS scoped\"))\n  (if (and (equal?\
-    \ (remaining \"n\") 0) (equal? (observed \"last_id\") 1) (equal? (observed \"scoped\") 1))\n    true (error\
-    \ \"failed insert lost its consumed identity or retained its row\"))\n  (execute \"INSERT INTO dbo.tsql_identity_failure(v)\
-    \ VALUES(42)\")\n  (define next (execute \"SELECT id FROM dbo.tsql_identity_failure\"))\n  (if (equal? (next\
-    \ \"id\") 2) true (error \"failed insert reused a consumed identity\"))\n  (execute \"DROP TABLE dbo.tsql_identity_failure\"\
-    )\n  true)\n"
+  scm: "(begin\n  (define s (newsession))\n  (define execute (lambda (sql) (begin\n    (define output (newsession))\n    (with_autocommit s nil nil sql (lambda (tx)\n      (sql_execute_formula s tx (sql_queryplan_compile_formula tx (parse_tsql \"memcp-tests\" sql nil s tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields)))\n        (lambda (row) (output \"row\" row)) (lambda fields true))))\n    (output \"row\"))))\n  (execute \"CREATE TABLE dbo.tsql_identity_failure(id BIGINT IDENTITY(1,1) PRIMARY KEY,v INT UNIQUE)\")\n  (define failed (try (lambda () (begin (execute \"INSERT INTO dbo.tsql_identity_failure(v) SELECT 10 UNION ALL SELECT 10\") false)) (lambda (_) true)))\n  (if failed true (error \"duplicate source row unexpectedly succeeded\"))\n  (define remaining (execute \"SELECT COUNT(*) AS n FROM dbo.tsql_identity_failure\"))\n  (define observed (execute \"SELECT @@IDENTITY AS last_id,SCOPE_IDENTITY() AS scoped\"))\n  (if (and (equal? (remaining \"n\") 0) (equal? (observed \"last_id\") 1) (equal? (observed \"scoped\") 1))\n    true (error \"failed insert lost its consumed identity or retained its row\"))\n  (execute \"INSERT INTO dbo.tsql_identity_failure(v) VALUES(42)\")\n  (define next (execute \"SELECT id FROM dbo.tsql_identity_failure\"))\n  (if (equal? (next \"id\") 2) true (error \"failed insert reused a consumed identity\"))\n  (execute \"DROP TABLE dbo.tsql_identity_failure\")\n  true)\n"
   expect:
     result: true
   noncritical: true

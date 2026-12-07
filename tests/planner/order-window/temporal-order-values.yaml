@@ -13,21 +13,7 @@ setup:
 - scm: (rebuild)
 test_cases:
 - name: Logical ordering keeps the value while projection retains its formatter
-  scm: |
-    (begin
-      (define value (list (quote get_column) "temporal_order_value" false "stamp" false))
-      (define query (make_query_block "memcp-tests"
-        (list (list "temporal_order_value" "memcp-tests" "temporal_order_value" false nil))
-        (list "displayed" value) true nil nil
-        (list (list (list (quote get_column) nil false "displayed" false) >))
-        3 nil '() '() '()))
-      (define block (ir_root (decorrelate_logical_query query)))
-      (if (and (expression_equal? (car (car (qb_order block))) value)
-        (match (cadr (qb_fields block))
-          ((symbol sql_temporal_output) emitted "DATETIME" _timezone)
-            (expression_equal? emitted value)
-          _ false))
-        true (error "temporal formatting crossed the relational ordering boundary")))
+  scm: "(begin\n  (define value (list (quote get_column) \"temporal_order_value\" false \"stamp\" false))\n  (define query (make_query_block \"memcp-tests\"\n    (list (sql_capture_source_declarations (list \"temporal_order_value\" \"memcp-tests\" \"temporal_order_value\" false nil nil) nil nil))\n    (list \"displayed\" value) true nil nil\n    (list (list (list (quote get_column) nil false \"displayed\" false) >))\n    3 nil '() '() '()))\n  (define block (ir_root (decorrelate_logical_query (sql_bind_catalog_declarations query nil nil) nil)))\n  (if (and (expression_equal? (car (car (qb_order block))) value)\n    (match (cadr (qb_fields block))\n      ((symbol sql_temporal_output) emitted \"DATETIME\" _timezone)\n        (expression_equal? emitted value)\n      _ false))\n    true (error \"temporal formatting crossed the relational ordering boundary\")))\n"
   expect: {result_contains: ['true']}
 - name: Bare temporal column preserves output and descending ties
   sql: SELECT id, stamp FROM temporal_order_value ORDER BY stamp DESC, id ASC LIMIT 3

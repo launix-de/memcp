@@ -64,11 +64,11 @@ setup:
   - scm: |
       (begin
         (insert
-          (table "memcp-tests" false "dtl_group_parent" false)
+          (table "memcp-tests" false "dtl_group_parent" false nil)
           '("ID" "label")
           (map (produceN 1201) (lambda (i) (list (+ i 1) (concat "parent-" (+ i 1))))))
         (insert
-          (table "memcp-tests" false "dtl_group_child" false)
+          (table "memcp-tests" false "dtl_group_child" false nil)
           '("ID" "parent_id" "amount")
           (map (produceN 200) (lambda (i) (list (+ i 1) (+ i 1) (+ i 1)))))
         true)
@@ -86,18 +86,17 @@ setup:
           (list "engine" "memory")
           true)
         (insert
-          (table "memcp-tests" false ".grp:dtl_global_access:c686880da9e520fc" false)
+          (table "memcp-tests" false ".grp:dtl_global_access:c686880da9e520fc" false nil)
           (list "k0")
           (list (list 1) (list 2) (list 3) (list 4)))
         (createcolumn
-          (table "memcp-tests" false ".grp:dtl_global_access:c686880da9e520fc" false)
+          (table "memcp-tests" false ".grp:dtl_global_access:c686880da9e520fc" false nil)
           "agg_f0d39398d80eb9d2"
           "any"
           (list)
           (list "temp" true)
           (list "k0")
           (lambda (k0) 1)))
-
 test_cases:
 
   - name: "scalar subselect with ORDER BY LIMIT (baseline)"
@@ -533,194 +532,15 @@ test_cases:
         - "scalar_first_probe"
 
   - name: "derived stage rebinding updates dependent aggregate handles"
-    scm: |
-      (begin
-        (define y66_child_ag (list 1 (quote +) 0))
-        (define y66_child_stage (make_group_stage
-          "y66-child"
-          (list "child" "memcp-tests" "child_source" false nil)
-          '() '(1) (list y66_child_ag) nil '() '() nil nil '()))
-        (define y66_parent_ag (list
-          (list (quote scalar_first_probe)
-            y66_child_stage
-            (aggregate_col_name y66_child_ag)
-            (list y66_child_stage))
-          (quote +)
-          0))
-        (define y66_parent_stage (make_group_stage
-          "y66-parent"
-          (list "parent" "memcp-tests" (make_stage_output_relation "y66-child") false nil)
-          '() '(1) (list y66_parent_ag) nil '() '() nil nil '()))
-        (define y66_fixture (rebind_derived_stages
-          "lookup"
-          (list y66_child_stage y66_parent_stage)))
-        (define y66_rebound_parent (stage_by_id
-          (nth y66_fixture 0)
-          (stage_merge_lookup (nth y66_fixture 2) "y66-parent" nil)))
-        (define y66_rebound_col
-          (aggregate_col_name (car (gs_aggregates y66_rebound_parent))))
-        (define y66_rebound_ref (rebind_derived_stage_expr y66_fixture
-          (list (quote get_column)
-            (exists_stage_alias "y66-parent")
-            false
-            (aggregate_col_name y66_parent_ag)
-            false)))
-        (if (and
-          (not (equal?
-            (aggregate_col_name y66_parent_ag)
-            y66_rebound_col))
-          (equal? (nth y66_rebound_ref 3) y66_rebound_col))
-          "ok"
-          (error "derived aggregate rebinding kept a stale column handle")))
-
+    scm: "(begin\n  (define y66_child_ag (list 1 (quote +) 0))\n  (define y66_child_stage (make_group_stage\n    \"y66-child\"\n    (sql_capture_source_declarations (list \"child\" \"memcp-tests\" \"child_source\" false nil nil) nil nil)\n    '() '(1) (list y66_child_ag) nil '() '() nil nil '()))\n  (define y66_parent_ag (list\n    (list (quote scalar_first_probe)\n      y66_child_stage\n      (aggregate_col_name y66_child_ag)\n      (list y66_child_stage))\n    (quote +)\n    0))\n  (define y66_parent_stage (make_group_stage\n    \"y66-parent\"\n    (sql_capture_source_declarations (list \"parent\" \"memcp-tests\" (make_stage_output_relation \"y66-child\") false nil nil) nil nil)\n    '() '(1) (list y66_parent_ag) nil '() '() nil nil '()))\n  (define y66_fixture (rebind_derived_stages\n    \"lookup\"\n    (list y66_child_stage y66_parent_stage)))\n  (define y66_rebound_parent (stage_by_id\n    (nth y66_fixture 0)\n    (stage_merge_lookup (nth y66_fixture 2) \"y66-parent\" nil)))\n  (define y66_rebound_col\n    (aggregate_col_name (car (gs_aggregates y66_rebound_parent))))\n  (define y66_rebound_ref (rebind_derived_stage_expr y66_fixture\n    (list (quote get_column)\n      (exists_stage_alias \"y66-parent\")\n      false\n      (aggregate_col_name y66_parent_ag)\n      false)))\n  (if (and\n    (not (equal?\n      (aggregate_col_name y66_parent_ag)\n      y66_rebound_col))\n    (equal? (nth y66_rebound_ref 3) y66_rebound_col))\n    \"ok\"\n    (error \"derived aggregate rebinding kept a stale column handle\")))\n"
   - name: "stage graph rewrite separates root identity from internal references"
-    scm: |
-      (begin
-        (define y66_graph_stage (make_group_stage
-          "root-old"
-          (list "probe" "memcp-tests" (make_stage_output_relation "dep-old") false nil)
-          '() '(1) '() nil '() '() nil nil '()))
-        (define y66_graph_id_map (list
-          (list "root-old" "root-new")
-          (list "dep-old" "dep-new")))
-        (define y66_graph_preserved
-          (rewrite_stage_graph_stage '() y66_graph_id_map false y66_graph_stage))
-        (define y66_graph_rebound
-          (rewrite_stage_graph_stage '() y66_graph_id_map true y66_graph_stage))
-        (if (and
-          (equal? (gs_id y66_graph_preserved) "root-old")
-          (equal? (stage_output_relation_id
-            (source_relation (gs_input y66_graph_preserved))) "dep-new")
-          (equal? (gs_id y66_graph_rebound) "root-new")
-          (equal? (stage_output_relation_id
-            (source_relation (gs_input y66_graph_rebound))) "dep-new"))
-          "ok"
-          (error "stage graph rewrite mixed root identity with reference rebinding")))
-
+    scm: "(begin\n  (define y66_graph_stage (make_group_stage\n    \"root-old\"\n    (sql_capture_source_declarations (list \"probe\" \"memcp-tests\" (make_stage_output_relation \"dep-old\") false nil nil) nil nil)\n    '() '(1) '() nil '() '() nil nil '()))\n  (define y66_graph_id_map (list\n    (list \"root-old\" \"root-new\")\n    (list \"dep-old\" \"dep-new\")))\n  (define y66_graph_preserved\n    (rewrite_stage_graph_stage '() y66_graph_id_map false y66_graph_stage))\n  (define y66_graph_rebound\n    (rewrite_stage_graph_stage '() y66_graph_id_map true y66_graph_stage))\n  (if (and\n    (equal? (gs_id y66_graph_preserved) \"root-old\")\n    (equal? (stage_output_relation_id\n      (source_relation (gs_input y66_graph_preserved))) \"dep-new\")\n    (equal? (gs_id y66_graph_rebound) \"root-new\")\n    (equal? (stage_output_relation_id\n      (source_relation (gs_input y66_graph_rebound))) \"dep-new\"))\n    \"ok\"\n    (error \"stage graph rewrite mixed root identity with reference rebinding\")))\n"
   - name: "Single aggregate stage output uses its canonical column"
-    scm: |
-      (begin
-        (define y66_interface_ag (list (list (quote and) true false) (quote max) false))
-        (define y66_interface_target (make_group_stage
-          "interface-target"
-          (list "target-row" "memcp-tests" "dtl_join_ref" false nil)
-          '() '(1) (list y66_interface_ag) nil '() '() nil nil '()))
-        (define y66_interface_consumer_ag (list
-          (list (quote get_column) "target-output" false
-            (aggregate_col_name_using (gs_input y66_interface_target) y66_interface_ag) false)
-          (quote max)
-          false))
-        (define y66_interface_consumer (make_group_stage
-          "interface-consumer"
-          (make_query_block
-            "memcp-tests"
-            (list (list "target-output" "memcp-tests"
-              (make_stage_output_relation "interface-target") true true))
-            '() true nil nil nil nil nil '() '() '())
-          '() '(1) (list y66_interface_consumer_ag) nil '() '() nil nil '()))
-        (define y66_interface_root (make_query_block "memcp-tests" '() '()
-          true nil nil nil nil nil '()
-          (list y66_interface_target y66_interface_consumer) '()))
-        (define y66_interface_stages (ir_stages (fold_boolean_tautologies_ir
-          (make_ir (quote select) y66_interface_root
-            (qb_stages y66_interface_root) nil (quote rows)))))
-        (define y66_interface_ref (car (car (gs_aggregates
-          (stage_by_id y66_interface_stages "interface-consumer")))))
-        (if (equal? (nth y66_interface_ref 3)
-          (aggregate_col_name_using (gs_input y66_interface_target) (list false (quote max) false)))
-          "ok"
-          (error "single aggregate stage output kept a stale column")))
-
+    scm: "(begin\n  (define y66_interface_ag (list (list (quote and) true false) (quote max) false))\n  (define y66_interface_target (make_group_stage\n    \"interface-target\"\n    (sql_capture_source_declarations (list \"target-row\" \"memcp-tests\" \"dtl_join_ref\" false nil nil) nil nil)\n    '() '(1) (list y66_interface_ag) nil '() '() nil nil '()))\n  (define y66_interface_consumer_ag (list\n    (list (quote get_column) \"target-output\" false\n      (aggregate_col_name_using (gs_input y66_interface_target) y66_interface_ag) false)\n    (quote max)\n    false))\n  (define y66_interface_consumer (make_group_stage\n    \"interface-consumer\"\n    (make_query_block\n      \"memcp-tests\"\n      (list (sql_capture_source_declarations (list \"target-output\" \"memcp-tests\"\n        (make_stage_output_relation \"interface-target\") true true nil) nil nil))\n      '() true nil nil nil nil nil '() '() '())\n    '() '(1) (list y66_interface_consumer_ag) nil '() '() nil nil '()))\n  (define y66_interface_root (make_query_block \"memcp-tests\" '() '()\n    true nil nil nil nil nil '()\n    (list y66_interface_target y66_interface_consumer) '()))\n  (define y66_interface_stages (ir_stages (fold_boolean_tautologies_ir\n    (make_ir (quote select) y66_interface_root\n      (qb_stages y66_interface_root) nil (quote rows)))))\n  (define y66_interface_ref (car (car (gs_aggregates\n    (stage_by_id y66_interface_stages \"interface-consumer\")))))\n  (if (equal? (nth y66_interface_ref 3)\n    (aggregate_col_name_using (gs_input y66_interface_target) (list false (quote max) false)))\n    \"ok\"\n    (error \"single aggregate stage output kept a stale column\")))\n"
   - name: "Multi aggregate stage output is not guessed"
-    scm: |
-      (begin
-        (define y66_ambiguous_first (list true (quote max) false))
-        (define y66_ambiguous_second (list false (quote min) true))
-        (define y66_ambiguous_target (make_group_stage
-          "ambiguous-target"
-          (list "target-row" "memcp-tests" "dtl_join_ref" false nil)
-          '() '(1) (list y66_ambiguous_first y66_ambiguous_second)
-          nil '() '() nil nil '()))
-        (define y66_ambiguous_consumer (make_group_stage
-          "ambiguous-consumer"
-          (make_query_block
-            "memcp-tests"
-            (list (list "target-output" "memcp-tests"
-              (make_stage_output_relation "ambiguous-target") true true))
-            '() true nil nil nil nil nil '() '() '())
-          '() '(1) (list (list
-            (list (quote get_column) "target-output" false "agg_unknown" false)
-            (quote max)
-            false)) nil '() '() nil nil '()))
-        (define y66_ambiguous_stages (normalize_stage_dependencies_stages
-          (list y66_ambiguous_target y66_ambiguous_consumer)))
-        (define y66_ambiguous_ref (car (car (gs_aggregates
-          (stage_by_id y66_ambiguous_stages "ambiguous-consumer")))))
-        (if (equal? (nth y66_ambiguous_ref 3) "agg_unknown")
-          "ok"
-          (error "multi aggregate stage output guessed a column")))
-
+    scm: "(begin\n  (define y66_ambiguous_first (list true (quote max) false))\n  (define y66_ambiguous_second (list false (quote min) true))\n  (define y66_ambiguous_target (make_group_stage\n    \"ambiguous-target\"\n    (sql_capture_source_declarations (list \"target-row\" \"memcp-tests\" \"dtl_join_ref\" false nil nil) nil nil)\n    '() '(1) (list y66_ambiguous_first y66_ambiguous_second)\n    nil '() '() nil nil '()))\n  (define y66_ambiguous_consumer (make_group_stage\n    \"ambiguous-consumer\"\n    (make_query_block\n      \"memcp-tests\"\n      (list (sql_capture_source_declarations (list \"target-output\" \"memcp-tests\"\n        (make_stage_output_relation \"ambiguous-target\") true true nil) nil nil))\n      '() true nil nil nil nil nil '() '() '())\n    '() '(1) (list (list\n      (list (quote get_column) \"target-output\" false \"agg_unknown\" false)\n      (quote max)\n      false)) nil '() '() nil nil '()))\n  (define y66_ambiguous_stages (normalize_stage_dependencies_stages\n    (list y66_ambiguous_target y66_ambiguous_consumer)))\n  (define y66_ambiguous_ref (car (car (gs_aggregates\n    (stage_by_id y66_ambiguous_stages \"ambiguous-consumer\")))))\n  (if (equal? (nth y66_ambiguous_ref 3) \"agg_unknown\")\n    \"ok\"\n    (error \"multi aggregate stage output guessed a column\")))\n"
   - name: "Boolean aggregate renames propagate through nested stage outputs"
-    scm: |
-      (begin
-        (define y66_fold_child_ag (list
-          (list (quote and) true false) (quote max) false))
-        (define y66_fold_child (make_group_stage
-          "fold-child"
-          (list "child-row" "memcp-tests" "dtl_join_ref" false nil)
-          '() '(1) (list y66_fold_child_ag) nil '() '() nil nil '()))
-        (define y66_fold_child_col (aggregate_col_name_using
-          (gs_input y66_fold_child) y66_fold_child_ag))
-        (define y66_fold_middle_ag (list
-          (list (quote get_column) "fold-child-output" false y66_fold_child_col false)
-          (quote max) false))
-        (define y66_fold_middle (make_group_stage
-          "fold-middle"
-          (make_query_block "memcp-tests"
-            (list (list "fold-child-output" "memcp-tests"
-              (make_stage_output_relation "fold-child") true true))
-            '() true nil nil nil nil nil '() '() '())
-          '() '(1) (list y66_fold_middle_ag) nil '() '() nil nil '()))
-        (define y66_fold_middle_col (aggregate_col_name_using
-          (gs_input y66_fold_middle) y66_fold_middle_ag))
-        (define y66_fold_top_ag (list
-          (list (quote get_column) "fold-middle-output" false y66_fold_middle_col false)
-          (quote max) false))
-        (define y66_fold_top (make_group_stage
-          "fold-top"
-          (make_query_block "memcp-tests"
-            (list (list "fold-middle-output" "memcp-tests"
-              (make_stage_output_relation "fold-middle") true true))
-            '() true nil nil nil nil nil '() '() '())
-          '() '(1) (list y66_fold_top_ag) nil '() '() nil nil '()))
-        (define y66_fold_top_col (aggregate_col_name_using
-          (gs_input y66_fold_top) y66_fold_top_ag))
-        (define y66_fold_root (make_query_block "memcp-tests"
-          (list (list "fold-top-output" "memcp-tests"
-            (make_stage_output_relation "fold-top") true true))
-          (list "value" (list (quote get_column)
-            "fold-top-output" false y66_fold_top_col false))
-          true nil nil nil nil nil '()
-          (list y66_fold_child y66_fold_middle y66_fold_top) '()))
-        (define y66_folded (fold_boolean_tautologies_ir
-          (make_ir (quote select) y66_fold_root
-            (qb_stages y66_fold_root) nil (quote rows))))
-        (define y66_folded_stages (ir_stages y66_folded))
-        (define y66_folded_middle (stage_by_id y66_folded_stages "fold-middle"))
-        (define y66_folded_top (stage_by_id y66_folded_stages "fold-top"))
-        (define y66_final_middle_col (aggregate_col_name_using
-          (gs_input y66_folded_middle) (car (gs_aggregates y66_folded_middle))))
-        (define y66_final_top_col (aggregate_col_name_using
-          (gs_input y66_folded_top) (car (gs_aggregates y66_folded_top))))
-        (define y66_top_input_col (nth
-          (car (car (gs_aggregates y66_folded_top))) 3))
-        (define y66_root_output_col (nth (nth (qb_fields (ir_root y66_folded)) 1) 3))
-        (if (and
-          (equal? y66_top_input_col y66_final_middle_col)
-          (equal? y66_root_output_col y66_final_top_col))
-          "ok"
-          (error "nested boolean folding kept a stale stage-output column")))
-
+    scm: "(begin\n  (define y66_fold_child_ag (list\n    (list (quote and) true false) (quote max) false))\n  (define y66_fold_child (make_group_stage\n    \"fold-child\"\n    (sql_capture_source_declarations (list \"child-row\" \"memcp-tests\" \"dtl_join_ref\" false nil nil) nil nil)\n    '() '(1) (list y66_fold_child_ag) nil '() '() nil nil '()))\n  (define y66_fold_child_col (aggregate_col_name_using\n    (gs_input y66_fold_child) y66_fold_child_ag))\n  (define y66_fold_middle_ag (list\n    (list (quote get_column) \"fold-child-output\" false y66_fold_child_col false)\n    (quote max) false))\n  (define y66_fold_middle (make_group_stage\n    \"fold-middle\"\n    (make_query_block \"memcp-tests\"\n      (list (sql_capture_source_declarations (list \"fold-child-output\" \"memcp-tests\"\n        (make_stage_output_relation \"fold-child\") true true nil) nil nil))\n      '() true nil nil nil nil nil '() '() '())\n    '() '(1) (list y66_fold_middle_ag) nil '() '() nil nil '()))\n  (define y66_fold_middle_col (aggregate_col_name_using\n    (gs_input y66_fold_middle) y66_fold_middle_ag))\n  (define y66_fold_top_ag (list\n    (list (quote get_column) \"fold-middle-output\" false y66_fold_middle_col false)\n    (quote max) false))\n  (define y66_fold_top (make_group_stage\n    \"fold-top\"\n    (make_query_block \"memcp-tests\"\n      (list (sql_capture_source_declarations (list \"fold-middle-output\" \"memcp-tests\"\n        (make_stage_output_relation \"fold-middle\") true true nil) nil nil))\n      '() true nil nil nil nil nil '() '() '())\n    '() '(1) (list y66_fold_top_ag) nil '() '() nil nil '()))\n  (define y66_fold_top_col (aggregate_col_name_using\n    (gs_input y66_fold_top) y66_fold_top_ag))\n  (define y66_fold_root (make_query_block \"memcp-tests\"\n    (list (sql_capture_source_declarations (list \"fold-top-output\" \"memcp-tests\"\n      (make_stage_output_relation \"fold-top\") true true nil) nil nil))\n    (list \"value\" (list (quote get_column)\n      \"fold-top-output\" false y66_fold_top_col false))\n    true nil nil nil nil nil '()\n    (list y66_fold_child y66_fold_middle y66_fold_top) '()))\n  (define y66_folded (fold_boolean_tautologies_ir\n    (make_ir (quote select) y66_fold_root\n      (qb_stages y66_fold_root) nil (quote rows))))\n  (define y66_folded_stages (ir_stages y66_folded))\n  (define y66_folded_middle (stage_by_id y66_folded_stages \"fold-middle\"))\n  (define y66_folded_top (stage_by_id y66_folded_stages \"fold-top\"))\n  (define y66_final_middle_col (aggregate_col_name_using\n    (gs_input y66_folded_middle) (car (gs_aggregates y66_folded_middle))))\n  (define y66_final_top_col (aggregate_col_name_using\n    (gs_input y66_folded_top) (car (gs_aggregates y66_folded_top))))\n  (define y66_top_input_col (nth\n    (car (car (gs_aggregates y66_folded_top))) 3))\n  (define y66_root_output_col (nth (nth (qb_fields (ir_root y66_folded)) 1) 3))\n  (if (and\n    (equal? y66_top_input_col y66_final_middle_col)\n    (equal? y66_root_output_col y66_final_top_col))\n    \"ok\"\n    (error \"nested boolean folding kept a stale stage-output column\")))\n"
   - name: "Repeated global EXISTS in derived wrapper stays scalar"
     sql: |
       SELECT t.* FROM (
@@ -1153,31 +973,7 @@ test_cases:
 
 
   - name: "UNION stage catalog follows branch-owned stage merging"
-    scm: |
-      (begin
-        (define ag (list 1 (quote +) 0))
-        (define facts (list (list (quote null_semantics) (quote scalar))))
-        (define input (list "r" "memcp-tests" "dtl_join_ref" false nil))
-        (define first (make_group_stage "catalog-first" input '() '(1)
-          (list ag) nil '() '() nil nil facts))
-        (define second (make_group_stage "catalog-second" input '() '(1)
-          (list ag) nil '() '() nil nil facts))
-        (define stages (list first second))
-        (define branch (make_query_block "memcp-tests"
-          (list
-            (list "a" "memcp-tests" (make_stage_output_relation "catalog-first") true true)
-            (list "b" "memcp-tests" (make_stage_output_relation "catalog-second") true true))
-          (list "value" (list (quote get_column) "b" false (aggregate_col_name ag) false))
-          true nil nil nil nil nil '() stages '()))
-        (define merged (merge_compatible_stage_output_left_joins_ir
-          (make_ir (quote union) (make_union_block "all" (list branch) nil nil nil '())
-            stages nil (quote rows))))
-        (define branch_stages (qb_stages (car (union_branches (ir_root merged)))))
-        (if (and (equal? (count branch_stages) 1)
-          (equal? (map (ir_stages merged) gs_id) (map branch_stages gs_id)))
-          "ok"
-          (error "UNION retained a stale pre-merge stage catalog")))
-
+    scm: "(begin\n  (define ag (list 1 (quote +) 0))\n  (define facts (list (list (quote null_semantics) (quote scalar))))\n  (define input (sql_capture_source_declarations (list \"r\" \"memcp-tests\" \"dtl_join_ref\" false nil nil) nil nil))\n  (define first (make_group_stage \"catalog-first\" input '() '(1)\n    (list ag) nil '() '() nil nil facts))\n  (define second (make_group_stage \"catalog-second\" input '() '(1)\n    (list ag) nil '() '() nil nil facts))\n  (define stages (list first second))\n  (define branch (make_query_block \"memcp-tests\"\n    (list\n      (sql_capture_source_declarations (list \"a\" \"memcp-tests\" (make_stage_output_relation \"catalog-first\") true true nil) nil nil)\n      (sql_capture_source_declarations (list \"b\" \"memcp-tests\" (make_stage_output_relation \"catalog-second\") true true nil) nil nil))\n    (list \"value\" (list (quote get_column) \"b\" false (aggregate_col_name ag) false))\n    true nil nil nil nil nil '() stages '()))\n  (define merged (merge_compatible_stage_output_left_joins_ir\n    (make_ir (quote union) (make_union_block \"all\" (list branch) nil nil nil '())\n      stages nil (quote rows))))\n  (define branch_stages (qb_stages (car (union_branches (ir_root merged)))))\n  (if (and (equal? (count branch_stages) 1)\n    (equal? (map (ir_stages merged) gs_id) (map branch_stages gs_id)))\n    \"ok\"\n    (error \"UNION retained a stale pre-merge stage catalog\")))\n"
 cleanup:
   - sql: "DROP TABLE IF EXISTS dtl_main"
   - sql: "DROP TABLE IF EXISTS dtl_hist"

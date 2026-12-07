@@ -17,17 +17,16 @@ setup:
       (begin
         (define hit (string_repeat "commonneedle-" 512))
         (define miss (string_repeat "co--om--mm--mo--on--nn--ne--ee--ed--dl--le--" 170))
-        (insert (table "memcp-tests" false "boc_file" false) '("id" "filename" "body")
+        (insert (table "memcp-tests" false "boc_file" false nil) '("id" "filename" "body")
           (map (produceN 20000) (lambda (i)
             (list i "file" (if (equal? (mod i 2) 0) hit miss)))))
-        (insert (table "memcp-tests" false "boc_document" false) '("id" "file_id" "rank_value" "domain_id")
+        (insert (table "memcp-tests" false "boc_document" false nil) '("id" "file_id" "rank_value" "domain_id")
           (map (produceN 20000) (lambda (i) (list i i i (mod i 16)))))
-        (insert (table "memcp-tests" false "boc_acl" false) '("id" "allowed")
+        (insert (table "memcp-tests" false "boc_acl" false nil) '("id" "allowed")
           (map (produceN 16) (lambda (i) (list i 1))))
-        (rebuild (table "memcp-tests" false "boc_file" false) true false)
-        (rebuild (table "memcp-tests" false "boc_document" false) true false)
-        (rebuild (table "memcp-tests" false "boc_acl" false) true false))
-
+        (rebuild (table "memcp-tests" false "boc_file" false nil) true false)
+        (rebuild (table "memcp-tests" false "boc_document" false nil) true false)
+        (rebuild (table "memcp-tests" false "boc_acl" false nil) true false))
 cleanup:
   - sql: "DROP TABLE IF EXISTS boc_document"
   - sql: "DROP TABLE IF EXISTS boc_file"
@@ -120,7 +119,7 @@ test_cases:
   - name: "A complete scan learns the source LIKE selectivity"
     scm: |
       (begin
-        (define tbl (table "memcp-tests" false "boc_file" false))
+        (define tbl (table "memcp-tests" false "boc_file" false nil))
         (define callback (list 'lambda (list 'x)
           (list 'strlike 'x "%commonneedle%" "utf8mb4_general_ci")))
         (define access (eval (cons (quote list) (slice (compile_scan_plan (quote scan) nil nil '("body") callback '()) 3 5))))
@@ -134,7 +133,6 @@ test_cases:
           (equal? (qassoc_get estimate 'source nil) 'scan_feedback)
           (equal? (qassoc_get estimate 'value nil) 0.5))
           true (error "complete LIKE scan did not publish the expected selectivity")))
-
   - name: "Learned LIKE selectivity retains the cheap cached batch plan"
     scm: *boc_cached_plan
 

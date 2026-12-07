@@ -11,7 +11,7 @@ setup:
     VARCHAR(12),stamp INT) ENGINE=sloppy
 - scm: |-
     (begin
-      (insert (table "memcp-tests" false "constant_main_sort_keys" false) '("id" "region" "note" "stamp")
+      (insert (table "memcp-tests" false "constant_main_sort_keys" false nil) '("id" "region" "note" "stamp")
         (map (produceN 2000) (lambda (i) (list (+ i 1) "same" nil i))))
       (rebuild))
 test_cases:

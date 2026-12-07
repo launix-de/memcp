@@ -39,7 +39,7 @@ test_cases:
         (define output (newsession))
         (with_autocommit s nil nil sql (lambda (tx)
           (sql_execute_formula s tx
-            (sql_queryplan_compile_formula tx (parse_tsql "memcp-tests" sql nil s tx))
+            (sql_queryplan_compile_formula tx (parse_tsql "memcp-tests" sql nil s tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields)))
             (lambda (row) (output "row" row)) (lambda fields true))))
         (output "row"))))
       (execute "CREATE TABLE tsql_clock_defaults (id INT PRIMARY KEY, created DATETIME DEFAULT ((GETDATE())), precise DATETIME2(7) DEFAULT SYSDATETIME(), standard DATETIME DEFAULT CURRENT_TIMESTAMP)")
@@ -64,7 +64,7 @@ test_cases:
 - name: Clock default expressions remain schema expressions
   scm: |
     (begin
-      (define relation (table "memcp-tests" false "tsql_clock_defaults" false))
+      (define relation (table "memcp-tests" false "tsql_clock_defaults" false nil))
       (define created (show relation "column" "created" false))
       (define precise (show relation "column" "precise" false))
       (define standard (show relation "column" "standard" false))
@@ -87,14 +87,7 @@ test_cases:
       precise: null
       standard: null
 - name: A retained compiled scalar clock is sampled on each execution
-  scm: "(begin\n  (define s (newsession))\n  (define formula (sql_queryplan_compile_formula nil\n    (parse_tsql\
-    \ \"memcp-tests\" \"SELECT GETDATE() AS legacy,SYSDATETIME() AS precise\" nil s nil)))\n  (define execute (lambda\
-    \ () (begin\n    (define output (newsession))\n    (with_autocommit s nil nil \"SELECT clocks\" (lambda (tx)\n\
-    \      (sql_execute_formula s tx formula (lambda (row) (output \"row\" row)) (lambda fields true))))\n    (output\
-    \ \"row\"))))\n  (define before (execute))\n  (sleep 0.02)\n  (define after (execute))\n  (if (and (> (tsql_datediff\
-    \ \"millisecond\" (before \"legacy\") (after \"legacy\")) 0)\n      (> (tsql_datediff \"microsecond\" (before\
-    \ \"precise\") (after \"precise\")) 0)) true\n    (error \"compiled clock was folded into a cached literal\"\
-    )))\n"
+  scm: "(begin\n  (define s (newsession))\n  (define formula (sql_queryplan_compile_formula nil\n    (parse_tsql \"memcp-tests\" \"SELECT GETDATE() AS legacy,SYSDATETIME() AS precise\" nil s nil) (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))\n  (define execute (lambda () (begin\n    (define output (newsession))\n    (with_autocommit s nil nil \"SELECT clocks\" (lambda (tx)\n      (sql_execute_formula s tx formula (lambda (row) (output \"row\" row)) (lambda fields true))))\n    (output \"row\"))))\n  (define before (execute))\n  (sleep 0.02)\n  (define after (execute))\n  (if (and (> (tsql_datediff \"millisecond\" (before \"legacy\") (after \"legacy\")) 0)\n      (> (tsql_datediff \"microsecond\" (before \"precise\") (after \"precise\")) 0)) true\n    (error \"compiled clock was folded into a cached literal\")))\n"
   noncritical: true
 - name: Clock functions reject unexpected arguments
   sql: SELECT GETDATE(1) AS value
@@ -108,14 +101,7 @@ test_cases:
   setup:
   - sql: DROP TABLE IF EXISTS tsql_compound_clock_default
   - sql: CREATE TABLE tsql_compound_clock_default (id INT,value DATETIME DEFAULT DATEADD(day,1,GETDATE()))
-  scm: "(begin\n  (define session (newsession))\n  (define run (lambda (sql) (begin\n    (define output (newsession))\n\
-    \    (with_autocommit session nil nil sql (lambda (tx)\n      (sql_execute_formula session tx (sql_queryplan_compile_formula\
-    \ tx (parse_tsql \"memcp-tests\" sql nil session tx))\n        (lambda (row) (output \"row\" row)) (lambda fields\
-    \ true))))\n    (output \"row\"))))\n  (sleep 1.05)\n  (define cutoff (run \"SELECT CONVERT(VARCHAR(30),DATEADD(day,1,GETDATE()),121)\
-    \ AS value\"))\n  (run \"INSERT tsql_compound_clock_default(id) VALUES (1)\")\n  (define inserted (run \"SELECT\
-    \ CONVERT(VARCHAR(30),value,121) AS value FROM tsql_compound_clock_default WHERE id=1\"))\n  (if (>= (tsql_datediff\
-    \ \"second\" (cutoff \"value\") (inserted \"value\")) 0) true\n    (error \"compound default froze its clock\
-    \ during CREATE\")))\n"
+  scm: "(begin\n  (define session (newsession))\n  (define run (lambda (sql) (begin\n    (define output (newsession))\n    (with_autocommit session nil nil sql (lambda (tx)\n      (sql_execute_formula session tx (sql_queryplan_compile_formula tx (parse_tsql \"memcp-tests\" sql nil session tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields)))\n        (lambda (row) (output \"row\" row)) (lambda fields true))))\n    (output \"row\"))))\n  (sleep 1.05)\n  (define cutoff (run \"SELECT CONVERT(VARCHAR(30),DATEADD(day,1,GETDATE()),121) AS value\"))\n  (run \"INSERT tsql_compound_clock_default(id) VALUES (1)\")\n  (define inserted (run \"SELECT CONVERT(VARCHAR(30),value,121) AS value FROM tsql_compound_clock_default WHERE id=1\"))\n  (if (>= (tsql_datediff \"second\" (cutoff \"value\") (inserted \"value\")) 0) true\n    (error \"compound default froze its clock during CREATE\")))\n"
   expect:
     result: true
   noncritical: true
@@ -832,12 +818,7 @@ test_cases:
   - sql: CREATE TABLE tsql_added_clock (id INT)
   - sql: INSERT tsql_added_clock VALUES (1),(2)
   - sql: ALTER TABLE tsql_added_clock ADD stamp DATETIME2(7) NOT NULL DEFAULT SYSDATETIME()
-  scm: "(begin\n  (define column (find (get_schema \"memcp-tests\" \"tsql_added_clock\") (lambda (column) (equal?\
-    \ (column \"Field\") \"stamp\")) nil))\n  (define calculator (column \"DefaultCalculator\"))\n  (define first\
-    \ (calculator '(\"utc_ticks\" 17672256000000000 \"zone_offset_seconds\" 0)))\n  (define second (calculator '(\"\
-    utc_ticks\" 17672256010000000 \"zone_offset_seconds\" 0)))\n  (if (and (equal? first 17672256000000000) (equal?\
-    \ second 17672256010000000)) true\n    (error \"ADD replaced the future clock calculator with its backfill literal\"\
-    )))\n"
+  scm: "(begin\n  (define column (find (get_schema \"memcp-tests\" \"tsql_added_clock\" nil) (lambda (column) (equal? (column \"Field\") \"stamp\")) nil))\n  (define calculator (column \"DefaultCalculator\"))\n  (define first (calculator '(\"utc_ticks\" 17672256000000000 \"zone_offset_seconds\" 0)))\n  (define second (calculator '(\"utc_ticks\" 17672256010000000 \"zone_offset_seconds\" 0)))\n  (if (and (equal? first 17672256000000000) (equal? second 17672256010000000)) true\n    (error \"ADD replaced the future clock calculator with its backfill literal\")))\n"
   expect:
     result: true
   noncritical: true
@@ -902,17 +883,7 @@ test_cases:
   sql: SELECT DATEDIFF(day,0,N'1970-01-01') AS days,DATEDIFF(second,0,N'1900-01-01 00:00:01') AS seconds
   expect: {rows: 1, data: [{days: 25567, seconds: 1}]}
 - name: Calendar column declarations control the same Unix carrier
-  scm: |
-    (begin
-      (define timestamp (sql_expr_info (list)
-        (tsql_datepart_expr "year" (list (quote sql_type_expr) 0 "DATETIME" nil))))
-      (define numeric (sql_expr_info (list)
-        (tsql_datepart_expr "year" (list (quote sql_type_expr) 0 "INT" nil))))
-      (if (and (equal? (eval (sql_info_formula timestamp)) 1970)
-               (equal? (eval (sql_info_formula numeric)) 1900)
-               (equal? (sql_info_type timestamp) "INT")
-               (equal? (sql_info_type numeric) "INT")) true
-        (error "calendar semantics were selected from a runtime value")))
+  scm: "(begin\n  (define timestamp (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil)))\n    (tsql_datepart_expr \"year\" (list (quote sql_type_expr) 0 \"DATETIME\" nil))))\n  (define numeric (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil)))\n    (tsql_datepart_expr \"year\" (list (quote sql_type_expr) 0 \"INT\" nil))))\n  (if (and (equal? (eval (sql_info_formula timestamp)) 1970)\n           (equal? (eval (sql_info_formula numeric)) 1900)\n           (equal? (sql_info_type timestamp) \"INT\")\n           (equal? (sql_info_type numeric) \"INT\")) true\n    (error \"calendar semantics were selected from a runtime value\")))\n"
 - name: Calendar negative Unix boundaries use floor
   sql: SELECT DATEDIFF(day,N'1969-12-31 23:59:59',N'1970-01-01 00:00:00') AS days,DATEDIFF(hour,N'1969-12-31 23:59:59',N'1970-01-01 00:00:00') AS hours
   expect: {rows: 1, data: [{days: 1, hours: 1}]}
@@ -962,12 +933,10 @@ test_cases:
   sql: SELECT DATEADD(day,1,N'9999-12-31')
   expect: {error: true}
 - name: Calendar addition rejects untyped interval expressions
-  scm: |
-    (sql_expr_info (list) (tsql_dateadd_expr "day" (list (quote session) "interval") "2026-03-15"))
+  scm: "(sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_dateadd_expr \"day\" (list (quote session) \"interval\") \"2026-03-15\"))\n"
   expect: {error: true}
 - name: Calendar compilation rejects unresolved date contracts
-  scm: |
-    (sql_expr_info (list) (tsql_datepart_expr "year" (list (quote session) "date")))
+  scm: "(sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil))) (tsql_datepart_expr \"year\" (list (quote session) \"date\")))\n"
   expect: {error: true}
 - name: Calendar unary expression resolves the source declaration
   sql: SELECT -DATEPART(year,dt) AS value FROM tsql_temporal_data WHERE id=1
@@ -1806,7 +1775,7 @@ test_cases:
   - sql: CREATE TABLE tsql_clock_declaration(id INT,value DATETIME2(7) DEFAULT ((SYSDATETIME())))
   scm: |
     (begin
-      (define declaration (show (table "memcp-tests" false "tsql_clock_declaration" false) "column" "value" false))
+      (define declaration (show (table "memcp-tests" false "tsql_clock_declaration" false nil) "column" "value" false))
       (if (and (equal? (declaration "DefaultExpression") "CURRENT_TIMESTAMP")
           (equal? (declaration "RawType") "DATETIME2")
           (equal? (declaration "Dimensions") '(7))) true
@@ -1824,7 +1793,7 @@ test_cases:
     (begin
       (define s (newsession))
       (define formula (sql_queryplan_compile_formula nil
-        (parse_tsql "memcp-tests" "SELECT GETDATE() AS legacy,SYSDATETIME() AS precise" nil s nil)))
+        (parse_tsql "memcp-tests" "SELECT GETDATE() AS legacy,SYSDATETIME() AS precise" nil s nil) (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))
       (define execute (lambda () (begin
         (define output (newsession))
         (with_autocommit s nil nil "SELECT clocks" (lambda (tx)

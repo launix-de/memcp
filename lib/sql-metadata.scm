@@ -593,17 +593,17 @@ Only bounded scalar formatting remains in frontend helpers. */
 
 (define sql_catalog_view (lambda (schema relation) (if (equal?? schema "information_schema") (begin
 	(define catalog_col (lambda (alias name) (list (quote get_column) alias false name false)))
-	(define catalog_source (lambda (alias name) (list alias "system_schema" name false nil)))
+	(define catalog_source (lambda (alias name) (list alias "system_schema" name false nil nil)))
 	(define catalog_equal_col (lambda (a b name) (list (quote equal?) (catalog_col a name) (catalog_col b name))))
 	(define catalog_visible_expr (lambda (alias) (begin
 		(define user_expr (list (quote coalesce) (list (quote session) "username") "root"))
 		(list (quote or)
 			(list (quote inner_select_exists) (make_query_block "system"
-				(list (list "catalog_user" "system" "user" false nil)) (list "present" 1)
+				(list (list "catalog_user" "system" "user" false nil nil)) (list "present" 1)
 				(list (quote and) (list (quote equal?) (catalog_col "catalog_user" "username") user_expr)
 					(catalog_col "catalog_user" "admin")) nil nil nil nil nil '() '() '()))
 			(list (quote inner_select_exists) (make_query_block "system"
-				(list (list "catalog_access" "system" "access" false nil)) (list "present" 1)
+				(list (list "catalog_access" "system" "access" false nil nil)) (list "present" 1)
 				(list (quote and) (list (quote equal?) (catalog_col "catalog_access" "username") user_expr)
 					(list (quote equal?) (catalog_col "catalog_access" "database") (catalog_col alias "schema_name")))
 				nil nil nil nil nil '() '() '()))))))
@@ -744,8 +744,8 @@ Only bounded scalar formatting remains in frontend helpers. */
 (define sql_catalog_trigger_part (lambda (timing part)
 	(toUpper (nth (split timing "_") part))))
 (define sql_catalog_table_rows (lambda (schema name)
-	(get_assoc (table_planner_statistics (table schema false name false)) "row_count")))
+	(get_assoc (table_planner_statistics (table schema false name false nil)) "row_count")))
 (define sql_catalog_table_size (lambda (schema name)
-	(table_size_estimate (table schema false name false))))
+	(table_size_estimate (table schema false name false nil))))
 
 (define sql_catalog_key_part (lambda (name) (concat (strlen name) ":" name)))

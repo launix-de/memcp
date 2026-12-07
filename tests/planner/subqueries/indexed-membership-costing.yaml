@@ -29,22 +29,22 @@ setup:
   - sql: "CREATE TABLE imc_override (domain_id INT, actor_id INT, allowed INT)"
   - scm: |
       (begin
-        (insert (table "memcp-tests" false "imc_file" false) '("id" "filename" "search")
+        (insert (table "memcp-tests" false "imc_file" false nil) '("id" "filename" "search")
           (map (produceN 640) (lambda (i)
             (list i
               (concat "file-" (string i))
               (if (equal? (mod i 256) 0)
                 (concat "prefix-klaus-suffix-" (string i))
                 (string_repeat "kl--la--au--us--" 128))))))
-        (insert (table "memcp-tests" false "imc_document" false) '("id" "file_id" "sort_key")
+        (insert (table "memcp-tests" false "imc_document" false nil) '("id" "file_id" "sort_key")
           (map (produceN 1250) (lambda (i) (list i (mod i 640) i))))
-        (insert (table "memcp-tests" false "imc_acl" false) '("document_id" "allowed")
+        (insert (table "memcp-tests" false "imc_acl" false nil) '("document_id" "allowed")
           (map (produceN 1250) (lambda (i) (list i 1))))
-        (insert (table "memcp-tests" false "imc_domain" false) '("id" "direct_flag")
+        (insert (table "memcp-tests" false "imc_domain" false nil) '("id" "direct_flag")
           (map (produceN 640) (lambda (i) (list i (if (equal? (mod i 11) 0) 1 0)))))
-        (insert (table "memcp-tests" false "imc_assignment" false) '("domain_id" "actor_id" "allowed")
+        (insert (table "memcp-tests" false "imc_assignment" false nil) '("domain_id" "actor_id" "allowed")
           (map (produceN 320) (lambda (i) (list (* i 2) 7 1))))
-        (insert (table "memcp-tests" false "imc_override" false) '("domain_id" "actor_id" "allowed")
+        (insert (table "memcp-tests" false "imc_override" false nil) '("domain_id" "actor_id" "allowed")
           (map (produceN 214) (lambda (i) (list (* i 3) 7 1))))
         (rebuild))
   # Two scans cross the normal adaptive-index savings threshold. The EXPLAIN
@@ -65,44 +65,12 @@ cleanup:
 
 test_cases:
   - name: "Both membership projection directions preserve every invocation key and duplicate target row"
-    scm: |
-      (begin
-        (define target '("d" "memcp-tests" "imc_projection_key" false nil))
-        (define rhs '("r" "memcp-tests" "imc_projection_value" false nil))
-        (define col (lambda (a c) (list 'get_column a false c false)))
-        (define stage (make_group_stage "projection-direction-domain" rhs '()
-          (list (col "r" "k") (col "r" "epoch") (col "r" "actor"))
-          (list (list 1 '+ 0)) nil '() '() nil nil
-          (list (list 'lookup-keys (list (col "d" "k") (list 'session "epoch") (list 'session "actor"))))))
-        (define batch (scan_recset nil (table "memcp-tests" false "imc_projection_key" false)
-          '() '() '("enabled") (lambda (enabled) (equal? enabled 1))))
-        (define run (lambda (direction epoch actor) (begin
-          (define invocation (newsession))
-          (with_session invocation (lambda () (begin
-            (invocation "epoch" epoch)
-            (invocation "actor" actor)
-            (define code (batch_membership_base_expr target stage "k" '__batch direction))
-            (define selected (apply (eval (list 'lambda (list 'tx '__batch 'session) code)) (list nil batch invocation)))
-            (sort (scan nil selected '() '() '() (lambda () true) '("id")
-              (lambda (acc id) (append acc id)) '() (lambda (a b) (merge (list a b)))) <)))))))
-        (map '(false true) (lambda (direction)
-          (list (run direction 0 7) (run direction 0 8)
-            (run direction 1 7) (run direction 2 7) (run direction 0 99)))))
+    scm: "(begin\n  (define target (sql_capture_source_declarations '(\"d\" \"memcp-tests\" \"imc_projection_key\" false nil nil) nil nil))\n  (define rhs (sql_capture_source_declarations '(\"r\" \"memcp-tests\" \"imc_projection_value\" false nil nil) nil nil))\n  (define col (lambda (a c) (list 'get_column a false c false)))\n  (define stage (make_group_stage \"projection-direction-domain\" rhs '()\n    (list (col \"r\" \"k\") (col \"r\" \"epoch\") (col \"r\" \"actor\"))\n    (list (list 1 '+ 0)) nil '() '() nil nil\n    (list (list 'lookup-keys (list (col \"d\" \"k\") (list 'session \"epoch\") (list 'session \"actor\"))))))\n  (define batch (scan_recset nil (table \"memcp-tests\" false \"imc_projection_key\" false nil)\n    '() '() '(\"enabled\") (lambda (enabled) (equal? enabled 1))))\n  (define run (lambda (direction epoch actor) (begin\n    (define invocation (newsession))\n    (with_session invocation (lambda () (begin\n      (invocation \"epoch\" epoch)\n      (invocation \"actor\" actor)\n      (define code (batch_membership_base_expr target stage \"k\" '__batch direction))\n      (define selected (apply (eval (list 'lambda (list 'tx '__batch 'session) (sql_queryplan_bind_tx_calls code))) (list nil batch invocation)))\n      (sort (scan nil selected '() '() '() (lambda () true) '(\"id\")\n        (lambda (acc id) (append acc id)) '() (lambda (a b) (merge (list a b)))) <)))))))\n  (map '(false true) (lambda (direction)\n    (list (run direction 0 7) (run direction 0 8)\n      (run direction 1 7) (run direction 2 7) (run direction 0 99)))))\n"
     expect:
       data: [[[[1, 2], [3], [5], [], []], [[1, 2], [3], [5], [], []]]]
 
   - name: "Membership projection rejects computed driver correlations rather than dropping them"
-    scm: |
-      (begin
-        (define target '("d" "memcp-tests" "imc_projection_key" false nil))
-        (define rhs '("r" "memcp-tests" "imc_projection_value" false nil))
-        (define col (lambda (a c) (list 'get_column a false c false)))
-        (define stage (make_group_stage "projection-computed-domain" rhs '()
-          (list (col "r" "k") (col "r" "epoch"))
-          (list (list 1 '+ 0)) nil '() '() nil nil
-          (list (list 'lookup-keys (list (col "d" "k") (list '+ (col "d" "id") 1))))))
-        (and (nil? (batch_membership_base_expr target stage "k" '__batch true))
-          (nil? (batch_membership_base_expr target stage "k" '__batch false)))))
+    scm: "(begin\n  (define target (sql_capture_source_declarations '(\"d\" \"memcp-tests\" \"imc_projection_key\" false nil nil) nil nil))\n  (define rhs (sql_capture_source_declarations '(\"r\" \"memcp-tests\" \"imc_projection_value\" false nil nil) nil nil))\n  (define col (lambda (a c) (list 'get_column a false c false)))\n  (define stage (make_group_stage \"projection-computed-domain\" rhs '()\n    (list (col \"r\" \"k\") (col \"r\" \"epoch\"))\n    (list (list 1 '+ 0)) nil '() '() nil nil\n    (list (list 'lookup-keys (list (col \"d\" \"k\") (list '+ (col \"d\" \"id\") 1))))))\n  (and (nil? (batch_membership_base_expr target stage \"k\" '__batch true))\n    (nil? (batch_membership_base_expr target stage \"k\" '__batch false)))))\n"
     expect:
       data: [true]
 
@@ -160,11 +128,7 @@ test_cases:
       data: [true]
 
   - name: "Partition dominance requires every non-null unique key component"
-    scm: |
-      (begin
-        (define src '("d" "memcp-tests" "imc_domain" false nil))
-        (and (aggregate_pushdown_identity_partition? src '("id" "direct_flag"))
-          (not (aggregate_pushdown_identity_partition? src '("direct_flag")))))
+    scm: "(begin\n  (define src (sql_capture_source_declarations '(\"d\" \"memcp-tests\" \"imc_domain\" false nil nil) nil nil))\n  (and (aggregate_pushdown_identity_partition? src '(\"id\" \"direct_flag\"))\n    (not (aggregate_pushdown_identity_partition? src '(\"direct_flag\")))))\n"
     expect:
       data: [true]
 
@@ -300,7 +264,7 @@ test_cases:
     scm: |
       (begin
         (define mixed_plan (list
-          (list 'recset_key_index 'tx 'acl_rows '("id"))
+          (list 'recset_key_index 'tx 'acl_rows '("id") "join")
           (list 'recset_project_join 'tx 'search_rows '("id") 'documents '("file_id"))))
         (define decision (list
           (list "decision" "membership_carrier")
@@ -309,7 +273,6 @@ test_cases:
           "candidate_keyset")
           true
           (error "unrelated key index stole the candidate carrier family")))
-
   - name: "Exact candidate preparation dominates cumulative batching"
     scm: |
       (if (and

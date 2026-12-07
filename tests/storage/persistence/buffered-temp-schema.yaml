@@ -37,7 +37,7 @@ test_cases:
   - name: "Runtime-only columns require temporary storage"
     scm: |
       (createcolumn
-        (table "memcp-tests" false "buffered_schema_base" false)
+        (table "memcp-tests" false "buffered_schema_base" false nil)
         "invalid_runtime_column" "int" '() '("runtime_only" true))
     expect:
       error: true
@@ -45,10 +45,9 @@ test_cases:
   - name: "Temporary column is published immediately"
     scm: &create_computed_column |
       (createcolumn
-        (table "memcp-tests" false "buffered_schema_base" false)
+        (table "memcp-tests" false "buffered_schema_base" false nil)
         "cached_value" "int" '() '("temp" true)
         '("id") (lambda (id) (* id 2)))
-
   - name: "Published temporary column is queryable"
     sql: "SELECT id, cached_value FROM buffered_schema_base"
     expect:
@@ -62,7 +61,7 @@ test_cases:
   - name: "Temporary ordered column metadata is published immediately"
     scm: &create_ordered_column |
       (createcolumn
-        (table "memcp-tests" false "buffered_schema_base" false)
+        (table "memcp-tests" false "buffered_schema_base" false nil)
         "ordered_position" "int" '()
         (list
           "temp" true
@@ -75,7 +74,6 @@ test_cases:
               ($set (+ acc 1))
               (+ acc 1)))
           "reduceinit" 0))
-
   - name: "Published ordered column is queryable"
     sql: "SELECT id, ordered_position FROM buffered_schema_base ORDER BY id"
     expect:
@@ -94,17 +92,16 @@ test_cases:
           ".buffered_schema_cache"
           (list (list "column" "cache_key" "int" (list) (list)))
           (list "engine" "cache" "oninit"
-            (lambda ()
+            (lambda (initialization_tx)
               (insert
-                (table "memcp-tests" false ".buffered_schema_cache" false)
+                (table "memcp-tests" false ".buffered_schema_cache" false initialization_tx)
                 (list "cache_key")
                 (list (list seed))
                 (list)
                 (lambda () true)
-                false)))
+                false nil initialization_tx)))
           true))
         7)
-
   - name: "Published temporary table is queryable"
     sql: "SELECT COUNT(*) AS cnt FROM `.buffered_schema_cache`"
     expect:
@@ -120,17 +117,16 @@ test_cases:
           "buffered_schema_memory"
           (list (list "column" "value" "int" (list) (list)))
           (list "engine" "memory" "oninit"
-            (lambda ()
+            (lambda (initialization_tx)
               (insert
-                (table "memcp-tests" false "buffered_schema_memory" false)
+                (table "memcp-tests" false "buffered_schema_memory" false initialization_tx)
                 (list "value")
                 (list (list seed))
                 (list)
                 (lambda () true)
-                false)))
+                false nil initialization_tx)))
           true))
         11)
-
   - name: "Memory initializer populated the first process generation"
     sql: "SELECT value FROM buffered_schema_memory"
     expect:

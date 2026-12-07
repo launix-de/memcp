@@ -703,7 +703,7 @@ test_cases:
       - sql: INSERT INTO cat_physical_checkpoint VALUES (1, 'first'), (20, 'middle'), (40, 'last')
     scm: |
       (begin
-        (define relation (table "memcp-tests" false "cat_physical_checkpoint" false))
+        (define relation (table "memcp-tests" false "cat_physical_checkpoint" false nil))
         (rebuild relation true false)
         (and (partitiontable relation (list "id" (list 15 30)))
           (equal? (table_shard_count relation) 3)))
@@ -717,7 +717,7 @@ test_cases:
   - name: Restart after a scoped physical catalog checkpoint
     action: restart
   - name: Scoped checkpoint restores the partition layout
-    scm: '(table_shard_count (table "memcp-tests" false "cat_physical_checkpoint" false))'
+    scm: "(table_shard_count (table \"memcp-tests\" false \"cat_physical_checkpoint\" false nil))"
     expect: {data: [3]}
   - name: Scoped checkpoint restores every accepted row
     sql: SELECT id, value FROM cat_physical_checkpoint ORDER BY id

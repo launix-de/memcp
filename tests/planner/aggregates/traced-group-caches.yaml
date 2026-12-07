@@ -65,7 +65,7 @@ setup:
       (begin
         (define rows (map (produceN 2000) (lambda (i)
           (list (+ i 1) (if (< i 1000) 10 20)))))
-        (insert (table "memcp-tests" false "trace_partition_document" false)
+        (insert (table "memcp-tests" false "trace_partition_document" false nil)
           '("id" "reference_id") rows)
         2000)
   - sql: |
@@ -112,26 +112,19 @@ setup:
             (if (equal? 0 (- i (* 2 (floor (/ i 2))))) 10 20)
             (+ 1 (- i (* 3 (floor (/ i 3)))))
             (+ i 1)))))
-        (insert (table "memcp-tests" false "trace_multi_owner" false)
+        (insert (table "memcp-tests" false "trace_multi_owner" false nil)
           '("id" "enabled") owners)
-        (insert (table "memcp-tests" false "trace_multi_document" false)
+        (insert (table "memcp-tests" false "trace_multi_document" false nil)
           '("id" "access_id" "tenant_id" "owner_id") documents)
         2400)
   - scm: |
       (begin
-        (rebuild (table "memcp-tests" false "trace_multi_document" false) true false)
-        (rebuild (table "memcp-tests" false "trace_multi_access" false) true false)
-        (rebuild (table "memcp-tests" false "trace_multi_tenant" false) true false))
-
+        (rebuild (table "memcp-tests" false "trace_multi_document" false nil) true false)
+        (rebuild (table "memcp-tests" false "trace_multi_access" false nil) true false)
+        (rebuild (table "memcp-tests" false "trace_multi_tenant" false nil) true false))
 test_cases:
   - name: "Aggregate partitioning compares the eligible bulk boolean carrier"
-    scm: |
-      (begin
-        (define domain (list "access" "memcp-tests" "trace_partition_access" false nil))
-        (and
-          (not (aggregate_pushdown_cost_preferred? 2000 3 (list domain)))
-          (aggregate_pushdown_cost_preferred? 2000 3 (list nil))
-          (not (aggregate_pushdown_cost_preferred? 1 1 (list domain)))))
+    scm: "(begin\n  (define domain (sql_capture_source_declarations (list \"access\" \"memcp-tests\" \"trace_partition_access\" false nil nil) nil nil))\n  (and\n    (not (aggregate_pushdown_cost_preferred? 2000 3 (list domain)))\n    (aggregate_pushdown_cost_preferred? 2000 3 (list nil))\n    (not (aggregate_pushdown_cost_preferred? 1 1 (list domain)))))\n"
     expect:
       data: [true]
 
@@ -172,36 +165,12 @@ test_cases:
         - "(scan"
 
   - name: "FK metadata bounds partition groups when column NDV is unknown"
-    scm: |
-      (begin
-        (define driver (list "document" "memcp-tests"
-          "trace_partition_document" false nil))
-        (define keys (list (list (quote get_column)
-          "document" false "reference_id" false)))
-        (and
-          (equal? (planner_foreign_key_group_bound driver '("reference_id")) 3)
-          (equal? (planner_aggregate_pushdown_group_estimate driver keys 2000) 3)
-          (aggregate_pushdown_cost_preferred? 2000 3 1)
-          (not (aggregate_pushdown_cost_preferred? 2000 1000 1))))
+    scm: "(begin\n  (define driver (sql_capture_source_declarations (list \"document\" \"memcp-tests\"\n    \"trace_partition_document\" false nil nil) nil nil))\n  (define keys (list (list (quote get_column)\n    \"document\" false \"reference_id\" false)))\n  (and\n    (equal? (planner_foreign_key_group_bound driver '(\"reference_id\")) 3)\n    (equal? (planner_aggregate_pushdown_group_estimate driver keys 2000) 3)\n    (aggregate_pushdown_cost_preferred? 2000 3 1)\n    (not (aggregate_pushdown_cost_preferred? 2000 1000 1))))\n"
     expect:
       data: [true]
 
   - name: "Only request-independent equalities become aggregate probe bindings"
-    scm: |
-      (begin
-        (define driver (list "document" "memcp-tests"
-          "trace_multi_document" false nil))
-        (define tenant_col (list (quote get_column)
-          "document" false "tenant_id" true))
-        (and
-          (equal? (aggregate_pushdown_bound_term_binding driver
-            (list (quote equal??) tenant_col 1))
-            (list "tenant_id" (quote equal??) 1))
-          (equal? (aggregate_pushdown_bound_term_binding driver
-            (list (quote equal?) 3 tenant_col))
-            (list "tenant_id" (quote equal?) 3))
-          (nil? (aggregate_pushdown_bound_term_binding driver
-            (list (quote equal??) tenant_col (list (quote session) "trace_tenant"))))))
+    scm: "(begin\n  (define driver (sql_capture_source_declarations (list \"document\" \"memcp-tests\"\n    \"trace_multi_document\" false nil nil) nil nil))\n  (define tenant_col (list (quote get_column)\n    \"document\" false \"tenant_id\" true))\n  (and\n    (equal? (aggregate_pushdown_bound_term_binding driver\n      (list (quote equal??) tenant_col 1))\n      (list \"tenant_id\" (quote equal??) 1))\n    (equal? (aggregate_pushdown_bound_term_binding driver\n      (list (quote equal?) 3 tenant_col))\n      (list \"tenant_id\" (quote equal?) 3))\n    (nil? (aggregate_pushdown_bound_term_binding driver\n      (list (quote equal??) tenant_col (list (quote session) \"trace_tenant\"))))))\n"
     expect:
       data: [true]
 
@@ -251,17 +220,7 @@ test_cases:
         - "estimated_group_rows 12"
 
   - name: "Independent FK bounds estimate a multidimensional partition"
-    scm: |
-      (begin
-        (define driver (list "document" "memcp-tests"
-          "trace_multi_document" false nil))
-        (define columns '("access_id" "tenant_id"))
-        (define keys (map columns (lambda (column)
-          (list (quote get_column) "document" false column false))))
-        (and
-          (equal? (planner_foreign_key_product_bound driver columns 2400) 12)
-          (equal? (planner_aggregate_pushdown_group_estimate driver keys 2400) 12)
-          (aggregate_pushdown_cost_preferred? 2400 12 2)))
+    scm: "(begin\n  (define driver (sql_capture_source_declarations (list \"document\" \"memcp-tests\"\n    \"trace_multi_document\" false nil nil) nil nil))\n  (define columns '(\"access_id\" \"tenant_id\"))\n  (define keys (map columns (lambda (column)\n    (list (quote get_column) \"document\" false column false))))\n  (and\n    (equal? (planner_foreign_key_product_bound driver columns 2400) 12)\n    (equal? (planner_aggregate_pushdown_group_estimate driver keys 2400) 12)\n    (aggregate_pushdown_cost_preferred? 2400 12 2)))\n"
     expect:
       data: [true]
 

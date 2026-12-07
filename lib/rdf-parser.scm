@@ -1088,7 +1088,7 @@ projection and BIND layers already surface as an unbound variable. */
 ))
 (define rdf_relation_targets (lambda (schema subj pred) (begin
 	(define out (newsession))
-	(scan nil (table schema false "rdf" false) (list 369436443803648 (scan_boundary "equal" "p" 0 0 true true "" false) (scan_boundary "equal" "s" 1 1 true true "" false)) (list pred subj) '() (lambda () true) '("o") (lambda (acc o) (begin (out o true) acc)))
+	(scan nil (table schema false "rdf" false nil) (list 369436443803648 (scan_boundary "equal" "p" 0 0 true true "" false) (scan_boundary "equal" "s" 1 1 true true "" false)) (list pred subj) '() (lambda () true) '("o") (lambda (acc o) (begin (out o true) acc)))
 	(out)
 )))
 (define rdf_path_targets (lambda (schema start pred include_self) (begin
@@ -1142,7 +1142,7 @@ projection and BIND layers already surface as an unbound variable. */
 		/* Avoid replaying idempotent DDL on every RDF read. Besides being wasted
 		work, concurrent CREATE IF NOT EXISTS requests can publish a fresh table
 		generation while a point/index plan is being compiled. */
-		(if (table schema false "rdf" false) true
+		(if (table schema false "rdf" false nil) true
 			(eval (parse_sql schema "CREATE TABLE IF NOT EXISTS rdf (s TEXT, p TEXT, o TEXT, UNIQUE KEY rdf_spo (s, p, o))" (lambda (schema tblname write) true))))
 		(define info (show schema "rdf" true))
 		(define unique_keys ((info "meta") "Unique"))
@@ -1156,14 +1156,14 @@ projection and BIND layers already surface as an unbound variable. */
 				/* Old RDF tables predate set semantics. Remove only duplicate physical
 				rows before installing the key; the first occurrence remains untouched. */
 				(define seen (newsession))
-				(scan nil (table schema false "rdf" false) '() '() '() (lambda () true)
+				(scan nil (table schema false "rdf" false nil) '() '() '() (lambda () true)
 					'("s" "p" "o" "$update")
 					(lambda (acc s p o $update) (begin
 						(define identity (json_encode (list s p o)))
 						(if (seen identity) ($update) (seen identity true))
 						acc)))
-				(createkey (table schema false "rdf" false) "rdf_spo" true '("s" "p" "o"))))
-		(define rdf_table (table schema false "rdf" false))
+				(createkey (table schema false "rdf" false nil) "rdf_spo" true '("s" "p" "o"))))
+		(define rdf_table (table schema false "rdf" false nil))
 		/* Key the one-time migration by the table handle rather than the schema
 		name, so DROP/CREATE receives a fresh migration pass in the same process. */
 		(rdf_table_migrations "get_or_compute_scoped" rdf_table "legacy-type-predicate"
@@ -1172,9 +1172,9 @@ projection and BIND layers already surface as an unbound variable. */
 ))
 (define rdf_ensure_named_table (lambda (schema)
 	(begin
-		(if (table schema false "rdf_named" false) true
+		(if (table schema false "rdf_named" false nil) true
 			(eval (parse_sql schema "CREATE TABLE IF NOT EXISTS rdf_named (g TEXT, s TEXT, p TEXT, o TEXT, UNIQUE KEY rdf_gspo (g, s, p, o))" (lambda (schema tblname write) true))))
-		(if (table schema false "rdf_graphs" false) true
+		(if (table schema false "rdf_graphs" false nil) true
 			(eval (parse_sql schema "CREATE TABLE IF NOT EXISTS rdf_graphs (g TEXT, UNIQUE KEY rdf_graph_name (g))" (lambda (schema tblname write) true)))))
 ))
 (define rdf_graph_exists (lambda (schema graph)
@@ -1182,7 +1182,7 @@ projection and BIND layers already surface as an unbound variable. */
 		(rdf_ensure_named_table schema)
 		(define found (newsession))
 		(found "value" false)
-		(scan nil (table schema false "rdf_graphs" false)
+		(scan nil (table schema false "rdf_graphs" false nil)
 			(list 369436175368192 (scan_boundary "equal" "g" 0 0 true true "" false))
 			(list graph) '() (lambda () true) '("g")
 			(lambda (acc _g) (begin (found "value" true) acc)))
@@ -1192,7 +1192,7 @@ projection and BIND layers already surface as an unbound variable. */
 	(begin
 		(rdf_ensure_named_table schema)
 		(if (rdf_graph_exists schema graph) nil
-			(insert (table schema false "rdf_graphs" false) '("g") (list (list graph)) '() (lambda () true))))
+			(insert (table schema false "rdf_graphs" false nil) '("g") (list (list graph)) '() (lambda () true))))
 ))
 (define rdf_create_graph_entry (lambda (schema graph silent)
 	(if (rdf_graph_exists schema graph)
@@ -1202,7 +1202,7 @@ projection and BIND layers already surface as an unbound variable. */
 (define rdf_unregister_graph (lambda (schema graph)
 	(begin
 		(rdf_ensure_named_table schema)
-		(scan nil (table schema false "rdf_graphs" false)
+		(scan nil (table schema false "rdf_graphs" false nil)
 			(list 369436175368192 (scan_boundary "equal" "g" 0 0 true true "" false))
 			(list graph) '() (lambda () true) '("$update")
 			(lambda (acc $update) (begin ($update) acc)))
@@ -1211,12 +1211,12 @@ projection and BIND layers already surface as an unbound variable. */
 (define rdf_insert_triples (lambda (schema triples)
 	(if (equal? triples '())
 		nil
-		(insert (table schema false "rdf" false) '("s" "p" "o") triples '() (lambda () true))
+		(insert (table schema false "rdf" false nil) '("s" "p" "o") triples '() (lambda () true))
 	)
 ))
 (define rdf_delete_triples (lambda (schema triples) (begin
 	(map triples (lambda (triple) (match triple '(subj pred obj)
-		(scan nil (table schema false "rdf" false) (list 369436712239104 (scan_boundary "equal" "o" 0 0 true true "" false) (scan_boundary "equal" "p" 1 1 true true "" false) (scan_boundary "equal" "s" 2 2 true true "" false)) (list obj pred subj) '() (lambda () true) '("$update") (lambda (acc $update) (begin ($update) acc)))
+		(scan nil (table schema false "rdf" false nil) (list 369436712239104 (scan_boundary "equal" "o" 0 0 true true "" false) (scan_boundary "equal" "p" 1 1 true true "" false) (scan_boundary "equal" "s" 2 2 true true "" false)) (list obj pred subj) '() (lambda () true) '("$update") (lambda (acc $update) (begin ($update) acc)))
 	)))
 	nil
 )))
@@ -1225,23 +1225,23 @@ projection and BIND layers already surface as an unbound variable. */
 		(rdf_ensure_named_table schema)
 		(rdf_register_graph schema graph)
 		(if (equal? triples '()) nil
-			(insert (table schema false "rdf_named" false) '("g" "s" "p" "o")
+			(insert (table schema false "rdf_named" false nil) '("g" "s" "p" "o")
 				(map triples (lambda (triple) (cons graph triple))) '() (lambda () true))))
 ))
 (define rdf_clear_default_data (lambda (schema)
 	(begin
 		(rdf_ensure_table schema)
-		(scan nil (table schema false "rdf" false) '() '() '() (lambda () true) '("$update")
+		(scan nil (table schema false "rdf" false nil) '() '() '() (lambda () true) '("$update")
 			(lambda (acc $update) (begin ($update) acc)))
 		nil)
 ))
 (define rdf_clear_all_named_data (lambda (schema drop_graphs)
 	(begin
 		(rdf_ensure_named_table schema)
-		(scan nil (table schema false "rdf_named" false) '() '() '() (lambda () true) '("$update")
+		(scan nil (table schema false "rdf_named" false nil) '() '() '() (lambda () true) '("$update")
 			(lambda (acc $update) (begin ($update) acc)))
 		(if drop_graphs
-			(scan nil (table schema false "rdf_graphs" false) '() '() '() (lambda () true) '("$update")
+			(scan nil (table schema false "rdf_graphs" false nil) '() '() '() (lambda () true) '("$update")
 				(lambda (acc $update) (begin ($update) acc))) nil)
 		nil)
 ))
@@ -1253,13 +1253,13 @@ projection and BIND layers already surface as an unbound variable. */
 		(if (equal? graph "__rdf_default_graph__")
 			(begin
 				(rdf_ensure_table schema)
-				(scan nil (table schema false "rdf" false) '() '() '() (lambda () true) '("s" "p" "o")
+				(scan nil (table schema false "rdf" false nil) '() '() '() (lambda () true) '("s" "p" "o")
 					(lambda (acc s p o) (begin
 						(rows (count_state "n") (list s p o))
 						(count_state "n" (+ (count_state "n") 1)) acc))))
 			(begin
 				(rdf_ensure_named_table schema)
-				(scan nil (table schema false "rdf_named" false)
+				(scan nil (table schema false "rdf_named" false nil)
 					(list 369436175368192 (scan_boundary "equal" "g" 0 0 true true "" false))
 					(list graph) '() (lambda () true) '("s" "p" "o")
 					(lambda (acc s p o) (begin
@@ -1295,7 +1295,7 @@ projection and BIND layers already surface as an unbound variable. */
 	(begin
 		(rdf_ensure_named_table schema)
 		(map triples (lambda (triple) (match triple '(subj pred obj)
-			(scan nil (table schema false "rdf_named" false)
+			(scan nil (table schema false "rdf_named" false nil)
 				(list 369436980674560
 					(scan_boundary "equal" "o" 0 0 true true "" false)
 					(scan_boundary "equal" "p" 1 1 true true "" false)
@@ -1308,7 +1308,7 @@ projection and BIND layers already surface as an unbound variable. */
 (define rdf_clear_graph_data (lambda (schema graph)
 	(begin
 		(rdf_ensure_named_table schema)
-		(scan nil (table schema false "rdf_named" false)
+		(scan nil (table schema false "rdf_named" false nil)
 			(list 369436175368192 (scan_boundary "equal" "g" 0 0 true true "" false))
 			(list graph) '() (lambda () true) '("$update")
 			(lambda (acc $update) (begin ($update) acc)))
@@ -1368,7 +1368,7 @@ join reordering, RecSet selection, and physical scan costing have one owner. */
 			(define alias (concat "__rdf_t" index))
 			(match (rdf_shared_add_pattern pattern alias bindings filters outer_ctx) '(next_bindings next_filters)
 				(rdf_shared_build_sources schema tail outer_ctx (rdf_shared_next_index index)
-					(append sources (list alias schema "rdf" false nil))
+					(append sources (list alias schema "rdf" false nil nil))
 					next_bindings next_filters)))
 		'() (list sources bindings filters)
 	)
@@ -1387,7 +1387,7 @@ join reordering, RecSet selection, and physical scan costing have one owner. */
 			(define alias (concat "__rdf_g" index))
 			(match (rdf_shared_add_named_pattern pattern graph alias bindings filters outer_ctx) '(next_bindings next_filters)
 				(rdf_shared_build_named_sources schema graph tail outer_ctx (rdf_shared_next_index index)
-					(append sources (list alias schema "rdf_named" false nil))
+					(append sources (list alias schema "rdf_named" false nil nil))
 					next_bindings next_filters)))
 		'() (list sources bindings filters))
 ))
@@ -1693,7 +1693,7 @@ join reordering, RecSet selection, and physical scan costing have one owner. */
 		(list
 			(append (rdf_shared_state_sources state)
 				(list alias schema relation outer
-					(if (equal? joins '()) nil (rdf_shared_where joins))))
+					(if (equal? joins '()) nil (rdf_shared_where joins)) nil))
 			(rdf_shared_merge_bindings (rdf_shared_state_bindings state) right)
 			(rdf_shared_state_filters state)
 			(rdf_shared_next_index index)))
@@ -1704,7 +1704,7 @@ join reordering, RecSet selection, and physical scan costing have one owner. */
 		(list (list (source_alias source) (source_schema source) (source_relation source)
 			(source_outer? source)
 			(rdf_shared_where (filter (list (source_join_expr source) extra)
-				(lambda (expr) (not (nil? expr)))))))
+				(lambda (expr) (not (nil? expr))))) (source_declarations source)))
 		(cons source tail) (cons source (rdf_shared_add_last_source_join tail extra))
 		'() '())
 ))
@@ -1717,7 +1717,7 @@ join reordering, RecSet selection, and physical scan costing have one owner. */
 		(define relation (list (quote table-function) "array_text"
 			(list (list (quote json_encode) (list (quote quote) vals))) (list "value")))
 		(make_query_block schema
-			(list (list alias schema relation false nil))
+			(list (list alias schema relation false nil nil))
 			(list field (rdf_shared_column alias "value"))
 			true nil nil nil nil nil '() '() '())
 	)
@@ -1749,7 +1749,7 @@ join reordering, RecSet selection, and physical scan costing have one owner. */
 			(list (concat "[" (concat (rdf_shared_json_records records) "]"))
 				(list (quote quote) columns)) columns))
 		(list (make_query_block schema
-			(list (list alias schema relation false nil))
+			(list (list alias schema relation false nil nil))
 			(reduce columns (lambda (fields column)
 				(append fields column (rdf_shared_column alias column))) '())
 			true nil nil nil nil nil '() '() '())
@@ -1787,8 +1787,8 @@ join reordering, RecSet selection, and physical scan costing have one owner. */
 			(rdf_shared_filter_conditions filters bindings '()))))
 		(make_query_block schema
 			(list
-				(list left_alias schema left_query false nil)
-				(list right_alias schema right_query false (rdf_shared_where joins)))
+				(list left_alias schema left_query false nil nil)
+				(list right_alias schema right_query false (rdf_shared_where joins) nil))
 			(rdf_shared_relation_fields bindings) true nil nil nil nil nil '() '() '()))
 ))
 (define rdf_shared_optional_exists_branch (lambda (right_query right_vars left_bindings filters)
@@ -1823,7 +1823,7 @@ join reordering, RecSet selection, and physical scan costing have one owner. */
 				(rdf_shared_optional_exists_branch branch right_vars unmatched_left filters)))
 			nil nil nil '()))
 		(define unmatched (make_query_block schema
-			(list (list unmatched_alias schema left_query false nil)) unmatched_fields
+			(list (list unmatched_alias schema left_query false nil nil)) unmatched_fields
 			(list (quote not) (list (quote inner_select_exists) exists_query))
 			nil nil nil nil nil '() '() '()))
 		(list (make_union_block (quote all) (append matched unmatched) nil nil nil '()) all_vars))
@@ -1844,7 +1844,7 @@ join reordering, RecSet selection, and physical scan costing have one owner. */
 		(define grouped_fields (append (rdf_shared_relation_fields grouped_bindings)
 			presence (list (quote aggregate) 1 (quote +) 0)))
 		(define relation (make_query_block schema
-			(list (list input_alias schema query false nil)) grouped_fields true
+			(list (list input_alias schema query false nil nil)) grouped_fields true
 			(extract_assoc grouped_bindings (lambda (_var expr) expr)) nil nil nil nil '() '() '()))
 		(define right (rdf_shared_relation_refs alias shared))
 		(define joins (reduce shared (lambda (conditions var)
@@ -1860,7 +1860,7 @@ join reordering, RecSet selection, and physical scan costing have one owner. */
 				'() conditions)) '()))
 		(list
 			(append (rdf_shared_state_sources state)
-				(list alias schema relation true (rdf_shared_where joins)))
+				(list alias schema relation true (rdf_shared_where joins) nil))
 			(rdf_shared_state_bindings state)
 			(cons (list (quote nil?) (rdf_shared_column alias presence))
 				(rdf_shared_state_filters state))
@@ -1887,7 +1887,7 @@ join reordering, RecSet selection, and physical scan costing have one owner. */
 			(append bindings var (get_assoc input_bindings var))) '()))
 		(define relation (make_query_block schema
 			(if flat_input (qb_sources query)
-				(list (list input_alias schema query false nil)))
+				(list (list input_alias schema query false nil nil)))
 			(append (rdf_shared_relation_fields grouped_bindings)
 				presence (list (quote aggregate) 1 (quote +) 0))
 			(if flat_input (qb_where query) true) (if (equal? shared '()) nil
@@ -1899,7 +1899,7 @@ join reordering, RecSet selection, and physical scan costing have one owner. */
 		(if (equal? shared '())
 			(list
 				(append (rdf_shared_state_sources state)
-					(list alias schema relation false nil))
+					(list alias schema relation false nil nil))
 				(rdf_shared_state_bindings state)
 				(cons (if negate
 					(list (quote equal?) presence_expr 0)
@@ -1909,14 +1909,14 @@ join reordering, RecSet selection, and physical scan costing have one owner. */
 			(if negate
 				(list
 					(append (rdf_shared_state_sources state)
-						(list alias schema relation true (rdf_shared_where joins)))
+						(list alias schema relation true (rdf_shared_where joins) nil))
 					(rdf_shared_state_bindings state)
 					(cons (list (quote nil?) presence_expr)
 						(rdf_shared_state_filters state))
 					(rdf_shared_next_index index))
 				(list
 					(append (rdf_shared_state_sources state)
-						(list alias schema relation true (rdf_shared_where joins)))
+						(list alias schema relation true (rdf_shared_where joins) nil))
 					(rdf_shared_state_bindings state)
 					(cons (list (quote not) (list (quote nil?) presence_expr))
 						(rdf_shared_state_filters state))
@@ -1953,14 +1953,14 @@ join reordering, RecSet selection, and physical scan costing have one owner. */
 							(list (source_alias source) (source_schema source)
 								(source_relation source) true
 								(rdf_shared_where (merge (list
-									(list (qb_where query)) flattened_joins)))))
+									(list (qb_where query)) flattened_joins))) (source_declarations source)))
 						(rdf_shared_state_bindings state)
 						(cons (list (quote nil?) (get_assoc flattened_right (car shared)))
 							(rdf_shared_state_filters state))
 						(rdf_shared_next_index index)))
 				(list
 					(append (rdf_shared_state_sources state)
-						(list alias schema query true (rdf_shared_where joins)))
+						(list alias schema query true (rdf_shared_where joins) nil))
 					(rdf_shared_state_bindings state)
 					(cons (list (quote nil?) (get_assoc right (car shared)))
 						(rdf_shared_state_filters state))
@@ -2032,13 +2032,13 @@ join reordering, RecSet selection, and physical scan costing have one owner. */
 				(if negate
 					(list (append (rdf_shared_state_sources state)
 						(list probe_alias (source_schema first_src) (source_relation first_src) true
-							(rdf_shared_where (merge (list (list match_expr) joins)))))
+							(rdf_shared_where (merge (list (list match_expr) joins))) (source_declarations first_src)))
 						(rdf_shared_state_bindings state)
 						(cons (list (quote nil?) (get_assoc right (car (nth first_candidate 2))))
 							(rdf_shared_state_filters state))
 						(rdf_shared_next_index (rdf_shared_state_index state)))
 					(list (append (rdf_shared_state_sources state)
-						(list probe_alias (source_schema first_src) (source_relation first_src) false nil))
+						(list probe_alias (source_schema first_src) (source_relation first_src) false nil (source_declarations first_src)))
 						(rdf_shared_state_bindings state)
 						(merge (list (rdf_shared_state_filters state) (list match_expr) joins))
 						(rdf_shared_next_index (rdf_shared_state_index state)))))
@@ -2072,13 +2072,13 @@ join reordering, RecSet selection, and physical scan costing have one owner. */
 			(equal? bindings '()))
 			(begin
 				(define alias (concat "__rdf_path_values" (rdf_shared_state_index state)))
-				(list (list (list alias schema relation false nil))
+				(list (list (list alias schema relation false nil nil))
 					(list var (rdf_shared_column alias "value"))
 					(rdf_shared_state_filters state)
 					(rdf_shared_next_index (rdf_shared_state_index state))))
 			(begin
 				(define query (make_query_block schema
-					(list (list "__rdf_path_values" schema relation false nil))
+					(list (list "__rdf_path_values" schema relation false nil nil))
 					(list (rdf_shared_input_field_name var)
 						(rdf_shared_column "__rdf_path_values" "value"))
 					true nil nil nil nil nil '() '() '()))
@@ -2234,7 +2234,7 @@ join reordering, RecSet selection, and physical scan costing have one owner. */
 				(list
 					(append (rdf_shared_state_sources state)
 						(list alias schema query false
-							(if (equal? joins '()) nil (rdf_shared_where joins))))
+							(if (equal? joins '()) nil (rdf_shared_where joins)) nil))
 					(rdf_shared_merge_bindings (rdf_shared_state_bindings state) right)
 					(rdf_shared_state_filters state)
 					(rdf_shared_next_index index))))
@@ -2302,7 +2302,7 @@ join reordering, RecSet selection, and physical scan costing have one owner. */
 						(append acc var (get_assoc (qb_fields input_query) (rdf_shared_input_field_name var)))) '())
 					(rdf_shared_relation_refs input_alias input_vars)))
 					(define sources (if direct_table_function (qb_sources input_query)
-						(list (list input_alias schema input_query false nil))))
+						(list (list input_alias schema input_query false nil nil))))
 					(define input_where (if direct_table_function (qb_where input_query) true))
 					(define result_order (if (union_block? input_query)
 						(rdf_shared_union_output_order order cols bindings outer_ctx)

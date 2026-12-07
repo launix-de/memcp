@@ -36,8 +36,8 @@ setup:
         (1, 1, 10, 1),
         (2, 1, 20, 5),
         (3, 2, 10, 9)
-  - scm: '(rebuild (table "memcp-tests" false "u3_main" false) true true)'
-  - scm: '(rebuild (table "memcp-tests" false "u3_dyn" false) true true)'
+  - scm: "(rebuild (table \"memcp-tests\" false \"u3_main\" false nil) true true)"
+  - scm: "(rebuild (table \"memcp-tests\" false \"u3_dyn\" false nil) true true)"
 
 cleanup:
   - sql: "DROP TABLE IF EXISTS u3_dyn"
@@ -46,11 +46,10 @@ cleanup:
 test_cases:
   - name: "legacy system-table scan shape stays accepted"
     scm: |
-      (scan nil (table "system" false "user" false)
+      (scan nil (table "system" false "user" false nil)
         (car (eval (compile_scan_access '() (scheme "(lambda () true)")))) (cadr (eval (compile_scan_access '() (scheme "(lambda () true)")))) '() (lambda () true)
         '("username") (lambda (acc u) u)
         "" (lambda (a b) b))
-
   - name: "boolean expression head is not a subquery marker"
     fail_comment: "symbol marker detection must not compare TRUE equal to inner_select"
     scm: |
@@ -60,20 +59,7 @@ test_cases:
 
   - name: "membership requirement with boolean stage passes unnest invariant"
     fail_comment: "a decorrelated group-stage embedded for physical membership costing is not parser syntax"
-    scm: |
-      (begin
-        (define requirement (list
-          (quote membership_requirement_probe)
-          (list true (quote aggregate-payload) nil)
-          (list (quote get_column) "m" false "ID" false)))
-        (require_unnested_node "regression"
-          (make_query_block
-            "memcp-tests"
-            (list (list "m" "memcp-tests" "u3_main" false nil))
-            (list "ID" (list (quote get_column) "m" false "ID" false))
-            requirement
-            '() nil '() nil nil '() '() '())))
-
+    scm: "(begin\n  (define requirement (list\n    (quote membership_requirement_probe)\n    (list true (quote aggregate-payload) nil)\n    (list (quote get_column) \"m\" false \"ID\" false)))\n  (require_unnested_node \"regression\"\n    (make_query_block\n      \"memcp-tests\"\n      (list (sql_capture_source_declarations (list \"m\" \"memcp-tests\" \"u3_main\" false nil nil) nil nil))\n      (list \"ID\" (list (quote get_column) \"m\" false \"ID\" false))\n      requirement\n      '() nil '() nil nil '() '() '())))\n"
   - name: "set session variables for duplicate-helper regression"
     session_id: "u3_sess"
     sql: "SET @fop_user = 1, @fop_time = 15"
