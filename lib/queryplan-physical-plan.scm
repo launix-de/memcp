@@ -606,9 +606,10 @@ only partitioned FROM source would erase the block's row multiplicity
 			(query_block_facts_with_stage_catalog block stages)
 			(quote lowering_catalog)
 			catalog)
-		(query_block_facts_with_stage_catalog block stages))))
+		/* A plain selected list supersedes an older indexed view too. */
+		(qassoc_set_without (qb_facts block) (quote stage_catalog) stages (quote lowering_catalog)))))
 
-(define query_block_with_stage_catalog (lambda (block stages)
+(define query_block_with_stage_catalog (lambda (block stages catalog)
 	(make_query_block
 		(qb_schema block)
 		(qb_sources block)
@@ -621,7 +622,7 @@ only partitioned FROM source would erase the block's row multiplicity
 		(qb_offset block)
 		(qb_hidden block)
 		(qb_stages block)
-		(query_block_facts_with_stage_catalog block stages))))
+		(query_block_facts_with_lowering_catalog block stages catalog))))
 
 (define group_stage_with_lowering_catalog (lambda (stage catalog)
 	(if (not (group_stage? stage))
@@ -5500,14 +5501,16 @@ stage requested-column. The recursive result is ordered driver -> final. */
 				/* The selected direct stages carry compile-local physical context.
 				Publish those exact stage values into the lowering catalog so the
 				leaf emitter sees the same selection made above. */
-				(define physical_stage_catalog (if (empty_list? direct_group_join_stages)
-					stage_catalog
-					(make_lowering_catalog
-						(map (lowering_catalog_stages stage_catalog) (lambda (stage)
-							(begin
-								(define selected (if (group_stage? stage)
-									(stage_by_id direct_group_join_stages (gs_id stage)) nil))
-								(if (nil? selected) stage selected)))))))
+				(define physical_stage_catalog (lowering_catalog_with_planning_session
+					(if (empty_list? direct_group_join_stages)
+						stage_catalog
+						(make_lowering_catalog
+							(map (lowering_catalog_stages stage_catalog) (lambda (stage)
+								(begin
+									(define selected (if (group_stage? stage)
+										(stage_by_id direct_group_join_stages (gs_id stage)) nil))
+									(if (nil? selected) stage selected))))))
+					(lowering_catalog_planning_session stage_lookup)))
 				(define eager_stages (filter candidate_eager_stages (lambda (stage)
 					(and (not (has_assoc? probe_marker_stage_ids (gs_id stage)))
 						(not (contains? direct_group_join_stage_ids (gs_id stage)))))))
@@ -5540,7 +5543,7 @@ stage requested-column. The recursive result is ordered driver -> final. */
 							(query_block_with_recmap_source_domain
 								(query_block_without_window_limit prepared_block)
 								recmap_domain_var))
-						physical_stage_catalog)))
+						(lowering_catalog_stages physical_stage_catalog) physical_stage_catalog)))
 				(define lazy_stages (group_cache_stages_from_sources lazy_catalog (qb_sources core_block)))
 				(list
 					(merge (list
