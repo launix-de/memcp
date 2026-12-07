@@ -49,6 +49,7 @@ except Exception as e:
     print("Install with: pip install -U requests")
     sys.exit(2)
 
+from collections import Counter
 import json
 import hashlib
 import math
@@ -2314,7 +2315,15 @@ class SQLTestRunner:
             if len(results) != expect["rows"]:
                 return False
 
-        if expect.get("data"):
+        if "unordered" in expect:
+            # This is an explicit complete multiset contract, never an inferred
+            # SQL ordering rule or a fallback after an ordered comparison fails.
+            if expect["unordered"] is not True or not isinstance(expect.get("data"), list):
+                return False
+            canonical_row = lambda row: json.dumps(row, sort_keys=True, ensure_ascii=False)
+            if Counter(map(canonical_row, expect["data"])) != Counter(map(canonical_row, results)):
+                return False
+        elif expect.get("data"):
             for i, row in enumerate(expect["data"]):
                 if i >= len(results):
                     return False
