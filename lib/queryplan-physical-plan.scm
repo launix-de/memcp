@@ -12305,6 +12305,46 @@ identity. Other self aliases still require a frozen source snapshot. */
 				0
 				false)))))
 
+/* One native statement producer owns source/sink callbacks and their drain.
+The executing original remains explicit; shared helper code keeps its existing context. */
+(define physical_mutation_producer (lambda (targets descriptor body)
+	(list 'with_table_mutation (cons 'list targets)
+		(list 'list (car descriptor) (cons 'list (cadr descriptor))) 'tx 'session
+		(list 'lambda (list (quote tx)) body))))
+
+(define physical_insert_producer (lambda (body)
+	(physical_mutation_producer (list (cadr body)) (list "insert" '()) body)))
+
+(define physical_dml_target_source (lambda (block target_schema target_tbl)
+	(if (query_block? block) (begin
+		(define target (dml_target_source (qb_sources block) target_schema target_tbl
+			(qassoc_get (qb_facts block) 'dml_target_alias nil)))
+		(if target target (neumann_fail "build_queryplan" "DML target relation mismatch")))
+		(union_block? block) (begin
+			(define targets (map (union_branches block) (lambda (branch)
+				(physical_dml_target_source branch target_schema target_tbl))))
+			(if (empty_list? targets)
+				(neumann_fail "build_queryplan" "DML UNION requires a target")
+				(find (cdr targets) (lambda (target)
+					(not (expression_equal? (source_table_expr target) (source_table_expr (car targets))))) nil)
+				(neumann_fail "build_queryplan" "DML UNION branches require one target generation")
+				(car targets)))
+		(neumann_fail "build_queryplan" "DML target requires a logical block"))))
+
+(define physical_dml_descriptor (lambda (block target_schema target_tbl)
+	(if (query_block? block)
+		(list (if (empty_list? (coalesceNil (qb_fields block) '())) "delete" "update")
+			(extract_assoc (dml_storage_assignments
+				(physical_dml_target_source block target_schema target_tbl) (qb_fields block))
+				(lambda (name _expr) name)))
+		(union_block? block) (begin
+			(define events (map (union_branches block) (lambda (branch)
+				(physical_dml_descriptor branch target_schema target_tbl))))
+			(if (or (empty_list? events) (find events (lambda (event) (not (expression_equal? event (car events)))) nil))
+				(neumann_fail "build_queryplan" "DML UNION branches require one operation")
+				(car events)))
+		(neumann_fail "build_queryplan" "DML operation requires a logical block"))))
+
 (define lower_dml_query_block_core (lambda (block target_schema target_tbl stages)
 	(if (single_source? (qb_sources block))
 		(lower_single_source_dml_query_block block target_schema target_tbl)
@@ -13671,13 +13711,13 @@ that can escape is rewritten independently and contributes no outer bindings. */
 						(symbol query-block) (lower_query_block_with_cataloged_stages (ir_root ir))
 						(symbol union-block) (lower_union_block (ir_root ir))
 						_ (neumann_fail "build_queryplan" "unknown logical root"))
-					((symbol dml) target_schema target_tbl) (match (logical_op (ir_root ir))
+					((symbol dml) target_schema target_tbl) (physical_mutation_producer (list (source_table_expr (physical_dml_target_source (ir_root ir) target_schema target_tbl))) (physical_dml_descriptor (ir_root ir) target_schema target_tbl) (match (logical_op (ir_root ir))
 						(symbol query-block) (lower_dml_query_block_with_stages (ir_root ir) target_schema target_tbl)
 						(symbol union-block) (lower_dml_union_block_with_stages (ir_root ir) target_schema target_tbl)
-						_ (neumann_fail "build_queryplan" "DML lowering expects a query-block root"))
-					((symbol dml-many) target_specs) (match (logical_op (ir_root ir))
+						_ (neumann_fail "build_queryplan" "DML lowering expects a query-block root")))
+					((symbol dml-many) target_specs) (physical_mutation_producer (map target_specs (lambda (spec) (begin (define source (dml_target_source_for_spec (qb_sources (ir_root ir)) spec)) (if source (source_table_expr source) (neumann_fail "build_queryplan" "DELETE target relation mismatch"))))) (list "delete" (list)) (match (logical_op (ir_root ir))
 						(symbol query-block) (lower_multi_target_delete_with_stages (ir_root ir) target_specs)
-						_ (neumann_fail "build_queryplan" "multi-target DELETE lowering expects a query-block root"))
+						_ (neumann_fail "build_queryplan" "multi-target DELETE lowering expects a query-block root")))
 					_ (neumann_fail "build_queryplan" "DML lowering is intentionally not scaffolded yet"))))
 			(define consolidated_plan (consolidate_closed_group_prepares ir plan))
 			(define complete_plan (complete_emitted_prepare_bindings ir consolidated_plan))
@@ -14008,8 +14048,8 @@ session; direct source recipes collect only their declaration/name contracts. */
 
 (define sql_truncate (lambda (schema tbl planning_session tx)
 	(build_dml_plan tbl nil
-				(make_query_block schema (list (list tbl schema tbl false nil nil)) nil true
-					nil nil nil nil nil nil nil nil) planning_session tx)))
+		(make_query_block schema (list (list tbl schema tbl false nil nil)) nil true
+			nil nil nil nil nil nil nil nil) planning_session tx)))
 
 (define explain_union_ir_metadata (lambda (ir)
 	(begin

@@ -1533,12 +1533,12 @@ parallel SELECT sinks borrow it without session-setting probes per row. */
 						(list (quote equal?) (list (quote column) "Extra") "auto_increment")) nil)) planning_session "semantic")
 			nil)))))
 (define tsql_identity_insert_statement (lambda (database name identity explicit_columns columns body)
-	(list (quote begin)
-		(list (quote define) (quote __tsql_insert_target) (list (quote table) database false name false))
+	(physical_mutation_producer (list (list (quote table) database false name false (quote tx))) (list "insert" (list)) (list (quote begin)
+		(list (quote define) (quote __tsql_insert_target) (list (quote table) database false name false (quote tx)))
 		(if identity
 			(list (quote tsql_check_identity_insert) (quote session) (quote __tsql_insert_target)
 				explicit_columns (has? columns (identity "Field"))) true)
-		body)))
+		body))))
 /* Emit the existing native INSERT. VALUES and DEFAULT supply their bounded
 syntax batch; the existing SELECT result sink supplies one emitted row. Never
 scan/count/materialize SELECT input to reserve IDs, or rewind consumed blocks.
