@@ -854,6 +854,15 @@ func prettyLines(v Scmer, glob *Env, width int, indent int) []string {
 // Ordinary quoted source remains inert, including literal cluster_object forms.
 func serializeClusterLiteral(b *schemeTextWriter, value Scmer, glob *Env) {
 	value = value.WithoutSourceInfo()
+	// This is an evaluated data constructor, unlike ordinary local plan text.
+	// Preserve literal closure captures and the native tag of whole-second dates.
+	if value.IsProc() && b.objects == nil {
+		value = CloseProcedure(value)
+	}
+	if value.IsDate() && b.objects == nil {
+		serializeEx(b, NewSlice([]Scmer{NewSymbol("date_from_parts"), NewInt(value.Int()), NewInt(int64(value.DateNanosecond())), NewInt(int64(value.DateZone()))}), glob, glob, nil)
+		return
+	}
 	if b.cacheCaptures && b.objects != nil && b.objects.Peer != nil && (value.IsSlice() || value.IsFastDict() || value.IsString()) {
 		if expression, ok, err := b.objects.cachedValue(value); err != nil {
 			panic(err)

@@ -2280,31 +2280,32 @@ In particular, query-local filters cannot narrow a reusable intermediate. */
 			true))))
 
 (define join_optimizer_tree_without_aliases_with_aliases (lambda (tree removed_aliases)
-	(match tree
-		((symbol join-leaf) alias) (if (contains? removed_aliases alias) (list nil '()) (list tree (list alias)))
-		((quote join-leaf) alias) (if (contains? removed_aliases alias) (list nil '()) (list tree (list alias)))
-		((symbol join-leaf) alias _predicates) (if (contains? removed_aliases alias) (list nil '()) (list tree (list alias)))
-		((quote join-leaf) alias _predicates) (if (contains? removed_aliases alias) (list nil '()) (list tree (list alias)))
-		((symbol join-node) kind left right predicates)
-		(begin
-			(define left_result (join_optimizer_tree_without_aliases_with_aliases left removed_aliases))
-			(define right_result (join_optimizer_tree_without_aliases_with_aliases right removed_aliases))
-			(define kept_left (car left_result))
-			(define kept_right (car right_result))
-			(if (nil? kept_left) right_result
-				(if (nil? kept_right) left_result
-					(begin
-						(define kept_aliases (merge (list (cadr left_result) (cadr right_result))))
-						(list
-							(make_join_optimizer_node kind kept_left kept_right
-								(filter predicates (lambda (predicate)
-									(join_optimizer_alias_subset?
-										(join_order_pred_aliases predicate) kept_aliases))))
-							kept_aliases)))))
-		((quote join-node) kind left right predicates)
-		(join_optimizer_tree_without_aliases_with_aliases
-			(make_join_optimizer_node kind left right predicates) removed_aliases)
-		_ (neumann_fail "build_queryplan" "malformed logical join plan while removing consumed sources"))))
+	(if (nil? tree) (list nil '())
+		(match tree
+			((symbol join-leaf) alias) (if (contains? removed_aliases alias) (list nil '()) (list tree (list alias)))
+			((quote join-leaf) alias) (if (contains? removed_aliases alias) (list nil '()) (list tree (list alias)))
+			((symbol join-leaf) alias _predicates) (if (contains? removed_aliases alias) (list nil '()) (list tree (list alias)))
+			((quote join-leaf) alias _predicates) (if (contains? removed_aliases alias) (list nil '()) (list tree (list alias)))
+			((symbol join-node) kind left right predicates)
+			(begin
+				(define left_result (join_optimizer_tree_without_aliases_with_aliases left removed_aliases))
+				(define right_result (join_optimizer_tree_without_aliases_with_aliases right removed_aliases))
+				(define kept_left (car left_result))
+				(define kept_right (car right_result))
+				(if (nil? kept_left) right_result
+					(if (nil? kept_right) left_result
+						(begin
+							(define kept_aliases (merge (list (cadr left_result) (cadr right_result))))
+							(list
+								(make_join_optimizer_node kind kept_left kept_right
+									(filter predicates (lambda (predicate)
+										(join_optimizer_alias_subset?
+											(join_order_pred_aliases predicate) kept_aliases))))
+								kept_aliases)))))
+			((quote join-node) kind left right predicates)
+			(join_optimizer_tree_without_aliases_with_aliases
+				(make_join_optimizer_node kind left right predicates) removed_aliases)
+			_ (neumann_fail "build_queryplan" "malformed logical join plan while removing consumed sources")))))
 
 (define join_optimizer_tree_without_aliases (lambda (tree removed_aliases)
 	(car (join_optimizer_tree_without_aliases_with_aliases tree removed_aliases))))
