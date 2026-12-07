@@ -1965,7 +1965,11 @@ func TestHandleGCReleasesCallbackBeforeQueryEnds(t *testing.T) {
 	}
 	runtime.KeepAlive(second)
 	second = nil
-	waitObjectGC(t, func() bool { _, alive := owner.handles.Load(slot); return !alive })
+	waitObjectGC(t, func() bool {
+		_, handleAlive := owner.handles.Load(slot)
+		_, channelAlive := owner.channels.Load(handleChannel(slot))
+		return !handleAlive && !channelAlive
+	})
 	if _, alive := owner.channels.Load(handleChannel(slot)); alive {
 		t.Fatal("GC retained the raw channel registration")
 	}
