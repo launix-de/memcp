@@ -899,7 +899,12 @@ prepare stage creates. */
 			(schema_read tx database)
 			(define handle (table database false name false tx))
 			(if (nil? handle) (and (nil? expected_generation) (nil? expected_address))
-				(if (nil? expected_generation) false
+				(if (nil? expected_generation)
+					/* A legacy or intrinsic relation reports real identity absence.
+					Its compiler records the namespace's existing definition revision;
+					this read still attests the actual native input under Original. */
+					(and (nil? expected_address)
+						(nil? (show handle "identity" tx)) (nil? (table_address handle tx)))
 					(and (expression_equal? (show handle "identity" tx) expected_generation)
 						(expression_equal? (table_address handle tx) expected_address))))))))
 
@@ -911,6 +916,16 @@ prepare stage creates. */
 (define sql_guard_source_declarations (lambda (database name declarations planning_session)
 	(if (nil? planning_session) true
 		(begin
+			/* Do not invent a durable identity for old catalog formats or native
+			intrinsic sources. The published logical definition revision detects
+			DROP/replacement while per-column and constraint guards keep their
+			existing selected declaration checks. Actual absence stays distinct. */
+			(if (and (not (nil? declarations))
+				(nil? (declarations "generation")) (nil? (declarations "storage_address"))
+				(not (equal?? database "information_schema")))
+				(planner_record_guard_condition
+					(list 'sql_schema_definition_matches? 'tx database (schema_version database))
+					planning_session "semantic") true)
 			(planner_record_guard_condition
 				(list 'sql_relation_identity_matches? database name 'tx
 					(list 'quote (if (nil? declarations) nil (declarations "generation")))
