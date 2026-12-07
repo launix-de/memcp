@@ -235,6 +235,22 @@ test_cases:
     - id: 1025
       current_value: 403
   max_time: 5
+- name: A retained unbound scalar root cannot disappear from lazy producer admission
+  scm: "(begin\n (define columns (list (list \"Field\" \"id\" \"RawType\" \"INT\"\
+    \ \"Type\" \"int\" \"Dimensions\" (list) \"Null\" false)))\n (define local (list\
+    \ \"i\" \"memcp-tests\" \"spi_driver\" false nil (list \"columns\" columns)))\n\
+    \ (define local_ref (list 'get_column \"i\" false \"id\" false))\n (define caller_ref\
+    \ (list 'get_column \"unbound_caller\" false \"id\" false))\n (define input (make_query_block\
+    \ \"memcp-tests\" (list local) (list)\n  (list 'equal?? local_ref caller_ref)\
+    \ nil nil nil nil nil (list) (list) (list)))\n (define facts (list (list 'lookup-keys\
+    \ (list caller_ref))\n  (list 'btw2025_domain (list caller_ref))\n  (list 'null_semantics\
+    \ 'scalar) (list 'result_max_rows_per_partition 1)\n  (list 'partition_limit 1)\
+    \ (list 'on_overflow 'ignore)))\n (define stage (make_group_stage \"retained-unbound-scalar-root\"\
+    \ input\n  (list caller_ref) (list caller_ref)\n  (list (list local_ref (scalar_once_reduce_first)\
+    \ nil)) nil (list) (list) nil nil facts))\n (lazy_stage_prepare_bindings (list\
+    \ stage) (list stage)))"
+  expect:
+    error: residual bounded scalar input requires caller-bound probing
 cleanup:
 - sql: DROP TABLE IF EXISTS spi_driver
 - sql: DROP TABLE IF EXISTS spi_identity_b

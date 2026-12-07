@@ -308,6 +308,138 @@ test_cases:
     - id: 4097
     - id: 4094
     - id: 4093
+- name: Caller-bound nested aggregate preserves NULL and duplicate coordinates (mysql)
+  sql: "SELECT b.slot,\n (SELECT SUM((SELECT h.amount FROM metric_history h\n   WHERE\
+    \ h.parent_id=e.id AND h.valid_at<=b.bound\n   ORDER BY h.valid_at DESC LIMIT\
+    \ 1))\n  FROM metric_entity e\n  WHERE (SELECT c.kind FROM metric_catalog c\n\
+    \    WHERE c.id=(SELECT h.category_id FROM metric_history h\n      WHERE h.parent_id=e.id\
+    \ AND h.valid_at<=b.bound\n      ORDER BY h.valid_at DESC LIMIT 1) LIMIT 1)=b.kind)\
+    \ AS total\nFROM (SELECT 1 AS slot,10 AS bound,1 AS kind\n UNION ALL SELECT 2,25,2\n\
+    \ UNION ALL SELECT 3,NULL,1\n UNION ALL SELECT 4,25,2\n UNION ALL SELECT 5,5,1)\
+    \ b ORDER BY b.slot"
+  syntax: mysql
+  expect:
+    data:
+    - slot: 1
+      total: 2
+    - slot: 2
+      total: 11
+    - slot: 3
+      total: null
+    - slot: 4
+      total: 11
+    - slot: 5
+      total: null
+- name: Caller-bound nested aggregate preserves NULL and duplicate coordinates (postgresql)
+  sql: "SELECT b.slot,\n (SELECT SUM((SELECT h.amount FROM metric_history h\n   WHERE\
+    \ h.parent_id=e.id AND h.valid_at<=b.bound\n   ORDER BY h.valid_at DESC LIMIT\
+    \ 1))\n  FROM metric_entity e\n  WHERE (SELECT c.kind FROM metric_catalog c\n\
+    \    WHERE c.id=(SELECT h.category_id FROM metric_history h\n      WHERE h.parent_id=e.id\
+    \ AND h.valid_at<=b.bound\n      ORDER BY h.valid_at DESC LIMIT 1) LIMIT 1)=b.kind)\
+    \ AS total\nFROM (SELECT 1 AS slot,10 AS bound,1 AS kind\n UNION ALL SELECT 2,25,2\n\
+    \ UNION ALL SELECT 3,NULL,1\n UNION ALL SELECT 4,25,2\n UNION ALL SELECT 5,5,1)\
+    \ b ORDER BY b.slot"
+  syntax: postgresql
+  expect:
+    data:
+    - slot: 1
+      total: 2
+    - slot: 2
+      total: 11
+    - slot: 3
+      total: null
+    - slot: 4
+      total: 11
+    - slot: 5
+      total: null
+- name: Caller-bound nested aggregate preserves NULL and duplicate coordinates (tsql)
+  sql: "SELECT b.slot,\n (SELECT SUM((SELECT TOP 1 h.amount FROM metric_history h\n\
+    \   WHERE h.parent_id=e.id AND h.valid_at<=b.bound\n   ORDER BY h.valid_at DESC))\n\
+    \  FROM metric_entity e\n  WHERE (SELECT TOP 1 c.kind FROM metric_catalog c\n\
+    \    WHERE c.id=(SELECT TOP 1 h.category_id FROM metric_history h\n      WHERE\
+    \ h.parent_id=e.id AND h.valid_at<=b.bound\n      ORDER BY h.valid_at DESC))=b.kind)\
+    \ AS total\nFROM (SELECT 1 AS slot,10 AS bound,1 AS kind\n UNION ALL SELECT 2,25,2\n\
+    \ UNION ALL SELECT 3,NULL,1\n UNION ALL SELECT 4,25,2\n UNION ALL SELECT 5,5,1)\
+    \ b ORDER BY b.slot"
+  syntax: tsql
+  expect:
+    data:
+    - slot: 1
+      total: 2
+    - slot: 2
+      total: 11
+    - slot: 3
+      total: null
+    - slot: 4
+      total: 11
+    - slot: 5
+      total: null
+- name: Empty caller domain keeps nested scalar aggregate NULL (mysql)
+  sql: "SELECT b.slot,\n (SELECT SUM((SELECT h.amount FROM metric_history h\n   WHERE\
+    \ h.parent_id=e.id AND h.valid_at<=b.bound\n   ORDER BY h.valid_at DESC LIMIT\
+    \ 1))\n  FROM metric_entity e\n  WHERE e.id<0 AND (SELECT c.kind FROM metric_catalog\
+    \ c\n    WHERE c.id=(SELECT h.category_id FROM metric_history h\n      WHERE h.parent_id=e.id\
+    \ AND h.valid_at<=b.bound\n      ORDER BY h.valid_at DESC LIMIT 1) LIMIT 1)=b.kind)\
+    \ AS total\nFROM (SELECT 1 AS slot,10 AS bound,1 AS kind\n UNION ALL SELECT 2,25,2\n\
+    \ UNION ALL SELECT 3,NULL,1\n UNION ALL SELECT 4,25,2\n UNION ALL SELECT 5,5,1)\
+    \ b ORDER BY b.slot"
+  syntax: mysql
+  expect:
+    data:
+    - slot: 1
+      total: null
+    - slot: 2
+      total: null
+    - slot: 3
+      total: null
+    - slot: 4
+      total: null
+    - slot: 5
+      total: null
+- name: Empty caller domain keeps nested scalar aggregate NULL (postgresql)
+  sql: "SELECT b.slot,\n (SELECT SUM((SELECT h.amount FROM metric_history h\n   WHERE\
+    \ h.parent_id=e.id AND h.valid_at<=b.bound\n   ORDER BY h.valid_at DESC LIMIT\
+    \ 1))\n  FROM metric_entity e\n  WHERE e.id<0 AND (SELECT c.kind FROM metric_catalog\
+    \ c\n    WHERE c.id=(SELECT h.category_id FROM metric_history h\n      WHERE h.parent_id=e.id\
+    \ AND h.valid_at<=b.bound\n      ORDER BY h.valid_at DESC LIMIT 1) LIMIT 1)=b.kind)\
+    \ AS total\nFROM (SELECT 1 AS slot,10 AS bound,1 AS kind\n UNION ALL SELECT 2,25,2\n\
+    \ UNION ALL SELECT 3,NULL,1\n UNION ALL SELECT 4,25,2\n UNION ALL SELECT 5,5,1)\
+    \ b ORDER BY b.slot"
+  syntax: postgresql
+  expect:
+    data:
+    - slot: 1
+      total: null
+    - slot: 2
+      total: null
+    - slot: 3
+      total: null
+    - slot: 4
+      total: null
+    - slot: 5
+      total: null
+- name: Empty caller domain keeps nested scalar aggregate NULL (tsql)
+  sql: "SELECT b.slot,\n (SELECT SUM((SELECT TOP 1 h.amount FROM metric_history h\n\
+    \   WHERE h.parent_id=e.id AND h.valid_at<=b.bound\n   ORDER BY h.valid_at DESC))\n\
+    \  FROM metric_entity e\n  WHERE e.id<0 AND (SELECT TOP 1 c.kind FROM metric_catalog\
+    \ c\n    WHERE c.id=(SELECT TOP 1 h.category_id FROM metric_history h\n      WHERE\
+    \ h.parent_id=e.id AND h.valid_at<=b.bound\n      ORDER BY h.valid_at DESC))=b.kind)\
+    \ AS total\nFROM (SELECT 1 AS slot,10 AS bound,1 AS kind\n UNION ALL SELECT 2,25,2\n\
+    \ UNION ALL SELECT 3,NULL,1\n UNION ALL SELECT 4,25,2\n UNION ALL SELECT 5,5,1)\
+    \ b ORDER BY b.slot"
+  syntax: tsql
+  expect:
+    data:
+    - slot: 1
+      total: null
+    - slot: 2
+      total: null
+    - slot: 3
+      total: null
+    - slot: 4
+      total: null
+    - slot: 5
+      total: null
 cleanup:
 - sql: DROP TABLE IF EXISTS cache_page_item
 - sql: DROP TABLE IF EXISTS cache_page_asset

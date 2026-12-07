@@ -1226,8 +1226,10 @@ preparing nested stages; no free caller SQL column may enter an inner program. *
 					(define recmap_input (reduce range_candidates
 						(lambda (block candidate) (query_block_with_group_range_recmap block candidate))
 						simplified_input))
-					(define remaining_sources (if (or (not (nil? property_cover)) (equal? contribution_mode (quote delta)) (equal? contribution_mode (quote fresh)))
-						(filter (qb_sources recmap_input) source_is_stage_output?) '()))
+					(define remaining_sources (merge_unique (list
+						(caller_bound_probe_sources_for_block probe_catalog recmap_input planning_session)
+						(if (or (not (nil? property_cover)) (equal? contribution_mode (quote delta)) (equal? contribution_mode (quote fresh)))
+							(filter (qb_sources recmap_input) source_is_stage_output?) '()))))
 					(define mapped_input (if (empty_list? remaining_sources) recmap_input
 						(query_block_with_selected_probe_sources_using probe_catalog remaining_sources recmap_input)))
 					(define mapped_input (query_block_with_invariant_property_values mapped_input property_cover))
@@ -2630,6 +2632,13 @@ consumer admission separately proves those same values exist in its scope. */
 alias directory or an expression list whose first root could be skipped. */
 (define scalar_probe_input_closed? (lambda (stage)
 	(empty_list? (scalar_probe_free_column_refs stage))))
+/* An unclosed bounded input has no unbound preparation domain. This is a
+binding requirement, independent of reuse, cardinality estimates or LIMIT. */
+(define scalar_probe_requires_caller_binding? (lambda (stage)
+	(and (group_stage? stage)
+		(or (scalar_cardinality_probe_contract? stage)
+			(scalar_first_probe_contract? stage) (first_partition_row_stage? stage))
+		(not (scalar_probe_input_closed? stage)))))
 (define scalar_probe_bindings_supported? (lambda (stage) (begin
 	(define lookup (qassoc_get (gs_facts stage) 'lookup-keys '()))
 	(define domain (qassoc_get (gs_facts stage) 'btw2025_domain '()))
