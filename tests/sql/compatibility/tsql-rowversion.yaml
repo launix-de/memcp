@@ -40,21 +40,39 @@ test_cases:
     data:
     - value: 2
   noncritical: true
-- name: Persisted generated source binds the complete trigger argument list
+- name: Generated assignments retain their actual OLD values and complete NEW packet
   scm: |
     (begin
-      (define generated (tsql_compile_generated_trigger "rv"
-        (list "schema" "memcp-tests" "timing" "before_update")))
-      (define parameters (nth (cadr generated) 1))
-      (if (equal? parameters (list (quote old) (quote new) (quote session) (quote tx)))
-        true (error "generated trigger parameters are not bound symbols"))
-      (define result ((eval (cadr generated))
-        (list "id" 5 "val" 6) (list "id" 7 "val" 8 "rv" "old") nil nil))
-      (if (and (equal? (result "id") 7) (equal? (result "val") 8)
-          (equal? (strlen (result "rv")) 8)
-          (not (equal? (bin2hex (result "rv")) "0000000000000000")))
-        true (error "generated trigger lost NEW values or returned a placeholder"))))
+      (define s (newsession))
+      (s "schema" "memcp-tests")
+      (define execute (lambda (sql) (begin
+        (define output (newsession))
+        (with_autocommit s nil nil sql (lambda (tx)
+          (sql_execute_formula s tx
+            (sql_queryplan_compile_formula tx (parse_tsql "memcp-tests" sql nil s tx)
+              (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs)))
+            (lambda (row) (output "row" row)) (lambda fields true) '())))
+        (output "row"))))
+      (define old (execute "SELECT id,val,rv FROM dbo.rv_generated_packet WHERE id=5"))
+      (execute "UPDATE dbo.rv_generated_packet SET id=id+2,val=val+2 WHERE id=5")
+      (define fresh (execute "SELECT id,val,rv FROM dbo.rv_generated_packet WHERE id=7"))
+      (define rows (execute "SELECT COUNT(*) AS n FROM dbo.rv_generated_packet"))
+      (define previous (execute "SELECT COUNT(*) AS n FROM dbo.rv_generated_packet WHERE id=5"))
+      (and (equal? (old "id") 5) (equal? (old "val") 6)
+        (equal? (fresh "id") 7) (equal? (fresh "val") 8)
+        (equal? (strlen (old "rv")) 8) (equal? (strlen (fresh "rv")) 8)
+        (not (equal? (bin2hex (old "rv")) (bin2hex (fresh "rv"))))
+        (not (equal? (bin2hex (fresh "rv")) "0000000000000000"))
+        (equal? (rows "n") 1) (equal? (previous "n") 0)))
   noncritical: true
+  setup:
+  - sql: DROP TABLE IF EXISTS dbo.rv_generated_packet
+  - sql: CREATE TABLE dbo.rv_generated_packet (id INT PRIMARY KEY,val INT,rv ROWVERSION NOT NULL)
+  - sql: INSERT dbo.rv_generated_packet(id,val) VALUES (5,6)
+  cleanup:
+  - sql: DROP TABLE IF EXISTS dbo.rv_generated_packet
+  expect:
+    result: true
 - name: Binary ASCII scalar equality is byte exact
   sql: SELECT CASE WHEN 0x41=0x61 THEN 1 ELSE 0 END AS value
   expect:
