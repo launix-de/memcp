@@ -1226,6 +1226,57 @@ graph can then prepare and join them before evaluating the window aggregate. */
 			(reduce (coalesceNil exprs '()) (lambda (found expr)
 				(or found (expr_refs_alias? default_alias (source_alias src) expr))) false))))))
 
+/* These facts are immutable lookup directories, not additional relational
+producers. Executable operators remain in the canonical query/stage graph. */
+(define logical_stage_catalog_fact? (lambda (key)
+	(or (equal? key (quote stage_catalog)) (equal? key (quote lowering_catalog))
+		(equal? key (quote probe_catalog)))))
+
+/* Keep the semantic operator walk compiled once. Only the small mapper
+captures this analysis's catalog/graph; no recursive local visitor is rebuilt
+for each ordinary SQL compilation. Declaration packets and saved directories
+are data, whereas unknown semantic fact operands remain traversable. */
+(define map_logical_group_stage_facts (lambda (facts transform)
+	(map (coalesceNil facts '()) (lambda (entry)
+		(match entry
+			(cons key values) (if (logical_stage_catalog_fact? key) entry
+				(cons key (map values (lambda (value) (map_logical_group_stages value transform)))))
+			_ entry)))))
+
+(define map_logical_group_stage_source (lambda (src transform)
+	(source_with_join_expr
+		(source_with_relation src (map_logical_group_stages (source_relation src) transform))
+		(map_logical_group_stages (source_join_expr src) transform))))
+
+(define map_logical_group_stages (lambda (node transform)
+	(match node
+		((symbol quote) _literal) node
+		((symbol query-block) schema sources fields condition group having ordering limit offset hidden stages facts)
+		(make_query_block schema
+			(map sources (lambda (source) (map_logical_group_stage_source source transform)))
+			(map_logical_group_stages fields transform) (map_logical_group_stages condition transform)
+			(map_logical_group_stages group transform) (map_logical_group_stages having transform)
+			(map_logical_group_stages ordering transform) (map_logical_group_stages limit transform)
+			(map_logical_group_stages offset transform) (map_logical_group_stages hidden transform)
+			(map stages (lambda (stage) (map_logical_group_stages stage transform)))
+			(map_logical_group_stage_facts facts transform))
+		((symbol group-stage) id input domain keys aggregates having output ordering limit offset facts)
+		(transform (make_group_stage id (if (source_is_base_table? input)
+			(map_logical_group_stage_source input transform) (map_logical_group_stages input transform))
+			(map_logical_group_stages domain transform) (map_logical_group_stages keys transform)
+			(map_logical_group_stages aggregates transform) (map_logical_group_stages having transform)
+			(map_logical_group_stages output transform) (map_logical_group_stages ordering transform)
+			(map_logical_group_stages limit transform) (map_logical_group_stages offset transform)
+			(map_logical_group_stage_facts facts transform)))
+		((symbol union-block) mode branches ordering limit offset facts)
+		(make_union_block mode (map branches (lambda (branch) (map_logical_group_stages branch transform)))
+			(map_logical_group_stages ordering transform) (map_logical_group_stages limit transform)
+			(map_logical_group_stages offset transform) (map_logical_group_stage_facts facts transform))
+		(cons head tail) (cons (map_logical_group_stages head transform)
+			(map tail (lambda (item) (map_logical_group_stages item transform))))
+		_ node)))
+
+
 /* Collect bound source aliases once. Join pruning must not rescan a wide
 projection for every source; that turns read-model queries into O(N^2) planner
 work before decorrelation has even started. */
