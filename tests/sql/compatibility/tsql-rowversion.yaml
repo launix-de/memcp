@@ -203,59 +203,12 @@ test_cases:
   expect:
     error: true
 - name: Optimistic rowversion predicates reject ASCII-case-flipped bytes
-  scm: |
-    (begin
-      (define s (newsession))
-      (s "schema" "memcp-tests")
-      (define execute (lambda (sql) (begin
-        (define output (newsession))
-        (with_autocommit s nil nil sql (lambda (tx)
-          (sql_execute_formula s tx
-            (sql_queryplan_compile_formula tx (parse_tsql "memcp-tests" sql nil s tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs)))
-            (lambda (row) (output "row" row)) (lambda fields true) '())))
-        (output "row"))))
-      (define seek (lambda (remaining) (begin
-        (if (<= remaining 0) (error "could not reach a rowversion with an ASCII uppercase byte") true)
-        (define row (execute "SELECT rv,val FROM dbo.tsql_rowversion_data WHERE id=1"))
-        (define last (substr (row "rv") 7 1))
-        (if (and (has? '("A" "B" "C" "D" "E" "F" "G" "H" "I" "J" "K" "L" "M" "N" "O" "P" "Q" "R" "S" "T" "U" "V" "W" "X" "Y" "Z") last)
-            (not (equal? last (toLower last)))) row
-          (begin (execute "UPDATE dbo.tsql_rowversion_data SET val=val WHERE id=1") (seek (- remaining 1)))))))
-      (define before (seek 512))
-      (define wrong (concat (substr (before "rv") 0 7) (toLower (substr (before "rv") 7 1))))
-      (s "tsql_bound:previous" true)
-      (s "tsql_param_type:previous" '("BINARY" 8))
-      (s "tsql_param:previous" wrong)
-      (execute "UPDATE dbo.tsql_rowversion_data SET val=99 WHERE id=1 AND rv=@previous")
-      (define after (execute "SELECT rv,val FROM dbo.tsql_rowversion_data WHERE id=1"))
-      (if (and (equal? (before "val") (after "val"))
-          (equal? (base64_encode (before "rv")) (base64_encode (after "rv")))) true
-        (error "binary optimistic predicate case-folded the stale token"))))
+  scm: "(begin\n  (define s (newsession))\n  (s \"schema\" \"memcp-tests\")\n  (define execute (lambda (sql) (begin\n    (define output (newsession))\n    (with_autocommit s nil nil sql (lambda (tx)\n      (sql_execute_formula s tx\n        (sql_queryplan_compile_formula tx (parse_tsql \"memcp-tests\" sql nil s tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs)))\n        (lambda (row) (output \"row\" row)) (lambda fields true) '())))\n    (output \"row\"))))\n  (define seek (lambda (remaining) (begin\n    (if (<= remaining 0) (error \"could not reach a rowversion with an ASCII uppercase byte\") true)\n    (define row (execute \"SELECT rv,val FROM dbo.tsql_rowversion_data WHERE id=1\"))\n    (define last (substr (row \"rv\") 7 1))\n    (if (and (has? '(\"A\" \"B\" \"C\" \"D\" \"E\" \"F\" \"G\" \"H\" \"I\" \"J\" \"K\" \"L\" \"M\" \"N\" \"O\" \"P\" \"Q\" \"R\" \"S\" \"T\" \"U\" \"V\" \"W\" \"X\" \"Y\" \"Z\") last)\n        (not (equal?\
+    \ last (toLower last)))) row\n      (begin (execute \"UPDATE dbo.tsql_rowversion_data SET val=val WHERE id=1\") (seek (- remaining 1)))))))\n  (define before (seek 512))\n  (define wrong (concat (substr (before \"rv\") 0 7) (toLower (substr (before \"rv\") 7 1))))\n  (tds_bind_parameters s (tds_bind_declarations \"memcp-tests\" \"@previous BINARY(8)\")\n    (list (list \"name\" \"previous\" \"flags\" 0 \"type\" (list \"kind\" 173 \"size\" 8) \"value\" wrong)))\n  (execute \"UPDATE dbo.tsql_rowversion_data SET val=99 WHERE id=1 AND rv=@previous\")\n  (define after (execute \"SELECT rv,val FROM dbo.tsql_rowversion_data WHERE id=1\"))\n  (if (and (equal? (before \"val\") (after \"val\"))\n      (equal? (base64_encode (before \"rv\")) (base64_encode (after \"rv\")))) true\n    (error \"binary optimistic predicate case-folded the stale token\")))\n"
   noncritical: true
 - name: No-op update stores a generated token after an ASCII-case counter gap
-  scm: |
-    (begin
-      (define s (newsession))
-      (s "schema" "memcp-tests")
-      (define execute (lambda (sql) (begin
-        (define output (newsession))
-        (define affected (with_autocommit s nil nil sql (lambda (tx)
-          (sql_execute_formula s tx
-            (sql_queryplan_compile_formula tx (parse_tsql "memcp-tests" sql nil s tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs)))
-            (lambda (row) (output "row" row)) (lambda fields true) '()))))
-        (coalesceNil (output "row") affected))))
-      (define before (execute "SELECT rv,val FROM dbo.tsql_rowversion_data WHERE id=1"))
-      (define expected (concat (substr (before "rv") 0 7) (toLower (substr (before "rv") 7 1))))
-      (if (equal? (bin2hex expected) (bin2hex (before "rv")))
-        (error "counter-gap fixture lacks an ASCII uppercase token") true)
-      (define consumed (reduce (produceN 31) (lambda (count _)
-        (begin (next_sequence_token "memcp-tests") (+ count 1))) 0))
-      (if (equal? consumed 31) true (error "counter-gap fixture did not consume 31 values"))
-      (define affected (execute "UPDATE dbo.tsql_rowversion_data SET val=val WHERE id=1"))
-      (define after (execute "SELECT rv,val FROM dbo.tsql_rowversion_data WHERE id=1"))
-      (if (and (equal? affected 1) (equal? (before "val") (after "val"))
-          (equal? (bin2hex expected) (bin2hex (after "rv"))))
-        true (error "no-op UPDATE discarded the byte-distinct generated token"))))
+  scm: "(begin\n  (define s (newsession))\n  (s \"schema\" \"memcp-tests\")\n  (define execute (lambda (sql) (begin\n    (define output (newsession))\n    (define affected (with_autocommit s nil nil sql (lambda (tx)\n      (sql_execute_formula s tx\n        (sql_queryplan_compile_formula tx (parse_tsql \"memcp-tests\" sql nil s tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs)))\n        (lambda (row) (output \"row\" row)) (lambda fields true) '()))))\n    (coalesceNil (output \"row\") affected))))\n  (define before (execute \"SELECT rv,val FROM dbo.tsql_rowversion_data WHERE id=1\"))\n  (define expected (concat (substr (before \"rv\") 0 7) (toLower (substr (before \"rv\") 7 1))))\n  (if (equal? (bin2hex expected) (bin2hex (before \"rv\")))\n    (error \"counter-gap fixture lacks an ASCII uppercase token\") true)\n  (define consumed (with_autocommit s nil nil \"rowversion counter-gap fixture\" (lambda (tx)\n    (reduce (produceN 31)\
+    \ (lambda (count _)\n      (begin (tsql_next_rowversion \"memcp-tests\" tx) (+ count 1))) 0))))\n  (if (equal? consumed 31) true (error \"counter-gap fixture did not consume 31 values\"))\n  (define affected (execute \"UPDATE dbo.tsql_rowversion_data SET val=val WHERE id=1\"))\n  (define after (execute \"SELECT rv,val FROM dbo.tsql_rowversion_data WHERE id=1\"))\n  (if (and (equal? affected 1) (equal? (before \"val\") (after \"val\"))\n      (equal? (bin2hex expected) (bin2hex (after \"rv\"))))\n    true (error \"no-op UPDATE discarded the byte-distinct generated token: \" (json_encode\n    (list \"affected\" affected \"consumed\" consumed \"before\" (bin2hex (before \"rv\"))\n      \"expected\" (bin2hex expected) \"after\" (bin2hex (after \"rv\"))\n      \"old_value\" (before \"val\") \"new_value\" (after \"val\"))))))\n"
   noncritical: true
 - name: Timestamp synonym creates a generated binary column
   sql: CREATE TABLE dbo.tsql_timestamp_data (id INT,v TIMESTAMP)
@@ -263,35 +216,8 @@ test_cases:
   scm: "(with_query_request (newsession) nil 0 \"rowversion declaration fixture\" \"cursor-stability\"\n  (lambda (statement)\n    (statement \"rowversion declaration fixture\" false (lambda (tx) (begin\n      (define col (tsql_column_description \"memcp-tests\" \"tsql_timestamp_data\" \"v\" true nil tx))\n      (if (and col (equal?? (col \"RawType\") \"ROWVERSION\") (equal? (tsql_declared_byte_length col) 8))\n        true (error \"timestamp became a temporal column\")))))))\n"
   noncritical: true
 - name: Generated row versions advance on no-op update and reject stale optimistic writers
-  scm: |
-    (begin
-      (define s (newsession))
-      (s "schema" "memcp-tests")
-      (define execute (lambda (sql) (begin
-        (define output (newsession))
-        (with_autocommit s nil nil sql (lambda (tx)
-          (sql_execute_formula s tx
-            (sql_queryplan_compile_formula tx
-              (parse_tsql "memcp-tests" sql nil s tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs)))
-            (lambda (row) (output "row" row)) (lambda fields true) '())))
-        (output "row"))))
-      (define before (execute "SELECT rv FROM dbo.tsql_rowversion_data WHERE id=1"))
-      (execute "UPDATE dbo.tsql_rowversion_data SET val=val WHERE id=1")
-      (define after (execute "SELECT rv FROM dbo.tsql_rowversion_data WHERE id=1"))
-      (if (or (not (equal? (strlen (before "rv")) 8))
-          (equal?? (base64_encode (before "rv")) (base64_encode (after "rv"))))
-        (error "no-op UPDATE failed to advance binary rowversion") true)
-      (s "tsql_bound:previous" true)
-      (s "tsql_param:previous" (before "rv"))
-      (execute "UPDATE dbo.tsql_rowversion_data SET val=99 WHERE id=1 AND rv=@previous")
-      (define stale (execute "SELECT val,rv FROM dbo.tsql_rowversion_data WHERE id=1"))
-      (if (not (equal? (stale "val") 10)) (error "stale optimistic writer modified row") true)
-      (s "tsql_param:previous" (after "rv"))
-      (execute "UPDATE dbo.tsql_rowversion_data SET val=42 WHERE id=1 AND rv=@previous")
-      (define fresh (execute "SELECT val,rv FROM dbo.tsql_rowversion_data WHERE id=1"))
-      (if (or (not (equal? (fresh "val") 42))
-          (equal?? (base64_encode (fresh "rv")) (base64_encode (after "rv"))))
-        (error "current optimistic writer failed") true)))
+  scm: "(begin\n  (define s (newsession))\n  (s \"schema\" \"memcp-tests\")\n  (define execute (lambda (sql) (begin\n    (define output (newsession))\n    (with_autocommit s nil nil sql (lambda (tx)\n      (sql_execute_formula s tx\n        (sql_queryplan_compile_formula tx\n          (parse_tsql \"memcp-tests\" sql nil s tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs)))\n        (lambda (row) (output \"row\" row)) (lambda fields true) '())))\n    (output \"row\"))))\n  (define before (execute \"SELECT rv FROM dbo.tsql_rowversion_data WHERE id=1\"))\n  (execute \"UPDATE dbo.tsql_rowversion_data SET val=val WHERE id=1\")\n  (define after (execute \"SELECT rv FROM dbo.tsql_rowversion_data WHERE id=1\"))\n  (if (or (not (equal? (strlen (before \"rv\")) 8))\n      (equal?? (base64_encode (before \"rv\")) (base64_encode (after \"rv\"))))\n    (error \"no-op UPDATE failed to advance binary rowversion\") true)\n  (tds_bind_parameters s (tds_bind_declarations\
+    \ \"memcp-tests\" \"@previous BINARY(8)\")\n    (list (list \"name\" \"previous\" \"flags\" 0 \"type\" (list \"kind\" 173 \"size\" 8) \"value\" (before \"rv\"))))\n  (execute \"UPDATE dbo.tsql_rowversion_data SET val=99 WHERE id=1 AND rv=@previous\")\n  (define stale (execute \"SELECT val,rv FROM dbo.tsql_rowversion_data WHERE id=1\"))\n  (if (not (equal? (stale \"val\") 10)) (error \"stale optimistic writer modified row\") true)\n  (tds_bind_parameters s (tds_bind_declarations \"memcp-tests\" \"@previous BINARY(8)\")\n    (list (list \"name\" \"previous\" \"flags\" 0 \"type\" (list \"kind\" 173 \"size\" 8) \"value\" (after \"rv\"))))\n  (execute \"UPDATE dbo.tsql_rowversion_data SET val=42 WHERE id=1 AND rv=@previous\")\n  (define fresh (execute \"SELECT val,rv FROM dbo.tsql_rowversion_data WHERE id=1\"))\n  (if (or (not (equal? (fresh \"val\") 42))\n      (equal?? (base64_encode (fresh \"rv\")) (base64_encode (after \"rv\"))))\n    (error \"current optimistic writer failed\") true))\n"
   noncritical: true
 - name: Rollback restores the row but never reuses consumed versions
   scm: |
