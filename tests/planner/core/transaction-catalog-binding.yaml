@@ -153,20 +153,36 @@ test_cases:
       label: first
     - id: 2
       label: second
-- name: Opaque native defaults are rejected before logical SQL binding
-  scm: "(begin\n  (define s (newsession))\n  (define scope (new_relation_scope s))\n  (createtable \"memcp-tests\" \"catalog_opaque_default\"\
-    \n    (list (list \"column\" \"value\" \"ANY\" '()\n      (list \"default\" (lambda () 7))))\n    (list \"engine\" \"\
-    memory\" \"ephemeral\" true \"scope\" scope) false nil)\n  (define denied (try (lambda () (begin\n    (parse_sql \"memcp-tests\"\
-    \ \"SELECT * FROM catalog_opaque_default\" nil (newsession) nil) false))\n    (lambda (failure) (regexp_test (concat failure)\
-    \ \"opaque native value\"))))\n  (close_relation_scope scope)\n  denied)\n"
+- name: Opaque defaults are rejected by full metadata and excluded from read binding
+  scm: "(begin\n\t(define s (newsession))\n\t(define scope (new_relation_scope s))\n\t(createtable \"memcp-tests\"\
+    \ \"catalog_opaque_default\"\n\t\t(list (list \"column\" \"value\" \"ANY\" '()\n\t\t\t(list \"default\" (lambda\
+    \ () 7))))\n\t\t(list \"engine\" \"memory\" \"ephemeral\" true \"scope\" scope) false nil)\n\t(define target\
+    \ (table \"memcp-tests\" false \"catalog_opaque_default\" false nil))\n\t(define native_column (show target\
+    \ \"column\" \"value\"))\n\t(define denied (try (lambda () (begin (sql_column_declaration native_column) false))\n\
+    \t\t(lambda (failure) (regexp_test (concat failure) \"opaque native value\"))))\n\t(define bound (sql_bind_catalog_declarations\n\
+    \t\t(make_query_block \"memcp-tests\"\n\t\t\t(list (list \"r\" \"memcp-tests\" \"catalog_opaque_default\" false\
+    \ nil nil))\n\t\t\t(list \"value\" (list 'get_column \"r\" false \"value\" false))\n\t\t\ttrue nil nil nil nil\
+    \ nil nil nil nil) nil nil))\n\t(define source (source_declarations (car (qb_sources bound))))\n\t(define read_column\
+    \ (source_column_declaration (car (qb_sources bound)) \"value\" false))\n\t(define safe (and (not (has_assoc?\
+    \ read_column \"Default\"))\n\t\t(expression_equal? source (sql_declaration_data source))))\n\t(parse_sql \"\
+    memcp-tests\" \"SELECT * FROM catalog_opaque_default\" nil (newsession) nil)\n\t(close_relation_scope scope)\n\
+    \t(and denied safe))\n"
   expect:
     result: true
-- name: Nested native resource defaults cannot enter logical source facts
-  scm: "(begin\n  (define s (newsession))\n  (define scope (new_relation_scope s))\n  (createtable \"memcp-tests\" \"catalog_nested_default\"\
-    \n    (list (list \"column\" \"value\" \"ANY\" '()\n      (list \"default\" (list \"container\" (newcachemap)))))\n  \
-    \  (list \"engine\" \"memory\" \"ephemeral\" true \"scope\" scope) false nil)\n  (define denied (try (lambda () (begin\n\
-    \    (parse_psql \"memcp-tests\" \"SELECT * FROM catalog_nested_default\" nil (newsession) nil) false))\n    (lambda (failure)\
-    \ (regexp_test (concat failure) \"opaque native value\"))))\n  (close_relation_scope scope)\n  denied)\n"
+- name: Nested native resources are rejected by full metadata and excluded from read binding
+  scm: "(begin\n\t(define s (newsession))\n\t(define scope (new_relation_scope s))\n\t(createtable \"memcp-tests\"\
+    \ \"catalog_nested_default\"\n\t\t(list (list \"column\" \"value\" \"ANY\" '()\n\t\t\t(list \"default\" (list\
+    \ \"container\" (newcachemap)))))\n\t\t(list \"engine\" \"memory\" \"ephemeral\" true \"scope\" scope) false\
+    \ nil)\n\t(define target (table \"memcp-tests\" false \"catalog_nested_default\" false nil))\n\t(define native_column\
+    \ (show target \"column\" \"value\"))\n\t(define denied (try (lambda () (begin (sql_column_declaration native_column)\
+    \ false))\n\t\t(lambda (failure) (regexp_test (concat failure) \"opaque native value\"))))\n\t(define bound\
+    \ (sql_bind_catalog_declarations\n\t\t(make_query_block \"memcp-tests\"\n\t\t\t(list (list \"r\" \"memcp-tests\"\
+    \ \"catalog_nested_default\" false nil nil))\n\t\t\t(list \"value\" (list 'get_column \"r\" false \"value\"\
+    \ false))\n\t\t\ttrue nil nil nil nil nil nil nil nil) nil nil))\n\t(define source (source_declarations (car\
+    \ (qb_sources bound))))\n\t(define read_column (source_column_declaration (car (qb_sources bound)) \"value\"\
+    \ false))\n\t(define safe (and (not (has_assoc? read_column \"Default\"))\n\t\t(expression_equal? source (sql_declaration_data\
+    \ source))))\n\t(parse_psql \"memcp-tests\" \"SELECT * FROM catalog_nested_default\" nil (newsession) nil)\n\
+    \t(close_relation_scope scope)\n\t(and denied safe))\n"
   expect:
     result: true
 - name: Semantic declaration copying retains pure recursively nested scalar values
@@ -257,15 +273,22 @@ test_cases:
     - 1
     - 2
 - name: One compile keeps its immutable facts while its live guard observes a new declaration
-  scm: "(begin\n  (define s (newsession)) (s \"username\" \"root\")\n  (define planning (sql_queryplan_compile_session s nil))\n\
-    \  (define query (make_query_block \"memcp-tests\"\n    (list (list \"r\" \"memcp-tests\" \"catalog_binding_rows\" false\
-    \ nil nil))\n    (list \"label\" (list 'get_column \"r\" false \"label\" false))\n    true nil nil nil nil nil nil nil\
-    \ nil))\n  (define first (sql_bind_catalog_declarations query nil planning))\n  (define original (source_declarations\
-    \ (car (qb_sources first))))\n  (altercolumn (table \"memcp-tests\" false \"catalog_binding_rows\" false nil)\n    \"\
-    label\" \"dimensions\" '(109))\n  (define second (sql_bind_catalog_declarations first nil planning))\n  (define guard\
-    \ (sql_queryplan_compile_formula nil (sql_queryplan_guard_from_session planning) (list 'session 'tx 'resultrow 'resultfields)))\n\
-    \  (and (identical? original (source_declarations (car (qb_sources second))))\n    (not (guard s nil (lambda (_row) true)\
-    \ (lambda args true)))))\n"
+  scm: "(begin\n\t(define s (newsession)) (s \"username\" \"root\")\n\t(define planning (sql_queryplan_compile_session\
+    \ s nil))\n\t(define query (make_query_block \"memcp-tests\"\n\t\t(list (list \"r\" \"memcp-tests\" \"catalog_binding_rows\"\
+    \ false nil nil))\n\t\t(list \"label\" (list 'get_column \"r\" false \"label\" false))\n\t\ttrue nil nil nil\
+    \ nil nil nil nil nil))\n\t(define first (sql_bind_catalog_declarations query nil planning))\n\t(define original\
+    \ (source_column_declaration (car (qb_sources first)) \"label\" false))\n\t(tsql_target_column_declaration \"\
+    memcp-tests\" \"catalog_binding_rows\" \"label\" planning nil)\n\t(define guard (sql_queryplan_compile_formula\
+    \ nil (sql_queryplan_guard_from_session planning)\n\t\t(list 'session 'tx 'resultrow 'resultfields)))\n\t(define\
+    \ before (guard s nil (lambda (_row) true) (lambda args true)))\n\t(altercolumn (table \"memcp-tests\" false\
+    \ \"catalog_binding_rows\" false nil)\n\t\t\"label\" \"dimensions\" '(109))\n\t(define fresh_planning (sql_queryplan_compile_session\
+    \ s nil))\n\t(define second (sql_bind_catalog_declarations first nil fresh_planning))\n\t(define current (source_column_declaration\
+    \ (car (qb_sources second)) \"label\" false))\n\t(tsql_target_column_declaration \"memcp-tests\" \"catalog_binding_rows\"\
+    \ \"label\" fresh_planning nil)\n\t(define fresh_guard (sql_queryplan_compile_formula nil (sql_queryplan_guard_from_session\
+    \ fresh_planning)\n\t\t(list 'session 'tx 'resultrow 'resultfields)))\n\t(and before (equal? (original \"Dimensions\"\
+    ) '(83))\n\t\t(equal? (current \"Dimensions\") '(109))\n\t\t(not (identical? original current))\n\t\t(not (guard\
+    \ s nil (lambda (_row) true) (lambda args true)))\n\t\t(fresh_guard s nil (lambda (_row) true) (lambda args\
+    \ true))))\n"
   expect:
     result: true
 - name: CTE star exports are bound before their outer consumer
@@ -285,15 +308,16 @@ test_cases:
       display_value: first
     - key_value: 2
       display_value: second
-- name: A live guard rejects opaque changed defaults without invoking them
-  scm: "(begin\n  (define s (newsession)) (define scope (new_relation_scope s))\n  (createtable \"memcp-tests\" \"catalog_live_opaque\"\
-    \n    (list (list \"column\" \"value\" \"ANY\" '() (list \"default\" 7)))\n    (list \"engine\" \"memory\" \"ephemeral\"\
-    \ true \"scope\" scope) false nil)\n  (define expected (sql_relation_declarations \"memcp-tests\" \"catalog_live_opaque\"\
-    \ nil))\n  (altercolumn (table \"memcp-tests\" false \"catalog_live_opaque\" false nil)\n    \"value\" \"default\" (lambda\
-    \ () (error \"opaque default must never execute\")))\n  (define mismatch (not (sql_relation_declarations_match?\n    \"\
-    memcp-tests\" \"catalog_live_opaque\" nil expected)))\n  (define denied (try (lambda () (begin\n    (parse_sql \"memcp-tests\"\
-    \ \"SELECT value FROM catalog_live_opaque\" nil (newsession) nil) false))\n    (lambda (failure) (regexp_test (concat\
-    \ failure) \"opaque native value\"))))\n  (close_relation_scope scope)\n  (and mismatch denied))\n"
+- name: Changed opaque defaults stay outside cursor contracts and cannot enter full metadata
+  scm: "(begin\n\t(define s (newsession)) (define scope (new_relation_scope s))\n\t(createtable \"memcp-tests\"\
+    \ \"catalog_live_opaque\"\n\t\t(list (list \"column\" \"value\" \"ANY\" '() (list \"default\" 7)))\n\t\t(list\
+    \ \"engine\" \"memory\" \"ephemeral\" true \"scope\" scope) false nil)\n\t(define target (table \"memcp-tests\"\
+    \ false \"catalog_live_opaque\" false nil))\n\t(define expected (sql_relation_local_declarations \"memcp-tests\"\
+    \ \"catalog_live_opaque\" nil))\n\t(altercolumn target \"value\" \"default\" (lambda () (error \"opaque default\
+    \ must never execute\")))\n\t(define read_unchanged (sql_relation_local_declarations_match?\n\t\t\"memcp-tests\"\
+    \ \"catalog_live_opaque\" nil expected '(\"columns\" \"constraints\")))\n\t(define denied (try (lambda () (begin\n\
+    \t\t(sql_column_declaration (show target \"column\" \"value\")) false))\n\t\t(lambda (failure) (regexp_test\
+    \ (concat failure) \"opaque native value\"))))\n\t(close_relation_scope scope)\n\t(and read_unchanged denied))\n"
   expect:
     result: true
 - name: SQL and PSQL cold plans bind unpublished declarations with their native owner
@@ -314,25 +338,28 @@ test_cases:
     \ 0)))\n"
   expect:
     result: true
-- name: Every consumed semantic field participates in live declaration guards
-  scm: "(begin\n  (define expected (sql_relation_declarations \"memcp-tests\" \"catalog_binding_rows\" nil))\n  (define columns\
-    \ (expected \"columns\"))\n  (define first (car columns))\n  (and (sql_relation_declarations_match? \"memcp-tests\" \"\
-    catalog_binding_rows\" nil expected)\n    (reduce sql_semantic_column_fields (lambda (all_changed key)\n      (begin\n\
-    \        (define changed_column (map (produceN (count first)) (lambda (index)\n          (if (and (equal? (mod index 2)\
-    \ 1) (equal? (nth first (- index 1)) key))\n            (list \"changed declaration\" key) (nth first index)))))\n   \
-    \     (define changed (list \"columns\" (cons changed_column (cdr columns))\n          \"constraints\" (expected \"constraints\"\
-    ) \"references\" (expected \"references\")))\n        (and all_changed (not (sql_relation_declarations_match?\n      \
-    \    \"memcp-tests\" \"catalog_binding_rows\" nil changed))))) true)))\n"
+- name: Every consumed cursor field participates in live declaration comparisons
+  scm: "(begin\n\t(define expected (sql_relation_local_declarations \"memcp-tests\" \"catalog_binding_rows\" nil))\n\
+    \t(define columns (expected \"columns\"))\n\t(define first (car columns))\n\t(and (sql_relation_local_declarations_match?\
+    \ \"memcp-tests\" \"catalog_binding_rows\" nil\n\t\texpected '(\"columns\" \"constraints\"))\n\t\t(reduce sql_source_column_fields\
+    \ (lambda (all_changed key)\n\t\t\t(begin\n\t\t\t\t(define changed_column (map (produceN (count first)) (lambda\
+    \ (index)\n\t\t\t\t\t(if (and (equal? (mod index 2) 1) (equal? (nth first (- index 1)) key))\n\t\t\t\t\t\t(list\
+    \ \"changed declaration\" key) (nth first index)))))\n\t\t\t\t(define changed (merge (list\n\t\t\t\t\t(filter_assoc\
+    \ expected (lambda (key _value) (not (equal? key \"columns\"))))\n\t\t\t\t\t(list \"columns\" (cons changed_column\
+    \ (cdr columns))))))\n\t\t\t\t(and all_changed (not (sql_relation_local_declarations_match?\n\t\t\t\t\t\"memcp-tests\"\
+    \ \"catalog_binding_rows\" nil changed '(\"columns\" \"constraints\")))))) true)))\n"
   expect:
     result: true
-- name: Live declaration comparisons keep boolean and null defaults distinct
-  scm: "(begin\n  (define scope (new_relation_scope (newsession)))\n  (createtable \"memcp-tests\" \"catalog_guard_null_default\"\
-    \n    (list (list \"column\" \"value\" \"ANY\" '() '()))\n    (list \"engine\" \"memory\" \"ephemeral\" true \"scope\"\
-    \ scope) false nil)\n  (define target (table \"memcp-tests\" false \"catalog_guard_null_default\" false nil))\n  (define\
-    \ expected (sql_relation_declarations \"memcp-tests\" \"catalog_guard_null_default\" nil))\n  (define before (sql_relation_declarations_match?\
-    \ \"memcp-tests\" \"catalog_guard_null_default\" nil expected))\n  (altercolumn target \"value\" \"default\" false)\n\
-    \  (define changed (not (sql_relation_declarations_match? \"memcp-tests\" \"catalog_guard_null_default\" nil expected)))\n\
-    \  (close_relation_scope scope)\n  (and before changed))\n"
+- name: Full metadata keeps boolean and null defaults distinct from read profiles
+  scm: "(begin\n\t(define scope (new_relation_scope (newsession)))\n\t(createtable \"memcp-tests\" \"catalog_guard_null_default\"\
+    \n\t\t(list (list \"column\" \"value\" \"ANY\" '() '()))\n\t\t(list \"engine\" \"memory\" \"ephemeral\" true\
+    \ \"scope\" scope) false nil)\n\t(define target (table \"memcp-tests\" false \"catalog_guard_null_default\"\
+    \ false nil))\n\t(define expected (sql_relation_local_declarations \"memcp-tests\" \"catalog_guard_null_default\"\
+    \ nil))\n\t(define before (sql_column_declaration (show target \"column\" \"value\")))\n\t(altercolumn target\
+    \ \"value\" \"default\" false)\n\t(define after (sql_column_declaration (show target \"column\" \"value\")))\n\
+    \t(define answer (and (nil? (before \"Default\")) (identical? (after \"Default\") false)\n\t\t(not (expression_equal?\
+    \ before after))\n\t\t(sql_relation_local_declarations_match? \"memcp-tests\" \"catalog_guard_null_default\"\
+    \ nil\n\t\t\texpected '(\"columns\" \"constraints\"))))\n\t(close_relation_scope scope) answer)\n"
   expect:
     result: true
 - name: Native declarations retain one schema description through statistics refresh
