@@ -1010,7 +1010,11 @@ arithmetic; leave expressions containing columns or functions untouched. */
 				(define typeparams psql_column_attributes)
 			) (lambda (id) '((quote createcolumn) '('table schema false id false) col type dimensions (cons 'list (sql_add_column_attributes typeparams)))))
 			(parser '((atom "OWNER" true) (atom "TO" true) (define owner psql_identifier)) (lambda (id) true))
-			(parser '((atom "DROP" true) (atom "CONSTRAINT" true) (define cname psql_identifier)) (lambda (id) true))
+			(parser '((atom "DROP" true) (atom "CONSTRAINT" true)
+				(define if_exists (? (atom "IF" true) (atom "EXISTS" true))) (define cname psql_identifier))
+				(lambda (id) '('sql_constraint_drop_result
+					'('or '('dropforeignkey '('table schema false id false) cname)
+						'('dropkey '('table schema false id false) cname)) cname (if if_exists true false))))
 			(parser '((atom "DROP" true) (? (atom "COLUMN" true)) (define col psql_identifier)) (lambda (id) '((quote altertable) '('table schema false id false) "drop" col)))
 			(parser '((atom "ENGINE" true) "=" (atom "MEMORY" true)) (lambda (id) '((quote altertable) '('table schema false id false) "engine" "memory")))
 			(parser '((atom "ENGINE" true) "=" (atom "CACHE" true)) (lambda (id) '((quote altertable) '('table schema false id false) "engine" "cache")))
@@ -1030,7 +1034,8 @@ arithmetic; leave expressions containing columns or functions untouched. */
 				(parser '((atom "COLLATE" true) (define coll psql_identifier)) (lambda (col) (lambda (id) '((quote altercolumn) '('table schema false id false) col "collation" coll))))
 			))) (body col))
 		) ","))
-	) (cons '!begin (map alters (lambda (alter) (alter id))))))
+	) (begin (if policy (policy schema id true) true)
+		(cons '!begin (map alters (lambda (alter) (alter id)))))))
 
 	/* TODO: ignore comments wherever they occur --> Lexer */
 	(define p (parser (or

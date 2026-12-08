@@ -1931,11 +1931,12 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 			(parser '((atom "ADD" true) (or (atom "KEY" true) (atom "INDEX" true)) sql_identifier "(" (+ (parser '((define col sql_identifier) (? "(" sql_int ")")) col) ",") ")" (? (atom "USING" true) (atom "BTREE" true))) (lambda (id) true)) /* ignore index definitions */
 			(parser '((atom "ADD" true) (atom "FULLTEXT" true) (? (atom "INDEX" true)) (? sql_identifier) "(" (+ sql_identifier ",") ")") (lambda (id) true)) /* ignore fulltext index */
 			(parser '((atom "ADD" true) (? (atom "CONSTRAINT" true) (define cname (? sql_identifier))) (atom "FOREIGN" true) (atom "KEY" true) (? (define fkname sql_identifier)) "(" (define cols1 (+ sql_identifier ",")) ")" (atom "REFERENCES" true) (define tbl2 sql_identifier) "(" (define cols2 (+ sql_identifier ",")) ")" (? (atom "ON" true) (atom "UPDATE" true) (define updatemode sql_foreign_key_mode)) (? (atom "ON" true) (atom "DELETE" true) (define deletemode sql_foreign_key_mode))) (lambda (id) '('createforeignkey '('table schema false id false) (coalesce cname fkname (concat id "_" (car cols1) "_fk")) (cons (quote list) cols1) '('table schema false tbl2 false) (cons (quote list) cols2) updatemode deletemode)))
-			(parser '((atom "DROP" true) (atom "FOREIGN" true) (atom "KEY" true) (define fk sql_identifier)) (lambda (id) '('dropforeignkey '('table schema false id false) fk)))
-			(parser '((atom "DROP" true) (atom "CONSTRAINT" true) (define fk sql_identifier)) (lambda (id) '('or '('dropforeignkey '('table schema false id false) fk) '('dropkey '('table schema false id false) fk))))
+			(parser '((atom "DROP" true) (atom "FOREIGN" true) (atom "KEY" true) (define fk sql_identifier)) (lambda (id) '('sql_constraint_drop_result '('dropforeignkey '('table schema false id false) fk) fk false)))
+			(parser '((atom "DROP" true) (atom "CONSTRAINT" true) (define fk sql_identifier)) (lambda (id) '('sql_constraint_drop_result '('or '('dropforeignkey '('table schema false id false) fk) '('dropkey '('table schema false id false) fk)) fk false)))
 			(parser '((atom "DROP" true) (atom "PRIMARY" true) (atom "KEY" true)) (lambda (id) true))
 			(parser '((atom "DROP" true) (atom "INDEX" true) (define idx sql_identifier))
-				(lambda (id) (list (quote dropkey) (list (quote table) schema false id false) idx)))
+				(lambda (id) (list (quote sql_constraint_drop_result)
+					(list (quote dropkey) (list (quote table) schema false id false) idx) idx false)))
 			(parser '((atom "ADD" true) (?(atom "COLUMN" true))
 				(define col sql_identifier)
 				(define type sql_column_type)
@@ -2345,8 +2346,10 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 			(define target (or
 				(parser '((define schema2 sql_identifier) "." (define tbl sql_identifier)) '(schema2 tbl))
 				(parser (define tbl sql_identifier) '(nil tbl)))))
-			(match target '(schema2 tbl)
-				(list (quote dropkey) (list (quote table) (coalesce schema2 schema) false tbl false) idx)))
+			(match target '(schema2 tbl) (begin
+				(if policy (policy (coalesce schema2 schema) tbl true) true)
+				(list (quote sql_constraint_drop_result)
+					(list (quote dropkey) (list (quote table) (coalesce schema2 schema) false tbl false) idx) idx false))))
 
 		/* CREATE TRIGGER syntax */
 		/* body from sql_trigger_body is (raw_sql parsed_body) due to capture wrapper */
