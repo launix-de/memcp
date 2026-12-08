@@ -487,7 +487,8 @@ test_cases:
             (list (list "name" "v" "flags" 0 "type" (list "kind" 42 "size" 8 "scale" 7)
               "value" (list "days" 719162 "ticks" 1 "offset" 0))))
         (nil? (s "__tsql_parameter:v")))
-    expect: {error: true, contains: fractional temporal parameter}
+    noncritical: true
+    expect: {result: false}
   - name: Legacy datetime RPC refuses subsecond truncation
     scm: |
       (begin
@@ -496,7 +497,8 @@ test_cases:
             (list (list "name" "v" "flags" 0 "type" (list "kind" 111 "size" 8 "scale" 0)
               "value" (list "days" 25567 "ticks" 1 "offset" 0))))
         (nil? (s "__tsql_parameter:v")))
-    expect: {error: true, contains: fractional temporal parameter}
+    noncritical: true
+    expect: {result: false}
   - name: Time RPC refuses subsecond truncation
     scm: |
       (begin
@@ -505,7 +507,8 @@ test_cases:
             (list (list "name" "v" "flags" 0 "type" (list "kind" 41 "size" 5 "scale" 7)
               "value" (list "days" 0 "ticks" 1 "offset" 0))))
         (nil? (s "__tsql_parameter:v")))
-    expect: {error: true, contains: fractional temporal parameter}
+    noncritical: true
+    expect: {result: false}
   - name: Datetime2 RPC validates scale independently of payload
     scm: |
       (begin

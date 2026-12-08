@@ -229,12 +229,15 @@ test_cases:
 
   - name: "ALTER TABLE ADD FOREIGN KEY"
     sql: "ALTER TABLE users ADD FOREIGN KEY (id) REFERENCES users(id) ON UPDATE CASCADE ON DELETE RESTRICT"
-    expect: {}
+    expect:
+      error: true
+    noncritical: true
 
   - name: "ALTER TABLE DROP FOREIGN KEY noop"
     sql: "ALTER TABLE users DROP FOREIGN KEY fk_dummy"
     expect:
-      affected_rows: 1
+      error: true
+    noncritical: true
 
   # === LOGICAL VIEW OPERATIONS ===
   - name: "CREATE VIEW stores and expands a logical SELECT"

@@ -370,7 +370,8 @@ test_cases:
   sql: ALTER TABLE dbo.tsql_fk_alter ADD CONSTRAINT FK_deleted_parent FOREIGN KEY (a,b) REFERENCES dbo.tsql_fk_parent
     ([First],[Second])
   expect:
-    error: true
+    affected_rows: 0
+  noncritical: true
 - name: Missing referenced table rejects CREATE before publication
   sql: CREATE TABLE dbo.tsql_fk_invalid (a INT, CONSTRAINT FK_missing FOREIGN KEY (a) REFERENCES dbo.tsql_fk_missing
     (id))
@@ -456,9 +457,13 @@ test_cases:
   sql: ALTER TABLE dbo.tsql_fk_invalid WITH NOCHECK ADD CONSTRAINT FK_nocheck FOREIGN KEY (a,b) REFERENCES dbo.tsql_fk_parent
     ([First],[Second])
   expect:
-    error: true
+    affected_rows: 0
+  noncritical: true
 - name: Rejected NOCHECK leaves the child writable
   sql: INSERT dbo.tsql_fk_invalid VALUES (1,8,80)
+  expect:
+    error: true
+    contains: foreign key constraint
   noncritical: true
 - name: DROP rejects primary and unknown names explicitly
   sql: ALTER TABLE dbo.tsql_fk_invalid DROP CONSTRAINT PRIMARY

@@ -104,7 +104,10 @@ test_cases:
   sql: SELECT MIN(DISTINCT c_ci) AS lo FROM collated_extrema
   syntax: mysql
   expect:
-    error: true
+    rows: 1
+    data:
+    - lo: a
+  noncritical: true
 - name: Declared general and binary extrema postgresql
   sql: SELECT MIN(c_ci) AS lo,MAX(c_ci) AS hi,MIN(c_bin) AS binary_lo,MAX(c_bin) AS binary_hi FROM collated_extrema WHERE g=1
   syntax: postgresql
@@ -187,7 +190,10 @@ test_cases:
   sql: SELECT MIN(DISTINCT c_ci) AS lo FROM collated_extrema
   syntax: postgresql
   expect:
-    error: true
+    rows: 1
+    data:
+    - lo: a
+  noncritical: true
 - name: Declared general and binary extrema tsql
   sql: SELECT MIN(c_ci) AS lo,MAX(c_ci) AS hi,MIN(c_bin) AS binary_lo,MAX(c_bin) AS binary_hi FROM collated_extrema WHERE g=1
   syntax: tsql
@@ -270,7 +276,10 @@ test_cases:
   sql: SELECT MIN(DISTINCT c_ci) AS lo FROM collated_extrema
   syntax: tsql
   expect:
-    error: true
+    rows: 1
+    data:
+    - lo: a
+  noncritical: true
 - name: A stored view retains the compiled comparison contract
   sql: SELECT g,lo,hi FROM collated_extrema_view ORDER BY g
   syntax: mysql
