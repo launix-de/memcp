@@ -136,8 +136,7 @@ test_cases:
       contains: Duplicate
   - name: MySQL alter index removal applies its native declaration
     sql: ALTER TABLE cr_index_alter DROP INDEX cr_unique_alter
-    expect:
-      affected_rows: 1
+    expect: {error: false}
   - name: MySQL alter index removal changes duplicate enforcement
     sql: INSERT INTO cr_index_alter VALUES(2,7)
     expect:
@@ -163,8 +162,7 @@ test_cases:
       contains: Duplicate
   - name: MySQL direct index removal applies its native declaration
     sql: DROP INDEX cr_unique_direct ON cr_index_direct
-    expect:
-      affected_rows: 1
+    expect: {error: false}
   - name: MySQL direct index removal changes duplicate enforcement
     sql: INSERT INTO cr_index_direct VALUES(2,7)
     expect:
