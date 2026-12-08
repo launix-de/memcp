@@ -34,7 +34,7 @@ test_cases:
   - sql: CREATE TABLE ci_exact_calendar(id INT PRIMARY KEY)
   - sql: INSERT INTO ci_exact_calendar VALUES(0),(1)
   - scm: |
-      (createcolumn (table "memcp-tests" false "ci_exact_calendar" false)
+      (createcolumn (table "memcp-tests" false "ci_exact_calendar" false nil)
         "clock" "DATETIME" '() '() '("id")
         (lambda (id) (date_from_parts (+ 1788172496 id) 123456789 7)))
   scm: |
