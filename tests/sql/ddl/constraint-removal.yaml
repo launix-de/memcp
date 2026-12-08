@@ -1,0 +1,130 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Named foreign and unique constraint removal changes enforcement and reports missing declarations
+  isolated: true
+setup:
+  - sql: "DELETE FROM system.access WHERE username='constraint_reader'"
+  - sql: "DELETE FROM system.user WHERE username='constraint_reader'"
+  - sql: "CREATE USER constraint_reader IDENTIFIED BY 'reader-password'"
+  - sql: DROP TABLE IF EXISTS cr_mysql_child
+  - sql: DROP TABLE IF EXISTS cr_pg_child
+  - sql: DROP TABLE IF EXISTS cr_keys
+  - sql: DROP TABLE IF EXISTS cr_parent
+  - sql: CREATE TABLE cr_parent (id INT PRIMARY KEY)
+  - sql: CREATE TABLE cr_mysql_child (id INT PRIMARY KEY, parent_id INT)
+  - sql: CREATE TABLE cr_pg_child (id INT PRIMARY KEY, parent_id INT)
+  - sql: CREATE TABLE cr_keys (id INT PRIMARY KEY, value_id INT)
+  - sql: INSERT INTO cr_parent VALUES (1)
+  - sql: INSERT INTO cr_mysql_child VALUES (1,1)
+  - sql: INSERT INTO cr_pg_child VALUES (1,1)
+  - sql: INSERT INTO cr_keys VALUES (1,7)
+  - sql: ALTER TABLE cr_mysql_child ADD CONSTRAINT cr_mysql_fk FOREIGN KEY (parent_id) REFERENCES cr_parent(id)
+test_cases:
+  - name: MySQL foreign constraint enforces its original reference
+    sql: INSERT INTO cr_mysql_child VALUES (2,99)
+    expect: {error: true, contains: foreign key constraint}
+  - name: MySQL drop of a missing foreign key reports its name
+    sql: ALTER TABLE cr_mysql_child DROP FOREIGN KEY cr_missing_fk
+    expect: {error: true, contains: cr_missing_fk}
+  - name: MySQL missing generic constraint reports its name
+    sql: ALTER TABLE cr_mysql_child DROP CONSTRAINT cr_missing_constraint
+    expect: {error: true, contains: cr_missing_constraint}
+  - name: MySQL cannot drop a foreign key through its parent endpoint
+    sql: ALTER TABLE cr_parent DROP FOREIGN KEY cr_mysql_fk
+    expect: {error: true, contains: cr_mysql_fk}
+  - name: A missing drop leaves the actual foreign constraint enforced
+    sql: INSERT INTO cr_mysql_child VALUES (2,99)
+    expect: {error: true, contains: foreign key constraint}
+  - name: MySQL drops a case-insensitive owned foreign name
+    sql: ALTER TABLE cr_mysql_child DROP FOREIGN KEY CR_MYSQL_FK
+  - name: MySQL removal permits a previously rejected reference
+    sql: INSERT INTO cr_mysql_child VALUES (2,99)
+  - name: A repeated MySQL foreign drop reports absence
+    sql: ALTER TABLE cr_mysql_child DROP FOREIGN KEY cr_mysql_fk
+    expect: {error: true, contains: cr_mysql_fk}
+  - name: MySQL removal retains complete child values
+    sql: SELECT id,parent_id FROM cr_mysql_child ORDER BY id
+    expect:
+      rows: 2
+      data: [{id: 1, parent_id: 1}, {id: 2, parent_id: 99}]
+  - name: PostgreSQL installs a named foreign constraint
+    syntax: psql
+    sql: ALTER TABLE cr_pg_child ADD CONSTRAINT cr_pg_fk FOREIGN KEY (parent_id) REFERENCES cr_parent(id)
+  - name: PostgreSQL foreign constraint enforces its original reference
+    syntax: psql
+    sql: INSERT INTO cr_pg_child VALUES (2,99)
+    expect: {error: true, contains: foreign key constraint}
+  - name: PostgreSQL missing constraint reports its name
+    syntax: psql
+    sql: ALTER TABLE cr_pg_child DROP CONSTRAINT cr_pg_missing
+    expect: {error: true, contains: cr_pg_missing}
+  - name: PostgreSQL IF EXISTS permits an absent constraint
+    syntax: psql
+    sql: ALTER TABLE cr_pg_child DROP CONSTRAINT IF EXISTS cr_pg_missing
+  - name: PostgreSQL IF EXISTS still rejects an absent table
+    syntax: psql
+    sql: ALTER TABLE cr_absent_table DROP CONSTRAINT IF EXISTS cr_pg_missing
+    expect: {error: true, contains: table does not exist}
+  - name: PostgreSQL cannot remove a child declaration through its parent
+    syntax: psql
+    sql: ALTER TABLE cr_parent DROP CONSTRAINT cr_pg_fk
+    expect: {error: true, contains: cr_pg_fk}
+  - name: An ungranted principal cannot read the PostgreSQL child
+    syntax: psql
+    username: constraint_reader
+    password: reader-password
+    sql: SELECT id,parent_id FROM cr_pg_child ORDER BY id
+    expect: {error: true, contains: access denied}
+  - name: PostgreSQL IF EXISTS does not permit an ungranted principal to alter
+    syntax: psql
+    username: constraint_reader
+    password: reader-password
+    sql: ALTER TABLE cr_pg_child DROP CONSTRAINT IF EXISTS cr_pg_fk
+    expect: {error: true, contains: access denied}
+  - name: Denied removal leaves the foreign constraint enforced
+    sql: INSERT INTO cr_pg_child VALUES (2,99)
+    expect: {error: true, contains: foreign key constraint}
+  - name: PostgreSQL IF EXISTS removes a present foreign declaration
+    syntax: psql
+    sql: ALTER TABLE cr_pg_child DROP CONSTRAINT IF EXISTS cr_pg_fk
+  - name: PostgreSQL removal permits a previously rejected reference
+    syntax: psql
+    sql: INSERT INTO cr_pg_child VALUES (2,99)
+  - name: PostgreSQL repeated drop reports absence
+    syntax: psql
+    sql: ALTER TABLE cr_pg_child DROP CONSTRAINT cr_pg_fk
+    expect: {error: true, contains: cr_pg_fk}
+  - name: PostgreSQL removal retains complete child values
+    syntax: psql
+    sql: SELECT id,parent_id FROM cr_pg_child ORDER BY id
+    expect:
+      rows: 2
+      data: [{id: 1, parent_id: 1}, {id: 2, parent_id: 99}]
+  - name: PostgreSQL installs a named unique constraint
+    syntax: psql
+    sql: ALTER TABLE cr_keys ADD CONSTRAINT cr_unique UNIQUE (value_id)
+  - name: The named unique declaration rejects a duplicate
+    sql: INSERT INTO cr_keys VALUES (2,7)
+    expect: {error: true, contains: unique}
+  - name: PostgreSQL removes a named unique constraint
+    syntax: psql
+    sql: ALTER TABLE cr_keys DROP CONSTRAINT cr_unique
+  - name: Unique removal permits the previously rejected duplicate
+    sql: INSERT INTO cr_keys VALUES (2,7)
+  - name: Unique removal preserves all actual key values
+    sql: SELECT id,value_id FROM cr_keys ORDER BY id
+    expect:
+      rows: 2
+      data: [{id: 1, value_id: 7}, {id: 2, value_id: 7}]
+  - name: PostgreSQL unique repeated drop reports absence
+    syntax: psql
+    sql: ALTER TABLE cr_keys DROP CONSTRAINT cr_unique
+    expect: {error: true, contains: cr_unique}
+cleanup:
+  - sql: "DELETE FROM system.access WHERE username='constraint_reader'"
+  - sql: "DELETE FROM system.user WHERE username='constraint_reader'"
+  - sql: DROP TABLE IF EXISTS cr_mysql_child
+  - sql: DROP TABLE IF EXISTS cr_pg_child
+  - sql: DROP TABLE IF EXISTS cr_keys
+  - sql: DROP TABLE IF EXISTS cr_parent

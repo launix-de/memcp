@@ -239,7 +239,6 @@ test_cases:
     sql: "ALTER TABLE users DROP FOREIGN KEY fk_dummy"
     expect:
       error: true
-    noncritical: true
 
   # === LOGICAL VIEW OPERATIONS ===
   - name: "CREATE VIEW stores and expands a logical SELECT"

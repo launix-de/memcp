@@ -41,6 +41,13 @@ or its administrator capability. */
 	(protect_sql_root_admin username "remove administrator privileges from")
 	false)))
 
+/* Native constraint operations return whether a declaration was removed.
+Missing-name policy belongs to the SQL spelling, after native authority and
+transaction checks have run, including for PostgreSQL IF EXISTS. */
+(define sql_constraint_drop_result (lambda (removed name if_exists)
+	(if (or removed if_exists) true
+		(error (concat "constraint does not exist: " name)))))
+
 /* query plan caches: separate cachemap per parser dialect */
 (set sql_queryplan_cache (newcachemap))
 (set psql_queryplan_cache (newcachemap))
