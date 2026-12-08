@@ -69,3 +69,52 @@ test_cases:
       min_remote_shards: 1
   critical: true
   max_time: 5
+
+- name: sql delegated independent UNION operands preserve both joined identities
+  syntax: sql
+  sql: SELECT a.id,b.id AS matched_id FROM (SELECT id FROM big_items WHERE id=245000 UNION ALL SELECT id FROM big_items WHERE
+    id=245001) a JOIN (SELECT id FROM big_items WHERE id=245000 UNION ALL SELECT id FROM big_items WHERE id=245001) b ON b.id=a.id
+    ORDER BY a.id
+  expect:
+    rows: 2
+    data:
+    - id: 245000
+      matched_id: 245000
+    - id: 245001
+      matched_id: 245001
+    cluster:
+      min_remote_shards: 1
+  critical: true
+  max_time: 5
+- name: psql delegated independent UNION operands preserve both joined identities
+  syntax: psql
+  sql: SELECT a.id,b.id AS matched_id FROM (SELECT id FROM big_items WHERE id=245000 UNION ALL SELECT id FROM big_items WHERE
+    id=245001) a JOIN (SELECT id FROM big_items WHERE id=245000 UNION ALL SELECT id FROM big_items WHERE id=245001) b ON b.id=a.id
+    ORDER BY a.id
+  expect:
+    rows: 2
+    data:
+    - id: 245000
+      matched_id: 245000
+    - id: 245001
+      matched_id: 245001
+    cluster:
+      min_remote_shards: 1
+  critical: true
+  max_time: 5
+- name: tsql delegated independent UNION operands preserve both joined identities
+  syntax: tsql
+  sql: SELECT a.id,b.id AS matched_id FROM (SELECT id FROM big_items WHERE id=245000 UNION ALL SELECT id FROM big_items WHERE
+    id=245001) a JOIN (SELECT id FROM big_items WHERE id=245000 UNION ALL SELECT id FROM big_items WHERE id=245001) b ON b.id=a.id
+    ORDER BY a.id
+  expect:
+    rows: 2
+    data:
+    - id: 245000
+      matched_id: 245000
+    - id: 245001
+      matched_id: 245001
+    cluster:
+      min_remote_shards: 1
+  critical: true
+  max_time: 5

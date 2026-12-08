@@ -8732,20 +8732,25 @@ the base case. */
 		_ nil)))
 
 (define first_embedded_union_source (lambda (sources)
-	(reduce (coalesceNil sources '()) (lambda (found src)
-		(if (not (nil? found))
-			found
-			(begin
-				(define relation (normalize_query_ast (source_relation src)))
-				(if (and (union_block? relation) (not (literal_only_union_block? relation))
-					(and (not (source_outer? src))
-						/* An inner join distributes over UNION ALL with its ON
-						predicate intact. DISTINCT needs its own input boundary;
-						the nullable side of an outer join cannot distribute. */
-						(or (nil? (source_join_expr src)) (equal? (union_mode relation) (quote all)))))
-					src
-					nil))))
-		nil)))
+	/* Distributing one operand is linear. With independent UNION inputs it
+	multiplies whole query blocks and repeats every remaining producer. Keep
+	those inputs as relation units for the existing streaming/set lowerer. */
+	(if (> (count (filter (coalesceNil sources '()) (lambda (source)
+		(union_block? (normalize_query_ast (source_relation source)))))) 1) nil
+		(reduce (coalesceNil sources '()) (lambda (found src)
+			(if (not (nil? found))
+				found
+				(begin
+					(define relation (normalize_query_ast (source_relation src)))
+					(if (and (union_block? relation) (not (literal_only_union_block? relation))
+						(and (not (source_outer? src))
+							/* An inner join distributes over UNION ALL with its ON
+							predicate intact. DISTINCT needs its own input boundary;
+							the nullable side of an outer join cannot distribute. */
+							(or (nil? (source_join_expr src)) (equal? (union_mode relation) (quote all)))))
+						src
+						nil))))
+			nil))))
 
 (define expr_has_local_aggregates? (lambda (expr)
 	(match expr

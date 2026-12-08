@@ -189,17 +189,25 @@ consume its result. Both choices run at the actual operand invocation. */
 		(reduce (union_branches block) (lambda (streamable branch)
 			(and streamable (query_block? branch) (empty_list? (qb_group branch))
 				(nil? (qb_having branch)) (not (query_block_has_aggregates? branch)))) true))
-		(reduce (union_branches block) (lambda (acc branch)
-			(begin
-				(define aligned (union_align_branch_fields branch (projection_titles fields) (count fields)))
-				(define prepared (prepare_simple_query_block_physical_core aligned))
-				(define core (nth prepared 1))
-				(define result (lower_query_block_as_dataset_reduce core (qb_fields core) mapper reducer neutral shard_reducer))
-				(define saved (quote __union_branch_reduced))
-				(define result (cons (quote !begin) (append (nth prepared 0)
-					(list (list (quote lambda) (list saved)
-						(cons (quote !begin) (append (nth prepared 2) saved))) result))))
-				(list shard_reducer acc result))) neutral)
+		(begin
+			/* Branches own their rows, not copies of the downstream join program.
+			Bind the same ordinary callback once at this UNION invocation; APPLY keeps
+			its formal opaque during optimization and preserves the caller's lexical
+			bindings. No relation, result bag or transaction is cached here. */
+			(define mapper_parameter (queryplan_callable_parameter
+				(queryplan_code_symbols (list mapper reducer neutral shard_reducer)) 0))
+			(define branches (reduce (union_branches block) (lambda (acc branch)
+				(begin
+					(define aligned (union_align_branch_fields branch (projection_titles fields) (count fields)))
+					(define prepared (prepare_simple_query_block_physical_core aligned))
+					(define core (nth prepared 1))
+					(define result (lower_query_block_as_dataset_reduce core (qb_fields core) mapper_parameter reducer neutral shard_reducer))
+					(define saved (quote __union_branch_reduced))
+					(define result (cons (quote !begin) (append (nth prepared 0)
+						(list (list (quote lambda) (list saved)
+							(cons (quote !begin) (append (nth prepared 2) saved))) result))))
+					(list shard_reducer acc result))) neutral))
+			(list 'apply (list 'lambda (list mapper_parameter) branches) (list 'list mapper)))
 		(begin
 			(define wrapper (logical_relation_projection_query block '()))
 			(define source (car (qb_sources wrapper)))
