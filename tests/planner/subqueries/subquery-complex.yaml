@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 metadata:
   version: '1.0'
   description: 'Subqueries: scalar, IN, EXISTS, correlated, in HAVING and WHERE'
@@ -240,14 +243,14 @@ test_cases:
       (define q "SELECT v.balance, c.name AS country_name, v.name AS vendor_name, p.id\nFROM sq_order_product p, sq_order_vendor v, sq_order_offer o,\n     sq_order_country c, sq_order_region r\nWHERE p.id = o.product_id\n  AND v.id = o.vendor_id\n  AND v.country_id = c.id\n  AND c.region_id = r.id\n  AND p.size = 15\n  AND p.kind LIKE '%alloy'\n  AND r.name = 'north'\n  AND o.cost = (\n    SELECT MIN(o2.cost)\n    FROM sq_order_offer o2, sq_order_vendor v2,\n         sq_order_country c2, sq_order_region r2\n    WHERE p.id = o2.product_id\n      AND v2.id = o2.vendor_id\n      AND v2.country_id = c2.id\n      AND c2.region_id = r2.id\n      AND r2.name = 'north'\n  )\nORDER BY v.balance DESC, c.name, v.name, p.id\nLIMIT @window OFFSET 0\n")
       (define rows (newsession))
       (define run (lambda (window)
-        (begin
+        (with_autocommit sess nil 1 q (lambda (tx) (begin
           (sess "window" window)
           (rows "ids" (list))
-          (sql_execute_formula sess nil
-            (cached_parse cache "sql" (list parse_sql) "memcp-tests" q nil "root" sess true nil)
+          (sql_execute_formula sess tx
+            (cached_parse cache "sql" (list parse_sql) "memcp-tests" q nil "root" sess true tx)
             (lambda (row) (rows "ids" (append (rows "ids") (get_assoc row "id"))))
-            (lambda (_fields) nil) '())
-          (rows "ids"))))
+            (lambda (_fields) nil) (list))
+          (rows "ids"))))))
       (define actual (list (run 1) (run 2) (run 0) (run -1) (run 1)))
       (if (equal? actual
         (list (list 1) (list 1 2) (list) (list 1 2 1) (list 1))) true
