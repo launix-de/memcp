@@ -1704,6 +1704,11 @@ stage ID, printed procedure, or captured-environment equivalence. */
 	through input and catalog paths. IDs select a bucket only: an explicit
 	same-ID variant must still be projected against its own complete facts. */
 	(define stage_views (make_structural_catalog 'ast))
+	/* Only relation and JOIN operands are executable. Column/default/type
+	declarations retain their exact data and immutable native generation. */
+	(define project_source (lambda (src)
+		(source_with_join_expr (source_with_relation src (project (source_relation src)))
+			(project (source_join_expr src)))))
 	(define project (lambda (expr) (begin
 		/* Whole computed caller coordinates bind before structural descent. */
 		(define bound (match expr
@@ -1729,6 +1734,22 @@ stage ID, printed procedure, or captured-environment equivalence. */
 						(coalesceNil (frames key) '())))
 					rebuilt)))
 			(match expr
+				((symbol query-block) schema sources fields condition groups having order limit offset hidden stages facts)
+				(make_query_block schema (map sources project_source)
+					(project fields) (project condition) (project groups) (project having)
+					(project order) (project limit) (project offset) (project hidden)
+					(map stages project) (project facts))
+				((symbol union-block) mode branches order limit offset facts)
+				(make_union_block mode (map branches project) (project order)
+					(project limit) (project offset) (project facts))
+				((symbol orc-stage) id source column sortcols sortdirs partitioncount mapcols mapfn reducefn reduceinit)
+				(make_orc_stage id (project_source source) column (project sortcols)
+					(project sortdirs) (project partitioncount) (project mapcols)
+					(project mapfn) (project reducefn) (project reduceinit))
+				((symbol window-stage) id source column sortcols sortdirs partitioncount mapcols mapfn reducefn reduceinit facts)
+				(make_window_stage id (project_source source) column (project sortcols)
+					(project sortdirs) (project partitioncount) (project mapcols)
+					(project mapfn) (project reducefn) (project reduceinit) (project facts))
 				((symbol group-stage) _id _input _domain _keys _aggregates _having _output _order _limit _offset _facts)
 				(begin
 					(define id (gs_id expr))
@@ -1741,14 +1762,17 @@ stage ID, printed procedure, or captured-environment equivalence. */
 						(define stage (freeze_group_stage_aggregate_outputs expr))
 						(define projected (cons (car stage)
 							(mapIndex (cdr stage) (lambda (__probe_input_position __probe_input_value)
-								(if (and (equal? __probe_input_position 1) (query_block? __probe_input_value))
-									(begin
-										/* Share only a completed projection of this exact input.
-										Other fields still belong to the current whole variant. */
-										(define __probe_input_previous (find (coalesceNil (stage_views id) '()) (lambda (entry)
-											(identical? (gs_input (car entry)) __probe_input_value)) nil))
-										(if (nil? __probe_input_previous) (project __probe_input_value)
-											(gs_input (cadr __probe_input_previous))))
+								(if (equal? __probe_input_position 1)
+									(if (query_block? __probe_input_value)
+										(begin
+											/* Share only a completed projection of this exact input.
+											Other fields still belong to the current whole variant. */
+											(define __probe_input_previous (find (coalesceNil (stage_views id) '()) (lambda (entry)
+												(identical? (gs_input (car entry)) __probe_input_value)) nil))
+											(if (nil? __probe_input_previous) (project __probe_input_value)
+												(gs_input (cadr __probe_input_previous))))
+										(if (or (nil? __probe_input_value) (union_block? __probe_input_value))
+											(project __probe_input_value) (project_source __probe_input_value)))
 									(project __probe_input_value))))))
 						(stage_views id (cons (list expr projected) (coalesceNil (stage_views id) '())))
 						projected)))

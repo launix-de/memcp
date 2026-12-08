@@ -1,4 +1,5 @@
-# Source-only proposed finite falsifiers. UNRUN; Root may execute after review.
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
 metadata:
   isolated: true
   description: Existing projector/catalog contracts before any input-field reuse proposal
@@ -122,6 +123,72 @@ test_cases:
     \ projected) (group_stage_aggregate_columns original)))\n)"
   expect:
     result:
+    - true
+    - true
+    - true
+
+- name: Parameter projection preserves source declaration data while binding query operands
+  scm: "(begin\n (define schema \"memcp-tests\")\n (define ref (list 'get_column \"outer\" false \"id\" false))\n\
+    \ (define expected (list relational_iteration_parameter '__bound_caller))\n (define packet (list \"columns\"\
+    \ (list) \"constraints\" (list \"Unique\" (list) \"ForeignKeys\" (list))\n  \"opaque_projection_data\"\
+    \ ref))\n (define source (list \"e\" schema \"bound_review_rows\" false ref packet))\n (define project\
+    \ (scalar_query_probe_param_projector\n  (scalar_query_probe_param_index (list ref) (list ref) (list '__bound_caller))))\n\
+    \ (define query (make_query_block schema (list source) (list \"value\" ref) ref nil nil nil nil nil (list)\
+    \ (list) (list)))\n (define mapped (project query))\n (list (expression_equal? (source_declarations (car\
+    \ (qb_sources mapped))) packet)\n  (expression_equal? (source_join_expr (car (qb_sources mapped))) expected)\n\
+    \  (expression_equal? (cadr (qb_fields mapped)) expected)\n  (expression_equal? (qb_where mapped) expected)))"
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+- name: Parameter projection preserves a direct stage input declaration and binds its JOIN and D
+  scm: "(begin\n (define schema \"memcp-tests\")\n (define ref (list 'get_column \"outer\" false \"id\" false))\n\
+    \ (define expected (list relational_iteration_parameter '__bound_caller))\n (define packet (list \"columns\"\
+    \ (list) \"constraints\" (list \"Unique\" (list) \"ForeignKeys\" (list))\n  \"opaque_projection_data\"\
+    \ ref))\n (define source (list \"e\" schema \"bound_review_rows\" false ref packet))\n (define project\
+    \ (scalar_query_probe_param_projector\n  (scalar_query_probe_param_index (list ref) (list ref) (list '__bound_caller))))\n\
+    \ (define stage (make_group_stage \"opaque-source\" source (list ref) (list ref)\n  (list aggregate_count_descriptor)\
+    \ nil (list) (list) nil nil\n  (list (list 'group_cache (list schema \".bound-review:opaque\")))))\n (define\
+    \ mapped (project stage))\n (list (expression_equal? (source_declarations (gs_input mapped)) packet)\n\
+    \  (expression_equal? (source_join_expr (gs_input mapped)) expected)\n  (expression_equal? (car (gs_domain\
+    \ mapped)) expected)\n  (expression_equal? (car (gs_keys mapped)) expected)))"
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+- name: orc producer projection preserves declaration data and binds executable operands
+  scm: "(begin\n (define schema \"memcp-tests\")\n (define ref (list 'get_column \"outer\" false \"id\" false))\n\
+    \ (define expected (list relational_iteration_parameter '__bound_caller))\n (define packet (list \"columns\"\
+    \ (list) \"constraints\" (list \"Unique\" (list) \"ForeignKeys\" (list))\n  \"opaque_projection_data\"\
+    \ ref))\n (define source (list \"e\" schema \"bound_review_rows\" false ref packet))\n (define project\
+    \ (scalar_query_probe_param_projector\n  (scalar_query_probe_param_index (list ref) (list ref) (list '__bound_caller))))\n\
+    \ (define original (make_orc_stage \"opaque-orc\" source \"output\" (list \"id\") (list <) 0 (list \"id\"\
+    ) (list 'lambda (list 'v) ref) '+ 0))\n (define mapped (project original))\n (list (expression_equal? (source_declarations\
+    \ (os_source mapped)) packet)\n  (expression_equal? (source_join_expr (os_source mapped)) expected)\n \
+    \ (expression_equal? (nth (os_mapfn mapped) 2) expected)))"
+  expect:
+    result:
+    - true
+    - true
+    - true
+- name: window producer projection preserves declaration data and binds executable operands
+  scm: "(begin\n (define schema \"memcp-tests\")\n (define ref (list 'get_column \"outer\" false \"id\" false))\n\
+    \ (define expected (list relational_iteration_parameter '__bound_caller))\n (define packet (list \"columns\"\
+    \ (list) \"constraints\" (list \"Unique\" (list) \"ForeignKeys\" (list))\n  \"opaque_projection_data\"\
+    \ ref))\n (define source (list \"e\" schema \"bound_review_rows\" false ref packet))\n (define project\
+    \ (scalar_query_probe_param_projector\n  (scalar_query_probe_param_index (list ref) (list ref) (list '__bound_caller))))\n\
+    \ (define original (make_window_stage \"opaque-window\" source \"output\" (list \"id\") (list <) 0 (list\
+    \ \"id\") (list 'lambda (list 'v) ref) '+ 0 (list (list 'condition ref))))\n (define mapped (project original))\n\
+    \ (list (expression_equal? (source_declarations (os_source mapped)) packet)\n  (expression_equal? (source_join_expr\
+    \ (os_source mapped)) expected)\n  (expression_equal? (nth (os_mapfn mapped) 2) expected)\n  (expression_equal?\
+    \ (qassoc_get (os_facts mapped) 'condition nil) expected)))"
+  expect:
+    result:
+    - true
     - true
     - true
     - true
