@@ -157,6 +157,7 @@ func DescribeTable(tx *TxContext, schema string, input scm.Scmer, ignoreCase boo
 	}
 	var name string
 	var description *schemaTableDescription
+	var constraints scm.Scmer
 	var identity string
 	if input.IsCustom(TagTable) {
 		t := TableFromScmer(input)
@@ -167,9 +168,9 @@ func DescribeTable(tx *TxContext, schema string, input scm.Scmer, ignoreCase boo
 		name = t.visibleNameAt(tx, db.catalogView())
 		identity = t.RuntimeIdentity
 		if layout := tx.scopedRelationLayout(t); layout != nil {
-			description = layout.view.metadata.description
+			description, constraints = layout.view.metadata.description, layout.view.metadata.constraints
 		} else if snapshot := t.declarationMetadataForTx(tx, nil); snapshot != nil {
-			description = snapshot.metadata.description
+			description, constraints = snapshot.metadata.description, snapshot.metadata.constraints
 		}
 	} else {
 		if !input.IsString() {
@@ -190,7 +191,7 @@ func DescribeTable(tx *TxContext, schema string, input scm.Scmer, ignoreCase boo
 			name = t.rawVisibleName()
 			identity = t.RuntimeIdentity
 			if snapshot := t.declarationMetadataForTx(tx, nil); snapshot != nil {
-				description = snapshot.metadata.description
+				description, constraints = snapshot.metadata.description, snapshot.metadata.constraints
 			}
 		} else {
 			parent := db.catalogView()
@@ -211,7 +212,7 @@ func DescribeTable(tx *TxContext, schema string, input scm.Scmer, ignoreCase boo
 			if t == nil {
 				return nil
 			}
-			name, description = view.names[t], view.tables[t]
+			name, description, constraints = view.names[t], view.tables[t], view.constraints[t]
 			// Incarnation is immutable generation data, not a live native input.
 			identity = t.RuntimeIdentity
 		}
@@ -219,7 +220,36 @@ func DescribeTable(tx *TxContext, schema string, input scm.Scmer, ignoreCase boo
 	if description == nil {
 		return nil
 	}
-	return &schemaTableDescriptionInput{name: name, identity: identity, description: description}
+	return &schemaTableDescriptionInput{name: name, identity: identity, description: description, constraints: constraints}
+}
+
+// DescribeTables enumerates only the native descriptive namespace. Admission and
+// serializable/remote handling stay with the same original owner as DescribeTable.
+// A private writer sees its working names; other readers see the accepted cut.
+func DescribeTables(tx *TxContext, schema string) scm.Scmer {
+	if tx == nil || tx.transactionState == nil || tx.State != TxActive || tx.decisionStarted {
+		panic("schema description requires its active original transaction")
+	}
+	db := GetDatabase(schema)
+	if db == nil {
+		return scm.NewSlice(nil)
+	}
+	tx.admitSchemaDescription(db)
+	if db.schemaRecoveryRequired.Load() {
+		panic("native schema description requires recovery of its original publication")
+	}
+	if tx.readySchemaLease(db) != nil {
+		return db.ShowTables(tx)
+	}
+	directory := db.catalogView().descriptions.Load()
+	if directory == nil {
+		panic("native schema description lost its accepted directory")
+	}
+	result := make([]scm.Scmer, 0, len(directory.names))
+	for _, name := range directory.names {
+		result = append(result, scm.NewString(name))
+	}
+	return scm.NewSlice(result)
 }
 
 // A captured immutable descriptive value has no DB, Tx, table, lease, Proc or
@@ -229,6 +259,7 @@ type schemaTableDescriptionInput struct {
 	name        string
 	identity    string
 	description *schemaTableDescription
+	constraints scm.Scmer
 }
 
 // Derive the existing generic Go-value tag from its actual value owner. Reject
@@ -249,6 +280,26 @@ func DescribeColumn(input *schemaTableDescriptionInput, column string, ignoreCas
 		return scm.NewNil()
 	}
 	return scm.NewSlice([]scm.Scmer{scm.NewString(input.name), input.description.column(column, ignoreCase)})
+}
+
+// Enumerating k published declaration columns costs O(k), without native table
+// lookups, callbacks, statistics, row access or authority upgrades.
+func DescribeColumns(input *schemaTableDescriptionInput) scm.Scmer {
+	if input == nil {
+		return scm.NewSlice(nil)
+	}
+	result := make([]scm.Scmer, len(input.description.columns))
+	for i, column := range input.description.columns {
+		result[i] = column.value
+	}
+	return scm.NewSlice(result)
+}
+
+func DescribeConstraints(input *schemaTableDescriptionInput) scm.Scmer {
+	if input == nil || input.constraints.IsNil() {
+		return emptyTableConstraints
+	}
+	return input.constraints
 }
 
 // DescribeIdentity is a pure scalar projection of the SAME captured namespace

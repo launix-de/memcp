@@ -2172,6 +2172,7 @@ func (t *table) metadataMemory() uint {
 		if publication.owner.Load() == nil {
 			descriptions.object(unsafe.Pointer(publication), schemaMemoryDefinition, uint(unsafe.Sizeof(*publication)))
 			descriptions.description(publication.base)
+			descriptions.value(publication.baseConstraints)
 			descriptions.acceptedMetadata(publication.accepted.Load())
 			descriptions.show(publication.metadata.Load())
 		} else {
