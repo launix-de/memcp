@@ -13,8 +13,8 @@ test_cases:
   scm: "(begin\n  (define actor (newsession)) (actor \"username\" \"root\")\n  (with_query_request actor nil 0 \"required\
     \ source absence\" \"cursor-stability\"\n    (lambda (statement) (statement \"required source absence\" false (lambda\
     \ (tx) (begin\n      (define original (list \"a\" \"memcp-tests\" \"required_capture_missing\" false nil nil))\n     \
-    \ (define captured (sql_capture_source_declarations original tx nil false))\n      (define denied (try (lambda () (begin\n\
-    \        (sql_capture_source_declarations original tx nil true) false))\n        (lambda (failure) (equal? failure \"\
+    \ (define captured (sql_capture_source_declarations original tx nil false nil))\n      (define denied (try (lambda () (begin\n\
+    \        (sql_capture_source_declarations original tx nil true nil) false))\n        (lambda (failure) (equal? failure \"\
     table does not exist\"))))\n      (and denied\n        (expression_equal? (source_declarations captured)\n          (list\
     \ \"columns\" (list) \"constraints\" (list \"Unique\" (list) \"ForeignKeys\" (list)) \"references\" (list)))\n       \
     \ (nil? (table \"memcp-tests\" false \"required_capture_missing\" false tx))\n        (tx_check tx))))))))"
@@ -24,8 +24,8 @@ test_cases:
   scm: "(begin\n  (define actor (newsession)) (actor \"username\" \"root\")\n  (tx_begin_acid actor) (define actual_tx (actor\
     \ \"__memcp_tx\"))\n  (define answer (try (lambda () (begin\n    (createtable \"memcp-tests\" \"required_capture_zero\"\
     \ (list) (list) false actual_tx)\n    (define original (list \"z\" \"memcp-tests\" \"required_capture_zero\" false nil\
-    \ nil))\n    (define passive (sql_capture_source_declarations original actual_tx nil false))\n    (define required (sql_capture_source_declarations\
-    \ original actual_tx nil true))\n    (define entry (car (binding_scope_entries (list required) (list) \"required-zero\"\
+    \ nil))\n    (define passive (sql_capture_source_declarations original actual_tx nil false nil))\n    (define required (sql_capture_source_declarations\
+    \ original actual_tx nil true nil))\n    (define entry (car (binding_scope_entries (list required) (list) \"required-zero\"\
     \ (list (list) (list) \"required-zero\" nil) 0)))\n    (define missing_column (try (lambda () (begin\n      (bind_query_expr\
     \ (list (list entry)) (list 'get_column nil false \"id\" false)\n        \"required-zero\" (list (list) (list) \"required-zero\"\
     \ nil)) false))\n      (lambda (failure) (expression_equal? (failure_value failure)\n        (list \"sql-binding-error\"\
@@ -39,8 +39,8 @@ test_cases:
   scm: "(begin\n  (define actor (newsession)) (actor \"username\" \"root\")\n  (with_query_request actor nil 0 \"required\
     \ source present\" \"cursor-stability\"\n    (lambda (statement) (statement \"required source present\" false (lambda\
     \ (tx) (begin\n      (define original (list \"p\" \"memcp-tests\" \"required_capture_present\" false nil nil))\n     \
-    \ (define passive (sql_capture_source_declarations original tx nil false))\n      (define required (sql_capture_source_declarations\
-    \ original tx nil true))\n      (define rows (newsession)) (rows \"values\" (list))\n      (mysql_run_sql_statement tx\
+    \ (define passive (sql_capture_source_declarations original tx nil false nil))\n      (define required (sql_capture_source_declarations\
+    \ original tx nil true nil))\n      (define rows (newsession)) (rows \"values\" (list))\n      (mysql_run_sql_statement tx\
     \ \"memcp-tests\" \"SELECT id,value FROM required_capture_present ORDER BY id\" actor\n        (lambda (row) (rows \"\
     values\" (append (rows \"values\") row))) (lambda (_fields) true))\n      (and (expression_equal? (source_declarations\
     \ passive) (source_declarations required))\n        (equal? (map (source_columns required) (lambda (column) (column \"\
@@ -77,6 +77,56 @@ test_cases:
     \ src \"i\" \"source-contract-output\"\n    (list) (list) stage src) src))"
   expect:
     result: true
+- name: A captured missing relation still refuses required use in the same compile directory
+  critical: true
+  max_time: 5
+  scm: |
+    (begin
+      (define actor (newsession)) (actor "username" "root")
+      (with_query_request actor nil 0 "captured required absence" "cursor-stability"
+        (lambda (statement) (statement "captured required absence" false (lambda (tx) (begin
+          (define directory (make_structural_catalog 'ast))
+          (define source (list "a" "memcp-tests" "required_capture_missing" false nil nil))
+          (define passive (sql_capture_source_declarations source tx nil false directory))
+          (define denied (try (lambda () (begin
+            (sql_capture_source_declarations source tx nil true directory) false))
+            (lambda (failure) (equal? failure "table does not exist"))))
+          (list denied (empty_list? (source_columns passive))
+            (nil? (table "memcp-tests" false "required_capture_missing" false tx))
+            (tx_check tx))))))))
+  expect:
+    result: [true, true, true, true]
+- name: Shared physical declarations retain distinct aliases and complete nullable result rows
+  critical: true
+  max_time: 5
+  scm: |
+    (begin
+      (define actor (newsession)) (actor "username" "root")
+      (with_query_request actor nil 0 "shared declared aliases" "cursor-stability"
+        (lambda (statement) (statement "shared declared aliases" false (lambda (tx) (begin
+          (define directory (make_structural_catalog 'ast))
+          (define left (sql_capture_source_declarations
+            (list "left_input" "memcp-tests" "required_capture_present" false nil nil)
+            tx nil true directory))
+          (define right (sql_capture_source_declarations
+            (list "right_input" "memcp-tests" "required_capture_present" false nil nil)
+            tx nil true directory))
+          (define rows (newsession)) (rows "values" (list))
+          (mysql_run_sql_statement tx "memcp-tests"
+            "SELECT l.id,l.value AS left_value,r.value AS right_value FROM required_capture_present l JOIN required_capture_present r ON l.id=r.id ORDER BY l.id"
+            actor (lambda (row) (rows "values" (append (rows "values") row)))
+            (lambda (_fields) true))
+          (list (source_alias left) (source_alias right)
+            (expression_equal? (source_declarations left) (source_declarations right))
+            (rows "values"))))))))
+  expect:
+    result:
+    - left_input
+    - right_input
+    - true
+    - - [id, 1, left_value, 7, right_value, 7]
+      - [id, 2, left_value, null, right_value, null]
+
 cleanup:
 - sql: DROP TABLE IF EXISTS required_capture_present
 - sql: DROP TABLE IF EXISTS required_capture_zero

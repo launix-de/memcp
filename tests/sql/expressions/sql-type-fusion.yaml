@@ -80,8 +80,8 @@ test_cases:
 - name: declared expression contracts override the operand representation
   scm: |
     (begin
-      (define integral (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false))) (list (quote sql_type_expr) 1 "FLOAT" nil)))
-      (define nullable (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false))) (list (quote sql_type_expr) nil "INT" nil)))
+      (define integral (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false nil))) (list (quote sql_type_expr) 1 "FLOAT" nil)))
+      (define nullable (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false nil))) (list (quote sql_type_expr) nil "INT" nil)))
       (if (and (equal? (sql_info_type integral) "FLOAT")
                (equal? (sql_info_formula integral) 1)
                (equal? (sql_info_type nullable) "INT")
@@ -90,7 +90,7 @@ test_cases:
 - name: declared text collation is compile-time information only
   scm: |
     (begin
-      (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false)))
+      (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false nil)))
         (list (quote sql_type_expr) "x" "VARCHAR" (list "utf8mb4_bin" 0))))
       (if (and (equal? (sql_info_formula info) "x")
                (equal? (sql_info_type info) "VARCHAR")
@@ -452,7 +452,7 @@ test_cases:
       (define compiler (lambda (infos) (car infos)))
       (define expression (list (quote sql_compile_expr) compiler
         (list (quote sql_type_expr) nil "BIGINT" nil)))
-      (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false))) expression))
+      (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false nil))) expression))
       (if (and (nil? (sql_info_formula info))
                (equal? (sql_info_type info) "BIGINT")
                (expression_equal? (sql_type_annotation_replacement '() expression) (list nil))
@@ -460,7 +460,7 @@ test_cases:
         (error "typed NULL or quoted compiler handling is incorrect")))
 - name: frontend compiler errors fail expression compilation
   scm: |
-    (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false))) (list (quote sql_compile_expr)
+    (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false nil))) (list (quote sql_compile_expr)
       (lambda (infos) (error "unsupported frontend argument contract"))
       (list (quote sql_type_expr) 1 "INT" nil)))
   expect:

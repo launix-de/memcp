@@ -103,10 +103,18 @@ test_cases:
   expect:
     result: true
 - name: Load a persisted view fixture written with the previous five-field source format
-  scm: "(create_sql_view nil \"memcp-tests\" \"catalog_legacy_view\" \"sql\"\n  \"SELECT id,label FROM catalog_binding_rows\"\
-    \n  (make_query_block \"memcp-tests\"\n    (list (list \"r\" \"memcp-tests\" \"catalog_binding_rows\" false nil))\n  \
-    \  (list \"id\" (list 'get_column \"r\" false \"id\" false)\n      \"label\" (list 'get_column \"r\" false \"label\" false))\n\
-    \    true nil nil nil nil nil nil nil nil) \"error\")\n"
+  scm: |
+    (with_query_request (newsession) nil 0 "persisted view fixture 9" "acid"
+      (lambda (statement) (statement "persisted view fixture 9" false
+        (lambda (tx)
+          (create_sql_view tx "memcp-tests" "catalog_legacy_view" "sql"
+            "SELECT id,label FROM catalog_binding_rows"
+            (make_query_block "memcp-tests"
+              (list (list "r" "memcp-tests" "catalog_binding_rows" false nil))
+              (list "id" (list 'get_column "r" false "id" false)
+                "label" (list 'get_column "r" false "label" false))
+              true nil nil nil nil nil nil nil nil) "error")))))
+
   expect:
     result: 1
 - name: Previous persisted view source format binds current declarations
@@ -167,10 +175,17 @@ test_cases:
   expect:
     result: true
 - name: A six-field persisted view fixture may contain a prior compile snapshot
-  scm: "(create_sql_view nil \"memcp-tests\" \"catalog_snapshot_view\" \"sql\"\n  \"SELECT label FROM catalog_binding_rows\"\
-    \n  (sql_bind_catalog_declarations (make_query_block \"memcp-tests\"\n    (list (list \"r\" \"memcp-tests\" \"catalog_binding_rows\"\
-    \ false nil nil))\n    (list \"label\" (list 'get_column \"r\" false \"label\" false))\n    true nil nil nil nil nil nil\
-    \ nil nil) nil nil) \"error\")\n"
+  scm: |
+    (with_query_request (newsession) nil 0 "persisted view fixture 19" "acid"
+      (lambda (statement) (statement "persisted view fixture 19" false
+        (lambda (tx)
+          (create_sql_view tx "memcp-tests" "catalog_snapshot_view" "sql"
+            "SELECT label FROM catalog_binding_rows"
+            (sql_bind_catalog_declarations (make_query_block "memcp-tests"
+              (list (list "r" "memcp-tests" "catalog_binding_rows" false nil nil))
+              (list "label" (list 'get_column "r" false "label" false))
+              true nil nil nil nil nil nil nil nil) nil nil) "error")))))
+
   expect:
     result: 1
 - name: Warm view output metadata rebinds after a consumed native declaration changes

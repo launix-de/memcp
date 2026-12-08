@@ -820,7 +820,7 @@ test_cases:
     - value: 11
 - name: Frontend numeric literal terminals are distinct from Boolean syntax nodes
   scm: (map '(0 1 true false) (lambda (literal) (sql_info_type (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations
-    source nil nil false))) literal))))
+    source nil nil false nil))) literal))))
   expect:
     result:
     - BIGINT

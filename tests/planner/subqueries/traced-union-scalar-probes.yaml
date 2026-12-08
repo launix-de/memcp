@@ -708,7 +708,7 @@ test_cases:
 - name: Virtual key guards require an explicit numeric declaration
   scm: "(begin\n (define session (newsession))\n (define planning (sql_queryplan_compile_session\
     \ session nil))\n (define source (sql_capture_source_declarations\n  (list \"\
-    c\" \"information_schema\" \"columns\" false nil nil) nil nil false))\n (join_truth_record_key_guards\
+    c\" \"information_schema\" \"columns\" false nil nil) nil nil false nil))\n (join_truth_record_key_guards\
     \ (list) source (list \"ordinal_position\") planning)\n (define guard (sql_queryplan_compile_formula\
     \ nil\n  (sql_queryplan_guard_from_session planning)\n  (list (quote session)\
     \ (quote tx) (quote resultrow) (quote resultfields))))\n (list (not (nil? (get_column_schema\
