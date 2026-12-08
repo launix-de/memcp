@@ -2009,7 +2009,7 @@ autocommit and unproved dispositions retain ordinary failure unwinding. */
 				_ (apply session args))))
 			/* Source SQL leaves borrow this statement's transaction; they do
 			not reenter the request owner or commit independently. */
-			(define borrowed (lambda (_text _recovery body _failure_policy) (begin (tx_check source_tx) (body source_tx))))
+			(define borrowed (lambda (_text _recovery body _failure_policy _implicit_strategy) (begin (tx_check source_tx) (body source_tx))))
 			(tsql_run_command invocation borrowed scoped
 				(lambda (row) (try (lambda () (begin
 					(define sink (state "sink"))

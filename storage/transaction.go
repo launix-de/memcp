@@ -1967,8 +1967,22 @@ func runAutocommitStatement(tx *TxContext, session scm.Scmer, recovery bool, imp
 	return result
 }
 
+// Native strategy names carry a frontend decision, never SQL syntax. The same
+// decoder serves the request default and an explicit per-statement override.
+func implicitStatementMode(strategy string) TxMode {
+	switch strategy {
+	case "cursor-stability":
+		return TxCursorStability
+	case "acid":
+		return TxACID
+	default:
+		panic("unsupported implicit transaction strategy")
+	}
+}
+
 // WithQueryRequest owns cancellation/process-list state for a complete request.
-// fn receives a sequential statement executor (text, recovery, body). Recovery
+// fn receives a sequential executor (text, recovery, body[, failure policy,
+// implicit strategy]). An absent override retains the request default. Recovery
 // is a trusted frontend capability derived from its parsed control statement,
 // never a SQL keyword interpreted here. implicitMode selects only the reset of
 // implicit statements; an explicit transaction retains its existing owner and
@@ -2013,14 +2027,21 @@ func WithQueryRequest(session scm.Scmer, ss *scm.SessionState, querySeq uint64, 
 		}
 		tx.beginQuery(ss, querySeq, a[0].String())
 		defer tx.endStatement()
-		if len(a) != 3 && len(a) != 4 {
-			panic("statement executor requires text, recovery, body and optional failure policy")
+		if len(a) < 3 || len(a) > 5 {
+			panic("statement executor requires text, recovery, body, optional failure policy and implicit strategy")
 		}
 		var policy scm.Scmer
-		if len(a) == 4 {
+		if len(a) >= 4 {
 			policy = a[3]
 		}
-		return runAutocommitStatement(tx, session, a[1].Bool(), implicitMode, a[2], policy)
+		mode := implicitMode
+		if len(a) == 5 && !a[4].IsNil() {
+			if !a[4].IsString() {
+				panic("unsupported implicit transaction strategy")
+			}
+			mode = implicitStatementMode(a[4].String())
+		}
+		return runAutocommitStatement(tx, session, a[1].Bool(), mode, a[2], policy)
 	})
 	return scm.Apply(fn, statement)
 }
@@ -2232,15 +2253,7 @@ func initTransaction(en scm.Env) {
 			if len(a) != 6 || !a[4].IsString() {
 				panic("with_query_request requires session, state, sequence, query, implicit strategy and callback")
 			}
-			var implicitMode TxMode
-			switch a[4].String() {
-			case "cursor-stability":
-				implicitMode = TxCursorStability
-			case "acid":
-				implicitMode = TxACID
-			default:
-				panic("unsupported implicit transaction strategy")
-			}
+			implicitMode := implicitStatementMode(a[4].String())
 			var ss *scm.SessionState
 			if !a[1].IsNil() {
 				ss, _ = a[1].Any().(*scm.SessionState)
@@ -2252,7 +2265,7 @@ func initTransaction(en scm.Env) {
 				{Kind: "func", Label: "session"}, {Kind: "any", Label: "session_state"},
 				{Kind: "int", Label: "query_seq"}, {Kind: "string", Label: "query"},
 				{Kind: "string", Label: "implicit_strategy", Description: "native strategy for implicit statements: acid or cursor-stability; explicit transactions retain their existing mode"},
-				{Kind: "func", Label: "fn", Params: []*scm.TypeDescriptor{{Kind: "func", Label: "statement", Params: []*scm.TypeDescriptor{{Kind: "string", Label: "text"}, {Kind: "bool", Label: "recovery"}, {Kind: "func", Label: "body", Params: []*scm.TypeDescriptor{{Kind: "any", Label: "tx"}}, Return: &scm.TypeDescriptor{Kind: "any"}}, {Kind: "func", Label: "failure_policy", Optional: true, Params: []*scm.TypeDescriptor{{Kind: "any", Label: "failure"}, {Kind: "string", Label: "completion"}}, Return: &scm.TypeDescriptor{Kind: "string"}}}, Return: &scm.TypeDescriptor{Kind: "any"}}}, Return: &scm.TypeDescriptor{Kind: "any"}},
+				{Kind: "func", Label: "fn", Params: []*scm.TypeDescriptor{{Kind: "func", Label: "statement", Params: []*scm.TypeDescriptor{{Kind: "string", Label: "text"}, {Kind: "bool", Label: "recovery"}, {Kind: "func", Label: "body", Params: []*scm.TypeDescriptor{{Kind: "any", Label: "tx"}}, Return: &scm.TypeDescriptor{Kind: "any"}}, {Kind: "func", Label: "failure_policy", Optional: true, Params: []*scm.TypeDescriptor{{Kind: "any", Label: "failure"}, {Kind: "string", Label: "completion"}}, Return: &scm.TypeDescriptor{Kind: "string"}}, {Kind: "string", Label: "implicit_strategy", Optional: true, Description: "optional native implicit strategy for this statement; nil retains request default; explicit transactions retain their existing original"}}, Return: &scm.TypeDescriptor{Kind: "any"}}}, Return: &scm.TypeDescriptor{Kind: "any"}},
 			}, Return: &scm.TypeDescriptor{Kind: "any"},
 		},
 	})

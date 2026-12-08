@@ -115,7 +115,7 @@ transfer. No predicate is evaluated, and no SQL leaf is compiled/executed here. 
 	(temporary "bindings" (list
 		(list "deleted" (session "schema") (show OLD "name") "transition")
 		(list "inserted" (session "schema") (show NEW "name") "transition")))
-	(define statement (lambda (_text _recovery body _failure_policy)
+	(define statement (lambda (_text _recovery body _failure_policy _implicit_strategy)
 		(execute session body)))
 	(tsql_temporary_with_module session (lambda ()
 		(tsql_with_table_variables session (lambda () (tsql_cursor_with_scope session (lambda ()

@@ -144,7 +144,7 @@ this typed source retains its semantic declaration and native read authority. */
 		/* A SQL leaf borrows this admitted completion. Nested DML still opens its
 		own native operation through the normal physical writer, never the request
 		statement CAS or an implicit COMMIT/ROLLBACK in this callback. */
-		(define statement (lambda (_text _recovery body _failure_policy) (begin (tx_check tx) (body tx))))
+		(define statement (lambda (_text _recovery body _failure_policy _implicit_strategy) (begin (tx_check tx) (body tx))))
 		(tsql_temporary_with_module session (lambda () (tsql_with_table_variables session (lambda () (tsql_cursor_with_scope session (lambda ()
 			(tsql_run_commands commands statement session
 				(lambda (_row) (error "result sets from statement triggers are not supported"))

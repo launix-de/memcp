@@ -65,3 +65,28 @@ test_cases:
         - connection: reader
           sql: SELECT id,value FROM serializable_option_rows WHERE id=3; COMMIT TRANSACTION
           expect: {rows: 1, data: [{id: 3, value: 33}]}
+
+  - name: In-batch isolation changes select the actual implicit statement mode
+    sql: |
+      SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+      SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+      SELECT 71 AS value,@@TRANCOUNT AS depth;
+      SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+      SELECT 73 AS value,@@TRANCOUNT AS depth;
+    expect: {rows: 2, data: [{value: 71, depth: 0}, {value: 73, depth: 0}]}
+  - name: Scoped module isolation uses the existing request without opening a SQL transaction
+    setup:
+      - sql: DROP PROCEDURE IF EXISTS serializable_option_scoped
+      - sql: |
+          CREATE PROCEDURE serializable_option_scoped AS
+          BEGIN
+            SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+            SELECT 79 AS value,@@TRANCOUNT AS depth;
+          END
+    sql: |
+      SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+      EXEC serializable_option_scoped;
+      SELECT 83 AS value,@@TRANCOUNT AS depth;
+    expect: {rows: 2, data: [{value: 79, depth: 0}, {value: 83, depth: 0}]}
+    cleanup:
+      - sql: DROP PROCEDURE IF EXISTS serializable_option_scoped

@@ -61,7 +61,8 @@ profile at their actual producer, before crossing the completed owner. */
 			(if (and (equal? (tx_state tx) "active")
 				(equal? (session "__tsql_isolation_level") "SERIALIZABLE"))
 				(tx_serializable tx) true)
-			(body tx))) record)) policy))))
+			(body tx))) record)) policy
+		(if (equal? (session "__tsql_isolation_level") "SERIALIZABLE") "acid" nil)))))
 
 /* A lexical handler flag follows procedure/dynamic/trigger calls but is not
 connection state. CATCH itself runs under the enclosing handler, if any. */
