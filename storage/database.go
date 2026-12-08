@@ -3321,7 +3321,9 @@ func dropTableIdentity(sourceTx *TxContext, schema, name string, ifexists bool, 
 	if foreignTarget != nil && retireScopedForeignTable(sourceTx, db, foreignTarget) {
 		return
 	}
-	var publication *TxContext
+	// Scoped retirement borrows the actual caller's retained schema writer;
+	// transition retirement keeps its more specific completion invocation.
+	publication := sourceTx
 	if expected != nil && expected.schema == db && expected.transitionRelation != nil {
 		publication = expected.transitionRelation.retirementInvocation(expected)
 	}
