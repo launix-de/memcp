@@ -792,3 +792,88 @@ func TestNilCallerSourceKeepsExistingProducerAndScopeOwner(t *testing.T) {
 		})
 	}
 }
+
+// Plain targets have no user enforcement program requiring table-wide
+// statement exclusion. The original transaction still owns every row lease.
+func plainPrivateStatementTable(t *testing.T) *table {
+	t.Helper()
+	cleanup := setupGCTest(t)
+	t.Cleanup(cleanup)
+	CreateDatabase("gcdb", false)
+	tbl, _ := CreateTable(nil, "gcdb", "plain_private_statement", Memory, false)
+	tbl.CreateColumn(nil, "id", "INT", nil, nil)
+	tbl.CreateColumn(nil, "value", "INT", nil, nil)
+	tbl.Insert([]string{"id", "value"}, [][]scm.Scmer{
+		{scm.NewInt(1), scm.NewInt(10)}, {scm.NewInt(2), scm.NewInt(20)},
+	}, nil, scm.NewNil(), false, nil)
+	return tbl
+}
+
+func TestPlainPrivateStatementsKeepIndependentOverlaysAndCommitConflict(t *testing.T) {
+	tbl := plainPrivateStatementTable(t)
+	first, second := statementAdmissionTransaction(false), statementAdmissionTransaction(false)
+	defer rollbackStatementAdmissionTransaction(first)
+	defer rollbackStatementAdmissionTransaction(second)
+	if statementAdmissionUpdate(tbl, first, 1, 11).Int() != 1 ||
+		statementAdmissionUpdate(tbl, second, 1, 12).Int() != 1 {
+		t.Fatal("each original private producer must update exactly its own visible row")
+	}
+	assertStatementAdmissionRows(t, tbl, first, 11, 20)
+	assertStatementAdmissionRows(t, tbl, second, 12, 20)
+	assertStatementAdmissionRows(t, tbl, nil, 10, 20)
+	if err := first.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.Commit(); err == nil {
+		t.Fatal("second private write committed over the first transaction's accepted row")
+	}
+	assertStatementAdmissionRows(t, tbl, nil, 11, 20)
+}
+
+func TestFailedPlainPrivateStatementRestoresOnlyItsOriginalOverlay(t *testing.T) {
+	tbl := plainPrivateStatementTable(t)
+	first, second := statementAdmissionTransaction(false), statementAdmissionTransaction(false)
+	defer rollbackStatementAdmissionTransaction(first)
+	defer rollbackStatementAdmissionTransaction(second)
+	statementAdmissionUpdate(tbl, first, 2, 21)
+	statementAdmissionUpdate(tbl, second, 1, 12)
+	var failure any
+	func() {
+		defer func() { failure = recover() }()
+		withTableMutation([]*table{tbl}, nativeMutationDescriptor{
+			event: nativeMutationUpdate, columns: []string{"value"},
+		}, first, first.Session, scm.NewFunc(func(args ...scm.Scmer) scm.Scmer {
+			binding := scmerToTxContext(args[0])
+			statementAdmissionUpdate(tbl, binding, 1, 11)
+			panic("plain-private-consumer-failed")
+		}))
+	}()
+	if !strings.Contains(fmt.Sprint(failure), "plain-private-consumer-failed") {
+		t.Fatalf("failed consumer returned %v", failure)
+	}
+	assertStatementAdmissionRows(t, tbl, first, 10, 21)
+	assertStatementAdmissionRows(t, tbl, second, 12, 20)
+	assertStatementAdmissionRows(t, tbl, nil, 10, 20)
+	first.Rollback()
+	second.Rollback()
+	assertStatementAdmissionRows(t, tbl, nil, 10, 20)
+}
+
+func TestRetainedRawWriterCannotBorrowPlainPrivateStatementAdmission(t *testing.T) {
+	tbl := plainPrivateStatementTable(t)
+	raw, original := statementAdmissionTransaction(false), statementAdmissionTransaction(false)
+	defer rollbackStatementAdmissionTransaction(raw)
+	defer rollbackStatementAdmissionTransaction(original)
+	release := tbl.admitNativeMutationCallbacks(raw)
+	defer release()
+	var failure any
+	func() {
+		defer func() { failure = recover() }()
+		statementAdmissionUpdate(tbl, original, 1, 11)
+	}()
+	if !strings.Contains(fmt.Sprint(failure), "native statement conflicts with an active table writer") {
+		t.Fatalf("retained raw writer admitted a private statement: %v", failure)
+	}
+	assertStatementAdmissionRows(t, tbl, raw, 10, 20)
+	assertStatementAdmissionRows(t, tbl, nil, 10, 20)
+}

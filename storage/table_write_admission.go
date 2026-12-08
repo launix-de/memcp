@@ -91,7 +91,11 @@ type statementTableWriteLease struct {
 	owner       *tableWriteAdmission
 	operation   *nativeMutationOperation
 	transaction *transactionState
-	once        sync.Once
+	// The actual retained writer entry owns an ordinary private overlay.
+	// This statement keeps its Undo/drain owner but borrows that entry instead
+	// of installing a whole-table exclusion against other private overlays.
+	privateOverlay bool
+	once           sync.Once
 }
 
 // Caller owns operation.mu. A default-only declaration may lend its already
@@ -115,6 +119,19 @@ func (t *table) admitStatement(operation *nativeMutationOperation) (*statementTa
 	if owner.declaration != nil && (owner.declaration != transaction || !operation.invocation.publicColumnMutationAllowed(t) && !operation.invocation.scopedColumnMutationAllowed(t) && operation.invocation.privateMutationSource(t) == nil) {
 		return nil, fmt.Errorf("native statement conflicts with a pending declaration; retry transaction")
 	}
+	if t.privateStatementWriter(operation) {
+		compatible := true
+		for writer, capability := range owner.writers {
+			if writer == nil || writer.Mode != TxACID || writer.autoCommit || capability.implicitStatement || capability.unframedCallbacks {
+				compatible = false
+				break
+			}
+		}
+		if compatible {
+			return &statementTableWriteLease{owner: owner, operation: operation,
+				transaction: transaction, privateOverlay: true}, nil
+		}
+	}
 	for writer := range owner.writers {
 		if writer != transaction {
 			return nil, fmt.Errorf("native statement conflicts with an active table writer; retry transaction")
@@ -128,11 +145,34 @@ func (t *table) admitStatement(operation *nativeMutationOperation) (*statementTa
 	return lease, nil
 }
 
+// Only ordinary explicit private rows can borrow this existing writer entry.
+// Declaration and row-program snapshots are stable under that real entry;
+// enforcing programs and implicit/raw/scoped/distributed profiles retain the
+// original exclusive statement admission. No row or decision owner changes.
+func (t *table) privateStatementWriter(operation *nativeMutationOperation) bool {
+	state, invocation := operation.state, operation.invocation
+	capability := t.writeAdmission.writers[state]
+	return operation.localOrigin && operation.statement != nil && operation.statement.schemaLease == nil &&
+		state.Mode == TxACID && !state.autoCommit && invocation.postAbort == nil && invocation.relationData == nil &&
+		capability.leases != 0 && !capability.implicitStatement && !capability.unframedCallbacks &&
+		t.writeAdmission.declaration == nil && !t.ScopedSchema && t.dataOwner == nil && t.callerRelationScope() == nil &&
+		!t.isEphemeralQueryTable() && activeReplication(t.schema) == nil && !sharedClusterDatabase(t.schema.Name) &&
+		len(t.Foreign) == 0 && !t.hasCheckConstraints.Load() && t.statementTriggerEvents.Load() == 0 &&
+		t.synchronousRowMutationEvents.Load() == 0 && t.cascadingForeignMutationEvents.Load() == 0
+}
+
 func (lease *statementTableWriteLease) Close() error {
 	lease.once.Do(func() {
 		owner := lease.owner
 		owner.mu.Lock()
 		defer owner.mu.Unlock()
+		if lease.privateOverlay {
+			// The original resource scope retains/releases the real writer entry.
+			// Producer drain and statement restore already completed, including an
+			// admitted terminal rollback which may have retired that resource.
+			lease.owner, lease.operation, lease.transaction = nil, nil, nil
+			return
+		}
 		if owner.statement != lease {
 			panic("native statement writer lost its table admission")
 		}
