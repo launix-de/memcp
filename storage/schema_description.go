@@ -5,15 +5,16 @@ package storage
 
 import (
 	"maps"
+	"strings"
 	"sync/atomic"
 
 	"github.com/launix-de/memcp/scm"
 )
 
 // These are descriptive values, not table inputs. In particular neither raw
-// Default values, constraint keys or computation/initializer procedures belong
-// to this graph.
-// Their existing strong SHOW APIs retain their separate native contract.
+// Default values or computation/initializer procedures belong to this graph.
+// The separate immutable constraint packet contains scalar declaration data;
+// it never supplies the execution authority of the strong SHOW input.
 type schemaColumnDescription struct {
 	physical string
 	visible  string
@@ -31,10 +32,12 @@ type schemaTableDescription struct {
 // Header-only updates replace this immutable child, never the existing parent
 // identity or its native exact/names/folded/pending maps.
 type schemaDescriptionDirectory struct {
-	exact  map[string]*table
-	names  map[*table]string
-	folded map[string]string
-	tables map[*table]*schemaTableDescription
+	exact       map[string]*table
+	names       map[*table]string
+	folded      map[string]string
+	tables      map[*table]*schemaTableDescription
+	constraints map[*table]scm.Scmer
+	procedures  map[string]struct{}
 }
 
 func buildSchemaTableDescription(columns []*column, rows scm.Scmer) *schemaTableDescription {
@@ -89,11 +92,12 @@ func (description *schemaTableDescription) column(name string, ignoreCase bool) 
 // publication provenance only; it cannot grant an edit, data or trigger right.
 // Unknown completion drops the transaction pointer, keeping only immutable data.
 type schemaDescriptionPublication struct {
-	table    *table
-	owner    atomic.Pointer[transactionState]
-	base     *schemaTableDescription
-	accepted atomic.Pointer[schemaAcceptedMetadata]
-	metadata atomic.Pointer[tableShowColumnsSnapshot]
+	table           *table
+	owner           atomic.Pointer[transactionState]
+	base            *schemaTableDescription
+	baseConstraints scm.Scmer
+	accepted        atomic.Pointer[schemaAcceptedMetadata]
+	metadata        atomic.Pointer[tableShowColumnsSnapshot]
 }
 
 func (tx *TxContext) captureSchemaDescription(before *schemaProjection) {
@@ -112,10 +116,12 @@ func (tx *TxContext) captureSchemaDescription(before *schemaProjection) {
 		view := t.schema.catalogView()
 		if directory := view.descriptions.Load(); directory != nil {
 			publication.base = directory.tables[t]
+			publication.baseConstraints = directory.constraints[t]
 		}
 		if publication.base == nil {
 			if before.showColumns != nil && before.showColumns.metadata != nil {
 				publication.base = before.showColumns.metadata.description
+				publication.baseConstraints = before.showColumns.metadata.constraints
 			}
 		}
 	} else if publication.table != t || publication.owner.Load() != tx.transactionState {
@@ -128,14 +134,15 @@ func (tx *TxContext) captureSchemaDescription(before *schemaProjection) {
 // Select the accepted logical predecessor while retaining the current native
 // RuntimeOnly fields. Their existing publication and eviction owner is unchanged;
 // TEMP by itself never becomes this independent lifetime classification.
-func (t *table) publicSchemaDescription(working *schemaTableDescription) *schemaTableDescription {
+func (t *table) publicSchemaDescription(snapshot *tableShowColumnsSnapshot) (*schemaTableDescription, scm.Scmer) {
+	working := snapshot.metadata.description
 	publication := t.schemaDescription.Load()
 	if publication == nil {
-		return working
+		return working, snapshot.metadata.constraints
 	}
 	base := publication.base
 	if base == nil || working == nil {
-		return base
+		return base, publication.baseConstraints
 	}
 	runtime := false
 	for _, column := range base.columns {
@@ -145,7 +152,7 @@ func (t *table) publicSchemaDescription(working *schemaTableDescription) *schema
 		runtime = runtime || column.runtime
 	}
 	if !runtime {
-		return base
+		return base, publication.baseConstraints
 	}
 	logical := make([]schemaColumnDescription, 0, len(base.columns))
 	for _, column := range base.columns {
@@ -165,7 +172,7 @@ func (t *table) publicSchemaDescription(working *schemaTableDescription) *schema
 	}
 	result.columns = append(result.columns, logical[next:]...)
 	result.index()
-	return result
+	return result, publication.baseConstraints
 }
 
 // Called only by real cold schema publishers after their working SHOW store.
@@ -189,7 +196,8 @@ func (t *table) publishSchemaDescription(snapshot *tableShowColumnsSnapshot) {
 		}
 		directory := *current // immutable maps only; no atomic owner is copied
 		directory.tables = maps.Clone(current.tables)
-		directory.tables[t] = t.publicSchemaDescription(snapshot.metadata.description)
+		directory.constraints = maps.Clone(current.constraints)
+		directory.tables[t], directory.constraints[t] = t.publicSchemaDescription(snapshot)
 		if parent.descriptions.CompareAndSwap(current, &directory) && db.legacyCatalog.Load() == parent {
 			return
 		}
@@ -211,6 +219,22 @@ func publicSchemaDescriptionTable(t *table) bool {
 func (db *database) acceptedDescriptionNamespace(previous *schemaDescriptionDirectory, working []*table, acceptedOriginal *transactionState) *schemaDescriptionDirectory {
 	exact, names := make(map[string]*table), make(map[*table]string)
 	folded, descriptions := make(map[string]string), make(map[*table]*schemaTableDescription)
+	constraints := make(map[*table]scm.Scmer)
+	var procedures map[string]struct{}
+	if previous != nil {
+		procedures = previous.procedures
+	}
+	// Only actual initialization or the known native finalizer accepts source
+	// names. Ordinary table/runtime publication carries the SAME accepted cut;
+	// a private source projection must never become passive name authority.
+	if previous == nil || db.schemaInitializing.Load() || acceptedOriginal != nil {
+		procedures = make(map[string]struct{})
+		for _, definition := range db.procedures.GetAll() {
+			if db.visibleProcedure(definition.Name, nil) != nil {
+				procedures[strings.Clone(definition.Name)] = struct{}{}
+			}
+		}
+	}
 	add := func(t *table, name string, description *schemaTableDescription) {
 		exact[name], names[t], descriptions[t] = t, name, description
 		key := scm.CaseFoldKey(name)
@@ -238,7 +262,9 @@ func (db *database) acceptedDescriptionNamespace(previous *schemaDescriptionDire
 		if publication != nil && (acceptedOriginal == nil || publication.owner.Load() != acceptedOriginal) {
 			if previous != nil {
 				if name, present := previous.names[t]; present {
-					add(t, name, t.publicSchemaDescription(t.showColumnsSnapshot.Load().metadata.description))
+					description, keys := t.publicSchemaDescription(t.showColumnsSnapshot.Load())
+					add(t, name, description)
+					constraints[t] = keys
 				}
 			}
 			continue
@@ -252,6 +278,7 @@ func (db *database) acceptedDescriptionNamespace(previous *schemaDescriptionDire
 		}
 		if snapshot != nil {
 			add(t, t.rawVisibleName(), snapshot.metadata.description)
+			constraints[t] = snapshot.metadata.constraints
 		}
 	}
 	if previous != nil {
@@ -263,10 +290,11 @@ func (db *database) acceptedDescriptionNamespace(previous *schemaDescriptionDire
 				// The original DROP detached its runtime entry. The receipt and
 				// immutable predecessor still belong to that same native journal.
 				add(t, name, previous.tables[t])
+				constraints[t] = previous.constraints[t]
 			}
 		}
 	}
-	return &schemaDescriptionDirectory{exact: exact, names: names, folded: folded, tables: descriptions}
+	return &schemaDescriptionDirectory{exact: exact, names: names, folded: folded, tables: descriptions, constraints: constraints, procedures: procedures}
 }
 
 func (tx *TxContext) restoreSchemaDescription(before *schemaProjection) {

@@ -193,6 +193,7 @@ func (g *schemaMemoryGraph) projection(p schemaProjection, containers bool) {
 	if publication := p.descriptionPublication; publication != nil {
 		g.object(unsafe.Pointer(publication), schemaMemoryDefinition, uint(unsafe.Sizeof(*publication)))
 		g.description(publication.base)
+		g.value(publication.baseConstraints)
 		g.acceptedMetadata(publication.accepted.Load())
 		// The independently refreshed composed child belongs to table metadata,
 		// not this immutable original journal graph.
@@ -794,6 +795,11 @@ func (db *database) schemaDescriptionDirectoryMemory() uint {
 	schemaMemoryMapOf(&owned, directory.names)
 	schemaMemoryMapOf(&owned, directory.folded)
 	schemaMemoryMapOf(&owned, directory.tables)
+	schemaMemoryMapOf(&owned, directory.constraints)
+	schemaMemoryMapOf(&owned, directory.procedures)
+	for name := range directory.procedures {
+		owned.text(name) // each accepted name owns its cloned scalar bytes
+	}
 	for name := range directory.exact {
 		owned.text(name)
 	}

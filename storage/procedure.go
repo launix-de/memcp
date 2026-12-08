@@ -277,10 +277,26 @@ func Procedure(schema, name string, withDeclaration bool, transactions ...*TxCon
 		panic("database does not exist: " + schema)
 	}
 	tx := sourceTransaction(transactions)
+	if tx != nil && tx.State == TxActive && !tx.decisionStarted && tx.canDescribeLocally(db) {
+		// An actual descriptive namespace admission may establish absence in
+		// this original catalog cut. It never grants a callable/source input.
+		// Serializable, remote and cold readers retain the full native path.
+		tx.admitSchemaDescription(db)
+		if tx.readySchemaLease(db) == nil {
+			directory := db.catalogView().descriptions.Load()
+			if _, present := directory.procedures[name]; !present {
+				panic("procedure does not exist: " + name)
+			}
+		} else if db.visibleProcedure(name, tx) == nil {
+			panic("procedure does not exist: " + name)
+		}
+	}
 	tx.readSchema(db, schemaReadDefinitions, nil, nil)
 	db.GetRead(tx)
 	db.ensureLoaded()
-	definition := db.visibleProcedure(name, sourceTransaction(transactions))
+	// Positive lookup is repeated only after the actual definition admission;
+	// a descriptive sample cannot authorize a different/replaced callable.
+	definition := db.visibleProcedure(name, tx)
 	if definition == nil {
 		panic("procedure does not exist: " + name)
 	}

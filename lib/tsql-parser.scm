@@ -4734,12 +4734,11 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 		(define object ((parser '( (? (define owner tsql_identifier) ".")
 			(define name tsql_identifier)) (list (if (or (nil? owner) (equal?? owner "dbo")) database owner) name)) relation))
 		(define object_schema (car object))
-		(schema_read tx object_schema)
-		(define name (coalesceNil (show (table object_schema false (cadr object) true tx) "name" tx) (cadr object)))
 		(define policy (tsql_import_policy runtime_policy import_target))
-		(if policy (policy object_schema name false) true)
-		(define handle (table object_schema false name false tx))
-		(define declaration (if (nil? handle) nil (tsql_effective_column (show handle "column" column true tx) nil tx)))
+		(if policy (policy object_schema (cadr object) false) true)
+		(define input (describe_table tx object_schema (cadr object) true))
+		(define captured (describe_column input column true))
+		(define declaration (if (nil? captured) nil (tsql_effective_column (cadr captured) nil tx)))
 		(if (nil? declaration) nil (tsql_declared_byte_length declaration))))))
 
 (define tsql_view_has_metadata_scalar? (lambda (node) (match node

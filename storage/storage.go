@@ -1302,6 +1302,46 @@ func Init(en scm.Env) {
 			Params: []*scm.TypeDescriptor{{Kind: "any", Label: "transaction"}, {Kind: "string", Label: "database"}, {Kind: "any", Label: "public name or already owned native table"}, {Kind: "bool", Label: "ignore table case"}}, Return: &scm.TypeDescriptor{Kind: "any"}},
 	})
 	scm.Declare(&en, &scm.Declaration{
+		Name: "describe_tables",
+		Fn: func(a ...scm.Scmer) scm.Scmer {
+			if len(a) != 2 || !a[1].IsString() {
+				panic("describe_tables requires original transaction and database")
+			}
+			return DescribeTables(scmerToTxContext(a[0]), a[1].String())
+		},
+		Type: &scm.TypeDescriptor{Kind: "func", Description: "enumerate the original or accepted native descriptive namespace; no table/row grant", HasSideEffects: true,
+			Params: []*scm.TypeDescriptor{{Kind: "any", Label: "transaction"}, {Kind: "string", Label: "database"}}, Return: &scm.TypeDescriptor{Kind: "list"}},
+	})
+	for _, projection := range []struct {
+		name string
+		read func(*schemaTableDescriptionInput) scm.Scmer
+	}{
+		{"describe_columns", DescribeColumns},
+		{"describe_constraints", DescribeConstraints},
+	} {
+		scm.Declare(&en, &scm.Declaration{
+			Name: projection.name,
+			Fn: func(a ...scm.Scmer) scm.Scmer {
+				if len(a) != 1 {
+					panic(projection.name + " requires captured descriptive data")
+				}
+				if a[0].IsNil() {
+					return projection.read(nil)
+				}
+				if a[0].GetTag() != schemaDescriptionInputTag {
+					panic(projection.name + " requires an actual descriptive data input")
+				}
+				input, ok := a[0].Any().(*schemaTableDescriptionInput)
+				if !ok || input == nil {
+					panic(projection.name + " requires an actual descriptive data input")
+				}
+				return projection.read(input)
+			},
+			Type: &scm.TypeDescriptor{Kind: "func", Description: "pure projection of the same captured immutable declaration cut; no lookup, loading, callback or native input authority",
+				Params: []*scm.TypeDescriptor{{Kind: "any", Label: "captured descriptive data"}}, Return: &scm.TypeDescriptor{Kind: "list"}},
+		})
+	}
+	scm.Declare(&en, &scm.Declaration{
 		Name: "describe_identity",
 		Fn: func(a ...scm.Scmer) scm.Scmer {
 			if len(a) != 1 {
