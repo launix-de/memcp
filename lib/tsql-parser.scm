@@ -6792,10 +6792,9 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 				(tsql_assignment_source_plan source targets reducer values))))))
 	/* SELECT, INSERT sources and diagnostics consume the same expanded relation.
 	A planning factory must never survive into EXPLAIN as executable row code. */
-	(define tsql_expand_select_query (lambda (bound_query) (begin
-		(tsql_bind_computed_profile
-			(tsql_prepare_query_relations bound_query policy planning_session tx)
-			planning_session tx (tsql_arithmetic_enabled frontend_options)))))
+	(define tsql_bind_select_profile (lambda (prepared_query)
+		(tsql_bind_computed_profile prepared_query
+			planning_session tx (tsql_arithmetic_enabled frontend_options))))
 	(define tsql_build_select_plan (lambda (query planning_session) (begin
 		(define xml_mode (tsql_for_xml_mode query))
 		(define xml_alias (if xml_mode (tsql_for_xml_alias query) nil))
@@ -6805,15 +6804,16 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 		(if (and xml_mode targets) (error "SELECT assignment cannot use terminal XML formatting") true)
 		(define query (if targets (tsql_select_assignment_query query targets) query))
 		(define bound_query (tsql_finalize_sources query "query" '() '()))
-		/* Original projection provenance needs the same native declarations as
-		the expanded result, before wildcard/name resolution consumes them. The
-		ordinary expansion reuses these immutable catalog facts. */
-		(define bound_query (if (frontend_options "__tsql_select_into_description")
-			(sql_bind_catalog_declarations bound_query tx planning_session) bound_query))
 		(if compile_only
 			(tsql_compile_query_binding bound_query policy planning_session tx)
 			(begin
-				(define expanded (tsql_expand_select_query bound_query))
+				/* Resolve logical views before requiring native source declarations.
+				Keep that unlowered projection for provenance; the normal expression
+				profile then consumes the same already prepared relations. */
+				(define prepared (tsql_prepare_query_relations bound_query policy planning_session tx))
+				(define bound_query (if (frontend_options "__tsql_select_into_description")
+					(sql_bind_catalog_declarations prepared tx planning_session) prepared))
+				(define expanded (tsql_bind_select_profile bound_query))
 				/* Binding validates names and contracts but lowers conversion callbacks.
 				Describe the original declared expressions so NULL folding cannot erase
 				their explicit widths or temporal precision. Analysis still consumes the
@@ -6851,7 +6851,7 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 						(list 'sql_type_expr nil (sql_info_datatype info) (sql_info_collation info)) declaration))))))
 				(tsql_command_binding 'insert-select (list typed declarations conversions) '()))))
 			(begin
-				(define expanded (tsql_expand_select_query (tsql_finalize_sources query "query" '() '())))
+				(define expanded (tsql_bind_select_profile (tsql_prepare_query_relations (tsql_finalize_sources query "query" '() '()) policy planning_session tx)))
 				(define identity (tsql_insert_identity database tbl planning_session tx))
 				(define deferred (tsql_insert_deferred_columns database tbl columns policy planning_session tx))
 				(define default_reads (query_expr_session_reads (map deferred cadr)))
@@ -7580,15 +7580,15 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 		tsql_cte_mutation
 		(parser (define query tsql_root_select)
 			(list "tsql-query-command" query))
-		(parser '(tsql_keyword_explain tsql_keyword_ir (define query tsql_root_select)) (lambda () (if compile_only (tsql_compile_query_binding (tsql_finalize_sources query "query" '() '()) policy planning_session tx) (explain_queryplan_ir (tsql_expand_select_query (tsql_finalize_sources query "query" '() '())) tx))))
-		(parser '(tsql_keyword_explain tsql_keyword_reorder (define query tsql_root_select)) (lambda () (if compile_only (tsql_compile_query_binding (tsql_finalize_sources query "query" '() '()) policy planning_session tx) (explain_queryplan_reorder (tsql_expand_select_query (tsql_finalize_sources query "query" '() '())) planning_session tx))))
-		(parser '(tsql_keyword_explain tsql_keyword_compile (define query tsql_root_select)) (lambda () (if compile_only (tsql_compile_query_binding (tsql_finalize_sources query "query" '() '()) policy planning_session tx) (explain_queryplan_compile (tsql_expand_select_query (tsql_finalize_sources query "query" '() '())) parse_started_ns (strlen s) planning_session tx))))
-		(parser '(tsql_keyword_explain tsql_keyword_physical (define query tsql_root_select)) (lambda () (if compile_only (tsql_compile_query_binding (tsql_finalize_sources query "query" '() '()) policy planning_session tx) (explain_queryplan_physical (tsql_expand_select_query (tsql_finalize_sources query "query" '() '())) planning_session tx))))
+		(parser '(tsql_keyword_explain tsql_keyword_ir (define query tsql_root_select)) (lambda () (if compile_only (tsql_compile_query_binding (tsql_finalize_sources query "query" '() '()) policy planning_session tx) (explain_queryplan_ir (tsql_bind_select_profile (tsql_prepare_query_relations (tsql_finalize_sources query "query" '() '()) policy planning_session tx)) tx))))
+		(parser '(tsql_keyword_explain tsql_keyword_reorder (define query tsql_root_select)) (lambda () (if compile_only (tsql_compile_query_binding (tsql_finalize_sources query "query" '() '()) policy planning_session tx) (explain_queryplan_reorder (tsql_bind_select_profile (tsql_prepare_query_relations (tsql_finalize_sources query "query" '() '()) policy planning_session tx)) planning_session tx))))
+		(parser '(tsql_keyword_explain tsql_keyword_compile (define query tsql_root_select)) (lambda () (if compile_only (tsql_compile_query_binding (tsql_finalize_sources query "query" '() '()) policy planning_session tx) (explain_queryplan_compile (tsql_bind_select_profile (tsql_prepare_query_relations (tsql_finalize_sources query "query" '() '()) policy planning_session tx)) parse_started_ns (strlen s) planning_session tx))))
+		(parser '(tsql_keyword_explain tsql_keyword_physical (define query tsql_root_select)) (lambda () (if compile_only (tsql_compile_query_binding (tsql_finalize_sources query "query" '() '()) policy planning_session tx) (explain_queryplan_physical (tsql_bind_select_profile (tsql_prepare_query_relations (tsql_finalize_sources query "query" '() '()) policy planning_session tx)) planning_session tx))))
 		(parser '(tsql_keyword_explain (define query tsql_root_select))
 			(lambda () (if compile_only
 				(tsql_compile_query_binding (tsql_finalize_sources query "query" '() '()) policy planning_session tx)
 				(list 'resultrow (list 'list "code" (pretty_print (optimize
-					(build_queryplan_term (tsql_expand_select_query (tsql_finalize_sources query "query" '() '()))
+					(build_queryplan_term (tsql_bind_select_profile (tsql_prepare_query_relations (tsql_finalize_sources query "query" '() '()) policy planning_session tx))
 						planning_session tx)) (settings "ExplainWidth")))))))
 		tsql_insert_bulk tsql_insert_into tsql_insert_default tsql_insert_select tsql_update tsql_delete tsql_truncate
 		tsql_create_view tsql_create_table tsql_rebuild_table tsql_alter_table tsql_create_index tsql_alter_index tsql_drop_index
