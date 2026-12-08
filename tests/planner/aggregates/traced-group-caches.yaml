@@ -607,14 +607,15 @@ test_cases:
   - name: "Declaration guards include consumed referenced target metadata"
     scm: |
       (!begin
-        (define expected (sql_relation_declarations "memcp-tests" "trace_partition_document" nil))
-        (define before (sql_relation_declarations_match? "memcp-tests" "trace_partition_document" nil expected))
+        (define expected (schema_version "memcp-tests"))
+        (define before (sql_schema_definition_matches? nil "memcp-tests" expected))
         (define target (table "memcp-tests" false "trace_partition_access" false nil))
         (createcolumn target "declaration_guard_probe" "INT" '() '())
-        (define invalidated (not (sql_relation_declarations_match? "memcp-tests" "trace_partition_document" nil expected)))
+        (define invalidated (not (sql_schema_definition_matches? nil "memcp-tests" expected)))
         (dropcolumn target "declaration_guard_probe")
         (and before invalidated
-          (sql_relation_declarations_match? "memcp-tests" "trace_partition_document" nil expected)))
+          (not (sql_schema_definition_matches? nil "memcp-tests" expected))
+          (sql_schema_definition_matches? nil "memcp-tests" (schema_version "memcp-tests"))))
     expect: {result: true}
 
 cleanup:
