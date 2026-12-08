@@ -8607,8 +8607,8 @@ until the caller has selected this physical alternative. */
 				(list (quote output_rows) output_rows)
 				(list (quote map_width) map_width)
 				(list (quote table_count) (count sources))
-				(list (quote offset) offset)
-				(list (quote limit) limit)
+				(list (quote offset) (coalesceNil offset_value 0))
+				(list (quote limit) (coalesceNil limit_value -1))
 				(list (quote limit_partition_columns) limit_partition_columns)
 				(list (quote cost) (planner_scan_join_order_cost
 					input_rows probe_rows joined_rows (count sources)
@@ -8626,10 +8626,10 @@ until the caller has selected this physical alternative. */
 		(define alias (source_alias src))
 		(define planning_session
 			(qassoc_get facts (quote physical_planning_session) nil))
-		(define offset (coalesceNil
-			(planner_literal_value offset_value planning_session) 0))
-		(define limit (coalesceNil
-			(planner_literal_value limit_value planning_session) -1))
+		/* Invocation controls are executable inputs, not optional cost
+		observations. An unknown compile-time value must retain its expression. */
+		(define offset (coalesceNil offset_value 0))
+		(define limit (coalesceNil limit_value -1))
 		/* Physical invocation bounds may be lexical expressions. Costing may
 		use only numeric observations; coercing an unresolved symbol to zero
 		would turn an unlimited native driver into LIMIT 0. */
@@ -11556,21 +11556,22 @@ can publish upstream values before invalidating downstream caches. */
 		(source_for_unqualified_column sources default_alias col col_ignorecase)
 		(source_for_alias sources default_alias tblvar tbl_ignorecase))))
 
+/* Prejoin replacement binds caller coordinates through the existing complete
+producer projector. Expression-tail recursion skips the first domain key and
+cannot rebind nested stage/catalog views. The projector preserves native input
+declarations and quoted data, and freezes aggregate output identities first. */
 (define prejoin_rewrite_expr (lambda (sources default_alias prejoin_alias expr)
-	(match expr
-		((symbol get_column) tblvar tbl_ignorecase col col_ignorecase)
-		(begin
-			(define src (prejoin_source_for_expr sources default_alias tblvar tbl_ignorecase col col_ignorecase))
-			(if (nil? src)
-				expr
-				(list (quote get_column) prejoin_alias false
-					(prejoin_column_name sources (source_alias src) (resolve_physical_column_name src col col_ignorecase)) false)))
-		((quote get_column) tblvar tbl_ignorecase col col_ignorecase)
-		(prejoin_rewrite_expr sources default_alias prejoin_alias
-			(list (symbol "get_column") tblvar tbl_ignorecase col col_ignorecase))
-		(cons head tail) (cons head (map tail (lambda (item)
-			(prejoin_rewrite_expr sources default_alias prejoin_alias item))))
-		_ expr)))
+	(begin
+		(define project (scalar_query_probe_param_projector (lambda (expression)
+			(match expression
+				((symbol get_column) tblvar tbl_ignorecase col col_ignorecase)
+				(begin
+					(define src (prejoin_source_for_expr sources default_alias tblvar tbl_ignorecase col col_ignorecase))
+					(if (nil? src) nil
+						(list (quote get_column) prejoin_alias false
+							(prejoin_column_name sources (source_alias src) (resolve_physical_column_name src col col_ignorecase)) false)))
+				_ nil))))
+		(project expr))))
 
 (define prejoin_rewrite_fields (lambda (sources default_alias prejoin_alias fields)
 	(map_assoc fields (lambda (_title expr)

@@ -764,6 +764,7 @@ this runs inside the already bound scalar D invocation, never outside it. */
 						(define semantic_signatures (stage_semantic_signature_index stage_catalog))
 						(filter eligible_presence_stages (lambda (stage)
 							(begin
+								(define stage_catalog (lowering_catalog_stages stage_catalog))
 								(define signature (get_assoc semantic_signatures (gs_id stage)))
 								(equal? (count (filter stage_catalog (lambda (candidate)
 									(and (group_stage? candidate)

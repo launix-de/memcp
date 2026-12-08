@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Prejoin (JOIN + GROUP BY) with scalar subselect in SELECT list.
 # The scalar subselect references a table not in the JOIN — it must
 # resolve via the outer scope, not the prejoin keytable.
@@ -121,6 +123,13 @@ test_cases:
           cnt: 2
         - parent_id: 2
           cnt: 1
+
+  - name: Prejoin coordinate binding preserves quoted column-shaped data
+    scm: "(begin\n (define expression (list (quote quote) (list (quote get_column) \"c\" false \"ID\" false)))\n (expression_equal?\
+      \ expression (prejoin_rewrite_expr\n  (list (list \"c\" \"memcp-tests\" \"pjs_child\" false nil nil)) \"c\"\
+      \ \"new_prejoin\" expression)))"
+    expect:
+      result: true
 
 cleanup:
   - sql: "DROP TABLE IF EXISTS pjs_child"
