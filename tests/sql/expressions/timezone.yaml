@@ -1,3 +1,4 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
 metadata:
   version: "1.0"
   description: "Timezone: SET time_zone, CONVERT_TZ, UNIX_TIMESTAMP, FROM_UNIXTIME, UTC_*, TIMESTAMP vs DATETIME, DST"
@@ -22,7 +23,7 @@ test_cases:
     sql: "SET time_zone = '+02:00'"
     session_id: "tz-seq-a"
     expect:
-      rows: 0
+      affected_rows: 0
 
   - name: "@@time_zone reflects new value"
     sql: "SELECT @@time_zone AS tz"
@@ -36,7 +37,7 @@ test_cases:
     sql: "SET time_zone = 'Europe/Berlin'"
     session_id: "tz-seq-a"
     expect:
-      rows: 0
+      affected_rows: 0
 
   - name: "@@time_zone reflects IANA zone"
     sql: "SELECT @@time_zone AS tz"
@@ -50,7 +51,7 @@ test_cases:
     sql: "SET time_zone = 'UTC'"
     session_id: "tz-seq-a"
     expect:
-      rows: 0
+      affected_rows: 0
 
   # === SHOW VARIABLES for time_zone ===
 
@@ -327,7 +328,7 @@ test_cases:
   - name: "Reset to UTC before cleanup"
     sql: "SET time_zone = 'UTC'"
     expect:
-      rows: 0
+      affected_rows: 0
 
 cleanup:
   - sql: "DROP TABLE IF EXISTS tz_ts"
