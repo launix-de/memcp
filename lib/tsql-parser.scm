@@ -697,17 +697,17 @@ no row data or executable comparison policy enters the declaration. */
 /* Reuse the frontend's ordinary alias declaration and cache guard. The
 original native columns remain the options precondition; effective SQL facts
 are consumed only by this compiler, never stored as rewritten native types. */
-(define tsql_foreign_effective_column (lambda (column planning_session) (begin
+(define tsql_foreign_effective_column (lambda (column planning_session tx) (begin
 	(define effective (tsql_effective_column column planning_session tx))
 	(if (effective "AliasId")
 		(tsql_guard_type_alias (effective "DeclaredType") (effective "AliasId") planning_session) true)
 	effective)))
-(define tsql_validate_foreign_columns (lambda (child parent update_mode delete_mode planning_session) (begin
+(define tsql_validate_foreign_columns (lambda (child parent update_mode delete_mode planning_session tx) (begin
 	(if (and (> (count child) 0) (equal? (count child) (count parent))) true
 		(error "foreign key column count does not match reference"))
 	(mapIndex child (lambda (i native_column) (begin
-		(define column (tsql_foreign_effective_column native_column planning_session))
-		(define target (tsql_foreign_effective_column (nth parent i) planning_session))
+		(define column (tsql_foreign_effective_column native_column planning_session tx))
+		(define target (tsql_foreign_effective_column (nth parent i) planning_session tx))
 		(define type (toUpper (column "RawType")))
 		(if (and (not (column "Computed")) (not (target "Computed"))) true
 			(error "foreign keys on computed columns are not supported"))
@@ -748,7 +748,7 @@ transaction-bound relation. Resolve all recipes before native publication. */
 			(define parent (tsql_foreign_columns parent_handle target_columns tx))
 			(define update_mode (coalesceNil update_mode "restrict"))
 			(define delete_mode (coalesceNil delete_mode "restrict"))
-			(tsql_validate_foreign_columns child parent update_mode delete_mode nil)
+			(tsql_validate_foreign_columns child parent update_mode delete_mode nil tx)
 			(define parent_columns (map parent (lambda (column) (column "Field"))))
 			(if (find ((show parent_handle "constraints" tx) "Unique")
 				(lambda (candidate) (expression_equal? (candidate "Cols") parent_columns))) true
@@ -7444,7 +7444,7 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 						(define parent (tsql_foreign_columns parent_handle (cdr target_columns) tx))
 						(define update_mode (coalesceNil update_mode "restrict"))
 						(define delete_mode (coalesceNil delete_mode "restrict"))
-						(tsql_validate_foreign_columns child parent update_mode delete_mode planning_session)
+						(tsql_validate_foreign_columns child parent update_mode delete_mode planning_session tx)
 						(define key (coalesceNil key (concat name "_" ((car child) "Field") "_fk")))
 						(list (quote if) (list (quote createforeignkey)
 							(list (quote table) database false name false (quote tx)) key

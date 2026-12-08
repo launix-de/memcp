@@ -90,7 +90,7 @@ func dropTableKey(t *table, name string, tx *TxContext) bool {
 				continue
 			}
 			if dependency := t.foreignUniqueDependency(i); dependency != nil {
-				panic("unique declaration is required by foreign key " + dependency.Id + ": " + name)
+				panic("unique declaration is required by foreign key " + dependency.Id + ": " + name + "; drop the foreign key constraint first")
 			}
 			keys := append([]uniqueKey(nil), t.Unique[:i]...)
 			keys = append(keys, t.Unique[i+1:]...)
