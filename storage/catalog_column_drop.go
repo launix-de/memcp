@@ -127,16 +127,16 @@ func (t *table) projectStoredColumnDrop(d *catalogColumnDrop, columns []*column,
 			panic("column retirement is required by a declared index")
 		}
 	}
-	for _, key := range uniqueKeysInView(t, projection.keys) {
-		if slices.Contains(key.Cols, d.Storage) {
-			panic("column retirement is required by a native key")
-		}
-	}
 	for _, group := range projection.foreign {
 		for _, fk := range group {
 			if fk.Foreign.Tbl1 == t.Name && slices.Contains(fk.Foreign.Cols1, d.Storage) || fk.Foreign.Tbl2 == t.Name && slices.Contains(fk.Foreign.Cols2, d.Storage) {
 				panic("column retirement is required by a native foreign key")
 			}
+		}
+	}
+	for _, key := range uniqueKeysInView(t, projection.keys) {
+		if slices.Contains(key.Cols, d.Storage) {
+			panic("column retirement is required by a native key")
 		}
 	}
 	if t.checkColumnDependency(d.Storage) != nil {

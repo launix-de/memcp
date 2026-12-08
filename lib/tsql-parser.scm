@@ -109,8 +109,88 @@ Only consumed name bindings enter the shared plan guards, never catalog epochs. 
 		(list (quote equal?) (list (quote show) (list (quote table) database false name true) "name" (quote tx)) canonical)
 		planning_session "semantic")
 	(coalesceNil canonical name))))
+/* Bind and validate inline SQL foreign declarations against their actual
+column declarations before the native constructor consumes physical names.
+SQL types/collations stay frontend-owned; native publication and dependency
+validation retain their existing owners. */
+(define tsql_foreign_column_declarations (lambda (declarations names) (begin
+	(define columns (map names (lambda (name) (begin
+		(define matches (filter declarations (lambda (column) (equal?? (column "Field") name))))
+		(if (empty_list? matches) (error "unknown foreign key column: " name)
+			(equal? (count matches) 1) (car matches)
+			(error "ambiguous foreign key column: " name))))))
+	(reduce columns (lambda (seen column)
+		(if (has? seen (column "Field")) (error "duplicate foreign key column: " (column "Field"))
+			(cons (column "Field") seen))) '())
+	columns)))
+(define tsql_foreign_columns (lambda (handle names tx)
+	(tsql_foreign_column_declarations ((show handle "declarations" tx) "columns") names)))
+/* Reuse the frontend's ordinary alias declaration and cache guard. The
+original native columns remain the options precondition; effective SQL facts
+are consumed only by this compiler, never stored as rewritten native types. */
+(define tsql_foreign_effective_column (lambda (column planning_session tx) (begin
+	(define effective (tsql_effective_column column planning_session tx))
+	(if (effective "AliasId")
+		(tsql_guard_type_alias (effective "DeclaredType") (effective "AliasId") planning_session) true)
+	effective)))
+(define tsql_validate_foreign_columns (lambda (child parent update_mode delete_mode planning_session tx) (begin
+	(if (and (> (count child) 0) (equal? (count child) (count parent))) true
+		(error "foreign key column count does not match reference"))
+	(mapIndex child (lambda (i native_column) (begin
+		(define column (tsql_foreign_effective_column native_column planning_session tx))
+		(define target (tsql_foreign_effective_column (nth parent i) planning_session tx))
+		(define type (toUpper (column "RawType")))
+		(if (and (not (column "Computed")) (not (target "Computed"))) true
+			(error "foreign keys on computed columns are not supported"))
+		(if (and (equal? type (toUpper (target "RawType")))
+			(expression_equal? (column "Dimensions") (target "Dimensions"))) true
+			(error "foreign key SQL declarations do not match"))
+		/* Temporal keys use the ordinary canonical numeric comparison.
+		Text consumes the same declared collation as native UNIQUE/FK key
+		comparison; mismatched endpoint contracts cannot borrow that policy. */
+		(if (has? '("INT" "INTEGER" "BIGINT" "SMALLINT" "TINYINT" "BOOLEAN" "BIT" "UUID" "UNIQUEIDENTIFIER" "BINARY" "VARBINARY" "DATETIME" "SMALLDATETIME") type) true
+			(has? '("CHAR" "VARCHAR" "NCHAR" "NVARCHAR") type)
+			(if (equal?? (column "Collation") (target "Collation")) true
+				(error "foreign key text equality requires matching declared collations"))
+			(error "foreign key SQL datatype is not supported: " type))
+		(if (and (or (equal? update_mode "set null") (equal? delete_mode "set null"))
+			(not (column "Null"))) (error "SET NULL requires nullable foreign key columns") true))))
+	true)))
+/* Inline CREATE has no child handle yet. Its already prepared native column
+declarations supply the same SQL facts as SHOW; the parent remains an actual
+transaction-bound relation. Resolve all recipes before native publication. */
+(define tsql_prepare_inline_foreign (lambda (database name definitions tx) (begin
+	(define declarations (merge (map definitions (lambda (definition) (match definition
+		(cons "column" (cons column (cons type (cons dimensions (cons attributes computation)))))
+		(list (list "Field" column "RawType" type "Dimensions" dimensions
+			"Null" (coalesceNil (attributes "null") true)
+			"Collation" (coalesceNil (attributes "collate") "utf8mb4")
+			"Computed" (not (empty_list? computation))))
+		_ '())))))
+	(map definitions (lambda (definition) (match definition
+		'("foreign" key columns target target_columns update_mode delete_mode) (begin
+			/* The native joint CREATE owner still rejects self references. Do
+			not resolve an old same-name header or publish a partial child first. */
+			(if (equal?? name target)
+				(error "inline self foreign declarations require a separate transactional ALTER") true)
+			(define parent_handle (table database false target true tx))
+			(if parent_handle true (error "foreign key endpoint does not exist: " target))
+			(define child (tsql_foreign_column_declarations declarations columns))
+			(define parent (tsql_foreign_columns parent_handle target_columns tx))
+			(define update_mode (coalesceNil update_mode "restrict"))
+			(define delete_mode (coalesceNil delete_mode "restrict"))
+			(tsql_validate_foreign_columns child parent update_mode delete_mode nil tx)
+			(define parent_columns (map parent (lambda (column) (column "Field"))))
+			(if (find ((show parent_handle "constraints" tx) "Unique")
+				(lambda (candidate) (expression_equal? (candidate "Cols") parent_columns))) true
+				(error "foreign declaration requires an existing native unique target"))
+			(list "foreign" (coalesceNil key (concat name "_" ((car child) "Field") "_fk"))
+				(map child (lambda (column) (column "Field")))
+				(show parent_handle "name" tx) (map parent sql_column_storage_name) update_mode delete_mode))
+		_ definition))))))
 (define tsql_create_relation (lambda (database name columns options ifnotexists tx) (begin
 	(if (tsql_view_name database name tx) (error "a view already owns this relation name: " name) true)
+	(define columns (tsql_prepare_inline_foreign database name columns tx))
 	(define publish (lambda () (begin
 		(define published_columns (map columns (lambda (column) (match column
 			'("column" column_name type dimensions attributes)

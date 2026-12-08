@@ -40,15 +40,30 @@ func (m *definitionMutex) notifyLocked() {
 }
 
 func (m *definitionMutex) RLock() {
+	_ = m.RLockContext(context.Background())
+}
+
+// Only setup waits here; cancelled readers must leave the writer's ownership
+// and reader count unchanged, without requiring that writer to finish first.
+func (m *definitionMutex) RLockContext(ctx context.Context) error {
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	for m.writer {
 		wait := m.waitLocked()
 		m.mu.Unlock()
-		<-wait
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			m.mu.Lock()
+			return ctx.Err()
+		}
 		m.mu.Lock()
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	m.readers++
-	m.mu.Unlock()
+	return nil
 }
 
 func (m *definitionMutex) TryRLock() bool {
@@ -445,7 +460,9 @@ func (tx *TxContext) readSchema(db *database, purpose schemaReadPurpose, headerL
 					panic("schema access conflicts with another schema transaction; retry transaction")
 				}
 			} else {
-				db.definitionMu.RLock()
+				if err := db.definitionMu.RLockContext(scanQueryContext(tx, context.Background())); err != nil {
+					panic(err)
+				}
 			}
 			definitionLocked = true
 		}
