@@ -77,7 +77,7 @@ func TestSchemaDescriptionTableEnumerationRetainsAcceptedNamespace(t *testing.T)
 func TestSchemaDescriptionMetadataABIRejectsCapabilities(t *testing.T) {
 	target, _ := createDurabilityTestTable(t, "description-metadata-abi", 1)
 	for _, name := range []string{"describe_columns", "describe_constraints"} {
-		getter := scm.Globalenv.Vars[name]
+		getter := scm.Globalenv.Vars[scm.Symbol(name)]
 		for _, invalid := range []scm.Scmer{NewTableScmer(target), scm.NewBool(false), scm.NewSlice(nil), scm.NewString(target.Name)} {
 			if failure := schemaDescriptionFailure(func() { scm.Apply(getter, invalid) }); failure == nil {
 				t.Fatalf("%s accepted an executable or forged input", name)
