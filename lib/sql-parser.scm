@@ -1039,8 +1039,8 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html */
 		(parser '((atom "SUM" true) "(" (? (atom "ALL" true)) (define s sql_expression) ")") (begin (define d (sql_aggregates "SUM")) '('aggregate s (car d) (cadr d))))
 		(parser '((atom "AVG" true) "(" (define s sql_expression) ")")
 			(sql_avg_expr s (sql_aggregates "SUM") (sql_aggregates "COUNT")))
-		(parser '((atom "MIN" true) "(" (define s sql_expression) ")") (begin (define d (sql_aggregates "MIN")) '('aggregate s (car d) (cadr d))))
-		(parser '((atom "MAX" true) "(" (define s sql_expression) ")") (begin (define d (sql_aggregates "MAX")) '('aggregate s (car d) (cadr d))))
+		(parser '((atom "MIN" true) "(" (? (or (atom "ALL" true) (atom "DISTINCT" true))) (define s sql_expression) ")") (begin (define d (sql_aggregates "MIN")) '('aggregate s (car d) (cadr d))))
+		(parser '((atom "MAX" true) "(" (? (or (atom "ALL" true) (atom "DISTINCT" true))) (define s sql_expression) ")") (begin (define d (sql_aggregates "MAX")) '('aggregate s (car d) (cadr d))))
 		/* GROUP_CONCAT with OVER: window function (must precede plain rules) */
 		(parser '((atom "GROUP_CONCAT" true) "(" (define s sql_expression) (atom "SEPARATOR" true) (define sep sql_expression) ")" (atom "OVER" true) "(" (define _over sql_window_spec) ")") '('window_func "GROUP_CONCAT" (list s sep) _over))
 		(parser '((atom "GROUP_CONCAT" true) "(" (define s sql_expression) ")" (atom "OVER" true) "(" (define _over sql_window_spec) ")") '('window_func "GROUP_CONCAT" (list s ",") _over))

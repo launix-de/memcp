@@ -457,8 +457,8 @@ arithmetic; leave expressions containing columns or functions untouched. */
 			(begin (define d (sql_aggregates "SUM")) '('aggregate s (car d) (cadr d))))
 		(parser '((atom "AVG" true) "(" (define s psql_expression) ")")
 			(sql_avg_expr s (sql_aggregates "SUM") (sql_aggregates "COUNT")))
-		(parser '((atom "MIN" true) "(" (define s psql_expression) ")") '('aggregate s 'min nil))
-		(parser '((atom "MAX" true) "(" (define s psql_expression) ")") '('aggregate s 'max nil))
+		(parser '((atom "MIN" true) "(" (? (or (atom "ALL" true) (atom "DISTINCT" true))) (define s psql_expression) ")") '('aggregate s 'min nil))
+		(parser '((atom "MAX" true) "(" (? (or (atom "ALL" true) (atom "DISTINCT" true))) (define s psql_expression) ")") '('aggregate s 'max nil))
 		/* PostgreSQL strict JSON aggregates omit SQL NULL before collection. */
 		(parser '((or (atom "JSON_AGG_STRICT" true) (atom "JSONB_AGG_STRICT" true)) "(" (define value psql_expression) ")")
 			(json_arrayagg_expr value true))
