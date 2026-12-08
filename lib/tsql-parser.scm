@@ -2888,7 +2888,7 @@ The current directory/name and column descriptors remain native metadata. */
 				(if (nil? declaration) false (equal? (declaration "Extra") "auto_increment"))) false)))))
 (define tsql_set_identity_insert (lambda (session database name enabled tx) (begin
 	((tsql_temporary_policy (coalesceNil (session "username") "root") (tsql_temporary_bindings session)) database name true)
-	(define handle (tsql_native_relation_handle database name tx nil))
+	(define handle (tsql_native_relation_handle database name tx))
 	(if (nil? handle) (tsql_raise_error 208 "IDENTITY_INSERT target does not exist" 1) true)
 	(define identity (find (show handle "columns" tx) (lambda (column) (equal? (column "Extra") "auto_increment")) nil))
 	(if (nil? identity) (tsql_raise_error 8106 "IDENTITY_INSERT requires an IDENTITY column" 1) true)
