@@ -1698,18 +1698,11 @@ bucket, not equality: generic visitors may clone its local stages or parent.
 Require their native identities and the exact context tail, so caller/public
 frames and explicit cloned views remain distinct. Nothing is keyed by a
 stage ID, printed procedure, or captured-environment equivalence. */
-(define scalar_query_probe_param_projector (lambda (index) (begin
-	(define frames (make_structural_catalog 'ast))
-	/* One fixed parameter scope may encounter the exact same immutable stage
-	through input and catalog paths. IDs select a bucket only: an explicit
-	same-ID variant must still be projected against its own complete facts. */
-	(define stage_views (make_structural_catalog 'ast))
-	/* Only relation and JOIN operands are executable. Column/default/type
-	declarations retain their exact data and immutable native generation. */
-	(define project_source (lambda (src)
-		(source_with_join_expr (source_with_relation src (project (source_relation src)))
-			(project (source_join_expr src)))))
-	(define project (lambda (expr) (begin
+/* Keep the recursive parameter visitor compiled once. Projector factories
+supply only their own immutable binding index and private exact-view directories;
+the recursive callbacks retain that same scope throughout the complete walk. */
+(define scalar_query_probe_project_expr (lambda (index frames stage_views project_source project expr)
+	(begin
 		/* Whole computed caller coordinates bind before structural descent. */
 		(define bound (match expr
 			((symbol quote) _datum) nil
@@ -1785,6 +1778,20 @@ stage ID, printed procedure, or captured-environment equivalence. */
 					(coalesceNil (index expr) expr)
 					(cons (project head) (map tail project)))
 				_ expr)))))
+
+(define scalar_query_probe_param_projector (lambda (index) (begin
+	(define frames (make_structural_catalog 'ast))
+	/* One fixed parameter scope may encounter the exact same immutable stage
+	through input and catalog paths. IDs select a bucket only: an explicit
+	same-ID variant must still be projected against its own complete facts. */
+	(define stage_views (make_structural_catalog 'ast))
+	/* Only relation and JOIN operands are executable. Column/default/type
+	declarations retain their exact data and immutable native generation. */
+	(define project_source (lambda (src)
+		(source_with_join_expr (source_with_relation src (project (source_relation src)))
+			(project (source_join_expr src)))))
+	(define project (lambda (expr)
+		(scalar_query_probe_project_expr index frames stage_views project_source project expr)))
 	project)))
 
 (define scalar_query_probe_recipe_binding (lambda (plan caller_invariant_symbols)

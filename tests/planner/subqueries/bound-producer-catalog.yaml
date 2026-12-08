@@ -32,6 +32,15 @@ setup:
 - sql: INSERT INTO bpg_amounts VALUES(11,10),(12,20),(13,7)
 - sql: INSERT INTO bpg_flags VALUES(9)
 - sql: INSERT INTO bpg_lines VALUES(1,1,11,9),(2,1,12,9),(3,2,13,9)
+- sql: DROP TABLE IF EXISTS bpg_leaf_callers
+- sql: DROP TABLE IF EXISTS bpg_leaf_tags
+- sql: DROP TABLE IF EXISTS bpg_leaf_rows
+- sql: CREATE TABLE bpg_leaf_rows(id INT PRIMARY KEY,payload INT)
+- sql: CREATE TABLE bpg_leaf_tags(id INT PRIMARY KEY,tag INT)
+- sql: CREATE TABLE bpg_leaf_callers(id INT PRIMARY KEY,owner_id INT)
+- sql: INSERT INTO bpg_leaf_rows VALUES(1,7),(2,NULL),(3,0)
+- sql: INSERT INTO bpg_leaf_tags VALUES(1,10),(2,20),(3,30)
+- sql: INSERT INTO bpg_leaf_callers VALUES(1,1),(2,2),(3,99),(4,NULL),(5,1),(6,3)
 test_cases:
 - name: Nested aggregate catalogs bind complete NULL-bearing and duplicate caller tuples
   sql: |-
@@ -748,8 +757,71 @@ test_cases:
   expect:
     result: [17, 17, true, true, true, true]
 
+- name: mysql leaf scalar join keeps NULL missing and duplicate caller values
+  syntax: mysql
+  sql: SELECT c.id,(SELECT v.payload FROM bpg_leaf_rows v JOIN bpg_leaf_tags t ON
+    t.id=v.id WHERE v.id=c.owner_id LIMIT 1) AS payload FROM bpg_leaf_callers c ORDER
+    BY c.id
+  expect:
+    rows: 6
+    data:
+    - id: 1
+      payload: 7
+    - id: 2
+      payload: null
+    - id: 3
+      payload: null
+    - id: 4
+      payload: null
+    - id: 5
+      payload: 7
+    - id: 6
+      payload: 0
+- name: postgresql leaf scalar join keeps NULL missing and duplicate caller values
+  syntax: postgresql
+  sql: SELECT c.id,(SELECT v.payload FROM bpg_leaf_rows v JOIN bpg_leaf_tags t ON
+    t.id=v.id WHERE v.id=c.owner_id LIMIT 1) AS payload FROM bpg_leaf_callers c ORDER
+    BY c.id
+  expect:
+    rows: 6
+    data:
+    - id: 1
+      payload: 7
+    - id: 2
+      payload: null
+    - id: 3
+      payload: null
+    - id: 4
+      payload: null
+    - id: 5
+      payload: 7
+    - id: 6
+      payload: 0
+- name: tsql leaf scalar join keeps NULL missing and duplicate caller values
+  syntax: tsql
+  sql: SELECT c.id,(SELECT TOP 1 v.payload FROM bpg_leaf_rows v JOIN bpg_leaf_tags
+    t ON t.id=v.id WHERE v.id=c.owner_id) AS payload FROM bpg_leaf_callers c ORDER
+    BY c.id
+  expect:
+    rows: 6
+    data:
+    - id: 1
+      payload: 7
+    - id: 2
+      payload: null
+    - id: 3
+      payload: null
+    - id: 4
+      payload: null
+    - id: 5
+      payload: 7
+    - id: 6
+      payload: 0
 cleanup:
 - sql: DROP TABLE IF EXISTS bpg_lines
 - sql: DROP TABLE IF EXISTS bpg_amounts
 - sql: DROP TABLE IF EXISTS bpg_flags
 - sql: DROP TABLE IF EXISTS bpg_callers
+- sql: DROP TABLE IF EXISTS bpg_leaf_callers
+- sql: DROP TABLE IF EXISTS bpg_leaf_tags
+- sql: DROP TABLE IF EXISTS bpg_leaf_rows
