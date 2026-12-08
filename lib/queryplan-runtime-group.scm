@@ -65,8 +65,9 @@ SPDX-License-Identifier: GPL-3.0-or-later */
 
 (define invocation_group_stage? (lambda (stages stage)
 	(and (group_stage? stage)
-		(not (query_result_reusable_using_stages? (invocation_group_catalog stages stage) stage)))))
-
+		(or (expression_equal? (coalesceNil (lowering_catalog_input_profile stages)
+			(lowering_catalog_input_profile (group_stage_lowering_catalog stage))) 'caller)
+			(not (query_result_reusable_using_stages? (invocation_group_catalog stages stage) stage))))))
 
 (define invocation_group_catalog (lambda (stages stage)
 	(lowering_catalog_rebind stages

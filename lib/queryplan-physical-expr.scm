@@ -9206,6 +9206,8 @@ once and every base-only leaf remains a vectorized domain scan. */
 		((quote lowering-catalog) _stages _id_index _group_cache_index _parent) true
 		((symbol lowering-catalog) _stages _id_index _group_cache_index _parent _planning_session) true
 		((quote lowering-catalog) _stages _id_index _group_cache_index _parent _planning_session) true
+		((symbol lowering-catalog) _stages _id_index _group_cache_index _parent _planning_session _input_profile) true
+		((quote lowering-catalog) _stages _id_index _group_cache_index _parent _planning_session _input_profile) true
 		_ false)))
 
 (define lowering_catalog_stages (lambda (catalog)
@@ -9224,13 +9226,32 @@ once and every base-only leaf remains a vectorized domain scan. */
 
 /* Diagnostics context belongs to the physical catalog handle, never to
 nested aggregate facts: those can participate in structural identities. */
+/* Immutable physical input ownership is inherited by every child catalog. */
+(define lowering_catalog_input_profile (lambda (catalog)
+	(if (not (lowering_catalog? catalog)) nil
+		(if (> (count catalog) 6) (nth catalog 6)
+			(lowering_catalog_input_profile (lowering_catalog_parent catalog))))))
+
+
+
+(define lowering_catalog_with_input_profile (lambda (catalog profile)
+	(if (nil? profile) catalog
+		(begin
+			(define indexed (if (lowering_catalog? catalog) catalog
+				(make_indexed_lowering_catalog (coalesceNil catalog '()) nil)))
+			(list 'lowering-catalog (nth indexed 1) (nth indexed 2)
+				(nth indexed 3) (nth indexed 4)
+				(lowering_catalog_planning_session indexed) profile)))))
+
 (define lowering_catalog_with_planning_session (lambda (catalog planning_session)
 	(if (or (nil? planning_session) (empty_list? catalog)) catalog
 		(begin
 			(define indexed (if (lowering_catalog? catalog) catalog
 				(make_indexed_lowering_catalog catalog nil)))
-			(list (quote lowering-catalog) (nth indexed 1) (nth indexed 2)
-				(nth indexed 3) (nth indexed 4) planning_session)))))
+			(define frame (list 'lowering-catalog (nth indexed 1) (nth indexed 2)
+				(nth indexed 3) (nth indexed 4) planning_session))
+			(if (nil? (lowering_catalog_input_profile indexed)) frame
+				(append frame (lowering_catalog_input_profile indexed)))))))
 
 (define lowering_catalog_planning_session (lambda (catalog)
 	(if (not (lowering_catalog? catalog)) nil
@@ -10382,9 +10403,11 @@ bounds. Expose that access geometry to the common RecMap candidate builder. */
 	(aggregate_col_name_using (gs_input stage) aggregate)))
 
 (define lowering_catalog_rebind (lambda (catalog stages)
-	(lowering_catalog_with_planning_session
-		(make_lowering_catalog (lowering_catalog_stages stages))
-		(lowering_catalog_planning_session catalog))))
+	(lowering_catalog_with_input_profile
+		(lowering_catalog_with_planning_session
+			(make_lowering_catalog (lowering_catalog_stages stages))
+			(lowering_catalog_planning_session catalog))
+		(lowering_catalog_input_profile catalog))))
 
 (define invocation_group_computed_order_exprs (lambda (stage) (begin
 	(define input (gs_input stage))

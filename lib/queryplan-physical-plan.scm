@@ -652,10 +652,7 @@ only partitioned FROM source would erase the block's row multiplicity
 					immutable expression keys and must not embed mutable FastDicts. */
 					(quote cache_identity_index) (lambda () signatures))))))))
 
-(define stage_shared_prepare? (lambda (stage)
-	(and (stage_result_reusable? stage)
-		(and (group_stage? stage)
-			(qassoc_get (gs_facts stage) (quote shared_prepare) false)))))
+(define stage_shared_prepare? (lambda (stage) (and (not (invocation_group_stage? (group_stage_lowering_catalog stage) stage)) (stage_result_reusable? stage) (group_stage? stage) (qassoc_get (gs_facts stage) (quote shared_prepare) false))))
 
 (define stages_with_shared_prepare_facts (lambda (stages)
 	(begin
@@ -674,12 +671,10 @@ only partitioned FROM source would erase the block's row multiplicity
 				stage))))))
 
 (define group_stage_lowering_catalog (lambda (stage)
-	(match (gs_facts stage)
-		(cons entry _rest) (match entry
-			((symbol lowering_catalog) catalog) catalog
-			((quote lowering_catalog) catalog) catalog
-			_ nil)
-		_ nil)))
+	(coalesceNil (qassoc_get (gs_facts stage) 'lowering_catalog nil)
+		(begin (define catalog (qassoc_get (gs_facts stage) 'stage_catalog nil))
+			(if (lowering_catalog? catalog) catalog nil)))))
+
 
 /* A closed single-table group can use either the query-local group builder
 or the existing maintained keytable. Keep this physical choice out of logical
@@ -786,7 +781,11 @@ for that scan. The same prepared table is reused by every guarded variant. */
 (define query_block_with_full_stage_catalog_using (lambda (block stages)
 	(begin
 		(define planning_session (planner_context_session (qb_facts block)))
-		(define stages (map stages (lambda (stage) (group_relation_input_choice stage block planning_session))))
+		(define inherited (query_block_lowering_catalog block))
+		(define stages (map stages (lambda (stage)
+			(group_relation_input_choice
+				(if (nil? (lowering_catalog_input_profile inherited)) stage
+					(group_stage_with_lowering_catalog stage inherited)) block planning_session))))
 		(define signatures (group_cache_identity_index stages))
 		/* Catalog lookups must return the same annotated immutable stage instances
 		that root lowering sees; otherwise nested probe copies derive old names. */
@@ -808,7 +807,13 @@ for that scan. The same prepared table is reused by every guarded variant. */
 				(if (nil? (qassoc_get (gs_facts stage) (quote contribution-domain) nil)) prepared
 					(group_stage_with_facts prepared (qassoc_set (gs_facts prepared)
 						(quote contribution_context_sources) (qb_sources block))))))))
-		(define catalog (make_lowering_catalog signature_stages))
+		(define catalog (if (nil? (lowering_catalog_input_profile inherited))
+			(make_lowering_catalog signature_stages)
+			(begin
+				(define input_catalog (lowering_catalog_rebind inherited signature_stages))
+				(lowering_catalog_rebind input_catalog
+					(map signature_stages (lambda (stage)
+						(group_stage_with_lowering_catalog stage input_catalog)))))))
 		(define cataloged_stages (map (qb_stages block) (lambda (stage)
 			(begin
 				(define cached (if (group_stage? stage) (stage_by_id catalog (gs_id stage)) nil))
@@ -9675,7 +9680,7 @@ the costgen threshold. */
 			(lower_group_stage_prepare_using (list stage) (list stage) stage true nil))
 		(list (quote define)
 			(direct_group_join_prepare_recipe_symbol stage)
-			(list (quote quote) prepare_expr)))))
+			(list (quote quote) (sql_queryplan_bind_execution_session prepare_expr))))))
 
 (define direct_group_join_prepare_recipe_exprs (lambda (stages)
 	(if (direct_group_join_stages_calibration_active? stages)
@@ -9688,10 +9693,16 @@ the costgen threshold. */
 				(lambda (_name stage) stage)))
 			(map unique_stages direct_group_join_prepare_recipe_binding)))))
 
+/* Deferred preparation uses the same invocation compiler as ordinary plans.
+Bind the recipe before quoting it, then compile it with explicit executing
+session and transaction inputs; quoted recipes are intentionally opaque to
+outer plan compilation. No requesting transaction is retained by shared code. */
 (define direct_group_join_eval_prepare_recipe_expr (lambda (stage)
-	(list (quote eval)
-		(list (quote optimize)
-			(direct_group_join_prepare_recipe_symbol stage)))))
+	(list
+		(list (quote apply) (quote sql_queryplan_compile_formula)
+			(list (quote list) (quote tx) (direct_group_join_prepare_recipe_symbol stage)
+				(list (quote quote) (list (quote session) (quote tx) (quote resultrow) (quote resultfields)))))
+		(quote session) (quote tx) nil nil)))
 
 (define direct_group_join_async_build_expr (lambda (stage canonical_name)
 	(begin
@@ -9726,7 +9737,7 @@ the costgen threshold. */
 		(define cache_lookup (list (quote try)
 			(list (quote lambda) '()
 				(list (quote table) (group_stage_cache_schema stage) false
-					(group_stage_cache_relation stage) false))
+					(group_stage_cache_relation stage) false (quote tx)))
 			(list (quote lambda) (list (quote __group_cache_lookup_error))
 				(list (quote error) (quote __group_cache_lookup_error)))))
 		(list (quote if) (list (quote nil?) cache_lookup)
@@ -9766,7 +9777,7 @@ carrier remains on the measured direct path and is never built eagerly. */
 							(list cache_promise "value"
 								(list (quote table)
 									(group_stage_cache_schema stage) false
-									(group_stage_cache_relation stage) false)))
+									(group_stage_cache_relation stage) false (quote tx))))
 						(list (quote lambda) (list (quote __direct_group_warm_cache_error))
 							(list cache_promise "fail" (quote __direct_group_warm_cache_error))))
 					(list (quote if)
@@ -12982,31 +12993,23 @@ prepare ownership and missing-handle completion must see those stages too. */
 				(merge (map (union_branches node) physical_node_stage_catalog)))
 			'()))))
 
-(define physical_node_with_stage_catalog (lambda (node)
+(define physical_node_with_stage_catalog (lambda (node context)
 	(if (query_block? node)
-		/* Retained relations own a complete query boundary too. Catalog them in
-		the same preparation phase before their leaf consumer selects probes. */
 		(query_block_with_full_stage_catalog
-			(make_query_block
-				(qb_schema node)
-				(map (qb_sources node) (lambda (src)
-					(begin
-						(define relation (source_relation src))
-						(if (or (query_block? relation) (union_block? relation))
-							(source_with_relation src (physical_node_with_stage_catalog relation))
-							src))))
-				(qb_fields node) (qb_where node) (qb_group node) (qb_having node)
-				(qb_order node) (qb_limit node) (qb_offset node) (qb_hidden node)
-				(qb_stages node) (qb_facts node)))
+			(if (not (expression_equal? (lowering_catalog_input_profile context) 'caller)) node
+				(query_block_with_reorder_facts node (list
+					(list 'physical_planning_session (lowering_catalog_planning_session context))
+					(list 'lowering_catalog
+						(lowering_catalog_rebind context (physical_node_stage_catalog node)))))))
 		(if (union_block? node)
 			(make_union_block
 				(union_mode node)
-				(map (union_branches node) physical_node_with_stage_catalog)
-				(union_order node)
-				(union_limit node)
-				(union_offset node)
+				(map (union_branches node) (lambda (branch)
+					(physical_node_with_stage_catalog branch context)))
+				(union_order node) (union_limit node) (union_offset node)
 				(union_facts node))
 			node))))
+
 
 /* Physical preparation expands and attaches the canonical stage catalog once,
 without emitting runtime operators. Keeping this boundary explicit makes
@@ -13032,9 +13035,17 @@ build_queryplan contract. */
 		(define contextual_input (if (nil? planning_session) (ir_root ir)
 			(physical_node_with_planning_context (ir_root ir) planning_session tx)))
 		(define contextual_root (apply_join_optimizer_plan_node contextual_input))
+		/* The native cache owner already isolates private/checked programs by their
+		original transaction. Select only physical input ownership here; the
+		profile is never a semantic key, runtime session flag or retained Tx. */
+		(define catalog (if (and (not (nil? tx)) (tx_requires_query_local_cache tx))
+			(lowering_catalog_with_input_profile
+				(lowering_catalog_with_planning_session
+					(make_lowering_catalog (physical_node_stage_catalog contextual_root)) planning_session)
+				'caller) nil))
 		(make_ir
 			(ir_kind ir)
-			(physical_node_with_stage_catalog contextual_root)
+			(physical_node_with_stage_catalog contextual_root catalog)
 			(map (ir_stages ir) apply_join_optimizer_plan_stage)
 			(ir_context_of ir)
 			(ir_return ir)))))

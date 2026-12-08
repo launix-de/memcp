@@ -713,6 +713,142 @@ test_cases:
         - "chosen scan_join_order"
         - "nested_scan_tree"
 
+  # Explicit private-overlay mode is shared across frontend execution inputs.
+  - name: mysql grouped joins keep fresh private values and accepted observer rows
+    syntax: mysql
+    session_id: group_export_owner_mysql
+    steps:
+    - sql: START ACID TRANSACTION
+      syntax: mysql
+    - sql: UPDATE gs_orders SET id=60 WHERE id=6
+      expect:
+        affected_rows: 1
+    - sql: "SELECT c.id, latest.max_order_id, selected.id AS selected_id\nFROM gs_customers c\nLEFT JOIN (\n  SELECT\
+        \ customer, MAX(id) AS max_order_id\n  FROM gs_orders\n  GROUP BY customer\n) latest ON latest.customer =\
+        \ c.name\nLEFT JOIN gs_orders selected ON latest.max_order_id = selected.id\nORDER BY c.id\n"
+      expect:
+        rows: 4
+        data:
+        - id: 1
+          max_order_id: 60
+          selected_id: 60
+        - id: 2
+          max_order_id: 5
+          selected_id: 5
+        - id: 3
+          max_order_id: 4
+          selected_id: 4
+        - id: 4
+          max_order_id: null
+          selected_id: null
+    - sql: "SELECT c.id, latest.max_order_id, selected.id AS selected_id\nFROM gs_customers c\nLEFT JOIN (\n  SELECT\
+        \ customer, MAX(id) AS max_order_id\n  FROM gs_orders\n  GROUP BY customer\n) latest ON latest.customer =\
+        \ c.name\nLEFT JOIN gs_orders selected ON latest.max_order_id = selected.id\nORDER BY c.id\n"
+      session_id: group_export_observer_mysql
+      expect: &id001
+        rows: 4
+        data:
+        - id: 1
+          max_order_id: 6
+          selected_id: 6
+        - id: 2
+          max_order_id: 5
+          selected_id: 5
+        - id: 3
+          max_order_id: 4
+          selected_id: 4
+        - id: 4
+          max_order_id: null
+          selected_id: null
+    - sql: ROLLBACK
+    - sql: "SELECT c.id, latest.max_order_id, selected.id AS selected_id\nFROM gs_customers c\nLEFT JOIN (\n  SELECT\
+        \ customer, MAX(id) AS max_order_id\n  FROM gs_orders\n  GROUP BY customer\n) latest ON latest.customer =\
+        \ c.name\nLEFT JOIN gs_orders selected ON latest.max_order_id = selected.id\nORDER BY c.id\n"
+      expect: *id001
+    cleanup:
+    - sql: ROLLBACK
+      syntax: mysql
+  - name: postgresql grouped joins keep fresh private values and accepted observer rows
+    syntax: postgresql
+    session_id: group_export_owner_postgresql
+    steps:
+    - sql: START ACID TRANSACTION
+      syntax: mysql
+    - sql: UPDATE gs_orders SET id=60 WHERE id=6
+      expect:
+        affected_rows: 1
+    - sql: "SELECT c.id, latest.max_order_id, selected.id AS selected_id\nFROM gs_customers c\nLEFT JOIN (\n  SELECT\
+        \ customer, MAX(id) AS max_order_id\n  FROM gs_orders\n  GROUP BY customer\n) latest ON latest.customer =\
+        \ c.name\nLEFT JOIN gs_orders selected ON latest.max_order_id = selected.id\nORDER BY c.id\n"
+      expect:
+        rows: 4
+        data:
+        - id: 1
+          max_order_id: 60
+          selected_id: 60
+        - id: 2
+          max_order_id: 5
+          selected_id: 5
+        - id: 3
+          max_order_id: 4
+          selected_id: 4
+        - id: 4
+          max_order_id: null
+          selected_id: null
+    - sql: "SELECT c.id, latest.max_order_id, selected.id AS selected_id\nFROM gs_customers c\nLEFT JOIN (\n  SELECT\
+        \ customer, MAX(id) AS max_order_id\n  FROM gs_orders\n  GROUP BY customer\n) latest ON latest.customer =\
+        \ c.name\nLEFT JOIN gs_orders selected ON latest.max_order_id = selected.id\nORDER BY c.id\n"
+      session_id: group_export_observer_postgresql
+      expect: *id001
+    - sql: ROLLBACK
+    - sql: "SELECT c.id, latest.max_order_id, selected.id AS selected_id\nFROM gs_customers c\nLEFT JOIN (\n  SELECT\
+        \ customer, MAX(id) AS max_order_id\n  FROM gs_orders\n  GROUP BY customer\n) latest ON latest.customer =\
+        \ c.name\nLEFT JOIN gs_orders selected ON latest.max_order_id = selected.id\nORDER BY c.id\n"
+      expect: *id001
+    cleanup:
+    - sql: ROLLBACK
+      syntax: mysql
+  - name: tsql grouped joins keep fresh private values and accepted observer rows
+    syntax: tsql
+    session_id: group_export_owner_tsql
+    steps:
+    - sql: START ACID TRANSACTION
+      syntax: mysql
+    - sql: UPDATE gs_orders SET id=60 WHERE id=6
+      expect:
+        affected_rows: 1
+    - sql: "SELECT c.id, latest.max_order_id, selected.id AS selected_id\nFROM gs_customers c\nLEFT JOIN (\n  SELECT\
+        \ customer, MAX(id) AS max_order_id\n  FROM gs_orders\n  GROUP BY customer\n) latest ON latest.customer =\
+        \ c.name\nLEFT JOIN gs_orders selected ON latest.max_order_id = selected.id\nORDER BY c.id\n"
+      expect:
+        rows: 4
+        data:
+        - id: 1
+          max_order_id: 60
+          selected_id: 60
+        - id: 2
+          max_order_id: 5
+          selected_id: 5
+        - id: 3
+          max_order_id: 4
+          selected_id: 4
+        - id: 4
+          max_order_id: null
+          selected_id: null
+    - sql: "SELECT c.id, latest.max_order_id, selected.id AS selected_id\nFROM gs_customers c\nLEFT JOIN (\n  SELECT\
+        \ customer, MAX(id) AS max_order_id\n  FROM gs_orders\n  GROUP BY customer\n) latest ON latest.customer =\
+        \ c.name\nLEFT JOIN gs_orders selected ON latest.max_order_id = selected.id\nORDER BY c.id\n"
+      session_id: group_export_observer_tsql
+      expect: *id001
+    - sql: ROLLBACK
+    - sql: "SELECT c.id, latest.max_order_id, selected.id AS selected_id\nFROM gs_customers c\nLEFT JOIN (\n  SELECT\
+        \ customer, MAX(id) AS max_order_id\n  FROM gs_orders\n  GROUP BY customer\n) latest ON latest.customer =\
+        \ c.name\nLEFT JOIN gs_orders selected ON latest.max_order_id = selected.id\nORDER BY c.id\n"
+      expect: *id001
+    cleanup:
+    - sql: ROLLBACK
+      syntax: mysql
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS gs_star_facts"
   - sql: "DROP TABLE IF EXISTS gs_star_d4"
