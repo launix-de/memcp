@@ -330,8 +330,15 @@ func catalogShardRecords(tx *TxContext, shard *storageShard, columns []string, t
 	for i, name := range columns {
 		if mainEnd != 0 {
 			storage := shard.getColumnStorageOrPanic(name, false, tx)
+			restoreBoolean := catalogBooleanMainColumn(shard.t, name)
 			readers[i] = newCachedColumnReaderTx(storage, tx, false, ReadCompressed)
 			readers[i].GetValueMulti(recids[:mainEnd], values[i:], width)
+			if restoreBoolean {
+				for j := 0; j < mainEnd; j++ {
+					position := j*width + i
+					values[position] = catalogStoredBoolean(values[position])
+				}
+			}
 		}
 		if position := deltaPositions[i]; position >= 0 {
 			for j := mainEnd; j < len(recids); j++ {
