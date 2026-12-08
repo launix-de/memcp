@@ -856,14 +856,7 @@ test_cases:
     data:
     - ok
 - name: Diverse independent scalar stages skip shared-carrier consolidation
-  scm: "(begin\n  (define independent_stage (make_group_stage\n    \"independent\" (list \"item\" \"memcp-tests\" \"trace_wide_prop\"\
-    \ false nil (sql_relation_declarations \"memcp-tests\" \"trace_wide_prop\" nil))\n    '() '(1) '() nil '() '() nil nil\
-    \ '()))\n  (define shared_stage (group_stage_with_facts independent_stage\n    (qassoc_set (gs_facts independent_stage)\
-    \ (quote shared_prepare) true)))\n  (define make_test_ir (lambda (stage)\n    (make_ir (quote select)\n      (make_query_block\
-    \ \"memcp-tests\" '() '(1) true '() nil '() nil nil '()\n        (list stage) '())\n      '() nil (quote rows))))\n  (if\
-    \ (and\n      (not (closed_group_prepare_consolidation_required?\n        (make_test_ir independent_stage)))\n      (closed_group_prepare_consolidation_required?\n\
-    \        (make_test_ir shared_stage)))\n    \"ok\"\n    (error \"shared-carrier consolidation predicate lost stage ownership\"\
-    )))\n"
+  scm: "(begin\n  (define independent_stage (make_group_stage\n    \"independent\" (list \"item\" \"memcp-tests\" \"trace_wide_prop\" false nil (sql_relation_declarations \"memcp-tests\" \"trace_wide_prop\" nil))\n    '() '(1) '() nil '() '() nil nil '()))\n  (define shared_stage (group_stage_with_facts independent_stage\n    (qassoc_set (gs_facts independent_stage) (quote shared_prepare) true)))\n  (define make_test_catalog (lambda (stage)\n    (make_lowering_catalog (list stage))))\n  (if (and\n      (not (closed_group_prepare_consolidation_required?\n        (make_test_catalog independent_stage)))\n      (closed_group_prepare_consolidation_required?\n        (make_test_catalog shared_stage)))\n    \"ok\"\n    (error \"shared-carrier consolidation predicate lost stage ownership\")))\n"
   expect:
     data:
     - ok

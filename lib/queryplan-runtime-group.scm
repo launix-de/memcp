@@ -392,7 +392,7 @@ missing references still remain conservatively invocation-owned. */
 			cardinality probe. Its native group state belongs to that producer,
 			not an eager maintained carrier with a free outer predicate. */
 			(and (grouped_scalar_rows_stage? stage) (stage_has_residual_outer_refs? stage))
-			(not (query_result_reusable_using_stages? (invocation_group_catalog stages stage) stage))))))
+			(not (lowering_catalog_result_reusable? stages stage true))))))
 (define invocation_group_output_alias (lambda (stage)
 	(concat "__invocation_group_output:" (gs_id stage))))
 (define invocation_group_packet_symbol (lambda (id)

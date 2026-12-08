@@ -373,4 +373,77 @@ test_cases:
     \ ir))"
   expect:
     result: true
+- name: All volatile declarations retain both symbolic and callable invocation identity
+  scm: (map (list 'now now 'sql_rand sql_rand 'randomBytes randomBytes 'uuid uuid
+    'uuid_v1 uuid_v1 'uuid_v4 uuid_v4 'uuid_v7 uuid_v7) fresh_invocation_intrinsic?)
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+- name: Volatile intrinsic lookup preserves exact AST and ordinary callable identity
+  scm: (map (list "now" "uuid" 'not_a_volatile_intrinsic + (lambda () 1) (list 'uuid)
+    (list 'quote 'uuid) (list) nil false 0) fresh_invocation_intrinsic?)
+  expect:
+    result:
+    - false
+    - false
+    - false
+    - false
+    - false
+    - false
+    - false
+    - false
+    - false
+    - false
+    - false
+- name: Catalog analysis retains actual stage variants rebound dependencies and inherited
+    caller ownership
+  scm: "(begin\n  (define source (list \"s\" \"memcp-tests\" \"lifetime_catalog_fixture\"\
+    \ false true nil))\n  (define stage (lambda (id value) (make_group_stage id source\
+    \ (list) (list 1)\n    (list (list value '+ 0)) nil (list \"value\" 1) (list)\
+    \ nil nil (list))))\n  (define pure (stage \"same-id\" 1))\n  (define volatile\
+    \ (stage \"same-id\" (list 'uuid)))\n  (define dependency (stage \"dependency\"\
+    \ 1))\n  (define input (make_query_block \"memcp-tests\"\n    (list (list \"d\"\
+    \ \"memcp-tests\" (make_stage_output_relation \"dependency\") false true nil))\n\
+    \    (list \"value\" 1) true (list) nil (list) nil nil (list) (list) (list)))\n\
+    \  (define parent (make_group_stage \"parent\" input (list) (list 1) (list (list\
+    \ 1 '+ 0))\n    nil (list \"value\" 1) (list) nil nil (list)))\n  (define indexed\
+    \ (make_lowering_catalog (list pure parent dependency)))\n  (define rebound (lowering_catalog_rebind\
+    \ indexed (list pure parent (stage \"dependency\" (list 'uuid)))))\n  (define\
+    \ caller (lowering_catalog_with_input_profile indexed 'caller))\n  (define child\
+    \ (make_indexed_lowering_catalog (list (stage \"child\" 1)) caller))\n  (list\n\
+    \    (query_result_reusable_using_stages? indexed pure)\n    (query_result_reusable_using_stages?\
+    \ indexed volatile)\n    (query_result_reusable_using_stages? indexed pure)\n\
+    \    (invocation_group_stage? indexed parent)\n    (invocation_group_stage? rebound\
+    \ parent)\n    (invocation_group_stage? indexed parent)\n    (invocation_group_stage?\
+    \ caller pure)\n    (invocation_group_stage? child pure)\n    (invocation_group_stage?\
+    \ (lowering_catalog_with_planning_session child (newsession)) pure)\n    (invocation_group_stage?\
+    \ (make_lowering_catalog indexed) pure)\n    (empty_list? (make_lowering_catalog\
+    \ (list)))))"
+  expect:
+    result:
+    - true
+    - false
+    - true
+    - false
+    - true
+    - false
+    - true
+    - true
+    - true
+    - false
+    - true
+
 cleanup: []

@@ -710,9 +710,8 @@ only partitioned FROM source would erase the block's row multiplicity
 
 /* Resolve executable stage-output leaves without changing the prepare graph.
 Choice and iteration children retain their own lazy execution boundaries. */
-(define query_result_reusable_using_stages? (lambda (stages node) (begin
-	(define index (stage_dependency_id_index stages))
-	(not (query_requires_fresh_invocation? node (lambda (id) (get_assoc index id)) true)))))
+(define query_result_reusable_using_stages? (lambda (stages node)
+	(lowering_catalog_result_reusable? stages node false)))
 
 /* Some leaf eligibility owners receive a stage rather than its surrounding
 catalog. Its explicitly published lowering/probe catalogs supply that scope;
@@ -774,8 +773,7 @@ unresolved executable references remain non-reusable in the common visitor. */
 		(expr_probe_stages (qb_hidden block))))))
 
 (define query_block_stage_catalog (lambda (block)
-	(lowering_catalog_stages (coalesceNil (query_block_lowering_catalog block)
-		(qassoc_get (qb_facts block) (quote stage_catalog) (qb_stages block))))))
+	(qassoc_get (qb_facts block) (quote stage_catalog) (qb_stages block))))
 
 (define query_block_lowering_catalog (lambda (block)
 	(qassoc_get (qb_facts block) (quote lowering_catalog) nil)))
@@ -834,19 +832,24 @@ unresolved executable references remain non-reusable in the common visitor. */
 					immutable expression keys and must not embed mutable FastDicts. */
 					(quote cache_identity_index) (lambda () signatures))))))))
 
-(define stage_shared_prepare? (lambda (stage) (and (not (invocation_group_stage? (group_stage_lowering_catalog stage) stage)) (stage_result_reusable? stage) (group_stage? stage) (qassoc_get (gs_facts stage) (quote shared_prepare) false))))
+(define stage_shared_prepare? (lambda (stage)
+	(and (group_stage? stage)
+		(qassoc_get (gs_facts stage) (quote shared_prepare) false)
+		(not (invocation_group_stage? (group_stage_lowering_catalog stage) stage))
+		(stage_result_reusable? stage))))
 
 (define stages_with_shared_prepare_facts (lambda (stages)
 	(begin
-		(define dependency_graph (stage_dependency_graph stages))
+		(define catalog (make_indexed_lowering_catalog stages nil))
+		(define dependency_graph (stage_dependency_graph catalog))
 		(define __shared_eligibility_pass (reduce stages (lambda (__shared_eligibility_state stage)
 			(begin
 				(define found (car __shared_eligibility_state))
-				(define __shared_eligibility_value (closed_group_prepare_stage? stages dependency_graph stage))
+				(define __shared_eligibility_value (closed_group_prepare_stage? catalog dependency_graph stage))
 				(define __shared_eligibility_found
 					(if __shared_eligibility_value
 						(begin
-							(define key (stage_prepare_backbone_signature (group_stage_lowering_catalog stage) stage))
+							(define key (stage_prepare_backbone_signature catalog stage))
 							(set_assoc found key (+ 1 (coalesceNil (get_assoc found key) 0))))
 						found))
 				(list __shared_eligibility_found
@@ -857,7 +860,7 @@ unresolved executable references remain non-reusable in the common visitor. */
 			(begin
 				(define stage (car __shared_eligibility_record))
 				(if (and (cadr __shared_eligibility_record)
-					(> (coalesceNil (get_assoc counts (stage_prepare_backbone_signature (group_stage_lowering_catalog stage) stage)) 0) 1))
+					(> (coalesceNil (get_assoc counts (stage_prepare_backbone_signature catalog stage)) 0) 1))
 					(group_stage_with_facts stage
 						(qassoc_set (gs_facts stage) (quote shared_prepare) true))
 					stage)))))))
@@ -1007,7 +1010,7 @@ for that scan. The same prepared table is reused by every guarded variant. */
 					(group_stage_with_facts prepared (qassoc_set (gs_facts prepared)
 						(quote contribution_context_sources) (qb_sources block))))))))
 		(define catalog (if (nil? (lowering_catalog_input_profile inherited))
-			(make_lowering_catalog signature_stages)
+			(make_indexed_lowering_catalog signature_stages nil)
 			(begin
 				(define input_catalog (lowering_catalog_rebind inherited signature_stages))
 				(lowering_catalog_rebind input_catalog
@@ -14314,16 +14317,16 @@ build_queryplan contract. */
 /* Carrier consolidation can retain calls through nested consumer paths after
 their physical recipe has been merged into another owner. Keep those logical
 handles callable without rebuilding the already consolidated carrier. */
-(define complete_emitted_prepare_bindings (lambda (ir plan)
-	(if (not (or (query_block? (ir_root ir)) (union_block? (ir_root ir))))
+(define complete_emitted_prepare_bindings (lambda (catalog plan)
+	(if (empty_list? (lowering_catalog_stages catalog))
 		plan
 		(begin
-			(define catalog (physical_node_stage_catalog (ir_root ir)))
+			(define stages (lowering_catalog_stages catalog))
 			/* Without a canonical stage there can be no missing catalog root.
 			Do not scan the complete emitted program to prove an empty filter. */
-			(define bound_keys (if (empty_list? catalog) '() (emitted_prepare_binding_keys plan '())))
-			(define called_keys (if (empty_list? catalog) '() (emitted_prepare_call_keys plan '())))
-			(define missing_roots (filter catalog (lambda (stage)
+			(define bound_keys (if (empty_list? stages) '() (emitted_prepare_binding_keys plan '())))
+			(define called_keys (if (empty_list? stages) '() (emitted_prepare_call_keys plan '())))
+			(define missing_roots (filter stages (lambda (stage)
 				(begin
 					(define key (stage_prepare_key stage))
 					(and (has_assoc? called_keys key) (not (has_assoc? bound_keys key)))))))
@@ -14500,7 +14503,16 @@ not at every nested scope, so deeply nested programs retain linear admission. */
 		(or found (has_assoc? strings (group_stage_aggregate_column stage aggregate))))
 		false)))
 
-(define closed_group_prepare_stage? (lambda (stages dependency_graph stage) (and (group_stage? stage) (not (invocation_group_stage? stages stage)) (query_result_reusable_using_stages? stages stage) (and (source_is_base_table? (gs_input stage)) (and (not (stage_has_residual_outer_refs? stage)) (reduce (stage_dependency_closure_using_graph dependency_graph stage) (lambda (closed dependency) (and closed (and (group_stage? dependency) (not (stage_has_residual_outer_refs? dependency))))) true))))))
+(define closed_group_prepare_stage? (lambda (catalog dependency_graph stage)
+	(and (group_stage? stage)
+		(source_is_base_table? (gs_input stage))
+		(not (invocation_group_stage? catalog stage))
+		(query_result_reusable_using_stages? catalog stage)
+		(not (stage_has_residual_outer_refs? stage))
+		(reduce (stage_dependency_closure_using_graph dependency_graph stage)
+			(lambda (closed dependency)
+				(and closed (group_stage? dependency)
+					(not (stage_has_residual_outer_refs? dependency)))) true))))
 
 (define shared_prepare_owner_key (lambda (catalog stage)
 	(concat "__prepare_carrier_" (fnv_hash (stage_prepare_backbone_signature catalog stage)))))
@@ -14527,8 +14539,8 @@ not at every nested scope, so deeply nested programs retain linear admission. */
 					(list (physical_query_session_symbol) (shared_prepare_owner_key catalog stage))
 					(quoted_runtime_list '())))))))
 
-(define closed_group_prepare_consolidation_required? (lambda (ir)
-	(reduce (physical_node_stage_catalog (ir_root ir))
+(define closed_group_prepare_consolidation_required? (lambda (catalog)
+	(reduce (lowering_catalog_stages catalog)
 		(lambda (shared stage)
 			(or shared (stage_shared_prepare? stage)))
 		false)))
@@ -14537,12 +14549,12 @@ not at every nested scope, so deeply nested programs retain linear admission. */
 lazy stage keys are actually reachable, then this collector emits one closed
 initializer owner per canonical carrier and replaces local copies with aliases.
 Both AST walks are linear; no pairwise recipe comparison is performed. */
-(define consolidate_closed_group_prepares (lambda (ir plan)
-	(if (or (lowering_catalog_caller_input? (physical_node_lowering_catalog (ir_root ir)))
-		(not (closed_group_prepare_consolidation_required? ir)))
+(define consolidate_closed_group_prepares (lambda (catalog plan)
+	(if (or (lowering_catalog_caller_input? catalog)
+		(not (closed_group_prepare_consolidation_required? catalog)))
 		plan
 		(begin
-			(define catalog (physical_node_stage_catalog (ir_root ir)))
+			(define stages (lowering_catalog_stages catalog))
 			/* Unique carriers already own exactly one initializer. The consolidation
 			pass exists only for canonical backbones shared by multiple logical
 			stages; without one, its repeated full-plan usage and rewrite walks are
@@ -14552,7 +14564,7 @@ Both AST walks are linear; no pairwise recipe comparison is performed. */
 				(define emitted_call_keys (emitted_prepare_call_keys plan '()))
 				(define emitted_strings (physical_string_set plan '()))
 				(define dependency_graph (stage_dependency_graph catalog))
-				(define __shared_eligibility_pass (reduce catalog (lambda (__shared_eligibility_state stage)
+				(define __shared_eligibility_pass (reduce stages (lambda (__shared_eligibility_state stage)
 					(begin
 						(define __shared_eligibility_value (closed_group_prepare_stage? catalog dependency_graph stage))
 						(define __shared_eligibility_consumer
@@ -14572,7 +14584,7 @@ Both AST walks are linear; no pairwise recipe comparison is performed. */
 					(begin
 						(define stage (car __shared_eligibility_record))
 						(and (cadr __shared_eligibility_record)
-							(and (has_assoc? selected_backbones (stage_prepare_backbone_signature (group_stage_lowering_catalog stage) stage))
+							(and (has_assoc? selected_backbones (stage_prepare_backbone_signature catalog stage))
 								(or (has_assoc? emitted_keys (stage_prepare_key stage))
 									(or (has_assoc? emitted_call_keys (stage_prepare_key stage))
 										(stage_aggregate_referenced? emitted_strings stage)))))
@@ -15163,7 +15175,7 @@ Opaque producers and scoped initializers keep the pre-existing dual program. */
 								(planning "__memcp_queryplan_selected_access_work" public_work)
 								(list 'if (list 'car '__physical_input_context) caller public))))))))))
 
-(define emit_physical_queryplan (lambda (ir result_consumer finalizer context) (begin (if (and (not (nil? result_consumer)) (not (equal? (ir_return ir) (quote rows)))) (neumann_fail "build_queryplan" "a final result reduction requires a row-producing query") true) (define candidate (if (equal? (ir_return ir) (quote rows)) (semijoin_carrier_spec (ir_root ir)) nil)) (define carrier (if (nil? candidate) nil (begin (define cache_name (if (and (nth candidate 5) (not (equal? (prejoin_source_table_key (car candidate)) (prejoin_source_table_key (cadr candidate))))) (car (semijoin_cached_predicate candidate)) nil)) (define selected (semijoin_root_preferred? candidate cache_name)) (planner_record_guard_condition (list (quote equal?) (list (quote semijoin_root_preferred?) (quoted_runtime_list candidate) cache_name) selected) (planner_context_session (qb_facts (ir_root ir))) "cost") (if selected candidate nil)))) (define plan (if (not (nil? carrier)) (lower_semijoin_carrier (ir_root ir) carrier result_consumer) (match (ir_return ir) (symbol rows) (match (logical_op (ir_root ir)) (symbol query-block) (lower_query_block_with_cataloged_stages (ir_root ir) result_consumer) (symbol union-block) (lower_union_block (ir_root ir) result_consumer) _ (neumann_fail "build_queryplan" "unknown logical root")) ((symbol dml) target_schema target_tbl) (physical_mutation_producer (list (source_table_expr (physical_dml_target_source (ir_root ir) target_schema target_tbl))) (physical_dml_descriptor (ir_root ir) target_schema target_tbl) (match (logical_op (ir_root ir)) (symbol query-block) (lower_dml_query_block_with_stages (ir_root ir) target_schema target_tbl) (symbol union-block) (lower_dml_union_block_with_stages (ir_root ir) target_schema target_tbl) _ (neumann_fail "build_queryplan" "DML lowering expects a query-block root"))) ((symbol dml-many) target_specs) (match (logical_op (ir_root ir)) (symbol query-block) (physical_mutation_producer (map target_specs (lambda (spec) (begin (define source (dml_target_source_for_spec (qb_sources (ir_root ir)) spec)) (if source (source_table_expr source) (neumann_fail "build_queryplan" "DELETE target relation mismatch"))))) (list "delete" (list)) (lower_multi_target_delete_with_stages (ir_root ir) target_specs)) _ (neumann_fail "build_queryplan" "multi-target DELETE lowering expects a query-block root")) _ (neumann_fail "build_queryplan" "DML lowering is intentionally not scaffolded yet")))) (define consolidated_plan (consolidate_closed_group_prepares ir plan)) (define complete_plan (complete_emitted_prepare_bindings ir consolidated_plan)) (define deduplicated_plan (deduplicate_projected_truth_recipes (deduplicate_lazy_prepare_recipes complete_plan))) (define memoized_plan (if (empty_list? (ir_stages ir)) deduplicated_plan (consolidate_query_invariant_presence_memos deduplicated_plan))) (define planning_session (if (query_block? (ir_root ir)) (planner_context_session (qb_facts (ir_root ir))) nil)) (define fused_plan (if (or (and (not (nil? planning_session)) (not (nil? (planning_session "__memcp_physical_overrides")))) (and (query_block? (ir_root ir)) (empty_list? (ir_stages ir)) (<= (count (qb_sources (ir_root ir))) 1))) memoized_plan (lower_ordered_keyset_scans memoized_plan))) (define input_bound (bind_invocation_scan_sources (bind_physical_table_handles (require_physical_scan_relations fused_plan)))) (define checked (bind_invocation_group_lifetimes input_bound)) (define complete (if (and (not (nil? carrier)) (and (not (nth carrier 5)) (qassoc_get (qb_facts (ir_root ir)) (quote sql_calc_found_rows) false))) (list (quote found_rows_result) checked) checked)) (define deferred (match finalizer ((symbol physical-result-consumer) _context _finalize) true _ false)) (define finalized (if deferred complete (if (nil? finalizer) complete (finalizer complete)))) (define published (publish_queryplan_callables finalized (logical_invocation_input_symbols ir))) (if deferred (physical_result_finalize finalizer context published) published))))
+(define emit_physical_queryplan (lambda (ir result_consumer finalizer context) (begin (if (and (not (nil? result_consumer)) (not (equal? (ir_return ir) (quote rows)))) (neumann_fail "build_queryplan" "a final result reduction requires a row-producing query") true) (define candidate (if (equal? (ir_return ir) (quote rows)) (semijoin_carrier_spec (ir_root ir)) nil)) (define carrier (if (nil? candidate) nil (begin (define cache_name (if (and (nth candidate 5) (not (equal? (prejoin_source_table_key (car candidate)) (prejoin_source_table_key (cadr candidate))))) (car (semijoin_cached_predicate candidate)) nil)) (define selected (semijoin_root_preferred? candidate cache_name)) (planner_record_guard_condition (list (quote equal?) (list (quote semijoin_root_preferred?) (quoted_runtime_list candidate) cache_name) selected) (planner_context_session (qb_facts (ir_root ir))) "cost") (if selected candidate nil)))) (define plan (if (not (nil? carrier)) (lower_semijoin_carrier (ir_root ir) carrier result_consumer) (match (ir_return ir) (symbol rows) (match (logical_op (ir_root ir)) (symbol query-block) (lower_query_block_with_cataloged_stages (ir_root ir) result_consumer) (symbol union-block) (lower_union_block (ir_root ir) result_consumer) _ (neumann_fail "build_queryplan" "unknown logical root")) ((symbol dml) target_schema target_tbl) (physical_mutation_producer (list (source_table_expr (physical_dml_target_source (ir_root ir) target_schema target_tbl))) (physical_dml_descriptor (ir_root ir) target_schema target_tbl) (match (logical_op (ir_root ir)) (symbol query-block) (lower_dml_query_block_with_stages (ir_root ir) target_schema target_tbl) (symbol union-block) (lower_dml_union_block_with_stages (ir_root ir) target_schema target_tbl) _ (neumann_fail "build_queryplan" "DML lowering expects a query-block root"))) ((symbol dml-many) target_specs) (match (logical_op (ir_root ir)) (symbol query-block) (physical_mutation_producer (map target_specs (lambda (spec) (begin (define source (dml_target_source_for_spec (qb_sources (ir_root ir)) spec)) (if source (source_table_expr source) (neumann_fail "build_queryplan" "DELETE target relation mismatch"))))) (list "delete" (list)) (lower_multi_target_delete_with_stages (ir_root ir) target_specs)) _ (neumann_fail "build_queryplan" "multi-target DELETE lowering expects a query-block root")) _ (neumann_fail "build_queryplan" "DML lowering is intentionally not scaffolded yet")))) (define emission_catalog (lowering_catalog_rebind (physical_node_lowering_catalog (ir_root ir)) (make_indexed_lowering_catalog (physical_node_stage_catalog (ir_root ir)) nil))) (define consolidated_plan (consolidate_closed_group_prepares emission_catalog plan)) (define complete_plan (complete_emitted_prepare_bindings emission_catalog consolidated_plan)) (define deduplicated_plan (deduplicate_projected_truth_recipes (deduplicate_lazy_prepare_recipes complete_plan))) (define memoized_plan (if (empty_list? (ir_stages ir)) deduplicated_plan (consolidate_query_invariant_presence_memos deduplicated_plan))) (define planning_session (if (query_block? (ir_root ir)) (planner_context_session (qb_facts (ir_root ir))) nil)) (define fused_plan (if (or (and (not (nil? planning_session)) (not (nil? (planning_session "__memcp_physical_overrides")))) (and (query_block? (ir_root ir)) (empty_list? (ir_stages ir)) (<= (count (qb_sources (ir_root ir))) 1))) memoized_plan (lower_ordered_keyset_scans memoized_plan))) (define input_bound (bind_invocation_scan_sources (bind_physical_table_handles (require_physical_scan_relations fused_plan)))) (define checked (bind_invocation_group_lifetimes input_bound)) (define complete (if (and (not (nil? carrier)) (and (not (nth carrier 5)) (qassoc_get (qb_facts (ir_root ir)) (quote sql_calc_found_rows) false))) (list (quote found_rows_result) checked) checked)) (define deferred (match finalizer ((symbol physical-result-consumer) _context _finalize) true _ false)) (define finalized (if deferred complete (if (nil? finalizer) complete (finalizer complete)))) (define published (publish_queryplan_callables finalized (logical_invocation_input_symbols ir))) (if deferred (physical_result_finalize finalizer context published) published))))
 
 (define build_queryplan (lambda (ir)
 	(emit_physical_queryplan (prepare_physical_queryplan ir nil nil nil) nil nil nil)))

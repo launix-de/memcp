@@ -10024,14 +10024,7 @@ ordinary count/overflow check in the scalar consumer. */
 
 (define lowering_catalog? (lambda (catalog)
 	(match catalog
-		((symbol lowering-catalog) _stages _id_index _group_cache_index _parent) true
-		((quote lowering-catalog) _stages _id_index _group_cache_index _parent) true
-		((symbol lowering-catalog) _stages _id_index _group_cache_index _parent _planning_session) true
-		((quote lowering-catalog) _stages _id_index _group_cache_index _parent _planning_session) true
-		((symbol lowering-catalog) _stages _id_index _group_cache_index _parent _planning_session _input_profile) true
-		((quote lowering-catalog) _stages _id_index _group_cache_index _parent _planning_session _input_profile) true
-		((symbol lowering-catalog) _stages _id_index _group_cache_index _parent _planning_session _input_profile _input_contracts) true
-		((quote lowering-catalog) _stages _id_index _group_cache_index _parent _planning_session _input_profile _input_contracts) true
+		((symbol lowering-catalog) _stages _id_index _group_cache_index _parent _planning_session _input_profile _input_contracts _lifetime_index) true
 		_ false)))
 
 (define lowering_catalog_stages (lambda (catalog)
@@ -10056,8 +10049,9 @@ lowering-catalog handle. Neither a logical fact nor a runtime session flag
 selects the caller's private view. A child catalog inherits this same choice. */
 (define lowering_catalog_input_profile (lambda (catalog)
 	(if (not (lowering_catalog? catalog)) nil
-		(if (> (count catalog) 6) (nth catalog 6)
-			(lowering_catalog_input_profile (lowering_catalog_parent catalog))))))
+		(if (nil? (nth catalog 6))
+			(lowering_catalog_input_profile (lowering_catalog_parent catalog))
+			(nth catalog 6)))))
 
 /* This compile-only collector certifies materializers actually emitted by the
 selected alternative. Direct probes never register an unused stage here. It
@@ -10065,8 +10059,9 @@ is carried only by the physical catalog, never by a semantic fact or runtime
 program, and the region consumes its one refusal before any effects. */
 (define lowering_catalog_input_contracts (lambda (catalog)
 	(if (not (lowering_catalog? catalog)) nil
-		(if (> (count catalog) 7) (nth catalog 7)
-			(lowering_catalog_input_contracts (lowering_catalog_parent catalog))))))
+		(if (nil? (nth catalog 7))
+			(lowering_catalog_input_contracts (lowering_catalog_parent catalog))
+			(nth catalog 7)))))
 (define lowering_catalog_with_input_contracts (lambda (catalog contracts)
 	(if (nil? contracts) catalog
 		(begin
@@ -10075,18 +10070,16 @@ program, and the region consumes its one refusal before any effects. */
 			(list 'lowering-catalog (nth indexed 1) (nth indexed 2)
 				(nth indexed 3) (nth indexed 4)
 				(lowering_catalog_planning_session indexed)
-				(lowering_catalog_input_profile indexed) contracts)))))
+				(lowering_catalog_input_profile indexed) contracts (nth indexed 8))))))
 
 (define lowering_catalog_with_input_profile (lambda (catalog profile)
 	(if (nil? profile) catalog
 		(begin
 			(define indexed (if (lowering_catalog? catalog) catalog
 				(make_indexed_lowering_catalog (coalesceNil catalog '()) nil)))
-			(lowering_catalog_with_input_contracts
-				(list 'lowering-catalog (nth indexed 1) (nth indexed 2)
-					(nth indexed 3) (nth indexed 4)
-					(lowering_catalog_planning_session indexed) profile)
-				(lowering_catalog_input_contracts indexed))))))
+			(list 'lowering-catalog (nth indexed 1) (nth indexed 2)
+				(nth indexed 3) (nth indexed 4)
+				(lowering_catalog_planning_session indexed) profile (lowering_catalog_input_contracts indexed) (nth indexed 8))))))
 
 /* Rebinding coordinates creates a new physical catalog with the same input
 owner. Its logical stages are transformed by the existing caller's projector;
@@ -10094,7 +10087,10 @@ no second projector or fallback catalog can discard a selected private mode. */
 (define lowering_catalog_rebind (lambda (catalog stages)
 	(lowering_catalog_with_input_contracts
 		(lowering_catalog_with_input_profile
-			(lowering_catalog_with_planning_session (make_lowering_catalog (lowering_catalog_stages stages))
+			(lowering_catalog_with_planning_session
+				(if (or (lowering_catalog? catalog) (lowering_catalog? stages))
+					(make_indexed_lowering_catalog (lowering_catalog_stages stages) nil)
+					(make_lowering_catalog (lowering_catalog_stages stages)))
 				(lowering_catalog_planning_session catalog))
 			(lowering_catalog_input_profile catalog))
 		(lowering_catalog_input_contracts catalog))))
@@ -10102,9 +10098,10 @@ no second projector or fallback catalog can discard a selected private mode. */
 /* A semantic projector changes local stages or parent, so both lazy derived
 indexes need a fresh closure. Context fields are compile-owner handles, copied
 exactly; flattening the parent would change local-before-parent lookup order. */
-(define lowering_catalog_with_projected_frame (lambda (catalog stages parent)
-	(merge (list (make_indexed_lowering_catalog stages parent)
-		(slice catalog 5 (count catalog))))))
+(define lowering_catalog_with_projected_frame (lambda (catalog stages parent) (begin
+	(define projected (make_indexed_lowering_catalog stages parent))
+	(list 'lowering-catalog stages (nth projected 2) (nth projected 3) parent
+		(nth catalog 5) (nth catalog 6) (nth catalog 7) (nth projected 8)))))
 
 (define lowering_catalog_caller_input? (lambda (catalog)
 	(expression_equal? (lowering_catalog_input_profile catalog) 'caller)))
@@ -10114,38 +10111,49 @@ exactly; flattening the parent would change local-before-parent lookup order. */
 		(begin
 			(define indexed (if (lowering_catalog? catalog) catalog
 				(make_indexed_lowering_catalog catalog nil)))
-			(lowering_catalog_with_input_contracts
-				(if (nil? (lowering_catalog_input_profile indexed))
-					(list (quote lowering-catalog) (nth indexed 1) (nth indexed 2)
-						(nth indexed 3) (nth indexed 4) planning_session)
-					(list (quote lowering-catalog) (nth indexed 1) (nth indexed 2)
-						(nth indexed 3) (nth indexed 4) planning_session
-						(lowering_catalog_input_profile indexed)))
-				(lowering_catalog_input_contracts indexed))))))
+			(list 'lowering-catalog (nth indexed 1) (nth indexed 2)
+				(nth indexed 3) (nth indexed 4) planning_session
+				(lowering_catalog_input_profile indexed) (lowering_catalog_input_contracts indexed) (nth indexed 8))))))
 
 (define lowering_catalog_planning_session (lambda (catalog)
 	(if (not (lowering_catalog? catalog)) nil
-		(if (> (count catalog) 5) (nth catalog 5)
-			(lowering_catalog_planning_session (lowering_catalog_parent catalog))))))
+		(if (nil? (nth catalog 5))
+			(lowering_catalog_planning_session (lowering_catalog_parent catalog))
+			(nth catalog 5)))))
 
 (define make_indexed_lowering_catalog (lambda (stages parent)
-	(list
-		(quote lowering-catalog)
-		stages
-		/* A catalog can be carried inside immutable probe ASTs. Keep this
-		derived mutable directory behind its native identity handle. */
+	(list 'lowering-catalog stages
 		(once (lambda () (stage_dependency_id_index stages)))
-		/* Most logical catalogs never resolve a physical carrier. Build this
-		index only on first physical lookup, once for this immutable catalog. */
 		(once (lambda () (stage_dependency_group_cache_index stages)))
-		parent)))
+		parent nil nil nil
+		(once (lambda () (begin
+			(define available (if (lowering_catalog? parent)
+				(unique_stages_by_id (merge (list stages (lowering_catalog_stages parent)))) stages))
+			(define answers (make_structural_catalog 'ast))
+			(lambda (node nested) (begin
+				(define key (list nested node))
+				(define known (answers key))
+				(if (not (nil? known)) (car known)
+					(begin
+						(define inputs (if nested (invocation_group_catalog available node) available))
+						(define index (stage_dependency_id_index inputs))
+						(define reusable (not (query_requires_fresh_invocation? node
+							(lambda (id) (get_assoc index id)) true)))
+						(answers key (list reusable))
+						reusable))))))))))
+
+(define lowering_catalog_result_reusable? (lambda (catalog node nested)
+	(if (lowering_catalog? catalog) (((nth catalog 8)) node nested)
+		(begin
+			(define inputs (if nested (invocation_group_catalog catalog node) catalog))
+			(define index (stage_dependency_id_index inputs))
+			(not (query_requires_fresh_invocation? node
+				(lambda (id) (get_assoc index id)) true))))))
 
 (define make_lowering_catalog (lambda (stages)
 	(begin
 		(define available_stages (coalesceNil stages '()))
-		/* Below this measured crossover, sequential list lookup costs less than
-		building and hashing two immutable indexes. */
-		(if (<= (count available_stages) 24)
+		(if (or (lowering_catalog? available_stages) (<= (count available_stages) 24))
 			available_stages
 			(make_indexed_lowering_catalog available_stages nil)))))
 
@@ -10166,7 +10174,11 @@ exactly; flattening the parent would change local-before-parent lookup order. */
 (define stage_by_id (lambda (stages stage_id)
 	(if (lowering_catalog? stages)
 		(begin
-			(define local (get_assoc (lowering_catalog_id_index stages) stage_id))
+			/* Retain the measured small-catalog linear lookup crossover. The
+			immutable index is created lazily only when an indexed consumer needs it. */
+			(define local (if (<= (count (nth stages 1)) 24)
+				(stage_by_id (nth stages 1) stage_id)
+				(get_assoc (lowering_catalog_id_index stages) stage_id)))
 			(if (not (nil? local))
 				local
 				(begin
