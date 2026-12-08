@@ -107,10 +107,19 @@ quote data stays opaque. No projected expression is evaluated or emitted. */
 				fresh)))))
 	(lambda (id visit) (resolve resolve id visit)))))
 
-(define fresh_invocation_intrinsic? (lambda (head)
-	(reduce (list 'now now 'sql_rand sql_rand 'randomBytes randomBytes
+/* This is a fixed language-declaration index, independent of a query, a
+transaction or a cached result. Freeze it once instead of allocating and
+interpreting fourteen comparisons for every node visited by the classifier.
+AST equality preserves the distinction between symbols, strings and callables. */
+(define fresh_invocation_intrinsics (begin
+	(define declarations (make_structural_catalog 'ast))
+	(map (list 'now now 'sql_rand sql_rand 'randomBytes randomBytes
 		'uuid uuid 'uuid_v1 uuid_v1 'uuid_v4 uuid_v4 'uuid_v7 uuid_v7)
-		(lambda (fresh intrinsic) (or fresh (expression_equal? head intrinsic))) false)))
+		(lambda (intrinsic) (declarations intrinsic true)))
+	(declarations)))
+
+(define fresh_invocation_intrinsic? (lambda (head)
+	(not (nil? (fresh_invocation_intrinsics head)))))
 
 (define query_requires_fresh_invocation? (lambda (node resolve_stage _include_transaction_sources) (begin
 	(define complete (not (nil? resolve_stage)))

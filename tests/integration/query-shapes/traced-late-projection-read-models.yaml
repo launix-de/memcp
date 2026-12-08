@@ -1135,16 +1135,13 @@ test_cases:
         '() '(1) '() nil '() '() nil nil '()))
       (define shared_stage (group_stage_with_facts independent_stage
         (qassoc_set (gs_facts independent_stage) (quote shared_prepare) true)))
-      (define make_test_ir (lambda (stage)
-        (make_ir (quote select)
-          (make_query_block "memcp-tests" '() '(1) true '() nil '() nil nil '()
-            (list stage) '())
-          '() nil (quote rows))))
+      (define make_test_catalog (lambda (stage)
+        (make_lowering_catalog (list stage))))
       (if (and
           (not (closed_group_prepare_consolidation_required?
-            (make_test_ir independent_stage)))
+            (make_test_catalog independent_stage)))
           (closed_group_prepare_consolidation_required?
-            (make_test_ir shared_stage)))
+            (make_test_catalog shared_stage)))
         "ok"
         (error "shared-carrier consolidation predicate lost stage ownership")))
   expect:

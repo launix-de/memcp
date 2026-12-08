@@ -1179,7 +1179,7 @@ bound once outside row callbacks; a column reference would make that unsafe. */
 	(begin
 		(define binding_keys (query_invariant_probe_key_set entries))
 		(lowering_catalog_with_planning_session
-			(make_lowering_catalog
+			(lowering_catalog_rebind stages
 				(map (lowering_catalog_stages stages) (lambda (stage)
 					(stage_with_query_invariant_probe_binding_using binding_keys stage))))
 			(lowering_catalog_planning_session stages)))))
@@ -1189,7 +1189,7 @@ binding. Mark only its invariant stages for an inline query-scoped probe; the
 ordinary scalar lowerer keeps its established outer-binding behavior. */
 (define stage_lookup_with_inline_query_invariant_probes (lambda (stages)
 	(lowering_catalog_with_planning_session
-		(make_lowering_catalog
+		(lowering_catalog_rebind stages
 			(map (lowering_catalog_stages stages) (lambda (stage)
 				(if (query_invariant_presence_stage? stage)
 					(group_stage_with_facts stage
@@ -9245,12 +9245,7 @@ once and every base-only leaf remains a vectorized domain scan. */
 
 (define lowering_catalog? (lambda (catalog)
 	(match catalog
-		((symbol lowering-catalog) _stages _id_index _group_cache_index _parent) true
-		((quote lowering-catalog) _stages _id_index _group_cache_index _parent) true
-		((symbol lowering-catalog) _stages _id_index _group_cache_index _parent _planning_session) true
-		((quote lowering-catalog) _stages _id_index _group_cache_index _parent _planning_session) true
-		((symbol lowering-catalog) _stages _id_index _group_cache_index _parent _planning_session _input_profile) true
-		((quote lowering-catalog) _stages _id_index _group_cache_index _parent _planning_session _input_profile) true
+		((symbol lowering-catalog) _stages _id_index _group_cache_index _parent _planning_session _input_profile _lifetime_index) true
 		_ false)))
 
 (define lowering_catalog_stages (lambda (catalog)
@@ -9263,7 +9258,7 @@ once and every base-only leaf remains a vectorized domain scan. */
 				(unique_stages_by_id (merge (list local_stages (lowering_catalog_stages parent))))
 				local_stages)))))
 
-(define lowering_catalog_id_index (lambda (catalog) (nth catalog 2)))
+(define lowering_catalog_id_index (lambda (catalog) ((nth catalog 2))))
 (define lowering_catalog_group_cache_index (lambda (catalog) ((nth catalog 3))))
 (define lowering_catalog_parent (lambda (catalog) (nth catalog 4)))
 
@@ -9272,10 +9267,9 @@ nested aggregate facts: those can participate in structural identities. */
 /* Immutable physical input ownership is inherited by every child catalog. */
 (define lowering_catalog_input_profile (lambda (catalog)
 	(if (not (lowering_catalog? catalog)) nil
-		(if (> (count catalog) 6) (nth catalog 6)
-			(lowering_catalog_input_profile (lowering_catalog_parent catalog))))))
-
-
+		(if (nil? (nth catalog 6))
+			(lowering_catalog_input_profile (lowering_catalog_parent catalog))
+			(nth catalog 6)))))
 
 (define lowering_catalog_with_input_profile (lambda (catalog profile)
 	(if (nil? profile) catalog
@@ -9284,41 +9278,62 @@ nested aggregate facts: those can participate in structural identities. */
 				(make_indexed_lowering_catalog (coalesceNil catalog '()) nil)))
 			(list 'lowering-catalog (nth indexed 1) (nth indexed 2)
 				(nth indexed 3) (nth indexed 4)
-				(lowering_catalog_planning_session indexed) profile)))))
+				(lowering_catalog_planning_session indexed) profile (nth indexed 7))))))
 
 (define lowering_catalog_with_planning_session (lambda (catalog planning_session)
 	(if (or (nil? planning_session) (empty_list? catalog)) catalog
 		(begin
 			(define indexed (if (lowering_catalog? catalog) catalog
 				(make_indexed_lowering_catalog catalog nil)))
-			(define frame (list 'lowering-catalog (nth indexed 1) (nth indexed 2)
-				(nth indexed 3) (nth indexed 4) planning_session))
-			(if (nil? (lowering_catalog_input_profile indexed)) frame
-				(append frame (lowering_catalog_input_profile indexed)))))))
+			(list 'lowering-catalog (nth indexed 1) (nth indexed 2)
+				(nth indexed 3) (nth indexed 4) planning_session
+				(lowering_catalog_input_profile indexed) (nth indexed 7))))))
 
 (define lowering_catalog_planning_session (lambda (catalog)
 	(if (not (lowering_catalog? catalog)) nil
-		(if (> (count catalog) 5) (nth catalog 5)
-			(lowering_catalog_planning_session (lowering_catalog_parent catalog))))))
+		(if (nil? (nth catalog 5))
+			(lowering_catalog_planning_session (lowering_catalog_parent catalog))
+			(nth catalog 5)))))
 
+/* The catalog owns compile-only semantic answers for its exact immutable
+stage declarations. A rebound or extended catalog receives a new index;
+changing only diagnostics or physical caller ownership keeps those answers.
+No row values, transaction state or executable plans enter this index. */
 (define make_indexed_lowering_catalog (lambda (stages parent)
-	(list
-		(quote lowering-catalog)
-		stages
-		(stage_dependency_id_index stages)
-		/* Most logical catalogs never resolve a physical carrier. Build this
-		index only on first physical lookup, once for this immutable catalog. */
+	(list 'lowering-catalog stages
+		(once (lambda () (stage_dependency_id_index stages)))
 		(once (lambda () (stage_dependency_group_cache_index stages)))
-		parent)))
+		parent nil nil
+		(once (lambda () (begin
+			(define available (if (lowering_catalog? parent)
+				(unique_stages_by_id (merge (list stages (lowering_catalog_stages parent)))) stages))
+			(define answers (make_structural_catalog 'ast))
+			(lambda (node nested) (begin
+				(define key (list nested node))
+				(define known (answers key))
+				(if (not (nil? known)) (car known)
+					(begin
+						(define inputs (if nested (invocation_group_catalog available node) available))
+						(define index (stage_dependency_id_index inputs))
+						(define reusable (not (query_requires_fresh_invocation? node
+							(lambda (id) (get_assoc index id)) true)))
+						(answers key (list reusable))
+						reusable))))))))))
 
 (define make_lowering_catalog (lambda (stages)
 	(begin
 		(define available_stages (coalesceNil stages '()))
-		/* Below this measured crossover, sequential list lookup costs less than
-		building and hashing two immutable indexes. */
-		(if (<= (count available_stages) 24)
+		(if (or (lowering_catalog? available_stages) (<= (count available_stages) 24))
 			available_stages
 			(make_indexed_lowering_catalog available_stages nil)))))
+
+(define lowering_catalog_result_reusable? (lambda (catalog node nested)
+	(if (lowering_catalog? catalog) (((nth catalog 7)) node nested)
+		(begin
+			(define inputs (if nested (invocation_group_catalog catalog node) catalog))
+			(define index (stage_dependency_id_index inputs))
+			(not (query_requires_fresh_invocation? node
+				(lambda (id) (get_assoc index id)) true))))))
 
 (define lowering_catalog_with_local_stages (lambda (catalog stages)
 	(begin
@@ -9337,7 +9352,11 @@ nested aggregate facts: those can participate in structural identities. */
 (define stage_by_id (lambda (stages stage_id)
 	(if (lowering_catalog? stages)
 		(begin
-			(define local (get_assoc (lowering_catalog_id_index stages) stage_id))
+			/* Retain the measured small-catalog linear lookup crossover. The
+			immutable index is created lazily only when an indexed consumer needs it. */
+			(define local (if (<= (count (nth stages 1)) 24)
+				(stage_by_id (nth stages 1) stage_id)
+				(get_assoc (lowering_catalog_id_index stages) stage_id)))
 			(if (not (nil? local))
 				local
 				(begin
@@ -10448,7 +10467,9 @@ bounds. Expose that access geometry to the common RecMap candidate builder. */
 (define lowering_catalog_rebind (lambda (catalog stages)
 	(lowering_catalog_with_input_profile
 		(lowering_catalog_with_planning_session
-			(make_lowering_catalog (lowering_catalog_stages stages))
+			(if (lowering_catalog? catalog)
+				(make_indexed_lowering_catalog (lowering_catalog_stages stages) nil)
+				(make_lowering_catalog (lowering_catalog_stages stages)))
 			(lowering_catalog_planning_session catalog))
 		(lowering_catalog_input_profile catalog))))
 
