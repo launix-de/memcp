@@ -184,6 +184,7 @@ is never retained by the cursor, its plan or a storage computed column. */
 	(tsql_cursor_dynamic_validate cursor session tx)
 	(if (cursor "eof") nil (begin
 		(define input (tsql_cursor_dynamic_input session (cursor "started") (cursor "bookmark")))
+		(define policy (tsql_compile_temporary_policy (tsql_session_actor session)))
 		(define cache (cursor "dynamic_cache"))
 		(define factory (cursor "dynamic_factory"))
 		(define schema (cursor "schema"))
@@ -192,8 +193,12 @@ is never retained by the cursor, its plan or a storage computed column. */
 		access-local producer is not part of its payload; the new dispatcher
 		retains only the closed logical factory and ordinary policy metadata. */
 		(define entry (cache "cursor" tx (lambda ()
-			(sql_queryplan_new_entry cache "cursor" (list factory) schema text (tsql_temporary_policy (input "username") (tsql_temporary_bindings input)) input tx nil nil))))
-		(define row (sql_execute_formula input tx (cadr entry) (lambda (row) row) (lambda args true) '()))
+			(sql_queryplan_new_entry cache "cursor" (list factory) schema text policy input tx nil nil))))
+		/* The retained dispatcher has the common six-input kernel contract.
+		Bind the executing policy through the same adapter as cached_parse;
+		the final input tuple remains runtime inputs, never a policy spec. */
+		(define row (sql_execute_formula input tx (sql_queryplan_bind_policy (cadr entry) policy)
+			(lambda (row) row) (lambda args true) '()))
 		(if (nil? row) (begin (cursor "eof" true) nil) (begin
 			(define width (count (cursor "fields")))
 			(define keys (map (produceN (count (cursor "bookmark"))) (lambda (index)

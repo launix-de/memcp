@@ -478,3 +478,29 @@ test_cases:
   expect:
     rows: 0
     data: []
+
+- name: Dynamic cursor declarations compare the same consumed source fields and reject changed contracts
+  critical: true
+  max_time: 5
+  scm: |
+    (begin
+      (define actor (newsession)) (actor "username" "root")
+      (with_query_request actor nil 0 "dynamic consumed declarations" "cursor-stability"
+        (lambda (statement) (statement "dynamic consumed declarations" false (lambda (tx) (begin
+          (define expected (sql_relation_local_declarations "memcp-tests" "forward_dynamic_public" tx))
+          (define columns (expected "columns"))
+          (define first (car columns))
+          (define fields (list "columns" "constraints"))
+          (list
+            (sql_relation_local_declarations_match? "memcp-tests" "forward_dynamic_public" tx expected fields)
+            (reduce sql_source_column_fields (lambda (valid field) (begin
+              (define changed (set_assoc expected "columns"
+                (cons (set_assoc first field "changed_source_contract") (cdr columns))))
+              (and valid (not (sql_relation_local_declarations_match?
+                "memcp-tests" "forward_dynamic_public" tx changed fields))))) true)
+            (not (sql_relation_local_declarations_match? "memcp-tests" "forward_dynamic_public" tx
+              (set_assoc expected "storage_address" (list "different native source")) fields))
+            (not (sql_relation_local_declarations_match? "memcp-tests" "forward_dynamic_missing" tx expected fields))
+            (tx_check tx))))))))
+  expect:
+    result: [true, true, true, true, true]

@@ -1032,16 +1032,15 @@ Their pure local facts let costing prove keys without late catalog lookups. */
 compare its exact retained column/constraint interface and immutable address.
 Ordinary reusable query plans use the database definition revision instead. */
 (define sql_relation_local_declarations_match? (lambda (database name tx expected fields) (begin
-	(define handle (if (equal?? database "information_schema") nil
-		(table database false name false tx)))
-	(define actual (if handle (merge (list (show handle "declarations" tx)
-		(list "storage_address" (table_address handle tx))))
-		(list "columns" (map (if (equal?? database "information_schema")
-			(information_schema_column_catalog database name) '()) sql_column_declaration)
-			"constraints" '("Unique" () "ForeignKeys" ()))))
-	(and (expression_equal? (expected "storage_address") (actual "storage_address"))
-		(reduce fields (lambda (same field)
-			(and same (expression_equal? (expected field) (actual field)))) true)))))
+	/* OPEN and FETCH compare the same consumed declaration profile. Native
+	SHOW contains additional default/metadata fields which a read cursor did
+	not bind; comparing that full header would reject an unchanged source. */
+	(define actual (sql_relation_local_declarations database name tx))
+	(if (nil? actual) false
+		(and (expression_equal? (expected "storage_address") (actual "storage_address"))
+			(reduce fields (lambda (same field)
+				(and same (expression_equal? (expected field) (actual field)))) true))))))
+
 
 (define source_columns (lambda (src) (begin
 	(define columns (if (nil? (source_declarations src)) nil ((source_declarations src) "columns")))
