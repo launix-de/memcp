@@ -19,11 +19,17 @@ setup:
       UPDATE rowcount_source SET value=value WHERE id=1;
       RETURN 5;
     END
+- sql: CREATE TABLE rowcount_keyed_left(id INT NOT NULL PRIMARY KEY,token UNIQUEIDENTIFIER NOT NULL)
+- sql: CREATE TABLE rowcount_keyed_right(id INT NOT NULL PRIMARY KEY,token UNIQUEIDENTIFIER NOT NULL)
+- sql: INSERT rowcount_keyed_left VALUES(1,'00000000-0000-4000-8000-000000000001'),(2,'00000000-0000-4000-8000-000000000002'),(3,'00000000-0000-4000-8000-000000000003')
+- sql: INSERT rowcount_keyed_right SELECT id,token FROM rowcount_keyed_left
 cleanup:
 - sql: DROP PROCEDURE IF EXISTS rowcount_child
 - sql: DROP TABLE IF EXISTS rowcount_source
 - sql: DROP TABLE IF EXISTS rowcount_inserted
 - sql: DROP TABLE IF EXISTS rowcount_copy
+- sql: DROP TABLE IF EXISTS rowcount_keyed_left
+- sql: DROP TABLE IF EXISTS rowcount_keyed_right
 test_cases:
 - name: UPDATE publishes actual matched rows after native completion
   sql: UPDATE rowcount_source SET value=value; SELECT @@ROWCOUNT AS affected
@@ -255,3 +261,97 @@ test_cases:
 - name: An identifier continuation cannot become a ROWCOUNT prefix plus an alias
   sql: SELECT @@ROWCOUNT_suffix
   expect: {error: true}
+- name: Repeated keyed joined count completes one output row
+  tds:
+    statements:
+    - connection: joined-count
+      sql: SELECT COUNT(*) AS n FROM rowcount_keyed_left h JOIN rowcount_keyed_right c ON h.id=c.id AND h.token=c.token
+      expect:
+        rows: 1
+        data:
+        - n: 3
+    - connection: joined-count
+      sql: SELECT @@ROWCOUNT AS affected
+      expect:
+        rows: 1
+        data:
+        - affected: 1
+    - connection: joined-count
+      sql: SELECT COUNT(*) AS n FROM rowcount_keyed_left h JOIN rowcount_keyed_right c ON h.id=c.id AND h.token=c.token
+      expect:
+        rows: 1
+        data:
+        - n: 3
+    - connection: joined-count
+      sql: SELECT @@ROWCOUNT AS affected
+      expect:
+        rows: 1
+        data:
+        - affected: 1
+    - connection: joined-count
+      sql: SELECT COUNT(*) AS n FROM rowcount_keyed_left h JOIN rowcount_keyed_right c ON h.id=c.id AND h.token=c.token
+      expect:
+        rows: 1
+        data:
+        - n: 3
+    - connection: joined-count
+      sql: SELECT @@ROWCOUNT AS affected
+      expect:
+        rows: 1
+        data:
+        - affected: 1
+- name: Empty keyed joined count still completes its one aggregate row
+  tds:
+    statements:
+    - connection: joined-count
+      sql: SELECT COUNT(*) AS n FROM rowcount_keyed_left h JOIN rowcount_keyed_right c ON h.id=c.id AND h.token=c.token WHERE h.id=99
+      expect:
+        rows: 1
+        data:
+        - n: 0
+    - connection: joined-count
+      sql: SELECT @@ROWCOUNT AS affected
+      expect:
+        rows: 1
+        data:
+        - affected: 1
+    - connection: joined-count
+      sql: SELECT COUNT(*) AS n FROM rowcount_keyed_left h JOIN rowcount_keyed_right c ON h.id=c.id AND h.token=c.token WHERE h.id=99
+      expect:
+        rows: 1
+        data:
+        - n: 0
+    - connection: joined-count
+      sql: SELECT @@ROWCOUNT AS affected
+      expect:
+        rows: 1
+        data:
+        - affected: 1
+    - connection: joined-count
+      sql: SELECT COUNT(*) AS n FROM rowcount_keyed_left h JOIN rowcount_keyed_right c ON h.id=c.id AND h.token=c.token WHERE h.id=99
+      expect:
+        rows: 1
+        data:
+        - n: 0
+    - connection: joined-count
+      sql: SELECT @@ROWCOUNT AS affected
+      expect:
+        rows: 1
+        data:
+        - affected: 1
+- name: Keyed joined count retains a nil transport sink and its completed value
+  scm: "(begin\n (define owner (newsession)) (owner \"username\" \"root\") (owner \"schema\" \"memcp-tests\")\n (define seen (newsession))\n (define run (lambda () (begin\n  (tsql_execute_request \"memcp-tests\" \"SELECT COUNT(*) AS n FROM rowcount_keyed_left h JOIN rowcount_keyed_right c ON h.id=c.id AND h.token=c.token\" owner nil 0\n   (lambda (row) (begin (seen \"row\" (row \"n\")) nil)) (lambda fields nil))\n  (list (owner \"__tsql_rowcount\") (seen \"row\")))))\n (list (run) (run) (run)))"
+  expect:
+    result:
+    - - 1
+      - 3
+    - - 1
+      - 3
+    - - 1
+      - 3
+- name: A keyed count consumer failure propagates before later independent completion
+  scm: "(begin\n (define owner (newsession)) (owner \"username\" \"root\")\n (define query \"SELECT COUNT(*) AS n FROM rowcount_keyed_left h JOIN rowcount_keyed_right c ON h.id=c.id AND h.token=c.token\")\n (define run (lambda (sink) (with_autocommit owner nil 0 \"keyed count consumer\" (lambda (tx) (begin\n  (define code (parse_tsql \"memcp-tests\" query nil owner tx))\n  (define execute (eval (list 'lambda (list 'session 'tx 'resultrow 'resultfields) code)))\n  (execute owner tx sink (lambda fields nil)))))))\n (define failed (try (lambda () (begin (run (lambda (_row) (error \"keyed count output failed\"))) false))\n  (lambda (failure) (equal? (failure_value failure) \"keyed count output failed\"))))\n (list failed (run (lambda (row) (if (equal? (row \"n\") 3) nil (error \"keyed count changed after consumer failure\"))))))"
+  expect:
+    result:
+    - true
+    - 1

@@ -16689,15 +16689,14 @@ without freezing a statistics-dependent decision in the SQL plan cache. */
 								(source_table_expr driver) true)
 							(list (quote group_cache_work_paid?) (physical_query_tx_symbol) name budget))
 						warm_plan
-						(list (quote !begin)
-							(list (quote define) (quote __semijoin_started) (list (quote nanotime)))
-							direct_plan
-							/* Credit observed work after returning the relational result.
-							A later invocation, which demonstrates reuse, may pay for
-							the cache. The first call never builds a speculative cache. */
-							(list (quote group_cache_candidate_accumulate) name
-								(list (quote -) (list (quote nanotime)) (quote __semijoin_started)) nil)
-							nil))
+						/* Work credit follows successful consumption but cannot replace
+						the final consumer's native reduction with its own nil result.
+						The effect-only API keeps its existing nil completion. */
+						(result_consumer_with_cleanup
+							(list (list 'define '__semijoin_started (list 'nanotime)))
+							(if (nil? result_consumer) (list '!begin direct_plan nil) direct_plan)
+							(list (list 'group_cache_candidate_accumulate name
+								(list '- (list 'nanotime) '__semijoin_started) nil))))
 					direct_plan))
 				(if (not (nil? forced)) (if (equal? chosen "projected_recset") direct_plan warm_plan)
 					(list (quote with_cache_sources) (physical_query_tx_symbol)
