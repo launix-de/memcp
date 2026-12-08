@@ -1106,3 +1106,31 @@ func TestExactScalarV1CatalogCellsRemainReadable(t *testing.T) {
 	current.Deserialize(&rebuilt)
 	check(&current)
 }
+
+// Balanced native Boolean columns cannot pass through a numeric codec. The
+// admission boundary for replicated catalogs requires their original kind.
+func TestCompressionPreservesBooleanValues(t *testing.T) {
+	skewed := make([]scm.Scmer, 128)
+	for i := range skewed {
+		skewed[i] = scm.NewBool(i != 127)
+	}
+	for name, values := range map[string][]scm.Scmer{
+		"false_constant": {scm.NewBool(false), scm.NewBool(false)},
+		"true_constant":  {scm.NewBool(true), scm.NewBool(true)},
+		"balanced":       {scm.NewBool(true), scm.NewBool(false)},
+		"skewed":         skewed,
+		"nullable":       {scm.NewBool(false), scm.NewNil(), scm.NewBool(true), scm.NewNil()},
+		"mixed_float":    {scm.NewBool(true), scm.NewBool(false), scm.NewFloat(3.25), scm.NewFloat(-2.5)},
+		"mixed_integer":  {scm.NewBool(false), scm.NewBool(true), scm.NewInt(0), scm.NewInt(1), scm.NewInt(1<<53 + 1)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			column := buildViaCompression(len(values), func(i int) scm.Scmer { return values[i] })
+			assertMixedTextScalarReaders(t, column, values)
+			restored := serializeDeserialize(column)
+			if restored == nil {
+				t.Fatal("Boolean column did not serialize through an existing reader")
+			}
+			assertMixedTextScalarReaders(t, restored, values)
+		})
+	}
+}

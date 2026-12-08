@@ -845,6 +845,103 @@ test_cases:
           - false
           - true
 
+
+  - name: Create balanced native Boolean and mixed numeric values
+    setup:
+    - sql: DROP TABLE IF EXISTS codec_native_boolean
+    scm: "(begin\n  (createtable \"memcp-tests\" \"codec_native_boolean\"\n    (list (list \"column\" \"id\" \"INT\" (list)\
+      \ (list))\n      (list \"column\" \"flag\" \"ANY\" (list) (list))\n      (list \"column\" \"mixed\" \"ANY\" (list) (list)))\
+      \ (list) false)\n  (insert (table \"memcp-tests\" false \"codec_native_boolean\" false nil)\n    (list \"id\" \"flag\"\
+      \ \"mixed\")\n    (list (list 1 true true) (list 2 false false) (list 3 true 3.25) (list 4 false -2.5))\n    (list) nil\
+      \ false nil nil)\n  true)"
+    expect:
+      result: true
+  - name: Native Boolean values remain distinct from numbers before compression
+    scm: "(sort\n  (scan nil (table \"memcp-tests\" false \"codec_native_boolean\" false nil)\n    (list) (list) (list) (lambda\
+      \ () true) (list \"id\" \"flag\" \"mixed\")\n    (lambda (rows id flag mixed) (merge rows (list\n      (list id (match\
+      \ flag true \"true\" false \"false\" _ \"wrong\") mixed\n        (match mixed true \"true\" false \"false\" _ \"number\"\
+      ) (number? mixed)))))\n    (list) merge)\n  (lambda (a b) (< (car a) (car b))))"
+    expect:
+      result:
+      - - 1
+        - 'true'
+        - true
+        - 'true'
+        - false
+      - - 2
+        - 'false'
+        - false
+        - 'false'
+        - false
+      - - 3
+        - 'true'
+        - 3.25
+        - number
+        - true
+      - - 4
+        - 'false'
+        - -2.5
+        - number
+        - true
+  - name: Rebuild preserves native Boolean and numeric values without changing their kinds
+    setup:
+    - scm: (rebuild (table "memcp-tests" false "codec_native_boolean" false nil) true false)
+    scm: "(sort\n  (scan nil (table \"memcp-tests\" false \"codec_native_boolean\" false nil)\n    (list) (list) (list) (lambda\
+      \ () true) (list \"id\" \"flag\" \"mixed\")\n    (lambda (rows id flag mixed) (merge rows (list\n      (list id (match\
+      \ flag true \"true\" false \"false\" _ \"wrong\") mixed\n        (match mixed true \"true\" false \"false\" _ \"number\"\
+      ) (number? mixed)))))\n    (list) merge)\n  (lambda (a b) (< (car a) (car b))))"
+    expect:
+      result:
+      - - 1
+        - 'true'
+        - true
+        - 'true'
+        - false
+      - - 2
+        - 'false'
+        - false
+        - 'false'
+        - false
+      - - 3
+        - 'true'
+        - 3.25
+        - number
+        - true
+      - - 4
+        - 'false'
+        - -2.5
+        - number
+        - true
+  - name: Restart the rebuilt native Boolean column
+    sql: SHUTDOWN
+  - name: Reloaded Boolean and numeric kinds retain every original value
+    scm: "(sort\n  (scan nil (table \"memcp-tests\" false \"codec_native_boolean\" false nil)\n    (list) (list) (list) (lambda\
+      \ () true) (list \"id\" \"flag\" \"mixed\")\n    (lambda (rows id flag mixed) (merge rows (list\n      (list id (match\
+      \ flag true \"true\" false \"false\" _ \"wrong\") mixed\n        (match mixed true \"true\" false \"false\" _ \"number\"\
+      ) (number? mixed)))))\n    (list) merge)\n  (lambda (a b) (< (car a) (car b))))"
+    expect:
+      result:
+      - - 1
+        - 'true'
+        - true
+        - 'true'
+        - false
+      - - 2
+        - 'false'
+        - false
+        - 'false'
+        - false
+      - - 3
+        - 'true'
+        - 3.25
+        - number
+        - true
+      - - 4
+        - 'false'
+        - -2.5
+        - number
+        - true
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS fdc_float"
   - sql: "DROP TABLE IF EXISTS fdc_decimal"
@@ -854,3 +951,4 @@ cleanup:
   - sql: "DROP TABLE IF EXISTS fdc_empty"
   - sql: "DROP TABLE IF EXISTS codec_current_mixed"
   - sql: "DROP TABLE IF EXISTS codec_current_numeric"
+  - sql: "DROP TABLE IF EXISTS codec_native_boolean"
