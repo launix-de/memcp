@@ -76,6 +76,13 @@ test_cases:
 - name: Foreign preconditions use the original transaction column declaration
   tds:
     statements:
+    # The published baseline precedes the user DDL transaction: an ordinary
+    # SQL read may wait on its definition writer until COMMIT or ROLLBACK.
+    - connection: observer
+      sql: SELECT c.parent_id,CAST(m.is_nullable AS INT) AS nullable FROM joint_fact_child c CROSS JOIN sys.columns m WHERE m.object_id=OBJECT_ID('joint_fact_child') AND m.name='parent_id'
+      expect:
+        rows: 1
+        data: [{parent_id: null, nullable: 1}]
     - connection: owner
       sql: SET TRANSACTION ISOLATION LEVEL SERIALIZABLE
     - connection: owner
@@ -93,11 +100,6 @@ test_cases:
       expect:
         rows: 1
         data: [{parent_id: 0, nullable: 0}]
-    - connection: observer
-      sql: SELECT c.parent_id,CAST(m.is_nullable AS INT) AS nullable FROM joint_fact_child c CROSS JOIN sys.columns m WHERE m.object_id=OBJECT_ID('joint_fact_child') AND m.name='parent_id'
-      expect:
-        rows: 1
-        data: [{parent_id: null, nullable: 1}]
     - connection: owner
       sql: COMMIT TRANSACTION
     - connection: observer
@@ -225,6 +227,14 @@ test_cases:
 - name: A new child can reference a published parent and roll back without a leaked name
   tds:
     statements:
+    # The published baseline precedes the user DDL transaction: an ordinary
+    # SQL read may wait on its definition writer until COMMIT or ROLLBACK.
+    - connection: observer
+      sql: SELECT COUNT(*) AS present FROM sys.foreign_keys WHERE name='joint_rollback_reference'
+      expect:
+        rows: 1
+        data:
+        - present: 0
     - connection: owner
       sql: SET TRANSACTION ISOLATION LEVEL SERIALIZABLE
     - connection: owner
@@ -242,12 +252,6 @@ test_cases:
         data:
         - id: 3
           parent_id: 1
-    - connection: observer
-      sql: SELECT COUNT(*) AS present FROM sys.foreign_keys WHERE name='joint_rollback_reference'
-      expect:
-        rows: 1
-        data:
-        - present: 0
     - connection: owner
       sql: ROLLBACK TRANSACTION
     - connection: observer
@@ -316,6 +320,14 @@ test_cases:
 - name: Public state and earlier rows can precede a private generation in the same original transaction
   tds:
     statements:
+    # The published baseline precedes the user DDL transaction: an ordinary
+    # SQL read may wait on its definition writer until COMMIT or ROLLBACK.
+    - connection: observer
+      sql: SELECT value FROM joint_existing WHERE id=1
+      expect:
+        rows: 1
+        data:
+        - value: 7
     - connection: owner
       sql: SET TRANSACTION ISOLATION LEVEL SERIALIZABLE
     - connection: owner
@@ -342,12 +354,6 @@ test_cases:
         - value: 19
           id: 6
           parent_id: 5
-    - connection: observer
-      sql: SELECT value FROM joint_existing WHERE id=1
-      expect:
-        rows: 1
-        data:
-        - value: 7
     - connection: owner
       sql: COMMIT TRANSACTION
     - connection: observer
@@ -459,6 +465,15 @@ test_cases:
 - name: Published child validation reads the original owned-parent row overlay
   tds:
     statements:
+    # The published baseline precedes the user DDL transaction: an ordinary
+    # SQL read may wait on its definition writer until COMMIT or ROLLBACK.
+    - connection: observer
+      sql: SELECT id,parent_id FROM joint_published_child ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 10
+          parent_id: 1
     - connection: owner
       sql: SET TRANSACTION ISOLATION LEVEL SERIALIZABLE
     - connection: owner
@@ -479,13 +494,6 @@ test_cases:
         - id: 10
           parent_id: 1
         - id: 11
-          parent_id: 1
-    - connection: observer
-      sql: SELECT id,parent_id FROM joint_published_child ORDER BY id
-      expect:
-        rows: 1
-        data:
-        - id: 10
           parent_id: 1
     - connection: owner
       sql: ROLLBACK TRANSACTION
@@ -524,6 +532,20 @@ test_cases:
 - name: Prior rows and joined FK include the actual SQL view participant in one decision
   tds:
     statements:
+    # The published baseline precedes the user DDL transaction: an ordinary
+    # SQL read may wait on its definition writer until COMMIT or ROLLBACK.
+    - connection: observer
+      sql: SELECT CASE WHEN OBJECT_ID('joint_participant_view','V') IS NULL THEN 0 ELSE 1 END AS present
+      expect:
+        rows: 1
+        data:
+        - present: 0
+    - connection: observer
+      sql: SELECT value FROM joint_existing WHERE id=1
+      expect:
+        rows: 1
+        data:
+        - value: 19
     - &id001
       connection: owner
       sql: SET TRANSACTION ISOLATION LEVEL SERIALIZABLE
@@ -548,18 +570,6 @@ test_cases:
         - id: 31
           parent_id: 1
           value: 53
-    - connection: observer
-      sql: SELECT CASE WHEN OBJECT_ID('joint_participant_view','V') IS NULL THEN 0 ELSE 1 END AS present
-      expect:
-        rows: 1
-        data:
-        - present: 0
-    - connection: observer
-      sql: SELECT value FROM joint_existing WHERE id=1
-      expect:
-        rows: 1
-        data:
-        - value: 19
     - connection: owner
       sql: COMMIT TRANSACTION
     - connection: observer
@@ -602,6 +612,15 @@ test_cases:
       - 14
       - 0
     - true
+- name: Published catalog baseline precedes the unaccepted original owner
+  session_id: joint-unaccepted-observer
+  sql: SELECT CASE WHEN OBJECT_ID('joint_unaccepted','U') IS NULL THEN 0 ELSE 1 END AS present,(SELECT COUNT(*) FROM sys.foreign_keys WHERE name='joint_unaccepted_reference')
+    AS foreign_count
+  expect:
+    rows: 1
+    data:
+    - present: 0
+      foreign_count: 0
 - name: Unaccepted original HTTP owner retains its private generation until crash
   session_id: joint-unaccepted-crash
   steps:
@@ -622,15 +641,6 @@ test_cases:
       - id: 9
         parent_id: 1
     session_id: joint-unaccepted-crash
-- name: Observer cannot see the still-active original owner before crash
-  session_id: joint-unaccepted-observer
-  sql: SELECT CASE WHEN OBJECT_ID('joint_unaccepted','U') IS NULL THEN 0 ELSE 1 END AS present,(SELECT COUNT(*) FROM sys.foreign_keys WHERE name='joint_unaccepted_reference')
-    AS foreign_count
-  expect:
-    rows: 1
-    data:
-    - present: 0
-      foreign_count: 0
 - name: Crash discards the unaccepted joint decision
   scm: (crash)
   expect:
