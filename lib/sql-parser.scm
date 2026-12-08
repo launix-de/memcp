@@ -283,6 +283,29 @@ frontend expression contracts before publishing executable assignment code. */
 		'('get_column nil _ name _) name
 		_ value))))
 
+/* MySQL PRIMARY KEY declarations imply NOT NULL, including an explicit NULL
+spelling. Normalize only newly parsed MySQL declarations; native schemas and
+other dialect owners retain their own contracts.
+https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
+(define mysql_primary_column_attributes (lambda (attributes primary)
+	(if primary
+		(merge (list (filter_assoc attributes (lambda (key _value) (not (equal? key "null"))))
+			(list "null" false))) attributes)))
+(define mysql_primary_columns (lambda (definitions) (begin
+	/* Work on parser data before DDL executes. The actual PRIMARY KEY node
+	has no ordinary UNIQUE options, even if a UNIQUE name is PRIMARY. */
+	(define primary_columns (merge (map definitions (lambda (definition) (match definition
+		'((symbol list) "unique" "PRIMARY" (cons (symbol list) columns)) columns
+		_ '())))))
+	(map definitions (lambda (definition) (match definition
+		'((symbol list) "column" name typ dimensions (cons (symbol list) attributes))
+		(list (quote list) "column" name typ dimensions
+			(cons (quote list) (mysql_primary_column_attributes attributes
+				(or (attributes "primary")
+					(not (nil? (find primary_columns (lambda (key) (equal?? key name)) nil)))))))
+		_ definition))))))
+
+
 (define parse_sql (lambda (schema s policy planning_session tx) (begin
 	(define parse_started_ns (nanotime))
 	/* mysqldump wraps CREATE TRIGGER in a versioned executable comment. MariaDB
@@ -1894,7 +1917,7 @@ frontend expression contracts before publishing executable assignment code. */
 			(parser '((atom "COLLATE" true) (define collation (regex "[a-zA-Z0-9_]+"))) '("collation" collation))
 			(parser '((atom "AUTO_INCREMENT" true) "=" (define collation (regex "[0-9]+"))) '("auto_increment" collation))
 		) (? ",")))
-	) '((quote sql_create_table) (coalesce schema2 schema) id (cons (quote list) cols) (cons (quote list) (merge options)) ifnotexists (quote tx))))
+	) '((quote sql_create_table) (coalesce schema2 schema) id (cons (quote list) (mysql_primary_columns cols)) (cons (quote list) (merge options)) ifnotexists (quote tx))))
 
 	(define sql_alter_table (parser '(
 		(atom "ALTER" true)
@@ -1922,7 +1945,7 @@ frontend expression contracts before publishing executable assignment code. */
 					(parser empty '((quote list)))
 				))
 				(define typeparams sql_column_attributes)
-			) (lambda (id) '((quote sql_create_column) '((quote table) schema false id false) col type dimensions (cons 'list (sql_add_column_attributes typeparams)) 'tx)))
+			) (lambda (id) '((quote sql_create_column) '((quote table) schema false id false) col type dimensions (cons 'list (mysql_primary_column_attributes (sql_add_column_attributes typeparams) (if (typeparams "primary") true false))) 'tx)))
 			(parser '((atom "MODIFY" true) (?(atom "COLUMN" true))
 				(define col sql_identifier)
 				(define type sql_column_type)
