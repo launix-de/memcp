@@ -138,7 +138,7 @@ test_cases:
     (begin
       (define sess (newsession))
       (define planning (sql_queryplan_compile_session sess nil))
-      (define src (sql_capture_source_declarations '("key" "memcp-tests" "trace_key_guard" false nil nil) nil nil false))
+      (define src (sql_capture_source_declarations '("key" "memcp-tests" "trace_key_guard" false nil nil) nil nil false nil))
       (join_truth_record_key_guards '() src '("id") planning)
       (define guard (sql_queryplan_compile_formula nil
         (sql_queryplan_guard_from_session planning) (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))
@@ -202,7 +202,7 @@ test_cases:
 - name: A scan cost charges indexed startup per invocation rather than visited row
   scm: |
     (begin
-      (define src (sql_capture_source_declarations '("a" "memcp-tests" "trace_asset" false nil nil) nil nil false))
+      (define src (sql_capture_source_declarations '("a" "memcp-tests" "trace_asset" false nil nil) nil nil false nil))
       (define block (make_query_block "memcp-tests" (list src) '("id" 1)
         true '() nil '() nil nil '() '() '()))
       (define cost (join_optimizer_nested_scan_cost '() (list src) "a"
@@ -218,13 +218,13 @@ test_cases:
 - name: Composite lookup domain counts each binding relation once
   scm: |
     (begin
-      (define left (sql_capture_source_declarations '("a" "memcp-tests" "trace_host" false nil nil) nil nil false))
-      (define right (sql_capture_source_declarations '("b" "memcp-tests" "trace_box" false nil nil) nil nil false))
+      (define left (sql_capture_source_declarations '("a" "memcp-tests" "trace_host" false nil nil) nil nil false nil))
+      (define right (sql_capture_source_declarations '("b" "memcp-tests" "trace_box" false nil nil) nil nil false nil))
       (define fact (sql_capture_source_declarations (list "f" "memcp-tests" "trace_message" true
         (list 'and
           (list 'equal?? (list 'get_column "f" false "box_id" false) (list 'get_column "a" false "id" false))
           (list 'equal?? (list 'get_column "f" false "folder_id" false) (list 'get_column "a" false "kind" false))
-          (list 'equal?? (list 'get_column "f" false "id" false) (list 'get_column "b" false "id" false))) nil) nil nil false))
+          (list 'equal?? (list 'get_column "f" false "id" false) (list 'get_column "b" false "id" false))) nil) nil nil false nil))
       (define sources (list left right fact))
       (define block (make_query_block "memcp-tests" sources '("id" 1)
         true '() nil '() nil nil '() '() '()))
@@ -275,10 +275,10 @@ test_cases:
   scm: |
     (begin
       (define planning (sql_queryplan_compile_session (newsession) nil))
-      (define source (sql_capture_source_declarations '("f" "memcp-tests" "presence_preparation_fact" false nil nil) nil nil false))
+      (define source (sql_capture_source_declarations '("f" "memcp-tests" "presence_preparation_fact" false nil nil) nil nil false nil))
       (define stage (make_group_stage "producer" source '() '() '() nil '() '() nil nil '()))
-      (define first (sql_capture_source_declarations (list "p" "memcp-tests" (make_stage_output_relation "producer") true true nil) nil nil false))
-      (define second (sql_capture_source_declarations (list "q" "memcp-tests" (make_stage_output_relation "producer") true true nil) nil nil false))
+      (define first (sql_capture_source_declarations (list "p" "memcp-tests" (make_stage_output_relation "producer") true true nil) nil nil false nil))
+      (define second (sql_capture_source_declarations (list "q" "memcp-tests" (make_stage_output_relation "producer") true true nil) nil nil false nil))
       (define cost (join_optimizer_composite_presence_preparation_cost
         (list stage) (list first second) planning))
       (define guard (sql_queryplan_compile_formula nil (sql_queryplan_guard_from_session planning) (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))
@@ -296,9 +296,9 @@ test_cases:
 - name: Unknown producer size cannot justify pruning a joined search
   scm: |
     (begin
-      (define source (sql_capture_source_declarations (list "f" "memcp-tests" (make_stage_output_relation "unknown-input") false nil nil) nil nil false))
+      (define source (sql_capture_source_declarations (list "f" "memcp-tests" (make_stage_output_relation "unknown-input") false nil nil) nil nil false nil))
       (define stage (make_group_stage "producer" source '() '() '() nil '() '() nil nil '()))
-      (define target (sql_capture_source_declarations (list "p" "memcp-tests" (make_stage_output_relation "producer") true true nil) nil nil false))
+      (define target (sql_capture_source_declarations (list "p" "memcp-tests" (make_stage_output_relation "producer") true true nil) nil nil false nil))
       (nil? (join_optimizer_composite_presence_preparation_cost (list stage) (list target) nil)))
   expect:
     data:
@@ -391,7 +391,7 @@ test_cases:
     data:
     - true
 - name: Generated join truth access preserves nonempty and empty runtime carriers
-  scm: "(begin\n  (define src (sql_capture_source_declarations '(\"a\" \"memcp-tests\" \"trace_asset\" false nil nil) nil nil false))\n  (define input (source_table_expr src))\n  (define narrow (scheme \"(scan_recset nil (table \\\"memcp-tests\\\" false \\\"trace_asset\\\" false nil) '() '() '(\\\"id\\\") (lambda (id) (equal? id 1)))\"))\n  (define absent (scheme \"(scan_recset nil (table \\\"memcp-tests\\\" false \\\"trace_asset\\\" false nil) '() '() '(\\\"id\\\") (lambda (id) (equal? id -1)))\"))\n  (list\n    (recset_count ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (join_truth_access_source '() src input (list nil narrow))))) nil))\n    (recset_count ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (join_truth_access_source '() src input (list absent))))) nil))\n    (equal? ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (join_truth_access_source '() src input (list nil))))) nil)\n            (table \"memcp-tests\" false \"trace_asset\" false nil))))\n"
+  scm: "(begin\n  (define src (sql_capture_source_declarations '(\"a\" \"memcp-tests\" \"trace_asset\" false nil nil) nil nil false nil))\n  (define input (source_table_expr src))\n  (define narrow (scheme \"(scan_recset nil (table \\\"memcp-tests\\\" false \\\"trace_asset\\\" false nil) '() '() '(\\\"id\\\") (lambda (id) (equal? id 1)))\"))\n  (define absent (scheme \"(scan_recset nil (table \\\"memcp-tests\\\" false \\\"trace_asset\\\" false nil) '() '() '(\\\"id\\\") (lambda (id) (equal? id -1)))\"))\n  (list\n    (recset_count ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (join_truth_access_source '() src input (list nil narrow))))) nil))\n    (recset_count ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (join_truth_access_source '() src input (list absent))))) nil))\n    (equal? ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (join_truth_access_source '() src input (list nil))))) nil)\n            (table \"memcp-tests\" false \"trace_asset\" false nil))))\n"
   expect:
     data:
     - - 1
@@ -427,15 +427,15 @@ test_cases:
     - true
 - name: Join truth projection excludes text equality from physical key comparison
   scm: |
-    (join_truth_direct_key_column? '() (sql_capture_source_declarations '("a" "memcp-tests" "trace_asset" false nil nil) nil nil false) "filename")
+    (join_truth_direct_key_column? '() (sql_capture_source_declarations '("a" "memcp-tests" "trace_asset" false nil nil) nil nil false nil) "filename")
   expect:
     data:
     - false
 - name: Join truth memo identity distinguishes aligned projection keys
   scm: |
     (begin
-      (define src (sql_capture_source_declarations '("a" "memcp-tests" "trace_asset" false nil nil) nil nil false))
-      (define lookup (sql_capture_source_declarations '("d" "memcp-tests" "trace_ref_dense" false nil nil) nil nil false))
+      (define src (sql_capture_source_declarations '("a" "memcp-tests" "trace_asset" false nil nil) nil nil false nil))
+      (define lookup (sql_capture_source_declarations '("d" "memcp-tests" "trace_ref_dense" false nil nil) nil nil false nil))
       (define driver (table "memcp-tests" false "trace_asset" false nil))
       (define relation (table "memcp-tests" false "trace_ref_dense" false nil))
       (define predicate (list 'equal?? (list 'get_column "d" false "id" false) 2))
@@ -992,7 +992,7 @@ test_cases:
 - name: Virtual key guards require an explicit numeric declaration
   scm: "(begin\n (define session (newsession))\n (define planning (sql_queryplan_compile_session\
     \ session nil))\n (define source (sql_capture_source_declarations\n  (list \"\
-    c\" \"information_schema\" \"columns\" false nil nil) nil nil false))\n (join_truth_record_key_guards\
+    c\" \"information_schema\" \"columns\" false nil nil) nil nil false nil))\n (join_truth_record_key_guards\
     \ (list) source (list \"ordinal_position\") planning)\n (define guard (sql_queryplan_compile_formula\
     \ nil\n  (sql_queryplan_guard_from_session planning)\n  (list (quote session)\
     \ (quote tx) (quote resultrow) (quote resultfields))))\n (list (not (nil? (get_column_schema\

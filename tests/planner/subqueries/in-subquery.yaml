@@ -72,16 +72,16 @@ test_cases:
 - name: Membership normalization publishes the final source catalog before join search
   scm: |
     (begin
-      (define driver (sql_capture_source_declarations '("d" "memcp-tests" "membership_item" false nil nil) nil nil false))
-      (define peer (sql_capture_source_declarations '("p" "memcp-tests" "membership_item" false nil nil) nil nil false))
-      (define input (sql_capture_source_declarations '("r" "memcp-tests" "membership_assignment" false nil nil) nil nil false))
+      (define driver (sql_capture_source_declarations '("d" "memcp-tests" "membership_item" false nil nil) nil nil false nil))
+      (define peer (sql_capture_source_declarations '("p" "memcp-tests" "membership_item" false nil nil) nil nil false nil))
+      (define input (sql_capture_source_declarations '("r" "memcp-tests" "membership_assignment" false nil nil) nil nil false nil))
       (define probe (list 'get_column "d" false "ID" false))
       (define key (list 'get_column "r" false "result" false))
       (define stage (make_group_stage "membership-contract" input (list probe) (list key)
         (list aggregate_count_descriptor) nil nil nil nil nil
         (list (list 'purpose 'in_membership) (list 'condition true)
           (list 'lookup-keys (list probe)))))
-      (define output (sql_capture_source_declarations (list "lookup" "memcp-tests" (make_stage_output_relation (gs_id stage)) true nil nil) nil nil false))
+      (define output (sql_capture_source_declarations (list "lookup" "memcp-tests" (make_stage_output_relation (gs_id stage)) true nil nil) nil nil false nil))
       (define block (make_query_block "memcp-tests" (list driver peer output) (list "ID" probe)
         (list 'or (list 'equal? probe 2) (list 'membership_truth probe "lookup" "count"))
         nil nil nil nil nil nil (list stage) nil))

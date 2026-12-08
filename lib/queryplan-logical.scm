@@ -961,7 +961,7 @@ prepare stage creates. */
 			(lambda (key value) (if (equal? key "view-bindings") '() (list key value)))))
 		(merge (list (merge fields) (list "view-bindings" bindings))))))
 
-(define sql_capture_source_declarations (lambda (source tx planning_session required)
+(define sql_capture_source_declarations (lambda (source tx planning_session required captured_declarations)
 	(begin
 		(define original_declarations (source_declarations source))
 		(define view_bindings (if (nil? original_declarations) '()
@@ -975,12 +975,21 @@ prepare stage creates. */
 						(list 'quote (nth binding 2))) planning_session "semantic"))))
 		(if (string? (source_relation source))
 			(begin
-				(define declarations (sql_relation_declarations (source_schema source) (source_relation source) tx))
+				/* The optional directory belongs to this one catalog-binding walk.
+				Keys are declaration names, never executable AST or mutable facts. */
+				(define key (list (source_schema source) (source_relation source)))
+				(define known (if (nil? captured_declarations) nil (captured_declarations key)))
+				(define declarations (if (not (nil? known)) (car known)
+					(sql_relation_declarations (source_schema source) (source_relation source) tx)))
 				/* Passive metadata can retain actual absence. Required compilation
 				raises the native name error before the empty directory reaches binding;
 				cold CREATE TRIGGER retains its existing deferred-validation catch. */
 				(if required (if (nil? declarations) (error "table does not exist") true) true)
-				(sql_guard_source_declarations (source_schema source) (source_relation source) declarations planning_session)
+				(if (not (nil? known)) true (begin
+					(sql_guard_source_declarations (source_schema source) (source_relation source) declarations planning_session)
+					/* Preserve genuine absence separately from an unfilled slot. */
+					(if (nil? captured_declarations) true
+						(captured_declarations key (list declarations)))))
 				/* An actual acquisition of an absent relation has a known empty
 				column directory. Keep that distinct from an unacquired nil slot;
 				the native identity guard above still records real absence. */
@@ -993,43 +1002,52 @@ prepare stage creates. */
 							view_bindings))))
 			source))))
 
-(define sql_bind_catalog_declarations (lambda (node tx planning_session) (match node
-	((symbol quote) _datum) node
-	((symbol group-stage) id input domain keys aggregates having output ordering limit offset facts)
+/* One catalog walk selects declarations under one actual transaction and
+collector. Repeated physical names share that captured header and its guards;
+lexical aliases, view receipts and output formulas still keep their own sources.
+The directory is discarded with compilation, never retained by an SQL plan. */
+(define sql_bind_catalog_declarations (lambda (node tx planning_session)
 	(begin
-		(define selected (sql_bind_catalog_declarations input tx planning_session))
-		(make_group_stage id
-			(if (source_is_base_table? selected) (sql_capture_source_declarations selected tx planning_session true) selected)
-			(sql_bind_catalog_declarations domain tx planning_session)
-			(sql_bind_catalog_declarations keys tx planning_session)
-			(sql_bind_catalog_declarations aggregates tx planning_session)
-			(sql_bind_catalog_declarations having tx planning_session)
-			(sql_bind_catalog_declarations output tx planning_session)
-			(sql_bind_catalog_declarations ordering tx planning_session) limit offset facts))
-	((symbol window-stage) id input column sortcols sortdirs partitioncount mapcols mapfn reducefn reduceinit facts)
-	(begin
-		(define selected (sql_bind_catalog_declarations input tx planning_session))
-		(make_window_stage id
-			(if (source_is_base_table? selected) (sql_capture_source_declarations selected tx planning_session true) selected)
-			column sortcols sortdirs partitioncount mapcols mapfn reducefn reduceinit facts))
-	((symbol query-block) database sources fields condition grouping having ordering limit offset hidden stages facts)
-	(make_query_block database
-		(map sources (lambda (source)
-			(sql_capture_source_declarations
-				(source_with_join_expr (source_with_relation source
-					(sql_bind_catalog_declarations (source_relation source) tx planning_session))
-					(sql_bind_catalog_declarations (source_join_expr source) tx planning_session)) tx planning_session true)))
-		(sql_bind_catalog_declarations fields tx planning_session)
-		(sql_bind_catalog_declarations condition tx planning_session)
-		(sql_bind_catalog_declarations grouping tx planning_session)
-		(sql_bind_catalog_declarations having tx planning_session)
-		(sql_bind_catalog_declarations ordering tx planning_session)
-		limit offset
-		(sql_bind_catalog_declarations hidden tx planning_session)
-		(sql_bind_catalog_declarations stages tx planning_session) facts)
-	(cons head tail) (cons (sql_bind_catalog_declarations head tx planning_session)
-		(map tail (lambda (child) (sql_bind_catalog_declarations child tx planning_session))))
-	_ node)))
+		(define captured_declarations (make_structural_catalog 'ast))
+		(define bind_node (lambda (node) (match node
+			((symbol quote) _datum) node
+			((symbol group-stage) id input domain keys aggregates having output ordering limit offset facts)
+			(begin
+				(define selected (bind_node input))
+				(make_group_stage id
+					(if (source_is_base_table? selected) (sql_capture_source_declarations selected tx planning_session true captured_declarations) selected)
+					(bind_node domain)
+					(bind_node keys)
+					(bind_node aggregates)
+					(bind_node having)
+					(bind_node output)
+					(bind_node ordering) limit offset facts))
+			((symbol window-stage) id input column sortcols sortdirs partitioncount mapcols mapfn reducefn reduceinit facts)
+			(begin
+				(define selected (bind_node input))
+				(make_window_stage id
+					(if (source_is_base_table? selected) (sql_capture_source_declarations selected tx planning_session true captured_declarations) selected)
+					column sortcols sortdirs partitioncount mapcols mapfn reducefn reduceinit facts))
+			((symbol query-block) database sources fields condition grouping having ordering limit offset hidden stages facts)
+			(make_query_block database
+				(map sources (lambda (source)
+					(sql_capture_source_declarations
+						(source_with_join_expr (source_with_relation source
+							(bind_node (source_relation source)))
+							(bind_node (source_join_expr source))) tx planning_session true captured_declarations)))
+				(bind_node fields)
+				(bind_node condition)
+				(bind_node grouping)
+				(bind_node having)
+				(bind_node ordering)
+				limit offset
+				(bind_node hidden)
+				(bind_node stages) facts)
+			(cons head tail) (cons (bind_node head)
+				(map tail (lambda (child) (bind_node child))))
+			_ node)))
+		(bind_node node))))
+
 
 (define source_lateral? (lambda (src)
 	(begin

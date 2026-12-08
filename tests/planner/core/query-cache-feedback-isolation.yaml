@@ -452,7 +452,7 @@ test_cases:
       (define sess (newsession))
       (sess "owner" 1)
       (define planning (sql_queryplan_compile_session sess nil))
-      (define src (sql_capture_source_declarations (list "f" "memcp-tests" "qfi_frequency" false nil nil) nil nil false))
+      (define src (sql_capture_source_declarations (list "f" "memcp-tests" "qfi_frequency" false nil nil) nil nil false nil))
       (define pred (list 'lambda (list 'x) (list 'equal?? 'x (list 'session "owner"))))
       (planner_record_filter_feedback_guard src '("owner_id") pred planning)
       (define guard (sql_queryplan_compile_formula nil (sql_queryplan_guard_from_session planning) (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))
@@ -480,7 +480,7 @@ test_cases:
     (begin
       (define sess (newsession))
       (define planning (sql_queryplan_compile_session sess nil))
-      (define src (sql_capture_source_declarations '("cache" "memcp-tests" "qfi_cardinality" false true nil) nil nil false))
+      (define src (sql_capture_source_declarations '("cache" "memcp-tests" "qfi_cardinality" false true nil) nil nil false nil))
       (planner_record_source_row_count_guard src (planner_source_row_count src) planning)
       (define guard (sql_queryplan_compile_formula nil
         (sql_queryplan_guard_from_session planning) (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))

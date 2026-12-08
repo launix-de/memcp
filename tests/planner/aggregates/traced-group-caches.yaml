@@ -126,7 +126,7 @@ test_cases:
   - name: "Aggregate partitioning compares the eligible bulk boolean carrier"
     scm: |
       (begin
-        (define domain (sql_capture_source_declarations (list "access" "memcp-tests" "trace_partition_access" false nil nil) nil nil false))
+        (define domain (sql_capture_source_declarations (list "access" "memcp-tests" "trace_partition_access" false nil nil) nil nil false nil))
         (and
           (not (aggregate_pushdown_cost_preferred? 2000 3 (list domain)))
           (aggregate_pushdown_cost_preferred? 2000 3 (list nil))
@@ -174,7 +174,7 @@ test_cases:
     scm: |
       (begin
         (define driver (sql_capture_source_declarations (list "document" "memcp-tests"
-          "trace_partition_document" false nil nil) nil nil false))
+          "trace_partition_document" false nil nil) nil nil false nil))
         (define keys (list (list (quote get_column)
           "document" false "reference_id" false)))
         (and
@@ -189,7 +189,7 @@ test_cases:
     scm: |
       (begin
         (define driver (sql_capture_source_declarations (list "document" "memcp-tests"
-          "trace_multi_document" false nil nil) nil nil false))
+          "trace_multi_document" false nil nil) nil nil false nil))
         (define tenant_col (list (quote get_column)
           "document" false "tenant_id" true))
         (and
@@ -253,7 +253,7 @@ test_cases:
     scm: |
       (begin
         (define driver (sql_capture_source_declarations (list "document" "memcp-tests"
-          "trace_multi_document" false nil nil) nil nil false))
+          "trace_multi_document" false nil nil) nil nil false nil))
         (define columns '("access_id" "tenant_id"))
         (define keys (map columns (lambda (column)
           (list (quote get_column) "document" false column false))))

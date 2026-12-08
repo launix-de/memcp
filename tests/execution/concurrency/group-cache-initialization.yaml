@@ -27,12 +27,12 @@ test_cases:
   scm: |
     (begin
       (define narrow (make_group_stage "shared-window-carrier"
-        (sql_capture_source_declarations (list "src" "memcp-tests" "aggregate_source" false nil nil) nil nil false)
+        (sql_capture_source_declarations (list "src" "memcp-tests" "aggregate_source" false nil nil) nil nil false nil)
         (list) (list 1) (list "count-aggregate") nil
         (list "count" "count-expression") (list) nil nil
         (list (list (quote merge-aggregate-extensions) true))))
       (define extended (make_group_stage "shared-window-carrier"
-        (sql_capture_source_declarations (list "src" "memcp-tests" "aggregate_source" false nil nil) nil nil false)
+        (sql_capture_source_declarations (list "src" "memcp-tests" "aggregate_source" false nil nil) nil nil false nil)
         (list) (list 1) (list "count-aggregate" "sum-aggregate") nil
         (list "count" "count-expression" "sum" "sum-expression") (list) nil nil
         (list (list (quote merge-aggregate-extensions) true))))
@@ -45,11 +45,11 @@ test_cases:
   scm: |
     (begin
       (define retained (make_group_stage "canonical-scalar-carrier"
-        (sql_capture_source_declarations (list "first" "memcp-tests" "aggregate_source" false nil nil) nil nil false)
+        (sql_capture_source_declarations (list "first" "memcp-tests" "aggregate_source" false nil nil) nil nil false nil)
         (list "first-domain") (list 1) (list "count-aggregate") nil
         (list "count" "count-expression") (list) 1 nil (list)))
       (define alias_variant (make_group_stage "canonical-scalar-carrier"
-        (sql_capture_source_declarations (list "first" "memcp-tests" "aggregate_source" false nil nil) nil nil false)
+        (sql_capture_source_declarations (list "first" "memcp-tests" "aggregate_source" false nil nil) nil nil false nil)
         (list "first-domain") (list 1) (list "sum-aggregate") nil
         (list "sum" "sum-expression") (list) 1 nil (list)))
       (define stages (unique_stages_by_id (list retained alias_variant)))

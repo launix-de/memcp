@@ -840,9 +840,9 @@ test_cases:
 - name: Calendar column declarations control the same Unix carrier
   scm: |
     (begin
-      (define timestamp (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false)))
+      (define timestamp (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false nil)))
         (tsql_datepart_expr "year" (list (quote sql_type_expr) 0 "DATETIME" nil))))
-      (define numeric (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false)))
+      (define numeric (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false nil)))
         (tsql_datepart_expr "year" (list (quote sql_type_expr) 0 "INT" nil))))
       (if (and (equal? (eval (sql_info_formula timestamp)) 1970)
                (equal? (eval (sql_info_formula numeric)) 1900)
@@ -948,12 +948,12 @@ test_cases:
     error: true
 - name: Calendar addition rejects untyped interval expressions
   scm: |
-    (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_dateadd_expr "day" (list (quote session) "interval") "2026-03-15"))
+    (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false nil))) (tsql_dateadd_expr "day" (list (quote session) "interval") "2026-03-15"))
   expect:
     error: true
 - name: Calendar compilation rejects unresolved date contracts
   scm: |
-    (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false))) (tsql_datepart_expr "year" (list (quote session) "date")))
+    (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false nil))) (tsql_datepart_expr "year" (list (quote session) "date")))
   expect:
     error: true
 - name: Calendar unary expression resolves the source declaration

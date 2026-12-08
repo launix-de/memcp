@@ -67,8 +67,8 @@ test_cases:
   - name: "Both membership projection directions preserve every invocation key and duplicate target row"
     scm: |
       (begin
-        (define target (sql_capture_source_declarations '("d" "memcp-tests" "imc_projection_key" false nil nil) nil nil false))
-        (define rhs (sql_capture_source_declarations '("r" "memcp-tests" "imc_projection_value" false nil nil) nil nil false))
+        (define target (sql_capture_source_declarations '("d" "memcp-tests" "imc_projection_key" false nil nil) nil nil false nil))
+        (define rhs (sql_capture_source_declarations '("r" "memcp-tests" "imc_projection_value" false nil nil) nil nil false nil))
         (define col (lambda (a c) (list 'get_column a false c false)))
         (define stage (make_group_stage "projection-direction-domain" rhs '()
           (list (col "r" "k") (col "r" "epoch") (col "r" "actor"))
@@ -94,8 +94,8 @@ test_cases:
   - name: "Membership projection rejects computed driver correlations rather than dropping them"
     scm: |
       (begin
-        (define target (sql_capture_source_declarations '("d" "memcp-tests" "imc_projection_key" false nil nil) nil nil false))
-        (define rhs (sql_capture_source_declarations '("r" "memcp-tests" "imc_projection_value" false nil nil) nil nil false))
+        (define target (sql_capture_source_declarations '("d" "memcp-tests" "imc_projection_key" false nil nil) nil nil false nil))
+        (define rhs (sql_capture_source_declarations '("r" "memcp-tests" "imc_projection_value" false nil nil) nil nil false nil))
         (define col (lambda (a c) (list 'get_column a false c false)))
         (define stage (make_group_stage "projection-computed-domain" rhs '()
           (list (col "r" "k") (col "r" "epoch"))
@@ -162,7 +162,7 @@ test_cases:
   - name: "Partition dominance requires every non-null unique key component"
     scm: |
       (begin
-        (define src (sql_capture_source_declarations '("d" "memcp-tests" "imc_domain" false nil nil) nil nil false))
+        (define src (sql_capture_source_declarations '("d" "memcp-tests" "imc_domain" false nil nil) nil nil false nil))
         (and (aggregate_pushdown_identity_partition? src '("id" "direct_flag"))
           (not (aggregate_pushdown_identity_partition? src '("direct_flag")))))
     expect:

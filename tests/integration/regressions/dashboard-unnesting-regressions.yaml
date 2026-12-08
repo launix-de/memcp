@@ -68,7 +68,7 @@ test_cases:
         (require_unnested_node "regression"
           (make_query_block
             "memcp-tests"
-            (list (sql_capture_source_declarations (list "m" "memcp-tests" "u3_main" false nil nil) nil nil false))
+            (list (sql_capture_source_declarations (list "m" "memcp-tests" "u3_main" false nil nil) nil nil false nil))
             (list "ID" (list (quote get_column) "m" false "ID" false))
             requirement
             '() nil '() nil nil '() '() '())))

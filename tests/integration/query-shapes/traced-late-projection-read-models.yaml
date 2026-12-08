@@ -1131,7 +1131,7 @@ test_cases:
   scm: |
     (begin
       (define independent_stage (make_group_stage
-        "independent" (sql_capture_source_declarations (list "item" "memcp-tests" "trace_wide_prop" false nil nil) nil nil false)
+        "independent" (sql_capture_source_declarations (list "item" "memcp-tests" "trace_wide_prop" false nil nil) nil nil false nil)
         '() '(1) '() nil '() '() nil nil '()))
       (define shared_stage (group_stage_with_facts independent_stage
         (qassoc_set (gs_facts independent_stage) (quote shared_prepare) true)))

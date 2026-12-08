@@ -48,7 +48,7 @@ test_cases:
         (define value (list (quote coalesceNil) (list (quote get_column) "g" false "n" false) 0))
         (define source (sql_capture_source_declarations (list "g" "memcp-tests" (list (quote stage-output) "counts") true
           (list (quote equal??) (list (quote get_column) "g" false "k0" false)
-            (list (quote get_column) "c" false "id" false)) nil) nil nil false))
+            (list (quote get_column) "c" false "id" false)) nil) nil nil false nil))
         (define stage (make_group_stage "distribution" nil '() (list value) '() nil
           (list "n" value) '() nil nil '()))
         (define uncovered (make_group_stage "distribution" nil '() (list value) '() nil

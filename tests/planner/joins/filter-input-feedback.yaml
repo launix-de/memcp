@@ -106,7 +106,7 @@ test_cases:
         (define callback (quote (lambda (label) (strlike label "%absent%" "utf8mb4_general_ci"))))
         (define access (eval (compile_scan_access '("label") callback)))
         (scan_recset nil tbl (car access) (map (cadr access) (lambda (v) (eval v))) '("label") (eval callback))
-        (define src (sql_capture_source_declarations (list "a" "memcp-tests" "fif_rows" false nil nil) nil nil false))
+        (define src (sql_capture_source_declarations (list "a" "memcp-tests" "fif_rows" false nil nil) nil nil false nil))
         (define predicate (list 'strlike (list 'get_column "a" false "label" false) "%absent%" "utf8mb4_general_ci"))
         (define expression (membership_runtime_source_rows_expr src predicate 1000))
         (define compiled (sql_queryplan_compile_formula nil expression (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))

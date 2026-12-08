@@ -32,7 +32,7 @@ test_cases:
     timeout: 30
     setup:
       - scm: '(settings "ShardSize" 12000)'
-    scm: "((lambda (tx) (eval (sql_queryplan_bind_tx_calls (group_cache_partition_plan \"memcp-tests\" \"partition_hint_source\" \"s\"\n  (sql_capture_source_declarations '(\"s\" \"memcp-tests\" \"partition_hint_source\" false true nil) nil nil false)\n  \"partition_hint_diagonal\"\n  (list (list 'get_column \"s\" false \"id\" false) (list 'get_column \"s\" false \"event_time\" false))\n  '(\"k0\" \"k1\"))))) nil)\n"
+    scm: "((lambda (tx) (eval (sql_queryplan_bind_tx_calls (group_cache_partition_plan \"memcp-tests\" \"partition_hint_source\" \"s\"\n  (sql_capture_source_declarations '(\"s\" \"memcp-tests\" \"partition_hint_source\" false true nil) nil nil false nil)\n  \"partition_hint_diagonal\"\n  (list (list 'get_column \"s\" false \"id\" false) (list 'get_column \"s\" false \"event_time\" false))\n  '(\"k0\" \"k1\"))))) nil)\n"
     expect: {data: [true]}
 
   - name: Independent three-dimensional group initialization
@@ -44,7 +44,7 @@ test_cases:
     timeout: 30
     setup:
       - scm: '(settings "ShardSize" 12000)'
-    scm: "((lambda (tx) (eval (sql_queryplan_bind_tx_calls (group_cache_partition_plan \"memcp-tests\" \"partition_hint_source\" \"s\"\n  (sql_capture_source_declarations '(\"s\" \"memcp-tests\" \"partition_hint_source\" false true nil) nil nil false)\n  \"partition_hint_uniform\"\n  (list (list 'get_column \"s\" false \"a\" false) (list 'get_column \"s\" false \"b\" false) (list 'get_column \"s\" false \"c\" false))\n  '(\"k0\" \"k1\" \"k2\"))))) nil)\n"
+    scm: "((lambda (tx) (eval (sql_queryplan_bind_tx_calls (group_cache_partition_plan \"memcp-tests\" \"partition_hint_source\" \"s\"\n  (sql_capture_source_declarations '(\"s\" \"memcp-tests\" \"partition_hint_source\" false true nil) nil nil false nil)\n  \"partition_hint_uniform\"\n  (list (list 'get_column \"s\" false \"a\" false) (list 'get_column \"s\" false \"b\" false) (list 'get_column \"s\" false \"c\" false))\n  '(\"k0\" \"k1\" \"k2\"))))) nil)\n"
     expect: {data: [true]}
 
   - name: Oversized three-dimensional group initialization
@@ -56,7 +56,7 @@ test_cases:
     timeout: 30
     setup:
       - scm: '(settings "ShardSize" 4000)'
-    scm: "((lambda (tx) (eval (sql_queryplan_bind_tx_calls (group_cache_partition_plan \"memcp-tests\" \"partition_hint_source\" \"s\"\n  (sql_capture_source_declarations '(\"s\" \"memcp-tests\" \"partition_hint_source\" false true nil) nil nil false)\n  \"partition_hint_oversized\"\n  (list (list 'get_column \"s\" false \"a\" false) (list 'get_column \"s\" false \"b\" false) (list 'get_column \"s\" false \"c\" false))\n  '(\"k0\" \"k1\" \"k2\"))))) nil)\n"
+    scm: "((lambda (tx) (eval (sql_queryplan_bind_tx_calls (group_cache_partition_plan \"memcp-tests\" \"partition_hint_source\" \"s\"\n  (sql_capture_source_declarations '(\"s\" \"memcp-tests\" \"partition_hint_source\" false true nil) nil nil false nil)\n  \"partition_hint_oversized\"\n  (list (list 'get_column \"s\" false \"a\" false) (list 'get_column \"s\" false \"b\" false) (list 'get_column \"s\" false \"c\" false))\n  '(\"k0\" \"k1\" \"k2\"))))) nil)\n"
     expect: {data: [true]}
 
 cleanup:

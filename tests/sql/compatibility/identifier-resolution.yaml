@@ -65,7 +65,7 @@ test_cases:
         (create_sql_view tx "memcp-tests" "NamePolicyView" "tsql"
           "SELECT COL_LENGTH(N'NamePolicyMixed',N'id') AS value FROM NamePolicyMixed"
           (list (quote query-block) "memcp-tests"
-            (list (sql_capture_source_declarations (list "source" "memcp-tests" "NamePolicyMixed" false nil nil) nil nil false))
+            (list (sql_capture_source_declarations (list "source" "memcp-tests" "NamePolicyMixed" false nil nil) nil nil false nil))
             (list "value" (list (quote sql_type_expr) (list historical) "INT" nil))
             true '() true nil nil nil '() '() '()) "error")))
         true)
