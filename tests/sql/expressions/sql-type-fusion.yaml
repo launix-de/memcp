@@ -647,7 +647,7 @@ test_cases:
         (define column (list 'get_column "r" false "value" false))
         (define project (lambda (type) (begin
           (define input (make_block (list) (list "value" (list 'sql_type_expr 1 type nil))))
-          (define block (make_block (list (list "r" "memcp-tests" input false nil))
+          (define block (make_block (list (list "r" "memcp-tests" input false nil nil))
             (list "first" column "second" column)))
           (extract_assoc (result_types (sql_annotate_query_outputs block true))
             (lambda (_title info) (sql_info_type info))))))
