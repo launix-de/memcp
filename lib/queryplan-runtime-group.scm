@@ -315,17 +315,14 @@ Only the actual chosen materializer asks for this bounded reducer contract. */
 prepared stage-output consumers. Only the latter transfer their scope/table
 packet to the enclosing query's explicit lifetime owner. */
 (define runtime_group_order_items (lambda (stage order_items) (begin
-	(define stage (group_stage_with_facts stage
-		(qassoc_set (gs_facts stage) 'distinct_cardinality_outputs true)))
 	(define keys (if (empty_list? (gs_keys stage)) '(1) (gs_keys stage)))
 	(map (coalesceNil order_items '()) (lambda (item)
 		(list (replace_group_order_expr (gs_input stage) (group_stage_input_alias stage)
 			(invocation_group_output_alias stage) keys (group_key_cols keys) stage (car item)) (cadr item)))))))
 (define lower_runtime_group_output (lambda (stage group_table fields order_items offset_value limit_value result_consumer) (begin
-	/* This carrier stores completed DISTINCT cardinalities, not value lists.
-	Publish that physical representation to every expression consumer. */
-	(define stage (group_stage_with_facts stage
-		(qassoc_set (gs_facts stage) 'distinct_cardinality_outputs true)))
+	/* This carrier retains the declared aggregate state. COUNT DISTINCT and
+	GROUP_CONCAT DISTINCT share its value set and use their existing readers;
+	it must not advertise a finalized cardinality that it never stored. */
 	(define src (gs_input stage))
 	(define alias (group_stage_input_alias stage))
 	(define keys (if (empty_list? (gs_keys stage)) '(1) (gs_keys stage)))

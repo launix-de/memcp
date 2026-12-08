@@ -118,3 +118,128 @@ test_cases:
     data:
     - kinds: 2
       total: 42
+- name: sql fresh UNION COUNT DISTINCT keeps its numeric result and bag aggregates
+  syntax: sql
+  sql: SELECT COUNT(DISTINCT category) AS kinds,COUNT(*) AS n,SUM(amount) AS total FROM (SELECT category,amount FROM volatile_consumer_values
+    UNION ALL SELECT CAST('beta' AS VARCHAR(12)),7 FROM information_schema.tables WHERE table_name='volatile_consumer_marker')
+    AS items
+  expect:
+    rows: 1
+    data:
+    - kinds: 2
+      n: 4
+      total: 42
+  critical: true
+- name: sql empty fresh UNION retains distinct zero and nullable SUM
+  syntax: sql
+  sql: SELECT COUNT(DISTINCT category) AS kinds,SUM(amount) AS total FROM (SELECT category,amount FROM volatile_consumer_values
+    UNION ALL SELECT CAST('beta' AS VARCHAR(12)),7 FROM information_schema.tables WHERE table_name='volatile_consumer_marker')
+    AS items WHERE amount>100
+  expect:
+    rows: 1
+    data:
+    - kinds: 0
+      total: null
+  critical: true
+- name: sql fresh distinct HAVING consumes completed cardinality
+  syntax: sql
+  sql: SELECT category,COUNT(DISTINCT amount) AS kinds,SUM(amount) AS total FROM (SELECT category,amount FROM volatile_consumer_values
+    UNION ALL SELECT CAST('beta' AS VARCHAR(12)),7 FROM information_schema.tables WHERE table_name='volatile_consumer_marker')
+    AS items GROUP BY category HAVING COUNT(DISTINCT amount)=2 ORDER BY category
+  expect:
+    rows: 2
+    data:
+    - category: alpha
+      kinds: 2
+      total: 30
+    - category: beta
+      kinds: 2
+      total: 12
+  critical: true
+- name: psql fresh UNION COUNT DISTINCT keeps its numeric result and bag aggregates
+  syntax: psql
+  sql: SELECT COUNT(DISTINCT category) AS kinds,COUNT(*) AS n,SUM(amount) AS total FROM (SELECT category,amount FROM volatile_consumer_values
+    UNION ALL SELECT CAST('beta' AS VARCHAR(12)),7 FROM information_schema.tables WHERE table_name='volatile_consumer_marker')
+    AS items
+  expect:
+    rows: 1
+    data:
+    - kinds: 2
+      n: 4
+      total: 42
+  critical: true
+- name: psql empty fresh UNION retains distinct zero and nullable SUM
+  syntax: psql
+  sql: SELECT COUNT(DISTINCT category) AS kinds,SUM(amount) AS total FROM (SELECT category,amount FROM volatile_consumer_values
+    UNION ALL SELECT CAST('beta' AS VARCHAR(12)),7 FROM information_schema.tables WHERE table_name='volatile_consumer_marker')
+    AS items WHERE amount>100
+  expect:
+    rows: 1
+    data:
+    - kinds: 0
+      total: null
+  critical: true
+- name: psql fresh distinct HAVING consumes completed cardinality
+  syntax: psql
+  sql: SELECT category,COUNT(DISTINCT amount) AS kinds,SUM(amount) AS total FROM (SELECT category,amount FROM volatile_consumer_values
+    UNION ALL SELECT CAST('beta' AS VARCHAR(12)),7 FROM information_schema.tables WHERE table_name='volatile_consumer_marker')
+    AS items GROUP BY category HAVING COUNT(DISTINCT amount)=2 ORDER BY category
+  expect:
+    rows: 2
+    data:
+    - category: alpha
+      kinds: 2
+      total: 30
+    - category: beta
+      kinds: 2
+      total: 12
+  critical: true
+- name: tsql fresh UNION COUNT DISTINCT keeps its numeric result and bag aggregates
+  syntax: tsql
+  sql: SELECT COUNT(DISTINCT category) AS kinds,COUNT(*) AS n,SUM(amount) AS total FROM (SELECT category,amount FROM volatile_consumer_values
+    UNION ALL SELECT CAST('beta' AS VARCHAR(12)),7 FROM information_schema.tables WHERE table_name='volatile_consumer_marker')
+    AS items
+  expect:
+    rows: 1
+    data:
+    - kinds: 2
+      n: 4
+      total: 42
+  critical: true
+- name: tsql empty fresh UNION retains distinct zero and nullable SUM
+  syntax: tsql
+  sql: SELECT COUNT(DISTINCT category) AS kinds,SUM(amount) AS total FROM (SELECT category,amount FROM volatile_consumer_values
+    UNION ALL SELECT CAST('beta' AS VARCHAR(12)),7 FROM information_schema.tables WHERE table_name='volatile_consumer_marker')
+    AS items WHERE amount>100
+  expect:
+    rows: 1
+    data:
+    - kinds: 0
+      total: null
+  critical: true
+- name: tsql fresh distinct HAVING consumes completed cardinality
+  syntax: tsql
+  sql: SELECT category,COUNT(DISTINCT amount) AS kinds,SUM(amount) AS total FROM (SELECT category,amount FROM volatile_consumer_values
+    UNION ALL SELECT CAST('beta' AS VARCHAR(12)),7 FROM information_schema.tables WHERE table_name='volatile_consumer_marker')
+    AS items GROUP BY category HAVING COUNT(DISTINCT amount)=2 ORDER BY category
+  expect:
+    rows: 2
+    data:
+    - category: alpha
+      kinds: 2
+      total: 30
+    - category: beta
+      kinds: 2
+      total: 12
+  critical: true
+- name: Fresh COUNT DISTINCT and GROUP_CONCAT DISTINCT share the actual nullable value set
+  syntax: sql
+  sql: SELECT COUNT(DISTINCT category) AS kinds,GROUP_CONCAT(DISTINCT category) AS labels FROM (SELECT category,amount FROM
+    volatile_consumer_values WHERE category='alpha' UNION ALL SELECT CAST(NULL AS VARCHAR(12)),7 FROM information_schema.tables
+    WHERE table_name='volatile_consumer_marker') AS items
+  expect:
+    rows: 1
+    data:
+    - kinds: 1
+      labels: alpha
+  critical: true

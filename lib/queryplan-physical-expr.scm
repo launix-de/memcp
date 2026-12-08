@@ -8126,11 +8126,10 @@ ever-larger subtrees. */
 (define count_distinct_read_expr (lambda (stage grouptbl agg_expr)
 	(begin
 		(define read_expr (list (quote get_column) grouptbl false (group_stage_aggregate_column stage (count_distinct_descriptor agg_expr)) false))
-		(if (qassoc_get (gs_facts stage) 'distinct_cardinality_outputs false) read_expr
-			(list (quote if)
-				(list (quote list?) read_expr)
-				(list (quote count) read_expr)
-				(list (quote coalesceNil) read_expr 0))))))
+		(list (quote if)
+			(list (quote list?) read_expr)
+			(list (quote count) read_expr)
+			(list (quote coalesceNil) read_expr 0)))))
 
 (define group_concat_distinct_value_expr (lambda (read_expr separator)
 	(list (quote if)
