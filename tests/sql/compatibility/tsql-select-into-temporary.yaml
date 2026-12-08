@@ -302,6 +302,52 @@ test_cases:
     cleanup:
     - sql: DROP TABLE IF EXISTS catalog_validation_child
     - sql: DROP TABLE IF EXISTS catalog_validation_parent
+  - name: Catalog declared NOT NULL columns become nullable on a missing LEFT operand
+    tds:
+      statements:
+      - sql: 'SELECT objects.object_id,objects.name INTO #catalog_outer_nullable FROM (SELECT -7 AS id) seed LEFT JOIN sys.objects objects ON objects.object_id=seed.id'
+      - sql: 'SELECT TOP 0 object_id,name FROM #catalog_outer_nullable'
+        expect:
+          rows: 0
+          column_types:
+          - name: object_id
+            type: INT
+            nullable: true
+          - name: name
+            type: NVARCHAR
+            nullable: true
+      - sql: 'INSERT #catalog_outer_nullable(object_id,name) VALUES(NULL,NULL)'
+      - sql: 'SELECT object_id,name FROM #catalog_outer_nullable'
+        expect:
+          rows: 2
+          data:
+          - object_id: null
+            name: null
+          - object_id: null
+            name: null
+  - name: Catalog nullable temporal declarations stay nullable in copied columns
+    setup:
+    - sql: CREATE TABLE catalog_nullability_probe(id INT NOT NULL)
+    tds:
+      statements:
+      - sql: 'SELECT modify_date INTO #catalog_nullable_temporal FROM sys.objects WHERE name=N''catalog_nullability_probe'' AND type=N''U'''
+      - sql: 'SELECT TOP 0 modify_date FROM #catalog_nullable_temporal'
+        expect:
+          rows: 0
+          column_types:
+          - name: modify_date
+            type: DATETIME
+            nullable: true
+      - sql: 'INSERT #catalog_nullable_temporal(modify_date) VALUES(NULL)'
+      - sql: 'SELECT modify_date FROM #catalog_nullable_temporal'
+        expect:
+          rows: 2
+          data:
+          - modify_date: null
+          - modify_date: null
+    cleanup:
+    - sql: DROP TABLE catalog_nullability_probe
+
 cleanup:
   - session_id: select_into_session
     sql: |

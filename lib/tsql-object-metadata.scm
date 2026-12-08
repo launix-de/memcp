@@ -729,13 +729,15 @@ before the public scalar/ID projection and never produces a Scheme row bag. */
 	(make_query_block (coalesceNil database "system")
 		(list (list alias (coalesceNil database "system") raw false nil nil))
 		(tsql_catalog_typed_fields columns (map columns (lambda (declaration) (column (car declaration)))))
-		condition nil nil nil nil nil '() '() (cons (list 'fresh_invocation true) facts)))))
+		condition nil nil nil nil nil '() '()
+		(qassoc_set (cons (list 'fresh_invocation true) facts) 'tsql_output_columns columns)))))
 
 (define tsql_catalog_public_projection (lambda (database query columns) (begin
 	(define alias "__tsql_catalog_projection")
 	(make_query_block database (list (list alias database query false nil nil))
 		(merge (map columns (lambda (column) (list (car column) (list 'get_column alias false (car column) false)))))
-		true nil nil nil nil nil '() '() (list (list 'fresh_invocation true))))))
+		true nil nil nil nil nil '() '()
+		(list (list 'fresh_invocation true) (list 'tsql_output_columns columns))))))
 (define tsql_catalog_defaults_query (lambda (database selection)
 	(tsql_catalog_query database "defaults"
 		(append tsql_default_catalog_columns (list "__database" "NVARCHAR" '(128) false)) '() selection)))
