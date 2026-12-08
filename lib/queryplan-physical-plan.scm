@@ -220,6 +220,22 @@ context gates because bare EXISTS also has a separate membership lowerer. */
 	(filter (coalesceNil sources '()) (lambda (src)
 		(not (stage_output_relation? (source_relation src)))))))
 
+/* A retained projection/filter over native relations remains a native row
+producer. Its explicit invocation lifetime is not maintained-cache authority:
+the existing caller-bound mapper consumes it afresh, after driver filtering.
+Do not admit local programs, table functions, sets, grouping or row windows here. */
+(define scalar_probe_native_query_operand? (lambda (relation)
+	(and (query_block? relation)
+		(not (empty_list? (qb_sources relation)))
+		(not (derived_block_needs_operator? relation))
+		(not (qassoc_get (qb_facts relation) 'select_distinct false))
+		(empty_list? (qb_order relation)) (empty_list? (qb_stages relation))
+		(not (reduce (list (qb_fields relation) (qb_hidden relation))
+			(lambda (window expression) (or window (expr_contains_window? expression))) false))
+		(reduce (qb_sources relation) (lambda (native source)
+			(and native (or (source_is_native_table? source)
+				(scalar_probe_native_query_operand? (source_relation source))))) true))))
+
 /* New residual bounded QB shapes execute only in a native projected row
 mapper, after filtering input locks are released. Preserve every other consumer
 as relational/unsupported; an output field alone is not general scope authority. */
@@ -253,13 +269,18 @@ as relational/unsupported; an output field alone is not general scope authority.
 				(empty_list? (qb_fields input)) (empty_list? (qb_hidden input))
 				(empty_list? (qb_group input)) (nil? (qb_having input))
 				(empty_list? (qb_order input)) (nil? (qb_limit input)) (nil? (qb_offset input))
-				(query_result_reusable_using_stages? stages stage)
+				(or (query_result_reusable_using_stages? stages stage)
+					/* This profile owns one complete retained native query operand. Fresh
+					metadata is read for this caller, never published as a reusable cache. */
+					(and (single_source? (qb_sources input))
+						(scalar_probe_native_query_operand? (source_relation (car (qb_sources input))))))
 				(stage_probe_dependencies_resolve_in_catalog? stages stage)
 				(reduce (stage_dependency_closure_using_graph (stage_dependency_graph stages) stage)
 					(lambda (native dependency) (and native (begin
 						(define sources (if (query_block? (gs_input dependency)) (qb_sources (gs_input dependency)) (list (gs_input dependency))))
 						(reduce sources (lambda (known source) (and known
 							(or (source_is_native_table? source)
+								(scalar_probe_native_query_operand? (source_relation source))
 								(and (stage_output_relation? (source_relation source))
 									(group_stage? (source_stage_output_stage stages source)))))) true)))) true)
 				(scalar_probe_bindings_supported? stage)

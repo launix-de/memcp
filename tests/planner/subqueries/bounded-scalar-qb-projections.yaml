@@ -367,6 +367,76 @@ test_cases:
   critical: true
   max_time: 5
 
+- name: Fresh native query operands preserve caller projection and reject other producer contracts
+  scm: |-
+    (begin
+     (define schema "memcp-tests")
+     (define declarations (list "columns" (list
+      (list "Field" "id" "StorageField" nil "RawType" "INT" "Type" "INT" "Null" false)
+      (list "Field" "lookup_id" "StorageField" nil "RawType" "INT" "Type" "INT" "Null" true))
+      "constraints" (list "Unique" (list) "ForeignKeys" (list))))
+     (define driver (list "i" schema "bqbp_outer" false nil declarations))
+     (define inner (list "j" schema "bqbp_outer" false nil declarations))
+     (define key (list 'get_column "i" false "id" false))
+     (define native_query (make_query_block schema (list inner)
+      (list "id" (list 'get_column "j" false "id" false) "lookup_id" (list 'get_column "j" false "lookup_id" false))
+      true (list) nil (list) nil nil (list) (list) (list (list 'fresh_invocation true))))
+     (define query_source (list "q" schema native_query false nil declarations))
+     (define key (list 'get_column "i" false "id" false))
+     (define input (make_query_block schema (list query_source) (list)
+      (list 'equal?? (list 'get_column "q" false "id" false) key)
+      (list) nil (list) nil nil (list) (list) (list (list 'fresh_invocation true))))
+     (define ag (list (list 'get_column "q" false "lookup_id" false) (scalar_once_reduce_first) nil))
+     (define facts (list (list 'null_semantics 'scalar) (list 'result_max_rows_per_partition 1)
+      (list 'partition_limit 2) (list 'on_overflow 'error) (list 'lookup-keys (list key))
+      (list 'btw2025_domain (list key)) (list 'btw2025_accessing_after_simple (list "i"))
+      (list 'btw2025_input_accessing_after_simple (list "i")) (list 'fresh_invocation true)))
+     (define stage (make_group_stage "fresh-native-query-cardinality" input (list key) (list key)
+      (list ag aggregate_count_descriptor) nil (list) (list) nil nil facts))
+     (define source (list "picked" schema (list 'stage-output (gs_id stage)) true
+      (make_exists_stage_join_condition "picked" (group_key_cols (gs_keys stage)) (list key) true) nil))
+     (define value (list 'get_column "picked" false (group_stage_aggregate_column stage ag) false))
+     (define block (make_query_block schema (list driver source) (list "value" value) true
+      (list) nil (list) nil nil (list) (list stage) (list)))
+     (define clone (lambda (sources grouping having ordering limit offset stages)
+      (make_query_block schema sources (qb_fields native_query) true grouping having ordering limit offset (list) stages (qb_facts native_query))))
+     (define valid (scalar_probe_native_query_operand? native_query))
+     (define local (list "local" schema (list 'local-relation '__private (list)) false nil declarations))
+     (define with_facts (lambda (facts) (make_query_block schema (qb_sources native_query) (qb_fields native_query)
+      true (list) nil (list) nil nil (list) (list) facts)))
+     (list valid
+      (not (scalar_probe_native_query_operand? (with_facts (list (list 'select_distinct true)))))
+      (not (scalar_probe_native_query_operand? (with_facts (list (list 'invocation_initializer "scoped-input")))))
+      (scalar_probe_native_query_operand? (make_query_block schema (list query_source) (qb_fields native_query) true (list) nil (list) nil nil (list) (list) (list)))
+      (not (query_result_reusable_using_stages? (list stage) stage))
+      (bounded_scalar_qb_projection_consumer? (list stage) block source stage (list driver))
+      (not (scalar_probe_native_query_operand? (clone (list) (list) nil (list) nil nil (list))))
+      (not (scalar_probe_native_query_operand? (clone (list local) (list) nil (list) nil nil (list))))
+      (not (scalar_probe_native_query_operand? (clone (list inner) (list 1) nil (list) nil nil (list))))
+      (not (scalar_probe_native_query_operand? (clone (list inner) (list) true (list) nil nil (list))))
+      (not (scalar_probe_native_query_operand? (clone (list inner) (list) nil (list (list key '<)) nil nil (list))))
+      (not (scalar_probe_native_query_operand? (clone (list inner) (list) nil (list) 1 nil (list))))
+      (not (scalar_probe_native_query_operand? (clone (list inner) (list) nil (list) nil 1 (list))))
+      (not (scalar_probe_native_query_operand? (clone (list inner) (list) nil (list) nil nil (list stage))))))
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+  critical: true
+  max_time: 5
+
 cleanup:
 - sql: DROP TABLE IF EXISTS bqbp_file
 - sql: DROP TABLE IF EXISTS bqbp_rev
