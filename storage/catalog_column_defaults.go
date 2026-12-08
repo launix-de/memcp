@@ -130,7 +130,7 @@ func (tx *TxContext) alterPublicStoredColumn(t *table, name, operation string, v
 				} else {
 					after.requireCompatible(before)
 				}
-				requireStoredColumnDependencies(t, tx, previous.Name)
+				needsKeyProof := requireStoredColumnDependencies(t, tx, previous.Name, before, after)
 				if operation == "validated_declaration" || operation == "comparison_declaration" {
 					if operation == "comparison_declaration" {
 						replacement = after.replaceComparison(previous)
@@ -151,6 +151,9 @@ func (tx *TxContext) alterPublicStoredColumn(t *table, name, operation string, v
 						validateColumnNotNull(tx, t, previous.Name)
 					}
 					replacement = after.replace(previous)
+				}
+				if needsKeyProof {
+					validateStoredKeyValues(tx, t, previous, replacement)
 				}
 			} else if operation == "claim_property" {
 				replacement = t.claimColumnProperty(columns, index, decodeColumnPropertyClaim(value))
@@ -347,7 +350,7 @@ func (changes *publicCatalogChanges) stageStoredColumn(tx *TxContext, t *table, 
 			if operation == "declaration" {
 				after.requireCompatible(before)
 			}
-			requireStoredColumnDependencies(t, tx, previous.Name)
+			needsKeyProof := requireStoredColumnDependencies(t, tx, previous.Name, before, after)
 			// The validated declaration and raw callback setup share the native
 			// writer capability owner. The retained guard survives success until
 			// this same amendment is rewound or its transaction finishes.
@@ -360,12 +363,15 @@ func (changes *publicCatalogChanges) stageStoredColumn(tx *TxContext, t *table, 
 					changes.publishViews(tx.publicForeignAmendments(), changes.views.Load().tables)
 				}
 			}()
-			if operation == "validated_declaration" || operation == "comparison_declaration" {
-				if operation == "comparison_declaration" {
-					replacement = after.replaceComparison(previous)
-				} else {
-					replacement = after.replaceValidated(previous)
-				}
+			validated := operation == "validated_declaration" || operation == "comparison_declaration"
+			if operation == "comparison_declaration" {
+				replacement = after.replaceComparison(previous)
+			} else if validated {
+				replacement = after.replaceValidated(previous)
+			} else {
+				replacement = after.replace(previous)
+			}
+			if validated || needsKeyProof || before.Nullable && !after.Nullable {
 				priorViews, priorHistory := changes.views.Load(), tx.catalogAmendments.Load()
 				lease := changes.leases[t]
 				baselineColumns := t.columnDeclarations()
@@ -375,32 +381,34 @@ func (changes *publicCatalogChanges) stageStoredColumn(tx *TxContext, t *table, 
 				changes.mu.Unlock()
 				func() {
 					defer changes.mu.Lock()
-					if !projection.IsNil() {
-						projection = closeStoredValueProjection(projection)
-					}
-					// DEFAULT recovery retains its independent stream; prove both
-					// the current and committed predecessor's precise constants.
-					for _, baseline := range baselineColumns {
-						if baseline.Name == previous.Name {
-							requireStoredDeclarationConstants(baseline, replacement, projection)
-							break
+					if validated {
+						if !projection.IsNil() {
+							projection = closeStoredValueProjection(projection)
 						}
+						// DEFAULT recovery retains its independent stream; prove both
+						// the current and committed predecessor's precise constants.
+						for _, baseline := range baselineColumns {
+							if baseline.Name == previous.Name {
+								requireStoredDeclarationConstants(baseline, replacement, projection)
+								break
+							}
+						}
+						if operation == "comparison_declaration" {
+							validateColumnComparisonValues(tx, t, previous, replacement, projection)
+						} else {
+							validateStoredColumnValues(tx, t, previous, replacement, projection)
+						}
+					} else if before.Nullable && !after.Nullable {
+						validateColumnNotNull(tx, t, previous.Name)
 					}
-					if operation == "comparison_declaration" {
-						validateColumnComparisonValues(tx, t, previous, replacement, projection)
-					} else {
-						validateStoredColumnValues(tx, t, previous, replacement, projection)
+					if needsKeyProof {
+						validateStoredKeyValues(tx, t, previous, replacement)
 					}
 				}()
 				if changes.views.Load() != priorViews || tx.catalogAmendments.Load() != priorHistory || changes.leases[t] != lease ||
 					t.showColumnsSnapshot.Load().metadata.declarations != observed.metadata.declarations {
 					panic("validated declaration lost its exact scalar input predecessor")
 				}
-			} else {
-				if before.Nullable && !after.Nullable {
-					validateColumnNotNull(tx, t, previous.Name)
-				}
-				replacement = after.replace(previous)
 			}
 			declaration = &catalogColumnDeclaration{t.Name, t.RuntimeIdentity, previous.Name, before, after}
 		} else if operation == "claim_property" {

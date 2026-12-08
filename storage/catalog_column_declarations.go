@@ -147,6 +147,14 @@ func (after storedColumnType) compatibleWith(before storedColumnType) bool {
 	return compatible
 }
 
+// Existing native comparison and normalization are retained. The value scan
+// separately proves that extending a variable-width key changes no key value.
+func (after storedColumnType) indexedWidthWidening(before storedColumnType) bool {
+	return after.Nullable == before.Nullable && len(after.Dimensions) == 1 && len(before.Dimensions) == 1 &&
+		before.Dimensions[0] > 0 && (after.Dimensions[0] == -1 || after.Dimensions[0] > before.Dimensions[0]) &&
+		after.compatibleWith(before)
+}
+
 func (after storedColumnType) requireCompatible(before storedColumnType) {
 	if !after.compatibleWith(before) {
 		panic("transactional column declaration requires the same native type, comparison policy and value-preserving dimensions")
@@ -411,7 +419,7 @@ func (db *database) projectStoredDeclaration(d *catalogColumnDeclaration, column
 			}
 		}
 		for _, key := range uniqueKeysInView(t, projection.keys) {
-			if slices.Contains(key.Cols, d.Column) {
+			if slices.Contains(key.Cols, d.Column) && !d.After.indexedWidthWidening(d.Before) {
 				panic("stored declaration is required by a native key")
 			}
 		}
@@ -453,7 +461,7 @@ func (db *database) projectStoredDeclaration(d *catalogColumnDeclaration, column
 // Dependency rows and columns are from the same effective native publication,
 // including this transaction's pending constraints. A committed-only lookup
 // would miss a dependency staged earlier in the same original transaction.
-func requireStoredColumnDependencies(t *table, tx *TxContext, name string) {
+func requireStoredColumnDependencies(t *table, tx *TxContext, name string, before, after storedColumnType) bool {
 	snapshot := t.declarationMetadataForTx(tx, nil)
 	for _, c := range snapshot.metadata.columnNames.declarations {
 		if c.ComputorDefinition != nil && slices.Contains(c.ComputorInputCols, name) {
@@ -472,6 +480,7 @@ func requireStoredColumnDependencies(t *table, tx *TxContext, name string) {
 		}
 		return false
 	}
+	needsKeyProof := false
 	constraints := snapshot.nativeConstraints().Slice()
 	for i := 0; i < len(constraints); i += 2 {
 		kind, field := constraints[i].String(), ""
@@ -487,10 +496,31 @@ func requireStoredColumnDependencies(t *table, tx *TxContext, name string) {
 		}
 		for _, row := range constraints[i+1].Slice() {
 			if contains(row, field) {
+				if kind == "Unique" && after.indexedWidthWidening(before) {
+					needsKeyProof = true
+					continue
+				}
 				panic(newCatalogDeclarationProfileConflict("column-input-dependency", "column declaration is required by "+kind+" "+foreignMetadataValue(row, "Id").String()+": "+name))
 			}
 		}
 	}
+	return needsKeyProof
+}
+
+func requireStoredKeyValueIdentity(previous, target *column, value scm.Scmer) {
+	if !sameStoredScalar(uniqueColumnValue(previous, value), uniqueColumnValue(target, value)) {
+		panic(declarationValidationViolation("value-preserving-declaration", target.Name, "column width would change an existing native key value"))
+	}
+}
+
+func validateStoredKeyValues(tx *TxContext, t *table, previous, target *column) {
+	validate := scm.NewFunc(func(values ...scm.Scmer) scm.Scmer {
+		requireStoredKeyValueIdentity(previous, target, values[1])
+		return scm.NewBool(true)
+	})
+	t.scan(tx, newScanAccessSchema(scanAccessConsumerScan, nil, -1), nil, nil,
+		scm.NewFunc(func(...scm.Scmer) scm.Scmer { return scm.NewBool(true) }), []string{previous.Name}, validate, scm.NewBool(true),
+		scm.NewFunc(func(...scm.Scmer) scm.Scmer { return scm.NewBool(true) }), false)
 }
 
 // The declaration lease is retained before this scan and through publication.

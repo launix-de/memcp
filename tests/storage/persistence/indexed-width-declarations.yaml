@@ -1,0 +1,272 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  description: Value-preserving indexed widths with original-transaction rewind and restart
+setup:
+- sql: DROP TABLE IF EXISTS indexed_width_rows
+- sql: CREATE TABLE indexed_width_rows(id INT PRIMARY KEY,label NVARCHAR(8) NULL UNIQUE)
+- sql: INSERT INTO indexed_width_rows VALUES(1,N'alpha'),(2,N'bravo'),(3,NULL)
+- sql: DROP TABLE IF EXISTS indexed_width_mysql
+  syntax: mysql
+- sql: CREATE TABLE indexed_width_mysql(id INT PRIMARY KEY,label VARCHAR(8) UNIQUE)
+  syntax: mysql
+- sql: INSERT INTO indexed_width_mysql VALUES(1,'alpha')
+  syntax: mysql
+- sql: DROP TABLE IF EXISTS indexed_width_psql
+  syntax: psql
+- sql: CREATE TABLE indexed_width_psql(id INT PRIMARY KEY,label VARCHAR(8) UNIQUE)
+  syntax: psql
+- sql: INSERT INTO indexed_width_psql VALUES(1,'alpha')
+  syntax: psql
+test_cases:
+- name: Original indexed national text rejects duplicate values
+  sql: INSERT INTO indexed_width_rows VALUES(4,N'alpha')
+  expect:
+    error: true
+- name: Widen an indexed national declaration without changing key values
+  sql: ALTER TABLE indexed_width_rows ALTER COLUMN label NVARCHAR(32) NULL
+  expect:
+    rows: 0
+- name: Indexed national width is published by the frontend
+  sql: SELECT COL_LENGTH('indexed_width_rows','label') AS width
+  expect:
+    rows: 1
+    data:
+    - width: 64
+- name: Widened indexed text accepts a longer distinct value
+  sql: INSERT INTO indexed_width_rows VALUES(4,N'longer-than-eight')
+  expect:
+    affected_rows: 1
+- name: Widening preserves every stored value including NULL
+  sql: SELECT id,label FROM indexed_width_rows ORDER BY id
+  expect:
+    rows: 4
+    data:
+    - id: 1
+      label: alpha
+    - id: 2
+      label: bravo
+    - id: 3
+      label: null
+    - id: 4
+      label: longer-than-eight
+- name: Widened key still rejects an existing short value
+  sql: INSERT INTO indexed_width_rows VALUES(5,N'alpha')
+  expect:
+    error: true
+- name: Widened key rejects an existing long value
+  sql: INSERT INTO indexed_width_rows VALUES(5,N'longer-than-eight')
+  expect:
+    error: true
+- name: Shrinking below existing indexed text is rejected
+  sql: ALTER TABLE indexed_width_rows ALTER COLUMN label NVARCHAR(3) NULL
+  expect:
+    error: true
+- name: Rejected shrink preserves both width and full rows
+  sql: SELECT id,label,COL_LENGTH('indexed_width_rows','label') AS width FROM indexed_width_rows ORDER BY id
+  expect:
+    rows: 4
+    data:
+    - id: 1
+      label: alpha
+      width: 64
+    - id: 2
+      label: bravo
+      width: 64
+    - id: 3
+      label: null
+      width: 64
+    - id: 4
+      label: longer-than-eight
+      width: 64
+- name: Open original transaction for a private indexed width
+  sql: BEGIN TRANSACTION
+  expect:
+    error: false
+  session_id: indexed-width-original
+- name: Retain a savepoint before widening the indexed column
+  sql: SAVEPOINT before_width
+  syntax: mysql
+  expect:
+    error: false
+  session_id: indexed-width-original
+- name: Stage a compatible indexed width in the same original transaction
+  sql: ALTER TABLE indexed_width_rows ALTER COLUMN label NVARCHAR(64) NULL
+  expect:
+    rows: 0
+  session_id: indexed-width-original
+- name: Private indexed rows use the staged declaration
+  sql: INSERT INTO indexed_width_rows VALUES(6,N'private-longer-value')
+  expect:
+    affected_rows: 1
+  session_id: indexed-width-original
+- name: Private declaration and its own row are visible
+  sql: SELECT id,label,COL_LENGTH('indexed_width_rows','label') AS width FROM indexed_width_rows ORDER BY id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      label: alpha
+      width: 128
+    - id: 2
+      label: bravo
+      width: 128
+    - id: 3
+      label: null
+      width: 128
+    - id: 4
+      label: longer-than-eight
+      width: 128
+    - id: 6
+      label: private-longer-value
+      width: 128
+  session_id: indexed-width-original
+- name: Rewind the original savepoint with its declaration and row
+  sql: ROLLBACK TO SAVEPOINT before_width
+  syntax: mysql
+  expect:
+    error: false
+  session_id: indexed-width-original
+- name: Savepoint restores the prior declaration and rows
+  sql: SELECT id,label,COL_LENGTH('indexed_width_rows','label') AS width FROM indexed_width_rows ORDER BY id
+  expect:
+    rows: 4
+    data:
+    - id: 1
+      label: alpha
+      width: 64
+    - id: 2
+      label: bravo
+      width: 64
+    - id: 3
+      label: null
+      width: 64
+    - id: 4
+      label: longer-than-eight
+      width: 64
+  session_id: indexed-width-original
+- name: Finish the same original transaction after rewind
+  sql: ROLLBACK TRANSACTION
+  expect:
+    error: false
+  session_id: indexed-width-original
+- name: Checkpoint the widened indexed declaration
+  sql: SHUTDOWN
+  syntax: mysql
+  expect:
+    rows: 0
+- name: Restart retains widened indexed rows and declaration
+  sql: SELECT id,label,COL_LENGTH('indexed_width_rows','label') AS width FROM indexed_width_rows ORDER BY id
+  expect:
+    rows: 4
+    data:
+    - id: 1
+      label: alpha
+      width: 64
+    - id: 2
+      label: bravo
+      width: 64
+    - id: 3
+      label: null
+      width: 64
+    - id: 4
+      label: longer-than-eight
+      width: 64
+- name: Recovered indexed key still rejects duplicate long text
+  sql: INSERT INTO indexed_width_rows VALUES(5,N'longer-than-eight')
+  expect:
+    error: true
+- name: Begin a committed indexed declaration on the original transaction
+  sql: BEGIN TRANSACTION
+  session_id: indexed-width-commit
+  expect:
+    error: false
+- name: Widen the indexed declaration before original transaction commit
+  sql: ALTER TABLE indexed_width_rows ALTER COLUMN label NVARCHAR(64) NULL
+  session_id: indexed-width-commit
+  expect:
+    rows: 0
+- name: Commit the same original indexed declaration transaction
+  sql: COMMIT TRANSACTION
+  session_id: indexed-width-commit
+  expect:
+    error: false
+- name: Restart after committing the indexed declaration
+  action: restart
+- name: Recovered original transaction retains its complete indexed declaration
+  sql: SELECT id,label,COL_LENGTH('indexed_width_rows','label') AS width FROM indexed_width_rows ORDER BY id
+  expect:
+    rows: 4
+    data:
+    - id: 1
+      label: alpha
+      width: 128
+    - id: 2
+      label: bravo
+      width: 128
+    - id: 3
+      label: null
+      width: 128
+    - id: 4
+      label: longer-than-eight
+      width: 128
+- name: Recovered original transaction still enforces the indexed key
+  sql: INSERT INTO indexed_width_rows VALUES(5,N'longer-than-eight')
+  expect:
+    error: true
+- name: sql widens the same native indexed declaration
+  sql: ALTER TABLE indexed_width_mysql MODIFY COLUMN label VARCHAR(32) NULL
+  expect:
+    error: false
+  syntax: mysql
+- name: sql assigns a longer indexed value
+  sql: INSERT INTO indexed_width_mysql VALUES(2,'longer-than-eight')
+  expect:
+    affected_rows: 1
+  syntax: mysql
+- name: sql preserves complete indexed rows
+  sql: SELECT id,label FROM indexed_width_mysql ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      label: alpha
+    - id: 2
+      label: longer-than-eight
+  syntax: mysql
+- name: sql still rejects a duplicate after widening
+  sql: INSERT INTO indexed_width_mysql VALUES(3,'alpha')
+  expect:
+    error: true
+  syntax: mysql
+- name: psql widens the same native indexed declaration
+  sql: ALTER TABLE indexed_width_psql ALTER COLUMN label TYPE VARCHAR(32)
+  expect:
+    error: false
+  syntax: psql
+- name: psql assigns a longer indexed value
+  sql: INSERT INTO indexed_width_psql VALUES(2,'longer-than-eight')
+  expect:
+    affected_rows: 1
+  syntax: psql
+- name: psql preserves complete indexed rows
+  sql: SELECT id,label FROM indexed_width_psql ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      label: alpha
+    - id: 2
+      label: longer-than-eight
+  syntax: psql
+- name: psql still rejects a duplicate after widening
+  sql: INSERT INTO indexed_width_psql VALUES(3,'alpha')
+  expect:
+    error: true
+  syntax: psql
+cleanup:
+- sql: DROP TABLE IF EXISTS indexed_width_rows
+- sql: DROP TABLE IF EXISTS indexed_width_mysql
+- sql: DROP TABLE IF EXISTS indexed_width_psql
