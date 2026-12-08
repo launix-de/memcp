@@ -336,7 +336,9 @@ func (s *StorageSCMER) scan(i uint32, value scm.Scmer) {
 	}
 	// non-numeric → no integer scaling possible
 	s.minIntScale = math.MinInt8
-	if !value.IsString() && !value.IsBool() {
+	// Boolean values require a tag-preserving codec, just like other
+	// non-numeric values; StorageFloat would replace them with 0 or 1.
+	if !value.IsString() {
 		s.hasComposite = true
 	}
 	if value.IsString() {
