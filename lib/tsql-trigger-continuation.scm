@@ -68,7 +68,7 @@ transfer. No predicate is evaluated, and no SQL leaf is compiled/executed here. 
 			true (error "post-rollback trigger continuation requires scalar lexical lifetimes")) true))))
 
 (define tsql_trigger_rollback_at (lambda (flow next statement session)
-	(tsql_statement_call statement session "trigger ROLLBACK" true (lambda (tx) (begin
+	(tsql_statement_call statement session "trigger ROLLBACK" true "cursor-stability" (lambda (tx) (begin
 		(if (session "__tsql_post_abort")
 			(tsql_raise_error 3903 "The ROLLBACK TRANSACTION request has no corresponding BEGIN TRANSACTION." 1) true)
 		(if (nil? next) (request_transaction_abort tx)

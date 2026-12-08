@@ -165,7 +165,7 @@ translate a SELECT grant into native write/DDL membership, or to invent ACLs. */
 	(define database (tsql_permission_database caller))
 	(define login (cadr (find (car binding) (lambda (item) (equal? (car item) "loginame")) nil)))
 	(if (nil? login) (sql_permission_reject "database owner login cannot be NULL") true)
-	(tsql_statement_call statement caller "database ownership change" false (lambda (_tx) (begin
+	(tsql_statement_call statement caller "database ownership change" false "acid" (lambda (_tx) (begin
 		(tsql_require_database_access (tsql_session_actor caller) database)
 		(sql_permission_reject "T-SQL database ownership changes are not supported")))))))
 

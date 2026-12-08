@@ -325,7 +325,7 @@ source admission still validates the actual predecessor and replacement owner. *
 		(tsql_raise_error 2714 (concat "a relation already owns this object name: " name) 1) true)
 	binding)))
 (define tsql_define_scalar_function (lambda (name parameters return_type source replace must_exist statement session)
-	(tsql_statement_call statement session "scalar function definition" false (lambda (tx) (begin
+	(tsql_statement_call statement session "scalar function definition" false "acid" (lambda (tx) (begin
 		(if (or (session "__tsql_insert_exec") (session "__tsql_trigger_event"))
 			(error "scalar function DDL is unsupported inside a native mutation") true)
 		(define database (session "schema"))
@@ -341,7 +341,7 @@ source admission still validates the actual predecessor and replacement owner. *
 /* Functions share the native routine catalog, but DROP must retain its SQL
 object kind. Validate every declared target before issuing native deletions. */
 (define tsql_drop_scalar_functions (lambda (names ignore statement session)
-	(tsql_statement_call statement session "scalar function deletion" false (lambda (tx) (begin
+	(tsql_statement_call statement session "scalar function deletion" false "acid" (lambda (tx) (begin
 		(if (or (session "__tsql_insert_exec") (session "__tsql_trigger_event"))
 			(error "scalar function DDL is unsupported inside a native mutation") true)
 		(define database (session "schema"))

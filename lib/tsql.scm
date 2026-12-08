@@ -1104,7 +1104,7 @@ planner session or stored in a reusable plan. Nested SQL scopes inherit it. */
 	(if deliver (deliver message) (print text))
 	0)))
 (define tsql_run_print (lambda (text statement session) (begin
-	(define value (tsql_statement_call statement session "PRINT expression" false (lambda (tx)
+	(define value (tsql_statement_call statement session "PRINT expression" false "cursor-stability" (lambda (tx)
 		(tsql_scalar_value (session "schema") text session tx "print" nil))))
 	(if (nil? value) 0 (tsql_emit_message session 0 0 1 value)))))
 (define tsql_scalar_cache (newcachemap))
@@ -1229,7 +1229,7 @@ bind later columns without constructing a relation or a lifetime capability. */
 	(if scope (close_relation_scope scope) true)
 	(if (car outcome) (cadr outcome) (error (cadr outcome))))))
 (define tsql_run_declare_table (lambda (name columns statement session)
-	(tsql_statement_call statement session "DECLARE table variable" false (lambda (tx) (begin
+	(tsql_statement_call statement session "DECLARE table variable" false "acid" (lambda (tx) (begin
 		(tsql_require_database_access (tsql_session_actor session) (session "schema"))
 		(tsql_register_table_variable name columns session)
 		(if (session "__tsql_fmtonly") true (tsql_table_variable_handle session name tx))
@@ -1241,7 +1241,7 @@ per SQL statement and consumes the same streaming sink as an ordinary target. */
 		(if columns (concat "(" (reduce (map columns (lambda (name)
 			(concat "[" (replace name "]" "]]") "]")))
 			(lambda (text column) (concat text (if (equal? text "") "" ",") column)) "") ")") "") " " query))
-	(tsql_statement_call statement session text false (lambda (tx)
+	(tsql_statement_call statement session text false "acid" (lambda (tx)
 		(tsql_execute_statement tx (session "schema") text session resultrow resultfields))))))
 (define tsql_scalar_expression_allowed? (lambda (expr) (match expr
 	((symbol quote) _value) true
@@ -1556,7 +1556,7 @@ labels, declaration scope and existing statement dispatcher. */
 					'("label" _name) (list (cadr node) _previous)
 					'("branch" condition yes no preserve_result) (begin
 						(define answer (tsql_with_error_status session (lambda ()
-							(tsql_statement_call statement session condition (tsql_recovery_expression? (session "schema") condition session) (lambda (tx)
+							(tsql_statement_call statement session condition (tsql_recovery_expression? (session "schema") condition session) "cursor-stability" (lambda (tx)
 								(tsql_scalar_value (session "schema") condition session tx "predicate" nil))))))
 						(session "__tsql_rowcount" 0)
 						(list (if answer yes no) (if preserve_result _previous 0)))
@@ -1671,7 +1671,7 @@ https://learn.microsoft.com/sql/t-sql/functions/error-transact-sql */
 				(lambda () (list false (tsql_run_commands body statement (tsql_try_session session) resultrow resultfields)))
 				(lambda (err) (if (or (transaction_abort_transfer? err)
 					(tsql_noexec_same_level_failure? err session)) (error err) (begin
-						(tsql_statement_call statement session "catch boundary" true (lambda (_tx) true))
+						(tsql_statement_call statement session "catch boundary" true "cursor-stability" (lambda (_tx) true))
 						(session "__tsql_rowcount" 0)
 						(define previous (session "__tsql_error_context"))
 						(tsql_install_error_context session (tsql_error_context err))
@@ -1746,7 +1746,7 @@ trigger execution can choose its error transfer without rebinding arguments. */
 (define tsql_bind_raiserror (lambda (arguments statement session) (begin
 	(if (and (>= (count arguments) 3) (<= (count arguments) 23)) true
 		(error "RAISERROR requires message, severity, state and at most twenty substitutions"))
-	(tsql_statement_call statement session "error message arguments" false (lambda (tx) (begin
+	(tsql_statement_call statement session "error message arguments" false "cursor-stability" (lambda (tx) (begin
 		(define schema (session "schema"))
 		(define text (tsql_scalar_value schema (car arguments) session tx "dynamic" nil))
 		(define severity (tsql_scalar_value schema (cadr arguments) session tx "assignment" '("INT")))
@@ -1915,7 +1915,7 @@ the storage engine owns rollback, partitioning, constraints and durability. */
 	(session "__tsql_bulk_target" nil)
 	(if pending true (error "bulk data has no preceding INSERT BULK command"))
 	(with_query_request (tsql_connection_session session) state sequence "bulk import" "acid" (lambda (statement)
-		(tsql_statement_call statement session "bulk import" false (lambda (tx) (begin
+		(tsql_statement_call statement session "bulk import" false "acid" (lambda (tx) (begin
 			(define database (pending "database"))
 			(define name (pending "name"))
 			((tsql_policy (tsql_session_actor session)) database name true)
@@ -1978,7 +1978,7 @@ autocommit and unproved dispositions retain ordinary failure unwinding. */
 	(if (has? '("execute" "execute-dynamic") (car invocation)) true
 		(error "INSERT EXEC requires a procedure or dynamic invocation without a return-status assignment"))
 	(define explicit (not (nil? (session "transaction"))))
-	(tsql_statement_call statement session "INSERT EXEC" false (lambda (tx) (begin
+	(tsql_statement_call statement session "INSERT EXEC" false "acid" (lambda (tx) (begin
 		(define resolved (tsql_insert_exec_target owner name session tx))
 		(define database (car resolved))
 		(define target_name (cadr resolved))
@@ -2074,7 +2074,7 @@ a fabricated schema/module owner or a server administration grant. */
 		(set_assoc (set_assoc (set_assoc declaration "creator" creator) "database" database)
 			"execute_as" (set_assoc execution "principal_id" principal))))))
 (define tsql_define_procedure (lambda (owner name parameters source replace must_exist statement session)
-	(tsql_statement_call statement session "procedure definition" false (lambda (tx) (begin
+	(tsql_statement_call statement session "procedure definition" false "acid" (lambda (tx) (begin
 		/* Stored procedure source is not yet normalized for import aliases or
 		checked dependencies. Reject before catalog publication; ordinary
 		procedure creation still uses its existing source compiler. */
@@ -2163,22 +2163,22 @@ native results: both module DDL and a zero-row DML may return numeric zero. */
 	(if (and (session "__tsql_insert_exec") (has? '("create-procedure" "alter-procedure" "drop-procedure") (car command)))
 		(error "procedure DDL is unsupported inside INSERT EXEC") true)
 	(match command
-		'("set-options" options enabled) (tsql_statement_call statement session "SET options" false (lambda (_tx)
+		'("set-options" options enabled) (tsql_statement_call statement session "SET options" false "cursor-stability" (lambda (_tx)
 			(tsql_set_options session options enabled)))
 		'("select-into" name query definitions owner) (tsql_run_select_into name query definitions owner statement session)
 		'("declare-table" name columns) (tsql_run_declare_table name columns statement session)
 		'("insert-local" name columns query) (tsql_run_insert_local name columns query statement session resultrow resultfields)
-		'("insert-local-source" text) (tsql_statement_call statement session text false (lambda (tx)
+		'("insert-local-source" text) (tsql_statement_call statement session text false "acid" (lambda (tx)
 			(tsql_execute_statement tx schema text session resultrow resultfields)))
-		'("statement" text) (tsql_statement_call statement session text (tsql_recovery_select? schema text session) (lambda (tx) (begin
+		'("statement" text) (tsql_statement_call statement session text (tsql_recovery_select? schema text session) (if (equal? (tsql_insert_exec_leaf_kind text) "SELECT") "cursor-stability" "acid") (lambda (tx) (begin
 			(tsql_bind_transaction_state session tx)
 			(tsql_execute_statement tx schema text session resultrow resultfields))))
-		'("statement-source" text quoted) (tsql_statement_call statement session text (tsql_recovery_select? schema text (tsql_parse_source_session session quoted)) (lambda (tx) (begin
+		'("statement-source" text quoted) (tsql_statement_call statement session text (tsql_recovery_select? schema text (tsql_parse_source_session session quoted)) (if (equal? (tsql_insert_exec_leaf_kind text) "SELECT") "cursor-stability" "acid") (lambda (tx) (begin
 			(tsql_bind_transaction_state session tx)
 			(tsql_execute_statement tx schema text (tsql_parse_source_session session quoted) resultrow resultfields))))
-		'("recovery" text) (tsql_statement_call statement session text true (lambda (tx)
+		'("recovery" text) (tsql_statement_call statement session text true "cursor-stability" (lambda (tx)
 			(tsql_execute_statement tx schema text session resultrow resultfields)))
-		'("trigger-rollback") (tsql_statement_call statement session "trigger ROLLBACK" true (lambda (tx)
+		'("trigger-rollback") (tsql_statement_call statement session "trigger ROLLBACK" true "cursor-stability" (lambda (tx)
 			(request_transaction_abort tx)))
 		'("trigger-raiserror" arguments returning) (tsql_run_trigger_raiserror arguments statement session returning)
 		'("block" commands) (tsql_run_commands commands statement session resultrow resultfields)
@@ -2186,11 +2186,11 @@ native results: both module DDL and a zero-row DML may return numeric zero. */
 		'("try" body recovery) (tsql_run_try body recovery statement session resultrow resultfields)
 		'("break") (begin ((tsql_identity_scope session) "__tsql_transfer" "break") 0)
 		'("continue") (begin ((tsql_identity_scope session) "__tsql_transfer" "continue") 0)
-		'("goto" name) (tsql_statement_call statement session "GOTO" false (lambda (_tx) (begin
+		'("goto" name) (tsql_statement_call statement session "GOTO" false "cursor-stability" (lambda (_tx) (begin
 			((tsql_identity_scope session) "__tsql_transfer" (list "goto" name)) 0)))
 		'("return" text) (begin
 			(define status (if (nil? text) 0
-				(tsql_statement_call statement session "return status" false (lambda (tx)
+				(tsql_statement_call statement session "return status" false "cursor-stability" (lambda (tx)
 					(coalesceNil (tsql_scalar_value schema text session tx "assignment" '("INT") ) 0)))))
 			(define scope (tsql_identity_scope session))
 			(scope "__tsql_return_status" status)
@@ -2203,10 +2203,10 @@ native results: both module DDL and a zero-row DML may return numeric zero. */
 			original diagnostic came from RAISERROR. The original native failure
 			carrier remains intact; only this leaf's language policy is distinct. */
 			(tsql_statement_call statement (tsql_execution_fact_session session "__tsql_failure_origin" "runtime")
-				"THROW" true (lambda (_tx) (begin
+				"THROW" true "cursor-stability" (lambda (_tx) (begin
 					(define context (session "__tsql_error_context"))
 					(if (nil? context) (error "THROW requires an active CATCH") (error (context "error"))))))
-			(tsql_statement_call statement session "throw" false (lambda (tx) (begin
+			(tsql_statement_call statement session "throw" false "cursor-stability" (lambda (tx) (begin
 				(define number (tsql_scalar_value schema (car arguments) session tx "assignment" '("INT")))
 				(define message (tsql_scalar_value schema (cadr arguments) session tx "assignment" '("NVARCHAR" -1)))
 				(define state (tsql_scalar_value schema (nth arguments 2) session tx "assignment" '("INT")))
@@ -2226,11 +2226,11 @@ native results: both module DDL and a zero-row DML may return numeric zero. */
 				(if (expression_equal? (cadr declaration) '("CURSOR"))
 					(begin
 						(if (nil? (nth declaration 2)) nil
-							(tsql_statement_call statement session "variable initializer" false (lambda (tx)
+							(tsql_statement_call statement session "variable initializer" false "cursor-stability" (lambda (tx)
 								(tsql_scalar_value schema (nth declaration 2) session tx "assignment" (cadr declaration)))))
 						(tsql_cursor_variable_declare session name))
 					(nil? (nth declaration 2)) (session (concat "__tsql_parameter:" name) nil)
-					(tsql_statement_call statement session "variable initializer" false (lambda (tx)
+					(tsql_statement_call statement session "variable initializer" false "cursor-stability" (lambda (tx)
 						(tsql_assign_variable_query schema name (nth declaration 2) session tx)))))) nil)
 			0)
 		'("assign" name operation text) (begin
@@ -2243,7 +2243,7 @@ native results: both module DDL and a zero-row DML may return numeric zero. */
 					including BIT destinations. Operand admission belongs to that compiler.
 					The parsed variable identifier is syntax, never caller-provided SQL text. */
 					(define text (if operation (concat "@" name " " operation " (" text ")") text))
-					(tsql_statement_call statement session text false (lambda (tx)
+					(tsql_statement_call statement session text false "cursor-stability" (lambda (tx)
 						(tsql_assign_variable_query schema name text session tx)))
 					0)))
 		'("create-scalar-function" name parameters return_type source)
@@ -2268,14 +2268,14 @@ native results: both module DDL and a zero-row DML may return numeric zero. */
 		(tsql_define_statement_trigger owner name target_owner target events source timing replace false statement session)
 		'("alter-trigger" owner name target_owner target events source timing)
 		(tsql_define_statement_trigger owner name target_owner target events source timing true true statement session)
-		'("drop-trigger" owner name ignore) (tsql_statement_call statement session "statement trigger deletion" false (lambda (tx) (begin
+		'("drop-trigger" owner name ignore) (tsql_statement_call statement session "statement trigger deletion" false "acid" (lambda (tx) (begin
 			(if (or (session "__tsql_insert_exec") (session "__tsql_trigger_event"))
 				(error "trigger DDL is unsupported inside native mutation execution") true)
 			(define database (tsql_qualifier_database owner schema session))
 			(tsql_require_permission (tsql_session_actor session) database "ALTER")
 			(dropstatementtrigger database (toLower name) ignore tx)
 			0)))
-		'("drop-procedure" owner name ignore) (tsql_statement_call statement session "procedure deletion" false (lambda (tx) (begin
+		'("drop-procedure" owner name ignore) (tsql_statement_call statement session "procedure deletion" false "acid" (lambda (tx) (begin
 			(define owner (tsql_qualifier_database owner schema session))
 			(tsql_require_permission (tsql_session_actor session) owner "ALTER")
 			(define definition (find (showprocedures owner (toLower name) tx) (lambda (_definition) true) nil))
@@ -2299,7 +2299,7 @@ native results: both module DDL and a zero-row DML may return numeric zero. */
 			(session (concat "__tsql_parameter:" target) value)
 			0)
 		'("execute-dynamic" expression) (begin
-			(define text (tsql_statement_call statement session "dynamic SQL text" false (lambda (tx)
+			(define text (tsql_statement_call statement session "dynamic SQL text" false "cursor-stability" (lambda (tx)
 				(tsql_scalar_value schema expression session tx "dynamic" nil))))
 			(tsql_execute_dynamic schema text '() '() statement session resultrow resultfields
 				(lambda (result _status _scoped) result)))
@@ -2453,7 +2453,7 @@ Only parameter-sized scalar tuples are collected; relational SQL stays native. *
 	/* Explicit arguments read caller locals. Defaults referring to formals read
 	only the already converted values of preceding declarations in this scope. */
 	(define defaults (tsql_scope_session caller declarations nil false))
-	(define values (tsql_statement_call statement caller "procedure parameter binding" false (lambda (tx) (reverse (reduce declarations (lambda (values declaration) (begin
+	(define values (tsql_statement_call statement caller "procedure parameter binding" false "cursor-stability" (lambda (tx) (reverse (reduce declarations (lambda (values declaration) (begin
 		(define name (car declaration))
 		(define supplied (find named (lambda (item) (equal? (car item) name)) nil))
 		(define expression (match (if supplied (cadr supplied) '("default"))
@@ -2472,7 +2472,7 @@ Only parameter-sized scalar tuples are collected; relational SQL stays native. *
 	/* Convert all outgoing scalars using the callee's declared source contract
 	and the caller's declared target, then publish the caller bindings. */
 	(if (empty_list? outputs) true (begin
-		(define values (tsql_statement_call statement caller "procedure output binding" false (lambda (tx) (map outputs (lambda (output)
+		(define values (tsql_statement_call statement caller "procedure output binding" false "cursor-stability" (lambda (tx) (map outputs (lambda (output)
 			(list (cadr output) (tsql_scalar_value (scoped "schema") (concat "@" (car output))
 				scoped tx "assignment" (nth output 2))))))))
 		(reduce values (lambda (_result item)
@@ -2491,7 +2491,7 @@ Only parameter-sized scalar tuples are collected; relational SQL stays native. *
 	(define supplied (filter named (lambda (arg) (not (has? '("stmt" "params") (car arg))))))
 	(map (filter named (lambda (arg) (has? '("stmt" "params") (car arg)))) (lambda (arg)
 		(match (cadr arg) (cons _head _tail) (error "dynamic text and declarations are input-only") _ true)))
-	(define binding (tsql_statement_call statement caller "dynamic declarations" false (lambda (tx) (begin
+	(define binding (tsql_statement_call statement caller "dynamic declarations" false "cursor-stability" (lambda (tx) (begin
 		(define text (tsql_scalar_value (caller "schema") (cadr stmt) caller tx "dynamic" nil))
 		(define contracts (if params (tds_bind_declarations schema
 			(tsql_scalar_value (caller "schema") (cadr params) caller tx "dynamic" nil)) '()))
@@ -2619,7 +2619,7 @@ https://learn.microsoft.com/sql/relational-databases/system-stored-procedures/sp
 	(if (and (equal? target database) (equal?? (cadr parts) "dbo")) true
 		(error "sp_refreshview requires a current-database view"))
 	(tsql_require_permission (tsql_session_actor caller) database "ALTER")
-	(tsql_statement_call statement caller "refresh view" false (lambda (tx)
+	(tsql_statement_call statement caller "refresh view" false "acid" (lambda (tx)
 		(refresh_sql_view tx database (nth parts 2)
 			(tsql_policy (tsql_session_actor caller)) caller))))))
 
@@ -2667,7 +2667,7 @@ https://learn.microsoft.com/sql/relational-databases/system-stored-procedures/sp
 		(tsql_raise_error 15248 "The new name must be a nonempty public identifier." 1) true)
 	(define database (car address))
 	(tsql_require_permission (tsql_session_actor caller) database "ALTER")
-	(tsql_statement_call statement caller "rename object" false (lambda (tx) (begin
+	(tsql_statement_call statement caller "rename object" false "acid" (lambda (tx) (begin
 		(define relation (tsql_resolve_relation database (cadr address) caller tx))
 		(define handle (tsql_native_relation_handle (car relation) (cadr relation) tx))
 		(if (nil? handle) (tsql_raise_error 15248 "The rename target does not exist or is ambiguous." 1) true)
@@ -2728,7 +2728,7 @@ https://learn.microsoft.com/sql/relational-databases/system-stored-procedures/sp
 		(equal? (toLower name) "xp_fileexist")
 		(tsql_execute_fileexist arguments statement caller resultrow resultfields)
 		metadata_call
-		(tsql_statement_call statement caller "metadata procedure" false (lambda (tx) (begin
+		(tsql_statement_call statement caller "metadata procedure" false "cursor-stability" (lambda (tx) (begin
 			(define values (map arguments (lambda (argument) (begin
 				(match (cadr argument) (cons _head _tail) (error "metadata parameters are input-only") _ true)
 				(list (car argument) (tsql_scalar_value (caller "schema") (cadr argument) caller tx "value" nil))))))
@@ -2740,7 +2740,7 @@ https://learn.microsoft.com/sql/relational-databases/system-stored-procedures/sp
 			/* Retain one immutable definition and callable across argument binding.
 			The permission check uses that actual statement's context, never a
 			database-only cached EXECUTE flag. */
-			(define snapshot (tsql_statement_call statement caller "procedure lookup" false (lambda (tx) (begin
+			(define snapshot (tsql_statement_call statement caller "procedure lookup" false "cursor-stability" (lambda (tx) (begin
 				(tsql_require_action (tsql_session_actor caller) schema name "EXECUTE" tx)
 				(procedure schema (toLower name) true tx)))))
 			(define definition (snapshot "declaration"))
@@ -3420,7 +3420,7 @@ path as the other frontends. Wire actions are interpreted here, never in scm/. *
 						(error "unsupported metadata argument wire type"))
 					(list (parameter "name") (parameter "value"))))))
 				(define result (with_query_request (tsql_connection_session session) state sequence "metadata procedure" "acid" (lambda (statement)
-					(tsql_statement_call statement session "metadata procedure" false (lambda (tx)
+					(tsql_statement_call statement session "metadata procedure" false "cursor-stability" (lambda (tx)
 						(tsql_metadata_result (session "schema") (payload "procedure") arguments
 							(tsql_policy (tsql_session_actor session)) (tsql_session_actor session) tx))))))
 				(fields (result "columns"))

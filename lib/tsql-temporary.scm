@@ -430,9 +430,9 @@ instead retain their existing actual transaction across both operations. */
 		(tsql_execute_statement tx (session "schema") (car input)
 			(tsql_select_into_population_session session (cadr input)) (lambda (_row) true) (lambda args true)))))
 	(if (or (session "transaction") (session "__tsql_trigger_event"))
-		(tsql_statement_call statement session "SELECT INTO" false (lambda (tx)
+		(tsql_statement_call statement session "SELECT INTO" false "acid" (lambda (tx)
 			(populate tx (tsql_prepare_select_into name query definitions owner tx session))))
 		(begin
-			(define input (tsql_statement_call statement session "SELECT INTO declaration" false (lambda (tx)
+			(define input (tsql_statement_call statement session "SELECT INTO declaration" false "cursor-stability" (lambda (tx)
 				(tsql_prepare_select_into name query definitions owner tx session))))
-			(tsql_statement_call statement session "SELECT INTO" false (lambda (tx) (populate tx input))))))))
+			(tsql_statement_call statement session "SELECT INTO" false "acid" (lambda (tx) (populate tx input))))))))

@@ -45,7 +45,10 @@ profile at their actual producer, before crossing the completed owner. */
 			(list (coalesceNil forced (tsql_failure_origin failure))
 				(or (tsql_xact_abort session) (tsql_arithmetic_batch_abort? session failure))
 				(coalesceNil (session "__tsql_handler_active") false)))))))
-(define tsql_statement_call (lambda (owner session text recovery body) (begin
+/* The frontend names each implicit statement strategy before entering native
+execution. Atomic schema/DML owners and passive reads share the same request;
+explicit transactions keep their actual original state in the native owner. */
+(define tsql_statement_call (lambda (owner session text recovery strategy body) (begin
 	(define record (lambda (failure) (error (tsql_profile_failure session failure))))
 	(define policy (lambda (_failure completion) (begin
 		(define profile (failure_annotation _failure "tsql-execution-profile"))
@@ -62,7 +65,7 @@ profile at their actual producer, before crossing the completed owner. */
 				(equal? (session "__tsql_isolation_level") "SERIALIZABLE"))
 				(tx_serializable tx) true)
 			(body tx))) record)) policy
-		(if (equal? (session "__tsql_isolation_level") "SERIALIZABLE") "acid" nil)))))
+		(if (equal? (session "__tsql_isolation_level") "SERIALIZABLE") "acid" strategy)))))
 
 /* A lexical handler flag follows procedure/dynamic/trigger calls but is not
 connection state. CATCH itself runs under the enclosing handler, if any. */

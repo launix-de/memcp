@@ -416,7 +416,7 @@ test_cases:
      (define scoped (tsql_select_into_population_session s (list target "id" 7)))
      (define run_copy (lambda (text)
       (with_query_request s nil 0 text "acid" (lambda (statement)
-       (tsql_statement_call statement scoped text false (lambda (tx)
+       (tsql_statement_call statement scoped text false "acid" (lambda (tx)
         (tsql_execute_statement tx "memcp-tests" text scoped (lambda (_row) true) (lambda fields true))))))))
      (define outcome (try (lambda () (begin
       (define rejected (try (lambda () (begin

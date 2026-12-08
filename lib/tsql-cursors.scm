@@ -161,7 +161,7 @@ https://learn.microsoft.com/sql/t-sql/language-elements/deallocate-transact-sql 
 	(parser (define name tsql_identifier) (toLower name)))) reference
 	"^(?:/\\*(?s:.*?)\\*/|--[^\r\n]*[\r\n]|--[^\r\n]*$|[\r\n\t ]+)+"))
 (define tsql_cursor_assign_reference (lambda (name text statement session)
-	(tsql_statement_call statement session "SET CURSOR REFERENCE" false (lambda (_tx)
+	(tsql_statement_call statement session "SET CURSOR REFERENCE" false "cursor-stability" (lambda (_tx)
 		(tsql_cursor_variable_set session name
 			(tsql_cursor_lookup session (tsql_cursor_reference_syntax text) false))))))
 (define tsql_cursor_close_record (lambda (cursor) (begin
@@ -282,7 +282,7 @@ https://learn.microsoft.com/sql/t-sql/language-elements/set-local-variable-trans
 	(cursor "open" false)
 	cursor)))
 (define tsql_cursor_declare (lambda (name options text statement session)
-	(tsql_statement_call statement session "DECLARE CURSOR" false (lambda (tx) (begin
+	(tsql_statement_call statement session "DECLARE CURSOR" false "cursor-stability" (lambda (tx) (begin
 		(define global (not (options "local")))
 		(if (find (tsql_cursor_entries session global) (lambda (entry) (equal? (car entry) name)) nil)
 			(error "cursor already exists: " name) true)
@@ -291,7 +291,7 @@ https://learn.microsoft.com/sql/t-sql/language-elements/set-local-variable-trans
 		((tsql_cursor_directory session global) (tsql_cursor_key global)
 			(cons (list name (tsql_cursor_retain cursor)) (tsql_cursor_entries session global))) 0)))))
 (define tsql_cursor_assign_query (lambda (name options text statement session)
-	(tsql_statement_call statement session "SET CURSOR" false (lambda (tx) (begin
+	(tsql_statement_call statement session "SET CURSOR" false "cursor-stability" (lambda (tx) (begin
 		(tsql_cursor_variable_entry session name)
 		(tsql_cursor_variable_set session name (tsql_cursor_create_record options text tx session)))))))
 (define tsql_cursor_raw_session (lambda (parent)
@@ -307,7 +307,7 @@ https://learn.microsoft.com/sql/t-sql/language-elements/set-local-variable-trans
 	(list "column" (concat "c" index) type dimensions
 		(if (field "sql_collation") (list "collate" (car (field "sql_collation"))) '())))))
 (define tsql_cursor_open (lambda (name global statement session)
-	(tsql_statement_call statement session "OPEN CURSOR" false (lambda (tx) (begin
+	(tsql_statement_call statement session "OPEN CURSOR" false "cursor-stability" (lambda (tx) (begin
 		(define cursor (tsql_cursor_lookup session name global))
 		(if (cursor "closing") (error "cursor retirement must finish before OPEN") true)
 		(if (cursor "open") (error "cursor is already open: " name) true)
@@ -369,7 +369,7 @@ https://learn.microsoft.com/sql/relational-databases/system-stored-procedures/sp
 	(close_procedure (eval (optimize (list 'lambda (list 'session 'resultrow '__tsql_fetch_row)
 		(tsql_result_output_plan (list 'resultrow '__tsql_fetch_row) fields)))))))
 (define tsql_cursor_fetch (lambda (name global movement targets statement session resultrow resultfields)
-	(tsql_statement_call statement session "FETCH CURSOR" false (lambda (tx) (begin
+	(tsql_statement_call statement session "FETCH CURSOR" false "cursor-stability" (lambda (tx) (begin
 		(define cursor (tsql_cursor_lookup session name global))
 		(tsql_require_database_access (tsql_session_actor session) (cursor "schema"))
 		(if (cursor "closing") (error "cursor retirement must finish before FETCH") true)
@@ -425,7 +425,7 @@ https://learn.microsoft.com/sql/relational-databases/system-stored-procedures/sp
 					true))
 			1)))))))
 (define tsql_cursor_close (lambda (name global deallocate statement session)
-	(tsql_statement_call statement session (if deallocate "DEALLOCATE CURSOR" "CLOSE CURSOR") false (lambda (_tx) (begin
+	(tsql_statement_call statement session (if deallocate "DEALLOCATE CURSOR" "CLOSE CURSOR") false "cursor-stability" (lambda (_tx) (begin
 		(define cursor (tsql_cursor_lookup session name global))
 		(if (or deallocate (cursor "open")) true (error "cursor is not open: " name))
 		(if deallocate (match name

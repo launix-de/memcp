@@ -99,7 +99,7 @@ iteration markers and opaque callable/source values are not literal inputs. */
 		recipe tsql_table_function_expand)))))
 (tsql_register_source_profiles "tsql-table-function" tsql_table_function_compile registerprocedurelanguage)
 (define tsql_define_table_function (lambda (name parameters return_name columns source replace must_exist statement session)
-	(tsql_statement_call statement session "table function definition" false (lambda (tx) (begin
+	(tsql_statement_call statement session "table function definition" false "acid" (lambda (tx) (begin
 		(if (or (session "__tsql_insert_exec") (session "__tsql_trigger_event"))
 			(error "function DDL is unsupported inside a native mutation") true)
 		(define database (session "schema"))
@@ -185,7 +185,7 @@ It never asks procedure() to instantiate an executable source snapshot. */
 		(tsql_inline_table_function_recipe (definition "source") context (car settings))
 		(tsql_scalar_function_resolve_arguments arguments parameters) alias policy planning tx))))
 (define tsql_define_inline_table_function (lambda (name parameters source replace must_exist statement session)
-	(tsql_statement_call statement session "inline table function definition" false (lambda (tx) (begin
+	(tsql_statement_call statement session "inline table function definition" false "acid" (lambda (tx) (begin
 		(if (or (session "__tsql_insert_exec") (session "__tsql_trigger_event"))
 			(error "function DDL is unsupported inside a native mutation") true)
 		(define database (session "schema"))

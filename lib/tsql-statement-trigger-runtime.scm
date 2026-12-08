@@ -215,7 +215,7 @@ ordinary connection marker before this language-specific message is raised. */
 			schema (context "name") event timing quoted (coalesceNil (context "__tsql_ansi_nulls") true) 'OLD 'NEW 'session 'tx))))))
 
 (define tsql_define_statement_trigger (lambda (owner name target_owner target events source timing replace must_exist statement session)
-	(tsql_statement_call statement session "statement trigger definition" false (lambda (tx) (begin
+	(tsql_statement_call statement session "statement trigger definition" false "acid" (lambda (tx) (begin
 		(if (or (session "__tsql_insert_exec") (session "__tsql_trigger_event"))
 			(error "trigger DDL is unsupported inside native mutation execution") true)
 		(if (session "tsql_import_target") (error "retargeted statement trigger definitions are not supported") true)
