@@ -7041,18 +7041,18 @@ retain their existing owners. Only the native distinct-value owner removes it. *
 		_ '())))
 
 /* A published scalar source is a caller label only when its declared live
-inputs and actual join read no other row source in this grouping input. Do not
-walk its producer/program body or infer the role from an alias spelling. */
+inputs and actual join read no other row source in this grouping input. The
+published partition contract owns that role, never an alias spelling or an
+inspection of producer expressions. */
 (define group_source_fixed? (lambda (catalog sources src group_keys) (begin
 	(define producer (if (source_is_stage_output? src) (source_stage_output_stage catalog src)
 		(scoped_stage_table_relation? (source_relation src))
 		(stage_by_id catalog (scoped_stage_table_id (source_relation src)))
 		(not (physical_helper_relation? (source_relation src))) nil
-		(stage_for_group_cache_source (if (lowering_catalog? catalog) catalog
-			/* Small catalogs remain lists. Only already captured descriptors may
-			attest physical carriers here; never derive a private producer body. */
-			(filter (coalesceNil catalog '()) (lambda (stage)
-				(and (group_stage? stage) (not (nil? (qassoc_get (gs_facts stage) 'group_cache nil))))))) src)))
+		/* Physical carrier lookup has one owner for both list and indexed
+		catalogs. A small catalog may still carry the canonical stage before its
+		derived group_cache fact is installed. */
+		(stage_for_group_cache_source catalog src)))
 	/* Scalar aggregates publish aggregate semantics, including a possible
 	HAVING-filtered missing row. Read their actual one-row partition contract;
 	a direct-probe capability predicate would incorrectly reject that case. */

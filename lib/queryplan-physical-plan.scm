@@ -3006,12 +3006,12 @@ kinds inherit the global aggregate consumer without expression-specific code. */
 												(projection_exprs (qb_hidden probe_rewritten))
 												(list (coalesceNil (qb_having probe_rewritten) true))
 												(order_item_exprs (qb_order probe_rewritten)))) src))))
-								/* Only actual scalar stages with invocation-bound lookup inputs
-								can supply a value after an empty global aggregate. Keep their
-								original input/WHERE work; only the projection is consumed later. */
+								/* A fixed one-row scalar partition, including an aggregate with
+								HAVING, can supply its value after an empty global aggregate.
+								Keep its input/WHERE work; only the projection is consumed later. */
 								(define post_group_scalars (filter post_group_sources (lambda (source) (begin
 									(define scalar (source_stage_output_stage stage_lookup source))
-									(and (scalar_value_stage? scalar)
+									(and (group_source_fixed? stage_lookup sources source (qb_group probe_rewritten))
 										(reduce (qassoc_get (gs_facts scalar) 'lookup-keys '()) (lambda (closed key)
 											(and closed (empty_list? (sql_column_refs key)))) true))))))
 								(define final_stage_sources (physicalize_stage_output_sources stage_lookup post_group_sources))

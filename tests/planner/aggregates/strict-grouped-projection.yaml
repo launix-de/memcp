@@ -681,3 +681,276 @@ test_cases:
     - a: 2
       b: 20
       c: 7
+- name: mysql Scalar aggregate output is fixed above a nonempty aggregate
+  syntax: mysql
+  sql: SELECT SUM(r.b) AS total,(SELECT COUNT(*) FROM distinct_visible_matches) AS
+    helper_count FROM distinct_visible_rows AS r
+  expect:
+    rows: 1
+    data:
+    - total: 111
+      helper_count: 4
+- name: mysql Scalar aggregate output survives empty outer input
+  syntax: mysql
+  sql: SELECT SUM(r.b) AS total,COUNT(*) AS row_count,(SELECT COUNT(*) FROM distinct_visible_matches)
+    AS helper_count FROM distinct_visible_rows AS r WHERE r.a=99
+  expect:
+    rows: 1
+    data:
+    - total: null
+      row_count: 0
+      helper_count: 4
+- name: mysql Missing scalar HAVING result remains NULL above aggregate
+  syntax: mysql
+  sql: SELECT SUM(r.b) AS total,(SELECT COUNT(*) FROM distinct_visible_matches HAVING
+    COUNT(*)>9) AS helper_count FROM distinct_visible_rows AS r
+  expect:
+    rows: 1
+    data:
+    - total: 111
+      helper_count: null
+- name: mysql Missing scalar and empty outer aggregate retain one row
+  syntax: mysql
+  sql: SELECT SUM(r.b) AS total,(SELECT COUNT(*) FROM distinct_visible_matches HAVING
+    COUNT(*)>9) AS helper_count FROM distinct_visible_rows AS r WHERE r.a=99
+  expect:
+    rows: 1
+    data:
+    - total: null
+      helper_count: null
+- name: mysql Explicit grouping preserves empty group absence
+  syntax: mysql
+  sql: SELECT r.a,SUM(r.b) AS total,(SELECT COUNT(*) FROM distinct_visible_matches)
+    AS helper_count FROM distinct_visible_rows AS r WHERE r.a=99 GROUP BY r.a
+  expect:
+    rows: 0
+    data: []
+- name: mysql Independent scalar does not widen grouped keys
+  syntax: mysql
+  sql: SELECT r.a,SUM(r.b) AS total,(SELECT COUNT(*) FROM distinct_visible_matches)
+    AS helper_count FROM distinct_visible_rows AS r GROUP BY r.a ORDER BY CASE WHEN
+    r.a IS NULL THEN 0 ELSE 1 END,r.a
+  expect:
+    rows: 3
+    data:
+    - a: null
+      total: 60
+      helper_count: 4
+    - a: 1
+      total: 31
+      helper_count: 4
+    - a: 2
+      total: 20
+      helper_count: 4
+- name: mysql Independent scalar cannot admit an ungrouped local column
+  syntax: mysql
+  sql: SELECT SUM(r.b) AS total,r.a,(SELECT COUNT(*) FROM distinct_visible_matches)
+    AS helper_count FROM distinct_visible_rows AS r
+  expect:
+    error: true
+    contains: GROUP BY
+- name: mysql Correlated scalar cannot hide an ungrouped caller column
+  syntax: mysql
+  sql: SELECT SUM(r.b) AS total,(SELECT COUNT(*) FROM distinct_visible_matches AS
+    h WHERE h.key_a=r.a) AS helper_count FROM distinct_visible_rows AS r
+  expect:
+    error: true
+    contains: GROUP BY
+- name: mysql Grouping retains scalar multiple-row failure
+  syntax: mysql
+  sql: SELECT SUM(r.b) AS total,(SELECT h.tag FROM distinct_visible_matches AS h)
+    AS helper_value FROM distinct_visible_rows AS r
+  expect:
+    error: true
+    contains: more than one row
+- name: mysql Absent scalar row remains NULL above aggregate
+  syntax: mysql
+  sql: SELECT SUM(r.b) AS total,(SELECT h.tag FROM distinct_visible_matches AS h WHERE
+    h.key_a=99) AS helper_value FROM distinct_visible_rows AS r
+  expect:
+    rows: 1
+    data:
+    - total: 111
+      helper_value: null
+- name: postgresql Scalar aggregate output is fixed above a nonempty aggregate
+  syntax: postgresql
+  sql: SELECT SUM(r.b) AS total,(SELECT COUNT(*) FROM distinct_visible_matches) AS
+    helper_count FROM distinct_visible_rows AS r
+  expect:
+    rows: 1
+    data:
+    - total: 111
+      helper_count: 4
+- name: postgresql Scalar aggregate output survives empty outer input
+  syntax: postgresql
+  sql: SELECT SUM(r.b) AS total,COUNT(*) AS row_count,(SELECT COUNT(*) FROM distinct_visible_matches)
+    AS helper_count FROM distinct_visible_rows AS r WHERE r.a=99
+  expect:
+    rows: 1
+    data:
+    - total: null
+      row_count: 0
+      helper_count: 4
+- name: postgresql Missing scalar HAVING result remains NULL above aggregate
+  syntax: postgresql
+  sql: SELECT SUM(r.b) AS total,(SELECT COUNT(*) FROM distinct_visible_matches HAVING
+    COUNT(*)>9) AS helper_count FROM distinct_visible_rows AS r
+  expect:
+    rows: 1
+    data:
+    - total: 111
+      helper_count: null
+- name: postgresql Missing scalar and empty outer aggregate retain one row
+  syntax: postgresql
+  sql: SELECT SUM(r.b) AS total,(SELECT COUNT(*) FROM distinct_visible_matches HAVING
+    COUNT(*)>9) AS helper_count FROM distinct_visible_rows AS r WHERE r.a=99
+  expect:
+    rows: 1
+    data:
+    - total: null
+      helper_count: null
+- name: postgresql Explicit grouping preserves empty group absence
+  syntax: postgresql
+  sql: SELECT r.a,SUM(r.b) AS total,(SELECT COUNT(*) FROM distinct_visible_matches)
+    AS helper_count FROM distinct_visible_rows AS r WHERE r.a=99 GROUP BY r.a
+  expect:
+    rows: 0
+    data: []
+- name: postgresql Independent scalar does not widen grouped keys
+  syntax: postgresql
+  sql: SELECT r.a,SUM(r.b) AS total,(SELECT COUNT(*) FROM distinct_visible_matches)
+    AS helper_count FROM distinct_visible_rows AS r GROUP BY r.a ORDER BY CASE WHEN
+    r.a IS NULL THEN 0 ELSE 1 END,r.a
+  expect:
+    rows: 3
+    data:
+    - a: null
+      total: 60
+      helper_count: 4
+    - a: 1
+      total: 31
+      helper_count: 4
+    - a: 2
+      total: 20
+      helper_count: 4
+- name: postgresql Independent scalar cannot admit an ungrouped local column
+  syntax: postgresql
+  sql: SELECT SUM(r.b) AS total,r.a,(SELECT COUNT(*) FROM distinct_visible_matches)
+    AS helper_count FROM distinct_visible_rows AS r
+  expect:
+    error: true
+    contains: GROUP BY
+- name: postgresql Correlated scalar cannot hide an ungrouped caller column
+  syntax: postgresql
+  sql: SELECT SUM(r.b) AS total,(SELECT COUNT(*) FROM distinct_visible_matches AS
+    h WHERE h.key_a=r.a) AS helper_count FROM distinct_visible_rows AS r
+  expect:
+    error: true
+    contains: GROUP BY
+- name: postgresql Grouping retains scalar multiple-row failure
+  syntax: postgresql
+  sql: SELECT SUM(r.b) AS total,(SELECT h.tag FROM distinct_visible_matches AS h)
+    AS helper_value FROM distinct_visible_rows AS r
+  expect:
+    error: true
+    contains: more than one row
+- name: postgresql Absent scalar row remains NULL above aggregate
+  syntax: postgresql
+  sql: SELECT SUM(r.b) AS total,(SELECT h.tag FROM distinct_visible_matches AS h WHERE
+    h.key_a=99) AS helper_value FROM distinct_visible_rows AS r
+  expect:
+    rows: 1
+    data:
+    - total: 111
+      helper_value: null
+- name: tsql Scalar aggregate output is fixed above a nonempty aggregate
+  syntax: tsql
+  sql: SELECT SUM(r.b) AS total,(SELECT COUNT(*) FROM distinct_visible_matches) AS
+    helper_count FROM distinct_visible_rows AS r
+  expect:
+    rows: 1
+    data:
+    - total: 111
+      helper_count: 4
+- name: tsql Scalar aggregate output survives empty outer input
+  syntax: tsql
+  sql: SELECT SUM(r.b) AS total,COUNT(*) AS row_count,(SELECT COUNT(*) FROM distinct_visible_matches)
+    AS helper_count FROM distinct_visible_rows AS r WHERE r.a=99
+  expect:
+    rows: 1
+    data:
+    - total: null
+      row_count: 0
+      helper_count: 4
+- name: tsql Missing scalar HAVING result remains NULL above aggregate
+  syntax: tsql
+  sql: SELECT SUM(r.b) AS total,(SELECT COUNT(*) FROM distinct_visible_matches HAVING
+    COUNT(*)>9) AS helper_count FROM distinct_visible_rows AS r
+  expect:
+    rows: 1
+    data:
+    - total: 111
+      helper_count: null
+- name: tsql Missing scalar and empty outer aggregate retain one row
+  syntax: tsql
+  sql: SELECT SUM(r.b) AS total,(SELECT COUNT(*) FROM distinct_visible_matches HAVING
+    COUNT(*)>9) AS helper_count FROM distinct_visible_rows AS r WHERE r.a=99
+  expect:
+    rows: 1
+    data:
+    - total: null
+      helper_count: null
+- name: tsql Explicit grouping preserves empty group absence
+  syntax: tsql
+  sql: SELECT r.a,SUM(r.b) AS total,(SELECT COUNT(*) FROM distinct_visible_matches)
+    AS helper_count FROM distinct_visible_rows AS r WHERE r.a=99 GROUP BY r.a
+  expect:
+    rows: 0
+    data: []
+- name: tsql Independent scalar does not widen grouped keys
+  syntax: tsql
+  sql: SELECT r.a,SUM(r.b) AS total,(SELECT COUNT(*) FROM distinct_visible_matches)
+    AS helper_count FROM distinct_visible_rows AS r GROUP BY r.a ORDER BY CASE WHEN
+    r.a IS NULL THEN 0 ELSE 1 END,r.a
+  expect:
+    rows: 3
+    data:
+    - a: null
+      total: 60
+      helper_count: 4
+    - a: 1
+      total: 31
+      helper_count: 4
+    - a: 2
+      total: 20
+      helper_count: 4
+- name: tsql Independent scalar cannot admit an ungrouped local column
+  syntax: tsql
+  sql: SELECT SUM(r.b) AS total,r.a,(SELECT COUNT(*) FROM distinct_visible_matches)
+    AS helper_count FROM distinct_visible_rows AS r
+  expect:
+    error: true
+    contains: GROUP BY
+- name: tsql Correlated scalar cannot hide an ungrouped caller column
+  syntax: tsql
+  sql: SELECT SUM(r.b) AS total,(SELECT COUNT(*) FROM distinct_visible_matches AS
+    h WHERE h.key_a=r.a) AS helper_count FROM distinct_visible_rows AS r
+  expect:
+    error: true
+    contains: GROUP BY
+- name: tsql Grouping retains scalar multiple-row failure
+  syntax: tsql
+  sql: SELECT SUM(r.b) AS total,(SELECT h.tag FROM distinct_visible_matches AS h)
+    AS helper_value FROM distinct_visible_rows AS r
+  expect:
+    error: true
+    contains: more than one row
+- name: tsql Absent scalar row remains NULL above aggregate
+  syntax: tsql
+  sql: SELECT SUM(r.b) AS total,(SELECT h.tag FROM distinct_visible_matches AS h WHERE
+    h.key_a=99) AS helper_value FROM distinct_visible_rows AS r
+  expect:
+    rows: 1
+    data:
+    - total: 111
+      helper_value: null
