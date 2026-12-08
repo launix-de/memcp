@@ -1,0 +1,213 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Prepared native scalar replacements retain values independently of coercive equality
+  isolated: true
+setup: []
+test_cases:
+- name: Numeric native carrier is replaced by the assigned formatted text mysql
+  sql: UPDATE native_update_text_values SET v='03' WHERE id=1
+  expect:
+    affected_rows: 1
+  syntax: mysql
+  setup: &id001
+  - sql: DROP TABLE IF EXISTS native_update_text_values
+  - sql: CREATE TABLE native_update_text_values(id INT PRIMARY KEY,v TEXT)
+  - scm: (insert (table "memcp-tests" false "native_update_text_values" false nil) (list "id" "v") (list (list 1 3) (list 2 "03") (list 3 nil) (list 4 0) (list 5 0)))
+- name: Complete rows retain leading-zero text after replacement mysql
+  sql: SELECT id,v FROM native_update_text_values ORDER BY id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      v: '03'
+    - id: 2
+      v: '03'
+    - id: 3
+      v: null
+    - id: 4
+      v: 0
+    - id: 5
+      v: 0
+  syntax: mysql
+- name: Zero native carrier can be replaced by empty text mysql
+  sql: UPDATE native_update_text_values SET v='' WHERE id=4
+  expect:
+    affected_rows: 1
+  syntax: mysql
+- name: Empty text stays distinct from a previous numeric zero mysql
+  sql: SELECT id,v FROM native_update_text_values WHERE id=4
+  expect:
+    rows: 1
+    data:
+    - id: 4
+      v: ''
+  syntax: mysql
+- name: NULL assignment remains a real native change from zero mysql
+  sql: UPDATE native_update_text_values SET v=NULL WHERE id=5
+  expect:
+    affected_rows: 1
+  syntax: mysql
+- name: NULL assignment control retains SQL NULL mysql
+  sql: SELECT id,v FROM native_update_text_values WHERE id=5
+  expect:
+    rows: 1
+    data:
+    - id: 5
+      v: null
+  syntax: mysql
+- name: Numeric native carrier is replaced by the assigned formatted text postgresql
+  sql: UPDATE native_update_text_values SET v='03' WHERE id=1
+  expect:
+    affected_rows: 1
+  syntax: postgresql
+  setup: *id001
+- name: Complete rows retain leading-zero text after replacement postgresql
+  sql: SELECT id,v FROM native_update_text_values ORDER BY id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      v: '03'
+    - id: 2
+      v: '03'
+    - id: 3
+      v: null
+    - id: 4
+      v: 0
+    - id: 5
+      v: 0
+  syntax: postgresql
+- name: Zero native carrier can be replaced by empty text postgresql
+  sql: UPDATE native_update_text_values SET v='' WHERE id=4
+  expect:
+    affected_rows: 1
+  syntax: postgresql
+- name: Empty text stays distinct from a previous numeric zero postgresql
+  sql: SELECT id,v FROM native_update_text_values WHERE id=4
+  expect:
+    rows: 1
+    data:
+    - id: 4
+      v: ''
+  syntax: postgresql
+- name: NULL assignment remains a real native change from zero postgresql
+  sql: UPDATE native_update_text_values SET v=NULL WHERE id=5
+  expect:
+    affected_rows: 1
+  syntax: postgresql
+- name: NULL assignment control retains SQL NULL postgresql
+  sql: SELECT id,v FROM native_update_text_values WHERE id=5
+  expect:
+    rows: 1
+    data:
+    - id: 5
+      v: null
+  syntax: postgresql
+- name: Numeric native carrier is replaced by the assigned formatted text tsql
+  sql: UPDATE native_update_text_values SET v='03' WHERE id=1
+  expect:
+    affected_rows: 1
+  syntax: tsql
+  setup: *id001
+- name: Complete rows retain leading-zero text after replacement tsql
+  sql: SELECT id,v FROM native_update_text_values ORDER BY id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      v: '03'
+    - id: 2
+      v: '03'
+    - id: 3
+      v: null
+    - id: 4
+      v: 0
+    - id: 5
+      v: 0
+  syntax: tsql
+- name: Zero native carrier can be replaced by empty text tsql
+  sql: UPDATE native_update_text_values SET v='' WHERE id=4
+  expect:
+    affected_rows: 1
+  syntax: tsql
+- name: Empty text stays distinct from a previous numeric zero tsql
+  sql: SELECT id,v FROM native_update_text_values WHERE id=4
+  expect:
+    rows: 1
+    data:
+    - id: 4
+      v: ''
+  syntax: tsql
+- name: NULL assignment remains a real native change from zero tsql
+  sql: UPDATE native_update_text_values SET v=NULL WHERE id=5
+  expect:
+    affected_rows: 1
+  syntax: tsql
+- name: NULL assignment control retains SQL NULL tsql
+  sql: SELECT id,v FROM native_update_text_values WHERE id=5
+  expect:
+    rows: 1
+    data:
+    - id: 5
+      v: null
+  syntax: tsql
+- name: Rebuilt byte-equal text does not create an unnecessary replacement
+  syntax: mysql
+  setup:
+  - scm: (rebuild (table "memcp-tests" false "native_update_text_values" false nil) true false)
+  sql: UPDATE native_update_text_values SET v='03' WHERE id=1
+  expect:
+    affected_rows: 0
+- name: Compressed and plain text retain identical complete values
+  sql: SELECT id,v FROM native_update_text_values ORDER BY id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      v: '03'
+    - id: 2
+      v: '03'
+    - id: 3
+      v: null
+    - id: 4
+      v: ''
+    - id: 5
+      v: null
+- name: A real scalar-family change still runs UNIQUE collision validation
+  setup:
+  - sql: DROP TABLE IF EXISTS native_update_unique_values
+  - sql: CREATE TABLE native_update_unique_values(id INT PRIMARY KEY,v TEXT UNIQUE)
+  - scm: (insert (table "memcp-tests" false "native_update_unique_values" false nil) (list "id" "v") (list (list 1 3) (list 2 "03") (list 3 nil)))
+  sql: UPDATE native_update_unique_values SET v='03' WHERE id=1
+  expect:
+    error: true
+- name: Rejected UNIQUE replacement keeps every original row
+  sql: SELECT id,v FROM native_update_unique_values ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      v: 3
+    - id: 2
+      v: '03'
+    - id: 3
+      v: null
+- name: An available byte-distinct replacement reaches the native key domain
+  sql: UPDATE native_update_unique_values SET v='003' WHERE id=1
+  expect:
+    affected_rows: 1
+- name: Successful UNIQUE replacement preserves the assigned leading zeroes
+  sql: SELECT id,v FROM native_update_unique_values ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      v: '003'
+    - id: 2
+      v: '03'
+    - id: 3
+      v: null
+cleanup:
+- sql: DROP TABLE IF EXISTS native_update_text_values
+- sql: DROP TABLE IF EXISTS native_update_unique_values
