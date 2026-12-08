@@ -257,7 +257,7 @@ func (scope *relationScope) closeWithCaller(caller *TxContext) {
 			// A database or same-named relation may have been explicitly replaced.
 			// The closed capability can only retire its original live incarnation.
 			if db := GetDatabase(table.schema.Name); db == table.schema {
-				dropTableIdentity(nil, db.Name, table.Name, true, table, scope.callerRetirement)
+				dropTableIdentity(caller, db.Name, table.Name, true, table, scope.callerRetirement)
 			}
 		}) {
 			scope.mu.Lock()

@@ -903,3 +903,62 @@ func TestPrivateCreateSourceKeepsItsCheckedStatementTargetLease(t *testing.T) {
 	tx.Rollback()
 	assertStatementAdmissionRows(t, tbl, nil, 10, 20)
 }
+
+// Retiring completed lexical MEMORY rows must borrow the original schema
+// publication, without deciding its unrelated public rows or releasing its lease.
+func TestCompletedScopeCloseBorrowsOriginalSchemaPublication(t *testing.T) {
+	for _, commit := range []bool{false, true} {
+		t.Run(fmt.Sprint(commit), func(t *testing.T) {
+			anchor, _ := createDurabilityTestTable(t, "scope_schema_publication_"+fmt.Sprint(commit), 1)
+			tx := statementAdmissionTransaction(false)
+			defer rollbackStatementAdmissionTransaction(tx)
+			scope := newRelationScope(relationScopeOwnerFor(tx.Session), nil, relationCallerData, false)
+			t.Cleanup(scope.close)
+			scratch := scopedCheckpointCreate(t, anchor.schema, ".completed_schema_scratch", scope, false)
+			scratch.Insert([]string{"id", "payload"}, [][]scm.Scmer{{scm.NewInt(9), scm.NewString("scratch-nine")}}, nil, scm.NewNil(), false, nil)
+			if callerStatementInsert(anchor, tx, 13, "private-thirteen").Int() != 1 {
+				t.Fatal("original public input did not retain its row")
+			}
+			tx.writeSchema(anchor.schema)
+			original := tx.transactionState
+			lease := tx.schemaLease(anchor.schema)
+			if lease == nil || !lease.write || lease.access.Load() == nil {
+				t.Fatal("fixture did not retain its native schema publication")
+			}
+			access := lease.access.Load()
+			done := make(chan any, 1)
+			go func() { done <- schemaSourceCaught(func() { scope.closeWithCaller(tx) }) }()
+			select {
+			case failure := <-done:
+				if failure != nil {
+					t.Fatalf("actual caller could not retire its completed scope: %v", failure)
+				}
+			case <-time.After(2 * time.Second):
+				tx.Rollback()
+				select {
+				case <-done:
+				case <-time.After(2 * time.Second):
+					t.Fatal("retirement did not drain after original rollback")
+				}
+				t.Fatal("scope retirement waited on its own original schema publication")
+			}
+			if tx.transactionState != original || tx.State != TxActive || tx.schemaLease(anchor.schema) != lease || lease.access.Load() != access {
+				t.Fatal("scope cleanup replaced or released original schema authority")
+			}
+			if anchor.schema.tables.Get(scratch.Name) != nil || scope.owns(scratch) {
+				t.Fatal("completed scratch identity remains published")
+			}
+			callerStatementScopeRows(t, anchor, tx, map[int64]string{1: "row-00000001", 13: "private-thirteen"})
+			callerStatementScopeRows(t, anchor, nil, map[int64]string{1: "row-00000001"})
+			if commit {
+				if err := tx.Commit(); err != nil {
+					t.Fatal(err)
+				}
+				callerStatementScopeRows(t, anchor, nil, map[int64]string{1: "row-00000001", 13: "private-thirteen"})
+			} else {
+				tx.Rollback()
+				callerStatementScopeRows(t, anchor, nil, map[int64]string{1: "row-00000001"})
+			}
+		})
+	}
+}
