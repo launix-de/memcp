@@ -544,33 +544,48 @@ test_cases:
 - name: Prepare native driver metadata fixture
   sql: CREATE TABLE driver_metadata_native (id BIGINT NOT NULL, label VARCHAR(20), amount DECIMAL(12,2), d DATE)
 - name: Native metadata bound named table catalog
-  scm: (begin (define result (tsql_metadata_result "memcp-tests" "sp_tables" (list (list "@TABLE_NAME" "driver_metadata_native")
-    (list "table_type" "'TABLE'")) nil nil nil)) (map (result "rows") (lambda (row) (list (row "TABLE_NAME") (row "TABLE_TYPE")))))
+  scm: "(begin (define result (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_tables\" (list (list \"@TABLE_NAME\"\
+    \ \"driver_metadata_native\") (list \"table_type\" \"'TABLE'\")) nil nil __fixture_metadata_tx)))))) (map (result\
+    \ \"rows\") (lambda (row) (list (row \"TABLE_NAME\") (row \"TABLE_TYPE\")))))\n"
   expect:
     result:
     - - driver_metadata_native
       - TABLE
 - name: Native metadata brackets escape literal underscore
-  scm: (begin (define result (tsql_metadata_result "memcp-tests" "sp_tables" (list (list "table_name" "driver[_]metadata[_]native"))
-    nil nil nil)) (map (result "rows") (lambda (row) (list (row "TABLE_NAME")))))
+  scm: "(begin (define result (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_tables\" (list (list \"table_name\"\
+    \ \"driver[_]metadata[_]native\")) nil nil __fixture_metadata_tx)))))) (map (result \"rows\") (lambda (row)\
+    \ (list (row \"TABLE_NAME\")))))\n"
   expect:
     result:
     - - driver_metadata_native
 - name: Native metadata exact mode keeps wildcard literal
-  scm: (begin (define result (tsql_metadata_result "memcp-tests" "sp_tables" (list (list "table_name" "driver%")
-    (list "fUsePattern" 0)) nil nil nil)) (map (result "rows") (lambda (row) (list (row "TABLE_NAME")))))
+  scm: "(begin (define result (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_tables\" (list (list \"table_name\"\
+    \ \"driver%\") (list \"fUsePattern\" 0)) nil nil __fixture_metadata_tx)))))) (map (result \"rows\") (lambda\
+    \ (row) (list (row \"TABLE_NAME\")))))\n"
   expect:
     result: []
 - name: Native metadata exact mode folds identifier case
-  scm: (begin (define result (tsql_metadata_result "memcp-tests" "sp_tables" (list (list "table_name" "DRIVER_METADATA_NATIVE")
-    (list "fUsePattern" 0)) nil nil nil)) (map (result "rows") (lambda (row) (list (row "TABLE_NAME")))))
+  scm: "(begin (define result (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_tables\" (list (list \"table_name\"\
+    \ \"DRIVER_METADATA_NATIVE\") (list \"fUsePattern\" 0)) nil nil __fixture_metadata_tx)))))) (map (result \"\
+    rows\") (lambda (row) (list (row \"TABLE_NAME\")))))\n"
   expect:
     result:
     - - driver_metadata_native
 - name: Native metadata column contracts do not need data
-  scm: (begin (define result (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "" "driver_metadata_native")
-    (list "ODBCVer" 3)) nil nil nil)) (map (result "rows") (lambda (row) (list (row "COLUMN_NAME") (row "TYPE_NAME") (row "DATA_TYPE")
-    (row "PRECISION") (row "SCALE") (row "ORDINAL_POSITION")))))
+  scm: "(begin (define result (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"\"\
+    \ \"driver_metadata_native\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx)))))) (map (result \"rows\"\
+    ) (lambda (row) (list (row \"COLUMN_NAME\") (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row\
+    \ \"SCALE\") (row \"ORDINAL_POSITION\")))))\n"
   expect:
     result:
     - - id
@@ -598,44 +613,63 @@ test_cases:
       - 0
       - 4
 - name: Native metadata legacy date descriptor
-  scm: (begin (define result (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_metadata_native")
-    (list "column_name" "d") (list "ODBCVer" 2)) nil nil nil)) (map (result "rows") (lambda (row) (list (row "DATA_TYPE")
-    (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB")))))
+  scm: "(begin (define result (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_metadata_native\") (list \"column_name\" \"d\") (list \"ODBCVer\" 2)) nil nil __fixture_metadata_tx))))))\
+    \ (map (result \"rows\") (lambda (row) (list (row \"DATA_TYPE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\"\
+    )))))\n"
   expect:
     result:
     - - 9
       - 9
       - 1
 - name: Native metadata owner mismatch returns no tables
-  scm: (begin (define result (tsql_metadata_result "memcp-tests" "sp_tables" (list (list "table_name" "driver_metadata_native")
-    (list "table_owner" "other_owner")) nil nil nil)) (map (result "rows") (lambda (row) (list (row "TABLE_NAME")))))
+  scm: "(begin (define result (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_tables\" (list (list \"table_name\"\
+    \ \"driver_metadata_native\") (list \"table_owner\" \"other_owner\")) nil nil __fixture_metadata_tx)))))) (map\
+    \ (result \"rows\") (lambda (row) (list (row \"TABLE_NAME\")))))\n"
   expect:
     result: []
 - name: Native metadata rejects foreign database qualifier
-  scm: (tsql_metadata_result "memcp-tests" "sp_tables" (list (list "table_qualifier" "other_database")) nil nil nil)
+  scm: "(with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\n\t(lambda (__fixture_metadata_statement)\n\
+    \t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result\
+    \ \"memcp-tests\" \"sp_tables\" (list (list \"table_qualifier\" \"other_database\")) nil nil __fixture_metadata_tx)))))\n"
   expect:
     error: true
 - name: Native metadata rejects unknown argument
-  scm: (tsql_metadata_result "memcp-tests" "sp_tables" (list (list "typo" "driver_metadata_native")) nil nil nil)
+  scm: "(with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\n\t(lambda (__fixture_metadata_statement)\n\
+    \t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result\
+    \ \"memcp-tests\" \"sp_tables\" (list (list \"typo\" \"driver_metadata_native\")) nil nil __fixture_metadata_tx)))))\n"
   expect:
     error: true
 - name: Native metadata rejects duplicate named and positional binding
-  scm: (tsql_metadata_result "memcp-tests" "sp_tables" (list (list "" "driver_metadata_native") (list "table_name"
-    "driver_metadata_native")) nil nil nil)
+  scm: "(with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\n\t(lambda (__fixture_metadata_statement)\n\
+    \t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result\
+    \ \"memcp-tests\" \"sp_tables\" (list (list \"\" \"driver_metadata_native\") (list \"table_name\" \"driver_metadata_native\"\
+    )) nil nil __fixture_metadata_tx)))))\n"
   expect:
     error: true
 - name: Native metadata rejects invalid ODBC version
-  scm: (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_metadata_native") (list
-    "ODBCVer" 4)) nil nil nil)
+  scm: "(with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\n\t(lambda (__fixture_metadata_statement)\n\
+    \t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result\
+    \ \"memcp-tests\" \"sp_columns\" (list (list \"table_name\" \"driver_metadata_native\") (list \"ODBCVer\" 4))\
+    \ nil nil __fixture_metadata_tx)))))\n"
   expect:
     error: true
 - name: Native metadata checks authority before catalog access
-  scm: (tsql_metadata_result "memcp-tests" "sp_tables" (list) (lambda (_schema _table _write) (error "denied")) nil nil)
+  scm: "(with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\n\t(lambda (__fixture_metadata_statement)\n\
+    \t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result\
+    \ \"memcp-tests\" \"sp_tables\" (list) (lambda (_schema _table _write) (error \"denied\")) nil __fixture_metadata_tx)))))\n"
   expect:
     error: true
 - name: Native metadata empty result still declares columns
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "absent_driver_metadata_table"))
-    nil nil nil)) (list (count (r "rows")) (map (r "columns") (lambda (c) (list (c "name") (c "kind"))))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"absent_driver_metadata_table\")) nil nil __fixture_metadata_tx)))))) (list (count (r \"rows\")) (map (r\
+    \ \"columns\") (lambda (c) (list (c \"name\") (c \"kind\"))))))\n"
   expect:
     result:
     - 0
@@ -678,9 +712,11 @@ test_cases:
 - name: Publish driver metadata fixture new column
   sql: ALTER TABLE driver_metadata_native ADD added SMALLINT
 - name: Native metadata sees DDL publication
-  scm: (begin (define result (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_metadata_native")
-    (list "column_name" "added")) nil nil nil)) (map (result "rows") (lambda (row) (list (row "COLUMN_NAME") (row "DATA_TYPE")
-    (row "ORDINAL_POSITION")))))
+  scm: "(begin (define result (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_metadata_native\") (list \"column_name\" \"added\")) nil nil __fixture_metadata_tx)))))) (map (result\
+    \ \"rows\") (lambda (row) (list (row \"COLUMN_NAME\") (row \"DATA_TYPE\") (row \"ORDINAL_POSITION\")))))\n"
   expect:
     result:
     - - added
@@ -689,15 +725,21 @@ test_cases:
 - name: Remove driver metadata fixture new column
   sql: ALTER TABLE driver_metadata_native DROP COLUMN added
 - name: Native metadata observes column removal
-  scm: (begin (define result (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_metadata_native")
-    (list "column_name" "added")) nil nil nil)) (map (result "rows") (lambda (row) (list (row "COLUMN_NAME")))))
+  scm: "(begin (define result (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_metadata_native\") (list \"column_name\" \"added\")) nil nil __fixture_metadata_tx)))))) (map (result\
+    \ \"rows\") (lambda (row) (list (row \"COLUMN_NAME\")))))\n"
   expect:
     result: []
 - name: Remove native driver metadata fixture
   sql: DROP TABLE driver_metadata_native
 - name: Native type info exposes declared integer precision
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_datatype_info_100" (list (list "" -5) (list "" 3))
-    nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row "DATA_TYPE") (row "PRECISION") (row "NUM_PREC_RADIX")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_datatype_info_100\" (list (list\
+    \ \"\" -5) (list \"\" 3)) nil nil __fixture_metadata_tx)))))) (map (r \"rows\") (lambda (row) (list (row \"\
+    TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"NUM_PREC_RADIX\")))))\n"
   expect:
     result:
     - - bigint
@@ -705,9 +747,11 @@ test_cases:
       - 19
       - 10
 - name: Native type info uses ODBC three date identifier
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_datatype_info" (list (list "data_type" 91) (list
-    "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row "DATA_TYPE") (row "SQL_DATA_TYPE")
-    (row "SQL_DATETIME_SUB")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_datatype_info\" (list (list\
+    \ \"data_type\" 91) (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx)))))) (map (r \"rows\") (lambda (row)\
+    \ (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\")))))\n"
   expect:
     result:
     - - date
@@ -715,22 +759,29 @@ test_cases:
       - 9
       - 1
 - name: Native type info defaults to ODBC two
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_datatype_info" (list (list "data_type" 9)) nil nil nil))
-    (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row "DATA_TYPE")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_datatype_info\" (list (list\
+    \ \"data_type\" 9)) nil nil __fixture_metadata_tx)))))) (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\"\
+    ) (row \"DATA_TYPE\")))))\n"
   expect:
     result:
     - - date
       - 9
 - name: Native type info unknown code returns real empty result
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_datatype_info_100" (list (list "data_type" 999))
-    nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_datatype_info_100\" (list (list\
+    \ \"data_type\" 999)) nil nil __fixture_metadata_tx)))))) (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\"\
+    )))))\n"
   expect:
     result: []
 - name: Native metadata rejects unknown procedure
-  scm: (tsql_metadata_result "memcp-tests" "unknown_driver_metadata" (list (list "table_name" "absent_driver_table")) nil nil nil)
+  scm: "(with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\n\t(lambda (__fixture_metadata_statement)\n\
+    \t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result\
+    \ \"memcp-tests\" \"unknown_driver_metadata\" (list (list \"table_name\" \"absent_driver_table\")) nil nil __fixture_metadata_tx)))))\n"
   expect:
     error: true
-# Constraint metadata reuses one immutable native schema publication.
 - name: Prepare native composite driver key
   sql: CREATE TABLE driver_keys_parent (a INT NOT NULL,b INT NOT NULL,CONSTRAINT PK_driver PRIMARY KEY(b,a))
 - name: Prepare native child driver key
@@ -748,8 +799,11 @@ test_cases:
     - UQ_driver
     - true
 - name: Driver primary key metadata keeps declaration order and public name
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_pkeys" (list (list "" "driver_keys_parent")) nil nil nil))
-    (map (r "rows") (lambda (row) (list (row "COLUMN_NAME") (row "KEY_SEQ") (row "PK_NAME")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_pkeys\" (list (list \"\" \"\
+    driver_keys_parent\")) nil nil __fixture_metadata_tx)))))) (map (r \"rows\") (lambda (row) (list (row \"COLUMN_NAME\"\
+    ) (row \"KEY_SEQ\") (row \"PK_NAME\")))))\n"
   expect:
     result:
     - - b
@@ -759,21 +813,30 @@ test_cases:
       - 2
       - PK_driver
 - name: Driver primary key identifiers match case independently
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_pkeys" (list (list "table_name" "DRIVER_KEYS_PARENT"))
-    nil nil nil)) (map (r "rows") (lambda (row) (list (row "COLUMN_NAME")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_pkeys\" (list (list \"table_name\"\
+    \ \"DRIVER_KEYS_PARENT\")) nil nil __fixture_metadata_tx)))))) (map (r \"rows\") (lambda (row) (list (row \"\
+    COLUMN_NAME\")))))\n"
   expect:
     result:
     - - b
     - - a
 - name: Driver unique constraint is not a fabricated primary key
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_pkeys" (list (list "table_name" "driver_keys_unique"))
-    nil nil nil)) (map (r "rows") (lambda (row) (list (row "COLUMN_NAME")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_pkeys\" (list (list \"table_name\"\
+    \ \"driver_keys_unique\")) nil nil __fixture_metadata_tx)))))) (map (r \"rows\") (lambda (row) (list (row \"\
+    COLUMN_NAME\")))))\n"
   expect:
     result: []
 - name: Driver statistics lists only real unique constraints
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_statistics" (list (list "table_name" "driver_keys_unique"))
-    nil nil nil)) (map (r "rows") (lambda (row) (list (row "INDEX_NAME") (row "TYPE") (row "COLUMN_NAME") (row "COLLATION")
-    (row "CARDINALITY") (row "PAGES")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_statistics\" (list (list \"\
+    table_name\" \"driver_keys_unique\")) nil nil __fixture_metadata_tx)))))) (map (r \"rows\") (lambda (row) (list\
+    \ (row \"INDEX_NAME\") (row \"TYPE\") (row \"COLUMN_NAME\") (row \"COLLATION\") (row \"CARDINALITY\") (row \"\
+    PAGES\")))))\n"
   expect:
     result:
     - - UQ_driver
@@ -783,19 +846,26 @@ test_cases:
       - null
       - null
 - name: Driver key metadata rejects foreign database qualifier
-  scm: (tsql_metadata_result "memcp-tests" "sp_pkeys" (list (list "table_name" "driver_keys_parent") (list "table_qualifier"
-    "other_database")) nil nil nil)
+  scm: "(with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\n\t(lambda (__fixture_metadata_statement)\n\
+    \t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result\
+    \ \"memcp-tests\" \"sp_pkeys\" (list (list \"table_name\" \"driver_keys_parent\") (list \"table_qualifier\"\
+    \ \"other_database\")) nil nil __fixture_metadata_tx)))))\n"
   expect:
     error: true
 - name: Driver exact index statistics stay explicit unsupported
-  scm: (tsql_metadata_result "memcp-tests" "sp_statistics" (list (list "table_name" "driver_keys_parent") (list
-    "accuracy" "E")) nil nil nil)
+  scm: "(with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\n\t(lambda (__fixture_metadata_statement)\n\
+    \t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result\
+    \ \"memcp-tests\" \"sp_statistics\" (list (list \"table_name\" \"driver_keys_parent\") (list \"accuracy\" \"\
+    E\")) nil nil __fixture_metadata_tx)))))\n"
   expect:
     error: true
 - name: Driver foreign key metadata keeps columns and actions
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_fkeys" (list (list "fktable_name" "driver_keys_child"))
-    nil nil nil)) (map (r "rows") (lambda (row) (list (row "PKCOLUMN_NAME") (row "FKCOLUMN_NAME") (row "KEY_SEQ") (row "UPDATE_RULE")
-    (row "DELETE_RULE") (row "FK_NAME") (row "PK_NAME")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_fkeys\" (list (list \"fktable_name\"\
+    \ \"driver_keys_child\")) nil nil __fixture_metadata_tx)))))) (map (r \"rows\") (lambda (row) (list (row \"\
+    PKCOLUMN_NAME\") (row \"FKCOLUMN_NAME\") (row \"KEY_SEQ\") (row \"UPDATE_RULE\") (row \"DELETE_RULE\") (row\
+    \ \"FK_NAME\") (row \"PK_NAME\")))))\n"
   expect:
     result:
     - - b
@@ -813,8 +883,11 @@ test_cases:
       - FK_driver
       - PK_driver
 - name: Driver referenced-table lookup uses actual child declarations
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_fkeys" (list (list "pktable_name" "DRIVER_KEYS_PARENT"))
-    nil nil nil)) (map (r "rows") (lambda (row) (list (row "FKTABLE_NAME") (row "KEY_SEQ")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_fkeys\" (list (list \"pktable_name\"\
+    \ \"DRIVER_KEYS_PARENT\")) nil nil __fixture_metadata_tx)))))) (map (r \"rows\") (lambda (row) (list (row \"\
+    FKTABLE_NAME\") (row \"KEY_SEQ\")))))\n"
   expect:
     result:
     - - driver_keys_child
@@ -822,12 +895,17 @@ test_cases:
     - - driver_keys_child
       - 2
 - name: Driver foreign key discovery requires table filter
-  scm: (tsql_metadata_result "memcp-tests" "sp_fkeys" (list) nil nil nil)
+  scm: "(with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\n\t(lambda (__fixture_metadata_statement)\n\
+    \t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result\
+    \ \"memcp-tests\" \"sp_fkeys\" (list) nil nil __fixture_metadata_tx)))))\n"
   expect:
     error: true
 - name: Driver special identifier keeps native composite key order
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_special_columns" (list (list "table_name" "driver_keys_parent"))
-    nil nil nil)) (map (r "rows") (lambda (row) (list (row "COLUMN_NAME") (row "PSEUDO_COLUMN")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_special_columns\" (list (list\
+    \ \"table_name\" \"driver_keys_parent\")) nil nil __fixture_metadata_tx)))))) (map (r \"rows\") (lambda (row)\
+    \ (list (row \"COLUMN_NAME\") (row \"PSEUDO_COLUMN\")))))\n"
   expect:
     result:
     - - b
@@ -835,9 +913,12 @@ test_cases:
     - - a
       - 1
 - name: Driver special version column describes declared binary contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_special_columns" (list (list "table_name" "driver_keys_child")
-    (list "col_type" "V")) nil nil nil)) (map (r "rows") (lambda (row) (list (row "COLUMN_NAME") (row "DATA_TYPE") (row
-    "TYPE_NAME") (row "PRECISION") (row "LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_special_columns\" (list (list\
+    \ \"table_name\" \"driver_keys_child\") (list \"col_type\" \"V\")) nil nil __fixture_metadata_tx)))))) (map\
+    \ (r \"rows\") (lambda (row) (list (row \"COLUMN_NAME\") (row \"DATA_TYPE\") (row \"TYPE_NAME\") (row \"PRECISION\"\
+    ) (row \"LENGTH\")))))\n"
   expect:
     result:
     - - rv
@@ -846,13 +927,18 @@ test_cases:
       - 8
       - 8
 - name: Driver special version discovery invents no columns
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_special_columns" (list (list "table_name" "driver_keys_parent")
-    (list "col_type" "V")) nil nil nil)) (map (r "rows") (lambda (row) (list (row "COLUMN_NAME")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_special_columns\" (list (list\
+    \ \"table_name\" \"driver_keys_parent\") (list \"col_type\" \"V\")) nil nil __fixture_metadata_tx)))))) (map\
+    \ (r \"rows\") (lambda (row) (list (row \"COLUMN_NAME\")))))\n"
   expect:
     result: []
 - name: Driver special columns reject invalid option
-  scm: (tsql_metadata_result "memcp-tests" "sp_special_columns" (list (list "table_name" "driver_keys_parent") (list
-    "col_type" "X")) nil nil nil)
+  scm: "(with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\n\t(lambda (__fixture_metadata_statement)\n\
+    \t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result\
+    \ \"memcp-tests\" \"sp_special_columns\" (list (list \"table_name\" \"driver_keys_parent\") (list \"col_type\"\
+    \ \"X\")) nil nil __fixture_metadata_tx)))))\n"
   expect:
     error: true
 - name: Remove native driver foreign key
@@ -860,8 +946,11 @@ test_cases:
   expect:
     result: true
 - name: Driver metadata observes foreign key removal
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_fkeys" (list (list "fktable_name" "driver_keys_child"))
-    nil nil nil)) (map (r "rows") (lambda (row) (list (row "FK_NAME")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_fkeys\" (list (list \"fktable_name\"\
+    \ \"driver_keys_child\")) nil nil __fixture_metadata_tx)))))) (map (r \"rows\") (lambda (row) (list (row \"\
+    FK_NAME\")))))\n"
   expect:
     result: []
 - name: Remove native driver unique key
@@ -869,8 +958,11 @@ test_cases:
   expect:
     result: true
 - name: Driver metadata observes unique key removal
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_statistics" (list (list "table_name" "driver_keys_unique"))
-    nil nil nil)) (map (r "rows") (lambda (row) (list (row "INDEX_NAME")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_statistics\" (list (list \"\
+    table_name\" \"driver_keys_unique\")) nil nil __fixture_metadata_tx)))))) (map (r \"rows\") (lambda (row) (list\
+    \ (row \"INDEX_NAME\")))))\n"
   expect:
     result: []
 - name: Remove driver constraint fixture driver_keys_child
@@ -905,7 +997,10 @@ test_cases:
     - TABLE_NAME: ViewCatalog
       TABLE_TYPE: VIEW
 - name: Table-only enumeration excludes a matching view
-  scm: (empty_list? ((tsql_metadata_result "memcp-tests" "sp_tables" (list (list "table_name" "ViewCatalog") (list "table_type" "'TABLE'")) nil nil nil) "rows"))
+  scm: "(empty_list? ((with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\n\t\
+    (lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_tables\" (list (list \"table_name\"\
+    \ \"ViewCatalog\") (list \"table_type\" \"'TABLE'\")) nil nil __fixture_metadata_tx))))) \"rows\"))\n"
   expect:
     result: true
 - name: View metadata exact matching keeps canonical casing
@@ -1003,9 +1098,12 @@ test_cases:
       TYPE_NAME: int
       NULLABLE: 1
 - name: View metadata enforces policy on referenced native tables
-  scm: "(try (lambda () (begin\n(tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
-    \ \"ViewCatalog\"))\n (lambda (database name write) (if (equal? name \"view_catalog_base\") (error \"base access\
-    \ denied\") true)) nil nil)\n false)) (lambda (err) (equal? err \"base access denied\")))"
+  scm: "(try (lambda () (begin\n\t(with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t\t(lambda (__fixture_metadata_statement)\n\t\t\t(__fixture_metadata_statement \"native metadata fixture\"\
+    \ false\n\t\t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list\
+    \ (list \"table_name\" \"ViewCatalog\"))\n\t\t\t\t\t(lambda (database name write) (if (equal? name \"view_catalog_base\"\
+    ) (error \"base access denied\") true)) nil __fixture_metadata_tx)))))\n\tfalse)) (lambda (err) (equal? err\
+    \ \"base access denied\")))\n"
   expect:
     result: true
 - name: Pure view Describe enforces the same referenced table policy
@@ -1022,8 +1120,10 @@ test_cases:
   expect:
     result: true
 - name: View key discovery invents no native constraints
-  scm: (empty_list? ((tsql_metadata_result "memcp-tests" "sp_pkeys" (list (list "table_name" "ViewCatalog")) nil nil nil)
-    "rows"))
+  scm: "(empty_list? ((with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\n\t\
+    (lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_pkeys\" (list (list \"table_name\"\
+    \ \"ViewCatalog\")) nil nil __fixture_metadata_tx))))) \"rows\"))\n"
   expect:
     result: true
 - name: Real metadata RPC discovers view kind and column declarations
@@ -1101,7 +1201,10 @@ test_cases:
 - name: Remove view metadata fixture ViewCatalog
   sql: DROP VIEW [ViewCatalog]
 - name: Removed views disappear from metadata
-  scm: (empty_list? ((tsql_metadata_result "memcp-tests" "sp_tables" (list (list "table_name" "ViewCatalog")) nil nil nil) "rows"))
+  scm: "(empty_list? ((with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\n\t\
+    (lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_tables\" (list (list \"table_name\"\
+    \ \"ViewCatalog\")) nil nil __fixture_metadata_tx))))) \"rows\"))\n"
   expect:
     result: true
 - name: Metadata discovery consumes no generated identity values
@@ -1124,9 +1227,12 @@ test_cases:
     longbytes IMAGE, coefficient DECIMAL(12,2), widecoefficient NUMERIC(38,4), cash MONEY, smallcash SMALLMONEY, guid
     UNIQUEIDENTIFIER, fixedbytes BINARY(4), bytes VARBINARY(9), national NVARCHAR(10), nationalfixed NCHAR(5))
 - name: Empty DATE column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "d") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row "DATA_TYPE")
-    (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"d\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - date
@@ -1138,9 +1244,12 @@ test_cases:
       - 1
       - null
 - name: Empty DATETIME column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "dt") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row "DATA_TYPE")
-    (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"dt\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - datetime
@@ -1152,9 +1261,12 @@ test_cases:
       - 3
       - null
 - name: Empty SMALLDATETIME column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "sd") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row "DATA_TYPE")
-    (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"sd\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - smalldatetime
@@ -1166,9 +1278,12 @@ test_cases:
       - 3
       - null
 - name: Empty TIME(0) column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "t0") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row "DATA_TYPE")
-    (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"t0\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - time
@@ -1180,9 +1295,12 @@ test_cases:
       - null
       - null
 - name: Empty TIME(1) column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "t1") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row "DATA_TYPE")
-    (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"t1\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - time
@@ -1194,9 +1312,12 @@ test_cases:
       - null
       - null
 - name: Empty TIME(2) column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "t2") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row "DATA_TYPE")
-    (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"t2\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - time
@@ -1208,9 +1329,12 @@ test_cases:
       - null
       - null
 - name: Empty TIME(3) column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "t3") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row "DATA_TYPE")
-    (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"t3\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - time
@@ -1222,9 +1346,12 @@ test_cases:
       - null
       - null
 - name: Empty TIME(4) column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "t4") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row "DATA_TYPE")
-    (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"t4\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - time
@@ -1236,9 +1363,12 @@ test_cases:
       - null
       - null
 - name: Empty TIME(5) column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "t5") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row "DATA_TYPE")
-    (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"t5\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - time
@@ -1250,9 +1380,12 @@ test_cases:
       - null
       - null
 - name: Empty TIME(6) column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "t6") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row "DATA_TYPE")
-    (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"t6\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - time
@@ -1264,9 +1397,12 @@ test_cases:
       - null
       - null
 - name: Empty TIME(7) column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "t7") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row "DATA_TYPE")
-    (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"t7\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - time
@@ -1278,9 +1414,12 @@ test_cases:
       - null
       - null
 - name: Empty TIME column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "tdefault") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row
-    "DATA_TYPE") (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"tdefault\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - time
@@ -1292,9 +1431,12 @@ test_cases:
       - null
       - null
 - name: Empty DATETIME2(0) column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "dt20") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row
-    "DATA_TYPE") (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"dt20\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - datetime2
@@ -1306,9 +1448,12 @@ test_cases:
       - 3
       - null
 - name: Empty DATETIME2(1) column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "dt21") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row
-    "DATA_TYPE") (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"dt21\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - datetime2
@@ -1320,9 +1465,12 @@ test_cases:
       - 3
       - null
 - name: Empty DATETIME2(2) column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "dt22") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row
-    "DATA_TYPE") (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"dt22\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - datetime2
@@ -1334,9 +1482,12 @@ test_cases:
       - 3
       - null
 - name: Empty DATETIME2(3) column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "dt23") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row
-    "DATA_TYPE") (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"dt23\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - datetime2
@@ -1348,9 +1499,12 @@ test_cases:
       - 3
       - null
 - name: Empty DATETIME2(4) column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "dt24") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row
-    "DATA_TYPE") (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"dt24\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - datetime2
@@ -1362,9 +1516,12 @@ test_cases:
       - 3
       - null
 - name: Empty DATETIME2(5) column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "dt25") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row
-    "DATA_TYPE") (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"dt25\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - datetime2
@@ -1376,9 +1533,12 @@ test_cases:
       - 3
       - null
 - name: Empty DATETIME2(6) column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "dt26") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row
-    "DATA_TYPE") (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"dt26\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - datetime2
@@ -1390,9 +1550,12 @@ test_cases:
       - 3
       - null
 - name: Empty DATETIME2(7) column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "dt27") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row
-    "DATA_TYPE") (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"dt27\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - datetime2
@@ -1404,10 +1567,12 @@ test_cases:
       - 3
       - null
 - name: Empty DATETIME2 column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "dt2default") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME")
-    (row "DATA_TYPE") (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row
-    "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"dt2default\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - datetime2
@@ -1419,9 +1584,12 @@ test_cases:
       - 3
       - null
 - name: Empty DATETIMEOFFSET(0) column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "dto0") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row
-    "DATA_TYPE") (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"dto0\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - datetimeoffset
@@ -1433,9 +1601,12 @@ test_cases:
       - null
       - null
 - name: Empty DATETIMEOFFSET(1) column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "dto1") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row
-    "DATA_TYPE") (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"dto1\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - datetimeoffset
@@ -1447,9 +1618,12 @@ test_cases:
       - null
       - null
 - name: Empty DATETIMEOFFSET(2) column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "dto2") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row
-    "DATA_TYPE") (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"dto2\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - datetimeoffset
@@ -1461,9 +1635,12 @@ test_cases:
       - null
       - null
 - name: Empty DATETIMEOFFSET(3) column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "dto3") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row
-    "DATA_TYPE") (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"dto3\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - datetimeoffset
@@ -1475,9 +1652,12 @@ test_cases:
       - null
       - null
 - name: Empty DATETIMEOFFSET(4) column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "dto4") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row
-    "DATA_TYPE") (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"dto4\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - datetimeoffset
@@ -1489,9 +1669,12 @@ test_cases:
       - null
       - null
 - name: Empty DATETIMEOFFSET(5) column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "dto5") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row
-    "DATA_TYPE") (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"dto5\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - datetimeoffset
@@ -1503,9 +1686,12 @@ test_cases:
       - null
       - null
 - name: Empty DATETIMEOFFSET(6) column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "dto6") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row
-    "DATA_TYPE") (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"dto6\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - datetimeoffset
@@ -1517,9 +1703,12 @@ test_cases:
       - null
       - null
 - name: Empty DATETIMEOFFSET(7) column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "dto7") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row
-    "DATA_TYPE") (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"dto7\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - datetimeoffset
@@ -1531,10 +1720,12 @@ test_cases:
       - null
       - null
 - name: Empty DATETIMEOFFSET column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "dtodefault") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME")
-    (row "DATA_TYPE") (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row
-    "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"dtodefault\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - datetimeoffset
@@ -1546,10 +1737,12 @@ test_cases:
       - null
       - null
 - name: Empty VARCHAR(MAX) column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "unlimitedtext") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME")
-    (row "DATA_TYPE") (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row
-    "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"unlimitedtext\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - varchar
@@ -1561,10 +1754,12 @@ test_cases:
       - null
       - 0
 - name: Empty NVARCHAR(MAX) column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "unlimitednational") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME")
-    (row "DATA_TYPE") (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row
-    "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"unlimitednational\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - nvarchar
@@ -1576,10 +1771,12 @@ test_cases:
       - null
       - 0
 - name: Empty VARBINARY(MAX) column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "unlimitedbytes") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME")
-    (row "DATA_TYPE") (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row
-    "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"unlimitedbytes\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - varbinary
@@ -1591,9 +1788,12 @@ test_cases:
       - null
       - 0
 - name: Empty TEXT column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "longtext") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row
-    "DATA_TYPE") (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"longtext\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - text
@@ -1605,10 +1805,12 @@ test_cases:
       - null
       - 2147483647
 - name: Empty NTEXT column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "longnational") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME")
-    (row "DATA_TYPE") (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row
-    "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"longnational\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - ntext
@@ -1620,10 +1822,12 @@ test_cases:
       - null
       - 2147483646
 - name: Empty IMAGE column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "longbytes") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME")
-    (row "DATA_TYPE") (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row
-    "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"longbytes\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - image
@@ -1635,10 +1839,12 @@ test_cases:
       - null
       - 2147483647
 - name: Empty DECIMAL(12,2) column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "coefficient") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME")
-    (row "DATA_TYPE") (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row
-    "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"coefficient\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - decimal
@@ -1650,10 +1856,12 @@ test_cases:
       - null
       - null
 - name: Empty NUMERIC(38,4) column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "widecoefficient") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME")
-    (row "DATA_TYPE") (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row
-    "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"widecoefficient\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - numeric
@@ -1665,9 +1873,12 @@ test_cases:
       - null
       - null
 - name: Empty MONEY column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "cash") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row
-    "DATA_TYPE") (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"cash\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - money
@@ -1679,10 +1890,12 @@ test_cases:
       - null
       - null
 - name: Empty SMALLMONEY column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "smallcash") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME")
-    (row "DATA_TYPE") (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row
-    "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"smallcash\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - smallmoney
@@ -1694,9 +1907,12 @@ test_cases:
       - null
       - null
 - name: Empty UNIQUEIDENTIFIER column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "guid") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row
-    "DATA_TYPE") (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"guid\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - uniqueidentifier
@@ -1708,10 +1924,12 @@ test_cases:
       - null
       - null
 - name: Empty BINARY(4) column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "fixedbytes") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME")
-    (row "DATA_TYPE") (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row
-    "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"fixedbytes\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - binary
@@ -1723,9 +1941,12 @@ test_cases:
       - null
       - 4
 - name: Empty VARBINARY(9) column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "bytes") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row
-    "DATA_TYPE") (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"bytes\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - varbinary
@@ -1737,9 +1958,12 @@ test_cases:
       - null
       - 9
 - name: Empty NVARCHAR(10) column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "national") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row
-    "DATA_TYPE") (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"national\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - nvarchar
@@ -1751,10 +1975,12 @@ test_cases:
       - null
       - 20
 - name: Empty NCHAR(5) column keeps its driver contract
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "nationalfixed") (list "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME")
-    (row "DATA_TYPE") (row "PRECISION") (row "LENGTH") (row "SCALE") (row "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB") (row
-    "CHAR_OCTET_LENGTH")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"nationalfixed\") (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"\
+    LENGTH\") (row \"SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\") (row \"CHAR_OCTET_LENGTH\")))))\n"
   expect:
     result:
     - - nchar
@@ -1766,9 +1992,12 @@ test_cases:
       - null
       - 10
 - name: Legacy calendar columns retain version two identifiers
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "dt2%") (list "ODBCVer" 2)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "DATA_TYPE") (row
-    "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"dt2%\") (list \"ODBCVer\" 2)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"DATA_TYPE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\"\
+    )))))\n"
   expect:
     result:
     - - 11
@@ -1799,9 +2028,12 @@ test_cases:
       - 9
       - 3
 - name: Legacy clock t% keeps its dedicated driver type code
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "t%") (list "ODBCVer" 2)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "DATA_TYPE") (row "SQL_DATA_TYPE")
-    (row "SQL_DATETIME_SUB")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"t%\") (list \"ODBCVer\" 2)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"DATA_TYPE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\"\
+    )))))\n"
   expect:
     result:
     - - -154
@@ -1832,9 +2064,12 @@ test_cases:
       - -154
       - null
 - name: Legacy clock dto% keeps its dedicated driver type code
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "driver_type_matrix")
-    (list "column_name" "dto%") (list "ODBCVer" 2)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "DATA_TYPE") (row
-    "SQL_DATA_TYPE") (row "SQL_DATETIME_SUB")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+    \ \"driver_type_matrix\") (list \"column_name\" \"dto%\") (list \"ODBCVer\" 2)) nil nil __fixture_metadata_tx))))))\
+    \ (map (r \"rows\") (lambda (row) (list (row \"DATA_TYPE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\"\
+    )))))\n"
   expect:
     result:
     - - -155
@@ -1865,9 +2100,12 @@ test_cases:
       - -155
       - null
 - name: National nvarchar appears in the declaration type catalog
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_datatype_info_100" (list (list "data_type" -9) (list
-    "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row "DATA_TYPE") (row "PRECISION") (row
-    "LITERAL_PREFIX") (row "LITERAL_SUFFIX") (row "CREATE_PARAMS")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_datatype_info_100\" (list (list\
+    \ \"data_type\" -9) (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx)))))) (map (r \"rows\") (lambda (row)\
+    \ (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"LITERAL_PREFIX\") (row \"LITERAL_SUFFIX\"\
+    ) (row \"CREATE_PARAMS\")))))\n"
   expect:
     result:
     - - nvarchar
@@ -1877,9 +2115,12 @@ test_cases:
       - ''''
       - length
 - name: National nchar appears in the declaration type catalog
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_datatype_info_100" (list (list "data_type" -8) (list
-    "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row "DATA_TYPE") (row "PRECISION") (row
-    "LITERAL_PREFIX") (row "LITERAL_SUFFIX") (row "CREATE_PARAMS")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_datatype_info_100\" (list (list\
+    \ \"data_type\" -8) (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx)))))) (map (r \"rows\") (lambda (row)\
+    \ (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"LITERAL_PREFIX\") (row \"LITERAL_SUFFIX\"\
+    ) (row \"CREATE_PARAMS\")))))\n"
   expect:
     result:
     - - nchar
@@ -1889,9 +2130,12 @@ test_cases:
       - ''''
       - length
 - name: Binary binary advertises hexadecimal literals
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_datatype_info_100" (list (list "data_type" -2) (list
-    "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row "DATA_TYPE") (row "PRECISION") (row
-    "LITERAL_PREFIX") (row "LITERAL_SUFFIX") (row "CREATE_PARAMS")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_datatype_info_100\" (list (list\
+    \ \"data_type\" -2) (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx)))))) (map (r \"rows\") (lambda (row)\
+    \ (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"LITERAL_PREFIX\") (row \"LITERAL_SUFFIX\"\
+    ) (row \"CREATE_PARAMS\")))))\n"
   expect:
     result:
     - - binary
@@ -1901,9 +2145,12 @@ test_cases:
       - null
       - length
 - name: Binary varbinary advertises hexadecimal literals
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_datatype_info_100" (list (list "data_type" -3) (list
-    "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row "DATA_TYPE") (row "PRECISION") (row
-    "LITERAL_PREFIX") (row "LITERAL_SUFFIX") (row "CREATE_PARAMS")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_datatype_info_100\" (list (list\
+    \ \"data_type\" -3) (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx)))))) (map (r \"rows\") (lambda (row)\
+    \ (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"LITERAL_PREFIX\") (row \"LITERAL_SUFFIX\"\
+    ) (row \"CREATE_PARAMS\")))))\n"
   expect:
     result:
     - - varbinary
@@ -1913,9 +2160,12 @@ test_cases:
       - null
       - length
 - name: Identifier type catalog exposes its declaration rather than runtime text
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_datatype_info_100" (list (list "data_type" -11) (list
-    "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row "DATA_TYPE") (row "PRECISION") (row
-    "LITERAL_PREFIX") (row "LITERAL_SUFFIX") (row "CREATE_PARAMS") (row "AUTO_INCREMENT")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_datatype_info_100\" (list (list\
+    \ \"data_type\" -11) (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx)))))) (map (r \"rows\") (lambda (row)\
+    \ (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"LITERAL_PREFIX\") (row \"LITERAL_SUFFIX\"\
+    ) (row \"CREATE_PARAMS\") (row \"AUTO_INCREMENT\")))))\n"
   expect:
     result:
     - - uniqueidentifier
@@ -1926,9 +2176,12 @@ test_cases:
       - null
       - null
 - name: Decimal family includes fixed scale currency declarations
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_datatype_info_100" (list (list "data_type" 3) (list "ODBCVer"
-    3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row "PRECISION") (row "MONEY") (row "MINIMUM_SCALE")
-    (row "MAXIMUM_SCALE") (row "NUM_PREC_RADIX")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_datatype_info_100\" (list (list\
+    \ \"data_type\" 3) (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx)))))) (map (r \"rows\") (lambda (row)\
+    \ (list (row \"TYPE_NAME\") (row \"PRECISION\") (row \"MONEY\") (row \"MINIMUM_SCALE\") (row \"MAXIMUM_SCALE\"\
+    ) (row \"NUM_PREC_RADIX\")))))\n"
   expect:
     result:
     - - decimal
@@ -1950,10 +2203,13 @@ test_cases:
       - 4
       - 10
 - name: Calendar date type info reports limits and driver identifiers
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_datatype_info_100" (list (list "data_type" 91) (list
-    "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row "DATA_TYPE") (row "PRECISION") (row
-    "LITERAL_PREFIX") (row "LITERAL_SUFFIX") (row "CREATE_PARAMS") (row "MINIMUM_SCALE") (row "MAXIMUM_SCALE") (row "SQL_DATA_TYPE")
-    (row "SQL_DATETIME_SUB") (row "AUTO_INCREMENT")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_datatype_info_100\" (list (list\
+    \ \"data_type\" 91) (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx)))))) (map (r \"rows\") (lambda (row)\
+    \ (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"LITERAL_PREFIX\") (row \"LITERAL_SUFFIX\"\
+    ) (row \"CREATE_PARAMS\") (row \"MINIMUM_SCALE\") (row \"MAXIMUM_SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\"\
+    ) (row \"AUTO_INCREMENT\")))))\n"
   expect:
     result:
     - - date
@@ -1968,10 +2224,13 @@ test_cases:
       - 1
       - null
 - name: Calendar time type info reports limits and driver identifiers
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_datatype_info_100" (list (list "data_type" -154) (list
-    "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row "DATA_TYPE") (row "PRECISION") (row
-    "LITERAL_PREFIX") (row "LITERAL_SUFFIX") (row "CREATE_PARAMS") (row "MINIMUM_SCALE") (row "MAXIMUM_SCALE") (row "SQL_DATA_TYPE")
-    (row "SQL_DATETIME_SUB") (row "AUTO_INCREMENT")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_datatype_info_100\" (list (list\
+    \ \"data_type\" -154) (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx)))))) (map (r \"rows\") (lambda (row)\
+    \ (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"LITERAL_PREFIX\") (row \"LITERAL_SUFFIX\"\
+    ) (row \"CREATE_PARAMS\") (row \"MINIMUM_SCALE\") (row \"MAXIMUM_SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\"\
+    ) (row \"AUTO_INCREMENT\")))))\n"
   expect:
     result:
     - - time
@@ -1986,10 +2245,13 @@ test_cases:
       - null
       - null
 - name: Calendar datetimeoffset type info reports limits and driver identifiers
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_datatype_info_100" (list (list "data_type" -155) (list
-    "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row "DATA_TYPE") (row "PRECISION") (row
-    "LITERAL_PREFIX") (row "LITERAL_SUFFIX") (row "CREATE_PARAMS") (row "MINIMUM_SCALE") (row "MAXIMUM_SCALE") (row "SQL_DATA_TYPE")
-    (row "SQL_DATETIME_SUB") (row "AUTO_INCREMENT")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_datatype_info_100\" (list (list\
+    \ \"data_type\" -155) (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx)))))) (map (r \"rows\") (lambda (row)\
+    \ (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"LITERAL_PREFIX\") (row \"LITERAL_SUFFIX\"\
+    ) (row \"CREATE_PARAMS\") (row \"MINIMUM_SCALE\") (row \"MAXIMUM_SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\"\
+    ) (row \"AUTO_INCREMENT\")))))\n"
   expect:
     result:
     - - datetimeoffset
@@ -2004,10 +2266,13 @@ test_cases:
       - null
       - null
 - name: Timestamp family retains ODBC version 3 contracts
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_datatype_info_100" (list (list "data_type" 93) (list
-    "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row "DATA_TYPE") (row "PRECISION") (row
-    "LITERAL_PREFIX") (row "LITERAL_SUFFIX") (row "CREATE_PARAMS") (row "MINIMUM_SCALE") (row "MAXIMUM_SCALE") (row "SQL_DATA_TYPE")
-    (row "SQL_DATETIME_SUB") (row "AUTO_INCREMENT")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_datatype_info_100\" (list (list\
+    \ \"data_type\" 93) (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx)))))) (map (r \"rows\") (lambda (row)\
+    \ (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"LITERAL_PREFIX\") (row \"LITERAL_SUFFIX\"\
+    ) (row \"CREATE_PARAMS\") (row \"MINIMUM_SCALE\") (row \"MAXIMUM_SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\"\
+    ) (row \"AUTO_INCREMENT\")))))\n"
   expect:
     result:
     - - datetime
@@ -2044,10 +2309,13 @@ test_cases:
       - 3
       - null
 - name: Timestamp family retains ODBC version 2 contracts
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_datatype_info_100" (list (list "data_type" 11) (list
-    "ODBCVer" 2)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row "DATA_TYPE") (row "PRECISION") (row
-    "LITERAL_PREFIX") (row "LITERAL_SUFFIX") (row "CREATE_PARAMS") (row "MINIMUM_SCALE") (row "MAXIMUM_SCALE") (row "SQL_DATA_TYPE")
-    (row "SQL_DATETIME_SUB") (row "AUTO_INCREMENT")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_datatype_info_100\" (list (list\
+    \ \"data_type\" 11) (list \"ODBCVer\" 2)) nil nil __fixture_metadata_tx)))))) (map (r \"rows\") (lambda (row)\
+    \ (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"LITERAL_PREFIX\") (row \"LITERAL_SUFFIX\"\
+    ) (row \"CREATE_PARAMS\") (row \"MINIMUM_SCALE\") (row \"MAXIMUM_SCALE\") (row \"SQL_DATA_TYPE\") (row \"SQL_DATETIME_SUB\"\
+    ) (row \"AUTO_INCREMENT\")))))\n"
   expect:
     result:
     - - datetime
@@ -2084,9 +2352,12 @@ test_cases:
       - 3
       - null
 - name: Long value text type info does not advertise ordinary comparisons
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_datatype_info_100" (list (list "data_type" -1) (list
-    "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row "DATA_TYPE") (row "PRECISION") (row
-    "LITERAL_PREFIX") (row "LITERAL_SUFFIX") (row "CREATE_PARAMS") (row "SEARCHABLE") (row "AUTO_INCREMENT")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_datatype_info_100\" (list (list\
+    \ \"data_type\" -1) (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx)))))) (map (r \"rows\") (lambda (row)\
+    \ (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"LITERAL_PREFIX\") (row \"LITERAL_SUFFIX\"\
+    ) (row \"CREATE_PARAMS\") (row \"SEARCHABLE\") (row \"AUTO_INCREMENT\")))))\n"
   expect:
     result:
     - - text
@@ -2098,9 +2369,12 @@ test_cases:
       - 1
       - null
 - name: Long value ntext type info does not advertise ordinary comparisons
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_datatype_info_100" (list (list "data_type" -10) (list
-    "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row "DATA_TYPE") (row "PRECISION") (row
-    "LITERAL_PREFIX") (row "LITERAL_SUFFIX") (row "CREATE_PARAMS") (row "SEARCHABLE") (row "AUTO_INCREMENT")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_datatype_info_100\" (list (list\
+    \ \"data_type\" -10) (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx)))))) (map (r \"rows\") (lambda (row)\
+    \ (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"LITERAL_PREFIX\") (row \"LITERAL_SUFFIX\"\
+    ) (row \"CREATE_PARAMS\") (row \"SEARCHABLE\") (row \"AUTO_INCREMENT\")))))\n"
   expect:
     result:
     - - ntext
@@ -2112,9 +2386,12 @@ test_cases:
       - 1
       - null
 - name: Long value image type info does not advertise ordinary comparisons
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_datatype_info_100" (list (list "data_type" -4) (list
-    "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME") (row "DATA_TYPE") (row "PRECISION") (row
-    "LITERAL_PREFIX") (row "LITERAL_SUFFIX") (row "CREATE_PARAMS") (row "SEARCHABLE") (row "AUTO_INCREMENT")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_datatype_info_100\" (list (list\
+    \ \"data_type\" -4) (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx)))))) (map (r \"rows\") (lambda (row)\
+    \ (list (row \"TYPE_NAME\") (row \"DATA_TYPE\") (row \"PRECISION\") (row \"LITERAL_PREFIX\") (row \"LITERAL_SUFFIX\"\
+    ) (row \"CREATE_PARAMS\") (row \"SEARCHABLE\") (row \"AUTO_INCREMENT\")))))\n"
   expect:
     result:
     - - image
@@ -2126,18 +2403,25 @@ test_cases:
       - 0
       - null
 - name: Complete declaration catalog is ordered by driver type code
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_datatype_info" (list (list "ODBCVer" 3)) nil nil nil)) (define
-    codes (map (r "rows") (lambda (row) (row "DATA_TYPE")))) (equal? codes (sort codes (lambda (left right) (< left right))))
-    )
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_datatype_info\" (list (list\
+    \ \"ODBCVer\" 3)) nil nil __fixture_metadata_tx)))))) (define codes (map (r \"rows\") (lambda (row) (row \"\
+    DATA_TYPE\")))) (equal? codes (sort codes (lambda (left right) (< left right)))) )\n"
   expect:
     result: true
 - name: Unsupported type codes have no synthetic fallback
-  scm: (begin (define r (tsql_metadata_result "memcp-tests" "sp_datatype_info_100" (list (list "data_type" 999) (list
-    "ODBCVer" 3)) nil nil nil)) (map (r "rows") (lambda (row) (list (row "TYPE_NAME")))))
+  scm: "(begin (define r (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+    \n\t(lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\
+    \t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_datatype_info_100\" (list (list\
+    \ \"data_type\" 999) (list \"ODBCVer\" 3)) nil nil __fixture_metadata_tx)))))) (map (r \"rows\") (lambda (row)\
+    \ (list (row \"TYPE_NAME\")))))\n"
   expect:
     result: []
 - name: Invalid driver catalog version fails explicitly
-  scm: (tsql_metadata_result "memcp-tests" "sp_datatype_info" (list (list "ODBCVer" 4)) nil nil nil)
+  scm: "(with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\n\t(lambda (__fixture_metadata_statement)\n\
+    \t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\t\t\t(lambda (__fixture_metadata_tx) (tsql_metadata_result\
+    \ \"memcp-tests\" \"sp_datatype_info\" (list (list \"ODBCVer\" 4)) nil nil __fixture_metadata_tx)))))\n"
   expect:
     error: true
 - name: Remove driver declaration matrix
