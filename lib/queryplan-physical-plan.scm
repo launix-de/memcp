@@ -8100,8 +8100,8 @@ until the caller has selected this physical alternative. */
 				(list (quote output_rows) output_rows)
 				(list (quote map_width) map_width)
 				(list (quote table_count) (count sources))
-				(list (quote offset) offset)
-				(list (quote limit) limit)
+				(list (quote offset) (coalesceNil offset_value 0))
+				(list (quote limit) (coalesceNil limit_value -1))
 				(list (quote limit_partition_columns) limit_partition_columns)
 				(list (quote cost) (planner_scan_join_order_cost
 					input_rows probe_rows joined_rows (count sources)
@@ -8119,10 +8119,10 @@ until the caller has selected this physical alternative. */
 		(define alias (source_alias src))
 		(define planning_session
 			(qassoc_get facts (quote physical_planning_session) nil))
-		(define offset (coalesceNil
-			(planner_literal_value offset_value planning_session) 0))
-		(define limit (coalesceNil
-			(planner_literal_value limit_value planning_session) -1))
+		/* Invocation controls are executable inputs, not optional cost
+		observations. An unknown compile-time value must retain its expression. */
+		(define offset (coalesceNil offset_value 0))
+		(define limit (coalesceNil limit_value -1))
 		(define target (if (< limit 0) -1 (+ offset limit)))
 		(define acceptance_probe_work_rows (coalesceNil
 			(probe_limit_work_rows limit planning_session)

@@ -2141,10 +2141,14 @@ running DP over a wide projection-only graph. */
 			(join_order_plan_with_cost pipeline_plan pipeline_cost) (car selected)))
 		(define chosen_entries (+ (cadr selected)
 			(if pipeline_wins (cadr pipeline_result) 0)))
+		/* An ordered search is one delivery alternative. An unavailable
+		property leaves the unrestricted join and final native sort eligible. */
 		(if (nil? chosen_plan)
-			(neumann_fail "join_reorder" (concat "SCM join ordering could not construct a connected plan: " (string (list nodes predicates result))))
+			(if (or (not (empty_list? (join_order_required_drivers required_drivers)))
+				(not (empty_list? (join_order_required_aliases required_drivers)))) nil
+				(neumann_fail "join_reorder" (concat "SCM join ordering could not construct a connected plan: " (string (list nodes predicates result)))))
 			(if (not (join_order_plan_satisfies_driver_property? chosen_plan required_drivers))
-				(neumann_fail "join_reorder" "costed join plan cannot preserve the required ORDER BY driver")
+				nil
 				(join_order_result (if (not (nil? functional_relation_plan))
 					(quote functional-relations)
 					(if pipeline_wins (quote pipeline-left-deep)
@@ -2506,10 +2510,10 @@ to the cost model, not to an adapter that overwrites unknown values. */
 			predicates
 			required_drivers
 			planning_session))
-		(qassoc_set planned (quote tree)
+		(if (nil? planned) nil (qassoc_set planned (quote tree)
 			(join_order_tree_with_predicates
 				(qassoc_get planned (quote tree) nil)
-				predicates)))))
+				predicates))))))
 
 (define join_optimizer_reorder_result (lambda (tree strategy dp_entries cost cardinality cost_components properties)
 	(list tree strategy dp_entries cost cardinality cost_components properties)))
@@ -2629,15 +2633,15 @@ the lowerer can cost it. */
 			(begin
 				(define planned (join_optimizer_plan_segment stage_catalog relation_units
 					sources sources default_alias graph (list driver) planning_session))
-				(define work (join_optimizer_ordered_driver_work
-					sources base_row_catalog filtered_row_catalog planned target))
-				(define candidate (list planned (car work)
-					driver))
-				(list (if (join_optimizer_ordered_driver_candidate_better? (car state) candidate)
-					candidate (car state))
-					(append (cadr state) (list (list driver
-						(qassoc_get (car work) (quote total_ns) nil)
-						(nth work 1) (nth work 2) (nth work 3)))))))
+				(if (nil? planned) state (begin
+					(define work (join_optimizer_ordered_driver_work
+						sources base_row_catalog filtered_row_catalog planned target))
+					(define candidate (list planned (car work) driver))
+					(list (if (join_optimizer_ordered_driver_candidate_better? (car state) candidate)
+						candidate (car state))
+						(append (cadr state) (list (list driver
+							(qassoc_get (car work) (quote total_ns) nil)
+							(nth work 1) (nth work 2) (nth work 3)))))))))
 			(list nil '())))))
 
 /* Streaming delivery can start with a proper ORDER prefix, then continue with
@@ -2672,21 +2676,22 @@ Do not change the general join memo's cardinality or cap an unbound relation. */
 				(begin
 					(define candidate (join_optimizer_plan_segment stages relation_units sources sources
 						default_alias graph (list (source_alias src)) planning_session))
-					(define ordered (join_optimizer_sources_for_order sources
-						(join_optimizer_tree_aliases (qassoc_get candidate (quote tree) nil))))
-					(define eligible (and (join_optimizer_left_deep? (qassoc_get best (quote tree) nil))
-						(and (join_optimizer_left_deep? (qassoc_get candidate (quote tree) nil))
-							(order_items_follow_join_tree? ordered default_alias (qb_order block) stages
-								(coalesceNil (qb_where block) true)))))
-					(if (not eligible) best
-						(begin
-							(define candidate_work (join_optimizer_streaming_order_work stages sources default_alias graph candidate planning_session))
-							(define best_work (join_optimizer_streaming_order_work stages sources default_alias graph best planning_session))
-							(define selected (if (< candidate_work best_work) candidate best))
-							(qassoc_set selected (quote streaming_order_costs)
-								(append (qassoc_get best (quote streaming_order_costs) '())
-									(list (list (join_optimizer_tree_first_alias (qassoc_get best (quote tree) nil)) best_work)
-										(list (source_alias src) candidate_work)))))))) planned)))))
+					(if (nil? candidate) best (begin
+						(define ordered (join_optimizer_sources_for_order sources
+							(join_optimizer_tree_aliases (qassoc_get candidate (quote tree) nil))))
+						(define eligible (and (join_optimizer_left_deep? (qassoc_get best (quote tree) nil))
+							(and (join_optimizer_left_deep? (qassoc_get candidate (quote tree) nil))
+								(order_items_follow_join_tree? ordered default_alias (qb_order block) stages
+									(coalesceNil (qb_where block) true)))))
+						(if (not eligible) best
+							(begin
+								(define candidate_work (join_optimizer_streaming_order_work stages sources default_alias graph candidate planning_session))
+								(define best_work (join_optimizer_streaming_order_work stages sources default_alias graph best planning_session))
+								(define selected (if (< candidate_work best_work) candidate best))
+								(qassoc_set selected (quote streaming_order_costs)
+									(append (qassoc_get best (quote streaming_order_costs) '())
+										(list (list (join_optimizer_tree_first_alias (qassoc_get best (quote tree) nil)) best_work)
+											(list (source_alias src) candidate_work)))))))))) planned)))))
 
 /* An ORDER BY prefix is a useful property, not a mandatory join driver.
 Compare its saved sort against an unrestricted join plus final materialization.
@@ -2705,13 +2710,13 @@ Both searches already register the same bounded statistics/parameter guards. */
 				(* rows width 8) 0 rows 0.5))
 			(define unordered_ns (+ (qassoc_get unordered (quote cost) 0)
 				(qassoc_get sort_cost (quote execution_ns) 0)))
-			(define ordered_ns (qassoc_get ordered (quote cost) 0))
-			(define use_sort (< unordered_ns ordered_ns))
+			(define ordered_ns (if (nil? ordered) nil (qassoc_get ordered (quote cost) 0)))
+			(define use_sort (or (nil? ordered) (< unordered_ns ordered_ns)))
 			(define selected (if use_sort
 				(qassoc_set (qassoc_set unordered (quote cost) unordered_ns) (quote cost_components)
 					(planner_cost_add (qassoc_get unordered (quote cost_components) '()) sort_cost rows 0.5)) ordered))
 			(list selected (list (list "chosen" (if use_sort "join_then_sort" "order_prefix"))
-				(list "selection" "cost") (list "ordered_join_ns" ordered_ns)
+				(list "selection" (if (nil? ordered) "required" "cost")) (list "ordered_join_ns" ordered_ns)
 				(list "unordered_join_ns" (qassoc_get unordered (quote cost) 0))
 				(list "sort_ns" (qassoc_get sort_cost (quote execution_ns) 0))
 				(list "sort_rows" rows) (list "sort_work" sort_work)))))))
@@ -2828,11 +2833,11 @@ Both searches already register the same bounded statistics/parameter guards. */
 					(join_optimizer_plan_segment stage_catalog relation_units
 						sources segment default_alias graph required_order_property planning_session)
 					(car ordered_choice)))
-				(define ordered_planned (if (empty_list? required_order_aliases)
+				(define ordered_planned (if (and (not (nil? complete_order_planned)) (empty_list? required_order_aliases))
 					(join_optimizer_prefix_order_alternative stage_catalog relation_units
 						sources default_alias graph block complete_order_planned planning_session)
 					complete_order_planned))
-				(define unordered_planned (if (empty_list? required_order_aliases) nil
+				(define unordered_planned (if (and (not (nil? ordered_planned)) (empty_list? required_order_aliases)) nil
 					(join_optimizer_plan_segment stage_catalog relation_units
 						sources segment default_alias graph '() planning_session)))
 				(define delivery (join_optimizer_order_delivery ordered_planned unordered_planned block))
