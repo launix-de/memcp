@@ -212,22 +212,30 @@ test_cases:
     - true
     - - - n
         - 1
-- name: True nil-original native groups unwind before reusing the invoker after denial
-  scm: "(begin\n\n  (define actor (newsession)) (actor \"username\" \"root\") (actor \"schema\" \"memcp-tests\")\n  (define\
-    \ cache (newcachemap))\n  (define state (newsession)) (state \"allow\" true) (state \"target_checks\" 0)\n  (define policy\
-    \ (lambda (database name write) (begin\n    (if (has? '(\"mcp_cr_target\" \"mcp_cr_other\") name) (begin\n      (state\
-    \ \"target_checks\" (+ (state \"target_checks\") 1))\n      (if (state \"allow\") true (error \"metadata policy denied\"\
-    ))) true))))\n  (define execute (lambda (formula actual_tx) (begin\n    (define out (newsession)) (out \"rows\" '())\n\
-    \    (sql_execute_formula actor actual_tx formula\n      (lambda (row) (out \"rows\" (append (out \"rows\") row))) (lambda\
-    \ args true) '())\n    (out \"rows\"))))\n  (define deny? (lambda (formula actual_tx) (try (lambda () (begin (execute\
-    \ formula actual_tx) false))\n    (lambda (failure) (match (concat failure) (regex \"metadata policy denied\" _) true\
-    \ _ (error failure))))))\n  (define actual_tx nil)\n  (define answer (try (lambda () (list true (begin\n    (define formula\
-    \ (cached_parse cache \"tsql\" (list parse_tsql) \"memcp-tests\" \"SELECT w.grp,COUNT(DISTINCT w.width) AS distinct_count,SUM(w.width)\
-    \ AS distinct_sum,MIN(w.width) AS lo,MAX(w.width) AS hi FROM (SELECT DISTINCT grp,COL_LENGTH(object_name,column_name)\
-    \ AS width FROM dbo.mcp_cr_driver) AS w GROUP BY w.grp ORDER BY w.grp\" policy \"same-policy-key\" actor false actual_tx))\n\
-    \    (define first (execute formula actual_tx))\n    (define warm (execute formula actual_tx))\n    (state \"allow\" false)\
-    \ (define denied (deny? formula actual_tx))\n    (state \"allow\" true)\n    (list first warm denied (execute formula\
-    \ actual_tx))\n  ))) (lambda (failure) (list false failure))))\n  nil\n  (if (car answer) (cadr answer) (error (cadr answer))))\n"
+- name: True nil-original native groups unwind before reuse after consumer failure
+  scm: "(begin\n\n  (define actor (newsession)) (actor \"username\" \"root\") (actor\
+    \ \"schema\" \"memcp-tests\")\n  (define cache (newcachemap))\n  (define state\
+    \ (newsession)) (state \"allow\" true) (state \"target_checks\" 0)\n  (define\
+    \ policy (lambda (database name write) true))\n  (define execute (lambda (formula\
+    \ actual_tx) (begin\n    (define out (newsession)) (out \"rows\" '())\n    (sql_execute_formula\
+    \ actor actual_tx formula\n      (lambda (row) (if (state \"allow\") (out \"rows\"\
+    \ (append (out \"rows\") row)) (error \"native group consumer failed\"))) (lambda\
+    \ args true) '())\n    (out \"rows\"))))\n  (define deny? (lambda (formula actual_tx)\
+    \ (try (lambda () (begin (execute formula actual_tx) false))\n    (lambda (failure)\
+    \ (match (concat failure) (regex \"native group consumer failed\" _) true _ (error\
+    \ failure))))))\n  (define actual_tx nil)\n  (define answer (try (lambda () (list\
+    \ true (begin\n    (define formula (cached_parse cache \"tsql\" (list parse_tsql)\
+    \ \"memcp-tests\" \"SELECT w.grp,COUNT(DISTINCT w.width) AS distinct_count,SUM(w.width)\
+    \ AS distinct_sum,MIN(w.width) AS lo,MAX(w.width) AS hi FROM (SELECT DISTINCT\
+    \ grp,CASE WHEN column_name=N'label' AND object_name=N'dbo.mcp_cr_target' THEN\
+    \ 18 WHEN column_name=N'label' AND object_name=N'dbo.mcp_cr_other' THEN 13 ELSE\
+    \ NULL END AS width FROM dbo.mcp_cr_driver) AS w GROUP BY w.grp ORDER BY w.grp\"\
+    \ policy \"same-policy-key\" actor false actual_tx))\n    (define first (execute\
+    \ formula actual_tx))\n    (define warm (execute formula actual_tx))\n    (state\
+    \ \"allow\" false) (define denied (deny? formula actual_tx))\n    (state \"allow\"\
+    \ true)\n    (list first warm denied (execute formula actual_tx))\n  ))) (lambda\
+    \ (failure) (list false failure))))\n  nil\n  (if (car answer) (cadr answer) (error\
+    \ (cadr answer))))\n"
   expect:
     result:
     - - - grp
@@ -343,6 +351,76 @@ test_cases:
     \  (query_result_reusable_using_stages? (list stage) stage)\n)"
   expect:
     result: true
+- name: Terminal native group HAVING prevents unused checked sort overflow
+  scm: "(begin\n\n  (define actor (newsession)) (actor \"username\" \"root\") (actor\
+    \ \"schema\" \"memcp-tests\")\n  (define cache (newcachemap))\n  (define state\
+    \ (newsession)) (state \"allow\" true) (state \"target_checks\" 0)\n  (define\
+    \ policy (lambda (database name write) (begin\n    (if (has? '(\"mcp_cr_target\"\
+    \ \"mcp_cr_other\") name) (begin\n      (state \"target_checks\" (+ (state \"\
+    target_checks\") 1))\n      (if (state \"allow\") true (error \"metadata policy\
+    \ denied\"))) true))))\n  (define execute (lambda (formula actual_tx) (begin\n\
+    \    (define out (newsession)) (out \"rows\" '())\n    (sql_execute_formula actor\
+    \ actual_tx formula\n      (lambda (row) (out \"rows\" (append (out \"rows\")\
+    \ row))) (lambda args true) '())\n    (out \"rows\"))))\n  (define deny? (lambda\
+    \ (formula actual_tx) (try (lambda () (begin (execute formula actual_tx) false))\n\
+    \    (lambda (failure) (match (concat failure) (regex \"metadata policy denied\"\
+    \ _) true _ (error failure))))))\n  (tx_begin_acid actor) (define actual_tx (actor\
+    \ \"__memcp_tx\"))\n  (define answer (try (lambda () (list true (begin\n    (define\
+    \ formula (cached_parse cache \"tsql\" (list parse_tsql) \"memcp-tests\" \"SELECT\
+    \ grp,SUM(COL_LENGTH(object_name,column_name)) AS total FROM dbo.mcp_cr_driver\
+    \ GROUP BY grp HAVING COUNT(COL_LENGTH(object_name,column_name))<0 ORDER BY CAST(SUM(COL_LENGTH(object_name,column_name))+2147483647\
+    \ AS INT),grp\" policy \"same-policy-key\" actor false actual_tx))\n    (define\
+    \ first (execute formula actual_tx))\n    (define warm (execute formula actual_tx))\n\
+    \    (state \"allow\" false) (define denied (deny? formula actual_tx))\n    (state\
+    \ \"allow\" true)\n    (list first warm denied (execute formula actual_tx))\n\
+    \  ))) (lambda (failure) (list false failure))))\n  (tx_rollback actor)\n  (if\
+    \ (car answer) (cadr answer) (error (cadr answer))))\n"
+  expect:
+    result:
+    - []
+    - []
+    - true
+    - []
+  setup:
+  - sql: INSERT INTO dbo.mcp_cr_driver VALUES(5,2,N'dbo.mcp_cr_other',N'label')
+  cleanup:
+  - sql: DELETE FROM dbo.mcp_cr_driver WHERE id=5
+- name: Admitted terminal native group reports checked sort overflow
+  scm: "(begin\n\n  (define actor (newsession)) (actor \"username\" \"root\") (actor\
+    \ \"schema\" \"memcp-tests\")\n  (define cache (newcachemap))\n  (define state\
+    \ (newsession)) (state \"allow\" true) (state \"target_checks\" 0)\n  (define\
+    \ policy (lambda (database name write) (begin\n    (if (has? '(\"mcp_cr_target\"\
+    \ \"mcp_cr_other\") name) (begin\n      (state \"target_checks\" (+ (state \"\
+    target_checks\") 1))\n      (if (state \"allow\") true (error \"metadata policy\
+    \ denied\"))) true))))\n  (define execute (lambda (formula actual_tx) (begin\n\
+    \    (define out (newsession)) (out \"rows\" '())\n    (sql_execute_formula actor\
+    \ actual_tx formula\n      (lambda (row) (out \"rows\" (append (out \"rows\")\
+    \ row))) (lambda args true) '())\n    (out \"rows\"))))\n  (define deny? (lambda\
+    \ (formula actual_tx) (try (lambda () (begin (execute formula actual_tx) false))\n\
+    \    (lambda (failure) (match (concat failure) (regex \"metadata policy denied\"\
+    \ _) true _ (error failure))))))\n  (tx_begin_acid actor) (define actual_tx (actor\
+    \ \"__memcp_tx\"))\n  (define answer (try (lambda () (list true (begin\n    (define\
+    \ formula (cached_parse cache \"tsql\" (list parse_tsql) \"memcp-tests\" \"SELECT\
+    \ grp,SUM(COL_LENGTH(object_name,column_name)) AS total FROM dbo.mcp_cr_driver\
+    \ GROUP BY grp HAVING COUNT(COL_LENGTH(object_name,column_name))>0 ORDER BY CAST(SUM(COL_LENGTH(object_name,column_name))+2147483647\
+    \ AS INT),grp\" policy \"same-policy-key\" actor false actual_tx))\n    (define\
+    \ first (execute formula actual_tx))\n    (define warm (execute formula actual_tx))\n\
+    \    (state \"allow\" false) (define denied (deny? formula actual_tx))\n    (state\
+    \ \"allow\" true)\n    (list first warm denied (execute formula actual_tx))\n\
+    \  ))) (lambda (failure) (list false failure))))\n  (tx_rollback actor)\n  (if\
+    \ (car answer) (cadr answer) (error (cadr answer))))\n"
+  expect:
+    error: true
+    contains: overflow
+  setup:
+  - sql: INSERT INTO dbo.mcp_cr_driver VALUES(5,2,N'dbo.mcp_cr_other',N'label')
+  cleanup:
+  - sql: DELETE FROM dbo.mcp_cr_driver WHERE id=5
+- name: Native descriptive input refuses absent original authority
+  scm: (describe_table nil "memcp-tests" "mcp_cr_target" true)
+  expect:
+    error: true
+    contains: schema description requires its active original transaction
 cleanup:
 - sql: DROP TABLE IF EXISTS dbo.mcp_cr_driver
 - sql: DROP TABLE IF EXISTS dbo.mcp_cr_target

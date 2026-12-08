@@ -320,12 +320,7 @@ packet to the enclosing query's explicit lifetime owner. */
 	(define keys (if (empty_list? (gs_keys stage)) '(1) (gs_keys stage)))
 	(map (coalesceNil order_items '()) (lambda (item)
 		(list (replace_group_order_expr (gs_input stage) (group_stage_input_alias stage)
-			"__runtime_group" keys (group_key_cols keys) stage (car item)) (cadr item)))))))
-(define runtime_group_order_supported? (lambda (stage order_items) (begin
-	(define src (list "__runtime_group" (group_stage_schema stage) ".runtime-group" false nil nil))
-	(reduce (runtime_group_order_items stage order_items) (lambda (supported item)
-		(and supported (not (nil? (direct_column_name_for_alias src
-			(sql_type_formula (list src) (car item))))))) true))))
+			(invocation_group_output_alias stage) keys (group_key_cols keys) stage (car item)) (cadr item)))))))
 (define lower_runtime_group_output (lambda (stage group_table fields order_items offset_value limit_value result_consumer) (begin
 	/* This carrier stores completed DISTINCT cardinalities, not value lists.
 	Publish that physical representation to every expression consumer. */
@@ -336,14 +331,15 @@ packet to the enclosing query's explicit lifetime owner. */
 	(define keys (if (empty_list? (gs_keys stage)) '(1) (gs_keys stage)))
 	(define key_names (group_key_cols keys))
 	(define collations (qassoc_get (gs_facts stage) 'group-value-collations '()))
-	(define helper_alias "__runtime_group")
+	(define helper_alias (invocation_group_output_alias stage))
 	(define helper_src (list helper_alias (group_stage_schema stage) ".runtime-group" false nil nil))
 	(define resolved_fields (map_assoc fields (lambda (_title expr) (canonical_column_expr_for_alias alias expr))))
 	(define replaced_fields (replace_group_fields_indexed src alias helper_alias keys key_names stage
 		(make_group_key_index keys (extract_assoc resolved_fields (lambda (_title expr) expr))) fields resolved_fields (group_projection_contract src stage group_aggregate_read_expr)))
 	(define replaced_having (replace_group_expr src alias helper_alias keys key_names stage
 		(coalesceNil (gs_having stage) true)))
-	(define replaced_order (runtime_group_order_items stage order_items))
+	(define replaced_order (map (runtime_group_order_items stage order_items) (lambda (item)
+		(list (group_order_physical_expr helper_alias (car item)) (cadr item)))))
 	(define filtercols (extract_columns_for_alias helper_src replaced_having))
 	(define mapcols (merge_unique (extract_assoc replaced_fields (lambda (_title expr) (extract_columns_for_alias helper_src expr)))))
 	(define ordercols (order_cols_for_alias helper_src replaced_order))
@@ -360,7 +356,8 @@ packet to the enclosing query's explicit lifetime owner. */
 		nil false)))
 	emit)))
 (define lower_runtime_rows_group_stage (lambda (catalog database stage fields order_items offset_value limit_value result_consumer)
-	(lower_runtime_group_relation catalog database stage '()
+	(lower_runtime_group_relation catalog database stage
+		(group_computed_order_exprs (map (runtime_group_order_items stage order_items) car))
 		(lambda (table _scope) (lower_runtime_group_output stage table fields order_items offset_value limit_value result_consumer)) false)))
 /* Physical carriers are lexical native handles. Their names and mutable
 lifetime resources never enter a logical source declaration or cache key. */

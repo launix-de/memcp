@@ -8806,11 +8806,10 @@ otherwise unnecessary one-entry associative group. */
 				membership_expr)))))
 (define lower_query_local_base_group_stage (lambda (stage fields order_items offset_value limit_value result_consumer)
 	(if (not (empty_list? (coalesceNil order_items '())))
-		(if (and (runtime_group_reducers_supported? (gs_aggregates stage))
-			(runtime_group_order_supported? stage order_items))
+		(if (runtime_group_materializer_supported? stage)
 			(lower_runtime_rows_group_stage (group_stage_lowering_catalog stage) (group_stage_schema stage) stage fields
 				order_items offset_value limit_value result_consumer)
-			(list 'error "query-local ordered grouping requires supported scalar reducers and direct completed-group sort columns"))
+			(list 'error "query-local ordered grouping requires supported scalar reducers"))
 		(empty_list? (gs_keys stage))
 		(lower_query_local_base_scalar_stage stage fields offset_value limit_value result_consumer)
 		(lower_direct_base_group_stage stage fields order_items offset_value limit_value result_consumer))))
