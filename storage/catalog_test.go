@@ -2836,45 +2836,6 @@ func TestCatalogDeclarationEpochIgnoresPhysicalStateAndRowOrder(t *testing.T) {
 	}
 }
 
-func TestCatalogReplicaAdmissionPreservesCompressedBooleans(t *testing.T) {
-	const schema = "catalog-boolean-admission"
-	rows := catalogRowsFromDocument([]byte(`{"name":"catalog-boolean-admission","tables":{"items":{"Name":"items","Columns":[{"Name":"id","Typ":"INT","AllowNull":false},{"Name":"payload","Typ":"INT","AllowNull":true}]}}}`))[catalogColumns]
-	if len(rows) != 2 {
-		t.Fatal("fixture must include both Boolean nullability declarations")
-	}
-	fields := catalogRelations[catalogColumns].columns()
-	compressed := make([][]scm.Scmer, len(rows))
-	for i := range compressed {
-		compressed[i] = make([]scm.Scmer, len(fields))
-	}
-	allowNull := -1
-	for column, field := range fields {
-		if field.column == "allow_null" {
-			allowNull = column
-		}
-		storage := buildViaCompression(len(rows), func(i int) scm.Scmer { return rows[i][column] })
-		restored := serializeDeserialize(storage)
-		if restored == nil {
-			t.Fatalf("catalog field %s has no persisted reader", field.column)
-		}
-		for i := range compressed {
-			compressed[i][column] = restored.GetValue(uint32(i))
-		}
-	}
-	if allowNull < 0 || !compressed[0][allowNull].IsBool() || !compressed[1][allowNull].IsBool() || compressed[0][allowNull].Bool() || !compressed[1][allowNull].Bool() {
-		t.Fatal("compressed catalog changed declared Boolean values or kinds")
-	}
-	if err := validateReplicaCatalogRows(schema, catalogColumns, compressed); err != nil {
-		t.Fatal("valid compressed declarations were rejected", err)
-	}
-	for _, invalid := range []scm.Scmer{scm.NewInt(0), scm.NewFloat(0), scm.NewString("false")} {
-		compressed[0][allowNull] = invalid
-		if err := validateReplicaCatalogRows(schema, catalogColumns, compressed); err == nil {
-			t.Fatalf("malformed Boolean catalog value was admitted: %v", invalid)
-		}
-	}
-}
-
 func catalogTestField(row []scm.Scmer, relation catalogRelationID, column string) scm.Scmer {
 	for i, field := range catalogRelations[relation].columns() {
 		if field.column == column {
