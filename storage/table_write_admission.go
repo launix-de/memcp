@@ -148,12 +148,16 @@ func (t *table) admitStatement(operation *nativeMutationOperation) (*statementTa
 // Only ordinary explicit private rows can borrow this existing writer entry.
 // Declaration and row-program snapshots are stable under that real entry;
 // enforcing programs and implicit/raw/scoped/distributed profiles retain the
-// original exclusive statement admission. No row or decision owner changes.
+// original exclusive statement admission. Private catalog/CREATE histories keep
+// that same endpoint lease even after earlier checked row work. No row or
+// decision owner changes.
 func (t *table) privateStatementWriter(operation *nativeMutationOperation) bool {
 	state, invocation := operation.state, operation.invocation
 	capability := t.writeAdmission.writers[state]
 	return operation.localOrigin && operation.statement != nil && operation.statement.schemaLease == nil &&
 		state.Mode == TxACID && !state.autoCommit && invocation.postAbort == nil && invocation.relationData == nil &&
+		state.catalogIdentity.Load() == nil && state.catalogIntents.Load() == nil && state.publicCatalog.Load() == nil &&
+		state.schemas.creationSource.Load() == nil &&
 		capability.leases != 0 && !capability.implicitStatement && !capability.unframedCallbacks &&
 		t.writeAdmission.declaration == nil && !t.ScopedSchema && t.dataOwner == nil && t.callerRelationScope() == nil &&
 		!t.isEphemeralQueryTable() && activeReplication(t.schema) == nil && !sharedClusterDatabase(t.schema.Name) &&
