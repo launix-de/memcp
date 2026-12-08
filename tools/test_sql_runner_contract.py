@@ -1990,6 +1990,22 @@ class SuiteIsolationContractTest(unittest.TestCase):
         self.assertEqual(runner.failed_critical, 1)
         self.assertEqual(post.call_count, 3)
 
+    def test_cleanup_resolves_each_sql_and_scm_operation_session(self) -> None:
+        for declaration, expected in (({}, "case-writer"),
+                                      ({"session_id": "other-writer"}, "other-writer"),
+                                      ({"session_id": ""}, "")):
+            with self.subTest(declaration=declaration):
+                runner = SQLTestRunner("http://localhost:1")
+                ok = SimpleNamespace(status_code=200, text="true", headers={})
+                with mock.patch.object(runner, "execute_sql", return_value=ok) as sql, \
+                        mock.patch("run_sql_tests.requests.post", return_value=ok) as scm:
+                    self.assertTrue(runner.run_cleanup([
+                        {"sql": "ROLLBACK", **declaration},
+                        {"scm": '(session "key" nil)', **declaration},
+                    ], "memcp-tests", session_id="case-writer"))
+                self.assertEqual(sql.call_args.kwargs["session_id"], expected)
+                self.assertEqual(scm.call_args.kwargs["headers"].get("X-Session-Id", ""), expected)
+
     def test_cleanup_keeps_sql_and_scm_session_bindings(self) -> None:
         runner = SQLTestRunner("http://localhost:1")
         ok = SimpleNamespace(status_code=200, text="true", headers={})
