@@ -1935,7 +1935,8 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 			(parser '((atom "DROP" true) (atom "CONSTRAINT" true) (define fk sql_identifier)) (lambda (id) '('sql_constraint_drop_result '('or '('dropforeignkey '('table schema false id false) fk) '('dropkey '('table schema false id false) fk)) fk false)))
 			(parser '((atom "DROP" true) (atom "PRIMARY" true) (atom "KEY" true)) (lambda (id) true))
 			(parser '((atom "DROP" true) (atom "INDEX" true) (define idx sql_identifier))
-				(lambda (id) (list (quote dropkey) (list (quote table) schema false id false) idx)))
+				(lambda (id) (list (quote sql_constraint_drop_result)
+					(list (quote dropkey) (list (quote table) schema false id false) idx) idx false)))
 			(parser '((atom "ADD" true) (?(atom "COLUMN" true))
 				(define col sql_identifier)
 				(define type sql_column_type)
@@ -2345,8 +2346,10 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 			(define target (or
 				(parser '((define schema2 sql_identifier) "." (define tbl sql_identifier)) '(schema2 tbl))
 				(parser (define tbl sql_identifier) '(nil tbl)))))
-			(match target '(schema2 tbl)
-				(list (quote dropkey) (list (quote table) (coalesce schema2 schema) false tbl false) idx)))
+			(match target '(schema2 tbl) (begin
+				(if policy (policy (coalesce schema2 schema) tbl true) true)
+				(list (quote sql_constraint_drop_result)
+					(list (quote dropkey) (list (quote table) (coalesce schema2 schema) false tbl false) idx) idx false))))
 
 		/* CREATE TRIGGER syntax */
 		/* body from sql_trigger_body is (raw_sql parsed_body) due to capture wrapper */
