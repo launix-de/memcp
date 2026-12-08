@@ -1119,6 +1119,31 @@ test_cases:
     \ (or (equal? (field \"flags\") 0) (equal? (field \"flags\") 1))))) true))"
   expect:
     result: true
+- name: View descriptor NULL bits follow declarations independently of read-only provenance
+  scm: (map (tds_describe "memcp-tests" "SELECT * FROM [ViewCatalog]" "" (newsession)) (lambda (field) (list (field
+    "name") (field "source") (field "flags") (field "user_type"))))
+  expect:
+    result:
+    - - Display Label
+      - null
+      - 1
+      - 0
+    - - Display Id
+      - null
+      - 0
+      - 0
+    - - Amount
+      - null
+      - 1
+      - 0
+    - - Enabled
+      - null
+      - 0
+      - 0
+    - - Day
+      - null
+      - 1
+      - 0
 - name: View key discovery invents no native constraints
   scm: "(empty_list? ((with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\n\t\
     (lambda (__fixture_metadata_statement)\n\t\t(__fixture_metadata_statement \"native metadata fixture\" false\n\

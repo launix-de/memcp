@@ -260,12 +260,7 @@ test_cases:
 - name: Timestamp synonym creates a generated binary column
   sql: CREATE TABLE dbo.tsql_timestamp_data (id INT,v TIMESTAMP)
 - name: Timestamp synonym preserves rowversion schema semantics
-  scm: |
-    (begin
-      (define col (find (tsql_get_schema "memcp-tests" "tsql_timestamp_data")
-        (lambda (candidate) (equal?? (candidate "Field") "v")) nil))
-      (if (and col (col "RowVersion") (equal? (col "Dimensions") '(8))
-        (equal? (col "SQLDeclaredType") "ROWVERSION")) true (error "timestamp became a temporal column")))
+  scm: "(with_query_request (newsession) nil 0 \"rowversion declaration fixture\" \"cursor-stability\"\n  (lambda (statement)\n    (statement \"rowversion declaration fixture\" false (lambda (tx) (begin\n      (define col (tsql_column_description \"memcp-tests\" \"tsql_timestamp_data\" \"v\" true nil tx))\n      (if (and col (equal?? (col \"RawType\") \"ROWVERSION\") (equal? (tsql_declared_byte_length col) 8))\n        true (error \"timestamp became a temporal column\")))))))\n"
   noncritical: true
 - name: Generated row versions advance on no-op update and reject stale optimistic writers
   scm: |
