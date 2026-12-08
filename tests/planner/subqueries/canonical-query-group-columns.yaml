@@ -106,6 +106,76 @@ test_cases:
         - id: 2
           enabled: 1
 
+  - name: mysql scalar projection without presence candidates keeps NULL and duplicate caller rows
+    syntax: mysql
+    sql: SELECT caller.id,(SELECT category.access_group FROM cqgc_categories category WHERE category.id=caller.id)
+      AS access_group FROM cqgc_nullable_callers caller ORDER BY CASE WHEN caller.id IS NULL THEN 1 ELSE 0 END,caller.id
+    expect:
+      rows: 5
+      data:
+      - id: 10
+        access_group: null
+      - id: 20
+        access_group: 7
+      - id: 20
+        access_group: 7
+      - id: 99
+        access_group: null
+      - id: null
+        access_group: null
+    setup:
+    - sql: DROP TABLE IF EXISTS cqgc_nullable_callers
+    - sql: CREATE TABLE cqgc_nullable_callers (id INT)
+    - sql: INSERT INTO cqgc_nullable_callers VALUES (10),(20),(20),(99),(NULL)
+    cleanup:
+    - sql: DROP TABLE IF EXISTS cqgc_nullable_callers
+  - name: postgresql scalar projection without presence candidates keeps NULL and duplicate caller rows
+    syntax: postgresql
+    sql: SELECT caller.id,(SELECT category.access_group FROM cqgc_categories category WHERE category.id=caller.id)
+      AS access_group FROM cqgc_nullable_callers caller ORDER BY CASE WHEN caller.id IS NULL THEN 1 ELSE 0 END,caller.id
+    expect:
+      rows: 5
+      data:
+      - id: 10
+        access_group: null
+      - id: 20
+        access_group: 7
+      - id: 20
+        access_group: 7
+      - id: 99
+        access_group: null
+      - id: null
+        access_group: null
+    setup:
+    - sql: DROP TABLE IF EXISTS cqgc_nullable_callers
+    - sql: CREATE TABLE cqgc_nullable_callers (id INT)
+    - sql: INSERT INTO cqgc_nullable_callers VALUES (10),(20),(20),(99),(NULL)
+    cleanup:
+    - sql: DROP TABLE IF EXISTS cqgc_nullable_callers
+  - name: tsql scalar projection without presence candidates keeps NULL and duplicate caller rows
+    syntax: tsql
+    sql: SELECT caller.id,(SELECT category.access_group FROM cqgc_categories category WHERE category.id=caller.id)
+      AS access_group FROM cqgc_nullable_callers caller ORDER BY CASE WHEN caller.id IS NULL THEN 1 ELSE 0 END,caller.id
+    expect:
+      rows: 5
+      data:
+      - id: 10
+        access_group: null
+      - id: 20
+        access_group: 7
+      - id: 20
+        access_group: 7
+      - id: 99
+        access_group: null
+      - id: null
+        access_group: null
+    setup:
+    - sql: DROP TABLE IF EXISTS cqgc_nullable_callers
+    - sql: CREATE TABLE cqgc_nullable_callers (id INT)
+    - sql: INSERT INTO cqgc_nullable_callers VALUES (10),(20),(20),(99),(NULL)
+    cleanup:
+    - sql: DROP TABLE IF EXISTS cqgc_nullable_callers
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS cqgc_items"
   - sql: "DROP TABLE IF EXISTS cqgc_categories"

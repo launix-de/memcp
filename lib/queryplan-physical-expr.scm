@@ -710,13 +710,16 @@ complete nested probe inside every candidate-row callback. */
 			eligible_stages
 			(begin
 				(define eligible_presence_stages (filter eligible_stages presence_probe_stage?))
-				(define semantic_signatures (stage_semantic_signature_index stage_catalog))
-				(filter eligible_presence_stages (lambda (stage)
+				/* No candidate consumes these signatures when the eligible set is empty. */
+				(if (empty_list? eligible_presence_stages) '()
 					(begin
-						(define signature (get_assoc semantic_signatures (gs_id stage)))
-						(equal? (count (filter stage_catalog (lambda (candidate)
-							(and (group_stage? candidate)
-								(equal? signature (get_assoc semantic_signatures (gs_id candidate))))))) 1)))))))))
+						(define semantic_signatures (stage_semantic_signature_index stage_catalog))
+						(filter eligible_presence_stages (lambda (stage)
+							(begin
+								(define signature (get_assoc semantic_signatures (gs_id stage)))
+								(equal? (count (filter stage_catalog (lambda (candidate)
+									(and (group_stage? candidate)
+										(equal? signature (get_assoc semantic_signatures (gs_id candidate))))))) 1)))))))))))
 
 /* A nested scalar probe can be reached from several projection and join
 callbacks for the same correlation key. Keep that exact value in the query
