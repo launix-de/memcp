@@ -20,6 +20,14 @@ setup:
   - sql: INSERT INTO cr_pg_child VALUES (1,1)
   - sql: INSERT INTO cr_keys VALUES (1,7)
   - sql: ALTER TABLE cr_mysql_child ADD CONSTRAINT cr_mysql_fk FOREIGN KEY (parent_id) REFERENCES cr_parent(id)
+  - sql: DROP TABLE IF EXISTS cr_index_alter
+  - sql: CREATE TABLE cr_index_alter (id INT PRIMARY KEY,value_id INT)
+  - sql: INSERT INTO cr_index_alter VALUES(1,7)
+  - sql: CREATE UNIQUE INDEX cr_unique_alter ON cr_index_alter(value_id)
+  - sql: DROP TABLE IF EXISTS cr_index_direct
+  - sql: CREATE TABLE cr_index_direct (id INT PRIMARY KEY,value_id INT)
+  - sql: INSERT INTO cr_index_direct VALUES(1,7)
+  - sql: CREATE UNIQUE INDEX cr_unique_direct ON cr_index_direct(value_id)
 test_cases:
   - name: MySQL foreign constraint enforces its original reference
     sql: INSERT INTO cr_mysql_child VALUES (2,99)
@@ -121,6 +129,73 @@ test_cases:
     syntax: psql
     sql: ALTER TABLE cr_keys DROP CONSTRAINT cr_unique
     expect: {error: true, contains: cr_unique}
+  - name: MySQL alter index exists and rejects a duplicate before removal
+    sql: INSERT INTO cr_index_alter VALUES(2,7)
+    expect:
+      error: true
+      contains: Duplicate
+  - name: MySQL alter index removal applies its native declaration
+    sql: ALTER TABLE cr_index_alter DROP INDEX cr_unique_alter
+    expect: {error: false}
+  - name: MySQL alter index removal changes duplicate enforcement
+    sql: INSERT INTO cr_index_alter VALUES(2,7)
+    expect:
+      affected_rows: 1
+  - name: MySQL alter index removal preserves all actual rows
+    sql: SELECT id,value_id FROM cr_index_alter ORDER BY id
+    expect:
+      rows: 2
+      data:
+      - id: 1
+        value_id: 7
+      - id: 2
+        value_id: 7
+  - name: MySQL alter repeated index removal reports the absent name
+    sql: ALTER TABLE cr_index_alter DROP INDEX cr_unique_alter
+    expect:
+      error: true
+      contains: cr_unique_alter
+  - name: MySQL direct index exists and rejects a duplicate before removal
+    sql: INSERT INTO cr_index_direct VALUES(2,7)
+    expect:
+      error: true
+      contains: Duplicate
+  - name: MySQL direct index removal applies its native declaration
+    sql: DROP INDEX cr_unique_direct ON cr_index_direct
+    expect: {error: false}
+  - name: MySQL direct index removal changes duplicate enforcement
+    sql: INSERT INTO cr_index_direct VALUES(2,7)
+    expect:
+      affected_rows: 1
+  - name: MySQL direct index removal preserves all actual rows
+    sql: SELECT id,value_id FROM cr_index_direct ORDER BY id
+    expect:
+      rows: 2
+      data:
+      - id: 1
+        value_id: 7
+      - id: 2
+        value_id: 7
+  - name: MySQL direct repeated index removal reports the absent name
+    sql: DROP INDEX cr_unique_direct ON cr_index_direct
+    expect:
+      error: true
+      contains: cr_unique_direct
+  - name: Standalone DROP INDEX records its exact frontend write request
+    scm: "(begin\n  (define seen (newsession)) (seen \"calls\" (list))\n  (define policy (lambda (database name write)\
+      \ (begin\n    (seen \"calls\" (append (seen \"calls\") (list database name write))) true)))\n  (parse_sql \"\
+      memcp-tests\" \"DROP INDEX absent_parse_index ON cr_keys\" policy (newsession) nil)\n  (seen \"calls\"))"
+    expect:
+      result:
+      - - memcp-tests
+        - cr_keys
+        - true
+  - name: Standalone DROP INDEX refuses a denied write before native effects
+    scm: "(try (lambda () (begin\n  (parse_sql \"memcp-tests\" \"DROP INDEX absent_parse_index ON cr_keys\"\n    (lambda\
+      \ (database name write) (if write (error \"drop-index-write-denied\") true)) (newsession) nil)\n  false)) (lambda\
+      \ (failure) (equal? failure \"drop-index-write-denied\")))"
+    expect:
+      result: true
 cleanup:
   - sql: "DELETE FROM system.access WHERE username='constraint_reader'"
   - sql: "DELETE FROM system.user WHERE username='constraint_reader'"
@@ -128,3 +203,5 @@ cleanup:
   - sql: DROP TABLE IF EXISTS cr_pg_child
   - sql: DROP TABLE IF EXISTS cr_keys
   - sql: DROP TABLE IF EXISTS cr_parent
+  - sql: DROP TABLE IF EXISTS cr_index_alter
+  - sql: DROP TABLE IF EXISTS cr_index_direct
