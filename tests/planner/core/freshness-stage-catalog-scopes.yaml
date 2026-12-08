@@ -133,6 +133,38 @@ test_cases:
   syntax: mysql
   sql: SELECT SUM(id) AS n FROM freshness_scope_rows
   expect: {rows: 1,data: [{n: 10}]}
+- name: UNION retains its own declared fresh input independently of branch values
+  scm: "(begin\n  (define leaf (make_query_block \"memcp-tests\" '() (list \"value\"\
+    \ 1) true nil nil nil nil nil '() '() '()))\n  (map (list true false) (lambda\
+    \ (fresh)\n    (query_requires_fresh_invocation?\n      (make_union_block 'all\
+    \ (list leaf leaf) '() nil nil (list (list 'fresh_invocation fresh))) nil false))))"
+  expect:
+    result:
+    - true
+    - false
+- name: Derived declaration freshness survives transparent source normalization
+  scm: "(begin\n  (define make (lambda (sources fields facts)\n    (make_query_block\
+    \ \"memcp-tests\" sources fields true nil nil nil nil nil '() '() facts)))\n \
+    \ (map (list true false) (lambda (fresh) (begin\n    (define inner (make '() (list\
+    \ \"value\" 1) (list (list 'fresh_invocation fresh))))\n    (define outer (make\
+    \ (list (list \"d\" \"memcp-tests\" inner false nil nil))\n      (list \"value\"\
+    \ (list 'get_column \"d\" false \"value\" false)) '()))\n    (query_requires_fresh_invocation?\
+    \ (untangle_query outer nil) nil false)))))\n"
+  expect:
+    result:
+    - true
+    - false
+- name: Nested UNION composition retains declared freshness through normalization
+  scm: "(begin\n  (define leaf (make_query_block \"memcp-tests\" '() (list \"value\"\
+    \ 1) true nil nil nil nil nil '() '() '()))\n  (map (list true false) (lambda\
+    \ (fresh) (begin\n    (define inner (make_union_block 'all (list leaf leaf) '()\
+    \ nil nil (list (list 'fresh_invocation fresh))))\n    (define outer (make_union_block\
+    \ 'all (list inner leaf) '() nil nil '()))\n    (query_requires_fresh_invocation?\
+    \ (untangle_query outer nil) nil false)))))"
+  expect:
+    result:
+    - true
+    - false
 cleanup:
 - syntax: mysql
   sql: DROP TABLE IF EXISTS freshness_scope_rows
