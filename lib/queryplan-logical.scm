@@ -6022,26 +6022,37 @@ base-table schema silently produces empty result metadata for derived.*. */
 					(list col (list (quote get_column) (source_alias src) false col false)))))
 				'())))))))
 
-(define expand_query_block_fields (lambda (sources fields)
+/* A qualified wildcard follows its nearest lexical source. An unqualified
+star never adds an enclosing query's columns to this block's export directory. */
+(define star_expr_qualified? (lambda (expression) (match expression
+	((symbol sql_compile_column) _compiler column) (star_expr_qualified? column)
+	((symbol get_column) alias _case "*" _column_case) (not (nil? alias))
+	_ false)))
+(define star_sources_in_scope (lambda (sources outer_sources expression)
+	(if (or (not (star_expr_qualified? expression))
+		(not (empty_list? (filter sources (lambda (source) (star_expr_matches_source? expression source))))))
+		sources outer_sources)))
+
+(define expand_query_block_fields (lambda (sources fields outer_sources)
 	(match (coalesceNil fields '())
 		(cons title (cons expr rest)) (begin
 			(if (star_expr? expr)
-				(merge (list (expand_star_for_sources sources expr) (expand_query_block_fields sources rest)))
-				(cons title (cons expr (expand_query_block_fields sources rest)))))
+				(merge (list (expand_star_for_sources (star_sources_in_scope sources outer_sources expr) expr) (expand_query_block_fields sources rest outer_sources)))
+				(cons title (cons expr (expand_query_block_fields sources rest outer_sources)))))
 		_ '())))
 
 /* Derived relations expose their projection, not every column of the base
 sources that replace them during logical flattening. Expand stars before the
 parent builds its binding catalog: the star marker is not an exported column.
 Keep that SQL scope available while nested queries are decorrelated. */
-(define logical_relation_fields (lambda (relation)
+(define logical_relation_fields (lambda (relation outer_sources)
 	(begin
 		(define normalized (normalize_query_ast relation))
 		(if (query_block? normalized)
-			(expand_query_block_fields (qb_sources normalized) (qb_fields normalized))
+			(expand_query_block_fields (qb_sources normalized) (qb_fields normalized) outer_sources)
 			(if (union_block? normalized)
 				(match (union_branches normalized)
-					(cons branch _rest) (logical_relation_fields branch)
+					(cons branch _rest) (logical_relation_fields branch outer_sources)
 					_ '())
 				'())))))
 
@@ -6065,7 +6076,7 @@ source alias is the stable identity consumed by all later planner phases. */
 				(table_function_columns relation)
 				(if (row_domain_relation? relation)
 					(row_domain_columns relation)
-					(binding_field_titles (logical_relation_fields relation))))))))
+					(binding_field_titles (logical_relation_fields relation '()))))))))
 
 /* A wildcard consumes the ordered public column directory, including columns
 which do not exist yet. Guard that declaration through the ordinary compile
@@ -6419,7 +6430,9 @@ subqueries and operator stages keep separate namespaces and canonical names. */
 					(or (query_block? bound_relation) (union_block? bound_relation)))
 					(sql_annotate_query_outputs bound_relation false) bound_relation)))
 			(define bound_entry (list (binding_entry_name entry) bound_source
-				(binding_entry_columns entry) (binding_entry_catalog_known? entry) (binding_entry_planning entry)))
+				(if (or (query_block? bound_relation) (union_block? bound_relation))
+					(binding_column_catalog (binding_source_columns bound_source)) (binding_entry_columns entry))
+				(binding_entry_catalog_known? entry) (binding_entry_planning entry)))
 			(cons
 				bound_entry
 				(bind_query_source_relations rest outer_scopes
@@ -6505,12 +6518,20 @@ subqueries and operator stages keep separate namespaces and canonical names. */
 		(cons head tail) (cons head (map tail (lambda (item) (bind_output_alias_refs fields item))))
 		_ expr)))
 
+/* Unqualified * exports only this block's local sources, in FROM order.
+A qualified wildcard has already resolved its lexical source identity; APPLY
+can therefore export a preceding source without exposing unrelated ancestors. */
+(define binding_star_sources (lambda (scopes exports expression)
+	(match expression
+		((symbol get_column) nil _case "*" _column_case) (map exports binding_entry_source)
+		_ (map (merge scopes) binding_entry_source))))
+
 (define bind_query_fields (lambda (fields scopes path all_strings index)
 	(match (coalesceNil fields '())
 		(cons title (cons ((symbol sql_compile_column) compiler column) rest))
 		(if (star_expr? column) (begin
 			(define bound (bind_query_expr scopes column path all_strings))
-			(define expanded (expand_star_for_sources (map (car scopes) binding_entry_source)
+			(define expanded (expand_star_for_sources (binding_star_sources scopes (car scopes) bound)
 				(list (quote sql_compile_column) compiler bound)))
 			(merge (list
 				(bind_query_fields expanded scopes path all_strings index)
@@ -6518,9 +6539,16 @@ subqueries and operator stages keep separate namespaces and canonical names. */
 			(cons title (cons (bind_query_expr scopes (list (quote sql_compile_column) compiler column)
 				(binding_path path "field" index) all_strings)
 				(bind_query_fields rest scopes path all_strings (+ index 1)))))
-		(cons title (cons expr rest)) (cons title (cons
-			(bind_query_expr scopes expr (binding_path path "field" index) all_strings)
-			(bind_query_fields rest scopes path all_strings (+ index 1))))
+		(cons title (cons expr rest))
+		(if (star_expr? expr) (begin
+			(define bound (bind_query_expr scopes expr path all_strings))
+			(define expanded (expand_star_for_sources (binding_star_sources scopes (car scopes) bound) bound))
+			(merge (list
+				(bind_query_fields expanded scopes path all_strings index)
+				(bind_query_fields rest scopes path all_strings (+ index 1)))))
+			(cons title (cons
+				(bind_query_expr scopes expr (binding_path path "field" index) all_strings)
+				(bind_query_fields rest scopes path all_strings (+ index 1)))))
 		_ '())))
 
 (define bind_query_order (lambda (items scopes fields alias_first path all_strings index)
@@ -6630,7 +6658,7 @@ Only flattenable FROM relations share the latter two with their parent. */
 				(begin
 					(define branches (bind_query_branches (union_branches normalized) outer_scopes path all_strings 0))
 					(define fields (match branches
-						(cons branch _rest) (logical_relation_fields branch)
+						(cons branch _rest) (logical_relation_fields branch '())
 						_ '()))
 					(make_union_block
 						(union_mode normalized)
@@ -7371,7 +7399,7 @@ names in projections, predicates, and correlated subqueries. */
 		(make_query_block
 			(qb_schema inner)
 			(qb_sources inner)
-			(logical_union_projection_with_titles canonical_fields (logical_relation_fields inner))
+			(logical_union_projection_with_titles canonical_fields (logical_relation_fields inner '()))
 			(qb_where inner)
 			(qb_group inner)
 			(qb_having inner)
@@ -7387,7 +7415,7 @@ names in projections, predicates, and correlated subqueries. */
 		(cons first_branch _rest) (begin
 			(define normalized (normalize_query_ast first_branch))
 			(if (query_block? normalized)
-				(logical_relation_fields normalized)
+				(logical_relation_fields normalized '())
 				(neumann_fail "untangle_query" "FROM UNION wrapper expects query-block branches")))
 		_ '())))
 

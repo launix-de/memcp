@@ -5519,8 +5519,8 @@ an ordered join pipeline against a selective join followed by sorting. */
 		(begin
 			(define first_branch (car (union_branches node)))
 			(define titles (projection_titles (expand_query_block_fields
-				(qb_sources first_branch) (qb_fields first_branch))))
-			(define fields (expand_query_block_fields (qb_sources branch) (qb_fields branch)))
+				(qb_sources first_branch) (qb_fields first_branch) '())))
+			(define fields (expand_query_block_fields (qb_sources branch) (qb_fields branch) '()))
 			(define positions (union_order_positions titles (union_order node)))
 			(define expressions (projection_exprs fields))
 			(if (not (equal? (count titles) (count expressions)))

@@ -1825,9 +1825,9 @@ conversion runs when the existing expression compiler resolves the operand. */
 	projection; a wildcard needs its actual native or derived declarations. */
 	(define recipes (map templates (lambda (branch)
 		(sql_bind_catalog_declarations (sql_expand_views branch policy tx) tx planning_session))))
-	(define fields (map recipes logical_relation_fields))
+	(define fields (map recipes (lambda (recipe) (logical_relation_fields recipe '()))))
 	(define original_fields (mapIndex templates (lambda (index branch)
-		(expand_query_block_fields (qb_sources (nth recipes index)) (qb_fields branch)))))
+		(expand_query_block_fields (qb_sources (nth recipes index)) (qb_fields branch) '()))))
 	(define width (intdiv (count (car fields)) 2))
 	(if (reduce fields (lambda (valid field) (and valid (equal? (count field) (* width 2)))) true)
 		true (error "UNION branch column count mismatch"))
@@ -2014,9 +2014,9 @@ dimensions are metadata only and are absent from the executable plan. */
 					(match (source_relation src)
 						((symbol query-block) _schema inner_sources fields _where _group _having _order _limit _offset _hidden _stages _facts)
 						(begin
-							(define inner_expression ((expand_query_block_fields inner_sources fields) bound_column))
 							(define inner_scope (merge (list inner_sources
 								(if (source_lateral? src) (source_prefix_for_alias sources (source_alias src)) '()))))
+							(define inner_expression ((expand_query_block_fields inner_sources fields inner_scope) bound_column))
 							/* Derived outputs consume the same declared conversion formula as
 							direct outputs, retaining the producer's permitted lateral scope.
 							Row values never supply result dimensions. */
@@ -2038,8 +2038,10 @@ column's editability, and an outer source remains nullable after binding. */
 			follow_derived (match (source_relation source)
 				((symbol query-block) _schema inner_sources fields _where _group _having _order _limit _offset _hidden _stages _facts)
 				(begin
-					(define expression ((expand_query_block_fields inner_sources fields) name))
-					(define origin (tsql_result_origin inner_sources (sql_expr_info inner_sources expression) true))
+					(define scope (merge (list inner_sources
+						(if (source_lateral? source) (source_prefix_for_alias sources (source_alias source)) '()))))
+					(define expression ((expand_query_block_fields inner_sources fields scope) name))
+					(define origin (tsql_result_origin scope (sql_expr_info scope expression) true))
 					(if (and origin (source_outer? source))
 						(list (car origin) (set_assoc (cadr origin) "Null" true)) origin))
 				_ nil)
@@ -2050,7 +2052,7 @@ native declaration is permitted only for its column catalog, never to infer
 editability or keys for a derived result. */
 (define tsql_result_entries (lambda (query follow_derived) (match query
 	((symbol query-block) _schema sources fields _where _group _having _order _limit _offset _hidden _stages _facts)
-	(extract_assoc (expand_query_block_fields sources fields) (lambda (name expression) (begin
+	(extract_assoc (expand_query_block_fields sources fields '()) (lambda (name expression) (begin
 		(define info (sql_expr_info sources expression))
 		(list name expression info (tsql_result_origin sources info follow_derived)))))
 	_ (error "unsupported result projection contract"))))
@@ -2792,10 +2794,11 @@ that context explicitly; stored views refuse this scalar before publication. */
 		'(id database relation _outer _join declarations) (list id database
 			(match relation
 				((symbol query-block) db sources fields condition group having order limit offset hidden stages facts)
-				/* Freeze exported contracts in the producer's lexical SQL scope.
-				The existing compiler callback disappears before physical lowering. */
+				/* Keep wildcard syntax until the common declaration capture and
+				name binder can expand it in the producer's actual SQL scope.
+				Scalar contracts freeze there before decorrelation moves them. */
 				(make_query_block db sources
-					(map_assoc (expand_query_block_fields sources fields) (lambda (_title expr)
+					(map_assoc fields (lambda (_title expr)
 						(if (star_expr? expr) expr
 							(list (quote sql_compile_expr) (quote car) expr))))
 					condition group having order limit offset hidden stages
@@ -2990,7 +2993,7 @@ that context explicitly; stored views refuse this scalar before publication. */
 					(define bound_sources (if (equal? kind "exports") sources
 						(map sources (lambda (source) (tsql_finalize_sources source source_kind bindings blocked)))))
 					(make_query_block db bound_sources
-						(if (equal? kind "exports") (expand_query_block_fields bound_sources fields)
+						(if (equal? kind "exports") (expand_query_block_fields bound_sources fields '())
 							(tsql_finalize_sources fields child_kind bindings blocked))
 						(tsql_finalize_sources condition child_kind bindings blocked)
 						(tsql_finalize_sources group child_kind bindings blocked)

@@ -319,7 +319,7 @@ heterogeneous branches require a frontend-assigned contract or casts. */
 	(begin
 		(define relation (normalize_query_ast relation))
 		(if (query_block? relation) (begin
-			(define fields (projection_exprs (expand_query_block_fields (qb_sources relation) (qb_fields relation))))
+			(define fields (projection_exprs (expand_query_block_fields (qb_sources relation) (qb_fields relation) outer_sources)))
 			(if (>= index (count fields)) (sql_info nil "any" nil)
 				(sql_expr_info (merge (list (qb_sources relation) outer_sources)) (nth fields index))))
 			(union_block? relation) (begin
@@ -348,7 +348,7 @@ This resolves metadata only; the logical planner still owns projection rewrite. 
 				'(_title info) info _ nil)
 			(get_assoc (coalesceNil declared '()) col nil)))
 		(define info (if (not (nil? contract)) contract (begin
-			(define titles (queryplan_result_titles relation))
+			(define titles (binding_field_titles (logical_relation_fields relation outer_sources)))
 			(define index (find (produceN (count titles)) (lambda (index)
 				(if col_ignorecase (equal?? (nth titles index) col) (equal? (nth titles index) col))) nil))
 			(if (nil? index) (sql_info nil "any" nil) (sql_projection_info_at relation index outer_sources)))))
@@ -805,7 +805,7 @@ O(k) for the k declared keys and never reads shard data or automatic indexes. */
 				(sql_type_lower_annotations (qb_hidden block)) (sql_type_lower_annotations (qb_stages block))
 				(qassoc_set (qassoc_set (qassoc_set (qb_facts block) (quote comparison-declarations) declarations) (quote comparison-contracts) mutation_contracts) (quote result-types)
 					(coalesceNil (qassoc_get (qb_facts block) (quote result-types) nil)
-						(map_assoc (expand_query_block_fields sources (qb_fields block))
+						(map_assoc (expand_query_block_fields sources (qb_fields block) '())
 							(lambda (rt_title rt_expr) (sql_type_result_descriptor all_sources rt_expr))))))))))
 
 /* Rewrite only paths containing frontend expression contracts. nil means
@@ -883,7 +883,7 @@ fields and ordering retain their executable formulas and declared contracts. */
 								info)))))
 					/* Keep each original expression next to its one resolved triple. The
 					pair is positional, so duplicate titles cannot select an earlier value. */
-					(define outputs (map_assoc (expand_query_block_fields sources (qb_fields block))
+					(define outputs (map_assoc (expand_query_block_fields sources (qb_fields block) '())
 						(lambda (_title expr) (list expr (expression_info expr)))))
 					(make_query_block (qb_schema block) sources
 						(if external_output

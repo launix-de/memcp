@@ -2569,7 +2569,7 @@ logical window-stage remains unchanged and contains no createcolumn artifact. */
 								(define facts (os_facts stage))
 								(define max_lag (window_offset_max_for_function stages "LAG"))
 								(define max_lead (window_offset_max_for_function stages "LEAD"))
-								(define fields (expand_query_block_fields (list src) (qb_fields block)))
+								(define fields (expand_query_block_fields (list src) (qb_fields block) '()))
 								(define condition (combine_where (qb_where block) (source_join_expr src)))
 								(define filtercols (merge_unique (list (extract_columns_for_alias src condition))))
 								(define fieldcols (merge_unique (extract_assoc fields (lambda (_title expr)
@@ -2677,7 +2677,7 @@ logical window-stage remains unchanged and contains no createcolumn artifact. */
 							(not (equal? (source_relation stage_src) (source_relation src))))
 							nil
 							(begin
-								(define fields (expand_query_block_fields (qb_sources block) (qb_fields block)))
+								(define fields (expand_query_block_fields (qb_sources block) (qb_fields block) '()))
 								(define condition (combine_where (qb_where block) (source_join_expr src)))
 								(define row_number_filter (extract_row_number_filter src col condition))
 								(if (expr_contains_driver_membership? condition)
@@ -2871,7 +2871,7 @@ kinds inherit the global aggregate consumer without expression-specific code. */
 						(cons (quote !begin) (merge (list
 							direct_prelude
 							(list (lower_direct_query_row_count_stage direct_stage
-								(expand_query_block_fields (qb_sources direct_core) (qb_fields direct_core))
+								(expand_query_block_fields (qb_sources direct_core) (qb_fields direct_core) '())
 								(qb_offset direct_core) (qb_limit direct_core)))
 							direct_postlude
 							(if (empty_list? direct_postlude) '() (list nil))))))
@@ -2971,7 +2971,7 @@ column expressions, without creating a temporary storage table. */
 			(if (or (not (empty_list? (qb_group block)))
 				(or (not (nil? (qb_having block))) (query_block_has_aggregates? block)))
 				(neumann_fail "build_queryplan" "aggregate over table function is not implemented") true)
-			(define fields (expand_query_block_fields (list src) (qb_fields block)))
+			(define fields (expand_query_block_fields (list src) (qb_fields block) '()))
 			(define row (quote __table_function_row))
 			(define condition (lower_table_function_expr src columns row
 				(combine_where (qb_where block) (source_join_expr src))))
@@ -5836,7 +5836,7 @@ columns cannot change group cardinality because the primary key is unique. */
 			(make_query_block
 				(qb_schema block)
 				(qb_sources block)
-				(expand_query_block_fields (qb_sources block) (qb_fields block))
+				(expand_query_block_fields (qb_sources block) (qb_fields block) '())
 				(qb_where block)
 				(merge_unique (list (qb_group block) dependency_keys))
 				(qb_having block)
@@ -6780,7 +6780,7 @@ mistaken for an index's candidate population. */
 		(define sort_units (if ordered 0 (* sort_width (membership_ordered_recset_sort_work matches))))
 		(list 1 visited
 			(* visited (count (extract_columns_for_alias src residual)))
-			(* output_rows (count (merge_unique (map (projection_exprs (expand_query_block_fields (qb_sources block) (qb_fields block)))
+			(* output_rows (count (merge_unique (map (projection_exprs (expand_query_block_fields (qb_sources block) (qb_fields block) '()))
 				(lambda (expr) (extract_columns_for_alias src expr))))))
 			(+ (* visited (qassoc_get work (quote operations) 0)) sort_units)
 			(* visited (qassoc_get work (quote broad_text_matches) 0))
@@ -6814,7 +6814,7 @@ scalar comparison work rather than an uncalibrated multiplier. */
 	(begin
 		(define src (car (qb_sources block)))
 		(define alias (source_alias src))
-		(define fields (expand_query_block_fields (qb_sources block) (qb_fields block)))
+		(define fields (expand_query_block_fields (qb_sources block) (qb_fields block) '()))
 		(define orders (coalesceNil (qb_order block) '()))
 		(define sortcols (scan_order_sort_columns_for_alias src orders))
 		(define mapcols (merge_unique (map (projection_exprs fields) (lambda (expr) (extract_columns_for_alias src expr)))))
@@ -6883,7 +6883,7 @@ scalar comparison work rather than an uncalibrated multiplier. */
 (define lower_single_source_scan_plan_core (lambda (block source_domain)
 	(begin
 		(define src (car (qb_sources block)))
-		(define fields (expand_query_block_fields (qb_sources block) (qb_fields block)))
+		(define fields (expand_query_block_fields (qb_sources block) (qb_fields block) '()))
 		(define grouped_block (expand_grouped_query_block block))
 		(if (not (or (source_is_base_table? src) (row_domain_relation? (source_relation src))))
 			(neumann_fail "build_queryplan" "single-source query-block lowering only supports base tables")
@@ -11126,7 +11126,7 @@ remain query-specific and are evaluated over the cached intermediate relation. *
 			(neumann_fail "build_queryplan" "physical prejoin requires distinct inner base tables with primary keys")
 			true)
 		(define sources (qb_sources block))
-		(define fields (expand_query_block_fields sources (qb_fields block)))
+		(define fields (expand_query_block_fields sources (qb_fields block) '()))
 		(define default_alias (qassoc_get (qb_facts block) (quote default_alias) (source_alias (car sources))))
 		(define table_name (prejoin_table_name block default_alias))
 		(define table_expr (list (quote table) (qb_schema block) false table_name false))
@@ -11151,7 +11151,7 @@ publishing shared cache values. Native table storage owns the final ordering. */
 (define prejoin_group_dependency_block (lambda (block)
 	(begin
 		(define sources (qb_sources block))
-		(define fields (expand_query_block_fields sources (qb_fields block)))
+		(define fields (expand_query_block_fields sources (qb_fields block) '()))
 		(define referenced (prejoin_columns_by_alias block fields))
 		/* Primary-key dependents are constant within each existing group. Carry
 		the requested values directly while retaining the same group cardinality. */
@@ -11168,7 +11168,7 @@ publishing shared cache values. Native table storage owns the final ordering. */
 
 (define prejoin_private_plan (lambda (block)
 	(begin
-		(define fields (expand_query_block_fields (qb_sources block) (qb_fields block)))
+		(define fields (expand_query_block_fields (qb_sources block) (qb_fields block) '()))
 		(define grouped (or (not (empty_list? (qb_group block)))
 			(or (not (nil? (qb_having block))) (query_block_has_aggregates? block))))
 		(define stage (if grouped (make_group_stage_for_query_block block) nil))
@@ -11246,7 +11246,7 @@ canonical prejoin remains the reusable warm-cache path. */
 			(source_alias (car (qb_sources block)))))
 		(define prejoin_relation (prejoin_table_name block default_alias))
 		(define direct_plan (lower_direct_query_group_stage stage
-			(expand_query_block_fields (qb_sources block) (qb_fields block))
+			(expand_query_block_fields (qb_sources block) (qb_fields block) '())
 			(qb_order block) (qb_offset block) (qb_limit block)))
 		(define prejoin_plan (lower_query_block_through_prejoin block))
 		(list (quote if)
@@ -11811,7 +11811,7 @@ physical decision and preserve its runtime recompile gate. */
 
 (define lower_multi_source_query_block (lambda (block)
 	(begin
-		(define fields (expand_query_block_fields (qb_sources block) (qb_fields block)))
+		(define fields (expand_query_block_fields (qb_sources block) (qb_fields block) '()))
 		(define grouped_block (expand_grouped_query_block block))
 		(if (or (not (empty_list? (qb_group block))) (or (not (nil? (qb_having block))) (query_block_has_aggregates? block)))
 			(begin
@@ -11823,7 +11823,7 @@ physical decision and preserve its runtime recompile gate. */
 					(if (physical_prejoin_supported? grouped_block)
 						(lower_cold_dominant_direct_join_group grouped_block group_stage)
 						(lower_direct_query_group_stage group_stage
-							(expand_query_block_fields (qb_sources grouped_block) (qb_fields grouped_block))
+							(expand_query_block_fields (qb_sources grouped_block) (qb_fields grouped_block) '())
 							(qb_order grouped_block) (qb_offset grouped_block) (qb_limit grouped_block)))
 					(if (physical_prejoin_supported? grouped_block)
 						(lower_query_block_through_prejoin grouped_block)
@@ -12404,7 +12404,7 @@ stars through the same catalog-aware path used by physical lowering. */
 		((symbol union_distinct) _branches _order _limit _offset)
 		(queryplan_result_titles (normalize_query_ast query))
 		((symbol query-block) _schema sources fields _where _group _having _order _limit _offset _hidden _stages _facts)
-		(projection_titles (expand_query_block_fields sources fields))
+		(projection_titles (expand_query_block_fields sources fields '()))
 		((symbol union-block) _mode branches _order _limit _offset facts)
 		(qassoc_get facts (quote result_titles) (match branches
 			(cons first_branch _rest) (queryplan_result_titles first_branch)
@@ -14814,7 +14814,7 @@ It is as stable as its symbolic form; other procedures remain unproven. */
 			(define driver_terms (filter local (lambda (term)
 				(not (expr_refs_sources? default_alias (list lookup) term)))))
 			(define lookup_terms (filter local (lambda (term) (not (contains? driver_terms term)))))
-			(define fields (expand_query_block_fields sources (qb_fields block)))
+			(define fields (expand_query_block_fields sources (qb_fields block) '()))
 			(define count_mode (and (equal? (count fields) 2)
 				(and (semijoin_count_field? (cadr fields))
 					(and (empty_list? (qb_group block)) (empty_list? (qb_order block))))))
@@ -14982,7 +14982,7 @@ wrap a plan with it. The SQL frontend then omits its independent count plan. */
 				(define columns (map (extract_columns_for_alias lookup (nth spec 4))
 					(lambda (col) (prejoin_column_name sources (source_alias lookup) col))))
 				(define declarations (prejoin_source_declarations complete
-					(expand_query_block_fields (qb_sources complete) (qb_fields complete))))
+					(expand_query_block_fields (qb_sources complete) (qb_fields complete) '())))
 				(define selected_columns (merge_unique (list (prejoin_primary_key_names (qb_sources complete)) columns)))
 				(define src (source_with_declarations src (physical_helper_declarations
 					(filter (declarations "columns") (lambda (column) (contains? selected_columns (column "Field"))))
