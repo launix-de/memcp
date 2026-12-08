@@ -71,28 +71,44 @@ test_cases:
         (map (produceN 2000) (lambda (i)
           (list (+ i 20001) (concat "delta-" (+ i 20001))))))
 
-  - name: "Killed scan releases all shard locks"
+  # Cancel only after entering the actual native scan callback under its read lease.
+  # A separate SQL COUNT can finish before KILL, especially with compiled execution.
+  - name: The actual scan callback consumes every row before cancellation control
+    scm: |-
+      (sql_with_statement (req "__session") (req "__session_state") (req "__query_seq")
+       "native scan control" (lambda (tx)
+        (scan tx (table "memcp-tests" false "rks_scan" false tx)
+         (list) (list) (list) (lambda () true) (list "id")
+         (lambda (acc id) (list (+ (car acc) 1) (+ (cadr acc) id)))
+         (list 0 0) (lambda (left right) (list (+ (car left) (car right)) (+ (cadr left) (cadr right)))))))
+    expect:
+      result:
+      - 800
+      - 320400
+  - name: Killed scan releases all shard locks
     steps:
-      - session_id: "rks-victim"
-        sql: "INSERT INTO rks_kill_ids VALUES (CONNECTION_ID())"
-      - session_id: "rks-victim"
-        sql: "SELECT COUNT(*) FROM rks_scan a, rks_scan b, rks_scan c"
-        background: true
-        expect:
-          error: true
-      - session_id: "rks-killer"
-        sql: "SELECT 1"
-      - session_id: "rks-killer"
-        sql: "SELECT KILL_QUERY(id) FROM rks_kill_ids LIMIT 1"
-      - wait_for_background: true
-      - session_id: "rks-check"
-        sql: "SELECT COUNT(*) AS cnt, SUM(id) AS checksum FROM rks_rows"
-        expect:
-          rows: 1
-          data:
-            - cnt: 22000
-              checksum: 242011000
-
+    - session_id: rks-victim
+      scm: |-
+        (sql_with_statement (req "__session") (req "__session_state") (req "__query_seq")
+         "native scan cancellation" (lambda (tx)
+          (scan tx (table "memcp-tests" false "rks_scan" false tx)
+           (list) (list) (list) (lambda () true) (list "id")
+           (lambda (acc id) (begin
+            (if (kill_query (tx_connection_id tx)) true
+             (error "active scan request was not registered for cancellation"))
+            (tx_check tx)
+            (+ acc id)))
+           0 +)))
+      expect:
+        error: true
+        contains: context canceled
+    - session_id: rks-check
+      sql: SELECT COUNT(*) AS cnt, SUM(id) AS checksum FROM rks_rows
+      expect:
+        rows: 1
+        data:
+        - cnt: 22000
+          checksum: 242011000
   - name: "Rebuild immediately after query cancellation"
     scm: '(rebuild (table "memcp-tests" false "rks_rows" false) true false)'
     timeout: 20
