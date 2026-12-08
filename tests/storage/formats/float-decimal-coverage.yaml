@@ -1069,3 +1069,4 @@ cleanup:
 
   - sql: DROP TABLE IF EXISTS fdc_exact_fraction
   - sql: DROP TABLE IF EXISTS fdc_exact_integral
+  - sql: "DROP TABLE IF EXISTS codec_native_boolean"
