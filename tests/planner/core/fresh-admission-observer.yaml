@@ -1,7 +1,6 @@
 # Copyright (C) 2026 MemCP Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# PRIVATE, UNEXECUTED; proposed path tests/planner/core/fresh-admission-observer.yaml
 metadata:
   version: '1.0'
   description: Admission diagnostics preserve raw SQL truth semantics and complete caller effects
@@ -9,25 +8,26 @@ setup:
 - sql: DROP TABLE IF EXISTS fao_rows
 - sql: CREATE TABLE fao_rows(id INT PRIMARY KEY,value INT)
 - sql: INSERT INTO fao_rows VALUES(1,10),(2,20)
+- scm: (begin (import (concat __CWD__ "/tests/planner/core/fixtures/admission-kernels.scm")) true)
 cleanup:
 - sql: DROP TABLE IF EXISTS fao_rows
 test_cases:
 - name: Nil eligibility still prepares the false producer and evaluates the true guard once
   critical: true
   max_time: 5
-  scm: "(begin\n  (define request (newsession))\n  (request \"e\" 0) (request \"p\" 0) (request \"g\" 0) (request \"program\"\
-    \ 0)\n  (request \"rows\" (list)) (request \"sentinel\" 73)\n  (define eligibility (lambda (session tx resultrow resultfields)\
-    \ (begin\n    (session \"e\" (+ (session \"e\") 1)) nil)))\n  (define guard (lambda (session tx resultrow resultfields)\
-    \ (begin\n    (session \"g\" (+ (session \"g\") 1))\n    (if (equal? (session \"p\") 1) true (error \"preparation-order-lost\"\
-    )))))\n  (define program (lambda (session tx resultrow resultfields) (begin\n    (session \"program\" (+ (session \"program\"\
-    ) 1)) (resultrow (list 31 47)))))\n  (define producer (list 'begin\n    (list 'session \"p\" (list '+ (list 'session \"\
-    p\") 1)) false))\n  (define variant (list guard program (list (list \"observer-control-input\" producer 0))\n    (list\
-    \ (list 'source_eligibility eligibility))))\n  (define observer (newsession))\n  (define matched (sql_queryplan_matching_variant\
-    \ (list variant) request nil\n    (lambda (row) (request \"rows\" (append (request \"rows\") row)))\n    (lambda args\
-    \ true) nil observer))\n\n  (list (nil? matched) (request \"e\") (request \"p\") (request \"g\")\n    (request \"program\"\
-    ) (request \"rows\") (request \"sentinel\") (coalesceNil (observer \"eligibility_nil\") false)\n    (coalesceNil (observer\
-    \ \"eligibility_false\") false)\n    (coalesceNil (observer \"guard_nil\") false)\n    (coalesceNil (observer \"guard_truth\"\
-    ) false)\n    (coalesceNil (observer \"map_started\") false)\n    (coalesceNil (observer \"map_completed\") false)))\n"
+  scm: "(begin\n  (define observer (newsession))\n  (define request (newsession))\n  (request \"e\" 0) (request \"p\" 0) (request\
+    \ \"g\" 0) (request \"program\" 0)\n  (request \"rows\" (list)) (request \"sentinel\" 73)\n  (define eligibility (lambda\
+    \ (session tx resultrow resultfields) (begin\n    (session \"e\" (+ (session \"e\") 1)) nil)))\n  (define guard (lambda\
+    \ (session tx resultrow resultfields) (begin\n    (session \"g\" (+ (session \"g\") 1))\n    (if (equal? (session \"p\"\
+    ) 1) true (error \"preparation-order-lost\")))))\n  (define program (lambda (session tx resultrow resultfields) (begin\n\
+    \    (session \"program\" (+ (session \"program\") 1)) (resultrow (list 31 47)))))\n  (define producer (list 'begin\n\
+    \    (list 'session \"p\" (list '+ (list 'session \"p\") 1)) false))\n  (define variant (__fao_make_variant guard program\
+    \ producer eligibility observer))\n  (define matched (sql_queryplan_matching_variant (list variant) request nil\n    (lambda\
+    \ (row) (request \"rows\" (append (request \"rows\") row)))\n    (lambda args true) nil (list)))\n\n  (list (nil? matched)\
+    \ (request \"e\") (request \"p\") (request \"g\")\n    (request \"program\") (request \"rows\") (request \"sentinel\"\
+    ) (coalesceNil (observer \"eligibility_nil\") false)\n    (coalesceNil (observer \"eligibility_false\") false)\n    (coalesceNil\
+    \ (observer \"guard_nil\") false)\n    (coalesceNil (observer \"guard_truth\") false)\n    (coalesceNil (observer \"map_started\"\
+    ) false)\n    (coalesceNil (observer \"map_completed\") false)))\n"
   expect:
     result:
     - true
@@ -46,19 +46,19 @@ test_cases:
 - name: False eligibility skips every preparation guard and program effect
   critical: true
   max_time: 5
-  scm: "(begin\n  (define request (newsession))\n  (request \"e\" 0) (request \"p\" 0) (request \"g\" 0) (request \"program\"\
-    \ 0)\n  (request \"rows\" (list)) (request \"sentinel\" 73)\n  (define eligibility (lambda (session tx resultrow resultfields)\
-    \ (begin\n    (session \"e\" (+ (session \"e\") 1)) false)))\n  (define guard (lambda (session tx resultrow resultfields)\
-    \ (begin\n    (session \"g\" (+ (session \"g\") 1))\n    (if (equal? (session \"p\") 1) true (error \"preparation-order-lost\"\
-    )))))\n  (define program (lambda (session tx resultrow resultfields) (begin\n    (session \"program\" (+ (session \"program\"\
-    ) 1)) (resultrow (list 31 47)))))\n  (define producer (list 'begin\n    (list 'session \"p\" (list '+ (list 'session \"\
-    p\") 1)) false))\n  (define variant (list guard program (list (list \"observer-control-input\" producer 0))\n    (list\
-    \ (list 'source_eligibility eligibility))))\n  (define observer (newsession))\n  (define matched (sql_queryplan_matching_variant\
-    \ (list variant) request nil\n    (lambda (row) (request \"rows\" (append (request \"rows\") row)))\n    (lambda args\
-    \ true) nil observer))\n\n  (list (nil? matched) (request \"e\") (request \"p\") (request \"g\")\n    (request \"program\"\
-    ) (request \"rows\") (request \"sentinel\") (coalesceNil (observer \"eligibility_nil\") false)\n    (coalesceNil (observer\
-    \ \"eligibility_false\") false)\n    (coalesceNil (observer \"guard_nil\") false)\n    (coalesceNil (observer \"guard_truth\"\
-    ) false)\n    (coalesceNil (observer \"map_started\") false)\n    (coalesceNil (observer \"map_completed\") false)))\n"
+  scm: "(begin\n  (define observer (newsession))\n  (define request (newsession))\n  (request \"e\" 0) (request \"p\" 0) (request\
+    \ \"g\" 0) (request \"program\" 0)\n  (request \"rows\" (list)) (request \"sentinel\" 73)\n  (define eligibility (lambda\
+    \ (session tx resultrow resultfields) (begin\n    (session \"e\" (+ (session \"e\") 1)) false)))\n  (define guard (lambda\
+    \ (session tx resultrow resultfields) (begin\n    (session \"g\" (+ (session \"g\") 1))\n    (if (equal? (session \"p\"\
+    ) 1) true (error \"preparation-order-lost\")))))\n  (define program (lambda (session tx resultrow resultfields) (begin\n\
+    \    (session \"program\" (+ (session \"program\") 1)) (resultrow (list 31 47)))))\n  (define producer (list 'begin\n\
+    \    (list 'session \"p\" (list '+ (list 'session \"p\") 1)) false))\n  (define variant (__fao_make_variant guard program\
+    \ producer eligibility observer))\n  (define matched (sql_queryplan_matching_variant (list variant) request nil\n    (lambda\
+    \ (row) (request \"rows\" (append (request \"rows\") row)))\n    (lambda args true) nil (list)))\n\n  (list (nil? matched)\
+    \ (request \"e\") (request \"p\") (request \"g\")\n    (request \"program\") (request \"rows\") (request \"sentinel\"\
+    ) (coalesceNil (observer \"eligibility_nil\") false)\n    (coalesceNil (observer \"eligibility_false\") false)\n    (coalesceNil\
+    \ (observer \"guard_nil\") false)\n    (coalesceNil (observer \"guard_truth\") false)\n    (coalesceNil (observer \"map_started\"\
+    ) false)\n    (coalesceNil (observer \"map_completed\") false)))\n"
   expect:
     result:
     - true
@@ -77,19 +77,19 @@ test_cases:
 - name: Nil guard refuses after one complete preparation without program effects
   critical: true
   max_time: 5
-  scm: "(begin\n  (define request (newsession))\n  (request \"e\" 0) (request \"p\" 0) (request \"g\" 0) (request \"program\"\
-    \ 0)\n  (request \"rows\" (list)) (request \"sentinel\" 73)\n  (define eligibility (lambda (session tx resultrow resultfields)\
-    \ (begin\n    (session \"e\" (+ (session \"e\") 1)) true)))\n  (define guard (lambda (session tx resultrow resultfields)\
-    \ (begin\n    (session \"g\" (+ (session \"g\") 1))\n    (if (equal? (session \"p\") 1) nil (error \"preparation-order-lost\"\
-    )))))\n  (define program (lambda (session tx resultrow resultfields) (begin\n    (session \"program\" (+ (session \"program\"\
-    ) 1)) (resultrow (list 31 47)))))\n  (define producer (list 'begin\n    (list 'session \"p\" (list '+ (list 'session \"\
-    p\") 1)) false))\n  (define variant (list guard program (list (list \"observer-control-input\" producer 0))\n    (list\
-    \ (list 'source_eligibility eligibility))))\n  (define observer (newsession))\n  (define matched (sql_queryplan_matching_variant\
-    \ (list variant) request nil\n    (lambda (row) (request \"rows\" (append (request \"rows\") row)))\n    (lambda args\
-    \ true) nil observer))\n\n  (list (nil? matched) (request \"e\") (request \"p\") (request \"g\")\n    (request \"program\"\
-    ) (request \"rows\") (request \"sentinel\") (coalesceNil (observer \"eligibility_nil\") false)\n    (coalesceNil (observer\
-    \ \"eligibility_false\") false)\n    (coalesceNil (observer \"guard_nil\") false)\n    (coalesceNil (observer \"guard_truth\"\
-    ) false)\n    (coalesceNil (observer \"map_started\") false)\n    (coalesceNil (observer \"map_completed\") false)))\n"
+  scm: "(begin\n  (define observer (newsession))\n  (define request (newsession))\n  (request \"e\" 0) (request \"p\" 0) (request\
+    \ \"g\" 0) (request \"program\" 0)\n  (request \"rows\" (list)) (request \"sentinel\" 73)\n  (define eligibility (lambda\
+    \ (session tx resultrow resultfields) (begin\n    (session \"e\" (+ (session \"e\") 1)) true)))\n  (define guard (lambda\
+    \ (session tx resultrow resultfields) (begin\n    (session \"g\" (+ (session \"g\") 1))\n    (if (equal? (session \"p\"\
+    ) 1) nil (error \"preparation-order-lost\")))))\n  (define program (lambda (session tx resultrow resultfields) (begin\n\
+    \    (session \"program\" (+ (session \"program\") 1)) (resultrow (list 31 47)))))\n  (define producer (list 'begin\n\
+    \    (list 'session \"p\" (list '+ (list 'session \"p\") 1)) false))\n  (define variant (__fao_make_variant guard program\
+    \ producer eligibility observer))\n  (define matched (sql_queryplan_matching_variant (list variant) request nil\n    (lambda\
+    \ (row) (request \"rows\" (append (request \"rows\") row)))\n    (lambda args true) nil (list)))\n\n  (list (nil? matched)\
+    \ (request \"e\") (request \"p\") (request \"g\")\n    (request \"program\") (request \"rows\") (request \"sentinel\"\
+    ) (coalesceNil (observer \"eligibility_nil\") false)\n    (coalesceNil (observer \"eligibility_false\") false)\n    (coalesceNil\
+    \ (observer \"guard_nil\") false)\n    (coalesceNil (observer \"guard_truth\") false)\n    (coalesceNil (observer \"map_started\"\
+    ) false)\n    (coalesceNil (observer \"map_completed\") false)))\n"
   expect:
     result:
     - true
@@ -108,19 +108,19 @@ test_cases:
 - name: False guard refuses after one complete preparation without program effects
   critical: true
   max_time: 5
-  scm: "(begin\n  (define request (newsession))\n  (request \"e\" 0) (request \"p\" 0) (request \"g\" 0) (request \"program\"\
-    \ 0)\n  (request \"rows\" (list)) (request \"sentinel\" 73)\n  (define eligibility (lambda (session tx resultrow resultfields)\
-    \ (begin\n    (session \"e\" (+ (session \"e\") 1)) true)))\n  (define guard (lambda (session tx resultrow resultfields)\
-    \ (begin\n    (session \"g\" (+ (session \"g\") 1))\n    (if (equal? (session \"p\") 1) false (error \"preparation-order-lost\"\
-    )))))\n  (define program (lambda (session tx resultrow resultfields) (begin\n    (session \"program\" (+ (session \"program\"\
-    ) 1)) (resultrow (list 31 47)))))\n  (define producer (list 'begin\n    (list 'session \"p\" (list '+ (list 'session \"\
-    p\") 1)) false))\n  (define variant (list guard program (list (list \"observer-control-input\" producer 0))\n    (list\
-    \ (list 'source_eligibility eligibility))))\n  (define observer (newsession))\n  (define matched (sql_queryplan_matching_variant\
-    \ (list variant) request nil\n    (lambda (row) (request \"rows\" (append (request \"rows\") row)))\n    (lambda args\
-    \ true) nil observer))\n\n  (list (nil? matched) (request \"e\") (request \"p\") (request \"g\")\n    (request \"program\"\
-    ) (request \"rows\") (request \"sentinel\") (coalesceNil (observer \"eligibility_nil\") false)\n    (coalesceNil (observer\
-    \ \"eligibility_false\") false)\n    (coalesceNil (observer \"guard_nil\") false)\n    (coalesceNil (observer \"guard_truth\"\
-    ) false)\n    (coalesceNil (observer \"map_started\") false)\n    (coalesceNil (observer \"map_completed\") false)))\n"
+  scm: "(begin\n  (define observer (newsession))\n  (define request (newsession))\n  (request \"e\" 0) (request \"p\" 0) (request\
+    \ \"g\" 0) (request \"program\" 0)\n  (request \"rows\" (list)) (request \"sentinel\" 73)\n  (define eligibility (lambda\
+    \ (session tx resultrow resultfields) (begin\n    (session \"e\" (+ (session \"e\") 1)) true)))\n  (define guard (lambda\
+    \ (session tx resultrow resultfields) (begin\n    (session \"g\" (+ (session \"g\") 1))\n    (if (equal? (session \"p\"\
+    ) 1) false (error \"preparation-order-lost\")))))\n  (define program (lambda (session tx resultrow resultfields) (begin\n\
+    \    (session \"program\" (+ (session \"program\") 1)) (resultrow (list 31 47)))))\n  (define producer (list 'begin\n\
+    \    (list 'session \"p\" (list '+ (list 'session \"p\") 1)) false))\n  (define variant (__fao_make_variant guard program\
+    \ producer eligibility observer))\n  (define matched (sql_queryplan_matching_variant (list variant) request nil\n    (lambda\
+    \ (row) (request \"rows\" (append (request \"rows\") row)))\n    (lambda args true) nil (list)))\n\n  (list (nil? matched)\
+    \ (request \"e\") (request \"p\") (request \"g\")\n    (request \"program\") (request \"rows\") (request \"sentinel\"\
+    ) (coalesceNil (observer \"eligibility_nil\") false)\n    (coalesceNil (observer \"eligibility_false\") false)\n    (coalesceNil\
+    \ (observer \"guard_nil\") false)\n    (coalesceNil (observer \"guard_truth\") false)\n    (coalesceNil (observer \"map_started\"\
+    ) false)\n    (coalesceNil (observer \"map_completed\") false)))\n"
   expect:
     result:
     - true
@@ -139,19 +139,19 @@ test_cases:
 - name: Admitted values and original context execute unchanged with an observer
   critical: true
   max_time: 5
-  scm: "(begin\n  (define request (newsession))\n  (request \"e\" 0) (request \"p\" 0) (request \"g\" 0) (request \"program\"\
-    \ 0)\n  (request \"rows\" (list)) (request \"sentinel\" 73)\n  (define eligibility (lambda (session tx resultrow resultfields)\
-    \ (begin\n    (session \"e\" (+ (session \"e\") 1)) true)))\n  (define guard (lambda (session tx resultrow resultfields)\
-    \ (begin\n    (session \"g\" (+ (session \"g\") 1))\n    (if (equal? (session \"p\") 1) true (error \"preparation-order-lost\"\
-    )))))\n  (define program (lambda (session tx resultrow resultfields) (begin\n    (session \"program\" (+ (session \"program\"\
-    ) 1)) (resultrow (list 31 47)))))\n  (define producer (list 'begin\n    (list 'session \"p\" (list '+ (list 'session \"\
-    p\") 1)) false))\n  (define variant (list guard program (list (list \"observer-control-input\" producer 0))\n    (list\
-    \ (list 'source_eligibility eligibility))))\n  (define observer (newsession))\n  (define matched (sql_queryplan_matching_variant\
-    \ (list variant) request nil\n    (lambda (row) (request \"rows\" (append (request \"rows\") row)))\n    (lambda args\
-    \ true) nil observer))\n  (if (nil? matched) (error \"expected-admission\")\n    (sql_queryplan_apply_input (sql_queryplan_program_kernel\
-    \ (car matched)) (car matched)\n      request nil (lambda (row) (request \"rows\" (append (request \"rows\") row)))\n\
-    \      (lambda args true) (cadr matched)))\n  (list (identical? (car matched) variant) (nil? (cadr matched))\n    (request\
-    \ \"e\") (request \"p\") (request \"g\") (request \"program\")\n    (request \"rows\") (request \"sentinel\")))\n"
+  scm: "(begin\n  (define observer (newsession))\n  (define request (newsession))\n  (request \"e\" 0) (request \"p\" 0) (request\
+    \ \"g\" 0) (request \"program\" 0)\n  (request \"rows\" (list)) (request \"sentinel\" 73)\n  (define eligibility (lambda\
+    \ (session tx resultrow resultfields) (begin\n    (session \"e\" (+ (session \"e\") 1)) true)))\n  (define guard (lambda\
+    \ (session tx resultrow resultfields) (begin\n    (session \"g\" (+ (session \"g\") 1))\n    (if (equal? (session \"p\"\
+    ) 1) true (error \"preparation-order-lost\")))))\n  (define program (lambda (session tx resultrow resultfields) (begin\n\
+    \    (session \"program\" (+ (session \"program\") 1)) (resultrow (list 31 47)))))\n  (define producer (list 'begin\n\
+    \    (list 'session \"p\" (list '+ (list 'session \"p\") 1)) false))\n  (define variant (__fao_make_variant guard program\
+    \ producer eligibility observer))\n  (define matched (sql_queryplan_matching_variant (list variant) request nil\n    (lambda\
+    \ (row) (request \"rows\" (append (request \"rows\") row)))\n    (lambda args true) nil (list)))\n  (if (nil? matched)\
+    \ (error \"expected-admission\")\n    ((cadr matched) request nil\n      (lambda (row) (request \"rows\" (append (request\
+    \ \"rows\") row)))\n      (lambda args true) nil (list)))\n  (list (identical? matched variant) (not (sql_queryplan_input_profiled?\
+    \ matched))\n    (request \"e\") (request \"p\") (request \"g\") (request \"program\")\n    (request \"rows\") (request\
+    \ \"sentinel\")))\n"
   expect:
     result:
     - true
@@ -166,18 +166,17 @@ test_cases:
 - name: Nil observer preserves admitted values and all caller effects
   critical: true
   max_time: 5
-  scm: "(begin\n  (define request (newsession))\n  (request \"e\" 0) (request \"p\" 0) (request \"g\" 0) (request \"program\"\
-    \ 0)\n  (request \"rows\" (list)) (request \"sentinel\" 73)\n  (define eligibility (lambda (session tx resultrow resultfields)\
-    \ (begin\n    (session \"e\" (+ (session \"e\") 1)) true)))\n  (define guard (lambda (session tx resultrow resultfields)\
-    \ (begin\n    (session \"g\" (+ (session \"g\") 1))\n    (if (equal? (session \"p\") 1) true (error \"preparation-order-lost\"\
-    )))))\n  (define program (lambda (session tx resultrow resultfields) (begin\n    (session \"program\" (+ (session \"program\"\
-    ) 1)) (resultrow (list 31 47)))))\n  (define producer (list 'begin\n    (list 'session \"p\" (list '+ (list 'session \"\
-    p\") 1)) false))\n  (define variant (list guard program (list (list \"observer-control-input\" producer 0))\n    (list\
-    \ (list 'source_eligibility eligibility))))\n  (define observer nil)\n  (define matched (sql_queryplan_matching_variant\
-    \ (list variant) request nil\n    (lambda (row) (request \"rows\" (append (request \"rows\") row)))\n    (lambda args\
-    \ true) nil observer))\n  (if (nil? matched) (error \"expected-admission\")\n    (sql_queryplan_apply_input (sql_queryplan_program_kernel\
-    \ (car matched)) (car matched)\n      request nil (lambda (row) (request \"rows\" (append (request \"rows\") row)))\n\
-    \      (lambda args true) (cadr matched)))\n  (list (identical? (car matched) variant) (nil? (cadr matched))\n    (request\
+  scm: "(begin\n  (define observer nil)\n  (define request (newsession))\n  (request \"e\" 0) (request \"p\" 0) (request \"\
+    g\" 0) (request \"program\" 0)\n  (request \"rows\" (list)) (request \"sentinel\" 73)\n  (define eligibility (lambda (session\
+    \ tx resultrow resultfields) (begin\n    (session \"e\" (+ (session \"e\") 1)) true)))\n  (define guard (lambda (session\
+    \ tx resultrow resultfields) (begin\n    (session \"g\" (+ (session \"g\") 1))\n    (if (equal? (session \"p\") 1) true\
+    \ (error \"preparation-order-lost\")))))\n  (define program (lambda (session tx resultrow resultfields) (begin\n    (session\
+    \ \"program\" (+ (session \"program\") 1)) (resultrow (list 31 47)))))\n  (define producer (list 'begin\n    (list 'session\
+    \ \"p\" (list '+ (list 'session \"p\") 1)) false))\n  (define variant (__fao_make_variant guard program producer eligibility\
+    \ observer))\n  (define matched (sql_queryplan_matching_variant (list variant) request nil\n    (lambda (row) (request\
+    \ \"rows\" (append (request \"rows\") row)))\n    (lambda args true) nil (list)))\n  (if (nil? matched) (error \"expected-admission\"\
+    )\n    ((cadr matched) request nil\n      (lambda (row) (request \"rows\" (append (request \"rows\") row)))\n      (lambda\
+    \ args true) nil (list)))\n  (list (identical? matched variant) (not (sql_queryplan_input_profiled? matched))\n    (request\
     \ \"e\") (request \"p\") (request \"g\") (request \"program\")\n    (request \"rows\") (request \"sentinel\")))\n"
   expect:
     result:
@@ -193,17 +192,16 @@ test_cases:
 - name: Nil observer preserves a false guard and prevents every program effect
   critical: true
   max_time: 5
-  scm: "(begin\n  (define request (newsession))\n  (request \"e\" 0) (request \"p\" 0) (request \"g\" 0) (request \"program\"\
-    \ 0)\n  (request \"rows\" (list)) (request \"sentinel\" 73)\n  (define eligibility (lambda (session tx resultrow resultfields)\
-    \ (begin\n    (session \"e\" (+ (session \"e\") 1)) true)))\n  (define guard (lambda (session tx resultrow resultfields)\
-    \ (begin\n    (session \"g\" (+ (session \"g\") 1))\n    (if (equal? (session \"p\") 1) false (error \"preparation-order-lost\"\
-    )))))\n  (define program (lambda (session tx resultrow resultfields) (begin\n    (session \"program\" (+ (session \"program\"\
-    ) 1)) (resultrow (list 31 47)))))\n  (define producer (list 'begin\n    (list 'session \"p\" (list '+ (list 'session \"\
-    p\") 1)) false))\n  (define variant (list guard program (list (list \"observer-control-input\" producer 0))\n    (list\
-    \ (list 'source_eligibility eligibility))))\n  (define observer nil)\n  (define matched (sql_queryplan_matching_variant\
-    \ (list variant) request nil\n    (lambda (row) (request \"rows\" (append (request \"rows\") row)))\n    (lambda args\
-    \ true) nil observer))\n\n  (list (nil? matched) (request \"e\") (request \"p\") (request \"g\")\n    (request \"program\"\
-    ) (request \"rows\") (request \"sentinel\")))\n"
+  scm: "(begin\n  (define observer nil)\n  (define request (newsession))\n  (request \"e\" 0) (request \"p\" 0) (request \"\
+    g\" 0) (request \"program\" 0)\n  (request \"rows\" (list)) (request \"sentinel\" 73)\n  (define eligibility (lambda (session\
+    \ tx resultrow resultfields) (begin\n    (session \"e\" (+ (session \"e\") 1)) true)))\n  (define guard (lambda (session\
+    \ tx resultrow resultfields) (begin\n    (session \"g\" (+ (session \"g\") 1))\n    (if (equal? (session \"p\") 1) false\
+    \ (error \"preparation-order-lost\")))))\n  (define program (lambda (session tx resultrow resultfields) (begin\n    (session\
+    \ \"program\" (+ (session \"program\") 1)) (resultrow (list 31 47)))))\n  (define producer (list 'begin\n    (list 'session\
+    \ \"p\" (list '+ (list 'session \"p\") 1)) false))\n  (define variant (__fao_make_variant guard program producer eligibility\
+    \ observer))\n  (define matched (sql_queryplan_matching_variant (list variant) request nil\n    (lambda (row) (request\
+    \ \"rows\" (append (request \"rows\") row)))\n    (lambda args true) nil (list)))\n\n  (list (nil? matched) (request \"\
+    e\") (request \"p\") (request \"g\")\n    (request \"program\") (request \"rows\") (request \"sentinel\")))\n"
   expect:
     result:
     - true
@@ -216,19 +214,19 @@ test_cases:
 - name: Literal true shortcuts preserve complete values without applying discarded kernels
   critical: true
   max_time: 5
-  scm: "(begin\n  (define request (newsession))\n  (request \"e\" 0) (request \"p\" 0) (request \"g\" 0) (request \"program\"\
-    \ 0)\n  (request \"rows\" (list)) (request \"sentinel\" 73)\n  (define eligibility (lambda (session tx resultrow resultfields)\
-    \ (begin\n    (session \"e\" (+ (session \"e\") 1)) true)))\n  (define guard (lambda (session tx resultrow resultfields)\
-    \ (begin\n    (session \"g\" (+ (session \"g\") 1))\n    (if (equal? (session \"p\") 1) true (error \"preparation-order-lost\"\
-    )))))\n  (define program (lambda (session tx resultrow resultfields) (begin\n    (session \"program\" (+ (session \"program\"\
-    ) 1)) (resultrow (list 31 47)))))\n  (define producer (list 'begin\n    (list 'session \"p\" (list '+ (list 'session \"\
-    p\") 1)) false))\n  (define variant (list true program (list (list \"observer-control-input\" producer 0))\n    (list\
-    \ (list 'source_eligibility true))))\n  (define observer (newsession))\n  (define matched (sql_queryplan_matching_variant\
-    \ (list variant) request nil\n    (lambda (row) (request \"rows\" (append (request \"rows\") row)))\n    (lambda args\
-    \ true) nil observer))\n  (if (nil? matched) (error \"expected-admission\")\n    (sql_queryplan_apply_input (sql_queryplan_program_kernel\
-    \ (car matched)) (car matched)\n      request nil (lambda (row) (request \"rows\" (append (request \"rows\") row)))\n\
-    \      (lambda args true) (cadr matched)))\n  (list (identical? (car matched) variant) (nil? (cadr matched))\n    (request\
-    \ \"e\") (request \"p\") (request \"g\") (request \"program\")\n    (request \"rows\") (request \"sentinel\")))\n"
+  scm: "(begin\n  (define observer (newsession))\n  (define request (newsession))\n  (request \"e\" 0) (request \"p\" 0) (request\
+    \ \"g\" 0) (request \"program\" 0)\n  (request \"rows\" (list)) (request \"sentinel\" 73)\n  (define eligibility (lambda\
+    \ (session tx resultrow resultfields) (begin\n    (session \"e\" (+ (session \"e\") 1)) true)))\n  (define guard (lambda\
+    \ (session tx resultrow resultfields) (begin\n    (session \"g\" (+ (session \"g\") 1))\n    (if (equal? (session \"p\"\
+    ) 1) true (error \"preparation-order-lost\")))))\n  (define program (lambda (session tx resultrow resultfields) (begin\n\
+    \    (session \"program\" (+ (session \"program\") 1)) (resultrow (list 31 47)))))\n  (define producer (list 'begin\n\
+    \    (list 'session \"p\" (list '+ (list 'session \"p\") 1)) false))\n  (define variant (__fao_make_variant true program\
+    \ producer true observer))\n  (define matched (sql_queryplan_matching_variant (list variant) request nil\n    (lambda\
+    \ (row) (request \"rows\" (append (request \"rows\") row)))\n    (lambda args true) nil (list)))\n  (if (nil? matched)\
+    \ (error \"expected-admission\")\n    ((cadr matched) request nil\n      (lambda (row) (request \"rows\" (append (request\
+    \ \"rows\") row)))\n      (lambda args true) nil (list)))\n  (list (identical? matched variant) (not (sql_queryplan_input_profiled?\
+    \ matched))\n    (request \"e\") (request \"p\") (request \"g\") (request \"program\")\n    (request \"rows\") (request\
+    \ \"sentinel\")))\n"
   expect:
     result:
     - true
@@ -243,18 +241,18 @@ test_cases:
 - name: Original preparation failure preserves its error prior effects and skipped effects
   critical: true
   max_time: 5
-  scm: "(begin\n  (define request (newsession))\n  (request \"e\" 0) (request \"p\" 0) (request \"g\" 0) (request \"program\"\
-    \ 0)\n  (request \"rows\" (list)) (request \"sentinel\" 73)\n  (define eligibility (lambda (session tx resultrow resultfields)\
-    \ (begin\n    (session \"e\" (+ (session \"e\") 1)) true)))\n  (define guard (lambda (session tx resultrow resultfields)\
-    \ (begin\n    (session \"g\" (+ (session \"g\") 1))\n    (if (equal? (session \"p\") 1) false (error \"preparation-order-lost\"\
-    )))))\n  (define program (lambda (session tx resultrow resultfields) (begin\n    (session \"program\" (+ (session \"program\"\
-    ) 1)) (resultrow (list 31 47)))))\n  (define producer (list 'begin\n    (list 'session \"p\" (list '+ (list 'session \"\
-    p\") 1)) (list 'error \"observer-preparation-error\")))\n  (define variant (list guard program (list (list \"observer-control-input\"\
-    \ producer 0))\n    (list (list 'source_eligibility eligibility))))\n  (define observer (newsession))\n  (define failure\
-    \ (try (lambda () (begin\n    (sql_queryplan_matching_variant (list variant) request nil\n    (lambda (row) (request \"\
-    rows\" (append (request \"rows\") row)))\n    (lambda args true) nil observer) \"unexpected-success\")) (lambda (failure)\
-    \ (string failure))))\n  (list failure (request \"e\") (request \"p\") (request \"g\") (request \"program\")\n    (request\
-    \ \"rows\") (coalesceNil (observer \"map_started\") false)\n    (coalesceNil (observer \"map_completed\") false)))\n"
+  scm: "(begin\n  (define observer (newsession))\n  (define request (newsession))\n  (request \"e\" 0) (request \"p\" 0) (request\
+    \ \"g\" 0) (request \"program\" 0)\n  (request \"rows\" (list)) (request \"sentinel\" 73)\n  (define eligibility (lambda\
+    \ (session tx resultrow resultfields) (begin\n    (session \"e\" (+ (session \"e\") 1)) true)))\n  (define guard (lambda\
+    \ (session tx resultrow resultfields) (begin\n    (session \"g\" (+ (session \"g\") 1))\n    (if (equal? (session \"p\"\
+    ) 1) false (error \"preparation-order-lost\")))))\n  (define program (lambda (session tx resultrow resultfields) (begin\n\
+    \    (session \"program\" (+ (session \"program\") 1)) (resultrow (list 31 47)))))\n  (define producer (list 'begin\n\
+    \    (list 'session \"p\" (list '+ (list 'session \"p\") 1)) (list 'error \"observer-preparation-error\")))\n  (define\
+    \ variant (__fao_make_variant guard program producer eligibility observer))\n  (define failure (try (lambda () (begin\n\
+    \    (sql_queryplan_matching_variant (list variant) request nil\n    (lambda (row) (request \"rows\" (append (request\
+    \ \"rows\") row)))\n    (lambda args true) nil (list)) \"unexpected-success\")) (lambda (failure) (string failure))))\n\
+    \  (list failure (request \"e\") (request \"p\") (request \"g\") (request \"program\")\n    (request \"rows\") (coalesceNil\
+    \ (observer \"map_started\") false)\n    (coalesceNil (observer \"map_completed\") false)))\n"
   expect:
     result:
     - observer-preparation-error
@@ -268,18 +266,18 @@ test_cases:
 - name: Original guard failure preserves its error prior effects and skipped effects
   critical: true
   max_time: 5
-  scm: "(begin\n  (define request (newsession))\n  (request \"e\" 0) (request \"p\" 0) (request \"g\" 0) (request \"program\"\
-    \ 0)\n  (request \"rows\" (list)) (request \"sentinel\" 73)\n  (define eligibility (lambda (session tx resultrow resultfields)\
-    \ (begin\n    (session \"e\" (+ (session \"e\") 1)) true)))\n  (define guard (lambda (session tx resultrow resultfields)\
-    \ (begin\n    (session \"g\" (+ (session \"g\") 1))\n    (if (equal? (session \"p\") 1) (error \"observer-guard-error\"\
-    ) (error \"preparation-order-lost\")))))\n  (define program (lambda (session tx resultrow resultfields) (begin\n    (session\
-    \ \"program\" (+ (session \"program\") 1)) (resultrow (list 31 47)))))\n  (define producer (list 'begin\n    (list 'session\
-    \ \"p\" (list '+ (list 'session \"p\") 1)) false))\n  (define variant (list guard program (list (list \"observer-control-input\"\
-    \ producer 0))\n    (list (list 'source_eligibility eligibility))))\n  (define observer (newsession))\n  (define failure\
-    \ (try (lambda () (begin\n    (sql_queryplan_matching_variant (list variant) request nil\n    (lambda (row) (request \"\
-    rows\" (append (request \"rows\") row)))\n    (lambda args true) nil observer) \"unexpected-success\")) (lambda (failure)\
-    \ (string failure))))\n  (list failure (request \"e\") (request \"p\") (request \"g\") (request \"program\")\n    (request\
-    \ \"rows\") (coalesceNil (observer \"map_started\") false)\n    (coalesceNil (observer \"map_completed\") false)))\n"
+  scm: "(begin\n  (define observer (newsession))\n  (define request (newsession))\n  (request \"e\" 0) (request \"p\" 0) (request\
+    \ \"g\" 0) (request \"program\" 0)\n  (request \"rows\" (list)) (request \"sentinel\" 73)\n  (define eligibility (lambda\
+    \ (session tx resultrow resultfields) (begin\n    (session \"e\" (+ (session \"e\") 1)) true)))\n  (define guard (lambda\
+    \ (session tx resultrow resultfields) (begin\n    (session \"g\" (+ (session \"g\") 1))\n    (if (equal? (session \"p\"\
+    ) 1) (error \"observer-guard-error\") (error \"preparation-order-lost\")))))\n  (define program (lambda (session tx resultrow\
+    \ resultfields) (begin\n    (session \"program\" (+ (session \"program\") 1)) (resultrow (list 31 47)))))\n  (define producer\
+    \ (list 'begin\n    (list 'session \"p\" (list '+ (list 'session \"p\") 1)) false))\n  (define variant (__fao_make_variant\
+    \ guard program producer eligibility observer))\n  (define failure (try (lambda () (begin\n    (sql_queryplan_matching_variant\
+    \ (list variant) request nil\n    (lambda (row) (request \"rows\" (append (request \"rows\") row)))\n    (lambda args\
+    \ true) nil (list)) \"unexpected-success\")) (lambda (failure) (string failure))))\n  (list failure (request \"e\") (request\
+    \ \"p\") (request \"g\") (request \"program\")\n    (request \"rows\") (coalesceNil (observer \"map_started\") false)\n\
+    \    (coalesceNil (observer \"map_completed\") false)))\n"
   expect:
     result:
     - observer-guard-error
@@ -305,7 +303,7 @@ test_cases:
     \ true) (list))\n  (list failed (output \"denied_rows\") (output \"next_rows\")))\n"
   expect:
     result:
-    - query plan assumptions changed during compilation
+    - query plan source changed during compilation
     - []
     - - - id
         - 1
