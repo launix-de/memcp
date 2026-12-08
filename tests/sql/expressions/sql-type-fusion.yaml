@@ -568,6 +568,157 @@ test_cases:
           (error "published output contract was inferred again or lost")))
     expect: {result: true}
 
+  - name: Repeated equal literal values retain their different declared output types
+    scm: |-
+      (begin
+        (define make_block (lambda (sources fields)
+          (make_query_block "memcp-tests" sources fields true (list) nil (list)
+            nil nil (list) (list) (list))))
+        (define compile_fields (lambda (fields)
+          (sql_annotate_query_outputs (make_block (list) fields) true)))
+        (define result_types (lambda (block)
+          (qassoc_get (qb_facts block) 'result-types (list))))
+        (define floating (list 'sql_type_expr 1 "FLOAT" nil))
+        (define integral (list 'sql_type_expr 1 "INT" nil))
+        (define block (compile_fields (list "a" floating "b" floating "c" integral "d" integral)))
+        (extract_assoc (result_types block) (lambda (_title info) (sql_info_type info)))
+      )
+    expect:
+      result:
+      - FLOAT
+      - FLOAT
+      - INT
+      - INT
+  - name: Repeated typed NULL and zero outputs keep exact values and descriptors
+    scm: |-
+      (begin
+        (define make_block (lambda (sources fields)
+          (make_query_block "memcp-tests" sources fields true (list) nil (list)
+            nil nil (list) (list) (list))))
+        (define compile_fields (lambda (fields)
+          (sql_annotate_query_outputs (make_block (list) fields) true)))
+        (define result_types (lambda (block)
+          (qassoc_get (qb_facts block) 'result-types (list))))
+        (define missing (list 'sql_type_expr nil "INT" nil))
+        (define zero (list 'sql_type_expr 0 "INT" nil))
+        (define block (compile_fields (list "missing" missing "zero" zero "missing_again" missing "zero_again" zero)))
+        (define fields (qb_fields block))
+        (list (eval (get_assoc fields "missing")) (eval (get_assoc fields "zero"))
+          (eval (get_assoc fields "missing_again")) (eval (get_assoc fields "zero_again"))
+          (extract_assoc (result_types block) (lambda (_title info) (sql_info_type info))))
+      )
+    expect:
+      result:
+      - null
+      - 0
+      - null
+      - 0
+      - - INT
+        - INT
+        - INT
+        - INT
+  - name: Repeated equal text formulas retain their separate declared collations
+    scm: |-
+      (begin
+        (define make_block (lambda (sources fields)
+          (make_query_block "memcp-tests" sources fields true (list) nil (list)
+            nil nil (list) (list) (list))))
+        (define compile_fields (lambda (fields)
+          (sql_annotate_query_outputs (make_block (list) fields) true)))
+        (define result_types (lambda (block)
+          (qassoc_get (qb_facts block) 'result-types (list))))
+        (define binary (list 'sql_type_expr "x" "VARCHAR" (list "utf8mb4_bin" 0)))
+        (define folded (list 'sql_type_expr "x" "VARCHAR" (list "utf8mb4_general_ci" 0)))
+        (define block (compile_fields (list "a" binary "b" binary "c" folded "d" folded)))
+        (extract_assoc (result_types block) (lambda (_title info) (sql_info_collation info)))
+      )
+    expect:
+      result:
+      - - utf8mb4_bin
+        - 0
+      - - utf8mb4_bin
+        - 0
+      - - utf8mb4_general_ci
+        - 0
+      - - utf8mb4_general_ci
+        - 0
+  - name: Equal column formulas in separate producer scopes retain their own types
+    scm: |-
+      (begin
+        (define make_block (lambda (sources fields)
+          (make_query_block "memcp-tests" sources fields true (list) nil (list)
+            nil nil (list) (list) (list))))
+        (define compile_fields (lambda (fields)
+          (sql_annotate_query_outputs (make_block (list) fields) true)))
+        (define result_types (lambda (block)
+          (qassoc_get (qb_facts block) 'result-types (list))))
+        (define column (list 'get_column "r" false "value" false))
+        (define project (lambda (type) (begin
+          (define input (make_block (list) (list "value" (list 'sql_type_expr 1 type nil))))
+          (define block (make_block (list (list "r" "memcp-tests" input false nil))
+            (list "first" column "second" column)))
+          (extract_assoc (result_types (sql_annotate_query_outputs block true))
+            (lambda (_title info) (sql_info_type info))))))
+        (list (project "FLOAT") (project "INT"))
+      )
+    expect:
+      result:
+      - - FLOAT
+        - FLOAT
+      - - INT
+        - INT
+  - name: Compiled repeated session formulas read current values on each execution
+    scm: |-
+      (begin
+        (define make_block (lambda (sources fields)
+          (make_query_block "memcp-tests" sources fields true (list) nil (list)
+            nil nil (list) (list) (list))))
+        (define compile_fields (lambda (fields)
+          (sql_annotate_query_outputs (make_block (list) fields) true)))
+        (define result_types (lambda (block)
+          (qassoc_get (qb_facts block) 'result-types (list))))
+        (define session (newsession))
+        (define expression (list 'sql_type_expr (list 'session "projection_value") "INT" nil))
+        (define block (compile_fields (list "first" expression "second" expression)))
+        (define first (get_assoc (qb_fields block) "first"))
+        (define second (get_assoc (qb_fields block) "second"))
+        (session "projection_value" 3)
+        (define before (list (eval first) (eval second)))
+        (session "projection_value" 9)
+        (list before (list (eval first) (eval second)))
+      )
+    expect:
+      result:
+      - - 3
+        - 3
+      - - 9
+        - 9
+  - name: Duplicate projection titles retain positional declared types
+    scm: |-
+      (begin
+        (define make_block (lambda (sources fields)
+          (make_query_block "memcp-tests" sources fields true (list) nil (list)
+            nil nil (list) (list) (list))))
+        (define compile_fields (lambda (fields)
+          (sql_annotate_query_outputs (make_block (list) fields) true)))
+        (define result_types (lambda (block)
+          (qassoc_get (qb_facts block) 'result-types (list))))
+        (define block (compile_fields (list "same" (list 'sql_type_expr 1 "FLOAT" nil)
+          "same" (list 'sql_type_expr 1 "INT" nil))))
+        (extract_assoc (result_types block) (lambda (_title info) (sql_info_type info)))
+      )
+    expect:
+      result:
+      - FLOAT
+      - INT
+  - name: Repeated volatile projections still execute independently
+    sql: SELECT first_value <> second_value AS separate FROM (SELECT UUID_V7() AS first_value,
+      UUID_V7() AS second_value) r
+    expect:
+      rows: 1
+      data:
+      - separate: true
+
 cleanup:
   - sql: DROP TABLE IF EXISTS stf_bin_compare
   - sql: DROP TABLE IF EXISTS stf_doc
