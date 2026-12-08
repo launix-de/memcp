@@ -26,6 +26,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 	(atom "ON" true)
 	(atom "WHERE" true)
 	(atom "GROUP" true)
+	(atom "HAVING" true)
 	(atom "BY" true)
 	(atom "VALUES" true)
 	(atom "FROM" true)
