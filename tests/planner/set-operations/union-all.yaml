@@ -50,7 +50,7 @@ setup:
   - sql: "CREATE TABLE ua_order_b (value VARCHAR(20) COLLATE utf8mb4_unicode_ci)"
   - sql: "INSERT INTO ua_order_a VALUES (NULL), ('beta')"
   - sql: "INSERT INTO ua_order_b VALUES ('alpha'), (NULL)"
-  - sql: "CREATE TABLE ua_event (id INT NULL UNIQUE, occurred_at INT)"
+  - sql: "CREATE TABLE ua_event (id INT PRIMARY KEY, occurred_at INT)"
   - sql: "INSERT INTO ua_event VALUES (1, 5), (2, 15), (3, 25)"
   - sql: "CREATE TABLE ua_nullable_event (id INT UNIQUE, occurred_at INT)"
   - sql: "INSERT INTO ua_nullable_event VALUES (1, 5), (2, 15), (3, 25)"
