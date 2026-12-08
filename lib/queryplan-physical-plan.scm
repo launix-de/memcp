@@ -12177,7 +12177,7 @@ identity. Other self aliases still require a frozen source snapshot. */
 			(list (quote if)
 				(compile_scan_plan (quote scan_exists) (physical_query_tx_symbol)
 					(source_table_expr target_src) '(list) (list (quote lambda) '() true))
-				(list (quote error) "build_queryplan: joined mutation requires one proven source match per target")
+				(list (quote error) "build_queryplan: joined mutation requires one proven source match per target in its declaration contract")
 				0)
 			(begin
 
