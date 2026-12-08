@@ -67,6 +67,11 @@ output formatting never re-reads declarations or guesses from runtime values. */
 (define sql_collation_name (lambda (info)
 	(if (nil? (sql_info_collation info)) "bin" (car (sql_info_collation info)))))
 
+/* The same declared binary-name rule owns merge precedence and aggregate
+comparison selection. No runtime scalar representation selects a collation. */
+(define sql_binary_collation_name? (lambda (name)
+	(or (has? '("bin" "binary" "utf8" "utf8mb4") name) (strlike name "%_bin"))))
+
 /* MySQL collation coercion. nil is maximally ignorable and never wins. Equal
 coercibility with different names is an error unless one side is a bytewise or
 unicode alias. Returns nil or a (NAME COERCIBILITY) pair. */
@@ -75,8 +80,8 @@ unicode alias. Returns nil or a (NAME COERCIBILITY) pair. */
 		(if (equal? (car a) (car b)) (list (car a) (min (cadr a) (cadr b)))
 			(if (< (cadr a) (cadr b)) a (if (> (cadr a) (cadr b)) b
 				(if (equal? (cadr a) 0) (error "Illegal mix of explicit collations")
-					(if (or (has? '("bin" "binary" "utf8" "utf8mb4") (car a)) (strlike (car a) "%_bin")) a
-						(if (or (has? '("bin" "binary" "utf8" "utf8mb4") (car b)) (strlike (car b) "%_bin")) b
+					(if (sql_binary_collation_name? (car a)) a
+						(if (sql_binary_collation_name? (car b)) b
 							(error "Illegal mix of collations")))))))))))
 
 /* ---- type merge for CASE / COALESCE / UNION branches ---- */
@@ -468,6 +473,29 @@ conversion is emitted as plain code; the target descriptor stays at compile time
 	(list (quote sql_compile_expr)
 		(list (quote sql_cast_compiler) type (list (quote quote) dimensions)) value)))
 
+/* A compiler-owned reducer is code data, not a fresh opaque closure. Its
+only comparison operand is the canonical relation chosen from the declaration.
+The ordinary physical reducer protocol evaluates the mapped source once. */
+(define sql_collated_extremum_reducer (lambda (less maximum)
+	(list (quote lambda) (list (quote __sql_extremum_acc) (quote __sql_extremum_value))
+		(list (quote if)
+			(list (quote nil?) (quote __sql_extremum_acc)) (quote __sql_extremum_value)
+			(list (quote nil?) (quote __sql_extremum_value)) (quote __sql_extremum_acc)
+			(list less
+				(if maximum (quote __sql_extremum_acc) (quote __sql_extremum_value))
+				(if maximum (quote __sql_extremum_value) (quote __sql_extremum_acc)))
+			(quote __sql_extremum_value) (quote __sql_extremum_acc)))))
+
+/* Recognize native syntax or only our exact constructor AST with its canonical
+comparison value. Never infer a SQL operator from arbitrary/captured callbacks. */
+(define sql_aggregate_extremum_kind (lambda (reducer less)
+	(if (or (equal? reducer (quote min)) (equal? reducer min)) "min"
+		(or (equal? reducer (quote max)) (equal? reducer max)) "max"
+		(nil? less) nil
+		(expression_equal? reducer (sql_collated_extremum_reducer less false)) "min"
+		(expression_equal? reducer (sql_collated_extremum_reducer less true)) "max"
+		nil)))
+
 /* The aggregate AST is a SQL operator contract. Native reducer representation
 does not supply a runtime SQL type; these declared SQL reducers preserve their
 operand contract. Unknown registered reducers retain an explicit any contract. */
@@ -475,11 +503,26 @@ operand contract. Unknown registered reducers retain an explicit any contract. *
 	(begin
 		(define input (car infos))
 		(define reducer (sql_info_formula (cadr infos)))
-		(define preserves (or (equal? reducer (quote min)) (equal? reducer min)
+		(define plain_kind (sql_aggregate_extremum_kind reducer nil))
+		(define collation (sql_info_collation input))
+		(define collated (and
+			(has? '("CHAR" "VARCHAR" "NCHAR" "NVARCHAR" "TEXT" "NTEXT" "TINYTEXT" "MEDIUMTEXT" "LONGTEXT") (sql_info_type input))
+			(not (nil? collation))
+			(not (sql_binary_collation_name? (car collation)))
+			(or (not (nil? plain_kind))
+				(match reducer ((symbol lambda) _parameters _body) true _ false))))
+		(define less (if collated (collate (car collation) false) nil))
+		(define kind (if collated (if (nil? plain_kind) (sql_aggregate_extremum_kind reducer less) plain_kind) nil))
+		(define preserves (or (not (nil? kind))
+			(equal? reducer (quote min)) (equal? reducer min)
 			(equal? reducer (quote max)) (equal? reducer max)
 			(equal? reducer (quote sql_sum_reduce)) (equal? reducer sql_sum_reduce)
 			(equal? reducer (quote +)) (equal? reducer +)))
-		(sql_info (cons head (map infos sql_info_formula))
+		(define forms (map infos sql_info_formula))
+		(define formula (if (nil? kind) (cons head forms)
+			(cons head (cons (car forms)
+				(cons (sql_collated_extremum_reducer less (equal? kind "max")) (cdr (cdr forms)))))))
+		(sql_info formula
 			(if preserves (sql_info_datatype input) "any")
 			(if preserves (sql_info_collation input) nil)))))
 
@@ -828,17 +871,27 @@ fields and ordering retain their executable formulas and declared contracts. */
 					(define sources (map (qb_sources block) (lambda (src)
 						(if (or (query_block? (source_relation src)) (union_block? (source_relation src)))
 							(source_with_relation src (sql_annotate_query_outputs (source_relation src) false)) src))))
-					(define infos (map_assoc (expand_query_block_fields sources (qb_fields block))
-						(lambda (_title expr) (sql_expr_info sources expr))))
+					/* Keep each original expression next to its one resolved triple. The
+					pair is positional, so duplicate titles cannot select an earlier value. */
+					(define outputs (map_assoc (expand_query_block_fields sources (qb_fields block))
+						(lambda (_title expr) (list expr (sql_expr_info sources expr)))))
 					(make_query_block (qb_schema block) sources
 						(if external_output
-							(map_assoc infos (lambda (_title info) (sql_output_formula info)))
-							(qb_fields block))
+							(map_assoc outputs (lambda (_title output) (sql_output_formula (cadr output))))
+							/* An unchanged bound expression already carries its contract in its
+							SQL syntax/source. Preserve its canonical logical identity. Changed
+							compiler formulas keep the resolved triple until late lowering. */
+							(map_assoc outputs (lambda (_title output) (begin
+								(define expression (car output))
+								(define info (cadr output))
+								(if (expression_equal? expression (sql_info_formula info)) expression
+									(list (quote sql_type_expr) (sql_info_formula info)
+										(sql_info_datatype info) (sql_info_collation info)))))))
 						(qb_where block) (qb_group block) (qb_having block) (qb_order block)
 						(qb_limit block) (qb_offset block) (qb_hidden block) (qb_stages block)
 						(qassoc_set (qb_facts block) (quote result-types)
-							(map_assoc infos (lambda (_title info)
-								(sql_info nil (sql_info_datatype info) (sql_info_collation info)))))))
+							(map_assoc outputs (lambda (_title output)
+								(sql_info nil (sql_info_datatype (cadr output)) (sql_info_collation (cadr output))))))))
 					(union_block? block)
 					(make_union_block (union_mode block) (map (union_branches block) (lambda (branch) (sql_annotate_query_outputs branch external_output)))
 						(union_order block) (union_limit block) (union_offset block) (union_facts block))
