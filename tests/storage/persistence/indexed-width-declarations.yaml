@@ -266,6 +266,28 @@ test_cases:
   expect:
     error: true
   syntax: psql
+- name: Raw native indexed width uses the strong declaration owner
+  scm: "(begin\n  (define target (table \"memcp-tests\" false \"indexed_width_mysql\" false nil))\n  (define before\
+    \ (show target \"column\" \"label\" false))\n  (altercolumn target \"label\" \"declaration\"\n    (list (list\
+    \ (before \"RawType\") (list 64) (before \"Null\") (before \"Collation\"))\n      (list (before \"RawType\"\
+    ) (before \"Dimensions\") (before \"Null\") (before \"Collation\"))) nil))\n"
+  expect:
+    result: true
+- name: Raw native indexed publication preserves complete rows
+  syntax: mysql
+  sql: SELECT id,label FROM indexed_width_mysql ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      label: alpha
+    - id: 2
+      label: longer-than-eight
+- name: Raw native indexed publication retains collision enforcement
+  syntax: mysql
+  sql: INSERT INTO indexed_width_mysql VALUES(3,'alpha')
+  expect:
+    error: true
 cleanup:
 - sql: DROP TABLE IF EXISTS indexed_width_rows
 - sql: DROP TABLE IF EXISTS indexed_width_mysql

@@ -30,6 +30,17 @@ func rawCompatibleColumnHeader(t *table, name, operation string, value scm.Scmer
 			return false
 		}
 		after, before := decodeStoredColumnType(value.Slice()[0]), decodeStoredColumnType(value.Slice()[1])
+		if after.indexedWidthWidening(before) {
+			// A key-normalization scan needs the existing strong input owner,
+			// never header-only admission alongside already retained raw writers.
+			for _, key := range foreignMetadataValue(t.catalogVisibleMetadata().nativeConstraints(), "Unique").Slice() {
+				for _, col := range foreignMetadataValue(key, "Cols").Slice() {
+					if col.String() == name {
+						return false
+					}
+				}
+			}
+		}
 		// Compatibility excludes narrowing and comparison changes. NULL tightening
 		// still validates existing rows and therefore needs the strong input.
 		return after.compatibleWith(before) && (!before.Nullable || after.Nullable)
