@@ -849,6 +849,420 @@ test_cases:
     cleanup:
     - sql: ROLLBACK
       syntax: mysql
+  - name: Complete primary projection preserves joined aggregate multiplicity mysql
+    syntax: mysql
+    setup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+    - sql: CREATE TABLE fd_pk_parent(id INT NOT NULL PRIMARY KEY,label VARCHAR(12),amount
+        INT)
+    - sql: CREATE TABLE fd_pk_child(keyid INT NOT NULL PRIMARY KEY,parent_id INT)
+    - sql: INSERT INTO fd_pk_parent VALUES(1,'one',10),(2,'two',NULL),(3,'three',30)
+    - sql: INSERT INTO fd_pk_child VALUES(11,1),(12,1),(13,2),(14,NULL)
+    sql: SELECT p.*,COUNT(c.keyid) AS n FROM fd_pk_parent p LEFT JOIN fd_pk_child c
+      ON c.parent_id=p.id GROUP BY p.id ORDER BY p.id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        label: one
+        amount: 10
+        n: 2
+      - id: 2
+        label: two
+        amount: null
+        n: 1
+      - id: 3
+        label: three
+        amount: 30
+        n: 0
+    cleanup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+  - name: Every composite primary coordinate keeps its joined group mysql
+    syntax: mysql
+    setup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+    - sql: CREATE TABLE fd_pk_parent(tenant INT NOT NULL,id INT NOT NULL,label VARCHAR(12),PRIMARY
+        KEY(tenant,id))
+    - sql: CREATE TABLE fd_pk_child(keyid INT NOT NULL PRIMARY KEY,parent_id INT)
+    - sql: INSERT INTO fd_pk_parent VALUES(1,1,'a'),(1,2,'b'),(2,1,'c')
+    - sql: INSERT INTO fd_pk_child VALUES(11,1),(12,1),(13,2)
+    sql: SELECT p.*,COUNT(c.keyid) AS n FROM fd_pk_parent p LEFT JOIN fd_pk_child c
+      ON c.parent_id=p.id GROUP BY p.tenant,p.id ORDER BY p.tenant,p.id
+    expect:
+      rows: 3
+      data:
+      - tenant: 1
+        id: 1
+        label: a
+        n: 2
+      - tenant: 1
+        id: 2
+        label: b
+        n: 1
+      - tenant: 2
+        id: 1
+        label: c
+        n: 2
+    cleanup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+  - name: A partial composite key cannot admit ungrouped wildcard values mysql
+    syntax: mysql
+    setup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+    - sql: CREATE TABLE fd_pk_parent(tenant INT NOT NULL,id INT NOT NULL,label VARCHAR(12),PRIMARY
+        KEY(tenant,id))
+    - sql: CREATE TABLE fd_pk_child(keyid INT NOT NULL PRIMARY KEY,parent_id INT)
+    - sql: INSERT INTO fd_pk_parent VALUES(1,1,'a'),(1,2,'b'),(2,1,'c')
+    - sql: INSERT INTO fd_pk_child VALUES(11,1),(12,1),(13,2)
+    sql: SELECT p.* FROM fd_pk_parent p LEFT JOIN fd_pk_child c ON c.parent_id=p.id
+      GROUP BY p.id
+    expect:
+      error: true
+    cleanup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+  - name: A nullable unique declaration cannot certify a grouped wildcard mysql
+    syntax: mysql
+    setup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+    - sql: CREATE TABLE fd_pk_parent(id INT UNIQUE,label VARCHAR(12))
+    - sql: INSERT INTO fd_pk_parent VALUES(NULL,'a'),(NULL,'b'),(1,'c')
+    sql: SELECT p.* FROM fd_pk_parent p GROUP BY p.id
+    expect:
+      error: true
+    cleanup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+  - name: Relaxed other-operand representatives preserve original group cardinality
+      mysql
+    syntax: mysql
+    setup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+    - sql: CREATE TABLE fd_pk_parent(id INT NOT NULL PRIMARY KEY,label VARCHAR(12),amount
+        INT)
+    - sql: CREATE TABLE fd_pk_child(keyid INT NOT NULL PRIMARY KEY,parent_id INT)
+    - sql: INSERT INTO fd_pk_parent VALUES(1,'one',10),(2,'two',NULL),(3,'three',30)
+    - sql: INSERT INTO fd_pk_child VALUES(11,1),(12,1),(13,2),(14,NULL)
+    sql: SELECT COUNT(*) AS n FROM (SELECT p.*,c.keyid FROM fd_pk_parent p LEFT JOIN
+      fd_pk_child c ON c.parent_id=p.id GROUP BY p.id) AS grouped_rows
+    expect:
+      rows: 1
+      data:
+      - n: 3
+    cleanup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+  - name: Missing primary operands retain their complete null extension mysql
+    syntax: mysql
+    setup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+    - sql: CREATE TABLE fd_pk_parent(id INT NOT NULL PRIMARY KEY,label VARCHAR(12),amount
+        INT)
+    - sql: CREATE TABLE fd_pk_child(keyid INT NOT NULL PRIMARY KEY,parent_id INT)
+    - sql: INSERT INTO fd_pk_parent VALUES(1,'one',10),(2,'two',NULL),(3,'three',30)
+    - sql: INSERT INTO fd_pk_child VALUES(11,1),(12,99),(13,NULL)
+    sql: SELECT c.keyid,p.* FROM fd_pk_child c LEFT JOIN fd_pk_parent p ON p.id=c.parent_id
+      GROUP BY c.keyid,p.id ORDER BY c.keyid
+    expect:
+      rows: 3
+      data:
+      - keyid: 11
+        id: 1
+        label: one
+        amount: 10
+      - keyid: 12
+        id: null
+        label: null
+        amount: null
+      - keyid: 13
+        id: null
+        label: null
+        amount: null
+    cleanup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+  - name: Complete primary projection preserves joined aggregate multiplicity postgresql
+    syntax: postgresql
+    setup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+    - sql: CREATE TABLE fd_pk_parent(id INT NOT NULL PRIMARY KEY,label VARCHAR(12),amount
+        INT)
+    - sql: CREATE TABLE fd_pk_child(keyid INT NOT NULL PRIMARY KEY,parent_id INT)
+    - sql: INSERT INTO fd_pk_parent VALUES(1,'one',10),(2,'two',NULL),(3,'three',30)
+    - sql: INSERT INTO fd_pk_child VALUES(11,1),(12,1),(13,2),(14,NULL)
+    sql: SELECT p.*,COUNT(c.keyid) AS n FROM fd_pk_parent p LEFT JOIN fd_pk_child c
+      ON c.parent_id=p.id GROUP BY p.id ORDER BY p.id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        label: one
+        amount: 10
+        n: 2
+      - id: 2
+        label: two
+        amount: null
+        n: 1
+      - id: 3
+        label: three
+        amount: 30
+        n: 0
+    cleanup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+  - name: Every composite primary coordinate keeps its joined group postgresql
+    syntax: postgresql
+    setup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+    - sql: CREATE TABLE fd_pk_parent(tenant INT NOT NULL,id INT NOT NULL,label VARCHAR(12),PRIMARY
+        KEY(tenant,id))
+    - sql: CREATE TABLE fd_pk_child(keyid INT NOT NULL PRIMARY KEY,parent_id INT)
+    - sql: INSERT INTO fd_pk_parent VALUES(1,1,'a'),(1,2,'b'),(2,1,'c')
+    - sql: INSERT INTO fd_pk_child VALUES(11,1),(12,1),(13,2)
+    sql: SELECT p.*,COUNT(c.keyid) AS n FROM fd_pk_parent p LEFT JOIN fd_pk_child c
+      ON c.parent_id=p.id GROUP BY p.tenant,p.id ORDER BY p.tenant,p.id
+    expect:
+      rows: 3
+      data:
+      - tenant: 1
+        id: 1
+        label: a
+        n: 2
+      - tenant: 1
+        id: 2
+        label: b
+        n: 1
+      - tenant: 2
+        id: 1
+        label: c
+        n: 2
+    cleanup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+  - name: A partial composite key cannot admit ungrouped wildcard values postgresql
+    syntax: postgresql
+    setup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+    - sql: CREATE TABLE fd_pk_parent(tenant INT NOT NULL,id INT NOT NULL,label VARCHAR(12),PRIMARY
+        KEY(tenant,id))
+    - sql: CREATE TABLE fd_pk_child(keyid INT NOT NULL PRIMARY KEY,parent_id INT)
+    - sql: INSERT INTO fd_pk_parent VALUES(1,1,'a'),(1,2,'b'),(2,1,'c')
+    - sql: INSERT INTO fd_pk_child VALUES(11,1),(12,1),(13,2)
+    sql: SELECT p.* FROM fd_pk_parent p LEFT JOIN fd_pk_child c ON c.parent_id=p.id
+      GROUP BY p.id
+    expect:
+      error: true
+    cleanup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+  - name: A nullable unique declaration cannot certify a grouped wildcard postgresql
+    syntax: postgresql
+    setup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+    - sql: CREATE TABLE fd_pk_parent(id INT UNIQUE,label VARCHAR(12))
+    - sql: INSERT INTO fd_pk_parent VALUES(NULL,'a'),(NULL,'b'),(1,'c')
+    sql: SELECT p.* FROM fd_pk_parent p GROUP BY p.id
+    expect:
+      error: true
+    cleanup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+  - name: A grouped primary does not admit a varying other-operand value postgresql
+    syntax: postgresql
+    setup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+    - sql: CREATE TABLE fd_pk_parent(id INT NOT NULL PRIMARY KEY,label VARCHAR(12),amount
+        INT)
+    - sql: CREATE TABLE fd_pk_child(keyid INT NOT NULL PRIMARY KEY,parent_id INT)
+    - sql: INSERT INTO fd_pk_parent VALUES(1,'one',10),(2,'two',NULL),(3,'three',30)
+    - sql: INSERT INTO fd_pk_child VALUES(11,1),(12,1),(13,2),(14,NULL)
+    sql: SELECT p.*,c.keyid FROM fd_pk_parent p LEFT JOIN fd_pk_child c ON c.parent_id=p.id
+      GROUP BY p.id
+    expect:
+      error: true
+    cleanup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+  - name: Missing primary operands retain their complete null extension postgresql
+    syntax: postgresql
+    setup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+    - sql: CREATE TABLE fd_pk_parent(id INT NOT NULL PRIMARY KEY,label VARCHAR(12),amount
+        INT)
+    - sql: CREATE TABLE fd_pk_child(keyid INT NOT NULL PRIMARY KEY,parent_id INT)
+    - sql: INSERT INTO fd_pk_parent VALUES(1,'one',10),(2,'two',NULL),(3,'three',30)
+    - sql: INSERT INTO fd_pk_child VALUES(11,1),(12,99),(13,NULL)
+    sql: SELECT c.keyid,p.* FROM fd_pk_child c LEFT JOIN fd_pk_parent p ON p.id=c.parent_id
+      GROUP BY c.keyid,p.id ORDER BY c.keyid
+    expect:
+      rows: 3
+      data:
+      - keyid: 11
+        id: 1
+        label: one
+        amount: 10
+      - keyid: 12
+        id: null
+        label: null
+        amount: null
+      - keyid: 13
+        id: null
+        label: null
+        amount: null
+    cleanup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+  - name: Complete primary projection preserves joined aggregate multiplicity tsql
+    syntax: tsql
+    setup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+    - sql: CREATE TABLE fd_pk_parent(id INT NOT NULL PRIMARY KEY,label VARCHAR(12),amount
+        INT)
+    - sql: CREATE TABLE fd_pk_child(keyid INT NOT NULL PRIMARY KEY,parent_id INT)
+    - sql: INSERT INTO fd_pk_parent VALUES(1,'one',10),(2,'two',NULL),(3,'three',30)
+    - sql: INSERT INTO fd_pk_child VALUES(11,1),(12,1),(13,2),(14,NULL)
+    sql: SELECT p.*,COUNT(c.keyid) AS n FROM fd_pk_parent p LEFT JOIN fd_pk_child c
+      ON c.parent_id=p.id GROUP BY p.id ORDER BY p.id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        label: one
+        amount: 10
+        n: 2
+      - id: 2
+        label: two
+        amount: null
+        n: 1
+      - id: 3
+        label: three
+        amount: 30
+        n: 0
+    cleanup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+  - name: Every composite primary coordinate keeps its joined group tsql
+    syntax: tsql
+    setup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+    - sql: CREATE TABLE fd_pk_parent(tenant INT NOT NULL,id INT NOT NULL,label VARCHAR(12),PRIMARY
+        KEY(tenant,id))
+    - sql: CREATE TABLE fd_pk_child(keyid INT NOT NULL PRIMARY KEY,parent_id INT)
+    - sql: INSERT INTO fd_pk_parent VALUES(1,1,'a'),(1,2,'b'),(2,1,'c')
+    - sql: INSERT INTO fd_pk_child VALUES(11,1),(12,1),(13,2)
+    sql: SELECT p.*,COUNT(c.keyid) AS n FROM fd_pk_parent p LEFT JOIN fd_pk_child c
+      ON c.parent_id=p.id GROUP BY p.tenant,p.id ORDER BY p.tenant,p.id
+    expect:
+      rows: 3
+      data:
+      - tenant: 1
+        id: 1
+        label: a
+        n: 2
+      - tenant: 1
+        id: 2
+        label: b
+        n: 1
+      - tenant: 2
+        id: 1
+        label: c
+        n: 2
+    cleanup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+  - name: A partial composite key cannot admit ungrouped wildcard values tsql
+    syntax: tsql
+    setup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+    - sql: CREATE TABLE fd_pk_parent(tenant INT NOT NULL,id INT NOT NULL,label VARCHAR(12),PRIMARY
+        KEY(tenant,id))
+    - sql: CREATE TABLE fd_pk_child(keyid INT NOT NULL PRIMARY KEY,parent_id INT)
+    - sql: INSERT INTO fd_pk_parent VALUES(1,1,'a'),(1,2,'b'),(2,1,'c')
+    - sql: INSERT INTO fd_pk_child VALUES(11,1),(12,1),(13,2)
+    sql: SELECT p.* FROM fd_pk_parent p LEFT JOIN fd_pk_child c ON c.parent_id=p.id
+      GROUP BY p.id
+    expect:
+      error: true
+    cleanup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+  - name: A nullable unique declaration cannot certify a grouped wildcard tsql
+    syntax: tsql
+    setup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+    - sql: CREATE TABLE fd_pk_parent(id INT UNIQUE,label VARCHAR(12))
+    - sql: INSERT INTO fd_pk_parent VALUES(NULL,'a'),(1,'c')
+    sql: SELECT p.* FROM fd_pk_parent p GROUP BY p.id
+    expect:
+      error: true
+    cleanup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+  - name: A grouped primary does not admit a varying other-operand value tsql
+    syntax: tsql
+    setup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+    - sql: CREATE TABLE fd_pk_parent(id INT NOT NULL PRIMARY KEY,label VARCHAR(12),amount
+        INT)
+    - sql: CREATE TABLE fd_pk_child(keyid INT NOT NULL PRIMARY KEY,parent_id INT)
+    - sql: INSERT INTO fd_pk_parent VALUES(1,'one',10),(2,'two',NULL),(3,'three',30)
+    - sql: INSERT INTO fd_pk_child VALUES(11,1),(12,1),(13,2),(14,NULL)
+    sql: SELECT p.*,c.keyid FROM fd_pk_parent p LEFT JOIN fd_pk_child c ON c.parent_id=p.id
+      GROUP BY p.id
+    expect:
+      error: true
+    cleanup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+  - name: Missing primary operands retain their complete null extension tsql
+    syntax: tsql
+    setup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+    - sql: CREATE TABLE fd_pk_parent(id INT NOT NULL PRIMARY KEY,label VARCHAR(12),amount
+        INT)
+    - sql: CREATE TABLE fd_pk_child(keyid INT NOT NULL PRIMARY KEY,parent_id INT)
+    - sql: INSERT INTO fd_pk_parent VALUES(1,'one',10),(2,'two',NULL),(3,'three',30)
+    - sql: INSERT INTO fd_pk_child VALUES(11,1),(12,99),(13,NULL)
+    sql: SELECT c.keyid,p.* FROM fd_pk_child c LEFT JOIN fd_pk_parent p ON p.id=c.parent_id
+      GROUP BY c.keyid,p.id ORDER BY c.keyid
+    expect:
+      rows: 3
+      data:
+      - keyid: 11
+        id: 1
+        label: one
+        amount: 10
+      - keyid: 12
+        id: null
+        label: null
+        amount: null
+      - keyid: 13
+        id: null
+        label: null
+        amount: null
+    cleanup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
 
 cleanup:
   - sql: "DROP TABLE IF EXISTS gs_star_facts"
