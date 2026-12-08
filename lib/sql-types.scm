@@ -871,10 +871,22 @@ fields and ordering retain their executable formulas and declared contracts. */
 					(define sources (map (qb_sources block) (lambda (src)
 						(if (or (query_block? (source_relation src)) (union_block? (source_relation src)))
 							(source_with_relation src (sql_annotate_query_outputs (source_relation src) false)) src))))
+					/* Types are derived after column resolution, within this one immutable
+					producer scope. Repeated formulas can reuse their compiled triple;
+					every output still emits its formula and owns its presentation below.
+					No SQL value or cross-query/source binding enters this directory. */
+					(define compiled_expressions (make_structural_catalog 'ast))
+					(define expression_info (lambda (expr) (begin
+						(define known (compiled_expressions expr))
+						(if (not (nil? known)) known
+							(begin
+								(define info (sql_expr_info sources expr))
+								(compiled_expressions expr info)
+								info)))))
 					/* Keep each original expression next to its one resolved triple. The
 					pair is positional, so duplicate titles cannot select an earlier value. */
 					(define outputs (map_assoc (expand_query_block_fields sources (qb_fields block))
-						(lambda (_title expr) (list expr (sql_expr_info sources expr)))))
+						(lambda (_title expr) (list expr (expression_info expr)))))
 					(make_query_block (qb_schema block) sources
 						(if external_output
 							(map_assoc outputs (lambda (_title output) (sql_output_formula (cadr output))))
