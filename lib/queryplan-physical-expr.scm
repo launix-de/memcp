@@ -7208,6 +7208,21 @@ NULL is UNKNOWN. Keep SQL collation for non-NULL values. */
 	(begin
 		(define alias (source_alias (car (qb_sources block))))
 		(define group_keys (map (coalesceNil (qb_group block) '()) (lambda (expr) (canonical_column_expr_for_alias alias expr))))
+		/* Every base relation in this input owns row values. A second joined
+		alias is not a caller coordinate merely because it is not the driver.
+		Use the existing post-group reference proof before adding caller labels. */
+		(define projected (map (projection_exprs (qb_fields block)) (lambda (value)
+			(canonical_column_expr_for_alias alias value))))
+		(define projection_keys (make_structural_index group_keys projected))
+		(define invalid_projection (find projected (lambda (value)
+			(reduce (qb_sources block) (lambda (invalid source)
+				(or invalid (and (source_is_base_table? source)
+					(expr_refs_alias_after_group? alias
+						(source_alias source) value projection_keys)))) false)) nil))
+		(if (nil? invalid_projection) true
+			(neumann_fail "build_queryplan" (concat
+				"non-aggregate output must be a GROUP BY key: " (serialize invalid_projection))))
+
 		(define field_passthrough_keys (field_passthrough_keys_for_alias alias (qb_fields block)))
 		(define passthrough_keys (external_column_refs_for_alias alias (coalesceNil (qb_having block) true)))
 		(define session_keys (query_expr_session_reads block))
@@ -7252,6 +7267,7 @@ NULL is UNKNOWN. Keep SQL collation for non-NULL values. */
 /* Group rewriters walk original and canonical trees in lockstep. Prehash every
 canonical root once so descendant lookup does not rescan keys or recanonicalize
 ever-larger subtrees. */
+
 (define make_group_key_index (lambda (keys roots)
 	(make_structural_index keys roots)))
 

@@ -5801,18 +5801,9 @@ fix). */
 (define query_block_has_aggregates? (lambda (block)
 	(not (empty_list? (stage_aggregates_for_fields (qb_fields block))))))
 
-/* SQL permits columns functionally dependent on a grouped primary key. Expand
-qualified stars before group lowering and carry the selected source columns as
-keys when that source's complete primary key is already grouped. Adding those
-columns cannot change group cardinality because the primary key is unique. */
-(define fields_request_star_for_source? (lambda (fields src)
-	(reduce (coalesceNil fields '()) (lambda (requested title_or_expr)
-		(if requested
-			true
-			(if (string? title_or_expr)
-				false
-				(star_expr_matches_source? title_or_expr src)))) false)))
-
+/* A complete declared non-null primary key fixes the requested source
+values within each group. Use the same referenced-column directory for stars
+and already expanded projections; wildcard spelling is gone after binding. */
 (define source_primary_key_grouped? (lambda (block src)
 	(begin
 		(define primary_key (source_primary_key_columns src))
@@ -5825,17 +5816,24 @@ columns cannot change group cardinality because the primary key is unique. */
 					(canonical_column_expr_for_alias default_alias
 						(list (quote get_column) (source_alias src) false col false))))) true)))))
 
-(define functional_dependency_star_group_keys (lambda (block)
-	(merge (map (qb_sources block) (lambda (src)
-		(if (and (fields_request_star_for_source? (qb_fields block) src)
-			(source_primary_key_grouped? block src))
-			(map (binding_source_columns src) (lambda (col)
-				(list (quote get_column) (source_alias src) false col false)))
-			'()))))))
+(define functional_dependency_group_keys (lambda (block)
+	(if (empty_list? (qb_group block)) '()
+		(begin
+			(define sources (filter (qb_sources block) (lambda (src)
+				(and (source_primary_key_grouped? block src)
+					(reduce (source_primary_key_columns src) (lambda (nonnull column)
+						(and nonnull (source_column_guaranteed_nonnull? src column))) true)))))
+			(if (empty_list? sources) '()
+				(begin
+					(define fields (expand_query_block_fields (qb_sources block) (qb_fields block) '()))
+					(define referenced (prejoin_columns_by_alias block fields))
+					(merge (map sources (lambda (src)
+						(map (qassoc_get referenced (source_alias src) '()) (lambda (column)
+							(list (quote get_column) (source_alias src) false column false))))))))))))
 
 (define expand_grouped_query_block (lambda (block)
 	(begin
-		(define dependency_keys (functional_dependency_star_group_keys block))
+		(define dependency_keys (functional_dependency_group_keys block))
 		(if (empty_list? dependency_keys)
 			block
 			(make_query_block
@@ -11159,24 +11157,6 @@ remain query-specific and are evaluated over the cached intermediate relation. *
 
 /* Private snapshots execute the same joined relation without reading or
 publishing shared cache values. Native table storage owns the final ordering. */
-(define prejoin_group_dependency_block (lambda (block)
-	(begin
-		(define sources (qb_sources block))
-		(define fields (expand_query_block_fields sources (qb_fields block) '()))
-		(define referenced (prejoin_columns_by_alias block fields))
-		/* Primary-key dependents are constant within each existing group. Carry
-		the requested values directly while retaining the same group cardinality. */
-		(define dependencies (merge (map sources (lambda (src)
-			(if (source_primary_key_grouped? block src)
-				(map (qassoc_get referenced (source_alias src) '()) (lambda (col)
-					(list (quote get_column) (source_alias src) false col false)))
-				'())))))
-		(if (empty_list? dependencies) block
-			(make_query_block (qb_schema block) sources fields (qb_where block)
-				(merge_unique (list (qb_group block) dependencies))
-				(qb_having block) (qb_order block) (qb_limit block) (qb_offset block)
-				(qb_hidden block) (qb_stages block) (qb_facts block))))))
-
 (define prejoin_private_plan (lambda (block)
 	(begin
 		(define fields (expand_query_block_fields (qb_sources block) (qb_fields block) '()))
@@ -11223,7 +11203,7 @@ publishing shared cache values. Native table storage owns the final ordering. */
 
 (define lower_query_block_through_prejoin (lambda (input_block)
 	(begin
-		(define block (prejoin_group_dependency_block input_block))
+		(define block (expand_grouped_query_block input_block))
 		(define prejoin (physical_prejoin_plan block))
 		(list (quote if)
 			(list (quote prepare_shared_cache) (physical_query_tx_symbol)
