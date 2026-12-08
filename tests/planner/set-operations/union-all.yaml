@@ -28,6 +28,7 @@ setup:
   - sql: "DROP TABLE IF EXISTS ua_order_a"
   - sql: "DROP TABLE IF EXISTS ua_order_b"
   - sql: "DROP TABLE IF EXISTS ua_event"
+  - sql: "DROP TABLE IF EXISTS ua_nullable_event"
   - sql: |
       CREATE TABLE ua_fop_files (
         ID INT PRIMARY KEY,
@@ -51,6 +52,8 @@ setup:
   - sql: "INSERT INTO ua_order_b VALUES ('alpha'), (NULL)"
   - sql: "CREATE TABLE ua_event (id INT PRIMARY KEY, occurred_at INT)"
   - sql: "INSERT INTO ua_event VALUES (1, 5), (2, 15), (3, 25)"
+  - sql: "CREATE TABLE ua_nullable_event (id INT UNIQUE, occurred_at INT)"
+  - sql: "INSERT INTO ua_nullable_event VALUES (1, 5), (2, 15), (3, 25)"
   - sql: "DROP TABLE IF EXISTS ua_parallel"
   - sql: "CREATE TABLE ua_parallel (ID INT) ENGINE=memory"
   - scm: |
@@ -94,7 +97,7 @@ test_cases:
   - name: "Non-NULL truth filters prove distinguishing nullable UNIQUE prefixes"
     scm: |
       (begin
-        (define src '("e" "memcp-tests" "ua_event" false nil))
+        (define src '("e" "memcp-tests" "ua_nullable_event" false nil))
         (list
           (order_prefix_column_nonnull? src "id"
             (scheme "(not (nil? (get_column \"e\" false \"id\" false)))"))
@@ -107,7 +110,7 @@ test_cases:
   - name: "Filtered nullable UNIQUE prefixes stream ordered joined producers"
     sql: |
       EXPLAIN SELECT e.id AS id, r.ID AS job
-      FROM ua_event e CROSS JOIN renderjob r WHERE e.id IS NOT NULL
+      FROM ua_nullable_event e CROSS JOIN renderjob r WHERE e.id IS NOT NULL
       UNION ALL SELECT 99 AS id, 0 AS job
       ORDER BY id ASC, job ASC
     expect:
@@ -1133,9 +1136,9 @@ test_cases:
 
   - name: "Nullable UNIQUE prefixes preserve repeated NULL rows"
     setup:
-      - sql: "INSERT INTO ua_event VALUES (NULL, 1), (NULL, 2)"
+      - sql: "INSERT INTO ua_nullable_event VALUES (NULL, 1), (NULL, 2)"
     sql: |
-      SELECT e.ID AS prefix, r.ID AS suffix FROM ua_event e CROSS JOIN renderjob r
+      SELECT e.ID AS prefix, r.ID AS suffix FROM ua_nullable_event e CROSS JOIN renderjob r
       WHERE e.ID IS NULL
       UNION ALL SELECT NULL, 0
       ORDER BY prefix, suffix
@@ -1220,3 +1223,4 @@ cleanup:
   - sql: "DROP TABLE IF EXISTS ua_order_a"
   - sql: "DROP TABLE IF EXISTS ua_order_b"
   - sql: "DROP TABLE IF EXISTS ua_event"
+  - sql: "DROP TABLE IF EXISTS ua_nullable_event"
