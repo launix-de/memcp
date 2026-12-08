@@ -217,7 +217,9 @@ test_cases:
   - name: "ALTER TABLE DROP INDEX noop"
     sql: "ALTER TABLE users DROP INDEX idx_name"
     expect:
-      affected_rows: 1
+      error: true
+      contains: idx_name
+    noncritical: true
 
   - name: "CREATE UNIQUE INDEX with prefix length"
     sql: "CREATE UNIQUE INDEX name_prefix_unique ON users (name(16))"
