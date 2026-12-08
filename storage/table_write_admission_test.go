@@ -877,3 +877,29 @@ func TestRetainedRawWriterCannotBorrowPlainPrivateStatementAdmission(t *testing.
 	assertStatementAdmissionRows(t, tbl, raw, 10, 20)
 	assertStatementAdmissionRows(t, tbl, nil, 10, 20)
 }
+
+// A CREATE-first original keeps its checked endpoint lease across later data
+// statements and dropping its last private source; plain row compatibility
+// must not lend that declaration-derived producer a weaker statement lease.
+func TestPrivateCreateSourceKeepsItsCheckedStatementTargetLease(t *testing.T) {
+	tbl := plainPrivateStatementTable(t)
+	tx := statementAdmissionTransaction(false)
+	defer rollbackStatementAdmissionTransaction(tx)
+	created, ok := CreateTable(tx, tbl.schema.Name, "private_statement_source", Safe, false)
+	if !ok || !created.CreateColumn(tx, "id", "INT", nil, nil) {
+		t.Fatal("original CREATE did not publish its actual private declaration")
+	}
+	if statementAdmissionUpdate(tbl, tx, 1, 11).Int() != 1 ||
+		statementAdmissionUpdate(tbl, tx, 2, 21).Int() != 1 {
+		t.Fatal("CREATE-first checked continuation lost its actual endpoint lease")
+	}
+	assertStatementAdmissionRows(t, tbl, tx, 11, 21)
+	assertStatementAdmissionRows(t, tbl, nil, 10, 20)
+	DropTable(tx, tbl.schema.Name, created.Name, false)
+	if statementAdmissionUpdate(tbl, tx, 1, 12).Int() != 1 {
+		t.Fatal("dropping the last private source lost the checked continuation")
+	}
+	assertStatementAdmissionRows(t, tbl, tx, 12, 21)
+	tx.Rollback()
+	assertStatementAdmissionRows(t, tbl, nil, 10, 20)
+}
