@@ -793,3 +793,145 @@ test_cases:
       - ID: 2
       - ID: 2
       - ID: 2
+
+  - name: 'mysql: Derived wildcard retains its ordered declared columns'
+    syntax: mysql
+    sql: SELECT d.ID,d.inner_only,d.shared,d.label FROM (SELECT i.* FROM nr_inner i) d WHERE d.ID=10
+    expect:
+      rows: 1
+      data:
+      - ID: 10
+        inner_only: 201
+        shared: 2001
+        label: ten
+  - name: 'mysql: Nested wildcards retain the actual inner producer'
+    syntax: mysql
+    sql: SELECT d.ID,d.inner_only,d.label FROM (SELECT m.* FROM (SELECT i.* FROM nr_inner i) m) d WHERE d.ID=20
+    expect:
+      rows: 1
+      data:
+      - ID: 20
+        inner_only: 202
+        label: twenty
+  - name: 'mysql: Union wildcard retains both equal rows'
+    syntax: mysql
+    sql: SELECT d.ID,d.label FROM (SELECT i.* FROM nr_inner i UNION ALL SELECT j.* FROM nr_inner j) d WHERE d.ID=10
+    expect:
+      rows: 2
+      data:
+      - ID: 10
+        label: ten
+      - ID: 10
+        label: ten
+  - name: 'mysql: Derived wildcard alias shadowing keeps each lexical source'
+    syntax: mysql
+    sql: SELECT i.ID AS outer_id,d.ID AS inner_id,d.label FROM nr_outer i JOIN (SELECT i.* FROM nr_inner i) d ON d.ID=i.file_id
+      ORDER BY i.ID
+    expect:
+      rows: 2
+      data:
+      - outer_id: 1
+        inner_id: 10
+        label: ten
+      - outer_id: 2
+        inner_id: 20
+        label: twenty
+  - name: 'mysql: Absent wildcard qualifier cannot borrow the real source'
+    syntax: mysql
+    sql: SELECT absent_source.* FROM nr_inner i
+    expect:
+      error: true
+  - name: 'psql: Derived wildcard retains its ordered declared columns'
+    syntax: psql
+    sql: SELECT d.ID,d.inner_only,d.shared,d.label FROM (SELECT i.* FROM nr_inner i) d WHERE d.ID=10
+    expect:
+      rows: 1
+      data:
+      - ID: 10
+        inner_only: 201
+        shared: 2001
+        label: ten
+  - name: 'psql: Nested wildcards retain the actual inner producer'
+    syntax: psql
+    sql: SELECT d.ID,d.inner_only,d.label FROM (SELECT m.* FROM (SELECT i.* FROM nr_inner i) m) d WHERE d.ID=20
+    expect:
+      rows: 1
+      data:
+      - ID: 20
+        inner_only: 202
+        label: twenty
+  - name: 'psql: Union wildcard retains both equal rows'
+    syntax: psql
+    sql: SELECT d.ID,d.label FROM (SELECT i.* FROM nr_inner i UNION ALL SELECT j.* FROM nr_inner j) d WHERE d.ID=10
+    expect:
+      rows: 2
+      data:
+      - ID: 10
+        label: ten
+      - ID: 10
+        label: ten
+  - name: 'psql: Derived wildcard alias shadowing keeps each lexical source'
+    syntax: psql
+    sql: SELECT i.ID AS outer_id,d.ID AS inner_id,d.label FROM nr_outer i JOIN (SELECT i.* FROM nr_inner i) d ON d.ID=i.file_id
+      ORDER BY i.ID
+    expect:
+      rows: 2
+      data:
+      - outer_id: 1
+        inner_id: 10
+        label: ten
+      - outer_id: 2
+        inner_id: 20
+        label: twenty
+  - name: 'psql: Absent wildcard qualifier cannot borrow the real source'
+    syntax: psql
+    sql: SELECT absent_source.* FROM nr_inner i
+    expect:
+      error: true
+  - name: 'tsql: Derived wildcard retains its ordered declared columns'
+    syntax: tsql
+    sql: SELECT d.ID,d.inner_only,d.shared,d.label FROM (SELECT i.* FROM nr_inner i) d WHERE d.ID=10
+    expect:
+      rows: 1
+      data:
+      - ID: 10
+        inner_only: 201
+        shared: 2001
+        label: ten
+  - name: 'tsql: Nested wildcards retain the actual inner producer'
+    syntax: tsql
+    sql: SELECT d.ID,d.inner_only,d.label FROM (SELECT m.* FROM (SELECT i.* FROM nr_inner i) m) d WHERE d.ID=20
+    expect:
+      rows: 1
+      data:
+      - ID: 20
+        inner_only: 202
+        label: twenty
+  - name: 'tsql: Union wildcard retains both equal rows'
+    syntax: tsql
+    sql: SELECT d.ID,d.label FROM (SELECT i.* FROM nr_inner i UNION ALL SELECT j.* FROM nr_inner j) d WHERE d.ID=10
+    expect:
+      rows: 2
+      data:
+      - ID: 10
+        label: ten
+      - ID: 10
+        label: ten
+  - name: 'tsql: Derived wildcard alias shadowing keeps each lexical source'
+    syntax: tsql
+    sql: SELECT i.ID AS outer_id,d.ID AS inner_id,d.label FROM nr_outer i JOIN (SELECT i.* FROM nr_inner i) d ON d.ID=i.file_id
+      ORDER BY i.ID
+    expect:
+      rows: 2
+      data:
+      - outer_id: 1
+        inner_id: 10
+        label: ten
+      - outer_id: 2
+        inner_id: 20
+        label: twenty
+  - name: 'tsql: Absent wildcard qualifier cannot borrow the real source'
+    syntax: tsql
+    sql: SELECT absent_source.* FROM nr_inner i
+    expect:
+      error: true

@@ -6865,12 +6865,23 @@ base-table schema silently produces empty result metadata for derived.*. */
 					(list col (list (quote get_column) (source_alias src) false col false)))))
 				'())))))))
 
-(define expand_query_block_fields (lambda (sources fields)
+/* A qualified wildcard follows its nearest lexical source. An unqualified
+star never adds an enclosing query's columns to this block's export directory. */
+(define star_expr_qualified? (lambda (expression) (match expression
+	((symbol sql_compile_column) _compiler column) (star_expr_qualified? column)
+	((symbol get_column) alias _case "*" _column_case) (not (nil? alias))
+	_ false)))
+(define star_sources_in_scope (lambda (sources outer_sources expression)
+	(if (or (not (star_expr_qualified? expression))
+		(not (empty_list? (filter sources (lambda (source) (star_expr_matches_source? expression source))))))
+		sources outer_sources)))
+
+(define expand_query_block_fields (lambda (sources fields outer_sources)
 	(match (coalesceNil fields '())
 		(cons title (cons expr rest)) (begin
 			(if (star_expr? expr)
-				(merge (list (expand_star_for_sources sources expr) (expand_query_block_fields sources rest)))
-				(cons title (cons expr (expand_query_block_fields sources rest)))))
+				(merge (list (expand_star_for_sources (star_sources_in_scope sources outer_sources expr) expr) (expand_query_block_fields sources rest outer_sources)))
+				(cons title (cons expr (expand_query_block_fields sources rest outer_sources)))))
 		_ '())))
 
 /* Hidden UNION exports carry ordering inputs between its native branch
@@ -6902,14 +6913,14 @@ never a database identifier. All callers consume this canonical shape owner. */
 			_ (neumann_fail "query_schema" "UNION requires a branch to identify its database"))
 		(neumann_fail "query_schema" "expected a canonical query-block or union-block"))))
 
-(define logical_relation_fields (lambda (relation)
+(define logical_relation_fields (lambda (relation outer_sources)
 	(begin
 		(define normalized (normalize_query_ast relation))
 		(if (query_block? normalized)
-			(expand_query_block_fields (query_block_export_sources normalized) (qb_fields normalized))
+			(expand_query_block_fields (query_block_export_sources normalized) (qb_fields normalized) outer_sources)
 			(if (union_block? normalized)
 				(match (union_branches normalized)
-					(cons branch _rest) (union_visible_fields normalized (logical_relation_fields branch))
+					(cons branch _rest) (union_visible_fields normalized (logical_relation_fields branch outer_sources))
 					_ '())
 				'())))))
 
@@ -6924,7 +6935,7 @@ source alias is the stable identity consumed by all later planner phases. */
 (define binding_field_titles (lambda (fields)
 	(extract_assoc (coalesceNil fields '()) (lambda (title _expr) title))))
 
-(define binding_source_columns (lambda (src) (begin (define relation (normalize_query_ast (source_relation src))) (if (or (string? relation) (local_relation_reference? relation) (stage_output_relation? relation)) (map (source_columns src) (lambda (column) (column "Field"))) (if (table_function_relation? relation) (table_function_columns relation) (if (row_domain_relation? relation) (row_domain_columns relation) (binding_field_titles (logical_relation_fields relation))))))))
+(define binding_source_columns (lambda (src) (begin (define relation (normalize_query_ast (source_relation src))) (if (or (string? relation) (local_relation_reference? relation) (stage_output_relation? relation)) (map (source_columns src) (lambda (column) (column "Field"))) (if (table_function_relation? relation) (table_function_columns relation) (if (row_domain_relation? relation) (row_domain_columns relation) (binding_field_titles (logical_relation_fields relation '()))))))))
 
 /* A wildcard consumes the ordered public column directory, including columns
 which do not exist yet. Guard that declaration through the ordinary compile
@@ -7298,7 +7309,9 @@ other expressions before decorrelation can move a key into a group-stage. */
 					(or (query_block? bound_relation) (union_block? bound_relation)))
 					(sql_annotate_query_outputs bound_relation false) bound_relation)))
 			(define bound_entry (list (binding_entry_name entry) bound_source
-				(binding_entry_columns entry) (binding_entry_catalog_known? entry) (binding_entry_planning entry)))
+				(if (or (query_block? bound_relation) (union_block? bound_relation))
+					(binding_column_catalog (binding_source_columns bound_source)) (binding_entry_columns entry))
+				(binding_entry_catalog_known? entry) (binding_entry_planning entry)))
 			(cons
 				bound_entry
 				(bind_query_source_relations rest outer_scopes
@@ -7459,6 +7472,14 @@ remain in the input scope. */
 		(coalesceNil (field_expr_by_title fields col col_ignorecase) expr)
 		_ expr)))
 
+/* Unqualified * exports only this block's local sources, in FROM order.
+A qualified wildcard has already resolved its lexical source identity; APPLY
+can therefore export a preceding source without exposing unrelated ancestors. */
+(define binding_star_sources (lambda (scopes exports expression)
+	(match expression
+		((symbol get_column) nil _case "*" _column_case) (map exports binding_entry_source)
+		_ (map (merge scopes) binding_entry_source))))
+
 /* Field binding returns (visible-fields expanded-star-values). The latter is
 one-use lexical provenance for actual wildcard slots, not an alias heuristic or
 a query fact that can outlive this scope. Both lists reuse the same bound values. */
@@ -7467,7 +7488,7 @@ a query fact that can outlive this scope. Both lists reuse the same bound values
 		(cons title (cons ((symbol sql_compile_column) compiler column) rest))
 		(if (star_expr? column) (begin
 			(define bound (bind_query_expr scopes column path all_strings))
-			(define expanded (expand_star_for_sources (map exports binding_entry_source)
+			(define expanded (expand_star_for_sources (binding_star_sources scopes exports bound)
 				(list (quote sql_compile_column) compiler bound)))
 			(define head (bind_query_fields expanded scopes exports path all_strings index))
 			(define tail (bind_query_fields rest scopes exports path all_strings (+ index 1)))
@@ -7481,7 +7502,7 @@ a query fact that can outlive this scope. Both lists reuse the same bound values
 		(cons title (cons expr rest))
 		(if (star_expr? expr) (begin
 			(define bound (bind_query_expr scopes expr path all_strings))
-			(define expanded (expand_star_for_sources (map exports binding_entry_source) bound))
+			(define expanded (expand_star_for_sources (binding_star_sources scopes exports bound) bound))
 			(define head (bind_query_fields expanded scopes exports path all_strings index))
 			(define tail (bind_query_fields rest scopes exports path all_strings (+ index 1)))
 			(list (merge (list (car head) (car tail)))
@@ -7897,7 +7918,7 @@ Only flattenable FROM relations share the latter two with their parent. */
 				(begin
 					(define branches (bind_query_branches (union_branches normalized) outer_scopes path all_strings 0))
 					(define fields (match branches
-						(cons branch _rest) (logical_relation_fields branch)
+						(cons branch _rest) (logical_relation_fields branch '())
 						_ '()))
 					(make_union_block
 						(union_mode normalized)
@@ -8887,7 +8908,7 @@ names in projections, predicates, and correlated subqueries. */
 		(make_query_block
 			(qb_schema inner)
 			(qb_sources inner)
-			(logical_union_projection_with_titles canonical_fields (logical_relation_fields inner))
+			(logical_union_projection_with_titles canonical_fields (logical_relation_fields inner '()))
 			(qb_where inner)
 			(qb_group inner)
 			(qb_having inner)
@@ -8903,7 +8924,7 @@ names in projections, predicates, and correlated subqueries. */
 		(cons first_branch _rest) (begin
 			(define normalized (normalize_query_ast first_branch))
 			(if (or (query_block? normalized) (union_block? normalized))
-				(logical_relation_fields normalized)
+				(logical_relation_fields normalized '())
 				(neumann_fail "untangle_query" "FROM UNION wrapper expects canonical relation branches")))
 		_ '())))
 
@@ -8954,7 +8975,7 @@ contracts, whose frontend compilers may create fresh equivalent procedures. */
 UNION owns a shared merge relation, so its type compiler selects a comparator
 from the declared contract even for a direct input column. */
 (define union_wrapper_projection (lambda (block) (begin
-	(define fields (expand_query_block_fields (qb_sources block) (qb_fields block)))
+	(define fields (expand_query_block_fields (qb_sources block) (qb_fields block) '()))
 	(define values (order_value_fields fields))
 	(reduce (coalesceNil (qb_order block) '()) (lambda (state item) (match item
 		'(original direction) (begin

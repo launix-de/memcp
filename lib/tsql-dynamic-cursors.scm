@@ -43,7 +43,7 @@ SQL Server 2022 membership, key movement and sticky EOF: https://dbfiddle.uk/vQ6
 				(not (qassoc_get (qb_facts query) 'fresh_invocation false))
 				(not (query_requires_fresh_invocation? semantic nil false))
 				(empty_list? (query_expr_session_reads semantic))
-				(reduce (extract_assoc (expand_query_block_fields sources (qb_fields query))
+				(reduce (extract_assoc (expand_query_block_fields sources (qb_fields query) '())
 					(lambda (_title expression) (direct expression))) (lambda (ok value) (and ok value)) true)
 				(or (empty_list? order) (and (equal? (count order) (count keys))
 					(reduce (produceN (count keys)) (lambda (ok index)
@@ -116,7 +116,7 @@ is never retained by the cursor, its plan or a storage computed column. */
 	(if (nil? recipe) (tsql_raise_error 16943 "cursor source no longer supports its dynamic declaration" 1) true)
 	(define sources (qb_sources query))
 	(define keys (cadr recipe))
-	(define visible (expand_query_block_fields sources (qb_fields query)))
+	(define visible (expand_query_block_fields sources (qb_fields query) '()))
 	(define fields (tsql_result_columns query '()))
 	(define contracts (append (cursor "contracts") (list "__cursor:started" '("BIT"))))
 	(define contracts (merge (list contracts (mapIndex keys (lambda (index column) (begin

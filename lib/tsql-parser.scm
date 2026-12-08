@@ -3437,11 +3437,11 @@ only then can the existing implicit-conversion owner consume its triple. */
 	returning its generated sources here would expand them a second time. */
 	(define recipes (map templates (lambda (branch) (sql_bind_catalog_declarations (sql_expand_views branch policy planning_session tx) tx planning_session))))
 	(define fields (map recipes (lambda (branch)
-		(logical_relation_fields branch))))
+		(logical_relation_fields branch '()))))
 	(define original_fields (mapIndex templates (lambda (index branch)
 		/* Wildcards need the inspected output schema, but scalar expressions
 		keep their original subqueries for the later root expansion. */
-		(expand_query_block_fields (query_block_export_sources (nth recipes index)) (qb_fields branch)))))
+		(expand_query_block_fields (query_block_export_sources (nth recipes index)) (qb_fields branch) '()))))
 	(define width (intdiv (count (car fields)) 2))
 	(if (reduce fields (lambda (valid field) (and valid (equal? (count field) (* width 2)))) true)
 		true (error "UNION branch column count mismatch"))
@@ -3580,8 +3580,8 @@ nullability and provenance must consume the same declared expression. */
 finite generated sources. Keep its ambiguity rejection; do not create a folded
 association which silently picks one of two exports. The expression owner also
 preserves a present NULL instead of confusing it with an absent column. */
-(define tsql_result_export_expression (lambda (sources fields name ignorecase) (begin
-	(define fields (expand_query_block_fields sources fields))
+(define tsql_result_export_expression (lambda (sources fields name ignorecase outer_sources) (begin
+	(define fields (expand_query_block_fields sources fields outer_sources))
 	(define candidates (filter (binding_field_titles fields) (lambda (title)
 		(if ignorecase (equal?? title name) (equal? title name)))))
 	(define actual ((tsql_source_name_directory candidates) name))
@@ -3661,8 +3661,8 @@ preserves a present NULL instead of confusing it with an absent column. */
 					(match (source_relation src)
 						((symbol query-block) _schema inner_sources fields _where _group _having _order _limit _offset _hidden _stages _facts)
 						(begin
-							(define inner_expression ((expand_query_block_fields inner_sources fields) bound_column))
 							(define inner_scope (tsql_result_derived_scope sources src inner_sources))
+							(define inner_expression ((expand_query_block_fields inner_sources fields inner_scope) bound_column))
 							/* Derived outputs consume the same declared conversion formula as
 							direct outputs, retaining the producer's permitted lateral scope.
 							Row values never supply result dimensions. */
@@ -3708,8 +3708,8 @@ Read that declaration fact without modifying join flags or inspecting values. */
 			follow_derived (match (source_relation source)
 				((symbol query-block) _schema inner_sources fields _where _group _having _order _limit _offset _hidden _stages inner_facts)
 				(begin
-					(define expression (tsql_result_export_expression inner_sources fields name name_ic))
 					(define scope (tsql_result_derived_scope sources source inner_sources))
+					(define expression (tsql_result_export_expression inner_sources fields name name_ic scope))
 					(define origin (tsql_result_origin scope inner_facts (sql_expr_info scope expression) true))
 					(if (and origin (tsql_result_source_nullable? source facts))
 						(list (car origin) (set_assoc (cadr origin) "Null" true)) origin))
@@ -3721,7 +3721,7 @@ native declaration is permitted only for its column catalog, never to infer
 editability or keys for a derived result. */
 (define tsql_result_entries (lambda (query follow_derived) (match query
 	((symbol query-block) _schema sources fields _where _group _having _order _limit _offset _hidden _stages facts)
-	(extract_assoc (logical_relation_fields query) (lambda (name expression) (begin
+	(extract_assoc (logical_relation_fields query '()) (lambda (name expression) (begin
 		(define info (sql_expr_info sources expression))
 		(list name expression info (tsql_result_origin sources facts info follow_derived)))))
 	_ (error "unsupported result projection contract"))))
@@ -3747,7 +3747,7 @@ https://learn.microsoft.com/sql/relational-databases/system-dynamic-management-v
 							(begin
 								(define scope (tsql_result_derived_scope sources source inner_sources))
 								(tsql_result_declared_nullable scope inner_facts
-									(sql_expr_info scope ((expand_query_block_fields inner_sources fields) name))))))
+									(sql_expr_info scope ((expand_query_block_fields inner_sources fields scope) name))))))
 					_ nil)))
 		_ nil)))
 (define tsql_result_nullable? (lambda (sources facts info) (begin
@@ -5463,15 +5463,13 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 	decorrelator own dependency elimination; APPLY emits no execution code. */
 	(define tsql_apply_source (lambda (src outer) (match src
 		'(id database relation _outer _join declarations) (list id database
-			/* APPLY exports consume wildcard declarations before the enclosing
-			binder runs, just like CTE exports. Use the common view/catalog
-			boundary before building that export directory. */
-			(match (sql_expand_views relation policy planning_session tx)
+			(match relation
 				((symbol query-block) db sources fields condition group having order limit offset hidden stages facts)
-				/* Freeze exported contracts in the producer's lexical SQL scope.
-				The existing compiler callback disappears before physical lowering. */
+				/* Keep wildcard syntax until the common declaration capture and
+				name binder can expand it in the producer's actual SQL scope.
+				Scalar contracts freeze there before decorrelation moves them. */
 				(make_query_block db sources
-					(map_assoc (expand_query_block_fields sources fields) (lambda (_title expr)
+					(map_assoc fields (lambda (_title expr)
 						(if (star_expr? expr) expr
 							(list (quote sql_compile_expr) (quote car) expr))))
 					condition group having order limit offset hidden stages
@@ -6103,7 +6101,7 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 							(find bound_sources (lambda (src) (equal? (source_alias src) name)) nil)))
 						bound_sources))
 					(make_query_block db bound_sources
-						(if (equal? kind "exports") (expand_query_block_fields export_sources fields)
+						(if (equal? kind "exports") (expand_query_block_fields export_sources fields '())
 							(tsql_finalize_sources fields child_kind bindings blocked))
 						(tsql_finalize_sources condition child_kind bindings blocked)
 						(tsql_finalize_sources group child_kind bindings blocked)

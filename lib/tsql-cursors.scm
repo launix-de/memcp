@@ -60,7 +60,7 @@ retained in a cursor record. */
 	This proves declaration binding only, not that an UPDATE will be writable. */
 	(if (or (string? relation) (local_relation_reference? relation)) true
 		(query_block? relation) (tsql_cursor_validate_update_column (qb_sources relation)
-			(get_assoc (logical_relation_fields relation) (nth reference 3) nil))
+			(get_assoc (logical_relation_fields relation '()) (nth reference 3) nil))
 		(tsql_raise_error 412 "FOR UPDATE column is derived or constant" 1)))))
 (define tsql_cursor_validate_update (lambda (query options) (if (options "update") (begin
 	(if (union_block? query)
@@ -219,7 +219,7 @@ and no membership predicate, volatile projection, subquery, grouping or limit. *
 			(expression_equal? (qb_where query) true)
 			(empty_list? (coalesceNil (qb_group query) '())) (nil? (qb_having query))
 			(empty_list? (coalesceNil (qb_stages query) '())) (nil? (qb_limit query)) (nil? (qb_offset query))
-			(reduce (extract_assoc (expand_query_block_fields (qb_sources query) (qb_fields query)) (lambda (_name expression) (direct expression))) (lambda (ok item) (and ok item)) true)
+			(reduce (extract_assoc (expand_query_block_fields (qb_sources query) (qb_fields query) '()) (lambda (_name expression) (direct expression))) (lambda (ok item) (and ok item)) true)
 			(reduce (coalesceNil (qb_order query) '()) (lambda (ok item) (and ok (direct (car item)))) true))) false))))
 
 /* These are SQL Server's required implicit conversions, not a fallback for
