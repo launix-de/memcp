@@ -4,6 +4,9 @@ SPDX-License-Identifier: GPL-3.0-or-later */
 package storage
 
 import "testing"
+import "context"
+import "strings"
+import "fmt"
 import "github.com/launix-de/memcp/scm"
 
 func TestIndexedWidthDeclarationContract(t *testing.T) {
@@ -77,4 +80,43 @@ func TestIndexedWidthRequiresUnchangedNativeKeyValues(t *testing.T) {
 		}
 	}()
 	requireStoredKeyValueIdentity(before, after, scm.NewString("abcdef"))
+}
+
+// Only a header with no historical key proof may coexist with a retained raw
+// writer. Indexed width validation keeps the strong native input exclusion.
+func TestIndexedWidthCannotBorrowCompatibleHeaderAdmission(t *testing.T) {
+	tbl, _ := createDurabilityTestTable(t, "tindexedwidthwriter", 1)
+	tbl.CreateColumn(nil, "label", "VARCHAR", []int{3}, nil)
+	if !(*TxContext)(nil).createCatalogKey(tbl, uniqueKey{Id: "label_unique", Cols: []string{"label"}}) {
+		t.Fatal("native indexed-width fixture key was not created")
+	}
+	decl := tbl.columnDeclarations()[2]
+	before := columnDeclarationTestTuple(tbl.ShowColumn("label", false, nil))
+	after := compatibleHeaderDeclaration(decl, 20, true)
+	if rawCompatibleColumnHeader(tbl, "label", "declaration", scm.NewSlice([]scm.Scmer{after, before})) {
+		t.Fatal("indexed validation acquired header-only admission")
+	}
+	lease, err := tbl.writeAdmission.admit(context.Background(), nil, tableRowWriteAdmission, false, tbl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Close()
+	packet := tbl.showColumnsSnapshot.Load()
+	var failure any
+	func() {
+		defer func() { failure = recover() }()
+		tbl.AlterColumnDeclaration(nil, "label", after, before)
+	}()
+	if failure == nil || !strings.Contains(fmt.Sprint(failure), "active table writer") {
+		t.Fatalf("indexed proof did not retain strong writer exclusion: %v", failure)
+	}
+	if tbl.showColumnsSnapshot.Load() != packet {
+		t.Fatal("rejected indexed proof published a replacement declaration")
+	}
+	if err := lease.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !tbl.AlterColumnDeclaration(nil, "label", after, before) {
+		t.Fatal("indexed proof did not resume after the actual raw writer retired")
+	}
 }
