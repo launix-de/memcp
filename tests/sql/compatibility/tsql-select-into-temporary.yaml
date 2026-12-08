@@ -285,7 +285,9 @@ test_cases:
           rows: 1
           data:
           - name: CK_catalog_validation
-            type: C
+            # sys.check_constraints.type inherits sys.objects CHAR(2).
+            # https://learn.microsoft.com/sql/relational-databases/system-catalog-views/sys-objects-transact-sql
+            type: 'C '
       - connection: owner
         sql: 'DROP TABLE #catalog_validation_names'
       - connection: owner

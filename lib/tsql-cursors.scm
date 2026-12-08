@@ -127,16 +127,16 @@ https://learn.microsoft.com/sql/t-sql/language-elements/deallocate-transact-sql 
 		(if entry (cadr entry) (error "cursor does not exist: " name))))))
 (define tsql_cursor_retain (lambda (cursor) (begin
 	(cursor "references" (+ (cursor "references") 1)) cursor)))
-(define tsql_cursor_release (lambda (cursor) (if (nil? cursor) true (begin
+(define tsql_cursor_release (lambda (cursor tx) (if (nil? cursor) true (begin
 	(define references (cursor "references"))
 	(if (> references 0) true (error "cursor reference has already been retired"))
 	/* Retain the last owner if native retirement fails, so cleanup can retry. */
-	(if (equal? references 1) (tsql_cursor_close_record cursor) true)
+	(if (equal? references 1) (tsql_cursor_close_record cursor tx) true)
 	(cursor "references" (- references 1)) true))))
-(define tsql_cursor_remove (lambda (session name global) (begin
+(define tsql_cursor_remove (lambda (session name global tx) (begin
 	(define owner (tsql_cursor_directory session global))
 	(define entry (find (tsql_cursor_entries session global) (lambda (entry) (equal? (car entry) name)) nil))
-	(if entry (tsql_cursor_release (cadr entry)) true)
+	(if entry (tsql_cursor_release (cadr entry) tx) true)
 	(owner (tsql_cursor_key global) (filter (tsql_cursor_entries session global) (lambda (entry) (not (equal? (car entry) name)))))
 	true)))
 (define tsql_cursor_variable_declare (lambda (session name) (begin
@@ -145,12 +145,12 @@ https://learn.microsoft.com/sql/t-sql/language-elements/deallocate-transact-sql 
 		(error "duplicate cursor variable declaration: @" name) true)
 	((tsql_identity_scope session) "__tsql_cursor_variables"
 		(cons (list name nil) (tsql_cursor_variable_entries session))) 0)))
-(define tsql_cursor_variable_set (lambda (session name cursor) (begin
+(define tsql_cursor_variable_set (lambda (session name cursor tx) (begin
 	(define previous (tsql_cursor_variable_entry session name))
 	/* Retain before release also handles SET @a=@a without closing its rowset. */
 	(define retained (if cursor (tsql_cursor_retain cursor) nil))
-	(define outcome (try (lambda () (begin (tsql_cursor_release (cadr previous)) true))
-		(lambda (failure) (begin (if retained (tsql_cursor_release retained) true) (error failure)))))
+	(define outcome (try (lambda () (begin (tsql_cursor_release (cadr previous) tx) true))
+		(lambda (failure) (begin (if retained (tsql_cursor_release retained tx) true) (error failure)))))
 	(if outcome (begin
 		((tsql_identity_scope session) "__tsql_cursor_variables"
 			(cons (list name retained) (filter (tsql_cursor_variable_entries session)
@@ -161,13 +161,13 @@ https://learn.microsoft.com/sql/t-sql/language-elements/deallocate-transact-sql 
 	(parser (define name tsql_identifier) (toLower name)))) reference
 	"^(?:/\\*(?s:.*?)\\*/|--[^\r\n]*[\r\n]|--[^\r\n]*$|[\r\n\t ]+)+"))
 (define tsql_cursor_assign_reference (lambda (name text statement session)
-	(tsql_statement_call statement session "SET CURSOR REFERENCE" false "cursor-stability" (lambda (_tx)
+	(tsql_statement_call statement session "SET CURSOR REFERENCE" false "cursor-stability" (lambda (tx)
 		(tsql_cursor_variable_set session name
-			(tsql_cursor_lookup session (tsql_cursor_reference_syntax text) false))))))
-(define tsql_cursor_close_record (lambda (cursor) (begin
+			(tsql_cursor_lookup session (tsql_cursor_reference_syntax text) false) tx)))))
+(define tsql_cursor_close_record (lambda (cursor tx) (begin
 	(define scope (cursor "native"))
 	(cursor "closing" true)
-	(if scope (close_relation_scope scope) true)
+	(if scope (close_relation_scope scope tx) true)
 	(cursor "native" nil) (cursor "table" nil) (cursor "open" false) (cursor "closing" false)
 	(cursor "fields" nil) (cursor "result_formatter" nil) (cursor "position" 0) (cursor "count" 0)
 	(cursor "dynamic_cache" nil) (cursor "dynamic_factory" nil) (cursor "source_contracts" nil)
@@ -175,23 +175,32 @@ https://learn.microsoft.com/sql/t-sql/language-elements/deallocate-transact-sql 
 	(tsql_cursor_retire_rows cursor)
 	true)))
 (define tsql_cursor_close_all (lambda (session) (begin
-	(map (tsql_cursor_entries session true) (lambda (entry) (tsql_cursor_remove session (car entry) true)))
+	/* Connection cleanup runs after its native rollback. */
+	(define tx nil)
+	(map (tsql_cursor_entries session true) (lambda (entry) (tsql_cursor_remove session (car entry) true tx)))
 	true)))
-(define tsql_cursor_with_scope (lambda (session callback) (begin
+(define tsql_cursor_with_scope (lambda (session statement callback) (begin
 	(define outcome (try (lambda () (list true (callback))) (lambda (failure) (list false failure))))
-	(map (tsql_cursor_entries session false) (lambda (entry) (tsql_cursor_remove session (car entry) false)))
-	(map (tsql_cursor_variable_entries session) (lambda (entry)
-		(tsql_cursor_variable_set session (car entry) nil)))
-	((tsql_identity_scope session) "__tsql_cursor_variables" '())
-	/* A dynamic transition cursor cannot escape the immutable source lifetime.
-	An ordinary GLOBAL static rowset has its normal connection lifetime. */
+	/* Do not retain native execution state in a cursor record. The existing
+	statement owner supplies its actual caller only while cleanup consumes it. */
 	(define escaped (filter (tsql_cursor_entries session true) (lambda (entry) (begin
 		(define cursor (cadr entry))
 		(and (cursor "scoped_source") (equal? (cursor "owner_scope") (tsql_cursor_scope_id session)))))))
-	(map escaped (lambda (entry) (tsql_cursor_remove session (car entry) true)))
+	(define records (merge (list (map (tsql_cursor_entries session false) cadr)
+		(map (tsql_cursor_variable_entries session) cadr) (map escaped cadr))))
+	(define cleanup (lambda (tx) (begin
+		(map (tsql_cursor_entries session false) (lambda (entry) (tsql_cursor_remove session (car entry) false tx)))
+		(map (tsql_cursor_variable_entries session) (lambda (entry) (tsql_cursor_variable_set session (car entry) nil tx)))
+		((tsql_identity_scope session) "__tsql_cursor_variables" '())
+		(map escaped (lambda (entry) (tsql_cursor_remove session (car entry) true tx))) true)))
+	(if (find records (lambda (cursor) (if (nil? cursor) false (not (nil? (cursor "native"))))) nil)
+		(tsql_statement_call statement session "cursor scope retirement" true "cursor-stability"
+			(lambda (tx) (cleanup (if (equal? (tx_state tx) "active") tx nil))))
+		(cleanup nil))
 	(if (not (car outcome)) (error (cadr outcome))
 		(not (empty_list? escaped)) (error "scope-bound cursor must be DEALLOCATEd before leaving its declaring scope")
 		(cadr outcome)))))
+
 
 /* Parse/describe reuse the actual SQL parser, declaration binder and policy.
 Only this declaration-sized IR proof permits a default DYNAMIC materialization:
@@ -293,7 +302,7 @@ https://learn.microsoft.com/sql/t-sql/language-elements/set-local-variable-trans
 (define tsql_cursor_assign_query (lambda (name options text statement session)
 	(tsql_statement_call statement session "SET CURSOR" false "cursor-stability" (lambda (tx) (begin
 		(tsql_cursor_variable_entry session name)
-		(tsql_cursor_variable_set session name (tsql_cursor_create_record options text tx session)))))))
+		(tsql_cursor_variable_set session name (tsql_cursor_create_record options text tx session) tx))))))
 (define tsql_cursor_raw_session (lambda (parent)
 	(lambda args (match args
 		'() (merge_unique (list '("wire_metadata") (parent)))
@@ -336,7 +345,7 @@ https://learn.microsoft.com/sql/t-sql/language-elements/set-local-variable-trans
 						1)) (lambda args true))
 				(define count_rows (scan nil handle '() '() '() (lambda () true) '("__ordinal") (lambda (acc id) (+ acc 1)) 0 +))
 				(list true handle count_rows names))) (lambda (failure) (list false failure))))
-			(if (not (car outcome)) (begin (close_relation_scope native) (error (cadr outcome))) (begin
+			(if (not (car outcome)) (begin (close_relation_scope native tx) (error (cadr outcome))) (begin
 				(cursor "native" native) (cursor "table" (cadr outcome)) (cursor "count" (nth outcome 2))
 				(cursor "columns" (nth outcome 3)) (cursor "fields" fields) (cursor "position" 0) (cursor "open" true)
 				/* A failed OPEN leaves the preceding successful OPEN's status intact.
@@ -425,13 +434,13 @@ https://learn.microsoft.com/sql/relational-databases/system-stored-procedures/sp
 					true))
 			1)))))))
 (define tsql_cursor_close (lambda (name global deallocate statement session)
-	(tsql_statement_call statement session (if deallocate "DEALLOCATE CURSOR" "CLOSE CURSOR") false "cursor-stability" (lambda (_tx) (begin
+	(tsql_statement_call statement session (if deallocate "DEALLOCATE CURSOR" "CLOSE CURSOR") false "cursor-stability" (lambda (tx) (begin
 		(define cursor (tsql_cursor_lookup session name global))
 		(if (or deallocate (cursor "open")) true (error "cursor is not open: " name))
 		(if deallocate (match name
-			'("variable" variable) (tsql_cursor_variable_set session variable nil)
-			_ (tsql_cursor_remove session name (cursor "global")))
-			(tsql_cursor_close_record cursor))
+			'("variable" variable) (tsql_cursor_variable_set session variable nil tx)
+			_ (tsql_cursor_remove session name (cursor "global") tx))
+			(tsql_cursor_close_record cursor tx))
 		0)))))
 
 /* Status is a declared scalar invocation input. Normal SQL session binding

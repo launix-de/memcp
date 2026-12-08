@@ -118,7 +118,7 @@ transfer. No predicate is evaluated, and no SQL leaf is compiled/executed here. 
 	(define statement (lambda (_text _recovery body _failure_policy _implicit_strategy)
 		(execute session body)))
 	(tsql_temporary_with_module session (lambda ()
-		(tsql_with_table_variables session (lambda () (tsql_cursor_with_scope session (lambda ()
+		(tsql_with_table_variables session (lambda () (tsql_cursor_with_scope session statement (lambda ()
 			(tsql_with_statement_diagnostic session (lambda (scoped)
 				(tsql_run_bound_flow flow next statement scoped
 					(lambda (_row) (error "result sets from statement triggers are not supported"))

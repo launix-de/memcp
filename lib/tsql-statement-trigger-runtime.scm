@@ -145,7 +145,7 @@ this typed source retains its semantic declaration and native read authority. */
 		own native operation through the normal physical writer, never the request
 		statement CAS or an implicit COMMIT/ROLLBACK in this callback. */
 		(define statement (lambda (_text _recovery body _failure_policy _implicit_strategy) (begin (tx_check tx) (body tx))))
-		(tsql_temporary_with_module session (lambda () (tsql_with_table_variables session (lambda () (tsql_cursor_with_scope session (lambda ()
+		(tsql_temporary_with_module session (lambda () (tsql_with_table_variables session (lambda () (tsql_cursor_with_scope session statement (lambda ()
 			(tsql_run_commands commands statement session
 				(lambda (_row) (error "result sets from statement triggers are not supported"))
 				(lambda args (error "result sets from statement triggers are not supported"))))))))))))))

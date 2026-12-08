@@ -2314,7 +2314,7 @@ native results: both module DDL and a zero-row DML may return numeric zero. */
 	(define run (lambda ()
 		(finish (tsql_run_commands commands statement scoped resultrow resultfields)
 			(coalesceNil ((tsql_identity_scope scoped) "__tsql_return_status") 0) scoped)))
-	(define cursors (lambda () (tsql_with_table_variables scoped (lambda () (tsql_cursor_with_scope scoped run)))))
+	(define cursors (lambda () (tsql_with_table_variables scoped (lambda () (tsql_cursor_with_scope scoped statement run)))))
 	(if module_settings (tsql_temporary_with_module scoped cursors) (cursors)))))
 (define tsql_execute_batches (lambda (schema text session statement resultrow resultfields) (begin
 	(session "schema" schema)
@@ -2387,7 +2387,7 @@ statement owner, account, transaction session, arguments and output callbacks. *
 	(session "__tsql_quoted_identifier" quoted)
 	(session "__tsql_ansi_nulls" ansi)
 	(session "__tsql_ansi_nulls_locked" true)
-	(tsql_temporary_with_module session (lambda () (tsql_with_table_variables session (lambda () (tsql_cursor_with_scope session (lambda () (begin
+	(tsql_temporary_with_module session (lambda () (tsql_with_table_variables session (lambda () (tsql_cursor_with_scope session statement (lambda () (begin
 		(session "schema" schema)
 		(map values (lambda (item)
 			(session (concat "__tsql_parameter:" (car item)) (cadr item))))
