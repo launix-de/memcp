@@ -7204,6 +7204,29 @@ NULL is UNKNOWN. Keep SQL collation for non-NULL values. */
 				(list (quote physical_planning_session) (planner_context_session (qb_facts block)))
 				(list (quote physical_planning_tx) (planner_context_tx (qb_facts block))))))))
 
+/* A completed one-row partition with invocation-constant coordinates is a
+scalar input, even after its stage-output has become a physical carrier. Prove
+that from the actual stage catalog, never from generated alias/name spelling.
+Its nullable join must also be fixed within the enclosing SQL group. A fresh
+invocation result is still constant here; cache reuse is a separate property. */
+(define group_query_constant_source? (lambda (catalog source sources alias grouped)
+	(begin
+		(define stage (stage_for_group_cache_source catalog source))
+		(define condition (canonical_column_expr_for_alias alias (source_join_expr source)))
+		(define condition_keys (make_structural_index grouped (list condition)))
+		(and (group_stage? stage)
+			(equal? (stage_result_max_rows_per_partition stage) 1)
+			(reduce (merge (list (gs_keys stage) (gs_domain stage)
+				(qassoc_get (gs_facts stage) 'lookup-keys '())))
+				(lambda (constant key) (and constant
+					(not (expr_contains_column_ref? key))
+					(not (query_requires_fresh_invocation? key nil false)))) true)
+			(not (query_requires_fresh_invocation? condition nil false))
+			(reduce sources (lambda (fixed other)
+				(and fixed (or (equal? (source_alias other) (source_alias source))
+					(not (expr_refs_alias_after_group? alias (source_alias other)
+						condition condition_keys))))) true)))))
+
 (define make_group_stage_for_query_block (lambda (block)
 	(begin
 		(define alias (source_alias (car (qb_sources block))))
@@ -7214,8 +7237,12 @@ NULL is UNKNOWN. Keep SQL collation for non-NULL values. */
 		(define projected (map (projection_exprs (qb_fields block)) (lambda (value)
 			(canonical_column_expr_for_alias alias value))))
 		(define projection_keys (make_structural_index group_keys projected))
+		(define stage_catalog (query_block_stage_lookup block))
+		(define row_sources (filter (qb_sources block) (lambda (source)
+			(not (group_query_constant_source? stage_catalog source
+				(qb_sources block) alias group_keys)))))
 		(define invalid_projection (find projected (lambda (value)
-			(reduce (qb_sources block) (lambda (invalid source)
+			(reduce row_sources (lambda (invalid source)
 				(or invalid (and (source_is_base_table? source)
 					(expr_refs_alias_after_group? alias
 						(source_alias source) value projection_keys)))) false)) nil))

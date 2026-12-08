@@ -20,6 +20,28 @@ metadata:
   description: "Group stage corner cases: limits in subqueries, DISTINCT+joins, nested staging"
 
 test_cases:
+  - name: Completed scalar inputs keep cardinality and nullable join proofs
+    scm: |
+      (begin
+        (define coordinate (list 'get_column "s" false "id" false))
+        (define grouped (list 'get_column "s" false "grp" false))
+        (define check (lambda (keys rows condition) (begin
+          (define stage (make_group_stage "completed" nil (list) keys (list) nil
+            (list "value" 1) (list) nil nil
+            (list (list 'fresh_invocation true) (list 'result_max_rows_per_partition rows))))
+          (define input (list "s" "memcp-tests" "unused" false true nil))
+          (define output (list "g" "memcp-tests" (list 'scoped-stage-table "completed") true condition nil))
+          (group_query_constant_source? (list stage) output (list input output) "s" (list grouped)))))
+        (list (check (list 1) 1 true)
+          (check (list coordinate) 1 true)
+          (check (list (list 'uuid)) 1 true)
+          (check (list 1) 2 true)
+          (check (list 1) 1 (list 'equal?? coordinate 1))
+          (check (list 1) 1 (list 'equal?? grouped 1))
+          (check (list 1) 1 (list 'equal?? (list 'uuid) "fixed"))))
+    expect:
+      result: [true, false, false, false, false, true, false]
+
   - name: A grouped scalar value does not require its source after aggregation
     scm: |
       (begin
