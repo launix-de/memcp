@@ -6,6 +6,30 @@ metadata:
   description: Executable invocation dependencies preserve logical metadata and lexical boundaries
 setup: []
 test_cases:
+- name: Current catalog owns preparation reuse despite an incomplete saved receipt
+  scm: "(begin\n  (define block (lambda (relation value)\n    (make_query_block \"\
+    memcp-tests\"\n      (if (nil? relation) (list) (list (list \"s\" \"memcp-tests\"\
+    \ relation false true nil)))\n      (list \"value\" value) true (list) nil (list)\
+    \ nil nil (list) (list) (list))))\n  (define make_stage (lambda (id input facts)\n\
+    \    (make_group_stage id input (list) (list 1) (list (list 1 '+ 0))\n      nil\
+    \ (list \"value\" 1) (list) nil nil facts)))\n  (define leaf (make_stage \"resolved-leaf\"\
+    \ (block nil 1) (list)))\n  (define input (block (make_stage_output_relation \"\
+    resolved-leaf\") 1))\n  (define parent (make_stage \"parent\" input\n    (list\
+    \ (list 'lowering_catalog (make_lowering_catalog (list))))))\n  (define prepared\
+    \ (make_stage \"parent\" input (list)))\n  (define actual (list parent leaf))\n\
+    \  (define volatile_leaf (make_stage \"resolved-leaf\" (block nil (list 'uuid))\
+    \ (list)))\n  (define fresh (list parent volatile_leaf))\n  (define other (make_stage\
+    \ \"independent\" input (list)))\n  (list (invocation_group_stage? (group_stage_lowering_catalog\
+    \ parent) parent)\n    (invocation_group_stage? actual parent)\n    (count (stages_without_prepare_backbones\
+    \ actual (list parent) (list prepared)))\n    (invocation_group_stage? fresh parent)\n\
+    \    (count (stages_without_prepare_backbones fresh (list parent) (list other)))))\n"
+  expect:
+    result:
+    - true
+    - false
+    - 0
+    - true
+    - 1
 - name: Free callable runtime policy
   scm: (query_requires_fresh_invocation? (quote (__sql_runtime_policy 1 2 false)) nil false)
   expect:

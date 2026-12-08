@@ -2020,14 +2020,14 @@ key-fill recipe per carrier. */
 		(filter (coalesceNil stages '()) (lambda (stage)
 			(not (has_assoc? prepared_backbones (stage_prepare_backbone_signature catalog stage))))))))
 
-(define stage_prepare_identity (lambda (stage) (if (not (group_stage? stage)) (logical_stage_key stage) (if (invocation_group_stage? (group_stage_lowering_catalog stage) stage) (list (quote invocation) (gs_id stage)) (begin (define cache (group_stage_cache stage)) (list (quote group) (group_cache_schema cache) (group_cache_relation cache) (filter (gs_domain stage) query_session_read?) (map (gs_aggregates stage) (lambda (ag) (aggregate_col_name_using (gs_input stage) ag))) (map (gs_order stage) (lambda (item) (stable_structural_hash item true))) (if (source_is_base_table? (gs_input stage)) nil (list (qassoc_get (gs_facts stage) (quote null_semantics) nil) (qassoc_get (gs_facts stage) (quote partition_by) (list)) (qassoc_get (gs_facts stage) (quote partition_limit) nil) (qassoc_get (gs_facts stage) (quote on_overflow) nil)))))))))
+(define stage_prepare_identity (lambda (catalog stage) (if (not (group_stage? stage)) (logical_stage_key stage) (if (invocation_group_stage? catalog stage) (list (quote invocation) (gs_id stage)) (begin (define cache (group_stage_cache stage)) (list (quote group) (group_cache_schema cache) (group_cache_relation cache) (filter (gs_domain stage) query_session_read?) (map (gs_aggregates stage) (lambda (ag) (aggregate_col_name_using (gs_input stage) ag))) (map (gs_order stage) (lambda (item) (stable_structural_hash item true))) (if (source_is_base_table? (gs_input stage)) nil (list (qassoc_get (gs_facts stage) (quote null_semantics) nil) (qassoc_get (gs_facts stage) (quote partition_by) (list)) (qassoc_get (gs_facts stage) (quote partition_limit) nil) (qassoc_get (gs_facts stage) (quote on_overflow) nil)))))))))
 
 (define lower_unique_stage_prepares_acc (lambda (catalog stages seen initialized_group_caches prepare)
 	(match (coalesceNil stages '())
 		(cons stage rest) (begin
 			(define invocation (if (group_stage? stage)
-				(invocation_group_stage? (group_stage_lowering_catalog stage) stage) false))
-			(define shared_group_cache (and (not invocation) (and (group_stage? stage) (source_is_base_table? (gs_input stage))) (not (invocation_group_stage? catalog stage))))
+				(invocation_group_stage? catalog stage) false))
+			(define shared_group_cache (and (not invocation) (and (group_stage? stage) (source_is_base_table? (gs_input stage)))))
 			/* This is a selected physical prepare, not a catalog alternative. Keep
 			the canonical carrier on its immutable stage copy so all lowering readers
 			share one derivation without introducing global planner state. */
@@ -2039,7 +2039,7 @@ key-fill recipe per carrier. */
 			(define prepared_stage (if (and (not invocation) (group_stage? stage))
 				(group_stage_with_initializer_owner stage initializer_owner cache)
 				stage))
-			(define identity (stage_prepare_identity prepared_stage))
+			(define identity (stage_prepare_identity catalog prepared_stage))
 			(define next_group_caches (if (and shared_group_cache initializer_owner)
 				(set_assoc initialized_group_caches group_cache_key true)
 				initialized_group_caches))
@@ -14481,13 +14481,13 @@ not at every nested scope, so deeply nested programs retain linear admission. */
 
 (define closed_group_prepare_stage? (lambda (stages dependency_graph stage) (and (group_stage? stage) (not (invocation_group_stage? stages stage)) (query_result_reusable_using_stages? stages stage) (and (source_is_base_table? (gs_input stage)) (and (not (stage_has_residual_outer_refs? stage)) (reduce (stage_dependency_closure_using_graph dependency_graph stage) (lambda (closed dependency) (and closed (and (group_stage? dependency) (not (stage_has_residual_outer_refs? dependency))))) true))))))
 
-(define shared_prepare_owner_key (lambda (stage)
-	(concat "__prepare_carrier_" (fnv_hash (stage_prepare_backbone_signature (group_stage_lowering_catalog stage) stage)))))
+(define shared_prepare_owner_key (lambda (catalog stage)
+	(concat "__prepare_carrier_" (fnv_hash (stage_prepare_backbone_signature catalog stage)))))
 
 (define shared_prepare_owner_binding (lambda (dependency_graph catalog stage)
 	(list
 		(physical_query_session_symbol)
-		(shared_prepare_owner_key stage)
+		(shared_prepare_owner_key catalog stage)
 		(list (quote once)
 			(list (quote lambda) '()
 				(list (quote !begin)
@@ -14496,14 +14496,14 @@ not at every nested scope, so deeply nested programs retain linear admission. */
 						catalog stage true)
 					true))))))
 
-(define shared_prepare_alias_binding (lambda (stage)
+(define shared_prepare_alias_binding (lambda (catalog stage)
 	(list
 		(physical_query_session_symbol)
 		(stage_prepare_key stage)
 		(list (quote once)
 			(list (quote lambda) '()
 				(list (quote apply)
-					(list (physical_query_session_symbol) (shared_prepare_owner_key stage))
+					(list (physical_query_session_symbol) (shared_prepare_owner_key catalog stage))
 					(quoted_runtime_list '())))))))
 
 (define closed_group_prepare_consolidation_required? (lambda (ir)
@@ -14566,7 +14566,7 @@ Both AST walks are linear; no pairwise recipe comparison is performed. */
 							(merge (list
 								(map carriers (lambda (stage)
 									(shared_prepare_owner_binding dependency_graph catalog stage)))
-								(map selected shared_prepare_alias_binding)
+								(map selected (lambda (stage) (shared_prepare_alias_binding catalog stage)))
 								(list (without_prepare_bindings plan selected_keys))))))))))))
 
 (define physical_plan_uses_query_scope? (lambda (expr)
