@@ -1131,7 +1131,7 @@ bound once outside row callbacks; a column reference would make that unsafe. */
 
 (define query_invariant_probe_binding_key (lambda (stage requested_col)
 	(concat "__query_invariant_probe_" (fnv_hash (concat
-		(stage_prepare_backbone_signature stage) "\n" requested_col)))))
+		(stage_prepare_backbone_signature (group_stage_lowering_catalog stage) stage) "\n" requested_col)))))
 
 (define query_invariant_probe_binding_for_col (lambda (stage requested_col)
 	(get_assoc

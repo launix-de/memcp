@@ -6,6 +6,32 @@ metadata:
   description: Executable invocation dependencies preserve logical metadata and lexical boundaries
 setup: []
 test_cases:
+- name: Current catalog owns preparation reuse despite an incomplete saved receipt
+  scm: |
+    (begin
+      (define block (lambda (relation value)
+        (make_query_block "memcp-tests"
+          (if (nil? relation) (list) (list (list "s" "memcp-tests" relation false true nil)))
+          (list "value" value) true (list) nil (list) nil nil (list) (list) (list))))
+      (define make_stage (lambda (id input facts)
+        (make_group_stage id input (list) (list 1) (list (list 1 '+ 0))
+          nil (list "value" 1) (list) nil nil facts)))
+      (define leaf (make_stage "resolved-leaf" (block nil 1) (list)))
+      (define input (block (make_stage_output_relation "resolved-leaf") 1))
+      (define parent (make_stage "parent" input
+        (list (list 'lowering_catalog (make_lowering_catalog (list))))))
+      (define prepared (make_stage "parent" input (list)))
+      (define actual (list parent leaf))
+      (define volatile_leaf (make_stage "resolved-leaf" (block nil (list 'uuid)) (list)))
+      (define fresh (list parent volatile_leaf))
+      (define other (make_stage "independent" input (list)))
+      (list (invocation_group_stage? (group_stage_lowering_catalog parent) parent)
+        (invocation_group_stage? actual parent)
+        (count (stages_without_prepare_backbones actual (list parent) (list prepared)))
+        (invocation_group_stage? fresh parent)
+        (count (stages_without_prepare_backbones fresh (list parent) (list other)))))
+  expect:
+    result: [true, false, 0, true, 1]
 - name: Free callable runtime policy
   scm: (query_requires_fresh_invocation? (quote (__sql_runtime_policy 1 2 false)) nil false)
   expect:

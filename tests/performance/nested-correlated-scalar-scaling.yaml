@@ -251,3 +251,19 @@ test_cases:
     timing_samples: 11
     timing_aggregation: total
     threshold_ms: 20000
+
+  - name: nested scalar preparation shares one cold and ten complete executions
+    sql: "SELECT\n  (SELECT SUM(1) FROM ncs_acc OBJ WHERE OBJ.typ IN (4, 5) AND (\n\
+      \     (SELECT SUM(e.amount) FROM ncs_ent e\n      WHERE e.account = OBJ.nummer\n\
+      \        AND (SELECT j.fyear FROM ncs_jrn j WHERE j.id = e.jrn LIMIT 1) = OBJ.year\n\
+      \        AND (SELECT j.storno FROM ncs_jrn j WHERE j.id = e.jrn LIMIT 1) = 0\n\
+      \      LIMIT 1) <> 0)\n   LIMIT 1) AS reminderOpos\nFROM ncs_drv WHERE id = 1\n"
+    expect:
+      rows: 1
+      data:
+      - reminderOpos: 50
+    performance_rows: 50
+    warmup: 0
+    timing_samples: 11
+    timing_aggregation: total
+    threshold_ms: 5000
