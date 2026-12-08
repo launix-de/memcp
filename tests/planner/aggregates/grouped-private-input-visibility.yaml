@@ -333,27 +333,7 @@ test_cases:
     - true
     - true
 - name: The existing generic timer consumes a bound physical input program with exact private rows
-  scm: "(begin\n  (define session (newsession)) (session \"username\" \"root\")\n  (define observation (newsession)) (observation\
-    \ \"execution_ns\" -1)\n  (define state (newsession)) (state \"rows\" 0) (state \"headers\" 0)\n  (tx_begin_acid session)\
-    \ (define tx (session \"__memcp_tx\"))\n  (try (lambda () (begin\n    (eval (parse_sql \"memcp-tests\" \"UPDATE grouped_private_marker\
-    \ SET value=9 WHERE id=1\" nil session tx))\n    (define answer (call_with_invocation_group_lifetime (lambda (scopes initializers\
-    \ observations) (begin\n      (define info (list (list 'physical_input_profile true) (list 'caller_lifetime false) (list\
-    \ 'observation observation)))\n      (define context (sql_queryplan_input_context (list true nil (list) info) tx (list\
-    \ scopes initializers observations)))\n      (define program (lambda (actual_session actual_tx resultrow resultfields\
-    \ actual_context) (begin\n        (if (equal? (car actual_context) (tx_requires_query_local_cache actual_tx)) true\n \
-    \         (error \"input profile differs from its native owner\"))\n        (sql_execute_formula actual_session actual_tx\n\
-    \          (cached_parse (newcachemap) \"sql\" (list parse_sql) \"memcp-tests\"\n            \"SELECT (SELECT SUM(value)\
-    \ FROM grouped_private_marker) AS total,(SELECT COUNT(*) FROM grouped_private_marker) AS n\"\n            nil \"root\"\
-    \ actual_session false actual_tx) resultrow resultfields (list))\n        37)))\n      (sql_parameter_execute info\n \
-    \       (lambda (actual_session actual_tx row fields) (program actual_session actual_tx row fields context))\n       \
-    \ session tx\n        (lambda (row) (begin (state \"rows\" (+ (state \"rows\") 1))\n          (state \"total\" (get_assoc\
-    \ row \"total\")) (state \"n\" (get_assoc row \"n\"))))\n        (lambda args (state \"headers\" (+ (state \"headers\"\
-    ) 1))))))))\n    (define source (table \"memcp-tests\" false \"grouped_private_marker\" false tx))\n    (define access\
-    \ (list 372734710317056 (scan_boundary \"equal\" \"id\" 0 0 true true \"\" false) \"value\"))\n    (define public (scan_lookup\
-    \ nil source access (list 1)))\n    (tx_rollback session)\n    (list answer (>= (observation \"execution_ns\") 0) (state\
-    \ \"rows\") (state \"headers\")\n      (state \"total\") (state \"n\") public\n      (scan_lookup nil (table \"memcp-tests\"\
-    \ false \"grouped_private_marker\" false nil) access (list 1)))))\n    (lambda (failure) (begin (tx_rollback session)\
-    \ (error failure)))))"
+  scm: "(begin\n  (define session (newsession)) (session \"username\" \"root\")\n  (define observation (newsession)) (observation \"execution_ns\" -1)\n  (define state (newsession)) (state \"rows\" 0) (state \"headers\" 0)\n  (tx_begin_acid session) (define tx (session \"__memcp_tx\"))\n  (try (lambda () (begin\n    (eval (parse_sql \"memcp-tests\" \"UPDATE grouped_private_marker SET value=9 WHERE id=1\" nil session tx))\n    (define answer (call_with_invocation_group_lifetime (lambda (scopes initializers observations) (begin\n      (define info (list (list 'physical_input_profile true) (list 'caller_lifetime false) (list 'observation observation)))\n      (define context (sql_queryplan_input_context (list true nil (list) info) tx (list scopes initializers observations)))\n      (define program (lambda (actual_session actual_tx resultrow resultfields actual_context) (begin\n        (if (equal? (car actual_context) (tx_requires_query_local_cache actual_tx)) true\n          (error \"input profile differs from its native owner\"))\n        (sql_execute_formula actual_session actual_tx\n          (cached_parse (newcachemap) \"sql\" (list parse_sql) \"memcp-tests\"\n            \"SELECT (SELECT SUM(value) FROM grouped_private_marker) AS total,(SELECT COUNT(*) FROM grouped_private_marker) AS n\"\n            nil \"root\" actual_session false actual_tx) resultrow resultfields (list))\n        37)))\n      (sql_parameter_execute info\n        (lambda (actual_session actual_tx row fields _policy _runtime_inputs) (program actual_session actual_tx row fields context))\n        session tx\n        (lambda (row) (begin (state \"rows\" (+ (state \"rows\") 1))\n          (state \"total\" (get_assoc row \"total\")) (state \"n\" (get_assoc row \"n\"))))\n        (lambda args (state \"headers\" (+ (state \"headers\") 1))) nil (list))))))\n    (define source (table \"memcp-tests\" false \"grouped_private_marker\" false tx))\n    (define access (list 372734710317056 (scan_boundary \"equal\" \"id\" 0 0 true true \"\" false) \"value\"))\n    (define public (scan_lookup nil source access (list 1)))\n    (tx_rollback session)\n    (list answer (>= (observation \"execution_ns\") 0) (state \"rows\") (state \"headers\")\n      (state \"total\") (state \"n\") public\n      (scan_lookup nil (table \"memcp-tests\" false \"grouped_private_marker\" false nil) access (list 1)))))\n    (lambda (failure) (begin (tx_rollback session) (error failure)))))"
   expect:
     result:
     - 37
