@@ -1,0 +1,82 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Generic UTF8 prefixes preserve scalar boundaries and explicit byte budgets
+setup: []
+test_cases:
+- name: Every UTF8 byte boundary retains only complete scalars
+  scm: (map (produceN 10) (lambda (limit) (utf8_prefix "Aä🙂Z" limit)))
+  expect:
+    result:
+    - ''
+    - A
+    - A
+    - Aä
+    - Aä
+    - Aä
+    - Aä
+    - Aä🙂
+    - Aä🙂Z
+    - Aä🙂Z
+- name: ASCII exact and oversized budgets retain exact text
+  scm: (list (utf8_prefix "abcdef" 6) (utf8_prefix "abcdef" 100))
+  expect:
+    result:
+    - abcdef
+    - abcdef
+- name: Empty strings and zero budgets are empty strings
+  scm: (list (utf8_prefix "" 0) (utf8_prefix "" 9) (utf8_prefix "x" 0))
+  expect:
+    result:
+    - ''
+    - ''
+    - ''
+- name: Supplementary scalars preserve their complete encoded bytes
+  scm: (map (list 3 4 5) (lambda (limit) (bin2hex (utf8_prefix "😀z" limit))))
+  expect:
+    result:
+    - ''
+    - f09f9880
+    - f09f98807a
+- name: Embedded zero bytes are retained
+  scm: (bin2hex (utf8_prefix (hex2bin "410042") 2))
+  expect:
+    result: '4100'
+- name: Prefix clipping does not normalize or combine Unicode scalars
+  scm: (map (list 1 2 3) (lambda (limit) (utf8_prefix "é" limit)))
+  expect:
+    result:
+    - e
+    - e
+    - é
+- name: Nil propagation preserves the existing generic API
+  scm: (list (utf8_prefix nil 0) (utf8_prefix "x" nil) (utf8_prefix nil -1))
+  expect:
+    result:
+    - null
+    - null
+    - null
+- name: Negative byte limits are rejected
+  scm: (utf8_prefix "text" -1)
+  expect:
+    error: true
+    contains: UTF-8 prefix
+- name: Invalid UTF8 bytes are rejected even with a zero budget
+  scm: (utf8_prefix (hex2bin "ff") 0)
+  expect:
+    error: true
+    contains: UTF-8 prefix
+- name: Truncated UTF8 is rejected before slicing
+  scm: (utf8_prefix (hex2bin "e282") 100)
+  expect:
+    error: true
+    contains: UTF-8 prefix
+- name: A byte limit for long multibyte text is not a character limit
+  scm: (begin (define text (reduce (produceN 40) (lambda (a _) (concat a "α")) "")) (define prefix (utf8_prefix
+    text 63)) (list (strlen prefix) (equal? prefix (reduce (produceN 31) (lambda (a _) (concat a "α")) ""))))
+  expect:
+    result:
+    - 62
+    - true
+cleanup: []
