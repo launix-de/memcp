@@ -446,4 +446,43 @@ test_cases:
     - false
     - true
 
+- name: A list-valued callee retains its actual free invocation input
+  scm: (query_expr_execution_input? (quote ((lambda (x) (list x (nth __sql_runtime_inputs 0))) 7)))
+  expect:
+    result: true
+- name: A list-valued callee keeps its own invocation-named parameter local
+  scm: (query_expr_execution_input? (quote ((lambda (__sql_runtime_inputs) (nth __sql_runtime_inputs 0)) (quote (7)))))
+  expect:
+    result: false
+- name: Quoted callable syntax does not retain an invocation input
+  scm: (query_expr_execution_input? (quote (quote ((lambda (x) (nth __sql_runtime_inputs 0)) 7))))
+  expect:
+    result: false
+- name: A list-valued callee preserves a distinct free policy beside a shadowed input
+  scm: (query_expr_execution_input? (quote ((lambda (__sql_runtime_inputs) (list __sql_runtime_inputs __sql_runtime_policy))
+    7)))
+  expect:
+    result: true
+- name: An ordinary nested callable keeps quoted operator names inert
+  scm: (query_expr_execution_input? (quote ((lambda (x) (list x (quote __sql_runtime_policy) (quote __sql_runtime_inputs)))
+    7)))
+  expect:
+    result: false
+
+- name: A local producer replacement invalidates only its own immutable catalog frame
+  scm: |-
+    (begin
+     (define stage (lambda (value) (make_group_stage "shadowed-input" (make_query_block "memcp-tests" (list) (list "value" value) true (list) nil (list) nil nil (list) (list) (list)) (list) (list 1) (list (list 1 '+ 0)) nil (list) (list) nil nil (list))))
+     (define pure (stage 1))
+     (define volatile (stage (list 'uuid)))
+     (define parent (make_indexed_lowering_catalog (list pure) nil))
+     (define child (lowering_catalog_with_local_stages parent (list volatile)))
+     (define block (make_query_block "memcp-tests" (list (list "output" "memcp-tests" (make_stage_output_relation "shadowed-input") false nil nil)) (list "value" 1) true (list) nil (list) nil nil (list) (list) (list)))
+     (list (query_result_reusable_using_stages? parent block) (query_result_reusable_using_stages? child block) (query_result_reusable_using_stages? parent block)))
+  expect:
+    result:
+    - true
+    - false
+    - true
+
 cleanup: []

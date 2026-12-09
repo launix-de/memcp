@@ -10868,15 +10868,12 @@ Row and shard merges retain the caller's existing reducer algebra. */
 (define build_join_operand_leaf_using_recipe (lambda (all_sources src leaf future_aliases default_alias final_condition row_expr order_items result_mode probe_context continuation outer_scan)
 	(begin
 		(define producer (source_relation src))
-		(if (and (query_block? producer)
-			(or (not (empty_list? (qb_group producer))) (not (nil? (qb_having producer)))
-				(query_block_has_aggregates? producer)))
-			(neumann_fail "build_queryplan" "joined operand streaming requires an ungrouped decorrelated producer") true)
+		(define grouped (grouped_derived_relation? producer))
 		/* Its dependent stages belong to the complete producer. The shared
 		prepare/core/postlude contract below preserves their scope while the
 		match-state reducer performs NULL extension at the enclosing boundary. */
 		(define alias (source_alias src))
-		(define prepared (if (union_block? producer) (list '() producer '())
+		(define prepared (if (or (union_block? producer) grouped) (list '() producer '())
 			(prepare_simple_query_block_physical_core producer)))
 		(define core (nth prepared 1))
 		(define fields (if (union_block? core) (union_canonical_fields core) (qb_fields core)))
@@ -12363,11 +12360,37 @@ physical decision and preserve its runtime recompile gate. */
 			(list reduce_expr neutral_expr row_expr)
 			neutral_expr))))
 
+/* A completed relation owns its GROUP/HAVING/order/window before its caller
+maps a row. The existing native stream reducer bridges that final callback to
+one bounded accumulator; this does not retain an intermediate SQL row bag. */
+(define lower_completed_rows_as_dataset_reduce (lambda (producer fields row_mapper reduce_expr neutral_expr) (begin
+	(define symbols (queryplan_code_symbols (list producer row_mapper reduce_expr neutral_expr)))
+	(define accumulator (queryplan_callable_parameter symbols 0))
+	(define row (queryplan_callable_parameter (cons accumulator symbols) 0))
+	(define emit (queryplan_callable_parameter (append symbols accumulator row) 0))
+	(define mapped (cons row_mapper (map (produceN (intdiv (count fields) 2))
+		(lambda (index) (list 'nth row (+ (* index 2) 1))))))
+	(list 'stream_window_reduce 0 -1
+		(list 'lambda (list accumulator row) (list reduce_expr accumulator mapped))
+		neutral_expr
+		(list 'lambda (list emit) (list (list 'lambda (list 'resultrow) producer) emit))
+		nil))))
+
 (define lower_query_block_as_dataset_reduce (lambda (block fields row_mapper reduce_expr neutral_expr shard_reduce_expr)
+	(if (grouped_derived_relation? block)
+		(begin
+			/* The complete grouped owner also owns its nested preparations.
+			Do not prepare its row input again at the enclosing join leaf. */
+			(define completed (make_query_block (qb_schema block) (qb_sources block) fields
+				(qb_where block) (qb_group block) (qb_having block) (qb_order block)
+				(qb_limit block) (qb_offset block) (qb_hidden block) (qb_stages block) (qb_facts block)))
+			(lower_completed_rows_as_dataset_reduce
+				(lower_query_block_with_stages completed nil) fields row_mapper reduce_expr neutral_expr))
+		(lower_ungrouped_query_block_as_dataset_reduce
+			block fields row_mapper reduce_expr neutral_expr shard_reduce_expr))))
+
+(define lower_ungrouped_query_block_as_dataset_reduce (lambda (block fields row_mapper reduce_expr neutral_expr shard_reduce_expr)
 	(begin
-		(if (or (not (empty_list? (qb_group block))) (or (not (nil? (qb_having block))) (query_block_has_aggregates? block)))
-			(neumann_fail "build_queryplan" "dataset reducer cannot consume grouped input")
-			true)
 		(define sources (qb_sources block))
 		(if (empty_list? sources)
 			(lower_zero_source_query_block_as_dataset_reduce
@@ -12438,22 +12461,13 @@ physical decision and preserve its runtime recompile gate. */
 				/* The same completed-row order owner serves a dataset consumer.
 				Its native sort/Top-K applies the SQL window before the mapper;
 				this outer fold owns one bounded accumulator, never stored rows. */
-				(define complete_order_reduce (lambda () (begin
-					(define producer (lower_materialized_join_order (qb_schema block)
-						scan_sources scan_plan first_alias needed_exprs final_condition fields
-						order_items (qb_offset block) (qb_limit block)
-						(query_block_stage_catalog block) (qb_facts block) nil))
-					(define symbols (queryplan_code_symbols (list producer row_mapper reduce_expr neutral_expr)))
-					(define accumulator (queryplan_callable_parameter symbols 0))
-					(define row (queryplan_callable_parameter (cons accumulator symbols) 0))
-					(define emit (queryplan_callable_parameter (append symbols accumulator row) 0))
-					(define mapped (cons row_mapper (map (produceN (intdiv (count fields) 2))
-						(lambda (index) (list 'nth row (+ (* index 2) 1))))))
-					(list 'stream_window_reduce 0 -1
-						(list 'lambda (list accumulator row) (list reduce_expr accumulator mapped))
-						neutral_expr
-						(list 'lambda (list emit) (list (list 'lambda (list 'resultrow) producer) emit))
-						nil))))
+				(define complete_order_reduce (lambda ()
+					(lower_completed_rows_as_dataset_reduce
+						(lower_materialized_join_order (qb_schema block)
+							scan_sources scan_plan first_alias needed_exprs final_condition fields
+							order_items (qb_offset block) (qb_limit block)
+							(query_block_stage_catalog block) (qb_facts block) nil)
+						fields row_mapper reduce_expr neutral_expr)))
 				(if direct_window_safe
 					(begin
 						(define scalar_plan (physical_scalar_truth_plan

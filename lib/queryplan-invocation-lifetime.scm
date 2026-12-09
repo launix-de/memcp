@@ -64,8 +64,11 @@ quote data stays opaque. No projected expression is evaluated or emitted. */
 					(if (equal? (mod index 2) 0) child
 						(walk walk child))))))
 			(cons head tail)
-			(if (has? (list 'begin '!begin 'begin_mut 'if 'and 'or 'coalesce 'coalesceNil
-				'eval 'parser 'outer 'time 'parallel 'setN 'optimizer_proc_return '!list '!!list) head)
+			/* Only symbolic syntax heads are control forms. A list-valued callee
+			owns executable children; coercive membership would render its entire
+			nested program just to compare it with these scalar operator names. */
+			(if (and (symbol? head) (has? (list 'begin '!begin 'begin_mut 'if 'and 'or 'coalesce 'coalesceNil
+				'eval 'parser 'outer 'time 'parallel 'setN 'optimizer_proc_return '!list '!!list) head))
 				(cons head (map tail (lambda (child) (walk walk child))))
 				/* Keep the callee itself as a value operand: calling an explicit
 				execution formal is a dependency too, even with no other arguments. */

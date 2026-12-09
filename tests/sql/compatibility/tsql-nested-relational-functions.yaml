@@ -79,11 +79,45 @@ test_cases:
     - connection: owner
       sql: SELECT dbo.nested_read_pure(2) AS value
       expect: {rows: 1,data: [{value: 32}]}
-    - sql: SELECT dbo.nested_read_pure(2) AS value
-      expect: {rows: 1,data: [{value: 22}]}
     - {connection: owner,sql: ROLLBACK TRANSACTION}
     - sql: SELECT dbo.nested_read_pure(2) AS value
       expect: {rows: 1,data: [{value: 22}]}
+- name: A concurrent relational caller waits for callee replacement rollback
+  steps:
+  - session_id: nested-declaration-owner
+    sql: BEGIN TRANSACTION
+  - session_id: nested-declaration-owner
+    sql: DROP FUNCTION dbo.nested_scalar_add
+  - session_id: nested-declaration-owner
+    sql: CREATE FUNCTION dbo.nested_scalar_add(@value INT) RETURNS INT AS BEGIN RETURN
+      @value+30; END
+  - session_id: nested-declaration-owner
+    sql: SELECT dbo.nested_read_pure(2) AS value
+    expect:
+      rows: 1
+      data:
+      - value: 32
+  - session_id: nested-declaration-observer
+    sql: SELECT dbo.nested_read_pure(2) AS value
+    background: true
+    timeout: 10
+    expect:
+      rows: 1
+      data:
+      - value: 22
+  - scm: "(begin\n  (define active (lambda () (not (empty_list? (filter (show_processlist\
+      \ true) (lambda (row)\n    (and (equal? (get_assoc row \"Command\") \"Query\"\
+      ) (equal? (get_assoc row \"Info\") \"SELECT dbo.nested_read_pure(2) AS value\"\
+      ))))))))\n  (define await (lambda (remaining)\n    (if (active) true (<= remaining\
+      \ 0) false (begin (sleep 0.01) (await (- remaining 1))))))\n  (if (await 100)\
+      \ (begin (sleep 0.03) (active)) false))"
+    expect:
+      result: true
+  - session_id: nested-declaration-owner
+    sql: ROLLBACK TRANSACTION
+  - wait_for_background: true
+    timeout: 10
+
 - name: Recursive relational bindings fail before constructing an unbounded plan
   tds:
     statements:
