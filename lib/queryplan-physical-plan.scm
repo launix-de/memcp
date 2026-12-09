@@ -3003,7 +3003,12 @@ kinds inherit the global aggregate consumer without expression-specific code. */
 						no maintained table group owner; fold its bound input and dependent
 						stages through the existing native query-scope group relation. */
 						(if (not (source_is_base_table? driver_src))
-							(if (runtime_rows_source? driver_src)
+							/* A retained query/UNION owns its complete producer, not a
+							native table group declaration. Its finished rows use the same
+							invocation reducer; inner reusable carriers keep their owners. */
+							(if (or (runtime_rows_source? driver_src)
+								(query_block? (source_relation driver_src))
+								(union_block? (source_relation driver_src)))
 								(begin
 									(define invocation_group (make_group_stage_for_query_block
 										(expand_grouped_query_block probe_rewritten) '()))

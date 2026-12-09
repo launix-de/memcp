@@ -97,3 +97,45 @@ test_cases:
     data:
     - {name: id, marked: 0}
     - {name: value, marked: 0}
+- name: Catalog scalar aggregates retain complete declared NULL and ordinal semantics
+  sql: SELECT COUNT(*) AS n,COUNT(graph_type) AS known,MIN(column_id) AS lo,MAX(column_id) AS hi,SUM(column_id) AS total FROM sys.columns WHERE object_id=OBJECT_ID(N'runtime_meta_A')
+  expect:
+    rows: 1
+    data:
+    - n: 2
+      known: 0
+      lo: 1
+      hi: 2
+      total: 3
+- name: Empty catalog scalar aggregates retain their neutral complete row
+  sql: SELECT COUNT(*) AS n,COUNT(graph_type) AS known,MIN(column_id) AS lo,MAX(column_id) AS hi,SUM(column_id) AS total FROM sys.columns WHERE object_id=OBJECT_ID(N'runtime_meta_A') AND name=N'absent'
+  expect:
+    rows: 1
+    data:
+    - n: 0
+      known: 0
+      lo: null
+      hi: null
+      total: null
+- name: Catalog GROUP BY preserves the NULL group and exact multiplicity
+  sql: SELECT graph_type,COUNT(*) AS n,SUM(column_id) AS total FROM sys.columns WHERE object_id=OBJECT_ID(N'runtime_meta_A') GROUP BY graph_type
+  expect:
+    rows: 1
+    data:
+    - graph_type: null
+      n: 2
+      total: 3
+- name: Retained catalog TOP input finishes before its outer reduction
+  sql: SELECT COUNT(*) AS n,MIN(selected.name) AS name FROM (SELECT TOP(1) name FROM sys.columns WHERE object_id=OBJECT_ID(N'runtime_meta_A') ORDER BY column_id DESC) selected
+  expect:
+    rows: 1
+    data:
+    - n: 1
+      name: value
+- name: Retained catalog UNION ALL keeps complete branch multiplicities
+  sql: SELECT COUNT(*) AS n,SUM(selected.ordinal) AS total FROM (SELECT column_id AS ordinal FROM sys.columns WHERE object_id=OBJECT_ID(N'runtime_meta_A') UNION ALL SELECT column_id AS ordinal FROM sys.columns WHERE object_id=OBJECT_ID(N'runtime_meta_A') AND name=N'value') selected
+  expect:
+    rows: 1
+    data:
+    - n: 3
+      total: 5

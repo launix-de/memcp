@@ -184,6 +184,79 @@ test_cases:
       LEFT JOIN csd_detail d ON d.parent = m.ID
     expect: {error: true}
 
+  - name: Ordered complete producer retains its bound before aggregation mysql
+    syntax: mysql
+    sql: SELECT COUNT(*) AS cnt,SUM(t.hours) AS total FROM (SELECT ID,hours FROM csd_main ORDER BY ID DESC LIMIT 2) t
+    expect:
+      rows: 1
+      data:
+      - cnt: 2
+        total: 50
+  - name: Empty complete producer retains the scalar neutral row mysql
+    syntax: mysql
+    sql: SELECT COUNT(*) AS cnt,SUM(t.hours) AS total FROM (SELECT ID,hours FROM csd_main WHERE ID<0 ORDER BY ID LIMIT 2) t
+    expect:
+      rows: 1
+      data:
+      - cnt: 0
+        total: null
+  - name: Complete UNION producer preserves bag multiplicity mysql
+    syntax: mysql
+    sql: SELECT COUNT(*) AS cnt,SUM(t.hours) AS total FROM (SELECT hours FROM csd_main WHERE ID<=2 UNION ALL SELECT hours FROM csd_main WHERE ID=2) t
+    expect:
+      rows: 1
+      data:
+      - cnt: 3
+        total: 50
+  - name: Ordered complete producer retains its bound before aggregation psql
+    syntax: psql
+    sql: SELECT COUNT(*) AS cnt,SUM(t.hours) AS total FROM (SELECT ID,hours FROM csd_main ORDER BY ID DESC LIMIT 2) t
+    expect:
+      rows: 1
+      data:
+      - cnt: 2
+        total: 50
+  - name: Empty complete producer retains the scalar neutral row psql
+    syntax: psql
+    sql: SELECT COUNT(*) AS cnt,SUM(t.hours) AS total FROM (SELECT ID,hours FROM csd_main WHERE ID<0 ORDER BY ID LIMIT 2) t
+    expect:
+      rows: 1
+      data:
+      - cnt: 0
+        total: null
+  - name: Complete UNION producer preserves bag multiplicity psql
+    syntax: psql
+    sql: SELECT COUNT(*) AS cnt,SUM(t.hours) AS total FROM (SELECT hours FROM csd_main WHERE ID<=2 UNION ALL SELECT hours FROM csd_main WHERE ID=2) t
+    expect:
+      rows: 1
+      data:
+      - cnt: 3
+        total: 50
+  - name: Ordered complete producer retains its bound before aggregation tsql
+    syntax: tsql
+    sql: SELECT COUNT(*) AS cnt,SUM(t.hours) AS total FROM (SELECT TOP(2) ID,hours FROM csd_main ORDER BY ID DESC) t
+    expect:
+      rows: 1
+      data:
+      - cnt: 2
+        total: 50
+  - name: Empty complete producer retains the scalar neutral row tsql
+    syntax: tsql
+    sql: SELECT COUNT(*) AS cnt,SUM(t.hours) AS total FROM (SELECT TOP(2) ID,hours FROM csd_main WHERE ID<0 ORDER BY ID) t
+    expect:
+      rows: 1
+      data:
+      - cnt: 0
+        total: null
+  - name: Complete UNION producer preserves bag multiplicity tsql
+    syntax: tsql
+    sql: SELECT COUNT(*) AS cnt,SUM(t.hours) AS total FROM (SELECT hours FROM csd_main WHERE ID<=2 UNION ALL SELECT hours FROM csd_main WHERE ID=2) t
+    expect:
+      rows: 1
+      data:
+      - cnt: 3
+        total: 50
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS csd_main"
   - sql: "DROP TABLE IF EXISTS csd_detail"
