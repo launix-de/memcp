@@ -2980,3 +2980,34 @@ func TestCatalogReplicaAdmissionPreservesCompressedBooleans(t *testing.T) {
 		}
 	}
 }
+
+func TestCatalogDeclarationEpochIgnoresAllocatorObservations(t *testing.T) {
+	tbl, _ := createDurabilityTestTable(t, "catalog-allocator-declaration-epoch", 0)
+	rows := tbl.schema.catalogRowsLocked(nil)
+	before := catalogDefinitionRevision(&rows)
+	allocator := catalogTestField(rows[catalogTables][0], catalogTables, "allocator")
+	if tbl.allocatorSnapshot() == nil {
+		t.Fatal("fixture did not publish actual allocator provenance")
+	}
+	for _, count := range []uint64{1, 8, 4096} {
+		tbl.reserveLocalAutoIncrement(tableIDExplicit{}, count)
+		rows = tbl.schema.catalogRowsLocked(nil)
+		if scm.Equal(allocator, catalogTestField(rows[catalogTables][0], catalogTables, "allocator")) {
+			t.Fatal("reservation did not change persisted allocator observations")
+		}
+		allocator = catalogTestField(rows[catalogTables][0], catalogTables, "allocator")
+		if catalogDefinitionRevision(&rows) != before {
+			t.Fatal("row allocator observations invalidated SQL declarations")
+		}
+	}
+	for i, field := range catalogRelations[catalogColumns].columns() {
+		if field.key == "Comment" {
+			rows[catalogColumns][0][i] = scm.NewString("changed declaration")
+			if catalogDefinitionRevision(&rows) == before {
+				t.Fatal("actual column declaration lost its semantic guard")
+			}
+			return
+		}
+	}
+	t.Fatal("missing column declaration control")
+}
