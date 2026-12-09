@@ -126,6 +126,7 @@ the ORDER BY keys and joins the texts with the separator. */
 		(atom "ON" true)
 		(atom "WHERE" true)
 		(atom "GROUP" true)
+		(atom "HAVING" true)
 		(atom "BY" true)
 		(atom "VALUES" true)
 		(atom "FROM" true)

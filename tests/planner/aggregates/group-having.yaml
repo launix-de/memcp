@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
 # GROUP BY and HAVING Test Suite
 
 metadata:
@@ -48,6 +50,57 @@ test_cases:
       data:
         - dept: "C"
           s: 15
+
+  - name: mysql Global HAVING is not consumed as an implicit relation alias
+    syntax: mysql
+    sql: SELECT COUNT(*) AS c FROM sales HAVING COUNT(*)>3
+    expect:
+      rows: 1
+      data:
+      - c: 4
+  - name: mysql Global HAVING retains rejected aggregate absence
+    syntax: mysql
+    sql: SELECT COUNT(*) AS c FROM sales HAVING COUNT(*)>9
+    expect:
+      rows: 0
+      data: []
+  - name: mysql Quoted HAVING remains a legal output identifier
+    syntax: mysql
+    sql: SELECT 7 AS `having`
+    expect:
+      rows: 1
+      data:
+      - having: 7
+  - name: mysql Unquoted HAVING cannot replace an output identifier
+    syntax: mysql
+    sql: SELECT 7 AS HAVING
+    expect:
+      error: true
+  - name: postgresql Global HAVING is not consumed as an implicit relation alias
+    syntax: postgresql
+    sql: SELECT COUNT(*) AS c FROM sales HAVING COUNT(*)>3
+    expect:
+      rows: 1
+      data:
+      - c: 4
+  - name: postgresql Global HAVING retains rejected aggregate absence
+    syntax: postgresql
+    sql: SELECT COUNT(*) AS c FROM sales HAVING COUNT(*)>9
+    expect:
+      rows: 0
+      data: []
+  - name: postgresql Quoted HAVING remains a legal output identifier
+    syntax: postgresql
+    sql: SELECT 7 AS "having"
+    expect:
+      rows: 1
+      data:
+      - having: 7
+  - name: postgresql Unquoted HAVING cannot replace an output identifier
+    syntax: postgresql
+    sql: SELECT 7 AS HAVING
+    expect:
+      error: true
 
 cleanup:
   - sql: "DROP TABLE IF EXISTS sales"
