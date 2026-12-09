@@ -1692,6 +1692,16 @@ outer joins. */
 							prepare_catalog
 							lookup_stages
 							(qassoc_get (gs_facts stage) (quote stage_catalog) '())))))))
+			/* An indexed directory may contain only direct producers. Discovery
+			receipts can complete missing dependencies, but cannot replace a
+			declaration already selected in that immutable lexical directory. */
+			(define missing_dependencies (filter
+				(merge_stage_catalogs (list prepare_catalog fact_lookup
+					(qassoc_get (gs_facts stage) (quote stage_catalog) '())))
+				(lambda (dependency) (and (group_stage? dependency)
+					(nil? (stage_by_id raw_stage_lookup (gs_id dependency)))))))
+			(define raw_stage_lookup
+				(lowering_catalog_with_local_stages raw_stage_lookup missing_dependencies))
 			/* A presence/scalar-first-probe source whose lookup domain is invariant
 			for the whole query (only literals, parameters, or session values -- no
 			outer-row column) is evaluated exactly once regardless of how many rows

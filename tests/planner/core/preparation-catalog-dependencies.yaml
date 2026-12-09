@@ -1,0 +1,85 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  isolated: true
+  description: Preparation preserves complete producer dependencies under indexed catalogs
+setup:
+- sql: DROP TABLE IF EXISTS preparation_values
+- sql: DROP TABLE IF EXISTS preparation_callers
+- sql: CREATE TABLE preparation_callers (id INT PRIMARY KEY, group_id INT)
+- sql: CREATE TABLE preparation_values (group_id INT, amount INT)
+- sql: INSERT INTO preparation_callers VALUES (1,7),(2,8),(3,NULL),(4,99)
+- sql: INSERT INTO preparation_values VALUES (7,3),(7,4),(7,NULL),(8,NULL)
+test_cases:
+- name: Legacy preparation discovers its nested producer
+  scm: "(begin\n (define leaf (make_group_stage \"preparation-nested\" (list \"n\" \"memcp-tests\" \"preparation_leaf\" false nil)\n  (list) (list 1) (list) nil (list) (list) nil nil (list)))\n (define input (make_query_block \"memcp-tests\"\n  (list (list \"o\" \"memcp-tests\" \"preparation_outer\" false nil)\n   (list \"n\" \"memcp-tests\" (make_stage_output_relation \"preparation-nested\") false true))\n  (list) true (list) nil (list) nil nil (list) (list) (list)))\n (define parent (make_group_stage \"preparation-parent\" input (list) (list 1) (list)\n  nil (list) (list) nil nil (list (list 'stage_catalog (list leaf)))))\n (lower_group_stage_prepare_using (list parent) (list parent) parent true nil)\n \"prepared\")"
+  expect:
+    result: prepared
+- name: Indexed preparation discovers a producer outside its direct directory
+  scm: "(begin\n (define leaf (make_group_stage \"preparation-nested\" (list \"n\" \"memcp-tests\" \"preparation_leaf\" false nil)\n  (list) (list 1) (list) nil (list) (list) nil nil (list)))\n (define input (make_query_block \"memcp-tests\"\n  (list (list \"o\" \"memcp-tests\" \"preparation_outer\" false nil)\n   (list \"n\" \"memcp-tests\" (make_stage_output_relation \"preparation-nested\") false true))\n  (list) true (list) nil (list) nil nil (list) (list) (list)))\n (define parent (make_group_stage \"preparation-parent\" input (list) (list 1) (list)\n  nil (list) (list) nil nil (list (list 'stage_catalog (list leaf)))))\n (lower_group_stage_prepare_using (list parent) (make_indexed_lowering_catalog (list parent) nil) parent true nil)\n \"prepared\")"
+  expect:
+    result: prepared
+- name: Large indexed preparation discovers its nested producer
+  scm: "(begin\n (define leaf (make_group_stage \"preparation-nested\" (list \"n\" \"memcp-tests\" \"preparation_leaf\" false nil)\n  (list) (list 1) (list) nil (list) (list) nil nil (list)))\n (define input (make_query_block \"memcp-tests\"\n  (list (list \"o\" \"memcp-tests\" \"preparation_outer\" false nil)\n   (list \"n\" \"memcp-tests\" (make_stage_output_relation \"preparation-nested\") false true))\n  (list) true (list) nil (list) nil nil (list) (list) (list)))\n (define parent (make_group_stage \"preparation-parent\" input (list) (list 1) (list)\n  nil (list) (list) nil nil (list (list 'stage_catalog (list leaf)))))\n (lower_group_stage_prepare_using (list parent) (make_lowering_catalog (cons parent (map (produceN 25) (lambda (i) (make_group_stage (concat \"preparation-sibling-\" i) (list \"s\" \"memcp-tests\" \"preparation_sibling\" false nil) (list) (list 1) (list) nil (list) (list) nil nil (list)))))) parent true nil)\n \"prepared\")"
+  expect:
+    result: prepared
+- name: Missing dependency still fails without an existing declaration
+  scm: "(begin\n (define leaf (make_group_stage \"preparation-nested\" (list \"n\" \"memcp-tests\" \"preparation_leaf\" false nil)\n  (list) (list 1) (list) nil (list) (list) nil nil (list)))\n (define input (make_query_block \"memcp-tests\"\n  (list (list \"o\" \"memcp-tests\" \"preparation_outer\" false nil)\n   (list \"n\" \"memcp-tests\" (make_stage_output_relation \"preparation-nested\") false true))\n  (list) true (list) nil (list) nil nil (list) (list) (list)))\n (define parent (make_group_stage \"preparation-parent\" input (list) (list 1) (list)\n  nil (list) (list) nil nil (list (list 'stage_catalog (list leaf)))))\n (define missing (group_stage_with_facts parent (list)))\n (lower_group_stage_prepare_using (list missing) (make_indexed_lowering_catalog (list missing) nil) missing true nil))"
+  expect:
+    error: true
+    contains: unknown stage
+- name: Prepared correlated totals preserve duplicates nullable and empty domains sql
+  sql: SELECT p.id, (SELECT SUM(c.amount) + COUNT(*) FROM preparation_values c WHERE c.group_id = p.group_id) AS total FROM preparation_callers p ORDER BY p.id
+  expect:
+    rows: 4
+    data:
+    - id: 1
+      total: 10
+    - id: 2
+      total: null
+    - id: 3
+      total: null
+    - id: 4
+      total: null
+- name: Prepared correlated totals preserve duplicates nullable and empty domains psql
+  expect:
+    rows: 4
+    data:
+    - id: 1
+      total: 10
+    - id: 2
+      total: null
+    - id: 3
+      total: null
+    - id: 4
+      total: null
+  sql: SELECT p.id, (SELECT SUM(c.amount) + COUNT(*) FROM preparation_values c WHERE c.group_id = p.group_id) AS total FROM preparation_callers p ORDER BY p.id
+  syntax: psql
+- name: Prepared correlated totals preserve duplicates nullable and empty domains tsql
+  expect:
+    rows: 4
+    data:
+    - id: 1
+      total: 10
+    - id: 2
+      total: null
+    - id: 3
+      total: null
+    - id: 4
+      total: null
+  sql: SELECT p.id, (SELECT SUM(c.amount) + COUNT(*) FROM preparation_values c WHERE c.group_id = p.group_id) AS total FROM preparation_callers p ORDER BY p.id
+  syntax: tsql
+- name: Selected producer survives a stale discovery declaration
+  scm: "(begin\n (define leaf (make_group_stage \"preparation-nested\" (list \"n\" \"memcp-tests\" \"preparation_leaf\" false nil)\n  (list) (list 1) (list) nil (list) (list) nil nil (list)))\n (define input (make_query_block \"memcp-tests\"\n  (list (list \"o\" \"memcp-tests\" \"preparation_outer\" false nil)\n   (list \"n\" \"memcp-tests\" (make_stage_output_relation \"preparation-nested\") false true))\n  (list) true (list) nil (list) nil nil (list) (list) (list)))\n (define parent (make_group_stage \"preparation-parent\" input (list) (list 1) (list)\n  nil (list) (list) nil nil (list (list 'stage_catalog (list leaf)))))\n (define selected (make_group_stage \"preparation-nested\" (list \"n\" \"memcp-tests\" \"preparation_selected\" false nil)\n  (list) (list 1) (list) nil (list) (list) nil nil (list)))\n (define full (list parent selected))\n (define reference (lower_group_stage_prepare_using full full parent true nil))\n (define actual (lower_group_stage_prepare_using full (make_indexed_lowering_catalog\
+    \ full nil) parent true nil))\n (expression_equal? reference actual))"
+  expect:
+    result: true
+- name: Inherited selected producer survives a stale discovery declaration
+  scm: "(begin\n (define leaf (make_group_stage \"preparation-nested\" (list \"n\" \"memcp-tests\" \"preparation_leaf\" false nil)\n  (list) (list 1) (list) nil (list) (list) nil nil (list)))\n (define input (make_query_block \"memcp-tests\"\n  (list (list \"o\" \"memcp-tests\" \"preparation_outer\" false nil)\n   (list \"n\" \"memcp-tests\" (make_stage_output_relation \"preparation-nested\") false true))\n  (list) true (list) nil (list) nil nil (list) (list) (list)))\n (define parent (make_group_stage \"preparation-parent\" input (list) (list 1) (list)\n  nil (list) (list) nil nil (list (list 'stage_catalog (list leaf)))))\n (define selected (make_group_stage \"preparation-nested\" (list \"n\" \"memcp-tests\" \"preparation_selected\" false nil)\n  (list) (list 1) (list) nil (list) (list) nil nil (list)))\n (define full (list parent selected))\n (define reference (lower_group_stage_prepare_using full full parent true nil))\n (define actual (lower_group_stage_prepare_using full (make_indexed_lowering_catalog\
+    \ (list parent) (make_indexed_lowering_catalog (list selected) nil)) parent true nil))\n (expression_equal? reference actual))"
+  expect:
+    result: true
+cleanup:
+- sql: DROP TABLE IF EXISTS preparation_values
+- sql: DROP TABLE IF EXISTS preparation_callers
