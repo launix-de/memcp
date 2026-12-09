@@ -1,0 +1,142 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Upgrade fixture construction preserves ordinary stored computed values across native table interfaces
+setup:
+- sql: DROP TABLE IF EXISTS up_compute
+test_cases:
+- name: Public declaration signature prepares the original stored computed fixture
+  scm: "(begin\n\t/* OLD-only ABI adaptation uses the native declaration signature returned\n\tby HELP. Its numeric\
+    \ bounds are emitted by Declaration.MinParams/MaxParams,\n\tnot inferred from descriptive prose or a release\
+    \ name. Accept only known\n\tinterfaces, supply every declared position, and fail on unknown signatures\n\t\
+    or a missing fixture. No failed call is caught or treated as success. */\n\t(define fixture_table_arity (match\
+    \ (help \"table\")\n\t\t(regex \"(?m)^Allowed nø of parameters: ([0-9]+)-([0-9]+)$\" _ minimum maximum)\n\t\t\
+    (begin\n\t\t\t(define arity (simplify maximum))\n\t\t\t(if (and (has? (list 2 4 5) arity) (<= (simplify minimum)\
+    \ arity)) arity\n\t\t\t\t(error \"unsupported declared predecessor table signature\")))\n\t\t_ (error \"missing\
+    \ predecessor table declaration signature\")))\n\t(define fixture_table (lambda (database name) (begin\n\t\t\
+    (define args (match fixture_table_arity\n\t\t\t5 (list database false name false nil)\n\t\t\t4 (list database\
+    \ false name false)\n\t\t\t2 (list database name)\n\t\t\t_ (error \"unsupported predecessor table interface\"\
+    )))\n\t\t(define handle (apply table args))\n\t\t(if handle handle (error \"missing owned upgrade fixture relation\"\
+    )))))\n\t/* One public declaration profile works for the attested OLD writers:\n\tnewer constructors bind this\
+    \ closed recipe before namespace publication;\n\thistorical constructors accept the list and read its first\
+    \ five fields.\n\tThe original unconditional createcolumn call below installs/warms the real\n\tCOMPUTOR in\
+    \ both families. Reuse the SAME closed Proc: a newer already-bound\n\trecipe must not become a different declaration\
+    \ merely due to a fresh lambda.\n\tThis is ordinary persisted INT data, never a runtime/cache declaration. */\n\
+    \t(define fixture_double (close_procedure (lambda (val) (* val 2))))\n\t(createtable \"memcp-tests\" \"up_compute\"\
+    \n\t\t(list\n\t\t\t(list \"column\" \"id\" \"INT\" (quote ()) (quote ()))\n\t\t\t(list \"column\" \"val\" \"\
+    INT\" (quote ()) (quote ()))\n\t\t\t(list \"column\" \"doubled\" \"INT\" (quote ()) (quote ())\n\t\t\t\t(quote\
+    \ (\"val\")) fixture_double))\n\t\t(quote ()))\n\t(insert (fixture_table \"memcp-tests\" \"up_compute\") (quote\
+    \ (\"id\" \"val\"))\n\t\t(list (list 1 5) (list 2 10) (list 3 -3) (list 4 0) (list 5 42)))\n\t(createcolumn\
+    \ (fixture_table \"memcp-tests\" \"up_compute\") \"doubled\" \"INT\" (quote ()) (quote ())\n\t\t(quote (\"val\"\
+    )) fixture_double)\n\ttrue)"
+  expect:
+    result: true
+- name: The complete original fixture keeps all five computed rows
+  sql: SELECT id,val,doubled FROM up_compute ORDER BY id
+  expect:
+    rows: 5
+    data: &id001
+    - &id002
+      id: 1
+      val: 5
+      doubled: 10
+    - &id003
+      id: 2
+      val: 10
+      doubled: 20
+    - &id004
+      id: 3
+      val: -3
+      doubled: -6
+    - &id005
+      id: 4
+      val: 0
+      doubled: 0
+    - &id006
+      id: 5
+      val: 42
+      doubled: 84
+- name: Rebuild the stored computed fixture through its ordinary owner
+  scm: (begin (rebuild) true)
+  expect:
+    result: true
+- name: An actual restart retains every original computed value
+  restart: true
+  sql: SELECT id,val,doubled FROM up_compute ORDER BY id
+  expect:
+    rows: 5
+    data: *id001
+- name: A recovered computed declaration evaluates a new input
+  sql: INSERT INTO up_compute(id,val)VALUES(6,13)
+  expect:
+    affected_rows: 1
+- name: A new row retains its computed value and every existing row
+  sql: SELECT id,val,doubled FROM up_compute ORDER BY id
+  expect:
+    rows: 6
+    data:
+    - *id002
+    - *id003
+    - *id004
+    - *id005
+    - *id006
+    - id: 6
+      val: 13
+      doubled: 26
+- name: Declared table interfaces call exactly once and unknown signatures call nothing
+  scm: "(begin\n\t(define select_fixture (lambda (signature table) (begin\n\t\t(define help (lambda (topic) signature))\n\
+    \t\t(define fixture_table_arity (match (help \"table\")\n\t\t\t(regex \"(?m)^Allowed nø of parameters: ([0-9]+)-([0-9]+)$\"\
+    \ _ minimum maximum)\n\t\t\t(begin\n\t\t\t\t(define arity (simplify maximum))\n\t\t\t\t(if (and (has? (list\
+    \ 2 4 5) arity) (<= (simplify minimum) arity)) arity\n\t\t\t\t\t(error \"unsupported declared predecessor table\
+    \ signature\")))\n\t\t\t_ (error \"missing predecessor table declaration signature\")))\n\t\t(define fixture_table\
+    \ (lambda (database name) (begin\n\t\t\t(define args (match fixture_table_arity\n\t\t\t\t5 (list database false\
+    \ name false nil)\n\t\t\t\t4 (list database false name false)\n\t\t\t\t2 (list database name)\n\t\t\t\t_ (error\
+    \ \"unsupported predecessor table interface\")))\n\t\t\t(define handle (apply table args))\n\t\t\t(if handle\
+    \ handle (error \"missing owned upgrade fixture relation\")))))\n\n\t\t(fixture_table \"memcp-tests\" \"up_compute\"\
+    ))))\n\t(define positive (lambda (signature arity) (begin\n\t\t(define counter (newsession)) (counter \"calls\"\
+    \ 0)\n\t\t(define native_table (match arity\n\t\t\t2 (lambda (database name) (begin (counter \"calls\" (+ 1\
+    \ (counter \"calls\"))) (list database name)))\n\t\t\t4 (lambda (database ignore_database name ignore_name)\
+    \ (begin (counter \"calls\" (+ 1 (counter \"calls\"))) (list database ignore_database name ignore_name)))\n\t\
+    \t\t5 (lambda (database ignore_database name ignore_name tx) (begin (counter \"calls\" (+ 1 (counter \"calls\"\
+    ))) (list database ignore_database name ignore_name tx)))))\n\t\t(list (select_fixture signature native_table)\
+    \ (counter \"calls\")))))\n\t(define negative (lambda (signature) (begin\n\t\t(define counter (newsession))\
+    \ (counter \"calls\" 0)\n\t\t(define result (try\n\t\t\t(lambda () (begin (select_fixture signature (lambda\
+    \ (database name) (begin (counter \"calls\" (+ 1 (counter \"calls\"))) true))) false))\n\t\t\t(lambda (err)\
+    \ (match (concat err) (regex \"(?is).*(?:unsupported|missing).*\" _) true _ false))))\n\t\t(list result (counter\
+    \ \"calls\")))))\n\t(list\n\t\t(positive \"Allowed nø of parameters: 2-2\" 2)\n\t\t(positive \"Allowed nø of\
+    \ parameters: 4-4\" 4)\n\t\t(positive \"Allowed nø of parameters: 4-5\" 5)\n\t\t(positive \"Allowed nø of parameters:\
+    \ 5-5\" 5)\n\t\t(negative \"unrelated descriptive prose\")\n\t\t(negative \"Allowed nø of parameters: 3-3\"\
+    )\n\t\t(negative \"Allowed nø of parameters: 2-10000\")\n\t\t(negative \"Allowed nø of parameters: 6-5\")))"
+  expect:
+    result:
+    - - - memcp-tests
+        - up_compute
+      - 1
+    - - - memcp-tests
+        - false
+        - up_compute
+        - false
+      - 1
+    - - - memcp-tests
+        - false
+        - up_compute
+        - false
+        - null
+      - 1
+    - - - memcp-tests
+        - false
+        - up_compute
+        - false
+        - null
+      - 1
+    - - true
+      - 0
+    - - true
+      - 0
+    - - true
+      - 0
+    - - true
+      - 0
+cleanup:
+- sql: DROP TABLE IF EXISTS up_compute
