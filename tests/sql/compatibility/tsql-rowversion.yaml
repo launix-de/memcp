@@ -40,37 +40,53 @@ test_cases:
     data:
     - value: 2
   noncritical: true
-- name: Generated assignments retain their actual OLD values and complete NEW packet
-  scm: |
-    (begin
-      (define s (newsession))
-      (s "schema" "memcp-tests")
-      (define execute (lambda (sql) (begin
-        (define output (newsession))
-        (with_autocommit s nil nil sql (lambda (tx)
-          (sql_execute_formula s tx
-            (sql_queryplan_compile_formula tx (parse_tsql "memcp-tests" sql nil s tx)
-              (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs)))
-            (lambda (row) (output "row" row)) (lambda fields true) '())))
-        (output "row"))))
-      (define old (execute "SELECT id,val,rv FROM dbo.rv_generated_packet WHERE id=5"))
-      (execute "UPDATE dbo.rv_generated_packet SET id=id+2,val=val+2 WHERE id=5")
-      (define fresh (execute "SELECT id,val,rv FROM dbo.rv_generated_packet WHERE id=7"))
-      (define rows (execute "SELECT COUNT(*) AS n FROM dbo.rv_generated_packet"))
-      (define previous (execute "SELECT COUNT(*) AS n FROM dbo.rv_generated_packet WHERE id=5"))
-      (and (equal? (old "id") 5) (equal? (old "val") 6)
-        (equal? (fresh "id") 7) (equal? (fresh "val") 8)
-        (equal? (strlen (old "rv")) 8) (equal? (strlen (fresh "rv")) 8)
-        (not (equal? (bin2hex (old "rv")) (bin2hex (fresh "rv"))))
-        (not (equal? (bin2hex (fresh "rv")) "0000000000000000"))
-        (equal? (rows "n") 1) (equal? (previous "n") 0)))
-  noncritical: true
+# Native completion replaces the retired frontend compiler. Observe both
+# transition packets and rollback through the actual executing session/Tx.
+- name: Persisted generated source binds the complete trigger argument list
+  scm: "(begin\n\t(define s (newsession))\n\t(s \"schema\" \"memcp-tests\")\n\t(s\
+    \ \"username\" \"root\")\n\t(define execute (lambda (sql) (begin\n\t\t(define\
+    \ output (newsession))\n\t\t(with_autocommit s nil nil sql (lambda (tx)\n\t\t\t\
+    (sql_execute_formula s tx\n\t\t\t\t(sql_queryplan_compile_formula tx (parse_tsql\
+    \ \"memcp-tests\" sql nil s tx)\n\t\t\t\t\t(list (quote session) (quote tx) (quote\
+    \ resultrow) (quote resultfields) (quote __sql_runtime_inputs)))\n\t\t\t\t(lambda\
+    \ (row) (output \"row\" row)) (lambda fields true) '())))\n\t\t(output \"row\"\
+    ))))\n\t(define old (execute \"SELECT id,val,rv FROM dbo.rv_generated_packet WHERE\
+    \ id=5\"))\n\t(execute \"BEGIN TRANSACTION\")\n\t(execute \"UPDATE dbo.rv_generated_packet\
+    \ SET id=id+2,val=val+2 WHERE id=5\")\n\t(define fresh (execute \"SELECT id,val,rv\
+    \ FROM dbo.rv_generated_packet WHERE id=7\"))\n\t(define rows (execute \"SELECT\
+    \ COUNT(*) AS n FROM dbo.rv_generated_packet\"))\n\t(define previous (execute\
+    \ \"SELECT COUNT(*) AS n FROM dbo.rv_generated_packet WHERE id=5\"))\n\t(define\
+    \ observed (execute \"SELECT old_id,old_val,new_id,new_val,old_token,new_token\
+    \ FROM dbo.rv_generated_packet_audit\"))\n\t(execute \"ROLLBACK TRANSACTION\"\
+    )\n\t(define restored (execute \"SELECT id,val,rv FROM dbo.rv_generated_packet\
+    \ WHERE id=5\"))\n\t(define rolled_back_audit (execute \"SELECT COUNT(*) AS n\
+    \ FROM dbo.rv_generated_packet_audit\"))\n\t(and (equal? (old \"id\") 5) (equal?\
+    \ (old \"val\") 6)\n\t\t(equal? (fresh \"id\") 7) (equal? (fresh \"val\") 8)\n\
+    \t\t(equal? (strlen (old \"rv\")) 8) (equal? (strlen (fresh \"rv\")) 8)\n\t\t\
+    (not (equal? (bin2hex (old \"rv\")) (bin2hex (fresh \"rv\"))))\n\t\t(not (equal?\
+    \ (bin2hex (fresh \"rv\")) \"0000000000000000\"))\n\t\t(equal? (rows \"n\") 1)\
+    \ (equal? (previous \"n\") 0)\n\t\t(equal? (observed \"old_id\") 5) (equal? (observed\
+    \ \"old_val\") 6)\n\t\t(equal? (observed \"new_id\") 7) (equal? (observed \"new_val\"\
+    ) 8)\n\t\t(equal? (bin2hex (observed \"old_token\")) (bin2hex (old \"rv\")))\n\
+    \t\t(equal? (bin2hex (observed \"new_token\")) (bin2hex (fresh \"rv\")))\n\t\t\
+    (equal? (restored \"id\") 5) (equal? (restored \"val\") 6)\n\t\t(equal? (bin2hex\
+    \ (restored \"rv\")) (bin2hex (old \"rv\")))\n\t\t(equal? (rolled_back_audit \"\
+    n\") 0)))\n"
   setup:
+  - sql: DROP TABLE IF EXISTS dbo.rv_generated_packet_audit
   - sql: DROP TABLE IF EXISTS dbo.rv_generated_packet
-  - sql: CREATE TABLE dbo.rv_generated_packet (id INT PRIMARY KEY,val INT,rv ROWVERSION NOT NULL)
+  - sql: CREATE TABLE dbo.rv_generated_packet (id INT PRIMARY KEY,val INT,rv ROWVERSION
+      NOT NULL)
   - sql: INSERT dbo.rv_generated_packet(id,val) VALUES (5,6)
+  - sql: CREATE TABLE dbo.rv_generated_packet_audit(old_id INT,old_val INT,new_id
+      INT,new_val INT,old_token BINARY(8),new_token BINARY(8))
+  - sql: CREATE TRIGGER dbo.rv_generated_packet_observe ON dbo.rv_generated_packet
+      AFTER UPDATE AS BEGIN INSERT INTO dbo.rv_generated_packet_audit(old_id,old_val,new_id,new_val,old_token,new_token)
+      SELECT d.id,d.val,i.id,i.val,d.rv,i.rv FROM deleted d CROSS JOIN inserted i;
+      END
   cleanup:
   - sql: DROP TABLE IF EXISTS dbo.rv_generated_packet
+  - sql: DROP TABLE IF EXISTS dbo.rv_generated_packet_audit
   expect:
     result: true
 - name: Binary ASCII scalar equality is byte exact
