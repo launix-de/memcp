@@ -24,7 +24,8 @@ test_cases:
     steps:
       - session_id: "mp-scan-owner"
         sql: "LOCK TABLES mp_scan_lifetime WRITE"
-      - scm: |
+      - session_id: "mp-scan-reader"
+        scm: |
           (begin
             (define predicate (scheme "(lambda (mandant standort) (and (equal?? mandant 7) (nil? standort)))"))
             (define access (eval (compile_scan_access '("mandant" "standort") predicate)))
