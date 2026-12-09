@@ -951,6 +951,9 @@ test_cases:
       9
   - session_id: drop_tx_standalone_created_rollback_owner
     sql: DROP INDEX drop_tx_standalone_created_rollback_value_key_absent ON drop_tx_standalone_created_rollback
+    expect:
+      error: true
+      contains: drop_tx_standalone_created_rollback_value_key_absent
   - session_id: drop_tx_standalone_created_rollback_owner
     sql: SELECT id FROM system_schema.`keys` WHERE schema_name='memcp-tests' AND table_name='drop_tx_standalone_created_rollback'
       ORDER BY id
@@ -1064,6 +1067,9 @@ test_cases:
       9
   - session_id: drop_tx_standalone_existing_rollback_owner
     sql: DROP INDEX drop_tx_standalone_existing_rollback_value_key_absent ON drop_tx_standalone_existing_rollback
+    expect:
+      error: true
+      contains: drop_tx_standalone_existing_rollback_value_key_absent
   - session_id: drop_tx_standalone_existing_rollback_owner
     sql: SELECT id FROM system_schema.`keys` WHERE schema_name='memcp-tests' AND table_name='drop_tx_standalone_existing_rollback'
       ORDER BY id
@@ -1179,6 +1185,9 @@ test_cases:
     sql: ALTER TABLE drop_tx_standalone_committed ALTER COLUMN value SET DEFAULT 9
   - session_id: drop_tx_standalone_committed_owner
     sql: DROP INDEX drop_tx_standalone_committed_value_key_absent ON drop_tx_standalone_committed
+    expect:
+      error: true
+      contains: drop_tx_standalone_committed_value_key_absent
   - session_id: drop_tx_standalone_committed_owner
     sql: SELECT id FROM system_schema.`keys` WHERE schema_name='memcp-tests' AND table_name='drop_tx_standalone_committed'
       ORDER BY id
@@ -1259,6 +1268,9 @@ test_cases:
       9
   - session_id: drop_tx_alter_created_rollback_owner
     sql: ALTER TABLE drop_tx_alter_created_rollback DROP INDEX drop_tx_alter_created_rollback_value_key_absent
+    expect:
+      error: true
+      contains: drop_tx_alter_created_rollback_value_key_absent
   - session_id: drop_tx_alter_created_rollback_owner
     sql: SELECT id FROM system_schema.`keys` WHERE schema_name='memcp-tests' AND table_name='drop_tx_alter_created_rollback'
       ORDER BY id
@@ -1372,6 +1384,9 @@ test_cases:
       9
   - session_id: drop_tx_alter_existing_rollback_owner
     sql: ALTER TABLE drop_tx_alter_existing_rollback DROP INDEX drop_tx_alter_existing_rollback_value_key_absent
+    expect:
+      error: true
+      contains: drop_tx_alter_existing_rollback_value_key_absent
   - session_id: drop_tx_alter_existing_rollback_owner
     sql: SELECT id FROM system_schema.`keys` WHERE schema_name='memcp-tests' AND table_name='drop_tx_alter_existing_rollback'
       ORDER BY id
@@ -1487,6 +1502,9 @@ test_cases:
     sql: ALTER TABLE drop_tx_alter_committed ALTER COLUMN value SET DEFAULT 9
   - session_id: drop_tx_alter_committed_owner
     sql: ALTER TABLE drop_tx_alter_committed DROP INDEX drop_tx_alter_committed_value_key_absent
+    expect:
+      error: true
+      contains: drop_tx_alter_committed_value_key_absent
   - session_id: drop_tx_alter_committed_owner
     sql: SELECT id FROM system_schema.`keys` WHERE schema_name='memcp-tests' AND table_name='drop_tx_alter_committed'
       ORDER BY id
