@@ -560,6 +560,7 @@ func (s *FileStorage) ReplayLog(shard string, readOnly bool) (map[string]struct{
 			}
 			defer close(replay)
 			reader := bufio.NewReaderSize(f, 256*1024)
+			var completeOffset int64
 			for {
 				b, err := reader.ReadBytes('\n')
 				if len(b) == 0 && errors.Is(err, io.EOF) {
@@ -569,8 +570,20 @@ func (s *FileStorage) ReplayLog(shard string, readOnly bool) (map[string]struct{
 				if errors.Is(err, io.EOF) && !complete {
 					// A record without its delimiter may be a torn final write. It
 					// was never a complete WAL frame and must not affect recovery.
+					// Reopen the writer at the last complete frame, not after the
+					// ignored fragment. Otherwise its next write joins that fragment
+					// and becomes a malformed complete frame on the next restart.
+					if !readOnly {
+						if truncateErr := f.Truncate(completeOffset); truncateErr != nil {
+							raisePersistenceFailure("filesystem", f.Name(), "log.replay", truncateErr)
+						}
+						if _, seekErr := f.Seek(completeOffset, io.SeekStart); seekErr != nil {
+							raisePersistenceFailure("filesystem", f.Name(), "log.replay", seekErr)
+						}
+					}
 					break
 				}
+				completeOffset += int64(len(b))
 				if complete {
 					b = b[:len(b)-1]
 				}

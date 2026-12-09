@@ -386,3 +386,104 @@ func TestNativeDateWALFrames(t *testing.T) {
 		}
 	}
 }
+
+func TestFileWALAppendAfterTornTail(t *testing.T) {
+	old := LogEntryInsert{cols: []string{"id", "text"}, values: [][]scm.Scmer{{scm.NewInt(7), scm.NewString("before\nrecovery")}}}
+	fresh := LogEntryInsert{cols: []string{"id", "text"}, values: [][]scm.Scmer{{scm.NewInt(8), scm.NewString("after\nrecovery")}}}
+	commit := encodeFileLogEntry(LogEntryCommit{txID: "never-complete"})
+	insert := encodeFileLogEntry(fresh)
+	tails := []struct {
+		name string
+		data []byte
+	}{
+		{"commit-without-delimiter", commit[:len(commit)-1]},
+		{"insert-in-mid-string", insert[:len(insert)/2]},
+		{"legacy-insert-in-mid-string", []byte(`insert ["id","text"][[9,"unfinished`)},
+		{"fragment-larger-than-replay-buffer", bytes.Repeat([]byte("unfinished"), 40000)},
+	}
+	prefixes := []struct {
+		name string
+		data []byte
+	}{
+		{"empty", nil},
+		{"legacy", []byte("insert [\"id\",\"text\"][[7,\"before\\nrecovery\"]]\n")},
+		{"current", encodeFileLogEntry(old)},
+	}
+	for _, tail := range tails {
+		for _, prefixCase := range prefixes {
+			t.Run(fmt.Sprintf("%s/prefix=%s", tail.name, prefixCase.name), func(t *testing.T) {
+				dir := t.TempDir()
+				path := filepath.Join(dir, "rows.log")
+				prefix := prefixCase.data
+				hasPrefix := len(prefix) != 0
+				body := append(append([]byte{}, prefix...), tail.data...)
+				if err := os.WriteFile(path, body, 0640); err != nil {
+					t.Fatal(err)
+				}
+				engine := &FileStorage{path: dir + "/"}
+				for _, readOnly := range []bool{true, false} {
+					committed, entries, writer := engine.ReplayLog("rows", readOnly)
+					if len(committed) != 0 {
+						t.Fatal("incomplete tail established a commit")
+					}
+					count := 0
+					for entry := range entries {
+						row, ok := entry.(LogEntryInsert)
+						if !ok || len(row.values) != 1 || scm.ToInt(row.values[0][0]) != 7 || scm.String(row.values[0][1]) != "before\nrecovery" {
+							t.Fatalf("complete prefix changed: %#v", entry)
+						}
+						count++
+					}
+					want := 0
+					if hasPrefix {
+						want = 1
+					}
+					if count != want {
+						t.Fatalf("replayed %d complete rows, want %d", count, want)
+					}
+					got, err := os.ReadFile(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if readOnly {
+						if writer != nil || !bytes.Equal(got, body) {
+							t.Fatal("read-only replay changed bytes or exposed a writer")
+						}
+						continue
+					}
+					if writer == nil || !bytes.Equal(got, prefix) {
+						t.Fatal("writable replay did not retain exactly the complete prefix")
+					}
+					writer.Write(fresh)
+					writer.Flush(true)
+					writer.Close()
+				}
+				wantBytes := append(append([]byte{}, prefix...), encodeFileLogEntry(fresh)...)
+				got, err := os.ReadFile(path)
+				if err != nil || !bytes.Equal(got, wantBytes) {
+					t.Fatalf("fresh append changed complete frames: %v", err)
+				}
+				_, entries, writer := engine.ReplayLog("rows", true)
+				if writer != nil {
+					t.Fatal("read-only reopen exposed a writer")
+				}
+				var ids []int
+				for entry := range entries {
+					row, ok := entry.(LogEntryInsert)
+					if !ok || len(row.values) != 1 {
+						t.Fatalf("invalid recovered insert: %#v", entry)
+					}
+					id := scm.ToInt(row.values[0][0])
+					text := scm.String(row.values[0][1])
+					if (id == 7 && text != "before\nrecovery") || (id == 8 && text != "after\nrecovery") || (id != 7 && id != 8) {
+						t.Fatalf("reopen changed values: %d %q", id, text)
+					}
+					ids = append(ids, id)
+				}
+				if hasPrefix && (len(ids) != 2 || ids[0] != 7 || ids[1] != 8) || !hasPrefix && (len(ids) != 1 || ids[0] != 8) {
+					t.Fatalf("reopen lost complete rows: %v", ids)
+				}
+			})
+		}
+	}
+}
