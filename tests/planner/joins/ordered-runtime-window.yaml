@@ -1,0 +1,232 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Ordered join windows retain executable bounds independently of cost observations
+setup:
+- sql: DROP TABLE IF EXISTS ow_many
+- sql: DROP TABLE IF EXISTS ow_lookup
+- sql: DROP TABLE IF EXISTS ow_driver
+- sql: CREATE TABLE ow_driver (id INT PRIMARY KEY, gid INT)
+- sql: CREATE TABLE ow_lookup (id INT PRIMARY KEY, allowed INT, label VARCHAR(8))
+- sql: CREATE TABLE ow_many (gid INT, label VARCHAR(8))
+- sql: INSERT INTO ow_driver (id,gid) VALUES (1,1),(2,2),(3,3),(4,NULL),(5,1),(6,2),(7,3),(8,NULL),(9,1),(10,2),(11,3),(12,NULL),(13,1),(14,2),(15,3),(16,NULL)
+- sql: INSERT INTO ow_lookup (id,allowed,label) VALUES (1,1,'one'),(2,0,'two'),(3,1,'three')
+- sql: INSERT INTO ow_many (gid,label) VALUES (1,'a'),(1,'b'),(3,'c')
+test_cases:
+- name: Ordered lookup reads changing bounds after compilation without bindings
+  scm: |-
+    (begin
+      (define request (newsession))
+      /* Compile once while neither positional binding exists. The same callable
+         must then read each invocation's bounds, including an empty first result. */
+      (define formula (sql_queryplan_compile_formula nil
+        (parse_sql "memcp-tests" "SELECT d.id,l.label FROM ow_driver d LEFT JOIN ow_lookup l ON l.id=d.gid WHERE l.allowed=1 ORDER BY d.id DESC LIMIT ? OFFSET ?" nil nil nil)))
+      (map (list (list 0 0) (list 1 0) (list 3 1) (list 2 6) (list 5 20) (list 0 5) (list 4 2) (list 8 0)) (lambda (bounds) (begin
+        (request "v1" (car bounds))
+        (request "v2" (cadr bounds))
+        (define rows (newsession))
+        (formula request nil
+          (lambda (row) (rows (string (count (rows))) row))
+          (lambda (_fields) nil))
+        (map (produceN (count (rows))) (lambda (index) (rows (string index))))))))
+  expect:
+    result:
+    - []
+    - - - id
+        - 15
+        - label
+        - three
+    - - - id
+        - 13
+        - label
+        - one
+      - - id
+        - 11
+        - label
+        - three
+      - - id
+        - 9
+        - label
+        - one
+    - - - id
+        - 3
+        - label
+        - three
+      - - id
+        - 1
+        - label
+        - one
+    - []
+    - []
+    - - - id
+        - 11
+        - label
+        - three
+      - - id
+        - 9
+        - label
+        - one
+      - - id
+        - 7
+        - label
+        - three
+      - - id
+        - 5
+        - label
+        - one
+    - - - id
+        - 15
+        - label
+        - three
+      - - id
+        - 13
+        - label
+        - one
+      - - id
+        - 11
+        - label
+        - three
+      - - id
+        - 9
+        - label
+        - one
+      - - id
+        - 7
+        - label
+        - three
+      - - id
+        - 5
+        - label
+        - one
+      - - id
+        - 3
+        - label
+        - three
+      - - id
+        - 1
+        - label
+        - one
+- name: sql ordered rejecting lookup applies the window after acceptance
+  sql: SELECT d.id,l.label FROM ow_driver d LEFT JOIN ow_lookup l ON l.id=d.gid WHERE l.allowed=1 ORDER BY d.id DESC LIMIT
+    3 OFFSET 1
+  expect:
+    rows: 3
+    data:
+    - id: 13
+      label: one
+    - id: 11
+      label: three
+    - id: 9
+      label: one
+- name: psql ordered rejecting lookup applies the window after acceptance
+  expect:
+    rows: 3
+    data:
+    - id: 13
+      label: one
+    - id: 11
+      label: three
+    - id: 9
+      label: one
+  sql: SELECT d.id,l.label FROM ow_driver d LEFT JOIN ow_lookup l ON l.id=d.gid WHERE l.allowed=1 ORDER BY d.id DESC LIMIT
+    3 OFFSET 1
+  syntax: postgresql
+- name: tsql ordered rejecting lookup applies the window after acceptance
+  expect:
+    rows: 3
+    data:
+    - id: 13
+      label: one
+    - id: 11
+      label: three
+    - id: 9
+      label: one
+  sql: SELECT d.id,l.label FROM ow_driver d LEFT JOIN ow_lookup l ON l.id=d.gid WHERE l.allowed=1 ORDER BY d.id DESC OFFSET
+    1 ROWS FETCH NEXT 3 ROWS ONLY
+  syntax: tsql
+- name: sql ordered nullable lookup retains unmatched rows
+  sql: SELECT d.id,l.label FROM ow_driver d LEFT JOIN ow_lookup l ON l.id=d.gid ORDER BY d.id DESC LIMIT 4 OFFSET 1
+  expect:
+    rows: 4
+    data:
+    - id: 15
+      label: three
+    - id: 14
+      label: two
+    - id: 13
+      label: one
+    - id: 12
+      label: null
+- name: psql ordered nullable lookup retains unmatched rows
+  expect:
+    rows: 4
+    data:
+    - id: 15
+      label: three
+    - id: 14
+      label: two
+    - id: 13
+      label: one
+    - id: 12
+      label: null
+  sql: SELECT d.id,l.label FROM ow_driver d LEFT JOIN ow_lookup l ON l.id=d.gid ORDER BY d.id DESC LIMIT 4 OFFSET 1
+  syntax: postgresql
+- name: tsql ordered nullable lookup retains unmatched rows
+  expect:
+    rows: 4
+    data:
+    - id: 15
+      label: three
+    - id: 14
+      label: two
+    - id: 13
+      label: one
+    - id: 12
+      label: null
+  sql: SELECT d.id,l.label FROM ow_driver d LEFT JOIN ow_lookup l ON l.id=d.gid ORDER BY d.id DESC OFFSET 1 ROWS FETCH NEXT
+    4 ROWS ONLY
+  syntax: tsql
+- name: sql ordered fanout counts complete joined rows
+  sql: SELECT d.id,m.label FROM ow_driver d INNER JOIN ow_many m ON m.gid=d.gid ORDER BY d.id DESC,m.label ASC LIMIT 4 OFFSET
+    1
+  expect:
+    rows: 4
+    data:
+    - &id001
+      id: 13
+      label: a
+    - &id002
+      id: 13
+      label: b
+    - &id003
+      id: 11
+      label: c
+    - &id004
+      id: 9
+      label: a
+- name: psql ordered fanout counts complete joined rows
+  expect:
+    rows: 4
+    data:
+    - *id001
+    - *id002
+    - *id003
+    - *id004
+  sql: SELECT d.id,m.label FROM ow_driver d INNER JOIN ow_many m ON m.gid=d.gid ORDER BY d.id DESC,m.label ASC LIMIT 4 OFFSET
+    1
+  syntax: postgresql
+- name: tsql ordered fanout counts complete joined rows
+  expect:
+    rows: 4
+    data:
+    - *id001
+    - *id002
+    - *id003
+    - *id004
+  sql: SELECT d.id,m.label FROM ow_driver d INNER JOIN ow_many m ON m.gid=d.gid ORDER BY d.id DESC,m.label ASC OFFSET 1 ROWS
+    FETCH NEXT 4 ROWS ONLY
+  syntax: tsql
+cleanup:
+- sql: DROP TABLE IF EXISTS ow_many
+- sql: DROP TABLE IF EXISTS ow_lookup
+- sql: DROP TABLE IF EXISTS ow_driver
