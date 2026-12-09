@@ -2426,6 +2426,7 @@ class SQLTestRunner:
                     session_id: Optional[str] = None) -> bool:
         success = True
         for index, step in enumerate(cleanup_steps, start=1):
+            step_session_id = step.get("session_id", session_id)
             statement = step.get("sql", step.get("scm"))
             response = None
             reason = "Cleanup failed"
@@ -2434,13 +2435,13 @@ class SQLTestRunner:
                     if "sql" in step:
                         response = self.execute_sql(
                             database, statement, syntax=self.suite_syntax,
-                            session_id=session_id, timeout=int(step.get("timeout", 30)),
+                            session_id=step_session_id, timeout=int(step.get("timeout", 30)),
                         )
                     elif "scm" in step:
                         statement = self._table_abi_sources.get(statement, statement)
                         headers = dict(self.auth_header)
-                        if session_id:
-                            headers["X-Session-Id"] = session_id
+                        if step_session_id:
+                            headers["X-Session-Id"] = step_session_id
                         response = requests.post(
                             f"{self.base_url}/scm", data=statement.encode("utf-8"), headers=headers,
                             timeout=int(step.get("timeout", 30)),
