@@ -28,6 +28,7 @@ If missing, create a venv and install, e.g.:
   python3 -m venv .venv && . .venv/bin/activate && pip install -U requests PyYAML
 """
 
+import itertools
 import sys
 import os
 import threading
@@ -537,12 +538,14 @@ def revision_specific_scm(test_case: Dict[str, Any], spec_file: str) -> str:
     return matches[0]
 
 
-def table_abi_fixture_sources(spec_file: str, spec: Dict[str, Any]) -> Dict[str, str]:
-    """Use old SCM fixture source only when its exact lookup ABI is equivalent.
+def scm_abi_fixture_sources(spec_file: str, spec: Dict[str, Any]) -> Dict[str, str]:
+    """Use old SCM fixture source only when its exact call ABI is equivalent.
 
     A/B still uses the candidate's SQL, assertions, workload and timing policy.
     The old binary executes its own source, without a wrapper in measured code.
-    Unrelated source changes and folded lookups cannot match this migration.
+    Only neutral table flags/context, a literal cache domain with nil transaction,
+    and empty runtime input arguments may differ. All other source tokens must
+    match the historical fixture, including its SQL and measured work.
     """
     if PERF_AB_MODE != "record" or os.environ.get("PERF_FIXTURE_ROLE") != "A":
         return {}
@@ -566,45 +569,115 @@ def table_abi_fixture_sources(spec_file: str, spec: Dict[str, Any]) -> Dict[str,
             for item in value:
                 yield from sources(item)
 
-    def tokens(source, remove_markers=False):
-        # Strings/comments are indivisible: never rewrite their contents.
-        parts = [match.group() for match in re.finditer(
+    def tokens(source, table_flags=False, table_context=False,
+               cache_domain=False, cache_context=False, runtime_inputs=False):
+        # Strings/comments are indivisible. A migration never rewrites data.
+        matches = list(re.finditer(
             r'"(?:\\.|[^"\\])*"|;[^\n]*|/\*.*?\*/|[()\']|[^\s()\'";]+',
             source, re.DOTALL,
-        ) if not match.group().startswith((";", "/*"))]
-        if remove_markers:
-            ends, stack = {}, []
-            for i, part in enumerate(parts):
-                if part == "(":
-                    stack.append(i)
-                elif part == ")" and stack:
-                    ends[stack.pop()] = i + 1
+        ))
+        cursor = 0
+        for match in matches:
+            if source[cursor:match.start()].strip():
+                return ("invalid SCM", source)
+            cursor = match.end()
+        if source[cursor:].strip():
+            return ("invalid SCM", source)
+        parts = [match.group() for match in matches
+                 if not match.group().startswith((";", "/*"))]
+        if not any((table_flags, table_context, cache_domain, cache_context, runtime_inputs)):
+            return tuple(parts)
+        ends, stack, quoted = {}, [], set()
+        for i, part in enumerate(parts):
+            if part == "(":
+                literal = bool(stack and stack[-1][1]) or (i > 0 and parts[i - 1] == "'")
+                literal = literal or parts[i:i+2] == ["(", "quote"]
+                stack.append((i, literal))
+                if literal:
+                    quoted.add(i)
+            elif part == ")":
+                if not stack:
+                    return tuple(parts)
+                start, _ = stack.pop()
+                ends[start] = i + 1
+        if stack:
+            return tuple(parts)
 
-            def argument_end(i):
-                while i < len(parts) and parts[i] == "'":
-                    i += 1
-                return ends.get(i, i + 1)
+        def argument_end(i):
+            while i < len(parts) and parts[i] == "'":
+                i += 1
+            return ends.get(i, i + 1)
 
-            markers = set()
-            for i in range(len(parts) - 6):
-                head = 2 if parts[i:i+2] == ["(", "table"] else (
-                    4 if parts[i:i+4] == ["(", "list", "'", "table"] else 0)
-                if not head:
+        # A local binding, quoted reference or alias is not this API contract.
+        # In particular, the first lambda formal can look like a call head.
+        formals = set()
+        for i in ends:
+            if parts[i:i+3] == ["(", "lambda", "("]:
+                formals.update(range(i + 2, ends[i + 2]))
+        apis = {"cached_parse", "sql_execute_formula", "table"}
+        unshadowed = {api: all(
+            i not in formals and (
+                (i > 0 and parts[i - 1] == "(" and i - 1 not in quoted)
+                or (api == "table" and i >= 3
+                    and parts[i-3:i+1] == ["(", "list", "'", "table"] and i - 3 not in quoted)
+            ) for i, part in enumerate(parts) if part == api
+        ) for api in apis}
+        markers = set()
+        for i, end in ends.items():
+            if i in quoted:
+                continue
+            arguments, cursor = [], i + 2
+            while cursor < end - 1:
+                arguments.append(cursor)
+                cursor = argument_end(cursor)
+            if cursor != end - 1:
+                continue
+            head = parts[i + 1] if i + 1 < end - 1 else ""
+            if ((cache_domain or cache_context) and head == "cached_parse"
+                    and unshadowed[head] and len(arguments) == 10):
+                domain, tx = arguments[1], arguments[-1]
+                # This domain is used only by the transaction-owned cache map;
+                # a nonnil transaction or computed domain is not an inert arg.
+                if (parts[domain].startswith('"') and argument_end(domain) == domain + 1
+                        and parts[tx:end-1] == ["nil"]):
+                    if cache_domain:
+                        markers.add(domain)
+                    if cache_context:
+                        markers.add(tx)
+            if (runtime_inputs and head == "sql_execute_formula"
+                    and unshadowed[head] and len(arguments) == 6):
+                inputs = arguments[-1]
+                if parts[inputs:end-1] in (["'", "(", ")"], ["(", "quote", "(", ")", ")"]):
+                    markers.update(range(inputs, end - 1))
+            if not (table_flags or table_context) or not unshadowed["table"]:
+                continue
+            prefix = 2 if head == "table" else (
+                4 if parts[i:i+4] == ["(", "list", "'", "table"] else 0)
+            if prefix:
+                arguments, cursor = [], i + prefix
+                while cursor < end - 1:
+                    arguments.append(cursor)
+                    cursor = argument_end(cursor)
+                if cursor != end - 1 or len(arguments) not in (4, 5):
                     continue
-                database_flag = argument_end(i + head)
-                table_flag = argument_end(database_flag + 1)
-                if (table_flag + 1 < len(parts) and parts[database_flag] == "false"
-                        and parts[table_flag:table_flag+2] == ["false", ")"]):
-                    markers.update((database_flag, table_flag))
-            parts = [part for i, part in enumerate(parts) if i not in markers]
-        return tuple(parts)
+                if len(arguments) == 5:
+                    context = arguments[-1]
+                    if not table_context or parts[context:end-1] != ["nil"]:
+                        continue
+                    markers.add(context)
+                if table_flags and all(parts[arguments[j]:arguments[j]+1] == ["false"] for j in (1, 3)):
+                    markers.update((arguments[1], arguments[3]))
+        return tuple(part for i, part in enumerate(parts) if i not in markers)
 
     old_sources = {tokens(source): source for source in sources(old_spec)}
     result = {}
     for source in sources(spec):
-        before, after = tokens(source), tokens(source, True)
-        if before != after and after in old_sources:
-            result[source] = old_sources[after]
+        before = tokens(source)
+        for migrations in itertools.product((False, True), repeat=5):
+            after = tokens(source, *migrations)
+            if before != after and after in old_sources:
+                result[source] = old_sources[after]
+                break
     return result
 
 
@@ -843,7 +916,7 @@ class SQLTestRunner:
         self.log_times = log_times  # emit QUERY_TIME ns=... lines for A/B benchmarking
         self.fail_fast = fail_fast
         self.current_spec_file = None
-        self._table_abi_sources = {}
+        self._scm_abi_sources = {}
         self._config_loaded = False
         self.performance_calibration = performance_calibration or load_performance_scale()
         self._perf_round_setup_barrier = None
@@ -1060,7 +1133,7 @@ class SQLTestRunner:
                     if resp and resp.status_code == 200:
                         parts.append(f"[SQL] {step['sql'][:80]}\n       → {resp.text.strip()[:500]}")
                 elif "scm" in step:
-                    resp = requests.post(f"{self.base_url}/scm", data=self._table_abi_sources.get(step["scm"], step["scm"]).encode("utf-8"), headers=self.auth_header, timeout=5)
+                    resp = requests.post(f"{self.base_url}/scm", data=self._scm_abi_sources.get(step["scm"], step["scm"]).encode("utf-8"), headers=self.auth_header, timeout=5)
                     if resp and resp.status_code == 200:
                         parts.append(f"[SCM] {step['scm'][:80]}\n       → {resp.text.strip()[:500]}")
                 elif "psql" in step:
@@ -1561,7 +1634,7 @@ class SQLTestRunner:
                         if resp.status_code != 200 or "Error" in resp.text:
                             return fail_setup("Setup SQL failed", sql_code, resp)
                 elif "scm" in step:
-                    scm = self._table_abi_sources.get(step["scm"], step["scm"])
+                    scm = self._scm_abi_sources.get(step["scm"], step["scm"])
                     if is_perf_test:
                         scm = scm.replace("{rows}", str(perf_rows)).replace("{database}", database)
                     url = f"{self.base_url}/scm"
@@ -1615,7 +1688,7 @@ class SQLTestRunner:
             scm_code = revision_specific_scm(
                 test_case, self.current_spec_file or "",
             )
-            scm_code = self._table_abi_sources.get(scm_code, scm_code)
+            scm_code = self._scm_abi_sources.get(scm_code, scm_code)
             if scm_code:
                 scm_code = scm_code.replace("{database}", database)
         except (OSError, ValueError, yaml.YAMLError) as exc:
@@ -1696,7 +1769,7 @@ class SQLTestRunner:
                 step_timeout = int(step.get("timeout", 30))
                 if "scm" in step:
                     url = f"{self.base_url}/scm"
-                    return requests.post(url, data=self._table_abi_sources.get(step["scm"], step["scm"]).encode("utf-8"), headers=self.auth_header, timeout=step_timeout)
+                    return requests.post(url, data=self._scm_abi_sources.get(step["scm"], step["scm"]).encode("utf-8"), headers=self.auth_header, timeout=step_timeout)
                 else:
                     return self.execute_sql(database, step["sql"],
                                             session_id=step.get("session_id"),
@@ -2385,7 +2458,7 @@ class SQLTestRunner:
                     print(f"    HTTP {resp.status_code}: {resp.text[:500]}")
                     return False
             elif "scm" in step:
-                scm_code = self._table_abi_sources.get(step["scm"], step["scm"])
+                scm_code = self._scm_abi_sources.get(step["scm"], step["scm"])
                 try:
                     url = f"{self.base_url}/scm"
                     with performance_server_gate():
@@ -2437,7 +2510,7 @@ class SQLTestRunner:
                             session_id=session_id, timeout=int(step.get("timeout", 30)),
                         )
                     elif "scm" in step:
-                        statement = self._table_abi_sources.get(statement, statement)
+                        statement = self._scm_abi_sources.get(statement, statement)
                         headers = dict(self.auth_header)
                         if session_id:
                             headers["X-Session-Id"] = session_id
@@ -2509,7 +2582,7 @@ class SQLTestRunner:
             print(f"⏭️  Cluster suite: {spec_file} (use tools/replication_cluster_stress.py)")
             return True
         self.current_spec_file = spec_file
-        self._table_abi_sources = table_abi_fixture_sources(spec_file, spec)
+        self._scm_abi_sources = scm_abi_fixture_sources(spec_file, spec)
         self.suite_metadata = metadata
         self.suite_syntax = self._normalize_syntax(metadata.get("syntax"))
         self.current_suite_setup = spec.get('setup') or []
@@ -2523,7 +2596,7 @@ class SQLTestRunner:
             spec = yaml.safe_load(f)
 
         self.current_spec_file = spec_file
-        self._table_abi_sources = table_abi_fixture_sources(spec_file, spec)
+        self._scm_abi_sources = scm_abi_fixture_sources(spec_file, spec)
         metadata = spec.get('metadata', {})
         if suite_requires_cluster(metadata) and not self.cluster_mode:
             print(f"⏭️  Cluster suite: {spec_file} (use tools/replication_cluster_stress.py)")
