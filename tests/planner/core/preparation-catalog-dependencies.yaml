@@ -25,10 +25,10 @@ test_cases:
   expect:
     result: prepared
 - name: Missing dependency still fails without an existing declaration
-  scm: "(begin\n (define leaf (make_group_stage \"preparation-nested\" (list \"n\" \"memcp-tests\" \"preparation_leaf\" false nil)\n  (list) (list 1) (list) nil (list) (list) nil nil (list)))\n (define input (make_query_block \"memcp-tests\"\n  (list (list \"o\" \"memcp-tests\" \"preparation_outer\" false nil)\n   (list \"n\" \"memcp-tests\" (make_stage_output_relation \"preparation-nested\") false true))\n  (list) true (list) nil (list) nil nil (list) (list) (list)))\n (define parent (make_group_stage \"preparation-parent\" input (list) (list 1) (list)\n  nil (list) (list) nil nil (list (list 'stage_catalog (list leaf)))))\n (define missing (group_stage_with_facts parent (list)))\n (lower_group_stage_prepare_using (list missing) (make_indexed_lowering_catalog (list missing) nil) missing true nil))"
+  scm: "(begin\n (define leaf (make_group_stage \"preparation-nested\" (list \"n\" \"memcp-tests\" \"preparation_leaf\" false nil)\n  (list) (list 1) (list) nil (list) (list) nil nil (list)))\n (define input (make_query_block \"memcp-tests\"\n  (list (list \"o\" \"memcp-tests\" \"preparation_outer\" false nil)\n   (list \"n\" \"memcp-tests\" (make_stage_output_relation \"preparation-nested\") false true))\n  (list) true (list) nil (list) nil nil (list) (list) (list)))\n (define parent (make_group_stage \"preparation-parent\" input (list) (list 1) (list)\n  nil (list) (list) nil nil (list (list 'stage_catalog (list leaf)))))\n (define missing (group_stage_with_facts parent (list)))\n (try (lambda () (begin (lower_group_stage_prepare_using (list missing) (make_indexed_lowering_catalog (list missing) nil) missing true nil) false)) (lambda (failure) (or (expression_equal? (concat failure) \"build_queryplan: physicalize stage-output source references unknown stage preparation-nested\") (expression_equal?\
+    \ (concat failure) \"build_queryplan: dependency stage-output source references unknown stage preparation-nested\")))))"
   expect:
-    error: true
-    contains: unknown stage
+    result: true
 - name: Prepared correlated totals preserve duplicates nullable and empty domains sql
   sql: SELECT p.id, (SELECT SUM(c.amount) + COUNT(*) FROM preparation_values c WHERE c.group_id = p.group_id) AS total FROM preparation_callers p ORDER BY p.id
   expect:
