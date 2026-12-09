@@ -494,4 +494,143 @@ test_cases:
   sql: DROP TABLE tsql_generated_contract
 - name: Independent byte contracts fixture cleanup
   sql: DROP TABLE tsql_byte_contract
+- name: ALTER ADD rejects a second generated version before effects
+  setup:
+  - sql: DROP TABLE IF EXISTS dbo.rv_add_owned
+  - sql: CREATE TABLE dbo.rv_add_owned(id INT PRIMARY KEY,rv ROWVERSION NOT NULL)
+  - sql: INSERT dbo.rv_add_owned(id) VALUES(1)
+  sql: ALTER TABLE dbo.rv_add_owned ADD illegal ROWVERSION
+  expect:
+    error: true
+    contains: only one generated version column
+- name: Rejected generated version retains the complete declaration
+  scm: (with_query_request (newsession) nil 0 "version declaration fixture" "cursor-stability" (lambda (statement) (statement "version declaration fixture" false (lambda (tx) (map (get_schema "memcp-tests" "rv_add_owned" tx) (lambda (column) (list (column "Field") (column "RawType"))))))))
+  expect:
+    result:
+    - - id
+      - INT
+    - - rv
+      - ROWVERSION
+- name: A following ordinary ADD uses the same released declaration owner
+  sql: ALTER TABLE dbo.rv_add_owned ADD regular INT
+  expect:
+    rows: 0
+- name: Ordinary ADD preserves every existing version row
+  sql: SELECT id,regular,CASE WHEN rv IS NULL THEN 0 ELSE 1 END AS has_version FROM dbo.rv_add_owned
+  expect:
+    rows: 1
+    data:
+    - id: 1
+      regular: null
+      has_version: 1
+- name: A version conflict rejects every sibling declaration
+  sql: ALTER TABLE dbo.rv_add_owned ADD rejected_prefix INT, rejected_version TIMESTAMP
+  expect:
+    error: true
+    contains: only one generated version column
+- name: No sibling appears after a version declaration conflict
+  scm: (with_query_request (newsession) nil 0 "version sibling fixture" "cursor-stability" (lambda (statement) (statement "version sibling fixture" false (lambda (tx) (map (get_schema "memcp-tests" "rv_add_owned" tx) (lambda (column) (column "Field")))))))
+  expect:
+    result:
+    - id
+    - rv
+    - regular
+- name: Two newly added generated versions are rejected together
+  setup:
+  - sql: DROP TABLE IF EXISTS dbo.rv_add_empty
+  - sql: CREATE TABLE dbo.rv_add_empty(id INT)
+  sql: ALTER TABLE dbo.rv_add_empty ADD a ROWVERSION,b TIMESTAMP
+  expect:
+    error: true
+    contains: only one generated version column
+- name: A rejected pair leaves the empty relation declaration exact
+  scm: (with_query_request (newsession) nil 0 "version pair fixture" "cursor-stability" (lambda (statement) (statement "version pair fixture" false (lambda (tx) (map (get_schema "memcp-tests" "rv_add_empty" tx) (lambda (column) (column "Field")))))))
+  expect:
+    result:
+    - id
+- name: Generated declaration transaction setup
+  setup:
+  - sql: DROP TABLE IF EXISTS dbo.rv_add_transactional
+  - sql: CREATE TABLE dbo.rv_add_transactional(id INT)
+  session_id: rv-add-owned-origin
+  sql: BEGIN TRANSACTION
+- name: Generated declaration transaction savepoint
+  session_id: rv-add-owned-origin
+  sql: SAVE TRANSACTION version_add_boundary
+- name: Original transaction adds its first generated declaration
+  session_id: rv-add-owned-origin
+  sql: ALTER TABLE dbo.rv_add_transactional ADD first_version ROWVERSION NULL
+  expect:
+    rows: 0
+- name: Original transaction rejects its own second generated declaration
+  session_id: rv-add-owned-origin
+  sql: ALTER TABLE dbo.rv_add_transactional ADD second_version TIMESTAMP NULL
+  expect:
+    error: true
+    contains: only one generated version column
+- name: Generated declaration conflict exposes its SQL diagnostic after native restore
+  session_id: rv-add-owned-origin
+  sql: BEGIN TRY ALTER TABLE dbo.rv_add_transactional ADD caught_version ROWVERSION NULL; END TRY BEGIN CATCH SELECT ERROR_NUMBER() AS code,@@TRANCOUNT AS depth; END CATCH
+  expect:
+    rows: 1
+    data:
+    - code: 2738
+      depth: 1
+- name: Failed ADD retains the first private declaration and active original
+  session_id: rv-add-owned-origin
+  sql: SELECT COLUMN_NAME AS name FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME='rv_add_transactional' ORDER BY ORDINAL_POSITION
+  expect:
+    rows: 2
+    data:
+    - name: id
+    - name: first_version
+- name: Savepoint rollback removes only the private declaration prefix
+  session_id: rv-add-owned-origin
+  sql: ROLLBACK TRANSACTION version_add_boundary
+- name: Same original metadata sees the rewound declaration
+  session_id: rv-add-owned-origin
+  sql: SELECT COLUMN_NAME AS name FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME='rv_add_transactional' ORDER BY ORDINAL_POSITION
+  expect:
+    rows: 1
+    data:
+    - name: id
+- name: Original declaration transaction still commits
+  session_id: rv-add-owned-origin
+  sql: COMMIT TRANSACTION
+- name: Committed metadata retains only the original declaration
+  sql: SELECT COLUMN_NAME AS name FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME='rv_add_transactional' ORDER BY ORDINAL_POSITION
+  expect:
+    rows: 1
+    data:
+    - name: id
+- name: A generated declaration shares its original writer with initialized siblings
+  setup:
+  - sql: DROP TABLE IF EXISTS dbo.rv_add_initialized
+  - sql: CREATE TABLE dbo.rv_add_initialized(id INT PRIMARY KEY)
+  sql: ALTER TABLE dbo.rv_add_initialized ADD version ROWVERSION NULL, payload INT NOT NULL DEFAULT(7) WITH VALUES
+  expect:
+    rows: 0
+- name: Future rows after mixed ADD receive independent generated and default values
+  sql: INSERT dbo.rv_add_initialized(id) VALUES(1),(2)
+  expect:
+    affected_rows: 2
+- name: Mixed ADD retains generated binary width and complete future rows
+  sql: SELECT id,payload,CASE WHEN version IS NULL THEN 0 ELSE 1 END AS has_version FROM dbo.rv_add_initialized ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      payload: 7
+      has_version: 1
+    - id: 2
+      payload: 7
+      has_version: 1
+- name: Mixed generated declaration cleanup
+  sql: DROP TABLE dbo.rv_add_initialized
+- name: Generated ADD owner cleanup rv_add_owned
+  sql: DROP TABLE IF EXISTS dbo.rv_add_owned
+- name: Generated ADD owner cleanup rv_add_empty
+  sql: DROP TABLE IF EXISTS dbo.rv_add_empty
+- name: Generated ADD owner cleanup rv_add_transactional
+  sql: DROP TABLE IF EXISTS dbo.rv_add_transactional
 cleanup: []

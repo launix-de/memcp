@@ -638,6 +638,17 @@ column, including ordinary siblings of a generated column. */
 		_ nil)))
 
 (define tsql_add_columns (lambda (database name columns tx session) (begin
+	/* Validate under the original schema writer before any sibling effects.
+	The retained transaction lease also covers the existing atomic initialized
+	producer below; do not nest that producer in another checked statement. */
+	(define versions (filter columns (lambda (column)
+		(has? (list "ROWVERSION" "TIMESTAMP") (toUpper (nth column 2))))))
+	(if (empty_list? versions) true
+		(with_schema_mutation (list (table database false name false tx)) tx (lambda (tx)
+			(if (or (> (count versions) 1)
+				(find (get_schema database name tx) (lambda (column)
+					(has? (list "ROWVERSION" "TIMESTAMP") (toUpper (column "RawType")))) nil))
+				(tsql_raise_error 2738 "only one generated version column is allowed" 1) true))))
 	/* Allocation is inert: no clock is sampled while checking any sibling.
 	Empty or nullable-without-VALUES history need not request it at all. */
 	(define clock (once (lambda () (convert_tz (now) "UTC" "SYSTEM"))))
