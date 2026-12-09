@@ -75,24 +75,45 @@ start_server base base-fill
 python3 "$HELPERS" scalar-fill-record "$MYSQL_PORT" "$API_PORT" "$ORACLES/scalar-storage.json"
 curl --max-time 30 -fsS "http://127.0.0.1:$API_PORT/scm" -u root:admin -d '
   (begin
-    /* Only predecessor fixture setup uses this adapter. Historical writers
-    used five (native transaction), four, or two table arguments. Some reject
-    an unknown arity while older writers return nil. Preserve all writers and
-    their original oracles; the candidate keeps its four-argument interface. */
-    (define fixture_table_try (lambda (arguments)
-      (try (lambda () (apply table arguments))
-        (lambda (err)
-          (if (and (string? err) (or
-            (equal? err "table expects 5 arguments: database, database_ignorecase, name, name_ignorecase and native transaction")
-            (equal? err "table expects database, database_ignorecase, name, name_ignorecase")))
-            nil (error err))))))
-    (define fixture_table (lambda (database name)
-      (coalesceNil
-        (fixture_table_try (list database false name false nil))
-        (fixture_table_try (list database false name false))
-        (apply table (list database name)))))
+    /* OLD-only ABI adaptation uses the native declaration signature returned
+    by HELP. Its numeric bounds are emitted by Declaration.MinParams/MaxParams,
+    not inferred from descriptive prose or a release name. Accept only known
+    interfaces, supply every declared position, and fail on unknown signatures
+    or a missing fixture. No failed call is caught or treated as success. */
+    (define fixture_table_arity (match (help "table")
+      (regex "(?m)^Allowed nø of parameters: ([0-9]+)-([0-9]+)$" _ minimum maximum)
+      (begin
+        (define arity (simplify maximum))
+        (if (and (has? (list 2 4 5) arity) (<= (simplify minimum) arity)) arity
+          (error "unsupported declared predecessor table signature")))
+      _ (error "missing predecessor table declaration signature")))
+    (define fixture_table (lambda (database name) (begin
+      (define args (match fixture_table_arity
+        5 (list database false name false nil)
+        4 (list database false name false)
+        2 (list database name)
+        _ (error "unsupported predecessor table interface")))
+      (define handle (apply table args))
+      (if handle handle (error "missing owned upgrade fixture relation")))))
+    /* One public declaration profile works for the attested OLD writers:
+    newer constructors bind this closed recipe before namespace publication;
+    historical constructors accept the list and read its first five fields.
+    The original unconditional createcolumn call below installs/warms the real
+    COMPUTOR in both families. Reuse the SAME closed Proc: a newer already-bound
+    recipe must not become a different declaration merely due to a fresh lambda.
+    This is ordinary persisted INT data, never a runtime/cache declaration. */
+    (define fixture_double (close_procedure (lambda (val) (* val 2))))
+    (createtable "memcp-tests" "up_compute"
+      (list
+        (list "column" "id" "INT" (quote ()) (quote ()))
+        (list "column" "val" "INT" (quote ()) (quote ()))
+        (list "column" "doubled" "INT" (quote ()) (quote ())
+          (quote ("val")) fixture_double))
+      (quote ()))
+    (insert (fixture_table "memcp-tests" "up_compute") (quote ("id" "val"))
+      (list (list 1 5) (list 2 10) (list 3 -3) (list 4 0) (list 5 42)))
     (createcolumn (fixture_table "memcp-tests" "up_compute") "doubled" "INT" (quote ()) (quote ())
-      (quote ("val")) (lambda (val) (* val 2)))
+      (quote ("val")) fixture_double)
     (insert (fixture_table "memcp-tests" "up_group_events")
       (quote ("id" "tenant_id" "happened_at" "amount"))
       (map (produceN 6000) (lambda (i)

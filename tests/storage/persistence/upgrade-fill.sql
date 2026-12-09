@@ -1003,9 +1003,8 @@ INSERT INTO up_blob VALUES (5, 'short');
 
 -- 12. StorageComputeProxy base table (the computed column itself is added by
 -- the workflow via a Scheme createcolumn call -- no SQL equivalent exists).
-CREATE TABLE up_compute (id INT, val INT);
-INSERT INTO up_compute (id, val) VALUES
-  (1, 5), (2, 10), (3, -3), (4, 0), (5, 42);
+-- The workflow creates up_compute with the same ordinary id/val rows and
+-- native computed-column recipe before recording the OLD-only oracle.
 
 -- Planner-owned group caches are deliberately materialized by the workflow
 -- before the old binary shuts down. Their rows are reconstructible, but their
