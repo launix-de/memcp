@@ -1,0 +1,223 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: PostgreSQL numeric token syntax retains its compile-time SQL contract
+  syntax: postgresql
+  isolated: true
+test_cases:
+- name: Integral token contracts preserve zero one and signed values
+  sql: SELECT 0 AS zero,1 AS one,-1 AS negative
+  expect:
+    data:
+    - zero: 0
+      one: 1
+      negative: -1
+- name: Integer boundary tokens preserve exact values
+  sql: SELECT 2147483647 AS imax,-2147483648 AS imin,2147483648 AS wide,9007199254740993 AS exact
+  expect:
+    data:
+    - imax: 2147483647
+      imin: -2147483648
+      wide: 2147483648
+      exact: 9007199254740993
+- name: Literal arithmetic keeps exact decimal addition
+  sql: SELECT 0.1+0.2 AS result
+  expect:
+    data:
+    - result: 0.3
+- name: Mixed integral decimal literal addition remains exact
+  sql: SELECT 1+0.1+0.2 AS result
+  expect:
+    data:
+    - result: 1.3
+- name: Literal subtraction keeps exact decimal result
+  sql: SELECT 0.3-0.1 AS result
+  expect:
+    data:
+    - result: 0.2
+- name: Exponent spelling remains numeric even for integral values
+  sql: SELECT 1e0 AS a,1.0 AS b,0.0 AS c
+  expect:
+    data:
+    - a: 1
+      b: 1
+      c: 0
+- name: Integer addition overflow fails before execution
+  sql: SELECT 2147483647+1 AS overflow
+  expect:
+    error: true
+    contains: integer out of range
+- name: Integer subtraction overflow fails before execution
+  sql: SELECT (0-2147483647)-2 AS overflow
+  expect:
+    error: true
+    contains: integer out of range
+- name: Numeric contract matrix depends on lexical spelling and declared bounds
+  scm: (map (list "0" "1" "-1" "2147483647" "-2147483648" "2147483648" "9223372036854775807" "-9223372036854775808"
+    "9223372036854775808" "1.0" "1e0") (lambda (token) (sql_info_datatype (sql_expr_info (list) (psql_numeric_literal
+    token)))))
+  expect:
+    result:
+    - INT
+    - INT
+    - INT
+    - INT
+    - INT
+    - BIGINT
+    - BIGINT
+    - BIGINT
+    - NUMERIC
+    - NUMERIC
+    - NUMERIC
+- name: Unary signed bigint subtraction stays within its declared range
+  sql: SELECT -2147483648-1 AS result
+  expect:
+    data:
+    - result: -2147483649
+- name: Bigint addition overflow fails before runtime wraparound
+  sql: SELECT 9223372036854775807+1 AS overflow
+  expect:
+    error: true
+    contains: integer out of range
+- name: Joined mutation retains integral syntax contract for key 5
+  sql: UPDATE psql_literal_target AS "X" SET payload="x".payload FROM psql_literal_gate AS "x" WHERE "X".id=1 AND
+    "x".id=5
+  expect:
+    affected_rows: 1
+- name: Complete rows after syntax-owned key 5
+  sql: SELECT id,payload FROM psql_literal_target ORDER BY id
+  expect:
+    data:
+    - id: 1
+      payload: 7
+- name: Joined mutation retains integral syntax contract for key -5
+  sql: UPDATE psql_literal_target AS "X" SET payload="x".payload FROM psql_literal_gate AS "x" WHERE "X".id=1 AND
+    "x".id=-5
+  expect:
+    affected_rows: 1
+- name: Complete rows after syntax-owned key -5
+  sql: SELECT id,payload FROM psql_literal_target ORDER BY id
+  expect:
+    data:
+    - id: 1
+      payload: 9
+- name: Joined mutation retains integral syntax contract for key 0
+  sql: UPDATE psql_literal_target AS "X" SET payload="x".payload FROM psql_literal_gate AS "x" WHERE "X".id=1 AND
+    "x".id=0
+  expect:
+    affected_rows: 1
+- name: Complete rows after syntax-owned key 0
+  sql: SELECT id,payload FROM psql_literal_target ORDER BY id
+  expect:
+    data:
+    - id: 1
+      payload: 11
+- name: Joined mutation retains integral syntax contract for key 1
+  sql: UPDATE psql_literal_target AS "X" SET payload="x".payload FROM psql_literal_gate AS "x" WHERE "X".id=1 AND
+    "x".id=1
+  expect:
+    affected_rows: 1
+- name: Complete rows after syntax-owned key 1
+  sql: SELECT id,payload FROM psql_literal_target ORDER BY id
+  expect:
+    data:
+    - id: 1
+      payload: 13
+- name: Lookup inputs retain every source row unchanged
+  sql: SELECT id,payload FROM psql_literal_gate ORDER BY id
+  expect:
+    data:
+    - id: -5
+      payload: 9
+    - id: 0
+      payload: 11
+    - id: 1
+      payload: 13
+    - id: 5
+      payload: 7
+- name: Numeric defaults consume compiled formulas at table construction
+  sql: CREATE TABLE psql_literal_defaults(id INT PRIMARY KEY,value INT DEFAULT 5)
+  expect: {}
+- name: Numeric default applies to the actual inserted row
+  sql: INSERT INTO psql_literal_defaults(id) VALUES(1)
+  expect:
+    affected_rows: 1
+- name: ALTER DEFAULT consumes the typed scalar expression
+  sql: ALTER TABLE psql_literal_defaults ALTER COLUMN value SET DEFAULT 6
+  expect: {}
+- name: New default applies to later rows
+  sql: INSERT INTO psql_literal_defaults(id) VALUES(2)
+  expect:
+    affected_rows: 1
+- name: Conflict assignment consumes its typed formula before the complete-row check
+  sql: INSERT INTO psql_literal_defaults VALUES(1,99) ON CONFLICT(id) DO UPDATE SET value=7
+  expect: {}
+- name: Default and conflict results retain complete rows
+  sql: SELECT id,value FROM psql_literal_defaults ORDER BY id
+  expect:
+    data:
+    - id: 1
+      value: 7
+    - id: 2
+      value: 6
+- name: Session assignment consumes a numeric token contract
+  sql: SET @psql_literal_value=5
+  expect: {}
+  session_id: psql_numeric_literal_contract
+- name: Session scalar retains the assigned numeric value
+  sql: SELECT @psql_literal_value AS value
+  expect:
+    data:
+    - value: 5
+  session_id: psql_numeric_literal_contract
+- name: Qualified sequence update consumes the numeric syntax contract
+  sql: SELECT pg_catalog.setval('memcp-tests.psql_literal_sequence_id_seq',10,true)
+  expect: {}
+- name: First sequence result uses the actual updated allocator
+  sql: INSERT INTO psql_literal_sequence(payload) VALUES(7)
+  expect:
+    affected_rows: 1
+- name: Sequence called false keeps its existing next-value policy
+  sql: SELECT pg_catalog.setval('memcp-tests.psql_literal_sequence_id_seq',20,false)
+  expect: {}
+- name: Second sequence result uses fresh typed arguments
+  sql: INSERT INTO psql_literal_sequence(payload) VALUES(9)
+  expect:
+    affected_rows: 1
+- name: Sequence changes preserve all completed rows
+  sql: SELECT id,payload FROM psql_literal_sequence ORDER BY id
+  expect:
+    data:
+    - id: 11
+      payload: 7
+    - id: 20
+      payload: 9
+- name: ALTER ADD consumes a numeric default through the common scalar lowerer
+  sql: ALTER TABLE psql_literal_defaults ADD COLUMN extra INT DEFAULT 9
+  expect: {}
+- name: Added default preserves complete old rows
+  sql: SELECT id,value,extra FROM psql_literal_defaults ORDER BY id
+  expect:
+    data:
+    - id: 1
+      value: 7
+      extra: 9
+    - id: 2
+      value: 6
+      extra: 9
+setup:
+- sql: DROP TABLE IF EXISTS psql_literal_sequence
+- sql: DROP TABLE IF EXISTS psql_literal_defaults
+- sql: DROP TABLE IF EXISTS psql_literal_target
+- sql: DROP TABLE IF EXISTS psql_literal_gate
+- sql: CREATE TABLE psql_literal_target(id INT PRIMARY KEY,payload INT)
+- sql: CREATE TABLE psql_literal_gate(id INT PRIMARY KEY,payload INT)
+- sql: INSERT INTO psql_literal_target VALUES(1,0)
+- sql: INSERT INTO psql_literal_gate VALUES(-5,9),(0,11),(1,13),(5,7)
+- sql: CREATE TABLE psql_literal_sequence(id INT PRIMARY KEY AUTO_INCREMENT,payload INT)
+  syntax: mysql
+cleanup:
+- sql: DROP TABLE IF EXISTS psql_literal_sequence
+- sql: DROP TABLE IF EXISTS psql_literal_defaults
+- sql: DROP TABLE IF EXISTS psql_literal_target
+- sql: DROP TABLE IF EXISTS psql_literal_gate
