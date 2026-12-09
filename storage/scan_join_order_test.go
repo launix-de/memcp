@@ -486,3 +486,75 @@ func TestScanJoinOrderCandidateInputPrunesBeforeProjection(t *testing.T) {
 		t.Fatal("oversized hint exceeded its construction budget")
 	}
 }
+
+func TestScanJoinOrderSparseCompositeProbePreservesRows(t *testing.T) {
+	database := "tscanjoinordersparsecomposite"
+	databases.Remove(database)
+	t.Cleanup(func() { databases.Remove(database) })
+	CreateDatabase(database, true)
+	rows := make([][]scm.Scmer, 50000)
+	for i := range rows {
+		id := scm.NewInt(int64(i + 1))
+		rows[i] = []scm.Scmer{id, id, scm.NewInt(1)}
+	}
+	rows[2][1] = scm.NewNil()
+	rows[3][1] = scm.NewInt(1)
+	rows[4][1], rows[4][2] = scm.NewInt(1), scm.NewInt(2)
+	rows[5][1], rows[5][2] = scm.NewInt(1), scm.NewNil()
+	driver := setupScanJoinOrderTable(t, database, "driver", []string{"id", "k1", "k2"}, rows)
+	inner := setupScanJoinOrderTable(t, database, "inner", []string{"k1", "k2", "value"}, [][]scm.Scmer{
+		{scm.NewInt(1), scm.NewInt(1), scm.NewInt(110)},
+		{scm.NewInt(1), scm.NewInt(1), scm.NewInt(111)},
+		{scm.NewInt(2), scm.NewInt(1), scm.NewInt(220)},
+		{scm.NewInt(1), scm.NewInt(2), scm.NewInt(120)},
+		{scm.NewNil(), scm.NewInt(1), scm.NewInt(999)},
+		{scm.NewInt(1), scm.NewNil(), scm.NewInt(1999)},
+	})
+	_, descending := integerOrder(true)
+	run := func(offset, limit int) [][2]int64 {
+		var got [][2]int64
+		scanJoinOrder(nil, scanJoinOrderSpec{
+			inputs: []scanJoinOrderInput{
+				{table: driver, accessSchema: emptyScanAccessSchema},
+				{table: inner, accessSchema: emptyScanAccessSchema,
+					sourceKeyCols: []scanJoinOrderColumn{{table: 0, column: "k1"}, {table: 0, column: "k2"}},
+					targetKeyCols: []string{"k1", "k2"}},
+			},
+			orderCols: []scanJoinOrderColumn{{table: 0, column: "id"}},
+			orderDirs: []func(...scm.Scmer) scm.Scmer{descending},
+			offset:    offset, limit: limit, batchedProbe: true,
+			mapCols: []scanJoinOrderColumn{{table: 0, column: "id"}, {table: 1, column: "value"}},
+			mapReduceFn: scm.NewFunc(func(values ...scm.Scmer) scm.Scmer {
+				got = append(got, [2]int64{values[1].Int(), values[2].Int()})
+				return values[0]
+			}),
+			neutral: scm.NewNil(), notFoundValue: scm.NewNil(),
+		})
+		return got
+	}
+	assertRows := func(got [][2]int64, wantIDs []int64, want map[[2]int64]int) {
+		t.Helper()
+		if len(got) != len(wantIDs) {
+			t.Fatalf("joined rows = %v, want driver order %v", got, wantIDs)
+		}
+		for i, row := range got {
+			if row[0] != wantIDs[i] || want[row] == 0 {
+				t.Fatalf("joined rows changed order, multiplicity or composite key: %v", got)
+			}
+			want[row]--
+		}
+		for _, remaining := range want {
+			if remaining != 0 {
+				t.Fatalf("joined rows lost a match: %v", got)
+			}
+		}
+	}
+	assertRows(run(0, 10), []int64{5, 4, 4, 2, 1, 1}, map[[2]int64]int{
+		{5, 120}: 1, {4, 110}: 1, {4, 111}: 1, {2, 220}: 1, {1, 110}: 1, {1, 111}: 1,
+	})
+	assertRows(run(3, 10), []int64{2, 1, 1}, map[[2]int64]int{
+		{2, 220}: 1, {1, 110}: 1, {1, 111}: 1,
+	})
+	assertRows(run(6, 2), nil, nil)
+	assertRows(run(0, 0), nil, nil)
+}
