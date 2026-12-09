@@ -2967,13 +2967,23 @@ equality predicate between an inner row and its caller. */
 				true))
 		_ false)))
 
+/* Type contracts annotate SQL syntax without changing its formula. Inspect
+only their enclosed static terminal for row-window proofs; retain the original
+AST in query/stage fields for normal frontend typing, conversion and lowering.
+This does not fold parameters, casts or executable scalar expressions. */
+(define logical_window_literal_value (lambda (expr)
+	(match expr
+		((symbol sql_type_expr) formula _type _collation) (logical_window_literal_value formula)
+		((quote sql_type_expr) formula _type _collation) (logical_window_literal_value formula)
+		_ expr)))
+
 (define exists_inner_supported? (lambda (inner)
 	(and (query_block? inner)
 		(and (not (empty_list? (qb_sources inner)))
 			(and (empty_list? (qb_group inner))
 				(and (nil? (qb_having inner))
 					(and (empty_list? (qb_order inner))
-						(and (or (nil? (qb_limit inner)) (equal? (qb_limit inner) 1))
+						(and (or (nil? (qb_limit inner)) (equal? (logical_window_literal_value (qb_limit inner)) 1))
 							(nil? (qb_offset inner))))))))))
 
 (define grouped_exists_inner_supported? (lambda (inner)
@@ -3060,7 +3070,7 @@ as consumers so correlated helper domains cannot lose a referenced binding. */
 				(and (empty_list? (qb_group inner))
 					(and (nil? (qb_having inner))
 						(and (or (nil? (qb_offset inner)) (not (empty_list? (qb_order inner))))
-							(equal? (qb_limit inner) 1)))))))))
+							(equal? (logical_window_literal_value (qb_limit inner)) 1)))))))))
 
 (define single_row_derived_supported? (lambda (inner)
 	(and (query_block? inner)
@@ -3069,14 +3079,14 @@ as consumers so correlated helper domains cannot lose a referenced binding. */
 				(and (nil? (qb_having inner))
 					(and (not (query_block_has_aggregates? inner))
 						(and (or (nil? (qb_offset inner)) (not (empty_list? (qb_order inner))))
-							(equal? (qb_limit inner) 1)))))))))
+							(equal? (logical_window_literal_value (qb_limit inner)) 1)))))))))
 
 (define scalar_aggregate_supported? (lambda (inner)
 	(and (query_block? inner)
 		(and (not (empty_list? (qb_sources inner)))
 			(and (empty_list? (qb_order inner))
 				(and (or (nil? (qb_limit inner))
-					(or (equal? (qb_limit inner) 1)
+					(or (equal? (logical_window_literal_value (qb_limit inner)) 1)
 						(and (empty_list? (qb_group inner))
 							(query_block_has_aggregates? inner))))
 					(nil? (qb_offset inner))))))))
@@ -3097,7 +3107,7 @@ as consumers so correlated helper domains cannot lose a referenced binding. */
 				(and (not (empty_list? (qb_group inner)))
 					(and (nil? (qb_having inner))
 						(and (not (empty_list? (qb_order inner)))
-							(and (equal? (qb_limit inner) 1)
+							(and (equal? (logical_window_literal_value (qb_limit inner)) 1)
 								(nil? (qb_offset inner)))))))))))
 
 (define scalar_once_reduce_first (lambda ()
@@ -3922,7 +3932,7 @@ whereas an aggregate inside a scalar subquery belongs to that other query. */
 (define exists_positive_window_without_offset? (lambda (inner)
 	(and (nil? (qb_offset inner))
 		(or (nil? (qb_limit inner))
-			(and (number? (qb_limit inner)) (>= (qb_limit inner) 1))))))
+			(and (number? (logical_window_literal_value (qb_limit inner))) (>= (logical_window_literal_value (qb_limit inner)) 1))))))
 (define exists_order_has_local_aggregates? (lambda (block)
 	(reduce (coalesceNil (qb_order block) '()) (lambda (found item)
 		(or found (expr_has_local_aggregates? (car item)))) false)))
@@ -3930,16 +3940,23 @@ whereas an aggregate inside a scalar subquery belongs to that other query. */
 	(reduce (merge (list (qb_fields block) (qb_hidden block)
 		(map (coalesceNil (qb_order block) '()) car))) (lambda (found expr)
 			(or found (expr_contains_window? expr))) false)))
+/* An aggregate projection already owns completed group rows. Additional
+aggregate ORDER BY expressions cannot change their presence; an aggregate
+appearing only in ORDER BY must retain its cardinality effect. Original names
+are validated before this presence-only rewrite. */
 (define exists_query_presence_input (lambda (inner original)
-	(if (and (query_block? inner) (exists_positive_window_without_offset? inner)
-		(not (exists_order_has_local_aggregates? (if (query_block? original) original inner)))
-		(not (exists_query_has_window? (if (query_block? original) original inner))))
-		(begin
-			(define candidate (make_query_block (qb_schema inner) (qb_sources inner)
-				(qb_fields inner) (qb_where inner) (qb_group inner) (qb_having inner)
-				'() nil (qb_offset inner) (qb_hidden inner) (qb_stages inner) (qb_facts inner)))
-			(if (exists_inner_supported? candidate) candidate inner))
-		inner)))
+	(begin
+		(define original (if (query_block? original) original inner))
+		(if (and (query_block? inner) (exists_positive_window_without_offset? inner)
+			(or (not (exists_order_has_local_aggregates? original))
+				(query_block_has_local_aggregates? original))
+			(not (exists_query_has_window? original)))
+			(begin
+				(define candidate (make_query_block (qb_schema inner) (qb_sources inner)
+					(qb_fields inner) (qb_where inner) (qb_group inner) (qb_having inner)
+					'() nil (qb_offset inner) (qb_hidden inner) (qb_stages inner) (qb_facts inner)))
+				(if (exists_inner_supported? candidate) candidate inner))
+			inner))))
 
 (define make_exists_stage_rewrite (lambda (inner args) (begin
 	(define inner (exists_query_presence_input inner (nth args 1)))
@@ -4627,7 +4644,12 @@ alone is insufficient when a local/shadowed input can bind either operand. */
 		/* Scalar metadata resolves bound inner/ancestor declarations before
 		aggregate identity; grouped row producers retain their whole expression set. */
 		(define value_expr (if result_rows
-			(cons 'list (list (qb_fields inner) (qb_hidden inner) (qb_group inner) (qb_having inner) (qb_order inner)))
+			/* These are expression roots, not function applications. ORDER items
+			are (expression,direction) records: passing them through a scalar walker
+			would skip each expression as the apparent application head. */
+			(cons 'list (merge (list (projection_exprs (qb_fields inner))
+				(projection_exprs (qb_hidden inner)) (qb_group inner)
+				(list (qb_having inner)) (order_item_exprs (qb_order inner)))))
 			(sql_type_formula (merge (list (qb_sources inner) outer_sources)) (query_block_first_expr inner))))
 		/* A global group keeps its completed-row input and absent-domain semantics. */
 		(define complete_global_domain (and result_rows (empty_list? (qb_group inner))))
@@ -4688,7 +4710,7 @@ alone is insufficient when a local/shadowed input can bind either operand. */
 		remain separate from these complete NULL-preserving caller labels. */
 		(define bound_aggregate_domain (and (not result_rows)
 			(empty_list? (qb_group inner)) (nil? (qb_having inner))
-			(or (nil? (qb_limit inner)) (equal? (qb_limit inner) 1))
+			(or (nil? (qb_limit inner)) (equal? (logical_window_literal_value (qb_limit inner)) 1))
 			/* Every joined input remains inside the same bound query reducer.
 			A residual ON reads D just like WHERE or an aggregate operand. */
 			(reduce (qb_sources inner) (lambda (native source)
@@ -5923,7 +5945,7 @@ until the existing dependency-demand pass removes unused work. */
 		(empty_list? (qb_group block)) (nil? (qb_having block))
 		(empty_list? (qb_order block)) (nil? (qb_offset block))
 		(not (nil? (qb_limit block)))
-		(int? (qb_limit block)) (>= (qb_limit block) 1)
+		(int? (logical_window_literal_value (qb_limit block))) (>= (logical_window_literal_value (qb_limit block)) 1)
 		(query_block_has_local_aggregates? block)
 		(not (exists_query_has_window? block))
 		(not (reduce (coalesceNil (qb_stages block) '()) (lambda (found stage)
@@ -6387,7 +6409,7 @@ carrier selection remains a later, per-stage cost decision. */
 				(and (query_block? subquery)
 					(and (not (empty_list? (qb_sources subquery)))
 						(and (equal? (count (qb_fields subquery)) 2)
-							(and (equal? (qb_limit subquery) 1)
+							(and (equal? (logical_window_literal_value (qb_limit subquery)) 1)
 								(empty_list? (extract_aggregates (query_block_first_expr subquery))))))))))))
 
 (define btw2025_scalar_bundle_key (lambda (marker)
@@ -8326,8 +8348,8 @@ and invocation/group owners keep their existing cardinality contracts. */
 literal window cannot reject the sole possible candidate. Preserve every
 other query field and all validation, source and invocation boundaries. */
 (define derived_query_without_neutral_single_row_limit (lambda (block)
-	(if (and (query_block? block) (int? (qb_limit block))
-		(>= (qb_limit block) 1) (nil? (qb_offset block))
+	(if (and (query_block? block) (int? (logical_window_literal_value (qb_limit block)))
+		(>= (logical_window_literal_value (qb_limit block)) 1) (nil? (qb_offset block))
 		(query_block_at_most_one_candidate? block))
 		(make_query_block (qb_schema block) (qb_sources block) (qb_fields block)
 			(qb_where block) (qb_group block) (qb_having block) (qb_order block)

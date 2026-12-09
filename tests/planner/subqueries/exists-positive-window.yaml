@@ -121,3 +121,42 @@ test_cases:
   syntax: psql
   sql: SELECT o.id FROM exists_positive_outer o WHERE EXISTS(SELECT 1 FROM exists_positive_inner i WHERE i.owner=o.id ORDER BY COUNT(*) OVER() LIMIT 2) ORDER BY o.id
   expect: {rows: 2, data: [{id: 1}, {id: 2}]}
+
+- name: Completed PostgreSQL aggregate row retains presence with a second aggregate
+    order
+  syntax: psql
+  sql: SELECT o.id FROM exists_positive_outer o WHERE EXISTS(SELECT COUNT(*) AS n
+    FROM exists_positive_inner i WHERE i.owner=o.id ORDER BY 1,SUM(i.id) DESC LIMIT
+    2) ORDER BY o.id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+    - id: 2
+    - id: 3
+- name: Completed TSQL aggregate row retains presence with a second aggregate order
+  syntax: tsql
+  sql: SELECT o.id FROM exists_positive_outer o WHERE EXISTS(SELECT TOP(2) COUNT(*)
+    AS n FROM exists_positive_inner i WHERE i.owner=o.id ORDER BY 1,SUM(i.id) DESC)
+    ORDER BY o.id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+    - id: 2
+    - id: 3
+
+- name: Completed scalar row publishes aggregate demands from every ordering item
+  syntax: psql
+  sql: SELECT o.id,(SELECT SUM(i.id) FROM exists_positive_inner i WHERE i.owner=o.id
+    ORDER BY COUNT(*),MAX(i.id) DESC LIMIT 2) AS total FROM exists_positive_outer
+    o ORDER BY o.id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      total: 20
+    - id: 2
+      total: 20
+    - id: 3
+      total: null

@@ -205,6 +205,27 @@ test_cases:
     - id: 2
       value: 6
       extra: 9
+
+- name: Scalar typed LIMIT preserves exact numeric expression output
+  sql: SELECT (SELECT 0.1+0.2 FROM psql_literal_target LIMIT 1) AS result
+  expect:
+    rows: 1
+    data:
+    - result: 0.3
+- name: Scalar typed LIMIT preserves bigint and decimal arithmetic
+  sql: SELECT (SELECT 9007199254740993 FROM psql_literal_target LIMIT 1) AS exact,(SELECT
+    1.0+0.1 FROM psql_literal_target LIMIT 1) AS numeric_value
+  expect:
+    rows: 1
+    data:
+    - exact: 9007199254740993
+      numeric_value: 1.1
+- name: Typed scalar window validates original ordering names
+  sql: SELECT (SELECT id FROM psql_literal_target ORDER BY missing_order_column LIMIT
+    1) AS value
+  expect:
+    error: true
+    contains: missing_order_column
 setup:
 - sql: DROP TABLE IF EXISTS psql_literal_sequence
 - sql: DROP TABLE IF EXISTS psql_literal_defaults
