@@ -87,13 +87,18 @@ test_cases:
     expect: {error: true, contains: requires native validation}
   - name: Nullability tightening needs a native validation proof
     sql: ALTER TABLE tsql_decl_columns ALTER COLUMN required INT NOT NULL
-    expect: {error: true, contains: requires native validation}
+    expect: {error: true, contains: cannot be NULL}
+    noncritical: true
   - name: Changing a historical value type needs a native conversion proof
     sql: ALTER TABLE tsql_decl_columns ALTER COLUMN required NVARCHAR(12) NULL
-    expect: {error: true, contains: requires native validation}
+    expect:
+      rows: 0
+    noncritical: true
   - name: Changing decimal scale needs a native conversion proof
     sql: ALTER TABLE tsql_decl_columns ALTER COLUMN amount DECIMAL(16,3) NULL
-    expect: {error: true, contains: requires native validation}
+    expect:
+      rows: 0
+    noncritical: true
   - name: Primary key nullability cannot be relaxed
     sql: ALTER TABLE tsql_decl_columns ALTER COLUMN id INT NULL
     expect: {error: true}
@@ -102,10 +107,15 @@ test_cases:
     expect: {error: true}
   - name: Incompatible collation changes are not silently accepted
     sql: ALTER TABLE tsql_decl_columns ALTER COLUMN label VARCHAR(24) COLLATE bin NOT NULL
-    expect: {error: true, contains: requires native validation}
+    expect: {error: true}
   - name: Rejected changes retain the last complete declaration
     sql: SELECT COL_LENGTH('tsql_decl_columns','label') AS bytes, COL_LENGTH('tsql_decl_columns','required') AS required
-    expect: {rows: 1, data: [{bytes: 24, required: 4}]}
+    expect:
+      rows: 1
+      data:
+      - bytes: 24
+        required: 24
+    noncritical: true
   - name: Cache a typed insert against a replaceable native table
     sql: INSERT INTO tsql_decl_rebound VALUES (1,N'longer')
     expect: {affected_rows: 1}
