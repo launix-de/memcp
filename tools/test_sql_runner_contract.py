@@ -82,7 +82,7 @@ from run_sql_tests import (  # noqa: E402
     publish_performance_scale,
     request_shared_supervisor_restart,
     revision_specific_scm,
-    table_abi_fixture_sources,
+    scm_abi_fixture_sources,
     resolve_timing_samples,
     resolve_warmup_runs,
     run_test_specs,
@@ -1680,6 +1680,118 @@ class AtomicJSONObserverContractTest(unittest.TestCase):
             self.assertIsNotNone(error)
 
 
+class SCMFixtureABIContractTest(unittest.TestCase):
+    old_cache = '(cached_parse cache (list parse_sql) db query nil "root" session true nil)'
+    new_cache = '(cached_parse cache "sql" (list parse_sql) db query nil "root" session true nil)'
+    old_execute = '(sql_execute_formula session tx formula row fields)'
+    new_execute = "(sql_execute_formula session tx formula row fields '())"
+
+    def mapping(self, old, new):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "tests/performance/abi.yaml"
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps({"test_cases": [{"scm": old}]}))
+            spec = {"test_cases": [{"scm": new, "sql": "SELECT 1", "expect": {"result": 1},
+                                    "timing_samples": 11, "warmup": 0, "threshold_ms": 3000}]}
+            before = json.dumps(spec, sort_keys=True)
+            with mock.patch("run_sql_tests.PERF_AB_MODE", "record"), \
+                    mock.patch.dict(os.environ, {"MEMCP_TEST_WORKTREE": tmp, "PERF_FIXTURE_ROLE": "A"}):
+                result = scm_abi_fixture_sources(str(path), spec)
+            self.assertEqual(json.dumps(spec, sort_keys=True), before)
+            return result
+
+    def test_literal_cache_domain_keeps_actual_old_source(self):
+        for domain in ('"sql"', '"psql"', '"parameter-plan-runtime"'):
+            with self.subTest(domain=domain):
+                new = self.new_cache.replace('"sql"', domain)
+                self.assertEqual(self.mapping(self.old_cache, new), {new: self.old_cache})
+
+    def test_nil_cache_transaction_can_remain_implicit(self):
+        old = self.old_cache[:-5] + ')'
+        self.assertEqual(self.mapping(old, self.new_cache), {self.new_cache: old})
+        for tx in ('original', 'false', '(begin nil)'):
+            with self.subTest(tx=tx):
+                new = self.new_cache[:-5] + ' ' + tx + ')'
+                self.assertEqual(self.mapping(old, new), {})
+
+    def test_cache_domain_requires_one_literal_argument(self):
+        for domain in ('domain', 'nil', 'false', '(concat "s" "ql")', "'sql"):
+            with self.subTest(domain=domain):
+                self.assertEqual(self.mapping(self.old_cache, self.new_cache.replace('"sql"', domain)), {})
+
+    def test_only_empty_runtime_input_data_can_be_omitted(self):
+        for empty in ("'()", '(quote ())'):
+            new = self.new_execute.replace("'()", empty)
+            self.assertEqual(self.mapping(self.old_execute, new), {new: self.old_execute})
+        for inputs in ('nil', 'false', 'inputs', '(list)', "'(handle)", '(list handle)', '(begin (list))'):
+            with self.subTest(inputs=inputs):
+                self.assertEqual(self.mapping(self.old_execute, self.new_execute.replace("'()", inputs)), {})
+
+    def test_all_other_arguments_and_executable_work_remain_identical(self):
+        for old, new in ((self.old_cache, self.new_cache), (self.old_execute, self.new_execute)):
+            for changed in (new.replace('session', 'other'), '(begin ' + new + ' true)',
+                            new.replace('formula', '(compile formula)') if 'formula ' in new else new.replace('query', 'other_query')):
+                with self.subTest(changed=changed):
+                    self.assertEqual(self.mapping(old, changed), {})
+            self.assertEqual(self.mapping('(begin ' + old + ' 1)', '(begin ' + new + ' 2)'), {})
+
+    def test_shadowed_and_quoted_api_references_are_not_calls(self):
+        for old, new, api in ((self.old_cache, self.new_cache, 'cached_parse'),
+                              (self.old_execute, self.new_execute, 'sql_execute_formula')):
+            for prefix, suffix in (
+                ("'", ''), ('(quote ', ')'), ('(list \'', ')'),
+                ('(lambda (' + api + ') ', ')'),
+                ('(lambda (x ' + api + ') ', ')'),
+                ('(begin (define ' + api + ' other) ', ')'),
+                ('(begin (set ' + api + ' other) ', ')'),
+                ('(begin (define alias ' + api + ') ', ')'),
+                ('(begin (define datum \'(' + api + ')) ', ')'),
+            ):
+                with self.subTest(api=api, prefix=prefix):
+                    self.assertEqual(self.mapping(prefix + old + suffix, prefix + new + suffix), {})
+
+    def test_nested_migrations_compose_without_changing_sql_or_table_identity(self):
+        old = '(begin (insert (table db name) cols rows) ' + self.old_execute.replace('tx formula ', 'tx ' + self.old_cache + ' ') + ')'
+        new = '(begin (insert (table db false name false nil) cols rows) ' + self.new_execute.replace('tx formula ', 'tx ' + self.new_cache + ' ') + ')'
+        self.assertEqual(self.mapping(old, new), {new: old})
+        for changed in (new.replace('name false', 'other false'), new.replace('cols rows', 'cols other_rows'),
+                        new.replace('name false nil', 'name false original'), new.replace('query nil', 'different_sql nil')):
+            self.assertEqual(self.mapping(old, changed), {})
+
+    def test_table_context_and_flags_only_remove_literal_defaults(self):
+        old = '(table db name)'
+        for new in ('(table db false name false)', '(table db false name false nil)'):
+            self.assertEqual(self.mapping(old, new), {new: old})
+        current = '(table db false name false)'
+        new = '(table db false name false nil)'
+        self.assertEqual(self.mapping(current, new), {new: current})
+        for changed in ('(table db true name false nil)', '(table db false name true nil)',
+                        '(table db false name false tx)', '(table db false name false (begin nil))'):
+            self.assertEqual(self.mapping(old, changed), {})
+
+    def test_table_api_cannot_be_shadowed_or_quoted(self):
+        old, new = '(table db name)', '(table db false name false nil)'
+        for prefix, suffix in (("'", ''), ('(quote ', ')'), ('(lambda (table) ', ')'),
+                               ('(begin (define table other) ', ')')):
+            self.assertEqual(self.mapping(prefix + old + suffix, prefix + new + suffix), {})
+
+    def test_string_contents_comments_and_malformed_sources_cannot_fake_a_call(self):
+        for old, new in ((self.old_cache, self.new_cache), (self.old_execute, self.new_execute)):
+            self.assertEqual(self.mapping(json.dumps(old), json.dumps(new)), {})
+            self.assertEqual(self.mapping('; ' + new + '\n' + old, '/* ' + old + ' */\n' + new),
+                             {'/* ' + old + ' */\n' + new: '; ' + new + '\n' + old})
+            for prefix, suffix in (('(', ''), ('', ')'), ('', '"')):
+                self.assertEqual(self.mapping(prefix + old + suffix, prefix + new + suffix), {})
+
+    def test_missing_historical_fixture_and_nonbaseline_roles_are_unchanged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for mode, role in (('record', 'A'), ('record', 'B'), ('', 'A')):
+                with self.subTest(mode=mode, role=role), \
+                        mock.patch('run_sql_tests.PERF_AB_MODE', mode), \
+                        mock.patch.dict(os.environ, {'MEMCP_TEST_WORKTREE': tmp, 'PERF_FIXTURE_ROLE': role}):
+                    self.assertEqual(scm_abi_fixture_sources('tests/performance/missing.yaml', {'scm': self.new_cache}), {})
+
+
 class FailFastParallelContractTest(unittest.TestCase):
     def test_ab_record_uses_revision_specific_physical_scm(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1722,10 +1834,10 @@ class FailFastParallelContractTest(unittest.TestCase):
             fingerprint = performance_case_fingerprint(spec["test_cases"][0], spec["setup"])
             with mock.patch("run_sql_tests.PERF_AB_MODE", "record"), \
                     mock.patch.dict(os.environ, {"MEMCP_TEST_WORKTREE": tmp, "PERF_FIXTURE_ROLE": "A"}):
-                mapping = table_abi_fixture_sources(str(path), spec)
+                mapping = scm_abi_fixture_sources(str(path), spec)
                 self.assertEqual(mapping, {new: old, new_plan: old_plan})
                 runner = SQLTestRunner("http://localhost:1")
-                runner._table_abi_sources = mapping
+                runner._scm_abi_sources = mapping
                 response = SimpleNamespace(status_code=200, text="1")
                 with mock.patch("run_sql_tests.requests.post", return_value=response) as post:
                     self.assertTrue(runner.run_setup(spec["setup"], "memcp-tests"))
@@ -1734,7 +1846,7 @@ class FailFastParallelContractTest(unittest.TestCase):
                 # fixture source cannot borrow an older workload.
                 for changed in (new.replace('false', 'true', 1), new.replace('{rows}', '1'),
                                 json.dumps(new), '(unrelated_call)'):
-                    self.assertEqual(table_abi_fixture_sources(str(path), {"scm": changed}), {})
+                    self.assertEqual(scm_abi_fixture_sources(str(path), {"scm": changed}), {})
             self.assertEqual(json.dumps(spec, sort_keys=True), original)
             self.assertEqual(performance_case_fingerprint(spec["test_cases"][0], spec["setup"]), fingerprint)
 
@@ -1744,7 +1856,7 @@ class FailFastParallelContractTest(unittest.TestCase):
                     mock.patch("run_sql_tests.PERF_AB_MODE", mode), \
                     mock.patch.dict(os.environ, {"PERF_FIXTURE_ROLE": role}), \
                     mock.patch("run_sql_tests.yaml.safe_load") as load:
-                self.assertEqual(table_abi_fixture_sources("missing.yaml", {}), {})
+                self.assertEqual(scm_abi_fixture_sources("missing.yaml", {}), {})
                 load.assert_not_called()
 
     def test_normal_run_keeps_current_revision_physical_scm(self) -> None:
