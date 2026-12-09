@@ -1,0 +1,94 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: postgresql
+  isolated: true
+  description: Anonymous PostgreSQL foreign declarations preserve parsed update and delete actions
+setup:
+- &id001
+  sql: DROP TABLE IF EXISTS pg_fk_actions_defaults
+- &id002
+  sql: DROP TABLE IF EXISTS pg_fk_actions_other_parent
+- &id003
+  sql: DROP TABLE IF EXISTS pg_fk_actions_child
+- &id004
+  sql: DROP TABLE IF EXISTS pg_fk_actions_parent
+- sql: CREATE TABLE pg_fk_actions_parent(id INT PRIMARY KEY)
+- sql: CREATE TABLE pg_fk_actions_child(id INT PRIMARY KEY,parent_id INT NULL,FOREIGN KEY(parent_id) REFERENCES
+    pg_fk_actions_parent(id) ON UPDATE CASCADE ON DELETE SET NULL)
+- sql: INSERT INTO pg_fk_actions_parent VALUES(1)
+- sql: INSERT INTO pg_fk_actions_child VALUES(10,1)
+test_cases:
+- name: An anonymous PostgreSQL foreign declaration retains both parsed actions
+  scm: "(map ((show (table \"memcp-tests\" false \"pg_fk_actions_child\" false nil) \"constraints\") \"ForeignKeys\"\
+    )\n (lambda (key) (list (key \"UpdateMode\") (key \"DeleteMode\"))))"
+  expect:
+    result:
+    - - cascade
+      - set null
+- name: A real parent update cascades to the complete child reference
+  setup:
+  - sql: UPDATE pg_fk_actions_parent SET id=2 WHERE id=1
+  sql: SELECT c.id AS child_id,p.id AS parent_id,c.parent_id AS reference FROM pg_fk_actions_parent p JOIN pg_fk_actions_child
+    c ON p.id=c.parent_id ORDER BY c.id
+  expect:
+    rows: 1
+    data:
+    - child_id: 10
+      parent_id: 2
+      reference: 2
+- name: Persist actual anonymous foreign actions and updated rows
+  action: restart
+- name: Restart preserves both actual declaration actions
+  scm: "(map ((show (table \"memcp-tests\" false \"pg_fk_actions_child\" false nil) \"constraints\") \"ForeignKeys\"\
+    )\n (lambda (key) (list (key \"UpdateMode\") (key \"DeleteMode\"))))"
+  expect:
+    result:
+    - - cascade
+      - set null
+- name: Deleting the recovered parent retains the child with a NULL reference
+  setup:
+  - sql: DELETE FROM pg_fk_actions_parent WHERE id=2
+  sql: SELECT id,parent_id FROM pg_fk_actions_child ORDER BY id
+  expect:
+    rows: 1
+    data:
+    - id: 10
+      parent_id: null
+- name: The recovered parent deletion actually removed every parent row
+  sql: SELECT id FROM pg_fk_actions_parent ORDER BY id
+  expect:
+    rows: 0
+    data: []
+- name: The anonymous declaration still rejects new orphan references
+  sql: INSERT INTO pg_fk_actions_child VALUES(20,99)
+  expect:
+    error: true
+    contains: foreign key constraint
+- name: Rejected orphan writes preserve every earlier child row
+  sql: SELECT id,parent_id FROM pg_fk_actions_child ORDER BY id
+  expect:
+    rows: 1
+    data:
+    - id: 10
+      parent_id: null
+- name: Captured actions do not leak into a later default declaration
+  setup:
+  - sql: CREATE TABLE pg_fk_actions_other_parent(id INT PRIMARY KEY)
+  - sql: CREATE TABLE pg_fk_actions_defaults(a INT,b INT,FOREIGN KEY(a) REFERENCES pg_fk_actions_parent(id) ON UPDATE
+      CASCADE ON DELETE SET NULL,CONSTRAINT fk_actions_stays_restrict FOREIGN KEY(b) REFERENCES pg_fk_actions_other_parent(id))
+  scm: (map ((show (table "memcp-tests" false "pg_fk_actions_defaults" false nil) "constraints") "ForeignKeys")
+    (lambda (key) (list (key "LocalColumns") (key "UpdateMode") (key "DeleteMode"))))
+  expect:
+    result:
+    - - - a
+      - cascade
+      - set null
+    - - - b
+      - restrict
+      - restrict
+cleanup:
+- *id001
+- *id002
+- *id003
+- *id004
