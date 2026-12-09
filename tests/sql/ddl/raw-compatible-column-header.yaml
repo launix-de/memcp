@@ -1,6 +1,8 @@
 # Copyright (C) 2026 Carl-Philip Hänsch
 # SPDX-License-Identifier: GPL-3.0-or-later
 metadata:
+  # Raw declaration transactions require the existing exclusive schema barrier.
+  isolated: true
   syntax: tsql
   description: Raw compatible header publication preserves immutable contracts and full native rows
 setup:
