@@ -344,6 +344,20 @@ test_cases:
         - {id: 1, c: 2}
         - {id: 3, c: 1}
         - {id: 2, c: 1}
+  - name: Hidden representative NULL sort keeps joined multiplicity and offset
+    sql: SELECT n.id,COUNT(*) AS c FROM coll_names n JOIN coll_link l ON n.id=l.name_id JOIN coll_third z ON z.link_id=l.id GROUP BY n.id ORDER BY CASE WHEN n.id=2 THEN NULL ELSE n.name END,n.id LIMIT 2 OFFSET 1
+    expect:
+      rows: 2
+      data:
+        - {id: 3, c: 1}
+        - {id: 1, c: 2}
+  - name: Hidden representative NULL sort retains descending direction
+    sql: SELECT n.id,COUNT(*) AS c FROM coll_names n JOIN coll_link l ON n.id=l.name_id JOIN coll_third z ON z.link_id=l.id GROUP BY n.id ORDER BY CASE WHEN n.id=2 THEN NULL ELSE n.name END DESC,n.id LIMIT 2
+    expect:
+      rows: 2
+      data:
+        - {id: 1, c: 2}
+        - {id: 3, c: 1}
 cleanup:
   - sql: DROP TABLE IF EXISTS coll_unicode_suffix
   - sql: DROP TABLE IF EXISTS coll_third

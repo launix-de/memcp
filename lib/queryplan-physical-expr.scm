@@ -8803,7 +8803,10 @@ otherwise unnecessary one-entry associative group. */
 			(list
 				(list (quote lambda) (list membership_var) plan)
 				membership_expr)))))
-(define lower_query_local_base_group_stage (lambda (stage fields order_items offset_value limit_value result_consumer)
+(define lower_query_local_base_group_stage (lambda (stage fields offset_value limit_value result_consumer) (begin
+	/* The stage already owns representative ORDER operands and their reducers.
+	Consume that published contract, rather than raw pre-group column reads. */
+	(define order_items (gs_order stage))
 	(if (not (empty_list? (coalesceNil order_items '())))
 		(if (runtime_group_materializer_supported? stage)
 			(lower_runtime_rows_group_stage (group_stage_lowering_catalog stage) (group_stage_schema stage) stage fields
@@ -8811,7 +8814,7 @@ otherwise unnecessary one-entry associative group. */
 			(list 'error "query-local ordered grouping requires supported scalar reducers"))
 		(empty_list? (gs_keys stage))
 		(lower_query_local_base_scalar_stage stage fields offset_value limit_value result_consumer)
-		(lower_direct_base_group_stage stage fields order_items offset_value limit_value result_consumer))))
+		(lower_direct_base_group_stage stage fields order_items offset_value limit_value result_consumer)))))
 
 (define build_base_group_scan_assoc_plan (lambda (src table_expr keys condition ags) (begin (define alias (source_alias src)) (define group_key_cols_for_scan (merge_unique (map keys (lambda (expr) (extract_columns_for_alias src expr))))) (define condition_cols (extract_columns_for_alias src condition)) (define agg_value_cols (merge_unique (map ags (lambda (ag) (match ag (cons agg_expr (cons _agg_reduce (cons _agg_neutral _rest))) (if (equal? ag aggregate_count_descriptor) (list) (extract_columns_for_alias src agg_expr)) _ (neumann_fail "build_queryplan" "base group scan expects aggregate descriptor")))))) (define filtercols (merge_unique (list group_key_cols_for_scan condition_cols))) (define mapcols (merge_unique (list group_key_cols_for_scan agg_value_cols))) (define key_expr (group_state_key_expr (map keys (lambda (expr) (lower_column_expr_for_alias src expr))))) (define payload_expr (runtime_cons_list_expr (map ags (lambda (ag) (match ag (cons agg_expr (cons _agg_reduce (cons _agg_neutral _rest))) (if (equal? ag aggregate_count_descriptor) 1 (aggregate_map_value_expr ag (lower_column_expr_for_alias src agg_expr))) _ (neumann_fail "build_queryplan" "base group scan expects aggregate descriptor")))))) (define merge_payload (list (quote lambda) (list (quote old) (quote new)) (aggregate_payload_merge_expr ags 0))) (define merge_groups (list (quote lambda) (list (quote acc) (quote grouped)) (list (quote merge_assoc) (quote acc) (quote grouped) merge_payload))) (compile_scan_plan (quote scan) (physical_query_tx_symbol) table_expr (cons (quote list) filtercols) (list (quote lambda) (map filtercols (lambda (col) (scan_callback_symbol_for_alias alias col))) (lower_column_expr_for_alias src condition)) (cons (quote list) mapcols) (list (quote lambda) (cons (quote acc) (map mapcols (lambda (col) (scan_callback_symbol_for_alias alias col)))) (list (quote set_assoc) (quote acc) key_expr payload_expr merge_payload)) (list (quote list)) merge_groups false))))
 

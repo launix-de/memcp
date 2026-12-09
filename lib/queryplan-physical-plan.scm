@@ -3037,7 +3037,7 @@ kinds inherit the global aggregate consumer without expression-specific code. */
 									(define invocation_group (make_group_stage_for_query_block
 										(expand_grouped_query_block probe_rewritten) '()))
 									(lower_runtime_rows_group_stage stage_lookup (qb_schema probe_rewritten) invocation_group
-										(gs_output invocation_group) (qb_order probe_rewritten)
+										(gs_output invocation_group) (gs_order invocation_group)
 										(qb_offset probe_rewritten) (qb_limit probe_rewritten) result_consumer))
 								(neumann_fail "build_queryplan" "group-stage source did not lower to a physical driver"))
 							(begin
@@ -5724,7 +5724,7 @@ chooses the producer/driver implementation from canonical stage facts. */
 			(lower_runtime_rows_group_stage (query_block_stage_lookup block) (qb_schema block) retained_set_group (gs_output retained_set_group)
 				(runtime_union_group_order retained_set_group) (gs_offset retained_set_group) (gs_limit retained_set_group) result_consumer)
 			(lower_runtime_rows_group_stage (query_block_stage_lookup block) (qb_schema block) retained_set_group (qb_fields block)
-				(qb_order block) (qb_offset block) (qb_limit block) result_consumer))
+				(gs_order retained_set_group) (qb_offset block) (qb_limit block) result_consumer))
 		runtime_stage
 		(lower_runtime_rows_group_stage (query_block_stage_lookup block) (qb_schema block) runtime_stage (gs_output runtime_stage)
 			(runtime_union_group_order runtime_stage) (gs_offset runtime_stage) (gs_limit runtime_stage) result_consumer)
@@ -7259,19 +7259,19 @@ scalar comparison work rather than an uncalibrated multiplier. */
 							(and bounded (bounded_scalar_aggregate? ag))) true))
 						(lower_query_local_base_scalar_stage group_stage fields (qb_offset block) (qb_limit block) result_consumer)
 						(lower_runtime_rows_group_stage (query_block_stage_lookup block) (qb_schema block) group_stage fields
-							(qb_order block) (qb_offset block) (qb_limit block) result_consumer))
+							(gs_order group_stage) (qb_offset block) (qb_limit block) result_consumer))
 					(direct_base_group_plan_preferred? group_stage)
 					(lower_direct_base_group_stage group_stage fields (qb_order block) (qb_offset block) (qb_limit block) result_consumer)
 					/* Cache visibility is required independently of ORDER eligibility.
 					The existing native owner selects a query-local group when this
 					transaction cannot consume the maintained source cache. */
 					(lowering_catalog_caller_input? (query_block_lowering_catalog block))
-					(lower_query_local_base_group_stage group_stage fields (qb_order block) (qb_offset block) (qb_limit block) result_consumer)
+					(lower_query_local_base_group_stage group_stage fields (qb_offset block) (qb_limit block) result_consumer)
 					(list (quote with_cache_sources) (physical_query_tx_symbol)
 						(list (quote list) (source_table_expr src))
 						(list (quote lambda) '() (lower_group_stage group_stage result_consumer))
 						(list (quote lambda) '()
-							(lower_query_local_base_group_stage group_stage fields (qb_order block) (qb_offset block) (qb_limit block) result_consumer)))))
+							(lower_query_local_base_group_stage group_stage fields (qb_offset block) (qb_limit block) result_consumer)))))
 			(begin
 				(define alias (source_alias src))
 				(define raw_condition (combine_where (qb_where block) (source_join_expr src)))
