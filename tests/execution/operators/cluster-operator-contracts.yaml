@@ -1553,6 +1553,70 @@ test_cases:
       min_remote_shards: 1
       plan_contains:
       - scan_order
+- name: ordered-join-runtime-window-first-bindings
+  sql: >-
+    SELECT b.id FROM big_items b INNER JOIN operator_keys k ON k.id=b.id
+    ORDER BY b.id DESC LIMIT 2 OFFSET 1
+  expect:
+    rows: 2
+    data: [{id: 175000}, {id: 90000}]
+    cluster: {min_remote_shards: 1}
+- name: ordered-join-runtime-window-fresh-bindings
+  sql: >-
+    SELECT b.id FROM big_items b INNER JOIN operator_keys k ON k.id=b.id
+    ORDER BY b.id DESC LIMIT 1 OFFSET 2
+  expect:
+    rows: 1
+    data: [{id: 90000}]
+    cluster: {min_remote_shards: 1}
+
+- name: parameterized-union-candidate-broad
+  session_id: operator-complete-candidate-domain
+  setup:
+  - sql: SET @operator_candidate_floor=175000
+  - sql: SET @operator_candidate_extra=42000
+  sql: "SELECT b.id FROM big_items b WHERE b.id IN (\n  SELECT k.id FROM operator_keys\
+    \ k WHERE k.id>=@operator_candidate_floor\n  UNION\n  SELECT k.id FROM operator_keys\
+    \ k WHERE k.id=@operator_candidate_extra\n) ORDER BY b.id DESC LIMIT 2 OFFSET\
+    \ 1"
+  expect:
+    rows: 2
+    data:
+    - id: 175000
+    - id: 42000
+    cluster:
+      min_remote_shards: 1
+- name: parameterized-union-candidate-null-floor
+  session_id: operator-complete-candidate-domain
+  setup:
+  - sql: SET @operator_candidate_floor=NULL
+  - sql: SET @operator_candidate_extra=90000
+  sql: "SELECT b.id FROM big_items b WHERE b.id IN (\n  SELECT k.id FROM operator_keys\
+    \ k WHERE k.id>=@operator_candidate_floor\n  UNION\n  SELECT k.id FROM operator_keys\
+    \ k WHERE k.id=@operator_candidate_extra\n) ORDER BY b.id DESC LIMIT 2 OFFSET\
+    \ 1"
+  expect:
+    rows: 0
+    data: []
+    cluster:
+      min_remote_shards: 1
+- name: parameterized-union-candidate-null-extra
+  session_id: operator-complete-candidate-domain
+  setup:
+  - sql: SET @operator_candidate_floor=90000
+  - sql: SET @operator_candidate_extra=NULL
+  sql: "SELECT b.id FROM big_items b WHERE b.id IN (\n  SELECT k.id FROM operator_keys\
+    \ k WHERE k.id>=@operator_candidate_floor\n  UNION\n  SELECT k.id FROM operator_keys\
+    \ k WHERE k.id=@operator_candidate_extra\n) ORDER BY b.id DESC LIMIT 2 OFFSET\
+    \ 1"
+  expect:
+    rows: 2
+    data:
+    - id: 175000
+    - id: 90000
+    cluster:
+      min_remote_shards: 1
+
 - name: order-ack-multiple-windows
   sql: SELECT id FROM big_items WHERE id<8192 ORDER BY id ASC LIMIT 4097 OFFSET 257
   expect:
@@ -2159,19 +2223,12 @@ test_cases:
   - sql: DROP TABLE operator_aggregate_domain_matches
   - sql: DROP TABLE operator_aggregate_domain_items
 
-- name: ordered-join-runtime-window-first-bindings
-  sql: >-
-    SELECT b.id FROM big_items b INNER JOIN operator_keys k ON k.id=b.id
-    ORDER BY b.id DESC LIMIT 2 OFFSET 1
+
+- name: ordered-join-window-exhausts-keys-after-committed-deletes
+  sql: SELECT b.id FROM big_items b INNER JOIN operator_keys k ON k.id=b.id ORDER
+    BY b.id DESC LIMIT 2 OFFSET 1
   expect:
-    rows: 2
-    data: [{id: 175000}, {id: 90000}]
-    cluster: {min_remote_shards: 1}
-- name: ordered-join-runtime-window-fresh-bindings
-  sql: >-
-    SELECT b.id FROM big_items b INNER JOIN operator_keys k ON k.id=b.id
-    ORDER BY b.id DESC LIMIT 1 OFFSET 2
-  expect:
-    rows: 1
-    data: [{id: 90000}]
-    cluster: {min_remote_shards: 1}
+    rows: 0
+    data: []
+    cluster:
+      min_remote_shards: 1

@@ -4258,15 +4258,16 @@ compile-only fact catalogs are not executable column reads. */
 			_ '())))
 	(visit relation '()))))
 
-/* A global candidate has no caller partition. Both the actual lexical free
-reads and retained ancestor provenance must certify that empty D contract. */
-(define in_union_candidate_scope_closed? (lambda (inner pending_info)
+/* Candidate producers may bind session inputs through explicit D coordinates.
+Actual free caller columns and unresolved ancestor provenance remain forbidden;
+every executable session read must be represented in the published domain. */
+(define in_union_candidate_scope_closed? (lambda (inner domain pending_info)
 	(and (or (nil? pending_info)
 		(and (empty_list? (btw2025_info_accessing pending_info))
 			(empty_list? (btw2025_info_accessing_after_simple pending_info))))
-		/* Candidate stages publish empty D, so session and iteration values
-		must use ordinary decorrelation and its existing explicit domain keys. */
-		(empty_list? (query_expr_session_reads inner))
+		(reduce (query_expr_session_reads inner) (lambda (closed read)
+			(and closed (reduce domain (lambda (found key)
+				(or found (expression_equal? read key))) false))) true)
 		(empty_list? (logical_relation_free_column_refs inner)))))
 
 (define in_union_candidate_supported? (lambda (inner outer_sources pending_info)
@@ -4274,7 +4275,7 @@ reads and retained ancestor provenance must certify that empty D contract. */
 		(or (equal? (union_mode inner) (quote all))
 			(or (equal? (union_mode inner) (quote distinct))
 				(equal? (union_mode inner) (quote union_distinct))))
-		(in_union_candidate_scope_closed? inner pending_info)
+		(in_union_candidate_scope_closed? inner (query_expr_session_reads inner) pending_info)
 		(reduce (union_branches inner) (lambda (ok branch)
 			(and ok
 				(and (exists_inner_supported? branch)
@@ -4323,14 +4324,17 @@ reads and retained ancestor provenance must certify that empty D contract. */
 				(list (quote purpose) (quote in_candidate_union))
 				(list (quote alias) candidate_alias))))
 		(define candidate_key (list (quote get_column) candidate_alias false "v" false))
-		(define keys (list candidate_key))
+		(define domain (query_expr_session_reads union_input))
+		(define keys (cons candidate_key domain))
+		(define lookup_keys (cons probe domain))
+		(define null_keys (if (empty_list? domain) '(1) domain))
 		(define stage_id (concat "in-candidate:" (stable_structural_hash (list probe inner) false)))
 		(define null_stage_id (concat "in-candidate-null:" (stable_structural_hash inner false)))
 		(define null_ag (in_rhs_state_descriptor candidate_key))
 		(define stage (make_group_stage
 			stage_id
 			union_input
-			'()
+			domain
 			keys
 			(list aggregate_count_descriptor)
 			nil
@@ -4341,8 +4345,8 @@ reads and retained ancestor provenance must certify that empty D contract. */
 				(list (quote condition) true)
 				(list (quote purpose) (quote in_candidate))
 				(list (quote candidate) true)
-				(list (quote domain) '())
-				(list (quote lookup-keys) (list probe))
+				(list (quote domain) domain)
+				(list (quote lookup-keys) lookup_keys)
 				(list (quote preserve_empty_domain) false)
 				(list (quote null_semantics) (quote in))
 				(list (quote partition_by) keys)
@@ -4350,8 +4354,8 @@ reads and retained ancestor provenance must certify that empty D contract. */
 		(define null_stage (make_group_stage
 			null_stage_id
 			union_input
-			'()
-			'(1)
+			domain
+			null_keys
 			(list null_ag)
 			nil
 			'()
@@ -4361,11 +4365,11 @@ reads and retained ancestor provenance must certify that empty D contract. */
 				(list (quote condition) true)
 				(list (quote purpose) (quote in_candidate_rhs_nulls))
 				(list (quote candidate) true)
-				(list (quote domain) '())
-				(list (quote lookup-keys) '())
+				(list (quote domain) domain)
+				(list (quote lookup-keys) domain)
 				(list (quote preserve_empty_domain) false)
 				(list (quote null_semantics) (quote in))
-				(list (quote partition_by) '(1))
+				(list (quote partition_by) null_keys)
 				(list (quote result_max_rows_per_partition) 1))))
 		(define stage_alias (exists_stage_alias stage_id))
 		(define null_stage_alias (exists_stage_alias null_stage_id))
@@ -4375,15 +4379,20 @@ reads and retained ancestor provenance must certify that empty D contract. */
 			(group_stage_schema stage)
 			(make_stage_output_relation stage_id)
 			(or truth_membership (not semijoin_where))
-			(if semijoin_where
-				(make_positive_in_join_condition (gs_input stage) stage_alias key_names (list probe) probe aggregate_count_descriptor)
-				(make_exists_stage_join_condition stage_alias key_names (list probe) false)) nil))
+			(combine_where_terms (list
+				(make_exists_stage_join_condition stage_alias (list (car key_names)) (list probe) false)
+				(make_stage_binding_join_condition stage_alias (cdr key_names) domain domain)
+				(if semijoin_where
+					(list (quote and) (list (quote not) (list (quote nil?) probe))
+						(list (quote >) (membership_count_expr (gs_input stage) stage_alias aggregate_count_descriptor) 0))
+					true)) true) nil))
 		(define null_source (list
 			null_stage_alias
 			(group_stage_schema null_stage)
 			(make_stage_output_relation null_stage_id)
 			true
-			true nil))
+			(make_stage_binding_join_condition null_stage_alias
+				(group_key_cols null_keys) null_keys domain) nil))
 		(if semijoin_where
 			(list true (list stage) (list source))
 			(if truth_membership

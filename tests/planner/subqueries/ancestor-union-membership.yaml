@@ -624,14 +624,14 @@ test_cases:
   scm: |-
     (in_union_candidate_scope_closed?
       (make_query_block "unused" '() (list "value" (list 'session "actor"))
-        true '() nil '() nil nil '() '() '()) nil)
+        true '() nil '() nil nil '() '() '()) '() nil)
   expect:
     result: false
 - name: The transaction capability is not a semantic session coordinate
   scm: |-
     (in_union_candidate_scope_closed?
       (make_query_block "unused" '() (list "value" (list 'session "__memcp_tx"))
-        true '() nil '() nil nil '() '() '()) nil)
+        true '() nil '() nil nil '() '() '()) '() nil)
   expect:
     result: true
 - name: A nullable source ON match cannot replace a scalar caller domain
@@ -719,6 +719,233 @@ test_cases:
       global_can_view: false
     - id: 10
       global_can_view: false
+- name: An explicit session domain certifies all producer reads
+  scm: "(begin\n  (define read (list 'session \"actor\"))\n  (in_union_candidate_scope_closed?\n\
+    \    (make_query_block \"unused\" '() (list \"value\" read)\n      true '() nil\
+    \ '() nil nil '() '() '()) (list read) nil))"
+  expect:
+    result: true
+- name: A different session coordinate does not close the producer
+  scm: "(in_union_candidate_scope_closed?\n  (make_query_block \"unused\" '() (list\
+    \ \"value\" (list 'session \"actor\"))\n    true '() nil '() nil nil '() '() '())\
+    \ (list (list 'session \"tenant\")) nil)"
+  expect:
+    result: false
+- name: Complete two-coordinate session UNION actor 7 tenant 100
+  session_id: aum_dual_domain_session
+  setup:
+  - sql: SET @aum_dual_actor=7
+  - sql: SET @aum_dual_tenant=100
+  sql: "SELECT r.id, r.id IN (\n  SELECT a.reference_id FROM aum_assignments a\n \
+    \ WHERE a.actor_id=@aum_dual_actor AND a.tenant_id=@aum_dual_tenant\n  UNION\n\
+    \  SELECT a.reference_id FROM aum_assignments a\n  WHERE a.actor_id=@aum_dual_actor\
+    \ AND a.tenant_id IS NULL\n) AS matches FROM aum_references r ORDER BY r.id"
+  expect:
+    rows: 4
+    data:
+    - id: 1000
+      matches: true
+    - id: 1001
+      matches: true
+    - id: 2000
+      matches: null
+    - id: 3000
+      matches: true
+- name: Complete two-coordinate session UNION actor 8 tenant 200
+  session_id: aum_dual_domain_session
+  setup:
+  - sql: SET @aum_dual_actor=8
+  - sql: SET @aum_dual_tenant=200
+  sql: "SELECT r.id, r.id IN (\n  SELECT a.reference_id FROM aum_assignments a\n \
+    \ WHERE a.actor_id=@aum_dual_actor AND a.tenant_id=@aum_dual_tenant\n  UNION\n\
+    \  SELECT a.reference_id FROM aum_assignments a\n  WHERE a.actor_id=@aum_dual_actor\
+    \ AND a.tenant_id IS NULL\n) AS matches FROM aum_references r ORDER BY r.id"
+  expect:
+    rows: 4
+    data:
+    - id: 1000
+      matches: false
+    - id: 1001
+      matches: false
+    - id: 2000
+      matches: true
+    - id: 3000
+      matches: false
+- name: Complete two-coordinate session UNION actor 7 tenant None
+  session_id: aum_dual_domain_session
+  setup:
+  - sql: SET @aum_dual_actor=7
+  - sql: SET @aum_dual_tenant=NULL
+  sql: "SELECT r.id, r.id IN (\n  SELECT a.reference_id FROM aum_assignments a\n \
+    \ WHERE a.actor_id=@aum_dual_actor AND a.tenant_id=@aum_dual_tenant\n  UNION\n\
+    \  SELECT a.reference_id FROM aum_assignments a\n  WHERE a.actor_id=@aum_dual_actor\
+    \ AND a.tenant_id IS NULL\n) AS matches FROM aum_references r ORDER BY r.id"
+  expect:
+    rows: 4
+    data:
+    - id: 1000
+      matches: null
+    - id: 1001
+      matches: null
+    - id: 2000
+      matches: null
+    - id: 3000
+      matches: true
+- name: Complete two-coordinate session UNION actor None tenant 100
+  session_id: aum_dual_domain_session
+  setup:
+  - sql: SET @aum_dual_actor=NULL
+  - sql: SET @aum_dual_tenant=100
+  sql: "SELECT r.id, r.id IN (\n  SELECT a.reference_id FROM aum_assignments a\n \
+    \ WHERE a.actor_id=@aum_dual_actor AND a.tenant_id=@aum_dual_tenant\n  UNION\n\
+    \  SELECT a.reference_id FROM aum_assignments a\n  WHERE a.actor_id=@aum_dual_actor\
+    \ AND a.tenant_id IS NULL\n) AS matches FROM aum_references r ORDER BY r.id"
+  expect:
+    rows: 4
+    data:
+    - id: 1000
+      matches: false
+    - id: 1001
+      matches: false
+    - id: 2000
+      matches: false
+    - id: 3000
+      matches: false
+- name: Complete session domain preserves NULL probes against nullable-rhs
+  session_id: aum_dual_domain_session
+  setup:
+  - sql: SET @aum_dual_actor=7
+  - sql: SET @aum_dual_tenant=100
+  sql: "SELECT p.id,\n p.owner_id IN (\n   SELECT a.reference_id FROM aum_assignments\
+    \ a WHERE a.actor_id=@aum_dual_actor AND a.tenant_id=@aum_dual_tenant\n   UNION\
+    \ SELECT a.reference_id FROM aum_assignments a WHERE a.actor_id=@aum_dual_actor\
+    \ AND a.tenant_id IS NULL\n ) AS matches,\n p.owner_id NOT IN (\n   SELECT a.reference_id\
+    \ FROM aum_assignments a WHERE a.actor_id=@aum_dual_actor AND a.tenant_id=@aum_dual_tenant\n\
+    \   UNION SELECT a.reference_id FROM aum_assignments a WHERE a.actor_id=@aum_dual_actor\
+    \ AND a.tenant_id IS NULL\n ) AS misses\nFROM aum_callers p ORDER BY p.id"
+  expect:
+    rows: 10
+    data:
+    - id: 1
+      matches: null
+      misses: null
+    - id: 2
+      matches: null
+      misses: null
+    - id: 3
+      matches: null
+      misses: null
+    - id: 4
+      matches: null
+      misses: null
+    - id: 5
+      matches: null
+      misses: null
+    - id: 6
+      matches: null
+      misses: null
+    - id: 7
+      matches: null
+      misses: null
+    - id: 8
+      matches: null
+      misses: null
+    - id: 9
+      matches: null
+      misses: null
+    - id: 10
+      matches: null
+      misses: null
+- name: Complete session domain preserves NULL probes against nonnull-rhs
+  session_id: aum_dual_domain_session
+  setup:
+  - sql: SET @aum_dual_actor=8
+  - sql: SET @aum_dual_tenant=200
+  sql: "SELECT p.id,\n p.owner_id IN (\n   SELECT a.reference_id FROM aum_assignments\
+    \ a WHERE a.actor_id=@aum_dual_actor AND a.tenant_id=@aum_dual_tenant\n   UNION\
+    \ SELECT a.reference_id FROM aum_assignments a WHERE a.actor_id=@aum_dual_actor\
+    \ AND a.tenant_id IS NULL\n ) AS matches,\n p.owner_id NOT IN (\n   SELECT a.reference_id\
+    \ FROM aum_assignments a WHERE a.actor_id=@aum_dual_actor AND a.tenant_id=@aum_dual_tenant\n\
+    \   UNION SELECT a.reference_id FROM aum_assignments a WHERE a.actor_id=@aum_dual_actor\
+    \ AND a.tenant_id IS NULL\n ) AS misses\nFROM aum_callers p ORDER BY p.id"
+  expect:
+    rows: 10
+    data:
+    - id: 1
+      matches: false
+      misses: true
+    - id: 2
+      matches: false
+      misses: true
+    - id: 3
+      matches: false
+      misses: true
+    - id: 4
+      matches: false
+      misses: true
+    - id: 5
+      matches: false
+      misses: true
+    - id: 6
+      matches: false
+      misses: true
+    - id: 7
+      matches: null
+      misses: null
+    - id: 8
+      matches: false
+      misses: true
+    - id: 9
+      matches: false
+      misses: true
+    - id: 10
+      matches: false
+      misses: true
+- name: Complete session domain preserves NULL probes against empty-rhs
+  session_id: aum_dual_domain_session
+  setup:
+  - sql: SET @aum_dual_actor=NULL
+  - sql: SET @aum_dual_tenant=100
+  sql: "SELECT p.id,\n p.owner_id IN (\n   SELECT a.reference_id FROM aum_assignments\
+    \ a WHERE a.actor_id=@aum_dual_actor AND a.tenant_id=@aum_dual_tenant\n   UNION\
+    \ SELECT a.reference_id FROM aum_assignments a WHERE a.actor_id=@aum_dual_actor\
+    \ AND a.tenant_id IS NULL\n ) AS matches,\n p.owner_id NOT IN (\n   SELECT a.reference_id\
+    \ FROM aum_assignments a WHERE a.actor_id=@aum_dual_actor AND a.tenant_id=@aum_dual_tenant\n\
+    \   UNION SELECT a.reference_id FROM aum_assignments a WHERE a.actor_id=@aum_dual_actor\
+    \ AND a.tenant_id IS NULL\n ) AS misses\nFROM aum_callers p ORDER BY p.id"
+  expect:
+    rows: 10
+    data:
+    - id: 1
+      matches: false
+      misses: true
+    - id: 2
+      matches: false
+      misses: true
+    - id: 3
+      matches: false
+      misses: true
+    - id: 4
+      matches: false
+      misses: true
+    - id: 5
+      matches: false
+      misses: true
+    - id: 6
+      matches: false
+      misses: true
+    - id: 7
+      matches: false
+      misses: true
+    - id: 8
+      matches: false
+      misses: true
+    - id: 9
+      matches: false
+      misses: true
+    - id: 10
+      matches: false
+      misses: true
 cleanup:
 - sql: DROP TABLE aum_bridge
 - sql: DROP TABLE aum_assignments

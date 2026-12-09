@@ -250,3 +250,40 @@ test_cases:
       allowed: 1
     - id: 19990
       allowed: 1
+
+- name: Cold-inclusive parameterized broad membership retains bounded preparation
+  performance_rows: 20000
+  warmup: 0
+  timing_samples: 9
+  threshold_ms: 5000
+  sql: "SELECT d.id, label.allowed FROM boc_document d\nLEFT JOIN boc_acl label ON\
+    \ label.id = d.domain_id\nWHERE d.file_id IN (\n  SELECT id FROM boc_file WHERE\
+    \ filename LIKE '%alternate%'\n  UNION SELECT id FROM boc_file WHERE body LIKE\
+    \ '%commonneedle%'\n) AND EXISTS (SELECT 1 FROM boc_acl a WHERE a.id = d.domain_id\
+    \ AND a.allowed = 1)\nORDER BY d.rank_value DESC LIMIT 5\n"
+  expect:
+    data:
+    - id: 19998
+      allowed: 1
+    - id: 19996
+      allowed: 1
+    - id: 19994
+      allowed: 1
+    - id: 19992
+      allowed: 1
+    - id: 19990
+      allowed: 1
+  timing_aggregation: total
+- name: Cold-inclusive parameterized absent membership retains bounded preparation
+  performance_rows: 20000
+  warmup: 0
+  timing_samples: 9
+  threshold_ms: 5000
+  sql: "SELECT d.id, label.allowed FROM boc_document d\nLEFT JOIN boc_acl label ON\
+    \ label.id = d.domain_id\nWHERE d.file_id IN (\n  SELECT id FROM boc_file WHERE\
+    \ filename LIKE '%absent%'\n  UNION SELECT id FROM boc_file WHERE body LIKE '%absent%'\n\
+    ) AND EXISTS (SELECT 1 FROM boc_acl a WHERE a.id = d.domain_id AND a.allowed =\
+    \ 1)\nORDER BY d.rank_value DESC LIMIT 5\n"
+  expect:
+    rows: 0
+  timing_aggregation: total
