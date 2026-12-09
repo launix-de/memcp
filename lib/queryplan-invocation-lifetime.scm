@@ -181,5 +181,11 @@ quote data stays opaque. No projected expression is evaluated or emitted. */
 			(walk walk head resolver true)
 			(reduce tail (lambda (fresh child) (or fresh (walk walk child resolver true))) false))
 		_ (and (not scalar_checked) (and (symbol? node) (has? (list '__sql_runtime_policy '__sql_runtime_import_target '__sql_runtime_inputs) node))))))
-	(walk walk node (fresh_invocation_scope_resolver '()
-		(lambda (_id _visit) complete) resolve_stage) false))))
+	(define inherited (fresh_invocation_scope_resolver '()
+		(lambda (_id _visit) complete) resolve_stage))
+	/* A directly analyzed declaration owns its own ID. Keep that local frame
+	outside the inherited resolver so inherited producers retain their original
+	declaring bindings rather than acquiring this caller's replacement. */
+	(define resolver (if (group_stage? node)
+		(fresh_invocation_scope_resolver (list node) inherited nil) inherited))
+	(walk walk node resolver false))))

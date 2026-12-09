@@ -485,4 +485,75 @@ test_cases:
     - false
     - true
 
+- name: The actual analyzed stage owns its self dependency before inherited receipts
+  scm: "(begin\n(define block (lambda (relation locals)\n (make_query_block \"memcp-tests\"\
+    \n  (if (nil? relation) (list) (list (list \"s\" \"memcp-tests\" relation false\
+    \ nil nil)))\n  (list \"value\" 1) true nil nil nil nil nil (list) locals (list))))\n\
+    (define stage (lambda (id input facts)\n (make_group_stage id input (list) (list)\
+    \ (list (list 1 '+ 0)) nil (list) (list) nil nil facts)))\n(define old (stage\
+    \ \"same\" (block nil (list)) (list)))\n(define inherited (make_indexed_lowering_catalog\
+    \ (list old) nil))\n(define actual (stage \"same\" (block (make_stage_output_relation\
+    \ \"same\") (list))\n (list (list 'lowering_catalog inherited))))\n(stage_result_reusable?\
+    \ actual)\n)"
+  expect:
+    result: false
+- name: A stale probe cannot replace the selected volatile dependency
+  scm: "(begin\n(define block (lambda (relation locals)\n (make_query_block \"memcp-tests\"\
+    \n  (if (nil? relation) (list) (list (list \"s\" \"memcp-tests\" relation false\
+    \ nil nil)))\n  (list \"value\" 1) true nil nil nil nil nil (list) locals (list))))\n\
+    (define stage (lambda (id input facts)\n (make_group_stage id input (list) (list)\
+    \ (list (list 1 '+ 0)) nil (list) (list) nil nil facts)))\n(define volatile (stage\
+    \ \"dep\"\n (make_query_block \"memcp-tests\" (list) (list \"value\" (list 'uuid))\
+    \ true nil nil nil nil nil (list) (list) (list)) (list)))\n(define stale (stage\
+    \ \"dep\" (block nil (list)) (list)))\n(define inherited (make_indexed_lowering_catalog\
+    \ (list volatile) nil))\n(define actual (stage \"consumer\" (block (make_stage_output_relation\
+    \ \"dep\") (list))\n (list (list 'lowering_catalog inherited) (list 'probe_catalog\
+    \ (list stale)))))\n(stage_result_reusable? actual)\n)"
+  expect:
+    result: false
+- name: An absent selected dependency still resolves through its probe declaration
+  scm: "(begin\n(define block (lambda (relation locals)\n (make_query_block \"memcp-tests\"\
+    \n  (if (nil? relation) (list) (list (list \"s\" \"memcp-tests\" relation false\
+    \ nil nil)))\n  (list \"value\" 1) true nil nil nil nil nil (list) locals (list))))\n\
+    (define stage (lambda (id input facts)\n (make_group_stage id input (list) (list)\
+    \ (list (list 1 '+ 0)) nil (list) (list) nil nil facts)))\n(define pure (stage\
+    \ \"dep\" (block nil (list)) (list)))\n(define volatile (stage \"dep\"\n (make_query_block\
+    \ \"memcp-tests\" (list) (list \"value\" (list 'uuid)) true nil nil nil nil nil\
+    \ (list) (list) (list)) (list)))\n(define inherited (make_indexed_lowering_catalog\
+    \ (list) nil))\n(map (list pure volatile) (lambda (dependency)\n (stage_result_reusable?\
+    \ (stage \"consumer\" (block (make_stage_output_relation \"dep\") (list))\n  (list\
+    \ (list 'lowering_catalog inherited) (list 'probe_catalog (list dependency)))))))\n\
+    )"
+  expect:
+    result:
+    - true
+    - false
+- name: Inner declarations retain their lexical shadow under an indexed eligibility
+    owner
+  scm: "(begin\n(define block (lambda (relation locals)\n (make_query_block \"memcp-tests\"\
+    \n  (if (nil? relation) (list) (list (list \"s\" \"memcp-tests\" relation false\
+    \ nil nil)))\n  (list \"value\" 1) true nil nil nil nil nil (list) locals (list))))\n\
+    (define stage (lambda (id input facts)\n (make_group_stage id input (list) (list)\
+    \ (list (list 1 '+ 0)) nil (list) (list) nil nil facts)))\n(define pure (stage\
+    \ \"dep\" (block nil (list)) (list)))\n(define volatile (stage \"dep\"\n (make_query_block\
+    \ \"memcp-tests\" (list) (list \"value\" (list 'uuid)) true nil nil nil nil nil\
+    \ (list) (list) (list)) (list)))\n(define inherited (make_indexed_lowering_catalog\
+    \ (list volatile) nil))\n(stage_result_reusable? (stage \"consumer\" (block (make_stage_output_relation\
+    \ \"dep\") (list pure))\n (list (list 'lowering_catalog inherited))))\n)"
+  expect:
+    result: true
+- name: Inherited eligibility dependencies retain their own declaring frame
+  scm: "(begin\n(define block (lambda (relation locals)\n (make_query_block \"memcp-tests\"\
+    \n  (if (nil? relation) (list) (list (list \"s\" \"memcp-tests\" relation false\
+    \ nil nil)))\n  (list \"value\" 1) true nil nil nil nil nil (list) locals (list))))\n\
+    (define stage (lambda (id input facts)\n (make_group_stage id input (list) (list)\
+    \ (list (list 1 '+ 0)) nil (list) (list) nil nil facts)))\n(define old (stage\
+    \ \"same\" (block nil (list)) (list)))\n(define dependency (stage \"external\"\
+    \ (block (make_stage_output_relation \"same\") (list)) (list)))\n(define inherited\
+    \ (make_indexed_lowering_catalog (list old dependency) nil))\n(define actual (stage\
+    \ \"same\" (block (make_stage_output_relation \"external\") (list))\n (list (list\
+    \ 'lowering_catalog inherited))))\n(stage_result_reusable? actual)\n)"
+  expect:
+    result: true
+
 cleanup: []

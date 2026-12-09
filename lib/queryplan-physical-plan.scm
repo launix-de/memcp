@@ -717,11 +717,23 @@ Choice and iteration children retain their own lazy execution boundaries. */
 catalog. Its explicitly published lowering/probe catalogs supply that scope;
 unresolved executable references remain non-reusable in the common visitor. */
 (define stage_result_reusable? (lambda (stage)
-	(and (group_stage? stage) (query_result_reusable_using_stages?
-		(merge (list (list stage)
-			(lowering_catalog_stages (qassoc_get (gs_facts stage) 'lowering_catalog nil))
-			(lowering_catalog_stages (qassoc_get (gs_facts stage) 'stage_catalog nil))
-			(lowering_catalog_stages (qassoc_get (gs_facts stage) 'probe_catalog nil)))) stage))))
+	(and (group_stage? stage) (begin
+		/* Retain the actual directory's lexical owners and lazy metadata.
+		Discovery/probe receipts only complete missing dependencies; flattening
+		them together could overwrite the selected same-ID declaration. */
+		(define catalog (reduce (list
+			(qassoc_get (gs_facts stage) 'stage_catalog nil)
+			(qassoc_get (gs_facts stage) 'probe_catalog nil))
+			(lambda (catalog extra)
+				(if (or (nil? extra) (identical? extra catalog)) catalog (begin
+					(define missing (filter (coalesceNil (lowering_catalog_stages extra) '())
+						(lambda (dependency) (if (group_stage? dependency)
+							(and (not (equal? (gs_id dependency) (gs_id stage)))
+								(nil? (stage_by_id catalog (gs_id dependency)))) true))))
+					(if (empty_list? missing) catalog
+						(lowering_catalog_with_local_stages catalog missing)))))
+			(group_stage_lowering_catalog stage)))
+		(query_result_reusable_using_stages? catalog stage)))))
 
 (define stage_dependency_closure_many_using_graph (lambda (graph stages)
 	(begin
