@@ -9339,8 +9339,10 @@ No row values, transaction state or executable plans enter this index. */
 	(begin
 		(define local_stages (if (lowering_catalog? catalog)
 			(filter (coalesceNil stages '()) (lambda (stage)
+				/* A local declaration owns its ID even when a parent already
+				defines it. Only the same actual declaration needs no child frame. */
 				(if (group_stage? stage)
-					(nil? (stage_by_id catalog (gs_id stage)))
+					(not (identical? stage (stage_by_id catalog (gs_id stage))))
 					true)))
 			(coalesceNil stages '())))
 		(if (empty_list? local_stages)
