@@ -83,19 +83,20 @@ quote data stays opaque. No projected expression is evaluated or emitted. */
 		(list '__sql_runtime_policy '__sql_runtime_import_target '__sql_runtime_inputs))))))
 
 
-(define fresh_invocation_scope_resolver (lambda (stages parent lookup) (begin
+(define fresh_invocation_scope_resolver (lambda (stages parent lookup covered) (begin
 	(define entries (make_structural_catalog 'ast))
-	(define register (lambda (id stage) (begin
+	(define register (lambda (id stage covered) (begin
 		(define entry (newsession))
 		(entry "stage" stage)
+		(entry "covered" covered)
 		(entries id entry)
 		entry)))
-	(map stages (lambda (stage) (if (group_stage? stage) (register (gs_id stage) stage) nil)))
+	(map stages (lambda (stage) (if (group_stage? stage) (register (gs_id stage) stage covered) nil)))
 	(define resolve (lambda (resolve id visit) (begin
 		(define entry (entries id))
 		(define entry (if (or entry (nil? lookup)) entry (begin
 			(define stage (lookup id))
-			(if (nil? stage) nil (register id stage)))))
+			(if (nil? stage) nil (register id stage false)))))
 		(if (nil? entry) (parent id visit)
 			(equal? (entry "status") "done") (entry "fresh")
 			/* A genuine recursive dependency remains non-reusable. The normal
@@ -104,7 +105,8 @@ quote data stays opaque. No projected expression is evaluated or emitted. */
 			(begin
 				(entry "status" "visiting")
 				(define fresh (visit (entry "stage")
-					(lambda (id visit) (resolve resolve id visit))))
+					(lambda (id visit) (resolve resolve id visit))
+					(entry "covered")))
 				(entry "fresh" fresh)
 				(entry "status" "done")
 				fresh)))))
@@ -124,68 +126,72 @@ quote data stays opaque. No projected expression is evaluated or emitted. */
 	(define complete (not (nil? resolve_stage)))
 	(define source_fresh (lambda (walk source resolver)
 		(or (source_invocation_lifetime? source)
-			(walk walk (source_relation source) resolver false)
-			(walk walk (source_join_expr source) resolver false))))
+			(walk walk (source_relation source) resolver true)
+			(walk walk (source_join_expr source) resolver true))))
 	(define walk_stages (lambda (walk stages resolver)
 		(reduce stages (lambda (fresh stage) (or fresh
 			(if (group_stage? stage)
-				(resolver (gs_id stage) (lambda (declaration owner) (walk walk declaration owner false)))
+				(resolver (gs_id stage) (lambda (declaration owner covered) (walk walk declaration owner covered)))
 				(walk walk stage resolver false)))) false)))
-	(define walk (lambda (walk node resolver scalar_checked) (match node
-		((symbol quote) _datum) false
-		((symbol now)) true
-		((symbol literal-rows) _columns _data) false
-		((symbol local-relation) _symbol _columns) true
-		((symbol stage-output) id)
-		(resolver id (lambda (stage owner) (walk walk stage owner false)))
-		((symbol neumann-ir) _kind root stages _context _return)
-		(begin
-			(define local_resolver (fresh_invocation_scope_resolver stages resolver nil))
-			(or (walk walk root local_resolver false)
-				(walk_stages walk stages local_resolver)))
-		((symbol group-stage) _id input domain keys aggregates having output order limit offset facts)
-		(or (qassoc_get facts 'fresh_invocation false)
-			(if (or (query_block? input) (union_block? input)) (walk walk input resolver false)
-				(source_fresh walk input resolver))
-			(reduce (list domain keys aggregates having output order limit offset
-				(qassoc_get facts 'condition true)
-				(qassoc_get facts 'iteration_predicate nil))
-				(lambda (fresh child) (or fresh (walk walk child resolver false))) false))
-		((symbol query-block) _db sources fields condition grouping having ordering limit offset hidden stages facts)
-		(begin
-			(define local_resolver (fresh_invocation_scope_resolver stages resolver nil))
-			(or (qassoc_get facts 'fresh_invocation false)
-				(reduce sources (lambda (fresh source)
-					(or fresh (source_fresh walk source local_resolver))) false)
-				(reduce (list fields condition grouping having ordering limit offset hidden)
-					(lambda (fresh child) (or fresh (walk walk child local_resolver false))) false)
-				(walk_stages walk stages local_resolver)))
-		((symbol union-block) _mode branches ordering limit offset facts)
-		(or (qassoc_get facts 'fresh_invocation false)
-			(reduce (list branches ordering limit offset)
-				(lambda (fresh child) (or fresh (walk walk child resolver false))) false))
-		((symbol window-stage) _id source _column sortcols sortdirs partitioncount mapcols mapfn reducefn reduceinit facts)
-		(or (qassoc_get facts 'fresh_invocation false)
-			(source_fresh walk source resolver)
-			(reduce (list sortcols sortdirs partitioncount mapcols mapfn reducefn reduceinit
-				(qassoc_get facts 'condition true))
-				(lambda (fresh child) (or fresh (walk walk child resolver false))) false))
-		((symbol orc-stage) _id source _column sortcols sortdirs partitioncount mapcols mapfn reducefn reduceinit)
-		(or (source_fresh walk source resolver)
-			(reduce (list sortcols sortdirs partitioncount mapcols mapfn reducefn reduceinit)
-				(lambda (fresh child) (or fresh (walk walk child resolver false))) false))
-		((symbol sql_type_expr) formula _type _collation) (walk walk formula resolver scalar_checked)
-		(cons head tail)
+	(define walk (lambda (walk node resolver scalar_checked)
+		/* One projection owns the complete inline lexical tree. Re-projecting a
+		child would lose enclosing binders and repeat all of its descendants.
+		A stage resolved outside that tree re-enters below with its own owner. */
 		(or (and (not scalar_checked) (query_expr_execution_input? node))
-			(fresh_invocation_intrinsic? head)
-			(walk walk head resolver true)
-			(reduce tail (lambda (fresh child) (or fresh (walk walk child resolver true))) false))
-		_ (and (not scalar_checked) (and (symbol? node) (has? (list '__sql_runtime_policy '__sql_runtime_import_target '__sql_runtime_inputs) node))))))
+			(match node
+				((symbol quote) _datum) false
+				((symbol now)) true
+				((symbol literal-rows) _columns _data) false
+				((symbol local-relation) _symbol _columns) true
+				((symbol stage-output) id)
+				(resolver id (lambda (stage owner covered) (walk walk stage owner covered)))
+				((symbol neumann-ir) _kind root stages _context _return)
+				(begin
+					(define local_resolver (fresh_invocation_scope_resolver stages resolver nil true))
+					(or (walk walk root local_resolver true)
+						(walk_stages walk stages local_resolver)))
+				((symbol group-stage) _id input domain keys aggregates having output order limit offset facts)
+				(or (qassoc_get facts 'fresh_invocation false)
+					(if (or (query_block? input) (union_block? input)) (walk walk input resolver true)
+						(source_fresh walk input resolver))
+					(reduce (list domain keys aggregates having output order limit offset
+						(qassoc_get facts 'condition true)
+						(qassoc_get facts 'iteration_predicate nil))
+						(lambda (fresh child) (or fresh (walk walk child resolver true))) false))
+				((symbol query-block) _db sources fields condition grouping having ordering limit offset hidden stages facts)
+				(begin
+					(define local_resolver (fresh_invocation_scope_resolver stages resolver nil true))
+					(or (qassoc_get facts 'fresh_invocation false)
+						(reduce sources (lambda (fresh source)
+							(or fresh (source_fresh walk source local_resolver))) false)
+						(reduce (list fields condition grouping having ordering limit offset hidden)
+							(lambda (fresh child) (or fresh (walk walk child local_resolver true))) false)
+						(walk_stages walk stages local_resolver)))
+				((symbol union-block) _mode branches ordering limit offset facts)
+				(or (qassoc_get facts 'fresh_invocation false)
+					(reduce (list branches ordering limit offset)
+						(lambda (fresh child) (or fresh (walk walk child resolver true))) false))
+				((symbol window-stage) _id source _column sortcols sortdirs partitioncount mapcols mapfn reducefn reduceinit facts)
+				(or (qassoc_get facts 'fresh_invocation false)
+					(source_fresh walk source resolver)
+					(reduce (list sortcols sortdirs partitioncount mapcols mapfn reducefn reduceinit
+						(qassoc_get facts 'condition true))
+						(lambda (fresh child) (or fresh (walk walk child resolver true))) false))
+				((symbol orc-stage) _id source _column sortcols sortdirs partitioncount mapcols mapfn reducefn reduceinit)
+				(or (source_fresh walk source resolver)
+					(reduce (list sortcols sortdirs partitioncount mapcols mapfn reducefn reduceinit)
+						(lambda (fresh child) (or fresh (walk walk child resolver true))) false))
+				((symbol sql_type_expr) formula _type _collation) (walk walk formula resolver true)
+				(cons head tail)
+				(or (fresh_invocation_intrinsic? head)
+					(walk walk head resolver true)
+					(reduce tail (lambda (fresh child) (or fresh (walk walk child resolver true))) false))
+				_ false))))
 	(define inherited (fresh_invocation_scope_resolver '()
-		(lambda (_id _visit) complete) resolve_stage))
+		(lambda (_id _visit) complete) resolve_stage false))
 	/* A directly analyzed declaration owns its own ID. Keep that local frame
 	outside the inherited resolver so inherited producers retain their original
 	declaring bindings rather than acquiring this caller's replacement. */
 	(define resolver (if (group_stage? node)
-		(fresh_invocation_scope_resolver (list node) inherited nil) inherited))
+		(fresh_invocation_scope_resolver (list node) inherited nil true) inherited))
 	(walk walk node resolver false))))

@@ -556,4 +556,95 @@ test_cases:
   expect:
     result: true
 
+- name: Inline query block uses its enclosing lambda input binding
+  scm: "(begin\n (define block (lambda (value stages facts)\n  (make_query_block \"memcp-tests\" (list) (list \"\
+    value\" value) true (list) nil (list) nil nil (list) stages facts)))\n (define stage (lambda (value)\n  (make_group_stage\
+    \ \"actual-producer\" (block value (list) (list)) (list) (list 1)\n   (list (list 1 '+ 0)) nil (list \"value\"\
+    \ 1) (list) nil nil (list))))\n(query_requires_fresh_invocation? (list 'lambda (list '__sql_runtime_inputs)\
+    \ (block '__sql_runtime_inputs (list) (list))) nil false))"
+  expect:
+    result: false
+- name: Inline query block keeps a genuinely free execution input
+  scm: "(begin\n (define block (lambda (value stages facts)\n  (make_query_block \"memcp-tests\" (list) (list \"\
+    value\" value) true (list) nil (list) nil nil (list) stages facts)))\n (define stage (lambda (value)\n  (make_group_stage\
+    \ \"actual-producer\" (block value (list) (list)) (list) (list 1)\n   (list (list 1 '+ 0)) nil (list \"value\"\
+    \ 1) (list) nil nil (list))))\n(query_requires_fresh_invocation? (list 'lambda (list 'other) (block '__sql_runtime_inputs\
+    \ (list) (list))) nil false))"
+  expect:
+    result: true
+- name: Inline query block follows prior lexical definition
+  scm: "(begin\n (define block (lambda (value stages facts)\n  (make_query_block \"memcp-tests\" (list) (list \"\
+    value\" value) true (list) nil (list) nil nil (list) stages facts)))\n (define stage (lambda (value)\n  (make_group_stage\
+    \ \"actual-producer\" (block value (list) (list)) (list) (list 1)\n   (list (list 1 '+ 0)) nil (list \"value\"\
+    \ 1) (list) nil nil (list))))\n(query_requires_fresh_invocation? (list 'begin (list 'define '__sql_runtime_inputs\
+    \ 7) (block '__sql_runtime_inputs (list) (list))) nil false))"
+  expect:
+    result: false
+- name: Inline query block uses its match arm binding
+  scm: "(begin\n (define block (lambda (value stages facts)\n  (make_query_block \"memcp-tests\" (list) (list \"\
+    value\" value) true (list) nil (list) nil nil (list) stages facts)))\n (define stage (lambda (value)\n  (make_group_stage\
+    \ \"actual-producer\" (block value (list) (list)) (list) (list 1)\n   (list (list 1 '+ 0)) nil (list \"value\"\
+    \ 1) (list) nil nil (list))))\n(query_requires_fresh_invocation? (list 'match (list 'quote (list 1)) (list 'list\
+    \ '__sql_runtime_inputs) (block '__sql_runtime_inputs (list) (list)) '_ false) nil false))"
+  expect:
+    result: false
+- name: Quoted complete query block is opaque to invocation analysis
+  scm: "(begin\n (define block (lambda (value stages facts)\n  (make_query_block \"memcp-tests\" (list) (list \"\
+    value\" value) true (list) nil (list) nil nil (list) stages facts)))\n (define stage (lambda (value)\n  (make_group_stage\
+    \ \"actual-producer\" (block value (list) (list)) (list) (list 1)\n   (list (list 1 '+ 0)) nil (list \"value\"\
+    \ 1) (list) nil nil (list))))\n(query_requires_fresh_invocation? (list 'quote (block '__sql_runtime_inputs (list)\
+    \ (list))) nil false))"
+  expect:
+    result: false
+- name: An inert declaration receipt does not read runtime inputs
+  scm: "(begin\n (define block (lambda (value stages facts)\n  (make_query_block \"memcp-tests\" (list) (list \"\
+    value\" value) true (list) nil (list) nil nil (list) stages facts)))\n (define stage (lambda (value)\n  (make_group_stage\
+    \ \"actual-producer\" (block value (list) (list)) (list) (list 1)\n   (list (list 1 '+ 0)) nil (list \"value\"\
+    \ 1) (list) nil nil (list))))\n(query_requires_fresh_invocation? (block 1 (list) (list (list 'stage_catalog\
+    \ (list (stage '__sql_runtime_inputs))))) nil false))"
+  expect:
+    result: false
+- name: An actual inline producer reads fresh execution inputs
+  scm: "(begin\n (define block (lambda (value stages facts)\n  (make_query_block \"memcp-tests\" (list) (list \"\
+    value\" value) true (list) nil (list) nil nil (list) stages facts)))\n (define stage (lambda (value)\n  (make_group_stage\
+    \ \"actual-producer\" (block value (list) (list)) (list) (list 1)\n   (list (list 1 '+ 0)) nil (list \"value\"\
+    \ 1) (list) nil nil (list))))\n(query_requires_fresh_invocation? (block 1 (list (stage '__sql_runtime_inputs))\
+    \ (list)) nil false))"
+  expect:
+    result: true
+- name: External producer keeps its own free input despite a caller lambda
+  scm: "(begin\n (define block (lambda (value stages facts)\n  (make_query_block \"memcp-tests\" (list) (list \"\
+    value\" value) true (list) nil (list) nil nil (list) stages facts)))\n (define stage (lambda (value)\n  (make_group_stage\
+    \ \"actual-producer\" (block value (list) (list)) (list) (list 1)\n   (list (list 1 '+ 0)) nil (list \"value\"\
+    \ 1) (list) nil nil (list))))\n(query_requires_fresh_invocation? (list 'lambda (list '__sql_runtime_inputs)\
+    \ (make_stage_output_relation \"actual-producer\")) (lambda (id) (if (equal? id \"actual-producer\") (stage\
+    \ '__sql_runtime_inputs) nil)) false))"
+  expect:
+    result: true
+- name: A closed external producer remains reusable
+  scm: "(begin\n (define block (lambda (value stages facts)\n  (make_query_block \"memcp-tests\" (list) (list \"\
+    value\" value) true (list) nil (list) nil nil (list) stages facts)))\n (define stage (lambda (value)\n  (make_group_stage\
+    \ \"actual-producer\" (block value (list) (list)) (list) (list 1)\n   (list (list 1 '+ 0)) nil (list \"value\"\
+    \ 1) (list) nil nil (list))))\n(query_requires_fresh_invocation? (make_stage_output_relation \"actual-producer\"\
+    ) (lambda (id) (if (equal? id \"actual-producer\") (stage 1) nil)) false))"
+  expect:
+    result: false
+- name: Inline producer retains the enclosing declaration lambda binding
+  scm: "(begin\n (define block (lambda (value stages facts)\n  (make_query_block \"memcp-tests\" (list) (list \"\
+    value\" value) true (list) nil (list) nil nil (list) stages facts)))\n (define stage (lambda (value)\n  (make_group_stage\
+    \ \"actual-producer\" (block value (list) (list)) (list) (list 1)\n   (list (list 1 '+ 0)) nil (list \"value\"\
+    \ 1) (list) nil nil (list))))\n(query_requires_fresh_invocation? (list 'lambda (list '__sql_runtime_inputs)\
+    \ (block (make_stage_output_relation \"actual-producer\") (list (stage '__sql_runtime_inputs)) (list))) nil\
+    \ false))"
+  expect:
+    result: false
+- name: Inline producer still rejects a free input under a different lambda binding
+  scm: "(begin\n (define block (lambda (value stages facts)\n  (make_query_block \"memcp-tests\" (list) (list \"\
+    value\" value) true (list) nil (list) nil nil (list) stages facts)))\n (define stage (lambda (value)\n  (make_group_stage\
+    \ \"actual-producer\" (block value (list) (list)) (list) (list 1)\n   (list (list 1 '+ 0)) nil (list \"value\"\
+    \ 1) (list) nil nil (list))))\n(query_requires_fresh_invocation? (list 'lambda (list 'other) (block (make_stage_output_relation\
+    \ \"actual-producer\") (list (stage '__sql_runtime_inputs)) (list))) nil false))"
+  expect:
+    result: true
+
 cleanup: []
