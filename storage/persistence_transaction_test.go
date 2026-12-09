@@ -429,7 +429,7 @@ func TestFileWALAppendAfterTornTail(t *testing.T) {
 					count := 0
 					for entry := range entries {
 						row, ok := entry.(LogEntryInsert)
-						if !ok || len(row.values) != 1 || scm.ToInt(row.values[0][0]) != 7 || scm.ToString(row.values[0][1]) != "before\nrecovery" {
+						if !ok || len(row.values) != 1 || scm.ToInt(row.values[0][0]) != 7 || scm.String(row.values[0][1]) != "before\nrecovery" {
 							t.Fatalf("complete prefix changed: %#v", entry)
 						}
 						count++
@@ -474,7 +474,7 @@ func TestFileWALAppendAfterTornTail(t *testing.T) {
 						t.Fatalf("invalid recovered insert: %#v", entry)
 					}
 					id := scm.ToInt(row.values[0][0])
-					text := scm.ToString(row.values[0][1])
+					text := scm.String(row.values[0][1])
 					if (id == 7 && text != "before\nrecovery") || (id == 8 && text != "after\nrecovery") || (id != 7 && id != 8) {
 						t.Fatalf("reopen changed values: %d %q", id, text)
 					}
