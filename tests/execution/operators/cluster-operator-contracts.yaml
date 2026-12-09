@@ -659,3 +659,20 @@ test_cases:
     data: [{n: 285952, ids: 45828240256}]
     cluster:
       min_remote_shards: 1
+
+- name: ordered-join-runtime-window-first-bindings
+  sql: >-
+    SELECT b.id FROM big_items b INNER JOIN operator_keys k ON k.id=b.id
+    ORDER BY b.id DESC LIMIT 2 OFFSET 1
+  expect:
+    rows: 2
+    data: [{id: 175000}, {id: 90000}]
+    cluster: {min_remote_shards: 1}
+- name: ordered-join-runtime-window-fresh-bindings
+  sql: >-
+    SELECT b.id FROM big_items b INNER JOIN operator_keys k ON k.id=b.id
+    ORDER BY b.id DESC LIMIT 1 OFFSET 2
+  expect:
+    rows: 1
+    data: [{id: 90000}]
+    cluster: {min_remote_shards: 1}
