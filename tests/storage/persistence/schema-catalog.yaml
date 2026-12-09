@@ -5,6 +5,10 @@ metadata:
   isolated: true
   description: Schema declarations persist through the relational system_schema catalog
 setup:
+- sql: DROP TABLE IF EXISTS cat_allocator_epoch
+- sql: CREATE TABLE cat_allocator_epoch(id BIGINT AUTO_INCREMENT PRIMARY KEY, payload INT)
+- sql: INSERT INTO cat_allocator_epoch VALUES(10000,-1)
+- scm: '(rebuild (table "memcp-tests" false "cat_allocator_epoch" false nil) true false)'
 - sql: DROP TABLE IF EXISTS cat_physical_checkpoint
 - sql: DROP VIEW IF EXISTS cat_tx_view
 - sql: DROP TABLE IF EXISTS cat_aggregate_owner
@@ -21,6 +25,23 @@ setup:
 - sql: CREATE TABLE cat_tx_progress (id INT PRIMARY KEY, value INT)
 - sql: INSERT INTO cat_tx_progress VALUES (1, 10)
 test_cases:
+- name: Row allocator checkpoint preserves the SQL declaration revision
+  scm: |
+    (begin
+      (schema_read nil "memcp-tests")
+      (define before (schema_version "memcp-tests"))
+      (define target (table "memcp-tests" false "cat_allocator_epoch" false nil))
+      (insert target (list "payload") (list (list 7)))
+      (rebuild target true false)
+      (expression_equal? before (schema_version "memcp-tests")))
+  expect: {result: true}
+- name: Allocator checkpoint retains all explicit and generated rows
+  sql: SELECT id,payload FROM cat_allocator_epoch ORDER BY id
+  expect:
+    rows: 2
+    data: [{id: 10000, payload: -1}, {id: 10001, payload: 7}]
+- name: Release the allocator declaration fixture
+  sql: DROP TABLE cat_allocator_epoch
 - name: Create a relation for rename publication
   sql: CREATE TABLE sc_rename_old (id INT PRIMARY KEY, label TEXT DEFAULT 'kept')
 - name: Populate the relation before rename
@@ -1705,6 +1726,7 @@ test_cases:
     - sql: DROP TABLE IF EXISTS cat_column_visibility
 
 cleanup:
+- sql: DROP TABLE IF EXISTS cat_allocator_epoch
 - sql: DROP TABLE IF EXISTS cat_physical_checkpoint
 - sql: DROP VIEW IF EXISTS cat_tx_view
 - sql: DROP TABLE IF EXISTS cat_aggregate_owner

@@ -478,7 +478,8 @@ func catalogFingerprint(relation catalogRelationID, rows [][]scm.Scmer) [32]byte
 // This is a derived declaration epoch, computed only while loading/exporting
 // an entire catalog. Ordinary getters read its published scalar. Physical
 // generations and advisory statistics do not change SQL definitions; row order
-// is immaterial across compaction and peer transfers.
+// is immaterial across compaction and peer transfers. Allocator observations
+// advance with row writes/reservations; their durable state is not a declaration.
 func catalogDefinitionRevision(rows *catalogRows) string {
 	hash := sha256.New()
 	var length [8]byte
@@ -488,7 +489,7 @@ func catalogDefinitionRevision(rows *catalogRows) string {
 		var positions []int
 		for i, field := range fields {
 			switch field.key {
-			case "Shards", "PShards", "PDimensions", "ShardMode", "shard_forwards", "Auto_increment",
+			case "Shards", "PShards", "PDimensions", "ShardMode", "shard_forwards", "Auto_increment", "allocator",
 				"planner_row_estimate", "key_frequencies", "filter_feedback", "PartitioningScore":
 				continue
 			}
