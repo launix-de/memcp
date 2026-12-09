@@ -8679,20 +8679,20 @@ until the caller has selected this physical alternative. */
 		(define alias (source_alias src))
 		(define planning_session
 			(qassoc_get facts (quote physical_planning_session) nil))
-		/* Invocation controls are executable inputs, not optional cost
-		observations. An unknown compile-time value must retain its expression. */
+		/* Invocation controls remain executable even when costing observes their
+		current values. Unknown observations must not become an unlimited scan. */
 		(define offset (coalesceNil offset_value 0))
 		(define limit (coalesceNil limit_value -1))
-		/* Physical invocation bounds may be lexical expressions. Costing may
-		use only numeric observations; coercing an unresolved symbol to zero
-		would turn an unlimited native driver into LIMIT 0. */
-		(define numeric_bounds (and (number? offset) (number? limit)))
-		(define target (if numeric_bounds (if (< limit 0) -1 (+ offset limit)) -1))
-		(define runtime_target (if numeric_bounds target
-			(list (quote if) (list (quote <) limit 0) -1 (list (quote +) offset limit))))
+		(define planning_offset (planner_literal_value offset planning_session))
+		(define planning_limit (planner_literal_value limit planning_session))
+		(define target (if (and (number? planning_offset) (number? planning_limit))
+			(if (< planning_limit 0) -1 (+ planning_offset planning_limit)) nil))
+		(define runtime_target
+			(list (quote if) (list (quote <) limit 0) -1
+				(list (quote +) offset limit)))
 		(define acceptance_probe_work_rows (coalesceNil
 			(probe_limit_work_rows limit planning_session)
-			(if (< target 0) nil target)))
+			(if (and (number? target) (>= target 0)) target nil)))
 		/* The ordered driver is consumed here. Preserve the optimizer's remaining
 		subtree instead of rebuilding a left-deep tree from the source catalog. */
 		(define remaining_plan (join_optimizer_tree_without_aliases
@@ -8705,7 +8705,7 @@ until the caller has selected this physical alternative. */
 			ordered_sources default_alias src order_items stages final_condition '()))
 		(define driver_order_items (nth order_parts 0))
 		(define remaining_order_items (nth order_parts 1))
-		(define projected_join_choice (if (and (>= target 0)
+		(define projected_join_choice (if (and (number? target) (>= target 0)
 			(downstream_sources_at_most_one_driver_row?
 				ordered_sources default_alias final_condition stages))
 			(choose_ordered_join_projected_candidate all_sources default_alias src
@@ -8722,7 +8722,7 @@ until the caller has selected this physical alternative. */
 		chain of 0:1/1:1 lookups. Predicate complexity is deliberately not a gate:
 		the ordinary expression and probe lowerers run inside the smaller batch. */
 		(define allow_ordered_batch (and (not (nil? membership))
-			(and (>= target 0)
+			(and (number? target) (>= target 0)
 				(and (not (empty_list? driver_order_items))
 					(and (ordered_batch_stage_supported? (nth membership 0))
 						(and (not (expr_refs_stage_output_alias? final_condition))
