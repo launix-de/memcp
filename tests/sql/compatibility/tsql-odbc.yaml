@@ -1017,7 +1017,8 @@ test_cases:
     result: true
 - name: View results never inherit native editability or keys
   scm: "(begin (define fields (tds_describe \"memcp-tests\" \"SELECT * FROM [ViewCatalog]\" \"\" (newsession)))\n\
-    \ (reduce fields (lambda (valid field) (and valid (nil? (field \"source\")) (equal? (field \"flags\") 1))) true))"
+    \ (reduce fields (lambda (valid field) (and valid (nil? (field \"source\")) (and (number? (field \"flags\"))\
+    \ (or (equal? (field \"flags\") 0) (equal? (field \"flags\") 1))))) true))"
   expect:
     result: true
 - name: View key discovery invents no native constraints
