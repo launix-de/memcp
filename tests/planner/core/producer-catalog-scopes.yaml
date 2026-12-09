@@ -1,0 +1,137 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Local producer declarations replace same-ID parent definitions without mutating their scope
+setup:
+- sql: DROP TABLE IF EXISTS catalog_scope_inner
+- sql: DROP TABLE IF EXISTS catalog_scope_outer
+- sql: CREATE TABLE catalog_scope_outer(id INT PRIMARY KEY)
+- sql: CREATE TABLE catalog_scope_inner(parent_id INT,amount INT)
+- sql: INSERT INTO catalog_scope_outer VALUES(1),(2),(3)
+- sql: INSERT INTO catalog_scope_inner VALUES(1,3),(1,4),(2,NULL)
+test_cases:
+- name: Local replacement keeps its immutable parent unchanged
+  scm: |-
+    (begin
+     (define stage (lambda (id relation facts) (make_group_stage id (list "s" "memcp-tests" relation false nil) (list) (list 1) (list) nil (list) (list) nil nil facts)))
+     (define read (lambda (catalog id) (source_relation (gs_input (stage_by_id catalog id)))))
+    (define original (stage "producer" "old_source" (list)))
+     (define parent (make_indexed_lowering_catalog (list original) nil))
+     (define before (read parent "producer"))
+     (define child (lowering_catalog_with_local_stages parent (list (stage "producer" "new_source" (list)))))
+     (list before (read child "producer") (read parent "producer")))
+  expect:
+    result:
+    - old_source
+    - new_source
+    - old_source
+- name: A nested local replacement follows its own declaring scope
+  scm: |-
+    (begin
+     (define stage (lambda (id relation facts) (make_group_stage id (list "s" "memcp-tests" relation false nil) (list) (list 1) (list) nil (list) (list) nil nil facts)))
+     (define read (lambda (catalog id) (source_relation (gs_input (stage_by_id catalog id)))))
+    (define parent (make_indexed_lowering_catalog (list (stage "producer" "old_source" (list))) nil))
+     (define child (lowering_catalog_with_local_stages parent (list (stage "producer" "new_source" (list)))))
+     (define nested (lowering_catalog_with_local_stages child (list (stage "producer" "newest_source" (list)))))
+     (list (read parent "producer") (read child "producer") (read nested "producer") (read parent "producer")))
+  expect:
+    result:
+    - old_source
+    - new_source
+    - newest_source
+    - old_source
+- name: A changed local predicate supersedes the older same-ID definition
+  scm: |-
+    (begin
+     (define stage (lambda (id relation facts) (make_group_stage id (list "s" "memcp-tests" relation false nil) (list) (list 1) (list) nil (list) (list) nil nil facts)))
+     (define read (lambda (catalog id) (source_relation (gs_input (stage_by_id catalog id)))))
+    (define parent (make_indexed_lowering_catalog (list (stage "producer" "same_source" (list (list 'condition true)))) nil))
+     (define child (lowering_catalog_with_local_stages parent (list (stage "producer" "same_source" (list (list 'condition false))))))
+     (list (qassoc_get (gs_facts (stage_by_id parent "producer")) 'condition nil) (qassoc_get (gs_facts (stage_by_id child "producer")) 'condition nil) (qassoc_get (gs_facts (stage_by_id parent "producer")) 'condition nil)))
+  expect:
+    result:
+    - true
+    - false
+    - true
+- name: Local replacement preserves independent inherited producers
+  scm: |-
+    (begin
+     (define stage (lambda (id relation facts) (make_group_stage id (list "s" "memcp-tests" relation false nil) (list) (list 1) (list) nil (list) (list) nil nil facts)))
+     (define read (lambda (catalog id) (source_relation (gs_input (stage_by_id catalog id)))))
+    (define parent (make_indexed_lowering_catalog (list (stage "producer" "old_source" (list)) (stage "independent" "kept_source" (list))) nil))
+     (define child (lowering_catalog_with_local_stages parent (list (stage "producer" "new_source" (list)))))
+     (list (read child "independent") (read child "producer") (read parent "producer")))
+  expect:
+    result:
+    - kept_source
+    - new_source
+    - old_source
+- name: An unindexed directory has the same local replacement semantics
+  scm: |-
+    (begin
+     (define stage (lambda (id relation facts) (make_group_stage id (list "s" "memcp-tests" relation false nil) (list) (list 1) (list) nil (list) (list) nil nil facts)))
+     (define read (lambda (catalog id) (source_relation (gs_input (stage_by_id catalog id)))))
+    (define parent (list (stage "producer" "old_source" (list))))
+     (define child (lowering_catalog_with_local_stages parent (list (stage "producer" "new_source" (list)))))
+     (list (read parent "producer") (read child "producer")))
+  expect:
+    result:
+    - old_source
+    - new_source
+- name: Adding an independent local producer retains its parent lookup
+  scm: |-
+    (begin
+     (define stage (lambda (id relation facts) (make_group_stage id (list "s" "memcp-tests" relation false nil) (list) (list 1) (list) nil (list) (list) nil nil facts)))
+     (define read (lambda (catalog id) (source_relation (gs_input (stage_by_id catalog id)))))
+    (define original (stage "producer" "old_source" (list)))
+     (define parent (make_indexed_lowering_catalog (list original) nil))
+     (define child (lowering_catalog_with_local_stages parent (list original (stage "extra" "extra_source" (list)))))
+     (list (read child "producer") (read child "extra") (read parent "producer")))
+  expect:
+    result:
+    - old_source
+    - extra_source
+    - old_source
+- name: Complete correlated producer rows preserve nullable and empty domains mysql
+  syntax: mysql
+  sql: SELECT o.id,(SELECT SUM(i.amount) FROM catalog_scope_inner i WHERE i.parent_id=o.id) AS total FROM catalog_scope_outer
+    o ORDER BY o.id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      total: 7
+    - id: 2
+      total: null
+    - id: 3
+      total: null
+- name: Complete correlated producer rows preserve nullable and empty domains psql
+  syntax: psql
+  sql: SELECT o.id,(SELECT SUM(i.amount) FROM catalog_scope_inner i WHERE i.parent_id=o.id) AS total FROM catalog_scope_outer
+    o ORDER BY o.id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      total: 7
+    - id: 2
+      total: null
+    - id: 3
+      total: null
+- name: Complete correlated producer rows preserve nullable and empty domains tsql
+  syntax: tsql
+  sql: SELECT o.id,(SELECT SUM(i.amount) FROM catalog_scope_inner i WHERE i.parent_id=o.id) AS total FROM catalog_scope_outer
+    o ORDER BY o.id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      total: 7
+    - id: 2
+      total: null
+    - id: 3
+      total: null
+cleanup:
+- sql: DROP TABLE catalog_scope_inner
+- sql: DROP TABLE catalog_scope_outer
