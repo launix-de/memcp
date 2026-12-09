@@ -939,6 +939,11 @@ test_cases:
   - sql: INSERT INTO drop_tx_standalone_created_rollback(id,value) VALUES(1,10),(2,20)
   steps:
   - session_id: drop_tx_standalone_created_rollback_owner
+    sql: DROP INDEX drop_tx_standalone_created_rollback_value_key_absent ON drop_tx_standalone_created_rollback
+    expect:
+      error: true
+      contains: drop_tx_standalone_created_rollback_value_key_absent
+  - session_id: drop_tx_standalone_created_rollback_owner
     sql: START ACID TRANSACTION
   - session_id: drop_tx_standalone_created_rollback_owner
     sql: UPDATE drop_tx_standalone_created_rollback SET value=13 WHERE id=1
@@ -949,11 +954,6 @@ test_cases:
   - session_id: drop_tx_standalone_created_rollback_owner
     sql: ALTER TABLE drop_tx_standalone_created_rollback ALTER COLUMN value SET DEFAULT
       9
-  - session_id: drop_tx_standalone_created_rollback_owner
-    sql: DROP INDEX drop_tx_standalone_created_rollback_value_key_absent ON drop_tx_standalone_created_rollback
-    expect:
-      error: true
-      contains: drop_tx_standalone_created_rollback_value_key_absent
   - session_id: drop_tx_standalone_created_rollback_owner
     sql: SELECT id FROM system_schema.`keys` WHERE schema_name='memcp-tests' AND table_name='drop_tx_standalone_created_rollback'
       ORDER BY id
@@ -1057,6 +1057,11 @@ test_cases:
   - session_id: drop_tx_standalone_existing_rollback_owner
     sql: CREATE UNIQUE INDEX drop_tx_standalone_existing_rollback_value_key ON drop_tx_standalone_existing_rollback(value)
   - session_id: drop_tx_standalone_existing_rollback_owner
+    sql: DROP INDEX drop_tx_standalone_existing_rollback_value_key_absent ON drop_tx_standalone_existing_rollback
+    expect:
+      error: true
+      contains: drop_tx_standalone_existing_rollback_value_key_absent
+  - session_id: drop_tx_standalone_existing_rollback_owner
     sql: START ACID TRANSACTION
   - session_id: drop_tx_standalone_existing_rollback_owner
     sql: UPDATE drop_tx_standalone_existing_rollback SET value=13 WHERE id=1
@@ -1065,11 +1070,6 @@ test_cases:
   - session_id: drop_tx_standalone_existing_rollback_owner
     sql: ALTER TABLE drop_tx_standalone_existing_rollback ALTER COLUMN value SET DEFAULT
       9
-  - session_id: drop_tx_standalone_existing_rollback_owner
-    sql: DROP INDEX drop_tx_standalone_existing_rollback_value_key_absent ON drop_tx_standalone_existing_rollback
-    expect:
-      error: true
-      contains: drop_tx_standalone_existing_rollback_value_key_absent
   - session_id: drop_tx_standalone_existing_rollback_owner
     sql: SELECT id FROM system_schema.`keys` WHERE schema_name='memcp-tests' AND table_name='drop_tx_standalone_existing_rollback'
       ORDER BY id
@@ -1174,6 +1174,11 @@ test_cases:
   - sql: INSERT INTO drop_tx_standalone_committed(id,value) VALUES(1,10),(2,20)
   steps:
   - session_id: drop_tx_standalone_committed_owner
+    sql: DROP INDEX drop_tx_standalone_committed_value_key_absent ON drop_tx_standalone_committed
+    expect:
+      error: true
+      contains: drop_tx_standalone_committed_value_key_absent
+  - session_id: drop_tx_standalone_committed_owner
     sql: START ACID TRANSACTION
   - session_id: drop_tx_standalone_committed_owner
     sql: UPDATE drop_tx_standalone_committed SET value=13 WHERE id=1
@@ -1183,11 +1188,6 @@ test_cases:
     sql: CREATE UNIQUE INDEX drop_tx_standalone_committed_value_key ON drop_tx_standalone_committed(value)
   - session_id: drop_tx_standalone_committed_owner
     sql: ALTER TABLE drop_tx_standalone_committed ALTER COLUMN value SET DEFAULT 9
-  - session_id: drop_tx_standalone_committed_owner
-    sql: DROP INDEX drop_tx_standalone_committed_value_key_absent ON drop_tx_standalone_committed
-    expect:
-      error: true
-      contains: drop_tx_standalone_committed_value_key_absent
   - session_id: drop_tx_standalone_committed_owner
     sql: SELECT id FROM system_schema.`keys` WHERE schema_name='memcp-tests' AND table_name='drop_tx_standalone_committed'
       ORDER BY id
@@ -1256,6 +1256,11 @@ test_cases:
   - sql: INSERT INTO drop_tx_alter_created_rollback(id,value) VALUES(1,10),(2,20)
   steps:
   - session_id: drop_tx_alter_created_rollback_owner
+    sql: ALTER TABLE drop_tx_alter_created_rollback DROP INDEX drop_tx_alter_created_rollback_value_key_absent
+    expect:
+      error: true
+      contains: drop_tx_alter_created_rollback_value_key_absent
+  - session_id: drop_tx_alter_created_rollback_owner
     sql: START ACID TRANSACTION
   - session_id: drop_tx_alter_created_rollback_owner
     sql: UPDATE drop_tx_alter_created_rollback SET value=13 WHERE id=1
@@ -1266,11 +1271,6 @@ test_cases:
   - session_id: drop_tx_alter_created_rollback_owner
     sql: ALTER TABLE drop_tx_alter_created_rollback ALTER COLUMN value SET DEFAULT
       9
-  - session_id: drop_tx_alter_created_rollback_owner
-    sql: ALTER TABLE drop_tx_alter_created_rollback DROP INDEX drop_tx_alter_created_rollback_value_key_absent
-    expect:
-      error: true
-      contains: drop_tx_alter_created_rollback_value_key_absent
   - session_id: drop_tx_alter_created_rollback_owner
     sql: SELECT id FROM system_schema.`keys` WHERE schema_name='memcp-tests' AND table_name='drop_tx_alter_created_rollback'
       ORDER BY id
@@ -1374,6 +1374,11 @@ test_cases:
   - session_id: drop_tx_alter_existing_rollback_owner
     sql: CREATE UNIQUE INDEX drop_tx_alter_existing_rollback_value_key ON drop_tx_alter_existing_rollback(value)
   - session_id: drop_tx_alter_existing_rollback_owner
+    sql: ALTER TABLE drop_tx_alter_existing_rollback DROP INDEX drop_tx_alter_existing_rollback_value_key_absent
+    expect:
+      error: true
+      contains: drop_tx_alter_existing_rollback_value_key_absent
+  - session_id: drop_tx_alter_existing_rollback_owner
     sql: START ACID TRANSACTION
   - session_id: drop_tx_alter_existing_rollback_owner
     sql: UPDATE drop_tx_alter_existing_rollback SET value=13 WHERE id=1
@@ -1382,11 +1387,6 @@ test_cases:
   - session_id: drop_tx_alter_existing_rollback_owner
     sql: ALTER TABLE drop_tx_alter_existing_rollback ALTER COLUMN value SET DEFAULT
       9
-  - session_id: drop_tx_alter_existing_rollback_owner
-    sql: ALTER TABLE drop_tx_alter_existing_rollback DROP INDEX drop_tx_alter_existing_rollback_value_key_absent
-    expect:
-      error: true
-      contains: drop_tx_alter_existing_rollback_value_key_absent
   - session_id: drop_tx_alter_existing_rollback_owner
     sql: SELECT id FROM system_schema.`keys` WHERE schema_name='memcp-tests' AND table_name='drop_tx_alter_existing_rollback'
       ORDER BY id
@@ -1491,6 +1491,11 @@ test_cases:
   - sql: INSERT INTO drop_tx_alter_committed(id,value) VALUES(1,10),(2,20)
   steps:
   - session_id: drop_tx_alter_committed_owner
+    sql: ALTER TABLE drop_tx_alter_committed DROP INDEX drop_tx_alter_committed_value_key_absent
+    expect:
+      error: true
+      contains: drop_tx_alter_committed_value_key_absent
+  - session_id: drop_tx_alter_committed_owner
     sql: START ACID TRANSACTION
   - session_id: drop_tx_alter_committed_owner
     sql: UPDATE drop_tx_alter_committed SET value=13 WHERE id=1
@@ -1500,11 +1505,6 @@ test_cases:
     sql: CREATE UNIQUE INDEX drop_tx_alter_committed_value_key ON drop_tx_alter_committed(value)
   - session_id: drop_tx_alter_committed_owner
     sql: ALTER TABLE drop_tx_alter_committed ALTER COLUMN value SET DEFAULT 9
-  - session_id: drop_tx_alter_committed_owner
-    sql: ALTER TABLE drop_tx_alter_committed DROP INDEX drop_tx_alter_committed_value_key_absent
-    expect:
-      error: true
-      contains: drop_tx_alter_committed_value_key_absent
   - session_id: drop_tx_alter_committed_owner
     sql: SELECT id FROM system_schema.`keys` WHERE schema_name='memcp-tests' AND table_name='drop_tx_alter_committed'
       ORDER BY id
@@ -1742,6 +1742,32 @@ test_cases:
   expect: {data: [true]}
   cleanup:
     - sql: DROP TABLE IF EXISTS cat_column_visibility
+
+- name: Native ACID missing-index failure requires rollback and preserves committed rows
+  session_id: drop_tx_error_owner
+  setup:
+  - sql: DROP TABLE IF EXISTS drop_tx_error_probe
+  - sql: CREATE TABLE drop_tx_error_probe(id INT PRIMARY KEY,value INT)
+  - sql: INSERT INTO drop_tx_error_probe VALUES(1,10)
+  steps:
+  - sql: START ACID TRANSACTION
+  - sql: UPDATE drop_tx_error_probe SET value=20 WHERE id=1
+  - sql: DROP INDEX drop_tx_error_missing ON drop_tx_error_probe
+    expect:
+      error: true
+      contains: drop_tx_error_missing
+  - sql: SELECT id,value FROM drop_tx_error_probe ORDER BY id
+    expect:
+      error: true
+      contains: transaction is aborted; ROLLBACK required
+  - sql: ROLLBACK
+  - sql: SELECT id,value FROM drop_tx_error_probe ORDER BY id
+    expect:
+      rows: 1
+      data: [{id: 1,value: 10}]
+  cleanup:
+  - sql: ROLLBACK
+  - sql: DROP TABLE IF EXISTS drop_tx_error_probe
 
 cleanup:
 - sql: DROP TABLE IF EXISTS cat_allocator_epoch
