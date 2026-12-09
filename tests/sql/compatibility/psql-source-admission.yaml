@@ -1,0 +1,137 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: PostgreSQL relation admission follows shared logical view and catalog resolution
+  syntax: postgresql
+  isolated: true
+setup:
+- sql: DROP VIEW IF EXISTS psql_admission_view
+- sql: DROP TABLE IF EXISTS psql_admission_gate
+- sql: DROP TABLE IF EXISTS psql_admission_rows
+- sql: CREATE TABLE psql_admission_rows(id INT PRIMARY KEY,value INT)
+- sql: CREATE TABLE psql_admission_gate(id INT PRIMARY KEY,value INT)
+- sql: INSERT INTO psql_admission_rows VALUES(1,10),(2,20)
+- sql: INSERT INTO psql_admission_gate VALUES(1,7),(2,9)
+- sql: CREATE VIEW psql_admission_view AS SELECT id,value FROM psql_admission_gate
+test_cases:
+- name: Virtual catalog joins bind native backing sources before admission
+  sql: SELECT c.column_name FROM information_schema.tables t JOIN information_schema.columns c ON c.table_schema=t.table_schema
+    AND c.table_name=t.table_name WHERE t.table_schema='memcp-tests' AND t.table_name='psql_admission_rows' ORDER
+    BY c.ordinal_position
+  expect:
+    data:
+    - column_name: id
+    - column_name: value
+- name: UPDATE assignment expands a virtual catalog subquery
+  sql: UPDATE psql_admission_rows SET value=(SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='memcp-tests'
+    AND table_name='psql_admission_rows') WHERE id=1
+  expect:
+    affected_rows: 1
+- name: Catalog assignment preserves complete target rows
+  sql: SELECT id,value FROM psql_admission_rows ORDER BY id
+  expect:
+    data:
+    - id: 1
+      value: 2
+    - id: 2
+      value: 20
+- name: UPDATE FROM admits real joined inputs through the same expansion
+  sql: UPDATE psql_admission_rows r SET value=g.value FROM psql_admission_gate g WHERE g.id=r.id
+  expect:
+    affected_rows: 2
+- name: Joined update preserves complete target identity
+  sql: SELECT id,value FROM psql_admission_rows ORDER BY id
+  expect:
+    data:
+    - id: 1
+      value: 7
+    - id: 2
+      value: 9
+- name: SELECT still rejects a denied physical source
+  scm: (parse_psql "memcp-tests" "SELECT id,value FROM psql_admission_gate" (lambda (database relation write) (if
+    (and (equal? relation "psql_admission_gate") (not write)) (error "denied physical source") true)) nil nil)
+  expect:
+    error: true
+    contains: denied physical source
+- name: UPDATE FROM still rejects a denied physical source
+  scm: (parse_psql "memcp-tests" "UPDATE psql_admission_rows r SET value=g.value FROM psql_admission_gate g WHERE
+    g.id=r.id" (lambda (database relation write) (if (and (equal? relation "psql_admission_gate") (not write)) (error
+    "denied physical source") true)) nil nil)
+  expect:
+    error: true
+    contains: denied physical source
+- name: DELETE predicate still rejects a denied physical subquery
+  scm: (parse_psql "memcp-tests" "DELETE FROM psql_admission_rows WHERE id IN (SELECT id FROM psql_admission_gate)"
+    (lambda (database relation write) (if (and (equal? relation "psql_admission_gate") (not write)) (error "denied
+    physical source") true)) nil nil)
+  expect:
+    error: true
+    contains: denied physical source
+- name: Stored views still admit their actual physical producer
+  scm: (parse_psql "memcp-tests" "SELECT id,value FROM psql_admission_view" (lambda (database relation write) (if
+    (and (equal? relation "psql_admission_gate") (not write)) (error "denied physical source") true)) nil nil)
+  expect:
+    error: true
+    contains: denied physical source
+- name: Rejected source admission leaves every target row intact
+  sql: SELECT id,value FROM psql_admission_rows ORDER BY id
+  expect:
+    data:
+    - id: 1
+      value: 7
+    - id: 2
+      value: 9
+- name: Stored views keep complete ordinary query results
+  sql: SELECT id,value FROM psql_admission_view ORDER BY id
+  expect:
+    data:
+    - id: 1
+      value: 7
+    - id: 2
+      value: 9
+- name: Unknown virtual relation is never an admitted empty table
+  sql: SELECT * FROM information_schema.no_such_relation
+  expect:
+    error: true
+- name: Unknown ordinary database retains native admission failure
+  sql: SELECT * FROM missing_admission_database.no_such_relation
+  expect:
+    error: true
+- name: mysql catalog join retains complete native column identities
+  syntax: mysql
+  sql: SELECT c.column_name FROM information_schema.tables t JOIN information_schema.columns c ON c.table_schema=t.table_schema
+    AND c.table_name=t.table_name WHERE t.table_name='psql_admission_rows' ORDER BY c.ordinal_position
+  expect:
+    rows: 2
+    data:
+    - column_name: id
+    - column_name: value
+- name: postgresql catalog join retains complete native column identities
+  syntax: postgresql
+  sql: SELECT c.column_name FROM information_schema.tables t JOIN information_schema.columns c ON c.table_schema=t.table_schema
+    AND c.table_name=t.table_name WHERE t.table_name='psql_admission_rows' ORDER BY c.ordinal_position
+  expect:
+    rows: 2
+    data:
+    - column_name: id
+    - column_name: value
+- name: tsql catalog join retains complete native column identities
+  syntax: tsql
+  sql: SELECT c.column_name FROM information_schema.tables t JOIN information_schema.columns c ON c.table_schema=t.table_schema
+    AND c.table_name=t.table_name WHERE t.table_name='psql_admission_rows' ORDER BY c.ordinal_position
+  expect:
+    rows: 2
+    data:
+    - column_name: id
+    - column_name: value
+- name: CREATE VIEW admits its resolved producer before publishing the logical definition
+  scm: (parse_psql "memcp-tests" "CREATE VIEW psql_admission_rejected_view AS SELECT id FROM psql_admission_gate"
+    (lambda (database relation write) (if (and (equal? relation "psql_admission_gate") (not write)) (error "denied
+    physical source") true)) nil nil)
+  expect:
+    error: true
+    contains: denied physical source
+cleanup:
+- sql: DROP VIEW IF EXISTS psql_admission_view
+- sql: DROP TABLE IF EXISTS psql_admission_gate
+- sql: DROP TABLE IF EXISTS psql_admission_rows

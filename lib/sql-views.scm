@@ -269,7 +269,11 @@ its base branch deliberately denotes only the native metadata producer. */
              (merge (list (if (nil? declarations) '() (coalesceNil (declarations "view-bindings") '()))
               (list (list source_schema relation view))))))))))))
      (list (expand_node relation stack) declarations)))
-   (list alias source_schema (car expanded) outer (expand_node join_condition stack) (cadr expanded)))
+								/* A resolved virtual catalog is an ordinary derived relation in this
+								query's execution database. Its SQL qualifier is not a native owner for
+								physical UNION/group workspaces; backing leaves keep their own schemas. */
+								(list alias (if (nil? catalog_view) source_schema query_schema) (car expanded)
+									outer (expand_node join_condition stack) (cadr expanded)))
   _ (error "invalid query source while expanding views"))))
 					(expand_node fields stack)
 					(expand_node condition stack)

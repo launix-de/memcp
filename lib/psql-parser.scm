@@ -686,13 +686,15 @@ arithmetic; leave expressions containing columns or functions untouched. */
 			(list id schema (psql_apply_derived_column_aliases query aliases) false nil nil)) /* AS is optional */
 		(parser '((atom "(" true) (define query psql_select) (atom ")" true) (atom "AS" true) (define id psql_identifier)) '(id schema query false nil nil)) /* inner select as from */
 		(parser '((atom "(" true) (define query psql_select) (atom ")" true) (define id psql_identifier)) '(id schema query false nil nil)) /* inner select as from */
+		/* Relation syntax is inert. Shared view/catalog expansion below owns
+		physical-source admission after resolving virtual and stored relations. */
 		/* TODO: case insensititive table search */
-		(parser '((define schema psql_identifier) (atom "." true) (define tbl psql_identifier) (atom "AS" true) (define id psql_identifier)) (begin (if policy (policy schema tbl false) true) '(id schema tbl false nil nil)))
-		(parser '((define schema psql_identifier) (atom "." true) (define tbl psql_identifier) (define id psql_identifier)) (begin (if policy (policy schema tbl false) true) '(id schema tbl false nil nil)))
-		(parser '((define schema psql_identifier) (atom "." true) (define tbl psql_identifier)) (begin (if policy (policy schema tbl false) true) '(tbl schema tbl false nil nil)))
-		(parser '((define tbl psql_identifier) (atom "AS" true) (define id psql_identifier)) (begin (if policy (policy schema tbl false) true) '(id schema tbl false nil nil)))
-		(parser '((define tbl psql_identifier) (define id psql_identifier)) (begin (if policy (policy schema tbl false) true) '(id schema tbl false nil nil)))
-		(parser '((define tbl psql_identifier)) (begin (if policy (policy schema tbl false) true) '(tbl schema tbl false nil nil)))
+		(parser '((define schema psql_identifier) (atom "." true) (define tbl psql_identifier) (atom "AS" true) (define id psql_identifier)) '(id schema tbl false nil nil))
+		(parser '((define schema psql_identifier) (atom "." true) (define tbl psql_identifier) (define id psql_identifier)) '(id schema tbl false nil nil))
+		(parser '((define schema psql_identifier) (atom "." true) (define tbl psql_identifier)) '(tbl schema tbl false nil nil))
+		(parser '((define tbl psql_identifier) (atom "AS" true) (define id psql_identifier)) '(id schema tbl false nil nil))
+		(parser '((define tbl psql_identifier) (define id psql_identifier)) '(id schema tbl false nil nil))
+		(parser '((define tbl psql_identifier)) '(tbl schema tbl false nil nil))
 	)))
 
 	/* bring those variables into a defined state */
@@ -865,8 +867,9 @@ arithmetic; leave expressions containing columns or functions untouched. */
 			(define assignments (sql_canonical_assignments
 				(sql_write_column_declarations database tbl planning_session tx) (merge cols) false))
 			(build_dml_plan tbl target_alias
-				(make_query_block database all_defs assignments (coalesceNil condition true)
-					nil nil nil nil nil nil nil (list (list 'dml_count_matched true))) planning_session tx)
+				(sql_expand_views
+					(make_query_block database all_defs assignments (coalesceNil condition true)
+						nil nil nil nil nil nil nil (list (list 'dml_count_matched true))) policy planning_session tx) planning_session tx)
 	)))
 
 	(define psql_delete (parser '(
@@ -907,8 +910,9 @@ arithmetic; leave expressions containing columns or functions untouched. */
 			(if policy (policy (coalesce schema2 schema) tbl true) true)
 			(define del_schema (coalesce schema2 schema))
 			(build_dml_plan tbl nil
-				(make_query_block del_schema (list (list tbl del_schema tbl false nil nil)) nil (coalesceNil condition true)
-					nil nil order limit offset nil nil nil) planning_session tx)
+				(sql_expand_views
+					(make_query_block del_schema (list (list tbl del_schema tbl false nil nil)) nil (coalesceNil condition true)
+						nil nil order limit offset nil nil nil) policy planning_session tx) planning_session tx)
 	)))
 
 	/* TRUNCATE [TABLE] tbl — alias for DELETE FROM tbl without WHERE */
@@ -951,6 +955,8 @@ arithmetic; leave expressions containing columns or functions untouched. */
 			(define view_schema (coalesce schema2 schema))
 			(if policy (policy view_schema id true) true)
 			(define query (sql_apply_view_column_aliases (nth captured 1) aliases))
+			/* Admit resolved sources now; persist only the original logical query. */
+			(sql_expand_views query policy planning_session tx)
 			(list (quote create_sql_view)
 				(list (quote session) "__memcp_tx")
 				view_schema id "psql" (nth captured 0) (list (quote quote) query)
