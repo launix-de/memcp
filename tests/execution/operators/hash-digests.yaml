@@ -1,0 +1,127 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  isolated: true
+  description: Explicit generic byte digest algorithms and declaration-owned compilation
+setup: []
+test_cases:
+- name: All five explicit digest algorithms return complete known bytes
+  scm: |
+    (list (bin2hex (hash_digest "abc" "md4")) (bin2hex (hash_digest "abc" "md5")) (bin2hex (hash_digest "abc" "sha1")) (bin2hex (hash_digest "abc" "sha256")) (bin2hex (hash_digest "abc" "sha512")))
+  expect:
+    result:
+    - a448017aaf21d8525fc10ae87aa6729d
+    - 900150983cd24fb0d6963f7d28e17f72
+    - a9993e364706816aba3e25717850c26c9cd0d89d
+    - ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+    - ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f
+- name: Empty byte strings are not missing values
+  scm: |
+    (list (bin2hex (hash_digest "" "md4"))
+      (bin2hex (hash_digest "" "md5"))
+      (bin2hex (hash_digest "" "sha1")))
+  expect:
+    result:
+    - 31d6cfe0d16ae931b73c59d7e0c089c0
+    - d41d8cd98f00b204e9800998ecf8427e
+    - da39a3ee5e6b4b0d3255bfef95601890afd80709
+- name: NUL and invalid UTF8 bytes are hashed without text conversion
+  scm: |
+    (begin
+      (define bytes (hex2bin "00ff41"))
+      (list (bin2hex bytes) (bin2hex (hash_digest bytes "md5"))
+        (bin2hex (hash_digest bytes "sha256"))))
+  expect:
+    result:
+    - 00ff41
+    - d396e6af3f0989f28c5be42adadb290f
+    - a90a10503fbfc95789ff38a1bb5039cb71869ab9c0eb1cb51c4a9099f2933c6b
+- name: UTF8 text is used as explicitly supplied bytes
+  scm: |
+    (list (bin2hex "é") (bin2hex (hash_digest "é" "md5")))
+  expect:
+    result:
+    - c3a9
+    - 66ddcd97cfdeabb2f6fb8a999b4bc76f
+- name: Nil operands retain the native missing-result contract
+  scm: |
+    (list (nil? (hash_digest nil "md5"))
+      (nil? (hash_digest "abc" nil)) (nil? (hash_digest nil nil))
+      (nil? (hash_digest nil "unsupported")))
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+- name: Digests return raw bytes rather than printable hexadecimal
+  scm: |
+    (list (strlen (hash_digest "abc" "md4")) (strlen (hash_digest "abc" "md5"))
+      (strlen (hash_digest "abc" "sha1")) (strlen (hash_digest "abc" "sha256"))
+      (strlen (hash_digest "abc" "sha512")))
+  expect:
+    result:
+    - 16
+    - 16
+    - 20
+    - 32
+    - 64
+- name: One optimized callable accepts successive runtime algorithms and bytes
+  scm: |
+    (begin
+      (define operation (eval (optimize (quote (lambda (bytes algorithm)
+        (bin2hex (hash_digest bytes algorithm)))))))
+      (list (operation "abc" "md5") (operation "abc" "sha1")
+        (operation (hex2bin "00ff41") "sha256")))
+  expect:
+    result:
+    - 900150983cd24fb0d6963f7d28e17f72
+    - a9993e364706816aba3e25717850c26c9cd0d89d
+    - a90a10503fbfc95789ff38a1bb5039cb71869ab9c0eb1cb51c4a9099f2933c6b
+- name: An aliased registered operator retains its actual explicit operands
+  scm: |
+    (begin
+      (define operation (eval (optimize (quote (lambda (digest bytes algorithm)
+        (bin2hex (digest bytes algorithm)))))))
+      (operation hash_digest "abc" "sha256"))
+  expect:
+    result: ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+- name: Evaluated native operands run once even when the payload is nil
+  scm: |
+    (begin
+      (define state (newsession)) (state "calls" 0)
+      (state "payload" (lambda () (begin
+        (state "calls" (+ (state "calls") 1)) nil)))
+      (state "algorithm" (lambda () (begin
+        (state "calls" (+ (state "calls") 1)) "md5")))
+      (define operation (eval (optimize (quote (lambda (state)
+        (hash_digest ((state "payload")) ((state "algorithm"))))))))
+      (list (nil? (operation state)) (state "calls")))
+  expect:
+    result:
+    - true
+    - 2
+- name: A compiled dynamic digest keeps surrounding values intact
+  scm: |
+    (begin
+      (define operation (jit (eval (optimize (quote (lambda (bytes algorithm left right)
+        (list left (bin2hex (hash_digest bytes algorithm)) right bytes)))))))
+      (operation "abc" "sha512" 7 "kept"))
+  expect:
+    result:
+    - 7
+    - ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f
+    - kept
+    - abc
+- name: Unknown digest identifiers are rejected
+  scm: |
+    (hash_digest "abc" "unsupported")
+  expect:
+    error: true
+- name: Native algorithm identifiers do not inherit frontend alias rules
+  scm: |
+    (hash_digest "abc" "SHA2_256")
+  expect:
+    error: true
+cleanup: []
