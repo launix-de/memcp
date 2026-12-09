@@ -1759,15 +1759,17 @@ outer joins. */
 				instead of a fresh per-row probe. Mirrors
 				prepare_simple_query_block_physical_core_chosen. */
 				/* An indexed directory may contain only direct producers. Discovery
-			receipts can complete missing dependencies, but cannot replace a
-			declaration already selected in that immutable lexical directory. */
-			(define missing_dependencies (filter
-				(merge_stage_catalogs (list prepare_catalog fact_lookup
-					(qassoc_get (gs_facts stage) (quote stage_catalog) '())))
-				(lambda (dependency) (and (group_stage? dependency)
-					(nil? (stage_by_id raw_stage_lookup (gs_id dependency)))))))
-			(define raw_stage_lookup
-				(lowering_catalog_with_local_stages raw_stage_lookup missing_dependencies))
+receipts can complete missing dependencies, but cannot replace a declaration
+already selected in that immutable lexical directory. The legacy list branch
+above is already complete and retains its existing cheap preparation path. */
+(define raw_stage_lookup (if (not (lowering_catalog? raw_stage_lookup)) raw_stage_lookup
+	(begin
+		(define missing_dependencies (filter
+			(merge_stage_catalogs (list prepare_catalog fact_lookup
+				(qassoc_get (gs_facts stage) (quote stage_catalog) '())))
+			(lambda (dependency) (and (group_stage? dependency)
+				(nil? (stage_by_id raw_stage_lookup (gs_id dependency)))))))
+		(lowering_catalog_with_local_stages raw_stage_lookup missing_dependencies))))
 (define invariant_probe_entries (query_invariant_probe_entries_for_stages raw_stage_lookup))
 				/* A boolean RecSet producer is also executed by cardinality observations,
 				before the main query's lexical bindings exist. Keep invariant probes as
