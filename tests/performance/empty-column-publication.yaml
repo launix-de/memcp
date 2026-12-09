@@ -1,0 +1,67 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Empty public table publication retains complete declarations and drop visibility
+  isolated: true
+  performance_rows: 32
+  max_regression_pct: 20
+setup:
+- scm: |
+    (map (produceN 32) (lambda (i)
+      (droptable "memcp-tests" (concat "empty_encoding_cycle_" i) true)))
+test_cases:
+- name: Empty declaration cycles include cold publication and complete metadata checks
+  scm: |
+    (map (produceN 32) (lambda (i) (begin
+      (define name (concat "empty_encoding_cycle_" i))
+      (createtable "memcp-tests" name
+        (list (list "column" "id" "INT" '() '())
+          (list "column" "payload" "TEXT" '() '()))
+        '("engine" "memory") false)
+      (define target (table "memcp-tests" false name false nil))
+      (define columns (map (show target "columns") (lambda (column)
+        (list (column "Field") (column "RawType")))))
+      (droptable "memcp-tests" name true)
+      (list columns (nil? (table "memcp-tests" false name false nil))))))
+  warmup: 0
+  timing_samples: 5
+  timing_aggregation: total
+  threshold_ms: 30000
+  expect:
+    result:
+    - [[[id, INT], [payload, TEXT]], true]
+    - [[[id, INT], [payload, TEXT]], true]
+    - [[[id, INT], [payload, TEXT]], true]
+    - [[[id, INT], [payload, TEXT]], true]
+    - [[[id, INT], [payload, TEXT]], true]
+    - [[[id, INT], [payload, TEXT]], true]
+    - [[[id, INT], [payload, TEXT]], true]
+    - [[[id, INT], [payload, TEXT]], true]
+    - [[[id, INT], [payload, TEXT]], true]
+    - [[[id, INT], [payload, TEXT]], true]
+    - [[[id, INT], [payload, TEXT]], true]
+    - [[[id, INT], [payload, TEXT]], true]
+    - [[[id, INT], [payload, TEXT]], true]
+    - [[[id, INT], [payload, TEXT]], true]
+    - [[[id, INT], [payload, TEXT]], true]
+    - [[[id, INT], [payload, TEXT]], true]
+    - [[[id, INT], [payload, TEXT]], true]
+    - [[[id, INT], [payload, TEXT]], true]
+    - [[[id, INT], [payload, TEXT]], true]
+    - [[[id, INT], [payload, TEXT]], true]
+    - [[[id, INT], [payload, TEXT]], true]
+    - [[[id, INT], [payload, TEXT]], true]
+    - [[[id, INT], [payload, TEXT]], true]
+    - [[[id, INT], [payload, TEXT]], true]
+    - [[[id, INT], [payload, TEXT]], true]
+    - [[[id, INT], [payload, TEXT]], true]
+    - [[[id, INT], [payload, TEXT]], true]
+    - [[[id, INT], [payload, TEXT]], true]
+    - [[[id, INT], [payload, TEXT]], true]
+    - [[[id, INT], [payload, TEXT]], true]
+    - [[[id, INT], [payload, TEXT]], true]
+    - [[[id, INT], [payload, TEXT]], true]
+cleanup:
+- scm: |
+    (map (produceN 32) (lambda (i)
+      (droptable "memcp-tests" (concat "empty_encoding_cycle_" i) true)))

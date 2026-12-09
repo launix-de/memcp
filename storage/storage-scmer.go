@@ -386,6 +386,11 @@ func (s *StorageSCMER) finish() {
 
 // soley to StorageSCMER
 func (s *StorageSCMER) proposeCompression(i uint32) ColumnStorage {
+	// An empty column has no values to compress. Keep its scalar frame instead
+	// of constructing and JIT-compiling a bit-packed decoder for an empty domain.
+	if i == 0 {
+		return nil
+	}
 	if s.hasNativeDate {
 		if !s.hasNonDate {
 			return &storageSCMERExact{nativeDates: newNativeDateColumn(s.dateFractionScale)}
