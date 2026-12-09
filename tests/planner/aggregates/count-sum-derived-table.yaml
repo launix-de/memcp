@@ -257,6 +257,127 @@ test_cases:
       - cnt: 3
         total: 50
 
+  - name: Independent completed producer and UNION preserve duplicate join rows mysql
+    syntax: mysql
+    sql: |-
+      SELECT m.ID,g.total,u.parent
+      FROM csd_main m
+      LEFT JOIN (SELECT parent,SUM(val) AS total FROM csd_detail GROUP BY parent) g ON g.parent=m.ID
+      JOIN (SELECT parent FROM csd_detail WHERE ID<=2 UNION ALL SELECT parent FROM csd_detail WHERE ID=3) u ON u.parent=m.ID
+      ORDER BY m.ID,u.parent
+    expect:
+      rows: 3
+      data:
+      - ID: 1
+        total: 300
+        parent: 1
+      - ID: 1
+        total: 300
+        parent: 1
+      - ID: 2
+        total: 300
+        parent: 2
+  - name: Empty independent completed producer preserves outer NULLs across UNION mysql
+    syntax: mysql
+    sql: |-
+      SELECT m.ID,g.total,u.parent
+      FROM csd_main m
+      LEFT JOIN (SELECT parent,SUM(val) AS total FROM csd_detail WHERE ID<0 GROUP BY parent) g ON g.parent=m.ID
+      JOIN (SELECT parent FROM csd_detail WHERE ID<=2 UNION ALL SELECT parent FROM csd_detail WHERE ID=3) u ON u.parent=m.ID
+      ORDER BY m.ID,u.parent
+    expect:
+      rows: 3
+      data:
+      - ID: 1
+        total: null
+        parent: 1
+      - ID: 1
+        total: null
+        parent: 1
+      - ID: 2
+        total: null
+        parent: 2
+  - name: Independent completed producer and UNION preserve duplicate join rows psql
+    syntax: psql
+    sql: |-
+      SELECT m.ID,g.total,u.parent
+      FROM csd_main m
+      LEFT JOIN (SELECT parent,SUM(val) AS total FROM csd_detail GROUP BY parent) g ON g.parent=m.ID
+      JOIN (SELECT parent FROM csd_detail WHERE ID<=2 UNION ALL SELECT parent FROM csd_detail WHERE ID=3) u ON u.parent=m.ID
+      ORDER BY m.ID,u.parent
+    expect:
+      rows: 3
+      data:
+      - ID: 1
+        total: 300
+        parent: 1
+      - ID: 1
+        total: 300
+        parent: 1
+      - ID: 2
+        total: 300
+        parent: 2
+  - name: Empty independent completed producer preserves outer NULLs across UNION psql
+    syntax: psql
+    sql: |-
+      SELECT m.ID,g.total,u.parent
+      FROM csd_main m
+      LEFT JOIN (SELECT parent,SUM(val) AS total FROM csd_detail WHERE ID<0 GROUP BY parent) g ON g.parent=m.ID
+      JOIN (SELECT parent FROM csd_detail WHERE ID<=2 UNION ALL SELECT parent FROM csd_detail WHERE ID=3) u ON u.parent=m.ID
+      ORDER BY m.ID,u.parent
+    expect:
+      rows: 3
+      data:
+      - ID: 1
+        total: null
+        parent: 1
+      - ID: 1
+        total: null
+        parent: 1
+      - ID: 2
+        total: null
+        parent: 2
+  - name: Independent completed producer and UNION preserve duplicate join rows tsql
+    syntax: tsql
+    sql: |-
+      SELECT m.ID,g.total,u.parent
+      FROM csd_main m
+      LEFT JOIN (SELECT parent,SUM(val) AS total FROM csd_detail GROUP BY parent) g ON g.parent=m.ID
+      JOIN (SELECT parent FROM csd_detail WHERE ID<=2 UNION ALL SELECT parent FROM csd_detail WHERE ID=3) u ON u.parent=m.ID
+      ORDER BY m.ID,u.parent
+    expect:
+      rows: 3
+      data:
+      - ID: 1
+        total: 300
+        parent: 1
+      - ID: 1
+        total: 300
+        parent: 1
+      - ID: 2
+        total: 300
+        parent: 2
+  - name: Empty independent completed producer preserves outer NULLs across UNION tsql
+    syntax: tsql
+    sql: |-
+      SELECT m.ID,g.total,u.parent
+      FROM csd_main m
+      LEFT JOIN (SELECT parent,SUM(val) AS total FROM csd_detail WHERE ID<0 GROUP BY parent) g ON g.parent=m.ID
+      JOIN (SELECT parent FROM csd_detail WHERE ID<=2 UNION ALL SELECT parent FROM csd_detail WHERE ID=3) u ON u.parent=m.ID
+      ORDER BY m.ID,u.parent
+    expect:
+      rows: 3
+      data:
+      - ID: 1
+        total: null
+        parent: 1
+      - ID: 1
+        total: null
+        parent: 1
+      - ID: 2
+        total: null
+        parent: 2
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS csd_main"
   - sql: "DROP TABLE IF EXISTS csd_detail"

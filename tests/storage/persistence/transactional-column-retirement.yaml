@@ -109,6 +109,14 @@ test_cases:
 - name: Dynamic actual DEFAULT removal widening private CREATE and DROP share the original decision
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,retired,payload FROM retire_commit
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          retired: 7
+          payload: original
     - connection: owner
       sql: BEGIN TRANSACTION
     - connection: owner
@@ -118,8 +126,7 @@ test_cases:
     - connection: owner
       sql: INSERT retire_private VALUES(11,101)
     - connection: owner
-      sql: SELECT o.name FROM sys.columns c INNER JOIN sys.objects o ON c.default_object_id=o.object_id WHERE c.object_id=OBJECT_ID(N'retire_commit')
-        AND c.name=N'retired'
+      sql: SELECT o.name FROM sys.columns c INNER JOIN sys.objects o ON c.default_object_id=o.object_id WHERE c.object_id=OBJECT_ID(N'retire_commit') AND c.name=N'retired'
       expect:
         rows: 1
         data:
@@ -145,8 +152,7 @@ test_cases:
     - connection: owner
       sql: ALTER TABLE retire_commit DROP COLUMN retired
     - connection: owner
-      sql: SELECT COL_LENGTH(N'retire_commit',N'retired') AS absent,COL_LENGTH(N'retire_commit',N'payload') AS width,@@TRANCOUNT
-        AS depth
+      sql: SELECT COL_LENGTH(N'retire_commit',N'retired') AS absent,COL_LENGTH(N'retire_commit',N'payload') AS width,@@TRANCOUNT AS depth
       expect:
         rows: 1
         data:
@@ -159,14 +165,6 @@ test_cases:
         rows: 1
         data:
         - remaining: 0
-    - connection: observer
-      sql: SELECT id,retired,payload FROM retire_commit
-      expect:
-        rows: 1
-        data:
-        - id: 1
-          retired: 7
-          payload: original
     - connection: observer
       sql: SELECT COL_LENGTH(N'retire_commit',N'payload') AS width,OBJECT_ID(N'retire_private',N'U') AS private_table
       expect:
@@ -190,8 +188,7 @@ test_cases:
     - connection: owner
       sql: COMMIT TRANSACTION
     - connection: observer
-      sql: SELECT id,payload,COL_LENGTH(N'retire_commit',N'retired') AS absent,COL_LENGTH(N'retire_commit',N'payload')
-        AS width FROM retire_commit
+      sql: SELECT id,payload,COL_LENGTH(N'retire_commit',N'retired') AS absent,COL_LENGTH(N'retire_commit',N'payload') AS width FROM retire_commit
       expect:
         rows: 1
         data:
@@ -449,18 +446,27 @@ test_cases:
     - connection: owner
       sql: ROLLBACK TRANSACTION
 - name: A stale absent-default input cannot retire a foreign default or prior original work
-  scm: "(begin\n (define owner (newsession)) (owner \"username\" \"root\") (tx_begin_acid owner)\n (define tx (owner\
-    \ \"__memcp_tx\"))\n (define marker (table \"memcp-tests\" false \"retire_marker\" false tx))\n (define target\
-    \ (table \"memcp-tests\" false \"retire_raw\" false tx))\n (define expected (list (get_assoc (show target \"\
-    column\" \"retired\" false tx) \"Default\") \"\" \"\" false))\n (insert marker '(\"id\" \"value\") (list (list\
-    \ 99 9)) '() nil false nil tx)\n (altercolumn target \"retired\" \"default\" 7 nil)\n (define rejected (try\
-    \ (lambda () (begin (altertable target \"drop\" \"retired\" tx expected) false)) (lambda (cause) (if (strlike\
-    \ (string (failure_value cause)) \"%column declaration lost its expected input recipe%\") true (error cause)))))\n\
-    \ (define own (scan tx marker '() '() '() (lambda () true) '(\"value\") + 0 +))\n (define outside (scan nil\
-    \ marker '() '() '() (lambda () true) '(\"value\") + 0 +))\n (define present (not (nil? (show target \"column\"\
-    \ \"retired\" false nil))))\n (define foreign_default (get_assoc (show target \"column\" \"retired\" false nil)\
-    \ \"Default\"))\n (tx_rollback owner)\n (altercolumn target \"retired\" \"default\" nil nil)\n (list rejected\
-    \ own outside present foreign_default\n   (scan nil marker '() '() '() (lambda () true) '(\"value\") + 0 +)))"
+  scm: |-
+    (begin
+     /* Capture the inert recipe before the independent writer commits. An
+     already admitted Original cannot synchronously wait for a foreign DDL writer
+     while retaining that writer's incompatible definition-read dependency. */
+     (define target (table "memcp-tests" false "retire_raw" false nil))
+     (define expected (list (get_assoc (show target "column" "retired" false nil) "Default") "" "" false))
+     (altercolumn target "retired" "default" 7 nil)
+     (define owner (newsession)) (owner "username" "root") (tx_begin_acid owner)
+     (define tx (owner "__memcp_tx"))
+     (define marker (table "memcp-tests" false "retire_marker" false tx))
+     (insert marker '("id" "value") (list (list 99 9)) '() nil false nil tx)
+     (define rejected (try (lambda () (begin (altertable target "drop" "retired" tx expected) false)) (lambda (cause) (if (strlike (string (failure_value cause)) "%column declaration lost its expected input recipe%") true (error cause)))))
+     (define own (scan tx marker '() '() '() (lambda () true) '("value") + 0 +))
+     (define outside (scan nil marker '() '() '() (lambda () true) '("value") + 0 +))
+     (define present (not (nil? (show target "column" "retired" false nil))))
+     (define foreign_default (get_assoc (show target "column" "retired" false nil) "Default"))
+     (tx_rollback owner)
+     (altercolumn target "retired" "default" nil nil)
+     (list rejected own outside present foreign_default
+       (scan nil marker '() '() '() (lambda () true) '("value") + 0 +)))
   expect:
     result:
     - true
@@ -482,17 +488,27 @@ test_cases:
     - true
     - true
     - 29
-- name: Same-owner reappend cannot bind a retired historical slot
-  scm: "(begin\n (define owner (newsession)) (owner \"username\" \"root\") (tx_begin_acid owner)\n (define tx (owner\
-    \ \"__memcp_tx\"))\n(define target (table \"memcp-tests\" false \"retire_raw\" false tx))\n (altertable target\
-    \ \"drop\" \"retired\" tx)\n (define rejected (try (lambda () (begin (createcolumn target \"retired\" \"INT\"\
-    \ '() '(\"null\" true) nil nil tx) false)) (lambda (_failure) true)))\n (define hidden (nil? (show target \"\
-    column\" \"retired\" false tx)))\n (tx_rollback owner) (list rejected hidden (scan nil target '() '() '() (lambda\
-    \ () true) '(\"retired\") + 0 +)))"
+- name: Same-owner reappend reads a fresh bound slot and preserves rollback
+  scm: |-
+    (begin
+     (define owner (newsession)) (owner "username" "root") (tx_begin_acid owner)
+     (define tx (owner "__memcp_tx"))
+     (define target (table "memcp-tests" false "retire_raw" false tx))
+     (define old (show target "column" "retired" false tx))
+     (altertable target "drop" "retired" tx)
+     (define removed (nil? (show target "column" "retired" false tx)))
+     (define added (createcolumn target "retired" "INT" (list) (list "null" true) nil nil tx))
+     (define new (show target "column" "retired" false tx))
+     (define rows (scan tx target (list) (list) (list) (lambda () true) (list (sql_column_storage_name new)) (lambda (acc value) (cons value acc)) (list) (lambda (a b) (merge (list a b)))))
+     (tx_rollback owner)
+     (list removed added (not (equal? (sql_column_storage_name old) (sql_column_storage_name new))) rows
+      (scan nil target (list) (list) (list) (lambda () true) (list "retired") + 0 +)))
   expect:
     result:
     - true
     - true
+    - true
+    - - null
     - 29
 - name: A lifecycle consumer rejects retirement before effects and cannot be silently skipped
   scm: "(begin\n (define target (table \"memcp-tests\" false \"retire_lifecycle\" false nil))\n (createtrigger target\
@@ -578,6 +594,45 @@ test_cases:
     - id: 1
       retired: null
       payload: changed
+- name: A concurrent SQL reader waits for the original column retirement decision
+  setup:
+  - sql: DROP TABLE IF EXISTS retired_definition_wait
+  - sql: CREATE TABLE retired_definition_wait(id INT PRIMARY KEY,retired INT,payload INT)
+  - sql: INSERT retired_definition_wait VALUES(1,7,10),(2,8,20)
+  steps:
+  - session_id: retired-definition-owner
+    sql: BEGIN TRANSACTION
+  - session_id: retired-definition-owner
+    sql: ALTER TABLE retired_definition_wait DROP COLUMN retired
+  - session_id: retired-definition-owner
+    sql: UPDATE retired_definition_wait SET payload=11 WHERE id=1
+  - session_id: retired-definition-observer
+    sql: SELECT id,payload FROM retired_definition_wait ORDER BY id
+    background: true
+    timeout: 10
+    expect:
+      rows: 2
+      data:
+      - id: 1
+        payload: 11
+      - id: 2
+        payload: 20
+  - scm: "(begin\n  (define active (lambda () (not (empty_list? (filter (show_processlist true) (lambda (row)\n    (and (equal? (get_assoc row \"Command\") \"Query\") (equal? (get_assoc row \"Info\") \"SELECT id,payload FROM retired_definition_wait ORDER BY id\"))))))))\n  (define await (lambda (remaining)\n    (if (active) true (<= remaining 0) false (begin (sleep 0.01) (await (- remaining 1))))))\n  (if (await 100) (begin (sleep 0.03) (active)) false))"
+    expect:
+      result: true
+  - session_id: retired-definition-owner
+    sql: COMMIT TRANSACTION
+  - wait_for_background: true
+    timeout: 10
+  - session_id: retired-definition-observer
+    sql: SELECT COL_LENGTH(N'retired_definition_wait',N'retired') AS removed
+    expect:
+      rows: 1
+      data:
+      - removed: null
+  cleanup:
+  - sql: DROP TABLE retired_definition_wait
+
 cleanup:
 - sql: DROP TABLE IF EXISTS retire_lifecycle
 - sql: DROP TABLE IF EXISTS retire_child

@@ -139,3 +139,30 @@ test_cases:
     data:
     - n: 3
       total: 5
+- name: Declared TOP parameter retains its current completed catalog window 2
+  sql: DECLARE @take INT=2; SELECT COUNT(*) AS n,MIN(selected.column_id) AS lo,MAX(selected.column_id) AS hi FROM (SELECT
+    TOP(@take) column_id FROM sys.columns WHERE object_id=OBJECT_ID(N'runtime_meta_A') ORDER BY column_id DESC) selected
+  expect:
+    rows: 1
+    data:
+    - n: 2
+      lo: 1
+      hi: 2
+- name: Declared TOP parameter retains its current completed catalog window 0
+  sql: DECLARE @take INT=0; SELECT COUNT(*) AS n,MIN(selected.column_id) AS lo,MAX(selected.column_id) AS hi FROM (SELECT
+    TOP(@take) column_id FROM sys.columns WHERE object_id=OBJECT_ID(N'runtime_meta_A') ORDER BY column_id DESC) selected
+  expect:
+    rows: 1
+    data:
+    - n: 0
+      lo: null
+      hi: null
+- name: Declared TOP parameter retains its current completed catalog window 1
+  sql: DECLARE @take INT=1; SELECT COUNT(*) AS n,MIN(selected.column_id) AS lo,MAX(selected.column_id) AS hi FROM (SELECT
+    TOP(@take) column_id FROM sys.columns WHERE object_id=OBJECT_ID(N'runtime_meta_A') ORDER BY column_id DESC) selected
+  expect:
+    rows: 1
+    data:
+    - n: 1
+      lo: 2
+      hi: 2

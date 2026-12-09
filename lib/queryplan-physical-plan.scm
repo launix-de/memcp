@@ -12435,6 +12435,25 @@ physical decision and preserve its runtime recompile gate. */
 						(define row (queryplan_callable_parameter (cons acc symbols) 0))
 						(list 'lambda (list acc row)
 							(list reduce_expr acc (list 'apply row_mapper row))))))
+				/* The same completed-row order owner serves a dataset consumer.
+				Its native sort/Top-K applies the SQL window before the mapper;
+				this outer fold owns one bounded accumulator, never stored rows. */
+				(define complete_order_reduce (lambda () (begin
+					(define producer (lower_materialized_join_order (qb_schema block)
+						scan_sources scan_plan first_alias needed_exprs final_condition fields
+						order_items (qb_offset block) (qb_limit block)
+						(query_block_stage_catalog block) (qb_facts block) nil))
+					(define symbols (queryplan_code_symbols (list producer row_mapper reduce_expr neutral_expr)))
+					(define accumulator (queryplan_callable_parameter symbols 0))
+					(define row (queryplan_callable_parameter (cons accumulator symbols) 0))
+					(define emit (queryplan_callable_parameter (append symbols accumulator row) 0))
+					(define mapped (cons row_mapper (map (produceN (intdiv (count fields) 2))
+						(lambda (index) (list 'nth row (+ (* index 2) 1))))))
+					(list 'stream_window_reduce 0 -1
+						(list 'lambda (list accumulator row) (list reduce_expr accumulator mapped))
+						neutral_expr
+						(list 'lambda (list emit) (list (list 'lambda (list 'resultrow) producer) emit))
+						nil))))
 				(if direct_window_safe
 					(begin
 						(define scalar_plan (physical_scalar_truth_plan
@@ -12501,8 +12520,7 @@ physical decision and preserve its runtime recompile gate. */
 													(lower_column_expr_for_join_in_context
 														scan_sources first_alias expr probe_work_rows)))))
 										window_reduce_expr neutral_expr)
-									(neumann_fail "build_queryplan"
-										"ordered dataset reduction has no streamable join-tree order"))))
+									(complete_order_reduce))))
 						(if hierarchical_order
 							(join_ordered_streaming_limit_plan
 								(qb_schema block) scan_sources scan_plan first_alias field_exprs needed_exprs final_condition
@@ -12514,9 +12532,7 @@ physical decision and preserve its runtime recompile gate. */
 											(lower_column_expr_for_join_in_context
 												scan_sources first_alias expr probe_work_rows)))))
 								window_reduce_expr neutral_expr)
-							(neumann_fail "build_queryplan"
-								"ordered dataset reduction has no streamable join-tree order")))))))))
-
+							(complete_order_reduce)))))))))
 (define scalar_order_lookup_input_keys (lambda (stage)
 	(begin
 		(define repr (qassoc_get (gs_facts stage) (quote btw2025_repr) '()))
