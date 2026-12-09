@@ -1693,18 +1693,26 @@ outer joins. */
 							lookup_stages
 							(qassoc_get (gs_facts stage) (quote stage_catalog) '())))))))
 			/* An indexed directory may contain only direct producers. Discovery
-receipts can complete missing dependencies, but cannot replace a declaration
-already selected in that immutable lexical directory. The legacy list branch
-above is already complete and retains its existing cheap preparation path. */
-(define raw_stage_lookup (if (not (lowering_catalog? raw_stage_lookup)) raw_stage_lookup
-	(begin
-		(define missing_dependencies (filter
-			(merge_stage_catalogs (list prepare_catalog fact_lookup
-				(qassoc_get (gs_facts stage) (quote stage_catalog) '())))
-			(lambda (dependency) (and (group_stage? dependency)
-				(nil? (stage_by_id raw_stage_lookup (gs_id dependency)))))))
-		(lowering_catalog_with_local_stages raw_stage_lookup missing_dependencies))))
-(define invariant_probe_entries (query_invariant_probe_entries_for_stages raw_stage_lookup))
+			receipts can complete missing dependencies, but cannot replace a declaration
+			already selected in that immutable lexical directory. The legacy list branch
+			above is already complete and retains its existing cheap preparation path. */
+			(define raw_stage_lookup (if (not (lowering_catalog? raw_stage_lookup)) raw_stage_lookup
+				(begin
+					(define missing_dependencies (filter
+						(merge_stage_catalogs (list prepare_catalog fact_lookup
+							(qassoc_get (gs_facts stage) (quote stage_catalog) '())))
+						(lambda (dependency) (and (group_stage? dependency)
+							(nil? (stage_by_id raw_stage_lookup (gs_id dependency)))))))
+					(lowering_catalog_with_local_stages raw_stage_lookup missing_dependencies))))
+			/* A presence/scalar-first-probe source whose lookup domain is invariant
+			for the whole query (only literals, parameters, or session values -- no
+			outer-row column) is evaluated exactly once regardless of how many rows
+			this stage's own input scan accepts. Bind it before rewriting so
+			rewrite_scalar_first_probe_expr_using_index (via query_invariant_probe_
+			binding_for_col) replaces every reference with that one bound value
+			instead of a fresh per-row probe. Mirrors
+			prepare_simple_query_block_physical_core_chosen. */
+			(define invariant_probe_entries (query_invariant_probe_entries_for_stages raw_stage_lookup))
 			/* A boolean RecSet producer is also executed by cardinality observations,
 			before the main query's lexical bindings exist. Keep invariant probes as
 			query-scoped markers inside that closed producer; its own lowering memoizes
