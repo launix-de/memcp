@@ -1,0 +1,31 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Foreign-name preparation preserves complete already-named declaration payloads
+setup: []
+test_cases:
+- name: Repeated fully named declarations preserve every field without unused numbering
+  scm: |-
+    (begin
+     (define definitions
+      (list (list 'list "column" "id" "int" (list 'list) (list 'list "null" false))
+       (list 'list "column" "label" "varchar" (list 'list 40)
+        (list 'list "default" "foreign and nil stay literal data"))
+       (list 'list "foreign" "named_reference" (list 'list "id") "parent"
+        (list 'list "id") "cascade" "set null")))
+     (define expected (json_encode definitions))
+     (reduce (produceN 1001) (lambda (state index) (begin
+      (define actual (mysql_foreign_columns (concat "metadata_" index) definitions))
+      (list (+ (car state) 1) (and (cadr state) (equal? (json_encode actual) expected)))))
+      (list 0 true)))
+  max_time: 5
+  expect:
+    result:
+    - 1001
+    - true
+- name: An empty declaration list remains an empty declaration list
+  scm: (mysql_foreign_columns "empty" (list))
+  expect:
+    result: []
+cleanup: []

@@ -342,28 +342,35 @@ representation of SQL/parser NULL. Reserve explicit symbols before numbering
 so later declarations cannot collide with an earlier generated name. Native
 publication still owns schema-wide duplicate admission.
 https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html */
-(define mysql_foreign_columns (lambda (table_name definitions) (begin
-	(define prefix (concat table_name "_ibfk_"))
-	(define reserved (newsession))
-	(map definitions (lambda (definition) (match definition
-		((symbol list) "foreign" name _columns _parent _references _update _delete)
-		(if (string? name) (match name
-			(regex "(?is)^(.*)_ibfk_([1-9][0-9]*)$" _ table number)
-			(if (equal?? table table_name) (reserved number true) nil)
-			_ nil) nil)
-		_ nil)))
-	(define available (lambda (number)
-		(if (reserved (concat number)) (available (+ number 1)) number)))
-	(define result (reduce definitions (lambda (state definition) (match definition
-		((symbol list) "foreign" name columns parent references update_mode delete_mode)
-		(if (nil? name) (begin
-			(define number (available (car state)))
-			(list (+ number 1) (cons
-				(list 'list "foreign" (concat prefix number) columns parent references update_mode delete_mode)
-				(cadr state))))
-			(list (car state) (cons definition (cadr state))))
-		_ (list (car state) (cons definition (cadr state))))) (list 1 '())))
-	(reverse (cadr result)))))
+(define mysql_foreign_columns (lambda (table_name definitions)
+	(if (nil? (find definitions (lambda (definition) (match definition
+		((symbol list) "foreign" name _columns _parent _references _update _delete) (nil? name)
+		_ false)) nil))
+		/* Without an omitted symbol, preserve the declarations without allocating
+		a numbering directory or copying the complete list. */
+		definitions
+		(begin
+			(define prefix (concat table_name "_ibfk_"))
+			(define reserved (newsession))
+			(map definitions (lambda (definition) (match definition
+				((symbol list) "foreign" name _columns _parent _references _update _delete)
+				(if (string? name) (match name
+					(regex "(?is)^(.*)_ibfk_([1-9][0-9]*)$" _ table number)
+					(if (equal?? table table_name) (reserved number true) nil)
+					_ nil) nil)
+				_ nil)))
+			(define available (lambda (number)
+				(if (reserved (concat number)) (available (+ number 1)) number)))
+			(define result (reduce definitions (lambda (state definition) (match definition
+				((symbol list) "foreign" name columns parent references update_mode delete_mode)
+				(if (nil? name) (begin
+					(define number (available (car state)))
+					(list (+ number 1) (cons
+						(list 'list "foreign" (concat prefix number) columns parent references update_mode delete_mode)
+						(cadr state))))
+					(list (car state) (cons definition (cadr state))))
+				_ (list (car state) (cons definition (cadr state))))) (list 1 '())))
+			(reverse (cadr result))))))
 
 (define parse_sql (lambda (schema s policy planning_session tx) (begin
 	(define parse_started_ns (nanotime))
