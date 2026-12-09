@@ -872,6 +872,7 @@ func utf16Prefix(text string, limit int64) string {
 }
 
 func init_strings() {
+	initUTF8Prefix()
 	initNumericFormatting()
 	initTextSearch()
 	init_uuid()
