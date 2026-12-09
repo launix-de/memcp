@@ -7,31 +7,29 @@ metadata:
 setup: []
 test_cases:
 - name: Current catalog owns preparation reuse despite an incomplete saved receipt
-  scm: |
-    (begin
-      (define block (lambda (relation value)
-        (make_query_block "memcp-tests"
-          (if (nil? relation) (list) (list (list "s" "memcp-tests" relation false true nil)))
-          (list "value" value) true (list) nil (list) nil nil (list) (list) (list))))
-      (define make_stage (lambda (id input facts)
-        (make_group_stage id input (list) (list 1) (list (list 1 '+ 0))
-          nil (list "value" 1) (list) nil nil facts)))
-      (define leaf (make_stage "resolved-leaf" (block nil 1) (list)))
-      (define input (block (make_stage_output_relation "resolved-leaf") 1))
-      (define parent (make_stage "parent" input
-        (list (list 'lowering_catalog (make_lowering_catalog (list))))))
-      (define prepared (make_stage "parent" input (list)))
-      (define actual (list parent leaf))
-      (define volatile_leaf (make_stage "resolved-leaf" (block nil (list 'uuid)) (list)))
-      (define fresh (list parent volatile_leaf))
-      (define other (make_stage "independent" input (list)))
-      (list (invocation_group_stage? (group_stage_lowering_catalog parent) parent)
-        (invocation_group_stage? actual parent)
-        (count (stages_without_prepare_backbones actual (list parent) (list prepared)))
-        (invocation_group_stage? fresh parent)
-        (count (stages_without_prepare_backbones fresh (list parent) (list other)))))
+  scm: "(begin\n  (define block (lambda (relation value)\n    (make_query_block \"\
+    memcp-tests\"\n      (if (nil? relation) (list) (list (list \"s\" \"memcp-tests\"\
+    \ relation false true nil)))\n      (list \"value\" value) true (list) nil (list)\
+    \ nil nil (list) (list) (list))))\n  (define make_stage (lambda (id input facts)\n\
+    \    (make_group_stage id input (list) (list 1) (list (list 1 '+ 0))\n      nil\
+    \ (list \"value\" 1) (list) nil nil facts)))\n  (define leaf (make_stage \"resolved-leaf\"\
+    \ (block nil 1) (list)))\n  (define input (block (make_stage_output_relation \"\
+    resolved-leaf\") 1))\n  (define parent (make_stage \"parent\" input\n    (list\
+    \ (list 'lowering_catalog (make_lowering_catalog (list))))))\n  (define prepared\
+    \ (make_stage \"parent\" input (list)))\n  (define actual (list parent leaf))\n\
+    \  (define volatile_leaf (make_stage \"resolved-leaf\" (block nil (list 'uuid))\
+    \ (list)))\n  (define fresh (list parent volatile_leaf))\n  (define other (make_stage\
+    \ \"independent\" input (list)))\n  (list (invocation_group_stage? (group_stage_lowering_catalog\
+    \ parent) parent)\n    (invocation_group_stage? actual parent)\n    (count (stages_without_prepare_backbones\
+    \ actual (list parent) (list prepared)))\n    (invocation_group_stage? fresh parent)\n\
+    \    (count (stages_without_prepare_backbones fresh (list parent) (list other)))))\n"
   expect:
-    result: [true, false, 0, true, 1]
+    result:
+    - true
+    - false
+    - 0
+    - true
+    - 1
 - name: Free callable runtime policy
   scm: (query_requires_fresh_invocation? (quote (__sql_runtime_policy 1 2 false)) nil false)
   expect:
@@ -447,5 +445,206 @@ test_cases:
     - true
     - false
     - true
+
+- name: A list-valued callee retains its actual free invocation input
+  scm: (query_expr_execution_input? (quote ((lambda (x) (list x (nth __sql_runtime_inputs 0))) 7)))
+  expect:
+    result: true
+- name: A list-valued callee keeps its own invocation-named parameter local
+  scm: (query_expr_execution_input? (quote ((lambda (__sql_runtime_inputs) (nth __sql_runtime_inputs 0)) (quote (7)))))
+  expect:
+    result: false
+- name: Quoted callable syntax does not retain an invocation input
+  scm: (query_expr_execution_input? (quote (quote ((lambda (x) (nth __sql_runtime_inputs 0)) 7))))
+  expect:
+    result: false
+- name: A list-valued callee preserves a distinct free policy beside a shadowed input
+  scm: (query_expr_execution_input? (quote ((lambda (__sql_runtime_inputs) (list __sql_runtime_inputs __sql_runtime_policy))
+    7)))
+  expect:
+    result: true
+- name: An ordinary nested callable keeps quoted operator names inert
+  scm: (query_expr_execution_input? (quote ((lambda (x) (list x (quote __sql_runtime_policy) (quote __sql_runtime_inputs)))
+    7)))
+  expect:
+    result: false
+
+- name: A local producer replacement invalidates only its own immutable catalog frame
+  scm: |-
+    (begin
+     (define stage (lambda (value) (make_group_stage "shadowed-input" (make_query_block "memcp-tests" (list) (list "value" value) true (list) nil (list) nil nil (list) (list) (list)) (list) (list 1) (list (list 1 '+ 0)) nil (list) (list) nil nil (list))))
+     (define pure (stage 1))
+     (define volatile (stage (list 'uuid)))
+     (define parent (make_indexed_lowering_catalog (list pure) nil))
+     (define child (lowering_catalog_with_local_stages parent (list volatile)))
+     (define block (make_query_block "memcp-tests" (list (list "output" "memcp-tests" (make_stage_output_relation "shadowed-input") false nil nil)) (list "value" 1) true (list) nil (list) nil nil (list) (list) (list)))
+     (list (query_result_reusable_using_stages? parent block) (query_result_reusable_using_stages? child block) (query_result_reusable_using_stages? parent block)))
+  expect:
+    result:
+    - true
+    - false
+    - true
+
+- name: The actual analyzed stage owns its self dependency before inherited receipts
+  scm: "(begin\n(define block (lambda (relation locals)\n (make_query_block \"memcp-tests\"\
+    \n  (if (nil? relation) (list) (list (list \"s\" \"memcp-tests\" relation false\
+    \ nil nil)))\n  (list \"value\" 1) true nil nil nil nil nil (list) locals (list))))\n\
+    (define stage (lambda (id input facts)\n (make_group_stage id input (list) (list)\
+    \ (list (list 1 '+ 0)) nil (list) (list) nil nil facts)))\n(define old (stage\
+    \ \"same\" (block nil (list)) (list)))\n(define inherited (make_indexed_lowering_catalog\
+    \ (list old) nil))\n(define actual (stage \"same\" (block (make_stage_output_relation\
+    \ \"same\") (list))\n (list (list 'lowering_catalog inherited))))\n(stage_result_reusable?\
+    \ actual)\n)"
+  expect:
+    result: false
+- name: A stale probe cannot replace the selected volatile dependency
+  scm: "(begin\n(define block (lambda (relation locals)\n (make_query_block \"memcp-tests\"\
+    \n  (if (nil? relation) (list) (list (list \"s\" \"memcp-tests\" relation false\
+    \ nil nil)))\n  (list \"value\" 1) true nil nil nil nil nil (list) locals (list))))\n\
+    (define stage (lambda (id input facts)\n (make_group_stage id input (list) (list)\
+    \ (list (list 1 '+ 0)) nil (list) (list) nil nil facts)))\n(define volatile (stage\
+    \ \"dep\"\n (make_query_block \"memcp-tests\" (list) (list \"value\" (list 'uuid))\
+    \ true nil nil nil nil nil (list) (list) (list)) (list)))\n(define stale (stage\
+    \ \"dep\" (block nil (list)) (list)))\n(define inherited (make_indexed_lowering_catalog\
+    \ (list volatile) nil))\n(define actual (stage \"consumer\" (block (make_stage_output_relation\
+    \ \"dep\") (list))\n (list (list 'lowering_catalog inherited) (list 'probe_catalog\
+    \ (list stale)))))\n(stage_result_reusable? actual)\n)"
+  expect:
+    result: false
+- name: An absent selected dependency still resolves through its probe declaration
+  scm: "(begin\n(define block (lambda (relation locals)\n (make_query_block \"memcp-tests\"\
+    \n  (if (nil? relation) (list) (list (list \"s\" \"memcp-tests\" relation false\
+    \ nil nil)))\n  (list \"value\" 1) true nil nil nil nil nil (list) locals (list))))\n\
+    (define stage (lambda (id input facts)\n (make_group_stage id input (list) (list)\
+    \ (list (list 1 '+ 0)) nil (list) (list) nil nil facts)))\n(define pure (stage\
+    \ \"dep\" (block nil (list)) (list)))\n(define volatile (stage \"dep\"\n (make_query_block\
+    \ \"memcp-tests\" (list) (list \"value\" (list 'uuid)) true nil nil nil nil nil\
+    \ (list) (list) (list)) (list)))\n(define inherited (make_indexed_lowering_catalog\
+    \ (list) nil))\n(map (list pure volatile) (lambda (dependency)\n (stage_result_reusable?\
+    \ (stage \"consumer\" (block (make_stage_output_relation \"dep\") (list))\n  (list\
+    \ (list 'lowering_catalog inherited) (list 'probe_catalog (list dependency)))))))\n\
+    )"
+  expect:
+    result:
+    - true
+    - false
+- name: Inner declarations retain their lexical shadow under an indexed eligibility
+    owner
+  scm: "(begin\n(define block (lambda (relation locals)\n (make_query_block \"memcp-tests\"\
+    \n  (if (nil? relation) (list) (list (list \"s\" \"memcp-tests\" relation false\
+    \ nil nil)))\n  (list \"value\" 1) true nil nil nil nil nil (list) locals (list))))\n\
+    (define stage (lambda (id input facts)\n (make_group_stage id input (list) (list)\
+    \ (list (list 1 '+ 0)) nil (list) (list) nil nil facts)))\n(define pure (stage\
+    \ \"dep\" (block nil (list)) (list)))\n(define volatile (stage \"dep\"\n (make_query_block\
+    \ \"memcp-tests\" (list) (list \"value\" (list 'uuid)) true nil nil nil nil nil\
+    \ (list) (list) (list)) (list)))\n(define inherited (make_indexed_lowering_catalog\
+    \ (list volatile) nil))\n(stage_result_reusable? (stage \"consumer\" (block (make_stage_output_relation\
+    \ \"dep\") (list pure))\n (list (list 'lowering_catalog inherited))))\n)"
+  expect:
+    result: true
+- name: Inherited eligibility dependencies retain their own declaring frame
+  scm: "(begin\n(define block (lambda (relation locals)\n (make_query_block \"memcp-tests\"\
+    \n  (if (nil? relation) (list) (list (list \"s\" \"memcp-tests\" relation false\
+    \ nil nil)))\n  (list \"value\" 1) true nil nil nil nil nil (list) locals (list))))\n\
+    (define stage (lambda (id input facts)\n (make_group_stage id input (list) (list)\
+    \ (list (list 1 '+ 0)) nil (list) (list) nil nil facts)))\n(define old (stage\
+    \ \"same\" (block nil (list)) (list)))\n(define dependency (stage \"external\"\
+    \ (block (make_stage_output_relation \"same\") (list)) (list)))\n(define inherited\
+    \ (make_indexed_lowering_catalog (list old dependency) nil))\n(define actual (stage\
+    \ \"same\" (block (make_stage_output_relation \"external\") (list))\n (list (list\
+    \ 'lowering_catalog inherited))))\n(stage_result_reusable? actual)\n)"
+  expect:
+    result: true
+
+- name: Inline query block uses its enclosing lambda input binding
+  scm: "(begin\n (define block (lambda (value stages facts)\n  (make_query_block \"memcp-tests\" (list) (list \"\
+    value\" value) true (list) nil (list) nil nil (list) stages facts)))\n (define stage (lambda (value)\n  (make_group_stage\
+    \ \"actual-producer\" (block value (list) (list)) (list) (list 1)\n   (list (list 1 '+ 0)) nil (list \"value\"\
+    \ 1) (list) nil nil (list))))\n(query_requires_fresh_invocation? (list 'lambda (list '__sql_runtime_inputs)\
+    \ (block '__sql_runtime_inputs (list) (list))) nil false))"
+  expect:
+    result: false
+- name: Inline query block keeps a genuinely free execution input
+  scm: "(begin\n (define block (lambda (value stages facts)\n  (make_query_block \"memcp-tests\" (list) (list \"\
+    value\" value) true (list) nil (list) nil nil (list) stages facts)))\n (define stage (lambda (value)\n  (make_group_stage\
+    \ \"actual-producer\" (block value (list) (list)) (list) (list 1)\n   (list (list 1 '+ 0)) nil (list \"value\"\
+    \ 1) (list) nil nil (list))))\n(query_requires_fresh_invocation? (list 'lambda (list 'other) (block '__sql_runtime_inputs\
+    \ (list) (list))) nil false))"
+  expect:
+    result: true
+- name: Inline query block follows prior lexical definition
+  scm: "(begin\n (define block (lambda (value stages facts)\n  (make_query_block \"memcp-tests\" (list) (list \"\
+    value\" value) true (list) nil (list) nil nil (list) stages facts)))\n (define stage (lambda (value)\n  (make_group_stage\
+    \ \"actual-producer\" (block value (list) (list)) (list) (list 1)\n   (list (list 1 '+ 0)) nil (list \"value\"\
+    \ 1) (list) nil nil (list))))\n(query_requires_fresh_invocation? (list 'begin (list 'define '__sql_runtime_inputs\
+    \ 7) (block '__sql_runtime_inputs (list) (list))) nil false))"
+  expect:
+    result: false
+- name: Inline query block uses its match arm binding
+  scm: "(begin\n (define block (lambda (value stages facts)\n  (make_query_block \"memcp-tests\" (list) (list \"\
+    value\" value) true (list) nil (list) nil nil (list) stages facts)))\n (define stage (lambda (value)\n  (make_group_stage\
+    \ \"actual-producer\" (block value (list) (list)) (list) (list 1)\n   (list (list 1 '+ 0)) nil (list \"value\"\
+    \ 1) (list) nil nil (list))))\n(query_requires_fresh_invocation? (list 'match (list 'quote (list 1)) (list 'list\
+    \ '__sql_runtime_inputs) (block '__sql_runtime_inputs (list) (list)) '_ false) nil false))"
+  expect:
+    result: false
+- name: Quoted complete query block is opaque to invocation analysis
+  scm: "(begin\n (define block (lambda (value stages facts)\n  (make_query_block \"memcp-tests\" (list) (list \"\
+    value\" value) true (list) nil (list) nil nil (list) stages facts)))\n (define stage (lambda (value)\n  (make_group_stage\
+    \ \"actual-producer\" (block value (list) (list)) (list) (list 1)\n   (list (list 1 '+ 0)) nil (list \"value\"\
+    \ 1) (list) nil nil (list))))\n(query_requires_fresh_invocation? (list 'quote (block '__sql_runtime_inputs (list)\
+    \ (list))) nil false))"
+  expect:
+    result: false
+- name: An inert declaration receipt does not read runtime inputs
+  scm: "(begin\n (define block (lambda (value stages facts)\n  (make_query_block \"memcp-tests\" (list) (list \"\
+    value\" value) true (list) nil (list) nil nil (list) stages facts)))\n (define stage (lambda (value)\n  (make_group_stage\
+    \ \"actual-producer\" (block value (list) (list)) (list) (list 1)\n   (list (list 1 '+ 0)) nil (list \"value\"\
+    \ 1) (list) nil nil (list))))\n(query_requires_fresh_invocation? (block 1 (list) (list (list 'stage_catalog\
+    \ (list (stage '__sql_runtime_inputs))))) nil false))"
+  expect:
+    result: false
+- name: An actual inline producer reads fresh execution inputs
+  scm: "(begin\n (define block (lambda (value stages facts)\n  (make_query_block \"memcp-tests\" (list) (list \"\
+    value\" value) true (list) nil (list) nil nil (list) stages facts)))\n (define stage (lambda (value)\n  (make_group_stage\
+    \ \"actual-producer\" (block value (list) (list)) (list) (list 1)\n   (list (list 1 '+ 0)) nil (list \"value\"\
+    \ 1) (list) nil nil (list))))\n(query_requires_fresh_invocation? (block 1 (list (stage '__sql_runtime_inputs))\
+    \ (list)) nil false))"
+  expect:
+    result: true
+- name: External producer keeps its own free input despite a caller lambda
+  scm: "(begin\n (define block (lambda (value stages facts)\n  (make_query_block \"memcp-tests\" (list) (list \"\
+    value\" value) true (list) nil (list) nil nil (list) stages facts)))\n (define stage (lambda (value)\n  (make_group_stage\
+    \ \"actual-producer\" (block value (list) (list)) (list) (list 1)\n   (list (list 1 '+ 0)) nil (list \"value\"\
+    \ 1) (list) nil nil (list))))\n(query_requires_fresh_invocation? (list 'lambda (list '__sql_runtime_inputs)\
+    \ (make_stage_output_relation \"actual-producer\")) (lambda (id) (if (equal? id \"actual-producer\") (stage\
+    \ '__sql_runtime_inputs) nil)) false))"
+  expect:
+    result: true
+- name: A closed external producer remains reusable
+  scm: "(begin\n (define block (lambda (value stages facts)\n  (make_query_block \"memcp-tests\" (list) (list \"\
+    value\" value) true (list) nil (list) nil nil (list) stages facts)))\n (define stage (lambda (value)\n  (make_group_stage\
+    \ \"actual-producer\" (block value (list) (list)) (list) (list 1)\n   (list (list 1 '+ 0)) nil (list \"value\"\
+    \ 1) (list) nil nil (list))))\n(query_requires_fresh_invocation? (make_stage_output_relation \"actual-producer\"\
+    ) (lambda (id) (if (equal? id \"actual-producer\") (stage 1) nil)) false))"
+  expect:
+    result: false
+- name: Inline producer retains the enclosing declaration lambda binding
+  scm: "(begin\n (define block (lambda (value stages facts)\n  (make_query_block \"memcp-tests\" (list) (list \"\
+    value\" value) true (list) nil (list) nil nil (list) stages facts)))\n (define stage (lambda (value)\n  (make_group_stage\
+    \ \"actual-producer\" (block value (list) (list)) (list) (list 1)\n   (list (list 1 '+ 0)) nil (list \"value\"\
+    \ 1) (list) nil nil (list))))\n(query_requires_fresh_invocation? (list 'lambda (list '__sql_runtime_inputs)\
+    \ (block (make_stage_output_relation \"actual-producer\") (list (stage '__sql_runtime_inputs)) (list))) nil\
+    \ false))"
+  expect:
+    result: false
+- name: Inline producer still rejects a free input under a different lambda binding
+  scm: "(begin\n (define block (lambda (value stages facts)\n  (make_query_block \"memcp-tests\" (list) (list \"\
+    value\" value) true (list) nil (list) nil nil (list) stages facts)))\n (define stage (lambda (value)\n  (make_group_stage\
+    \ \"actual-producer\" (block value (list) (list)) (list) (list 1)\n   (list (list 1 '+ 0)) nil (list \"value\"\
+    \ 1) (list) nil nil (list))))\n(query_requires_fresh_invocation? (list 'lambda (list 'other) (block (make_stage_output_relation\
+    \ \"actual-producer\") (list (stage '__sql_runtime_inputs)) (list))) nil false))"
+  expect:
+    result: true
 
 cleanup: []
