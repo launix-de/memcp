@@ -7496,14 +7496,12 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 									(not (equal? (coalesceNil (declaration "DefaultName") "") ""))
 									(declaration "DefaultDeferred"))
 									(error "DROP COLUMN requires its DEFAULT constraint to be removed first: " col)
-									(list 'altertable (list 'table database false name false 'tx)
-										(if ifexists "drop_if_exists" "drop") col 'tx
-										(list 'quote (sql_column_input_recipe declaration)) true))
+									(list 'tsql_drop_column (list 'table database false name false 'tx) col (if ifexists true false)
+										(list 'quote (sql_column_input_recipe declaration)) 'tx))
 								/* The preceding action may ADD this name. Keep SQL's
 								no-DEFAULT policy as an explicit native input witness. */
-								(list 'altertable (list 'table database false name false 'tx)
-									(if ifexists "drop_if_exists" "drop") col 'tx
-									(list 'quote (list nil "" "" false)) true)))))))))
+								(list 'tsql_drop_column (list 'table database false name false 'tx) col (if ifexists true false)
+									(list 'quote (list nil "" "" false)) 'tx)))))))))
 			(parser '(tsql_keyword_drop tsql_keyword_constraint
 				(define ifexists (? tsql_keyword_if tsql_keyword_exists))
 				(define keys (+ tsql_identifier ",")))

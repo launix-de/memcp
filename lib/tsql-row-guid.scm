@@ -52,3 +52,14 @@ there is no preliminary table-wide scan whose result could race publication. */
 		(list "tsql.rowguidcol" true
 			(list (declaration "RawType") (coalesceNil (declaration "Dimensions") '())
 				(declaration "Null") (coalesceNil (declaration "Collation") ""))) tx))))
+
+/* A dropped SQL column also retires this frontend's marker. Compose the
+existing native property removal and column retirement under one statement:
+a later key/dependency refusal must restore the marker with its predecessor.
+Other native properties and their admission rules remain untouched. */
+(define tsql_drop_column (lambda (target name ifexists input tx)
+	(with_schema_mutation (list target) tx (lambda (tx) (begin
+		(define declaration (show target "column" name true tx))
+		(if (tsql_row_guid_column? declaration)
+			(altercolumn target (sql_column_storage_name declaration) "drop_property" "tsql.rowguidcol" tx) true)
+		(altertable target (if ifexists "drop_if_exists" "drop") name tx input true))))))

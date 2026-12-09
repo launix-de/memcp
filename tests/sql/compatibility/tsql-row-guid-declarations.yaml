@@ -219,3 +219,178 @@ test_cases:
   scm: |
     (not (((show (table "memcp-tests" false "row_guid_added" false nil) "column" "replacement" false) "Properties") "tsql.rowguidcol"))
   expect: {result: true}
+- name: Marked column DROP rewinds with its same Original savepoint
+  tds:
+    statements:
+    - sql: DROP TABLE IF EXISTS row_guid_drop_owned
+    - sql: CREATE TABLE row_guid_drop_owned(id INT PRIMARY KEY,guid UNIQUEIDENTIFIER ROWGUIDCOL NULL,payload INT)
+    - sql: INSERT row_guid_drop_owned VALUES(1,'00000000-0000-0000-0000-000000000001',11),(2,NULL,22)
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: SAVE TRANSACTION before_drop
+    - connection: owner
+      sql: ALTER TABLE row_guid_drop_owned DROP COLUMN guid
+    - connection: owner
+      sql: SELECT id,payload,COL_LENGTH(N'row_guid_drop_owned',N'guid') AS removed FROM row_guid_drop_owned ORDER BY id
+      expect:
+        data:
+        - id: 1
+          payload: 11
+          removed: null
+        - id: 2
+          payload: 22
+          removed: null
+    - connection: owner
+      sql: ROLLBACK TRANSACTION before_drop
+    - connection: owner
+      sql: SELECT id,guid,payload FROM row_guid_drop_owned ORDER BY id
+      expect:
+        data:
+        - id: 1
+          guid:
+            binary_hex: '00000000000000000000000000000001'
+          payload: 11
+        - id: 2
+          guid: null
+          payload: 22
+    - connection: owner
+      sql: COMMIT TRANSACTION
+- name: Savepoint restoration returns the actual marker declaration
+  scm: (begin (define column (show (table "memcp-tests" false "row_guid_drop_owned" false nil) "column" "guid" false)) (and (equal? (column "RawType") "UNIQUEIDENTIFIER") ((column "Properties") "tsql.rowguidcol")))
+  expect:
+    result: true
+- name: Marked column DROP commits with the same Original
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: ALTER TABLE row_guid_drop_owned DROP COLUMN guid
+    - connection: owner
+      sql: COMMIT TRANSACTION
+    - sql: SELECT id,payload FROM row_guid_drop_owned ORDER BY id
+      expect:
+        data:
+        - id: 1
+          payload: 11
+        - id: 2
+          payload: 22
+- name: Marked retirement uses the existing real restart boundary
+  syntax: mysql
+  sql: SHUTDOWN
+  restart_timeout: 60
+  expect:
+    rows: 0
+- name: Committed marked retirement and untouched payload survive restart
+  sql: SELECT id,payload,COL_LENGTH(N'row_guid_drop_owned',N'guid') AS removed FROM row_guid_drop_owned ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      payload: 11
+      removed: null
+    - id: 2
+      payload: 22
+      removed: null
+- name: Retired marker does not prevent a fresh nullable marker declaration
+  sql: ALTER TABLE row_guid_drop_owned ADD replacement UNIQUEIDENTIFIER ROWGUIDCOL NULL
+  expect:
+    rows: 0
+- name: Fresh marker keeps historical rows and its independent declaration
+  sql: SELECT id,replacement,payload FROM row_guid_drop_owned ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      replacement: null
+      payload: 11
+    - id: 2
+      replacement: null
+      payload: 22
+- name: Native key dependency still rejects a marked column DROP
+  setup:
+  - sql: DROP TABLE IF EXISTS row_guid_drop_key
+  - sql: CREATE TABLE row_guid_drop_key(id INT PRIMARY KEY,guid UNIQUEIDENTIFIER ROWGUIDCOL NOT NULL UNIQUE)
+  - sql: INSERT row_guid_drop_key VALUES(1,'00000000-0000-0000-0000-000000000001')
+  sql: ALTER TABLE row_guid_drop_key DROP COLUMN guid
+  expect:
+    error: true
+    contains: column retirement is required by a native key
+- name: Failed dependency retirement restores its actual marker
+  scm: (begin (define column (show (table "memcp-tests" false "row_guid_drop_key" false nil) "column" "guid" false)) (and (equal? (column "RawType") "UNIQUEIDENTIFIER") ((column "Properties") "tsql.rowguidcol")))
+  expect:
+    result: true
+- name: Failed marked DROP preserves full row values and native key enforcement
+  sql: SELECT id,guid FROM row_guid_drop_key
+  expect:
+    rows: 1
+    data:
+    - id: 1
+      guid: 00000000-0000-0000-0000-000000000001
+- name: Failed marked DROP never relaxes the retained unique key
+  sql: INSERT row_guid_drop_key VALUES(2,'00000000-0000-0000-0000-000000000001')
+  expect:
+    error: true
+- name: Marked retirement fixture cleanup original
+  sql: DROP TABLE row_guid_drop_owned
+- name: Marked retirement fixture cleanup key
+  sql: DROP TABLE row_guid_drop_key
+- name: Unrelated native properties still reject marked retirement before effects
+  setup:
+  - sql: DROP TABLE IF EXISTS row_guid_drop_property
+  - sql: CREATE TABLE row_guid_drop_property(id INT PRIMARY KEY,guid UNIQUEIDENTIFIER ROWGUIDCOL NULL)
+  - sql: INSERT row_guid_drop_property VALUES(1,'00000000-0000-0000-0000-000000000001')
+  - scm: (altercolumn (table "memcp-tests" false "row_guid_drop_property" false nil) "guid" "properties" (list "tsql.rowguidcol" true "client.marker" 7))
+  sql: ALTER TABLE row_guid_drop_property DROP COLUMN guid
+  expect:
+    error: true
+    contains: column retirement requires an ordinary stored column
+- name: Failed property admission restores both marker and unrelated property
+  scm: (begin (define column (show (table "memcp-tests" false "row_guid_drop_property" false nil) "column" "guid" false)) (and ((column "Properties") "tsql.rowguidcol") (equal? ((column "Properties") "client.marker") 7)))
+  expect:
+    result: true
+- name: Declared DEFAULT policy refuses DROP without retiring the row marker
+  setup:
+  - sql: DROP TABLE IF EXISTS row_guid_drop_default
+  - sql: CREATE TABLE row_guid_drop_default(id INT PRIMARY KEY,guid UNIQUEIDENTIFIER ROWGUIDCOL NOT NULL DEFAULT('00000000-0000-0000-0000-000000000001'))
+  - sql: INSERT row_guid_drop_default(id) VALUES(1)
+  sql: ALTER TABLE row_guid_drop_default DROP COLUMN guid
+  expect:
+    error: true
+    contains: DROP COLUMN requires its DEFAULT constraint to be removed first
+- name: Default refusal preserves its scalar and complete marker declaration
+  sql: SELECT id,guid FROM row_guid_drop_default
+  expect:
+    rows: 1
+    data:
+    - id: 1
+      guid: 00000000-0000-0000-0000-000000000001
+- name: Foreign dependency refuses marked column retirement atomically
+  setup:
+  - sql: DROP TABLE IF EXISTS row_guid_drop_foreign
+  - sql: DROP TABLE IF EXISTS row_guid_drop_parent
+  - sql: CREATE TABLE row_guid_drop_parent(guid UNIQUEIDENTIFIER PRIMARY KEY)
+  - sql: INSERT row_guid_drop_parent VALUES('00000000-0000-0000-0000-000000000001')
+  - sql: CREATE TABLE row_guid_drop_foreign(id INT PRIMARY KEY,guid UNIQUEIDENTIFIER ROWGUIDCOL NULL,CONSTRAINT fk_guid_retire FOREIGN KEY(guid) REFERENCES row_guid_drop_parent(guid))
+  - sql: INSERT row_guid_drop_foreign VALUES(1,'00000000-0000-0000-0000-000000000001')
+  sql: ALTER TABLE row_guid_drop_foreign DROP COLUMN guid
+  expect:
+    error: true
+    contains: column retirement is required by a native foreign key
+- name: Foreign refusal restores marker and values
+  scm: (begin (define column (show (table "memcp-tests" false "row_guid_drop_foreign" false nil) "column" "guid" false)) (and (equal? (column "RawType") "UNIQUEIDENTIFIER") ((column "Properties") "tsql.rowguidcol")))
+  expect:
+    result: true
+- name: Foreign refusal retains the actual constraint enforcement
+  sql: INSERT row_guid_drop_foreign VALUES(2,'00000000-0000-0000-0000-000000000002')
+  expect:
+    error: true
+- name: Marked dependency fixture cleanup row_guid_drop_property
+  sql: DROP TABLE row_guid_drop_property
+- name: Marked dependency fixture cleanup row_guid_drop_default
+  sql: DROP TABLE row_guid_drop_default
+- name: Marked dependency fixture cleanup row_guid_drop_foreign
+  sql: DROP TABLE row_guid_drop_foreign
+- name: Marked dependency fixture cleanup row_guid_drop_parent
+  sql: DROP TABLE row_guid_drop_parent
