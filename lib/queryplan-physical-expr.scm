@@ -10519,7 +10519,7 @@ empty subset from an unresolved/ambiguous caller coordinate. */
 		(if insensitive (quote insensitive) (quote exact))
 		(if (and insensitive (string? alias)) (toLower alias) alias))))
 
-(define probe_stage_alias_index_using_graph (lambda (stages dependency_graph sources consumers driver_sources default_alias driver_condition)
+(define probe_stage_alias_index_using_graph (lambda (stages dependency_graph sources consumers driver_sources default_alias driver_condition planning_session)
 	(begin
 		(define entries (filter (map (coalesceNil sources '()) (lambda (src)
 			(begin
@@ -10561,12 +10561,14 @@ empty subset from an unresolved/ambiguous caller coordinate. */
 						(stage_fixed_lookup_domain? stages stage driver_sources default_alias driver_condition))
 						(group_stage_with_facts stage (qassoc_set (gs_facts stage) (quote fixed_lookup_domain) true))
 						stage))
-					(define marker_stage (if direct
+					/* The marker consumes its source leaf before the full catalog pass.
+					Retain the compiling owner here for physical decisions and overrides. */
+					(define marker_stage (group_stage_with_physical_planning_session (if direct
 						stage
 						(group_stage_with_facts fixed_stage
 							(qassoc_set
 								(qassoc_set (gs_facts fixed_stage) (quote probe_catalog) probe_catalog)
-								(quote promoted_probe) true))))
+								(quote promoted_probe) true))) planning_session))
 					(define index_entry (list marker_stage (if direct
 						(list marker_stage)
 						(get_assoc closures (logical_stage_key stage)))))
@@ -10579,9 +10581,9 @@ empty subset from an unresolved/ambiguous caller coordinate. */
 						with_exact
 						(set_assoc with_exact insensitive_key index_entry))))) '()))))
 
-(define probe_stage_alias_index (lambda (stages sources consumers)
+(define probe_stage_alias_index (lambda (stages sources consumers planning_session)
 	(probe_stage_alias_index_using_graph
-		stages (stage_dependency_graph stages) sources consumers '() nil true)))
+		stages (stage_dependency_graph stages) sources consumers '() nil true planning_session)))
 
 (define probe_stage_entry_for_alias_using_index (lambda (index default_alias tblvar tbl_ignorecase)
 	(get_assoc index
@@ -10655,7 +10657,7 @@ empty subset from an unresolved/ambiguous caller coordinate. */
 
 (define rewrite_scalar_first_probe_expr (lambda (stages sources default_alias expr)
 	(rewrite_scalar_first_probe_expr_using_index stages
-		(probe_stage_alias_index stages sources nil) default_alias expr)))
+		(probe_stage_alias_index stages sources nil (lowering_catalog_planning_session stages)) default_alias expr)))
 
 (define rewrite_scalar_first_probe_fields_using_index (lambda (stages index default_alias fields)
 	(map_assoc (coalesceNil fields '()) (lambda (_title expr)

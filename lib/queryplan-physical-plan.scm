@@ -1472,7 +1472,7 @@ of the same canonical producer remains a genuine relational consumer. */
 					(partitioned_stage_output_sources stages selected_probe_sources)
 					'())))
 		(define probe_index (probe_stage_alias_index_using_graph
-			stages dependency_graph probe_sources consumers sources default_alias (qb_where block)))
+			stages dependency_graph probe_sources consumers sources default_alias (qb_where block) planning_session))
 		(define rewritten_sources (rewrite_retained_probe_source_relations stages probe_index default_alias
 			(rewrite_scalar_first_probe_sources_using_index stages
 				(map sources (lambda (source) (if (contains? binding_aliases (source_alias source))
@@ -1542,23 +1542,26 @@ from silently overriding the physical planner. */
 					(partitioned_stage_output_sources stages probe_sources)
 					'())))
 		(define default_alias (qassoc_get (qb_facts block) (quote default_alias) (if (empty_list? sources) nil (source_alias (car sources)))))
-		(define rewritten_sources (rewrite_retained_probe_source_relations stages
-			(probe_stage_alias_index stages selected_probe_sources (query_block_probe_consumers block)) default_alias
-			(rewrite_scalar_first_probe_sources_using stages sources selected_probe_sources default_alias)))
+		/* One selected-probe directory owns every rewritten consumer, including
+		its compile context. Rebuilding per expression would lose that owner. */
+		(define probe_index (probe_stage_alias_index stages selected_probe_sources
+			(query_block_probe_consumers block) (planner_context_session (qb_facts block))))
+		(define rewritten_sources (rewrite_retained_probe_source_relations stages probe_index default_alias
+			(rewrite_scalar_first_probe_sources_using_index stages sources probe_index default_alias)))
 		(make_query_block
 			(qb_schema block)
 			/* probe_sources is the caller's already costed and semantics-checked
 			selection. Do not rerun the unbounded cache heuristic while removing it. */
 			(sources_without_probe_outputs rewritten_sources selected_probe_sources)
-			(rewrite_scalar_first_probe_fields stages selected_probe_sources default_alias (qb_fields block))
-			(rewrite_scalar_first_probe_expr stages selected_probe_sources default_alias (qb_where block))
+			(rewrite_scalar_first_probe_fields_using_index stages probe_index default_alias (qb_fields block))
+			(rewrite_scalar_first_probe_expr_using_index stages probe_index default_alias (qb_where block))
 			(map (qb_group block) (lambda (key)
-				(rewrite_scalar_first_probe_expr stages selected_probe_sources default_alias key)))
-			(rewrite_scalar_first_probe_expr stages selected_probe_sources default_alias (qb_having block))
-			(rewrite_scalar_first_probe_order stages selected_probe_sources default_alias (qb_order block))
+				(rewrite_scalar_first_probe_expr_using_index stages probe_index default_alias key)))
+			(rewrite_scalar_first_probe_expr_using_index stages probe_index default_alias (qb_having block))
+			(rewrite_scalar_first_probe_order_using_index stages probe_index default_alias (qb_order block))
 			(qb_limit block)
 			(qb_offset block)
-			(rewrite_scalar_first_probe_fields stages selected_probe_sources default_alias (qb_hidden block))
+			(rewrite_scalar_first_probe_fields_using_index stages probe_index default_alias (qb_hidden block))
 			(qb_stages block)
 			(join_optimizer_facts_without_aliases
 				(qassoc_set
@@ -1571,6 +1574,7 @@ from silently overriding the physical planner. */
 
 /* Consumption facts retain earlier stage IDs too. A particular source was
 consumed only when its actual alias also disappeared from this block. */
+
 (define consumed_probe_sources_for_block (lambda (block sources)
 	(begin
 		(define consumed (qassoc_get (qb_facts block) 'consumed_probe_stage_ids '()))
