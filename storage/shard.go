@@ -1532,12 +1532,20 @@ func (t *storageShard) UpdateFunction(idx uint32, withTrigger bool, alreadyLocke
 	}
 }
 
-// sameUpdateValue keeps Scheme's useful numeric/coercive equality while
-// preserving SQL NULL as a distinct stored value. In particular, NULL -> 0 is
-// a real row change even though (equal? nil 0) is true in Scheme.
+// sameUpdateValue decides whether an already prepared native scalar can be
+// discarded, not whether two SQL operands compare equal. Frontends own casts
+// and declared types before this boundary. Coercion here would lose assigned
+// text, integer precision, floating signs or date formatting. Physical string
+// encodings still compare by their byte value without forcing a replacement.
 func sameUpdateValue(a, b scm.Scmer) bool {
-	if a.IsNil() || b.IsNil() {
-		return a.IsNil() && b.IsNil()
+	if a.GetTag() != b.GetTag() && !(a.IsString() && b.IsString()) {
+		return false
+	}
+	if a.IsDate() {
+		return a.Int() == b.Int() && a.DateNanosecond() == b.DateNanosecond() && a.DateZone() == b.DateZone()
+	}
+	if a.IsFloat() {
+		return math.Float64bits(a.Float()) == math.Float64bits(b.Float())
 	}
 	return scm.Equal(a, b)
 }
