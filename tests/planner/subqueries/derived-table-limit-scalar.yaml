@@ -2007,6 +2007,204 @@ test_cases:
     - sql: UPDATE dtl_window_input SET id=70 WHERE id=7
     cleanup: *id001
 
+  # Full derived windows precede outer predicates and scalar consumers.
+  - name: MYSQL limited derived ordering precedes outer existence filtering
+    syntax: mysql
+    sql: SELECT x.ID,x.latest FROM (SELECT m.ID,COALESCE((SELECT h.val FROM dtl_hist h WHERE h.parent=m.ID ORDER BY
+      h.ts DESC LIMIT 1),0) AS latest FROM dtl_main m LEFT JOIN dtl_ref r ON r.ID=m.category ORDER BY (SELECT h.val
+      FROM dtl_hist h WHERE h.parent=m.ID ORDER BY h.ts DESC LIMIT 1) DESC,m.ID DESC LIMIT 1) x WHERE NOT EXISTS(SELECT
+      1 FROM dtl_hist blocked WHERE blocked.parent=x.ID AND blocked.val=300)
+    expect:
+      rows: 0
+      data: []
+  - name: MYSQL limited derived OFFSET is applied once before outer filtering
+    syntax: mysql
+    sql: SELECT x.ID,x.latest FROM (SELECT m.ID,COALESCE((SELECT h.val FROM dtl_hist h WHERE h.parent=m.ID ORDER BY
+      h.ts DESC LIMIT 1),0) AS latest FROM dtl_main m LEFT JOIN dtl_ref r ON r.ID=m.category ORDER BY (SELECT h.val
+      FROM dtl_hist h WHERE h.parent=m.ID ORDER BY h.ts DESC LIMIT 1) DESC,m.ID DESC LIMIT 1 OFFSET 1) x WHERE NOT
+      EXISTS(SELECT 1 FROM dtl_hist blocked WHERE blocked.parent=x.ID AND blocked.val=300)
+    expect:
+      rows: 1
+      data:
+      - ID: 1
+        latest: 200
+  - name: MYSQL empty limited FROM relation contributes no tuple
+    syntax: mysql
+    sql: SELECT x.ID FROM (SELECT m.ID FROM dtl_main m WHERE m.ID<0 ORDER BY m.ID DESC LIMIT 1) x
+    expect:
+      rows: 0
+      data: []
+  - name: MYSQL empty limited LEFT operand preserves outer rows
+    syntax: mysql
+    sql: SELECT m.ID,x.ID AS picked FROM dtl_main m LEFT JOIN (SELECT m.ID FROM dtl_main m WHERE m.ID<0 ORDER BY m.ID
+      DESC LIMIT 1) x ON x.ID=m.ID ORDER BY m.ID
+    expect:
+      rows: 2
+      data:
+      - ID: 1
+        picked: null
+      - ID: 2
+        picked: null
+  - name: MYSQL actual limited NULL row remains a row
+    syntax: mysql
+    sql: SELECT x.value FROM (SELECT NULL AS value FROM dtl_main m ORDER BY m.ID DESC LIMIT 1) x
+    expect:
+      rows: 1
+      data:
+      - value: null
+  - name: MYSQL two distinct derived windows retain their own offsets
+    syntax: mysql
+    sql: SELECT z.ID FROM (SELECT y.ID FROM (SELECT m.ID FROM dtl_main m ORDER BY m.ID DESC LIMIT 1 OFFSET 1) y ORDER
+      BY y.ID DESC LIMIT 1) z
+    expect:
+      rows: 1
+      data:
+      - ID: 1
+  - name: PSQL limited derived ordering precedes outer existence filtering
+    syntax: psql
+    sql: SELECT x.ID,x.latest FROM (SELECT m.ID,COALESCE((SELECT h.val FROM dtl_hist h WHERE h.parent=m.ID ORDER BY
+      h.ts DESC LIMIT 1),0) AS latest FROM dtl_main m LEFT JOIN dtl_ref r ON r.ID=m.category ORDER BY (SELECT h.val
+      FROM dtl_hist h WHERE h.parent=m.ID ORDER BY h.ts DESC LIMIT 1) DESC,m.ID DESC LIMIT 1) x WHERE NOT EXISTS(SELECT
+      1 FROM dtl_hist blocked WHERE blocked.parent=x.ID AND blocked.val=300)
+    expect:
+      rows: 0
+      data: []
+  - name: PSQL limited derived OFFSET is applied once before outer filtering
+    syntax: psql
+    sql: SELECT x.ID,x.latest FROM (SELECT m.ID,COALESCE((SELECT h.val FROM dtl_hist h WHERE h.parent=m.ID ORDER BY
+      h.ts DESC LIMIT 1),0) AS latest FROM dtl_main m LEFT JOIN dtl_ref r ON r.ID=m.category ORDER BY (SELECT h.val
+      FROM dtl_hist h WHERE h.parent=m.ID ORDER BY h.ts DESC LIMIT 1) DESC,m.ID DESC LIMIT 1 OFFSET 1) x WHERE NOT
+      EXISTS(SELECT 1 FROM dtl_hist blocked WHERE blocked.parent=x.ID AND blocked.val=300)
+    expect:
+      rows: 1
+      data:
+      - ID: 1
+        latest: 200
+  - name: PSQL empty limited FROM relation contributes no tuple
+    syntax: psql
+    sql: SELECT x.ID FROM (SELECT m.ID FROM dtl_main m WHERE m.ID<0 ORDER BY m.ID DESC LIMIT 1) x
+    expect:
+      rows: 0
+      data: []
+  - name: PSQL empty limited LEFT operand preserves outer rows
+    syntax: psql
+    sql: SELECT m.ID,x.ID AS picked FROM dtl_main m LEFT JOIN (SELECT m.ID FROM dtl_main m WHERE m.ID<0 ORDER BY m.ID
+      DESC LIMIT 1) x ON x.ID=m.ID ORDER BY m.ID
+    expect:
+      rows: 2
+      data:
+      - ID: 1
+        picked: null
+      - ID: 2
+        picked: null
+  - name: PSQL actual limited NULL row remains a row
+    syntax: psql
+    sql: SELECT x.value FROM (SELECT NULL AS value FROM dtl_main m ORDER BY m.ID DESC LIMIT 1) x
+    expect:
+      rows: 1
+      data:
+      - value: null
+  - name: PSQL two distinct derived windows retain their own offsets
+    syntax: psql
+    sql: SELECT z.ID FROM (SELECT y.ID FROM (SELECT m.ID FROM dtl_main m ORDER BY m.ID DESC LIMIT 1 OFFSET 1) y ORDER
+      BY y.ID DESC LIMIT 1) z
+    expect:
+      rows: 1
+      data:
+      - ID: 1
+  - name: TSQL limited derived ordering precedes outer existence filtering
+    syntax: tsql
+    sql: SELECT x.ID,x.latest FROM (SELECT TOP 1 m.ID,COALESCE((SELECT h.val FROM dtl_hist h WHERE h.parent=m.ID ORDER
+      BY h.ts DESC OFFSET 0 ROWS FETCH NEXT 1 ROWS ONLY),0) AS latest FROM dtl_main m LEFT JOIN dtl_ref r ON r.ID=m.category
+      ORDER BY (SELECT h.val FROM dtl_hist h WHERE h.parent=m.ID ORDER BY h.ts DESC OFFSET 0 ROWS FETCH NEXT 1 ROWS
+      ONLY) DESC,m.ID DESC) x WHERE NOT EXISTS(SELECT 1 FROM dtl_hist blocked WHERE blocked.parent=x.ID AND blocked.val=300)
+    expect:
+      rows: 0
+      data: []
+  - name: TSQL limited derived OFFSET is applied once before outer filtering
+    syntax: tsql
+    sql: SELECT x.ID,x.latest FROM (SELECT m.ID,COALESCE((SELECT h.val FROM dtl_hist h WHERE h.parent=m.ID ORDER BY
+      h.ts DESC OFFSET 0 ROWS FETCH NEXT 1 ROWS ONLY),0) AS latest FROM dtl_main m LEFT JOIN dtl_ref r ON r.ID=m.category
+      ORDER BY (SELECT h.val FROM dtl_hist h WHERE h.parent=m.ID ORDER BY h.ts DESC OFFSET 0 ROWS FETCH NEXT 1 ROWS
+      ONLY) DESC,m.ID DESC OFFSET 1 ROWS FETCH NEXT 1 ROWS ONLY) x WHERE NOT EXISTS(SELECT 1 FROM dtl_hist blocked
+      WHERE blocked.parent=x.ID AND blocked.val=300)
+    expect:
+      rows: 1
+      data:
+      - ID: 1
+        latest: 200
+  - name: TSQL empty limited FROM relation contributes no tuple
+    syntax: tsql
+    sql: SELECT x.ID FROM (SELECT TOP 1 m.ID FROM dtl_main m WHERE m.ID<0 ORDER BY m.ID DESC) x
+    expect:
+      rows: 0
+      data: []
+  - name: TSQL empty limited LEFT operand preserves outer rows
+    syntax: tsql
+    sql: SELECT m.ID,x.ID AS picked FROM dtl_main m LEFT JOIN (SELECT TOP 1 m.ID FROM dtl_main m WHERE m.ID<0 ORDER
+      BY m.ID DESC) x ON x.ID=m.ID ORDER BY m.ID
+    expect:
+      rows: 2
+      data:
+      - ID: 1
+        picked: null
+      - ID: 2
+        picked: null
+  - name: TSQL actual limited NULL row remains a row
+    syntax: tsql
+    sql: SELECT x.value FROM (SELECT TOP 1 NULL AS value FROM dtl_main m ORDER BY m.ID DESC) x
+    expect:
+      rows: 1
+      data:
+      - value: null
+  - name: TSQL two distinct derived windows retain their own offsets
+    syntax: tsql
+    sql: SELECT z.ID FROM (SELECT TOP 1 y.ID FROM (SELECT m.ID FROM dtl_main m ORDER BY m.ID DESC OFFSET 1 ROWS FETCH
+      NEXT 1 ROWS ONLY) y ORDER BY y.ID DESC) z
+    expect:
+      rows: 1
+      data:
+      - ID: 1
+  - name: MYSQL scalar consumes the one bounded relation row
+    syntax: mysql
+    sql: SELECT (SELECT x.ID FROM (SELECT m.ID FROM dtl_main m ORDER BY m.ID DESC LIMIT 1) x) AS ID
+    expect:
+      rows: 1
+      data:
+      - ID: 2
+  - name: MYSQL bounded relation still enforces scalar cardinality
+    syntax: mysql
+    sql: SELECT (SELECT x.ID FROM (SELECT m.ID FROM dtl_main m ORDER BY m.ID DESC LIMIT 2) x) AS ID
+    expect:
+      error: true
+      contains: scalar subselect returned more than one row
+  - name: PSQL scalar consumes the one bounded relation row
+    syntax: psql
+    sql: SELECT (SELECT x.ID FROM (SELECT m.ID FROM dtl_main m ORDER BY m.ID DESC LIMIT 1) x) AS ID
+    expect:
+      rows: 1
+      data:
+      - ID: 2
+  - name: PSQL bounded relation still enforces scalar cardinality
+    syntax: psql
+    sql: SELECT (SELECT x.ID FROM (SELECT m.ID FROM dtl_main m ORDER BY m.ID DESC LIMIT 2) x) AS ID
+    expect:
+      error: true
+      contains: scalar subselect returned more than one row
+  - name: TSQL scalar consumes the one bounded relation row
+    syntax: tsql
+    sql: SELECT (SELECT x.ID FROM (SELECT TOP 1 m.ID FROM dtl_main m ORDER BY m.ID DESC) x) AS ID
+    expect:
+      rows: 1
+      data:
+      - ID: 2
+  - name: TSQL bounded relation still enforces scalar cardinality
+    syntax: tsql
+    sql: SELECT (SELECT x.ID FROM (SELECT TOP 2 m.ID FROM dtl_main m ORDER BY m.ID DESC) x) AS ID
+    expect:
+      error: true
+      contains: scalar subselect returned more than one row
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS dtl_main"
   - sql: "DROP TABLE IF EXISTS dtl_hist"
