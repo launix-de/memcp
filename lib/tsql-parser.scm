@@ -1782,9 +1782,9 @@ character dimensions retain the existing unbounded text conversion contract. */
 				(and (has? '("BINARY" "VARBINARY") source) (tsql_integer_width target))))
 		(if (has? '("DECIMAL" "MONEY" "SMALLMONEY") target)
 			(list (quote tsql_cast_float) formula)
-			(sql_type_lower_annotations (tsql_cast_expr typed target '())))
+			(sql_type_lower_annotations '() (tsql_cast_expr typed target '())))
 		(tsql_temporal_type? target)
-		(sql_type_lower_annotations (tsql_cast_expr typed target '()))
+		(sql_type_lower_annotations '() (tsql_cast_expr typed target '()))
 		(error "unsupported implicit conversion from " source " to " target)))
 	(sql_info converted type collation))))
 /* A common SQL contract for bounded syntax values. This is compile-time
@@ -1922,7 +1922,7 @@ contracts are resolved for every value before this ordinary expression exists. *
 		(has? tsql_addition_text_types index_type)) true
 		(error "CHOOSE requires an implicitly convertible integer index"))
 	(define branches (tsql_common_value_infos (cdr infos) nil))
-	(define ordinal (sql_type_lower_annotations
+	(define ordinal (sql_type_lower_annotations '()
 		(tsql_cast_expr (if (has? '("MONEY" "SMALLMONEY") index_type)
 			(list (quote round) (sql_info_formula index_info)) (sql_info_formula index_info)) "INT" '())))
 	(sql_info (cons (quote match) (cons ordinal (merge (list

@@ -6911,7 +6911,7 @@ bindings are stable here, unlike mutable SQL session variables. */
 	(and (reduce (query_expr_session_reads expr) (lambda (valid read)
 		(and valid (match read ((symbol session) key)
 			(and (string? key) (regexp_test key "^v[0-9]+$")) _ false))) true)
-		(contribution_pure_expr? (fold_single_literal_expr '() (sql_type_lower_annotations expr))))))
+		(contribution_pure_expr? (fold_single_literal_expr '() (sql_type_lower_annotations '() expr))))))
 
 (define flatten_constant_derived_join (lambda (src inner tail) (begin
 	(if (and (literal_true? (coalesceNil (qb_where inner) true))
@@ -7472,8 +7472,8 @@ output slots; the UNION order belongs to that projection, not the old source. */
 	(map (coalesceNil (qb_order block) '()) (lambda (item) (match item
 		'(expr direction) (begin
 			(define title (find (extract_assoc (qb_fields block) (lambda (title projected)
-				(if (expression_equal? (sql_type_lower_annotations expr)
-					(sql_type_lower_annotations projected)) title nil))) (lambda (title) (not (nil? title))) nil))
+				(if (expression_equal? (sql_type_lower_annotations '() expr)
+					(sql_type_lower_annotations '() projected)) title nil))) (lambda (title) (not (nil? title))) nil))
 			(list (if (nil? title) expr (list (quote get_column) nil false title false)) direction))
 		_ item)))))
 
@@ -7484,7 +7484,7 @@ consumed it; the union's result_titles fact retains the public projection. */
 	(define fields (reduce (coalesceNil (qb_order block) '()) (lambda (fields item)
 		(match item '(expr _direction) (begin
 			(define present (or (number? expr) (reduce (map (projection_exprs fields) (lambda (projected)
-				(expression_equal? (sql_type_lower_annotations expr) (sql_type_lower_annotations projected)))) (lambda (a b) (or a b)) false)))
+				(expression_equal? (sql_type_lower_annotations '() expr) (sql_type_lower_annotations '() projected)))) (lambda (a b) (or a b)) false)))
 			(if present fields (begin
 				(define names (map (projection_titles fields) (lambda (title) (list title true))))
 				(define title (binding_fresh_alias (merge names) (concat "__union_order:" (count fields))))

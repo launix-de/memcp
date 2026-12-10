@@ -303,7 +303,7 @@ arithmetic; leave expressions containing columns or functions untouched. */
 /* SET accepts unquoted names such as character_set_client=utf8mb4. Compile
 frontend expression contracts before publishing executable assignment code. */
 (define sql_set_value (lambda (value)
-	(sql_type_lower_annotations (match value
+	(sql_type_lower_annotations '() (match value
 		'('get_column nil _ name _) name
 		_ value))))
 

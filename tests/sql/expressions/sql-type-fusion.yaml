@@ -88,7 +88,7 @@ test_cases:
       (begin
         (define expression (list (quote +) (list (quote get_column) "d" false "weight" false) 1))
         (if (and (nil? (sql_type_annotation_replacement '() expression))
-                 (expression_equal? (sql_type_lower_annotations expression) expression)) true
+                 (expression_equal? (sql_type_lower_annotations '() expression) expression)) true
           (error "annotation-free expressions must retain their original structure")))
 
   - name: "annotation replacement distinguishes NULL from an unchanged node"
@@ -97,8 +97,8 @@ test_cases:
         (define contract (list (quote sql_type_expr) nil "INT" nil))
         (define quoted (list (quote quote) contract))
         (if (and (expression_equal? (sql_type_annotation_replacement '() contract) (list nil))
-                 (nil? (sql_type_lower_annotations contract))
-                 (expression_equal? (sql_type_lower_annotations (list (quote coalesceNil) contract 42))
+                 (nil? (sql_type_lower_annotations '() contract))
+                 (expression_equal? (sql_type_lower_annotations '() (list (quote coalesceNil) contract 42))
                    (list (quote coalesceNil) nil 42))
                  (nil? (sql_type_annotation_replacement '() quoted))) true
           (error "NULL replacement or quoted expression handling is incorrect")))
@@ -450,7 +450,7 @@ test_cases:
         (if (and (equal? (sql_info_formula info) "x")
                  (equal? (sql_info_type info) "NVARCHAR")
                  (equal? (sql_info_collation info) (list "utf8mb4_bin" 0))
-                 (equal? (sql_type_lower_annotations outer) "x")) true
+                 (equal? (sql_type_lower_annotations '() outer) "x")) true
           (error "nested compilation lost a SQL contract or retained a compiler")))
   - name: "frontend compiler can return a typed NULL without losing replacement"
     scm: |
@@ -511,7 +511,7 @@ test_cases:
         (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false nil))) restored))
         (and (equal? (sql_info_type info) "FLOAT")
           (equal? (sql_info_formula info) 1)
-          (equal? (sql_type_lower_annotations restored) 1)))
+          (equal? (sql_type_lower_annotations '() restored) 1)))
     expect: {result: true}
 
   - name: Stored compiler factories receive the producing scope contracts
@@ -530,7 +530,7 @@ test_cases:
         (define info (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false nil))) bound))
         (and (equal? (sql_info_type info) "FLOAT")
           (equal? (sql_info_formula info) 1)
-          (equal? (sql_type_lower_annotations bound) 1)))
+          (equal? (sql_type_lower_annotations '() bound) 1)))
     expect: {result: true}
 
   - name: Persisted order symbols select the same explicit column collation

@@ -372,7 +372,7 @@ value; the wire descriptor and SQL declaration own the type independently. */
 			(not (or (tsql_temporal_type? (car contract)) (sql_text_type? (car contract)))))
 			(error "temporal parameter conversion is not implemented") true)
 		(define converted (if (nil? (parameter "value")) nil
-			(eval (sql_type_lower_annotations
+			(eval (sql_type_lower_annotations '()
 				(tsql_cast_expr (list (quote sql_type_expr) (list (quote quote) (tds_parameter_value parameter)) source_type nil)
 					(car contract) (cdr contract))))))
 		(list (concat "__tsql_parameter:" name) converted)))))
@@ -516,7 +516,7 @@ and all row execution stay in the existing shared SQL compiler and planner. */
 			(sql_type_formula '() (tsql_cast_expr (list (quote sql_type_expr) expr (sql_info_datatype info) (sql_info_collation info))
 				(car conversion_target) (cdr conversion_target))) expr))
 		(sql_queryplan_compile_formula tx
-			(sql_type_lower_annotations expr) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_policy) (quote __sql_runtime_import_target)))))))))
+			(sql_type_lower_annotations '() expr) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_policy) (quote __sql_runtime_import_target)))))))))
 (define tsql_scalar_value (lambda (schema text session tx mode target) (begin
 	/* Scalar control expressions use the same scope dependency as SELECT leaves.
 	Restore the caller owner before shared compilation after a child procedure. */
@@ -745,7 +745,7 @@ ordinary expression compiler owns each substitution's declared SQL contract. */
 			(define contract (tsql_effective_parameter_contract (cadr declaration)))
 			/* The procedure frontend declares its return status INT. Conversion
 			uses that contract, never the dynamic carrier of the returned value. */
-			(define value (eval (sql_type_lower_annotations (tsql_cast_expr
+			(define value (eval (sql_type_lower_annotations '() (tsql_cast_expr
 				(list (quote sql_type_expr) (list (quote quote) status) "INT" nil) (car contract) (cdr contract)))))
 			(session (concat "__tsql_parameter:" target) value)
 			0)
