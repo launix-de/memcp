@@ -2743,7 +2743,14 @@ choices. */
 	(if (empty_list? key_symbols)
 		'()
 		(map (produceN (count key_symbols)) (lambda (i)
-			(list equality (nth key_symbols i) (nth point_values i)))))))
+			/* The point belongs to the enclosing invocation, not this filter's
+			row. Make that lexical ownership explicit for scan-bound compilation
+			and for a caller binding with the same spelling as a cache key. */
+			(begin
+				(define point (list (quote outer) 1 (nth point_values i)))
+				(list (quote if) (list (quote nil?) point)
+					(list (quote nil?) (nth key_symbols i))
+					(list equality (nth key_symbols i) point))))))))
 
 (define range_cache_create_columns_expr (lambda (stage cache_name)
 	(begin
@@ -2948,20 +2955,29 @@ Never substitute a nullable/filtered count, a zero sum or a row estimate here. *
 	boundary_names boundary_values tx_expr equality occupancy)
 	(if (nil? occupancy) true
 		(begin
-			(define columns (merge (list key_names boundary_names (list occupancy))))
-			(compile_scan_plan (quote scan_exists) tx_expr
+			/* Locate the cell by its immutable partition and cut coordinates.
+			Its computed COUNT is a value of that cell, not a global index key:
+			indexing it would repair every partition whenever a new cell is added. */
+			(define columns (merge (list key_names boundary_names)))
+			(define any_value (list (quote lambda) (list (quote left) (quote right))
+				(list (quote or) (quote left) (quote right))))
+			(compile_scan_plan (quote scan) tx_expr
 				(list (quote table) schema false cache_name false)
 				(cons (quote list) columns)
 				(list (quote lambda) (map columns symbol)
 					(combine_where_terms (merge (list
 						(range_cache_point_terms (map key_names symbol) point_values equality)
-						(range_cache_boundary_equal_terms (map boundary_names symbol) boundary_values)
-						(list (list (quote >) (symbol occupancy) 0)))) true)))))))
+						(range_cache_boundary_equal_terms (map boundary_names symbol) boundary_values))) true))
+				(quoted_runtime_list (list occupancy))
+				(list (quote lambda) (list (quote found) (quote count))
+					(list (quote or) (quote found) (list (quote >) (quote count) 0)))
+				false any_value false)))))
 
 /* Coalescing proven-empty neighbors has zero repair cost: every aggregate
 has its neutral state over their union. Keep all other axes identical and
 compare the complete cuts (value AND inclusive/exclusive kind). The row recipes
 remain installed; no table, aggregate definition or dependency trigger is lost. */
+
 (define range_cache_coalesce_empty_cells (lambda (cells axis less merge_cells)
 	(begin
 		(define offset (* axis 4))
