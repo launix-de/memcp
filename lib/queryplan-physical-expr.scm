@@ -10241,14 +10241,14 @@ exactly; flattening the parent would change local-before-parent lookup order. */
 		(stage_for_output_relation stages (source_relation src)))))
 
 /* A scoped program has an invocation producer rather than an enumerable
-maintained carrier. A scalar cardinality wrapper over that immediate source
-retains its own count/overflow reducer when consumed through the same probe. */
+maintained carrier. Canonical cardinality wrappers over that source
+retain their own count/overflow reducer when consumed through the same probe. */
 (define scoped_program_probe_stage? (lambda (stages stage)
 	(or (scoped_relational_program_stage? stage)
 		(and (scalar_cardinality_probe_supported? stage)
 			(and (query_block? (gs_input stage))
 				(not (empty_list? (filter (qb_sources (gs_input stage)) (lambda (src)
-					(scoped_relational_program_stage? (source_stage_output_stage stages src)))))))))))
+					(scoped_program_probe_stage? stages (source_stage_output_stage stages src)))))))))))
 
 (define constant_scalar_or_presence_stage_output_source? (lambda (stages src)
 	(begin

@@ -236,7 +236,7 @@ Do not admit local programs, table functions, sets, grouping or row windows here
 			(and native (or (source_is_native_table? source)
 				(scalar_probe_native_query_operand? (source_relation source))))) true))))
 
-/* New residual bounded QB shapes execute only in a native projected row
+/* Residual bounded QB shapes execute only in their projected caller
 mapper, after filtering input locks are released. Preserve every other consumer
 as relational/unsupported; an output field alone is not general scope authority. */
 (define bounded_scalar_qb_projection_consumer? (lambda (stages block src stage probe_sources)
@@ -269,7 +269,10 @@ as relational/unsupported; an output field alone is not general scope authority.
 				(empty_list? (qb_fields input)) (empty_list? (qb_hidden input))
 				(empty_list? (qb_group input)) (nil? (qb_having input))
 				(empty_list? (qb_order input)) (nil? (qb_limit input)) (nil? (qb_offset input))
-				(or (query_result_reusable_using_stages? stages stage)
+				/* A scoped program already owns its native invocation and effects.
+				A cardinality wrapper retains that capability; it is not a shared cache. */
+				(or (scoped_program_probe_stage? stages stage)
+					(query_result_reusable_using_stages? stages stage)
 					/* This profile owns one complete retained native query operand. Fresh
 					metadata is read for this caller, never published as a reusable cache. */
 					(and (single_source? (qb_sources input))
@@ -278,11 +281,12 @@ as relational/unsupported; an output field alone is not general scope authority.
 				(reduce (stage_dependency_closure_using_graph (stage_dependency_graph stages) stage)
 					(lambda (native dependency) (and native (begin
 						(define sources (if (query_block? (gs_input dependency)) (qb_sources (gs_input dependency)) (list (gs_input dependency))))
-						(reduce sources (lambda (known source) (and known
-							(or (source_is_native_table? source)
-								(scalar_probe_native_query_operand? (source_relation source))
-								(and (stage_output_relation? (source_relation source))
-									(group_stage? (source_stage_output_stage stages source)))))) true)))) true)
+						(or (scoped_relational_program_stage? dependency)
+							(reduce sources (lambda (known source) (and known
+								(or (source_is_native_table? source)
+									(scalar_probe_native_query_operand? (source_relation source))
+									(and (stage_output_relation? (source_relation source))
+										(group_stage? (source_stage_output_stage stages source)))))) true))))) true)
 				(scalar_probe_bindings_supported? stage)
 				(scalar_probe_bindings_complete? stage probe_sources)
 				(probe_source_owns_lookup_condition? stage src)
