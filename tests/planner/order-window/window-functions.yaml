@@ -1064,6 +1064,487 @@ test_cases:
       - 2
       - 2
 
+  - name: sql maintained window restore zero partition
+    syntax: sql
+    sql: UPDATE win_null_keys SET k1=0 WHERE id=3
+    expect:
+      affected_rows: 1
+  - name: sql maintained window read both original partitions
+    syntax: sql
+    sql: SELECT id,COUNT(*) OVER (PARTITION BY k1) AS all_rows,COUNT(amount) OVER (PARTITION BY k1) AS values_count,SUM(amount)
+      OVER (PARTITION BY k1) AS total FROM win_null_keys ORDER BY id
+    expect:
+      rows: 7
+      data:
+      - id: 1
+        all_rows: 3
+        values_count: 3
+        total: 38
+      - id: 2
+        all_rows: 3
+        values_count: 3
+        total: 38
+      - id: 3
+        all_rows: 2
+        values_count: 1
+        total: 4
+      - id: 4
+        all_rows: 3
+        values_count: 3
+        total: 38
+      - id: 5
+        all_rows: 2
+        values_count: 1
+        total: 4
+      - id: 6
+        all_rows: 2
+        values_count: 1
+        total: 12
+      - id: 7
+        all_rows: 2
+        values_count: 1
+        total: 12
+  - name: sql maintained window move zero to NULL
+    syntax: sql
+    sql: UPDATE win_null_keys SET k1=NULL WHERE id=3
+    expect:
+      affected_rows: 1
+  - name: sql maintained window repair both moved partitions
+    syntax: sql
+    sql: SELECT id,COUNT(*) OVER (PARTITION BY k1) AS all_rows,COUNT(amount) OVER (PARTITION BY k1) AS values_count,SUM(amount)
+      OVER (PARTITION BY k1) AS total FROM win_null_keys ORDER BY id
+    expect:
+      rows: 7
+      data:
+      - id: 1
+        all_rows: 4
+        values_count: 4
+        total: 42
+      - id: 2
+        all_rows: 4
+        values_count: 4
+        total: 42
+      - id: 3
+        all_rows: 4
+        values_count: 4
+        total: 42
+      - id: 4
+        all_rows: 4
+        values_count: 4
+        total: 42
+      - id: 5
+        all_rows: 1
+        values_count: 0
+        total: null
+      - id: 6
+        all_rows: 2
+        values_count: 1
+        total: 12
+      - id: 7
+        all_rows: 2
+        values_count: 1
+        total: 12
+  - name: sql maintained window clear moved row payload
+    syntax: sql
+    sql: UPDATE win_null_keys SET amount=NULL WHERE id=3
+    expect:
+      affected_rows: 1
+  - name: sql maintained window repair nullable COUNT and SUM
+    syntax: sql
+    sql: SELECT id,COUNT(*) OVER (PARTITION BY k1) AS all_rows,COUNT(amount) OVER (PARTITION BY k1) AS values_count,SUM(amount)
+      OVER (PARTITION BY k1) AS total FROM win_null_keys ORDER BY id
+    expect:
+      rows: 7
+      data:
+      - id: 1
+        all_rows: 4
+        values_count: 3
+        total: 38
+      - id: 2
+        all_rows: 4
+        values_count: 3
+        total: 38
+      - id: 3
+        all_rows: 4
+        values_count: 3
+        total: 38
+      - id: 4
+        all_rows: 4
+        values_count: 3
+        total: 38
+      - id: 5
+        all_rows: 1
+        values_count: 0
+        total: null
+      - id: 6
+        all_rows: 2
+        values_count: 1
+        total: 12
+      - id: 7
+        all_rows: 2
+        values_count: 1
+        total: 12
+  - name: sql maintained window restore moved row payload
+    syntax: sql
+    sql: UPDATE win_null_keys SET amount=4 WHERE id=3
+    expect:
+      affected_rows: 1
+  - name: sql maintained window repair restored COUNT and SUM
+    syntax: sql
+    sql: SELECT id,COUNT(*) OVER (PARTITION BY k1) AS all_rows,COUNT(amount) OVER (PARTITION BY k1) AS values_count,SUM(amount)
+      OVER (PARTITION BY k1) AS total FROM win_null_keys ORDER BY id
+    expect:
+      rows: 7
+      data:
+      - id: 1
+        all_rows: 4
+        values_count: 4
+        total: 42
+      - id: 2
+        all_rows: 4
+        values_count: 4
+        total: 42
+      - id: 3
+        all_rows: 4
+        values_count: 4
+        total: 42
+      - id: 4
+        all_rows: 4
+        values_count: 4
+        total: 42
+      - id: 5
+        all_rows: 1
+        values_count: 0
+        total: null
+      - id: 6
+        all_rows: 2
+        values_count: 1
+        total: 12
+      - id: 7
+        all_rows: 2
+        values_count: 1
+        total: 12
+  - name: psql maintained window restore zero partition
+    syntax: psql
+    sql: UPDATE win_null_keys SET k1=0 WHERE id=3
+    expect:
+      affected_rows: 1
+  - name: psql maintained window read both original partitions
+    syntax: psql
+    sql: SELECT id,COUNT(*) OVER (PARTITION BY k1) AS all_rows,COUNT(amount) OVER (PARTITION BY k1) AS values_count,SUM(amount)
+      OVER (PARTITION BY k1) AS total FROM win_null_keys ORDER BY id
+    expect:
+      rows: 7
+      data:
+      - id: 1
+        all_rows: 3
+        values_count: 3
+        total: 38
+      - id: 2
+        all_rows: 3
+        values_count: 3
+        total: 38
+      - id: 3
+        all_rows: 2
+        values_count: 1
+        total: 4
+      - id: 4
+        all_rows: 3
+        values_count: 3
+        total: 38
+      - id: 5
+        all_rows: 2
+        values_count: 1
+        total: 4
+      - id: 6
+        all_rows: 2
+        values_count: 1
+        total: 12
+      - id: 7
+        all_rows: 2
+        values_count: 1
+        total: 12
+  - name: psql maintained window move zero to NULL
+    syntax: psql
+    sql: UPDATE win_null_keys SET k1=NULL WHERE id=3
+    expect:
+      affected_rows: 1
+  - name: psql maintained window repair both moved partitions
+    syntax: psql
+    sql: SELECT id,COUNT(*) OVER (PARTITION BY k1) AS all_rows,COUNT(amount) OVER (PARTITION BY k1) AS values_count,SUM(amount)
+      OVER (PARTITION BY k1) AS total FROM win_null_keys ORDER BY id
+    expect:
+      rows: 7
+      data:
+      - id: 1
+        all_rows: 4
+        values_count: 4
+        total: 42
+      - id: 2
+        all_rows: 4
+        values_count: 4
+        total: 42
+      - id: 3
+        all_rows: 4
+        values_count: 4
+        total: 42
+      - id: 4
+        all_rows: 4
+        values_count: 4
+        total: 42
+      - id: 5
+        all_rows: 1
+        values_count: 0
+        total: null
+      - id: 6
+        all_rows: 2
+        values_count: 1
+        total: 12
+      - id: 7
+        all_rows: 2
+        values_count: 1
+        total: 12
+  - name: psql maintained window clear moved row payload
+    syntax: psql
+    sql: UPDATE win_null_keys SET amount=NULL WHERE id=3
+    expect:
+      affected_rows: 1
+  - name: psql maintained window repair nullable COUNT and SUM
+    syntax: psql
+    sql: SELECT id,COUNT(*) OVER (PARTITION BY k1) AS all_rows,COUNT(amount) OVER (PARTITION BY k1) AS values_count,SUM(amount)
+      OVER (PARTITION BY k1) AS total FROM win_null_keys ORDER BY id
+    expect:
+      rows: 7
+      data:
+      - id: 1
+        all_rows: 4
+        values_count: 3
+        total: 38
+      - id: 2
+        all_rows: 4
+        values_count: 3
+        total: 38
+      - id: 3
+        all_rows: 4
+        values_count: 3
+        total: 38
+      - id: 4
+        all_rows: 4
+        values_count: 3
+        total: 38
+      - id: 5
+        all_rows: 1
+        values_count: 0
+        total: null
+      - id: 6
+        all_rows: 2
+        values_count: 1
+        total: 12
+      - id: 7
+        all_rows: 2
+        values_count: 1
+        total: 12
+  - name: psql maintained window restore moved row payload
+    syntax: psql
+    sql: UPDATE win_null_keys SET amount=4 WHERE id=3
+    expect:
+      affected_rows: 1
+  - name: psql maintained window repair restored COUNT and SUM
+    syntax: psql
+    sql: SELECT id,COUNT(*) OVER (PARTITION BY k1) AS all_rows,COUNT(amount) OVER (PARTITION BY k1) AS values_count,SUM(amount)
+      OVER (PARTITION BY k1) AS total FROM win_null_keys ORDER BY id
+    expect:
+      rows: 7
+      data:
+      - id: 1
+        all_rows: 4
+        values_count: 4
+        total: 42
+      - id: 2
+        all_rows: 4
+        values_count: 4
+        total: 42
+      - id: 3
+        all_rows: 4
+        values_count: 4
+        total: 42
+      - id: 4
+        all_rows: 4
+        values_count: 4
+        total: 42
+      - id: 5
+        all_rows: 1
+        values_count: 0
+        total: null
+      - id: 6
+        all_rows: 2
+        values_count: 1
+        total: 12
+      - id: 7
+        all_rows: 2
+        values_count: 1
+        total: 12
+  - name: tsql maintained window restore zero partition
+    syntax: tsql
+    sql: UPDATE win_null_keys SET k1=0 WHERE id=3
+    expect:
+      affected_rows: 1
+  - name: tsql maintained window read both original partitions
+    syntax: tsql
+    sql: SELECT id,COUNT(*) OVER (PARTITION BY k1) AS all_rows,COUNT(amount) OVER (PARTITION BY k1) AS values_count,SUM(amount)
+      OVER (PARTITION BY k1) AS total FROM win_null_keys ORDER BY id
+    expect:
+      rows: 7
+      data:
+      - id: 1
+        all_rows: 3
+        values_count: 3
+        total: 38
+      - id: 2
+        all_rows: 3
+        values_count: 3
+        total: 38
+      - id: 3
+        all_rows: 2
+        values_count: 1
+        total: 4
+      - id: 4
+        all_rows: 3
+        values_count: 3
+        total: 38
+      - id: 5
+        all_rows: 2
+        values_count: 1
+        total: 4
+      - id: 6
+        all_rows: 2
+        values_count: 1
+        total: 12
+      - id: 7
+        all_rows: 2
+        values_count: 1
+        total: 12
+  - name: tsql maintained window move zero to NULL
+    syntax: tsql
+    sql: UPDATE win_null_keys SET k1=NULL WHERE id=3
+    expect:
+      affected_rows: 1
+  - name: tsql maintained window repair both moved partitions
+    syntax: tsql
+    sql: SELECT id,COUNT(*) OVER (PARTITION BY k1) AS all_rows,COUNT(amount) OVER (PARTITION BY k1) AS values_count,SUM(amount)
+      OVER (PARTITION BY k1) AS total FROM win_null_keys ORDER BY id
+    expect:
+      rows: 7
+      data:
+      - id: 1
+        all_rows: 4
+        values_count: 4
+        total: 42
+      - id: 2
+        all_rows: 4
+        values_count: 4
+        total: 42
+      - id: 3
+        all_rows: 4
+        values_count: 4
+        total: 42
+      - id: 4
+        all_rows: 4
+        values_count: 4
+        total: 42
+      - id: 5
+        all_rows: 1
+        values_count: 0
+        total: null
+      - id: 6
+        all_rows: 2
+        values_count: 1
+        total: 12
+      - id: 7
+        all_rows: 2
+        values_count: 1
+        total: 12
+  - name: tsql maintained window clear moved row payload
+    syntax: tsql
+    sql: UPDATE win_null_keys SET amount=NULL WHERE id=3
+    expect:
+      affected_rows: 1
+  - name: tsql maintained window repair nullable COUNT and SUM
+    syntax: tsql
+    sql: SELECT id,COUNT(*) OVER (PARTITION BY k1) AS all_rows,COUNT(amount) OVER (PARTITION BY k1) AS values_count,SUM(amount)
+      OVER (PARTITION BY k1) AS total FROM win_null_keys ORDER BY id
+    expect:
+      rows: 7
+      data:
+      - id: 1
+        all_rows: 4
+        values_count: 3
+        total: 38
+      - id: 2
+        all_rows: 4
+        values_count: 3
+        total: 38
+      - id: 3
+        all_rows: 4
+        values_count: 3
+        total: 38
+      - id: 4
+        all_rows: 4
+        values_count: 3
+        total: 38
+      - id: 5
+        all_rows: 1
+        values_count: 0
+        total: null
+      - id: 6
+        all_rows: 2
+        values_count: 1
+        total: 12
+      - id: 7
+        all_rows: 2
+        values_count: 1
+        total: 12
+  - name: tsql maintained window restore moved row payload
+    syntax: tsql
+    sql: UPDATE win_null_keys SET amount=4 WHERE id=3
+    expect:
+      affected_rows: 1
+  - name: tsql maintained window repair restored COUNT and SUM
+    syntax: tsql
+    sql: SELECT id,COUNT(*) OVER (PARTITION BY k1) AS all_rows,COUNT(amount) OVER (PARTITION BY k1) AS values_count,SUM(amount)
+      OVER (PARTITION BY k1) AS total FROM win_null_keys ORDER BY id
+    expect:
+      rows: 7
+      data:
+      - id: 1
+        all_rows: 4
+        values_count: 4
+        total: 42
+      - id: 2
+        all_rows: 4
+        values_count: 4
+        total: 42
+      - id: 3
+        all_rows: 4
+        values_count: 4
+        total: 42
+      - id: 4
+        all_rows: 4
+        values_count: 4
+        total: 42
+      - id: 5
+        all_rows: 1
+        values_count: 0
+        total: null
+      - id: 6
+        all_rows: 2
+        values_count: 1
+        total: 12
+      - id: 7
+        all_rows: 2
+        values_count: 1
+        total: 12
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS win_null_keys"
   - sql: "DROP TABLE IF EXISTS win_emp"
