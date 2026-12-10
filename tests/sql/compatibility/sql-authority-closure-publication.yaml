@@ -1,0 +1,98 @@
+# Copyright (C) 2026 Carl-Philip Haensch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Shared authority helper values use explicit portable code bindings and live native account/access reads
+setup:
+- scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS authority_static_member" nil))
+- scm: (eval (parse_sql "memcp-tests" "CREATE USER authority_static_member IDENTIFIED BY 'pw'" nil))
+- scm: (eval (parse_sql "memcp-tests" "GRANT ALL ON `memcp-tests`.* TO authority_static_member" nil))
+test_cases:
+- name: Actual shared authority entry helpers and returned policies survive the ordinary closure codec
+  scm: "(begin\n (define mysql (lambda (text) (eval (parse_sql \"memcp-tests\" text nil))))\n (define restore (lambda (value)\
+    \ (close_procedure (eval (optimize (expression_syntax (scheme (serialize value))))))))\n (define actor (list \"authority_static_member\" (sql_account_incarnation\
+    \ \"authority_static_member\")))\n (define denied (lambda (run) (try (lambda () (begin (run) false))\n  (lambda (cause)\
+    \ (regexp_test (concat (failure_value cause)) \"^access denied:\")))))\n (define actor_fn (restore sql_authority_actor))\n\
+    \ (define current (restore sql_authority_current?))\n (define account (restore sql_authority_account))\n (define admin\
+    \ (restore sql_authority_admin?))\n (define access (restore sql_authority_native_access?))\n (define authority (restore\
+    \ sql_authority?))\n (define require (restore sql_require_authority))\n (define tsql_permission (restore tsql_permission?))\n\
+    \ (define action (restore tsql_require_action))\n (define mysql_policy (restore (sql_policy actor)))\n (define tsql_policy_value\
+    \ (restore (tsql_policy actor)))\n (define row (account actor))\n (and (expression_equal? (actor_fn \"authority_static_member\"\
+    ) actor)\n  (current actor) (equal? (car row) (cadr actor)) (not (nth row 1))\n  (not (admin actor)) (admin (list \"root\"\
+    \ (sql_account_incarnation \"root\")))\n  (access actor \"memcp-tests\") (authority actor \"memcp-tests\" nil \"SELECT\"\
+    \ nil)\n  (require actor \"memcp-tests\" nil \"SELECT\" nil)\n  (tsql_permission actor \"memcp-tests\" \"SELECT\")\n \
+    \ (action actor \"memcp-tests\" \"authority_static_rows\" \"SELECT\" nil)\n  (mysql_policy \"memcp-tests\" \"authority_static_rows\"\
+    \ false)\n  (tsql_policy_value \"memcp-tests\" \"authority_static_rows\" false)))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: One optimized portable guard and both policies consume native REVOKE and later GRANT live
+  scm: "(begin\n (define mysql (lambda (text) (eval (parse_sql \"memcp-tests\" text nil))))\n (define restore (lambda (value)\
+    \ (close_procedure (eval (optimize (expression_syntax (scheme (serialize value))))))))\n (define actor (list \"authority_static_member\" (sql_account_incarnation\
+    \ \"authority_static_member\")))\n (define denied (lambda (run) (try (lambda () (begin (run) false))\n  (lambda (cause)\
+    \ (regexp_test (concat (failure_value cause)) \"^access denied:\")))))\n (define authority (restore sql_authority?))\n\
+    \ (define guard (eval (optimize (list 'lambda (list 'actor 'database 'target 'action 'tx)\n  (list authority 'actor 'database 'target\
+    \ 'action 'tx)))))\n (define mysql_policy (restore (sql_policy actor)))\n (define tsql_policy_value (restore (tsql_policy\
+    \ actor)))\n (define restore_access (lambda () (mysql \"GRANT ALL ON `memcp-tests`.* TO authority_static_member\")))\n\
+    \ (try (lambda () (begin\n  (define before (guard actor \"memcp-tests\" nil \"SELECT\" nil))\n  (mysql \"REVOKE ALL ON\
+    \ `memcp-tests`.* FROM authority_static_member\")\n  (define after (guard actor \"memcp-tests\" nil \"SELECT\" nil))\n\
+    \  (define mysql_refused (denied (lambda () (mysql_policy \"memcp-tests\" \"authority_static_rows\" false))))\n  (define\
+    \ tsql_refused (denied (lambda () (tsql_policy_value \"memcp-tests\" \"authority_static_rows\" false))))\n  (restore_access)\n\
+    \  (list before after mysql_refused tsql_refused (guard actor \"memcp-tests\" nil \"SELECT\" nil))))\n (lambda (cause)\
+    \ (begin (restore_access) (error cause)))))"
+  expect:
+    result:
+    - true
+    - false
+    - true
+    - true
+    - true
+  critical: true
+  max_time: 5
+- name: A recreated username cannot give retained portable policies the replacement account identity
+  scm: "(begin\n (define mysql (lambda (text) (eval (parse_sql \"memcp-tests\" text nil))))\n (define restore (lambda (value)\
+    \ (close_procedure (eval (optimize (expression_syntax (scheme (serialize value))))))))\n (define actor (list \"authority_static_member\" (sql_account_incarnation\
+    \ \"authority_static_member\")))\n (define denied (lambda (run) (try (lambda () (begin (run) false))\n  (lambda (cause)\
+    \ (regexp_test (concat (failure_value cause)) \"^access denied:\")))))\n (define authority (restore sql_authority?))\n\
+    \ (define mysql_policy (restore (sql_policy actor)))\n (define tsql_policy_value (restore (tsql_policy actor)))\n (mysql\
+    \ \"DROP USER authority_static_member\")\n (mysql \"CREATE USER authority_static_member IDENTIFIED BY 'pw'\")\n (mysql\
+    \ \"GRANT ALL ON `memcp-tests`.* TO authority_static_member\")\n (define fresh (list \"authority_static_member\" (sql_account_incarnation\
+    \ \"authority_static_member\")))\n (and (not (equal? (cadr actor) (cadr fresh)))\n  (not (authority actor \"memcp-tests\"\
+    \ nil \"SELECT\" nil))\n  (authority fresh \"memcp-tests\" nil \"SELECT\" nil)\n  (denied (lambda () (mysql_policy \"\
+    memcp-tests\" \"authority_static_rows\" false)))\n  (denied (lambda () (tsql_policy_value \"memcp-tests\" \"authority_static_rows\"\
+    \ false)))))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Mutable native authorization cannot be folded into an allowed compile-time constant
+  scm: "(begin\n (define mysql (lambda (text) (eval (parse_sql \"memcp-tests\" text nil))))\n (define restore (lambda (value)\
+    \ (close_procedure (eval (optimize (expression_syntax (scheme (serialize value))))))))\n (define actor (list \"authority_static_member\" (sql_account_incarnation\
+    \ \"authority_static_member\")))\n (define denied (lambda (run) (try (lambda () (begin (run) false))\n  (lambda (cause)\
+    \ (regexp_test (concat (failure_value cause)) \"^access denied:\")))))\n (define authority (restore sql_authority?))\n\
+    \ (define live (authority actor \"memcp-tests\" nil \"SELECT\" nil))\n (define refused (try (lambda () (begin\n  (tryfold\
+    \ (list authority (list 'quote actor) \"memcp-tests\" nil \"SELECT\" nil)) false))\n  (lambda (cause) (regexp_test (concat\
+    \ (failure_value cause)) \"^tryfold: expression is not constant\"))))\n (and live refused))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Portable returned policies retain the existing database-create authority distinction
+  scm: "(begin\n (define mysql (lambda (text) (eval (parse_sql \"memcp-tests\" text nil))))\n (define restore (lambda (value)\
+    \ (close_procedure (eval (optimize (expression_syntax (scheme (serialize value))))))))\n (define actor (list \"authority_static_member\" (sql_account_incarnation\
+    \ \"authority_static_member\")))\n (define denied (lambda (run) (try (lambda () (begin (run) false))\n  (lambda (cause)\
+    \ (regexp_test (concat (failure_value cause)) \"^access denied:\")))))\n (define mysql_policy (restore (sql_policy actor)))\n\
+    \ (define tsql_policy_value (restore (tsql_policy actor)))\n (define mysql_refused (denied (lambda () (mysql_policy \"\
+    authority_static_never_created\" (list \"database-create\" false) true))))\n (define tsql_refused (denied (lambda () (tsql_policy_value\
+    \ \"authority_static_never_created\" (list \"database-create\" false) true))))\n (define mysql_existing (mysql_policy\
+    \ \"memcp-tests\" (list \"database-create\" true) true))\n (define tsql_existing (tsql_policy_value \"memcp-tests\" (list\
+    \ \"database-create\" true) true))\n (and mysql_refused tsql_refused\n  (expression_equal? mysql_existing (list (car actor)\
+    \ (cadr actor) true))\n  (expression_equal? tsql_existing (list (car actor) (cadr actor) true))\n  (nil? (database_name\
+    \ \"authority_static_never_created\" true))))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+cleanup:
+- scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS authority_static_member" nil))

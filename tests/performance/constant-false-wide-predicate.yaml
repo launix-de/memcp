@@ -14,60 +14,33 @@
 # along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 metadata:
-  version: "1.0"
-  description: "Constant-false guards bound compilation of wide generated predicates"
+  version: '1.0'
+  description: Constant-false guards bound compilation of wide generated predicates
   isolated: true
-
 setup:
-  - sql: "DROP TABLE IF EXISTS compile_schedule"
-  - sql: |
-      CREATE TABLE compile_schedule (
-        id INT PRIMARY KEY,
-        mode VARCHAR(32),
-        first_execution BIGINT,
-        last_execution BIGINT
-      )
-  - sql: "INSERT INTO compile_schedule VALUES (1, 'daily', 1700000000, 0)"
-
+- sql: DROP TABLE IF EXISTS compile_schedule
+- sql: "CREATE TABLE compile_schedule (\n  id INT PRIMARY KEY,\n  mode VARCHAR(32),\n  first_execution BIGINT,\n  last_execution\
+    \ BIGINT\n)\n"
+- sql: INSERT INTO compile_schedule VALUES (1, 'daily', 1700000000, 0)
 test_cases:
-  - name: "A false guard discards a wide schedule predicate before decorrelation"
-    # Keep the compile budget in the runner so its machine calibration applies.
-    max_time: 1.2
-    scm: |
-      (begin
-        (define branch (lambda (i)
-          (concat
-            "(mode = 'yearly-date'"
-            " AND MONTH(FROM_UNIXTIME(first_execution)) = " (+ 1 (mod i 12))
-            " AND DAY(FROM_UNIXTIME(first_execution)) = " (+ 1 (mod i 28))
-            " AND first_execution <= CASE WHEN 1800000000 >= first_execution + " i
-            " THEN first_execution + " i " ELSE first_execution - " i " END"
-            " AND COALESCE(last_execution, 0) < CASE WHEN 1800000000 >= first_execution + " i
-            " THEN first_execution + " i " ELSE first_execution - " i " END)")))
-        (define predicate (reduce (produceN 400) (lambda (sql i)
-          (concat sql (if (equal? i 0) "" " OR ") (branch i))) ""))
-        (define query (concat
-          "SELECT id FROM compile_schedule WHERE (" predicate ") AND FALSE"))
-        (define session (newsession))
-        (session "username" "root")
-        (session "schema" "memcp-tests")
-        (cached_parse (newcachemap) (list parse_sql) "memcp-tests" query
-          (lambda (_schema _table _write) true) "root" session false)
-        "ok")
-    expect:
-      data: ["ok"]
-
-  - name: "Constant-false wide predicate returns no rows"
-    sql: |
-      SELECT id
-      FROM compile_schedule
-      WHERE (
-        mode = 'daily'
-        OR mode = 'monthly-day'
-        OR mode = 'yearly-date'
-      ) AND FALSE
-    expect:
-      rows: 0
-
+- name: A false guard discards a wide schedule predicate before decorrelation
+  max_time: 1.2
+  scm: "(begin\n  (define branch (lambda (i)\n    (concat\n      \"(mode = 'yearly-date'\"\n      \" AND MONTH(FROM_UNIXTIME(first_execution))\
+    \ = \" (+ 1 (mod i 12))\n      \" AND DAY(FROM_UNIXTIME(first_execution)) = \" (+ 1 (mod i 28))\n      \" AND first_execution\
+    \ <= CASE WHEN 1800000000 >= first_execution + \" i\n      \" THEN first_execution + \" i \" ELSE first_execution - \"\
+    \ i \" END\"\n      \" AND COALESCE(last_execution, 0) < CASE WHEN 1800000000 >= first_execution + \" i\n      \" THEN\
+    \ first_execution + \" i \" ELSE first_execution - \" i \" END)\")))\n  (define predicate (reduce (produceN 400) (lambda\
+    \ (sql i)\n    (concat sql (if (equal? i 0) \"\" \" OR \") (branch i))) \"\"))\n  (define query (concat\n    \"SELECT\
+    \ id FROM compile_schedule WHERE (\" predicate \") AND FALSE\"))\n  (define session (newsession))\n  (session \"username\"\
+    \ \"root\")\n  (session \"schema\" \"memcp-tests\")\n  (cached_parse (newcachemap) \"sql\" (list parse_sql) \"memcp-tests\"\
+    \ query\n    (lambda (_schema _table _write) true) \"root\" session false nil)\n  \"ok\")\n"
+  expect:
+    data:
+    - ok
+- name: Constant-false wide predicate returns no rows
+  sql: "SELECT id\nFROM compile_schedule\nWHERE (\n  mode = 'daily'\n  OR mode = 'monthly-day'\n  OR mode = 'yearly-date'\n\
+    ) AND FALSE\n"
+  expect:
+    rows: 0
 cleanup:
-  - sql: "DROP TABLE IF EXISTS compile_schedule"
+- sql: DROP TABLE IF EXISTS compile_schedule

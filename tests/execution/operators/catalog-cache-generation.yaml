@@ -1,0 +1,43 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Volatile virtual-catalog cache generations retain complete values across rebuilds
+setup:
+- scm: (if (nil? (table "system_schema" false ".grp:catalog_backing_values" true nil)) true (droptable "system_schema" ".grp:catalog_backing_values" true))
+cleanup:
+- scm: (if (nil? (table "system_schema" false ".grp:catalog_backing_values" true nil)) true (droptable "system_schema" ".grp:catalog_backing_values" true))
+test_cases:
+- name: Dropping an absent virtual cache is a real no-op
+  scm: (droptable "system_schema" ".grp:catalog_backing_absent" true)
+  expect: {result: true}
+- name: Rebuilding a virtual catalogue cache retains every large value and its canonical table
+  scm: |
+    (begin
+      (define text (reduce (produceN 256) (lambda (acc _i) (concat acc "large-catalog-value/")) ""))
+      (define expected (produceN 256 (lambda (id) (list id (concat id ":" text)))))
+      (createtable "system_schema" ".grp:catalog_backing_values"
+        (list (list "column" "id" "INT" (list) (list))
+          (list "column" "payload" "TEXT" (list) (list)))
+        (list "engine" "cache") false nil)
+      (define source (table "system_schema" false ".grp:catalog_backing_values" false nil))
+      (insert source (list "id" "payload") expected (list) nil false)
+      (define read_values (lambda ()
+        (scan nil source (scan_access_schema (list) (list) nil false) (list)
+          (list) (lambda () true) (list "id" "payload")
+          (lambda (acc id payload)
+            (list (+ (nth acc 0) 1) (+ (nth acc 1) id)
+              (+ (nth acc 2) (if (expression_equal? payload (cadr (nth expected id))) 0 1))))
+          (list 0 0 0)
+          (lambda (left right) (list (+ (nth left 0) (nth right 0))
+            (+ (nth left 1) (nth right 1)) (+ (nth left 2) (nth right 2)))) false)))
+      (rebuild source true false nil true)
+      (define first (read_values))
+      (rebuild source true false nil true)
+      (list first (read_values)
+        (equal? source (table "system_schema" false ".grp:catalog_backing_values" false nil)))))
+  expect:
+    result: [[256, 32640, 0], [256, 32640, 0], true]
+- name: User SQL cannot address a physical helper before lowering
+  sql: SELECT COUNT(*) AS n, SUM(id) AS total FROM system_schema.`.grp:catalog_backing_values`
+  expect:
+    error: true

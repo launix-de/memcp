@@ -184,6 +184,255 @@ test_cases:
       LEFT JOIN csd_detail d ON d.parent = m.ID
     expect: {error: true}
 
+  - name: Ordered complete producer retains its bound before aggregation mysql
+    syntax: mysql
+    sql: SELECT COUNT(*) AS cnt,SUM(t.hours) AS total FROM (SELECT ID,hours FROM csd_main ORDER BY ID DESC LIMIT 2) t
+    expect:
+      rows: 1
+      data:
+      - cnt: 2
+        total: 50
+  - name: Empty complete producer retains the scalar neutral row mysql
+    syntax: mysql
+    sql: SELECT COUNT(*) AS cnt,SUM(t.hours) AS total FROM (SELECT ID,hours FROM csd_main WHERE ID<0 ORDER BY ID LIMIT 2) t
+    expect:
+      rows: 1
+      data:
+      - cnt: 0
+        total: null
+  - name: Complete UNION producer preserves bag multiplicity mysql
+    syntax: mysql
+    sql: SELECT COUNT(*) AS cnt,SUM(t.hours) AS total FROM (SELECT hours FROM csd_main WHERE ID<=2 UNION ALL SELECT hours FROM csd_main WHERE ID=2) t
+    expect:
+      rows: 1
+      data:
+      - cnt: 3
+        total: 50
+  - name: Ordered complete producer retains its bound before aggregation psql
+    syntax: psql
+    sql: SELECT COUNT(*) AS cnt,SUM(t.hours) AS total FROM (SELECT ID,hours FROM csd_main ORDER BY ID DESC LIMIT 2) t
+    expect:
+      rows: 1
+      data:
+      - cnt: 2
+        total: 50
+  - name: Empty complete producer retains the scalar neutral row psql
+    syntax: psql
+    sql: SELECT COUNT(*) AS cnt,SUM(t.hours) AS total FROM (SELECT ID,hours FROM csd_main WHERE ID<0 ORDER BY ID LIMIT 2) t
+    expect:
+      rows: 1
+      data:
+      - cnt: 0
+        total: null
+  - name: Complete UNION producer preserves bag multiplicity psql
+    syntax: psql
+    sql: SELECT COUNT(*) AS cnt,SUM(t.hours) AS total FROM (SELECT hours FROM csd_main WHERE ID<=2 UNION ALL SELECT hours FROM csd_main WHERE ID=2) t
+    expect:
+      rows: 1
+      data:
+      - cnt: 3
+        total: 50
+  - name: Ordered complete producer retains its bound before aggregation tsql
+    syntax: tsql
+    sql: SELECT COUNT(*) AS cnt,SUM(t.hours) AS total FROM (SELECT TOP(2) ID,hours FROM csd_main ORDER BY ID DESC) t
+    expect:
+      rows: 1
+      data:
+      - cnt: 2
+        total: 50
+  - name: Empty complete producer retains the scalar neutral row tsql
+    syntax: tsql
+    sql: SELECT COUNT(*) AS cnt,SUM(t.hours) AS total FROM (SELECT TOP(2) ID,hours FROM csd_main WHERE ID<0 ORDER BY ID) t
+    expect:
+      rows: 1
+      data:
+      - cnt: 0
+        total: null
+  - name: Complete UNION producer preserves bag multiplicity tsql
+    syntax: tsql
+    sql: SELECT COUNT(*) AS cnt,SUM(t.hours) AS total FROM (SELECT hours FROM csd_main WHERE ID<=2 UNION ALL SELECT hours FROM csd_main WHERE ID=2) t
+    expect:
+      rows: 1
+      data:
+      - cnt: 3
+        total: 50
+
+  - name: Independent completed producer and UNION preserve duplicate join rows mysql
+    syntax: mysql
+    sql: |-
+      SELECT m.ID,g.total,u.parent
+      FROM csd_main m
+      LEFT JOIN (SELECT parent,SUM(val) AS total FROM csd_detail GROUP BY parent) g ON g.parent=m.ID
+      JOIN (SELECT parent FROM csd_detail WHERE ID<=2 UNION ALL SELECT parent FROM csd_detail WHERE ID=3) u ON u.parent=m.ID
+      ORDER BY m.ID,u.parent
+    expect:
+      rows: 3
+      data:
+      - ID: 1
+        total: 300
+        parent: 1
+      - ID: 1
+        total: 300
+        parent: 1
+      - ID: 2
+        total: 300
+        parent: 2
+  - name: Empty independent completed producer preserves outer NULLs across UNION mysql
+    syntax: mysql
+    sql: |-
+      SELECT m.ID,g.total,u.parent
+      FROM csd_main m
+      LEFT JOIN (SELECT parent,SUM(val) AS total FROM csd_detail WHERE ID<0 GROUP BY parent) g ON g.parent=m.ID
+      JOIN (SELECT parent FROM csd_detail WHERE ID<=2 UNION ALL SELECT parent FROM csd_detail WHERE ID=3) u ON u.parent=m.ID
+      ORDER BY m.ID,u.parent
+    expect:
+      rows: 3
+      data:
+      - ID: 1
+        total: null
+        parent: 1
+      - ID: 1
+        total: null
+        parent: 1
+      - ID: 2
+        total: null
+        parent: 2
+  - name: Independent completed producer and UNION preserve duplicate join rows psql
+    syntax: psql
+    sql: |-
+      SELECT m.ID,g.total,u.parent
+      FROM csd_main m
+      LEFT JOIN (SELECT parent,SUM(val) AS total FROM csd_detail GROUP BY parent) g ON g.parent=m.ID
+      JOIN (SELECT parent FROM csd_detail WHERE ID<=2 UNION ALL SELECT parent FROM csd_detail WHERE ID=3) u ON u.parent=m.ID
+      ORDER BY m.ID,u.parent
+    expect:
+      rows: 3
+      data:
+      - ID: 1
+        total: 300
+        parent: 1
+      - ID: 1
+        total: 300
+        parent: 1
+      - ID: 2
+        total: 300
+        parent: 2
+  - name: Empty independent completed producer preserves outer NULLs across UNION psql
+    syntax: psql
+    sql: |-
+      SELECT m.ID,g.total,u.parent
+      FROM csd_main m
+      LEFT JOIN (SELECT parent,SUM(val) AS total FROM csd_detail WHERE ID<0 GROUP BY parent) g ON g.parent=m.ID
+      JOIN (SELECT parent FROM csd_detail WHERE ID<=2 UNION ALL SELECT parent FROM csd_detail WHERE ID=3) u ON u.parent=m.ID
+      ORDER BY m.ID,u.parent
+    expect:
+      rows: 3
+      data:
+      - ID: 1
+        total: null
+        parent: 1
+      - ID: 1
+        total: null
+        parent: 1
+      - ID: 2
+        total: null
+        parent: 2
+  - name: Independent completed producer and UNION preserve duplicate join rows tsql
+    syntax: tsql
+    sql: |-
+      SELECT m.ID,g.total,u.parent
+      FROM csd_main m
+      LEFT JOIN (SELECT parent,SUM(val) AS total FROM csd_detail GROUP BY parent) g ON g.parent=m.ID
+      JOIN (SELECT parent FROM csd_detail WHERE ID<=2 UNION ALL SELECT parent FROM csd_detail WHERE ID=3) u ON u.parent=m.ID
+      ORDER BY m.ID,u.parent
+    expect:
+      rows: 3
+      data:
+      - ID: 1
+        total: 300
+        parent: 1
+      - ID: 1
+        total: 300
+        parent: 1
+      - ID: 2
+        total: 300
+        parent: 2
+  - name: Empty independent completed producer preserves outer NULLs across UNION tsql
+    syntax: tsql
+    sql: |-
+      SELECT m.ID,g.total,u.parent
+      FROM csd_main m
+      LEFT JOIN (SELECT parent,SUM(val) AS total FROM csd_detail WHERE ID<0 GROUP BY parent) g ON g.parent=m.ID
+      JOIN (SELECT parent FROM csd_detail WHERE ID<=2 UNION ALL SELECT parent FROM csd_detail WHERE ID=3) u ON u.parent=m.ID
+      ORDER BY m.ID,u.parent
+    expect:
+      rows: 3
+      data:
+      - ID: 1
+        total: null
+        parent: 1
+      - ID: 1
+        total: null
+        parent: 1
+      - ID: 2
+        total: null
+        parent: 2
+
+  - name: Completed catalog DISTINCT feeds its outer scalar reduction mysql
+    syntax: mysql
+    sql: SELECT COUNT(*) AS n,SUM(selected.ordinal) AS total FROM (SELECT DISTINCT ordinal_position AS ordinal FROM information_schema.columns
+      WHERE table_schema='memcp-tests' AND table_name='csd_main') selected
+    expect:
+      rows: 1
+      data:
+      - n: 3
+        total: 6
+  - name: Empty completed catalog DISTINCT preserves the global neutral row mysql
+    syntax: mysql
+    sql: SELECT COUNT(*) AS n,SUM(selected.ordinal) AS total FROM (SELECT DISTINCT ordinal_position AS ordinal FROM information_schema.columns
+      WHERE table_schema='memcp-tests' AND table_name='csd_main' AND column_name='absent') selected
+    expect:
+      rows: 1
+      data:
+      - n: 0
+        total: null
+  - name: Completed catalog DISTINCT feeds its outer scalar reduction psql
+    syntax: psql
+    sql: SELECT COUNT(*) AS n,SUM(selected.ordinal) AS total FROM (SELECT DISTINCT ordinal_position AS ordinal FROM information_schema.columns
+      WHERE table_schema='memcp-tests' AND table_name='csd_main') selected
+    expect:
+      rows: 1
+      data:
+      - n: 3
+        total: 6
+  - name: Empty completed catalog DISTINCT preserves the global neutral row psql
+    syntax: psql
+    sql: SELECT COUNT(*) AS n,SUM(selected.ordinal) AS total FROM (SELECT DISTINCT ordinal_position AS ordinal FROM information_schema.columns
+      WHERE table_schema='memcp-tests' AND table_name='csd_main' AND column_name='absent') selected
+    expect:
+      rows: 1
+      data:
+      - n: 0
+        total: null
+  - name: Completed catalog DISTINCT feeds its outer scalar reduction tsql
+    syntax: tsql
+    sql: SELECT COUNT(*) AS n,SUM(selected.ordinal) AS total FROM (SELECT DISTINCT column_id AS ordinal FROM sys.columns WHERE
+      object_id=OBJECT_ID(N'csd_main',N'U')) selected
+    expect:
+      rows: 1
+      data:
+      - n: 3
+        total: 6
+  - name: Empty completed catalog DISTINCT preserves the global neutral row tsql
+    syntax: tsql
+    sql: SELECT COUNT(*) AS n,SUM(selected.ordinal) AS total FROM (SELECT DISTINCT column_id AS ordinal FROM sys.columns WHERE
+      object_id=OBJECT_ID(N'csd_main',N'U') AND name=N'absent') selected
+    expect:
+      rows: 1
+      data:
+      - n: 0
+        total: null
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS csd_main"
   - sql: "DROP TABLE IF EXISTS csd_detail"

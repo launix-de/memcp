@@ -464,6 +464,193 @@ test_cases:
     expect:
       error: true
 
+  - name: TABLES exposes current SQL names after parent and child rename
+    setup: &id005
+    - &id001
+      sql: DROP TABLE IF EXISTS isc_binding_child_new
+    - &id002
+      sql: DROP TABLE IF EXISTS isc_binding_child_old
+    - &id003
+      sql: DROP TABLE IF EXISTS isc_binding_parent_new
+    - &id004
+      sql: DROP TABLE IF EXISTS isc_binding_parent_old
+    - sql: CREATE TABLE isc_binding_parent_old(id INT PRIMARY KEY)
+    - sql: CREATE TABLE isc_binding_child_old(id INT NOT NULL PRIMARY KEY,parent_id INT,payload INT,CONSTRAINT isc_binding_fk
+        FOREIGN KEY(parent_id) REFERENCES isc_binding_parent_old(id) ON DELETE CASCADE)
+    - sql: CREATE TRIGGER isc_binding_bi BEFORE INSERT ON isc_binding_child_old FOR EACH ROW SET NEW.payload = COALESCE(NEW.payload,7)
+    - sql: RENAME TABLE isc_binding_parent_old TO isc_binding_parent_new
+    - sql: RENAME TABLE isc_binding_child_old TO isc_binding_child_new
+    - sql: ALTER TABLE isc_binding_child_new DROP COLUMN payload
+    - sql: ALTER TABLE isc_binding_child_new ADD COLUMN payload VARCHAR(9) DEFAULT 'fresh'
+    sql: SELECT table_name FROM INFORMATION_SCHEMA.TABLES WHERE table_schema='memcp-tests' AND table_name LIKE 'isc_binding_%'
+      ORDER BY table_name
+    expect:
+      rows: 2
+      data:
+      - table_name: isc_binding_child_new
+      - table_name: isc_binding_parent_new
+    cleanup: &id006
+    - *id001
+    - *id002
+    - *id003
+    - *id004
+  - name: COLUMNS exposes current names and a reintroduced column declaration
+    setup: *id005
+    sql: SELECT table_name,column_name,data_type,column_default FROM INFORMATION_SCHEMA.COLUMNS WHERE table_schema='memcp-tests'
+      AND table_name='isc_binding_child_new' ORDER BY ordinal_position
+    expect:
+      rows: 3
+      data:
+      - table_name: isc_binding_child_new
+        column_name: id
+        data_type: INT
+        column_default: null
+      - table_name: isc_binding_child_new
+        column_name: parent_id
+        data_type: INT
+        column_default: 'NULL'
+      - table_name: isc_binding_child_new
+        column_name: payload
+        data_type: VARCHAR
+        column_default: '''fresh'''
+    cleanup: *id006
+  - name: STATISTICS exposes renamed table rather than its physical slot
+    setup: *id005
+    sql: SELECT table_name,index_name,column_name FROM INFORMATION_SCHEMA.STATISTICS WHERE table_schema='memcp-tests'
+      AND table_name LIKE 'isc_binding_child_%' ORDER BY index_name,seq_in_index
+    expect:
+      rows: 1
+      data:
+      - table_name: isc_binding_child_new
+        index_name: PRIMARY
+        column_name: id
+    cleanup: *id006
+  - name: KEY_COLUMN_USAGE exposes renamed foreign endpoints
+    setup: *id005
+    sql: SELECT table_name,constraint_name,column_name,referenced_table_name,referenced_column_name FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE
+      WHERE table_schema='memcp-tests' AND table_name LIKE 'isc_binding_child_%' ORDER BY constraint_name,ordinal_position
+    expect:
+      rows: 2
+      data:
+      - table_name: isc_binding_child_new
+        constraint_name: PRIMARY
+        column_name: id
+        referenced_table_name: null
+        referenced_column_name: null
+      - table_name: isc_binding_child_new
+        constraint_name: isc_binding_fk
+        column_name: parent_id
+        referenced_table_name: isc_binding_parent_new
+        referenced_column_name: id
+    cleanup: *id006
+  - name: REFERENTIAL_CONSTRAINTS exposes renamed foreign endpoints
+    setup: *id005
+    sql: SELECT table_name,referenced_table_name,delete_rule FROM INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS WHERE
+      constraint_schema='memcp-tests' AND constraint_name='isc_binding_fk'
+    expect:
+      rows: 1
+      data:
+      - table_name: isc_binding_child_new
+        referenced_table_name: isc_binding_parent_new
+        delete_rule: CASCADE
+    cleanup: *id006
+  - name: TRIGGERS exposes renamed event table
+    setup: *id005
+    sql: SELECT trigger_name,event_object_table FROM INFORMATION_SCHEMA.TRIGGERS WHERE trigger_schema='memcp-tests'
+      AND trigger_name='isc_binding_bi'
+    expect:
+      rows: 1
+      data:
+      - trigger_name: isc_binding_bi
+        event_object_table: isc_binding_child_new
+    cleanup: *id006
+  - name: Intrinsic catalog identity absence remains native and cannot authorize an identified relation
+    setup:
+    - sql: DROP TABLE IF EXISTS isc_binding_identity
+    - sql: CREATE TABLE isc_binding_identity(id INT)
+    scm: |-
+      (begin
+        (define actor (newsession)) (actor "username" "root")
+        (with_autocommit actor nil nil "intrinsic catalog identity" (lambda (tx) (begin
+          (define intrinsic (table "system_schema" false "tables" false tx))
+          (define ordinary (table "memcp-tests" false "isc_binding_identity" false tx))
+          (and (nil? (show intrinsic "identity" tx)) (nil? (table_address intrinsic tx))
+            (sql_relation_identity_matches? "system_schema" "tables" tx nil nil)
+            (not (sql_relation_identity_matches? "memcp-tests" "isc_binding_identity" tx nil nil))
+            (sql_relation_identity_matches? "memcp-tests" "isc_binding_identity" tx
+              (show ordinary "identity" tx) (table_address ordinary tx))
+            (nil? (show intrinsic "identity" tx)) (nil? (table_address intrinsic tx)))))))
+    expect:
+      result: true
+    cleanup:
+    - sql: DROP TABLE IF EXISTS isc_binding_identity
+  - name: A retained catalog query observes rename and replacement with complete fresh column names
+    setup:
+    - sql: DROP TABLE IF EXISTS isc_cached_binding_new
+    - sql: DROP TABLE IF EXISTS isc_cached_binding_old
+    - sql: CREATE TABLE isc_cached_binding_old(id INT,payload INT DEFAULT 1)
+    scm: |-
+      (begin
+        (define actor (newsession)) (actor "username" "root")
+        (define retained (newsession)) (define cache (newcachemap))
+        (define query "SELECT table_name,column_name FROM INFORMATION_SCHEMA.COLUMNS WHERE table_schema='memcp-tests' AND table_name LIKE 'isc_cached_binding_%' ORDER BY ordinal_position")
+        (define read_columns (lambda () (begin
+          (define answer (newsession)) (answer "rows" (list))
+          (with_autocommit actor nil nil query (lambda (tx) (begin
+            (if (nil? (retained "formula"))
+              (retained "formula" (cached_parse cache "sql" (list parse_sql) "memcp-tests" query nil "root" actor false tx)) true)
+            (sql_execute_formula actor tx (retained "formula")
+              (lambda (row) (answer "rows" (append (answer "rows") row)))
+              (lambda (_fields) nil) (list)))))
+          (answer "rows"))))
+        (define execute (lambda (sql) (with_autocommit actor nil nil sql (lambda (tx)
+          (sql_execute_formula actor tx
+            (cached_parse cache "sql" (list parse_sql) "memcp-tests" sql nil "root" actor false tx)
+            (lambda (_row) nil) (lambda (_fields) nil) (list))))))
+        (define initial (read_columns))
+        (execute "RENAME TABLE isc_cached_binding_old TO isc_cached_binding_new")
+        (define renamed (read_columns))
+        (execute "ALTER TABLE isc_cached_binding_new DROP COLUMN payload")
+        (execute "ALTER TABLE isc_cached_binding_new ADD COLUMN replacement VARCHAR(9) DEFAULT 'fresh'")
+        (define altered (read_columns))
+        (execute "DROP TABLE isc_cached_binding_new")
+        (execute "CREATE TABLE isc_cached_binding_new(marker INT)")
+        (define replaced (read_columns))
+        (list initial renamed altered replaced))
+    expect:
+      result:
+      - - - table_name
+          - isc_cached_binding_old
+          - column_name
+          - id
+        - - table_name
+          - isc_cached_binding_old
+          - column_name
+          - payload
+      - - - table_name
+          - isc_cached_binding_new
+          - column_name
+          - id
+        - - table_name
+          - isc_cached_binding_new
+          - column_name
+          - payload
+      - - - table_name
+          - isc_cached_binding_new
+          - column_name
+          - id
+        - - table_name
+          - isc_cached_binding_new
+          - column_name
+          - replacement
+      - - - table_name
+          - isc_cached_binding_new
+          - column_name
+          - marker
+    cleanup:
+    - sql: DROP TABLE IF EXISTS isc_cached_binding_new
+    - sql: DROP TABLE IF EXISTS isc_cached_binding_old
+
 cleanup:
   - sql: "DROP TRIGGER IF EXISTS isc_test_bi"
   - sql: "DROP TABLE IF EXISTS isc_test_tbl"

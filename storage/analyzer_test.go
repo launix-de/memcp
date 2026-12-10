@@ -430,13 +430,51 @@ func TestPruneScanResidualKeepsSecondRangeColumn(t *testing.T) {
 
 	residualColumns, residualFilter := pruneScanResidual(columns, filter, false)
 	columnItems, ok := scanStaticColumns(residualColumns)
-	if !ok || len(columnItems) != 1 || columnItems[0].String() != "b" {
-		t.Fatalf("residual columns = %s, want only b", scm.SerializeToString(residualColumns, &scm.Globalenv))
+	if !ok || len(columnItems) != 2 || columnItems[0].String() != "a" || columnItems[1].String() != "b" {
+		t.Fatalf("upper-only range lost NULL rejection or second column: %s", scm.SerializeToString(residualColumns, &scm.Globalenv))
 	}
 	_, body, ok := scanLambdaParts(residualFilter)
 	bodyItems, sliced := scmerSlice(body)
-	if !ok || !sliced || len(bodyItems) != 3 || !scanSymbolIs(bodyItems[0], "<=") {
-		t.Fatalf("second range residual = %s, want b <= 1", scm.SerializeToString(residualFilter, &scm.Globalenv))
+	if !ok || !sliced || len(bodyItems) != 3 || !scanSymbolIs(bodyItems[0], "and") {
+		t.Fatalf("upper-only range must retain both scalar predicates: %s", scm.SerializeToString(residualFilter, &scm.Globalenv))
+	}
+	// An upper-only NULL-first index interval does not reject NULL itself.
+	// Keep the original test input and exercise its complete filter semantics.
+	predicate := scm.Eval(residualFilter, &scm.Globalenv)
+	for _, row := range []struct {
+		a, b scm.Scmer
+		keep bool
+	}{
+		{scm.NewNil(), scm.NewInt(0), false},
+		{scm.NewInt(2), scm.NewInt(0), true},
+		{scm.NewInt(3), scm.NewInt(0), false},
+		{scm.NewInt(1), scm.NewInt(2), false},
+		{scm.NewInt(0), scm.NewNil(), false},
+	} {
+		if got := scm.ToBool(scm.Apply(predicate, row.a, row.b)); got != row.keep {
+			t.Fatalf("residual changed row (%v,%v): got %v want %v", row.a, row.b, got, row.keep)
+		}
+	}
+}
+
+func TestPruneLowerRangeStillKeepsSecondRangeColumn(t *testing.T) {
+	columns := scm.Read(t.Name(), `(list "a" "b")`, true)
+	filter := scm.Read(t.Name(), `(lambda (a b) (and (>= a 2) (<= b 1)))`, true)
+	residualColumns, residualFilter := pruneScanResidual(columns, filter, false)
+	columnItems, ok := scanStaticColumns(residualColumns)
+	if !ok || len(columnItems) != 1 || columnItems[0].String() != "b" {
+		t.Fatalf("covered lower bound should leave only the second column: %s", scm.SerializeToString(residualColumns, &scm.Globalenv))
+	}
+	predicate := scm.Eval(residualFilter, &scm.Globalenv)
+	for _, row := range []struct {
+		b    scm.Scmer
+		keep bool
+	}{
+		{scm.NewInt(0), true}, {scm.NewInt(1), true}, {scm.NewInt(2), false}, {scm.NewNil(), false},
+	} {
+		if got := scm.ToBool(scm.Apply(predicate, row.b)); got != row.keep {
+			t.Fatalf("second range residual changed %v: got %v want %v", row.b, got, row.keep)
+		}
 	}
 }
 
@@ -563,7 +601,8 @@ func TestComputedScanAccessReusesCanonicalBinaryIndexOrder(t *testing.T) {
 	}
 	table := &table{Name: "documents", Columns: []*column{{Name: "doc", Collation: "utf8mb4_general_ci"}}}
 	index := &StorageIndex{Cols: []string{computedColumn}, ColOrderMeta: []string{"bin:asc"}}
-	if !indexOrderMatchesScanAccess(table, index, 0, access) {
+	access.columnInput = nativeTableInput{table: table, names: &tableColumnNamesSnapshot{declarations: table.Columns}}
+	if !indexOrderMatchesScanAccess(index, 0, access) {
 		t.Fatal("computed access did not reuse its canonical binary index order")
 	}
 }

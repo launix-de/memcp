@@ -1,0 +1,956 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  description: Strict completed-group exports retain aggregate absence and reject non-grouped wildcard or expression
+    values
+setup:
+- sql: DROP TABLE IF EXISTS distinct_visible_rows
+- sql: DROP TABLE IF EXISTS distinct_visible_matches
+- sql: CREATE TABLE distinct_visible_rows(a INT,b INT,c INT)
+- sql: CREATE TABLE distinct_visible_matches(key_a INT,tag INT)
+- sql: INSERT distinct_visible_rows VALUES(1,10,NULL),(1,10,NULL),(1,11,NULL),(2,20,7),(NULL,30,9),(NULL,30,9),(NULL,NULL,NULL)
+- sql: INSERT distinct_visible_matches VALUES(1,100),(1,101),(2,200),(NULL,300)
+cleanup:
+- sql: DROP TABLE IF EXISTS distinct_visible_rows
+- sql: DROP TABLE IF EXISTS distinct_visible_matches
+test_cases:
+- name: TSQL explicit incomplete GROUP BY is not parser-owned projection grouping
+  sql: SELECT DISTINCT p.* FROM distinct_visible_rows AS p GROUP BY p.a
+  expect:
+    error: true
+- name: TSQL explicit nongrouped output still fails without DISTINCT
+  sql: SELECT p.* FROM distinct_visible_rows AS p GROUP BY p.a
+  expect:
+    error: true
+- name: Complete explicit grouping exports every wildcard field before DISTINCT
+  sql: SELECT DISTINCT p.* FROM distinct_visible_rows AS p GROUP BY p.a,p.b,p.c ORDER BY p.a,p.b,p.c
+  expect:
+    rows: 5
+    data: &id001
+    - a: null
+      b: null
+      c: null
+    - a: null
+      b: 30
+      c: 9
+    - a: 1
+      b: 10
+      c: null
+    - a: 1
+      b: 11
+      c: null
+    - a: 2
+      b: 20
+      c: 7
+- name: Completed explicit groups expose their complete wildcard through a derived lexical scope
+  sql: SELECT d.* FROM (SELECT p.* FROM distinct_visible_rows AS p GROUP BY p.a,p.b,p.c) AS d ORDER BY d.a,d.b,d.c
+  expect:
+    rows: 5
+    data: *id001
+- name: Complete GROUP and aggregate projections retain duplicate tuple counts
+  sql: SELECT DISTINCT p.*,COUNT(*) AS n FROM distinct_visible_rows AS p GROUP BY p.a,p.b,p.c ORDER BY p.a,p.b,p.c
+  expect:
+    rows: 5
+    data:
+    - a: null
+      b: null
+      c: null
+      n: 1
+    - a: null
+      b: 30
+      c: 9
+      n: 2
+    - a: 1
+      b: 10
+      c: null
+      n: 2
+    - a: 1
+      b: 11
+      c: null
+      n: 1
+    - a: 2
+      b: 20
+      c: 7
+      n: 1
+- name: Grouped derived COUNT columns remain NULL on missing or NULL equality callers
+  sql: SELECT q.a,g.n,g.present FROM (VALUES(NULL),(1),(2),(3)) AS q(a) LEFT JOIN (SELECT a,COUNT(*) AS n,COUNT(c)
+    AS present FROM distinct_visible_rows GROUP BY a) AS g ON q.a=g.a ORDER BY q.a
+  expect:
+    rows: 4
+    data:
+    - a: null
+      n: null
+      present: null
+    - a: 1
+      n: 3
+      present: 0
+    - a: 2
+      n: 1
+      present: 1
+    - a: 3
+      n: null
+      present: null
+- name: A missing explicitly grouped scalar COUNT result remains NULL
+  sql: SELECT (SELECT COUNT(*) FROM distinct_visible_rows WHERE a<0 GROUP BY a) AS n
+  expect:
+    rows: 1
+    data:
+    - n: null
+- name: An empty global aggregate retains its zero before DISTINCT
+  sql: SELECT DISTINCT COUNT(*) AS n FROM distinct_visible_rows WHERE a<0
+  expect:
+    rows: 1
+    data:
+    - n: 0
+- name: HAVING filters original groups before distinct aggregate export
+  sql: SELECT DISTINCT COUNT(*) AS n FROM distinct_visible_rows GROUP BY a HAVING COUNT(*)>1
+  expect:
+    rows: 1
+    data:
+    - n: 3
+- name: A composed expression of exact grouping keys remains legal
+  sql: SELECT DISTINCT p.a+1 AS bucket FROM distinct_visible_rows AS p GROUP BY p.a ORDER BY p.a+1
+  expect:
+    rows: 3
+    data:
+    - bucket: null
+    - bucket: 2
+    - bucket: 3
+- name: An ungrouped component below a computed output is rejected
+  sql: SELECT DISTINCT p.b+0 AS value FROM distinct_visible_rows AS p GROUP BY p.a
+  expect:
+    error: true
+    contains:
+    - non-aggregate output must be a GROUP BY key
+- name: A partial component of a grouped expression is not its complete key
+  sql: SELECT DISTINCT p.a FROM distinct_visible_rows AS p GROUP BY p.a+p.b
+  expect:
+    error: true
+    contains:
+    - non-aggregate output must be a GROUP BY key
+- name: Invalid grouped native fields cannot cross a derived wildcard export
+  sql: SELECT d.* FROM (SELECT p.* FROM distinct_visible_rows AS p GROUP BY p.a) AS d
+  expect:
+    error: true
+    contains:
+    - non-aggregate output must be a GROUP BY key
+- name: HAVING does not authorize an ungrouped output value
+  sql: SELECT DISTINCT p.b FROM distinct_visible_rows AS p GROUP BY p.a HAVING COUNT(*)>1
+  expect:
+    error: true
+    contains:
+    - non-aggregate output must be a GROUP BY key
+- name: Native empty input still validates illegal grouped output declarations
+  sql: SELECT DISTINCT p.* FROM distinct_visible_rows AS p WHERE p.a<0 GROUP BY p.a
+  expect:
+    error: true
+    contains:
+    - non-aggregate output must be a GROUP BY key
+
+- name: mysql Optional grouped branches retain missing callers after ordering
+  syntax: mysql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION
+    ALL SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN (SELECT a,COUNT(*) AS
+    n,COUNT(c) AS present FROM distinct_visible_rows GROUP BY a) AS g ON q.a=g.a ORDER
+    BY q.a
+  expect:
+    rows: 4
+    data:
+    - a: null
+      n: null
+      present: null
+    - a: 1
+      n: 3
+      present: 0
+    - a: 2
+      n: 1
+      present: 1
+    - a: 3
+      n: null
+      present: null
+- name: mysql WHERE missing grouped rows selects NULL extensions
+  syntax: mysql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION
+    ALL SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN (SELECT a,COUNT(*) AS
+    n,COUNT(c) AS present FROM distinct_visible_rows GROUP BY a) AS g ON q.a=g.a WHERE
+    g.n IS NULL ORDER BY q.a
+  expect:
+    rows: 2
+    data:
+    - a: null
+      n: null
+      present: null
+    - a: 3
+      n: null
+      present: null
+- name: mysql WHERE present grouped rows rejects NULL extensions
+  syntax: mysql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION
+    ALL SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN (SELECT a,COUNT(*) AS
+    n,COUNT(c) AS present FROM distinct_visible_rows GROUP BY a) AS g ON q.a=g.a WHERE
+    g.n IS NOT NULL ORDER BY q.a
+  expect:
+    rows: 2
+    data:
+    - a: 1
+      n: 3
+      present: 0
+    - a: 2
+      n: 1
+      present: 1
+- name: mysql An inner grouped join does not manufacture missing rows
+  syntax: mysql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION
+    ALL SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q INNER JOIN (SELECT a,COUNT(*)
+    AS n,COUNT(c) AS present FROM distinct_visible_rows GROUP BY a) AS g ON q.a=g.a
+    ORDER BY q.a
+  expect:
+    rows: 2
+    data:
+    - a: 1
+      n: 3
+      present: 0
+    - a: 2
+      n: 1
+      present: 1
+- name: mysql Final OFFSET counts the preserved unmatched row
+  syntax: mysql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION
+    ALL SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN (SELECT a,COUNT(*) AS
+    n,COUNT(c) AS present FROM distinct_visible_rows GROUP BY a) AS g ON q.a=g.a ORDER
+    BY q.a LIMIT 2 OFFSET 1
+  expect:
+    rows: 2
+    data:
+    - a: 1
+      n: 3
+      present: 0
+    - a: 2
+      n: 1
+      present: 1
+- name: mysql Duplicate caller bindings retain all joined multiplicities
+  syntax: mysql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT NULL AS a
+    UNION ALL SELECT 1 AS a UNION ALL SELECT 1 AS a UNION ALL SELECT 2 AS a UNION
+    ALL SELECT 3 AS a) AS q LEFT JOIN (SELECT a,COUNT(*) AS n,COUNT(c) AS present
+    FROM distinct_visible_rows GROUP BY a) AS g ON q.a=g.a ORDER BY q.a
+  expect:
+    rows: 6
+    data:
+    - a: null
+      n: null
+      present: null
+    - a: null
+      n: null
+      present: null
+    - a: 1
+      n: 3
+      present: 0
+    - a: 1
+      n: 3
+      present: 0
+    - a: 2
+      n: 1
+      present: 1
+    - a: 3
+      n: null
+      present: null
+- name: mysql An empty grouped right side preserves each caller
+  syntax: mysql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION
+    ALL SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN (SELECT a,COUNT(*) AS
+    n,COUNT(c) AS present FROM distinct_visible_rows WHERE a<0 GROUP BY a) AS g ON
+    q.a=g.a ORDER BY q.a
+  expect:
+    rows: 4
+    data:
+    - a: null
+      n: null
+      present: null
+    - a: 1
+      n: null
+      present: null
+    - a: 2
+      n: null
+      present: null
+    - a: 3
+      n: null
+      present: null
+- name: postgresql Optional grouped branches retain missing callers after ordering
+  syntax: postgresql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION
+    ALL SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN (SELECT a,COUNT(*) AS
+    n,COUNT(c) AS present FROM distinct_visible_rows GROUP BY a) AS g ON q.a=g.a ORDER
+    BY q.a
+  expect:
+    rows: 4
+    data:
+    - a: null
+      n: null
+      present: null
+    - a: 1
+      n: 3
+      present: 0
+    - a: 2
+      n: 1
+      present: 1
+    - a: 3
+      n: null
+      present: null
+- name: postgresql WHERE missing grouped rows selects NULL extensions
+  syntax: postgresql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION
+    ALL SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN (SELECT a,COUNT(*) AS
+    n,COUNT(c) AS present FROM distinct_visible_rows GROUP BY a) AS g ON q.a=g.a WHERE
+    g.n IS NULL ORDER BY q.a
+  expect:
+    rows: 2
+    data:
+    - a: null
+      n: null
+      present: null
+    - a: 3
+      n: null
+      present: null
+- name: postgresql WHERE present grouped rows rejects NULL extensions
+  syntax: postgresql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION
+    ALL SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN (SELECT a,COUNT(*) AS
+    n,COUNT(c) AS present FROM distinct_visible_rows GROUP BY a) AS g ON q.a=g.a WHERE
+    g.n IS NOT NULL ORDER BY q.a
+  expect:
+    rows: 2
+    data:
+    - a: 1
+      n: 3
+      present: 0
+    - a: 2
+      n: 1
+      present: 1
+- name: postgresql An inner grouped join does not manufacture missing rows
+  syntax: postgresql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION
+    ALL SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q INNER JOIN (SELECT a,COUNT(*)
+    AS n,COUNT(c) AS present FROM distinct_visible_rows GROUP BY a) AS g ON q.a=g.a
+    ORDER BY q.a
+  expect:
+    rows: 2
+    data:
+    - a: 1
+      n: 3
+      present: 0
+    - a: 2
+      n: 1
+      present: 1
+- name: postgresql Final OFFSET counts the preserved unmatched row
+  syntax: postgresql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION
+    ALL SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN (SELECT a,COUNT(*) AS
+    n,COUNT(c) AS present FROM distinct_visible_rows GROUP BY a) AS g ON q.a=g.a ORDER
+    BY q.a LIMIT 2 OFFSET 1
+  expect:
+    rows: 2
+    data:
+    - a: 1
+      n: 3
+      present: 0
+    - a: 2
+      n: 1
+      present: 1
+- name: postgresql Duplicate caller bindings retain all joined multiplicities
+  syntax: postgresql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT NULL AS a
+    UNION ALL SELECT 1 AS a UNION ALL SELECT 1 AS a UNION ALL SELECT 2 AS a UNION
+    ALL SELECT 3 AS a) AS q LEFT JOIN (SELECT a,COUNT(*) AS n,COUNT(c) AS present
+    FROM distinct_visible_rows GROUP BY a) AS g ON q.a=g.a ORDER BY q.a
+  expect:
+    rows: 6
+    data:
+    - a: null
+      n: null
+      present: null
+    - a: null
+      n: null
+      present: null
+    - a: 1
+      n: 3
+      present: 0
+    - a: 1
+      n: 3
+      present: 0
+    - a: 2
+      n: 1
+      present: 1
+    - a: 3
+      n: null
+      present: null
+- name: postgresql An empty grouped right side preserves each caller
+  syntax: postgresql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION
+    ALL SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN (SELECT a,COUNT(*) AS
+    n,COUNT(c) AS present FROM distinct_visible_rows WHERE a<0 GROUP BY a) AS g ON
+    q.a=g.a ORDER BY q.a
+  expect:
+    rows: 4
+    data:
+    - a: null
+      n: null
+      present: null
+    - a: 1
+      n: null
+      present: null
+    - a: 2
+      n: null
+      present: null
+    - a: 3
+      n: null
+      present: null
+- name: tsql Optional grouped branches retain missing callers after ordering
+  syntax: tsql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION
+    ALL SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN (SELECT a,COUNT(*) AS
+    n,COUNT(c) AS present FROM distinct_visible_rows GROUP BY a) AS g ON q.a=g.a ORDER
+    BY q.a
+  expect:
+    rows: 4
+    data:
+    - a: null
+      n: null
+      present: null
+    - a: 1
+      n: 3
+      present: 0
+    - a: 2
+      n: 1
+      present: 1
+    - a: 3
+      n: null
+      present: null
+- name: tsql WHERE missing grouped rows selects NULL extensions
+  syntax: tsql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION
+    ALL SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN (SELECT a,COUNT(*) AS
+    n,COUNT(c) AS present FROM distinct_visible_rows GROUP BY a) AS g ON q.a=g.a WHERE
+    g.n IS NULL ORDER BY q.a
+  expect:
+    rows: 2
+    data:
+    - a: null
+      n: null
+      present: null
+    - a: 3
+      n: null
+      present: null
+- name: tsql WHERE present grouped rows rejects NULL extensions
+  syntax: tsql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION
+    ALL SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN (SELECT a,COUNT(*) AS
+    n,COUNT(c) AS present FROM distinct_visible_rows GROUP BY a) AS g ON q.a=g.a WHERE
+    g.n IS NOT NULL ORDER BY q.a
+  expect:
+    rows: 2
+    data:
+    - a: 1
+      n: 3
+      present: 0
+    - a: 2
+      n: 1
+      present: 1
+- name: tsql An inner grouped join does not manufacture missing rows
+  syntax: tsql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION
+    ALL SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q INNER JOIN (SELECT a,COUNT(*)
+    AS n,COUNT(c) AS present FROM distinct_visible_rows GROUP BY a) AS g ON q.a=g.a
+    ORDER BY q.a
+  expect:
+    rows: 2
+    data:
+    - a: 1
+      n: 3
+      present: 0
+    - a: 2
+      n: 1
+      present: 1
+- name: tsql Final OFFSET counts the preserved unmatched row
+  syntax: tsql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION
+    ALL SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN (SELECT a,COUNT(*) AS
+    n,COUNT(c) AS present FROM distinct_visible_rows GROUP BY a) AS g ON q.a=g.a ORDER
+    BY q.a OFFSET 1 ROWS FETCH NEXT 2 ROWS ONLY
+  expect:
+    rows: 2
+    data:
+    - a: 1
+      n: 3
+      present: 0
+    - a: 2
+      n: 1
+      present: 1
+- name: tsql Duplicate caller bindings retain all joined multiplicities
+  syntax: tsql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT NULL AS a
+    UNION ALL SELECT 1 AS a UNION ALL SELECT 1 AS a UNION ALL SELECT 2 AS a UNION
+    ALL SELECT 3 AS a) AS q LEFT JOIN (SELECT a,COUNT(*) AS n,COUNT(c) AS present
+    FROM distinct_visible_rows GROUP BY a) AS g ON q.a=g.a ORDER BY q.a
+  expect:
+    rows: 6
+    data:
+    - a: null
+      n: null
+      present: null
+    - a: null
+      n: null
+      present: null
+    - a: 1
+      n: 3
+      present: 0
+    - a: 1
+      n: 3
+      present: 0
+    - a: 2
+      n: 1
+      present: 1
+    - a: 3
+      n: null
+      present: null
+- name: tsql An empty grouped right side preserves each caller
+  syntax: tsql
+  sql: SELECT q.a,g.n,g.present FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION
+    ALL SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN (SELECT a,COUNT(*) AS
+    n,COUNT(c) AS present FROM distinct_visible_rows WHERE a<0 GROUP BY a) AS g ON
+    q.a=g.a ORDER BY q.a
+  expect:
+    rows: 4
+    data:
+    - a: null
+      n: null
+      present: null
+    - a: 1
+      n: null
+      present: null
+    - a: 2
+      n: null
+      present: null
+    - a: 3
+      n: null
+      present: null
+
+- name: mysql A nullable payload remains distinct from an absent match
+  syntax: mysql
+  sql: SELECT q.a,r.b,r.c FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION ALL
+    SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN distinct_visible_rows AS
+    r ON q.a=r.a WHERE r.c IS NULL ORDER BY q.a,r.b,r.c
+  expect:
+    rows: 5
+    data:
+    - a: null
+      b: null
+      c: null
+    - a: 1
+      b: 10
+      c: null
+    - a: 1
+      b: 10
+      c: null
+    - a: 1
+      b: 11
+      c: null
+    - a: 3
+      b: null
+      c: null
+- name: mysql A missing native key remains NULL after its own ON clause
+  syntax: mysql
+  sql: SELECT q.a,r.b,r.c FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION ALL
+    SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN distinct_visible_rows AS
+    r ON q.a=r.a WHERE r.b IS NULL ORDER BY q.a,r.b,r.c
+  expect:
+    rows: 2
+    data:
+    - a: null
+      b: null
+      c: null
+    - a: 3
+      b: null
+      c: null
+- name: mysql A rejecting post-join WHERE cannot create an unmatched row
+  syntax: mysql
+  sql: SELECT q.a,r.b,r.c FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION ALL
+    SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN distinct_visible_rows AS
+    r ON q.a=r.a WHERE r.b>15 ORDER BY q.a,r.b,r.c
+  expect:
+    rows: 1
+    data:
+    - a: 2
+      b: 20
+      c: 7
+- name: postgresql A nullable payload remains distinct from an absent match
+  syntax: postgresql
+  sql: SELECT q.a,r.b,r.c FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION ALL
+    SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN distinct_visible_rows AS
+    r ON q.a=r.a WHERE r.c IS NULL ORDER BY q.a,r.b,r.c
+  expect:
+    rows: 5
+    data:
+    - a: null
+      b: null
+      c: null
+    - a: 1
+      b: 10
+      c: null
+    - a: 1
+      b: 10
+      c: null
+    - a: 1
+      b: 11
+      c: null
+    - a: 3
+      b: null
+      c: null
+- name: postgresql A missing native key remains NULL after its own ON clause
+  syntax: postgresql
+  sql: SELECT q.a,r.b,r.c FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION ALL
+    SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN distinct_visible_rows AS
+    r ON q.a=r.a WHERE r.b IS NULL ORDER BY q.a,r.b,r.c
+  expect:
+    rows: 2
+    data:
+    - a: null
+      b: null
+      c: null
+    - a: 3
+      b: null
+      c: null
+- name: postgresql A rejecting post-join WHERE cannot create an unmatched row
+  syntax: postgresql
+  sql: SELECT q.a,r.b,r.c FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION ALL
+    SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN distinct_visible_rows AS
+    r ON q.a=r.a WHERE r.b>15 ORDER BY q.a,r.b,r.c
+  expect:
+    rows: 1
+    data:
+    - a: 2
+      b: 20
+      c: 7
+- name: tsql A nullable payload remains distinct from an absent match
+  syntax: tsql
+  sql: SELECT q.a,r.b,r.c FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION ALL
+    SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN distinct_visible_rows AS
+    r ON q.a=r.a WHERE r.c IS NULL ORDER BY q.a,r.b,r.c
+  expect:
+    rows: 5
+    data:
+    - a: null
+      b: null
+      c: null
+    - a: 1
+      b: 10
+      c: null
+    - a: 1
+      b: 10
+      c: null
+    - a: 1
+      b: 11
+      c: null
+    - a: 3
+      b: null
+      c: null
+- name: tsql A missing native key remains NULL after its own ON clause
+  syntax: tsql
+  sql: SELECT q.a,r.b,r.c FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION ALL
+    SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN distinct_visible_rows AS
+    r ON q.a=r.a WHERE r.b IS NULL ORDER BY q.a,r.b,r.c
+  expect:
+    rows: 2
+    data:
+    - a: null
+      b: null
+      c: null
+    - a: 3
+      b: null
+      c: null
+- name: tsql A rejecting post-join WHERE cannot create an unmatched row
+  syntax: tsql
+  sql: SELECT q.a,r.b,r.c FROM (SELECT NULL AS a UNION ALL SELECT 1 AS a UNION ALL
+    SELECT 2 AS a UNION ALL SELECT 3 AS a) AS q LEFT JOIN distinct_visible_rows AS
+    r ON q.a=r.a WHERE r.b>15 ORDER BY q.a,r.b,r.c
+  expect:
+    rows: 1
+    data:
+    - a: 2
+      b: 20
+      c: 7
+- name: mysql Scalar aggregate output is fixed above a nonempty aggregate
+  syntax: mysql
+  sql: SELECT SUM(r.b) AS total,(SELECT COUNT(*) FROM distinct_visible_matches) AS
+    helper_count FROM distinct_visible_rows AS r
+  expect:
+    rows: 1
+    data:
+    - total: 111
+      helper_count: 4
+- name: mysql Scalar aggregate output survives empty outer input
+  syntax: mysql
+  sql: SELECT SUM(r.b) AS total,COUNT(*) AS row_count,(SELECT COUNT(*) FROM distinct_visible_matches)
+    AS helper_count FROM distinct_visible_rows AS r WHERE r.a=99
+  expect:
+    rows: 1
+    data:
+    - total: null
+      row_count: 0
+      helper_count: 4
+- name: mysql Missing scalar HAVING result remains NULL above aggregate
+  syntax: mysql
+  sql: SELECT SUM(r.b) AS total,(SELECT COUNT(*) FROM distinct_visible_matches HAVING
+    COUNT(*)>9) AS helper_count FROM distinct_visible_rows AS r
+  expect:
+    rows: 1
+    data:
+    - total: 111
+      helper_count: null
+- name: mysql Missing scalar and empty outer aggregate retain one row
+  syntax: mysql
+  sql: SELECT SUM(r.b) AS total,(SELECT COUNT(*) FROM distinct_visible_matches HAVING
+    COUNT(*)>9) AS helper_count FROM distinct_visible_rows AS r WHERE r.a=99
+  expect:
+    rows: 1
+    data:
+    - total: null
+      helper_count: null
+- name: mysql Explicit grouping preserves empty group absence
+  syntax: mysql
+  sql: SELECT r.a,SUM(r.b) AS total,(SELECT COUNT(*) FROM distinct_visible_matches)
+    AS helper_count FROM distinct_visible_rows AS r WHERE r.a=99 GROUP BY r.a
+  expect:
+    rows: 0
+    data: []
+- name: mysql Independent scalar does not widen grouped keys
+  syntax: mysql
+  sql: SELECT r.a,SUM(r.b) AS total,(SELECT COUNT(*) FROM distinct_visible_matches)
+    AS helper_count FROM distinct_visible_rows AS r GROUP BY r.a ORDER BY CASE WHEN
+    r.a IS NULL THEN 0 ELSE 1 END,r.a
+  expect:
+    rows: 3
+    data:
+    - a: null
+      total: 60
+      helper_count: 4
+    - a: 1
+      total: 31
+      helper_count: 4
+    - a: 2
+      total: 20
+      helper_count: 4
+- name: mysql Independent scalar cannot admit an ungrouped local column
+  syntax: mysql
+  sql: SELECT SUM(r.b) AS total,r.a,(SELECT COUNT(*) FROM distinct_visible_matches)
+    AS helper_count FROM distinct_visible_rows AS r
+  expect:
+    error: true
+    contains: GROUP BY
+- name: mysql Correlated scalar cannot hide an ungrouped caller column
+  syntax: mysql
+  sql: SELECT SUM(r.b) AS total,(SELECT COUNT(*) FROM distinct_visible_matches AS
+    h WHERE h.key_a=r.a) AS helper_count FROM distinct_visible_rows AS r
+  expect:
+    error: true
+    contains: GROUP BY
+- name: mysql Grouping retains scalar multiple-row failure
+  syntax: mysql
+  sql: SELECT SUM(r.b) AS total,(SELECT h.tag FROM distinct_visible_matches AS h)
+    AS helper_value FROM distinct_visible_rows AS r
+  expect:
+    error: true
+    contains: more than one row
+- name: mysql Absent scalar row remains NULL above aggregate
+  syntax: mysql
+  sql: SELECT SUM(r.b) AS total,(SELECT h.tag FROM distinct_visible_matches AS h WHERE
+    h.key_a=99) AS helper_value FROM distinct_visible_rows AS r
+  expect:
+    rows: 1
+    data:
+    - total: 111
+      helper_value: null
+- name: postgresql Scalar aggregate output is fixed above a nonempty aggregate
+  syntax: postgresql
+  sql: SELECT SUM(r.b) AS total,(SELECT COUNT(*) FROM distinct_visible_matches) AS
+    helper_count FROM distinct_visible_rows AS r
+  expect:
+    rows: 1
+    data:
+    - total: 111
+      helper_count: 4
+- name: postgresql Scalar aggregate output survives empty outer input
+  syntax: postgresql
+  sql: SELECT SUM(r.b) AS total,COUNT(*) AS row_count,(SELECT COUNT(*) FROM distinct_visible_matches)
+    AS helper_count FROM distinct_visible_rows AS r WHERE r.a=99
+  expect:
+    rows: 1
+    data:
+    - total: null
+      row_count: 0
+      helper_count: 4
+- name: postgresql Missing scalar HAVING result remains NULL above aggregate
+  syntax: postgresql
+  sql: SELECT SUM(r.b) AS total,(SELECT COUNT(*) FROM distinct_visible_matches HAVING
+    COUNT(*)>9) AS helper_count FROM distinct_visible_rows AS r
+  expect:
+    rows: 1
+    data:
+    - total: 111
+      helper_count: null
+- name: postgresql Missing scalar and empty outer aggregate retain one row
+  syntax: postgresql
+  sql: SELECT SUM(r.b) AS total,(SELECT COUNT(*) FROM distinct_visible_matches HAVING
+    COUNT(*)>9) AS helper_count FROM distinct_visible_rows AS r WHERE r.a=99
+  expect:
+    rows: 1
+    data:
+    - total: null
+      helper_count: null
+- name: postgresql Explicit grouping preserves empty group absence
+  syntax: postgresql
+  sql: SELECT r.a,SUM(r.b) AS total,(SELECT COUNT(*) FROM distinct_visible_matches)
+    AS helper_count FROM distinct_visible_rows AS r WHERE r.a=99 GROUP BY r.a
+  expect:
+    rows: 0
+    data: []
+- name: postgresql Independent scalar does not widen grouped keys
+  syntax: postgresql
+  sql: SELECT r.a,SUM(r.b) AS total,(SELECT COUNT(*) FROM distinct_visible_matches)
+    AS helper_count FROM distinct_visible_rows AS r GROUP BY r.a ORDER BY CASE WHEN
+    r.a IS NULL THEN 0 ELSE 1 END,r.a
+  expect:
+    rows: 3
+    data:
+    - a: null
+      total: 60
+      helper_count: 4
+    - a: 1
+      total: 31
+      helper_count: 4
+    - a: 2
+      total: 20
+      helper_count: 4
+- name: postgresql Independent scalar cannot admit an ungrouped local column
+  syntax: postgresql
+  sql: SELECT SUM(r.b) AS total,r.a,(SELECT COUNT(*) FROM distinct_visible_matches)
+    AS helper_count FROM distinct_visible_rows AS r
+  expect:
+    error: true
+    contains: GROUP BY
+- name: postgresql Correlated scalar cannot hide an ungrouped caller column
+  syntax: postgresql
+  sql: SELECT SUM(r.b) AS total,(SELECT COUNT(*) FROM distinct_visible_matches AS
+    h WHERE h.key_a=r.a) AS helper_count FROM distinct_visible_rows AS r
+  expect:
+    error: true
+    contains: GROUP BY
+- name: postgresql Grouping retains scalar multiple-row failure
+  syntax: postgresql
+  sql: SELECT SUM(r.b) AS total,(SELECT h.tag FROM distinct_visible_matches AS h)
+    AS helper_value FROM distinct_visible_rows AS r
+  expect:
+    error: true
+    contains: more than one row
+- name: postgresql Absent scalar row remains NULL above aggregate
+  syntax: postgresql
+  sql: SELECT SUM(r.b) AS total,(SELECT h.tag FROM distinct_visible_matches AS h WHERE
+    h.key_a=99) AS helper_value FROM distinct_visible_rows AS r
+  expect:
+    rows: 1
+    data:
+    - total: 111
+      helper_value: null
+- name: tsql Scalar aggregate output is fixed above a nonempty aggregate
+  syntax: tsql
+  sql: SELECT SUM(r.b) AS total,(SELECT COUNT(*) FROM distinct_visible_matches) AS
+    helper_count FROM distinct_visible_rows AS r
+  expect:
+    rows: 1
+    data:
+    - total: 111
+      helper_count: 4
+- name: tsql Scalar aggregate output survives empty outer input
+  syntax: tsql
+  sql: SELECT SUM(r.b) AS total,COUNT(*) AS row_count,(SELECT COUNT(*) FROM distinct_visible_matches)
+    AS helper_count FROM distinct_visible_rows AS r WHERE r.a=99
+  expect:
+    rows: 1
+    data:
+    - total: null
+      row_count: 0
+      helper_count: 4
+- name: tsql Missing scalar HAVING result remains NULL above aggregate
+  syntax: tsql
+  sql: SELECT SUM(r.b) AS total,(SELECT COUNT(*) FROM distinct_visible_matches HAVING
+    COUNT(*)>9) AS helper_count FROM distinct_visible_rows AS r
+  expect:
+    rows: 1
+    data:
+    - total: 111
+      helper_count: null
+- name: tsql Missing scalar and empty outer aggregate retain one row
+  syntax: tsql
+  sql: SELECT SUM(r.b) AS total,(SELECT COUNT(*) FROM distinct_visible_matches HAVING
+    COUNT(*)>9) AS helper_count FROM distinct_visible_rows AS r WHERE r.a=99
+  expect:
+    rows: 1
+    data:
+    - total: null
+      helper_count: null
+- name: tsql Explicit grouping preserves empty group absence
+  syntax: tsql
+  sql: SELECT r.a,SUM(r.b) AS total,(SELECT COUNT(*) FROM distinct_visible_matches)
+    AS helper_count FROM distinct_visible_rows AS r WHERE r.a=99 GROUP BY r.a
+  expect:
+    rows: 0
+    data: []
+- name: tsql Independent scalar does not widen grouped keys
+  syntax: tsql
+  sql: SELECT r.a,SUM(r.b) AS total,(SELECT COUNT(*) FROM distinct_visible_matches)
+    AS helper_count FROM distinct_visible_rows AS r GROUP BY r.a ORDER BY CASE WHEN
+    r.a IS NULL THEN 0 ELSE 1 END,r.a
+  expect:
+    rows: 3
+    data:
+    - a: null
+      total: 60
+      helper_count: 4
+    - a: 1
+      total: 31
+      helper_count: 4
+    - a: 2
+      total: 20
+      helper_count: 4
+- name: tsql Independent scalar cannot admit an ungrouped local column
+  syntax: tsql
+  sql: SELECT SUM(r.b) AS total,r.a,(SELECT COUNT(*) FROM distinct_visible_matches)
+    AS helper_count FROM distinct_visible_rows AS r
+  expect:
+    error: true
+    contains: GROUP BY
+- name: tsql Correlated scalar cannot hide an ungrouped caller column
+  syntax: tsql
+  sql: SELECT SUM(r.b) AS total,(SELECT COUNT(*) FROM distinct_visible_matches AS
+    h WHERE h.key_a=r.a) AS helper_count FROM distinct_visible_rows AS r
+  expect:
+    error: true
+    contains: GROUP BY
+- name: tsql Grouping retains scalar multiple-row failure
+  syntax: tsql
+  sql: SELECT SUM(r.b) AS total,(SELECT h.tag FROM distinct_visible_matches AS h)
+    AS helper_value FROM distinct_visible_rows AS r
+  expect:
+    error: true
+    contains: more than one row
+- name: tsql Absent scalar row remains NULL above aggregate
+  syntax: tsql
+  sql: SELECT SUM(r.b) AS total,(SELECT h.tag FROM distinct_visible_matches AS h WHERE
+    h.key_a=99) AS helper_value FROM distinct_visible_rows AS r
+  expect:
+    rows: 1
+    data:
+    - total: 111
+      helper_value: null

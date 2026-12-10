@@ -55,7 +55,7 @@ func (tx *TxContext) lockDecision(ctx context.Context, write bool, before func()
 			for shard := range protected {
 				shards = append(shards, shard)
 			}
-			releaseRights, complete = tx.claimDecisionRights(shards)
+			releaseRights, complete = tx.claimDecisionRights(shards, true)
 		}
 		tx.decisionMu.Lock()
 		if tx.migrations != 0 {
@@ -203,7 +203,7 @@ func (st *storageShardTransaction) waitAuthority(ctx context.Context) error {
 }
 
 // Decision publication and undo acquire native write rights once per shard.
-func (tx *TxContext) claimDecisionRights(shards []*storageShard) (func(), bool) {
+func (tx *TxContext) claimDecisionRights(shards []*storageShard, wait bool) (func(), bool) {
 	sort.Slice(shards, func(i, j int) bool { return shards[i].uuid.String() < shards[j].uuid.String() })
 	var releases []func()
 	complete := false
@@ -220,21 +220,24 @@ func (tx *TxContext) claimDecisionRights(shards []*storageShard) (func(), bool) 
 	for _, shard := range shards {
 		if r := activeReplication(shard.t.schema); r != nil && validReplicaDatabase(shard.t.schema.Name) && !shard.t.isEphemeralQueryTable() {
 			cell := r.shardCell(shard)
-			if r.cluster != nil {
-				_, done, admitted := r.writeResource(*cell.resource.Load(), tx, false)
+			if r.cluster != nil || !wait {
+				_, done, admitted := r.writeResource(*cell.resource.Load(), tx, false, nil)
 				if !admitted {
 					// Never wait for another shard while retaining a partial set of
 					// writers. Native UUIDs can change during a handover/rebuild;
 					// sorting a stale generation directory cannot prevent that cycle.
 					release()
 					releases = nil
-					_, done, _ := r.writeResource(*cell.resource.Load(), tx, true)
+					if !wait {
+						return func() {}, false
+					}
+					_, done, _ := r.writeResource(*cell.resource.Load(), tx, true, nil)
 					done()
 					return func() {}, false
 				}
 				releases = append(releases, done)
 			} else {
-				_, done, _ := r.writeResource(*cell.resource.Load(), tx, true)
+				_, done, _ := r.writeResource(*cell.resource.Load(), tx, true, nil)
 				releases = append(releases, done)
 			}
 		}

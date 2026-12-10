@@ -22,20 +22,7 @@ cleanup:
 - sql: DROP TABLE qb_write_values
 test_cases:
 - name: UPDATE consumes a completed scalar-stage query
-  scm: |-
-    (begin
-      (define session (newsession))
-      (with_query_request session nil 0 "complete query mutation" (lambda (statement)
-        (statement "complete query mutation" false (lambda (tx) (begin
-          (define ag (list 1 (quote +) 0))
-          (define stage (make_group_stage "write-count" (list "rows" "memcp-tests" "qb_write_source" false nil)
-            '() '(1) (list ag) nil '() '() nil nil '()))
-          (define query (make_query_block "memcp-tests" (list (list "t" "memcp-tests" "qb_write_values" false nil)
-            (list "totals" "memcp-tests" (make_stage_output_relation "write-count") false
-              (list (quote equal??) (list (quote get_column) "totals" false "k0" false) 1)))
-            (list "value" (list (quote get_column) "totals" false (aggregate_col_name ag) false))
-            (list (quote <) (list (quote get_column) "t" false "id" false) 3) nil nil nil nil nil '() (list stage) '()))
-          (eval (build_dml_plan "qb_write_values" "t" query (newsession) tx))))))))
+  scm: "(begin\n  (define session (newsession))\n  (with_query_request session nil 0 \"complete query mutation\" \"cursor-stability\" (lambda (statement)\n    (statement \"complete query mutation\" false (lambda (tx) (begin\n      (define ag (list 1 (quote +) 0))\n      (define stage (make_group_stage \"write-count\" (list \"rows\" \"memcp-tests\" \"qb_write_source\" false nil nil)\n        '() '(1) (list ag) nil '() '() nil nil '()))\n      (define query (make_query_block \"memcp-tests\" (list (list \"t\" \"memcp-tests\" \"qb_write_values\" false nil nil)\n        (list \"totals\" \"memcp-tests\" (make_stage_output_relation \"write-count\") false\n          (list (quote equal??) (list (quote get_column) \"totals\" false \"k0\" false) 1) nil))\n        (list \"value\" (list (quote get_column) \"totals\" false (aggregate_col_name ag) false))\n        (list (quote <) (list (quote get_column) \"t\" false \"id\" false) 3) nil nil nil nil nil '() (list stage) '()))\n      (eval (sql_queryplan_bind_tx_calls (build_dml_plan \"qb_write_values\" \"t\" query (newsession) tx)))))))))"
   expect:
     result: 2
 - name: The retained scalar dependency supplies exact mutation values
@@ -52,44 +39,14 @@ test_cases:
     - id: 4
       value: 40
 - name: The native transaction owns rollback of a completed-stage UPDATE
-  scm: |-
-    (begin
-      (define session (newsession))
-      (tx_begin session)
-      (define affected
-        (with_query_request session nil 0 "complete query mutation" (lambda (statement)
-          (statement "complete query mutation" false (lambda (tx) (begin
-            (define ag (list 1 (quote +) 0))
-            (define stage (make_group_stage "write-count" (list "rows" "memcp-tests" "qb_write_source" false nil)
-              '() '(1) (list ag) nil '() '() nil nil '()))
-            (define query (make_query_block "memcp-tests" (list (list "t" "memcp-tests" "qb_write_values" false nil)
-              (list "totals" "memcp-tests" (make_stage_output_relation "write-count") false
-                (list (quote equal??) (list (quote get_column) "totals" false "k0" false) 1)))
-              (list "value" (list (quote +) 6 (list (quote get_column) "totals" false (aggregate_col_name ag) false)))
-              (list (quote <) (list (quote get_column) "t" false "id" false) 3) nil nil nil nil nil '() (list stage) '()))
-            (eval (build_dml_plan "qb_write_values" "t" query (newsession) tx))))))))
-      (tx_rollback session)
-      affected)
+  scm: "(begin\n  (define session (newsession))\n  (tx_begin session)\n  (define affected\n    (with_query_request session nil 0 \"complete query mutation\" \"cursor-stability\" (lambda (statement)\n      (statement \"complete query mutation\" false (lambda (tx) (begin\n        (define ag (list 1 (quote +) 0))\n        (define stage (make_group_stage \"write-count\" (list \"rows\" \"memcp-tests\" \"qb_write_source\" false nil nil)\n          '() '(1) (list ag) nil '() '() nil nil '()))\n        (define query (make_query_block \"memcp-tests\" (list (list \"t\" \"memcp-tests\" \"qb_write_values\" false nil nil)\n          (list \"totals\" \"memcp-tests\" (make_stage_output_relation \"write-count\") false\n            (list (quote equal??) (list (quote get_column) \"totals\" false \"k0\" false) 1) nil))\n          (list \"value\" (list (quote +) 6 (list (quote get_column) \"totals\" false (aggregate_col_name ag) false)))\n          (list (quote <) (list (quote get_column) \"t\" false \"id\" false) 3) nil nil nil nil nil '() (list stage) '()))\n        (eval (sql_queryplan_bind_tx_calls (build_dml_plan \"qb_write_values\" \"t\" query (newsession) tx)))))))))\n  (tx_rollback session)\n  affected)"
   expect:
     result: 2
 - name: Rollback retains all original public mutation values
   sql: SELECT id,value FROM qb_write_values ORDER BY id
   expect: *id001
 - name: DELETE consumes the same completed-stage source and predicate
-  scm: |-
-    (begin
-      (define session (newsession))
-      (with_query_request session nil 0 "complete query mutation" (lambda (statement)
-        (statement "complete query mutation" false (lambda (tx) (begin
-          (define ag (list 1 (quote +) 0))
-          (define stage (make_group_stage "write-count" (list "rows" "memcp-tests" "qb_write_source" false nil)
-            '() '(1) (list ag) nil '() '() nil nil '()))
-          (define query (make_query_block "memcp-tests" (list (list "t" "memcp-tests" "qb_write_values" false nil)
-            (list "totals" "memcp-tests" (make_stage_output_relation "write-count") false
-              (list (quote equal??) (list (quote get_column) "totals" false "k0" false) 1)))
-            nil
-            (list (quote and) (list (quote >) (list (quote get_column) "t" false "id" false) 2) (list (quote equal??) (list (quote get_column) "totals" false (aggregate_col_name ag) false) 4)) nil nil nil nil nil '() (list stage) '()))
-          (eval (build_dml_plan "qb_write_values" "t" query (newsession) tx))))))))
+  scm: "(begin\n  (define session (newsession))\n  (with_query_request session nil 0 \"complete query mutation\" \"cursor-stability\" (lambda (statement)\n    (statement \"complete query mutation\" false (lambda (tx) (begin\n      (define ag (list 1 (quote +) 0))\n      (define stage (make_group_stage \"write-count\" (list \"rows\" \"memcp-tests\" \"qb_write_source\" false nil nil)\n        '() '(1) (list ag) nil '() '() nil nil '()))\n      (define query (make_query_block \"memcp-tests\" (list (list \"t\" \"memcp-tests\" \"qb_write_values\" false nil nil)\n        (list \"totals\" \"memcp-tests\" (make_stage_output_relation \"write-count\") false\n          (list (quote equal??) (list (quote get_column) \"totals\" false \"k0\" false) 1) nil))\n        nil\n        (list (quote and) (list (quote >) (list (quote get_column) \"t\" false \"id\" false) 2) (list (quote equal??) (list (quote get_column) \"totals\" false (aggregate_col_name ag) false) 4)) nil nil nil nil nil '() (list stage) '()))\n      (eval (sql_queryplan_bind_tx_calls (build_dml_plan \"qb_write_values\" \"t\" query (newsession) tx)))))))))"
   expect:
     result: 2
 - name: DELETE publishes only the selected target identities

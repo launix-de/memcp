@@ -1,0 +1,356 @@
+# Copyright (C) 2026 Carl-Philip Haensch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  syntax: tsql
+  isolated: true
+  description: Declared session coordinates distinguish computed caller keys from independent producer inputs
+setup:
+- sql: DROP TABLE IF EXISTS session_coordinate_callers
+- sql: DROP TABLE IF EXISTS session_coordinate_candidates
+- sql: CREATE TABLE session_coordinate_callers(id INT PRIMARY KEY,lookup_key INT)
+- sql: CREATE TABLE session_coordinate_candidates(v INT)
+- sql: INSERT INTO session_coordinate_callers VALUES(1,1),(2,1),(3,2),(4,NULL),(5,5)
+- sql: INSERT INTO session_coordinate_candidates VALUES(3),(3),(4),(NULL),(9)
+test_cases:
+- name: sql completed aggregate consumes the whole computed caller coordinate
+  sql: SELECT p.id,(SELECT COUNT(*) FROM session_coordinate_candidates c WHERE c.v=p.k) AS n FROM (SELECT id,lookup_key+2
+    AS k FROM session_coordinate_callers) p ORDER BY p.id
+  syntax: sql
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      n: 2
+    - id: 2
+      n: 2
+    - id: 3
+      n: 1
+    - id: 4
+      n: 0
+    - id: 5
+      n: 0
+- name: psql completed aggregate consumes the whole computed caller coordinate
+  sql: SELECT p.id,(SELECT COUNT(*) FROM session_coordinate_candidates c WHERE c.v=p.k) AS n FROM (SELECT id,lookup_key+2
+    AS k FROM session_coordinate_callers) p ORDER BY p.id
+  syntax: psql
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      n: 2
+    - id: 2
+      n: 2
+    - id: 3
+      n: 1
+    - id: 4
+      n: 0
+    - id: 5
+      n: 0
+- name: TSQL computed caller coordinate contains checked arithmetic policy leaves
+  sql: SELECT p.id,q.n FROM (SELECT id,lookup_key+2 AS k FROM session_coordinate_callers) p CROSS APPLY (SELECT
+    COUNT(*) AS n FROM session_coordinate_candidates c WHERE c.v=p.k) q ORDER BY p.id
+  syntax: tsql
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      n: 2
+    - id: 2
+      n: 2
+    - id: 3
+      n: 1
+    - id: 4
+      n: 0
+    - id: 5
+      n: 0
+- name: Caller-only nested session value 2 selects its complete coordinate 3
+  sql: DECLARE @shift INT; SET @shift=2; SELECT p.id,q.n FROM (SELECT id,lookup_key+@shift AS k FROM session_coordinate_callers)
+    p CROSS APPLY (SELECT COUNT(*) AS n FROM session_coordinate_candidates c WHERE c.v=p.k) q ORDER BY p.id
+  syntax: tsql
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      n: 2
+    - id: 2
+      n: 2
+    - id: 3
+      n: 1
+    - id: 4
+      n: 0
+    - id: 5
+      n: 0
+  session_id: computed-domain-coordinate
+- name: Caller-only nested session value 3 selects its complete coordinate 4
+  sql: DECLARE @shift INT; SET @shift=3; SELECT p.id,q.n FROM (SELECT id,lookup_key+@shift AS k FROM session_coordinate_callers)
+    p CROSS APPLY (SELECT COUNT(*) AS n FROM session_coordinate_candidates c WHERE c.v=p.k) q ORDER BY p.id
+  syntax: tsql
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      n: 1
+    - id: 2
+      n: 1
+    - id: 3
+      n: 0
+    - id: 4
+      n: 0
+    - id: 5
+      n: 0
+  session_id: computed-domain-coordinate
+- name: Caller-only nested session value NULL selects its complete coordinate 5
+  sql: DECLARE @shift INT; SET @shift=NULL; SELECT p.id,q.n FROM (SELECT id,lookup_key+@shift AS k FROM session_coordinate_callers)
+    p CROSS APPLY (SELECT COUNT(*) AS n FROM session_coordinate_candidates c WHERE c.v=p.k) q ORDER BY p.id
+  syntax: tsql
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      n: 0
+    - id: 2
+      n: 0
+    - id: 3
+      n: 0
+    - id: 4
+      n: 0
+    - id: 5
+      n: 0
+  session_id: computed-domain-coordinate
+- name: Caller-only nested session value 2 selects its complete coordinate 6
+  sql: DECLARE @shift INT; SET @shift=2; SELECT p.id,q.n FROM (SELECT id,lookup_key+@shift AS k FROM session_coordinate_callers)
+    p CROSS APPLY (SELECT COUNT(*) AS n FROM session_coordinate_candidates c WHERE c.v=p.k) q ORDER BY p.id
+  syntax: tsql
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      n: 2
+    - id: 2
+      n: 2
+    - id: 3
+      n: 1
+    - id: 4
+      n: 0
+    - id: 5
+      n: 0
+  session_id: computed-domain-coordinate
+- name: Actual inner session dependency 3 remains a separate keyed input 7
+  sql: DECLARE @cut INT; SET @cut=3; SELECT p.id,q.n FROM (SELECT id,lookup_key+2 AS k FROM session_coordinate_callers)
+    p CROSS APPLY (SELECT COUNT(CASE WHEN c.v=@cut THEN c.v END) AS n FROM session_coordinate_candidates c WHERE
+    c.v=p.k) q ORDER BY p.id
+  syntax: tsql
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      n: 2
+    - id: 2
+      n: 2
+    - id: 3
+      n: 0
+    - id: 4
+      n: 0
+    - id: 5
+      n: 0
+  session_id: inner-domain-coordinate
+- name: Actual inner session dependency 4 remains a separate keyed input 8
+  sql: DECLARE @cut INT; SET @cut=4; SELECT p.id,q.n FROM (SELECT id,lookup_key+2 AS k FROM session_coordinate_callers)
+    p CROSS APPLY (SELECT COUNT(CASE WHEN c.v=@cut THEN c.v END) AS n FROM session_coordinate_candidates c WHERE
+    c.v=p.k) q ORDER BY p.id
+  syntax: tsql
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      n: 0
+    - id: 2
+      n: 0
+    - id: 3
+      n: 1
+    - id: 4
+      n: 0
+    - id: 5
+      n: 0
+  session_id: inner-domain-coordinate
+- name: Actual inner session dependency NULL remains a separate keyed input 9
+  sql: DECLARE @cut INT; SET @cut=NULL; SELECT p.id,q.n FROM (SELECT id,lookup_key+2 AS k FROM session_coordinate_callers)
+    p CROSS APPLY (SELECT COUNT(CASE WHEN c.v=@cut THEN c.v END) AS n FROM session_coordinate_candidates c WHERE
+    c.v=p.k) q ORDER BY p.id
+  syntax: tsql
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      n: 0
+    - id: 2
+      n: 0
+    - id: 3
+      n: 0
+    - id: 4
+      n: 0
+    - id: 5
+      n: 0
+  session_id: inner-domain-coordinate
+- name: Actual inner session dependency 3 remains a separate keyed input 10
+  sql: DECLARE @cut INT; SET @cut=3; SELECT p.id,q.n FROM (SELECT id,lookup_key+2 AS k FROM session_coordinate_callers)
+    p CROSS APPLY (SELECT COUNT(CASE WHEN c.v=@cut THEN c.v END) AS n FROM session_coordinate_candidates c WHERE
+    c.v=p.k) q ORDER BY p.id
+  syntax: tsql
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      n: 2
+    - id: 2
+      n: 2
+    - id: 3
+      n: 0
+    - id: 4
+      n: 0
+    - id: 5
+      n: 0
+  session_id: inner-domain-coordinate
+- name: caller overflow with both options OFF returns complete zero counts 11
+  sql: SET ANSI_WARNINGS,ARITHABORT OFF; SELECT p.id,q.n FROM (SELECT id,lookup_key+2147483647 AS k FROM session_coordinate_callers)
+    p CROSS APPLY (SELECT COUNT(*) AS n FROM session_coordinate_candidates c WHERE c.v=p.k) q ORDER BY p.id
+  syntax: tsql
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      n: 0
+    - id: 2
+      n: 0
+    - id: 3
+      n: 0
+    - id: 4
+      n: 0
+    - id: 5
+      n: 0
+  session_id: overflow-domain-caller
+- name: caller overflow after warm NULL result still raises the original 8115
+  sql: SET ANSI_WARNINGS,ARITHABORT ON; BEGIN TRY SELECT p.id,q.n FROM (SELECT id,lookup_key+2147483647 AS k FROM
+    session_coordinate_callers) p CROSS APPLY (SELECT COUNT(*) AS n FROM session_coordinate_candidates c WHERE c.v=p.k)
+    q ORDER BY p.id; END TRY BEGIN CATCH SELECT ERROR_NUMBER() AS number; END CATCH;
+  syntax: tsql
+  expect:
+    rows: 1
+    data:
+    - number: 8115
+  session_id: overflow-domain-caller
+- name: caller overflow with both options OFF returns complete zero counts 13
+  sql: SET ANSI_WARNINGS,ARITHABORT OFF; SELECT p.id,q.n FROM (SELECT id,lookup_key+2147483647 AS k FROM session_coordinate_callers)
+    p CROSS APPLY (SELECT COUNT(*) AS n FROM session_coordinate_candidates c WHERE c.v=p.k) q ORDER BY p.id
+  syntax: tsql
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      n: 0
+    - id: 2
+      n: 0
+    - id: 3
+      n: 0
+    - id: 4
+      n: 0
+    - id: 5
+      n: 0
+  session_id: overflow-domain-caller
+- name: inner overflow with both options OFF returns complete zero counts 14
+  sql: SET ANSI_WARNINGS,ARITHABORT OFF; SELECT p.id,q.n FROM (SELECT id,lookup_key+2 AS k FROM session_coordinate_callers)
+    p CROSS APPLY (SELECT COUNT(2147483647+c.v) AS n FROM session_coordinate_candidates c WHERE c.v=p.k) q ORDER
+    BY p.id
+  syntax: tsql
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      n: 0
+    - id: 2
+      n: 0
+    - id: 3
+      n: 0
+    - id: 4
+      n: 0
+    - id: 5
+      n: 0
+  session_id: overflow-domain-inner
+- name: inner overflow after warm NULL result still raises the original 8115
+  sql: SET ANSI_WARNINGS,ARITHABORT ON; BEGIN TRY SELECT p.id,q.n FROM (SELECT id,lookup_key+2 AS k FROM session_coordinate_callers)
+    p CROSS APPLY (SELECT COUNT(2147483647+c.v) AS n FROM session_coordinate_candidates c WHERE c.v=p.k) q ORDER
+    BY p.id; END TRY BEGIN CATCH SELECT ERROR_NUMBER() AS number; END CATCH;
+  syntax: tsql
+  expect:
+    rows: 1
+    data:
+    - number: 8115
+  session_id: overflow-domain-inner
+- name: inner overflow with both options OFF returns complete zero counts 16
+  sql: SET ANSI_WARNINGS,ARITHABORT OFF; SELECT p.id,q.n FROM (SELECT id,lookup_key+2 AS k FROM session_coordinate_callers)
+    p CROSS APPLY (SELECT COUNT(2147483647+c.v) AS n FROM session_coordinate_candidates c WHERE c.v=p.k) q ORDER
+    BY p.id
+  syntax: tsql
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      n: 0
+    - id: 2
+      n: 0
+    - id: 3
+      n: 0
+    - id: 4
+      n: 0
+    - id: 5
+      n: 0
+  session_id: overflow-domain-inner
+- name: A composite coordinate does not publish each caller expression leaf as a key
+  scm: "(begin\n(define direct (list 'session \"coordinate_cut\"))\n(define nested (list '+ (list 'get_column \"\
+    caller\" false \"value\" false) direct))\n(define local (list 'get_column \"candidate\" false \"value\" false))\n\
+    (define stage (make_group_stage \"coordinate-contract\" nil (list nested) (list local) (list) nil (list) (list)\
+    \ nil nil (list (list 'lookup-keys (list nested)))))\n(and (equal? (count (query_expr_session_reads (gs_domain\
+    \ stage))) 1)\n (empty_list? (group_stage_session_domain_keys stage))\n (empty_list? (group_stage_session_key_pairs\
+    \ stage (gs_keys stage) (list \"k0\"))))\n)"
+  expect:
+    value: true
+- name: A true direct session coordinate normalizes aliases and SourceInfo and retains its key
+  scm: "(begin\n(define direct (list 'session \"coordinate_cut\"))\n(define nested (list '+ (list 'get_column \"\
+    caller\" false \"value\" false) direct))\n(define local (list 'get_column \"candidate\" false \"value\" false))\n\
+    (define located (source \"session-coordinate\" 1 1 direct))\n(define aliased (list session \"coordinate_cut\"\
+    ))\n(define stage (make_group_stage \"direct-coordinate-contract\" nil (list nested direct located aliased)\
+    \ (list local direct) (list) nil (list) (list) nil nil (list (list 'lookup-keys (list nested direct)))))\n(and\
+    \ (expression_equal? (group_stage_session_domain_keys stage) (list direct))\n (expression_equal? (group_stage_session_key_pairs\
+    \ stage (gs_keys stage) (list \"k0\" \"k1\")) (list (list direct \"k1\"))))\n)"
+  expect:
+    value: true
+- name: A genuine direct coordinate without a group or lookup key remains refused
+  scm: "(begin\n(define direct (list 'session \"coordinate_cut\"))\n(define nested (list '+ (list 'get_column \"\
+    caller\" false \"value\" false) direct))\n(define local (list 'get_column \"candidate\" false \"value\" false))\n\
+    (define stage (make_group_stage \"missing-direct-coordinate\" nil (list direct) (list local) (list) nil (list)\
+    \ (list) nil nil (list (list 'lookup-keys (list nested)))))\n(try (lambda () (begin (group_stage_session_key_pairs\
+    \ stage (gs_keys stage) (list \"k0\")) false))\n (lambda (failure) (strlike (failure_value failure) \"%session\
+    \ domain expression is not a group key:%\")))\n)"
+  expect:
+    value: true
+- name: Internal transaction ownership is never a semantic session coordinate
+  scm: '(begin
+
+    (define direct (list ''session "coordinate_cut"))
+
+    (define nested (list ''+ (list ''get_column "caller" false "value" false) direct))
+
+    (define local (list ''get_column "candidate" false "value" false))
+
+    (define stage (make_group_stage "transaction-not-domain" nil (list nested (list ''session "__memcp_tx")) (list
+    local) (list) nil (list) (list) nil nil (list)))
+
+    (empty_list? (group_stage_session_domain_keys stage))
+
+    )'
+  expect:
+    value: true
+cleanup:
+- sql: DROP TABLE IF EXISTS session_coordinate_candidates
+- sql: DROP TABLE IF EXISTS session_coordinate_callers

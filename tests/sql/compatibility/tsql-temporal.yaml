@@ -19,18 +19,17 @@ test_cases:
 - sql: DROP TABLE IF EXISTS tsql_fractional_data
   name: 'Fixture setup 005: DROP TABLE IF EXISTS tsql_fractional_data'
 - sql: CREATE TABLE tsql_fractional_data (id INT PRIMARY KEY, d2 DATETIME2(7), dt DATETIME, tm TIME(7))
-  name: 'Fixture setup 006: CREATE TABLE tsql_fractional_data (id INT PRIMARY KEY, d2 DATETIME2(7), dt DATETIME,
-    tm TIME(7))'
+  name: 'Fixture setup 006: CREATE TABLE tsql_fractional_data (id INT PRIMARY KEY, d2 DATETIME2(7), dt DATETIME, tm TIME(7))'
 - sql: INSERT INTO tsql_fractional_data VALUES (1,N'2026-03-15 12:13:14.1234567',N'2026-03-15 12:13:14.003',N'12:13:14.1234567'),(2,N'2026-03-15
     12:13:14.1234568',N'2026-03-15 12:13:14.007',N'12:13:14.1234568')
-  name: 'Fixture setup 007: INSERT INTO tsql_fractional_data VALUES (1,N''2026-03-15 12:13:14.1234567'',N''2026-03-15
-    12:13:14.003'''
+  name: 'Fixture setup 007: INSERT INTO tsql_fractional_data VALUES (1,N''2026-03-15 12:13:14.1234567'',N''2026-03-15 12:13:14.003'''
 - name: Fixture setup for declared temporal result output
   sql: DROP TABLE IF EXISTS tsql_temporal_output
 - name: Fixture table for declared temporal result output
   sql: CREATE TABLE tsql_temporal_output(id INT PRIMARY KEY,tm TIME,d DATE,dt DATETIME)
 - name: Fixture rows for declared temporal result output
-  sql: INSERT INTO tsql_temporal_output VALUES(1,N'12:13:14',N'2026-03-15',N'2026-03-15 12:13:14'),(2,NULL,NULL,NULL),(3,N'00:00:00',N'2026-03-16',N'2026-03-16 00:00:00')
+  sql: INSERT INTO tsql_temporal_output VALUES(1,N'12:13:14',N'2026-03-15',N'2026-03-15 12:13:14'),(2,NULL,NULL,NULL),(3,N'00:00:00',N'2026-03-16',N'2026-03-16
+    00:00:00')
 - name: Clock defaults are evaluated by a later insert rather than create
   scm: |
     (begin
@@ -39,8 +38,8 @@ test_cases:
         (define output (newsession))
         (with_autocommit s nil nil sql (lambda (tx)
           (sql_execute_formula s tx
-            (sql_queryplan_compile_formula tx (parse_tsql "memcp-tests" sql nil s tx))
-            (lambda (row) (output "row" row)) (lambda fields true))))
+            (sql_queryplan_compile_formula tx (parse_tsql "memcp-tests" sql nil s tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs)))
+            (lambda (row) (output "row" row)) (lambda fields true) '())))
         (output "row"))))
       (execute "CREATE TABLE tsql_clock_defaults (id INT PRIMARY KEY, created DATETIME DEFAULT ((GETDATE())), precise DATETIME2(7) DEFAULT SYSDATETIME(), standard DATETIME DEFAULT CURRENT_TIMESTAMP)")
       (sleep 1.05)
@@ -64,7 +63,7 @@ test_cases:
 - name: Clock default expressions remain schema expressions
   scm: |
     (begin
-      (define relation (table "memcp-tests" false "tsql_clock_defaults" false))
+      (define relation (table "memcp-tests" false "tsql_clock_defaults" false nil))
       (define created (show relation "column" "created" false))
       (define precise (show relation "column" "precise" false))
       (define standard (show relation "column" "standard" false))
@@ -87,14 +86,22 @@ test_cases:
       precise: null
       standard: null
 - name: A retained compiled scalar clock is sampled on each execution
-  scm: "(begin\n  (define s (newsession))\n  (define formula (sql_queryplan_compile_formula nil\n    (parse_tsql\
-    \ \"memcp-tests\" \"SELECT GETDATE() AS legacy,SYSDATETIME() AS precise\" nil s nil)))\n  (define execute (lambda\
-    \ () (begin\n    (define output (newsession))\n    (with_autocommit s nil nil \"SELECT clocks\" (lambda (tx)\n\
-    \      (sql_execute_formula s tx formula (lambda (row) (output \"row\" row)) (lambda fields true))))\n    (output\
-    \ \"row\"))))\n  (define before (execute))\n  (sleep 0.02)\n  (define after (execute))\n  (if (and (> (tsql_datediff\
-    \ \"millisecond\" (before \"legacy\") (after \"legacy\")) 0)\n      (> (tsql_datediff \"microsecond\" (before\
-    \ \"precise\") (after \"precise\")) 0)) true\n    (error \"compiled clock was folded into a cached literal\"\
-    )))\n"
+  scm: |
+    (begin
+      (define s (newsession))
+      (define formula (sql_queryplan_compile_formula nil
+        (parse_tsql "memcp-tests" "SELECT GETDATE() AS legacy,SYSDATETIME() AS precise" nil s nil) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs))))
+      (define execute (lambda () (begin
+        (define output (newsession))
+        (with_autocommit s nil nil "SELECT clocks" (lambda (tx)
+          (sql_execute_formula s tx formula (lambda (row) (output "row" row)) (lambda fields true) '())))
+        (output "row"))))
+      (define before (execute))
+      (sleep 0.02)
+      (define after (execute))
+      (if (and (> (tsql_datediff "millisecond" (before "legacy") (after "legacy")) 0)
+          (> (tsql_datediff "microsecond" (before "precise") (after "precise")) 0)) true
+        (error "compiled clock was folded into a cached literal")))
   noncritical: true
 - name: Clock functions reject unexpected arguments
   sql: SELECT GETDATE(1) AS value
@@ -108,14 +115,21 @@ test_cases:
   setup:
   - sql: DROP TABLE IF EXISTS tsql_compound_clock_default
   - sql: CREATE TABLE tsql_compound_clock_default (id INT,value DATETIME DEFAULT DATEADD(day,1,GETDATE()))
-  scm: "(begin\n  (define session (newsession))\n  (define run (lambda (sql) (begin\n    (define output (newsession))\n\
-    \    (with_autocommit session nil nil sql (lambda (tx)\n      (sql_execute_formula session tx (sql_queryplan_compile_formula\
-    \ tx (parse_tsql \"memcp-tests\" sql nil session tx))\n        (lambda (row) (output \"row\" row)) (lambda fields\
-    \ true))))\n    (output \"row\"))))\n  (sleep 1.05)\n  (define cutoff (run \"SELECT CONVERT(VARCHAR(30),DATEADD(day,1,GETDATE()),121)\
-    \ AS value\"))\n  (run \"INSERT tsql_compound_clock_default(id) VALUES (1)\")\n  (define inserted (run \"SELECT\
-    \ CONVERT(VARCHAR(30),value,121) AS value FROM tsql_compound_clock_default WHERE id=1\"))\n  (if (>= (tsql_datediff\
-    \ \"second\" (cutoff \"value\") (inserted \"value\")) 0) true\n    (error \"compound default froze its clock\
-    \ during CREATE\")))\n"
+  scm: |
+    (begin
+      (define session (newsession))
+      (define run (lambda (sql) (begin
+        (define output (newsession))
+        (with_autocommit session nil nil sql (lambda (tx)
+          (sql_execute_formula session tx (sql_queryplan_compile_formula tx (parse_tsql "memcp-tests" sql nil session tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs)))
+            (lambda (row) (output "row" row)) (lambda fields true) '())))
+        (output "row"))))
+      (sleep 1.05)
+      (define cutoff (run "SELECT CONVERT(VARCHAR(30),DATEADD(day,1,GETDATE()),121) AS value"))
+      (run "INSERT tsql_compound_clock_default(id) VALUES (1)")
+      (define inserted (run "SELECT CONVERT(VARCHAR(30),value,121) AS value FROM tsql_compound_clock_default WHERE id=1"))
+      (if (>= (tsql_datediff "second" (cutoff "value") (inserted "value")) 0) true
+        (error "compound default froze its clock during CREATE")))
   expect:
     result: true
   noncritical: true
@@ -482,13 +496,13 @@ test_cases:
   expect:
     rows: 1
     data:
-    - value: '12:13:14'
+    - value: '12:13:14.0000000'
 - name: Default datetime2 output format
   sql: SELECT CONVERT(VARCHAR(30),CAST(N'2026-03-15 12:13:14' AS DATETIME2)) AS value
   expect:
     rows: 1
     data:
-    - value: '2026-03-15 12:13:14.000'
+    - value: '2026-03-15 12:13:14.0000000'
 - name: Date add uses declared column type
   sql: SELECT DATEADD(day,1,d) AS value FROM tsql_temporal_data
   expect:
@@ -574,8 +588,8 @@ test_cases:
     - value: 123456700
   noncritical: true
 - name: Exact DATEDIFF nanosecond
-  sql: SELECT DATEDIFF(ns,CAST(N'2026-03-15 12:13:14.1234567' AS DATETIME2(7)),CAST(N'2026-03-15 12:13:14.1234568'
-    AS DATETIME2(7))) AS value
+  sql: SELECT DATEDIFF(ns,CAST(N'2026-03-15 12:13:14.1234567' AS DATETIME2(7)),CAST(N'2026-03-15 12:13:14.1234568' AS DATETIME2(7)))
+    AS value
   expect:
     rows: 1
     data:
@@ -712,27 +726,35 @@ test_cases:
     - value: '1970-01-01T00:00:00.0000000'
   noncritical: true
 - name: Exact temporal values remain plain Unix integers
-  scm: "(begin\n  (define a (tsql_cast_bound \"9999-12-31 23:59:59.9999998\" '(\"VARCHAR\") '(\"DATETIME2\" 7)))\n\
-    \  (define b (tsql_cast_bound \"9999-12-31 23:59:59.9999999\" '(\"VARCHAR\") '(\"DATETIME2\" 7)))\n  (if (and\
-    \ (int? a) (int? b) (equal? (- b a) 1)) true\n    (error \"100ns carriers lost integer precision\")))\n"
+  scm: |
+    (begin
+      (define a (tsql_cast_bound "9999-12-31 23:59:59.9999998" '("VARCHAR") '("DATETIME2" 7)))
+      (define b (tsql_cast_bound "9999-12-31 23:59:59.9999999" '("VARCHAR") '("DATETIME2" 7)))
+      (if (and (int? a) (int? b) (equal? (- b a) 1)) true
+        (error "100ns carriers lost integer precision")))
   expect:
     result: true
   noncritical: true
 - name: Offset datetime comparisons use the same UTC instant
-  sql: SELECT CASE WHEN CAST(N'2026-03-15 01:00:00+01:00' AS DATETIMEOFFSET(7)) = CAST(N'2026-03-15 00:00:00Z' AS
-    DATETIMEOFFSET(7)) THEN 1 ELSE 0 END AS value
+  sql: SELECT CASE WHEN CAST(N'2026-03-15 01:00:00+01:00' AS DATETIMEOFFSET(7)) = CAST(N'2026-03-15 00:00:00Z' AS DATETIMEOFFSET(7))
+    THEN 1 ELSE 0 END AS value
   expect:
     rows: 1
     data:
     - value: 1
   noncritical: true
 - name: Offset datetime wire tuples carry UTC calendar fields and a separate offset
-  scm: "(begin\n  (define spec '(\"DATETIMEOFFSET\" 7))\n  (define value (tsql_cast_bound \"2026-03-15 01:00:00+01:00\"\
-    \ '(\"VARCHAR\") spec))\n  (define payload (tsql_temporal_wire value spec))\n  (define wire '(\"wire_kind\"\
-    \ 43 \"scale\" 7))\n  (define restored (tsql_convert_parameter payload wire spec))\n  (if (and (equal? (cadr\
-    \ payload) 0) (equal? (nth payload 2) 60)\n      (equal? (tsql_offset_ticks value) (tsql_offset_ticks restored))\n\
-    \      (equal? (tsql_offset_value_minutes restored) 60)) true\n    (error \"wire adapter received local calendar\
-    \ data instead of UTC\")))\n"
+  scm: |
+    (begin
+      (define spec '("DATETIMEOFFSET" 7))
+      (define value (tsql_cast_bound "2026-03-15 01:00:00+01:00" '("VARCHAR") spec))
+      (define payload (tsql_temporal_wire value spec))
+      (define wire '("wire_kind" 43 "scale" 7))
+      (define restored (tsql_convert_parameter payload wire spec))
+      (if (and (equal? (cadr payload) 0) (equal? (nth payload 2) 60)
+          (equal? (tsql_offset_ticks value) (tsql_offset_ticks restored))
+          (equal? (tsql_offset_value_minutes restored) 60)) true
+        (error "wire adapter received local calendar data instead of UTC")))
   expect:
     result: true
   noncritical: true
@@ -768,8 +790,7 @@ test_cases:
   setup:
   - sql: DROP TABLE IF EXISTS tsql_offset_keys
   - sql: CREATE TABLE tsql_offset_keys (id INT,stamp DATETIMEOFFSET(7))
-  - sql: INSERT tsql_offset_keys VALUES (1,N'2026-03-15 01:00:00+01:00'),(2,N'2026-03-15 00:00:00Z'),(3,N'2026-03-16
-      00:00:00Z'),(4,NULL),(5,NULL)
+  - sql: INSERT tsql_offset_keys VALUES (1,N'2026-03-15 01:00:00+01:00'),(2,N'2026-03-15 00:00:00Z'),(3,N'2026-03-16 00:00:00Z'),(4,NULL),(5,NULL)
   sql: SELECT COUNT(*) AS value FROM tsql_offset_keys GROUP BY stamp ORDER BY COUNT(*)
   expect:
     rows: 3
@@ -781,8 +802,8 @@ test_cases:
 - sql: DROP TABLE IF EXISTS tsql_offset_keys
   name: Fixture cleanup for Offset grouping uses UTC keys while preserving NULL groups (1)
 - name: Offset count distinct uses canonical UTC keys
-  sql: SELECT COUNT(DISTINCT stamp) AS value FROM (SELECT CAST(N'2026-03-15 01:00:00+01:00' AS DATETIMEOFFSET(7))
-    AS stamp UNION ALL SELECT CAST(N'2026-03-15 00:00:00Z' AS DATETIMEOFFSET(7)) UNION ALL SELECT CAST(NULL AS DATETIMEOFFSET(7)))
+  sql: SELECT COUNT(DISTINCT stamp) AS value FROM (SELECT CAST(N'2026-03-15 01:00:00+01:00' AS DATETIMEOFFSET(7)) AS stamp
+    UNION ALL SELECT CAST(N'2026-03-15 00:00:00Z' AS DATETIMEOFFSET(7)) UNION ALL SELECT CAST(NULL AS DATETIMEOFFSET(7)))
     AS valueset
   expect:
     rows: 1
@@ -798,8 +819,8 @@ test_cases:
     - value: 1
   noncritical: true
 - name: Offset UNION distinct shares canonical keys with grouped queries
-  sql: SELECT COUNT(*) AS value FROM (SELECT CAST(N'2026-03-15 01:00:00+01:00' AS DATETIMEOFFSET(7)) AS stamp UNION
-    SELECT CAST(N'2026-03-15 00:00:00Z' AS DATETIMEOFFSET(7))) AS uniquevalues
+  sql: SELECT COUNT(*) AS value FROM (SELECT CAST(N'2026-03-15 01:00:00+01:00' AS DATETIMEOFFSET(7)) AS stamp UNION SELECT
+    CAST(N'2026-03-15 00:00:00Z' AS DATETIMEOFFSET(7))) AS uniquevalues
   expect:
     rows: 1
     data:
@@ -832,12 +853,14 @@ test_cases:
   - sql: CREATE TABLE tsql_added_clock (id INT)
   - sql: INSERT tsql_added_clock VALUES (1),(2)
   - sql: ALTER TABLE tsql_added_clock ADD stamp DATETIME2(7) NOT NULL DEFAULT SYSDATETIME()
-  scm: "(begin\n  (define column (find (get_schema \"memcp-tests\" \"tsql_added_clock\") (lambda (column) (equal?\
-    \ (column \"Field\") \"stamp\")) nil))\n  (define calculator (column \"DefaultCalculator\"))\n  (define first\
-    \ (calculator '(\"utc_ticks\" 17672256000000000 \"zone_offset_seconds\" 0)))\n  (define second (calculator '(\"\
-    utc_ticks\" 17672256010000000 \"zone_offset_seconds\" 0)))\n  (if (and (equal? first 17672256000000000) (equal?\
-    \ second 17672256010000000)) true\n    (error \"ADD replaced the future clock calculator with its backfill literal\"\
-    )))\n"
+  scm: |
+    (begin
+      (define column (find (get_schema "memcp-tests" "tsql_added_clock" nil) (lambda (column) (equal? (column "Field") "stamp")) nil))
+      (define calculator (column "DefaultCalculator"))
+      (define first (calculator '("utc_ticks" 17672256000000000 "zone_offset_seconds" 0)))
+      (define second (calculator '("utc_ticks" 17672256010000000 "zone_offset_seconds" 0)))
+      (if (and (equal? first 17672256000000000) (equal? second 17672256010000000)) true
+        (error "ADD replaced the future clock calculator with its backfill literal")))
   expect:
     result: true
   noncritical: true
@@ -859,13 +882,12 @@ test_cases:
   - sql: DROP TABLE IF EXISTS tsql_offset_child
   - sql: DROP TABLE IF EXISTS tsql_offset_parent
   - sql: CREATE TABLE tsql_offset_parent (id INT,stamp DATETIMEOFFSET(7) NOT NULL,CONSTRAINT UQ_offset_parent UNIQUE(stamp))
-  - sql: CREATE TABLE tsql_offset_child (id INT,stamp DATETIMEOFFSET(7),CONSTRAINT FK_offset_instant FOREIGN KEY(stamp)
-      REFERENCES tsql_offset_parent(stamp) ON UPDATE CASCADE)
+  - sql: CREATE TABLE tsql_offset_child (id INT,stamp DATETIMEOFFSET(7),CONSTRAINT FK_offset_instant FOREIGN KEY(stamp) REFERENCES
+      tsql_offset_parent(stamp) ON UPDATE CASCADE)
   - sql: INSERT tsql_offset_parent VALUES (1,N'2026-03-15 01:00:00+01:00')
   - sql: INSERT tsql_offset_child VALUES (1,N'2026-03-15 00:00:00Z')
   - sql: UPDATE tsql_offset_parent SET stamp=N'2026-03-16 02:00:00+02:00' WHERE id=1
-  sql: SELECT DATEPART(tzoffset,c.stamp) AS offset_minutes FROM tsql_offset_child AS c JOIN tsql_offset_parent AS
-    p ON c.stamp=p.stamp
+  sql: SELECT DATEPART(tzoffset,c.stamp) AS offset_minutes FROM tsql_offset_child AS c JOIN tsql_offset_parent AS p ON c.stamp=p.stamp
   expect:
     rows: 1
     data:
@@ -876,8 +898,7 @@ test_cases:
 - sql: DROP TABLE IF EXISTS tsql_offset_parent
   name: Fixture cleanup for Offset FOREIGN KEY uses canonical instants and keeps cascade payloads (2)
 - name: Export style uses two digit year cutoff
-  sql: SELECT YEAR(CONVERT(DATETIME,N'01.02.49',4)) AS below, YEAR(CONVERT(DATETIME,N'01.02.50',4)) AS
-    above
+  sql: SELECT YEAR(CONVERT(DATETIME,N'01.02.49',4)) AS below, YEAR(CONVERT(DATETIME,N'01.02.50',4)) AS above
   expect:
     rows: 1
     data:
@@ -897,16 +918,25 @@ test_cases:
       missing: null
 - name: Calendar numeric constants retain their syntax type
   sql: SELECT DATEPART(year,0) AS origin,DATEPART(day,1) AS next_day,DATEPART(hour,0.5) AS hour
-  expect: {rows: 1, data: [{origin: 1900, next_day: 2, hour: 12}]}
+  expect:
+    rows: 1
+    data:
+    - origin: 1900
+      next_day: 2
+      hour: 12
 - name: Calendar numeric and textual origins agree
   sql: SELECT DATEDIFF(day,0,N'1970-01-01') AS days,DATEDIFF(second,0,N'1900-01-01 00:00:01') AS seconds
-  expect: {rows: 1, data: [{days: 25567, seconds: 1}]}
+  expect:
+    rows: 1
+    data:
+    - days: 25567
+      seconds: 1
 - name: Calendar column declarations control the same Unix carrier
   scm: |
     (begin
-      (define timestamp (sql_expr_info (list)
+      (define timestamp (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false nil)))
         (tsql_datepart_expr "year" (list (quote sql_type_expr) 0 "DATETIME" nil))))
-      (define numeric (sql_expr_info (list)
+      (define numeric (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false nil)))
         (tsql_datepart_expr "year" (list (quote sql_type_expr) 0 "INT" nil))))
       (if (and (equal? (eval (sql_info_formula timestamp)) 1970)
                (equal? (eval (sql_info_formula numeric)) 1900)
@@ -914,64 +944,123 @@ test_cases:
                (equal? (sql_info_type numeric) "INT")) true
         (error "calendar semantics were selected from a runtime value")))
 - name: Calendar negative Unix boundaries use floor
-  sql: SELECT DATEDIFF(day,N'1969-12-31 23:59:59',N'1970-01-01 00:00:00') AS days,DATEDIFF(hour,N'1969-12-31 23:59:59',N'1970-01-01 00:00:00') AS hours
-  expect: {rows: 1, data: [{days: 1, hours: 1}]}
+  sql: SELECT DATEDIFF(day,N'1969-12-31 23:59:59',N'1970-01-01 00:00:00') AS days,DATEDIFF(hour,N'1969-12-31 23:59:59',N'1970-01-01
+    00:00:00') AS hours
+  expect:
+    rows: 1
+    data:
+    - days: 1
+      hours: 1
 - name: Calendar quarter and month boundaries
-  sql: SELECT DATEDIFF(quarter,N'2026-03-31 23:59:59',N'2026-04-01') AS quarters,DATEDIFF(month,N'2026-01-31',N'2026-02-01') AS months
-  expect: {rows: 1, data: [{quarters: 1, months: 1}]}
+  sql: SELECT DATEDIFF(quarter,N'2026-03-31 23:59:59',N'2026-04-01') AS quarters,DATEDIFF(month,N'2026-01-31',N'2026-02-01')
+    AS months
+  expect:
+    rows: 1
+    data:
+    - quarters: 1
+      months: 1
 - name: Calendar clock and quarter parts
-  sql: SELECT DATEPART(q,N'2026-04-01') AS quarter,DATEPART(hh,N'2026-04-01 12:13:14') AS hour,DATEPART(mi,N'2026-04-01 12:13:14') AS minute,DATEPART(ss,N'2026-04-01 12:13:14') AS second
-  expect: {rows: 1, data: [{quarter: 2, hour: 12, minute: 13, second: 14}]}
+  sql: SELECT DATEPART(q,N'2026-04-01') AS quarter,DATEPART(hh,N'2026-04-01 12:13:14') AS hour,DATEPART(mi,N'2026-04-01 12:13:14')
+    AS minute,DATEPART(ss,N'2026-04-01 12:13:14') AS second
+  expect:
+    rows: 1
+    data:
+    - quarter: 2
+      hour: 12
+      minute: 13
+      second: 14
 - name: Calendar nullable values propagate NULL
-  sql: SELECT DATEPART(year,NULL) AS part,DATEDIFF(day,NULL,N'2026-03-15') AS difference,DATEADD(day,NULL,N'2026-03-15') AS addition
-  expect: {rows: 1, data: [{part: null, difference: null, addition: null}]}
+  sql: SELECT DATEPART(year,NULL) AS part,DATEDIFF(day,NULL,N'2026-03-15') AS difference,DATEADD(day,NULL,N'2026-03-15') AS
+    addition
+  expect:
+    rows: 1
+    data:
+    - part: null
+      difference: null
+      addition: null
 - name: Calendar large difference retains BIGINT range
   sql: SELECT DATEDIFF_BIG(second,N'1900-01-01',N'1970-01-01') AS value
-  expect: {rows: 1, data: [{value: 2208988800}]}
+  expect:
+    rows: 1
+    data:
+    - value: 2208988800
 - name: Calendar declared numeric NULL keeps its contract
   sql: SELECT DATEPART(year,CAST(NULL AS INT)) AS part,DATEDIFF(day,CAST(NULL AS INT),0) AS difference
-  expect: {rows: 1, data: [{part: null, difference: null}]}
+  expect:
+    rows: 1
+    data:
+    - part: null
+      difference: null
 - name: Calendar day addition preserves stored timestamp
   sql: SELECT CONVERT(VARCHAR(19),DATEADD(day,1,dt),120) AS value FROM tsql_temporal_data WHERE id=1
-  expect: {rows: 1, data: [{value: '2026-03-16 12:13:14'}]}
+  expect:
+    rows: 1
+    data:
+    - value: '2026-03-16 12:13:14'
 - name: Calendar numeric addition uses the date origin
   sql: SELECT CONVERT(VARCHAR(19),DATEADD(day,1,0),120) AS value
-  expect: {rows: 1, data: [{value: '1900-01-02 00:00:00'}]}
+  expect:
+    rows: 1
+    data:
+    - value: '1900-01-02 00:00:00'
 - name: Calendar month addition clamps day and preserves clock
   sql: SELECT CONVERT(VARCHAR(19),DATEADD(month,1,N'2024-01-31 12:13:14'),120) AS value
-  expect: {rows: 1, data: [{value: '2024-02-29 12:13:14'}]}
+  expect:
+    rows: 1
+    data:
+    - value: '2024-02-29 12:13:14'
 - name: Calendar negative month and leap year addition
-  sql: SELECT CONVERT(VARCHAR(19),DATEADD(month,-1,N'2026-03-31'),120) AS previous,CONVERT(VARCHAR(19),DATEADD(year,1,N'2024-02-29'),120) AS following
-  expect: {rows: 1, data: [{previous: '2026-02-28 00:00:00', following: '2025-02-28 00:00:00'}]}
+  sql: SELECT CONVERT(VARCHAR(19),DATEADD(month,-1,N'2026-03-31'),120) AS previous,CONVERT(VARCHAR(19),DATEADD(year,1,N'2024-02-29'),120)
+    AS following
+  expect:
+    rows: 1
+    data:
+    - previous: '2026-02-28 00:00:00'
+      following: '2025-02-28 00:00:00'
 - name: Calendar fractional interval truncates toward zero
   sql: SELECT CONVERT(VARCHAR(19),DATEADD(day,-1.9,N'2026-03-15'),120) AS value
-  expect: {rows: 1, data: [{value: '2026-03-14 00:00:00'}]}
+  expect:
+    rows: 1
+    data:
+    - value: '2026-03-14 00:00:00'
 - name: Calendar large seconds interval cannot wrap a native duration
   sql: SELECT CONVERT(VARCHAR(19),DATEADD(second,2147483647,N'1900-01-01'),120) AS value
-  expect: {rows: 1, data: [{value: '1968-01-20 03:14:07'}]}
+  expect:
+    rows: 1
+    data:
+    - value: '1968-01-20 03:14:07'
 - name: Calendar date columns reject clock intervals
   sql: SELECT DATEADD(hour,1,d) FROM tsql_temporal_data WHERE id=1
-  expect: {error: true}
+  expect:
+    error: true
 - name: Calendar numeric origin rejects out of range days
   sql: SELECT DATEPART(year,2958464)
-  expect: {error: true}
+  expect:
+    error: true
 - name: Calendar addition rejects interval overflow
   sql: SELECT DATEADD(day,2147483648,N'2026-03-15')
-  expect: {error: true}
+  expect:
+    error: true
 - name: Calendar addition rejects result overflow
   sql: SELECT DATEADD(day,1,N'9999-12-31')
-  expect: {error: true}
+  expect:
+    error: true
 - name: Calendar addition rejects untyped interval expressions
   scm: |
-    (sql_expr_info (list) (tsql_dateadd_expr "day" (list (quote session) "interval") "2026-03-15"))
-  expect: {error: true}
+    (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false nil))) (tsql_dateadd_expr "day" (list (quote session) "interval") "2026-03-15"))
+  expect:
+    error: true
 - name: Calendar compilation rejects unresolved date contracts
   scm: |
-    (sql_expr_info (list) (tsql_datepart_expr "year" (list (quote session) "date")))
-  expect: {error: true}
+    (sql_expr_info (map (list) (lambda (source) (sql_capture_source_declarations source nil nil false nil))) (tsql_datepart_expr "year" (list (quote session) "date")))
+  expect:
+    error: true
 - name: Calendar unary expression resolves the source declaration
   sql: SELECT -DATEPART(year,dt) AS value FROM tsql_temporal_data WHERE id=1
-  expect: {rows: 1, data: [{value: -2026}]}
+  expect:
+    rows: 1
+    data:
+    - value: -2026
 - name: Calendar nested text cast resolves the source declaration
   sql: SELECT CAST(CAST(DATEADD(day,1,dt) AS VARCHAR(19)) AS NVARCHAR(19)) AS value FROM tsql_temporal_data WHERE id=1
   expect:
@@ -979,21 +1068,30 @@ test_cases:
     data:
     - value: Mar 16 2026 12:13PM
 - name: Calendar explicit ISO style preserves seconds through a nested text cast
-  sql: SELECT CAST(CONVERT(VARCHAR(19),DATEADD(day,1,dt),120) AS NVARCHAR(19)) AS value FROM tsql_temporal_data WHERE
-    id=1
+  sql: SELECT CAST(CONVERT(VARCHAR(19),DATEADD(day,1,dt),120) AS NVARCHAR(19)) AS value FROM tsql_temporal_data WHERE id=1
   expect:
     rows: 1
     data:
     - value: '2026-03-16 12:13:14'
 - name: Calendar large minutes interval cannot wrap a native duration
   sql: SELECT CONVERT(VARCHAR(19),DATEADD(minute,2147483647,N'1900-01-01'),120) AS value
-  expect: {rows: 1, data: [{value: '5983-01-24 02:07:00'}]}
+  expect:
+    rows: 1
+    data:
+    - value: '5983-01-24 02:07:00'
 - name: Calendar large hours interval rejects an out of range result
   sql: SELECT DATEADD(hour,2147483647,N'1900-01-01')
-  expect: {error: true}
+  expect:
+    error: true
 - name: Calendar week numbering starts at January first
-  sql: SELECT DATEPART(week,N'2026-01-01') AS first,DATEPART(wk,N'2026-01-04') AS following,DATEPART(isowk,N'2021-01-01') AS iso
-  expect: {rows: 1, data: [{first: 1, following: 2, iso: 53}]}
+  sql: SELECT DATEPART(week,N'2026-01-01') AS first,DATEPART(wk,N'2026-01-04') AS following,DATEPART(isowk,N'2021-01-01')
+    AS iso
+  expect:
+    rows: 1
+    data:
+    - first: 1
+      following: 2
+      iso: 53
 - name: First weekday is an explicit session input with integer metadata
   scm: |
     (begin
@@ -1013,7 +1111,8 @@ test_cases:
         (equal? (changed "first") 1) (equal? (changed "weekday") 7) (equal? (changed "week") 1)
         (equal? (changed "iso") 53) (equal? (changed "difference") 1)
         (equal? (restored "weekday") 1) (equal? (restored "week") 2)))
-  expect: {result: true}
+  expect:
+    result: true
 - name: All seven first weekday settings retain calendar contracts
   scm: |
     (begin
@@ -1028,58 +1127,100 @@ test_cases:
         (define row (output "row"))
         (and correct (equal? (row "week") (nth '(16 17 17 17 17 17 16) (- first 1)))
           (equal? (row "day") (nth '(6 5 4 3 2 1 7) (- first 1)))))) true))
-  expect: {result: true}
+  expect:
+    result: true
 - name: First weekday setting rejects values below its range
   sql: SET DATEFIRST 0
-  expect: {error: true}
+  expect:
+    error: true
 - name: First weekday setting rejects values above its range
   sql: SET DATEFIRST 8
-  expect: {error: true}
+  expect:
+    error: true
 - name: Calendar null values propagate for all week forms
   sql: SELECT DATEPART(week,NULL) AS week,DATEPART(dw,NULL) AS day,DATEPART(isoww,NULL) AS iso
-  expect: {rows: 1, data: [{week: null, day: null, iso: null}]}
+  expect:
+    rows: 1
+    data:
+    - week: null
+      day: null
+      iso: null
 - name: Time declarations expose only clock date parts
-  sql: SELECT DATEPART(hh,CAST(N'12:13:14' AS TIME)) AS hour,DATEPART(mi,CAST(N'12:13:14' AS TIME)) AS minute,DATEPART(ss,CAST(N'12:13:14' AS TIME)) AS second
-  expect: {rows: 1, data: [{hour: 12, minute: 13, second: 14}]}
+  sql: SELECT DATEPART(hh,CAST(N'12:13:14' AS TIME)) AS hour,DATEPART(mi,CAST(N'12:13:14' AS TIME)) AS minute,DATEPART(ss,CAST(N'12:13:14'
+    AS TIME)) AS second
+  expect:
+    rows: 1
+    data:
+    - hour: 12
+      minute: 13
+      second: 14
 - name: Calendar aliases use the declared time default date
-  sql: SELECT YEAR(CAST(N'12:13:14' AS TIME)) AS year,MONTH(CAST(N'12:13:14' AS TIME)) AS month,DAY(CAST(N'12:13:14' AS TIME)) AS day
-  expect: {rows: 1, data: [{year: 1900, month: 1, day: 1}]}
+  sql: SELECT YEAR(CAST(N'12:13:14' AS TIME)) AS year,MONTH(CAST(N'12:13:14' AS TIME)) AS month,DAY(CAST(N'12:13:14' AS TIME))
+    AS day
+  expect:
+    rows: 1
+    data:
+    - year: 1900
+      month: 1
+      day: 1
 - name: Time boundary arithmetic counts midnight crossings
-  sql: SELECT DATEDIFF(second,CAST(N'12:13:14' AS TIME),CAST(N'12:13:16' AS TIME)) AS seconds,DATEDIFF(day,CAST(N'12:13:14' AS TIME),CAST(N'23:59:59' AS TIME)) AS days
-  expect: {rows: 1, data: [{seconds: 2, days: 0}]}
+  sql: SELECT DATEDIFF(second,CAST(N'12:13:14' AS TIME),CAST(N'12:13:16' AS TIME)) AS seconds,DATEDIFF(day,CAST(N'12:13:14'
+    AS TIME),CAST(N'23:59:59' AS TIME)) AS days
+  expect:
+    rows: 1
+    data:
+    - seconds: 2
+      days: 0
 - name: Time text conversion selects a clock pattern at compile time
-  sql: SELECT CONVERT(VARCHAR(8),CAST(N'12:13:14' AS TIME),108) AS clock,CAST(CAST(N'12:13:14' AS TIME) AS VARCHAR(8)) AS default_clock
-  expect: {rows: 1, data: [{clock: '12:13:14', default_clock: '12:13:14'}]}
+  sql: SELECT CONVERT(VARCHAR(8),CAST(N'12:13:14' AS TIME),108) AS clock,CAST(CAST(N'12:13:14' AS TIME) AS VARCHAR(8)) AS
+    default_clock
+  expect:
+    rows: 1
+    data:
+    - clock: '12:13:14'
+      default_clock: '12:13:14'
 - name: Iso temporal conversion uses the declared formatter
   sql: SELECT CONVERT(VARCHAR(19),CAST(N'2026-03-15T12:13:14' AS DATETIME2),126) AS text
-  expect: {rows: 1, data: [{text: '2026-03-15T12:13:14'}]}
+  expect:
+    rows: 1
+    data:
+    - text: '2026-03-15T12:13:14'
 - name: Date conversion discards the clock before temporal arithmetic
   sql: SELECT DATEDIFF(second,CAST(N'2026-03-15 12:13:14' AS DATE),N'2026-03-15') AS seconds
-  expect: {rows: 1, data: [{seconds: 0}]}
+  expect:
+    rows: 1
+    data:
+    - seconds: 0
 - name: Temporal numeric conversion rejects unsupported date contracts
   sql: SELECT CAST(0 AS DATE)
-  expect: {error: true}
+  expect:
+    error: true
 - name: Temporal numeric conversion rejects unsupported time contracts
   sql: SELECT CAST(0 AS TIME)
-  expect: {error: true}
+  expect:
+    error: true
 - name: Temporal numeric conversion rejects unsupported wide datetime contracts
   sql: SELECT CAST(0 AS DATETIME2)
-  expect: {error: true}
+  expect:
+    error: true
 - name: Fractional temporal conversions fail rather than silently lose precision
-  sql: |
-    SELECT CAST(N'2026-03-15 12:13:14.123' AS DATETIME2(3))
-  # Valid SQL implementation gap: check behavior, warn until implemented.
-  expect: {"rows": 1, "data": [{"CAST(N'2026-03-15 12:13:14.123' AS DATETIME2(3))": "2026-03-15 12:13:14.123"}]}
-  noncritical: true
+  sql: SELECT CAST(N'2026-03-15 12:13:14.123' AS DATETIME2(3))
+  expect:
+    rows: 1
+    data:
+    - CAST(N'2026-03-15 12:13:14.123' AS DATETIME2(3)): '2026-03-15 12:13:14.123'
 - name: Fractional time conversions fail rather than silently lose precision
-  sql: |
-    SELECT CAST(N'12:13:14.123' AS TIME(3))
-  # Valid SQL implementation gap: check behavior, warn until implemented.
-  expect: {"rows": 1, "data": [{"CAST(N'12:13:14.123' AS TIME(3))": "12:13:14.123"}]}
-  noncritical: true
+  sql: SELECT CAST(N'12:13:14.123' AS TIME(3))
+  expect:
+    rows: 1
+    data:
+    - CAST(N'12:13:14.123' AS TIME(3)): '12:13:14.123'
 - name: Zero fractional seconds retain an exactly representable clock
   sql: SELECT CAST(N'12:13:14.000' AS TIME(3)) AS clock
-  expect: {rows: 1, data: [{clock: '12:13:14'}]}
+  expect:
+    rows: 1
+    data:
+    - clock: '12:13:14'
 - name: Temporal result formatting preserves duplicate projection aliases
   scm: |
     (begin
@@ -1090,95 +1231,160 @@ test_cases:
           "SELECT CAST(N'2026-03-15' AS DATE) AS value,CAST(N'12:13:14' AS TIME) AS value,3 AS value"
           sess (lambda (row) (output "row" row)) (lambda fields nil))))
       (equal? (output "row") '("value" "2026-03-15" "value" "12:13:14" "value" 3)))
-  expect: {result: true}
+  expect:
+    result: true
 - name: Temporal clocks expose their declared result contracts
   sql: SELECT GETDATE() AS local_clock,GETUTCDATE() AS utc_clock,SYSDATETIME() AS precise_clock,SYSUTCDATETIME() AS precise_utc_clock
-  expect: {rows: 1}
+  expect:
+    rows: 1
 - name: Calendar function terminals preserve mixed-case result contracts
   scm: |
     (equal? (map (tds_describe "memcp-tests"
       "SELECT gEtDaTe(),gEtUtCdAtE(),sYsDaTeTiMe(),sYsUtCdAtEtImE(),yEaR(NULL),mOnTh(NULL),dAy(NULL)"
       "" (newsession)) (lambda (column) (column "sql_type")))
       '("DATETIME" "DATETIME" "DATETIME2" "DATETIME2" "INT" "INT" "INT"))
-  expect: {result: true}
+  expect:
+    result: true
 - name: Calendar function terminals preserve mixed-case scalar values
   sql: SELECT yEaR(N'2026-03-15') AS yr,mOnTh(N'2026-03-15') AS mon,dAy(N'2026-03-15') AS dy
-  expect: {rows: 1, data: [{yr: 2026, mon: 3, dy: 15}]}
+  expect:
+    rows: 1
+    data:
+    - yr: 2026
+      mon: 3
+      dy: 15
 - name: Clock function terminals require a complete function name
   sql: SELECT GETUTCDATE_suffix()
-  expect: {error: true}
+  expect:
+    error: true
 - name: Calendar function terminals require a complete function name
   sql: SELECT YEAR_suffix(N'2026-03-15')
-  expect: {error: true}
+  expect:
+    error: true
 - name: Precise UTC clock function rejects unexpected arguments
   sql: SELECT SYSUTCDATETIME(1)
-  expect: {error: true}
+  expect:
+    error: true
 - name: Utc clock function rejects unexpected arguments
   sql: SELECT GETUTCDATE(1)
-  expect: {error: true}
+  expect:
+    error: true
 - name: Precise clock function rejects unexpected arguments
   sql: SELECT SYSDATETIME(1)
-  expect: {error: true}
+  expect:
+    error: true
 - name: Calendar date constructor preserves leap day and SQL DATE output
   sql: SELECT DATEFROMPARTS(2024,2,29) AS leap,DATEFROMPARTS(1,1,1) AS minimum,DATEFROMPARTS(9999,12,31) AS maximum
-  expect: {rows: 1, data: [{leap: '2024-02-29', minimum: '0001-01-01', maximum: '9999-12-31'}]}
+  expect:
+    rows: 1
+    data:
+    - leap: '2024-02-29'
+      minimum: '0001-01-01'
+      maximum: '9999-12-31'
 - name: Calendar date constructor resolves argument contracts before arithmetic
-  sql: SELECT DATEDIFF(day,DATEFROMPARTS(YEAR(d),MONTH(d),DAY(d)),DATEADD(day,1,d)) AS days FROM tsql_temporal_data WHERE id=1
-  expect: {rows: 1, data: [{days: 1}]}
+  sql: SELECT DATEDIFF(day,DATEFROMPARTS(YEAR(d),MONTH(d),DAY(d)),DATEADD(day,1,d)) AS days FROM tsql_temporal_data WHERE
+    id=1
+  expect:
+    rows: 1
+    data:
+    - days: 1
 - name: Calendar date constructor propagates NULL
   sql: SELECT DATEFROMPARTS(NULL,2,29) AS year,DATEFROMPARTS(2024,NULL,29) AS month,DATEFROMPARTS(2024,2,NULL) AS day
-  expect: {rows: 1, data: [{year: null, month: null, day: null}]}
+  expect:
+    rows: 1
+    data:
+    - year: null
+      month: null
+      day: null
 - name: Calendar date constructor rejects invalid leap day
   sql: SELECT DATEFROMPARTS(2023,2,29)
-  expect: {error: true}
+  expect:
+    error: true
 - name: Calendar date constructor rejects invalid months
   sql: SELECT DATEFROMPARTS(2024,13,1)
-  expect: {error: true}
+  expect:
+    error: true
 - name: Calendar date constructor rejects invalid year
   sql: SELECT DATEFROMPARTS(0,1,1)
-  expect: {error: true}
+  expect:
+    error: true
 - name: Calendar date constructor rejects temporal integer arguments
   sql: SELECT DATEFROMPARTS(CAST(N'2024-01-01' AS DATE),1,1)
-  expect: {error: true}
+  expect:
+    error: true
 - name: Calendar month end returns DATE and accepts an optional offset
   sql: SELECT EOMONTH(N'2024-02-03 12:13:14') AS leap,EOMONTH(N'2026-01-31',1) AS next,EOMONTH(N'2026-01-31',-1) AS previous
-  expect: {rows: 1, data: [{leap: '2024-02-29', next: '2026-02-28', previous: '2025-12-31'}]}
+  expect:
+    rows: 1
+    data:
+    - leap: '2024-02-29'
+      next: '2026-02-28'
+      previous: '2025-12-31'
 - name: Calendar month end resolves native column declarations
   sql: SELECT EOMONTH(d) AS date_end,EOMONTH(dt) AS datetime_end FROM tsql_temporal_data WHERE id=1
-  expect: {rows: 1, data: [{date_end: '2026-03-31', datetime_end: '2026-03-31'}]}
+  expect:
+    rows: 1
+    data:
+    - date_end: '2026-03-31'
+      datetime_end: '2026-03-31'
 - name: Calendar month end propagates NULL inputs
   sql: SELECT EOMONTH(NULL) AS date_end,EOMONTH(N'2026-03-15',NULL) AS month_end
-  expect: {rows: 1, data: [{date_end: null, month_end: null}]}
+  expect:
+    rows: 1
+    data:
+    - date_end: null
+      month_end: null
 - name: Calendar month end retains the last representable month
   sql: SELECT EOMONTH(N'9999-12-01') AS maximum,EOMONTH(N'0001-01-15') AS minimum
-  expect: {rows: 1, data: [{maximum: '9999-12-31', minimum: '0001-01-31'}]}
+  expect:
+    rows: 1
+    data:
+    - maximum: '9999-12-31'
+      minimum: '0001-01-31'
 - name: Calendar month end rejects year overflow
   sql: SELECT EOMONTH(N'9999-12-01',1)
-  expect: {error: true}
+  expect:
+    error: true
 - name: Calendar month end rejects unrepresentable offset
   sql: SELECT EOMONTH(N'2026-03-15',2147483648)
-  expect: {error: true}
+  expect:
+    error: true
 - name: Calendar month end rejects declared clock input
   sql: SELECT EOMONTH(CAST(N'12:13:14' AS TIME))
-  expect: {error: true}
+  expect:
+    error: true
 - name: First weekday is evaluated from the declared batch parameter
   sql: DECLARE @first INT=1; SET DATEFIRST @first; SELECT @@DATEFIRST AS first,DATEPART(weekday,N'2026-03-15') AS day
-  expect: {rows: 1, data: [{first: 1, day: 7}]}
+  expect:
+    rows: 1
+    data:
+    - first: 1
+      day: 7
 - name: First weekday parameter uses the shared variable token for keyword names
   sql: DECLARE @return INT=1; SET DATEFIRST @return; SELECT @@DATEFIRST AS first,DATEPART(weekday,N'2026-03-15') AS day
-  expect: {rows: 1, data: [{first: 1, day: 7}]}
+  expect:
+    rows: 1
+    data:
+    - first: 1
+      day: 7
 - name: First weekday parameter rejects whitespace inside its variable token
   sql: DECLARE @first INT=1; SET DATEFIRST @ first
-  expect: {error: true}
+  expect:
+    error: true
 - name: First weekday survives a batch delimiter without retaining locals
   sql: |
     SET DATEFIRST 1
     GO
     SELECT @@DATEFIRST AS first,DATEPART(weekday,N'2026-03-15') AS day
-  expect: {rows: 1, data: [{first: 1, day: 7}]}
+  expect:
+    rows: 1
+    data:
+    - first: 1
+      day: 7
 - name: First weekday declaration rejects a NULL parameter
   sql: DECLARE @first INT=NULL; SET DATEFIRST @first
-  expect: {error: true}
+  expect:
+    error: true
 - name: First weekday participates in native grouping cache domains
   setup:
   - sql: DROP TABLE IF EXISTS tsql_week_domain
@@ -1202,24 +1408,45 @@ test_cases:
       (define restored (execute query))
       (and (equal? sunday (list '("day" 1 "n" 1) '("day" 2 "n" 1) nil))
         (equal? monday (list '("day" 1 "n" 1) nil '("day" 7 "n" 1))) (equal? restored sunday)))
-  expect: {result: true}
+  expect:
+    result: true
   cleanup:
   - sql: DROP TABLE tsql_week_domain
 - name: Stored TIME text retains its declared result value
   sql: SELECT tm FROM tsql_temporal_output WHERE id=1
-  expect: {rows: 1, data: [{tm: '12:13:14'}]}
+  expect:
+    rows: 1
+    data:
+    - tm: '12:13:14'
 - name: Stored TIME midnight retains its declared result value
   sql: SELECT tm AS clock FROM tsql_temporal_output WHERE id=3
-  expect: {rows: 1, data: [{clock: '00:00:00'}]}
+  expect:
+    rows: 1
+    data:
+    - clock: 00:00:00
 - name: Nullable stored temporal values remain NULL at the result edge
   sql: SELECT tm AS clock,d AS date,dt AS datetime FROM tsql_temporal_output WHERE id=2
-  expect: {rows: 1, data: [{clock: null, date: null, datetime: null}]}
+  expect:
+    rows: 1
+    data:
+    - clock: null
+      date: null
+      datetime: null
 - name: Stored dates retain their declared result formats beside TIME
   sql: SELECT tm AS clock,d AS date,dt AS datetime FROM tsql_temporal_output WHERE id=1
-  expect: {rows: 1, data: [{clock: '12:13:14', date: '2026-03-15', datetime: '2026-03-15 12:13:14'}]}
+  expect:
+    rows: 1
+    data:
+    - clock: '12:13:14'
+      date: '2026-03-15'
+      datetime: '2026-03-15 12:13:14'
 - name: Stored TIME extraction and explicit conversion share the result contract
   sql: SELECT DATEPART(hour,tm) AS hour,CAST(tm AS VARCHAR(8)) AS text FROM tsql_temporal_output WHERE id=1
-  expect: {rows: 1, data: [{hour: 12, text: '12:13:14'}]}
+  expect:
+    rows: 1
+    data:
+    - hour: 12
+      text: '12:13:14'
 - name: Stored TIME output retains ordinal values for duplicate aliases
   scm: |
     (begin
@@ -1230,7 +1457,8 @@ test_cases:
           "SELECT tm AS value,d AS value,dt AS value FROM tsql_temporal_output WHERE id=1"
           sess (lambda (row) (output "row" row)) (lambda fields nil))))
       (equal? (output "row") '("value" "12:13:14" "value" "2026-03-15" "value" "2026-03-15 12:13:14")))
-  expect: {result: true}
+  expect:
+    result: true
 - name: Fixture cleanup for declared temporal result output
   sql: DROP TABLE tsql_temporal_output
 - sql: DROP TABLE IF EXISTS tsql_clock_defaults
@@ -1289,8 +1517,8 @@ test_cases:
     data:
     - value: '13:13:14'
 - name: Union branches keep separate repeated calendar closures
-  sql: SELECT DATEDIFF(dd,N'2026-03-15',N'2026-03-16') AS amount,DATEDIFF(dd,N'2026-03-15',N'2026-03-16') AS duplicate
-    UNION ALL SELECT DATEDIFF(hh,N'2026-03-15',N'2026-03-16'),DATEDIFF(hh,N'2026-03-15',N'2026-03-16') ORDER BY amount
+  sql: SELECT DATEDIFF(dd,N'2026-03-15',N'2026-03-16') AS amount,DATEDIFF(dd,N'2026-03-15',N'2026-03-16') AS duplicate UNION
+    ALL SELECT DATEDIFF(hh,N'2026-03-15',N'2026-03-16'),DATEDIFF(hh,N'2026-03-15',N'2026-03-16') ORDER BY amount
   expect:
     rows: 2
     data:
@@ -1705,8 +1933,8 @@ test_cases:
   - sql: CREATE TABLE tsql_style_values(id INT PRIMARY KEY,d DATE,dt DATETIME,sm SMALLDATETIME)
   - sql: INSERT tsql_style_values VALUES(1,CAST(N'2026-03-15' AS DATE),CAST(N'2026-03-15 23:13:00' AS DATETIME),CAST(N'2026-03-15
       23:13:00' AS SMALLDATETIME)),(2,NULL,NULL,NULL)
-  sql: SELECT id,CONVERT(VARCHAR(10),d,103) AS d,CONVERT(NVARCHAR(30),dt,100) AS dt,CONVERT(VARCHAR(30),sm) AS sm FROM
-    tsql_style_values ORDER BY id
+  sql: SELECT id,CONVERT(VARCHAR(10),d,103) AS d,CONVERT(NVARCHAR(30),dt,100) AS dt,CONVERT(VARCHAR(30),sm) AS sm FROM tsql_style_values
+    ORDER BY id
   expect:
     rows: 2
     data:
@@ -1721,8 +1949,8 @@ test_cases:
   cleanup:
   - sql: DROP TABLE tsql_style_values
 - name: Calendar national text describes width before reading rows
-  scm: (map (tds_describe "memcp-tests" "SELECT TOP(0) CONVERT(NVARCHAR(10),CAST(NULL AS DATETIME),103) AS value" ""
-    (newsession)) (lambda (c) (list (c "sql_type") (c "kind") (c "size"))))
+  scm: (map (tds_describe "memcp-tests" "SELECT TOP(0) CONVERT(NVARCHAR(10),CAST(NULL AS DATETIME),103) AS value" "" (newsession))
+    (lambda (c) (list (c "sql_type") (c "kind") (c "size"))))
   expect:
     result:
     - - NVARCHAR
@@ -1806,7 +2034,7 @@ test_cases:
   - sql: CREATE TABLE tsql_clock_declaration(id INT,value DATETIME2(7) DEFAULT ((SYSDATETIME())))
   scm: |
     (begin
-      (define declaration (show (table "memcp-tests" false "tsql_clock_declaration" false) "column" "value" false))
+      (define declaration (show (table "memcp-tests" false "tsql_clock_declaration" false nil) "column" "value" false))
       (if (and (equal? (declaration "DefaultExpression") "CURRENT_TIMESTAMP")
           (equal? (declaration "RawType") "DATETIME2")
           (equal? (declaration "Dimensions") '(7))) true
@@ -1824,11 +2052,11 @@ test_cases:
     (begin
       (define s (newsession))
       (define formula (sql_queryplan_compile_formula nil
-        (parse_tsql "memcp-tests" "SELECT GETDATE() AS legacy,SYSDATETIME() AS precise" nil s nil)))
+        (parse_tsql "memcp-tests" "SELECT GETDATE() AS legacy,SYSDATETIME() AS precise" nil s nil) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs))))
       (define execute (lambda () (begin
         (define output (newsession))
         (with_autocommit s nil nil "SELECT clocks" (lambda (tx)
-          (sql_execute_formula s tx formula (lambda (row) (output "row" row)) (lambda fields true))))
+          (sql_execute_formula s tx formula (lambda (row) (output "row" row)) (lambda fields true) '())))
         (output "row"))))
       (define before (execute))
       (sleep 1.05)
@@ -1894,17 +2122,19 @@ test_cases:
     data:
     - value: '20260315'
 - name: TRY_CAST refuses unsupported fractional temporal carriers
-  sql: |
-    SELECT TRY_CAST(N'2026-03-15 12:13:14.123' AS DATETIME2(3)) AS value
-  # Valid SQL implementation gap: check behavior, warn until implemented.
-  expect: {"rows": 1, "data": [{"value": "2026-03-15 12:13:14.123"}]}
-  noncritical: true
+  sql: SELECT TRY_CAST(N'2026-03-15 12:13:14.123' AS DATETIME2(3)) AS value
+  expect:
+    contains: '.123'
+    rows: 1
+    data:
+    - value: '2026-03-15 12:13:14.123'
 - name: TRY_CONVERT refuses unsupported fractional temporal carriers
-  sql: |
-    SELECT TRY_CONVERT(DATETIME2(3),N'2026-03-15 12:13:14.123',121) AS value
-  # Valid SQL implementation gap: check behavior, warn until implemented.
-  expect: {"rows": 1, "data": [{"value": "2026-03-15 12:13:14.123"}]}
-  noncritical: true
+  sql: SELECT TRY_CONVERT(DATETIME2(3),N'2026-03-15 12:13:14.123',121) AS value
+  expect:
+    contains: '.123'
+    rows: 1
+    data:
+    - value: '2026-03-15 12:13:14.123'
 - name: TRY_CAST rejects forbidden numeric to DATE contracts
   sql: SELECT TRY_CAST(1 AS DATE) AS value
   expect:
@@ -1932,17 +2162,19 @@ test_cases:
       c: null
       d: null
 - name: TRY clock-only TIME refuses unsupported fractional carriers
-  sql: |
-    SELECT TRY_CAST(N'12:13:14.123' AS TIME(3)) AS value
-  # Valid SQL implementation gap: check behavior, warn until implemented.
-  expect: {"rows": 1, "data": [{"value": "12:13:14.123"}]}
-  noncritical: true
+  sql: SELECT TRY_CAST(N'12:13:14.123' AS TIME(3)) AS value
+  expect:
+    contains: '.123'
+    rows: 1
+    data:
+    - value: '12:13:14.123'
 - name: TRY clock-only datetime refuses unsupported fractional carriers
-  sql: |
-    SELECT TRY_CAST(N'12:13:14.123' AS DATETIME2(3)) AS value
-  # Valid SQL implementation gap: check behavior, warn until implemented.
-  expect: {"rows": 1, "data": [{"value": "1900-01-01 12:13:14.123"}]}
-  noncritical: true
+  sql: SELECT TRY_CAST(N'12:13:14.123' AS DATETIME2(3)) AS value
+  expect:
+    contains: '.123'
+    rows: 1
+    data:
+    - value: '1900-01-01 12:13:14.123'
 - name: CONVERT keeps temporal style 101 beside binary hex styles
   sql: SELECT CONVERT(VARCHAR(10),CAST(N'2026-03-15' AS DATETIME),101) AS value
   expect:
@@ -1954,5 +2186,163 @@ test_cases:
   expect:
     rows: 1
     data:
-    - value: '2026-03-15 12:13:14.000'
+    - value: '2026-03-15 12:13:14'
+- name: Millisecond differences count crossed boundaries rather than elapsed intervals
+  sql: SELECT DATEDIFF(ms,N'2026-03-15 12:00:00.0009999',N'2026-03-15 12:00:00.0010000') AS crossed,DATEDIFF(millisecond,N'2026-03-15
+    12:00:00.0010000',N'2026-03-15 12:00:00.0009999') AS reverse,DATEDIFF(ms,N'2026-03-15 12:00:00.0001000',N'2026-03-15 12:00:00.0009999')
+    AS same_bucket
+  expect:
+    rows: 1
+    data:
+    - crossed: 1
+      reverse: -1
+      same_bucket: 0
+- name: Millisecond indices use floor seconds before the Unix epoch
+  sql: SELECT DATEDIFF(ms,N'1969-12-31 23:59:59.9999999',N'1970-01-01 00:00:00.0000000') AS crossed,DATEDIFF_BIG(MILLISECOND,N'1970-01-01
+    00:00:00.0000000',N'1969-12-31 23:59:59.9999999') AS reverse
+  expect:
+    rows: 1
+    data:
+    - crossed: 1
+      reverse: -1
+- name: Millisecond differences preserve declared DATETIME rounding
+  sql: SELECT DATEDIFF(ms,CAST(N'2026-03-15 12:00:00.000' AS DATETIME),CAST(N'2026-03-15 12:00:00.002' AS DATETIME)) AS legacy,DATEDIFF(ms,CAST(N'2026-03-15
+    12:00:00.000' AS DATETIME2(7)),CAST(N'2026-03-15 12:00:00.002' AS DATETIME2(7))) AS precise
+  expect:
+    rows: 1
+    data:
+    - legacy: 3
+      precise: 2
+- name: Millisecond differences retain TIME and DATE declaration anchoring
+  sql: SELECT DATEDIFF(ms,CAST(N'12:00:00.0009999' AS TIME(7)),CAST(N'12:00:00.0010000' AS TIME(7))) AS clock,DATEDIFF(ms,CAST(N'2026-03-15'
+    AS DATE),CAST(N'2026-03-16' AS DATE)) AS calendar
+  expect:
+    rows: 1
+    data:
+    - clock: 1
+      calendar: 86400000
+- name: Millisecond differences keep NULL operands nullable
+  sql: SELECT DATEDIFF(ms,CAST(NULL AS DATETIME2(7)),N'2026-03-15') AS missing_start,DATEDIFF_BIG(ms,N'2026-03-15',CAST(NULL
+    AS DATETIME2(7))) AS missing_finish
+  expect:
+    rows: 1
+    data:
+    - missing_start: null
+      missing_finish: null
+- name: Millisecond INT differences include both exact signed limits
+  sql: SELECT DATEDIFF(ms,N'2024-01-01',N'2024-01-25 20:31:23.647') AS maximum,DATEDIFF(ms,N'2024-01-25 20:31:23.648',N'2024-01-01')
+    AS minimum
+  expect:
+    rows: 1
+    data:
+    - maximum: 2147483647
+      minimum: -2147483648
+- name: Millisecond positive INT overflow is rejected
+  sql: SELECT DATEDIFF(ms,N'2024-01-01',N'2024-01-25 20:31:23.648') AS value
+  expect:
+    error: true
+    contains: overflow
+- name: Millisecond negative INT overflow is rejected
+  sql: SELECT DATEDIFF(ms,N'2024-01-25 20:31:23.649',N'2024-01-01') AS value
+  expect:
+    error: true
+    contains: overflow
+- name: DATEDIFF_BIG retains a millisecond result wider than INT
+  sql: SELECT DATEDIFF_BIG(ms,N'2024-01-01',N'2024-01-31') AS value
+  expect:
+    rows: 1
+    data:
+    - value: 2592000000
+- name: DATEDIFF_BIG millisecond indices remain exact across the SQL calendar range
+  sql: SELECT DATEDIFF_BIG(ms,CAST(N'0001-01-01' AS DATETIME2(7)),CAST(N'9999-12-31 23:59:59.9999999' AS DATETIME2(7))) AS
+    value
+  expect:
+    rows: 1
+    data:
+    - value: 315537897599999
+- name: Millisecond character inputs obey datetime2 fractional precision
+  sql: SELECT DATEDIFF(ms,N'2026-03-15 12:00:00.00000001',N'2026-03-15 12:00:00.001') AS value
+  expect:
+    error: true
+    contains: seven fractional digits
+- name: Millisecond DATEDIFF support does not silently widen DATEADD
+  sql: SELECT DATEADD(ms,1,CAST(N'2026-03-15' AS DATETIME2(7))) AS value
+  expect:
+    error: true
+    contains: unsupported calendar unit
+- name: Millisecond DATEDIFF support does not silently widen DATEPART
+  sql: SELECT DATEPART(ms,CAST(N'2026-03-15' AS DATETIME2(7))) AS value
+  expect:
+    error: true
+    contains: unsupported calendar unit
+- name: Millisecond differences execute on stored nullable date columns
+  setup:
+  - sql: CREATE TABLE tsql_ms_boundary_rows(id INT PRIMARY KEY,started DATETIME2(7),finished DATETIME2(7))
+  - sql: INSERT tsql_ms_boundary_rows VALUES(1,N'1969-12-31 23:59:59.9999999',N'1970-01-01 00:00:00'),(2,N'2026-03-15 12:00:00.0001',N'2026-03-15
+      12:00:00.0009'),(3,NULL,N'2026-03-15')
+  sql: SELECT id,DATEDIFF(ms,started,finished) AS elapsed FROM tsql_ms_boundary_rows ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      elapsed: 1
+    - id: 2
+      elapsed: 0
+    - id: 3
+      elapsed: null
+  cleanup:
+  - sql: DROP TABLE IF EXISTS tsql_ms_boundary_rows
+- name: Millisecond differences filter stored nullable date columns
+  setup:
+  - sql: CREATE TABLE tsql_ms_boundary_rows(id INT PRIMARY KEY,started DATETIME2(7),finished DATETIME2(7))
+  - sql: INSERT tsql_ms_boundary_rows VALUES(1,N'1969-12-31 23:59:59.9999999',N'1970-01-01 00:00:00'),(2,N'2026-03-15 12:00:00.0001',N'2026-03-15
+      12:00:00.0009'),(3,NULL,N'2026-03-15')
+  sql: SELECT id FROM tsql_ms_boundary_rows WHERE DATEDIFF(ms,started,finished)=1
+  expect:
+    rows: 1
+    data:
+    - id: 1
+  cleanup:
+  - sql: DROP TABLE IF EXISTS tsql_ms_boundary_rows
+- name: Millisecond procedure guards preserve their early RETURN
+  setup:
+  - sql: CREATE PROCEDURE tsql_ms_boundary_guard @started DATETIME2(7),@finished DATETIME2(7) AS BEGIN IF DATEDIFF(ms,@started,@finished)<1
+      RETURN; SELECT DATEDIFF_BIG(millisecond,@started,@finished) AS elapsed; END
+  sql: EXEC tsql_ms_boundary_guard N'2026-03-15 12:00:00.0001',N'2026-03-15 12:00:00.0009'
+  expect:
+    affected_rows: 0
+  cleanup:
+  - sql: DROP PROCEDURE IF EXISTS tsql_ms_boundary_guard
+- name: Millisecond guards parse when a procedure is defined and execute through its source owner
+  setup:
+  - sql: CREATE PROCEDURE tsql_ms_boundary_guard @started DATETIME2(7),@finished DATETIME2(7) AS BEGIN IF DATEDIFF(ms,@started,@finished)<1
+      RETURN; SELECT DATEDIFF_BIG(millisecond,@started,@finished) AS elapsed; END
+  sql: EXEC tsql_ms_boundary_guard N'1969-12-31 23:59:59.9999999',N'1970-01-01 00:00:00'
+  expect:
+    rows: 1
+    data:
+    - elapsed: 1
+  cleanup:
+  - sql: DROP PROCEDURE IF EXISTS tsql_ms_boundary_guard
+- name: Canonical temporal text retains declared scale independently of ISO zero omission
+  sql: SELECT CONVERT(VARCHAR(30),CAST(N'2026-03-15 12:13:14' AS DATETIME2(7)),121) AS canonical,CONVERT(VARCHAR(30),CAST(N'2026-03-15
+    12:13:14' AS DATETIME2(7)),126) AS iso,CONVERT(VARCHAR(30),CAST(N'2026-03-15 12:13:14' AS DATETIME2(0)),121) AS seconds
+  expect:
+    rows: 1
+    data:
+    - canonical: '2026-03-15 12:13:14.0000000'
+      iso: '2026-03-15T12:13:14'
+      seconds: '2026-03-15 12:13:14'
+- name: A DATETIMEOFFSET initializer retains its declared offset and millisecond components
+  noncritical: true
+  sql: |
+    DECLARE @source DATETIMEOFFSET(3)='2000-01-02T12:34:56.123+01:00';
+    SELECT DATEPART(TZOFFSET,@source) AS timezone_minutes,
+      DATEPART(YEAR,@source) AS year_value,DATEPART(MILLISECOND,@source) AS milliseconds_value;
+  expect:
+    rows: 1
+    data:
+    - timezone_minutes: 60
+      year_value: 2000
+      milliseconds_value: 123
 cleanup: []

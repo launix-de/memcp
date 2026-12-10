@@ -26,7 +26,7 @@ test_cases:
         (define value (list (quote coalesceNil) (list (quote get_column) "g" false "n" false) 0))
         (define source (list "g" "memcp-tests" (list (quote stage-output) "counts") true
           (list (quote equal??) (list (quote get_column) "g" false "k0" false)
-            (list (quote get_column) "c" false "id" false))))
+            (list (quote get_column) "c" false "id" false)) nil))
         (define stage (make_group_stage "distribution" nil '() (list value) '() nil
           (list "n" value) '() nil nil '()))
         (define uncovered (make_group_stage "distribution" nil '() (list value) '() nil
@@ -43,12 +43,12 @@ test_cases:
       - sql: CREATE TABLE gs_count_orders (id INT, customer_id INT) ENGINE=memory
       - scm: |
           (begin
-            (insert (table "memcp-tests" false "gs_count_customers" false) '("id")
+            (insert (table "memcp-tests" false "gs_count_customers" false nil) '("id")
               (map (produceN 15000) (lambda (i) (list (+ 1 i)))))
-            (insert (table "memcp-tests" false "gs_count_orders" false) '("id" "customer_id")
+            (insert (table "memcp-tests" false "gs_count_orders" false nil) '("id" "customer_id")
               (map (produceN 150000) (lambda (i) (list (+ 1 i) (+ 1 (mod i 10000))))))
-            (insert (table "memcp-tests" false "gs_count_customers" false) '("id") (list (list -1) (list -1) (list nil)))
-            (insert (table "memcp-tests" false "gs_count_orders" false) '("id" "customer_id")
+            (insert (table "memcp-tests" false "gs_count_customers" false nil) '("id") (list (list -1) (list -1) (list nil)))
+            (insert (table "memcp-tests" false "gs_count_orders" false nil) '("id" "customer_id")
               (list (list nil 1) (list 150001 nil) (list 150002 -1)))
             (rebuild true false) true)
     sql: |
@@ -407,18 +407,18 @@ test_cases:
       - scm: |
           (begin
             (define rows (produceN 127 (lambda (i) (list (+ i 1000002) "active"))))
-            (insert (table "memcp-tests" false "gs_distinct_entities" false) '("id" "state") rows '() (lambda () true) false))
+            (insert (table "memcp-tests" false "gs_distinct_entities" false nil) '("id" "state") rows '() (lambda () true) false))
       - scm: |
           (begin
             (define rows (produceN 254 (lambda (i)
               (list (+ i 3)
                     (+ (floor (/ i 2)) 1000002)
                     (if (equal? (mod i 2) 0) "alpha" "beta")))))
-            (insert (table "memcp-tests" false "gs_distinct_attributes" false) '("attribute_id" "entity_id" "attribute_key") rows '() (lambda () true) false))
+            (insert (table "memcp-tests" false "gs_distinct_attributes" false nil) '("attribute_id" "entity_id" "attribute_key") rows '() (lambda () true) false))
       - sql: "SELECT COUNT(*) AS n FROM gs_distinct_entities WHERE id > 0"
       - sql: "SELECT COUNT(*) AS n FROM gs_distinct_attributes WHERE entity_id > 0"
-      - scm: '(rebuild (table "memcp-tests" false "gs_distinct_entities" false) true true)'
-      - scm: '(rebuild (table "memcp-tests" false "gs_distinct_attributes" false) true true)'
+      - scm: '(rebuild (table "memcp-tests" false "gs_distinct_entities" false nil) true true)'
+      - scm: '(rebuild (table "memcp-tests" false "gs_distinct_attributes" false nil) true true)'
       - scm: '(settings "ShardSize" 60000)'
     sql: |
       SELECT a.attribute_key,
@@ -665,16 +665,16 @@ test_cases:
       - sql: "CREATE TABLE gs_star_facts (id INT, driver_id INT, d1_id INT, d2_id INT, d3_id INT, d4_id INT, amount INT) ENGINE=memory"
       - scm: |
           (begin
-            (insert (table "memcp-tests" false "gs_star_driver" false) '("id" "name")
+            (insert (table "memcp-tests" false "gs_star_driver" false nil) '("id" "name")
               (map (produceN 8) (lambda (i)
                 (list (+ i 1) (if (equal? i 0) "selected" (concat "other-" i))))))
             (define dimension_rows (map (produceN 100) (lambda (i)
               (list (+ i 1) (concat "dimension-" i)))))
-            (insert (table "memcp-tests" false "gs_star_d1" false) '("id" "label") dimension_rows)
-            (insert (table "memcp-tests" false "gs_star_d2" false) '("id" "label") dimension_rows)
-            (insert (table "memcp-tests" false "gs_star_d3" false) '("id" "label") dimension_rows)
-            (insert (table "memcp-tests" false "gs_star_d4" false) '("id" "label") dimension_rows)
-            (insert (table "memcp-tests" false "gs_star_facts" false)
+            (insert (table "memcp-tests" false "gs_star_d1" false nil) '("id" "label") dimension_rows)
+            (insert (table "memcp-tests" false "gs_star_d2" false nil) '("id" "label") dimension_rows)
+            (insert (table "memcp-tests" false "gs_star_d3" false nil) '("id" "label") dimension_rows)
+            (insert (table "memcp-tests" false "gs_star_d4" false nil) '("id" "label") dimension_rows)
+            (insert (table "memcp-tests" false "gs_star_facts" false nil)
               '("id" "driver_id" "d1_id" "d2_id" "d3_id" "d4_id" "amount")
               (map (produceN 100000) (lambda (i)
                 (list (+ i 1) (+ 1 (mod i 8))
@@ -713,6 +713,580 @@ test_cases:
         - "unordered_join_reduce"
         - "chosen scan_join_order"
         - "nested_scan_tree"
+
+  # Explicit private-overlay mode is shared across frontend execution inputs.
+  - name: mysql grouped joins keep fresh private values and accepted observer rows
+    syntax: mysql
+    session_id: group_export_owner_mysql
+    steps:
+    - sql: START ACID TRANSACTION
+      syntax: mysql
+    - sql: UPDATE gs_orders SET id=60 WHERE id=6
+      expect:
+        affected_rows: 1
+    - sql: "SELECT c.id, latest.max_order_id, selected.id AS selected_id\nFROM gs_customers c\nLEFT JOIN (\n  SELECT\
+        \ customer, MAX(id) AS max_order_id\n  FROM gs_orders\n  GROUP BY customer\n) latest ON latest.customer =\
+        \ c.name\nLEFT JOIN gs_orders selected ON latest.max_order_id = selected.id\nORDER BY c.id\n"
+      expect:
+        rows: 4
+        data:
+        - id: 1
+          max_order_id: 60
+          selected_id: 60
+        - id: 2
+          max_order_id: 5
+          selected_id: 5
+        - id: 3
+          max_order_id: 4
+          selected_id: 4
+        - id: 4
+          max_order_id: null
+          selected_id: null
+    - sql: "SELECT c.id, latest.max_order_id, selected.id AS selected_id\nFROM gs_customers c\nLEFT JOIN (\n  SELECT\
+        \ customer, MAX(id) AS max_order_id\n  FROM gs_orders\n  GROUP BY customer\n) latest ON latest.customer =\
+        \ c.name\nLEFT JOIN gs_orders selected ON latest.max_order_id = selected.id\nORDER BY c.id\n"
+      session_id: group_export_observer_mysql
+      expect: &id001
+        rows: 4
+        data:
+        - id: 1
+          max_order_id: 6
+          selected_id: 6
+        - id: 2
+          max_order_id: 5
+          selected_id: 5
+        - id: 3
+          max_order_id: 4
+          selected_id: 4
+        - id: 4
+          max_order_id: null
+          selected_id: null
+    - sql: ROLLBACK
+    - sql: "SELECT c.id, latest.max_order_id, selected.id AS selected_id\nFROM gs_customers c\nLEFT JOIN (\n  SELECT\
+        \ customer, MAX(id) AS max_order_id\n  FROM gs_orders\n  GROUP BY customer\n) latest ON latest.customer =\
+        \ c.name\nLEFT JOIN gs_orders selected ON latest.max_order_id = selected.id\nORDER BY c.id\n"
+      expect: *id001
+    cleanup:
+    - sql: ROLLBACK
+      syntax: mysql
+  - name: postgresql grouped joins keep fresh private values and accepted observer rows
+    syntax: postgresql
+    session_id: group_export_owner_postgresql
+    steps:
+    - sql: START ACID TRANSACTION
+      syntax: mysql
+    - sql: UPDATE gs_orders SET id=60 WHERE id=6
+      expect:
+        affected_rows: 1
+    - sql: "SELECT c.id, latest.max_order_id, selected.id AS selected_id\nFROM gs_customers c\nLEFT JOIN (\n  SELECT\
+        \ customer, MAX(id) AS max_order_id\n  FROM gs_orders\n  GROUP BY customer\n) latest ON latest.customer =\
+        \ c.name\nLEFT JOIN gs_orders selected ON latest.max_order_id = selected.id\nORDER BY c.id\n"
+      expect:
+        rows: 4
+        data:
+        - id: 1
+          max_order_id: 60
+          selected_id: 60
+        - id: 2
+          max_order_id: 5
+          selected_id: 5
+        - id: 3
+          max_order_id: 4
+          selected_id: 4
+        - id: 4
+          max_order_id: null
+          selected_id: null
+    - sql: "SELECT c.id, latest.max_order_id, selected.id AS selected_id\nFROM gs_customers c\nLEFT JOIN (\n  SELECT\
+        \ customer, MAX(id) AS max_order_id\n  FROM gs_orders\n  GROUP BY customer\n) latest ON latest.customer =\
+        \ c.name\nLEFT JOIN gs_orders selected ON latest.max_order_id = selected.id\nORDER BY c.id\n"
+      session_id: group_export_observer_postgresql
+      expect: *id001
+    - sql: ROLLBACK
+    - sql: "SELECT c.id, latest.max_order_id, selected.id AS selected_id\nFROM gs_customers c\nLEFT JOIN (\n  SELECT\
+        \ customer, MAX(id) AS max_order_id\n  FROM gs_orders\n  GROUP BY customer\n) latest ON latest.customer =\
+        \ c.name\nLEFT JOIN gs_orders selected ON latest.max_order_id = selected.id\nORDER BY c.id\n"
+      expect: *id001
+    cleanup:
+    - sql: ROLLBACK
+      syntax: mysql
+  - name: tsql grouped joins keep fresh private values and accepted observer rows
+    syntax: tsql
+    session_id: group_export_owner_tsql
+    steps:
+    - sql: START ACID TRANSACTION
+      syntax: mysql
+    - sql: UPDATE gs_orders SET id=60 WHERE id=6
+      expect:
+        affected_rows: 1
+    - sql: "SELECT c.id, latest.max_order_id, selected.id AS selected_id\nFROM gs_customers c\nLEFT JOIN (\n  SELECT\
+        \ customer, MAX(id) AS max_order_id\n  FROM gs_orders\n  GROUP BY customer\n) latest ON latest.customer =\
+        \ c.name\nLEFT JOIN gs_orders selected ON latest.max_order_id = selected.id\nORDER BY c.id\n"
+      expect:
+        rows: 4
+        data:
+        - id: 1
+          max_order_id: 60
+          selected_id: 60
+        - id: 2
+          max_order_id: 5
+          selected_id: 5
+        - id: 3
+          max_order_id: 4
+          selected_id: 4
+        - id: 4
+          max_order_id: null
+          selected_id: null
+    - sql: "SELECT c.id, latest.max_order_id, selected.id AS selected_id\nFROM gs_customers c\nLEFT JOIN (\n  SELECT\
+        \ customer, MAX(id) AS max_order_id\n  FROM gs_orders\n  GROUP BY customer\n) latest ON latest.customer =\
+        \ c.name\nLEFT JOIN gs_orders selected ON latest.max_order_id = selected.id\nORDER BY c.id\n"
+      session_id: group_export_observer_tsql
+      expect: *id001
+    - sql: ROLLBACK
+    - sql: "SELECT c.id, latest.max_order_id, selected.id AS selected_id\nFROM gs_customers c\nLEFT JOIN (\n  SELECT\
+        \ customer, MAX(id) AS max_order_id\n  FROM gs_orders\n  GROUP BY customer\n) latest ON latest.customer =\
+        \ c.name\nLEFT JOIN gs_orders selected ON latest.max_order_id = selected.id\nORDER BY c.id\n"
+      expect: *id001
+    cleanup:
+    - sql: ROLLBACK
+      syntax: mysql
+  - name: Complete primary projection preserves joined aggregate multiplicity mysql
+    syntax: mysql
+    setup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+    - sql: CREATE TABLE fd_pk_parent(id INT NOT NULL PRIMARY KEY,label VARCHAR(12),amount
+        INT)
+    - sql: CREATE TABLE fd_pk_child(keyid INT NOT NULL PRIMARY KEY,parent_id INT)
+    - sql: INSERT INTO fd_pk_parent VALUES(1,'one',10),(2,'two',NULL),(3,'three',30)
+    - sql: INSERT INTO fd_pk_child VALUES(11,1),(12,1),(13,2),(14,NULL)
+    sql: SELECT p.*,COUNT(c.keyid) AS n FROM fd_pk_parent p LEFT JOIN fd_pk_child c
+      ON c.parent_id=p.id GROUP BY p.id ORDER BY p.id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        label: one
+        amount: 10
+        n: 2
+      - id: 2
+        label: two
+        amount: null
+        n: 1
+      - id: 3
+        label: three
+        amount: 30
+        n: 0
+    cleanup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+  - name: Every composite primary coordinate keeps its joined group mysql
+    syntax: mysql
+    setup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+    - sql: CREATE TABLE fd_pk_parent(tenant INT NOT NULL,id INT NOT NULL,label VARCHAR(12),PRIMARY
+        KEY(tenant,id))
+    - sql: CREATE TABLE fd_pk_child(keyid INT NOT NULL PRIMARY KEY,parent_id INT)
+    - sql: INSERT INTO fd_pk_parent VALUES(1,1,'a'),(1,2,'b'),(2,1,'c')
+    - sql: INSERT INTO fd_pk_child VALUES(11,1),(12,1),(13,2)
+    sql: SELECT p.*,COUNT(c.keyid) AS n FROM fd_pk_parent p LEFT JOIN fd_pk_child c
+      ON c.parent_id=p.id GROUP BY p.tenant,p.id ORDER BY p.tenant,p.id
+    expect:
+      rows: 3
+      data:
+      - tenant: 1
+        id: 1
+        label: a
+        n: 2
+      - tenant: 1
+        id: 2
+        label: b
+        n: 1
+      - tenant: 2
+        id: 1
+        label: c
+        n: 2
+    cleanup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+  - name: A partial composite key cannot admit ungrouped wildcard values mysql
+    syntax: mysql
+    setup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+    - sql: CREATE TABLE fd_pk_parent(tenant INT NOT NULL,id INT NOT NULL,label VARCHAR(12),PRIMARY
+        KEY(tenant,id))
+    - sql: CREATE TABLE fd_pk_child(keyid INT NOT NULL PRIMARY KEY,parent_id INT)
+    - sql: INSERT INTO fd_pk_parent VALUES(1,1,'a'),(1,2,'b'),(2,1,'c')
+    - sql: INSERT INTO fd_pk_child VALUES(11,1),(12,1),(13,2)
+    sql: SELECT p.* FROM fd_pk_parent p LEFT JOIN fd_pk_child c ON c.parent_id=p.id
+      GROUP BY p.id
+    expect:
+      error: true
+    cleanup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+  - name: A nullable unique declaration cannot certify a grouped wildcard mysql
+    syntax: mysql
+    setup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+    - sql: CREATE TABLE fd_pk_parent(id INT UNIQUE,label VARCHAR(12))
+    - sql: INSERT INTO fd_pk_parent VALUES(NULL,'a'),(NULL,'b'),(1,'c')
+    sql: SELECT p.* FROM fd_pk_parent p GROUP BY p.id
+    expect:
+      error: true
+    cleanup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+  - name: Relaxed other-operand representatives preserve original group cardinality
+      mysql
+    syntax: mysql
+    setup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+    - sql: CREATE TABLE fd_pk_parent(id INT NOT NULL PRIMARY KEY,label VARCHAR(12),amount
+        INT)
+    - sql: CREATE TABLE fd_pk_child(keyid INT NOT NULL PRIMARY KEY,parent_id INT)
+    - sql: INSERT INTO fd_pk_parent VALUES(1,'one',10),(2,'two',NULL),(3,'three',30)
+    - sql: INSERT INTO fd_pk_child VALUES(11,1),(12,1),(13,2),(14,NULL)
+    sql: SELECT COUNT(*) AS n FROM (SELECT p.*,c.keyid FROM fd_pk_parent p LEFT JOIN
+      fd_pk_child c ON c.parent_id=p.id GROUP BY p.id) AS grouped_rows
+    expect:
+      rows: 1
+      data:
+      - n: 3
+    cleanup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+  - name: Missing primary operands retain their complete null extension mysql
+    syntax: mysql
+    setup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+    - sql: CREATE TABLE fd_pk_parent(id INT NOT NULL PRIMARY KEY,label VARCHAR(12),amount
+        INT)
+    - sql: CREATE TABLE fd_pk_child(keyid INT NOT NULL PRIMARY KEY,parent_id INT)
+    - sql: INSERT INTO fd_pk_parent VALUES(1,'one',10),(2,'two',NULL),(3,'three',30)
+    - sql: INSERT INTO fd_pk_child VALUES(11,1),(12,99),(13,NULL)
+    sql: SELECT c.keyid,p.* FROM fd_pk_child c LEFT JOIN fd_pk_parent p ON p.id=c.parent_id
+      GROUP BY c.keyid,p.id ORDER BY c.keyid
+    expect:
+      rows: 3
+      data:
+      - keyid: 11
+        id: 1
+        label: one
+        amount: 10
+      - keyid: 12
+        id: null
+        label: null
+        amount: null
+      - keyid: 13
+        id: null
+        label: null
+        amount: null
+    cleanup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+  - name: Complete primary projection preserves joined aggregate multiplicity postgresql
+    syntax: postgresql
+    setup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+    - sql: CREATE TABLE fd_pk_parent(id INT NOT NULL PRIMARY KEY,label VARCHAR(12),amount
+        INT)
+    - sql: CREATE TABLE fd_pk_child(keyid INT NOT NULL PRIMARY KEY,parent_id INT)
+    - sql: INSERT INTO fd_pk_parent VALUES(1,'one',10),(2,'two',NULL),(3,'three',30)
+    - sql: INSERT INTO fd_pk_child VALUES(11,1),(12,1),(13,2),(14,NULL)
+    sql: SELECT p.*,COUNT(c.keyid) AS n FROM fd_pk_parent p LEFT JOIN fd_pk_child c
+      ON c.parent_id=p.id GROUP BY p.id ORDER BY p.id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        label: one
+        amount: 10
+        n: 2
+      - id: 2
+        label: two
+        amount: null
+        n: 1
+      - id: 3
+        label: three
+        amount: 30
+        n: 0
+    cleanup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+  - name: Every composite primary coordinate keeps its joined group postgresql
+    syntax: postgresql
+    setup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+    - sql: CREATE TABLE fd_pk_parent(tenant INT NOT NULL,id INT NOT NULL,label VARCHAR(12),PRIMARY
+        KEY(tenant,id))
+    - sql: CREATE TABLE fd_pk_child(keyid INT NOT NULL PRIMARY KEY,parent_id INT)
+    - sql: INSERT INTO fd_pk_parent VALUES(1,1,'a'),(1,2,'b'),(2,1,'c')
+    - sql: INSERT INTO fd_pk_child VALUES(11,1),(12,1),(13,2)
+    sql: SELECT p.*,COUNT(c.keyid) AS n FROM fd_pk_parent p LEFT JOIN fd_pk_child c
+      ON c.parent_id=p.id GROUP BY p.tenant,p.id ORDER BY p.tenant,p.id
+    expect:
+      rows: 3
+      data:
+      - tenant: 1
+        id: 1
+        label: a
+        n: 2
+      - tenant: 1
+        id: 2
+        label: b
+        n: 1
+      - tenant: 2
+        id: 1
+        label: c
+        n: 2
+    cleanup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+  - name: A partial composite key cannot admit ungrouped wildcard values postgresql
+    syntax: postgresql
+    setup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+    - sql: CREATE TABLE fd_pk_parent(tenant INT NOT NULL,id INT NOT NULL,label VARCHAR(12),PRIMARY
+        KEY(tenant,id))
+    - sql: CREATE TABLE fd_pk_child(keyid INT NOT NULL PRIMARY KEY,parent_id INT)
+    - sql: INSERT INTO fd_pk_parent VALUES(1,1,'a'),(1,2,'b'),(2,1,'c')
+    - sql: INSERT INTO fd_pk_child VALUES(11,1),(12,1),(13,2)
+    sql: SELECT p.* FROM fd_pk_parent p LEFT JOIN fd_pk_child c ON c.parent_id=p.id
+      GROUP BY p.id
+    expect:
+      error: true
+    cleanup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+  - name: A nullable unique declaration cannot certify a grouped wildcard postgresql
+    syntax: postgresql
+    setup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+    - sql: CREATE TABLE fd_pk_parent(id INT UNIQUE,label VARCHAR(12))
+    - sql: INSERT INTO fd_pk_parent VALUES(NULL,'a'),(NULL,'b'),(1,'c')
+    sql: SELECT p.* FROM fd_pk_parent p GROUP BY p.id
+    expect:
+      error: true
+    cleanup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+  - name: A grouped primary does not admit a varying other-operand value postgresql
+    syntax: postgresql
+    setup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+    - sql: CREATE TABLE fd_pk_parent(id INT NOT NULL PRIMARY KEY,label VARCHAR(12),amount
+        INT)
+    - sql: CREATE TABLE fd_pk_child(keyid INT NOT NULL PRIMARY KEY,parent_id INT)
+    - sql: INSERT INTO fd_pk_parent VALUES(1,'one',10),(2,'two',NULL),(3,'three',30)
+    - sql: INSERT INTO fd_pk_child VALUES(11,1),(12,1),(13,2),(14,NULL)
+    sql: SELECT p.*,c.keyid FROM fd_pk_parent p LEFT JOIN fd_pk_child c ON c.parent_id=p.id
+      GROUP BY p.id
+    expect:
+      error: true
+    cleanup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+  - name: Missing primary operands retain their complete null extension postgresql
+    syntax: postgresql
+    setup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+    - sql: CREATE TABLE fd_pk_parent(id INT NOT NULL PRIMARY KEY,label VARCHAR(12),amount
+        INT)
+    - sql: CREATE TABLE fd_pk_child(keyid INT NOT NULL PRIMARY KEY,parent_id INT)
+    - sql: INSERT INTO fd_pk_parent VALUES(1,'one',10),(2,'two',NULL),(3,'three',30)
+    - sql: INSERT INTO fd_pk_child VALUES(11,1),(12,99),(13,NULL)
+    sql: SELECT c.keyid,p.* FROM fd_pk_child c LEFT JOIN fd_pk_parent p ON p.id=c.parent_id
+      GROUP BY c.keyid,p.id ORDER BY c.keyid
+    expect:
+      rows: 3
+      data:
+      - keyid: 11
+        id: 1
+        label: one
+        amount: 10
+      - keyid: 12
+        id: null
+        label: null
+        amount: null
+      - keyid: 13
+        id: null
+        label: null
+        amount: null
+    cleanup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+  - name: Complete primary projection preserves joined aggregate multiplicity tsql
+    syntax: tsql
+    setup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+    - sql: CREATE TABLE fd_pk_parent(id INT NOT NULL PRIMARY KEY,label VARCHAR(12),amount
+        INT)
+    - sql: CREATE TABLE fd_pk_child(keyid INT NOT NULL PRIMARY KEY,parent_id INT)
+    - sql: INSERT INTO fd_pk_parent VALUES(1,'one',10),(2,'two',NULL),(3,'three',30)
+    - sql: INSERT INTO fd_pk_child VALUES(11,1),(12,1),(13,2),(14,NULL)
+    sql: SELECT p.*,COUNT(c.keyid) AS n FROM fd_pk_parent p LEFT JOIN fd_pk_child c
+      ON c.parent_id=p.id GROUP BY p.id ORDER BY p.id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        label: one
+        amount: 10
+        n: 2
+      - id: 2
+        label: two
+        amount: null
+        n: 1
+      - id: 3
+        label: three
+        amount: 30
+        n: 0
+    cleanup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+  - name: Every composite primary coordinate keeps its joined group tsql
+    syntax: tsql
+    setup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+    - sql: CREATE TABLE fd_pk_parent(tenant INT NOT NULL,id INT NOT NULL,label VARCHAR(12),PRIMARY
+        KEY(tenant,id))
+    - sql: CREATE TABLE fd_pk_child(keyid INT NOT NULL PRIMARY KEY,parent_id INT)
+    - sql: INSERT INTO fd_pk_parent VALUES(1,1,'a'),(1,2,'b'),(2,1,'c')
+    - sql: INSERT INTO fd_pk_child VALUES(11,1),(12,1),(13,2)
+    sql: SELECT p.*,COUNT(c.keyid) AS n FROM fd_pk_parent p LEFT JOIN fd_pk_child c
+      ON c.parent_id=p.id GROUP BY p.tenant,p.id ORDER BY p.tenant,p.id
+    expect:
+      rows: 3
+      data:
+      - tenant: 1
+        id: 1
+        label: a
+        n: 2
+      - tenant: 1
+        id: 2
+        label: b
+        n: 1
+      - tenant: 2
+        id: 1
+        label: c
+        n: 2
+    cleanup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+  - name: A partial composite key cannot admit ungrouped wildcard values tsql
+    syntax: tsql
+    setup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+    - sql: CREATE TABLE fd_pk_parent(tenant INT NOT NULL,id INT NOT NULL,label VARCHAR(12),PRIMARY
+        KEY(tenant,id))
+    - sql: CREATE TABLE fd_pk_child(keyid INT NOT NULL PRIMARY KEY,parent_id INT)
+    - sql: INSERT INTO fd_pk_parent VALUES(1,1,'a'),(1,2,'b'),(2,1,'c')
+    - sql: INSERT INTO fd_pk_child VALUES(11,1),(12,1),(13,2)
+    sql: SELECT p.* FROM fd_pk_parent p LEFT JOIN fd_pk_child c ON c.parent_id=p.id
+      GROUP BY p.id
+    expect:
+      error: true
+    cleanup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+  - name: A nullable unique declaration cannot certify a grouped wildcard tsql
+    syntax: tsql
+    setup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+    - sql: CREATE TABLE fd_pk_parent(id INT UNIQUE,label VARCHAR(12))
+    - sql: INSERT INTO fd_pk_parent VALUES(NULL,'a'),(1,'c')
+    sql: SELECT p.* FROM fd_pk_parent p GROUP BY p.id
+    expect:
+      error: true
+    cleanup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+  - name: A grouped primary does not admit a varying other-operand value tsql
+    syntax: tsql
+    setup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+    - sql: CREATE TABLE fd_pk_parent(id INT NOT NULL PRIMARY KEY,label VARCHAR(12),amount
+        INT)
+    - sql: CREATE TABLE fd_pk_child(keyid INT NOT NULL PRIMARY KEY,parent_id INT)
+    - sql: INSERT INTO fd_pk_parent VALUES(1,'one',10),(2,'two',NULL),(3,'three',30)
+    - sql: INSERT INTO fd_pk_child VALUES(11,1),(12,1),(13,2),(14,NULL)
+    sql: SELECT p.*,c.keyid FROM fd_pk_parent p LEFT JOIN fd_pk_child c ON c.parent_id=p.id
+      GROUP BY p.id
+    expect:
+      error: true
+    cleanup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+  - name: Missing primary operands retain their complete null extension tsql
+    syntax: tsql
+    setup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+    - sql: CREATE TABLE fd_pk_parent(id INT NOT NULL PRIMARY KEY,label VARCHAR(12),amount
+        INT)
+    - sql: CREATE TABLE fd_pk_child(keyid INT NOT NULL PRIMARY KEY,parent_id INT)
+    - sql: INSERT INTO fd_pk_parent VALUES(1,'one',10),(2,'two',NULL),(3,'three',30)
+    - sql: INSERT INTO fd_pk_child VALUES(11,1),(12,99),(13,NULL)
+    sql: SELECT c.keyid,p.* FROM fd_pk_child c LEFT JOIN fd_pk_parent p ON p.id=c.parent_id
+      GROUP BY c.keyid,p.id ORDER BY c.keyid
+    expect:
+      rows: 3
+      data:
+      - keyid: 11
+        id: 1
+        label: one
+        amount: 10
+      - keyid: 12
+        id: null
+        label: null
+        amount: null
+      - keyid: 13
+        id: null
+        label: null
+        amount: null
+    cleanup:
+    - sql: DROP TABLE IF EXISTS fd_pk_child
+    - sql: DROP TABLE IF EXISTS fd_pk_parent
+
+  - name: Aggregate identity excludes physical planning context and retains input meaning
+    scm: |
+      (begin
+        (define child (lambda (condition limit)
+          (make_query_block "memcp-tests" (list) (list "id" 7) condition
+            (list) nil (list) limit nil (list) (list) (list))))
+        (define parent (lambda (condition limit)
+          (make_query_block "memcp-tests"
+            (list (list "x" "memcp-tests" (child condition limit) false nil nil))
+            (list "n" (cons (quote aggregate) aggregate_count_descriptor))
+            true (list) nil (list) nil nil (list) (list) (list))))
+        (define stage_id (lambda (block) (gs_id (make_group_stage_for_query_block block (list)))))
+        (define logical (parent true 1))
+        (define physical (physical_node_with_planning_context logical (newsession) nil))
+        (define quoted (list (quote quote) physical))
+        (list
+          (equal? (stage_id logical) (stage_id physical))
+          (not (equal? (stage_id logical) (stage_id (parent false 1))))
+          (not (equal? (stage_id logical) (stage_id (parent true 0))))
+          (expression_equal? (canonical_aggregate_recipe quoted) quoted)))
+    expect:
+      result: [true, true, true, true]
+
 
 cleanup:
   - sql: "DROP TABLE IF EXISTS gs_star_facts"

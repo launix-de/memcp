@@ -1,0 +1,936 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+metadata:
+  version: '1.0'
+  syntax: tsql
+  isolated: true
+  description: Bounded producer closure retains every actual input, key and nested
+    caller binding
+setup:
+- sql: DROP TABLE IF EXISTS spi_driver
+- sql: DROP TABLE IF EXISTS spi_identity_b
+- sql: DROP TABLE IF EXISTS spi_identity_a
+- sql: CREATE TABLE spi_identity_a(id INT IDENTITY(401,1) PRIMARY KEY,value INT)
+- sql: CREATE TABLE spi_identity_b(id INT IDENTITY(901,1) PRIMARY KEY,value INT)
+- sql: CREATE TABLE spi_driver(id INT PRIMARY KEY)
+- sql: INSERT spi_identity_a(value) VALUES(1),(2)
+- sql: INSERT spi_identity_b(value) VALUES(1),(2)
+- scm: |-
+    (begin
+      (insert (table "memcp-tests" false "spi_driver" false nil) (list "id")
+        (map (produceN 4096) (lambda (id) (list id))))
+      true)
+- scm: (begin (rebuild (table "memcp-tests" false "spi_driver" false nil) true false
+    nil true) true)
+test_cases:
+- name: The entire first producer input contributes free table-function selection
+    references
+  scm: |-
+    (begin
+     (define columns (list (list "Field" "id" "RawType" "INT" "Type" "int" "Dimensions" (list) "Null" false)))
+     (define local (list "i" "memcp-tests" "closure_local_input" false nil (list "columns" columns)))
+     (define local_ref (list 'get_column "i" false "id" false))
+     (define caller_ref (list 'get_column "caller" false "id" false))
+     (define input (make_query_block "memcp-tests" (list local) (list) true nil nil nil nil nil (list) (list) (list)))
+     (define relation (list 'table-function (lambda args (list))
+      (list "memcp-tests" "objects" nil (quote tx)
+       (list tsql_catalog_address_selection "memcp-tests" caller_ref (list 'quote (list)))) (list "id")))
+     (define source (list "i" "memcp-tests" relation false nil (list "columns" columns)))
+     (define input (make_query_block "memcp-tests" (list source) (list) true nil nil nil nil nil (list) (list) (list)))
+     (define tested (make_group_stage "closure-owner-test" input (list) (list 1) (list aggregate_count_descriptor) nil (list) (list) nil nil (list (list (quote lookup-keys) (list)) (list (quote btw2025_accessing_after_simple) (list "caller")))))
+     (list (not (empty_list? (scalar_probe_free_column_refs tested)))
+      (not (scalar_probe_input_closed? tested))
+      (not (scalar_probe_bindings_complete? tested (list
+       (list "caller" "memcp-tests" "closure_caller_input" false nil (list "columns" columns)))))))
+  expect:
+    result:
+    - true
+    - true
+    - true
+- name: The first and only executable key cannot be skipped as an expression-list
+    head
+  scm: |-
+    (begin
+     (define columns (list (list "Field" "id" "RawType" "INT" "Type" "int" "Dimensions" (list) "Null" false)))
+     (define local (list "i" "memcp-tests" "closure_local_input" false nil (list "columns" columns)))
+     (define local_ref (list 'get_column "i" false "id" false))
+     (define caller_ref (list 'get_column "caller" false "id" false))
+     (define input (make_query_block "memcp-tests" (list local) (list) true nil nil nil nil nil (list) (list) (list)))
+     (define tested (make_group_stage "closure-owner-test" input (list caller_ref) (list caller_ref) (list (list local_ref (quote +) 0)) nil (list) (list) nil nil (list (list (quote lookup-keys) (list caller_ref)) (list (quote btw2025_accessing_after_simple) (list "caller")))))
+     (list (not (empty_list? (scalar_probe_free_column_refs tested))) (not (scalar_probe_input_closed? tested))))
+  expect:
+    result:
+    - true
+    - true
+- name: Unknown caller input is refused even when the historical alias catalog is
+    empty
+  scm: |-
+    (begin
+     (define columns (list (list "Field" "id" "RawType" "INT" "Type" "int" "Dimensions" (list) "Null" false)))
+     (define local (list "i" "memcp-tests" "closure_local_input" false nil (list "columns" columns)))
+     (define local_ref (list 'get_column "i" false "id" false))
+     (define caller_ref (list 'get_column "caller" false "id" false))
+     (define input (make_query_block "memcp-tests" (list local) (list) true nil nil nil nil nil (list) (list) (list)))
+     (define unknown (list 'get_column "unknown_owner" false "id" false))
+     (define input (make_query_block "memcp-tests" (list local) (list "value" unknown) true nil nil nil nil nil (list) (list) (list)))
+     (define tested (make_group_stage "closure-owner-test" input (list unknown) (list 1) (list (list local_ref (quote +) 0)) nil (list) (list) nil nil (list (list (quote lookup-keys) (list unknown)) (list (quote btw2025_accessing_after_simple) (list)))))
+     (list (not (scalar_probe_input_closed? tested)) (not (scalar_probe_bindings_complete? tested (list local)))))
+  expect:
+    result:
+    - true
+    - true
+- name: Truly closed keyed input remains closed despite a declared caller lookup and
+    stale aliases
+  scm: |-
+    (begin
+     (define columns (list (list "Field" "id" "RawType" "INT" "Type" "int" "Dimensions" (list) "Null" false)))
+     (define local (list "i" "memcp-tests" "closure_local_input" false nil (list "columns" columns)))
+     (define local_ref (list 'get_column "i" false "id" false))
+     (define caller_ref (list 'get_column "caller" false "id" false))
+     (define input (make_query_block "memcp-tests" (list local) (list) true nil nil nil nil nil (list) (list) (list)))
+     (define tested (make_group_stage "closure-owner-test" input (list caller_ref) (list local_ref) (list (list local_ref (quote +) 0)) nil (list) (list) nil nil (list (list (quote lookup-keys) (list caller_ref)) (list (quote btw2025_accessing_after_simple) (list "caller")))))
+     (list (empty_list? (scalar_probe_free_column_refs tested)) (scalar_probe_input_closed? tested)))
+  expect:
+    result:
+    - true
+    - true
+- name: Actual caller substitution closes input without requiring historical alias
+    facts to disappear
+  scm: |-
+    (begin
+     (define columns (list (list "Field" "id" "RawType" "INT" "Type" "int" "Dimensions" (list) "Null" false)))
+     (define local (list "i" "memcp-tests" "closure_local_input" false nil (list "columns" columns)))
+     (define local_ref (list 'get_column "i" false "id" false))
+     (define caller_ref (list 'get_column "caller" false "id" false))
+     (define input (make_query_block "memcp-tests" (list local) (list) true nil nil nil nil nil (list) (list) (list)))
+     (define input (make_query_block "memcp-tests" (list local) (list "value" caller_ref) true nil nil nil nil nil (list) (list) (list)))
+     (define tested (make_group_stage "closure-owner-test" input (list caller_ref) (list caller_ref) (list (list local_ref (quote +) 0)) nil (list) (list) nil nil (list (list (quote lookup-keys) (list caller_ref)) (list (quote btw2025_accessing_after_simple) (list "caller")))))
+     (define bound ((scalar_query_probe_param_projector (lambda (value)
+      (if (expression_equal? value caller_ref) (quote bound_caller_value) nil))) tested))
+     (list (not (scalar_probe_input_closed? tested)) (scalar_probe_input_closed? bound)
+      (expression_equal? (qassoc_get (gs_facts bound) (quote btw2025_accessing_after_simple) (list)) (list "caller"))))
+  expect:
+    result:
+    - true
+    - true
+    - true
+- name: Producer-owned alias shadowing and local unqualified reads stay closed
+  scm: |-
+    (begin
+     (define columns (list (list "Field" "id" "RawType" "INT" "Type" "int" "Dimensions" (list) "Null" false)))
+     (define local (list "i" "memcp-tests" "closure_local_input" false nil (list "columns" columns)))
+     (define local_ref (list 'get_column "i" false "id" false))
+     (define caller_ref (list 'get_column "caller" false "id" false))
+     (define input (make_query_block "memcp-tests" (list local) (list) true nil nil nil nil nil (list) (list) (list)))
+     (define shadow (list "caller" "memcp-tests" "closure_local_input" false nil (list "columns" columns)))
+     (define input (make_query_block "memcp-tests" (list shadow)
+      (list "qualified" caller_ref "unqualified" (list 'get_column nil false "id" false))
+      true nil nil nil nil nil (list) (list) (list)))
+     (define tested (make_group_stage "closure-owner-test" input (list caller_ref) (list caller_ref) (list (list caller_ref (quote +) 0)) nil (list) (list) nil nil (list (list (quote lookup-keys) (list caller_ref)) (list (quote btw2025_accessing_after_simple) (list "caller")))))
+     (list (empty_list? (scalar_probe_free_column_refs tested)) (scalar_probe_input_closed? tested)))
+  expect:
+    result:
+    - true
+    - true
+- name: An unqualified name absent from the producer is not silently treated as closed
+  scm: |-
+    (begin
+     (define columns (list (list "Field" "id" "RawType" "INT" "Type" "int" "Dimensions" (list) "Null" false)))
+     (define local (list "i" "memcp-tests" "closure_local_input" false nil (list "columns" columns)))
+     (define local_ref (list 'get_column "i" false "id" false))
+     (define caller_ref (list 'get_column "caller" false "id" false))
+     (define input (make_query_block "memcp-tests" (list local) (list) true nil nil nil nil nil (list) (list) (list)))
+     (define input (make_query_block "memcp-tests" (list local)
+      (list "value" (list 'get_column nil false "not_a_local_column" false))
+      true nil nil nil nil nil (list) (list) (list)))
+     (not (scalar_probe_input_closed? (make_group_stage "closure-owner-test" input (list caller_ref) (list local_ref) (list (list local_ref (quote +) 0)) nil (list) (list) nil nil (list (list (quote lookup-keys) (list caller_ref)) (list (quote btw2025_accessing_after_simple) (list "caller")))))))
+  expect:
+    result: true
+- name: Quoted code and opaque discovery facts do not become executable caller reads
+  scm: |-
+    (begin
+     (define columns (list (list "Field" "id" "RawType" "INT" "Type" "int" "Dimensions" (list) "Null" false)))
+     (define local (list "i" "memcp-tests" "closure_local_input" false nil (list "columns" columns)))
+     (define local_ref (list 'get_column "i" false "id" false))
+     (define caller_ref (list 'get_column "caller" false "id" false))
+     (define input (make_query_block "memcp-tests" (list local) (list) true nil nil nil nil nil (list) (list) (list)))
+     (define input (make_query_block "memcp-tests" (list local)
+      (list "data" (list 'quote caller_ref)) true nil nil nil nil nil (list) (list)
+      (list (list 'stage_catalog
+       (list (make_group_stage "unreachable-discovery-stage" input (list caller_ref)
+        (list local_ref) (list aggregate_count_descriptor) nil (list) (list) nil nil (list)))))))
+     (scalar_probe_input_closed? (make_group_stage "closure-owner-test" input (list caller_ref) (list local_ref) (list (list local_ref (quote +) 0)) nil (list) (list) nil nil (list (list (quote lookup-keys) (list caller_ref)) (list (quote btw2025_accessing_after_simple) (list "caller"))))))
+  expect:
+    result: true
+- name: A retained nested stage exposes its declared external D through the same lexical
+    scope
+  scm: |-
+    (begin
+     (define columns (list (list "Field" "id" "RawType" "INT" "Type" "int" "Dimensions" (list) "Null" false)))
+     (define local (list "i" "memcp-tests" "closure_local_input" false nil (list "columns" columns)))
+     (define local_ref (list 'get_column "i" false "id" false))
+     (define caller_ref (list 'get_column "caller" false "id" false))
+     (define input (make_query_block "memcp-tests" (list local) (list) true nil nil nil nil nil (list) (list) (list)))
+     (define nested (make_group_stage "closure-child-test" input (list caller_ref) (list 1) (list aggregate_count_descriptor) nil (list) (list) nil nil (list (list (quote lookup-keys) (list caller_ref)) (list (quote btw2025_accessing_after_simple) (list "caller")))))
+     (define input (make_query_block "memcp-tests" (list local) (list) true nil nil nil nil nil (list) (list nested) (list)))
+     (not (scalar_probe_input_closed? (make_group_stage "closure-owner-test" input (list caller_ref) (list local_ref) (list (list local_ref (quote +) 0)) nil (list) (list) nil nil (list (list (quote lookup-keys) (list caller_ref)) (list (quote btw2025_accessing_after_simple) (list "caller")))))))
+  expect:
+    result: true
+- name: A large caller binds each computed identity name before selecting its native
+    object
+  sql: |-
+    SELECT id,IDENT_CURRENT(CASE WHEN id%2=0 THEN N'dbo.spi_identity_b'
+      ELSE N'SPI_IDENTITY_A' END) AS current_value
+    FROM spi_driver WHERE id IN(1024,1025) ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1024
+      current_value: 902
+    - id: 1025
+      current_value: 402
+  max_time: 5
+- name: Unbounded aggregate inputs retain the same caller-bound scalar semantics
+  sql: |
+    SELECT d.id,(SELECT SUM(IDENT_CURRENT(CASE WHEN b.id%2=0
+      THEN N'dbo.spi_identity_b' ELSE N'SPI_IDENTITY_A' END))
+      FROM spi_driver b WHERE b.id=d.id) AS total
+    FROM spi_driver d WHERE d.id IN(1024,1025) ORDER BY d.id
+  expect:
+    rows: 2
+    data:
+    - id: 1024
+      total: 902
+    - id: 1025
+      total: 402
+  max_time: 5
+- name: Null nonidentity and missing dynamic names preserve their exact row results
+  sql: |-
+    SELECT id,IDENT_CURRENT(CASE id%4 WHEN 0 THEN N'dbo.spi_identity_a'
+      WHEN 1 THEN N'spi_driver' WHEN 2 THEN NULL ELSE N'spi_absent' END) AS current_value
+    FROM spi_driver WHERE id IN(1024,1025,1026,1027) ORDER BY id
+  expect:
+    rows: 4
+    data:
+    - id: 1024
+      current_value: 402
+    - id: 1025
+      current_value: null
+    - id: 1026
+      current_value: null
+    - id: 1027
+      current_value: null
+  max_time: 5
+- name: Native identity changes remain fresh through the same computed-name plan
+  setup:
+  - sql: INSERT spi_identity_a(value) VALUES(3)
+  sql: |-
+    SELECT id,IDENT_CURRENT(CASE WHEN id%2=0 THEN N'dbo.spi_identity_b'
+      ELSE N'SPI_IDENTITY_A' END) AS current_value
+    FROM spi_driver WHERE id IN(1024,1025) ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1024
+      current_value: 902
+    - id: 1025
+      current_value: 403
+  max_time: 5
+- name: A retained unbound scalar root cannot disappear from lazy producer admission
+  scm: "(begin\n (define columns (list (list \"Field\" \"id\" \"RawType\" \"INT\"\
+    \ \"Type\" \"int\" \"Dimensions\" (list) \"Null\" false)))\n (define local (list\
+    \ \"i\" \"memcp-tests\" \"spi_driver\" false nil (list \"columns\" columns)))\n\
+    \ (define local_ref (list 'get_column \"i\" false \"id\" false))\n (define caller_ref\
+    \ (list 'get_column \"unbound_caller\" false \"id\" false))\n (define input (make_query_block\
+    \ \"memcp-tests\" (list local) (list)\n  (list 'equal?? local_ref caller_ref)\
+    \ nil nil nil nil nil (list) (list) (list)))\n (define facts (list (list 'lookup-keys\
+    \ (list caller_ref))\n  (list 'btw2025_domain (list caller_ref))\n  (list 'null_semantics\
+    \ 'scalar) (list 'result_max_rows_per_partition 1)\n  (list 'partition_limit 1)\
+    \ (list 'on_overflow 'ignore)))\n (define stage (make_group_stage \"retained-unbound-scalar-root\"\
+    \ input\n  (list caller_ref) (list caller_ref)\n  (list (list local_ref (scalar_once_reduce_first)\
+    \ nil)) nil (list) (list) nil nil facts))\n (lazy_stage_prepare_bindings (list\
+    \ stage) (list stage)))"
+  expect:
+    error: residual bounded scalar input requires caller-bound probing
+- name: Range dimension lookups preserve nullable points and repeated callers in sql
+  syntax: mysql
+  setup:
+  - sql: DROP TABLE IF EXISTS spi_range_kind
+    syntax: mysql
+  - sql: DROP TABLE IF EXISTS spi_range_history
+    syntax: mysql
+  - sql: DROP TABLE IF EXISTS spi_range_entity
+    syntax: mysql
+  - sql: CREATE TABLE spi_range_entity(id INT PRIMARY KEY,lookup_id INT,category INT)
+    syntax: mysql
+  - sql: CREATE TABLE spi_range_history(id INT PRIMARY KEY,entity_id INT,coordinate INT,quantity INT,kind VARCHAR(10),UNIQUE
+      KEY spi_range_point(entity_id,coordinate))
+    syntax: mysql
+  - sql: CREATE TABLE spi_range_kind(name VARCHAR(10),active INT)
+    syntax: mysql
+  - sql: INSERT INTO spi_range_entity VALUES(1,10,0),(2,20,1),(3,NULL,1),(4,30,0),(5,10,0),(6,0,1)
+    syntax: mysql
+  - sql: INSERT INTO spi_range_history VALUES(1,10,0,2,'P'),(2,10,10,5,'T'),(3,20,0,7,'P'),(4,20,10,17,'P'),(5,NULL,0,1000,'P'),(6,0,0,13,NULL),(7,40,0,100,'P')
+    syntax: mysql
+  - sql: INSERT INTO spi_range_kind VALUES('P',1),('T',0),(NULL,1)
+    syntax: mysql
+  sql: "SELECT d.x,p.category,COALESCE((SELECT SUM((SELECT h.quantity\n FROM spi_range_history h WHERE h.entity_id=e.lookup_id\
+    \ AND h.coordinate<=d.x\n ORDER BY h.coordinate DESC LIMIT 1)) FROM spi_range_entity e\n WHERE (p.category\
+    \ IS NULL OR e.category=p.category)\n AND (SELECT k.active FROM spi_range_kind k\n WHERE k.name=(SELECT\
+    \ h.kind FROM spi_range_history h\n WHERE h.entity_id=e.lookup_id AND h.coordinate<=d.x\n ORDER BY h.coordinate\
+    \ DESC LIMIT 1) LIMIT 1)=1),0) AS total\nFROM (SELECT NULL AS x UNION SELECT -1 UNION SELECT 0 UNION SELECT\
+    \ 9 UNION SELECT 10 UNION SELECT 20) d\nCROSS JOIN (SELECT NULL AS category UNION SELECT 0 UNION SELECT\
+    \ 1) p\nORDER BY CASE WHEN d.x IS NULL THEN 0 ELSE 1 END,d.x,\n CASE WHEN p.category IS NULL THEN 0 ELSE\
+    \ 1 END,p.category"
+  expect:
+    rows: 18
+    data:
+    - x: null
+      category: null
+      total: 0
+    - x: null
+      category: 0
+      total: 0
+    - x: null
+      category: 1
+      total: 0
+    - x: -1
+      category: null
+      total: 0
+    - x: -1
+      category: 0
+      total: 0
+    - x: -1
+      category: 1
+      total: 0
+    - x: 0
+      category: null
+      total: 11
+    - x: 0
+      category: 0
+      total: 4
+    - x: 0
+      category: 1
+      total: 7
+    - x: 9
+      category: null
+      total: 11
+    - x: 9
+      category: 0
+      total: 4
+    - x: 9
+      category: 1
+      total: 7
+    - x: 10
+      category: null
+      total: 17
+    - x: 10
+      category: 0
+      total: 0
+    - x: 10
+      category: 1
+      total: 17
+    - x: 20
+      category: null
+      total: 17
+    - x: 20
+      category: 0
+      total: 0
+    - x: 20
+      category: 1
+      total: 17
+  max_time: 5
+  cleanup:
+  - sql: DROP TABLE IF EXISTS spi_range_kind
+    syntax: mysql
+  - sql: DROP TABLE IF EXISTS spi_range_history
+    syntax: mysql
+  - sql: DROP TABLE IF EXISTS spi_range_entity
+    syntax: mysql
+- name: Range dimension lookups preserve nullable points and repeated callers in psql
+  syntax: psql
+  setup:
+  - sql: DROP TABLE IF EXISTS spi_range_kind
+    syntax: psql
+  - sql: DROP TABLE IF EXISTS spi_range_history
+    syntax: psql
+  - sql: DROP TABLE IF EXISTS spi_range_entity
+    syntax: psql
+  - sql: CREATE TABLE spi_range_entity(id INT PRIMARY KEY,lookup_id INT,category INT)
+    syntax: psql
+  - sql: CREATE TABLE spi_range_history(id INT PRIMARY KEY,entity_id INT,coordinate INT,quantity INT,kind VARCHAR(10),UNIQUE(entity_id,coordinate))
+    syntax: psql
+  - sql: CREATE TABLE spi_range_kind(name VARCHAR(10),active INT)
+    syntax: psql
+  - sql: INSERT INTO spi_range_entity VALUES(1,10,0),(2,20,1),(3,NULL,1),(4,30,0),(5,10,0),(6,0,1)
+    syntax: psql
+  - sql: INSERT INTO spi_range_history VALUES(1,10,0,2,'P'),(2,10,10,5,'T'),(3,20,0,7,'P'),(4,20,10,17,'P'),(5,NULL,0,1000,'P'),(6,0,0,13,NULL),(7,40,0,100,'P')
+    syntax: psql
+  - sql: INSERT INTO spi_range_kind VALUES('P',1),('T',0),(NULL,1)
+    syntax: psql
+  sql: "SELECT d.x,p.category,COALESCE((SELECT SUM((SELECT h.quantity\n FROM spi_range_history h WHERE h.entity_id=e.lookup_id\
+    \ AND h.coordinate<=d.x\n ORDER BY h.coordinate DESC LIMIT 1)) FROM spi_range_entity e\n WHERE (p.category\
+    \ IS NULL OR e.category=p.category)\n AND (SELECT k.active FROM spi_range_kind k\n WHERE k.name=(SELECT\
+    \ h.kind FROM spi_range_history h\n WHERE h.entity_id=e.lookup_id AND h.coordinate<=d.x\n ORDER BY h.coordinate\
+    \ DESC LIMIT 1) LIMIT 1)=1),0) AS total\nFROM (SELECT NULL AS x UNION SELECT -1 UNION SELECT 0 UNION SELECT\
+    \ 9 UNION SELECT 10 UNION SELECT 20) d\nCROSS JOIN (SELECT NULL AS category UNION SELECT 0 UNION SELECT\
+    \ 1) p\nORDER BY CASE WHEN d.x IS NULL THEN 0 ELSE 1 END,d.x,\n CASE WHEN p.category IS NULL THEN 0 ELSE\
+    \ 1 END,p.category"
+  expect:
+    rows: 18
+    data:
+    - x: null
+      category: null
+      total: 0
+    - x: null
+      category: 0
+      total: 0
+    - x: null
+      category: 1
+      total: 0
+    - x: -1
+      category: null
+      total: 0
+    - x: -1
+      category: 0
+      total: 0
+    - x: -1
+      category: 1
+      total: 0
+    - x: 0
+      category: null
+      total: 11
+    - x: 0
+      category: 0
+      total: 4
+    - x: 0
+      category: 1
+      total: 7
+    - x: 9
+      category: null
+      total: 11
+    - x: 9
+      category: 0
+      total: 4
+    - x: 9
+      category: 1
+      total: 7
+    - x: 10
+      category: null
+      total: 17
+    - x: 10
+      category: 0
+      total: 0
+    - x: 10
+      category: 1
+      total: 17
+    - x: 20
+      category: null
+      total: 17
+    - x: 20
+      category: 0
+      total: 0
+    - x: 20
+      category: 1
+      total: 17
+  max_time: 5
+  cleanup:
+  - sql: DROP TABLE IF EXISTS spi_range_kind
+    syntax: psql
+  - sql: DROP TABLE IF EXISTS spi_range_history
+    syntax: psql
+  - sql: DROP TABLE IF EXISTS spi_range_entity
+    syntax: psql
+- name: Range dimension lookups preserve nullable points and repeated callers in tsql
+  syntax: tsql
+  setup:
+  - sql: DROP TABLE IF EXISTS spi_range_kind
+    syntax: tsql
+  - sql: DROP TABLE IF EXISTS spi_range_history
+    syntax: tsql
+  - sql: DROP TABLE IF EXISTS spi_range_entity
+    syntax: tsql
+  - sql: CREATE TABLE spi_range_entity(id INT PRIMARY KEY,lookup_id INT,category INT)
+    syntax: tsql
+  - sql: CREATE TABLE spi_range_history(id INT PRIMARY KEY,entity_id INT,coordinate INT,quantity INT,kind VARCHAR(10),UNIQUE(entity_id,coordinate))
+    syntax: tsql
+  - sql: CREATE TABLE spi_range_kind(name VARCHAR(10),active INT)
+    syntax: tsql
+  - sql: INSERT INTO spi_range_entity VALUES(1,10,0),(2,20,1),(3,NULL,1),(4,30,0),(5,10,0),(6,0,1)
+    syntax: tsql
+  - sql: INSERT INTO spi_range_history VALUES(1,10,0,2,'P'),(2,10,10,5,'T'),(3,20,0,7,'P'),(4,20,10,17,'P'),(5,NULL,0,1000,'P'),(6,0,0,13,NULL),(7,40,0,100,'P')
+    syntax: tsql
+  - sql: INSERT INTO spi_range_kind VALUES('P',1),('T',0),(NULL,1)
+    syntax: tsql
+  sql: "SELECT d.x,p.category,COALESCE((SELECT SUM((SELECT TOP 1 h.quantity\n FROM spi_range_history h WHERE\
+    \ h.entity_id=e.lookup_id AND h.coordinate<=d.x\n ORDER BY h.coordinate DESC)) FROM spi_range_entity e\n\
+    \ WHERE (p.category IS NULL OR e.category=p.category)\n AND (SELECT TOP 1 k.active FROM spi_range_kind\
+    \ k\n WHERE k.name=(SELECT TOP 1 h.kind FROM spi_range_history h\n WHERE h.entity_id=e.lookup_id AND h.coordinate<=d.x\n\
+    \ ORDER BY h.coordinate DESC))=1),0) AS total\nFROM (SELECT NULL AS x UNION SELECT -1 UNION SELECT 0 UNION\
+    \ SELECT 9 UNION SELECT 10 UNION SELECT 20) d\nCROSS JOIN (SELECT NULL AS category UNION SELECT 0 UNION\
+    \ SELECT 1) p\nORDER BY CASE WHEN d.x IS NULL THEN 0 ELSE 1 END,d.x,\n CASE WHEN p.category IS NULL THEN\
+    \ 0 ELSE 1 END,p.category"
+  expect:
+    rows: 18
+    data:
+    - x: null
+      category: null
+      total: 0
+    - x: null
+      category: 0
+      total: 0
+    - x: null
+      category: 1
+      total: 0
+    - x: -1
+      category: null
+      total: 0
+    - x: -1
+      category: 0
+      total: 0
+    - x: -1
+      category: 1
+      total: 0
+    - x: 0
+      category: null
+      total: 11
+    - x: 0
+      category: 0
+      total: 4
+    - x: 0
+      category: 1
+      total: 7
+    - x: 9
+      category: null
+      total: 11
+    - x: 9
+      category: 0
+      total: 4
+    - x: 9
+      category: 1
+      total: 7
+    - x: 10
+      category: null
+      total: 17
+    - x: 10
+      category: 0
+      total: 0
+    - x: 10
+      category: 1
+      total: 17
+    - x: 20
+      category: null
+      total: 17
+    - x: 20
+      category: 0
+      total: 0
+    - x: 20
+      category: 1
+      total: 17
+  max_time: 5
+  cleanup:
+  - sql: DROP TABLE IF EXISTS spi_range_kind
+    syntax: tsql
+  - sql: DROP TABLE IF EXISTS spi_range_history
+    syntax: tsql
+  - sql: DROP TABLE IF EXISTS spi_range_entity
+    syntax: tsql
+- name: Range dimension computed point keys retain their residual selection
+  syntax: mysql
+  setup:
+  - sql: DROP TABLE IF EXISTS spi_range_kind
+    syntax: mysql
+  - sql: DROP TABLE IF EXISTS spi_range_history
+    syntax: mysql
+  - sql: DROP TABLE IF EXISTS spi_range_entity
+    syntax: mysql
+  - sql: CREATE TABLE spi_range_entity(id INT PRIMARY KEY,lookup_id INT,category INT)
+    syntax: mysql
+  - sql: CREATE TABLE spi_range_history(id INT PRIMARY KEY,entity_id INT,coordinate INT,quantity INT,kind VARCHAR(10),UNIQUE
+      KEY spi_range_point(entity_id,coordinate))
+    syntax: mysql
+  - sql: CREATE TABLE spi_range_kind(name VARCHAR(10),active INT)
+    syntax: mysql
+  - sql: INSERT INTO spi_range_entity VALUES(1,10,0),(2,20,1),(3,NULL,1),(4,30,0),(5,10,0),(6,0,1)
+    syntax: mysql
+  - sql: INSERT INTO spi_range_history VALUES(1,10,0,2,'P'),(2,10,10,5,'T'),(3,20,0,7,'P'),(4,20,10,17,'P'),(5,NULL,0,1000,'P'),(6,0,0,13,NULL),(7,40,0,100,'P')
+    syntax: mysql
+  - sql: INSERT INTO spi_range_kind VALUES('P',1),('T',0),(NULL,1)
+    syntax: mysql
+  sql: "SELECT d.x,p.category,COALESCE((SELECT SUM((SELECT h.quantity\n FROM spi_range_history h WHERE h.entity_id=(e.lookup_id-10)\
+    \ AND h.coordinate<=d.x\n ORDER BY h.coordinate DESC LIMIT 1)) FROM spi_range_entity e\n WHERE (p.category\
+    \ IS NULL OR e.category=p.category)\n AND (SELECT k.active FROM spi_range_kind k\n WHERE k.name=(SELECT\
+    \ h.kind FROM spi_range_history h\n WHERE h.entity_id=(e.lookup_id-10) AND h.coordinate<=d.x\n ORDER BY\
+    \ h.coordinate DESC LIMIT 1) LIMIT 1)=1),0) AS total\nFROM (SELECT NULL AS x UNION SELECT -1 UNION SELECT\
+    \ 0 UNION SELECT 9 UNION SELECT 10 UNION SELECT 20) d\nCROSS JOIN (SELECT NULL AS category UNION SELECT\
+    \ 0 UNION SELECT 1) p\nORDER BY CASE WHEN d.x IS NULL THEN 0 ELSE 1 END,d.x,\n CASE WHEN p.category IS\
+    \ NULL THEN 0 ELSE 1 END,p.category"
+  expect:
+    rows: 18
+    data:
+    - x: null
+      category: null
+      total: 0
+    - x: null
+      category: 0
+      total: 0
+    - x: null
+      category: 1
+      total: 0
+    - x: -1
+      category: null
+      total: 0
+    - x: -1
+      category: 0
+      total: 0
+    - x: -1
+      category: 1
+      total: 0
+    - x: 0
+      category: null
+      total: 9
+    - x: 0
+      category: 0
+      total: 7
+    - x: 0
+      category: 1
+      total: 2
+    - x: 9
+      category: null
+      total: 9
+    - x: 9
+      category: 0
+      total: 7
+    - x: 9
+      category: 1
+      total: 2
+    - x: 10
+      category: null
+      total: 17
+    - x: 10
+      category: 0
+      total: 17
+    - x: 10
+      category: 1
+      total: 0
+    - x: 20
+      category: null
+      total: 17
+    - x: 20
+      category: 0
+      total: 17
+    - x: 20
+      category: 1
+      total: 0
+  max_time: 5
+  cleanup:
+  - sql: DROP TABLE IF EXISTS spi_range_kind
+    syntax: mysql
+  - sql: DROP TABLE IF EXISTS spi_range_history
+    syntax: mysql
+  - sql: DROP TABLE IF EXISTS spi_range_entity
+    syntax: mysql
+- name: A nested selected range boundary binds inside its producer in mysql
+  syntax: mysql
+  setup:
+  - sql: DROP TABLE IF EXISTS spi_range_kind
+    syntax: mysql
+  - sql: DROP TABLE IF EXISTS spi_range_history
+    syntax: mysql
+  - sql: DROP TABLE IF EXISTS spi_range_entity
+    syntax: mysql
+  - sql: CREATE TABLE spi_range_entity(id INT PRIMARY KEY,lookup_id INT,category INT)
+    syntax: mysql
+  - sql: CREATE TABLE spi_range_history(id INT PRIMARY KEY,entity_id INT,coordinate INT,quantity INT,kind
+      VARCHAR(10),UNIQUE KEY spi_range_point(entity_id,coordinate))
+    syntax: mysql
+  - sql: CREATE TABLE spi_range_kind(name VARCHAR(10),active INT)
+    syntax: mysql
+  - sql: INSERT INTO spi_range_entity VALUES(1,10,0),(2,20,1),(3,NULL,1),(4,30,0),(5,10,0),(6,0,1)
+    syntax: mysql
+  - sql: INSERT INTO spi_range_history VALUES(1,10,0,2,'P'),(2,10,10,5,'T'),(3,20,0,7,'P'),(4,20,10,17,'P'),(5,NULL,0,1000,'P'),(6,0,0,13,NULL),(7,40,0,100,'P')
+    syntax: mysql
+  - sql: INSERT INTO spi_range_kind VALUES('P',1),('T',0),(NULL,1)
+    syntax: mysql
+  sql: |-
+    SELECT d.x,p.category,COALESCE((SELECT SUM((SELECT h.quantity
+     FROM spi_range_history h WHERE h.entity_id=e.lookup_id AND h.coordinate<=LEAST(d.x,COALESCE((SELECT h2.quantity % 10 FROM spi_range_history h2 WHERE h2.entity_id=e.lookup_id AND h2.coordinate<=d.x ORDER BY h2.coordinate DESC LIMIT 1),5))
+     ORDER BY h.coordinate DESC LIMIT 1)) FROM spi_range_entity e
+     WHERE (p.category IS NULL OR e.category=p.category)
+     AND (SELECT k.active FROM spi_range_kind k
+     WHERE k.name=(SELECT h.kind FROM spi_range_history h
+     WHERE h.entity_id=e.lookup_id AND h.coordinate<=d.x
+     ORDER BY h.coordinate DESC LIMIT 1) LIMIT 1)=1),0) AS total
+    FROM (SELECT NULL AS x UNION SELECT -1 UNION SELECT 0 UNION SELECT 9 UNION SELECT 10 UNION SELECT 20) d
+    CROSS JOIN (SELECT NULL AS category UNION SELECT 0 UNION SELECT 1) p
+    ORDER BY CASE WHEN d.x IS NULL THEN 0 ELSE 1 END,d.x,
+     CASE WHEN p.category IS NULL THEN 0 ELSE 1 END,p.category
+  expect:
+    rows: 18
+    data:
+    - x: null
+      category: null
+      total: 0
+    - x: null
+      category: 0
+      total: 0
+    - x: null
+      category: 1
+      total: 0
+    - x: -1
+      category: null
+      total: 0
+    - x: -1
+      category: 0
+      total: 0
+    - x: -1
+      category: 1
+      total: 0
+    - x: 0
+      category: null
+      total: 11
+    - x: 0
+      category: 0
+      total: 4
+    - x: 0
+      category: 1
+      total: 7
+    - x: 9
+      category: null
+      total: 11
+    - x: 9
+      category: 0
+      total: 4
+    - x: 9
+      category: 1
+      total: 7
+    - x: 10
+      category: null
+      total: 7
+    - x: 10
+      category: 0
+      total: 0
+    - x: 10
+      category: 1
+      total: 7
+    - x: 20
+      category: null
+      total: 7
+    - x: 20
+      category: 0
+      total: 0
+    - x: 20
+      category: 1
+      total: 7
+  max_time: 5
+  cleanup:
+  - sql: DROP TABLE IF EXISTS spi_range_kind
+    syntax: mysql
+  - sql: DROP TABLE IF EXISTS spi_range_history
+    syntax: mysql
+  - sql: DROP TABLE IF EXISTS spi_range_entity
+    syntax: mysql
+- name: A nested selected range boundary binds inside its producer in psql
+  syntax: psql
+  setup:
+  - sql: DROP TABLE IF EXISTS spi_range_kind
+    syntax: psql
+  - sql: DROP TABLE IF EXISTS spi_range_history
+    syntax: psql
+  - sql: DROP TABLE IF EXISTS spi_range_entity
+    syntax: psql
+  - sql: CREATE TABLE spi_range_entity(id INT PRIMARY KEY,lookup_id INT,category INT)
+    syntax: psql
+  - sql: CREATE TABLE spi_range_history(id INT PRIMARY KEY,entity_id INT,coordinate INT,quantity INT,kind
+      VARCHAR(10),UNIQUE(entity_id,coordinate))
+    syntax: psql
+  - sql: CREATE TABLE spi_range_kind(name VARCHAR(10),active INT)
+    syntax: psql
+  - sql: INSERT INTO spi_range_entity VALUES(1,10,0),(2,20,1),(3,NULL,1),(4,30,0),(5,10,0),(6,0,1)
+    syntax: psql
+  - sql: INSERT INTO spi_range_history VALUES(1,10,0,2,'P'),(2,10,10,5,'T'),(3,20,0,7,'P'),(4,20,10,17,'P'),(5,NULL,0,1000,'P'),(6,0,0,13,NULL),(7,40,0,100,'P')
+    syntax: psql
+  - sql: INSERT INTO spi_range_kind VALUES('P',1),('T',0),(NULL,1)
+    syntax: psql
+  sql: |-
+    SELECT d.x,p.category,COALESCE((SELECT SUM((SELECT h.quantity
+     FROM spi_range_history h WHERE h.entity_id=e.lookup_id AND h.coordinate<=LEAST(d.x,COALESCE((SELECT h2.quantity % 10 FROM spi_range_history h2 WHERE h2.entity_id=e.lookup_id AND h2.coordinate<=d.x ORDER BY h2.coordinate DESC LIMIT 1),5))
+     ORDER BY h.coordinate DESC LIMIT 1)) FROM spi_range_entity e
+     WHERE (p.category IS NULL OR e.category=p.category)
+     AND (SELECT k.active FROM spi_range_kind k
+     WHERE k.name=(SELECT h.kind FROM spi_range_history h
+     WHERE h.entity_id=e.lookup_id AND h.coordinate<=d.x
+     ORDER BY h.coordinate DESC LIMIT 1) LIMIT 1)=1),0) AS total
+    FROM (SELECT NULL AS x UNION SELECT -1 UNION SELECT 0 UNION SELECT 9 UNION SELECT 10 UNION SELECT 20) d
+    CROSS JOIN (SELECT NULL AS category UNION SELECT 0 UNION SELECT 1) p
+    ORDER BY CASE WHEN d.x IS NULL THEN 0 ELSE 1 END,d.x,
+     CASE WHEN p.category IS NULL THEN 0 ELSE 1 END,p.category
+  expect:
+    rows: 18
+    data:
+    - x: null
+      category: null
+      total: 0
+    - x: null
+      category: 0
+      total: 0
+    - x: null
+      category: 1
+      total: 0
+    - x: -1
+      category: null
+      total: 0
+    - x: -1
+      category: 0
+      total: 0
+    - x: -1
+      category: 1
+      total: 0
+    - x: 0
+      category: null
+      total: 11
+    - x: 0
+      category: 0
+      total: 4
+    - x: 0
+      category: 1
+      total: 7
+    - x: 9
+      category: null
+      total: 11
+    - x: 9
+      category: 0
+      total: 4
+    - x: 9
+      category: 1
+      total: 7
+    - x: 10
+      category: null
+      total: 7
+    - x: 10
+      category: 0
+      total: 0
+    - x: 10
+      category: 1
+      total: 7
+    - x: 20
+      category: null
+      total: 7
+    - x: 20
+      category: 0
+      total: 0
+    - x: 20
+      category: 1
+      total: 7
+  max_time: 5
+  cleanup:
+  - sql: DROP TABLE IF EXISTS spi_range_kind
+    syntax: psql
+  - sql: DROP TABLE IF EXISTS spi_range_history
+    syntax: psql
+  - sql: DROP TABLE IF EXISTS spi_range_entity
+    syntax: psql
+- name: A nested selected range boundary binds inside its producer in tsql
+  syntax: tsql
+  setup:
+  - sql: DROP TABLE IF EXISTS spi_range_kind
+    syntax: tsql
+  - sql: DROP TABLE IF EXISTS spi_range_history
+    syntax: tsql
+  - sql: DROP TABLE IF EXISTS spi_range_entity
+    syntax: tsql
+  - sql: CREATE TABLE spi_range_entity(id INT PRIMARY KEY,lookup_id INT,category INT)
+    syntax: tsql
+  - sql: CREATE TABLE spi_range_history(id INT PRIMARY KEY,entity_id INT,coordinate INT,quantity INT,kind
+      VARCHAR(10),UNIQUE(entity_id,coordinate))
+    syntax: tsql
+  - sql: CREATE TABLE spi_range_kind(name VARCHAR(10),active INT)
+    syntax: tsql
+  - sql: INSERT INTO spi_range_entity VALUES(1,10,0),(2,20,1),(3,NULL,1),(4,30,0),(5,10,0),(6,0,1)
+    syntax: tsql
+  - sql: INSERT INTO spi_range_history VALUES(1,10,0,2,'P'),(2,10,10,5,'T'),(3,20,0,7,'P'),(4,20,10,17,'P'),(5,NULL,0,1000,'P'),(6,0,0,13,NULL),(7,40,0,100,'P')
+    syntax: tsql
+  - sql: INSERT INTO spi_range_kind VALUES('P',1),('T',0),(NULL,1)
+    syntax: tsql
+  sql: |-
+    SELECT d.x,p.category,COALESCE((SELECT SUM((SELECT TOP 1 h.quantity
+     FROM spi_range_history h WHERE h.entity_id=e.lookup_id AND h.coordinate<=(CASE WHEN d.x<COALESCE((SELECT TOP 1 h2.quantity % 10 FROM spi_range_history h2 WHERE h2.entity_id=e.lookup_id AND h2.coordinate<=d.x ORDER BY h2.coordinate DESC),5) THEN d.x ELSE COALESCE((SELECT TOP 1 h2.quantity % 10 FROM spi_range_history h2 WHERE h2.entity_id=e.lookup_id AND h2.coordinate<=d.x ORDER BY h2.coordinate DESC),5) END)
+     ORDER BY h.coordinate DESC)) FROM spi_range_entity e
+     WHERE (p.category IS NULL OR e.category=p.category)
+     AND (SELECT TOP 1 k.active FROM spi_range_kind k
+     WHERE k.name=(SELECT TOP 1 h.kind FROM spi_range_history h
+     WHERE h.entity_id=e.lookup_id AND h.coordinate<=d.x
+     ORDER BY h.coordinate DESC))=1),0) AS total
+    FROM (SELECT NULL AS x UNION SELECT -1 UNION SELECT 0 UNION SELECT 9 UNION SELECT 10 UNION SELECT 20) d
+    CROSS JOIN (SELECT NULL AS category UNION SELECT 0 UNION SELECT 1) p
+    ORDER BY CASE WHEN d.x IS NULL THEN 0 ELSE 1 END,d.x,
+     CASE WHEN p.category IS NULL THEN 0 ELSE 1 END,p.category
+  expect:
+    rows: 18
+    data:
+    - x: null
+      category: null
+      total: 0
+    - x: null
+      category: 0
+      total: 0
+    - x: null
+      category: 1
+      total: 0
+    - x: -1
+      category: null
+      total: 0
+    - x: -1
+      category: 0
+      total: 0
+    - x: -1
+      category: 1
+      total: 0
+    - x: 0
+      category: null
+      total: 11
+    - x: 0
+      category: 0
+      total: 4
+    - x: 0
+      category: 1
+      total: 7
+    - x: 9
+      category: null
+      total: 11
+    - x: 9
+      category: 0
+      total: 4
+    - x: 9
+      category: 1
+      total: 7
+    - x: 10
+      category: null
+      total: 7
+    - x: 10
+      category: 0
+      total: 0
+    - x: 10
+      category: 1
+      total: 7
+    - x: 20
+      category: null
+      total: 7
+    - x: 20
+      category: 0
+      total: 0
+    - x: 20
+      category: 1
+      total: 7
+  max_time: 5
+  cleanup:
+  - sql: DROP TABLE IF EXISTS spi_range_kind
+    syntax: tsql
+  - sql: DROP TABLE IF EXISTS spi_range_history
+    syntax: tsql
+  - sql: DROP TABLE IF EXISTS spi_range_entity
+    syntax: tsql
+
+cleanup:
+- sql: DROP TABLE IF EXISTS spi_driver
+- sql: DROP TABLE IF EXISTS spi_identity_b
+- sql: DROP TABLE IF EXISTS spi_identity_a

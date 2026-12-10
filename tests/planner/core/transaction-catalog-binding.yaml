@@ -1,0 +1,659 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  description: Shared declaration binding and native transaction-owned query plans
+setup:
+- sql: CREATE TABLE catalog_count_binding(id INT PRIMARY KEY)
+- sql: CREATE TABLE catalog_binding_rows(id INT PRIMARY KEY,label NVARCHAR(23) UNIQUE)
+- sql: INSERT catalog_binding_rows VALUES(1,N'first'),(2,N'second')
+- sql: CREATE TABLE catalog_point_stats(id INT PRIMARY KEY,payload VARCHAR(12),note VARCHAR(12))
+- sql: INSERT catalog_point_stats VALUES(1,'initial','one')
+cleanup:
+- sql: DROP TABLE IF EXISTS catalog_point_stats
+- sql: DROP VIEW IF EXISTS catalog_union_binding
+- sql: DROP VIEW IF EXISTS catalog_snapshot_view
+- sql: DROP VIEW IF EXISTS catalog_legacy_view
+- sql: DROP VIEW IF EXISTS catalog_current_view
+- sql: DROP TABLE IF EXISTS catalog_binding_rows
+- sql: DROP TABLE IF EXISTS catalog_count_binding
+test_cases:
+- name: Warm a shared computed reduction before native source mutation
+  sql: SELECT COUNT(*) AS total FROM catalog_count_binding
+  expect:
+    data:
+    - total: 0
+- name: Native source mutation invalidates an explicit-context computed dependency
+  sql: INSERT catalog_count_binding VALUES(1),(2),(3)
+  expect:
+    affected_rows: 3
+- name: Warm computed reduction observes subsequent native source rows
+  sql: SELECT COUNT(*) AS total FROM catalog_count_binding
+  expect:
+    data:
+    - total: 3
+- name: Native compile authority becomes pure semantic source declarations
+  scm: "(begin\n  (define s (newsession)) (s \"username\" \"root\") (tx_begin s)\n  (define tx (s \"__memcp_tx\"))\n  (define\
+    \ query (make_query_block \"memcp-tests\"\n    (list (list \"r\" \"memcp-tests\" \"catalog_binding_rows\" false nil nil))\n\
+    \    (list \"label\" (list 'get_column \"r\" false \"label\" false)) true nil nil nil nil nil nil nil nil))\n  (define\
+    \ bound (sql_bind_catalog_declarations query tx nil))\n  (define src (car (qb_sources bound)))\n  (define label (source_column_declaration\
+    \ src \"LABEL\" true))\n  (define answer (and (equal? (count src) 6)\n    (equal? (label \"Dimensions\") '(23))\n    (not\
+    \ (has_assoc? label \"RowEstimate\"))\n    (not (has_assoc? label \"StatisticsKnown\"))\n    (equal? (source_primary_key_columns\
+    \ src) '(\"id\"))\n    (has? (source_unique_key_sets src) '(\"label\"))\n    (equal? (sql_info_type (sql_get_column_info\
+    \ (list src) \"r\" false \"label\" false)) \"NVARCHAR\")))\n  (tx_rollback s) answer)\n"
+  expect:
+    result: true
+- name: Transaction-owned plans refresh wildcard declarations after the prior owner closes
+  scm: "(begin\n  (define shared (newcachemap))\n  (define s (newsession)) (s \"username\" \"root\") (s \"schema\" \"memcp-tests\"\
+    )\n  (define out (newsession))\n  (define row (lambda (value) (out \"row\" value)))\n  (tx_begin s)\n  (define first_tx\
+    \ (s \"__memcp_tx\"))\n  (define first (cached_parse shared \"sql\" (list parse_sql) \"memcp-tests\"\n    \"SELECT * FROM\
+    \ catalog_binding_rows\" nil \"root\" s false first_tx))\n  (sql_execute_formula s first_tx first row (lambda args true)\
+    \ (list))\n  (define narrow (not (has_assoc? (out \"row\") \"extra\")))\n  (define first_cache (tx_get_or_compute_resource\
+    \ first_tx \"sql-query-plans:sql\"\n    (lambda () (error \"compiler did not use the native transaction cache\"))))\n\
+    \  (tx_rollback s)\n  (define closed (try (lambda () (begin (first_cache) false)) (lambda (_failure) true)))\n  (createcolumn\
+    \ (table \"memcp-tests\" false \"catalog_binding_rows\" false nil)\n    \"extra\" \"INT\" '() '(\"default\" 9))\n  (tx_begin\
+    \ s)\n  (define second_tx (s \"__memcp_tx\"))\n  (define second (cached_parse shared \"sql\" (list parse_sql) \"memcp-tests\"\
+    \n    \"SELECT * FROM catalog_binding_rows\" nil \"root\" s false second_tx))\n  (sql_execute_formula s second_tx second\
+    \ row (lambda args true) (list))\n  (define wide (equal? ((out \"row\") \"extra\") 9))\n  (tx_commit s)\n  (and narrow\
+    \ closed wide (equal? (count (shared)) 0)))\n"
+  expect:
+    result: true
+- name: Constant domain propagation retains native declaration proofs
+  scm: "(begin\n  (define constants (make_query_block \"memcp-tests\" '() '(\"n\" 7)\n    true nil nil nil nil nil nil nil\
+    \ nil))\n  (define query (make_query_block \"memcp-tests\"\n    (list (list \"r\" \"memcp-tests\" \"catalog_binding_rows\"\
+    \ false nil nil)\n      (list \"d\" \"memcp-tests\" constants false nil nil))\n    (list \"label\" '(get_column \"r\"\
+    \ false \"label\" false))\n    (list 'equal?? (list 'get_column \"d\" false \"n\" false) 7) nil nil nil nil nil nil nil\
+    \ nil))\n  (define bound (sql_bind_catalog_declarations query nil nil))\n  (define original (car (qb_sources bound)))\n\
+    \  (define rewritten (bind_constant_domain_columns bound nil false))\n  (define src (car (qb_sources rewritten)))\n  (and\
+    \ (not (expression_equal? (qb_where bound) (qb_where rewritten)))\n    (expression_equal? (source_declarations src) (source_declarations\
+    \ original))\n    (equal? (source_primary_key_columns src) '(\"id\"))\n    (has? (source_unique_key_sets src) '(\"label\"\
+    ))\n    (equal? ((source_column_declaration src \"label\" false) \"Dimensions\") '(23))))\n"
+  expect:
+    result: true
+- name: Parameter row domain alternatives retain native declaration proofs
+  scm: "(begin\n  (define branch (lambda (n) (make_query_block \"memcp-tests\" '() (list \"n\" n)\n    true nil nil nil nil\
+    \ nil nil nil nil)))\n  (define constants (make_union_block 'all (list (branch 7) (branch 8)) nil nil nil nil))\n  (define\
+    \ query (make_query_block \"memcp-tests\"\n    (list (list \"r\" \"memcp-tests\" \"catalog_binding_rows\" false nil nil)\n\
+    \      (list \"d\" \"memcp-tests\" constants false nil nil))\n    (list \"label\" '(get_column \"r\" false \"label\" false))\n\
+    \    true nil nil nil nil nil nil nil nil))\n  (define bound (sql_bind_catalog_declarations query nil nil))\n  (define\
+    \ original (car (qb_sources bound)))\n  (define rewritten (bind_parameter_row_domains bound nil))\n  (define src (car\
+    \ (qb_sources rewritten)))\n  (and (row_domain_relation? (source_relation (cadr (qb_sources rewritten))))\n    (expression_equal?\
+    \ (source_declarations src) (source_declarations original))\n    (equal? (source_primary_key_columns src) '(\"id\"))\n\
+    \    (has? (source_unique_key_sets src) '(\"label\"))\n    (equal? ((source_column_declaration src \"label\" false) \"\
+    Dimensions\") '(23))))\n"
+  expect:
+    result: true
+- name: Distinct query cache families remain distinct inside one native transaction
+  scm: "(begin\n  (define s (newsession)) (s \"username\" \"root\") (tx_begin s)\n  (define tx (s \"__memcp_tx\"))\n  (define\
+    \ shared (newcachemap))\n  (define left (cached_parse shared \"family-left\"\n    (lambda (_db _text _policy _planning\
+    \ _tx) 7) \"memcp-tests\" \"SELECT 1\" nil \"root\" s false tx))\n  (define right (cached_parse shared \"family-right\"\
+    \n    (lambda (_db _text _policy _planning _tx) 8) \"memcp-tests\" \"SELECT 1\" nil \"root\" s false tx))\n  (define a\
+    \ (sql_execute_formula s tx left (lambda (_row) true) (lambda args true) (list)))\n  (define b (sql_execute_formula s\
+    \ tx right (lambda (_row) true) (lambda args true) (list)))\n  (tx_rollback s)\n  (and (equal? a 7) (equal? b 8) (equal?\
+    \ (count (shared)) 0)))\n"
+  expect:
+    result: true
+- name: Restore migration changes source positions and preserves five-value SQL data
+  scm: "(begin\n  (define literal (list 'quote (list 1 2 3 4 5)))\n  (define old (make_query_block \"memcp-tests\"\n    (list\
+    \ (list \"r\" \"memcp-tests\" \"catalog_binding_rows\" false nil))\n    (list \"value\" literal) true nil nil nil nil\
+    \ nil nil nil nil))\n  (define restored (sql_restore_source_layout old))\n  (and (equal? (count (car (qb_sources restored)))\
+    \ 6)\n    (equal? ((qb_fields restored) \"value\") literal)\n    (expression_equal? restored (sql_restore_source_layout\
+    \ restored))))\n"
+  expect:
+    result: true
+- name: Load a persisted view fixture written with the previous five-field source format
+  scm: |
+    (with_query_request (newsession) nil 0 "persisted view fixture 9" "acid"
+      (lambda (statement) (statement "persisted view fixture 9" false
+        (lambda (tx)
+          (create_sql_view tx "memcp-tests" "catalog_legacy_view" "sql"
+            "SELECT id,label FROM catalog_binding_rows"
+            (make_query_block "memcp-tests"
+              (list (list "r" "memcp-tests" "catalog_binding_rows" false nil))
+              (list "id" (list 'get_column "r" false "id" false)
+                "label" (list 'get_column "r" false "label" false))
+              true nil nil nil nil nil nil nil nil) "error")))))
+
+  expect:
+    result: 1
+- name: Previous persisted view source format binds current declarations
+  sql: SELECT id,label FROM catalog_legacy_view ORDER BY id
+  expect:
+    data:
+    - id: 1
+      label: first
+    - id: 2
+      label: second
+- name: New persisted view producers use the canonical source format
+  sql: CREATE VIEW catalog_current_view AS SELECT id,label FROM catalog_binding_rows
+  expect:
+    rows: 0
+    result_not_contains: '"affected_rows"'
+- name: Canonical persisted view source positions have six fields
+  scm: "(begin\n  (define stored (restore_storage_code (json_decode_scmer\n    (nth (sql_find_view nil \"memcp-tests\" \"\
+    catalog_current_view\") 2))))\n  (equal? (count (car (qb_sources stored))) 6))\n"
+  expect:
+    result: true
+- name: Persisted view source migration survives restart
+  action: restart
+- name: Prior persisted view remains usable after restart
+  sql: SELECT id,label FROM catalog_legacy_view ORDER BY id
+  expect:
+    data:
+    - id: 1
+      label: first
+    - id: 2
+      label: second
+- name: Canonical persisted view remains usable after restart
+  sql: SELECT id,label FROM catalog_current_view ORDER BY id
+  expect:
+    data:
+    - id: 1
+      label: first
+    - id: 2
+      label: second
+- name: Opaque defaults are rejected by full metadata and excluded from read binding
+  scm: "(begin\n\t(define s (newsession))\n\t(define scope (new_relation_scope s))\n\t(createtable \"memcp-tests\"\
+    \ \"catalog_opaque_default\"\n\t\t(list (list \"column\" \"value\" \"ANY\" '()\n\t\t\t(list \"default\" (lambda\
+    \ () 7))))\n\t\t(list \"engine\" \"memory\" \"ephemeral\" true \"scope\" scope) false nil)\n\t(define target\
+    \ (table \"memcp-tests\" false \"catalog_opaque_default\" false nil))\n\t(define native_column (show target\
+    \ \"column\" \"value\"))\n\t(define denied (try (lambda () (begin (sql_column_declaration native_column) false))\n\
+    \t\t(lambda (failure) (regexp_test (concat failure) \"opaque native value\"))))\n\t(define bound (sql_bind_catalog_declarations\n\
+    \t\t(make_query_block \"memcp-tests\"\n\t\t\t(list (list \"r\" \"memcp-tests\" \"catalog_opaque_default\" false\
+    \ nil nil))\n\t\t\t(list \"value\" (list 'get_column \"r\" false \"value\" false))\n\t\t\ttrue nil nil nil nil\
+    \ nil nil nil nil) nil nil))\n\t(define source (source_declarations (car (qb_sources bound))))\n\t(define read_column\
+    \ (source_column_declaration (car (qb_sources bound)) \"value\" false))\n\t(define safe (and (not (has_assoc?\
+    \ read_column \"Default\"))\n\t\t(expression_equal? source (sql_declaration_data source))))\n\t(parse_sql \"\
+    memcp-tests\" \"SELECT * FROM catalog_opaque_default\" nil (newsession) nil)\n\t(close_relation_scope scope)\n\
+    \t(and denied safe))\n"
+  expect:
+    result: true
+- name: Nested native resources are rejected by full metadata and excluded from read binding
+  scm: "(begin\n\t(define s (newsession))\n\t(define scope (new_relation_scope s))\n\t(createtable \"memcp-tests\"\
+    \ \"catalog_nested_default\"\n\t\t(list (list \"column\" \"value\" \"ANY\" '()\n\t\t\t(list \"default\" (list\
+    \ \"container\" (newcachemap)))))\n\t\t(list \"engine\" \"memory\" \"ephemeral\" true \"scope\" scope) false\
+    \ nil)\n\t(define target (table \"memcp-tests\" false \"catalog_nested_default\" false nil))\n\t(define native_column\
+    \ (show target \"column\" \"value\"))\n\t(define denied (try (lambda () (begin (sql_column_declaration native_column)\
+    \ false))\n\t\t(lambda (failure) (regexp_test (concat failure) \"opaque native value\"))))\n\t(define bound\
+    \ (sql_bind_catalog_declarations\n\t\t(make_query_block \"memcp-tests\"\n\t\t\t(list (list \"r\" \"memcp-tests\"\
+    \ \"catalog_nested_default\" false nil nil))\n\t\t\t(list \"value\" (list 'get_column \"r\" false \"value\"\
+    \ false))\n\t\t\ttrue nil nil nil nil nil nil nil nil) nil nil))\n\t(define source (source_declarations (car\
+    \ (qb_sources bound))))\n\t(define read_column (source_column_declaration (car (qb_sources bound)) \"value\"\
+    \ false))\n\t(define safe (and (not (has_assoc? read_column \"Default\"))\n\t\t(expression_equal? source (sql_declaration_data\
+    \ source))))\n\t(parse_psql \"memcp-tests\" \"SELECT * FROM catalog_nested_default\" nil (newsession) nil)\n\
+    \t(close_relation_scope scope)\n\t(and denied safe))\n"
+  expect:
+    result: true
+- name: Semantic declaration copying retains pure recursively nested scalar values
+  scm: "(expression_equal?\n  (sql_declaration_data (list 1 \"text\" true false nil (list 2 (list \"nested\"))))\n  (list\
+    \ 1 \"text\" true false nil (list 2 (list \"nested\"))))\n"
+  expect:
+    result: true
+- name: A six-field persisted view fixture may contain a prior compile snapshot
+  scm: |
+    (with_query_request (newsession) nil 0 "persisted view fixture 19" "acid"
+      (lambda (statement) (statement "persisted view fixture 19" false
+        (lambda (tx)
+          (create_sql_view tx "memcp-tests" "catalog_snapshot_view" "sql"
+            "SELECT label FROM catalog_binding_rows"
+            (sql_bind_catalog_declarations (make_query_block "memcp-tests"
+              (list (list "r" "memcp-tests" "catalog_binding_rows" false nil nil))
+              (list "label" (list 'get_column "r" false "label" false))
+              true nil nil nil nil nil nil nil nil) nil nil) "error")))))
+
+  expect:
+    result: 1
+- name: Warm view output metadata rebinds after a consumed native declaration changes
+  scm: "(begin\n  (define s (newsession)) (s \"username\" \"root\") (s \"schema\" \"memcp-tests\")\n  (define output (newsession))\n\
+    \  (define run (lambda (text) (tsql_execute_request \"memcp-tests\" text s nil 0\n    (lambda (_row) true)\n    (lambda\
+    \ (titles declarations) (if (not (empty_list? declarations))\n      (output \"size\" ((car declarations) \"size\")) true)))))\n\
+    \  (run \"SELECT label FROM catalog_current_view\")\n  (define first (output \"size\"))\n  (run \"ALTER TABLE catalog_binding_rows\
+    \ ALTER COLUMN label NVARCHAR(47) NULL\")\n  (run \"SELECT label FROM catalog_current_view\")\n  (list first (output \"\
+    size\")))\n"
+  expect:
+    result:
+    - 46
+    - 94
+- name: Stored declaration snapshots are discarded before a view binds its current source
+  sql: EXEC sp_columns @table_name=N'catalog_snapshot_view'
+  expect:
+    rows: 1
+    data:
+    - COLUMN_NAME: label
+      TYPE_NAME: nvarchar
+      LENGTH: 94
+- name: Restart retains the current schema and persisted view format
+  action: restart
+- name: Reloaded view metadata uses the current source declaration
+  sql: EXEC sp_columns @table_name=N'catalog_snapshot_view'
+  expect:
+    rows: 1
+    data:
+    - COLUMN_NAME: label
+      TYPE_NAME: nvarchar
+      LENGTH: 94
+- name: UNION contract merging consumes bound source declarations
+  sql: CREATE VIEW catalog_union_binding AS SELECT id FROM catalog_binding_rows UNION ALL SELECT id FROM catalog_binding_rows
+  expect:
+    rows: 0
+    result_not_contains: '"affected_rows"'
+- name: UNION view columns preserve their declared types without native keys
+  sql: EXEC sp_columns @table_name=N'catalog_union_binding'
+  expect:
+    rows: 1
+    data:
+    - COLUMN_NAME: id
+      TYPE_NAME: int
+      NULLABLE: 1
+- name: Plain SQL SELECT recompiles when its consumed declaration changes
+  scm: "(begin\n  (define s (newsession)) (s \"username\" \"root\") (s \"schema\" \"memcp-tests\")\n  (define shared (newcachemap))\n\
+    \  (define counter (newsession)) (counter \"compiled\" 0)\n  (define parser (lambda (db text policy planning tx) (begin\n\
+    \    (counter \"compiled\" (+ 1 (counter \"compiled\")))\n    (parse_sql db text policy planning tx))))\n  (define run\
+    \ (lambda () (with_autocommit s nil nil \"declaration guard\" (lambda (tx)\n    (sql_execute_formula s tx (cached_parse\
+    \ shared \"sql\" (list parser) \"memcp-tests\"\n      \"SELECT label FROM catalog_binding_rows WHERE id=1\" nil \"root\"\
+    \ s false tx)\n      (lambda (_row) true) (lambda args true) (list))))))\n  (run) (run)\n  (define first (counter \"compiled\"\
+    ))\n  (altercolumn (table \"memcp-tests\" false \"catalog_binding_rows\" false nil)\n    \"label\" \"dimensions\" '(61))\n\
+    \  (run)\n  (list first (counter \"compiled\")))\n"
+  expect:
+    result:
+    - 1
+    - 2
+- name: Plain PSQL SELECT recompiles when its consumed declaration changes
+  scm: "(begin\n  (define s (newsession)) (s \"username\" \"root\") (s \"schema\" \"memcp-tests\")\n  (define shared (newcachemap))\n\
+    \  (define counter (newsession)) (counter \"compiled\" 0)\n  (define parser (lambda (db text policy planning tx) (begin\n\
+    \    (counter \"compiled\" (+ 1 (counter \"compiled\")))\n    (parse_psql db text policy planning tx))))\n  (define run\
+    \ (lambda () (with_autocommit s nil nil \"declaration guard\" (lambda (tx)\n    (sql_execute_formula s tx (cached_parse\
+    \ shared \"psql\" (list parser) \"memcp-tests\"\n      \"SELECT label FROM catalog_binding_rows WHERE id=1\" nil \"root\"\
+    \ s false tx)\n      (lambda (_row) true) (lambda args true) (list))))))\n  (run) (run)\n  (define first (counter \"compiled\"\
+    ))\n  (altercolumn (table \"memcp-tests\" false \"catalog_binding_rows\" false nil)\n    \"label\" \"dimensions\" '(83))\n\
+    \  (run)\n  (list first (counter \"compiled\")))\n"
+  expect:
+    result:
+    - 1
+    - 2
+- name: One compile keeps its immutable facts while its live guard observes a new declaration
+  scm: "(begin\n\t(define s (newsession)) (s \"username\" \"root\")\n\t(define planning (sql_queryplan_compile_session\
+    \ s nil))\n\t(define query (make_query_block \"memcp-tests\"\n\t\t(list (list \"r\" \"memcp-tests\" \"catalog_binding_rows\"\
+    \ false nil nil))\n\t\t(list \"label\" (list 'get_column \"r\" false \"label\" false))\n\t\ttrue nil nil nil\
+    \ nil nil nil nil nil))\n\t(define first (sql_bind_catalog_declarations query nil planning))\n\t(define original\
+    \ (source_column_declaration (car (qb_sources first)) \"label\" false))\n\t(tsql_target_column_declaration \"\
+    memcp-tests\" \"catalog_binding_rows\" \"label\" planning nil)\n\t(define guard (sql_queryplan_compile_formula\
+    \ nil (sql_queryplan_guard_from_session planning)\n\t\t(list 'session 'tx 'resultrow 'resultfields)))\n\t(define\
+    \ before (guard s nil (lambda (_row) true) (lambda args true)))\n\t(altercolumn (table \"memcp-tests\" false\
+    \ \"catalog_binding_rows\" false nil)\n\t\t\"label\" \"dimensions\" '(109))\n\t(define fresh_planning (sql_queryplan_compile_session\
+    \ s nil))\n\t(define second (sql_bind_catalog_declarations first nil fresh_planning))\n\t(define current (source_column_declaration\
+    \ (car (qb_sources second)) \"label\" false))\n\t(tsql_target_column_declaration \"memcp-tests\" \"catalog_binding_rows\"\
+    \ \"label\" fresh_planning nil)\n\t(define fresh_guard (sql_queryplan_compile_formula nil (sql_queryplan_guard_from_session\
+    \ fresh_planning)\n\t\t(list 'session 'tx 'resultrow 'resultfields)))\n\t(and before (equal? (original \"Dimensions\"\
+    ) '(83))\n\t\t(equal? (current \"Dimensions\") '(109))\n\t\t(not (identical? original current))\n\t\t(not (guard\
+    \ s nil (lambda (_row) true) (lambda args true)))\n\t\t(fresh_guard s nil (lambda (_row) true) (lambda args\
+    \ true))))\n"
+  expect:
+    result: true
+- name: CTE star exports are bound before their outer consumer
+  sql: WITH q AS (SELECT * FROM catalog_binding_rows) SELECT id,label FROM q ORDER BY id
+  expect:
+    data:
+    - id: 1
+      label: first
+    - id: 2
+      label: second
+- name: Explicit CTE aliases consume the bound wildcard export directory
+  sql: WITH q(key_value,display_value,extra_value) AS (SELECT * FROM catalog_binding_rows) SELECT key_value,display_value
+    FROM q ORDER BY key_value
+  expect:
+    data:
+    - key_value: 1
+      display_value: first
+    - key_value: 2
+      display_value: second
+- name: Changed opaque defaults stay outside cursor contracts and cannot enter full metadata
+  scm: "(begin\n\t(define s (newsession)) (define scope (new_relation_scope s))\n\t(createtable \"memcp-tests\"\
+    \ \"catalog_live_opaque\"\n\t\t(list (list \"column\" \"value\" \"ANY\" '() (list \"default\" 7)))\n\t\t(list\
+    \ \"engine\" \"memory\" \"ephemeral\" true \"scope\" scope) false nil)\n\t(define target (table \"memcp-tests\"\
+    \ false \"catalog_live_opaque\" false nil))\n\t(define expected (sql_relation_local_declarations \"memcp-tests\"\
+    \ \"catalog_live_opaque\" nil))\n\t(altercolumn target \"value\" \"default\" (lambda () (error \"opaque default\
+    \ must never execute\")))\n\t(define read_unchanged (sql_relation_local_declarations_match?\n\t\t\"memcp-tests\"\
+    \ \"catalog_live_opaque\" nil expected '(\"columns\" \"constraints\")))\n\t(define denied (try (lambda () (begin\n\
+    \t\t(sql_column_declaration (show target \"column\" \"value\")) false))\n\t\t(lambda (failure) (regexp_test\
+    \ (concat failure) \"opaque native value\"))))\n\t(close_relation_scope scope)\n\t(and read_unchanged denied))\n"
+  expect:
+    result: true
+- name: SQL and PSQL cold plans bind unpublished declarations with their native owner
+  scm: "(begin\n  (define s (newsession)) (s \"username\" \"root\") (s \"schema\" \"memcp-tests\") (tx_begin s)\n  (define\
+    \ tx (s \"__memcp_tx\"))\n  (createtable \"memcp-tests\" \"catalog_private_binding\"\n    (list (list \"column\" \"id\"\
+    \ \"INT\" '() '())\n      (list \"column\" \"label\" \"VARCHAR\" '(30) '()))\n    (list \"engine\" \"safe\") false tx)\n\
+    \  (insert (table \"memcp-tests\" false \"catalog_private_binding\" false tx)\n    '(\"id\" \"label\") (list (list 1 \"\
+    first\") (list 2 \"second\")) '() nil false nil tx)\n  (define shared (newcachemap))\n  (define results (map (list (list\
+    \ \"sql\" parse_sql) (list \"psql\" parse_psql))\n    (lambda (dialect)\n      (reduce (list \"SELECT id,label FROM catalog_private_binding\
+    \ ORDER BY id\"\n        \"SELECT id,label FROM catalog_private_binding WHERE id IN(1,2) ORDER BY id\")\n        (lambda\
+    \ (ok query) (begin\n          (define output (newsession))\n          (output \"rows\" '())\n          (define formula\
+    \ (cached_parse shared (car dialect) (list (cadr dialect))\n            \"memcp-tests\" query nil \"root\" s false tx))\n\
+    \          (sql_execute_formula s tx formula\n            (lambda (row) (output \"rows\" (append (output \"rows\") row)))\
+    \ (lambda args true) (list))\n          (and ok (equal? (output \"rows\")\n            (list (list \"id\" 1 \"label\"\
+    \ \"first\") (list \"id\" 2 \"label\" \"second\")))))) true))))\n  (define private (nil? (table \"memcp-tests\" false\
+    \ \"catalog_private_binding\" false nil)))\n  (tx_rollback s)\n  (and (reduce results (lambda (ok value) (and ok value))\
+    \ true) private\n    (nil? (table \"memcp-tests\" false \"catalog_private_binding\" false nil))\n    (equal? (count (shared))\
+    \ 0)))\n"
+  expect:
+    result: true
+- name: Every consumed cursor field participates in live declaration comparisons
+  scm: "(begin\n\t(define expected (sql_relation_local_declarations \"memcp-tests\" \"catalog_binding_rows\" nil))\n\
+    \t(define columns (expected \"columns\"))\n\t(define first (car columns))\n\t(and (sql_relation_local_declarations_match?\
+    \ \"memcp-tests\" \"catalog_binding_rows\" nil\n\t\texpected '(\"columns\" \"constraints\"))\n\t\t(reduce sql_source_column_fields\
+    \ (lambda (all_changed key)\n\t\t\t(begin\n\t\t\t\t(define changed_column (map (produceN (count first)) (lambda\
+    \ (index)\n\t\t\t\t\t(if (and (equal? (mod index 2) 1) (equal? (nth first (- index 1)) key))\n\t\t\t\t\t\t(list\
+    \ \"changed declaration\" key) (nth first index)))))\n\t\t\t\t(define changed (merge (list\n\t\t\t\t\t(filter_assoc\
+    \ expected (lambda (key _value) (not (equal? key \"columns\"))))\n\t\t\t\t\t(list \"columns\" (cons changed_column\
+    \ (cdr columns))))))\n\t\t\t\t(and all_changed (not (sql_relation_local_declarations_match?\n\t\t\t\t\t\"memcp-tests\"\
+    \ \"catalog_binding_rows\" nil changed '(\"columns\" \"constraints\")))))) true)))\n"
+  expect:
+    result: true
+- name: Full metadata keeps boolean and null defaults distinct from read profiles
+  scm: "(begin\n\t(define scope (new_relation_scope (newsession)))\n\t(createtable \"memcp-tests\" \"catalog_guard_null_default\"\
+    \n\t\t(list (list \"column\" \"value\" \"ANY\" '() '()))\n\t\t(list \"engine\" \"memory\" \"ephemeral\" true\
+    \ \"scope\" scope) false nil)\n\t(define target (table \"memcp-tests\" false \"catalog_guard_null_default\"\
+    \ false nil))\n\t(define expected (sql_relation_local_declarations \"memcp-tests\" \"catalog_guard_null_default\"\
+    \ nil))\n\t(define before (sql_column_declaration (show target \"column\" \"value\")))\n\t(altercolumn target\
+    \ \"value\" \"default\" false)\n\t(define after (sql_column_declaration (show target \"column\" \"value\")))\n\
+    \t(define answer (and (nil? (before \"Default\")) (identical? (after \"Default\") false)\n\t\t(not (expression_equal?\
+    \ before after))\n\t\t(sql_relation_local_declarations_match? \"memcp-tests\" \"catalog_guard_null_default\"\
+    \ nil\n\t\t\texpected '(\"columns\" \"constraints\"))))\n\t(close_relation_scope scope) answer)\n"
+  expect:
+    result: true
+- name: Native declarations retain one schema description through statistics refresh
+  scm: "(begin\n  (define target (table \"memcp-tests\" false \"catalog_binding_rows\" false nil))\n  (define before (show\
+    \ target \"declarations\"))\n  (define column (car (before \"columns\")))\n  (rebuild)\n  (and (identical? before (show\
+    \ target \"declarations\"))\n    (not (has_assoc? column \"RowEstimate\"))\n    (not (has_assoc? column \"DistinctEstimate\"\
+    ))\n    (not (has_assoc? column \"StatisticsKnown\"))\n    (not (has_assoc? column \"MinEstimate\"))\n    (has_assoc?\
+    \ column \"Computed\")\n    (expression_equal? before (sql_declaration_data before))))\n"
+  expect:
+    result: true
+- name: Native column and key metadata publish together and retain earlier descriptions
+  scm: "(begin\n  (define scope (new_relation_scope (newsession)))\n  (createtable \"memcp-tests\" \"catalog_guard_native_publication\"\
+    \n    (list (list \"column\" \"value\" \"INT\" '() '()))\n    (list \"engine\" \"memory\" \"ephemeral\" true \"scope\"\
+    \ scope) false nil)\n  (define target (table \"memcp-tests\" false \"catalog_guard_native_publication\" false nil))\n\
+    \  (define first (show target \"declarations\"))\n  (createcolumn target \"label\" \"VARCHAR\" '(17) '())\n  (define second\
+    \ (show target \"declarations\"))\n  (createkey target \"declaration_guard_key\" true '(\"value\") nil)\n  (define third\
+    \ (show target \"declarations\"))\n  (define valid (and (equal? (count (first \"columns\")) 1)\n    (equal? (count (second\
+    \ \"columns\")) 2)\n    (empty_list? ((first \"constraints\") \"Unique\"))\n    (empty_list? ((second \"constraints\"\
+    ) \"Unique\"))\n    (equal? (count ((third \"constraints\") \"Unique\")) 1)\n    (equal? ((car (first \"columns\")) \"\
+    Key\") \"\")\n    (equal? ((car (third \"columns\")) \"Key\") \"UNI\")))\n  (close_relation_scope scope) valid)\n"
+  expect:
+    result: true
+- name: Derived alias substitution preserves quoted expression-shaped values
+  scm: "(begin\n  (define value (list 'quote (list 'get_column \"eliminated\" false \"value\" false)))\n  (and (expression_equal?\
+    \ (rewrite_derived_ref \"eliminated\" '(\"value\" 7) value) value)\n    (equal? (rewrite_derived_ref \"eliminated\" '(\"\
+    value\" 7)\n      (list 'get_column \"eliminated\" false \"value\" false)) 7)))\n"
+  expect:
+    result: true
+- name: Derived alias substitution keeps native declarations opaque inside query sources
+  scm: "(begin\n  (define declarations (sql_relation_declarations \"memcp-tests\" \"catalog_binding_rows\" nil))\n  (define\
+    \ source (list \"base\" \"memcp-tests\" \"catalog_binding_rows\" false\n    (list 'equal? (list 'get_column \"eliminated\"\
+    \ false \"value\" false) 7) declarations))\n  (define query (make_query_block \"memcp-tests\" (list source)\n    (list\
+    \ \"value\" (list 'get_column \"eliminated\" false \"value\" false))\n    true nil nil nil nil nil nil nil nil))\n  (define\
+    \ rewritten (rewrite_derived_ref \"eliminated\" '(\"value\" 7) query))\n  (and (expression_equal? (source_declarations\
+    \ (car (qb_sources rewritten))) declarations)\n    (expression_equal? (source_join_expr (car (qb_sources rewritten)))\
+    \ (list 'equal? 7 7))\n    (expression_equal? (qb_fields rewritten) '(\"value\" 7))))\n"
+  expect:
+    result: true
+- name: Derived alias substitution respects stage input scopes and rewrites active stage expressions
+  scm: "(begin\n  (define declarations (sql_relation_declarations \"memcp-tests\" \"catalog_binding_rows\" nil))\n  (define\
+    \ source (list \"base\" \"memcp-tests\" \"catalog_binding_rows\" false nil declarations))\n  (define reference (list 'get_column\
+    \ \"eliminated\" false \"value\" false))\n  (define stage (make_group_stage \"test-stage\" source (list \"value\" reference)\n\
+    \    (list \"value\" reference) '() true (list \"value\" reference) nil nil nil\n    (list 'condition (list 'equal? reference\
+    \ 7))))\n  (define rewritten (rewrite_derived_ref \"eliminated\" '(\"value\" 7) stage))\n  (define shadowed (make_query_block\
+    \ \"memcp-tests\"\n    (list (list \"eliminated\" \"memcp-tests\" \"catalog_binding_rows\" false nil declarations))\n\
+    \    (list \"value\" reference) true nil nil nil nil nil nil nil nil))\n  (and (expression_equal? (source_declarations\
+    \ (gs_input rewritten)) declarations)\n    (expression_equal? (gs_domain rewritten) '(\"value\" 7))\n    (expression_equal?\
+    \ (gs_output rewritten) '(\"value\" 7))\n    (expression_equal? (gs_facts rewritten) (list (list 'aggregate_output_columns\
+    \ '()) 'condition (list 'equal? 7 7)))\n    (expression_equal? (rewrite_derived_ref \"eliminated\" '(\"value\" 7) shadowed)\
+    \ shadowed)))\n"
+  expect:
+    result: true
+- name: Cached fixed scans observe data changes without statistics recompilation and retain DDL guards
+  scm: "(begin\n  (define s (newsession)) (s \"username\" \"root\") (s \"schema\" \"memcp-tests\")\n  (define cache (newcachemap))\
+    \ (define out (newsession))\n  (define counter (newsession)) (counter \"compiled\" 0)\n  (define parser (lambda (db text\
+    \ policy planning tx) (begin\n    (counter \"compiled\" (+ 1 (counter \"compiled\")))\n    (parse_sql db text policy planning\
+    \ tx))))\n  (define run (lambda () (begin\n    (with_autocommit s nil nil \"fixed point read\" (lambda (tx)\n      (sql_execute_formula\
+    \ s tx (cached_parse cache \"sql\" (list parser) \"memcp-tests\"\n        \"SELECT payload FROM catalog_point_stats WHERE\
+    \ id=1\" nil \"root\" s false tx)\n        (lambda (row) (out \"payload\" (row \"payload\"))) (lambda args true) (list))))\n\
+    \    (out \"payload\"))))\n  (define execute (lambda (text) (with_autocommit s nil nil text (lambda (tx)\n    (sql_execute_formula\
+    \ s tx (cached_parse (newcachemap) \"sql\" (list parse_sql) \"memcp-tests\"\n      text nil \"root\" s false tx) (lambda\
+    \ (_row) true) (lambda args true) (list))))))\n  (define first (run))\n  (define target (table \"memcp-tests\" false \"\
+    catalog_point_stats\" false nil))\n  (define before (table_planner_statistics target))\n  (execute \"INSERT INTO catalog_point_stats\
+    \ VALUES(2,'other','two'),(3,'third','three')\")\n  (execute \"UPDATE catalog_point_stats SET payload='updated' WHERE\
+    \ id=1\")\n  (define after (run))\n  (define stable (counter \"compiled\"))\n  (define changed (not (expression_equal?\
+    \ before (table_planner_statistics target))))\n  (altercolumn target \"payload\" \"dimensions\" '(24))\n  (define ddl\
+    \ (run))\n  (list first after stable ddl (counter \"compiled\") changed))\n"
+  expect:
+    result:
+    - initial
+    - updated
+    - 1
+    - updated
+    - 2
+    - true
+- name: Only a basic native scan can omit whole statistics while cost profiles and EXPLAIN retain them
+  scm: "(begin\n  (define s (newsession)) (s \"username\" \"root\") (s \"schema\" \"memcp-tests\")\n  (define shared (newcachemap))\n\
+    \  (define target (table \"memcp-tests\" false \"catalog_point_stats\" false nil))\n  (define queries (list\n    \"SELECT\
+    \ payload FROM catalog_point_stats WHERE id=1\"\n    \"SELECT payload FROM catalog_point_stats ORDER BY id\"\n    \"SELECT\
+    \ payload FROM catalog_point_stats LIMIT 1\"\n    \"SELECT payload FROM catalog_point_stats WHERE id=1 OR id=2\"\n   \
+    \ \"SELECT payload FROM catalog_point_stats WHERE id=1 OR id=2 ORDER BY id LIMIT 2\"\n    \"SELECT COUNT(*) AS n FROM\
+    \ catalog_point_stats\"\n    \"SELECT ROW_NUMBER() OVER (ORDER BY id) AS n FROM catalog_point_stats\"\n    \"SELECT p.id\
+    \ FROM catalog_point_stats p WHERE NOT EXISTS (SELECT c.id FROM catalog_count_binding c WHERE c.id=p.id)\"\n    \"EXPLAIN\
+    \ SELECT payload FROM catalog_point_stats WHERE id=1\"))\n  (define run (lambda (cache text) (begin\n    (define output\
+    \ (newsession)) (output \"rows\" '())\n    (with_autocommit s nil nil text (lambda (tx)\n      (sql_execute_formula s\
+    \ tx\n        (cached_parse cache \"sql\" (list parse_sql) \"memcp-tests\" text nil \"root\" s false tx)\n        (lambda\
+    \ (row) (output \"rows\" (append (output \"rows\") row)))\n        (lambda (_fields) true) (list))))\n    (output \"rows\"\
+    ))))\n  (define occurrences (lambda (rows value)\n    (reduce rows (lambda (n row) (+ n (if (expression_equal? row value)\
+    \ 1 0))) 0)))\n  (define same_rows (lambda (left right)\n    (and (equal? (count left) (count right))\n      (reduce left\
+    \ (lambda (valid row) (and valid\n        (equal? (occurrences left row) (occurrences right row)))) true))))\n  (define\
+    \ verify (lambda () (map (produceN (count queries)) (lambda (index) (begin\n    (define text (nth queries index))\n  \
+    \  (define cached (run shared text))\n    (define fresh (run (newcachemap) text))\n    (if (equal? index 2)\n      /*\
+    \ An unordered LIMIT may choose any current source row. */\n      (and (equal? (count cached) 1)\n        (> (occurrences\
+    \ (run (newcachemap) \"SELECT payload FROM catalog_point_stats\") (car cached)) 0))\n      (if (equal? index 8)\n    \
+    \    /* Diagnostic code may select a different valid strategy. Concrete\n           feedback freshness is checked by the\
+    \ diagnostic feedback case. */\n        (and (equal? (count cached) 1) (> (strlen ((car cached) \"code\")) 0)\n      \
+    \    (equal? (count fresh) 1) (> (strlen ((car fresh) \"code\")) 0))\n        (if (or (equal? index 1) (equal? index 4))\n\
+    \          (expression_equal? cached fresh) (same_rows cached fresh)))))))))\n  (define before (verify))\n  (insert target\
+    \ (list \"id\" \"payload\" \"note\") (list (list 9000 \"growth\" \"new\")))\n  (define after_growth (verify))\n  (altercolumn\
+    \ target \"payload\" \"dimensions\" (list 48))\n  (define after_declaration (verify))\n  (list before after_growth after_declaration))\n"
+  expect:
+    result:
+    - - true
+      - true
+      - true
+      - true
+      - true
+      - true
+      - true
+      - true
+      - true
+    - - true
+      - true
+      - true
+      - true
+      - true
+      - true
+      - true
+      - true
+      - true
+    - - true
+      - true
+      - true
+      - true
+      - true
+      - true
+      - true
+      - true
+      - true
+- name: EXPLAIN dependencies follow their planner owner rather than an ambient session
+  scm: "(begin\n  (define source (newsession)) (source \"username\" \"root\")\n  (define diagnostic (sql_queryplan_compile_session\
+    \ source nil))\n  (diagnostic \"__memcp_queryplan_diagnostic_statistics\" true)\n  (define ordinary (sql_queryplan_compile_session\
+    \ source nil))\n  (ordinary \"__memcp_queryplan_diagnostic_statistics\" false)\n  (define relation (list \"p\" \"memcp-tests\"\
+    \ \"catalog_point_stats\" false nil\n    (sql_relation_declarations \"memcp-tests\" \"catalog_point_stats\" nil)))\n \
+    \ (define block (make_query_block \"memcp-tests\" (list relation)\n    (list \"payload\" (list (quote get_column) \"p\"\
+    \ false \"payload\" false))\n    true nil nil nil nil nil nil nil nil))\n  (with_session ordinary (lambda ()\n    (hybrid_reorder_query_block_using\
+    \ '() block diagnostic nil)))\n  (with_session diagnostic (lambda ()\n    (hybrid_reorder_query_block_using '() block\
+    \ ordinary nil)))\n  (list\n    (sql_queryplan_guard_references_symbol?\n      (sql_queryplan_statistics_guard_from_session\
+    \ diagnostic) (quote table_planner_statistics))\n    (sql_queryplan_guard_references_symbol?\n      (sql_queryplan_statistics_guard_from_session\
+    \ ordinary) (quote table_planner_statistics))))\n"
+  expect:
+    result:
+    - true
+    - false
+- name: A real private ordered source reuses one native transaction-owned plan
+  scm: "(begin\n  (define s (newsession)) (s \"username\" \"root\") (s \"schema\" \"memcp-tests\")\n  (tx_begin s)\n  (define\
+    \ tx (s \"__memcp_tx\"))\n  (createtable \"memcp-tests\" \"catalog_private_stats\"\n    (list (list \"column\" \"id\"\
+    \ \"INT\" '() '())) '(\"engine\" \"memory\") false tx)\n  (define target (table \"memcp-tests\" false \"catalog_private_stats\"\
+    \ false tx))\n  (insert target '(\"id\") (list (list 1) (list 2)))\n  (define cache (newcachemap)) (define count (newsession))\
+    \ (count \"compiled\" 0)\n  (define rows (newsession))\n  (define parser (lambda (db text policy planning context) (begin\n\
+    \    (count \"compiled\" (+ 1 (count \"compiled\")))\n    (parse_sql db text policy planning context))))\n  (define run\
+    \ (lambda () (begin\n    (rows \"count\" 0)\n    (sql_execute_formula s tx (cached_parse cache \"sql\" (list parser) \"\
+    memcp-tests\"\n      \"SELECT id FROM catalog_private_stats ORDER BY id\" nil \"root\" s false tx)\n      (lambda (_row)\
+    \ (rows \"count\" (+ 1 (rows \"count\")))) (lambda args true) (list)))))\n  (run) (define first (count \"compiled\"))\n\
+    \  (run) (define second (count \"compiled\"))\n  (define answer (list first second (rows \"count\")\n    (nil? (table\
+    \ \"memcp-tests\" false \"catalog_private_stats\" false nil))))\n  (tx_rollback s) answer)\n"
+  expect:
+    result:
+    - 1
+    - 1
+    - 2
+    - true
+- name: Private joins and nested probes preserve compiler transaction statistics authority
+  scm: "(begin\n  (define s (newsession)) (s \"username\" \"root\") (s \"schema\" \"memcp-tests\")\n  (tx_begin s) (define\
+    \ tx (s \"__memcp_tx\"))\n  (createtable \"memcp-tests\" \"catalog_private_left\"\n    (list (list \"column\" \"id\" \"\
+    INT\" '() '())) '(\"engine\" \"memory\") false tx)\n  (createtable \"memcp-tests\" \"catalog_private_right\"\n    (list\
+    \ (list \"column\" \"id\" \"INT\" '() '())) '(\"engine\" \"memory\") false tx)\n  (insert (table \"memcp-tests\" false\
+    \ \"catalog_private_left\" false tx)\n    '(\"id\") (list (list 1) (list 2)))\n  (insert (table \"memcp-tests\" false\
+    \ \"catalog_private_right\" false tx)\n    '(\"id\") (list (list 1) (list 2)))\n  (define cache (newcachemap)) (define\
+    \ counts (newsession)) (counts \"compiled\" 0)\n  (define out (newsession))\n  (define parser (lambda (db text policy\
+    \ planning context) (begin\n    (counts \"compiled\" (+ 1 (counts \"compiled\")))\n    (parse_sql db text policy planning\
+    \ context))))\n  (define run (lambda (text) (begin\n    (out \"rows\" 0) (out \"ids\" 0) (out \"nested\" 0)\n    (sql_execute_formula\
+    \ s tx (cached_parse cache \"private-statistics\" (list parser)\n      \"memcp-tests\" text nil \"root\" s false tx)\n\
+    \      (lambda (row) (begin\n        (out \"rows\" (+ 1 (out \"rows\")))\n        (out \"ids\" (+ (row \"id\") (out \"\
+    ids\")))\n        (out \"nested\" (+ (coalesceNil (row \"n\") 0) (out \"nested\")))))\n      (lambda args true) (list))\n\
+    \    (list (out \"rows\") (out \"ids\") (out \"nested\") (counts \"compiled\")))))\n  (define joined \"SELECT l.id FROM\
+    \ catalog_private_left l JOIN catalog_private_right r ON r.id=l.id ORDER BY l.id\")\n  (run joined) (define join_result\
+    \ (run joined))\n  (define nested \"SELECT l.id,(SELECT COUNT(*) FROM catalog_private_right r WHERE r.id=l.id) AS n FROM\
+    \ catalog_private_left l ORDER BY l.id\")\n  (run nested) (define nested_result (run nested))\n  (define private (and\
+    \ (nil? (table \"memcp-tests\" false \"catalog_private_left\" false nil))\n    (nil? (table \"memcp-tests\" false \"catalog_private_right\"\
+    \ false nil))))\n  (tx_rollback s)\n  (list join_result nested_result private))\n"
+  expect:
+    result:
+    - - 2
+      - 3
+      - 0
+      - 1
+    - - 2
+      - 3
+      - 2
+      - 2
+    - true
+- name: Native ACID UNION plans keep each pending domain through commit and rollback
+  scm: "(begin\n  (define shared (newcachemap))\n  (define first (newsession)) (first \"username\" \"root\") (first \"schema\"\
+    \ \"memcp-tests\")\n  (define second (newsession)) (second \"username\" \"root\") (second \"schema\" \"memcp-tests\")\n\
+    \  (define request (lambda (s text)\n    (tsql_execute_request \"memcp-tests\" text s nil 0 (lambda (_row) true) (lambda\
+    \ args true))))\n  (request first \"CREATE TABLE #union_pending(id INT PRIMARY KEY); INSERT #union_pending VALUES(1),(2)\"\
+    )\n  (request second \"CREATE TABLE #union_pending(id INT PRIMARY KEY); INSERT #union_pending VALUES(1),(2)\")\n  (tx_begin_acid\
+    \ first) (tx_begin_acid second)\n  (define execute (lambda (s query) (begin\n    (define tx (s \"__memcp_tx\"))\n    (define\
+    \ out (newsession)) (out \"rows\" '())\n    (define formula (cached_parse shared \"union-owner\" (list parse_tsql)\n \
+    \     \"memcp-tests\" query nil \"root\" s false tx))\n    (sql_execute_formula s tx formula\n      (lambda (row) (out\
+    \ \"rows\" (append (out \"rows\") row)))\n      (lambda args true) (list))\n    (out \"rows\"))))\n  (define queries (list\n\
+    \    \"SELECT id AS value FROM #union_pending UNION SELECT NULL FROM #union_pending ORDER BY value\"\n    \"SELECT id\
+    \ AS bucket,SUM(CAST(0.5 AS FLOAT)) AS quantity FROM #union_pending GROUP BY id UNION SELECT id,CASE WHEN id=0 THEN 2\
+    \ ELSE NULL END FROM #union_pending ORDER BY bucket,quantity\"\n    \"SELECT id AS value FROM #union_pending UNION SELECT\
+    \ NULL FROM #union_pending ORDER BY value OFFSET 3 ROWS FETCH NEXT 1 ROWS ONLY\"))\n  (define result (try (lambda () (begin\n\
+    \    (execute first \"INSERT #union_pending VALUES(3)\")\n    (execute second \"INSERT #union_pending VALUES(4)\")\n \
+    \   (define first_rows (map queries (lambda (query) (execute first query))))\n    (define second_rows (map queries (lambda\
+    \ (query) (execute second query))))\n    (tx_commit first) (tx_rollback second)\n    (tx_begin_acid first)\n    (define\
+    \ committed_rows (execute first (car queries)))\n    (tx_rollback first)\n    (tx_begin_acid second)\n    (define rolled_back_rows\
+    \ (execute second (car queries)))\n    (tx_rollback second)\n    (request first \"DROP TABLE #union_pending\")\n    (request\
+    \ second \"DROP TABLE #union_pending\")\n    (list first_rows second_rows committed_rows rolled_back_rows)))\n    (lambda\
+    \ (failure) (begin (tx_rollback first) (tx_rollback second) (error failure)))))\n  result)\n"
+  expect:
+    result:
+    - - - - value
+          - null
+        - - value
+          - 1
+        - - value
+          - 2
+        - - value
+          - 3
+      - - - bucket
+          - 1
+          - quantity
+          - null
+        - - bucket
+          - 1
+          - quantity
+          - 0.5
+        - - bucket
+          - 2
+          - quantity
+          - null
+        - - bucket
+          - 2
+          - quantity
+          - 0.5
+        - - bucket
+          - 3
+          - quantity
+          - null
+        - - bucket
+          - 3
+          - quantity
+          - 0.5
+      - - - value
+          - 3
+    - - - - value
+          - null
+        - - value
+          - 1
+        - - value
+          - 2
+        - - value
+          - 4
+      - - - bucket
+          - 1
+          - quantity
+          - null
+        - - bucket
+          - 1
+          - quantity
+          - 0.5
+        - - bucket
+          - 2
+          - quantity
+          - null
+        - - bucket
+          - 2
+          - quantity
+          - 0.5
+        - - bucket
+          - 4
+          - quantity
+          - null
+        - - bucket
+          - 4
+          - quantity
+          - 0.5
+      - - - value
+          - 4
+    - - - value
+        - null
+      - - value
+        - 1
+      - - value
+        - 2
+      - - value
+        - 3
+    - - - value
+        - null
+      - - value
+        - 1
+      - - value
+        - 2

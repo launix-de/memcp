@@ -17,16 +17,7 @@ setup:
 - sql: INSERT INTO `logs` VALUES ('first'), ('second')
 test_cases:
 - name: Browser errors clear query deletes only its target and accepts an empty table
-  scm: |-
-    (begin
-      (define query (match (readfile "../assets/dashboard.html")
-      (regex "execSQL[(]\"system_statistic\",\"([^\"]*)\",function[(][)][{]loadErrors[(][)]" _ query) query
-      _ (error "dashboard clear action must use the SQL API")))
-      (map '(1 2) (lambda (_)
-        (eval (parse_sql "memcp-tests" query
-          (lambda (db tbl write)
-            (if (and (equal? db "memcp-tests") (equal? tbl "errors") write)
-              true (error "unexpected clear-query access"))))))))
+  scm: "(begin\n  (define query (match (readfile \"../assets/dashboard.html\")\n  (regex \"execSQL[(]\\\"system_statistic\\\",\\\"([^\\\"]*)\\\",function[(][)][{]loadErrors[(][)]\" _ query) query\n  _ (error \"dashboard clear action must use the SQL API\")))\n  (map '(1 2) (lambda (_)\n    ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (parse_sql \"memcp-tests\" query\n      (lambda (db tbl write)\n        (if (and (equal? db \"memcp-tests\") (equal? tbl \"errors\") write)\n          true (error \"unexpected clear-query access\"))))))) nil))))"
 - name: Clearing errors preserves print logs
   sql: SELECT (SELECT COUNT(*) FROM errors) AS errors, (SELECT COUNT(*) FROM logs)
     AS logs
@@ -36,16 +27,7 @@ test_cases:
     - errors: 0
       logs: 2
 - name: Browser logs clear query deletes only its target and accepts an empty table
-  scm: |-
-    (begin
-      (define query (match (readfile "../assets/dashboard.html")
-      (regex "execSQL[(]\"system_statistic\",\"([^\"]*)\",function[(][)][{]loadLogs[(][)]" _ query) query
-      _ (error "dashboard clear action must use the SQL API")))
-      (map '(1 2) (lambda (_)
-        (eval (parse_sql "memcp-tests" query
-          (lambda (db tbl write)
-            (if (and (equal? db "memcp-tests") (equal? tbl "logs") write)
-              true (error "unexpected clear-query access"))))))))
+  scm: "(begin\n  (define query (match (readfile \"../assets/dashboard.html\")\n  (regex \"execSQL[(]\\\"system_statistic\\\",\\\"([^\\\"]*)\\\",function[(][)][{]loadLogs[(][)]\" _ query) query\n  _ (error \"dashboard clear action must use the SQL API\")))\n  (map '(1 2) (lambda (_)\n    ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (parse_sql \"memcp-tests\" query\n      (lambda (db tbl write)\n        (if (and (equal? db \"memcp-tests\") (equal? tbl \"logs\") write)\n          true (error \"unexpected clear-query access\"))))))) nil))))"
 - name: Both log fixtures are empty
   sql: SELECT (SELECT COUNT(*) FROM errors) AS errors, (SELECT COUNT(*) FROM logs)
     AS logs
@@ -55,21 +37,11 @@ test_cases:
     - errors: 0
       logs: 0
 - name: Browser errors clear query respects denied SQL policy
-  scm: |-
-    (eval (parse_sql "memcp-tests"
-      (match (readfile "../assets/dashboard.html")
-      (regex "execSQL[(]\"system_statistic\",\"([^\"]*)\",function[(][)][{]loadErrors[(][)]" _ query) query
-      _ (error "dashboard clear action must use the SQL API"))
-      (lambda (db tbl write) (error "access denied"))))
+  scm: "((lambda (tx) (eval (sql_queryplan_bind_tx_calls (parse_sql \"memcp-tests\"\n  (match (readfile \"../assets/dashboard.html\")\n  (regex \"execSQL[(]\\\"system_statistic\\\",\\\"([^\\\"]*)\\\",function[(][)][{]loadErrors[(][)]\" _ query) query\n  _ (error \"dashboard clear action must use the SQL API\"))\n  (lambda (db tbl write) (error \"access denied\")))))) nil)"
   expect:
     error: true
 - name: Browser logs clear query respects denied SQL policy
-  scm: |-
-    (eval (parse_sql "memcp-tests"
-      (match (readfile "../assets/dashboard.html")
-      (regex "execSQL[(]\"system_statistic\",\"([^\"]*)\",function[(][)][{]loadLogs[(][)]" _ query) query
-      _ (error "dashboard clear action must use the SQL API"))
-      (lambda (db tbl write) (error "access denied"))))
+  scm: "((lambda (tx) (eval (sql_queryplan_bind_tx_calls (parse_sql \"memcp-tests\"\n  (match (readfile \"../assets/dashboard.html\")\n  (regex \"execSQL[(]\\\"system_statistic\\\",\\\"([^\\\"]*)\\\",function[(][)][{]loadLogs[(][)]\" _ query) query\n  _ (error \"dashboard clear action must use the SQL API\"))\n  (lambda (db tbl write) (error \"access denied\")))))) nil)"
   expect:
     error: true
 - name: Create legacy metrics history without errors per second

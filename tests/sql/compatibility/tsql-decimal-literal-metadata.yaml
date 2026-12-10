@@ -1,0 +1,189 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Literal-owned decimal precision without changing numeric carriers or encoding authority
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+setup: []
+test_cases:
+- name: Decimal literal DATALENGTH consumes its actual lexical declaration
+  sql: SELECT DATALENGTH(12.3) AS value
+  expect:
+    rows: 1
+    data:
+    - value: 5
+  critical: true
+  max_time: 5
+- name: Fractional zeros and signed leading-dot literals retain full numeric values
+  sql: SELECT 12.30 AS a,-.50 AS b,00012.3 AS c,7. AS d,DATALENGTH(12.30) AS a_bytes,DATALENGTH(-.50) AS b_bytes,DATALENGTH(00012.3)
+    AS c_bytes,DATALENGTH(7.) AS d_bytes
+  expect:
+    rows: 1
+    data:
+    - a: 12.3
+      b: -0.5
+      c: 12.3
+      d: 7
+      a_bytes: 5
+      b_bytes: 5
+      c_bytes: 5
+      d_bytes: 5
+  critical: true
+  max_time: 5
+- name: Literal precision crosses every existing declared storage tier
+  sql: SELECT DATALENGTH(12345678.1) AS p9,DATALENGTH(123456789.1) AS p10,DATALENGTH(123456789012345678.1) AS p19,DATALENGTH(1234567890123456789.1)
+    AS p20,DATALENGTH(123456789012345678901234567.1) AS p28,DATALENGTH(1234567890123456789012345678.1) AS p29
+  expect:
+    rows: 1
+    data:
+    - p9: 5
+      p10: 9
+      p19: 9
+      p20: 13
+      p28: 13
+      p29: 17
+  critical: true
+  max_time: 5
+- name: Integer and exponent lexical classes retain their original widths and values
+  sql: SELECT 12 AS i,12.3E0 AS f,12E AS empty_exponent,DATALENGTH(12) AS i_bytes,DATALENGTH(12.3E0) AS f_bytes,DATALENGTH(12E)
+    AS e_bytes
+  expect:
+    rows: 1
+    data:
+    - i: 12
+      f: 12.3
+      empty_exponent: 12
+      i_bytes: 4
+      f_bytes: 8
+      e_bytes: 8
+  critical: true
+  max_time: 5
+- name: Declared decimals and NULL retain their complete old width results
+  sql: SELECT DATALENGTH(CAST(12.3 AS DECIMAL(20,2))) AS declared_bytes,DATALENGTH(CAST(NULL AS DECIMAL(20,2))) AS null_bytes,DATALENGTH(NULL)
+    AS untyped_null
+  expect:
+    rows: 1
+    data:
+    - declared_bytes: 13
+      null_bytes: null
+      untyped_null: null
+  critical: true
+  max_time: 5
+- name: Zero literals retain fractional positions without counting leading integral zeros
+  sql: SELECT DATALENGTH(0.00) AS zero_bytes,DATALENGTH(-000.00) AS signed_zero_bytes,DATALENGTH(.000000001) AS p9,DATALENGTH(.0000000001)
+    AS p10
+  expect:
+    rows: 1
+    data:
+    - zero_bytes: 5
+      signed_zero_bytes: 5
+      p9: 5
+      p10: 9
+  critical: true
+  max_time: 5
+- name: TDS decimal literals carry full values and actual precision scale
+  tds:
+    statements:
+    - sql: SELECT 12.3 AS a,12.30 AS b,.3 AS c,0.00 AS d,-000.00 AS e,7. AS f,-12.3 AS g,00012.30 AS h
+      expect:
+        rows: 1
+        data:
+        - a: 12.3
+          b: 12.3
+          c: 0.3
+          d: 0
+          e: 0
+          f: 7
+          g: -12.3
+          h: 12.3
+        column_types:
+        - name: a
+          type: DECIMAL
+          precision: 3
+          scale: 1
+        - name: b
+          type: DECIMAL
+          precision: 4
+          scale: 2
+        - name: c
+          type: DECIMAL
+          precision: 1
+          scale: 1
+        - name: d
+          type: DECIMAL
+          precision: 2
+          scale: 2
+        - name: e
+          type: DECIMAL
+          precision: 2
+          scale: 2
+        - name: f
+          type: DECIMAL
+          precision: 1
+          scale: 0
+        - name: g
+          type: DECIMAL
+          precision: 3
+          scale: 1
+        - name: h
+          type: DECIMAL
+          precision: 4
+          scale: 2
+  critical: true
+  max_time: 5
+- name: Parser nodes preserve original numeric formula and full lexical decimal type
+  scm: |-
+    (begin
+      (define entries (list
+        (list "12.3" 3 1) (list "12.30" 4 2) (list "00012.3" 3 1)
+        (list ".3" 1 1) (list "-.50" 2 2) (list "7." 1 0)
+        (list "0.00" 2 2) (list "-000.00" 2 2)))
+      (reduce entries (lambda (ok entry) (begin
+        (define token (car entry))
+        (and ok (expression_equal? (tsql_number token)
+          (list 'sql_type_expr (simplify token)
+            (list "DECIMAL" (list (cadr entry) (nth entry 2))) nil))))) true))
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Integer and exponent parser full nodes keep their original native formulas
+  scm: |-
+    (begin
+      (define entries (list (list "12" "INT") (list "2147483648" "BIGINT")
+        (list "12.3E0" "FLOAT") (list "12E" "FLOAT") (list "12e+" "FLOAT")))
+      (reduce entries (lambda (ok entry) (begin
+        (define token (car entry))
+        (define numeric_text (regexp_replace token "[eE][+-]?$" "e0"))
+        (define number (if (regexp_test token "^-?[0-9]+$") (tsql_parse_integer token) (simplify numeric_text)))
+        (and ok (expression_equal? (tsql_number token)
+          (list 'sql_type_expr number (cadr entry) nil))))) true))
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Precision beyond the SQL declaration domain stays explicitly unknown
+  scm: |-
+    (begin
+      (define token "12345678901234567890123456789012345678.1")
+      (expression_equal? (tsql_number token)
+        (list 'sql_type_expr (simplify token) "DECIMAL" nil)))
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Strict native codepage primitive and comparison encoder still reject loss
+  scm: |-
+    (begin
+      (define expected "character is not representable in single-byte encoding: windows-1252")
+      (and
+        (try (lambda () (begin (single_byte_encode "漢" "windows-1252" -1) false))
+          (lambda (cause) (and (string? cause) (equal? cause expected))))
+        (try (lambda () (begin (tsql_encode_character "漢" "windows-1252" -1) false))
+          (lambda (cause) (and (string? cause) (equal? cause expected))))))
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+cleanup: []

@@ -1,0 +1,59 @@
+# Copyright (C) 2026 MemCP Contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Window input membership accepts closed lazy predicates and preserves the filtered row domain
+  syntax: tsql
+  isolated: true
+setup:
+- sql: CREATE TABLE conditional_window_input(id INT PRIMARY KEY,part INT,v INT)
+- sql: INSERT INTO conditional_window_input VALUES(1,1,NULL),(2,1,10),(3,2,20),(4,2,NULL),(5,2,20)
+cleanup:
+- sql: DROP TABLE IF EXISTS conditional_window_input
+test_cases:
+- name: Filtered UNION window branches retain their own row numbers
+  sql: SELECT id,rn FROM (SELECT id,ROW_NUMBER() OVER(ORDER BY id) AS rn,N'D' AS kind FROM conditional_window_input WHERE
+    1=0 UNION ALL SELECT id,ROW_NUMBER() OVER(ORDER BY id) AS rn,N'L' AS kind FROM conditional_window_input WHERE id<=2)d
+    WHERE kind=N'L' ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      rn: 1
+    - id: 2
+      rn: 2
+- name: Disjunctive input membership skips the intervening row
+  sql: SELECT id,ROW_NUMBER() OVER(ORDER BY id) AS rn FROM conditional_window_input WHERE id=1 OR id=3 ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      rn: 1
+    - id: 3
+      rn: 2
+- name: Nullable duplicate values retain their full partition row domain
+  sql: SELECT id,part,ROW_NUMBER() OVER(PARTITION BY part ORDER BY id) AS rn FROM conditional_window_input WHERE v IS NULL
+    OR v>=20 ORDER BY id
+  expect:
+    rows: 4
+    data:
+    - id: 1
+      part: 1
+      rn: 1
+    - id: 3
+      part: 2
+      rn: 1
+    - id: 4
+      part: 2
+      rn: 2
+    - id: 5
+      part: 2
+      rn: 3
+- name: Coalesced membership evaluates the current row value
+  sql: SELECT id,ROW_NUMBER() OVER(ORDER BY id) AS rn FROM conditional_window_input WHERE COALESCE(v,0)>=20 ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 3
+      rn: 1
+    - id: 5
+      rn: 2

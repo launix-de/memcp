@@ -3,224 +3,236 @@
 # Executable inventory for every SPARQL 1.1 Update operation family.
 
 metadata:
-  version: "1.0"
-  description: "Complete SPARQL 1.1 Update and graph-management feature matrix"
+  version: '1.0'
+  description: Complete SPARQL 1.1 Update and graph-management feature matrix
   isolated: true
-
 setup: []
-
 test_cases:
-  - name: "SPARQL 1.1 Update 3.1.1 INSERT DATA accepts the default graph"
-    sparql: 'PREFIX ex: <http://spec11-update-insert.example/> INSERT DATA { ex:s ex:p "value" }'
-    expect: {rows: 0}
-
-  - name: "SPARQL 1.1 Update 3.1.1 INSERT DATA default graph is visible"
-    sparql: 'PREFIX ex: <http://spec11-update-insert.example/> SELECT ?o WHERE { ex:s ex:p ?o }'
-    expect: {rows: 1, data: [{"?o": "value"}]}
-
-  - name: "SPARQL 1.1 Update 3.1.2 DELETE DATA is an absent-triple no-op"
-    sparql: 'PREFIX ex: <http://spec11-update-delete.example/> DELETE DATA { ex:absent ex:p "value" }'
-    expect: {rows: 0}
-
-  - name: "SPARQL 1.1 Update 3.1.3 DELETE WHERE shorthand"
-    sparql: 'PREFIX ex: <http://spec11-update-delete-where.example/> INSERT DATA { ex:a ex:p 1 . ex:b ex:p 2 }'
-    expect: {rows: 0}
-
-  - name: "SPARQL 1.1 Update 3.1.3 DELETE WHERE removes every matching solution"
-    sparql: 'PREFIX ex: <http://spec11-update-delete-where.example/> DELETE WHERE { ?s ex:p ?o }'
-    expect: {rows: 0}
-
-  - name: "SPARQL 1.1 Update 3.1.3 DELETE WHERE result is empty"
-    sparql: 'PREFIX ex: <http://spec11-update-delete-where.example/> SELECT ?s WHERE { ?s ex:p ?o }'
-    expect: {rows: 0}
-
-  - name: "SPARQL 1.1 Update 3.1.3 INSERT-only modify"
-    sparql: 'PREFIX ex: <http://spec11-update-insert-where.example/> INSERT DATA { ex:a ex:source "x" }'
-    expect: {rows: 0}
-
-  - name: "SPARQL 1.1 Update 3.1.3 INSERT WHERE instantiates its template"
-    sparql: |
-      PREFIX ex: <http://spec11-update-insert-where.example/>
-      INSERT { ?s ex:target ?value } WHERE { ?s ex:source ?value }
-    expect: {rows: 0}
-
-  - name: "SPARQL 1.1 Update 3.1.3 INSERT WHERE result is visible"
-    sparql: 'PREFIX ex: <http://spec11-update-insert-where.example/> SELECT ?value WHERE { ex:a ex:target ?value }'
-    expect: {rows: 1, data: [{"?value": "x"}]}
-
-  - name: "SPARQL 1.1 Update 3.1.3 DELETE-only modify"
-    sparql: 'PREFIX ex: <http://spec11-update-delete-only.example/> INSERT DATA { ex:a ex:state "old" }'
-    expect: {rows: 0}
-
-  - name: "SPARQL 1.1 Update 3.1.3 DELETE template without INSERT"
-    sparql: 'PREFIX ex: <http://spec11-update-delete-only.example/> DELETE { ?s ex:state ?state } WHERE { ?s ex:state ?state }'
-    expect: {rows: 0}
-
-  - name: "SPARQL 1.1 Update 3.1.3 WITH selects the modify graph"
-    sparql: 'PREFIX ex: <http://spec11-update-with.example/> INSERT DATA { GRAPH ex:g { ex:a ex:state "old" } }'
-    expect: {rows: 0}
-
-  - name: "SPARQL 1.1 Update 3.1.3 WITH applies DELETE INSERT to one graph"
-    sparql: |
-      PREFIX ex: <http://spec11-update-with.example/>
-      WITH ex:g
-      DELETE { ?s ex:state ?old }
-      INSERT { ?s ex:state "new" }
-      WHERE { ?s ex:state ?old }
-    expect: {rows: 0}
-
-  - name: "SPARQL 1.1 Update 3.1.3 USING supplies the default query dataset"
-    sparql: |
-      PREFIX ex: <http://spec11-update-using.example/>
-      INSERT DATA { GRAPH ex:source { ex:a ex:value "x" } }
-    expect: {rows: 0}
-
-  - name: "SPARQL 1.1 Update 3.1.3 USING reads one graph into a default target"
-    sparql: |
-      PREFIX ex: <http://spec11-update-using.example/>
-      INSERT { ?s ex:copied ?value }
-      USING ex:source
-      WHERE { ?s ex:value ?value }
-    expect: {rows: 0}
-
-  - name: "SPARQL 1.1 Update 3.1.3 USING NAMED supplies named query graphs"
-    sparql: |
-      PREFIX ex: <http://spec11-update-using.example/>
-      INSERT { ?s ex:namedCopy ?value }
-      USING NAMED ex:source
-      WHERE { GRAPH ex:source { ?s ex:value ?value } }
-    expect: {rows: 0}
-
-  - name: "SPARQL 1.1 Update 3.2.1 LOAD SILENT suppresses retrieval failure"
-    sparql: 'LOAD SILENT <http://127.0.0.1:1/spec11-unreachable.ttl>'
-    expect: {rows: 0}
-
-  - name: "SPARQL 1.1 Update 3.2.2 CLEAR DEFAULT"
-    sparql: 'CLEAR DEFAULT'
-    expect: {rows: 0}
-
-  - name: "SPARQL 1.1 Update 3.2.2 CLEAR NAMED"
-    sparql: 'CLEAR NAMED'
-    expect: {rows: 0}
-
-  - name: "SPARQL 1.1 Update 3.2.2 CLEAR ALL"
-    sparql: 'CLEAR ALL'
-    expect: {rows: 0}
-
-  - name: "SPARQL 1.1 Update 3.2.3 CREATE records an empty graph"
-    sparql: 'CREATE GRAPH <http://spec11-update-create.example/empty>'
-    expect: {rows: 0}
-
-  - name: "SPARQL 1.1 Update 3.2.3 duplicate CREATE reports an error"
-    sparql: 'CREATE GRAPH <http://spec11-update-create.example/empty>'
-    expect: {error: true}
-
-  - name: "SPARQL 1.1 Update 3.2.3 CREATE SILENT suppresses duplicate error"
-    sparql: 'CREATE SILENT GRAPH <http://spec11-update-create.example/empty>'
-    expect: {rows: 0}
-
-  - name: "SPARQL 1.1 Update 3.2.4 DROP DEFAULT"
-    sparql: 'DROP DEFAULT'
-    expect: {rows: 0}
-
-  - name: "SPARQL 1.1 Update 3.2.4 DROP NAMED"
-    sparql: 'DROP NAMED'
-    expect: {rows: 0}
-
-  - name: "SPARQL 1.1 Update 3.2.4 DROP ALL"
-    sparql: 'DROP ALL'
-    expect: {rows: 0}
-
-  - name: "SPARQL 1.1 Update 3.2.5 COPY graph setup"
-    sparql: 'PREFIX ex: <http://spec11-update-copy.example/> INSERT DATA { GRAPH ex:source { ex:s ex:p ex:o } }'
-    expect: {rows: 0}
-
-  - name: "SPARQL 1.1 Update 3.2.5 COPY replaces destination graph"
-    sparql: 'PREFIX ex: <http://spec11-update-copy.example/> COPY GRAPH ex:source TO GRAPH ex:copy'
-    expect: {rows: 0}
-
-  - name: "SPARQL 1.1 Update 3.2.5 MOVE transfers and clears source graph"
-    sparql: 'PREFIX ex: <http://spec11-update-copy.example/> MOVE GRAPH ex:copy TO GRAPH ex:moved'
-    expect: {rows: 0}
-
-  - name: "SPARQL 1.1 Update 3.2.5 ADD merges source into destination"
-    sparql: 'PREFIX ex: <http://spec11-update-copy.example/> ADD GRAPH ex:moved TO DEFAULT'
-    expect: {rows: 0}
-
-  - name: "SPARQL 1.1 Update 3.2.5 graph transfer result is visible"
-    sparql: 'PREFIX ex: <http://spec11-update-copy.example/> ASK WHERE { ex:s ex:p ex:o }'
-    expect: {rows: 1, data: [{"?ask": true}]}
-
-  - name: "SPARQL 1.1 Update 3.2 update request executes operations in order"
-    sparql: |
-      PREFIX ex: <http://spec11-update-sequence.example/>
-      INSERT DATA { ex:s ex:p "old" } ;
-      DELETE DATA { ex:s ex:p "old" } ;
-      INSERT DATA { ex:s ex:p "new" }
-    expect: {rows: 0}
-
-  - name: "SPARQL 1.1 Update blank nodes in INSERT templates are fresh per solution"
-    sparql: 'PREFIX ex: <http://spec11-update-bnode.example/> INSERT DATA { ex:a ex:value "A" . ex:b ex:value "B" }'
-    expect: {rows: 0}
-
-  - name: "SPARQL 1.1 Update allocates one template blank node per solution"
-    sparql: |
-      PREFIX ex: <http://spec11-update-bnode.example/>
-      INSERT { ?s ex:generated [ ex:copy ?value ] } WHERE { ?s ex:value ?value }
-    expect: {rows: 0}
-
-  - name: "SPARQL 1.1 Update template blank nodes remain distinct"
-    sparql: |
-      PREFIX ex: <http://spec11-update-bnode.example/>
-      SELECT (COUNT(DISTINCT ?node) AS ?count) WHERE { ?s ex:generated ?node }
-    expect: {rows: 1, data: [{"?count": 2}]}
-
-  - name: "Compiled template reuse starts with two complete source values"
-    sparql: |
-      PREFIX ex: <http://elapsed-template-reuse.example/>
-      INSERT DATA { ex:a ex:value "A" . ex:b ex:value "B" }
-    expect: {rows: 0}
-
-  - name: "Template blank nodes retain linked values when one compiled update is reused"
-    scm: |
-      (begin
-        (define session (newsession))
-        (define operation (sql_queryplan_compile_formula nil
-          (parse_sparql "memcp-tests"
-            "PREFIX ex: <http://elapsed-template-reuse.example/> INSERT { ?s ex:generated [ ex:copy ?value ] } WHERE { ?s ex:value ?value }"
-            nil session nil)))
-        (operation session nil (lambda args true) (lambda args true))
-        (operation session nil (lambda args true) (lambda args true))
-        true)
-    expect: {result: true}
-
-  - name: "Reused template invocations allocate distinct nodes with complete linked values"
-    sparql: |
-      PREFIX ex: <http://elapsed-template-reuse.example/>
-      SELECT ?value (COUNT(DISTINCT ?node) AS ?count)
-      WHERE { ?s ex:generated ?node . ?node ex:copy ?value }
-      GROUP BY ?value ORDER BY ?value
-    expect:
-      rows: 2
-      data: [{"?value": "A", "?count": 2}, {"?value": "B", "?count": 2}]
-
-  - name: "Template-generated RDF identities survive a new process clock origin"
-    action: restart
-
-  - name: "A new invocation after restart preserves earlier generated nodes"
-    sparql: |
-      PREFIX ex: <http://elapsed-template-reuse.example/>
-      INSERT { ?s ex:generated [ ex:copy ?value ] } WHERE { ?s ex:value ?value }
-    expect: {rows: 0}
-
-  - name: "Restarted template invocations retain all three linked identities per value"
-    sparql: |
-      PREFIX ex: <http://elapsed-template-reuse.example/>
-      SELECT ?value (COUNT(DISTINCT ?node) AS ?count)
-      WHERE { ?s ex:generated ?node . ?node ex:copy ?value }
-      GROUP BY ?value ORDER BY ?value
-    expect:
-      rows: 2
-      data: [{"?value": "A", "?count": 3}, {"?value": "B", "?count": 3}]
-
+- name: SPARQL 1.1 Update 3.1.1 INSERT DATA accepts the default graph
+  sparql: 'PREFIX ex: <http://spec11-update-insert.example/> INSERT DATA { ex:s ex:p "value" }'
+  expect:
+    rows: 0
+- name: SPARQL 1.1 Update 3.1.1 INSERT DATA default graph is visible
+  sparql: 'PREFIX ex: <http://spec11-update-insert.example/> SELECT ?o WHERE { ex:s ex:p ?o }'
+  expect:
+    rows: 1
+    data:
+    - ?o: value
+- name: SPARQL 1.1 Update 3.1.2 DELETE DATA is an absent-triple no-op
+  sparql: 'PREFIX ex: <http://spec11-update-delete.example/> DELETE DATA { ex:absent ex:p "value" }'
+  expect:
+    rows: 0
+- name: SPARQL 1.1 Update 3.1.3 DELETE WHERE shorthand
+  sparql: 'PREFIX ex: <http://spec11-update-delete-where.example/> INSERT DATA { ex:a ex:p 1 . ex:b ex:p 2 }'
+  expect:
+    rows: 0
+- name: SPARQL 1.1 Update 3.1.3 DELETE WHERE removes every matching solution
+  sparql: 'PREFIX ex: <http://spec11-update-delete-where.example/> DELETE WHERE { ?s ex:p ?o }'
+  expect:
+    rows: 0
+- name: SPARQL 1.1 Update 3.1.3 DELETE WHERE result is empty
+  sparql: 'PREFIX ex: <http://spec11-update-delete-where.example/> SELECT ?s WHERE { ?s ex:p ?o }'
+  expect:
+    rows: 0
+- name: SPARQL 1.1 Update 3.1.3 INSERT-only modify
+  sparql: 'PREFIX ex: <http://spec11-update-insert-where.example/> INSERT DATA { ex:a ex:source "x" }'
+  expect:
+    rows: 0
+- name: SPARQL 1.1 Update 3.1.3 INSERT WHERE instantiates its template
+  sparql: |
+    PREFIX ex: <http://spec11-update-insert-where.example/>
+    INSERT { ?s ex:target ?value } WHERE { ?s ex:source ?value }
+  expect:
+    rows: 0
+- name: SPARQL 1.1 Update 3.1.3 INSERT WHERE result is visible
+  sparql: 'PREFIX ex: <http://spec11-update-insert-where.example/> SELECT ?value WHERE { ex:a ex:target ?value }'
+  expect:
+    rows: 1
+    data:
+    - ?value: x
+- name: SPARQL 1.1 Update 3.1.3 DELETE-only modify
+  sparql: 'PREFIX ex: <http://spec11-update-delete-only.example/> INSERT DATA { ex:a ex:state "old" }'
+  expect:
+    rows: 0
+- name: SPARQL 1.1 Update 3.1.3 DELETE template without INSERT
+  sparql: 'PREFIX ex: <http://spec11-update-delete-only.example/> DELETE { ?s ex:state ?state } WHERE { ?s ex:state ?state
+    }'
+  expect:
+    rows: 0
+- name: SPARQL 1.1 Update 3.1.3 WITH selects the modify graph
+  sparql: 'PREFIX ex: <http://spec11-update-with.example/> INSERT DATA { GRAPH ex:g { ex:a ex:state "old" } }'
+  expect:
+    rows: 0
+- name: SPARQL 1.1 Update 3.1.3 WITH applies DELETE INSERT to one graph
+  sparql: |
+    PREFIX ex: <http://spec11-update-with.example/>
+    WITH ex:g
+    DELETE { ?s ex:state ?old }
+    INSERT { ?s ex:state "new" }
+    WHERE { ?s ex:state ?old }
+  expect:
+    rows: 0
+- name: SPARQL 1.1 Update 3.1.3 USING supplies the default query dataset
+  sparql: |
+    PREFIX ex: <http://spec11-update-using.example/>
+    INSERT DATA { GRAPH ex:source { ex:a ex:value "x" } }
+  expect:
+    rows: 0
+- name: SPARQL 1.1 Update 3.1.3 USING reads one graph into a default target
+  sparql: |
+    PREFIX ex: <http://spec11-update-using.example/>
+    INSERT { ?s ex:copied ?value }
+    USING ex:source
+    WHERE { ?s ex:value ?value }
+  expect:
+    rows: 0
+- name: SPARQL 1.1 Update 3.1.3 USING NAMED supplies named query graphs
+  sparql: |
+    PREFIX ex: <http://spec11-update-using.example/>
+    INSERT { ?s ex:namedCopy ?value }
+    USING NAMED ex:source
+    WHERE { GRAPH ex:source { ?s ex:value ?value } }
+  expect:
+    rows: 0
+- name: SPARQL 1.1 Update 3.2.1 LOAD SILENT suppresses retrieval failure
+  sparql: LOAD SILENT <http://127.0.0.1:1/spec11-unreachable.ttl>
+  expect:
+    rows: 0
+- name: SPARQL 1.1 Update 3.2.2 CLEAR DEFAULT
+  sparql: CLEAR DEFAULT
+  expect:
+    rows: 0
+- name: SPARQL 1.1 Update 3.2.2 CLEAR NAMED
+  sparql: CLEAR NAMED
+  expect:
+    rows: 0
+- name: SPARQL 1.1 Update 3.2.2 CLEAR ALL
+  sparql: CLEAR ALL
+  expect:
+    rows: 0
+- name: SPARQL 1.1 Update 3.2.3 CREATE records an empty graph
+  sparql: CREATE GRAPH <http://spec11-update-create.example/empty>
+  expect:
+    rows: 0
+- name: SPARQL 1.1 Update 3.2.3 duplicate CREATE reports an error
+  sparql: CREATE GRAPH <http://spec11-update-create.example/empty>
+  expect:
+    error: true
+- name: SPARQL 1.1 Update 3.2.3 CREATE SILENT suppresses duplicate error
+  sparql: CREATE SILENT GRAPH <http://spec11-update-create.example/empty>
+  expect:
+    rows: 0
+- name: SPARQL 1.1 Update 3.2.4 DROP DEFAULT
+  sparql: DROP DEFAULT
+  expect:
+    rows: 0
+- name: SPARQL 1.1 Update 3.2.4 DROP NAMED
+  sparql: DROP NAMED
+  expect:
+    rows: 0
+- name: SPARQL 1.1 Update 3.2.4 DROP ALL
+  sparql: DROP ALL
+  expect:
+    rows: 0
+- name: SPARQL 1.1 Update 3.2.5 COPY graph setup
+  sparql: 'PREFIX ex: <http://spec11-update-copy.example/> INSERT DATA { GRAPH ex:source { ex:s ex:p ex:o } }'
+  expect:
+    rows: 0
+- name: SPARQL 1.1 Update 3.2.5 COPY replaces destination graph
+  sparql: 'PREFIX ex: <http://spec11-update-copy.example/> COPY GRAPH ex:source TO GRAPH ex:copy'
+  expect:
+    rows: 0
+- name: SPARQL 1.1 Update 3.2.5 MOVE transfers and clears source graph
+  sparql: 'PREFIX ex: <http://spec11-update-copy.example/> MOVE GRAPH ex:copy TO GRAPH ex:moved'
+  expect:
+    rows: 0
+- name: SPARQL 1.1 Update 3.2.5 ADD merges source into destination
+  sparql: 'PREFIX ex: <http://spec11-update-copy.example/> ADD GRAPH ex:moved TO DEFAULT'
+  expect:
+    rows: 0
+- name: SPARQL 1.1 Update 3.2.5 graph transfer result is visible
+  sparql: 'PREFIX ex: <http://spec11-update-copy.example/> ASK WHERE { ex:s ex:p ex:o }'
+  expect:
+    rows: 1
+    data:
+    - ?ask: true
+- name: SPARQL 1.1 Update 3.2 update request executes operations in order
+  sparql: |
+    PREFIX ex: <http://spec11-update-sequence.example/>
+    INSERT DATA { ex:s ex:p "old" } ;
+    DELETE DATA { ex:s ex:p "old" } ;
+    INSERT DATA { ex:s ex:p "new" }
+  expect:
+    rows: 0
+- name: SPARQL 1.1 Update blank nodes in INSERT templates are fresh per solution
+  sparql: 'PREFIX ex: <http://spec11-update-bnode.example/> INSERT DATA { ex:a ex:value "A" . ex:b ex:value "B" }'
+  expect:
+    rows: 0
+- name: SPARQL 1.1 Update allocates one template blank node per solution
+  sparql: |
+    PREFIX ex: <http://spec11-update-bnode.example/>
+    INSERT { ?s ex:generated [ ex:copy ?value ] } WHERE { ?s ex:value ?value }
+  expect:
+    rows: 0
+- name: SPARQL 1.1 Update template blank nodes remain distinct
+  sparql: |
+    PREFIX ex: <http://spec11-update-bnode.example/>
+    SELECT (COUNT(DISTINCT ?node) AS ?count) WHERE { ?s ex:generated ?node }
+  expect:
+    rows: 1
+    data:
+    - ?count: 2
+- name: Compiled template reuse starts with two complete source values
+  sparql: |
+    PREFIX ex: <http://elapsed-template-reuse.example/>
+    INSERT DATA { ex:a ex:value "A" . ex:b ex:value "B" }
+  expect:
+    rows: 0
+- name: Template blank nodes retain linked values when one compiled update is reused
+  scm: |
+    (begin
+      (define session (newsession))
+      (define operation (sql_queryplan_compile_formula nil
+        (parse_sparql "memcp-tests"
+          "PREFIX ex: <http://elapsed-template-reuse.example/> INSERT { ?s ex:generated [ ex:copy ?value ] } WHERE { ?s ex:value ?value }"
+          nil session nil) (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))
+      (operation session nil (lambda args true) (lambda args true))
+      (operation session nil (lambda args true) (lambda args true))
+      true)
+  expect:
+    result: true
+- name: Reused template invocations allocate distinct nodes with complete linked values
+  sparql: |
+    PREFIX ex: <http://elapsed-template-reuse.example/>
+    SELECT ?value (COUNT(DISTINCT ?node) AS ?count)
+    WHERE { ?s ex:generated ?node . ?node ex:copy ?value }
+    GROUP BY ?value ORDER BY ?value
+  expect:
+    rows: 2
+    data:
+    - ?value: A
+      ?count: 2
+    - ?value: B
+      ?count: 2
+- name: Template-generated RDF identities survive a new process clock origin
+  action: restart
+- name: A new invocation after restart preserves earlier generated nodes
+  sparql: |
+    PREFIX ex: <http://elapsed-template-reuse.example/>
+    INSERT { ?s ex:generated [ ex:copy ?value ] } WHERE { ?s ex:value ?value }
+  expect:
+    rows: 0
+- name: Restarted template invocations retain all three linked identities per value
+  sparql: |
+    PREFIX ex: <http://elapsed-template-reuse.example/>
+    SELECT ?value (COUNT(DISTINCT ?node) AS ?count)
+    WHERE { ?s ex:generated ?node . ?node ex:copy ?value }
+    GROUP BY ?value ORDER BY ?value
+  expect:
+    rows: 2
+    data:
+    - ?value: A
+      ?count: 3
+    - ?value: B
+      ?count: 3
 cleanup: []

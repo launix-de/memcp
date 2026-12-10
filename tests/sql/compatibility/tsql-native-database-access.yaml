@@ -1,0 +1,567 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  requires_tds: true
+  isolated: true
+  description: TSQL compatibility rights derive only from real native database membership
+setup:
+- scm: (eval (parse_sql "memcp-tests" "CREATE USER native_db_member IDENTIFIED BY 'pw'" nil))
+- scm: (eval (parse_sql "memcp-tests" "CREATE USER native_db_outsider IDENTIFIED BY 'pw'" nil))
+- scm: (eval (parse_sql "memcp-tests" "GRANT ALL ON `memcp-tests`.* TO native_db_member" nil))
+- sql: CREATE TABLE native_db_rights_rows(id INT PRIMARY KEY,value INT)
+- sql: INSERT native_db_rights_rows VALUES(1,10)
+cleanup:
+- sql: DROP TABLE IF EXISTS native_db_rights_rows
+- sql: DROP TABLE IF EXISTS native_db_rights_created
+- sql: DROP DATABASE IF EXISTS native_db_forbidden
+- scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS native_db_member" nil))
+- scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS native_db_outsider" nil))
+test_cases:
+- name: Native database membership admits every database action without granular grants
+  scm: "(and (reduce '(\"CONNECT\" \"SELECT\" \"INSERT\" \"UPDATE\" \"DELETE\" \"ALTER\" \"CREATE TABLE\" \"CREATE VIEW\"\n\
+    \  \"CREATE PROCEDURE\" \"REFERENCES\" \"BACKUP DATABASE\" \"CONTROL\" \"ALTER DATABASE\")\n  (lambda (allowed action)\
+    \ (and allowed (tsql_permission? \"native_db_member\" \"memcp-tests\" action))) true)\n  (not (tsql_permission? \"native_db_member\"\
+    \ \"memcp-tests\" \"NATIVE ADMIN\"))\n  (not (tsql_permission? \"native_db_member\" \"system\" \"SELECT\"))\n  (not (tsql_permission?\
+    \ \"native_db_outsider\" \"memcp-tests\" \"CONNECT\")))\n"
+  expect:
+    result: true
+- name: Native member reads existing rows
+  username: native_db_member
+  password: pw
+  sql: SELECT value FROM native_db_rights_rows
+  expect:
+    data:
+    - value: 10
+- name: Native member inserts without a separate INSERT grant
+  username: native_db_member
+  password: pw
+  sql: INSERT native_db_rights_rows VALUES(2,20)
+- name: Native member updates without a separate UPDATE grant
+  username: native_db_member
+  password: pw
+  sql: UPDATE native_db_rights_rows SET value=21 WHERE id=2
+- name: Native member deletes without a separate DELETE grant
+  username: native_db_member
+  password: pw
+  sql: DELETE FROM native_db_rights_rows WHERE id=2
+- name: Native member creates and alters database objects
+  username: native_db_member
+  password: pw
+  sql: CREATE TABLE native_db_rights_created(id INT); ALTER TABLE native_db_rights_created ADD extra INT
+- name: A database member does not obtain server account creation
+  username: native_db_member
+  password: pw
+  sql: CREATE DATABASE native_db_forbidden
+  expect:
+    error: true
+    contains: access denied
+- name: Native member retains its actual database principal name
+  username: native_db_member
+  password: pw
+  sql: SELECT USER_NAME() AS name
+  expect:
+    data:
+    - name: native_db_member
+- name: Security request is explicitly unsupported (original 9, request 1)
+  sql: GRANT SELECT ON dbo.missing TO missing
+  expect:
+    error: true
+    contains: not supported
+- name: Security request is explicitly unsupported (original 9, request 2)
+  sql: DENY UPDATE ON OBJECT::dbo.missing TO missing
+  expect:
+    error: true
+    contains: not supported
+- name: Security request is explicitly unsupported (original 9, request 3)
+  sql: REVOKE ALL PRIVILEGES FROM missing
+  expect:
+    error: true
+    contains: not supported
+- name: Security request is explicitly unsupported (original 10, request 1)
+  sql: GRANT SELECT(value) ON dbo.native_db_rights_rows TO missing
+  expect:
+    error: true
+    contains: not supported
+- name: Security request is explicitly unsupported (original 10, request 2)
+  sql: DENY CONTROL ON SCHEMA::dbo TO public
+  expect:
+    error: true
+    contains: not supported
+- name: A real PUBLIC grant commits while unsupported named mutations remain errors
+  tds:
+    statements:
+    - sql: USE native_permission_commit_probe
+    - sql: BEGIN TRANSACTION
+      expect: {}
+    - sql: GRANT ALL TO public
+      expect:
+        affected_rows: 0
+    - sql: DENY SELECT TO native_db_member
+      expect:
+        error: true
+        contains:
+        - not supported
+    - sql: REVOKE CONTROL FROM native_db_member
+      expect:
+        error: true
+        contains:
+        - not supported
+    - sql: COMMIT TRANSACTION
+      expect: {}
+    - sql: SELECT permission_name,[type],grantee_principal_id,grantor_principal_id,state_desc FROM sys.database_permissions
+        WHERE class=0 AND grantee_principal_id=0 ORDER BY permission_name
+      expect:
+        rows: 8
+        data:
+        - permission_name: BACKUP DATABASE
+          type: BADB
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          state_desc: GRANT
+        - permission_name: BACKUP LOG
+          type: BALO
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          state_desc: GRANT
+        - permission_name: CREATE DEFAULT
+          type: CRDF
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          state_desc: GRANT
+        - permission_name: CREATE FUNCTION
+          type: CRFN
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          state_desc: GRANT
+        - permission_name: CREATE PROCEDURE
+          type: CRPR
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          state_desc: GRANT
+        - permission_name: CREATE RULE
+          type: CRRU
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          state_desc: GRANT
+        - permission_name: CREATE TABLE
+          type: CRTB
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          state_desc: GRANT
+        - permission_name: CREATE VIEW
+          type: CRVW
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+          state_desc: GRANT
+  setup:
+  - sql: DROP DATABASE IF EXISTS native_permission_commit_probe
+  - sql: CREATE DATABASE native_permission_commit_probe
+  cleanup:
+  - sql: DROP DATABASE IF EXISTS native_permission_commit_probe
+- name: Security request is explicitly unsupported (original 12, request 1)
+  username: native_db_member
+  password: pw
+  sql: GRANT CONTROL SERVER TO missing WITH GRANT OPTION
+  expect:
+    error: true
+    contains: not supported
+- name: Security request is explicitly unsupported (original 12, request 2)
+  username: native_db_member
+  password: pw
+  sql: DENY ALTER ANY LOGIN TO public
+  expect:
+    error: true
+    contains: not supported
+- name: Revoke and deny requests do not remove real native membership
+  username: native_db_member
+  password: pw
+  sql: SELECT value FROM native_db_rights_rows
+  expect:
+    data:
+    - value: 10
+- name: Security request is explicitly unsupported (original 14, request 1)
+  sql: GRANT CONNECT,SELECT,CONTROL TO native_db_outsider
+  expect:
+    error: true
+    contains: not supported
+- name: An outsider remains unable to connect after rejected grants
+  username: native_db_outsider
+  password: pw
+  sql: SELECT 1 AS value
+  expect:
+    error: true
+    contains: access denied
+- name: Native access rows remain the only persisted membership
+  sql: SELECT username FROM system.access WHERE [database]='memcp-tests' AND username IN('native_db_member','native_db_outsider')
+  expect:
+    rows: 1
+    data:
+    - username: native_db_member
+- name: Security request is explicitly unsupported (original 17, request 1)
+  sql: EXEC sp_changedbowner N'native_db_unknown_owner'
+  expect:
+    error: true
+    contains: not supported
+- name: Member principal remains unchanged after rejected ownership requests
+  username: native_db_member
+  password: pw
+  sql: SELECT USER_NAME() AS name
+  expect:
+    data:
+    - name: native_db_member
+- name: Metadata is visible throughout an accessible native database
+  username: native_db_member
+  password: pw
+  sql: EXEC sp_columns @table_name=N'native_db_rights_rows'
+  expect:
+    rows: 2
+- name: Metadata does not expose a database without native access
+  username: native_db_member
+  password: pw
+  sql: SELECT column_name FROM information_schema.columns WHERE table_catalog=N'system' AND table_name=N'user'
+  expect:
+    rows: 0
+- name: No obsolete per-frontend action or owner catalogs are bootstrapped
+  scm: (filter (show "system") (lambda (name) (has? '("tsql_database_permissions" "tsql_database_owners") name)))
+  expect:
+    result: []
+- name: Real TDS errors retain the native database authority
+  tds:
+    username: native_db_member
+    password: pw
+    statements:
+    - sql: DENY SELECT ON dbo.native_db_rights_rows TO native_db_member
+      expect:
+        error: true
+        contains:
+        - not supported
+    - sql: SELECT value FROM native_db_rights_rows
+      expect:
+        data:
+        - value: 10
+    - sql: REVOKE GRANT OPTION FOR SELECT ON dbo.missing FROM missing CASCADE
+      expect:
+        error: true
+        contains:
+        - not supported
+- name: MySQL database members can ensure their existing database without creating one
+  syntax: mysql
+  username: native_db_member
+  password: pw
+  sql: CREATE DATABASE IF NOT EXISTS `memcp-tests`
+  expect: {}
+- name: MySQL SCHEMA and charset forms share existing database admission
+  syntax: mysql
+  username: native_db_member
+  password: pw
+  sql: CREATE SCHEMA IF NOT EXISTS `memcp-tests` DEFAULT CHARACTER SET utf8mb4
+  expect: {}
+- name: PostgreSQL existing SCHEMA admission uses the same database owner
+  syntax: postgresql
+  username: native_db_member
+  password: pw
+  sql: CREATE SCHEMA IF NOT EXISTS "memcp-tests"
+  expect: {}
+- name: PostgreSQL plain CREATE DATABASE still requires an administrator
+  syntax: postgresql
+  username: native_db_member
+  password: pw
+  sql: CREATE DATABASE native_db_forbidden
+  expect:
+    error: true
+    contains: access denied
+- name: TSQL database members can ensure their existing database
+  username: native_db_member
+  password: pw
+  sql: CREATE DATABASE IF NOT EXISTS [memcp-tests]
+  expect: {}
+- name: Existing database access never admits plain CREATE DATABASE
+  syntax: mysql
+  username: native_db_member
+  password: pw
+  sql: CREATE DATABASE `memcp-tests`
+  expect:
+    error: true
+    contains: access denied
+- name: Existing database access cannot create a missing database with IF NOT EXISTS
+  username: native_db_member
+  password: pw
+  sql: CREATE DATABASE IF NOT EXISTS native_db_forbidden
+  expect:
+    error: true
+    contains: access denied
+- name: Membership in another database cannot ensure an inaccessible existing database
+  syntax: mysql
+  username: native_db_member
+  password: pw
+  sql: CREATE DATABASE IF NOT EXISTS system
+  expect:
+    error: true
+    contains: access denied
+- name: Existing database no-ops preserve native rows and do not create missing databases
+  sql: SELECT value FROM native_db_rights_rows WHERE id=1
+  expect:
+    rows: 1
+    data:
+    - value: 10
+- name: Rejected client creation has no namespace or native membership effect
+  scm: "(and (nil? (show \"native_db_forbidden\"))\n  (expression_equal? (scan_lookup nil (table \"system\" false \"access\"\
+    \ false nil)\n    (list 371635467059200 (scan_boundary \"equal\" \"username\" 0 0 true true \"\" false)\n      (scan_boundary\
+    \ \"equal\" \"database\" 1 1 true true \"\" false))\n    '(\"native_db_member\" \"native_db_forbidden\")) false))\n"
+  expect:
+    result: true
+- name: Real TDS creation admission preserves member access without server authority
+  tds:
+    username: native_db_member
+    password: pw
+    statements:
+    - sql: CREATE DATABASE IF NOT EXISTS [memcp-tests]
+    - sql: CREATE DATABASE IF NOT EXISTS native_db_forbidden
+      expect:
+        error: true
+        contains:
+        - access denied
+    - sql: SELECT value FROM native_db_rights_rows WHERE id=1
+      expect:
+        rows: 1
+        data:
+        - value: 10
+- name: A held CREATE formula observes native revocation and later regrant
+  scm: "(begin\n  (define runtime (newsession))\n  (runtime \"username\" \"native_db_member\")\n  (define held (cached_parse\
+    \ (newcachemap) \"sql\" (list parse_sql) \"memcp-tests\"\n    \"CREATE DATABASE IF NOT EXISTS `memcp-tests`\" (list (quote\
+    \ sql-policy-for) \"native_db_member\")\n    \"native_db_member\" runtime false nil))\n  (define invoke (lambda () (sql_execute_formula\
+    \ runtime nil held\n    (lambda (_row) nil) (lambda (_fields) nil) (list))))\n  (invoke)\n  (eval (parse_sql \"memcp-tests\"\
+    \ \"REVOKE ALL ON `memcp-tests`.* FROM native_db_member\" nil))\n  (define denied (try (lambda () (begin (invoke) false))\n\
+    \    (lambda (failure) (strlike (string failure) \"%access denied%\"))))\n  (eval (parse_sql \"memcp-tests\" \"GRANT ALL\
+    \ ON `memcp-tests`.* TO native_db_member\" nil))\n  (and denied (expression_equal? (invoke) false)))\n"
+  expect:
+    result: true
+- name: A held CREATE formula cannot inherit a replacement login incarnation
+  cleanup:
+  - scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS native_db_create_replaced" nil))
+  scm: "(begin\n  (eval (parse_sql \"memcp-tests\" \"CREATE USER native_db_create_replaced IDENTIFIED BY 'pw'\" nil))\n  (eval\
+    \ (parse_sql \"memcp-tests\" \"GRANT ALL ON `memcp-tests`.* TO native_db_create_replaced\" nil))\n  (define held (parse_sql\
+    \ \"memcp-tests\" \"CREATE DATABASE IF NOT EXISTS `memcp-tests`\"\n    (sql_policy \"native_db_create_replaced\")))\n\
+    \  (eval (parse_sql \"memcp-tests\" \"DROP USER native_db_create_replaced\" nil))\n  (eval (parse_sql \"memcp-tests\"\
+    \ \"CREATE USER native_db_create_replaced IDENTIFIED BY 'pw'\" nil))\n  (eval (parse_sql \"memcp-tests\" \"GRANT ALL ON\
+    \ `memcp-tests`.* TO native_db_create_replaced\" nil))\n  (define denied (try (lambda () (begin (eval held) false))\n\
+    \    (lambda (failure) (strlike (string failure) \"%identity changed%\"))))\n  (and denied (expression_equal? (eval (parse_sql\
+    \ \"memcp-tests\"\n    \"CREATE DATABASE IF NOT EXISTS `memcp-tests`\" (sql_policy \"native_db_create_replaced\"))) false)))\n"
+  expect:
+    result: true
+- name: A namespace dropped after admission is never recreated by a held member CREATE
+  cleanup:
+  - sql: DROP DATABASE IF EXISTS native_db_create_transient
+  scm: "(begin\n  (createdatabase \"native_db_create_transient\" false)\n  (eval (parse_sql \"memcp-tests\" \"GRANT ALL ON\
+    \ native_db_create_transient.* TO native_db_member\" nil))\n  (define runtime (newsession))\n  (runtime \"username\" \"\
+    native_db_member\")\n  (define held (cached_parse (newcachemap) \"sql\" (list parse_sql) \"memcp-tests\"\n    \"CREATE\
+    \ DATABASE IF NOT EXISTS native_db_create_transient\" (list (quote sql-policy-for) \"native_db_member\")\n    \"native_db_member\"\
+    \ runtime false nil))\n  (define invoke (lambda () (sql_execute_formula runtime nil held\n    (lambda (_row) nil) (lambda\
+    \ (_fields) nil) (list))))\n  (invoke)\n  (dropdatabase \"native_db_create_transient\" false)\n  (define denied (try (lambda\
+    \ () (begin (invoke) false))\n    (lambda (failure) (strlike (string failure) \"%access denied%\"))))\n  (and denied (nil?\
+    \ (show \"native_db_create_transient\"))))\n"
+  expect:
+    result: true
+- name: SQL and MySQL cache separates replacement logins while retaining old session identity
+  cleanup:
+  - scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS native_db_cache_sql" nil))
+  scm: "(begin\n  (define username \"native_db_cache_sql\")\n  (define create (lambda () (begin\n    (eval (parse_sql \"memcp-tests\"\
+    \ (concat \"CREATE USER \" username \" IDENTIFIED BY 'pw'\") nil))\n    (eval (parse_sql \"memcp-tests\" (concat \"GRANT\
+    \ ALL ON `memcp-tests`.* TO \" username) nil)))))\n  (define authenticate (lambda (runtime) (begin\n    (define account\
+    \ (sql_authenticate_account username \"pw\"))\n    (if account true (error \"test login authentication failed\"))\n  \
+    \  (sql_session_actor runtime username (account \"principal_id\")))))\n  (define cache (newcachemap))\n  (define query\
+    \ \"CREATE DATABASE IF NOT EXISTS `memcp-tests`\")\n  (define compile (lambda (runtime text) (cached_parse cache \"sql\"\
+    \ (list parse_sql)\n    \"memcp-tests\" text (list (quote sql-policy-for) username) username runtime false nil)))\n  (define\
+    \ invoke (lambda (runtime formula) (sql_execute_formula runtime nil formula\n    (lambda (_row) nil) (lambda (_fields)\
+    \ nil) (list))))\n  (create)\n  (define old_session (newsession))\n  (define old_actor (authenticate old_session))\n \
+    \ (define held (compile old_session query))\n  (invoke old_session held)\n  (eval (parse_sql \"memcp-tests\" (concat \"\
+    DROP USER \" username) nil))\n  (create)\n  (define new_session (newsession))\n  (define new_actor (authenticate new_session))\n\
+    \  (define fresh (compile new_session query))\n  (define fresh_result (invoke new_session fresh))\n  (define old_held_denied\
+    \ (try (lambda () (begin (invoke old_session held) false))\n    (lambda (failure) (strlike (concat failure) \"%identity\
+    \ changed%\"))))\n  (define old_miss_denied (try (lambda () (begin (compile old_session (concat query \" \")) false))\n\
+    \    (lambda (failure) (strlike (concat failure) \"%identity changed%\"))))\n  (and (not (equal? (cadr old_actor) (cadr\
+    \ new_actor)))\n    (expression_equal? fresh_result false) old_held_denied old_miss_denied\n    (not (nil? (show \"memcp-tests\"\
+    )))))\n"
+  expect:
+    result: true
+- name: PostgreSQL cache separates replacement logins while retaining old session identity
+  cleanup:
+  - scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS native_db_cache_pg" nil))
+  scm: "(begin\n  (define username \"native_db_cache_pg\")\n  (define create (lambda () (begin\n    (eval (parse_sql \"memcp-tests\"\
+    \ (concat \"CREATE USER \" username \" IDENTIFIED BY 'pw'\") nil))\n    (eval (parse_sql \"memcp-tests\" (concat \"GRANT\
+    \ ALL ON `memcp-tests`.* TO \" username) nil)))))\n  (define authenticate (lambda (runtime) (begin\n    (define account\
+    \ (sql_authenticate_account username \"pw\"))\n    (if account true (error \"test login authentication failed\"))\n  \
+    \  (sql_session_actor runtime username (account \"principal_id\")))))\n  (define cache (newcachemap))\n  (define query\
+    \ \"CREATE SCHEMA IF NOT EXISTS \\\"memcp-tests\\\"\")\n  (define compile (lambda (runtime text) (cached_parse cache \"\
+    psql\" (list parse_psql)\n    \"memcp-tests\" text (list (quote sql-policy-for) username) username runtime false nil)))\n\
+    \  (define invoke (lambda (runtime formula) (sql_execute_formula runtime nil formula\n    (lambda (_row) nil) (lambda\
+    \ (_fields) nil) (list))))\n  (create)\n  (define old_session (newsession))\n  (define old_actor (authenticate old_session))\n\
+    \  (define held (compile old_session query))\n  (invoke old_session held)\n  (eval (parse_sql \"memcp-tests\" (concat\
+    \ \"DROP USER \" username) nil))\n  (create)\n  (define new_session (newsession))\n  (define new_actor (authenticate new_session))\n\
+    \  (define fresh (compile new_session query))\n  (define fresh_result (invoke new_session fresh))\n  (define old_held_denied\
+    \ (try (lambda () (begin (invoke old_session held) false))\n    (lambda (failure) (strlike (concat failure) \"%identity\
+    \ changed%\"))))\n  (define old_miss_denied (try (lambda () (begin (compile old_session (concat query \" \")) false))\n\
+    \    (lambda (failure) (strlike (concat failure) \"%identity changed%\"))))\n  (and (not (equal? (cadr old_actor) (cadr\
+    \ new_actor)))\n    (expression_equal? fresh_result false) old_held_denied old_miss_denied\n    (not (nil? (show \"memcp-tests\"\
+    )))))\n"
+  expect:
+    result: true
+- name: Trusted custom allow-or-error policies may return no value
+  scm: "(expression_equal? (eval (parse_sql \"memcp-tests\"\n  \"CREATE DATABASE IF NOT EXISTS `memcp-tests`\" (lambda (_db\
+    \ _name _write) nil))) false)\n"
+  expect:
+    result: true
+- name: Native system database membership is not server administrator authority
+  syntax: mysql
+  username: native_db_create_system
+  password: pw
+  setup:
+  - scm: (eval (parse_sql "memcp-tests" "CREATE USER native_db_create_system IDENTIFIED BY 'pw'" nil))
+  - scm: (eval (parse_sql "memcp-tests" "GRANT ALL ON `memcp-tests`.* TO native_db_create_system" nil))
+  - scm: (eval (parse_sql "memcp-tests" "GRANT ALL ON system.* TO native_db_create_system" nil))
+  cleanup:
+  - scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS native_db_create_system" nil))
+  sql: CREATE DATABASE IF NOT EXISTS native_db_forbidden
+  expect:
+    error: true
+    contains: access denied
+- name: Native administrators retain actual database creation and existing database no-ops
+  cleanup:
+  - sql: DROP DATABASE IF EXISTS native_db_create_admin
+  scm: "(begin\n  (define create (parse_sql \"memcp-tests\" \"CREATE DATABASE native_db_create_admin\" (sql_policy \"root\"\
+    )))\n  (eval create)\n  (define ensure (parse_sql \"memcp-tests\" \"CREATE DATABASE IF NOT EXISTS native_db_create_admin\"\
+    \ (sql_policy \"root\")))\n  (and (not (nil? (show \"native_db_create_admin\"))) (expression_equal? (eval ensure) false)))\n"
+  expect:
+    result: true
+
+- name: Database creation compile policy retains the complete authenticated actor
+    and request
+  scm: "(begin\n  (define access (newsession))\n  (define original_actor (list \"\
+    collector-user\" \"collector-principal\" true))\n  (define policy (sql_compile_table_policy\n\
+    \    (lambda (database request write) original_actor) nil access false nil))\n\
+    \  (define received (policy \"memcp-tests\" (list \"database-create\" true) true))\n\
+    \  (list received (access \"database-create\")))"
+  expect:
+    result:
+    - - collector-user
+      - collector-principal
+      - true
+    - - - memcp-tests
+        - true
+        - - collector-user
+          - collector-principal
+          - true
+- name: Database creation collector retains nil policy
+  scm: "(begin\n  (define access (newsession))\n  (define policy (sql_compile_table_policy\
+    \ nil nil access false nil))\n  (define result (policy \"memcp-tests\" (list \"\
+    database-create\" true) true))\n  (list result (access \"database-create\")))"
+  expect:
+    result:
+    - null
+    - - - memcp-tests
+        - true
+        - null
+- name: Database creation collector retains trusted true policy
+  scm: "(begin\n  (define access (newsession))\n  (define policy (sql_compile_table_policy\
+    \ (lambda (schema request write) true) nil access false nil))\n  (define result\
+    \ (policy \"memcp-tests\" (list \"database-create\" true) true))\n  (list result\
+    \ (access \"database-create\")))"
+  expect:
+    result:
+    - null
+    - - - memcp-tests
+        - true
+        - null
+- name: Denied database creation cannot publish a dispatch request
+  scm: "(begin\n  (define access (newsession))\n  (define policy (sql_compile_table_policy\
+    \ (lambda (schema request write) (error \"creation-denied\")) nil access false\
+    \ nil))\n  (define denied (try (lambda () (begin (policy \"memcp-tests\" (list\
+    \ \"database-create\" true) true) false))\n    (lambda (failure) (equal? failure\
+    \ \"creation-denied\"))))\n  (list denied (access \"write\") (access \"database-create\"\
+    )))"
+  expect:
+    result:
+    - true
+    - null
+    - null
+- name: Creation collection does not require the missing namespace to exist
+  scm: "(begin\n  (define access (newsession))\n  (define actor (list \"collector-user\"\
+    \ \"collector-principal\" false))\n  (define policy (sql_compile_table_policy\
+    \ (lambda (schema request write) actor) nil access false nil))\n  (define result\
+    \ (policy \"memcp-tests-creation-unpublished\" (list \"database-create\" false)\
+    \ true))\n  (list result (access \"database-create\")))"
+  expect:
+    result:
+    - - collector-user
+      - collector-principal
+      - false
+    - - - memcp-tests-creation-unpublished
+        - false
+        - - collector-user
+          - collector-principal
+          - false
+- name: Database creation dispatch preserves the master execution contract
+  scm: "(begin\n  (define access (newsession))\n  (access \"write\" true)\n  (access\
+    \ \"database-create\" (list (list \"memcp-tests\" true (list \"collector-user\"\
+    \ \"collector-principal\" true))))\n  (define tx nil)\n  (define session (newsession))\n\
+    \  (define resultrow (lambda args true))\n  (define resultfields (lambda args\
+    \ true))\n  (define replication_slave (lambda () false))\n  (define sql_database_create_replica\
+    \ (lambda (actual_tx requests actual_session schema query postgresql rows fields)\n\
+    \    (list requests schema query postgresql)))\n  (eval (sql_queryplan_write_guard\
+    \ (list (quote quote) \"local-declaration\") access false\n    \"memcp-tests\"\
+    \ \"CREATE DATABASE IF NOT EXISTS `memcp-tests`\" (list parse_sql))))"
+  expect:
+    result: local-declaration
+- name: Database creation dispatch preserves the replica execution contract
+  scm: "(begin\n  (define access (newsession))\n  (access \"write\" true)\n  (access\
+    \ \"database-create\" (list (list \"memcp-tests\" true (list \"collector-user\"\
+    \ \"collector-principal\" true))))\n  (define tx nil)\n  (define session (newsession))\n\
+    \  (define resultrow (lambda args true))\n  (define resultfields (lambda args\
+    \ true))\n  (define replication_slave (lambda () true))\n  (define sql_database_create_replica\
+    \ (lambda (actual_tx requests actual_session schema query postgresql rows fields)\n\
+    \    (list requests schema query postgresql)))\n  (eval (sql_queryplan_write_guard\
+    \ (list (quote quote) \"local-declaration\") access false\n    \"memcp-tests\"\
+    \ \"CREATE DATABASE IF NOT EXISTS `memcp-tests`\" (list parse_sql))))"
+  expect:
+    result:
+    - - - memcp-tests
+        - true
+        - - collector-user
+          - collector-principal
+          - true
+    - memcp-tests
+    - CREATE DATABASE IF NOT EXISTS `memcp-tests`
+    - false
+- name: Database creation dispatch preserves the PostgreSQL replica execution contract
+  scm: "(begin\n  (define access (newsession))\n  (access \"write\" true)\n  (access\
+    \ \"database-create\" (list (list \"memcp-tests\" true (list \"collector-user\"\
+    \ \"collector-principal\" true))))\n  (define tx nil)\n  (define session (newsession))\n\
+    \  (define resultrow (lambda args true))\n  (define resultfields (lambda args\
+    \ true))\n  (define replication_slave (lambda () true))\n  (define sql_database_create_replica\
+    \ (lambda (actual_tx requests actual_session schema query postgresql rows fields)\n\
+    \    (list requests schema query postgresql)))\n  (eval (sql_queryplan_write_guard\
+    \ (list (quote quote) \"local-declaration\") access false\n    \"memcp-tests\"\
+    \ \"CREATE DATABASE IF NOT EXISTS `memcp-tests`\" (list parse_psql))))"
+  expect:
+    result:
+    - - - memcp-tests
+        - true
+        - - collector-user
+          - collector-principal
+          - true
+    - memcp-tests
+    - CREATE DATABASE IF NOT EXISTS `memcp-tests`
+    - true
+- name: Database creation dispatch preserves the readonly diagnostic execution contract
+  scm: "(begin\n  (define access (newsession))\n  (access \"write\" true)\n  (access\
+    \ \"database-create\" (list (list \"memcp-tests\" true (list \"collector-user\"\
+    \ \"collector-principal\" true))))\n  (define tx nil)\n  (define session (newsession))\n\
+    \  (define resultrow (lambda args true))\n  (define resultfields (lambda args\
+    \ true))\n  (define replication_slave (lambda () true))\n  (define sql_database_create_replica\
+    \ (lambda (actual_tx requests actual_session schema query postgresql rows fields)\n\
+    \    (list requests schema query postgresql)))\n  (eval (sql_queryplan_write_guard\
+    \ (list (quote quote) \"local-declaration\") access true\n    \"memcp-tests\"\
+    \ \"CREATE DATABASE IF NOT EXISTS `memcp-tests`\" (list parse_sql))))"
+  expect:
+    result: local-declaration

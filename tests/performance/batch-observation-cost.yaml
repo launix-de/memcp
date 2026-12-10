@@ -3,200 +3,287 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 metadata:
   performance_shard_weight: 2
-  version: "1.0"
-  description: "Exact observations must pay their full preparation cost before displacing LIMIT batching"
-
+  version: '1.0'
+  description: Exact observations must pay their full preparation cost before displacing LIMIT batching
 setup:
-  - sql: "DROP TABLE IF EXISTS boc_document"
-  - sql: "DROP TABLE IF EXISTS boc_file"
-  - sql: "DROP TABLE IF EXISTS boc_acl"
-  - sql: "CREATE TABLE boc_file (id INT PRIMARY KEY, filename TEXT, body TEXT) ENGINE=memory"
-  - sql: "CREATE TABLE boc_document (id INT PRIMARY KEY, file_id INT, rank_value INT, domain_id INT) ENGINE=memory"
-  - sql: "CREATE TABLE boc_acl (id INT PRIMARY KEY, allowed INT) ENGINE=memory"
-  - scm: |
-      (begin
-        (define hit (string_repeat "commonneedle-" 512))
-        (define miss (string_repeat "co--om--mm--mo--on--nn--ne--ee--ed--dl--le--" 170))
-        (insert (table "memcp-tests" false "boc_file" false) '("id" "filename" "body")
-          (map (produceN 20000) (lambda (i)
-            (list i "file" (if (equal? (mod i 2) 0) hit miss)))))
-        (insert (table "memcp-tests" false "boc_document" false) '("id" "file_id" "rank_value" "domain_id")
-          (map (produceN 20000) (lambda (i) (list i i i (mod i 16)))))
-        (insert (table "memcp-tests" false "boc_acl" false) '("id" "allowed")
-          (map (produceN 16) (lambda (i) (list i 1))))
-        (rebuild (table "memcp-tests" false "boc_file" false) true false)
-        (rebuild (table "memcp-tests" false "boc_document" false) true false)
-        (rebuild (table "memcp-tests" false "boc_acl" false) true false))
-
+- sql: DROP TABLE IF EXISTS boc_document
+- sql: DROP TABLE IF EXISTS boc_file
+- sql: DROP TABLE IF EXISTS boc_acl
+- sql: CREATE TABLE boc_file (id INT PRIMARY KEY, filename TEXT, body TEXT) ENGINE=memory
+- sql: CREATE TABLE boc_document (id INT PRIMARY KEY, file_id INT, rank_value INT, domain_id INT) ENGINE=memory
+- sql: CREATE TABLE boc_acl (id INT PRIMARY KEY, allowed INT) ENGINE=memory
+- scm: "(begin\n  (define hit (string_repeat \"commonneedle-\" 512))\n  (define miss (string_repeat \"co--om--mm--mo--on--nn--ne--ee--ed--dl--le--\"\
+    \ 170))\n  (insert (table \"memcp-tests\" false \"boc_file\" false nil) '(\"id\" \"filename\" \"body\")\n    (map (produceN\
+    \ 20000) (lambda (i)\n      (list i \"file\" (if (equal? (mod i 2) 0) hit miss)))))\n  (insert (table \"memcp-tests\"\
+    \ false \"boc_document\" false nil) '(\"id\" \"file_id\" \"rank_value\" \"domain_id\")\n    (map (produceN 20000) (lambda\
+    \ (i) (list i i i (mod i 16)))))\n  (insert (table \"memcp-tests\" false \"boc_acl\" false nil) '(\"id\" \"allowed\")\n\
+    \    (map (produceN 16) (lambda (i) (list i 1))))\n  (rebuild (table \"memcp-tests\" false \"boc_file\" false nil) true\
+    \ false)\n  (rebuild (table \"memcp-tests\" false \"boc_document\" false nil) true false)\n  (rebuild (table \"memcp-tests\"\
+    \ false \"boc_acl\" false nil) true false))\n"
 cleanup:
-  - sql: "DROP TABLE IF EXISTS boc_document"
-  - sql: "DROP TABLE IF EXISTS boc_file"
-  - sql: "DROP TABLE IF EXISTS boc_acl"
-
+- sql: DROP TABLE IF EXISTS boc_document
+- sql: DROP TABLE IF EXISTS boc_file
+- sql: DROP TABLE IF EXISTS boc_acl
 test_cases:
-  - name: "Observation admission charges complete execution and preserves cheaper exact paths"
-    scm: |
-      (begin
-        (define cheap (list (list (quote total_ns) 100) (list (quote memory_bytes) 10)))
-        (define expensive (list (list (quote total_ns) 1000) (list (quote memory_bytes) 100)))
-        (if (and
-          (not (membership_observation_cost_preferred? expensive cheap false))
-          (membership_observation_cost_preferred? cheap expensive false)
-          (membership_observation_cost_preferred? cheap cheap false)
-          (membership_observation_cost_preferred? expensive cheap true)
-          (not (membership_observation_cost_preferred? nil cheap false))
-          (not (membership_observation_cost_preferred? cheap nil false)))
-          true (error "exact observation admission ignored its full cost")))
+- name: Observation admission charges complete execution and preserves cheaper exact paths
+  scm: "(begin\n  (define cheap (list (list (quote total_ns) 100) (list (quote memory_bytes) 10)))\n  (define expensive (list\
+    \ (list (quote total_ns) 1000) (list (quote memory_bytes) 100)))\n  (if (and\n    (not (membership_observation_cost_preferred?\
+    \ expensive cheap false))\n    (membership_observation_cost_preferred? cheap expensive false)\n    (membership_observation_cost_preferred?\
+    \ cheap cheap false)\n    (membership_observation_cost_preferred? expensive cheap true)\n    (not (membership_observation_cost_preferred?\
+    \ nil cheap false))\n    (not (membership_observation_cost_preferred? cheap nil false)))\n    true (error \"exact observation\
+    \ admission ignored its full cost\")))\n"
+- name: Cached LIMIT plan retains batching without a full search observation
+  scm: |
+    (begin
+      (define cache (newcachemap))
+      (define sess (newsession))
+      (define query "SELECT d.id, label.allowed FROM boc_document d LEFT JOIN boc_acl label ON label.id = d.domain_id WHERE d.file_id IN (SELECT id FROM boc_file WHERE filename LIKE '%alternate%' UNION SELECT id FROM boc_file WHERE body LIKE '%commonneedle%') AND EXISTS (SELECT 1 FROM boc_acl a WHERE a.id = d.domain_id AND a.allowed = 1) ORDER BY d.rank_value DESC LIMIT 5")
+      /* Inspect the stored variants, not the policy-bound dispatcher shell.
+         The cache entry/variant tuple is shared by the baseline and current API. */
+      (define inspected (with_autocommit sess nil 1 query (lambda (tx) (begin
+        (cached_parse cache "sql" (list parse_sql) "memcp-tests" query
+          (sql_policy "root") "root" sess true tx)
+        (define entries (cache))
+        (if (equal? (count entries) 1) true (error "expected one captured cache entry"))
+        (define entry (car (cache (car entries))))
+        (define variants (entry "variants"))
+        (list (serialize variants)
+          (and (not (empty_list? variants))
+            (reduce variants (lambda (valid variant) (and valid (empty_list? (nth variant 2)))) true)))))))
+      (define code (car inspected))
+      (if (and (cadr inspected) (strlike code "%scan_order_batch_accept%")
+        (not (strlike code "%__memcp_queryplan_observation_value_%")))
+        true (error "cached plan replaced LIMIT batching with an expensive exact observation")))
 
-  - name: "Cached LIMIT plan retains batching without a full search observation"
-    scm: &boc_cached_plan |
-      (begin
-        (define cache (newcachemap))
-        (define sess (newsession))
-        (define query "SELECT d.id, label.allowed FROM boc_document d LEFT JOIN boc_acl label ON label.id = d.domain_id WHERE d.file_id IN (SELECT id FROM boc_file WHERE filename LIKE '%alternate%' UNION SELECT id FROM boc_file WHERE body LIKE '%commonneedle%') AND EXISTS (SELECT 1 FROM boc_acl a WHERE a.id = d.domain_id AND a.allowed = 1) ORDER BY d.rank_value DESC LIMIT 5")
-        (define formula (with_autocommit sess nil 1 query (lambda (tx)
-          (cached_parse cache (list parse_sql) "memcp-tests" query
-            (sql_policy "root") "root" sess true tx))))
-        (define code (serialize formula))
-        (if (and (strlike code "%scan_order_batch_accept%")
-          (not (strlike code "%__memcp_queryplan_observation_value_%")))
-          true (error "cached plan replaced LIMIT batching with an expensive exact observation")))
+- name: Batch search with ACL returns the exact ordered page
+  sql: "SELECT d.id, label.allowed FROM boc_document d\nLEFT JOIN boc_acl label ON label.id = d.domain_id\nWHERE d.file_id\
+    \ IN (\n  SELECT id FROM boc_file WHERE filename LIKE '%alternate%'\n  UNION SELECT id FROM boc_file WHERE body LIKE '%commonneedle%'\n\
+    ) AND EXISTS (SELECT 1 FROM boc_acl a WHERE a.id = d.domain_id AND a.allowed = 1)\nORDER BY d.rank_value DESC LIMIT 5\n"
+  expect:
+    data:
+    - id: 19998
+      allowed: 1
+    - id: 19996
+      allowed: 1
+    - id: 19994
+      allowed: 1
+    - id: 19992
+      allowed: 1
+    - id: 19990
+      allowed: 1
+- name: Repeated cached broad search does not pay for the full text population
+  performance_rows: 20000
+  warmup: 3
+  timing_samples: 9
+  threshold_ms: 5000
+  sql: "SELECT d.id, label.allowed FROM boc_document d\nLEFT JOIN boc_acl label ON label.id = d.domain_id\nWHERE d.file_id\
+    \ IN (\n  SELECT id FROM boc_file WHERE filename LIKE '%alternate%'\n  UNION SELECT id FROM boc_file WHERE body LIKE '%commonneedle%'\n\
+    ) AND EXISTS (SELECT 1 FROM boc_acl a WHERE a.id = d.domain_id AND a.allowed = 1)\nORDER BY d.rank_value DESC LIMIT 5\n"
+  expect:
+    data:
+    - id: 19998
+      allowed: 1
+    - id: 19996
+      allowed: 1
+    - id: 19994
+      allowed: 1
+    - id: 19992
+      allowed: 1
+    - id: 19990
+      allowed: 1
+- name: OFFSET is applied after membership and ACL filtering
+  sql: "SELECT d.id FROM boc_document d\nLEFT JOIN boc_acl label ON label.id = d.domain_id\nWHERE d.file_id IN (\n  SELECT\
+    \ id FROM boc_file WHERE filename LIKE '%alternate%'\n  UNION SELECT id FROM boc_file WHERE body LIKE '%commonneedle%'\n\
+    ) AND EXISTS (SELECT 1 FROM boc_acl a WHERE a.id = d.domain_id AND a.allowed = 1)\nORDER BY d.rank_value DESC LIMIT 2\
+    \ OFFSET 1\n"
+  expect:
+    data:
+    - id: 19996
+    - id: 19994
+- name: Absent search exhausts candidates without manufacturing a page
+  sql: "SELECT d.id, label.allowed FROM boc_document d\nLEFT JOIN boc_acl label ON label.id = d.domain_id\nWHERE d.file_id\
+    \ IN (\n  SELECT id FROM boc_file WHERE filename LIKE '%absent%'\n  UNION SELECT id FROM boc_file WHERE body LIKE '%absent%'\n\
+    ) AND EXISTS (SELECT 1 FROM boc_acl a WHERE a.id = d.domain_id AND a.allowed = 1)\nORDER BY d.rank_value DESC LIMIT 5\n"
+  expect:
+    rows: 0
+- name: Cached absent search retains learned-zero plan guards
+  performance_rows: 20000
+  warmup: 3
+  timing_samples: 9
+  threshold_ms: 1000
+  sql: "SELECT d.id, label.allowed FROM boc_document d\nLEFT JOIN boc_acl label ON label.id = d.domain_id\nWHERE d.file_id\
+    \ IN (\n  SELECT id FROM boc_file WHERE filename LIKE '%absent%'\n  UNION SELECT id FROM boc_file WHERE body LIKE '%absent%'\n\
+    ) AND EXISTS (SELECT 1 FROM boc_acl a WHERE a.id = d.domain_id AND a.allowed = 1)\nORDER BY d.rank_value DESC LIMIT 5\n"
+  expect:
+    rows: 0
+- name: A complete scan learns the source LIKE selectivity
+  scm: "(begin\n  (define tbl (table \"memcp-tests\" false \"boc_file\" false nil))\n  (define callback (list 'lambda (list\
+    \ 'x)\n    (list 'strlike 'x \"%commonneedle%\" \"utf8mb4_general_ci\")))\n  (define access (eval (cons (quote list) (slice\
+    \ (compile_scan_plan (quote scan) nil nil '(\"body\") callback '()) 3 5))))\n  (define values (map (nth access 1) (lambda\
+    \ (v) (eval v))))\n  /* A complete ordinary scan can train table feedback; a restricted\n  batch cannot. Prove that this\
+    \ test really has the new learned input. */\n  (define matched (scan nil tbl (nth access 0) values '(\"body\")\n    (eval\
+    \ callback) '() scan_count 0 + false))\n  (define estimate (scan_selectivity_estimate nil tbl (nth access 0) values '()\
+    \ (lambda () true) 0))\n  (if (and (equal? matched 10000)\n    (equal? (qassoc_get estimate 'source nil) 'scan_feedback)\n\
+    \    (equal? (qassoc_get estimate 'value nil) 0.5))\n    true (error \"complete LIKE scan did not publish the expected\
+    \ selectivity\")))\n"
+- name: Learned LIKE selectivity retains the cheap cached batch plan
+  scm: |
+    (begin
+      (define cache (newcachemap))
+      (define sess (newsession))
+      (define query "SELECT d.id, label.allowed FROM boc_document d LEFT JOIN boc_acl label ON label.id = d.domain_id WHERE d.file_id IN (SELECT id FROM boc_file WHERE filename LIKE '%alternate%' UNION SELECT id FROM boc_file WHERE body LIKE '%commonneedle%') AND EXISTS (SELECT 1 FROM boc_acl a WHERE a.id = d.domain_id AND a.allowed = 1) ORDER BY d.rank_value DESC LIMIT 5")
+      /* Inspect the stored variants, not the policy-bound dispatcher shell.
+         The cache entry/variant tuple is shared by the baseline and current API. */
+      (define inspected (with_autocommit sess nil 1 query (lambda (tx) (begin
+        (cached_parse cache "sql" (list parse_sql) "memcp-tests" query
+          (sql_policy "root") "root" sess true tx)
+        (define entries (cache))
+        (if (equal? (count entries) 1) true (error "expected one captured cache entry"))
+        (define entry (car (cache (car entries))))
+        (define variants (entry "variants"))
+        (list (serialize variants)
+          (and (not (empty_list? variants))
+            (reduce variants (lambda (valid variant) (and valid (empty_list? (nth variant 2)))) true)))))))
+      (define code (car inspected))
+      (if (and (cadr inspected) (strlike code "%scan_order_batch_accept%")
+        (not (strlike code "%__memcp_queryplan_observation_value_%")))
+        true (error "cached plan replaced LIMIT batching with an expensive exact observation")))
 
-  - name: "Batch search with ACL returns the exact ordered page"
-    sql: &boc_query |
-      SELECT d.id, label.allowed FROM boc_document d
-      LEFT JOIN boc_acl label ON label.id = d.domain_id
-      WHERE d.file_id IN (
-        SELECT id FROM boc_file WHERE filename LIKE '%alternate%'
-        UNION SELECT id FROM boc_file WHERE body LIKE '%commonneedle%'
-      ) AND EXISTS (SELECT 1 FROM boc_acl a WHERE a.id = d.domain_id AND a.allowed = 1)
-      ORDER BY d.rank_value DESC LIMIT 5
-    expect: &boc_page
-      data: [{id: 19998, allowed: 1}, {id: 19996, allowed: 1}, {id: 19994, allowed: 1}, {id: 19992, allowed: 1}, {id: 19990, allowed: 1}]
+- name: Revoke an ACL value enforced entirely by compiled scan access
+  sql: UPDATE boc_acl SET allowed = 0 WHERE id = 14
+  expect:
+    affected_rows: 1
+- name: Revoked ACL value is visible in the source row
+  sql: SELECT id, allowed FROM boc_acl WHERE id = 14
+  expect:
+    data:
+    - id: 14
+      allowed: 0
+- name: Cached membership excludes a revoked grant from the ordered page
+  sql: "SELECT d.id, label.allowed FROM boc_document d\nLEFT JOIN boc_acl label ON label.id = d.domain_id\nWHERE d.file_id\
+    \ IN (\n  SELECT id FROM boc_file WHERE filename LIKE '%alternate%'\n  UNION SELECT id FROM boc_file WHERE body LIKE '%commonneedle%'\n\
+    ) AND EXISTS (SELECT 1 FROM boc_acl a WHERE a.id = d.domain_id AND a.allowed = 1)\nORDER BY d.rank_value DESC LIMIT 5\n"
+  expect:
+    data:
+    - id: 19996
+      allowed: 1
+    - id: 19994
+      allowed: 1
+    - id: 19992
+      allowed: 1
+    - id: 19990
+      allowed: 1
+    - id: 19988
+      allowed: 1
+- name: OFFSET follows updated ACL membership
+  sql: "SELECT d.id FROM boc_document d\nLEFT JOIN boc_acl label ON label.id = d.domain_id\nWHERE d.file_id IN (\n  SELECT\
+    \ id FROM boc_file WHERE filename LIKE '%alternate%'\n  UNION SELECT id FROM boc_file WHERE body LIKE '%commonneedle%'\n\
+    ) AND EXISTS (SELECT 1 FROM boc_acl a WHERE a.id = d.domain_id AND a.allowed = 1)\nORDER BY d.rank_value DESC LIMIT 2\
+    \ OFFSET 1\n"
+  expect:
+    data:
+    - id: 19994
+    - id: 19992
+- name: A NULL grant remains denied
+  sql: UPDATE boc_acl SET allowed = NULL WHERE id = 14
+  expect:
+    affected_rows: 1
+- name: NULL ACL values do not reappear through cached membership
+  sql: "SELECT d.id FROM boc_document d\nLEFT JOIN boc_acl label ON label.id = d.domain_id\nWHERE d.file_id IN (\n  SELECT\
+    \ id FROM boc_file WHERE filename LIKE '%alternate%'\n  UNION SELECT id FROM boc_file WHERE body LIKE '%commonneedle%'\n\
+    ) AND EXISTS (SELECT 1 FROM boc_acl a WHERE a.id = d.domain_id AND a.allowed = 1)\nORDER BY d.rank_value DESC LIMIT 2\
+    \ OFFSET 1\n"
+  expect:
+    data:
+    - id: 19994
+    - id: 19992
+- name: Restore a previously cached ACL grant
+  sql: UPDATE boc_acl SET allowed = 1 WHERE id = 14
+  expect:
+    affected_rows: 1
+- name: Cached membership includes the restored grant
+  sql: "SELECT d.id, label.allowed FROM boc_document d\nLEFT JOIN boc_acl label ON label.id = d.domain_id\nWHERE d.file_id\
+    \ IN (\n  SELECT id FROM boc_file WHERE filename LIKE '%alternate%'\n  UNION SELECT id FROM boc_file WHERE body LIKE '%commonneedle%'\n\
+    ) AND EXISTS (SELECT 1 FROM boc_acl a WHERE a.id = d.domain_id AND a.allowed = 1)\nORDER BY d.rank_value DESC LIMIT 5\n"
+  expect:
+    data:
+    - id: 19998
+      allowed: 1
+    - id: 19996
+      allowed: 1
+    - id: 19994
+      allowed: 1
+    - id: 19992
+      allowed: 1
+    - id: 19990
+      allowed: 1
+- name: Delete a warmed ACL grant
+  sql: DELETE FROM boc_acl WHERE id = 14
+  expect:
+    affected_rows: 1
+- name: Missing grants are excluded before OFFSET
+  sql: "SELECT d.id FROM boc_document d\nLEFT JOIN boc_acl label ON label.id = d.domain_id\nWHERE d.file_id IN (\n  SELECT\
+    \ id FROM boc_file WHERE filename LIKE '%alternate%'\n  UNION SELECT id FROM boc_file WHERE body LIKE '%commonneedle%'\n\
+    ) AND EXISTS (SELECT 1 FROM boc_acl a WHERE a.id = d.domain_id AND a.allowed = 1)\nORDER BY d.rank_value DESC LIMIT 2\
+    \ OFFSET 1\n"
+  expect:
+    data:
+    - id: 19994
+    - id: 19992
+- name: Reinsert a removed ACL grant
+  sql: INSERT INTO boc_acl VALUES (14, 1)
+  expect:
+    affected_rows: 1
+- name: Cached membership includes the reinserted grant
+  sql: "SELECT d.id, label.allowed FROM boc_document d\nLEFT JOIN boc_acl label ON label.id = d.domain_id\nWHERE d.file_id\
+    \ IN (\n  SELECT id FROM boc_file WHERE filename LIKE '%alternate%'\n  UNION SELECT id FROM boc_file WHERE body LIKE '%commonneedle%'\n\
+    ) AND EXISTS (SELECT 1 FROM boc_acl a WHERE a.id = d.domain_id AND a.allowed = 1)\nORDER BY d.rank_value DESC LIMIT 5\n"
+  expect:
+    data:
+    - id: 19998
+      allowed: 1
+    - id: 19996
+      allowed: 1
+    - id: 19994
+      allowed: 1
+    - id: 19992
+      allowed: 1
+    - id: 19990
+      allowed: 1
 
-  - name: "Repeated cached broad search does not pay for the full text population"
-    performance_rows: 20000
-    warmup: 3
-    timing_samples: 9
-    threshold_ms: 5000
-    sql: *boc_query
-    expect: *boc_page
-
-  - name: "OFFSET is applied after membership and ACL filtering"
-    sql: |
-      SELECT d.id FROM boc_document d
-      LEFT JOIN boc_acl label ON label.id = d.domain_id
-      WHERE d.file_id IN (
-        SELECT id FROM boc_file WHERE filename LIKE '%alternate%'
-        UNION SELECT id FROM boc_file WHERE body LIKE '%commonneedle%'
-      ) AND EXISTS (SELECT 1 FROM boc_acl a WHERE a.id = d.domain_id AND a.allowed = 1)
-      ORDER BY d.rank_value DESC LIMIT 2 OFFSET 1
-    expect:
-      data: [{id: 19996}, {id: 19994}]
-
-  - name: "Absent search exhausts candidates without manufacturing a page"
-    sql: &boc_absent_query |
-      SELECT d.id, label.allowed FROM boc_document d
-      LEFT JOIN boc_acl label ON label.id = d.domain_id
-      WHERE d.file_id IN (
-        SELECT id FROM boc_file WHERE filename LIKE '%absent%'
-        UNION SELECT id FROM boc_file WHERE body LIKE '%absent%'
-      ) AND EXISTS (SELECT 1 FROM boc_acl a WHERE a.id = d.domain_id AND a.allowed = 1)
-      ORDER BY d.rank_value DESC LIMIT 5
-    expect:
-      rows: 0
-
-  # Keep the original correctness/compile-size gate above intact. A separate
-  # timed case additionally protects against guards recompiling every request.
-  - name: "Cached absent search retains learned-zero plan guards"
-    performance_rows: 20000
-    warmup: 3
-    timing_samples: 9
-    threshold_ms: 1000
-    sql: *boc_absent_query
-    expect:
-      rows: 0
-
-  - name: "A complete scan learns the source LIKE selectivity"
-    scm: |
-      (begin
-        (define tbl (table "memcp-tests" false "boc_file" false))
-        (define callback (list 'lambda (list 'x)
-          (list 'strlike 'x "%commonneedle%" "utf8mb4_general_ci")))
-        (define access (eval (cons (quote list) (slice (compile_scan_plan (quote scan) nil nil '("body") callback '()) 3 5))))
-        (define values (map (nth access 1) (lambda (v) (eval v))))
-        /* A complete ordinary scan can train table feedback; a restricted
-        batch cannot. Prove that this test really has the new learned input. */
-        (define matched (scan nil tbl (nth access 0) values '("body")
-          (eval callback) '() scan_count 0 + false))
-        (define estimate (scan_selectivity_estimate nil tbl (nth access 0) values '() (lambda () true) 0))
-        (if (and (equal? matched 10000)
-          (equal? (qassoc_get estimate 'source nil) 'scan_feedback)
-          (equal? (qassoc_get estimate 'value nil) 0.5))
-          true (error "complete LIKE scan did not publish the expected selectivity")))
-
-  - name: "Learned LIKE selectivity retains the cheap cached batch plan"
-    scm: *boc_cached_plan
-
-  - name: "Revoke an ACL value enforced entirely by compiled scan access"
-    sql: "UPDATE boc_acl SET allowed = 0 WHERE id = 14"
-    expect:
-      affected_rows: 1
-
-  - name: "Revoked ACL value is visible in the source row"
-    sql: "SELECT id, allowed FROM boc_acl WHERE id = 14"
-    expect:
-      data: [{id: 14, allowed: 0}]
-
-  - name: "Cached membership excludes a revoked grant from the ordered page"
-    sql: *boc_query
-    expect:
-      data: [{id: 19996, allowed: 1}, {id: 19994, allowed: 1}, {id: 19992, allowed: 1}, {id: 19990, allowed: 1}, {id: 19988, allowed: 1}]
-
-  - name: "OFFSET follows updated ACL membership"
-    sql: &boc_updated_offset |
-      SELECT d.id FROM boc_document d
-      LEFT JOIN boc_acl label ON label.id = d.domain_id
-      WHERE d.file_id IN (
-        SELECT id FROM boc_file WHERE filename LIKE '%alternate%'
-        UNION SELECT id FROM boc_file WHERE body LIKE '%commonneedle%'
-      ) AND EXISTS (SELECT 1 FROM boc_acl a WHERE a.id = d.domain_id AND a.allowed = 1)
-      ORDER BY d.rank_value DESC LIMIT 2 OFFSET 1
-    expect: &boc_denied_offset
-      data: [{id: 19994}, {id: 19992}]
-
-  - name: "A NULL grant remains denied"
-    sql: "UPDATE boc_acl SET allowed = NULL WHERE id = 14"
-    expect:
-      affected_rows: 1
-
-  - name: "NULL ACL values do not reappear through cached membership"
-    sql: *boc_updated_offset
-    expect: *boc_denied_offset
-
-  - name: "Restore a previously cached ACL grant"
-    sql: "UPDATE boc_acl SET allowed = 1 WHERE id = 14"
-    expect:
-      affected_rows: 1
-
-  - name: "Cached membership includes the restored grant"
-    sql: *boc_query
-    expect: *boc_page
-
-  - name: "Delete a warmed ACL grant"
-    sql: "DELETE FROM boc_acl WHERE id = 14"
-    expect:
-      affected_rows: 1
-
-  - name: "Missing grants are excluded before OFFSET"
-    sql: *boc_updated_offset
-    expect: *boc_denied_offset
-
-  - name: "Reinsert a removed ACL grant"
-    sql: "INSERT INTO boc_acl VALUES (14, 1)"
-    expect:
-      affected_rows: 1
-
-  - name: "Cached membership includes the reinserted grant"
-    sql: *boc_query
-    expect: *boc_page
+- name: Cold-inclusive parameterized broad membership retains bounded preparation
+  performance_rows: 20000
+  warmup: 0
+  timing_samples: 9
+  threshold_ms: 5000
+  sql: "SELECT d.id, label.allowed FROM boc_document d\nLEFT JOIN boc_acl label ON\
+    \ label.id = d.domain_id\nWHERE d.file_id IN (\n  SELECT id FROM boc_file WHERE\
+    \ filename LIKE '%alternate%'\n  UNION SELECT id FROM boc_file WHERE body LIKE\
+    \ '%commonneedle%'\n) AND EXISTS (SELECT 1 FROM boc_acl a WHERE a.id = d.domain_id\
+    \ AND a.allowed = 1)\nORDER BY d.rank_value DESC LIMIT 5\n"
+  expect:
+    data:
+    - id: 19998
+      allowed: 1
+    - id: 19996
+      allowed: 1
+    - id: 19994
+      allowed: 1
+    - id: 19992
+      allowed: 1
+    - id: 19990
+      allowed: 1
+  timing_aggregation: total
+- name: Cold-inclusive parameterized absent membership retains bounded preparation
+  performance_rows: 20000
+  warmup: 0
+  timing_samples: 9
+  threshold_ms: 5000
+  sql: "SELECT d.id, label.allowed FROM boc_document d\nLEFT JOIN boc_acl label ON\
+    \ label.id = d.domain_id\nWHERE d.file_id IN (\n  SELECT id FROM boc_file WHERE\
+    \ filename LIKE '%absent%'\n  UNION SELECT id FROM boc_file WHERE body LIKE '%absent%'\n\
+    ) AND EXISTS (SELECT 1 FROM boc_acl a WHERE a.id = d.domain_id AND a.allowed =\
+    \ 1)\nORDER BY d.rank_value DESC LIMIT 5\n"
+  expect:
+    rows: 0
+  timing_aggregation: total

@@ -1,0 +1,230 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Native abort default and explicitly owned checked-statement continuation preserve complete rows, causal errors
+    and installed markers
+setup:
+- sql: CREATE TABLE request_failure_default_rows(id INT,payload TEXT)
+- sql: INSERT INTO request_failure_default_rows VALUES(1,'baseline')
+- scm: "(begin\n\t(define run_case (lambda (path failure_kind) (begin\n\t\t(define owner (newsession)) (owner \"username\"\
+    \ \"root\")\n\t\t(define target (table \"memcp-tests\" false \"request_failure_default_rows\" false nil))\n\t\t(define\
+    \ observations (newsession)) (observations \"calls\" 0)\n\t\t(define rows (lambda (tx) (sort\n\t\t\t(scan tx target (list)\
+    \ (list) (list) (lambda () true) (list \"id\" \"payload\")\n\t\t\t\t(lambda (acc id payload) (merge acc (list (list id\
+    \ payload)))) (list) merge)\n\t\t\t(lambda (a b) (< (car a) (car b))))))\n\t\t(define checked_insert (lambda (tx id payload)\n\
+    \t\t\t(with_table_mutation (list target) (list \"insert\" (list)) tx owner\n\t\t\t\t(lambda (bound) (insert target (list\
+    \ \"id\" \"payload\") (list (list id payload)) (list) nil false nil bound)))))\n\t\t(define policy (lambda (_cause completion)\
+    \ (begin\n\t\t\t(observations \"calls\" (+ 1 (observations \"calls\")))\n\t\t\t(observations \"completion\" completion)\n\
+    \t\t\t(if (equal? path \"abort\") \"abort\"\n\t\t\t\t(equal? path \"rollback\") \"rollback\"\n\t\t\t\t(equal? completion\
+    \ \"restored\") \"preserve\" \"abort\"))))\n\t\t(define request (lambda (text body)\n\t\t\t(if (equal? path \"sql\") (sql_with_statement\
+    \ owner nil 0 text body)\n\t\t\t\t(equal? path \"legacy-nil\") (with_autocommit owner nil 0 text body)\n\t\t\t\t(equal?\
+    \ path \"legacy-explicit\") (with_autocommit owner nil 0 text body policy)\n\t\t\t\t(with_query_request owner nil 0 text\
+    \ \"acid\" (lambda (statement)\n\t\t\t\t\t(if (equal? path \"nil\") (statement text false body)\n\t\t\t\t\t\t(statement\
+    \ text false body policy)))))))\n\t\t(tx_begin_acid owner)\n\t\t(define original (owner \"__memcp_tx\"))\n\t\t(define\
+    \ result (try (lambda () (begin\n\t\t\t(request \"prior native data\" (lambda (tx) (checked_insert tx 99 \"prior-private\"\
+    )))\n\t\t\t(define failure (try (lambda ()\n\t\t\t\t(request \"native failed statement\" (lambda (tx)\n\t\t\t\t\t(if (equal?\
+    \ failure_kind \"checked\")\n\t\t\t\t\t\t(with_table_mutation (list target) (list \"insert\" (list)) tx owner\n\t\t\t\t\
+    \t\t\t(lambda (bound) (begin\n\t\t\t\t\t\t\t\t(insert target (list \"id\" \"payload\") (list (list 2 \"must-undo\")) (list)\
+    \ nil false nil bound)\n\t\t\t\t\t\t\t\t(error \"native-request-controlled-failure\"))))\n\t\t\t\t\t\t(equal? failure_kind\
+    \ \"raw\") (begin\n\t\t\t\t\t\t\t(insert target (list \"id\" \"payload\") (list (list 2 \"must-undo\")) (list) nil false\
+    \ nil tx)\n\t\t\t\t\t\t\t(error \"native-request-controlled-failure\"))\n\t\t\t\t\t\t(error \"native-request-controlled-failure\"\
+    )))))\n\t\t\t\t(lambda (cause) (failure_value cause))))\n\t\t\t(define state (tx_state original))\n\t\t\t(define marker\
+    \ (not (nil? (owner \"transaction\"))))\n\t\t\t(define own (if (equal? state \"active\") (rows original) nil))\n\t\t\t\
+    (define observed (rows nil))\n\t\t\t(define entered (newsession)) (entered \"calls\" 0)\n\t\t\t(define next_result (if\
+    \ marker\n\t\t\t\t(try (lambda () (request \"ordinary successor\" (lambda (tx) (begin\n\t\t\t\t\t(entered \"calls\" (+\
+    \ 1 (entered \"calls\"))) (rows tx)))))\n\t\t\t\t\t(lambda (cause) (failure_value cause))) \"marker-cleared\"))\n\t\t\t\
+    (define same (identical? original (owner \"__memcp_tx\")))\n\t\t\t(tx_rollback owner)\n\t\t\t(list failure state marker\
+    \ (observations \"completion\") (observations \"calls\")\n\t\t\t\town observed next_result (entered \"calls\") same (rows\
+    \ nil) (nil? (owner \"transaction\")))))\n\t\t\t(lambda (cause) (begin (tx_rollback owner) (error cause)))))\n\t\tresult)))\n\
+    \t(globalvars \"__request_failure_default_case\" (close_procedure run_case))\n\ttrue)\n"
+cleanup:
+- scm: (globalvars "__request_failure_default_case" nil)
+- sql: DROP TABLE request_failure_default_rows
+test_cases:
+- name: Native omitted policy aborts a genuinely restored statement and retains its marker
+  scm: ((globalvars "__request_failure_default_case") "nil" "checked")
+  expect:
+    result:
+    - native-request-controlled-failure
+    - aborted
+    - true
+    - null
+    - 0
+    - null
+    - &id001
+      - &id002
+        - 1
+        - baseline
+    - transaction is aborted; ROLLBACK required
+    - 0
+    - true
+    - *id001
+    - true
+- name: Native omitted policy aborts an untouched scalar failure and retains its marker
+  scm: ((globalvars "__request_failure_default_case") "nil" "untouched")
+  expect:
+    result:
+    - native-request-controlled-failure
+    - aborted
+    - true
+    - null
+    - 0
+    - null
+    - *id001
+    - transaction is aborted; ROLLBACK required
+    - 0
+    - true
+    - *id001
+    - true
+- name: Native omitted policy aborts an unrestored writer and rolls back prior rows
+  scm: ((globalvars "__request_failure_default_case") "nil" "raw")
+  expect:
+    result:
+    - native-request-controlled-failure
+    - aborted
+    - true
+    - null
+    - 0
+    - null
+    - *id001
+    - transaction is aborted; ROLLBACK required
+    - 0
+    - true
+    - *id001
+    - true
+- name: Explicit abort retains the marker after actual whole-statement restoration
+  scm: ((globalvars "__request_failure_default_case") "abort" "checked")
+  expect:
+    result:
+    - native-request-controlled-failure
+    - aborted
+    - true
+    - restored
+    - 1
+    - null
+    - *id001
+    - transaction is aborted; ROLLBACK required
+    - 0
+    - true
+    - *id001
+    - true
+- name: Explicit marker-clearing rollback remains distinct from abort
+  scm: ((globalvars "__request_failure_default_case") "rollback" "checked")
+  expect:
+    result:
+    - native-request-controlled-failure
+    - aborted
+    - false
+    - restored
+    - 1
+    - null
+    - *id001
+    - marker-cleared
+    - 0
+    - true
+    - *id001
+    - true
+- name: Explicit restored-only policy preserves prior private rows and the same successor
+  scm: ((globalvars "__request_failure_default_case") "restored" "checked")
+  expect:
+    result:
+    - native-request-controlled-failure
+    - active
+    - true
+    - restored
+    - 1
+    - &id003
+      - *id002
+      - - 99
+        - prior-private
+    - *id001
+    - *id003
+    - 1
+    - true
+    - *id001
+    - true
+- name: Explicit restored-only policy refuses untouched failure continuation
+  scm: ((globalvars "__request_failure_default_case") "restored" "untouched")
+  expect:
+    result:
+    - native-request-controlled-failure
+    - aborted
+    - true
+    - untouched
+    - 1
+    - null
+    - *id001
+    - transaction is aborted; ROLLBACK required
+    - 0
+    - true
+    - *id001
+    - true
+- name: Explicit restored-only policy refuses unrestored writer continuation
+  scm: ((globalvars "__request_failure_default_case") "restored" "raw")
+  expect:
+    result:
+    - native-request-controlled-failure
+    - aborted
+    - true
+    - unrestored
+    - 1
+    - null
+    - *id001
+    - transaction is aborted; ROLLBACK required
+    - 0
+    - true
+    - *id001
+    - true
+- name: Five-operand legacy entry retains native abort-with-marker default
+  scm: ((globalvars "__request_failure_default_case") "legacy-nil" "checked")
+  expect:
+    result:
+    - native-request-controlled-failure
+    - aborted
+    - true
+    - null
+    - 0
+    - null
+    - *id001
+    - transaction is aborted; ROLLBACK required
+    - 0
+    - true
+    - *id001
+    - true
+- name: Six-operand legacy entry carries explicit continuation without switching lifetime
+  scm: ((globalvars "__request_failure_default_case") "legacy-explicit" "checked")
+  expect:
+    result:
+    - native-request-controlled-failure
+    - active
+    - true
+    - restored
+    - 1
+    - *id003
+    - *id001
+    - *id003
+    - 1
+    - true
+    - *id001
+    - true
+- name: Serialized established five-operand native call retains executable ABI
+  scm: (eval (scheme (serialize (quote (with_autocommit (newsession) nil 0 "serialized old call" (lambda (tx) (list "old-five"
+    (tx_state tx))))))))
+  expect:
+    result:
+    - old-five
+    - active
+- name: Quoted native-call data is preserved without policy rewriting
+  scm: (begin (define data (quote (with_autocommit session nil 0 "quoted" (lambda (tx) (quote (with_autocommit "data"))))))
+    (expression_equal? data (eval (scheme (serialize (list (quote quote) data))))))
+  expect:
+    result: true
+- name: Lexical native-entry shadow retains both five and six ordinary arguments
+  scm: (begin (define with_autocommit (lambda args (list (count args) "lexical"))) (list (with_autocommit 1 2 3 4 5) (with_autocommit
+    1 2 3 4 5 6)))
+  expect:
+    result:
+    - - 5
+      - lexical
+    - - 6
+      - lexical

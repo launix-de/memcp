@@ -1,0 +1,102 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Conditional point filters retain complete nullable results and deferred evaluation
+setup:
+- sql: DROP TABLE IF EXISTS npa_rows
+- sql: DROP TABLE IF EXISTS npa_empty
+- sql: CREATE TABLE npa_rows(id INT PRIMARY KEY,bucket INT) ENGINE=memory
+- sql: CREATE TABLE npa_empty(id INT PRIMARY KEY,bucket INT) ENGINE=memory
+- sql: INSERT INTO npa_rows VALUES(1,1),(2,NULL),(3,1),(4,7),(5,NULL)
+- scm: |-
+    (begin
+     (define make_reader (lambda (relation mode)
+      (begin
+       (define key (quote bucket))
+       (define value (list (quote outer) 1 (quote needle)))
+       (define other (list (quote outer) 1 (quote other)))
+       (define value (if (equal? mode "deferred") (list (quote error) "point-binding-must-remain-deferred") value))
+       (define condition (list (quote if) (list (quote nil?) value)
+        (list (quote nil?) (if (equal? mode "wrong-null-column") (quote id) key))
+        (list (quote equal??) key (if (equal? mode "different-value") other value))))
+       (define plan (compile_scan_plan (quote scan_order) nil
+        (list (quote table) "memcp-tests" false relation false nil)
+        (list (quote quote) (list "bucket" "id"))
+        (list (quote lambda) (list (quote bucket) (quote id)) condition)
+        (list (quote quote) (list "id")) (list (quote quote) (list >)) 0 0 3
+        (list (quote quote) (list "id" "bucket"))
+        (list (quote lambda) (list (quote rows) (quote id) (quote bucket))
+         (list (quote append) (quote rows) (list (quote list) (quote id) (quote bucket))))
+        (list (quote quote) (list)) false))
+       (eval (list (quote lambda) (list (quote needle) (quote other)) plan)))))
+     (globalvars "__null_point_exact" (make_reader "npa_rows" "exact"))
+     (globalvars "__null_point_other" (make_reader "npa_rows" "different-value"))
+     (globalvars "__null_point_wrong_null" (make_reader "npa_rows" "wrong-null-column"))
+     (globalvars "__null_point_empty" (make_reader "npa_empty" "deferred"))
+     true)
+test_cases:
+- name: A NULL point reads the complete NULL partition in native order
+  scm: ((globalvars "__null_point_exact") nil nil)
+  expect:
+    result:
+    - - 5
+      - null
+    - - 2
+      - null
+- name: A non-NULL point preserves every ordered match
+  scm: ((globalvars "__null_point_exact") 1 nil)
+  expect:
+    result:
+    - - 3
+      - 1
+    - - 1
+      - 1
+- name: An absent point remains empty
+  scm: ((globalvars "__null_point_exact") 9 nil)
+  expect:
+    result: []
+- name: A different ELSE operand must remain a residual predicate
+  scm: ((globalvars "__null_point_other") 1 7)
+  expect:
+    result:
+    - - 4
+      - 7
+- name: A different NULL branch must not become a NULL point lookup
+  scm: ((globalvars "__null_point_wrong_null") nil nil)
+  expect:
+    result: []
+- name: An empty input does not evaluate a failing point expression
+  scm: ((globalvars "__null_point_empty") 1 1)
+  expect:
+    result: []
+- name: Fresh point input observes native source mutation
+  steps:
+  - sql: UPDATE npa_rows SET bucket=2 WHERE id=1
+  - scm: ((globalvars "__null_point_exact") 1 nil)
+    expect:
+      result:
+      - - 3
+        - 1
+  - scm: ((globalvars "__null_point_exact") 2 nil)
+    expect:
+      result:
+      - - 1
+        - 2
+  - sql: SELECT id,bucket FROM npa_rows ORDER BY id
+    expect:
+      rows: 5
+      data:
+      - id: 1
+        bucket: 2
+      - id: 2
+        bucket: null
+      - id: 3
+        bucket: 1
+      - id: 4
+        bucket: 7
+      - id: 5
+        bucket: null
+cleanup:
+- sql: DROP TABLE IF EXISTS npa_rows
+- sql: DROP TABLE IF EXISTS npa_empty

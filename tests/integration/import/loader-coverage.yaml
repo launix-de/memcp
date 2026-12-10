@@ -2,161 +2,200 @@
 # Loader coverage for SQL and PostgreSQL dump import paths.
 
 metadata:
-  version: "1.0"
-  description: "SQL loader and PostgreSQL dump loader coverage"
+  version: '1.0'
+  description: SQL loader and PostgreSQL dump loader coverage
   isolated: true
-
 setup:
-  - sql: "DROP TABLE IF EXISTS loader_sql"
-  - sql: "DROP TABLE IF EXISTS loader_psql"
-  - sql: "DROP TABLE IF EXISTS loader_psql_file"
-  - sql: "DROP TABLE IF EXISTS loader_psql_partial"
-  - sql: "DROP TABLE IF EXISTS loader_psql_batches"
-  - sql: "CREATE TABLE loader_psql (id INT PRIMARY KEY, flag BOOLEAN, note TEXT)"
-
+- sql: DROP TABLE IF EXISTS loader_sql
+- sql: DROP TABLE IF EXISTS loader_psql
+- sql: DROP TABLE IF EXISTS loader_psql_file
+- sql: DROP TABLE IF EXISTS loader_psql_partial
+- sql: DROP TABLE IF EXISTS loader_psql_batches
+- sql: CREATE TABLE loader_psql (id INT PRIMARY KEY, flag BOOLEAN, note TEXT)
+- sql: DROP TABLE IF EXISTS kernel_load_values
 test_cases:
-  - name: "load_sql handles comments and custom delimiters"
-    scm: |
-      (load_sql "memcp-tests"
-        (streamString (concat
-          "-- comment ignored by loader\n"
-          "DELIMITER $$\n"
-          "CREATE TABLE loader_sql (id INT, name VARCHAR(20))$$\n"
-          "INSERT INTO loader_sql VALUES (1, 'Ada')$$\n"
-          "DELIMITER ;\n"
-          "INSERT INTO loader_sql VALUES (2, 'Bob');\n")))
-
-  - name: "load_sql custom delimiter data is visible"
-    sql: "SELECT id, name FROM loader_sql ORDER BY id"
-    expect:
-      rows: 2
-      data:
-        - id: 1
-          name: "Ada"
-        - id: 2
-          name: "Bob"
-
-  - name: "load_psql handles comments backslash commands and function skips"
-    scm: |
-      (load_psql "memcp-tests"
-        (streamString (concat
-          "-- comment ignored by loader\n"
-          "\\connect ignored\n"
-          "CREATE FUNCTION ignored_loader_function()\n"
-          "ignored body line\n"
-          "$$;\n"))
-        (sql_policy "root"))
-
-  - name: "load_psql skipped input leaves target table empty"
-    sql: "SELECT COUNT(*) AS cnt FROM loader_psql"
-    expect:
-      rows: 1
-      data:
-        - cnt: 0
-
-  - name: "load_psql COPY FROM path without path source fails clearly"
-    scm: |
-      (load_psql "memcp-tests"
-        (streamString "COPY public.loader_psql (id, flag, note) FROM '$$PATH$$/missing.dat';\n")
-        (sql_policy "root"))
-    expect:
-      error: true
-
-  - name: "load_psql imports a plain sql file source"
-    scm: |
-      (load_psql "memcp-tests"
-        (concat __DIR__ "/../tests/fixtures/loader_plain.sql")
-        (sql_policy "root"))
-
-  - name: "load_psql plain sql source imports data"
-    sql: "SELECT id, note FROM loader_psql_file"
-    expect:
-      rows: 1
-      data:
-        - id: 1
-          note: "from plain sql"
-
-  - name: "create table for streaming COPY batches"
-    sql: "CREATE TABLE loader_psql_batches (id INT PRIMARY KEY)"
-
-  - name: "streaming COPY keeps rows across a batch boundary"
-    scm: |
-      (psql_copy_insert_stream "memcp-tests" "loader_psql_batches" '("id")
-        (streamString
-          (reduce (produceN 1001) (lambda (text i)
-            (concat text (string i) "\n")) "")))
-
-  - name: "streaming COPY keeps the final row without a newline"
-    scm: |
-      (psql_copy_insert_stream "memcp-tests" "loader_psql_batches" '("id")
-        (streamString "1001"))
-
-  - name: "streaming COPY inserted all rows in order"
-    sql: "SELECT COUNT(*) AS cnt, MIN(id) AS min_id, MAX(id) AS max_id FROM loader_psql_batches"
-    expect:
-      rows: 1
-      data:
-        - cnt: 1002
-          min_id: 0
-          max_id: 1001
-
-  - name: "create table for partial COPY enum rebuild"
-    sql: "CREATE TABLE loader_psql_partial (id INT PRIMARY KEY, active BOOLEAN, note TEXT)"
-
-  - name: "seed enum-shaped imported column"
-    scm: |
-      (insert (table "memcp-tests" false "loader_psql_partial" false) '("id" "active" "note")
-        (map (produceN 100) (lambda (i)
-          (list (+ i 1) (not (equal? i 99)) (concat "base-" (+ i 1))))))
-
-  - name: "rebuild seeded enum column"
-    scm: "(rebuild)"
-
-  - name: "load_psql imports later COPY rows with omitted enum column"
-    scm: |
-      (load_psql "memcp-tests"
-        (streamString (concat
-          "COPY public.loader_psql_partial (id, note) FROM stdin;\n"
-          "101\tpartial-101\n"
-          "102\tpartial-102\n"
-          "\\.\n"))
-        (sql_policy "root"))
-
-  - name: "load_psql accepts a COPY terminator without a newline"
-    scm: |
-      (load_psql "memcp-tests"
-        (streamString (concat
-          "COPY public.loader_psql_partial (id, note) FROM stdin;\n"
-          "103\tpartial-103\n"
-          "\\."))
-        (sql_policy "root"))
-
-  - name: "rebuild partial COPY import"
-    scm: "(rebuild)"
-
-  - name: "omitted COPY columns remain null after rebuild"
-    sql: "SELECT id, active, note FROM loader_psql_partial WHERE id >= 99 ORDER BY id"
-    expect:
-      rows: 5
-      data:
-        - id: 99
-          active: true
-          note: "base-99"
-        - id: 100
-          active: false
-          note: "base-100"
-        - id: 101
-          active: null
-          note: "partial-101"
-        - id: 102
-          active: null
-          note: "partial-102"
-        - id: 103
-          active: null
-          note: "partial-103"
-
+- name: load_sql handles comments and custom delimiters
+  scm: |
+    (load_sql "memcp-tests"
+      (streamString (concat
+        "-- comment ignored by loader\n"
+        "DELIMITER $$\n"
+        "CREATE TABLE loader_sql (id INT, name VARCHAR(20))$$\n"
+        "INSERT INTO loader_sql VALUES (1, 'Ada')$$\n"
+        "DELIMITER ;\n"
+        "INSERT INTO loader_sql VALUES (2, 'Bob');\n")))
+- name: load_sql custom delimiter data is visible
+  sql: SELECT id, name FROM loader_sql ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      name: Ada
+    - id: 2
+      name: Bob
+- name: load_psql handles comments backslash commands and function skips
+  scm: |
+    (load_psql "memcp-tests"
+      (streamString (concat
+        "-- comment ignored by loader\n"
+        "\\connect ignored\n"
+        "CREATE FUNCTION ignored_loader_function()\n"
+        "ignored body line\n"
+        "$$;\n"))
+      (sql_policy "root"))
+- name: load_psql skipped input leaves target table empty
+  sql: SELECT COUNT(*) AS cnt FROM loader_psql
+  expect:
+    rows: 1
+    data:
+    - cnt: 0
+- name: load_psql COPY FROM path without path source fails clearly
+  scm: |
+    (load_psql "memcp-tests"
+      (streamString "COPY public.loader_psql (id, flag, note) FROM '$$PATH$$/missing.dat';\n")
+      (sql_policy "root"))
+  expect:
+    error: true
+- name: load_psql imports a plain sql file source
+  scm: |
+    (load_psql "memcp-tests"
+      (concat __DIR__ "/../tests/fixtures/loader_plain.sql")
+      (sql_policy "root"))
+- name: load_psql plain sql source imports data
+  sql: SELECT id, note FROM loader_psql_file
+  expect:
+    rows: 1
+    data:
+    - id: 1
+      note: from plain sql
+- name: create table for streaming COPY batches
+  sql: CREATE TABLE loader_psql_batches (id INT PRIMARY KEY)
+- name: streaming COPY keeps rows across a batch boundary
+  scm: |
+    (psql_copy_insert_stream "memcp-tests" "loader_psql_batches" '("id")
+      (streamString
+        (reduce (produceN 1001) (lambda (text i)
+          (concat text (string i) "\n")) "")))
+- name: streaming COPY keeps the final row without a newline
+  scm: |
+    (psql_copy_insert_stream "memcp-tests" "loader_psql_batches" '("id")
+      (streamString "1001"))
+- name: streaming COPY inserted all rows in order
+  sql: SELECT COUNT(*) AS cnt, MIN(id) AS min_id, MAX(id) AS max_id FROM loader_psql_batches
+  expect:
+    rows: 1
+    data:
+    - cnt: 1002
+      min_id: 0
+      max_id: 1001
+- name: create table for partial COPY enum rebuild
+  sql: CREATE TABLE loader_psql_partial (id INT PRIMARY KEY, active BOOLEAN, note TEXT)
+- name: seed enum-shaped imported column
+  scm: |
+    (insert (table "memcp-tests" false "loader_psql_partial" false nil) '("id" "active" "note")
+      (map (produceN 100) (lambda (i)
+        (list (+ i 1) (not (equal? i 99)) (concat "base-" (+ i 1))))))
+- name: rebuild seeded enum column
+  scm: (rebuild)
+- name: load_psql imports later COPY rows with omitted enum column
+  scm: |
+    (load_psql "memcp-tests"
+      (streamString (concat
+        "COPY public.loader_psql_partial (id, note) FROM stdin;\n"
+        "101\tpartial-101\n"
+        "102\tpartial-102\n"
+        "\\.\n"))
+      (sql_policy "root"))
+- name: load_psql accepts a COPY terminator without a newline
+  scm: |
+    (load_psql "memcp-tests"
+      (streamString (concat
+        "COPY public.loader_psql_partial (id, note) FROM stdin;\n"
+        "103\tpartial-103\n"
+        "\\."))
+      (sql_policy "root"))
+- name: rebuild partial COPY import
+  scm: (rebuild)
+- name: omitted COPY columns remain null after rebuild
+  sql: SELECT id, active, note FROM loader_psql_partial WHERE id >= 99 ORDER BY id
+  expect:
+    rows: 5
+    data:
+    - id: 99
+      active: true
+      note: base-99
+    - id: 100
+      active: false
+      note: base-100
+    - id: 101
+      active: null
+      note: partial-101
+    - id: 102
+      active: null
+      note: partial-102
+    - id: 103
+      active: null
+      note: partial-103
+- name: Raw SQL loader binds table and trigger capabilities through the final compiler
+  scm: (load_sql "memcp-tests" (streamString "CREATE TABLE kernel_load_values (id INT PRIMARY KEY, val INT);\nINSERT INTO
+    kernel_load_values VALUES (1,10);\nCREATE TRIGGER kernel_load_add100 AFTER INSERT ON kernel_load_values FOR EACH ROW UPDATE
+    kernel_load_values SET val=val+100 WHERE id=NEW.id;\nINSERT INTO kernel_load_values VALUES (2,5),(3,NULL);\n"))
+- name: Raw SQL loader retains complete trigger-updated and NULL rows
+  sql: SELECT id, val FROM kernel_load_values ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      val: 10
+    - id: 2
+      val: 105
+    - id: 3
+      val: null
+- name: Raw SQL loader publishes exactly one user trigger
+  scm: (map ((show "memcp-tests" "kernel_load_values" true) "triggers") (lambda (entry) (entry "name")))
+  expect:
+    result:
+    - kernel_load_add100
+- name: Persist raw-loader declarations and trigger for a managed restart
+  sql: SHUTDOWN
+  expect:
+    rows: 0
+- name: Raw-loader rows survive the managed restart
+  sql: SELECT id, val FROM kernel_load_values ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      val: 10
+    - id: 2
+      val: 105
+    - id: 3
+      val: null
+- name: Restored raw-loader trigger executes for a fresh inserted row
+  sql: INSERT INTO kernel_load_values VALUES (4,6)
+  expect:
+    affected_rows: 1
+- name: Restored raw-loader trigger retains every original row and fresh effect
+  sql: SELECT id, val FROM kernel_load_values ORDER BY id
+  expect:
+    rows: 4
+    data:
+    - id: 1
+      val: 10
+    - id: 2
+      val: 105
+    - id: 3
+      val: null
+    - id: 4
+      val: 106
+- name: Restored raw-loader trigger declaration remains unique
+  scm: (map ((show "memcp-tests" "kernel_load_values" true) "triggers") (lambda (entry) (entry "name")))
+  expect:
+    result:
+    - kernel_load_add100
 cleanup:
-  - sql: "DROP TABLE IF EXISTS loader_sql"
-  - sql: "DROP TABLE IF EXISTS loader_psql"
-  - sql: "DROP TABLE IF EXISTS loader_psql_file"
-  - sql: "DROP TABLE IF EXISTS loader_psql_partial"
+- sql: DROP TABLE IF EXISTS loader_sql
+- sql: DROP TABLE IF EXISTS loader_psql
+- sql: DROP TABLE IF EXISTS loader_psql_file
+- sql: DROP TABLE IF EXISTS loader_psql_partial
+- sql: DROP TABLE IF EXISTS kernel_load_values

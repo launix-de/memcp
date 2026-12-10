@@ -1,0 +1,71 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Common immutable filter cost observations preserve canonical row semantics without ambient producers
+setup:
+- sql: DROP TABLE IF EXISTS mfco_left
+- sql: DROP TABLE IF EXISTS mfco_right
+- sql: CREATE TABLE mfco_left(id INT) ENGINE=MEMORY
+- sql: CREATE TABLE mfco_right(id INT) ENGINE=MEMORY
+- sql: INSERT INTO mfco_left VALUES(1),(2),(3)
+- sql: INSERT INTO mfco_right VALUES(1),(2),(3),(4),(5)
+test_cases:
+- name: Absent observation preserves full source fallback
+  scm: "(begin\n\t(define run (lambda (observation) (begin\n\t\t(define code (membership_runtime_source_rows_expr nil true\
+    \ 100 observation))\n\t\t((sql_queryplan_compile_formula nil code (list 'session 'tx 'resultrow 'resultfields)) (newsession)\
+    \ nil nil nil))))\n\t(equal? (run nil) 100))"
+  expect:
+    result: true
+- name: Exact zero and sampled zero keep different canonical meanings
+  scm: "(begin\n\t(define run (lambda (observation) (begin\n\t\t(define code (membership_runtime_source_rows_expr nil true\
+    \ 100 observation))\n\t\t((sql_queryplan_compile_formula nil code (list 'session 'tx 'resultrow 'resultfields)) (newsession)\
+    \ nil nil nil))))\n\t(equal? (list (run (planner_filter_cost_observation (list (list 'rows 0) (list 'input 100) (list\
+    \ 'sampled 100) (list 'capped false) (list 'coverage 'exact) (list 'fallback_selectivity 0.1) ) 'producer)) (run (planner_filter_cost_observation\
+    \ (list (list 'rows 0) (list 'input 10) (list 'sampled 10) (list 'capped false) (list 'coverage 'sampled) (list 'fallback_selectivity\
+    \ 0.1) ) 'producer))) (list 0 10)))"
+  expect:
+    result: true
+- name: Capped matching and consumed work retain distinct units
+  scm: "(begin\n\t(define observation (planner_filter_cost_observation (list (list 'rows 3) (list 'input 10) (list 'sampled\
+    \ 10) (list 'capped true) (list 'coverage 'lower_bound) (list 'fallback_selectivity 0.25) ) 'producer))\n\t(define matching\
+    \ (sql_queryplan_compile_formula nil\n\t\t(membership_runtime_source_rows_expr nil true 1000 observation) (list 'session\
+    \ 'tx 'resultrow 'resultfields)))\n\t(define work (sql_queryplan_compile_formula nil\n\t\t(membership_runtime_source_work_rows_expr\
+    \ nil true 1000 observation) (list 'session 'tx 'resultrow 'resultfields)))\n\t(equal? (list (matching (newsession) nil\
+    \ nil nil) (work (newsession) nil nil nil)) (list 250 10)))"
+  expect:
+    result: true
+- name: Producer exact positive observation does not reread ambient source
+  scm: "(begin\n\t(define run (lambda (observation) (begin\n\t\t(define code (membership_runtime_source_rows_expr nil true\
+    \ 100 observation))\n\t\t((sql_queryplan_compile_formula nil code (list 'session 'tx 'resultrow 'resultfields)) (newsession)\
+    \ nil nil nil))))\n\t(equal? (run (planner_filter_cost_observation (list (list 'rows 7) (list 'input 100) (list 'sampled\
+    \ 0) (list 'capped false) (list 'coverage 'exact) (list 'fallback_selectivity 0.9) ) 'producer)) 7))"
+  expect:
+    result: true
+- name: Mutable fields never enter quoted observation data
+  scm: "(begin\n\t(define refuses (lambda (key)\n\t\t(try (lambda () (begin\n\t\t\t(planner_filter_cost_observation (list\
+    \ (list key (newsession))) 'producer) false))\n\t\t\t(lambda (failure) (regexp_test (concat failure) \"filter cost observation\
+    \ requires a scalar\")))))\n\t(and (refuses 'rows) (refuses 'coverage)))"
+  expect:
+    result: true
+- name: Misaligned branch observation refuses before producer access
+  scm: "(begin\n\t(define branch (make_query_block \"memcp-tests\" (list) (list (list \"v\" 1)) true\n\t\t(list) nil (list)\
+    \ nil nil (list) (list) (list)))\n\t(define input (make_union_block 'distinct (list branch branch) (list) nil nil (list)))\n\
+    \t(try (lambda () (begin\n\t\t(membership_runtime_stage_rows_expr input 2\n\t\t\t(list (list 'branch_cost_observations\
+    \ (list nil)))) false))\n\t\t(lambda (failure) (regexp_test (concat failure) \"membership cost observation does not match\
+    \ its branch input\"))))"
+  expect:
+    result: true
+- name: Aligned observations retain distinct real branch populations
+  scm: "(begin\n\t(define branch (lambda (alias name)\n\t\t(make_query_block \"memcp-tests\"\n\t\t\t(list (list alias \"memcp-tests\"\
+    \ name false nil (sql_relation_declarations \"memcp-tests\" name nil)))\n\t\t\t(list (list \"id\" (list 'get_column alias\
+    \ false \"id\" false))) true\n\t\t\t(list) nil (list) nil nil (list) (list) (list))))\n\t(define input (make_union_block\
+    \ 'all\n\t\t(list (branch \"l\" \"mfco_left\") (branch \"r\" \"mfco_right\")) (list) nil nil (list)))\n\t(define zero\
+    \ (planner_filter_cost_observation\n\t\t(list (list 'rows 0) (list 'coverage 'exact)) 'producer))\n\t(define run (lambda\
+    \ (profiles) (begin\n\t\t(define expression (membership_runtime_stage_rows_expr input 8\n\t\t\t(list (list 'branch_cost_observations\
+    \ profiles))))\n\t\t((sql_queryplan_compile_formula nil expression (list 'session 'tx 'resultrow 'resultfields)) (newsession)\
+    \ nil nil nil))))\n\t(equal? (list (run (list zero nil)) (run (list nil zero))) (list 5 3)))"
+  expect:
+    result: true
+cleanup:
+- sql: DROP TABLE IF EXISTS mfco_left
+- sql: DROP TABLE IF EXISTS mfco_right

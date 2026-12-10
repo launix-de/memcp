@@ -1,0 +1,42 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  syntax: tsql
+  isolated: true
+  description: No-FROM mutation target keeps complete source identity and row effects
+setup:
+- sql: DROP TABLE IF EXISTS dbo.pp_source6_target
+- sql: CREATE TABLE dbo.pp_source6_target(id INT PRIMARY KEY,payload INT)
+- sql: INSERT INTO dbo.pp_source6_target(id,payload) VALUES(1,10),(2,20),(3,NULL)
+test_cases:
+- name: UPDATE without FROM resolves the actual target and exactly one row
+  sql: UPDATE dbo.pp_source6_target SET payload=payload+100 WHERE id=2
+  expect:
+    affected_rows: 1
+- name: UPDATE retains unrelated and NULL payloads
+  sql: SELECT id,payload FROM dbo.pp_source6_target ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      payload: 10
+    - id: 2
+      payload: 120
+    - id: 3
+      payload: null
+- name: DELETE without a FROM source list resolves only its selected target
+  sql: DELETE FROM dbo.pp_source6_target WHERE id=1
+  expect:
+    affected_rows: 1
+- name: DELETE preserves the complete remaining relation
+  sql: SELECT id,payload FROM dbo.pp_source6_target ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 2
+      payload: 120
+    - id: 3
+      payload: null
+cleanup:
+- sql: DROP TABLE IF EXISTS dbo.pp_source6_target

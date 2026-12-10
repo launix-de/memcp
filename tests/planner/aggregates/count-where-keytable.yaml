@@ -1,3 +1,4 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
 # COUNT(*) with WHERE conditions exercises the keytable code path
 # (.table:(1) keytable for global aggregates).
 # Regression test for a race where keytable eviction + concurrent
@@ -124,5 +125,173 @@ test_cases:
       data:
         - c: 1
 
+  # Native keytable maintenance retains NULL identity and bounded point access.
+  - name: NULL and zero composite groups remain distinct
+    sql: SELECT k,k2 FROM kp_carrier ORDER BY k2,CASE WHEN k IS NULL THEN 0 ELSE 1 END,k
+    expect:
+      rows: 4
+      data:
+      - k: null
+        k2: 7
+      - k: 0
+        k2: 7
+      - k: 1
+        k2: 7
+      - k: null
+        k2: 8
+    setup:
+    - sql: DROP TABLE IF EXISTS kp_source
+    - sql: DROP TABLE IF EXISTS kp_carrier
+    - sql: CREATE TABLE kp_source(id INT PRIMARY KEY,k INT,k2 INT)
+    - sql: CREATE TABLE kp_carrier(k INT,k2 INT)
+    - scm: "(begin\n (createkey (table \"memcp-tests\" false \"kp_carrier\" false nil)\
+        \ \"group_key\" true (list \"k\" \"k2\") nil (list \"nulls_not_distinct\" true))\n\
+        \ (register_keytable_cleanup (table \"memcp-tests\" false \"kp_source\" false\
+        \ nil) (table \"memcp-tests\" false \"kp_carrier\" false nil) \"source\" (list\
+        \ (list \"k\" \"k\") (list \"k2\" \"k2\")))\n true)"
+    - sql: INSERT INTO kp_source VALUES(1,NULL,7),(2,NULL,7),(3,0,7),(4,NULL,8),(5,1,7)
+  - name: Delete first duplicate NULL
+    session_id: kp
+    sql: DELETE FROM kp_source WHERE id=1
+  - name: First NULL deletion retains remaining duplicate
+    sql: SELECT k,k2 FROM kp_carrier ORDER BY k2,CASE WHEN k IS NULL THEN 0 ELSE 1 END,k
+    expect:
+      rows: 4
+      data:
+      - k: null
+        k2: 7
+      - k: 0
+        k2: 7
+      - k: 1
+        k2: 7
+      - k: null
+        k2: 8
+  - name: Begin original transaction
+    session_id: kp
+    sql: BEGIN
+  - name: Create caller savepoint
+    session_id: kp
+    sql: SAVEPOINT kp_save
+  - name: Delete last duplicate NULL
+    session_id: kp
+    sql: DELETE FROM kp_source WHERE id=2
+  - name: Last NULL deletion removes only its composite group
+    sql: SELECT k,k2 FROM kp_carrier ORDER BY k2,CASE WHEN k IS NULL THEN 0 ELSE 1 END,k
+    expect:
+      rows: 3
+      data:
+      - k: 0
+        k2: 7
+      - k: 1
+        k2: 7
+      - k: null
+        k2: 8
+    session_id: kp
+  - name: Restore original caller savepoint
+    session_id: kp
+    sql: ROLLBACK TO SAVEPOINT kp_save
+  - name: Rollback restores NULL group without touching zero
+    sql: SELECT k,k2 FROM kp_carrier ORDER BY k2,CASE WHEN k IS NULL THEN 0 ELSE 1 END,k
+    expect:
+      rows: 4
+      data:
+      - k: null
+        k2: 7
+      - k: 0
+        k2: 7
+      - k: 1
+        k2: 7
+      - k: null
+        k2: 8
+    session_id: kp
+  - name: Change NULL group to zero
+    session_id: kp
+    sql: UPDATE kp_source SET k=0 WHERE id=2
+  - name: NULL to zero merges only exact group
+    sql: SELECT k,k2 FROM kp_carrier ORDER BY k2,CASE WHEN k IS NULL THEN 0 ELSE 1 END,k
+    expect:
+      rows: 3
+      data:
+      - k: 0
+        k2: 7
+      - k: 1
+        k2: 7
+      - k: null
+        k2: 8
+    session_id: kp
+  - name: Change zero group back to NULL
+    session_id: kp
+    sql: UPDATE kp_source SET k=NULL WHERE id=2
+  - name: Zero to NULL retains both groups
+    sql: SELECT k,k2 FROM kp_carrier ORDER BY k2,CASE WHEN k IS NULL THEN 0 ELSE 1 END,k
+    expect:
+      rows: 4
+      data:
+      - k: null
+        k2: 7
+      - k: 0
+        k2: 7
+      - k: 1
+        k2: 7
+      - k: null
+        k2: 8
+    session_id: kp
+  - name: Commit caller transaction
+    session_id: kp
+    sql: COMMIT
+  - name: Committed exact groups remain current
+    sql: SELECT k,k2 FROM kp_carrier ORDER BY k2,CASE WHEN k IS NULL THEN 0 ELSE 1 END,k
+    expect:
+      rows: 4
+      data:
+      - k: null
+        k2: 7
+      - k: 0
+        k2: 7
+      - k: 1
+        k2: 7
+      - k: null
+        k2: 8
+  - name: Delete NULL suffix only
+    session_id: kp
+    sql: DELETE FROM kp_source WHERE id=4
+  - name: Composite suffix deletion keeps other groups
+    sql: SELECT k,k2 FROM kp_carrier ORDER BY k2,CASE WHEN k IS NULL THEN 0 ELSE 1 END,k
+    expect:
+      rows: 3
+      data:
+      - k: null
+        k2: 7
+      - k: 0
+        k2: 7
+      - k: 1
+        k2: 7
+  - name: Delete all source rows
+    session_id: kp
+    sql: DELETE FROM kp_source
+  - name: Empty source has no carrier keys
+    sql: SELECT k,k2 FROM kp_carrier ORDER BY k2,CASE WHEN k IS NULL THEN 0 ELSE 1 END,k
+    expect:
+      rows: 0
+      data: []
+  - name: Bulk source deletion maintains exact keys within the complete statement budget
+    max_time: 2.0
+    setup:
+    - scm: "(begin\n (insert (table \"memcp-tests\" false \"kp_source\" false nil) (list\
+        \ \"id\" \"k\" \"k2\")\n  (map (produceN 10000) (lambda (i) (list (+ i 1) i\
+        \ 7))))\n (rebuild (table \"memcp-tests\" false \"kp_source\" false nil) true\
+        \ false)\n (rebuild (table \"memcp-tests\" false \"kp_carrier\" false nil) true\
+        \ false)\n true)"
+    sql: DELETE FROM kp_source
+    expect:
+      rows_affected: 10000
+  - name: Bulk deletion leaves no stale carrier keys
+    sql: SELECT k,k2 FROM kp_carrier
+    expect:
+      rows: 0
+      data: []
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS ckw_features"
+  - sql: "DROP TABLE IF EXISTS kp_source"
+  - sql: "DROP TABLE IF EXISTS kp_carrier"

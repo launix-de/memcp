@@ -15,7 +15,110 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+/* Ordinary PostgreSQL declarations complete with a command tag, not an
+invented affected-row count. This is a frontend result, never a SQL row or
+native DDL boolean. No native PostgreSQL wire server is implied here.
+https://www.postgresql.org/docs/current/libpq-exec.html#LIBPQ-PQCMDTUPLES */
+/* The discriminator is literal data. A bare name inside SCM's '(...)
+list builder would be evaluated as a binding while constructing the formula. */
+(define psql_command_tag (lambda (result) (match result
+	'("psql-command-complete" tag) tag
+	_ nil)))
+
 (define sql_builtins (coalesce sql_builtins (newsession)))
+
+/* PostgreSQL chooses omitted FK names at CREATE execution, against the current
+namespace plus every explicit name in this command. Keep SQL naming here;
+native publication still atomically rejects a concurrent namespace collision.
+There is no typed native name-conflict witness to support a selective retry.
+https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/catalog/pg_constraint.c
+https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/commands/indexcmds.c */
+(define psql_constraint_object_name (lambda (table addition label) (begin
+	(define first (strlen table))
+	(define second (strlen addition))
+	(define available (- 61 (strlen label)))
+	/* Equivalent to makeObjectName's longest-component-first byte reduction;
+	on a tie the second component loses a byte first. Clip scalars afterwards. */
+	(define lengths (if (<= (+ first second) available) (list first second)
+		(and (> first second) (>= available (* 2 second))) (list (- available second) second)
+		(and (> second first) (>= available (* 2 first))) (list first (- available first))
+		(list (ceil (/ available 2)) (floor (/ available 2)))))
+	(concat (utf8_prefix table (car lengths)) "_"
+		(utf8_prefix addition (cadr lengths)) "_" label))))
+
+(define psql_foreign_name_addition (lambda (columns) (begin
+	/* ChooseForeignKeyConstraintNameAddition needs at most NAMEDATALEN bytes
+	before final object-name clipping. Identifier prefixes remain whole UTF-8. */
+	(define collect (lambda (remaining result)
+		(if (or (equal? remaining '()) (>= (strlen result) 64)) result
+			(collect (cdr remaining) (concat result (if (equal? result "") "" "_")
+				(utf8_prefix (car remaining) 63))))))
+	(collect columns ""))))
+
+(define psql_foreign_definitions (lambda (schema table_name definitions tx)
+	(if (nil? (find definitions (lambda (definition) (match definition
+		(cons "foreign" (cons name _)) (nil? name)
+		_ false)) nil)) definitions
+		(begin
+			/* SHOW is an immutable declaration read with the executing transaction,
+			including its pending names. No row/catalog query or parse-time lookup. */
+			(define existing (merge (map (show schema false tx) (lambda (name) (begin
+				(define declarations (show (table schema false name false tx) "declarations" tx))
+				(define constraints (declarations "constraints"))
+				(merge
+					(map (declarations "columns") (lambda (column) (column "DefaultName")))
+					(map (constraints "Unique") (lambda (key) (sql_key_constraint_name key)))
+					(map (constraints "ForeignKeys") (lambda (key) (key "Id")))
+					(map (constraints "Checks") (lambda (check) (check "Id")))))))))
+			(define explicit (merge (map definitions (lambda (definition) (match definition
+				(cons "foreign" (cons name _)) (if (nil? name) '() (list name))
+				(cons "unique" (cons name _)) (list name)
+				_ '())))))
+			/* The native SimpleFold relation also covers Kelvin/long-s. Sort the
+			cold namespace once; suffix trials must not walk every declaration. */
+			(define less (collate "unicode-simple-fold" false))
+			(define namespace (sort (filter (merge existing explicit) string?) less))
+			(define contains (lambda (candidate low high)
+				(if (>= low high) false (begin
+					(define middle (floor (/ (+ low high) 2)))
+					(define current (nth namespace middle))
+					(if (equal?? candidate current) true
+						(less candidate current) (contains candidate low middle)
+						(contains candidate (+ middle 1) high))))))
+			(define next_suffix (newsession))
+			(define available (lambda (addition reserved number) (begin
+				(define candidate (psql_constraint_object_name table_name addition
+					(concat "fkey" (if (equal? number 0) "" (concat number)))))
+				(if (or (contains candidate 0 (count namespace))
+					(not (nil? (find reserved (lambda (name) (equal?? name candidate)) nil))))
+					(available addition reserved (+ number 1))
+					(begin (next_suffix addition (+ number 1)) candidate)))))
+			(define result (reduce definitions (lambda (state definition) (match definition
+				(cons "foreign" (cons name (cons columns rest)))
+				(if (nil? name) (begin
+					(define addition (psql_foreign_name_addition columns))
+					(define generated (available addition (car state) (coalesce (next_suffix addition) 0)))
+					(list (cons generated (car state))
+						(cons (cons "foreign" (cons generated (cons columns rest))) (cadr state))))
+					(list (car state) (cons definition (cadr state))))
+				_ (list (car state) (cons definition (cadr state))))) (list '() '())))
+			(reverse (cadr result))))))
+
+(define psql_create_relation (lambda (schema name definitions options ifnotexists tx)
+	/* Preserve the native IF NOT EXISTS fast path, including its initialization
+	barrier, without preparing declarations for a relation already present. */
+	(createtable schema name
+		(if (and ifnotexists (not (nil? (table schema false name false tx)))) definitions
+			/* Child parser actions have their own lexical scope. Complete omitted
+			UNIQUE names here, where the actual target relation is available, before
+			foreign-name allocation reserves all declaration names in this CREATE. */
+			(psql_foreign_definitions schema name
+				(map definitions (lambda (definition) (match definition
+					(cons "unique" (cons key (cons columns rest)))
+					(if (nil? key)
+						(cons "unique" (cons (reduce columns (lambda (a b) (concat a "_" b)) name)
+							(cons columns rest))) definition)
+					_ definition))) tx)) options ifnotexists tx)))
 
 (define psql_identifier_unquoted (parser (not
 	(regex "[a-zA-Z_][a-zA-Z0-9_]*")
@@ -89,7 +192,22 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 ))) (merge sub))))
 
 (define psql_int (parser (define x (regex "-?[0-9]+")) (simplify x)))
-(define psql_number (parser (define x (regex "-?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:e-?[0-9]+)?" true)) (simplify x)))
+/* PostgreSQL assigns literal types from lexical syntax before column binding.
+A decimal point or exponent denotes NUMERIC even when its value is integral.
+https://www.postgresql.org/docs/18/sql-syntax-lexical.html#SQL-SYNTAX-CONSTANTS */
+(define psql_numeric_literal (lambda (token) (begin
+	(define integer (regexp_test token "^-?[0-9]+$"))
+	(define negative (equal? (substr token 0 1) "-"))
+	(define digits (regexp_replace token "^-?0*" ""))
+	(define within (lambda (positive negative_bound) (begin
+		(define bound (if negative negative_bound positive))
+		(or (< (strlen digits) (strlen bound))
+			(and (equal? (strlen digits) (strlen bound)) (<= digits bound))))))
+	(define datatype (if (not integer) "NUMERIC"
+		(within "2147483647" "2147483648") "INT"
+		(within "9223372036854775807" "9223372036854775808") "BIGINT" "NUMERIC"))
+	(list 'sql_type_expr (simplify token) datatype nil))))
+(define psql_number (parser (define x (regex "-?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:e-?[0-9]+)?" true)) (psql_numeric_literal x)))
 (define psql_interval_unit (parser '((define unit psql_identifier_unquoted) (? "(" (regex "[0-9]+") ")")) unit))
 
 (define psql_string (parser (or
@@ -99,15 +217,33 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 /* SQL modulo expression: uses native mod builtin (NULL-safe, div-by-zero returns NULL) */
 (define psql_mod_expr (lambda (a b) '('mod a b)))
 
-/* SQL numeric literals are exact decimals. Fold literal addition and
-subtraction before the AST loses that distinction to binary float runtime
-arithmetic; leave expressions containing columns or functions untouched. */
-(define psql_add_expr (lambda (a b) (if (and (number? a) (number? b))
-	(sql_add_numeric_literals a b)
-	'((quote +) a b))))
-(define psql_sub_expr (lambda (a b) (if (and (number? a) (number? b))
-	(sql_sub_numeric_literals a b)
-	'((quote pg_subtract) a b))))
+/* Fold only syntax-owned literal terminals. Keep their SQL contracts on
+folded formulas; raw Scmer values never establish a mutation key proof. */
+(define psql_literal_arithmetic (lambda (operation a b) (match a
+	((symbol sql_type_expr) left left_type _left_collation)
+	(match b
+		((symbol sql_type_expr) right right_type _right_collation)
+		(if (and (number? left) (number? right)) (begin
+			(define datatype (if (or (equal? left_type "NUMERIC") (equal? right_type "NUMERIC")) "NUMERIC"
+				(or (equal? left_type "BIGINT") (equal? right_type "BIGINT")) "BIGINT" "INT"))
+			(if (equal? datatype "NUMERIC") true (begin
+				(define minimum (if (equal? datatype "INT") -2147483648 -9223372036854775808))
+				(define maximum (if (equal? datatype "INT") 2147483647 9223372036854775807))
+				(define overflow (if (equal? operation "add")
+					(or (and (> right 0) (> left (- maximum right)))
+						(and (< right 0) (< left (- minimum right))))
+					(or (and (> right 0) (< left (+ minimum right)))
+						(and (< right 0) (> left (+ maximum right))))))
+				(if overflow (error "integer out of range") true)))
+			(list 'sql_type_expr
+				(if (equal? operation "add") (sql_add_numeric_literals left right) (sql_sub_numeric_literals left right))
+				datatype nil)) nil)
+		_ nil)
+	_ nil)))
+(define psql_add_expr (lambda (a b)
+	(coalesceNil (psql_literal_arithmetic "add" a b) '((quote +) a b))))
+(define psql_sub_expr (lambda (a b)
+	(coalesceNil (psql_literal_arithmetic "subtract" a b) '((quote pg_subtract) a b))))
 
 (define psql_fold_additive_term (lambda (acc term)
 	(match term
@@ -192,15 +328,17 @@ arithmetic; leave expressions containing columns or functions untouched. */
 		(cons head tail) (merge_unique (map tail extract_stupid))
 		'()
 	)))
-	(define psql_setval_command (lambda (seq_name val is_called)
+	(define psql_setval_command (lambda (seq_name value_expression called_expression) (begin
+		(define val (sql_type_lower_annotations '() value_expression))
+		(define is_called (sql_type_lower_annotations '() called_expression))
 		(match (replace seq_name "\"" "")
 			(regex "^[^.]+\\.(.*)_(.*?)_seq\\z" _ tbl col)
-			'((quote altercolumn) '((quote table) schema false tbl false) col "auto_increment"
+			'((quote altercolumn) '((quote table) schema false tbl false (quote tx)) col "auto_increment"
 				'((quote if) is_called
 					val
-					'((quote if) '((quote >) val 1) '((quote -) val 1) 1)))
+					'((quote if) '((quote >) val 1) '((quote -) val 1) 1)) (quote tx))
 			(error "unknown pg_catalog key: " seq_name))
-	))
+	)))
 
 	/* TODO: (expr), a + b, a - b, a * b, a / b */
 	(define psql_expression (parser (or
@@ -296,7 +434,7 @@ arithmetic; leave expressions containing columns or functions untouched. */
 
 	(define psql_expression5 (parser (or
 		/* unary minus: -(expr) */
-		(parser '("-" (define expr psql_expression6)) '((quote -) 0 expr))
+		(parser '("-" (define expr psql_expression6)) (coalesceNil (psql_literal_arithmetic "subtract" (psql_numeric_literal "0") expr) '((quote -) 0 expr)))
 		/* PostgreSQL json/jsonb field and array extraction operators. */
 		(parser '((define expr psql_expression6) "#>>" (define path psql_expression7)) '('pg_json_extract_path_text expr path))
 		(parser '((define expr psql_expression6) "#>" (define path psql_expression7)) '('pg_json_extract_path expr path))
@@ -348,12 +486,14 @@ arithmetic; leave expressions containing columns or functions untouched. */
 		(parser '((atom "COUNT" true) "(" (atom "DISTINCT" true) (define e psql_expression) ")") '('count_distinct e))
 		/* COUNT(expr): count non-NULL values -> map to (if (nil? expr) 0 1), reduce +, neutral 0 */
 		(parser '((atom "COUNT" true) "(" (define e psql_expression) ")") '('aggregate '((quote if) '((quote nil?) e) 0 1) (quote +) 0))
-		(parser '((atom "SUM" true) "(" (define s psql_expression) ")")
+		(parser '((atom "SUM" true) "(" (atom "DISTINCT" true) (define s psql_expression) ")")
+			(sql_distinct_aggregate_expr s (sql_aggregates "SUM")))
+		(parser '((atom "SUM" true) "(" (? (atom "ALL" true)) (define s psql_expression) ")")
 			(begin (define d (sql_aggregates "SUM")) '('aggregate s (car d) (cadr d))))
 		(parser '((atom "AVG" true) "(" (define s psql_expression) ")")
 			(sql_avg_expr s (sql_aggregates "SUM") (sql_aggregates "COUNT")))
-		(parser '((atom "MIN" true) "(" (define s psql_expression) ")") '('aggregate s 'min nil))
-		(parser '((atom "MAX" true) "(" (define s psql_expression) ")") '('aggregate s 'max nil))
+		(parser '((atom "MIN" true) "(" (? (or (atom "ALL" true) (atom "DISTINCT" true))) (define s psql_expression) ")") '('aggregate s 'min nil))
+		(parser '((atom "MAX" true) "(" (? (or (atom "ALL" true) (atom "DISTINCT" true))) (define s psql_expression) ")") '('aggregate s 'max nil))
 		/* PostgreSQL strict JSON aggregates omit SQL NULL before collection. */
 		(parser '((or (atom "JSON_AGG_STRICT" true) (atom "JSONB_AGG_STRICT" true)) "(" (define value psql_expression) ")")
 			(json_arrayagg_expr value true))
@@ -452,7 +592,7 @@ arithmetic; leave expressions containing columns or functions untouched. */
 		(parser '((atom "pg_catalog" true) "." (atom "setval" true) "(" (define seq_name psql_string) "," (define val psql_expression) "," (define is_called psql_expression) ")")
 			(psql_setval_command seq_name val is_called))
 
-		(parser (atom "NULL" true) 'nil)
+		(parser (atom "NULL" true) (sql_null_literal))
 		(parser (atom "TRUE" true) true)
 		(parser (atom "FALSE" true) false)
 		(parser (atom "ON" true) true)
@@ -524,11 +664,11 @@ arithmetic; leave expressions containing columns or functions untouched. */
 	(define tabledefs (parser (or
 		/* TODO: left [outer] join, right [outer] join recursive buildup */
 		(parser '((define l tabledefs) (define x (or
-			(parser '((atom "LEFT" true) (? (atom "OUTER" true)) (atom "JOIN" true) (define r tabledef) (atom "ON" true) (define e psql_expression)) (match r '(id schema tbl _ nil) '('(id schema tbl true e))))
-			(parser '((? (atom "INNER" true)) (atom "JOIN" true) (define r tabledef) (atom "ON" true) (define e psql_expression)) (match r '(id schema tbl _ nil) '('(id schema tbl false e))))
+			(parser '((atom "LEFT" true) (? (atom "OUTER" true)) (atom "JOIN" true) (define r tabledef) (atom "ON" true) (define e psql_expression)) (match r '(id schema tbl _ nil declarations) '('(id schema tbl true e declarations))))
+			(parser '((? (atom "INNER" true)) (atom "JOIN" true) (define r tabledef) (atom "ON" true) (define e psql_expression)) (match r '(id schema tbl _ nil declarations) '('(id schema tbl false e declarations))))
 			(parser '((? (atom "CROSS" true)) (atom "JOIN" true) (define r tabledefs)) r)
 		))) (merge l x))
-		(parser '((define l tabledef) (atom "RIGHT" true) (? (atom "OUTER" true)) (atom "JOIN" true) (define r tabledefs) (atom "ON" true) (define e psql_expression)) (match l '(id schema tbl _ nil) (cons '(id schema tbl true e) r)))
+		(parser '((define l tabledef) (atom "RIGHT" true) (? (atom "OUTER" true)) (atom "JOIN" true) (define r tabledefs) (atom "ON" true) (define e psql_expression)) (match l '(id schema tbl _ nil declarations) (cons '(id schema tbl true e declarations) r)))
 		(parser (define t tabledef) '(t))
 	)))
 	(define tabledef (parser (or
@@ -542,52 +682,54 @@ arithmetic; leave expressions containing columns or functions untouched. */
 			(begin
 				(define columns (map definitions (lambda (definition) (car definition))))
 				(list id schema (list (quote table-function) "json_table"
-					(list doc row_path (list (quote quote) definitions)) columns) false nil)))
+					(list doc row_path (list (quote quote) definitions)) columns) false nil nil)))
 		(parser '((or (atom "JSON_ARRAY_ELEMENTS" true) (atom "JSONB_ARRAY_ELEMENTS" true)) "(" (define doc psql_expression) ")")
-			(list "json_array_elements" schema (list (quote table-function) "array" (list doc) (list "value")) false nil))
+			(list "json_array_elements" schema (list (quote table-function) "array" (list doc) (list "value")) false nil nil))
 		(parser '((or (atom "JSON_ARRAY_ELEMENTS_TEXT" true) (atom "JSONB_ARRAY_ELEMENTS_TEXT" true)) "(" (define doc psql_expression) ")")
-			(list "json_array_elements_text" schema (list (quote table-function) "array_text" (list doc) (list "value")) false nil))
+			(list "json_array_elements_text" schema (list (quote table-function) "array_text" (list doc) (list "value")) false nil nil))
 		(parser '((or (atom "JSON_EACH" true) (atom "JSONB_EACH" true)) "(" (define doc psql_expression) ")")
-			(list "json_each" schema (list (quote table-function) "each" (list doc) (list "key" "value")) false nil))
+			(list "json_each" schema (list (quote table-function) "each" (list doc) (list "key" "value")) false nil nil))
 		(parser '((or (atom "JSON_EACH_TEXT" true) (atom "JSONB_EACH_TEXT" true)) "(" (define doc psql_expression) ")")
-			(list "json_each_text" schema (list (quote table-function) "each_text" (list doc) (list "key" "value")) false nil))
+			(list "json_each_text" schema (list (quote table-function) "each_text" (list doc) (list "key" "value")) false nil nil))
 		(parser '((atom "JSON_OBJECT_KEYS" true) "(" (define doc psql_expression) ")")
-			(list "json_object_keys" schema (list (quote table-function) "keys" (list doc) (list "json_object_keys")) false nil))
+			(list "json_object_keys" schema (list (quote table-function) "keys" (list doc) (list "json_object_keys")) false nil nil))
 		(parser '((atom "JSONB_OBJECT_KEYS" true) "(" (define doc psql_expression) ")")
-			(list "jsonb_object_keys" schema (list (quote table-function) "keys" (list doc) (list "jsonb_object_keys")) false nil))
+			(list "jsonb_object_keys" schema (list (quote table-function) "keys" (list doc) (list "jsonb_object_keys")) false nil nil))
 		(parser '((atom "JSONB_PATH_QUERY_TZ" true) "(" (define doc psql_expression) "," (define path psql_expression) ")")
-			(list "jsonb_path_query_tz" schema (list (quote table-function) "path" (list doc path) (list "jsonb_path_query_tz")) false nil))
+			(list "jsonb_path_query_tz" schema (list (quote table-function) "path" (list doc path) (list "jsonb_path_query_tz")) false nil nil))
 		(parser '((atom "JSONB_PATH_QUERY" true) "(" (define doc psql_expression) "," (define path psql_expression) ")")
-			(list "jsonb_path_query" schema (list (quote table-function) "path" (list doc path) (list "jsonb_path_query")) false nil))
+			(list "jsonb_path_query" schema (list (quote table-function) "path" (list doc path) (list "jsonb_path_query")) false nil nil))
 		(parser '((or (atom "JSON_POPULATE_RECORD" true) (atom "JSONB_POPULATE_RECORD" true)) "("
 			(atom "NULL" true) "::" (define record_type psql_identifier) "," (define doc psql_expression) ")")
 			(begin
-				(define columns (map (get_schema schema record_type) (lambda (column) (column "Field"))))
-				(list "json_populate_record" schema (list (quote table-function) "record" (list doc (list (quote quote) columns)) columns) false nil)))
+				(define columns (map (get_schema schema record_type tx) (lambda (column) (column "Field"))))
+				(list "json_populate_record" schema (list (quote table-function) "record" (list doc (list (quote quote) columns)) columns) false nil nil)))
 		(parser '((or (atom "JSON_POPULATE_RECORDSET" true) (atom "JSONB_POPULATE_RECORDSET" true)) "("
 			(atom "NULL" true) "::" (define record_type psql_identifier) "," (define doc psql_expression) ")")
 			(begin
-				(define columns (map (get_schema schema record_type) (lambda (column) (column "Field"))))
-				(list "json_populate_recordset" schema (list (quote table-function) "recordset" (list doc (list (quote quote) columns)) columns) false nil)))
+				(define columns (map (get_schema schema record_type tx) (lambda (column) (column "Field"))))
+				(list "json_populate_recordset" schema (list (quote table-function) "recordset" (list doc (list (quote quote) columns)) columns) false nil nil)))
 		(parser '((or (atom "JSON_TO_RECORD" true) (atom "JSONB_TO_RECORD" true)) "(" (define doc psql_expression) ")"
 			(atom "AS" true) (define id psql_identifier) "(" (define definitions (+ (parser '((define name psql_identifier) psql_type) name) ",")) ")")
-			(list id schema (list (quote table-function) "record" (list doc (list (quote quote) definitions)) definitions) false nil))
+			(list id schema (list (quote table-function) "record" (list doc (list (quote quote) definitions)) definitions) false nil nil))
 		(parser '((or (atom "JSON_TO_RECORDSET" true) (atom "JSONB_TO_RECORDSET" true)) "(" (define doc psql_expression) ")"
 			(atom "AS" true) (define id psql_identifier) "(" (define definitions (+ (parser '((define name psql_identifier) psql_type) name) ",")) ")")
-			(list id schema (list (quote table-function) "recordset" (list doc (list (quote quote) definitions)) definitions) false nil))
+			(list id schema (list (quote table-function) "recordset" (list doc (list (quote quote) definitions)) definitions) false nil nil))
 		(parser '((atom "(" true) (define query psql_select) (atom ")" true) (atom "AS" true) (define id psql_identifier) "(" (define aliases (+ psql_identifier ",")) ")")
-			(list id schema (psql_apply_derived_column_aliases query aliases) false nil)) /* inner select with relation and column aliases */
+			(list id schema (psql_apply_derived_column_aliases query aliases) false nil nil)) /* inner select with relation and column aliases */
 		(parser '((atom "(" true) (define query psql_select) (atom ")" true) (define id psql_identifier) "(" (define aliases (+ psql_identifier ",")) ")")
-			(list id schema (psql_apply_derived_column_aliases query aliases) false nil)) /* AS is optional */
-		(parser '((atom "(" true) (define query psql_select) (atom ")" true) (atom "AS" true) (define id psql_identifier)) '(id schema query false nil)) /* inner select as from */
-		(parser '((atom "(" true) (define query psql_select) (atom ")" true) (define id psql_identifier)) '(id schema query false nil)) /* inner select as from */
+			(list id schema (psql_apply_derived_column_aliases query aliases) false nil nil)) /* AS is optional */
+		(parser '((atom "(" true) (define query psql_select) (atom ")" true) (atom "AS" true) (define id psql_identifier)) '(id schema query false nil nil)) /* inner select as from */
+		(parser '((atom "(" true) (define query psql_select) (atom ")" true) (define id psql_identifier)) '(id schema query false nil nil)) /* inner select as from */
+		/* Relation syntax is inert. Shared view/catalog expansion below owns
+		physical-source admission after resolving virtual and stored relations. */
 		/* TODO: case insensititive table search */
-		(parser '((define schema psql_identifier) (atom "." true) (define tbl psql_identifier) (atom "AS" true) (define id psql_identifier)) (begin (if policy (policy schema tbl false) true) '(id schema tbl false nil)))
-		(parser '((define schema psql_identifier) (atom "." true) (define tbl psql_identifier) (define id psql_identifier)) (begin (if policy (policy schema tbl false) true) '(id schema tbl false nil)))
-		(parser '((define schema psql_identifier) (atom "." true) (define tbl psql_identifier)) (begin (if policy (policy schema tbl false) true) '(tbl schema tbl false nil)))
-		(parser '((define tbl psql_identifier) (atom "AS" true) (define id psql_identifier)) (begin (if policy (policy schema tbl false) true) '(id schema tbl false nil)))
-		(parser '((define tbl psql_identifier) (define id psql_identifier)) (begin (if policy (policy schema tbl false) true) '(id schema tbl false nil)))
-		(parser '((define tbl psql_identifier)) (begin (if policy (policy schema tbl false) true) '(tbl schema tbl false nil)))
+		(parser '((define schema psql_identifier) (atom "." true) (define tbl psql_identifier) (atom "AS" true) (define id psql_identifier)) '(id schema tbl false nil nil))
+		(parser '((define schema psql_identifier) (atom "." true) (define tbl psql_identifier) (define id psql_identifier)) '(id schema tbl false nil nil))
+		(parser '((define schema psql_identifier) (atom "." true) (define tbl psql_identifier)) '(tbl schema tbl false nil nil))
+		(parser '((define tbl psql_identifier) (atom "AS" true) (define id psql_identifier)) '(id schema tbl false nil nil))
+		(parser '((define tbl psql_identifier) (define id psql_identifier)) '(id schema tbl false nil nil))
+		(parser '((define tbl psql_identifier)) '(tbl schema tbl false nil nil))
 	)))
 
 	/* bring those variables into a defined state */
@@ -731,24 +873,38 @@ arithmetic; leave expressions containing columns or functions untouched. */
 
 	(define psql_update (parser '(
 		(atom "UPDATE" true)
-		/* TODO: UPDATE tbl FROM tbl, tbl, tbl */
-		(define tables (+ psql_identifier ","))
+		(? (define target_schema psql_identifier) ".") (define tbl psql_identifier)
+		(? (define alias (or
+			(parser '((atom "AS" true) (define name psql_identifier)) name)
+			(parser (not psql_identifier (atom "SET" true))))))
+		/* Retain the existing comma-source extension while PostgreSQL FROM
+		uses the same complete relation grammar as SELECT. */
+		(? "," (define extra_tables (+ psql_identifier ",")))
 		(atom "SET" true)
 		(define cols (+ (or
 			/* TODO: tbl.identifier */
 			(parser '((define title psql_identifier) "=" (define e psql_expression)) '(title e))
 		) ","))
+		(? (atom "FROM" true) (define from_sources (+ tabledefs ",")))
 		(? '(
 			(atom "WHERE" true)
 			(define condition psql_expression)
 		))
 	) (begin
-			(define tbl (car tables))
-			(if policy (policy schema tbl true) true)
-			(define all_defs (map tables (lambda (t) (list t schema t false nil))))
-			(build_dml_plan tbl nil
-				(make_query_block schema all_defs (merge cols) (coalesceNil condition true)
-					nil nil nil nil nil nil nil nil) planning_session tx)
+			/* UPDATE aliases hide the target's original visible name. FROM
+			bindings remain available to assignments and predicates in the same
+			logical query block, before shared DML binding and decorrelation.
+			https://www.postgresql.org/docs/current/sql-update.html */
+			(define database (coalesceNil target_schema schema))
+			(define target_alias (coalesceNil alias tbl))
+			(if policy (policy database tbl true) true)
+			(define all_defs (merge (list (list (list target_alias database tbl false nil nil)) (map (coalesceNil extra_tables (list)) (lambda (t) (list t schema t false nil nil))) (merge (coalesceNil from_sources (list))))))
+			(define assignments (sql_canonical_assignments
+				(sql_write_column_declarations database tbl planning_session tx) (merge cols) false))
+			(build_dml_plan tbl target_alias
+				(sql_expand_views
+					(make_query_block database all_defs assignments (coalesceNil condition true)
+						nil nil nil nil nil nil nil (list (list 'dml_count_matched true))) policy planning_session tx) planning_session tx)
 	)))
 
 	(define psql_delete (parser '(
@@ -789,8 +945,9 @@ arithmetic; leave expressions containing columns or functions untouched. */
 			(if policy (policy (coalesce schema2 schema) tbl true) true)
 			(define del_schema (coalesce schema2 schema))
 			(build_dml_plan tbl nil
-				(make_query_block del_schema (list (list tbl del_schema tbl false nil)) nil (coalesceNil condition true)
-					nil nil order limit offset nil nil nil) planning_session tx)
+				(sql_expand_views
+					(make_query_block del_schema (list (list tbl del_schema tbl false nil nil)) nil (coalesceNil condition true)
+						nil nil order limit offset nil nil nil) policy planning_session tx) planning_session tx)
 	)))
 
 	/* TRUNCATE [TABLE] tbl — alias for DELETE FROM tbl without WHERE */
@@ -804,99 +961,13 @@ arithmetic; leave expressions containing columns or functions untouched. */
 			(cons '!begin (list
 				(list (quote checktablemaintenance) trunc_schema tbl "truncate")
 				(build_dml_plan tbl nil
-				(make_query_block trunc_schema (list (list tbl trunc_schema tbl false nil)) nil true
-					nil nil nil nil nil nil nil nil) planning_session tx)))
+					(make_query_block trunc_schema (list (list tbl trunc_schema tbl false nil nil)) nil true
+						nil nil nil nil nil nil nil nil) planning_session tx)))
 	)))
 
-	(define psql_insert_into (parser '(
-		(atom "INSERT" true)
-		(define ignoreexists (? (atom "IGNORE" true true true)))
-		(atom "INTO" true)
-		(? (define schema2 psql_identifier) ".")
-		(define tbl psql_identifier) /* TODO: ignorecase */
-		(? "("
-			(define coldesc (*
-				psql_identifier
-				","))
-			")")
-		(atom "VALUES" true)
-		(define datasets (* (parser '(
-			"("
-			(define dataset (* psql_expression ","))
-			")"
-		) dataset) ","))
-		(define updaterows (? (parser '(
-			(atom "ON" true)
-			(atom "DUPLICATE" true)
-			(atom "KEY" true)
-			(atom "UPDATE" true)
-			/* TODO: ignorecase */
-			(define updaterows (+ (parser '((define col psql_identifier) (atom "=" false) (define value psql_expression)) '(col value)) ","))
-		) updaterows)))
-		(define onconflict (? (parser '(
-			(atom "ON" true)
-			(atom "CONFLICT" true)
-			"(" (define conflictcols (+ psql_identifier ",")) ")"
-			(atom "DO" true)
-			(define oc (or
-				(parser '((atom "NOTHING" true)) '(do_nothing))
-				(parser '((atom "UPDATE" true) (atom "SET" true)
-					(define conflictupdates (+ (parser '((define col psql_identifier) (atom "=" false) (define value psql_expression)) '(col value)) ",")))
-					'(do_update conflictupdates))
-			))
-		) oc)))
-	) (begin
-			/* policy: write access check */
-			(if policy (policy (coalesce schema2 schema) tbl true) true)
-			(set do_nothing (match onconflict '(do_nothing) true _ false))
-			(set conflictupdates (match onconflict '(do_update u) u _ nil))
-			(set updaterows3 (coalesce conflictupdates updaterows))
-			(set updaterows2 (if (nil? updaterows3) nil (merge updaterows3)))
-			(set updatecols (if (nil? updaterows3) '() (cons "$update" (merge_unique (extract_assoc updaterows2 (lambda (k v) (extract_stupid v)))))))
-			(define coldesc (coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl)))
-			'('insert '('table (coalesce schema2 schema) false tbl false) (cons list coldesc) (cons list (map datasets (lambda (dataset) (cons list dataset)))) (cons list updatecols)
-				(if (or do_nothing (and ignoreexists (nil? updaterows3)))
-					'((quote lambda) '() 0)
-					(if ignoreexists '('lambda '() true) (if (nil? updaterows3) nil '('lambda (map updatecols (lambda (c) (symbol c))) '('$update (cons 'list (map_assoc updaterows2 (lambda (k v) (replace_stupid v)))))))))
-				false '('lambda '('id) '('session "last_insert_id" 'id)))
-	)))
+	(define psql_insert_into (parser (list (atom "INSERT" true) (define ignoreexists (? (atom "IGNORE" true true true))) (atom "INTO" true) (? (define schema2 psql_identifier) ".") (define tbl psql_identifier) (? "(" (define coldesc (* psql_identifier ",")) ")") (atom "VALUES" true) (define datasets (* (parser (list "(" (define dataset (* psql_expression ",")) ")") dataset) ",")) (define updaterows (? (parser (list (atom "ON" true) (atom "DUPLICATE" true) (atom "KEY" true) (atom "UPDATE" true) (define updaterows (+ (parser (list (define col psql_identifier) (atom "=" false) (define value psql_expression)) (list col value)) ","))) updaterows))) (define onconflict (? (parser (list (atom "ON" true) (atom "CONFLICT" true) "(" (define conflictcols (+ psql_identifier ",")) ")" (atom "DO" true) (define oc (or (parser (list (atom "NOTHING" true)) (list do_nothing)) (parser (list (atom "UPDATE" true) (atom "SET" true) (define conflictupdates (+ (parser (list (define col psql_identifier) (atom "=" false) (define value psql_expression)) (list col value)) ","))) (list do_update conflictupdates))))) oc)))) (begin (if policy (policy (coalesce schema2 schema) tbl true) true) (define target_columns (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx)) (set do_nothing (match onconflict (list do_nothing) true _ false)) (set conflictupdates (match onconflict (list do_update u) u _ nil)) (set updaterows3 (coalesce conflictupdates updaterows)) (set updaterows2 (if (nil? updaterows3) nil (merge updaterows3))) (set updaterows2 (sql_storage_assignments target_columns updaterows2 false)) (set updatecols (if (nil? updaterows3) (list) (cons "$update" (merge_unique (extract_assoc updaterows2 (lambda (k v) (extract_stupid v))))))) (define coldesc (sql_storage_column_names target_columns (coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl tx)) false)) (physical_insert_producer (list (quote insert) (list (quote table) (coalesce schema2 schema) false tbl false (quote tx)) (cons list coldesc) (sql_insert_values_expr datasets) (cons list updatecols) (if (or do_nothing (and ignoreexists (nil? updaterows3))) (list (quote lambda) (list) 0) (if ignoreexists (list (quote lambda) (list) true) (if (nil? updaterows3) nil (list (quote lambda) (map updatecols (lambda (c) (symbol c))) (list (quote $update) (cons (quote list) (map_assoc updaterows2 (lambda (k v) (sql_type_lower_annotations '() (replace_stupid v)))))))))) false (list (quote lambda) (list (quote id)) (list (quote session) "last_insert_id" (quote id))) (quote tx))))))
 
-	(define psql_insert_select (parser '(
-		(atom "INSERT" true)
-		(define ignoreexists (? (atom "IGNORE" true true true)))
-		(atom "INTO" true)
-		(? (define schema2 psql_identifier) ".")
-		(define tbl psql_identifier) /* TODO: ignorecase */
-		(? "("
-			(define coldesc (*
-				psql_identifier
-				","))
-			")")
-		(define inner psql_select) /* INNER SELECT */
-		(define datasets (* (parser '(
-			"("
-			(define dataset (* psql_expression ","))
-			")"
-		) dataset) ","))
-		(define updaterows (? (parser '(
-			(atom "ON" true)
-			(atom "DUPLICATE" true)
-			(atom "KEY" true)
-			(atom "UPDATE" true)
-			/* TODO: ignorecase */
-			(define updaterows (+ (parser '((define col psql_identifier) (atom "=" false) (define value psql_expression)) '(col value)) ","))
-		) updaterows)))
-	) (begin
-			/* policy: write access check */
-			(if policy (policy (coalesce schema2 schema) tbl true) true)
-			(set updaterows2 (if (nil? updaterows) nil (merge updaterows)))
-			(set updatecols (if (nil? updaterows) '() (cons "$update" (merge_unique (extract_assoc updaterows2 (lambda (k v) (extract_stupid v)))))))
-			(define coldesc (coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl)))
-			'('begin
-				'('set 'resultrow '('lambda '('item) '('insert '('table (coalesce schema2 schema) false tbl false) (cons list coldesc) (cons list '((cons list (map (produceN (count coldesc)) (lambda (i) '('nth 'item (+ (* i 2) 1))))))) (cons list updatecols) (if ignoreexists '('lambda '() true) (if (nil? updaterows) nil '('lambda (map updatecols (lambda (c) (symbol c))) '('$update (cons 'list (map_assoc updaterows2 (lambda (k v) (replace_stupid v)))))))) false '('lambda '('id) '('session "last_insert_id" 'id)))))
-				(build_queryplan_term (sql_expand_views inner policy tx) planning_session tx)
-			)
-	)))
+	(define psql_insert_select (parser (list (atom "INSERT" true) (define ignoreexists (? (atom "IGNORE" true true true))) (atom "INTO" true) (? (define schema2 psql_identifier) ".") (define tbl psql_identifier) (? "(" (define coldesc (* psql_identifier ",")) ")") (define inner psql_select) (define datasets (* (parser (list "(" (define dataset (* psql_expression ",")) ")") dataset) ",")) (define updaterows (? (parser (list (atom "ON" true) (atom "DUPLICATE" true) (atom "KEY" true) (atom "UPDATE" true) (define updaterows (+ (parser (list (define col psql_identifier) (atom "=" false) (define value psql_expression)) (list col value)) ","))) updaterows)))) (begin (if policy (policy (coalesce schema2 schema) tbl true) true) (define target_columns (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx)) (set updaterows2 (if (nil? updaterows) nil (merge updaterows))) (set updaterows2 (sql_storage_assignments target_columns updaterows2 false)) (set updatecols (if (nil? updaterows) (list) (cons "$update" (merge_unique (extract_assoc updaterows2 (lambda (k v) (extract_stupid v))))))) (define coldesc (sql_storage_column_names target_columns (coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl tx)) false)) (physical_mutation_producer (list (list (quote table) (coalesce schema2 schema) false tbl false (quote tx))) (list "insert" (list)) (list (quote begin) (list (quote set) (quote resultrow) (list (quote lambda) (list (quote item)) (list (quote insert) (list (quote table) (coalesce schema2 schema) false tbl false (quote tx)) (cons list coldesc) (cons list (list (cons list (map (produceN (count coldesc)) (lambda (i) (list (quote nth) (quote item) (+ (* i 2) 1))))))) (cons list updatecols) (if ignoreexists (list (quote lambda) (list) true) (if (nil? updaterows) nil (list (quote lambda) (map updatecols (lambda (c) (symbol c))) (list (quote $update) (cons (quote list) (map_assoc updaterows2 (lambda (k v) (sql_type_lower_annotations '() (replace_stupid v))))))))) false (list (quote lambda) (list (quote id)) (list (quote session) "last_insert_id" (quote id))) (quote tx)))) (build_mutation_source_plan (sql_expand_views inner policy planning_session tx) planning_session tx))))))
 
 	(define psql_foreign_key_mode (parser (or
 		(parser (atom "RESTRICT" true) "restrict")
@@ -919,6 +990,8 @@ arithmetic; leave expressions containing columns or functions untouched. */
 			(define view_schema (coalesce schema2 schema))
 			(if policy (policy view_schema id true) true)
 			(define query (sql_apply_view_column_aliases (nth captured 1) aliases))
+			/* Admit resolved sources now; persist only the original logical query. */
+			(sql_expand_views query policy planning_session tx)
 			(list (quote create_sql_view)
 				(list (quote session) "__memcp_tx")
 				view_schema id "psql" (nth captured 0) (list (quote quote) query)
@@ -927,15 +1000,17 @@ arithmetic; leave expressions containing columns or functions untouched. */
 	(define psql_create_table (parser '(
 		(atom "CREATE" true)
 		(atom "TABLE" true)
-		(define ifnotexists (parser (? (atom "IF" true) (atom "NOT" true) (atom "EXISTS" true)) true))
-		(define id (or (parser '((define schema2 psql_identifier) "." (define id psql_identifier)) id) psql_identifier))
+		(define ifnotexists (? (parser '((atom "IF" true) (atom "NOT" true) (atom "EXISTS" true)) true)))
+		(define target (or
+			(parser '((define schema2 psql_identifier) "." (define id psql_identifier)) '(schema2 id))
+			(parser (define id psql_identifier) '(nil id))))
 		"("
 		(define cols (* (or
 			(parser '((atom "PRIMARY" true) (atom "KEY" true) "(" (define cols (+ psql_identifier ",")) ")") '((quote list) "unique" "PRIMARY" (cons (quote list) cols)))
 			(parser '((atom "UNIQUE" true) (atom "KEY" true) (define id psql_identifier) "(" (define cols (+ psql_identifier ",")) ")" (? (atom "USING" true) (atom "BTREE" true))) '((quote list) "unique" id (cons (quote list) cols)))
 			(parser '((? (atom "CONSTRAINT" true) (define key psql_identifier)) (atom "UNIQUE" true)
 				(define equalnulls psql_unique_null_policy) "(" (define cols (+ psql_identifier ",")) ")")
-				(list (quote list) "unique" (coalesce key (reduce cols (lambda (a b) (concat a "_" b)) id))
+				(list (quote list) "unique" key
 					(cons (quote list) cols) (list (quote list) "nulls_not_distinct" equalnulls)))
 			(parser '((atom "CONSTRAINT" true) (define id (? psql_identifier)) (atom "FOREIGN" true) (atom "KEY" true) "(" (define cols1 (+ psql_identifier ",")) ")" (atom "REFERENCES" true) (define tbl2 psql_identifier) "(" (define cols2 (+ psql_identifier ",")) ")" (? (atom "ON" true) (atom "DELETE" true) (define deletemode psql_foreign_key_mode)) (? (atom "ON" true) (atom "UPDATE" true) (define updatemode psql_foreign_key_mode))) '((quote list) "foreign" id (cons (quote list) cols1) tbl2 (cons (quote list) cols2) updatemode deletemode))
 			(parser '((atom "FOREIGN" true) (atom "KEY" true) (define id (? psql_identifier)) "(" (define cols1 (+ psql_identifier ",")) ")" (atom "REFERENCES" true) (define tbl2 psql_identifier) "(" (define cols2 (+ psql_identifier ",")) ")" (? (atom "ON" true) (atom "UPDATE" true) (define updatemode psql_foreign_key_mode)) (? (atom "ON" true) (atom "DELETE" true) (define deletemode psql_foreign_key_mode))) '((quote list) "foreign" id (cons (quote list) cols1) tbl2 (cons (quote list) cols2) updatemode deletemode))
@@ -980,7 +1055,8 @@ arithmetic; leave expressions containing columns or functions untouched. */
 			(parser '((atom "COLLATE" true) (define collation (regex "[a-zA-Z0-9_]+"))) '("collation" collation))
 			(parser '((atom "AUTO_INCREMENT" true) "=" (define collation (regex "[0-9]+"))) '("auto_increment" collation))
 		)))
-	) '((quote createtable) (coalesce schema2 schema) id (cons (quote list) cols) (cons (quote list) (merge options)) ifnotexists (quote tx))))
+	) (match target '(schema2 id)
+			(list '!begin '((quote psql_create_relation) (coalesce schema2 schema) id (cons (quote list) (sql_type_lower_annotations '() cols)) (cons (quote list) (merge options)) ifnotexists (quote tx)) (list 'quote '("psql-command-complete" "CREATE TABLE"))))))
 
 	(define psql_column_attributes (psql_make_column_attributes psql_expression))
 	(define psql_alter_table (parser '(
@@ -990,13 +1066,13 @@ arithmetic; leave expressions containing columns or functions untouched. */
 		(define id (or (parser '(psql_identifier "." (define id psql_identifier)) id) psql_identifier))
 		(define alters (+ (or
 			/* TODO */
-			(parser '((atom "ADD" true) (atom "CONSTRAINT" true) (define id psql_identifier) (atom "PRIMARY" true) (atom "KEY" true) "(" (define cols (+ psql_identifier ",")) ")") (lambda (tbl) '('createkey '('table schema false tbl false) "PRIMARY" true (cons (quote list) cols) '(session "__memcp_tx"))))
+			(parser '((atom "ADD" true) (atom "CONSTRAINT" true) (define id psql_identifier) (atom "PRIMARY" true) (atom "KEY" true) "(" (define cols (+ psql_identifier ",")) ")") (lambda (tbl) '('createkey '('table schema false tbl false (quote tx)) "PRIMARY" true (cons (quote list) (sql_storage_column_names (sql_write_column_declarations schema tbl planning_session tx) cols false)) (quote tx))))
 			(parser '((atom "ADD" true) (? (atom "CONSTRAINT" true) (define key psql_identifier)) (atom "UNIQUE" true)
 				(define equalnulls psql_unique_null_policy) "(" (define cols (+ psql_identifier ",")) ")")
-				(lambda (tbl) (list (quote createkey) (list (quote table) schema false tbl false)
+				(lambda (tbl) (list (quote createkey) (list (quote table) schema false tbl false (quote tx))
 					(coalesce key (reduce cols (lambda (a b) (concat a "_" b)) tbl)) true
-					(cons (quote list) cols) '(session "__memcp_tx") (list (quote list) "nulls_not_distinct" equalnulls))))
-			(parser '((atom "ADD" true) (atom "CONSTRAINT" true) (define id psql_identifier) (atom "FOREIGN" true) (atom "KEY" true) "(" (define cols1 (+ psql_identifier ",")) ")" (atom "REFERENCES" true) (define tbl2 (or (parser '(psql_identifier "." (define id psql_identifier)) id) psql_identifier)) "(" (define cols2 (+ psql_identifier ",")) ")" (? (atom "ON" true) (atom "UPDATE" true) (define updatemode psql_foreign_key_mode)) (? (atom "ON" true) (atom "DELETE" true) (define deletemode psql_foreign_key_mode))) (lambda (tbl) '('createforeignkey '('table schema false tbl false) id (cons (quote list) cols1) '('table schema false tbl2 false) (cons (quote list) cols2) updatemode deletemode)))
+					(cons (quote list) (sql_storage_column_names (sql_write_column_declarations schema tbl planning_session tx) cols false)) (quote tx) (list (quote list) "nulls_not_distinct" equalnulls))))
+			(parser '((atom "ADD" true) (atom "CONSTRAINT" true) (define id psql_identifier) (atom "FOREIGN" true) (atom "KEY" true) "(" (define cols1 (+ psql_identifier ",")) ")" (atom "REFERENCES" true) (define tbl2 (or (parser '(psql_identifier "." (define id psql_identifier)) id) psql_identifier)) "(" (define cols2 (+ psql_identifier ",")) ")" (? (atom "ON" true) (atom "UPDATE" true) (define updatemode psql_foreign_key_mode)) (? (atom "ON" true) (atom "DELETE" true) (define deletemode psql_foreign_key_mode))) (lambda (tbl) '('createforeignkey '('table schema false tbl false (quote tx)) id (cons (quote list) (sql_storage_column_names (sql_write_column_declarations schema tbl planning_session tx) cols1 false)) '('table schema false tbl2 false (quote tx)) (cons (quote list) (sql_storage_column_names (sql_write_column_declarations schema tbl2 planning_session tx) cols2 false)) updatemode deletemode (quote tx))))
 			/*
 			(parser '((atom "ADD" true) (atom "UNIQUE" true) (atom "KEY" true) (define id psql_identifier) "(" (define cols (+ psql_identifier ",")) ")" (? (atom "USING" true) (atom "BTREE" true))) '((quote list) "unique" id (cons (quote list) cols)))
 			(parser '((atom "ADD" true) (atom "KEY" true) psql_identifier "(" (+ psql_identifier ",") ")" (? (atom "USING" true) (atom "BTREE" true))) nil) /* ignore index definitions */
@@ -1009,366 +1085,37 @@ arithmetic; leave expressions containing columns or functions untouched. */
 					(parser empty '((quote list)))
 				))
 				(define typeparams psql_column_attributes)
-			) (lambda (id) '((quote createcolumn) '('table schema false id false) col type dimensions (cons 'list (sql_add_column_attributes typeparams)))))
+			) (lambda (id) '((quote createcolumn) '('table schema false id false (quote tx)) col type dimensions (cons 'list (sql_add_column_attributes (sql_type_lower_annotations '() typeparams))) nil nil (quote tx))))
 			(parser '((atom "OWNER" true) (atom "TO" true) (define owner psql_identifier)) (lambda (id) true))
 			(parser '((atom "DROP" true) (atom "CONSTRAINT" true)
 				(define if_exists (? (atom "IF" true) (atom "EXISTS" true))) (define cname psql_identifier))
 				(lambda (id) '('sql_constraint_drop_result
-					'('or '('dropforeignkey '('table schema false id false) cname)
-						'('dropkey '('table schema false id false) cname)) cname (if if_exists true false))))
-			(parser '((atom "DROP" true) (? (atom "COLUMN" true)) (define col psql_identifier)) (lambda (id) '((quote altertable) '('table schema false id false) "drop" col)))
-			(parser '((atom "ENGINE" true) "=" (atom "MEMORY" true)) (lambda (id) '((quote altertable) '('table schema false id false) "engine" "memory")))
-			(parser '((atom "ENGINE" true) "=" (atom "CACHE" true)) (lambda (id) '((quote altertable) '('table schema false id false) "engine" "cache")))
-			(parser '((atom "ENGINE" true) "=" (atom "SLOPPY" true)) (lambda (id) '((quote altertable) '('table schema false id false) "engine" "sloppy")))
-			(parser '((atom "ENGINE" true) "=" (atom "LOGGING" true)) (lambda (id) '((quote altertable) '('table schema false id false) "engine" "logged")))
-			(parser '((atom "ENGINE" true) "=" (atom "SAFE" true)) (lambda (id) '((quote altertable) '('table schema false id false) "engine" "safe")))
-			(parser '((atom "ENGINE" true) "=" (atom "MyISAM" true)) (lambda (id) '((quote altertable) '('table schema false id false) "engine" "safe")))
-			(parser '((atom "ENGINE" true) "=" (atom "InnoDB" true)) (lambda (id) '((quote altertable) '('table schema false id false) "engine" "safe")))
-			(parser '((atom "COLLATE" true) "=" (define collation (regex "[a-zA-Z0-9_]+"))) (lambda (id) '((quote altertable) '('table schema false id false) "collation" collation)))
-			(parser '((atom "AUTO_INCREMENT" true) "=" (define ai (regex "[0-9]+"))) (lambda (id) '((quote altertable) '('table schema false id false) "auto_increment" ai)))
+					'('or '('dropforeignkey '('table schema false id false (quote tx)) cname (quote tx))
+						'('dropkey '('table schema false id false (quote tx)) cname (quote tx))) cname (if if_exists true false))))
+			(parser '((atom "DROP" true) (? (atom "COLUMN" true)) (define col psql_identifier)) (lambda (id) (sql_drop_column_expr schema id col false false)))
+			(parser '((atom "ENGINE" true) "=" (atom "MEMORY" true)) (lambda (id) '((quote altertable) '('table schema false id false (quote tx)) "engine" "memory" (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "CACHE" true)) (lambda (id) '((quote altertable) '('table schema false id false (quote tx)) "engine" "cache" (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "SLOPPY" true)) (lambda (id) '((quote altertable) '('table schema false id false (quote tx)) "engine" "sloppy" (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "LOGGING" true)) (lambda (id) '((quote altertable) '('table schema false id false (quote tx)) "engine" "logged" (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "SAFE" true)) (lambda (id) '((quote altertable) '('table schema false id false (quote tx)) "engine" "safe" (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "MyISAM" true)) (lambda (id) '((quote altertable) '('table schema false id false (quote tx)) "engine" "safe" (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "InnoDB" true)) (lambda (id) '((quote altertable) '('table schema false id false (quote tx)) "engine" "safe" (quote tx))))
+			(parser '((atom "COLLATE" true) "=" (define collation (regex "[a-zA-Z0-9_]+"))) (lambda (id) '((quote altertable) '('table schema false id false (quote tx)) "collation" collation (quote tx))))
+			(parser '((atom "AUTO_INCREMENT" true) "=" (define ai (regex "[0-9]+"))) (lambda (id) '((quote altertable) '('table schema false id false (quote tx)) "auto_increment" ai (quote tx))))
 			(parser '((atom "ALTER" true) (atom "COLUMN" true) (define col psql_identifier) (define body (or /* ALTER COLUMN */
 				/* Type and default changes */
-				(parser '((atom "TYPE" true) (define type psql_identifier) (define dimensions (or (parser '("(" (define a psql_int) "," (define b psql_int) ")") '((quote list) a b)) (parser '("(" (define a psql_int) ")") '((quote list) a)) (parser empty '((quote list))))) ) (lambda (col) (lambda (id) '('!begin '((quote altercolumn) '('table schema false id false) col "type" type) '((quote altercolumn) '('table schema false id false) col "dimensions" dimensions)))))
-				(parser '((atom "SET" true) (atom "DEFAULT" true) (define def sql_uuid_default)) (lambda (col) (lambda (id) '((quote altercolumn) '('table schema false id false) col "default_expression" def))))
-				(parser '((atom "SET" true) (atom "DEFAULT" true) (define def psql_expression)) (lambda (col) (lambda (id) '((quote altercolumn) '('table schema false id false) col "default" def))))
-				(parser '((atom "DROP" true) (atom "DEFAULT" true)) (lambda (col) (lambda (id) '((quote altercolumn) '('table schema false id false) col "default" nil))))
-				(parser '((atom "COLLATE" true) (define coll psql_identifier)) (lambda (col) (lambda (id) '((quote altercolumn) '('table schema false id false) col "collation" coll))))
+				(parser '((atom "TYPE" true) (define type psql_identifier) (define dimensions (or (parser '("(" (define a psql_int) "," (define b psql_int) ")") '((quote list) a b)) (parser '("(" (define a psql_int) ")") '((quote list) a)) (parser empty '((quote list))))) ) (lambda (col) (lambda (id) '('!begin '((quote altercolumn) '('table schema false id false (quote tx)) (sql_bind_storage_column schema id col false planning_session tx) "type" type (quote tx)) '((quote altercolumn) '('table schema false id false (quote tx)) (sql_bind_storage_column schema id col false planning_session tx) "dimensions" dimensions (quote tx))))))
+				(parser '((atom "SET" true) (atom "DEFAULT" true) (define def sql_uuid_default)) (lambda (col) (lambda (id) '((quote altercolumn) '('table schema false id false (quote tx)) (sql_bind_storage_column schema id col false planning_session tx) "default_expression" def (quote tx)))))
+				(parser '((atom "SET" true) (atom "DEFAULT" true) (define def psql_expression)) (lambda (col) (lambda (id) '((quote altercolumn) '('table schema false id false (quote tx)) (sql_bind_storage_column schema id col false planning_session tx) "default" (sql_type_lower_annotations '() def) (quote tx)))))
+				(parser '((atom "DROP" true) (atom "DEFAULT" true)) (lambda (col) (lambda (id) '((quote altercolumn) '('table schema false id false (quote tx)) (sql_bind_storage_column schema id col false planning_session tx) "default" nil (quote tx)))))
+				(parser '((atom "COLLATE" true) (define coll psql_identifier)) (lambda (col) (lambda (id) '((quote altercolumn) '('table schema false id false (quote tx)) (sql_bind_storage_column schema id col false planning_session tx) "collation" coll (quote tx)))))
 			))) (body col))
 		) ","))
 	) (begin (if policy (policy schema id true) true)
-		(cons '!begin (map alters (lambda (alter) (alter id)))))))
+			(cons '!begin (map alters (lambda (alter) (alter id)))))))
 
 	/* TODO: ignore comments wherever they occur --> Lexer */
-	(define p (parser (or
-		(parser (atom "SHUTDOWN" true) (begin (if policy (policy "system" true true) true) '(shutdown)))
-		/* Bare `SELECT pg_catalog.setval(...)` from pg_dump must execute as DDL
-		(alter auto_increment), not be wrapped as a SELECT projection. */
-		(parser '((atom "SELECT" true) (atom "pg_catalog" true) "." (atom "setval" true) "(" (define seq_name psql_string) "," (define val psql_expression) "," (define is_called psql_expression) ")")
-			(psql_setval_command seq_name val is_called))
-		(parser (define query psql_select) (build_queryplan_term (sql_expand_views query policy tx) planning_session tx))
-		(parser '((atom "EXPLAIN" true) (atom "IR" true) (define query psql_select)) (explain_queryplan_ir (sql_expand_views query policy tx)))
-		(parser '((atom "EXPLAIN" true) (atom "REORDER" true) (define query psql_select)) (explain_queryplan_reorder (sql_expand_views query policy tx) planning_session))
-		(parser '((atom "EXPLAIN" true) (atom "COMPILE" true) (define query psql_select)) (explain_queryplan_compile (sql_expand_views query policy tx) parse_started_ns (strlen s) planning_session))
-		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (atom "CALIBRATE" true) (atom "DISCOVER" true) (define query psql_select)) (explain_queryplan_physical_calibrate_discover (sql_expand_views query policy tx) planning_session))
-		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (atom "CALIBRATE" true) (atom "VARIANT" true) (define decision_id psql_string) (define variant psql_string) (define query psql_select)) (explain_queryplan_physical_calibrate_variant (sql_expand_views query policy tx) decision_id variant planning_session))
-		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (atom "CALIBRATE" true) (define query psql_select)) (explain_queryplan_physical_calibrate (sql_expand_views query policy tx) planning_session))
-		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (define query psql_select)) (explain_queryplan_physical (sql_expand_views query policy tx) planning_session))
-		(parser '((atom "EXPLAIN" true) (define query psql_select)) '('resultrow '('list "code" (pretty_print (optimize (build_queryplan_term (sql_expand_views query policy tx) planning_session tx)) (settings "ExplainWidth")))))
-		psql_insert_into
-		psql_insert_select
-		psql_create_view
-		psql_create_table
-		(parser '((atom "ALTER" true) (atom "TABLE" true) (? (atom "ONLY" true))
-			(define target (or
-				(parser '((define schema2 psql_identifier) "." (define id psql_identifier)) '(schema2 id))
-				(parser (define id psql_identifier) '(nil id))
-			))
-			(atom "ALTER" true) (atom "COLUMN" true) (define col psql_identifier)
-			(atom "ADD" true) (atom "GENERATED" true) (or '((atom "BY" true) (atom "DEFAULT" true)) (atom "ALWAYS" true))
-			(atom "AS" true) (atom "IDENTITY") "("
-			(atom "SEQUENCE" true) (atom "NAME" true) psql_identifier "." psql_identifier
-			(? (atom "START" true) (atom "WITH" true) psql_expression)
-			(? (atom "INCREMENT" true) (atom "BY" true) psql_expression)
-			(? (atom "NO" true) (atom "MINVALUE" true))
-			(? (atom "NO" true) (atom "MAXVALUE" true))
-			(? (atom "CACHE" true) psql_expression)
-			")")
-			(match target '(schema2 id) '((quote altercolumn) '((quote table) (coalesce schema2 schema) false id false) col "auto_increment" true)))
-		(parser '((atom "ALTER" true) (atom "TABLE" true) (? (atom "ONLY" true))
-			(define target (or
-				(parser '((define schema2 psql_identifier) "." (define id psql_identifier)) '(schema2 id))
-				(parser (define id psql_identifier) '(nil id))
-			))
-			(atom "ALTER" true) (atom "COLUMN" true) (define col psql_identifier)
-			(atom "SET" true) (atom "DEFAULT" true) (atom "nextval" true) "(" psql_string "::" (atom "regclass" true) ")")
-			(match target '(schema2 id) '((quote altercolumn) '((quote table) (coalesce schema2 schema) false id false) col "auto_increment" true)))
-		psql_alter_table
-		psql_update
-		psql_delete
-		psql_truncate
-
-		(parser '((atom "ALTER" true) (or (atom "DATABASE" true) (atom "SCHEMA" true)) (define id psql_identifier)
-			(atom "SET" true) (atom "STORAGE" true)
-			(define opts (+ (parser '((define k psql_identifier) "=" (define v psql_expression)) '(k v)) ",")))
-			(begin (if policy (policy "system" true true) true)
-				'((quote alterdatabase_storage) id (cons (quote list) (merge opts)) nil nil (list (quote session) "__memcp_tx"))))
-		(parser '((atom "ALTER" true) (or (atom "DATABASE" true) (atom "SCHEMA" true)) (define id psql_identifier)
-			(atom "SET" true) (atom "STORAGE" true) (atom "FROM" true) (or (atom "DATABASE" true) (atom "SCHEMA" true)) (define source psql_identifier))
-			(begin (if policy (policy "system" true true) true)
-				'((quote alterdatabase_storage) id nil source nil (list (quote session) "__memcp_tx"))))
-		(parser '((atom "ALTER" true) (or (atom "DATABASE" true) (atom "SCHEMA" true)) (define id psql_identifier)
-			(atom "SET" true) (atom "STORAGE" true) (atom "FROM" true) (atom "TABLE" true)
-			(define source (or
-				(parser '((define source_schema psql_identifier) "." (define source_table psql_identifier)) '(source_schema source_table))
-				(parser (define source_table psql_identifier) '(nil source_table)))))
-			(match source '(source_schema source_table) (begin
-				(if policy (policy (coalesce source_schema schema) source_table false) true)
-				(if policy (policy "system" true true) true)
-				'((quote alterdatabase_storage) id nil (coalesce source_schema schema) source_table (list (quote session) "__memcp_tx")))))
-
-		(parser '((atom "CREATE" true) (atom "DATABASE" true) (define ifnot (? (atom "IF" true) (atom "NOT" true) (atom "EXISTS" true))) (define id psql_identifier)
-			(? (atom "WITH" true) (* (or psql_identifier "=" psql_expression))))
-			(begin (if policy (policy "system" true true) true) '((quote create_sql_database) (quote tx) id (if ifnot true false) nil nil)) )
-		(parser '((atom "CREATE" true) (atom "SCHEMA" true) (define ifnot (? (atom "IF" true) (atom "NOT" true) (atom "EXISTS" true))) (define id psql_identifier))
-			(begin (if policy (policy "system" true true) true) '((quote create_sql_database) (quote tx) id true nil nil)) )
-		(parser (regex "^[\\r\\n\\t ]*ALTER DATABASE (?s:.*)\\z") true)
-		(parser (regex "^[\\r\\n\\t ]*ALTER SCHEMA (?s:.*)\\z") true)
-		(parser (regex "^[\\r\\n\\t ]*ALTER FUNCTION (?s:.*)\\z") true)
-		(parser (regex "^[\\r\\n\\t ]*CREATE EXTENSION (?s:.*)\\z") true)
-		(parser (regex "^[\\r\\n\\t ]*COMMENT ON EXTENSION (?s:.*)\\z") true)
-		(parser (regex "^[\\r\\n\\t ]*CREATE SEQUENCE (?s:.*)\\z") true)
-		(parser (regex "^[\\r\\n\\t ]*ALTER SEQUENCE (?s:.*)\\z") true)
-		(parser (regex "^[\\r\\n\\t ]*CREATE STATISTICS (?s:.*)\\z") true)
-		(parser (regex "^[\\r\\n\\t ]*ALTER STATISTICS (?s:.*)\\z") true)
-		(parser (regex "^[\\r\\n\\t ]*CREATE TRIGGER (?s:.*)\\z") true)
-
-		/* CREATE USER/ROLE: support both MySQL (IDENTIFIED BY) and PostgreSQL (WITH PASSWORD / PASSWORD) syntax */
-		(parser '((atom "CREATE" true) (or (atom "USER" true) (atom "ROLE" true)) (define username psql_identifier)
-			(? (or
-				'((atom "IDENTIFIED" true) (atom "BY" true) (define password psql_expression))
-				'((? (atom "WITH" true)) (? (or (atom "SUPERUSER" true) (atom "LOGIN" true))) (atom "PASSWORD" true) (define password psql_expression))
-		)))
-			(begin (if policy (policy "system" true true) true)
-				'('insert '('table "system" false "user" false) '(list "username" "password" "admin") '(list '(list username '('password password) false)) '(list) '((quote lambda) '() '((quote error) "user already exists")))
-		))
-		/* ALTER USER password: MySQL (IDENTIFIED BY) and PostgreSQL (WITH PASSWORD / PASSWORD) */
-		(parser '((atom "ALTER" true) (atom "USER" true) (define username psql_identifier)
-			(? (atom "WITH" true))
-			(atom "PASSWORD" true) (define password psql_expression))
-			(begin (if policy (policy "system" true true) true)
-				(compile_scan_plan (quote scan) '(session "__memcp_tx") '('table "system" false "user" false) '('list "username") '((quote lambda) '('username) '((quote equal?) (quote username) username)) '('list "$update") '('lambda '('__scan_acc '$update) '('begin '('$update '('list "password" '('password password))) '__scan_acc)) nil nil false)
-		))
-		(parser '((atom "ALTER" true) (atom "USER" true) (define username psql_identifier)
-			(atom "IDENTIFIED" true) (atom "BY" true) (define password psql_expression))
-			(begin (if policy (policy "system" true true) true)
-				(compile_scan_plan (quote scan) '(session "__memcp_tx") '('table "system" false "user" false) '('list "username") '((quote lambda) '('username) '((quote equal?) (quote username) username)) '('list "$update") '('lambda '('__scan_acc '$update) '('begin '('$update '('list "password" '('password password))) '__scan_acc)) nil nil false)
-		))
-		/* ALTER USER SUPERUSER / NOSUPERUSER — PostgreSQL admin grant */
-		(parser '((atom "ALTER" true) (atom "USER" true) (define username psql_identifier) (atom "SUPERUSER" true))
-			(begin (if policy (policy "system" true true) true)
-				(compile_scan_plan (quote scan) '(session "__memcp_tx") '('table "system" false "user" false) '('list "username") '((quote lambda) '('username) '((quote equal?) (quote username) username)) '('list "$update") '('lambda '('__scan_acc '$update) '('begin '('$update '('list "admin" true)) '__scan_acc)) nil nil false)
-		))
-		(parser '((atom "ALTER" true) (atom "USER" true) (define username psql_identifier) (atom "NOSUPERUSER" true))
-			(begin (if policy (policy "system" true true) true)
-				(compile_scan_plan (quote scan) '(session "__memcp_tx") '('table "system" false "user" false) '('list "username") '((quote lambda) '('username) '((quote equal?) (quote username) username)) '('list "$update") '('lambda '('__scan_acc '$update) '('begin '('$update '('list "admin" '('protected_sql_admin_revoke_value username))) '__scan_acc)) nil nil false)
-		))
-		/* DROP USER/ROLE [IF EXISTS] — cascade-deletes access entries then the user row */
-		(parser '((atom "DROP" true) (or (atom "USER" true) (atom "ROLE" true)) (? (atom "IF" true) (atom "EXISTS" true)) (define username psql_identifier))
-			(begin (if policy (policy "system" true true) true)
-				(cons '!begin (list
-					'((quote protect_sql_root_admin) username "drop")
-					(compile_scan_plan (quote scan) '(session "__memcp_tx") '('table "system" false "access" false)
-						'('list "username")
-						'((quote lambda) '('username) '((quote equal??) (quote username) username))
-						'(list "$update")
-						'((quote lambda) '((quote __scan_acc) (quote $update)) '((quote +) (quote __scan_acc) '((quote if) '((quote $update)) 1 0)))
-						0
-						(quote +)
-						false)
-					(compile_scan_plan (quote scan) '(session "__memcp_tx") '('table "system" false "user" false)
-						'('list "username")
-						'((quote lambda) '('username) '((quote equal??) (quote username) username))
-						'(list "$update")
-						'((quote lambda) '((quote __scan_acc) (quote $update)) '((quote +) (quote __scan_acc) '((quote if) '((quote $update)) 1 0)))
-						0
-						(quote +)
-						false)
-				))
-		))
-
-		/* GRANT syntax (PostgreSQL-style) -> reflect only admin and database-level access */
-		/* GRANT ALL [PRIVILEGES] ON *.* TO user -> set admin true */
-		(parser '((atom "GRANT" true) (atom "ALL" true) (? (atom "PRIVILEGES" true)) (atom "ON" true) (atom "*" true) (atom "." true) (atom "*" true) (atom "TO" true) (define username psql_identifier))
-			(begin (if policy (policy "system" true true) true)
-				(compile_scan_plan (quote scan) '(session "__memcp_tx") '('table "system" false "user" false) '('list "username") '((quote lambda) '('username) '((quote equal?) (quote username) username)) '('list "$update") '('lambda '('__scan_acc '$update) '('begin '('$update '('list "admin" true)) '__scan_acc)) nil nil false)
-		))
-		/* REVOKE ALL [PRIVILEGES] ON *.* FROM user -> set admin false */
-		(parser '((atom "REVOKE" true) (atom "ALL" true) (? (atom "PRIVILEGES" true)) (atom "ON" true) (atom "*" true) (atom "." true) (atom "*" true) (atom "FROM" true) (define username psql_identifier))
-			(begin (if policy (policy "system" true true) true)
-				(compile_scan_plan (quote scan) '(session "__memcp_tx") '('table "system" false "user" false) '('list "username") '((quote lambda) '('username) '((quote equal?) (quote username) username)) '('list "$update") '('lambda '('__scan_acc '$update) '('begin '('$update '('list "admin" '('protected_sql_admin_revoke_value username))) '__scan_acc)) nil nil false)
-		))
-		/* GRANT <any> ON DATABASE db TO user (idempotent) */
-		(parser '((atom "GRANT" true) (+ (or psql_identifier "," (atom "ALL" true) (atom "PRIVILEGES" true) (atom "SELECT" true) (atom "CONNECT" true) (atom "USAGE" true))) (atom "ON" true) (atom "DATABASE" true) (define db psql_identifier) (atom "TO" true) (define username psql_identifier))
-			(begin (if policy (policy "system" true true) true)
-				'('insert '('table "system" false "access" false) '('list "username" "database") '('list '('list username db)) '(list) '((quote lambda) '() false))
-		))
-		/* GRANT <any> ON SCHEMA db TO user (idempotent) */
-		(parser '((atom "GRANT" true) (+ (or psql_identifier "," (atom "ALL" true) (atom "PRIVILEGES" true) (atom "SELECT" true) (atom "CONNECT" true) (atom "USAGE" true))) (atom "ON" true) (atom "SCHEMA" true) (define db psql_identifier) (atom "TO" true) (define username psql_identifier))
-			(begin (if policy (policy "system" true true) true)
-				'('insert '('table "system" false "access" false) '('list "username" "database") '('list '('list username db)) '(list) '((quote lambda) '() false))
-		))
-		/* GRANT ALL PRIVILEGES ON ALL DATABASES is non-standard; ignore */
-		/* Treat GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA db TO user as db-level access (idempotent) */
-		(parser '((atom "GRANT" true) (+ (or psql_identifier "," (atom "ALL" true) (atom "PRIVILEGES" true) (atom "SELECT" true) (atom "CONNECT" true) (atom "USAGE" true))) (atom "ON" true) (atom "ALL" true) (atom "TABLES" true) (atom "IN" true) (atom "SCHEMA" true) (define db psql_identifier) (atom "TO" true) (define username psql_identifier))
-			(begin (if policy (policy "system" true true) true)
-				'('insert '('table "system" false "access" false) '('list "username" "database") '('list '('list username db)) '(list) '((quote lambda) '() false))
-		))
-
-		/* REVOKE syntax (PostgreSQL-style) -> mirror GRANT behavior */
-		/* REVOKE <any> ON DATABASE db FROM user */
-		(parser '((atom "REVOKE" true) (+ (or psql_identifier "," (atom "ALL" true) (atom "PRIVILEGES" true) (atom "SELECT" true) (atom "CONNECT" true) (atom "USAGE" true))) (atom "ON" true) (atom "DATABASE" true) (define db psql_identifier) (atom "FROM" true) (define username psql_identifier))
-			(begin (if policy (policy "system" true true) true)
-				(compile_scan_plan (quote scan)
-					'(session "__memcp_tx")
-					'('table "system" false "access" false)
-					'(list "username" "database")
-					'((quote lambda) '('username 'database) '((quote and) '((quote equal??) (quote username) username) '((quote equal??) (quote database) db)))
-					'(list "$update")
-					'((quote lambda) '((quote __scan_acc) (quote $update)) '((quote +) (quote __scan_acc) '((quote if) '((quote $update)) 1 0)))
-					0
-					(quote +)
-					false
-		)))
-		/* REVOKE <any> ON SCHEMA db FROM user */
-		(parser '((atom "REVOKE" true) (+ (or psql_identifier "," (atom "ALL" true) (atom "PRIVILEGES" true) (atom "SELECT" true) (atom "CONNECT" true) (atom "USAGE" true))) (atom "ON" true) (atom "SCHEMA" true) (define db psql_identifier) (atom "FROM" true) (define username psql_identifier))
-			(begin (if policy (policy "system" true true) true)
-				(compile_scan_plan (quote scan)
-					'(session "__memcp_tx")
-					'('table "system" false "access" false)
-					'(list "username" "database")
-					'((quote lambda) '('username 'database) '((quote and) '((quote equal??) (quote username) username) '((quote equal??) (quote database) db)))
-					'(list "$update")
-					'((quote lambda) '((quote __scan_acc) (quote $update)) '((quote +) (quote __scan_acc) '((quote if) '((quote $update)) 1 0)))
-					0
-					(quote +)
-					false
-		)))
-		/* REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA db FROM user -> treat as db-level */
-		(parser '((atom "REVOKE" true) (+ (or psql_identifier "," (atom "ALL" true) (atom "PRIVILEGES" true) (atom "SELECT" true) (atom "CONNECT" true) (atom "USAGE" true))) (atom "ON" true) (atom "ALL" true) (atom "TABLES" true) (atom "IN" true) (atom "SCHEMA" true) (define db psql_identifier) (atom "FROM" true) (define username psql_identifier))
-			(begin (if policy (policy "system" true true) true)
-				(compile_scan_plan (quote scan)
-					'(session "__memcp_tx")
-					'('table "system" false "access" false)
-					'(list "username" "database")
-					'((quote lambda) '('username 'database) '((quote and) '((quote equal?) (quote username) username) '((quote equal?) (quote database) db)))
-					'(list "$update")
-					'((quote lambda) '((quote __scan_acc) (quote $update)) '((quote +) (quote __scan_acc) '((quote if) '((quote $update)) 1 0)))
-					0
-					(quote +)
-					false
-		)))
-
-		(parser '((atom "CREATE" true) (define unique (? (atom "UNIQUE" true))) (atom "INDEX" true) (define id psql_identifier) (atom "ON" true) (define tbl (or (parser '(psql_identifier "." (define id psql_identifier)) id) psql_identifier)) (? (atom "USING" true) psql_identifier) "(" (define cols (+ psql_identifier ",")) ")" (define equalnulls psql_unique_null_policy)) (if unique '('createkey '('table schema false tbl false) id unique (cons (quote list) cols) '(session "__memcp_tx") (list (quote list) "nulls_not_distinct" equalnulls)) (if equalnulls (error "NULLS NOT DISTINCT requires a unique index") true)))
-		/* Preserve acceptance of unsupported physical index hints, but never discard a NULL policy. */
-		(parser (define ignored_index (regex "^[\\r\\n\\t ]*CREATE INDEX (?s:.*)\\z"))
-			(if (empty_list? (regexp_matches ignored_index "(?i)\\bNULLS\\b")) true
-				(error "unsupported index declaration with a NULL comparison policy")))
-		(parser '((atom "DROP" true) (atom "INDEX" true) (define id psql_identifier)) true)
-
-		/* SHOW CREATE TABLE [schema.]table */
-		(parser '((atom "SHOW" true) (atom "CREATE" true) (atom "TABLE" true) (define schema2 psql_identifier) (atom "." true) (define id psql_identifier))
-			'((quote resultrow) '((quote list) "Table" id "Create Table" '((quote format_create_table) schema2 id))))
-		(parser '((atom "SHOW" true) (atom "CREATE" true) (atom "TABLE" true) (define id psql_identifier))
-			'((quote resultrow) '((quote list) "Table" id "Create Table" '((quote format_create_table) schema id))))
-		(parser '((atom "SHOW" true) (atom "DATABASES" true)) '((quote map) '((quote show)) '((quote lambda) '((quote schema)) '((quote resultrow) '((quote list) "Database" (quote schema))))))
-		(parser '((atom "SHOW" true) (atom "TABLES" true) (? (atom "FROM" true) (define schema psql_identifier))) '((quote map) '((quote show) schema) '((quote lambda) '((quote tbl)) '((quote resultrow) '((quote list) "Table" (quote tbl))))))
-		(parser '((atom "SHOW" true) (atom "TABLE" true) (atom "STATUS" true) (? (atom "FROM" true) (define schema psql_identifier) (? (atom "LIKE" true) (define likepattern psql_expression)))) '((quote map) '((quote show) schema) '((quote lambda) '((quote tbl)) '('if '('strlike 'tbl '('coalesce 'likepattern "%")) '((quote resultrow) '('list "name" 'tbl "rows" "1")))))) /* TODO: engine version row_format avg_row_length data_length max_data_length index_length data_free auto_increment create_time update_time check_time collation checksum create_options comment max_index_length temporary */
-		(parser '((or (atom "DESCRIBE" true) (atom "DESC" true)) (define schema2 psql_identifier) (atom "." true) (define id psql_identifier)) '((quote map) '((quote show) schema2 id) '((quote lambda) '((quote line)) '((quote resultrow) (quote line)))))
-		(parser '((or (atom "DESCRIBE" true) (atom "DESC" true)) (define id psql_identifier)) '((quote map) '((quote show) schema id) '((quote lambda) '((quote line)) '((quote resultrow) (quote line)))))
-		(parser '((atom "SHOW" true) (atom "FULL" true) (atom "COLUMNS" true) (atom "FROM" true) (define id psql_identifier)) '((quote map) '((quote show) schema id) '((quote lambda) '((quote line)) '((quote resultrow) (quote line))))) /* TODO: Field Type Collation Null Key Default Extra(auto_increment) Privileges Comment */
-
-		/* SHOW TRIGGERS [FROM schema] */
-		(parser '((atom "SHOW" true) (atom "TRIGGERS" true) (? (atom "FROM" true) (define tgtschema psql_identifier)))
-			'((quote map) '((quote show_triggers) (coalesce tgtschema schema)) '((quote lambda) '((quote tr)) '((quote resultrow) (quote tr)))))
-
-		/* SHOW ENGINES: list engines recognized by CREATE/ALTER TABLE */
-		(parser '((atom "SHOW" true) (atom "ENGINES" true)) (cons '!begin '(
-			'((quote resultrow) '((quote list) "Engine" "SAFE"    "Support" "DEFAULT" "Comment" "Safe durable engine"              "Transactions" "NO" "XA" "NO" "Savepoints" "NO"))
-			'((quote resultrow) '((quote list) "Engine" "LOGGING" "Support" "YES"     "Comment" "Append-only logging engine"      "Transactions" "NO" "XA" "NO" "Savepoints" "NO"))
-			'((quote resultrow) '((quote list) "Engine" "MEMORY"  "Support" "YES"     "Comment" "In-memory engine"               "Transactions" "NO" "XA" "NO" "Savepoints" "NO"))
-			'((quote resultrow) '((quote list) "Engine" "CACHE"   "Support" "YES"     "Comment" "In-memory evictable engine"        "Transactions" "NO" "XA" "NO" "Savepoints" "NO"))
-			'((quote resultrow) '((quote list) "Engine" "SLOPPY"  "Support" "YES"     "Comment" "Relaxed engine"                 "Transactions" "NO" "XA" "NO" "Savepoints" "NO"))
-			'((quote resultrow) '((quote list) "Engine" "MyISAM"  "Support" "YES"     "Comment" "Alias of SAFE"                  "Transactions" "NO" "XA" "NO" "Savepoints" "NO"))
-			'((quote resultrow) '((quote list) "Engine" "InnoDB"  "Support" "YES"     "Comment" "Alias of SAFE"                  "Transactions" "NO" "XA" "NO" "Savepoints" "NO"))
-			'((quote resultrow) '((quote list) "Engine" "CSV"     "Support" "YES"     "Comment" "Alias of SAFE"                  "Transactions" "NO" "XA" "NO" "Savepoints" "NO"))
-		)))
-		/* SHOW {CHARSET|CHARACTER SET} [LIKE pattern] */
-		(parser '((atom "SHOW" true) (or (atom "CHARSET" true) '((atom "CHARACTER" true) (atom "SET" true))) (? (atom "LIKE" true) (define likepattern psql_expression))) (cons '!begin '(
-			'((quote resultrow) '((quote list) "Charset" "utf8mb4" "Description" "UTF-8 Unicode" "Default collation" "utf8mb4_general_ci" "Maxlen" 4))
-		)))
-		/* SHOW COLLATION [LIKE pattern] */
-		(parser '((atom "SHOW" true) (atom "COLLATION" true) (? (atom "LIKE" true) (define likepattern psql_expression))) (cons '!begin '(
-			'((quote resultrow) '((quote list) "Collation" "utf8mb4_general_ci" "Charset" "utf8mb4" "Id" 255 "Default" "YES" "Compiled" "YES" "Sortlen" 1))
-			'((quote resultrow) '((quote list) "Collation" "utf8mb4_bin"        "Charset" "utf8mb4" "Id" 254 "Default" "NO"  "Compiled" "YES" "Sortlen" 1))
-		)))
-		/* SHOW PLUGINS: return empty set (ok for most clients) */
-		(parser '((atom "SHOW" true) (atom "PLUGINS" true)) (quote true))
-
-		/* SHOW [FULL] PROCESSLIST */
-		(parser '((atom "SHOW" true) (atom "PROCESSLIST" true))
-			'((quote map) '((quote show_processlist)) '((quote lambda) '((quote row)) '((quote resultrow) (quote row)))))
-		(parser '((atom "SHOW" true) (atom "FULL" true) (atom "PROCESSLIST" true))
-			'((quote map) '((quote show_processlist) true) '((quote lambda) '((quote row)) '((quote resultrow) (quote row)))))
-
-		/* KILL [QUERY|CONNECTION] id */
-		(parser '((atom "KILL" true) (? (or (atom "QUERY" true) (atom "CONNECTION" true))) (define id psql_expression))
-			'((quote kill_query) id))
-
-		/* SHOW [GLOBAL|SESSION] VARIABLES [LIKE pattern] */
-		(parser '((atom "SHOW" true) (? (or (atom "GLOBAL" true) (atom "SESSION" true))) (atom "VARIABLES" true) (? (atom "LIKE" true) (define likepattern psql_expression))) (cons '!begin '(
-			'((quote resultrow) '((quote list) "Variable_name" "version"               "Value" "0.9"))
-			'((quote resultrow) '((quote list) "Variable_name" "character_set_server" "Value" "utf8mb4"))
-			'((quote resultrow) '((quote list) "Variable_name" "collation_server"     "Value" "utf8mb4_general_ci"))
-			'((quote resultrow) '((quote list) "Variable_name" "lower_case_table_names" "Value" 0))
-		)))
-		(parser '((atom "SHOW" true) (atom "VARIABLES" true)) '((quote map_assoc) '((quote list) "version" "0.9") '((quote lambda) '((quote key) (quote value)) '((quote resultrow) '((quote list) "Variable_name" (quote key) "Value" (quote value))))))
-		(parser '((atom "SET" true) (atom "NAMES" true) (define charset psql_expression)) (quote true)) /* ignore */
-		/* PostgreSQL SET TIME ZONE / SET timezone syntax */
-		(parser '((atom "SET" true) (atom "TIME" true) (atom "ZONE" true) (atom "LOCAL" true)) '((quote session) "time_zone" "SYSTEM"))
-		(parser '((atom "SET" true) (atom "TIME" true) (atom "ZONE" true) (atom "DEFAULT" true)) '((quote session) "time_zone" (globalvars "time_zone")))
-		(parser '((atom "SET" true) (atom "TIME" true) (atom "ZONE" true) (define tz psql_expression)) '((quote session) "time_zone" tz))
-		/* SET timezone = 'value' — PostgreSQL GUC style */
-		(parser '((atom "SET" true) (atom "timezone" true) (or "=" (atom "TO" true)) (define tz psql_expression)) '((quote session) "time_zone" tz))
-
-
-		(parser '((atom "DROP" true) (atom "DATABASE" true) (define if_exists (? (atom "IF" true) (atom "EXISTS" true))) (define id psql_identifier)) (begin
-			(if policy (policy "system" true true) true)
-			(list (quote drop_sql_database) (list (quote session) "__memcp_tx") id (if if_exists true false))))
-		(parser '((atom "DROP" true) (atom "TABLE" true) (define if_exists (? (atom "IF" true) (atom "EXISTS" true))) (define schema psql_identifier) (atom "." true) (define id psql_identifier)) '((quote droptable) schema id (if if_exists true false) (quote tx)))
-		(parser '((atom "DROP" true) (atom "TABLE" true) (define if_exists (? (atom "IF" true) (atom "EXISTS" true))) (define id psql_identifier)) '((quote droptable) schema id (if if_exists true false) (quote tx)))
-		(parser '((atom "DROP" true) (atom "VIEW" true) (define if_exists (? (atom "IF" true) (atom "EXISTS" true)))
-			(define target (or
-				(parser '((define schema2 psql_identifier) "." (define id psql_identifier)) '(schema2 id))
-				(parser (define id psql_identifier) '(nil id)))))
-			(match target '(schema2 id) (begin
-				(define view_schema (coalesce schema2 schema))
-				(if policy (policy view_schema id true) true)
-				(list (quote drop_sql_view) (list (quote session) "__memcp_tx") view_schema id (if if_exists true false)))))
-		(parser '((atom "RENAME" true) (atom "TABLE" true) (define oldname psql_identifier) (atom "TO" true) (define newname psql_identifier)) '((quote renametable) schema oldname newname (quote tx)))
-		(parser '((atom "SET" true) (? (atom "SESSION" true)) (define vars (* (parser '((? "@") (define key psql_identifier) (or "=" (atom ":=" true)) (define value (or
-			(parser (atom "content" true) "content") /* quirks for SET xmloption = content */
-			(parser (atom "warning" true) "warning") /* quirks for SET client_min_messages = warning */
-			(parser (atom "heap" true) "heap") /* quirks for SET default_table_access_method = heap */
-			psql_expression
-		))) (list (quote session) key value)) ","))) (cons '!begin vars))
-
-		(parser '((atom "LOCK" true) (or (atom "TABLES" true) (atom "TABLE" true))
-			(define locks (+ (parser '((define tbl psql_identifier) (? (atom "AS" true) (define alias psql_identifier)) (define mode (or (parser (atom "WRITE" true) true) (parser '((atom "LOW_PRIORITY" true) (atom "WRITE" true)) true) (parser '((atom "READ" true) (? (atom "LOCAL" true))) nil)))) (list tbl (not (nil? mode)))) ",")))
-			(list
-				(quote locktables)
-				(cons (quote list)
-					(map locks (lambda (l)
-						(cons (quote list) (list schema (nth l 0) (nth l 1))))))
-				(quote tx)))
-		(parser '((atom "UNLOCK" true) (or (atom "TABLES" true) (atom "TABLE" true))) '((quote unlocktables) (quote tx)))
-
-		/* SHOW INDEXES FROM t / SHOW INDEX FROM t / SHOW KEYS FROM t (no-op, returns empty) */
-		(parser '((atom "SHOW" true) (or (atom "INDEXES" true) (atom "INDEX" true) (atom "KEYS" true)) (atom "FROM" true) psql_identifier (? (atom "WHERE" true) psql_expression)) "ignore")
-
-		/* ANALYZE TABLE (no-op) */
-		(parser '((atom "ANALYZE" true) (atom "TABLE" true) psql_identifier) "ignore")
-
-		/* USE database - change current schema */
-		(parser '((atom "USE" true) (define db psql_identifier)) (list (quote session) "schema" db))
-
-		/* transaction control */
-		(parser '((atom "START" true) (atom "ACID" true) (atom "TRANSACTION" true)) (list (quote tx_begin_acid) (quote session) (quote tx)))
-		(parser '((atom "START" true) (atom "TRANSACTION" true)) (list (quote tx_begin) (quote session) (quote tx)))
-		(parser '((atom "BEGIN" true)) (list (quote tx_begin) (quote session) (quote tx)))
-		(parser '((atom "COMMIT" true)) (list (quote tx_commit) (quote session)))
-		(parser '((atom "ROLLBACK" true)) (list (quote tx_rollback) (quote session)))
-		"" /* comment only command */
-	)))
+	(define p (parser (or (parser (atom "SHUTDOWN" true) (begin (if policy (policy "system" true true) true) (list shutdown))) (parser (list (atom "SELECT" true) (atom "pg_catalog" true) "." (atom "setval" true) "(" (define seq_name psql_string) "," (define val psql_expression) "," (define is_called psql_expression) ")") (psql_setval_command seq_name val is_called)) (parser (define query psql_select) (build_queryplan_term (sql_expand_views query policy planning_session tx) (sql_queryplan_read_dispatch_session planning_session parse_psql) tx)) (parser (list (atom "EXPLAIN" true) (atom "IR" true) (define query psql_select)) (explain_queryplan_ir (sql_expand_views query policy planning_session tx) tx)) (parser (list (atom "EXPLAIN" true) (atom "REORDER" true) (define query psql_select)) (explain_queryplan_reorder (sql_expand_views query policy planning_session tx) planning_session tx)) (parser (list (atom "EXPLAIN" true) (atom "COMPILE" true) (define query psql_select)) (explain_queryplan_compile (sql_expand_views query policy planning_session tx) parse_started_ns (strlen s) planning_session tx)) (parser (list (atom "EXPLAIN" true) (atom "PHYSICAL" true) (atom "CALIBRATE" true) (atom "DISCOVER" true) (define query psql_select)) (explain_queryplan_physical_calibrate_discover (sql_expand_views query policy planning_session tx) planning_session tx)) (parser (list (atom "EXPLAIN" true) (atom "PHYSICAL" true) (atom "CALIBRATE" true) (atom "VARIANT" true) (define decision_id psql_string) (define variant psql_string) (define query psql_select)) (explain_queryplan_physical_calibrate_variant (sql_expand_views query policy planning_session tx) decision_id variant planning_session tx)) (parser (list (atom "EXPLAIN" true) (atom "PHYSICAL" true) (atom "CALIBRATE" true) (define query psql_select)) (explain_queryplan_physical_calibrate (sql_expand_views query policy planning_session tx) planning_session tx)) (parser (list (atom "EXPLAIN" true) (atom "PHYSICAL" true) (define query psql_select)) (explain_queryplan_physical (sql_expand_views query policy planning_session tx) planning_session tx)) (parser (list (atom "EXPLAIN" true) (define query psql_select)) (list (quote resultrow) (list (quote list) "code" (pretty_print (optimize (build_queryplan_term (sql_expand_views query policy planning_session tx) planning_session tx)) (settings "ExplainWidth"))))) psql_insert_into psql_insert_select psql_create_view psql_create_table (parser (list (atom "ALTER" true) (atom "TABLE" true) (? (atom "ONLY" true)) (define target (or (parser (list (define schema2 psql_identifier) "." (define id psql_identifier)) (list schema2 id)) (parser (define id psql_identifier) (list nil id)))) (atom "ALTER" true) (atom "COLUMN" true) (define col psql_identifier) (atom "ADD" true) (atom "GENERATED" true) (or (list (atom "BY" true) (atom "DEFAULT" true)) (atom "ALWAYS" true)) (atom "AS" true) (atom "IDENTITY") "(" (atom "SEQUENCE" true) (atom "NAME" true) psql_identifier "." psql_identifier (? (atom "START" true) (atom "WITH" true) psql_expression) (? (atom "INCREMENT" true) (atom "BY" true) psql_expression) (? (atom "NO" true) (atom "MINVALUE" true)) (? (atom "NO" true) (atom "MAXVALUE" true)) (? (atom "CACHE" true) psql_expression) ")") (match target (list schema2 id) (list (quote altercolumn) (list (quote table) (coalesce schema2 schema) false id false (quote tx)) col "auto_increment" true (quote tx)))) (parser (list (atom "ALTER" true) (atom "TABLE" true) (? (atom "ONLY" true)) (define target (or (parser (list (define schema2 psql_identifier) "." (define id psql_identifier)) (list schema2 id)) (parser (define id psql_identifier) (list nil id)))) (atom "ALTER" true) (atom "COLUMN" true) (define col psql_identifier) (atom "SET" true) (atom "DEFAULT" true) (atom "nextval" true) "(" psql_string "::" (atom "regclass" true) ")") (match target (list schema2 id) (list (quote altercolumn) (list (quote table) (coalesce schema2 schema) false id false (quote tx)) col "auto_increment" true (quote tx)))) psql_alter_table psql_update psql_delete psql_truncate (parser (list (atom "ALTER" true) (or (atom "DATABASE" true) (atom "SCHEMA" true)) (define id psql_identifier) (atom "SET" true) (atom "STORAGE" true) (define opts (+ (parser (list (define k psql_identifier) "=" (define v psql_expression)) (list k v)) ","))) (begin (if policy (policy "system" true true) true) (list (quote alterdatabase_storage) id (cons (quote list) (merge opts)) nil nil (list (quote session) "__memcp_tx")))) (parser (list (atom "ALTER" true) (or (atom "DATABASE" true) (atom "SCHEMA" true)) (define id psql_identifier) (atom "SET" true) (atom "STORAGE" true) (atom "FROM" true) (or (atom "DATABASE" true) (atom "SCHEMA" true)) (define source psql_identifier)) (begin (if policy (policy "system" true true) true) (list (quote alterdatabase_storage) id nil source nil (list (quote session) "__memcp_tx")))) (parser (list (atom "ALTER" true) (or (atom "DATABASE" true) (atom "SCHEMA" true)) (define id psql_identifier) (atom "SET" true) (atom "STORAGE" true) (atom "FROM" true) (atom "TABLE" true) (define source (or (parser (list (define source_schema psql_identifier) "." (define source_table psql_identifier)) (list source_schema source_table)) (parser (define source_table psql_identifier) (list nil source_table))))) (match source (list source_schema source_table) (begin (if policy (policy (coalesce source_schema schema) source_table false) true) (if policy (policy "system" true true) true) (list (quote alterdatabase_storage) id nil (coalesce source_schema schema) source_table (list (quote session) "__memcp_tx"))))) (parser (list (atom "CREATE" true) (atom "DATABASE" true) (define ifnot (? (atom "IF" true) (atom "NOT" true) (atom "EXISTS" true))) (define id psql_identifier) (? (atom "WITH" true) (* (or psql_identifier "=" psql_expression)))) (list (quote create_sql_database) (quote tx) id (if ifnot true false) nil nil (list (quote quote) (sql_database_create_authorization policy id (if ifnot true false))))) (parser (list (atom "CREATE" true) (atom "SCHEMA" true) (define ifnot (? (atom "IF" true) (atom "NOT" true) (atom "EXISTS" true))) (define id psql_identifier)) (list (quote create_sql_database) (quote tx) id true nil nil (list (quote quote) (sql_database_create_authorization policy id (if ifnot true false))))) (parser (regex "^[\\r\\n\\t ]*ALTER DATABASE (?s:.*)\\z") true) (parser (regex "^[\\r\\n\\t ]*ALTER SCHEMA (?s:.*)\\z") true) (parser (regex "^[\\r\\n\\t ]*ALTER FUNCTION (?s:.*)\\z") true) (parser (regex "^[\\r\\n\\t ]*CREATE EXTENSION (?s:.*)\\z") true) (parser (regex "^[\\r\\n\\t ]*COMMENT ON EXTENSION (?s:.*)\\z") true) (parser (regex "^[\\r\\n\\t ]*CREATE SEQUENCE (?s:.*)\\z") true) (parser (regex "^[\\r\\n\\t ]*ALTER SEQUENCE (?s:.*)\\z") true) (parser (regex "^[\\r\\n\\t ]*CREATE STATISTICS (?s:.*)\\z") true) (parser (regex "^[\\r\\n\\t ]*ALTER STATISTICS (?s:.*)\\z") true) (parser (regex "^[\\r\\n\\t ]*CREATE TRIGGER (?s:.*)\\z") true) (parser (list (atom "CREATE" true) (or (atom "USER" true) (atom "ROLE" true)) (define username psql_identifier) (? (or (list (atom "IDENTIFIED" true) (atom "BY" true) (define password psql_expression)) (list (? (atom "WITH" true)) (? (or (atom "SUPERUSER" true) (atom "LOGIN" true))) (atom "PASSWORD" true) (define password psql_expression))))) (begin (if policy (policy "system" true true) true) (list (quote insert) (list (quote table) "system" false "user" false (quote tx)) (list list "username" "password" "admin") (list list (list list username (list (quote password) password) false)) (list list) (list (quote lambda) (list) (list (quote error) "user already exists"))))) (parser (list (atom "ALTER" true) (atom "USER" true) (define username psql_identifier) (? (atom "WITH" true)) (atom "PASSWORD" true) (define password psql_expression)) (begin (if policy (policy "system" true true) true) (compile_scan_plan (quote scan) (list session "__memcp_tx") (list (quote table) "system" false "user" false (quote tx)) (list (quote list) "username") (list (quote lambda) (list (quote username)) (list (quote equal?) (quote username) username)) (list (quote list) "$update") (list (quote lambda) (list (quote __scan_acc) (quote $update)) (list (quote begin) (list (quote $update) (list (quote list) "password" (list (quote password) password))) (quote __scan_acc))) nil nil false))) (parser (list (atom "ALTER" true) (atom "USER" true) (define username psql_identifier) (atom "IDENTIFIED" true) (atom "BY" true) (define password psql_expression)) (begin (if policy (policy "system" true true) true) (compile_scan_plan (quote scan) (list session "__memcp_tx") (list (quote table) "system" false "user" false (quote tx)) (list (quote list) "username") (list (quote lambda) (list (quote username)) (list (quote equal?) (quote username) username)) (list (quote list) "$update") (list (quote lambda) (list (quote __scan_acc) (quote $update)) (list (quote begin) (list (quote $update) (list (quote list) "password" (list (quote password) password))) (quote __scan_acc))) nil nil false))) (parser (list (atom "ALTER" true) (atom "USER" true) (define username psql_identifier) (atom "SUPERUSER" true)) (begin (if policy (policy "system" true true) true) (compile_scan_plan (quote scan) (list session "__memcp_tx") (list (quote table) "system" false "user" false (quote tx)) (list (quote list) "username") (list (quote lambda) (list (quote username)) (list (quote equal?) (quote username) username)) (list (quote list) "$update") (list (quote lambda) (list (quote __scan_acc) (quote $update)) (list (quote begin) (list (quote $update) (list (quote list) "admin" true)) (quote __scan_acc))) nil nil false))) (parser (list (atom "ALTER" true) (atom "USER" true) (define username psql_identifier) (atom "NOSUPERUSER" true)) (begin (if policy (policy "system" true true) true) (compile_scan_plan (quote scan) (list session "__memcp_tx") (list (quote table) "system" false "user" false (quote tx)) (list (quote list) "username") (list (quote lambda) (list (quote username)) (list (quote equal?) (quote username) username)) (list (quote list) "$update") (list (quote lambda) (list (quote __scan_acc) (quote $update)) (list (quote begin) (list (quote $update) (list (quote list) "admin" (list (quote protected_sql_admin_revoke_value) username))) (quote __scan_acc))) nil nil false))) (parser (list (atom "DROP" true) (or (atom "USER" true) (atom "ROLE" true)) (? (atom "IF" true) (atom "EXISTS" true)) (define username psql_identifier)) (begin (if policy (policy "system" true true) true) (cons (quote !begin) (list (list (quote protect_sql_root_admin) username "drop") (compile_scan_plan (quote scan) (list session "__memcp_tx") (list (quote table) "system" false "access" false (quote tx)) (list (quote list) "username") (list (quote lambda) (list (quote username)) (list (quote equal??) (quote username) username)) (list list "$update") (list (quote lambda) (list (quote __scan_acc) (quote $update)) (list (quote +) (quote __scan_acc) (list (quote if) (list (quote $update)) 1 0))) 0 (quote +) false) (compile_scan_plan (quote scan) (list session "__memcp_tx") (list (quote table) "system" false "user" false (quote tx)) (list (quote list) "username") (list (quote lambda) (list (quote username)) (list (quote equal??) (quote username) username)) (list list "$update") (list (quote lambda) (list (quote __scan_acc) (quote $update)) (list (quote +) (quote __scan_acc) (list (quote if) (list (quote $update)) 1 0))) 0 (quote +) false))))) (parser (list (atom "GRANT" true) (atom "ALL" true) (? (atom "PRIVILEGES" true)) (atom "ON" true) (atom "*" true) (atom "." true) (atom "*" true) (atom "TO" true) (define username psql_identifier)) (begin (if policy (policy "system" true true) true) (compile_scan_plan (quote scan) (list session "__memcp_tx") (list (quote table) "system" false "user" false (quote tx)) (list (quote list) "username") (list (quote lambda) (list (quote username)) (list (quote equal?) (quote username) username)) (list (quote list) "$update") (list (quote lambda) (list (quote __scan_acc) (quote $update)) (list (quote begin) (list (quote $update) (list (quote list) "admin" true)) (quote __scan_acc))) nil nil false))) (parser (list (atom "REVOKE" true) (atom "ALL" true) (? (atom "PRIVILEGES" true)) (atom "ON" true) (atom "*" true) (atom "." true) (atom "*" true) (atom "FROM" true) (define username psql_identifier)) (begin (if policy (policy "system" true true) true) (compile_scan_plan (quote scan) (list session "__memcp_tx") (list (quote table) "system" false "user" false (quote tx)) (list (quote list) "username") (list (quote lambda) (list (quote username)) (list (quote equal?) (quote username) username)) (list (quote list) "$update") (list (quote lambda) (list (quote __scan_acc) (quote $update)) (list (quote begin) (list (quote $update) (list (quote list) "admin" (list (quote protected_sql_admin_revoke_value) username))) (quote __scan_acc))) nil nil false))) (parser (list (atom "GRANT" true) (+ (or psql_identifier "," (atom "ALL" true) (atom "PRIVILEGES" true) (atom "SELECT" true) (atom "CONNECT" true) (atom "USAGE" true))) (atom "ON" true) (atom "DATABASE" true) (define db psql_identifier) (atom "TO" true) (define username psql_identifier)) (begin (if policy (policy "system" true true) true) (list (quote insert) (list (quote table) "system" false "access" false (quote tx)) (list (quote list) "username" "database") (list (quote list) (list (quote list) username db)) (list list) (list (quote lambda) (list) false)))) (parser (list (atom "GRANT" true) (+ (or psql_identifier "," (atom "ALL" true) (atom "PRIVILEGES" true) (atom "SELECT" true) (atom "CONNECT" true) (atom "USAGE" true))) (atom "ON" true) (atom "SCHEMA" true) (define db psql_identifier) (atom "TO" true) (define username psql_identifier)) (begin (if policy (policy "system" true true) true) (list (quote insert) (list (quote table) "system" false "access" false (quote tx)) (list (quote list) "username" "database") (list (quote list) (list (quote list) username db)) (list list) (list (quote lambda) (list) false)))) (parser (list (atom "GRANT" true) (+ (or psql_identifier "," (atom "ALL" true) (atom "PRIVILEGES" true) (atom "SELECT" true) (atom "CONNECT" true) (atom "USAGE" true))) (atom "ON" true) (atom "ALL" true) (atom "TABLES" true) (atom "IN" true) (atom "SCHEMA" true) (define db psql_identifier) (atom "TO" true) (define username psql_identifier)) (begin (if policy (policy "system" true true) true) (list (quote insert) (list (quote table) "system" false "access" false (quote tx)) (list (quote list) "username" "database") (list (quote list) (list (quote list) username db)) (list list) (list (quote lambda) (list) false)))) (parser (list (atom "REVOKE" true) (+ (or psql_identifier "," (atom "ALL" true) (atom "PRIVILEGES" true) (atom "SELECT" true) (atom "CONNECT" true) (atom "USAGE" true))) (atom "ON" true) (atom "DATABASE" true) (define db psql_identifier) (atom "FROM" true) (define username psql_identifier)) (begin (if policy (policy "system" true true) true) (compile_scan_plan (quote scan) (list session "__memcp_tx") (list (quote table) "system" false "access" false (quote tx)) (list list "username" "database") (list (quote lambda) (list (quote username) (quote database)) (list (quote and) (list (quote equal??) (quote username) username) (list (quote equal??) (quote database) db))) (list list "$update") (list (quote lambda) (list (quote __scan_acc) (quote $update)) (list (quote +) (quote __scan_acc) (list (quote if) (list (quote $update)) 1 0))) 0 (quote +) false))) (parser (list (atom "REVOKE" true) (+ (or psql_identifier "," (atom "ALL" true) (atom "PRIVILEGES" true) (atom "SELECT" true) (atom "CONNECT" true) (atom "USAGE" true))) (atom "ON" true) (atom "SCHEMA" true) (define db psql_identifier) (atom "FROM" true) (define username psql_identifier)) (begin (if policy (policy "system" true true) true) (compile_scan_plan (quote scan) (list session "__memcp_tx") (list (quote table) "system" false "access" false (quote tx)) (list list "username" "database") (list (quote lambda) (list (quote username) (quote database)) (list (quote and) (list (quote equal??) (quote username) username) (list (quote equal??) (quote database) db))) (list list "$update") (list (quote lambda) (list (quote __scan_acc) (quote $update)) (list (quote +) (quote __scan_acc) (list (quote if) (list (quote $update)) 1 0))) 0 (quote +) false))) (parser (list (atom "REVOKE" true) (+ (or psql_identifier "," (atom "ALL" true) (atom "PRIVILEGES" true) (atom "SELECT" true) (atom "CONNECT" true) (atom "USAGE" true))) (atom "ON" true) (atom "ALL" true) (atom "TABLES" true) (atom "IN" true) (atom "SCHEMA" true) (define db psql_identifier) (atom "FROM" true) (define username psql_identifier)) (begin (if policy (policy "system" true true) true) (compile_scan_plan (quote scan) (list session "__memcp_tx") (list (quote table) "system" false "access" false (quote tx)) (list list "username" "database") (list (quote lambda) (list (quote username) (quote database)) (list (quote and) (list (quote equal?) (quote username) username) (list (quote equal?) (quote database) db))) (list list "$update") (list (quote lambda) (list (quote __scan_acc) (quote $update)) (list (quote +) (quote __scan_acc) (list (quote if) (list (quote $update)) 1 0))) 0 (quote +) false))) (parser (list (atom "CREATE" true) (define unique (? (atom "UNIQUE" true))) (atom "INDEX" true) (define id psql_identifier) (atom "ON" true) (define tbl (or (parser (list psql_identifier "." (define id psql_identifier)) id) psql_identifier)) (? (atom "USING" true) psql_identifier) "(" (define cols (+ psql_identifier ",")) ")" (define equalnulls psql_unique_null_policy)) (if unique (list (quote createkey) (list (quote table) schema false tbl false (quote tx)) id unique (cons (quote list) (sql_storage_column_names (sql_write_column_declarations schema tbl planning_session tx) cols false)) (quote tx) (list (quote list) "nulls_not_distinct" equalnulls)) (if equalnulls (error "NULLS NOT DISTINCT requires a unique index") true))) (parser (define ignored_index (regex "^[\\r\\n\\t ]*CREATE INDEX (?s:.*)\\z")) (if (empty_list? (regexp_matches ignored_index "(?i)\\bNULLS\\b")) true (error "unsupported index declaration with a NULL comparison policy"))) (parser (list (atom "DROP" true) (atom "INDEX" true) (define id psql_identifier)) true) (parser (list (atom "SHOW" true) (atom "CREATE" true) (atom "TABLE" true) (define schema2 psql_identifier) (atom "." true) (define id psql_identifier)) (list (quote resultrow) (list (quote list) "Table" id "Create Table" (list (quote format_create_table) schema2 id)))) (parser (list (atom "SHOW" true) (atom "CREATE" true) (atom "TABLE" true) (define id psql_identifier)) (list (quote resultrow) (list (quote list) "Table" id "Create Table" (list (quote format_create_table) schema id)))) (parser (list (atom "SHOW" true) (atom "DATABASES" true)) (list (quote map) (list (quote show)) (list (quote lambda) (list (quote schema)) (list (quote resultrow) (list (quote list) "Database" (quote schema)))))) (parser (list (atom "SHOW" true) (atom "TABLES" true) (? (atom "FROM" true) (define schema psql_identifier))) (list (quote map) (list (quote show) schema) (list (quote lambda) (list (quote tbl)) (list (quote resultrow) (list (quote list) "Table" (quote tbl)))))) (parser (list (atom "SHOW" true) (atom "TABLE" true) (atom "STATUS" true) (? (atom "FROM" true) (define schema psql_identifier) (? (atom "LIKE" true) (define likepattern psql_expression)))) (list (quote map) (list (quote show) schema) (list (quote lambda) (list (quote tbl)) (list (quote if) (list (quote strlike) (quote tbl) (list (quote coalesce) (quote likepattern) "%")) (list (quote resultrow) (list (quote list) "name" (quote tbl) "rows" "1")))))) (parser (list (or (atom "DESCRIBE" true) (atom "DESC" true)) (define schema2 psql_identifier) (atom "." true) (define id psql_identifier)) (list (quote map) (list (quote show) schema2 id) (list (quote lambda) (list (quote line)) (list (quote resultrow) (quote line))))) (parser (list (or (atom "DESCRIBE" true) (atom "DESC" true)) (define id psql_identifier)) (list (quote map) (list (quote show) schema id) (list (quote lambda) (list (quote line)) (list (quote resultrow) (quote line))))) (parser (list (atom "SHOW" true) (atom "FULL" true) (atom "COLUMNS" true) (atom "FROM" true) (define id psql_identifier)) (list (quote map) (list (quote show) schema id) (list (quote lambda) (list (quote line)) (list (quote resultrow) (quote line))))) (parser (list (atom "SHOW" true) (atom "TRIGGERS" true) (? (atom "FROM" true) (define tgtschema psql_identifier))) (list (quote map) (list (quote show_triggers) (coalesce tgtschema schema)) (list (quote lambda) (list (quote tr)) (list (quote resultrow) (quote tr))))) (parser (list (atom "SHOW" true) (atom "ENGINES" true)) (cons (quote !begin) (list (list (quote resultrow) (list (quote list) "Engine" "SAFE" "Support" "DEFAULT" "Comment" "Safe durable engine" "Transactions" "NO" "XA" "NO" "Savepoints" "NO")) (list (quote resultrow) (list (quote list) "Engine" "LOGGING" "Support" "YES" "Comment" "Append-only logging engine" "Transactions" "NO" "XA" "NO" "Savepoints" "NO")) (list (quote resultrow) (list (quote list) "Engine" "MEMORY" "Support" "YES" "Comment" "In-memory engine" "Transactions" "NO" "XA" "NO" "Savepoints" "NO")) (list (quote resultrow) (list (quote list) "Engine" "CACHE" "Support" "YES" "Comment" "In-memory evictable engine" "Transactions" "NO" "XA" "NO" "Savepoints" "NO")) (list (quote resultrow) (list (quote list) "Engine" "SLOPPY" "Support" "YES" "Comment" "Relaxed engine" "Transactions" "NO" "XA" "NO" "Savepoints" "NO")) (list (quote resultrow) (list (quote list) "Engine" "MyISAM" "Support" "YES" "Comment" "Alias of SAFE" "Transactions" "NO" "XA" "NO" "Savepoints" "NO")) (list (quote resultrow) (list (quote list) "Engine" "InnoDB" "Support" "YES" "Comment" "Alias of SAFE" "Transactions" "NO" "XA" "NO" "Savepoints" "NO")) (list (quote resultrow) (list (quote list) "Engine" "CSV" "Support" "YES" "Comment" "Alias of SAFE" "Transactions" "NO" "XA" "NO" "Savepoints" "NO"))))) (parser (list (atom "SHOW" true) (or (atom "CHARSET" true) (list (atom "CHARACTER" true) (atom "SET" true))) (? (atom "LIKE" true) (define likepattern psql_expression))) (cons (quote !begin) (list (list (quote resultrow) (list (quote list) "Charset" "utf8mb4" "Description" "UTF-8 Unicode" "Default collation" "utf8mb4_general_ci" "Maxlen" 4))))) (parser (list (atom "SHOW" true) (atom "COLLATION" true) (? (atom "LIKE" true) (define likepattern psql_expression))) (cons (quote !begin) (list (list (quote resultrow) (list (quote list) "Collation" "utf8mb4_general_ci" "Charset" "utf8mb4" "Id" 255 "Default" "YES" "Compiled" "YES" "Sortlen" 1)) (list (quote resultrow) (list (quote list) "Collation" "utf8mb4_bin" "Charset" "utf8mb4" "Id" 254 "Default" "NO" "Compiled" "YES" "Sortlen" 1))))) (parser (list (atom "SHOW" true) (atom "PLUGINS" true)) (quote true)) (parser (list (atom "SHOW" true) (atom "PROCESSLIST" true)) (list (quote map) (list (quote show_processlist)) (list (quote lambda) (list (quote row)) (list (quote resultrow) (quote row))))) (parser (list (atom "SHOW" true) (atom "FULL" true) (atom "PROCESSLIST" true)) (list (quote map) (list (quote show_processlist) true) (list (quote lambda) (list (quote row)) (list (quote resultrow) (quote row))))) (parser (list (atom "KILL" true) (? (or (atom "QUERY" true) (atom "CONNECTION" true))) (define id psql_expression)) (list (quote kill_query) id)) (parser (list (atom "SHOW" true) (? (or (atom "GLOBAL" true) (atom "SESSION" true))) (atom "VARIABLES" true) (? (atom "LIKE" true) (define likepattern psql_expression))) (cons (quote !begin) (list (list (quote resultrow) (list (quote list) "Variable_name" "version" "Value" "0.9")) (list (quote resultrow) (list (quote list) "Variable_name" "character_set_server" "Value" "utf8mb4")) (list (quote resultrow) (list (quote list) "Variable_name" "collation_server" "Value" "utf8mb4_general_ci")) (list (quote resultrow) (list (quote list) "Variable_name" "lower_case_table_names" "Value" 0))))) (parser (list (atom "SHOW" true) (atom "VARIABLES" true)) (list (quote map_assoc) (list (quote list) "version" "0.9") (list (quote lambda) (list (quote key) (quote value)) (list (quote resultrow) (list (quote list) "Variable_name" (quote key) "Value" (quote value)))))) (parser (list (atom "SET" true) (atom "NAMES" true) (define charset psql_expression)) (quote true)) (parser (list (atom "SET" true) (atom "TIME" true) (atom "ZONE" true) (atom "LOCAL" true)) (list (quote session) "time_zone" "SYSTEM")) (parser (list (atom "SET" true) (atom "TIME" true) (atom "ZONE" true) (atom "DEFAULT" true)) (list (quote session) "time_zone" (globalvars "time_zone"))) (parser (list (atom "SET" true) (atom "TIME" true) (atom "ZONE" true) (define tz psql_expression)) (list (quote session) "time_zone" (sql_type_lower_annotations '() tz))) (parser (list (atom "SET" true) (atom "timezone" true) (or "=" (atom "TO" true)) (define tz psql_expression)) (list (quote session) "time_zone" (sql_type_lower_annotations '() tz))) (parser (list (atom "DROP" true) (atom "DATABASE" true) (define if_exists (? (atom "IF" true) (atom "EXISTS" true))) (define id psql_identifier)) (begin (if policy (policy "system" true true) true) (list (quote drop_sql_database) (list (quote session) "__memcp_tx") id (if if_exists true false)))) (parser (list (atom "DROP" true) (atom "TABLE" true) (define if_exists (? (atom "IF" true) (atom "EXISTS" true))) (define schema psql_identifier) (atom "." true) (define id psql_identifier)) (list (quote !begin) (list (quote droptable) schema id (if if_exists true false) (quote tx)) (list (quote quote) (list "psql-command-complete" "DROP TABLE")))) (parser (list (atom "DROP" true) (atom "TABLE" true) (define if_exists (? (atom "IF" true) (atom "EXISTS" true))) (define id psql_identifier)) (list (quote !begin) (list (quote droptable) schema id (if if_exists true false) (quote tx)) (list (quote quote) (list "psql-command-complete" "DROP TABLE")))) (parser (list (atom "DROP" true) (atom "VIEW" true) (define if_exists (? (atom "IF" true) (atom "EXISTS" true))) (define target (or (parser (list (define schema2 psql_identifier) "." (define id psql_identifier)) (list schema2 id)) (parser (define id psql_identifier) (list nil id))))) (match target (list schema2 id) (begin (define view_schema (coalesce schema2 schema)) (if policy (policy view_schema id true) true) (list (quote drop_sql_view) (list (quote session) "__memcp_tx") view_schema id (if if_exists true false))))) (parser (list (atom "RENAME" true) (atom "TABLE" true) (define oldname psql_identifier) (atom "TO" true) (define newname psql_identifier)) (list (quote begin) (list (quote define) (quote rename_target) (list (quote table) schema false oldname false (quote tx))) (list (quote renametable) (quote rename_target) newname false (list (quote show) (quote rename_target) "identity" (quote tx)) (quote tx)))) (parser (list (atom "SET" true) (? (atom "SESSION" true)) (define vars (* (parser (list (? "@") (define key psql_identifier) (or "=" (atom ":=" true)) (define value (or (parser (atom "content" true) "content") (parser (atom "warning" true) "warning") (parser (atom "heap" true) "heap") psql_expression))) (list (quote session) key (sql_type_lower_annotations '() value))) ","))) (cons (quote !begin) vars)) (parser (list (atom "LOCK" true) (or (atom "TABLES" true) (atom "TABLE" true)) (define locks (+ (parser (list (define tbl psql_identifier) (? (atom "AS" true) (define alias psql_identifier)) (define mode (or (parser (atom "WRITE" true) true) (parser (list (atom "LOW_PRIORITY" true) (atom "WRITE" true)) true) (parser (list (atom "READ" true) (? (atom "LOCAL" true))) nil)))) (list tbl (not (nil? mode)))) ","))) (list (quote locktables) (cons (quote list) (map locks (lambda (l) (cons (quote list) (list schema (nth l 0) (nth l 1)))))) (quote tx))) (parser (list (atom "UNLOCK" true) (or (atom "TABLES" true) (atom "TABLE" true))) (list (quote unlocktables) (quote tx))) (parser (list (atom "SHOW" true) (or (atom "INDEXES" true) (atom "INDEX" true) (atom "KEYS" true)) (atom "FROM" true) psql_identifier (? (atom "WHERE" true) psql_expression)) "ignore") (parser (list (atom "ANALYZE" true) (atom "TABLE" true) psql_identifier) "ignore") (parser (list (atom "USE" true) (define db psql_identifier)) (list (quote session) "schema" db)) (parser (list (atom "START" true) (atom "ACID" true) (atom "TRANSACTION" true)) (list (quote tx_begin_acid) (quote session) (quote tx))) (parser (list (atom "START" true) (atom "TRANSACTION" true)) (list (quote tx_begin) (quote session) (quote tx))) (parser (list (atom "BEGIN" true)) (list (quote tx_begin) (quote session) (quote tx))) (parser (list (atom "COMMIT" true)) (list (quote tx_commit) (quote session))) (parser (list (atom "ROLLBACK" true)) (list (quote tx_rollback) (quote session))) "")))
 	((parser (define command p) command "^(?:/\\*.*?\\*/|--[^\r\n]*[\r\n]|--[^\r\n]*$|[\r\n\t ]+)+") s)
 )))
 
@@ -1419,7 +1166,7 @@ arithmetic; leave expressions containing columns or functions untouched. */
 (define psql_copy_column_types (lambda (schema tbl columns) (begin
 	(define table_info (show schema tbl))
 	(map columns (lambda (col) (begin
-		(define col_info (find table_info (lambda (info) (equal?? (info "Field") col)) nil))
+		(define col_info (sql_bound_column table_info col false))
 		(toLower (coalesce (if col_info (col_info "RawType") nil) (if col_info (col_info "Type") nil) ""))
 	)))
 )))
@@ -1436,16 +1183,18 @@ arithmetic; leave expressions containing columns or functions untouched. */
 		line)
 ))
 
-(define psql_copy_flush_rows (lambda (schema tbl columns state) (begin
-	(define rows (state "copy_rows"))
-	(if (empty_list? rows)
-		false
-		(begin
-			(insert (table schema false tbl false) columns (reverse rows))
-			(state "copy_rows" '())
-			(state "copy_rows_count" 0)
-			true))
-)))
+/* The dump COPY importer has no whole-COPY native transaction. Reject a
+preexisting CHECK before reading/buffering the first chunk, and recheck at each
+actual sink against later declaration publication. Ordinary COPY is unchanged. */
+(define psql_copy_require_target (lambda (schema tbl) (begin
+	(define target (table schema false tbl false nil))
+	(if target true (error "COPY target does not exist"))
+	(if (empty_list? (coalesceNil ((show target "constraints") "Checks") '())) true
+		(error "COPY into a CHECK-constrained table requires a native whole-statement owner"))
+	(if (empty_list? (show target "statement_triggers")) true
+		(error "COPY into a statement-triggered table requires a native whole-statement owner")))))
+
+(define psql_copy_flush_rows (lambda (schema tbl columns state) (begin (define rows (state "copy_rows")) (if (empty_list? rows) false (begin (psql_copy_require_target schema tbl) (insert (table schema false tbl false nil) columns (reverse rows)) (state "copy_rows" (list)) (state "copy_rows_count" 0) true)))))
 
 (define psql_copy_stdin_line (lambda (schema state line) (begin
 	(define tbl (state "copy_tbl"))
@@ -1469,9 +1218,10 @@ arithmetic; leave expressions containing columns or functions untouched. */
 )))
 
 (define psql_copy_insert_stream (lambda (schema tbl columns source) (begin
+	(psql_copy_require_target schema tbl)
 	(define state (newsession))
 	(state "copy_tbl" tbl)
-	(state "copy_cols" columns)
+	(state "copy_cols" (sql_storage_column_names (get_schema schema tbl nil) columns false))
 	(state "copy_types" (psql_copy_column_types schema tbl columns))
 	(state "copy_rows" '())
 	(state "copy_rows_count" 0)
@@ -1479,7 +1229,7 @@ arithmetic; leave expressions containing columns or functions untouched. */
 		(if (equal? (psql_copy_line_payload line) "")
 			false
 			(psql_copy_stdin_line schema state line))) "\n")
-	(psql_copy_flush_rows schema tbl columns state)
+	(psql_copy_flush_rows schema tbl (state "copy_cols") state)
 )))
 
 (define psql_skip_function_line (lambda (state psql_line line)
@@ -1528,7 +1278,7 @@ substring replace (which is the historical behaviour). */
 
 (define psql_import_createdatabase_name (lambda (plan)
 	(match plan
-		((symbol create_sql_database) _tx id _if_not_exists _options _source) id
+		((symbol create_sql_database) _tx id _if_not_exists _options _source _actor) id
 		nil)
 ))
 
@@ -1542,7 +1292,7 @@ substring replace (which is the historical behaviour). */
 	(define raw_plan (parse_psql schema command policy nil tx))
 	(define created_schema (psql_import_createdatabase_name raw_plan))
 	(if created_schema
-		(list (coalesce dump_schema created_schema) '((quote create_sql_database) (quote tx) schema true nil nil))
+		(list (coalesce dump_schema created_schema) '((quote create_sql_database) (quote tx) schema true nil nil (nth raw_plan 6)))
 		(if (psql_import_dropdatabase raw_plan)
 			(list dump_schema true)
 			(list dump_schema
@@ -1559,7 +1309,7 @@ substring replace (which is the historical behaviour). */
 			(psql_handle_copy_path schema source_dir def path)
 			dump_schema)
 		(match (psql_import_plan schema dump_schema command policy tx) '(next_dump_schema plan) (begin
-			(eval plan)
+			(eval (sql_queryplan_bind_tx_calls plan))
 			next_dump_schema)))
 )))
 
@@ -1581,8 +1331,9 @@ substring replace (which is the historical behaviour). */
 					(psql_skip_function_line state psql_line line)))
 				(concat "COPY " def " FROM stdin;\n")
 				(match (psql_copy_def def) '(tbl columns) (begin
+					(psql_copy_require_target schema tbl)
 					(state "copy_tbl" tbl)
-					(state "copy_cols" columns)
+					(state "copy_cols" (sql_storage_column_names (get_schema schema tbl nil) columns false))
 					(state "copy_types" (psql_copy_column_types schema tbl columns))
 					(state "copy_rows" '())
 					(state "copy_rows_count" 0)))

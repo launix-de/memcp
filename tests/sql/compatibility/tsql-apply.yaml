@@ -5,367 +5,2047 @@ metadata:
   description: T-SQL APPLY through common logical joins and aggregate domains
   syntax: tsql
   isolated: true
+  requires_tds: true
 setup:
-  - sql: DROP TABLE IF EXISTS tsql_apply_keywords
-  - sql: DROP TABLE IF EXISTS tsql_apply_inner
-  - sql: DROP TABLE IF EXISTS tsql_apply_outer
-  - sql: CREATE TABLE tsql_apply_outer (id INT PRIMARY KEY, lookup_key INT)
-  - sql: CREATE TABLE tsql_apply_inner (id INT PRIMARY KEY, lookup_key INT, amount INT)
-  - sql: CREATE TABLE tsql_apply_keywords (id INT PRIMARY KEY, apply INT)
-  - sql: INSERT INTO tsql_apply_keywords VALUES (1,17)
-  - sql: INSERT INTO tsql_apply_outer VALUES (1,7),(2,7),(3,NULL),(4,9),(5,12)
-  - sql: INSERT INTO tsql_apply_inner VALUES (10,7,4),(11,7,NULL),(12,9,6),(13,NULL,8)
+- sql: DROP TABLE IF EXISTS tsql_apply_keywords
+- sql: DROP TABLE IF EXISTS tsql_apply_inner
+- sql: DROP TABLE IF EXISTS tsql_apply_outer
+- sql: CREATE TABLE tsql_apply_outer (id INT PRIMARY KEY, lookup_key INT)
+- sql: CREATE TABLE tsql_apply_inner (id INT PRIMARY KEY, lookup_key INT, amount INT)
+- sql: CREATE TABLE tsql_apply_keywords (id INT PRIMARY KEY, apply INT)
+- sql: INSERT INTO tsql_apply_keywords VALUES (1,17)
+- sql: INSERT INTO tsql_apply_outer VALUES (1,7),(2,7),(3,NULL),(4,9),(5,12)
+- sql: INSERT INTO tsql_apply_inner VALUES (10,7,4),(11,7,NULL),(12,9,6),(13,NULL,8)
+- sql: CREATE VIEW tsql_apply_inner_view AS SELECT id,lookup_key,amount FROM tsql_apply_inner
 test_cases:
-  - name: APPLY remains an unquoted declared column and table alias
-    sql: SELECT apply.apply AS n FROM tsql_apply_keywords apply
+- name: APPLY remains an unquoted declared column and table alias
+  sql: SELECT apply.apply AS n FROM tsql_apply_keywords apply
+  expect:
+    rows: 1
+    data:
+    - n: 17
+- name: APPLY remains an unquoted projection alias beside the FROM operator
+  sql: SELECT q.apply FROM tsql_apply_outer p CROSS APPLY (SELECT p.id AS apply) q ORDER BY p.id
+  expect:
+    rows: 5
+    data:
+    - apply: 1
+    - apply: 2
+    - apply: 3
+    - apply: 4
+    - apply: 5
+- name: CROSS APPLY retains inner multiplicity and repeated outer bindings
+  sql: "SELECT p.id, q.child_id, q.amount FROM tsql_apply_outer p CROSS APPLY (SELECT c.id AS child_id, c.amount\
+    \ FROM tsql_apply_inner c\n             WHERE c.lookup_key=p.lookup_key) q\nORDER BY p.id, q.child_id"
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      child_id: 10
+      amount: 4
+    - id: 1
+      child_id: 11
+      amount: null
+    - id: 2
+      child_id: 10
+      amount: 4
+    - id: 2
+      child_id: 11
+      amount: null
+    - id: 4
+      child_id: 12
+      amount: 6
+- name: OUTER APPLY preserves missing rows and real nullable projections
+  sql: "SELECT p.id, q.amount, q.child_id, q.marker FROM tsql_apply_outer p OUTER APPLY (SELECT c.amount, c.id AS\
+    \ child_id, 1 AS marker\n             FROM tsql_apply_inner c WHERE c.lookup_key=p.lookup_key) q\nORDER BY p.id,\
+    \ q.child_id"
+  expect:
+    rows: 7
+    data:
+    - id: 1
+      amount: 4
+      child_id: 10
+      marker: 1
+    - id: 1
+      amount: null
+      child_id: 11
+      marker: 1
+    - id: 2
+      amount: 4
+      child_id: 10
+      marker: 1
+    - id: 2
+      amount: null
+      child_id: 11
+      marker: 1
+    - id: 3
+      amount: null
+      child_id: null
+      marker: null
+    - id: 4
+      amount: 6
+      child_id: 12
+      marker: 1
+    - id: 5
+      amount: null
+      child_id: null
+      marker: null
+- name: OUTER APPLY aggregates retain the empty-domain row
+  sql: "SELECT p.id, q.n, q.largest, q.total FROM tsql_apply_outer p OUTER APPLY (SELECT COUNT(*) AS n, MAX(c.amount)\
+    \ AS largest, SUM(c.amount) AS total\n             FROM tsql_apply_inner c WHERE c.lookup_key=p.lookup_key)\
+    \ q\nORDER BY p.id"
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      n: 2
+      largest: 4
+      total: 4
+    - id: 2
+      n: 2
+      largest: 4
+      total: 4
+    - id: 3
+      n: 0
+      largest: null
+      total: null
+    - id: 4
+      n: 1
+      largest: 6
+      total: 6
+    - id: 5
+      n: 0
+      largest: null
+      total: null
+- name: CROSS APPLY aggregates produce one row even for empty input
+  sql: "SELECT p.id, q.n FROM tsql_apply_outer p CROSS APPLY (SELECT COUNT(*) AS n FROM tsql_apply_inner c\n   \
+    \          WHERE c.lookup_key=p.lookup_key AND c.amount>4) q\nORDER BY p.id"
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      n: 0
+    - id: 2
+      n: 0
+    - id: 3
+      n: 0
+    - id: 4
+      n: 1
+    - id: 5
+      n: 0
+- name: APPLY aggregate formulas preserve DISTINCT and SQL NULL counting
+  sql: "SELECT p.id, q.n, q.distinct_n FROM tsql_apply_outer p CROSS APPLY (SELECT COUNT(c.amount) AS n, COUNT(DISTINCT\
+    \ c.amount) AS distinct_n\n             FROM tsql_apply_inner c WHERE c.lookup_key=p.lookup_key) q\nORDER BY\
+    \ p.id"
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      n: 1
+      distinct_n: 1
+    - id: 2
+      n: 1
+      distinct_n: 1
+    - id: 3
+      n: 0
+      distinct_n: 0
+    - id: 4
+      n: 1
+      distinct_n: 1
+    - id: 5
+      n: 0
+      distinct_n: 0
+- name: APPLY DISTINCT retains numeric zero while excluding NULL
+  sql: "SELECT p.id, q.n FROM tsql_apply_outer p CROSS APPLY (SELECT COUNT(DISTINCT CASE WHEN c.amount IS NULL THEN\
+    \ NULL ELSE c.amount-c.amount END) AS n\n             FROM tsql_apply_inner c WHERE c.lookup_key=p.lookup_key)\
+    \ q\nORDER BY p.id"
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      n: 1
+    - id: 2
+      n: 1
+    - id: 3
+      n: 0
+    - id: 4
+      n: 1
+    - id: 5
+      n: 0
+- name: CROSS APPLY constant projection reuses the current left binding
+  sql: SELECT p.id, q.next_id FROM tsql_apply_outer p CROSS APPLY (SELECT p.id+1 AS next_id) q ORDER BY p.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      next_id: 2
+    - id: 2
+      next_id: 3
+    - id: 3
+      next_id: 4
+    - id: 4
+      next_id: 5
+    - id: 5
+      next_id: 6
+- name: APPLY output aliases and column alias lists bind case insensitively
+  sql: SELECT p.id, Q.VALUE FROM tsql_apply_outer p CROSS APPLY (SELECT c.amount FROM tsql_apply_inner c WHERE c.id=p.id+9)
+    q(value) ORDER BY p.id
+  expect:
+    rows: 4
+    data:
+    - id: 1
+      VALUE: 4
+    - id: 2
+      VALUE: null
+    - id: 3
+      VALUE: 6
+    - id: 4
+      VALUE: 8
+- name: APPLY wildcard exports retain their declared columns
+  sql: SELECT p.id AS parent_id, q.id AS child_id, q.amount FROM tsql_apply_outer p CROSS APPLY (SELECT c.* FROM
+    tsql_apply_inner c WHERE c.id=p.id+9) q ORDER BY p.id
+  expect:
+    rows: 4
+    data:
+    - parent_id: 1
+      child_id: 10
+      amount: 4
+    - parent_id: 2
+      child_id: 11
+      amount: null
+    - parent_id: 3
+      child_id: 12
+      amount: 6
+    - parent_id: 4
+      child_id: 13
+      amount: 8
+- name: APPLY view wildcard exports use the common declared source contracts
+  sql: SELECT p.id AS parent_id,q.id AS child_id,q.amount FROM tsql_apply_outer p CROSS APPLY (SELECT c.* FROM tsql_apply_inner_view
+    c WHERE c.id=p.id+9) q ORDER BY p.id
+  expect:
+    rows: 4
+    data:
+    - parent_id: 1
+      child_id: 10
+      amount: 4
+    - parent_id: 2
+      child_id: 11
+      amount: null
+    - parent_id: 3
+      child_id: 12
+      amount: 6
+    - parent_id: 4
+      child_id: 13
+      amount: 8
+- name: APPLY view wildcard metadata retains the declared integer columns
+  scm: "(begin\n  (define fields (tds_describe \"memcp-tests\"\n    \"SELECT q.id,q.amount FROM tsql_apply_outer\
+    \ p CROSS APPLY (SELECT c.* FROM tsql_apply_inner_view c WHERE c.id=p.id+9) q\"\n    \"\" (newsession)))\n \
+    \ (and (equal? (map fields (lambda (field) (field \"sql_type\"))) '(\"INT\" \"INT\"))\n    (equal? (map fields\
+    \ (lambda (field) (field \"size\"))) '(4 4))))\n"
+  expect:
+    result: true
+- name: APPLY aggregate domain follows the complete derived-left projection
+  sql: SELECT p.id, q.n FROM (SELECT id, lookup_key+2 AS k FROM tsql_apply_outer) p CROSS APPLY (SELECT COUNT(*)
+    AS n FROM tsql_apply_inner c WHERE c.lookup_key=p.k) q ORDER BY p.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      n: 1
+    - id: 2
+      n: 1
+    - id: 3
+      n: 0
+    - id: 4
+      n: 0
+    - id: 5
+      n: 0
+- name: APPLY aggregate domain includes outer payload values beyond the equality key
+  sql: "SELECT p.id, q.total FROM tsql_apply_outer p CROSS APPLY (SELECT SUM(c.amount*p.id) AS total FROM tsql_apply_inner\
+    \ c\n             WHERE c.lookup_key=p.lookup_key) q ORDER BY p.id"
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      total: 4
+    - id: 2
+      total: 8
+    - id: 3
+      total: null
+    - id: 4
+      total: 24
+    - id: 5
+      total: null
+- name: Nested APPLY retains its lexical ancestor binding
+  sql: "SELECT p.id FROM tsql_apply_outer p WHERE EXISTS (SELECT 1 FROM tsql_apply_inner c\n CROSS APPLY (SELECT\
+    \ d.id FROM tsql_apply_inner d\n              WHERE d.id=c.id AND d.lookup_key=p.lookup_key) q)\nORDER BY p.id"
+  expect:
+    rows: 3
+    data:
+    - id: 1
+    - id: 2
+    - id: 4
+- name: Chained APPLY bindings consume preceding exported projections
+  sql: SELECT p.id, r.child_id FROM tsql_apply_outer p CROSS APPLY (SELECT p.id+9 AS wanted_id) q CROSS APPLY (SELECT
+    c.id AS child_id FROM tsql_apply_inner c WHERE c.id=q.wanted_id) r ORDER BY p.id
+  expect:
+    rows: 4
+    data:
+    - id: 1
+      child_id: 10
+    - id: 2
+      child_id: 11
+    - id: 3
+      child_id: 12
+    - id: 4
+      child_id: 13
+- name: APPLY aggregates are decorrelated into the common logical operator model
+  sql: "EXPLAIN IR SELECT p.id, q.n, q.largest FROM tsql_apply_outer p OUTER APPLY (SELECT COUNT(*) AS n, MAX(c.amount)\
+    \ AS largest FROM tsql_apply_inner c\n             WHERE c.lookup_key=p.lookup_key) q"
+  expect:
+    contains:
+    - query-block
+    - group-stage
+    - stage-output
+    not_contains:
+    - dependent-subquery
+    - inner_select
+    - '.grp:'
+    - scan_order
+- name: APPLY compiled code removes frontend type and compiler annotations
+  scm: "(not (regexp_test (string (parse_tsql \"memcp-tests\"\n  \"SELECT p.id,q.next_id FROM tsql_apply_outer p\
+    \ CROSS APPLY (SELECT p.id+1 AS next_id) q\"\n  nil nil nil)) \"sql_compile_expr|sql_type_expr|dependent-subquery|inner_select\"\
+    ))"
+  expect:
+    result: true
+- name: APPLY metadata uses the declared outer column contract
+  scm: "(begin\n  (define field (car (tds_describe \"memcp-tests\"\n    \"SELECT q.next_id FROM tsql_apply_outer\
+    \ p CROSS APPLY (SELECT p.id+1 AS next_id) q\"\n    \"\" (newsession))))\n  (and (equal? (field \"sql_type\"\
+    ) \"INT\") (equal? (field \"size\") 4)))"
+  expect:
+    result: true
+- name: Nested APPLY metadata retains its declared lexical ancestor type
+  scm: "(begin\n  (define field (car (tds_describe \"memcp-tests\"\n    \"SELECT (SELECT MAX(q.n) FROM tsql_apply_inner\
+    \ c CROSS APPLY (SELECT p.id+1 AS n) q) AS total FROM tsql_apply_outer p\"\n    \"\" (newsession))))\n  (and\
+    \ (equal? (field \"sql_type\") \"INT\") (equal? (field \"size\") 4)))"
+  expect:
+    result: true
+- name: Nested scalar aggregate consumes the current APPLY ancestor value
+  sql: "SELECT p.id, (SELECT MAX(q.n) FROM tsql_apply_inner c\n              CROSS APPLY (SELECT p.id+1 AS n) q)\
+    \ AS total\nFROM tsql_apply_outer p ORDER BY p.id"
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      total: 2
+    - id: 2
+      total: 3
+    - id: 3
+      total: 4
+    - id: 4
+      total: 5
+    - id: 5
+      total: 6
+  noncritical: true
+- name: Nested APPLY bare-column metadata retains its ancestor declaration
+  scm: "(begin\n  (define field (car (tds_describe \"memcp-tests\"\n    \"SELECT (SELECT MAX(q.n) FROM tsql_apply_inner\
+    \ c CROSS APPLY (SELECT p.id AS n) q) AS total FROM tsql_apply_outer p\"\n    \"\" (newsession))))\n  (and (equal?\
+    \ (field \"sql_type\") \"INT\") (equal? (field \"size\") 4)))"
+  expect:
+    result: true
+- name: APPLY cannot reference a source to its right
+  sql: SELECT p.id FROM tsql_apply_outer p CROSS APPLY (SELECT c.id FROM tsql_apply_inner c WHERE c.id=r.id) q CROSS
+    JOIN tsql_apply_inner r
+  expect:
+    error: true
+- name: APPLY cannot recursively reference its own exported column
+  sql: SELECT q.v FROM tsql_apply_outer p CROSS APPLY (SELECT q.v AS v) q
+  expect:
+    error: true
+- name: Ordinary derived tables retain their nonlateral scope
+  sql: SELECT p.id FROM tsql_apply_outer p JOIN (SELECT c.id FROM tsql_apply_inner c WHERE c.lookup_key=p.lookup_key)
+    q ON 1=1
+  expect:
+    error: true
+- name: APPLY rejects a duplicate source alias
+  sql: SELECT p.id FROM tsql_apply_outer p CROSS APPLY (SELECT 1 AS x) p
+  expect:
+    error: true
+# Preserve the protected regression identity; its successful row oracle is now
+# mandatory rather than the former positive noncritical implementation gap.
+- name: Partitioned TOP in APPLY is explicitly unsupported
+  sql: "SELECT p.id, q.child_id FROM tsql_apply_outer p OUTER APPLY (SELECT TOP(1) c.id AS child_id FROM tsql_apply_inner\
+    \ c\n             WHERE c.lookup_key=p.lookup_key ORDER BY c.id) q ORDER BY p.id\n"
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      child_id: 10
+    - id: 2
+      child_id: 10
+    - id: 3
+      child_id: null
+    - id: 4
+      child_id: 12
+    - id: 5
+      child_id: null
+- name: Chained scalar APPLY text casts retain eliminated left projections
+  sql: SELECT p.id,r.label FROM tsql_apply_outer p CROSS APPLY (SELECT p.id+1 AS next_id) q CROSS APPLY (SELECT
+    CAST(p.id+q.next_id AS NVARCHAR(4)) AS label) r ORDER BY p.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      label: '3'
+    - id: 2
+      label: '5'
+    - id: 3
+      label: '7'
+    - id: 4
+      label: '9'
+    - id: 5
+      label: '11'
+- name: Three scalar APPLY projections close every earlier dependency
+  sql: SELECT p.id,s.value FROM tsql_apply_outer p CROSS APPLY (SELECT p.id+1 AS value) q CROSS APPLY (SELECT p.id+q.value
+    AS value) r CROSS APPLY (SELECT q.value+r.value AS value) s ORDER BY p.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      value: 5
+    - id: 2
+      value: 8
+    - id: 3
+      value: 11
+    - id: 4
+      value: 14
+    - id: 5
+      value: 17
+- name: Chained APPLY filters and ordering consume the closed projection
+  sql: SELECT p.id,r.value FROM tsql_apply_outer p CROSS APPLY (SELECT p.id+1 AS value) q CROSS APPLY (SELECT p.id+q.value
+    AS value) r WHERE r.value>5 ORDER BY r.value DESC
+  expect:
+    rows: 3
+    data:
+    - id: 5
+      value: 11
+    - id: 4
+      value: 9
+    - id: 3
+      value: 7
+- name: Chained APPLY retains computed single-source projections and NULL
+  sql: SELECT p.id,r.value FROM tsql_apply_outer p CROSS APPLY (SELECT c.amount+1 AS value FROM tsql_apply_inner
+    c WHERE c.id=p.id+9) q CROSS APPLY (SELECT q.value+1 AS value) r ORDER BY p.id
+  expect:
+    rows: 4
+    data:
+    - id: 1
+      value: 6
+    - id: 2
+      value: null
+    - id: 3
+      value: 8
+    - id: 4
+      value: 10
+- name: Chained APPLY retains computed multisource projections
+  sql: "SELECT p.id,r.value FROM tsql_apply_outer p CROSS APPLY (SELECT c.amount+d.amount AS value FROM tsql_apply_inner\
+    \ c\n             JOIN tsql_apply_inner d ON d.id=c.id WHERE c.id=p.id+9) q\nCROSS APPLY (SELECT q.value+1 AS\
+    \ value) r ORDER BY p.id"
+  expect:
+    rows: 4
+    data:
+    - id: 1
+      value: 9
+    - id: 2
+      value: null
+    - id: 3
+      value: 13
+    - id: 4
+      value: 17
+- name: Chained APPLY consumes the preceding aggregate stage projection
+  sql: SELECT p.id,r.value FROM tsql_apply_outer p CROSS APPLY (SELECT COUNT(*) AS n FROM tsql_apply_inner c WHERE
+    c.lookup_key=p.lookup_key) q CROSS APPLY (SELECT q.n+1 AS value) r ORDER BY p.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      value: 3
+    - id: 2
+      value: 3
+    - id: 3
+      value: 1
+    - id: 4
+      value: 2
+    - id: 5
+      value: 1
+- name: Chained OUTER APPLY preserves presence independently of constant payload
+  sql: SELECT p.id,r.value FROM tsql_apply_outer p OUTER APPLY (SELECT c.id AS child_id,1 AS marker FROM tsql_apply_inner
+    c WHERE c.id=p.id+9) q CROSS APPLY (SELECT q.marker+p.id AS value) r ORDER BY p.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      value: 2
+    - id: 2
+      value: 3
+    - id: 3
+      value: 4
+    - id: 4
+      value: 5
+    - id: 5
+      value: null
+- name: Chained OUTER APPLY preserves matched NULL and unmatched NULL payload
+  sql: SELECT p.id,r.value FROM tsql_apply_outer p OUTER APPLY (SELECT c.amount+1 AS value FROM tsql_apply_inner
+    c WHERE c.id=p.id+9) q CROSS APPLY (SELECT q.value+1 AS value) r ORDER BY p.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      value: 6
+    - id: 2
+      value: null
+    - id: 3
+      value: 8
+    - id: 4
+      value: 10
+    - id: 5
+      value: null
+- name: Nested APPLY alias shadowing cannot capture an eliminated outer alias
+  sql: SELECT p.id,r.value FROM tsql_apply_outer p CROSS APPLY (SELECT p.id+1 AS value) q CROSS APPLY (SELECT q.value+1
+    AS value FROM (SELECT 7 AS value) q) r ORDER BY p.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      value: 8
+    - id: 2
+      value: 8
+    - id: 3
+      value: 8
+    - id: 4
+      value: 8
+    - id: 5
+      value: 8
+- name: Chained APPLY cannot capture a later exported projection
+  sql: SELECT r.value FROM tsql_apply_outer p CROSS APPLY (SELECT r.value+1 AS value) q CROSS APPLY (SELECT p.id+1
+    AS value) r
+  expect:
+    error: true
+# Keep the protected regression identity while asserting the supported lexical scope.
+- name: Chained APPLY does not make an ordinary nested relation lateral
+  sql: SELECT r.value FROM tsql_apply_outer p CROSS APPLY (SELECT p.id+1 AS value) q CROSS APPLY (SELECT x.value
+    FROM (SELECT q.value AS value) x) r ORDER BY p.id
+  expect:
+    rows: 5
+    data:
+    - value: 2
+    - value: 3
+    - value: 4
+    - value: 5
+    - value: 6
+- name: CROSS APPLY dimensions retain the left integer through a text cast
+  scm: "(begin\n    (define fields (tds_describe \"memcp-tests\" \"SELECT q.label FROM tsql_apply_outer p CROSS\
+    \ APPLY (SELECT CAST(p.id+1 AS NVARCHAR(6)) AS label) q\" \"\" (newsession)))\n    (and (equal? (map fields\
+    \ (lambda (field) (field \"sql_type\"))) (list \"NVARCHAR\"))\n        (equal? (map fields (lambda (field) (field\
+    \ \"size\"))) (list 12))))"
+  expect:
+    result: true
+- name: Chained APPLY text dimensions include every preceding source
+  scm: "(begin\n    (define fields (tds_describe \"memcp-tests\" \"SELECT r.label FROM tsql_apply_outer p CROSS\
+    \ APPLY (SELECT p.id+1 AS next_id) q CROSS APPLY (SELECT CAST(p.id+q.next_id AS NVARCHAR(4)) AS label) r\" \"\
+    \" (newsession)))\n    (and (equal? (map fields (lambda (field) (field \"sql_type\"))) (list \"NVARCHAR\"))\n\
+    \        (equal? (map fields (lambda (field) (field \"size\"))) (list 8))))"
+  expect:
+    result: true
+- name: OUTER APPLY typed text metadata preserves NULL aggregate results
+  sql: SELECT p.id,q.label FROM tsql_apply_outer p OUTER APPLY (SELECT CAST(SUM(c.amount*p.id) AS NVARCHAR(6)) AS
+    label FROM tsql_apply_inner c WHERE c.lookup_key=p.lookup_key) q ORDER BY p.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      label: '4'
+    - id: 2
+      label: '8'
+    - id: 3
+      label: null
+    - id: 4
+      label: '24'
+    - id: 5
+      label: null
+- name: APPLY metadata cannot resolve a computed source to its right
+  scm: (tds_describe "memcp-tests" "SELECT q.label FROM tsql_apply_outer p CROSS APPLY (SELECT CAST(r.id+1 AS NVARCHAR(4))
+    AS label) q CROSS JOIN tsql_apply_inner r" "" (newsession))
+  expect:
+    error: true
+- name: Ordinary derived metadata cannot acquire a lateral computed binding
+  scm: (tds_describe "memcp-tests" "SELECT q.label FROM tsql_apply_outer p CROSS JOIN (SELECT CAST(p.id+1 AS NVARCHAR(4))
+    AS label) q" "" (newsession))
+  expect:
+    error: true
+- name: Bounded CROSS APPLY retains a selected NULL row and duplicate outer bindings
+  sql: SELECT p.id,q.child_id,q.amount FROM tsql_apply_outer p CROSS APPLY (SELECT TOP(1) c.id AS child_id,c.amount
+    FROM tsql_apply_inner c WHERE c.lookup_key=p.lookup_key ORDER BY c.id DESC) q ORDER BY p.id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      child_id: 11
+      amount: null
+    - id: 2
+      child_id: 11
+      amount: null
+    - id: 4
+      child_id: 12
+      amount: 6
+- name: Bounded OUTER APPLY distinguishes a real NULL row from a missing row
+  sql: SELECT p.id,q.child_id,q.amount,q.marker FROM tsql_apply_outer p OUTER APPLY (SELECT TOP(1) c.id AS child_id,c.amount,1
+    AS marker FROM tsql_apply_inner c WHERE c.lookup_key=p.lookup_key ORDER BY c.id DESC) q ORDER BY p.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      child_id: 11
+      amount: null
+      marker: 1
+    - id: 2
+      child_id: 11
+      amount: null
+      marker: 1
+    - id: 3
+      child_id: null
+      amount: null
+      marker: null
+    - id: 4
+      child_id: 12
+      amount: 6
+      marker: 1
+    - id: 5
+      child_id: null
+      amount: null
+      marker: null
+- name: A predicate after bounded APPLY cannot filter before choosing the top row
+  sql: SELECT p.id,q.amount FROM tsql_apply_outer p CROSS APPLY (SELECT TOP(1) c.id AS child_id,c.amount FROM tsql_apply_inner
+    c WHERE c.lookup_key=p.lookup_key ORDER BY c.id DESC) q WHERE q.amount IS NOT NULL ORDER BY p.id
+  expect:
+    rows: 1
+    data:
+    - id: 4
+      amount: 6
+- name: Bounded APPLY domain includes every correlated cutoff value
+  sql: SELECT p.id,q.child_id,q.amount FROM tsql_apply_outer p CROSS APPLY (SELECT TOP(1) c.id AS child_id,c.amount
+    FROM tsql_apply_inner c WHERE c.lookup_key=p.lookup_key AND c.id<=p.id+9 ORDER BY c.id DESC) q ORDER BY p.id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      child_id: 10
+      amount: 4
+    - id: 2
+      child_id: 11
+      amount: null
+    - id: 4
+      child_id: 12
+      amount: 6
+- name: A later APPLY consumes the selected complete bounded row
+  sql: SELECT p.id,r.value FROM tsql_apply_outer p CROSS APPLY (SELECT TOP(1) c.id AS child_id,c.amount FROM tsql_apply_inner
+    c WHERE c.lookup_key=p.lookup_key ORDER BY c.id DESC) q CROSS APPLY(SELECT q.child_id+1 AS value)r ORDER BY
+    p.id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      value: 12
+    - id: 2
+      value: 12
+    - id: 4
+      value: 13
+- name: Unsupported multirow APPLY remains an explicit logical error
+  sql: SELECT p.id,q.child_id FROM tsql_apply_outer p CROSS APPLY (SELECT TOP(2) c.id AS child_id,c.amount FROM
+    tsql_apply_inner c WHERE c.lookup_key=p.lookup_key ORDER BY c.id DESC) q
+  expect:
+    error: true
+    contains: partitioned domain lowering
+- name: A temporal cutoff selects one complete APPLY row per real caller tuple
+  sql: SELECT t.id,chosen.reason FROM tsql_apply_terms t CROSS APPLY(SELECT TOP(1) h.reason,1 AS marker FROM tsql_apply_periods
+    h WHERE h.company=t.company AND h.person=t.person AND(t.ends_at IS NULL OR h.period<=YEAR(t.ends_at)*10000+MONTH(t.ends_at)*100+DAY(t.ends_at))
+    ORDER BY h.period DESC)chosen ORDER BY t.id
+  expect:
+    rows: 7
+    data:
+    - id: 1
+      reason: 9
+    - id: 2
+      reason: 13
+    - id: 3
+      reason: 22
+    - id: 6
+      reason: null
+    - id: 7
+      reason: 17
+    - id: 8
+      reason: 9
+    - id: 9
+      reason: 77
+  setup:
+  - sql: DROP TABLE IF EXISTS tsql_apply_periods
+  - sql: DROP TABLE IF EXISTS tsql_apply_terms
+  - sql: CREATE TABLE tsql_apply_terms(id INT PRIMARY KEY,company INT,person INT,ends_at DATETIME,reason INT)
+  - sql: CREATE TABLE tsql_apply_periods(company INT,person INT,period INT,reason INT)
+  - sql: INSERT INTO tsql_apply_terms VALUES(1,1,11,'2024-03-15',NULL),(2,1,12,NULL,NULL),(3,1,13,'2024-01-01',55),(4,1,14,NULL,NULL),(5,NULL,15,NULL,NULL),(6,1,16,'2024-01-01',NULL),(7,1,17,'2024-01-01',NULL),(8,1,11,'2024-03-15',NULL),(9,1,19,NULL,NULL)
+  - sql: INSERT INTO tsql_apply_periods VALUES(1,11,20240101,7),(1,11,20240315,9),(1,11,20240401,99),(1,12,20240201,12),(1,12,20240301,13),(1,13,20230101,22),(1,16,20231201,4),(1,16,20240101,NULL),(1,16,20240201,6),(1,17,20231231,17),(1,17,20240102,27),(NULL,15,20240201,88),(1,19,20240201,77),(1,19,20240201,77)
+- name: Bounded APPLY UPDATE and savepoint preserve the same original caller transaction
+  steps:
+  - session_id: bounded_apply_owner
+    sql: BEGIN TRANSACTION
+  - session_id: bounded_apply_owner
+    sql: UPDATE tsql_apply_terms SET reason=56 WHERE id=3
+  - session_id: bounded_apply_owner
+    sql: SAVE TRANSACTION before_apply
+  - session_id: bounded_apply_owner
+    sql: UPDATE t SET reason=chosen.reason FROM tsql_apply_terms t CROSS APPLY(SELECT TOP(1) h.reason,1 AS marker
+      FROM tsql_apply_periods h WHERE h.company=t.company AND h.person=t.person AND(t.ends_at IS NULL OR h.period<=YEAR(t.ends_at)*10000+MONTH(t.ends_at)*100+DAY(t.ends_at))
+      ORDER BY h.period DESC)chosen WHERE t.reason IS NULL AND chosen.reason IS NOT NULL
+  - session_id: bounded_apply_owner
+    sql: SELECT id,reason FROM tsql_apply_terms ORDER BY id
+    expect:
+      rows: 9
+      data: &id001
+      - id: 1
+        reason: 9
+      - id: 2
+        reason: 13
+      - id: 3
+        reason: 56
+      - id: 4
+        reason: null
+      - id: 5
+        reason: null
+      - id: 6
+        reason: null
+      - id: 7
+        reason: 17
+      - id: 8
+        reason: 9
+      - id: 9
+        reason: 77
+  - session_id: bounded_apply_owner
+    sql: ROLLBACK TRANSACTION before_apply
+  - session_id: bounded_apply_owner
+    sql: SELECT id,reason FROM tsql_apply_terms ORDER BY id
+    expect:
+      rows: 9
+      data:
+      - id: 1
+        reason: null
+      - id: 2
+        reason: null
+      - id: 3
+        reason: 56
+      - id: 4
+        reason: null
+      - id: 5
+        reason: null
+      - id: 6
+        reason: null
+      - id: 7
+        reason: null
+      - id: 8
+        reason: null
+      - id: 9
+        reason: null
+  - session_id: bounded_apply_owner
+    sql: UPDATE t SET reason=chosen.reason FROM tsql_apply_terms t CROSS APPLY(SELECT TOP(1) h.reason,1 AS marker
+      FROM tsql_apply_periods h WHERE h.company=t.company AND h.person=t.person AND(t.ends_at IS NULL OR h.period<=YEAR(t.ends_at)*10000+MONTH(t.ends_at)*100+DAY(t.ends_at))
+      ORDER BY h.period DESC)chosen WHERE t.reason IS NULL AND chosen.reason IS NOT NULL
+  - session_id: bounded_apply_owner
+    sql: COMMIT TRANSACTION
+  session_id: bounded_apply_owner
+  cleanup:
+  - sql: IF @@TRANCOUNT>0 ROLLBACK TRANSACTION
+- name: The accepted APPLY UPDATE preserves untouched NULL and existing values
+  sql: SELECT id,reason FROM tsql_apply_terms ORDER BY id
+  expect:
+    rows: 9
+    data: *id001
+- name: A repeated dynamic APPLY UPDATE cannot replace already assigned values
+  sql: EXEC sys.sp_executesql N'UPDATE t SET reason=chosen.reason FROM tsql_apply_terms t CROSS APPLY(SELECT TOP(1)
+    h.reason,1 AS marker FROM tsql_apply_periods h WHERE h.company=t.company AND h.person=t.person AND(t.ends_at
+    IS NULL OR h.period<=YEAR(t.ends_at)*10000+MONTH(t.ends_at)*100+DAY(t.ends_at)) ORDER BY h.period DESC)chosen
+    WHERE t.reason IS NULL AND chosen.reason IS NOT NULL'
+- name: Repeated dynamic execution retains every accepted target value
+  sql: SELECT id,reason FROM tsql_apply_terms ORDER BY id
+  expect:
+    rows: 9
+    data: *id001
+- name: Bounded APPLY metadata retains declared SQL columns
+  scm: (begin (define fields (tds_describe "memcp-tests" "SELECT q.child_id,q.amount FROM tsql_apply_outer p OUTER
+    APPLY(SELECT TOP(1) c.id AS child_id,c.amount FROM tsql_apply_inner c WHERE c.lookup_key=p.lookup_key ORDER
+    BY c.id DESC)q" "" (newsession))) (list (map fields (lambda (field) (field "sql_type"))) (map fields (lambda
+    (field) (field "size")))))
+  expect:
+    result:
+    - - INT
+      - INT
+    - - 4
+      - 4
+- name: Bounded UPDATE retains every unkeyed native target record without SQL-key deduplication
+  setup:
+  - sql: CREATE TABLE bounded_unkeyed_target(k INT,amount INT)
+  - sql: CREATE TABLE bounded_unkeyed_source(k INT,seq INT,amount INT)
+  - sql: INSERT INTO bounded_unkeyed_target VALUES(1,0),(1,0),(2,7)
+  - sql: INSERT INTO bounded_unkeyed_source VALUES(1,1,4),(1,2,9)
+  steps:
+  - sql: UPDATE t SET amount=q.amount FROM bounded_unkeyed_target t CROSS APPLY (SELECT TOP(1) s.amount FROM bounded_unkeyed_source
+      s WHERE s.k=t.k ORDER BY s.seq DESC) q
+  - sql: SELECT k,amount FROM bounded_unkeyed_target ORDER BY k,amount
+    expect:
+      rows: 3
+      data:
+      - k: 1
+        amount: 9
+      - k: 1
+        amount: 9
+      - k: 2
+        amount: 7
+  cleanup:
+  - sql: DROP TABLE IF EXISTS bounded_unkeyed_target
+  - sql: DROP TABLE IF EXISTS bounded_unkeyed_source
+- name: Bounded UPDATE freezes self-read assignment values before the first target effect
+  setup:
+  - sql: CREATE TABLE bounded_self_target(id INT PRIMARY KEY,amount INT)
+  - sql: INSERT INTO bounded_self_target VALUES(1,10),(2,20),(3,30)
+  steps:
+  - sql: UPDATE t SET amount=q.amount+1 FROM bounded_self_target t CROSS APPLY (SELECT TOP(1) s.amount FROM bounded_self_target
+      s WHERE s.id<=t.id ORDER BY s.id ASC) q
+  - sql: SELECT id,amount FROM bounded_self_target ORDER BY id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        amount: 11
+      - id: 2
+        amount: 11
+      - id: 3
+        amount: 11
+  - sql: SET XACT_ABORT OFF
+    session_id: bounded_self_owner
+  - sql: BEGIN TRANSACTION
+    session_id: bounded_self_owner
+  - sql: UPDATE t SET amount=q.amount+1 FROM bounded_self_target t CROSS APPLY (SELECT TOP(1) s.amount FROM bounded_self_target
+      s WHERE s.id<=t.id ORDER BY s.id ASC) q
+    session_id: bounded_self_owner
+  - sql: SELECT id,amount FROM bounded_self_target ORDER BY id
+    session_id: bounded_self_owner
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        amount: 12
+      - id: 2
+        amount: 12
+      - id: 3
+        amount: 12
+  - sql: SELECT id,amount FROM bounded_self_target ORDER BY id
+    session_id: bounded_self_observer
+    expect:
+      rows: 3
+      data: &id002
+      - id: 1
+        amount: 11
+      - id: 2
+        amount: 11
+      - id: 3
+        amount: 11
+  - sql: ROLLBACK TRANSACTION
+    session_id: bounded_self_owner
+  - sql: SELECT id,amount FROM bounded_self_target ORDER BY id
+    session_id: bounded_self_observer
+    expect:
+      rows: 3
+      data: *id002
+  cleanup:
+  - scm: (begin (if (not (nil? (session "__memcp_tx"))) (tx_rollback session) true) true)
+  - sql: DROP TABLE IF EXISTS bounded_self_target
+  session_id: bounded_self_owner
+- name: Failed bounded multirow assignment preserves prior private work and original savepoint
+  session_id: bounded_failed_owner
+  setup:
+  - sql: CREATE TABLE bounded_failed_target(id INT PRIMARY KEY,amount INT)
+  - sql: ALTER TABLE bounded_failed_target ADD CONSTRAINT bounded_amount CHECK(amount<50)
+  - sql: CREATE TABLE bounded_failed_source(id INT PRIMARY KEY,amount INT)
+  - sql: INSERT INTO bounded_failed_target VALUES(1,1),(2,2)
+  - sql: INSERT INTO bounded_failed_source VALUES(1,10),(2,99),(3,30)
+  steps:
+  - sql: SET XACT_ABORT OFF
+    session_id: bounded_failed_owner
+  - sql: BEGIN TRANSACTION
+    session_id: bounded_failed_owner
+  - sql: INSERT INTO bounded_failed_target VALUES(3,3)
+    session_id: bounded_failed_owner
+  - sql: SAVE TRANSACTION preserved
+    session_id: bounded_failed_owner
+  - sql: BEGIN TRY UPDATE t SET amount=q.amount FROM bounded_failed_target t CROSS APPLY (SELECT TOP(1) s.amount
+      FROM bounded_failed_source s WHERE s.id=t.id ORDER BY s.id DESC) q; SELECT -1 AS error_number,@@TRANCOUNT
+      AS depth; END TRY BEGIN CATCH SELECT ERROR_NUMBER() AS error_number,@@TRANCOUNT AS depth; END CATCH
     expect:
       rows: 1
-      data: [{n: 17}]
-  - name: APPLY remains an unquoted projection alias beside the FROM operator
-    sql: >-
-      SELECT q.apply FROM tsql_apply_outer p
-      CROSS APPLY (SELECT p.id AS apply) q ORDER BY p.id
-    expect:
-      rows: 5
-      data: [{apply: 1}, {apply: 2}, {apply: 3}, {apply: 4}, {apply: 5}]
-  - name: CROSS APPLY retains inner multiplicity and repeated outer bindings
-    sql: >-
-      SELECT p.id, q.child_id, q.amount FROM tsql_apply_outer p
-      CROSS APPLY (SELECT c.id AS child_id, c.amount FROM tsql_apply_inner c
-                   WHERE c.lookup_key=p.lookup_key) q
-      ORDER BY p.id, q.child_id
-    expect:
-      rows: 5
       data:
-        - {id: 1, child_id: 10, amount: 4}
-        - {id: 1, child_id: 11, amount: null}
-        - {id: 2, child_id: 10, amount: 4}
-        - {id: 2, child_id: 11, amount: null}
-        - {id: 4, child_id: 12, amount: 6}
-  - name: OUTER APPLY preserves missing rows and real nullable projections
-    sql: >-
-      SELECT p.id, q.amount, q.child_id, q.marker FROM tsql_apply_outer p
-      OUTER APPLY (SELECT c.amount, c.id AS child_id, 1 AS marker
-                   FROM tsql_apply_inner c WHERE c.lookup_key=p.lookup_key) q
-      ORDER BY p.id, q.child_id
-    expect:
-      rows: 7
-      data:
-        - {id: 1, amount: 4, child_id: 10, marker: 1}
-        - {id: 1, amount: null, child_id: 11, marker: 1}
-        - {id: 2, amount: 4, child_id: 10, marker: 1}
-        - {id: 2, amount: null, child_id: 11, marker: 1}
-        - {id: 3, amount: null, child_id: null, marker: null}
-        - {id: 4, amount: 6, child_id: 12, marker: 1}
-        - {id: 5, amount: null, child_id: null, marker: null}
-  - name: OUTER APPLY aggregates retain the empty-domain row
-    sql: >-
-      SELECT p.id, q.n, q.largest, q.total FROM tsql_apply_outer p
-      OUTER APPLY (SELECT COUNT(*) AS n, MAX(c.amount) AS largest, SUM(c.amount) AS total
-                   FROM tsql_apply_inner c WHERE c.lookup_key=p.lookup_key) q
-      ORDER BY p.id
-    expect:
-      rows: 5
-      data:
-        - {id: 1, n: 2, largest: 4, total: 4}
-        - {id: 2, n: 2, largest: 4, total: 4}
-        - {id: 3, n: 0, largest: null, total: null}
-        - {id: 4, n: 1, largest: 6, total: 6}
-        - {id: 5, n: 0, largest: null, total: null}
-  - name: CROSS APPLY aggregates produce one row even for empty input
-    sql: >-
-      SELECT p.id, q.n FROM tsql_apply_outer p
-      CROSS APPLY (SELECT COUNT(*) AS n FROM tsql_apply_inner c
-                   WHERE c.lookup_key=p.lookup_key AND c.amount>4) q
-      ORDER BY p.id
-    expect:
-      rows: 5
-      data: [{id: 1, n: 0}, {id: 2, n: 0}, {id: 3, n: 0}, {id: 4, n: 1}, {id: 5, n: 0}]
-  - name: APPLY aggregate formulas preserve DISTINCT and SQL NULL counting
-    sql: >-
-      SELECT p.id, q.n, q.distinct_n FROM tsql_apply_outer p
-      CROSS APPLY (SELECT COUNT(c.amount) AS n, COUNT(DISTINCT c.amount) AS distinct_n
-                   FROM tsql_apply_inner c WHERE c.lookup_key=p.lookup_key) q
-      ORDER BY p.id
-    expect:
-      rows: 5
-      data: [{id: 1, n: 1, distinct_n: 1}, {id: 2, n: 1, distinct_n: 1}, {id: 3, n: 0, distinct_n: 0}, {id: 4, n: 1, distinct_n: 1}, {id: 5, n: 0, distinct_n: 0}]
-  - name: APPLY DISTINCT retains numeric zero while excluding NULL
-    sql: >-
-      SELECT p.id, q.n FROM tsql_apply_outer p
-      CROSS APPLY (SELECT COUNT(DISTINCT CASE WHEN c.amount IS NULL THEN NULL ELSE c.amount-c.amount END) AS n
-                   FROM tsql_apply_inner c WHERE c.lookup_key=p.lookup_key) q
-      ORDER BY p.id
-    expect:
-      rows: 5
-      data: [{id: 1, n: 1}, {id: 2, n: 1}, {id: 3, n: 0}, {id: 4, n: 1}, {id: 5, n: 0}]
-  - name: CROSS APPLY constant projection reuses the current left binding
-    sql: SELECT p.id, q.next_id FROM tsql_apply_outer p CROSS APPLY (SELECT p.id+1 AS next_id) q ORDER BY p.id
-    expect:
-      rows: 5
-      data: [{id: 1, next_id: 2}, {id: 2, next_id: 3}, {id: 3, next_id: 4}, {id: 4, next_id: 5}, {id: 5, next_id: 6}]
-  - name: APPLY output aliases and column alias lists bind case insensitively
-    sql: >-
-      SELECT p.id, Q.VALUE FROM tsql_apply_outer p
-      CROSS APPLY (SELECT c.amount FROM tsql_apply_inner c WHERE c.id=p.id+9) q(value)
-      ORDER BY p.id
-    expect:
-      rows: 4
-      data: [{id: 1, VALUE: 4}, {id: 2, VALUE: null}, {id: 3, VALUE: 6}, {id: 4, VALUE: 8}]
-  - name: APPLY wildcard exports retain their declared columns
-    sql: >-
-      SELECT p.id AS parent_id, q.id AS child_id, q.amount FROM tsql_apply_outer p
-      CROSS APPLY (SELECT c.* FROM tsql_apply_inner c WHERE c.id=p.id+9) q
-      ORDER BY p.id
-    expect:
-      rows: 4
-      data: [{parent_id: 1, child_id: 10, amount: 4}, {parent_id: 2, child_id: 11, amount: null}, {parent_id: 3, child_id: 12, amount: 6}, {parent_id: 4, child_id: 13, amount: 8}]
-  - name: APPLY aggregate domain follows the complete derived-left projection
-    sql: >-
-      SELECT p.id, q.n FROM
-      (SELECT id, lookup_key+2 AS k FROM tsql_apply_outer) p
-      CROSS APPLY (SELECT COUNT(*) AS n FROM tsql_apply_inner c WHERE c.lookup_key=p.k) q
-      ORDER BY p.id
-    expect:
-      rows: 5
-      data: [{id: 1, n: 1}, {id: 2, n: 1}, {id: 3, n: 0}, {id: 4, n: 0}, {id: 5, n: 0}]
-  - name: APPLY aggregate domain includes outer payload values beyond the equality key
-    sql: >-
-      SELECT p.id, q.total FROM tsql_apply_outer p
-      CROSS APPLY (SELECT SUM(c.amount*p.id) AS total FROM tsql_apply_inner c
-                   WHERE c.lookup_key=p.lookup_key) q ORDER BY p.id
-    expect:
-      rows: 5
-      data: [{id: 1, total: 4}, {id: 2, total: 8}, {id: 3, total: null}, {id: 4, total: 24}, {id: 5, total: null}]
-  - name: Nested APPLY retains its lexical ancestor binding
-    sql: >-
-      SELECT p.id FROM tsql_apply_outer p WHERE EXISTS
-      (SELECT 1 FROM tsql_apply_inner c
-       CROSS APPLY (SELECT d.id FROM tsql_apply_inner d
-                    WHERE d.id=c.id AND d.lookup_key=p.lookup_key) q)
-      ORDER BY p.id
+      - error_number: 547
+        depth: 1
+    session_id: bounded_failed_owner
+  - sql: SELECT id,amount FROM bounded_failed_target ORDER BY id
     expect:
       rows: 3
-      data: [{id: 1}, {id: 2}, {id: 4}]
-  - name: Chained APPLY bindings consume preceding exported projections
-    sql: >-
-      SELECT p.id, r.child_id FROM tsql_apply_outer p
-      CROSS APPLY (SELECT p.id+9 AS wanted_id) q
-      CROSS APPLY (SELECT c.id AS child_id FROM tsql_apply_inner c WHERE c.id=q.wanted_id) r
-      ORDER BY p.id
-    expect:
-      rows: 4
-      data: [{id: 1, child_id: 10}, {id: 2, child_id: 11}, {id: 3, child_id: 12}, {id: 4, child_id: 13}]
-  - name: APPLY aggregates are decorrelated into the common logical operator model
-    sql: >-
-      EXPLAIN IR SELECT p.id, q.n, q.largest FROM tsql_apply_outer p
-      OUTER APPLY (SELECT COUNT(*) AS n, MAX(c.amount) AS largest FROM tsql_apply_inner c
-                   WHERE c.lookup_key=p.lookup_key) q
-    expect:
-      contains: [query-block, group-stage, stage-output]
-      not_contains: [dependent-subquery, inner_select, '.grp:', scan_order]
-  - name: APPLY compiled code removes frontend type and compiler annotations
-    scm: >-
-      (not (regexp_test (string (parse_tsql "memcp-tests"
-        "SELECT p.id,q.next_id FROM tsql_apply_outer p CROSS APPLY (SELECT p.id+1 AS next_id) q"
-        nil nil nil)) "sql_compile_expr|sql_type_expr|dependent-subquery|inner_select"))
-    expect: {result: true}
-  - name: APPLY metadata uses the declared outer column contract
-    scm: >-
-      (begin
-        (define field (car (tds_describe "memcp-tests"
-          "SELECT q.next_id FROM tsql_apply_outer p CROSS APPLY (SELECT p.id+1 AS next_id) q"
-          "" (newsession))))
-        (and (equal? (field "sql_type") "INT") (equal? (field "size") 4)))
-    expect: {result: true}
-  - name: Nested APPLY metadata retains its declared lexical ancestor type
-    scm: >-
-      (begin
-        (define field (car (tds_describe "memcp-tests"
-          "SELECT (SELECT MAX(q.n) FROM tsql_apply_inner c CROSS APPLY (SELECT p.id+1 AS n) q) AS total FROM tsql_apply_outer p"
-          "" (newsession))))
-        (and (equal? (field "sql_type") "INT") (equal? (field "size") 4)))
-    expect: {result: true}
-  - name: Nested scalar aggregate consumes the current APPLY ancestor value
-    sql: >-
-      SELECT p.id, (SELECT MAX(q.n) FROM tsql_apply_inner c
-                    CROSS APPLY (SELECT p.id+1 AS n) q) AS total
-      FROM tsql_apply_outer p ORDER BY p.id
-    expect:
-      rows: 5
-      data: [{id: 1, total: 2}, {id: 2, total: 3}, {id: 3, total: 4}, {id: 4, total: 5}, {id: 5, total: 6}]
-    # Open common-planner gap: ancestor-only aggregate payload after flattening.
-    noncritical: true
-  - name: Nested APPLY bare-column metadata retains its ancestor declaration
-    scm: >-
-      (begin
-        (define field (car (tds_describe "memcp-tests"
-          "SELECT (SELECT MAX(q.n) FROM tsql_apply_inner c CROSS APPLY (SELECT p.id AS n) q) AS total FROM tsql_apply_outer p"
-          "" (newsession))))
-        (and (equal? (field "sql_type") "INT") (equal? (field "size") 4)))
-    expect: {result: true}
-  - name: APPLY cannot reference a source to its right
-    sql: >-
-      SELECT p.id FROM tsql_apply_outer p
-      CROSS APPLY (SELECT c.id FROM tsql_apply_inner c WHERE c.id=r.id) q
-      CROSS JOIN tsql_apply_inner r
-    expect: {error: true}
-  - name: APPLY cannot recursively reference its own exported column
-    sql: SELECT q.v FROM tsql_apply_outer p CROSS APPLY (SELECT q.v AS v) q
-    expect: {error: true}
-  - name: Ordinary derived tables retain their nonlateral scope
-    sql: >-
-      SELECT p.id FROM tsql_apply_outer p
-      JOIN (SELECT c.id FROM tsql_apply_inner c WHERE c.lookup_key=p.lookup_key) q ON 1=1
-    expect: {error: true}
-  - name: APPLY rejects a duplicate source alias
-    sql: SELECT p.id FROM tsql_apply_outer p CROSS APPLY (SELECT 1 AS x) p
-    expect: {error: true}
-  - name: Partitioned TOP in APPLY is explicitly unsupported
-    sql: |
-      SELECT p.id, q.child_id FROM tsql_apply_outer p OUTER APPLY (SELECT TOP(1) c.id AS child_id FROM tsql_apply_inner c
-                   WHERE c.lookup_key=p.lookup_key ORDER BY c.id) q ORDER BY p.id
-    # Valid SQL implementation gap: check behavior, warn until implemented.
-    expect: {"rows": 5, "data": [{"id": 1, "child_id": 10}, {"id": 2, "child_id": 10}, {"id": 3, "child_id": null}, {"id": 4, "child_id": 12}, {"id": 5, "child_id": null}]}
-    noncritical: true
-  - name: Chained scalar APPLY text casts retain eliminated left projections
-    sql: >-
-      SELECT p.id,r.label FROM tsql_apply_outer p
-      CROSS APPLY (SELECT p.id+1 AS next_id) q
-      CROSS APPLY (SELECT CAST(p.id+q.next_id AS NVARCHAR(4)) AS label) r
-      ORDER BY p.id
-    expect:
-      rows: 5
-      data: [{id: 1, label: '3'}, {id: 2, label: '5'}, {id: 3, label: '7'}, {id: 4, label: '9'}, {id: 5, label: '11'}]
-  - name: Three scalar APPLY projections close every earlier dependency
-    sql: >-
-      SELECT p.id,s.value FROM tsql_apply_outer p
-      CROSS APPLY (SELECT p.id+1 AS value) q
-      CROSS APPLY (SELECT p.id+q.value AS value) r
-      CROSS APPLY (SELECT q.value+r.value AS value) s ORDER BY p.id
-    expect:
-      rows: 5
-      data: [{id: 1, value: 5}, {id: 2, value: 8}, {id: 3, value: 11}, {id: 4, value: 14}, {id: 5, value: 17}]
-  - name: Chained APPLY filters and ordering consume the closed projection
-    sql: >-
-      SELECT p.id,r.value FROM tsql_apply_outer p
-      CROSS APPLY (SELECT p.id+1 AS value) q
-      CROSS APPLY (SELECT p.id+q.value AS value) r
-      WHERE r.value>5 ORDER BY r.value DESC
+      data: &id003
+      - &id004
+        id: 1
+        amount: 1
+      - &id005
+        id: 2
+        amount: 2
+      - id: 3
+        amount: 3
+    session_id: bounded_failed_owner
+  - sql: ROLLBACK TRANSACTION preserved
+    session_id: bounded_failed_owner
+  - sql: SELECT id,amount FROM bounded_failed_target ORDER BY id
     expect:
       rows: 3
-      data: [{id: 5, value: 11}, {id: 4, value: 9}, {id: 3, value: 7}]
-  - name: Chained APPLY retains computed single-source projections and NULL
-    sql: >-
-      SELECT p.id,r.value FROM tsql_apply_outer p
-      CROSS APPLY (SELECT c.amount+1 AS value FROM tsql_apply_inner c WHERE c.id=p.id+9) q
-      CROSS APPLY (SELECT q.value+1 AS value) r ORDER BY p.id
+      data: *id003
+    session_id: bounded_failed_owner
+  - sql: ROLLBACK TRANSACTION
+    session_id: bounded_failed_owner
+  - sql: SELECT id,amount FROM bounded_failed_target ORDER BY id
     expect:
-      rows: 4
-      data: [{id: 1, value: 6}, {id: 2, value: null}, {id: 3, value: 8}, {id: 4, value: 10}]
-  - name: Chained APPLY retains computed multisource projections
-    sql: >-
-      SELECT p.id,r.value FROM tsql_apply_outer p
-      CROSS APPLY (SELECT c.amount+d.amount AS value FROM tsql_apply_inner c
-                   JOIN tsql_apply_inner d ON d.id=c.id WHERE c.id=p.id+9) q
-      CROSS APPLY (SELECT q.value+1 AS value) r ORDER BY p.id
-    expect:
-      rows: 4
-      data: [{id: 1, value: 9}, {id: 2, value: null}, {id: 3, value: 13}, {id: 4, value: 17}]
-  - name: Chained APPLY consumes the preceding aggregate stage projection
-    sql: >-
-      SELECT p.id,r.value FROM tsql_apply_outer p
-      CROSS APPLY (SELECT COUNT(*) AS n FROM tsql_apply_inner c WHERE c.lookup_key=p.lookup_key) q
-      CROSS APPLY (SELECT q.n+1 AS value) r ORDER BY p.id
-    expect:
-      rows: 5
-      data: [{id: 1, value: 3}, {id: 2, value: 3}, {id: 3, value: 1}, {id: 4, value: 2}, {id: 5, value: 1}]
-  - name: Chained OUTER APPLY preserves presence independently of constant payload
-    sql: >-
-      SELECT p.id,r.value FROM tsql_apply_outer p
-      OUTER APPLY (SELECT c.id AS child_id,1 AS marker FROM tsql_apply_inner c WHERE c.id=p.id+9) q
-      CROSS APPLY (SELECT q.marker+p.id AS value) r ORDER BY p.id
-    expect:
-      rows: 5
-      data: [{id: 1, value: 2}, {id: 2, value: 3}, {id: 3, value: 4}, {id: 4, value: 5}, {id: 5, value: null}]
-  - name: Chained OUTER APPLY preserves matched NULL and unmatched NULL payload
-    sql: >-
-      SELECT p.id,r.value FROM tsql_apply_outer p
-      OUTER APPLY (SELECT c.amount+1 AS value FROM tsql_apply_inner c WHERE c.id=p.id+9) q
-      CROSS APPLY (SELECT q.value+1 AS value) r ORDER BY p.id
-    expect:
-      rows: 5
-      data: [{id: 1, value: 6}, {id: 2, value: null}, {id: 3, value: 8}, {id: 4, value: 10}, {id: 5, value: null}]
-  - name: Nested APPLY alias shadowing cannot capture an eliminated outer alias
-    sql: >-
-      SELECT p.id,r.value FROM tsql_apply_outer p
-      CROSS APPLY (SELECT p.id+1 AS value) q
-      CROSS APPLY (SELECT q.value+1 AS value FROM (SELECT 7 AS value) q) r ORDER BY p.id
-    expect:
-      rows: 5
-      data: [{id: 1, value: 8}, {id: 2, value: 8}, {id: 3, value: 8}, {id: 4, value: 8}, {id: 5, value: 8}]
-  - name: Chained APPLY cannot capture a later exported projection
-    sql: >-
-      SELECT r.value FROM tsql_apply_outer p
-      CROSS APPLY (SELECT r.value+1 AS value) q
-      CROSS APPLY (SELECT p.id+1 AS value) r
-    expect: {error: true}
-  - name: Chained APPLY does not make an ordinary nested relation lateral
-    sql: >-
-      SELECT r.value FROM tsql_apply_outer p
-      CROSS APPLY (SELECT p.id+1 AS value) q
-      CROSS APPLY (SELECT x.value FROM (SELECT q.value AS value) x) r
-    # The enclosing APPLY admits q from its left input into this nested query.
-    # Valid T-SQL implementation gap; promote to critical once implemented.
-    expect:
-      rows: 5
-      data: [{value: 2}, {value: 3}, {value: 4}, {value: 5}, {value: 6}]
-    noncritical: true
-  - name: CROSS APPLY dimensions retain the left integer through a text cast
-    scm: |-
-      (begin
-          (define fields (tds_describe "memcp-tests" "SELECT q.label FROM tsql_apply_outer p CROSS APPLY (SELECT CAST(p.id+1 AS NVARCHAR(6)) AS label) q" "" (newsession)))
-          (and (equal? (map fields (lambda (field) (field "sql_type"))) (list "NVARCHAR"))
-              (equal? (map fields (lambda (field) (field "size"))) (list 12))))
-    expect:
-      result: true
-  - name: Chained APPLY text dimensions include every preceding source
-    scm: |-
-      (begin
-          (define fields (tds_describe "memcp-tests" "SELECT r.label FROM tsql_apply_outer p CROSS APPLY (SELECT p.id+1 AS next_id) q CROSS APPLY (SELECT CAST(p.id+q.next_id AS NVARCHAR(4)) AS label) r" "" (newsession)))
-          (and (equal? (map fields (lambda (field) (field "sql_type"))) (list "NVARCHAR"))
-              (equal? (map fields (lambda (field) (field "size"))) (list 8))))
-    expect:
-      result: true
-  - name: OUTER APPLY typed text metadata preserves NULL aggregate results
-    sql: SELECT p.id,q.label FROM tsql_apply_outer p OUTER APPLY (SELECT CAST(SUM(c.amount*p.id)
-      AS NVARCHAR(6)) AS label FROM tsql_apply_inner c WHERE c.lookup_key=p.lookup_key)
-      q ORDER BY p.id
+      rows: 2
+      data:
+      - *id004
+      - *id005
+    session_id: bounded_failed_owner
+  cleanup:
+  - sql: IF @@TRANCOUNT>0 ROLLBACK TRANSACTION
+  - sql: DROP TABLE IF EXISTS bounded_failed_target
+  - sql: DROP TABLE IF EXISTS bounded_failed_source
+- name: An ordinary JOIN derived operand cannot capture its same-level APPLY peer
+  sql: SELECT p.id,x.value FROM tsql_apply_outer p CROSS APPLY (SELECT p.id+1 AS value) q JOIN (SELECT q.value AS
+    value) x ON 1=1 ORDER BY p.id
+  expect:
+    error: true
+    not_contains: 'Unknown function: get_column'
+- name: A nested local alias shadows the admitted APPLY ancestor
+  sql: SELECT p.id,r.value FROM tsql_apply_outer p CROSS APPLY (SELECT p.id+1 AS value) q CROSS APPLY (SELECT x.value
+    FROM (SELECT q.value AS value FROM (SELECT 99 AS value) q) x) r ORDER BY p.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      value: 99
+    - id: 2
+      value: 99
+    - id: 3
+      value: 99
+    - id: 4
+      value: 99
+    - id: 5
+      value: 99
+- name: A same-spelled APPLY export is rewritten exactly once before a later aggregate
+  sql: SELECT p.id,r.value FROM tsql_apply_outer p CROSS APPLY (SELECT c.amount+1 AS amount FROM tsql_apply_inner
+    c WHERE c.id=p.id+9) q CROSS APPLY (SELECT COUNT(*) AS value FROM tsql_apply_inner d WHERE d.amount=q.amount)
+    r ORDER BY p.id
+  expect:
+    rows: 4
+    data:
+    - id: 1
+      value: 0
+    - id: 2
+      value: 0
+    - id: 3
+      value: 0
+    - id: 4
+      value: 0
+- name: A later APPLY computes its default after completed outer null extension
+  sql: SELECT p.id,r.value FROM tsql_apply_outer p OUTER APPLY (SELECT c.id AS child_id,1 AS marker FROM tsql_apply_inner
+    c WHERE c.id=p.id+9) q CROSS APPLY (SELECT COALESCE(q.marker,7)+p.id AS value) r ORDER BY p.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      value: 2
+    - id: 2
+      value: 3
+    - id: 3
+      value: 4
+    - id: 4
+      value: 5
+    - id: 5
+      value: 12
+- name: A later APPLY distinguishes an actual NULL payload from an absent outer row
+  sql: SELECT p.id,r.value FROM tsql_apply_outer p OUTER APPLY (SELECT c.amount,1 AS marker FROM tsql_apply_inner
+    c WHERE c.id=p.id+9) q CROSS APPLY (SELECT CASE WHEN q.marker IS NULL THEN 77 ELSE COALESCE(q.amount,55) END
+    AS value) r ORDER BY p.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      value: 4
+    - id: 2
+      value: 55
+    - id: 3
+      value: 6
+    - id: 4
+      value: 8
+    - id: 5
+      value: 77
+- name: A larger driver retains every completed outer binding before its later APPLY
+  setup:
+  - sql: CREATE TABLE tsql_apply_large(id INT PRIMARY KEY)
+  - scm: (begin (insert (table "memcp-tests" false "tsql_apply_large" false nil) (list "id") (map (produceN 4096)
+      (lambda (i) (list (+ i 1)))) (list) (lambda () true) false nil nil) true)
+  sql: SELECT COUNT(*) AS total,SUM(CASE WHEN r.value=CASE WHEN p.id<=4 THEN p.id+1 ELSE p.id+7 END THEN 1 ELSE
+    0 END) AS matching_rows,MIN(r.value) AS first_value,MAX(r.value) AS last_value,SUM(r.value) AS total_value FROM
+    tsql_apply_large p OUTER APPLY (SELECT c.id AS child_id,1 AS marker FROM tsql_apply_inner c WHERE c.id=p.id+9)
+    q CROSS APPLY (SELECT COALESCE(q.marker,7)+p.id AS value) r
+  expect:
+    rows: 1
+    data:
+    - total: 4096
+      matching_rows: 4096
+      first_value: 2
+      last_value: 4103
+      total_value: 8419304
+  cleanup:
+  - sql: DROP TABLE IF EXISTS tsql_apply_large
+- name: CROSS TOP1 produces the complete chosen row matrix before any mutation
+  syntax: tsql
+  sql: SELECT target.id,chosen.exported,chosen.label,chosen.hit FROM apply_partition_callers target CROSS APPLY
+    (SELECT TOP(1) candidate.exported,candidate.label,1 AS hit FROM apply_partition_candidates candidate WHERE candidate.key_a=target.key_a
+    AND candidate.key_b=target.key_b AND (target.cutoff IS NULL OR candidate.period_key<=YEAR(target.cutoff)*10000+MONTH(target.cutoff)*100+DAY(target.cutoff))
+    ORDER BY candidate.period_key DESC) chosen ORDER BY target.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      exported: 20
+      label: new
+      hit: 1
+    - id: 2
+      exported: 10
+      label: old
+      hit: 1
+    - id: 3
+      exported: 20
+      label: new
+      hit: 1
+    - id: 6
+      exported: null
+      label: new
+      hit: 1
+    - id: 7
+      exported: 30
+      label: null
+      hit: 1
+  setup:
+  - sql: DROP TABLE IF EXISTS apply_partition_candidates
+  - sql: DROP TABLE IF EXISTS apply_partition_callers
+  - sql: CREATE TABLE apply_partition_callers(id INT PRIMARY KEY,key_a INT,key_b INT,cutoff DATETIME,destination
+      INT)
+  - sql: CREATE TABLE apply_partition_candidates(key_a INT,key_b INT,period_key INT,exported INT,label NVARCHAR(8))
+  - sql: INSERT apply_partition_callers VALUES(1,1,1,NULL,NULL),(2,1,1,'20240201',NULL),(3,1,1,NULL,99),(4,9,9,NULL,NULL),(5,NULL,1,NULL,NULL),(6,4,1,NULL,NULL),(7,3,1,NULL,NULL),(8,3,1,'20240201',NULL)
+  - sql: INSERT apply_partition_candidates VALUES(1,1,20240101,10,N'old'),(1,1,20240202,20,N'new'),(NULL,1,20240101,55,N'nullkey'),(4,1,20240101,40,N'old'),(4,1,20240202,NULL,N'new'),(3,1,NULL,30,NULL)
+- name: Completed CROSS TOP1 retains exact original null and cutoff selection
+  syntax: tsql
+  sql: SELECT target.id,target.destination,chosen.exported,chosen.label FROM apply_partition_callers target CROSS
+    APPLY (SELECT TOP(1) candidate.exported,candidate.label,1 AS hit FROM apply_partition_candidates candidate WHERE
+    candidate.key_a=target.key_a AND candidate.key_b=target.key_b AND (target.cutoff IS NULL OR candidate.period_key<=YEAR(target.cutoff)*10000+MONTH(target.cutoff)*100+DAY(target.cutoff))
+    ORDER BY candidate.period_key DESC) chosen WHERE target.destination IS NULL AND chosen.exported IS NOT NULL
+    ORDER BY target.id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      destination: null
+      exported: 20
+      label: new
+    - id: 2
+      destination: null
+      exported: 10
+      label: old
+    - id: 7
+      destination: null
+      exported: 30
+      label: null
+- name: OUTER TOP1 distinguishes no match from a real selected NULL payload
+  syntax: tsql
+  sql: SELECT target.id,chosen.exported,chosen.label,chosen.hit FROM apply_partition_callers target OUTER APPLY
+    (SELECT TOP(1) candidate.exported,candidate.label,1 AS hit FROM apply_partition_candidates candidate WHERE candidate.key_a=target.key_a
+    AND candidate.key_b=target.key_b AND (target.cutoff IS NULL OR candidate.period_key<=YEAR(target.cutoff)*10000+MONTH(target.cutoff)*100+DAY(target.cutoff))
+    ORDER BY candidate.period_key DESC) chosen ORDER BY target.id
+  expect:
+    rows: 8
+    data:
+    - id: 1
+      exported: 20
+      label: new
+      hit: 1
+    - id: 2
+      exported: 10
+      label: old
+      hit: 1
+    - id: 3
+      exported: 20
+      label: new
+      hit: 1
+    - id: 4
+      exported: null
+      label: null
+      hit: null
+    - id: 5
+      exported: null
+      label: null
+      hit: null
+    - id: 6
+      exported: null
+      label: new
+      hit: 1
+    - id: 7
+      exported: 30
+      label: null
+      hit: 1
+    - id: 8
+      exported: null
+      label: null
+      hit: null
+- name: CROSS TOP1 retains an actual all NULL exported row independently of absence
+  syntax: tsql
+  sql: SELECT target.id,chosen.amount,chosen.text_value FROM apply_partition_callers target CROSS APPLY (SELECT
+    TOP(1) candidate.exported AS amount,candidate.label AS text_value FROM apply_partition_candidates candidate
+    WHERE candidate.key_a=target.key_a AND candidate.key_b=target.key_b AND (target.cutoff IS NULL OR candidate.period_key<=YEAR(target.cutoff)*10000+MONTH(target.cutoff)*100+DAY(target.cutoff))
+    ORDER BY candidate.period_key DESC) chosen WHERE target.id IN(4,6) ORDER BY target.id
+  expect:
+    rows: 1
+    data:
+    - id: 6
+      amount: null
+      text_value: null
+  setup:
+  - sql: UPDATE apply_partition_candidates SET label=NULL WHERE key_a=4 AND period_key=20240202
+  cleanup:
+  - sql: UPDATE apply_partition_candidates SET label=N'new' WHERE key_a=4 AND period_key=20240202
+- name: OUTER TOP1 retains an actual all NULL exported row independently of absence
+  syntax: tsql
+  sql: SELECT target.id,chosen.amount,chosen.text_value FROM apply_partition_callers target OUTER APPLY (SELECT
+    TOP(1) candidate.exported AS amount,candidate.label AS text_value FROM apply_partition_candidates candidate
+    WHERE candidate.key_a=target.key_a AND candidate.key_b=target.key_b AND (target.cutoff IS NULL OR candidate.period_key<=YEAR(target.cutoff)*10000+MONTH(target.cutoff)*100+DAY(target.cutoff))
+    ORDER BY candidate.period_key DESC) chosen WHERE target.id IN(4,6) ORDER BY target.id
+  expect:
+    rows: 2
+    data:
+    - id: 4
+      amount: null
+      text_value: null
+    - id: 6
+      amount: null
+      text_value: null
+  setup:
+  - sql: UPDATE apply_partition_candidates SET label=NULL WHERE key_a=4 AND period_key=20240202
+  cleanup:
+  - sql: UPDATE apply_partition_candidates SET label=N'new' WHERE key_a=4 AND period_key=20240202
+- name: Duplicate caller bindings retain both native outer identities
+  syntax: tsql
+  sql: SELECT target.id,target.destination,chosen.exported,chosen.label FROM apply_partition_callers target CROSS
+    APPLY (SELECT TOP(1) candidate.exported,candidate.label,1 AS hit FROM apply_partition_candidates candidate WHERE
+    candidate.key_a=target.key_a AND candidate.key_b=target.key_b AND (target.cutoff IS NULL OR candidate.period_key<=YEAR(target.cutoff)*10000+MONTH(target.cutoff)*100+DAY(target.cutoff))
+    ORDER BY candidate.period_key DESC) chosen WHERE target.id IN(1,3) ORDER BY target.id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      destination: null
+      exported: 20
+      label: new
+    - id: 3
+      destination: 99
+      exported: 20
+      label: new
+- name: Equal order ties return one coherent heterogeneous chosen row
+  syntax: tsql
+  sql: SELECT target.id,CASE WHEN (chosen.exported=101 AND chosen.label=N'one') OR (chosen.exported=202 AND chosen.label=N'two')
+    THEN 1 ELSE 0 END AS whole_row FROM apply_partition_callers target CROSS APPLY (SELECT TOP(1) candidate.exported,candidate.label,1
+    AS hit FROM apply_partition_candidates candidate WHERE candidate.key_a=target.key_a AND candidate.key_b=target.key_b
+    AND (target.cutoff IS NULL OR candidate.period_key<=YEAR(target.cutoff)*10000+MONTH(target.cutoff)*100+DAY(target.cutoff))
+    ORDER BY candidate.period_key DESC) chosen WHERE target.id=9
+  expect:
+    rows: 1
+    data:
+    - id: 9
+      whole_row: 1
+  setup:
+  - sql: INSERT apply_partition_callers VALUES(9,8,1,NULL,NULL)
+  - sql: INSERT apply_partition_candidates VALUES(8,1,20240101,101,N'one'),(8,1,20240101,202,N'two')
+  cleanup:
+  - sql: DELETE FROM apply_partition_candidates WHERE key_a=8
+  - sql: DELETE FROM apply_partition_callers WHERE id=9
+- name: sql existing correlated first value keeps complete nullable date D
+  syntax: sql
+  sql: SELECT target.id,(SELECT candidate.exported FROM apply_partition_candidates candidate WHERE candidate.key_a=target.key_a
+    AND candidate.key_b=target.key_b AND (target.cutoff IS NULL OR candidate.period_key<=EXTRACT(YEAR FROM target.cutoff)*10000+EXTRACT(MONTH
+    FROM target.cutoff)*100+EXTRACT(DAY FROM target.cutoff)) ORDER BY candidate.period_key DESC LIMIT 1) AS exported
+    FROM apply_partition_callers target ORDER BY target.id
+  expect:
+    rows: 8
+    data:
+    - id: 1
+      exported: 20
+    - id: 2
+      exported: 10
+    - id: 3
+      exported: 20
+    - id: 4
+      exported: null
+    - id: 5
+      exported: null
+    - id: 6
+      exported: null
+    - id: 7
+      exported: 30
+    - id: 8
+      exported: null
+- name: psql existing correlated first value keeps complete nullable date D
+  syntax: psql
+  sql: SELECT target.id,(SELECT candidate.exported FROM apply_partition_candidates candidate WHERE candidate.key_a=target.key_a
+    AND candidate.key_b=target.key_b AND (target.cutoff IS NULL OR candidate.period_key<=EXTRACT(YEAR FROM target.cutoff)*10000+EXTRACT(MONTH
+    FROM target.cutoff)*100+EXTRACT(DAY FROM target.cutoff)) ORDER BY candidate.period_key DESC LIMIT 1) AS exported
+    FROM apply_partition_callers target ORDER BY target.id
+  expect:
+    rows: 8
+    data:
+    - id: 1
+      exported: 20
+    - id: 2
+      exported: 10
+    - id: 3
+      exported: 20
+    - id: 4
+      exported: null
+    - id: 5
+      exported: null
+    - id: 6
+      exported: null
+    - id: 7
+      exported: 30
+    - id: 8
+      exported: null
+- name: 'Unproved bounded lateral profile remains explicit: TOP2'
+  syntax: tsql
+  sql: SELECT chosen.exported FROM apply_partition_callers target CROSS APPLY (SELECT TOP(2) candidate.exported,candidate.label,1
+    AS hit FROM apply_partition_candidates candidate WHERE candidate.key_a=target.key_a AND candidate.key_b=target.key_b
+    AND (target.cutoff IS NULL OR candidate.period_key<=YEAR(target.cutoff)*10000+MONTH(target.cutoff)*100+DAY(target.cutoff))
+    ORDER BY candidate.period_key DESC) chosen
+  expect:
+    error: true
+- name: Caller-constant TOP1 ORDER retains every legal complete tuple and CROSS or
+    OUTER presence
+  syntax: tsql
+  max_time: 5
+  steps:
+  - sql: SELECT target.id,chosen.hit,CASE WHEN ((target.id IN(1,3) AND ((chosen.exported=10
+      AND chosen.label=N'old') OR (chosen.exported=20 AND chosen.label=N'new'))) OR
+      (target.id=2 AND chosen.exported=10 AND chosen.label=N'old') OR (target.id=6
+      AND ((chosen.exported=40 AND chosen.label=N'old') OR (chosen.exported IS NULL
+      AND chosen.label=N'new'))) OR (target.id=7 AND chosen.exported=30 AND chosen.label
+      IS NULL)) THEN 1 ELSE 0 END AS coherent FROM apply_partition_callers target
+      CROSS APPLY (SELECT TOP(1) candidate.exported,candidate.label,1 AS hit FROM
+      apply_partition_candidates candidate WHERE candidate.key_a=target.key_a AND
+      candidate.key_b=target.key_b AND (target.cutoff IS NULL OR candidate.period_key<=YEAR(target.cutoff)*10000+MONTH(target.cutoff)*100+DAY(target.cutoff))
+      ORDER BY target.id) chosen ORDER BY target.id
     expect:
       rows: 5
       data:
       - id: 1
-        label: '4'
+        hit: 1
+        coherent: 1
       - id: 2
-        label: '8'
+        hit: 1
+        coherent: 1
       - id: 3
-        label: null
+        hit: 1
+        coherent: 1
+      - id: 6
+        hit: 1
+        coherent: 1
+      - id: 7
+        hit: 1
+        coherent: 1
+  - sql: SELECT target.id,chosen.hit,CASE WHEN (((target.id IN(1,3) AND ((chosen.exported=10
+      AND chosen.label=N'old') OR (chosen.exported=20 AND chosen.label=N'new'))) OR
+      (target.id=2 AND chosen.exported=10 AND chosen.label=N'old') OR (target.id=6
+      AND ((chosen.exported=40 AND chosen.label=N'old') OR (chosen.exported IS NULL
+      AND chosen.label=N'new'))) OR (target.id=7 AND chosen.exported=30 AND chosen.label
+      IS NULL)) OR (target.id IN(4,5,8) AND chosen.exported IS NULL AND chosen.label
+      IS NULL AND chosen.hit IS NULL)) THEN 1 ELSE 0 END AS coherent FROM apply_partition_callers
+      target OUTER APPLY (SELECT TOP(1) candidate.exported,candidate.label,1 AS hit
+      FROM apply_partition_candidates candidate WHERE candidate.key_a=target.key_a
+      AND candidate.key_b=target.key_b AND (target.cutoff IS NULL OR candidate.period_key<=YEAR(target.cutoff)*10000+MONTH(target.cutoff)*100+DAY(target.cutoff))
+      ORDER BY target.id) chosen ORDER BY target.id
+    expect:
+      rows: 8
+      data:
+      - id: 1
+        hit: 1
+        coherent: 1
+      - id: 2
+        hit: 1
+        coherent: 1
+      - id: 3
+        hit: 1
+        coherent: 1
       - id: 4
-        label: '24'
+        hit: null
+        coherent: 1
       - id: 5
-        label: null
-  - name: APPLY metadata cannot resolve a computed source to its right
-    scm: (tds_describe "memcp-tests" "SELECT q.label FROM tsql_apply_outer p CROSS APPLY
-      (SELECT CAST(r.id+1 AS NVARCHAR(4)) AS label) q CROSS JOIN tsql_apply_inner r"
-      "" (newsession))
+        hit: null
+        coherent: 1
+      - id: 6
+        hit: 1
+        coherent: 1
+      - id: 7
+        hit: 1
+        coherent: 1
+      - id: 8
+        hit: null
+        coherent: 1
+- name: Outer-only TOP1 payload retains actual caller values NULL existence and duplicate
+    bindings
+  syntax: tsql
+  max_time: 5
+  steps:
+  - sql: SELECT target.id,chosen.value AS exported FROM apply_partition_callers target
+      CROSS APPLY (SELECT TOP(1) target.id AS value FROM apply_partition_candidates
+      candidate WHERE candidate.key_a=target.key_a AND candidate.key_b=target.key_b
+      AND (target.cutoff IS NULL OR candidate.period_key<=YEAR(target.cutoff)*10000+MONTH(target.cutoff)*100+DAY(target.cutoff))
+      ORDER BY candidate.period_key DESC) chosen ORDER BY target.id
     expect:
-      error: true
-  - name: Ordinary derived metadata cannot acquire a lateral computed binding
-    scm: (tds_describe "memcp-tests" "SELECT q.label FROM tsql_apply_outer p CROSS JOIN
-      (SELECT CAST(p.id+1 AS NVARCHAR(4)) AS label) q" "" (newsession))
+      rows: 5
+      data:
+      - id: 1
+        exported: 1
+      - id: 2
+        exported: 2
+      - id: 3
+        exported: 3
+      - id: 6
+        exported: 6
+      - id: 7
+        exported: 7
+  - sql: SELECT target.id,chosen.value AS exported,chosen.hit FROM apply_partition_callers
+      target CROSS APPLY (SELECT TOP(1) target.destination AS value,1 AS hit FROM
+      apply_partition_candidates candidate WHERE candidate.key_a=target.key_a AND
+      candidate.key_b=target.key_b AND (target.cutoff IS NULL OR candidate.period_key<=YEAR(target.cutoff)*10000+MONTH(target.cutoff)*100+DAY(target.cutoff))
+      ORDER BY candidate.period_key DESC) chosen ORDER BY target.id
     expect:
-      error: true
+      rows: 5
+      data:
+      - id: 1
+        exported: null
+        hit: 1
+      - id: 2
+        exported: null
+        hit: 1
+      - id: 3
+        exported: 99
+        hit: 1
+      - id: 6
+        exported: null
+        hit: 1
+      - id: 7
+        exported: null
+        hit: 1
+  - sql: SELECT target.id,chosen.value AS exported,chosen.hit FROM apply_partition_callers
+      target OUTER APPLY (SELECT TOP(1) target.destination AS value,1 AS hit FROM
+      apply_partition_candidates candidate WHERE candidate.key_a=target.key_a AND
+      candidate.key_b=target.key_b AND (target.cutoff IS NULL OR candidate.period_key<=YEAR(target.cutoff)*10000+MONTH(target.cutoff)*100+DAY(target.cutoff))
+      ORDER BY candidate.period_key DESC) chosen ORDER BY target.id
+    expect:
+      rows: 8
+      data:
+      - id: 1
+        exported: null
+        hit: 1
+      - id: 2
+        exported: null
+        hit: 1
+      - id: 3
+        exported: 99
+        hit: 1
+      - id: 4
+        exported: null
+        hit: null
+      - id: 5
+        exported: null
+        hit: null
+      - id: 6
+        exported: null
+        hit: 1
+      - id: 7
+        exported: null
+        hit: 1
+      - id: 8
+        exported: null
+        hit: null
+- name: Volatile TOP1 payload retains complete caller rows and freshness across separate
+    session executions
+  syntax: tsql
+  max_time: 5
+  tds:
+    statements:
+    - connection: owner
+      sql: 'CREATE TABLE #apply_original_nonce(run_id INT,id INT,value UNIQUEIDENTIFIER)'
+    - connection: owner
+      sql: 'DECLARE @query NVARCHAR(MAX)=N''INSERT INTO #apply_original_nonce SELECT
+        @run,target.id,chosen.value FROM apply_partition_callers target CROSS APPLY
+        (SELECT TOP(1) NEWID() AS value FROM apply_partition_candidates candidate
+        WHERE candidate.key_a=target.key_a AND candidate.key_b=target.key_b AND (target.cutoff
+        IS NULL OR candidate.period_key<=YEAR(target.cutoff)*10000+MONTH(target.cutoff)*100+DAY(target.cutoff))
+        ORDER BY candidate.period_key DESC) chosen''; EXEC sys.sp_executesql @query,N''@run
+        INT'',@run=1; EXEC sys.sp_executesql @query,N''@run INT'',@run=2'
+    - connection: owner
+      sql: 'SELECT run_id,COUNT(*) AS total,COUNT(value) AS nonnulls FROM #apply_original_nonce
+        GROUP BY run_id ORDER BY run_id'
+      expect:
+        rows: 2
+        data:
+        - run_id: 1
+          total: 5
+          nonnulls: 5
+        - run_id: 2
+          total: 5
+          nonnulls: 5
+    - connection: owner
+      sql: 'SELECT a.id,CASE WHEN a.value IS NOT NULL AND b.value IS NOT NULL AND
+        a.value<>b.value THEN 1 ELSE 0 END AS fresh_across_executions FROM #apply_original_nonce
+        a INNER JOIN #apply_original_nonce b ON a.id=b.id WHERE a.run_id=1 AND b.run_id=2
+        ORDER BY a.id'
+      expect:
+        rows: 5
+        data:
+        - id: 1
+          fresh_across_executions: 1
+        - id: 2
+          fresh_across_executions: 1
+        - id: 3
+          fresh_across_executions: 1
+        - id: 6
+          fresh_across_executions: 1
+        - id: 7
+          fresh_across_executions: 1
+    - connection: owner
+      sql: 'DROP TABLE #apply_original_nonce'
+- name: 'Unproved bounded lateral profile remains explicit: grouped HAVING'
+  syntax: tsql
+  sql: SELECT chosen.n FROM apply_partition_callers target CROSS APPLY (SELECT TOP(1) COUNT(*) AS n FROM apply_partition_candidates
+    candidate WHERE candidate.key_a=target.key_a GROUP BY candidate.key_b HAVING COUNT(*)>0 ORDER BY candidate.key_b)
+    chosen
+  expect:
+    error: true
+- name: Whole row projections retain original declared types and text dimensions
+  scm: (begin (define fields (tds_describe "memcp-tests" "SELECT chosen.exported,chosen.label FROM apply_partition_callers
+    target CROSS APPLY (SELECT TOP(1) candidate.exported,candidate.label,1 AS hit FROM apply_partition_candidates
+    candidate WHERE candidate.key_a=target.key_a AND candidate.key_b=target.key_b AND (target.cutoff IS NULL OR
+    candidate.period_key<=YEAR(target.cutoff)*10000+MONTH(target.cutoff)*100+DAY(target.cutoff)) ORDER BY candidate.period_key
+    DESC) chosen" "" (newsession))) (and (equal? (map fields (lambda (field) (field "sql_type"))) '("INT" "NVARCHAR"))
+    (equal? (map fields (lambda (field) (field "size"))) '(4 16))))
+  expect:
+    result: true
+- name: Actual UPDATE repeat and caller rollback retain the complete eight target rows
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: UPDATE target SET destination=chosen.exported FROM apply_partition_callers target CROSS APPLY (SELECT
+        TOP(1) candidate.exported,candidate.label,1 AS hit FROM apply_partition_candidates candidate WHERE candidate.key_a=target.key_a
+        AND candidate.key_b=target.key_b AND (target.cutoff IS NULL OR candidate.period_key<=YEAR(target.cutoff)*10000+MONTH(target.cutoff)*100+DAY(target.cutoff))
+        ORDER BY candidate.period_key DESC) chosen WHERE target.destination IS NULL AND chosen.exported IS NOT NULL
+    - connection: owner
+      sql: SELECT target.id,target.key_a,target.key_b,target.cutoff AS cutoff,target.destination FROM apply_partition_callers
+        target ORDER BY target.id
+      expect:
+        rows: 8
+        data:
+        - id: 1
+          key_a: 1
+          key_b: 1
+          destination: 20
+          cutoff: null
+        - id: 2
+          key_a: 1
+          key_b: 1
+          destination: 10
+          cutoff:
+            temporal_type: datetime
+            value: '2024-02-01T00:00:00Z'
+        - id: 3
+          key_a: 1
+          key_b: 1
+          destination: 99
+          cutoff: null
+        - id: 4
+          key_a: 9
+          key_b: 9
+          destination: null
+          cutoff: null
+        - id: 5
+          key_a: null
+          key_b: 1
+          destination: null
+          cutoff: null
+        - id: 6
+          key_a: 4
+          key_b: 1
+          destination: null
+          cutoff: null
+        - id: 7
+          key_a: 3
+          key_b: 1
+          destination: 30
+          cutoff: null
+        - id: 8
+          key_a: 3
+          key_b: 1
+          destination: null
+          cutoff:
+            temporal_type: datetime
+            value: '2024-02-01T00:00:00Z'
+    - connection: owner
+      sql: UPDATE target SET destination=chosen.exported FROM apply_partition_callers target CROSS APPLY (SELECT
+        TOP(1) candidate.exported,candidate.label,1 AS hit FROM apply_partition_candidates candidate WHERE candidate.key_a=target.key_a
+        AND candidate.key_b=target.key_b AND (target.cutoff IS NULL OR candidate.period_key<=YEAR(target.cutoff)*10000+MONTH(target.cutoff)*100+DAY(target.cutoff))
+        ORDER BY candidate.period_key DESC) chosen WHERE target.destination IS NULL AND chosen.exported IS NOT NULL
+    - connection: owner
+      sql: SELECT target.id,target.key_a,target.key_b,target.cutoff AS cutoff,target.destination FROM apply_partition_callers
+        target ORDER BY target.id
+      expect:
+        rows: 8
+        data:
+        - id: 1
+          key_a: 1
+          key_b: 1
+          destination: 20
+          cutoff: null
+        - id: 2
+          key_a: 1
+          key_b: 1
+          destination: 10
+          cutoff:
+            temporal_type: datetime
+            value: '2024-02-01T00:00:00Z'
+        - id: 3
+          key_a: 1
+          key_b: 1
+          destination: 99
+          cutoff: null
+        - id: 4
+          key_a: 9
+          key_b: 9
+          destination: null
+          cutoff: null
+        - id: 5
+          key_a: null
+          key_b: 1
+          destination: null
+          cutoff: null
+        - id: 6
+          key_a: 4
+          key_b: 1
+          destination: null
+          cutoff: null
+        - id: 7
+          key_a: 3
+          key_b: 1
+          destination: 30
+          cutoff: null
+        - id: 8
+          key_a: 3
+          key_b: 1
+          destination: null
+          cutoff:
+            temporal_type: datetime
+            value: '2024-02-01T00:00:00Z'
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: observer
+      sql: SELECT target.id,target.key_a,target.key_b,target.cutoff AS cutoff,target.destination FROM apply_partition_callers
+        target ORDER BY target.id
+      expect:
+        rows: 8
+        data:
+        - id: 1
+          key_a: 1
+          key_b: 1
+          destination: null
+          cutoff: null
+        - id: 2
+          key_a: 1
+          key_b: 1
+          destination: null
+          cutoff:
+            temporal_type: datetime
+            value: '2024-02-01T00:00:00Z'
+        - id: 3
+          key_a: 1
+          key_b: 1
+          destination: 99
+          cutoff: null
+        - id: 4
+          key_a: 9
+          key_b: 9
+          destination: null
+          cutoff: null
+        - id: 5
+          key_a: null
+          key_b: 1
+          destination: null
+          cutoff: null
+        - id: 6
+          key_a: 4
+          key_b: 1
+          destination: null
+          cutoff: null
+        - id: 7
+          key_a: 3
+          key_b: 1
+          destination: null
+          cutoff: null
+        - id: 8
+          key_a: 3
+          key_b: 1
+          destination: null
+          cutoff:
+            temporal_type: datetime
+            value: '2024-02-01T00:00:00Z'
+- name: INNER caller dependency refuses the cheaper reverse orientation
+  scm: (begin (define driver (join_order_leaf_plan (list "driver" 100 100 'inner '() nil false))) (define dependent
+    (join_order_leaf_plan (list "dependent" 1 1 'inner '("driver") nil false))) (and (expression_equal? (join_order_join_shape
+    driver dependent) (list (quote inner) (quote inner) (list))) (nil? (join_order_join_shape dependent driver))))
+  expect:
+    result: true
+- name: Three leaf INNER subtree carries a real unresolved caller requirement
+  scm: (begin (define driver (join_order_leaf_plan (list "driver" 100 100 'inner '() nil false))) (define dependent
+    (join_order_leaf_plan (list "dependent" 1 1 'inner '("driver") nil false))) (define other (join_order_leaf_plan
+    (list "other" 1 1 'inner '() nil false))) (define partial (join_order_join_plan '("driver" "other" "dependent")
+    '() other dependent)) (define completed (join_order_join_plan '("driver" "other" "dependent") '() driver partial))
+    (and (expression_equal? (join_order_plan_pending_requirements partial) '("driver")) (not (nil? completed)) (empty_list?
+    (join_order_plan_pending_requirements completed)) (nil? (join_order_join_plan '("driver" "other" "dependent")
+    '() partial driver))))
+  expect:
+    result: true
+- name: Cyclic INNER input requirements have no legal orientation
+  scm: (begin (define left (join_order_leaf_plan (list "left" 1 1 'inner '("right") nil false))) (define right (join_order_leaf_plan
+    (list "right" 1 1 'inner '("left") nil false))) (and (nil? (join_order_join_shape left right)) (nil? (join_order_join_shape
+    right left))))
+  expect:
+    result: true
+- name: Existing nested LEFT NULL extension shape remains directed
+  scm: (begin (define driver (join_order_leaf_plan (list "driver" 100 100 'inner '() nil false))) (define node (join_order_leaf_plan
+    (list "node" 1 1 'left-outer '("driver") nil false))) (define child (join_order_leaf_plan (list "child" 1 1
+    'left-outer '("node") nil false))) (define nullable (join_order_join_plan '("driver" "node" "child") '() node
+    child)) (and (expression_equal? (join_order_join_shape driver nullable) (list (quote left-outer) (quote inner)
+    (list))) (nil? (join_order_join_shape nullable driver))))
+  expect:
+    result: true
+- name: Caller key coordinate assignment remains refused with full rows unchanged
+  tds:
+    statements:
+    - connection: owner
+      sql: UPDATE target SET key_a=chosen.exported FROM apply_partition_callers target CROSS APPLY (SELECT TOP(1)
+        candidate.exported,candidate.label,1 AS hit FROM apply_partition_candidates candidate WHERE candidate.key_a=target.key_a
+        AND candidate.key_b=target.key_b AND (target.cutoff IS NULL OR candidate.period_key<=YEAR(target.cutoff)*10000+MONTH(target.cutoff)*100+DAY(target.cutoff))
+        ORDER BY candidate.period_key DESC) chosen
+      expect:
+        error: true
+    - connection: observer
+      sql: SELECT target.id,target.key_a,target.key_b,target.cutoff AS cutoff,target.destination FROM apply_partition_callers
+        target ORDER BY target.id
+      expect:
+        rows: 8
+        data:
+        - id: 1
+          key_a: 1
+          key_b: 1
+          destination: null
+          cutoff: null
+        - id: 2
+          key_a: 1
+          key_b: 1
+          destination: null
+          cutoff:
+            temporal_type: datetime
+            value: '2024-02-01T00:00:00Z'
+        - id: 3
+          key_a: 1
+          key_b: 1
+          destination: 99
+          cutoff: null
+        - id: 4
+          key_a: 9
+          key_b: 9
+          destination: null
+          cutoff: null
+        - id: 5
+          key_a: null
+          key_b: 1
+          destination: null
+          cutoff: null
+        - id: 6
+          key_a: 4
+          key_b: 1
+          destination: null
+          cutoff: null
+        - id: 7
+          key_a: 3
+          key_b: 1
+          destination: null
+          cutoff: null
+        - id: 8
+          key_a: 3
+          key_b: 1
+          destination: null
+          cutoff:
+            temporal_type: datetime
+            value: '2024-02-01T00:00:00Z'
+- name: Caller residual date coordinate assignment remains refused with full rows unchanged
+  tds:
+    statements:
+    - connection: owner
+      sql: UPDATE target SET cutoff='20240101' FROM apply_partition_callers target CROSS APPLY (SELECT TOP(1) candidate.exported,candidate.label,1
+        AS hit FROM apply_partition_candidates candidate WHERE candidate.key_a=target.key_a AND candidate.key_b=target.key_b
+        AND (target.cutoff IS NULL OR candidate.period_key<=YEAR(target.cutoff)*10000+MONTH(target.cutoff)*100+DAY(target.cutoff))
+        ORDER BY candidate.period_key DESC) chosen
+      expect:
+        error: true
+    - connection: observer
+      sql: SELECT target.id,target.key_a,target.key_b,target.cutoff AS cutoff,target.destination FROM apply_partition_callers
+        target ORDER BY target.id
+      expect:
+        rows: 8
+        data:
+        - id: 1
+          key_a: 1
+          key_b: 1
+          destination: null
+          cutoff: null
+        - id: 2
+          key_a: 1
+          key_b: 1
+          destination: null
+          cutoff:
+            temporal_type: datetime
+            value: '2024-02-01T00:00:00Z'
+        - id: 3
+          key_a: 1
+          key_b: 1
+          destination: 99
+          cutoff: null
+        - id: 4
+          key_a: 9
+          key_b: 9
+          destination: null
+          cutoff: null
+        - id: 5
+          key_a: null
+          key_b: 1
+          destination: null
+          cutoff: null
+        - id: 6
+          key_a: 4
+          key_b: 1
+          destination: null
+          cutoff: null
+        - id: 7
+          key_a: 3
+          key_b: 1
+          destination: null
+          cutoff: null
+        - id: 8
+          key_a: 3
+          key_b: 1
+          destination: null
+          cutoff:
+            temporal_type: datetime
+            value: '2024-02-01T00:00:00Z'
+- name: Self-read bounded ROW UPDATE returns the complete admitted eight-row state
+  tds:
+    statements:
+    - connection: observer
+      sql: SELECT target.id,target.key_a,target.key_b,target.cutoff AS cutoff,target.destination
+        FROM apply_partition_callers target ORDER BY target.id
+      expect:
+        rows: 8
+        data:
+        - id: 1
+          key_a: 1
+          key_b: 1
+          destination: null
+          cutoff: null
+        - id: 2
+          key_a: 1
+          key_b: 1
+          destination: null
+          cutoff:
+            temporal_type: datetime
+            value: '2024-02-01T00:00:00Z'
+        - id: 3
+          key_a: 1
+          key_b: 1
+          destination: 99
+          cutoff: null
+        - id: 4
+          key_a: 9
+          key_b: 9
+          destination: null
+          cutoff: null
+        - id: 5
+          key_a: null
+          key_b: 1
+          destination: null
+          cutoff: null
+        - id: 6
+          key_a: 4
+          key_b: 1
+          destination: null
+          cutoff: null
+        - id: 7
+          key_a: 3
+          key_b: 1
+          destination: null
+          cutoff: null
+        - id: 8
+          key_a: 3
+          key_b: 1
+          destination: null
+          cutoff:
+            temporal_type: datetime
+            value: '2024-02-01T00:00:00Z'
+    - connection: owner
+      sql: UPDATE target SET destination=chosen.exported FROM apply_partition_callers
+        target CROSS APPLY (SELECT TOP(1) candidate.destination AS exported FROM apply_partition_callers
+        candidate WHERE candidate.key_a=target.key_a ORDER BY candidate.id) chosen
+    - connection: observer
+      sql: SELECT target.id,target.key_a,target.key_b,target.cutoff AS cutoff,target.destination
+        FROM apply_partition_callers target ORDER BY target.id
+      expect:
+        rows: 8
+        data:
+        - id: 1
+          key_a: 1
+          key_b: 1
+          destination: null
+          cutoff: null
+        - id: 2
+          key_a: 1
+          key_b: 1
+          destination: null
+          cutoff:
+            temporal_type: datetime
+            value: '2024-02-01T00:00:00Z'
+        - id: 3
+          key_a: 1
+          key_b: 1
+          destination: null
+          cutoff: null
+        - id: 4
+          key_a: 9
+          key_b: 9
+          destination: null
+          cutoff: null
+        - id: 5
+          key_a: null
+          key_b: 1
+          destination: null
+          cutoff: null
+        - id: 6
+          key_a: 4
+          key_b: 1
+          destination: null
+          cutoff: null
+        - id: 7
+          key_a: 3
+          key_b: 1
+          destination: null
+          cutoff: null
+        - id: 8
+          key_a: 3
+          key_b: 1
+          destination: null
+          cutoff:
+            temporal_type: datetime
+            value: '2024-02-01T00:00:00Z'
+- name: Non-base published exports bind canonically without granting native capability
+  scm: (begin (define src (source_with_declarations (list "r" "memcp-tests" (make_stage_output_relation "binding-only")
+    false nil nil) (list "columns" (list (list "Field" "k0"))))) (and (equal? (source_column_name src "K0" true)
+    "k0") (nil? (source_column_name src "K0" false)) (nil? (source_column_name src "missing" false)) (not (source_is_base_table?
+    src)) (not (source_is_native_table? src)) (equal? (source_column_name src 7 false) 7)))
+  expect:
+    result: true
+- name: A full join plan cannot publish an unresolved caller requirement
+  scm: (begin (define missing (join_order_leaf_plan (list "unresolved" 1 1 'inner '("absent") nil false))) (define
+    closed (join_order_leaf_plan (list "driver" 100 100 'inner '() nil false))) (and (not (join_order_plan_inputs_complete?
+    missing)) (join_order_plan_inputs_complete? closed)))
+  expect:
+    result: true
+- name: An OUTER chosen row rejected after ON never produces a false unmatched row
+  syntax: tsql
+  sql: SELECT target.id,chosen.exported,chosen.label,chosen.hit FROM apply_partition_callers target OUTER APPLY
+    (SELECT TOP(1) candidate.exported,candidate.label,1 AS hit FROM apply_partition_candidates candidate WHERE candidate.key_a=target.key_a
+    AND candidate.key_b=target.key_b AND (target.cutoff IS NULL OR candidate.period_key<=YEAR(target.cutoff)*10000+MONTH(target.cutoff)*100+DAY(target.cutoff))
+    ORDER BY candidate.period_key DESC) chosen WHERE chosen.exported IS NULL ORDER BY target.id
+  expect:
+    rows: 4
+    data:
+    - id: 4
+      exported: null
+      label: null
+      hit: null
+    - id: 5
+      exported: null
+      label: null
+      hit: null
+    - id: 6
+      exported: null
+      label: new
+      hit: 1
+    - id: 8
+      exported: null
+      label: null
+      hit: null
+- name: The same well-formed bounded ROW descriptor has one actual retained caller-prefix owner
+  scm: "(begin (define input (list \"rhs\" \"memcp-tests\" \"apply_partition_candidates\" false nil nil))\n(define\
+    \ domain (list (quote get_column) \"driver\" false \"key_a\" false))\n(define stage (make_group_stage \"owned-row-source-test\"\
+    \ input (list domain)\n    (list (list (quote get_column) \"rhs\" false \"key_a\" false))\n    (list (list (list\
+    \ (quote list) 1 (list (quote get_column) \"rhs\" false \"exported\" false)) (scalar_once_reduce_first) nil))\n\
+    \    nil '() '() nil nil\n    (list (list 'null_semantics 'rows) (list 'result_max_rows_per_partition 1)\n \
+    \       (list 'partition_limit 1) (list 'partition_offset 0) (list 'on_overflow 'ignore)\n        (list 'preserve_empty_domain\
+    \ false) (list 'lookup-keys (list domain)))))\n(define driver (list \"driver\" \"memcp-tests\" \"apply_partition_callers\"\
+    \ false nil nil))\n(define source (list \"row\" \"memcp-tests\" (make_stage_output_relation (gs_id stage)) false\
+    \ nil nil))\n(define block (make_query_block \"memcp-tests\" (list driver source)\n    (list \"id\" (list (quote\
+    \ get_column) \"driver\" false \"id\" false))\n    true '() nil '() nil nil '() (list stage) '()))\n(and (first_partition_row_stage?\
+    \ stage)\n    (first_partition_probe_supported? stage)\n    (stage_output_relation? (source_relation source))\n\
+    \    (expression_equal? (gs_domain stage) (list domain))\n    (expression_equal? (first_partition_row_owned_stage_ids\
+    \ block (list stage)) (list (gs_id stage)))))"
+  expect:
+    result: true
+- name: An orphan bounded ROW stage cannot silently omit eager preparation
+  scm: "(begin (define input (list \"rhs\" \"memcp-tests\" \"apply_partition_candidates\" false nil nil))\n(define\
+    \ domain (list (quote get_column) \"driver\" false \"key_a\" false))\n(define stage (make_group_stage \"owned-row-source-test\"\
+    \ input (list domain)\n    (list (list (quote get_column) \"rhs\" false \"key_a\" false))\n    (list (list (list\
+    \ (quote list) 1 (list (quote get_column) \"rhs\" false \"exported\" false)) (scalar_once_reduce_first) nil))\n\
+    \    nil '() '() nil nil\n    (list (list 'null_semantics 'rows) (list 'result_max_rows_per_partition 1)\n \
+    \       (list 'partition_limit 1) (list 'partition_offset 0) (list 'on_overflow 'ignore)\n        (list 'preserve_empty_domain\
+    \ false) (list 'lookup-keys (list domain)))))\n(if (first_partition_row_stage? stage) true (error \"bad authored\
+    \ ROW descriptor\")) (define driver (list \"driver\" \"memcp-tests\" \"apply_partition_callers\" false nil nil))\
+    \ (define block (make_query_block \"memcp-tests\" (list driver) (list \"id\" (list (quote get_column) \"driver\"\
+    \ false \"id\" false)) true '() nil '() nil nil '() (list stage) '())) (first_partition_row_owned_stage_ids\
+    \ block (list stage)))"
+  expect:
+    error: true
+    contains: row partition has no retained relational source owner
+- name: A retained bounded ROW source cannot run before its actual caller prefix
+  scm: "(begin (define input (list \"rhs\" \"memcp-tests\" \"apply_partition_candidates\" false nil nil))\n(define\
+    \ domain (list (quote get_column) \"driver\" false \"key_a\" false))\n(define stage (make_group_stage \"owned-row-source-test\"\
+    \ input (list domain)\n    (list (list (quote get_column) \"rhs\" false \"key_a\" false))\n    (list (list (list\
+    \ (quote list) 1 (list (quote get_column) \"rhs\" false \"exported\" false)) (scalar_once_reduce_first) nil))\n\
+    \    nil '() '() nil nil\n    (list (list 'null_semantics 'rows) (list 'result_max_rows_per_partition 1)\n \
+    \       (list 'partition_limit 1) (list 'partition_offset 0) (list 'on_overflow 'ignore)\n        (list 'preserve_empty_domain\
+    \ false) (list 'lookup-keys (list domain)))))\n(if (first_partition_row_stage? stage) true (error \"bad authored\
+    \ ROW descriptor\")) (define driver (list \"driver\" \"memcp-tests\" \"apply_partition_callers\" false nil nil))\
+    \ (define source (list \"row\" \"memcp-tests\" (make_stage_output_relation (gs_id stage)) false nil nil)) (define\
+    \ block (make_query_block \"memcp-tests\" (list source driver) '() true '() nil '() nil nil '() (list stage)\
+    \ '())) (first_partition_row_owned_stage_ids block (list stage)))"
+  expect:
+    error: true
+    contains: row partition has no complete selected caller prefix
+- name: A missing retained stage is refused before any row-source realization
+  scm: (physicalize_stage_output_source '() (list "row" "memcp-tests" (make_stage_output_relation "missing-owned-row")
+    false nil nil))
+  expect:
+    error: true
+    contains: physicalize stage-output source references unknown stage
+  cleanup:
+  - sql: DROP TABLE IF EXISTS apply_partition_candidates
+  - sql: DROP TABLE IF EXISTS apply_partition_callers
+
+- name: OUTER APPLY wildcard preserves matching NULL and missing input
+  sql: SELECT p.id AS parent_id,q.id AS child_id,q.amount FROM tsql_apply_outer p OUTER APPLY (SELECT c.* FROM tsql_apply_inner
+    c WHERE c.lookup_key=p.lookup_key) q ORDER BY p.id,q.id
+  expect:
+    rows: 7
+    data:
+    - parent_id: 1
+      child_id: 10
+      amount: 4
+    - parent_id: 1
+      child_id: 11
+      amount: null
+    - parent_id: 2
+      child_id: 10
+      amount: 4
+    - parent_id: 2
+      child_id: 11
+      amount: null
+    - parent_id: 3
+      child_id: null
+      amount: null
+    - parent_id: 4
+      child_id: 12
+      amount: 6
+    - parent_id: 5
+      child_id: null
+      amount: null
+- name: Chained APPLY wildcard retains the preceding typed export
+  sql: SELECT p.id AS parent_id,r.id AS child_id,r.amount FROM tsql_apply_outer p CROSS APPLY (SELECT c.* FROM tsql_apply_inner
+    c WHERE c.id=p.id+9) q CROSS APPLY (SELECT q.*) r ORDER BY p.id
+  expect:
+    rows: 4
+    data:
+    - parent_id: 1
+      child_id: 10
+      amount: 4
+    - parent_id: 2
+      child_id: 11
+      amount: null
+    - parent_id: 3
+      child_id: 12
+      amount: 6
+    - parent_id: 4
+      child_id: 13
+      amount: 8
+
+- name: Chained wildcard descriptors retain declared integer and text width
+  scm: "(begin\n (define fields (tds_describe \"memcp-tests\"\n  \"SELECT r.id,r.amount,r.label FROM tsql_apply_outer\
+    \ p CROSS APPLY (SELECT c.*,CAST(c.amount AS NVARCHAR(9)) AS label FROM tsql_apply_inner c WHERE c.id=p.id+9)\
+    \ q CROSS APPLY (SELECT q.*) r\"\n  \"\" (newsession)))\n (list (map fields (lambda (field) (field \"sql_type\"\
+    )))\n       (map fields (lambda (field) (field \"size\")))))"
+  expect:
+    result:
+    - - INT
+      - INT
+      - NVARCHAR
+    - - 4
+      - 4
+      - 18
+- name: Unqualified APPLY wildcard excludes preceding source columns
+  sql: SELECT r.amount FROM tsql_apply_outer p CROSS APPLY (SELECT c.* FROM tsql_apply_inner c WHERE c.id=p.id+9)
+    q CROSS APPLY (SELECT * FROM tsql_apply_keywords k) r
+  expect:
+    error: true
+
 cleanup:
-  - sql: DROP TABLE IF EXISTS tsql_apply_keywords
-  - sql: DROP TABLE IF EXISTS tsql_apply_inner
-  - sql: DROP TABLE IF EXISTS tsql_apply_outer
+- sql: DROP TABLE IF EXISTS tsql_apply_periods
+- sql: DROP TABLE IF EXISTS tsql_apply_terms
+- sql: DROP VIEW IF EXISTS tsql_apply_inner_view
+- sql: DROP TABLE IF EXISTS tsql_apply_keywords
+- sql: DROP TABLE IF EXISTS tsql_apply_inner
+- sql: DROP TABLE IF EXISTS tsql_apply_outer
+- sql: DROP TABLE IF EXISTS apply_partition_candidates
+- sql: DROP TABLE IF EXISTS apply_partition_callers

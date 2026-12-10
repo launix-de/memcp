@@ -27,13 +27,12 @@ test_cases:
   - name: "Filtered non-lazy range evaluates matching delta rows"
     scm: |
       (createcolumn
-        (table "memcp-tests" false "computed_delta_rows" false)
-        "filtered_amount" "INT" '() '("temp" true)
+        (table "memcp-tests" false "computed_delta_rows" false nil)
+        "filtered_amount" "INT" '()
+        (list "temp" true "filtercols" '("amount")
+          "filter" (lambda (amount) (> amount 10)))
         '("amount")
-        (lambda (amount) (* amount 10))
-        '("amount")
-        (lambda (amount) (> amount 10)))
-
+        (lambda (amount) (* amount 10)))
   - name: "Filtered computed delta values are immediately readable"
     sql: "SELECT id, filtered_amount FROM computed_delta_rows WHERE amount > 10 ORDER BY id"
     expect:
@@ -55,7 +54,7 @@ test_cases:
   - name: "Unfiltered non-lazy range evaluates every delta row"
     scm: |
       (createcolumn
-        (table "memcp-tests" false "computed_delta_rows" false)
+        (table "memcp-tests" false "computed_delta_rows" false nil)
         "amount_copy" "INT" '() '("temp" true)
         '("amount")
         (lambda (amount) amount))
@@ -68,6 +67,34 @@ test_cases:
         - {id: 1, amount_copy: 10}
         - {id: 2, amount_copy: 20}
         - {id: 3, amount_copy: 30}
+
+
+  - name: Unfiltered preparation control reaches the excluded input
+    scm: "(createcolumn\n (table \"memcp-tests\" false \"computed_delta_rows\" false\
+      \ nil)\n \"unfiltered_control\" \"INT\" (list) (list \"temp\" true)\n (list \"\
+      amount\") (lambda (amount)\n  (if (> amount 10) (* amount 10) (error \"outside\
+      \ selected computed range\"))))"
+    expect:
+      error: true
+      contains: outside selected computed range
+  - name: Filtered preparation avoids executing rejected input values
+    scm: "(createcolumn\n (table \"memcp-tests\" false \"computed_delta_rows\" false\
+      \ nil)\n \"filtered_control\" \"INT\" (list)\n (list \"temp\" true \"filtercols\"\
+      \ (list \"amount\")\n  \"filter\" (lambda (amount) (> amount 10)))\n (list \"\
+      amount\") (lambda (amount)\n  (if (> amount 10) (* amount 10) (error \"outside\
+      \ selected computed range\"))))"
+    expect:
+      result: true
+  - name: Filtered preparation control retains every selected delta value
+    sql: SELECT id,filtered_control FROM computed_delta_rows WHERE amount>10 ORDER BY
+      id
+    expect:
+      rows: 2
+      data:
+      - id: 2
+        filtered_control: 200
+      - id: 3
+        filtered_control: 300
 
 cleanup:
   - sql: "DROP TABLE IF EXISTS computed_delta_rows"

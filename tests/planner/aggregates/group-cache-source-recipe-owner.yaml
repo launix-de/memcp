@@ -1,0 +1,291 @@
+# Copyright (C) 2026 Carl-Philip Haensch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Actual canonical source-role recipes retain complete UNION/callable identities and context-local
+    bindings
+setup:
+- scm: "(globalvars \"__gcsr_legacy_visit\" (lambda (context node)\n\t(begin\n\t\t/* A lowered scalar or membership\
+    \ probe carries an annotated stage/catalog.\n\t\tOnly its source recipe and domain identify its value, never\
+    \ that planner\n\t\tstate. Compact it before traversing or hashing the surrounding filter. */\n\t\t(define node\
+    \ (match node\n\t\t\t(cons head (cons stage (cons _value rest)))\n\t\t\t(if (group_stage? stage)\n\t\t\t\t(if\
+    \ (or (and (empty_list? rest) (membership_probe_recipe_head? head))\n\t\t\t\t\t(contains? (list 'scalar_first_probe\
+    \ 'scalar_aggregate_probe 'scalar_cardinality_probe) head))\n\t\t\t\t\t(canonical_aggregate_recipe node) node)\
+    \ node)\n\t\t\t_ node))\n\t\t(define sources (nth context 0))\n\t\t(define signatures (nth context 1))\n\t\t\
+    (define bindings (nth context 2))\n\t\t(define source_recipes (nth context 3))\n\t\t(define aliases (nth context\
+    \ 4))\n\t\t(begin\n\t\t\t(define binding (if (list? node) (bindings node) nil))\n\t\t\t(if (not (nil? binding))\
+    \ binding\n\t\t\t\t(match node\n\t\t\t\t\t((symbol outer-column) alias col)\n\t\t\t\t\t((globalvars \"__gcsr_legacy_visit\"\
+    ) context (list (quote get_column) alias false col false))\n\t\t\t\t\t((symbol get_column) alias insensitive\
+    \ col col_insensitive)\n\t\t\t\t\t(begin\n\t\t\t\t\t\t(define target (stage_merge_lookup aliases alias alias))\n\
+    \t\t\t\t\t\t(list (quote get_column)\n\t\t\t\t\t\t\t(if (list? target)\n\t\t\t\t\t\t\t\t(list (car target) (nth\
+    \ target 1) (nth target 2) ((globalvars \"__gcsr_legacy_visit\") context (nth target 3))) target)\n\t\t\t\t\t\
+    \t\tfalse (group_cache_column_identity sources signatures alias insensitive col col_insensitive) false))\n\t\
+    \t\t\t\t((quote get_column) alias insensitive col col_insensitive)\n\t\t\t\t\t((globalvars \"__gcsr_legacy_visit\"\
+    ) context (list (symbol \"get_column\") alias insensitive col col_insensitive))\n\t\t\t\t\t((symbol stage-output)\
+    \ id)\n\t\t\t\t\t(begin\n\t\t\t\t\t\t(define cached (source_recipes id))\n\t\t\t\t\t\t(if (not (nil? cached))\
+    \ cached\n\t\t\t\t\t\t\t(source_recipes id (list (quote cache-application)\n\t\t\t\t\t\t\t\t(coalesceNil (get_assoc\
+    \ signatures id) id)\n\t\t\t\t\t\t\t\t(map (coalesceNil (get_assoc signatures (concat id \":bindings\")) '())\
+    \ (lambda (item) ((globalvars \"__gcsr_legacy_visit\") context item)))))))\n\t\t\t\t\t(cons head tail) (cons\
+    \ ((globalvars \"__gcsr_legacy_visit\") context head) (map tail (lambda (item) ((globalvars \"__gcsr_legacy_visit\"\
+    ) context item))))\n\t\t\t\t\t_ (if (symbol? node)\n\t\t\t\t\t\t(match (string node)\n\t\t\t\t\t\t\t(concat\
+    \ alias \".\" col)\n\t\t\t\t\t\t\t((globalvars \"__gcsr_legacy_visit\") context (list (quote get_column) alias\
+    \ false col false))\n\t\t\t\t\t\t\t_ node)\n\t\t\t\t\t\tnode)))))))"
+- scm: "(globalvars \"__gcsr_legacy_rewriter\" (lambda (stage signatures)\n\t(begin\n\t\t(define input (gs_input\
+    \ stage))\n\t\t(define sources (canonical_helper_sources input))\n\t\t(define bindings (group_cache_identity_binding_lookup\n\
+    \t\t\t(group_cache_identity_bindings stage) nil))\n\t\t(define source_recipes (make_structural_catalog))\n\t\
+    \t(define outer (filter (merge_unique (list\n\t\t\t(stage_semantic_expr_aliases (list (map sources source_join_expr)\n\
+    \t\t\t\t(if (query_block? input)\n\t\t\t\t\t(list (qb_where input) (qb_group input) (qb_having input) (qb_order\
+    \ input)) '())))\n\t\t\t(stage_semantic_expr_aliases (gs_domain stage))\n\t\t\t(stage_semantic_expr_aliases\
+    \ (gs_keys stage))\n\t\t\t(stage_semantic_expr_aliases (qassoc_get (gs_facts stage) (quote condition) true))))\n\
+    \t\t\t(lambda (alias) (not (contains? (source_aliases sources) alias)))))\n\t\t(define aliases (merge (list\n\
+    \t\t\t(mapIndex sources (lambda (i src) (list (source_alias src)\n\t\t\t\t(list (quote cache-source) i (source_schema\
+    \ src)\n\t\t\t\t\t(source_storage_relation src)))))\n\t\t\t(stage_semantic_alias_entries outer \"__cache_input_\"\
+    ))))\n\t\t(define context (list sources signatures bindings source_recipes aliases))\n\t\t(lambda (node) ((globalvars\
+    \ \"__gcsr_legacy_visit\") context node)))))"
+- scm: "(globalvars \"__gcsr_legacy_index\" (lambda (stages)\n\t(reduce stages (lambda (index stage)\n\t\t(if (not\
+    \ (group_stage? stage)) index\n\t\t\t(begin\n\t\t\t\t(define rewrite ((globalvars \"__gcsr_legacy_rewriter\"\
+    ) stage index))\n\t\t\t\t(define columns (reduce (gs_aggregates stage) (lambda (columns ag)\n\t\t\t\t\t(set_assoc\
+    \ columns (group_stage_aggregate_column stage ag)\n\t\t\t\t\t\t(list (quote cache-aggregate) (stable_structural_hash\n\
+    \t\t\t\t\t\t\t(rewrite ag) true)))) '()))\n\t\t\t\t(define recipe (concat \"cache-recipe-v1:\" (stable_structural_hash\
+    \ (list\n\t\t\t\t\t(canonical_group_input_identity stage rewrite)\n\t\t\t\t\t(rewrite (range_stage_point_keys\
+    \ stage))\n\t\t\t\t\t(rewrite (map (range_stage_domains stage) range_domain_inner))\n\t\t\t\t\t(rewrite (qassoc_get\
+    \ (gs_facts stage) (quote condition) true))\n\t\t\t\t\t(rewrite (gs_having stage))\n\t\t\t\t\t(rewrite (gs_order\
+    \ stage))\n\t\t\t\t\t(gs_limit stage) (gs_offset stage)\n\t\t\t\t\t(rewrite\n\t\t\t\t\t\t(stage_semantic_facts\
+    \ '() '() (gs_facts stage)))) true)))\n\t\t\t\t(set_assoc (set_assoc (set_assoc (set_assoc index (gs_id stage)\
+    \ recipe)\n\t\t\t\t\t(concat (gs_id stage) \":columns\") columns)\n\t\t\t\t\t(concat (gs_id stage) \":bindings\"\
+    ) (map (group_cache_identity_bindings stage) car))\n\t\t\t\t\t/* Reuse this stage's physical descriptor without\
+    \ repeating source\n\t\t\t\t\tresolution. It still carries this invocation's own bindings. */\n\t\t\t\t\t(concat\
+    \ (gs_id stage) \":cache\") (canonical_group_stage_cache stage rewrite))))) '())))"
+- scm: "(globalvars \"__gcsr_union\" (lambda (offset callback)\n (make_union_block 'all (map (produceN 5) (lambda\
+    \ (i)\n  (make_query_block \"memcp-tests\" (list (list \"inner_source\" \"memcp-tests\" \"gcsr_leaf\" false\
+    \ nil nil))\n   (list \"value\" (list '+ (list 'get_column \"inner_source\" false \"value\" false) (+ offset\
+    \ i))\n    \"opaque_value\" (list callback i))\n   (list '>= (list 'get_column \"inner_source\" false \"value\"\
+    \ false) 0)\n   '() nil '() nil nil '() '() '()))) '() nil nil '())))"
+- scm: "(globalvars \"__gcsr_stage\" (lambda (relation alias domain)\n (freeze_group_stage_aggregate_outputs (make_group_stage\
+    \ \"gcsr-stage\"\n  (make_query_block \"memcp-tests\" (list (list alias \"memcp-tests\" relation false nil nil))\n\
+    \   (list \"value\" (list 'get_column alias false \"value\" false)) true '() nil '() nil nil '() '() '())\n\
+    \  domain domain\n  (list (list (list 'get_column alias false \"value\" false) (list 'lambda (list 'a 'b) (list\
+    \ 'if (list 'nil? 'a) 'b 'a)) nil)\n   aggregate_count_descriptor)\n  nil (list \"value\" \"n\") '() nil nil\
+    \ (list (list 'condition true))))))"
+- scm: "(globalvars \"__gcsr_same_index\" (lambda (stage)\n (begin\n  (define old ((globalvars \"__gcsr_legacy_index\"\
+    ) (list stage)))\n  (define new (group_cache_identity_index (list stage)))\n  (define id (gs_id stage))\n  (define\
+    \ a (get_assoc old (concat id \":cache\"))) (define z (get_assoc new (concat id \":cache\")))\n  (and (equal?\
+    \ (get_assoc old id) (get_assoc new id))\n   (expression_equal? (get_assoc old (concat id \":columns\")) (get_assoc\
+    \ new (concat id \":columns\")))\n   (expression_equal? (get_assoc old (concat id \":bindings\")) (get_assoc\
+    \ new (concat id \":bindings\")))\n   (expression_equal? (slice a 0 3) (slice z 0 3))\n   (equal? (json_encode\
+    \ (group_cache_access a)) (json_encode (group_cache_access z)))))))"
+- scm: "(globalvars \"__gcsr_diamond\" (lambda (prefix column)\n\t(begin\n\t\t(define stage (lambda (id\
+    \ sources value)\n\t\t\t(freeze_group_stage_aggregate_outputs (make_group_stage (concat prefix id)\n\
+    \t\t\t\t(make_query_block \"memcp-tests\" sources (list \"value\" value) true '() nil '() nil nil\
+    \ '() '() '())\n\t\t\t\t'() '() (list (list value 'sql_sum_reduce nil)) nil (list \"value\") '() nil\
+    \ nil '()))))\n\t\t(define read (lambda (child alias)\n\t\t\t(list 'get_column alias false (group_stage_aggregate_column\
+    \ child (car (gs_aggregates child))) false)))\n\t\t(define source (lambda (child alias)\n\t\t\t(list\
+    \ alias \"memcp-tests\" (list 'stage-output (gs_id child)) false nil nil)))\n\t\t(define leaf (stage\
+    \ \"leaf\" (list (list \"h\" \"memcp-tests\" \"grc_mixed_history\" false nil nil))\n\t\t\t(list 'get_column\
+    \ \"h\" false column false)))\n\t\t(define left (stage \"left\" (list (source leaf \"a\")) (read leaf\
+    \ \"a\")))\n\t\t(define right (stage \"right\" (list (source leaf \"b\")) (list '+ (read leaf \"b\"\
+    ) 1)))\n\t\t(define root (stage \"root\" (list (source left \"l\") (source right \"r\"))\n\t\t\t(list\
+    \ '+ (read left \"l\") (read right \"r\"))))\n\t\t(list root left right leaf))))\n"
+test_cases:
+- name: The actual source relation reuses its complete original recipe
+  scm: "(begin\n (define relation ((globalvars \"__gcsr_union\") 0 (lambda (value) value)))\n (define stage ((globalvars\
+    \ \"__gcsr_stage\") relation \"u\" '()))\n (define old ((globalvars \"__gcsr_legacy_rewriter\") stage '()))\n\
+    \ (define new (group_cache_identity_rewriter stage '()))\n (define first (new relation)) (define second (new\
+    \ relation))\n (and (identical? first second) (expression_equal? first (old relation))\n  ((globalvars \"__gcsr_same_index\"\
+    ) stage)))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Column identity and root input consume the same actual source recipe
+  scm: "(begin\n (define relation ((globalvars \"__gcsr_union\") 0 (lambda (value) value)))\n (define stage ((globalvars\
+    \ \"__gcsr_stage\") relation \"u\" '()))\n (define old ((globalvars \"__gcsr_legacy_rewriter\") stage '()))\n\
+    \ (define new (group_cache_identity_rewriter stage '()))\n (define column (list 'get_column \"u\" false \"value\"\
+    \ false))\n (define actual (new column))\n (and (expression_equal? actual (old column))\n  (identical? (nth\
+    \ (nth actual 1) 3) (new relation))\n  ((globalvars \"__gcsr_same_index\") stage)))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Equal-looking unowned relations retain their original visitor
+  scm: "(begin\n (define relation ((globalvars \"__gcsr_union\") 0 (lambda (value) value)))\n (define stage ((globalvars\
+    \ \"__gcsr_stage\") relation \"u\" '()))\n (define old ((globalvars \"__gcsr_legacy_rewriter\") stage '()))\n\
+    \ (define new (group_cache_identity_rewriter stage '()))\n (define clone (make_union_block (union_mode relation)\
+    \ (union_branches relation)\n  (union_order relation) (union_limit relation) (union_offset relation) (union_facts\
+    \ relation)))\n (define a (new clone)) (define z (new clone))\n (and (not (identical? clone relation)) (expression_equal?\
+    \ a (old clone))\n  (expression_equal? a z) (not (identical? a z))))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Distinct actual source roles retain self-join coordinates and alias flags
+  scm: "(begin\n (define relation ((globalvars \"__gcsr_union\") 0 (lambda (value) value)))\n (define original ((globalvars\
+    \ \"__gcsr_stage\") relation \"u\" '()))\n (define input (gs_input original))\n (define two (make_query_block\
+    \ (qb_schema input)\n  (list (list \"u\" \"memcp-tests\" relation false nil nil) (list \"U\" \"memcp-tests\"\
+    \ relation true nil nil))\n  (qb_fields input) (qb_where input) '() nil '() nil nil '() '() '()))\n (define\
+    \ stage (make_group_stage (gs_id original) two '() '() (gs_aggregates original) nil (gs_output original) '()\
+    \ nil nil (gs_facts original)))\n (define old ((globalvars \"__gcsr_legacy_rewriter\") stage '())) (define new\
+    \ (group_cache_identity_rewriter stage '()))\n (define a (list 'get_column \"u\" false \"value\" false)) (define\
+    \ z (list 'get_column \"U\" false \"value\" false))\n (and (expression_equal? (new a) (old a)) (expression_equal?\
+    \ (new z) (old z))\n  (not (expression_equal? (new a) (new z)))\n  (expression_equal? (new (list 'get_column\
+    \ \"u\" true \"value\" false)) (old (list 'get_column \"u\" true \"value\" false)))))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Fresh contexts retain changed source programs and their full cache names
+  scm: "(begin\n (define a ((globalvars \"__gcsr_union\") 0 (lambda (value) value)))\n (define z ((globalvars \"\
+    __gcsr_union\") 10 (lambda (value) value)))\n (define left ((globalvars \"__gcsr_stage\") a \"u\" '())) (define\
+    \ right ((globalvars \"__gcsr_stage\") z \"u\" '()))\n (define l (group_cache_identity_rewriter left '())) (define\
+    \ r (group_cache_identity_rewriter right '()))\n (define lc (canonical_group_stage_cache left l)) (define rc\
+    \ (canonical_group_stage_cache right r))\n (and (not (expression_equal? (l a) (r z)))\n  (not (equal? (group_cache_relation\
+    \ lc) (group_cache_relation rc)))\n  ((globalvars \"__gcsr_same_index\") left) ((globalvars \"__gcsr_same_index\"\
+    ) right)))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: One actual relation remains independent across changed binding contexts
+  scm: "(begin\n (define relation ((globalvars \"__gcsr_union\") 0 (lambda (value) value)))\n (define key (list\
+    \ 'get_column \"inner_source\" false \"value\" false))\n (define left ((globalvars \"__gcsr_stage\") relation\
+    \ \"u\" (list key)))\n (define right ((globalvars \"__gcsr_stage\") relation \"u\" (list (list '+ 9 9) key)))\n\
+    \ (define l (group_cache_identity_rewriter left '())) (define r (group_cache_identity_rewriter right '()))\n\
+    \ (and (expression_equal? (l relation) (((globalvars \"__gcsr_legacy_rewriter\") left '()) relation))\n  (expression_equal?\
+    \ (r relation) (((globalvars \"__gcsr_legacy_rewriter\") right '()) relation))\n  (not (expression_equal? (l\
+    \ relation) (r relation)))\n  ((globalvars \"__gcsr_same_index\") left) ((globalvars \"__gcsr_same_index\")\
+    \ right)))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Whole-relation domain bindings keep precedence over source expansion
+  scm: "(begin\n (define relation ((globalvars \"__gcsr_union\") 0 (lambda (value) value)))\n (define stage ((globalvars\
+    \ \"__gcsr_stage\") relation \"u\" (list relation)))\n (define old ((globalvars \"__gcsr_legacy_rewriter\")\
+    \ stage '())) (define new (group_cache_identity_rewriter stage '()))\n (and (expression_equal? (new relation)\
+    \ (list 'cache-point 0))\n  (expression_equal? (new relation) (old relation))\n  (expression_equal? (new (list\
+    \ 'get_column \"u\" false \"value\" false)) (old (list 'get_column \"u\" false \"value\" false)))))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Stage-output IDs do not collide with structurally typed source-role keys
+  scm: "(begin\n (define relation (list 'stage-output \"cache-source-relation\"))\n (define stage ((globalvars \"\
+    __gcsr_stage\") relation \"u\" '()))\n (define signatures (list \"cache-source-relation\" \"actual-stage-recipe\"\
+    \ \"cache-source-relation:bindings\" '()))\n (define old ((globalvars \"__gcsr_legacy_rewriter\") stage signatures))\
+    \ (define new (group_cache_identity_rewriter stage signatures))\n (define column (list 'get_column \"u\" false\
+    \ \"value\" false))\n (and (expression_equal? (new relation) (old relation))\n  (expression_equal? (new column)\
+    \ (old column))\n  (expression_equal? (new relation) (list 'cache-application \"actual-stage-recipe\" '()))))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Opaque relation values retain exact identity without body execution
+  scm: "(begin\n (define observations (newsession)) (observations \"calls\" 0)\n (define opaque (lambda (value)\
+    \ (begin (observations \"calls\" (+ (observations \"calls\") 1)) value)))\n (define stage ((globalvars \"__gcsr_stage\"\
+    ) opaque \"u\" '()))\n (define old ((globalvars \"__gcsr_legacy_rewriter\") stage '())) (define new (group_cache_identity_rewriter\
+    \ stage '()))\n (and (identical? (new opaque) opaque) (identical? (old opaque) opaque)\n  (identical? (new opaque)\
+    \ (new opaque)) (equal? (observations \"calls\") 0)))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: SourceInfo relation wrappers retain the original transparent visitor
+  scm: "(begin\n (define relation (source \"gcsr-wrapper\" 1 1 (list '+ 1 2)))\n (define stage ((globalvars \"__gcsr_stage\"\
+    ) relation \"u\" '()))\n (define old ((globalvars \"__gcsr_legacy_rewriter\") stage '())) (define new (group_cache_identity_rewriter\
+    \ stage '()))\n (begin (define a (old relation)) (define b (new relation))\n  (and (not (list? relation)) (list?\
+    \ a) (list? b)\n   (expression_equal? a b) (expression_equal? a (list '+ 1 2)))))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Closed callable capture differences remain part of the actual source recipe
+  scm: "(begin\n (define a (close_procedure ((lambda (delta) (lambda (value) (+ value delta))) 1)))\n (define z\
+    \ (close_procedure ((lambda (delta) (lambda (value) (+ value delta))) 2)))\n (define left ((globalvars \"__gcsr_stage\"\
+    ) ((globalvars \"__gcsr_union\") 0 a) \"u\" '()))\n (define right ((globalvars \"__gcsr_stage\") ((globalvars\
+    \ \"__gcsr_union\") 0 z) \"u\" '()))\n (define li (group_cache_identity_index (list left))) (define ri (group_cache_identity_index\
+    \ (list right)))\n (and (not (equal? (get_assoc li (gs_id left)) (get_assoc ri (gs_id right))))\n  ((globalvars\
+    \ \"__gcsr_same_index\") left) ((globalvars \"__gcsr_same_index\") right)))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: An empty source namespace keeps the old canonical behavior
+  scm: "(begin\n (define input (make_query_block \"memcp-tests\" '() (list \"value\" 1) true '() nil '() nil nil\
+    \ '() '() '()))\n (define stage (make_group_stage \"gcsr-empty\" input '() '() (list aggregate_count_descriptor)\
+    \ nil (list \"n\") '() nil nil '()))\n (define old ((globalvars \"__gcsr_legacy_rewriter\") stage '())) (define\
+    \ new (group_cache_identity_rewriter stage '()))\n (define expr (list 'list (list '+ 1 2) (list 'quote (list\
+    \ 'a nil))))\n (and (expression_equal? (new expr) (old expr)) ((globalvars \"__gcsr_same_index\") stage)))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: A private source slot refuses a different relation object at the same position
+  scm: "(begin\n (define a ((globalvars \"__gcsr_union\") 0 (lambda (value) value)))\n (define z ((globalvars \"\
+    __gcsr_union\") 20 (lambda (value) value)))\n (define source (list \"u\" \"memcp-tests\" a false nil nil))\n\
+    \ (define target (list 'cache-source 0 \"memcp-tests\" a))\n (define recipes (make_structural_catalog true))\n\
+    \ (define context (list (list source) '() (group_cache_identity_binding_lookup '() nil)\n  recipes (list (list\
+    \ \"u\" target))))\n (define first (group_cache_source_relation_recipe context target))\n (define changed (list\
+    \ 'cache-source 0 \"memcp-tests\" z))\n (define second (group_cache_source_relation_recipe context changed))\n\
+    \ (and (not (expression_equal? first second))\n  (expression_equal? second ((globalvars \"__gcsr_legacy_visit\"\
+    ) context z))\n  (identical? (car (recipes (list 'cache-source-relation 0))) z)\n  (expression_equal? (group_cache_source_relation_recipe\
+    \ context target) first)))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Shared child cache recipes are independent of catalog traversal order
+  scm: "(begin\n\t(define graph ((globalvars \"__gcsr_diamond\") \"first-\" \"quantity\"))\n\t(define\
+    \ original (group_cache_identity_index graph))\n\t(define orders (list (reverse graph) (list (nth\
+    \ graph 1) (nth graph 0) (nth graph 3) (nth graph 2))))\n\t(reduce orders (lambda (ok order) (begin\n\
+    \t\t(define other (group_cache_identity_index order))\n\t\t(and ok (reduce graph (lambda (ok stage)\n\
+    \t\t\t(and ok (equal? (get_assoc original (gs_id stage)) (get_assoc other (gs_id stage)))\n\t\t\t\t\
+    (expression_equal? (get_assoc original (concat (gs_id stage) \":columns\"))\n\t\t\t\t\t(get_assoc\
+    \ other (concat (gs_id stage) \":columns\"))))) true)))) true))\n"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Renaming every shared dependency preserves carrier and payload identity
+  scm: "(begin\n\t(define first ((globalvars \"__gcsr_diamond\") \"first-\" \"quantity\"))\n\t(define\
+    \ renamed ((globalvars \"__gcsr_diamond\") \"renamed-\" \"quantity\"))\n\t(define left (stages_with_canonical_group_caches\
+    \ first (group_cache_identity_index first)))\n\t(define right (stages_with_canonical_group_caches\
+    \ renamed (group_cache_identity_index renamed)))\n\t(reduce (zip left right) (lambda (ok pair) (begin\n\
+    \t\t(define a (car pair)) (define b (cadr pair))\n\t\t(and ok (equal? (group_cache_relation (group_stage_cache\
+    \ a)) (group_cache_relation (group_stage_cache b)))\n\t\t\t(equal? (group_cache_payload_name a (car\
+    \ (gs_aggregates a)))\n\t\t\t\t(group_cache_payload_name b (car (gs_aggregates b)))))) ) true))\n"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: A changed shared leaf formula invalidates every dependent payload identity
+  scm: "(begin\n\t(define first ((globalvars \"__gcsr_diamond\") \"first-\" \"quantity\"))\n\t(define\
+    \ changed ((globalvars \"__gcsr_diamond\") \"first-\" \"coordinate\"))\n\t(define left (stages_with_canonical_group_caches\
+    \ first (group_cache_identity_index first)))\n\t(define right (stages_with_canonical_group_caches\
+    \ changed (group_cache_identity_index changed)))\n\t(reduce (zip left right) (lambda (ok pair) (begin\n\
+    \t\t(define a (car pair)) (define b (cadr pair))\n\t\t(and ok (not (equal? (group_cache_payload_name\
+    \ a (car (gs_aggregates a)))\n\t\t\t(group_cache_payload_name b (car (gs_aggregates b))))))) ) true))\n"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: The selected producer variant owns the complete aggregate output recipe
+  scm: "(begin\n (define graph ((globalvars \"__gcsr_diamond\") \"selected-\" \"quantity\"))\n (define\
+    \ original (car graph))\n (define replacement (make_group_stage (gs_id original) (gs_input original)\n\
+    \  (gs_domain original) (gs_keys original)\n  (list (list (list '+ (car (car (gs_aggregates original)))\
+    \ 1) 'sql_sum_reduce nil))\n  (gs_having original) (gs_output original) (gs_order original) (gs_limit\
+    \ original)\n  (gs_offset original) (gs_facts original)))\n (define expected (group_cache_identity_index\
+    \ (cons replacement (cdr graph))))\n (define actual (group_cache_identity_index (append graph replacement)))\n\
+    \ (expression_equal? (get_assoc actual (concat (gs_id original) \":columns\"))\n  (get_assoc expected\
+    \ (concat (gs_id original) \":columns\"))))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+cleanup:
+- scm: (globalvars "__gcsr_legacy_visit" nil)
+- scm: (globalvars "__gcsr_legacy_rewriter" nil)
+- scm: (globalvars "__gcsr_legacy_index" nil)
+- scm: (globalvars "__gcsr_union" nil)
+- scm: (globalvars "__gcsr_stage" nil)
+- scm: (globalvars "__gcsr_same_index" nil)
+- scm: (globalvars "__gcsr_diamond" nil)

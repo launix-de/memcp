@@ -530,6 +530,28 @@ test_cases:
           c1: null
           c2: null
 
+  - name: "Scalar lookup calibration executes both operators with equal full results"
+    sql: |
+      EXPLAIN PHYSICAL CALIBRATE
+      SELECT id,(SELECT label FROM jd_ref WHERE jd_ref.id=jd_item.ref_id) AS label
+      FROM jd_item WHERE jd_item.id=1
+    expect:
+      rows: 2
+      data:
+        - {plan: scan_lookup, rows: 1, operator_consistent: true, result_equal: true}
+        - {plan: scan_order, rows: 1, operator_consistent: true, result_equal: true}
+
+  - name: "Mapped scalar calibration retains both executable alternatives"
+    sql: |
+      EXPLAIN PHYSICAL CALIBRATE
+      SELECT (SELECT score+LENGTH(label) FROM jd_ref WHERE jd_ref.id=jd_item.ref_id) AS adjusted
+      FROM jd_item WHERE jd_item.id=1
+    expect:
+      rows: 2
+      data:
+        - {plan: scan_lookup, rows: 1, operator_consistent: true, result_equal: true}
+        - {plan: scan_order, rows: 1, operator_consistent: true, result_equal: true}
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS jd_permission"
   - sql: "DROP TABLE IF EXISTS jd_item"

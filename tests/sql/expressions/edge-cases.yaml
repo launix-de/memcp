@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Carl-Philip Haensch
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Edge Cases and Error Handling Test Suite
@@ -115,7 +117,6 @@ test_cases:
 
   - name: "INSERT with non-existent column (MemCP ignores extra columns)"
     sql: "INSERT INTO test_table (id, name, fake_column) VALUES (2, 'test2', 'fake')"
-    noncritical: true
     expect:
       error: true
       contains: fake_column
@@ -389,5 +390,17 @@ test_cases:
   #   expect:
   #     error: true
   #     error_type: "query_too_long"
+
+  - name: Qualified DESC also rejects a missing table
+    sql: DESC `memcp-tests`.`invisible_table`
+    expect: {error: true}
+  - name: DESCRIBE returns current native column declarations
+    setup:
+      - sql: CREATE TABLE describe_current_owner(id INT)
+    sql: DESCRIBE describe_current_owner
+    expect: {rows: 1,contains: [id,INT]}
+    cleanup:
+      - sql: DROP TABLE describe_current_owner
+
 
 cleanup: []

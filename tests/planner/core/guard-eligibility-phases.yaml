@@ -1,0 +1,155 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  description: Semantic source eligibility precedes observation effects; costing remains post preparation
+  isolated: true
+setup:
+- sql: DROP VIEW IF EXISTS eligibility_view
+- sql: DROP TABLE IF EXISTS eligibility_source
+- sql: DROP TABLE IF EXISTS eligibility_type_source
+- sql: CREATE TABLE eligibility_source(id INT,value INT)
+- sql: INSERT INTO eligibility_source VALUES(1,7),(2,NULL)
+- sql: CREATE TABLE eligibility_type_source(id INT,value INT)
+- sql: INSERT INTO eligibility_type_source VALUES(1,7),(2,NULL)
+- sql: CREATE VIEW eligibility_view AS SELECT id,value FROM eligibility_source
+test_cases:
+- name: A false semantic prefix prevents a later metadata binding and error
+  scm: "(begin\n  (define session (newsession))\n  (with_autocommit session nil nil \"ordered eligibility\" (lambda (tx) (begin\n\
+    \    (define planning (sql_queryplan_compile_session session tx))\n    (planner_record_guard_condition false planning\
+    \ \"semantic\")\n    (define late (planner_guard_runtime_binding (list 'error \"late binding ran\") planning '()))\n \
+    \   (planner_record_guard_condition (list 'equal? late 1) planning \"semantic\")\n    (planner_record_guard_condition\
+    \ (list 'error \"late condition ran\") planning \"semantic\")\n    (define guard (sql_queryplan_compile_formula tx (sql_queryplan_guard_expression\
+    \ planning \"semantic\") (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_policy '__sql_runtime_inputs)))\n\
+    \    (equal? (guard session tx nil nil nil '()) false)))))"
+  expect:
+    result: true
+- name: A shared semantic metadata binding is evaluated once at its first consumer
+  scm: "(begin\n  (define state (newsession)) (state \"calls\" 0)\n  (define session (newsession))\n  (with_autocommit session\
+    \ nil nil \"semantic binding once\" (lambda (tx) (begin\n    (define planning (sql_queryplan_compile_session session tx))\n\
+    \    (define value (planner_guard_runtime_binding\n      (list state \"calls\" (list '+ (list state \"calls\") 1)) planning\
+    \ '()))\n    (planner_record_guard_condition (list 'equal? value 1) planning \"semantic\")\n    (planner_record_guard_condition\
+    \ (list '< value 2) planning \"semantic\")\n    (define guard (sql_queryplan_compile_formula tx (sql_queryplan_guard_expression\
+    \ planning \"semantic\") (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_policy '__sql_runtime_inputs)))\n\
+    \    (and (guard session tx nil nil nil '()) (equal? (state \"calls\") 1))))))"
+  expect:
+    result: true
+- name: A semantic duplicate dominates its earlier cost registration
+  scm: "(begin\n  (define session (newsession))\n  (with_autocommit session nil nil \"phase duplicate\" (lambda (tx) (begin\n\
+    \    (define planning (sql_queryplan_compile_session session tx))\n    (define condition (list 'equal? (list 'session\
+    \ \"allow\") true))\n    (planner_record_guard_condition condition planning \"cost\")\n    (planner_record_guard_condition\
+    \ condition planning \"semantic\")\n    (planner_record_guard_condition condition planning \"cost\")\n    (session \"\
+    allow\" false)\n    (define semantic (sql_queryplan_compile_formula tx (sql_queryplan_guard_expression planning \"semantic\"\
+    ) (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_policy '__sql_runtime_inputs)))\n    (define cost (sql_queryplan_compile_formula\
+    \ tx (sql_queryplan_guard_expression planning \"cost\") (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_policy\
+    \ '__sql_runtime_inputs)))\n    (and (equal? (semantic session tx nil nil nil '()) false) (cost session tx nil nil nil\
+    \ '()))))))\n"
+  expect:
+    result: true
+- name: An ineligible first arm cannot hide the second arms shared preparation
+  scm: "(begin\n  (define session (newsession)) (define state (newsession)) (state \"prepared\" 0)\n  (with_autocommit session\
+    \ nil nil \"eligible preparation coverage\" (lambda (tx) (begin\n    (define producer (list state \"prepared\" (list '+\
+    \ (list state \"prepared\") 1)))\n    (define preparation (list \"shared-phase-input\" (sql_queryplan_compile_formula\
+    \ tx\n      (sql_queryplan_preparation_expr (list \"shared-phase-input\" producer '__queryplan_observed_value)) (list\
+    \ 'session 'tx 'resultrow 'resultfields '__sql_runtime_policy '__sql_runtime_inputs))))\n    (define plan (lambda (s t\
+    \ rr rf p inputs) inputs))\n    (define first (list false plan (list preparation)\n      (list (list 'source_eligibility\
+    \ (lambda (s t rr rf p inputs) false)))\n      (lambda (s t rr rf p inputs) (error \"ineligible cost guard ran\"))))\n\
+    \    (define second (list false plan (list preparation)\n      (list (list 'source_eligibility (lambda (s t rr rf p inputs)\
+    \ true)))\n      (lambda (s t rr rf p inputs) true)))\n    (define code (sql_queryplan_formula_dispatch (list first second)\
+    \ (make_structural_catalog 'ast) (list 'error \"miss\")))\n    (define formula (sql_queryplan_compile_formula tx code\
+    \ (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_policy '__sql_runtime_inputs)))\n    (and (equal? (formula\
+    \ session tx nil nil nil (list 7 nil)) (list 7 nil)) (equal? (state \"prepared\") 1))))))"
+  expect:
+    result: true
+- name: Eligible arms preserve observation and cost order without repeating a producer
+  scm: "(begin\n  (define session (newsession)) (define state (newsession)) (state \"events\" (list))\n  (define event (lambda\
+    \ (name) (begin (state \"events\" (merge (state \"events\") (list name))) true)))\n  (with_autocommit session nil nil\
+    \ \"guard phase order\" (lambda (tx) (begin\n    (define preparation (list \"phase-order-input\" (sql_queryplan_compile_formula\
+    \ tx\n      (sql_queryplan_preparation_expr (list \"phase-order-input\" (list event \"prepare\") 1)) (list 'session 'tx\
+    \ 'resultrow 'resultfields '__sql_runtime_policy '__sql_runtime_inputs))))\n    (define first (list false (lambda args\
+    \ (error \"wrong plan\")) (list preparation)\n      (list (list 'source_eligibility (lambda (s t rr rf p inputs) (event\
+    \ \"source1\"))))\n      (lambda (s t rr rf p inputs) (begin (event \"cost1\") false))))\n    (define second (list false\
+    \ (lambda (s t rr rf p inputs) (begin (event \"sink\") 9)) (list preparation)\n      (list (list 'source_eligibility (lambda\
+    \ (s t rr rf p inputs) (event \"source2\"))))\n      (lambda (s t rr rf p inputs) (event \"cost2\"))))\n    (define code\
+    \ (sql_queryplan_formula_dispatch (list first second) (make_structural_catalog 'ast) (list 'error \"miss\")))\n    (define\
+    \ formula (sql_queryplan_compile_formula tx code (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_policy '__sql_runtime_inputs)))\n\
+    \    (and (equal? (formula session tx nil nil nil '()) 9)\n      (equal? (state \"events\") (list \"source1\" \"prepare\"\
+    \ \"cost1\" \"source2\" \"cost2\" \"sink\")))))))"
+  expect:
+    result: true
+- name: Actual permission denial precedes all matching preparation effects
+  scm: "(begin\n  (define state (newsession)) (state \"policy\" 0) (state \"prepared\" 0)\n  (define policy (lambda (db table\
+    \ write) (begin (state \"policy\" (+ 1 (state \"policy\"))) (error \"exact policy denial\"))))\n  (define variant (list\
+    \ false nil\n    (list (list \"denied-input\" (lambda (s t rr rf p inputs) (state \"prepared\" (+ 1 (state \"prepared\"\
+    ))))))\n    (list (list 'source_eligibility (lambda (s t rr rf p inputs) (p \"db\" \"table\" false))))\n    (lambda args\
+    \ (error \"denied post guard ran\"))))\n  (define denied (try (lambda () (begin\n    (sql_queryplan_matching_variant (list\
+    \ variant) (newsession) nil nil nil policy '()) false)) (lambda (failure) failure)))\n  (and (equal? denied \"exact policy\
+    \ denial\") (equal? (state \"policy\") 1) (equal? (state \"prepared\") 0)))"
+  expect:
+    result: true
+- name: A contradictory fresh source fails closed before every preparation and sink
+  scm: "(begin\n  (define session (newsession)) (define state (newsession))\n  (state \"parse\" 0) (state \"prepared\" 0)\
+    \ (state \"sink\" 0)\n  (define parser (lambda (schema query policy planning tx) (begin\n    (state \"parse\" (+ 1 (state\
+    \ \"parse\")))\n    (planner_record_guard_condition false planning \"semantic\")\n    (planner_register_queryplan_observation\
+    \ \"never-valid-source\"\n      (list state \"prepared\" (list '+ (list state \"prepared\") 1)) 1 planning)\n    (list\
+    \ state \"sink\" (list '+ (list state \"sink\") 1)))))\n  (with_autocommit session nil nil \"fresh source contradiction\"\
+    \ (lambda (tx) (begin\n    (define rejected (try (lambda () (begin\n      (define formula (cached_parse (newcachemap)\
+    \ \"sql\" (list parser) \"memcp-tests\" \"fresh source contradiction\" nil \"\" session false tx))\n      (sql_execute_formula\
+    \ session tx formula (lambda (_) nil) (lambda (_) nil) '()) false)) (lambda (failure) failure)))\n    (and (equal? rejected\
+    \ \"query plan source changed during compilation\")\n      (equal? (state \"parse\") 2) (equal? (state \"prepared\") 0)\
+    \ (equal? (state \"sink\") 0))))))"
+  expect:
+    result: true
+- name: A stale view declaration is rejected before the actual observation producer
+  scm: "(begin\n  (define session (newsession)) (define state (newsession)) (state \"prepared\" 0)\n  (define parser (lambda\
+    \ (schema query policy planning tx) (begin\n    (define result (parse_sql schema query policy planning tx))\n    (planner_register_queryplan_observation\
+    \ \"stale-view-input\"\n      (list state \"prepared\" (list '+ (list state \"prepared\") 1)) 1 planning)\n    result)))\n\
+    \  (define variant (with_autocommit session nil nil \"capture source declaration\" (lambda (tx)\n    (sql_compile_queryplan_variant\
+    \ (list parser) \"memcp-tests\" \"SELECT id,value FROM eligibility_view ORDER BY id\" nil session tx \"specialized\"))))\n\
+    \  (state \"rows\" (list))\n  (with_autocommit session nil nil \"stable source positive\" (lambda (tx) (begin\n    (define\
+    \ matched (sql_queryplan_matching_variant (list variant) session tx nil nil nil '()))\n    (if (nil? matched) (error \"\
+    stable source was rejected\") true)\n    ((cadr matched) session tx (lambda (row) (state \"rows\" (merge (state \"rows\"\
+    ) (list row))))\n      (lambda (_) nil) nil '())\n    (if (and (equal? (state \"prepared\") 1)\n      (equal? (state \"\
+    rows\") (list (list \"id\" 1 \"value\" 7) (list \"id\" 2 \"value\" nil)))) true\n      (error \"stable source full-row\
+    \ positive failed\")))))\n  (state \"prepared\" 0)\n  (define execute (lambda (sql) (with_autocommit session nil nil sql\
+    \ (lambda (tx)\n    (sql_execute_formula session tx\n      (cached_parse sql_queryplan_cache \"sql\" (list parse_sql)\
+    \ \"memcp-tests\" sql nil \"\" session false tx)\n      (lambda (_) nil) (lambda (_) nil) '())))))\n  (execute \"DROP\
+    \ VIEW eligibility_view\")\n  (execute \"CREATE VIEW eligibility_view AS SELECT id,value+100 AS value FROM eligibility_source\"\
+    )\n  (with_autocommit session nil nil \"check stale source\" (lambda (tx)\n    (and (nil? (sql_queryplan_matching_variant\
+    \ (list variant) session tx nil nil nil '()))\n      (equal? (state \"prepared\") 0)))))"
+  expect:
+    result: true
+- name: A stale column declaration is rejected before the actual observation producer
+  scm: "(begin\n  (define session (newsession)) (define state (newsession)) (state \"prepared\" 0)\n  (define parser (lambda\
+    \ (schema query policy planning tx) (begin\n    (define result (parse_sql schema query policy planning tx))\n    (planner_register_queryplan_observation\
+    \ \"stale-column-input\"\n      (list state \"prepared\" (list '+ (list state \"prepared\") 1)) 1 planning)\n    result)))\n\
+    \  (define variant (with_autocommit session nil nil \"capture source declaration\" (lambda (tx)\n    (sql_compile_queryplan_variant\
+    \ (list parser) \"memcp-tests\" \"SELECT id,value FROM eligibility_type_source ORDER BY id\" nil session tx \"specialized\"\
+    ))))\n  (state \"rows\" (list))\n  (with_autocommit session nil nil \"stable source positive\" (lambda (tx) (begin\n \
+    \   (define matched (sql_queryplan_matching_variant (list variant) session tx nil nil nil '()))\n    (if (nil? matched)\
+    \ (error \"stable source was rejected\") true)\n    ((cadr matched) session tx (lambda (row) (state \"rows\" (merge (state\
+    \ \"rows\") (list row))))\n      (lambda (_) nil) nil '())\n    (if (and (equal? (state \"prepared\") 1)\n      (equal?\
+    \ (state \"rows\") (list (list \"id\" 1 \"value\" 7) (list \"id\" 2 \"value\" nil)))) true\n      (error \"stable source\
+    \ full-row positive failed\")))))\n  (state \"prepared\" 0)\n  (define execute (lambda (sql) (with_autocommit session\
+    \ nil nil sql (lambda (tx)\n    (sql_execute_formula session tx\n      (cached_parse sql_queryplan_cache \"sql\" (list\
+    \ parse_sql) \"memcp-tests\" sql nil \"\" session false tx)\n      (lambda (_) nil) (lambda (_) nil) '())))))\n  (execute\
+    \ \"ALTER TABLE eligibility_type_source MODIFY value VARCHAR(12)\")\n  (with_autocommit session nil nil \"check stale\
+    \ source\" (lambda (tx)\n    (and (nil? (sql_queryplan_matching_variant (list variant) session tx nil nil nil '()))\n\
+    \      (equal? (state \"prepared\") 0)))))"
+  expect:
+    result: true
+- name: A legacy condition collector without a structural catalog remains semantic
+  scm: "(begin\n (define session (newsession))\n (with_autocommit session nil nil \"legacy semantic collector\" (lambda (tx)\
+    \ (begin\n  (define planning (sql_queryplan_compile_session session tx))\n  (planning \"__memcp_queryplan_guard_condition_catalog\"\
+    \ nil)\n  (planner_record_guard_condition false planning \"cost\")\n  (define formals (list 'session 'tx 'resultrow 'resultfields\
+    \ '__sql_runtime_policy '__sql_runtime_inputs))\n  (define semantic (sql_queryplan_compile_formula tx (sql_queryplan_guard_expression\
+    \ planning \"semantic\") formals))\n  (define cost (sql_queryplan_compile_formula tx (sql_queryplan_guard_expression planning\
+    \ \"cost\") formals))\n  (list (semantic session tx nil nil nil '()) (cost session tx nil nil nil '()))))))"
+  expect:
+    result:
+    - false
+    - true
+cleanup:
+- sql: DROP VIEW IF EXISTS eligibility_view
+- sql: DROP TABLE IF EXISTS eligibility_source
+- sql: DROP TABLE IF EXISTS eligibility_type_source

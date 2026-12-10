@@ -55,6 +55,21 @@ IO_KEYS = ("cluster_bandwidth_mbps", "cluster_latency_ms", "storage_backend",
            "storage_bandwidth_mbps", "storage_latency_ms")
 
 
+def discover_cluster_suites(directory):
+    return [path for path in sorted(Path(directory).rglob("*.yaml"))
+            if suite_requires_cluster((yaml.safe_load(path.read_text()) or {}).get("metadata", {}))]
+
+
+def select_cluster_suite_shard(suites, index=0, count=1):
+    """Partition complete suites; each keeps its oracle, lifecycle and profile."""
+    if count < 1 or not 0 <= index < count:
+        raise DrillFailure("suite shard count must be positive and index must be in [0, count)")
+    selected = sorted(suites)[index::count]
+    if not selected:
+        raise DrillFailure(f"suite shard {index}/{count} selects no cluster suites")
+    return selected
+
+
 def validate_io_config(config):
     import math
     for key in IO_KEYS:
@@ -88,9 +103,14 @@ def configure_cluster_io(node, config, shared):
     node.node_args += [f"--cluster-bandwidth-mbps={config['cluster_bandwidth_mbps']}",
                        f"--cluster-latency-ms={config['cluster_latency_ms']}"]
     backend = {"backend": config["storage_backend"]}
+    shared = shared.resolve()
     if config["storage_backend"] == "FakeRemote":
-        backend.update(prefix=str(shared.resolve()), latency_ms=config["storage_latency_ms"],
+        backend.update(prefix=str(shared), latency_ms=config["storage_latency_ms"],
                        bandwidth_mbps=config["storage_bandwidth_mbps"])
+    else:
+        if shared.name != node.database:
+            raise DrillFailure("shared filesystem directory must retain its native database name")
+        backend["root"] = str(shared.parent)
     (node.data_dir / f"{node.database}.json").write_text(json.dumps(backend))
 
 
@@ -296,6 +316,44 @@ class ClusterSQLTestRunner(SQLTestRunner):
             current["rows"] = results
         return super().validate_expectation(case, response, results)
 
+    def capture_failure_plans(self, case, database):
+        """Retain post-failure compilations of an explicitly reviewed SELECT."""
+        # The opt-in author supplies one SELECT, as in other diagnostic hooks.
+        # This conservative filter is not a T-SQL statement parser.
+        query = case.get("sql")
+        if not isinstance(query, str) or not query.lstrip().upper().startswith("SELECT") or ";" in query:
+            return [{"omitted": "diagnostics require one SELECT statement"}]
+        user = case.get("username") or self.suite_metadata.get("username") or self.username
+        password = case.get("password") or self.suite_metadata.get("password") or self.password
+        headers = {"Authorization": "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()}
+        headers.update(case.get("headers") or {})
+        remaining = 1024 * 1024
+        results = []
+        for phase in ("IR", "PHYSICAL"):
+            record = {"phase": phase, "source": "post-failure compilation"}
+            try:
+                response = self.execute_sql(database, f"EXPLAIN {phase} " + query, headers,
+                    syntax=self._operation_syntax(case, self.suite_syntax),
+                    session_id=case.get("session_id"), params=case.get("params"), timeout=5,
+                    retry_on_connection_failure=False)
+                if response is None:
+                    record["error"] = "no response"
+                else:
+                    record["status"] = response.status_code
+                    body = response.text
+                    size = len(json.dumps({**record, "body": body}).encode())
+                    if size > remaining - 1024:
+                        record.update(omitted="diagnostic response budget", response_bytes=len(body.encode()))
+                    else:
+                        record["body"] = body
+            except Exception as error:
+                # Neither credentials nor arbitrary exception/request objects
+                # belong in uploaded diagnostics.
+                record["error"] = type(error).__name__
+            remaining -= len(json.dumps(record).encode())
+            results.append(record)
+        return results
+
     def run_test_case(self, case, database):
         current = {"name": case.get("name"), "sql": case.get("sql"), "scm": case.get("scm"),
                    "phase": "cluster" if self.status else "standalone"}
@@ -345,6 +403,10 @@ class ClusterSQLTestRunner(SQLTestRunner):
             return True
         except Exception as error:
             current.update(status="failed", error=str(error))
+            # The standalone oracle can fail before placement is admitted.
+            # Its explicitly requested diagnostics use the same bounded owner.
+            if case.get("capture_failure_plans") is True:
+                current["failure_plans"] = self.capture_failure_plans(case, database)
             # Keep suite failure accounting in the ordinary runner, including
             # cluster evidence failures after a successful SQL result.
             if not self.failed_tests or self.failed_tests[-1][0] != case.get("name"):
@@ -452,6 +514,21 @@ class Node(OwnedServer):
         self.startup_timeout = args.startup_timeout
         self.client = Client(self.port, self.timeout, database=self.database)
 
+    def database_directory(self, name=None):
+        """Observe the same explicit backend namespace that this owned server uses."""
+        name = self.database if name is None else name
+        config_path = self.data_dir / f"{name}.json"
+        config = json.loads(config_path.read_text()) if config_path.exists() else {}
+        if config.get("backend", "filesystem") == "filesystem":
+            base = Path(config.get("root", self.data_dir))
+            if not base.is_absolute():
+                base = self.data_dir / base
+            return base / name
+        if config["backend"] == "FakeRemote":
+            path = Path(config.get("prefix", name))
+            return path if path.is_absolute() else self.data_dir / path
+        raise DrillFailure("filesystem observations require a filesystem-backed test backend")
+
     def start(self, *, retired=False, probe_sql=True):
         if self.process is not None:
             raise DrillFailure(f"{self.name} already has an owned process")
@@ -535,7 +612,7 @@ class Node(OwnedServer):
         return json.loads(result)
 
     def records(self, table):
-        schema = json.loads((self.data_dir / self.database / "schema.json").read_text())["tables"][table]
+        schema = json.loads((self.database_directory() / "schema.json").read_text())["tables"][table]
         shards = schema.get("PShards" if schema["ShardMode"] == "partition" else "Shards") or []
         snapshot = self.snapshot()
         resources = database_records(self.database, {"tables": {table: schema}}, snapshot)
@@ -551,7 +628,7 @@ class Node(OwnedServer):
 
     def database_records(self, database=None):
         name = self.database if database is None else database
-        schema = json.loads((self.data_dir / name / "schema.json").read_text())
+        schema = json.loads((self.database_directory(name) / "schema.json").read_text())
         return database_records(name, schema, self.snapshot())
 
     def assert_exclusive(self, database=None, owner=None, state="M"):
@@ -664,7 +741,7 @@ def run_replication_source_security(master, slave):
     m.sql("INSERT INTO replica_source_security VALUES(1,10)")
     expect(m.number("SELECT value AS n FROM replica_source_security WHERE id=1"), 17,
            "SQL trigger regenerated on master")
-    stored = json.loads((master.data_dir / master.database / "schema.json").read_text())
+    stored = json.loads((master.database_directory() / "schema.json").read_text())
     trigger = stored["tables"]["replica_source_security"]["Triggers"][0]
     expect((trigger["language"], trigger.get("schema_only")), ("sql", True),
            "receiver-owned trigger restriction persisted")
@@ -690,6 +767,102 @@ def run_replication_source_security(master, slave):
     slave.reclaim()
 
 
+
+def run_replication_catalog_authority(args, artifacts, journal):
+    """The ordinary YAML assertions also run across an actual replica recall."""
+    path = ROOT / "tests/storage/persistence/replicated-catalog-authority.yaml"
+    specification = yaml.safe_load(path.read_text())
+    with Cluster(args, artifacts, "catalog-authority") as cluster:
+        master, slave = cluster.master, cluster.slave
+        # Startup SCM planner tests own memcp-tests. The actual replica fixture
+        # uses the harness's normal separate domain without rewriting SQL/SCM.
+        master.start().sql(f"CREATE DATABASE IF NOT EXISTS `{DATABASE}`", "system")
+        nodes = {"master": master, "slave": slave}
+        runners = {}
+        for label, node in nodes.items():
+            runner = SQLTestRunner(f"http://127.0.0.1:{node.port}", password=PASSWORD,
+                                   default_database=DATABASE)
+            runner.suite_metadata = specification.get("metadata", {})
+            runners[label] = runner
+        def restart_master():
+            master.wait_offline()
+            master.kill()
+            master.start()
+            eventually(master.connected, "schema-authority replica did not reconnect")
+            return True
+        runners["master"].set_restart_handler(restart_master)
+        def committed_catalog_cut(node, require_published):
+            schema = json.loads((node.database_directory() / "schema.json").read_text())
+            expect(schema["name"], DATABASE, "catalog watermark belongs to the actual fixture namespace")
+            incarnation = schema["incarnation"]
+            expect(str(uuid.UUID(incarnation)), incarnation, "canonical native database incarnation")
+            if uuid.UUID(incarnation).int == 0:
+                raise DrillFailure("catalog watermark has an empty native database incarnation")
+            revision = schema["catalog"]["revision"]
+            if (not isinstance(revision, str) or len(revision) != 64
+                    or any(char not in "0123456789abcdef" for char in revision)):
+                raise DrillFailure("catalog watermark requires its actual canonical definition revision")
+            # This published scalar neither loads catalog/data rows nor creates
+            # a checkpoint. Physical UUIDs/statistics are not logical epochs.
+            if require_published:
+                published = json.loads(node.client.scm(f"(schema_version {json.dumps(DATABASE)})"))
+                expect(published, revision, "published definition revision matches the committed native root")
+            return schema, revision
+
+        initial_schema, previous_revision = committed_catalog_cut(master, True)
+        established = initial_schema["incarnation"]
+        identities = {}
+        accepted_revisions = {previous_revision}
+        for index, case in enumerate(specification["test_cases"]):
+            label = case.get("replication_client", "master")
+            if label not in nodes:
+                raise DrillFailure("unknown replication_client in schema-authority YAML")
+            if not runners[label].run_test_case(case, DATABASE):
+                raise DrillFailure("schema-authority YAML assertion failed: " + case["name"])
+            schema = json.loads((master.database_directory() / "schema.json").read_text())
+            expect(schema["incarnation"], established, "schema recall retains native database incarnation")
+            # Restart readiness probes system, not this namespace. Inspect the
+            # durable cut immediately; the next original SELECT admits its
+            # published revision without an oracle-induced schema recall.
+            accepted, revision = committed_catalog_cut(nodes[label], index != 7)
+            expect(accepted["incarnation"], established, "accepted owner retains native database incarnation")
+            # These are the three existing declaration boundaries, not an
+            # invented sequence counter: original native T, foreign ordinary
+            # declaration, then the later native T. Every other case is data,
+            # recall or restart and must preserve the accepted logical cut.
+            if index in (0, 1, 5):
+                if revision in accepted_revisions:
+                    raise DrillFailure("accepted catalog declaration did not advance its native logical cut")
+                accepted_revisions.add(revision)
+            else:
+                expect(revision, previous_revision, "data, recall and restart retain the accepted catalog cut")
+            previous_revision = revision
+            expected_tables = ["replicated_catalog_origin"]
+            if index >= 1:
+                expected_tables.append("replicated_catalog_return")
+            if index >= 5:
+                expected_tables.append("replicated_catalog_followup")
+            for name in expected_tables:
+                identity = accepted["tables"][name]["runtime_identity"]
+                expect(str(uuid.UUID(identity)), identity, "canonical accepted native relation identity")
+                if uuid.UUID(identity).int == 0:
+                    raise DrillFailure("accepted catalog declaration has an empty native relation identity")
+                if name in identities:
+                    expect(identity, identities[name], "schema recall and later decisions retain original native relation identity")
+                else:
+                    if identity in identities.values():
+                        raise DrillFailure("a distinct declaration reused an earlier native relation identity")
+                    identities[name] = identity
+            if index == 0:
+                slave.start()
+                eventually(master.connected, "schema-authority replica did not connect")
+        for case in specification.get("cleanup", []):
+            if not runners["master"].run_test_case({"name": "schema-authority cleanup", **case}, DATABASE):
+                raise DrillFailure("schema-authority cleanup failed")
+    journal.append({"scenario": "replicated-catalog-authority", "yaml": str(path),
+                    "cases": len(specification["test_cases"]), "master_restart": True})
+
+
 def run_source_security(args, artifacts, journal):
     print("SCENARIO: source-only replication security", flush=True)
     with Cluster(args, artifacts, "source-security") as security:
@@ -699,6 +872,8 @@ def run_source_security(args, artifacts, journal):
 
 
 def run_regressions(args, artifacts, journal):
+    print("SCENARIO: replicated catalog authority", flush=True)
+    run_replication_catalog_authority(args, artifacts, journal)
     run_source_security(args, artifacts, journal)
     print("SCENARIO: alternating crashes, authentication, DDL, sharing and retirement", flush=True)
     with Cluster(args, artifacts, "regressions") as cluster:
@@ -771,6 +946,9 @@ def run_regressions(args, artifacts, journal):
         # A master may become the modifier too. Its committed native WAL must
         # survive restart instead of recovering the slave's older surrendered
         # copy. Exercise the next slave write as well as reads on both nodes.
+        # Offline local reads above do not prove that the restarted custodian's
+        # authenticated recovery is ready to serve the master's recall.
+        eventually(master.connected, "slave did not finish recovery after final restart")
         m.sql("UPDATE items SET value=value+1000 WHERE id=1")
         expect((master.record("items")["state"], slave.record("items")["state"]),
                ("M", "IO"), "master owns committed write before crash")
@@ -921,7 +1099,7 @@ def run_partitions(args, artifacts, journal):
         m.sql(f"CREATE DATABASE {DATABASE}", "system")
         m.sql("CREATE TABLE items(id INT PRIMARY KEY, value INT) ENGINE=SAFE")
         m.sql("INSERT INTO items VALUES(1,10),(9,90)")
-        expect(m.scm(f'(partitiontable (table "{DATABASE}" false "items" false) (list "id" (list 5)))').strip(),
+        expect(m.scm(f'(partitiontable (table "{DATABASE}" false "items" false nil) (list "id" (list 5)))').strip(),
                "true", "range partition setup")
         m.sql("CREATE TABLE volatile_items(id INT, value TEXT) ENGINE=MEMORY")
         m.sql("INSERT INTO volatile_items VALUES(1,'streamed-memory-generation')")
@@ -1158,7 +1336,7 @@ def setup_stress_database(master, name):
                       "INSERT INTO stress_aux VALUES(1,100),(9,900)",
                       "CREATE TABLE stress_empty(id INT PRIMARY KEY, value INT) ENGINE=SAFE"):
         master.sql(statement, name)
-    expect(master.scm(f'(partitiontable (table "{name}" false "stress_aux" false) (list "id" (list 5)))').strip(),
+    expect(master.scm(f'(partitiontable (table "{name}" false "stress_aux" false nil) (list "id" (list 5)))').strip(),
            "true", "partitioned auxiliary table")
 
 
@@ -1453,7 +1631,7 @@ def run_remote_scans(args, artifacts, journal):
         m.sql(f"CREATE DATABASE {DATABASE}", "system")
         m.sql("CREATE TABLE remote_items(id INT PRIMARY KEY, bucket TEXT, value INT) ENGINE=SAFE")
         m.sql("INSERT INTO remote_items VALUES(1,'a',10),(2,'a',20),(3,'b',30),(4,'b',40)")
-        m.scm(f'(partitiontable (table "{DATABASE}" false "remote_items" false) (list (list "id" (list 3))))')
+        m.scm(f'(partitiontable (table "{DATABASE}" false "remote_items" false nil) (list (list "id" (list 3))))')
         w = worker.start()
         expect(w.number("SELECT COUNT(*) AS n FROM remote_items"), 4, "remote source bootstrap")
         eventually(lambda: worker.snapshot().get("initialized", {}).get(DATABASE), "worker initial claims")
@@ -1546,8 +1724,8 @@ def run_retained_generation(master, worker, args, journal):
                 expect(len(old_ids), 2, "two physical old-generation handles")
                 # Collect while the peer is paused outside its element loop.
                 object_status(master, True)
-                w.scm(f'(rebuild (table "{DATABASE}" false "remote_items" false) true false)')
-                schema = json.loads((worker.data_dir / DATABASE / "schema.json").read_text())["tables"]["remote_items"]
+                w.scm(f'(rebuild (table "{DATABASE}" false "remote_items" false nil) true false)')
+                schema = json.loads((worker.database_directory() / "schema.json").read_text())["tables"]["remote_items"]
                 active = [part for part in (schema.get("Shards") or []) + (schema.get("PShards") or []) if part]
                 active_ids = {part["uuid"] if isinstance(part, dict) else part for part in active}
                 if old_ids & active_ids:
@@ -1737,7 +1915,7 @@ def run_cluster_sql_contexts(nodes, reference, journal, report_path, status=None
                 # different warm owner. Establish the documented local fixture
                 # through ordinary schema M/write acquisition before BEGIN.
                 host.client.scm(
-                    f'(createcolumn (table "{DATABASE}" false "context_items" false) "n" "INT" (list) (list))')
+                    f'(createcolumn (table "{DATABASE}" false "context_items" false nil) "n" "INT" (list) (list))')
                 ownership = json.loads(host.client.scm("(cluster_status true)"))
                 if isinstance(ownership, str):
                     ownership = json.loads(ownership)
@@ -1798,7 +1976,7 @@ def run_cluster_sql_contexts(nodes, reference, journal, report_path, status=None
             return
         host = writer
         session = "cluster-live-mosi-overlay"
-        host.client.scm(f'(createcolumn (table "{DATABASE}" false "context_items" false) "n" "INT" (list) (list))')
+        host.client.scm(f'(createcolumn (table "{DATABASE}" false "context_items" false nil) "n" "INT" (list) (list))')
         sql(host, begin, session)
         stopped = None
         try:
@@ -1872,8 +2050,11 @@ def run_cluster_sql_contexts(nodes, reference, journal, report_path, status=None
             for node in (host, other):
                 sql(node, "SELECT id,n,batch_flag FROM context_items WHERE id<2 ORDER BY id", None,
                     [{"id": 0, "n": 10, "batch_flag": 9}, {"id": 1, "n": 20, "batch_flag": 9}])
-                sql(node, f"SELECT ordinal,name FROM system_schema.columns WHERE schema_name='{DATABASE}' "
-                          "AND table_name='context_items' ORDER BY ordinal", None,
+                sql(node, "SELECT c.ordinal,c.visible_name AS name FROM system_schema.columns c "
+                          "JOIN system_schema.tables t ON t.schema_name=c.schema_name "
+                          "AND t.storage_name=c.table_name "
+                          f"WHERE t.schema_name='{DATABASE}' AND t.visible_name='context_items' "
+                          "ORDER BY c.ordinal", None,
                     [{"ordinal": 0, "name": "id"}, {"ordinal": 1, "name": "n"},
                      {"ordinal": 2, "name": "batch_flag"}])
         finally:
@@ -1933,7 +2114,7 @@ def run_cluster_inserts(args, artifacts, journal, hash_partitioned=False):
         source.sql("CREATE TABLE uuid_items(id UUID DEFAULT UUID_V7() PRIMARY KEY, writer INT, value INT) ENGINE=SAFE")
         source.sql("CREATE TABLE integer_items(id BIGINT AUTO_INCREMENT PRIMARY KEY, writer INT, value INT) ENGINE=SAFE")
         source.sql("INSERT INTO integer_items VALUES(10000,-1,-1)")
-        source.scm(f'(rebuild (table "{DATABASE}" false "integer_items" false) true false)')
+        source.scm(f'(rebuild (table "{DATABASE}" false "integer_items" false nil) true false)')
         if hash_partitioned:
             for table, method in (("uuid_items", "hash-uuid-v1"), ("integer_items", "hash-int-v1")):
                 # Independent point inserts provide real per-column demand.
@@ -1941,7 +2122,7 @@ def run_cluster_inserts(args, artifacts, journal, hash_partitioned=False):
                     key = "UUID_V7()" if table == "uuid_items" else str(10001+i)
                     source.sql(f"INSERT INTO {table}(id,writer,value) VALUES({key},-2,{i})")
                 def hash_ready():
-                    source.scm(f'(rebuild (table "{DATABASE}" false "{table}" false) true true)')
+                    source.scm(f'(rebuild (table "{DATABASE}" false "{table}" false nil) true true)')
                     saved = json.loads((builder.data_dir / DATABASE / "schema.json").read_text())["tables"][table]
                     dims = saved.get("PDimensions") or []
                     return saved["ShardMode"] == "partition" and len(dims) == 1 and dims[0]["Column"] == "id" and dims[0].get("Method") == method and dims[0]["NumPartitions"] >= 2
@@ -1971,8 +2152,6 @@ def run_cluster_inserts(args, artifacts, journal, hash_partitioned=False):
             # generations in the system backend. Seed that backend privately;
             # only ordinary tenant payload remains shared between live nodes.
             shutil.copytree(builder.data_dir / "system", node.data_dir / "system", dirs_exist_ok=True)
-            (node.data_dir / DATABASE).symlink_to(shared, target_is_directory=True)
-            (node.data_dir / f"{DATABASE}.json").write_text(json.dumps({"backend": "filesystem"}))
             node.process_env["GOMAXPROCS"] = "2"
             (node.data_dir / "settings.json").write_text(json.dumps({"UniqueScaleFactor": 0}))
             seed = "" if index == 0 else f"http://127.0.0.1:{nodes[0].port}/cluster"
@@ -2166,14 +2345,14 @@ def run_cluster_inserts(args, artifacts, journal, hash_partitioned=False):
                     for _ in range(repetitions):
                         native_key = json.dumps(key[1:-1]) if key.startswith("'") else key
                         if mixed and index % 2:
-                            expression = (f'(scan nil (table "{DATABASE}" false "{table}" false) '
+                            expression = (f'(scan nil (table "{DATABASE}" false "{table}" false nil) '
                                           '(list) (list) (list "id") '
                                           f'(lambda (id) (equal? id {native_key})) '
                                           f'(list "{counter_column}" "$update") '
                                           '(lambda (acc previous update) '
                                           f'(begin (update (list "{counter_column}" (+ previous 1))) acc)) 0 +)')
                         else:
-                            expression = (f'(insert (table "{DATABASE}" false "{table}" false) '
+                            expression = (f'(insert (table "{DATABASE}" false "{table}" false nil) '
                                           '(list "id" "writer" "value") '
                                           f'(list (list {native_key} 99 777)) '
                                           f'(list "{counter_column}" "$update") '
@@ -2268,18 +2447,18 @@ def run_cluster_placement(args, artifacts, journal):
             source.sql("INSERT INTO big_items VALUES" + ','.join(values), timeout=120)
         if config["unique_columns"]:
             unique_columns = " ".join(json.dumps(column) for column in config["unique_columns"])
-            source.scm(f'(createkey (table "{DATABASE}" false "big_items" false) '
+            source.scm(f'(createkey (table "{DATABASE}" false "big_items" false nil) '
                        f'"fixture_unique" true (list {unique_columns}))', timeout=120)
         pivots = ' '.join(str(rows_per_shard * i) for i in range(1, shards))
-        source.scm(f'(partitiontable (table "{DATABASE}" false "big_items" false) (list (list "id" (list {pivots}))))', timeout=120)
-        source.scm(f'(rebuild (table "{DATABASE}" false "big_items" false) true false)', timeout=120)
+        source.scm(f'(partitiontable (table "{DATABASE}" false "big_items" false nil) (list (list "id" (list {pivots}))))', timeout=120)
+        source.scm(f'(rebuild (table "{DATABASE}" false "big_items" false nil) true false)', timeout=120)
         query = "SELECT SUM(" + '+'.join(f"v{i}" for i in range(columns)) + ") AS total FROM big_items"
         expect(source.number(query, "total"), expected, "standalone reference sum")
         standalone_contexts = []
         if args.cluster_context_only:
             source.sql("CREATE TABLE context_items(id INT PRIMARY KEY,n INT) ENGINE=SAFE")
             source.sql("INSERT INTO context_items VALUES(0,10),(1,20),(2,30),(3,40),(4,50),(5,60),(6,70),(7,80)")
-            source.scm(f'(partitiontable (table "{DATABASE}" false "context_items" false) (list (list "id" (list 2 4 6))))')
+            source.scm(f'(partitiontable (table "{DATABASE}" false "context_items" false nil) (list (list "id" (list 2 4 6))))')
             standalone_contexts = run_cluster_sql_contexts(
                 [builder], reference, journal, directory / "standalone-contexts.json",
                 selected_cases=args.cluster_context_case)
@@ -2287,8 +2466,8 @@ def run_cluster_placement(args, artifacts, journal):
             # seal its generations before sharing the backend with other nodes.
             source.sql("DELETE FROM context_items")
             source.sql("INSERT INTO context_items VALUES(0,10),(1,20),(2,30),(3,40),(4,50),(5,60),(6,70),(7,80)")
-            source.scm(f'(rebuild (table "{DATABASE}" false "context_items" false) true false)')
-            source.scm(f'(rebuild (table "{DATABASE}" false "big_items" false) true false)')
+            source.scm(f'(rebuild (table "{DATABASE}" false "context_items" false nil) true false)')
+            source.scm(f'(rebuild (table "{DATABASE}" false "big_items" false nil) true false)')
         standalone_operators = []
         operator_shared = None
         operator_system = None
@@ -2296,13 +2475,14 @@ def run_cluster_placement(args, artifacts, journal):
         # and SQL-context scenarios, not just the operator YAML profile.
         source.sql("CREATE TABLE operator_keys(id INT PRIMARY KEY) ENGINE=SAFE")
         source.sql("INSERT INTO operator_keys VALUES(42000),(90000),(175000),(245000)")
-        source.scm(f'(rebuild (table "{DATABASE}" false "operator_keys" false) true false)')
+        source.scm(f'(rebuild (table "{DATABASE}" false "operator_keys" false nil) true false)')
         if args.cluster_operators_only:
             # Both executions must start from the same committed fixture.
             # Rollback restores visibility, but not physical delta generations;
             # copying after the oracle would also propagate committed changes.
             builder.kill()
-            operator_shared = directory / "shared-operator-fixture"
+            operator_shared = directory / "shared-operator-fixture" / DATABASE
+            operator_shared.parent.mkdir()
             shutil.copytree(builder.data_dir / DATABASE, operator_shared)
             operator_system = directory / "system-operator-fixture"
             shutil.copytree(builder.data_dir / "system", operator_system)
@@ -2345,8 +2525,6 @@ def run_cluster_placement(args, artifacts, journal):
             # generations in the system backend. Seed that backend privately;
             # only ordinary tenant payload remains shared between live nodes.
             shutil.copytree(system_fixture, node.data_dir / "system", dirs_exist_ok=True)
-            (node.data_dir / DATABASE).symlink_to(shared, target_is_directory=True)
-            (node.data_dir / f"{DATABASE}.json").write_text(json.dumps({"backend": "filesystem"}))
             # The coordinator uses a deliberately tiny shard share below its
             # native system-data baseline; workers retain the default 50%.
             # No payload/header estimate or overlap timing forces delegation.
@@ -2393,7 +2571,7 @@ def run_cluster_placement(args, artifacts, journal):
         # aggregate cache. Peers warmed by the first SUM should attract work.
         params = ' '.join(f"x{i}" for i in range(columns))
         names = ' '.join(json.dumps(f"v{i}") for i in range(columns))
-        expression = f'(scan nil (table "{DATABASE}" false "big_items" false) (list) (list) (list) (lambda () true) (list {names}) (lambda (acc {params}) (+ acc {params})) 0 +)'
+        expression = f'(scan nil (table "{DATABASE}" false "big_items" false nil) (list) (list) (list) (lambda () true) (list {names}) (lambda (acc {params}) (+ acc {params})) 0 +)'
         before = [status(node) for node in nodes]
         cold_worker = min(range(1, len(nodes)), key=lambda i: before[i]["state"]["received"])
         expect(int(nodes[cold_worker].client.scm(expression).strip()), expected, "warm-holder automatic placement")
@@ -2535,7 +2713,7 @@ def run_cluster_placement(args, artifacts, journal):
         # DDL write boundary to move this table's M rights to the survivor;
         # re-declaring the existing column leaves its logical shape unchanged.
         nodes[1].client.scm(
-            f'(createcolumn (table "{DATABASE}" false "contact_route_probe" false) "n" "INT" (list) (list))')
+            f'(createcolumn (table "{DATABASE}" false "contact_route_probe" false nil) "n" "INT" (list) (list))')
         handover = json.loads(nodes[1].client.scm("(cluster_status true)"))
         if isinstance(handover, str):
             handover = json.loads(handover)
@@ -2619,8 +2797,6 @@ def run_cluster_suite(args, path, artifacts, journal):
         for index, node in enumerate(nodes):
             cleanup.callback(lambda node=node: node.kill() if node.process is not None else None)
             shutil.copytree(catalog.data_dir / "system", node.data_dir / "system", dirs_exist_ok=True)
-            (node.data_dir / database).symlink_to(shared, target_is_directory=True)
-            (node.data_dir / f"{database}.json").write_text(json.dumps({"backend": "filesystem"}))
             ram = config["coordinator_ram_limit_bytes"] if index == 0 else config["ram_limit_bytes"]
             fraction = config["coordinator_shard_ram_percent"] if index == 0 else config["shard_ram_percent"]
             (node.data_dir / "settings.json").write_text(json.dumps({
@@ -2652,6 +2828,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("suites", nargs="*", type=Path, help="ordinary YAML suites with metadata.cluster")
     parser.add_argument("--cluster-suites", action="store_true", help="discover every cluster YAML suite under tests/")
+    parser.add_argument("--suite-shard-index", type=int, default=0,
+                        help="zero-based partition of discovered cluster suites (default: 0)")
+    parser.add_argument("--suite-shard-count", type=int, default=1,
+                        help="partition discovered suites into this many complete-suite shards (default: 1)")
     parser.add_argument("--binary", type=Path, default=ROOT / "memcp")
     parser.add_argument("--artifacts", type=Path)
     parser.add_argument("--rounds", type=int, default=5)
@@ -2686,19 +2866,27 @@ def main():
     parser.add_argument("--storage-latency-ms", type=float, default=None, help="FakeRemote request latency in milliseconds")
     parser.add_argument("--storage-bandwidth-mbps", type=float, default=None, help="aggregate FakeRemote bandwidth per backend instance")
     args = parser.parse_args()
+    if args.suite_shard_count < 1 or not 0 <= args.suite_shard_index < args.suite_shard_count:
+        parser.error("suite shard count must be positive and index must be in [0, count)")
+    if not args.cluster_suites and (args.suite_shard_index != 0 or args.suite_shard_count != 1):
+        parser.error("suite sharding requires --cluster-suites discovery")
     cli_io = {key: ("FakeRemote" if key == "storage_backend" else 0) for key in IO_KEYS}
     cli_io.update({key: getattr(args, key) for key in IO_KEYS if getattr(args, key) is not None})
     try:
         validate_io_config(cli_io)
     except DrillFailure as error:
         parser.error(str(error))
+    discovered_suites = []
     if args.cluster_suites:
         if args.suites:
             parser.error("--cluster-suites discovers its suites; do not pass paths")
-        args.suites = [path for path in sorted((ROOT / "tests").rglob("*.yaml"))
-                       if suite_requires_cluster((yaml.safe_load(path.read_text()) or {}).get("metadata", {}))]
-        if not args.suites:
+        discovered_suites = discover_cluster_suites(ROOT / "tests")
+        if not discovered_suites:
             parser.error("no cluster suites found")
+        try:
+            args.suites = select_cluster_suite_shard(discovered_suites, args.suite_shard_index, args.suite_shard_count)
+        except DrillFailure as error:
+            parser.error(str(error))
     for path in args.suites:
         effective_cluster_config(args, path)
     if args.suites and any((args.cluster_only, args.remote_scans_only, args.cluster_inserts_only,
@@ -2727,6 +2915,14 @@ def main():
                 "timeout": args.timeout, "startup_timeout": args.startup_timeout,
                 "dedicated_replication_port": args.dedicated_replication_port,
                 "io_overrides": {key: getattr(args, key) for key in IO_KEYS}}]
+    if args.cluster_suites:
+        journal[0]["suite_selection"] = {
+            "index": args.suite_shard_index, "count": args.suite_shard_count,
+            "discovered": [str(path.relative_to(ROOT)) for path in discovered_suites],
+            "selected": [str(path.relative_to(ROOT)) for path in args.suites],
+        }
+    # Retain the selected coverage even if CI cancels a fixture mid-run.
+    write_manifest(artifacts / "manifest.json", args.seed, "running", journal)
     print(f"Replication cluster stress artifacts: {artifacts}\nSeed: {args.seed}", flush=True)
     try:
         if args.suites:

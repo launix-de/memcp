@@ -1,0 +1,282 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+# https://learn.microsoft.com/sql/t-sql/queries/select-over-clause-transact-sql
+# https://www.postgresql.org/docs/current/sql-syntax-lexical.html
+metadata:
+  syntax: tsql
+  isolated: true
+  description: Window input names retain frontend binding rules before physical key selection
+  requires_tds: true
+setup:
+- sql: DROP TABLE IF EXISTS window_case_entries
+- sql: CREATE TABLE window_case_entries(MDNr INT, ANNr INT, BeginValue INT)
+- sql: INSERT window_case_entries VALUES(1,7,10),(1,7,20),(2,8,30)
+cleanup:
+- sql: DROP TABLE IF EXISTS window_case_entries
+test_cases:
+- name: A case-insensitive partition binds the actual native column
+  tds:
+    statements:
+    - sql: SELECT mdnr AS account_id,Annr AS person_id,BeginValue AS stamp,ROW_NUMBER() OVER(PARTITION BY Mdnr,Annr ORDER BY BeginValue DESC) AS rn
+        FROM window_case_entries ORDER BY account_id,person_id,rn
+      expect:
+        rows: 3
+        data:
+        - account_id: 1
+          person_id: 7
+          stamp: 20
+          rn: 1
+        - account_id: 1
+          person_id: 7
+          stamp: 10
+          rn: 2
+        - account_id: 2
+          person_id: 8
+          stamp: 30
+          rn: 1
+- name: A derived window retains partition bindings through filtered exports
+  sql: SELECT MDNr AS account_id,ANNr AS person_id,BeginValue AS stamp FROM (SELECT mdnr,Annr,BeginValue,ROW_NUMBER() OVER(PARTITION BY Mdnr,Annr ORDER
+    BY BeginValue DESC) AS Row FROM window_case_entries) AS window_case_entries WHERE Row=1 ORDER BY account_id,person_id
+  expect:
+    rows: 2
+    data:
+    - account_id: 1
+      person_id: 7
+      stamp: 20
+    - account_id: 2
+      person_id: 8
+      stamp: 30
+- name: LAG binds case-insensitive window inputs to actual declarations
+  sql: SELECT mdnr AS account_id,Annr AS person_id,BeginValue AS stamp,LAG(beginvalue) OVER(PARTITION BY Mdnr,Annr ORDER BY BeginValue DESC) AS actual
+    FROM window_case_entries ORDER BY account_id,person_id,stamp DESC
+  expect:
+    rows: 3
+    data:
+    - account_id: 1
+      person_id: 7
+      stamp: 20
+      actual: null
+    - account_id: 1
+      person_id: 7
+      stamp: 10
+      actual: 20
+    - account_id: 2
+      person_id: 8
+      stamp: 30
+      actual: null
+- name: LEAD binds case-insensitive window inputs to actual declarations
+  sql: SELECT mdnr AS account_id,Annr AS person_id,BeginValue AS stamp,LEAD(beginvalue) OVER(PARTITION BY Mdnr,Annr ORDER BY BeginValue DESC) AS actual
+    FROM window_case_entries ORDER BY account_id,person_id,stamp DESC
+  expect:
+    rows: 3
+    data:
+    - account_id: 1
+      person_id: 7
+      stamp: 20
+      actual: 10
+    - account_id: 1
+      person_id: 7
+      stamp: 10
+      actual: null
+    - account_id: 2
+      person_id: 8
+      stamp: 30
+      actual: null
+- name: RANK binds case-insensitive window inputs to actual declarations
+  sql: SELECT mdnr AS account_id,Annr AS person_id,BeginValue AS stamp,RANK() OVER(PARTITION BY Mdnr,Annr ORDER BY BeginValue DESC) AS actual FROM
+    window_case_entries ORDER BY account_id,person_id,stamp DESC
+  expect:
+    rows: 3
+    data:
+    - account_id: 1
+      person_id: 7
+      stamp: 20
+      actual: 1
+    - account_id: 1
+      person_id: 7
+      stamp: 10
+      actual: 2
+    - account_id: 2
+      person_id: 8
+      stamp: 30
+      actual: 1
+- name: DENSE_RANK binds case-insensitive window inputs to actual declarations
+  sql: SELECT mdnr AS account_id,Annr AS person_id,BeginValue AS stamp,DENSE_RANK() OVER(PARTITION BY Mdnr,Annr ORDER BY BeginValue DESC) AS actual
+    FROM window_case_entries ORDER BY account_id,person_id,stamp DESC
+  expect:
+    rows: 3
+    data:
+    - account_id: 1
+      person_id: 7
+      stamp: 20
+      actual: 1
+    - account_id: 1
+      person_id: 7
+      stamp: 10
+      actual: 2
+    - account_id: 2
+      person_id: 8
+      stamp: 30
+      actual: 1
+- name: Ordered SUM retains its required running frame across bound partitions
+  sql: SELECT mdnr AS account_id,Annr AS person_id,BeginValue AS stamp,SUM(beginvalue) OVER(PARTITION BY Mdnr,Annr ORDER BY BeginValue DESC) AS actual
+    FROM window_case_entries ORDER BY account_id,person_id,stamp DESC
+  expect:
+    rows: 3
+    data:
+    - account_id: 1
+      person_id: 7
+      stamp: 20
+      actual: 20
+    - account_id: 1
+      person_id: 7
+      stamp: 10
+      actual: 30
+    - account_id: 2
+      person_id: 8
+      stamp: 30
+      actual: 30
+  noncritical: true
+- name: MySQL window coordinates use its case-insensitive column contract
+  syntax: mysql
+  sql: SELECT mdnr AS account_id,Annr AS person_id,BeginValue AS stamp,ROW_NUMBER() OVER(PARTITION BY Mdnr,Annr ORDER BY BeginValue DESC) AS rn FROM
+    window_case_entries ORDER BY account_id,person_id,rn
+  expect:
+    rows: 3
+    data:
+    - account_id: 1
+      person_id: 7
+      stamp: 20
+      rn: 1
+    - account_id: 1
+      person_id: 7
+      stamp: 10
+      rn: 2
+    - account_id: 2
+      person_id: 8
+      stamp: 30
+      rn: 1
+- name: PostgreSQL quoted window coordinates retain their exact spelling
+  syntax: psql
+  sql: SELECT "MDNr" AS account_id,"ANNr" AS person_id,"BeginValue" AS stamp,ROW_NUMBER() OVER(PARTITION BY "MDNr","ANNr" ORDER BY "BeginValue" DESC)
+    AS rn FROM window_case_entries ORDER BY account_id,person_id,rn
+  expect:
+    rows: 3
+    data:
+    - account_id: 1
+      person_id: 7
+      stamp: 20
+      rn: 1
+    - account_id: 1
+      person_id: 7
+      stamp: 10
+      rn: 2
+    - account_id: 2
+      person_id: 8
+      stamp: 30
+      rn: 1
+- name: PostgreSQL does not resolve a different quoted partition name
+  syntax: psql
+  sql: SELECT "MDNr" AS account_id,"ANNr" AS person_id,"BeginValue" AS stamp,ROW_NUMBER() OVER(PARTITION BY "Mdnr","ANNr" ORDER BY "BeginValue" DESC)
+    AS rn FROM window_case_entries ORDER BY account_id,person_id,rn
+  expect:
+    error: true
+- name: Window binding refuses an actually absent SQL column
+  sql: SELECT ROW_NUMBER() OVER(PARTITION BY missing_field ORDER BY BeginValue) FROM window_case_entries
+  expect:
+    error: true
+
+- name: Window argument partition and order bind every first expression
+  scm: "(begin\n  (define relation (make_query_block \"memcp-tests\" '()\n    (list\
+    \ \"Amount\" 1 \"Category\" 2 \"Stamp\" 3) true '() nil '() nil nil '() '() '()))\n\
+    \  (define source (list \"WindowScope\" \"memcp-tests\" relation false nil nil))\n\
+    \  (define column (lambda (name) (list (quote get_column) nil true name true)))\n\
+    \  (define window (list (quote window_func) \"SUM\" (list (column \"aMOUNT\"))\n\
+    \    (list (list (column \"cATEGORY\")) (list (list (column \"sTAMP\") <)))))\n\
+    \  (define query (make_query_block \"memcp-tests\" (list source)\n    (list \"\
+    observed\" window) true '() nil '() nil nil '() '() '()))\n  (define bound (cadr\
+    \ (qb_fields (bind_query_names query '()))))\n  (define coords (lambda (column)\
+    \ (list (nth column 1) (nth column 2) (nth column 3) (nth column 4))))\n  (list\
+    \ (coords (car (nth bound 2)))\n    (coords (car (car (nth bound 3))))\n    (coords\
+    \ (car (car (cadr (nth bound 3)))))\n    (expression_equal? (cadr (car (cadr (nth\
+    \ bound 3)))) <)))"
+  expect:
+    result:
+    - - WindowScope
+      - false
+      - Amount
+      - false
+    - - WindowScope
+      - false
+      - Category
+      - false
+    - - WindowScope
+      - false
+      - Stamp
+      - false
+    - true
+- name: Window binding refuses unknown first argument
+  scm: "(begin\n  (define relation (make_query_block \"memcp-tests\" '()\n    (list\
+    \ \"Amount\" 1 \"Category\" 2 \"Stamp\" 3) true '() nil '() nil nil '() '() '()))\n\
+    \  (define source (list \"WindowScope\" \"memcp-tests\" relation false nil nil))\n\
+    \  (define column (lambda (name) (list (quote get_column) nil true name true)))\n\
+    \  (define window (list (quote window_func) \"SUM\" (list (column \"AbsentAmount\"\
+    ))\n    (list '() '())))\n  (define query (make_query_block \"memcp-tests\" (list\
+    \ source)\n    (list \"observed\" window) true '() nil '() nil nil '() '() '()))\n\
+    \  (define bound (cadr (qb_fields (bind_query_names query '()))))\n  false)"
+  expect:
+    error: true
+    contains: "Column does not exist: AbsentAmount"
+- name: Window binding refuses unknown first partition
+  scm: "(begin\n  (define relation (make_query_block \"memcp-tests\" '()\n    (list\
+    \ \"Amount\" 1 \"Category\" 2 \"Stamp\" 3) true '() nil '() nil nil '() '() '()))\n\
+    \  (define source (list \"WindowScope\" \"memcp-tests\" relation false nil nil))\n\
+    \  (define column (lambda (name) (list (quote get_column) nil true name true)))\n\
+    \  (define window (list (quote window_func) \"SUM\" (list (column \"Amount\"))\n\
+    \    (list (list (column \"AbsentCategory\")) '())))\n  (define query (make_query_block\
+    \ \"memcp-tests\" (list source)\n    (list \"observed\" window) true '() nil '()\
+    \ nil nil '() '() '()))\n  (define bound (cadr (qb_fields (bind_query_names query\
+    \ '()))))\n  false)"
+  expect:
+    error: true
+    contains: "Column does not exist: AbsentCategory"
+- name: Window binding refuses unknown first order
+  scm: "(begin\n  (define relation (make_query_block \"memcp-tests\" '()\n    (list\
+    \ \"Amount\" 1 \"Category\" 2 \"Stamp\" 3) true '() nil '() nil nil '() '() '()))\n\
+    \  (define source (list \"WindowScope\" \"memcp-tests\" relation false nil nil))\n\
+    \  (define column (lambda (name) (list (quote get_column) nil true name true)))\n\
+    \  (define window (list (quote window_func) \"SUM\" (list (column \"Amount\"))\n\
+    \    (list '() (list (list (column \"AbsentStamp\") <)))))\n  (define query (make_query_block\
+    \ \"memcp-tests\" (list source)\n    (list \"observed\" window) true '() nil '()\
+    \ nil nil '() '() '()))\n  (define bound (cadr (qb_fields (bind_query_names query\
+    \ '()))))\n  false)"
+  expect:
+    error: true
+    contains: "Column does not exist: AbsentStamp"
+- name: Window binding refuses ambiguous first argument
+  scm: "(begin\n  (define relation (make_query_block \"memcp-tests\" '()\n    (list\
+    \ \"Amount\" 1 \"Category\" 2 \"Stamp\" 3) true '() nil '() nil nil '() '() '()))\n\
+    \  (define source (list \"WindowScope\" \"memcp-tests\" relation false nil nil))\n\
+    \  (define column (lambda (name) (list (quote get_column) nil true name true)))\n\
+    \  (define window (list (quote window_func) \"SUM\" (list (column \"Amount\"))\n\
+    \    (list '() '())))\n  (define query (make_query_block \"memcp-tests\" (list\
+    \ source (list \"OtherScope\" \"memcp-tests\" relation false nil nil))\n    (list\
+    \ \"observed\" window) true '() nil '() nil nil '() '() '()))\n  (define bound\
+    \ (cadr (qb_fields (bind_query_names query '()))))\n  false)"
+  expect:
+    error: true
+    contains: "ambiguous unqualified column: Amount"
+- name: Window binding retains quoted input data without interpreting column syntax
+  scm: "(begin\n  (define relation (make_query_block \"memcp-tests\" '()\n    (list\
+    \ \"Amount\" 1 \"Category\" 2 \"Stamp\" 3) true '() nil '() nil nil '() '() '()))\n\
+    \  (define source (list \"WindowScope\" \"memcp-tests\" relation false nil nil))\n\
+    \  (define column (lambda (name) (list (quote get_column) nil true name true)))\n\
+    \  (define window (list (quote window_func) \"SUM\" (list (list (quote quote)\
+    \ (list (quote get_column) nil true \"NotASQLReference\" true)))\n    (list '()\
+    \ '())))\n  (define query (make_query_block \"memcp-tests\" (list source)\n  \
+    \  (list \"observed\" window) true '() nil '() nil nil '() '() '()))\n  (define\
+    \ bound (cadr (qb_fields (bind_query_names query '()))))\n  (expression_equal?\
+    \ (car (nth bound 2)) (list (quote quote) (list (quote get_column) nil true \"\
+    NotASQLReference\" true))))"
+  expect:
+    result: true

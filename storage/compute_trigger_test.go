@@ -25,6 +25,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -83,7 +84,7 @@ func TestComputeProxyRestoresPersistedProcedures(t *testing.T) {
 				}
 				if strings.Contains(encoded, `"symbol":"table"`) {
 					call := proxy.computor.Proc().Body.Slice()[2].Slice()
-					if len(call) != 5 || call[2].Bool() || call[4].Bool() {
+					if len(call) != 6 || call[2].Bool() || call[4].Bool() || !call[5].IsNil() {
 						t.Fatal("historical computor did not migrate its native table call")
 					}
 				}
@@ -161,7 +162,7 @@ func nestedScanAst(schema, table, outerParam string) scm.Scmer {
 	return scm.NewSlice([]scm.Scmer{
 		scm.NewSymbol("scan"),
 		scm.NewSlice([]scm.Scmer{scm.NewSymbol("session"), scm.NewString("__memcp_tx")}),
-		scm.NewSlice([]scm.Scmer{scm.NewSymbol("table"), scm.NewString(schema), scm.NewBool(false), scm.NewString(table), scm.NewBool(false)}),
+		scm.NewSlice([]scm.Scmer{scm.NewSymbol("table"), scm.NewString(schema), scm.NewBool(false), scm.NewString(table), scm.NewBool(false), scm.NewNil()}),
 		scm.NewSlice([]scm.Scmer{scm.NewSymbol("quote"), newScanAccessSchema(scanAccessConsumerScan, nil, -1)}),
 		listAst(),
 		listAst(scm.NewString("ref_id")),
@@ -187,7 +188,7 @@ func TestExtractScanJoinInfoIncludesDynamicTablePlan(t *testing.T) {
 			scm.NewSymbol("table"),
 			scm.NewString("dynamic_dependency"), scm.NewBool(false),
 			scm.NewString("driver"), scm.NewBool(false),
-		}),
+			scm.NewNil()}),
 	})
 	computor := scm.NewSlice([]scm.Scmer{
 		scm.NewSymbol("scan"),
@@ -301,7 +302,7 @@ func TestLookupComputeTriggersInvalidateMatchingRows(t *testing.T) {
 	src.CreateColumn(nil, "val", "INT", nil, nil)
 
 	computorSource := `(lambda (ref_id)
-		(scan nil (table "tlookuptrigger" false "src" false)
+		(scan nil (table "tlookuptrigger" false "src" false nil)
 			'(369435906932736) '()
 			'("ref_id") (lambda (source_ref_id) (equal? source_ref_id (outer 1 ref_id)))
 			'("val") (lambda (acc val) val)
@@ -347,7 +348,7 @@ func TestQualifiedLookupComputeTriggerUsesPhysicalTargetColumn(t *testing.T) {
 	base.Insert([]string{"ref_id", "cached"}, [][]scm.Scmer{{scm.NewInt(7), scm.NewInt(0)}}, nil, scm.NewNil(), false, nil)
 
 	computorSource := `(lambda (base.ref_id)
-		(scan nil (table "tqualifiedlookuptrigger" false "src" false)
+		(scan nil (table "tqualifiedlookuptrigger" false "src" false nil)
 			'(369435906932736) '()
 			'("ref_id") (lambda (source_ref_id) (equal? source_ref_id (outer 1 base.ref_id)))
 			'("val") (lambda (acc val) val)
@@ -374,7 +375,7 @@ func TestQualifiedLookupComputeTriggerUsesPhysicalTargetColumn(t *testing.T) {
 
 func TestExtractScanJoinInfoUsesCompiledAccessWhenResidualIsEmpty(t *testing.T) {
 	source := `(lambda (ref_id)
-		(scan nil (table "tcompileddependency" false "src" false)
+		(scan nil (table "tcompileddependency" false "src" false nil)
 			'()
 			(list ref_id)
 			'() (lambda () true)
@@ -401,7 +402,7 @@ func TestExplicitReadDependenciesSurvivePrunedFilters(t *testing.T) {
 		for _, dynamicValues := range []bool{false, true} {
 			t.Run(fmt.Sprintf("residual=%t/dynamic_values=%t", residual, dynamicValues), func(t *testing.T) {
 				computor := scm.Read(t.Name(), `(lambda (ref_id)
-					(scan nil (table "tcompileddependency" false "src" false)
+					(scan nil (table "tcompileddependency" false "src" false nil)
 						'() (list ref_id 1)
 						'() (lambda () true)
 						'("value") (lambda (acc value) value)
@@ -543,7 +544,7 @@ func TestRestoredComputeDependencyTriggersRefreshGuards(t *testing.T) {
 			src.mu.Unlock()
 			// Exercise lazy compilation too: cached native/vector code from the
 			// restored body must not survive replacement of its scalar procedure.
-			src.GetTriggers(AfterUpdate)
+			src.GetTriggers(AfterUpdate, nil, nativeAllTriggers, nil)
 			before := make([]string, len(src.Triggers))
 			for i, tr := range src.Triggers {
 				before[i] = tr.Name
@@ -574,8 +575,8 @@ func TestRestoredComputeDependencyTriggersRefreshGuards(t *testing.T) {
 			}
 			parsedBody := stripSourceInfo(scm.Read(t.Name(), plan, true)).Slice()
 			guard := scm.Eval(lambdaAst([]string{"OLD", "NEW"}, parsedBody[1]), &scm.Globalenv)
-			oldRow := src.rowToDict(dataset{scm.NewInt(7), scm.NewInt(10), scm.NewInt(1)})
-			newRow := src.rowToDict(dataset{scm.NewInt(7), scm.NewInt(10), scm.NewInt(0)})
+			oldRow := src.rowToDict(dataset{scm.NewInt(7), scm.NewInt(10), scm.NewInt(1)}, nil)
+			newRow := src.rowToDict(dataset{scm.NewInt(7), scm.NewInt(10), scm.NewInt(0)}, nil)
 			if !scm.ToBool(scm.Apply(guard, oldRow, newRow)) {
 				t.Fatal("updated guard suppressed an allowed-only mutation")
 			}
@@ -614,7 +615,7 @@ func TestLookupInvalidationIncludesComputedDeltaRows(t *testing.T) {
 		scm.Apply(args[1])
 		return args[0]
 	})
-	mr := shard.OpenMapReducer([]string{"$invalidate:cached"}, mapReduceFn, false, 0, nil, nil)
+	mr := shard.OpenMapReducer([]string{"$invalidate:cached"}, mapReduceFn, false, 0, nil, nil, shard.t.bindColumnInput(nil))
 	mr.processDeltaBlock(scm.NewNil(), []uint32{1})
 	mr.FlushSideEffects()
 
@@ -923,7 +924,7 @@ func TestOrderedKeysetScanRetainsTargetAndProducerDependencies(t *testing.T) {
 	if !found {
 		t.Fatalf("ordered keyset lost prefix dependency: %#v", refs[0])
 	}
-	if findScanNode(target, "keys", "items") == nil || !containsScan(target) {
+	if findScanNode(target, tableRef{schema: "keys", table: "items"}) == nil || !containsScan(target) {
 		t.Fatal("ordered keyset was not recognized as a scan")
 	}
 }
@@ -1178,6 +1179,9 @@ func TestCompactNativeDateFrame(t *testing.T) {
 			t.Fatal("mixed scalar reader consumed the enclosing trailer")
 		}
 	}
+	var mixedRestored storageSCMERExact
+	mixedRestored.Deserialize(bytes.NewReader(saved.Bytes()[1:]))
+	assertMixedTextScalarReaders(t, &mixedRestored, []scm.Scmer{values[0], scm.NewInt(7)})
 }
 
 func TestCompactNativeDateReaders(t *testing.T) {
@@ -1450,4 +1454,61 @@ func TestNativeDateBulkReads(t *testing.T) {
 		column.GetValueRange(count, 0, nil, 0)
 		column.GetValueMulti(nil, nil, 0)
 	}
+}
+
+// Actual non-additive computed values and native inserts exercise the reverse scan;
+// no test-side invalidator or key equality duplicates the maintenance program.
+func TestCompiledNullSafeDependencyRepairsNullableAndZeroPartitions(t *testing.T) {
+	source := setupScanParallelTestTable(t, "nullable_dependency")
+	source.CreateColumn(nil, "k", "INT", nil, nil)
+	source.CreateColumn(nil, "value", "INT", nil, nil)
+	target, _ := CreateTable(nil, source.schema.Name, ".nullable_lookup", Memory, false)
+	target.CreateColumn(nil, "k", "INT", nil, nil)
+	target.CreateColumn(nil, "cached", "INT", nil, nil)
+	source.Insert([]string{"id", "k", "value"}, [][]scm.Scmer{
+		{scm.NewInt(1), scm.NewNil(), scm.NewInt(10)}, {scm.NewInt(2), scm.NewNil(), scm.NewInt(20)},
+		{scm.NewInt(3), scm.NewInt(0), scm.NewInt(4)}, {scm.NewInt(4), scm.NewInt(1), scm.NewInt(12)},
+	}, nil, scm.NewNil(), false, nil)
+	target.Insert([]string{"k"}, [][]scm.Scmer{{scm.NewNil()}, {scm.NewInt(0)}, {scm.NewInt(1)}}, nil, scm.NewNil(), false, nil)
+	computor := scm.Read(t.Name(), fmt.Sprintf(`(lambda (k)
+		(scan nil (table %q false %q false nil) '() (list k)
+			'() (lambda () true) '("value") (lambda (acc value) (if (or (nil? acc) (< value acc)) value acc))
+			nil (lambda (left right) (if (nil? left) right (nil? right) left (< left right) left right)) false))`, source.schema.Name, source.Name), true)
+	scan := stripSourceInfo(stripSourceInfo(computor).Slice()[2]).Slice()
+	scan[3] = scm.NewSlice([]scm.Scmer{scm.NewSymbol("quote"), scm.NewSlice([]scm.Scmer{
+		newScanAccessHeader(1, scanAccessConsumerScan, 0, -1),
+		newScanBoundarySpec("k", EqualMatcher, 0, 0, true, true, "", true, -1, nil, nil, "", true),
+	})})
+	compiled := scm.Eval(scm.Optimize(computor, &scm.Globalenv, nil), &scm.Globalenv)
+	target.ComputeColumn(nil, "cached", []string{"k"}, compiled, nil, scm.NewNil())
+	check := func(want map[string]scm.Scmer) {
+		t.Helper()
+		got := make(map[string]scm.Scmer)
+		var mu sync.Mutex
+		target.scan(nil, newScanAccessSchema(scanAccessConsumerScan, nil, -1), nil, nil,
+			scm.NewFunc(func(...scm.Scmer) scm.Scmer { return scm.NewBool(true) }), []string{"k", "cached"},
+			scm.NewFunc(func(args ...scm.Scmer) scm.Scmer {
+				key := "NULL"
+				if !args[1].IsNil() {
+					key = fmt.Sprint(args[1].Int())
+				}
+				mu.Lock()
+				got[key] = args[2]
+				mu.Unlock()
+				return scm.NewNil()
+			}), scm.NewNil(), scm.NewFunc(func(...scm.Scmer) scm.Scmer { return scm.NewNil() }), false)
+		if len(got) != len(want) {
+			t.Fatalf("got complete keys %v, want %v", got, want)
+		}
+		for key, value := range want {
+			if actual, exists := got[key]; !exists || actual.IsNil() != value.IsNil() || !scm.Equal(actual, value) {
+				t.Fatalf("got values %v, want %v", got, want)
+			}
+		}
+	}
+	check(map[string]scm.Scmer{"NULL": scm.NewInt(10), "0": scm.NewInt(4), "1": scm.NewInt(12)})
+	source.Insert([]string{"id", "k", "value"}, [][]scm.Scmer{{scm.NewInt(5), scm.NewNil(), scm.NewInt(4)}}, nil, scm.NewNil(), false, nil)
+	check(map[string]scm.Scmer{"NULL": scm.NewInt(4), "0": scm.NewInt(4), "1": scm.NewInt(12)})
+	source.Insert([]string{"id", "k", "value"}, [][]scm.Scmer{{scm.NewInt(6), scm.NewInt(0), scm.NewInt(2)}}, nil, scm.NewNil(), false, nil)
+	check(map[string]scm.Scmer{"NULL": scm.NewInt(4), "0": scm.NewInt(2), "1": scm.NewInt(12)})
 }

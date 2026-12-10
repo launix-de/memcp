@@ -1,0 +1,173 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Qualified CREATE targets survive parser child boundaries and preserve independent database rows
+setup:
+- sql: CREATE DATABASE qualified_create_left
+- sql: CREATE DATABASE qualified_create_right
+- sql: CREATE TABLE qualified_create_shadow(id INT PRIMARY KEY,payload TEXT)
+- sql: INSERT INTO qualified_create_shadow VALUES(90,'default')
+cleanup:
+- sql: DROP DATABASE IF EXISTS qualified_create_left
+- sql: DROP DATABASE IF EXISTS qualified_create_right
+- sql: DROP TABLE IF EXISTS qualified_create_shadow
+- sql: DROP TABLE IF EXISTS qualified_create_rows
+- sql: DROP TABLE IF EXISTS qualified_create_missing
+test_cases:
+- name: A qualified CREATE publishes columns in its requested database
+  sql: CREATE TABLE qualified_create_left.qualified_create_rows(id INT PRIMARY KEY,payload TEXT)
+  max_time: 5
+- name: Native metadata identifies the target without a default or sibling table
+  scm: |-
+    (list
+      (map (show (table "qualified_create_left" false "qualified_create_rows" false nil) "columns" nil) (lambda (column) (column "Field")))
+      (nil? (table "memcp-tests" false "qualified_create_rows" false nil))
+      (nil? (table "qualified_create_right" false "qualified_create_rows" false nil)))
+  max_time: 5
+  expect:
+    result:
+    - - id
+      - payload
+    - true
+    - true
+- name: Implicit INSERT columns use the qualified CREATE declarations
+  sql: INSERT INTO qualified_create_left.qualified_create_rows VALUES(1,'left'),(2,NULL)
+  max_time: 5
+- name: The qualified table retains complete null and nonnull rows
+  sql: SELECT id,payload FROM qualified_create_left.qualified_create_rows ORDER BY id
+  max_time: 5
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      payload: left
+    - id: 2
+      payload: null
+- name: Another database can own the same table leaf name
+  sql: CREATE TABLE qualified_create_right.qualified_create_rows(id INT PRIMARY KEY,payload TEXT)
+  max_time: 5
+- name: The sibling accepts its own complete implicit rows
+  sql: INSERT INTO qualified_create_right.qualified_create_rows VALUES(10,'right'),(11,'other')
+  max_time: 5
+- name: The sibling publishes only its own rows
+  sql: SELECT id,payload FROM qualified_create_right.qualified_create_rows ORDER BY id
+  max_time: 5
+  expect:
+    rows: 2
+    data:
+    - id: 10
+      payload: right
+    - id: 11
+      payload: other
+- name: A qualified mutation changes only its actual target
+  sql: UPDATE qualified_create_left.qualified_create_rows SET payload='changed' WHERE id=1
+  max_time: 5
+- name: Every left row survives the qualified mutation
+  sql: SELECT id,payload FROM qualified_create_left.qualified_create_rows ORDER BY id
+  max_time: 5
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      payload: changed
+    - id: 2
+      payload: null
+- name: The sibling rows are unaffected by the left mutation
+  sql: SELECT id,payload FROM qualified_create_right.qualified_create_rows ORDER BY id
+  max_time: 5
+  expect:
+    rows: 2
+    data:
+    - id: 10
+      payload: right
+    - id: 11
+      payload: other
+- name: An existing unqualified leaf does not collide with qualified CREATE
+  sql: CREATE TABLE qualified_create_left.qualified_create_shadow(id INT PRIMARY KEY,payload TEXT)
+  max_time: 5
+- name: The qualified shadow owns its inserted row
+  sql: INSERT INTO qualified_create_left.qualified_create_shadow VALUES(7,'qualified')
+  max_time: 5
+- name: The qualified shadow returns its own complete row
+  sql: SELECT id,payload FROM qualified_create_left.qualified_create_shadow ORDER BY id
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - id: 7
+      payload: qualified
+- name: The original unqualified table remains in the current database
+  sql: SELECT id,payload FROM qualified_create_shadow ORDER BY id
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - id: 90
+      payload: default
+- name: IF NOT EXISTS checks the qualified target and preserves its declaration
+  sql: CREATE TABLE IF NOT EXISTS qualified_create_left.qualified_create_rows(unrelated TEXT)
+  max_time: 5
+- name: The retained qualified declaration still accepts a complete implicit row
+  sql: INSERT INTO qualified_create_left.qualified_create_rows VALUES(3,'later')
+  max_time: 5
+- name: All rows remain after qualified IF NOT EXISTS
+  sql: SELECT id,payload FROM qualified_create_left.qualified_create_rows ORDER BY id
+  max_time: 5
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      payload: changed
+    - id: 2
+      payload: null
+    - id: 3
+      payload: later
+- name: Duplicate qualified CREATE refuses its actual existing target
+  sql: CREATE TABLE qualified_create_left.qualified_create_rows(id INT)
+  max_time: 5
+  expect:
+    error: true
+- name: A missing qualifier does not fall back to the current database
+  sql: CREATE TABLE qualified_create_absent.qualified_create_missing(id INT)
+  max_time: 5
+  expect:
+    error: true
+- name: Failed and successful qualified CREATE never publish a fallback table
+  scm: |-
+    (list
+      (nil? (table "memcp-tests" false "qualified_create_rows" false nil))
+      (nil? (table "memcp-tests" false "qualified_create_missing" false nil))
+      (map (show (table "qualified_create_left" false "qualified_create_rows" false nil) "columns" nil) (lambda (column) (column "Field"))))
+  max_time: 5
+  expect:
+    result:
+    - true
+    - true
+    - - id
+      - payload
+- name: Qualified DROP removes only the selected database table
+  sql: DROP TABLE qualified_create_left.qualified_create_rows
+  max_time: 5
+- name: The dropped target is no longer queryable
+  sql: SELECT id,payload FROM qualified_create_left.qualified_create_rows
+  max_time: 5
+  expect:
+    error: true
+- name: A same-named sibling survives qualified DROP
+  sql: SELECT id,payload FROM qualified_create_right.qualified_create_rows ORDER BY id
+  max_time: 5
+  expect:
+    rows: 2
+    data:
+    - id: 10
+      payload: right
+    - id: 11
+      payload: other
+- name: The unqualified table survives all qualified drops
+  sql: SELECT id,payload FROM qualified_create_shadow ORDER BY id
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - id: 90
+      payload: default

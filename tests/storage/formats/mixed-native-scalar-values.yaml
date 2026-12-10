@@ -1,0 +1,178 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  description: Already admitted native mixed scalar values retain identity through text compression choices,
+    rebuild and restart
+setup:
+- sql: DROP TABLE IF EXISTS mixed_native_scalar_values
+- sql: CREATE TABLE mixed_native_scalar_values(id INT PRIMARY KEY,v TEXT) ENGINE=safe
+- scm: |-
+    (insert (table "memcp-tests" false "mixed_native_scalar_values" false nil)
+     (list "id" "v")
+     (list (list 1 "03") (list 2 3) (list 3 3.25) (list 4 "3.25")
+           (list 5 true) (list 6 false) (list 7 nil) (list 8 "K")
+           (list 9 "false") (list 10 "")))
+test_cases:
+- name: Native mixed values are intact before rebuild
+  sql: SELECT id,v FROM mixed_native_scalar_values ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 10
+    data: &id001
+    - &id002
+      id: 1
+      v: '03'
+    - &id003
+      id: 2
+      v: 3
+    - &id004
+      id: 3
+      v: 3.25
+    - &id005
+      id: 4
+      v: '3.25'
+    - &id006
+      id: 5
+      v: true
+    - &id007
+      id: 6
+      v: false
+    - &id008
+      id: 7
+      v: null
+    - &id009
+      id: 8
+      v: K
+    - &id010
+      id: 9
+      v: 'false'
+    - &id011
+      id: 10
+      v: ''
+- name: Actual rebuild preserves the complete native mixed scalar rows
+  sql: SELECT id,v FROM mixed_native_scalar_values ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 10
+    data: *id001
+  setup:
+  - scm: (rebuild (table "memcp-tests" false "mixed_native_scalar_values" false nil) true false nil true)
+- name: Restart the completed native mixed scalar column
+  sql: SHUTDOWN
+  restart_timeout: 30
+  critical: true
+  max_time: 5
+  expect:
+    rows: 0
+- name: Restart retains exact native mixed scalar values
+  sql: SELECT id,v FROM mixed_native_scalar_values ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 10
+    data: *id001
+- name: New native delta retains its value beside compressed MAIN
+  sql: SELECT id,v FROM mixed_native_scalar_values ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 11
+    data:
+    - *id002
+    - *id003
+    - *id004
+    - *id005
+    - *id006
+    - *id007
+    - *id008
+    - *id009
+    - *id010
+    - *id011
+    - id: 11
+      v: true
+  setup:
+  - scm: (insert (table "memcp-tests" false "mixed_native_scalar_values" false nil) (list "id" "v") (list
+      (list 11 true)))
+- name: Second actual rebuild retains MAIN plus delta values
+  sql: SELECT id,v FROM mixed_native_scalar_values ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 11
+    data:
+    - *id002
+    - *id003
+    - *id004
+    - *id005
+    - *id006
+    - *id007
+    - *id008
+    - *id009
+    - *id010
+    - *id011
+    - id: 11
+      v: true
+  setup:
+  - scm: (rebuild (table "memcp-tests" false "mixed_native_scalar_values" false nil) true false nil true)
+- name: Current Float column records preserve type zero and nonfinite values
+  critical: true
+  max_time: 5
+  setup:
+  - sql: DROP TABLE IF EXISTS candidate_scalar_record_values
+  scm: "/* Copyright (C) 2026 Carl-Philip Hänsch\nSPDX-License-Identifier: GPL-3.0-or-later */\n(begin\n\
+    \t/* Candidate-only native scalar fixture. SLOPPY keeps this test scoped to\n\tcolumn-frame persistence;\
+    \ it does not claim a new WAL/document Float codec.\n\tRebuild is mandatory before the runner's real\
+    \ checkpoint/restart. */\n\t(createtable \"memcp-tests\" \"candidate_scalar_record_values\"\n\t\t\
+    (list (list \"column\" \"id\" \"INT\" (list) (list))\n\t\t\t(list \"column\" \"v\" \"TEXT\" (list)\
+    \ (list)))\n\t\t(list \"engine\" \"sloppy\") false nil)\n\t(define target (table \"memcp-tests\" false\
+    \ \"candidate_scalar_record_values\" false nil))\n\t(insert target (list \"id\" \"v\") (list\n\t\t\
+    (list 1 (float 1)) (list 2 1) (list 3 \"1\") (list 4 -0.0) (list 5 (float 0))\n\t\t(list 6 (simplify\
+    \ \"NaN\")) (list 7 (simplify \"+Inf\")) (list 8 (simplify \"-Inf\"))\n\t\t(list 9 true) (list 10\
+    \ nil) (list 11 \"NaN\")))\n\t(rebuild target true false nil true)\n\t(define observed (newsession))\n\
+    \t(define count_rows (scan nil target (list) (list) (list) (lambda () true) (list \"id\" \"v\")\n\t\
+    \t(lambda (n id value) (begin\n\t\t\t(observed (string id) (list (string value) (int? value) (number?\
+    \ value) (nil? value)\n\t\t\t\t(string? value) (expression_equal? value true)))\n\t\t\t(+ n 1))) 0\
+    \ +))\n\t(define actual (map (produceN 11) (lambda (index) (observed (string (+ index 1))))))\n\t\
+    (define expected (list\n\t\t(list \"1\" false true false false false) (list \"1\" true true false\
+    \ false false) (list \"1\" false false false true false)\n\t\t(list \"-0\" false true false false\
+    \ false) (list \"0\" false true false false false) (list \"NaN\" false true false false false)\n\t\
+    \t(list \"+Inf\" false true false false false) (list \"-Inf\" false true false false false)\n\t\t\
+    (list \"true\" false false false false true) (list \"nil\" false false true false false) (list \"\
+    NaN\" false false false true false)))\n\t(if (and (equal? count_rows 11) (equal? (json_encode actual)\
+    \ (json_encode expected))) true\n\t\t(error (concat \"candidate scalar Float record mismatch: \" (json_encode\
+    \ actual)))))\n"
+  expect:
+    result: true
+- name: Restart actual current Float column records
+  sql: SHUTDOWN
+  restart_timeout: 30
+  critical: true
+  max_time: 5
+  expect:
+    rows: 0
+- name: Cold current Float records retain all eleven native value identities
+  scm: "/* Copyright (C) 2026 Carl-Philip Hänsch\nSPDX-License-Identifier: GPL-3.0-or-later */\n(begin\n\
+    \t/* Cold/read-only: no creation, rebuild, recapture or format repair here. */\n\t(define target (table\
+    \ \"memcp-tests\" false \"candidate_scalar_record_values\" false nil))\n\t(define observed (newsession))\n\
+    \t(define count_rows (scan nil target (list) (list) (list) (lambda () true) (list \"id\" \"v\")\n\t\
+    \t(lambda (n id value) (begin\n\t\t\t(observed (string id) (list (string value) (int? value) (number?\
+    \ value) (nil? value)\n\t\t\t\t(string? value) (expression_equal? value true)))\n\t\t\t(+ n 1))) 0\
+    \ +))\n\t(define actual (map (produceN 11) (lambda (index) (observed (string (+ index 1))))))\n\t\
+    (define expected (list\n\t\t(list \"1\" false true false false false) (list \"1\" true true false\
+    \ false false) (list \"1\" false false false true false)\n\t\t(list \"-0\" false true false false\
+    \ false) (list \"0\" false true false false false) (list \"NaN\" false true false false false)\n\t\
+    \t(list \"+Inf\" false true false false false) (list \"-Inf\" false true false false false)\n\t\t\
+    (list \"true\" false false false false true) (list \"nil\" false false true false false) (list \"\
+    NaN\" false false false true false)))\n\t(if (and (equal? count_rows 11) (equal? (json_encode actual)\
+    \ (json_encode expected))) true\n\t\t(error (concat \"candidate scalar Float record mismatch: \" (json_encode\
+    \ actual)))))\n"
+  critical: true
+  max_time: 5
+  expect:
+    result: true
+cleanup:
+- sql: DROP TABLE IF EXISTS mixed_native_scalar_values
+- sql: DROP TABLE IF EXISTS candidate_scalar_record_values

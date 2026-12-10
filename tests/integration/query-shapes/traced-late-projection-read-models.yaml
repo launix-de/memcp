@@ -14,1146 +14,867 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 metadata:
-  version: "1.0"
-  description: "Trace-derived late projection and composed read-model contracts"
+  version: '1.0'
+  description: Trace-derived late projection and composed read-model contracts
   isolated: true
-
 setup:
-  - sql: "DROP TABLE IF EXISTS trace_case_item"
-  - sql: "DROP TABLE IF EXISTS trace_lazy_error"
-  - sql: "DROP TABLE IF EXISTS trace_lazy_source"
-  - sql: "DROP TABLE IF EXISTS trace_lazy_driver"
-  - sql: "DROP TABLE IF EXISTS trace_actor"
-  - sql: "DROP TABLE IF EXISTS trace_lookup_many"
-  - sql: "DROP TABLE IF EXISTS trace_lookup"
-  - sql: "DROP TABLE IF EXISTS trace_page"
-  - sql: "DROP TABLE IF EXISTS trace_config"
-  - sql: "DROP TABLE IF EXISTS trace_doc"
-  - sql: "DROP TABLE IF EXISTS trace_revision"
-  - sql: "DROP TABLE IF EXISTS trace_file"
-  - sql: "DROP TABLE IF EXISTS trace_profile"
-  - sql: "DROP TABLE IF EXISTS trace_metric"
-  - sql: "DROP TABLE IF EXISTS trace_wide_prop"
-  - sql: "DROP TABLE IF EXISTS trace_wide_parent"
-  - sql: "DROP TABLE IF EXISTS trace_wide_assignment"
-  - sql: |
-      CREATE TABLE trace_page (
-        id INT PRIMARY KEY,
-        lookup_id INT,
-        archived BOOL
-      )
-  - sql: |
-      CREATE TABLE trace_lookup (
-        id INT PRIMARY KEY,
-        label VARCHAR(40),
-        amount INT
-      )
-  - sql: |
-      CREATE TABLE trace_lookup_many (
-        id INT PRIMARY KEY,
-        lookup_id INT,
-        amount INT
-      )
-  - sql: |
-      CREATE TABLE trace_actor (
-        id INT,
-        enabled BOOL
-      )
-  - sql: "INSERT INTO trace_page (id, lookup_id, archived) VALUES (1, 10, FALSE), (2, 20, FALSE), (3, 10, TRUE)"
-  - sql: "INSERT INTO trace_lookup (id, label, amount) VALUES (10, 'first', 4), (20, 'second', 7)"
-  - sql: "INSERT INTO trace_lookup_many (id, lookup_id, amount) VALUES (1, 10, 3), (2, 10, 5), (3, 20, 11)"
-  - sql: "INSERT INTO trace_actor (id, enabled) VALUES (10, TRUE), (20, FALSE)"
-  - sql: |
-      CREATE TABLE trace_lazy_driver (
-        id INT PRIMARY KEY,
-        group_id INT,
-        use_extra BOOL
-      )
-  - sql: |
-      CREATE TABLE trace_lazy_source (
-        id INT PRIMARY KEY,
-        group_id INT,
-        amount INT
-      )
-  - sql: |
-      CREATE TABLE trace_lazy_error (
-        id INT PRIMARY KEY,
-        source_id INT
-      )
-  - sql: |
-      CREATE TABLE trace_case_item (
-        id INT PRIMARY KEY,
-        lookup_id INT,
-        tag VARCHAR(16) COLLATE utf8mb4_bin
-      )
-  - sql: "INSERT INTO trace_lazy_driver (id, group_id, use_extra) VALUES (1, 10, FALSE), (2, 20, FALSE)"
-  - sql: "INSERT INTO trace_lazy_source (id, group_id, amount) VALUES (1, 10, 3), (2, 10, 5), (3, 20, 11)"
-  - sql: "INSERT INTO trace_lazy_error (id, source_id) VALUES (1, 1), (2, 1)"
-  - sql: "INSERT INTO trace_case_item (id, lookup_id, tag) VALUES (1, 10, 'Upper'), (2, 10, 'Upper'), (3, 10, 'upper')"
-  - sql: |
-      CREATE TABLE trace_profile (
-        id INT PRIMARY KEY
-      )
-  - sql: |
-      CREATE TABLE trace_metric (
-        id INT PRIMARY KEY,
-        profile_id INT,
-        valid_from INT,
-        value_a INT,
-        value_b INT,
-        value_c INT,
-        value_d INT,
-        value_e INT,
-        value_f INT,
-        value_g INT,
-        value_h INT
-      )
-  - sql: |
-      CREATE TABLE trace_wide_parent (
-        id INT PRIMARY KEY,
-        owner_id INT,
-        is_public BOOL,
-        team_id INT
-      )
-  - sql: |
-      CREATE TABLE trace_wide_assignment (
-        id INT PRIMARY KEY,
-        team_id INT,
-        member_id INT
-      )
-  - sql: |
-      CREATE TABLE trace_wide_prop (
-        id INT PRIMARY KEY,
-        parent_id INT,
-        archived BOOL
-      )
-  - sql: "INSERT INTO trace_profile (id) VALUES (1)"
-  - sql: "INSERT INTO trace_metric (id, profile_id, valid_from, value_a, value_b, value_c, value_d, value_e, value_f, value_g, value_h) VALUES (1, 1, 1, 10, 20, 30, 40, 50, 60, 70, 80)"
-  - sql: "INSERT INTO trace_metric SELECT id + 1, profile_id, valid_from + 1, value_a + 1, value_b + 1, value_c + 1, value_d + 1, value_e + 1, value_f + 1, value_g + 1, value_h + 1 FROM trace_metric"
-  - sql: "INSERT INTO trace_metric SELECT id + 2, profile_id, valid_from + 2, value_a + 2, value_b + 2, value_c + 2, value_d + 2, value_e + 2, value_f + 2, value_g + 2, value_h + 2 FROM trace_metric"
-  - sql: "INSERT INTO trace_metric SELECT id + 4, profile_id, valid_from + 4, value_a + 4, value_b + 4, value_c + 4, value_d + 4, value_e + 4, value_f + 4, value_g + 4, value_h + 4 FROM trace_metric"
-  - sql: "INSERT INTO trace_metric SELECT id + 8, profile_id, valid_from + 8, value_a + 8, value_b + 8, value_c + 8, value_d + 8, value_e + 8, value_f + 8, value_g + 8, value_h + 8 FROM trace_metric"
-  - sql: "INSERT INTO trace_metric SELECT id + 16, profile_id, valid_from + 16, value_a + 16, value_b + 16, value_c + 16, value_d + 16, value_e + 16, value_f + 16, value_g + 16, value_h + 16 FROM trace_metric"
-  - sql: "INSERT INTO trace_metric SELECT id + 32, profile_id, valid_from + 32, value_a + 32, value_b + 32, value_c + 32, value_d + 32, value_e + 32, value_f + 32, value_g + 32, value_h + 32 FROM trace_metric"
-  - sql: "INSERT INTO trace_metric SELECT id + 64, profile_id, valid_from + 64, value_a + 64, value_b + 64, value_c + 64, value_d + 64, value_e + 64, value_f + 64, value_g + 64, value_h + 64 FROM trace_metric"
-  - sql: "INSERT INTO trace_metric SELECT id + 128, profile_id, valid_from + 128, value_a + 128, value_b + 128, value_c + 128, value_d + 128, value_e + 128, value_f + 128, value_g + 128, value_h + 128 FROM trace_metric"
-  - sql: "INSERT INTO trace_metric SELECT id + 256, profile_id, valid_from + 256, value_a + 256, value_b + 256, value_c + 256, value_d + 256, value_e + 256, value_f + 256, value_g + 256, value_h + 256 FROM trace_metric"
-  - sql: "INSERT INTO trace_metric SELECT id + 512, profile_id, valid_from + 512, value_a + 512, value_b + 512, value_c + 512, value_d + 512, value_e + 512, value_f + 512, value_g + 512, value_h + 512 FROM trace_metric"
-  - sql: "INSERT INTO trace_metric SELECT id + 1024, profile_id, valid_from + 1024, value_a + 1024, value_b + 1024, value_c + 1024, value_d + 1024, value_e + 1024, value_f + 1024, value_g + 1024, value_h + 1024 FROM trace_metric"
-  - sql: "INSERT INTO trace_wide_parent (id, owner_id, is_public, team_id) VALUES (1, 7, FALSE, 10), (2, 8, TRUE, 20)"
-  - sql: "INSERT INTO trace_wide_assignment (id, team_id, member_id) VALUES (1, 10, 7), (2, 20, 9)"
-  - sql: "INSERT INTO trace_wide_prop (id, parent_id, archived) VALUES (1, 1, FALSE)"
-  - sql: "INSERT INTO trace_wide_prop SELECT id + 1, CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, FALSE FROM trace_wide_prop"
-  - sql: "INSERT INTO trace_wide_prop SELECT id + 2, CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, FALSE FROM trace_wide_prop"
-  - sql: "INSERT INTO trace_wide_prop SELECT id + 4, CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, FALSE FROM trace_wide_prop"
-  - sql: "INSERT INTO trace_wide_prop SELECT id + 8, CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, FALSE FROM trace_wide_prop"
-  - sql: "INSERT INTO trace_wide_prop SELECT id + 16, CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, FALSE FROM trace_wide_prop"
-  - sql: "INSERT INTO trace_wide_prop SELECT id + 32, CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, FALSE FROM trace_wide_prop"
-  - sql: "INSERT INTO trace_wide_prop SELECT id + 64, CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, FALSE FROM trace_wide_prop"
-  - sql: "INSERT INTO trace_wide_prop SELECT id + 128, CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, FALSE FROM trace_wide_prop"
-  - sql: "INSERT INTO trace_wide_prop SELECT id + 256, CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, FALSE FROM trace_wide_prop"
-  - sql: "INSERT INTO trace_wide_prop SELECT id + 512, CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, FALSE FROM trace_wide_prop"
-  - sql: |
-      CREATE TABLE trace_config (
-        id INT PRIMARY KEY,
-        default_type INT
-      )
-  - sql: |
-      CREATE TABLE trace_doc (
-        id INT PRIMARY KEY,
-        type INT,
-        archived BOOL,
-        parent INT
-      )
-  - sql: |
-      CREATE TABLE trace_revision (
-        id INT PRIMARY KEY,
-        doc_id INT,
-        file_id INT,
-        created INT
-      )
-  - sql: |
-      CREATE TABLE trace_file (
-        id INT PRIMARY KEY,
-        filename VARCHAR(64),
-        mime VARCHAR(64)
-      )
-  - sql: "INSERT INTO trace_config (id, default_type) VALUES (1, 10)"
-  - sql: "INSERT INTO trace_file (id, filename, mime) VALUES (1, 'one.txt', 'text/plain'), (2, 'two.pdf', 'application/pdf')"
-  - sql: "INSERT INTO trace_doc (id, type, archived, parent) VALUES (1, 10, FALSE, NULL)"
-  - sql: "INSERT INTO trace_doc SELECT id + 1, CASE WHEN id % 2 = 0 THEN 10 ELSE 20 END, FALSE, 1 FROM trace_doc"
-  - sql: "INSERT INTO trace_doc SELECT id + 2, CASE WHEN id % 2 = 0 THEN 10 ELSE 20 END, FALSE, 1 FROM trace_doc"
-  - sql: "INSERT INTO trace_doc SELECT id + 4, CASE WHEN id % 2 = 0 THEN 10 ELSE 20 END, FALSE, 1 FROM trace_doc"
-  - sql: "INSERT INTO trace_doc SELECT id + 8, CASE WHEN id % 2 = 0 THEN 10 ELSE 20 END, FALSE, 1 FROM trace_doc"
-  - sql: "INSERT INTO trace_doc SELECT id + 16, CASE WHEN id % 2 = 0 THEN 10 ELSE 20 END, FALSE, 1 FROM trace_doc"
-  - sql: "INSERT INTO trace_doc SELECT id + 32, CASE WHEN id % 2 = 0 THEN 10 ELSE 20 END, FALSE, 1 FROM trace_doc"
-  - sql: "INSERT INTO trace_doc SELECT id + 64, CASE WHEN id % 2 = 0 THEN 10 ELSE 20 END, FALSE, 1 FROM trace_doc"
-  - sql: "INSERT INTO trace_doc SELECT id + 128, CASE WHEN id % 2 = 0 THEN 10 ELSE 20 END, FALSE, 1 FROM trace_doc"
-  - sql: "INSERT INTO trace_doc SELECT id + 256, CASE WHEN id % 2 = 0 THEN 10 ELSE 20 END, FALSE, 1 FROM trace_doc"
-  - sql: "INSERT INTO trace_doc SELECT id + 512, CASE WHEN id % 2 = 0 THEN 10 ELSE 20 END, FALSE, 1 FROM trace_doc"
-  - sql: "INSERT INTO trace_revision SELECT id, id, CASE WHEN id % 2 = 0 THEN 2 ELSE 1 END, id FROM trace_doc"
-
+- sql: DROP TABLE IF EXISTS trace_case_item
+- sql: DROP TABLE IF EXISTS trace_lazy_error
+- sql: DROP TABLE IF EXISTS trace_lazy_source
+- sql: DROP TABLE IF EXISTS trace_lazy_driver
+- sql: DROP TABLE IF EXISTS trace_actor
+- sql: DROP TABLE IF EXISTS trace_lookup_many
+- sql: DROP TABLE IF EXISTS trace_lookup
+- sql: DROP TABLE IF EXISTS trace_page
+- sql: DROP TABLE IF EXISTS trace_config
+- sql: DROP TABLE IF EXISTS trace_doc
+- sql: DROP TABLE IF EXISTS trace_revision
+- sql: DROP TABLE IF EXISTS trace_file
+- sql: DROP TABLE IF EXISTS trace_profile
+- sql: DROP TABLE IF EXISTS trace_metric
+- sql: DROP TABLE IF EXISTS trace_wide_prop
+- sql: DROP TABLE IF EXISTS trace_wide_parent
+- sql: DROP TABLE IF EXISTS trace_wide_assignment
+- sql: "CREATE TABLE trace_page (\n  id INT PRIMARY KEY,\n  lookup_id INT,\n  archived BOOL\n)\n"
+- sql: "CREATE TABLE trace_lookup (\n  id INT PRIMARY KEY,\n  label VARCHAR(40),\n  amount INT\n)\n"
+- sql: "CREATE TABLE trace_lookup_many (\n  id INT PRIMARY KEY,\n  lookup_id INT,\n  amount INT\n)\n"
+- sql: "CREATE TABLE trace_actor (\n  id INT,\n  enabled BOOL\n)\n"
+- sql: INSERT INTO trace_page (id, lookup_id, archived) VALUES (1, 10, FALSE), (2, 20, FALSE), (3, 10, TRUE)
+- sql: INSERT INTO trace_lookup (id, label, amount) VALUES (10, 'first', 4), (20, 'second', 7)
+- sql: INSERT INTO trace_lookup_many (id, lookup_id, amount) VALUES (1, 10, 3), (2, 10, 5), (3, 20, 11)
+- sql: INSERT INTO trace_actor (id, enabled) VALUES (10, TRUE), (20, FALSE)
+- sql: "CREATE TABLE trace_lazy_driver (\n  id INT PRIMARY KEY,\n  group_id INT,\n  use_extra BOOL\n)\n"
+- sql: "CREATE TABLE trace_lazy_source (\n  id INT PRIMARY KEY,\n  group_id INT,\n  amount INT\n)\n"
+- sql: "CREATE TABLE trace_lazy_error (\n  id INT PRIMARY KEY,\n  source_id INT\n)\n"
+- sql: "CREATE TABLE trace_case_item (\n  id INT PRIMARY KEY,\n  lookup_id INT,\n  tag VARCHAR(16) COLLATE utf8mb4_bin\n)\n"
+- sql: INSERT INTO trace_lazy_driver (id, group_id, use_extra) VALUES (1, 10, FALSE), (2, 20, FALSE)
+- sql: INSERT INTO trace_lazy_source (id, group_id, amount) VALUES (1, 10, 3), (2, 10, 5), (3, 20, 11)
+- sql: INSERT INTO trace_lazy_error (id, source_id) VALUES (1, 1), (2, 1)
+- sql: INSERT INTO trace_case_item (id, lookup_id, tag) VALUES (1, 10, 'Upper'), (2, 10, 'Upper'), (3, 10, 'upper')
+- sql: "CREATE TABLE trace_profile (\n  id INT PRIMARY KEY\n)\n"
+- sql: "CREATE TABLE trace_metric (\n  id INT PRIMARY KEY,\n  profile_id INT,\n  valid_from INT,\n  value_a INT,\n  value_b\
+    \ INT,\n  value_c INT,\n  value_d INT,\n  value_e INT,\n  value_f INT,\n  value_g INT,\n  value_h INT\n)\n"
+- sql: "CREATE TABLE trace_wide_parent (\n  id INT PRIMARY KEY,\n  owner_id INT,\n  is_public BOOL,\n  team_id INT\n)\n"
+- sql: "CREATE TABLE trace_wide_assignment (\n  id INT PRIMARY KEY,\n  team_id INT,\n  member_id INT\n)\n"
+- sql: "CREATE TABLE trace_wide_prop (\n  id INT PRIMARY KEY,\n  parent_id INT,\n  archived BOOL\n)\n"
+- sql: INSERT INTO trace_profile (id) VALUES (1)
+- sql: INSERT INTO trace_metric (id, profile_id, valid_from, value_a, value_b, value_c, value_d, value_e, value_f, value_g,
+    value_h) VALUES (1, 1, 1, 10, 20, 30, 40, 50, 60, 70, 80)
+- sql: INSERT INTO trace_metric SELECT id + 1, profile_id, valid_from + 1, value_a + 1, value_b + 1, value_c + 1, value_d
+    + 1, value_e + 1, value_f + 1, value_g + 1, value_h + 1 FROM trace_metric
+- sql: INSERT INTO trace_metric SELECT id + 2, profile_id, valid_from + 2, value_a + 2, value_b + 2, value_c + 2, value_d
+    + 2, value_e + 2, value_f + 2, value_g + 2, value_h + 2 FROM trace_metric
+- sql: INSERT INTO trace_metric SELECT id + 4, profile_id, valid_from + 4, value_a + 4, value_b + 4, value_c + 4, value_d
+    + 4, value_e + 4, value_f + 4, value_g + 4, value_h + 4 FROM trace_metric
+- sql: INSERT INTO trace_metric SELECT id + 8, profile_id, valid_from + 8, value_a + 8, value_b + 8, value_c + 8, value_d
+    + 8, value_e + 8, value_f + 8, value_g + 8, value_h + 8 FROM trace_metric
+- sql: INSERT INTO trace_metric SELECT id + 16, profile_id, valid_from + 16, value_a + 16, value_b + 16, value_c + 16, value_d
+    + 16, value_e + 16, value_f + 16, value_g + 16, value_h + 16 FROM trace_metric
+- sql: INSERT INTO trace_metric SELECT id + 32, profile_id, valid_from + 32, value_a + 32, value_b + 32, value_c + 32, value_d
+    + 32, value_e + 32, value_f + 32, value_g + 32, value_h + 32 FROM trace_metric
+- sql: INSERT INTO trace_metric SELECT id + 64, profile_id, valid_from + 64, value_a + 64, value_b + 64, value_c + 64, value_d
+    + 64, value_e + 64, value_f + 64, value_g + 64, value_h + 64 FROM trace_metric
+- sql: INSERT INTO trace_metric SELECT id + 128, profile_id, valid_from + 128, value_a + 128, value_b + 128, value_c + 128,
+    value_d + 128, value_e + 128, value_f + 128, value_g + 128, value_h + 128 FROM trace_metric
+- sql: INSERT INTO trace_metric SELECT id + 256, profile_id, valid_from + 256, value_a + 256, value_b + 256, value_c + 256,
+    value_d + 256, value_e + 256, value_f + 256, value_g + 256, value_h + 256 FROM trace_metric
+- sql: INSERT INTO trace_metric SELECT id + 512, profile_id, valid_from + 512, value_a + 512, value_b + 512, value_c + 512,
+    value_d + 512, value_e + 512, value_f + 512, value_g + 512, value_h + 512 FROM trace_metric
+- sql: INSERT INTO trace_metric SELECT id + 1024, profile_id, valid_from + 1024, value_a + 1024, value_b + 1024, value_c +
+    1024, value_d + 1024, value_e + 1024, value_f + 1024, value_g + 1024, value_h + 1024 FROM trace_metric
+- sql: INSERT INTO trace_wide_parent (id, owner_id, is_public, team_id) VALUES (1, 7, FALSE, 10), (2, 8, TRUE, 20)
+- sql: INSERT INTO trace_wide_assignment (id, team_id, member_id) VALUES (1, 10, 7), (2, 20, 9)
+- sql: INSERT INTO trace_wide_prop (id, parent_id, archived) VALUES (1, 1, FALSE)
+- sql: INSERT INTO trace_wide_prop SELECT id + 1, CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, FALSE FROM trace_wide_prop
+- sql: INSERT INTO trace_wide_prop SELECT id + 2, CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, FALSE FROM trace_wide_prop
+- sql: INSERT INTO trace_wide_prop SELECT id + 4, CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, FALSE FROM trace_wide_prop
+- sql: INSERT INTO trace_wide_prop SELECT id + 8, CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, FALSE FROM trace_wide_prop
+- sql: INSERT INTO trace_wide_prop SELECT id + 16, CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, FALSE FROM trace_wide_prop
+- sql: INSERT INTO trace_wide_prop SELECT id + 32, CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, FALSE FROM trace_wide_prop
+- sql: INSERT INTO trace_wide_prop SELECT id + 64, CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, FALSE FROM trace_wide_prop
+- sql: INSERT INTO trace_wide_prop SELECT id + 128, CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, FALSE FROM trace_wide_prop
+- sql: INSERT INTO trace_wide_prop SELECT id + 256, CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, FALSE FROM trace_wide_prop
+- sql: INSERT INTO trace_wide_prop SELECT id + 512, CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, FALSE FROM trace_wide_prop
+- sql: "CREATE TABLE trace_config (\n  id INT PRIMARY KEY,\n  default_type INT\n)\n"
+- sql: "CREATE TABLE trace_doc (\n  id INT PRIMARY KEY,\n  type INT,\n  archived BOOL,\n  parent INT\n)\n"
+- sql: "CREATE TABLE trace_revision (\n  id INT PRIMARY KEY,\n  doc_id INT,\n  file_id INT,\n  created INT\n)\n"
+- sql: "CREATE TABLE trace_file (\n  id INT PRIMARY KEY,\n  filename VARCHAR(64),\n  mime VARCHAR(64)\n)\n"
+- sql: INSERT INTO trace_config (id, default_type) VALUES (1, 10)
+- sql: INSERT INTO trace_file (id, filename, mime) VALUES (1, 'one.txt', 'text/plain'), (2, 'two.pdf', 'application/pdf')
+- sql: INSERT INTO trace_doc (id, type, archived, parent) VALUES (1, 10, FALSE, NULL)
+- sql: INSERT INTO trace_doc SELECT id + 1, CASE WHEN id % 2 = 0 THEN 10 ELSE 20 END, FALSE, 1 FROM trace_doc
+- sql: INSERT INTO trace_doc SELECT id + 2, CASE WHEN id % 2 = 0 THEN 10 ELSE 20 END, FALSE, 1 FROM trace_doc
+- sql: INSERT INTO trace_doc SELECT id + 4, CASE WHEN id % 2 = 0 THEN 10 ELSE 20 END, FALSE, 1 FROM trace_doc
+- sql: INSERT INTO trace_doc SELECT id + 8, CASE WHEN id % 2 = 0 THEN 10 ELSE 20 END, FALSE, 1 FROM trace_doc
+- sql: INSERT INTO trace_doc SELECT id + 16, CASE WHEN id % 2 = 0 THEN 10 ELSE 20 END, FALSE, 1 FROM trace_doc
+- sql: INSERT INTO trace_doc SELECT id + 32, CASE WHEN id % 2 = 0 THEN 10 ELSE 20 END, FALSE, 1 FROM trace_doc
+- sql: INSERT INTO trace_doc SELECT id + 64, CASE WHEN id % 2 = 0 THEN 10 ELSE 20 END, FALSE, 1 FROM trace_doc
+- sql: INSERT INTO trace_doc SELECT id + 128, CASE WHEN id % 2 = 0 THEN 10 ELSE 20 END, FALSE, 1 FROM trace_doc
+- sql: INSERT INTO trace_doc SELECT id + 256, CASE WHEN id % 2 = 0 THEN 10 ELSE 20 END, FALSE, 1 FROM trace_doc
+- sql: INSERT INTO trace_doc SELECT id + 512, CASE WHEN id % 2 = 0 THEN 10 ELSE 20 END, FALSE, 1 FROM trace_doc
+- sql: INSERT INTO trace_revision SELECT id, id, CASE WHEN id % 2 = 0 THEN 2 ELSE 1 END, id FROM trace_doc
 test_cases:
-  - name: "Unreached CASE aggregate does not initialize its shared carrier column"
-    noncritical: true
-    fail_comment: "Known master defect: decorrelation currently prepares a scalar aggregate from an unreachable CASE branch eagerly"
-    sql: |
-      SELECT driver.id,
-        (SELECT COUNT(*)
-         FROM trace_lazy_source item
-         WHERE item.group_id = driver.group_id) AS visible_count,
-        CASE WHEN driver.use_extra THEN
-          (SELECT SUM((
-            SELECT marker.id
-            FROM trace_lazy_error marker
-            WHERE marker.source_id = item.id
-          ))
-           FROM trace_lazy_source item
-           WHERE item.group_id = driver.group_id)
-        ELSE 0 END AS unreachable_value
-      FROM trace_lazy_driver driver
-      ORDER BY driver.id
-    expect:
-      rows: 2
-      data:
-        - {id: 1, visible_count: 2, unreachable_value: 0}
-        - {id: 2, visible_count: 1, unreachable_value: 0}
+- name: Unreached CASE aggregate does not initialize its shared carrier column
+  noncritical: true
+  fail_comment: 'Known master defect: decorrelation currently prepares a scalar aggregate from an unreachable CASE branch
+    eagerly'
+  sql: "SELECT driver.id,\n  (SELECT COUNT(*)\n   FROM trace_lazy_source item\n   WHERE item.group_id = driver.group_id) AS\
+    \ visible_count,\n  CASE WHEN driver.use_extra THEN\n    (SELECT SUM((\n      SELECT marker.id\n      FROM trace_lazy_error\
+    \ marker\n      WHERE marker.source_id = item.id\n    ))\n     FROM trace_lazy_source item\n     WHERE item.group_id =\
+    \ driver.group_id)\n  ELSE 0 END AS unreachable_value\nFROM trace_lazy_driver driver\nORDER BY driver.id\n"
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      visible_count: 2
+      unreachable_value: 0
+    - id: 2
+      visible_count: 1
+      unreachable_value: 0
+- name: Reached CASE aggregate still validates its scalar dependency
+  sql: "SELECT CASE WHEN TRUE THEN\n  (SELECT SUM((\n    SELECT marker.id\n    FROM trace_lazy_error marker\n    WHERE marker.source_id\
+    \ = item.id\n  ))\n   FROM trace_lazy_source item\n   WHERE item.group_id = 10)\nELSE 0 END AS reached_value\n"
+  expect:
+    error: true
+- name: Unused unique lookup is removed before decorrelation
+  sql: 'EXPLAIN IR
 
-  - name: "Reached CASE aggregate still validates its scalar dependency"
-    sql: |
-      SELECT CASE WHEN TRUE THEN
-        (SELECT SUM((
-          SELECT marker.id
-          FROM trace_lazy_error marker
-          WHERE marker.source_id = item.id
-        ))
-         FROM trace_lazy_source item
-         WHERE item.group_id = 10)
-      ELSE 0 END AS reached_value
-    expect:
-      error: true
+    SELECT page.id
 
-  - name: "Unused unique lookup is removed before decorrelation"
-    sql: |
-      EXPLAIN IR
-      SELECT page.id
-      FROM trace_page page
-      LEFT JOIN trace_lookup unused_lookup ON unused_lookup.id = page.lookup_id
-      WHERE page.archived = FALSE
-      LIMIT 1
-    expect:
-      rows: 1
-      result_not_contains:
-        - "unused_lookup"
+    FROM trace_page page
 
-  - name: "Referenced unique lookup remains visible"
-    sql: |
-      SELECT page.id, used_lookup.label
-      FROM trace_page page
-      LEFT JOIN trace_lookup used_lookup ON used_lookup.id = page.lookup_id
-      WHERE page.archived = FALSE
-      ORDER BY page.id
-    expect:
-      rows: 2
-      data:
-        - {id: 1, label: "first"}
-        - {id: 2, label: "second"}
+    LEFT JOIN trace_lookup unused_lookup ON unused_lookup.id = page.lookup_id
 
-  - name: "A later join keeps the unique lookup that supplies its condition"
-    sql: |
-      SELECT page.id, chained_actor.enabled
-      FROM trace_page page
-      LEFT JOIN trace_lookup required_lookup ON required_lookup.id = page.lookup_id
-      LEFT JOIN trace_actor chained_actor ON chained_actor.id = required_lookup.id
-      WHERE page.archived = FALSE
-      ORDER BY page.id
-    expect:
-      rows: 2
-      data:
-        - {id: 1, enabled: true}
-        - {id: 2, enabled: false}
+    WHERE page.archived = FALSE
 
-  - name: "Unused nonunique lookup preserves row multiplicity"
-    sql: |
-      SELECT page.id
-      FROM trace_page page
-      LEFT JOIN trace_lookup_many repeated_lookup ON repeated_lookup.lookup_id = page.lookup_id
-      WHERE page.id = 1
-      ORDER BY repeated_lookup.id
-    expect:
-      rows: 2
-      data:
-        - {id: 1}
-        - {id: 1}
+    LIMIT 1
 
-  - name: "Unordered bounded lookup uses late projection braking"
-    sql: |
-      EXPLAIN
-      SELECT page.id, used_lookup.label
-      FROM trace_page page
-      LEFT JOIN trace_lookup used_lookup ON used_lookup.id = page.lookup_id
-      WHERE page.archived = FALSE
-      LIMIT 1
-    expect:
-      rows: 1
-      result_contains:
-        - "scan_order"
-        - "trace_lookup"
-      result_not_contains:
-        - "join-order:"
-        - "collect_rows"
+    '
+  expect:
+    rows: 1
+    result_not_contains:
+    - unused_lookup
+- name: Referenced unique lookup remains visible
+  sql: 'SELECT page.id, used_lookup.label
 
-  - name: "Unordered bounded group lookup initializes lazily"
-    sql: |
-      SELECT page.id, grouped_count.item_count
-      FROM trace_page page
-      LEFT JOIN (
-        SELECT lookup_id, COUNT(*) AS item_count
-        FROM trace_lookup_many
-        GROUP BY lookup_id
-      ) grouped_count ON grouped_count.lookup_id = page.lookup_id
-      WHERE page.archived = FALSE
-      LIMIT 1
-    expect:
-      rows: 1
-      data:
-        - {id: 1, item_count: 2}
+    FROM trace_page page
 
-  - name: "One canonical carrier emits one combined initializer"
-    sql: |
-      EXPLAIN
-      SELECT page.id, grouped_count.item_count, grouped_sum.total_amount
-      FROM trace_page page
-      LEFT JOIN (
-        SELECT lookup_id, COUNT(*) AS item_count
-        FROM trace_lookup_many
-        GROUP BY lookup_id
-      ) grouped_count ON grouped_count.lookup_id = page.lookup_id
-      LEFT JOIN (
-        SELECT lookup_id, SUM(amount) AS total_amount
-        FROM trace_lookup_many
-        GROUP BY lookup_id
-      ) grouped_sum ON grouped_sum.lookup_id = page.lookup_id
-      LIMIT 1
-    expect:
-      rows: 1
-      result_occurrences:
-        - text: "(__group_cache_created)"
-          count: 1
-      result_contains:
-        - "item_count"
-        - "total_amount"
+    LEFT JOIN trace_lookup used_lookup ON used_lookup.id = page.lookup_id
 
-  - name: "Nested scalar lookups share one canonical initializer"
-    sql: |
-      EXPLAIN
-      SELECT page.id,
-        COALESCE((
-          SELECT actor.id = 10
-          FROM trace_actor actor
-          WHERE actor.id = page.lookup_id
-          LIMIT 1
-        ), FALSE) AS direct_access,
-        COALESCE((
-          SELECT COALESCE((
-            SELECT nested_actor.id = 10
-            FROM trace_actor nested_actor
-            WHERE nested_actor.id = item.lookup_id
-            LIMIT 1
-          ), FALSE)
-          FROM trace_lookup_many item
-          WHERE item.id = page.id
-          LIMIT 1
-        ), FALSE) AS nested_access
-      FROM trace_page page
-      WHERE page.id = 1
-    expect:
-      rows: 1
-      result_occurrences:
-        - text: "(__group_cache_created)"
-          count: 1
-      result_contains:
-        - "direct_access"
-        - "nested_access"
+    WHERE page.archived = FALSE
 
-  - name: "Collected nested scalar lookups preserve results"
-    sql: |
-      SELECT page.id,
-        COALESCE((
-          SELECT actor.id = 10
-          FROM trace_actor actor
-          WHERE actor.id = page.lookup_id
-          LIMIT 1
-        ), FALSE) AS direct_access,
-        COALESCE((
-          SELECT COALESCE((
-            SELECT nested_actor.id = 10
-            FROM trace_actor nested_actor
-            WHERE nested_actor.id = item.lookup_id
-            LIMIT 1
-          ), FALSE)
-          FROM trace_lookup_many item
-          WHERE item.id = page.id
-          LIMIT 1
-        ), FALSE) AS nested_access
-      FROM trace_page page
-      WHERE page.id = 1
-    expect:
-      rows: 1
-      data:
-        - {id: 1, direct_access: true, nested_access: true}
+    ORDER BY page.id
 
-  - name: "Collected nested scalar lookups preserve false results"
-    sql: |
-      SELECT page.id,
-        COALESCE((
-          SELECT actor.id = 10
-          FROM trace_actor actor
-          WHERE actor.id = page.lookup_id
-          LIMIT 1
-        ), FALSE) AS direct_access,
-        COALESCE((
-          SELECT COALESCE((
-            SELECT nested_actor.id = 10
-            FROM trace_actor nested_actor
-            WHERE nested_actor.id = item.lookup_id
-            LIMIT 1
-          ), FALSE)
-          FROM trace_lookup_many item
-          WHERE item.id = page.id
-          LIMIT 1
-        ), FALSE) AS nested_access
-      FROM trace_page page
-      WHERE page.id = 3
-    expect:
-      rows: 1
-      data:
-        - {id: 3, direct_access: true, nested_access: false}
+    '
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      label: first
+    - id: 2
+      label: second
+- name: A later join keeps the unique lookup that supplies its condition
+  sql: 'SELECT page.id, chained_actor.enabled
 
-  - name: "Equivalent grouped lookup stages are interned once"
-    sql: |
-      EXPLAIN IR
-      SELECT page.id,
-        first_count.item_count AS count_a,
-        second_count.item_count AS count_b,
-        third_count.item_count AS count_c
-      FROM trace_page page
-      LEFT JOIN (
-        SELECT lookup_id, COUNT(*) AS item_count
-        FROM trace_lookup_many
-        GROUP BY lookup_id
-      ) first_count ON first_count.lookup_id = page.lookup_id
-      LEFT JOIN (
-        SELECT lookup_id, COUNT(*) AS item_count
-        FROM trace_lookup_many
-        GROUP BY lookup_id
-      ) second_count ON second_count.lookup_id = page.lookup_id
-      LEFT JOIN (
-        SELECT lookup_id, COUNT(*) AS item_count
-        FROM trace_lookup_many
-        GROUP BY lookup_id
-      ) third_count ON third_count.lookup_id = page.lookup_id
-      LIMIT 1
-    expect:
-      rows: 1
-      result_occurrences:
-        - text: "group-stage"
-          count: 2
+    FROM trace_page page
 
-  - name: "Combined carrier columns preserve aggregate results"
-    sql: |
-      SELECT page.id, grouped_count.item_count, grouped_sum.total_amount
-      FROM trace_page page
-      LEFT JOIN (
-        SELECT lookup_id, COUNT(*) AS item_count
-        FROM trace_lookup_many
-        GROUP BY lookup_id
-      ) grouped_count ON grouped_count.lookup_id = page.lookup_id
-      LEFT JOIN (
-        SELECT lookup_id, SUM(amount) AS total_amount
-        FROM trace_lookup_many
-        GROUP BY lookup_id
-      ) grouped_sum ON grouped_sum.lookup_id = page.lookup_id
-      WHERE page.id = 1
-    expect:
-      rows: 1
-      data:
-        - {id: 1, item_count: 2, total_amount: 8}
+    LEFT JOIN trace_lookup required_lookup ON required_lookup.id = page.lookup_id
 
-  - name: "Different grouped filters keep separate stages"
-    sql: |
-      SELECT page.id, above_four.item_count, above_ten.total_amount
-      FROM trace_page page
-      LEFT JOIN (
-        SELECT lookup_id, COUNT(*) AS item_count
-        FROM trace_lookup_many
-        WHERE amount > 4
-        GROUP BY lookup_id
-      ) above_four ON above_four.lookup_id = page.lookup_id
-      LEFT JOIN (
-        SELECT lookup_id, SUM(amount) AS total_amount
-        FROM trace_lookup_many
-        WHERE amount > 10
-        GROUP BY lookup_id
-      ) above_ten ON above_ten.lookup_id = page.lookup_id
-      WHERE page.id = 1
-    expect:
-      rows: 1
-      data:
-        - {id: 1, item_count: 1, total_amount: null}
+    LEFT JOIN trace_actor chained_actor ON chained_actor.id = required_lookup.id
 
-  - name: "Case-sensitive grouped filters keep distinct canonical carriers"
-    sql: |
-      SELECT page.id, exact_upper.item_count AS upper_count, exact_lower.item_count AS lower_count
-      FROM trace_page page
-      LEFT JOIN (
-        SELECT lookup_id, COUNT(*) AS item_count
-        FROM trace_case_item
-        WHERE tag COLLATE utf8mb4_bin = 'Upper'
-        GROUP BY lookup_id
-      ) exact_upper ON exact_upper.lookup_id = page.lookup_id
-      LEFT JOIN (
-        SELECT lookup_id, COUNT(*) AS item_count
-        FROM trace_case_item
-        WHERE tag COLLATE utf8mb4_bin = 'upper'
-        GROUP BY lookup_id
-      ) exact_lower ON exact_lower.lookup_id = page.lookup_id
-      WHERE page.id = 1
-    expect:
-      rows: 1
-      data:
-        - {id: 1, upper_count: 2, lower_count: 1}
+    WHERE page.archived = FALSE
 
-  - name: "Case-sensitive base selection keeps literal case distinct"
-    sql: |
-      SELECT id
-      FROM trace_case_item
-      WHERE tag COLLATE utf8mb4_bin = 'Upper'
-      ORDER BY id
-    expect:
-      rows: 2
-      data:
-        - {id: 1}
-        - {id: 2}
+    ORDER BY page.id
 
-  - name: "Derived doc list applies outer ID filter before expensive projection"
-    max_time: 2.2
-    max_plan_size: 60000
-    sql: |
-      SELECT t.*
-      FROM (
-        SELECT
-          CASE
-            WHEN (
-              (((SELECT default_type FROM trace_config WHERE id = 1 LIMIT 1) IS NULL) AND d.type IS NULL)
-              OR d.type = (SELECT default_type FROM trace_config WHERE id = 1 LIMIT 1)
-            )
-            THEN '#hit'
-            ELSE NULL
-          END AS color,
-          d.id AS id,
-          d.archived AS archived,
-          (SELECT r.file_id FROM trace_revision r WHERE r.doc_id = d.id ORDER BY r.created DESC, r.id DESC LIMIT 1) AS file_id,
-          (SELECT f.filename FROM trace_file f WHERE f.id = (
-            SELECT r.file_id FROM trace_revision r WHERE r.doc_id = d.id ORDER BY r.created DESC, r.id DESC LIMIT 1
-          ) LIMIT 1) AS filename,
-          (SELECT MIN(r.created) FROM trace_revision r WHERE r.doc_id = d.id LIMIT 1) AS first_seen,
-          (SELECT MAX(r.created) FROM trace_revision r WHERE r.doc_id = d.id LIMIT 1) AS last_seen,
-          EXISTS (
-            SELECT TRUE
-            FROM trace_revision r
-            WHERE r.doc_id = d.id
-              AND (SELECT f.mime FROM trace_file f WHERE f.id = r.file_id LIMIT 1) = 'application/pdf'
-            LIMIT 1
-          ) AS has_pdf
-        FROM trace_doc d
-      ) t
-      WHERE t.id IN (1)
-        AND (t.archived IS NULL OR t.archived IN (FALSE))
-      LIMIT 72
-    expect:
-      rows: 1
-      data:
-        - color: "#hit"
-          id: 1
-          archived: false
-          file_id: 1
-          filename: "one.txt"
-          first_seen: 1
-          last_seen: 1
-          has_pdf: false
-  - name: "Late projection recipe preserves columns from every join source"
-    max_time: 2.0
-    max_plan_size: 30000
-    sql: |
-      SELECT q.*
-      FROM (
-        SELECT d.id, d.type, r.created, f.filename
-        FROM trace_doc d
-        LEFT JOIN trace_revision r ON r.doc_id = d.id
-        LEFT JOIN trace_file f ON f.id = r.file_id
-      ) q
-      WHERE q.id IN (
-        SELECT id FROM trace_doc WHERE id = 1
-        UNION
-        SELECT doc_id FROM trace_revision WHERE file_id = 999
-      )
-      ORDER BY q.id
-      LIMIT 1
-    expect:
-      rows: 1
-      data:
-        - id: 1
-          type: 10
-          created: 1
-          filename: "one.txt"
-  - name: "EXPLAIN uses one ordered scan for repeated scalar latest projections"
-    sql: |
-      EXPLAIN
-      SELECT
-        p.id,
-        COALESCE((SELECT m.value_a FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= 4096 ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_a,
-        COALESCE((SELECT m.value_b FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= 4096 ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_b,
-        COALESCE((SELECT m.value_c FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= 4096 ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_c,
-        COALESCE((SELECT m.value_d FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= 4096 ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_d,
-        COALESCE((SELECT m.value_e FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= 4096 ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_e,
-        COALESCE((SELECT m.value_f FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= 4096 ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_f,
-        COALESCE((SELECT m.value_g FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= 4096 ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_g,
-        COALESCE((SELECT m.value_h FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= 4096 ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_h
-      FROM trace_profile p
-      WHERE p.id = 1
-    expect:
-      rows: 1
-      result_contains:
-        - "value_h"
-        - "scan_order"
-      result_occurrences:
-        - text: "scan_order"
-          count: 1
-      result_not_contains:
-        - "scalar-once:b1ecb2795b4bbb34"
-        - "__exists_2ff8679a7aafb8ea"
-  - name: "Repeated scalar latest projections reuse one key carrier"
-    sql: |
-      SELECT
-        p.id,
-        COALESCE((SELECT m.value_a FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= 4096 ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_a,
-        COALESCE((SELECT m.value_b FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= 4096 ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_b,
-        COALESCE((SELECT m.value_c FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= 4096 ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_c,
-        COALESCE((SELECT m.value_d FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= 4096 ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_d,
-        COALESCE((SELECT m.value_e FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= 4096 ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_e,
-        COALESCE((SELECT m.value_f FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= 4096 ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_f,
-        COALESCE((SELECT m.value_g FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= 4096 ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_g,
-        COALESCE((SELECT m.value_h FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= 4096 ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_h
-      FROM trace_profile p
-      WHERE p.id = 1
-    expect:
-      rows: 1
-      data:
-        - id: 1
-          value_a: 2057
-          value_b: 2067
-          value_c: 2077
-          value_d: 2087
-          value_e: 2097
-          value_f: 2107
-          value_g: 2117
-          value_h: 2127
-  - name: "Set session cutoff for repeated scalar latest projections"
-    session_id: "trace_scalar_cutoff"
-    sql: "SET @cutoff = 100"
-    expect:
-      rows_affected: 0
-  - name: "Repeated scalar latest projections share a session cutoff"
-    session_id: "trace_scalar_cutoff"
-    max_time: 1.0
-    max_plan_size: 30000
-    sql: |
-      SELECT
-        p.id,
-        COALESCE((SELECT m.value_a FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= @cutoff ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_a,
-        COALESCE((SELECT m.value_b FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= @cutoff ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_b,
-        COALESCE((SELECT m.value_c FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= @cutoff ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_c
-      FROM trace_profile p
-      WHERE p.id = 1
-    expect:
-      rows: 1
-      data:
-        - id: 1
-          value_a: 109
-          value_b: 119
-          value_c: 129
-    on_fail:
-      - sql: |
-          EXPLAIN IR
-          SELECT
-            p.id,
-            COALESCE((SELECT m.value_a FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= @cutoff ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_a,
-            COALESCE((SELECT m.value_b FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= @cutoff ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_b,
-            COALESCE((SELECT m.value_c FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= @cutoff ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_c
-          FROM trace_profile p
-          WHERE p.id = 1
-      - sql: |
-          EXPLAIN REORDER
-          SELECT
-            p.id,
-            COALESCE((SELECT m.value_a FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= @cutoff ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_a,
-            COALESCE((SELECT m.value_b FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= @cutoff ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_b,
-            COALESCE((SELECT m.value_c FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= @cutoff ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_c
-          FROM trace_profile p
-          WHERE p.id = 1
-  - name: "Change session cutoff for repeated scalar latest projections"
-    session_id: "trace_scalar_cutoff"
-    sql: "SET @cutoff = 10"
-    expect:
-      rows_affected: 0
-  - name: "Repeated scalar latest projections use the changed session cutoff"
-    session_id: "trace_scalar_cutoff"
-    max_time: 1.0
-    max_plan_size: 30000
-    sql: |
-      SELECT
-        p.id,
-        COALESCE((SELECT m.value_a FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= @cutoff ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_a,
-        COALESCE((SELECT m.value_b FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= @cutoff ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_b,
-        COALESCE((SELECT m.value_c FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= @cutoff ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_c
-      FROM trace_profile p
-      WHERE p.id = 1
-    expect:
-      rows: 1
-      data:
-        - id: 1
-          value_a: 19
-          value_b: 29
-          value_c: 39
-  - name: "Wide bounded scalar projection probes nested presence stage on cold cache"
-    max_time: 1.0
-    max_plan_size: 30000
-    sql: |
-      SELECT t.*
-      FROM (
-        SELECT
-          p.id,
-          p.archived,
-          COALESCE((
-            SELECT CASE
-              WHEN par.owner_id = 7 THEN TRUE
-              ELSE NOT (
-                (NOT par.is_public)
-                AND COALESCE(par.owner_id <> 7, TRUE)
-                AND NOT EXISTS (
-                  SELECT TRUE
-                  FROM trace_wide_assignment a
-                  WHERE a.team_id = par.team_id
-                    AND a.member_id = 7
-                  LIMIT 1
-                )
-              )
-            END
-            FROM trace_wide_parent par
-            WHERE par.id = p.parent_id
-            LIMIT 1
-          ), TRUE) AS can_view
-        FROM trace_wide_prop p
-      ) t
-      WHERE t.id IN (1)
-        AND (t.archived IS NULL OR t.archived IN (FALSE))
-      LIMIT 72
-    expect:
-      rows: 1
-      data:
-        - id: 1
-          archived: false
-          can_view: true
-  - name: "Repeated correlated access projections share physical recipes"
-    max_time: 1.0
-    max_planner_time_ms: 800
-    max_compile_phase_ms:
-      recipe_emit_ns: 160
-    max_compile_metrics:
-      plan_nodes: 6000
-      scans: 64
-      group_carriers: 8
-      group_caches: 8
-    max_plan_size: 100000
-    sql: |
-      SELECT projected.*
-      FROM (
-        SELECT item.id, item.archived,
-        COALESCE((SELECT (parent_1.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_1 WHERE member_1.team_id = parent_1.team_id AND member_1.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_1 WHERE parent_1.id = item.parent_id LIMIT 1), FALSE) AS access_1,
-        COALESCE((SELECT (parent_2.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_2 WHERE member_2.team_id = parent_2.team_id AND member_2.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_2 WHERE parent_2.id = item.parent_id LIMIT 1), FALSE) AS access_2,
-        COALESCE((SELECT (parent_3.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_3 WHERE member_3.team_id = parent_3.team_id AND member_3.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_3 WHERE parent_3.id = item.parent_id LIMIT 1), FALSE) AS access_3,
-        COALESCE((SELECT (parent_4.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_4 WHERE member_4.team_id = parent_4.team_id AND member_4.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_4 WHERE parent_4.id = item.parent_id LIMIT 1), FALSE) AS access_4,
-        COALESCE((SELECT (parent_5.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_5 WHERE member_5.team_id = parent_5.team_id AND member_5.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_5 WHERE parent_5.id = item.parent_id LIMIT 1), FALSE) AS access_5,
-        COALESCE((SELECT (parent_6.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_6 WHERE member_6.team_id = parent_6.team_id AND member_6.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_6 WHERE parent_6.id = item.parent_id LIMIT 1), FALSE) AS access_6,
-        COALESCE((SELECT (parent_7.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_7 WHERE member_7.team_id = parent_7.team_id AND member_7.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_7 WHERE parent_7.id = item.parent_id LIMIT 1), FALSE) AS access_7,
-        COALESCE((SELECT (parent_8.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_8 WHERE member_8.team_id = parent_8.team_id AND member_8.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_8 WHERE parent_8.id = item.parent_id LIMIT 1), FALSE) AS access_8,
-        COALESCE((SELECT (parent_9.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_9 WHERE member_9.team_id = parent_9.team_id AND member_9.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_9 WHERE parent_9.id = item.parent_id LIMIT 1), FALSE) AS access_9,
-        COALESCE((SELECT (parent_10.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_10 WHERE member_10.team_id = parent_10.team_id AND member_10.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_10 WHERE parent_10.id = item.parent_id LIMIT 1), FALSE) AS access_10,
-        COALESCE((SELECT (parent_11.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_11 WHERE member_11.team_id = parent_11.team_id AND member_11.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_11 WHERE parent_11.id = item.parent_id LIMIT 1), FALSE) AS access_11,
-        COALESCE((SELECT (parent_12.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_12 WHERE member_12.team_id = parent_12.team_id AND member_12.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_12 WHERE parent_12.id = item.parent_id LIMIT 1), FALSE) AS access_12,
-        COALESCE((SELECT (parent_13.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_13 WHERE member_13.team_id = parent_13.team_id AND member_13.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_13 WHERE parent_13.id = item.parent_id LIMIT 1), FALSE) AS access_13,
-        COALESCE((SELECT (parent_14.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_14 WHERE member_14.team_id = parent_14.team_id AND member_14.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_14 WHERE parent_14.id = item.parent_id LIMIT 1), FALSE) AS access_14,
-        COALESCE((SELECT (parent_15.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_15 WHERE member_15.team_id = parent_15.team_id AND member_15.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_15 WHERE parent_15.id = item.parent_id LIMIT 1), FALSE) AS access_15,
-        COALESCE((SELECT (parent_16.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_16 WHERE member_16.team_id = parent_16.team_id AND member_16.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_16 WHERE parent_16.id = item.parent_id LIMIT 1), FALSE) AS access_16,
-        COALESCE((SELECT (parent_17.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_17 WHERE member_17.team_id = parent_17.team_id AND member_17.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_17 WHERE parent_17.id = item.parent_id LIMIT 1), FALSE) AS access_17,
-        COALESCE((SELECT (parent_18.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_18 WHERE member_18.team_id = parent_18.team_id AND member_18.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_18 WHERE parent_18.id = item.parent_id LIMIT 1), FALSE) AS access_18,
-        COALESCE((SELECT (parent_19.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_19 WHERE member_19.team_id = parent_19.team_id AND member_19.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_19 WHERE parent_19.id = item.parent_id LIMIT 1), FALSE) AS access_19,
-        COALESCE((SELECT (parent_20.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_20 WHERE member_20.team_id = parent_20.team_id AND member_20.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_20 WHERE parent_20.id = item.parent_id LIMIT 1), FALSE) AS access_20,
-        COALESCE((SELECT (parent_21.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_21 WHERE member_21.team_id = parent_21.team_id AND member_21.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_21 WHERE parent_21.id = item.parent_id LIMIT 1), FALSE) AS access_21,
-        COALESCE((SELECT (parent_22.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_22 WHERE member_22.team_id = parent_22.team_id AND member_22.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_22 WHERE parent_22.id = item.parent_id LIMIT 1), FALSE) AS access_22,
-        COALESCE((SELECT (parent_23.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_23 WHERE member_23.team_id = parent_23.team_id AND member_23.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_23 WHERE parent_23.id = item.parent_id LIMIT 1), FALSE) AS access_23,
-        COALESCE((SELECT (parent_24.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_24 WHERE member_24.team_id = parent_24.team_id AND member_24.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_24 WHERE parent_24.id = item.parent_id LIMIT 1), FALSE) AS access_24,
-        COALESCE((SELECT (parent_25.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_25 WHERE member_25.team_id = parent_25.team_id AND member_25.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_25 WHERE parent_25.id = item.parent_id LIMIT 1), FALSE) AS access_25,
-        COALESCE((SELECT (parent_26.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_26 WHERE member_26.team_id = parent_26.team_id AND member_26.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_26 WHERE parent_26.id = item.parent_id LIMIT 1), FALSE) AS access_26,
-        COALESCE((SELECT (parent_27.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_27 WHERE member_27.team_id = parent_27.team_id AND member_27.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_27 WHERE parent_27.id = item.parent_id LIMIT 1), FALSE) AS access_27,
-        COALESCE((SELECT (parent_28.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_28 WHERE member_28.team_id = parent_28.team_id AND member_28.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_28 WHERE parent_28.id = item.parent_id LIMIT 1), FALSE) AS access_28,
-        COALESCE((SELECT (parent_29.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_29 WHERE member_29.team_id = parent_29.team_id AND member_29.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_29 WHERE parent_29.id = item.parent_id LIMIT 1), FALSE) AS access_29,
-        COALESCE((SELECT (parent_30.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_30 WHERE member_30.team_id = parent_30.team_id AND member_30.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_30 WHERE parent_30.id = item.parent_id LIMIT 1), FALSE) AS access_30,
-        COALESCE((SELECT (parent_31.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_31 WHERE member_31.team_id = parent_31.team_id AND member_31.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_31 WHERE parent_31.id = item.parent_id LIMIT 1), FALSE) AS access_31,
-        COALESCE((SELECT (parent_32.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_32 WHERE member_32.team_id = parent_32.team_id AND member_32.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_32 WHERE parent_32.id = item.parent_id LIMIT 1), FALSE) AS access_32
-        FROM trace_wide_prop item
-      ) projected
-      WHERE projected.id = 1
-        AND (projected.archived IS NULL OR projected.archived = FALSE)
-      LIMIT 72
-    expect:
-      rows: 1
-      data:
-        - id: 1
-          archived: false
-          access_1: true
-          access_2: true
-          access_3: true
-          access_4: true
-          access_5: true
-          access_6: true
-          access_7: true
-          access_8: true
-          access_9: true
-          access_10: true
-          access_11: true
-          access_12: true
-          access_13: true
-          access_14: true
-          access_15: true
-          access_16: true
-          access_17: true
-          access_18: true
-          access_19: true
-          access_20: true
-          access_21: true
-          access_22: true
-          access_23: true
-          access_24: true
-          access_25: true
-          access_26: true
-          access_27: true
-          access_28: true
-          access_29: true
-          access_30: true
-          access_31: true
-          access_32: true
-  - name: "Bounded presence projection stays behind root braking"
-    sql: |
-      EXPLAIN
-      SELECT item.id,
-        COALESCE((
-          SELECT (parent.owner_id = 7 OR EXISTS (
-            SELECT TRUE
-            FROM trace_wide_assignment member
-            WHERE member.team_id = parent.team_id
-              AND member.member_id = 7
-            LIMIT 1
-          ))
-          FROM trace_wide_parent parent
-          WHERE parent.id = item.parent_id
-          LIMIT 1
-        ), FALSE) AS can_view
-      FROM trace_wide_prop item
-      WHERE item.id = 1
-      LIMIT 72
-    expect:
-      rows: 1
-      result_contains:
-        - "scan_order"
-      result_not_contains:
-        - "group_cache_create"
-        - ".grp:"
-        - "joined_matches"
-        - "collect_rows"
-  - name: "Shared scalar probe recipes preserve correlation keys"
-    sql: |
-      SELECT item.id,
-        COALESCE((SELECT (parent_a.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_a WHERE member_a.team_id = parent_a.team_id AND member_a.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_a WHERE parent_a.id = item.parent_id LIMIT 1), FALSE) AS access_a,
-        COALESCE((SELECT (parent_b.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_b WHERE member_b.team_id = parent_b.team_id AND member_b.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_b WHERE parent_b.id = item.parent_id LIMIT 1), FALSE) AS access_b
-      FROM trace_wide_prop item
-      WHERE item.id IN (1, 2)
-      ORDER BY item.id
-    expect:
-      rows: 2
-      data:
-        - id: 1
-          access_a: true
-          access_b: true
-        - id: 2
-          access_a: false
-          access_b: false
+    '
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      enabled: true
+    - id: 2
+      enabled: false
+- name: Unused nonunique lookup preserves row multiplicity
+  sql: 'SELECT page.id
 
-  - name: "Outer LIMIT brakes before a wide derived scalar projection"
-    max_time: 2.0
-    max_planner_time_ms: 1800
-    max_compile_phase_ms:
-      recipe_emit_ns: 1000
-    max_compile_metrics:
-      plan_nodes: 6000
-      ordered_scans: 64
-      exists_scans: 64
-    setup:
-      - sql: "INSERT INTO trace_wide_prop SELECT id + 1024, parent_id, archived FROM trace_wide_prop WHERE id <= 1024"
-      - sql: "INSERT INTO trace_wide_prop SELECT id + 2048, parent_id, archived FROM trace_wide_prop WHERE id <= 2048"
-      - sql: "INSERT INTO trace_wide_prop SELECT id + 4096, parent_id, archived FROM trace_wide_prop WHERE id <= 4096"
-      - sql: "INSERT INTO trace_wide_prop SELECT id + 8192, parent_id, archived FROM trace_wide_prop WHERE id <= 8192"
-      - sql: "INSERT INTO trace_wide_prop SELECT id + 16384, parent_id, archived FROM trace_wide_prop WHERE id <= 16384"
-      - sql: "INSERT INTO trace_wide_prop SELECT id + 32768, parent_id, archived FROM trace_wide_prop WHERE id <= 32768"
-    sql: |
-      SELECT projected.*
-      FROM (
-        SELECT item.id,
-          COALESCE((SELECT parent_01.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_01 WHERE member_01.team_id = parent_01.team_id AND member_01.member_id = 1 LIMIT 1) FROM trace_wide_parent parent_01 WHERE parent_01.id = item.parent_id LIMIT 1), FALSE) AS value_01,
-          COALESCE((SELECT parent_02.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_02 WHERE member_02.team_id = parent_02.team_id AND member_02.member_id = 2 LIMIT 1) FROM trace_wide_parent parent_02 WHERE parent_02.id = item.parent_id LIMIT 1), FALSE) AS value_02,
-          COALESCE((SELECT parent_03.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_03 WHERE member_03.team_id = parent_03.team_id AND member_03.member_id = 3 LIMIT 1) FROM trace_wide_parent parent_03 WHERE parent_03.id = item.parent_id LIMIT 1), FALSE) AS value_03,
-          COALESCE((SELECT parent_04.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_04 WHERE member_04.team_id = parent_04.team_id AND member_04.member_id = 4 LIMIT 1) FROM trace_wide_parent parent_04 WHERE parent_04.id = item.parent_id LIMIT 1), FALSE) AS value_04,
-          COALESCE((SELECT parent_05.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_05 WHERE member_05.team_id = parent_05.team_id AND member_05.member_id = 5 LIMIT 1) FROM trace_wide_parent parent_05 WHERE parent_05.id = item.parent_id LIMIT 1), FALSE) AS value_05,
-          COALESCE((SELECT parent_06.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_06 WHERE member_06.team_id = parent_06.team_id AND member_06.member_id = 6 LIMIT 1) FROM trace_wide_parent parent_06 WHERE parent_06.id = item.parent_id LIMIT 1), FALSE) AS value_06,
-          COALESCE((SELECT parent_07.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_07 WHERE member_07.team_id = parent_07.team_id AND member_07.member_id = 7 LIMIT 1) FROM trace_wide_parent parent_07 WHERE parent_07.id = item.parent_id LIMIT 1), FALSE) AS value_07,
-          COALESCE((SELECT parent_08.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_08 WHERE member_08.team_id = parent_08.team_id AND member_08.member_id = 8 LIMIT 1) FROM trace_wide_parent parent_08 WHERE parent_08.id = item.parent_id LIMIT 1), FALSE) AS value_08,
-          COALESCE((SELECT parent_09.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_09 WHERE member_09.team_id = parent_09.team_id AND member_09.member_id = 9 LIMIT 1) FROM trace_wide_parent parent_09 WHERE parent_09.id = item.parent_id LIMIT 1), FALSE) AS value_09,
-          COALESCE((SELECT parent_10.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_10 WHERE member_10.team_id = parent_10.team_id AND member_10.member_id = 10 LIMIT 1) FROM trace_wide_parent parent_10 WHERE parent_10.id = item.parent_id LIMIT 1), FALSE) AS value_10,
-          COALESCE((SELECT parent_11.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_11 WHERE member_11.team_id = parent_11.team_id AND member_11.member_id = 11 LIMIT 1) FROM trace_wide_parent parent_11 WHERE parent_11.id = item.parent_id LIMIT 1), FALSE) AS value_11,
-          COALESCE((SELECT parent_12.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_12 WHERE member_12.team_id = parent_12.team_id AND member_12.member_id = 12 LIMIT 1) FROM trace_wide_parent parent_12 WHERE parent_12.id = item.parent_id LIMIT 1), FALSE) AS value_12,
-          COALESCE((SELECT parent_13.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_13 WHERE member_13.team_id = parent_13.team_id AND member_13.member_id = 13 LIMIT 1) FROM trace_wide_parent parent_13 WHERE parent_13.id = item.parent_id LIMIT 1), FALSE) AS value_13,
-          COALESCE((SELECT parent_14.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_14 WHERE member_14.team_id = parent_14.team_id AND member_14.member_id = 14 LIMIT 1) FROM trace_wide_parent parent_14 WHERE parent_14.id = item.parent_id LIMIT 1), FALSE) AS value_14,
-          COALESCE((SELECT parent_15.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_15 WHERE member_15.team_id = parent_15.team_id AND member_15.member_id = 15 LIMIT 1) FROM trace_wide_parent parent_15 WHERE parent_15.id = item.parent_id LIMIT 1), FALSE) AS value_15,
-          COALESCE((SELECT parent_16.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_16 WHERE member_16.team_id = parent_16.team_id AND member_16.member_id = 16 LIMIT 1) FROM trace_wide_parent parent_16 WHERE parent_16.id = item.parent_id LIMIT 1), FALSE) AS value_16,
-          COALESCE((SELECT parent_17.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_17 WHERE member_17.team_id = parent_17.team_id AND member_17.member_id = 17 LIMIT 1) FROM trace_wide_parent parent_17 WHERE parent_17.id = item.parent_id LIMIT 1), FALSE) AS value_17,
-          COALESCE((SELECT parent_18.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_18 WHERE member_18.team_id = parent_18.team_id AND member_18.member_id = 18 LIMIT 1) FROM trace_wide_parent parent_18 WHERE parent_18.id = item.parent_id LIMIT 1), FALSE) AS value_18,
-          COALESCE((SELECT parent_19.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_19 WHERE member_19.team_id = parent_19.team_id AND member_19.member_id = 19 LIMIT 1) FROM trace_wide_parent parent_19 WHERE parent_19.id = item.parent_id LIMIT 1), FALSE) AS value_19,
-          COALESCE((SELECT parent_20.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_20 WHERE member_20.team_id = parent_20.team_id AND member_20.member_id = 20 LIMIT 1) FROM trace_wide_parent parent_20 WHERE parent_20.id = item.parent_id LIMIT 1), FALSE) AS value_20,
-          COALESCE((SELECT parent_21.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_21 WHERE member_21.team_id = parent_21.team_id AND member_21.member_id = 21 LIMIT 1) FROM trace_wide_parent parent_21 WHERE parent_21.id = item.parent_id LIMIT 1), FALSE) AS value_21,
-          COALESCE((SELECT parent_22.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_22 WHERE member_22.team_id = parent_22.team_id AND member_22.member_id = 22 LIMIT 1) FROM trace_wide_parent parent_22 WHERE parent_22.id = item.parent_id LIMIT 1), FALSE) AS value_22,
-          COALESCE((SELECT parent_23.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_23 WHERE member_23.team_id = parent_23.team_id AND member_23.member_id = 23 LIMIT 1) FROM trace_wide_parent parent_23 WHERE parent_23.id = item.parent_id LIMIT 1), FALSE) AS value_23,
-          COALESCE((SELECT parent_24.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_24 WHERE member_24.team_id = parent_24.team_id AND member_24.member_id = 24 LIMIT 1) FROM trace_wide_parent parent_24 WHERE parent_24.id = item.parent_id LIMIT 1), FALSE) AS value_24,
-          COALESCE((SELECT parent_25.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_25 WHERE member_25.team_id = parent_25.team_id AND member_25.member_id = 25 LIMIT 1) FROM trace_wide_parent parent_25 WHERE parent_25.id = item.parent_id LIMIT 1), FALSE) AS value_25,
-          COALESCE((SELECT parent_26.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_26 WHERE member_26.team_id = parent_26.team_id AND member_26.member_id = 26 LIMIT 1) FROM trace_wide_parent parent_26 WHERE parent_26.id = item.parent_id LIMIT 1), FALSE) AS value_26,
-          COALESCE((SELECT parent_27.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_27 WHERE member_27.team_id = parent_27.team_id AND member_27.member_id = 27 LIMIT 1) FROM trace_wide_parent parent_27 WHERE parent_27.id = item.parent_id LIMIT 1), FALSE) AS value_27,
-          COALESCE((SELECT parent_28.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_28 WHERE member_28.team_id = parent_28.team_id AND member_28.member_id = 28 LIMIT 1) FROM trace_wide_parent parent_28 WHERE parent_28.id = item.parent_id LIMIT 1), FALSE) AS value_28,
-          COALESCE((SELECT parent_29.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_29 WHERE member_29.team_id = parent_29.team_id AND member_29.member_id = 29 LIMIT 1) FROM trace_wide_parent parent_29 WHERE parent_29.id = item.parent_id LIMIT 1), FALSE) AS value_29,
-          COALESCE((SELECT parent_30.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_30 WHERE member_30.team_id = parent_30.team_id AND member_30.member_id = 30 LIMIT 1) FROM trace_wide_parent parent_30 WHERE parent_30.id = item.parent_id LIMIT 1), FALSE) AS value_30,
-          COALESCE((SELECT parent_31.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_31 WHERE member_31.team_id = parent_31.team_id AND member_31.member_id = 31 LIMIT 1) FROM trace_wide_parent parent_31 WHERE parent_31.id = item.parent_id LIMIT 1), FALSE) AS value_31,
-          COALESCE((SELECT parent_32.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_32 WHERE member_32.team_id = parent_32.team_id AND member_32.member_id = 32 LIMIT 1) FROM trace_wide_parent parent_32 WHERE parent_32.id = item.parent_id LIMIT 1), FALSE) AS value_32,
-          COALESCE((SELECT parent_33.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_33 WHERE member_33.team_id = parent_33.team_id AND member_33.member_id = 33 LIMIT 1) FROM trace_wide_parent parent_33 WHERE parent_33.id = item.parent_id LIMIT 1), FALSE) AS value_33,
-          COALESCE((SELECT parent_34.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_34 WHERE member_34.team_id = parent_34.team_id AND member_34.member_id = 34 LIMIT 1) FROM trace_wide_parent parent_34 WHERE parent_34.id = item.parent_id LIMIT 1), FALSE) AS value_34,
-          COALESCE((SELECT parent_35.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_35 WHERE member_35.team_id = parent_35.team_id AND member_35.member_id = 35 LIMIT 1) FROM trace_wide_parent parent_35 WHERE parent_35.id = item.parent_id LIMIT 1), FALSE) AS value_35,
-          COALESCE((SELECT parent_36.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_36 WHERE member_36.team_id = parent_36.team_id AND member_36.member_id = 36 LIMIT 1) FROM trace_wide_parent parent_36 WHERE parent_36.id = item.parent_id LIMIT 1), FALSE) AS value_36,
-          COALESCE((SELECT parent_37.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_37 WHERE member_37.team_id = parent_37.team_id AND member_37.member_id = 37 LIMIT 1) FROM trace_wide_parent parent_37 WHERE parent_37.id = item.parent_id LIMIT 1), FALSE) AS value_37,
-          COALESCE((SELECT parent_38.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_38 WHERE member_38.team_id = parent_38.team_id AND member_38.member_id = 38 LIMIT 1) FROM trace_wide_parent parent_38 WHERE parent_38.id = item.parent_id LIMIT 1), FALSE) AS value_38,
-          COALESCE((SELECT parent_39.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_39 WHERE member_39.team_id = parent_39.team_id AND member_39.member_id = 39 LIMIT 1) FROM trace_wide_parent parent_39 WHERE parent_39.id = item.parent_id LIMIT 1), FALSE) AS value_39,
-          COALESCE((SELECT parent_40.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_40 WHERE member_40.team_id = parent_40.team_id AND member_40.member_id = 40 LIMIT 1) FROM trace_wide_parent parent_40 WHERE parent_40.id = item.parent_id LIMIT 1), FALSE) AS value_40
-        FROM trace_wide_prop item
-      ) projected
-      LIMIT 72
-    expect:
-      rows: 72
-    cleanup:
-      - sql: "DELETE FROM trace_wide_prop WHERE id > 1024"
-  - name: "Prelimit presence predicate retains shared group cache"
-    sql: |
-      EXPLAIN
-      SELECT item.id
-      FROM trace_wide_prop item
-      WHERE COALESCE((
-        SELECT (parent.owner_id = 7 OR EXISTS (
-          SELECT TRUE
-          FROM trace_wide_assignment member
-          WHERE member.team_id = parent.team_id
-            AND member.member_id = 7
-          LIMIT 1
-        ))
-        FROM trace_wide_parent parent
-        WHERE parent.id = item.parent_id
-        LIMIT 1
-      ), FALSE) = TRUE
-      ORDER BY item.id
-      LIMIT 2
-    expect:
-      rows: 1
-      result_contains:
-        - "group_cache_create"
-        - ".grp:"
-  - name: "Presence predicates remain before root limit"
-    sql: |
-      SELECT item.id
-      FROM trace_wide_prop item
-      WHERE COALESCE((
-        SELECT (parent.owner_id = 7 OR EXISTS (
-          SELECT TRUE
-          FROM trace_wide_assignment member
-          WHERE member.team_id = parent.team_id
-            AND member.member_id = 7
-          LIMIT 1
-        ))
-        FROM trace_wide_parent parent
-        WHERE parent.id = item.parent_id
-        LIMIT 1
-      ), FALSE) = TRUE
-      ORDER BY item.id
-      LIMIT 2
-    expect:
-      rows: 2
-      data:
-        - id: 1
-        - id: 4
-  - name: "Repeated nested access predicates reuse decorrelated stages"
-    max_time: 1.0
-    max_planner_time_ms: 500
-    max_compile_phase_ms:
-      untangle_ns: 180
-      recipe_emit_ns: 180
-    max_compile_metrics:
-      group_stages: 4
-      plan_nodes: 2500
-    max_plan_size: 40000
-    sql: |
-      SELECT item.id,
-        COALESCE((
-          SELECT CASE WHEN
-            EXISTS (SELECT TRUE FROM trace_wide_assignment member WHERE member.team_id = parent.team_id AND member.member_id = 7 LIMIT 1)
-            AND EXISTS (SELECT TRUE FROM trace_wide_assignment member WHERE member.team_id = parent.team_id AND member.member_id = 7 LIMIT 1)
-            AND CASE WHEN parent.is_public THEN TRUE ELSE
-              EXISTS (SELECT TRUE FROM trace_wide_assignment member WHERE member.team_id = parent.team_id AND member.member_id = 7 LIMIT 1)
-              AND EXISTS (SELECT TRUE FROM trace_wide_assignment member WHERE member.team_id = parent.team_id AND member.member_id = 7 LIMIT 1)
-              AND EXISTS (SELECT TRUE FROM trace_wide_assignment member WHERE member.team_id = parent.team_id AND member.member_id = 7 LIMIT 1)
-              AND EXISTS (SELECT TRUE FROM trace_wide_assignment member WHERE member.team_id = parent.team_id AND member.member_id = 7 LIMIT 1)
-            END
-          THEN TRUE ELSE FALSE END
-          FROM trace_wide_parent parent
-          WHERE parent.id = item.parent_id
-          LIMIT 1
-        ), FALSE) AS can_view
-      FROM trace_wide_prop item
-      WHERE item.id IN (1, 2)
-      ORDER BY item.id
-    expect:
-      rows: 2
-      data:
-        - id: 1
-          can_view: true
-        - id: 2
-          can_view: false
+    FROM trace_page page
 
-  - name: "Join DP comparisons do not duplicate guarded cost inputs"
-    scm: |
-      (begin
-        (define compile_session (newsession))
-        (define conditions (newsession))
-        (compile_session "__memcp_queryplan_guard_conditions" conditions)
-        (compile_session "__memcp_queryplan_guard_condition_catalog"
-          (make_structural_catalog (quote ast)))
-        (compile_session "__memcp_queryplan_guarded_session_keys"
-          (make_structural_catalog (quote ast)))
-        (define chosen (with_session compile_session (lambda ()
-          (join_order_better_plan
-            (join_order_leaf_plan (list "larger" 100))
-            (join_order_leaf_plan (list "smaller" 1))
-            '()))))
-        (if (and (equal? (join_order_plan_aliases chosen) '("smaller"))
-            (equal? (count (conditions)) 0))
-          "ok"
-          (error (concat "join DP retained " (count (conditions))
-            " redundant intermediate guards"))))
-    expect:
-      data: ["ok"]
+    LEFT JOIN trace_lookup_many repeated_lookup ON repeated_lookup.lookup_id = page.lookup_id
 
-  - name: "Parameterized derived scalar and outer-join compilation stays bounded"
-    max_time: 5.0
-    scm: |
-      (begin
-        (define inner (reduce (produceN 48) (lambda (sql i)
-          (begin
-            (define suffix (string i))
-            (concat sql
-              ", COALESCE((SELECT parent_" suffix ".owner_id = " (+ i 1)
-              " OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_" suffix
-              " WHERE member_" suffix ".team_id = parent_" suffix ".team_id"
-              " AND member_" suffix ".member_id = " (+ i 1) " LIMIT 1)"
-              " FROM trace_wide_parent parent_" suffix
-              " WHERE parent_" suffix ".id = item.parent_id LIMIT 1), FALSE) AS access_" suffix)))
-          "SELECT item.id"))
-        (define inner (concat inner " FROM trace_wide_prop item WHERE item.id < 0"))
-        (define query (reduce (produceN 18) (lambda (sql i)
-          (begin
-            (define suffix (string i))
-            (concat sql " LEFT JOIN trace_actor sorter_" suffix
-              " ON sorter_" suffix ".id = projected.id")))
-          (concat "SELECT projected.*, sorter_0.enabled AS sort_0 FROM (" inner ") projected")))
-        (define query (concat query " ORDER BY projected.id LIMIT 72"))
-        (define session (newsession))
-        (session "username" "root")
-        (session "schema" "memcp-tests")
-        (define exact_started (nanotime))
-        (cached_parse (newcachemap) (list parse_sql) "memcp-tests" query
-          (lambda (_schema _table _write) true) "root" session false)
-        (define exact_elapsed (- (nanotime) exact_started))
-        (define started (nanotime))
-        (cached_parse (newcachemap) (list parse_sql) "memcp-tests" query
-          (lambda (_schema _table _write) true) "root" session true)
-        (define elapsed (- (nanotime) started))
-        (if (and (< elapsed 5000000000)
-            (< elapsed (+ 1000000000 (* exact_elapsed 3))))
-          "ok"
-          (error (concat "derived compile exact=" exact_elapsed "ns parameterized=" elapsed "ns"))))
-    expect:
-      data: ["ok"]
+    WHERE page.id = 1
 
-  - name: "Diverse independent scalar stages skip shared-carrier consolidation"
-    scm: |
-      (begin
-        (define independent_stage (make_group_stage
-          "independent" (list "item" "memcp-tests" "trace_wide_prop" false nil)
-          '() '(1) '() nil '() '() nil nil '()))
-        (define shared_stage (group_stage_with_facts independent_stage
-          (qassoc_set (gs_facts independent_stage) (quote shared_prepare) true)))
-        (define make_test_ir (lambda (stage)
-          (make_ir (quote select)
-            (make_query_block "memcp-tests" '() '(1) true '() nil '() nil nil '()
-              (list stage) '())
-            '() nil (quote rows))))
-        (if (and
-            (not (closed_group_prepare_consolidation_required?
-              (make_test_ir independent_stage)))
-            (closed_group_prepare_consolidation_required?
-              (make_test_ir shared_stage)))
-          "ok"
-          (error "shared-carrier consolidation predicate lost stage ownership")))
-    expect:
-      data: ["ok"]
+    ORDER BY repeated_lookup.id
 
+    '
+  expect:
+    rows: 2
+    data:
+    - id: 1
+    - id: 1
+- name: Unordered bounded lookup uses late projection braking
+  sql: 'EXPLAIN
+
+    SELECT page.id, used_lookup.label
+
+    FROM trace_page page
+
+    LEFT JOIN trace_lookup used_lookup ON used_lookup.id = page.lookup_id
+
+    WHERE page.archived = FALSE
+
+    LIMIT 1
+
+    '
+  expect:
+    rows: 1
+    result_contains:
+    - scan_order
+    - trace_lookup
+    result_not_contains:
+    - 'join-order:'
+    - collect_rows
+- name: Unordered bounded group lookup initializes lazily
+  sql: "SELECT page.id, grouped_count.item_count\nFROM trace_page page\nLEFT JOIN (\n  SELECT lookup_id, COUNT(*) AS item_count\n\
+    \  FROM trace_lookup_many\n  GROUP BY lookup_id\n) grouped_count ON grouped_count.lookup_id = page.lookup_id\nWHERE page.archived\
+    \ = FALSE\nLIMIT 1\n"
+  expect:
+    rows: 1
+    data:
+    - id: 1
+      item_count: 2
+- name: One canonical carrier emits one combined initializer
+  sql: "EXPLAIN\nSELECT page.id, grouped_count.item_count, grouped_sum.total_amount\nFROM trace_page page\nLEFT JOIN (\n \
+    \ SELECT lookup_id, COUNT(*) AS item_count\n  FROM trace_lookup_many\n  GROUP BY lookup_id\n) grouped_count ON grouped_count.lookup_id\
+    \ = page.lookup_id\nLEFT JOIN (\n  SELECT lookup_id, SUM(amount) AS total_amount\n  FROM trace_lookup_many\n  GROUP BY\
+    \ lookup_id\n) grouped_sum ON grouped_sum.lookup_id = page.lookup_id\nLIMIT 1\n"
+  expect:
+    rows: 1
+    result_occurrences:
+    - text: (__group_cache_created)
+      count: 1
+    result_contains:
+    - item_count
+    - total_amount
+- name: Nested scalar lookups share one canonical initializer
+  sql: "EXPLAIN\nSELECT page.id,\n  COALESCE((\n    SELECT actor.id = 10\n    FROM trace_actor actor\n    WHERE actor.id =\
+    \ page.lookup_id\n    LIMIT 1\n  ), FALSE) AS direct_access,\n  COALESCE((\n    SELECT COALESCE((\n      SELECT nested_actor.id\
+    \ = 10\n      FROM trace_actor nested_actor\n      WHERE nested_actor.id = item.lookup_id\n      LIMIT 1\n    ), FALSE)\n\
+    \    FROM trace_lookup_many item\n    WHERE item.id = page.id\n    LIMIT 1\n  ), FALSE) AS nested_access\nFROM trace_page\
+    \ page\nWHERE page.id = 1\n"
+  expect:
+    rows: 1
+    result_occurrences:
+    - text: (__group_cache_created)
+      count: 1
+    result_contains:
+    - direct_access
+    - nested_access
+- name: Collected nested scalar lookups preserve results
+  sql: "SELECT page.id,\n  COALESCE((\n    SELECT actor.id = 10\n    FROM trace_actor actor\n    WHERE actor.id = page.lookup_id\n\
+    \    LIMIT 1\n  ), FALSE) AS direct_access,\n  COALESCE((\n    SELECT COALESCE((\n      SELECT nested_actor.id = 10\n\
+    \      FROM trace_actor nested_actor\n      WHERE nested_actor.id = item.lookup_id\n      LIMIT 1\n    ), FALSE)\n   \
+    \ FROM trace_lookup_many item\n    WHERE item.id = page.id\n    LIMIT 1\n  ), FALSE) AS nested_access\nFROM trace_page\
+    \ page\nWHERE page.id = 1\n"
+  expect:
+    rows: 1
+    data:
+    - id: 1
+      direct_access: true
+      nested_access: true
+- name: Collected nested scalar lookups preserve false results
+  sql: "SELECT page.id,\n  COALESCE((\n    SELECT actor.id = 10\n    FROM trace_actor actor\n    WHERE actor.id = page.lookup_id\n\
+    \    LIMIT 1\n  ), FALSE) AS direct_access,\n  COALESCE((\n    SELECT COALESCE((\n      SELECT nested_actor.id = 10\n\
+    \      FROM trace_actor nested_actor\n      WHERE nested_actor.id = item.lookup_id\n      LIMIT 1\n    ), FALSE)\n   \
+    \ FROM trace_lookup_many item\n    WHERE item.id = page.id\n    LIMIT 1\n  ), FALSE) AS nested_access\nFROM trace_page\
+    \ page\nWHERE page.id = 3\n"
+  expect:
+    rows: 1
+    data:
+    - id: 3
+      direct_access: true
+      nested_access: false
+- name: Equivalent grouped lookup stages are interned once
+  sql: "EXPLAIN IR\nSELECT page.id,\n  first_count.item_count AS count_a,\n  second_count.item_count AS count_b,\n  third_count.item_count\
+    \ AS count_c\nFROM trace_page page\nLEFT JOIN (\n  SELECT lookup_id, COUNT(*) AS item_count\n  FROM trace_lookup_many\n\
+    \  GROUP BY lookup_id\n) first_count ON first_count.lookup_id = page.lookup_id\nLEFT JOIN (\n  SELECT lookup_id, COUNT(*)\
+    \ AS item_count\n  FROM trace_lookup_many\n  GROUP BY lookup_id\n) second_count ON second_count.lookup_id = page.lookup_id\n\
+    LEFT JOIN (\n  SELECT lookup_id, COUNT(*) AS item_count\n  FROM trace_lookup_many\n  GROUP BY lookup_id\n) third_count\
+    \ ON third_count.lookup_id = page.lookup_id\nLIMIT 1\n"
+  expect:
+    rows: 1
+    result_occurrences:
+    - text: group-stage
+      count: 2
+- name: Combined carrier columns preserve aggregate results
+  sql: "SELECT page.id, grouped_count.item_count, grouped_sum.total_amount\nFROM trace_page page\nLEFT JOIN (\n  SELECT lookup_id,\
+    \ COUNT(*) AS item_count\n  FROM trace_lookup_many\n  GROUP BY lookup_id\n) grouped_count ON grouped_count.lookup_id =\
+    \ page.lookup_id\nLEFT JOIN (\n  SELECT lookup_id, SUM(amount) AS total_amount\n  FROM trace_lookup_many\n  GROUP BY lookup_id\n\
+    ) grouped_sum ON grouped_sum.lookup_id = page.lookup_id\nWHERE page.id = 1\n"
+  expect:
+    rows: 1
+    data:
+    - id: 1
+      item_count: 2
+      total_amount: 8
+- name: Different grouped filters keep separate stages
+  sql: "SELECT page.id, above_four.item_count, above_ten.total_amount\nFROM trace_page page\nLEFT JOIN (\n  SELECT lookup_id,\
+    \ COUNT(*) AS item_count\n  FROM trace_lookup_many\n  WHERE amount > 4\n  GROUP BY lookup_id\n) above_four ON above_four.lookup_id\
+    \ = page.lookup_id\nLEFT JOIN (\n  SELECT lookup_id, SUM(amount) AS total_amount\n  FROM trace_lookup_many\n  WHERE amount\
+    \ > 10\n  GROUP BY lookup_id\n) above_ten ON above_ten.lookup_id = page.lookup_id\nWHERE page.id = 1\n"
+  expect:
+    rows: 1
+    data:
+    - id: 1
+      item_count: 1
+      total_amount: null
+- name: Case-sensitive grouped filters keep distinct canonical carriers
+  sql: "SELECT page.id, exact_upper.item_count AS upper_count, exact_lower.item_count AS lower_count\nFROM trace_page page\n\
+    LEFT JOIN (\n  SELECT lookup_id, COUNT(*) AS item_count\n  FROM trace_case_item\n  WHERE tag COLLATE utf8mb4_bin = 'Upper'\n\
+    \  GROUP BY lookup_id\n) exact_upper ON exact_upper.lookup_id = page.lookup_id\nLEFT JOIN (\n  SELECT lookup_id, COUNT(*)\
+    \ AS item_count\n  FROM trace_case_item\n  WHERE tag COLLATE utf8mb4_bin = 'upper'\n  GROUP BY lookup_id\n) exact_lower\
+    \ ON exact_lower.lookup_id = page.lookup_id\nWHERE page.id = 1\n"
+  expect:
+    rows: 1
+    data:
+    - id: 1
+      upper_count: 2
+      lower_count: 1
+- name: Case-sensitive base selection keeps literal case distinct
+  sql: 'SELECT id
+
+    FROM trace_case_item
+
+    WHERE tag COLLATE utf8mb4_bin = ''Upper''
+
+    ORDER BY id
+
+    '
+  expect:
+    rows: 2
+    data:
+    - id: 1
+    - id: 2
+- name: Derived doc list applies outer ID filter before expensive projection
+  max_time: 2.2
+  max_plan_size: 60000
+  sql: "SELECT t.*\nFROM (\n  SELECT\n    CASE\n      WHEN (\n        (((SELECT default_type FROM trace_config WHERE id =\
+    \ 1 LIMIT 1) IS NULL) AND d.type IS NULL)\n        OR d.type = (SELECT default_type FROM trace_config WHERE id = 1 LIMIT\
+    \ 1)\n      )\n      THEN '#hit'\n      ELSE NULL\n    END AS color,\n    d.id AS id,\n    d.archived AS archived,\n \
+    \   (SELECT r.file_id FROM trace_revision r WHERE r.doc_id = d.id ORDER BY r.created DESC, r.id DESC LIMIT 1) AS file_id,\n\
+    \    (SELECT f.filename FROM trace_file f WHERE f.id = (\n      SELECT r.file_id FROM trace_revision r WHERE r.doc_id\
+    \ = d.id ORDER BY r.created DESC, r.id DESC LIMIT 1\n    ) LIMIT 1) AS filename,\n    (SELECT MIN(r.created) FROM trace_revision\
+    \ r WHERE r.doc_id = d.id LIMIT 1) AS first_seen,\n    (SELECT MAX(r.created) FROM trace_revision r WHERE r.doc_id = d.id\
+    \ LIMIT 1) AS last_seen,\n    EXISTS (\n      SELECT TRUE\n      FROM trace_revision r\n      WHERE r.doc_id = d.id\n\
+    \        AND (SELECT f.mime FROM trace_file f WHERE f.id = r.file_id LIMIT 1) = 'application/pdf'\n      LIMIT 1\n   \
+    \ ) AS has_pdf\n  FROM trace_doc d\n) t\nWHERE t.id IN (1)\n  AND (t.archived IS NULL OR t.archived IN (FALSE))\nLIMIT\
+    \ 72\n"
+  expect:
+    rows: 1
+    data:
+    - color: '#hit'
+      id: 1
+      archived: false
+      file_id: 1
+      filename: one.txt
+      first_seen: 1
+      last_seen: 1
+      has_pdf: false
+- name: Late projection recipe preserves columns from every join source
+  max_time: 2.0
+  max_plan_size: 30000
+  sql: "SELECT q.*\nFROM (\n  SELECT d.id, d.type, r.created, f.filename\n  FROM trace_doc d\n  LEFT JOIN trace_revision r\
+    \ ON r.doc_id = d.id\n  LEFT JOIN trace_file f ON f.id = r.file_id\n) q\nWHERE q.id IN (\n  SELECT id FROM trace_doc WHERE\
+    \ id = 1\n  UNION\n  SELECT doc_id FROM trace_revision WHERE file_id = 999\n)\nORDER BY q.id\nLIMIT 1\n"
+  expect:
+    rows: 1
+    data:
+    - id: 1
+      type: 10
+      created: 1
+      filename: one.txt
+- name: EXPLAIN uses one ordered scan for repeated scalar latest projections
+  sql: "EXPLAIN\nSELECT\n  p.id,\n  COALESCE((SELECT m.value_a FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from\
+    \ <= 4096 ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_a,\n  COALESCE((SELECT m.value_b FROM trace_metric m WHERE\
+    \ m.profile_id = p.id AND m.valid_from <= 4096 ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_b,\n  COALESCE((SELECT\
+    \ m.value_c FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= 4096 ORDER BY m.valid_from DESC LIMIT 1),\
+    \ 0) AS value_c,\n  COALESCE((SELECT m.value_d FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= 4096\
+    \ ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_d,\n  COALESCE((SELECT m.value_e FROM trace_metric m WHERE m.profile_id\
+    \ = p.id AND m.valid_from <= 4096 ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_e,\n  COALESCE((SELECT m.value_f FROM\
+    \ trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= 4096 ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_f,\n\
+    \  COALESCE((SELECT m.value_g FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= 4096 ORDER BY m.valid_from\
+    \ DESC LIMIT 1), 0) AS value_g,\n  COALESCE((SELECT m.value_h FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from\
+    \ <= 4096 ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_h\nFROM trace_profile p\nWHERE p.id = 1\n"
+  expect:
+    rows: 1
+    result_contains:
+    - value_h
+    - scan_order
+    result_occurrences:
+    - text: scan_order
+      count: 1
+    result_not_contains:
+    - scalar-once:b1ecb2795b4bbb34
+    - __exists_2ff8679a7aafb8ea
+- name: Repeated scalar latest projections reuse one key carrier
+  sql: "SELECT\n  p.id,\n  COALESCE((SELECT m.value_a FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= 4096\
+    \ ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_a,\n  COALESCE((SELECT m.value_b FROM trace_metric m WHERE m.profile_id\
+    \ = p.id AND m.valid_from <= 4096 ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_b,\n  COALESCE((SELECT m.value_c FROM\
+    \ trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= 4096 ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_c,\n\
+    \  COALESCE((SELECT m.value_d FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= 4096 ORDER BY m.valid_from\
+    \ DESC LIMIT 1), 0) AS value_d,\n  COALESCE((SELECT m.value_e FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from\
+    \ <= 4096 ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_e,\n  COALESCE((SELECT m.value_f FROM trace_metric m WHERE\
+    \ m.profile_id = p.id AND m.valid_from <= 4096 ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_f,\n  COALESCE((SELECT\
+    \ m.value_g FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= 4096 ORDER BY m.valid_from DESC LIMIT 1),\
+    \ 0) AS value_g,\n  COALESCE((SELECT m.value_h FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= 4096\
+    \ ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_h\nFROM trace_profile p\nWHERE p.id = 1\n"
+  expect:
+    rows: 1
+    data:
+    - id: 1
+      value_a: 2057
+      value_b: 2067
+      value_c: 2077
+      value_d: 2087
+      value_e: 2097
+      value_f: 2107
+      value_g: 2117
+      value_h: 2127
+- name: Set session cutoff for repeated scalar latest projections
+  session_id: trace_scalar_cutoff
+  sql: SET @cutoff = 100
+  expect:
+    rows_affected: 0
+- name: Repeated scalar latest projections share a session cutoff
+  session_id: trace_scalar_cutoff
+  max_time: 1.0
+  max_plan_size: 30000
+  sql: "SELECT\n  p.id,\n  COALESCE((SELECT m.value_a FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= @cutoff\
+    \ ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_a,\n  COALESCE((SELECT m.value_b FROM trace_metric m WHERE m.profile_id\
+    \ = p.id AND m.valid_from <= @cutoff ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_b,\n  COALESCE((SELECT m.value_c\
+    \ FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= @cutoff ORDER BY m.valid_from DESC LIMIT 1), 0) AS\
+    \ value_c\nFROM trace_profile p\nWHERE p.id = 1\n"
+  expect:
+    rows: 1
+    data:
+    - id: 1
+      value_a: 109
+      value_b: 119
+      value_c: 129
+  on_fail:
+  - sql: "EXPLAIN IR\nSELECT\n  p.id,\n  COALESCE((SELECT m.value_a FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from\
+      \ <= @cutoff ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_a,\n  COALESCE((SELECT m.value_b FROM trace_metric m WHERE\
+      \ m.profile_id = p.id AND m.valid_from <= @cutoff ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_b,\n  COALESCE((SELECT\
+      \ m.value_c FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= @cutoff ORDER BY m.valid_from DESC LIMIT\
+      \ 1), 0) AS value_c\nFROM trace_profile p\nWHERE p.id = 1\n"
+  - sql: "EXPLAIN REORDER\nSELECT\n  p.id,\n  COALESCE((SELECT m.value_a FROM trace_metric m WHERE m.profile_id = p.id AND\
+      \ m.valid_from <= @cutoff ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_a,\n  COALESCE((SELECT m.value_b FROM trace_metric\
+      \ m WHERE m.profile_id = p.id AND m.valid_from <= @cutoff ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_b,\n  COALESCE((SELECT\
+      \ m.value_c FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= @cutoff ORDER BY m.valid_from DESC LIMIT\
+      \ 1), 0) AS value_c\nFROM trace_profile p\nWHERE p.id = 1\n"
+- name: Change session cutoff for repeated scalar latest projections
+  session_id: trace_scalar_cutoff
+  sql: SET @cutoff = 10
+  expect:
+    rows_affected: 0
+- name: Repeated scalar latest projections use the changed session cutoff
+  session_id: trace_scalar_cutoff
+  max_time: 1.0
+  max_plan_size: 30000
+  sql: "SELECT\n  p.id,\n  COALESCE((SELECT m.value_a FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= @cutoff\
+    \ ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_a,\n  COALESCE((SELECT m.value_b FROM trace_metric m WHERE m.profile_id\
+    \ = p.id AND m.valid_from <= @cutoff ORDER BY m.valid_from DESC LIMIT 1), 0) AS value_b,\n  COALESCE((SELECT m.value_c\
+    \ FROM trace_metric m WHERE m.profile_id = p.id AND m.valid_from <= @cutoff ORDER BY m.valid_from DESC LIMIT 1), 0) AS\
+    \ value_c\nFROM trace_profile p\nWHERE p.id = 1\n"
+  expect:
+    rows: 1
+    data:
+    - id: 1
+      value_a: 19
+      value_b: 29
+      value_c: 39
+- name: Wide bounded scalar projection probes nested presence stage on cold cache
+  max_time: 1.0
+  max_plan_size: 30000
+  sql: "SELECT t.*\nFROM (\n  SELECT\n    p.id,\n    p.archived,\n    COALESCE((\n      SELECT CASE\n        WHEN par.owner_id\
+    \ = 7 THEN TRUE\n        ELSE NOT (\n          (NOT par.is_public)\n          AND COALESCE(par.owner_id <> 7, TRUE)\n\
+    \          AND NOT EXISTS (\n            SELECT TRUE\n            FROM trace_wide_assignment a\n            WHERE a.team_id\
+    \ = par.team_id\n              AND a.member_id = 7\n            LIMIT 1\n          )\n        )\n      END\n      FROM\
+    \ trace_wide_parent par\n      WHERE par.id = p.parent_id\n      LIMIT 1\n    ), TRUE) AS can_view\n  FROM trace_wide_prop\
+    \ p\n) t\nWHERE t.id IN (1)\n  AND (t.archived IS NULL OR t.archived IN (FALSE))\nLIMIT 72\n"
+  expect:
+    rows: 1
+    data:
+    - id: 1
+      archived: false
+      can_view: true
+- name: Repeated correlated access projections share physical recipes
+  max_time: 1.0
+  max_planner_time_ms: 800
+  max_compile_phase_ms:
+    recipe_emit_ns: 160
+  max_compile_metrics:
+    plan_nodes: 6000
+    scans: 64
+    group_carriers: 8
+    group_caches: 8
+  max_plan_size: 100000
+  sql: "SELECT projected.*\nFROM (\n  SELECT item.id, item.archived,\n  COALESCE((SELECT (parent_1.owner_id = 7 OR EXISTS\
+    \ (SELECT TRUE FROM trace_wide_assignment member_1 WHERE member_1.team_id = parent_1.team_id AND member_1.member_id =\
+    \ 7 LIMIT 1)) FROM trace_wide_parent parent_1 WHERE parent_1.id = item.parent_id LIMIT 1), FALSE) AS access_1,\n  COALESCE((SELECT\
+    \ (parent_2.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_2 WHERE member_2.team_id = parent_2.team_id\
+    \ AND member_2.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_2 WHERE parent_2.id = item.parent_id LIMIT 1), FALSE)\
+    \ AS access_2,\n  COALESCE((SELECT (parent_3.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_3 WHERE\
+    \ member_3.team_id = parent_3.team_id AND member_3.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_3 WHERE parent_3.id\
+    \ = item.parent_id LIMIT 1), FALSE) AS access_3,\n  COALESCE((SELECT (parent_4.owner_id = 7 OR EXISTS (SELECT TRUE FROM\
+    \ trace_wide_assignment member_4 WHERE member_4.team_id = parent_4.team_id AND member_4.member_id = 7 LIMIT 1)) FROM trace_wide_parent\
+    \ parent_4 WHERE parent_4.id = item.parent_id LIMIT 1), FALSE) AS access_4,\n  COALESCE((SELECT (parent_5.owner_id = 7\
+    \ OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_5 WHERE member_5.team_id = parent_5.team_id AND member_5.member_id\
+    \ = 7 LIMIT 1)) FROM trace_wide_parent parent_5 WHERE parent_5.id = item.parent_id LIMIT 1), FALSE) AS access_5,\n  COALESCE((SELECT\
+    \ (parent_6.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_6 WHERE member_6.team_id = parent_6.team_id\
+    \ AND member_6.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_6 WHERE parent_6.id = item.parent_id LIMIT 1), FALSE)\
+    \ AS access_6,\n  COALESCE((SELECT (parent_7.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_7 WHERE\
+    \ member_7.team_id = parent_7.team_id AND member_7.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_7 WHERE parent_7.id\
+    \ = item.parent_id LIMIT 1), FALSE) AS access_7,\n  COALESCE((SELECT (parent_8.owner_id = 7 OR EXISTS (SELECT TRUE FROM\
+    \ trace_wide_assignment member_8 WHERE member_8.team_id = parent_8.team_id AND member_8.member_id = 7 LIMIT 1)) FROM trace_wide_parent\
+    \ parent_8 WHERE parent_8.id = item.parent_id LIMIT 1), FALSE) AS access_8,\n  COALESCE((SELECT (parent_9.owner_id = 7\
+    \ OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_9 WHERE member_9.team_id = parent_9.team_id AND member_9.member_id\
+    \ = 7 LIMIT 1)) FROM trace_wide_parent parent_9 WHERE parent_9.id = item.parent_id LIMIT 1), FALSE) AS access_9,\n  COALESCE((SELECT\
+    \ (parent_10.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_10 WHERE member_10.team_id = parent_10.team_id\
+    \ AND member_10.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_10 WHERE parent_10.id = item.parent_id LIMIT 1),\
+    \ FALSE) AS access_10,\n  COALESCE((SELECT (parent_11.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_11\
+    \ WHERE member_11.team_id = parent_11.team_id AND member_11.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_11 WHERE\
+    \ parent_11.id = item.parent_id LIMIT 1), FALSE) AS access_11,\n  COALESCE((SELECT (parent_12.owner_id = 7 OR EXISTS (SELECT\
+    \ TRUE FROM trace_wide_assignment member_12 WHERE member_12.team_id = parent_12.team_id AND member_12.member_id = 7 LIMIT\
+    \ 1)) FROM trace_wide_parent parent_12 WHERE parent_12.id = item.parent_id LIMIT 1), FALSE) AS access_12,\n  COALESCE((SELECT\
+    \ (parent_13.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_13 WHERE member_13.team_id = parent_13.team_id\
+    \ AND member_13.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_13 WHERE parent_13.id = item.parent_id LIMIT 1),\
+    \ FALSE) AS access_13,\n  COALESCE((SELECT (parent_14.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_14\
+    \ WHERE member_14.team_id = parent_14.team_id AND member_14.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_14 WHERE\
+    \ parent_14.id = item.parent_id LIMIT 1), FALSE) AS access_14,\n  COALESCE((SELECT (parent_15.owner_id = 7 OR EXISTS (SELECT\
+    \ TRUE FROM trace_wide_assignment member_15 WHERE member_15.team_id = parent_15.team_id AND member_15.member_id = 7 LIMIT\
+    \ 1)) FROM trace_wide_parent parent_15 WHERE parent_15.id = item.parent_id LIMIT 1), FALSE) AS access_15,\n  COALESCE((SELECT\
+    \ (parent_16.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_16 WHERE member_16.team_id = parent_16.team_id\
+    \ AND member_16.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_16 WHERE parent_16.id = item.parent_id LIMIT 1),\
+    \ FALSE) AS access_16,\n  COALESCE((SELECT (parent_17.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_17\
+    \ WHERE member_17.team_id = parent_17.team_id AND member_17.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_17 WHERE\
+    \ parent_17.id = item.parent_id LIMIT 1), FALSE) AS access_17,\n  COALESCE((SELECT (parent_18.owner_id = 7 OR EXISTS (SELECT\
+    \ TRUE FROM trace_wide_assignment member_18 WHERE member_18.team_id = parent_18.team_id AND member_18.member_id = 7 LIMIT\
+    \ 1)) FROM trace_wide_parent parent_18 WHERE parent_18.id = item.parent_id LIMIT 1), FALSE) AS access_18,\n  COALESCE((SELECT\
+    \ (parent_19.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_19 WHERE member_19.team_id = parent_19.team_id\
+    \ AND member_19.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_19 WHERE parent_19.id = item.parent_id LIMIT 1),\
+    \ FALSE) AS access_19,\n  COALESCE((SELECT (parent_20.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_20\
+    \ WHERE member_20.team_id = parent_20.team_id AND member_20.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_20 WHERE\
+    \ parent_20.id = item.parent_id LIMIT 1), FALSE) AS access_20,\n  COALESCE((SELECT (parent_21.owner_id = 7 OR EXISTS (SELECT\
+    \ TRUE FROM trace_wide_assignment member_21 WHERE member_21.team_id = parent_21.team_id AND member_21.member_id = 7 LIMIT\
+    \ 1)) FROM trace_wide_parent parent_21 WHERE parent_21.id = item.parent_id LIMIT 1), FALSE) AS access_21,\n  COALESCE((SELECT\
+    \ (parent_22.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_22 WHERE member_22.team_id = parent_22.team_id\
+    \ AND member_22.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_22 WHERE parent_22.id = item.parent_id LIMIT 1),\
+    \ FALSE) AS access_22,\n  COALESCE((SELECT (parent_23.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_23\
+    \ WHERE member_23.team_id = parent_23.team_id AND member_23.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_23 WHERE\
+    \ parent_23.id = item.parent_id LIMIT 1), FALSE) AS access_23,\n  COALESCE((SELECT (parent_24.owner_id = 7 OR EXISTS (SELECT\
+    \ TRUE FROM trace_wide_assignment member_24 WHERE member_24.team_id = parent_24.team_id AND member_24.member_id = 7 LIMIT\
+    \ 1)) FROM trace_wide_parent parent_24 WHERE parent_24.id = item.parent_id LIMIT 1), FALSE) AS access_24,\n  COALESCE((SELECT\
+    \ (parent_25.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_25 WHERE member_25.team_id = parent_25.team_id\
+    \ AND member_25.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_25 WHERE parent_25.id = item.parent_id LIMIT 1),\
+    \ FALSE) AS access_25,\n  COALESCE((SELECT (parent_26.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_26\
+    \ WHERE member_26.team_id = parent_26.team_id AND member_26.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_26 WHERE\
+    \ parent_26.id = item.parent_id LIMIT 1), FALSE) AS access_26,\n  COALESCE((SELECT (parent_27.owner_id = 7 OR EXISTS (SELECT\
+    \ TRUE FROM trace_wide_assignment member_27 WHERE member_27.team_id = parent_27.team_id AND member_27.member_id = 7 LIMIT\
+    \ 1)) FROM trace_wide_parent parent_27 WHERE parent_27.id = item.parent_id LIMIT 1), FALSE) AS access_27,\n  COALESCE((SELECT\
+    \ (parent_28.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_28 WHERE member_28.team_id = parent_28.team_id\
+    \ AND member_28.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_28 WHERE parent_28.id = item.parent_id LIMIT 1),\
+    \ FALSE) AS access_28,\n  COALESCE((SELECT (parent_29.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_29\
+    \ WHERE member_29.team_id = parent_29.team_id AND member_29.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_29 WHERE\
+    \ parent_29.id = item.parent_id LIMIT 1), FALSE) AS access_29,\n  COALESCE((SELECT (parent_30.owner_id = 7 OR EXISTS (SELECT\
+    \ TRUE FROM trace_wide_assignment member_30 WHERE member_30.team_id = parent_30.team_id AND member_30.member_id = 7 LIMIT\
+    \ 1)) FROM trace_wide_parent parent_30 WHERE parent_30.id = item.parent_id LIMIT 1), FALSE) AS access_30,\n  COALESCE((SELECT\
+    \ (parent_31.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_31 WHERE member_31.team_id = parent_31.team_id\
+    \ AND member_31.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_31 WHERE parent_31.id = item.parent_id LIMIT 1),\
+    \ FALSE) AS access_31,\n  COALESCE((SELECT (parent_32.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_32\
+    \ WHERE member_32.team_id = parent_32.team_id AND member_32.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_32 WHERE\
+    \ parent_32.id = item.parent_id LIMIT 1), FALSE) AS access_32\n  FROM trace_wide_prop item\n) projected\nWHERE projected.id\
+    \ = 1\n  AND (projected.archived IS NULL OR projected.archived = FALSE)\nLIMIT 72\n"
+  expect:
+    rows: 1
+    data:
+    - id: 1
+      archived: false
+      access_1: true
+      access_2: true
+      access_3: true
+      access_4: true
+      access_5: true
+      access_6: true
+      access_7: true
+      access_8: true
+      access_9: true
+      access_10: true
+      access_11: true
+      access_12: true
+      access_13: true
+      access_14: true
+      access_15: true
+      access_16: true
+      access_17: true
+      access_18: true
+      access_19: true
+      access_20: true
+      access_21: true
+      access_22: true
+      access_23: true
+      access_24: true
+      access_25: true
+      access_26: true
+      access_27: true
+      access_28: true
+      access_29: true
+      access_30: true
+      access_31: true
+      access_32: true
+- name: Bounded presence projection stays behind root braking
+  sql: "EXPLAIN\nSELECT item.id,\n  COALESCE((\n    SELECT (parent.owner_id = 7 OR EXISTS (\n      SELECT TRUE\n      FROM\
+    \ trace_wide_assignment member\n      WHERE member.team_id = parent.team_id\n        AND member.member_id = 7\n      LIMIT\
+    \ 1\n    ))\n    FROM trace_wide_parent parent\n    WHERE parent.id = item.parent_id\n    LIMIT 1\n  ), FALSE) AS can_view\n\
+    FROM trace_wide_prop item\nWHERE item.id = 1\nLIMIT 72\n"
+  expect:
+    rows: 1
+    result_contains:
+    - scan_order
+    result_not_contains:
+    - group_cache_create
+    - '.grp:'
+    - joined_matches
+    - collect_rows
+- name: Shared scalar probe recipes preserve correlation keys
+  sql: "SELECT item.id,\n  COALESCE((SELECT (parent_a.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_a\
+    \ WHERE member_a.team_id = parent_a.team_id AND member_a.member_id = 7 LIMIT 1)) FROM trace_wide_parent parent_a WHERE\
+    \ parent_a.id = item.parent_id LIMIT 1), FALSE) AS access_a,\n  COALESCE((SELECT (parent_b.owner_id = 7 OR EXISTS (SELECT\
+    \ TRUE FROM trace_wide_assignment member_b WHERE member_b.team_id = parent_b.team_id AND member_b.member_id = 7 LIMIT\
+    \ 1)) FROM trace_wide_parent parent_b WHERE parent_b.id = item.parent_id LIMIT 1), FALSE) AS access_b\nFROM trace_wide_prop\
+    \ item\nWHERE item.id IN (1, 2)\nORDER BY item.id\n"
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      access_a: true
+      access_b: true
+    - id: 2
+      access_a: false
+      access_b: false
+- name: Outer LIMIT brakes before a wide derived scalar projection
+  max_time: 2.0
+  max_planner_time_ms: 1800
+  max_compile_phase_ms:
+    recipe_emit_ns: 1000
+  max_compile_metrics:
+    plan_nodes: 6000
+    ordered_scans: 64
+    exists_scans: 64
+  setup:
+  - sql: INSERT INTO trace_wide_prop SELECT id + 1024, parent_id, archived FROM trace_wide_prop WHERE id <= 1024
+  - sql: INSERT INTO trace_wide_prop SELECT id + 2048, parent_id, archived FROM trace_wide_prop WHERE id <= 2048
+  - sql: INSERT INTO trace_wide_prop SELECT id + 4096, parent_id, archived FROM trace_wide_prop WHERE id <= 4096
+  - sql: INSERT INTO trace_wide_prop SELECT id + 8192, parent_id, archived FROM trace_wide_prop WHERE id <= 8192
+  - sql: INSERT INTO trace_wide_prop SELECT id + 16384, parent_id, archived FROM trace_wide_prop WHERE id <= 16384
+  - sql: INSERT INTO trace_wide_prop SELECT id + 32768, parent_id, archived FROM trace_wide_prop WHERE id <= 32768
+  sql: "SELECT projected.*\nFROM (\n  SELECT item.id,\n    COALESCE((SELECT parent_01.owner_id = 7 OR EXISTS (SELECT TRUE\
+    \ FROM trace_wide_assignment member_01 WHERE member_01.team_id = parent_01.team_id AND member_01.member_id = 1 LIMIT 1)\
+    \ FROM trace_wide_parent parent_01 WHERE parent_01.id = item.parent_id LIMIT 1), FALSE) AS value_01,\n    COALESCE((SELECT\
+    \ parent_02.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_02 WHERE member_02.team_id = parent_02.team_id\
+    \ AND member_02.member_id = 2 LIMIT 1) FROM trace_wide_parent parent_02 WHERE parent_02.id = item.parent_id LIMIT 1),\
+    \ FALSE) AS value_02,\n    COALESCE((SELECT parent_03.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_03\
+    \ WHERE member_03.team_id = parent_03.team_id AND member_03.member_id = 3 LIMIT 1) FROM trace_wide_parent parent_03 WHERE\
+    \ parent_03.id = item.parent_id LIMIT 1), FALSE) AS value_03,\n    COALESCE((SELECT parent_04.owner_id = 7 OR EXISTS (SELECT\
+    \ TRUE FROM trace_wide_assignment member_04 WHERE member_04.team_id = parent_04.team_id AND member_04.member_id = 4 LIMIT\
+    \ 1) FROM trace_wide_parent parent_04 WHERE parent_04.id = item.parent_id LIMIT 1), FALSE) AS value_04,\n    COALESCE((SELECT\
+    \ parent_05.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_05 WHERE member_05.team_id = parent_05.team_id\
+    \ AND member_05.member_id = 5 LIMIT 1) FROM trace_wide_parent parent_05 WHERE parent_05.id = item.parent_id LIMIT 1),\
+    \ FALSE) AS value_05,\n    COALESCE((SELECT parent_06.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_06\
+    \ WHERE member_06.team_id = parent_06.team_id AND member_06.member_id = 6 LIMIT 1) FROM trace_wide_parent parent_06 WHERE\
+    \ parent_06.id = item.parent_id LIMIT 1), FALSE) AS value_06,\n    COALESCE((SELECT parent_07.owner_id = 7 OR EXISTS (SELECT\
+    \ TRUE FROM trace_wide_assignment member_07 WHERE member_07.team_id = parent_07.team_id AND member_07.member_id = 7 LIMIT\
+    \ 1) FROM trace_wide_parent parent_07 WHERE parent_07.id = item.parent_id LIMIT 1), FALSE) AS value_07,\n    COALESCE((SELECT\
+    \ parent_08.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_08 WHERE member_08.team_id = parent_08.team_id\
+    \ AND member_08.member_id = 8 LIMIT 1) FROM trace_wide_parent parent_08 WHERE parent_08.id = item.parent_id LIMIT 1),\
+    \ FALSE) AS value_08,\n    COALESCE((SELECT parent_09.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_09\
+    \ WHERE member_09.team_id = parent_09.team_id AND member_09.member_id = 9 LIMIT 1) FROM trace_wide_parent parent_09 WHERE\
+    \ parent_09.id = item.parent_id LIMIT 1), FALSE) AS value_09,\n    COALESCE((SELECT parent_10.owner_id = 7 OR EXISTS (SELECT\
+    \ TRUE FROM trace_wide_assignment member_10 WHERE member_10.team_id = parent_10.team_id AND member_10.member_id = 10 LIMIT\
+    \ 1) FROM trace_wide_parent parent_10 WHERE parent_10.id = item.parent_id LIMIT 1), FALSE) AS value_10,\n    COALESCE((SELECT\
+    \ parent_11.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_11 WHERE member_11.team_id = parent_11.team_id\
+    \ AND member_11.member_id = 11 LIMIT 1) FROM trace_wide_parent parent_11 WHERE parent_11.id = item.parent_id LIMIT 1),\
+    \ FALSE) AS value_11,\n    COALESCE((SELECT parent_12.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_12\
+    \ WHERE member_12.team_id = parent_12.team_id AND member_12.member_id = 12 LIMIT 1) FROM trace_wide_parent parent_12 WHERE\
+    \ parent_12.id = item.parent_id LIMIT 1), FALSE) AS value_12,\n    COALESCE((SELECT parent_13.owner_id = 7 OR EXISTS (SELECT\
+    \ TRUE FROM trace_wide_assignment member_13 WHERE member_13.team_id = parent_13.team_id AND member_13.member_id = 13 LIMIT\
+    \ 1) FROM trace_wide_parent parent_13 WHERE parent_13.id = item.parent_id LIMIT 1), FALSE) AS value_13,\n    COALESCE((SELECT\
+    \ parent_14.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_14 WHERE member_14.team_id = parent_14.team_id\
+    \ AND member_14.member_id = 14 LIMIT 1) FROM trace_wide_parent parent_14 WHERE parent_14.id = item.parent_id LIMIT 1),\
+    \ FALSE) AS value_14,\n    COALESCE((SELECT parent_15.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_15\
+    \ WHERE member_15.team_id = parent_15.team_id AND member_15.member_id = 15 LIMIT 1) FROM trace_wide_parent parent_15 WHERE\
+    \ parent_15.id = item.parent_id LIMIT 1), FALSE) AS value_15,\n    COALESCE((SELECT parent_16.owner_id = 7 OR EXISTS (SELECT\
+    \ TRUE FROM trace_wide_assignment member_16 WHERE member_16.team_id = parent_16.team_id AND member_16.member_id = 16 LIMIT\
+    \ 1) FROM trace_wide_parent parent_16 WHERE parent_16.id = item.parent_id LIMIT 1), FALSE) AS value_16,\n    COALESCE((SELECT\
+    \ parent_17.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_17 WHERE member_17.team_id = parent_17.team_id\
+    \ AND member_17.member_id = 17 LIMIT 1) FROM trace_wide_parent parent_17 WHERE parent_17.id = item.parent_id LIMIT 1),\
+    \ FALSE) AS value_17,\n    COALESCE((SELECT parent_18.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_18\
+    \ WHERE member_18.team_id = parent_18.team_id AND member_18.member_id = 18 LIMIT 1) FROM trace_wide_parent parent_18 WHERE\
+    \ parent_18.id = item.parent_id LIMIT 1), FALSE) AS value_18,\n    COALESCE((SELECT parent_19.owner_id = 7 OR EXISTS (SELECT\
+    \ TRUE FROM trace_wide_assignment member_19 WHERE member_19.team_id = parent_19.team_id AND member_19.member_id = 19 LIMIT\
+    \ 1) FROM trace_wide_parent parent_19 WHERE parent_19.id = item.parent_id LIMIT 1), FALSE) AS value_19,\n    COALESCE((SELECT\
+    \ parent_20.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_20 WHERE member_20.team_id = parent_20.team_id\
+    \ AND member_20.member_id = 20 LIMIT 1) FROM trace_wide_parent parent_20 WHERE parent_20.id = item.parent_id LIMIT 1),\
+    \ FALSE) AS value_20,\n    COALESCE((SELECT parent_21.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_21\
+    \ WHERE member_21.team_id = parent_21.team_id AND member_21.member_id = 21 LIMIT 1) FROM trace_wide_parent parent_21 WHERE\
+    \ parent_21.id = item.parent_id LIMIT 1), FALSE) AS value_21,\n    COALESCE((SELECT parent_22.owner_id = 7 OR EXISTS (SELECT\
+    \ TRUE FROM trace_wide_assignment member_22 WHERE member_22.team_id = parent_22.team_id AND member_22.member_id = 22 LIMIT\
+    \ 1) FROM trace_wide_parent parent_22 WHERE parent_22.id = item.parent_id LIMIT 1), FALSE) AS value_22,\n    COALESCE((SELECT\
+    \ parent_23.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_23 WHERE member_23.team_id = parent_23.team_id\
+    \ AND member_23.member_id = 23 LIMIT 1) FROM trace_wide_parent parent_23 WHERE parent_23.id = item.parent_id LIMIT 1),\
+    \ FALSE) AS value_23,\n    COALESCE((SELECT parent_24.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_24\
+    \ WHERE member_24.team_id = parent_24.team_id AND member_24.member_id = 24 LIMIT 1) FROM trace_wide_parent parent_24 WHERE\
+    \ parent_24.id = item.parent_id LIMIT 1), FALSE) AS value_24,\n    COALESCE((SELECT parent_25.owner_id = 7 OR EXISTS (SELECT\
+    \ TRUE FROM trace_wide_assignment member_25 WHERE member_25.team_id = parent_25.team_id AND member_25.member_id = 25 LIMIT\
+    \ 1) FROM trace_wide_parent parent_25 WHERE parent_25.id = item.parent_id LIMIT 1), FALSE) AS value_25,\n    COALESCE((SELECT\
+    \ parent_26.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_26 WHERE member_26.team_id = parent_26.team_id\
+    \ AND member_26.member_id = 26 LIMIT 1) FROM trace_wide_parent parent_26 WHERE parent_26.id = item.parent_id LIMIT 1),\
+    \ FALSE) AS value_26,\n    COALESCE((SELECT parent_27.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_27\
+    \ WHERE member_27.team_id = parent_27.team_id AND member_27.member_id = 27 LIMIT 1) FROM trace_wide_parent parent_27 WHERE\
+    \ parent_27.id = item.parent_id LIMIT 1), FALSE) AS value_27,\n    COALESCE((SELECT parent_28.owner_id = 7 OR EXISTS (SELECT\
+    \ TRUE FROM trace_wide_assignment member_28 WHERE member_28.team_id = parent_28.team_id AND member_28.member_id = 28 LIMIT\
+    \ 1) FROM trace_wide_parent parent_28 WHERE parent_28.id = item.parent_id LIMIT 1), FALSE) AS value_28,\n    COALESCE((SELECT\
+    \ parent_29.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_29 WHERE member_29.team_id = parent_29.team_id\
+    \ AND member_29.member_id = 29 LIMIT 1) FROM trace_wide_parent parent_29 WHERE parent_29.id = item.parent_id LIMIT 1),\
+    \ FALSE) AS value_29,\n    COALESCE((SELECT parent_30.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_30\
+    \ WHERE member_30.team_id = parent_30.team_id AND member_30.member_id = 30 LIMIT 1) FROM trace_wide_parent parent_30 WHERE\
+    \ parent_30.id = item.parent_id LIMIT 1), FALSE) AS value_30,\n    COALESCE((SELECT parent_31.owner_id = 7 OR EXISTS (SELECT\
+    \ TRUE FROM trace_wide_assignment member_31 WHERE member_31.team_id = parent_31.team_id AND member_31.member_id = 31 LIMIT\
+    \ 1) FROM trace_wide_parent parent_31 WHERE parent_31.id = item.parent_id LIMIT 1), FALSE) AS value_31,\n    COALESCE((SELECT\
+    \ parent_32.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_32 WHERE member_32.team_id = parent_32.team_id\
+    \ AND member_32.member_id = 32 LIMIT 1) FROM trace_wide_parent parent_32 WHERE parent_32.id = item.parent_id LIMIT 1),\
+    \ FALSE) AS value_32,\n    COALESCE((SELECT parent_33.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_33\
+    \ WHERE member_33.team_id = parent_33.team_id AND member_33.member_id = 33 LIMIT 1) FROM trace_wide_parent parent_33 WHERE\
+    \ parent_33.id = item.parent_id LIMIT 1), FALSE) AS value_33,\n    COALESCE((SELECT parent_34.owner_id = 7 OR EXISTS (SELECT\
+    \ TRUE FROM trace_wide_assignment member_34 WHERE member_34.team_id = parent_34.team_id AND member_34.member_id = 34 LIMIT\
+    \ 1) FROM trace_wide_parent parent_34 WHERE parent_34.id = item.parent_id LIMIT 1), FALSE) AS value_34,\n    COALESCE((SELECT\
+    \ parent_35.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_35 WHERE member_35.team_id = parent_35.team_id\
+    \ AND member_35.member_id = 35 LIMIT 1) FROM trace_wide_parent parent_35 WHERE parent_35.id = item.parent_id LIMIT 1),\
+    \ FALSE) AS value_35,\n    COALESCE((SELECT parent_36.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_36\
+    \ WHERE member_36.team_id = parent_36.team_id AND member_36.member_id = 36 LIMIT 1) FROM trace_wide_parent parent_36 WHERE\
+    \ parent_36.id = item.parent_id LIMIT 1), FALSE) AS value_36,\n    COALESCE((SELECT parent_37.owner_id = 7 OR EXISTS (SELECT\
+    \ TRUE FROM trace_wide_assignment member_37 WHERE member_37.team_id = parent_37.team_id AND member_37.member_id = 37 LIMIT\
+    \ 1) FROM trace_wide_parent parent_37 WHERE parent_37.id = item.parent_id LIMIT 1), FALSE) AS value_37,\n    COALESCE((SELECT\
+    \ parent_38.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_38 WHERE member_38.team_id = parent_38.team_id\
+    \ AND member_38.member_id = 38 LIMIT 1) FROM trace_wide_parent parent_38 WHERE parent_38.id = item.parent_id LIMIT 1),\
+    \ FALSE) AS value_38,\n    COALESCE((SELECT parent_39.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_wide_assignment member_39\
+    \ WHERE member_39.team_id = parent_39.team_id AND member_39.member_id = 39 LIMIT 1) FROM trace_wide_parent parent_39 WHERE\
+    \ parent_39.id = item.parent_id LIMIT 1), FALSE) AS value_39,\n    COALESCE((SELECT parent_40.owner_id = 7 OR EXISTS (SELECT\
+    \ TRUE FROM trace_wide_assignment member_40 WHERE member_40.team_id = parent_40.team_id AND member_40.member_id = 40 LIMIT\
+    \ 1) FROM trace_wide_parent parent_40 WHERE parent_40.id = item.parent_id LIMIT 1), FALSE) AS value_40\n  FROM trace_wide_prop\
+    \ item\n) projected\nLIMIT 72\n"
+  expect:
+    rows: 72
+  cleanup:
+  - sql: DELETE FROM trace_wide_prop WHERE id > 1024
+- name: Prelimit presence predicate retains shared group cache
+  sql: "EXPLAIN\nSELECT item.id\nFROM trace_wide_prop item\nWHERE COALESCE((\n  SELECT (parent.owner_id = 7 OR EXISTS (\n\
+    \    SELECT TRUE\n    FROM trace_wide_assignment member\n    WHERE member.team_id = parent.team_id\n      AND member.member_id\
+    \ = 7\n    LIMIT 1\n  ))\n  FROM trace_wide_parent parent\n  WHERE parent.id = item.parent_id\n  LIMIT 1\n), FALSE) =\
+    \ TRUE\nORDER BY item.id\nLIMIT 2\n"
+  expect:
+    rows: 1
+    result_contains:
+    - group_cache_create
+    - '.grp:'
+- name: Presence predicates remain before root limit
+  sql: "SELECT item.id\nFROM trace_wide_prop item\nWHERE COALESCE((\n  SELECT (parent.owner_id = 7 OR EXISTS (\n    SELECT\
+    \ TRUE\n    FROM trace_wide_assignment member\n    WHERE member.team_id = parent.team_id\n      AND member.member_id =\
+    \ 7\n    LIMIT 1\n  ))\n  FROM trace_wide_parent parent\n  WHERE parent.id = item.parent_id\n  LIMIT 1\n), FALSE) = TRUE\n\
+    ORDER BY item.id\nLIMIT 2\n"
+  expect:
+    rows: 2
+    data:
+    - id: 1
+    - id: 4
+- name: Repeated nested access predicates reuse decorrelated stages
+  max_time: 1.0
+  max_planner_time_ms: 500
+  max_compile_phase_ms:
+    untangle_ns: 180
+    recipe_emit_ns: 180
+  max_compile_metrics:
+    group_stages: 4
+    plan_nodes: 2500
+  max_plan_size: 40000
+  sql: "SELECT item.id,\n  COALESCE((\n    SELECT CASE WHEN\n      EXISTS (SELECT TRUE FROM trace_wide_assignment member WHERE\
+    \ member.team_id = parent.team_id AND member.member_id = 7 LIMIT 1)\n      AND EXISTS (SELECT TRUE FROM trace_wide_assignment\
+    \ member WHERE member.team_id = parent.team_id AND member.member_id = 7 LIMIT 1)\n      AND CASE WHEN parent.is_public\
+    \ THEN TRUE ELSE\n        EXISTS (SELECT TRUE FROM trace_wide_assignment member WHERE member.team_id = parent.team_id\
+    \ AND member.member_id = 7 LIMIT 1)\n        AND EXISTS (SELECT TRUE FROM trace_wide_assignment member WHERE member.team_id\
+    \ = parent.team_id AND member.member_id = 7 LIMIT 1)\n        AND EXISTS (SELECT TRUE FROM trace_wide_assignment member\
+    \ WHERE member.team_id = parent.team_id AND member.member_id = 7 LIMIT 1)\n        AND EXISTS (SELECT TRUE FROM trace_wide_assignment\
+    \ member WHERE member.team_id = parent.team_id AND member.member_id = 7 LIMIT 1)\n      END\n    THEN TRUE ELSE FALSE\
+    \ END\n    FROM trace_wide_parent parent\n    WHERE parent.id = item.parent_id\n    LIMIT 1\n  ), FALSE) AS can_view\n\
+    FROM trace_wide_prop item\nWHERE item.id IN (1, 2)\nORDER BY item.id\n"
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      can_view: true
+    - id: 2
+      can_view: false
+- name: Join DP comparisons do not duplicate guarded cost inputs
+  scm: "(begin\n  (define compile_session (newsession))\n  (define conditions (newsession))\n  (compile_session \"__memcp_queryplan_guard_conditions\"\
+    \ conditions)\n  (compile_session \"__memcp_queryplan_guard_condition_catalog\"\n    (make_structural_catalog (quote ast)))\n\
+    \  (compile_session \"__memcp_queryplan_guarded_session_keys\"\n    (make_structural_catalog (quote ast)))\n  (define\
+    \ chosen (with_session compile_session (lambda ()\n    (join_order_better_plan\n      (join_order_leaf_plan (list \"larger\"\
+    \ 100))\n      (join_order_leaf_plan (list \"smaller\" 1))\n      '()))))\n  (if (and (equal? (join_order_plan_aliases\
+    \ chosen) '(\"smaller\"))\n      (equal? (count (conditions)) 0))\n    \"ok\"\n    (error (concat \"join DP retained \"\
+    \ (count (conditions))\n      \" redundant intermediate guards\"))))\n"
+  expect:
+    data:
+    - ok
+- name: Parameterized derived scalar and outer-join compilation stays bounded
+  max_time: 5.0
+  scm: "(begin\n  (define inner (reduce (produceN 48) (lambda (sql i)\n    (begin\n      (define suffix (string i))\n    \
+    \  (concat sql\n        \", COALESCE((SELECT parent_\" suffix \".owner_id = \" (+ i 1)\n        \" OR EXISTS (SELECT TRUE\
+    \ FROM trace_wide_assignment member_\" suffix\n        \" WHERE member_\" suffix \".team_id = parent_\" suffix \".team_id\"\
+    \n        \" AND member_\" suffix \".member_id = \" (+ i 1) \" LIMIT 1)\"\n        \" FROM trace_wide_parent parent_\"\
+    \ suffix\n        \" WHERE parent_\" suffix \".id = item.parent_id LIMIT 1), FALSE) AS access_\" suffix)))\n    \"SELECT\
+    \ item.id\"))\n  (define inner (concat inner \" FROM trace_wide_prop item WHERE item.id < 0\"))\n  (define query (reduce\
+    \ (produceN 18) (lambda (sql i)\n    (begin\n      (define suffix (string i))\n      (concat sql \" LEFT JOIN trace_actor\
+    \ sorter_\" suffix\n        \" ON sorter_\" suffix \".id = projected.id\")))\n    (concat \"SELECT projected.*, sorter_0.enabled\
+    \ AS sort_0 FROM (\" inner \") projected\")))\n  (define query (concat query \" ORDER BY projected.id LIMIT 72\"))\n \
+    \ (define session (newsession))\n  (session \"username\" \"root\")\n  (session \"schema\" \"memcp-tests\")\n  (define\
+    \ exact_started (nanotime))\n  (cached_parse (newcachemap) \"sql\" (list parse_sql) \"memcp-tests\" query\n    (lambda\
+    \ (_schema _table _write) true) \"root\" session false nil)\n  (define exact_elapsed (- (nanotime) exact_started))\n \
+    \ (define started (nanotime))\n  (cached_parse (newcachemap) \"sql\" (list parse_sql) \"memcp-tests\" query\n    (lambda\
+    \ (_schema _table _write) true) \"root\" session true nil)\n  (define elapsed (- (nanotime) started))\n  (if (and (< elapsed\
+    \ 5000000000)\n      (< elapsed (+ 1000000000 (* exact_elapsed 3))))\n    \"ok\"\n    (error (concat \"derived compile\
+    \ exact=\" exact_elapsed \"ns parameterized=\" elapsed \"ns\"))))\n"
+  expect:
+    data:
+    - ok
+- name: Diverse independent scalar stages skip shared-carrier consolidation
+  scm: "(begin\n  (define independent_stage (make_group_stage\n    \"independent\" (list \"item\" \"memcp-tests\" \"trace_wide_prop\" false nil (sql_relation_declarations \"memcp-tests\" \"trace_wide_prop\" nil))\n    '() '(1) '() nil '() '() nil nil '()))\n  (define shared_stage (group_stage_with_facts independent_stage\n    (qassoc_set (gs_facts independent_stage) (quote shared_prepare) true)))\n  (define make_test_catalog (lambda (stage)\n    (make_lowering_catalog (list stage))))\n  (if (and\n      (not (closed_group_prepare_consolidation_required?\n        (make_test_catalog independent_stage)))\n      (closed_group_prepare_consolidation_required?\n        (make_test_catalog shared_stage)))\n    \"ok\"\n    (error \"shared-carrier consolidation predicate lost stage ownership\")))\n"
+  expect:
+    data:
+    - ok
 cleanup:
-  - sql: "DROP TABLE IF EXISTS trace_case_item"
-  - sql: "DROP TABLE IF EXISTS trace_lazy_error"
-  - sql: "DROP TABLE IF EXISTS trace_lazy_source"
-  - sql: "DROP TABLE IF EXISTS trace_lazy_driver"
-  - sql: "DROP TABLE IF EXISTS trace_actor"
-  - sql: "DROP TABLE IF EXISTS trace_lookup_many"
-  - sql: "DROP TABLE IF EXISTS trace_lookup"
-  - sql: "DROP TABLE IF EXISTS trace_page"
-  - sql: "DROP TABLE IF EXISTS trace_config"
-  - sql: "DROP TABLE IF EXISTS trace_doc"
-  - sql: "DROP TABLE IF EXISTS trace_revision"
-  - sql: "DROP TABLE IF EXISTS trace_file"
-  - sql: "DROP TABLE IF EXISTS trace_profile"
-  - sql: "DROP TABLE IF EXISTS trace_metric"
-  - sql: "DROP TABLE IF EXISTS trace_wide_prop"
-  - sql: "DROP TABLE IF EXISTS trace_wide_parent"
-  - sql: "DROP TABLE IF EXISTS trace_wide_assignment"
+- sql: DROP TABLE IF EXISTS trace_case_item
+- sql: DROP TABLE IF EXISTS trace_lazy_error
+- sql: DROP TABLE IF EXISTS trace_lazy_source
+- sql: DROP TABLE IF EXISTS trace_lazy_driver
+- sql: DROP TABLE IF EXISTS trace_actor
+- sql: DROP TABLE IF EXISTS trace_lookup_many
+- sql: DROP TABLE IF EXISTS trace_lookup
+- sql: DROP TABLE IF EXISTS trace_page
+- sql: DROP TABLE IF EXISTS trace_config
+- sql: DROP TABLE IF EXISTS trace_doc
+- sql: DROP TABLE IF EXISTS trace_revision
+- sql: DROP TABLE IF EXISTS trace_file
+- sql: DROP TABLE IF EXISTS trace_profile
+- sql: DROP TABLE IF EXISTS trace_metric
+- sql: DROP TABLE IF EXISTS trace_wide_prop
+- sql: DROP TABLE IF EXISTS trace_wide_parent
+- sql: DROP TABLE IF EXISTS trace_wide_assignment

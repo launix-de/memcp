@@ -1,0 +1,40 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Fixed workload: one cold execution and two repetitions, no warmup.
+metadata:
+  isolated: true
+  reuse_fixture: true
+  restart_after_setup: true
+  performance_rows: 320000
+  description: Ordered limited membership retains predicate context through SQL type
+    annotations
+setup:
+- sql: DROP TABLE IF EXISTS omw_keys
+- sql: DROP TABLE IF EXISTS omw_items
+- sql: CREATE TABLE omw_items(id INT PRIMARY KEY)
+- sql: CREATE TABLE omw_keys(id INT PRIMARY KEY)
+- sql: INSERT INTO omw_keys VALUES(42000),(90000),(175000),(245000)
+- scm: "(begin\n (insert (table \"memcp-tests\" false \"omw_items\" false nil) (list\
+    \ \"id\")\n  (map (produceN 320000) (lambda (i) (list (+ i 1)))))\n (rebuild (table\
+    \ \"memcp-tests\" false \"omw_items\" false nil) true false)\n true)"
+test_cases:
+- name: Typed positive membership completes the ordered operand before null extension
+  syntax: tsql
+  sql: SELECT x.id,k.id AS matched_id FROM (SELECT TOP 2 b.id FROM omw_items b WHERE
+    b.id IN (SELECT id FROM omw_keys UNION SELECT id FROM omw_keys) ORDER BY b.id
+    DESC) x LEFT JOIN omw_keys k ON k.id=x.id AND k.id=245000 ORDER BY x.id
+  expect:
+    rows: 2
+    data:
+    - id: 175000
+      matched_id: null
+    - id: 245000
+      matched_id: 245000
+  threshold_ms: 20000
+  timeout: 10
+  warmup: 0
+  timing_samples: 3
+  timing_aggregation: total
+cleanup:
+- sql: DROP TABLE IF EXISTS omw_keys
+- sql: DROP TABLE IF EXISTS omw_items

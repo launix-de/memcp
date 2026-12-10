@@ -10,362 +10,279 @@
 # ProcessUniqueCollision, and partition.go repartition after heavy DML.
 
 metadata:
-  version: "1.0"
-  description: "UPDATE/DELETE with expressions, multi-column changes, edge cases"
-
+  version: '1.0'
+  description: UPDATE/DELETE with expressions, multi-column changes, edge cases
 setup:
-  - sql: "DROP TABLE IF EXISTS ud_main"
-  - sql: "DROP TABLE IF EXISTS ud_types"
-  - sql: "DROP TABLE IF EXISTS ud_single"
-
+- sql: DROP TABLE IF EXISTS ud_main
+- sql: DROP TABLE IF EXISTS ud_types
+- sql: DROP TABLE IF EXISTS ud_single
 test_cases:
-
-  # === Multi-column UPDATE ===
-
-  - name: "Create main table"
-    sql: "CREATE TABLE ud_main (id INT, name VARCHAR(50), score INT, active INT)"
-    expect:
-      rows: 0
-
-  - name: "Insert test data"
-    sql: |
-      INSERT INTO ud_main VALUES
-        (1, 'alice', 80, 1),
-        (2, 'bob', 90, 1),
-        (3, 'carol', 70, 0),
-        (4, 'dave', 60, 0),
-        (5, 'eve', 95, 1),
-        (6, 'frank', 50, 0),
-        (7, 'grace', 85, 1),
-        (8, 'henry', 40, 0)
-    expect:
-      affected_rows: 8
-
-  - name: "UPDATE single column with expression"
-    sql: "UPDATE ud_main SET score = score + 10 WHERE active = 1"
-    expect:
-      affected_rows: 4
-
-  - name: "Verify updated scores"
-    sql: "SELECT score FROM ud_main WHERE id = 1"
-    expect:
-      rows: 1
-      data:
-        - score: 90
-
-  - name: "UPDATE multiple columns"
-    sql: "UPDATE ud_main SET active = 1, score = 100 WHERE name = 'carol'"
-    expect:
-      affected_rows: 1
-
-  - name: "Verify multi-column update"
-    sql: "SELECT active, score FROM ud_main WHERE id = 3"
-    expect:
-      rows: 1
-      data:
-        - active: 1
-          score: 100
-
-  - name: "UPDATE set to NULL"
-    sql: "UPDATE ud_main SET name = NULL WHERE id = 8"
-    expect:
-      affected_rows: 1
-
-  - name: "Verify NULL update"
-    sql: "SELECT name FROM ud_main WHERE id = 8"
-    expect:
-      rows: 1
-      data:
-        - name: null
-
-  - name: "UPDATE with comparison expression"
-    sql: "UPDATE ud_main SET score = score * 2 WHERE score < 60"
-    expect:
-      affected_rows: 2
-
-  - name: "DELETE with complex WHERE"
-    sql: "DELETE FROM ud_main WHERE active = 0 AND score < 100"
-    expect:
-      affected_rows: 2
-
-  - name: "Remaining row count"
-    sql: "SELECT COUNT(*) AS c FROM ud_main"
-    expect:
-      rows: 1
-      data:
-        - c: 6
-
-  - name: "DELETE all remaining inactive"
-    sql: "DELETE FROM ud_main WHERE active = 0"
-    expect:
-      affected_rows: 1
-
-  - name: "Final count"
-    sql: "SELECT COUNT(*) AS c FROM ud_main"
-    expect:
-      rows: 1
-      data:
-        - c: 5
-
-  # === Type changes during UPDATE ===
-
-  - name: "Create type table"
-    sql: "CREATE TABLE ud_types (id INT, val VARCHAR(50))"
-    expect:
-      rows: 0
-
-  - name: "Insert string data"
-    sql: "INSERT INTO ud_types VALUES (1, 'hello'), (2, 'world'), (3, NULL)"
-    expect:
-      affected_rows: 3
-
-  - name: "UPDATE string value"
-    sql: "UPDATE ud_types SET val = 'updated' WHERE id = 1"
-    expect:
-      affected_rows: 1
-
-  - name: "Verify string update"
-    sql: "SELECT val FROM ud_types WHERE id = 1"
-    expect:
-      rows: 1
-      data:
-        - val: "updated"
-
-  - name: "UPDATE NULL to value"
-    sql: "UPDATE ud_types SET val = 'was_null' WHERE id = 3"
-    expect:
-      affected_rows: 1
-
-  - name: "Verify NULL to value"
-    sql: "SELECT val FROM ud_types WHERE id = 3"
-    expect:
-      rows: 1
-      data:
-        - val: "was_null"
-
-  # === Single-row table edge case ===
-
-  - name: "Create single-row table"
-    sql: "CREATE TABLE ud_single (id INT, val INT)"
-    expect:
-      rows: 0
-
-  - name: "Insert one row"
-    sql: "INSERT INTO ud_single VALUES (1, 42)"
-    expect:
-      affected_rows: 1
-
-  - name: "UPDATE single row"
-    sql: "UPDATE ud_single SET val = 99"
-    expect:
-      affected_rows: 1
-
-  - name: "Verify single-row update"
-    sql: "SELECT val FROM ud_single"
-    expect:
-      rows: 1
-      data:
-        - val: 99
-
-  - name: "DELETE single row"
-    sql: "DELETE FROM ud_single WHERE id = 1"
-    expect:
-      affected_rows: 1
-
-  - name: "Verify empty after delete"
-    sql: "SELECT COUNT(*) AS c FROM ud_single"
-    expect:
-      rows: 1
-      data:
-        - c: 0
-
-  # === DELETE then reinsert ===
-
-  - name: "Reinsert after delete"
-    sql: "INSERT INTO ud_single VALUES (2, 77)"
-    expect:
-      affected_rows: 1
-
-  - name: "Verify reinsert"
-    sql: "SELECT id, val FROM ud_single"
-    expect:
-      rows: 1
-      data:
-        - id: 2
-          val: 77
-
-  # === Multi-table DELETE ===
-
-  - name: "Create parent table for multi-delete"
-    sql: "CREATE TABLE ud_parent (id INT PRIMARY KEY, status VARCHAR(20))"
-
-  - name: "Create child table for multi-delete"
-    sql: "CREATE TABLE ud_child (id INT PRIMARY KEY, parent_id INT, val VARCHAR(20))"
-
-  - name: "Insert parent data"
-    sql: "INSERT INTO ud_parent VALUES (1, 'active'), (2, 'inactive'), (3, 'active'), (4, 'inactive')"
-    expect:
-      affected_rows: 4
-
-  - name: "Insert child data"
-    sql: |
-      INSERT INTO ud_child VALUES
-        (10, 1, 'a'), (11, 1, 'b'),
-        (20, 2, 'c'), (21, 2, 'd'),
-        (30, 3, 'e'),
-        (40, 4, 'f'), (41, 4, 'g')
-    expect:
-      affected_rows: 7
-
-  - name: "Multi-table DELETE with join condition"
-    sql: "DELETE ud_child FROM ud_child, ud_parent WHERE ud_child.parent_id = ud_parent.id AND ud_parent.status = 'inactive'"
-    expect:
-      affected_rows: 4
-
-  - name: "Verify multi-table delete removed correct rows"
-    sql: "SELECT COUNT(*) AS c FROM ud_child"
-    expect:
-      rows: 1
-      data:
-        - c: 3
-
-  - name: "Verify remaining children are from active parents"
-    sql: "SELECT val FROM ud_child ORDER BY val"
-    expect:
-      rows: 3
-      data:
-        - val: "a"
-        - val: "b"
-        - val: "e"
-
-  - name: "Parent table unchanged by multi-table delete"
-    sql: "SELECT COUNT(*) AS c FROM ud_parent"
-    expect:
-      rows: 1
-      data:
-        - c: 4
-
-  - name: "Multi-table DELETE with alias"
-    sql: "DELETE c FROM ud_child AS c, ud_parent AS p WHERE c.parent_id = p.id AND p.id = 3"
-    expect:
-      affected_rows: 1
-
-  - name: "Verify aliased multi-table delete"
-    sql: "SELECT COUNT(*) AS c FROM ud_child"
-    expect:
-      rows: 1
-      data:
-        - c: 2
-
-  - name: "Multi-table DELETE with no matching rows"
-    sql: "DELETE ud_child FROM ud_child, ud_parent WHERE ud_child.parent_id = ud_parent.id AND ud_parent.status = 'nonexistent'"
-    expect:
-      affected_rows: 0
-
-  # === Correlated DELETE against a derived self-scan ===
-
-  - name: "Create membership table for correlated delete"
-    sql: "CREATE TABLE ud_membership (id INT PRIMARY KEY, owner_id INT, member_id INT)"
-
-  - name: "Insert overlapping memberships"
-    sql: |
-      INSERT INTO ud_membership VALUES
-        (1, 1, 10),
-        (2, 1, 20),
-        (3, 2, 10),
-        (4, 2, 30)
-    expect:
-      affected_rows: 4
-
-  - name: "DELETE with correlated EXISTS over derived self-scan"
-    sql: |
-      DELETE FROM ud_membership
-      WHERE owner_id = 2
-        AND EXISTS (
-          SELECT 1
-          FROM (
-            SELECT member_id
-            FROM ud_membership
-            WHERE owner_id = 1
-          ) AS retained
-          WHERE retained.member_id = ud_membership.member_id
-        )
-    timeout: 2
-    expect:
-      affected_rows: 1
-
-  - name: "Correlated delete preserves non-overlapping memberships"
-    sql: "SELECT owner_id, member_id FROM ud_membership ORDER BY id"
-    expect:
-      rows: 3
-      data:
-        - owner_id: 1
-          member_id: 10
-        - owner_id: 1
-          member_id: 20
-        - owner_id: 2
-          member_id: 30
-
-
-  # Historical ACID rows remain physically present after rollback. A later
-  # cursor-stability scan must visit each current row once, without searching
-  # the full shard for every tombstone or every replacement publication.
-  - name: bulk-update-rollback-history-create
-    sql: CREATE TABLE ud_rollback_history(id INT PRIMARY KEY, val INT)
-    setup:
-      - sql: DROP TABLE IF EXISTS ud_rollback_history
-  - name: bulk-update-rollback-history-fill
-    scm: |
-      (begin
-        (insert (table "memcp-tests" false "ud_rollback_history" false) '("id" "val")
-          (map (produceN 60000) (lambda (i) (list i i))))
-        (rebuild (table "memcp-tests" false "ud_rollback_history" false) true false)
-        true)
-  - name: bulk-update-rollback-history-begin
-    session_id: ud-rollback-history
-    sql: START ACID TRANSACTION
-  - name: bulk-update-rollback-history-stage
-    session_id: ud-rollback-history
-    sql: UPDATE ud_rollback_history SET val=-id-1 WHERE id<1000
-    expect:
-      affected_rows: 1000
-  - name: bulk-update-rollback-history-rollback
-    session_id: ud-rollback-history
-    sql: ROLLBACK
-  - name: bulk-update-after-rollback-normal-sql
-    sql: UPDATE ud_rollback_history SET val=-val-1 WHERE id<1000
-    expect:
-      affected_rows: 1000
-  - name: bulk-update-after-rollback-exact-values
-    sql: SELECT COUNT(*) AS n,SUM(id) AS ids FROM ud_rollback_history WHERE val=-id-1
-    expect:
-      data: [{n: 1000, ids: 499500}]
-  - name: bulk-update-after-rollback-remains-linear
-    scm: |
-      (begin
-        (define session (newsession))
-        (session "username" "root")
-        (session "schema" "memcp-tests")
-        (define query "UPDATE ud_rollback_history SET val=-val-1 WHERE id<1000")
-        (with_autocommit session nil 0 query (lambda (tx)
-          (sql_execute_formula session tx
-            (cached_parse sql_queryplan_cache (list parse_sql) "memcp-tests" query
-              (lambda (_schema _table _write) true) "root" session true tx)
-            (lambda (_row) true) (lambda (_fields) true)))))
-    threshold_ms: 1000
-    performance_rows: 1000
-    warmup: 0
-    timing_samples: 11
-    timing_aggregation: total
-    expect:
-      data: [1000]
-
-
-cleanup:
+- name: Create main table
+  sql: CREATE TABLE ud_main (id INT, name VARCHAR(50), score INT, active INT)
+  expect:
+    affected_rows: 0
+    rows: 1
+    data:
+    - affected_rows: 0
+    result_contains: '"affected_rows"'
+- name: Insert test data
+  sql: "INSERT INTO ud_main VALUES\n  (1, 'alice', 80, 1),\n  (2, 'bob', 90, 1),\n  (3, 'carol', 70, 0),\n  (4, 'dave', 60,\
+    \ 0),\n  (5, 'eve', 95, 1),\n  (6, 'frank', 50, 0),\n  (7, 'grace', 85, 1),\n  (8, 'henry', 40, 0)\n"
+  expect:
+    affected_rows: 8
+- name: UPDATE single column with expression
+  sql: UPDATE ud_main SET score = score + 10 WHERE active = 1
+  expect:
+    affected_rows: 4
+- name: Verify updated scores
+  sql: SELECT score FROM ud_main WHERE id = 1
+  expect:
+    rows: 1
+    data:
+    - score: 90
+- name: UPDATE multiple columns
+  sql: UPDATE ud_main SET active = 1, score = 100 WHERE name = 'carol'
+  expect:
+    affected_rows: 1
+- name: Verify multi-column update
+  sql: SELECT active, score FROM ud_main WHERE id = 3
+  expect:
+    rows: 1
+    data:
+    - active: 1
+      score: 100
+- name: UPDATE set to NULL
+  sql: UPDATE ud_main SET name = NULL WHERE id = 8
+  expect:
+    affected_rows: 1
+- name: Verify NULL update
+  sql: SELECT name FROM ud_main WHERE id = 8
+  expect:
+    rows: 1
+    data:
+    - name: null
+- name: UPDATE with comparison expression
+  sql: UPDATE ud_main SET score = score * 2 WHERE score < 60
+  expect:
+    affected_rows: 2
+- name: DELETE with complex WHERE
+  sql: DELETE FROM ud_main WHERE active = 0 AND score < 100
+  expect:
+    affected_rows: 2
+- name: Remaining row count
+  sql: SELECT COUNT(*) AS c FROM ud_main
+  expect:
+    rows: 1
+    data:
+    - c: 6
+- name: DELETE all remaining inactive
+  sql: DELETE FROM ud_main WHERE active = 0
+  expect:
+    affected_rows: 1
+- name: Final count
+  sql: SELECT COUNT(*) AS c FROM ud_main
+  expect:
+    rows: 1
+    data:
+    - c: 5
+- name: Create type table
+  sql: CREATE TABLE ud_types (id INT, val VARCHAR(50))
+  expect:
+    affected_rows: 0
+    rows: 1
+    data:
+    - affected_rows: 0
+    result_contains: '"affected_rows"'
+- name: Insert string data
+  sql: INSERT INTO ud_types VALUES (1, 'hello'), (2, 'world'), (3, NULL)
+  expect:
+    affected_rows: 3
+- name: UPDATE string value
+  sql: UPDATE ud_types SET val = 'updated' WHERE id = 1
+  expect:
+    affected_rows: 1
+- name: Verify string update
+  sql: SELECT val FROM ud_types WHERE id = 1
+  expect:
+    rows: 1
+    data:
+    - val: updated
+- name: UPDATE NULL to value
+  sql: UPDATE ud_types SET val = 'was_null' WHERE id = 3
+  expect:
+    affected_rows: 1
+- name: Verify NULL to value
+  sql: SELECT val FROM ud_types WHERE id = 3
+  expect:
+    rows: 1
+    data:
+    - val: was_null
+- name: Create single-row table
+  sql: CREATE TABLE ud_single (id INT, val INT)
+  expect:
+    affected_rows: 0
+    rows: 1
+    data:
+    - affected_rows: 0
+    result_contains: '"affected_rows"'
+- name: Insert one row
+  sql: INSERT INTO ud_single VALUES (1, 42)
+  expect:
+    affected_rows: 1
+- name: UPDATE single row
+  sql: UPDATE ud_single SET val = 99
+  expect:
+    affected_rows: 1
+- name: Verify single-row update
+  sql: SELECT val FROM ud_single
+  expect:
+    rows: 1
+    data:
+    - val: 99
+- name: DELETE single row
+  sql: DELETE FROM ud_single WHERE id = 1
+  expect:
+    affected_rows: 1
+- name: Verify empty after delete
+  sql: SELECT COUNT(*) AS c FROM ud_single
+  expect:
+    rows: 1
+    data:
+    - c: 0
+- name: Reinsert after delete
+  sql: INSERT INTO ud_single VALUES (2, 77)
+  expect:
+    affected_rows: 1
+- name: Verify reinsert
+  sql: SELECT id, val FROM ud_single
+  expect:
+    rows: 1
+    data:
+    - id: 2
+      val: 77
+- name: Create parent table for multi-delete
+  sql: CREATE TABLE ud_parent (id INT PRIMARY KEY, status VARCHAR(20))
+- name: Create child table for multi-delete
+  sql: CREATE TABLE ud_child (id INT PRIMARY KEY, parent_id INT, val VARCHAR(20))
+- name: Insert parent data
+  sql: INSERT INTO ud_parent VALUES (1, 'active'), (2, 'inactive'), (3, 'active'), (4, 'inactive')
+  expect:
+    affected_rows: 4
+- name: Insert child data
+  sql: "INSERT INTO ud_child VALUES\n  (10, 1, 'a'), (11, 1, 'b'),\n  (20, 2, 'c'), (21, 2, 'd'),\n  (30, 3, 'e'),\n  (40,\
+    \ 4, 'f'), (41, 4, 'g')\n"
+  expect:
+    affected_rows: 7
+- name: Multi-table DELETE with join condition
+  sql: DELETE ud_child FROM ud_child, ud_parent WHERE ud_child.parent_id = ud_parent.id AND ud_parent.status = 'inactive'
+  expect:
+    affected_rows: 4
+- name: Verify multi-table delete removed correct rows
+  sql: SELECT COUNT(*) AS c FROM ud_child
+  expect:
+    rows: 1
+    data:
+    - c: 3
+- name: Verify remaining children are from active parents
+  sql: SELECT val FROM ud_child ORDER BY val
+  expect:
+    rows: 3
+    data:
+    - val: a
+    - val: b
+    - val: e
+- name: Parent table unchanged by multi-table delete
+  sql: SELECT COUNT(*) AS c FROM ud_parent
+  expect:
+    rows: 1
+    data:
+    - c: 4
+- name: Multi-table DELETE with alias
+  sql: DELETE c FROM ud_child AS c, ud_parent AS p WHERE c.parent_id = p.id AND p.id = 3
+  expect:
+    affected_rows: 1
+- name: Verify aliased multi-table delete
+  sql: SELECT COUNT(*) AS c FROM ud_child
+  expect:
+    rows: 1
+    data:
+    - c: 2
+- name: Multi-table DELETE with no matching rows
+  sql: DELETE ud_child FROM ud_child, ud_parent WHERE ud_child.parent_id = ud_parent.id AND ud_parent.status = 'nonexistent'
+  expect:
+    affected_rows: 0
+- name: Create membership table for correlated delete
+  sql: CREATE TABLE ud_membership (id INT PRIMARY KEY, owner_id INT, member_id INT)
+- name: Insert overlapping memberships
+  sql: "INSERT INTO ud_membership VALUES\n  (1, 1, 10),\n  (2, 1, 20),\n  (3, 2, 10),\n  (4, 2, 30)\n"
+  expect:
+    affected_rows: 4
+- name: DELETE with correlated EXISTS over derived self-scan
+  sql: "DELETE FROM ud_membership\nWHERE owner_id = 2\n  AND EXISTS (\n    SELECT 1\n    FROM (\n      SELECT member_id\n\
+    \      FROM ud_membership\n      WHERE owner_id = 1\n    ) AS retained\n    WHERE retained.member_id = ud_membership.member_id\n\
+    \  )\n"
+  timeout: 2
+  expect:
+    affected_rows: 1
+- name: Correlated delete preserves non-overlapping memberships
+  sql: SELECT owner_id, member_id FROM ud_membership ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - owner_id: 1
+      member_id: 10
+    - owner_id: 1
+      member_id: 20
+    - owner_id: 2
+      member_id: 30
+- name: bulk-update-rollback-history-create
+  sql: CREATE TABLE ud_rollback_history(id INT PRIMARY KEY, val INT)
+  setup:
   - sql: DROP TABLE IF EXISTS ud_rollback_history
-  - sql: "DROP TABLE IF EXISTS ud_membership"
-  - sql: "DROP TABLE IF EXISTS ud_child"
-  - sql: "DROP TABLE IF EXISTS ud_parent"
-  - sql: "DROP TABLE IF EXISTS ud_main"
-  - sql: "DROP TABLE IF EXISTS ud_types"
-  - sql: "DROP TABLE IF EXISTS ud_single"
+- name: bulk-update-rollback-history-fill
+  scm: "(begin\n  (insert (table \"memcp-tests\" false \"ud_rollback_history\" false nil) '(\"id\" \"val\")\n    (map (produceN\
+    \ 60000) (lambda (i) (list i i))))\n  (rebuild (table \"memcp-tests\" false \"ud_rollback_history\" false nil) true false)\n\
+    \  true)\n"
+- name: bulk-update-rollback-history-begin
+  session_id: ud-rollback-history
+  sql: START ACID TRANSACTION
+- name: bulk-update-rollback-history-stage
+  session_id: ud-rollback-history
+  sql: UPDATE ud_rollback_history SET val=-id-1 WHERE id<1000
+  expect:
+    affected_rows: 1000
+- name: bulk-update-rollback-history-rollback
+  session_id: ud-rollback-history
+  sql: ROLLBACK
+- name: bulk-update-after-rollback-normal-sql
+  sql: UPDATE ud_rollback_history SET val=-val-1 WHERE id<1000
+  expect:
+    affected_rows: 1000
+- name: bulk-update-after-rollback-exact-values
+  sql: SELECT COUNT(*) AS n,SUM(id) AS ids FROM ud_rollback_history WHERE val=-id-1
+  expect:
+    data:
+    - n: 1000
+      ids: 499500
+- name: bulk-update-after-rollback-remains-linear
+  scm: "(begin\n  (define session (newsession))\n  (session \"username\" \"root\")\n  (session \"schema\" \"memcp-tests\"\
+    )\n  (define query \"UPDATE ud_rollback_history SET val=-val-1 WHERE id<1000\")\n  (with_autocommit session nil 0 query\
+    \ (lambda (tx)\n    (sql_execute_formula session tx\n      (cached_parse sql_queryplan_cache \"sql\" (list parse_sql)\
+    \ \"memcp-tests\" query\n        (lambda (_schema _table _write) true) \"root\" session true tx)\n      (lambda (_row)\
+    \ true) (lambda (_fields) true) (list)))))\n"
+  threshold_ms: 1000
+  performance_rows: 1000
+  warmup: 0
+  timing_samples: 11
+  timing_aggregation: total
+  expect:
+    data:
+    - 1000
+cleanup:
+- sql: DROP TABLE IF EXISTS ud_rollback_history
+- sql: DROP TABLE IF EXISTS ud_membership
+- sql: DROP TABLE IF EXISTS ud_child
+- sql: DROP TABLE IF EXISTS ud_parent
+- sql: DROP TABLE IF EXISTS ud_main
+- sql: DROP TABLE IF EXISTS ud_types
+- sql: DROP TABLE IF EXISTS ud_single

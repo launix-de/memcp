@@ -1,0 +1,484 @@
+# Copyright (C) 2026 MemCP Contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+metadata:
+  version: '1.0'
+  description: Admission diagnostics preserve raw SQL truth semantics and complete caller effects
+setup:
+- sql: DROP TABLE IF EXISTS fao_rows
+- sql: CREATE TABLE fao_rows(id INT PRIMARY KEY,value INT)
+- sql: INSERT INTO fao_rows VALUES(1,10),(2,20)
+cleanup:
+- sql: DROP TABLE IF EXISTS fao_rows
+test_cases:
+- name: Nil eligibility still prepares the false producer and evaluates the true guard once
+  critical: true
+  max_time: 5
+  scm: |
+    (begin
+      (define __fao_make_variant
+        ((eval (scheme (readfile (concat __CWD__ "/tests/planner/core/fixtures/admission-kernels.scm"))))))
+      (define observer (newsession))
+      (define request (newsession))
+      (request "e" 0) (request "p" 0) (request "g" 0) (request "program" 0)
+      (request "rows" (list)) (request "sentinel" 73)
+      (define eligibility (lambda (session tx resultrow resultfields) (begin
+        (session "e" (+ (session "e") 1)) nil)))
+      (define guard (lambda (session tx resultrow resultfields) (begin
+        (session "g" (+ (session "g") 1))
+        (if (equal? (session "p") 1) true (error "preparation-order-lost")))))
+      (define program (lambda (session tx resultrow resultfields) (begin
+        (session "program" (+ (session "program") 1)) (resultrow (list 31 47)))))
+      (define producer (list 'begin
+        (list 'session "p" (list '+ (list 'session "p") 1)) false))
+      (define variant (__fao_make_variant guard program producer eligibility observer))
+      (define matched (sql_queryplan_matching_variant (list variant) request nil
+        (lambda (row) (request "rows" (append (request "rows") row)))
+        (lambda args true) nil (list)))
+
+      (list (nil? matched) (request "e") (request "p") (request "g")
+        (request "program") (request "rows") (request "sentinel") (coalesceNil (observer "eligibility_nil") false)
+        (coalesceNil (observer "eligibility_false") false)
+        (coalesceNil (observer "guard_nil") false)
+        (coalesceNil (observer "guard_truth") false)
+        (coalesceNil (observer "map_started") false)
+        (coalesceNil (observer "map_completed") false)))
+  expect:
+    result:
+    - true
+    - 1
+    - 1
+    - 1
+    - 0
+    - []
+    - 73
+    - true
+    - false
+    - false
+    - true
+    - true
+    - true
+- name: False eligibility skips every preparation guard and program effect
+  critical: true
+  max_time: 5
+  scm: |
+    (begin
+      (define __fao_make_variant
+        ((eval (scheme (readfile (concat __CWD__ "/tests/planner/core/fixtures/admission-kernels.scm"))))))
+      (define observer (newsession))
+      (define request (newsession))
+      (request "e" 0) (request "p" 0) (request "g" 0) (request "program" 0)
+      (request "rows" (list)) (request "sentinel" 73)
+      (define eligibility (lambda (session tx resultrow resultfields) (begin
+        (session "e" (+ (session "e") 1)) false)))
+      (define guard (lambda (session tx resultrow resultfields) (begin
+        (session "g" (+ (session "g") 1))
+        (if (equal? (session "p") 1) true (error "preparation-order-lost")))))
+      (define program (lambda (session tx resultrow resultfields) (begin
+        (session "program" (+ (session "program") 1)) (resultrow (list 31 47)))))
+      (define producer (list 'begin
+        (list 'session "p" (list '+ (list 'session "p") 1)) false))
+      (define variant (__fao_make_variant guard program producer eligibility observer))
+      (define matched (sql_queryplan_matching_variant (list variant) request nil
+        (lambda (row) (request "rows" (append (request "rows") row)))
+        (lambda args true) nil (list)))
+
+      (list (nil? matched) (request "e") (request "p") (request "g")
+        (request "program") (request "rows") (request "sentinel") (coalesceNil (observer "eligibility_nil") false)
+        (coalesceNil (observer "eligibility_false") false)
+        (coalesceNil (observer "guard_nil") false)
+        (coalesceNil (observer "guard_truth") false)
+        (coalesceNil (observer "map_started") false)
+        (coalesceNil (observer "map_completed") false)))
+  expect:
+    result:
+    - true
+    - 1
+    - 0
+    - 0
+    - 0
+    - []
+    - 73
+    - false
+    - true
+    - false
+    - false
+    - false
+    - false
+- name: Nil guard refuses after one complete preparation without program effects
+  critical: true
+  max_time: 5
+  scm: |
+    (begin
+      (define __fao_make_variant
+        ((eval (scheme (readfile (concat __CWD__ "/tests/planner/core/fixtures/admission-kernels.scm"))))))
+      (define observer (newsession))
+      (define request (newsession))
+      (request "e" 0) (request "p" 0) (request "g" 0) (request "program" 0)
+      (request "rows" (list)) (request "sentinel" 73)
+      (define eligibility (lambda (session tx resultrow resultfields) (begin
+        (session "e" (+ (session "e") 1)) true)))
+      (define guard (lambda (session tx resultrow resultfields) (begin
+        (session "g" (+ (session "g") 1))
+        (if (equal? (session "p") 1) nil (error "preparation-order-lost")))))
+      (define program (lambda (session tx resultrow resultfields) (begin
+        (session "program" (+ (session "program") 1)) (resultrow (list 31 47)))))
+      (define producer (list 'begin
+        (list 'session "p" (list '+ (list 'session "p") 1)) false))
+      (define variant (__fao_make_variant guard program producer eligibility observer))
+      (define matched (sql_queryplan_matching_variant (list variant) request nil
+        (lambda (row) (request "rows" (append (request "rows") row)))
+        (lambda args true) nil (list)))
+
+      (list (nil? matched) (request "e") (request "p") (request "g")
+        (request "program") (request "rows") (request "sentinel") (coalesceNil (observer "eligibility_nil") false)
+        (coalesceNil (observer "eligibility_false") false)
+        (coalesceNil (observer "guard_nil") false)
+        (coalesceNil (observer "guard_truth") false)
+        (coalesceNil (observer "map_started") false)
+        (coalesceNil (observer "map_completed") false)))
+  expect:
+    result:
+    - true
+    - 1
+    - 1
+    - 1
+    - 0
+    - []
+    - 73
+    - false
+    - false
+    - true
+    - false
+    - true
+    - true
+- name: False guard refuses after one complete preparation without program effects
+  critical: true
+  max_time: 5
+  scm: |
+    (begin
+      (define __fao_make_variant
+        ((eval (scheme (readfile (concat __CWD__ "/tests/planner/core/fixtures/admission-kernels.scm"))))))
+      (define observer (newsession))
+      (define request (newsession))
+      (request "e" 0) (request "p" 0) (request "g" 0) (request "program" 0)
+      (request "rows" (list)) (request "sentinel" 73)
+      (define eligibility (lambda (session tx resultrow resultfields) (begin
+        (session "e" (+ (session "e") 1)) true)))
+      (define guard (lambda (session tx resultrow resultfields) (begin
+        (session "g" (+ (session "g") 1))
+        (if (equal? (session "p") 1) false (error "preparation-order-lost")))))
+      (define program (lambda (session tx resultrow resultfields) (begin
+        (session "program" (+ (session "program") 1)) (resultrow (list 31 47)))))
+      (define producer (list 'begin
+        (list 'session "p" (list '+ (list 'session "p") 1)) false))
+      (define variant (__fao_make_variant guard program producer eligibility observer))
+      (define matched (sql_queryplan_matching_variant (list variant) request nil
+        (lambda (row) (request "rows" (append (request "rows") row)))
+        (lambda args true) nil (list)))
+
+      (list (nil? matched) (request "e") (request "p") (request "g")
+        (request "program") (request "rows") (request "sentinel") (coalesceNil (observer "eligibility_nil") false)
+        (coalesceNil (observer "eligibility_false") false)
+        (coalesceNil (observer "guard_nil") false)
+        (coalesceNil (observer "guard_truth") false)
+        (coalesceNil (observer "map_started") false)
+        (coalesceNil (observer "map_completed") false)))
+  expect:
+    result:
+    - true
+    - 1
+    - 1
+    - 1
+    - 0
+    - []
+    - 73
+    - false
+    - false
+    - false
+    - false
+    - true
+    - true
+- name: Admitted values and original context execute unchanged with an observer
+  critical: true
+  max_time: 5
+  scm: |
+    (begin
+      (define __fao_make_variant
+        ((eval (scheme (readfile (concat __CWD__ "/tests/planner/core/fixtures/admission-kernels.scm"))))))
+      (define observer (newsession))
+      (define request (newsession))
+      (request "e" 0) (request "p" 0) (request "g" 0) (request "program" 0)
+      (request "rows" (list)) (request "sentinel" 73)
+      (define eligibility (lambda (session tx resultrow resultfields) (begin
+        (session "e" (+ (session "e") 1)) true)))
+      (define guard (lambda (session tx resultrow resultfields) (begin
+        (session "g" (+ (session "g") 1))
+        (if (equal? (session "p") 1) true (error "preparation-order-lost")))))
+      (define program (lambda (session tx resultrow resultfields) (begin
+        (session "program" (+ (session "program") 1)) (resultrow (list 31 47)))))
+      (define producer (list 'begin
+        (list 'session "p" (list '+ (list 'session "p") 1)) false))
+      (define variant (__fao_make_variant guard program producer eligibility observer))
+      (define matched (sql_queryplan_matching_variant (list variant) request nil
+        (lambda (row) (request "rows" (append (request "rows") row)))
+        (lambda args true) nil (list)))
+      (if (nil? matched) (error "expected-admission")
+        ((cadr matched) request nil
+          (lambda (row) (request "rows" (append (request "rows") row)))
+          (lambda args true) nil (list)))
+      (list (identical? matched variant) (not (sql_queryplan_input_profiled? matched))
+        (request "e") (request "p") (request "g") (request "program")
+        (request "rows") (request "sentinel")))
+  expect:
+    result:
+    - true
+    - true
+    - 1
+    - 1
+    - 1
+    - 1
+    - - - 31
+        - 47
+    - 73
+- name: Nil observer preserves admitted values and all caller effects
+  critical: true
+  max_time: 5
+  scm: |
+    (begin
+      (define __fao_make_variant
+        ((eval (scheme (readfile (concat __CWD__ "/tests/planner/core/fixtures/admission-kernels.scm"))))))
+      (define observer nil)
+      (define request (newsession))
+      (request "e" 0) (request "p" 0) (request "g" 0) (request "program" 0)
+      (request "rows" (list)) (request "sentinel" 73)
+      (define eligibility (lambda (session tx resultrow resultfields) (begin
+        (session "e" (+ (session "e") 1)) true)))
+      (define guard (lambda (session tx resultrow resultfields) (begin
+        (session "g" (+ (session "g") 1))
+        (if (equal? (session "p") 1) true (error "preparation-order-lost")))))
+      (define program (lambda (session tx resultrow resultfields) (begin
+        (session "program" (+ (session "program") 1)) (resultrow (list 31 47)))))
+      (define producer (list 'begin
+        (list 'session "p" (list '+ (list 'session "p") 1)) false))
+      (define variant (__fao_make_variant guard program producer eligibility observer))
+      (define matched (sql_queryplan_matching_variant (list variant) request nil
+        (lambda (row) (request "rows" (append (request "rows") row)))
+        (lambda args true) nil (list)))
+      (if (nil? matched) (error "expected-admission")
+        ((cadr matched) request nil
+          (lambda (row) (request "rows" (append (request "rows") row)))
+          (lambda args true) nil (list)))
+      (list (identical? matched variant) (not (sql_queryplan_input_profiled? matched))
+        (request "e") (request "p") (request "g") (request "program")
+        (request "rows") (request "sentinel")))
+  expect:
+    result:
+    - true
+    - true
+    - 1
+    - 1
+    - 1
+    - 1
+    - - - 31
+        - 47
+    - 73
+- name: Nil observer preserves a false guard and prevents every program effect
+  critical: true
+  max_time: 5
+  scm: |
+    (begin
+      (define __fao_make_variant
+        ((eval (scheme (readfile (concat __CWD__ "/tests/planner/core/fixtures/admission-kernels.scm"))))))
+      (define observer nil)
+      (define request (newsession))
+      (request "e" 0) (request "p" 0) (request "g" 0) (request "program" 0)
+      (request "rows" (list)) (request "sentinel" 73)
+      (define eligibility (lambda (session tx resultrow resultfields) (begin
+        (session "e" (+ (session "e") 1)) true)))
+      (define guard (lambda (session tx resultrow resultfields) (begin
+        (session "g" (+ (session "g") 1))
+        (if (equal? (session "p") 1) false (error "preparation-order-lost")))))
+      (define program (lambda (session tx resultrow resultfields) (begin
+        (session "program" (+ (session "program") 1)) (resultrow (list 31 47)))))
+      (define producer (list 'begin
+        (list 'session "p" (list '+ (list 'session "p") 1)) false))
+      (define variant (__fao_make_variant guard program producer eligibility observer))
+      (define matched (sql_queryplan_matching_variant (list variant) request nil
+        (lambda (row) (request "rows" (append (request "rows") row)))
+        (lambda args true) nil (list)))
+
+      (list (nil? matched) (request "e") (request "p") (request "g")
+        (request "program") (request "rows") (request "sentinel")))
+  expect:
+    result:
+    - true
+    - 1
+    - 1
+    - 1
+    - 0
+    - []
+    - 73
+- name: Literal true shortcuts preserve complete values without applying discarded kernels
+  critical: true
+  max_time: 5
+  scm: |
+    (begin
+      (define __fao_make_variant
+        ((eval (scheme (readfile (concat __CWD__ "/tests/planner/core/fixtures/admission-kernels.scm"))))))
+      (define observer (newsession))
+      (define request (newsession))
+      (request "e" 0) (request "p" 0) (request "g" 0) (request "program" 0)
+      (request "rows" (list)) (request "sentinel" 73)
+      (define eligibility (lambda (session tx resultrow resultfields) (begin
+        (session "e" (+ (session "e") 1)) true)))
+      (define guard (lambda (session tx resultrow resultfields) (begin
+        (session "g" (+ (session "g") 1))
+        (if (equal? (session "p") 1) true (error "preparation-order-lost")))))
+      (define program (lambda (session tx resultrow resultfields) (begin
+        (session "program" (+ (session "program") 1)) (resultrow (list 31 47)))))
+      (define producer (list 'begin
+        (list 'session "p" (list '+ (list 'session "p") 1)) false))
+      (define variant (__fao_make_variant true program producer true observer))
+      (define matched (sql_queryplan_matching_variant (list variant) request nil
+        (lambda (row) (request "rows" (append (request "rows") row)))
+        (lambda args true) nil (list)))
+      (if (nil? matched) (error "expected-admission")
+        ((cadr matched) request nil
+          (lambda (row) (request "rows" (append (request "rows") row)))
+          (lambda args true) nil (list)))
+      (list (identical? matched variant) (not (sql_queryplan_input_profiled? matched))
+        (request "e") (request "p") (request "g") (request "program")
+        (request "rows") (request "sentinel")))
+  expect:
+    result:
+    - true
+    - true
+    - 0
+    - 1
+    - 0
+    - 1
+    - - - 31
+        - 47
+    - 73
+- name: Original preparation failure preserves its error prior effects and skipped effects
+  critical: true
+  max_time: 5
+  scm: |
+    (begin
+      (define __fao_make_variant
+        ((eval (scheme (readfile (concat __CWD__ "/tests/planner/core/fixtures/admission-kernels.scm"))))))
+      (define observer (newsession))
+      (define request (newsession))
+      (request "e" 0) (request "p" 0) (request "g" 0) (request "program" 0)
+      (request "rows" (list)) (request "sentinel" 73)
+      (define eligibility (lambda (session tx resultrow resultfields) (begin
+        (session "e" (+ (session "e") 1)) true)))
+      (define guard (lambda (session tx resultrow resultfields) (begin
+        (session "g" (+ (session "g") 1))
+        (if (equal? (session "p") 1) false (error "preparation-order-lost")))))
+      (define program (lambda (session tx resultrow resultfields) (begin
+        (session "program" (+ (session "program") 1)) (resultrow (list 31 47)))))
+      (define producer (list 'begin
+        (list 'session "p" (list '+ (list 'session "p") 1)) (list 'error "observer-preparation-error")))
+      (define variant (__fao_make_variant guard program producer eligibility observer))
+      (define failure (try (lambda () (begin
+        (sql_queryplan_matching_variant (list variant) request nil
+        (lambda (row) (request "rows" (append (request "rows") row)))
+        (lambda args true) nil (list)) "unexpected-success")) (lambda (failure) (string failure))))
+      (list failure (request "e") (request "p") (request "g") (request "program")
+        (request "rows") (coalesceNil (observer "map_started") false)
+        (coalesceNil (observer "map_completed") false)))
+  expect:
+    result:
+    - observer-preparation-error
+    - 1
+    - 1
+    - 0
+    - 0
+    - []
+    - true
+    - false
+- name: Original guard failure preserves its error prior effects and skipped effects
+  critical: true
+  max_time: 5
+  scm: |
+    (begin
+      (define __fao_make_variant
+        ((eval (scheme (readfile (concat __CWD__ "/tests/planner/core/fixtures/admission-kernels.scm"))))))
+      (define observer (newsession))
+      (define request (newsession))
+      (request "e" 0) (request "p" 0) (request "g" 0) (request "program" 0)
+      (request "rows" (list)) (request "sentinel" 73)
+      (define eligibility (lambda (session tx resultrow resultfields) (begin
+        (session "e" (+ (session "e") 1)) true)))
+      (define guard (lambda (session tx resultrow resultfields) (begin
+        (session "g" (+ (session "g") 1))
+        (if (equal? (session "p") 1) (error "observer-guard-error") (error "preparation-order-lost")))))
+      (define program (lambda (session tx resultrow resultfields) (begin
+        (session "program" (+ (session "program") 1)) (resultrow (list 31 47)))))
+      (define producer (list 'begin
+        (list 'session "p" (list '+ (list 'session "p") 1)) false))
+      (define variant (__fao_make_variant guard program producer eligibility observer))
+      (define failure (try (lambda () (begin
+        (sql_queryplan_matching_variant (list variant) request nil
+        (lambda (row) (request "rows" (append (request "rows") row)))
+        (lambda args true) nil (list)) "unexpected-success")) (lambda (failure) (string failure))))
+      (list failure (request "e") (request "p") (request "g") (request "program")
+        (request "rows") (coalesceNil (observer "map_started") false)
+        (coalesceNil (observer "map_completed") false)))
+  expect:
+    result:
+    - observer-guard-error
+    - 1
+    - 1
+    - 1
+    - 0
+    - []
+    - true
+    - true
+- name: Actual freshly compiled false guard preserves the original error and prevents result effects
+  critical: true
+  max_time: 5
+  scm: |
+    (begin
+      (define __fao_make_variant
+        ((eval (scheme (readfile (concat __CWD__ "/tests/planner/core/fixtures/admission-kernels.scm"))))))
+      (define request (newsession)) (request "username" "root")
+      (define output (newsession)) (output "denied_rows" (list)) (output "next_rows" (list))
+      (define parser (lambda (db text policy planning tx) (begin
+        (define plan (parse_sql db text policy planning tx))
+        (planner_record_guard_condition false planning "semantic") plan)))
+      (define failed (try (lambda () (begin
+        (sql_execute_formula request nil
+          (cached_parse (newcachemap) "sql" (list parser) "memcp-tests"
+            "SELECT id,value FROM fao_rows ORDER BY id" nil "root" request false nil)
+          (lambda (row) (output "denied_rows" (append (output "denied_rows") row)))
+          (lambda args true) (list)) "unexpected-admission")) (lambda (failure) (string failure))))
+      (sql_execute_formula request nil
+        (cached_parse (newcachemap) "sql" (list parse_sql) "memcp-tests"
+          "SELECT id,value FROM fao_rows ORDER BY id" nil "root" request false nil)
+        (lambda (row) (output "next_rows" (append (output "next_rows") row)))
+        (lambda args true) (list))
+      (list failed (output "denied_rows") (output "next_rows")))
+  expect:
+    result:
+    - query plan source changed during compilation
+    - []
+    - - - id
+        - 1
+        - value
+        - 10
+      - - id
+        - 2
+        - value
+        - 20
+
+- name: Fixture helper definitions remain private to their own request
+  critical: true
+  max_time: 5
+  scm: |
+    (list (nil? __fao_make_variant) (nil? __fao_note) (nil? __fao_call)
+      (nil? __fao_kernel_parameters) (nil? sql_queryplan_matching_variant))
+  expect:
+    result: [true, true, true, true, false]

@@ -189,12 +189,17 @@ test_cases:
       - 0
     - a
 - name: Unchanged constant derived wildcard keeps the full original logical contract
-  scm: "(begin\n  (define inner (list \"memcp-tests\" (list) (list \"a\" 1) true nil\
-    \ nil nil nil nil))\n  (define outer (list \"memcp-tests\" (list (list \"d\" \"\
-    memcp-tests\" inner false nil))\n    (list \"*\" (list (quote get_column) nil\
-    \ false \"*\" false)) true nil nil nil nil nil))\n  (define ir (untangle_query_term\
-    \ outer nil))\n  (list (qb_sources (ir_root ir)) (ir_output_fields ir)\n    (serialize\
-    \ (build_queryplan_term outer))))\n"
+  scm: |
+    (begin
+      (define inner (make_query_block "memcp-tests" (list) (list "a" 1)
+        true (list) nil (list) nil nil (list) (list) (list)))
+      (define outer (make_query_block "memcp-tests"
+        (list (list "d" "memcp-tests" inner false nil nil))
+        (list "*" (list (quote get_column) nil false "*" false))
+        true (list) nil (list) nil nil (list) (list) (list)))
+      (define ir (untangle_query_term outer nil nil))
+      (list (qb_sources (ir_root ir)) (ir_output_fields ir)
+        (serialize (build_queryplan_term outer nil nil))))
   expect:
     result:
     - []
@@ -203,14 +208,20 @@ test_cases:
     - (resultrow '("a" 1))
 - name: Duplicate output titles preserve each original and each one-time compiler
     result
-  scm: "(begin\n  (define calls (newsession)) (calls \"n\" 0)\n  (define compiler\
-    \ (lambda (_infos) (begin\n    (calls \"n\" (+ (calls \"n\") 1))\n    (sql_info\
-    \ 7 \"INT\" nil))))\n  (define query (make_query_block \"memcp-tests\" (list)\n\
-    \    (list \"v\" 1 \"v\" (list (quote sql_compile_expr) compiler 7))\n    true\
-    \ (list) nil (list) nil nil (list) (list) (list)))\n  (define published (sql_annotate_query_outputs\
-    \ query false))\n  (define fields (qb_fields published))\n  (define info (sql_expr_info\
-    \ (list) (nth fields 3)))\n  (list (count fields) (nth fields 1) (eval (sql_type_lower_annotations\
-    \ (nth fields 3)))\n    (sql_info_type info) (calls \"n\")))\n"
+  scm: |
+    (begin
+      (define calls (newsession)) (calls "n" 0)
+      (define compiler (lambda (_infos) (begin
+        (calls "n" (+ (calls "n") 1))
+        (sql_info 7 "INT" nil))))
+      (define query (make_query_block "memcp-tests" (list)
+        (list "v" 1 "v" (list (quote sql_compile_expr) compiler 7))
+        true (list) nil (list) nil nil (list) (list) (list)))
+      (define published (sql_annotate_query_outputs query false))
+      (define fields (qb_fields published))
+      (define info (sql_expr_info (list) (nth fields 3)))
+      (list (count fields) (nth fields 1) (eval (sql_type_lower_annotations (list) (nth fields 3)))
+        (sql_info_type info) (calls "n")))
   expect:
     result:
     - 4

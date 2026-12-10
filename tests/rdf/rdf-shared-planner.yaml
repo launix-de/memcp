@@ -69,27 +69,7 @@ test_cases:
         true)
 
   - name: "Nested RDF query plans retain outer row bindings"
-    scm: |
-      (begin
-        (rdf_ensure_table "memcp-tests")
-        (rdf_insert_triples "memcp-tests" (list
-          (list "urn:test:nested-outer" "urn:test:label" "Outer label")
-          (list "urn:test:nested-inner" "urn:test:value" "Inner value")))
-        (define captured (newsession))
-        (define definitions (newsession))
-        (define outer_query (rdf_query
-          "SELECT ?label WHERE { <urn:test:nested-outer> <urn:test:label> ?label }"))
-        (define inner_query (rdf_query
-          "SELECT ?inner WHERE { <urn:test:nested-inner> <urn:test:value> ?inner }"))
-        (define resultrow (lambda (_row) true))
-        (eval (rdf_queryplan "memcp-tests" outer_query definitions '()
-          (lambda (_outer_cols outer_ctx)
-            (rdf_queryplan "memcp-tests" inner_query definitions outer_ctx
-              (lambda (_inner_cols _inner_ctx)
-                (list (quote captured) "label" (get_assoc outer_ctx "?label")))))))
-        (if (equal? (captured "label") "Outer label") true
-          (error "nested RDF query plan shadowed its outer row binding")))
-
+    scm: "(begin\n  (rdf_ensure_table \"memcp-tests\")\n  (rdf_insert_triples \"memcp-tests\" (list\n    (list \"urn:test:nested-outer\" \"urn:test:label\" \"Outer label\")\n    (list \"urn:test:nested-inner\" \"urn:test:value\" \"Inner value\")))\n  (define captured (newsession))\n  (define definitions (newsession))\n  (define outer_query (rdf_query\n    \"SELECT ?label WHERE { <urn:test:nested-outer> <urn:test:label> ?label }\"))\n  (define inner_query (rdf_query\n    \"SELECT ?inner WHERE { <urn:test:nested-inner> <urn:test:value> ?inner }\"))\n  (define resultrow (lambda (_row) true))\n  ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (rdf_queryplan \"memcp-tests\" outer_query definitions '()\n    (lambda (_outer_cols outer_ctx)\n      (rdf_queryplan \"memcp-tests\" inner_query definitions outer_ctx\n        (lambda (_inner_cols _inner_ctx)\n          (list (quote captured) \"label\" (get_assoc outer_ctx \"?label\"))))))))) nil)\n  (if (equal? (captured \"label\") \"Outer label\") true\n    (error \"nested RDF query plan shadowed its outer row binding\")))\n"
   - name: "Algebra markers are not mistaken for triple patterns"
     scm: |
       (begin
