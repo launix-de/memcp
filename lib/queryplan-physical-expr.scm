@@ -961,10 +961,7 @@ output coordinate or aggregate. Explicit transactions still use the producer. */
 	(begin
 		(define proof (qassoc_get (gs_facts stage) (quote stable-aggregate-domain) nil))
 		(define cache (group_stage_cell_cache stage (map (nth proof 1) (lambda (key) (list (quote point) key)))))
-		(define payload (concat "agg_" (stable_structural_hash
-			(list "cache-payload-v1" ((group_cache_identity_rewriter stage
-				((qassoc_get (gs_facts stage) (quote cache_identity_index) (lambda () '()))))
-				(canonical_aggregate_recipe (list value_expr reduce_expr neutral_expr)))) true)))
+		(define payload (group_cache_payload_name stage (list value_expr reduce_expr neutral_expr)))
 		/* This helper is entered from the bound-domain lowerer. Retain its
 		actual stage/catalog view and the one outer caller-parameter boundary. */
 		(define results (lower_scalar_aggregate_query_probe_expr_using all_stages stage value_expr
@@ -1029,7 +1026,13 @@ preparing nested stages; no free caller SQL column may enter an inner program. *
 		(define owned (stage_dependency_closure_many_using_graph
 			(stage_dependency_graph broad) (cons stage direct)))
 		(define root_key (logical_stage_key stage))
-		(define nested (filter owned (lambda (candidate)
+		/* Domain binding and recipe compaction remove discovery context. Freeze
+		the complete semantic cache recipes while that selected scope is present;
+		lazy aggregate alternatives need the same identities as relational ones. */
+		(define canonical (stages_with_canonical_group_caches owned
+			(group_cache_identity_index owned)))
+		(define stage (stage_by_id canonical (gs_id stage)))
+		(define nested (filter canonical (lambda (candidate)
 			(not (expression_equal? (logical_stage_key candidate) root_key)))))
 		/* Publish original output names before removing lookup aids or binding
 		coordinates. Only the established three catalog facts are compacted. */
@@ -7263,6 +7266,20 @@ the enclosing carrier identity supplies the remaining query context. */
 				"canonical-aggregate-v6-quoted-data"
 				(stage_semantic_rewrite_expr alias_map '() ag)) true))))))
 
+/* Physical payloads consume the semantic aggregate receipt frozen before
+caller coordinates become lambda parameters. Re-deriving a child's application
+from its old lookup labels would reintroduce disposable outer aliases. */
+(define group_cache_payload_name (lambda (stage aggregate)
+	(begin
+		(define signatures ((qassoc_get (gs_facts stage) (quote cache_identity_index) (lambda () '()))))
+		(define columns (get_assoc signatures (concat (gs_id stage) ":columns")))
+		(define frozen (get_assoc columns (group_stage_aggregate_column stage aggregate)))
+		(define recipe (if (nil? frozen)
+			((group_cache_identity_rewriter stage signatures) (canonical_aggregate_recipe aggregate))
+			frozen))
+		(concat "agg_" (stable_structural_hash
+			(list "cache-payload-v2-declared-aggregate" recipe) true)))))
+
 /* A logical stage publishes aggregate output columns before physical binding.
 Its executable descriptors may subsequently use lexical domain parameters.
 Keep those names as a compile-only interface, independent of the parameters. */
@@ -7598,31 +7615,51 @@ native collision test mode changes no SQL/planner policy. */
 /* Bottom-up source recipes, not logical stage IDs or SELECT output names,
 identify embedded calculations. Aggregates belong here only when they are an
 input relation of another carrier, never in that carrier's own row domain. */
+(define group_cache_identity_visit (lambda (id_index stage index visiting)
+	(if (not (group_stage? stage)) index
+		(begin
+			(define id (gs_id stage))
+			(define stage (coalesceNil (get_assoc id_index id) stage))
+			(if (has_assoc? index id) index
+				(begin
+					(if (contains? visiting id)
+						(neumann_fail "cache identity" "cyclic stage dependency") true)
+					/* The source catalog is not an execution order. Resolve each
+					known child recipe before hashing its parent's source/columns;
+					otherwise an alias-dependent logical ID becomes persistent identity. */
+					(define index (reduce
+						(group_stage_direct_dependencies_using_indexes id_index '() stage)
+						(lambda (index child)
+							(group_cache_identity_visit id_index child index (cons id visiting))) index))
+					(define rewrite (group_cache_identity_rewriter stage index))
+					(define columns (reduce (gs_aggregates stage) (lambda (columns ag)
+						(set_assoc columns (group_stage_aggregate_column stage ag)
+							(list (quote cache-aggregate) (stable_structural_hash
+								(rewrite ag) true)))) '()))
+					(define recipe (concat "cache-recipe-v1:" (stable_structural_hash (list
+						(canonical_group_input_identity stage rewrite)
+						(rewrite (range_stage_point_keys stage))
+						(rewrite (map (range_stage_domains stage) range_domain_inner))
+						(rewrite (qassoc_get (gs_facts stage) (quote condition) true))
+						(rewrite (gs_having stage))
+						(rewrite (gs_order stage))
+						(gs_limit stage) (gs_offset stage)
+						(rewrite
+							(stage_semantic_facts '() '() (gs_facts stage)))) true)))
+					(set_assoc (set_assoc (set_assoc (set_assoc index (gs_id stage) recipe)
+						(concat (gs_id stage) ":columns") columns)
+						(concat (gs_id stage) ":bindings") (map (group_cache_identity_bindings stage) car))
+						/* Reuse this stage's physical descriptor without repeating source
+						resolution. It still carries this invocation's own bindings. */
+						(concat (gs_id stage) ":cache") (canonical_group_stage_cache stage rewrite))))))))
+
+
 (define group_cache_identity_index (lambda (stages)
-	(reduce stages (lambda (index stage)
-		(if (not (group_stage? stage)) index
-			(begin
-				(define rewrite (group_cache_identity_rewriter stage index))
-				(define columns (reduce (gs_aggregates stage) (lambda (columns ag)
-					(set_assoc columns (group_stage_aggregate_column stage ag)
-						(list (quote cache-aggregate) (stable_structural_hash
-							(rewrite ag) true)))) '()))
-				(define recipe (concat "cache-recipe-v1:" (stable_structural_hash (list
-					(canonical_group_input_identity stage rewrite)
-					(rewrite (range_stage_point_keys stage))
-					(rewrite (map (range_stage_domains stage) range_domain_inner))
-					(rewrite (qassoc_get (gs_facts stage) (quote condition) true))
-					(rewrite (gs_having stage))
-					(rewrite (gs_order stage))
-					(gs_limit stage) (gs_offset stage)
-					(rewrite
-						(stage_semantic_facts '() '() (gs_facts stage)))) true)))
-				(set_assoc (set_assoc (set_assoc (set_assoc index (gs_id stage) recipe)
-					(concat (gs_id stage) ":columns") columns)
-					(concat (gs_id stage) ":bindings") (map (group_cache_identity_bindings stage) car))
-					/* Reuse this stage's physical descriptor without repeating source
-					resolution. It still carries this invocation's own bindings. */
-					(concat (gs_id stage) ":cache") (canonical_group_stage_cache stage rewrite))))) '())))
+	(begin
+		(define id_index (stage_dependency_id_index stages))
+		(reduce stages (lambda (index stage)
+			(group_cache_identity_visit id_index stage index '())) '()))))
+
 
 (define canonical_orc_column_name (lambda (kind src payload)
 	/* ORCs live on one base table. Their identity is the table plus the complete
@@ -11283,10 +11320,7 @@ old snapshot cells intact; only the new disjoint children need new state. */
 				(reduce covers (lambda (acc cover) (list (quote merge_assoc) acc cover
 					'('lambda '('old 'new) true))) '('list))
 				'('lambda '('key 'present) 'key))))
-		(define payload (concat "agg_" (stable_structural_hash
-			(list "cache-payload-v1" ((group_cache_identity_rewriter stage
-				((qassoc_get (gs_facts stage) (quote cache_identity_index) (lambda () '()))))
-				(canonical_aggregate_recipe (list value_expr reduce_expr neutral_expr)))) true)))
+		(define payload (group_cache_payload_name stage (list value_expr reduce_expr neutral_expr)))
 		(define cell_stage (snapshot_group_cell_stage stage))
 		(define cell_fixed (if (empty_list? (snapshot_group_ranges stage)) fixed
 			(list (quote lambda) '() (list (quote merge) (list (quote list) (quote __group_fixed)

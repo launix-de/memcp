@@ -74,6 +74,18 @@ setup:
     \ new (concat id \":columns\")))\n   (expression_equal? (get_assoc old (concat id \":bindings\")) (get_assoc\
     \ new (concat id \":bindings\")))\n   (expression_equal? (slice a 0 3) (slice z 0 3))\n   (equal? (json_encode\
     \ (group_cache_access a)) (json_encode (group_cache_access z)))))))"
+- scm: "(globalvars \"__gcsr_diamond\" (lambda (prefix column)\n\t(begin\n\t\t(define stage (lambda (id\
+    \ sources value)\n\t\t\t(freeze_group_stage_aggregate_outputs (make_group_stage (concat prefix id)\n\
+    \t\t\t\t(make_query_block \"memcp-tests\" sources (list \"value\" value) true '() nil '() nil nil\
+    \ '() '() '())\n\t\t\t\t'() '() (list (list value 'sql_sum_reduce nil)) nil (list \"value\") '() nil\
+    \ nil '()))))\n\t\t(define read (lambda (child alias)\n\t\t\t(list 'get_column alias false (group_stage_aggregate_column\
+    \ child (car (gs_aggregates child))) false)))\n\t\t(define source (lambda (child alias)\n\t\t\t(list\
+    \ alias \"memcp-tests\" (list 'stage-output (gs_id child)) false nil nil)))\n\t\t(define leaf (stage\
+    \ \"leaf\" (list (list \"h\" \"memcp-tests\" \"grc_mixed_history\" false nil nil))\n\t\t\t(list 'get_column\
+    \ \"h\" false column false)))\n\t\t(define left (stage \"left\" (list (source leaf \"a\")) (read leaf\
+    \ \"a\")))\n\t\t(define right (stage \"right\" (list (source leaf \"b\")) (list '+ (read leaf \"b\"\
+    ) 1)))\n\t\t(define root (stage \"root\" (list (source left \"l\") (source right \"r\"))\n\t\t\t(list\
+    \ '+ (read left \"l\") (read right \"r\"))))\n\t\t(list root left right leaf))))\n"
 test_cases:
 - name: The actual source relation reuses its complete original recipe
   scm: "(begin\n (define relation ((globalvars \"__gcsr_union\") 0 (lambda (value) value)))\n (define stage ((globalvars\
@@ -221,6 +233,54 @@ test_cases:
     result: true
   critical: true
   max_time: 5
+- name: Shared child cache recipes are independent of catalog traversal order
+  scm: "(begin\n\t(define graph ((globalvars \"__gcsr_diamond\") \"first-\" \"quantity\"))\n\t(define\
+    \ original (group_cache_identity_index graph))\n\t(define orders (list (reverse graph) (list (nth\
+    \ graph 1) (nth graph 0) (nth graph 3) (nth graph 2))))\n\t(reduce orders (lambda (ok order) (begin\n\
+    \t\t(define other (group_cache_identity_index order))\n\t\t(and ok (reduce graph (lambda (ok stage)\n\
+    \t\t\t(and ok (equal? (get_assoc original (gs_id stage)) (get_assoc other (gs_id stage)))\n\t\t\t\t\
+    (expression_equal? (get_assoc original (concat (gs_id stage) \":columns\"))\n\t\t\t\t\t(get_assoc\
+    \ other (concat (gs_id stage) \":columns\"))))) true)))) true))\n"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Renaming every shared dependency preserves carrier and payload identity
+  scm: "(begin\n\t(define first ((globalvars \"__gcsr_diamond\") \"first-\" \"quantity\"))\n\t(define\
+    \ renamed ((globalvars \"__gcsr_diamond\") \"renamed-\" \"quantity\"))\n\t(define left (stages_with_canonical_group_caches\
+    \ first (group_cache_identity_index first)))\n\t(define right (stages_with_canonical_group_caches\
+    \ renamed (group_cache_identity_index renamed)))\n\t(reduce (zip left right) (lambda (ok pair) (begin\n\
+    \t\t(define a (car pair)) (define b (cadr pair))\n\t\t(and ok (equal? (group_cache_relation (group_stage_cache\
+    \ a)) (group_cache_relation (group_stage_cache b)))\n\t\t\t(equal? (group_cache_payload_name a (car\
+    \ (gs_aggregates a)))\n\t\t\t\t(group_cache_payload_name b (car (gs_aggregates b)))))) ) true))\n"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: A changed shared leaf formula invalidates every dependent payload identity
+  scm: "(begin\n\t(define first ((globalvars \"__gcsr_diamond\") \"first-\" \"quantity\"))\n\t(define\
+    \ changed ((globalvars \"__gcsr_diamond\") \"changed-\" \"coordinate\"))\n\t(define left (stages_with_canonical_group_caches\
+    \ first (group_cache_identity_index first)))\n\t(define right (stages_with_canonical_group_caches\
+    \ changed (group_cache_identity_index changed)))\n\t(reduce (zip left right) (lambda (ok pair) (begin\n\
+    \t\t(define a (car pair)) (define b (cadr pair))\n\t\t(and ok (not (equal? (group_cache_payload_name\
+    \ a (car (gs_aggregates a)))\n\t\t\t(group_cache_payload_name b (car (gs_aggregates b))))))) ) true))\n"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: The selected producer variant owns the complete aggregate output recipe
+  scm: "(begin\n (define graph ((globalvars \"__gcsr_diamond\") \"selected-\" \"quantity\"))\n (define\
+    \ original (car graph))\n (define replacement (make_group_stage (gs_id original) (gs_input original)\n\
+    \  (gs_domain original) (gs_keys original)\n  (list (list (list '+ (car (car (gs_aggregates original)))\
+    \ 1) 'sql_sum_reduce nil))\n  (gs_having original) (gs_output original) (gs_order original) (gs_limit\
+    \ original)\n  (gs_offset original) (gs_facts original)))\n (define expected (group_cache_identity_index\
+    \ (cons replacement (cdr graph))))\n (define actual (group_cache_identity_index (append graph replacement)))\n\
+    \ (expression_equal? (get_assoc actual (concat (gs_id original) \":columns\"))\n  (get_assoc expected\
+    \ (concat (gs_id original) \":columns\"))))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
 cleanup:
 - scm: (globalvars "__gcsr_legacy_visit" nil)
 - scm: (globalvars "__gcsr_legacy_rewriter" nil)
@@ -228,3 +288,4 @@ cleanup:
 - scm: (globalvars "__gcsr_union" nil)
 - scm: (globalvars "__gcsr_stage" nil)
 - scm: (globalvars "__gcsr_same_index" nil)
+- scm: (globalvars "__gcsr_diamond" nil)
