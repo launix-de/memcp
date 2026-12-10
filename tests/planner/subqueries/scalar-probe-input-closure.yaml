@@ -251,6 +251,385 @@ test_cases:
     \ stage) (list stage)))"
   expect:
     error: residual bounded scalar input requires caller-bound probing
+- name: Range dimension lookups preserve nullable points and repeated callers in sql
+  syntax: mysql
+  setup:
+  - sql: DROP TABLE IF EXISTS spi_range_kind
+    syntax: mysql
+  - sql: DROP TABLE IF EXISTS spi_range_history
+    syntax: mysql
+  - sql: DROP TABLE IF EXISTS spi_range_entity
+    syntax: mysql
+  - sql: CREATE TABLE spi_range_entity(id INT PRIMARY KEY,lookup_id INT,category INT)
+    syntax: mysql
+  - sql: CREATE TABLE spi_range_history(id INT PRIMARY KEY,entity_id INT,coordinate INT,quantity INT,kind VARCHAR(10),UNIQUE
+      KEY spi_range_point(entity_id,coordinate))
+    syntax: mysql
+  - sql: CREATE TABLE spi_range_kind(name VARCHAR(10),active INT)
+    syntax: mysql
+  - sql: INSERT INTO spi_range_entity VALUES(1,10,0),(2,20,1),(3,NULL,1),(4,30,0),(5,10,0),(6,0,1)
+    syntax: mysql
+  - sql: INSERT INTO spi_range_history VALUES(1,10,0,2,'P'),(2,10,10,5,'T'),(3,20,0,7,'P'),(4,20,10,17,'P'),(5,NULL,0,1000,'P'),(6,0,0,13,NULL),(7,40,0,100,'P')
+    syntax: mysql
+  - sql: INSERT INTO spi_range_kind VALUES('P',1),('T',0),(NULL,1)
+    syntax: mysql
+  sql: "SELECT d.x,p.category,COALESCE((SELECT SUM((SELECT h.quantity\n FROM spi_range_history h WHERE h.entity_id=e.lookup_id\
+    \ AND h.coordinate<=d.x\n ORDER BY h.coordinate DESC LIMIT 1)) FROM spi_range_entity e\n WHERE (p.category\
+    \ IS NULL OR e.category=p.category)\n AND (SELECT k.active FROM spi_range_kind k\n WHERE k.name=(SELECT\
+    \ h.kind FROM spi_range_history h\n WHERE h.entity_id=e.lookup_id AND h.coordinate<=d.x\n ORDER BY h.coordinate\
+    \ DESC LIMIT 1) LIMIT 1)=1),0) AS total\nFROM (SELECT NULL AS x UNION SELECT -1 UNION SELECT 0 UNION SELECT\
+    \ 9 UNION SELECT 10 UNION SELECT 20) d\nCROSS JOIN (SELECT NULL AS category UNION SELECT 0 UNION SELECT\
+    \ 1) p\nORDER BY CASE WHEN d.x IS NULL THEN 0 ELSE 1 END,d.x,\n CASE WHEN p.category IS NULL THEN 0 ELSE\
+    \ 1 END,p.category"
+  expect:
+    rows: 18
+    data:
+    - x: null
+      category: null
+      total: 0
+    - x: null
+      category: 0
+      total: 0
+    - x: null
+      category: 1
+      total: 0
+    - x: -1
+      category: null
+      total: 0
+    - x: -1
+      category: 0
+      total: 0
+    - x: -1
+      category: 1
+      total: 0
+    - x: 0
+      category: null
+      total: 11
+    - x: 0
+      category: 0
+      total: 4
+    - x: 0
+      category: 1
+      total: 7
+    - x: 9
+      category: null
+      total: 11
+    - x: 9
+      category: 0
+      total: 4
+    - x: 9
+      category: 1
+      total: 7
+    - x: 10
+      category: null
+      total: 17
+    - x: 10
+      category: 0
+      total: 0
+    - x: 10
+      category: 1
+      total: 17
+    - x: 20
+      category: null
+      total: 17
+    - x: 20
+      category: 0
+      total: 0
+    - x: 20
+      category: 1
+      total: 17
+  max_time: 5
+  cleanup:
+  - sql: DROP TABLE IF EXISTS spi_range_kind
+    syntax: mysql
+  - sql: DROP TABLE IF EXISTS spi_range_history
+    syntax: mysql
+  - sql: DROP TABLE IF EXISTS spi_range_entity
+    syntax: mysql
+- name: Range dimension lookups preserve nullable points and repeated callers in psql
+  syntax: psql
+  setup:
+  - sql: DROP TABLE IF EXISTS spi_range_kind
+    syntax: psql
+  - sql: DROP TABLE IF EXISTS spi_range_history
+    syntax: psql
+  - sql: DROP TABLE IF EXISTS spi_range_entity
+    syntax: psql
+  - sql: CREATE TABLE spi_range_entity(id INT PRIMARY KEY,lookup_id INT,category INT)
+    syntax: psql
+  - sql: CREATE TABLE spi_range_history(id INT PRIMARY KEY,entity_id INT,coordinate INT,quantity INT,kind VARCHAR(10),UNIQUE(entity_id,coordinate))
+    syntax: psql
+  - sql: CREATE TABLE spi_range_kind(name VARCHAR(10),active INT)
+    syntax: psql
+  - sql: INSERT INTO spi_range_entity VALUES(1,10,0),(2,20,1),(3,NULL,1),(4,30,0),(5,10,0),(6,0,1)
+    syntax: psql
+  - sql: INSERT INTO spi_range_history VALUES(1,10,0,2,'P'),(2,10,10,5,'T'),(3,20,0,7,'P'),(4,20,10,17,'P'),(5,NULL,0,1000,'P'),(6,0,0,13,NULL),(7,40,0,100,'P')
+    syntax: psql
+  - sql: INSERT INTO spi_range_kind VALUES('P',1),('T',0),(NULL,1)
+    syntax: psql
+  sql: "SELECT d.x,p.category,COALESCE((SELECT SUM((SELECT h.quantity\n FROM spi_range_history h WHERE h.entity_id=e.lookup_id\
+    \ AND h.coordinate<=d.x\n ORDER BY h.coordinate DESC LIMIT 1)) FROM spi_range_entity e\n WHERE (p.category\
+    \ IS NULL OR e.category=p.category)\n AND (SELECT k.active FROM spi_range_kind k\n WHERE k.name=(SELECT\
+    \ h.kind FROM spi_range_history h\n WHERE h.entity_id=e.lookup_id AND h.coordinate<=d.x\n ORDER BY h.coordinate\
+    \ DESC LIMIT 1) LIMIT 1)=1),0) AS total\nFROM (SELECT NULL AS x UNION SELECT -1 UNION SELECT 0 UNION SELECT\
+    \ 9 UNION SELECT 10 UNION SELECT 20) d\nCROSS JOIN (SELECT NULL AS category UNION SELECT 0 UNION SELECT\
+    \ 1) p\nORDER BY CASE WHEN d.x IS NULL THEN 0 ELSE 1 END,d.x,\n CASE WHEN p.category IS NULL THEN 0 ELSE\
+    \ 1 END,p.category"
+  expect:
+    rows: 18
+    data:
+    - x: null
+      category: null
+      total: 0
+    - x: null
+      category: 0
+      total: 0
+    - x: null
+      category: 1
+      total: 0
+    - x: -1
+      category: null
+      total: 0
+    - x: -1
+      category: 0
+      total: 0
+    - x: -1
+      category: 1
+      total: 0
+    - x: 0
+      category: null
+      total: 11
+    - x: 0
+      category: 0
+      total: 4
+    - x: 0
+      category: 1
+      total: 7
+    - x: 9
+      category: null
+      total: 11
+    - x: 9
+      category: 0
+      total: 4
+    - x: 9
+      category: 1
+      total: 7
+    - x: 10
+      category: null
+      total: 17
+    - x: 10
+      category: 0
+      total: 0
+    - x: 10
+      category: 1
+      total: 17
+    - x: 20
+      category: null
+      total: 17
+    - x: 20
+      category: 0
+      total: 0
+    - x: 20
+      category: 1
+      total: 17
+  max_time: 5
+  cleanup:
+  - sql: DROP TABLE IF EXISTS spi_range_kind
+    syntax: psql
+  - sql: DROP TABLE IF EXISTS spi_range_history
+    syntax: psql
+  - sql: DROP TABLE IF EXISTS spi_range_entity
+    syntax: psql
+- name: Range dimension lookups preserve nullable points and repeated callers in tsql
+  syntax: tsql
+  setup:
+  - sql: DROP TABLE IF EXISTS spi_range_kind
+    syntax: tsql
+  - sql: DROP TABLE IF EXISTS spi_range_history
+    syntax: tsql
+  - sql: DROP TABLE IF EXISTS spi_range_entity
+    syntax: tsql
+  - sql: CREATE TABLE spi_range_entity(id INT PRIMARY KEY,lookup_id INT,category INT)
+    syntax: tsql
+  - sql: CREATE TABLE spi_range_history(id INT PRIMARY KEY,entity_id INT,coordinate INT,quantity INT,kind VARCHAR(10),UNIQUE(entity_id,coordinate))
+    syntax: tsql
+  - sql: CREATE TABLE spi_range_kind(name VARCHAR(10),active INT)
+    syntax: tsql
+  - sql: INSERT INTO spi_range_entity VALUES(1,10,0),(2,20,1),(3,NULL,1),(4,30,0),(5,10,0),(6,0,1)
+    syntax: tsql
+  - sql: INSERT INTO spi_range_history VALUES(1,10,0,2,'P'),(2,10,10,5,'T'),(3,20,0,7,'P'),(4,20,10,17,'P'),(5,NULL,0,1000,'P'),(6,0,0,13,NULL),(7,40,0,100,'P')
+    syntax: tsql
+  - sql: INSERT INTO spi_range_kind VALUES('P',1),('T',0),(NULL,1)
+    syntax: tsql
+  sql: "SELECT d.x,p.category,COALESCE((SELECT SUM((SELECT TOP 1 h.quantity\n FROM spi_range_history h WHERE\
+    \ h.entity_id=e.lookup_id AND h.coordinate<=d.x\n ORDER BY h.coordinate DESC)) FROM spi_range_entity e\n\
+    \ WHERE (p.category IS NULL OR e.category=p.category)\n AND (SELECT TOP 1 k.active FROM spi_range_kind\
+    \ k\n WHERE k.name=(SELECT TOP 1 h.kind FROM spi_range_history h\n WHERE h.entity_id=e.lookup_id AND h.coordinate<=d.x\n\
+    \ ORDER BY h.coordinate DESC))=1),0) AS total\nFROM (SELECT NULL AS x UNION SELECT -1 UNION SELECT 0 UNION\
+    \ SELECT 9 UNION SELECT 10 UNION SELECT 20) d\nCROSS JOIN (SELECT NULL AS category UNION SELECT 0 UNION\
+    \ SELECT 1) p\nORDER BY CASE WHEN d.x IS NULL THEN 0 ELSE 1 END,d.x,\n CASE WHEN p.category IS NULL THEN\
+    \ 0 ELSE 1 END,p.category"
+  expect:
+    rows: 18
+    data:
+    - x: null
+      category: null
+      total: 0
+    - x: null
+      category: 0
+      total: 0
+    - x: null
+      category: 1
+      total: 0
+    - x: -1
+      category: null
+      total: 0
+    - x: -1
+      category: 0
+      total: 0
+    - x: -1
+      category: 1
+      total: 0
+    - x: 0
+      category: null
+      total: 11
+    - x: 0
+      category: 0
+      total: 4
+    - x: 0
+      category: 1
+      total: 7
+    - x: 9
+      category: null
+      total: 11
+    - x: 9
+      category: 0
+      total: 4
+    - x: 9
+      category: 1
+      total: 7
+    - x: 10
+      category: null
+      total: 17
+    - x: 10
+      category: 0
+      total: 0
+    - x: 10
+      category: 1
+      total: 17
+    - x: 20
+      category: null
+      total: 17
+    - x: 20
+      category: 0
+      total: 0
+    - x: 20
+      category: 1
+      total: 17
+  max_time: 5
+  cleanup:
+  - sql: DROP TABLE IF EXISTS spi_range_kind
+    syntax: tsql
+  - sql: DROP TABLE IF EXISTS spi_range_history
+    syntax: tsql
+  - sql: DROP TABLE IF EXISTS spi_range_entity
+    syntax: tsql
+- name: Range dimension computed point keys retain their residual selection
+  syntax: mysql
+  setup:
+  - sql: DROP TABLE IF EXISTS spi_range_kind
+    syntax: mysql
+  - sql: DROP TABLE IF EXISTS spi_range_history
+    syntax: mysql
+  - sql: DROP TABLE IF EXISTS spi_range_entity
+    syntax: mysql
+  - sql: CREATE TABLE spi_range_entity(id INT PRIMARY KEY,lookup_id INT,category INT)
+    syntax: mysql
+  - sql: CREATE TABLE spi_range_history(id INT PRIMARY KEY,entity_id INT,coordinate INT,quantity INT,kind VARCHAR(10),UNIQUE
+      KEY spi_range_point(entity_id,coordinate))
+    syntax: mysql
+  - sql: CREATE TABLE spi_range_kind(name VARCHAR(10),active INT)
+    syntax: mysql
+  - sql: INSERT INTO spi_range_entity VALUES(1,10,0),(2,20,1),(3,NULL,1),(4,30,0),(5,10,0),(6,0,1)
+    syntax: mysql
+  - sql: INSERT INTO spi_range_history VALUES(1,10,0,2,'P'),(2,10,10,5,'T'),(3,20,0,7,'P'),(4,20,10,17,'P'),(5,NULL,0,1000,'P'),(6,0,0,13,NULL),(7,40,0,100,'P')
+    syntax: mysql
+  - sql: INSERT INTO spi_range_kind VALUES('P',1),('T',0),(NULL,1)
+    syntax: mysql
+  sql: "SELECT d.x,p.category,COALESCE((SELECT SUM((SELECT h.quantity\n FROM spi_range_history h WHERE h.entity_id=(e.lookup_id-10)\
+    \ AND h.coordinate<=d.x\n ORDER BY h.coordinate DESC LIMIT 1)) FROM spi_range_entity e\n WHERE (p.category\
+    \ IS NULL OR e.category=p.category)\n AND (SELECT k.active FROM spi_range_kind k\n WHERE k.name=(SELECT\
+    \ h.kind FROM spi_range_history h\n WHERE h.entity_id=(e.lookup_id-10) AND h.coordinate<=d.x\n ORDER BY\
+    \ h.coordinate DESC LIMIT 1) LIMIT 1)=1),0) AS total\nFROM (SELECT NULL AS x UNION SELECT -1 UNION SELECT\
+    \ 0 UNION SELECT 9 UNION SELECT 10 UNION SELECT 20) d\nCROSS JOIN (SELECT NULL AS category UNION SELECT\
+    \ 0 UNION SELECT 1) p\nORDER BY CASE WHEN d.x IS NULL THEN 0 ELSE 1 END,d.x,\n CASE WHEN p.category IS\
+    \ NULL THEN 0 ELSE 1 END,p.category"
+  expect:
+    rows: 18
+    data:
+    - x: null
+      category: null
+      total: 0
+    - x: null
+      category: 0
+      total: 0
+    - x: null
+      category: 1
+      total: 0
+    - x: -1
+      category: null
+      total: 0
+    - x: -1
+      category: 0
+      total: 0
+    - x: -1
+      category: 1
+      total: 0
+    - x: 0
+      category: null
+      total: 9
+    - x: 0
+      category: 0
+      total: 7
+    - x: 0
+      category: 1
+      total: 2
+    - x: 9
+      category: null
+      total: 9
+    - x: 9
+      category: 0
+      total: 7
+    - x: 9
+      category: 1
+      total: 2
+    - x: 10
+      category: null
+      total: 17
+    - x: 10
+      category: 0
+      total: 17
+    - x: 10
+      category: 1
+      total: 0
+    - x: 20
+      category: null
+      total: 17
+    - x: 20
+      category: 0
+      total: 17
+    - x: 20
+      category: 1
+      total: 0
+  max_time: 5
+  cleanup:
+  - sql: DROP TABLE IF EXISTS spi_range_kind
+    syntax: mysql
+  - sql: DROP TABLE IF EXISTS spi_range_history
+    syntax: mysql
+  - sql: DROP TABLE IF EXISTS spi_range_entity
+    syntax: mysql
+
 cleanup:
 - sql: DROP TABLE IF EXISTS spi_driver
 - sql: DROP TABLE IF EXISTS spi_identity_b

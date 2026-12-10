@@ -87,6 +87,9 @@ Opaque calls, computed index builders and unbound parameters remain programs. */
 (define scan_plan_hoist_safe (lambda (expr)
 	(match expr
 		((quote quote) _) true
+		/* A leaf in an enclosing callback is an immutable bound value.
+		An expression in that scope still needs its own evaluation proof. */
+		((quote outer) depth value) (and (int? depth) (> depth 0) (not (list? value)))
 		(cons head args) (and (symbol? head) (has? (list (quote session) (quote equal?) (quote equal??) (quote nil?)
 			(quote not) (quote sql_not) (quote and) (quote or) (quote coalesceNil) (quote bool?)
 			(quote int?) (quote float?) (quote string?) (quote if) (quote <) (quote <=) (quote >) (quote >=)) head)
@@ -247,6 +250,18 @@ candidate range, and the complete original predicate remains authoritative. */
 
 (define scan_plan_special (lambda (expr params columns)
 	(match expr
+		/* Cached domain partitions include NULL. The compiler-generated IF
+		keeps SQL collation for non-NULL keys; use the same point relation as a
+		candidate boundary and retain the complete original filter. */
+		'((quote if) ((quote nil?) value) ((quote nil?) key) ((quote equal??) test_key test_value))
+		(if (and (expression_equal? key test_key) (expression_equal? value test_value)
+			(not (scan_plan_uses value params)) (scan_plan_hoist_safe value))
+			(begin
+				(define column (scan_expression_column key params columns))
+				(define lifted (scan_plan_lift value))
+				(if (nil? column) nil
+					(append (scan_plan_boundary "equal" column lifted lifted true true true true
+						"utf8mb4_general_ci" true) "retain_residual" true))) nil)
 		(list (quote not) (list relation left right))
 		(scan_plan_native_order_lower relation left right params columns)
 		((quote nil?) value)

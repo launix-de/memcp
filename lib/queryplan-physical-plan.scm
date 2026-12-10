@@ -4270,20 +4270,27 @@ the same direct column in every arm so it can be appended to a RecMap batch. */
 							_ false))))))))
 
 (define relational_recmap_output_join_column_pairs (lambda (stage driver output condition)
-	(match condition
-		(cons op terms) (if (equal? op (quote and))
-			(begin
-				(define pairs (map terms (lambda (term)
-					(relational_recmap_join_columns driver output term))))
-				(define invalid (reduce (produceN (count terms)) (lambda (bad i)
-					(or bad (and (nil? (nth pairs i))
-						(not (relational_recmap_output_invariant_join_term?
-							stage driver output (nth terms i)))))) false))
-				(if invalid nil (filter pairs (lambda (pair) (not (nil? pair))))))
-			(begin
-				(define pair (relational_recmap_join_columns driver output condition))
-				(if (nil? pair) nil (list pair))))
-		_ nil)))
+	(begin
+		/* A domain binding can retain the canonical NULL-safe OR spelling.
+		Reuse its exact operand proof; arbitrary OR terms still fail. This copy
+		is only a binding proof, not an SQL predicate rewrite. */
+		(define binding_pair (lambda (term) (begin
+			(define operands (null_safe_equality_operands term))
+			(relational_recmap_join_columns driver output
+				(if (nil? operands) term (cons 'equal?? operands))))))
+		(match condition
+			(cons op terms) (if (equal? op (quote and))
+				(begin
+					(define pairs (map terms binding_pair))
+					(define invalid (reduce (produceN (count terms)) (lambda (bad i)
+						(or bad (and (nil? (nth pairs i))
+							(not (relational_recmap_output_invariant_join_term?
+								stage driver output (nth terms i)))))) false))
+					(if invalid nil (filter pairs (lambda (pair) (not (nil? pair))))))
+				(begin
+					(define pair (binding_pair condition))
+					(if (nil? pair) nil (list pair))))
+			_ nil))))
 
 /* RecMap lowering already selected the physical carrier. Rewrite only the
 stage-output columns embedded in its target expressions; invoking the generic
@@ -4645,10 +4652,31 @@ still produce NULL without evaluating the projection. */
 WHERE. It is still owned by the selected range lookup, not another value to
 fetch from its output. Apply the same coordinate proof at both locations so
 this candidate remains available to costing after null rejection. */
-(define group_range_recmap_dimension_condition (lambda (stage driver previous)
+/* A selected range row already matches its declared point coordinates.
+The same key equality can move from the nullable output's ON into WHERE during
+logical normalization. Certify the selected producer's complete coordinate,
+not an arbitrary equality on a similarly named output, before omitting it from
+the subsequent dimension probe. SQL predicates and logical stages stay intact. */
+(define group_range_recmap_mapped_point_term? (lambda (stage driver output term)
+	(if (not (group_stage? stage)) false
+		(begin
+			(define pair (relational_recmap_join_columns driver output term))
+			(define names (group_key_cols (gs_keys stage)))
+			(define index (if (nil? pair) -1 (list_index_of names (cadr pair))))
+			(define lookup (qassoc_get (gs_facts stage) 'lookup-keys '()))
+			(if (or (< index 0) (>= index (count lookup)) (>= index (count (gs_domain stage)))) false
+				(reduce (range_recmap_point_pairs stage) (lambda (matched point)
+					(or matched (and
+						(correlation_binding_identity? (nth (gs_keys stage) index) (car point))
+						(correlation_binding_identity? (nth (gs_domain stage) index) (cadr point))
+						(correlation_binding_identity? (nth lookup index) (cadr point))
+						(equal? (direct_column_name_for_alias driver (cadr point)) (car pair))))) false))))))
+
+(define group_range_recmap_dimension_condition (lambda (stage range_stage driver previous)
 	(reduce (split_and_terms (coalesceNil (qb_where (gs_input stage)) true))
 		(lambda (condition term)
-			(if (relational_recmap_output_invariant_join_term? stage driver previous term)
+			(if (or (relational_recmap_output_invariant_join_term? stage driver previous term)
+				(group_range_recmap_mapped_point_term? range_stage driver previous term))
 				condition (combine_where condition term))) true)))
 
 (define group_range_recmap_chain_candidate (lambda (stages stage block driver output requested prior_specs)
@@ -4669,7 +4697,7 @@ this candidate remains available to costing after null rejection. */
 				(define domains (if (nil? range_stage) '() (range_stage_domains range_stage)))
 				(define domain (if (single_source? domains) (car domains) nil))
 				(define dimension_condition (group_range_recmap_dimension_condition
-					dimension_stage driver previous))
+					dimension_stage range_stage driver previous))
 				(define previous_cols (group_range_recmap_columns
 					(source_alias previous) dimension_condition))
 				(define previous_col (if (single_source? previous_cols) (car previous_cols) nil))
@@ -4781,7 +4809,7 @@ this candidate remains available to costing after null rejection. */
 		(define previous (nth spec 9))
 		(define condition (group_range_recmap_replace_column
 			(source_alias previous) (nth spec 6) value_expr
-			(group_range_recmap_dimension_condition (nth spec 7) (nth spec 0) previous)))
+			(group_range_recmap_dimension_condition (nth spec 7) (nth spec 2) (nth spec 0) previous)))
 		(define cols (extract_columns_for_alias dimension condition))
 		(define value_col (relational_recmap_stage_value (nth spec 7)
 			(nth spec 4) dimension))

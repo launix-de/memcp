@@ -1143,13 +1143,10 @@ preparing nested stages; no free caller SQL column may enter an inner program. *
 					(define scoped_sources (filter input_sources (lambda (src)
 						(begin
 							(define dependency (source_stage_output_stage all_stages src))
-							(or (scoped_program_probe_stage? all_stages dependency)
-								/* Only an actual free input coordinate requires the driver
-								row first. Already-bound D leaves historical alias facts;
-								closed producers retain their costed carrier alternatives. */
-								(and (group_stage? dependency)
-									(scalar_first_probe_supported? dependency)
-									(not (empty_list? (scalar_probe_free_column_refs dependency)))))))))
+							/* Scoped programs export invocation-owned domain coordinates.
+							Ordinary bounded scalars stay relational until RecMap costing;
+							the caller-bound selector below consumes every remaining input. */
+							(scoped_program_probe_stage? all_stages dependency)))))
 					(define contribution_sources (if (or (not (nil? property_cover)) (equal? contribution_mode (quote delta)) (equal? contribution_mode (quote fresh)))
 						(filter input_sources source_is_stage_output?) '()))
 					(define caller_sources (sources_without_probe_outputs input_sources
