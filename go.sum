@@ -133,6 +133,8 @@ github.com/kylelemons/godebug v1.1.0 h1:RPNrshWIDI6G2gRW9EHilWtl7Z6Sb1BR0xunSBf0
 github.com/kylelemons/godebug v1.1.0/go.mod h1:9/0rRGxNHcop5bhtWyNeEfOS8JIWk580+fNqagV/RAw=
 github.com/launix-de/NonLockingReadMap v1.1.1 h1:J2pTFbZuAg27p0AwZWAHMZu/M8Ah+bUOyzfExuKu2BA=
 github.com/launix-de/NonLockingReadMap v1.1.1/go.mod h1:p6x2cZTkO1c/Qj1Ix8YD+9h3qcjsyDtKyIs08tVr43c=
+github.com/launix-de/NonLockingReadMap v1.1.2 h1:9HZUNf7XUySRTYaaiLccAhPKhWBhKjD+NKkHl/7cW9c=
+github.com/launix-de/NonLockingReadMap v1.1.2/go.mod h1:p6x2cZTkO1c/Qj1Ix8YD+9h3qcjsyDtKyIs08tVr43c=
 github.com/launix-de/go-mysqlstack v0.2.0 h1:ZlgQWvlRIQ/HFqH7GwSbFMB22iA+LvzfZEgp6Rgt8N4=
 github.com/launix-de/go-mysqlstack v0.2.0/go.mod h1:VdLcZx5196xfE/j4IceJPF462Xf50LvSk5vzuJRdSVs=
 github.com/launix-de/go-mysqlstack v0.2.1 h1:++ddEBFNld2jyU4kjZS5bT5Acm8bI5HuifiXK7kgUBs=
