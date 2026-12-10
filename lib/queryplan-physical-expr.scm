@@ -1320,8 +1320,11 @@ bound once outside row callbacks; a column reference would make that unsafe. */
 	(aggregate_col_name aggregate_count_descriptor)))
 
 (define query_invariant_probe_binding_key (lambda (stage requested_col)
+	/* A shared keytable identifies a producer, not one lookup's scalar value.
+	Different session/parameter bindings may use that same permanent carrier. */
 	(concat "__query_invariant_probe_" (fnv_hash (concat
-		(stage_prepare_backbone_signature (group_stage_lowering_catalog stage) stage) "\n" requested_col)))))
+		(stage_prepare_backbone_signature (group_stage_lowering_catalog stage) stage) "\n" requested_col "\n"
+		(serialize (qassoc_get (gs_facts stage) (quote lookup-keys) '())))))))
 
 (define query_invariant_probe_binding_for_col (lambda (stage requested_col)
 	(get_assoc
@@ -10591,11 +10594,20 @@ empty subset from an unresolved/ambiguous caller coordinate. */
 		/* Physical probe markers are atomic lowering results. Their embedded stage
 		descriptors describe the probe itself; recursively rewriting those logical
 		descriptors can change correlation keys and makes a second lowering pass
-		non-idempotent. */
-		((symbol scalar_first_probe) _stage _requested_col) expr
-		((quote scalar_first_probe) _stage _requested_col) expr
-		((symbol scalar_first_probe) _stage _requested_col _dependencies) expr
-		((quote scalar_first_probe) _stage _requested_col _dependencies) expr
+		non-idempotent. A current owner's explicit invariant binding may consume
+		the marker itself without visiting or rebuilding that producer. */
+		((symbol scalar_first_probe) stage requested_col)
+		(coalesceNil (query_invariant_probe_binding_for_col
+			(coalesceNil (stage_by_id stages (gs_id stage)) stage) requested_col) expr)
+		((quote scalar_first_probe) stage requested_col)
+		(coalesceNil (query_invariant_probe_binding_for_col
+			(coalesceNil (stage_by_id stages (gs_id stage)) stage) requested_col) expr)
+		((symbol scalar_first_probe) stage requested_col _dependencies)
+		(coalesceNil (query_invariant_probe_binding_for_col
+			(coalesceNil (stage_by_id stages (gs_id stage)) stage) requested_col) expr)
+		((quote scalar_first_probe) stage requested_col _dependencies)
+		(coalesceNil (query_invariant_probe_binding_for_col
+			(coalesceNil (stage_by_id stages (gs_id stage)) stage) requested_col) expr)
 		((symbol scalar_aggregate_probe) _stage _requested_col) expr
 		((quote scalar_aggregate_probe) _stage _requested_col) expr
 		((symbol scalar_cardinality_probe) _stage _requested_col) expr
