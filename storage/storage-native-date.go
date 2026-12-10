@@ -125,6 +125,10 @@ func (s *storageSCMERExact) build(row uint32, value scm.Scmer) {
 	}
 }
 func (s *storageSCMERExact) finish() {
+	// The versioned scalar frame also retains its ordinary empty readers.
+	if (s.nativeDates == nil && len(s.values) == 0) || (s.nativeDates != nil && s.nativeDates.count == 0) {
+		return
+	}
 	if s.nativeDates != nil {
 		for _, part := range s.nativeDates.parts {
 			part.finish()
