@@ -252,13 +252,33 @@ func TestAddedDefaultExcludesExistingRebuildPublication(t *testing.T) {
 			tbl.CreateColumn(nil, "flag", "INT", nil, []scm.Scmer{scm.NewString("default"), scm.NewInt(8)})
 		}()
 	}
-	select {
-	case failure := <-added:
-		if failure != nil {
-			t.Fatalf("ADD failed after rebuild: %v", failure)
+	deadline := time.After(5 * time.Second)
+addedAfterRebuild:
+	for {
+		select {
+		case failure := <-added:
+			if failure == nil {
+				break addedAfterRebuild
+			}
+			// The first attempt may refuse maintenance before publication but
+			// deliver that reply after the 20ms observation window. It retains
+			// the same single retry; a retry's failure is never accepted.
+			if retry || !strings.Contains(fmt.Sprint(failure), "schema change conflicts with table maintenance; retry transaction") {
+				t.Fatalf("ADD failed after rebuild: %v", failure)
+			}
+			for _, col := range tbl.Columns {
+				if col.Name == "flag" {
+					t.Fatal("rejected ADD published a column during rebuild")
+				}
+			}
+			retry = true
+			go func() {
+				defer func() { added <- recover() }()
+				tbl.CreateColumn(nil, "flag", "INT", nil, []scm.Scmer{scm.NewString("default"), scm.NewInt(8)})
+			}()
+		case <-deadline:
+			t.Fatal("ADD did not resume after rebuild publication")
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("ADD did not resume after rebuild publication")
 	}
 	assertInitializedColumn(t, tbl, "flag", scm.NewInt(8), 50)
 	assertInitializedColumn(t, reloadTableFromPersistence(t, "taddeddefaultrebuild", persistence), "flag", scm.NewInt(8), 50)
