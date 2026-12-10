@@ -259,7 +259,7 @@ test_cases:
   max_time: 5
 - name: A changed shared leaf formula invalidates every dependent payload identity
   scm: "(begin\n\t(define first ((globalvars \"__gcsr_diamond\") \"first-\" \"quantity\"))\n\t(define\
-    \ changed ((globalvars \"__gcsr_diamond\") \"changed-\" \"coordinate\"))\n\t(define left (stages_with_canonical_group_caches\
+    \ changed ((globalvars \"__gcsr_diamond\") \"first-\" \"coordinate\"))\n\t(define left (stages_with_canonical_group_caches\
     \ first (group_cache_identity_index first)))\n\t(define right (stages_with_canonical_group_caches\
     \ changed (group_cache_identity_index changed)))\n\t(reduce (zip left right) (lambda (ok pair) (begin\n\
     \t\t(define a (car pair)) (define b (cadr pair))\n\t\t(and ok (not (equal? (group_cache_payload_name\
