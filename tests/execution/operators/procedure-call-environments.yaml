@@ -87,4 +87,114 @@ test_cases:
       (list (apply first (list 3)) (apply second (list 5)) (apply first (list 7))))
   expect:
     result: [104, 216, 108]
+- name: Reducer initialization retains every supplied scalar value
+  scm: |
+    (map (list nil false true 3 3.25 "03") reducer_initial_value)
+  expect:
+    result:
+    - null
+    - false
+    - true
+    - 3
+    - 3.25
+    - '03'
+- name: Reducer initialization leaves expression-shaped list data untouched
+  scm: |
+    (begin
+      (define datum (list '+ 1 2))
+      (define quoted (list 'quote datum))
+      (list (identical? (reducer_initial_value datum) datum)
+        (identical? (reducer_initial_value quoted) quoted)))
+  expect:
+    result:
+    - true
+    - true
+- name: A reducer factory observes the actual current lexical capture
+  scm: |
+    (begin
+      (define state (newsession))
+      (state "value" 17)
+      (define factory (lambda () (state "value")))
+      (define first (reducer_initial_value factory))
+      (state "value" 29)
+      (list first (reducer_initial_value factory)))
+  expect:
+    result:
+    - 17
+    - 29
+- name: Each reducer initialization invokes its factory exactly once
+  scm: |
+    (begin
+      (define state (newsession))
+      (state "calls" 0)
+      (define factory (lambda () (begin
+        (state "calls" (+ 1 (state "calls"))) (state "calls"))))
+      (define first (reducer_initial_value factory))
+      (define second (reducer_initial_value factory))
+      (list first second (state "calls")))
+  expect:
+    result:
+    - 1
+    - 2
+    - 2
+- name: Independent reducer initializations retain fresh escaping mutable state
+  scm: |
+    (begin
+      (define factory (lambda () (newsession)))
+      (define first (reducer_initial_value factory))
+      (define second (reducer_initial_value factory))
+      (first "value" 17)
+      (define untouched (second "value"))
+      (second "value" 29)
+      (list untouched (first "value") (second "value")))
+  expect:
+    result:
+    - null
+    - 17
+    - 29
+- name: Optimization never evaluates a reducer factory ahead of its invocation
+  scm: |
+    (begin
+      (define state (newsession))
+      (state "calls" 0)
+      (define factory (lambda () (begin
+        (state "calls" (+ 1 (state "calls"))) (newsession))))
+      (define program (list 'lambda (list)
+        (list 'reducer_initial_value (list 'quote factory))))
+      (define run (eval (optimize program)))
+      (define before (state "calls"))
+      (define first (run))
+      (define second (run))
+      (first "value" 17)
+      (list before (state "calls") (second "value") (first "value")))
+  expect:
+    result:
+    - 0
+    - 2
+    - null
+    - 17
+- name: Reducer factory failures propagate with their original diagnostic
+  scm: |
+    (try
+      (lambda () (begin
+        (reducer_initial_value (lambda () (error "initialization-failed")))
+        "unexpected-success"))
+      (lambda (err) err))
+  expect:
+    result: initialization-failed
+- name: The explicit initializer and native reduce share the same factory boundary
+  scm: |
+    (begin
+      (define state (newsession))
+      (state "calls" 0)
+      (define factory (lambda () (begin
+        (state "calls" (+ 1 (state "calls"))) 0)))
+      (define native (reduce (list 1 2 3) + factory))
+      (define initial (reducer_initial_value factory))
+      (list native initial (state "calls")))
+  expect:
+    result:
+    - 6
+    - 0
+    - 2
 cleanup: []
