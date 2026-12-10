@@ -10292,7 +10292,68 @@ key lists as well as the optional-access workload that selects its producer. */
 						(list (quote cons) (candidate_recset_filter_source src input true)
 							(quote __join_truth_carriers)))))))))
 
-(define build_join_scan_leaf_using_recipe (lambda (schema all_sources leaf future_aliases default_alias needed_exprs final_condition row_expr order_items offset_value limit_value allow_membership_recset column_recipe stages result_mode probe_context scalar_plan continuation outer_scan facts)
+/* One bounded tuple separates ON-match state from the consumer reducer.
+No row bag is retained: row and shard merges use the caller's algebra. */
+(define join_operand_tuple_reduce_expr (lambda (reduce_expr reduces)
+	(list 'lambda (list 'acc 'value)
+		(list 'if (list 'car 'value)
+			(list 'list true (if reduces (list reduce_expr (list 'cadr 'acc) (list 'cadr 'value)) nil))
+			'acc))))
+
+/* A nonlateral, ungrouped query-block owns its complete producer stages and
+window before the enclosing join consumes rows. The existing dataset reducer
+keeps one ON-match bit and the caller's accumulator, including NULL extension. */
+(define build_join_operand_leaf_using_recipe (lambda (all_sources src leaf future_aliases default_alias final_condition row_expr order_items result_mode probe_context continuation outer_scan)
+	(begin
+		(define producer (source_relation src))
+		(define alias (source_alias src))
+		(define prepared (prepare_simple_query_block_physical_core producer))
+		(define core (nth prepared 1))
+		(define fields (qb_fields core))
+		(define names (binding_field_titles fields))
+		(define params (map names (lambda (column) (scan_callback_symbol_for_alias alias column))))
+		(define condition (combine_where final_condition
+			(join_optimizer_node_condition (join_optimizer_leaf_predicates leaf))))
+		(define parts (physical_partition_condition default_alias src
+			(join_optimizer_sources_for_order all_sources future_aliases) condition))
+		(define consumer (continuation (nth parts 2) row_expr order_items))
+		(define accepted (combine_where (car parts) (cadr parts)))
+		(define consumer (if (equal? accepted true) consumer
+			(list 'if (lower_column_expr_for_join_truth_context all_sources default_alias accepted
+				(probe_work_context_rows_for_alias probe_context alias)) consumer (join_scan_skip_expr result_mode))))
+		(define candidate (mark_outer_join_symbols all_sources alias
+			(lower_column_expr_for_join_truth_context all_sources default_alias
+				(coalesceNil (source_join_expr src) true)
+				(probe_work_context_rows_for_alias probe_context alias))))
+		(define reduces (join_scan_reduce? result_mode))
+		(define row_reduce (join_scan_reduce_expr result_mode (not (empty_list? future_aliases))))
+		(define shard_reduce (join_scan_shard_reduce_expr result_mode))
+		(define neutral (join_scan_neutral_expr result_mode))
+		(define mapper (list 'lambda params
+			(list 'if candidate (list 'list true consumer) (list 'list false nil))))
+		(define scan (lower_query_block_as_dataset_reduce core fields mapper
+			(join_operand_tuple_reduce_expr row_reduce reduces) (list 'list false neutral)
+			(join_operand_tuple_reduce_expr shard_reduce reduces)))
+		(define state (symbol (concat "__join_operand_state:" alias)))
+		(define scan (cons '!begin (merge (list (nth prepared 0)
+			(list (list 'define state scan)) (nth prepared 2) (list state)))))
+		(define missing (cons (list 'lambda params consumer) (map names (lambda (_name) nil))))
+		(define missing (if reduces (list row_reduce neutral missing) missing))
+		(list (list 'lambda (list state)
+			(list 'if (list 'car state) (list 'cadr state)
+				(if (or outer_scan (source_outer? src)) missing neutral))) scan))))
+
+(define build_join_scan_leaf_using_recipe (lambda (schema all_sources leaf future_aliases default_alias needed_exprs final_condition row_expr order_items offset_value limit_value allow_membership_recset column_recipe stages result_mode probe_context scalar_plan continuation outer_scan facts) (begin
+	(define src (physical_join_leaf_source all_sources leaf))
+	(if (and (query_block? (source_relation src))
+		(not (grouped_derived_relation? (source_relation src)))
+		(not (source_lateral? src)))
+		(build_join_operand_leaf_using_recipe all_sources src leaf future_aliases default_alias
+			final_condition row_expr order_items result_mode probe_context continuation outer_scan)
+		(build_join_base_leaf_using_recipe schema all_sources leaf future_aliases default_alias needed_exprs final_condition row_expr order_items offset_value limit_value allow_membership_recset column_recipe stages result_mode probe_context scalar_plan continuation outer_scan facts)))
+))
+
+(define build_join_base_leaf_using_recipe (lambda (schema all_sources leaf future_aliases default_alias needed_exprs final_condition row_expr order_items offset_value limit_value allow_membership_recset column_recipe stages result_mode probe_context scalar_plan continuation outer_scan facts)
 	(begin
 		(define src (physical_join_leaf_source all_sources leaf))
 		(define planning_session (planner_context_session facts))
@@ -11548,10 +11609,8 @@ physical decision and preserve its runtime recompile gate. */
 		(define order_positions (nth projection 1))
 		(define visible_width (count fields))
 		(define id (concat "__join_materialized_" (fnv_hash (serialize (list fields order_items)))))
-		(define rows (symbol (concat id "_rows")))
 		(define emit (symbol (concat id "_emit")))
 		(define row (symbol (concat id "_row")))
-		(define collect_lock (symbol (concat id "_collect_lock")))
 		(define compiled_limit (planner_literal_value limit_value (planner_context_session facts)))
 		(define bounded (and (number? compiled_limit) (>= compiled_limit 0)))
 		(define driver (join_optimizer_source_by_alias sources (join_optimizer_tree_first_alias plan)))
@@ -11575,30 +11634,36 @@ physical decision and preserve its runtime recompile gate. */
 		/* Reading the compile binding records a parameter guard; another LIMIT
 		regime recompiles rather than retaining an incompatible finite window. */
 		(if bounded finite_window
-			(list (quote begin)
-				(list (quote define) rows (list (quote newsession)))
-				(list (quote define) collect_lock (list (quote mutex)))
-				(list rows "count" 0)
-				(list (quote define) emit (quote resultrow))
-				(list (quote set) (quote resultrow)
-					(list (quote lambda) (list row)
-						(list collect_lock (physical_query_tx_symbol)
-							(list (quote lambda) '() (list (quote begin)
-								(list rows (list rows "count") row)
-								(list rows "count" (list (quote +) (list rows "count") 1)))))))
-				unordered
-				(list (quote set) (quote resultrow) emit)
-				(list (quote map)
-					(build_materialized_order_window
-						(list (quote map) (list (quote produceN) (list rows "count"))
-							(list (quote lambda) (list (quote __join_materialized_index))
-								(list rows (quote __join_materialized_index))))
-						order_positions
-						(order_relations_default order_items)
-						(coalesceNil offset_value 0) (coalesceNil limit_value -1))
-					(list (quote lambda) (list row)
-						(list emit (list (quote materialized_visible_row) row visible_width)))))))
-))
+			(begin
+				(define names (map (produceN (intdiv (count materialized_fields) 2))
+					(lambda (index) (concat "v" index))))
+				(define params (map names (lambda (column) (symbol (concat id "_" column)))))
+				(define source_block (make_query_block schema sources fields final_condition '() nil
+					order_items limit_value offset_value '() stages facts))
+				(define columns (mapIndex (extract_assoc materialized_fields (lambda (_title expr) expr))
+					(lambda (index expr) (list 'list (nth names index) "any"
+						(physical_expr_collation source_block expr)))))
+				(define producer (list
+					(list 'lambda (list 'resultrow) unordered)
+					(list 'lambda (list row)
+						(list emit (cons 'list (map (produceN (intdiv (count materialized_fields) 2))
+							(lambda (index) (list 'nth row (+ (* 2 index) 1)))))))))
+				(define target (symbol (concat id "_table")))
+				(list 'with_materialized_table (physical_query_tx_symbol) schema
+					(cons 'list columns)
+					(list 'lambda (list emit) producer)
+					(list 'lambda (list target)
+						(compile_scan_plan 'scan_order (physical_query_tx_symbol) target
+							(quoted_runtime_list '()) (list 'lambda '() true)
+							(quoted_runtime_list (map order_positions (lambda (index) (nth names index))))
+							(quoted_runtime_list (order_relations_default order_items))
+							0 (coalesceNil offset_value 0) (coalesceNil limit_value -1)
+							(quoted_runtime_list (slice names 0 (intdiv visible_width 2)))
+							(list 'lambda (cons '__scan_acc (slice params 0 (intdiv visible_width 2)))
+								(list 'resultrow (cons 'list (merge (mapIndex
+									(extract_assoc fields (lambda (title _expr) title))
+									(lambda (index title) (list title (nth params index))))))))
+							nil false))))))))
 
 (define lower_zero_source_query_block_as_dataset_reduce (lambda (block fields row_mapper reduce_expr neutral_expr)
 	(begin
@@ -11616,6 +11681,19 @@ physical decision and preserve its runtime recompile gate. */
 					(list (quote not) (list (quote equal?) limit_value 0))))
 			(list reduce_expr neutral_expr row_expr)
 			neutral_expr))))
+
+(define lower_completed_rows_as_dataset_reduce (lambda (producer fields row_mapper reduce_expr neutral_expr) (begin
+	(define symbols (queryplan_code_symbols (list producer row_mapper reduce_expr neutral_expr)))
+	(define accumulator (queryplan_callable_parameter symbols 0))
+	(define row (queryplan_callable_parameter (cons accumulator symbols) 0))
+	(define emit (queryplan_callable_parameter (append symbols accumulator row) 0))
+	(define mapped (cons row_mapper (map (produceN (intdiv (count fields) 2))
+		(lambda (index) (list 'nth row (+ (* index 2) 1))))))
+	(list 'stream_window_reduce 0 -1
+		(list 'lambda (list accumulator row) (list reduce_expr accumulator mapped))
+		neutral_expr
+		(list 'lambda (list emit) (list (list 'lambda (list 'resultrow) producer) emit))
+		nil))))
 
 (define lower_query_block_as_dataset_reduce (lambda (block fields row_mapper reduce_expr neutral_expr shard_reduce_expr)
 	(begin
@@ -11668,12 +11746,38 @@ physical decision and preserve its runtime recompile gate. */
 				(define scalar_carrier_probe_work_rows (if direct_order_safe
 					projection_probe_work_rows
 					unbounded_probe_work_rows))
-				(if (or direct_order_safe
+				(define direct_window_safe (or direct_order_safe
 					(and hierarchical_order
 						(driver_limit_cannot_brake?
 							ordered_sources first_alias final_condition
 							(qb_offset block) (qb_limit block) (query_block_stage_catalog block)
-							(planner_context_session (qb_facts block)))))
+							(planner_context_session (qb_facts block))))))
+				(define partition_columns
+					(qassoc_get (qb_facts block) (quote limit_partition_columns) 0))
+				(define joined_limit_semantic
+					(qassoc_get (qb_facts block) (quote joined_limit_semantic) false))
+				/* A dataset mapper may execute its enclosing join continuation.
+				Window only the field tuple; invoke that mapper after acceptance.
+				Direct native/unbounded reducers retain their existing protocol. */
+				(define window_reduce_expr (if (and direct_window_safe
+					(not (or joined_limit_semantic (> partition_columns 0)))) nil
+					(begin
+						(define symbols (queryplan_code_symbols (list row_mapper reduce_expr)))
+						(define acc (queryplan_callable_parameter symbols 0))
+						(define row (queryplan_callable_parameter (cons acc symbols) 0))
+						(list 'lambda (list acc row)
+							(list reduce_expr acc (list 'apply row_mapper row))))))
+				/* The same completed-row order owner serves a dataset consumer.
+				Its native sort/Top-K applies the SQL window before the mapper;
+				this outer fold owns one bounded accumulator, never stored rows. */
+				(define complete_order_reduce (lambda ()
+					(lower_completed_rows_as_dataset_reduce
+						(lower_materialized_join_order (qb_schema block)
+							scan_sources scan_plan first_alias needed_exprs final_condition fields
+							order_items (qb_offset block) (qb_limit block)
+							(query_block_stage_catalog block) (qb_facts block) )
+						fields row_mapper reduce_expr neutral_expr)))
+				(if direct_window_safe
 					(begin
 						(define scalar_plan (physical_scalar_truth_plan
 							scan_sources driver_source first_alias final_condition
@@ -11699,17 +11803,13 @@ physical decision and preserve its runtime recompile gate. */
 							(coalesceNil (qb_limit block) -1)
 							true projection_probe_work_rows nil (query_block_stage_catalog block)
 							reduce_expr neutral_expr shard_reduce_expr scalar_plan (qb_facts block)))
-						(define partition_columns
-							(qassoc_get (qb_facts block) (quote limit_partition_columns) 0))
-						(define joined_limit_semantic
-							(qassoc_get (qb_facts block) (quote joined_limit_semantic) false))
 						(if (or joined_limit_semantic (> partition_columns 0))
 							(join_partitioned_order_reduce_plan
 								scan_sources scan_plan first_alias effective_field_exprs
 								effective_condition order_items (qb_offset block) (qb_limit block)
 								(query_block_stage_catalog block) (qb_facts block)
-								(lambda (_probe_work_rows _scalar_probe) row_expr)
-								reduce_expr neutral_expr
+								(lambda (_probe_work_rows _scalar_probe) (cons 'list (cdr row_expr)))
+								window_reduce_expr neutral_expr
 								(if (> partition_columns 0) nil (lambda () nested_reduce_plan)))
 							(begin
 								(if (and (empty_list? order_items)
@@ -11727,10 +11827,10 @@ physical decision and preserve its runtime recompile gate. */
 							order_items (qb_offset block) (qb_limit block)
 							(query_block_stage_catalog block) (qb_facts block)
 							(lambda (probe_work_rows _scalar_probe)
-								(cons row_mapper (map field_exprs (lambda (expr)
+								(cons 'list (map field_exprs (lambda (expr)
 									(lower_column_expr_for_join_in_context
 										scan_sources first_alias expr probe_work_rows)))))
-							reduce_expr neutral_expr
+							window_reduce_expr neutral_expr
 							(lambda ()
 								(if hierarchical_order
 									(join_ordered_streaming_limit_plan
@@ -11738,26 +11838,24 @@ physical decision and preserve its runtime recompile gate. */
 										order_items (qb_offset block) (qb_limit block) (query_block_stage_catalog block)
 										(qb_facts block)
 										(lambda (probe_work_rows scalar_probe)
-											(cons row_mapper (map (if (nil? scalar_probe) field_exprs
+											(cons 'list (map (if (nil? scalar_probe) field_exprs
 												(rewrite_physical_scalar_probe_as_true scalar_probe field_exprs)) (lambda (expr)
 													(lower_column_expr_for_join_in_context
 														scan_sources first_alias expr probe_work_rows)))))
-										reduce_expr neutral_expr)
-									(neumann_fail "build_queryplan"
-										"ordered dataset reduction has no streamable join-tree order"))))
+										window_reduce_expr neutral_expr)
+									(complete_order_reduce))))
 						(if hierarchical_order
 							(join_ordered_streaming_limit_plan
 								(qb_schema block) scan_sources scan_plan first_alias field_exprs needed_exprs final_condition
 								order_items (qb_offset block) (qb_limit block) (query_block_stage_catalog block)
 								(qb_facts block)
 								(lambda (probe_work_rows scalar_probe)
-									(cons row_mapper (map (if (nil? scalar_probe) field_exprs
+									(cons 'list (map (if (nil? scalar_probe) field_exprs
 										(rewrite_physical_scalar_probe_as_true scalar_probe field_exprs)) (lambda (expr)
 											(lower_column_expr_for_join_in_context
 												scan_sources first_alias expr probe_work_rows)))))
-								reduce_expr neutral_expr)
-							(neumann_fail "build_queryplan"
-								"ordered dataset reduction has no streamable join-tree order")))))))))
+								window_reduce_expr neutral_expr)
+							(complete_order_reduce)))))))))
 
 (define scalar_order_lookup_input_keys (lambda (stage)
 	(begin

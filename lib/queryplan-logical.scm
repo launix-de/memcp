@@ -4406,75 +4406,14 @@ the existing aggregate-domain rewrite collects all payloads into one stage. */
 						(and (nil? (qb_having inner))
 							(and (not (query_block_has_aggregates? inner))
 								(and (scalar_source_shape_supported? (qb_sources inner))
-									/* The row-number rewrite below stores its order as base-table
-									columns. An ORDER expression realized by a decorrelated helper
-									is still streamable, but it is not a base storage column. Keep
-									that complete logical relation in the ordinary limited-derived
-									stage instead of misclassifying the helper alias as a column of
-									the driver. */
+									/* Keep the complete ORDER/LIMIT query-block and its owned helpers.
+									The existing dataset lowerer applies the window before its
+									consumer join. A helper-produced order expression keeps the
+									existing general limited-derived admission below. */
 									(direct_source_order_items?
 										(car (qb_sources inner)) (qb_order inner))))))))))))
 
-(define make_ordered_limited_derived_rewrite (lambda (src alias inner)
-	(begin
-		(if (not (ordered_limited_derived_supported? inner src))
-			(neumann_fail "untangle_query" "derived relation stage currently supports grouped relations or single-source ORDER/LIMIT")
-			true)
-		(define inner_src (car (qb_sources inner)))
-		(if (not (source_is_base_table? inner_src))
-			(neumann_fail "untangle_query" "ordered derived relation requires a base inner source")
-			true)
-		(define inner_alias (source_alias inner_src))
-		(define derived_src (list alias (source_schema inner_src) (source_relation inner_src) false nil (source_declarations inner_src)))
-		(define helper_sources (requalify_source_join_exprs inner_alias alias (cdr (qb_sources inner))))
-		(define order_items (map (qb_order inner) (lambda (item)
-			(match item '(expr dir) (list (requalify_single_source_expr inner_alias alias expr) dir)))))
-		(define sortcols (order_cols_for_alias derived_src order_items))
-		(define sortdirs (window_order_dirs_for_orc order_items))
-		(define inner_where (requalify_single_source_expr inner_alias alias (qb_where inner)))
-		(define filtercols (extract_columns_for_alias derived_src inner_where))
-		/* LIMIT/OFFSET only bound readers of this complete row-number column. They
-		do not alter the stored window and therefore must not fragment its cache. */
-		(define rn_col (canonical_orc_column_name "derived_row_number" derived_src
-			(list sortcols sortdirs (canonical_helper_expr_using derived_src inner_where))))
-		(define rn_stage (make_window_stage
-			(concat "window-row-number:" rn_col)
-			derived_src
-			rn_col
-			sortcols
-			sortdirs
-			0
-			filtercols
-			(list (quote lambda)
-				(cons (quote $set) (map filtercols (lambda (col) (symbol (concat alias "." col)))))
-				(list (quote list)
-					(symbol "$set")
-					(lower_column_expr_for_alias derived_src inner_where)))
-			(list (quote lambda) (list (quote acc) (quote mapped))
-				(list (quote if) (list (quote cadr) (quote mapped))
-					(list (quote begin)
-						(list (list (quote car) (quote mapped)) (list (quote +) (quote acc) 1))
-						(list (quote +) (quote acc) 1))
-					(list (quote begin)
-						(list (list (quote car) (quote mapped)) 0)
-						(quote acc))))
-			0
-			(list (list (quote kind) (quote ordered-window)))))
-		(define rn_expr (list (quote get_column) alias false rn_col false))
-		(define offset_value (coalesceNil (qb_offset inner) 0))
-		(define upper_bound (+ offset_value (qb_limit inner)))
-		(define lower_filter (if (> offset_value 0) (list (quote >) rn_expr offset_value) true))
-		(define limit_filter (combine_where lower_filter (list (quote <=) rn_expr upper_bound)))
-		(define derived_filter (combine_where inner_where limit_filter))
-		/* An INNER JOIN predicate belongs above the complete ordered/limited
-		derived relation. Keeping it on the rewritten source preserves the
-		subquery boundary while avoiding a scalar/correlated fallback. */
-		(define joined_filter (combine_where derived_filter (coalesceNil (source_join_expr src) true)))
-		(list
-			(cons (source_with_join_expr derived_src joined_filter) helper_sources)
-			(requalify_single_source_fields inner_alias alias (qb_fields inner))
-			true
-			rn_stage))))
+
 
 (define requalify_stage_fact_for_derived (lambda (old_alias new_alias fact)
 	(match fact
@@ -6985,24 +6924,15 @@ bindings are stable here, unlike mutable SQL session variables. */
 										(prepend_derived_rewrite alias (nth staged 1) tail_rewrites)
 										tail_wheres
 										(cons (nth staged 2) (merge (list (qb_stages inner) tail_stages)))))
-								(if (ordered_limited_derived_supported? inner src)
+								(if (ordered_limited_derived_supported? inner src) (list (cons (source_with_relation src inner) tail_sources) tail_rewrites tail_wheres tail_stages) (if (or (source_outer? src) (not (nil? (source_join_expr src))))
+									(neumann_fail "untangle_query" "derived relation stage with outer join needs relation-unit lowering")
 									(begin
-										(define staged (make_ordered_limited_derived_rewrite src alias inner))
-										(define requalified_inner_stages (requalify_stages_for_derived (source_alias (car (qb_sources inner))) alias (qb_stages inner)))
+										(define staged (make_limited_derived_stage_source alias inner relation))
 										(list
-											(merge (list (nth staged 0) tail_sources))
+											(cons (nth staged 0) tail_sources)
 											(prepend_derived_rewrite alias (nth staged 1) tail_rewrites)
-											(cons (nth staged 2) tail_wheres)
-											(cons (nth staged 3) (merge (list requalified_inner_stages tail_stages)))))
-									(if (or (source_outer? src) (not (nil? (source_join_expr src))))
-										(neumann_fail "untangle_query" "derived relation stage with outer join needs relation-unit lowering")
-										(begin
-											(define staged (make_limited_derived_stage_source alias inner relation))
-											(list
-												(cons (nth staged 0) tail_sources)
-												(prepend_derived_rewrite alias (nth staged 1) tail_rewrites)
-												tail_wheres
-												(cons (nth staged 2) (merge (list (qb_stages inner) tail_stages))))))))
+											tail_wheres
+											(cons (nth staged 2) (merge (list (qb_stages inner) tail_stages))))))))
 							(begin
 								(define inner_sources (coalesceNil (qb_sources inner) '()))
 								(if (empty_list? inner_sources)

@@ -97,6 +97,16 @@ setup:
           (list "temp" true)
           (list "k0")
           (lambda (k0) 1)))
+  - sql: DROP TABLE IF EXISTS dtl_window_ref
+  - sql: DROP TABLE IF EXISTS dtl_window_member
+  - sql: DROP TABLE IF EXISTS dtl_window_input
+  - sql: CREATE TABLE dtl_window_input(id INT PRIMARY KEY,member_id INT,partition_key INT,position INT)
+  - sql: CREATE TABLE dtl_window_member(id INT PRIMARY KEY,label VARCHAR(20),enabled INT)
+  - sql: CREATE TABLE dtl_window_ref(id INT PRIMARY KEY,partition_key INT,label VARCHAR(20))
+  - sql: INSERT INTO dtl_window_input VALUES(1,10,1,20),(2,20,1,10),(3,30,1,30),(4,10,2,5),(5,NULL,NULL,0),(6,20,NULL,15),(7,40,3,25),(8,20,1,10)
+  - sql: INSERT INTO dtl_window_member VALUES(10,'hit',0),(20,'miss',1),(30,'miss',0),(40,'hit',1)
+  - sql: INSERT INTO dtl_window_ref VALUES(1,1,'one-a'),(2,1,'one-b'),(3,2,'two'),(4,NULL,'null')
+
 test_cases:
 
   - name: "scalar subselect with ORDER BY LIMIT (baseline)"
@@ -1171,6 +1181,468 @@ test_cases:
           (equal? (map (ir_stages merged) gs_id) (map branch_stages gs_id)))
           "ok"
           (error "UNION retained a stale pre-merge stage catalog")))
+  - name: MYSQL limited membership completes before outer join multiplication
+    syntax: mysql
+    sql: "SELECT x.id,r.label FROM (\n  SELECT d.id,d.partition_key FROM dtl_window_input d\n  WHERE d.member_id\
+      \ IN (\n    SELECT m.id FROM dtl_window_member m WHERE m.label='hit'\n    UNION SELECT m.id FROM dtl_window_member\
+      \ m WHERE m.enabled=1\n    UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5\n  ) ORDER\
+      \ BY d.position,d.id LIMIT 3 OFFSET 1\n) x LEFT JOIN dtl_window_ref r ON r.partition_key=x.partition_key\n\
+      ORDER BY x.id,r.id"
+    expect:
+      rows: 5
+      data:
+      - id: 2
+        label: one-a
+      - id: 2
+        label: one-b
+      - id: 6
+        label: null
+      - id: 8
+        label: one-a
+      - id: 8
+        label: one-b
+  - name: MYSQL limited membership remains fresh across source mutations
+    syntax: mysql
+    steps:
+    - sql: "SELECT x.id,r.label FROM (\n  SELECT d.id,d.partition_key FROM dtl_window_input d\n  WHERE d.member_id\
+        \ IN (\n    SELECT m.id FROM dtl_window_member m WHERE m.label='hit'\n    UNION SELECT m.id FROM\
+        \ dtl_window_member m WHERE m.enabled=1\n    UNION SELECT n.member_id FROM dtl_window_input n WHERE\
+        \ n.id=5\n  ) ORDER BY d.position,d.id LIMIT 3 OFFSET 1\n) x LEFT JOIN dtl_window_ref r ON r.partition_key=x.partition_key\n\
+        ORDER BY x.id,r.id"
+      expect:
+        rows: 5
+        data:
+        - id: 2
+          label: one-a
+        - id: 2
+          label: one-b
+        - id: 6
+          label: null
+        - id: 8
+          label: one-a
+        - id: 8
+          label: one-b
+      syntax: mysql
+      session_id: limited-membership-mysql
+    - sql: UPDATE dtl_window_member SET enabled=0
+      syntax: mysql
+      session_id: limited-membership-mysql
+    - sql: "SELECT x.id,r.label FROM (\n  SELECT d.id,d.partition_key FROM dtl_window_input d\n  WHERE d.member_id\
+        \ IN (\n    SELECT m.id FROM dtl_window_member m WHERE m.label='hit'\n    UNION SELECT m.id FROM\
+        \ dtl_window_member m WHERE m.enabled=1\n    UNION SELECT n.member_id FROM dtl_window_input n WHERE\
+        \ n.id=5\n  ) ORDER BY d.position,d.id LIMIT 3 OFFSET 1\n) x LEFT JOIN dtl_window_ref r ON r.partition_key=x.partition_key\n\
+        ORDER BY x.id,r.id"
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          label: one-a
+        - id: 1
+          label: one-b
+        - id: 7
+          label: null
+      syntax: mysql
+      session_id: limited-membership-mysql
+    - sql: UPDATE dtl_window_member SET enabled=1 WHERE id IN(20,40)
+      syntax: mysql
+      session_id: limited-membership-mysql
+    - sql: "SELECT x.id,r.label FROM (\n  SELECT d.id,d.partition_key FROM dtl_window_input d\n  WHERE d.member_id\
+        \ IN (\n    SELECT m.id FROM dtl_window_member m WHERE m.label='hit'\n    UNION SELECT m.id FROM\
+        \ dtl_window_member m WHERE m.enabled=1\n    UNION SELECT n.member_id FROM dtl_window_input n WHERE\
+        \ n.id=5\n  ) ORDER BY d.position,d.id LIMIT 3 OFFSET 1\n) x LEFT JOIN dtl_window_ref r ON r.partition_key=x.partition_key\n\
+        ORDER BY x.id,r.id"
+      expect:
+        rows: 5
+        data:
+        - id: 2
+          label: one-a
+        - id: 2
+          label: one-b
+        - id: 6
+          label: null
+        - id: 8
+          label: one-a
+        - id: 8
+          label: one-b
+      syntax: mysql
+      session_id: limited-membership-mysql
+  - name: MYSQL outer predicate remains above the limited helper relation
+    syntax: mysql
+    sql: "SELECT x.id,r.label FROM (\n  SELECT d.id,d.partition_key FROM dtl_window_input d\n  WHERE d.member_id\
+      \ IN (\n    SELECT m.id FROM dtl_window_member m WHERE m.label='hit'\n    UNION SELECT m.id FROM dtl_window_member\
+      \ m WHERE m.enabled=1\n    UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5\n  ) ORDER\
+      \ BY d.position,d.id LIMIT 3 OFFSET 1\n) x LEFT JOIN dtl_window_ref r ON r.partition_key=x.partition_key\n\
+      WHERE x.id=1 ORDER BY x.id,r.id"
+    expect:
+      rows: 0
+      data: []
+  - name: MYSQL limited scalar projection keeps its complete producer stages
+    syntax: mysql
+    sql: "SELECT x.id,x.flag,r.label FROM (\n SELECT d.id,d.partition_key,(SELECT m.enabled FROM dtl_window_member\
+      \ m WHERE m.id=d.member_id LIMIT 1) AS flag\n FROM dtl_window_input d ORDER BY d.position,d.id LIMIT\
+      \ 3 OFFSET 1\n) x LEFT JOIN dtl_window_ref r ON r.partition_key=x.partition_key\nORDER BY x.id,r.id"
+    expect:
+      rows: 5
+      data:
+      - id: 2
+        flag: 1
+        label: one-a
+      - id: 2
+        flag: 1
+        label: one-b
+      - id: 4
+        flag: 0
+        label: two
+      - id: 8
+        flag: 1
+        label: one-a
+      - id: 8
+        flag: 1
+        label: one-b
+  - name: PSQL limited membership completes before outer join multiplication
+    syntax: psql
+    sql: "SELECT x.id,r.label FROM (\n  SELECT d.id,d.partition_key FROM dtl_window_input d\n  WHERE d.member_id\
+      \ IN (\n    SELECT m.id FROM dtl_window_member m WHERE m.label='hit'\n    UNION SELECT m.id FROM dtl_window_member\
+      \ m WHERE m.enabled=1\n    UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5\n  ) ORDER\
+      \ BY d.position,d.id LIMIT 3 OFFSET 1\n) x LEFT JOIN dtl_window_ref r ON r.partition_key=x.partition_key\n\
+      ORDER BY x.id,r.id"
+    expect:
+      rows: 5
+      data:
+      - id: 2
+        label: one-a
+      - id: 2
+        label: one-b
+      - id: 6
+        label: null
+      - id: 8
+        label: one-a
+      - id: 8
+        label: one-b
+  - name: PSQL limited membership remains fresh across source mutations
+    syntax: psql
+    steps:
+    - sql: "SELECT x.id,r.label FROM (\n  SELECT d.id,d.partition_key FROM dtl_window_input d\n  WHERE d.member_id\
+        \ IN (\n    SELECT m.id FROM dtl_window_member m WHERE m.label='hit'\n    UNION SELECT m.id FROM\
+        \ dtl_window_member m WHERE m.enabled=1\n    UNION SELECT n.member_id FROM dtl_window_input n WHERE\
+        \ n.id=5\n  ) ORDER BY d.position,d.id LIMIT 3 OFFSET 1\n) x LEFT JOIN dtl_window_ref r ON r.partition_key=x.partition_key\n\
+        ORDER BY x.id,r.id"
+      expect:
+        rows: 5
+        data:
+        - id: 2
+          label: one-a
+        - id: 2
+          label: one-b
+        - id: 6
+          label: null
+        - id: 8
+          label: one-a
+        - id: 8
+          label: one-b
+      syntax: psql
+      session_id: limited-membership-psql
+    - sql: UPDATE dtl_window_member SET enabled=0
+      syntax: psql
+      session_id: limited-membership-psql
+    - sql: "SELECT x.id,r.label FROM (\n  SELECT d.id,d.partition_key FROM dtl_window_input d\n  WHERE d.member_id\
+        \ IN (\n    SELECT m.id FROM dtl_window_member m WHERE m.label='hit'\n    UNION SELECT m.id FROM\
+        \ dtl_window_member m WHERE m.enabled=1\n    UNION SELECT n.member_id FROM dtl_window_input n WHERE\
+        \ n.id=5\n  ) ORDER BY d.position,d.id LIMIT 3 OFFSET 1\n) x LEFT JOIN dtl_window_ref r ON r.partition_key=x.partition_key\n\
+        ORDER BY x.id,r.id"
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          label: one-a
+        - id: 1
+          label: one-b
+        - id: 7
+          label: null
+      syntax: psql
+      session_id: limited-membership-psql
+    - sql: UPDATE dtl_window_member SET enabled=1 WHERE id IN(20,40)
+      syntax: psql
+      session_id: limited-membership-psql
+    - sql: "SELECT x.id,r.label FROM (\n  SELECT d.id,d.partition_key FROM dtl_window_input d\n  WHERE d.member_id\
+        \ IN (\n    SELECT m.id FROM dtl_window_member m WHERE m.label='hit'\n    UNION SELECT m.id FROM\
+        \ dtl_window_member m WHERE m.enabled=1\n    UNION SELECT n.member_id FROM dtl_window_input n WHERE\
+        \ n.id=5\n  ) ORDER BY d.position,d.id LIMIT 3 OFFSET 1\n) x LEFT JOIN dtl_window_ref r ON r.partition_key=x.partition_key\n\
+        ORDER BY x.id,r.id"
+      expect:
+        rows: 5
+        data:
+        - id: 2
+          label: one-a
+        - id: 2
+          label: one-b
+        - id: 6
+          label: null
+        - id: 8
+          label: one-a
+        - id: 8
+          label: one-b
+      syntax: psql
+      session_id: limited-membership-psql
+  - name: PSQL outer predicate remains above the limited helper relation
+    syntax: psql
+    sql: "SELECT x.id,r.label FROM (\n  SELECT d.id,d.partition_key FROM dtl_window_input d\n  WHERE d.member_id\
+      \ IN (\n    SELECT m.id FROM dtl_window_member m WHERE m.label='hit'\n    UNION SELECT m.id FROM dtl_window_member\
+      \ m WHERE m.enabled=1\n    UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5\n  ) ORDER\
+      \ BY d.position,d.id LIMIT 3 OFFSET 1\n) x LEFT JOIN dtl_window_ref r ON r.partition_key=x.partition_key\n\
+      WHERE x.id=1 ORDER BY x.id,r.id"
+    expect:
+      rows: 0
+      data: []
+  - name: PSQL limited scalar projection keeps its complete producer stages
+    syntax: psql
+    sql: "SELECT x.id,x.flag,r.label FROM (\n SELECT d.id,d.partition_key,(SELECT m.enabled FROM dtl_window_member\
+      \ m WHERE m.id=d.member_id LIMIT 1) AS flag\n FROM dtl_window_input d ORDER BY d.position,d.id LIMIT\
+      \ 3 OFFSET 1\n) x LEFT JOIN dtl_window_ref r ON r.partition_key=x.partition_key\nORDER BY x.id,r.id"
+    expect:
+      rows: 5
+      data:
+      - id: 2
+        flag: 1
+        label: one-a
+      - id: 2
+        flag: 1
+        label: one-b
+      - id: 4
+        flag: 0
+        label: two
+      - id: 8
+        flag: 1
+        label: one-a
+      - id: 8
+        flag: 1
+        label: one-b
+  - name: TSQL limited membership completes before outer join multiplication
+    syntax: tsql
+    sql: "SELECT x.id,r.label FROM (\n  SELECT TOP 3 d.id,d.partition_key FROM dtl_window_input d\n  WHERE\
+      \ d.position>=10 AND d.member_id IN (\n    SELECT m.id FROM dtl_window_member m WHERE m.label='hit'\n\
+      \    UNION SELECT m.id FROM dtl_window_member m WHERE m.enabled=1\n    UNION SELECT n.member_id FROM\
+      \ dtl_window_input n WHERE n.id=5\n  ) ORDER BY d.position,d.id \n) x LEFT JOIN dtl_window_ref r ON\
+      \ r.partition_key=x.partition_key\nORDER BY x.id,r.id"
+    expect:
+      rows: 5
+      data:
+      - id: 2
+        label: one-a
+      - id: 2
+        label: one-b
+      - id: 6
+        label: null
+      - id: 8
+        label: one-a
+      - id: 8
+        label: one-b
+  - name: TSQL limited membership remains fresh across source mutations
+    syntax: tsql
+    scm: "(begin\n  (define s (newsession)) (s \"username\" \"root\") (s \"schema\" \"memcp-tests\")\n \
+      \ (define query \"SELECT x.id,r.label FROM (\\n  SELECT TOP 3 d.id,d.partition_key FROM dtl_window_input\
+      \ d\\n  WHERE d.position>=10 AND d.member_id IN (\\n    SELECT m.id FROM dtl_window_member m WHERE\
+      \ m.label='hit'\\n    UNION SELECT m.id FROM dtl_window_member m WHERE m.enabled=1\\n    UNION SELECT\
+      \ n.member_id FROM dtl_window_input n WHERE n.id=5\\n  ) ORDER BY d.position,d.id \\n) x LEFT JOIN\
+      \ dtl_window_ref r ON r.partition_key=x.partition_key\\nORDER BY x.id,r.id\")\n  (define execute (lambda\
+      \ (text) (begin\n    (define out (newsession)) (out \"count\" 0)\n    (tsql_execute_request \"memcp-tests\"\
+      \ text s nil 0\n      (lambda (row) (begin\n        (define i (out \"count\"))\n        (out (concat\
+      \ i) (list (row \"id\") (row \"label\")))\n        (out \"count\" (+ i 1)) true)) (lambda fields true))\n\
+      \    (map (produceN (out \"count\")) (lambda (i) (out (concat i)))))))\n  (define first (execute query))\n\
+      \  (tsql_execute_request \"memcp-tests\" \"UPDATE dtl_window_member SET enabled=0\" s nil 0\n    (lambda\
+      \ (_row) true) (lambda fields true))\n  (define changed (execute query))\n  (tsql_execute_request\
+      \ \"memcp-tests\" \"UPDATE dtl_window_member SET enabled=1 WHERE id IN(20,40)\" s nil 0\n    (lambda\
+      \ (_row) true) (lambda fields true))\n  (list first changed (execute query)))\n"
+    expect:
+      result:
+      - - - 2
+          - one-a
+        - - 2
+          - one-b
+        - - 6
+          - null
+        - - 8
+          - one-a
+        - - 8
+          - one-b
+      - - - 1
+          - one-a
+        - - 1
+          - one-b
+        - - 7
+          - null
+      - - - 2
+          - one-a
+        - - 2
+          - one-b
+        - - 6
+          - null
+        - - 8
+          - one-a
+        - - 8
+          - one-b
+  - name: TSQL outer predicate remains above the limited helper relation
+    syntax: tsql
+    sql: "SELECT x.id,r.label FROM (\n  SELECT TOP 3 d.id,d.partition_key FROM dtl_window_input d\n  WHERE\
+      \ d.position>=10 AND d.member_id IN (\n    SELECT m.id FROM dtl_window_member m WHERE m.label='hit'\n\
+      \    UNION SELECT m.id FROM dtl_window_member m WHERE m.enabled=1\n    UNION SELECT n.member_id FROM\
+      \ dtl_window_input n WHERE n.id=5\n  ) ORDER BY d.position,d.id \n) x LEFT JOIN dtl_window_ref r ON\
+      \ r.partition_key=x.partition_key\nWHERE x.id=1 ORDER BY x.id,r.id"
+    expect:
+      rows: 0
+      data: []
+  - name: TSQL limited scalar projection keeps its complete producer stages
+    syntax: tsql
+    sql: "SELECT x.id,x.flag,r.label FROM (\n SELECT TOP 3 d.id,d.partition_key,(SELECT TOP 1 m.enabled\
+      \ FROM dtl_window_member m WHERE m.id=d.member_id) AS flag\n FROM dtl_window_input d WHERE d.position>=5\
+      \ ORDER BY d.position,d.id \n) x LEFT JOIN dtl_window_ref r ON r.partition_key=x.partition_key\nORDER\
+      \ BY x.id,r.id"
+    expect:
+      rows: 5
+      data:
+      - id: 2
+        flag: 1
+        label: one-a
+      - id: 2
+        flag: 1
+        label: one-b
+      - id: 4
+        flag: 0
+        label: two
+      - id: 8
+        flag: 1
+        label: one-a
+      - id: 8
+        flag: 1
+        label: one-b
+
+  - name: Local twin mysql-ordered-membership-operand-retains-null-extension
+    syntax: mysql
+    sql: SELECT x.id,k.id AS matched_id FROM (SELECT b.id FROM dtl_remote_items b WHERE b.id IN (SELECT id FROM dtl_remote_keys
+      UNION SELECT id FROM dtl_remote_keys) ORDER BY b.id DESC LIMIT 2) x LEFT JOIN dtl_remote_keys k ON k.id=x.id
+      AND k.id=245000 ORDER BY x.id
+    expect:
+      rows: 2
+      data:
+      - id: 175000
+        matched_id: null
+      - id: 245000
+        matched_id: 245000
+    setup:
+    - sql: DROP TABLE IF EXISTS dtl_remote_keys
+    - sql: DROP TABLE IF EXISTS dtl_remote_items
+    - sql: CREATE TABLE dtl_remote_items(id INT PRIMARY KEY)
+    - sql: CREATE TABLE dtl_remote_keys(id INT PRIMARY KEY)
+    - sql: INSERT INTO dtl_remote_items VALUES(42000),(90000),(175000),(245000),(250000)
+    - sql: INSERT INTO dtl_remote_keys VALUES(42000),(90000),(175000),(245000)
+    cleanup:
+    - sql: DROP TABLE IF EXISTS dtl_remote_keys
+    - sql: DROP TABLE IF EXISTS dtl_remote_items
+  - name: Local twin mysql-ordered-membership-operand-retains-outer-filter-boundary
+    syntax: mysql
+    sql: SELECT x.id,k.id AS matched_id FROM (SELECT b.id FROM dtl_remote_items b WHERE b.id IN (SELECT id FROM dtl_remote_keys
+      UNION SELECT id FROM dtl_remote_keys) ORDER BY b.id DESC LIMIT 2) x LEFT JOIN dtl_remote_keys k ON k.id=x.id
+      AND k.id=245000 WHERE x.id<245000 ORDER BY x.id
+    expect:
+      rows: 1
+      data:
+      - id: 175000
+        matched_id: null
+    setup:
+    - sql: DROP TABLE IF EXISTS dtl_remote_keys
+    - sql: DROP TABLE IF EXISTS dtl_remote_items
+    - sql: CREATE TABLE dtl_remote_items(id INT PRIMARY KEY)
+    - sql: CREATE TABLE dtl_remote_keys(id INT PRIMARY KEY)
+    - sql: INSERT INTO dtl_remote_items VALUES(42000),(90000),(175000),(245000),(250000)
+    - sql: INSERT INTO dtl_remote_keys VALUES(42000),(90000),(175000),(245000)
+    cleanup:
+    - sql: DROP TABLE IF EXISTS dtl_remote_keys
+    - sql: DROP TABLE IF EXISTS dtl_remote_items
+  - name: Local twin psql-ordered-membership-operand-retains-null-extension
+    syntax: psql
+    sql: SELECT x.id,k.id AS matched_id FROM (SELECT b.id FROM dtl_remote_items b WHERE b.id IN (SELECT id FROM dtl_remote_keys
+      UNION SELECT id FROM dtl_remote_keys) ORDER BY b.id DESC LIMIT 2) x LEFT JOIN dtl_remote_keys k ON k.id=x.id
+      AND k.id=245000 ORDER BY x.id
+    expect:
+      rows: 2
+      data:
+      - id: 175000
+        matched_id: null
+      - id: 245000
+        matched_id: 245000
+    setup:
+    - sql: DROP TABLE IF EXISTS dtl_remote_keys
+    - sql: DROP TABLE IF EXISTS dtl_remote_items
+    - sql: CREATE TABLE dtl_remote_items(id INT PRIMARY KEY)
+    - sql: CREATE TABLE dtl_remote_keys(id INT PRIMARY KEY)
+    - sql: INSERT INTO dtl_remote_items VALUES(42000),(90000),(175000),(245000),(250000)
+    - sql: INSERT INTO dtl_remote_keys VALUES(42000),(90000),(175000),(245000)
+    cleanup:
+    - sql: DROP TABLE IF EXISTS dtl_remote_keys
+    - sql: DROP TABLE IF EXISTS dtl_remote_items
+  - name: Local twin psql-ordered-membership-operand-retains-outer-filter-boundary
+    syntax: psql
+    sql: SELECT x.id,k.id AS matched_id FROM (SELECT b.id FROM dtl_remote_items b WHERE b.id IN (SELECT id FROM dtl_remote_keys
+      UNION SELECT id FROM dtl_remote_keys) ORDER BY b.id DESC LIMIT 2) x LEFT JOIN dtl_remote_keys k ON k.id=x.id
+      AND k.id=245000 WHERE x.id<245000 ORDER BY x.id
+    expect:
+      rows: 1
+      data:
+      - id: 175000
+        matched_id: null
+    setup:
+    - sql: DROP TABLE IF EXISTS dtl_remote_keys
+    - sql: DROP TABLE IF EXISTS dtl_remote_items
+    - sql: CREATE TABLE dtl_remote_items(id INT PRIMARY KEY)
+    - sql: CREATE TABLE dtl_remote_keys(id INT PRIMARY KEY)
+    - sql: INSERT INTO dtl_remote_items VALUES(42000),(90000),(175000),(245000),(250000)
+    - sql: INSERT INTO dtl_remote_keys VALUES(42000),(90000),(175000),(245000)
+    cleanup:
+    - sql: DROP TABLE IF EXISTS dtl_remote_keys
+    - sql: DROP TABLE IF EXISTS dtl_remote_items
+  - name: Local twin tsql-ordered-membership-operand-retains-null-extension
+    syntax: tsql
+    sql: SELECT x.id,k.id AS matched_id FROM (SELECT TOP 2 b.id FROM dtl_remote_items b WHERE b.id IN (SELECT id FROM
+      dtl_remote_keys UNION SELECT id FROM dtl_remote_keys) ORDER BY b.id DESC) x LEFT JOIN dtl_remote_keys k ON k.id=x.id
+      AND k.id=245000 ORDER BY x.id
+    expect:
+      rows: 2
+      data:
+      - id: 175000
+        matched_id: null
+      - id: 245000
+        matched_id: 245000
+    setup:
+    - sql: DROP TABLE IF EXISTS dtl_remote_keys
+    - sql: DROP TABLE IF EXISTS dtl_remote_items
+    - sql: CREATE TABLE dtl_remote_items(id INT PRIMARY KEY)
+    - sql: CREATE TABLE dtl_remote_keys(id INT PRIMARY KEY)
+    - sql: INSERT INTO dtl_remote_items VALUES(42000),(90000),(175000),(245000),(250000)
+    - sql: INSERT INTO dtl_remote_keys VALUES(42000),(90000),(175000),(245000)
+    cleanup:
+    - sql: DROP TABLE IF EXISTS dtl_remote_keys
+    - sql: DROP TABLE IF EXISTS dtl_remote_items
+  - name: Local twin tsql-ordered-membership-operand-retains-outer-filter-boundary
+    syntax: tsql
+    sql: SELECT x.id,k.id AS matched_id FROM (SELECT TOP 2 b.id FROM dtl_remote_items b WHERE b.id IN (SELECT id FROM
+      dtl_remote_keys UNION SELECT id FROM dtl_remote_keys) ORDER BY b.id DESC) x LEFT JOIN dtl_remote_keys k ON k.id=x.id
+      AND k.id=245000 WHERE x.id<245000 ORDER BY x.id
+    expect:
+      rows: 1
+      data:
+      - id: 175000
+        matched_id: null
+    setup:
+    - sql: DROP TABLE IF EXISTS dtl_remote_keys
+    - sql: DROP TABLE IF EXISTS dtl_remote_items
+    - sql: CREATE TABLE dtl_remote_items(id INT PRIMARY KEY)
+    - sql: CREATE TABLE dtl_remote_keys(id INT PRIMARY KEY)
+    - sql: INSERT INTO dtl_remote_items VALUES(42000),(90000),(175000),(245000),(250000)
+    - sql: INSERT INTO dtl_remote_keys VALUES(42000),(90000),(175000),(245000)
+    cleanup:
+    - sql: DROP TABLE IF EXISTS dtl_remote_keys
+    - sql: DROP TABLE IF EXISTS dtl_remote_items
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS dtl_main"
   - sql: "DROP TABLE IF EXISTS dtl_hist"
@@ -1184,3 +1656,6 @@ cleanup:
   - sql: "DROP TABLE IF EXISTS dtl_global_access"
   - sql: "DROP TABLE IF EXISTS dtl_group_parent"
   - sql: "DROP TABLE IF EXISTS dtl_group_child"
+  - sql: DROP TABLE IF EXISTS dtl_window_ref
+  - sql: DROP TABLE IF EXISTS dtl_window_member
+  - sql: DROP TABLE IF EXISTS dtl_window_input
