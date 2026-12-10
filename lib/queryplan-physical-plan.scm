@@ -2958,9 +2958,12 @@ column expressions, without creating a temporary storage table. */
 	(if (empty_list? (qb_sources block))
 		(lower_zero_source_query_block block)
 		(if (single_source? (qb_sources block))
-			(if (table_function_relation? (source_relation (car (qb_sources block))))
-				(lower_table_function_query_block block (car (qb_sources block)))
-				(lower_single_source_query_block block))
+			(if (or (query_block? (source_relation (car (qb_sources block))))
+				(union_block? (source_relation (car (qb_sources block)))))
+				(lower_multi_source_query_block block)
+				(if (table_function_relation? (source_relation (car (qb_sources block))))
+					(lower_table_function_query_block block (car (qb_sources block)))
+					(lower_single_source_query_block block)))
 			(lower_multi_source_query_block block)))))
 
 (define row_number_stage_consumed_by_source? (lambda (stage src)
@@ -14029,8 +14032,8 @@ compilation break-even estimate smaller and hide a later specialization. */
 
 (define sql_truncate (lambda (schema tbl planning_session tx)
 	(build_dml_plan tbl nil
-				(make_query_block schema (list (list tbl schema tbl false nil)) nil true
-					nil nil nil nil nil nil nil nil) planning_session tx)))
+		(make_query_block schema (list (list tbl schema tbl false nil)) nil true
+			nil nil nil nil nil nil nil nil) planning_session tx)))
 
 (define explain_union_ir_metadata (lambda (ir)
 	(begin
