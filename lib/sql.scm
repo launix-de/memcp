@@ -377,20 +377,67 @@ serialization still see the complete plan. */
 
 /* Search programs depend on statement inputs, never on the scanned row. Bind
 identical programs once outside row closures, including parameterized plans. */
+/* Search preparation may leave its original position only when its input
+symbols are not introduced inside the query formula. Pattern declarations are
+syntax, so their quoted symbols participate; quoted expression data does not. */
+(define sql_queryplan_expression_symbols (lambda (expr quote_opaque)
+	(if (symbol? expr) (list expr)
+		(match expr
+			((symbol quote) value) (if quote_opaque '()
+				(cons (quote quote) (sql_queryplan_expression_symbols value false)))
+			(cons head args) (merge (map (cons head args) (lambda (part)
+				(sql_queryplan_expression_symbols part quote_opaque))))
+			_ '()))))
+
+/* A conservative union of lexical binders is sufficient for lifting: a name
+bound anywhere in the formula stays in its original scope. No runtime frame,
+SQL value type or captured request object enters the resulting plan. */
+(define sql_queryplan_formula_bindings (lambda (expr)
+	(match expr
+		((symbol quote) _value) '()
+		((symbol lambda) params body) (merge (list
+			(sql_queryplan_expression_symbols params false)
+			(sql_queryplan_formula_bindings body)))
+		((symbol define) name value) (cons name (sql_queryplan_formula_bindings value))
+		((symbol set) name value) (cons name (sql_queryplan_formula_bindings value))
+		(cons (symbol match) args) (merge (list
+			(merge (map (produceN (intdiv (count args) 2)) (lambda (index)
+				(sql_queryplan_expression_symbols (nth args (+ (* index 2) 1)) false))))
+			(merge (map args sql_queryplan_formula_bindings))))
+		(cons head args) (merge (map (cons head args) sql_queryplan_formula_bindings))
+		_ '())))
+
+
 (define sql_queryplan_prepare_search (lambda (formula) (begin
 	(define bindings (newsession))
+	(define ownership (newsession))
+	/* Most statements have no text-search program. Derive lexical ownership
+	only on the first preparation, keeping their existing single compiler walk. */
+	(define local_bindings (lambda () (begin
+		(define cached (ownership "bindings"))
+		(if cached (car cached)
+			(begin
+				(define names (merge_unique (list (sql_queryplan_formula_bindings formula))))
+				(ownership "bindings" (list names)) names)))))
+	/* Generated query-wide names must not capture a parameter or a local
+	definition at a use site. Only a collision changes the canonical base name. */
+	(define available_symbol (lambda (name)
+		(if (contains? (local_bindings) name)
+			(available_symbol (symbol (concat name "_"))) name)))
 	(define rewrite (lambda (expr) (match expr
 		((symbol quote) _value) expr
 		(cons head tail) (begin
 			(define args (map tail rewrite))
 			(define bound (sql_queryplan_bind_execution_call (rewrite head) args))
-			(if (expression_equal? head sql_text_search_prepare) (begin
-				(define key (json_encode args))
-				(define entry (bindings key))
-				(if entry (car entry) (begin
-					(define name (symbol (concat "search_program_" (sha256 key))))
-					(bindings key (list name bound))
-					name)))
+			(if (and (expression_equal? head sql_text_search_prepare)
+				(not (reduce (merge (map args (lambda (arg) (sql_queryplan_expression_symbols arg true))))
+					(lambda (local name) (or local (contains? (local_bindings) name))) false))) (begin
+					(define key (json_encode args))
+					(define entry (bindings key))
+					(if entry (car entry) (begin
+						(define name (available_symbol (symbol (concat "search_program_" (sha256 key)))))
+						(bindings key (list name bound))
+						name)))
 				bound))
 		_ expr)))
 	(define rewritten (rewrite formula))

@@ -1080,3 +1080,133 @@ test_cases:
     sql: "SELECT id FROM ps_test WHERE id = ?"
     expect:
       rows: 0
+
+  - name: Search preparation in a callable lambda head retains its lexical parameter
+    scm: "(begin\n  (define s (newsession))\n  (define body (list\n    (list (quote lambda) (list (quote term)) (list\
+      \ sql_text_search_prepare (quote term)))\n    (list (quote session) \"term\")))\n  (define compiled (sql_queryplan_compile_formula\
+      \ nil body))\n  (s \"term\" \"alpha\")\n  (define first (compiled s nil (lambda (_row) nil) (lambda (_fields)\
+      \ nil)))\n  (s \"term\" \"beta\")\n  (define second (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))\n\
+      \  (and (expression_equal? first (sql_text_search_prepare \"alpha\"))\n    (expression_equal? second (sql_text_search_prepare\
+      \ \"beta\"))))\n"
+    expect:
+      result: true
+    critical: true
+    max_time: 5
+  - name: Nested callable heads retain shadowed search parameters and quoted data
+    scm: "(begin\n (define s (newsession))\n (define literal (list (quote sql_text_search_prepare) (quote term)))\n\
+      \ (define body (list (list (quote lambda) (list (quote term))\n  (list (quote list)\n   (list (list (quote lambda)\
+      \ (list (quote term))\n    (list sql_text_search_prepare (quote term))) \"inner\")\n   (list sql_text_search_prepare\
+      \ (quote term))\n   (list (quote quote) literal))) (list (quote session) \"term\")))\n (define compiled (sql_queryplan_compile_formula\
+      \ nil body))\n (s \"term\" \"alpha\")\n (define a (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))\n\
+      \ (s \"term\" \"beta\")\n (define b (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))\n (and (expression_equal?\
+      \ (car a) (sql_text_search_prepare \"inner\"))\n  (expression_equal? (car b) (sql_text_search_prepare \"inner\"\
+      ))\n  (expression_equal? (cadr a) (sql_text_search_prepare \"alpha\"))\n  (expression_equal? (cadr b) (sql_text_search_prepare\
+      \ \"beta\"))\n  (expression_equal? (nth a 2) literal) (expression_equal? (nth b 2) literal)))"
+    expect:
+      result: true
+    critical: true
+    max_time: 5
+  - name: Canonical compiler preserves nil contexts and quoted search program values
+    scm: "(begin\n  (define literal (list (quote connection_id)))\n  (define program (list sql_text_search_prepare\n\
+      \    (list (quote concat) \"term\" (list (quote connection_id)))))\n  (define body (list (quote list) (list\
+      \ (quote connection_id))\n    program program (list (quote quote) literal)))\n  (define compiled (sql_queryplan_compile_formula\
+      \ nil body))\n  (define values (compiled (newsession) nil (lambda (_row) nil) (lambda (_fields) nil)))\n  (and\
+      \ (equal? (nth values 0) 0)\n    (expression_equal? (nth values 1) (sql_text_search_prepare \"term0\"))\n  \
+      \  (expression_equal? (nth values 1) (nth values 2))\n    (expression_equal? (nth values 3) literal)))\n"
+    expect:
+      result: true
+    critical: true
+    max_time: 5
+
+  - name: Search inputs in a lambda argument retain each row binding
+    scm: |-
+      (begin
+       (define s (newsession))
+       (define body (list 'map (list 'list "alpha" "beta")
+          (list 'lambda (list 'term) (list sql_text_search_prepare 'term))))
+       (define compiled (sql_queryplan_compile_formula nil body))
+       (s "term" "alpha")
+       (define a (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))
+       (s "term" "beta")
+       (define b (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))
+       (and (expression_equal? (car a) (sql_text_search_prepare "alpha"))
+        (expression_equal? (cadr a) (sql_text_search_prepare "beta"))
+        (expression_equal? a b)))
+    expect:
+      result: true
+    critical: true
+    max_time: 5
+  - name: Search inputs declared in a begin remain after their definition
+    scm: |-
+      (begin
+       (define s (newsession))
+       (define body (list 'begin
+          (list 'define 'term (list 'session "term"))
+          (list sql_text_search_prepare 'term)))
+       (define compiled (sql_queryplan_compile_formula nil body))
+       (s "term" "alpha")
+       (define a (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))
+       (s "term" "beta")
+       (define b (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))
+       (and (expression_equal? a (sql_text_search_prepare "alpha"))
+        (expression_equal? b (sql_text_search_prepare "beta"))))
+    expect:
+      result: true
+    critical: true
+    max_time: 5
+  - name: Search inputs bound by match keep their pattern scope
+    scm: |-
+      (begin
+       (define s (newsession))
+       (define body (list 'match (list 'session "term") 'term
+          (list sql_text_search_prepare 'term)))
+       (define compiled (sql_queryplan_compile_formula nil body))
+       (s "term" "alpha")
+       (define a (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))
+       (s "term" "beta")
+       (define b (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))
+       (and (expression_equal? a (sql_text_search_prepare "alpha"))
+        (expression_equal? b (sql_text_search_prepare "beta"))))
+    expect:
+      result: true
+    critical: true
+    max_time: 5
+  - name: Statement search sharing coexists with callable local search inputs
+    scm: |-
+      (begin
+       (define s (newsession))
+       (define body (begin
+          (define shared (list sql_text_search_prepare (list 'session "term")))
+          (list 'list shared shared
+            (list (list 'lambda (list 'term) (list sql_text_search_prepare 'term)) "inner"))))
+       (define compiled (sql_queryplan_compile_formula nil body))
+       (s "term" "alpha")
+       (define a (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))
+       (s "term" "beta")
+       (define b (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))
+       (and (expression_equal? (car a) (sql_text_search_prepare "alpha"))
+        (expression_equal? (cadr a) (car a))
+        (expression_equal? (car b) (sql_text_search_prepare "beta"))
+        (expression_equal? (cadr b) (car b))
+        (expression_equal? (nth a 2) (sql_text_search_prepare "inner"))
+        (expression_equal? (nth b 2) (sql_text_search_prepare "inner"))))
+    expect:
+      result: true
+    critical: true
+    max_time: 5
+
+  - name: Search program temporaries cannot capture a caller parameter
+    scm: |-
+      (begin
+       (define s (newsession))
+       (define name (symbol (concat "search_program_" (sha256 (json_encode (list "alpha"))))))
+       (define body (list (list 'lambda (list name)
+        (list 'list (list sql_text_search_prepare "alpha") name)) 17))
+       (define compiled (sql_queryplan_compile_formula nil body))
+       (define result (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))
+       (and (expression_equal? (car result) (sql_text_search_prepare "alpha"))
+        (equal? (cadr result) 17)))
+    expect:
+      result: true
+    critical: true
+    max_time: 5
