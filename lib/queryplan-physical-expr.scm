@@ -2975,7 +2975,7 @@ Never substitute a nullable/filtered count, a zero sum or a row estimate here. *
 			(define any_value (list (quote lambda) (list (quote left) (quote right))
 				(list (quote or) (quote left) (quote right))))
 			(compile_scan_plan (quote scan) tx_expr
-				(list (quote table) schema false cache_name false)
+				(list (quote table) schema false cache_name false (quote tx))
 				(cons (quote list) columns)
 				(list (quote lambda) (map columns symbol)
 					(combine_where_terms (merge (list
