@@ -333,9 +333,154 @@ test_cases:
         '("value") (lambda (value) (session "request-only")))
     expect: {error: true}
 
+  - name: Create a native NULL-safe lookup from its compiled equality contract
+    setup:
+    - sql: DROP TABLE IF EXISTS ci_nullable_target
+    - sql: DROP TABLE IF EXISTS ci_nullable_source
+    - sql: CREATE TABLE ci_nullable_source(id INT PRIMARY KEY,k INT,value INT) ENGINE=memory
+    - sql: CREATE TABLE ci_nullable_target(id INT PRIMARY KEY,k INT) ENGINE=memory
+    - sql: INSERT INTO ci_nullable_source VALUES(1,NULL,10),(2,NULL,20),(3,0,4),(4,1,12)
+    - sql: INSERT INTO ci_nullable_target VALUES(1,NULL),(2,0),(3,1)
+    scm: "(begin\n  (define access (list (compiled_scan_access_header 1 \"\" 0 -1)\n    (scan_boundary \"equal\" \"\
+      k\" 0 0 true true \"\" true -1 '() nil \"\" true)))\n  (define minimum (list 'lambda (list 'acc 'value)\n  \
+      \  (list 'if (list 'or (list 'nil? 'acc) (list '< 'value 'acc)) 'value 'acc)))\n  (define combine (list 'lambda\
+      \ (list 'left 'right)\n    (list 'if (list 'nil? 'left) 'right (list 'nil? 'right) 'left\n      (list '< 'left\
+      \ 'right) 'left 'right)))\n  (define recipe (eval (list 'lambda (list 'k)\n    (list 'scan nil (list 'table\
+      \ \"memcp-tests\" false \"ci_nullable_source\" false)\n      (list 'quote access) (list 'list 'k)\n      (list\
+      \ 'quote (list)) (list 'lambda (list) true)\n      (list 'quote (list \"value\")) minimum nil combine false))))\n\
+      \  (createcolumn (table \"memcp-tests\" false \"ci_nullable_target\" false)\n    \".lookup:nullsafe_min\" \"\
+      INT\" '() '(\"temp\" true) '(\"k\") recipe)\n  true)"
+    expect:
+      result: true
+  - name: Native NULL and zero lookups begin with independent values
+    sql: SELECT id,k,`.lookup:nullsafe_min` AS minimum_value FROM ci_nullable_target ORDER BY id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        k: null
+        minimum_value: 10
+      - id: 2
+        k: 0
+        minimum_value: 4
+      - id: 3
+        k: 1
+        minimum_value: 12
+  - name: Insert a lower value into the NULL dependency
+    sql: INSERT INTO ci_nullable_source VALUES(5,NULL,4)
+    expect:
+      affected_rows: 1
+  - name: Insert a lower value into the NULL dependency repairs complete cached values
+    sql: SELECT id,k,`.lookup:nullsafe_min` AS minimum_value FROM ci_nullable_target ORDER BY id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        k: null
+        minimum_value: 4
+      - id: 2
+        k: 0
+        minimum_value: 4
+      - id: 3
+        k: 1
+        minimum_value: 12
+  - name: Insert a lower value into the zero dependency
+    sql: INSERT INTO ci_nullable_source VALUES(6,0,2)
+    expect:
+      affected_rows: 1
+  - name: Insert a lower value into the zero dependency repairs complete cached values
+    sql: SELECT id,k,`.lookup:nullsafe_min` AS minimum_value FROM ci_nullable_target ORDER BY id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        k: null
+        minimum_value: 4
+      - id: 2
+        k: 0
+        minimum_value: 2
+      - id: 3
+        k: 1
+        minimum_value: 12
+  - name: Update a value inside the NULL dependency
+    sql: UPDATE ci_nullable_source SET value=3 WHERE id=1
+    expect:
+      affected_rows: 1
+  - name: Update a value inside the NULL dependency repairs complete cached values
+    sql: SELECT id,k,`.lookup:nullsafe_min` AS minimum_value FROM ci_nullable_target ORDER BY id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        k: null
+        minimum_value: 3
+      - id: 2
+        k: 0
+        minimum_value: 2
+      - id: 3
+        k: 1
+        minimum_value: 12
+  - name: Move a minimum from NULL into zero
+    sql: UPDATE ci_nullable_source SET k=0 WHERE id=1
+    expect:
+      affected_rows: 1
+  - name: Move a minimum from NULL into zero repairs complete cached values
+    sql: SELECT id,k,`.lookup:nullsafe_min` AS minimum_value FROM ci_nullable_target ORDER BY id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        k: null
+        minimum_value: 4
+      - id: 2
+        k: 0
+        minimum_value: 2
+      - id: 3
+        k: 1
+        minimum_value: 12
+  - name: Delete a minimum from the NULL dependency
+    sql: DELETE FROM ci_nullable_source WHERE id=5
+    expect:
+      affected_rows: 1
+  - name: Delete a minimum from the NULL dependency repairs complete cached values
+    sql: SELECT id,k,`.lookup:nullsafe_min` AS minimum_value FROM ci_nullable_target ORDER BY id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        k: null
+        minimum_value: 20
+      - id: 2
+        k: 0
+        minimum_value: 2
+      - id: 3
+        k: 1
+        minimum_value: 12
+  - name: Delete the last NULL dependency input
+    sql: DELETE FROM ci_nullable_source WHERE id=2
+    expect:
+      affected_rows: 1
+  - name: Delete the last NULL dependency input repairs complete cached values
+    sql: SELECT id,k,`.lookup:nullsafe_min` AS minimum_value FROM ci_nullable_target ORDER BY id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        k: null
+        minimum_value: null
+      - id: 2
+        k: 0
+        minimum_value: 2
+      - id: 3
+        k: 1
+        minimum_value: 12
+
 cleanup:
   - sql: DROP TABLE IF EXISTS ci_exact_calendar
   - sql: "DROP TABLE IF EXISTS filtered_prepare_values"
   - sql: "DROP TABLE IF EXISTS lookup_cache_document"
   - sql: "DROP TABLE IF EXISTS lookup_cache_file"
   - sql: "DROP TABLE IF EXISTS lookup_cache_folder"
+
+  - sql: DROP TABLE IF EXISTS ci_nullable_target
+  - sql: DROP TABLE IF EXISTS ci_nullable_source

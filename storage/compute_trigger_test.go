@@ -25,6 +25,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1450,4 +1451,61 @@ func TestNativeDateBulkReads(t *testing.T) {
 		column.GetValueRange(count, 0, nil, 0)
 		column.GetValueMulti(nil, nil, 0)
 	}
+}
+
+// Actual non-additive computed values and native inserts exercise the reverse scan;
+// no test-side invalidator or key equality duplicates the maintenance program.
+func TestCompiledNullSafeDependencyRepairsNullableAndZeroPartitions(t *testing.T) {
+	source := setupScanParallelTestTable(t, "nullable_dependency")
+	source.CreateColumn(nil, "k", "INT", nil, nil)
+	source.CreateColumn(nil, "value", "INT", nil, nil)
+	target, _ := CreateTable(nil, source.schema.Name, ".nullable_lookup", Memory, false)
+	target.CreateColumn(nil, "k", "INT", nil, nil)
+	target.CreateColumn(nil, "cached", "INT", nil, nil)
+	source.Insert([]string{"id", "k", "value"}, [][]scm.Scmer{
+		{scm.NewInt(1), scm.NewNil(), scm.NewInt(10)}, {scm.NewInt(2), scm.NewNil(), scm.NewInt(20)},
+		{scm.NewInt(3), scm.NewInt(0), scm.NewInt(4)}, {scm.NewInt(4), scm.NewInt(1), scm.NewInt(12)},
+	}, nil, scm.NewNil(), false, nil)
+	target.Insert([]string{"k"}, [][]scm.Scmer{{scm.NewNil()}, {scm.NewInt(0)}, {scm.NewInt(1)}}, nil, scm.NewNil(), false, nil)
+	computor := scm.Read(t.Name(), fmt.Sprintf(`(lambda (k)
+		(scan nil (table %q false %q false) '() (list k)
+			'() (lambda () true) '("value") (lambda (acc value) (if (or (nil? acc) (< value acc)) value acc))
+			nil (lambda (left right) (if (nil? left) right (nil? right) left (< left right) left right)) false))`, source.schema.Name, source.Name), true)
+	scan := stripSourceInfo(stripSourceInfo(computor).Slice()[2]).Slice()
+	scan[3] = scm.NewSlice([]scm.Scmer{scm.NewSymbol("quote"), scm.NewSlice([]scm.Scmer{
+		newScanAccessHeader(1, scanAccessConsumerScan, 0, -1),
+		newScanBoundarySpec("k", EqualMatcher, 0, 0, true, true, "", true, -1, nil, nil, "", true),
+	})})
+	compiled := scm.Eval(scm.Optimize(computor, &scm.Globalenv, nil), &scm.Globalenv)
+	target.ComputeColumn(nil, "cached", []string{"k"}, compiled, nil, scm.NewNil())
+	check := func(want map[string]scm.Scmer) {
+		t.Helper()
+		got := make(map[string]scm.Scmer)
+		var mu sync.Mutex
+		target.scan(nil, newScanAccessSchema(scanAccessConsumerScan, nil, -1), nil, nil,
+			scm.NewFunc(func(...scm.Scmer) scm.Scmer { return scm.NewBool(true) }), []string{"k", "cached"},
+			scm.NewFunc(func(args ...scm.Scmer) scm.Scmer {
+				key := "NULL"
+				if !args[1].IsNil() {
+					key = fmt.Sprint(args[1].Int())
+				}
+				mu.Lock()
+				got[key] = args[2]
+				mu.Unlock()
+				return scm.NewNil()
+			}), scm.NewNil(), scm.NewFunc(func(...scm.Scmer) scm.Scmer { return scm.NewNil() }), false)
+		if len(got) != len(want) {
+			t.Fatalf("got complete keys %v, want %v", got, want)
+		}
+		for key, value := range want {
+			if actual, exists := got[key]; !exists || actual.IsNil() != value.IsNil() || !scm.Equal(actual, value) {
+				t.Fatalf("got values %v, want %v", got, want)
+			}
+		}
+	}
+	check(map[string]scm.Scmer{"NULL": scm.NewInt(10), "0": scm.NewInt(4), "1": scm.NewInt(12)})
+	source.Insert([]string{"id", "k", "value"}, [][]scm.Scmer{{scm.NewInt(5), scm.NewNil(), scm.NewInt(4)}}, nil, scm.NewNil(), false, nil)
+	check(map[string]scm.Scmer{"NULL": scm.NewInt(4), "0": scm.NewInt(4), "1": scm.NewInt(12)})
+	source.Insert([]string{"id", "k", "value"}, [][]scm.Scmer{{scm.NewInt(6), scm.NewInt(0), scm.NewInt(2)}}, nil, scm.NewNil(), false, nil)
+	check(map[string]scm.Scmer{"NULL": scm.NewInt(4), "0": scm.NewInt(2), "1": scm.NewInt(12)})
 }
