@@ -1,5 +1,6 @@
 # Copyright (C) 2026 Carl-Philip Hänsch
 # SPDX-License-Identifier: GPL-3.0-or-later
+
 metadata:
   version: '1.0'
   isolated: true
@@ -24,11 +25,26 @@ test_cases:
       (map (list nil 0 1 9 nil 2) (lambda (needle) (begin
         (session "needle" needle)
         (define answer (newsession)) (answer "rows" '())
-        (sql_execute_formula session nil (cadr variant)
-          (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true))
+        (sql_execute_formula session nil (sql_queryplan_bind_policy (cadr variant) nil)
+          (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true) '())
         (answer "rows")))))
   expect:
-    result: [[], [[id, 0, value, 7]], [[id, 1, value, 11]], [], [], [[id, 2, value, null]]]
+    result:
+    - []
+    - - - id
+        - 0
+        - value
+        - 7
+    - - - id
+        - 1
+        - value
+        - 11
+    - []
+    - []
+    - - - id
+        - 2
+        - value
+        - null
 - name: Unknown LIMIT and OFFSET retain each invocation window including zero
   scm: |
     (begin
@@ -39,11 +55,32 @@ test_cases:
       (map (list (list 0 0) (list 1 0) (list 1 1) (list 3 0)) (lambda (window) (begin
         (session "take" (car window)) (session "skip" (cadr window))
         (define answer (newsession)) (answer "rows" '())
-        (sql_execute_formula session nil (cadr variant)
-          (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true))
+        (sql_execute_formula session nil (sql_queryplan_bind_policy (cadr variant) nil)
+          (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true) '())
         (answer "rows")))))
   expect:
-    result: [[], [[id, 0, value, 7]], [[id, 1, value, 11]], [[id, 0, value, 7], [id, 1, value, 11], [id, 2, value, null]]]
+    result:
+    - []
+    - - - id
+        - 0
+        - value
+        - 7
+    - - - id
+        - 1
+        - value
+        - 11
+    - - - id
+        - 0
+        - value
+        - 7
+      - - id
+        - 1
+        - value
+        - 11
+      - - id
+        - 2
+        - value
+        - null
 - name: Symbolic IN inputs do not claim a negative numeric regime
   scm: |
     (begin
@@ -54,11 +91,20 @@ test_cases:
       (map (list (list nil nil) (list 0 2) (list nil 1) (list 1 1)) (lambda (values) (begin
         (session "v1" values)
         (define answer (newsession)) (answer "rows" '())
-        (sql_execute_formula session nil (cadr variant)
-          (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true))
+        (sql_execute_formula session nil (sql_queryplan_bind_policy (cadr variant) nil)
+          (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true) '())
         (answer "rows")))))
   expect:
-    result: [[], [[id, 0], [id, 2]], [[id, 1]], [[id, 1]]]
+    result:
+    - []
+    - - - id
+        - 0
+      - - id
+        - 2
+    - - - id
+        - 1
+    - - - id
+        - 1
 - name: A symbolic aggregate retains every outer row and its empty input value
   scm: |
     (begin
@@ -69,15 +115,59 @@ test_cases:
       (map (list nil 0 3 nil) (lambda (cutoff) (begin
         (session "cutoff" cutoff)
         (define answer (newsession)) (answer "rows" '())
-        (sql_execute_formula session nil (cadr variant)
-          (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true))
+        (sql_execute_formula session nil (sql_queryplan_bind_policy (cadr variant) nil)
+          (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true) '())
         (answer "rows")))))
   expect:
     result:
-    - [[id, 0, n, 0], [id, 1, n, 0], [id, 2, n, 0]]
-    - [[id, 0, n, 2], [id, 1, n, 1], [id, 2, n, 0]]
-    - [[id, 0, n, 1], [id, 1, n, 0], [id, 2, n, 0]]
-    - [[id, 0, n, 0], [id, 1, n, 0], [id, 2, n, 0]]
+    - - - id
+        - 0
+        - n
+        - 0
+      - - id
+        - 1
+        - n
+        - 0
+      - - id
+        - 2
+        - n
+        - 0
+    - - - id
+        - 0
+        - n
+        - 2
+      - - id
+        - 1
+        - n
+        - 1
+      - - id
+        - 2
+        - n
+        - 0
+    - - - id
+        - 0
+        - n
+        - 1
+      - - id
+        - 1
+        - n
+        - 0
+      - - id
+        - 2
+        - n
+        - 0
+    - - - id
+        - 0
+        - n
+        - 0
+      - - id
+        - 1
+        - n
+        - 0
+      - - id
+        - 2
+        - n
+        - 0
 - name: Declared text payloads retain NULL case and trailing spaces
   scm: |
     (begin
@@ -88,11 +178,21 @@ test_cases:
       (map (list nil "A" "a" "A " "a ") (lambda (payload) (begin
         (session "payload" payload)
         (define answer (newsession))
-        (sql_execute_formula session nil (cadr variant)
-          (lambda (row) (answer "value" row)) (lambda args true))
+        (sql_execute_formula session nil (sql_queryplan_bind_policy (cadr variant) nil)
+          (lambda (row) (answer "value" row)) (lambda args true) '())
         (answer "value")))))
   expect:
-    result: [[payload, null], [payload, A], [payload, a], [payload, 'A '], [payload, 'a ']]
+    result:
+    - - payload
+      - null
+    - - payload
+      - A
+    - - payload
+      - a
+    - - payload
+      - 'A '
+    - - payload
+      - 'a '
 - name: A changing scalar input still raises genuine multiple row cardinality failure
   scm: |
     (begin
@@ -101,12 +201,12 @@ test_cases:
         "SELECT (SELECT value FROM parameter_values_child WHERE parent_id=@needle) AS value"
         nil session nil "generic"))
       (define answer (newsession))
-      (sql_execute_formula session nil (cadr variant)
-        (lambda (row) (answer "value" row)) (lambda args true))
+      (sql_execute_formula session nil (sql_queryplan_bind_policy (cadr variant) nil)
+        (lambda (row) (answer "value" row)) (lambda args true) '())
       (if (expression_equal? (answer "value") (list "value" 2)) true
         (error "single-row scalar value changed before the cardinality check"))
       (session "needle" 0)
-      (sql_execute_formula session nil (cadr variant) (lambda args true) (lambda args true)))
+      (sql_execute_formula session nil (sql_queryplan_bind_policy (cadr variant) nil) (lambda args true) (lambda args true) '()))
   expect:
     error: true
     contains: more than one row
@@ -121,11 +221,30 @@ test_cases:
         (session "needle" (car input)) (session "take" (cadr input)) (session "skip" (nth input 2))
         (define answer (newsession)) (answer "rows" '())
         (sql_execute_formula session nil
-          (cached_parse cache (list parse_sql) "memcp-tests" query nil "root" session false nil)
-          (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true))
+          (cached_parse cache "parameter-values-window" (list parse_sql) "memcp-tests" query nil "root" session false nil)
+          (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true) '())
         (answer "rows")))))
   expect:
-    result: [[[id, 0]], [[id, 1]], [], [[id, 0], [id, 0]], [[id, 1]], [[id, 2]], [[id, 0], [id, 1], [id, 2]]]
+    result:
+    - - - id
+        - 0
+    - - - id
+        - 1
+    - []
+    - - - id
+        - 0
+      - - id
+        - 0
+    - - - id
+        - 1
+    - - - id
+        - 2
+    - - - id
+        - 0
+      - - id
+        - 1
+      - - id
+        - 2
 - name: Shared scan recipes keep no outer request transaction and return complete rows
   scm: |
     (begin
@@ -139,7 +258,7 @@ test_cases:
           (list (quote merge) (list (quote list) (quote a) (quote b)))) false))
       (define legacy (merge (list (slice lowered 0 2) (list source) (slice lowered 3 (count lowered)))))
       (define make_recipe (lambda (program)
-        (sql_queryplan_compile_formula nil (list (quote lambda) '() program))))
+        (sql_queryplan_compile_formula nil (list (quote lambda) '() program) (list (quote session) (quote tx) (quote resultrow) (quote resultfields)))))
       (define control (close_procedure ((make_recipe legacy) (newsession) "request-marker" nil nil)))
       (define recipe (close_procedure ((make_recipe lowered) (newsession) "request-marker" nil nil)))
       (define control_json (json_encode control))
@@ -148,11 +267,19 @@ test_cases:
         (strlike recipe_json "%request-marker%")
         (sort (recipe) (lambda (a b) (< (car a) (car b))))))
   expect:
-    result: [true, false, [[0, 7], [1, 11], [2, null]]]
+    result:
+    - true
+    - false
+    - - - 0
+        - 7
+      - - 1
+        - 11
+      - - 2
+        - null
 - name: Computed source work remains opaque across row count publication
   scm: |
     (begin
-      (define target (table "memcp-tests" false "parameter_values_base" false))
+      (define target (table "memcp-tests" false "parameter_values_base" false nil))
       (define original (table_planner_statistics target))
       (createcolumn target "incremented" "INT" '() '() '("value")
         (lambda (value) (if (nil? value) nil (+ value 1))))
@@ -162,28 +289,51 @@ test_cases:
       (define session (newsession)) (define answer (newsession))
       (sql_execute_formula session nil
         (sql_queryplan_compile_formula nil
-          (parse_sql "memcp-tests" "SELECT id,incremented FROM parameter_values_base ORDER BY id" nil session nil))
-        (lambda (row) (answer "rows" (append (coalesceNil (answer "rows") '()) row))) (lambda args true))
+          (parse_sql "memcp-tests" "SELECT id,incremented FROM parameter_values_base ORDER BY id" nil session nil) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs)))
+        (lambda (row) (answer "rows" (append (coalesceNil (answer "rows") '()) row))) (lambda args true) '())
       (list (original "has_read_program") (installed "has_read_program")
         (published "has_read_program") (published "row_count") (answer "rows"))))
   expect:
-    result: [false, true, true, 4, [[id, 0, incremented, 8], [id, 1, incremented, 12], [id, 2, incremented, null], [id, 3, incremented, 20]]]
+    result:
+    - false
+    - true
+    - true
+    - 4
+    - - - id
+        - 0
+        - incremented
+        - 8
+      - - id
+        - 1
+        - incremented
+        - 12
+      - - id
+        - 2
+        - incremented
+        - null
+      - - id
+        - 3
+        - incremented
+        - 20
 - name: Initializer-backed native sources retain their declared opaque work and rows
   scm: |
     (begin
       (createtable "memcp-tests" "parameter_values_initialized"
         (list (list "column" "id" "INT" '() '()))
         (list "oninit" (lambda (_tx)
-          (insert (table "memcp-tests" false "parameter_values_initialized" false)
-            '("id") (list (list 7))))) false)
-      (define target (table "memcp-tests" false "parameter_values_initialized" false))
+          (insert (table "memcp-tests" false "parameter_values_initialized" false _tx)
+            '("id") (list (list 7)) '() nil false nil _tx))) false)
+      (define target (table "memcp-tests" false "parameter_values_initialized" false nil))
       (define session (newsession)) (define answer (newsession))
       (sql_execute_formula session nil (sql_queryplan_compile_formula nil
-        (parse_sql "memcp-tests" "SELECT id FROM parameter_values_initialized" nil session nil))
-        (lambda (row) (answer "row" row)) (lambda args true))
+        (parse_sql "memcp-tests" "SELECT id FROM parameter_values_initialized" nil session nil) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs)))
+        (lambda (row) (answer "row" row)) (lambda args true) '())
       (list ((table_planner_statistics target) "has_read_program") (answer "row"))))
   expect:
-    result: [true, [id, 7]]
+    result:
+    - true
+    - - id
+      - 7
 - name: Physical operator recognition uses syntax and callable identity
   scm: |
     (list
@@ -193,16 +343,26 @@ test_cases:
       (physical_head_matches? (quote scan) (quote scan))
       (physical_head_matches? scan (quote scan)))
   expect:
-    result: [false, false, false, true, true]
+    result:
+    - false
+    - false
+    - false
+    - true
+    - true
 - name: Projected coordinates retain explicit scan transaction arguments
   scm: |
     (list
-      (projected_truth_recipe_fixed_coordinate? (list (quote table) "memcp-tests" false "parameter_values_base" false))
+      (projected_truth_recipe_fixed_coordinate? (scan_plan_source_with_tx
+        (list (quote table) "memcp-tests" false "parameter_values_base" false) nil))
       (projected_truth_recipe_fixed_coordinate? (list (quote table) "memcp-tests" false "parameter_values_base" false (physical_query_tx_symbol)))
       (projected_truth_recipe_fixed_coordinate? (list (quote table) "memcp-tests" false "parameter_values_base" false nil))
       (projected_truth_recipe_fixed_coordinate? (list (quote table) "memcp-tests" false "parameter_values_base" false (list (quote opaque_context)))))
   expect:
-    result: [true, true, true, false]
+    result:
+    - true
+    - true
+    - true
+    - false
 - name: Hoisted scan values recognize only symbolic operators
   scm: |
     (list
@@ -211,7 +371,11 @@ test_cases:
       (scan_plan_hoist_safe (list (list (quote lambda) (list (quote x)) (quote x)) 1))
       (scan_plan_hoist_safe (list (quote equal?) 1 1)))
   expect:
-    result: [false, false, false, true]
+    result:
+    - false
+    - false
+    - false
+    - true
 - name: Preparation calls require symbolic operators and an actual session source
   scm: |
     (list
@@ -222,7 +386,13 @@ test_cases:
       (prepare_call_key (list (quote apply) (list (physical_query_session_symbol) "stage") (list)))
       (prepare_call_key (list (quote apply) (list (list (quote context) "session") "stage") (list))))
   expect:
-    result: [null, null, null, null, stage, stage]
+    result:
+    - null
+    - null
+    - null
+    - null
+    - stage
+    - stage
 - name: Session dependencies distinguish execution keys from truthy expressions
   scm: |
     (map (list
@@ -235,7 +405,18 @@ test_cases:
       (query_session_read_expr (list session_globalvar true)))
       (lambda (read) (if (nil? read) nil (list (string (car read)) (cadr read)))))
   expect:
-    result: [null, null, null, [session, visible], [session, true], [session_globalvar, visible], [session_globalvar, true]]
+    result:
+    - null
+    - null
+    - null
+    - - session
+      - visible
+    - - session
+      - true
+    - - session_globalvar
+      - visible
+    - - session_globalvar
+      - true
 cleanup:
 - sql: DROP TABLE IF EXISTS parameter_values_initialized
 - sql: DROP TABLE IF EXISTS parameter_values_child

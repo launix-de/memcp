@@ -70,17 +70,22 @@ PostgreSQL parsers should both lower to the same combined operators.
 /* ------------------------------------------------------------------------- */
 /* Small assoc helpers                                                        */
 
-(define get_schema (lambda (schema tbl)
+(define get_schema (lambda (schema tbl tx)
 	(if (equal?? schema "information_schema")
-		/* sql-metadata.scm owns only the virtual catalog. This is the sole
-		public dispatcher, so module load order cannot replace its semantics. */
 		(information_schema_column_catalog schema tbl)
-		(try
-			(lambda ()
-				(begin
-					(define handle (table schema false tbl false))
-					(if handle (show handle) (show schema tbl))))
-			(lambda (_e) '())))))
+		(begin
+			(schema_read tx schema)
+			(define handle (table schema false tbl false tx))
+			(if handle (show handle "columns" tx) '())))))
+
+/* One-column proof reads use native or fixed virtual declarations, never row values. */
+(define get_column_schema (lambda (schema tbl column tx)
+	(if (equal?? schema "information_schema")
+		(find (information_schema_column_catalog schema tbl)
+			(lambda (declaration) (equal?? (declaration "Field") column)) nil)
+		(begin
+			(define handle (table schema false tbl false tx))
+			(if handle (show handle "column" column true tx) nil)))))
 
 /* Runtime-only helper columns (window-function row-number caches, correlated
 lookup carriers) share the naming conventions already used elsewhere to keep
@@ -94,8 +99,8 @@ since get_schema surfaces them alongside real columns. */
 			(equal? (substr name 0 1) ".")
 			(equal? (substr name 0 1) "$")))))))
 
-(define table_insertable_columns (lambda (schema tbl)
-	(filter (map (get_schema schema tbl) (lambda (col) (col "Field")))
+(define table_insertable_columns (lambda (schema tbl tx)
+	(filter (map (get_schema schema tbl tx) (lambda (col) (col "Field")))
 		(lambda (name) (not (internal_column_name? name))))))
 
 (define qassoc_get (lambda (xs key default)
@@ -129,7 +134,7 @@ runtime recipe is emitted. */
 valid in a compile-local newsession. cached_parse installs the accumulator;
 direct planner users deliberately remain unaffected. The structural catalogs
 deduplicate immutable ASTs without serializing the growing expressions. */
-(define planner_record_guard_condition (lambda (condition planning_session)
+(define planner_record_guard_condition (lambda (condition planning_session phase)
 	(begin
 		(define planning_session (planner_effective_session planning_session))
 		(define condition_accumulator (if (nil? planning_session) nil
@@ -138,13 +143,19 @@ deduplicate immutable ASTs without serializing the growing expressions. */
 			condition
 			(begin
 				(define condition_catalog (planning_session "__memcp_queryplan_guard_condition_catalog"))
+				/* The constructor declares observational work. Unknown/legacy tags are
+				semantic; a semantic duplicate always dominates a prior cost tag. */
+				(define guard_phase (if (expression_equal? phase "cost") "cost" "semantic"))
+				(if (nil? condition_catalog) nil
+					(and (condition_catalog condition) (not (expression_equal? guard_phase "cost")))
+					(condition_catalog condition "semantic") nil)
 				(if (nil? condition_catalog)
 					(condition_accumulator (string condition) condition)
 					(if (condition_catalog condition)
 						nil
 						(begin
 							(define count (coalesceNil (condition_accumulator "count") 0))
-							(condition_catalog condition true)
+							(condition_catalog condition guard_phase)
 							(condition_accumulator (concat "condition:" count) condition)
 							(condition_accumulator "count" (+ count 1)))))
 				(define covered_bindings (planning_session "__memcp_queryplan_guarded_session_keys"))
@@ -175,10 +186,10 @@ statistics and must never decide whether a physical plan remains applicable. */
 							(list table_expr statistics))
 						(dependencies "count" (+ count 1)))))))))
 
-(define planner_guarded_choice (lambda (chosen condition planning_session)
+(define planner_guarded_choice (lambda (chosen condition planning_session phase)
 	(begin
 		(planner_record_guard_condition
-			(if chosen condition (list (quote not) condition)) planning_session)
+			(if chosen condition (list (quote not) condition)) planning_session phase)
 		chosen)))
 
 /* EXPLAIN PHYSICAL installs this compile-local event sink. Physical lowering
@@ -582,7 +593,7 @@ domains (for example dashboard time windows). */
 (define fold_single_literal_source_join (lambda (bindings src)
 	(list (source_alias src) (source_schema src) (source_relation src)
 		(source_outer? src)
-		(fold_single_literal_expr bindings (source_join_expr src)))))
+		(fold_single_literal_expr bindings (source_join_expr src)) (source_declarations src))))
 
 /* A derived projection can mix a literal guard with bound session values.
 Fold after rewriting its references even when the other projected fields are
@@ -771,15 +782,272 @@ prepare stage creates. */
 		(coalesceNil facts '()))))
 
 (define source_alias (lambda (src)
-	(match src '(alias _schema _relation _outer _join) alias _ nil)))
+	(match src '(alias _schema _relation _outer _join _declarations) alias _ nil)))
 (define source_schema (lambda (src)
-	(match src '(_alias schema _relation _outer _join) schema _ nil)))
+	(match src '(_alias schema _relation _outer _join _declarations) schema _ nil)))
 (define source_relation (lambda (src)
-	(match src '(_alias _schema relation _outer _join) relation _ nil)))
+	(match src '(_alias _schema relation _outer _join _declarations) relation _ nil)))
 (define source_outer? (lambda (src)
-	(match src '(_alias _schema _relation outer _join) outer _ nil)))
+	(match src '(_alias _schema _relation outer _join _declarations) outer _ nil)))
 (define source_join_expr (lambda (src)
-	(match src '(_alias _schema _relation _outer join) join _ nil)))
+	(match src '(_alias _schema _relation _outer join _declarations) join _ nil)))
+
+(define source_declarations (lambda (src)
+	(match src '(_alias _schema _relation _outer _join declarations) declarations _ nil)))
+
+(define source_with_declarations (lambda (src declarations)
+	(list (source_alias src) (source_schema src) (source_relation src)
+		(source_outer? src) (source_join_expr src) declarations)))
+
+(define source_columns (lambda (src)
+	(if (nil? (source_declarations src)) '()
+		((source_declarations src) "columns"))))
+
+(define source_constraints (lambda (src)
+	(if (nil? (source_declarations src)) '("Unique" () "ForeignKeys" ())
+		((source_declarations src) "constraints"))))
+
+(define source_referenced_declarations (lambda (src target)
+	(if (nil? (source_declarations src)) nil
+		(get_assoc ((source_declarations src) "references") target nil))))
+
+(define source_column_declaration (lambda (src name ignorecase)
+	(begin
+		(define exact (find (source_columns src) (lambda (column) (equal? (column "Field") name)) nil))
+		(if (nil? exact)
+			(if ignorecase (find (source_columns src) (lambda (column) (equal?? (column "Field") name)) nil) nil)
+			exact))))
+
+(define sql_column_storage_name (lambda (column)
+	(coalesceNil (column "StorageField") (column "Field"))))
+
+(define sql_schema_definition_matches? (lambda (tx database expected) (begin
+	(schema_read tx database)
+	(expression_equal? (schema_version database) expected))))
+
+(define sql_guard_schema_definition (lambda (database tx planning) (begin
+	(schema_read tx database)
+	(if (nil? planning) true
+		(planner_record_guard_condition (list 'sql_schema_definition_matches? 'tx database (schema_version database)) planning "semantic")))))
+
+/* Keep the semantic name-binding category shared by frontend callers. */
+(define sql_binding_error (lambda (kind message)
+	(error (list "sql-binding-error" kind message))))
+
+(define sql_bound_column (lambda (declarations name ignorecase) (begin
+	/* The same exact-first rule as ordinary source-column resolution applies
+	to writes; folding must never redirect an exact SQL spelling. */
+	(define exact (find declarations (lambda (column) (equal? (column "Field") name)) nil))
+	(define declaration (if exact exact
+		(if ignorecase (find declarations (lambda (column) (equal?? (column "Field") name)) nil) nil)))
+	(if declaration declaration (sql_binding_error "missing-column" (concat "Column does not exist: " name))))))
+
+(define sql_storage_column_names (lambda (declarations names ignorecase)
+	(map names (lambda (name)
+		(sql_column_storage_name (sql_bound_column declarations name ignorecase))))))
+
+(define sql_storage_column_references (lambda (declarations expression) (match expression
+	((symbol quote) _literal) expression
+	((symbol get_column) alias alias_ic name column_ic)
+	(list 'get_column alias alias_ic
+		(sql_column_storage_name (sql_bound_column declarations name column_ic)) false)
+	(cons head arguments) (cons head (map arguments (lambda (argument)
+		(sql_storage_column_references declarations argument))))
+	_ expression)))
+
+(define sql_storage_assignments (lambda (declarations assignments ignorecase)
+	(merge (extract_assoc (coalesceNil assignments '()) (lambda (name expression)
+		(list (sql_column_storage_name (sql_bound_column declarations name ignorecase))
+			(sql_storage_column_references declarations expression)))))))
+
+(define sql_write_column_declarations (lambda (database name planning_session tx) (begin
+	(sql_guard_schema_definition database tx planning_session)
+	(define declarations (sql_relation_local_declarations database name tx))
+	(if (nil? declarations) (error "INSERT target table does not exist: " name) (declarations "columns")))))
+
+(define sql_canonical_assignments (lambda (declarations assignments ignorecase)
+	(merge (extract_assoc assignments (lambda (name expression)
+		(list ((sql_bound_column declarations name ignorecase) "Field") expression))))))
+
+(define source_storage_column_declaration (lambda (src name)
+	(find (source_columns src) (lambda (column)
+		(equal? (sql_column_storage_name column) name)) nil)))
+
+(define sql_source_column_fields '("Field" "StorageField" "Type" "RawType" "Dimensions" "Null" "Key"
+	"Collation" "Extra" "Computed" "EnumValues"))
+
+(define sql_source_column_declaration (lambda (column)
+	(merge (map sql_source_column_fields (lambda (key) (list key (column key)))))))
+
+(define sql_relation_local_declarations (lambda (database name tx)
+	(if (equal?? database "information_schema")
+		(list "columns" (map (information_schema_column_catalog database name) sql_source_column_declaration)
+			"constraints" '("Unique" () "ForeignKeys" ()) "storage_address" nil "generation" nil)
+		(begin
+			(schema_read tx database)
+			(define handle (table database false name false tx))
+			(if (nil? handle) nil
+				(begin
+					(define declarations (show handle "declarations" tx))
+					(list "columns" (map (declarations "columns") sql_source_column_declaration)
+						"constraints" (declarations "constraints")
+						"generation" (show handle "identity" tx)
+						"storage_address" (table_address handle tx))))))))
+
+(define sql_relation_declarations (lambda (database name tx)
+	(begin
+		(define declarations (sql_relation_local_declarations database name tx))
+		(if (nil? declarations) nil
+			(begin
+				(define constraints (declarations "constraints"))
+				(define targets (merge_unique (list (map (filter (coalesceNil (constraints "ForeignKeys") '())
+					(lambda (foreign) (equal? (foreign "Role") "referencing")))
+					(lambda (foreign) (foreign "OtherTable"))))))
+				(merge (list declarations (list "references" (merge (map targets (lambda (target)
+					(list target (sql_relation_local_declarations database target tx)))))))))))))
+
+(define sql_relation_identity_matches? (lambda (database name tx expected_generation expected_address)
+	(if (equal?? database "information_schema") (and (nil? expected_generation) (nil? expected_address))
+		(begin
+			(schema_read tx database)
+			(define handle (table database false name false tx))
+			(if (nil? handle) (and (nil? expected_generation) (nil? expected_address))
+				(if (nil? expected_generation)
+					/* A legacy or intrinsic relation reports real identity absence.
+					Its compiler records the namespace's existing definition revision;
+					this read still attests the actual native input under Original. */
+					(and (nil? expected_address)
+						(nil? (show handle "identity" tx)) (nil? (table_address handle tx)))
+					(and (expression_equal? (show handle "identity" tx) expected_generation)
+						(expression_equal? (table_address handle tx) expected_address))))))))
+
+(define sql_source_constraints_match? (lambda (database name tx expected) (begin
+	(schema_read tx database)
+	(define handle (table database false name false tx))
+	(if (nil? handle) false (expression_equal? (show handle "constraints" tx) expected)))))
+
+(define sql_guard_source_declarations (lambda (database name declarations planning_session)
+	(if (nil? planning_session) true
+		(begin
+			/* Do not invent a durable identity for old catalog formats or native
+			intrinsic sources. The published logical definition revision detects
+			DROP/replacement while per-column and constraint guards keep their
+			existing selected declaration checks. Actual absence stays distinct. */
+			(if (and (not (nil? declarations))
+				(nil? (declarations "generation")) (nil? (declarations "storage_address"))
+				(not (equal?? database "information_schema")))
+				(planner_record_guard_condition
+					(list 'sql_schema_definition_matches? 'tx database (schema_version database))
+					planning_session "semantic") true)
+			(planner_record_guard_condition
+				(list 'sql_relation_identity_matches? database name 'tx
+					(list 'quote (if (nil? declarations) nil (declarations "generation")))
+					(list 'quote (if (nil? declarations) nil (declarations "storage_address")))) planning_session "semantic")
+			(if (nil? declarations) true
+				(begin
+					(if (equal?? database "information_schema") true
+						(planner_record_guard_condition
+							(list 'sql_source_constraints_match? database name 'tx
+								(list 'quote (declarations "constraints"))) planning_session "semantic"))
+					(extract_assoc (coalesceNil (declarations "references") '()) (lambda (target expected)
+						(sql_guard_source_declarations database target expected planning_session)))))
+			true))))
+
+(define sql_source_view_metadata (lambda (declarations bindings)
+	(begin
+		(define fields (extract_assoc
+			(coalesceNil declarations (list "columns" '()
+				"constraints" (list "Unique" '() "ForeignKeys" '()) "references" '()))
+			(lambda (key value) (if (equal? key "view-bindings") '() (list key value)))))
+		(merge (list (merge fields) (list "view-bindings" bindings))))))
+
+(define sql_capture_source_declarations (lambda (source tx planning_session required captured_declarations)
+	(begin
+		(define original_declarations (source_declarations source))
+		(define view_bindings (if (nil? original_declarations) '()
+			(coalesceNil (original_declarations "view-bindings") '())))
+		/* Expansion happens before direct DML creates its private collector.
+		Retain the pure receipt in the source until this actual collector exists. */
+		(if (nil? planning_session) true
+			(map view_bindings (lambda (binding)
+				(planner_record_guard_condition
+					(list 'sql_view_binding_matches? (car binding) (cadr binding) 'tx
+						(list 'quote (nth binding 2))) planning_session "semantic"))))
+		(if (string? (source_relation source))
+			(begin
+				/* The optional directory belongs to this one catalog-binding walk.
+				Keys are declaration names, never executable AST or mutable facts. */
+				(define key (list (source_schema source) (source_relation source)))
+				(define known (if (nil? captured_declarations) nil (captured_declarations key)))
+				(define declarations (if (not (nil? known)) (car known)
+					(sql_relation_declarations (source_schema source) (source_relation source) tx)))
+				/* Passive metadata can retain actual absence. Required compilation
+				raises the native name error before the empty directory reaches binding;
+				cold CREATE TRIGGER retains its existing deferred-validation catch. */
+				(if required (if (nil? declarations) (error "table does not exist") true) true)
+				(if (not (nil? known)) true (begin
+					(sql_guard_source_declarations (source_schema source) (source_relation source) declarations planning_session)
+					/* Preserve genuine absence separately from an unfilled slot. */
+					(if (nil? captured_declarations) true
+						(captured_declarations key (list declarations)))))
+				/* An actual acquisition of an absent relation has a known empty
+				column directory. Keep that distinct from an unacquired nil slot;
+				the native identity guard above still records real absence. */
+				(define captured (if (nil? declarations)
+					(list "columns" '() "constraints" (list "Unique" '() "ForeignKeys" '()) "references" '())
+					declarations))
+				(source_with_declarations source
+					(if (empty_list? view_bindings) captured
+						(sql_source_view_metadata captured
+							view_bindings))))
+			source))))
+
+/* One catalog walk selects declarations under one actual transaction and
+collector. Repeated physical names share that captured header and its guards;
+lexical aliases, view receipts and output formulas still keep their own sources.
+The directory is discarded with compilation, never retained by an SQL plan. */
+(define sql_bind_catalog_declarations (lambda (node tx planning_session)
+	(begin
+		(define captured_declarations (make_structural_catalog 'ast))
+		(define bind_node (lambda (node) (match node
+			((symbol quote) _datum) node
+			((symbol group-stage) id input domain keys aggregates having output ordering limit offset facts)
+			(begin
+				(define selected (bind_node input))
+				(make_group_stage id
+					(if (source_is_base_table? selected) (sql_capture_source_declarations selected tx planning_session true captured_declarations) selected)
+					(bind_node domain)
+					(bind_node keys)
+					(bind_node aggregates)
+					(bind_node having)
+					(bind_node output)
+					(bind_node ordering) limit offset facts))
+			((symbol window-stage) id input column sortcols sortdirs partitioncount mapcols mapfn reducefn reduceinit facts)
+			(begin
+				(define selected (bind_node input))
+				(make_window_stage id
+					(if (source_is_base_table? selected) (sql_capture_source_declarations selected tx planning_session true captured_declarations) selected)
+					column sortcols sortdirs partitioncount mapcols mapfn reducefn reduceinit facts))
+			((symbol query-block) database sources fields condition grouping having ordering limit offset hidden stages facts)
+			(make_query_block database
+				(map sources (lambda (source)
+					(sql_capture_source_declarations
+						(source_with_join_expr (source_with_relation source
+							(bind_node (source_relation source)))
+							(bind_node (source_join_expr source))) tx planning_session true captured_declarations)))
+				(bind_node fields)
+				(bind_node condition)
+				(bind_node grouping)
+				(bind_node having)
+				(bind_node ordering)
+				limit offset
+				(bind_node hidden)
+				(bind_node stages) facts)
+			(cons head tail) (cons (bind_node head)
+				(map tail (lambda (child) (bind_node child))))
+			_ node)))
+		(bind_node node))))
+
 
 (define source_lateral? (lambda (src)
 	(begin
@@ -794,17 +1062,17 @@ prepare stage creates. */
 
 (define source_with_relation (lambda (src relation)
 	(match src
-		'(alias schema _relation outer join) (list alias schema relation outer join)
+		'(alias schema _relation outer join declarations) (list alias schema relation outer join declarations)
 		_ src)))
 
 (define source_with_join_expr (lambda (src join_expr)
 	(match src
-		'(alias schema relation outer _join) (list alias schema relation outer join_expr)
+		'(alias schema relation outer _join declarations) (list alias schema relation outer join_expr declarations)
 		_ src)))
 
 (define source_with_schema_relation (lambda (src schema relation)
 	(match src
-		'(alias _schema _relation outer join) (list alias schema relation outer join)
+		'(alias _schema _relation outer join declarations) (list alias schema relation outer join declarations)
 		_ src)))
 
 /* ------------------------------------------------------------------------- */
@@ -1302,8 +1570,27 @@ work before decorrelation has even started. */
 (define source_primary_key_columns (lambda (src)
 	(if (not (source_is_base_table? src))
 		'()
-		(map (filter (get_schema (source_schema src) (source_relation src)) (lambda (col)
+		(map (filter (source_columns src) (lambda (col)
 			(equal?? (col "Key") "PRI"))) (lambda (col) (col "Field"))))))
+
+/* Native row/index coordinates are separate from logical SQL names. The
+declaration was selected before compilation; no namespace is re-read. */
+(define source_storage_primary_key_columns (lambda (src)
+	(source_storage_column_names src (source_primary_key_columns src))))
+(define source_storage_unique_key_sets (lambda (src)
+	(map (source_unique_key_sets src) (lambda (names) (source_storage_column_names src names)))))
+(define source_storage_column_guaranteed_nonnull? (lambda (src name)
+	(begin
+		(define column (source_storage_column_declaration src name))
+		(if (nil? column) false (not (column "Null"))))))
+(define source_storage_column_visible_name (lambda (src name)
+	(begin
+		(define column (source_storage_column_declaration src name))
+		(if (nil? column) name (column "Field")))))
+
+(define source_storage_column_names (lambda (src names)
+	(map names (lambda (name)
+		(sql_column_storage_name (source_column_declaration src name false))))))
 
 (define source_unique_key_sets (lambda (src)
 	(if (not (source_is_base_table? src))
@@ -1313,7 +1600,7 @@ work before decorrelation has even started. */
 			(define unique_keys (try
 				(lambda ()
 					(begin
-						(define info (show (source_schema src) (source_relation src) "constraints"))
+						(define info (source_constraints src))
 						(map (info "Unique") (lambda (unique_key)
 							(unique_key "Cols")))))
 				(lambda (_e) '())))
@@ -1328,12 +1615,10 @@ soon as a nullable column receives a new NULL row. Keep the proof deliberately
 small. Derived expressions and non-table sources remain on the general 3VL
 membership path until their nullability is represented in logical metadata. */
 (define source_column_guaranteed_nonnull? (lambda (src col)
-	(if (or (nil? src) (not (source_is_base_table? src)))
-		false
+	(if (nil? src) false (if (not (source_is_base_table? src)) false
 		(begin
-			(define meta (find (get_schema (source_schema src) (source_relation src))
-				(lambda (candidate) (equal?? (candidate "Field") col)) nil))
-			(and (not (nil? meta)) (not (meta "Null")))))))
+			(define declaration (source_column_declaration src col false))
+			(if (nil? declaration) false (not (declaration "Null"))))))))
 
 (define expr_guaranteed_nonnull_from_sources? (lambda (expr sources default_alias)
 	(match expr
@@ -1522,7 +1807,7 @@ specific derived-table alias. The result is a flat assoc-list col_name->true. */
 					(qb_stages relation)
 					(qb_facts relation))
 				(source_outer? src)
-				(source_join_expr src))))))
+				(source_join_expr src) (source_declarations src))))))
 
 /* Pre-prune one derived-table source: drop inner fields not in needed.
 outer_direct_consumers already includes all outer ON conditions. */
@@ -2046,7 +2331,7 @@ then matched without repeated deep comparisons. */
 			(source_schema src)
 			(source_relation src)
 			(source_outer? src)
-			(combine_where_terms local_terms true)))))
+			(combine_where_terms local_terms true) (source_declarations src)))))
 
 (define sources_without_outer_join_terms (lambda (inner_default inner_sources outer_sources sources)
 	(map (coalesceNil sources '()) (lambda (src)
@@ -2113,7 +2398,7 @@ drifting on source-join pairs or residual outer references. */
 					(filter (map (split_and_terms (coalesceNil (source_join_expr src) true)) (lambda (term)
 						(local_correlation_term inner_default lookup_pairs
 							(exists_correlation_pair inner_default inner_sources outer_sources term) term)))
-						(lambda (term) (not (nil? term)))) true)))))
+						(lambda (term) (not (nil? term)))) true) (source_declarations src)))))
 		(define residual_outer_refs (merge_unique (list
 			(btw2025_terms_outer_column_refs local_terms inner_sources outer_sources)
 			(btw2025_sources_outer_column_refs local_sources inner_sources outer_sources))))
@@ -2417,15 +2702,6 @@ as consumers so correlated helper domains cannot lose a referenced binding. */
 			(and (or (scalar_source_shape_supported? (qb_sources inner)) (nil? (qb_offset inner)))
 				(and (empty_list? (qb_group inner))
 					(and (nil? (qb_having inner))
-						(and (or (nil? (qb_offset inner)) (not (empty_list? (qb_order inner))))
-							(equal? (qb_limit inner) 1)))))))))
-
-(define single_row_derived_supported? (lambda (inner)
-	(and (query_block? inner)
-		(and (not (empty_list? (qb_sources inner)))
-			(and (empty_list? (qb_group inner))
-				(and (nil? (qb_having inner))
-					(and (not (query_block_has_aggregates? inner))
 						(and (or (nil? (qb_offset inner)) (not (empty_list? (qb_order inner))))
 							(equal? (qb_limit inner) 1)))))))))
 
@@ -2826,7 +3102,7 @@ boolean-shaped. A missing ELSE is the implicit nullable boolean result. */
 	(if (not (source_is_base_table? src))
 		false
 		(begin
-			(define info (find (get_schema (source_schema src) (source_relation src))
+			(define info (find (source_columns src)
 				(lambda (candidate) (equal?? (candidate "Field") col)) nil))
 			(define raw_type (toLower
 				(if (nil? info) "" (coalesceNil (info "RawType") ""))))
@@ -3080,7 +3356,7 @@ general recursive boolean proof above. */
 			(group_stage_schema stage)
 			(make_stage_output_relation stage_id)
 			(stage_source_outer? outer_sources)
-			(make_exists_stage_join_condition stage_alias key_names lookup_keys false)))
+			(make_exists_stage_join_condition stage_alias key_names lookup_keys false) nil))
 		(define count_col (aggregate_col_name aggregate_count_descriptor))
 		(list
 			(list (quote >)
@@ -3161,7 +3437,7 @@ general recursive boolean proof above. */
 			(group_stage_schema stage)
 			(make_stage_output_relation stage_id)
 			(stage_source_outer? outer_sources)
-			(make_stage_lookup_condition stage_alias key_names lookup_keys having_expr)))
+			(make_stage_lookup_condition stage_alias key_names lookup_keys having_expr) nil))
 		(define count_col (aggregate_col_name aggregate_count_descriptor))
 		(list
 			(list (quote >)
@@ -3307,7 +3583,7 @@ general recursive boolean proof above. */
 			(group_stage_schema stage)
 			(make_stage_output_relation stage_id)
 			(stage_source_outer? outer_sources)
-			(make_exists_stage_join_condition stage_alias (group_key_cols keys) lookup_keys false)))
+			(make_exists_stage_join_condition stage_alias (group_key_cols keys) lookup_keys false) nil))
 		(list
 			(list (quote >)
 				(list (quote coalesceNil)
@@ -3501,13 +3777,13 @@ without separately proving two-valued semantics. */
 			(or truth_membership (not semijoin_where))
 			(if semijoin_where
 				(make_positive_in_join_condition (gs_input stage) stage_alias key_names (list probe) probe aggregate_count_descriptor)
-				(make_exists_stage_join_condition stage_alias key_names (list probe) false))))
+				(make_exists_stage_join_condition stage_alias key_names (list probe) false)) nil))
 		(define null_source (list
 			null_stage_alias
 			(group_stage_schema null_stage)
 			(make_stage_output_relation null_stage_id)
 			true
-			true))
+			true nil))
 		(if semijoin_where
 			(list true (list stage) (list source))
 			(if truth_membership
@@ -3629,13 +3905,13 @@ without separately proving two-valued semantics. */
 			(or truth_membership (not semijoin_where))
 			(if semijoin_where
 				(make_positive_in_join_condition (gs_input stage) stage_alias key_names lookup_keys probe aggregate_count_descriptor)
-				(make_exists_stage_join_condition stage_alias key_names lookup_keys false))))
+				(make_exists_stage_join_condition stage_alias key_names lookup_keys false)) nil))
 		(define null_source (list
 			null_stage_alias
 			(group_stage_schema null_stage)
 			(make_stage_output_relation null_stage_id)
 			true
-			(make_exists_stage_join_condition null_stage_alias null_key_names domain_lookup_keys false)))
+			(make_exists_stage_join_condition null_stage_alias null_key_names domain_lookup_keys false) nil))
 		(define count_col (aggregate_col_name aggregate_count_descriptor))
 		(if semijoin_where
 			(list true (list stage) (list source))
@@ -3694,7 +3970,7 @@ without separately proving two-valued semantics. */
 			(group_stage_schema stage)
 			(make_stage_output_relation (gs_id stage))
 			false
-			join_condition))
+			join_condition nil))
 		(list true (list stage) (list source)))))
 
 (define make_in_stage_rewrite (lambda (probe inner args)
@@ -3837,7 +4113,7 @@ without separately proving two-valued semantics. */
 			(group_stage_schema stage)
 			(make_stage_output_relation stage_id)
 			(or (stage_source_outer? outer_sources) (not (equal? local_having true)) ags_have_list_accumulator)
-			(make_stage_lookup_condition stage_alias key_names lookup_keys post_condition)))
+			(make_stage_lookup_condition stage_alias key_names lookup_keys post_condition) nil))
 		(define presence_expr (list (quote get_column) stage_alias false (aggregate_col_name aggregate_count_descriptor) false))
 		(define scalar_value_expr (replace_group_expr stage_input inner_default stage_alias keys key_names ags local_value_expr))
 		(list
@@ -3962,7 +4238,7 @@ without separately proving two-valued semantics. */
 			(group_stage_schema stage)
 			(make_stage_output_relation stage_id)
 			(stage_source_outer? outer_sources)
-			(make_exists_stage_join_condition stage_alias key_names lookup_keys false)))
+			(make_exists_stage_join_condition stage_alias key_names lookup_keys false) nil))
 		(define output_exprs (map values_for_inner (lambda (value_for_inner)
 			(scalar_once_value_expr stage_input stage_alias
 				(scalar_once_descriptor value_for_inner order_for_inner (qb_offset inner))))))
@@ -3971,68 +4247,6 @@ without separately proving two-valued semantics. */
 			(list stage)
 			(list source)
 			output_exprs))))
-
-(define make_limited_derived_stage_source (lambda (alias inner original_relation)
-	(begin
-		(if (not (single_row_derived_supported? inner))
-			(neumann_fail "untangle_query" "derived relation stage currently supports a non-grouped LIMIT 1 relation")
-			true)
-		(define inner_src (car (qb_sources inner)))
-		(if (not (source_is_base_table? inner_src))
-			(neumann_fail "untangle_query" "derived relation stage requires a base inner source")
-			true)
-		(define inner_default (source_alias inner_src))
-		(define keys '(1))
-		(define ags (dedupe_aggregates_by_col
-			(merge_unique (extract_assoc (qb_fields inner) (lambda (_title expr)
-				(list (list
-					(canonical_column_expr_for_alias inner_default expr)
-					(scalar_once_reduce_first)
-					nil)))))))
-		(define stage_input (make_query_block
-			(qb_schema inner)
-			(qb_sources inner)
-			'()
-			(coalesceNil (qb_where inner) true)
-			'() nil
-			(qb_order inner)
-			(qb_limit inner)
-			(qb_offset inner)
-			'()
-			(qb_stages inner)
-			(qb_facts inner)))
-		(define stage_id (concat "derived-once:" (stable_structural_hash (list original_relation alias ags) false)))
-		(define stage (make_group_stage
-			stage_id
-			stage_input
-			'()
-			keys
-			ags
-			nil
-			'()
-			'()
-			nil nil
-			(list
-				(list (quote condition) true)
-				(list (quote domain) '())
-				(list (quote lookup-keys) '())
-				(list (quote preserve_empty_domain) true)
-				(list (quote null_semantics) (quote scalar))
-				(list (quote partition_by) '())
-				(list (quote partition_order) (qb_order inner))
-				(list (quote partition_offset) (coalesceNil (qb_offset inner) 0))
-				(list (quote partition_limit) 1)
-				(list (quote result_max_rows_per_partition) 1)
-				(list (quote on_overflow) (quote ignore)))))
-		(define projection (map_assoc (qb_fields inner) (lambda (_title expr)
-			(begin
-				(define value_expr (canonical_column_expr_for_alias inner_default expr))
-				(define ag (list value_expr (scalar_once_reduce_first) nil))
-				(scalar_once_value_expr stage_input alias ag)))))
-		(list
-			(list alias (group_stage_schema stage) (make_stage_output_relation stage_id) false nil)
-			projection
-			stage))))
 
 (define grouped_derived_relation? (lambda (inner)
 	(and (query_block? inner)
@@ -4077,7 +4291,7 @@ without separately proving two-valued semantics. */
 			(group_stage_schema stage)
 			(make_stage_output_relation (gs_id stage))
 			(source_outer? src)
-			source_condition))
+			source_condition nil))
 		(list (cons source logical_extra_sources) projection stage))))
 
 /* A lateral aggregate without GROUP/HAVING returns one row per complete
@@ -4121,14 +4335,14 @@ the existing aggregate-domain rewrite collects all payloads into one stage. */
 						(and (nil? (qb_having inner))
 							(and (not (query_block_has_aggregates? inner))
 								(and (scalar_source_shape_supported? (qb_sources inner))
-									/* The row-number rewrite below stores its order as base-table
-									columns. An ORDER expression realized by a decorrelated helper
-									is still streamable, but it is not a base storage column. Keep
-									that complete logical relation in the ordinary limited-derived
-									stage instead of misclassifying the helper alias as a column of
-									the driver. */
+									/* Keep the complete ORDER/LIMIT query-block and its owned helpers.
+									The existing dataset lowerer applies the window before its
+									consumer join. A helper-produced order expression keeps the
+									existing general limited-derived admission below. */
 									(direct_source_order_items?
 										(car (qb_sources inner)) (qb_order inner))))))))))))
+
+
 
 (define make_ordered_limited_derived_rewrite (lambda (src alias inner)
 	(begin
@@ -4140,7 +4354,7 @@ the existing aggregate-domain rewrite collects all payloads into one stage. */
 			(neumann_fail "untangle_query" "ordered derived relation requires a base inner source")
 			true)
 		(define inner_alias (source_alias inner_src))
-		(define derived_src (list alias (source_schema inner_src) (source_relation inner_src) false nil))
+		(define derived_src (list alias (source_schema inner_src) (source_relation inner_src) false nil (source_declarations inner_src)))
 		(define helper_sources (requalify_source_join_exprs inner_alias alias (cdr (qb_sources inner))))
 		(define order_items (map (qb_order inner) (lambda (item)
 			(match item '(expr dir) (list (requalify_single_source_expr inner_alias alias expr) dir)))))
@@ -4385,7 +4599,7 @@ IDs. Give each instance its own IDs and source aliases before their plans meet. 
 			(group_stage_schema stage)
 			(make_stage_output_relation stage_id)
 			(stage_source_outer? outer_sources)
-			(make_exists_stage_join_condition stage_alias key_names lookup_keys false)))
+			(make_exists_stage_join_condition stage_alias key_names lookup_keys false) nil))
 		(define output_exprs (map (produceN (count value_ags)) (lambda (i)
 			(begin
 				(define output_ag (nth value_ags i))
@@ -4531,7 +4745,7 @@ IDs. Give each instance its own IDs and source aliases before their plans meet. 
 			(neumann_fail "untangle_query" "window offset ORC stage currently supports one base source")
 			true)
 		(match local_sources
-			(cons src _rest) (match src '(alias _schema relation _outer _join)
+			(cons src _rest) (match src '(alias _schema relation _outer _join _declarations)
 				(if (not (string? relation))
 					(neumann_fail "untangle_query" "window offset ORC stage requires a base source")
 					(match over '(partition_exprs order_items) (begin
@@ -4673,7 +4887,7 @@ IDs. Give each instance its own IDs and source aliases before their plans meet. 
 			(neumann_fail "untangle_query" "rank ORC stage currently supports one base source")
 			true)
 		(match local_sources
-			(cons src _rest) (match src '(alias _schema relation _outer _join)
+			(cons src _rest) (match src '(alias _schema relation _outer _join _declarations)
 				(if (not (string? relation))
 					(neumann_fail "untangle_query" "rank ORC stage requires a base source")
 					(match over '(partition_exprs order_items) (begin
@@ -4720,7 +4934,7 @@ IDs. Give each instance its own IDs and source aliases before their plans meet. 
 			(neumann_fail "untangle_query" "ROW_NUMBER ORC stage currently supports one base source")
 			true)
 		(match local_sources
-			(cons src _rest) (match src '(alias _schema relation _outer _join)
+			(cons src _rest) (match src '(alias _schema relation _outer _join _declarations)
 				(if (not (string? relation))
 					(neumann_fail "untangle_query" "ROW_NUMBER ORC stage requires a base source")
 					(match over '(partition_exprs order_items) (begin
@@ -4806,7 +5020,7 @@ IDs. Give each instance its own IDs and source aliases before their plans meet. 
 			aggregate identities and reducer parameters. The result stays a logical
 			expression; no scan/storage lowering occurs at this boundary. */
 			(sql_type_formula outer_sources (canonical_column_expr_for_alias alias
-				(rewrite_window_derived_ref_chain derived_rewrites expr)))))
+				(rewrite_derived_ref_chain derived_rewrites expr)))))
 		(define partition_exprs (map (nth over 0) rewrite_window_expr))
 		(define canonical_args (map (coalesceNil args '()) rewrite_window_expr))
 		/* The window reads the same filtered row domain as its query block.
@@ -4862,7 +5076,7 @@ IDs. Give each instance its own IDs and source aliases before their plans meet. 
 			(source_schema src)
 			(make_stage_output_relation stage_id)
 			true
-			(make_exists_stage_join_condition stage_alias key_names outer_domain true)))
+			(make_exists_stage_join_condition stage_alias key_names outer_domain true) nil))
 		(list
 			(window_aggregate_value_expr stage_input fn canonical_args ags stage_alias)
 			(list stage)
@@ -5051,10 +5265,7 @@ below any of them could change which membership rows the subquery returns. */
 			(direct_positive_in_term_rewrite expr outer_sources ctx)
 			direct_not_in))
 		(if (nil? direct_in)
-			(if (and (list? expr)
-				(or (equal? (car expr) (quote or)) (equal? (car expr) (symbol "or"))))
-				(positive_where_expr_with_stages expr outer_sources ctx)
-				(untangle_expr_with_stages expr outer_sources ctx))
+			(positive_where_expr_with_stages expr outer_sources ctx)
 			direct_in))))
 
 /* AND and OR preserve positive WHERE truth context: SQL UNKNOWN rejects a row
@@ -5074,22 +5285,31 @@ membership_truth rather than adding another physical lowering path. */
 		_ (list '() '() '()))))
 
 (define positive_where_expr_with_stages (lambda (expr outer_sources ctx)
-	(begin
-		(define direct_in (direct_positive_in_term_rewrite_using
-			expr outer_sources ctx "truth"))
-		(if (not (nil? direct_in))
-			direct_in
-			(if (and (list? expr)
-				(or
-					(or (equal? (car expr) (quote and)) (equal? (car expr) (symbol "and")))
-					(or (equal? (car expr) (quote or)) (equal? (car expr) (symbol "or")))))
-				(begin
-					(define rewritten (positive_where_items_with_stages (cdr expr) outer_sources ctx))
-					(list
-						(cons (car expr) (nth rewritten 0))
-						(nth rewritten 1)
-						(nth rewritten 2)))
-				(untangle_expr_with_stages expr outer_sources ctx))))))
+	(match expr
+		/* This marker carries compile-time type/collation only. It must not turn
+		a positive WHERE predicate into a projected three-valued expression.
+		Preserve the annotation for the normal post-binding type compiler. */
+		((symbol sql_type_expr) value datatype collation)
+		(begin
+			(define rewritten (positive_where_expr_with_stages value outer_sources ctx))
+			(list (list (quote sql_type_expr) (nth rewritten 0) datatype collation)
+				(nth rewritten 1) (nth rewritten 2)))
+		_ (begin
+			(define direct_in (direct_positive_in_term_rewrite_using
+				expr outer_sources ctx "truth"))
+			(if (not (nil? direct_in))
+				direct_in
+				(if (and (list? expr)
+					(or
+						(or (equal? (car expr) (quote and)) (equal? (car expr) (symbol "and")))
+						(or (equal? (car expr) (quote or)) (equal? (car expr) (symbol "or")))))
+					(begin
+						(define rewritten (positive_where_items_with_stages (cdr expr) outer_sources ctx))
+						(list
+							(cons (car expr) (nth rewritten 0))
+							(nth rewritten 1)
+							(nth rewritten 2)))
+					(untangle_expr_with_stages expr outer_sources ctx)))))))
 
 (define untangle_where_with_stages (lambda (expr outer_sources ctx)
 	(begin
@@ -5755,26 +5975,37 @@ base-table schema silently produces empty result metadata for derived.*. */
 					(list col (list (quote get_column) (source_alias src) false col false)))))
 				'())))))))
 
-(define expand_query_block_fields (lambda (sources fields)
+/* A qualified wildcard follows its nearest lexical source. An unqualified
+star never adds an enclosing query's columns to this block's export directory. */
+(define star_expr_qualified? (lambda (expression) (match expression
+	((symbol sql_compile_column) _compiler column) (star_expr_qualified? column)
+	((symbol get_column) alias _case "*" _column_case) (not (nil? alias))
+	_ false)))
+(define star_sources_in_scope (lambda (sources outer_sources expression)
+	(if (or (not (star_expr_qualified? expression))
+		(not (empty_list? (filter sources (lambda (source) (star_expr_matches_source? expression source))))))
+		sources outer_sources)))
+
+(define expand_query_block_fields (lambda (sources fields outer_sources)
 	(match (coalesceNil fields '())
 		(cons title (cons expr rest)) (begin
 			(if (star_expr? expr)
-				(merge (list (expand_star_for_sources sources expr) (expand_query_block_fields sources rest)))
-				(cons title (cons expr (expand_query_block_fields sources rest)))))
+				(merge (list (expand_star_for_sources (star_sources_in_scope sources outer_sources expr) expr) (expand_query_block_fields sources rest outer_sources)))
+				(cons title (cons expr (expand_query_block_fields sources rest outer_sources)))))
 		_ '())))
 
 /* Derived relations expose their projection, not every column of the base
 sources that replace them during logical flattening. Expand stars before the
 parent builds its binding catalog: the star marker is not an exported column.
 Keep that SQL scope available while nested queries are decorrelated. */
-(define logical_relation_fields (lambda (relation)
+(define logical_relation_fields (lambda (relation outer_sources)
 	(begin
 		(define normalized (normalize_query_ast relation))
 		(if (query_block? normalized)
-			(expand_query_block_fields (qb_sources normalized) (qb_fields normalized))
+			(expand_query_block_fields (qb_sources normalized) (qb_fields normalized) outer_sources)
 			(if (union_block? normalized)
 				(match (union_branches normalized)
-					(cons branch _rest) (logical_relation_fields branch)
+					(cons branch _rest) (logical_relation_fields branch outer_sources)
 					_ '())
 				'())))))
 
@@ -5793,19 +6024,19 @@ source alias is the stable identity consumed by all later planner phases. */
 	(begin
 		(define relation (normalize_query_ast (source_relation src)))
 		(if (string? relation)
-			(map (get_schema (source_schema src) relation) (lambda (column) (column "Field")))
+			(map (source_columns src) (lambda (column) (column "Field")))
 			(if (table_function_relation? relation)
 				(table_function_columns relation)
 				(if (row_domain_relation? relation)
 					(row_domain_columns relation)
-					(binding_field_titles (logical_relation_fields relation))))))))
+					(binding_field_titles (logical_relation_fields relation '()))))))))
 
 /* A wildcard consumes the ordered public column directory, including columns
 which do not exist yet. Guard that declaration through the ordinary compile
 accumulator: point-column guards cannot detect a later ADD. Neither shard
 topology nor statistics participate in this contract. */
-(define planner_star_column_names (lambda (schema tbl)
-	(map (get_schema schema tbl) (lambda (column) (column "Field")))))
+(define planner_star_column_names (lambda (schema tbl tx)
+	(map (get_schema schema tbl tx) (lambda (column) (column "Field")))))
 
 (define planner_guard_star_columns (lambda (query planning_session)
 	(begin
@@ -5819,8 +6050,8 @@ topology nor statistics participate in this contract. */
 								(lambda (found expr) (or found (star_expr_matches_source? expr src))) false))
 							(planner_record_guard_condition
 								(list (quote expression_equal?)
-									(list (quote planner_star_column_names) (source_schema src) (source_relation src))
-									(list (quote quote) (binding_source_columns src))) planning_session)
+									(list (quote planner_star_column_names) (source_schema src) (source_relation src) 'tx)
+									(list (quote quote) (binding_source_columns src))) planning_session "semantic")
 							nil)
 						(if (string? (source_relation src)) nil
 							(planner_guard_star_columns (source_relation src) planning_session)))) nil))
@@ -5879,6 +6110,33 @@ its first source ordinal and the complete Unicode equivalence stay unchanged. */
 				nil)
 			exact))))
 
+(define sql_source_lookup_matches? (lambda (database name column ignorecase tx expected)
+	(begin
+		(schema_read tx database)
+		(define handle (table database false name false tx))
+		(define current (if (nil? handle) nil (show handle "column" column ignorecase tx)))
+		(if (nil? current) (nil? expected)
+			(if (nil? expected) false
+				(reduce sql_source_column_fields (lambda (same field)
+					(and same (expression_equal? (current field) (expected field)))) true))))))
+
+(define binding_entry_planning (lambda (entry) (nth entry 4)))
+
+(define binding_resolve_column (lambda (entry column ignorecase)
+	(begin
+		(define canonical (binding_catalog_column_name (binding_entry_columns entry) column ignorecase))
+		(define source (binding_entry_source entry))
+		(define planning (binding_entry_planning entry))
+		(if (nil? planning) true
+			(if (not (source_is_base_table? source)) true
+				(if (equal?? (source_schema source) "information_schema") true
+					(planner_record_guard_condition
+						(list 'sql_source_lookup_matches? (source_schema source) (source_relation source)
+							column ignorecase 'tx (list 'quote
+								(if (nil? canonical) nil (source_column_declaration source canonical false))))
+						planning "semantic"))))
+		canonical)))
+
 (define binding_entry_name (lambda (entry) (nth entry 0)))
 (define binding_entry_source (lambda (entry) (nth entry 1)))
 (define binding_entry_columns (lambda (entry) (nth entry 2)))
@@ -5897,7 +6155,7 @@ its first source ordinal and the complete Unicode equivalence stay unchanged. */
 	(filter (coalesceNil entries '()) (lambda (entry)
 		(or
 			(not (binding_entry_catalog_known? entry))
-			(not (nil? (binding_catalog_column_name (binding_entry_columns entry) col col_ignorecase))))))))
+			(not (nil? (binding_resolve_column entry col col_ignorecase))))))))
 
 (define bind_qualified_column_in_scopes (lambda (scopes tblvar tbl_ignorecase col col_ignorecase)
 	(match (coalesceNil scopes '())
@@ -5912,7 +6170,7 @@ its first source ordinal and the complete Unicode equivalence stay unchanged. */
 						(if (equal? col "*")
 							(list (quote get_column) (source_alias src) false "*" false)
 							(begin
-								(define resolved_col (binding_catalog_column_name (binding_entry_columns entry) col col_ignorecase))
+								(define resolved_col (binding_resolve_column entry col col_ignorecase))
 								(if (nil? resolved_col)
 									(if (binding_entry_catalog_known? entry)
 										(neumann_fail "bind_query_names" (concat "Column does not exist: " (concat tblvar (concat "." col))))
@@ -5933,7 +6191,7 @@ its first source ordinal and the complete Unicode equivalence stay unchanged. */
 						(list (quote get_column)
 							(source_alias (binding_entry_source entry))
 							false
-							(coalesceNil (binding_catalog_column_name (binding_entry_columns entry) col col_ignorecase) col)
+							(coalesceNil (binding_resolve_column entry col col_ignorecase) col)
 							(if (binding_entry_catalog_known? entry) false col_ignorecase)))
 					(neumann_fail "bind_query_names" (concat "ambiguous unqualified column: " col)))))
 		_ (neumann_fail "bind_query_names" (concat "Column does not exist: " col)))))
@@ -5949,7 +6207,7 @@ its first source ordinal and the complete Unicode equivalence stay unchanged. */
 						(define entry (car matches))
 						(list (quote get_column)
 							(source_alias (binding_entry_source entry)) false
-							(coalesceNil (binding_catalog_column_name (binding_entry_columns entry) col col_ignorecase) col)
+							(coalesceNil (binding_resolve_column entry col col_ignorecase) col)
 							(if (binding_entry_catalog_known? entry) false col_ignorecase)))
 					(neumann_fail "bind_query_names" (concat "ambiguous unqualified column: " col)))))
 		_ nil)))
@@ -6000,6 +6258,7 @@ subqueries and operator stages keep separate namespaces and canonical names. */
 
 (define bind_query_expr (lambda (scopes expr path all_strings)
 	(match expr
+		((symbol quote) _datum) expr
 		((symbol sql_compile_column) compiler expression) (begin
 			(define bound (bind_query_expr scopes expression path all_strings))
 			(define info (sql_compile_column_info (map (merge scopes) binding_entry_source) compiler bound))
@@ -6022,6 +6281,16 @@ subqueries and operator stages keep separate namespaces and canonical names. */
 					_ false))
 				formula
 				(list (quote sql_type_expr) formula (sql_info_datatype info) (sql_info_collation info))))
+		/* A window owns expression lists, not application tails. Bind every
+		argument, partition expression and order value in this SQL scope. */
+		((symbol window_func) fn arguments over)
+		(list (quote window_func) fn
+			(bind_query_expr_tail scopes arguments (binding_path path "window-argument" 0) all_strings 0)
+			(list
+				(bind_query_expr_tail scopes (car over) (binding_path path "window-partition" 0) all_strings 0)
+				(mapIndex (cadr over) (lambda (index item)
+					(list (bind_query_expr scopes (car item) (binding_path path "window-order" index) all_strings)
+						(cadr item))))))
 		((symbol inner_select) subquery)
 		(list (quote inner_select) (bind_query_names_at subquery scopes (binding_path path "subquery" 0) all_strings))
 		((quote inner_select) subquery)
@@ -6114,7 +6383,9 @@ subqueries and operator stages keep separate namespaces and canonical names. */
 					(or (query_block? bound_relation) (union_block? bound_relation)))
 					(sql_annotate_query_outputs bound_relation false) bound_relation)))
 			(define bound_entry (list (binding_entry_name entry) bound_source
-				(binding_entry_columns entry) (binding_entry_catalog_known? entry)))
+				(if (or (query_block? bound_relation) (union_block? bound_relation))
+					(binding_column_catalog (binding_source_columns bound_source)) (binding_entry_columns entry))
+				(binding_entry_catalog_known? entry) (binding_entry_planning entry)))
 			(cons
 				bound_entry
 				(bind_query_source_relations rest outer_scopes
@@ -6161,15 +6432,17 @@ subqueries and operator stages keep separate namespaces and canonical names. */
 				(source_schema src)
 				(source_relation src)
 				(source_outer? src)
-				(source_join_expr src)))
+				(source_join_expr src) (source_declarations src)))
 			(cons
 				(begin
 					(define columns (binding_source_columns internal_source))
+					(define declarations (source_declarations internal_source))
 					(list sql_alias internal_source (binding_column_catalog columns) (or
 						(query_block? (normalize_query_ast (source_relation internal_source)))
 						(or
 							(union_block? (normalize_query_ast (source_relation internal_source)))
-							(not (empty_list? columns))))))
+							(or (if (nil? declarations) false (has_assoc? declarations "columns"))
+								(not (empty_list? columns))))) (nth all_strings 3)))
 				(binding_scope_entries rest outer_scopes path all_strings (+ index 1))))
 		_ '())))
 
@@ -6198,12 +6471,20 @@ subqueries and operator stages keep separate namespaces and canonical names. */
 		(cons head tail) (cons head (map tail (lambda (item) (bind_output_alias_refs fields item))))
 		_ expr)))
 
+/* Unqualified * exports only this block's local sources, in FROM order.
+A qualified wildcard has already resolved its lexical source identity; APPLY
+can therefore export a preceding source without exposing unrelated ancestors. */
+(define binding_star_sources (lambda (scopes exports expression)
+	(match expression
+		((symbol get_column) nil _case "*" _column_case) (map exports binding_entry_source)
+		_ (map (merge scopes) binding_entry_source))))
+
 (define bind_query_fields (lambda (fields scopes path all_strings index)
 	(match (coalesceNil fields '())
 		(cons title (cons ((symbol sql_compile_column) compiler column) rest))
 		(if (star_expr? column) (begin
 			(define bound (bind_query_expr scopes column path all_strings))
-			(define expanded (expand_star_for_sources (map (car scopes) binding_entry_source)
+			(define expanded (expand_star_for_sources (binding_star_sources scopes (car scopes) bound)
 				(list (quote sql_compile_column) compiler bound)))
 			(merge (list
 				(bind_query_fields expanded scopes path all_strings index)
@@ -6211,9 +6492,16 @@ subqueries and operator stages keep separate namespaces and canonical names. */
 			(cons title (cons (bind_query_expr scopes (list (quote sql_compile_column) compiler column)
 				(binding_path path "field" index) all_strings)
 				(bind_query_fields rest scopes path all_strings (+ index 1)))))
-		(cons title (cons expr rest)) (cons title (cons
-			(bind_query_expr scopes expr (binding_path path "field" index) all_strings)
-			(bind_query_fields rest scopes path all_strings (+ index 1))))
+		(cons title (cons expr rest))
+		(if (star_expr? expr) (begin
+			(define bound (bind_query_expr scopes expr path all_strings))
+			(define expanded (expand_star_for_sources (binding_star_sources scopes (car scopes) bound) bound))
+			(merge (list
+				(bind_query_fields expanded scopes path all_strings index)
+				(bind_query_fields rest scopes path all_strings (+ index 1)))))
+			(cons title (cons
+				(bind_query_expr scopes expr (binding_path path "field" index) all_strings)
+				(bind_query_fields rest scopes path all_strings (+ index 1)))))
 		_ '())))
 
 (define bind_query_order (lambda (items scopes fields alias_first path all_strings index)
@@ -6318,12 +6606,12 @@ Only flattenable FROM relations share the latter two with their parent. */
 		(define normalized (normalize_query_ast query))
 		(if (query_block? normalized)
 			(bind_query_block_names normalized outer_scopes path
-				(list (nth all_strings 0) (binding_collect_query_aliases normalized '()) path))
+				(list (nth all_strings 0) (binding_collect_query_aliases normalized '()) path (nth all_strings 3)))
 			(if (union_block? normalized)
 				(begin
 					(define branches (bind_query_branches (union_branches normalized) outer_scopes path all_strings 0))
 					(define fields (match branches
-						(cons branch _rest) (logical_relation_fields branch)
+						(cons branch _rest) (logical_relation_fields branch '())
 						_ '()))
 					(make_union_block
 						(union_mode normalized)
@@ -6335,9 +6623,9 @@ Only flattenable FROM relations share the latter two with their parent. */
 						(union_facts normalized)))
 				normalized)))))
 
-(define bind_query_names (lambda (query outer_scopes)
+(define bind_query_names (lambda (query outer_scopes planning_session)
 	(bind_query_names_at query outer_scopes "query"
-		(list (binding_collect_string_catalog query '())))))
+		(list (binding_collect_string_catalog query '()) nil nil planning_session))))
 
 (define derived_star_ref? (lambda (alias expr)
 	(match expr
@@ -6356,7 +6644,7 @@ Only flattenable FROM relations share the latter two with their parent. */
 		(contains? (source_aliases
 			(if (query_block? (gs_input expr)) (qb_sources (gs_input expr))
 				(match (gs_input expr)
-					'(_alias _schema _relation _outer _join) (list (gs_input expr))
+					'(_alias _schema _relation _outer _join _declarations) (list (gs_input expr))
 					_ '()))) alias)
 		_ false)
 		expr
@@ -6391,7 +6679,7 @@ Only flattenable FROM relations share the latter two with their parent. */
 		(source_schema src)
 		(source_relation src)
 		(source_outer? src)
-		(rewrite_derived_ref alias projection (source_join_expr src)))))
+		(rewrite_derived_ref alias projection (source_join_expr src)) (source_declarations src))))
 
 (define rewrite_sources_join_for_derived (lambda (alias projection sources)
 	(map (coalesceNil sources '()) (lambda (src)
@@ -6419,30 +6707,6 @@ already been consumed. Bound alias identities keep nested scopes separate. */
 (define prepend_derived_rewrite (lambda (alias projection rewrites)
 	(cons (list alias projection)
 		(map rewrites (lambda (rewrite) (rewrite_derived_ref alias projection rewrite))))))
-
-/* Aggregate arguments below a window node can retain an unqualified output
-alias after name binding. Resolve that alias against a flattened derived
-projection before the physical base-source alias is applied. Only a projection
-that actually owns the title consumes the reference. */
-(define rewrite_window_derived_ref (lambda (alias projection expr)
-	(match expr
-		((symbol get_column) tblvar _tbl_ignorecase col col_ignorecase) (if (or (nil? tblvar) (equal? tblvar alias))
-			(coalesceNil (field_expr_by_title projection col col_ignorecase) expr)
-			expr)
-		((quote get_column) tblvar _tbl_ignorecase col col_ignorecase) (if (or (nil? tblvar) (equal? tblvar alias))
-			(coalesceNil (field_expr_by_title projection col col_ignorecase) expr)
-			expr)
-		(cons head tail) (cons
-			(rewrite_window_derived_ref alias projection head)
-			(map tail (lambda (item) (rewrite_window_derived_ref alias projection item))))
-		_ expr)))
-
-(define rewrite_window_derived_ref_chain (lambda (rewrites expr)
-	(reduce (coalesceNil rewrites '()) (lambda (acc rewrite)
-		(match rewrite
-			'(alias projection) (rewrite_window_derived_ref alias projection acc)
-			_ acc))
-		expr)))
 
 (define rewrite_derived_fields_chain (lambda (rewrites fields)
 	(reduce (coalesceNil rewrites '()) (lambda (acc rewrite)
@@ -6530,7 +6794,7 @@ available, including when that key is not exported by the derived relation. */
 		(source_schema src)
 		(normalize_query_ast (source_relation src))
 		(source_outer? src)
-		(source_join_expr src))))
+		(source_join_expr src) (source_declarations src))))
 
 /* Closed scalar whitelist: volatile/UDF evaluation is not a reusable
 contribution. More expression families require an explicit purity contract. */
@@ -6576,7 +6840,7 @@ bindings are stable here, unlike mutable SQL session variables. */
 	(and (reduce (query_expr_session_reads expr) (lambda (valid read)
 		(and valid (match read ((symbol session) key)
 			(and (string? key) (regexp_test key "^v[0-9]+$")) _ false))) true)
-		(contribution_pure_expr? (fold_single_literal_expr '() (sql_type_lower_annotations expr))))))
+		(contribution_pure_expr? (fold_single_literal_expr '() (sql_type_lower_annotations '() expr))))))
 
 (define flatten_constant_derived_join (lambda (src inner tail) (begin
 	(if (and (literal_true? (coalesceNil (qb_where inner) true))
@@ -6625,7 +6889,7 @@ bindings are stable here, unlike mutable SQL session variables. */
 				(or (string? relation) (or (table_function_relation? relation) (row_domain_relation? relation))))
 				(begin
 					(list
-						(cons (list (source_alias src) (source_schema src) relation (source_outer? src) (source_join_expr src))
+						(cons (list (source_alias src) (source_schema src) relation (source_outer? src) (source_join_expr src) (source_declarations src))
 							tail_sources)
 						tail_rewrites
 						tail_wheres
@@ -6657,23 +6921,22 @@ bindings are stable here, unlike mutable SQL session variables. */
 										tail_wheres
 										(cons (nth staged 2) (merge (list (qb_stages inner) tail_stages)))))
 								(if (ordered_limited_derived_supported? inner src)
-									(begin
-										(define staged (make_ordered_limited_derived_rewrite src alias inner))
-										(define requalified_inner_stages (requalify_stages_for_derived (source_alias (car (qb_sources inner))) alias (qb_stages inner)))
-										(list
-											(merge (list (nth staged 0) tail_sources))
-											(prepend_derived_rewrite alias (nth staged 1) tail_rewrites)
-											(cons (nth staged 2) tail_wheres)
-											(cons (nth staged 3) (merge (list requalified_inner_stages tail_stages)))))
-									(if (or (source_outer? src) (not (nil? (source_join_expr src))))
-										(neumann_fail "untangle_query" "derived relation stage with outer join needs relation-unit lowering")
+									(if (and (empty_list? (qb_stages inner)) (single_source? (qb_sources inner)))
+										/* The existing stage-free window recipe remains unchanged. A relation with
+										owned helpers must retain its complete producer below ORDER/LIMIT. */
 										(begin
-											(define staged (make_limited_derived_stage_source alias inner relation))
+											(define staged (make_ordered_limited_derived_rewrite src alias inner))
+											(define requalified_inner_stages (requalify_stages_for_derived (source_alias (car (qb_sources inner))) alias (qb_stages inner)))
 											(list
-												(cons (nth staged 0) tail_sources)
+												(merge (list (nth staged 0) tail_sources))
 												(prepend_derived_rewrite alias (nth staged 1) tail_rewrites)
-												tail_wheres
-												(cons (nth staged 2) (merge (list (qb_stages inner) tail_stages))))))))
+												(cons (nth staged 2) tail_wheres)
+												(cons (nth staged 3) (merge (list requalified_inner_stages tail_stages)))))
+										(list (cons (source_with_relation src inner) tail_sources) tail_rewrites tail_wheres tail_stages))
+									/* Keep LIMIT 1 on the same complete relation path as other windows.
+									The bounded producer owns ordering before outer filtering/null extension. */
+									(list (cons (source_with_relation src inner) tail_sources)
+										tail_rewrites tail_wheres tail_stages)))
 							(begin
 								(define inner_sources (coalesceNil (qb_sources inner) '()))
 								(if (empty_list? inner_sources)
@@ -6696,8 +6959,9 @@ bindings are stable here, unlike mutable SQL session variables. */
 												(null_extend_projection_fields projection
 													(derived_projection_presence only_inner alias projection lateral))
 												projection))
-											(define inner_where (requalify_single_source_expr inner_alias alias
-												(combine_where (qb_where inner) (source_join_expr only_inner))))
+											(define inner_where (rebind_derived_stage_expr stage_rebinding
+												(requalify_single_source_expr inner_alias alias
+													(combine_where (qb_where inner) (source_join_expr only_inner)))))
 											/* The ON predicate tests real rows from the right relation, before
 											NULL extension. Rewriting it through effective_projection would wrap
 											even a key column in IF(IS NULL, NULL, key), hiding equality bounds
@@ -6715,7 +6979,7 @@ bindings are stable here, unlike mutable SQL session variables. */
 														(source_schema only_inner)
 														(rebind_derived_stage_expr stage_rebinding (source_relation only_inner))
 														(source_outer? src)
-														joined_condition)
+														joined_condition (source_declarations only_inner))
 													(rewrite_sources_join_for_derived alias effective_projection tail_sources))
 												(prepend_derived_rewrite alias effective_projection tail_rewrites)
 												(if (nil? parent_condition) tail_wheres (cons parent_condition tail_wheres))
@@ -6733,8 +6997,9 @@ bindings are stable here, unlike mutable SQL session variables. */
 														(null_extend_projection_fields projection
 															(derived_projection_presence only_inner alias projection lateral))
 														projection))
-													(define inner_where (requalify_single_source_expr inner_alias alias
-														(combine_where (qb_where inner) (source_join_expr only_inner))))
+													(define inner_where (rebind_derived_stage_expr stage_rebinding
+														(requalify_single_source_expr inner_alias alias
+															(combine_where (qb_where inner) (source_join_expr only_inner)))))
 													/* ON sees candidate rows; only consumers above the LEFT JOIN
 													boundary see the NULL-extended projection. */
 													(define outer_join (rewrite_derived_ref alias projection (source_join_expr src)))
@@ -6744,7 +7009,7 @@ bindings are stable here, unlike mutable SQL session variables. */
 														(source_schema only_inner)
 														(rebind_derived_stage_expr stage_rebinding (source_relation only_inner))
 														(source_outer? src)
-														joined_condition))
+														joined_condition (source_declarations only_inner)))
 													(define derived_stage_sources (rebind_derived_stage_sources stage_rebinding
 														(requalify_source_join_exprs inner_alias alias (cdr inner_sources))))
 													(list
@@ -7033,7 +7298,7 @@ can be represented by the same reducer. */
 					(replace_group_expr input alias output_alias
 						(gs_keys stage) (group_key_cols (gs_keys stage)) (gs_aggregates stage) expr)))
 				(make_query_block (qb_schema block)
-					(list (list output_alias (qb_schema block) (make_stage_output_relation (gs_id stage)) false nil))
+					(list (list output_alias (qb_schema block) (make_stage_output_relation (gs_id stage)) false nil nil))
 					(map_assoc (qb_fields block) (lambda (_title expr) (replace_expr expr)))
 					(replace_expr (coalesceNil (qb_having block) true))
 					'() nil
@@ -7086,7 +7351,7 @@ names in projections, predicates, and correlated subqueries. */
 		(make_query_block
 			(qb_schema inner)
 			(qb_sources inner)
-			(logical_union_projection_with_titles canonical_fields (logical_relation_fields inner))
+			(logical_union_projection_with_titles canonical_fields (logical_relation_fields inner '()))
 			(qb_where inner)
 			(qb_group inner)
 			(qb_having inner)
@@ -7102,7 +7367,7 @@ names in projections, predicates, and correlated subqueries. */
 		(cons first_branch _rest) (begin
 			(define normalized (normalize_query_ast first_branch))
 			(if (query_block? normalized)
-				(logical_relation_fields normalized)
+				(logical_relation_fields normalized '())
 				(neumann_fail "untangle_query" "FROM UNION wrapper expects query-block branches")))
 		_ '())))
 
@@ -7131,8 +7396,8 @@ output slots; the UNION order belongs to that projection, not the old source. */
 	(map (coalesceNil (qb_order block) '()) (lambda (item) (match item
 		'(expr direction) (begin
 			(define title (find (extract_assoc (qb_fields block) (lambda (title projected)
-				(if (expression_equal? (sql_type_lower_annotations expr)
-					(sql_type_lower_annotations projected)) title nil))) (lambda (title) (not (nil? title))) nil))
+				(if (expression_equal? (sql_type_lower_annotations '() expr)
+					(sql_type_lower_annotations '() projected)) title nil))) (lambda (title) (not (nil? title))) nil))
 			(list (if (nil? title) expr (list (quote get_column) nil false title false)) direction))
 		_ item)))))
 
@@ -7143,7 +7408,7 @@ consumed it; the union's result_titles fact retains the public projection. */
 	(define fields (reduce (coalesceNil (qb_order block) '()) (lambda (fields item)
 		(match item '(expr _direction) (begin
 			(define present (or (number? expr) (reduce (map (projection_exprs fields) (lambda (projected)
-				(expression_equal? (sql_type_lower_annotations expr) (sql_type_lower_annotations projected)))) (lambda (a b) (or a b)) false)))
+				(expression_equal? (sql_type_lower_annotations '() expr) (sql_type_lower_annotations '() projected)))) (lambda (a b) (or a b)) false)))
 			(if present fields (begin
 				(define names (map (projection_titles fields) (lambda (title) (list title true))))
 				(define title (binding_fresh_alias (merge names) (concat "__union_order:" (count fields))))
@@ -7474,9 +7739,9 @@ Do not generalize this proof to joins, nullable UNIQUE keys or partial PKs. */
 			true)
 		node)))
 
-(define untangle_query_term (lambda (query ctx)
+(define untangle_query_term (lambda (query ctx planning_session)
 	(begin
-		(define bound_query (annotate_sql_outputs (bind_query_names query '())))
+		(define bound_query (annotate_sql_outputs (bind_query_names query '() planning_session)))
 		(define guarded_query (fold_bound_query_truth_guards bound_query))
 		(define root (require_unnested_node "untangle_query" (untangle_query guarded_query ctx)))
 		(define ir (make_ir (if (union_block? root) (quote union) (quote select))
@@ -7489,3 +7754,10 @@ Do not generalize this proof to joins, nullable UNIQUE keys or partial PKs. */
 		(require_flat_stage_dependencies "untangle_query" (normalize_stage_dependencies ir)))))
 
 /* ------------------------------------------------------------------------- */
+(define source_invocation_lifetime? (lambda (src)
+	(or (information_schema_source? (source_schema src) (source_relation src))
+		(table_function_relation? (source_relation src))
+		/* A logical producer's input lifetime is not a native header fact.
+		Keep both contracts: guards still attest the actual native lifetime. */
+		(equal? (get_assoc (coalesceNil (source_declarations src) '()) "input_lifetime" nil) "invocation")
+		(equal? (get_assoc (coalesceNil (source_declarations src) '()) "lifetime" nil) "invocation"))))

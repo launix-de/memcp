@@ -14,6 +14,8 @@ setup:
   - sql: "DROP TABLE IF EXISTS loader_psql_batches"
   - sql: "CREATE TABLE loader_psql (id INT PRIMARY KEY, flag BOOLEAN, note TEXT)"
 
+  - sql: "DROP TABLE IF EXISTS kernel_load_values"
+
 test_cases:
   - name: "load_sql handles comments and custom delimiters"
     scm: |
@@ -105,10 +107,9 @@ test_cases:
 
   - name: "seed enum-shaped imported column"
     scm: |
-      (insert (table "memcp-tests" false "loader_psql_partial" false) '("id" "active" "note")
+      (insert (table "memcp-tests" false "loader_psql_partial" false nil) '("id" "active" "note")
         (map (produceN 100) (lambda (i)
           (list (+ i 1) (not (equal? i 99)) (concat "base-" (+ i 1))))))
-
   - name: "rebuild seeded enum column"
     scm: "(rebuild)"
 
@@ -155,7 +156,64 @@ test_cases:
           active: null
           note: "partial-103"
 
+  - name: Raw SQL loader binds table and trigger capabilities through the final compiler
+    scm: (load_sql "memcp-tests" (streamString "CREATE TABLE kernel_load_values (id INT PRIMARY KEY, val INT);\nINSERT INTO kernel_load_values VALUES (1,10);\nCREATE TRIGGER kernel_load_add100 AFTER INSERT ON kernel_load_values FOR EACH ROW UPDATE kernel_load_values SET val=val+100 WHERE id=NEW.id;\nINSERT INTO kernel_load_values VALUES (2,5),(3,NULL);\n"))
+  - name: Raw SQL loader retains complete trigger-updated and NULL rows
+    sql: SELECT id, val FROM kernel_load_values ORDER BY id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        val: 10
+      - id: 2
+        val: 105
+      - id: 3
+        val: null
+  - name: Raw SQL loader publishes exactly one user trigger
+    scm: (map ((show "memcp-tests" "kernel_load_values" true) "triggers") (lambda (entry) (entry "name")))
+    expect:
+      result:
+      - kernel_load_add100
+  - name: Persist raw-loader declarations and trigger for a managed restart
+    sql: SHUTDOWN
+    expect:
+      rows: 0
+  - name: Raw-loader rows survive the managed restart
+    sql: SELECT id, val FROM kernel_load_values ORDER BY id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        val: 10
+      - id: 2
+        val: 105
+      - id: 3
+        val: null
+  - name: Restored raw-loader trigger executes for a fresh inserted row
+    sql: INSERT INTO kernel_load_values VALUES (4,6)
+    expect:
+      affected_rows: 1
+  - name: Restored raw-loader trigger retains every original row and fresh effect
+    sql: SELECT id, val FROM kernel_load_values ORDER BY id
+    expect:
+      rows: 4
+      data:
+      - id: 1
+        val: 10
+      - id: 2
+        val: 105
+      - id: 3
+        val: null
+      - id: 4
+        val: 106
+  - name: Restored raw-loader trigger declaration remains unique
+    scm: (map ((show "memcp-tests" "kernel_load_values" true) "triggers") (lambda (entry) (entry "name")))
+    expect:
+      result:
+      - kernel_load_add100
+
 cleanup:
+  - sql: "DROP TABLE IF EXISTS kernel_load_values"
   - sql: "DROP TABLE IF EXISTS loader_sql"
   - sql: "DROP TABLE IF EXISTS loader_psql"
   - sql: "DROP TABLE IF EXISTS loader_psql_file"

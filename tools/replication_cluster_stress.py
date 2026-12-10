@@ -88,10 +88,16 @@ def configure_cluster_io(node, config, shared):
     node.node_args += [f"--cluster-bandwidth-mbps={config['cluster_bandwidth_mbps']}",
                        f"--cluster-latency-ms={config['cluster_latency_ms']}"]
     backend = {"backend": config["storage_backend"]}
-    if config["storage_backend"] == "FakeRemote":
+    if config["storage_backend"] == "filesystem":
+        payload = shared.resolve()
+        if payload.name != node.database:
+            raise DrillFailure("shared filesystem directory must match its logical database component")
+        backend["root"] = str(payload.parent)
+    elif config["storage_backend"] == "FakeRemote":
         backend.update(prefix=str(shared.resolve()), latency_ms=config["storage_latency_ms"],
                        bandwidth_mbps=config["storage_bandwidth_mbps"])
     (node.data_dir / f"{node.database}.json").write_text(json.dumps(backend))
+    node.database_dir = shared.resolve()
 
 
 def io_stats(node):
@@ -439,6 +445,7 @@ class Node(OwnedServer):
         super().__init__(args.binary, ROOT / "lib/main.scm", data, directory, args.timeout)
         self.name = name
         self.database = database
+        self.database_dir = data / database
         self.port, self.mysql_port = free_port(), free_port()
         self.replication = replication
         self.password = local_password
@@ -535,7 +542,7 @@ class Node(OwnedServer):
         return json.loads(result)
 
     def records(self, table):
-        schema = json.loads((self.data_dir / self.database / "schema.json").read_text())["tables"][table]
+        schema = json.loads((self.database_dir / "schema.json").read_text())["tables"][table]
         shards = schema.get("PShards" if schema["ShardMode"] == "partition" else "Shards") or []
         snapshot = self.snapshot()
         resources = database_records(self.database, {"tables": {table: schema}}, snapshot)
@@ -551,7 +558,8 @@ class Node(OwnedServer):
 
     def database_records(self, database=None):
         name = self.database if database is None else database
-        schema = json.loads((self.data_dir / name / "schema.json").read_text())
+        directory = self.database_dir if name == self.database else self.data_dir / name
+        schema = json.loads((directory / "schema.json").read_text())
         return database_records(name, schema, self.snapshot())
 
     def assert_exclusive(self, database=None, owner=None, state="M"):
@@ -921,7 +929,7 @@ def run_partitions(args, artifacts, journal):
         m.sql(f"CREATE DATABASE {DATABASE}", "system")
         m.sql("CREATE TABLE items(id INT PRIMARY KEY, value INT) ENGINE=SAFE")
         m.sql("INSERT INTO items VALUES(1,10),(9,90)")
-        expect(m.scm(f'(partitiontable (table "{DATABASE}" false "items" false) (list "id" (list 5)))').strip(),
+        expect(m.scm(f'(partitiontable (table "{DATABASE}" false "items" false nil) (list "id" (list 5)))').strip(),
                "true", "range partition setup")
         m.sql("CREATE TABLE volatile_items(id INT, value TEXT) ENGINE=MEMORY")
         m.sql("INSERT INTO volatile_items VALUES(1,'streamed-memory-generation')")
@@ -1158,7 +1166,7 @@ def setup_stress_database(master, name):
                       "INSERT INTO stress_aux VALUES(1,100),(9,900)",
                       "CREATE TABLE stress_empty(id INT PRIMARY KEY, value INT) ENGINE=SAFE"):
         master.sql(statement, name)
-    expect(master.scm(f'(partitiontable (table "{name}" false "stress_aux" false) (list "id" (list 5)))').strip(),
+    expect(master.scm(f'(partitiontable (table "{name}" false "stress_aux" false nil) (list "id" (list 5)))').strip(),
            "true", "partitioned auxiliary table")
 
 
@@ -1453,7 +1461,7 @@ def run_remote_scans(args, artifacts, journal):
         m.sql(f"CREATE DATABASE {DATABASE}", "system")
         m.sql("CREATE TABLE remote_items(id INT PRIMARY KEY, bucket TEXT, value INT) ENGINE=SAFE")
         m.sql("INSERT INTO remote_items VALUES(1,'a',10),(2,'a',20),(3,'b',30),(4,'b',40)")
-        m.scm(f'(partitiontable (table "{DATABASE}" false "remote_items" false) (list (list "id" (list 3))))')
+        m.scm(f'(partitiontable (table "{DATABASE}" false "remote_items" false nil) (list (list "id" (list 3))))')
         w = worker.start()
         expect(w.number("SELECT COUNT(*) AS n FROM remote_items"), 4, "remote source bootstrap")
         eventually(lambda: worker.snapshot().get("initialized", {}).get(DATABASE), "worker initial claims")
@@ -1546,7 +1554,7 @@ def run_retained_generation(master, worker, args, journal):
                 expect(len(old_ids), 2, "two physical old-generation handles")
                 # Collect while the peer is paused outside its element loop.
                 object_status(master, True)
-                w.scm(f'(rebuild (table "{DATABASE}" false "remote_items" false) true false)')
+                w.scm(f'(rebuild (table "{DATABASE}" false "remote_items" false nil) true false)')
                 schema = json.loads((worker.data_dir / DATABASE / "schema.json").read_text())["tables"]["remote_items"]
                 active = [part for part in (schema.get("Shards") or []) + (schema.get("PShards") or []) if part]
                 active_ids = {part["uuid"] if isinstance(part, dict) else part for part in active}
@@ -1737,7 +1745,7 @@ def run_cluster_sql_contexts(nodes, reference, journal, report_path, status=None
                 # different warm owner. Establish the documented local fixture
                 # through ordinary schema M/write acquisition before BEGIN.
                 host.client.scm(
-                    f'(createcolumn (table "{DATABASE}" false "context_items" false) "n" "INT" (list) (list))')
+                    f'(createcolumn (table "{DATABASE}" false "context_items" false nil) "n" "INT" (list) (list))')
                 ownership = json.loads(host.client.scm("(cluster_status true)"))
                 if isinstance(ownership, str):
                     ownership = json.loads(ownership)
@@ -1798,7 +1806,7 @@ def run_cluster_sql_contexts(nodes, reference, journal, report_path, status=None
             return
         host = writer
         session = "cluster-live-mosi-overlay"
-        host.client.scm(f'(createcolumn (table "{DATABASE}" false "context_items" false) "n" "INT" (list) (list))')
+        host.client.scm(f'(createcolumn (table "{DATABASE}" false "context_items" false nil) "n" "INT" (list) (list))')
         sql(host, begin, session)
         stopped = None
         try:
@@ -1872,8 +1880,11 @@ def run_cluster_sql_contexts(nodes, reference, journal, report_path, status=None
             for node in (host, other):
                 sql(node, "SELECT id,n,batch_flag FROM context_items WHERE id<2 ORDER BY id", None,
                     [{"id": 0, "n": 10, "batch_flag": 9}, {"id": 1, "n": 20, "batch_flag": 9}])
-                sql(node, f"SELECT ordinal,name FROM system_schema.columns WHERE schema_name='{DATABASE}' "
-                          "AND table_name='context_items' ORDER BY ordinal", None,
+                sql(node, "SELECT c.ordinal,c.visible_name AS name FROM system_schema.columns c "
+                          "JOIN system_schema.tables t ON t.schema_name=c.schema_name "
+                          "AND t.storage_name=c.table_name "
+                          f"WHERE t.schema_name='{DATABASE}' AND t.visible_name='context_items' "
+                          "ORDER BY c.ordinal", None,
                     [{"ordinal": 0, "name": "id"}, {"ordinal": 1, "name": "n"},
                      {"ordinal": 2, "name": "batch_flag"}])
         finally:
@@ -1933,7 +1944,7 @@ def run_cluster_inserts(args, artifacts, journal, hash_partitioned=False):
         source.sql("CREATE TABLE uuid_items(id UUID DEFAULT UUID_V7() PRIMARY KEY, writer INT, value INT) ENGINE=SAFE")
         source.sql("CREATE TABLE integer_items(id BIGINT AUTO_INCREMENT PRIMARY KEY, writer INT, value INT) ENGINE=SAFE")
         source.sql("INSERT INTO integer_items VALUES(10000,-1,-1)")
-        source.scm(f'(rebuild (table "{DATABASE}" false "integer_items" false) true false)')
+        source.scm(f'(rebuild (table "{DATABASE}" false "integer_items" false nil) true false)')
         if hash_partitioned:
             for table, method in (("uuid_items", "hash-uuid-v1"), ("integer_items", "hash-int-v1")):
                 # Independent point inserts provide real per-column demand.
@@ -1941,7 +1952,7 @@ def run_cluster_inserts(args, artifacts, journal, hash_partitioned=False):
                     key = "UUID_V7()" if table == "uuid_items" else str(10001+i)
                     source.sql(f"INSERT INTO {table}(id,writer,value) VALUES({key},-2,{i})")
                 def hash_ready():
-                    source.scm(f'(rebuild (table "{DATABASE}" false "{table}" false) true true)')
+                    source.scm(f'(rebuild (table "{DATABASE}" false "{table}" false nil) true true)')
                     saved = json.loads((builder.data_dir / DATABASE / "schema.json").read_text())["tables"][table]
                     dims = saved.get("PDimensions") or []
                     return saved["ShardMode"] == "partition" and len(dims) == 1 and dims[0]["Column"] == "id" and dims[0].get("Method") == method and dims[0]["NumPartitions"] >= 2
@@ -1971,8 +1982,6 @@ def run_cluster_inserts(args, artifacts, journal, hash_partitioned=False):
             # generations in the system backend. Seed that backend privately;
             # only ordinary tenant payload remains shared between live nodes.
             shutil.copytree(builder.data_dir / "system", node.data_dir / "system", dirs_exist_ok=True)
-            (node.data_dir / DATABASE).symlink_to(shared, target_is_directory=True)
-            (node.data_dir / f"{DATABASE}.json").write_text(json.dumps({"backend": "filesystem"}))
             node.process_env["GOMAXPROCS"] = "2"
             (node.data_dir / "settings.json").write_text(json.dumps({"UniqueScaleFactor": 0}))
             seed = "" if index == 0 else f"http://127.0.0.1:{nodes[0].port}/cluster"
@@ -2166,14 +2175,14 @@ def run_cluster_inserts(args, artifacts, journal, hash_partitioned=False):
                     for _ in range(repetitions):
                         native_key = json.dumps(key[1:-1]) if key.startswith("'") else key
                         if mixed and index % 2:
-                            expression = (f'(scan nil (table "{DATABASE}" false "{table}" false) '
+                            expression = (f'(scan nil (table "{DATABASE}" false "{table}" false nil) '
                                           '(list) (list) (list "id") '
                                           f'(lambda (id) (equal? id {native_key})) '
                                           f'(list "{counter_column}" "$update") '
                                           '(lambda (acc previous update) '
                                           f'(begin (update (list "{counter_column}" (+ previous 1))) acc)) 0 +)')
                         else:
-                            expression = (f'(insert (table "{DATABASE}" false "{table}" false) '
+                            expression = (f'(insert (table "{DATABASE}" false "{table}" false nil) '
                                           '(list "id" "writer" "value") '
                                           f'(list (list {native_key} 99 777)) '
                                           f'(list "{counter_column}" "$update") '
@@ -2268,18 +2277,18 @@ def run_cluster_placement(args, artifacts, journal):
             source.sql("INSERT INTO big_items VALUES" + ','.join(values), timeout=120)
         if config["unique_columns"]:
             unique_columns = " ".join(json.dumps(column) for column in config["unique_columns"])
-            source.scm(f'(createkey (table "{DATABASE}" false "big_items" false) '
+            source.scm(f'(createkey (table "{DATABASE}" false "big_items" false nil) '
                        f'"fixture_unique" true (list {unique_columns}))', timeout=120)
         pivots = ' '.join(str(rows_per_shard * i) for i in range(1, shards))
-        source.scm(f'(partitiontable (table "{DATABASE}" false "big_items" false) (list (list "id" (list {pivots}))))', timeout=120)
-        source.scm(f'(rebuild (table "{DATABASE}" false "big_items" false) true false)', timeout=120)
+        source.scm(f'(partitiontable (table "{DATABASE}" false "big_items" false nil) (list (list "id" (list {pivots}))))', timeout=120)
+        source.scm(f'(rebuild (table "{DATABASE}" false "big_items" false nil) true false)', timeout=120)
         query = "SELECT SUM(" + '+'.join(f"v{i}" for i in range(columns)) + ") AS total FROM big_items"
         expect(source.number(query, "total"), expected, "standalone reference sum")
         standalone_contexts = []
         if args.cluster_context_only:
             source.sql("CREATE TABLE context_items(id INT PRIMARY KEY,n INT) ENGINE=SAFE")
             source.sql("INSERT INTO context_items VALUES(0,10),(1,20),(2,30),(3,40),(4,50),(5,60),(6,70),(7,80)")
-            source.scm(f'(partitiontable (table "{DATABASE}" false "context_items" false) (list (list "id" (list 2 4 6))))')
+            source.scm(f'(partitiontable (table "{DATABASE}" false "context_items" false nil) (list (list "id" (list 2 4 6))))')
             standalone_contexts = run_cluster_sql_contexts(
                 [builder], reference, journal, directory / "standalone-contexts.json",
                 selected_cases=args.cluster_context_case)
@@ -2287,8 +2296,8 @@ def run_cluster_placement(args, artifacts, journal):
             # seal its generations before sharing the backend with other nodes.
             source.sql("DELETE FROM context_items")
             source.sql("INSERT INTO context_items VALUES(0,10),(1,20),(2,30),(3,40),(4,50),(5,60),(6,70),(7,80)")
-            source.scm(f'(rebuild (table "{DATABASE}" false "context_items" false) true false)')
-            source.scm(f'(rebuild (table "{DATABASE}" false "big_items" false) true false)')
+            source.scm(f'(rebuild (table "{DATABASE}" false "context_items" false nil) true false)')
+            source.scm(f'(rebuild (table "{DATABASE}" false "big_items" false nil) true false)')
         standalone_operators = []
         operator_shared = None
         operator_system = None
@@ -2296,13 +2305,13 @@ def run_cluster_placement(args, artifacts, journal):
         # and SQL-context scenarios, not just the operator YAML profile.
         source.sql("CREATE TABLE operator_keys(id INT PRIMARY KEY) ENGINE=SAFE")
         source.sql("INSERT INTO operator_keys VALUES(42000),(90000),(175000),(245000)")
-        source.scm(f'(rebuild (table "{DATABASE}" false "operator_keys" false) true false)')
+        source.scm(f'(rebuild (table "{DATABASE}" false "operator_keys" false nil) true false)')
         if args.cluster_operators_only:
             # Both executions must start from the same committed fixture.
             # Rollback restores visibility, but not physical delta generations;
             # copying after the oracle would also propagate committed changes.
             builder.kill()
-            operator_shared = directory / "shared-operator-fixture"
+            operator_shared = directory / "shared-operator-fixture" / DATABASE
             shutil.copytree(builder.data_dir / DATABASE, operator_shared)
             operator_system = directory / "system-operator-fixture"
             shutil.copytree(builder.data_dir / "system", operator_system)
@@ -2345,8 +2354,6 @@ def run_cluster_placement(args, artifacts, journal):
             # generations in the system backend. Seed that backend privately;
             # only ordinary tenant payload remains shared between live nodes.
             shutil.copytree(system_fixture, node.data_dir / "system", dirs_exist_ok=True)
-            (node.data_dir / DATABASE).symlink_to(shared, target_is_directory=True)
-            (node.data_dir / f"{DATABASE}.json").write_text(json.dumps({"backend": "filesystem"}))
             # The coordinator uses a deliberately tiny shard share below its
             # native system-data baseline; workers retain the default 50%.
             # No payload/header estimate or overlap timing forces delegation.
@@ -2393,7 +2400,7 @@ def run_cluster_placement(args, artifacts, journal):
         # aggregate cache. Peers warmed by the first SUM should attract work.
         params = ' '.join(f"x{i}" for i in range(columns))
         names = ' '.join(json.dumps(f"v{i}") for i in range(columns))
-        expression = f'(scan nil (table "{DATABASE}" false "big_items" false) (list) (list) (list) (lambda () true) (list {names}) (lambda (acc {params}) (+ acc {params})) 0 +)'
+        expression = f'(scan nil (table "{DATABASE}" false "big_items" false nil) (list) (list) (list) (lambda () true) (list {names}) (lambda (acc {params}) (+ acc {params})) 0 +)'
         before = [status(node) for node in nodes]
         cold_worker = min(range(1, len(nodes)), key=lambda i: before[i]["state"]["received"])
         expect(int(nodes[cold_worker].client.scm(expression).strip()), expected, "warm-holder automatic placement")
@@ -2535,7 +2542,7 @@ def run_cluster_placement(args, artifacts, journal):
         # DDL write boundary to move this table's M rights to the survivor;
         # re-declaring the existing column leaves its logical shape unchanged.
         nodes[1].client.scm(
-            f'(createcolumn (table "{DATABASE}" false "contact_route_probe" false) "n" "INT" (list) (list))')
+            f'(createcolumn (table "{DATABASE}" false "contact_route_probe" false nil) "n" "INT" (list) (list))')
         handover = json.loads(nodes[1].client.scm("(cluster_status true)"))
         if isinstance(handover, str):
             handover = json.loads(handover)
@@ -2619,8 +2626,6 @@ def run_cluster_suite(args, path, artifacts, journal):
         for index, node in enumerate(nodes):
             cleanup.callback(lambda node=node: node.kill() if node.process is not None else None)
             shutil.copytree(catalog.data_dir / "system", node.data_dir / "system", dirs_exist_ok=True)
-            (node.data_dir / database).symlink_to(shared, target_is_directory=True)
-            (node.data_dir / f"{database}.json").write_text(json.dumps({"backend": "filesystem"}))
             ram = config["coordinator_ram_limit_bytes"] if index == 0 else config["ram_limit_bytes"]
             fraction = config["coordinator_shard_ram_percent"] if index == 0 else config["shard_ram_percent"]
             (node.data_dir / "settings.json").write_text(json.dumps({

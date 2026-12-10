@@ -27,12 +27,12 @@ fixture_setup: &stmc_fixture
   - scm: |
       (begin
         (define file_count 50000)
-        (insert (table "memcp-tests" false "stmc_file" false) '("id" "name" "body")
+        (insert (table "memcp-tests" false "stmc_file" false nil) '("id" "name" "body")
           (map (produceN file_count) (lambda (i)
             (list i "file" (concat
               (if (< i 5000) "needle" "unrelated")
               (string_repeat "padding-" 512))))))
-        (insert (table "memcp-tests" false "stmc_document" false)
+        (insert (table "memcp-tests" false "stmc_document" false nil)
           '("id" "file_id" "rank_value" "domain_id"
             "value01" "value02" "value03" "value04"
             "value05" "value06" "value07" "value08"
@@ -41,11 +41,11 @@ fixture_setup: &stmc_fixture
           (map (produceN 100000) (lambda (i)
             (list i (mod i file_count) i (mod i 16)
               i i i i i i i i i i i i i i i i))))
-        (insert (table "memcp-tests" false "stmc_acl" false) '("id" "allowed")
+        (insert (table "memcp-tests" false "stmc_acl" false nil) '("id" "allowed")
           (map (produceN 16) (lambda (i) (list i (mod i 2)))))
-        (rebuild (table "memcp-tests" false "stmc_file" false) true false)
-        (rebuild (table "memcp-tests" false "stmc_document" false) true false)
-        (rebuild (table "memcp-tests" false "stmc_acl" false) true false))
+        (rebuild (table "memcp-tests" false "stmc_file" false nil) true false)
+        (rebuild (table "memcp-tests" false "stmc_document" false nil) true false)
+        (rebuild (table "memcp-tests" false "stmc_acl" false nil) true false))
   - sql: "SELECT COUNT(*) FROM stmc_file WHERE body LIKE '%needle%'"
   - sql: "SELECT COUNT(*) FROM stmc_file WHERE body LIKE '%needle%'"
   # Exercise ordinary adaptive-index activation before measuring the page.
@@ -82,17 +82,17 @@ setup:
   - sql: "CREATE TABLE stmc_acl (id INT PRIMARY KEY, allowed INT) ENGINE=memory"
   - scm: |
       (begin
-        (insert (table "memcp-tests" false "stmc_file" false) '("id" "name" "body")
+        (insert (table "memcp-tests" false "stmc_file" false nil) '("id" "name" "body")
           (map (produceN 6000) (lambda (i)
             (list i "file" (concat
               (if (< i 60) "needle" "unrelated") (string_repeat "padding-" 512))))))
-        (insert (table "memcp-tests" false "stmc_document" false) '("id" "file_id" "rank_value" "domain_id")
+        (insert (table "memcp-tests" false "stmc_document" false nil) '("id" "file_id" "rank_value" "domain_id")
           (map (produceN 12000) (lambda (i) (list i (mod i 6000) i (mod i 16)))))
-        (insert (table "memcp-tests" false "stmc_acl" false) '("id" "allowed")
+        (insert (table "memcp-tests" false "stmc_acl" false nil) '("id" "allowed")
           (map (produceN 16) (lambda (i) (list i (mod i 2)))))
-        (rebuild (table "memcp-tests" false "stmc_file" false) true false)
-        (rebuild (table "memcp-tests" false "stmc_document" false) true false)
-        (rebuild (table "memcp-tests" false "stmc_acl" false) true false))
+        (rebuild (table "memcp-tests" false "stmc_file" false nil) true false)
+        (rebuild (table "memcp-tests" false "stmc_document" false nil) true false)
+        (rebuild (table "memcp-tests" false "stmc_acl" false nil) true false))
   - sql: "SELECT COUNT(*) FROM stmc_file WHERE body LIKE '%needle%'"
   - sql: "SELECT COUNT(*) FROM stmc_file WHERE body LIKE '%needle%'"
   # Exercise the ordinary adaptive-index activation before checking its work
@@ -144,3 +144,109 @@ test_cases:
     sql: *stmc_perf_query
     expect:
       rows: 5
+      data:
+      - id: 54995
+        file_id: 4995
+        rank_value: 54995
+        domain_id: 3
+        value01: 54995
+        value02: 54995
+        value03: 54995
+        value04: 54995
+        value05: 54995
+        value06: 54995
+        value07: 54995
+        value08: 54995
+        value09: 54995
+        value10: 54995
+        value11: 54995
+        value12: 54995
+        value13: 54995
+        value14: 54995
+        value15: 54995
+        value16: 54995
+        allowed: 1
+      - id: 54993
+        file_id: 4993
+        rank_value: 54993
+        domain_id: 1
+        value01: 54993
+        value02: 54993
+        value03: 54993
+        value04: 54993
+        value05: 54993
+        value06: 54993
+        value07: 54993
+        value08: 54993
+        value09: 54993
+        value10: 54993
+        value11: 54993
+        value12: 54993
+        value13: 54993
+        value14: 54993
+        value15: 54993
+        value16: 54993
+        allowed: 1
+      - id: 54991
+        file_id: 4991
+        rank_value: 54991
+        domain_id: 15
+        value01: 54991
+        value02: 54991
+        value03: 54991
+        value04: 54991
+        value05: 54991
+        value06: 54991
+        value07: 54991
+        value08: 54991
+        value09: 54991
+        value10: 54991
+        value11: 54991
+        value12: 54991
+        value13: 54991
+        value14: 54991
+        value15: 54991
+        value16: 54991
+        allowed: 1
+      - id: 54989
+        file_id: 4989
+        rank_value: 54989
+        domain_id: 13
+        value01: 54989
+        value02: 54989
+        value03: 54989
+        value04: 54989
+        value05: 54989
+        value06: 54989
+        value07: 54989
+        value08: 54989
+        value09: 54989
+        value10: 54989
+        value11: 54989
+        value12: 54989
+        value13: 54989
+        value14: 54989
+        value15: 54989
+        value16: 54989
+        allowed: 1
+      - id: 54987
+        file_id: 4987
+        rank_value: 54987
+        domain_id: 11
+        value01: 54987
+        value02: 54987
+        value03: 54987
+        value04: 54987
+        value05: 54987
+        value06: 54987
+        value07: 54987
+        value08: 54987
+        value09: 54987
+        value10: 54987
+        value11: 54987
+        value12: 54987
+        value13: 54987
+        value14: 54987
+        value15: 54987
+        value16: 54987
+        allowed: 1

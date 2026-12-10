@@ -319,7 +319,7 @@ heterogeneous branches require a frontend-assigned contract or casts. */
 	(begin
 		(define relation (normalize_query_ast relation))
 		(if (query_block? relation) (begin
-			(define fields (projection_exprs (expand_query_block_fields (qb_sources relation) (qb_fields relation))))
+			(define fields (projection_exprs (expand_query_block_fields (qb_sources relation) (qb_fields relation) outer_sources)))
 			(if (>= index (count fields)) (sql_info nil "any" nil)
 				(sql_expr_info (merge (list (qb_sources relation) outer_sources)) (nth fields index))))
 			(union_block? relation) (begin
@@ -348,7 +348,7 @@ This resolves metadata only; the logical planner still owns projection rewrite. 
 				'(_title info) info _ nil)
 			(get_assoc (coalesceNil declared '()) col nil)))
 		(define info (if (not (nil? contract)) contract (begin
-			(define titles (queryplan_result_titles relation))
+			(define titles (binding_field_titles (logical_relation_fields relation outer_sources)))
 			(define index (find (produceN (count titles)) (lambda (index)
 				(if col_ignorecase (equal?? (nth titles index) col) (equal? (nth titles index) col))) nil))
 			(if (nil? index) (sql_info nil "any" nil) (sql_projection_info_at relation index outer_sources)))))
@@ -367,16 +367,16 @@ keeps its existing (ignorecase-flagged) resolution for them. */
 			(if (nil? canonical)
 				(sql_info original "any" nil)
 				(begin
-					(define handle (table (source_schema src) false (source_relation src) false))
-					(define meta (if (nil? handle) nil (show handle "column" canonical false)))
+					(define meta (source_column_declaration src canonical false))
 					(define type (if (nil? meta) "any" (toUpper (coalesceNil (meta "RawType") "any"))))
 					(define collname (if (nil? meta) nil (meta "Collation")))
 					(sql_info
 						(list (quote get_column) (source_alias src) false canonical false)
 						(if (and (equal? type "ENUM") (not (nil? meta)))
 							(list type (meta "EnumValues"))
-							(if (and (has? '("DECIMAL" "NUMERIC") type) (not (nil? meta)))
-								(list type (coalesceNil (meta "Dimensions") '())) type))
+							(if (nil? meta) type
+								(empty_list? (coalesceNil (meta "Dimensions") '())) type
+								(list type (meta "Dimensions"))))
 						(if (and (sql_text_type? type) (string? collname) (not (equal? collname "")))
 							(list collname 2) nil))))))))
 
@@ -387,7 +387,7 @@ keeps its existing (ignorecase-flagged) resolution for them. */
 		column binder for unqualified joined inputs instead of assuming source 0. */
 		(define reference (if (and (nil? tblvar) (not (single_source? sources)))
 			(coalesceNil (try_bind_unqualified_column_in_scopes
-				(list (binding_scope_entries sources '() "types" (list '() '() "types") 0)) col col_ic) original)
+				(list (binding_scope_entries sources '() "types" (list '() '() "types" nil) 0)) col col_ic) original)
 			original))
 		(match reference
 			((symbol get_column) alias alias_ic column column_ic) (begin
@@ -407,8 +407,7 @@ Derived columns already carry their producer's expression contract. */
 			(define src (source_for_alias sources
 				(if (empty_list? sources) nil (source_alias (car sources))) alias alias_ic))
 			(if (nil? src) nil (not (source_is_base_table? src)) nil (begin
-				(define handle (table (source_schema src) false (source_relation src) false))
-				(if (nil? handle) nil (show handle "column" column column_ic)))))
+				(source_column_declaration src column column_ic))))
 		_ nil))
 	(define resolved ((sql_expression_compiler compiler) info declaration))
 	(if (expression_equal? (sql_info_formula info) (sql_info_formula resolved)) resolved
@@ -582,8 +581,8 @@ operand contract. Unknown registered reducers retain an explicit any contract. *
 		((symbol inner_select) query) (begin
 			/* Only metadata is read here. The original scalar query stays in the
 			logical AST for the common decorrelator and its cardinality checks. */
-			(define outer_scope (binding_scope_entries sources '() "types" (list '() '() "types") 0))
-			(define bound (bind_query_names query (list outer_scope)))
+			(define outer_scope (binding_scope_entries sources '() "types" (list '() '() "types" nil) 0))
+			(define bound (bind_query_names query (list outer_scope) nil))
 			(define info (if (equal? (count (queryplan_result_titles bound)) 1)
 				(sql_projection_info_at bound 0 sources) (sql_info nil "any" nil)))
 			(sql_info expr (sql_info_datatype info) (sql_info_collation info)))
@@ -752,7 +751,7 @@ O(k) for the k declared keys and never reads shard data or automatic indexes. */
 			((symbol get_column) nil _alias_ic col col_ic)
 			(if (single_source? sources) reference
 				(coalesceNil (try_bind_unqualified_column_in_scopes
-					(list (binding_scope_entries sources '() "types" (list '() '() "types") 0)) col col_ic) reference))
+					(list (binding_scope_entries sources '() "types" (list '() '() "types" nil) 0)) col col_ic) reference))
 			_ reference))
 		(match resolved
 			((symbol get_column) alias alias_ic col col_ic) (begin
@@ -761,8 +760,7 @@ O(k) for the k declared keys and never reads shard data or automatic indexes. */
 					(not (physical_helper_relation? (source_relation src)))
 					(not (equal?? (source_schema src) "information_schema")))
 					(begin
-						(define handle (table (source_schema src) false (source_relation src) false))
-						(define declaration (if handle (show handle "column" col col_ic) nil))
+						(define declaration (source_column_declaration src col col_ic))
 						(list (source_schema src) (source_relation src)
 							(if declaration (declaration "Field") col)
 							(sql_mutation_column_contract declaration))) nil))
@@ -782,40 +780,70 @@ O(k) for the k declared keys and never reads shard data or automatic indexes. */
 			(define mutation_contracts (coalesceNil (qassoc_get (qb_facts block) (quote comparison-contracts) nil)
 				(if mutation (merge (map (cons (qb_where block) (source_join_exprs original_sources))
 					(lambda (expr) (sql_mutation_comparison_contracts original_scope expr)))) '())))
-			(define sources (sql_type_lower_annotations original_sources))
+			(define sources (sql_type_lower_annotations original_scope original_sources))
 			(define outer (coalesceNil outer_sources '()))
 			(define all_sources (if (empty_list? outer) sources (merge (list sources outer))))
-			(make_query_block
-				(qb_schema block)
-				sources
-				/* Published outputs already carry canonical formulas and a declared
-				contract. Subsequent logical rewrites only need their remaining
-				compiler annotations removed, not another projection type walk. */
-				(if (not (nil? (qassoc_get (qb_facts block) (quote result-types) nil)))
-					(sql_type_lower_annotations (qb_fields block))
-					(map_assoc (qb_fields block)
-						(lambda (field_title field_expr) (sql_type_field_formula all_sources field_expr))))
-				(sql_type_formula all_sources (qb_where block))
-				(map (coalesceNil (qb_group block) '())
-					(lambda (group_expr) (sql_type_formula all_sources group_expr)))
-				(if (nil? (qb_having block)) nil (sql_type_formula all_sources (qb_having block)))
-				(map (coalesceNil (qb_order block) '())
-					(lambda (order_item) (sql_type_order_item all_sources order_item)))
-				/* Bounds have no column scope. Compile frontend annotations only;
-				ordinary limits need no fresh SQL type/collation records. */
-				(sql_type_lower_annotations (qb_limit block)) (sql_type_lower_annotations (qb_offset block))
-				(sql_type_lower_annotations (qb_hidden block)) (sql_type_lower_annotations (qb_stages block))
-				(qassoc_set (qassoc_set (qassoc_set (qb_facts block) (quote comparison-declarations) declarations) (quote comparison-contracts) mutation_contracts) (quote result-types)
-					(coalesceNil (qassoc_get (qb_facts block) (quote result-types) nil)
-						(map_assoc (expand_query_block_fields sources (qb_fields block))
-							(lambda (rt_title rt_expr) (sql_type_result_descriptor all_sources rt_expr))))))))))
+			(define stage_replacement (sql_type_annotation_replacement all_sources (qb_stages block)))
+			(define typed_stages (if (nil? stage_replacement) (qb_stages block) (car stage_replacement)))
+			(begin
+				/* Compiling annotations can change an aggregate formula's internal
+				column identity. Use the existing stage-output interface owner to
+				propagate that change to every logical consumer before lowering. */
+				(define typed_block (make_query_block
+					(qb_schema block)
+					sources
+					/* Published outputs already carry canonical formulas and a declared
+					contract. Subsequent logical rewrites only need their remaining
+					compiler annotations removed, not another projection type walk. */
+					(if (not (nil? (qassoc_get (qb_facts block) (quote result-types) nil)))
+						(sql_type_lower_annotations all_sources (qb_fields block))
+						(map_assoc (qb_fields block)
+							(lambda (field_title field_expr) (sql_type_field_formula all_sources field_expr))))
+					(sql_type_formula all_sources (qb_where block))
+					(map (coalesceNil (qb_group block) '())
+						(lambda (group_expr) (sql_type_formula all_sources group_expr)))
+					(if (nil? (qb_having block)) nil (sql_type_formula all_sources (qb_having block)))
+					(map (coalesceNil (qb_order block) '())
+						(lambda (order_item) (sql_type_order_item all_sources order_item)))
+					/* Bounds have no column scope. Compile frontend annotations only;
+					ordinary limits need no fresh SQL type/collation records. */
+					(sql_type_lower_annotations '() (qb_limit block)) (sql_type_lower_annotations '() (qb_offset block))
+					(sql_type_lower_annotations all_sources (qb_hidden block)) typed_stages
+					(qassoc_set (qassoc_set (qassoc_set (qb_facts block) (quote comparison-declarations) declarations) (quote comparison-contracts) mutation_contracts) (quote result-types)
+						(coalesceNil (qassoc_get (qb_facts block) (quote result-types) nil)
+							(map_assoc (expand_query_block_fields sources (qb_fields block) '())
+								(lambda (rt_title rt_expr) (sql_type_result_descriptor all_sources rt_expr)))))))
+				(if (nil? stage_replacement) typed_block
+					(car (propagate_stage_output_aggregate_columns
+						typed_block (qb_stages block) typed_stages))))))))
 
 /* Rewrite only paths containing frontend expression contracts. nil means
 unchanged; a singleton holds the replacement, including a legitimate NULL.
 Retain annotation-free sources/stage graphs instead of cloning every node
 for frontends that have emitted no contracts. Quoted syntax stays opaque. */
+/* Annotation-free provenance is inert; do not resolve its eliminated aliases
+again merely because a saved query-block occurs in a stage fact. */
+(define sql_type_annotations_present? (lambda (node)
+	(match node
+		((symbol quote) _datum) false
+		(cons head tail) (or
+			(has? (list (quote sql_compile_expr) (quote sql_compile_column) (quote sql_type_expr)) head)
+			(sql_type_annotations_present? head)
+			(reduce tail (lambda (found item) (or found (sql_type_annotations_present? item))) false))
+		_ false)))
+
 (define sql_type_annotation_replacement (lambda (sources node)
 	(match node
+		/* Raw relational markers still belong to binding/decorrelation. A
+		nested bound query compiles against its own declarations and outer scope. */
+		((symbol inner_select) _query) nil
+		((quote inner_select) _query) nil
+		((symbol inner_select_exists) _query) nil
+		((quote inner_select_exists) _query) nil
+		((symbol inner_select_in) _probe _query) nil
+		((quote inner_select_in) _probe _query) nil
+		((symbol query-block) _schema _sources _fields _where _group _having _order _limit _offset _hidden _stages _facts)
+		(if (sql_type_annotations_present? node) (list (sql_type_query_block node sources)) nil)
 		((symbol sql_compile_column) _compiler _expression) (list (sql_type_formula sources node))
 		((symbol sql_type_expr) _formula _type _collation) (list (sql_type_formula sources node))
 		(cons (symbol sql_compile_expr) _arguments) (list (sql_type_formula sources node))
@@ -829,18 +857,22 @@ for frontends that have emitted no contracts. Quoted syntax stays opaque. */
 					(if (nil? rewritten_tail) tail (car rewritten_tail))))))
 		_ nil)))
 
-(define sql_type_lower_annotations (lambda (node)
-	(match (sql_type_annotation_replacement '() node)
+(define sql_type_lower_annotations (lambda (sources node)
+	(match (sql_type_annotation_replacement sources node)
 		'(formula) formula
 		_ node)))
 
 /* Entry point: annotate root expressions, then remove remaining expression contracts
 from nested logical inputs without inventing storage or planner operations. */
 (define sql_type_annotate_ir (lambda (ir)
-	(make_ir (ir_kind ir)
-		(if (query_block? (ir_root ir))
-			(sql_type_query_block (ir_root ir) '()) (sql_type_lower_annotations (ir_root ir)))
-		(sql_type_lower_annotations (ir_stages ir)) (ir_context_of ir) (ir_return ir))))
+	(begin
+		(define root (if (query_block? (ir_root ir))
+			(sql_type_query_block (ir_root ir) '())
+			(sql_type_lower_annotations '() (ir_root ir))))
+		(make_ir (ir_kind ir) root
+			(if (query_block? root) (qb_stages root)
+				(sql_type_lower_annotations '() (ir_stages ir)))
+			(ir_context_of ir) (ir_return ir)))))
 
 /* Output consumes the same expression triple as comparisons and operators.
 Only the external projection receives formatting; relational inputs, hidden
@@ -885,7 +917,7 @@ fields and ordering retain their executable formulas and declared contracts. */
 								info)))))
 					/* Keep each original expression next to its one resolved triple. The
 					pair is positional, so duplicate titles cannot select an earlier value. */
-					(define outputs (map_assoc (expand_query_block_fields sources (qb_fields block))
+					(define outputs (map_assoc (expand_query_block_fields sources (qb_fields block) '())
 						(lambda (_title expr) (list expr (expression_info expr)))))
 					(make_query_block (qb_schema block) sources
 						(if external_output
@@ -911,3 +943,25 @@ fields and ordering retain their executable formulas and declared contracts. */
 
 (define annotate_sql_outputs (lambda (query)
 	(sql_annotate_query_outputs query true)))
+
+/* ON DUPLICATE formulas are compiled before the query-plan builder. The
+   existing write-policy check has already run at each of the three callers.
+   VALUES is the existing incoming-row role, not a second catalog table. */
+(define sql_duplicate_update_value (lambda (database name value tx planning_session)
+	(begin
+		(define declarations (sql_relation_declarations database name tx))
+		(sql_guard_source_declarations database name declarations planning_session)
+		(define source (source_with_declarations (list name database name false nil nil) declarations))
+		(define target_entries (binding_scope_entries (list source) '() "duplicate-update"
+			(list '() '() "duplicate-update" planning_session) 0))
+		/* VALUES is a qualified incoming-row namespace, not a second FROM
+		source competing with ordinary target references. Its known directory
+		and SQL declarations come from the same selected target metadata. */
+		(define incoming (source_with_declarations (list "VALUES" nil nil false nil nil) declarations))
+		(define incoming_entries (list (list "VALUES" incoming
+			(binding_column_catalog (map (source_columns incoming) (lambda (column) (column "Field")))) true nil)))
+		(define scopes (if (equal?? name "VALUES") (list target_entries)
+			(list target_entries incoming_entries)))
+		(define bound (bind_query_expr scopes value "duplicate-update"
+			(list '() '() "duplicate-update" planning_session)))
+		(sql_type_formula (map (merge scopes) binding_entry_source) bound))))

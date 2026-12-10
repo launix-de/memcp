@@ -37,11 +37,11 @@ test_cases:
       - sql: CREATE TABLE ci_exact_calendar(id INT PRIMARY KEY)
       - sql: INSERT INTO ci_exact_calendar VALUES(0),(1)
       - scm: |
-          (createcolumn (table "memcp-tests" false "ci_exact_calendar" false)
+          (createcolumn (table "memcp-tests" false "ci_exact_calendar" false nil)
             "clock" "DATETIME" '() '() '("id")
             (lambda (id) (date_from_parts (+ 1788172496 id) 123456789 7)))
     scm: &exact_calendar_rows |
-      (sort (scan nil (table "memcp-tests" false "ci_exact_calendar" false)
+      (sort (scan nil (table "memcp-tests" false "ci_exact_calendar" false nil)
         '() '() '() (lambda () true) '("id" "clock")
         (lambda (rows id clock) (cons (list id (date_parts clock)) rows))
         '() (lambda (left right) (merge (list left right))))
@@ -49,7 +49,7 @@ test_cases:
     expect:
       result: [[0, [1788172496, 123456789, 7]], [1, [1788172497, 123456789, 7]]]
   - name: Persist both computed calendar values through the native codecs
-    scm: (rebuild (table "memcp-tests" false "ci_exact_calendar" false) true false)
+    scm: "(rebuild (table \"memcp-tests\" false \"ci_exact_calendar\" false nil) true false)"
   - name: Restart exact native computed values
     action: restart
   - name: Restored computed calendars retain seconds nanoseconds and zone
@@ -80,59 +80,55 @@ test_cases:
   - name: "Create the first canonical lookup cache"
     scm: |
       (createcolumn
-        (table "memcp-tests" false "lookup_cache_file" false)
+        (table "memcp-tests" false "lookup_cache_file" false nil)
         ".lookup:folder_stamp" "INT" '() '("temp" true)
         '("folder_id")
         (lambda (folder_id)
           (scan nil
-            (table "memcp-tests" false "lookup_cache_folder" false)
+            (table "memcp-tests" false "lookup_cache_folder" false nil)
             (list 369436175368192 (scan_boundary "equal" "id" 0 0 true true "" false)) (list folder_id)
             '("id") (lambda (id) (equal? id (outer 1 folder_id)))
             '("stamp") (lambda (acc stamp) stamp)
             0 (lambda (old value) value) false)))
-
   - name: "Create a fused lookup cache reading multiple source columns"
     scm: |
       (createcolumn
-        (table "memcp-tests" false "lookup_cache_file" false)
+        (table "memcp-tests" false "lookup_cache_file" false nil)
         ".lookup:folder_pair" "INT" '() '("temp" true)
         '("folder_id")
         (lambda (folder_id)
           (scan nil
-            (table "memcp-tests" false "lookup_cache_folder" false)
+            (table "memcp-tests" false "lookup_cache_folder" false nil)
             (list 369436175368192 (scan_boundary "equal" "id" 0 0 true true "" false)) (list folder_id)
             '("id") (lambda (id) (equal? id (outer 1 folder_id)))
             '("stamp" "label_code") (lambda (acc stamp label_code) (+ stamp label_code))
             0 (lambda (old value) value) false)))
-
   - name: "Create a lookup cache depending on another lookup cache"
     scm: |
       (createcolumn
-        (table "memcp-tests" false "lookup_cache_document" false)
+        (table "memcp-tests" false "lookup_cache_document" false nil)
         ".lookup:file_folder_stamp" "INT" '() '("temp" true)
         '("file_id")
         (lambda (file_id)
           (scan nil
-            (table "memcp-tests" false "lookup_cache_file" false)
+            (table "memcp-tests" false "lookup_cache_file" false nil)
             (list 369436175368192 (scan_boundary "equal" "id" 0 0 true true "" false)) (list file_id)
             '("id") (lambda (id) (equal? id (outer 1 file_id)))
             '(".lookup:folder_stamp") (lambda (acc folder_stamp) folder_stamp)
             0 (lambda (old value) value) false)))
-
   - name: "Create a nested cache from the fused lookup output"
     scm: |
       (createcolumn
-        (table "memcp-tests" false "lookup_cache_document" false)
+        (table "memcp-tests" false "lookup_cache_document" false nil)
         ".lookup:file_folder_pair" "INT" '() '("temp" true)
         '("file_id")
         (lambda (file_id)
           (scan nil
-            (table "memcp-tests" false "lookup_cache_file" false)
+            (table "memcp-tests" false "lookup_cache_file" false nil)
             (list 369436175368192 (scan_boundary "equal" "id" 0 0 true true "" false)) (list file_id)
             '("id") (lambda (id) (equal? id (outer 1 file_id)))
             '(".lookup:folder_pair") (lambda (acc folder_pair) folder_pair)
             0 (lambda (old value) value) false)))
-
   - name: "Nested lookup caches expose their initial values"
     sql: |
       SELECT id, `.lookup:file_folder_stamp` AS stamp,
@@ -302,11 +298,10 @@ test_cases:
       - sql: "CREATE TABLE filtered_prepare_values(id INT PRIMARY KEY, value INT)"
       - sql: "INSERT INTO filtered_prepare_values VALUES(1,10),(2,NULL),(3,30)"
     scm: |
-      (createcolumn (table "memcp-tests" false "filtered_prepare_values" false)
+      (createcolumn (table "memcp-tests" false "filtered_prepare_values" false nil)
         "prepared_value" "INT" '()
         (list "temp" true "filtercols" '("id") "filter" (lambda (id) (>= id 2)))
         '("value") (lambda (value) (* value 2)))
-
   - name: "Unprepared rows remain readable and cached NULL is a value"
     sql: "SELECT id,prepared_value FROM filtered_prepare_values ORDER BY id"
     expect:
@@ -315,11 +310,10 @@ test_cases:
 
   - name: "Another preparation filter addresses the same complete column"
     scm: |
-      (createcolumn (table "memcp-tests" false "filtered_prepare_values" false)
+      (createcolumn (table "memcp-tests" false "filtered_prepare_values" false nil)
         "prepared_value" "INT" '()
         (list "temp" true "filtercols" '("id") "filter" (lambda (id) (equal? id 1)))
         '("value") (lambda (value) (* value 2)))
-
   - name: "Prepared values observe source mutation"
     setup:
       - sql: "UPDATE filtered_prepare_values SET value=31 WHERE id=3"
@@ -328,7 +322,7 @@ test_cases:
 
   - name: "Filtered preparation still rejects implicit request state"
     scm: |
-      (createcolumn (table "memcp-tests" false "filtered_prepare_values" false)
+      (createcolumn (table "memcp-tests" false "filtered_prepare_values" false nil)
         "invalid_prepared_value" "INT" '() '("temp" true)
         '("value") (lambda (value) (session "request-only")))
     expect: {error: true}

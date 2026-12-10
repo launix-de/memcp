@@ -41,7 +41,7 @@ test_cases:
 
   - name: "Materialize rank column via createcolumn ORC"
     scm: |
-      (createcolumn (table "memcp-tests" false "orc_rank" false) "rank" "INT" '()
+      (createcolumn (table "memcp-tests" false "orc_rank" false nil) "rank" "INT" '()
         (list
           "sortcols"  '("score")
           "sortdirs"  (list false)
@@ -52,7 +52,6 @@ test_cases:
                             ($set (+ acc 1))
                             (+ acc 1)))
           "reduceinit" 0))
-
   - name: "rank values ordered by score ASC"
     sql: "SELECT id, rank FROM orc_rank ORDER BY score ASC"
     expect:
@@ -94,7 +93,7 @@ test_cases:
 
   - name: "Materialize running_total column via createcolumn ORC"
     scm: |
-      (createcolumn (table "memcp-tests" false "orc_sales" false) "running_total" "INT" '()
+      (createcolumn (table "memcp-tests" false "orc_sales" false nil) "running_total" "INT" '()
         (list
           "sortcols"  '("day")
           "sortdirs"  (list false)
@@ -105,7 +104,6 @@ test_cases:
                             ($set (+ acc amount))
                             (+ acc amount)))
           "reduceinit" 0))
-
   - name: "running_total values ordered by day"
     sql: "SELECT day, running_total FROM orc_sales ORDER BY day ASC"
     expect:

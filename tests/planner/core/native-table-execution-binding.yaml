@@ -1,0 +1,76 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+metadata:
+  version: '1.0'
+  description: Native table execution binding preserves explicit Original and quoted
+    data
+  isolated: true
+setup:
+- sql: DROP TABLE IF EXISTS table_abi_source
+- sql: DROP TABLE IF EXISTS table_abi_private
+- sql: CREATE TABLE table_abi_source(id INT PRIMARY KEY,value INT)
+- sql: INSERT INTO table_abi_source VALUES(1,7)
+test_cases:
+- name: Legacy symbol AST binds the executing Original exactly once
+  scm: (expression_equal? (sql_queryplan_bind_tx_calls (list (quote table) "memcp-tests"
+    false "table_abi_source" false)) (append (list (quote table) "memcp-tests" false
+    "table_abi_source" false) (quote tx)))
+  expect:
+    result: true
+- name: Native-valued table head retains operator identity while binding
+  scm: (begin (define code (list table "memcp-tests" false "table_abi_source" false))
+    (expression_equal? (sql_queryplan_bind_tx_calls code) (append code (quote tx))))
+  expect:
+    result: true
+- name: An explicit nil source context is never replaced by caller authority
+  scm: (begin (define code (append (list (quote table) "memcp-tests" false "table_abi_source"
+    false) nil)) (expression_equal? (sql_queryplan_bind_tx_calls code) code))
+  expect:
+    result: true
+- name: An existing actual Original operand is not duplicated
+  scm: (begin (define code (append (list (quote table) "memcp-tests" false "table_abi_source"
+    false) (quote tx))) (expression_equal? (sql_queryplan_bind_tx_calls code) code))
+  expect:
+    result: true
+- name: Quoted table syntax stays data
+  scm: (begin (define code (list (quote quote) (list (quote table) "memcp-tests" false
+    "table_abi_source" false))) (expression_equal? (sql_queryplan_bind_tx_calls code)
+    code))
+  expect:
+    result: true
+- name: The scan source keeps its own explicit absent context
+  scm: "(begin (define plan (compile_scan_plan (quote scan) nil (list (quote table)\
+    \ \"memcp-tests\" false \"table_abi_source\" false) (list) (list (quote lambda)\
+    \ (list) true)\n  (list) (list (quote lambda) (list (quote acc)) (quote acc))\
+    \ 0 (quote +) false)) (expression_equal? (nth plan 2) (append (list (quote table)\
+    \ \"memcp-tests\" false \"table_abi_source\" false) nil)))"
+  expect:
+    result: true
+- name: Raw native four-argument invocation remains refused
+  scm: '(try (lambda () (table "memcp-tests" false "table_abi_source" false) false)
+    (lambda (failure) (equal? (failure_value failure) "table expects 5 arguments:
+    database, database_ignorecase, name, name_ignorecase and native transaction")))'
+  expect:
+    result: true
+- name: Explicit absent context still returns the complete public row
+  scm: (equal? (scan_lookup nil (table "memcp-tests" false "table_abi_source" false
+    nil) (list 372734710317056 (scan_boundary "equal" "id" 0 0 true true "" false)
+    "value") (list 1)) 7)
+  expect:
+    result: true
+- name: Bound source uses the real private Original and releases it on rollback
+  scm: "(begin\n  (define actor (newsession)) (actor \"username\" \"root\")\n  (tx_begin_acid\
+    \ actor) (define actual_tx (actor \"__memcp_tx\"))\n  (define outcome (try (lambda\
+    \ () (begin\n    (createtable \"memcp-tests\" \"table_abi_private\"\n      (list\
+    \ (list \"column\" \"id\" \"int\" (list) (list))) (list) false actual_tx)\n  \
+    \  (define code (list (quote table) \"memcp-tests\" false \"table_abi_private\"\
+    \ false))\n    (define resolve (eval (list (quote lambda) (list (quote tx)) (sql_queryplan_bind_tx_calls\
+    \ code))))\n    (list true (and (not (nil? (resolve actual_tx)))\n      (equal?\
+    \ (map (show (resolve actual_tx) \"columns\" actual_tx) (lambda (column) (column\
+    \ \"Field\"))) (list \"id\"))))))\n    (lambda (failure) (list false failure))))\n\
+    \  (tx_rollback actor)\n  (if (car outcome)\n    (and (cadr outcome) (nil? (table\
+    \ \"memcp-tests\" false \"table_abi_private\" false nil)))\n    (error (cadr outcome))))"
+  expect:
+    result: true
+cleanup:
+- sql: DROP TABLE IF EXISTS table_abi_private
+- sql: DROP TABLE IF EXISTS table_abi_source

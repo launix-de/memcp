@@ -28,6 +28,7 @@ If missing, create a venv and install, e.g.:
   python3 -m venv .venv && . .venv/bin/activate && pip install -U requests PyYAML
 """
 
+import itertools
 import sys
 import os
 import threading
@@ -49,6 +50,7 @@ except Exception as e:
     print("Install with: pip install -U requests")
     sys.exit(2)
 
+from collections import Counter
 import json
 import hashlib
 import math
@@ -537,12 +539,14 @@ def revision_specific_scm(test_case: Dict[str, Any], spec_file: str) -> str:
     return matches[0]
 
 
-def table_abi_fixture_sources(spec_file: str, spec: Dict[str, Any]) -> Dict[str, str]:
-    """Use old SCM fixture source only when its exact lookup ABI is equivalent.
+def scm_abi_fixture_sources(spec_file: str, spec: Dict[str, Any]) -> Dict[str, str]:
+    """Use old SCM fixture source only when its exact call ABI is equivalent.
 
     A/B still uses the candidate's SQL, assertions, workload and timing policy.
     The old binary executes its own source, without a wrapper in measured code.
-    Unrelated source changes and folded lookups cannot match this migration.
+    Only neutral table flags/context, a literal cache domain with nil transaction,
+    and empty runtime input arguments may differ. All other source tokens must
+    match the historical fixture, including its SQL and measured work.
     """
     if PERF_AB_MODE != "record" or os.environ.get("PERF_FIXTURE_ROLE") != "A":
         return {}
@@ -566,45 +570,115 @@ def table_abi_fixture_sources(spec_file: str, spec: Dict[str, Any]) -> Dict[str,
             for item in value:
                 yield from sources(item)
 
-    def tokens(source, remove_markers=False):
-        # Strings/comments are indivisible: never rewrite their contents.
-        parts = [match.group() for match in re.finditer(
+    def tokens(source, table_flags=False, table_context=False,
+               cache_domain=False, cache_context=False, runtime_inputs=False):
+        # Strings/comments are indivisible. A migration never rewrites data.
+        matches = list(re.finditer(
             r'"(?:\\.|[^"\\])*"|;[^\n]*|/\*.*?\*/|[()\']|[^\s()\'";]+',
             source, re.DOTALL,
-        ) if not match.group().startswith((";", "/*"))]
-        if remove_markers:
-            ends, stack = {}, []
-            for i, part in enumerate(parts):
-                if part == "(":
-                    stack.append(i)
-                elif part == ")" and stack:
-                    ends[stack.pop()] = i + 1
+        ))
+        cursor = 0
+        for match in matches:
+            if source[cursor:match.start()].strip():
+                return ("invalid SCM", source)
+            cursor = match.end()
+        if source[cursor:].strip():
+            return ("invalid SCM", source)
+        parts = [match.group() for match in matches
+                 if not match.group().startswith((";", "/*"))]
+        if not any((table_flags, table_context, cache_domain, cache_context, runtime_inputs)):
+            return tuple(parts)
+        ends, stack, quoted = {}, [], set()
+        for i, part in enumerate(parts):
+            if part == "(":
+                literal = bool(stack and stack[-1][1]) or (i > 0 and parts[i - 1] == "'")
+                literal = literal or parts[i:i+2] == ["(", "quote"]
+                stack.append((i, literal))
+                if literal:
+                    quoted.add(i)
+            elif part == ")":
+                if not stack:
+                    return tuple(parts)
+                start, _ = stack.pop()
+                ends[start] = i + 1
+        if stack:
+            return tuple(parts)
 
-            def argument_end(i):
-                while i < len(parts) and parts[i] == "'":
-                    i += 1
-                return ends.get(i, i + 1)
+        def argument_end(i):
+            while i < len(parts) and parts[i] == "'":
+                i += 1
+            return ends.get(i, i + 1)
 
-            markers = set()
-            for i in range(len(parts) - 6):
-                head = 2 if parts[i:i+2] == ["(", "table"] else (
-                    4 if parts[i:i+4] == ["(", "list", "'", "table"] else 0)
-                if not head:
+        # A local binding, quoted reference or alias is not this API contract.
+        # In particular, the first lambda formal can look like a call head.
+        formals = set()
+        for i in ends:
+            if parts[i:i+3] == ["(", "lambda", "("]:
+                formals.update(range(i + 2, ends[i + 2]))
+        apis = {"cached_parse", "sql_execute_formula", "table"}
+        unshadowed = {api: all(
+            i not in formals and (
+                (i > 0 and parts[i - 1] == "(" and i - 1 not in quoted)
+                or (api == "table" and i >= 3
+                    and parts[i-3:i+1] == ["(", "list", "'", "table"] and i - 3 not in quoted)
+            ) for i, part in enumerate(parts) if part == api
+        ) for api in apis}
+        markers = set()
+        for i, end in ends.items():
+            if i in quoted:
+                continue
+            arguments, cursor = [], i + 2
+            while cursor < end - 1:
+                arguments.append(cursor)
+                cursor = argument_end(cursor)
+            if cursor != end - 1:
+                continue
+            head = parts[i + 1] if i + 1 < end - 1 else ""
+            if ((cache_domain or cache_context) and head == "cached_parse"
+                    and unshadowed[head] and len(arguments) == 10):
+                domain, tx = arguments[1], arguments[-1]
+                # This domain is used only by the transaction-owned cache map;
+                # a nonnil transaction or computed domain is not an inert arg.
+                if (parts[domain].startswith('"') and argument_end(domain) == domain + 1
+                        and parts[tx:end-1] == ["nil"]):
+                    if cache_domain:
+                        markers.add(domain)
+                    if cache_context:
+                        markers.add(tx)
+            if (runtime_inputs and head == "sql_execute_formula"
+                    and unshadowed[head] and len(arguments) == 6):
+                inputs = arguments[-1]
+                if parts[inputs:end-1] in (["'", "(", ")"], ["(", "quote", "(", ")", ")"]):
+                    markers.update(range(inputs, end - 1))
+            if not (table_flags or table_context) or not unshadowed["table"]:
+                continue
+            prefix = 2 if head == "table" else (
+                4 if parts[i:i+4] == ["(", "list", "'", "table"] else 0)
+            if prefix:
+                arguments, cursor = [], i + prefix
+                while cursor < end - 1:
+                    arguments.append(cursor)
+                    cursor = argument_end(cursor)
+                if cursor != end - 1 or len(arguments) not in (4, 5):
                     continue
-                database_flag = argument_end(i + head)
-                table_flag = argument_end(database_flag + 1)
-                if (table_flag + 1 < len(parts) and parts[database_flag] == "false"
-                        and parts[table_flag:table_flag+2] == ["false", ")"]):
-                    markers.update((database_flag, table_flag))
-            parts = [part for i, part in enumerate(parts) if i not in markers]
-        return tuple(parts)
+                if len(arguments) == 5:
+                    context = arguments[-1]
+                    if not table_context or parts[context:end-1] != ["nil"]:
+                        continue
+                    markers.add(context)
+                if table_flags and all(parts[arguments[j]:arguments[j]+1] == ["false"] for j in (1, 3)):
+                    markers.update((arguments[1], arguments[3]))
+        return tuple(part for i, part in enumerate(parts) if i not in markers)
 
     old_sources = {tokens(source): source for source in sources(old_spec)}
     result = {}
     for source in sources(spec):
-        before, after = tokens(source), tokens(source, True)
-        if before != after and after in old_sources:
-            result[source] = old_sources[after]
+        before = tokens(source)
+        for migrations in itertools.product((False, True), repeat=5):
+            after = tokens(source, *migrations)
+            if before != after and after in old_sources:
+                result[source] = old_sources[after]
+                break
     return result
 
 
@@ -843,7 +917,7 @@ class SQLTestRunner:
         self.log_times = log_times  # emit QUERY_TIME ns=... lines for A/B benchmarking
         self.fail_fast = fail_fast
         self.current_spec_file = None
-        self._table_abi_sources = {}
+        self._scm_abi_sources = {}
         self._config_loaded = False
         self.performance_calibration = performance_calibration or load_performance_scale()
         self._perf_round_setup_barrier = None
@@ -1060,7 +1134,7 @@ class SQLTestRunner:
                     if resp and resp.status_code == 200:
                         parts.append(f"[SQL] {step['sql'][:80]}\n       → {resp.text.strip()[:500]}")
                 elif "scm" in step:
-                    resp = requests.post(f"{self.base_url}/scm", data=self._table_abi_sources.get(step["scm"], step["scm"]).encode("utf-8"), headers=self.auth_header, timeout=5)
+                    resp = requests.post(f"{self.base_url}/scm", data=self._scm_abi_sources.get(step["scm"], step["scm"]).encode("utf-8"), headers=self.auth_header, timeout=5)
                     if resp and resp.status_code == 200:
                         parts.append(f"[SCM] {step['scm'][:80]}\n       → {resp.text.strip()[:500]}")
                 elif "psql" in step:
@@ -1224,6 +1298,11 @@ class SQLTestRunner:
         if syntax_lower in ["postgres", "postgresql", "psql"]:
             return "postgresql"
         return syntax_lower
+
+    @staticmethod
+    def _operation_syntax(operation: Dict, inherited: Optional[str]) -> Optional[str]:
+        selected = operation.get("syntax")
+        return inherited if selected is None else selected
 
     def execute_sparql(self, database: str, query: str, auth_header: Optional[Dict[str, str]] = None, timeout: int = 10) -> Optional[requests.Response]:
         self._test_context.request_timed_out = False
@@ -1561,7 +1640,7 @@ class SQLTestRunner:
                         if resp.status_code != 200 or "Error" in resp.text:
                             return fail_setup("Setup SQL failed", sql_code, resp)
                 elif "scm" in step:
-                    scm = self._table_abi_sources.get(step["scm"], step["scm"])
+                    scm = self._scm_abi_sources.get(step["scm"], step["scm"])
                     if is_perf_test:
                         scm = scm.replace("{rows}", str(perf_rows)).replace("{database}", database)
                     url = f"{self.base_url}/scm"
@@ -1615,7 +1694,7 @@ class SQLTestRunner:
             scm_code = revision_specific_scm(
                 test_case, self.current_spec_file or "",
             )
-            scm_code = self._table_abi_sources.get(scm_code, scm_code)
+            scm_code = self._scm_abi_sources.get(scm_code, scm_code)
             if scm_code:
                 scm_code = scm_code.replace("{database}", database)
         except (OSError, ValueError, yaml.YAMLError) as exc:
@@ -1687,6 +1766,7 @@ class SQLTestRunner:
         # Multi-step test case: steps list with per-step session_id + optional background
         steps = test_case.get("steps")
         if steps:
+            active_syntax = self._operation_syntax(test_case, self.suite_syntax)
             self.before_case_operation(test_case, database)
             bg_results: list = []  # [(step_dict, response_or_exception)]
             bg_threads: list = []
@@ -1694,13 +1774,47 @@ class SQLTestRunner:
             def run_step_request(step):
                 """Execute a single step (sql or scm) and return the response."""
                 step_timeout = int(step.get("timeout", 30))
+                step_session_id = step.get("session_id")
+                if step_session_id is None:
+                    step_session_id = session_id
                 if "scm" in step:
                     url = f"{self.base_url}/scm"
-                    return requests.post(url, data=self._table_abi_sources.get(step["scm"], step["scm"]).encode("utf-8"), headers=self.auth_header, timeout=step_timeout)
+                    headers = self.auth_header
+                    if step_session_id:
+                        headers = {**headers, "X-Session-Id": step_session_id}
+                    return requests.post(url, data=self._scm_abi_sources.get(step["scm"], step["scm"]).encode("utf-8"), headers=headers, timeout=step_timeout)
                 else:
-                    return self.execute_sql(database, step["sql"],
-                                            session_id=step.get("session_id"),
+                    syntax = self._operation_syntax(step, active_syntax)
+                    return self.execute_sql(database, step["sql"], syntax=syntax,
+                                            session_id=step_session_id,
                                             timeout=step_timeout)
+
+            def validate_step_response(step, resp):
+                # Step assertions have the same contract as ordinary cases,
+                # including exact values, DML completions and error messages.
+                expect = step.get("expect", {})
+                if self._expect_interrupted_ok(expect):
+                    return True
+                query = step.get("sql") or step.get("scm", "")
+                label = "Background step" if step.get("background") else "Step"
+                if isinstance(resp, Exception):
+                    return self._record_fail(name, f"{label} '{query[:60]}' raised: {resp}",
+                                             query, None, expect, is_noncritical)
+                rows = self.parse_jsonl_response(resp) if resp is not None else None
+                valid = resp is not None and self.validate_expectation(step, resp, rows)
+                # Preserve the step-specific row-text assertions. Error text
+                # assertions are handled by the common validator above.
+                if valid and not expect.get("error") and ("contains" in expect or "not_contains" in expect):
+                    flat = " ".join(str(row) for row in rows)
+                    for key, required in (("contains", True), ("not_contains", False)):
+                        if key in expect:
+                            needles = expect[key] if isinstance(expect[key], list) else [expect[key]]
+                            if any((str(needle) in flat) != required for needle in needles):
+                                valid = False
+                if not valid:
+                    return self._record_fail(name, f"{label} '{query[:60]}' failed expectation",
+                                             query, resp, expect, is_noncritical)
+                return True
 
             def run_bg_step(step, out: list):
                 try:
@@ -1710,10 +1824,7 @@ class SQLTestRunner:
                     out.append((step, exc))
 
             for step in steps:
-                step_sql = step.get("sql") or step.get("scm", "")
-                step_sid = step.get("session_id")
                 step_timeout = int(step.get("timeout", 30))
-                step_expect = step.get("expect", {})
                 if step.get("wait_for_background"):
                     for thread in bg_threads:
                         thread.join(timeout=step_timeout)
@@ -1732,62 +1843,25 @@ class SQLTestRunner:
                     t.start()
                     bg_threads.append(t)
                 else:
-                    resp = run_step_request(step)
-                    if step_expect:
-                        if self._expect_interrupted_ok(step_expect):
-                            continue
-                        if step_expect.get("error"):
-                            if not is_error_response(resp):
-                                return self._record_fail(name, f"Step '{step_sql[:60]}' expected error but succeeded", step_sql, resp, step_expect, is_noncritical)
-                        else:
-                            if resp is None or resp.status_code != 200 or "Error" in resp.text:
-                                return self._record_fail(name, f"Step '{step_sql[:60]}' failed", step_sql, resp, step_expect, is_noncritical)
-                            rows = self.parse_jsonl_response(resp)
-                            if "rows" in step_expect and len(rows) != step_expect["rows"]:
-                                return self._record_fail(name, f"Step '{step_sql[:60]}' expected {step_expect['rows']} rows, got {len(rows)}", step_sql, resp, step_expect, is_noncritical)
-                            if "contains" in step_expect:
-                                flat = " ".join(str(r) for r in rows)
-                                for needle in (step_expect["contains"] if isinstance(step_expect["contains"], list) else [step_expect["contains"]]):
-                                    if str(needle) not in flat:
-                                        return self._record_fail(name, f"Step '{step_sql[:60]}' missing '{needle}' in result", step_sql, resp, step_expect, is_noncritical)
-                            if "not_contains" in step_expect:
-                                flat = " ".join(str(r) for r in rows)
-                                for needle in (step_expect["not_contains"] if isinstance(step_expect["not_contains"], list) else [step_expect["not_contains"]]):
-                                    if str(needle) in flat:
-                                        return self._record_fail(name, f"Step '{step_sql[:60]}' unexpectedly contained '{needle}' in result", step_sql, resp, step_expect, is_noncritical)
+                    try:
+                        resp = run_step_request(step)
+                    except Exception as exc:
+                        resp = exc
+                    if not validate_step_response(step, resp):
+                        return False
 
-            # Wait for background threads to finish
+            # A missing background response cannot establish that its
+            # assertions passed, even without an explicit synchronization step.
             for t in bg_threads:
                 t.join(timeout=60)
+            if any(t.is_alive() for t in bg_threads):
+                return self._record_fail(
+                    name, "Background step did not finish before completion timeout",
+                    "steps", None, None, is_noncritical,
+                )
             for step, resp in bg_results:
-                step_expect = step.get("expect", {})
-                step_sql = step.get("sql", "")
-                if isinstance(resp, Exception):
-                    if self._expect_interrupted_ok(step_expect):
-                        continue
-                    return self._record_fail(name, f"Background step '{step_sql[:60]}' raised: {resp}", step_sql, None, step_expect, is_noncritical)
-                if step_expect:
-                    if self._expect_interrupted_ok(step_expect):
-                        continue
-                    if step_expect.get("error"):
-                        if not is_error_response(resp):
-                            return self._record_fail(name, f"Background step '{step_sql[:60]}' expected error but succeeded", step_sql, resp, step_expect, is_noncritical)
-                    else:
-                        if resp is None or resp.status_code != 200 or "Error" in resp.text:
-                            return self._record_fail(name, f"Background step '{step_sql[:60]}' failed", step_sql, resp, step_expect, is_noncritical)
-                        rows = self.parse_jsonl_response(resp)
-                        if "rows" in step_expect and len(rows) != step_expect["rows"]:
-                            return self._record_fail(name, f"Background step '{step_sql[:60]}' expected {step_expect['rows']} rows, got {len(rows)}", step_sql, resp, step_expect, is_noncritical)
-                        if "contains" in step_expect:
-                            flat = " ".join(str(r) for r in rows)
-                            for needle in (step_expect["contains"] if isinstance(step_expect["contains"], list) else [step_expect["contains"]]):
-                                if str(needle) not in flat:
-                                    return self._record_fail(name, f"Background step '{step_sql[:60]}' missing '{needle}' in result", step_sql, resp, step_expect, is_noncritical)
-                        if "not_contains" in step_expect:
-                            flat = " ".join(str(r) for r in rows)
-                            for needle in (step_expect["not_contains"] if isinstance(step_expect["not_contains"], list) else [step_expect["not_contains"]]):
-                                if str(needle) in flat:
-                                    return self._record_fail(name, f"Background step '{step_sql[:60]}' unexpectedly contained '{needle}' in result", step_sql, resp, step_expect, is_noncritical)
+                if not validate_step_response(step, resp):
+                    return False
             self._record_success(name, is_noncritical)
             return True
 
@@ -2317,7 +2391,15 @@ class SQLTestRunner:
             if len(results) != expect["rows"]:
                 return False
 
-        if expect.get("data"):
+        if "unordered" in expect:
+            # This is an explicit complete multiset contract, never an inferred
+            # SQL ordering rule or a fallback after an ordered comparison fails.
+            if expect["unordered"] is not True or not isinstance(expect.get("data"), list):
+                return False
+            canonical_row = lambda row: json.dumps(row, sort_keys=True, ensure_ascii=False)
+            if Counter(map(canonical_row, expect["data"])) != Counter(map(canonical_row, results)):
+                return False
+        elif expect.get("data"):
             for i, row in enumerate(expect["data"]):
                 if i >= len(results):
                     return False
@@ -2385,7 +2467,7 @@ class SQLTestRunner:
                     print(f"    HTTP {resp.status_code}: {resp.text[:500]}")
                     return False
             elif "scm" in step:
-                scm_code = self._table_abi_sources.get(step["scm"], step["scm"])
+                scm_code = self._scm_abi_sources.get(step["scm"], step["scm"])
                 try:
                     url = f"{self.base_url}/scm"
                     with performance_server_gate():
@@ -2426,6 +2508,7 @@ class SQLTestRunner:
                     session_id: Optional[str] = None) -> bool:
         success = True
         for index, step in enumerate(cleanup_steps, start=1):
+            step_session_id = step.get("session_id", session_id)
             statement = step.get("sql", step.get("scm"))
             response = None
             reason = "Cleanup failed"
@@ -2434,13 +2517,13 @@ class SQLTestRunner:
                     if "sql" in step:
                         response = self.execute_sql(
                             database, statement, syntax=self.suite_syntax,
-                            session_id=session_id, timeout=int(step.get("timeout", 30)),
+                            session_id=step_session_id, timeout=int(step.get("timeout", 30)),
                         )
                     elif "scm" in step:
-                        statement = self._table_abi_sources.get(statement, statement)
+                        statement = self._scm_abi_sources.get(statement, statement)
                         headers = dict(self.auth_header)
-                        if session_id:
-                            headers["X-Session-Id"] = session_id
+                        if step_session_id:
+                            headers["X-Session-Id"] = step_session_id
                         response = requests.post(
                             f"{self.base_url}/scm", data=statement.encode("utf-8"), headers=headers,
                             timeout=int(step.get("timeout", 30)),
@@ -2509,7 +2592,7 @@ class SQLTestRunner:
             print(f"⏭️  Cluster suite: {spec_file} (use tools/replication_cluster_stress.py)")
             return True
         self.current_spec_file = spec_file
-        self._table_abi_sources = table_abi_fixture_sources(spec_file, spec)
+        self._scm_abi_sources = scm_abi_fixture_sources(spec_file, spec)
         self.suite_metadata = metadata
         self.suite_syntax = self._normalize_syntax(metadata.get("syntax"))
         self.current_suite_setup = spec.get('setup') or []
@@ -2523,7 +2606,7 @@ class SQLTestRunner:
             spec = yaml.safe_load(f)
 
         self.current_spec_file = spec_file
-        self._table_abi_sources = table_abi_fixture_sources(spec_file, spec)
+        self._scm_abi_sources = scm_abi_fixture_sources(spec_file, spec)
         metadata = spec.get('metadata', {})
         if suite_requires_cluster(metadata) and not self.cluster_mode:
             print(f"⏭️  Cluster suite: {spec_file} (use tools/replication_cluster_stress.py)")

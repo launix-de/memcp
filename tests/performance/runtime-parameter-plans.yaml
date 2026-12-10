@@ -1,5 +1,3 @@
-# Copyright (C) 2026 Carl-Philip Hänsch
-# SPDX-License-Identifier: GPL-3.0-or-later
 metadata:
   version: '1.0'
   isolated: true
@@ -7,17 +5,19 @@ metadata:
 setup:
 - sql: DROP TABLE IF EXISTS parameter_plan_current
 - sql: DROP TABLE IF EXISTS parameter_plan_driver
-- sql: CREATE TABLE parameter_plan_driver(object_name VARCHAR(100) COLLATE utf8mb4_bin,permission_name VARCHAR(100) COLLATE utf8mb4_bin,PRIMARY KEY(object_name,permission_name)) ENGINE=sloppy
-- sql: CREATE TABLE parameter_plan_current(object_name VARCHAR(100) COLLATE utf8mb4_bin,permission_name VARCHAR(100) COLLATE utf8mb4_bin,PRIMARY KEY(object_name,permission_name)) ENGINE=sloppy
+- sql: CREATE TABLE parameter_plan_driver(object_name VARCHAR(100) COLLATE utf8mb4_bin,permission_name VARCHAR(100) COLLATE
+    utf8mb4_bin,PRIMARY KEY(object_name,permission_name)) ENGINE=sloppy
+- sql: CREATE TABLE parameter_plan_current(object_name VARCHAR(100) COLLATE utf8mb4_bin,permission_name VARCHAR(100) COLLATE
+    utf8mb4_bin,PRIMARY KEY(object_name,permission_name)) ENGINE=sloppy
 - scm: |
     (begin
-      (insert (table "memcp-tests" false "parameter_plan_driver" false)
+      (insert (table "memcp-tests" false "parameter_plan_driver" false nil)
         '("object_name" "permission_name")
         (map (produceN 512) (lambda (index)
           (list (concat "O" (+ 1000000 (intdiv index 8)))
             (concat "P" (+ 100 (mod index 8)))))))
-      (rebuild (table "memcp-tests" false "parameter_plan_driver" false) true false)
-      (rebuild (table "memcp-tests" false "parameter_plan_current" false) true false))
+      (rebuild (table "memcp-tests" false "parameter_plan_driver" false nil) true false)
+      (rebuild (table "memcp-tests" false "parameter_plan_current" false nil) true false))
 test_cases:
 - name: Changing composite parameters preserve every complete ordered tuple
   performance_rows: 512
@@ -38,11 +38,11 @@ test_cases:
       (define verified (reduce (produceN 64) (lambda (count index) (begin
         (define answer (newsession))
         (sql_execute_formula session nil
-          (cached_parse cache (list parse_sql) "memcp-tests" query nil "root" session true)
+          (cached_parse cache "parameter-plan-runtime" (list parse_sql) "memcp-tests" query nil "root" session true nil)
           (lambda (row) (begin
             (if (answer "seen") (error "ordered query returned more than one row") true)
             (answer "seen" true)
-            (answer "row" row))) (lambda args true))
+            (answer "row" row))) (lambda args true) '())
         (define expected_name (concat "O" (+ 1000000 (intdiv index 8))))
         (define expected_permission (concat "P" (+ 100 (mod index 8))))
         (if (and (answer "seen") (expression_equal? (answer "row")
@@ -55,7 +55,8 @@ test_cases:
       (equal? verified 64))
   expect:
     rows: 1
-    result_contains: ['true']
+    result_contains:
+    - 'true'
 cleanup:
 - sql: DROP TABLE IF EXISTS parameter_plan_current
 - sql: DROP TABLE IF EXISTS parameter_plan_driver

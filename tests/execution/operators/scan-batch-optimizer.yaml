@@ -329,6 +329,61 @@ test_cases:
     expect:
       data: ["ok"]
 
+  - name: Literal LIKE inputs publish exact constant access data
+    scm: "(begin\n  (define callback (list 'lambda (list 'value)\n    (list 'strlike\
+      \ 'value (list 'quote \"%alpha%\") \"utf8mb4_general_ci\" \"\\\\\")))\n  (define\
+      \ program (compile_scan_access (list \"label\") callback))\n  (list (expression_equal?\
+      \ (nth program 2) (list 'quote (cadr (eval program))))))"
+    critical: true
+    max_time: 5
+    expect:
+      result:
+      - true
+  - name: Nested access constants retain NULL FALSE zero and quoted call-shaped data
+    scm: "(begin\n  (define payload (list 'error \"quoted data must not execute\"))\n\
+      \  (define value (list 'list nil false 0 (list 'quote payload)\n    (list 'list\
+      \ \"nested\" (list 'quote (list 7 nil)))))\n  (define program (scan_plan_values\
+      \ (list value)))\n  (define expected (list (list nil false 0 payload (list \"\
+      nested\" (list 7 nil)))))\n  (list (expression_equal? program (list 'quote expected))\n\
+      \    (expression_equal? (eval program) expected)))"
+    critical: true
+    max_time: 5
+    expect:
+      result:
+      - true
+      - true
+  - name: Session-bound access tuples remain executable binding programs
+    scm: "(begin\n  (define program (scan_plan_values (list (list 'list \"nested\" (list\
+      \ 'session \"word\")))))\n  (list (expression_equal? (car program) 'list)))"
+    critical: true
+    max_time: 5
+    expect:
+      result:
+      - true
+  - name: Opaque nested access bindings never execute during compilation
+    scm: "(begin\n  (define calls (newsession)) (calls \"reads\" 0)\n  (define effect\
+      \ (list 'begin (list calls \"reads\" 1) (list 'error \"binding executed\")))\n\
+      \  (define mapper (list 'compile_scan_computed_index effect (list 'quote (list\
+      \ \"label\"))))\n  (define program (scan_plan_values (list (list 'list mapper))))\n\
+      \  (list (expression_equal? (car program) 'list) (equal? (calls \"reads\") 0)))"
+    critical: true
+    max_time: 5
+    expect:
+      result:
+      - true
+      - true
+  - name: Constant LIKE escape inputs preserve exact runtime bytes
+    scm: "(begin\n  (define patterns (list \"%a!_b%\" \"%a!%b%\" \"%a!!b%\" \"%alpha%\"\
+      ))\n  (list (reduce patterns (lambda (valid pattern) (begin\n    (define callback\
+      \ (list 'lambda (list 'value)\n      (list 'strlike 'value (list 'quote pattern)\
+      \ \"utf8mb4_general_ci\" \"!\")))\n    (define program (compile_scan_access (list\
+      \ \"label\") callback))\n    (and valid (expression_equal? (nth program 2) (list\
+      \ 'quote (cadr (eval program))))))) true)))"
+    critical: true
+    max_time: 5
+    expect:
+      result:
+      - true
 cleanup:
   - sql: "DROP TABLE IF EXISTS sb_orders"
   - sql: "DROP TABLE IF EXISTS sb_customers"

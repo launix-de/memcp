@@ -32,12 +32,42 @@ derived SELECT before untangle_query sees the complete query. */
 			_ (error "view column aliases currently require one query block")))))
 
 (define sql_find_view (lambda (tx schema name)
-	(scan tx (table "system" false "views" false)
+	(scan tx (table "system" false "views" false tx)
 		(list 369436443803648 (scan_boundary "equal" "database" 0 0 true true "" false) (scan_boundary "equal" "name" 1 1 true true "" false)) (list schema name)
 		'() (lambda () true)
 		'("dialect" "sql" "ir")
 		(lambda (acc dialect sql ir) (list dialect sql ir))
 		nil (lambda (a b) (coalesceNil b a)))))
+
+(define sql_restore_view_sources (lambda (node) (match node
+	((symbol quote) _datum) node
+	((symbol query-block) database sources fields condition grouping having ordering limit offset hidden stages facts)
+	(make_query_block database
+		(map sources (lambda (source) (match source
+			'(alias schema relation outer join)
+			(list alias schema (sql_restore_view_sources relation) outer (sql_restore_view_sources join) nil)
+			'(alias schema relation outer join _declarations)
+			(list alias schema (sql_restore_view_sources relation) outer (sql_restore_view_sources join) nil)
+			_ (error "invalid stored view source declaration"))))
+		(sql_restore_view_sources fields) (sql_restore_view_sources condition)
+		(sql_restore_view_sources grouping) (sql_restore_view_sources having)
+		(sql_restore_view_sources ordering) limit offset
+		(sql_restore_view_sources hidden) (sql_restore_view_sources stages) (sql_restore_view_sources facts))
+	(cons head tail) (cons (sql_restore_view_sources head) (map tail sql_restore_view_sources))
+	_ node)))
+
+/* An expanded source consumes the logical view name as well as its body.
+The runtime guard repeats the same base-first selection using the executing
+original. It compares declaration data, never executes or decodes a view. */
+(define sql_view_binding_matches? (lambda (database name tx expected)
+	(begin
+		(schema_read tx database)
+		(if (nil? (table database false name false tx))
+			(begin
+				(schema_read tx "system")
+				(define actual (sql_find_view tx database name))
+				(if (nil? actual) false (expression_equal? actual expected)))
+			false))))
 
 (define sql_expand_views (lambda (query policy tx) (begin
 	(define expand_node (lambda (node stack)
@@ -47,30 +77,34 @@ derived SELECT before untangle_query sees the complete query. */
 				query_schema
 				(map sources (lambda (source)
 					(match source
-						'(alias source_schema relation outer join_condition)
+						'(alias source_schema relation outer join_condition declarations)
 						(begin
 							(define catalog_view (if (string? relation) (sql_catalog_view source_schema relation) nil))
-							(define expanded_relation
-								(if (not (nil? catalog_view)) catalog_view (string? relation)
+							(define expanded
+								(if (not (nil? catalog_view)) (list catalog_view declarations) (string? relation)
 									(begin
 										(if policy (policy source_schema relation false) true)
-										(if (table source_schema false relation false)
-											relation
+										(if (table source_schema false relation false tx)
+											(list relation declarations)
 											(begin
 												(define view (sql_find_view tx source_schema relation))
 												(if (nil? view)
-													relation
+													(list relation declarations)
 													(begin
 														(define key (concat source_schema "." relation))
 														(if (contains? stack key)
-															(error (concat "circular view reference: " key))
-															true)
+															(error (concat "circular view reference: " key)) true)
 														(define stored_ir (nth view 2))
 														(if (nil? stored_ir)
 															(error (concat "view " key " has no parsed IR"))
-															(expand_node (restore_storage_code (json_decode_scmer stored_ir)) (cons key stack))))))))
-									(expand_node relation stack)))
-							(list alias source_schema expanded_relation outer (expand_node join_condition stack)))
+															(list
+																(expand_node (sql_restore_view_sources (restore_storage_code (json_decode_scmer stored_ir))) (cons key stack))
+																(sql_source_view_metadata declarations
+																	(merge (list
+																		(if (nil? declarations) '() (coalesceNil (declarations "view-bindings") '()))
+																		(list (list source_schema relation view))))))))))))
+									(list (expand_node relation stack) declarations)))
+							(list alias source_schema (car expanded) outer (expand_node join_condition stack) (cadr expanded)))
 						_ (error "invalid query source while expanding views"))))
 				(expand_node fields stack)
 				(expand_node condition stack)
@@ -98,7 +132,7 @@ derived SELECT before untangle_query sees the complete query. */
 	(schema_read tx "system")
 	(schema_write tx schema)
 	(define serialized_ir (json_encode ir))
-	(define existing (scan tx (table "system" false "views" false)
+	(define existing (scan tx (table "system" false "views" false tx)
 		(list 369436443803648 (scan_boundary "equal" "database" 0 0 true true "" false) (scan_boundary "equal" "name" 1 1 true true "" false)) (list schema name)
 		'() (lambda () true)
 		'() (lambda (acc) (+ acc 1)) 0 +))
@@ -106,7 +140,7 @@ derived SELECT before untangle_query sees the complete query. */
 		(if (> existing 0)
 			(match mode
 				"replace"
-				(scan tx (table "system" false "views" false)
+				(scan tx (table "system" false "views" false tx)
 					(list 369436443803648 (scan_boundary "equal" "database" 0 0 true true "" false) (scan_boundary "equal" "name" 1 1 true true "" false)) (list schema name)
 					'() (lambda () true)
 					'("$update")
@@ -116,7 +150,7 @@ derived SELECT before untangle_query sees the complete query. */
 					0 +)
 				"ignore" 0
 				_ (error (concat "view " schema "." name " already exists")))
-			(insert (table "system" false "views" false)
+			(insert (table "system" false "views" false tx)
 				'("database" "name" "dialect" "sql" "ir")
 				(list (list schema name dialect sql serialized_ir)) '() nil false nil tx)))
 
@@ -125,7 +159,7 @@ derived SELECT before untangle_query sees the complete query. */
 (define drop_sql_view (lambda (tx schema name if_exists) (begin
 	(schema_read tx "system")
 	(schema_write tx schema)
-	(define removed (scan tx (table "system" false "views" false)
+	(define removed (scan tx (table "system" false "views" false tx)
 		(list 369436443803648 (scan_boundary "equal" "database" 0 0 true true "" false) (scan_boundary "equal" "name" 1 1 true true "" false)) (list schema name)
 		'() (lambda () true)
 		'("$update")
@@ -148,7 +182,7 @@ catalog contract; their callers own any frontend metadata cleanup. */
 The catalog is optional when the t-sql module has not been loaded. Deletions
 use native autocommit so their WAL is durable before a new namespace appears. */
 (define sql_remove_database_type_aliases (lambda (schema) (begin
-	(define aliases (table "system" false "tsql_types" false))
+	(define aliases (table "system" false "tsql_types" false nil))
 	(if aliases
 		(scan nil aliases
 			(list 369436175368192 (scan_boundary "equal" "database" 0 0 true true "" false)) (list schema)
@@ -172,13 +206,13 @@ metadata. */
 		(define dropped (dropdatabase schema if_exists))
 		(if dropped (begin
 			(sql_remove_database_type_aliases schema)
-			(scan tx (table "system" false "access" false)
+			(scan tx (table "system" false "access" false tx)
 				(list 369436175368192 (scan_boundary "equal" "database" 0 0 true true "" false)) (list schema)
 				'() (lambda () true)
 				'("$update")
 				(lambda (acc $update) (begin ($update) (+ acc 1)))
 				0 +)
-			(define removed_views (scan tx (table "system" false "views" false)
+			(define removed_views (scan tx (table "system" false "views" false tx)
 				(list 369436175368192 (scan_boundary "equal" "database" 0 0 true true "" false)) (list schema)
 				'() (lambda () true)
 				'("$update")

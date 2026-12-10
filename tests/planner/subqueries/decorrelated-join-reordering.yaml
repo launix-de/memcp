@@ -212,3 +212,225 @@ test_cases:
         - ".prejoin:"
         - "(sort rows"
         - "(slice sorted"
+
+  - name: 'mysql: Scalar order retains nullable lookup rows'
+    syntax: mysql
+    sql: SELECT d.id,(SELECT s.allowed FROM djr_site s WHERE s.id=d.site_id) AS allowed FROM djr_document d JOIN djr_tenant
+      t ON t.id=d.tenant_id ORDER BY CASE WHEN (SELECT s.allowed FROM djr_site s WHERE s.id=d.site_id) IS NULL THEN
+      0 ELSE 1 END,allowed,d.id
+    expect:
+      rows: 4
+      data:
+      - id: 3
+        allowed: null
+      - id: 4
+        allowed: null
+      - id: 2
+        allowed: 0
+      - id: 1
+        allowed: 1
+  - name: 'mysql: Order of a scalar aggregate retains both caller dependencies'
+    syntax: mysql
+    sql: SELECT d.id,(SELECT SUM(a.principal_id) FROM djr_assignment a WHERE a.site_id=d.site_id AND a.principal_id>t.id)
+      AS score FROM djr_document d JOIN djr_tenant t ON t.id=d.tenant_id ORDER BY CASE WHEN (SELECT SUM(a.principal_id)
+      FROM djr_assignment a WHERE a.site_id=d.site_id AND a.principal_id>t.id) IS NULL THEN 0 ELSE 1 END,score,d.id
+    expect:
+      rows: 4
+      data:
+      - id: 3
+        score: null
+      - id: 4
+        score: null
+      - id: 1
+        score: 7
+      - id: 2
+        score: 8
+  - name: 'mysql: Ordering does not hide a scalar cardinality error'
+    syntax: mysql
+    sql: SELECT d.id,(SELECT s.allowed FROM djr_site s WHERE s.allowed>=0) AS allowed FROM djr_document d ORDER BY
+      allowed
+    expect:
+      error: true
+  - name: 'psql: Scalar order retains nullable lookup rows'
+    syntax: psql
+    sql: SELECT d.id,(SELECT s.allowed FROM djr_site s WHERE s.id=d.site_id) AS allowed FROM djr_document d JOIN djr_tenant
+      t ON t.id=d.tenant_id ORDER BY CASE WHEN (SELECT s.allowed FROM djr_site s WHERE s.id=d.site_id) IS NULL THEN
+      0 ELSE 1 END,allowed,d.id
+    expect:
+      rows: 4
+      data:
+      - id: 3
+        allowed: null
+      - id: 4
+        allowed: null
+      - id: 2
+        allowed: 0
+      - id: 1
+        allowed: 1
+  - name: 'psql: Order of a scalar aggregate retains both caller dependencies'
+    syntax: psql
+    sql: SELECT d.id,(SELECT SUM(a.principal_id) FROM djr_assignment a WHERE a.site_id=d.site_id AND a.principal_id>t.id)
+      AS score FROM djr_document d JOIN djr_tenant t ON t.id=d.tenant_id ORDER BY CASE WHEN (SELECT SUM(a.principal_id)
+      FROM djr_assignment a WHERE a.site_id=d.site_id AND a.principal_id>t.id) IS NULL THEN 0 ELSE 1 END,score,d.id
+    expect:
+      rows: 4
+      data:
+      - id: 3
+        score: null
+      - id: 4
+        score: null
+      - id: 1
+        score: 7
+      - id: 2
+        score: 8
+  - name: 'psql: Ordering does not hide a scalar cardinality error'
+    syntax: psql
+    sql: SELECT d.id,(SELECT s.allowed FROM djr_site s WHERE s.allowed>=0) AS allowed FROM djr_document d ORDER BY
+      allowed
+    expect:
+      error: true
+  - name: 'tsql: Scalar order retains nullable lookup rows'
+    syntax: tsql
+    sql: SELECT d.id,(SELECT s.allowed FROM djr_site s WHERE s.id=d.site_id) AS allowed FROM djr_document d JOIN djr_tenant
+      t ON t.id=d.tenant_id ORDER BY CASE WHEN (SELECT s.allowed FROM djr_site s WHERE s.id=d.site_id) IS NULL THEN
+      0 ELSE 1 END,allowed,d.id
+    expect:
+      rows: 4
+      data:
+      - id: 3
+        allowed: null
+      - id: 4
+        allowed: null
+      - id: 2
+        allowed: 0
+      - id: 1
+        allowed: 1
+  - name: 'tsql: Order of a scalar aggregate retains both caller dependencies'
+    syntax: tsql
+    sql: SELECT d.id,(SELECT SUM(a.principal_id) FROM djr_assignment a WHERE a.site_id=d.site_id AND a.principal_id>t.id)
+      AS score FROM djr_document d JOIN djr_tenant t ON t.id=d.tenant_id ORDER BY CASE WHEN (SELECT SUM(a.principal_id)
+      FROM djr_assignment a WHERE a.site_id=d.site_id AND a.principal_id>t.id) IS NULL THEN 0 ELSE 1 END,score,d.id
+    expect:
+      rows: 4
+      data:
+      - id: 3
+        score: null
+      - id: 4
+        score: null
+      - id: 1
+        score: 7
+      - id: 2
+        score: 8
+  - name: 'tsql: Ordering does not hide a scalar cardinality error'
+    syntax: tsql
+    sql: SELECT d.id,(SELECT s.allowed FROM djr_site s WHERE s.allowed>=0) AS allowed FROM djr_document d ORDER BY
+      allowed
+    expect:
+      error: true
+
+  - name: 'mysql: Scalar producer shadow cannot capture a prejoined caller'
+    syntax: mysql
+    sql: SELECT d.id,(SELECT d.allowed FROM djr_site d WHERE d.id=10) AS allowed FROM djr_document d JOIN djr_tenant
+      t ON t.id=d.tenant_id ORDER BY allowed,d.id
+    expect:
+      rows: 4
+      data:
+      - id: 1
+        allowed: 1
+      - id: 2
+        allowed: 1
+      - id: 3
+        allowed: 1
+      - id: 4
+        allowed: 1
+  - name: 'psql: Scalar producer shadow cannot capture a prejoined caller'
+    syntax: psql
+    sql: SELECT d.id,(SELECT d.allowed FROM djr_site d WHERE d.id=10) AS allowed FROM djr_document d JOIN djr_tenant
+      t ON t.id=d.tenant_id ORDER BY allowed,d.id
+    expect:
+      rows: 4
+      data:
+      - id: 1
+        allowed: 1
+      - id: 2
+        allowed: 1
+      - id: 3
+        allowed: 1
+      - id: 4
+        allowed: 1
+  - name: 'tsql: Scalar producer shadow cannot capture a prejoined caller'
+    syntax: tsql
+    sql: SELECT d.id,(SELECT d.allowed FROM djr_site d WHERE d.id=10) AS allowed FROM djr_document d JOIN djr_tenant
+      t ON t.id=d.tenant_id ORDER BY allowed,d.id
+    expect:
+      rows: 4
+      data:
+      - id: 1
+        allowed: 1
+      - id: 2
+        allowed: 1
+      - id: 3
+        allowed: 1
+      - id: 4
+        allowed: 1
+
+  - name: 'mysql: Ordered joined window keeps runtime limit 2 and offset 1'
+    syntax: mysql
+    sql: SELECT d.id,t.id AS tenant_id FROM djr_document d JOIN djr_tenant t ON t.id=d.tenant_id ORDER BY (d.id+t.id)
+      DESC LIMIT 2 OFFSET 1
+    expect:
+      rows: 2
+      data:
+      - id: 3
+        tenant_id: 2
+      - id: 2
+        tenant_id: 1
+  - name: 'mysql: Ordered joined window keeps runtime limit 1 and offset 0'
+    syntax: mysql
+    sql: SELECT d.id,t.id AS tenant_id FROM djr_document d JOIN djr_tenant t ON t.id=d.tenant_id ORDER BY (d.id+t.id)
+      DESC LIMIT 1 OFFSET 0
+    expect:
+      rows: 1
+      data:
+      - id: 4
+        tenant_id: 2
+  - name: 'psql: Ordered joined window keeps runtime limit 2 and offset 1'
+    syntax: psql
+    sql: SELECT d.id,t.id AS tenant_id FROM djr_document d JOIN djr_tenant t ON t.id=d.tenant_id ORDER BY (d.id+t.id)
+      DESC LIMIT 2 OFFSET 1
+    expect:
+      rows: 2
+      data:
+      - id: 3
+        tenant_id: 2
+      - id: 2
+        tenant_id: 1
+  - name: 'psql: Ordered joined window keeps runtime limit 1 and offset 0'
+    syntax: psql
+    sql: SELECT d.id,t.id AS tenant_id FROM djr_document d JOIN djr_tenant t ON t.id=d.tenant_id ORDER BY (d.id+t.id)
+      DESC LIMIT 1 OFFSET 0
+    expect:
+      rows: 1
+      data:
+      - id: 4
+        tenant_id: 2
+  - name: 'tsql: Ordered joined window keeps runtime limit 2 and offset 1'
+    syntax: tsql
+    sql: SELECT d.id,t.id AS tenant_id FROM djr_document d JOIN djr_tenant t ON t.id=d.tenant_id ORDER BY (d.id+t.id)
+      DESC OFFSET 1 ROWS FETCH NEXT 2 ROWS ONLY
+    expect:
+      rows: 2
+      data:
+      - id: 3
+        tenant_id: 2
+      - id: 2
+        tenant_id: 1
+  - name: 'tsql: Ordered joined window keeps runtime limit 1 and offset 0'
+    syntax: tsql
+    sql: SELECT d.id,t.id AS tenant_id FROM djr_document d JOIN djr_tenant t ON t.id=d.tenant_id ORDER BY (d.id+t.id)
+      DESC OFFSET 0 ROWS FETCH NEXT 1 ROWS ONLY
+    expect:
+      rows: 1
+      data:
+      - id: 4
+        tenant_id: 2

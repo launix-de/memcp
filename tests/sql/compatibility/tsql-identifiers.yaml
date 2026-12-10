@@ -341,7 +341,7 @@ test_cases:
     error: true
     contains: cross-database
 - name: Rejected foreign key qualifiers leave no native table
-  scm: (nil? (table "memcp-tests" false "tsql_qualified_bad_fk" false))
+  scm: "(nil? (table \"memcp-tests\" false \"tsql_qualified_bad_fk\" false nil))"
   expect:
     result: true
 - name: Brackets escape closing delimiters without changing the object identity

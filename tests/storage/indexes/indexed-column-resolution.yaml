@@ -156,10 +156,9 @@ setup:
       (begin
         (define cols (map (produceN 128) (lambda (i) (concat "column_" (+ i 1)))))
         (define vals (map (produceN 128) (lambda (i) (+ i 1))))
-        (insert (table "memcp-tests" false "resolver_values" false)
+        (insert (table "memcp-tests" false "resolver_values" false nil)
           (cons "id" cols)
           (list (cons 1 vals))))
-
 test_cases:
   - name: "Wide projection resolves columns within recipe budget"
     max_time: 2

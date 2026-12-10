@@ -593,14 +593,14 @@ test_cases:
   - name: Compiled derived wildcards preserve declaration callbacks and folded qualifiers
     scm: |
       (begin
-        (define sources (list (list "o" "memcp-tests" "nr_outer" false nil)))
+        (define sources (list (sql_capture_source_declarations (list "o" "memcp-tests" "nr_outer" false nil nil) nil nil false nil)))
         (define compiler (list (quote lambda) (list (quote info) (quote declaration))
           (list (quote sql_info) (list (quote sql_info_formula) (quote info)) "DECIMAL" nil)))
         (define star (list (quote sql_compile_column) compiler
           (list (quote get_column) "O" true "*" false)))
-        (define expanded (expand_query_block_fields sources (list "" star)))
+        (define expanded (expand_query_block_fields (map sources (lambda (source) (sql_capture_source_declarations source nil nil false nil))) (list "" star)))
         (define types (extract_assoc expanded (lambda (_title expression)
-          (sql_info_type (sql_expr_info sources expression)))))
+          (sql_info_type (sql_expr_info (map sources (lambda (source) (sql_capture_source_declarations source nil nil false nil))) expression)))))
         (if (and (star_expr? star) (equal? (count expanded) 8)
           (reduce types (lambda (valid type) (and valid (equal? type "DECIMAL"))) true)) true
           (error (concat "wildcard contract mismatch: " (serialize (list (star_expr? star) expanded types
@@ -609,10 +609,10 @@ test_cases:
   - name: Compiled derived wildcards retain exact qualifier contracts
     scm: |
       (begin
-        (define sources (list (list "o" "memcp-tests" "nr_outer" false nil)))
+        (define sources (list (sql_capture_source_declarations (list "o" "memcp-tests" "nr_outer" false nil nil) nil nil false nil)))
         (define star (list (quote sql_compile_column) (lambda (info declaration) info)
           (list (quote get_column) "O" false "*" false)))
-        (empty_list? (expand_query_block_fields sources (list "" star))))
+        (empty_list? (expand_query_block_fields (map sources (lambda (source) (sql_capture_source_declarations source nil nil false nil))) (list "" star))))
     expect: {result: true}
   - name: 'T-SQL: Derived star exports its declared input columns'
     syntax: tsql
@@ -725,5 +725,189 @@ test_cases:
   - name: 'T-SQL: Unknown folded star remains an invalid source reference'
     syntax: tsql
     sql: SELECT MISSING.* FROM nr_inner i
+    expect:
+      error: true
+
+  - name: TSQL UNION wildcard uses a stored views declared output
+    syntax: tsql
+    sql: SELECT d.ID,d.inner_only FROM (SELECT i.* FROM nr_union_export i UNION ALL SELECT ID,inner_only FROM nr_inner)
+      d ORDER BY d.ID
+    expect:
+      rows: 4
+      data:
+      - ID: 10
+        inner_only: 201
+      - ID: 10
+        inner_only: 201
+      - ID: 20
+        inner_only: 202
+      - ID: 20
+        inner_only: 202
+    setup:
+    - sql: DROP VIEW IF EXISTS nr_union_export
+      syntax: mysql
+    - sql: CREATE VIEW nr_union_export AS SELECT ID,inner_only FROM nr_inner
+      syntax: mysql
+    cleanup:
+    - sql: DROP VIEW IF EXISTS nr_union_export
+      syntax: mysql
+  - name: TSQL UNION conversion uses declared numeric precedence
+    syntax: tsql
+    sql: SELECT d.value FROM (SELECT CAST('42' AS INT) AS value UNION ALL SELECT N'7' AS value) d ORDER BY d.value
+    expect:
+      rows: 2
+      data:
+      - value: 7
+      - value: 42
+  - name: TSQL nested UNION wildcard retains the declared first branch output
+    syntax: tsql
+    sql: SELECT d.ID FROM (SELECT i.* FROM (SELECT * FROM nr_outer UNION ALL SELECT * FROM nr_outer) i UNION ALL SELECT
+      * FROM nr_outer) d WHERE d.ID=2
+    expect:
+      rows: 3
+      data:
+      - ID: 2
+      - ID: 2
+      - ID: 2
+
+  - name: 'mysql: Derived wildcard retains its ordered declared columns'
+    syntax: mysql
+    sql: SELECT d.ID,d.inner_only,d.shared,d.label FROM (SELECT i.* FROM nr_inner i) d WHERE d.ID=10
+    expect:
+      rows: 1
+      data:
+      - ID: 10
+        inner_only: 201
+        shared: 2001
+        label: ten
+  - name: 'mysql: Nested wildcards retain the actual inner producer'
+    syntax: mysql
+    sql: SELECT d.ID,d.inner_only,d.label FROM (SELECT m.* FROM (SELECT i.* FROM nr_inner i) m) d WHERE d.ID=20
+    expect:
+      rows: 1
+      data:
+      - ID: 20
+        inner_only: 202
+        label: twenty
+  - name: 'mysql: Union wildcard retains both equal rows'
+    syntax: mysql
+    sql: SELECT d.ID,d.label FROM (SELECT i.* FROM nr_inner i UNION ALL SELECT j.* FROM nr_inner j) d WHERE d.ID=10
+    expect:
+      rows: 2
+      data:
+      - ID: 10
+        label: ten
+      - ID: 10
+        label: ten
+  - name: 'mysql: Derived wildcard alias shadowing keeps each lexical source'
+    syntax: mysql
+    sql: SELECT i.ID AS outer_id,d.ID AS inner_id,d.label FROM nr_outer i JOIN (SELECT i.* FROM nr_inner i) d ON d.ID=i.file_id
+      ORDER BY i.ID
+    expect:
+      rows: 2
+      data:
+      - outer_id: 1
+        inner_id: 10
+        label: ten
+      - outer_id: 2
+        inner_id: 20
+        label: twenty
+  - name: 'mysql: Absent wildcard qualifier cannot borrow the real source'
+    syntax: mysql
+    sql: SELECT absent_source.* FROM nr_inner i
+    expect:
+      error: true
+  - name: 'psql: Derived wildcard retains its ordered declared columns'
+    syntax: psql
+    sql: SELECT d.ID,d.inner_only,d.shared,d.label FROM (SELECT i.* FROM nr_inner i) d WHERE d.ID=10
+    expect:
+      rows: 1
+      data:
+      - ID: 10
+        inner_only: 201
+        shared: 2001
+        label: ten
+  - name: 'psql: Nested wildcards retain the actual inner producer'
+    syntax: psql
+    sql: SELECT d.ID,d.inner_only,d.label FROM (SELECT m.* FROM (SELECT i.* FROM nr_inner i) m) d WHERE d.ID=20
+    expect:
+      rows: 1
+      data:
+      - ID: 20
+        inner_only: 202
+        label: twenty
+  - name: 'psql: Union wildcard retains both equal rows'
+    syntax: psql
+    sql: SELECT d.ID,d.label FROM (SELECT i.* FROM nr_inner i UNION ALL SELECT j.* FROM nr_inner j) d WHERE d.ID=10
+    expect:
+      rows: 2
+      data:
+      - ID: 10
+        label: ten
+      - ID: 10
+        label: ten
+  - name: 'psql: Derived wildcard alias shadowing keeps each lexical source'
+    syntax: psql
+    sql: SELECT i.ID AS outer_id,d.ID AS inner_id,d.label FROM nr_outer i JOIN (SELECT i.* FROM nr_inner i) d ON d.ID=i.file_id
+      ORDER BY i.ID
+    expect:
+      rows: 2
+      data:
+      - outer_id: 1
+        inner_id: 10
+        label: ten
+      - outer_id: 2
+        inner_id: 20
+        label: twenty
+  - name: 'psql: Absent wildcard qualifier cannot borrow the real source'
+    syntax: psql
+    sql: SELECT absent_source.* FROM nr_inner i
+    expect:
+      error: true
+  - name: 'tsql: Derived wildcard retains its ordered declared columns'
+    syntax: tsql
+    sql: SELECT d.ID,d.inner_only,d.shared,d.label FROM (SELECT i.* FROM nr_inner i) d WHERE d.ID=10
+    expect:
+      rows: 1
+      data:
+      - ID: 10
+        inner_only: 201
+        shared: 2001
+        label: ten
+  - name: 'tsql: Nested wildcards retain the actual inner producer'
+    syntax: tsql
+    sql: SELECT d.ID,d.inner_only,d.label FROM (SELECT m.* FROM (SELECT i.* FROM nr_inner i) m) d WHERE d.ID=20
+    expect:
+      rows: 1
+      data:
+      - ID: 20
+        inner_only: 202
+        label: twenty
+  - name: 'tsql: Union wildcard retains both equal rows'
+    syntax: tsql
+    sql: SELECT d.ID,d.label FROM (SELECT i.* FROM nr_inner i UNION ALL SELECT j.* FROM nr_inner j) d WHERE d.ID=10
+    expect:
+      rows: 2
+      data:
+      - ID: 10
+        label: ten
+      - ID: 10
+        label: ten
+  - name: 'tsql: Derived wildcard alias shadowing keeps each lexical source'
+    syntax: tsql
+    sql: SELECT i.ID AS outer_id,d.ID AS inner_id,d.label FROM nr_outer i JOIN (SELECT i.* FROM nr_inner i) d ON d.ID=i.file_id
+      ORDER BY i.ID
+    expect:
+      rows: 2
+      data:
+      - outer_id: 1
+        inner_id: 10
+        label: ten
+      - outer_id: 2
+        inner_id: 20
+        label: twenty
+  - name: 'tsql: Absent wildcard qualifier cannot borrow the real source'
+    syntax: tsql
+    sql: SELECT absent_source.* FROM nr_inner i
     expect:
       error: true

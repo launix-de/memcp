@@ -82,7 +82,7 @@ from run_sql_tests import (  # noqa: E402
     publish_performance_scale,
     request_shared_supervisor_restart,
     revision_specific_scm,
-    table_abi_fixture_sources,
+    scm_abi_fixture_sources,
     resolve_timing_samples,
     resolve_warmup_runs,
     run_test_specs,
@@ -1414,6 +1414,26 @@ class ResponseExpectationContractTest(unittest.TestCase):
         return SQLTestRunner("http://unused").validate_expectation(
             {"expect": expect}, response, results)
 
+    def test_explicit_unordered_data_requires_the_complete_multiset(self) -> None:
+        wanted = [{"bucket": 0, "total": 807}, {"bucket": 1, "total": 20}]
+        expect = {"rows": 2, "data": wanted, "unordered": True}
+        self.assertTrue(self.matches(expect, list(reversed(wanted))))
+        self.assertFalse(self.matches({"rows": 2, "data": wanted}, list(reversed(wanted))))
+        for actual in (
+            wanted[:1], wanted + wanted[:1], [wanted[0], wanted[0]],
+            [{"bucket": 0, "total": 20}, {"bucket": 1, "total": 807}],
+            [{"bucket": 0}, wanted[1]],
+        ):
+            with self.subTest(actual=actual):
+                self.assertFalse(self.matches(expect, actual))
+        duplicate = {"data": [wanted[0], wanted[0]], "unordered": True}
+        self.assertTrue(self.matches(duplicate, [wanted[0], wanted[0]]))
+        self.assertFalse(self.matches(duplicate, [wanted[0]]))
+        for invalid in ({"unordered": True}, {"data": wanted, "unordered": "true"}):
+            self.assertFalse(self.matches(invalid, wanted))
+        self.assertFalse(self.matches({"data": [], "unordered": True}, wanted))
+        self.assertTrue(self.matches({"data": [], "unordered": True}, []))
+
     def test_affected_rows_compares_the_declared_count(self) -> None:
         for count in (0, 1, 7):
             with self.subTest(count=count):
@@ -1660,6 +1680,118 @@ class AtomicJSONObserverContractTest(unittest.TestCase):
             self.assertIsNotNone(error)
 
 
+class SCMFixtureABIContractTest(unittest.TestCase):
+    old_cache = '(cached_parse cache (list parse_sql) db query nil "root" session true nil)'
+    new_cache = '(cached_parse cache "sql" (list parse_sql) db query nil "root" session true nil)'
+    old_execute = '(sql_execute_formula session tx formula row fields)'
+    new_execute = "(sql_execute_formula session tx formula row fields '())"
+
+    def mapping(self, old, new):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "tests/performance/abi.yaml"
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps({"test_cases": [{"scm": old}]}))
+            spec = {"test_cases": [{"scm": new, "sql": "SELECT 1", "expect": {"result": 1},
+                                    "timing_samples": 11, "warmup": 0, "threshold_ms": 3000}]}
+            before = json.dumps(spec, sort_keys=True)
+            with mock.patch("run_sql_tests.PERF_AB_MODE", "record"), \
+                    mock.patch.dict(os.environ, {"MEMCP_TEST_WORKTREE": tmp, "PERF_FIXTURE_ROLE": "A"}):
+                result = scm_abi_fixture_sources(str(path), spec)
+            self.assertEqual(json.dumps(spec, sort_keys=True), before)
+            return result
+
+    def test_literal_cache_domain_keeps_actual_old_source(self):
+        for domain in ('"sql"', '"psql"', '"parameter-plan-runtime"'):
+            with self.subTest(domain=domain):
+                new = self.new_cache.replace('"sql"', domain)
+                self.assertEqual(self.mapping(self.old_cache, new), {new: self.old_cache})
+
+    def test_nil_cache_transaction_can_remain_implicit(self):
+        old = self.old_cache[:-5] + ')'
+        self.assertEqual(self.mapping(old, self.new_cache), {self.new_cache: old})
+        for tx in ('original', 'false', '(begin nil)'):
+            with self.subTest(tx=tx):
+                new = self.new_cache[:-5] + ' ' + tx + ')'
+                self.assertEqual(self.mapping(old, new), {})
+
+    def test_cache_domain_requires_one_literal_argument(self):
+        for domain in ('domain', 'nil', 'false', '(concat "s" "ql")', "'sql"):
+            with self.subTest(domain=domain):
+                self.assertEqual(self.mapping(self.old_cache, self.new_cache.replace('"sql"', domain)), {})
+
+    def test_only_empty_runtime_input_data_can_be_omitted(self):
+        for empty in ("'()", '(quote ())'):
+            new = self.new_execute.replace("'()", empty)
+            self.assertEqual(self.mapping(self.old_execute, new), {new: self.old_execute})
+        for inputs in ('nil', 'false', 'inputs', '(list)', "'(handle)", '(list handle)', '(begin (list))'):
+            with self.subTest(inputs=inputs):
+                self.assertEqual(self.mapping(self.old_execute, self.new_execute.replace("'()", inputs)), {})
+
+    def test_all_other_arguments_and_executable_work_remain_identical(self):
+        for old, new in ((self.old_cache, self.new_cache), (self.old_execute, self.new_execute)):
+            for changed in (new.replace('session', 'other'), '(begin ' + new + ' true)',
+                            new.replace('formula', '(compile formula)') if 'formula ' in new else new.replace('query', 'other_query')):
+                with self.subTest(changed=changed):
+                    self.assertEqual(self.mapping(old, changed), {})
+            self.assertEqual(self.mapping('(begin ' + old + ' 1)', '(begin ' + new + ' 2)'), {})
+
+    def test_shadowed_and_quoted_api_references_are_not_calls(self):
+        for old, new, api in ((self.old_cache, self.new_cache, 'cached_parse'),
+                              (self.old_execute, self.new_execute, 'sql_execute_formula')):
+            for prefix, suffix in (
+                ("'", ''), ('(quote ', ')'), ('(list \'', ')'),
+                ('(lambda (' + api + ') ', ')'),
+                ('(lambda (x ' + api + ') ', ')'),
+                ('(begin (define ' + api + ' other) ', ')'),
+                ('(begin (set ' + api + ' other) ', ')'),
+                ('(begin (define alias ' + api + ') ', ')'),
+                ('(begin (define datum \'(' + api + ')) ', ')'),
+            ):
+                with self.subTest(api=api, prefix=prefix):
+                    self.assertEqual(self.mapping(prefix + old + suffix, prefix + new + suffix), {})
+
+    def test_nested_migrations_compose_without_changing_sql_or_table_identity(self):
+        old = '(begin (insert (table db name) cols rows) ' + self.old_execute.replace('tx formula ', 'tx ' + self.old_cache + ' ') + ')'
+        new = '(begin (insert (table db false name false nil) cols rows) ' + self.new_execute.replace('tx formula ', 'tx ' + self.new_cache + ' ') + ')'
+        self.assertEqual(self.mapping(old, new), {new: old})
+        for changed in (new.replace('name false', 'other false'), new.replace('cols rows', 'cols other_rows'),
+                        new.replace('name false nil', 'name false original'), new.replace('query nil', 'different_sql nil')):
+            self.assertEqual(self.mapping(old, changed), {})
+
+    def test_table_context_and_flags_only_remove_literal_defaults(self):
+        old = '(table db name)'
+        for new in ('(table db false name false)', '(table db false name false nil)'):
+            self.assertEqual(self.mapping(old, new), {new: old})
+        current = '(table db false name false)'
+        new = '(table db false name false nil)'
+        self.assertEqual(self.mapping(current, new), {new: current})
+        for changed in ('(table db true name false nil)', '(table db false name true nil)',
+                        '(table db false name false tx)', '(table db false name false (begin nil))'):
+            self.assertEqual(self.mapping(old, changed), {})
+
+    def test_table_api_cannot_be_shadowed_or_quoted(self):
+        old, new = '(table db name)', '(table db false name false nil)'
+        for prefix, suffix in (("'", ''), ('(quote ', ')'), ('(lambda (table) ', ')'),
+                               ('(begin (define table other) ', ')')):
+            self.assertEqual(self.mapping(prefix + old + suffix, prefix + new + suffix), {})
+
+    def test_string_contents_comments_and_malformed_sources_cannot_fake_a_call(self):
+        for old, new in ((self.old_cache, self.new_cache), (self.old_execute, self.new_execute)):
+            self.assertEqual(self.mapping(json.dumps(old), json.dumps(new)), {})
+            self.assertEqual(self.mapping('; ' + new + '\n' + old, '/* ' + old + ' */\n' + new),
+                             {'/* ' + old + ' */\n' + new: '; ' + new + '\n' + old})
+            for prefix, suffix in (('(', ''), ('', ')'), ('', '"')):
+                self.assertEqual(self.mapping(prefix + old + suffix, prefix + new + suffix), {})
+
+    def test_missing_historical_fixture_and_nonbaseline_roles_are_unchanged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for mode, role in (('record', 'A'), ('record', 'B'), ('', 'A')):
+                with self.subTest(mode=mode, role=role), \
+                        mock.patch('run_sql_tests.PERF_AB_MODE', mode), \
+                        mock.patch.dict(os.environ, {'MEMCP_TEST_WORKTREE': tmp, 'PERF_FIXTURE_ROLE': role}):
+                    self.assertEqual(scm_abi_fixture_sources('tests/performance/missing.yaml', {'scm': self.new_cache}), {})
+
+
 class FailFastParallelContractTest(unittest.TestCase):
     def test_ab_record_uses_revision_specific_physical_scm(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1702,10 +1834,10 @@ class FailFastParallelContractTest(unittest.TestCase):
             fingerprint = performance_case_fingerprint(spec["test_cases"][0], spec["setup"])
             with mock.patch("run_sql_tests.PERF_AB_MODE", "record"), \
                     mock.patch.dict(os.environ, {"MEMCP_TEST_WORKTREE": tmp, "PERF_FIXTURE_ROLE": "A"}):
-                mapping = table_abi_fixture_sources(str(path), spec)
+                mapping = scm_abi_fixture_sources(str(path), spec)
                 self.assertEqual(mapping, {new: old, new_plan: old_plan})
                 runner = SQLTestRunner("http://localhost:1")
-                runner._table_abi_sources = mapping
+                runner._scm_abi_sources = mapping
                 response = SimpleNamespace(status_code=200, text="1")
                 with mock.patch("run_sql_tests.requests.post", return_value=response) as post:
                     self.assertTrue(runner.run_setup(spec["setup"], "memcp-tests"))
@@ -1714,7 +1846,7 @@ class FailFastParallelContractTest(unittest.TestCase):
                 # fixture source cannot borrow an older workload.
                 for changed in (new.replace('false', 'true', 1), new.replace('{rows}', '1'),
                                 json.dumps(new), '(unrelated_call)'):
-                    self.assertEqual(table_abi_fixture_sources(str(path), {"scm": changed}), {})
+                    self.assertEqual(scm_abi_fixture_sources(str(path), {"scm": changed}), {})
             self.assertEqual(json.dumps(spec, sort_keys=True), original)
             self.assertEqual(performance_case_fingerprint(spec["test_cases"][0], spec["setup"]), fingerprint)
 
@@ -1724,7 +1856,7 @@ class FailFastParallelContractTest(unittest.TestCase):
                     mock.patch("run_sql_tests.PERF_AB_MODE", mode), \
                     mock.patch.dict(os.environ, {"PERF_FIXTURE_ROLE": role}), \
                     mock.patch("run_sql_tests.yaml.safe_load") as load:
-                self.assertEqual(table_abi_fixture_sources("missing.yaml", {}), {})
+                self.assertEqual(scm_abi_fixture_sources("missing.yaml", {}), {})
                 load.assert_not_called()
 
     def test_normal_run_keeps_current_revision_physical_scm(self) -> None:
@@ -1954,6 +2086,23 @@ class SuiteIsolationContractTest(unittest.TestCase):
                 self.assertEqual(post.call_count, 2)
                 self.assertEqual(post.call_args.kwargs["data"], b'(settings "ScanDebugging" false)')
 
+    def test_failed_step_rolls_back_the_case_writer_not_the_step_reader(self) -> None:
+        runner = SQLTestRunner("http://localhost:1")
+        wrong = SimpleNamespace(status_code=200, text='{"total": 0}', headers={})
+        ok = SimpleNamespace(status_code=200, text='0', headers={})
+        with mock.patch.object(runner, "execute_sql", side_effect=[wrong, ok]) as sql:
+            self.assertFalse(runner.run_test_case({
+                "name": "failed grouped read", "session_id": "case-writer",
+                "steps": [{"sql": "SELECT SUM(amount) AS total FROM rows",
+                           "session_id": "step-reader",
+                           "expect": {"rows": 1, "data": [{"total": 807}]} }],
+                "cleanup": [{"sql": "ROLLBACK"}],
+            }, "memcp-tests"))
+        self.assertEqual(sql.call_count, 2)
+        self.assertEqual(sql.call_args_list[0].kwargs["session_id"], "step-reader")
+        self.assertEqual(sql.call_args_list[1].args[1], "ROLLBACK")
+        self.assertEqual(sql.call_args_list[1].kwargs["session_id"], "case-writer")
+
     def test_case_cleanup_runs_after_partial_setup(self) -> None:
         runner = SQLTestRunner("http://localhost:1")
         failed = SimpleNamespace(status_code=500, text="SCM Error: setup", headers={})
@@ -1989,6 +2138,22 @@ class SuiteIsolationContractTest(unittest.TestCase):
         self.assertFalse(result)
         self.assertEqual(runner.failed_critical, 1)
         self.assertEqual(post.call_count, 3)
+
+    def test_cleanup_resolves_each_sql_and_scm_operation_session(self) -> None:
+        for declaration, expected in (({}, "case-writer"),
+                                      ({"session_id": "other-writer"}, "other-writer"),
+                                      ({"session_id": ""}, "")):
+            with self.subTest(declaration=declaration):
+                runner = SQLTestRunner("http://localhost:1")
+                ok = SimpleNamespace(status_code=200, text="true", headers={})
+                with mock.patch.object(runner, "execute_sql", return_value=ok) as sql, \
+                        mock.patch("run_sql_tests.requests.post", return_value=ok) as scm:
+                    self.assertTrue(runner.run_cleanup([
+                        {"sql": "ROLLBACK", **declaration},
+                        {"scm": '(session "key" nil)', **declaration},
+                    ], "memcp-tests", session_id="case-writer"))
+                self.assertEqual(sql.call_args.kwargs["session_id"], expected)
+                self.assertEqual(scm.call_args.kwargs["headers"].get("X-Session-Id", ""), expected)
 
     def test_cleanup_keeps_sql_and_scm_session_bindings(self) -> None:
         runner = SQLTestRunner("http://localhost:1")
@@ -3316,6 +3481,135 @@ class ClusterSuiteSelectionContractTest(unittest.TestCase):
         self.assertTrue(suite_requires_cluster({"cluster": {"nodes": 3}}))
         with self.assertRaises(ValueError):
             suite_requires_cluster({"cluster": "yes"})
+
+
+class StepResponseContractTest(unittest.TestCase):
+    def run_steps(self, steps, response, **case_options):
+        runner = SQLTestRunner("http://localhost:19991")
+        runner.suite_syntax = "tsql"
+        with mock.patch.object(runner, "ensure_database"), \
+                mock.patch.object(runner, "_record_fail", return_value=False), \
+                mock.patch("run_sql_tests.requests.post", return_value=response) as post, \
+                redirect_stdout(io.StringIO()):
+            result = runner.run_test_case({"steps": steps, **case_options}, "memcp-tests")
+        return result, post
+
+    @staticmethod
+    def response(text, status=200):
+        return SimpleNamespace(status_code=status, text=text, headers={})
+
+    def test_sql_steps_use_suite_case_and_step_dialect_precedence(self):
+        for case_options, step_options, route in (
+            ({}, {}, "tsql"),
+            ({"syntax": "psql"}, {}, "psql"),
+            ({"syntax": "psql"}, {"syntax": "mysql"}, "sql"),
+            ({"syntax": "mysql"}, {"syntax": "tsql"}, "tsql"),
+            ({"syntax": None}, {"syntax": None}, "tsql"),
+        ):
+            for background in (False, True):
+                with self.subTest(case=case_options, step=step_options, background=background):
+                    ok, post = self.run_steps([{
+                        "sql": "SELECT 1 AS value", "session_id": "step-session",
+                        "background": background, **step_options,
+                        "expect": {"rows": 1, "data": [{"value": 1}]},
+                    }], self.response('{"value":1}'), **case_options)
+                    self.assertTrue(ok)
+                    self.assertEqual(post.call_args.args[0], f"http://localhost:19991/{route}/memcp-tests")
+                    self.assertEqual(post.call_args.kwargs["headers"]["X-Session-Id"], "step-session")
+
+    def test_steps_inherit_case_session_and_preserve_explicit_override(self):
+        for operation, query in (("sql", "SELECT 1 AS value"), ("scm", "true")):
+            for background in (False, True):
+                for options, wanted in (({}, "case-session"),
+                                        ({"session_id": None}, "case-session"),
+                                        ({"session_id": "step-session"}, "step-session")):
+                    with self.subTest(operation=operation, background=background, options=options):
+                        ok, post = self.run_steps([{
+                            operation: query, "background": background, **options,
+                            "expect": {"rows": 1, "data": [{"value": 1}]},
+                        }], self.response('{"value":1}'), session_id="case-session")
+                        self.assertTrue(ok)
+                        self.assertEqual(post.call_args.kwargs["headers"]["X-Session-Id"], wanted)
+
+    def test_step_assertions_validate_values_and_protocol_completions(self):
+        cases = (
+            ({"rows": 1, "data": [{"value": 7}]}, '{"value":7}', True),
+            ({"rows": 1, "data": [{"value": 7}]}, '{"value":8}', False),
+            ({"result": True}, "true", True),
+            ({"result": True}, "false", False),
+            ({"result": True}, "1", False),
+            ({"affected_rows": 2}, '{"affected_rows":2}', True),
+            ({"affected_rows": 2}, '{"affected_rows":1}', False),
+            ({"result_contains": "wanted"}, '"other"', False),
+            ({"contains": ["wanted"], "not_contains": "other"}, '{"value":"wanted"}', True),
+            ({"contains": "wanted"}, '{"value":"other"}', False),
+            ({"not_contains": "other"}, '{"value":"other"}', False),
+        )
+        for background in (False, True):
+            for expect, text, wanted in cases:
+                with self.subTest(background=background, expect=expect, text=text):
+                    ok, _ = self.run_steps([{
+                        "scm": "true", "background": background, "expect": expect,
+                    }], self.response(text))
+                    self.assertEqual(ok, wanted)
+
+    def test_unasserted_errors_and_missing_responses_do_not_pass(self):
+        for background in (False, True):
+            for response in (None, self.response("Error: failed"), self.response("failed", 500)):
+                with self.subTest(background=background, response=response):
+                    ok, _ = self.run_steps([{"scm": "true", "background": background}], response)
+                    self.assertFalse(ok)
+
+    def test_expected_error_checks_message_and_requires_a_response(self):
+        expect = {"error": True, "contains": "wanted", "not_contains": "forbidden"}
+        for background in (False, True):
+            for response, wanted in (
+                (self.response("Error: wanted", 500), True),
+                (self.response("Error: other", 500), False),
+                (self.response("Error: wanted forbidden", 500), False),
+                (self.response("true"), False),
+                (None, False),
+            ):
+                with self.subTest(background=background, response=response):
+                    ok, _ = self.run_steps([{
+                        "scm": "true", "background": background, "expect": expect,
+                    }], response)
+                    self.assertEqual(ok, wanted)
+
+    def test_explicit_interrupted_step_retains_its_contract(self):
+        for background in (False, True):
+            with self.subTest(background=background):
+                ok, _ = self.run_steps([{
+                    "scm": "true", "background": background,
+                    "expect": {"interrupted_ok": True},
+                }], None)
+                self.assertTrue(ok)
+
+    def test_step_transport_exceptions_require_explicit_interruption(self):
+        for background in (False, True):
+            for interrupted in (False, True):
+                with self.subTest(background=background, interrupted=interrupted):
+                    runner = SQLTestRunner("http://localhost:19991")
+                    with mock.patch("run_sql_tests.requests.post", side_effect=requests.ConnectionError("lost reply")), \
+                            mock.patch.object(runner, "_record_fail", return_value=False), \
+                            redirect_stdout(io.StringIO()):
+                        self.assertEqual(runner.run_test_case({"steps": [{
+                            "scm": "true", "background": background,
+                            "expect": {"interrupted_ok": interrupted},
+                        }]}, "memcp-tests"), interrupted)
+
+    def test_background_worker_must_finish_even_without_explicit_wait(self):
+        runner = SQLTestRunner("http://localhost:19991")
+        worker = mock.Mock()
+        worker.is_alive.return_value = True
+        with mock.patch("run_sql_tests.threading.Thread", return_value=worker), \
+                mock.patch.object(runner, "_record_fail", return_value=False), \
+                redirect_stdout(io.StringIO()):
+            self.assertFalse(runner.run_test_case({"steps": [{
+                "sql": "SELECT 1", "background": True,
+            }]}, "memcp-tests"))
+        worker.join.assert_called_once_with(timeout=60)
+
 
 
 if __name__ == "__main__":

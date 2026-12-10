@@ -16,7 +16,7 @@ test_cases:
     sql: CREATE TABLE sr_date_ns (id INT PRIMARY KEY, stamp DATETIME)
   - name: Insert exact native fractional dates
     scm: |
-      (insert (table "memcp-tests" false "sr_date_ns" false) '("id" "stamp")
+      (insert (table "memcp-tests" false "sr_date_ns" false nil) '("id" "stamp")
         (list (list 1 (date_from_parts 1700000000 1 17))
           (list 2 (date_from_parts 1700000000 2 17))
           (list 3 (date_from_parts -1 999999999 2047))))
@@ -93,9 +93,8 @@ test_cases:
 
   - name: "Create persistent scalar computed column"
     scm: |
-      (createcolumn (table "memcp-tests" false "sr_data" false) "doubled" "INT" '() '()
+      (createcolumn (table "memcp-tests" false "sr_data" false nil) "doubled" "INT" '() '()
         '("amount") (lambda (amount) (* amount 2)))
-
   - name: "Baseline: scalar computed values are cached"
     sql: "SELECT id, doubled FROM sr_data ORDER BY id"
     expect:
@@ -162,7 +161,7 @@ test_cases:
     expect: *native_date_rows
   - name: Exact date parts remain native after restart
     scm: |
-      (scan nil (table "memcp-tests" false "sr_date_ns" false) '() '() '("id")
+      (scan nil (table "memcp-tests" false "sr_date_ns" false nil) '() '() '("id")
         (lambda (id) (equal? id 1)) '("stamp")
         (lambda (acc stamp)
           (if (equal? (date_parts stamp) '(1700000000 1 17))
@@ -295,11 +294,11 @@ test_cases:
     sql: CREATE TABLE sr_memory_dates (id INT, stamp DATETIME) ENGINE=memory
   - name: Insert complete native fractional MEMORY fixture
     scm: |
-      (insert (table "memcp-tests" false "sr_memory_dates" false) '("id" "stamp")
+      (insert (table "memcp-tests" false "sr_memory_dates" false nil) '("id" "stamp")
         (map (produceN 60000) (lambda (i)
           (list i (date_from_parts (+ 1700000000 i) (* 500 (mod i 2)) 17)))))
   - name: Rebuild native dates into compressed RAM without persistence
-    scm: (rebuild (table "memcp-tests" false "sr_memory_dates" false) true false)
+    scm: "(rebuild (table \"memcp-tests\" false \"sr_memory_dates\" false nil) true false)"
   - name: Fresh native dates remain compact before any serialization
     scm: (< (get_assoc (show "memcp-tests" "sr_memory_dates" true) "base_size_bytes") 60000)
     expect: {result: true}
@@ -310,7 +309,7 @@ test_cases:
       data: [{n: 60000, ids: 1799970000, first_stamp: '2023-11-14 22:13:20', last_stamp: '2023-11-15 14:53:19.0000005'}]
   - name: Compressed MEMORY values retain native zone and nanos
     scm: |
-      (scan nil (table "memcp-tests" false "sr_memory_dates" false) '() '() '("id")
+      (scan nil (table "memcp-tests" false "sr_memory_dates" false nil) '() '() '("id")
         (lambda (id) (equal? id 1)) '("stamp")
         (lambda (acc stamp)
           (if (equal? (date_parts stamp) '(1700000001 500 17))

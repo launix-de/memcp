@@ -65,7 +65,7 @@ setup:
       (begin
         (define rows (map (produceN 2000) (lambda (i)
           (list (+ i 1) (if (< i 1000) 10 20)))))
-        (insert (table "memcp-tests" false "trace_partition_document" false)
+        (insert (table "memcp-tests" false "trace_partition_document" false nil)
           '("id" "reference_id") rows)
         2000)
   - sql: |
@@ -112,22 +112,21 @@ setup:
             (if (equal? 0 (- i (* 2 (floor (/ i 2))))) 10 20)
             (+ 1 (- i (* 3 (floor (/ i 3)))))
             (+ i 1)))))
-        (insert (table "memcp-tests" false "trace_multi_owner" false)
+        (insert (table "memcp-tests" false "trace_multi_owner" false nil)
           '("id" "enabled") owners)
-        (insert (table "memcp-tests" false "trace_multi_document" false)
+        (insert (table "memcp-tests" false "trace_multi_document" false nil)
           '("id" "access_id" "tenant_id" "owner_id") documents)
         2400)
   - scm: |
       (begin
-        (rebuild (table "memcp-tests" false "trace_multi_document" false) true false)
-        (rebuild (table "memcp-tests" false "trace_multi_access" false) true false)
-        (rebuild (table "memcp-tests" false "trace_multi_tenant" false) true false))
-
+        (rebuild (table "memcp-tests" false "trace_multi_document" false nil) true false)
+        (rebuild (table "memcp-tests" false "trace_multi_access" false nil) true false)
+        (rebuild (table "memcp-tests" false "trace_multi_tenant" false nil) true false))
 test_cases:
   - name: "Aggregate partitioning compares the eligible bulk boolean carrier"
     scm: |
       (begin
-        (define domain (list "access" "memcp-tests" "trace_partition_access" false nil))
+        (define domain (sql_capture_source_declarations (list "access" "memcp-tests" "trace_partition_access" false nil nil) nil nil false nil))
         (and
           (not (aggregate_pushdown_cost_preferred? 2000 3 (list domain)))
           (aggregate_pushdown_cost_preferred? 2000 3 (list nil))
@@ -174,8 +173,8 @@ test_cases:
   - name: "FK metadata bounds partition groups when column NDV is unknown"
     scm: |
       (begin
-        (define driver (list "document" "memcp-tests"
-          "trace_partition_document" false nil))
+        (define driver (sql_capture_source_declarations (list "document" "memcp-tests"
+          "trace_partition_document" false nil nil) nil nil false nil))
         (define keys (list (list (quote get_column)
           "document" false "reference_id" false)))
         (and
@@ -189,8 +188,8 @@ test_cases:
   - name: "Only request-independent equalities become aggregate probe bindings"
     scm: |
       (begin
-        (define driver (list "document" "memcp-tests"
-          "trace_multi_document" false nil))
+        (define driver (sql_capture_source_declarations (list "document" "memcp-tests"
+          "trace_multi_document" false nil nil) nil nil false nil))
         (define tenant_col (list (quote get_column)
           "document" false "tenant_id" true))
         (and
@@ -253,8 +252,8 @@ test_cases:
   - name: "Independent FK bounds estimate a multidimensional partition"
     scm: |
       (begin
-        (define driver (list "document" "memcp-tests"
-          "trace_multi_document" false nil))
+        (define driver (sql_capture_source_declarations (list "document" "memcp-tests"
+          "trace_multi_document" false nil nil) nil nil false nil))
         (define columns '("access_id" "tenant_id"))
         (define keys (map columns (lambda (column)
           (list (quote get_column) "document" false column false))))

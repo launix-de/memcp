@@ -8,6 +8,10 @@ metadata:
   isolated: true
   description: Schema declarations persist through the relational system_schema catalog
 setup:
+  - sql: DROP TABLE IF EXISTS cat_allocator_epoch
+  - sql: CREATE TABLE cat_allocator_epoch(id BIGINT AUTO_INCREMENT PRIMARY KEY, payload INT)
+  - sql: INSERT INTO cat_allocator_epoch VALUES(10000,-1)
+  - scm: '(rebuild (table "memcp-tests" false "cat_allocator_epoch" false nil) true false)'
   - sql: DROP TABLE IF EXISTS cat_physical_checkpoint
   - sql: DROP VIEW IF EXISTS cat_tx_view
   - sql: DROP TABLE IF EXISTS cat_aggregate_owner
@@ -24,6 +28,23 @@ setup:
   - sql: CREATE TABLE cat_tx_progress (id INT PRIMARY KEY, value INT)
   - sql: INSERT INTO cat_tx_progress VALUES (1, 10)
 test_cases:
+  - name: Row allocator checkpoint preserves the SQL declaration revision
+    scm: |
+      (begin
+        (schema_read nil "memcp-tests")
+        (define before (schema_version "memcp-tests"))
+        (define target (table "memcp-tests" false "cat_allocator_epoch" false nil))
+        (insert target (list "payload") (list (list 7)))
+        (rebuild target true false)
+        (expression_equal? before (schema_version "memcp-tests")))
+    expect: {result: true}
+  - name: Allocator checkpoint retains all explicit and generated rows
+    sql: SELECT id,payload FROM cat_allocator_epoch ORDER BY id
+    expect:
+      rows: 2
+      data: [{id: 10000, payload: -1}, {id: 10001, payload: 7}]
+  - name: Release the allocator declaration fixture
+    sql: DROP TABLE cat_allocator_epoch
   - name: Create a relation for rename publication
     sql: CREATE TABLE sc_rename_old (id INT PRIMARY KEY, label TEXT DEFAULT 'kept')
   - name: Populate the relation before rename
@@ -31,12 +52,7 @@ test_cases:
   - name: Rename publishes the complete new declaration
     sql: RENAME TABLE sc_rename_old TO sc_rename_new
   - name: Catalog joins see the renamed table with all its columns
-    sql: >-
-      SELECT t.name AS table_name, c.ordinal, c.name AS column_name
-      FROM system_schema.tables t JOIN system_schema.columns c
-      ON c.schema_name = t.schema_name AND c.table_name = t.name
-      WHERE t.schema_name = 'memcp-tests' AND t.name IN ('sc_rename_old', 'sc_rename_new')
-      ORDER BY c.ordinal
+    sql: "SELECT t.visible_name AS table_name, c.ordinal, c.visible_name AS column_name FROM system_schema.tables t JOIN system_schema.columns c ON c.schema_name = t.schema_name AND c.table_name = t.storage_name WHERE t.schema_name = 'memcp-tests' AND t.visible_name IN ('sc_rename_old', 'sc_rename_new') ORDER BY c.ordinal"
     expect:
       rows: 2
       data:
@@ -73,9 +89,7 @@ test_cases:
     sql: INSERT INTO sc_child VALUES (1, 1, 'one'), (2, 2, 'two')
 
   - name: The catalog lists the tables of this database
-    sql: >-
-      SELECT name, persistency_mode, comment FROM system_schema.tables
-      WHERE schema_name = 'memcp-tests' AND name IN ('sc_parent', 'sc_child', 'sc_log', 'sc_memory', 'sc_gone') ORDER BY name
+    sql: "SELECT visible_name AS name, persistency_mode, comment FROM system_schema.tables WHERE schema_name = 'memcp-tests' AND visible_name IN ('sc_parent', 'sc_child', 'sc_log', 'sc_memory', 'sc_gone') ORDER BY name"
     expect:
       rows: 4
       data:
@@ -84,9 +98,7 @@ test_cases:
         - {name: sc_memory, persistency_mode: memory, comment: ''}
         - {name: sc_parent, persistency_mode: safe, comment: parent rows}
   - name: Columns keep their ordinals, declared types and comments
-    sql: >-
-      SELECT ordinal, name, LOWER(typ) AS typ, comment FROM system_schema.columns
-      WHERE schema_name = 'memcp-tests' AND table_name = 'sc_parent' ORDER BY ordinal
+    sql: "SELECT c.ordinal, c.visible_name AS name, LOWER(c.typ) AS typ, c.comment FROM system_schema.columns c JOIN system_schema.tables t ON t.schema_name = c.schema_name AND t.storage_name = c.table_name WHERE t.schema_name = 'memcp-tests' AND t.visible_name = 'sc_parent' ORDER BY c.ordinal"
     expect:
       rows: 4
       data:
@@ -98,7 +110,7 @@ test_cases:
     sql: DELETE FROM system_schema.columns WHERE schema_name = 'memcp-tests' AND table_name = 'sc_parent'
     expect: {error: true}
   - name: SQL cannot update authoritative table declarations
-    sql: UPDATE system_schema.tables SET comment = 'forged' WHERE schema_name = 'memcp-tests' AND name = 'sc_parent'
+    sql: "UPDATE system_schema.tables SET comment = 'forged' WHERE schema_name = 'memcp-tests' AND visible_name = 'sc_parent'"
     expect: {error: true}
   - name: SQL cannot insert authoritative table declarations
     sql: INSERT INTO system_schema.tables (schema_name, name) VALUES ('memcp-tests', 'forged')
@@ -107,7 +119,7 @@ test_cases:
     sql: ALTER TABLE system_schema.columns ADD COLUMN forged INT
     expect: {error: true}
   - name: Rejected writes leave the admitted definition intact
-    sql: SELECT comment FROM system_schema.tables WHERE schema_name = 'memcp-tests' AND name = 'sc_parent'
+    sql: "SELECT comment FROM system_schema.tables WHERE schema_name = 'memcp-tests' AND visible_name = 'sc_parent'"
     expect:
       rows: 1
       data: [{comment: parent rows}]
@@ -142,9 +154,7 @@ test_cases:
   - name: Schema changes are visible immediately
     sql: ALTER TABLE sc_child ADD COLUMN note TEXT DEFAULT 'none'
   - name: The added column appears in the catalog
-    sql: >-
-      SELECT ordinal, name FROM system_schema.columns
-      WHERE schema_name = 'memcp-tests' AND table_name = 'sc_child' ORDER BY ordinal
+    sql: "SELECT c.ordinal, c.visible_name AS name FROM system_schema.columns c JOIN system_schema.tables t ON t.schema_name = c.schema_name AND t.storage_name = c.table_name WHERE t.schema_name = 'memcp-tests' AND t.visible_name = 'sc_child' ORDER BY c.ordinal"
     expect:
       rows: 4
       data:
@@ -164,10 +174,7 @@ test_cases:
       data:
         - {id: 7, label: kept}
   - name: Renamed declarations survive restart without the old owner
-    sql: >-
-      SELECT table_name, ordinal, name FROM system_schema.columns
-      WHERE schema_name = 'memcp-tests' AND table_name IN ('sc_rename_old', 'sc_rename_new')
-      ORDER BY ordinal
+    sql: "SELECT t.visible_name AS table_name, c.ordinal, c.visible_name AS name FROM system_schema.columns c JOIN system_schema.tables t ON t.schema_name = c.schema_name AND t.storage_name = c.table_name WHERE t.schema_name = 'memcp-tests' AND t.visible_name IN ('sc_rename_old', 'sc_rename_new') ORDER BY c.ordinal"
     expect:
       rows: 2
       data:
@@ -224,8 +231,7 @@ test_cases:
       data:
         - {n: 2}
   - name: The memory engine table keeps its engine
-    sql: >-
-      SELECT persistency_mode FROM system_schema.tables WHERE schema_name = 'memcp-tests' AND name = 'sc_memory'
+    sql: "SELECT persistency_mode FROM system_schema.tables WHERE schema_name = 'memcp-tests' AND visible_name = 'sc_memory'"
     expect:
       rows: 1
       data:
@@ -263,12 +269,12 @@ test_cases:
       rows: 1
       data: [{id: 1, value: 10}]
   - name: Created declarations roll back with the same owner
-    sql: SELECT name FROM system_schema.tables WHERE schema_name = 'memcp-tests' AND name IN ('cat_tx_created', 'cat_tx_progress') ORDER BY name
+    sql: "SELECT visible_name AS name FROM system_schema.tables WHERE schema_name = 'memcp-tests' AND visible_name IN ('cat_tx_created', 'cat_tx_progress') ORDER BY name"
     expect:
       rows: 1
       data: [{name: cat_tx_progress}]
   - name: Added definitions roll back with the same owner
-    sql: SELECT ordinal, name FROM system_schema.columns WHERE schema_name = 'memcp-tests' AND table_name = 'cat_tx_progress' ORDER BY ordinal
+    sql: "SELECT c.ordinal, c.visible_name AS name FROM system_schema.columns c JOIN system_schema.tables t ON t.schema_name = c.schema_name AND t.storage_name = c.table_name WHERE t.schema_name = 'memcp-tests' AND t.visible_name = 'cat_tx_progress' ORDER BY c.ordinal"
     expect:
       rows: 2
       data: [{ordinal: 0, name: id}, {ordinal: 1, name: value}]
@@ -280,12 +286,12 @@ test_cases:
       rows: 1
       data: [{id: 1, value: 10}]
   - name: Rejected declarations stay absent after restart
-    sql: SELECT name FROM system_schema.tables WHERE schema_name = 'memcp-tests' AND name IN ('cat_tx_created', 'cat_tx_progress') ORDER BY name
+    sql: "SELECT visible_name AS name FROM system_schema.tables WHERE schema_name = 'memcp-tests' AND visible_name IN ('cat_tx_created', 'cat_tx_progress') ORDER BY name"
     expect:
       rows: 1
       data: [{name: cat_tx_progress}]
   - name: Rejected columns stay absent after restart
-    sql: SELECT ordinal, name FROM system_schema.columns WHERE schema_name = 'memcp-tests' AND table_name = 'cat_tx_progress' ORDER BY ordinal
+    sql: "SELECT c.ordinal, c.visible_name AS name FROM system_schema.columns c JOIN system_schema.tables t ON t.schema_name = c.schema_name AND t.storage_name = c.table_name WHERE t.schema_name = 'memcp-tests' AND t.visible_name = 'cat_tx_progress' ORDER BY c.ordinal"
     expect:
       rows: 2
       data: [{ordinal: 0, name: id}, {ordinal: 1, name: value}]
@@ -520,17 +526,7 @@ test_cases:
     expect: {error: true}
   - name: T-SQL data and relational catalog joins use the same pending definition
     syntax: tsql
-    sql: |
-      BEGIN TRANSACTION;
-      UPDATE dbo.cat_tx_progress SET value = 45 WHERE id = 1;
-      ALTER TABLE dbo.cat_tx_progress ADD note INT DEFAULT 7;
-      SELECT id, value, note FROM dbo.cat_tx_progress ORDER BY id;
-      SELECT t.name AS table_name, c.ordinal, c.name AS column_name
-      FROM system_schema.tables t JOIN system_schema.[columns] c
-        ON c.schema_name = t.schema_name AND c.table_name = t.name
-      WHERE t.schema_name = 'memcp-tests' AND t.name = 'cat_tx_progress'
-      ORDER BY c.ordinal;
-      ROLLBACK TRANSACTION;
+    sql: "BEGIN TRANSACTION;\nUPDATE dbo.cat_tx_progress SET value = 45 WHERE id = 1;\nALTER TABLE dbo.cat_tx_progress ADD note INT DEFAULT 7;\nSELECT id, value, note FROM dbo.cat_tx_progress ORDER BY id;\nSELECT t.visible_name AS table_name, c.ordinal, c.visible_name AS column_name\nFROM system_schema.tables t JOIN system_schema.[columns] c\n  ON c.schema_name = t.schema_name AND c.table_name = t.storage_name\nWHERE t.schema_name = 'memcp-tests' AND t.visible_name = 'cat_tx_progress'\nORDER BY c.ordinal;\nROLLBACK TRANSACTION;\n"
     expect:
       rows: 5
       data:
@@ -543,7 +539,7 @@ test_cases:
     sql: SELECT id, value FROM cat_tx_progress ORDER BY id
     expect: {rows: 2, data: [{id: 1, value: 32}, {id: 2, value: 22}]}
   - name: T-SQL rollback restores the authoritative column definitions
-    sql: SELECT ordinal, name FROM system_schema.columns WHERE schema_name = 'memcp-tests' AND table_name = 'cat_tx_progress' ORDER BY ordinal
+    sql: "SELECT c.ordinal, c.visible_name AS name FROM system_schema.columns c JOIN system_schema.tables t ON t.schema_name = c.schema_name AND t.storage_name = c.table_name WHERE t.schema_name = 'memcp-tests' AND t.visible_name = 'cat_tx_progress' ORDER BY c.ordinal"
     expect: {rows: 2, data: [{ordinal: 0, name: id}, {ordinal: 1, name: value}]}
   - name: Create an aggregate source incarnation
     sql: CREATE TABLE cat_aggregate_owner (id INT PRIMARY KEY, value INT)
@@ -594,7 +590,7 @@ test_cases:
     sql: DROP TABLE cat_aggregate_owner
   - name: The pending catalog contains no dropped joined source
     session_id: cat_lifecycle_owner
-    sql: SELECT name FROM system_schema.tables WHERE schema_name = 'memcp-tests' AND name = 'cat_aggregate_owner'
+    sql: "SELECT visible_name AS name FROM system_schema.tables WHERE schema_name = 'memcp-tests' AND visible_name = 'cat_aggregate_owner'"
     expect: {rows: 0, data: []}
   - name: Roll back the row update and cascading declaration cleanup
     session_id: cat_lifecycle_owner
@@ -626,7 +622,7 @@ test_cases:
       GROUP BY p.id, p.value ORDER BY p.id
     expect: {rows: 2, data: [{id: 1, value: 32, total: null}, {id: 2, value: 22, total: 9}]}
   - name: Restart restores every column of the rolled-back joined source
-    sql: SELECT ordinal, name FROM system_schema.columns WHERE schema_name = 'memcp-tests' AND table_name = 'cat_aggregate_owner' ORDER BY ordinal
+    sql: "SELECT c.ordinal, c.visible_name AS name FROM system_schema.columns c JOIN system_schema.tables t ON t.schema_name = c.schema_name AND t.storage_name = c.table_name WHERE t.schema_name = 'memcp-tests' AND t.visible_name = 'cat_aggregate_owner' ORDER BY c.ordinal"
     expect: {rows: 2, data: [{ordinal: 0, name: id}, {ordinal: 1, name: value}]}
   - name: ACID column backfill publishes its definition and values only with commit
     setup:
@@ -703,7 +699,7 @@ test_cases:
       - sql: INSERT INTO cat_physical_checkpoint VALUES (1, 'first'), (20, 'middle'), (40, 'last')
     scm: |
       (begin
-        (define relation (table "memcp-tests" false "cat_physical_checkpoint" false))
+        (define relation (table "memcp-tests" false "cat_physical_checkpoint" false nil))
         (rebuild relation true false)
         (and (partitiontable relation (list "id" (list 15 30)))
           (equal? (table_shard_count relation) 3)))
@@ -717,12 +713,13 @@ test_cases:
   - name: Restart after a scoped physical catalog checkpoint
     action: restart
   - name: Scoped checkpoint restores the partition layout
-    scm: '(table_shard_count (table "memcp-tests" false "cat_physical_checkpoint" false))'
+    scm: "(table_shard_count (table \"memcp-tests\" false \"cat_physical_checkpoint\" false nil))"
     expect: {data: [3]}
   - name: Scoped checkpoint restores every accepted row
     sql: SELECT id, value FROM cat_physical_checkpoint ORDER BY id
     expect: {rows: 3, data: [{id: 1, value: first}, {id: 20, value: middle}, {id: 40, value: last}]}
 cleanup:
+  - sql: DROP TABLE IF EXISTS cat_allocator_epoch
   - sql: DROP TABLE IF EXISTS cat_physical_checkpoint
   - sql: DROP VIEW IF EXISTS cat_tx_view
   - sql: DROP TABLE IF EXISTS cat_aggregate_owner

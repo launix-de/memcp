@@ -530,7 +530,7 @@ func serializeEx(b *schemeTextWriter, v Scmer, en *Env, glob *Env, p *Proc) {
 			slice = append([]Scmer(nil), slice...)
 			slice[1] = NewString(slice[1].Regex().String())
 		}
-		if len(slice) == 2 && scmerIsSymbol(slice[0], "quote") && (b.objects != nil || quotedLiteralHasDateParts(slice[1])) {
+		if len(slice) == 2 && scmerIsSymbol(slice[0], "quote") && (b.objects != nil || quotedLiteralNeedsConstructor(slice[1])) {
 			serializeClusterLiteral(b, slice[1], glob)
 			return
 		}
@@ -854,6 +854,15 @@ func prettyLines(v Scmer, glob *Env, width int, indent int) []string {
 // Ordinary quoted source remains inert, including literal cluster_object forms.
 func serializeClusterLiteral(b *schemeTextWriter, value Scmer, glob *Env) {
 	value = value.WithoutSourceInfo()
+	// This is an evaluated data constructor, unlike ordinary local plan text.
+	// Preserve literal closure captures and the native tag of whole-second dates.
+	if value.IsProc() && b.objects == nil {
+		value = CloseProcedure(value)
+	}
+	if value.IsDate() && b.objects == nil {
+		serializeEx(b, NewSlice([]Scmer{NewSymbol("date_from_parts"), NewInt(value.Int()), NewInt(int64(value.DateNanosecond())), NewInt(int64(value.DateZone()))}), glob, glob, nil)
+		return
+	}
 	if b.cacheCaptures && b.objects != nil && b.objects.Peer != nil && (value.IsSlice() || value.IsFastDict() || value.IsString()) {
 		if expression, ok, err := b.objects.cachedValue(value); err != nil {
 			panic(err)
@@ -880,18 +889,18 @@ func serializeClusterLiteral(b *schemeTextWriter, value Scmer, glob *Env) {
 	serializeEx(b, value, glob, glob, nil)
 }
 
-// A quoted runtime date needs a constructor even in stored, non-network code.
-func quotedLiteralHasDateParts(value Scmer) bool {
+// Source literals can stay inert in their original quote form. Runtime
+// objects (including callable values) instead need their owning constructor;
+// putting a printed lambda underneath quote would only recreate syntax data.
+func quotedLiteralNeedsConstructor(value Scmer) bool {
 	value = value.WithoutSourceInfo()
-	if value.IsDate() {
-		return value.DateNanosecond() != 0 || value.DateZone() != 0
-	}
 	if value.IsSlice() {
 		for _, item := range value.Slice() {
-			if quotedLiteralHasDateParts(item) {
+			if quotedLiteralNeedsConstructor(item) {
 				return true
 			}
 		}
+		return false
 	}
-	return false
+	return !value.IsNil() && !value.IsBool() && !value.IsInt() && !value.IsFloat() && !value.IsString() && !value.IsSymbol()
 }

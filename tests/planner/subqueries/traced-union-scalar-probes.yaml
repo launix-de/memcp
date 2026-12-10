@@ -1,699 +1,613 @@
-# Copyright (C) 2026  Carl-Philip Hänsch
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU General Public License for more details.
-#
-# You should have received a copy of the GNU General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
 metadata:
-  version: "1.0"
-  description: "Trace-derived UNION and scalar presence probe contracts"
+  version: '1.0'
+  description: Trace-derived UNION and scalar presence probe contracts
   isolated: true
-
 setup:
-  - sql: "DROP TABLE IF EXISTS trace_asset"
-  - sql: "DROP TABLE IF EXISTS trace_ref_a"
-  - sql: "DROP TABLE IF EXISTS trace_ref_b"
-  - sql: "DROP TABLE IF EXISTS trace_ref_c"
-  - sql: "DROP TABLE IF EXISTS trace_ref_d"
-  - sql: "DROP TABLE IF EXISTS trace_ref_dense"
-  - sql: "DROP TABLE IF EXISTS trace_box"
-  - sql: "DROP TABLE IF EXISTS trace_host"
-  - sql: "DROP TABLE IF EXISTS trace_folder"
-  - sql: "DROP TABLE IF EXISTS trace_message"
-  - sql: "DROP TABLE IF EXISTS trace_share"
-  - sql: "DROP TABLE IF EXISTS trace_global_access"
-  - sql: |
-      CREATE TABLE trace_host (
-        id INT PRIMARY KEY,
-        kind INT
-      )
-  - sql: |
-      CREATE TABLE trace_box (
-        id INT PRIMARY KEY,
-        host_id INT,
-        owner_id INT
-      )
-  - sql: |
-      CREATE TABLE trace_folder (
-        id INT PRIMARY KEY,
-        box_id INT,
-        name VARCHAR(64)
-      )
-  - sql: |
-      CREATE TABLE trace_message (
-        id INT PRIMARY KEY,
-        box_id INT,
-        folder_id INT,
-        seen BOOL
-      )
-  - sql: |
-      CREATE TABLE trace_share (
-        id INT PRIMARY KEY,
-        box_id INT,
-        owner_id INT
-      )
-  - sql: |
-      CREATE TABLE trace_global_access (
-        id INT PRIMARY KEY,
-        actor_id INT,
-        scope_id INT
-      )
-  - sql: "INSERT INTO trace_host (id, kind) VALUES (1, 1), (2, 2)"
-  - sql: "INSERT INTO trace_box (id, host_id, owner_id) VALUES (100, 1, 7), (200, 2, 9)"
-  - sql: "INSERT INTO trace_folder (id, box_id, name) VALUES (1001, 100, 'inbox'), (1002, 100, 'archive'), (2001, 200, 'other')"
-  - sql: "INSERT INTO trace_message (id, box_id, folder_id, seen) VALUES (1, 100, 1001, FALSE), (2, 100, 1002, TRUE), (3, 200, 2001, FALSE)"
-  - sql: "INSERT INTO trace_share (id, box_id, owner_id) VALUES (1, 100, 7), (2, 200, 8)"
-  - sql: "INSERT INTO trace_global_access (id, actor_id, scope_id) VALUES (1, 7, NULL), (2, 8, 10)"
-  - sql: |
-      CREATE TABLE trace_asset (
-        id INT PRIMARY KEY,
-        filename VARCHAR(64),
-        kind INT,
-        payload VARCHAR(64)
-      )
-  - sql: |
-      CREATE TABLE trace_ref_a (
-        id INT PRIMARY KEY,
-        asset_id INT,
-        enabled BOOL
-      )
-  - sql: |
-      CREATE TABLE trace_ref_b (
-        id INT PRIMARY KEY,
-        asset_id INT,
-        enabled BOOL
-      )
-  - sql: |
-      CREATE TABLE trace_ref_c (
-        id INT PRIMARY KEY,
-        asset_id INT,
-        enabled BOOL
-      )
-  - sql: |
-      CREATE TABLE trace_ref_d (
-        id INT PRIMARY KEY,
-        asset_id INT,
-        enabled BOOL
-      )
-  - sql: |
-      CREATE TABLE trace_ref_dense (
-        id INT PRIMARY KEY,
-        asset_id INT,
-        enabled BOOL
-      )
-  - sql: "INSERT INTO trace_asset (id, filename, kind, payload) VALUES (1, 'asset-1.dat', 1, 'p1')"
-  - sql: "INSERT INTO trace_asset SELECT id + 1, CONCAT('asset-', CAST(id + 1 AS VARCHAR), '.dat'), CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, CONCAT('p', CAST(id + 1 AS VARCHAR)) FROM trace_asset"
-  - sql: "INSERT INTO trace_asset SELECT id + 2, CONCAT('asset-', CAST(id + 2 AS VARCHAR), '.dat'), CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, CONCAT('p', CAST(id + 2 AS VARCHAR)) FROM trace_asset"
-  - sql: "INSERT INTO trace_asset SELECT id + 4, CONCAT('asset-', CAST(id + 4 AS VARCHAR), '.dat'), CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, CONCAT('p', CAST(id + 4 AS VARCHAR)) FROM trace_asset"
-  - sql: "INSERT INTO trace_asset SELECT id + 8, CONCAT('asset-', CAST(id + 8 AS VARCHAR), '.dat'), CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, CONCAT('p', CAST(id + 8 AS VARCHAR)) FROM trace_asset"
-  - sql: "INSERT INTO trace_asset SELECT id + 16, CONCAT('asset-', CAST(id + 16 AS VARCHAR), '.dat'), CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, CONCAT('p', CAST(id + 16 AS VARCHAR)) FROM trace_asset"
-  - sql: "INSERT INTO trace_asset SELECT id + 32, CONCAT('asset-', CAST(id + 32 AS VARCHAR), '.dat'), CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, CONCAT('p', CAST(id + 32 AS VARCHAR)) FROM trace_asset"
-  - sql: "INSERT INTO trace_asset SELECT id + 64, CONCAT('asset-', CAST(id + 64 AS VARCHAR), '.dat'), CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, CONCAT('p', CAST(id + 64 AS VARCHAR)) FROM trace_asset"
-  - sql: "INSERT INTO trace_asset SELECT id + 128, CONCAT('asset-', CAST(id + 128 AS VARCHAR), '.dat'), CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, CONCAT('p', CAST(id + 128 AS VARCHAR)) FROM trace_asset"
-  - sql: "INSERT INTO trace_asset SELECT id + 256, CONCAT('asset-', CAST(id + 256 AS VARCHAR), '.dat'), CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, CONCAT('p', CAST(id + 256 AS VARCHAR)) FROM trace_asset"
-  - sql: "INSERT INTO trace_asset SELECT id + 512, CONCAT('asset-', CAST(id + 512 AS VARCHAR), '.dat'), CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, CONCAT('p', CAST(id + 512 AS VARCHAR)) FROM trace_asset"
-  - sql: "INSERT INTO trace_asset SELECT id + 1024, CONCAT('asset-', CAST(id + 1024 AS VARCHAR), '.dat'), CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, CONCAT('p', CAST(id + 1024 AS VARCHAR)) FROM trace_asset"
-  - sql: "INSERT INTO trace_ref_a SELECT id, id, TRUE FROM trace_asset WHERE id % 997 = 0"
-  - sql: "INSERT INTO trace_ref_b SELECT id, id, TRUE FROM trace_asset WHERE id IN (1, 17, 257)"
-  - sql: "INSERT INTO trace_ref_c SELECT id, id, FALSE FROM trace_asset WHERE id % 257 = 0"
-  - sql: "INSERT INTO trace_ref_d SELECT id, id, TRUE FROM trace_asset WHERE id % 509 = 0"
-  - sql: "INSERT INTO trace_ref_dense (id, asset_id, enabled) VALUES (1, 1, TRUE)"
-  - sql: "INSERT INTO trace_ref_dense SELECT id + 1, asset_id, enabled FROM trace_ref_dense"
-  - sql: "INSERT INTO trace_ref_dense SELECT id + 2, asset_id, enabled FROM trace_ref_dense"
-  - sql: "INSERT INTO trace_ref_dense SELECT id + 4, asset_id, enabled FROM trace_ref_dense"
-  - sql: "INSERT INTO trace_ref_dense SELECT id + 8, asset_id, enabled FROM trace_ref_dense"
-  - sql: "INSERT INTO trace_ref_dense SELECT id + 16, asset_id, enabled FROM trace_ref_dense"
-  - sql: "INSERT INTO trace_ref_dense SELECT id + 32, asset_id, enabled FROM trace_ref_dense"
-
+- sql: DROP TABLE IF EXISTS trace_asset
+- sql: DROP TABLE IF EXISTS trace_ref_a
+- sql: DROP TABLE IF EXISTS trace_ref_b
+- sql: DROP TABLE IF EXISTS trace_ref_c
+- sql: DROP TABLE IF EXISTS trace_ref_d
+- sql: DROP TABLE IF EXISTS trace_ref_dense
+- sql: DROP TABLE IF EXISTS trace_box
+- sql: DROP TABLE IF EXISTS trace_host
+- sql: DROP TABLE IF EXISTS trace_folder
+- sql: DROP TABLE IF EXISTS trace_message
+- sql: DROP TABLE IF EXISTS trace_share
+- sql: DROP TABLE IF EXISTS trace_global_access
+- sql: |
+    CREATE TABLE trace_host (
+      id INT PRIMARY KEY,
+      kind INT
+    )
+- sql: |
+    CREATE TABLE trace_box (
+      id INT PRIMARY KEY,
+      host_id INT,
+      owner_id INT
+    )
+- sql: |
+    CREATE TABLE trace_folder (
+      id INT PRIMARY KEY,
+      box_id INT,
+      name VARCHAR(64)
+    )
+- sql: |
+    CREATE TABLE trace_message (
+      id INT PRIMARY KEY,
+      box_id INT,
+      folder_id INT,
+      seen BOOL
+    )
+- sql: |
+    CREATE TABLE trace_share (
+      id INT PRIMARY KEY,
+      box_id INT,
+      owner_id INT
+    )
+- sql: |
+    CREATE TABLE trace_global_access (
+      id INT PRIMARY KEY,
+      actor_id INT,
+      scope_id INT
+    )
+- sql: INSERT INTO trace_host (id, kind) VALUES (1, 1), (2, 2)
+- sql: INSERT INTO trace_box (id, host_id, owner_id) VALUES (100, 1, 7), (200, 2, 9)
+- sql: INSERT INTO trace_folder (id, box_id, name) VALUES (1001, 100, 'inbox'), (1002, 100, 'archive'), (2001, 200, 'other')
+- sql: INSERT INTO trace_message (id, box_id, folder_id, seen) VALUES (1, 100, 1001, FALSE), (2, 100, 1002, TRUE), (3, 200,
+    2001, FALSE)
+- sql: INSERT INTO trace_share (id, box_id, owner_id) VALUES (1, 100, 7), (2, 200, 8)
+- sql: INSERT INTO trace_global_access (id, actor_id, scope_id) VALUES (1, 7, NULL), (2, 8, 10)
+- sql: |
+    CREATE TABLE trace_asset (
+      id INT PRIMARY KEY,
+      filename VARCHAR(64),
+      kind INT,
+      payload VARCHAR(64)
+    )
+- sql: |
+    CREATE TABLE trace_ref_a (
+      id INT PRIMARY KEY,
+      asset_id INT,
+      enabled BOOL
+    )
+- sql: |
+    CREATE TABLE trace_ref_b (
+      id INT PRIMARY KEY,
+      asset_id INT,
+      enabled BOOL
+    )
+- sql: |
+    CREATE TABLE trace_ref_c (
+      id INT PRIMARY KEY,
+      asset_id INT,
+      enabled BOOL
+    )
+- sql: |
+    CREATE TABLE trace_ref_d (
+      id INT PRIMARY KEY,
+      asset_id INT,
+      enabled BOOL
+    )
+- sql: |
+    CREATE TABLE trace_ref_dense (
+      id INT PRIMARY KEY,
+      asset_id INT,
+      enabled BOOL
+    )
+- sql: INSERT INTO trace_asset (id, filename, kind, payload) VALUES (1, 'asset-1.dat', 1, 'p1')
+- sql: INSERT INTO trace_asset SELECT id + 1, CONCAT('asset-', CAST(id + 1 AS VARCHAR), '.dat'), CASE WHEN id % 2 = 0 THEN
+    1 ELSE 2 END, CONCAT('p', CAST(id + 1 AS VARCHAR)) FROM trace_asset
+- sql: INSERT INTO trace_asset SELECT id + 2, CONCAT('asset-', CAST(id + 2 AS VARCHAR), '.dat'), CASE WHEN id % 2 = 0 THEN
+    1 ELSE 2 END, CONCAT('p', CAST(id + 2 AS VARCHAR)) FROM trace_asset
+- sql: INSERT INTO trace_asset SELECT id + 4, CONCAT('asset-', CAST(id + 4 AS VARCHAR), '.dat'), CASE WHEN id % 2 = 0 THEN
+    1 ELSE 2 END, CONCAT('p', CAST(id + 4 AS VARCHAR)) FROM trace_asset
+- sql: INSERT INTO trace_asset SELECT id + 8, CONCAT('asset-', CAST(id + 8 AS VARCHAR), '.dat'), CASE WHEN id % 2 = 0 THEN
+    1 ELSE 2 END, CONCAT('p', CAST(id + 8 AS VARCHAR)) FROM trace_asset
+- sql: INSERT INTO trace_asset SELECT id + 16, CONCAT('asset-', CAST(id + 16 AS VARCHAR), '.dat'), CASE WHEN id % 2 = 0 THEN
+    1 ELSE 2 END, CONCAT('p', CAST(id + 16 AS VARCHAR)) FROM trace_asset
+- sql: INSERT INTO trace_asset SELECT id + 32, CONCAT('asset-', CAST(id + 32 AS VARCHAR), '.dat'), CASE WHEN id % 2 = 0 THEN
+    1 ELSE 2 END, CONCAT('p', CAST(id + 32 AS VARCHAR)) FROM trace_asset
+- sql: INSERT INTO trace_asset SELECT id + 64, CONCAT('asset-', CAST(id + 64 AS VARCHAR), '.dat'), CASE WHEN id % 2 = 0 THEN
+    1 ELSE 2 END, CONCAT('p', CAST(id + 64 AS VARCHAR)) FROM trace_asset
+- sql: INSERT INTO trace_asset SELECT id + 128, CONCAT('asset-', CAST(id + 128 AS VARCHAR), '.dat'), CASE WHEN id % 2 = 0
+    THEN 1 ELSE 2 END, CONCAT('p', CAST(id + 128 AS VARCHAR)) FROM trace_asset
+- sql: INSERT INTO trace_asset SELECT id + 256, CONCAT('asset-', CAST(id + 256 AS VARCHAR), '.dat'), CASE WHEN id % 2 = 0
+    THEN 1 ELSE 2 END, CONCAT('p', CAST(id + 256 AS VARCHAR)) FROM trace_asset
+- sql: INSERT INTO trace_asset SELECT id + 512, CONCAT('asset-', CAST(id + 512 AS VARCHAR), '.dat'), CASE WHEN id % 2 = 0
+    THEN 1 ELSE 2 END, CONCAT('p', CAST(id + 512 AS VARCHAR)) FROM trace_asset
+- sql: INSERT INTO trace_asset SELECT id + 1024, CONCAT('asset-', CAST(id + 1024 AS VARCHAR), '.dat'), CASE WHEN id % 2 =
+    0 THEN 1 ELSE 2 END, CONCAT('p', CAST(id + 1024 AS VARCHAR)) FROM trace_asset
+- sql: INSERT INTO trace_ref_a SELECT id, id, TRUE FROM trace_asset WHERE id % 997 = 0
+- sql: INSERT INTO trace_ref_b SELECT id, id, TRUE FROM trace_asset WHERE id IN (1, 17, 257)
+- sql: INSERT INTO trace_ref_c SELECT id, id, FALSE FROM trace_asset WHERE id % 257 = 0
+- sql: INSERT INTO trace_ref_d SELECT id, id, TRUE FROM trace_asset WHERE id % 509 = 0
+- sql: INSERT INTO trace_ref_dense (id, asset_id, enabled) VALUES (1, 1, TRUE)
+- sql: INSERT INTO trace_ref_dense SELECT id + 1, asset_id, enabled FROM trace_ref_dense
+- sql: INSERT INTO trace_ref_dense SELECT id + 2, asset_id, enabled FROM trace_ref_dense
+- sql: INSERT INTO trace_ref_dense SELECT id + 4, asset_id, enabled FROM trace_ref_dense
+- sql: INSERT INTO trace_ref_dense SELECT id + 8, asset_id, enabled FROM trace_ref_dense
+- sql: INSERT INTO trace_ref_dense SELECT id + 16, asset_id, enabled FROM trace_ref_dense
+- sql: INSERT INTO trace_ref_dense SELECT id + 32, asset_id, enabled FROM trace_ref_dense
 test_cases:
-
-  - name: Join truth key guards ignore aggregates and reject text keys
-    setup:
-      - sql: "DROP TABLE IF EXISTS trace_key_guard"
-      - sql: "CREATE TABLE trace_key_guard (id INT) ENGINE=memory"
-    scm: |
-      (begin
-        (define sess (newsession))
-        (define planning (sql_queryplan_compile_session sess nil))
-        (define src '("key" "memcp-tests" "trace_key_guard" false nil))
-        (join_truth_record_key_guards '() src '("id") planning)
-        (define guard (sql_queryplan_compile_formula nil
-          (sql_queryplan_guard_from_session planning)))
-        (define original (guard sess nil nil nil))
-        (createcolumn (table "memcp-tests" false "trace_key_guard" false)
-          "unrelated_aggregate" "INT" '() '("temp" true) '("id") (lambda (id) (+ id 1)))
-        (define published (guard sess nil nil nil))
-        (droptable "memcp-tests" "trace_key_guard")
-        (createtable "memcp-tests" "trace_key_guard"
-          (list (list "column" "id" "varchar" (list 20) '())) '("engine" "memory") false nil)
-        (list original published (guard sess nil nil nil)))
-    expect: {data: [[true, true, false]]}
-    cleanup:
-      - sql: "DROP TABLE IF EXISTS trace_key_guard"
-  - name: Composite presence preserves outer duplicates and rejects NULL keys
-    setup:
-    - sql: DROP TABLE IF EXISTS composite_presence_left
-    - sql: DROP TABLE IF EXISTS composite_presence_right
-    - sql: DROP TABLE IF EXISTS composite_presence_fact
-    - sql: CREATE TABLE composite_presence_left (id INT)
-    - sql: CREATE TABLE composite_presence_right (id INT)
-    - sql: CREATE TABLE composite_presence_fact (left_id INT, right_id INT)
-    - sql: INSERT INTO composite_presence_left VALUES (1),(1),(2),(NULL)
-    - sql: INSERT INTO composite_presence_right VALUES (10),(20),(NULL)
-    - sql: INSERT INTO composite_presence_fact VALUES (1,10),(1,10),(2,20),(NULL,10),(1,NULL)
-    sql: SELECT a.id AS left_id, b.id AS right_id FROM composite_presence_left a CROSS
-      JOIN composite_presence_right b WHERE EXISTS (SELECT 1 FROM composite_presence_fact
-      f WHERE f.left_id=a.id AND f.right_id=b.id) ORDER BY left_id,right_id
-    expect:
-      rows: 3
-      data:
-      - left_id: 1
-        right_id: 10
-      - left_id: 1
-        right_id: 10
-      - left_id: 2
-        right_id: 20
-  - name: Negated composite presence retains absent and NULL domains
-    sql: SELECT COUNT(*) AS amount FROM composite_presence_left a CROSS JOIN composite_presence_right
-      b WHERE NOT EXISTS (SELECT 1 FROM composite_presence_fact f WHERE f.left_id=a.id
-      AND f.right_id=b.id)
-    expect:
-      data:
-      - amount: 9
-  - name: Composite presence below OR preserves other true branches
-    sql: SELECT COUNT(*) AS amount FROM composite_presence_left a CROSS JOIN composite_presence_right
-      b WHERE a.id IS NULL OR EXISTS (SELECT 1 FROM composite_presence_fact f WHERE
-      f.left_id=a.id AND f.right_id=b.id)
-    expect:
-      data:
-      - amount: 6
-  - name: Composite presence exposes null-rejected tuple edges to join search
-    sql: >
-      EXPLAIN REORDER SELECT a.id AS left_id, b.id AS right_id
-      FROM composite_presence_left a CROSS JOIN composite_presence_right b
-      WHERE EXISTS (SELECT 1 FROM composite_presence_fact f
-                    WHERE f.left_id=a.id AND f.right_id=b.id)
-    expect:
-      result_contains: ['null_rejected_aliases', 'join_plan']
-
-  - name: A scan cost charges indexed startup per invocation rather than visited row
-    scm: |
-      (begin
-        (define src '("a" "memcp-tests" "trace_asset" false nil))
-        (define block (make_query_block "memcp-tests" (list src) '("id" 1)
-          true '() nil '() nil nil '() '() '()))
-        (define cost (join_optimizer_nested_scan_cost '() (list src) "a"
-          (join_optimizer_costed_predicates (extract_join_hypergraph block))
-          (list (list 'tree (make_join_optimizer_leaf "a"))) nil))
-        (and (equal? (qassoc_get cost 'startup_ns 0) planner_membership_scan_invocation_ns)
-          (equal? (qassoc_get cost 'probe_ns 0) 0)
-          (equal? (qassoc_get cost 'row_ns 0)
-            (* 2048 (+ planner_membership_scan_row_ns planner_membership_map_column_row_ns)))))
-    expect: {data: [true]}
-
-  - name: Composite lookup domain counts each binding relation once
-    scm: |
-      (begin
-        (define left '("a" "memcp-tests" "trace_host" false nil))
-        (define right '("b" "memcp-tests" "trace_box" false nil))
-        (define fact (list "f" "memcp-tests" "trace_message" true
-          (list 'and
-            (list 'equal?? (list 'get_column "f" false "box_id" false) (list 'get_column "a" false "id" false))
-            (list 'equal?? (list 'get_column "f" false "folder_id" false) (list 'get_column "a" false "kind" false))
-            (list 'equal?? (list 'get_column "f" false "id" false) (list 'get_column "b" false "id" false)))))
-        (define sources (list left right fact))
-        (define block (make_query_block "memcp-tests" sources '("id" 1)
-          true '() nil '() nil nil '() '() '()))
-        (equal? (join_optimizer_composite_lookup_rows '() sources "a"
-          (extract_join_hypergraph block) fact nil) 4))
-    expect: {data: [true]}
-
-  - name: Selective composite presence keeps the costed bound-domain alternative
-    sql: |
-      EXPLAIN REORDER SELECT a.id AS left_id,b.id AS right_id
-      FROM trace_ref_dense a CROSS JOIN trace_ref_dense b
-      WHERE a.id=1 AND b.id=1 AND EXISTS
-        (SELECT 1 FROM trace_ref_dense f WHERE f.id=a.id AND f.asset_id=b.id)
-    expect:
-      result_contains: ['composite_presence_costs', 'composite_presence_choice', 'bound_domain', 'pruned_by_preparation_lower_bound']
-
-  - name: Broad composite presence retains the joined-domain alternative
-    sql: |
-      EXPLAIN REORDER SELECT a.id AS left_id,b.id AS right_id
-      FROM trace_ref_dense a CROSS JOIN trace_ref_dense b
-      WHERE EXISTS (SELECT 1 FROM trace_ref_dense f WHERE f.id=a.id AND f.asset_id=b.id)
-    expect:
-      result_contains: ['composite_presence_costs', 'composite_presence_choice', 'joined_domain', 'searched']
-
-  - name: Selective composite presence preserves its complete bound result
-    sql: |
-      SELECT a.id AS left_id,b.id AS right_id
-      FROM trace_ref_dense a CROSS JOIN trace_ref_dense b
-      WHERE a.id=1 AND b.id=1 AND EXISTS
-        (SELECT 1 FROM trace_ref_dense f WHERE f.id=a.id AND f.asset_id=b.id)
-    expect:
-      rows: 1
-      data: [{left_id: 1, right_id: 1}]
-
-  - name: Preparation lower bound counts a shared producer once and guards its size
-    setup:
-    - sql: DROP TABLE IF EXISTS presence_preparation_fact
-    - sql: CREATE TABLE presence_preparation_fact (id INT) ENGINE=memory
-    - sql: INSERT INTO presence_preparation_fact VALUES (1),(2),(3)
-    scm: |
-      (begin
-        (define planning (sql_queryplan_compile_session (newsession) nil))
-        (define source '("f" "memcp-tests" "presence_preparation_fact" false nil))
-        (define stage (make_group_stage "producer" source '() '() '() nil '() '() nil nil '()))
-        (define first (list "p" "memcp-tests" (make_stage_output_relation "producer") true true))
-        (define second (list "q" "memcp-tests" (make_stage_output_relation "producer") true true))
-        (define cost (join_optimizer_composite_presence_preparation_cost
-          (list stage) (list first second) planning))
-        (define guard (sql_queryplan_compile_formula nil (sql_queryplan_guard_from_session planning)))
-        (define original (guard (newsession) nil nil nil))
-        (insert (table "memcp-tests" false "presence_preparation_fact" false) '("id") (list (list 4)))
-        (define changed (guard (newsession) nil nil nil))
-        (if (and original (not changed)
-          (equal? (qassoc_get cost 'build_ns 0) (* 3 planner_group_relation_build_row_ns))) true
-          (error "shared producer lower bound lost its row-count guard or charged aliases twice")))
-    expect: {data: [true]}
-    cleanup:
-    - sql: DROP TABLE presence_preparation_fact
-
-  - name: Unknown producer size cannot justify pruning a joined search
-    scm: |
-      (begin
-        (define source (list "f" "memcp-tests" (make_stage_output_relation "unknown-input") false nil))
-        (define stage (make_group_stage "producer" source '() '() '() nil '() '() nil nil '()))
-        (define target (list "p" "memcp-tests" (make_stage_output_relation "producer") true true))
-        (nil? (join_optimizer_composite_presence_preparation_cost (list stage) (list target) nil)))
-    expect: {data: [true]}
-
-  - name: Broad composite presence counts only populated key tuples
-    sql: |
-      SELECT COUNT(*) AS amount
-      FROM trace_ref_dense a CROSS JOIN trace_ref_dense b
-      WHERE EXISTS (SELECT 1 FROM trace_ref_dense f WHERE f.id=a.id AND f.asset_id=b.id)
-    expect:
-      rows: 1
-      data: [{amount: 64}]
-
-  - name: Repeated join costs remain monotone beyond the integer range
-    scm: |
-      (begin
-        (define base (planner_join_work_cost 1000000000000000 0.5))
-        (> (qassoc_get (planner_repeat_execution_cost base 8) 'total_ns 0)
-           (qassoc_get base 'total_ns 0)))
-    expect: {data: [true]}
-
-  - name: Cartesian join cardinality does not wrap before applying its ceiling
-    scm: |
-      (begin
-        (define left (join_order_leaf_plan '("left" 1000000000000000)))
-        (define right (join_order_leaf_plan '("right" 1000000000000000)))
-        (equal? (join_order_join_cardinality '() 'inner left right)
-                (simplify "1e30")))
-    expect: {data: [true]}
-
-  - name: Composite presence scalar count retains duplicate fact multiplicity
-    sql: SELECT a.id AS left_id, b.id AS right_id, (SELECT COUNT(*) FROM composite_presence_fact
-      f WHERE f.left_id=a.id AND f.right_id=b.id) AS amount FROM composite_presence_left
-      a CROSS JOIN composite_presence_right b WHERE EXISTS (SELECT 1 FROM composite_presence_fact
-      f WHERE f.left_id=a.id AND f.right_id=b.id) ORDER BY left_id,right_id
-    expect:
-      rows: 3
-      data:
-      - left_id: 1
-        right_id: 10
-        amount: 2
-      - left_id: 1
-        right_id: 10
-        amount: 2
-      - left_id: 2
-        right_id: 20
-        amount: 1
-    cleanup:
-    - sql: DROP TABLE composite_presence_left
-    - sql: DROP TABLE composite_presence_right
-    - sql: DROP TABLE composite_presence_fact
-
-  - name: Shared projected truth recipes use the current transaction and session
-    scm: |
-      (begin
-        (define recipe (scheme "(session \"get_or_compute_scoped\" (tx_query tx) (concat \"__projected_scalar_recset_test:\" (serialize (list (session \"actor\")))) tx (lambda (tx) (list tx (session \"actor\"))))"))
-        (define plan (deduplicate_projected_truth_recipes (cons 'list (list recipe recipe))))
-        (define run (eval (list 'lambda (list 'tx 'session) plan)))
-        (define first (newsession))
-        (define second (newsession))
-        (first "actor" 7)
-        (second "actor" 9)
-        (list (run nil first) (run nil second)))
-    expect: {data: [[[[null, 7], [null, 7]], [[null, 9], [null, 9]]]]}
-
-  - name: Shared truth producer preserves ordered keyset fusion
-    scm: |
-      (begin
-        (define recipe (scheme "(session \"get_or_compute_scoped\" (tx_query tx) (concat \"__projected_scalar_recset_fusion:\" (serialize (list (session \"actor\")))) tx (lambda (tx) (begin (define local_carrier (scan_recset tx (table \"memcp-tests\" false \"trace_ref_dense\" false) '() '() '(\"id\") (lambda (id) (equal? id (session \"actor\"))))) (recset_project_join tx local_carrier '(\"asset_id\") (table \"memcp-tests\" false \"trace_asset\" false) '(\"id\")))))"))
-        (define scan (cons 'scan_order (merge (list (list 'tx recipe) (produceN 10)))))
-        (define factored (deduplicate_projected_truth_recipes (list 'list scan scan)))
-        (define fused (lower_ordered_keyset_scans factored))
-        (define scans (nth fused (- (count fused) 1)))
-        (define session (newsession))
-        (session "actor" 1)
-        (define run (eval (list 'lambda (list 'tx 'session)
-          (deduplicate_projected_truth_recipes (list 'list recipe recipe)))))
-        (and (equal? (car (nth scans 1)) 'scan_order_keys)
-          (and (equal? (car (nth scans 2)) 'scan_order_keys)
-            (equal? (map (run nil session) recset_count) '(1 1)))))
-    expect: {data: [true]}
-
-  - name: Generated join truth access preserves nonempty and empty runtime carriers
-    scm: |
-      (begin
-        (define src '("a" "memcp-tests" "trace_asset" false nil))
-        (define input (source_table_expr src))
-        (define narrow (scheme "(scan_recset nil (table \"memcp-tests\" false \"trace_asset\" false) '() '() '(\"id\") (lambda (id) (equal? id 1)))"))
-        (define absent (scheme "(scan_recset nil (table \"memcp-tests\" false \"trace_asset\" false) '() '() '(\"id\") (lambda (id) (equal? id -1)))"))
-        (list
-          (recset_count (eval (join_truth_access_source '() src input (list nil narrow))))
-          (recset_count (eval (join_truth_access_source '() src input (list absent))))
-          (equal? (eval (join_truth_access_source '() src input (list nil)))
-                  (table "memcp-tests" false "trace_asset" false))))
-    expect: {data: [[1, 0, true]]}
-
-  - name: Join truth projection uses exact current carrier and keeps physical identities
-    scm: |
-      (begin
-        (define lookup (table "memcp-tests" false "trace_ref_dense" false))
-        (define driver (table "memcp-tests" false "trace_asset" false))
-        (define narrow (scan_recset nil lookup '() '() '("id") (lambda (id) (equal? id 1))))
-        (define broad (scan_recset nil lookup '() '() '() (lambda () true)))
-        (define absent (scan_recset nil lookup '() '() '("id") (lambda (id) (equal? id -1))))
-        (list
-          (recset_count (join_truth_project_if_cheaper nil (lambda () narrow) lookup '("asset_id") driver '("id") 2048))
-          (nil? (join_truth_project_if_cheaper nil (lambda () broad) lookup '("asset_id") driver '("id") 2048))
-          (recset_count (join_truth_project_if_cheaper nil (lambda () absent) lookup '("asset_id") driver '("id") 2048))))
-    expect: {data: [[1, true, 0]]}
-
-  - name: Bounded join truth probes do not force a rejected producer
-    scm: |
-      (begin
-        (define lookup (table "memcp-tests" false "trace_ref_dense" false))
-        (define driver (table "memcp-tests" false "trace_asset" false))
-        (nil? (join_truth_project_if_cheaper nil
-          (lambda () (error "bounded probes must keep their existing access"))
-          lookup '("asset_id") driver '("id") 1)))
-    expect: {data: [true]}
-
-  - name: Join truth projection excludes text equality from physical key comparison
-    scm: |
-      (join_truth_direct_key_column? '() '("a" "memcp-tests" "trace_asset" false nil) "filename")
-    expect: {data: [false]}
-
-  - name: Join truth memo identity distinguishes aligned projection keys
-    scm: |
-      (begin
-        (define src '("a" "memcp-tests" "trace_asset" false nil))
-        (define lookup '("d" "memcp-tests" "trace_ref_dense" false nil))
-        (define driver (table "memcp-tests" false "trace_asset" false))
-        (define relation (table "memcp-tests" false "trace_ref_dense" false))
-        (define predicate (list 'equal?? (list 'get_column "d" false "id" false) 2))
-        (define carrier (scan_recset nil relation '() '() '("id") (lambda (id) (equal? id 2))))
-        (define session (newsession))
-        (define memo (lambda (keys)
-          (session "get_or_compute_scoped" (tx_query nil)
-            (join_truth_projection_key src lookup predicate keys '("id") 2048) nil
-            (lambda (tx) (join_truth_project_if_cheaper tx (lambda () carrier)
-              relation keys driver '("id") 2048)))))
-        (define first (memo '("asset_id")))
-        (define second (memo '("id")))
-        (list (recset_count first) (recset_count second)
-          (recset_count (recset_intersect nil (list first second)))))
-    expect: {data: [[1, 1, 0]]}
-
-  - name: Inner join truth prefilter retains duplicate lookup multiplicity
-    sql: |
-      SELECT COUNT(*) AS amount
-      FROM trace_ref_dense d JOIN trace_asset a ON a.id=d.asset_id
-      WHERE COALESCE((SELECT s.enabled FROM trace_ref_b s WHERE s.asset_id=a.id LIMIT 1), FALSE)
-    expect: {data: [{amount: 64}]}
-
-  - name: Join truth requirements exclude nullable ON predicates
-    scm: |
-      (begin
-        (define tree (make_join_optimizer_node 'left-outer
-          (make_join_optimizer_leaf "a") (make_join_optimizer_leaf "b")
-          (list (list '("a" "b") 0.1 'outer-on "b" false nil 0.1))))
-        (equal? (join_truth_required_condition true tree) true))
-    expect: {data: [true]}
-
-  - name: Inner predicates inside a nullable subtree are not mandatory
-    scm: |
-      (begin
-        (define nullable (make_join_optimizer_node 'inner
-          (make_join_optimizer_leaf "b") (make_join_optimizer_leaf "c")
-          (list (list '("b" "c") 0.1 'inner-on "c" false nil 0.1))))
-        (define tree (make_join_optimizer_node 'left-outer
-          (make_join_optimizer_leaf "a") nullable '()))
-        (and (equal? (join_truth_required_condition true tree) true)
-          (equal? (car (join_truth_required_tree_facts tree)) '("a"))))
-    expect: {data: [true]}
-
-  - name: Nullable ON truth cannot restrict an earlier inner relation
-    sql: |
-      SELECT COUNT(*) AS amount
-      FROM trace_asset a JOIN trace_ref_dense d ON d.asset_id=a.id
-      LEFT JOIN trace_ref_b b ON b.asset_id=a.id AND d.id=-1
-      WHERE COALESCE((SELECT x.enabled FROM trace_ref_dense x WHERE x.id=d.id LIMIT 1), FALSE)
-    expect: {data: [{amount: 64}]}
-
-  - name: Left join retains unmatched rows with nullable truth in ON
-    sql: |
-      SELECT d.id AS ref_id, a.id AS asset_id
-      FROM trace_ref_b d LEFT JOIN trace_asset a
-        ON a.id=d.asset_id AND COALESCE((SELECT s.enabled FROM trace_ref_c s WHERE s.asset_id=a.id LIMIT 1), FALSE)
-      ORDER BY d.id
-    expect:
-      data:
-        - {ref_id: 1, asset_id: null}
-        - {ref_id: 17, asset_id: null}
-        - {ref_id: 257, asset_id: null}
-
-  - name: "ordered UNION scalar probes use the multi-scan carrier"
-    sql: |
-      EXPLAIN
-      SELECT *
-      FROM (
-        SELECT
-          b.id AS box_id,
-          0 AS indent,
-          CAST(b.owner_id AS VARCHAR) AS label,
-          'box' AS kind,
-          (SELECT f.id FROM trace_folder f WHERE f.box_id = b.id LIMIT 1) AS item_id,
-          (SELECT COUNT(*) FROM trace_message m WHERE NOT m.seen AND m.box_id = b.id) AS unseen
+- name: Join truth key guards ignore aggregates and reject text keys
+  setup:
+  - sql: DROP TABLE IF EXISTS trace_key_guard
+  - sql: CREATE TABLE trace_key_guard (id INT) ENGINE=memory
+  scm: |
+    (begin
+      (define sess (newsession))
+      (define planning (sql_queryplan_compile_session sess nil))
+      (define src (sql_capture_source_declarations '("key" "memcp-tests" "trace_key_guard" false nil nil) nil nil false nil))
+      (join_truth_record_key_guards '() src '("id") planning)
+      (define guard (sql_queryplan_compile_formula nil
+        (sql_queryplan_guard_from_session planning) (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))
+      (define original (guard sess nil nil nil))
+      (createcolumn (table "memcp-tests" false "trace_key_guard" false nil)
+        "unrelated_aggregate" "INT" '() '("temp" true) '("id") (lambda (id) (+ id 1)))
+      (define published (guard sess nil nil nil))
+      (droptable "memcp-tests" "trace_key_guard")
+      (createtable "memcp-tests" "trace_key_guard"
+        (list (list "column" "id" "varchar" (list 20) '())) '("engine" "memory") false nil)
+      (list original published (guard sess nil nil nil)))
+  expect:
+    data:
+    - - true
+      - true
+      - false
+  cleanup:
+  - sql: DROP TABLE IF EXISTS trace_key_guard
+- name: Composite presence preserves outer duplicates and rejects NULL keys
+  setup:
+  - sql: DROP TABLE IF EXISTS composite_presence_left
+  - sql: DROP TABLE IF EXISTS composite_presence_right
+  - sql: DROP TABLE IF EXISTS composite_presence_fact
+  - sql: CREATE TABLE composite_presence_left (id INT)
+  - sql: CREATE TABLE composite_presence_right (id INT)
+  - sql: CREATE TABLE composite_presence_fact (left_id INT, right_id INT)
+  - sql: INSERT INTO composite_presence_left VALUES (1),(1),(2),(NULL)
+  - sql: INSERT INTO composite_presence_right VALUES (10),(20),(NULL)
+  - sql: INSERT INTO composite_presence_fact VALUES (1,10),(1,10),(2,20),(NULL,10),(1,NULL)
+  sql: SELECT a.id AS left_id, b.id AS right_id FROM composite_presence_left a CROSS JOIN composite_presence_right b WHERE
+    EXISTS (SELECT 1 FROM composite_presence_fact f WHERE f.left_id=a.id AND f.right_id=b.id) ORDER BY left_id,right_id
+  expect:
+    rows: 3
+    data:
+    - left_id: 1
+      right_id: 10
+    - left_id: 1
+      right_id: 10
+    - left_id: 2
+      right_id: 20
+- name: Negated composite presence retains absent and NULL domains
+  sql: SELECT COUNT(*) AS amount FROM composite_presence_left a CROSS JOIN composite_presence_right b WHERE NOT EXISTS (SELECT
+    1 FROM composite_presence_fact f WHERE f.left_id=a.id AND f.right_id=b.id)
+  expect:
+    data:
+    - amount: 9
+- name: Composite presence below OR preserves other true branches
+  sql: SELECT COUNT(*) AS amount FROM composite_presence_left a CROSS JOIN composite_presence_right b WHERE a.id IS NULL OR
+    EXISTS (SELECT 1 FROM composite_presence_fact f WHERE f.left_id=a.id AND f.right_id=b.id)
+  expect:
+    data:
+    - amount: 6
+- name: Composite presence exposes null-rejected tuple edges to join search
+  sql: |
+    EXPLAIN REORDER SELECT a.id AS left_id, b.id AS right_id FROM composite_presence_left a CROSS JOIN composite_presence_right b WHERE EXISTS (SELECT 1 FROM composite_presence_fact f
+                  WHERE f.left_id=a.id AND f.right_id=b.id)
+  expect:
+    result_contains:
+    - null_rejected_aliases
+    - join_plan
+- name: A scan cost charges indexed startup per invocation rather than visited row
+  scm: |
+    (begin
+      (define src (sql_capture_source_declarations '("a" "memcp-tests" "trace_asset" false nil nil) nil nil false nil))
+      (define block (make_query_block "memcp-tests" (list src) '("id" 1)
+        true '() nil '() nil nil '() '() '()))
+      (define cost (join_optimizer_nested_scan_cost '() (list src) "a"
+        (join_optimizer_costed_predicates (extract_join_hypergraph block))
+        (list (list 'tree (make_join_optimizer_leaf "a"))) nil))
+      (and (equal? (qassoc_get cost 'startup_ns 0) planner_membership_scan_invocation_ns)
+        (equal? (qassoc_get cost 'probe_ns 0) 0)
+        (equal? (qassoc_get cost 'row_ns 0)
+          (* 2048 (+ planner_membership_scan_row_ns planner_membership_map_column_row_ns)))))
+  expect:
+    data:
+    - true
+- name: Composite lookup domain counts each binding relation once
+  scm: |
+    (begin
+      (define left (sql_capture_source_declarations '("a" "memcp-tests" "trace_host" false nil nil) nil nil false nil))
+      (define right (sql_capture_source_declarations '("b" "memcp-tests" "trace_box" false nil nil) nil nil false nil))
+      (define fact (sql_capture_source_declarations (list "f" "memcp-tests" "trace_message" true
+        (list 'and
+          (list 'equal?? (list 'get_column "f" false "box_id" false) (list 'get_column "a" false "id" false))
+          (list 'equal?? (list 'get_column "f" false "folder_id" false) (list 'get_column "a" false "kind" false))
+          (list 'equal?? (list 'get_column "f" false "id" false) (list 'get_column "b" false "id" false))) nil) nil nil false nil))
+      (define sources (list left right fact))
+      (define block (make_query_block "memcp-tests" sources '("id" 1)
+        true '() nil '() nil nil '() '() '()))
+      (equal? (join_optimizer_composite_lookup_rows '() sources "a"
+        (extract_join_hypergraph block) fact nil) 4))
+  expect:
+    data:
+    - true
+- name: Selective composite presence keeps the costed bound-domain alternative
+  sql: |
+    EXPLAIN REORDER SELECT a.id AS left_id,b.id AS right_id
+    FROM trace_ref_dense a CROSS JOIN trace_ref_dense b
+    WHERE a.id=1 AND b.id=1 AND EXISTS
+      (SELECT 1 FROM trace_ref_dense f WHERE f.id=a.id AND f.asset_id=b.id)
+  expect:
+    result_contains:
+    - composite_presence_costs
+    - composite_presence_choice
+    - bound_domain
+    - pruned_by_preparation_lower_bound
+- name: Broad composite presence retains the joined-domain alternative
+  sql: |
+    EXPLAIN REORDER SELECT a.id AS left_id,b.id AS right_id
+    FROM trace_ref_dense a CROSS JOIN trace_ref_dense b
+    WHERE EXISTS (SELECT 1 FROM trace_ref_dense f WHERE f.id=a.id AND f.asset_id=b.id)
+  expect:
+    result_contains:
+    - composite_presence_costs
+    - composite_presence_choice
+    - joined_domain
+    - searched
+- name: Selective composite presence preserves its complete bound result
+  sql: |
+    SELECT a.id AS left_id,b.id AS right_id
+    FROM trace_ref_dense a CROSS JOIN trace_ref_dense b
+    WHERE a.id=1 AND b.id=1 AND EXISTS
+      (SELECT 1 FROM trace_ref_dense f WHERE f.id=a.id AND f.asset_id=b.id)
+  expect:
+    rows: 1
+    data:
+    - left_id: 1
+      right_id: 1
+- name: Preparation lower bound counts a shared producer once and guards its size
+  setup:
+  - sql: DROP TABLE IF EXISTS presence_preparation_fact
+  - sql: CREATE TABLE presence_preparation_fact (id INT) ENGINE=memory
+  - sql: INSERT INTO presence_preparation_fact VALUES (1),(2),(3)
+  scm: |
+    (begin
+      (define planning (sql_queryplan_compile_session (newsession) nil))
+      (define source (sql_capture_source_declarations '("f" "memcp-tests" "presence_preparation_fact" false nil nil) nil nil false nil))
+      (define stage (make_group_stage "producer" source '() '() '() nil '() '() nil nil '()))
+      (define first (sql_capture_source_declarations (list "p" "memcp-tests" (make_stage_output_relation "producer") true true nil) nil nil false nil))
+      (define second (sql_capture_source_declarations (list "q" "memcp-tests" (make_stage_output_relation "producer") true true nil) nil nil false nil))
+      (define cost (join_optimizer_composite_presence_preparation_cost
+        (list stage) (list first second) planning))
+      (define guard (sql_queryplan_compile_formula nil (sql_queryplan_guard_from_session planning) (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))
+      (define original (guard (newsession) nil nil nil))
+      (insert (table "memcp-tests" false "presence_preparation_fact" false nil) '("id") (list (list 4)))
+      (define changed (guard (newsession) nil nil nil))
+      (if (and original (not changed)
+        (equal? (qassoc_get cost 'build_ns 0) (* 3 planner_group_relation_build_row_ns))) true
+        (error "shared producer lower bound lost its row-count guard or charged aliases twice")))
+  expect:
+    data:
+    - true
+  cleanup:
+  - sql: DROP TABLE presence_preparation_fact
+- name: Unknown producer size cannot justify pruning a joined search
+  scm: |
+    (begin
+      (define source (sql_capture_source_declarations (list "f" "memcp-tests" (make_stage_output_relation "unknown-input") false nil nil) nil nil false nil))
+      (define stage (make_group_stage "producer" source '() '() '() nil '() '() nil nil '()))
+      (define target (sql_capture_source_declarations (list "p" "memcp-tests" (make_stage_output_relation "producer") true true nil) nil nil false nil))
+      (nil? (join_optimizer_composite_presence_preparation_cost (list stage) (list target) nil)))
+  expect:
+    data:
+    - true
+- name: Broad composite presence counts only populated key tuples
+  sql: |
+    SELECT COUNT(*) AS amount
+    FROM trace_ref_dense a CROSS JOIN trace_ref_dense b
+    WHERE EXISTS (SELECT 1 FROM trace_ref_dense f WHERE f.id=a.id AND f.asset_id=b.id)
+  expect:
+    rows: 1
+    data:
+    - amount: 64
+- name: Repeated join costs remain monotone beyond the integer range
+  scm: |
+    (begin
+      (define base (planner_join_work_cost 1000000000000000 0.5))
+      (> (qassoc_get (planner_repeat_execution_cost base 8) 'total_ns 0)
+         (qassoc_get base 'total_ns 0)))
+  expect:
+    data:
+    - true
+- name: Cartesian join cardinality does not wrap before applying its ceiling
+  scm: |
+    (begin
+      (define left (join_order_leaf_plan '("left" 1000000000000000)))
+      (define right (join_order_leaf_plan '("right" 1000000000000000)))
+      (equal? (join_order_join_cardinality '() 'inner left right)
+              (simplify "1e30")))
+  expect:
+    data:
+    - true
+- name: Composite presence scalar count retains duplicate fact multiplicity
+  sql: SELECT a.id AS left_id, b.id AS right_id, (SELECT COUNT(*) FROM composite_presence_fact f WHERE f.left_id=a.id AND
+    f.right_id=b.id) AS amount FROM composite_presence_left a CROSS JOIN composite_presence_right b WHERE EXISTS (SELECT 1
+    FROM composite_presence_fact f WHERE f.left_id=a.id AND f.right_id=b.id) ORDER BY left_id,right_id
+  expect:
+    rows: 3
+    data:
+    - left_id: 1
+      right_id: 10
+      amount: 2
+    - left_id: 1
+      right_id: 10
+      amount: 2
+    - left_id: 2
+      right_id: 20
+      amount: 1
+  cleanup:
+  - sql: DROP TABLE composite_presence_left
+  - sql: DROP TABLE composite_presence_right
+  - sql: DROP TABLE composite_presence_fact
+- name: Shared projected truth recipes use the current transaction and session
+  scm: |
+    (begin
+      (define recipe (scheme "(session \"get_or_compute_scoped\" (tx_query tx) (concat \"__projected_scalar_recset_test:\" (serialize (list (session \"actor\")))) tx (lambda (tx) (list tx (session \"actor\"))))"))
+      (define plan (deduplicate_projected_truth_recipes (cons 'list (list recipe recipe))))
+      (define run (eval (list 'lambda (list 'tx 'session) plan)))
+      (define first (newsession))
+      (define second (newsession))
+      (first "actor" 7)
+      (second "actor" 9)
+      (list (run nil first) (run nil second)))
+  expect:
+    data:
+    - - - - null
+          - 7
+        - - null
+          - 7
+      - - - null
+          - 9
+        - - null
+          - 9
+- name: Shared truth producer preserves ordered keyset fusion
+  scm: |
+    (begin
+      (define recipe (scheme "(session \"get_or_compute_scoped\" (tx_query tx) (concat \"__projected_scalar_recset_fusion:\" (serialize (list (session \"actor\")))) tx (lambda (tx) (begin (define local_carrier (scan_recset tx (table \"memcp-tests\" false \"trace_ref_dense\" false nil) '() '() '(\"id\") (lambda (id) (equal? id (session \"actor\"))))) (recset_project_join tx local_carrier '(\"asset_id\") (table \"memcp-tests\" false \"trace_asset\" false nil) '(\"id\")))))"))
+      (define scan (cons 'scan_order (merge (list (list 'tx recipe) (produceN 10)))))
+      (define factored (deduplicate_projected_truth_recipes (list 'list scan scan)))
+      (define fused (lower_ordered_keyset_scans factored))
+      (define scans (nth fused (- (count fused) 1)))
+      (define session (newsession))
+      (session "actor" 1)
+      (define run (eval (list 'lambda (list 'tx 'session)
+        (deduplicate_projected_truth_recipes (list 'list recipe recipe)))))
+      (and (equal? (car (nth scans 1)) 'scan_order_keys)
+        (and (equal? (car (nth scans 2)) 'scan_order_keys)
+          (equal? (map (run nil session) recset_count) '(1 1)))))
+  expect:
+    data:
+    - true
+- name: Generated join truth access preserves nonempty and empty runtime carriers
+  scm: "(begin\n  (define src (sql_capture_source_declarations '(\"a\" \"memcp-tests\" \"trace_asset\" false nil nil) nil nil false nil))\n  (define input (source_table_expr src))\n  (define narrow (scheme \"(scan_recset nil (table \\\"memcp-tests\\\" false \\\"trace_asset\\\" false nil) '() '() '(\\\"id\\\") (lambda (id) (equal? id 1)))\"))\n  (define absent (scheme \"(scan_recset nil (table \\\"memcp-tests\\\" false \\\"trace_asset\\\" false nil) '() '() '(\\\"id\\\") (lambda (id) (equal? id -1)))\"))\n  (list\n    (recset_count ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (join_truth_access_source '() src input (list nil narrow))))) nil))\n    (recset_count ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (join_truth_access_source '() src input (list absent))))) nil))\n    (equal? ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (join_truth_access_source '() src input (list nil))))) nil)\n            (table \"memcp-tests\" false \"trace_asset\" false nil))))\n"
+  expect:
+    data:
+    - - 1
+      - 0
+      - true
+- name: Join truth projection uses exact current carrier and keeps physical identities
+  scm: |
+    (begin
+      (define lookup (table "memcp-tests" false "trace_ref_dense" false nil))
+      (define driver (table "memcp-tests" false "trace_asset" false nil))
+      (define narrow (scan_recset nil lookup '() '() '("id") (lambda (id) (equal? id 1))))
+      (define broad (scan_recset nil lookup '() '() '() (lambda () true)))
+      (define absent (scan_recset nil lookup '() '() '("id") (lambda (id) (equal? id -1))))
+      (list
+        (recset_count (join_truth_project_if_cheaper nil (lambda () narrow) lookup '("asset_id") driver '("id") 2048))
+        (nil? (join_truth_project_if_cheaper nil (lambda () broad) lookup '("asset_id") driver '("id") 2048))
+        (recset_count (join_truth_project_if_cheaper nil (lambda () absent) lookup '("asset_id") driver '("id") 2048))))
+  expect:
+    data:
+    - - 1
+      - true
+      - 0
+- name: Bounded join truth probes do not force a rejected producer
+  scm: |
+    (begin
+      (define lookup (table "memcp-tests" false "trace_ref_dense" false nil))
+      (define driver (table "memcp-tests" false "trace_asset" false nil))
+      (nil? (join_truth_project_if_cheaper nil
+        (lambda () (error "bounded probes must keep their existing access"))
+        lookup '("asset_id") driver '("id") 1)))
+  expect:
+    data:
+    - true
+- name: Join truth projection excludes text equality from physical key comparison
+  scm: |
+    (join_truth_direct_key_column? '() (sql_capture_source_declarations '("a" "memcp-tests" "trace_asset" false nil nil) nil nil false nil) "filename")
+  expect:
+    data:
+    - false
+- name: Join truth memo identity distinguishes aligned projection keys
+  scm: |
+    (begin
+      (define src (sql_capture_source_declarations '("a" "memcp-tests" "trace_asset" false nil nil) nil nil false nil))
+      (define lookup (sql_capture_source_declarations '("d" "memcp-tests" "trace_ref_dense" false nil nil) nil nil false nil))
+      (define driver (table "memcp-tests" false "trace_asset" false nil))
+      (define relation (table "memcp-tests" false "trace_ref_dense" false nil))
+      (define predicate (list 'equal?? (list 'get_column "d" false "id" false) 2))
+      (define carrier (scan_recset nil relation '() '() '("id") (lambda (id) (equal? id 2))))
+      (define session (newsession))
+      (define memo (lambda (keys)
+        (session "get_or_compute_scoped" (tx_query nil)
+          (join_truth_projection_key src lookup predicate keys '("id") 2048) nil
+          (lambda (tx) (join_truth_project_if_cheaper tx (lambda () carrier)
+            relation keys driver '("id") 2048)))))
+      (define first (memo '("asset_id")))
+      (define second (memo '("id")))
+      (list (recset_count first) (recset_count second)
+        (recset_count (recset_intersect nil (list first second)))))
+  expect:
+    data:
+    - - 1
+      - 1
+      - 0
+- name: Inner join truth prefilter retains duplicate lookup multiplicity
+  sql: |
+    SELECT COUNT(*) AS amount
+    FROM trace_ref_dense d JOIN trace_asset a ON a.id=d.asset_id
+    WHERE COALESCE((SELECT s.enabled FROM trace_ref_b s WHERE s.asset_id=a.id LIMIT 1), FALSE)
+  expect:
+    data:
+    - amount: 64
+- name: Join truth requirements exclude nullable ON predicates
+  scm: |
+    (begin
+      (define tree (make_join_optimizer_node 'left-outer
+        (make_join_optimizer_leaf "a") (make_join_optimizer_leaf "b")
+        (list (list '("a" "b") 0.1 'outer-on "b" false nil 0.1))))
+      (equal? (join_truth_required_condition true tree) true))
+  expect:
+    data:
+    - true
+- name: Inner predicates inside a nullable subtree are not mandatory
+  scm: |
+    (begin
+      (define nullable (make_join_optimizer_node 'inner
+        (make_join_optimizer_leaf "b") (make_join_optimizer_leaf "c")
+        (list (list '("b" "c") 0.1 'inner-on "c" false nil 0.1))))
+      (define tree (make_join_optimizer_node 'left-outer
+        (make_join_optimizer_leaf "a") nullable '()))
+      (and (equal? (join_truth_required_condition true tree) true)
+        (equal? (car (join_truth_required_tree_facts tree)) '("a"))))
+  expect:
+    data:
+    - true
+- name: Nullable ON truth cannot restrict an earlier inner relation
+  sql: |
+    SELECT COUNT(*) AS amount
+    FROM trace_asset a JOIN trace_ref_dense d ON d.asset_id=a.id
+    LEFT JOIN trace_ref_b b ON b.asset_id=a.id AND d.id=-1
+    WHERE COALESCE((SELECT x.enabled FROM trace_ref_dense x WHERE x.id=d.id LIMIT 1), FALSE)
+  expect:
+    data:
+    - amount: 64
+- name: Left join retains unmatched rows with nullable truth in ON
+  sql: |
+    SELECT d.id AS ref_id, a.id AS asset_id
+    FROM trace_ref_b d LEFT JOIN trace_asset a
+      ON a.id=d.asset_id AND COALESCE((SELECT s.enabled FROM trace_ref_c s WHERE s.asset_id=a.id LIMIT 1), FALSE)
+    ORDER BY d.id
+  expect:
+    data:
+    - ref_id: 1
+      asset_id: null
+    - ref_id: 17
+      asset_id: null
+    - ref_id: 257
+      asset_id: null
+- name: ordered UNION scalar probes use the multi-scan carrier
+  sql: |
+    EXPLAIN
+    SELECT *
+    FROM (
+      SELECT
+        b.id AS box_id,
+        0 AS indent,
+        CAST(b.owner_id AS VARCHAR) AS label,
+        'box' AS kind,
+        (SELECT f.id FROM trace_folder f WHERE f.box_id = b.id LIMIT 1) AS item_id,
+        (SELECT COUNT(*) FROM trace_message m WHERE NOT m.seen AND m.box_id = b.id) AS unseen
+      FROM trace_box b
+      WHERE (SELECT h.kind FROM trace_host h WHERE h.id = b.host_id) = 1
+        AND (CASE WHEN FALSE THEN TRUE ELSE NOT ((b.owner_id <> 7) AND NOT EXISTS (SELECT TRUE FROM trace_share s WHERE s.box_id = b.id AND s.owner_id = 7 LIMIT 1)) END)
+      UNION ALL
+      SELECT
+        f.box_id AS box_id,
+        1 AS indent,
+        f.name AS label,
+        'folder' AS kind,
+        f.id AS item_id,
+        (SELECT COUNT(*) FROM trace_message m WHERE m.folder_id = f.id AND NOT m.seen AND m.box_id = f.box_id) AS unseen
+      FROM trace_folder f
+      WHERE COALESCE((
+        SELECT (CASE WHEN FALSE THEN TRUE ELSE NOT ((b.owner_id <> 7) AND NOT EXISTS (SELECT TRUE FROM trace_share s WHERE s.box_id = b.id AND s.owner_id = 7 LIMIT 1)) END)
         FROM trace_box b
-        WHERE (SELECT h.kind FROM trace_host h WHERE h.id = b.host_id) = 1
-          AND (CASE WHEN FALSE THEN TRUE ELSE NOT ((b.owner_id <> 7) AND NOT EXISTS (SELECT TRUE FROM trace_share s WHERE s.box_id = b.id AND s.owner_id = 7 LIMIT 1)) END)
-        UNION ALL
-        SELECT
-          f.box_id AS box_id,
-          1 AS indent,
-          f.name AS label,
-          'folder' AS kind,
-          f.id AS item_id,
-          (SELECT COUNT(*) FROM trace_message m WHERE m.folder_id = f.id AND NOT m.seen AND m.box_id = f.box_id) AS unseen
-        FROM trace_folder f
-        WHERE COALESCE((
-          SELECT (CASE WHEN FALSE THEN TRUE ELSE NOT ((b.owner_id <> 7) AND NOT EXISTS (SELECT TRUE FROM trace_share s WHERE s.box_id = b.id AND s.owner_id = 7 LIMIT 1)) END)
-          FROM trace_box b
-          WHERE b.id = f.box_id
-          LIMIT 1
-        ), FALSE)
-      ) t
-      ORDER BY box_id ASC, indent ASC, label ASC
-    expect:
-      contains:
-        - "scan_order_multi"
-      not_contains:
-        - "__union_rows"
-        - "(sort rows"
-
-  - name: "UNION ALL wrapper decorrelates scalar subqueries in branches"
-    fail_comment: "query is not fully decorrelated anymore; logical IR must not contain subquery markers"
-    sql: |
-      SELECT *
-      FROM (
-        SELECT
-          b.id AS box_id,
-          0 AS indent,
-          CAST(b.owner_id AS VARCHAR) AS label,
-          'box' AS kind,
-          (SELECT f.id FROM trace_folder f WHERE f.box_id = b.id LIMIT 1) AS item_id,
-          (SELECT COUNT(*) FROM trace_message m WHERE NOT m.seen AND m.box_id = b.id) AS unseen
+        WHERE b.id = f.box_id
+        LIMIT 1
+      ), FALSE)
+    ) t
+    ORDER BY box_id ASC, indent ASC, label ASC
+  expect:
+    contains:
+    - scan_order_multi
+    not_contains:
+    - __union_rows
+    - (sort rows
+- name: UNION ALL wrapper decorrelates scalar subqueries in branches
+  fail_comment: query is not fully decorrelated anymore; logical IR must not contain subquery markers
+  sql: |
+    SELECT *
+    FROM (
+      SELECT
+        b.id AS box_id,
+        0 AS indent,
+        CAST(b.owner_id AS VARCHAR) AS label,
+        'box' AS kind,
+        (SELECT f.id FROM trace_folder f WHERE f.box_id = b.id LIMIT 1) AS item_id,
+        (SELECT COUNT(*) FROM trace_message m WHERE NOT m.seen AND m.box_id = b.id) AS unseen
+      FROM trace_box b
+      WHERE (SELECT h.kind FROM trace_host h WHERE h.id = b.host_id) = 1
+        AND (CASE WHEN FALSE THEN TRUE ELSE NOT ((b.owner_id <> 7) AND NOT EXISTS (SELECT TRUE FROM trace_share s WHERE s.box_id = b.id AND s.owner_id = 7 LIMIT 1)) END)
+      UNION ALL
+      SELECT
+        f.box_id AS box_id,
+        1 AS indent,
+        f.name AS label,
+        'folder' AS kind,
+        f.id AS item_id,
+        (SELECT COUNT(*) FROM trace_message m WHERE m.folder_id = f.id AND NOT m.seen AND m.box_id = f.box_id) AS unseen
+      FROM trace_folder f
+      WHERE COALESCE((
+        SELECT (CASE WHEN FALSE THEN TRUE ELSE NOT ((b.owner_id <> 7) AND NOT EXISTS (SELECT TRUE FROM trace_share s WHERE s.box_id = b.id AND s.owner_id = 7 LIMIT 1)) END)
         FROM trace_box b
-        WHERE (SELECT h.kind FROM trace_host h WHERE h.id = b.host_id) = 1
-          AND (CASE WHEN FALSE THEN TRUE ELSE NOT ((b.owner_id <> 7) AND NOT EXISTS (SELECT TRUE FROM trace_share s WHERE s.box_id = b.id AND s.owner_id = 7 LIMIT 1)) END)
-        UNION ALL
-        SELECT
-          f.box_id AS box_id,
-          1 AS indent,
-          f.name AS label,
-          'folder' AS kind,
-          f.id AS item_id,
-          (SELECT COUNT(*) FROM trace_message m WHERE m.folder_id = f.id AND NOT m.seen AND m.box_id = f.box_id) AS unseen
-        FROM trace_folder f
-        WHERE COALESCE((
-          SELECT (CASE WHEN FALSE THEN TRUE ELSE NOT ((b.owner_id <> 7) AND NOT EXISTS (SELECT TRUE FROM trace_share s WHERE s.box_id = b.id AND s.owner_id = 7 LIMIT 1)) END)
-          FROM trace_box b
-          WHERE b.id = f.box_id
-          LIMIT 1
-        ), FALSE)
-      ) t
-      ORDER BY box_id ASC, indent ASC, label ASC
-    expect:
-      rows: 3
-      data:
-        - box_id: 100
-          indent: 0
-          label: "7"
-          kind: "box"
-          item_id: 1001
-          unseen: 1
-        - box_id: 100
-          indent: 1
-          label: "archive"
-          kind: "folder"
-          item_id: 1002
-          unseen: 0
-        - box_id: 100
-          indent: 1
-          label: "inbox"
-          kind: "folder"
-          item_id: 1001
-          unseen: 1
-  - name: "UNION EXISTS projection probes only selected outer rows"
-    max_time: 0.4
-    max_plan_size: 60000
-    sql: |
-      SELECT
-        a.id,
-        a.filename,
-        EXISTS (
-          SELECT r.id FROM trace_ref_a r WHERE r.enabled AND r.asset_id = a.id
-          UNION ALL
-          SELECT r.id FROM trace_ref_b r WHERE r.enabled AND r.asset_id = a.id
-          UNION ALL
-          SELECT r.id FROM trace_ref_c r WHERE r.enabled AND r.asset_id = a.id
-          UNION ALL
-          SELECT r.id FROM trace_ref_d r WHERE r.enabled AND r.asset_id = a.id
-        ) AS referenced
-      FROM trace_asset a
-      WHERE a.id IN (1, 2)
-      ORDER BY a.id
-    expect:
-      rows: 2
-      data:
-        - id: 1
-          filename: "asset-1.dat"
-          referenced: true
-        - id: 2
-          filename: "asset-2.dat"
-          referenced: false
-
-  - name: "Selective UNION EXISTS keeps one logical union and bounded branch probes"
-    sql: |
-      EXPLAIN
-      SELECT
-        a.id,
-        EXISTS (
-          SELECT r.id FROM trace_ref_a r WHERE r.enabled AND r.asset_id = a.id
-          UNION ALL
-          SELECT r.id FROM trace_ref_b r WHERE r.enabled AND r.asset_id = a.id
-          UNION ALL
-          SELECT r.id FROM trace_ref_c r WHERE r.enabled AND r.asset_id = a.id
-          UNION ALL
-          SELECT r.id FROM trace_ref_d r WHERE r.enabled AND r.asset_id = a.id
-        ) AS referenced
-      FROM trace_asset a
-      WHERE a.id = 1
-    expect:
-      rows: 1
-      result_contains:
-        - "scan_exists"
-      result_occurrences:
-        - text: "scan_exists"
-          count: 4
-      result_not_contains:
-        - "group_cache_create"
-        - ".grp:"
-        - "__union_materialized_"
-        - "__join_materialized_"
-        - "scan_order_merge"
-        - "scan_order_multi"
-
-  - name: "Selective nested UNION EXISTS keeps bounded physical probes"
-    max_time: 1.0
-    # The larger scalar scaling case detects quadratic stage lookup with more
-    # signal; retain this UNION shape's established host-scaled reference too.
-    max_planner_time_ms: 500
-    max_compile_phase_ms:
-      reorder_ns: 500
-    max_plan_size: 350000
-    max_compile_metrics:
-      group_stages: 49
-      union_blocks: 1
-      group_caches: 1
-    sql: |
-      SELECT
-        a.id,
-        EXISTS (
-          SELECT r01.id FROM trace_ref_a r01 WHERE r01.enabled AND r01.asset_id = a.id AND COALESCE((SELECT (b01.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_share s01 WHERE s01.box_id = b01.id AND s01.owner_id = 7 LIMIT 1)) FROM trace_box b01 WHERE b01.id = r01.asset_id * 100 LIMIT 1), FALSE)
-          UNION ALL
-          SELECT r02.id FROM trace_ref_b r02 WHERE r02.enabled AND r02.asset_id = a.id AND COALESCE((SELECT (b02.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_share s02 WHERE s02.box_id = b02.id AND s02.owner_id = 7 LIMIT 1)) FROM trace_box b02 WHERE b02.id = r02.asset_id * 100 LIMIT 1), FALSE)
-          UNION ALL
-          SELECT r03.id FROM trace_ref_c r03 WHERE r03.enabled AND r03.asset_id = a.id AND COALESCE((SELECT (b03.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_share s03 WHERE s03.box_id = b03.id AND s03.owner_id = 7 LIMIT 1)) FROM trace_box b03 WHERE b03.id = r03.asset_id * 100 LIMIT 1), FALSE)
-          UNION ALL
-          SELECT r04.id FROM trace_ref_d r04 WHERE r04.enabled AND r04.asset_id = a.id AND COALESCE((SELECT (b04.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_share s04 WHERE s04.box_id = b04.id AND s04.owner_id = 7 LIMIT 1)) FROM trace_box b04 WHERE b04.id = r04.asset_id * 100 LIMIT 1), FALSE)
-          UNION ALL
-          SELECT r05.id FROM trace_ref_a r05 WHERE r05.enabled AND r05.asset_id = a.id AND COALESCE((SELECT (b05.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_share s05 WHERE s05.box_id = b05.id AND s05.owner_id = 7 LIMIT 1)) FROM trace_box b05 WHERE b05.id = r05.asset_id * 100 LIMIT 1), FALSE)
-          UNION ALL
-          SELECT r06.id FROM trace_ref_b r06 WHERE r06.enabled AND r06.asset_id = a.id AND COALESCE((SELECT (b06.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_share s06 WHERE s06.box_id = b06.id AND s06.owner_id = 7 LIMIT 1)) FROM trace_box b06 WHERE b06.id = r06.asset_id * 100 LIMIT 1), FALSE)
-          UNION ALL
-          SELECT r07.id FROM trace_ref_c r07 WHERE r07.enabled AND r07.asset_id = a.id AND COALESCE((SELECT (b07.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_share s07 WHERE s07.box_id = b07.id AND s07.owner_id = 7 LIMIT 1)) FROM trace_box b07 WHERE b07.id = r07.asset_id * 100 LIMIT 1), FALSE)
-          UNION ALL
-          SELECT r08.id FROM trace_ref_d r08 WHERE r08.enabled AND r08.asset_id = a.id AND COALESCE((SELECT (b08.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_share s08 WHERE s08.box_id = b08.id AND s08.owner_id = 7 LIMIT 1)) FROM trace_box b08 WHERE b08.id = r08.asset_id * 100 LIMIT 1), FALSE)
-          UNION ALL
-          SELECT r09.id FROM trace_ref_a r09 WHERE r09.enabled AND r09.asset_id = a.id AND COALESCE((SELECT (b09.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_share s09 WHERE s09.box_id = b09.id AND s09.owner_id = 7 LIMIT 1)) FROM trace_box b09 WHERE b09.id = r09.asset_id * 100 LIMIT 1), FALSE)
-          UNION ALL
-          SELECT r10.id FROM trace_ref_b r10 WHERE r10.enabled AND r10.asset_id = a.id AND COALESCE((SELECT (b10.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_share s10 WHERE s10.box_id = b10.id AND s10.owner_id = 7 LIMIT 1)) FROM trace_box b10 WHERE b10.id = r10.asset_id * 100 LIMIT 1), FALSE)
-          UNION ALL
-          SELECT r11.id FROM trace_ref_c r11 WHERE r11.enabled AND r11.asset_id = a.id AND COALESCE((SELECT (b11.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_share s11 WHERE s11.box_id = b11.id AND s11.owner_id = 7 LIMIT 1)) FROM trace_box b11 WHERE b11.id = r11.asset_id * 100 LIMIT 1), FALSE)
-          UNION ALL
-          SELECT r12.id FROM trace_ref_d r12 WHERE r12.enabled AND r12.asset_id = a.id AND COALESCE((SELECT (b12.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_share s12 WHERE s12.box_id = b12.id AND s12.owner_id = 7 LIMIT 1)) FROM trace_box b12 WHERE b12.id = r12.asset_id * 100 LIMIT 1), FALSE)
-        ) AS referenced
-      FROM trace_asset a
-      WHERE a.id = 1
-    expect:
-      rows: 1
-      data:
-        - id: 1
-          referenced: true
-
-  - name: "Broad UNION EXISTS uses a RecSet semijoin without group caches"
-    sql: |
-      EXPLAIN
-      SELECT a.id
-      FROM trace_asset a
-      WHERE EXISTS (
+        WHERE b.id = f.box_id
+        LIMIT 1
+      ), FALSE)
+    ) t
+    ORDER BY box_id ASC, indent ASC, label ASC
+  expect:
+    rows: 3
+    data:
+    - box_id: 100
+      indent: 0
+      label: '7'
+      kind: box
+      item_id: 1001
+      unseen: 1
+    - box_id: 100
+      indent: 1
+      label: archive
+      kind: folder
+      item_id: 1002
+      unseen: 0
+    - box_id: 100
+      indent: 1
+      label: inbox
+      kind: folder
+      item_id: 1001
+      unseen: 1
+- name: UNION EXISTS projection probes only selected outer rows
+  max_time: 0.4
+  max_plan_size: 60000
+  sql: |
+    SELECT
+      a.id,
+      a.filename,
+      EXISTS (
         SELECT r.id FROM trace_ref_a r WHERE r.enabled AND r.asset_id = a.id
         UNION ALL
         SELECT r.id FROM trace_ref_b r WHERE r.enabled AND r.asset_id = a.id
@@ -701,285 +615,436 @@ test_cases:
         SELECT r.id FROM trace_ref_c r WHERE r.enabled AND r.asset_id = a.id
         UNION ALL
         SELECT r.id FROM trace_ref_d r WHERE r.enabled AND r.asset_id = a.id
+      ) AS referenced
+    FROM trace_asset a
+    WHERE a.id IN (1, 2)
+    ORDER BY a.id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      filename: asset-1.dat
+      referenced: true
+    - id: 2
+      filename: asset-2.dat
+      referenced: false
+- name: Selective UNION EXISTS keeps one logical union and bounded branch probes
+  sql: |
+    EXPLAIN
+    SELECT
+      a.id,
+      EXISTS (
+        SELECT r.id FROM trace_ref_a r WHERE r.enabled AND r.asset_id = a.id
+        UNION ALL
+        SELECT r.id FROM trace_ref_b r WHERE r.enabled AND r.asset_id = a.id
+        UNION ALL
+        SELECT r.id FROM trace_ref_c r WHERE r.enabled AND r.asset_id = a.id
+        UNION ALL
+        SELECT r.id FROM trace_ref_d r WHERE r.enabled AND r.asset_id = a.id
+      ) AS referenced
+    FROM trace_asset a
+    WHERE a.id = 1
+  expect:
+    rows: 1
+    result_contains:
+    - scan_exists
+    result_occurrences:
+    - text: scan_exists
+      count: 4
+    result_not_contains:
+    - group_cache_create
+    - '.grp:'
+    - __union_materialized_
+    - __join_materialized_
+    - scan_order_merge
+    - scan_order_multi
+- name: Selective nested UNION EXISTS keeps bounded physical probes
+  max_time: 1.0
+  max_planner_time_ms: 500
+  max_compile_phase_ms:
+    reorder_ns: 500
+  max_plan_size: 350000
+  max_compile_metrics:
+    group_stages: 49
+    union_blocks: 1
+    group_caches: 1
+  sql: |
+    SELECT
+      a.id,
+      EXISTS (
+        SELECT r01.id FROM trace_ref_a r01 WHERE r01.enabled AND r01.asset_id = a.id AND COALESCE((SELECT (b01.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_share s01 WHERE s01.box_id = b01.id AND s01.owner_id = 7 LIMIT 1)) FROM trace_box b01 WHERE b01.id = r01.asset_id * 100 LIMIT 1), FALSE)
+        UNION ALL
+        SELECT r02.id FROM trace_ref_b r02 WHERE r02.enabled AND r02.asset_id = a.id AND COALESCE((SELECT (b02.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_share s02 WHERE s02.box_id = b02.id AND s02.owner_id = 7 LIMIT 1)) FROM trace_box b02 WHERE b02.id = r02.asset_id * 100 LIMIT 1), FALSE)
+        UNION ALL
+        SELECT r03.id FROM trace_ref_c r03 WHERE r03.enabled AND r03.asset_id = a.id AND COALESCE((SELECT (b03.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_share s03 WHERE s03.box_id = b03.id AND s03.owner_id = 7 LIMIT 1)) FROM trace_box b03 WHERE b03.id = r03.asset_id * 100 LIMIT 1), FALSE)
+        UNION ALL
+        SELECT r04.id FROM trace_ref_d r04 WHERE r04.enabled AND r04.asset_id = a.id AND COALESCE((SELECT (b04.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_share s04 WHERE s04.box_id = b04.id AND s04.owner_id = 7 LIMIT 1)) FROM trace_box b04 WHERE b04.id = r04.asset_id * 100 LIMIT 1), FALSE)
+        UNION ALL
+        SELECT r05.id FROM trace_ref_a r05 WHERE r05.enabled AND r05.asset_id = a.id AND COALESCE((SELECT (b05.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_share s05 WHERE s05.box_id = b05.id AND s05.owner_id = 7 LIMIT 1)) FROM trace_box b05 WHERE b05.id = r05.asset_id * 100 LIMIT 1), FALSE)
+        UNION ALL
+        SELECT r06.id FROM trace_ref_b r06 WHERE r06.enabled AND r06.asset_id = a.id AND COALESCE((SELECT (b06.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_share s06 WHERE s06.box_id = b06.id AND s06.owner_id = 7 LIMIT 1)) FROM trace_box b06 WHERE b06.id = r06.asset_id * 100 LIMIT 1), FALSE)
+        UNION ALL
+        SELECT r07.id FROM trace_ref_c r07 WHERE r07.enabled AND r07.asset_id = a.id AND COALESCE((SELECT (b07.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_share s07 WHERE s07.box_id = b07.id AND s07.owner_id = 7 LIMIT 1)) FROM trace_box b07 WHERE b07.id = r07.asset_id * 100 LIMIT 1), FALSE)
+        UNION ALL
+        SELECT r08.id FROM trace_ref_d r08 WHERE r08.enabled AND r08.asset_id = a.id AND COALESCE((SELECT (b08.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_share s08 WHERE s08.box_id = b08.id AND s08.owner_id = 7 LIMIT 1)) FROM trace_box b08 WHERE b08.id = r08.asset_id * 100 LIMIT 1), FALSE)
+        UNION ALL
+        SELECT r09.id FROM trace_ref_a r09 WHERE r09.enabled AND r09.asset_id = a.id AND COALESCE((SELECT (b09.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_share s09 WHERE s09.box_id = b09.id AND s09.owner_id = 7 LIMIT 1)) FROM trace_box b09 WHERE b09.id = r09.asset_id * 100 LIMIT 1), FALSE)
+        UNION ALL
+        SELECT r10.id FROM trace_ref_b r10 WHERE r10.enabled AND r10.asset_id = a.id AND COALESCE((SELECT (b10.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_share s10 WHERE s10.box_id = b10.id AND s10.owner_id = 7 LIMIT 1)) FROM trace_box b10 WHERE b10.id = r10.asset_id * 100 LIMIT 1), FALSE)
+        UNION ALL
+        SELECT r11.id FROM trace_ref_c r11 WHERE r11.enabled AND r11.asset_id = a.id AND COALESCE((SELECT (b11.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_share s11 WHERE s11.box_id = b11.id AND s11.owner_id = 7 LIMIT 1)) FROM trace_box b11 WHERE b11.id = r11.asset_id * 100 LIMIT 1), FALSE)
+        UNION ALL
+        SELECT r12.id FROM trace_ref_d r12 WHERE r12.enabled AND r12.asset_id = a.id AND COALESCE((SELECT (b12.owner_id = 7 OR EXISTS (SELECT TRUE FROM trace_share s12 WHERE s12.box_id = b12.id AND s12.owner_id = 7 LIMIT 1)) FROM trace_box b12 WHERE b12.id = r12.asset_id * 100 LIMIT 1), FALSE)
+      ) AS referenced
+    FROM trace_asset a
+    WHERE a.id = 1
+  expect:
+    rows: 1
+    data:
+    - id: 1
+      referenced: true
+- name: Broad UNION EXISTS uses a RecSet semijoin without group caches
+  sql: |
+    EXPLAIN
+    SELECT a.id
+    FROM trace_asset a
+    WHERE EXISTS (
+      SELECT r.id FROM trace_ref_a r WHERE r.enabled AND r.asset_id = a.id
+      UNION ALL
+      SELECT r.id FROM trace_ref_b r WHERE r.enabled AND r.asset_id = a.id
+      UNION ALL
+      SELECT r.id FROM trace_ref_c r WHERE r.enabled AND r.asset_id = a.id
+      UNION ALL
+      SELECT r.id FROM trace_ref_d r WHERE r.enabled AND r.asset_id = a.id
+    )
+    ORDER BY a.id
+  expect:
+    rows: 1
+    result_contains:
+    - recset_union
+    - recset_project_join
+    result_not_contains:
+    - group_cache_create
+    - '.grp:'
+- name: Repeated bounded probes retain the cheaper shared group cache
+  sql: |
+    EXPLAIN
+    SELECT a.id
+    FROM trace_asset a
+    WHERE a.id = 1
+      AND EXISTS (
+        SELECT r.id
+        FROM trace_ref_dense r
+        WHERE r.enabled
+          AND r.asset_id = a.id
+          AND COALESCE((
+            SELECT (b.owner_id = 7 OR EXISTS (
+              SELECT TRUE
+              FROM trace_share s
+              WHERE s.box_id = b.id AND s.owner_id = 7
+              LIMIT 1
+            ))
+            FROM trace_box b
+            WHERE b.id = r.asset_id * 100
+            LIMIT 1
+          ), FALSE)
+        UNION ALL
+        SELECT r.id FROM trace_ref_b r WHERE r.enabled AND r.asset_id = a.id
       )
-      ORDER BY a.id
-    expect:
-      rows: 1
-      result_contains:
-        - "recset_union"
-        - "recset_project_join"
-      result_not_contains:
-        - "group_cache_create"
-        - ".grp:"
-
-  - name: "Repeated bounded probes retain the cheaper shared group cache"
-    sql: |
-      EXPLAIN
-      SELECT a.id
-      FROM trace_asset a
-      WHERE a.id = 1
-        AND EXISTS (
-          SELECT r.id
-          FROM trace_ref_dense r
-          WHERE r.enabled
-            AND r.asset_id = a.id
-            AND COALESCE((
-              SELECT (b.owner_id = 7 OR EXISTS (
-                SELECT TRUE
-                FROM trace_share s
-                WHERE s.box_id = b.id AND s.owner_id = 7
-                LIMIT 1
-              ))
-              FROM trace_box b
-              WHERE b.id = r.asset_id * 100
+  expect:
+    contains:
+    - group_cache_create
+- name: Set actor for query-invariant nested presence probe
+  session_id: trace-invariant-probe
+  sql: SET @trace_actor = 7
+  expect:
+    rows_affected: 0
+- name: Equivalent positive and negative invariant grants share nested semantics
+  session_id: trace-invariant-probe
+  sql: |
+    SELECT
+      a.id,
+      COALESCE((
+        SELECT (
+          (
+            EXISTS (
+              SELECT TRUE FROM trace_global_access grant_positive
+              WHERE grant_positive.actor_id = @trace_actor
+                AND grant_positive.scope_id IS NULL
               LIMIT 1
-            ), FALSE)
-          UNION ALL
-          SELECT r.id FROM trace_ref_b r WHERE r.enabled AND r.asset_id = a.id
+            )
+            OR NOT EXISTS (
+              SELECT TRUE FROM trace_global_access grant_negative
+              WHERE grant_negative.actor_id = @trace_actor
+                AND grant_negative.scope_id IS NULL
+              LIMIT 1
+            )
+          )
+          AND CASE WHEN EXISTS (
+            SELECT TRUE FROM trace_global_access grant_branch
+            WHERE grant_branch.actor_id = @trace_actor
+              AND grant_branch.scope_id IS NULL
+            LIMIT 1
+          ) THEN TRUE ELSE EXISTS (
+            SELECT TRUE FROM trace_share local_access
+            WHERE local_access.box_id = box_row.id
+              AND local_access.owner_id = @trace_actor
+            LIMIT 1
+          ) END
         )
-    expect:
-      contains:
-        - "group_cache_create"
-
-  - name: "Set actor for query-invariant nested presence probe"
-    session_id: "trace-invariant-probe"
-    sql: "SET @trace_actor = 7"
-    expect:
-      rows_affected: 0
-
-  - name: "Equivalent positive and negative invariant grants share nested semantics"
-    session_id: "trace-invariant-probe"
-    sql: |
+        FROM trace_box box_row
+        WHERE box_row.id = a.id * 100
+        LIMIT 1
+      ), FALSE) AS allowed
+    FROM trace_asset a
+    WHERE a.id IN (1, 2)
+    ORDER BY a.id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      allowed: true
+    - id: 2
+      allowed: true
+- name: Nested session-only presence probe is bound once per query
+  session_id: trace-invariant-probe
+  sql: |
+    EXPLAIN
+    SELECT
+      a.id,
+      COALESCE((
+        SELECT (
+          (
+            EXISTS (
+              SELECT TRUE FROM trace_global_access grant_positive
+              WHERE grant_positive.actor_id = @trace_actor
+                AND grant_positive.scope_id IS NULL
+              LIMIT 1
+            )
+            OR NOT EXISTS (
+              SELECT TRUE FROM trace_global_access grant_negative
+              WHERE grant_negative.actor_id = @trace_actor
+                AND grant_negative.scope_id IS NULL
+              LIMIT 1
+            )
+          )
+          AND CASE WHEN EXISTS (
+            SELECT TRUE FROM trace_global_access grant_branch
+            WHERE grant_branch.actor_id = @trace_actor
+              AND grant_branch.scope_id IS NULL
+            LIMIT 1
+          ) THEN TRUE ELSE EXISTS (
+            SELECT TRUE FROM trace_share local_access
+            WHERE local_access.box_id = box_row.id
+              AND local_access.owner_id = @trace_actor
+            LIMIT 1
+          ) END
+        )
+        FROM trace_box box_row
+        WHERE box_row.id = a.id * 100
+        LIMIT 1
+      ), FALSE) AS allowed
+    FROM trace_asset a
+    ORDER BY a.id
+    LIMIT 72
+  expect:
+    contains:
+    - __query_invariant_probe_
+    - __scalar_query_probe_
+    result_occurrences:
+    - text: __query_invariant_probe_
+      count: 4
+- name: Query-invariant presence binding observes the next session value
+  session_id: trace-invariant-probe
+  sql: SET @trace_actor = 8
+  expect:
+    rows_affected: 0
+- name: Equivalent invariant grants preserve the false and fallback branches
+  session_id: trace-invariant-probe
+  sql: |
+    SELECT
+      a.id,
+      COALESCE((
+        SELECT (
+          (
+            EXISTS (
+              SELECT TRUE FROM trace_global_access grant_positive
+              WHERE grant_positive.actor_id = @trace_actor
+                AND grant_positive.scope_id IS NULL
+              LIMIT 1
+            )
+            OR NOT EXISTS (
+              SELECT TRUE FROM trace_global_access grant_negative
+              WHERE grant_negative.actor_id = @trace_actor
+                AND grant_negative.scope_id IS NULL
+              LIMIT 1
+            )
+          )
+          AND CASE WHEN EXISTS (
+            SELECT TRUE FROM trace_global_access grant_branch
+            WHERE grant_branch.actor_id = @trace_actor
+              AND grant_branch.scope_id IS NULL
+            LIMIT 1
+          ) THEN TRUE ELSE EXISTS (
+            SELECT TRUE FROM trace_share local_access
+            WHERE local_access.box_id = box_row.id
+              AND local_access.owner_id = @trace_actor
+            LIMIT 1
+          ) END
+        )
+        FROM trace_box box_row
+        WHERE box_row.id = a.id * 100
+        LIMIT 1
+      ), FALSE) AS allowed
+    FROM trace_asset a
+    WHERE a.id IN (1, 2)
+    ORDER BY a.id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      allowed: false
+    - id: 2
+      allowed: true
+- name: Derived scalar probe requalifies nested correlation keys
+  sql: |
+    SELECT t.id, t.allowed
+    FROM (
       SELECT
         a.id,
-        COALESCE((
-          SELECT (
-            (
-              EXISTS (
-                SELECT TRUE FROM trace_global_access grant_positive
-                WHERE grant_positive.actor_id = @trace_actor
-                  AND grant_positive.scope_id IS NULL
-                LIMIT 1
-              )
-              OR NOT EXISTS (
-                SELECT TRUE FROM trace_global_access grant_negative
-                WHERE grant_negative.actor_id = @trace_actor
-                  AND grant_negative.scope_id IS NULL
-                LIMIT 1
-              )
-            )
-            AND CASE WHEN EXISTS (
-              SELECT TRUE FROM trace_global_access grant_branch
-              WHERE grant_branch.actor_id = @trace_actor
-                AND grant_branch.scope_id IS NULL
-              LIMIT 1
-            ) THEN TRUE ELSE EXISTS (
-              SELECT TRUE FROM trace_share local_access
-              WHERE local_access.box_id = box_row.id
-                AND local_access.owner_id = @trace_actor
-              LIMIT 1
-            ) END
-          )
-          FROM trace_box box_row
-          WHERE box_row.id = a.id * 100
-          LIMIT 1
-        ), FALSE) AS allowed
+        ref.allowed
       FROM trace_asset a
-      WHERE a.id IN (1, 2)
-      ORDER BY a.id
-    expect:
-      rows: 2
-      data:
-        - id: 1
-          allowed: true
-        - id: 2
-          allowed: true
-
-  - name: "Nested session-only presence probe is bound once per query"
-    session_id: "trace-invariant-probe"
-    sql: |
-      EXPLAIN
-      SELECT
-        a.id,
-        COALESCE((
-          SELECT (
-            (
-              EXISTS (
-                SELECT TRUE FROM trace_global_access grant_positive
-                WHERE grant_positive.actor_id = @trace_actor
-                  AND grant_positive.scope_id IS NULL
-                LIMIT 1
-              )
-              OR NOT EXISTS (
-                SELECT TRUE FROM trace_global_access grant_negative
-                WHERE grant_negative.actor_id = @trace_actor
-                  AND grant_negative.scope_id IS NULL
-                LIMIT 1
-              )
-            )
-            AND CASE WHEN EXISTS (
-              SELECT TRUE FROM trace_global_access grant_branch
-              WHERE grant_branch.actor_id = @trace_actor
-                AND grant_branch.scope_id IS NULL
-              LIMIT 1
-            ) THEN TRUE ELSE EXISTS (
-              SELECT TRUE FROM trace_share local_access
-              WHERE local_access.box_id = box_row.id
-                AND local_access.owner_id = @trace_actor
-              LIMIT 1
-            ) END
-          )
-          FROM trace_box box_row
-          WHERE box_row.id = a.id * 100
-          LIMIT 1
-        ), FALSE) AS allowed
-      FROM trace_asset a
-      ORDER BY a.id
-      LIMIT 72
-    expect:
-      contains:
-        - "__query_invariant_probe_"
-        - "__scalar_query_probe_"
-      result_occurrences:
-        - text: "__query_invariant_probe_"
-          count: 4
-
-  - name: "Query-invariant presence binding observes the next session value"
-    session_id: "trace-invariant-probe"
-    sql: "SET @trace_actor = 8"
-    expect:
-      rows_affected: 0
-
-  - name: "Equivalent invariant grants preserve the false and fallback branches"
-    session_id: "trace-invariant-probe"
-    sql: |
-      SELECT
-        a.id,
-        COALESCE((
-          SELECT (
-            (
-              EXISTS (
-                SELECT TRUE FROM trace_global_access grant_positive
-                WHERE grant_positive.actor_id = @trace_actor
-                  AND grant_positive.scope_id IS NULL
-                LIMIT 1
-              )
-              OR NOT EXISTS (
-                SELECT TRUE FROM trace_global_access grant_negative
-                WHERE grant_negative.actor_id = @trace_actor
-                  AND grant_negative.scope_id IS NULL
-                LIMIT 1
-              )
-            )
-            AND CASE WHEN EXISTS (
-              SELECT TRUE FROM trace_global_access grant_branch
-              WHERE grant_branch.actor_id = @trace_actor
-                AND grant_branch.scope_id IS NULL
-              LIMIT 1
-            ) THEN TRUE ELSE EXISTS (
-              SELECT TRUE FROM trace_share local_access
-              WHERE local_access.box_id = box_row.id
-                AND local_access.owner_id = @trace_actor
-              LIMIT 1
-            ) END
-          )
-          FROM trace_box box_row
-          WHERE box_row.id = a.id * 100
-          LIMIT 1
-        ), FALSE) AS allowed
-      FROM trace_asset a
-      WHERE a.id IN (1, 2)
-      ORDER BY a.id
-    expect:
-      rows: 2
-      data:
-        - id: 1
-          allowed: false
-        - id: 2
-          allowed: true
-
-  - name: "Derived scalar probe requalifies nested correlation keys"
-    sql: |
-      SELECT t.id, t.allowed
-      FROM (
+      LEFT JOIN (
         SELECT
-          a.id,
-          ref.allowed
-        FROM trace_asset a
-        LEFT JOIN (
-          SELECT
-            b.id,
-            COALESCE((
-              SELECT (
-                EXISTS (
-                  SELECT TRUE
-                  FROM trace_global_access global_access
-                  WHERE global_access.actor_id = 7
-                    AND global_access.scope_id IS NULL
-                  LIMIT 1
-                )
-                AND EXISTS (
-                  SELECT TRUE
-                  FROM trace_share local_access
-                  WHERE local_access.box_id = b.id
-                    AND local_access.owner_id = 7
-                  LIMIT 1
-                )
+          b.id,
+          COALESCE((
+            SELECT (
+              EXISTS (
+                SELECT TRUE
+                FROM trace_global_access global_access
+                WHERE global_access.actor_id = 7
+                  AND global_access.scope_id IS NULL
+                LIMIT 1
               )
-              FROM trace_host h
-              WHERE h.id = b.host_id
-              LIMIT 1
-            ), FALSE) AS allowed
-          FROM trace_box b
-        ) ref ON ref.id = a.id * 100
-        WHERE a.id IN (1, 2)
-      ) t
-      LEFT JOIN trace_box sorter ON sorter.id = t.id * 100
-      ORDER BY t.id
-      LIMIT 72
-    expect:
-      rows: 2
-      data:
-        - id: 1
-          allowed: true
-        - id: 2
-          allowed: false
-
-  - name: "Repeated nested scalar preparations reuse a guarded SQL variant"
-    scm: |
-      (begin
-        (define cache (newcachemap))
-        (define sess (newsession))
-        (sess "username" "root")
-        (sess "schema" "memcp-tests")
-        (define query "SELECT t.id, t.allowed\nFROM (\n  SELECT\n    a.id,\n    ref.allowed\n  FROM trace_asset a\n  LEFT JOIN (\n    SELECT\n      b.id,\n      COALESCE((\n        SELECT (\n          EXISTS (\n            SELECT TRUE\n            FROM trace_global_access global_access\n            WHERE global_access.actor_id = 7\n              AND global_access.scope_id IS NULL\n            LIMIT 1\n          )\n          AND EXISTS (\n            SELECT TRUE\n            FROM trace_share local_access\n            WHERE local_access.box_id = b.id\n              AND local_access.owner_id = 7\n            LIMIT 1\n          )\n        )\n        FROM trace_host h\n        WHERE h.id = b.host_id\n        LIMIT 1\n      ), FALSE) AS allowed\n    FROM trace_box b\n  ) ref ON ref.id = a.id * 100\n  WHERE a.id IN (1, 2)\n) t\nLEFT JOIN trace_box sorter ON sorter.id = t.id * 100\nORDER BY t.id\nLIMIT 72\n")
-        (define run (lambda () (begin
-          (define rows (newsession))
-          (sql_execute_formula sess nil
-            (cached_parse cache (list parse_sql) "memcp-tests" query nil "root" sess true)
-            (lambda (row) (rows "data" (cons row (coalesceNil (rows "data") '()))))
-            (lambda (_fields) nil))
-          (reverse (rows "data")))))
-        (define expected (run))
-        (run)
-        (define entry (car (cache (car (cache)))))
-        (define variants (count (entry "variants")))
-        (map (produceN 5) (lambda (_i)
-          (if (equal? (run) expected) true (error "cached scalar results changed"))))
-        (if (equal? (count (entry "variants")) variants) true
-          (error "unchanged scalar query recompiled its guarded plan")))
-    expect: {data: [true]}
-
+              AND EXISTS (
+                SELECT TRUE
+                FROM trace_share local_access
+                WHERE local_access.box_id = b.id
+                  AND local_access.owner_id = 7
+                LIMIT 1
+              )
+            )
+            FROM trace_host h
+            WHERE h.id = b.host_id
+            LIMIT 1
+          ), FALSE) AS allowed
+        FROM trace_box b
+      ) ref ON ref.id = a.id * 100
+      WHERE a.id IN (1, 2)
+    ) t
+    LEFT JOIN trace_box sorter ON sorter.id = t.id * 100
+    ORDER BY t.id
+    LIMIT 72
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      allowed: true
+    - id: 2
+      allowed: false
+- name: Repeated nested scalar preparations reuse a guarded SQL variant
+  scm: |
+    (begin
+      (define cache (newcachemap))
+      (define sess (newsession))
+      (sess "username" "root")
+      (sess "schema" "memcp-tests")
+      (define query "SELECT t.id, t.allowed\nFROM (\n  SELECT\n    a.id,\n    ref.allowed\n  FROM trace_asset a\n  LEFT JOIN (\n    SELECT\n      b.id,\n      COALESCE((\n        SELECT (\n          EXISTS (\n            SELECT TRUE\n            FROM trace_global_access global_access\n            WHERE global_access.actor_id = 7\n              AND global_access.scope_id IS NULL\n            LIMIT 1\n          )\n          AND EXISTS (\n            SELECT TRUE\n            FROM trace_share local_access\n            WHERE local_access.box_id = b.id\n              AND local_access.owner_id = 7\n            LIMIT 1\n          )\n        )\n        FROM trace_host h\n        WHERE h.id = b.host_id\n        LIMIT 1\n      ), FALSE) AS allowed\n    FROM trace_box b\n  ) ref ON ref.id = a.id * 100\n  WHERE a.id IN (1, 2)\n) t\nLEFT JOIN trace_box sorter ON sorter.id = t.id * 100\nORDER BY t.id\nLIMIT 72\n")
+      (define run (lambda () (begin
+        (define rows (newsession))
+        (sql_execute_formula sess nil
+          (cached_parse cache "sql" (list parse_sql) "memcp-tests" query nil "root" sess true nil)
+          (lambda (row) (rows "data" (cons row (coalesceNil (rows "data") '()))))
+          (lambda (_fields) nil) '())
+        (reverse (rows "data")))))
+      (define expected (run))
+      (run)
+      (define entry (car (cache (car (cache)))))
+      (define variants (count (entry "variants")))
+      (map (produceN 5) (lambda (_i)
+        (if (equal? (run) expected) true (error "cached scalar results changed"))))
+      (if (equal? (count (entry "variants")) variants) true
+        (error "unchanged scalar query recompiled its guarded plan")))
+  expect:
+    data:
+    - true
+- name: Projection key types follow exact declared storage spelling
+  scm: "(begin\n (define source (list \"keys\" \"memcp-tests\" \"declared_key_types\"\
+    \ false nil\n  (list \"columns\" (list\n   (list \"Field\" \"ID\" \"StorageField\"\
+    \ \"ID\" \"RawType\" \"INT\" \"Dimensions\" (list) \"Null\" false)\n   (list \"\
+    Field\" \"id\" \"StorageField\" \"id\" \"RawType\" \"VARCHAR\" \"Dimensions\"\
+    \ (list 20) \"Null\" false)))))\n (list (recmap_direct_key_column? source \"ID\"\
+    )\n  (recmap_direct_key_column? source \"id\")))"
+  expect:
+    result:
+    - true
+    - false
+- name: Virtual key guards require an explicit numeric declaration
+  scm: "(begin\n (define session (newsession))\n (define planning (sql_queryplan_compile_session\
+    \ session nil))\n (define source (sql_capture_source_declarations\n  (list \"\
+    c\" \"information_schema\" \"columns\" false nil nil) nil nil false nil))\n (join_truth_record_key_guards\
+    \ (list) source (list \"ordinal_position\") planning)\n (define guard (sql_queryplan_compile_formula\
+    \ nil\n  (sql_queryplan_guard_from_session planning)\n  (list (quote session)\
+    \ (quote tx) (quote resultrow) (quote resultfields))))\n (list (not (nil? (get_column_schema\
+    \ \"information_schema\" \"columns\" \"ordinal_position\" nil)))\n  (guard session\
+    \ nil nil nil)))"
+  expect:
+    result:
+    - true
+    - false
+- name: Ordered truth fusion accepts only fixed relation coordinates and explicit request context
+  scm: |
+    (and
+      (projected_truth_recipe_fixed_coordinate? '(table "memcp-tests" false "trace_asset" false nil))
+      (projected_truth_recipe_fixed_coordinate? (list 'table "memcp-tests" false "trace_asset" false (physical_query_tx_symbol)))
+      (projected_truth_recipe_fixed_coordinate? (scheme "(table \"memcp-tests\" false \"trace_asset\" false nil)"))
+      (not (projected_truth_recipe_fixed_coordinate? (list 'table "memcp-tests" false "trace_asset" false (symbol "other_context"))))
+      (not (projected_truth_recipe_fixed_coordinate? '(table "memcp-tests" false "trace_asset" false true)))
+      (not (projected_truth_recipe_fixed_coordinate? (list 'table (symbol "runtime_schema") false "trace_asset" false (physical_query_tx_symbol))))
+      (not (projected_truth_recipe_fixed_coordinate? (list 'table "memcp-tests" (symbol "runtime_mode") "trace_asset" false (physical_query_tx_symbol)))))
+  expect:
+    result: true
+- name: Shared projected truth retains the private native target transaction
+  scm: |
+    (begin
+      (define session (newsession))
+      (session "username" "root") (session "schema" "memcp-tests") (session "actor" 1)
+      (tx_begin session)
+      (define valid (with_autocommit session nil nil "private projected target" (lambda (tx)
+        (begin
+          (createtable "memcp-tests" "truth_private_target"
+            (list (list "column" "id" "INT" '() '())) (list "engine" "safe") false tx)
+          (insert (table "memcp-tests" false "truth_private_target" false tx)
+            '("id") (list (list 1)) '() nil false nil tx)
+          (define recipe (scheme "(session \"get_or_compute_scoped\" (tx_query tx) (concat \"__projected_scalar_recset_private:\" (serialize (list (session \"actor\")))) tx (lambda (tx) (begin (define local_carrier (scan_recset tx (table \"memcp-tests\" false \"trace_ref_dense\" false tx) '() '() '(\"id\") (lambda (id) (equal? id (session \"actor\"))))) (recset_project_join tx local_carrier '(\"asset_id\") (table \"memcp-tests\" false \"truth_private_target\" false tx) '(\"id\")))))"))
+          (define run (eval (list 'lambda (list 'tx 'session)
+            (deduplicate_projected_truth_recipes (list 'list recipe recipe)))))
+          (and (equal? (map (run tx session) recset_count) '(1 1))
+            (nil? (table "memcp-tests" false "truth_private_target" false nil)))))))
+      (tx_rollback session)
+      (and valid (nil? (table "memcp-tests" false "truth_private_target" false nil))))
+  expect:
+    result: true
 cleanup:
-  - sql: "DROP TABLE IF EXISTS trace_asset"
-  - sql: "DROP TABLE IF EXISTS trace_ref_a"
-  - sql: "DROP TABLE IF EXISTS trace_ref_b"
-  - sql: "DROP TABLE IF EXISTS trace_ref_c"
-  - sql: "DROP TABLE IF EXISTS trace_ref_d"
-  - sql: "DROP TABLE IF EXISTS trace_ref_dense"
-  - sql: "DROP TABLE IF EXISTS trace_box"
-  - sql: "DROP TABLE IF EXISTS trace_host"
-  - sql: "DROP TABLE IF EXISTS trace_folder"
-  - sql: "DROP TABLE IF EXISTS trace_message"
-  - sql: "DROP TABLE IF EXISTS trace_share"
-  - sql: "DROP TABLE IF EXISTS trace_global_access"
+- sql: DROP TABLE IF EXISTS trace_asset
+- sql: DROP TABLE IF EXISTS trace_ref_a
+- sql: DROP TABLE IF EXISTS trace_ref_b
+- sql: DROP TABLE IF EXISTS trace_ref_c
+- sql: DROP TABLE IF EXISTS trace_ref_d
+- sql: DROP TABLE IF EXISTS trace_ref_dense
+- sql: DROP TABLE IF EXISTS trace_box
+- sql: DROP TABLE IF EXISTS trace_host
+- sql: DROP TABLE IF EXISTS trace_folder
+- sql: DROP TABLE IF EXISTS trace_message
+- sql: DROP TABLE IF EXISTS trace_share
+- sql: DROP TABLE IF EXISTS trace_global_access

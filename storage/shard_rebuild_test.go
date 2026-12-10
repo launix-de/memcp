@@ -55,8 +55,8 @@ func TestColdShardLoadWaitObservesQueryCancellation(t *testing.T) {
 				tbl.publishTopologyLocked()
 				tbl.mu.Unlock()
 			}
-			if result := RebuildTable(tbl, true, false); strings.Contains(result, "errors:") {
-				t.Fatalf("fixture rebuild failed: %s", result)
+			if result := RebuildTable(tbl, true, false, nil); result.err != nil {
+				t.Fatalf("fixture rebuild failed: %v", result)
 			}
 			shards := tbl.ActiveShards()
 			if multi && len(shards) < 2 {
@@ -152,7 +152,7 @@ func TestColdShardLoadWaitObservesQueryCancellation(t *testing.T) {
 			// The cancelled attempt must leave the complete persisted generation readable.
 			var sum int64
 			for _, shard := range shards {
-				cs := shard.getColumnStorageOrPanic("id", false, nil)
+				cs := shard.getColumnStorageInput("id", false, shard.initializedColumnInput(shard.t.bindColumnInput(nil)), nil)
 				shard.mu.RLock()
 				for row := uint32(0); row < shard.main_count; row++ {
 					sum += cs.GetValue(row).Int()
@@ -248,7 +248,7 @@ func TestLoadSlotCancellationAndDeadlinePreserveTokens(t *testing.T) {
 
 func TestColdColumnLoadCancellationKeepsMutationAtomic(t *testing.T) {
 	tbl, _ := createDurabilityTestTable(t, "memcp-tests", 2)
-	RebuildTable(tbl, true, false)
+	RebuildTable(tbl, true, false, nil)
 	shard := tbl.ActiveShards()[0]
 	shard.mu.Lock()
 	shard.columns["payload"] = nil
@@ -269,7 +269,7 @@ func TestColdColumnLoadCancellationKeepsMutationAtomic(t *testing.T) {
 				t.Fatalf("column preflight failure = %v, want query killed", failure)
 			}
 		}()
-		shard.getColumnStorageOrPanic("payload", false, tx)
+		shard.getColumnStorageInput("payload", false, shard.initializedColumnInput(shard.t.bindColumnInput(tx)), tx)
 	}()
 	shard.mu.Lock()
 	defer shard.mu.Unlock()
@@ -277,7 +277,7 @@ func TestColdColumnLoadCancellationKeepsMutationAtomic(t *testing.T) {
 		t.Fatal("cancelled column preflight published storage")
 	}
 	// An already entered mutation must finish even with a cancelled query.
-	cs := shard.getColumnStorageOrPanic("payload", true, tx)
+	cs := shard.getColumnStorageInput("payload", true, shard.initializedColumnInput(shard.t.bindColumnInput(tx)), tx)
 	if got := cs.GetValue(1).String(); got != "row-00000002" {
 		t.Fatalf("write-locked column load = %q, want row-00000002", got)
 	}
@@ -535,7 +535,7 @@ func TestDeltaBatchPublicationAllowsLockFreeReaders(t *testing.T) {
 			values[i] = []scm.Scmer{scm.NewInt(id), scm.NewString("initialized")}
 		}
 		shard.mu.Lock()
-		shard.insertDataset([]string{"id", "payload"}, values, nil, nil, nil)
+		shard.insertDataset([]string{"id", "payload"}, values, nil, nil, nil, nil)
 		shard.mu.Unlock()
 	}
 	close(done)
@@ -597,6 +597,19 @@ func TestNonForcedDatabaseRebuildKeepsTransactionLogForColdShards(t *testing.T) 
 	db.Name = "ttxlogcold"
 	db.persistence = engine
 	db.srState = COLD
+	// Database rebuild checkpoints schema; this is a real registered restart,
+	// not the separate read-only cold snapshot profile.
+	previous := databases.Set(db.Name, db)
+	defer func() {
+		databases.Set(db.Name, previous)
+		if previous != nil {
+			publishCatalogShards(db.Name, &previous.catalog.live)
+		}
+		db.closeTransactionLog()
+	}()
+	if previous != source {
+		t.Fatal("cold rebuild did not replace its exact original registered owner")
+	}
 	db.ensureLoaded()
 	loaded := db.GetTable("items")
 	if loaded == nil {
@@ -830,7 +843,7 @@ func TestRegisteredCreateTableTriggerRunsOnCreate(t *testing.T) {
 			scm.NewSymbol("table"),
 			scm.NewString("tcreatetabletrigger"), scm.NewBool(false),
 			scm.NewString(".hook"), scm.NewBool(false),
-		}),
+			scm.NewSymbol("tx")}),
 		scm.NewSlice([]scm.Scmer{scm.NewSymbol("list"), scm.NewString("id")}),
 		scm.NewSlice([]scm.Scmer{
 			scm.NewSymbol("list"),
@@ -843,6 +856,8 @@ func TestRegisteredCreateTableTriggerRunsOnCreate(t *testing.T) {
 			En:     &scm.Globalenv,
 		}),
 		scm.NewBool(true),
+		scm.NewNil(),
+		scm.NewSymbol("tx"),
 	}))
 	callBuiltin(t, "createcreatetabletrigger",
 		scm.NewString("tcreatetabletrigger"),
@@ -1063,7 +1078,7 @@ func TestShardRebuildUpdatePropagationUsesStableTranslation(t *testing.T) {
 	rebuilt.mu.RLock()
 	rowOneDeleted := rebuilt.deletions.Get(1)
 	rebuilt.mu.RUnlock()
-	got := rebuilt.ColumnReaderTx(nil, "payload", false, ReadAuto).GetValue(2)
+	got := rebuilt.ColumnReaderTx(nil, "payload", false, ReadAuto, rebuilt.t.bindColumnInput(nil)).GetValue(2)
 	if !rowOneDeleted || got.String() != "two-updated" {
 		t.Fatalf("rebuilt update state = (deleted=%v, payload=%v), want (true, two-updated)", rowOneDeleted, got)
 	}
@@ -1284,7 +1299,7 @@ func TestRepartitionExistingLayoutReleasesMaintenance(t *testing.T) {
 	}
 	ddl := NewTxContext(TxACID)
 	defer ddl.Rollback()
-	ddl.recordSchema(tbl, false)
+	ddl.recordSchema(tbl, false, nil)
 }
 
 func TestPartitionTableEmptySpecKeepsFreeShardMode(t *testing.T) {
@@ -2655,11 +2670,11 @@ func TestExplicitRebuildWaitsForExistingMaintenance(t *testing.T) {
 			tbl.maintenanceMu.Unlock()
 		}
 	}()
-	done := make(chan string, 1)
-	go func() { done <- RebuildTable(tbl, true, false) }()
+	done := make(chan tableRebuildResult, 1)
+	go func() { done <- RebuildTable(tbl, true, false, nil) }()
 	select {
 	case result := <-done:
-		t.Fatalf("explicit rebuild skipped existing maintenance: %s", result)
+		t.Fatalf("explicit rebuild skipped existing maintenance: %+v", result)
 	case <-time.After(20 * time.Millisecond):
 	}
 	// A maintenance owner can still finish its DDL publication while the
@@ -2679,7 +2694,7 @@ func TestExplicitRebuildWaitsForExistingMaintenance(t *testing.T) {
 	locked = false
 	select {
 	case result := <-done:
-		if strings.Contains(result, "errors:") {
+		if result.err != nil || !result.complete {
 			t.Fatal(result)
 		}
 	case <-time.After(3 * time.Second):
@@ -2704,9 +2719,9 @@ func TestFailedRebuildSchemaPublicationKeepsLaterWritesRecoverable(t *testing.T)
 	failing := &failSchemaWritePersistence{PersistenceEngine: persistence, failAt: 1}
 	tbl.schema.persistence = failing
 
-	result := RebuildTable(tbl, true, false)
-	if !strings.Contains(result, "schema publication failure") {
-		t.Fatalf("rebuild result %q does not report injected schema failure", result)
+	result := RebuildTable(tbl, true, false, nil)
+	if result.err == nil || !strings.Contains(result.err.Error(), "schema publication failure") {
+		t.Fatalf("rebuild result %v does not report injected schema failure", result)
 	}
 	tbl.Insert([]string{"id", "payload"}, [][]scm.Scmer{{scm.NewInt(2), scm.NewString("after-failed-save")}}, nil, scm.NewNil(), false, nil)
 	if got := tbl.Count(); got != 2 {
@@ -2725,9 +2740,11 @@ func TestRebuildInsideActiveTransactionDoesNotWaitForItself(t *testing.T) {
 	tx := NewTxContext(TxCursorStability)
 	tx.Session = scm.NewSession()
 	scm.Apply(tx.Session, scm.NewString("__memcp_tx"), scm.NewAny(tx))
-	resultCh := make(chan string, 1)
+	resultCh := make(chan tableRebuildResult, 1)
 	panicCh := make(chan any, 1)
+	workerDone := make(chan struct{})
 	go func() {
+		defer close(workerDone)
 		defer func() {
 			if r := recover(); r != nil {
 				panicCh <- r
@@ -2735,21 +2752,38 @@ func TestRebuildInsideActiveTransactionDoesNotWaitForItself(t *testing.T) {
 		}()
 		withTxSession(tx, func() scm.Scmer {
 			tbl.Insert([]string{"id", "payload"}, [][]scm.Scmer{{scm.NewInt(2), scm.NewString("same-request")}}, nil, scm.NewNil(), false, nil, tx)
-			resultCh <- RebuildTable(tbl, true, false)
+			resultCh <- RebuildTable(tbl, true, false, tx)
 			return scm.NewNil()
 		})
 	}()
 
+	// Join the actual session callback, not just its buffered result, before
+	// consuming tx or retiring fixture resources. Keep the original three seconds.
 	select {
-	case r := <-panicCh:
-		t.Fatalf("rebuild in active transaction panicked: %v", r)
-	case result := <-resultCh:
-		if strings.Contains(result, "errors:") {
-			t.Fatalf("rebuild in active transaction returned %q", result)
-		}
+	case <-workerDone:
 	case <-time.After(3 * time.Second):
 		t.Fatal("rebuild waited for the transaction owned by its own request")
 	}
+	select {
+	case r := <-panicCh:
+		t.Fatalf("rebuild in active transaction panicked: %v", r)
+	default:
+	}
+	select {
+	case result := <-resultCh:
+		if result.err != nil || !result.complete {
+			t.Fatalf("rebuild in active transaction returned %v", result)
+		}
+	default:
+		t.Fatal("retired rebuild callback returned no result")
+	}
+
+	if tbl.activeTopology() == oldTopology {
+		t.Fatal("completed transactional rebuild did not publish its new topology")
+	}
+	wantRows := map[int64]string{1: "row-00000001", 2: "same-request"}
+	retirementAssertRows(t, tbl, tx, wantRows)
+
 	select {
 	case <-oldTopology.operationsDrained:
 	case <-time.After(time.Second):
@@ -2769,12 +2803,13 @@ func TestRebuildInsideActiveTransactionDoesNotWaitForItself(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("retired rebuild generation did not drain after transaction commit")
 	}
+	retirementAssertRows(t, tbl, nil, wantRows)
 	if got := tbl.Count(); got != 2 {
 		t.Fatalf("row count after transactional rebuild = %d, want 2", got)
 	}
 }
 
-func TestEphemeralCacheColumnDDLBuffersSchemaPublicationUntilRebuild(t *testing.T) {
+func TestCanonicalRuntimeCacheColumnDDLDoesNotPublishSchema(t *testing.T) {
 	dir, err := os.MkdirTemp("", "memcp-cache-schema-batching-*")
 	if err != nil {
 		t.Fatal(err)
@@ -2795,7 +2830,13 @@ func TestEphemeralCacheColumnDDLBuffersSchemaPublicationUntilRebuild(t *testing.
 	if !created {
 		t.Fatal("ephemeral cache table was not created")
 	}
+	defer GlobalCache.Remove(tbl)
 	db.ensureBlobTable()
+	identity := tbl.RuntimeIdentity
+	if identity == "" {
+		t.Fatal("canonical runtime cache has no native identity")
+	}
+	durableSchema := string(db.persistence.ReadSchema())
 	counting := &countingSchemaWritePersistence{PersistenceEngine: db.persistence}
 	db.persistence = counting
 
@@ -2804,25 +2845,70 @@ func TestEphemeralCacheColumnDDLBuffersSchemaPublicationUntilRebuild(t *testing.
 			t.Fatalf("cache column %d was not created", i)
 		}
 	}
-	if got := counting.calls.Load(); got != 0 {
-		t.Fatalf("ephemeral cache column DDL published schema %d times, want 0 before rebuild", got)
+	columns := showColumnProperty(tbl.Declarations(nil), "columns")
+	if got := len(columns.Slice()); got != 32 {
+		t.Fatalf("live cache table has %d columns, want 32 before rebuild", got)
 	}
-	if !db.schemaDirty.Load() {
-		t.Fatal("buffered ephemeral cache columns did not mark the schema dirty")
+	for i, row := range columns.Slice() {
+		if got, want := showColumnProperty(row, "Field").String(), fmt.Sprintf("agg_%d", i); got != want {
+			t.Fatalf("cache column %d is %q, want %q", i, got, want)
+		}
 	}
-	if got := len(tbl.Columns); got != 32 {
-		t.Fatalf("live cache table has %d columns, want 32 before schema publication", got)
+	// Declarations retains every schema-owned header field and excludes only
+	// independently refreshed statistics. Serialize now to avoid aliasing the
+	// publication being checked after rebuild.
+	headers, err := json.Marshal(columns)
+	if err != nil {
+		t.Fatal(err)
 	}
+	assertRuntimeOnly := func(cut string) {
+		t.Helper()
+		if !tbl.RuntimeOnly || tbl.RuntimeIdentity != identity || db.tables.Get(tbl.Name) != tbl {
+			t.Fatalf("%s changed the canonical runtime cache generation or role", cut)
+		}
+		func() {
+			cold := newDatabase()
+			cold.Name, cold.persistence, cold.srState = db.Name, db.persistence, COLD
+			defer cold.closeTransactionLog()
+			cold.ensureLoaded()
+			if cold.GetTable(".blobs") == nil {
+				t.Fatalf("%s cold catalog lost its durable blob relation", cut)
+			}
+			if cold.GetTable(tbl.Name) != nil {
+				t.Fatalf("%s restored the runtime cache from the durable catalog", cut)
+			}
+		}()
+		if db.schemaDirty.Load() || db.schemaExportPending.Load() {
+			t.Fatalf("%s marked runtime cache declarations for native catalog export", cut)
+		}
+		if got := counting.calls.Load(); got != 0 {
+			t.Fatalf("%s published schema %d times, want 0", cut, got)
+		}
+		if string(db.persistence.ReadSchema()) != durableSchema {
+			t.Fatalf("%s changed the durable schema snapshot", cut)
+		}
+		db.schemalock.Lock()
+		rows := db.catalogRowsLocked(nil)
+		db.schemalock.Unlock()
+		for _, row := range rows[catalogTables] {
+			if catalogTableName(row) == tbl.Name {
+				t.Fatalf("%s published the runtime cache in the authoritative native catalog", cut)
+			}
+		}
+		current, err := json.Marshal(showColumnProperty(tbl.Declarations(nil), "columns"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(current) != string(headers) || len(tbl.Columns) != 32 {
+			t.Fatalf("%s changed the complete 32-column cache declaration header", cut)
+		}
+	}
+	assertRuntimeOnly("before rebuild")
 
-	if result := RebuildTable(tbl, true, false); strings.Contains(result, "errors:") {
-		t.Fatalf("cache table rebuild failed: %s", result)
+	if result := RebuildTable(tbl, true, false, nil); result.err != nil {
+		t.Fatalf("cache table rebuild failed: %v", result.err)
 	}
-	if got := counting.calls.Load(); got != 1 {
-		t.Fatalf("rebuild published schema %d times, want one deduplicated snapshot", got)
-	}
-	if db.schemaDirty.Load() {
-		t.Fatal("rebuild left the buffered schema dirty")
-	}
+	assertRuntimeOnly("after rebuild")
 }
 
 func TestOverflowRebuildSchemaFailureKeepsWritesRecoverable(t *testing.T) {
@@ -2872,8 +2958,8 @@ func TestACIDRolledBackInsertDoesNotReplayAfterRestart(t *testing.T) {
 
 func TestCursorRollbackOfMainDeleteSurvivesRestart(t *testing.T) {
 	tbl, persistence := createDurabilityTestTable(t, "tcursorrollbackreload", 1)
-	if result := RebuildTable(tbl, true, false); strings.Contains(result, "errors:") {
-		t.Fatalf("preparing main storage failed: %s", result)
+	if result := RebuildTable(tbl, true, false, nil); result.err != nil {
+		t.Fatalf("preparing main storage failed: %v", result)
 	}
 	shard := tbl.ActiveShards()[0]
 	if shard.main_count != 1 {
@@ -2923,10 +3009,10 @@ func TestIndexComputedReadersRespectHeldShardLock(t *testing.T) {
 			}
 			done := make(chan []colGetter, 1)
 			go func() {
-				getters := index.buildGetters(nil, nil)
+				getters := index.buildGetters(nil, nil, index.t.t.bindColumnInput(nil))
 				// Sorting must keep the same lock capability while preparing its
 				// operator-specific reader and immutable boundary values.
-				index.buildIndex(getters, nil)
+				index.buildIndex(getters, nil, index.t.t.bindColumnInput(nil))
 				done <- getters
 			}()
 			var getters []colGetter
@@ -2982,7 +3068,7 @@ func TestShardReadRetainsPreparedColumnsUntilLastRelease(t *testing.T) {
 				}, nil, scm.NewNil(), false, nil)
 				cleanup = cacheShardCleanup
 			}
-			if result := RebuildTable(tbl, true, false); strings.Contains(result, "errors:") {
+			if result := RebuildTable(tbl, true, false, nil); result.err != nil {
 				t.Fatal(result)
 			}
 			shard := tbl.ActiveShards()[0]
@@ -2997,7 +3083,11 @@ func TestShardReadRetainsPreparedColumnsUntilLastRelease(t *testing.T) {
 				lower: scm.NewString("row-00000001"), lowerInclusive: true,
 				upper: scm.NewString("row-00000001"), upperInclusive: true,
 			}})
-			shard.ensureScanAccessColumns(access, false, nil)
+			_, columnInput101, finishColumnInput101 := shard.t.readDataContext(nil, scanAccess{})
+			defer finishColumnInput101.release()
+			columnAccess101 := access
+			columnAccess101.columnInput = columnInput101
+			shard.ensureScanAccessColumns(columnAccess101, false, nil)
 			// The manual cleanup below exercises CacheManager-owned ledger
 			// internals. Pause/resume its existing worker, as other ownership
 			// tests do, so this test is the sole eviction caller.
@@ -3011,7 +3101,7 @@ func TestShardReadRetainsPreparedColumnsUntilLastRelease(t *testing.T) {
 				shard.mu.RLock()
 				defer shard.mu.RUnlock()
 				index := &StorageIndex{t: shard, Cols: []string{"payload"}}
-				getters := index.buildGetters(nil, nil)
+				getters := index.buildGetters(nil, nil, index.t.t.bindColumnInput(nil))
 				defer releaseIndexGetters(getters)
 				if got := getters[0].get(0).String(); got != "row-00000001" {
 					t.Fatalf("prepared index value = %q", got)
@@ -3024,8 +3114,12 @@ func TestShardReadRetainsPreparedColumnsUntilLastRelease(t *testing.T) {
 			}
 			if engine == Safe {
 				release = shard.GetRead(nil, false)
-				shard.ensureScanAccessColumns(access, false, nil)
-				if got := shard.ColumnReaderTx(nil, "payload", false, ReadAuto).GetValue(0).String(); got != "row-00000001" {
+				_, columnInput102, finishColumnInput102 := shard.t.readDataContext(nil, scanAccess{})
+				defer finishColumnInput102.release()
+				columnAccess102 := access
+				columnAccess102.columnInput = columnInput102
+				shard.ensureScanAccessColumns(columnAccess102, false, nil)
+				if got := shard.ColumnReaderTx(nil, "payload", false, ReadAuto, shard.t.bindColumnInput(nil)).GetValue(0).String(); got != "row-00000001" {
 					t.Fatalf("durable value after eviction/reload = %q", got)
 				}
 			}
@@ -3035,7 +3129,7 @@ func TestShardReadRetainsPreparedColumnsUntilLastRelease(t *testing.T) {
 
 func TestNestedShardReadLeaseDoesNotWaitBehindWriter(t *testing.T) {
 	tbl, _ := createDurabilityTestTable(t, "memcp-tests", 2)
-	RebuildTable(tbl, true, false)
+	RebuildTable(tbl, true, false, nil)
 	shard := tbl.ActiveShards()[0]
 	release := shard.GetRead(nil, false)
 	defer release.Release()
@@ -3103,7 +3197,7 @@ func TestNewShardRetainsComputedColumnDefinition(t *testing.T) {
 			shard.publishDeltaRows([][]scm.Scmer{{scm.NewInt(7)}, {scm.NewInt(11)}})
 			release := shard.GetRead(nil, false)
 			defer release.Release()
-			reader := shard.ColumnReaderTx(nil, "computed", false, ReadAuto).GetValue
+			reader := shard.ColumnReaderTx(nil, "computed", false, ReadAuto, shard.t.bindColumnInput(nil)).GetValue
 			shard.mu.RLock()
 			defer shard.mu.RUnlock()
 			for i, want := range []int{14, 22} {
@@ -3167,7 +3261,7 @@ func TestGroupPartitionHintsShareWeightedRowBudget(t *testing.T) {
 func TestNullDistinctUniqueSkipsColdShard(t *testing.T) {
 	tbl, _ := createDurabilityTestTable(t, "treviewuniquecold", 2)
 	tbl.Unique = []uniqueKey{{Id: "payload_unique", Cols: []string{"payload"}}}
-	if result := RebuildTable(tbl, true, false); strings.Contains(result, "errors:") {
+	if result := RebuildTable(tbl, true, false, nil); result.err != nil {
 		t.Fatal(result)
 	}
 	shard := tbl.ActiveShards()[0]
@@ -3178,7 +3272,7 @@ func TestNullDistinctUniqueSkipsColdShard(t *testing.T) {
 	accepted := 0
 	tbl.ProcessUniqueCollision([]string{"payload"}, [][]scm.Scmer{{scm.NewNil()}}, false,
 		func(rows [][]scm.Scmer, _ *uniqueWriteGuard) { accepted += len(rows) }, nil,
-		func(key string, _ []scm.Scmer) { t.Fatalf("unexpected collision %s", key) }, 0, nil, nil, nil)
+		func(key string, _ []scm.Scmer) { t.Fatalf("unexpected collision %s", key) }, 0, nil, nil, nil, nil, nil)
 	if accepted != 1 {
 		t.Fatalf("accepted=%d", accepted)
 	}
@@ -3200,7 +3294,7 @@ func TestPartitionUniqueKeepsUnrelatedShardsCold(t *testing.T) {
 	tbl.Insert([]string{"id", "payload"}, [][]scm.Scmer{
 		{scm.NewInt(1), scm.NewString("low")}, {scm.NewInt(11), scm.NewString("high")},
 	}, nil, scm.NewNil(), false, nil)
-	if result := RebuildTable(tbl, true, false); strings.Contains(result, "errors:") {
+	if result := RebuildTable(tbl, true, false, nil); result.err != nil {
 		t.Fatal(result)
 	}
 	shards := tbl.ActiveShards()
@@ -3215,7 +3309,7 @@ func TestPartitionUniqueKeepsUnrelatedShardsCold(t *testing.T) {
 	accepted := 0
 	tbl.ProcessUniqueCollision([]string{"id"}, [][]scm.Scmer{{id}}, false,
 		func(rows [][]scm.Scmer, _ *uniqueWriteGuard) { accepted += len(rows) }, nil,
-		func(key string, _ []scm.Scmer) { t.Fatalf("unexpected collision %s", key) }, 0, nil, nil, nil)
+		func(key string, _ []scm.Scmer) { t.Fatalf("unexpected collision %s", key) }, 0, nil, nil, nil, nil, nil)
 	if accepted != 1 || shards[target].state() == COLD {
 		t.Fatal("partition-local unique probe did not inspect its target")
 	}
@@ -3231,7 +3325,7 @@ func TestPartitionUniqueKeepsUnrelatedShardsCold(t *testing.T) {
 
 func TestInsertReservationRetainsItsPreparedGeneration(t *testing.T) {
 	tbl, _ := createDurabilityTestTable(t, "t_insert_reservation_lifetime", 2)
-	RebuildTable(tbl, true, false)
+	RebuildTable(tbl, true, false, nil)
 	shard := tbl.ActiveShards()[0]
 	release, ok := reserveInsertRows(shard, 1, 10, false, -1)
 	if !ok {
@@ -3252,7 +3346,7 @@ func TestInsertReservationRetainsItsPreparedGeneration(t *testing.T) {
 	}
 	lease := shard.GetRead(nil, false)
 	defer lease.Release()
-	if got := shard.ColumnReaderTx(nil, "id", false, ReadCompressed).GetValue(1).Int(); got != 2 {
+	if got := shard.ColumnReaderTx(nil, "id", false, ReadCompressed, shard.t.bindColumnInput(nil)).GetValue(1).Int(); got != 2 {
 		t.Fatalf("reserved generation lost its persisted contents: %d", got)
 	}
 }
@@ -3330,7 +3424,7 @@ func TestColdIndexSuffixReloadsForPrefixRead(t *testing.T) {
 	for _, mode := range []string{"exists", "lookup", "lookup-many", "map", "map-many", "unique", "warm-prefix", "cancelled-lookup", "cancelled-unique"} {
 		t.Run(mode, func(t *testing.T) {
 			tbl, _ := createDurabilityTestTable(t, "memcp-tests", 2)
-			if result := RebuildTable(tbl, true, false); strings.Contains(result, "errors:") {
+			if result := RebuildTable(tbl, true, false, nil); result.err != nil || !result.complete {
 				t.Fatal(result)
 			}
 			shard := tbl.ActiveShards()[0]
@@ -3339,6 +3433,9 @@ func TestColdIndexSuffixReloadsForPrefixRead(t *testing.T) {
 				{col: "payload", matcher: EqualMatcher, lower: scm.NewString("row-00000001"), upper: scm.NewString("row-00000001"), lowerInclusive: true, upperInclusive: true},
 			})
 			func() {
+				_, columnInput, finishColumnInput := tbl.readDataContext(nil, wide)
+				defer finishColumnInput.release()
+				wide.columnInput = columnInput
 				access := shard.GetRead(nil, false)
 				defer access.Release()
 				preparedIndex := shard.ensureScanAccessColumns(wide, false, nil)
@@ -3365,6 +3462,8 @@ func TestColdIndexSuffixReloadsForPrefixRead(t *testing.T) {
 			if !shardCleanup(shard, &freed) {
 				t.Fatal("fixture eviction failed")
 			}
+			_, columnInput, finishColumnInput := tbl.readDataContext(nil, scanAccess{})
+			defer finishColumnInput.release()
 			access := shard.GetRead(nil, false)
 			defer access.Release()
 			if shard.columns["payload"] != nil {
@@ -3373,6 +3472,7 @@ func TestColdIndexSuffixReloadsForPrefixRead(t *testing.T) {
 			prefix := runtimeScanAccess(analyzedBoundaries{
 				{col: "id", matcher: EqualMatcher, lower: scm.NewInt(1), upper: scm.NewInt(1), lowerInclusive: true, upperInclusive: true},
 			})
+			prefix.columnInput = columnInput
 			if strings.HasPrefix(mode, "cancelled-") {
 				ss := &scm.SessionState{}
 				seq := ss.BeginQuery("Query", "cancelled cold index suffix")
@@ -3388,7 +3488,7 @@ func TestColdIndexSuffixReloadsForPrefixRead(t *testing.T) {
 				func() {
 					defer func() { failure = recover() }()
 					if mode == "cancelled-unique" {
-						shard.GetRecordidForUnique(prefix, tx, false)
+						shard.GetRecordidForUnique(prefix, tx, false, nil)
 					} else {
 						shard.scanLookupOne(prefix, "", false, tx)
 					}
@@ -3418,7 +3518,7 @@ func TestColdIndexSuffixReloadsForPrefixRead(t *testing.T) {
 			case "map-many":
 				_, count = shard.scanLookupMapMany(prefix, []string{"id"}, nil, &atomic.Bool{})
 			case "unique":
-				_, found := shard.GetRecordidForUnique(prefix, nil, false)
+				_, found := shard.GetRecordidForUnique(prefix, nil, false, nil)
 				if found {
 					count = 1
 				}
@@ -3441,7 +3541,7 @@ func TestColdIndexSuffixReloadsForPrefixRead(t *testing.T) {
 func TestORCInvalidationReadsReloadedSortColumn(t *testing.T) {
 	tbl, _ := createDurabilityTestTable(t, "memcp-tests", 2)
 	tbl.CreateColumn(nil, "running", "INT", nil, nil)
-	if result := RebuildTable(tbl, true, false); strings.Contains(result, "errors:") {
+	if result := RebuildTable(tbl, true, false, nil); result.err != nil || !result.complete {
 		t.Fatal(result)
 	}
 	tbl.Columns[2].OrcSortCols = []string{"payload"}

@@ -12,8 +12,7 @@ setup:
 - sql: CREATE TABLE collated_scan_rows(id INT PRIMARY KEY,label VARCHAR(100))
 - sql: INSERT INTO collated_scan_rows VALUES(1,'ALPHA  '),(2,'alpha'),(3,'Σ'),(4,'ς'),(5,'σ'),(6,'K'),(7,'K'),(8,'k'),(9,'İ'),(10,'i'),(11,'I'),(12,NULL)
 - sql: CREATE TABLE collated_scan_work(object_name VARCHAR(100),permission_name VARCHAR(100))
-- scm: (insert (table "memcp-tests" false "collated_scan_work" false) '("object_name" "permission_name") (map (produceN
-    1000) (lambda (i) (list (concat "object_" i) "SELECT"))))
+- scm: "(insert (table \"memcp-tests\" false \"collated_scan_work\" false nil) '(\"object_name\" \"permission_name\") (map (produceN 1000) (lambda (i) (list (concat \"object_\" i) \"SELECT\"))))"
 test_cases:
 - name: Padded composite text input preserves spaces and case
   scm: |-

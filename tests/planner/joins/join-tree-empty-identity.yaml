@@ -1,0 +1,68 @@
+# Copyright (C) 2026 Contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  description: Empty join-tree removal is closed under repeated structural consumption
+  isolated: true
+setup: []
+cleanup: []
+test_cases:
+- name: An absent tree remains absent with empty or unrelated removal sets
+  scm: |
+    (expression_equal?
+      (list
+        (join_optimizer_tree_without_aliases_with_aliases nil (list))
+        (join_optimizer_tree_without_aliases_with_aliases nil (list "a")))
+      (list (list nil (list)) (list nil (list))))
+  expect:
+    data: [true]
+- name: Removing every leaf then removing again retains the exact empty result
+  scm: |
+    (begin
+      (define tree (make_join_optimizer_node (quote inner)
+        (make_join_optimizer_leaf "a") (make_join_optimizer_leaf "b") (list)))
+      (define first (join_optimizer_tree_without_aliases_with_aliases tree (list "a" "b")))
+      (define repeated (join_optimizer_tree_without_aliases_with_aliases (car first) (list)))
+      (expression_equal? (list first repeated)
+        (list (list nil (list)) (list nil (list)))))
+  expect:
+    data: [true]
+- name: Unremoved aliases retain their source order and original predicates
+  scm: |
+    (begin
+      (define predicate (list (list "a" "b") 1 (quote inner-on) "b" true))
+      (define tree (make_join_optimizer_node (quote inner)
+        (make_join_optimizer_leaf "a") (make_join_optimizer_leaf "b") (list predicate)))
+      (expression_equal?
+        (join_optimizer_tree_without_aliases_with_aliases tree (list "unknown"))
+        (list tree (list "a" "b"))))
+  expect:
+    data: [true]
+- name: Boolean false is still a malformed tree
+  scm: |
+    (try
+      (lambda () (begin
+        (join_optimizer_tree_without_aliases_with_aliases false (list)) false))
+      (lambda (failure) (equal? (failure_value failure)
+        "build_queryplan: malformed logical join plan while removing consumed sources")))
+  expect:
+    data: [true]
+- name: The empty list is still a malformed tree
+  scm: |
+    (try
+      (lambda () (begin
+        (join_optimizer_tree_without_aliases_with_aliases (list) (list)) false))
+      (lambda (failure) (equal? (failure_value failure)
+        "build_queryplan: malformed logical join plan while removing consumed sources")))
+  expect:
+    data: [true]
+- name: An unknown node remains a malformed tree
+  scm: |
+    (try
+      (lambda () (begin
+        (join_optimizer_tree_without_aliases_with_aliases
+          (list (quote join-unknown) "a") (list)) false))
+      (lambda (failure) (equal? (failure_value failure)
+        "build_queryplan: malformed logical join plan while removing consumed sources")))
+  expect:
+    data: [true]

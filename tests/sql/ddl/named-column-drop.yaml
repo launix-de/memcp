@@ -1,0 +1,525 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  isolated: true
+  description: Display-name column retirement resolves under the native mutation owner
+setup:
+- sql: DROP TABLE IF EXISTS named_drop_mysql
+- sql: CREATE TABLE named_drop_mysql(id INT,keep_text VARCHAR(20),payload INT)
+- sql: INSERT INTO named_drop_mysql VALUES(1,'A',7),(2,NULL,NULL),(3,'A',9)
+- sql: DROP TABLE IF EXISTS named_drop_pg
+  syntax: psql
+- sql: CREATE TABLE named_drop_pg(id INT,keep_text VARCHAR(20),payload INT)
+  syntax: psql
+- sql: INSERT INTO named_drop_pg VALUES(1,'A',7),(2,NULL,NULL),(3,'A',9)
+  syntax: psql
+- sql: DROP TABLE IF EXISTS named_drop_tsql
+  syntax: tsql
+- sql: CREATE TABLE named_drop_tsql(id INT,keep_text VARCHAR(20),payload INT)
+  syntax: tsql
+- sql: INSERT INTO named_drop_tsql VALUES(1,'A',7),(2,NULL,NULL),(3,'A',9)
+  syntax: tsql
+- sql: DROP TABLE IF EXISTS named_drop_native
+- sql: CREATE TABLE named_drop_native(id INT,keep_text VARCHAR(20),payload INT)
+- sql: INSERT INTO named_drop_native VALUES(1,'A',7),(2,NULL,NULL),(3,'A',9)
+- sql: DROP TABLE IF EXISTS named_drop_fold
+- sql: CREATE TABLE named_drop_fold(id INT,keep_text VARCHAR(20),Payload INT)
+- sql: INSERT INTO named_drop_fold VALUES(1,'A',7),(2,NULL,NULL),(3,'A',9)
+- sql: ALTER TABLE named_drop_native DROP COLUMN payload
+- sql: ALTER TABLE named_drop_native ADD COLUMN payload INT
+test_cases:
+- name: sql retires the original visible payload
+  sql: ALTER TABLE named_drop_mysql DROP COLUMN payload
+- name: sql re-adds the same visible name with a new physical incarnation
+  sql: ALTER TABLE named_drop_mysql ADD COLUMN payload INT
+- name: sql re-add retains complete surviving rows and NULL fresh values
+  sql: SELECT id,keep_text,payload FROM named_drop_mysql ORDER BY id
+  expect:
+    rows: 3
+    data: &id001
+    - id: 1
+      keep_text: A
+      payload: null
+    - id: 2
+      keep_text: null
+      payload: null
+    - id: 3
+      keep_text: A
+      payload: null
+- name: sql retires the new physical incarnation by its visible name
+  sql: ALTER TABLE named_drop_mysql DROP COLUMN payload
+- name: sql repeated retirement retains exact bag and NULL values
+  sql: SELECT id,keep_text FROM named_drop_mysql ORDER BY id
+  expect:
+    rows: 3
+    data: &id002
+    - id: 1
+      keep_text: A
+    - id: 2
+      keep_text: null
+    - id: 3
+      keep_text: A
+- name: psql retires the original visible payload
+  sql: ALTER TABLE named_drop_pg DROP COLUMN payload
+  syntax: psql
+- name: psql re-adds the same visible name with a new physical incarnation
+  sql: ALTER TABLE named_drop_pg ADD COLUMN payload INT
+  syntax: psql
+- name: psql re-add retains complete surviving rows and NULL fresh values
+  sql: SELECT id,keep_text,payload FROM named_drop_pg ORDER BY id
+  syntax: psql
+  expect:
+    rows: 3
+    data: *id001
+- name: psql retires the new physical incarnation by its visible name
+  sql: ALTER TABLE named_drop_pg DROP COLUMN payload
+  syntax: psql
+- name: psql repeated retirement retains exact bag and NULL values
+  sql: SELECT id,keep_text FROM named_drop_pg ORDER BY id
+  syntax: psql
+  expect:
+    rows: 3
+    data: *id002
+- name: tsql retires the original visible payload
+  sql: ALTER TABLE named_drop_tsql DROP COLUMN payload
+  syntax: tsql
+- name: tsql re-adds the same visible name with a new physical incarnation
+  sql: ALTER TABLE named_drop_tsql ADD payload INT
+  syntax: tsql
+- name: tsql re-add retains complete surviving rows and NULL fresh values
+  sql: SELECT id,keep_text,payload FROM named_drop_tsql ORDER BY id
+  syntax: tsql
+  expect:
+    rows: 3
+    data: *id001
+- name: tsql retires the new physical incarnation by its visible name
+  sql: ALTER TABLE named_drop_tsql DROP COLUMN payload
+  syntax: tsql
+- name: tsql repeated retirement retains exact bag and NULL values
+  sql: SELECT id,keep_text FROM named_drop_tsql ORDER BY id
+  syntax: tsql
+  expect:
+    rows: 3
+    data: *id002
+- name: A comma ADD then DROP consumes the actual working declaration
+  sql: ALTER TABLE named_drop_mysql ADD COLUMN scratch INT, DROP COLUMN scratch
+- name: Comma ADD DROP preserves complete original rows
+  sql: SELECT id,keep_text FROM named_drop_mysql ORDER BY id
+  expect:
+    rows: 3
+    data: *id002
+- name: Named IF EXISTS is a no-op on an absent working declaration
+  sql: ALTER TABLE named_drop_mysql DROP COLUMN IF EXISTS absent
+- name: A missing named DROP remains an execution error
+  sql: ALTER TABLE named_drop_mysql DROP COLUMN absent
+  expect:
+    error: true
+- name: No-op and missing-error paths preserve complete rows
+  sql: SELECT id,keep_text FROM named_drop_mysql ORDER BY id
+  expect:
+    rows: 3
+    data: *id002
+- name: Explicit nil retains physical namespace and cannot guess a reused visible name
+  scm: |
+    (altertable (table "memcp-tests" false "named_drop_native" false nil)
+      "drop" "payload" nil nil nil)
+  expect:
+    error: true
+- name: Explicit false is a named exact request through the dropcolumn API
+  scm: |
+    (dropcolumn (table "memcp-tests" false "named_drop_native" false nil)
+      "payload" nil nil false)
+  expect:
+    result: true
+- name: Named false IF EXISTS reports the actual absent declaration
+  scm: |
+    (altertable (table "memcp-tests" false "named_drop_native" false nil)
+      "drop_if_exists" "payload" nil nil false)
+  expect:
+    result: false
+- name: Namespace flags reject truth coercion before mutation
+  scm: |
+    (altertable (table "memcp-tests" false "named_drop_native" false nil)
+      "drop_if_exists" "absent" nil nil 0)
+  expect:
+    error: true
+- name: Unrelated ALTER operations reject an extra comparison operand even nil
+  scm: |
+    (altertable (table "memcp-tests" false "named_drop_native" false nil)
+      "engine" "memory" nil nil nil)
+  expect:
+    error: true
+- name: Low-level physical and named controls preserve full native rows
+  sql: SELECT id,keep_text FROM named_drop_native ORDER BY id
+  expect:
+    rows: 3
+    data: *id002
+- name: Frontend comparison selects the existing folded visible namespace
+  sql: ALTER TABLE named_drop_fold DROP COLUMN payload
+- name: Folded named retirement preserves complete values
+  sql: SELECT id,keep_text FROM named_drop_fold ORDER BY id
+  expect:
+    rows: 3
+    data: *id002
+- name: MySQL retires an empty unique key with its dropped column
+  setup:
+  - sql: DROP TABLE IF EXISTS named_drop_keyed_child
+  - sql: DROP TABLE IF EXISTS named_drop_keyed
+  - sql: CREATE TABLE named_drop_keyed (id INT PRIMARY KEY,a INT,payload INT)
+  - sql: INSERT INTO named_drop_keyed VALUES (1,7,10),(2,NULL,20)
+  - sql: CREATE UNIQUE INDEX drop_a ON named_drop_keyed(a)
+  steps:
+  - sql: ALTER TABLE named_drop_keyed DROP COLUMN a
+  - sql: SELECT id,payload FROM named_drop_keyed ORDER BY id
+    expect:
+      rows: 2
+      data:
+      - id: 1
+        payload: 10
+      - id: 2
+        payload: 20
+  - scm: (map ((show (table "memcp-tests" false "named_drop_keyed" false nil) "constraints" nil) "Unique") (lambda (key) (list
+      (key "Id") (key "Cols"))))
+    expect:
+      result:
+      - - PRIMARY
+        - - id
+  cleanup:
+  - sql: DROP TABLE IF EXISTS named_drop_keyed_child
+  - sql: DROP TABLE IF EXISTS named_drop_keyed
+- name: MySQL reduces a composite unique key and retains NULL-distinct enforcement
+  setup:
+  - sql: DROP TABLE IF EXISTS named_drop_keyed_child
+  - sql: DROP TABLE IF EXISTS named_drop_keyed
+  - sql: CREATE TABLE named_drop_keyed (id INT PRIMARY KEY,a INT,b INT)
+  - sql: INSERT INTO named_drop_keyed VALUES (1,1,7),(2,2,8),(3,3,NULL)
+  - sql: CREATE UNIQUE INDEX keep_b ON named_drop_keyed(a,b)
+  steps:
+  - sql: ALTER TABLE named_drop_keyed DROP COLUMN a
+  - sql: INSERT INTO named_drop_keyed(id,b) VALUES(4,NULL)
+  - sql: INSERT INTO named_drop_keyed(id,b) VALUES(5,7)
+    expect:
+      error: true
+  - sql: SELECT id,b FROM named_drop_keyed ORDER BY id
+    expect:
+      rows: 4
+      data:
+      - id: 1
+        b: 7
+      - id: 2
+        b: 8
+      - id: 3
+        b: null
+      - id: 4
+        b: null
+  - scm: (map ((show (table "memcp-tests" false "named_drop_keyed" false nil) "constraints" nil) "Unique") (lambda (key) (list
+      (key "Id") (key "Cols"))))
+    expect:
+      result:
+      - - PRIMARY
+        - - id
+      - - keep_b
+        - - b
+  cleanup:
+  - sql: DROP TABLE IF EXISTS named_drop_keyed_child
+  - sql: DROP TABLE IF EXISTS named_drop_keyed
+- name: Reduced-key duplicate refusal restores the original key column and default
+  setup:
+  - sql: DROP TABLE IF EXISTS named_drop_keyed_child
+  - sql: DROP TABLE IF EXISTS named_drop_keyed
+  - sql: CREATE TABLE named_drop_keyed (id INT PRIMARY KEY,a INT DEFAULT 9,b INT)
+  - sql: INSERT INTO named_drop_keyed VALUES (1,1,7),(2,2,7)
+  - sql: CREATE UNIQUE INDEX keep_ab ON named_drop_keyed(a,b)
+  steps:
+  - sql: ALTER TABLE named_drop_keyed DROP COLUMN a
+    expect:
+      error: true
+  - scm: (map ((show (table "memcp-tests" false "named_drop_keyed" false nil) "constraints" nil) "Unique") (lambda (key) (list
+      (key "Id") (key "Cols"))))
+    expect:
+      result:
+      - - PRIMARY
+        - - id
+      - - keep_ab
+        - - a
+          - b
+  - sql: INSERT INTO named_drop_keyed(id,b) VALUES(3,8)
+  - sql: INSERT INTO named_drop_keyed VALUES(4,1,7)
+    expect:
+      error: true
+  - sql: SELECT id,a,b FROM named_drop_keyed ORDER BY id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        a: 1
+        b: 7
+      - id: 2
+        a: 2
+        b: 7
+      - id: 3
+        a: 9
+        b: 8
+  cleanup:
+  - sql: DROP TABLE IF EXISTS named_drop_keyed_child
+  - sql: DROP TABLE IF EXISTS named_drop_keyed
+- name: Foreign-key refusal restores preceding reduced unique declarations
+  setup:
+  - sql: DROP TABLE IF EXISTS named_drop_keyed_child
+  - sql: DROP TABLE IF EXISTS named_drop_keyed
+  - sql: CREATE TABLE named_drop_keyed (id INT PRIMARY KEY,a INT,b INT)
+  - sql: INSERT INTO named_drop_keyed VALUES (1,7,10),(2,8,20)
+  - sql: CREATE UNIQUE INDEX before_fk ON named_drop_keyed(a,b)
+  - sql: CREATE UNIQUE INDEX fk_a ON named_drop_keyed(a)
+  - sql: CREATE TABLE named_drop_keyed_child(id INT PRIMARY KEY,a INT,CONSTRAINT drop_a_fk FOREIGN KEY(a) REFERENCES named_drop_keyed(a))
+  - sql: INSERT INTO named_drop_keyed_child VALUES(1,7)
+  steps:
+  - sql: ALTER TABLE named_drop_keyed DROP COLUMN a
+    expect:
+      error: true
+  - scm: (map ((show (table "memcp-tests" false "named_drop_keyed" false nil) "constraints" nil) "Unique") (lambda (key) (list
+      (key "Id") (key "Cols"))))
+    expect:
+      result:
+      - - PRIMARY
+        - - id
+      - - before_fk
+        - - a
+          - b
+      - - fk_a
+        - - a
+  - sql: SELECT id,a,b FROM named_drop_keyed ORDER BY id
+    expect:
+      rows: 2
+      data:
+      - id: 1
+        a: 7
+        b: 10
+      - id: 2
+        a: 8
+        b: 20
+  - sql: SELECT id,a FROM named_drop_keyed_child ORDER BY id
+    expect:
+      rows: 1
+      data:
+      - id: 1
+        a: 7
+  cleanup:
+  - sql: DROP TABLE IF EXISTS named_drop_keyed_child
+  - sql: DROP TABLE IF EXISTS named_drop_keyed
+- name: Column-key composition shares the original savepoint and preceding DML
+  setup:
+  - sql: DROP TABLE IF EXISTS named_drop_keyed_child
+  - sql: DROP TABLE IF EXISTS named_drop_keyed
+  - sql: CREATE TABLE named_drop_keyed (id INT PRIMARY KEY,a INT,payload INT)
+  - sql: INSERT INTO named_drop_keyed VALUES (1,7,10),(2,8,20)
+  - sql: CREATE UNIQUE INDEX drop_a ON named_drop_keyed(a)
+  steps:
+  - sql: START ACID TRANSACTION
+  - sql: UPDATE named_drop_keyed SET payload=11 WHERE id=1
+  - sql: SAVEPOINT before_column
+  - sql: ALTER TABLE named_drop_keyed DROP COLUMN a
+  - sql: SELECT id,payload FROM named_drop_keyed ORDER BY id
+    expect:
+      rows: 2
+      data:
+      - id: 1
+        payload: 11
+      - id: 2
+        payload: 20
+  - sql: ROLLBACK TO SAVEPOINT before_column
+  - sql: SELECT id,a,payload FROM named_drop_keyed ORDER BY id
+    expect:
+      rows: 2
+      data:
+      - id: 1
+        a: 7
+        payload: 11
+      - id: 2
+        a: 8
+        payload: 20
+  - sql: COMMIT
+  - scm: (map ((show (table "memcp-tests" false "named_drop_keyed" false nil) "constraints" nil) "Unique") (lambda (key) (list
+      (key "Id") (key "Cols"))))
+    expect:
+      result:
+      - - PRIMARY
+        - - id
+      - - drop_a
+        - - a
+  cleanup:
+  - sql: ROLLBACK
+  - sql: DROP TABLE IF EXISTS named_drop_keyed_child
+  - sql: DROP TABLE IF EXISTS named_drop_keyed
+  session_id: named_drop_key_original
+- name: TSQL and raw native retirement retain their key dependency refusal
+  setup:
+  - sql: DROP TABLE IF EXISTS named_drop_keyed_child
+  - sql: DROP TABLE IF EXISTS named_drop_keyed
+  - sql: CREATE TABLE named_drop_keyed (id INT PRIMARY KEY,a INT,payload INT)
+  - sql: INSERT INTO named_drop_keyed VALUES (1,7,10),(2,8,20)
+  - sql: CREATE UNIQUE INDEX keep_a ON named_drop_keyed(a)
+  steps:
+  - sql: ALTER TABLE named_drop_keyed DROP COLUMN a
+    expect:
+      error: true
+    syntax: tsql
+  - scm: (altertable (table "memcp-tests" false "named_drop_keyed" false nil) "drop" "a" nil nil true)
+    expect:
+      error: true
+  - scm: (map ((show (table "memcp-tests" false "named_drop_keyed" false nil) "constraints" nil) "Unique") (lambda (key) (list
+      (key "Id") (key "Cols"))))
+    expect:
+      result:
+      - - PRIMARY
+        - - id
+      - - keep_a
+        - - a
+  - sql: SELECT id,a,payload FROM named_drop_keyed ORDER BY id
+    expect:
+      rows: 2
+      data:
+      - id: 1
+        a: 7
+        payload: 10
+      - id: 2
+        a: 8
+        payload: 20
+  cleanup:
+  - sql: DROP TABLE IF EXISTS named_drop_keyed_child
+  - sql: DROP TABLE IF EXISTS named_drop_keyed
+- name: Compound schema callback failure restores its complete declaration prefix
+  setup:
+  - sql: DROP TABLE IF EXISTS named_drop_keyed_child
+  - sql: DROP TABLE IF EXISTS named_drop_keyed
+  - sql: CREATE TABLE named_drop_keyed (id INT PRIMARY KEY,a INT,payload INT)
+  - sql: INSERT INTO named_drop_keyed VALUES (1,7,10),(2,8,20)
+  - sql: CREATE UNIQUE INDEX keep_a ON named_drop_keyed(a)
+  steps:
+  - scm: "(begin\n  (define target (table \"memcp-tests\" false \"named_drop_keyed\" false nil))\n  (with_schema_mutation\
+      \ (list target) nil (lambda (tx) (!begin\n    (dropkey target \"keep_a\" tx)\n    (error \"compound-schema-failure\"\
+      )))))"
+    expect:
+      error: true
+      contains: compound-schema-failure
+  - scm: (map ((show (table "memcp-tests" false "named_drop_keyed" false nil) "constraints" nil) "Unique") (lambda (key) (list
+      (key "Id") (key "Cols"))))
+    expect:
+      result:
+      - - PRIMARY
+        - - id
+      - - keep_a
+        - - a
+  - sql: SELECT id,a,payload FROM named_drop_keyed ORDER BY id
+    expect:
+      rows: 2
+      data:
+      - id: 1
+        a: 7
+        payload: 10
+      - id: 2
+        a: 8
+        payload: 20
+  cleanup:
+  - sql: DROP TABLE IF EXISTS named_drop_keyed_child
+  - sql: DROP TABLE IF EXISTS named_drop_keyed
+
+- name: Column-key reduction retains its public name and NULL equality option
+  setup:
+  - sql: DROP TABLE IF EXISTS named_drop_keyed
+  - sql: CREATE TABLE named_drop_keyed(id INT PRIMARY KEY,a INT,b INT)
+  - sql: INSERT INTO named_drop_keyed VALUES(1,NULL,NULL),(2,1,5)
+  - scm: (createkey (table "memcp-tests" false "named_drop_keyed" false nil) "physical_pair" true (list "a" "b") nil (list
+      "constraint_name" "visible_pair" "nulls_not_distinct" true))
+  steps:
+  - sql: ALTER TABLE named_drop_keyed DROP COLUMN a
+  - sql: INSERT INTO named_drop_keyed(id,b) VALUES(3,NULL)
+    expect:
+      error: true
+  - sql: INSERT INTO named_drop_keyed(id,b) VALUES(3,6)
+  - sql: SELECT id,b FROM named_drop_keyed ORDER BY id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        b: null
+      - id: 2
+        b: 5
+      - id: 3
+        b: 6
+  - scm: (map ((show (table "memcp-tests" false "named_drop_keyed" false nil) "constraints" nil) "Unique") (lambda (key) (list
+      (key "Id") (key "Cols") (key "constraint_name") (key "nulls_not_distinct"))))
+    expect:
+      result:
+      - - PRIMARY
+        - - id
+        - ''
+        - false
+      - - physical_pair
+        - - b
+        - visible_pair
+        - true
+  cleanup:
+  - sql: DROP TABLE IF EXISTS named_drop_keyed
+- name: Column-key retirement consumes the reintroduced physical column
+  setup:
+  - sql: DROP TABLE IF EXISTS named_drop_keyed
+  - sql: CREATE TABLE named_drop_keyed(id INT PRIMARY KEY,a INT,b INT)
+  - sql: INSERT INTO named_drop_keyed VALUES(1,7,10),(2,8,20)
+  - sql: ALTER TABLE named_drop_keyed DROP COLUMN a
+  - sql: ALTER TABLE named_drop_keyed ADD COLUMN a INT
+  - sql: UPDATE named_drop_keyed SET a=id
+  - sql: CREATE UNIQUE INDEX current_a ON named_drop_keyed(a)
+  steps:
+  - scm: '(createkey (table "memcp-tests" false "named_drop_keyed" false nil) "retired_slot" true (list "a") nil)'
+    expect:
+      error: true
+      contains: unknown unique declaration column
+  - sql: ALTER TABLE named_drop_keyed DROP COLUMN a
+  - sql: SELECT id,b FROM named_drop_keyed ORDER BY id
+    expect:
+      rows: 2
+      data:
+      - id: 1
+        b: 10
+      - id: 2
+        b: 20
+  cleanup:
+  - sql: DROP TABLE IF EXISTS named_drop_keyed
+
+- name: Native key admission rejects a missing physical column before publication
+  setup:
+  - sql: DROP TABLE IF EXISTS named_drop_keyed
+  - sql: CREATE TABLE named_drop_keyed(id INT PRIMARY KEY,a INT)
+  - sql: INSERT INTO named_drop_keyed VALUES(1,7),(2,8)
+  steps:
+  - scm: (createkey (table "memcp-tests" false "named_drop_keyed" false nil) "absent_key" true (list "missing") nil)
+    expect:
+      error: true
+      contains: unknown unique declaration column
+  - sql: SELECT id,a FROM named_drop_keyed ORDER BY id
+    expect:
+      rows: 2
+      data:
+      - id: 1
+        a: 7
+      - id: 2
+        a: 8
+  - scm: (map ((show (table "memcp-tests" false "named_drop_keyed" false nil) "constraints" nil) "Unique") (lambda (key) (list
+      (key "Id") (key "Cols"))))
+    expect:
+      result:
+      - - PRIMARY
+        - - id
+  cleanup:
+  - sql: DROP TABLE IF EXISTS named_drop_keyed
+
+cleanup:
+- sql: DROP TABLE IF EXISTS named_drop_mysql
+- sql: DROP TABLE IF EXISTS named_drop_pg
+  syntax: psql
+- sql: DROP TABLE IF EXISTS named_drop_tsql
+  syntax: tsql
+- sql: DROP TABLE IF EXISTS named_drop_native
+- sql: DROP TABLE IF EXISTS named_drop_fold

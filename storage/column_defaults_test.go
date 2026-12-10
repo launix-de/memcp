@@ -13,10 +13,15 @@ import "github.com/launix-de/memcp/scm"
 
 func assertInitializedColumn(t *testing.T, tbl *table, column string, value scm.Scmer, rows int) {
 	t.Helper()
+	// Test cases name the visible declaration; native readers use storage keys.
+	storageColumn, exists := tbl.ResolveColumnName(column, false)
+	if !exists {
+		t.Fatalf("initialized column declaration does not exist: %s", column)
+	}
 	count := 0
 	for _, shard := range tbl.ActiveShards() {
 		release := shard.GetRead(nil, false)
-		read := shard.ColumnReaderTx(nil, column, false, ReadAuto).GetValue
+		read := shard.ColumnReaderTx(nil, storageColumn, false, ReadAuto, shard.t.bindColumnInput(nil)).GetValue
 		shard.mu.RLock()
 		for i := uint32(0); i < shard.main_count+uint32(len(shard.deltaRows())); i++ {
 			if !shard.deletions.Get(uint(i)) {
@@ -38,7 +43,7 @@ func assertInitializedColumn(t *testing.T, tbl *table, column string, value scm.
 
 func TestAddedDefaultOverlappingInsertAndRebuild(t *testing.T) {
 	tbl, persistence := createDurabilityTestTable(t, "taddeddefaultconcurrent", 50)
-	if result := RebuildTable(tbl, true, false); strings.Contains(result, "errors:") {
+	if result := RebuildTable(tbl, true, false, nil); result.err != nil {
 		t.Fatal(result)
 	}
 	started := make(chan struct{})
@@ -56,7 +61,7 @@ func TestAddedDefaultOverlappingInsertAndRebuild(t *testing.T) {
 		t.Fatalf("overlapping INSERT failed: %v", failure)
 	}
 	assertInitializedColumn(t, tbl, "flag", scm.NewInt(7), 100)
-	if result := RebuildTable(tbl, true, false); strings.Contains(result, "errors:") {
+	if result := RebuildTable(tbl, true, false, nil); result.err != nil {
 		t.Fatal(result)
 	}
 	assertInitializedColumn(t, reloadTableFromPersistence(t, "taddeddefaultconcurrent", persistence), "flag", scm.NewInt(7), 100)
@@ -196,7 +201,7 @@ func TestAddedDefaultNullableAdapterPolicy(t *testing.T) {
 	tbl.Insert([]string{"id", "payload"}, [][]scm.Scmer{{scm.NewInt(2), scm.NewString("new")}}, nil, scm.NewNil(), false, nil)
 	reloaded := reloadTableFromPersistence(t, "taddeddefaultpolicy", persistence)
 	shard := reloaded.ActiveShards()[0]
-	read := shard.ColumnReaderTx(nil, "optional", false, ReadAuto).GetValue
+	read := shard.ColumnReaderTx(nil, "optional", false, ReadAuto, shard.t.bindColumnInput(nil)).GetValue
 	shard.mu.RLock()
 	defer shard.mu.RUnlock()
 	if !read(0).IsNil() || read(1).Int() != 4 {
@@ -212,8 +217,8 @@ func TestAddedDefaultExcludesExistingRebuildPublication(t *testing.T) {
 		release:           make(chan struct{}),
 	}
 	tbl.schema.persistence = blocking
-	rebuilt := make(chan string, 1)
-	go func() { rebuilt <- RebuildTable(tbl, true, false) }()
+	rebuilt := make(chan tableRebuildResult, 1)
+	go func() { rebuilt <- RebuildTable(tbl, true, false, nil) }()
 	<-blocking.entered
 	added := make(chan any, 1)
 	go func() {
@@ -223,7 +228,7 @@ func TestAddedDefaultExcludesExistingRebuildPublication(t *testing.T) {
 	retry := false
 	select {
 	case failure := <-added:
-		if failure == nil || !strings.Contains(fmt.Sprint(failure), "schema change conflicts with another transaction") {
+		if failure == nil || !strings.Contains(fmt.Sprint(failure), "schema change conflicts with table maintenance; retry transaction") {
 			close(blocking.release)
 			<-rebuilt
 			t.Fatalf("ADD bypassed in-progress rebuild publication: %v", failure)
@@ -237,7 +242,7 @@ func TestAddedDefaultExcludesExistingRebuildPublication(t *testing.T) {
 	case <-time.After(20 * time.Millisecond):
 	}
 	close(blocking.release)
-	if result := <-rebuilt; strings.Contains(result, "errors:") {
+	if result := <-rebuilt; result.err != nil {
 		t.Fatal(result)
 	}
 	if retry {
@@ -246,13 +251,33 @@ func TestAddedDefaultExcludesExistingRebuildPublication(t *testing.T) {
 			tbl.CreateColumn(nil, "flag", "INT", nil, []scm.Scmer{scm.NewString("default"), scm.NewInt(8)})
 		}()
 	}
-	select {
-	case failure := <-added:
-		if failure != nil {
-			t.Fatalf("ADD failed after rebuild: %v", failure)
+	deadline := time.After(5 * time.Second)
+addedAfterRebuild:
+	for {
+		select {
+		case failure := <-added:
+			if failure == nil {
+				break addedAfterRebuild
+			}
+			// The first attempt may refuse maintenance before publication but
+			// deliver that reply after the 20ms observation window. It retains
+			// the same single retry; a retry's failure is never accepted.
+			if retry || !strings.Contains(fmt.Sprint(failure), "schema change conflicts with table maintenance; retry transaction") {
+				t.Fatalf("ADD failed after rebuild: %v", failure)
+			}
+			for _, col := range tbl.Columns {
+				if col.Name == "flag" {
+					t.Fatal("rejected ADD published a column during rebuild")
+				}
+			}
+			retry = true
+			go func() {
+				defer func() { added <- recover() }()
+				tbl.CreateColumn(nil, "flag", "INT", nil, []scm.Scmer{scm.NewString("default"), scm.NewInt(8)})
+			}()
+		case <-deadline:
+			t.Fatal("ADD did not resume after rebuild publication")
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("ADD did not resume after rebuild publication")
 	}
 	assertInitializedColumn(t, tbl, "flag", scm.NewInt(8), 50)
 	assertInitializedColumn(t, reloadTableFromPersistence(t, "taddeddefaultrebuild", persistence), "flag", scm.NewInt(8), 50)
@@ -266,7 +291,7 @@ func TestSchemaQueueRetainsCaptureOwnershipAndPublishesNewerDDL(t *testing.T) {
 	}
 	db.persistence = blocking
 	db.schemalock.RLock()
-	older, err := json.Marshal(db)
+	schemaSnapshot, err := db.marshalSchemaSnapshot()
 	if err != nil {
 		db.schemalock.RUnlock()
 		t.Fatal(err)
@@ -288,7 +313,7 @@ func TestSchemaQueueRetainsCaptureOwnershipAndPublishesNewerDDL(t *testing.T) {
 	go func() {
 		defer func() { published <- recover() }()
 		close(started)
-		db.commitSchemaSnapshot(older, true, func() {
+		db.commitSchemaSnapshot(schemaSnapshot, true, func() {
 			db.schemalock.RUnlock()
 			close(released)
 		})
@@ -417,7 +442,7 @@ func TestAddedDefaultSchemaDropsRetiredRecoveryExtents(t *testing.T) {
 	if count := strings.Count(string(encoded), value); count != 2 {
 		t.Fatalf("serialized payload count = %d, want 2", count)
 	}
-	if result := RebuildTable(tbl, true, false); strings.Contains(result, "errors:") {
+	if result := RebuildTable(tbl, true, false, nil); result.err != nil {
 		t.Fatal(result)
 	}
 	encoded, err = json.Marshal(tbl)
@@ -432,13 +457,24 @@ func TestAddedDefaultSchemaDropsRetiredRecoveryExtents(t *testing.T) {
 
 func TestAddedNullableFreshColumnKeepsSparseColdShard(t *testing.T) {
 	tbl, persistence := createDurabilityTestTable(t, "taddednullablecold", 2)
-	if result := RebuildTable(tbl, true, false); strings.Contains(result, "errors:") {
+	if result := RebuildTable(tbl, true, false, nil); result.err != nil {
 		t.Fatal(result)
 	}
 	db := newDatabase()
 	db.Name = "taddednullablecold"
 	db.persistence = persistence
 	db.srState = COLD
+	previous := databases.Set(db.Name, db)
+	defer func() {
+		databases.Set(db.Name, previous)
+		if previous != nil {
+			publishCatalogShards(db.Name, &previous.catalog.live)
+		}
+		db.closeTransactionLog()
+	}()
+	if previous != tbl.schema {
+		t.Fatal("cold reload did not replace its exact original registered owner")
+	}
 	db.ensureLoaded()
 	reloaded := db.GetTable("items")
 	shard := reloaded.ActiveShards()[0]
@@ -449,7 +485,7 @@ func TestAddedNullableFreshColumnKeepsSparseColdShard(t *testing.T) {
 	if shard.state() != COLD || shard.plannerMainRows.Load() != 0 || shard.plannerDeltaRows.Load() != 0 {
 		t.Fatal("fresh nullable ADD loaded old rows")
 	}
-	if _, sparse := shard.getColumnStorageOrPanic("fresh", false, nil).(*StorageSparse); !sparse {
+	if _, sparse := shard.getColumnStorageInput("fresh", false, shard.initializedColumnInput(shard.t.bindColumnInput(nil)), nil).(*StorageSparse); !sparse {
 		t.Fatal("fresh nullable ADD did not use existing sparse storage")
 	}
 	assertInitializedColumn(t, reloaded, "fresh", scm.NewNil(), 2)
@@ -485,11 +521,35 @@ func TestAddedNullableFreshColumnKeepsExistingDeltaRows(t *testing.T) {
 func TestAddedNullableRetiredNameDoesNotRestoreOldValues(t *testing.T) {
 	tbl, persistence := createDurabilityTestTable(t, "taddednullablereused", 2)
 	tbl.CreateColumn(nil, "reused", "INT", nil, []scm.Scmer{scm.NewString("default"), scm.NewInt(8)})
-	if result := RebuildTable(tbl, true, false); strings.Contains(result, "errors:") {
+	if result := RebuildTable(tbl, true, false, nil); result.err != nil {
 		t.Fatal(result)
 	}
-	tbl.DropColumn(nil, "reused")
-	reloaded := reloadTableFromPersistence(t, "taddednullablereused", persistence)
+	tbl.DropColumn(nil, "reused", scm.NewNil(), nil)
+	// This reload is about to perform real DDL. Use its actual registered
+	// native owner, rather than the read-only private reload helper.
+	db := newDatabase()
+	db.Name, db.persistence, db.srState = "taddednullablereused", persistence, COLD
+	previous := databases.Set(db.Name, db)
+	defer func() {
+		databases.Set(db.Name, previous)
+		if previous != nil {
+			publishCatalogShards(db.Name, &previous.catalog.live)
+		}
+		db.closeTransactionLog()
+	}()
+	if previous != tbl.schema {
+		t.Fatal("retired-name reload did not replace its exact original registered owner")
+	}
+	db.ensureLoaded()
+	reloaded := db.GetTable("items")
+	if reloaded == nil {
+		t.Fatal("retired-name reload lost the original items table")
+	}
+	// Preserve the original reload helper's explicit physical reads.
+	for _, shard := range reloaded.ActiveShards() {
+		release := shard.GetRead(nil, false)
+		release.Release()
+	}
 	reloaded.CreateColumn(nil, "reused", "INT", nil, nil)
 	assertInitializedColumn(t, reloaded, "reused", scm.NewNil(), 2)
 	assertInitializedColumn(t, reloadTableFromPersistence(t, "taddednullablereused", persistence), "reused", scm.NewNil(), 2)
@@ -514,7 +574,7 @@ func TestAddedDefaultExpressionSurvivesNilConstantOption(t *testing.T) {
 	shard := tbl.ActiveShards()[0]
 	release := shard.GetRead(nil, false)
 	defer release.Release()
-	read := shard.ColumnReaderTx(nil, "created", false, ReadAuto).GetValue
+	read := shard.ColumnReaderTx(nil, "created", false, ReadAuto, shard.t.bindColumnInput(nil)).GetValue
 	value := func() scm.Scmer {
 		shard.mu.RLock()
 		defer shard.mu.RUnlock()

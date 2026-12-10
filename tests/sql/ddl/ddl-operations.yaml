@@ -554,6 +554,184 @@ test_cases:
     expect:
       error: true
 
+  - name: SET completion retains numeric value
+    session_id: set-completion-probe
+    sql: SET @completion_value = 10
+    expect:
+      affected_rows: 0
+  - name: SET readback retains numeric value
+    session_id: set-completion-probe
+    sql: SELECT @completion_value AS value
+    expect:
+      rows: 1
+      data:
+      - value: 10
+  - name: SET completion retains ordered assignments
+    session_id: set-completion-probe
+    sql: SET @completion_value = @completion_value + 1, @completion_copy := @completion_value
+      + 2
+    expect:
+      affected_rows: 0
+  - name: SET readback retains ordered assignments
+    session_id: set-completion-probe
+    sql: SELECT @completion_value AS value, @completion_copy AS copy
+    expect:
+      rows: 1
+      data:
+      - value: 11
+        copy: 13
+  - name: SET completion retains string value
+    session_id: set-completion-probe
+    sql: SET SESSION @completion_text = 'complete'
+    expect:
+      affected_rows: 0
+  - name: SET readback retains string value
+    session_id: set-completion-probe
+    sql: SELECT @completion_text AS value
+    expect:
+      rows: 1
+      data:
+      - value: complete
+  - name: SET completion retains NULL value
+    session_id: set-completion-probe
+    sql: SET @completion_value = NULL
+    expect:
+      affected_rows: 0
+  - name: SET readback retains NULL value
+    session_id: set-completion-probe
+    sql: SELECT @completion_value AS value
+    expect:
+      rows: 1
+      data:
+      - value: null
+  - name: SET completion retains DEFAULT value
+    session_id: set-completion-probe
+    sql: SET @completion_text = DEFAULT
+    expect:
+      affected_rows: 0
+  - name: SET readback retains DEFAULT value
+    session_id: set-completion-probe
+    sql: SELECT @completion_text AS value
+    expect:
+      rows: 1
+      data:
+      - value: null
+  - name: SET completion retains runtime failures
+    session_id: set-completion-probe
+    sql: SET @completion_value = (SELECT value FROM completion_missing_relation)
+    expect:
+      error: true
+
+
+cleanup:
+  # Clean up created users to keep suite idempotent
+  - sql: "DELETE FROM system.user WHERE username = 'testuser'"
+  - sql: "DELETE FROM system.user WHERE username = 'testuser2'"
+  - sql: "DROP TABLE IF EXISTS ddl_view_shadow"
+  - sql: "DROP VIEW IF EXISTS ddl_view_shadow"
+  - sql: "DROP VIEW IF EXISTS ddl_view_cycle_b"
+  - sql: "DROP VIEW IF EXISTS ddl_view_cycle_a"
+  - sql: "DROP VIEW IF EXISTS ddl_view_totals"
+  - sql: "DROP VIEW IF EXISTS ddl_view_base"
+  - sql: "DROP TABLE IF EXISTS ddl_view_copy"
+  - sql: "DROP TABLE IF EXISTS ddl_view_source"
+
+  - name: ALTER TABLE records the exact frontend write request
+    setup:
+    - sql: DROP TABLE IF EXISTS ddl_policy_probe
+    - sql: CREATE TABLE ddl_policy_probe(id INT PRIMARY KEY,payload INT)
+    - sql: INSERT INTO ddl_policy_probe VALUES(1,7),(2,8)
+    scm: (begin (define observed (newsession)) (parse_sql "memcp-tests" "ALTER TABLE ddl_policy_probe DROP COLUMN payload" (lambda
+      (database relation write) (!begin (observed "write" (list database relation write)) true)) nil nil) (observed "write"))
+    expect:
+      result:
+      - memcp-tests
+      - ddl_policy_probe
+      - true
+    cleanup:
+    - sql: DROP TABLE IF EXISTS ddl_policy_probe
+  - name: ALTER TABLE obeys a denied frontend write policy
+    setup:
+    - sql: DROP TABLE IF EXISTS ddl_policy_probe
+    - sql: CREATE TABLE ddl_policy_probe(id INT PRIMARY KEY,payload INT)
+    - sql: INSERT INTO ddl_policy_probe VALUES(1,7),(2,8)
+    scm: (begin (define observed (newsession)) (define refused (try (lambda () (!begin (parse_sql "memcp-tests" "ALTER TABLE
+      ddl_policy_probe DROP COLUMN payload" (lambda (database relation write) (!begin (observed "write" (list database relation
+      write)) (if write (error "declaration-write-denied") true))) nil nil) false)) (lambda (cause) (equal? (string cause) "declaration-write-denied"))))
+      (list refused (observed "write")))
+    expect:
+      result:
+      - true
+      - - memcp-tests
+        - ddl_policy_probe
+        - true
+    cleanup:
+    - sql: DROP TABLE IF EXISTS ddl_policy_probe
+  - name: CREATE INDEX suffix records the exact frontend write request
+    setup:
+    - sql: DROP TABLE IF EXISTS ddl_policy_probe
+    - sql: CREATE TABLE ddl_policy_probe(id INT PRIMARY KEY,payload INT)
+    - sql: INSERT INTO ddl_policy_probe VALUES(1,7),(2,8)
+    scm: (begin (define observed (newsession)) (parse_sql "memcp-tests" "CREATE UNIQUE INDEX policy_value ON ddl_policy_probe(payload)
+      USING BTREE" (lambda (database relation write) (!begin (observed "write" (list database relation write)) true)) nil nil)
+      (observed "write"))
+    expect:
+      result:
+      - memcp-tests
+      - ddl_policy_probe
+      - true
+    cleanup:
+    - sql: DROP TABLE IF EXISTS ddl_policy_probe
+  - name: CREATE INDEX suffix obeys a denied frontend write policy
+    setup:
+    - sql: DROP TABLE IF EXISTS ddl_policy_probe
+    - sql: CREATE TABLE ddl_policy_probe(id INT PRIMARY KEY,payload INT)
+    - sql: INSERT INTO ddl_policy_probe VALUES(1,7),(2,8)
+    scm: (begin (define observed (newsession)) (define refused (try (lambda () (!begin (parse_sql "memcp-tests" "CREATE UNIQUE
+      INDEX policy_value ON ddl_policy_probe(payload) USING BTREE" (lambda (database relation write) (!begin (observed "write"
+      (list database relation write)) (if write (error "declaration-write-denied") true))) nil nil) false)) (lambda (cause)
+      (equal? (string cause) "declaration-write-denied")))) (list refused (observed "write")))
+    expect:
+      result:
+      - true
+      - - memcp-tests
+        - ddl_policy_probe
+        - true
+    cleanup:
+    - sql: DROP TABLE IF EXISTS ddl_policy_probe
+  - name: CREATE INDEX prefix records the exact frontend write request
+    setup:
+    - sql: DROP TABLE IF EXISTS ddl_policy_probe
+    - sql: CREATE TABLE ddl_policy_probe(id INT PRIMARY KEY,payload INT)
+    - sql: INSERT INTO ddl_policy_probe VALUES(1,7),(2,8)
+    scm: (begin (define observed (newsession)) (parse_sql "memcp-tests" "CREATE UNIQUE INDEX policy_value ON ddl_policy_probe
+      USING BTREE(payload)" (lambda (database relation write) (!begin (observed "write" (list database relation write)) true))
+      nil nil) (observed "write"))
+    expect:
+      result:
+      - memcp-tests
+      - ddl_policy_probe
+      - true
+    cleanup:
+    - sql: DROP TABLE IF EXISTS ddl_policy_probe
+  - name: CREATE INDEX prefix obeys a denied frontend write policy
+    setup:
+    - sql: DROP TABLE IF EXISTS ddl_policy_probe
+    - sql: CREATE TABLE ddl_policy_probe(id INT PRIMARY KEY,payload INT)
+    - sql: INSERT INTO ddl_policy_probe VALUES(1,7),(2,8)
+    scm: (begin (define observed (newsession)) (define refused (try (lambda () (!begin (parse_sql "memcp-tests" "CREATE UNIQUE
+      INDEX policy_value ON ddl_policy_probe USING BTREE(payload)" (lambda (database relation write) (!begin (observed "write"
+      (list database relation write)) (if write (error "declaration-write-denied") true))) nil nil) false)) (lambda (cause)
+      (equal? (string cause) "declaration-write-denied")))) (list refused (observed "write")))
+    expect:
+      result:
+      - true
+      - - memcp-tests
+        - ddl_policy_probe
+        - true
+    cleanup:
+    - sql: DROP TABLE IF EXISTS ddl_policy_probe
+
 cleanup:
   # Clean up created users to keep suite idempotent
   - sql: "DELETE FROM system.user WHERE username = 'testuser'"

@@ -24,9 +24,7 @@ setup:
       tsql_wire_calendar_output
 test_cases:
   - name: Version keyword alias preserves its distinct native declaration
-    scm: |
-      (and (equal? ((cadr (get_schema "memcp-tests" "tsql_wire_version_contract")) "RawType") "ROWVERSION")
-        (not (tsql_binary_type? "TIMESTAMP")))
+    scm: "(and (equal? ((cadr (get_schema \"memcp-tests\" \"tsql_wire_version_contract\" nil)) \"RawType\") \"ROWVERSION\")\n  (not (tsql_binary_type? \"TIMESTAMP\")))\n"
     expect: {result: true}
   - name: Version declaration exposes binary width without generating values
     scm: |
@@ -36,9 +34,7 @@ test_cases:
         (and (equal? (field "sql_type") "ROWVERSION") (equal? (field "kind") 165) (equal? (field "size") 8)))
     expect: {result: true}
   - name: Native column metadata retains original national declarations
-    scm: |
-      (equal? (map (get_schema "memcp-tests" "tsql_wire_text") (lambda (column) (column "RawType")))
-        '("INT" "NVARCHAR" "NCHAR" "NVARCHAR"))
+    scm: "(equal? (map (get_schema \"memcp-tests\" \"tsql_wire_text\" nil) (lambda (column) (column \"RawType\")))\n  '(\"INT\" \"NVARCHAR\" \"NCHAR\" \"NVARCHAR\"))\n"
     expect: {result: true}
   - name: National assignments preserve whole supplementary characters
     sql: SELECT id,value,fixed,label FROM tsql_wire_text ORDER BY id
@@ -238,7 +234,7 @@ test_cases:
     expect: {result: true}
   - name: A native integer carrier does not turn a declared date into numeric input
     scm: |
-      (sql_expr_info '() (tsql_cast_expr (list (quote sql_type_expr) 7 "DATE" nil) "NUMERIC" '(18 0)))
+      (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil false nil))) (tsql_cast_expr (list (quote sql_type_expr) 7 "DATE" nil) "NUMERIC" '(18 0)))
     expect: {error: true}
   - name: Compiled typed conversions contain no compiler annotations
     scm: |

@@ -294,29 +294,27 @@ test_cases:
   - name: "Build a computed cache over a mutable source"
     scm: |
       (createcolumn
-        (table "memcp-tests" false "scp_middle_cache" false)
+        (table "memcp-tests" false "scp_middle_cache" false nil)
         "total" "INT" '() '("temp" true)
         '("id")
         (lambda (id)
           (scan nil
-            (table "memcp-tests" false "scp_source" false)
+            (table "memcp-tests" false "scp_source" false nil)
             (car (eval (compile_scan_access '() (scheme "(lambda () true)")))) (cadr (eval (compile_scan_access '() (scheme "(lambda () true)")))) '() (lambda () true)
             '("amount") (lambda (acc amount) (+ acc amount))
             0 +)))
-
   - name: "Build a second computed cache over the first cache"
     scm: |
       (createcolumn
-        (table "memcp-tests" false "scp_outer_cache" false)
+        (table "memcp-tests" false "scp_outer_cache" false nil)
         "doubled_total" "INT" '() '("temp" true)
         '("id")
         (lambda (id)
           (scan nil
-            (table "memcp-tests" false "scp_middle_cache" false)
+            (table "memcp-tests" false "scp_middle_cache" false nil)
             (car (eval (compile_scan_access '() (scheme "(lambda () true)")))) (cadr (eval (compile_scan_access '() (scheme "(lambda () true)")))) '() (lambda () true)
             '("total") (lambda (acc total) (+ acc (* total 2)))
             0 +)))
-
   - name: "Nested computed cache has its initial value"
     sql: "SELECT doubled_total FROM scp_outer_cache WHERE id = 1"
     expect:
@@ -346,18 +344,17 @@ test_cases:
   - name: "A computed column may prepare a dependent column on the same table"
     scm: |
       (createcolumn
-        (table "memcp-tests" false "scp_middle_cache" false)
+        (table "memcp-tests" false "scp_middle_cache" false nil)
         "nested_outer" "INT" '() '("temp" true)
         '("id")
         (lambda (id)
           (begin
             (createcolumn
-              (table "memcp-tests" false "scp_middle_cache" false)
+              (table "memcp-tests" false "scp_middle_cache" false nil)
               "nested_inner" "INT" '() '("temp" true)
               '("id")
               (lambda (inner_id) (+ inner_id 1)))
             (+ id 2))))
-
   - name: "Nested same-table column preparation publishes both values"
     sql: "SELECT nested_inner, nested_outer FROM scp_middle_cache WHERE id = 1"
     expect:

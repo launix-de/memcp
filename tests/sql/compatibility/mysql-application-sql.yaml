@@ -1,623 +1,588 @@
-# Copyright (C) 2026  Carl-Philip Haensch
-#
 metadata:
-  version: "1.0"
-  description: "MySQL application SQL compatibility: connection setup, row counting, joins, grouping, temporal values, patterns, and multi-table DELETE"
+  version: '1.0'
+  description: 'MySQL application SQL compatibility: connection setup, row counting, joins, grouping, temporal values, patterns,
+    and multi-table DELETE'
   requires_mysql: true
   isolated: true
-
 setup:
-  - sql: "DROP TABLE IF EXISTS wpcompat_posts"
-  - sql: "DROP TABLE IF EXISTS wpcompat_comments"
-  - sql: "DROP TABLE IF EXISTS wpcompat_terms"
-  - sql: "DROP TABLE IF EXISTS wpcompat_term_taxonomy"
-  - sql: "DROP TABLE IF EXISTS wpcompat_term_relationships"
-  - sql: "DROP TABLE IF EXISTS wpcompat_options"
-  - sql: "DROP TABLE IF EXISTS wpcompat_mysql_leading"
-  - sql: "DROP TABLE IF EXISTS wpcompat_no_primary_key"
-  - sql: "DROP TABLE IF EXISTS sqlcompat_usermeta"
-  - sql: "DROP TABLE IF EXISTS sqlcompat_users"
-  - sql: "DROP TABLE IF EXISTS sqlcompat_actions"
-  - sql: "DROP TABLE IF EXISTS sqlcompat_claims"
-  - sql: "DROP TABLE IF EXISTS sqlcompat_timestamps"
-  - sql: "DROP TABLE IF EXISTS sqlcompat_replace"
-  - sql: "DROP TABLE IF EXISTS sqlcompat_prefix_index"
-  - sql: "DROP TABLE IF EXISTS sqlcompat_termmeta"
-  - sql: |
-      CREATE TABLE wpcompat_posts (
-        ID BIGINT PRIMARY KEY AUTO_INCREMENT,
-        post_date DATETIME,
-        post_date_gmt DATETIME,
-        post_name VARCHAR(200),
-        post_type VARCHAR(20),
-        post_status VARCHAR(20)
-      )
-  - sql: |
-      CREATE TABLE wpcompat_comments (
-        comment_ID BIGINT PRIMARY KEY,
-        comment_approved VARCHAR(20),
-        comment_type VARCHAR(20),
-        comment_date_gmt DATETIME
-      )
-  - sql: "CREATE TABLE wpcompat_terms (term_id BIGINT PRIMARY KEY, name VARCHAR(200))"
-  - sql: "CREATE TABLE wpcompat_term_taxonomy (term_taxonomy_id BIGINT PRIMARY KEY, term_id BIGINT, taxonomy VARCHAR(32))"
-  - sql: "CREATE TABLE wpcompat_term_relationships (object_id BIGINT, term_taxonomy_id BIGINT)"
-  - sql: "CREATE TABLE wpcompat_options (option_id BIGINT PRIMARY KEY, option_name VARCHAR(191), option_value TEXT)"
-  - sql: "CREATE TABLE wpcompat_no_primary_key (value INT)"
-  - sql: "CREATE TABLE sqlcompat_users (ID BIGINT PRIMARY KEY)"
-  - sql: "CREATE TABLE sqlcompat_usermeta (umeta_id BIGINT PRIMARY KEY, user_id BIGINT, meta_key VARCHAR(255), meta_value TEXT)"
-  - sql: "CREATE TABLE sqlcompat_actions (action_id BIGINT PRIMARY KEY, claim_id BIGINT, status VARCHAR(20), priority INT, scheduled_date_gmt DATETIME, last_attempt_gmt DATETIME)"
-  - sql: "CREATE TABLE sqlcompat_claims (claim_id BIGINT PRIMARY KEY, created_at DATETIME)"
-  - sql: "CREATE TABLE sqlcompat_replace (action_id BIGINT PRIMARY KEY, note_id BIGINT, status VARCHAR(20))"
-  - sql: "CREATE TABLE sqlcompat_termmeta (meta_id BIGINT PRIMARY KEY, term_id BIGINT, meta_key VARCHAR(255), meta_value VARCHAR(255))"
-  - sql: "INSERT INTO wpcompat_posts VALUES (1, '2026-08-20 10:00:00', '2026-08-20 10:00:00', 'first', 'post', 'publish'), (2, '2026-08-21 10:00:00', '2026-08-21 10:00:00', 'second', 'post', 'publish'), (3, '2026-08-22 10:00:00', '2026-08-22 10:00:00', 'third', 'post', 'publish'), (4, '2026-08-23 10:00:00', '2026-08-23 10:00:00', 'header', 'wp_template', 'publish'), (5, '2026-08-24 10:00:00', '2026-08-24 10:00:00', 'footer', 'wp_template_part', 'publish')"
-  - sql: "INSERT INTO wpcompat_comments VALUES (1, '1', 'comment', '2026-08-22 10:00:00'), (2, '0', 'comment', '2026-08-22 11:00:00'), (3, '1', 'note', '2026-08-22 12:00:00')"
-  - sql: "INSERT INTO wpcompat_terms VALUES (1, 'twentytwentyfive'), (2, 'another-theme')"
-  - sql: "INSERT INTO wpcompat_term_taxonomy VALUES (10, 1, 'wp_theme'), (11, 1, 'category'), (12, 2, 'wp_theme')"
-  - sql: "INSERT INTO wpcompat_term_relationships VALUES (5, 11), (5, 15), (5, 15)"
-  - sql: "INSERT INTO wpcompat_options VALUES (1, '_transient_sample', 'cached'), (2, '_transient_timeout_sample', '1'), (3, 'keep', 'value')"
-  - sql: "INSERT INTO sqlcompat_users VALUES (1)"
-  - sql: "INSERT INTO sqlcompat_usermeta VALUES (1, 1, 'capabilities', 'a:1:{s:13:\"administrator\";b:1;}')"
-  - sql: "INSERT INTO sqlcompat_termmeta VALUES (1, 1, 'order', '2'), (2, 2, 'order', '1'), (3, 2, 'order', '1')"
-  - sql: "INSERT INTO sqlcompat_actions VALUES (1, 0, 'pending', 20, '2026-08-26 10:00:00', NULL), (2, 0, 'pending', 10, '2026-08-26 09:00:00', NULL), (3, 0, 'complete', 1, '2026-08-25 09:00:00', NULL)"
-
+- sql: DROP TABLE IF EXISTS wpcompat_posts
+- sql: DROP TABLE IF EXISTS wpcompat_comments
+- sql: DROP TABLE IF EXISTS wpcompat_terms
+- sql: DROP TABLE IF EXISTS wpcompat_term_taxonomy
+- sql: DROP TABLE IF EXISTS wpcompat_term_relationships
+- sql: DROP TABLE IF EXISTS wpcompat_options
+- sql: DROP TABLE IF EXISTS wpcompat_mysql_leading
+- sql: DROP TABLE IF EXISTS wpcompat_no_primary_key
+- sql: DROP TABLE IF EXISTS sqlcompat_usermeta
+- sql: DROP TABLE IF EXISTS sqlcompat_users
+- sql: DROP TABLE IF EXISTS sqlcompat_actions
+- sql: DROP TABLE IF EXISTS sqlcompat_claims
+- sql: DROP TABLE IF EXISTS sqlcompat_timestamps
+- sql: DROP TABLE IF EXISTS sqlcompat_replace
+- sql: DROP TABLE IF EXISTS sqlcompat_prefix_index
+- sql: DROP TABLE IF EXISTS sqlcompat_termmeta
+- sql: |
+    CREATE TABLE wpcompat_posts (
+      ID BIGINT PRIMARY KEY AUTO_INCREMENT,
+      post_date DATETIME,
+      post_date_gmt DATETIME,
+      post_name VARCHAR(200),
+      post_type VARCHAR(20),
+      post_status VARCHAR(20)
+    )
+- sql: |
+    CREATE TABLE wpcompat_comments (
+      comment_ID BIGINT PRIMARY KEY,
+      comment_approved VARCHAR(20),
+      comment_type VARCHAR(20),
+      comment_date_gmt DATETIME
+    )
+- sql: CREATE TABLE wpcompat_terms (term_id BIGINT PRIMARY KEY, name VARCHAR(200))
+- sql: CREATE TABLE wpcompat_term_taxonomy (term_taxonomy_id BIGINT PRIMARY KEY, term_id BIGINT, taxonomy VARCHAR(32))
+- sql: CREATE TABLE wpcompat_term_relationships (object_id BIGINT, term_taxonomy_id BIGINT)
+- sql: CREATE TABLE wpcompat_options (option_id BIGINT PRIMARY KEY, option_name VARCHAR(191), option_value TEXT)
+- sql: CREATE TABLE wpcompat_no_primary_key (value INT)
+- sql: CREATE TABLE sqlcompat_users (ID BIGINT PRIMARY KEY)
+- sql: CREATE TABLE sqlcompat_usermeta (umeta_id BIGINT PRIMARY KEY, user_id BIGINT, meta_key VARCHAR(255), meta_value TEXT)
+- sql: CREATE TABLE sqlcompat_actions (action_id BIGINT PRIMARY KEY, claim_id BIGINT, status VARCHAR(20), priority INT, scheduled_date_gmt
+    DATETIME, last_attempt_gmt DATETIME)
+- sql: CREATE TABLE sqlcompat_claims (claim_id BIGINT PRIMARY KEY, created_at DATETIME)
+- sql: CREATE TABLE sqlcompat_replace (action_id BIGINT PRIMARY KEY, note_id BIGINT, status VARCHAR(20))
+- sql: CREATE TABLE sqlcompat_termmeta (meta_id BIGINT PRIMARY KEY, term_id BIGINT, meta_key VARCHAR(255), meta_value VARCHAR(255))
+- sql: INSERT INTO wpcompat_posts VALUES (1, '2026-08-20 10:00:00', '2026-08-20 10:00:00', 'first', 'post', 'publish'), (2,
+    '2026-08-21 10:00:00', '2026-08-21 10:00:00', 'second', 'post', 'publish'), (3, '2026-08-22 10:00:00', '2026-08-22 10:00:00',
+    'third', 'post', 'publish'), (4, '2026-08-23 10:00:00', '2026-08-23 10:00:00', 'header', 'wp_template', 'publish'), (5,
+    '2026-08-24 10:00:00', '2026-08-24 10:00:00', 'footer', 'wp_template_part', 'publish')
+- sql: INSERT INTO wpcompat_comments VALUES (1, '1', 'comment', '2026-08-22 10:00:00'), (2, '0', 'comment', '2026-08-22 11:00:00'),
+    (3, '1', 'note', '2026-08-22 12:00:00')
+- sql: INSERT INTO wpcompat_terms VALUES (1, 'twentytwentyfive'), (2, 'another-theme')
+- sql: INSERT INTO wpcompat_term_taxonomy VALUES (10, 1, 'wp_theme'), (11, 1, 'category'), (12, 2, 'wp_theme')
+- sql: INSERT INTO wpcompat_term_relationships VALUES (5, 11), (5, 15), (5, 15)
+- sql: INSERT INTO wpcompat_options VALUES (1, '_transient_sample', 'cached'), (2, '_transient_timeout_sample', '1'), (3,
+    'keep', 'value')
+- sql: INSERT INTO sqlcompat_users VALUES (1)
+- sql: INSERT INTO sqlcompat_usermeta VALUES (1, 1, 'capabilities', 'a:1:{s:13:"administrator";b:1;}')
+- sql: INSERT INTO sqlcompat_termmeta VALUES (1, 1, 'order', '2'), (2, 2, 'order', '1'), (3, 2, 'order', '1')
+- sql: INSERT INTO sqlcompat_actions VALUES (1, 0, 'pending', 20, '2026-08-26 10:00:00', NULL), (2, 0, 'pending', 10, '2026-08-26
+    09:00:00', NULL), (3, 0, 'complete', 1, '2026-08-25 09:00:00', NULL)
 test_cases:
-  - name: "Derived-table wildcard publishes MySQL result fields"
-    mysql:
-      statements:
-        - sql: "SELECT t.* FROM (SELECT ID AS item_id, post_name AS label FROM wpcompat_posts WHERE ID <= 2) AS t ORDER BY t.item_id"
-          expect:
-            rows: 2
-            data:
-              - item_id: 1
-                label: "first"
-              - item_id: 2
-                label: "second"
+- name: Derived-table wildcard publishes MySQL result fields
+  mysql:
+    statements:
+    - sql: SELECT t.* FROM (SELECT ID AS item_id, post_name AS label FROM wpcompat_posts WHERE ID <= 2) AS t ORDER BY t.item_id
+      expect:
+        rows: 2
+        data:
+        - item_id: 1
+          label: first
+        - item_id: 2
+          label: second
+- name: SET NAMES with COLLATE and leading whitespace work over MySQL
+  mysql:
+    statements:
+    - sql: SET NAMES 'utf8mb4' COLLATE 'utf8mb4_unicode_520_ci'
+      expect: {}
+    - sql: |2-
 
-  - name: "SET NAMES with COLLATE and leading whitespace work over MySQL"
-    mysql:
-      statements:
-        - sql: "SET NAMES 'utf8mb4' COLLATE 'utf8mb4_unicode_520_ci'"
-          expect: {}
-        - sql: "\nCREATE TABLE wpcompat_mysql_leading (id INT PRIMARY KEY)"
-          expect: {}
-        - sql: "INSERT INTO wpcompat_mysql_leading VALUES (1)"
-          expect: {}
-        - sql: "SELECT id FROM wpcompat_mysql_leading"
-          expect:
-            rows: 1
-            data:
-              - id: 1
-
-  - name: "SQL_CALC_FOUND_ROWS reports rows before LIMIT"
-    mysql:
-      statements:
-        - sql: "SELECT SQL_CALC_FOUND_ROWS wpcompat_posts.ID FROM wpcompat_posts WHERE post_type = 'post' AND post_status = 'publish' ORDER BY post_date DESC LIMIT 0, 2"
-          expect:
-            rows: 2
-            data:
-              - ID: 3
-              - ID: 2
-        - sql: "SELECT FOUND_ROWS() AS total"
-          expect:
-            rows: 1
-            data:
-              - total: 3
-
-  - name: "SQL_CALC_FOUND_ROWS preserves the one-argument resultrow ABI"
-    scm: |
-      (begin
-        (define cache (newcachemap))
-        (define sess (newsession))
-        (sess "username" "root")
-        (sess "schema" "memcp-tests")
-        (define formula
-          (cached_parse cache (list parse_sql) "memcp-tests"
-            "SELECT SQL_CALC_FOUND_ROWS ID FROM wpcompat_posts WHERE post_type = 'post' ORDER BY ID LIMIT 2"
-            nil "root" sess true))
-        (sql_execute_formula sess nil formula (lambda (_row) true) (lambda (_fields) nil))
-        (if (equal? (sess "found_rows") 3)
-          "ok"
-          (error (concat "unexpected found_rows: " (sess "found_rows")))))
-    expect:
-      data: ["ok"]
-
-  - name: "Grouped SQL_CALC_FOUND_ROWS counts a non-null anti join in the output driver"
-    mysql:
-      statements:
-        - sql: "SELECT SQL_CALC_FOUND_ROWS p.ID FROM wpcompat_posts p WHERE p.post_type = 'post' AND p.ID NOT IN (SELECT t.term_id FROM wpcompat_terms t WHERE t.term_id = 999) GROUP BY p.ID ORDER BY p.post_date DESC LIMIT 0, 2"
-          expect:
-            rows: 2
-            data:
-              - ID: 3
-              - ID: 2
-        - sql: "SELECT FOUND_ROWS() AS total"
-          expect:
-            rows: 1
-            data:
-              - total: 3
-
-  - name: "SQL_CALC_FOUND_ROWS counts distinct result rows"
-    mysql:
-      statements:
-        - sql: "SELECT SQL_CALC_FOUND_ROWS DISTINCT comment_type FROM wpcompat_comments ORDER BY comment_type LIMIT 1"
-          expect:
-            rows: 1
-            data:
-              - comment_type: "comment"
-        - sql: "SELECT FOUND_ROWS() AS total"
-          expect:
-            rows: 1
-            data:
-              - total: 2
-
-  - name: "SQL_CALC_FOUND_ROWS counts grouped result rows"
-    mysql:
-      statements:
-        - sql: "SELECT SQL_CALC_FOUND_ROWS taxonomy, COUNT(*) AS taxonomy_count FROM wpcompat_term_taxonomy GROUP BY taxonomy ORDER BY taxonomy LIMIT 1"
-          expect:
-            rows: 1
-            data:
-              - taxonomy: "category"
-                taxonomy_count: 1
-        - sql: "SELECT FOUND_ROWS() AS total"
-          expect:
-            rows: 1
-            data:
-              - total: 2
-
-  - name: "SQL_CALC_FOUND_ROWS applies HAVING before counting"
-    mysql:
-      statements:
-        - sql: "SELECT SQL_CALC_FOUND_ROWS taxonomy, COUNT(*) AS taxonomy_count FROM wpcompat_term_taxonomy GROUP BY taxonomy HAVING COUNT(*) > 1 LIMIT 1"
-          expect:
-            rows: 1
-            data:
-              - taxonomy: "wp_theme"
-                taxonomy_count: 2
-        - sql: "SELECT FOUND_ROWS() AS total"
-          expect:
-            rows: 1
-            data:
-              - total: 1
-
-  - name: "Derived aggregate preserves its HAVING filter"
-    sql: |
-      SELECT COUNT(*) AS total
-      FROM (
-        SELECT taxonomy, COUNT(*) AS taxonomy_count
-        FROM wpcompat_term_taxonomy
-        GROUP BY taxonomy
-        HAVING COUNT(*) > 1
-      ) AS filtered_taxonomies
-    expect:
-      rows: 1
-      data:
-        - total: 1
-
-  - name: "Empty SQL_CALC_FOUND_ROWS replaces a previous count with zero"
-    mysql:
-      statements:
-        - sql: "SELECT SQL_CALC_FOUND_ROWS ID FROM wpcompat_posts WHERE ID < 0 LIMIT 1"
-          expect:
-            rows: 0
-        - sql: "SELECT FOUND_ROWS() AS total"
-          expect:
-            rows: 1
-            data:
-              - total: 0
-
-  - name: "SQL_CALC_FOUND_ROWS counts a no-FROM row hidden by LIMIT zero"
-    mysql:
-      statements:
-        - sql: "SELECT SQL_CALC_FOUND_ROWS 1 AS value LIMIT 0"
-          expect:
-            rows: 0
-        - sql: "SELECT FOUND_ROWS() AS total"
-          expect:
-            rows: 1
-            data:
-              - total: 1
-
-  - name: "Non-null NOT IN selects the anti-presence rewrite"
-    sql: |
-      EXPLAIN IR
-      SELECT p.ID
-      FROM wpcompat_posts p
-      WHERE p.ID NOT IN (
-        SELECT t.term_id
-        FROM wpcompat_terms t
-        WHERE t.term_id = 999
-      )
-    expect:
-      result_contains:
-        - "__exists_"
-
-  - name: "Filtered COUNT binds unqualified columns"
-    sql: |
-      SELECT COUNT(*) AS total
-      FROM wpcompat_comments
-      WHERE comment_approved = '1' AND comment_type NOT IN ('note')
-    expect:
-      rows: 1
-      data:
-        - total: 1
-
-  - name: "Explicit INNER JOIN supports a two-table lookup"
-    sql: |
-      SELECT t.term_id
-      FROM wpcompat_terms AS t INNER JOIN wpcompat_term_taxonomy AS tt ON t.term_id = tt.term_id
-      WHERE tt.taxonomy IN ('wp_theme') AND t.name IN ('twentytwentyfive')
-      LIMIT 1
-    expect:
-      rows: 1
-      data:
-        - term_id: 1
-
-  - name: "Chained INNER JOIN supports DISTINCT and ORDER BY"
-    sql: |
-      SELECT DISTINCT t.term_id, tr.object_id
-      FROM wpcompat_terms AS t
-      INNER JOIN wpcompat_term_taxonomy AS tt ON t.term_id = tt.term_id
-      INNER JOIN wpcompat_term_relationships AS tr ON tr.term_taxonomy_id = tt.term_taxonomy_id
-      WHERE tt.taxonomy IN ('category', 'post_tag', 'post_format') AND tr.object_id IN (5)
-      ORDER BY t.name ASC
-    expect:
-      rows: 1
-      data:
-        - term_id: 1
-          object_id: 5
-
-  - name: "Empty grouped result may order by a non-projected source column"
-    sql: |
-      SELECT wpcompat_posts.ID
-      FROM wpcompat_posts
-      WHERE 1 = 1 AND wpcompat_posts.post_name IN ('front-page') AND (0 = 1)
-        AND wpcompat_posts.post_type = 'wp_template'
-        AND wpcompat_posts.post_status = 'publish'
-      GROUP BY wpcompat_posts.ID
-      ORDER BY wpcompat_posts.post_date DESC
-      LIMIT 0, 1
-    expect:
-      rows: 0
-
-  - name: "Grouped rows retain ordering by a non-projected source column"
-    sql: |
-      SELECT wpcompat_posts.ID
-      FROM wpcompat_posts
-      WHERE wpcompat_posts.post_type = 'post'
-      GROUP BY wpcompat_posts.ID
-      ORDER BY wpcompat_posts.post_date DESC
-      LIMIT 2
-    expect:
-      rows: 2
-      data:
+        CREATE TABLE wpcompat_mysql_leading (id INT PRIMARY KEY)
+      expect: {}
+    - sql: INSERT INTO wpcompat_mysql_leading VALUES (1)
+      expect: {}
+    - sql: SELECT id FROM wpcompat_mysql_leading
+      expect:
+        rows: 1
+        data:
+        - id: 1
+- name: SQL_CALC_FOUND_ROWS reports rows before LIMIT
+  mysql:
+    statements:
+    - sql: SELECT SQL_CALC_FOUND_ROWS wpcompat_posts.ID FROM wpcompat_posts WHERE post_type = 'post' AND post_status = 'publish'
+        ORDER BY post_date DESC LIMIT 0, 2
+      expect:
+        rows: 2
+        data:
         - ID: 3
         - ID: 2
-
-  - name: "Grouping by a primary key permits selecting every source column"
-    sql: |
-      SELECT wpcompat_posts.*
-      FROM wpcompat_posts
-      WHERE wpcompat_posts.post_type = 'wp_template'
-      GROUP BY wpcompat_posts.ID
-      ORDER BY wpcompat_posts.post_date DESC
-    expect:
-      rows: 1
-      data:
-        - ID: 4
-          post_date: "2026-08-23 10:00:00"
-          post_date_gmt: "2026-08-23 10:00:00"
-          post_name: header
-          post_type: wp_template
-          post_status: publish
-
-  - name: "DISTINCT preserves a projected GROUP BY key with aggregates"
-    sql: |
-      SELECT DISTINCT post_type, COUNT(*) AS posts
-      FROM wpcompat_posts
-      WHERE post_type IN ('post', 'wp_template')
-      GROUP BY post_type
-      ORDER BY post_type
-    expect:
-      rows: 2
-      data:
-        - post_type: post
-          posts: 3
-        - post_type: wp_template
-          posts: 1
-
-  - name: "Grouping by a primary key permits every source column after a LEFT JOIN"
-    sql: |
-      SELECT wpcompat_posts.*
-      FROM wpcompat_posts
-      LEFT JOIN wpcompat_term_relationships
-        ON wpcompat_posts.ID = wpcompat_term_relationships.object_id
-      WHERE wpcompat_term_relationships.term_taxonomy_id IN (15)
-        AND wpcompat_posts.post_type = 'wp_template_part'
-      GROUP BY wpcompat_posts.ID
-      ORDER BY wpcompat_posts.post_date DESC
-    expect:
-      rows: 1
-      data:
-        - ID: 5
-          post_date: "2026-08-24 10:00:00"
-          post_date_gmt: "2026-08-24 10:00:00"
-          post_name: footer
-          post_type: wp_template_part
-          post_status: publish
-
-  - name: "Selecting every source column without a grouped key remains invalid"
-    sql: |
-      SELECT wpcompat_posts.*
-      FROM wpcompat_posts
-      GROUP BY wpcompat_posts.post_type
-    expect:
-      error: true
-
-  - name: "NULLIF composes with boolean expressions inside COUNT"
-    sql: |
-      SELECT
-        COUNT(NULLIF(meta_value LIKE '%\"administrator\"%', false)) AS administrators,
-        COUNT(NULLIF(meta_value LIKE '%\"editor\"%', false)) AS editors,
-        COUNT(NULLIF(meta_value = 'a:0:{}', false)) AS empty_roles,
-        COUNT(*) AS total
-      FROM sqlcompat_usermeta
-      INNER JOIN sqlcompat_users ON user_id = ID
-      WHERE meta_key = 'capabilities'
-    expect:
-      rows: 1
-      data:
-        - administrators: 1
-          editors: 0
-          empty_roles: 0
-          total: 1
-
-  - name: "SHOW VARIABLES filters rows with a WHERE predicate"
-    mysql:
-      statements:
-        - sql: "SHOW VARIABLES WHERE Variable_name IN ('max_allowed_packet', 'time_zone', 'system_time_zone')"
-          expect:
-            rows: 3
-
-  - name: "SHOW FULL COLUMNS filters rows with a LIKE pattern"
-    mysql:
-      statements:
-        - sql: "SHOW FULL COLUMNS FROM sqlcompat_actions LIKE 'scheduled_date_gmt'"
-          expect:
-            rows: 1
-            data:
-              - Field: scheduled_date_gmt
-
-  - name: "SHOW COLUMNS filters rows with a LIKE pattern"
-    mysql:
-      statements:
-        - sql: "SHOW COLUMNS FROM sqlcompat_actions LIKE 'status'"
-          expect:
-            rows: 1
-            data:
-              - Field: status
-
-  - name: "VERSION returns a MySQL-compatible server version"
-    sql: "SELECT VERSION() AS server_version"
-    expect:
-      rows: 1
-      data:
-        - server_version: "5.7.44-MemCP"
-
-  - name: "CREATE TABLE accepts prefix lengths in a UNIQUE KEY"
-    sql: "CREATE TABLE sqlcompat_prefix_index (id BIGINT PRIMARY KEY, slug VARCHAR(200), UNIQUE KEY slug (slug(191)))"
-    expect: {}
-
-  - name: "REPLACE inserts a row when its key is absent"
-    sql: "REPLACE INTO sqlcompat_replace (action_id, note_id, status) VALUES (1, 10, 'pending')"
-    expect:
-      affected_rows: 1
-
-  - name: "REPLACE overwrites the row selected by a unique key"
-    sql: "REPLACE INTO sqlcompat_replace (action_id, note_id, status) VALUES (1, 11, 'actioned')"
-    expect:
-      affected_rows: 2
-
-  - name: "REPLACE exposes only the replacement values"
-    sql: "SELECT action_id, note_id, status FROM sqlcompat_replace"
-    expect:
-      rows: 1
-      data:
-        - action_id: 1
-          note_id: 11
-          status: actioned
-
-  - name: "LEFT JOIN ordering retains a nullable metadata driver"
-    sql: |
-      SELECT DISTINCT t.term_id
-      FROM wpcompat_terms AS t
-      LEFT JOIN sqlcompat_termmeta AS tm
-        ON t.term_id = tm.term_id AND tm.meta_key = 'order'
-      INNER JOIN wpcompat_term_taxonomy AS tt ON t.term_id = tt.term_id
-      WHERE tt.taxonomy IN ('wp_theme')
-        AND (tm.meta_key = 'order' OR tm.meta_key IS NULL)
-      ORDER BY tm.meta_value + 0 ASC, t.name ASC
-    expect:
-      rows: 2
-      data:
-        - term_id: 2
-        - term_id: 1
-
-  - name: "Scalar subquery arithmetic accepts an implicit output alias"
-    sql: |
-      SELECT (
-        (SELECT 1 FROM sqlcompat_users u
-         LEFT JOIN sqlcompat_claims c ON u.ID = c.claim_id
-         WHERE c.claim_id IS NULL LIMIT 1)
-        +
-        (SELECT COUNT(1) FROM (
-          SELECT a.action_id FROM sqlcompat_actions a
-          JOIN sqlcompat_users u ON u.ID = a.action_id
-          WHERE a.status = 'pending'
-        ) matching_rows)
-      ) result_count
-    expect:
-      rows: 1
-      data:
-        - result_count: 2
-
-  - name: "DUAL supplies one row to an INSERT SELECT and scalar subquery"
-    sql: |
-      INSERT INTO sqlcompat_claims (claim_id, created_at)
-      SELECT 7, '2026-08-26 12:00:00' FROM DUAL
-      WHERE (SELECT NULL FROM DUAL) IS NULL
-    expect:
-      affected_rows: 1
-
-  - name: "UPDATE JOIN applies an ordered derived-table target set"
-    sql: |
-      UPDATE sqlcompat_actions t1
-      JOIN (
-        SELECT action_id FROM sqlcompat_actions
-        WHERE claim_id = 0 AND status = 'pending'
-        ORDER BY priority ASC, scheduled_date_gmt ASC, action_id ASC
-        LIMIT 1 FOR UPDATE
-      ) t2 ON t1.action_id = t2.action_id
-      SET claim_id = 7, last_attempt_gmt = '2026-08-26 12:30:00'
-    expect:
-      affected_rows: 1
-
-  - name: "UPDATE JOIN changes only the selected target row"
-    sql: "SELECT action_id, claim_id FROM sqlcompat_actions ORDER BY action_id"
-    expect:
-      rows: 3
-      data:
-        - action_id: 1
-          claim_id: 0
-        - action_id: 2
-          claim_id: 7
-        - action_id: 3
-          claim_id: 0
-
-  - name: "DELETE alias removes rows selected through an INNER JOIN"
-    sql: |
-      DELETE a FROM sqlcompat_actions AS a
-      INNER JOIN sqlcompat_claims AS c ON a.claim_id = c.claim_id
-      WHERE c.claim_id = 7
-    expect:
-      affected_rows: 1
-
-  - name: "ALTER TABLE accepts ADD INDEX as compatible metadata"
-    sql: "ALTER TABLE wpcompat_comments ADD INDEX sqlcompat_comment_type (comment_type)"
-    expect: {}
-
-  - name: "TIMESTAMP accepts an ON UPDATE CURRENT_TIMESTAMP clause"
-    sql: "CREATE TABLE sqlcompat_timestamps (id INT PRIMARY KEY, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL ON UPDATE CURRENT_TIMESTAMP)"
-    expect: {}
-
-  - name: "INSERT accepts a MySQL zero datetime"
-    sql: "INSERT INTO wpcompat_posts (post_date, post_date_gmt, post_name, post_type, post_status) VALUES ('2026-08-26 10:00:00', '0000-00-00 00:00:00', 'auto-draft', 'post', 'auto-draft')"
-
-  - name: "MySQL zero datetime round-trips"
-    sql: "SELECT post_date_gmt FROM wpcompat_posts WHERE post_name = 'auto-draft'"
-    expect:
-      rows: 1
-      data:
-        - post_date_gmt: "0000-00-00 00:00:00"
-
-  - name: "Numeric strings are coerced to unix timestamps for DATETIME"
-    sql: "INSERT INTO wpcompat_posts (post_date, post_date_gmt, post_name, post_type, post_status) VALUES ('1787744404', '1787744404', 'numeric-date', 'post', 'publish')"
-
-  - name: "Unix timestamp strings round-trip as DATETIME"
-    sql: "SELECT UNIX_TIMESTAMP(post_date) AS post_ts, UNIX_TIMESTAMP(post_date_gmt) AS gmt_ts FROM wpcompat_posts WHERE post_name = 'numeric-date'"
-    expect:
-      rows: 1
-      data:
-        - post_ts: 1787744404
-          gmt_ts: 1787744404
-
-  - name: "Self-join combines escaped LIKE patterns and a generated key"
-    sql: |
-      SELECT a.option_id AS value_id, b.option_id AS timeout_id
-      FROM wpcompat_options a, wpcompat_options b
-      WHERE a.option_name LIKE '\_transient\_%'
-        AND a.option_name NOT LIKE '\_transient\_timeout\_%'
-        AND b.option_name = CONCAT('_transient_timeout_', SUBSTRING(a.option_name, 12))
-        AND b.option_value < 2
-    expect:
-      rows: 1
-      data:
-        - value_id: 1
-          timeout_id: 2
-
-  - name: "Escaped LIKE wildcards bind on the selected alias"
-    sql: |
-      SELECT a.option_id
-      FROM wpcompat_options a
-      WHERE a.option_name LIKE '\_transient\_%'
-        AND a.option_name NOT LIKE '\_transient\_timeout\_%'
-    expect:
-      rows: 1
-      data:
-        - option_id: 1
-
-  - name: "Self-join aliases match a CONCAT and SUBSTRING generated key"
-    sql: |
-      SELECT a.option_id AS value_id, b.option_id AS timeout_id
-      FROM wpcompat_options a, wpcompat_options b
-      WHERE a.option_name LIKE '\_transient\_%'
-        AND a.option_name NOT LIKE '\_transient\_timeout\_%'
-        AND b.option_name = CONCAT('_transient_timeout_', SUBSTRING(a.option_name, 12))
-    expect:
-      rows: 1
-      data:
-        - value_id: 1
-          timeout_id: 2
-
-  - name: "Numeric comparison coerces a TEXT operand"
-    sql: "SELECT option_id FROM wpcompat_options WHERE option_name = '_transient_timeout_sample' AND option_value < 2"
-    expect:
-      rows: 1
-      data:
-        - option_id: 2
-
-  - name: "Multi-table DELETE removes both joined targets"
-    sql: |
-      DELETE a, b FROM wpcompat_options a, wpcompat_options b
-      WHERE a.option_name LIKE '\_transient\_%'
-        AND a.option_name NOT LIKE '\_transient\_timeout\_%'
-        AND b.option_name = CONCAT('_transient_timeout_', SUBSTRING(a.option_name, 12))
-        AND b.option_value < 2
-    expect:
-      affected_rows: 2
-
-  - name: "Multi-table DELETE preserves non-matching rows"
-    sql: "SELECT option_name FROM wpcompat_options ORDER BY option_name"
-    expect:
-      rows: 1
-      data:
-        - option_name: "keep"
-
-  - name: "Multi-target DELETE without stable row identities fails explicitly"
-    sql: "DELETE a, b FROM wpcompat_no_primary_key a, wpcompat_no_primary_key b WHERE a.value = b.value"
-    expect:
-      error: true
-
-  - name: "Malformed SET NAMES remains rejected"
-    sql: "SET NAMES 'utf8mb4' COLLATE"
-    expect:
-      error: true
-
+    - sql: SELECT FOUND_ROWS() AS total
+      expect:
+        rows: 1
+        data:
+        - total: 3
+- name: SQL_CALC_FOUND_ROWS preserves the one-argument resultrow ABI
+  scm: |
+    (begin
+      (define cache (newcachemap))
+      (define sess (newsession))
+      (sess "username" "root")
+      (sess "schema" "memcp-tests")
+      (define formula
+        (cached_parse cache "sql" (list parse_sql) "memcp-tests"
+          "SELECT SQL_CALC_FOUND_ROWS ID FROM wpcompat_posts WHERE post_type = 'post' ORDER BY ID LIMIT 2"
+          nil "root" sess true nil))
+      (sql_execute_formula sess nil formula (lambda (_row) true) (lambda (_fields) nil) '())
+      (if (equal? (sess "found_rows") 3)
+        "ok"
+        (error (concat "unexpected found_rows: " (sess "found_rows")))))
+  expect:
+    data:
+    - ok
+- name: Grouped SQL_CALC_FOUND_ROWS counts a non-null anti join in the output driver
+  mysql:
+    statements:
+    - sql: SELECT SQL_CALC_FOUND_ROWS p.ID FROM wpcompat_posts p WHERE p.post_type = 'post' AND p.ID NOT IN (SELECT t.term_id
+        FROM wpcompat_terms t WHERE t.term_id = 999) GROUP BY p.ID ORDER BY p.post_date DESC LIMIT 0, 2
+      expect:
+        rows: 2
+        data:
+        - ID: 3
+        - ID: 2
+    - sql: SELECT FOUND_ROWS() AS total
+      expect:
+        rows: 1
+        data:
+        - total: 3
+- name: SQL_CALC_FOUND_ROWS counts distinct result rows
+  mysql:
+    statements:
+    - sql: SELECT SQL_CALC_FOUND_ROWS DISTINCT comment_type FROM wpcompat_comments ORDER BY comment_type LIMIT 1
+      expect:
+        rows: 1
+        data:
+        - comment_type: comment
+    - sql: SELECT FOUND_ROWS() AS total
+      expect:
+        rows: 1
+        data:
+        - total: 2
+- name: SQL_CALC_FOUND_ROWS counts grouped result rows
+  mysql:
+    statements:
+    - sql: SELECT SQL_CALC_FOUND_ROWS taxonomy, COUNT(*) AS taxonomy_count FROM wpcompat_term_taxonomy GROUP BY taxonomy ORDER
+        BY taxonomy LIMIT 1
+      expect:
+        rows: 1
+        data:
+        - taxonomy: category
+          taxonomy_count: 1
+    - sql: SELECT FOUND_ROWS() AS total
+      expect:
+        rows: 1
+        data:
+        - total: 2
+- name: SQL_CALC_FOUND_ROWS applies HAVING before counting
+  mysql:
+    statements:
+    - sql: SELECT SQL_CALC_FOUND_ROWS taxonomy, COUNT(*) AS taxonomy_count FROM wpcompat_term_taxonomy GROUP BY taxonomy HAVING
+        COUNT(*) > 1 LIMIT 1
+      expect:
+        rows: 1
+        data:
+        - taxonomy: wp_theme
+          taxonomy_count: 2
+    - sql: SELECT FOUND_ROWS() AS total
+      expect:
+        rows: 1
+        data:
+        - total: 1
+- name: Derived aggregate preserves its HAVING filter
+  sql: |
+    SELECT COUNT(*) AS total
+    FROM (
+      SELECT taxonomy, COUNT(*) AS taxonomy_count
+      FROM wpcompat_term_taxonomy
+      GROUP BY taxonomy
+      HAVING COUNT(*) > 1
+    ) AS filtered_taxonomies
+  expect:
+    rows: 1
+    data:
+    - total: 1
+- name: Empty SQL_CALC_FOUND_ROWS replaces a previous count with zero
+  mysql:
+    statements:
+    - sql: SELECT SQL_CALC_FOUND_ROWS ID FROM wpcompat_posts WHERE ID < 0 LIMIT 1
+      expect:
+        rows: 0
+    - sql: SELECT FOUND_ROWS() AS total
+      expect:
+        rows: 1
+        data:
+        - total: 0
+- name: SQL_CALC_FOUND_ROWS counts a no-FROM row hidden by LIMIT zero
+  mysql:
+    statements:
+    - sql: SELECT SQL_CALC_FOUND_ROWS 1 AS value LIMIT 0
+      expect:
+        rows: 0
+    - sql: SELECT FOUND_ROWS() AS total
+      expect:
+        rows: 1
+        data:
+        - total: 1
+- name: Non-null NOT IN selects the anti-presence rewrite
+  sql: |
+    EXPLAIN IR
+    SELECT p.ID
+    FROM wpcompat_posts p
+    WHERE p.ID NOT IN (
+      SELECT t.term_id
+      FROM wpcompat_terms t
+      WHERE t.term_id = 999
+    )
+  expect:
+    result_contains:
+    - __exists_
+- name: Filtered COUNT binds unqualified columns
+  sql: |
+    SELECT COUNT(*) AS total
+    FROM wpcompat_comments
+    WHERE comment_approved = '1' AND comment_type NOT IN ('note')
+  expect:
+    rows: 1
+    data:
+    - total: 1
+- name: Explicit INNER JOIN supports a two-table lookup
+  sql: |
+    SELECT t.term_id
+    FROM wpcompat_terms AS t INNER JOIN wpcompat_term_taxonomy AS tt ON t.term_id = tt.term_id
+    WHERE tt.taxonomy IN ('wp_theme') AND t.name IN ('twentytwentyfive')
+    LIMIT 1
+  expect:
+    rows: 1
+    data:
+    - term_id: 1
+- name: Chained INNER JOIN supports DISTINCT and ORDER BY
+  sql: |
+    SELECT DISTINCT t.term_id, tr.object_id
+    FROM wpcompat_terms AS t
+    INNER JOIN wpcompat_term_taxonomy AS tt ON t.term_id = tt.term_id
+    INNER JOIN wpcompat_term_relationships AS tr ON tr.term_taxonomy_id = tt.term_taxonomy_id
+    WHERE tt.taxonomy IN ('category', 'post_tag', 'post_format') AND tr.object_id IN (5)
+    ORDER BY t.name ASC
+  expect:
+    rows: 1
+    data:
+    - term_id: 1
+      object_id: 5
+- name: Empty grouped result may order by a non-projected source column
+  sql: |
+    SELECT wpcompat_posts.ID
+    FROM wpcompat_posts
+    WHERE 1 = 1 AND wpcompat_posts.post_name IN ('front-page') AND (0 = 1)
+      AND wpcompat_posts.post_type = 'wp_template'
+      AND wpcompat_posts.post_status = 'publish'
+    GROUP BY wpcompat_posts.ID
+    ORDER BY wpcompat_posts.post_date DESC
+    LIMIT 0, 1
+  expect:
+    rows: 0
+- name: Grouped rows retain ordering by a non-projected source column
+  sql: |
+    SELECT wpcompat_posts.ID
+    FROM wpcompat_posts
+    WHERE wpcompat_posts.post_type = 'post'
+    GROUP BY wpcompat_posts.ID
+    ORDER BY wpcompat_posts.post_date DESC
+    LIMIT 2
+  expect:
+    rows: 2
+    data:
+    - ID: 3
+    - ID: 2
+- name: Grouping by a primary key permits selecting every source column
+  sql: |
+    SELECT wpcompat_posts.*
+    FROM wpcompat_posts
+    WHERE wpcompat_posts.post_type = 'wp_template'
+    GROUP BY wpcompat_posts.ID
+    ORDER BY wpcompat_posts.post_date DESC
+  expect:
+    rows: 1
+    data:
+    - ID: 4
+      post_date: '2026-08-23 10:00:00'
+      post_date_gmt: '2026-08-23 10:00:00'
+      post_name: header
+      post_type: wp_template
+      post_status: publish
+- name: DISTINCT preserves a projected GROUP BY key with aggregates
+  sql: |
+    SELECT DISTINCT post_type, COUNT(*) AS posts
+    FROM wpcompat_posts
+    WHERE post_type IN ('post', 'wp_template')
+    GROUP BY post_type
+    ORDER BY post_type
+  expect:
+    rows: 2
+    data:
+    - post_type: post
+      posts: 3
+    - post_type: wp_template
+      posts: 1
+- name: Grouping by a primary key permits every source column after a LEFT JOIN
+  sql: |
+    SELECT wpcompat_posts.*
+    FROM wpcompat_posts
+    LEFT JOIN wpcompat_term_relationships
+      ON wpcompat_posts.ID = wpcompat_term_relationships.object_id
+    WHERE wpcompat_term_relationships.term_taxonomy_id IN (15)
+      AND wpcompat_posts.post_type = 'wp_template_part'
+    GROUP BY wpcompat_posts.ID
+    ORDER BY wpcompat_posts.post_date DESC
+  expect:
+    rows: 1
+    data:
+    - ID: 5
+      post_date: '2026-08-24 10:00:00'
+      post_date_gmt: '2026-08-24 10:00:00'
+      post_name: footer
+      post_type: wp_template_part
+      post_status: publish
+- name: Selecting every source column without a grouped key remains invalid
+  sql: |
+    SELECT wpcompat_posts.*
+    FROM wpcompat_posts
+    GROUP BY wpcompat_posts.post_type
+  expect:
+    error: true
+- name: NULLIF composes with boolean expressions inside COUNT
+  sql: |
+    SELECT
+      COUNT(NULLIF(meta_value LIKE '%\"administrator\"%', false)) AS administrators,
+      COUNT(NULLIF(meta_value LIKE '%\"editor\"%', false)) AS editors,
+      COUNT(NULLIF(meta_value = 'a:0:{}', false)) AS empty_roles,
+      COUNT(*) AS total
+    FROM sqlcompat_usermeta
+    INNER JOIN sqlcompat_users ON user_id = ID
+    WHERE meta_key = 'capabilities'
+  expect:
+    rows: 1
+    data:
+    - administrators: 1
+      editors: 0
+      empty_roles: 0
+      total: 1
+- name: SHOW VARIABLES filters rows with a WHERE predicate
+  mysql:
+    statements:
+    - sql: SHOW VARIABLES WHERE Variable_name IN ('max_allowed_packet', 'time_zone', 'system_time_zone')
+      expect:
+        rows: 3
+- name: SHOW FULL COLUMNS filters rows with a LIKE pattern
+  mysql:
+    statements:
+    - sql: SHOW FULL COLUMNS FROM sqlcompat_actions LIKE 'scheduled_date_gmt'
+      expect:
+        rows: 1
+        data:
+        - Field: scheduled_date_gmt
+- name: SHOW COLUMNS filters rows with a LIKE pattern
+  mysql:
+    statements:
+    - sql: SHOW COLUMNS FROM sqlcompat_actions LIKE 'status'
+      expect:
+        rows: 1
+        data:
+        - Field: status
+- name: VERSION returns a MySQL-compatible server version
+  sql: SELECT VERSION() AS server_version
+  expect:
+    rows: 1
+    data:
+    - server_version: 5.7.44-MemCP
+- name: CREATE TABLE accepts prefix lengths in a UNIQUE KEY
+  sql: CREATE TABLE sqlcompat_prefix_index (id BIGINT PRIMARY KEY, slug VARCHAR(200), UNIQUE KEY slug (slug(191)))
+  expect: {}
+- name: REPLACE inserts a row when its key is absent
+  sql: REPLACE INTO sqlcompat_replace (action_id, note_id, status) VALUES (1, 10, 'pending')
+  expect:
+    affected_rows: 1
+- name: REPLACE overwrites the row selected by a unique key
+  sql: REPLACE INTO sqlcompat_replace (action_id, note_id, status) VALUES (1, 11, 'actioned')
+  expect:
+    affected_rows: 2
+- name: REPLACE exposes only the replacement values
+  sql: SELECT action_id, note_id, status FROM sqlcompat_replace
+  expect:
+    rows: 1
+    data:
+    - action_id: 1
+      note_id: 11
+      status: actioned
+- name: LEFT JOIN ordering retains a nullable metadata driver
+  sql: |
+    SELECT DISTINCT t.term_id
+    FROM wpcompat_terms AS t
+    LEFT JOIN sqlcompat_termmeta AS tm
+      ON t.term_id = tm.term_id AND tm.meta_key = 'order'
+    INNER JOIN wpcompat_term_taxonomy AS tt ON t.term_id = tt.term_id
+    WHERE tt.taxonomy IN ('wp_theme')
+      AND (tm.meta_key = 'order' OR tm.meta_key IS NULL)
+    ORDER BY tm.meta_value + 0 ASC, t.name ASC
+  expect:
+    rows: 2
+    data:
+    - term_id: 2
+    - term_id: 1
+- name: Scalar subquery arithmetic accepts an implicit output alias
+  sql: |
+    SELECT (
+      (SELECT 1 FROM sqlcompat_users u
+       LEFT JOIN sqlcompat_claims c ON u.ID = c.claim_id
+       WHERE c.claim_id IS NULL LIMIT 1)
+      +
+      (SELECT COUNT(1) FROM (
+        SELECT a.action_id FROM sqlcompat_actions a
+        JOIN sqlcompat_users u ON u.ID = a.action_id
+        WHERE a.status = 'pending'
+      ) matching_rows)
+    ) result_count
+  expect:
+    rows: 1
+    data:
+    - result_count: 2
+- name: DUAL supplies one row to an INSERT SELECT and scalar subquery
+  sql: |
+    INSERT INTO sqlcompat_claims (claim_id, created_at)
+    SELECT 7, '2026-08-26 12:00:00' FROM DUAL
+    WHERE (SELECT NULL FROM DUAL) IS NULL
+  expect:
+    affected_rows: 1
+- name: UPDATE JOIN applies an ordered derived-table target set
+  sql: |
+    UPDATE sqlcompat_actions t1
+    JOIN (
+      SELECT action_id FROM sqlcompat_actions
+      WHERE claim_id = 0 AND status = 'pending'
+      ORDER BY priority ASC, scheduled_date_gmt ASC, action_id ASC
+      LIMIT 1 FOR UPDATE
+    ) t2 ON t1.action_id = t2.action_id
+    SET claim_id = 7, last_attempt_gmt = '2026-08-26 12:30:00'
+  expect:
+    affected_rows: 1
+- name: UPDATE JOIN changes only the selected target row
+  sql: SELECT action_id, claim_id FROM sqlcompat_actions ORDER BY action_id
+  expect:
+    rows: 3
+    data:
+    - action_id: 1
+      claim_id: 0
+    - action_id: 2
+      claim_id: 7
+    - action_id: 3
+      claim_id: 0
+- name: DELETE alias removes rows selected through an INNER JOIN
+  sql: |
+    DELETE a FROM sqlcompat_actions AS a
+    INNER JOIN sqlcompat_claims AS c ON a.claim_id = c.claim_id
+    WHERE c.claim_id = 7
+  expect:
+    affected_rows: 1
+- name: ALTER TABLE accepts ADD INDEX as compatible metadata
+  sql: ALTER TABLE wpcompat_comments ADD INDEX sqlcompat_comment_type (comment_type)
+  expect: {}
+- name: TIMESTAMP accepts an ON UPDATE CURRENT_TIMESTAMP clause
+  sql: CREATE TABLE sqlcompat_timestamps (id INT PRIMARY KEY, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL ON UPDATE
+    CURRENT_TIMESTAMP)
+  expect: {}
+- name: INSERT accepts a MySQL zero datetime
+  sql: INSERT INTO wpcompat_posts (post_date, post_date_gmt, post_name, post_type, post_status) VALUES ('2026-08-26 10:00:00',
+    '0000-00-00 00:00:00', 'auto-draft', 'post', 'auto-draft')
+- name: MySQL zero datetime round-trips
+  sql: SELECT post_date_gmt FROM wpcompat_posts WHERE post_name = 'auto-draft'
+  expect:
+    rows: 1
+    data:
+    - post_date_gmt: '0000-00-00 00:00:00'
+- name: Numeric strings are coerced to unix timestamps for DATETIME
+  sql: INSERT INTO wpcompat_posts (post_date, post_date_gmt, post_name, post_type, post_status) VALUES ('1787744404', '1787744404',
+    'numeric-date', 'post', 'publish')
+- name: Unix timestamp strings round-trip as DATETIME
+  sql: SELECT UNIX_TIMESTAMP(post_date) AS post_ts, UNIX_TIMESTAMP(post_date_gmt) AS gmt_ts FROM wpcompat_posts WHERE post_name
+    = 'numeric-date'
+  expect:
+    rows: 1
+    data:
+    - post_ts: 1787744404
+      gmt_ts: 1787744404
+- name: Self-join combines escaped LIKE patterns and a generated key
+  sql: |
+    SELECT a.option_id AS value_id, b.option_id AS timeout_id
+    FROM wpcompat_options a, wpcompat_options b
+    WHERE a.option_name LIKE '\_transient\_%'
+      AND a.option_name NOT LIKE '\_transient\_timeout\_%'
+      AND b.option_name = CONCAT('_transient_timeout_', SUBSTRING(a.option_name, 12))
+      AND b.option_value < 2
+  expect:
+    rows: 1
+    data:
+    - value_id: 1
+      timeout_id: 2
+- name: Escaped LIKE wildcards bind on the selected alias
+  sql: |
+    SELECT a.option_id
+    FROM wpcompat_options a
+    WHERE a.option_name LIKE '\_transient\_%'
+      AND a.option_name NOT LIKE '\_transient\_timeout\_%'
+  expect:
+    rows: 1
+    data:
+    - option_id: 1
+- name: Self-join aliases match a CONCAT and SUBSTRING generated key
+  sql: |
+    SELECT a.option_id AS value_id, b.option_id AS timeout_id
+    FROM wpcompat_options a, wpcompat_options b
+    WHERE a.option_name LIKE '\_transient\_%'
+      AND a.option_name NOT LIKE '\_transient\_timeout\_%'
+      AND b.option_name = CONCAT('_transient_timeout_', SUBSTRING(a.option_name, 12))
+  expect:
+    rows: 1
+    data:
+    - value_id: 1
+      timeout_id: 2
+- name: Numeric comparison coerces a TEXT operand
+  sql: SELECT option_id FROM wpcompat_options WHERE option_name = '_transient_timeout_sample' AND option_value < 2
+  expect:
+    rows: 1
+    data:
+    - option_id: 2
+- name: Multi-table DELETE removes both joined targets
+  sql: |
+    DELETE a, b FROM wpcompat_options a, wpcompat_options b
+    WHERE a.option_name LIKE '\_transient\_%'
+      AND a.option_name NOT LIKE '\_transient\_timeout\_%'
+      AND b.option_name = CONCAT('_transient_timeout_', SUBSTRING(a.option_name, 12))
+      AND b.option_value < 2
+  expect:
+    affected_rows: 2
+- name: Multi-table DELETE preserves non-matching rows
+  sql: SELECT option_name FROM wpcompat_options ORDER BY option_name
+  expect:
+    rows: 1
+    data:
+    - option_name: keep
+- name: Multi-target DELETE without stable row identities fails explicitly
+  sql: DELETE a, b FROM wpcompat_no_primary_key a, wpcompat_no_primary_key b WHERE a.value = b.value
+  expect:
+    error: true
+- name: Malformed SET NAMES remains rejected
+  sql: SET NAMES 'utf8mb4' COLLATE
+  expect:
+    error: true
 cleanup:
-  - sql: "DROP TABLE IF EXISTS wpcompat_posts"
-  - sql: "DROP TABLE IF EXISTS wpcompat_comments"
-  - sql: "DROP TABLE IF EXISTS wpcompat_terms"
-  - sql: "DROP TABLE IF EXISTS wpcompat_term_taxonomy"
-  - sql: "DROP TABLE IF EXISTS wpcompat_term_relationships"
-  - sql: "DROP TABLE IF EXISTS wpcompat_options"
-  - sql: "DROP TABLE IF EXISTS wpcompat_mysql_leading"
-  - sql: "DROP TABLE IF EXISTS wpcompat_no_primary_key"
-  - sql: "DROP TABLE IF EXISTS sqlcompat_usermeta"
-  - sql: "DROP TABLE IF EXISTS sqlcompat_users"
-  - sql: "DROP TABLE IF EXISTS sqlcompat_actions"
-  - sql: "DROP TABLE IF EXISTS sqlcompat_claims"
-  - sql: "DROP TABLE IF EXISTS sqlcompat_timestamps"
-  - sql: "DROP TABLE IF EXISTS sqlcompat_replace"
-  - sql: "DROP TABLE IF EXISTS sqlcompat_prefix_index"
-  - sql: "DROP TABLE IF EXISTS sqlcompat_termmeta"
+- sql: DROP TABLE IF EXISTS wpcompat_posts
+- sql: DROP TABLE IF EXISTS wpcompat_comments
+- sql: DROP TABLE IF EXISTS wpcompat_terms
+- sql: DROP TABLE IF EXISTS wpcompat_term_taxonomy
+- sql: DROP TABLE IF EXISTS wpcompat_term_relationships
+- sql: DROP TABLE IF EXISTS wpcompat_options
+- sql: DROP TABLE IF EXISTS wpcompat_mysql_leading
+- sql: DROP TABLE IF EXISTS wpcompat_no_primary_key
+- sql: DROP TABLE IF EXISTS sqlcompat_usermeta
+- sql: DROP TABLE IF EXISTS sqlcompat_users
+- sql: DROP TABLE IF EXISTS sqlcompat_actions
+- sql: DROP TABLE IF EXISTS sqlcompat_claims
+- sql: DROP TABLE IF EXISTS sqlcompat_timestamps
+- sql: DROP TABLE IF EXISTS sqlcompat_replace
+- sql: DROP TABLE IF EXISTS sqlcompat_prefix_index
+- sql: DROP TABLE IF EXISTS sqlcompat_termmeta

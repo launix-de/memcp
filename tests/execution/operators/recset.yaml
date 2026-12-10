@@ -56,17 +56,16 @@ setup:
   - scm: |
       (begin
         (define rows (produceN 4096 (lambda (i) (list (+ i 1) (mod i 8)))))
-        (insert (table "memcp-tests" false "recset_adaptive" false) '("id" "value") rows '() (lambda () true) false))
+        (insert (table "memcp-tests" false "recset_adaptive" false nil) '("id" "value") rows '() (lambda () true) false))
   - scm: |
       (begin
         (define rows (produceN 20000 (lambda (i)
           (list (+ i 1) (if (equal? (mod i 997) 0) nil (mod i 10000)) (mod i 17) (if (< i 5000) 1 0)))))
-        (insert (table "memcp-tests" false "recset_project_source" false) '("id" "k1" "k2" "selected") rows '() (lambda () true) false))
+        (insert (table "memcp-tests" false "recset_project_source" false nil) '("id" "k1" "k2" "selected") rows '() (lambda () true) false))
   - scm: |
       (begin
         (define rows (produceN 40000 (lambda (i) (list (+ i 1) (mod i 10000) (mod i 17)))))
-        (insert (table "memcp-tests" false "recset_project_target" false) '("id" "k1" "k2") rows '() (lambda () true) false))
-
+        (insert (table "memcp-tests" false "recset_project_target" false nil) '("id" "k1" "k2") rows '() (lambda () true) false))
 cleanup:
   - sql: "DROP TABLE IF EXISTS recset_project_target"
   - sql: "DROP TABLE IF EXISTS recset_project_source"
@@ -79,18 +78,17 @@ test_cases:
   - name: "scan_recset builds a query-local subset"
     scm: |
       (begin
-        (define tbl (table "memcp-tests" false "recset_items" false))
+        (define tbl (table "memcp-tests" false "recset_items" false nil))
         (define rs (scan_recset nil tbl
           (car (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) (cadr (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) '("tenant")
           (lambda (tenant) (equal? tenant 1))))
         (if (equal? (recset_count rs) 3)
           "ok"
           (error "scan_recset returned wrong cardinality")))
-
   - name: "scan accepts recset as table-like source"
     scm: |
       (begin
-        (define tbl (table "memcp-tests" false "recset_items" false))
+        (define tbl (table "memcp-tests" false "recset_items" false nil))
         (define rs (scan_recset nil tbl
           (car (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) (cadr (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) '("tenant")
           (lambda (tenant) (equal? tenant 1))))
@@ -104,13 +102,12 @@ test_cases:
         (if (equal? sum_active 6)
           "ok"
           (error "recset scan returned wrong row set")))
-
   - name: "recset boundary statistics count candidates before residual filtering"
     setup:
       - sql: "DELETE FROM `system_statistic`.`scans` WHERE `schema` = 'memcp-tests' AND `table` = 'recset_items'"
       - scm: |
           (begin
-            (define tbl (table "memcp-tests" false "recset_items" false))
+            (define tbl (table "memcp-tests" false "recset_items" false nil))
             (define rs (scan_recset nil tbl
               (car (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) (cadr (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) '("tenant")
               (lambda (tenant) (equal? tenant 1))))
@@ -134,7 +131,7 @@ test_cases:
   - name: "$recset_contains probes current table row without exposing recid"
     scm: |
       (begin
-        (define tbl (table "memcp-tests" false "recset_items" false))
+        (define tbl (table "memcp-tests" false "recset_items" false nil))
         (define rs (scan_recset nil tbl
           (car (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) (cadr (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) '("tenant")
           (lambda (tenant) (equal? tenant 1))))
@@ -148,11 +145,10 @@ test_cases:
         (if (equal? sum_active 6)
           "ok"
           (error "$recset_contains returned wrong membership")))
-
   - name: "$recset_contains handles multiple recsets in one scan"
     scm: |
       (begin
-        (define tbl (table "memcp-tests" false "recset_items" false))
+        (define tbl (table "memcp-tests" false "recset_items" false nil))
         (define tenant1 (scan_recset nil tbl
           (car (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) (cadr (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) '("tenant")
           (lambda (tenant) (equal? tenant 1))))
@@ -169,12 +165,11 @@ test_cases:
         (if (equal? sum_ids 6)
           "ok"
           (error "$recset_contains did not switch between recset handles")))
-
   - name: "$recset_contains is table-scoped"
     scm: |
       (begin
-        (define source (table "memcp-tests" false "recset_items" false))
-        (define other (table "memcp-tests" false "recset_other" false))
+        (define source (table "memcp-tests" false "recset_items" false nil))
+        (define other (table "memcp-tests" false "recset_other" false nil))
         (define rs (scan_recset nil source
           (car (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) (cadr (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) '("tenant")
           (lambda (tenant) (equal? tenant 1))))
@@ -188,11 +183,10 @@ test_cases:
         (if (equal? matches 0)
           "ok"
           (error "$recset_contains matched a different table")))
-
   - name: "scan_order supports $recset_contains filter"
     scm: |
       (begin
-        (define tbl (table "memcp-tests" false "recset_items" false))
+        (define tbl (table "memcp-tests" false "recset_items" false nil))
         (define rs (scan_recset nil tbl
           (car (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) (cadr (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) '("tenant")
           (lambda (tenant) (equal? tenant 1))))
@@ -209,13 +203,12 @@ test_cases:
         (if (equal? ordered (list (list 1) (list 5)))
           "ok"
           (error "scan_order $recset_contains returned wrong order")))
-
   - name: "ordered recset scan statistics use recset cardinality"
     setup:
       - sql: "DELETE FROM `system_statistic`.`scans` WHERE `schema` = 'memcp-tests' AND `table` = 'recset_items'"
       - scm: |
           (begin
-            (define tbl (table "memcp-tests" false "recset_items" false))
+            (define tbl (table "memcp-tests" false "recset_items" false nil))
             (define rs (scan_recset nil tbl
               (car (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) (cadr (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) '("tenant")
               (lambda (tenant) (equal? tenant 1))))
@@ -240,7 +233,7 @@ test_cases:
   - name: "scan_order keeps repeated $recset_contains calls exact"
     scm: |
       (begin
-        (define tbl (table "memcp-tests" false "recset_items" false))
+        (define tbl (table "memcp-tests" false "recset_items" false nil))
         (define tenant1 (scan_recset nil tbl
           (car (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) (cadr (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) '("tenant")
           (lambda (tenant) (equal? tenant 1))))
@@ -260,11 +253,10 @@ test_cases:
         (if (equal? ordered (list (list 1) (list 5)))
           "ok"
           (error "scan_order repeated $recset_contains calls lost a predicate")))
-
   - name: "scan_order keeps $recset_contains OR semantics exact"
     scm: |
       (begin
-        (define tbl (table "memcp-tests" false "recset_items" false))
+        (define tbl (table "memcp-tests" false "recset_items" false nil))
         (define tenant1 (scan_recset nil tbl
           (car (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) (cadr (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) '("tenant")
           (lambda (tenant) (equal? tenant 1))))
@@ -284,11 +276,10 @@ test_cases:
         (if (equal? ordered (list (list 1) (list 2) (list 3) (list 5)))
           "ok"
           (error "scan_order $recset_contains OR semantics changed")))
-
   - name: "scan_exists accepts recset as table-like source"
     scm: |
       (begin
-        (define tbl (table "memcp-tests" false "recset_items" false))
+        (define tbl (table "memcp-tests" false "recset_items" false nil))
         (define rs (scan_recset nil tbl
           (car (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) (cadr (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) '("tenant")
           (lambda (tenant) (equal? tenant 1))))
@@ -301,11 +292,10 @@ test_cases:
                 (lambda (id) (equal? id 3)))))
           "ok"
           (error "scan_exists over recset returned wrong result")))
-
   - name: "scan_exists uses recset membership on base table"
     scm: |
       (begin
-        (define tbl (table "memcp-tests" false "recset_items" false))
+        (define tbl (table "memcp-tests" false "recset_items" false nil))
         (define tenant1 (scan_recset nil tbl
           (car (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) (cadr (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) '("tenant")
           (lambda (tenant) (equal? tenant 1))))
@@ -318,11 +308,10 @@ test_cases:
                 (lambda (in_recset id) (and (in_recset tenant1) (equal? id 3))))))
           "ok"
           (error "scan_exists recset membership returned wrong result")))
-
   - name: "scan_recset intersects recset membership before reading columns"
     scm: |
       (begin
-        (define tbl (table "memcp-tests" false "recset_items" false))
+        (define tbl (table "memcp-tests" false "recset_items" false nil))
         (define tenant1 (scan_recset nil tbl
           (car (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) (cadr (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) '("tenant")
           (lambda (tenant) (equal? tenant 1))))
@@ -332,11 +321,10 @@ test_cases:
         (if (equal? (recset_count active_tenant1) 2)
           "ok"
           (error "scan_recset membership intersection returned wrong cardinality")))
-
   - name: "scan_batch applies recset membership to every lookup batch"
     scm: |
       (begin
-        (define tbl (table "memcp-tests" false "recset_items" false))
+        (define tbl (table "memcp-tests" false "recset_items" false nil))
         (define tenant1 (scan_recset nil tbl
           (car (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) (cadr (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) '("tenant")
           (lambda (tenant) (equal? tenant 1))))
@@ -351,11 +339,10 @@ test_cases:
         (if (equal? sum_ids 6)
           "ok"
           (error "scan_batch recset membership returned wrong rows")))
-
   - name: "scan_order accepts recset as table-like source"
     scm: |
       (begin
-        (define tbl (table "memcp-tests" false "recset_items" false))
+        (define tbl (table "memcp-tests" false "recset_items" false nil))
         (define rs (scan_recset nil tbl
           (car (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) (cadr (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) '("tenant")
           (lambda (tenant) (equal? tenant 1))))
@@ -372,11 +359,10 @@ test_cases:
         (if (equal? ordered (list (list 1) (list 2)))
           "ok"
           (error "scan_order over recset returned wrong order")))
-
   - name: "scan_order_multi accepts recset branches"
     scm: |
       (begin
-        (define tbl (table "memcp-tests" false "recset_items" false))
+        (define tbl (table "memcp-tests" false "recset_items" false nil))
         (define rs1 (scan_recset nil tbl
           (car (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) (cadr (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) '("tenant")
           (lambda (tenant) (equal? tenant 1))))
@@ -403,12 +389,11 @@ test_cases:
         (if (equal? ordered (list (list 1) (list 3) (list 5)))
           "ok"
           (error "scan_order_multi over recsets returned wrong order")))
-
   - name: "recset_project_join projects source keys to target recids"
     scm: |
       (begin
-        (define links (table "memcp-tests" false "recset_link" false))
-        (define items (table "memcp-tests" false "recset_items" false))
+        (define links (table "memcp-tests" false "recset_link" false nil))
+        (define items (table "memcp-tests" false "recset_items" false nil))
         (define link_rs (scan_recset nil links
           (car (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) (cadr (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) '("tenant")
           (lambda (tenant) (equal? tenant 1))))
@@ -425,12 +410,11 @@ test_cases:
               (equal? sum_ids 6))
           "ok"
           (error "recset_project_join returned wrong target recset")))
-
   - name: "recset_project_join output can be ordered"
     scm: |
       (begin
-        (define links (table "memcp-tests" false "recset_link" false))
-        (define items (table "memcp-tests" false "recset_items" false))
+        (define links (table "memcp-tests" false "recset_link" false nil))
+        (define items (table "memcp-tests" false "recset_items" false nil))
         (define link_rs (scan_recset nil links
           (car (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) (cadr (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) '("tenant")
           (lambda (tenant) (equal? tenant 1))))
@@ -448,7 +432,6 @@ test_cases:
         (if (equal? ordered (list (list (list 1 1)) (list (list 5 1))))
           "ok"
           (error "recset_project_join output did not scan_order correctly")))
-
   - name: "EXPLAIN PHYSICAL identifies ordered RecSet intersection"
     sql: |
       EXPLAIN PHYSICAL
@@ -476,11 +459,11 @@ test_cases:
   - name: "recset key index provides immutable scalar lookup"
     scm: |
       (begin
-        (define tbl (table "memcp-tests" false "recset_items" false))
+        (define tbl (table "memcp-tests" false "recset_items" false nil))
         (define selected (scan_recset nil tbl
           (car (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) (cadr (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) '("tenant")
           (lambda (tenant) (equal? tenant 1))))
-        (define lookup (recset_key_index nil selected '("id")))
+        (define lookup (recset_key_index nil selected '("id") "join"))
         (if (and
               (lookup 1)
               (lookup 2)
@@ -488,11 +471,10 @@ test_cases:
               (not (lookup 3)))
           "ok"
           (error "recset key index returned wrong membership")))
-
   - name: "recset key index accepts a union and composite keys"
     scm: |
       (begin
-        (define tbl (table "memcp-tests" false "recset_items" false))
+        (define tbl (table "memcp-tests" false "recset_items" false nil))
         (define tenant1 (scan_recset nil tbl
           (car (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) (cadr (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) '("tenant")
           (lambda (tenant) (equal? tenant 1))))
@@ -501,7 +483,7 @@ test_cases:
           (lambda (value) (equal? value 1))))
         (define lookup (recset_key_index nil
           (recset_union nil (list tenant1 active))
-          '("tenant" "active")))
+          '("tenant" "active") "join"))
         (if (and
               (lookup 1 1)
               (lookup 1 0)
@@ -509,13 +491,12 @@ test_cases:
               (not (lookup 2 0)))
           "ok"
           (error "union composite key index returned wrong membership")))
-
   - name: "recset key index rejects lookup arity mismatch"
     scm: |
       (begin
-        (define tbl (table "memcp-tests" false "recset_items" false))
+        (define tbl (table "memcp-tests" false "recset_items" false nil))
         (define selected (scan_recset nil tbl (car (eval (compile_scan_access '() (scheme "(lambda () true)")))) (cadr (eval (compile_scan_access '() (scheme "(lambda () true)")))) '() (lambda () true)))
-        (define lookup (recset_key_index nil selected '("tenant" "active")))
+        (define lookup (recset_key_index nil selected '("tenant" "active") "join"))
         (lookup 1))
     expect:
       error: true
@@ -523,7 +504,7 @@ test_cases:
   - name: "recset_union combines same-table recsets without duplicates"
     scm: |
       (begin
-        (define tbl (table "memcp-tests" false "recset_items" false))
+        (define tbl (table "memcp-tests" false "recset_items" false nil))
         (define tenant1 (scan_recset nil tbl
           (car (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) (cadr (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) '("tenant")
           (lambda (tenant) (equal? tenant 1))))
@@ -543,11 +524,10 @@ test_cases:
               (equal? sum_ids 11))
           "ok"
           (error "recset_union returned wrong row set")))
-
   - name: "adaptive recset algebra covers every representation pairing"
     scm: |
       (begin
-        (define tbl (table "memcp-tests" false "recset_adaptive" false))
+        (define tbl (table "memcp-tests" false "recset_adaptive" false nil))
         (define full (scan_recset nil tbl (car (eval (compile_scan_access '() (scheme "(lambda () true)")))) (cadr (eval (compile_scan_access '() (scheme "(lambda () true)")))) '() (lambda () true)))
         (define empty (scan_recset nil tbl (car (eval (compile_scan_access '() (scheme "(lambda () false)")))) (cadr (eval (compile_scan_access '() (scheme "(lambda () false)")))) '() (lambda () false)))
         (define positive (scan_recset nil tbl (car (eval (compile_scan_access '("id") (scheme "(lambda (id) (> id 4086))")))) (cadr (eval (compile_scan_access '("id") (scheme "(lambda (id) (> id 4086))")))) '("id") (lambda (id) (> id 4086))))
@@ -587,11 +567,10 @@ test_cases:
               (equal? (recset_count (recset_difference nil (list full positive even))) 2043))
           "ok"
           (error "adaptive recset algebra returned wrong cardinality")))
-
   - name: "recset_not complements against visible same-table rows"
     scm: |
       (begin
-        (define tbl (table "memcp-tests" false "recset_items" false))
+        (define tbl (table "memcp-tests" false "recset_items" false nil))
         (define tenant1 (scan_recset nil tbl
           (car (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) (cadr (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) '("tenant")
           (lambda (tenant) (equal? tenant 1))))
@@ -602,11 +581,10 @@ test_cases:
         (if (and (equal? (recset_count complement) 2) (equal? sum_ids 7))
           "ok"
           (error "recset_not returned wrong row set")))
-
   - name: "recset_difference subtracts every following operand"
     scm: |
       (begin
-        (define tbl (table "memcp-tests" false "recset_items" false))
+        (define tbl (table "memcp-tests" false "recset_items" false nil))
         (define full (scan_recset nil tbl (car (eval (compile_scan_access '() (scheme "(lambda () true)")))) (cadr (eval (compile_scan_access '() (scheme "(lambda () true)")))) '() (lambda () true)))
         (define tenant1 (scan_recset nil tbl (car (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) (cadr (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) '("tenant") (lambda (tenant) (equal? tenant 1))))
         (define active (scan_recset nil tbl (car (eval (compile_scan_access '("active") (scheme "(lambda (value) (equal? value 1))")))) (cadr (eval (compile_scan_access '("active") (scheme "(lambda (value) (equal? value 1))")))) '("active") (lambda (value) (equal? value 1))))
@@ -617,7 +595,6 @@ test_cases:
         (if (and (equal? (recset_count remaining) 1) (equal? sum_ids 4))
           "ok"
           (error "recset_difference returned wrong row set")))
-
   - name: "recset_difference requires a left operand"
     scm: "(recset_difference nil (list))"
     expect:
@@ -626,8 +603,8 @@ test_cases:
   - name: "recset_union rejects recsets from different tables"
     scm: |
       (begin
-        (define left (scan_recset nil (table "memcp-tests" false "recset_items" false) (car (eval (compile_scan_access '() (scheme "(lambda () true)")))) (cadr (eval (compile_scan_access '() (scheme "(lambda () true)")))) '() (lambda () true)))
-        (define right (scan_recset nil (table "memcp-tests" false "recset_other" false) (car (eval (compile_scan_access '() (scheme "(lambda () true)")))) (cadr (eval (compile_scan_access '() (scheme "(lambda () true)")))) '() (lambda () true)))
+        (define left (scan_recset nil (table "memcp-tests" false "recset_items" false nil) (car (eval (compile_scan_access '() (scheme "(lambda () true)")))) (cadr (eval (compile_scan_access '() (scheme "(lambda () true)")))) '() (lambda () true)))
+        (define right (scan_recset nil (table "memcp-tests" false "recset_other" false nil) (car (eval (compile_scan_access '() (scheme "(lambda () true)")))) (cadr (eval (compile_scan_access '() (scheme "(lambda () true)")))) '() (lambda () true)))
         (recset_union nil (list left right)))
     expect:
       error: true
@@ -635,8 +612,8 @@ test_cases:
   - name: "recset_intersect rejects recsets from different tables"
     scm: |
       (begin
-        (define left (scan_recset nil (table "memcp-tests" false "recset_items" false) (car (eval (compile_scan_access '() (scheme "(lambda () true)")))) (cadr (eval (compile_scan_access '() (scheme "(lambda () true)")))) '() (lambda () true)))
-        (define right (scan_recset nil (table "memcp-tests" false "recset_other" false) (car (eval (compile_scan_access '() (scheme "(lambda () true)")))) (cadr (eval (compile_scan_access '() (scheme "(lambda () true)")))) '() (lambda () true)))
+        (define left (scan_recset nil (table "memcp-tests" false "recset_items" false nil) (car (eval (compile_scan_access '() (scheme "(lambda () true)")))) (cadr (eval (compile_scan_access '() (scheme "(lambda () true)")))) '() (lambda () true)))
+        (define right (scan_recset nil (table "memcp-tests" false "recset_other" false nil) (car (eval (compile_scan_access '() (scheme "(lambda () true)")))) (cadr (eval (compile_scan_access '() (scheme "(lambda () true)")))) '() (lambda () true)))
         (recset_intersect nil (list left right)))
     expect:
       error: true
@@ -644,8 +621,8 @@ test_cases:
   - name: "recset_difference rejects recsets from different tables"
     scm: |
       (begin
-        (define left (scan_recset nil (table "memcp-tests" false "recset_items" false) (car (eval (compile_scan_access '() (scheme "(lambda () true)")))) (cadr (eval (compile_scan_access '() (scheme "(lambda () true)")))) '() (lambda () true)))
-        (define right (scan_recset nil (table "memcp-tests" false "recset_other" false) (car (eval (compile_scan_access '() (scheme "(lambda () true)")))) (cadr (eval (compile_scan_access '() (scheme "(lambda () true)")))) '() (lambda () true)))
+        (define left (scan_recset nil (table "memcp-tests" false "recset_items" false nil) (car (eval (compile_scan_access '() (scheme "(lambda () true)")))) (cadr (eval (compile_scan_access '() (scheme "(lambda () true)")))) '() (lambda () true)))
+        (define right (scan_recset nil (table "memcp-tests" false "recset_other" false nil) (car (eval (compile_scan_access '() (scheme "(lambda () true)")))) (cadr (eval (compile_scan_access '() (scheme "(lambda () true)")))) '() (lambda () true)))
         (recset_difference nil (list left right)))
     expect:
       error: true
@@ -653,29 +630,27 @@ test_cases:
   - name: "large recset projection keeps one-column duplicates and nulls exact"
     scm: |
       (begin
-        (define source (table "memcp-tests" false "recset_project_source" false))
-        (define target (table "memcp-tests" false "recset_project_target" false))
+        (define source (table "memcp-tests" false "recset_project_source" false nil))
+        (define target (table "memcp-tests" false "recset_project_target" false nil))
         (define selected (scan_recset nil source (car (eval (compile_scan_access '("selected") (scheme "(lambda (v) (equal? v 1))")))) (cadr (eval (compile_scan_access '("selected") (scheme "(lambda (v) (equal? v 1))")))) '("selected") (lambda (v) (equal? v 1))))
         (define projected (recset_project_join nil selected '("k1") target '("k1")))
         (if (equal? (recset_count projected) 19976)
           "ok"
           (error "large one-column recset projection returned wrong cardinality")))
-
   - name: "large recset projection keeps composite keys exact"
     scm: |
       (begin
-        (define source (table "memcp-tests" false "recset_project_source" false))
-        (define target (table "memcp-tests" false "recset_project_target" false))
+        (define source (table "memcp-tests" false "recset_project_source" false nil))
+        (define target (table "memcp-tests" false "recset_project_target" false nil))
         (define selected (scan_recset nil source (car (eval (compile_scan_access '("selected") (scheme "(lambda (v) (equal? v 1))")))) (cadr (eval (compile_scan_access '("selected") (scheme "(lambda (v) (equal? v 1))")))) '("selected") (lambda (v) (equal? v 1))))
         (define projected (recset_project_join nil selected '("k1" "k2") target '("k1" "k2")))
         (if (equal? (recset_count projected) 4994)
           "ok"
           (error "large composite recset projection returned wrong cardinality")))
-
   - name: "show forwards recset to base table metadata"
     scm: |
       (begin
-        (define tbl (table "memcp-tests" false "recset_items" false))
+        (define tbl (table "memcp-tests" false "recset_items" false nil))
         (define rs (scan_recset nil tbl
           (car (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) (cadr (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) '("tenant")
           (lambda (tenant) (equal? tenant 1))))
@@ -685,11 +660,10 @@ test_cases:
               (equal? (show rs "statistics") (show tbl "statistics")))
           "ok"
           (error "show did not forward recset to base table")))
-
   - name: "recset scan rejects mutation callbacks"
     scm: |
       (begin
-        (define tbl (table "memcp-tests" false "recset_items" false))
+        (define tbl (table "memcp-tests" false "recset_items" false nil))
         (define rs (scan_recset nil tbl
           (car (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) (cadr (eval (compile_scan_access '("tenant") (scheme "(lambda (tenant) (equal? tenant 1))")))) '("tenant")
           (lambda (tenant) (equal? tenant 1))))

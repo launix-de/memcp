@@ -364,24 +364,30 @@ bounded scalar metadata; this lookup never scans, loads columns or builds indexe
 						plan. The equality is a conservative fallback where no cost crossover
 						inequality has been derived; it is not permission to omit that input.
 						Budget zero is essential: guards never sample or run a filter. */
-						(define read_expr (list (quote scan_selectivity_estimate) nil
-							(list (quote table) (source_schema src) false (source_relation src) false)
-							(list (quote quote) (car access)) (cons (quote list) (cadr access))
-							(list (quote quote) '()) (list (quote lambda) '() true) 0))
+						(define metadata_source (list (quote table) (source_schema src) false (source_relation src) false))
+						(define read_expr (lambda (source)
+							(list (quote scan_selectivity_estimate) nil source
+								(list (quote quote) (car access)) (cons (quote list) (cadr access))
+								(list (quote quote) '()) (list (quote lambda) '() true) 0)))
 						/* Provenance matters too: a prior from other LIKE words may be
 						resampled, whereas a same-predicate measurement need not be. Read
 						the metadata once and retain both decision inputs. */
-						(define value_expr (list (list (quote lambda) (list (quote estimate))
-							(list (quote list)
-								(list (quote qassoc_get) (quote estimate) (list (quote quote) (quote value)) nil)
-								(list (quote qassoc_get) (quote estimate) (list (quote quote) (quote filter_input_selectivity)) nil)
-								(list (quote qassoc_get) (quote estimate) (list (quote quote) (quote source)) nil))) read_expr))
-						(define condition (list (quote equal?) value_expr (list (quote quote)
-							(eval (planner_bind_session_values value_expr planning_session)))))
+						(define value_expr (lambda (source)
+							(list (list (quote lambda) (list (quote estimate))
+								(list (quote list)
+									(list (quote qassoc_get) (quote estimate) (list (quote quote) (quote value)) nil)
+									(list (quote qassoc_get) (quote estimate) (list (quote quote) (quote filter_input_selectivity)) nil)
+									(list (quote qassoc_get) (quote estimate) (list (quote quote) (quote source)) nil))) (read_expr source))))
+						/* The cold read executes here, before the final plan binder. Keep
+						its original absent context explicit; the retained runtime guard
+						still binds its source under the executing query's original. */
+						(define condition (list (quote equal?) (value_expr metadata_source) (list (quote quote)
+							(eval (planner_bind_session_values
+								(value_expr (scan_plan_source_with_tx metadata_source nil)) planning_session)))))
 						(if (planning_session "__memcp_queryplan_diagnostic_statistics")
 							((planning_session "__memcp_queryplan_diagnostic_guards")
 								(string condition) condition) nil)
-						(planner_record_guard_condition condition planning_session))))))))
+						(planner_record_guard_condition condition planning_session "cost"))))))))
 
 (define planner_filter_feedback (lambda (sources default_alias expr planning_session)
 	(begin
@@ -389,7 +395,7 @@ bounded scalar metadata; this lookup never scans, loads columns or builds indexe
 		(if (or (not (single_source? aliases)) (planner_symbolic_inputs? expr planning_session)) nil
 			(begin
 				(define src (join_optimizer_source_by_alias sources (car aliases)))
-				(if (not (source_is_base_table? src)) nil
+				(if (not (source_is_native_table? src)) nil
 					(try (lambda ()
 						(begin
 							(define cols (extract_columns_for_alias src expr))
@@ -400,7 +406,7 @@ bounded scalar metadata; this lookup never scans, loads columns or builds indexe
 								(planner_bind_session_values callback planning_session) true)))
 							(define values (nth access 1))
 							(planner_record_filter_feedback_guard src cols callback planning_session)
-							(scan_selectivity_estimate nil (table (source_schema src) false (source_relation src) false)
+							(scan_selectivity_estimate nil (table (source_schema src) false (source_relation src) false nil)
 								(nth access 0) values
 								cols (eval callback) 0)))
 						(lambda (_e) nil))))))))
@@ -1899,7 +1905,7 @@ particular star shape. */
 	(if (planner_parameterized_costing? planning_session) nil
 		(reduce (filter sources source_is_base_table?) (lambda (_ src)
 			(begin
-				(define table_value (table (source_schema src) false (source_relation src) false))
+				(define table_value (table (source_schema src) false (source_relation src) false nil))
 				(define table_expr
 					(list (quote table) (source_schema src) false (source_relation src) false))
 				(planner_record_statistics_dependency
@@ -1912,7 +1918,7 @@ same row domain; that publication does not change a scan multiplicity. */
 	(planner_record_guard_condition
 		(list (quote equal?)
 			(list (quote planner_source_row_count) (list (quote quote) src))
-			rows) planning_session)))
+			rows) planning_session "cost")))
 
 (define planner_table_statistics_aliases (lambda (sources)
 	(map (filter sources source_is_base_table?) source_alias)))
@@ -1937,7 +1943,7 @@ value guards remain necessary for sampled or executable specialization. */
 					(planner_record_guard_condition
 						(list (quote equal?)
 							(if (> (count node) 2) (nth node 2) (cadr node))
-							(cadr node)) planning_session))) nil)
+							(cadr node)) planning_session "cost"))) nil)
 			(reduce predicates (lambda (_ predicate)
 				(begin
 					/* A changed SQL value is not itself a changed cost input. Keep the
@@ -1946,7 +1952,7 @@ value guards remain necessary for sampled or executable specialization. */
 					does not force recompilation for every clock tick/range threshold. */
 					(planner_record_guard_condition
 						(list (quote equal?) (join_order_pred_selectivity_expr predicate)
-							(join_order_pred_selectivity predicate)) planning_session))) nil)))))
+							(join_order_pred_selectivity predicate)) planning_session "cost"))) nil)))))
 
 /* Every subset containing one vertex and any selection of its regular-edge
 neighbors is connected. A degree d therefore proves at least 2^d connected
@@ -2135,10 +2141,14 @@ running DP over a wide projection-only graph. */
 			(join_order_plan_with_cost pipeline_plan pipeline_cost) (car selected)))
 		(define chosen_entries (+ (cadr selected)
 			(if pipeline_wins (cadr pipeline_result) 0)))
+		/* An ordered search is one delivery alternative. An unavailable
+		property leaves the unrestricted join and final native sort eligible. */
 		(if (nil? chosen_plan)
-			(neumann_fail "join_reorder" (concat "SCM join ordering could not construct a connected plan: " (string (list nodes predicates result))))
+			(if (or (not (empty_list? (join_order_required_drivers required_drivers)))
+				(not (empty_list? (join_order_required_aliases required_drivers)))) nil
+				(neumann_fail "join_reorder" (concat "SCM join ordering could not construct a connected plan: " (string (list nodes predicates result)))))
 			(if (not (join_order_plan_satisfies_driver_property? chosen_plan required_drivers))
-				(neumann_fail "join_reorder" "costed join plan cannot preserve the required ORDER BY driver")
+				nil
 				(join_order_result (if (not (nil? functional_relation_plan))
 					(quote functional-relations)
 					(if pipeline_wins (quote pipeline-left-deep)
@@ -2274,31 +2284,32 @@ In particular, query-local filters cannot narrow a reusable intermediate. */
 			true))))
 
 (define join_optimizer_tree_without_aliases_with_aliases (lambda (tree removed_aliases)
-	(match tree
-		((symbol join-leaf) alias) (if (contains? removed_aliases alias) (list nil '()) (list tree (list alias)))
-		((quote join-leaf) alias) (if (contains? removed_aliases alias) (list nil '()) (list tree (list alias)))
-		((symbol join-leaf) alias _predicates) (if (contains? removed_aliases alias) (list nil '()) (list tree (list alias)))
-		((quote join-leaf) alias _predicates) (if (contains? removed_aliases alias) (list nil '()) (list tree (list alias)))
-		((symbol join-node) kind left right predicates)
-		(begin
-			(define left_result (join_optimizer_tree_without_aliases_with_aliases left removed_aliases))
-			(define right_result (join_optimizer_tree_without_aliases_with_aliases right removed_aliases))
-			(define kept_left (car left_result))
-			(define kept_right (car right_result))
-			(if (nil? kept_left) right_result
-				(if (nil? kept_right) left_result
-					(begin
-						(define kept_aliases (merge (list (cadr left_result) (cadr right_result))))
-						(list
-							(make_join_optimizer_node kind kept_left kept_right
-								(filter predicates (lambda (predicate)
-									(join_optimizer_alias_subset?
-										(join_order_pred_aliases predicate) kept_aliases))))
-							kept_aliases)))))
-		((quote join-node) kind left right predicates)
-		(join_optimizer_tree_without_aliases_with_aliases
-			(make_join_optimizer_node kind left right predicates) removed_aliases)
-		_ (neumann_fail "build_queryplan" "malformed logical join plan while removing consumed sources"))))
+	(if (nil? tree) (list nil '())
+		(match tree
+			((symbol join-leaf) alias) (if (contains? removed_aliases alias) (list nil '()) (list tree (list alias)))
+			((quote join-leaf) alias) (if (contains? removed_aliases alias) (list nil '()) (list tree (list alias)))
+			((symbol join-leaf) alias _predicates) (if (contains? removed_aliases alias) (list nil '()) (list tree (list alias)))
+			((quote join-leaf) alias _predicates) (if (contains? removed_aliases alias) (list nil '()) (list tree (list alias)))
+			((symbol join-node) kind left right predicates)
+			(begin
+				(define left_result (join_optimizer_tree_without_aliases_with_aliases left removed_aliases))
+				(define right_result (join_optimizer_tree_without_aliases_with_aliases right removed_aliases))
+				(define kept_left (car left_result))
+				(define kept_right (car right_result))
+				(if (nil? kept_left) right_result
+					(if (nil? kept_right) left_result
+						(begin
+							(define kept_aliases (merge (list (cadr left_result) (cadr right_result))))
+							(list
+								(make_join_optimizer_node kind kept_left kept_right
+									(filter predicates (lambda (predicate)
+										(join_optimizer_alias_subset?
+											(join_order_pred_aliases predicate) kept_aliases))))
+								kept_aliases)))))
+			((quote join-node) kind left right predicates)
+			(join_optimizer_tree_without_aliases_with_aliases
+				(make_join_optimizer_node kind left right predicates) removed_aliases)
+			_ (neumann_fail "build_queryplan" "malformed logical join plan while removing consumed sources")))))
 
 (define join_optimizer_tree_without_aliases (lambda (tree removed_aliases)
 	(car (join_optimizer_tree_without_aliases_with_aliases tree removed_aliases))))
@@ -2403,6 +2414,12 @@ to the cost model, not to an adapter that overwrites unknown values. */
 (define apply_join_optimizer_plan_node (lambda (node)
 	(if (query_block? node)
 		(begin
+			(define physical_sources (map (qb_sources node) (lambda (src)
+				(begin
+					(define relation (source_relation src))
+					(if (or (query_block? relation) (union_block? relation))
+						(source_with_relation src (apply_join_optimizer_plan_node relation))
+						src)))))
 			(define physical_planned (query_block_with_physical_requirement_facts node))
 			(define physical_stages (map (qb_stages physical_planned) apply_join_optimizer_plan_stage))
 			(define requirement (qassoc_get (qb_facts physical_planned) (quote membership_requirement) nil))
@@ -2412,7 +2429,7 @@ to the cost model, not to an adapter that overwrites unknown values. */
 			and rebuilding the complete block when there is no physical choice here. */
 			(if (nil? requirement)
 				(make_query_block
-					(qb_schema physical_planned) (qb_sources physical_planned)
+					(qb_schema physical_planned) physical_sources
 					(qb_fields physical_planned) (qb_where physical_planned)
 					(qb_group physical_planned) (qb_having physical_planned)
 					(qb_order physical_planned) (qb_limit physical_planned)
@@ -2435,7 +2452,7 @@ to the cost model, not to an adapter that overwrites unknown values. */
 						(qb_facts physical_planned))))
 					(make_query_block
 						(qb_schema physical_planned)
-						(map (qb_sources physical_planned) (lambda (src)
+						(map physical_sources (lambda (src)
 							(physicalize_membership_requirement_source_using src physical_facts)))
 						(physicalize_membership_requirement_expr_using (qb_fields physical_planned) physical_facts)
 						(physicalize_membership_requirement_expr_using (qb_where physical_planned) physical_facts)
@@ -2499,10 +2516,10 @@ to the cost model, not to an adapter that overwrites unknown values. */
 			predicates
 			required_drivers
 			planning_session))
-		(qassoc_set planned (quote tree)
+		(if (nil? planned) nil (qassoc_set planned (quote tree)
 			(join_order_tree_with_predicates
 				(qassoc_get planned (quote tree) nil)
-				predicates)))))
+				predicates))))))
 
 (define join_optimizer_reorder_result (lambda (tree strategy dp_entries cost cardinality cost_components properties)
 	(list tree strategy dp_entries cost cardinality cost_components properties)))
@@ -2531,7 +2548,7 @@ to the cost model, not to an adapter that overwrites unknown values. */
 (define join_optimizer_source_constant_unique_point? (lambda (sources default_alias src condition)
 	(if (not (source_is_base_table? src))
 		false
-		(reduce (source_unique_key_sets src) (lambda (found key_cols)
+		(reduce (source_storage_unique_key_sets src) (lambda (found key_cols)
 			(or found (reduce key_cols (lambda (complete col)
 				(and complete (join_optimizer_source_column_constant_bound?
 					sources default_alias src col condition))) true))) false))))
@@ -2622,15 +2639,15 @@ the lowerer can cost it. */
 			(begin
 				(define planned (join_optimizer_plan_segment stage_catalog relation_units
 					sources sources default_alias graph (list driver) planning_session))
-				(define work (join_optimizer_ordered_driver_work
-					sources base_row_catalog filtered_row_catalog planned target))
-				(define candidate (list planned (car work)
-					driver))
-				(list (if (join_optimizer_ordered_driver_candidate_better? (car state) candidate)
-					candidate (car state))
-					(append (cadr state) (list (list driver
-						(qassoc_get (car work) (quote total_ns) nil)
-						(nth work 1) (nth work 2) (nth work 3)))))))
+				(if (nil? planned) state (begin
+					(define work (join_optimizer_ordered_driver_work
+						sources base_row_catalog filtered_row_catalog planned target))
+					(define candidate (list planned (car work) driver))
+					(list (if (join_optimizer_ordered_driver_candidate_better? (car state) candidate)
+						candidate (car state))
+						(append (cadr state) (list (list driver
+							(qassoc_get (car work) (quote total_ns) nil)
+							(nth work 1) (nth work 2) (nth work 3)))))))))
 			(list nil '())))))
 
 /* Streaming delivery can start with a proper ORDER prefix, then continue with
@@ -2665,21 +2682,22 @@ Do not change the general join memo's cardinality or cap an unbound relation. */
 				(begin
 					(define candidate (join_optimizer_plan_segment stages relation_units sources sources
 						default_alias graph (list (source_alias src)) planning_session))
-					(define ordered (join_optimizer_sources_for_order sources
-						(join_optimizer_tree_aliases (qassoc_get candidate (quote tree) nil))))
-					(define eligible (and (join_optimizer_left_deep? (qassoc_get best (quote tree) nil))
-						(and (join_optimizer_left_deep? (qassoc_get candidate (quote tree) nil))
-							(order_items_follow_join_tree? ordered default_alias (qb_order block) stages
-								(coalesceNil (qb_where block) true)))))
-					(if (not eligible) best
-						(begin
-							(define candidate_work (join_optimizer_streaming_order_work stages sources default_alias graph candidate planning_session))
-							(define best_work (join_optimizer_streaming_order_work stages sources default_alias graph best planning_session))
-							(define selected (if (< candidate_work best_work) candidate best))
-							(qassoc_set selected (quote streaming_order_costs)
-								(append (qassoc_get best (quote streaming_order_costs) '())
-									(list (list (join_optimizer_tree_first_alias (qassoc_get best (quote tree) nil)) best_work)
-										(list (source_alias src) candidate_work)))))))) planned)))))
+					(if (nil? candidate) best (begin
+						(define ordered (join_optimizer_sources_for_order sources
+							(join_optimizer_tree_aliases (qassoc_get candidate (quote tree) nil))))
+						(define eligible (and (join_optimizer_left_deep? (qassoc_get best (quote tree) nil))
+							(and (join_optimizer_left_deep? (qassoc_get candidate (quote tree) nil))
+								(order_items_follow_join_tree? ordered default_alias (qb_order block) stages
+									(coalesceNil (qb_where block) true)))))
+						(if (not eligible) best
+							(begin
+								(define candidate_work (join_optimizer_streaming_order_work stages sources default_alias graph candidate planning_session))
+								(define best_work (join_optimizer_streaming_order_work stages sources default_alias graph best planning_session))
+								(define selected (if (< candidate_work best_work) candidate best))
+								(qassoc_set selected (quote streaming_order_costs)
+									(append (qassoc_get best (quote streaming_order_costs) '())
+										(list (list (join_optimizer_tree_first_alias (qassoc_get best (quote tree) nil)) best_work)
+											(list (source_alias src) candidate_work)))))))))) planned)))))
 
 /* An ORDER BY prefix is a useful property, not a mandatory join driver.
 Compare its saved sort against an unrestricted join plus final materialization.
@@ -2698,13 +2716,13 @@ Both searches already register the same bounded statistics/parameter guards. */
 				(* rows width 8) 0 rows 0.5))
 			(define unordered_ns (+ (qassoc_get unordered (quote cost) 0)
 				(qassoc_get sort_cost (quote execution_ns) 0)))
-			(define ordered_ns (qassoc_get ordered (quote cost) 0))
-			(define use_sort (< unordered_ns ordered_ns))
+			(define ordered_ns (if (nil? ordered) nil (qassoc_get ordered (quote cost) 0)))
+			(define use_sort (or (nil? ordered) (< unordered_ns ordered_ns)))
 			(define selected (if use_sort
 				(qassoc_set (qassoc_set unordered (quote cost) unordered_ns) (quote cost_components)
 					(planner_cost_add (qassoc_get unordered (quote cost_components) '()) sort_cost rows 0.5)) ordered))
 			(list selected (list (list "chosen" (if use_sort "join_then_sort" "order_prefix"))
-				(list "selection" "cost") (list "ordered_join_ns" ordered_ns)
+				(list "selection" (if (nil? ordered) "required" "cost")) (list "ordered_join_ns" ordered_ns)
 				(list "unordered_join_ns" (qassoc_get unordered (quote cost) 0))
 				(list "sort_ns" (qassoc_get sort_cost (quote execution_ns) 0))
 				(list "sort_rows" rows) (list "sort_work" sort_work)))))))
@@ -2821,11 +2839,11 @@ Both searches already register the same bounded statistics/parameter guards. */
 					(join_optimizer_plan_segment stage_catalog relation_units
 						sources segment default_alias graph required_order_property planning_session)
 					(car ordered_choice)))
-				(define ordered_planned (if (empty_list? required_order_aliases)
+				(define ordered_planned (if (and (not (nil? complete_order_planned)) (empty_list? required_order_aliases))
 					(join_optimizer_prefix_order_alternative stage_catalog relation_units
 						sources default_alias graph block complete_order_planned planning_session)
 					complete_order_planned))
-				(define unordered_planned (if (empty_list? required_order_aliases) nil
+				(define unordered_planned (if (and (not (nil? ordered_planned)) (empty_list? required_order_aliases)) nil
 					(join_optimizer_plan_segment stage_catalog relation_units
 						sources segment default_alias graph '() planning_session)))
 				(define delivery (join_optimizer_order_delivery ordered_planned unordered_planned block))
@@ -2934,7 +2952,7 @@ fully symbolic generic mode keeps every input unknown. */
 			(define value (planning_session key))
 			(if (and (int? value) (>= value 0))
 				(begin
-					(planner_record_guard_condition (list (quote equal?) expr value) planning_session)
+					(planner_record_guard_condition (list (quote equal?) expr value) planning_session "semantic")
 					value)
 				expr))
 		_ expr)))
@@ -3027,7 +3045,7 @@ guarded by the values observed while compiling the cached plan. */
 				(define value (planner_literal_value expr planning_session))
 				(planner_record_guard_condition
 					(list (quote equal?) expr
-						(if (list? value) (list (quote quote) value) value)) planning_session))) nil)))
+						(if (list? value) (list (quote quote) value) value)) planning_session "semantic"))) nil)))
 
 /* Physical stage preparations are generated query-local once closures, not
 request inputs. Sampling may invoke them, but their identity cannot guard a
@@ -3114,7 +3132,7 @@ floor avoids pretending that an unseen word is impossible. */
 		(define broad (broad_like_pattern? (planner_string_expr_value pattern planning_session)))
 		(if (expr_contains_session_dependency? pattern)
 			(planner_guarded_choice broad
-				(list (quote broad_like_pattern?) pattern) planning_session)
+				(list (quote broad_like_pattern?) pattern) planning_session "semantic")
 			broad))))
 
 (define expr_contains_broad_text_match? (lambda (expr planning_session)
@@ -3172,7 +3190,7 @@ floor avoids pretending that an unseen word is impossible. */
 			/* Storage already publishes one immutable, lock-free statistics
 			snapshot per table. Reading it directly keeps this metadata lookup
 			independent of request/session scope. */
-			(table_planner_statistics (table schema false relation false)))
+			(table_planner_statistics (table schema false relation false nil)))
 		(lambda (_e) nil))))
 
 (define planner_table_row_count (lambda (schema relation)
@@ -3181,7 +3199,7 @@ floor avoids pretending that an unseen word is impossible. */
 		(if (nil? stats) nil (stats "row_count")))))
 
 (define planner_source_filter_estimate (lambda (src condition max_rows tx planning_session)
-	(if (or (not (source_is_base_table? src)) (planner_symbolic_inputs? condition planning_session))
+	(if (or (not (source_is_native_table? src)) (planner_symbolic_inputs? condition planning_session))
 		nil
 		(try
 			(lambda ()
@@ -3205,7 +3223,7 @@ floor avoids pretending that an unseen word is impossible. */
 							(lower_column_expr_for_alias src condition)) planning_session)
 					(define estimate (scan_selectivity_estimate
 						tx
-						(table (source_schema src) false (source_relation src) false)
+						(table (source_schema src) false (source_relation src) false tx)
 						(nth access 0)
 						values
 						filtercols
@@ -3223,7 +3241,7 @@ floor avoids pretending that an unseen word is impossible. */
 			(lambda (_e) nil)))))
 
 (define planner_source_row_count (lambda (src)
-	(if (source_is_base_table? src)
+	(if (source_is_native_table? src)
 		(planner_table_row_count (source_schema src) (source_relation src))
 		(if (row_domain_relation? (source_relation src))
 			(count (row_domain_data (source_relation src)))
@@ -3344,8 +3362,8 @@ driver: grouping the referencing columns cannot produce more non-NULL keys
 than the referenced unique relation has rows. Keep one extra bucket for NULL.
 The ordinary NDV estimate remains preferable when it is tighter. */
 (define planner_columns_unique? (lambda (src columns)
-	(or (equal? (source_primary_key_columns src) columns)
-		(contains? (source_unique_key_sets src) columns))))
+	(or (equal? (source_storage_primary_key_columns src) columns)
+		(contains? (source_storage_unique_key_sets src) columns))))
 
 (define planner_foreign_key_group_bounds (lambda (src columns)
 	(if (not (source_is_base_table? src))
@@ -3353,15 +3371,15 @@ The ordinary NDV estimate remains preferable when it is tighter. */
 		(try
 			(lambda ()
 				(begin
-					(define info (show (source_schema src) (source_relation src) "constraints"))
+					(define info (source_constraints src))
 					(define foreign_keys (coalesceNil (info "ForeignKeys") '()))
 					(filter (map foreign_keys (lambda (foreign_key)
 						(if (and (equal? (foreign_key "Role") "referencing")
-							(equal? (foreign_key "LocalColumns") columns))
+							(equal? (source_storage_column_names src (foreign_key "LocalColumns")) columns))
 							(begin
 								(define target (list "__aggregate_pushdown_fk_target"
-									(source_schema src) (foreign_key "OtherTable") false nil))
-								(define target_columns (foreign_key "OtherColumns"))
+									(source_schema src) (foreign_key "OtherTable") false nil (source_referenced_declarations src (foreign_key "OtherTable"))))
+								(define target_columns (source_storage_column_names target (foreign_key "OtherColumns")))
 								(define target_rows (planner_source_row_count target))
 								(if (and (number? target_rows)
 									(planner_columns_unique? target target_columns))
@@ -4891,8 +4909,11 @@ This is a producer guarantee, not a runtime validation pass. */
 				(or found (equal? (gs_id dependency) stage_id))) false))) false)
 			stages remaining))))
 
+/* An inner candidate edge asserts presence. A nullable candidate still exports
+its match/NULL result to the enclosing expression and cannot be consumed as a
+mandatory membership filter. */
 (define candidate_stage_output_source? (lambda (stages src)
-	(and (stage_output_relation? (source_relation src))
+	(and (not (source_outer? src)) (stage_output_relation? (source_relation src))
 		(begin
 			(define stage (stage_by_id stages (stage_output_relation_id (source_relation src))))
 			(and (not (nil? stage))
@@ -5114,7 +5135,7 @@ special here. */
 				(define stage_id (stage_output_relation_id (source_relation src)))
 				(coalesceNil (stage_by_id local_stages stage_id) (stage_by_id stages stage_id)))
 			(stage_for_group_cache_source stages src)))
-		(if (and (group_stage? stage)
+		(if (and (not (source_outer? src)) (group_stage? stage)
 			(equal? (qassoc_get (gs_facts stage) (quote purpose) nil) (quote in_candidate)))
 			stage
 			nil))))
@@ -5512,8 +5533,8 @@ an ordered join pipeline against a selective join followed by sorting. */
 		(begin
 			(define first_branch (car (union_branches node)))
 			(define titles (projection_titles (expand_query_block_fields
-				(qb_sources first_branch) (qb_fields first_branch))))
-			(define fields (expand_query_block_fields (qb_sources branch) (qb_fields branch)))
+				(qb_sources first_branch) (qb_fields first_branch) '())))
+			(define fields (expand_query_block_fields (qb_sources branch) (qb_fields branch) '()))
 			(define positions (union_order_positions titles (union_order node)))
 			(define expressions (projection_exprs fields))
 			(if (not (equal? (count titles) (count expressions)))
@@ -5551,7 +5572,7 @@ an ordered join pipeline against a selective join followed by sorting. */
 		(if (source_is_base_table? input)
 			(planner_record_guard_condition (list (quote equal?)
 				(list (quote planner_column_distinct_estimate) (planner_quoted_value input) input_col)
-				prior) planning_session) nil)
+				prior) planning_session "cost") nil)
 		(coalesceNil prior
 			(reduce (split_and_terms probe_condition) (lambda (found term)
 				(coalesceNil found
@@ -5567,7 +5588,7 @@ an ordered join pipeline against a selective join followed by sorting. */
 										(planner_record_table_statistics_guards (list binder) planning_session)
 										/* A declared singleton key has the table's row count as NDV.
 										Do not manufacture this inference for a nonunique binding. */
-										(if (contains? (source_unique_key_sets binder)
+										(if (contains? (source_storage_unique_key_sets binder)
 											(list (direct_column_name_for_alias binder other)))
 											(planner_source_row_count binder) nil)))) nil)
 						_ nil))) nil) 1))))
@@ -6007,7 +6028,22 @@ ordinary binary-edge promotion and every original predicate stay intact. */
 			membership requirement embeds the completed logical stage, including its
 			join tree; it must never capture an earlier, unplanned catalog entry. */
 			(define node (make_query_block
-				(qb_schema node) (qb_sources node) (qb_fields node) (qb_where node)
+				(qb_schema node)
+				/* A retained relation owns its ORDER/LIMIT boundary and helpers, but
+				still needs the same logical planning as a stage input or UNION branch.
+				Visit it before the consumer graph; physical preparation only consumes
+				the resulting join tree and membership requirements. */
+				(map (qb_sources node) (lambda (src)
+					(begin
+						(define relation (source_relation src))
+						(if (or (query_block? relation) (union_block? relation))
+							(source_with_relation src
+								(join_reorder_node_using
+									(lowering_catalog_with_local_stages stage_catalog
+										(join_reorder_node_stage_catalog relation))
+									relation planning_session tx))
+							src))))
+				(qb_fields node) (qb_where node)
 				(qb_group node) (qb_having node) (qb_order node) (qb_limit node)
 				(qb_offset node) (qb_hidden node)
 				(map (qb_stages node) (lambda (stage)
@@ -6482,20 +6518,35 @@ deliberately retained: dropping one would change COUNT and other aggregates. */
 								(and (equal? (stage_result_max_rows_per_partition stage) 1)
 									(not (has_assoc? referenced_aliases (source_alias src)))))))))))))
 
-(define prune_unused_stage_outputs_reversed (lambda (reversed_sources default_alias stage_index referenced_aliases)
-	(match (coalesceNil reversed_sources '())
-		(cons src rest) (if (unused_single_row_stage_output? stage_index referenced_aliases src)
-			(prune_unused_stage_outputs_reversed rest default_alias stage_index referenced_aliases)
+/* A JOIN may consume a scalar source that follows it in the source catalog.
+Reachability, rather than a left/right walk, determines demand. Unconditionally
+retained sources seed the same closure as projection/filter consumers; dead
+single-row cycles have no root and remain removable. */
+(define stage_source_demand_visit (lambda (source_index default_alias pending seen)
+	(match (coalesceNil pending '())
+		(cons alias rest) (if (has_assoc? seen alias)
+			(stage_source_demand_visit source_index default_alias rest seen)
 			(begin
-				(define tail (prune_unused_stage_outputs_reversed rest default_alias stage_index
-					(query_expr_alias_set default_alias (source_join_expr src) referenced_aliases)))
-				(cons src tail)))
-		_ '())))
+				(define src (get_assoc source_index alias nil))
+				(define dependencies (if (nil? src) '()
+					(extract_assoc (query_expr_alias_set default_alias (source_join_expr src) '())
+						(lambda (dependency _present) dependency))))
+				(stage_source_demand_visit source_index default_alias
+					(merge (list dependencies rest)) (set_assoc seen alias true))))
+		_ seen)))
 
 (define prune_unused_stage_output_sources (lambda (sources default_alias stage_index consumers)
-	(reverse (prune_unused_stage_outputs_reversed
-		(reverse (coalesceNil sources '())) default_alias stage_index
-		(query_exprs_alias_set default_alias consumers)))))
+	(begin
+		(define source_index (reduce (coalesceNil sources '()) (lambda (index src)
+			(set_assoc index (source_alias src) src)) '()))
+		(define consumer_aliases (extract_assoc (query_exprs_alias_set default_alias consumers)
+			(lambda (alias _present) alias)))
+		(define retained_aliases (map (filter (coalesceNil sources '()) (lambda (src)
+			(not (unused_single_row_stage_output? stage_index '() src)))) source_alias))
+		(define referenced_aliases (stage_source_demand_visit source_index default_alias
+			(merge (list consumer_aliases retained_aliases)) '()))
+		(filter (coalesceNil sources '()) (lambda (src)
+			(not (unused_single_row_stage_output? stage_index referenced_aliases src)))))))
 
 (define query_block_stage_consumers (lambda (block extra_consumers)
 	(merge (list
@@ -6616,9 +6667,12 @@ adapters remain owned by physical lowering. */
 so generated aliases and dependency IDs do not hide equivalent stage graphs. */
 (define stage_semantic_expr_aliases (lambda (expr)
 	(match expr
+		/* Quoted data has no executable source references. */
+		((symbol quote) _datum) '()
+		((quote quote) _datum) '()
 		((symbol get_column) tblvar _ignorecase _col _col_ignorecase) (if (nil? tblvar) '() (list tblvar))
 		((quote get_column) tblvar _ignorecase _col _col_ignorecase) (if (nil? tblvar) '() (list tblvar))
-		(cons head tail) (merge_unique (list
+		(cons head tail) (merge_unique (cons
 			(stage_semantic_expr_aliases head)
 			(map tail stage_semantic_expr_aliases)))
 		_ '())))
@@ -6653,6 +6707,8 @@ so generated aliases and dependency IDs do not hide equivalent stage graphs. */
 
 (define stage_semantic_rewrite_expr (lambda (alias_map signatures expr)
 	(match expr
+		((symbol quote) _datum) expr
+		((quote quote) _datum) expr
 		((symbol get_column) tblvar ignorecase col col_ignorecase)
 		(list (quote get_column)
 			(stage_merge_lookup alias_map tblvar tblvar)
@@ -6671,13 +6727,13 @@ so generated aliases and dependency IDs do not hide equivalent stage graphs. */
 
 (define stage_semantic_rewrite_source (lambda (alias_map signatures src)
 	(match src
-		'(alias schema relation outer join)
+		'(alias schema relation outer join declarations)
 		(list
 			(stage_merge_lookup alias_map alias alias)
 			schema
 			(stage_semantic_rewrite_expr alias_map signatures relation)
 			outer
-			(stage_semantic_rewrite_expr alias_map signatures join))
+			(stage_semantic_rewrite_expr alias_map signatures join) declarations)
 		_ src)))
 
 (define stage_semantic_canonical_node (lambda (alias_map signatures node)
@@ -7127,13 +7183,13 @@ Nested query blocks otherwise retain a removed helper alias after stage merging.
 
 (define rewrite_stage_graph_source (lambda (alias_map id_map src)
 	(match src
-		'(alias schema relation outer join)
+		'(alias schema relation outer join declarations)
 		(list
 			(stage_merge_lookup alias_map alias alias)
 			schema
 			(rewrite_stage_graph_expr alias_map id_map relation)
 			outer
-			(rewrite_stage_graph_expr alias_map id_map join))
+			(rewrite_stage_graph_expr alias_map id_map join) declarations)
 		_ src)))
 
 (define stage_id_in_list? (lambda (ids stage_id)
@@ -7517,7 +7573,7 @@ remain ordinary residual predicates. */
 			(aggregate_pushdown_rewrite_source driver partition_alias columns src))))
 		(define all_stages (merge (list (list partition_stage) rewritten_stages)))
 		(define partition_source (list partition_alias (qb_schema block)
-			(make_stage_output_relation partition_id) false nil))
+			(make_stage_output_relation partition_id) false nil nil))
 		(define outer_block (make_query_block
 			(qb_schema block)
 			(cons partition_source rewritten_stage_sources)
@@ -7561,7 +7617,7 @@ sampling guard for a choice that no cardinality change can reverse. */
 				(or found (and (not (empty_list? key))
 					(reduce key (lambda (complete col)
 						(and complete (and (contains? columns col)
-							(source_column_guaranteed_nonnull? driver col)))) true)))) false)))))
+							(source_storage_column_guaranteed_nonnull? driver col)))) true)))) false)))))
 
 (define aggregate_pushdown_logical (lambda (ir planning_session tx)
 	(begin
@@ -7610,7 +7666,7 @@ sampling guard for a choice that no cardinality change can reverse. */
 						(if (planner_guarded_choice chosen
 							(list (quote aggregate_pushdown_cost_preferred?)
 								driver_rows_expr group_rows_expr (planner_quoted_value probes))
-							planning_session)
+							planning_session "cost")
 							(aggregate_pushdown_build_rewrite ir block driver movable_terms residual_terms
 								probe_bindings columns driver_rows group_rows)
 							ir))))))))
@@ -7705,7 +7761,7 @@ propagation because NOT reverses FALSE. */
 					(qb_schema block)
 					(map (qb_sources block) (lambda (src)
 						(if (contains? promoted (source_alias src))
-							(list (source_alias src) (source_schema src) (source_relation src) false (source_join_expr src))
+							(list (source_alias src) (source_schema src) (source_relation src) false (source_join_expr src) (source_declarations src))
 							src)))
 					(qb_fields block) (qb_where block) (qb_group block) (qb_having block)
 					(qb_order block) (qb_limit block) (qb_offset block) (qb_hidden block)
@@ -8315,7 +8371,7 @@ values remain request-bound rather than becoming exact-value plan guards. */
 											(parameter_row_union? (source_relation src)))
 											(begin (binding "changed" true) (parameter_row_union_relation (source_relation src)))
 											(if (list? (source_relation src)) (visit (source_relation src) true) (source_relation src)))
-										(source_outer? src) (visit (source_join_expr src) false))))
+										(source_outer? src) (visit (source_join_expr src) false) (source_declarations src))))
 								fields (visit (qb_where block) false) (visit (qb_group block) false)
 								(visit (qb_having block) false) (visit (qb_order block) false)
 								(qb_limit block) (qb_offset block) (qb_hidden block) (qb_stages block) (qb_facts block))))))
@@ -8396,7 +8452,7 @@ for an absent WHERE/ON/HAVING after constant-column substitution. */
 									(map sources (lambda (source)
 										(list (source_alias source) (source_schema source)
 											(if (list? (source_relation source)) (visit (source_relation source) true scope) (source_relation source))
-											(source_outer? source) (constant_domain_truth_clause (source_join_expr source) (visit (source_join_expr source) false visible)))))
+											(source_outer? source) (constant_domain_truth_clause (source_join_expr source) (visit (source_join_expr source) false visible)) (source_declarations source))))
 									/* Forwarded columns need no value specialization: keep their
 									bindings live when only the output value changes. */
 									(map_assoc (qb_fields block) (lambda (name expr)

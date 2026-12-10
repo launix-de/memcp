@@ -17,6 +17,29 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 (define sql_builtins (coalesce sql_builtins (newsession)))
 
+/* MySQL removes a dropped column from each declared unique key. The native
+retirement owner deliberately keeps its dependency refusal for other callers.
+Read declarations inside the existing native statement lease, so a failed
+reduced key, foreign dependency or column retirement undoes the whole prefix. */
+(define mysql_drop_column (lambda (target name ifexists tx)
+	(with_schema_mutation (list target) tx (lambda (tx) (!begin
+		(define column (show target "column" name true tx))
+		(if (nil? column)
+			(altertable target (if ifexists "drop_if_exists" "drop") name tx nil true)
+			(!begin
+				(define declarations (show target "declarations" tx))
+				(define keys ((declarations "constraints") "Unique"))
+				(reduce (filter keys (lambda (key) (has? (key "Cols") (column "Field"))))
+					(lambda (_ key) (!begin
+						(define remaining (sql_storage_column_names (declarations "columns")
+							(filter (key "Cols") (lambda (col) (not (equal? col (column "Field"))))) false))
+						(dropkey target (key "Id") tx)
+						(if (empty_list? remaining) true
+							(createkey target (key "Id") true remaining tx
+								(list "constraint_name" (key "constraint_name")
+									"nulls_not_distinct" (key "nulls_not_distinct")))))) true)
+				(altertable target (if ifexists "drop_if_exists" "drop") name tx nil true))))))))
+
 /* Aggregate function registry: maps uppercase name → (reduce neutral ordered).
 ordered=false: ORDER BY in OVER() can be ignored (result independent of row order)
 ordered=true: ORDER BY matters → ORC running aggregate (e.g. GROUP_CONCAT)
@@ -280,7 +303,7 @@ arithmetic; leave expressions containing columns or functions untouched. */
 /* SET accepts unquoted names such as character_set_client=utf8mb4. Compile
 frontend expression contracts before publishing executable assignment code. */
 (define sql_set_value (lambda (value)
-	(sql_type_lower_annotations (match value
+	(sql_type_lower_annotations '() (match value
 		'('get_column nil _ name _) name
 		_ value))))
 
@@ -306,6 +329,41 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 					(not (nil? (find primary_columns (lambda (key) (equal?? key name)) nil)))))))
 		_ definition))))))
 
+
+/* Omitted FOREIGN KEY symbols need real declaration names, never the textual
+representation of SQL/parser NULL. Reserve explicit symbols before numbering
+so later declarations cannot collide with an earlier generated name. Native
+publication still owns schema-wide duplicate admission.
+https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html */
+(define mysql_foreign_columns (lambda (table_name definitions)
+	(if (nil? (find definitions (lambda (definition) (match definition
+		((symbol list) "foreign" name _columns _parent _references _update _delete) (nil? name)
+		_ false)) nil))
+		/* Without an omitted symbol, preserve the declarations without allocating
+		a numbering directory or copying the complete list. */
+		definitions
+		(begin
+			(define prefix (concat table_name "_ibfk_"))
+			(define reserved (newsession))
+			(map definitions (lambda (definition) (match definition
+				((symbol list) "foreign" name _columns _parent _references _update _delete)
+				(if (string? name) (match name
+					(regex "(?is)^(.*)_ibfk_([1-9][0-9]*)$" _ table number)
+					(if (equal?? table table_name) (reserved number true) nil)
+					_ nil) nil)
+				_ nil)))
+			(define available (lambda (number)
+				(if (reserved (concat number)) (available (+ number 1)) number)))
+			(define result (reduce definitions (lambda (state definition) (match definition
+				((symbol list) "foreign" name columns parent references update_mode delete_mode)
+				(if (nil? name) (begin
+					(define number (available (car state)))
+					(list (+ number 1) (cons
+						(list 'list "foreign" (concat prefix number) columns parent references update_mode delete_mode)
+						(cadr state))))
+					(list (car state) (cons definition (cadr state))))
+				_ (list (car state) (cons definition (cadr state))))) (list 1 '())))
+			(reverse (cadr result))))))
 
 (define parse_sql (lambda (schema s policy planning_session tx) (begin
 	(define parse_started_ns (nanotime))
@@ -394,15 +452,31 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 					(list (quote if) (show_index_where_expr where)
 						(list (quote resultrow) (quote row)) nil))))))
 
+	/* The native callback remains OLD/NEW/session/tx. Guarded source variants
+	compile the two row operands as explicit execution inputs, never session data. */
+	(define trigger_runtime_inputs (if (nil? planning_session) false (planning_session "__compile_trigger_source")))
+	(define trigger_row_input (lambda (row)
+		(if trigger_runtime_inputs
+			(list (quote nth) (quote __sql_runtime_inputs) (if (equal? row (quote OLD)) 0 1)) row)))
+	(define trigger_column_name (lambda (col)
+		(if (not trigger_runtime_inputs) col (begin
+			(define columns ((planning_session "__sql_trigger_context") "columns"))
+			(define declaration (coalesceNil
+				(find columns (lambda (item) (equal? (item "Field") col)) nil)
+				(find columns (lambda (item) (equal?? (item "Field") col)) nil)))
+			(if declaration (coalesceNil (declaration "StorageField") (declaration "Field")) col)))))
+	(define trigger_row_reference (lambda (row col)
+		(list (quote get_assoc) (trigger_row_input row) (trigger_column_name col))))
+
 	/* helper function for triggers: transform get_column to dict access */
 	/* (get_column "NEW" _ col _) -> (get_assoc NEW col) */
 	/* (get_column "OLD" _ col _) -> (get_assoc OLD col) */
 	/* (get_column nil _ col _) -> (get_assoc NEW col) for unqualified columns in trigger context */
 	/* ('session var) stays a normal session-function call in trigger scope */
 	(define transform_trigger_expr (lambda (expr) (match expr
-		'('get_column "NEW" _ col _) (list (symbol "get_assoc") (symbol "NEW") col)
-		'('get_column "OLD" _ col _) (list (symbol "get_assoc") (symbol "OLD") col)
-		'('get_column nil _ col _) (list (symbol "get_assoc") (symbol "NEW") col)
+		'('get_column "NEW" _ col _) (trigger_row_reference (quote NEW) col)
+		'('get_column "OLD" _ col _) (trigger_row_reference (quote OLD) col)
+		'('get_column nil _ col _) (trigger_row_reference (quote NEW) col)
 		'('session var) (list (symbol "session") var)
 		'('session var value) (list (symbol "session") var (transform_trigger_expr value))
 
@@ -413,8 +487,8 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 				/* Transform NEW/OLD refs in the subselect before passing to query planner.
 				Use a shallow transform that does NOT recurse into nested inner_selects. */
 				(define transform_new_old_shallow (lambda (e) (match e
-					'('get_column "NEW" _ col _) (list (symbol "get_assoc") (symbol "NEW") col)
-					'('get_column "OLD" _ col _) (list (symbol "get_assoc") (symbol "OLD") col)
+					'('get_column "NEW" _ col _) (trigger_row_reference (quote NEW) col)
+					'('get_column "OLD" _ col _) (trigger_row_reference (quote OLD) col)
 					(cons h t) (cons (transform_new_old_shallow h) (map t transform_new_old_shallow))
 					e)))
 				(define transformed_subquery (match subquery '(s tables fields condition group having order limit offset)
@@ -449,7 +523,7 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 		(match assignments
 			'() acc
 			(cons assignment rest) (match assignment '(col expr)
-				(build_trigger_sets (list (symbol "set_assoc") acc col (transform_trigger_expr expr)) rest)))))
+				(build_trigger_sets (list (symbol "set_assoc") acc (trigger_column_name col) (transform_trigger_expr expr)) rest)))))
 
 	/* compile_trigger_body: compile parsed trigger body to executable lambda */
 	/* Input: schema (database name for INSERT/UPDATE/DELETE statements) */
@@ -462,7 +536,7 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 	(define compile_trigger_body (lambda (schema timing body) (begin
 		/* The callback outlives CREATE TRIGGER's cached plan. Its DML guards
 		belong inside the callback, rather than the creator's guard dispatcher. */
-		(define planning_session (newsession))
+		(define planning_session (if trigger_runtime_inputs planning_session (newsession)))
 		(define params (list (symbol "OLD") (symbol "NEW") (symbol "session") (symbol "tx")))
 		(define is_after (or (equal? timing "after_insert") (equal? timing "after_update") (equal? timing "after_delete")))
 		(define changed_rows_sym (symbol "changed_rows"))
@@ -472,7 +546,7 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 		(define compile_set_assignments (lambda (assignments)
 			(map assignments (lambda (a) (match a '(col expr)
 				(list (symbol "set") changed_rows_sym
-					(list (symbol "set_assoc") changed_rows_sym col (transform_trigger_expr expr))))))))
+					(list (symbol "set_assoc") changed_rows_sym (trigger_column_name col) (transform_trigger_expr expr))))))))
 
 		/* Helper to compile a single statement */
 		/* For BEFORE triggers with SET: returns (set changed_rows ...) statements */
@@ -532,10 +606,10 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 						(define ignore (car (cdr (cdr (cdr (cdr stmt))))))
 						/* Transform: replace NEW/OLD column refs with get_assoc for trigger context */
 						(define transform_new_old (lambda (expr) (match expr
-							((symbol get_column) "NEW" _ col _) (list (symbol "get_assoc") (symbol "NEW") col)
-							((quote get_column) "NEW" _ col _) (list (symbol "get_assoc") (symbol "NEW") col)
-							((symbol get_column) "OLD" _ col _) (list (symbol "get_assoc") (symbol "OLD") col)
-							((quote get_column) "OLD" _ col _) (list (symbol "get_assoc") (symbol "OLD") col)
+							((symbol get_column) "NEW" _ col _) (trigger_row_reference (quote NEW) col)
+							((quote get_column) "NEW" _ col _) (trigger_row_reference (quote NEW) col)
+							((symbol get_column) "OLD" _ col _) (trigger_row_reference (quote OLD) col)
+							((quote get_column) "OLD" _ col _) (trigger_row_reference (quote OLD) col)
 							(cons h t) (cons (transform_new_old h) (map t transform_new_old))
 							expr)))
 						(define inner_t (transform_new_old inner))
@@ -565,7 +639,7 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 										(list (symbol "list"))
 										(if ignore (list (symbol "lambda") '() 0) nil)
 										false nil (symbol "tx"))))
-							(build_queryplan_term (sql_expand_views inner_t policy tx) planning_session tx))))
+							(build_mutation_source_plan (sql_expand_views inner_t policy tx) planning_session tx))))
 
 					/* UPDATE table SET ... WHERE ... - stmt is (!update tbl assignments where) */
 					'!update
@@ -575,14 +649,14 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 						(define where_raw (car (cdr (cdr (cdr stmt)))))
 						/* Transform NEW/OLD -> get_assoc */
 						(define fix_expr (lambda (expr) (match expr
-							'('get_column "NEW" _ col _) (list (symbol "get_assoc") (symbol "NEW") col)
-							'('get_column "OLD" _ col _) (list (symbol "get_assoc") (symbol "OLD") col)
+							'('get_column "NEW" _ col _) (trigger_row_reference (quote NEW) col)
+							'('get_column "OLD" _ col _) (trigger_row_reference (quote OLD) col)
 							(cons h t) (cons (fix_expr h) (map t fix_expr))
 							expr)))
 						(define t_cond (if (nil? where_raw) true (fix_expr where_raw)))
 						(define t_cols (map_assoc assignments (lambda (col expr) (fix_expr expr))))
 						(list (build_dml_plan tbl nil
-							(make_query_block schema (list (list tbl schema tbl false nil)) t_cols t_cond
+							(make_query_block schema (list (list tbl schema tbl false nil nil)) t_cols t_cond
 								nil nil nil nil nil nil nil nil) planning_session tx)))
 
 					/* DELETE FROM table WHERE ... - stmt is (!delete tbl where) */
@@ -591,13 +665,13 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 						(define tbl (car (cdr stmt)))
 						(define where_raw (car (cdr (cdr stmt))))
 						(define fix_expr (lambda (expr) (match expr
-							'('get_column "NEW" _ col _) (list (symbol "get_assoc") (symbol "NEW") col)
-							'('get_column "OLD" _ col _) (list (symbol "get_assoc") (symbol "OLD") col)
+							'('get_column "NEW" _ col _) (trigger_row_reference (quote NEW) col)
+							'('get_column "OLD" _ col _) (trigger_row_reference (quote OLD) col)
 							(cons h t) (cons (fix_expr h) (map t fix_expr))
 							expr)))
 						(define t_cond (if (nil? where_raw) true (fix_expr where_raw)))
 						(list (build_dml_plan tbl nil
-							(make_query_block schema (list (list tbl schema tbl false nil)) nil t_cond
+							(make_query_block schema (list (list tbl schema tbl false nil nil)) nil t_cond
 								nil nil nil nil nil nil nil nil) planning_session tx)))
 
 					/* DELETE FROM target USING target, other [AS alias] WHERE condition */
@@ -608,17 +682,17 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 						(define raw_defs (car (cdr (cdr stmt))))
 						(define where_raw (car (cdr (cdr (cdr stmt)))))
 						(define transform_dml (lambda (expr) (match expr
-							'('get_column "NEW" _ col _) (list (symbol "get_assoc") (symbol "NEW") col)
-							'('get_column "OLD" _ col _) (list (symbol "get_assoc") (symbol "OLD") col)
+							'('get_column "NEW" _ col _) (trigger_row_reference (quote NEW) col)
+							'('get_column "OLD" _ col _) (trigger_row_reference (quote OLD) col)
 							(cons head tail) (cons (transform_dml head) (map tail transform_dml))
 							expr
 						)))
 						(define all_defs (transform_dml raw_defs))
 						(define target_def (reduce all_defs (lambda (acc tdef) (match tdef
-							'(id _ tbl _ _) (if (or (equal?? target id) (equal?? target tbl)) tdef acc)
+							'(id _ tbl _ _ _declarations) (if (or (equal?? target id) (equal?? target tbl)) tdef acc)
 							acc)) nil))
-						(define target_alias (match target_def '(id _ _ _ _) id))
-						(define target_tbl (match target_def '(_ _ tbl _ _) tbl))
+						(define target_alias (match target_def '(id _ _ _ _ _declarations) id))
+						(define target_tbl (match target_def '(_ _ tbl _ _ _declarations) tbl))
 						(define t_where (if (nil? where_raw) true (transform_dml where_raw)))
 						(list (build_dml_plan target_tbl target_alias
 							(make_query_block schema all_defs nil t_where
@@ -632,15 +706,15 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 						(define assignments_raw (merge (car (cdr (cdr stmt)))))
 						(define where_raw (car (cdr (cdr (cdr stmt)))))
 						(define transform_dml (lambda (expr) (match expr
-							'('get_column "NEW" _ col _) (list (symbol "get_assoc") (symbol "NEW") col)
-							'('get_column "OLD" _ col _) (list (symbol "get_assoc") (symbol "OLD") col)
+							'('get_column "NEW" _ col _) (trigger_row_reference (quote NEW) col)
+							'('get_column "OLD" _ col _) (trigger_row_reference (quote OLD) col)
 							(cons head tail) (cons (transform_dml head) (map tail transform_dml))
 							expr
 						)))
 						(define all_defs (transform_dml raw_defs))
 						(define target_def (car all_defs))
-						(define target_alias (match target_def '(id _ _ _ _) id))
-						(define target_tbl (match target_def '(_ _ tbl _ _) tbl))
+						(define target_alias (match target_def '(id _ _ _ _ _declarations) id))
+						(define target_tbl (match target_def '(_ _ tbl _ _ _declarations) tbl))
 						(define t_where (if (nil? where_raw) true (transform_dml where_raw)))
 						(define t_cols (map_assoc assignments_raw (lambda (col expr) (transform_dml expr))))
 						(list (build_dml_plan target_tbl target_alias
@@ -672,12 +746,14 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 					/* Wrap in begin: define changed_rows, execute stmts, return changed_rows */
 					(list (symbol "lambda") params
 						(list (symbol "begin")
-							(list (symbol "define") changed_rows_sym (symbol "NEW"))
+							(list (symbol "define") changed_rows_sym (trigger_row_input (quote NEW)))
 							(cons '!begin (map valid_stmts (lambda (stmt) (begin
 								/* Later statements read the row after preceding SET NEW
 								assignments, including assignments inside IF branches. */
 								(define current_new (lambda (expr) (match expr
 									'('get_assoc 'NEW col) (list (quote get_assoc) changed_rows_sym col)
+									((symbol get_assoc) ((symbol nth) (symbol __sql_runtime_inputs) 1) col)
+									(list (quote get_assoc) changed_rows_sym col)
 									(cons head tail) (cons head (map tail current_new))
 									expr)))
 								(current_new stmt)))))
@@ -688,7 +764,7 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 				/* Validate: SET NEW is not allowed in AFTER triggers */
 				(if is_after
 					(error "SET NEW is not allowed in AFTER triggers - the row has already been written")
-					(list (symbol "lambda") params (build_trigger_sets (symbol "NEW") assignments)))
+					(list (symbol "lambda") params (build_trigger_sets (trigger_row_input (quote NEW)) assignments)))
 			)
 			/* Unknown body type - return no-op */
 			_ (list (symbol "lambda") params nil)
@@ -754,7 +830,7 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 				(define defs (merge tbldefs))
 				(if (> (count defs) 1)
 					(list '!update_multi defs assignments where)
-					(list '!update (match (car defs) '(alias _ _ _ _) alias) assignments where))))
+					(list '!update (match (car defs) '(alias _ _ _ _ _declarations) alias) assignments where))))
 		/* DELETE FROM table USING table, table2 [AS alias] WHERE condition[;] (multi-table in trigger) */
 		/* Must be before simple DELETE FROM — otherwise the simple variant greedily matches the table name */
 		(parser '(
@@ -1162,16 +1238,16 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 		(parser (atom "DUAL" true) '())
 		/* TODO: left [outer] join, right [outer] join recursive buildup */
 		(parser '((define l tabledefs) (define x (or
-			(parser '((atom "LEFT" true) (? (atom "OUTER" true)) (atom "JOIN" true) (define r tabledef) (atom "ON" true) (define e sql_expression)) (match r '(id schema tbl _ nil) '('(id schema tbl true e))))
-			(parser '((? (atom "INNER" true)) (atom "JOIN" true) (define r tabledef) (atom "ON" true) (define e sql_expression)) (match r '(id schema tbl _ nil) '('(id schema tbl false e))))
+			(parser '((atom "LEFT" true) (? (atom "OUTER" true)) (atom "JOIN" true) (define r tabledef) (atom "ON" true) (define e sql_expression)) (match r '(id schema tbl _ nil declarations) '('(id schema tbl true e declarations))))
+			(parser '((? (atom "INNER" true)) (atom "JOIN" true) (define r tabledef) (atom "ON" true) (define e sql_expression)) (match r '(id schema tbl _ nil declarations) '('(id schema tbl false e declarations))))
 			(parser '((? (atom "CROSS" true)) (atom "JOIN" true) (define r tabledefs)) r)
 		))) (merge l x))
 		/* Normalize RIGHT JOIN to the existing LEFT JOIN execution contract:
 		the preserved row stream must come first, and the nullable side is marked
 		as outer on the right. */
 		(parser '((define l tabledef) (atom "RIGHT" true) (? (atom "OUTER" true)) (atom "JOIN" true) (define r tabledefs) (atom "ON" true) (define e sql_expression))
-			(match l '(id schema tbl _ nil)
-				(merge r '('(id schema tbl true e)))))
+			(match l '(id schema tbl _ nil declarations)
+				(merge r '('(id schema tbl true e declarations)))))
 		(parser (define t tabledef) '(t))
 	)))
 	/* Index hints name physical indexes; MemCP chooses automatic indexes. */
@@ -1190,20 +1266,20 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 			(begin
 				(define columns (map definitions (lambda (definition) (car definition))))
 				(list id schema (list (quote table-function) "json_table"
-					(list doc row_path (list (quote quote) definitions)) columns) false nil)))
+					(list doc row_path (list (quote quote) definitions)) columns) false nil nil)))
 		(parser '((atom "(" true) (define query sql_select) (atom ")" true) (atom "AS" true) (define id sql_identifier) "(" (define aliases (+ sql_identifier ",")) ")")
-			(list id schema (sql_apply_derived_column_aliases query aliases) false nil)) /* inner select with relation and column aliases */
+			(list id schema (sql_apply_derived_column_aliases query aliases) false nil nil)) /* inner select with relation and column aliases */
 		(parser '((atom "(" true) (define query sql_select) (atom ")" true) (define id sql_identifier) "(" (define aliases (+ sql_identifier ",")) ")")
-			(list id schema (sql_apply_derived_column_aliases query aliases) false nil)) /* AS is optional */
-		(parser '((atom "(" true) (define query sql_select) (atom ")" true) (atom "AS" true) (define id sql_identifier)) '(id schema query false nil)) /* inner select as from */
-		(parser '((atom "(" true) (define query sql_select) (atom ")" true) (define id sql_identifier)) '(id schema query false nil)) /* inner select as from */
+			(list id schema (sql_apply_derived_column_aliases query aliases) false nil nil)) /* AS is optional */
+		(parser '((atom "(" true) (define query sql_select) (atom ")" true) (atom "AS" true) (define id sql_identifier)) '(id schema query false nil nil)) /* inner select as from */
+		(parser '((atom "(" true) (define query sql_select) (atom ")" true) (define id sql_identifier)) '(id schema query false nil nil)) /* inner select as from */
 		/* TODO: case insensititive table search */
-		(parser '((define schema sql_identifier) (atom "." true) (define tbl sql_identifier) (atom "AS" true) (define id sql_identifier)) (begin (if policy (policy schema tbl false) true) '(id schema tbl false nil)))
-		(parser '((define schema sql_identifier) (atom "." true) (define tbl sql_identifier) (define id sql_identifier)) (begin (if policy (policy schema tbl false) true) '(id schema tbl false nil)))
-		(parser '((define schema sql_identifier) (atom "." true) (define tbl sql_identifier)) (begin (if policy (policy schema tbl false) true) '(tbl schema tbl false nil)))
-		(parser '((define tbl sql_identifier) (atom "AS" true) (define id sql_identifier)) (begin (if policy (policy schema tbl false) true) '(id schema tbl false nil)))
-		(parser '((define tbl sql_identifier) (define id sql_identifier)) (begin (if policy (policy schema tbl false) true) '(id schema tbl false nil)))
-		(parser '((define tbl sql_identifier)) (begin (if policy (policy schema tbl false) true) '(tbl schema tbl false nil)))
+		(parser '((define schema sql_identifier) (atom "." true) (define tbl sql_identifier) (atom "AS" true) (define id sql_identifier)) (begin (if policy (policy schema tbl false) true) '(id schema tbl false nil nil)))
+		(parser '((define schema sql_identifier) (atom "." true) (define tbl sql_identifier) (define id sql_identifier)) (begin (if policy (policy schema tbl false) true) '(id schema tbl false nil nil)))
+		(parser '((define schema sql_identifier) (atom "." true) (define tbl sql_identifier)) (begin (if policy (policy schema tbl false) true) '(tbl schema tbl false nil nil)))
+		(parser '((define tbl sql_identifier) (atom "AS" true) (define id sql_identifier)) (begin (if policy (policy schema tbl false) true) '(id schema tbl false nil nil)))
+		(parser '((define tbl sql_identifier) (define id sql_identifier)) (begin (if policy (policy schema tbl false) true) '(id schema tbl false nil nil)))
+		(parser '((define tbl sql_identifier)) (begin (if policy (policy schema tbl false) true) '(tbl schema tbl false nil nil)))
 	)) (* sql_index_hint)) relation))
 
 	/* bring those variables into a defined state */
@@ -1253,7 +1329,7 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 				(list "found_rows" (list (quote if) (coalesceNil (qb_where query) true) 1 0))
 				true nil nil nil nil nil '() '() '())
 			(make_query_block schema2
-				(list (list "__found_rows_source" schema2 (sql_select_clear_stage query) false nil))
+				(list (list "__found_rows_source" schema2 (sql_select_clear_stage query) false nil nil))
 				(list "found_rows" (list (quote aggregate) 1 (quote +) 0))
 				true nil nil nil nil nil '() '() '())))))
 	(define sql_build_select_plan (lambda (query) (begin
@@ -1357,15 +1433,15 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 			_ (error "INSERT VALUES requires at least one row")
 		)
 	))
-	(define sql_insert_select_plan (lambda (schema2 tbl coldesc inner ignoreexists updaterows updaterows2 updatecols) (begin
+	(define sql_insert_select_plan (lambda (schema2 tbl coldesc inner ignoreexists updaterows updaterows2 updatecols) (physical_mutation_producer (list (list (quote table) schema2 false tbl false (quote tx))) (list "insert" (list)) (begin
 		(define count_var (symbol "__insert_select_count"))
 		(define inserted_var (symbol "__insert_select_inserted"))
-		(define insert_expr '('insert '('table schema2 false tbl false) (cons list coldesc) (cons list '((cons list (map (produceN (count coldesc)) (lambda (i) '('nth 'item (+ (* i 2) 1))))))) (cons list updatecols)
+		(define insert_expr '('insert '('table schema2 false tbl false (quote tx)) (cons list coldesc) (cons list '((cons list (map (produceN (count coldesc)) (lambda (i) '('nth 'item (+ (* i 2) 1))))))) (cons list updatecols)
 			(if (and ignoreexists (nil? updaterows))
 				'((quote lambda) '() 0)
 				(if ignoreexists '('lambda '() true) (if (nil? updaterows) nil '('lambda (map updatecols (lambda (c) (symbol c))) '('$update (cons 'list (map_assoc updaterows2 (lambda (k v) (replace_stupid v)))))))))
 			nil '('lambda '('id) '('session "last_insert_id" 'id)) (quote tx)))
-		(define plan (build_queryplan_term (sql_expand_views inner policy tx) planning_session tx))
+		(define plan (build_mutation_source_plan (sql_expand_views inner policy tx) planning_session tx))
 		(define ordered (or
 			(and (query_block? inner) (not (empty_list? (coalesceNil (qb_order inner) '()))))
 			(and (union_block? inner) (not (empty_list? (coalesceNil (union_order inner) '()))))))
@@ -1385,7 +1461,7 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 				(list (quote set) (quote resultrow)
 					(list (quote lambda) (list (quote item)) insert_expr))
 				plan))
-	)))
+	))))
 	(define sql_select_core (parser '(
 		(atom "SELECT" true)
 		(define calc_found_rows (? (atom "SQL_CALC_FOUND_ROWS" true)))
@@ -1534,14 +1610,15 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 	) (begin
 			(define all_defs (merge tbldefs))
 			(define first_def (car all_defs))
-			(define tbl (match first_def '(_ _ t _ _) t))
-			(define tblalias (match first_def '(id _ _ _ _) id))
+			(define tbl (match first_def '(_ _ t _ _ _declarations) t))
+			(define tblalias (match first_def '(id _ _ _ _ _declarations) id))
 			/* policy: write access check */
 			(if policy (policy schema tbl true) true)
 			/* Route ALL UPDATE (single + multi-table) through the query planner.
 			The planner handles column resolution, inner_selects, joins. */
+			(define assignments (sql_canonical_assignments (sql_write_column_declarations (source_schema first_def) tbl planning_session tx) (merge cols) true))
 			(build_dml_plan tbl tblalias
-				(make_query_block schema all_defs (merge cols) (coalesceNil condition true)
+				(make_query_block schema all_defs assignments (coalesceNil condition true)
 					nil nil order limit offset nil nil nil) planning_session tx)
 	)))
 
@@ -1585,7 +1662,7 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 			/* Route single-table DELETE through the query planner pipeline.
 			cols = nil signals DELETE mode. */
 			(define del_schema (coalesce schema2 schema))
-			(define del_defs (list (list tbl del_schema tbl false nil)))
+			(define del_defs (list (list tbl del_schema tbl false nil nil)))
 			(build_dml_plan tbl nil
 				(make_query_block del_schema del_defs nil (coalesceNil condition true)
 					nil nil order limit offset nil nil nil) planning_session tx)
@@ -1602,7 +1679,7 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 			(cons '!begin (list
 				(list (quote checktablemaintenance) trunc_schema tbl "truncate")
 				(build_dml_plan tbl nil
-					(make_query_block trunc_schema (list (list tbl trunc_schema tbl false nil)) nil true
+					(make_query_block trunc_schema (list (list tbl trunc_schema tbl false nil nil)) nil true
 						nil nil nil nil nil nil nil nil) planning_session tx)))
 	)))
 
@@ -1610,11 +1687,11 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 	(define gen_multi_delete (lambda (targets all_defs condition) (begin
 		(define target_specs (map targets (lambda (target) (begin
 			(define target_def (reduce all_defs (lambda (acc tdef) (match tdef
-				'(id _ tbl _ _) (if (or (equal?? target id) (equal?? target tbl)) tdef acc)
+				'(id _ tbl _ _ _declarations) (if (or (equal?? target id) (equal?? target tbl)) tdef acc)
 				acc)) nil))
 			(if (nil? target_def)
 				(error (concat "DELETE target not found: " target))
-				(match target_def '(id target_schema target_tbl _ _)
+				(match target_def '(id target_schema target_tbl _ _ _declarations)
 					(list id target_schema target_tbl)))))))
 		(build_multi_delete_plan schema target_specs all_defs condition planning_session tx)
 	)))
@@ -1635,11 +1712,11 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 				/* policy: write access check */
 				(map targets (lambda (target) (begin
 					(define target_def (reduce all_defs (lambda (acc tdef) (match tdef
-						'(id _ tbl _ _) (if (or (equal?? target id) (equal?? target tbl)) tdef acc)
+						'(id _ tbl _ _ _declarations) (if (or (equal?? target id) (equal?? target tbl)) tdef acc)
 						acc)) nil))
 					(if (nil? target_def)
 						(error (concat "DELETE target not found: " target))
-						(match target_def '(_ target_schema target_tbl _ _)
+						(match target_def '(_ target_schema target_tbl _ _ _declarations)
 							(if policy (policy target_schema target_tbl true) true))))))
 				(gen_multi_delete targets all_defs condition)
 		))
@@ -1659,11 +1736,11 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 				(set condition (coalesceNil condition true))
 				(map targets (lambda (target) (begin
 					(define target_def (reduce all_defs (lambda (acc tdef) (match tdef
-						'(id _ tbl _ _) (if (or (equal?? target id) (equal?? target tbl)) tdef acc)
+						'(id _ tbl _ _ _declarations) (if (or (equal?? target id) (equal?? target tbl)) tdef acc)
 						acc)) nil))
 					(if (nil? target_def)
 						(error (concat "DELETE target not found: " target))
-						(match target_def '(_ target_schema target_tbl _ _)
+						(match target_def '(_ target_schema target_tbl _ _ _declarations)
 							(if policy (policy target_schema target_tbl true) true))))))
 				(gen_multi_delete targets all_defs condition)
 		))
@@ -1712,9 +1789,10 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 			(if policy (policy (coalesce schema2 schema) tbl true) true)
 			(set updaterows2 (if (nil? updaterows) nil
 				(map_assoc (merge updaterows) (lambda (col value)
-					(sql_type_formula (list (list tbl (coalesce schema2 schema) tbl false nil)) value)))))
+					(sql_duplicate_update_value (coalesce schema2 schema) tbl value tx planning_session)))))
+			(set updaterows2 (sql_storage_assignments (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) updaterows2 true))
 			(set updatecols (if (nil? updaterows) '() (cons "$update" (merge_unique (extract_assoc updaterows2 (lambda (k v) (extract_stupid v)))))))
-			(define coldesc (coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl)))
+			(define coldesc (sql_storage_column_names (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) (coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl tx)) true))
 			/* Validate the complete statement before evaluating or inserting rows.
 			Both literal templates and general expression rows obey SQL arity. */
 			(if (reduce datasets (lambda (valid row)
@@ -1725,11 +1803,11 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 				(begin
 					(define inner (sql_values_to_select_query (coalesce schema2 schema) coldesc datasets))
 					(sql_insert_select_plan (coalesce schema2 schema) tbl coldesc inner ignoreexists updaterows updaterows2 updatecols))
-				'('insert '('table (coalesce schema2 schema) false tbl false) (cons list coldesc) (sql_insert_values_expr datasets) (cons list updatecols)
+				(physical_insert_producer '('insert '('table (coalesce schema2 schema) false tbl false (quote tx)) (cons list coldesc) (sql_insert_values_expr datasets) (cons list updatecols)
 					(if (and ignoreexists (nil? updaterows))
 						'((quote lambda) '() 0)
 						(if ignoreexists '('lambda '() true) (if (nil? updaterows) nil '('lambda (map updatecols (lambda (c) (symbol c))) '('$update (cons 'list (map_assoc updaterows2 (lambda (k v) (replace_stupid v)))))))))
-					false '('lambda '('id) '('session "last_insert_id" 'id)) (quote tx)))
+					false '('lambda '('id) '('session "last_insert_id" 'id)) (quote tx))))
 	)))
 
 	/* MySQL REPLACE has INSERT syntax and overwrites every supplied column when
@@ -1746,17 +1824,17 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 		(define datasets (* (parser '("(" (define dataset (* sql_expression ",")) ")") dataset) ","))
 	) (begin
 			(if policy (policy (coalesce schema2 schema) tbl true) true)
-			(define coldesc (coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl)))
+			(define coldesc (sql_storage_column_names (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) (coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl tx)) true))
 			(define updaterows2 (merge (map coldesc (lambda (col)
 				(list col (list (quote get_column) "VALUES" true col true))))))
 			(define updatecols (cons "$update" (map coldesc (lambda (col) (concat "NEW." col)))))
-			'('insert '('table (coalesce schema2 schema) false tbl false) (cons list coldesc)
+			(physical_insert_producer '('insert '('table (coalesce schema2 schema) false tbl false (quote tx)) (cons list coldesc)
 				(cons list (map datasets (lambda (dataset) (cons list dataset))))
 				(cons list updatecols)
 				'('lambda (map updatecols (lambda (c) (symbol c)))
 					'('$update (cons 'list (map_assoc updaterows2 (lambda (k v) (replace_stupid v))))))
 				false '('lambda '('id) '('session "last_insert_id" 'id)) (quote tx)
-	))))
+	)))))
 
 	(define sql_insert_values_select (parser '(
 		(atom "INSERT" true)
@@ -1782,9 +1860,10 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 			(if policy (policy (coalesce schema2 schema) tbl true) true)
 			(set updaterows2 (if (nil? updaterows) nil
 				(map_assoc (merge updaterows) (lambda (col value)
-					(sql_type_formula (list (list tbl (coalesce schema2 schema) tbl false nil)) value)))))
+					(sql_duplicate_update_value (coalesce schema2 schema) tbl value tx planning_session)))))
+			(set updaterows2 (sql_storage_assignments (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) updaterows2 true))
 			(set updatecols (if (nil? updaterows) '() (cons "$update" (merge_unique (extract_assoc updaterows2 (lambda (k v) (extract_stupid v)))))))
-			(define coldesc (coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl)))
+			(define coldesc (sql_storage_column_names (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) (coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl tx)) true))
 			(sql_insert_select_plan (coalesce schema2 schema) tbl coldesc inner ignoreexists updaterows updaterows2 updatecols)
 	)))
 
@@ -1818,9 +1897,10 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 			(if policy (policy (coalesce schema2 schema) tbl true) true)
 			(set updaterows2 (if (nil? updaterows) nil
 				(map_assoc (merge updaterows) (lambda (col value)
-					(sql_type_formula (list (list tbl (coalesce schema2 schema) tbl false nil)) value)))))
+					(sql_duplicate_update_value (coalesce schema2 schema) tbl value tx planning_session)))))
+			(set updaterows2 (sql_storage_assignments (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) updaterows2 true))
 			(set updatecols (if (nil? updaterows) '() (cons "$update" (merge_unique (extract_assoc updaterows2 (lambda (k v) (extract_stupid v)))))))
-			(define coldesc (coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl)))
+			(define coldesc (sql_storage_column_names (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) (coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl tx)) true))
 			(sql_insert_select_plan (coalesce schema2 schema) tbl coldesc inner ignoreexists updaterows updaterows2 updatecols)
 	)))
 
@@ -1835,11 +1915,11 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 		(define assignments (+ (parser '((define col sql_identifier) (atom "=" false) (define value sql_expression)) '(col value)) ","))
 	) (begin
 			(if policy (policy (coalesce schema2 schema) tbl true) true)
-			(define coldesc (map assignments (lambda (a) (match a '(col _) col))))
+			(define coldesc (sql_storage_column_names (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) (map assignments (lambda (a) (match a '(col _) col))) true))
 			(define dataset (map assignments (lambda (a) (match a '(_ value) value))))
-			'('insert '('table (coalesce schema2 schema) false tbl false) (cons list coldesc) '(list (cons list dataset)) '(list)
+			(physical_insert_producer '('insert '('table (coalesce schema2 schema) false tbl false (quote tx)) (cons list coldesc) '(list (cons list dataset)) '(list)
 				(if ignoreexists '('lambda '() true) nil)
-				false '('lambda '('id) '('session "last_insert_id" 'id)) (quote tx)))))
+				false '('lambda '('id) '('session "last_insert_id" 'id)) (quote tx))))))
 
 	(define sql_foreign_key_mode (parser (or
 		(parser (atom "RESTRICT" true) "restrict")
@@ -1918,7 +1998,7 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 			(parser '((atom "COLLATE" true) (define collation (regex "[a-zA-Z0-9_]+"))) '("collation" collation))
 			(parser '((atom "AUTO_INCREMENT" true) "=" (define collation (regex "[0-9]+"))) '("auto_increment" collation))
 		) (? ",")))
-	) '((quote sql_create_table) (coalesce schema2 schema) id (cons (quote list) (mysql_primary_columns cols)) (cons (quote list) (merge options)) ifnotexists (quote tx))))
+	) '((quote sql_create_table) (coalesce schema2 schema) id (cons (quote list) (mysql_primary_columns (mysql_foreign_columns id cols))) (cons (quote list) (merge options)) ifnotexists (quote tx))))
 
 	(define sql_alter_table (parser '(
 		(atom "ALTER" true)
@@ -1932,12 +2012,12 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 			(parser '((atom "ADD" true) (or (atom "KEY" true) (atom "INDEX" true)) sql_identifier "(" (+ (parser '((define col sql_identifier) (? "(" sql_int ")")) col) ",") ")" (? (atom "USING" true) (atom "BTREE" true))) (lambda (id) true)) /* ignore index definitions */
 			(parser '((atom "ADD" true) (atom "FULLTEXT" true) (? (atom "INDEX" true)) (? sql_identifier) "(" (+ sql_identifier ",") ")") (lambda (id) true)) /* ignore fulltext index */
 			(parser '((atom "ADD" true) (? (atom "CONSTRAINT" true) (define cname (? sql_identifier))) (atom "FOREIGN" true) (atom "KEY" true) (? (define fkname sql_identifier)) "(" (define cols1 (+ sql_identifier ",")) ")" (atom "REFERENCES" true) (define tbl2 sql_identifier) "(" (define cols2 (+ sql_identifier ",")) ")" (? (atom "ON" true) (atom "UPDATE" true) (define updatemode sql_foreign_key_mode)) (? (atom "ON" true) (atom "DELETE" true) (define deletemode sql_foreign_key_mode))) (lambda (id) '('createforeignkey '('table schema false id false) (coalesce cname fkname (concat id "_" (car cols1) "_fk")) (cons (quote list) cols1) '('table schema false tbl2 false) (cons (quote list) cols2) updatemode deletemode)))
-			(parser '((atom "DROP" true) (atom "FOREIGN" true) (atom "KEY" true) (define fk sql_identifier)) (lambda (id) '('sql_constraint_drop_result '('dropforeignkey '('table schema false id false) fk) fk false)))
-			(parser '((atom "DROP" true) (atom "CONSTRAINT" true) (define fk sql_identifier)) (lambda (id) '('sql_constraint_drop_result '('or '('dropforeignkey '('table schema false id false) fk) '('dropkey '('table schema false id false) fk)) fk false)))
+			(parser '((atom "DROP" true) (atom "FOREIGN" true) (atom "KEY" true) (define fk sql_identifier)) (lambda (id) '('sql_constraint_drop_result '('dropforeignkey '('table schema false id false (quote tx)) fk (quote tx)) fk false)))
+			(parser '((atom "DROP" true) (atom "CONSTRAINT" true) (define fk sql_identifier)) (lambda (id) '('sql_constraint_drop_result '('or '('dropforeignkey '('table schema false id false (quote tx)) fk (quote tx)) '('dropkey '('table schema false id false (quote tx)) fk (quote tx))) fk false)))
 			(parser '((atom "DROP" true) (atom "PRIMARY" true) (atom "KEY" true)) (lambda (id) true))
 			(parser '((atom "DROP" true) (atom "INDEX" true) (define idx sql_identifier))
 				(lambda (id) (list (quote sql_constraint_drop_result)
-					(list (quote dropkey) (list (quote table) schema false id false) idx) idx false)))
+					(list (quote dropkey) (list (quote table) schema false id false (quote tx)) idx (quote tx)) idx false)))
 			(parser '((atom "ADD" true) (?(atom "COLUMN" true))
 				(define col sql_identifier)
 				(define type sql_column_type)
@@ -1975,18 +2055,18 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 				(parser empty '((quote list)))
 			))) (lambda (id) '('!begin '((quote altercolumn) '((quote table) schema false id false) col "type" type) '((quote altercolumn) '((quote table) schema false id false) col "dimensions" dimensions) 1)))
 			(parser '((atom "CONVERT" true) (atom "TO" true) (atom "CHARACTER" true) (atom "SET" true) (define charset sql_identifier) (? (atom "COLLATE" true) (define coll sql_identifier))) (lambda (id) true))
-			(parser '((atom "DROP" true) (? (atom "COLUMN" true)) (atom "IF" true) (atom "EXISTS" true) (define col sql_identifier)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "drop_if_exists" col)))
-			(parser '((atom "DROP" true) (? (atom "COLUMN" true)) (define col sql_identifier)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "drop" col)))
-			(parser '((atom "ENGINE" true) "=" (atom "MEMORY" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "memory")))
-			(parser '((atom "ENGINE" true) "=" (atom "SLOPPY" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "sloppy")))
-			(parser '((atom "ENGINE" true) "=" (atom "CACHE" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "cache")))
-			(parser '((atom "ENGINE" true) "=" (atom "LOGGING" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "logged")))
-			(parser '((atom "ENGINE" true) "=" (atom "LOGGED" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "logged")))
-			(parser '((atom "ENGINE" true) "=" (atom "CSV" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "safe")))
-			(parser '((atom "ENGINE" true) "=" (atom "SAFE" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "safe")))
-			(parser '((atom "ENGINE" true) "=" (atom "MyISAM" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "safe")))
-			(parser '((atom "ENGINE" true) "=" (atom "InnoDB" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "safe")))
-			(parser '((atom "ENGINE" true) "=" (atom "CSV" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "safe")))
+			(parser '((atom "DROP" true) (? (atom "COLUMN" true)) (atom "IF" true) (atom "EXISTS" true) (define col sql_identifier)) (lambda (id) (list (quote mysql_drop_column) (list (quote table) schema false id false (quote tx)) col true (quote tx))))
+			(parser '((atom "DROP" true) (? (atom "COLUMN" true)) (define col sql_identifier)) (lambda (id) (list (quote mysql_drop_column) (list (quote table) schema false id false (quote tx)) col false (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "MEMORY" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "memory" (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "SLOPPY" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "sloppy" (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "CACHE" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "cache" (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "LOGGING" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "logged" (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "LOGGED" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "logged" (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "CSV" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "safe" (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "SAFE" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "safe" (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "MyISAM" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "safe" (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "InnoDB" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "safe" (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "CSV" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "safe" (quote tx))))
 			(parser '((atom "COLLATE" true) "=" (define collation (regex "[a-zA-Z0-9_]+"))) (lambda (id) '((quote altertable) '((quote table) schema false id false) "collation" collation)))
 			(parser '((atom "AUTO_INCREMENT" true) "=" (define ai (regex "[0-9]+"))) (lambda (id) '((quote altertable) '((quote table) schema false id false) "auto_increment" ai)))
 			/* ALTER COLUMN operations for defaults */
@@ -2001,13 +2081,13 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 	(define p (parser (or
 		(parser (atom "SHUTDOWN" true) (begin (if policy (policy "system" true true) true) '(shutdown)))
 		(parser (define query sql_select) (sql_build_select_plan query))
-		(parser '((atom "EXPLAIN" true) (atom "IR" true) (define query sql_select)) (explain_queryplan_ir (sql_expand_views query policy tx)))
-		(parser '((atom "EXPLAIN" true) (atom "REORDER" true) (define query sql_select)) (explain_queryplan_reorder (sql_expand_views query policy tx) planning_session))
-		(parser '((atom "EXPLAIN" true) (atom "COMPILE" true) (define query sql_select)) (explain_queryplan_compile (sql_expand_views query policy tx) parse_started_ns (strlen s) planning_session))
-		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (atom "CALIBRATE" true) (atom "DISCOVER" true) (define query sql_select)) (explain_queryplan_physical_calibrate_discover (sql_expand_views query policy tx) planning_session))
-		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (atom "CALIBRATE" true) (atom "VARIANT" true) (define decision_id sql_string) (define variant sql_string) (define query sql_select)) (explain_queryplan_physical_calibrate_variant (sql_expand_views query policy tx) decision_id variant planning_session))
-		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (atom "CALIBRATE" true) (define query sql_select)) (explain_queryplan_physical_calibrate (sql_expand_views query policy tx) planning_session))
-		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (define query sql_select)) (explain_queryplan_physical (sql_expand_views query policy tx) planning_session))
+		(parser '((atom "EXPLAIN" true) (atom "IR" true) (define query sql_select)) (explain_queryplan_ir (sql_expand_views query policy tx) tx))
+		(parser '((atom "EXPLAIN" true) (atom "REORDER" true) (define query sql_select)) (explain_queryplan_reorder (sql_expand_views query policy tx) planning_session tx))
+		(parser '((atom "EXPLAIN" true) (atom "COMPILE" true) (define query sql_select)) (explain_queryplan_compile (sql_expand_views query policy tx) parse_started_ns (strlen s) planning_session tx))
+		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (atom "CALIBRATE" true) (atom "DISCOVER" true) (define query sql_select)) (explain_queryplan_physical_calibrate_discover (sql_expand_views query policy tx) planning_session tx))
+		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (atom "CALIBRATE" true) (atom "VARIANT" true) (define decision_id sql_string) (define variant sql_string) (define query sql_select)) (explain_queryplan_physical_calibrate_variant (sql_expand_views query policy tx) decision_id variant planning_session tx))
+		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (atom "CALIBRATE" true) (define query sql_select)) (explain_queryplan_physical_calibrate (sql_expand_views query policy tx) planning_session tx))
+		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (define query sql_select)) (explain_queryplan_physical (sql_expand_views query policy tx) planning_session tx))
 		(parser '((atom "EXPLAIN" true) (define query sql_select)) '('resultrow '('list "code" (pretty_print (optimize (build_queryplan_term (sql_expand_views query policy tx) planning_session tx)) (settings "ExplainWidth")))))
 		sql_insert_set
 		sql_insert_values_select
@@ -2289,7 +2369,11 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 				(define view_schema (coalesce schema2 schema))
 				(if policy (policy view_schema id true) true)
 				(list (quote drop_sql_view) (list (quote session) "__memcp_tx") view_schema id (if if_exists true false)))))
-		(parser '((atom "RENAME" true) (atom "TABLE" true) (define oldname sql_identifier) (atom "TO" true) (define newname sql_identifier)) '((quote renametable) schema oldname newname (quote tx)))
+		(parser '((atom "RENAME" true) (atom "TABLE" true) (define oldname sql_identifier) (atom "TO" true) (define newname sql_identifier))
+			(list (quote begin)
+				(list (quote define) (quote rename_target) (list (quote table) schema false oldname false (quote tx)))
+				(list (quote renametable) (quote rename_target) newname false
+					(list (quote show) (quote rename_target) "identity" (quote tx)) (quote tx))))
 		/* mysqldump --single-transaction establishes this before START TRANSACTION. */
 		(parser '((atom "SET" true) (atom "SESSION" true) (atom "TRANSACTION" true)
 			(atom "ISOLATION" true) (atom "LEVEL" true) (atom "REPEATABLE" true) (atom "READ" true)) (quote true))
@@ -2319,7 +2403,11 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 			))
 			"(" (define cols (+ sql_index_column ",")) ")"
 			(? (atom "USING" true) (atom "BTREE" true))
-		) (match tbl '(schema2 t) (begin (if policy (policy (coalesce schema2 schema) t true) true) '('createkey '('table (coalesce schema2 schema) false t false) idx true (cons (quote list) cols) '(session "__memcp_tx") '('list "nulls_not_distinct" false)))))
+		) (match tbl '(schema2 t)
+				(begin (if policy (policy (coalesce schema2 schema) t true) true) (list (quote createkey) (list (quote table) (coalesce schema2 schema) false t false (quote tx))
+					idx true (cons (quote list) (sql_storage_column_names
+						(sql_write_column_declarations (coalesce schema2 schema) t planning_session tx) cols true))
+					(quote tx) (list (quote list) "nulls_not_distinct" false)))))
 		(parser '((atom "CREATE" true)
 			(atom "INDEX" true)
 			(define idx sql_identifier)
@@ -2341,7 +2429,11 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 			))
 			(atom "USING" true) (atom "BTREE" true)
 			"(" (define cols (+ sql_index_column ",")) ")"
-		) (match tbl '(schema2 t) (begin (if policy (policy (coalesce schema2 schema) t true) true) '('createkey '('table (coalesce schema2 schema) false t false) idx true (cons (quote list) cols) '(session "__memcp_tx") '('list "nulls_not_distinct" false)))))
+		) (match tbl '(schema2 t)
+				(begin (if policy (policy (coalesce schema2 schema) t true) true) (list (quote createkey) (list (quote table) (coalesce schema2 schema) false t false (quote tx))
+					idx true (cons (quote list) (sql_storage_column_names
+						(sql_write_column_declarations (coalesce schema2 schema) t planning_session tx) cols true))
+					(quote tx) (list (quote list) "nulls_not_distinct" false)))))
 		(parser '((atom "DROP" true) (atom "INDEX" true) (define idx sql_identifier)
 			(atom "ON" true)
 			(define target (or
@@ -2350,7 +2442,7 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 			(match target '(schema2 tbl) (begin
 				(if policy (policy (coalesce schema2 schema) tbl true) true)
 				(list (quote sql_constraint_drop_result)
-					(list (quote dropkey) (list (quote table) (coalesce schema2 schema) false tbl false) idx) idx false))))
+					(list (quote dropkey) (list (quote table) (coalesce schema2 schema) false tbl false (quote tx)) idx (quote tx)) idx false))))
 
 		/* CREATE TRIGGER syntax */
 		/* body from sql_trigger_body is (raw_sql parsed_body) due to capture wrapper */
@@ -2371,19 +2463,20 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 			(atom "FOR" true) (atom "EACH" true) (atom "ROW" true)
 			(define body sql_trigger_body)
 		) (begin
-				/* MySQL validates trigger syntax now, but resolves referenced
-				relations when it fires. Retry unresolved names through the registered
-				source compiler; retain the error if the schema is still invalid. */
+				/* CREATE keeps cold validation. Physical code is not its durable
+				callback; current source variants are selected when the trigger fires. */
 				(define compiled (try (lambda () (compile_trigger_body schema timing (car (cdr body))))
-					(lambda (err) (if (and
-						(not (and planning_session (planning_session "__compile_trigger_source")))
+					(lambda (err) (if (and (not trigger_runtime_inputs)
 						(or (equal? err "table does not exist")
 							(match err (regex "^bind_query_names: (unknown relation alias:|Column does not exist:)" _ _) true _ false)))
-						/* The source compiler returns (quote (deferred_trigger plan)). */
-						'('eval '('nth '('nth '('sql_trigger_source_compile (car body)
-							'('list "schema" schema "table" tbl "name" name "timing" timing)) 1) 1))
-						(error err)))))
-				(list 'createtrigger (list 'table schema false tbl false) name timing (car body) "sql" (list 'quote (list 'deferred_trigger compiled)) true)
+						nil (error err)))))
+				(if trigger_runtime_inputs
+					compiled
+					(list (quote createtrigger) (list (quote table) schema false tbl false) name timing (car body) "sql"
+						(list (quote sql_trigger_source_compile) (car body)
+							(list (quote list) "schema" schema "table" tbl "name" name "timing" timing "schema_only" false
+								"columns" (list (quote sql_trigger_semantic_columns)
+									(list (quote show) (list (quote table) schema false tbl false (quote tx)) "columns" (quote tx))))) true nil))
 		))
 		/* DROP TRIGGER syntax */
 		(parser '((atom "DROP" true) (atom "TRIGGER" true) (define if_exists (? (atom "IF" true) (atom "EXISTS" true))) (define name sql_identifier))
@@ -2424,21 +2517,52 @@ different frontend (for example RDF) is used. */
 		"before_delete" "BEFORE DELETE"
 		"after_delete" "AFTER DELETE"
 		_ (error (concat "unsupported SQL trigger timing " timing)))))
-(define sql_trigger_source_compile (lambda (source context) (begin
-	(define sql (concat
-		"CREATE TRIGGER " (sql_trigger_quote_identifier (context "name")) " "
-		(sql_trigger_source_timing (context "timing")) " ON "
-		(sql_trigger_quote_identifier (context "table")) " FOR EACH ROW " source))
-	(define compile_session (newsession))
-	(compile_session "__compile_trigger_source" true)
-	(define source_policy (lambda (schema table write)
+(define sql_trigger_semantic_columns (lambda (columns)
+	(map (coalesceNil columns '()) (lambda (column)
+		(list "Field" (column "Field") "StorageField" (coalesceNil (column "StorageField") (column "Field"))
+			"RawType" (column "RawType") "Dimensions" (column "Dimensions")
+			"Collation" (column "Collation") "Null" (column "Null") "EnumValues" (column "EnumValues"))))))
+
+(define sql_trigger_semantic_context (lambda (context)
+	(list "schema" (context "schema") "table" (context "table") "name" (context "name")
+		"timing" (context "timing") "schema_only" (if (context "schema_only") true false)
+		"columns" (sql_trigger_semantic_columns (context "columns")))))
+
+(define sql_trigger_source_policy (lambda (context)
+	(lambda (schema table write)
 		(if (or (not (context "schema_only")) (equal? schema (context "schema"))) true
-			(error "replicated trigger may only access its own schema"))))
-	(define plan (parse_sql (context "schema") sql source_policy compile_session nil))
-	(nth plan 6))))
+			(error "replicated trigger may only access its own schema")))))
+
+(define sql_parse_trigger_invocation (lambda (schema input policy planning_session tx) (begin
+	(match (json_decode input) '(source context) (begin
+		(planning_session "__compile_trigger_source" true)
+		(planning_session "__sql_trigger_context" context)
+		(define statement (concat "CREATE TRIGGER " (sql_trigger_quote_identifier (context "name")) " "
+			(sql_trigger_source_timing (context "timing")) " ON "
+			(sql_trigger_quote_identifier (context "table")) " FOR EACH ROW " source))
+		(define callback (parse_sql schema statement policy planning_session tx))
+		(match callback
+			((symbol lambda) _parameters body) body
+			_ (error "SQL trigger compiler did not return a callback")))))))
+
+(define sql_trigger_discard_result (lambda (_value) nil))
+
+(define sql_trigger_invoke (lambda (source context OLD NEW session tx) (begin
+	(define formula (cached_parse sql_trigger_queryplan_cache "sql-trigger"
+		(list sql_parse_trigger_invocation (list "exact_guards" true)) (context "schema")
+		(json_encode (list source context)) (sql_trigger_source_policy context) "" session false tx))
+	(sql_execute_formula session tx formula sql_trigger_discard_result sql_trigger_discard_result (list OLD NEW)))))
+
+(define sql_trigger_source_compile (lambda (source context) (begin
+	(define semantic_context (sql_trigger_semantic_context context))
+	(list (quote quote) (list (quote deferred_trigger)
+		(list (quote lambda) (list (quote OLD) (quote NEW) (quote session) (quote tx))
+			(list (quote sql_trigger_invoke) source (list (quote quote) semantic_context)
+				(quote OLD) (quote NEW) (quote session) (quote tx))))))))
 (registertriggerlanguage "sql" sql_trigger_source_compile true)
 
 (define load_sql (lambda (schema stream) (begin
+	(define tx nil)
 	(set state (newsession))
 	(set resultrow print)
 	(set session (newsession))
@@ -2452,7 +2576,7 @@ different frontend (for example RDF) is used. */
 				(print (concat (state "sql") start))
 				(set plan (parse_sql schema (concat (state "sql") start) nil nil))
 				(print "SQL execute" plan)
-				(eval plan)
+				(eval (sql_queryplan_bind_tx_calls plan))
 				(state "sql" rest)
 			)
 			/* otherwise: append to cache */

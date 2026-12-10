@@ -12,10 +12,10 @@ time so cached statements observe grants and revocations. */
 	(if (nil? name) nil (begin
 		(define database (database_name name true))
 		(if (nil? database) nil (begin
-			(define is_admin (scan_lookup nil (table "system" false "user" false)
+			(define is_admin (scan_lookup nil (table "system" false "user" false nil)
 				(list 372734710317056 (scan_boundary "equal" "username" 0 0 true true "" false) "admin") (list username)))
 			(if is_admin 1
-				(scan_lookup nil (table "system" false "access" false)
+				(scan_lookup nil (table "system" false "access" false nil)
 					(list 371635467059200
 						(scan_boundary "equal" "username" 0 0 true true "" false)
 						(scan_boundary "equal" "database" 1 1 true true "" false)) (list username database)) 1
@@ -25,8 +25,8 @@ time so cached statements observe grants and revocations. */
 The native column keeps the qualified alias spelling in its existing RawType.
 Only this frontend interprets the declaration; storage has no alias registry. */
 (if (has? (show "system") "tsql_types") true
-	(eval (parse_sql "system" "CREATE TABLE tsql_types (id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, `database` VARCHAR(255) NOT NULL, name VARCHAR(255) NOT NULL, base_type VARCHAR(255) NOT NULL, dimensions TEXT NOT NULL, nullable BOOLEAN NOT NULL, UNIQUE KEY alias_name (`database`,name)) ENGINE=SAFE"
-		(lambda (_schema _table _write) true))))
+	((lambda (tx) (eval (sql_queryplan_bind_tx_calls (parse_sql "system" "CREATE TABLE tsql_types (id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, `database` VARCHAR(255) NOT NULL, name VARCHAR(255) NOT NULL, base_type VARCHAR(255) NOT NULL, dimensions TEXT NOT NULL, nullable BOOLEAN NOT NULL, UNIQUE KEY alias_name (`database`,name)) ENGINE=SAFE"
+		(lambda (_schema _table _write) true))))) nil))
 
 /* Alias DDL and database lifecycle share the common SQL DDL gate. Reads and
 DML never acquire it; the database must still exist once ownership is held. */
@@ -44,8 +44,8 @@ DML never acquire it; the database must still exist once ownership is held. */
 (define tsql_alias_name_parts (parser '(
 	(define database tsql_identifier) "." (define owner tsql_identifier) "." (define name tsql_identifier)
 ) (if (equal?? owner "dbo") (list database name) (error "unsupported alias owner: " owner))))
-(define tsql_read_type_alias (lambda (database name)
-	(scan nil (table "system" false "tsql_types" false)
+(define tsql_read_type_alias (lambda (database name tx)
+	(scan tx (table "system" false "tsql_types" false tx)
 		(list 369436175368192 (scan_boundary "equal" "database" 0 0 true true "" false))
 		(list database) '("name") (lambda (candidate) (equal?? candidate name))
 		'("id" "name" "base_type" "dimensions" "nullable")
@@ -60,20 +60,21 @@ relation as the case-insensitive declaration lookup. */
 (define tsql_type_alias_cache (lambda (planning_session)
 	(planning_session "get_or_compute_scoped" planning_session "__tsql_type_alias_cache"
 		(lambda () (newcachemap (lambda (key)
-			(match (json_decode key) '(database name) (tsql_read_type_alias database name))))))))
+			(match (json_decode key) '(database name) (tsql_read_type_alias database name nil))))))))
 (define tsql_find_type_alias (lambda (database name planning_session)
-	(if (nil? planning_session) (tsql_read_type_alias database name)
+	(if (nil? planning_session) (tsql_read_type_alias database name nil)
 		((tsql_type_alias_cache planning_session) (json_encode (list database name))))))
-(define tsql_alias_declaration (lambda (type planning_session) (begin
+(define tsql_alias_declaration (lambda (type planning_session tx) (begin
 	(define builtin (tsql_builtin_type_declaration type))
 	(if builtin builtin
 		(equal? (substr type 0 1) "[") (begin
 			(define parts (tsql_alias_name_parts type))
-			(coalesceNil (tsql_find_type_alias (car parts) (cadr parts) planning_session)
+			(coalesceNil (if (nil? tx) (tsql_find_type_alias (car parts) (cadr parts) planning_session)
+				(tsql_read_type_alias (car parts) (cadr parts) tx))
 				(error "alias type no longer exists: " type))) nil))))
-(define tsql_effective_column (lambda (column planning_session)
+(define tsql_effective_column (lambda (column planning_session tx)
 	(if (nil? column) nil (begin
-		(define alias (tsql_alias_declaration (column "RawType") planning_session))
+		(define alias (tsql_alias_declaration (column "RawType") planning_session tx))
 		(if (nil? alias) column
 			(set_assoc (set_assoc (set_assoc (set_assoc column "DeclaredType" (column "RawType"))
 				"RawType" (alias "base_type")) "Type" (alias "base_type")) "AliasId" (alias "id")))))))
@@ -82,16 +83,18 @@ relation as the case-insensitive declaration lookup. */
 	(define alias (tsql_find_type_alias (car parts) (cadr parts) nil))
 	(if (nil? alias) false (equal? (alias "id") identity)))))
 (define tsql_guard_type_alias (lambda (type identity planning_session)
-	(planner_record_guard_condition (list (quote tsql_type_alias_matches?) type identity) planning_session)))
+	(planner_record_guard_condition (list (quote tsql_type_alias_matches?) type identity) planning_session "semantic")))
 /* Context is attached only to a consuming compilation, after stored views
 have expanded. Persisted parser definitions retain the context-free compiler;
 the common binder consumes the temporary callback before planning. */
 (define tsql_column_compiler (lambda (planning_session) (lambda (info declaration)
 	(if (nil? declaration) info (begin
-		(define alias (tsql_alias_declaration (declaration "RawType") planning_session))
+		(define alias (tsql_alias_declaration (declaration "RawType") planning_session nil))
 		(if (nil? alias) info (begin
 			(if (alias "id") (tsql_guard_type_alias (declaration "RawType") (alias "id") planning_session) true)
-			(sql_info (sql_info_formula info) (alias "base_type")
+			(sql_info (sql_info_formula info)
+				(if (empty_list? (alias "dimensions")) (alias "base_type")
+					(list (alias "base_type") (alias "dimensions")))
 				(if (sql_text_type? (alias "base_type"))
 					(list (coalesce (declaration "Collation") "utf8mb4_general_ci") 2) nil)))))))))
 (define tsql_compile_column (tsql_column_compiler nil))
@@ -113,7 +116,7 @@ the common binder consumes the temporary callback before planning. */
 		(define native_dimensions (tsql_decl_dimensions native_type dimensions))
 		(if (has? '("TIMESTAMP" "ROWVERSION") native_type) (error "generated versions cannot be alias base types") true)
 		(if (tsql_find_type_alias database name nil) (error "alias type already exists: " name) true)
-		(insert (table "system" false "tsql_types" false) '("database" "name" "base_type" "dimensions" "nullable")
+		(insert (table "system" false "tsql_types" false tx) '("database" "name" "base_type" "dimensions" "nullable")
 			(list (list database name native_type (json_encode native_dimensions) nullable)))
 		true)))))
 (define drop_sql_type_alias (lambda (database name ifexists tx)
@@ -126,7 +129,7 @@ the common binder consumes the temporary callback before planning. */
 			(define dependent (find (show database) (lambda (relation)
 				(find (show database relation) (lambda (column) (equal?? (column "RawType") qualified)))) nil))
 			(if dependent (error "alias type is used by table: " dependent) true)
-			(scan nil (table "system" false "tsql_types" false)
+			(scan nil (table "system" false "tsql_types" false tx)
 				(list 369436175368192 (scan_boundary "equal" "id" 0 0 true true "" false))
 				(list (alias "id")) '() (lambda () true) '("$update")
 				(lambda (count remove) (begin (remove) (+ count 1))) 0 +)
@@ -189,7 +192,7 @@ the common binder consumes the temporary callback before planning. */
 	_ definition)))
 (define tsql_publish_alias_attributes (lambda (type attributes) (begin
 	(if (has_assoc? attributes "__tsql_alias_id")
-		(if (equal? ((tsql_alias_declaration type nil) "id") (attributes "__tsql_alias_id")) true
+		(if (equal? ((tsql_alias_declaration type nil nil) "id") (attributes "__tsql_alias_id")) true
 			(error "alias declaration changed before DDL execution")) true)
 	(merge (extract_assoc attributes (lambda (key value)
 		(if (equal? key "__tsql_alias_id") '() (list key value))))))))
@@ -200,7 +203,7 @@ the common binder consumes the temporary callback before planning. */
 			'("column" column_name type dimensions attributes)
 			(list column_name type dimensions (tsql_publish_alias_attributes type attributes))))))
 		(reduce published_columns (lambda (_ column) (match column '(column_name type dimensions attributes)
-			(if (sql_create_column (table database false name false) column_name type dimensions
+			(if (sql_create_column (table database false name false tx) column_name type dimensions
 				(merge (sql_add_column_attributes attributes) '("name_ignorecase" true)) tx) true
 				(error "column already exists: " column_name)))) true))))
 	(if (find columns (lambda (column) (has_assoc? (nth column 4) "__tsql_alias_id")))
@@ -369,7 +372,7 @@ value; the wire descriptor and SQL declaration own the type independently. */
 			(not (or (tsql_temporal_type? (car contract)) (sql_text_type? (car contract)))))
 			(error "temporal parameter conversion is not implemented") true)
 		(define converted (if (nil? (parameter "value")) nil
-			(eval (sql_type_lower_annotations
+			(eval (sql_type_lower_annotations '()
 				(tsql_cast_expr (list (quote sql_type_expr) (list (quote quote) (tds_parameter_value parameter)) source_type nil)
 					(car contract) (cdr contract))))))
 		(list (concat "__tsql_parameter:" name) converted)))))
@@ -392,6 +395,16 @@ its ordinary grammar still validates declarations and input expressions. */
 
 /* A separate frontend entrypoint keeps dialect decisions out of existing SQL
 execution paths. The cache, transaction owner and compiled evaluator are shared. */
+(define tsql_statement_parser (lambda (declarations import_target import_source)
+	(lambda (database text policy planning tx) (begin
+		(planning "__tsql_parameter_declarations" declarations)
+		(planning "tsql_import_target" import_target)
+		(planning "tsql_import_source" import_source)
+		(parse_tsql database text policy planning tx)))))
+
+(define tsql_actor_policy_spec (lambda (username)
+	(list (quote sql-policy-for) username)))
+
 (define tsql_execute_statement (lambda (tx schema text session resultrow resultfields) (begin
 	/* Expose the active scope's scalar value through the ordinary session binding.
 	The common planner can then discover and bind this dependency like parameters;
@@ -405,14 +418,10 @@ execution paths. The cache, transaction owner and compiled evaluator are shared.
 	(define import_target (session "tsql_import_target"))
 	(define import_source (session "tsql_import_source"))
 	(define cache_scope (json_encode (list username declarations import_target import_source)))
-	(define parser (lambda (database text policy planning tx) (begin
-		(planning "__tsql_parameter_declarations" declarations)
-		(planning "tsql_import_target" import_target)
-		(planning "tsql_import_source" import_source)
-		(parse_tsql database text policy planning tx))))
-	(define formula (cached_parse tsql_queryplan_cache (list parser (list "exact_guards" true)) schema input
-		(list (quote sql-policy-for) username) cache_scope session false tx))
-	(sql_execute_formula session tx formula resultrow resultfields))))
+	(define parser (tsql_statement_parser declarations import_target import_source))
+	(define formula (cached_parse tsql_queryplan_cache "tsql" (list parser (list "exact_guards" true)) schema input
+		(tsql_actor_policy_spec username) cache_scope session false tx))
+	(sql_execute_formula session tx formula resultrow resultfields '()))))
 
 /* Syntax recipes retain only source and declaration data. Query compilation
 and all row execution stay in the existing shared SQL compiler and planner. */
@@ -485,6 +494,8 @@ and all row execution stay in the existing shared SQL compiler and planner. */
 		(define planning (newsession))
 		(planning "__tsql_parameter_declarations" contracts)
 		(planning "__tsql_expression_only" true)
+		(planning "__memcp_queryplan_runtime_policy" (quote __sql_runtime_policy))
+		(planning "__memcp_queryplan_runtime_import_target" (quote __sql_runtime_import_target))
 		(define info (parse_tsql schema text nil planning tx))
 		(define expr (sql_info_formula info))
 		(if (tsql_scalar_expression_allowed? expr) true
@@ -505,13 +516,15 @@ and all row execution stay in the existing shared SQL compiler and planner. */
 			(sql_type_formula '() (tsql_cast_expr (list (quote sql_type_expr) expr (sql_info_datatype info) (sql_info_collation info))
 				(car conversion_target) (cdr conversion_target))) expr))
 		(sql_queryplan_compile_formula tx
-			(sql_type_lower_annotations expr))))))))
+			(sql_type_lower_annotations '() expr) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_policy) (quote __sql_runtime_import_target)))))))))
 (define tsql_scalar_value (lambda (schema text session tx mode target) (begin
 	/* Scalar control expressions use the same scope dependency as SELECT leaves.
 	Restore the caller owner before shared compilation after a child procedure. */
 	(session "__tsql_scope_identity" ((tsql_identity_scope session) "__tsql_scope_identity"))
 	((tsql_scalar_formula schema text (session "__tsql_parameter_declarations") mode target tx)
-		session tx (lambda (_row) (error "scalar expression emitted rows")) (lambda args true)))))
+		session tx (lambda (_row) (error "scalar expression emitted rows")) (lambda args true)
+		(sql_runtime_policy (tsql_actor_policy_spec (coalesce (session "username") "root")))
+		(session "tsql_import_target")))))
 (define tsql_run_commands (lambda (commands statement session resultrow resultfields)
 	(reduce commands (lambda (_result command)
 		(if ((tsql_identity_scope session) "__tsql_transfer") _result
@@ -732,7 +745,7 @@ ordinary expression compiler owns each substitution's declared SQL contract. */
 			(define contract (tsql_effective_parameter_contract (cadr declaration)))
 			/* The procedure frontend declares its return status INT. Conversion
 			uses that contract, never the dynamic carrier of the returned value. */
-			(define value (eval (sql_type_lower_annotations (tsql_cast_expr
+			(define value (eval (sql_type_lower_annotations '() (tsql_cast_expr
 				(list (quote sql_type_expr) (list (quote quote) status) "INT" nil) (car contract) (cdr contract)))))
 			(session (concat "__tsql_parameter:" target) value)
 			0)
@@ -765,7 +778,7 @@ ordinary expression compiler owns each substitution's declared SQL contract. */
 /* Frontend scopes borrow names; the native request still owns the original
 connection session and its reusable transaction record. */
 (define tsql_execute_request (lambda (schema text session state sequence resultrow resultfields)
-	(with_query_request (tsql_connection_session session) state sequence text (lambda (statement)
+	(with_query_request (tsql_connection_session session) state sequence text "cursor-stability" (lambda (statement)
 		(tsql_execute_batches schema text session statement resultrow resultfields)))))
 /* Console imports accept the same textual script as REST and the connector.
 The caller supplies its ordinary authenticated session; file I/O stays in load. */
@@ -1012,7 +1025,7 @@ joins object names only; native key procedures keep enumerating native tables. *
 (define tsql_metadata_relations (lambda (schema pattern patterns policy tx) (begin
 	(define native (map (tsql_metadata_table_names schema pattern patterns policy)
 		(lambda (name) (list name "TABLE"))))
-	(define views (scan tx (table "system" false "views" false)
+	(define views (scan tx (table "system" false "views" false tx)
 		(list 369436175368192 (scan_boundary "equal" "database" 0 0 true true "" false))
 		(list schema) '("name") (lambda (name) (tsql_metadata_match name pattern patterns))
 		'("name") (lambda (acc name) (cons (list name "VIEW") acc))
@@ -1024,7 +1037,7 @@ supply direct projection nullability and dimensions, but not a view default,
 identity, key or comment. Unknown expression widths must not become width one. */
 (define tsql_metadata_view_columns (lambda (schema name policy planning_session tx) (begin
 	(define query (tsql_describe_query
-		(make_query_block schema (list (list name schema name false nil))
+		(make_query_block schema (list (list name schema name false nil nil))
 			(list "*" (list (quote get_column) nil false "*" false))
 			nil nil nil nil nil nil '() '() '()) policy planning_session tx))
 	(define sources (qb_sources query))
@@ -1032,7 +1045,7 @@ identity, key or comment. Unknown expression widths must not become width one. *
 		(define expression (nth entry 1))
 		(define info (nth entry 2))
 		(define origin (nth entry 3))
-		(define declaration (if origin (tsql_effective_column (cadr origin) planning_session) nil))
+		(define declaration (if origin (tsql_effective_column (cadr origin) planning_session tx) nil))
 		(define type (sql_info_type info))
 		(define dimensions (coalesceNil (tsql_result_dimensions sources expression '())
 			(tsql_result_dimensions sources (sql_info_formula info) '()) '()))
@@ -1058,7 +1071,7 @@ identity, key or comment. Unknown expression widths must not become width one. *
 		'() (if (empty_list? right) '() (error "foreign key declaration column count differs"))
 		_ (error "invalid foreign key column declaration"))))
 	(walk local remote 1))))
-(define tsql_metadata_constraints (lambda (schema name) (show (table schema false name false) "constraints")))
+(define tsql_metadata_constraints (lambda (schema name) (show (table schema false name false nil) "constraints")))
 (define tsql_metadata_key_name (lambda (key)
 	(if (equal? (key "constraint_name") "") (key "Id") (key "constraint_name"))))
 (define tsql_metadata_fk_rule (lambda (mode) (match mode "cascade" 0 "set null" 2 "set default" 3 _ 1)))
@@ -1348,8 +1361,8 @@ parameter contracts also need their binder before they can be advertised. */
 					(define name (car relation))
 					(define columns (map (if (equal? (cadr relation) "VIEW")
 						(tsql_metadata_view_columns schema name policy planning_session tx)
-						(filter (show (table schema false name false)) (lambda (column) (not (internal_column_name? (column "Field"))))))
-						(lambda (column) (tsql_effective_column column planning_session))))
+						(filter (show (table schema false name false tx)) (lambda (column) (not (internal_column_name? (column "Field"))))))
+						(lambda (column) (tsql_effective_column column planning_session tx))))
 					(map (filter (produceN (count columns)) (lambda (i)
 						(tsql_metadata_match ((nth columns i) "Field") (options "column_name") true)))
 						(lambda (i) (tsql_metadata_column_row schema name (nth columns i) (+ i 1) version))))))) '()))
@@ -1363,8 +1376,8 @@ parameter contracts also need their binder before they can be advertised. */
 			(if (and (has? '("R" "V") kind) (has? '("C" "T" "S") scope) (has? '("O" "U") nullable)) true
 				(error "unsupported special-column option"))
 			(define rows (if (equal?? owner "dbo") (merge (map (tsql_metadata_table_names schema (options "table_name") false policy) (lambda (name) (begin
-				(define columns (map (show (table schema false name false))
-					(lambda (column) (tsql_effective_column column planning_session))))
+				(define columns (map (show (table schema false name false tx))
+					(lambda (column) (tsql_effective_column column planning_session tx))))
 				(define keys ((tsql_metadata_constraints schema name) "Unique"))
 				(define primary (find keys (lambda (key) (equal? (key "Id") "PRIMARY"))))
 				(define candidate (coalesceNil primary (find keys (lambda (key)
@@ -1416,7 +1429,7 @@ parameter contracts also need their binder before they can be advertised. */
 					(define keys ((tsql_metadata_constraints schema name) "ForeignKeys"))
 					(merge (map (filter keys (lambda (key) (and (equal? (key "Role") "referencing")
 						(tsql_metadata_match (key "OtherTable") parent false)))) (lambda (key) (begin
-							(define referenced (table schema false (key "OtherTable") false))
+							(define referenced (table schema false (key "OtherTable") false tx))
 							(define candidate (if referenced (find ((show referenced "constraints") "Unique")
 								(lambda (unique) (equal? (unique "Cols") (key "OtherColumns")))) nil))
 							(tsql_metadata_foreign_columns (key "LocalColumns") (key "OtherColumns") (lambda (column other ordinal)
@@ -1466,7 +1479,7 @@ path as the other frontends. Wire actions are interpreted here, never in scm/. *
 		(list "rows" 0 "transaction" (payload "action")))
 	"execute" (begin
 		(define output (newsession))
-		(define result (with_query_request session state sequence (payload "text") (lambda (statement) (begin
+		(define result (with_query_request session state sequence (payload "text") "cursor-stability" (lambda (statement) (begin
 			(tds_bind_parameters session (tds_bind_declarations (payload "database") (payload "declarations"))
 				(payload "parameters"))
 			(tsql_execute_batches (payload "database") (payload "text") session statement
