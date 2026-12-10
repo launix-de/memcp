@@ -419,6 +419,11 @@ SQL value type or captured request object enters the resulting plan. */
 			(begin
 				(define names (merge_unique (list (sql_queryplan_formula_bindings formula))))
 				(ownership "bindings" (list names)) names)))))
+	/* Generated query-wide names must not capture a parameter or a local
+	definition at a use site. Only a collision changes the canonical base name. */
+	(define available_symbol (lambda (name)
+		(if (contains? (local_bindings) name)
+			(available_symbol (symbol (concat name "_"))) name)))
 	(define rewrite (lambda (expr) (match expr
 		((symbol quote) _value) expr
 		(cons head tail) (begin
@@ -430,7 +435,7 @@ SQL value type or captured request object enters the resulting plan. */
 					(define key (json_encode args))
 					(define entry (bindings key))
 					(if entry (car entry) (begin
-						(define name (symbol (concat "search_program_" (sha256 key))))
+						(define name (available_symbol (symbol (concat "search_program_" (sha256 key)))))
 						(bindings key (list name bound))
 						name)))
 				bound))

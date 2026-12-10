@@ -1194,3 +1194,19 @@ test_cases:
       result: true
     critical: true
     max_time: 5
+
+  - name: Search program temporaries cannot capture a caller parameter
+    scm: |-
+      (begin
+       (define s (newsession))
+       (define name (symbol (concat "search_program_" (sha256 (json_encode (list "alpha"))))))
+       (define body (list (list 'lambda (list name)
+        (list 'list (list sql_text_search_prepare "alpha") name)) 17))
+       (define compiled (sql_queryplan_compile_formula nil body))
+       (define result (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))
+       (and (expression_equal? (car result) (sql_text_search_prepare "alpha"))
+        (equal? (cadr result) 17)))
+    expect:
+      result: true
+    critical: true
+    max_time: 5
