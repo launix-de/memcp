@@ -1134,3 +1134,64 @@ func TestCompressionPreservesBooleanValues(t *testing.T) {
 		})
 	}
 }
+
+// Empty immutable columns have no valid scalar row. Their bulk readers must
+// still preserve the caller buffer, including after both writer/read cycles.
+func TestBuildEmptyColumnBulkReadersAndReopen(t *testing.T) {
+	column := buildColumnStorage(0, nil, true, func(func(uint32, scm.Scmer)) {})
+	for generation := 0; generation < 3; generation++ {
+		if column == nil {
+			t.Fatal("empty column lost its persisted reader")
+		}
+		reader := column.GetCachedReader(ReadAuto)
+		for _, stride := range []int{-1, 0, 1, 3} {
+			want := []scm.Scmer{scm.NewString("untouched"), scm.NewInt(9007199254740993), scm.NewNil()}
+			got := append([]scm.Scmer(nil), want...)
+			reader.GetValueRange(0, 0, got, stride)
+			reader.GetValueMulti(nil, got, stride)
+			for i := range want {
+				if !storageValueEqual(got[i], want[i]) {
+					t.Fatalf("generation %d stride %d overwrote empty output slot %d", generation, stride, i)
+				}
+			}
+		}
+		column = serializeDeserialize(column)
+	}
+}
+
+func TestBuildNonemptyColumnRetainsExactScalarValues(t *testing.T) {
+	values := []scm.Scmer{scm.NewInt(9007199254740993), scm.NewFloat(math.Copysign(0, -1)),
+		scm.NewBool(true), scm.NewString("Größe\x00🚀"), scm.NewNil()}
+	column := buildColumnStorage(uint32(len(values)), nil, true, func(emit func(uint32, scm.Scmer)) {
+		for i, value := range values {
+			emit(uint32(i), value)
+		}
+	})
+	for generation := 0; generation < 3; generation++ {
+		if column == nil {
+			t.Fatal("nonempty column lost its persisted reader")
+		}
+		reader := column.GetCachedReader(ReadAuto)
+		for i, want := range values {
+			if got := reader.GetValue(uint32(i)); !storageValueEqual(got, want) {
+				t.Fatalf("generation %d scalar slot %d changed its exact native value", generation, i)
+			}
+		}
+		got := make([]scm.Scmer, len(values)*2)
+		reader.GetValueRange(0, uint32(len(values)), got, 2)
+		for i, want := range values {
+			if !storageValueEqual(got[i*2], want) || !got[i*2+1].IsNil() {
+				t.Fatalf("generation %d strided range slot %d changed value or padding", generation, i)
+			}
+		}
+		positions := []uint32{4, 0, 0, 1, 3, 2}
+		got = make([]scm.Scmer, len(positions)*2)
+		reader.GetValueMulti(positions, got, 2)
+		for i, position := range positions {
+			if !storageValueEqual(got[i*2], values[position]) || !got[i*2+1].IsNil() {
+				t.Fatalf("generation %d repeated multi slot %d changed value or padding", generation, i)
+			}
+		}
+		column = serializeDeserialize(column)
+	}
+}
