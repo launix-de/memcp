@@ -896,31 +896,31 @@ func probeScanJoinOrderInput(currentTx *TxContext, spec *scanJoinOrderSpec, tupl
 	input := &spec.inputs[inputIndex]
 	keyWidth := len(input.sourceKeyCols)
 	stride := keyWidth
-	batchdata := make([]scm.Scmer, 0, len(tuples)*keyWidth)
-	probeKeys := make([][]scm.Scmer, 0, len(tuples))
-	tupleIndexes := make([][]int, 0, len(tuples))
+	keys := recSetProjectKeys{width: keyWidth, values: make([]scm.Scmer, 0, len(tuples)*keyWidth)}
+	tupleKeys := make([][]scm.Scmer, len(tuples))
 	for tupleIndex, tuple := range tuples {
 		key := scanJoinOrderTupleKey(spec, tuple, input.sourceKeyCols, nil)
 		if scanJoinOrderKeyHasNull(key) {
 			continue
 		}
-		probeIndex := -1
-		for index, existing := range probeKeys {
-			if compareProjectKey(existing, key) == 0 {
-				probeIndex = index
-				break
-			}
-		}
-		if probeIndex < 0 {
-			probeIndex = len(probeKeys)
-			probeKeys = append(probeKeys, append([]scm.Scmer(nil), key...))
-			tupleIndexes = append(tupleIndexes, nil)
-			batchdata = append(batchdata, key...)
-		}
-		tupleIndexes[probeIndex] = append(tupleIndexes[probeIndex], tupleIndex)
+		tupleKeys[tupleIndex] = key
+		keys.values = append(keys.values, key...)
 	}
-	if len(batchdata) == 0 {
+	if len(keys.values) == 0 {
 		return nil
+	}
+	// Sparse joins can exhaust many driver batches before LIMIT is satisfied.
+	// Sort once rather than comparing every distinct key with all preceding
+	// keys. Original tuple positions retain driver order and bag multiplicity.
+	keys.sortAndDeduplicate()
+	batchdata := keys.values
+	tupleIndexes := make([][]int, keys.count())
+	for tupleIndex, key := range tupleKeys {
+		if key == nil {
+			continue
+		}
+		probeIndex := keys.find(key)
+		tupleIndexes[probeIndex] = append(tupleIndexes[probeIndex], tupleIndex)
 	}
 	conditionCols := append([]string(nil), input.filterCols...)
 	conditionCols = append(conditionCols, input.targetKeyCols...)
@@ -979,13 +979,7 @@ func probeScanJoinOrderInput(currentTx *TxContext, spec *scanJoinOrderSpec, tupl
 		if !matches {
 			continue
 		}
-		probeIndex := -1
-		for index, existing := range probeKeys {
-			if compareProjectKey(existing, key) == 0 {
-				probeIndex = index
-				break
-			}
-		}
+		probeIndex := keys.find(key)
 		if probeIndex < 0 {
 			continue
 		}
@@ -1033,10 +1027,7 @@ func scanJoinOrderBatchedProbe(currentTx *TxContext, spec scanJoinOrderSpec) scm
 	emitted := 0
 	hadValue := false
 	target := spec.offset + spec.limit
-	batchSize := target
-	if batchSize < 1 {
-		batchSize = 1
-	}
+	batchSize := min(maxOrderedBatch, max(1, target))
 	for accepted < target {
 		driverRefs := collectScanJoinOrderRecords(currentTx, &spec.inputs[0], driverSortCols,
 			spec.orderDirs, driverOffset, batchSize, nil, scm.NewNil())
@@ -1081,7 +1072,7 @@ func scanJoinOrderBatchedProbe(currentTx *TxContext, spec scanJoinOrderSpec) scm
 		if len(driverRefs) < batchSize {
 			break
 		}
-		batchSize *= 2
+		batchSize = min(maxOrderedBatch, batchSize*2)
 	}
 	if !hadValue && spec.isOuter {
 		return scanJoinOrderOuterResult(&spec, result)

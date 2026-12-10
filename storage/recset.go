@@ -789,10 +789,19 @@ func (k *recSetProjectKeys) contains(key []scm.Scmer) bool {
 			return k.containsInteger(integer)
 		}
 	}
+	return k.find(key) >= 0
+}
+
+// find uses the same complete-key order as sorting/deduplication. Callers that
+// retain per-key provenance need the position, not only membership.
+func (k *recSetProjectKeys) find(key []scm.Scmer) int {
 	position := sort.Search(k.count(), func(i int) bool {
 		return compareProjectKey(k.tuple(i), key) >= 0
 	})
-	return position < k.count() && compareProjectKey(k.tuple(position), key) == 0
+	if position < k.count() && compareProjectKey(k.tuple(position), key) == 0 {
+		return position
+	}
+	return -1
 }
 
 // Both execution and frequency costing use the same numeric membership.

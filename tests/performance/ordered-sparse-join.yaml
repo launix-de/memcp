@@ -1,0 +1,46 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Sparse ordered join probes retain scalable complete-key grouping and window results
+  perf_ci: true
+  isolated: true
+  max_regression_pct: 20
+  performance_rows: 16384
+test_cases:
+- name: Sparse ordered join crosses unmatched driver batches
+  setup: &id001
+  - sql: DROP TABLE IF EXISTS osp_keys
+  - sql: DROP TABLE IF EXISTS osp_driver
+  - sql: CREATE TABLE osp_driver(id INT PRIMARY KEY) ENGINE=memory
+  - sql: CREATE TABLE osp_keys(id INT PRIMARY KEY) ENGINE=memory
+  - scm: |-
+      (begin
+        (insert (table "memcp-tests" false "osp_driver" false) (list "id")
+          (map (produceN 16384) (lambda (id) (list id))))
+        (insert (table "memcp-tests" false "osp_keys" false) (list "id")
+          (list (list 1) (list 2) (list 3) (list 4)))
+        (rebuild (table "memcp-tests" false "osp_driver" false) true false)
+        (rebuild (table "memcp-tests" false "osp_keys" false) true false))
+  sql: SELECT d.id FROM osp_driver d INNER JOIN osp_keys k ON k.id=d.id ORDER BY d.id DESC LIMIT 2 OFFSET 1
+  timing_samples: 6
+  timing_aggregation: total
+  warmup: 0
+  threshold_ms: 5000
+  expect:
+    rows: 2
+    data:
+    - id: 3
+    - id: 2
+- name: Sparse ordered join exhausts its complete match population
+  setup: *id001
+  sql: SELECT d.id FROM osp_driver d INNER JOIN osp_keys k ON k.id=d.id ORDER BY d.id DESC LIMIT 2 OFFSET 4
+  timing_samples: 6
+  timing_aggregation: total
+  warmup: 0
+  threshold_ms: 5000
+  expect:
+    rows: 0
+    data: []
+cleanup:
+- sql: DROP TABLE IF EXISTS osp_keys
+- sql: DROP TABLE IF EXISTS osp_driver
