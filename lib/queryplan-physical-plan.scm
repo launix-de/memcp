@@ -5193,8 +5193,15 @@ stage requested-column. The recursive result is ordered driver -> final. */
 						(or (nil? first_edge)
 							(or (nil? linked_join) (not all_source_cols_linked))))
 						result
-						(merge (list result
-							(list (list driver output requested_cols edges))))))) '())))))
+						(begin
+							(define candidate (list driver output requested_cols edges))
+							/* An ordered RecMap replaces its scalar source only when its
+							window owns every ORDER key. Other keys keep the ordinary
+							producer available to the existing sortable-column choice. */
+							(if (and (not (empty_list? order_uses))
+								(nil? (relational_recmap_order_window candidate block)))
+								result
+								(merge (list result (list candidate)))))))) '())))))
 
 (define relational_recmap_var (lambda (candidate)
 	(begin
@@ -5247,7 +5254,12 @@ stage requested-column. The recursive result is ordered driver -> final. */
 			(rewrite_relational_recmap_expr candidate (qb_where block))
 			(qb_group block)
 			(rewrite_relational_recmap_expr candidate (qb_having block))
-			(rewrite_relational_recmap_expr candidate (qb_order block))
+			/* ORDER items are expression/direction pairs, not one expression tree.
+			Rewrite every key before removing the replaced stage-output source. */
+			(map (qb_order block) (lambda (item)
+				(match item '(expr direction)
+					(list (rewrite_relational_recmap_expr candidate expr) direction)
+					_ item)))
 			(qb_limit block) (qb_offset block)
 			(rewrite_relational_recmap_expr candidate (qb_hidden block))
 			(qb_stages block)
