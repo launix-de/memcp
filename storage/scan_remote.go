@@ -323,6 +323,21 @@ func boundedScanReply(value any) (any, error) {
 	return encodedReply{data: data, offers: offers, bindings: bindings}, nil
 }
 
+// remoteScanRedirectForReport consumes one report's route and raw permission.
+// It makes no acquisition: the existing native boundary still grants all rights.
+func remoteScanRedirectForReport(record replicaRecord, observed mosi.Phase, self, sender, acquireFrom string) *clusterScanRedirect {
+	local := mosi.ParsePhase(record.State).Readable()
+	acquiring := observed.Requested()
+	owner := record.Owner
+	if record.Handoff != "" {
+		owner = record.Handoff
+	}
+	if !local && !acquiring && owner != "" && owner != self && owner != sender && owner != acquireFrom {
+		return &clusterScanRedirect{Owner: owner, Epoch: record.Epoch, Generation: record.Resource.Shard}
+	}
+	return nil
+}
+
 // Acquire through the same schema/shard MOSI and generation lifetime boundaries
 // as a local scan. Routing hints follow its current generation; physical input
 // IDs are retained only by the explicit native object path.
@@ -357,27 +372,18 @@ func withRemoteScanShard(expected *remoteScanShard, tx *TxContext, mutation, own
 			// forwarding route before acquiring rights: recalling a shard from
 			// this transaction's own participant would wait for its own end.
 			r.restoreResourceRoutes(expected.Resource)
-			record := r.cluster.report(expected.Resource)
-			phase := mosi.ParsePhase(record.State)
-			local := phase.Readable()
+			record, observed := r.cluster.report(expected.Resource)
 			// Owner-group reservations refuse before shard acquisition. Even
 			// joining MR can depend on another group held by this coordinator.
 			if ownerBound && r.resourceCell(record.Resource).ownstate.Phase() != mosi.M {
 				return uniqueReservationBusy{shard: *expected}
 			}
-			// Reports expose retained permission, not an in-flight request.
-			// A recipient already acquiring this generation joins that native
-			// flight below; bouncing it to the old owner creates a false cycle.
-			acquiring := r.resourceCell(record.Resource).ownstate.Phase().Requested()
-			owner := record.Owner
-			if record.Handoff != "" {
-				owner = record.Handoff
-			}
-			// A handover routes to its recipient before the final owner ACK.
-			// A non-reservation task may deliberately delegate its sender's cold
-			// payload. Owner-bound reservations already refused that path above.
-			if !local && !acquiring && owner != "" && owner != r.id && owner != sender && owner != acquireFrom {
-				return clusterScanRedirect{Owner: owner, Epoch: record.Epoch, Generation: record.Resource.Shard}
+			// Retained permission and an in-flight request belong to the same
+			// report. A grant between observations cannot create a stale redirect.
+			// A handover still routes to its recipient before the final owner ACK;
+			// sender/capacity exclusions and owner-bound admission remain unchanged.
+			if redirect := remoteScanRedirectForReport(record, observed, r.id, sender, acquireFrom); redirect != nil {
+				return *redirect
 			}
 		}
 		wanted := mosi.S
