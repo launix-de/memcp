@@ -279,6 +279,262 @@ test_cases:
       rows: 1
       data: [{id: 1, label: "zeta"}]
 
+  - name: SQL direct order retains higher scalar first key
+    syntax: sql
+    max_time: 1.0
+    setup: &id001
+    - sql: DELETE FROM trace_limit_parent
+    - sql: DELETE FROM trace_limit_value
+    - sql: INSERT INTO trace_limit_parent VALUES (1,10,100),(2,20,200)
+    - sql: INSERT INTO trace_limit_value VALUES (100,10),(200,2)
+    - scm: "(begin\n (insert (table \"memcp-tests\" false \"trace_limit_parent\" false)\
+        \ '(\"id\" \"label_id\" \"value_id\")\n  (map (produceN 9998) (lambda (i) (list\
+        \ (+ i 3) 20 (+ i 300)))))\n (insert (table \"memcp-tests\" false \"trace_limit_value\"\
+        \ false) '(\"id\" \"rank_value\")\n  (map (produceN 9998) (lambda (i) (list\
+        \ (+ i 300) 0))))\n (rebuild (table \"memcp-tests\" false \"trace_limit_parent\"\
+        \ false) true false)\n (rebuild (table \"memcp-tests\" false \"trace_limit_value\"\
+        \ false) true false)\n true)"
+    sql: "SELECT parent.id, label.label\nFROM trace_limit_parent parent\nLEFT JOIN trace_limit_label\
+      \ label ON label.id = parent.label_id\nORDER BY (\n  SELECT ranked.rank_value\n\
+      \  FROM trace_limit_value ranked\n  WHERE ranked.id = parent.value_id\n  LIMIT\
+      \ 1\n) DESC, label.label ASC, parent.id ASC\nLIMIT 1\n"
+    expect:
+      rows: 1
+      data:
+      - &id002
+        id: 1
+        label: zeta
+  - name: SQL derived order retains higher scalar first key
+    syntax: sql
+    max_time: 1.0
+    setup: *id001
+    sql: "SELECT candidate.id, candidate.label\nFROM (\n  SELECT parent.id, label.label\n\
+      \  FROM trace_limit_parent parent\n  LEFT JOIN trace_limit_label label ON label.id\
+      \ = parent.label_id\n  ORDER BY (\n    SELECT ranked.rank_value\n    FROM trace_limit_value\
+      \ ranked\n    WHERE ranked.id = parent.value_id\n    LIMIT 1\n  ) DESC, label.label\
+      \ ASC, parent.id ASC\n  LIMIT 1\n) candidate\n"
+    expect:
+      rows: 1
+      data:
+      - *id002
+  - name: SQL direct order retains fresh lower scalar first key
+    syntax: sql
+    max_time: 1.0
+    setup: &id003
+    - sql: DELETE FROM trace_limit_parent
+    - sql: DELETE FROM trace_limit_value
+    - sql: INSERT INTO trace_limit_parent VALUES (1,10,100),(2,20,200)
+    - sql: INSERT INTO trace_limit_value VALUES (100,1),(200,2)
+    - scm: "(begin\n (insert (table \"memcp-tests\" false \"trace_limit_parent\" false)\
+        \ '(\"id\" \"label_id\" \"value_id\")\n  (map (produceN 9998) (lambda (i) (list\
+        \ (+ i 3) 20 (+ i 300)))))\n (insert (table \"memcp-tests\" false \"trace_limit_value\"\
+        \ false) '(\"id\" \"rank_value\")\n  (map (produceN 9998) (lambda (i) (list\
+        \ (+ i 300) 0))))\n (rebuild (table \"memcp-tests\" false \"trace_limit_parent\"\
+        \ false) true false)\n (rebuild (table \"memcp-tests\" false \"trace_limit_value\"\
+        \ false) true false)\n true)"
+    sql: "SELECT parent.id, label.label\nFROM trace_limit_parent parent\nLEFT JOIN trace_limit_label\
+      \ label ON label.id = parent.label_id\nORDER BY (\n  SELECT ranked.rank_value\n\
+      \  FROM trace_limit_value ranked\n  WHERE ranked.id = parent.value_id\n  LIMIT\
+      \ 1\n) DESC, label.label ASC, parent.id ASC\nLIMIT 1\n"
+    expect: &id013
+      rows: 1
+      data:
+      - &id004
+        id: 2
+        label: alpha
+  - name: SQL derived order retains fresh lower scalar first key
+    syntax: sql
+    max_time: 1.0
+    setup: *id003
+    sql: "SELECT candidate.id, candidate.label\nFROM (\n  SELECT parent.id, label.label\n\
+      \  FROM trace_limit_parent parent\n  LEFT JOIN trace_limit_label label ON label.id\
+      \ = parent.label_id\n  ORDER BY (\n    SELECT ranked.rank_value\n    FROM trace_limit_value\
+      \ ranked\n    WHERE ranked.id = parent.value_id\n    LIMIT 1\n  ) DESC, label.label\
+      \ ASC, parent.id ASC\n  LIMIT 1\n) candidate\n"
+    expect:
+      rows: 1
+      data:
+      - *id004
+  - name: PSQL direct order retains higher scalar first key
+    syntax: psql
+    max_time: 1.0
+    setup: &id005
+    - sql: DELETE FROM trace_limit_parent
+    - sql: DELETE FROM trace_limit_value
+    - sql: INSERT INTO trace_limit_parent VALUES (1,10,100),(2,20,200)
+    - sql: INSERT INTO trace_limit_value VALUES (100,10),(200,2)
+    - scm: "(begin\n (insert (table \"memcp-tests\" false \"trace_limit_parent\" false)\
+        \ '(\"id\" \"label_id\" \"value_id\")\n  (map (produceN 9998) (lambda (i) (list\
+        \ (+ i 3) 20 (+ i 300)))))\n (insert (table \"memcp-tests\" false \"trace_limit_value\"\
+        \ false) '(\"id\" \"rank_value\")\n  (map (produceN 9998) (lambda (i) (list\
+        \ (+ i 300) 0))))\n (rebuild (table \"memcp-tests\" false \"trace_limit_parent\"\
+        \ false) true false)\n (rebuild (table \"memcp-tests\" false \"trace_limit_value\"\
+        \ false) true false)\n true)"
+    sql: "SELECT parent.id, label.label\nFROM trace_limit_parent parent\nLEFT JOIN trace_limit_label\
+      \ label ON label.id = parent.label_id\nORDER BY (\n  SELECT ranked.rank_value\n\
+      \  FROM trace_limit_value ranked\n  WHERE ranked.id = parent.value_id\n  LIMIT\
+      \ 1\n) DESC, label.label ASC, parent.id ASC\nLIMIT 1\n"
+    expect:
+      rows: 1
+      data:
+      - &id006
+        id: 1
+        label: zeta
+  - name: PSQL derived order retains higher scalar first key
+    syntax: psql
+    max_time: 1.0
+    setup: *id005
+    sql: "SELECT candidate.id, candidate.label\nFROM (\n  SELECT parent.id, label.label\n\
+      \  FROM trace_limit_parent parent\n  LEFT JOIN trace_limit_label label ON label.id\
+      \ = parent.label_id\n  ORDER BY (\n    SELECT ranked.rank_value\n    FROM trace_limit_value\
+      \ ranked\n    WHERE ranked.id = parent.value_id\n    LIMIT 1\n  ) DESC, label.label\
+      \ ASC, parent.id ASC\n  LIMIT 1\n) candidate\n"
+    expect:
+      rows: 1
+      data:
+      - *id006
+  - name: PSQL direct order retains fresh lower scalar first key
+    syntax: psql
+    max_time: 1.0
+    setup: &id007
+    - sql: DELETE FROM trace_limit_parent
+    - sql: DELETE FROM trace_limit_value
+    - sql: INSERT INTO trace_limit_parent VALUES (1,10,100),(2,20,200)
+    - sql: INSERT INTO trace_limit_value VALUES (100,1),(200,2)
+    - scm: "(begin\n (insert (table \"memcp-tests\" false \"trace_limit_parent\" false)\
+        \ '(\"id\" \"label_id\" \"value_id\")\n  (map (produceN 9998) (lambda (i) (list\
+        \ (+ i 3) 20 (+ i 300)))))\n (insert (table \"memcp-tests\" false \"trace_limit_value\"\
+        \ false) '(\"id\" \"rank_value\")\n  (map (produceN 9998) (lambda (i) (list\
+        \ (+ i 300) 0))))\n (rebuild (table \"memcp-tests\" false \"trace_limit_parent\"\
+        \ false) true false)\n (rebuild (table \"memcp-tests\" false \"trace_limit_value\"\
+        \ false) true false)\n true)"
+    sql: "SELECT parent.id, label.label\nFROM trace_limit_parent parent\nLEFT JOIN trace_limit_label\
+      \ label ON label.id = parent.label_id\nORDER BY (\n  SELECT ranked.rank_value\n\
+      \  FROM trace_limit_value ranked\n  WHERE ranked.id = parent.value_id\n  LIMIT\
+      \ 1\n) DESC, label.label ASC, parent.id ASC\nLIMIT 1\n"
+    expect: &id014
+      rows: 1
+      data:
+      - &id008
+        id: 2
+        label: alpha
+  - name: PSQL derived order retains fresh lower scalar first key
+    syntax: psql
+    max_time: 1.0
+    setup: *id007
+    sql: "SELECT candidate.id, candidate.label\nFROM (\n  SELECT parent.id, label.label\n\
+      \  FROM trace_limit_parent parent\n  LEFT JOIN trace_limit_label label ON label.id\
+      \ = parent.label_id\n  ORDER BY (\n    SELECT ranked.rank_value\n    FROM trace_limit_value\
+      \ ranked\n    WHERE ranked.id = parent.value_id\n    LIMIT 1\n  ) DESC, label.label\
+      \ ASC, parent.id ASC\n  LIMIT 1\n) candidate\n"
+    expect:
+      rows: 1
+      data:
+      - *id008
+  - name: TSQL direct order retains higher scalar first key
+    syntax: tsql
+    max_time: 1.0
+    setup: &id009
+    - sql: DELETE FROM trace_limit_parent
+    - sql: DELETE FROM trace_limit_value
+    - sql: INSERT INTO trace_limit_parent VALUES (1,10,100),(2,20,200)
+    - sql: INSERT INTO trace_limit_value VALUES (100,10),(200,2)
+    - scm: "(begin\n (insert (table \"memcp-tests\" false \"trace_limit_parent\" false)\
+        \ '(\"id\" \"label_id\" \"value_id\")\n  (map (produceN 9998) (lambda (i) (list\
+        \ (+ i 3) 20 (+ i 300)))))\n (insert (table \"memcp-tests\" false \"trace_limit_value\"\
+        \ false) '(\"id\" \"rank_value\")\n  (map (produceN 9998) (lambda (i) (list\
+        \ (+ i 300) 0))))\n (rebuild (table \"memcp-tests\" false \"trace_limit_parent\"\
+        \ false) true false)\n (rebuild (table \"memcp-tests\" false \"trace_limit_value\"\
+        \ false) true false)\n true)"
+    sql: "SELECT TOP 1 parent.id, label.label\nFROM trace_limit_parent parent\nLEFT\
+      \ JOIN trace_limit_label label ON label.id = parent.label_id\nORDER BY (\n  SELECT\
+      \ TOP 1 ranked.rank_value\n  FROM trace_limit_value ranked\n  WHERE ranked.id\
+      \ = parent.value_id\n) DESC, label.label ASC, parent.id ASC\n"
+    expect:
+      rows: 1
+      data:
+      - &id010
+        id: 1
+        label: zeta
+  - name: TSQL derived order retains higher scalar first key
+    syntax: tsql
+    max_time: 1.0
+    setup: *id009
+    sql: "SELECT candidate.id, candidate.label\nFROM (\n  SELECT TOP 1 parent.id, label.label\n\
+      \  FROM trace_limit_parent parent\n  LEFT JOIN trace_limit_label label ON label.id\
+      \ = parent.label_id\n  ORDER BY (\n    SELECT TOP 1 ranked.rank_value\n    FROM\
+      \ trace_limit_value ranked\n    WHERE ranked.id = parent.value_id\n  ) DESC, label.label\
+      \ ASC, parent.id ASC\n) candidate\n"
+    expect:
+      rows: 1
+      data:
+      - *id010
+  - name: TSQL direct order retains fresh lower scalar first key
+    syntax: tsql
+    max_time: 1.0
+    setup: &id011
+    - sql: DELETE FROM trace_limit_parent
+    - sql: DELETE FROM trace_limit_value
+    - sql: INSERT INTO trace_limit_parent VALUES (1,10,100),(2,20,200)
+    - sql: INSERT INTO trace_limit_value VALUES (100,1),(200,2)
+    - scm: "(begin\n (insert (table \"memcp-tests\" false \"trace_limit_parent\" false)\
+        \ '(\"id\" \"label_id\" \"value_id\")\n  (map (produceN 9998) (lambda (i) (list\
+        \ (+ i 3) 20 (+ i 300)))))\n (insert (table \"memcp-tests\" false \"trace_limit_value\"\
+        \ false) '(\"id\" \"rank_value\")\n  (map (produceN 9998) (lambda (i) (list\
+        \ (+ i 300) 0))))\n (rebuild (table \"memcp-tests\" false \"trace_limit_parent\"\
+        \ false) true false)\n (rebuild (table \"memcp-tests\" false \"trace_limit_value\"\
+        \ false) true false)\n true)"
+    sql: "SELECT TOP 1 parent.id, label.label\nFROM trace_limit_parent parent\nLEFT\
+      \ JOIN trace_limit_label label ON label.id = parent.label_id\nORDER BY (\n  SELECT\
+      \ TOP 1 ranked.rank_value\n  FROM trace_limit_value ranked\n  WHERE ranked.id\
+      \ = parent.value_id\n) DESC, label.label ASC, parent.id ASC\n"
+    expect: &id015
+      rows: 1
+      data:
+      - &id012
+        id: 2
+        label: alpha
+  - name: TSQL derived order retains fresh lower scalar first key
+    syntax: tsql
+    max_time: 1.0
+    setup: *id011
+    sql: "SELECT candidate.id, candidate.label\nFROM (\n  SELECT TOP 1 parent.id, label.label\n\
+      \  FROM trace_limit_parent parent\n  LEFT JOIN trace_limit_label label ON label.id\
+      \ = parent.label_id\n  ORDER BY (\n    SELECT TOP 1 ranked.rank_value\n    FROM\
+      \ trace_limit_value ranked\n    WHERE ranked.id = parent.value_id\n  ) DESC, label.label\
+      \ ASC, parent.id ASC\n) candidate\n"
+    expect:
+      rows: 1
+      data:
+      - *id012
+  - name: SQL fully covered order keeps scalar priority over its source key
+    syntax: sql
+    max_time: 1.0
+    setup: *id003
+    sql: "SELECT parent.id, label.label\nFROM trace_limit_parent parent\nLEFT JOIN trace_limit_label\
+      \ label ON label.id = parent.label_id\nORDER BY (\n  SELECT ranked.rank_value\n\
+      \  FROM trace_limit_value ranked\n  WHERE ranked.id = parent.value_id\n  LIMIT\
+      \ 1\n) DESC, parent.id ASC\nLIMIT 1\n"
+    expect: *id013
+  - name: PSQL fully covered order keeps scalar priority over its source key
+    syntax: psql
+    max_time: 1.0
+    setup: *id007
+    sql: "SELECT parent.id, label.label\nFROM trace_limit_parent parent\nLEFT JOIN trace_limit_label\
+      \ label ON label.id = parent.label_id\nORDER BY (\n  SELECT ranked.rank_value\n\
+      \  FROM trace_limit_value ranked\n  WHERE ranked.id = parent.value_id\n  LIMIT\
+      \ 1\n) DESC, parent.id ASC\nLIMIT 1\n"
+    expect: *id014
+  - name: TSQL fully covered order keeps scalar priority over its source key
+    syntax: tsql
+    max_time: 1.0
+    setup: *id011
+    sql: "SELECT TOP 1 parent.id, label.label\nFROM trace_limit_parent parent\nLEFT\
+      \ JOIN trace_limit_label label ON label.id = parent.label_id\nORDER BY (\n  SELECT\
+      \ TOP 1 ranked.rank_value\n  FROM trace_limit_value ranked\n  WHERE ranked.id\
+      \ = parent.value_id\n) DESC, parent.id ASC\n"
+    expect: *id015
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS trace_limit_output"
   - sql: "DROP TABLE IF EXISTS trace_limit_value"
