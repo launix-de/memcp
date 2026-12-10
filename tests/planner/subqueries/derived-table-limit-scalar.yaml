@@ -1744,6 +1744,73 @@ test_cases:
         member_hit: true
         member_miss: false
 
+  - name: MYSQL reduction preserves the limited membership producer
+    syntax: mysql
+    sql: SELECT COUNT(*) AS n,SUM(x.id) AS total FROM (SELECT d.id FROM dtl_window_input
+      d WHERE d.id IN(SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION
+      SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT n.member_id
+      FROM dtl_window_input n WHERE n.id=5) ORDER BY d.id DESC LIMIT 2) x
+    expect:
+      rows: 1
+      data:
+      - n: 2
+        total: 11
+  - name: MYSQL unbounded membership aggregation consumes every match
+    syntax: mysql
+    sql: SELECT COUNT(*) AS n,SUM(d.id) AS total FROM dtl_window_input d WHERE d.id
+      IN(SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT m.id
+      FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT n.member_id FROM dtl_window_input
+      n WHERE n.id=5)
+    expect:
+      rows: 1
+      data:
+      - n: 3
+        total: 13
+  - name: PSQL reduction preserves the limited membership producer
+    syntax: psql
+    sql: SELECT COUNT(*) AS n,SUM(x.id) AS total FROM (SELECT d.id FROM dtl_window_input
+      d WHERE d.id IN(SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION
+      SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT n.member_id
+      FROM dtl_window_input n WHERE n.id=5) ORDER BY d.id DESC LIMIT 2) x
+    expect:
+      rows: 1
+      data:
+      - n: 2
+        total: 11
+  - name: PSQL unbounded membership aggregation consumes every match
+    syntax: psql
+    sql: SELECT COUNT(*) AS n,SUM(d.id) AS total FROM dtl_window_input d WHERE d.id
+      IN(SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT m.id
+      FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT n.member_id FROM dtl_window_input
+      n WHERE n.id=5)
+    expect:
+      rows: 1
+      data:
+      - n: 3
+        total: 13
+  - name: TSQL reduction preserves the limited membership producer
+    syntax: tsql
+    sql: SELECT COUNT(*) AS n,SUM(x.id) AS total FROM (SELECT TOP 2 d.id FROM dtl_window_input
+      d WHERE d.id IN(SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION
+      SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT n.member_id
+      FROM dtl_window_input n WHERE n.id=5) ORDER BY d.id DESC) x
+    expect:
+      rows: 1
+      data:
+      - n: 2
+        total: 11
+  - name: TSQL unbounded membership aggregation consumes every match
+    syntax: tsql
+    sql: SELECT COUNT(*) AS n,SUM(d.id) AS total FROM dtl_window_input d WHERE d.id
+      IN(SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT m.id
+      FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT n.member_id FROM dtl_window_input
+      n WHERE n.id=5)
+    expect:
+      rows: 1
+      data:
+      - n: 3
+        total: 13
+
 
 cleanup:
   - sql: "DROP TABLE IF EXISTS dtl_main"

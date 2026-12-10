@@ -7224,8 +7224,35 @@ carrier reference supplies its complete source, key and predicate recipe. */
 /* A scalar probe carries a complete lowering stage, including compile-session
 handles. Only its carrier, requested aggregate and correlation keys identify
 its value; physical annotations must never rename a persistent aggregate. */
+/* Physical planning handles and their discovery directories are compile-only.
+Actual operator children and every other fact retain their value semantics. */
+(define query_value_recipe_facts (lambda (facts)
+	(filter (coalesceNil facts '()) (lambda (fact)
+		(not (has? (list 'physical_planning_session 'physical_planning_tx
+			'lowering_catalog 'stage_catalog) (car fact)))))))
+
 (define canonical_aggregate_recipe (lambda (expr)
 	(match expr
+		((symbol query-block) schema sources fields condition grouping having ordering limit offset hidden stages facts)
+		(make_query_block schema
+			(canonical_aggregate_recipe sources) (canonical_aggregate_recipe fields)
+			(canonical_aggregate_recipe condition) (canonical_aggregate_recipe grouping)
+			(canonical_aggregate_recipe having) (canonical_aggregate_recipe ordering)
+			(canonical_aggregate_recipe limit) (canonical_aggregate_recipe offset)
+			(canonical_aggregate_recipe hidden) (canonical_aggregate_recipe stages)
+			(canonical_aggregate_recipe (query_value_recipe_facts facts)))
+		((symbol group-stage) id input domain keys aggregates having output ordering limit offset facts)
+		(make_group_stage id (canonical_aggregate_recipe input)
+			(canonical_aggregate_recipe domain) (canonical_aggregate_recipe keys)
+			(canonical_aggregate_recipe aggregates) (canonical_aggregate_recipe having)
+			(canonical_aggregate_recipe output) (canonical_aggregate_recipe ordering)
+			(canonical_aggregate_recipe limit) (canonical_aggregate_recipe offset)
+			(canonical_aggregate_recipe (query_value_recipe_facts facts)))
+		((symbol union-block) mode branches ordering limit offset facts)
+		(make_union_block mode (canonical_aggregate_recipe branches)
+			(canonical_aggregate_recipe ordering) (canonical_aggregate_recipe limit)
+			(canonical_aggregate_recipe offset)
+			(canonical_aggregate_recipe (query_value_recipe_facts facts)))
 		((symbol quote) _datum) expr
 		((quote quote) _datum) expr
 		/* Type/collation annotations are compile-time producer contracts. Their
@@ -8069,8 +8096,8 @@ NULL is UNKNOWN. Keep SQL collation for non-NULL values. */
 			(qb_stages block)
 			(qb_facts block)))
 		(make_group_stage
-			(concat "group:query:" (stable_structural_hash (list
-				(qb_sources block) (qb_where block) keys ags) true))
+			(concat "group:query:" (stable_structural_hash (canonical_aggregate_recipe (list
+				(qb_sources block) (qb_where block) keys ags)) true))
 			input
 			session_keys
 			keys

@@ -1264,6 +1264,30 @@ test_cases:
     - sql: DROP TABLE IF EXISTS fd_pk_child
     - sql: DROP TABLE IF EXISTS fd_pk_parent
 
+  - name: Aggregate identity excludes physical planning context and retains input meaning
+    scm: |
+      (begin
+        (define child (lambda (condition limit)
+          (make_query_block "memcp-tests" (list) (list "id" 7) condition
+            (list) nil (list) limit nil (list) (list) (list))))
+        (define parent (lambda (condition limit)
+          (make_query_block "memcp-tests"
+            (list (list "x" "memcp-tests" (child condition limit) false nil nil))
+            (list "n" (cons (quote aggregate) aggregate_count_descriptor))
+            true (list) nil (list) nil nil (list) (list) (list))))
+        (define stage_id (lambda (block) (gs_id (make_group_stage_for_query_block block (list)))))
+        (define logical (parent true 1))
+        (define physical (physical_node_with_planning_context logical (newsession) nil))
+        (define quoted (list (quote quote) physical))
+        (list
+          (equal? (stage_id logical) (stage_id physical))
+          (not (equal? (stage_id logical) (stage_id (parent false 1))))
+          (not (equal? (stage_id logical) (stage_id (parent true 0))))
+          (expression_equal? (canonical_aggregate_recipe quoted) quoted)))
+    expect:
+      result: [true, true, true, true]
+
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS gs_star_facts"
   - sql: "DROP TABLE IF EXISTS gs_star_d4"
