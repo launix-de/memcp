@@ -1256,6 +1256,54 @@ test_cases:
     sql: *first_event_state_query
     expect: *first_event_state_results
 
+  - expect:
+      result_contains:
+      - '{"window_id": 0, "category": null, "total": 1015}'
+      - '{"window_id": 1, "category": null, "total": 996}'
+      - '{"window_id": 2, "category": null, "total": 995}'
+      - '{"window_id": 3, "category": null, "total": 994}'
+      - '{"window_id": 4, "category": null, "total": 996}'
+      - '{"window_id": 5, "category": null, "total": 995}'
+      - '{"window_id": 6, "category": null, "total": 994}'
+      - '{"window_id": 7, "category": null, "total": 979}'
+      - '{"window_id": 8, "category": null, "total": 0}'
+      - '{"window_id": 9, "category": null, "total": 196}'
+      - '{"window_id": 10, "category": null, "total": 96}'
+      - '{"window_id": 11, "category": null, "total": 100}'
+      - '{"window_id": 12, "category": null, "total": 195}'
+      - '{"window_id": 13, "category": null, "total": 10}'
+      - '{"window_id": 14, "category": null, "total": 16}'
+      - '{"window_id": 15, "category": null, "total": 0}'
+      rows: 16
+    name: First-event cell reads retain cold and repeated interval cost
+    sql: "SELECT w.window_id,p.category,COALESCE((SELECT SUM((SELECT h.quantity\n  FROM\
+      \ ds_conversion_history h WHERE h.entity_id=e.id AND h.coordinate<=w.hi\n  ORDER\
+      \ BY h.coordinate DESC LIMIT 1))\n  FROM ds_entity e\n  WHERE (p.category IS NULL\
+      \ OR e.category=p.category)\n    AND (SELECT h.coordinate FROM ds_conversion_history\
+      \ h WHERE h.entity_id=e.id\n      AND (SELECT k.active FROM ds_kind k WHERE k.name=h.kind\
+      \ LIMIT 1)=1\n      ORDER BY h.coordinate ASC LIMIT 1) BETWEEN w.lo AND w.hi\n\
+      \    AND ((SELECT k.active FROM ds_kind k WHERE k.name=(SELECT h.kind\n      FROM\
+      \ ds_conversion_history h WHERE h.entity_id=e.id AND h.coordinate<=w.lo\n    \
+      \  ORDER BY h.coordinate DESC LIMIT 1) LIMIT 1)=0\n      OR EXISTS(SELECT 1 FROM\
+      \ ds_conversion_history h WHERE h.entity_id=e.id\n        AND h.coordinate BETWEEN\
+      \ w.lo AND w.hi\n        AND (SELECT k.active FROM ds_kind k WHERE k.name=h.kind\
+      \ LIMIT 1)=0 LIMIT 1))\n    AND EXISTS(SELECT 1 FROM ds_conversion_history h WHERE\
+      \ h.entity_id=e.id\n      AND h.coordinate<=w.hi\n      AND (SELECT k.active FROM\
+      \ ds_kind k WHERE k.name=h.kind LIMIT 1)=1 LIMIT 1)),0) AS total\nFROM (SELECT\
+      \ 0 AS window_id,3500 AS lo,4010 AS hi UNION ALL SELECT 1,3000,3499 UNION ALL\
+      \ SELECT 2,2500,2999 UNION ALL SELECT 3,2000,2499 UNION ALL SELECT 4,1500,1999\
+      \ UNION ALL SELECT 5,1000,1499 UNION ALL SELECT 6,500,999 UNION ALL SELECT 7,0,499\
+      \ UNION ALL SELECT 8,0,0 UNION ALL SELECT 9,1000,1100 UNION ALL SELECT 10,50,100\
+      \ UNION ALL SELECT 11,100,150 UNION ALL SELECT 12,3000,3100 UNION ALL SELECT 13,0,15\
+      \ UNION ALL SELECT 14,4000,4010 UNION ALL SELECT 15,10,10) w\nCROSS JOIN (SELECT\
+      \ NULL AS category) p\n"
+    threshold_ms: 20000
+    performance_rows: 4000
+    timing_samples: 3
+    timing_aggregation: total
+    warmup: 0
+    max_regression_pct: 20
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS ds_conversion_history"
   - sql: "DROP TABLE IF EXISTS ds_history"

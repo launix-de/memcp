@@ -94,6 +94,27 @@ setup:
               (cons head tail) (merge (map node collect))
               _ '())))
           (sort (merge_unique (list (collect plan))) (lambda (a b) (< (serialize a) (serialize b)))))))
+  - sql: DROP TABLE IF EXISTS npa_range_rows
+  - sql: DROP TABLE IF EXISTS npa_range_empty
+  - sql: CREATE TABLE npa_range_rows(id INT PRIMARY KEY,bucket INT) ENGINE=memory
+  - sql: CREATE TABLE npa_range_empty(id INT PRIMARY KEY,bucket INT) ENGINE=memory
+  - sql: INSERT INTO npa_range_rows VALUES(1,1),(2,NULL),(3,1),(4,7),(5,NULL),(6,0),(7,0)
+  - scm: "(begin\n (define reader (lambda (relation binding deferred)\n  (begin\n  \
+      \ (define point (if deferred (list (quote error) \"range-point-must-stay-deferred\"\
+      ) binding))\n   (define predicate (car (range_cache_point_terms (list (quote bucket))\
+      \ (list point) (quote equal??))))\n   (define plan (compile_scan_plan (quote scan_order)\
+      \ nil\n    (list (quote table) \"memcp-tests\" false relation false)\n    (list\
+      \ (quote quote) (list \"bucket\" \"id\"))\n    (list (quote lambda) (list (quote\
+      \ bucket) (quote id)) predicate)\n    (list (quote quote) (list \"id\")) (list\
+      \ (quote quote) (list <)) 0 0 99\n    (list (quote quote) (list \"id\" \"bucket\"\
+      ))\n    (list (quote lambda) (list (quote rows) (quote id) (quote bucket))\n \
+      \    (list (quote append) (quote rows) (list (quote list) (quote id) (quote bucket))))\n\
+      \    (list (quote quote) (list)) false))\n   (eval (list (quote lambda) (list\
+      \ binding) plan)))))\n (globalvars \"__range_point_reader\" (reader \"npa_range_rows\"\
+      \ (quote needle) false))\n (globalvars \"__range_point_shadow\" (reader \"npa_range_rows\"\
+      \ (quote bucket) false))\n (globalvars \"__range_point_empty\" (reader \"npa_range_empty\"\
+      \ (quote needle) true))\n true)"
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS grc_cache_dependency"
   - sql: "DROP TABLE IF EXISTS grc_mixed_history"
@@ -101,6 +122,9 @@ cleanup:
 
   - sql: "DROP TABLE IF EXISTS grc_windows"
   - sql: "DROP TABLE IF EXISTS grc_events"
+
+  - sql: DROP TABLE IF EXISTS npa_range_rows
+  - sql: DROP TABLE IF EXISTS npa_range_empty
 
 test_cases:
   - name: "Published cache coordinates keep independent axes in declared order"
@@ -2253,3 +2277,52 @@ test_cases:
         (and (equal? (count (merged)) 1)
           (equal? (merged (serialize '(0 0 0 20 0 0 0 5))) '(0 0 0 20 0 0 0 5))))
     expect: {data: [true]}
+
+  - name: Range point reads every matching row
+    scm: ((globalvars "__range_point_reader") 1)
+    expect:
+      result:
+      - - 1
+        - 1
+      - - 3
+        - 1
+  - name: Range point retains NULL partition
+    scm: ((globalvars "__range_point_reader") nil)
+    expect:
+      result:
+      - - 2
+        - null
+      - - 5
+        - null
+  - name: Range point keeps zero separate from NULL
+    scm: ((globalvars "__range_point_reader") 0)
+    expect:
+      result:
+      - - 6
+        - 0
+      - - 7
+        - 0
+  - name: Range caller name may shadow the filter key
+    scm: ((globalvars "__range_point_shadow") 0)
+    expect:
+      result:
+      - - 6
+        - 0
+      - - 7
+        - 0
+  - name: Range caller NULL survives the shadowed filter key
+    scm: ((globalvars "__range_point_shadow") nil)
+    expect:
+      result:
+      - - 2
+        - null
+      - - 5
+        - null
+  - name: Absent range point stays empty
+    scm: ((globalvars "__range_point_reader") 99)
+    expect:
+      result: []
+  - name: Empty range input does not evaluate a failing point
+    scm: ((globalvars "__range_point_empty") 1)
+    expect:
+      result: []
