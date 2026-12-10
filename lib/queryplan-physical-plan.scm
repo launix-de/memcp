@@ -10336,9 +10336,9 @@ keeps one ON-match bit and the caller's accumulator, including NULL extension. *
 						(or delay_limit_after_join (not allow_membership_recset))))
 					nil
 					(recset_project_join_plan_for_membership_using src membership
-						(if (join_scan_reduce? result_mode) (quote aggregate)
-							(if (or direct_order_limit row_number_membership_consumer)
-								(quote order_limit) (quote filter)))
+						(if (or direct_order_limit row_number_membership_consumer)
+							(quote order_limit)
+							(if (join_scan_reduce? result_mode) (quote aggregate) (quote filter)))
 						(if (and (not (empty_list? current_order_items))
 							(query_limit_active? offset_value limit_value))
 							(probe_limit_work_rows limit_value planning_session) nil)
