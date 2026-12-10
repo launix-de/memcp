@@ -4393,12 +4393,17 @@ an explicit stronger proof before they may authorize a native row mutation. */
 			'(expr _dir) (scan_order_sort_column_for_join_driver sources default_alias driver expr stages condition)
 			_ (neumann_fail "build_queryplan" "malformed ORDER BY item"))))))
 
+/* An operand relation preserves its own ORDER/LIMIT barrier. It cannot
+accept scan-order callbacks from an enclosing query like a native carrier. */
 (define order_items_supported_by_join_driver? (lambda (sources default_alias driver order_items stages condition)
-	(reduce (order_exprs order_items) (lambda (supported expr)
-		(and supported (or
-			(order_expr_belongs_to_source? driver expr)
-			(not (nil? (order_expr_driver_equivalent sources driver expr condition)))
-			(not (nil? (order_expr_unique_lookup_source sources driver default_alias expr stages condition)))))) true)))
+	(and (or (empty_list? order_items)
+		(not (or (query_block? (source_relation driver))
+			(union_block? (source_relation driver)))))
+		(reduce (order_exprs order_items) (lambda (supported expr)
+			(and supported (or
+				(order_expr_belongs_to_source? driver expr)
+				(not (nil? (order_expr_driver_equivalent sources driver expr condition)))
+				(not (nil? (order_expr_unique_lookup_source sources driver default_alias expr stages condition)))))) true))))
 
 (define split_order_items_for_join_driver (lambda (sources default_alias driver order_items stages condition accepted)
 	(match (coalesceNil order_items '())
