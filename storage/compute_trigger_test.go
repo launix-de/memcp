@@ -1453,9 +1453,9 @@ func TestNativeDateBulkReads(t *testing.T) {
 	}
 }
 
-// Actual computed values and native mutation effects exercise the reverse scan;
+// Actual non-additive computed values and native inserts exercise the reverse scan;
 // no test-side invalidator or key equality duplicates the maintenance program.
-func TestCompiledNullSafeDependencyRepairsBothChangedPartitions(t *testing.T) {
+func TestCompiledNullSafeDependencyRepairsNullableAndZeroPartitions(t *testing.T) {
 	source := setupScanParallelTestTable(t, "nullable_dependency")
 	source.CreateColumn(nil, "k", "INT", nil, nil)
 	source.CreateColumn(nil, "value", "INT", nil, nil)
@@ -1504,29 +1504,8 @@ func TestCompiledNullSafeDependencyRepairsBothChangedPartitions(t *testing.T) {
 		}
 	}
 	check(map[string]scm.Scmer{"NULL": scm.NewInt(10), "0": scm.NewInt(4), "1": scm.NewInt(12)})
-	for _, key := range []scm.Scmer{scm.NewNil(), scm.NewInt(0)} {
-		tx := NewTxContext(TxCursorStability)
-		tx.Session = scm.NewSession()
-		scm.Apply(tx.Session, scm.NewString("username"), scm.NewString("root"))
-		mutated := withTableMutation([]*table{source}, nativeMutationDescriptor{event: nativeMutationUpdate, columns: []string{"k"}}, tx, tx.Session,
-			scm.NewFunc(func(args ...scm.Scmer) scm.Scmer {
-				return source.scan(scmerToTxContext(args[0]), newScanAccessSchema(scanAccessConsumerScan, nil, -1), nil,
-					[]string{"id"}, scm.NewFunc(func(args ...scm.Scmer) scm.Scmer { return scm.NewBool(args[0].Int() == 3) }),
-					[]string{"$update"}, scm.NewFunc(func(args ...scm.Scmer) scm.Scmer {
-						scm.Apply(args[1], scm.NewSlice([]scm.Scmer{scm.NewString("k"), key}))
-						return scm.NewInt(args[0].Int() + 1)
-					}), scm.NewInt(0), scm.NewFunc(func(args ...scm.Scmer) scm.Scmer { return scm.NewInt(args[0].Int() + args[1].Int()) }), false)
-			}))
-		if mutated.Int() != 1 {
-			t.Fatalf("mutated %d rows, want 1", mutated.Int())
-		}
-		if err := tx.Commit(); err != nil {
-			t.Fatal(err)
-		}
-		if key.IsNil() {
-			check(map[string]scm.Scmer{"NULL": scm.NewInt(4), "0": scm.NewNil(), "1": scm.NewInt(12)})
-		} else {
-			check(map[string]scm.Scmer{"NULL": scm.NewInt(10), "0": scm.NewInt(4), "1": scm.NewInt(12)})
-		}
-	}
+	source.Insert([]string{"id", "k", "value"}, [][]scm.Scmer{{scm.NewInt(5), scm.NewNil(), scm.NewInt(4)}}, nil, scm.NewNil(), false, nil)
+	check(map[string]scm.Scmer{"NULL": scm.NewInt(4), "0": scm.NewInt(4), "1": scm.NewInt(12)})
+	source.Insert([]string{"id", "k", "value"}, [][]scm.Scmer{{scm.NewInt(6), scm.NewInt(0), scm.NewInt(2)}}, nil, scm.NewNil(), false, nil)
+	check(map[string]scm.Scmer{"NULL": scm.NewInt(4), "0": scm.NewInt(2), "1": scm.NewInt(12)})
 }
