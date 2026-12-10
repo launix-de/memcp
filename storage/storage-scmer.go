@@ -381,6 +381,10 @@ func (s *StorageSCMER) build(i uint32, value scm.Scmer) {
 }
 func (s *StorageSCMER) finish() {
 	s.longSample = nil
+	// No valid row can call a compiled getter in an empty immutable domain.
+	if len(s.values) == 0 {
+		return
+	}
 	s.storageJITFunctions.finish(s)
 }
 

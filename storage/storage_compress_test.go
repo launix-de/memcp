@@ -1138,24 +1138,52 @@ func TestCompressionPreservesBooleanValues(t *testing.T) {
 // Empty immutable columns have no valid scalar row. Their bulk readers must
 // still preserve the caller buffer, including after both writer/read cycles.
 func TestBuildEmptyColumnBulkReadersAndReopen(t *testing.T) {
-	column := buildColumnStorage(0, nil, true, func(func(uint32, scm.Scmer)) {})
-	for generation := 0; generation < 3; generation++ {
-		if column == nil {
-			t.Fatal("empty column lost its persisted reader")
-		}
-		reader := column.GetCachedReader(ReadAuto)
-		for _, stride := range []int{-1, 0, 1, 3} {
-			want := []scm.Scmer{scm.NewString("untouched"), scm.NewInt(9007199254740993), scm.NewNil()}
-			got := append([]scm.Scmer(nil), want...)
-			reader.GetValueRange(0, 0, got, stride)
-			reader.GetValueMulti(nil, got, stride)
-			for i := range want {
-				if !storageValueEqual(got[i], want[i]) {
-					t.Fatalf("generation %d stride %d overwrote empty output slot %d", generation, stride, i)
+	for _, tc := range []struct {
+		name  string
+		build func(*testing.T) ColumnStorage
+	}{
+		{"scalar", func(t *testing.T) ColumnStorage {
+			return buildColumnStorage(0, nil, true, func(func(uint32, scm.Scmer)) {})
+		}},
+		{"packed date", func(t *testing.T) ColumnStorage {
+			return buildNativeDateColumn(0, 0, func(uint32) scm.Scmer {
+				t.Fatal("empty date storage requested a row value")
+				return scm.NewNil()
+			})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			column := tc.build(t)
+			for generation := 0; generation < 3; generation++ {
+				if column == nil {
+					t.Fatal("empty column lost its persisted reader")
 				}
+				// Production loaders finalize a reconstructed storage before use.
+				column.finish()
+				if getter, ok := column.(storageJITValueProvider); !ok || getter.GetJITGetValue() != nil {
+					t.Fatalf("generation %d compiled a scalar getter for no rows", generation)
+				}
+				if getter, ok := column.(storageJITRangeProvider); !ok || getter.GetJITGetValueRange() != nil {
+					t.Fatalf("generation %d compiled a range getter for no rows", generation)
+				}
+				if getter, ok := column.(storageJITMultiProvider); !ok || getter.GetJITGetValueMulti() != nil {
+					t.Fatalf("generation %d compiled a multi getter for no rows", generation)
+				}
+				reader := column.GetCachedReader(ReadAuto)
+				for _, stride := range []int{-1, 0, 1, 3} {
+					want := []scm.Scmer{scm.NewString("untouched"), scm.NewInt(9007199254740993), scm.NewNil()}
+					got := append([]scm.Scmer(nil), want...)
+					reader.GetValueRange(0, 0, got, stride)
+					reader.GetValueMulti(nil, got, stride)
+					for i := range want {
+						if !storageValueEqual(got[i], want[i]) {
+							t.Fatalf("generation %d stride %d overwrote empty output slot %d", generation, stride, i)
+						}
+					}
+				}
+				column = serializeDeserialize(column)
 			}
-		}
-		column = serializeDeserialize(column)
+		})
 	}
 }
 
