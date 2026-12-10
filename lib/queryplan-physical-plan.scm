@@ -12894,7 +12894,20 @@ prepare ownership and missing-handle completion must see those stages too. */
 
 (define physical_node_with_stage_catalog (lambda (node)
 	(if (query_block? node)
-		(query_block_with_full_stage_catalog node)
+		/* Retained relations own a complete query boundary too. Catalog them in
+		the same preparation phase before their leaf consumer selects probes. */
+		(query_block_with_full_stage_catalog
+			(make_query_block
+				(qb_schema node)
+				(map (qb_sources node) (lambda (src)
+					(begin
+						(define relation (source_relation src))
+						(if (or (query_block? relation) (union_block? relation))
+							(source_with_relation src (physical_node_with_stage_catalog relation))
+							src))))
+				(qb_fields node) (qb_where node) (qb_group node) (qb_having node)
+				(qb_order node) (qb_limit node) (qb_offset node) (qb_hidden node)
+				(qb_stages node) (qb_facts node)))
 		(if (union_block? node)
 			(make_union_block
 				(union_mode node)
