@@ -334,12 +334,82 @@ as relational/unsupported; an output field alone is not general scope authority.
 									(and (stage_fixed_lookup_domain? stages stage cardinality_sources default_alias driver_condition)
 										(stage_direct_probe_cost_preferred? stage 1 planning_session))))))))))))
 
-/* Native row mappers execute after the filtering shard lock is released.
-Only the actual projected consumer can admit this overlapping query input;
-the complete D binder and existing aggregate reducer remain its producer. */
+/* Projected scalar callbacks run outside the driver's shard filter lock.
+Independent zero-source blocks and their UNIONs own no storage reader. Keep
+runtime casts, session inputs and UNION multiplicity in their normal owner;
+only certify that these drivers introduce no unresolved relational producer. */
+(define scalar_projection_driver_ready? (lambda (source) (begin
+	(define scalar_block_ready? (lambda (branch)
+		(and (query_block? branch) (empty_list? (qb_sources branch))
+			(empty_list? (qb_stages branch)) (empty_list? (qb_hidden branch))
+			(empty_list? (qb_group branch)) (nil? (qb_having branch))
+			(empty_list? (qb_order branch)) (nil? (qb_limit branch)) (nil? (qb_offset branch))
+			(literal_true? (qb_where branch)) (not (query_block_has_aggregates? branch))
+			(empty_list? (logical_relation_free_column_refs branch))
+			(reduce (extract_assoc (qb_fields branch) (lambda (_name expr) expr))
+				(lambda (plain expr) (and plain (not (expr_contains_window? expr))
+					(empty_list? (expr_probe_stages expr)))) true))))
+	(define relation (source_relation source))
+	(or (source_is_native_table? source) (row_domain_relation? relation)
+		(scalar_block_ready? relation)
+		(and (union_block? relation) (empty_list? (union_order relation))
+			(nil? (union_limit relation)) (nil? (union_offset relation))
+			(reduce (union_branches relation) (lambda (ready branch)
+				(and ready (scalar_block_ready? branch))) true))))))
+
+/* A projected scalar owns its LEFT/empty-input result independently of a
+bound-domain factory spelling. Bind the complete D in proof data, then let the
+existing consumer admission select residual native FIRST dependencies. Closed
+children retain their ordinary relational preparation. The emitted plan
+uses that same binding owner; no unbound producer preparation is authorized. */
+(define scalar_aggregate_projection_dependencies_safe? (lambda (stages block src stage probe_sources)
+	(if (not (and (query_block? block) (group_stage? stage) (query_block? (gs_input stage)))) false
+		(begin
+			(define input (gs_input stage))
+			(define bases (filter (qb_sources input) source_is_native_table?))
+			(define children (filter (qb_sources input) (lambda (source) (not (source_is_native_table? source)))))
+			(and
+				(scalar_aggregate_projection_source_preserves_rows? stages block src)
+				(single_source? bases) (not (source_outer? (car bases)))
+				(not (empty_list? children)) (reduce children (lambda (ok source) (and ok (source_is_stage_output? source))) true)
+				(empty_list? (qb_fields input)) (empty_list? (qb_hidden input))
+				(empty_list? (qb_group input)) (nil? (qb_having input))
+				(empty_list? (qb_order input)) (nil? (qb_limit input)) (nil? (qb_offset input))
+				(empty_list? (qb_stages input))
+				(not (scalar_probe_source_has_dependent? stages src (qb_sources block)))
+				(scalar_probe_bindings_supported? stage) (scalar_probe_bindings_complete? stage probe_sources)
+				(reduce probe_sources (lambda (ok source) (and ok (scalar_projection_driver_ready? source))) true)
+				(reduce (gs_aggregates stage) (lambda (ok aggregate)
+					(and ok (scalar_aggregate_probe_aggregate_safe? aggregate))) true)
+				(reduce children (lambda (ok source) (begin
+					(define child (source_stage_output_stage stages source))
+					(and ok (group_stage? child) (source_is_native_table? (gs_input child))
+						(scalar_first_probe_contract? child) (equal? (count (gs_aggregates child)) 1)
+						(begin
+							(define parts (scalar_first_probe_parts (car (gs_aggregates child))))
+							(define roots (merge (list (list (car parts) (nth parts 3)
+								(qassoc_get (gs_facts child) 'condition true)) (nth parts 1) (gs_keys child))))
+							(reduce roots (lambda (closed expr) (and closed (empty_list? (expr_probe_stages expr)))) true))))) true)
+				(begin
+					(define lookup (qassoc_get (gs_facts stage) 'lookup-keys '()))
+					(define parameters (scoped_program_parameters (gs_id stage) lookup))
+					(define bind (scalar_query_probe_param_projector (scalar_query_probe_param_index lookup
+						(qassoc_get (gs_facts stage) 'btw2025_lookup_keys lookup) parameters)))
+					(define catalog (lowering_catalog_rebind stages (map (lowering_catalog_stages stages) bind)))
+					(define input (gs_input (bind stage)))
+					(define admitted (caller_bound_probe_sources_for_block catalog input
+						(lowering_catalog_planning_session catalog)))
+					(reduce children (lambda (ok source) (begin
+						(define child (source_stage_output_stage catalog source))
+						(and ok (stage_probe_dependencies_resolve_in_catalog? catalog child)
+							(or (scalar_probe_input_closed? child)
+								(contains? (source_aliases admitted) (source_alias source)))))) true)))))))
+
+
+
 
 (define scalar_aggregate_projection_overlap_safe? (lambda (stages block src stage probe_sources)
-	(if (not (query_block? block)) false
+	(or (if (not (query_block? block)) false
 		(begin
 			(define input (gs_input stage))
 			(if (not (query_block? input)) false
@@ -394,7 +464,8 @@ the complete D binder and existing aggregate reducer remain its producer. */
 						marker instead of its exported alias. It still owns a callback. */
 						(not (reduce (merge_unique (map blocked expr_probe_stages))
 							(lambda (used candidate) (or used (and (group_stage? candidate)
-								(expression_equal? (gs_id candidate) (gs_id stage))))) false)))))))))
+								(expression_equal? (gs_id candidate) (gs_id stage))))) false)))))))
+		(scalar_aggregate_projection_dependencies_safe? stages block src stage probe_sources))))
 
 (define scalar_aggregate_probe_output_source_for_block? (lambda (stages sources default_alias limit_value src planning_session block)
 	(if (and (stage_output_relation? (source_relation src))

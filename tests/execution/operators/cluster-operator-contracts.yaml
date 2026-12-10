@@ -2232,3 +2232,100 @@ test_cases:
     data: []
     cluster:
       min_remote_shards: 1
+
+- name: sql projected overlap keeps complete caller domain after delegation
+  syntax: sql
+  sql: SELECT p.id,d.x,(SELECT SUM((SELECT h.id FROM big_items h WHERE h.id=e.id AND h.id<=d.x ORDER BY h.id DESC
+    LIMIT 1)) FROM big_items e WHERE e.id=p.id AND COALESCE((SELECT h.id FROM big_items h WHERE h.id=e.id ORDER
+    BY h.id DESC LIMIT 1),d.x)>=d.x) AS total FROM big_items p CROSS JOIN (SELECT CAST(NULL AS SIGNED) AS x UNION
+    ALL SELECT 245000 UNION ALL SELECT 245001) d WHERE p.id IN(245000,245001) ORDER BY CASE WHEN d.x IS NULL THEN
+    0 ELSE 1 END,d.x,p.id
+  max_time: 5
+  critical: true
+  expect:
+    rows: 6
+    data:
+    - id: 245000
+      x: null
+      total: null
+    - id: 245001
+      x: null
+      total: null
+    - id: 245000
+      x: 245000
+      total: 245000
+    - id: 245001
+      x: 245000
+      total: null
+    - id: 245000
+      x: 245001
+      total: null
+    - id: 245001
+      x: 245001
+      total: 245001
+    cluster:
+      min_remote_shards: 1
+- name: psql projected overlap keeps complete caller domain after delegation
+  syntax: psql
+  sql: SELECT p.id,d.x,(SELECT SUM((SELECT h.id FROM big_items h WHERE h.id=e.id AND h.id<=d.x ORDER BY h.id DESC
+    LIMIT 1)) FROM big_items e WHERE e.id=p.id AND COALESCE((SELECT h.id FROM big_items h WHERE h.id=e.id ORDER
+    BY h.id DESC LIMIT 1),d.x)>=d.x) AS total FROM big_items p CROSS JOIN (SELECT CAST(NULL AS INTEGER) AS x UNION
+    ALL SELECT 245000 UNION ALL SELECT 245001) d WHERE p.id IN(245000,245001) ORDER BY CASE WHEN d.x IS NULL THEN
+    0 ELSE 1 END,d.x,p.id
+  max_time: 5
+  critical: true
+  expect:
+    rows: 6
+    data:
+    - id: 245000
+      x: null
+      total: null
+    - id: 245001
+      x: null
+      total: null
+    - id: 245000
+      x: 245000
+      total: 245000
+    - id: 245001
+      x: 245000
+      total: null
+    - id: 245000
+      x: 245001
+      total: null
+    - id: 245001
+      x: 245001
+      total: 245001
+    cluster:
+      min_remote_shards: 1
+- name: tsql projected overlap keeps complete caller domain after delegation
+  syntax: tsql
+  sql: SELECT p.id,d.x,(SELECT SUM((SELECT TOP 1 h.id FROM big_items h WHERE h.id=e.id AND h.id<=d.x ORDER BY h.id
+    DESC)) FROM big_items e WHERE e.id=p.id AND COALESCE((SELECT TOP 1 h.id FROM big_items h WHERE h.id=e.id ORDER
+    BY h.id DESC),d.x)>=d.x) AS total FROM big_items p CROSS JOIN (SELECT CAST(NULL AS INT) AS x UNION ALL SELECT
+    245000 UNION ALL SELECT 245001) d WHERE p.id IN(245000,245001) ORDER BY CASE WHEN d.x IS NULL THEN 0 ELSE 1
+    END,d.x,p.id
+  max_time: 5
+  critical: true
+  expect:
+    rows: 6
+    data:
+    - id: 245000
+      x: null
+      total: null
+    - id: 245001
+      x: null
+      total: null
+    - id: 245000
+      x: 245000
+      total: 245000
+    - id: 245001
+      x: 245000
+      total: null
+    - id: 245000
+      x: 245001
+      total: null
+    - id: 245001
+      x: 245001
+      total: 245001
+    cluster:
+      min_remote_shards: 1

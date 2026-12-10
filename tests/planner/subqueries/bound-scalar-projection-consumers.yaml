@@ -10,6 +10,21 @@ setup:
 - sql: CREATE TABLE bspa_rows (id INT PRIMARY KEY, val INT, cut INT)
 - sql: INSERT INTO bspa_users VALUES (1),(2)
 - sql: INSERT INTO bspa_rows VALUES (1,100,2),(2,200,NULL),(3,300,2)
+- syntax: sql
+  sql: DROP TABLE IF EXISTS projection_snapshot_history
+- syntax: sql
+  sql: DROP TABLE IF EXISTS projection_snapshot_entity
+- syntax: sql
+  sql: CREATE TABLE projection_snapshot_entity(id INT PRIMARY KEY,category INT) ENGINE=memory
+- syntax: sql
+  sql: CREATE TABLE projection_snapshot_history(id INT PRIMARY KEY,entity_id INT,coordinate INT,quantity
+    INT,end_value INT,UNIQUE KEY entity_coordinate(entity_id,coordinate)) ENGINE=memory
+- syntax: sql
+  sql: INSERT INTO projection_snapshot_entity VALUES(1,0),(2,0),(3,1),(4,NULL),(5,0),(6,2),(7,1)
+- syntax: sql
+  sql: INSERT INTO projection_snapshot_history VALUES(1,1,0,10,NULL),(2,1,15,12,NULL),(3,2,0,NULL,25),(4,3,0,30,5),(5,5,0,50,NULL),(6,6,0,60,NULL),(7,4,0,40,NULL)
+- scm: (begin (rebuild (table "memcp-tests" false "projection_snapshot_entity" false nil)) (rebuild (table
+    "memcp-tests" false "projection_snapshot_history" false nil)) true)
 test_cases:
 - name: sql projected same-table SUM retains its complete domain beside MAX
   syntax: sql
@@ -441,6 +456,1089 @@ test_cases:
     - true
     - true
     - true
+- name: sql projected snapshot SUM keeps NULL and duplicate caller bindings
+  syntax: sql
+  sql: "SELECT p.id,d.x,(SELECT SUM((SELECT p.quantity FROM projection_snapshot_history p WHERE p.entity_id=e.id\
+    \ AND p.coordinate<=d.x ORDER BY p.coordinate DESC LIMIT 1)) FROM projection_snapshot_entity e\n WHERE\
+    \ e.category=p.category AND COALESCE((SELECT p.end_value FROM projection_snapshot_history p WHERE\
+    \ p.entity_id=e.id AND p.coordinate<=60 ORDER BY p.coordinate DESC LIMIT 1),d.x)>=d.x) AS total\n\
+    FROM projection_snapshot_entity p CROSS JOIN\n (SELECT CAST(NULL AS SIGNED) AS x UNION ALL SELECT\
+    \ 0 UNION ALL SELECT 10 UNION ALL SELECT 20) d\nWHERE p.id<=4 ORDER BY CASE WHEN d.x IS NULL THEN\
+    \ 0 ELSE 1 END,d.x,p.id"
+  max_time: 5
+  critical: true
+  expect:
+    rows: 16
+    data:
+    - id: 1
+      x: null
+      total: null
+    - id: 2
+      x: null
+      total: null
+    - id: 3
+      x: null
+      total: null
+    - id: 4
+      x: null
+      total: null
+    - id: 1
+      x: 0
+      total: 60
+    - id: 2
+      x: 0
+      total: 60
+    - id: 3
+      x: 0
+      total: 30
+    - id: 4
+      x: 0
+      total: null
+    - id: 1
+      x: 10
+      total: 60
+    - id: 2
+      x: 10
+      total: 60
+    - id: 3
+      x: 10
+      total: null
+    - id: 4
+      x: 10
+      total: null
+    - id: 1
+      x: 20
+      total: 62
+    - id: 2
+      x: 20
+      total: 62
+    - id: 3
+      x: 20
+      total: null
+    - id: 4
+      x: 20
+      total: null
+- name: sql projected snapshot COUNT all keeps NULL and duplicate caller bindings
+  syntax: sql
+  sql: "SELECT p.id,d.x,(SELECT COUNT(*) FROM projection_snapshot_entity e\n WHERE e.category=p.category\
+    \ AND COALESCE((SELECT p.end_value FROM projection_snapshot_history p WHERE p.entity_id=e.id AND p.coordinate<=60\
+    \ ORDER BY p.coordinate DESC LIMIT 1),d.x)>=d.x) AS n\nFROM projection_snapshot_entity p CROSS JOIN\n\
+    \ (SELECT CAST(NULL AS SIGNED) AS x UNION ALL SELECT 0 UNION ALL SELECT 10 UNION ALL SELECT 20) d\n\
+    WHERE p.id<=4 ORDER BY CASE WHEN d.x IS NULL THEN 0 ELSE 1 END,d.x,p.id"
+  max_time: 5
+  critical: true
+  expect:
+    rows: 16
+    data:
+    - id: 1
+      x: null
+      n: 0
+    - id: 2
+      x: null
+      n: 0
+    - id: 3
+      x: null
+      n: 0
+    - id: 4
+      x: null
+      n: 0
+    - id: 1
+      x: 0
+      n: 3
+    - id: 2
+      x: 0
+      n: 3
+    - id: 3
+      x: 0
+      n: 2
+    - id: 4
+      x: 0
+      n: 0
+    - id: 1
+      x: 10
+      n: 3
+    - id: 2
+      x: 10
+      n: 3
+    - id: 3
+      x: 10
+      n: 1
+    - id: 4
+      x: 10
+      n: 0
+    - id: 1
+      x: 20
+      n: 3
+    - id: 2
+      x: 20
+      n: 3
+    - id: 3
+      x: 20
+      n: 1
+    - id: 4
+      x: 20
+      n: 0
+- name: sql projected snapshot COUNT nullable keeps NULL and duplicate caller bindings
+  syntax: sql
+  sql: "SELECT p.id,d.x,(SELECT COUNT((SELECT p.quantity FROM projection_snapshot_history p WHERE p.entity_id=e.id\
+    \ AND p.coordinate<=d.x ORDER BY p.coordinate DESC LIMIT 1)) FROM projection_snapshot_entity e\n WHERE\
+    \ e.category=p.category AND COALESCE((SELECT p.end_value FROM projection_snapshot_history p WHERE\
+    \ p.entity_id=e.id AND p.coordinate<=60 ORDER BY p.coordinate DESC LIMIT 1),d.x)>=d.x) AS n\nFROM\
+    \ projection_snapshot_entity p CROSS JOIN\n (SELECT CAST(NULL AS SIGNED) AS x UNION ALL SELECT 0 UNION\
+    \ ALL SELECT 10 UNION ALL SELECT 20) d\nWHERE p.id<=4 ORDER BY CASE WHEN d.x IS NULL THEN 0 ELSE 1\
+    \ END,d.x,p.id"
+  max_time: 5
+  critical: true
+  expect:
+    rows: 16
+    data:
+    - id: 1
+      x: null
+      n: 0
+    - id: 2
+      x: null
+      n: 0
+    - id: 3
+      x: null
+      n: 0
+    - id: 4
+      x: null
+      n: 0
+    - id: 1
+      x: 0
+      n: 2
+    - id: 2
+      x: 0
+      n: 2
+    - id: 3
+      x: 0
+      n: 1
+    - id: 4
+      x: 0
+      n: 0
+    - id: 1
+      x: 10
+      n: 2
+    - id: 2
+      x: 10
+      n: 2
+    - id: 3
+      x: 10
+      n: 0
+    - id: 4
+      x: 10
+      n: 0
+    - id: 1
+      x: 20
+      n: 2
+    - id: 2
+      x: 20
+      n: 2
+    - id: 3
+      x: 20
+      n: 0
+    - id: 4
+      x: 20
+      n: 0
+- name: psql projected snapshot SUM keeps NULL and duplicate caller bindings
+  syntax: psql
+  sql: "SELECT p.id,d.x,(SELECT SUM((SELECT p.quantity FROM projection_snapshot_history p WHERE p.entity_id=e.id\
+    \ AND p.coordinate<=d.x ORDER BY p.coordinate DESC LIMIT 1)) FROM projection_snapshot_entity e\n WHERE\
+    \ e.category=p.category AND COALESCE((SELECT p.end_value FROM projection_snapshot_history p WHERE\
+    \ p.entity_id=e.id AND p.coordinate<=60 ORDER BY p.coordinate DESC LIMIT 1),d.x)>=d.x) AS total\n\
+    FROM projection_snapshot_entity p CROSS JOIN\n (SELECT CAST(NULL AS INTEGER) AS x UNION ALL SELECT\
+    \ 0 UNION ALL SELECT 10 UNION ALL SELECT 20) d\nWHERE p.id<=4 ORDER BY CASE WHEN d.x IS NULL THEN\
+    \ 0 ELSE 1 END,d.x,p.id"
+  max_time: 5
+  critical: true
+  expect:
+    rows: 16
+    data:
+    - id: 1
+      x: null
+      total: null
+    - id: 2
+      x: null
+      total: null
+    - id: 3
+      x: null
+      total: null
+    - id: 4
+      x: null
+      total: null
+    - id: 1
+      x: 0
+      total: 60
+    - id: 2
+      x: 0
+      total: 60
+    - id: 3
+      x: 0
+      total: 30
+    - id: 4
+      x: 0
+      total: null
+    - id: 1
+      x: 10
+      total: 60
+    - id: 2
+      x: 10
+      total: 60
+    - id: 3
+      x: 10
+      total: null
+    - id: 4
+      x: 10
+      total: null
+    - id: 1
+      x: 20
+      total: 62
+    - id: 2
+      x: 20
+      total: 62
+    - id: 3
+      x: 20
+      total: null
+    - id: 4
+      x: 20
+      total: null
+- name: psql projected snapshot COUNT all keeps NULL and duplicate caller bindings
+  syntax: psql
+  sql: "SELECT p.id,d.x,(SELECT COUNT(*) FROM projection_snapshot_entity e\n WHERE e.category=p.category\
+    \ AND COALESCE((SELECT p.end_value FROM projection_snapshot_history p WHERE p.entity_id=e.id AND p.coordinate<=60\
+    \ ORDER BY p.coordinate DESC LIMIT 1),d.x)>=d.x) AS n\nFROM projection_snapshot_entity p CROSS JOIN\n\
+    \ (SELECT CAST(NULL AS INTEGER) AS x UNION ALL SELECT 0 UNION ALL SELECT 10 UNION ALL SELECT 20) d\n\
+    WHERE p.id<=4 ORDER BY CASE WHEN d.x IS NULL THEN 0 ELSE 1 END,d.x,p.id"
+  max_time: 5
+  critical: true
+  expect:
+    rows: 16
+    data:
+    - id: 1
+      x: null
+      n: 0
+    - id: 2
+      x: null
+      n: 0
+    - id: 3
+      x: null
+      n: 0
+    - id: 4
+      x: null
+      n: 0
+    - id: 1
+      x: 0
+      n: 3
+    - id: 2
+      x: 0
+      n: 3
+    - id: 3
+      x: 0
+      n: 2
+    - id: 4
+      x: 0
+      n: 0
+    - id: 1
+      x: 10
+      n: 3
+    - id: 2
+      x: 10
+      n: 3
+    - id: 3
+      x: 10
+      n: 1
+    - id: 4
+      x: 10
+      n: 0
+    - id: 1
+      x: 20
+      n: 3
+    - id: 2
+      x: 20
+      n: 3
+    - id: 3
+      x: 20
+      n: 1
+    - id: 4
+      x: 20
+      n: 0
+- name: psql projected snapshot COUNT nullable keeps NULL and duplicate caller bindings
+  syntax: psql
+  sql: "SELECT p.id,d.x,(SELECT COUNT((SELECT p.quantity FROM projection_snapshot_history p WHERE p.entity_id=e.id\
+    \ AND p.coordinate<=d.x ORDER BY p.coordinate DESC LIMIT 1)) FROM projection_snapshot_entity e\n WHERE\
+    \ e.category=p.category AND COALESCE((SELECT p.end_value FROM projection_snapshot_history p WHERE\
+    \ p.entity_id=e.id AND p.coordinate<=60 ORDER BY p.coordinate DESC LIMIT 1),d.x)>=d.x) AS n\nFROM\
+    \ projection_snapshot_entity p CROSS JOIN\n (SELECT CAST(NULL AS INTEGER) AS x UNION ALL SELECT 0\
+    \ UNION ALL SELECT 10 UNION ALL SELECT 20) d\nWHERE p.id<=4 ORDER BY CASE WHEN d.x IS NULL THEN 0\
+    \ ELSE 1 END,d.x,p.id"
+  max_time: 5
+  critical: true
+  expect:
+    rows: 16
+    data:
+    - id: 1
+      x: null
+      n: 0
+    - id: 2
+      x: null
+      n: 0
+    - id: 3
+      x: null
+      n: 0
+    - id: 4
+      x: null
+      n: 0
+    - id: 1
+      x: 0
+      n: 2
+    - id: 2
+      x: 0
+      n: 2
+    - id: 3
+      x: 0
+      n: 1
+    - id: 4
+      x: 0
+      n: 0
+    - id: 1
+      x: 10
+      n: 2
+    - id: 2
+      x: 10
+      n: 2
+    - id: 3
+      x: 10
+      n: 0
+    - id: 4
+      x: 10
+      n: 0
+    - id: 1
+      x: 20
+      n: 2
+    - id: 2
+      x: 20
+      n: 2
+    - id: 3
+      x: 20
+      n: 0
+    - id: 4
+      x: 20
+      n: 0
+- name: tsql projected snapshot SUM keeps NULL and duplicate caller bindings
+  syntax: tsql
+  sql: "SELECT p.id,d.x,(SELECT SUM((SELECT TOP (1) p.quantity FROM projection_snapshot_history p WHERE\
+    \ p.entity_id=e.id AND p.coordinate<=d.x ORDER BY p.coordinate DESC)) FROM projection_snapshot_entity\
+    \ e\n WHERE e.category=p.category AND COALESCE((SELECT TOP (1) p.end_value FROM projection_snapshot_history\
+    \ p WHERE p.entity_id=e.id AND p.coordinate<=60 ORDER BY p.coordinate DESC),d.x)>=d.x) AS total\n\
+    FROM projection_snapshot_entity p CROSS JOIN\n (SELECT CAST(NULL AS INT) AS x UNION ALL SELECT 0 UNION\
+    \ ALL SELECT 10 UNION ALL SELECT 20) d\nWHERE p.id<=4 ORDER BY CASE WHEN d.x IS NULL THEN 0 ELSE 1\
+    \ END,d.x,p.id"
+  max_time: 5
+  critical: true
+  expect:
+    rows: 16
+    data:
+    - id: 1
+      x: null
+      total: null
+    - id: 2
+      x: null
+      total: null
+    - id: 3
+      x: null
+      total: null
+    - id: 4
+      x: null
+      total: null
+    - id: 1
+      x: 0
+      total: 60
+    - id: 2
+      x: 0
+      total: 60
+    - id: 3
+      x: 0
+      total: 30
+    - id: 4
+      x: 0
+      total: null
+    - id: 1
+      x: 10
+      total: 60
+    - id: 2
+      x: 10
+      total: 60
+    - id: 3
+      x: 10
+      total: null
+    - id: 4
+      x: 10
+      total: null
+    - id: 1
+      x: 20
+      total: 62
+    - id: 2
+      x: 20
+      total: 62
+    - id: 3
+      x: 20
+      total: null
+    - id: 4
+      x: 20
+      total: null
+- name: tsql projected snapshot COUNT all keeps NULL and duplicate caller bindings
+  syntax: tsql
+  sql: "SELECT p.id,d.x,(SELECT COUNT(*) FROM projection_snapshot_entity e\n WHERE e.category=p.category\
+    \ AND COALESCE((SELECT TOP (1) p.end_value FROM projection_snapshot_history p WHERE p.entity_id=e.id\
+    \ AND p.coordinate<=60 ORDER BY p.coordinate DESC),d.x)>=d.x) AS n\nFROM projection_snapshot_entity\
+    \ p CROSS JOIN\n (SELECT CAST(NULL AS INT) AS x UNION ALL SELECT 0 UNION ALL SELECT 10 UNION ALL SELECT\
+    \ 20) d\nWHERE p.id<=4 ORDER BY CASE WHEN d.x IS NULL THEN 0 ELSE 1 END,d.x,p.id"
+  max_time: 5
+  critical: true
+  expect:
+    rows: 16
+    data:
+    - id: 1
+      x: null
+      n: 0
+    - id: 2
+      x: null
+      n: 0
+    - id: 3
+      x: null
+      n: 0
+    - id: 4
+      x: null
+      n: 0
+    - id: 1
+      x: 0
+      n: 3
+    - id: 2
+      x: 0
+      n: 3
+    - id: 3
+      x: 0
+      n: 2
+    - id: 4
+      x: 0
+      n: 0
+    - id: 1
+      x: 10
+      n: 3
+    - id: 2
+      x: 10
+      n: 3
+    - id: 3
+      x: 10
+      n: 1
+    - id: 4
+      x: 10
+      n: 0
+    - id: 1
+      x: 20
+      n: 3
+    - id: 2
+      x: 20
+      n: 3
+    - id: 3
+      x: 20
+      n: 1
+    - id: 4
+      x: 20
+      n: 0
+- name: tsql projected snapshot COUNT nullable keeps NULL and duplicate caller bindings
+  syntax: tsql
+  sql: "SELECT p.id,d.x,(SELECT COUNT((SELECT TOP (1) p.quantity FROM projection_snapshot_history p WHERE\
+    \ p.entity_id=e.id AND p.coordinate<=d.x ORDER BY p.coordinate DESC)) FROM projection_snapshot_entity\
+    \ e\n WHERE e.category=p.category AND COALESCE((SELECT TOP (1) p.end_value FROM projection_snapshot_history\
+    \ p WHERE p.entity_id=e.id AND p.coordinate<=60 ORDER BY p.coordinate DESC),d.x)>=d.x) AS n\nFROM\
+    \ projection_snapshot_entity p CROSS JOIN\n (SELECT CAST(NULL AS INT) AS x UNION ALL SELECT 0 UNION\
+    \ ALL SELECT 10 UNION ALL SELECT 20) d\nWHERE p.id<=4 ORDER BY CASE WHEN d.x IS NULL THEN 0 ELSE 1\
+    \ END,d.x,p.id"
+  max_time: 5
+  critical: true
+  expect:
+    rows: 16
+    data:
+    - id: 1
+      x: null
+      n: 0
+    - id: 2
+      x: null
+      n: 0
+    - id: 3
+      x: null
+      n: 0
+    - id: 4
+      x: null
+      n: 0
+    - id: 1
+      x: 0
+      n: 2
+    - id: 2
+      x: 0
+      n: 2
+    - id: 3
+      x: 0
+      n: 1
+    - id: 4
+      x: 0
+      n: 0
+    - id: 1
+      x: 10
+      n: 2
+    - id: 2
+      x: 10
+      n: 2
+    - id: 3
+      x: 10
+      n: 0
+    - id: 4
+      x: 10
+      n: 0
+    - id: 1
+      x: 20
+      n: 2
+    - id: 2
+      x: 20
+      n: 2
+    - id: 3
+      x: 20
+      n: 0
+    - id: 4
+      x: 20
+      n: 0
+- name: sql projected snapshot values refresh after source mutations
+  syntax: sql
+  sql: "SELECT p.id,d.x,(SELECT SUM((SELECT p.quantity FROM projection_snapshot_history p WHERE p.entity_id=e.id\
+    \ AND p.coordinate<=d.x ORDER BY p.coordinate DESC LIMIT 1)) FROM projection_snapshot_entity e\n WHERE\
+    \ e.category=p.category AND COALESCE((SELECT p.end_value FROM projection_snapshot_history p WHERE\
+    \ p.entity_id=e.id AND p.coordinate<=60 ORDER BY p.coordinate DESC LIMIT 1),d.x)>=d.x) AS total\n\
+    FROM projection_snapshot_entity p CROSS JOIN\n (SELECT CAST(NULL AS SIGNED) AS x UNION ALL SELECT\
+    \ 0 UNION ALL SELECT 10 UNION ALL SELECT 20) d\nWHERE p.id<=4 ORDER BY CASE WHEN d.x IS NULL THEN\
+    \ 0 ELSE 1 END,d.x,p.id"
+  max_time: 5
+  critical: true
+  expect:
+    rows: 16
+    data:
+    - id: 1
+      x: null
+      total: null
+    - id: 2
+      x: null
+      total: null
+    - id: 3
+      x: null
+      total: null
+    - id: 4
+      x: null
+      total: null
+    - id: 1
+      x: 0
+      total: 144
+    - id: 2
+      x: 0
+      total: 144
+    - id: 3
+      x: 0
+      total: 30
+    - id: 4
+      x: 0
+      total: null
+    - id: 1
+      x: 10
+      total: 144
+    - id: 2
+      x: 10
+      total: 144
+    - id: 3
+      x: 10
+      total: 30
+    - id: 4
+      x: 10
+      total: null
+    - id: 1
+      x: 20
+      total: 66
+    - id: 2
+      x: 20
+      total: 66
+    - id: 3
+      x: 20
+      total: 30
+    - id: 4
+      x: 20
+      total: null
+  setup:
+  - syntax: sql
+    sql: UPDATE projection_snapshot_history SET quantity=90 WHERE id=1
+  - syntax: sql
+    sql: UPDATE projection_snapshot_history SET quantity=4 WHERE id=3
+  - syntax: sql
+    sql: UPDATE projection_snapshot_history SET end_value=30 WHERE id=4
+  cleanup:
+  - syntax: sql
+    sql: UPDATE projection_snapshot_history SET quantity=10 WHERE id=1
+  - syntax: sql
+    sql: UPDATE projection_snapshot_history SET quantity=NULL WHERE id=3
+  - syntax: sql
+    sql: UPDATE projection_snapshot_history SET end_value=5 WHERE id=4
+- name: psql projected snapshot values refresh after source mutations
+  syntax: psql
+  sql: "SELECT p.id,d.x,(SELECT SUM((SELECT p.quantity FROM projection_snapshot_history p WHERE p.entity_id=e.id\
+    \ AND p.coordinate<=d.x ORDER BY p.coordinate DESC LIMIT 1)) FROM projection_snapshot_entity e\n WHERE\
+    \ e.category=p.category AND COALESCE((SELECT p.end_value FROM projection_snapshot_history p WHERE\
+    \ p.entity_id=e.id AND p.coordinate<=60 ORDER BY p.coordinate DESC LIMIT 1),d.x)>=d.x) AS total\n\
+    FROM projection_snapshot_entity p CROSS JOIN\n (SELECT CAST(NULL AS INTEGER) AS x UNION ALL SELECT\
+    \ 0 UNION ALL SELECT 10 UNION ALL SELECT 20) d\nWHERE p.id<=4 ORDER BY CASE WHEN d.x IS NULL THEN\
+    \ 0 ELSE 1 END,d.x,p.id"
+  max_time: 5
+  critical: true
+  expect:
+    rows: 16
+    data:
+    - id: 1
+      x: null
+      total: null
+    - id: 2
+      x: null
+      total: null
+    - id: 3
+      x: null
+      total: null
+    - id: 4
+      x: null
+      total: null
+    - id: 1
+      x: 0
+      total: 144
+    - id: 2
+      x: 0
+      total: 144
+    - id: 3
+      x: 0
+      total: 30
+    - id: 4
+      x: 0
+      total: null
+    - id: 1
+      x: 10
+      total: 144
+    - id: 2
+      x: 10
+      total: 144
+    - id: 3
+      x: 10
+      total: 30
+    - id: 4
+      x: 10
+      total: null
+    - id: 1
+      x: 20
+      total: 66
+    - id: 2
+      x: 20
+      total: 66
+    - id: 3
+      x: 20
+      total: 30
+    - id: 4
+      x: 20
+      total: null
+  setup:
+  - syntax: sql
+    sql: UPDATE projection_snapshot_history SET quantity=90 WHERE id=1
+  - syntax: sql
+    sql: UPDATE projection_snapshot_history SET quantity=4 WHERE id=3
+  - syntax: sql
+    sql: UPDATE projection_snapshot_history SET end_value=30 WHERE id=4
+  cleanup:
+  - syntax: sql
+    sql: UPDATE projection_snapshot_history SET quantity=10 WHERE id=1
+  - syntax: sql
+    sql: UPDATE projection_snapshot_history SET quantity=NULL WHERE id=3
+  - syntax: sql
+    sql: UPDATE projection_snapshot_history SET end_value=5 WHERE id=4
+- name: tsql projected snapshot values refresh after source mutations
+  syntax: tsql
+  sql: "SELECT p.id,d.x,(SELECT SUM((SELECT TOP (1) p.quantity FROM projection_snapshot_history p WHERE\
+    \ p.entity_id=e.id AND p.coordinate<=d.x ORDER BY p.coordinate DESC)) FROM projection_snapshot_entity\
+    \ e\n WHERE e.category=p.category AND COALESCE((SELECT TOP (1) p.end_value FROM projection_snapshot_history\
+    \ p WHERE p.entity_id=e.id AND p.coordinate<=60 ORDER BY p.coordinate DESC),d.x)>=d.x) AS total\n\
+    FROM projection_snapshot_entity p CROSS JOIN\n (SELECT CAST(NULL AS INT) AS x UNION ALL SELECT 0 UNION\
+    \ ALL SELECT 10 UNION ALL SELECT 20) d\nWHERE p.id<=4 ORDER BY CASE WHEN d.x IS NULL THEN 0 ELSE 1\
+    \ END,d.x,p.id"
+  max_time: 5
+  critical: true
+  expect:
+    rows: 16
+    data:
+    - id: 1
+      x: null
+      total: null
+    - id: 2
+      x: null
+      total: null
+    - id: 3
+      x: null
+      total: null
+    - id: 4
+      x: null
+      total: null
+    - id: 1
+      x: 0
+      total: 144
+    - id: 2
+      x: 0
+      total: 144
+    - id: 3
+      x: 0
+      total: 30
+    - id: 4
+      x: 0
+      total: null
+    - id: 1
+      x: 10
+      total: 144
+    - id: 2
+      x: 10
+      total: 144
+    - id: 3
+      x: 10
+      total: 30
+    - id: 4
+      x: 10
+      total: null
+    - id: 1
+      x: 20
+      total: 66
+    - id: 2
+      x: 20
+      total: 66
+    - id: 3
+      x: 20
+      total: 30
+    - id: 4
+      x: 20
+      total: null
+  setup:
+  - syntax: sql
+    sql: UPDATE projection_snapshot_history SET quantity=90 WHERE id=1
+  - syntax: sql
+    sql: UPDATE projection_snapshot_history SET quantity=4 WHERE id=3
+  - syntax: sql
+    sql: UPDATE projection_snapshot_history SET end_value=30 WHERE id=4
+  cleanup:
+  - syntax: sql
+    sql: UPDATE projection_snapshot_history SET quantity=10 WHERE id=1
+  - syntax: sql
+    sql: UPDATE projection_snapshot_history SET quantity=NULL WHERE id=3
+  - syntax: sql
+    sql: UPDATE projection_snapshot_history SET end_value=5 WHERE id=4
+
+- name: sql projected snapshot DISTINCT domain preserves NULL and outer multiplicity
+  syntax: sql
+  sql: "SELECT p.id,d.x,(SELECT SUM((SELECT p.quantity FROM projection_snapshot_history p WHERE p.entity_id=e.id\
+    \ AND p.coordinate<=d.x ORDER BY p.coordinate DESC LIMIT 1)) FROM projection_snapshot_entity e\n WHERE e.category=p.category\
+    \ AND COALESCE((SELECT p.end_value FROM projection_snapshot_history p WHERE p.entity_id=e.id AND p.coordinate<=60\
+    \ ORDER BY p.coordinate DESC LIMIT 1),d.x)>=d.x) AS total\nFROM projection_snapshot_entity p CROSS JOIN\n (SELECT\
+    \ CAST(NULL AS SIGNED) AS x UNION SELECT 0 UNION SELECT 0 UNION SELECT CAST(NULL AS SIGNED) UNION SELECT 10\
+    \ UNION SELECT 20) d\nWHERE p.id<=4 ORDER BY CASE WHEN d.x IS NULL THEN 0 ELSE 1 END,d.x,p.id"
+  max_time: 5
+  critical: true
+  expect:
+    rows: 16
+    data:
+    - id: 1
+      x: null
+      total: null
+    - id: 2
+      x: null
+      total: null
+    - id: 3
+      x: null
+      total: null
+    - id: 4
+      x: null
+      total: null
+    - id: 1
+      x: 0
+      total: 60
+    - id: 2
+      x: 0
+      total: 60
+    - id: 3
+      x: 0
+      total: 30
+    - id: 4
+      x: 0
+      total: null
+    - id: 1
+      x: 10
+      total: 60
+    - id: 2
+      x: 10
+      total: 60
+    - id: 3
+      x: 10
+      total: null
+    - id: 4
+      x: 10
+      total: null
+    - id: 1
+      x: 20
+      total: 62
+    - id: 2
+      x: 20
+      total: 62
+    - id: 3
+      x: 20
+      total: null
+    - id: 4
+      x: 20
+      total: null
+- name: psql projected snapshot DISTINCT domain preserves NULL and outer multiplicity
+  syntax: psql
+  sql: "SELECT p.id,d.x,(SELECT SUM((SELECT p.quantity FROM projection_snapshot_history p WHERE p.entity_id=e.id\
+    \ AND p.coordinate<=d.x ORDER BY p.coordinate DESC LIMIT 1)) FROM projection_snapshot_entity e\n WHERE e.category=p.category\
+    \ AND COALESCE((SELECT p.end_value FROM projection_snapshot_history p WHERE p.entity_id=e.id AND p.coordinate<=60\
+    \ ORDER BY p.coordinate DESC LIMIT 1),d.x)>=d.x) AS total\nFROM projection_snapshot_entity p CROSS JOIN\n (SELECT\
+    \ CAST(NULL AS INTEGER) AS x UNION SELECT 0 UNION SELECT 0 UNION SELECT CAST(NULL AS INTEGER) UNION SELECT 10\
+    \ UNION SELECT 20) d\nWHERE p.id<=4 ORDER BY CASE WHEN d.x IS NULL THEN 0 ELSE 1 END,d.x,p.id"
+  max_time: 5
+  critical: true
+  expect:
+    rows: 16
+    data:
+    - id: 1
+      x: null
+      total: null
+    - id: 2
+      x: null
+      total: null
+    - id: 3
+      x: null
+      total: null
+    - id: 4
+      x: null
+      total: null
+    - id: 1
+      x: 0
+      total: 60
+    - id: 2
+      x: 0
+      total: 60
+    - id: 3
+      x: 0
+      total: 30
+    - id: 4
+      x: 0
+      total: null
+    - id: 1
+      x: 10
+      total: 60
+    - id: 2
+      x: 10
+      total: 60
+    - id: 3
+      x: 10
+      total: null
+    - id: 4
+      x: 10
+      total: null
+    - id: 1
+      x: 20
+      total: 62
+    - id: 2
+      x: 20
+      total: 62
+    - id: 3
+      x: 20
+      total: null
+    - id: 4
+      x: 20
+      total: null
+- name: tsql projected snapshot DISTINCT domain preserves NULL and outer multiplicity
+  syntax: tsql
+  sql: "SELECT p.id,d.x,(SELECT SUM((SELECT TOP (1) p.quantity FROM projection_snapshot_history p WHERE p.entity_id=e.id\
+    \ AND p.coordinate<=d.x ORDER BY p.coordinate DESC)) FROM projection_snapshot_entity e\n WHERE e.category=p.category\
+    \ AND COALESCE((SELECT TOP (1) p.end_value FROM projection_snapshot_history p WHERE p.entity_id=e.id AND p.coordinate<=60\
+    \ ORDER BY p.coordinate DESC),d.x)>=d.x) AS total\nFROM projection_snapshot_entity p CROSS JOIN\n (SELECT CAST(NULL\
+    \ AS INT) AS x UNION SELECT 0 UNION SELECT 0 UNION SELECT CAST(NULL AS INT) UNION SELECT 10 UNION SELECT 20)\
+    \ d\nWHERE p.id<=4 ORDER BY CASE WHEN d.x IS NULL THEN 0 ELSE 1 END,d.x,p.id"
+  max_time: 5
+  critical: true
+  expect:
+    rows: 16
+    data:
+    - id: 1
+      x: null
+      total: null
+    - id: 2
+      x: null
+      total: null
+    - id: 3
+      x: null
+      total: null
+    - id: 4
+      x: null
+      total: null
+    - id: 1
+      x: 0
+      total: 60
+    - id: 2
+      x: 0
+      total: 60
+    - id: 3
+      x: 0
+      total: 30
+    - id: 4
+      x: 0
+      total: null
+    - id: 1
+      x: 10
+      total: 60
+    - id: 2
+      x: 10
+      total: 60
+    - id: 3
+      x: 10
+      total: null
+    - id: 4
+      x: 10
+      total: null
+    - id: 1
+      x: 20
+      total: 62
+    - id: 2
+      x: 20
+      total: 62
+    - id: 3
+      x: 20
+      total: null
+    - id: 4
+      x: 20
+      total: null
+- name: tsql same query binds fresh declared parameter zero before projected snapshot
+  syntax: tsql
+  session_id: projection-snapshot-session
+  sql: "EXEC sys.sp_executesql N'SELECT p.id,d.x,(SELECT SUM((SELECT TOP (1) p.quantity FROM projection_snapshot_history\
+    \ p WHERE p.entity_id=e.id AND p.coordinate<=d.x ORDER BY p.coordinate DESC)) FROM projection_snapshot_entity\
+    \ e\n WHERE e.category=p.category AND COALESCE((SELECT TOP (1) p.end_value FROM projection_snapshot_history\
+    \ p WHERE p.entity_id=e.id AND p.coordinate<=60 ORDER BY p.coordinate DESC),d.x)>=d.x) AS total\nFROM projection_snapshot_entity\
+    \ p CROSS JOIN\n (SELECT CAST(@projection_cut AS INT) AS x UNION ALL SELECT CAST(@projection_cut AS INT)) d\n\
+    WHERE p.id<=4 ORDER BY CASE WHEN d.x IS NULL THEN 0 ELSE 1 END,d.x,p.id',N'@projection_cut INT',@projection_cut=0"
+  max_time: 5
+  critical: true
+  expect:
+    rows: 8
+    data:
+    - id: 1
+      x: 0
+      total: 60
+    - id: 1
+      x: 0
+      total: 60
+    - id: 2
+      x: 0
+      total: 60
+    - id: 2
+      x: 0
+      total: 60
+    - id: 3
+      x: 0
+      total: 30
+    - id: 3
+      x: 0
+      total: 30
+    - id: 4
+      x: 0
+      total: null
+    - id: 4
+      x: 0
+      total: null
+- name: tsql same query binds fresh declared parameter twenty before projected snapshot
+  syntax: tsql
+  session_id: projection-snapshot-session
+  sql: "EXEC sys.sp_executesql N'SELECT p.id,d.x,(SELECT SUM((SELECT TOP (1) p.quantity FROM projection_snapshot_history\
+    \ p WHERE p.entity_id=e.id AND p.coordinate<=d.x ORDER BY p.coordinate DESC)) FROM projection_snapshot_entity\
+    \ e\n WHERE e.category=p.category AND COALESCE((SELECT TOP (1) p.end_value FROM projection_snapshot_history\
+    \ p WHERE p.entity_id=e.id AND p.coordinate<=60 ORDER BY p.coordinate DESC),d.x)>=d.x) AS total\nFROM projection_snapshot_entity\
+    \ p CROSS JOIN\n (SELECT CAST(@projection_cut AS INT) AS x UNION ALL SELECT CAST(@projection_cut AS INT)) d\n\
+    WHERE p.id<=4 ORDER BY CASE WHEN d.x IS NULL THEN 0 ELSE 1 END,d.x,p.id',N'@projection_cut INT',@projection_cut=20"
+  max_time: 5
+  critical: true
+  expect:
+    rows: 8
+    data:
+    - id: 1
+      x: 20
+      total: 62
+    - id: 1
+      x: 20
+      total: 62
+    - id: 2
+      x: 20
+      total: 62
+    - id: 2
+      x: 20
+      total: 62
+    - id: 3
+      x: 20
+      total: null
+    - id: 3
+      x: 20
+      total: null
+    - id: 4
+      x: 20
+      total: null
+    - id: 4
+      x: 20
+      total: null
+- name: tsql same query binds fresh declared parameter NULL before projected snapshot
+  syntax: tsql
+  session_id: projection-snapshot-session
+  sql: "EXEC sys.sp_executesql N'SELECT p.id,d.x,(SELECT SUM((SELECT TOP (1) p.quantity FROM projection_snapshot_history\
+    \ p WHERE p.entity_id=e.id AND p.coordinate<=d.x ORDER BY p.coordinate DESC)) FROM projection_snapshot_entity\
+    \ e\n WHERE e.category=p.category AND COALESCE((SELECT TOP (1) p.end_value FROM projection_snapshot_history\
+    \ p WHERE p.entity_id=e.id AND p.coordinate<=60 ORDER BY p.coordinate DESC),d.x)>=d.x) AS total\nFROM projection_snapshot_entity\
+    \ p CROSS JOIN\n (SELECT CAST(@projection_cut AS INT) AS x UNION ALL SELECT CAST(@projection_cut AS INT)) d\n\
+    WHERE p.id<=4 ORDER BY CASE WHEN d.x IS NULL THEN 0 ELSE 1 END,d.x,p.id',N'@projection_cut INT',@projection_cut=NULL"
+  max_time: 5
+  critical: true
+  expect:
+    rows: 8
+    data:
+    - id: 1
+      x: null
+      total: null
+    - id: 1
+      x: null
+      total: null
+    - id: 2
+      x: null
+      total: null
+    - id: 2
+      x: null
+      total: null
+    - id: 3
+      x: null
+      total: null
+    - id: 3
+      x: null
+      total: null
+    - id: 4
+      x: null
+      total: null
+    - id: 4
+      x: null
+      total: null
+
 cleanup:
 - sql: DROP TABLE IF EXISTS bspa_rows
 - sql: DROP TABLE IF EXISTS bspa_users
+- syntax: sql
+  sql: DROP TABLE IF EXISTS projection_snapshot_history
+- syntax: sql
+  sql: DROP TABLE IF EXISTS projection_snapshot_entity
