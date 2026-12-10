@@ -2414,6 +2414,12 @@ to the cost model, not to an adapter that overwrites unknown values. */
 (define apply_join_optimizer_plan_node (lambda (node)
 	(if (query_block? node)
 		(begin
+			(define physical_sources (map (qb_sources node) (lambda (src)
+				(begin
+					(define relation (source_relation src))
+					(if (or (query_block? relation) (union_block? relation))
+						(source_with_relation src (apply_join_optimizer_plan_node relation))
+						src)))))
 			(define physical_planned (query_block_with_physical_requirement_facts node))
 			(define physical_stages (map (qb_stages physical_planned) apply_join_optimizer_plan_stage))
 			(define requirement (qassoc_get (qb_facts physical_planned) (quote membership_requirement) nil))
@@ -2423,7 +2429,7 @@ to the cost model, not to an adapter that overwrites unknown values. */
 			and rebuilding the complete block when there is no physical choice here. */
 			(if (nil? requirement)
 				(make_query_block
-					(qb_schema physical_planned) (qb_sources physical_planned)
+					(qb_schema physical_planned) physical_sources
 					(qb_fields physical_planned) (qb_where physical_planned)
 					(qb_group physical_planned) (qb_having physical_planned)
 					(qb_order physical_planned) (qb_limit physical_planned)
@@ -2446,7 +2452,7 @@ to the cost model, not to an adapter that overwrites unknown values. */
 						(qb_facts physical_planned))))
 					(make_query_block
 						(qb_schema physical_planned)
-						(map (qb_sources physical_planned) (lambda (src)
+						(map physical_sources (lambda (src)
 							(physicalize_membership_requirement_source_using src physical_facts)))
 						(physicalize_membership_requirement_expr_using (qb_fields physical_planned) physical_facts)
 						(physicalize_membership_requirement_expr_using (qb_where physical_planned) physical_facts)
@@ -4903,8 +4909,11 @@ This is a producer guarantee, not a runtime validation pass. */
 				(or found (equal? (gs_id dependency) stage_id))) false))) false)
 			stages remaining))))
 
+/* An inner candidate edge asserts presence. A nullable candidate still exports
+its match/NULL result to the enclosing expression and cannot be consumed as a
+mandatory membership filter. */
 (define candidate_stage_output_source? (lambda (stages src)
-	(and (stage_output_relation? (source_relation src))
+	(and (not (source_outer? src)) (stage_output_relation? (source_relation src))
 		(begin
 			(define stage (stage_by_id stages (stage_output_relation_id (source_relation src))))
 			(and (not (nil? stage))
@@ -5126,7 +5135,7 @@ special here. */
 				(define stage_id (stage_output_relation_id (source_relation src)))
 				(coalesceNil (stage_by_id local_stages stage_id) (stage_by_id stages stage_id)))
 			(stage_for_group_cache_source stages src)))
-		(if (and (group_stage? stage)
+		(if (and (not (source_outer? src)) (group_stage? stage)
 			(equal? (qassoc_get (gs_facts stage) (quote purpose) nil) (quote in_candidate)))
 			stage
 			nil))))
@@ -6019,7 +6028,22 @@ ordinary binary-edge promotion and every original predicate stay intact. */
 			membership requirement embeds the completed logical stage, including its
 			join tree; it must never capture an earlier, unplanned catalog entry. */
 			(define node (make_query_block
-				(qb_schema node) (qb_sources node) (qb_fields node) (qb_where node)
+				(qb_schema node)
+				/* A retained relation owns its ORDER/LIMIT boundary and helpers, but
+				still needs the same logical planning as a stage input or UNION branch.
+				Visit it before the consumer graph; physical preparation only consumes
+				the resulting join tree and membership requirements. */
+				(map (qb_sources node) (lambda (src)
+					(begin
+						(define relation (source_relation src))
+						(if (or (query_block? relation) (union_block? relation))
+							(source_with_relation src
+								(join_reorder_node_using
+									(lowering_catalog_with_local_stages stage_catalog
+										(join_reorder_node_stage_catalog relation))
+									relation planning_session tx))
+							src))))
+				(qb_fields node) (qb_where node)
 				(qb_group node) (qb_having node) (qb_order node) (qb_limit node)
 				(qb_offset node) (qb_hidden node)
 				(map (qb_stages node) (lambda (stage)

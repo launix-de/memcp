@@ -10884,13 +10884,17 @@ only. Its predicates and aliases cannot prove a prefilter of preserved rows. */
 
 (define prejoin_sources_supported? (lambda (sources)
 	(and (not (empty_list? sources))
-		(and (prejoin_sources_distinct? sources)
-			(reduce sources (lambda (supported src)
-				(and supported
-					(and (and (source_is_native_table? src) (not (source_invocation_lifetime? src)))
-						(and (not (source_outer? src))
-							(not (empty_list? (prejoin_primary_key_columns src)))))))
-				true)))))
+		/* Only native base-table names define a prejoin carrier. Prove that
+		input contract before comparing table identities; retained producers may
+		carry compile-only planning handles, not serializable table names. */
+		(reduce sources (lambda (supported src)
+			(and supported
+				(source_is_native_table? src)
+				(not (source_invocation_lifetime? src))
+				(not (source_outer? src))
+				(not (empty_list? (prejoin_primary_key_columns src)))))
+			true)
+		(prejoin_sources_distinct? sources))))
 
 (define prejoin_expr_contains_count_distinct? (lambda (expr)
 	(match expr
@@ -13126,9 +13130,22 @@ analysis and emission independently measurable while preserving the normal
 build_queryplan contract. */
 (define physical_node_with_planning_context (lambda (node planning_session tx)
 	(if (query_block? node)
-		(query_block_with_reorder_facts node (list
-			(list (quote physical_planning_session) planning_session)
-			(list (quote physical_planning_tx) tx)))
+		(query_block_with_reorder_facts
+			(make_query_block
+				(qb_schema node)
+				(map (qb_sources node) (lambda (src)
+					(begin
+						(define relation (source_relation src))
+						(if (or (query_block? relation) (union_block? relation))
+							(source_with_relation src
+								(physical_node_with_planning_context relation planning_session tx))
+							src))))
+				(qb_fields node) (qb_where node) (qb_group node) (qb_having node)
+				(qb_order node) (qb_limit node) (qb_offset node) (qb_hidden node)
+				(qb_stages node) (qb_facts node))
+			(list
+				(list (quote physical_planning_session) planning_session)
+				(list (quote physical_planning_tx) tx)))
 		(if (union_block? node)
 			(make_union_block (union_mode node)
 				(map (union_branches node) (lambda (branch)
