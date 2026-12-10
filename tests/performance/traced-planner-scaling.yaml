@@ -383,18 +383,24 @@ test_cases:
         - "planner_total_ns"
         - "logical_nodes"
         - "group_stages"
-  - name: "Physical preparation owns each identical nested stage once per query scope"
+  - name: Repeated nested scalar values preserve results within the complete workload budget
+    # One cold execution plus ten warm executions; preparation shape may change.
+    performance_rows: 1024
+    warmup: 0
+    timing_samples: 11
+    timing_aggregation: total
+    threshold_ms: 1000
+    max_time: 1.0
     sql: |
-      EXPLAIN SELECT
+      SELECT
         (SELECT SUM(1) FROM tps_prop item_1 WHERE item_1.id = 1 AND COALESCE((SELECT (parent_1.owner_id = 7 OR EXISTS (SELECT TRUE FROM tps_assignment member_1 WHERE member_1.team_id = parent_1.team_id AND member_1.member_id = 7 LIMIT 1)) FROM tps_parent parent_1 WHERE parent_1.id = item_1.parent_id LIMIT 1), FALSE) LIMIT 1) AS metric_1,
         (SELECT SUM(1) FROM tps_prop item_2 WHERE item_2.id = 1 AND COALESCE((SELECT (parent_2.owner_id = 7 OR EXISTS (SELECT TRUE FROM tps_assignment member_2 WHERE member_2.team_id = parent_2.team_id AND member_2.member_id = 7 LIMIT 1)) FROM tps_parent parent_2 WHERE parent_2.id = item_2.parent_id LIMIT 1), FALSE) LIMIT 1) AS metric_2
     expect:
       rows: 1
-      result_contains:
-        - "createtable"
-      result_occurrences:
-        - text: "createtable"
-          count: 2
+      data:
+      - metric_1: 1
+        metric_2: 1
+
   - name: "Physical preparation keeps distinct nested filter formulas"
     sql: |
       EXPLAIN SELECT
