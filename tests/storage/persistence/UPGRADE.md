@@ -7,6 +7,22 @@ base commit (the previous `master`) and every Git tag matching
 `upgrade-release-*`. A manual run may add temporary predecessor refs; these do
 not replace the mandatory revisions.
 
+## Quote-safe helper recipe checkpoint
+
+`upgrade-release-before-quote-safe-helper-recipes-master-2026-12-10` pins
+`932fcbd85c0338424885e99bf25c08804d10eba3`, the published master immediately
+before quote-safe canonical group, range, aggregate and window helper recipes.
+Its catalog format is5. The older feature-branch quote checkpoint has catalog
+format6 and is not a substitute for this published predecessor.
+
+The unchanged upgrade workload warms grouped and range aggregates, correlated
+ordered lookups and opposing windows, restarts the old writer, then opens that
+same untouched data with the candidate. Full results, candidate alias variants,
+source mutations and another restart remain mandatory. The new helper names
+separate incompatible cached computations; historical helpers are neither
+rewritten nor removed by the harness. The planner regression topic additionally
+checks quoted query-shaped values and real nested transaction contexts directly.
+
 ## Pinning a release
 
 Pin a released data format with an immutable annotated tag on the release
