@@ -307,7 +307,11 @@ as relational/unsupported; an output field alone is not general scope authority.
 				(not (stage_consumed_by_presence_stage? stages stage))
 				(stage_probe_dependencies_resolve_in_catalog? stages stage)
 				(scalar_first_probe_bindings_complete? stage probe_sources)
-				(if (empty_list? (range_stage_domains stage))
+				/* A query producer binds its complete D before its local joins.
+				Bounds that read those local outputs belong there; only a base range
+				cache requires every bound in the outer consumer already. */
+				(if (or (query_block? (gs_input stage))
+					(empty_list? (range_stage_domains stage)))
 					(stage_lookup_keys_resolve_in_sources? stage probe_sources default_alias)
 					/* Direct probes bind ranges from the current relational row too.
 					Cache selection is a later physical choice, not scope admission. */
@@ -333,6 +337,7 @@ as relational/unsupported; an output field alone is not general scope authority.
 /* Native row mappers execute after the filtering shard lock is released.
 Only the actual projected consumer can admit this overlapping query input;
 the complete D binder and existing aggregate reducer remain its producer. */
+
 (define scalar_aggregate_projection_overlap_safe? (lambda (stages block src stage probe_sources)
 	(if (not (query_block? block)) false
 		(begin
