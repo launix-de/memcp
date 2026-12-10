@@ -455,6 +455,309 @@ test_cases:
     expect:
       error: true
 
+  - name: Complete values for independent nested aggregate compilation
+    sql: "SELECT\n  (SELECT SUM(1) FROM tps_prop item_1 WHERE item_1.id = 1 AND COALESCE((SELECT (parent_1.owner_id\
+      \ = 7 OR EXISTS (SELECT TRUE FROM tps_assignment member_1 WHERE member_1.team_id = parent_1.team_id AND member_1.member_id\
+      \ = 7 LIMIT 1)) FROM tps_parent parent_1 WHERE parent_1.id = item_1.parent_id LIMIT 1), FALSE) LIMIT 1) AS metric_1,\n\
+      \  (SELECT SUM(1) FROM tps_prop item_2 WHERE item_2.id = 1 AND COALESCE((SELECT (parent_2.owner_id = 7 OR EXISTS\
+      \ (SELECT TRUE FROM tps_assignment member_2 WHERE member_2.team_id = parent_2.team_id AND member_2.member_id\
+      \ = 7 LIMIT 1)) FROM tps_parent parent_2 WHERE parent_2.id = item_2.parent_id LIMIT 1), FALSE) LIMIT 1) AS metric_2,\n\
+      \  (SELECT SUM(1) FROM tps_prop item_3 WHERE item_3.id = 1 AND COALESCE((SELECT (parent_3.owner_id = 7 OR EXISTS\
+      \ (SELECT TRUE FROM tps_assignment member_3 WHERE member_3.team_id = parent_3.team_id AND member_3.member_id\
+      \ = 7 LIMIT 1)) FROM tps_parent parent_3 WHERE parent_3.id = item_3.parent_id LIMIT 1), FALSE) LIMIT 1) AS metric_3,\n\
+      \  (SELECT SUM(1) FROM tps_prop item_4 WHERE item_4.id = 1 AND COALESCE((SELECT (parent_4.owner_id = 7 OR EXISTS\
+      \ (SELECT TRUE FROM tps_assignment member_4 WHERE member_4.team_id = parent_4.team_id AND member_4.member_id\
+      \ = 7 LIMIT 1)) FROM tps_parent parent_4 WHERE parent_4.id = item_4.parent_id LIMIT 1), FALSE) LIMIT 1) AS metric_4,\n\
+      \  (SELECT SUM(1) FROM tps_prop item_5 WHERE item_5.id = 1 AND COALESCE((SELECT (parent_5.owner_id = 7 OR EXISTS\
+      \ (SELECT TRUE FROM tps_assignment member_5 WHERE member_5.team_id = parent_5.team_id AND member_5.member_id\
+      \ = 7 LIMIT 1)) FROM tps_parent parent_5 WHERE parent_5.id = item_5.parent_id LIMIT 1), FALSE) LIMIT 1) AS metric_5,\n\
+      \  (SELECT SUM(1) FROM tps_prop item_6 WHERE item_6.id = 1 AND COALESCE((SELECT (parent_6.owner_id = 7 OR EXISTS\
+      \ (SELECT TRUE FROM tps_assignment member_6 WHERE member_6.team_id = parent_6.team_id AND member_6.member_id\
+      \ = 7 LIMIT 1)) FROM tps_parent parent_6 WHERE parent_6.id = item_6.parent_id LIMIT 1), FALSE) LIMIT 1) AS metric_6,\n\
+      \  (SELECT SUM(1) FROM tps_prop item_7 WHERE item_7.id = 1 AND COALESCE((SELECT (parent_7.owner_id = 7 OR EXISTS\
+      \ (SELECT TRUE FROM tps_assignment member_7 WHERE member_7.team_id = parent_7.team_id AND member_7.member_id\
+      \ = 7 LIMIT 1)) FROM tps_parent parent_7 WHERE parent_7.id = item_7.parent_id LIMIT 1), FALSE) LIMIT 1) AS metric_7,\n\
+      \  (SELECT SUM(1) FROM tps_prop item_8 WHERE item_8.id = 1 AND COALESCE((SELECT (parent_8.owner_id = 7 OR EXISTS\
+      \ (SELECT TRUE FROM tps_assignment member_8 WHERE member_8.team_id = parent_8.team_id AND member_8.member_id\
+      \ = 7 LIMIT 1)) FROM tps_parent parent_8 WHERE parent_8.id = item_8.parent_id LIMIT 1), FALSE) LIMIT 1) AS metric_8\n"
+    expect:
+      rows: 1
+      data:
+      - metric_1: 1
+        metric_2: 1
+        metric_3: 1
+        metric_4: 1
+        metric_5: 1
+        metric_6: 1
+        metric_7: 1
+        metric_8: 1
+    critical: true
+    max_time: 5
+  - name: SQL closed aggregate sharing preserves distinct predicates and empty results
+    syntax: sql
+    sql: SELECT (SELECT SUM(owner_id) FROM tps_parent a) AS left_total,(SELECT SUM(owner_id) FROM tps_parent b) AS
+      right_total,(SELECT SUM(owner_id) FROM tps_parent c WHERE c.id=1) AS one_total,(SELECT SUM(owner_id) FROM tps_parent
+      e WHERE e.id<0) AS missing_total,(SELECT COUNT(*) FROM tps_parent f WHERE f.id<0) AS empty_count
+    expect:
+      rows: 1
+      data:
+      - &id001
+        left_total: 15
+        right_total: 15
+        one_total: 7
+        missing_total: null
+        empty_count: 0
+  - name: PSQL closed aggregate sharing preserves distinct predicates and empty results
+    syntax: psql
+    sql: SELECT (SELECT SUM(owner_id) FROM tps_parent a) AS left_total,(SELECT SUM(owner_id) FROM tps_parent b) AS
+      right_total,(SELECT SUM(owner_id) FROM tps_parent c WHERE c.id=1) AS one_total,(SELECT SUM(owner_id) FROM tps_parent
+      e WHERE e.id<0) AS missing_total,(SELECT COUNT(*) FROM tps_parent f WHERE f.id<0) AS empty_count
+    expect:
+      rows: 1
+      data:
+      - *id001
+  - name: TSQL closed aggregate sharing preserves distinct predicates and empty results
+    syntax: tsql
+    sql: SELECT (SELECT SUM(owner_id) FROM tps_parent a) AS left_total,(SELECT SUM(owner_id) FROM tps_parent b) AS
+      right_total,(SELECT SUM(owner_id) FROM tps_parent c WHERE c.id=1) AS one_total,(SELECT SUM(owner_id) FROM tps_parent
+      e WHERE e.id<0) AS missing_total,(SELECT COUNT(*) FROM tps_parent f WHERE f.id<0) AS empty_count
+    expect:
+      rows: 1
+      data:
+      - *id001
+  - name: Closed aggregate sharing retains distinct reducers
+    sql: SELECT (SELECT SUM(owner_id) FROM tps_parent a) AS total,(SELECT MAX(owner_id) FROM tps_parent b) AS greatest,(SELECT
+      MIN(owner_id) FROM tps_parent c) AS smallest,(SELECT COUNT(owner_id) FROM tps_parent d) AS counted
+    expect:
+      rows: 1
+      data:
+      - total: 15
+        greatest: 8
+        smallest: 7
+        counted: 2
+  - name: Closed aggregate values are fresh after source changes
+    steps:
+    - sql: SELECT (SELECT SUM(owner_id) FROM tps_parent a) AS left_total,(SELECT SUM(owner_id) FROM tps_parent b)
+        AS right_total
+      expect:
+        data:
+        - left_total: 15
+          right_total: 15
+    - sql: UPDATE tps_parent SET owner_id=9 WHERE id=1
+      expect:
+        affected_rows: 1
+    - sql: SELECT (SELECT SUM(owner_id) FROM tps_parent a) AS left_total,(SELECT SUM(owner_id) FROM tps_parent b)
+        AS right_total
+      expect:
+        data:
+        - left_total: 17
+          right_total: 17
+    - sql: UPDATE tps_parent SET owner_id=7 WHERE id=1
+      expect:
+        affected_rows: 1
+    - sql: SELECT (SELECT SUM(owner_id) FROM tps_parent a) AS left_total,(SELECT SUM(owner_id) FROM tps_parent b)
+        AS right_total
+      expect:
+        data:
+        - left_total: 15
+          right_total: 15
+  - name: Closed aggregate sharing preserves NULL input multiplicity
+    steps:
+    - sql: INSERT INTO tps_parent (id,owner_id,is_public,team_id) VALUES (3,NULL,FALSE,30)
+      expect:
+        affected_rows: 1
+    - sql: SELECT (SELECT SUM(owner_id) FROM tps_parent a) AS left_total,(SELECT SUM(owner_id) FROM tps_parent b)
+        AS right_total,(SELECT COUNT(owner_id) FROM tps_parent c) AS nonnull_count,(SELECT COUNT(*) FROM tps_parent
+        d) AS all_count
+      expect:
+        data:
+        - left_total: 15
+          right_total: 15
+          nonnull_count: 2
+          all_count: 3
+    - sql: DELETE FROM tps_parent WHERE id=3
+      expect:
+        affected_rows: 1
+  - name: Closed aggregate sharing leaves direct volatile functions independent
+    scm: "(begin\n (define cache (newcachemap))\n (define sess (newsession))\n (define output (newsession))\n (define\
+      \ query \"SELECT (SELECT SUM(owner_id) FROM tps_parent a) AS left_total,(SELECT SUM(owner_id) FROM tps_parent\
+      \ b) AS right_total,UUID() AS first_uuid,UUID() AS second_uuid\")\n (define formula (cached_parse cache (list\
+      \ parse_sql) \"memcp-tests\" query nil \"root\" sess true nil))\n (sql_execute_formula sess nil formula (lambda\
+      \ (row) (output \"row\" row)) (lambda fields nil))\n (define row (output \"row\"))\n (list (get_assoc row \"\
+      left_total\") (get_assoc row \"right_total\")\n  (not (nil? (get_assoc row \"first_uuid\"))) (not (nil? (get_assoc\
+      \ row \"second_uuid\")))\n  (not (expression_equal? (get_assoc row \"first_uuid\") (get_assoc row \"second_uuid\"\
+      )))))"
+    expect:
+      result:
+      - 15
+      - 15
+      - true
+      - true
+      - true
+  - name: Closed aggregate sharing retains distinct live parameter coordinates
+    scm: "(begin\n (define cache (newcachemap))\n (define sess (newsession))\n (define output (newsession))\n (define\
+      \ query \"SELECT (SELECT SUM(id) FROM tps_parent a WHERE a.owner_id=?) AS left_value,(SELECT SUM(id) FROM tps_parent\
+      \ b WHERE b.owner_id=?) AS right_value\")\n (define run (lambda (first second) (begin\n  (sess \"v1\" first)\
+      \ (sess \"v2\" second)\n  (define formula (cached_parse cache (list parse_sql) \"memcp-tests\" query nil \"\
+      root\" sess true nil))\n  (sql_execute_formula sess nil formula (lambda (row) (output \"row\" row)) (lambda\
+      \ fields nil))\n  (define row (output \"row\"))\n  (list (get_assoc row \"left_value\") (get_assoc row \"right_value\"\
+      )))))\n (list (run 7 8) (run 8 7) (run nil 8)))"
+    expect:
+      result:
+      - - 1
+        - 2
+      - - 2
+        - 1
+      - - null
+        - 2
+  - name: Cold closed aggregates retain nested existence preparation and invalidation
+    steps:
+    - sql: "SELECT\n  (SELECT SUM(1) FROM tps_prop item_1 WHERE item_1.id = 1 AND COALESCE((SELECT (parent_1.owner_id\
+        \ = 7 OR EXISTS (SELECT TRUE FROM tps_assignment member_1 WHERE member_1.team_id = parent_1.team_id AND member_1.member_id\
+        \ = 7 LIMIT 1)) FROM tps_parent parent_1 WHERE parent_1.id = item_1.parent_id LIMIT 1), FALSE) LIMIT 1) AS\
+        \ metric_1,\n  (SELECT SUM(1) FROM tps_prop item_2 WHERE item_2.id = 1 AND COALESCE((SELECT (parent_2.owner_id\
+        \ = 7 OR EXISTS (SELECT TRUE FROM tps_assignment member_2 WHERE member_2.team_id = parent_2.team_id AND member_2.member_id\
+        \ = 7 LIMIT 1)) FROM tps_parent parent_2 WHERE parent_2.id = item_2.parent_id LIMIT 1), FALSE) LIMIT 1) AS\
+        \ metric_2,\n  (SELECT SUM(1) FROM tps_prop item_3 WHERE item_3.id = 1 AND COALESCE((SELECT (parent_3.owner_id\
+        \ = 7 OR EXISTS (SELECT TRUE FROM tps_assignment member_3 WHERE member_3.team_id = parent_3.team_id AND member_3.member_id\
+        \ = 7 LIMIT 1)) FROM tps_parent parent_3 WHERE parent_3.id = item_3.parent_id LIMIT 1), FALSE) LIMIT 1) AS\
+        \ metric_3,\n  (SELECT SUM(1) FROM tps_prop item_4 WHERE item_4.id = 1 AND COALESCE((SELECT (parent_4.owner_id\
+        \ = 7 OR EXISTS (SELECT TRUE FROM tps_assignment member_4 WHERE member_4.team_id = parent_4.team_id AND member_4.member_id\
+        \ = 7 LIMIT 1)) FROM tps_parent parent_4 WHERE parent_4.id = item_4.parent_id LIMIT 1), FALSE) LIMIT 1) AS\
+        \ metric_4,\n  (SELECT SUM(1) FROM tps_prop item_5 WHERE item_5.id = 1 AND COALESCE((SELECT (parent_5.owner_id\
+        \ = 7 OR EXISTS (SELECT TRUE FROM tps_assignment member_5 WHERE member_5.team_id = parent_5.team_id AND member_5.member_id\
+        \ = 7 LIMIT 1)) FROM tps_parent parent_5 WHERE parent_5.id = item_5.parent_id LIMIT 1), FALSE) LIMIT 1) AS\
+        \ metric_5,\n  (SELECT SUM(1) FROM tps_prop item_6 WHERE item_6.id = 1 AND COALESCE((SELECT (parent_6.owner_id\
+        \ = 7 OR EXISTS (SELECT TRUE FROM tps_assignment member_6 WHERE member_6.team_id = parent_6.team_id AND member_6.member_id\
+        \ = 7 LIMIT 1)) FROM tps_parent parent_6 WHERE parent_6.id = item_6.parent_id LIMIT 1), FALSE) LIMIT 1) AS\
+        \ metric_6,\n  (SELECT SUM(1) FROM tps_prop item_7 WHERE item_7.id = 1 AND COALESCE((SELECT (parent_7.owner_id\
+        \ = 7 OR EXISTS (SELECT TRUE FROM tps_assignment member_7 WHERE member_7.team_id = parent_7.team_id AND member_7.member_id\
+        \ = 7 LIMIT 1)) FROM tps_parent parent_7 WHERE parent_7.id = item_7.parent_id LIMIT 1), FALSE) LIMIT 1) AS\
+        \ metric_7,\n  (SELECT SUM(1) FROM tps_prop item_8 WHERE item_8.id = 1 AND COALESCE((SELECT (parent_8.owner_id\
+        \ = 7 OR EXISTS (SELECT TRUE FROM tps_assignment member_8 WHERE member_8.team_id = parent_8.team_id AND member_8.member_id\
+        \ = 7 LIMIT 1)) FROM tps_parent parent_8 WHERE parent_8.id = item_8.parent_id LIMIT 1), FALSE) LIMIT 1) AS\
+        \ metric_8\n"
+      expect: &id002
+        rows: 1
+        data:
+        - metric_1: 1
+          metric_2: 1
+          metric_3: 1
+          metric_4: 1
+          metric_5: 1
+          metric_6: 1
+          metric_7: 1
+          metric_8: 1
+    - sql: UPDATE tps_assignment SET member_id=9 WHERE id=1
+      expect:
+        affected_rows: 1
+    - sql: "SELECT\n  (SELECT SUM(1) FROM tps_prop item_1 WHERE item_1.id = 1 AND COALESCE((SELECT (parent_1.owner_id\
+        \ = 7 OR EXISTS (SELECT TRUE FROM tps_assignment member_1 WHERE member_1.team_id = parent_1.team_id AND member_1.member_id\
+        \ = 7 LIMIT 1)) FROM tps_parent parent_1 WHERE parent_1.id = item_1.parent_id LIMIT 1), FALSE) LIMIT 1) AS\
+        \ metric_1,\n  (SELECT SUM(1) FROM tps_prop item_2 WHERE item_2.id = 1 AND COALESCE((SELECT (parent_2.owner_id\
+        \ = 7 OR EXISTS (SELECT TRUE FROM tps_assignment member_2 WHERE member_2.team_id = parent_2.team_id AND member_2.member_id\
+        \ = 7 LIMIT 1)) FROM tps_parent parent_2 WHERE parent_2.id = item_2.parent_id LIMIT 1), FALSE) LIMIT 1) AS\
+        \ metric_2,\n  (SELECT SUM(1) FROM tps_prop item_3 WHERE item_3.id = 1 AND COALESCE((SELECT (parent_3.owner_id\
+        \ = 7 OR EXISTS (SELECT TRUE FROM tps_assignment member_3 WHERE member_3.team_id = parent_3.team_id AND member_3.member_id\
+        \ = 7 LIMIT 1)) FROM tps_parent parent_3 WHERE parent_3.id = item_3.parent_id LIMIT 1), FALSE) LIMIT 1) AS\
+        \ metric_3,\n  (SELECT SUM(1) FROM tps_prop item_4 WHERE item_4.id = 1 AND COALESCE((SELECT (parent_4.owner_id\
+        \ = 7 OR EXISTS (SELECT TRUE FROM tps_assignment member_4 WHERE member_4.team_id = parent_4.team_id AND member_4.member_id\
+        \ = 7 LIMIT 1)) FROM tps_parent parent_4 WHERE parent_4.id = item_4.parent_id LIMIT 1), FALSE) LIMIT 1) AS\
+        \ metric_4,\n  (SELECT SUM(1) FROM tps_prop item_5 WHERE item_5.id = 1 AND COALESCE((SELECT (parent_5.owner_id\
+        \ = 7 OR EXISTS (SELECT TRUE FROM tps_assignment member_5 WHERE member_5.team_id = parent_5.team_id AND member_5.member_id\
+        \ = 7 LIMIT 1)) FROM tps_parent parent_5 WHERE parent_5.id = item_5.parent_id LIMIT 1), FALSE) LIMIT 1) AS\
+        \ metric_5,\n  (SELECT SUM(1) FROM tps_prop item_6 WHERE item_6.id = 1 AND COALESCE((SELECT (parent_6.owner_id\
+        \ = 7 OR EXISTS (SELECT TRUE FROM tps_assignment member_6 WHERE member_6.team_id = parent_6.team_id AND member_6.member_id\
+        \ = 7 LIMIT 1)) FROM tps_parent parent_6 WHERE parent_6.id = item_6.parent_id LIMIT 1), FALSE) LIMIT 1) AS\
+        \ metric_6,\n  (SELECT SUM(1) FROM tps_prop item_7 WHERE item_7.id = 1 AND COALESCE((SELECT (parent_7.owner_id\
+        \ = 7 OR EXISTS (SELECT TRUE FROM tps_assignment member_7 WHERE member_7.team_id = parent_7.team_id AND member_7.member_id\
+        \ = 7 LIMIT 1)) FROM tps_parent parent_7 WHERE parent_7.id = item_7.parent_id LIMIT 1), FALSE) LIMIT 1) AS\
+        \ metric_7,\n  (SELECT SUM(1) FROM tps_prop item_8 WHERE item_8.id = 1 AND COALESCE((SELECT (parent_8.owner_id\
+        \ = 7 OR EXISTS (SELECT TRUE FROM tps_assignment member_8 WHERE member_8.team_id = parent_8.team_id AND member_8.member_id\
+        \ = 7 LIMIT 1)) FROM tps_parent parent_8 WHERE parent_8.id = item_8.parent_id LIMIT 1), FALSE) LIMIT 1) AS\
+        \ metric_8\n"
+      expect:
+        rows: 1
+        data:
+        - metric_1: null
+          metric_2: null
+          metric_3: null
+          metric_4: null
+          metric_5: null
+          metric_6: null
+          metric_7: null
+          metric_8: null
+    - sql: UPDATE tps_assignment SET member_id=7 WHERE id=1
+      expect:
+        affected_rows: 1
+    - sql: "SELECT\n  (SELECT SUM(1) FROM tps_prop item_1 WHERE item_1.id = 1 AND COALESCE((SELECT (parent_1.owner_id\
+        \ = 7 OR EXISTS (SELECT TRUE FROM tps_assignment member_1 WHERE member_1.team_id = parent_1.team_id AND member_1.member_id\
+        \ = 7 LIMIT 1)) FROM tps_parent parent_1 WHERE parent_1.id = item_1.parent_id LIMIT 1), FALSE) LIMIT 1) AS\
+        \ metric_1,\n  (SELECT SUM(1) FROM tps_prop item_2 WHERE item_2.id = 1 AND COALESCE((SELECT (parent_2.owner_id\
+        \ = 7 OR EXISTS (SELECT TRUE FROM tps_assignment member_2 WHERE member_2.team_id = parent_2.team_id AND member_2.member_id\
+        \ = 7 LIMIT 1)) FROM tps_parent parent_2 WHERE parent_2.id = item_2.parent_id LIMIT 1), FALSE) LIMIT 1) AS\
+        \ metric_2,\n  (SELECT SUM(1) FROM tps_prop item_3 WHERE item_3.id = 1 AND COALESCE((SELECT (parent_3.owner_id\
+        \ = 7 OR EXISTS (SELECT TRUE FROM tps_assignment member_3 WHERE member_3.team_id = parent_3.team_id AND member_3.member_id\
+        \ = 7 LIMIT 1)) FROM tps_parent parent_3 WHERE parent_3.id = item_3.parent_id LIMIT 1), FALSE) LIMIT 1) AS\
+        \ metric_3,\n  (SELECT SUM(1) FROM tps_prop item_4 WHERE item_4.id = 1 AND COALESCE((SELECT (parent_4.owner_id\
+        \ = 7 OR EXISTS (SELECT TRUE FROM tps_assignment member_4 WHERE member_4.team_id = parent_4.team_id AND member_4.member_id\
+        \ = 7 LIMIT 1)) FROM tps_parent parent_4 WHERE parent_4.id = item_4.parent_id LIMIT 1), FALSE) LIMIT 1) AS\
+        \ metric_4,\n  (SELECT SUM(1) FROM tps_prop item_5 WHERE item_5.id = 1 AND COALESCE((SELECT (parent_5.owner_id\
+        \ = 7 OR EXISTS (SELECT TRUE FROM tps_assignment member_5 WHERE member_5.team_id = parent_5.team_id AND member_5.member_id\
+        \ = 7 LIMIT 1)) FROM tps_parent parent_5 WHERE parent_5.id = item_5.parent_id LIMIT 1), FALSE) LIMIT 1) AS\
+        \ metric_5,\n  (SELECT SUM(1) FROM tps_prop item_6 WHERE item_6.id = 1 AND COALESCE((SELECT (parent_6.owner_id\
+        \ = 7 OR EXISTS (SELECT TRUE FROM tps_assignment member_6 WHERE member_6.team_id = parent_6.team_id AND member_6.member_id\
+        \ = 7 LIMIT 1)) FROM tps_parent parent_6 WHERE parent_6.id = item_6.parent_id LIMIT 1), FALSE) LIMIT 1) AS\
+        \ metric_6,\n  (SELECT SUM(1) FROM tps_prop item_7 WHERE item_7.id = 1 AND COALESCE((SELECT (parent_7.owner_id\
+        \ = 7 OR EXISTS (SELECT TRUE FROM tps_assignment member_7 WHERE member_7.team_id = parent_7.team_id AND member_7.member_id\
+        \ = 7 LIMIT 1)) FROM tps_parent parent_7 WHERE parent_7.id = item_7.parent_id LIMIT 1), FALSE) LIMIT 1) AS\
+        \ metric_7,\n  (SELECT SUM(1) FROM tps_prop item_8 WHERE item_8.id = 1 AND COALESCE((SELECT (parent_8.owner_id\
+        \ = 7 OR EXISTS (SELECT TRUE FROM tps_assignment member_8 WHERE member_8.team_id = parent_8.team_id AND member_8.member_id\
+        \ = 7 LIMIT 1)) FROM tps_parent parent_8 WHERE parent_8.id = item_8.parent_id LIMIT 1), FALSE) LIMIT 1) AS\
+        \ metric_8\n"
+      expect: *id002
+    - sql: UPDATE tps_parent SET owner_id=7 WHERE id=1
+      expect:
+        affected_rows: 1
+    setup:
+    - sql: DROP TABLE IF EXISTS tps_prop
+    - sql: DROP TABLE IF EXISTS tps_parent
+    - sql: DROP TABLE IF EXISTS tps_assignment
+    - sql: "CREATE TABLE tps_parent (\n  id INT PRIMARY KEY,\n  owner_id INT,\n  is_public BOOL,\n  team_id INT\n\
+        )\n"
+    - sql: "CREATE TABLE tps_assignment (\n  id INT PRIMARY KEY,\n  team_id INT,\n  member_id INT\n)\n"
+    - sql: "CREATE TABLE tps_prop (\n  id INT PRIMARY KEY,\n  parent_id INT,\n  archived BOOL\n)\n"
+    - sql: INSERT INTO tps_parent (id, owner_id, is_public, team_id) VALUES (1, 7, FALSE, 10), (2, 8, TRUE, 20)
+    - sql: INSERT INTO tps_assignment (id, team_id, member_id) VALUES (1, 10, 7), (2, 20, 9)
+    - sql: INSERT INTO tps_prop (id, parent_id, archived) VALUES (1, 1, FALSE)
+    - sql: INSERT INTO tps_prop SELECT id + 1, CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, FALSE FROM tps_prop
+    - sql: INSERT INTO tps_prop SELECT id + 2, CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, FALSE FROM tps_prop
+    - sql: INSERT INTO tps_prop SELECT id + 4, CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, FALSE FROM tps_prop
+    - sql: INSERT INTO tps_prop SELECT id + 8, CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, FALSE FROM tps_prop
+    - sql: INSERT INTO tps_prop SELECT id + 16, CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, FALSE FROM tps_prop
+    - sql: INSERT INTO tps_prop SELECT id + 32, CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, FALSE FROM tps_prop
+    - sql: INSERT INTO tps_prop SELECT id + 64, CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, FALSE FROM tps_prop
+    - sql: INSERT INTO tps_prop SELECT id + 128, CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, FALSE FROM tps_prop
+    - sql: INSERT INTO tps_prop SELECT id + 256, CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, FALSE FROM tps_prop
+    - sql: INSERT INTO tps_prop SELECT id + 512, CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, FALSE FROM tps_prop
+    - sql: UPDATE tps_parent SET owner_id=8 WHERE id=1
+  - name: Closed aggregate sharing keeps independent volatile aggregate producers
+    scm: "(begin\n (define cache (newcachemap))\n (define sess (newsession))\n (define output (newsession))\n (define\
+      \ query \"SELECT (SELECT SUM(owner_id) FROM tps_parent a) AS left_total,(SELECT SUM(owner_id) FROM tps_parent\
+      \ b) AS right_total,(SELECT MIN(UUID()) FROM tps_parent volatile_a) AS first_uuid,(SELECT MIN(UUID()) FROM tps_parent\
+      \ volatile_b) AS second_uuid\")\n (define formula (cached_parse cache (list parse_sql) \"memcp-tests\" query\
+      \ nil \"root\" sess true nil))\n (sql_execute_formula sess nil formula (lambda (row) (output \"row\" row)) (lambda\
+      \ fields nil))\n (define row (output \"row\"))\n (list (get_assoc row \"left_total\") (get_assoc row \"right_total\"\
+      )\n  (not (nil? (get_assoc row \"first_uuid\"))) (not (nil? (get_assoc row \"second_uuid\")))\n  (not (expression_equal?\
+      \ (get_assoc row \"first_uuid\") (get_assoc row \"second_uuid\")))))"
+    expect:
+      result:
+      - 15
+      - 15
+      - true
+      - true
+      - true
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS tps_prop"
   - sql: "DROP TABLE IF EXISTS tps_parent"
