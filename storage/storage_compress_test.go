@@ -1143,7 +1143,7 @@ func TestBuildEmptyColumnBulkReadersAndReopen(t *testing.T) {
 		if column == nil {
 			t.Fatal("empty column lost its persisted reader")
 		}
-		reader := column.GetCachedReader(ColumnReadHints{})
+		reader := column.GetCachedReader(ReadAuto)
 		for _, stride := range []int{-1, 0, 1, 3} {
 			want := []scm.Scmer{scm.NewString("untouched"), scm.NewInt(9007199254740993), scm.NewNil()}
 			got := append([]scm.Scmer(nil), want...)
@@ -1171,7 +1171,7 @@ func TestBuildNonemptyColumnRetainsExactScalarValues(t *testing.T) {
 		if column == nil {
 			t.Fatal("nonempty column lost its persisted reader")
 		}
-		reader := column.GetCachedReader(ColumnReadHints{})
+		reader := column.GetCachedReader(ReadAuto)
 		for i, want := range values {
 			if got := reader.GetValue(uint32(i)); !storageValueEqual(got, want) {
 				t.Fatalf("generation %d scalar slot %d changed its exact native value", generation, i)
