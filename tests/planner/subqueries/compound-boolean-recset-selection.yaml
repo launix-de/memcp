@@ -640,6 +640,492 @@ test_cases:
       WHERE COALESCE((SELECT s.allowed FROM cbr_duplicate_scope s
         WHERE s.id = i.scope_id), FALSE)
     expect: {error: true}
+  - name: Query-invariant membership retains fresh values and correlated NULL semantics
+      in mysql
+    syntax: mysql
+    setup:
+    - sql: DROP TABLE IF EXISTS inv_probe_gate
+    - sql: DROP TABLE IF EXISTS inv_probe_outer
+    - sql: CREATE TABLE inv_probe_outer (id INT,keyid INT)
+    - sql: CREATE TABLE inv_probe_gate (keyid INT,enabled INT)
+    - sql: INSERT INTO inv_probe_outer VALUES (1,10),(2,20),(3,NULL),(4,30),(5,10)
+    - sql: INSERT INTO inv_probe_gate VALUES (10,1)
+    steps:
+    - sql: SELECT o.id, CASE WHEN EXISTS (SELECT 1 FROM inv_probe_gate g WHERE g.keyid=10
+        AND g.enabled=1) THEN 1 ELSE 0 END AS fixed_flag, CASE WHEN EXISTS (SELECT 1
+        FROM inv_probe_gate g WHERE g.keyid=o.keyid AND g.enabled=1) THEN 1 ELSE 0 END
+        AS correlated_flag FROM inv_probe_outer o WHERE EXISTS (SELECT 1 FROM inv_probe_gate
+        g WHERE g.keyid=10 AND g.enabled=1) OR o.id=3 ORDER BY o.id
+      expect:
+        rows: 5
+        data: &id002
+        - id: 1
+          fixed_flag: 1
+          correlated_flag: 1
+        - id: 2
+          fixed_flag: 1
+          correlated_flag: 0
+        - id: 3
+          fixed_flag: 1
+          correlated_flag: 0
+        - id: 4
+          fixed_flag: 1
+          correlated_flag: 0
+        - id: 5
+          fixed_flag: 1
+          correlated_flag: 1
+    - sql: UPDATE inv_probe_gate SET enabled=0
+      expect:
+        affected_rows: 1
+    - sql: SELECT o.id, CASE WHEN EXISTS (SELECT 1 FROM inv_probe_gate g WHERE g.keyid=10
+        AND g.enabled=1) THEN 1 ELSE 0 END AS fixed_flag, CASE WHEN EXISTS (SELECT 1
+        FROM inv_probe_gate g WHERE g.keyid=o.keyid AND g.enabled=1) THEN 1 ELSE 0 END
+        AS correlated_flag FROM inv_probe_outer o WHERE EXISTS (SELECT 1 FROM inv_probe_gate
+        g WHERE g.keyid=10 AND g.enabled=1) OR o.id=3 ORDER BY o.id
+      expect:
+        rows: 1
+        data: &id001
+        - id: 3
+          fixed_flag: 0
+          correlated_flag: 0
+    - sql: DELETE FROM inv_probe_gate
+      expect:
+        affected_rows: 1
+    - sql: INSERT INTO inv_probe_gate VALUES (NULL,1)
+      expect:
+        affected_rows: 1
+    - sql: SELECT o.id, CASE WHEN EXISTS (SELECT 1 FROM inv_probe_gate g WHERE g.keyid=10
+        AND g.enabled=1) THEN 1 ELSE 0 END AS fixed_flag, CASE WHEN EXISTS (SELECT 1
+        FROM inv_probe_gate g WHERE g.keyid=o.keyid AND g.enabled=1) THEN 1 ELSE 0 END
+        AS correlated_flag FROM inv_probe_outer o WHERE EXISTS (SELECT 1 FROM inv_probe_gate
+        g WHERE g.keyid=10 AND g.enabled=1) OR o.id=3 ORDER BY o.id
+      expect:
+        rows: 1
+        data: *id001
+    - sql: INSERT INTO inv_probe_gate VALUES (10,1)
+      expect:
+        affected_rows: 1
+    - sql: SELECT o.id, CASE WHEN EXISTS (SELECT 1 FROM inv_probe_gate g WHERE g.keyid=10
+        AND g.enabled=1) THEN 1 ELSE 0 END AS fixed_flag, CASE WHEN EXISTS (SELECT 1
+        FROM inv_probe_gate g WHERE g.keyid=o.keyid AND g.enabled=1) THEN 1 ELSE 0 END
+        AS correlated_flag FROM inv_probe_outer o WHERE EXISTS (SELECT 1 FROM inv_probe_gate
+        g WHERE g.keyid=10 AND g.enabled=1) OR o.id=3 ORDER BY o.id
+      expect:
+        rows: 5
+        data: *id002
+    - sql: DELETE FROM inv_probe_outer
+      expect:
+        affected_rows: 5
+    - sql: SELECT o.id, CASE WHEN EXISTS (SELECT 1 FROM inv_probe_gate g WHERE g.keyid=10
+        AND g.enabled=1) THEN 1 ELSE 0 END AS fixed_flag, CASE WHEN EXISTS (SELECT 1
+        FROM inv_probe_gate g WHERE g.keyid=o.keyid AND g.enabled=1) THEN 1 ELSE 0 END
+        AS correlated_flag FROM inv_probe_outer o WHERE EXISTS (SELECT 1 FROM inv_probe_gate
+        g WHERE g.keyid=10 AND g.enabled=1) OR o.id=3 ORDER BY o.id
+      expect:
+        rows: 0
+        data: []
+    cleanup:
+    - sql: DROP TABLE IF EXISTS inv_probe_gate
+    - sql: DROP TABLE IF EXISTS inv_probe_outer
+  - name: Query-invariant membership retains fresh values and correlated NULL semantics
+      in psql with initial input
+    syntax: psql
+    setup:
+    - &id003
+      sql: DROP TABLE IF EXISTS inv_probe_gate
+    - &id004
+      sql: DROP TABLE IF EXISTS inv_probe_outer
+    - &id005
+      sql: CREATE TABLE inv_probe_outer (id INT,keyid INT)
+    - &id006
+      sql: CREATE TABLE inv_probe_gate (keyid INT,enabled INT)
+    - &id007
+      sql: INSERT INTO inv_probe_outer VALUES (1,10),(2,20),(3,NULL),(4,30),(5,10)
+    - &id008
+      sql: INSERT INTO inv_probe_gate VALUES (10,1)
+    sql: SELECT o.id, CASE WHEN EXISTS (SELECT 1 FROM inv_probe_gate g WHERE g.keyid=10
+      AND g.enabled=1) THEN 1 ELSE 0 END AS fixed_flag, CASE WHEN EXISTS (SELECT 1 FROM
+      inv_probe_gate g WHERE g.keyid=o.keyid AND g.enabled=1) THEN 1 ELSE 0 END AS correlated_flag
+      FROM inv_probe_outer o WHERE EXISTS (SELECT 1 FROM inv_probe_gate g WHERE g.keyid=10
+      AND g.enabled=1) OR o.id=3 ORDER BY o.id
+    expect:
+      rows: 5
+      data: *id002
+    cleanup: &id009
+    - sql: DROP TABLE IF EXISTS inv_probe_gate
+    - sql: DROP TABLE IF EXISTS inv_probe_outer
+  - name: Query-invariant membership retains fresh values and correlated NULL semantics
+      in psql with disabled input
+    syntax: psql
+    setup:
+    - *id003
+    - *id004
+    - *id005
+    - *id006
+    - *id007
+    - *id008
+    - sql: UPDATE inv_probe_gate SET enabled=0
+    sql: SELECT o.id, CASE WHEN EXISTS (SELECT 1 FROM inv_probe_gate g WHERE g.keyid=10
+      AND g.enabled=1) THEN 1 ELSE 0 END AS fixed_flag, CASE WHEN EXISTS (SELECT 1 FROM
+      inv_probe_gate g WHERE g.keyid=o.keyid AND g.enabled=1) THEN 1 ELSE 0 END AS correlated_flag
+      FROM inv_probe_outer o WHERE EXISTS (SELECT 1 FROM inv_probe_gate g WHERE g.keyid=10
+      AND g.enabled=1) OR o.id=3 ORDER BY o.id
+    expect:
+      rows: 1
+      data: *id001
+    cleanup: *id009
+  - name: Query-invariant membership retains fresh values and correlated NULL semantics
+      in psql with null-key input
+    syntax: psql
+    setup:
+    - *id003
+    - *id004
+    - *id005
+    - *id006
+    - *id007
+    - *id008
+    - sql: DELETE FROM inv_probe_gate
+    - sql: INSERT INTO inv_probe_gate VALUES (NULL,1)
+    sql: SELECT o.id, CASE WHEN EXISTS (SELECT 1 FROM inv_probe_gate g WHERE g.keyid=10
+      AND g.enabled=1) THEN 1 ELSE 0 END AS fixed_flag, CASE WHEN EXISTS (SELECT 1 FROM
+      inv_probe_gate g WHERE g.keyid=o.keyid AND g.enabled=1) THEN 1 ELSE 0 END AS correlated_flag
+      FROM inv_probe_outer o WHERE EXISTS (SELECT 1 FROM inv_probe_gate g WHERE g.keyid=10
+      AND g.enabled=1) OR o.id=3 ORDER BY o.id
+    expect:
+      rows: 1
+      data: *id001
+    cleanup: *id009
+  - name: Query-invariant membership retains fresh values and correlated NULL semantics
+      in psql with restored input
+    syntax: psql
+    setup:
+    - *id003
+    - *id004
+    - *id005
+    - *id006
+    - *id007
+    - *id008
+    - sql: DELETE FROM inv_probe_gate
+    - sql: INSERT INTO inv_probe_gate VALUES (NULL,1),(10,1)
+    sql: SELECT o.id, CASE WHEN EXISTS (SELECT 1 FROM inv_probe_gate g WHERE g.keyid=10
+      AND g.enabled=1) THEN 1 ELSE 0 END AS fixed_flag, CASE WHEN EXISTS (SELECT 1 FROM
+      inv_probe_gate g WHERE g.keyid=o.keyid AND g.enabled=1) THEN 1 ELSE 0 END AS correlated_flag
+      FROM inv_probe_outer o WHERE EXISTS (SELECT 1 FROM inv_probe_gate g WHERE g.keyid=10
+      AND g.enabled=1) OR o.id=3 ORDER BY o.id
+    expect:
+      rows: 5
+      data: *id002
+    cleanup: *id009
+  - name: Query-invariant membership retains fresh values and correlated NULL semantics
+      in psql with empty-driver input
+    syntax: psql
+    setup:
+    - *id003
+    - *id004
+    - *id005
+    - *id006
+    - *id007
+    - *id008
+    - sql: DELETE FROM inv_probe_outer
+    sql: SELECT o.id, CASE WHEN EXISTS (SELECT 1 FROM inv_probe_gate g WHERE g.keyid=10
+      AND g.enabled=1) THEN 1 ELSE 0 END AS fixed_flag, CASE WHEN EXISTS (SELECT 1 FROM
+      inv_probe_gate g WHERE g.keyid=o.keyid AND g.enabled=1) THEN 1 ELSE 0 END AS correlated_flag
+      FROM inv_probe_outer o WHERE EXISTS (SELECT 1 FROM inv_probe_gate g WHERE g.keyid=10
+      AND g.enabled=1) OR o.id=3 ORDER BY o.id
+    expect:
+      rows: 0
+      data: []
+    cleanup: *id009
+  - name: Query-invariant membership retains fresh values and correlated NULL semantics
+      in tsql with initial input
+    syntax: tsql
+    setup:
+    - &id010
+      sql: DROP TABLE IF EXISTS inv_probe_gate
+    - &id011
+      sql: DROP TABLE IF EXISTS inv_probe_outer
+    - &id012
+      sql: CREATE TABLE inv_probe_outer (id INT,keyid INT)
+    - &id013
+      sql: CREATE TABLE inv_probe_gate (keyid INT,enabled INT)
+    - &id014
+      sql: INSERT INTO inv_probe_outer VALUES (1,10),(2,20),(3,NULL),(4,30),(5,10)
+    - &id015
+      sql: INSERT INTO inv_probe_gate VALUES (10,1)
+    sql: SELECT o.id, CASE WHEN EXISTS (SELECT 1 FROM inv_probe_gate g WHERE g.keyid=10
+      AND g.enabled=1) THEN 1 ELSE 0 END AS fixed_flag, CASE WHEN EXISTS (SELECT 1 FROM
+      inv_probe_gate g WHERE g.keyid=o.keyid AND g.enabled=1) THEN 1 ELSE 0 END AS correlated_flag
+      FROM inv_probe_outer o WHERE EXISTS (SELECT 1 FROM inv_probe_gate g WHERE g.keyid=10
+      AND g.enabled=1) OR o.id=3 ORDER BY o.id
+    expect:
+      rows: 5
+      data: *id002
+    cleanup: &id016
+    - sql: DROP TABLE IF EXISTS inv_probe_gate
+    - sql: DROP TABLE IF EXISTS inv_probe_outer
+  - name: Query-invariant membership retains fresh values and correlated NULL semantics
+      in tsql with disabled input
+    syntax: tsql
+    setup:
+    - *id010
+    - *id011
+    - *id012
+    - *id013
+    - *id014
+    - *id015
+    - sql: UPDATE inv_probe_gate SET enabled=0
+    sql: SELECT o.id, CASE WHEN EXISTS (SELECT 1 FROM inv_probe_gate g WHERE g.keyid=10
+      AND g.enabled=1) THEN 1 ELSE 0 END AS fixed_flag, CASE WHEN EXISTS (SELECT 1 FROM
+      inv_probe_gate g WHERE g.keyid=o.keyid AND g.enabled=1) THEN 1 ELSE 0 END AS correlated_flag
+      FROM inv_probe_outer o WHERE EXISTS (SELECT 1 FROM inv_probe_gate g WHERE g.keyid=10
+      AND g.enabled=1) OR o.id=3 ORDER BY o.id
+    expect:
+      rows: 1
+      data: *id001
+    cleanup: *id016
+  - name: Query-invariant membership retains fresh values and correlated NULL semantics
+      in tsql with null-key input
+    syntax: tsql
+    setup:
+    - *id010
+    - *id011
+    - *id012
+    - *id013
+    - *id014
+    - *id015
+    - sql: DELETE FROM inv_probe_gate
+    - sql: INSERT INTO inv_probe_gate VALUES (NULL,1)
+    sql: SELECT o.id, CASE WHEN EXISTS (SELECT 1 FROM inv_probe_gate g WHERE g.keyid=10
+      AND g.enabled=1) THEN 1 ELSE 0 END AS fixed_flag, CASE WHEN EXISTS (SELECT 1 FROM
+      inv_probe_gate g WHERE g.keyid=o.keyid AND g.enabled=1) THEN 1 ELSE 0 END AS correlated_flag
+      FROM inv_probe_outer o WHERE EXISTS (SELECT 1 FROM inv_probe_gate g WHERE g.keyid=10
+      AND g.enabled=1) OR o.id=3 ORDER BY o.id
+    expect:
+      rows: 1
+      data: *id001
+    cleanup: *id016
+  - name: Query-invariant membership retains fresh values and correlated NULL semantics
+      in tsql with restored input
+    syntax: tsql
+    setup:
+    - *id010
+    - *id011
+    - *id012
+    - *id013
+    - *id014
+    - *id015
+    - sql: DELETE FROM inv_probe_gate
+    - sql: INSERT INTO inv_probe_gate VALUES (NULL,1),(10,1)
+    sql: SELECT o.id, CASE WHEN EXISTS (SELECT 1 FROM inv_probe_gate g WHERE g.keyid=10
+      AND g.enabled=1) THEN 1 ELSE 0 END AS fixed_flag, CASE WHEN EXISTS (SELECT 1 FROM
+      inv_probe_gate g WHERE g.keyid=o.keyid AND g.enabled=1) THEN 1 ELSE 0 END AS correlated_flag
+      FROM inv_probe_outer o WHERE EXISTS (SELECT 1 FROM inv_probe_gate g WHERE g.keyid=10
+      AND g.enabled=1) OR o.id=3 ORDER BY o.id
+    expect:
+      rows: 5
+      data: *id002
+    cleanup: *id016
+  - name: Query-invariant membership retains fresh values and correlated NULL semantics
+      in tsql with empty-driver input
+    syntax: tsql
+    setup:
+    - *id010
+    - *id011
+    - *id012
+    - *id013
+    - *id014
+    - *id015
+    - sql: DELETE FROM inv_probe_outer
+    sql: SELECT o.id, CASE WHEN EXISTS (SELECT 1 FROM inv_probe_gate g WHERE g.keyid=10
+      AND g.enabled=1) THEN 1 ELSE 0 END AS fixed_flag, CASE WHEN EXISTS (SELECT 1 FROM
+      inv_probe_gate g WHERE g.keyid=o.keyid AND g.enabled=1) THEN 1 ELSE 0 END AS correlated_flag
+      FROM inv_probe_outer o WHERE EXISTS (SELECT 1 FROM inv_probe_gate g WHERE g.keyid=10
+      AND g.enabled=1) OR o.id=3 ORDER BY o.id
+    expect:
+      rows: 0
+      data: []
+    cleanup: *id016
+  - name: Two invariant consumers retain distinct current bindings in mysql
+    syntax: mysql
+    session_id: inv-two-values-mysql
+    setup:
+    - sql: DROP TABLE IF EXISTS inv_probe_gate
+    - sql: DROP TABLE IF EXISTS inv_probe_outer
+    - sql: CREATE TABLE inv_probe_outer (id INT,keyid INT)
+    - sql: CREATE TABLE inv_probe_gate (keyid INT,enabled INT)
+    - sql: INSERT INTO inv_probe_outer VALUES (1,10),(2,20),(3,NULL),(4,30),(5,10)
+    - sql: INSERT INTO inv_probe_gate VALUES (10,1)
+    steps:
+    - sql: SET @inv_left=10
+      expect:
+        rows_affected: 0
+      session_id: inv-two-values-mysql
+    - sql: SET @inv_right=20
+      expect:
+        rows_affected: 0
+      session_id: inv-two-values-mysql
+    - sql: SELECT o.id, CASE WHEN EXISTS (SELECT 1 FROM inv_probe_gate g WHERE g.keyid=@inv_left
+        AND g.enabled=1) THEN 1 ELSE 0 END AS left_flag, CASE WHEN EXISTS (SELECT 1
+        FROM inv_probe_gate g WHERE g.keyid=@inv_right AND g.enabled=1) THEN 1 ELSE
+        0 END AS right_flag FROM inv_probe_outer o WHERE EXISTS (SELECT 1 FROM inv_probe_gate
+        g WHERE g.keyid=@inv_left AND g.enabled=1) OR EXISTS (SELECT 1 FROM inv_probe_gate
+        g WHERE g.keyid=@inv_right AND g.enabled=1) ORDER BY o.id
+      expect:
+        rows: 5
+        data:
+        - id: 1
+          left_flag: 1
+          right_flag: 0
+        - id: 2
+          left_flag: 1
+          right_flag: 0
+        - id: 3
+          left_flag: 1
+          right_flag: 0
+        - id: 4
+          left_flag: 1
+          right_flag: 0
+        - id: 5
+          left_flag: 1
+          right_flag: 0
+      session_id: inv-two-values-mysql
+    - sql: SET @inv_left=20
+      expect:
+        rows_affected: 0
+      session_id: inv-two-values-mysql
+    - sql: SET @inv_right=10
+      expect:
+        rows_affected: 0
+      session_id: inv-two-values-mysql
+    - sql: SELECT o.id, CASE WHEN EXISTS (SELECT 1 FROM inv_probe_gate g WHERE g.keyid=@inv_left
+        AND g.enabled=1) THEN 1 ELSE 0 END AS left_flag, CASE WHEN EXISTS (SELECT 1
+        FROM inv_probe_gate g WHERE g.keyid=@inv_right AND g.enabled=1) THEN 1 ELSE
+        0 END AS right_flag FROM inv_probe_outer o WHERE EXISTS (SELECT 1 FROM inv_probe_gate
+        g WHERE g.keyid=@inv_left AND g.enabled=1) OR EXISTS (SELECT 1 FROM inv_probe_gate
+        g WHERE g.keyid=@inv_right AND g.enabled=1) ORDER BY o.id
+      expect:
+        rows: 5
+        data:
+        - id: 1
+          left_flag: 0
+          right_flag: 1
+        - id: 2
+          left_flag: 0
+          right_flag: 1
+        - id: 3
+          left_flag: 0
+          right_flag: 1
+        - id: 4
+          left_flag: 0
+          right_flag: 1
+        - id: 5
+          left_flag: 0
+          right_flag: 1
+      session_id: inv-two-values-mysql
+    - sql: SET @inv_left=NULL
+      expect:
+        rows_affected: 0
+      session_id: inv-two-values-mysql
+    - sql: SET @inv_right=NULL
+      expect:
+        rows_affected: 0
+      session_id: inv-two-values-mysql
+    - sql: SELECT o.id, CASE WHEN EXISTS (SELECT 1 FROM inv_probe_gate g WHERE g.keyid=@inv_left
+        AND g.enabled=1) THEN 1 ELSE 0 END AS left_flag, CASE WHEN EXISTS (SELECT 1
+        FROM inv_probe_gate g WHERE g.keyid=@inv_right AND g.enabled=1) THEN 1 ELSE
+        0 END AS right_flag FROM inv_probe_outer o WHERE EXISTS (SELECT 1 FROM inv_probe_gate
+        g WHERE g.keyid=@inv_left AND g.enabled=1) OR EXISTS (SELECT 1 FROM inv_probe_gate
+        g WHERE g.keyid=@inv_right AND g.enabled=1) ORDER BY o.id
+      expect:
+        rows: 0
+        data: []
+      session_id: inv-two-values-mysql
+    cleanup:
+    - sql: DROP TABLE IF EXISTS inv_probe_gate
+    - sql: DROP TABLE IF EXISTS inv_probe_outer
+  - name: Two invariant consumers retain distinct current bindings in tsql phase 1
+    syntax: tsql
+    session_id: inv-two-values-tsql
+    setup: &id017
+    - sql: DROP TABLE IF EXISTS inv_probe_gate
+    - sql: DROP TABLE IF EXISTS inv_probe_outer
+    - sql: CREATE TABLE inv_probe_outer (id INT,keyid INT)
+    - sql: CREATE TABLE inv_probe_gate (keyid INT,enabled INT)
+    - sql: INSERT INTO inv_probe_outer VALUES (1,10),(2,20),(3,NULL),(4,30),(5,10)
+    - sql: INSERT INTO inv_probe_gate VALUES (10,1)
+    sql: DECLARE @inv_left INT=10; DECLARE @inv_right INT=20; SELECT o.id, CASE WHEN
+      EXISTS (SELECT 1 FROM inv_probe_gate g WHERE g.keyid=@inv_left AND g.enabled=1)
+      THEN 1 ELSE 0 END AS left_flag, CASE WHEN EXISTS (SELECT 1 FROM inv_probe_gate
+      g WHERE g.keyid=@inv_right AND g.enabled=1) THEN 1 ELSE 0 END AS right_flag FROM
+      inv_probe_outer o WHERE EXISTS (SELECT 1 FROM inv_probe_gate g WHERE g.keyid=@inv_left
+      AND g.enabled=1) OR EXISTS (SELECT 1 FROM inv_probe_gate g WHERE g.keyid=@inv_right
+      AND g.enabled=1) ORDER BY o.id
+    expect:
+      rows: 5
+      data:
+      - id: 1
+        left_flag: 1
+        right_flag: 0
+      - id: 2
+        left_flag: 1
+        right_flag: 0
+      - id: 3
+        left_flag: 1
+        right_flag: 0
+      - id: 4
+        left_flag: 1
+        right_flag: 0
+      - id: 5
+        left_flag: 1
+        right_flag: 0
+    cleanup: &id018
+    - sql: DROP TABLE IF EXISTS inv_probe_gate
+    - sql: DROP TABLE IF EXISTS inv_probe_outer
+  - name: Two invariant consumers retain distinct current bindings in tsql phase 2
+    syntax: tsql
+    session_id: inv-two-values-tsql
+    setup: *id017
+    sql: DECLARE @inv_left INT=20; DECLARE @inv_right INT=10; SELECT o.id, CASE WHEN
+      EXISTS (SELECT 1 FROM inv_probe_gate g WHERE g.keyid=@inv_left AND g.enabled=1)
+      THEN 1 ELSE 0 END AS left_flag, CASE WHEN EXISTS (SELECT 1 FROM inv_probe_gate
+      g WHERE g.keyid=@inv_right AND g.enabled=1) THEN 1 ELSE 0 END AS right_flag FROM
+      inv_probe_outer o WHERE EXISTS (SELECT 1 FROM inv_probe_gate g WHERE g.keyid=@inv_left
+      AND g.enabled=1) OR EXISTS (SELECT 1 FROM inv_probe_gate g WHERE g.keyid=@inv_right
+      AND g.enabled=1) ORDER BY o.id
+    expect:
+      rows: 5
+      data:
+      - id: 1
+        left_flag: 0
+        right_flag: 1
+      - id: 2
+        left_flag: 0
+        right_flag: 1
+      - id: 3
+        left_flag: 0
+        right_flag: 1
+      - id: 4
+        left_flag: 0
+        right_flag: 1
+      - id: 5
+        left_flag: 0
+        right_flag: 1
+    cleanup: *id018
+  - name: Two invariant consumers retain distinct current bindings in tsql phase 3
+    syntax: tsql
+    session_id: inv-two-values-tsql
+    setup: *id017
+    sql: DECLARE @inv_left INT=NULL; DECLARE @inv_right INT=NULL; SELECT o.id, CASE
+      WHEN EXISTS (SELECT 1 FROM inv_probe_gate g WHERE g.keyid=@inv_left AND g.enabled=1)
+      THEN 1 ELSE 0 END AS left_flag, CASE WHEN EXISTS (SELECT 1 FROM inv_probe_gate
+      g WHERE g.keyid=@inv_right AND g.enabled=1) THEN 1 ELSE 0 END AS right_flag FROM
+      inv_probe_outer o WHERE EXISTS (SELECT 1 FROM inv_probe_gate g WHERE g.keyid=@inv_left
+      AND g.enabled=1) OR EXISTS (SELECT 1 FROM inv_probe_gate g WHERE g.keyid=@inv_right
+      AND g.enabled=1) ORDER BY o.id
+    expect:
+      rows: 0
+      data: []
+    cleanup: *id018
 
 cleanup:
   - sql: "DROP TABLE IF EXISTS cbr_duplicate_scope"
