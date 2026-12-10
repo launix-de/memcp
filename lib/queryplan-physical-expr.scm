@@ -4081,6 +4081,8 @@ coercion and collations do not have the same ordering proof. */
 
 (define canonical_column_expr_for_alias (lambda (alias expr)
 	(match expr
+		((symbol quote) _datum) expr
+		((quote quote) _datum) expr
 		((symbol get_column) tblvar _tbl_ignorecase col _col_ignorecase) (list (quote get_column) (resolve_column_alias tblvar alias) false col false)
 		((quote get_column) tblvar _tbl_ignorecase col _col_ignorecase) (list (quote get_column) (resolve_column_alias tblvar alias) false col false)
 		(cons head tail) (cons head (map tail (lambda (item) (canonical_column_expr_for_alias alias item))))
@@ -6541,8 +6543,35 @@ per group instead of silently widening the group key. */
 /* A scalar probe carries a complete lowering stage, including compile-session
 handles. Only its carrier, requested aggregate and correlation keys identify
 its value; physical annotations must never rename a persistent aggregate. */
+(define query_value_recipe_facts (lambda (facts)
+	(filter (coalesceNil facts '()) (lambda (fact)
+		(not (has? (list 'physical_planning_session 'physical_planning_tx
+			'lowering_catalog 'stage_catalog) (car fact)))))))
+
 (define canonical_aggregate_recipe (lambda (expr)
 	(match expr
+		((symbol query-block) schema sources fields condition grouping having ordering limit offset hidden stages facts)
+		(make_query_block schema
+			(canonical_aggregate_recipe sources) (canonical_aggregate_recipe fields)
+			(canonical_aggregate_recipe condition) (canonical_aggregate_recipe grouping)
+			(canonical_aggregate_recipe having) (canonical_aggregate_recipe ordering)
+			(canonical_aggregate_recipe limit) (canonical_aggregate_recipe offset)
+			(canonical_aggregate_recipe hidden) (canonical_aggregate_recipe stages)
+			(canonical_aggregate_recipe (query_value_recipe_facts facts)))
+		((symbol group-stage) id input domain keys aggregates having output ordering limit offset facts)
+		(make_group_stage id (canonical_aggregate_recipe input)
+			(canonical_aggregate_recipe domain) (canonical_aggregate_recipe keys)
+			(canonical_aggregate_recipe aggregates) (canonical_aggregate_recipe having)
+			(canonical_aggregate_recipe output) (canonical_aggregate_recipe ordering)
+			(canonical_aggregate_recipe limit) (canonical_aggregate_recipe offset)
+			(canonical_aggregate_recipe (query_value_recipe_facts facts)))
+		((symbol union-block) mode branches ordering limit offset facts)
+		(make_union_block mode (canonical_aggregate_recipe branches)
+			(canonical_aggregate_recipe ordering) (canonical_aggregate_recipe limit)
+			(canonical_aggregate_recipe offset)
+			(canonical_aggregate_recipe (query_value_recipe_facts facts)))
+		((symbol quote) _datum) expr
+		((quote quote) _datum) expr
 		(cons head (cons stage (cons requested_col rest)))
 		(if (and (group_stage? stage) (contains? (list (quote scalar_first_probe)
 			(quote scalar_aggregate_probe) (quote scalar_cardinality_probe)) head))
@@ -6575,7 +6604,7 @@ the enclosing carrier identity supplies the remaining query context. */
 				(stage_semantic_alias_entries local_aliases "__aggregate_local_")
 				(stage_semantic_alias_entries outer_aliases "__aggregate_outer_"))))
 			(concat "agg_" (stable_structural_hash (list
-				"canonical-aggregate-v5"
+				"canonical-aggregate-v7-query-value-recipes"
 				(stage_semantic_rewrite_expr alias_map '() ag)) true))))))
 
 (define dedupe_aggregates_by_col (lambda (ags)
@@ -6596,16 +6625,16 @@ the enclosing carrier identity supplies the remaining query context. */
 	/* The readable label is not an identity. The hash covers the canonical input
 	graph, source-role-aware keys, and complete filter, so equivalent aliases
 	converge while self-join roles and different predicates remain separated.
-	Version 8 uses resolved source recipes and dimension bindings while retaining
-	collation and numeric semantics. */
+	Version 11 keeps quoted values opaque and excludes compile-only context,
+	retaining resolved sources, dimension bindings, collation and numeric semantics. */
 	(concat ".grp:" label ":" (stable_structural_hash (list
-		"canonical-group-keytable-v8" schema input_identity keys condition) true))))
+		"canonical-group-keytable-v11-query-value-recipes" schema input_identity keys condition) true))))
 
 (define range_group_table_name (lambda (schema label input_identity point_keys range_keys condition)
-	/* Version 4 identifies source recipes and complete point/range interfaces. Cache tables are disposable helpers, so a new
-	canonical identity is the upgrade boundary instead of mutating stale layouts. */
+	/* Version 7 preserves quoted values and logical source recipes with complete
+	point/range interfaces. Old disposable helpers remain separate until eviction. */
 	(concat ".grp:" label ":" (stable_structural_hash (list
-		"canonical-range-group-keytable-v4"
+		"canonical-range-group-keytable-v7-query-value-recipes"
 		schema input_identity point_keys range_keys condition
 		"ordered-cut-boundaries-v1") true))))
 
@@ -6654,6 +6683,8 @@ self-joins of the same base table still describe two distinct row roles. */
 			(if (group_stage? node)
 				(list (quote aggregate-stage) (group_stage_cache_relation node))
 				(match node
+					((symbol quote) _datum) node
+					((quote quote) _datum) node
 					((symbol scalar_first_probe) stage requested_col)
 					(list (quote scalar_first_probe) (canonical_aggregate_probe_reference stage requested_col))
 					((quote scalar_first_probe) stage requested_col)
@@ -6682,7 +6713,7 @@ self-joins of the same base table still describe two distinct row roles. */
 							(begin
 								(define src (nth role 1))
 								(list (quote base-column) (nth role 0)
-									(source_schema src) (source_relation src)
+									(source_schema src) (canonical_aggregate_recipe (source_relation src))
 									(canonical_col col col_ignorecase)))))
 					((quote get_column) tblvar tbl_ignorecase col col_ignorecase)
 					(rewrite (list (symbol "get_column") tblvar tbl_ignorecase col col_ignorecase))
@@ -6696,7 +6727,7 @@ self-joins of the same base table still describe two distinct row roles. */
 									(begin
 										(define src (nth role 1))
 										(list (quote base-column) (nth role 0)
-											(source_schema src) (source_relation src) col))))
+											(source_schema src) (canonical_aggregate_recipe (source_relation src)) col))))
 							_ node)
 						node)))))
 		(rewrite expr))))
@@ -6748,6 +6779,9 @@ large local recursive callback makes serial map setup walk its body per node. */
 			(define binding (if (list? node) (bindings node) nil))
 			(if (not (nil? binding)) binding
 				(match node
+					/* Exact whole-node domain bindings above retain precedence. */
+					((symbol quote) _datum) node
+					((quote quote) _datum) node
 					((symbol outer-column) alias col)
 					(group_cache_rewrite_identity context (list (quote get_column) alias false col false))
 					((symbol get_column) alias insensitive col col_insensitive)
@@ -6793,7 +6827,7 @@ large local recursive callback makes serial map setup walk its body per node. */
 		(define aliases (merge (list
 			(mapIndex sources (lambda (i src) (list (source_alias src)
 				(list (quote cache-source) i (source_schema src)
-					(source_relation src)))))
+					(canonical_aggregate_recipe (source_relation src))))))
 			(stage_semantic_alias_entries outer "__cache_input_"))))
 		(define context (list sources signatures bindings source_recipes aliases))
 		(lambda (node) (group_cache_rewrite_identity context node)))))
@@ -6804,7 +6838,7 @@ large local recursive callback makes serial map setup walk its body per node. */
 		(define sources (canonical_helper_sources input))
 		(define source_identity (lambda (src)
 			(list (source_schema src)
-				(rewrite (source_relation src))
+				(rewrite (canonical_aggregate_recipe (source_relation src)))
 				/* A replacement logical table cannot reuse the predecessor's
 				cached aggregates. This catalog identity survives rename/rebuild;
 				physical helper generations remain identified by their recipes. */
@@ -6824,7 +6858,7 @@ large local recursive callback makes serial map setup walk its body per node. */
 					(rewrite (qb_order input)))
 				(qb_limit input) (qb_offset input))
 			(if (source_is_base_table? input) (source_identity input)
-				(rewrite input))))))
+				(rewrite (canonical_aggregate_recipe input)))))))
 
 /* Bottom-up source recipes, not logical stage IDs or SELECT output names,
 identify embedded calculations. Aggregates belong here only when they are an
@@ -6859,7 +6893,7 @@ input relation of another carrier, never in that carrier's own row domain. */
 	/* ORCs live on one base table. Their identity is the table plus the complete
 	physical window recipe; SELECT aliases and read-time LIMIT/OFFSET are absent. */
 	(concat "__orc_" kind "_" (stable_structural_hash (list
-		"canonical-orc-v2"
+		"canonical-orc-v4-query-value-recipes"
 		(list (source_schema src) (source_relation src))
 		payload) true))))
 
@@ -7045,9 +7079,9 @@ cost. Building additional state (snapshot contributions) waits for a later call.
 	(begin
 		(define input (gs_input stage))
 		(if (union_block? input)
-			(concat "union:" (stable_structural_hash input false))
+			(concat "union:" (stable_structural_hash (canonical_aggregate_recipe input) false))
 			(if (query_block? input)
-				(concat "query:" (stable_structural_hash input false))
+				(concat "query:" (stable_structural_hash (canonical_aggregate_recipe input) false))
 				(source_relation input))))))
 
 (define canonical_group_stage_cache (lambda (stage rewrite)
@@ -7281,8 +7315,8 @@ invocation result is still constant here; cache reuse is a separate property. */
 			(qb_stages block)
 			(qb_facts block)))
 		(make_group_stage
-			(concat "group:query:" (stable_structural_hash (list
-				(qb_sources block) (qb_where block) keys ags) true))
+			(concat "group:query:" (stable_structural_hash (canonical_aggregate_recipe (list
+				(qb_sources block) (qb_where block) keys ags)) true))
 			input
 			session_keys
 			keys

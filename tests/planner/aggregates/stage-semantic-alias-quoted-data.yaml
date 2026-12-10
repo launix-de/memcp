@@ -1,0 +1,445 @@
+# Copyright (C) 2026 Carl-Philip Haensch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Canonical SQL helper recipes preserve quoted values, lexical aliases and query semantics without
+    physical planning handles
+setup:
+- sql: DROP TABLE IF EXISTS safq_values
+- sql: CREATE TABLE safq_values (id INT PRIMARY KEY, bucket INT, value INT) ENGINE=memory
+- sql: INSERT INTO safq_values VALUES (1,1,7),(2,1,NULL),(3,2,7),(4,2,11)
+- scm: |
+    (globalvars "__safq_stage" (lambda (alias condition domain value)
+      (begin
+        (define source_decl (list alias "memcp-tests" "safq_values" false nil nil))
+        (if (and (equal? (source_alias source_decl) alias)
+          (equal? (source_schema source_decl) "memcp-tests")
+          (equal? (source_relation source_decl) "safq_values")) true
+          (error "invalid declared base-source fixture"))
+        (make_group_stage "safq-stage"
+          (make_query_block "memcp-tests" (list source_decl)
+            (list "value" (list 'get_column alias false "value" false)) condition '() nil '() nil nil '() '() '())
+          domain domain
+          (list (list value (list 'lambda (list 'a 'b) (list 'if (list 'nil? 'a) 'b 'a)) nil) aggregate_count_descriptor)
+          nil (list "value" "n") '() nil nil (list (list 'condition condition)))
+    )))
+- scm: |
+    (globalvars "__safq_same_index" (lambda (left right) (begin
+     (define a (group_cache_identity_index (list left))) (define b (group_cache_identity_index (list right)))
+     (define x (get_assoc a (concat (gs_id left) ":cache"))) (define y (get_assoc b (concat (gs_id right) ":cache")))
+     (and (expression_equal? (get_assoc a (gs_id left)) (get_assoc b (gs_id right)))
+      (expression_equal? (get_assoc a (concat (gs_id left) ":columns")) (get_assoc b (concat (gs_id right) ":columns")))
+      (expression_equal? (get_assoc a (concat (gs_id left) ":bindings")) (get_assoc b (concat (gs_id right) ":bindings")))
+      (expression_equal? (slice x 0 3) (slice y 0 3))
+      (equal? (json_encode (group_cache_access x)) (json_encode (group_cache_access y)))))))
+test_cases:
+- name: Flat alias collection retains depth first order and first occurrence deduplication
+  scm: |
+    (begin
+     (define a (list 'get_column "a" false "id" false))
+     (define b (list 'get_column "b" false "id" false))
+     (define c (list 'get_column "c" false "id" false))
+     (expression_equal? (stage_semantic_expr_aliases (list '+ a (list 'if b (list '* c a) b))) (list "a" "b" "c")))
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Nil aliases and nonexpression leaves contribute no nested containers
+  scm: |
+    (expression_equal? (stage_semantic_expr_aliases
+     (list 42 nil false "text" (list) (list 'get_column nil false "id" false))) (list))
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: An actual compound column alias remains one atomic alias value
+  scm: |
+    (begin
+     (define alias (list 'cache-source 0 "memcp-tests" "safq_values"))
+     (define expr (list 'get_column alias false "value" false))
+     (expression_equal? (stage_semantic_expr_aliases (list '+ expr expr)) (list alias)))
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Symbol and canonical quote special form heads both keep data reference free
+  scm: |
+    (begin
+     (define data (list 'get_column "literal_alias" false "id" false))
+     (define a (list 'quote data)) (define b (list quote data))
+     (and (expression_equal? (stage_semantic_expr_aliases a) (list))
+      (expression_equal? (stage_semantic_expr_aliases b) (list))
+      (expression_equal? (stage_semantic_expr_aliases (list "quote" data)) (list "literal_alias"))))
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: SourceInfo matching retains quoted wrapper identity and ordinary alias collection
+  scm: |
+    (begin
+     (define data (list 'get_column "wrapped_alias" false "value" false))
+     (define wrapped (source "safq-quote" 1 1 (list 'quote data)))
+     (define ordinary (source "safq-column" 2 1 data))
+     (define stage ((globalvars "__safq_stage") "wrapped_alias" true (list) 1))
+     (define rewrite (group_cache_identity_rewriter stage (list)))
+     (and (expression_equal? (stage_semantic_expr_aliases wrapped) (list))
+      (expression_equal? (stage_semantic_expr_aliases ordinary) (list "wrapped_alias"))
+      (identical? (stage_semantic_rewrite_expr (list (list "wrapped_alias" "changed")) (list) wrapped) wrapped)
+      (identical? (canonical_aggregate_recipe wrapped) wrapped)
+      (identical? (canonical_helper_expr_using (gs_input stage) wrapped) wrapped)
+      (identical? (rewrite wrapped) wrapped)))
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Semantic rewriting preserves quoted get column and stage output data exactly
+  scm: |
+    (begin
+     (define data (list (list 'get_column "a" false "id" false) (list 'stage-output "stage")))
+     (define expr (list 'quote data))
+     (define rewritten (stage_semantic_rewrite_expr (list (list "a" "changed")) (list "stage" "changed_stage") expr))
+     (and (identical? rewritten expr) (expression_equal? (eval rewritten) data)))
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Aggregate recipe compaction never enters quoted physical probes
+  scm: |
+    (begin
+     (define stage ((globalvars "__safq_stage") "a" true (list) 1))
+     (define data (list 'scalar_first_probe stage "value")) (define expr (list 'quote data))
+     (define rewrite (group_cache_identity_rewriter stage (list)))
+     (and (identical? (canonical_aggregate_recipe expr) expr)
+      (identical? (canonical_helper_expr_using (gs_input stage) expr) expr)
+      (identical? (rewrite expr) expr)
+      (expression_equal? (eval (canonical_aggregate_recipe expr)) data)))
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Physical helper rewriting preserves quoted data with both quote heads
+  scm: |
+    (begin
+     (define src (list "a" "memcp-tests" "safq_values" false nil nil))
+     (define data (list 'get_column "a" false "value" false))
+     (define a (list 'quote data)) (define b (list quote data))
+     (and (identical? (canonical_helper_expr_using src a) a)
+      (identical? (canonical_helper_expr_using src b) b)
+      (not (expression_equal? (canonical_helper_expr_using src data) data))))
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Whole quoted domain binding keeps precedence over quote opacity
+  scm: |
+    (begin
+     (define expr (list 'quote (list 'get_column "literal" false "id" false)))
+     (define stage ((globalvars "__safq_stage") "a" true (list expr) 1))
+     (define rewrite (group_cache_identity_rewriter stage (list)))
+     (define other (list 'quote (list 'get_column "different" false "id" false)))
+     (and (expression_equal? (rewrite expr) (list 'cache-point 0))
+      (identical? (rewrite other) other)))
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Distinct quoted literal aliases retain distinct full aggregate recipes and column names
+  scm: |
+    (begin
+     (define input (list "i" "memcp-tests" "safq_values" false nil nil))
+     (define a (list (list 'quote (list 'get_column "outer_a" false "value" false)) "first" nil))
+     (define b (list (list 'quote (list 'get_column "outer_b" false "value" false)) "first" nil))
+     (and (expression_equal? (canonical_aggregate_recipe a) a) (expression_equal? (canonical_aggregate_recipe b) b)
+      (not (expression_equal? a b)) (not (equal? (aggregate_col_name_using input a) (aggregate_col_name_using input b)))))
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Equivalent ordinary aliases share complete recipes descriptors and all native access coordinates
+  scm: |
+    (begin
+     (define a ((globalvars "__safq_stage") "a" (list '>= (list 'get_column "a" false "id" false) 2)
+      (list (list 'get_column "outer_a" false "cut" false)) (list 'get_column "a" false "value" false)))
+     (define b ((globalvars "__safq_stage") "b" (list '>= (list 'get_column "b" false "id" false) 2)
+      (list (list 'get_column "outer_a" false "cut" false)) (list 'get_column "b" false "value" false)))
+     (define l (group_cache_identity_rewriter a (list))) (define r (group_cache_identity_rewriter b (list)))
+     (and (expression_equal? (canonical_group_input_identity a l) (canonical_group_input_identity b r))
+      (expression_equal? (l (gs_aggregates a)) (r (gs_aggregates b)))
+      ((globalvars "__safq_same_index") a b)))
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Changed filters and exact literal binder bodies retain separate full identities
+  scm: |
+    (begin
+     (define value (list 'lambda (list 'row) (list 'quote (list 'get_column "a" false "value" false))))
+     (define other (list 'lambda (list 'row) (list 'quote (list 'get_column "b" false "value" false))))
+     (define a ((globalvars "__safq_stage") "a" true (list) value))
+     (define b ((globalvars "__safq_stage") "a" true (list) other))
+     (define l (group_cache_identity_rewriter a (list))) (define r (group_cache_identity_rewriter b (list)))
+     (and (expression_equal? (l value) value) (expression_equal? (r other) other)
+      (not (expression_equal? (l (gs_aggregates a)) (r (gs_aggregates b))))))
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Opaque callables remain exact and their actual closed captures remain in source recipes
+  scm: |
+    (begin
+     (define calls (newsession)) (calls "n" 0)
+     (define opaque (lambda (value) (begin (calls "n" (+ 1 (calls "n"))) value)))
+     (define a (close_procedure ((lambda (delta) (lambda (value) (+ value delta))) 1)))
+     (define b (close_procedure ((lambda (delta) (lambda (value) (+ value delta))) 2)))
+     (define left ((globalvars "__safq_stage") "a" true (list) (list a 1)))
+     (define right ((globalvars "__safq_stage") "a" true (list) (list b 1)))
+     (define l (group_cache_identity_rewriter left (list))) (define r (group_cache_identity_rewriter right (list)))
+     (and (identical? (l opaque) opaque) (identical? (canonical_aggregate_recipe opaque) opaque)
+      (equal? (calls "n") 0) (not (expression_equal? (l (gs_aggregates left)) (r (gs_aggregates right))))
+      (not (equal? (stable_structural_hash (l (gs_aggregates left)) true) (stable_structural_hash (r (gs_aggregates right)) true)))))
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Ordinary SQL aggregate rows retain NULL and duplicate values under alias a
+  sql: SELECT a.bucket, COUNT(*) AS n, SUM(a.value) AS total FROM safq_values a GROUP BY a.bucket ORDER BY a.bucket
+  expect: &id001
+    rows: 2
+    data:
+    - bucket: 1
+      n: 2
+      total: 7
+    - bucket: 2
+      n: 2
+      total: 18
+  critical: true
+  max_time: 5
+- name: Ordinary SQL aggregate rows retain NULL and duplicate values under alias renamed
+  sql: SELECT renamed.bucket, COUNT(*) AS n, SUM(renamed.value) AS total FROM safq_values renamed GROUP BY renamed.bucket
+    ORDER BY renamed.bucket
+  expect: &id002
+    rows: 2
+    data:
+    - bucket: 1
+      n: 2
+      total: 7
+    - bucket: 2
+      n: 2
+      total: 18
+  critical: true
+  max_time: 5
+- name: Different quoted predicates retain full source and physical cache separation
+  scm: |
+    (begin
+     (define qa (list 'quote (list 'get_column "outer_a" false "id" false)))
+     (define qb (list 'quote (list 'get_column "outer_b" false "id" false)))
+     (define a ((globalvars "__safq_stage") "a" (list '= qa qa) (list) 1))
+     (define b ((globalvars "__safq_stage") "a" (list '= qb qb) (list) 1))
+     (define l (group_cache_identity_rewriter a (list))) (define r (group_cache_identity_rewriter b (list)))
+     (define ca (canonical_group_stage_cache a l)) (define cb (canonical_group_stage_cache b r))
+     (and (not (expression_equal? (canonical_group_input_identity a l) (canonical_group_input_identity b r)))
+      (not (expression_equal? (l (list '= qa qa)) (r (list '= qb qb))))
+      (not (equal? (group_cache_relation ca) (group_cache_relation cb)))))
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Column alias canonicalization treats both actual quote heads as data
+  scm: |
+    (begin
+      (define datum (list 'get_column "literal" false "id" false))
+      (define a (list 'quote datum))
+      (define b (list quote datum))
+      (list (identical? (canonical_column_expr_for_alias "resolved" a) a)
+        (identical? (canonical_column_expr_for_alias "resolved" b) b)
+        (not (expression_equal? (canonical_column_expr_for_alias "resolved"
+          (list 'get_column nil false "id" false)) (list 'get_column nil false "id" false)))))
+  expect:
+    result:
+    - true
+    - true
+    - true
+- name: Aggregate identity excludes physical planning context and retains input meaning
+  scm: |
+    (begin
+      (define session (newsession))
+      (tx_begin session)
+      (try (lambda () (begin
+        (define child (lambda (condition limit)
+          (make_query_block "memcp-tests" (list) (list "id" 7) condition
+            (list) nil (list) limit nil (list) (list) (list))))
+        (define parent (lambda (input)
+          (make_query_block "memcp-tests"
+            (list (list "x" "memcp-tests" input false nil nil))
+            (list "n" (cons 'aggregate aggregate_count_descriptor))
+            true (list) nil (list) nil nil (list) (list) (list))))
+        (define stage_id (lambda (block) (gs_id (make_group_stage_for_query_block block))))
+        (define logical (parent (child true 1)))
+        (define physical_child (physical_node_with_planning_context (child true 1)
+          session (session "__memcp_tx")))
+        (define physical (parent physical_child))
+        (define quoted (list 'quote physical_child))
+        (define result (list
+          (equal? (stage_id logical) (stage_id physical))
+          (not (equal? (stage_id logical) (stage_id (parent (child false 1)))))
+          (not (equal? (stage_id logical) (stage_id (parent (child true 0)))))
+          (expression_equal? (canonical_aggregate_recipe quoted) quoted)))
+        (tx_rollback session)
+        result))
+        (lambda (err) (begin (tx_rollback session) (error err)))))
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+- name: PSQL Ordinary SQL aggregate rows retain NULL and duplicate values under alias a
+  sql: SELECT a.bucket, COUNT(*) AS n, SUM(a.value) AS total FROM safq_values a GROUP BY a.bucket ORDER BY a.bucket
+  expect: *id001
+  critical: true
+  max_time: 5
+  syntax: psql
+- name: TSQL Ordinary SQL aggregate rows retain NULL and duplicate values under alias a
+  sql: SELECT a.bucket, COUNT(*) AS n, SUM(a.value) AS total FROM safq_values a GROUP BY a.bucket ORDER BY a.bucket
+  expect: *id001
+  critical: true
+  max_time: 5
+  syntax: tsql
+- name: PSQL Ordinary SQL aggregate rows retain NULL and duplicate values under alias renamed
+  sql: SELECT renamed.bucket, COUNT(*) AS n, SUM(renamed.value) AS total FROM safq_values renamed GROUP BY renamed.bucket
+    ORDER BY renamed.bucket
+  expect: *id002
+  critical: true
+  max_time: 5
+  syntax: psql
+- name: TSQL Ordinary SQL aggregate rows retain NULL and duplicate values under alias renamed
+  sql: SELECT renamed.bucket, COUNT(*) AS n, SUM(renamed.value) AS total FROM safq_values renamed GROUP BY renamed.bucket
+    ORDER BY renamed.bucket
+  expect: *id002
+  critical: true
+  max_time: 5
+  syntax: tsql
+- name: Logical recipe retains group domain keys and union multiplicity window and semantic facts
+  scm: |
+    (begin
+      (define child (make_query_block "memcp-tests" (list) (list "value" 7)
+        true (list) nil (list) nil nil (list) (list) (list)))
+      (define stage (lambda (domain keys)
+        (make_group_stage "semantic-stage" child domain keys
+          (list aggregate_count_descriptor) nil (list "n" 1) (list) nil nil (list))))
+      (define union (lambda (mode limit facts)
+        (make_union_block mode (list child child) (list) limit nil facts)))
+      (define recipe (lambda (x) (stable_structural_hash (canonical_aggregate_recipe x) true)))
+      (list
+        (not (equal? (recipe (stage (list 1) (list 1))) (recipe (stage (list 2) (list 1)))))
+        (not (equal? (recipe (stage (list 1) (list 1))) (recipe (stage (list 1) (list 2)))))
+        (not (equal? (recipe (union "all" 2 (list))) (recipe (union "distinct" 2 (list)))))
+        (not (equal? (recipe (union "all" 2 (list))) (recipe (union "all" 1 (list)))))
+        (not (equal? (recipe (union "all" 2 (list)))
+          (recipe (union "all" 2 (list (list 'semantic-predicate true))))))))
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+    - true
+- name: Changed aggregate group range and window recipe namespaces cannot reuse predecessor state
+  scm: |
+    (begin
+      (define schema "memcp-tests")
+      (define input (list "a" schema "safq_values" false nil nil))
+      (define payload (list 'quote (list 'get_column "a" false "value" false)))
+      (define old_group (concat ".grp:safq_values:" (stable_structural_hash
+        (list "canonical-group-keytable-v8" schema payload (list 1) true) true)))
+      (define old_range (concat ".grp:safq_values:" (stable_structural_hash
+        (list "canonical-range-group-keytable-v4" schema payload (list 1) (list 2) true
+          "ordered-cut-boundaries-v1") true)))
+      (define old_orc (concat "__orc_row_number_" (stable_structural_hash
+        (list "canonical-orc-v2" (list schema "safq_values") payload) true)))
+      (define aggregate (list 7 '+ 0))
+      (define old_aggregate (concat "agg_" (stable_structural_hash
+        (list "canonical-aggregate-v5" aggregate) true)))
+      (list
+        (not (equal? (aggregate_col_name_using input aggregate) old_aggregate))
+        (not (equal? (group_table_name schema "safq_values" payload (list 1) true) old_group))
+        (not (equal? (range_group_table_name schema "safq_values" payload (list 1) (list 2) true) old_range))
+        (not (equal? (canonical_orc_column_name "row_number" input payload) old_orc))))
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+- name: Retained source cache identities never capture the physical planning transaction
+  scm: |
+    (begin
+      (define session (newsession))
+      (tx_begin session)
+      (try (lambda () (begin
+        (define child (lambda (condition limit)
+          (make_query_block "memcp-tests" (list) (list "id" 7) condition
+            (list) nil (list) limit nil (list) (list) (list))))
+        (define parent (lambda (input)
+          (make_query_block "memcp-tests"
+            (list (list "x" "memcp-tests" input false nil nil))
+            (list "n" (cons 'aggregate aggregate_count_descriptor))
+            true (list) nil (list) nil nil (list) (list) (list))))
+        (define stage (lambda (input) (make_group_stage_for_query_block (parent input))))
+        (define identity (lambda (input) (group_stage_cache_relation (stage input))))
+        (define logical (child true 1))
+        (define physical (physical_node_with_planning_context logical session (session "__memcp_tx")))
+        (define actual (stage physical))
+        (define plain (stage logical))
+        (define logical_reference (list 'get_column "x" false "id" false))
+        (define physical_rewrite (group_cache_identity_rewriter actual (list)))
+        (define plain_rewrite (group_cache_identity_rewriter plain (list)))
+        (define result (list
+          (equal? (identity logical) (identity physical))
+          (not (equal? (identity logical) (identity (child false 1))))
+          (not (equal? (identity logical) (identity (child true 0))))
+          (expression_equal? (physical_rewrite logical_reference) (plain_rewrite logical_reference))
+          (expression_equal? (canonical_helper_expr_using (gs_input actual) logical_reference)
+            (canonical_helper_expr_using (gs_input plain) logical_reference))
+          (equal? (group_stage_input_name actual) (group_stage_input_name plain))))
+        (tx_rollback session)
+        result))
+        (lambda (err) (begin (tx_rollback session) (error err)))))
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+- name: Quoted request objects remain literal data and fail persistent identity serialization
+  scm: |
+    (begin
+      (define session (newsession))
+      (tx_begin session)
+      (try (lambda () (begin
+        (define data (make_query_block "memcp-tests" (list) (list "id" 7)
+          true (list) nil (list) nil nil (list) (list)
+          (list (list 'physical_planning_tx (session "__memcp_tx")))))
+        (define plain (stable_structural_hash (canonical_aggregate_recipe data) true))
+        (define denied (map (list 'quote quote) (lambda (head)
+          (try (lambda () (begin
+            (stable_structural_hash (canonical_aggregate_recipe (list head data)) true)
+            "unexpected-success"))
+            (lambda (err) err)))))
+        (define result (list (not (nil? plain)) denied))
+        (tx_rollback session)
+        result))
+        (lambda (err) (begin (tx_rollback session) (error err)))))
+  expect:
+    result:
+    - true
+    - - cluster object transaction requires an export context
+      - cluster object transaction requires an export context
+cleanup:
+- sql: DROP TABLE IF EXISTS safq_values
+- scm: |
+    (globalvars "__safq_stage" nil)
+- scm: |
+    (globalvars "__safq_same_index" nil)
