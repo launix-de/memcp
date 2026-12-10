@@ -373,9 +373,13 @@ an unbound symbol in the callback when costing selects the probe alternative. */
 			(or found (scalar_access_probe_expr_contains_independent? src item))) false)
 		_ false)))
 
+/* Embedded stage declarations contain expression lists as well as calls.
+Walk a compound head too, so the first aggregate/source is not skipped.
+Quoted program data never executes and cannot make a producer volatile. */
 (define scalar_access_probe_expr_volatile? (lambda (expr)
 	(match expr
-		(cons head tail) (or (contains?
+		((symbol quote) _data) false
+		(cons head tail) (or (scalar_access_probe_expr_volatile? head) (contains?
 			(list (symbol "sql_rand") (symbol "randomBytes") (symbol "uuid") (symbol "uuid_v1") (symbol "uuid_v4") (symbol "uuid_v7")) head)
 			(reduce tail (lambda (found item)
 				(or found (scalar_access_probe_expr_volatile? item))) false))
