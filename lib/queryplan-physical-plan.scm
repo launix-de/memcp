@@ -1668,7 +1668,11 @@ outer joins. */
 		(begin
 			(define observed_key (qassoc_get (gs_facts stage) (quote group_join_observation) nil))
 			(define logical_src (gs_input stage))
-			(define prepare_catalog (unique_stages_by_id (merge (list (list stage) all_stages))))
+			/* The current producer owns children in its input, even when the caller's
+			directory contains only its ancestors. Existing selected declarations keep
+			precedence; these discovery receipts add only missing dependencies. */
+			(define prepare_catalog (unique_stages_by_id (merge (list
+				(list stage) all_stages (nested_stage_catalog stage)))))
 			(define range_recmap_candidates (if (query_block? logical_src)
 				(select_group_range_recmap_candidate prepare_catalog stage logical_src
 					(lowering_catalog_planning_session lookup_stages)) '()))
