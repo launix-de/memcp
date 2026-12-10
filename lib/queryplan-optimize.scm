@@ -2494,15 +2494,12 @@ to the cost model, not to an adapter that overwrites unknown values. */
 (define apply_join_optimizer_plan_node (lambda (node)
 	(if (query_block? node)
 		(begin
-			/* Retained UNION/QB operands keep their own completed requirements.
-			The parent transfers neither strategy facts nor a stage catalog into
-			that independent relation scope. */
-			(define node (make_query_block (qb_schema node)
-				(map (qb_sources node) (lambda (source)
-					(source_with_relation source (apply_join_optimizer_plan_node (source_relation source)))))
-				(qb_fields node) (qb_where node) (qb_group node) (qb_having node)
-				(qb_order node) (qb_limit node) (qb_offset node) (qb_hidden node)
-				(qb_stages node) (qb_facts node)))
+			(define physical_sources (map (qb_sources node) (lambda (src)
+				(begin
+					(define relation (source_relation src))
+					(if (or (query_block? relation) (union_block? relation))
+						(source_with_relation src (apply_join_optimizer_plan_node relation))
+						src)))))
 			(define physical_planned (query_block_with_physical_requirement_facts node))
 			(define physical_stages (map (qb_stages physical_planned) apply_join_optimizer_plan_stage))
 			(define requirement (qassoc_get (qb_facts physical_planned) (quote membership_requirement) nil))
@@ -2512,7 +2509,7 @@ to the cost model, not to an adapter that overwrites unknown values. */
 			and rebuilding the complete block when there is no physical choice here. */
 			(if (nil? requirement)
 				(make_query_block
-					(qb_schema physical_planned) (qb_sources physical_planned)
+					(qb_schema physical_planned) physical_sources
 					(qb_fields physical_planned) (qb_where physical_planned)
 					(qb_group physical_planned) (qb_having physical_planned)
 					(qb_order physical_planned) (qb_limit physical_planned)
@@ -2535,7 +2532,7 @@ to the cost model, not to an adapter that overwrites unknown values. */
 						(qb_facts physical_planned))))
 					(make_query_block
 						(qb_schema physical_planned)
-						(map (qb_sources physical_planned) (lambda (src)
+						(map physical_sources (lambda (src)
 							(physicalize_membership_requirement_source_using src physical_facts)))
 						(physicalize_membership_requirement_expr_using (qb_fields physical_planned) physical_facts)
 						(physicalize_membership_requirement_expr_using (qb_where physical_planned) physical_facts)
