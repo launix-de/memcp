@@ -140,3 +140,53 @@ func assertNullCleanupKeys(t *testing.T, tbl *table, tx *TxContext, columns []st
 		}
 	}
 }
+
+// A point probe must preserve the whole duplicate group until its last source
+// row is removed, without merging the neighboring zero-valued group.
+func TestKeytableCleanupKeepsDuplicateNullUntilLastRow(t *testing.T) {
+	for _, mode := range []TxMode{TxCursorStability, TxACID} {
+		for _, composite := range []bool{false, true} {
+			t.Run(fmt.Sprintf("mode%d/composite%t", mode, composite), func(t *testing.T) {
+				base := setupScanParallelTestTable(t, "keytable_duplicate_null")
+				base.CreateColumn(nil, "k", "INT", nil, nil)
+				carrier, _ := CreateTable(nil, base.schema.Name, ".grp:duplicate_null", Memory, false)
+				carrier.CreateColumn(nil, "k", "INT", nil, nil)
+				columns := []string{"k"}
+				pairs := []scm.Scmer{scm.NewSlice([]scm.Scmer{scm.NewString("k"), scm.NewString("k")})}
+				if composite {
+					base.CreateColumn(nil, "k2", "INT", nil, nil)
+					carrier.CreateColumn(nil, "k2", "INT", nil, nil)
+					columns = append(columns, "k2")
+					pairs = append(pairs, scm.NewSlice([]scm.Scmer{scm.NewString("k2"), scm.NewString("k2")}))
+				}
+				carrier.Unique = []uniqueKey{{Id: "group_key", Cols: columns, NullsNotDistinct: true}}
+				scm.Apply(scm.Globalenv.Vars["register_keytable_cleanup"], NewTableScmer(base), NewTableScmer(carrier), scm.NewString("items"), scm.NewSlice(pairs))
+				rows := [][]scm.Scmer{{scm.NewInt(1), scm.NewNil()}, {scm.NewInt(2), scm.NewNil()}, {scm.NewInt(3), scm.NewInt(0)}}
+				if composite {
+					for i := range rows {
+						rows[i] = append(rows[i], scm.NewInt(7))
+					}
+				}
+				base.Insert(append([]string{"id"}, columns...), rows, nil, scm.NewNil(), false, nil)
+				original := []scm.Scmer{scm.NewNil(), scm.NewInt(0)}
+				assertNullCleanupKeys(t, carrier, nil, columns, original)
+				tx := NewTxContext(mode)
+				tx.Session = scm.NewSession()
+				scm.Apply(tx.Session, scm.NewString("username"), scm.NewString("root"))
+				defer rollbackStatementAdmissionTransaction(tx)
+				mutateNullCleanupRow(t, base, tx, 1, scm.NewNil(), true)
+				assertNullCleanupKeys(t, carrier, tx, columns, original)
+				savepoint := tx.CreateSavepoint()
+				mutateNullCleanupRow(t, base, tx, 2, scm.NewNil(), true)
+				assertNullCleanupKeys(t, carrier, tx, columns, []scm.Scmer{scm.NewInt(0)})
+				tx.RollbackToSavepoint(savepoint)
+				assertNullCleanupKeys(t, carrier, tx, columns, original)
+				mutateNullCleanupRow(t, base, tx, 2, scm.NewNil(), true)
+				if err := tx.Commit(); err != nil {
+					t.Fatal(err)
+				}
+				assertNullCleanupKeys(t, carrier, nil, columns, []scm.Scmer{scm.NewInt(0)})
+			})
+		}
+	}
+}
