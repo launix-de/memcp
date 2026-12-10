@@ -1458,18 +1458,19 @@ func TestNativeDateBulkReads(t *testing.T) {
 func TestCompiledNullSafeDependencyRepairsBothChangedPartitions(t *testing.T) {
 	source := setupScanParallelTestTable(t, "nullable_dependency")
 	source.CreateColumn(nil, "k", "INT", nil, nil)
+	source.CreateColumn(nil, "value", "INT", nil, nil)
 	target, _ := CreateTable(nil, source.schema.Name, ".nullable_lookup", Memory, false)
 	target.CreateColumn(nil, "k", "INT", nil, nil)
 	target.CreateColumn(nil, "cached", "INT", nil, nil)
-	source.Insert([]string{"id", "k"}, [][]scm.Scmer{
-		{scm.NewInt(1), scm.NewNil()}, {scm.NewInt(2), scm.NewNil()},
-		{scm.NewInt(3), scm.NewInt(0)}, {scm.NewInt(4), scm.NewInt(1)},
+	source.Insert([]string{"id", "k", "value"}, [][]scm.Scmer{
+		{scm.NewInt(1), scm.NewNil(), scm.NewInt(10)}, {scm.NewInt(2), scm.NewNil(), scm.NewInt(20)},
+		{scm.NewInt(3), scm.NewInt(0), scm.NewInt(4)}, {scm.NewInt(4), scm.NewInt(1), scm.NewInt(12)},
 	}, nil, scm.NewNil(), false, nil)
 	target.Insert([]string{"k"}, [][]scm.Scmer{{scm.NewNil()}, {scm.NewInt(0)}, {scm.NewInt(1)}}, nil, scm.NewNil(), false, nil)
 	computor := scm.Read(t.Name(), fmt.Sprintf(`(lambda (k)
 		(scan nil (table %q false %q false nil) '() (list k)
-			'() (lambda () true) '() (lambda (acc) (+ acc 1))
-			0 + false))`, source.schema.Name, source.Name), true)
+			'() (lambda () true) '("value") (lambda (acc value) (if (or (nil? acc) (< value acc)) value acc))
+			nil (lambda (left right) (if (nil? left) right (nil? right) left (< left right) left right)) false))`, source.schema.Name, source.Name), true)
 	scan := stripSourceInfo(stripSourceInfo(computor).Slice()[2]).Slice()
 	scan[3] = scm.NewSlice([]scm.Scmer{scm.NewSymbol("quote"), scm.NewSlice([]scm.Scmer{
 		newScanAccessHeader(1, scanAccessConsumerScan, 0, -1),
@@ -1477,9 +1478,9 @@ func TestCompiledNullSafeDependencyRepairsBothChangedPartitions(t *testing.T) {
 	})})
 	compiled := scm.Eval(scm.Optimize(computor, &scm.Globalenv, nil), &scm.Globalenv)
 	target.ComputeColumn(nil, "cached", []string{"k"}, compiled, nil, scm.NewNil())
-	check := func(want map[string]int64) {
+	check := func(want map[string]scm.Scmer) {
 		t.Helper()
-		got := make(map[string]int64)
+		got := make(map[string]scm.Scmer)
 		var mu sync.Mutex
 		target.scan(nil, newScanAccessSchema(scanAccessConsumerScan, nil, -1), nil, nil,
 			scm.NewFunc(func(...scm.Scmer) scm.Scmer { return scm.NewBool(true) }), []string{"k", "cached"},
@@ -1489,7 +1490,7 @@ func TestCompiledNullSafeDependencyRepairsBothChangedPartitions(t *testing.T) {
 					key = fmt.Sprint(args[1].Int())
 				}
 				mu.Lock()
-				got[key] = args[2].Int()
+				got[key] = args[2]
 				mu.Unlock()
 				return scm.NewNil()
 			}), scm.NewNil(), scm.NewFunc(func(...scm.Scmer) scm.Scmer { return scm.NewNil() }), false)
@@ -1497,12 +1498,12 @@ func TestCompiledNullSafeDependencyRepairsBothChangedPartitions(t *testing.T) {
 			t.Fatalf("got complete keys %v, want %v", got, want)
 		}
 		for key, value := range want {
-			if actual, exists := got[key]; !exists || actual != value {
+			if actual, exists := got[key]; !exists || actual.IsNil() != value.IsNil() || !scm.Equal(actual, value) {
 				t.Fatalf("got values %v, want %v", got, want)
 			}
 		}
 	}
-	check(map[string]int64{"NULL": 2, "0": 1, "1": 1})
+	check(map[string]scm.Scmer{"NULL": scm.NewInt(10), "0": scm.NewInt(4), "1": scm.NewInt(12)})
 	for _, key := range []scm.Scmer{scm.NewNil(), scm.NewInt(0)} {
 		tx := NewTxContext(TxCursorStability)
 		tx.Session = scm.NewSession()
@@ -1523,9 +1524,9 @@ func TestCompiledNullSafeDependencyRepairsBothChangedPartitions(t *testing.T) {
 			t.Fatal(err)
 		}
 		if key.IsNil() {
-			check(map[string]int64{"NULL": 3, "0": 0, "1": 1})
+			check(map[string]scm.Scmer{"NULL": scm.NewInt(4), "0": scm.NewNil(), "1": scm.NewInt(12)})
 		} else {
-			check(map[string]int64{"NULL": 2, "0": 1, "1": 1})
+			check(map[string]scm.Scmer{"NULL": scm.NewInt(10), "0": scm.NewInt(4), "1": scm.NewInt(12)})
 		}
 	}
 }
