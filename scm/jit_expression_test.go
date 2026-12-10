@@ -2312,3 +2312,27 @@ func TestJITNativeDateNanosecondsStayRooted(t *testing.T) {
 		}
 	}
 }
+
+func TestJITReducerInitializationUsesTheExistingCreationBoundary(t *testing.T) {
+	compiled := compileJITExpressionTestProc(t, `(lambda (value) (reducer_initial_value value))`)
+	for _, value := range []Scmer{NewNil(), NewBool(false), NewInt(7), NewFloat(3.25), NewString("03"), NewSlice([]Scmer{NewInt(1), NewNil()})} {
+		got := Apply(compiled, value)
+		if got.GetTag() != value.GetTag() || !Equal(got, value) {
+			t.Fatalf("compiled initialization changed value: %s -> %s", String(value), String(got))
+		}
+	}
+	calls := int64(0)
+	factory := NewFunc(func(...Scmer) Scmer { calls++; return NewInt(calls) })
+	first, second := Apply(compiled, factory), Apply(compiled, factory)
+	if calls != 2 || !Equal(first, NewInt(1)) || !Equal(second, NewInt(2)) {
+		t.Fatalf("compiled factory calls=%d, values=%s/%s", calls, String(first), String(second))
+	}
+	// A closed factory must still allocate separately at each execution.
+	fresh := compileJITExpressionTestProc(t, `(lambda ()
+		(reducer_initial_value (lambda () (newsession))))`)
+	left, right := Apply(fresh), Apply(fresh)
+	Apply(left, NewString("value"), NewInt(17))
+	if !Apply(right, NewString("value")).IsNil() || !Equal(Apply(left, NewString("value")), NewInt(17)) {
+		t.Fatal("compiled initialization folded independent mutable states together")
+	}
+}
