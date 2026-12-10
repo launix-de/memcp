@@ -3708,12 +3708,27 @@ func Init(en scm.Env) {
 				return result
 			}
 
+			// The native producer already owns the exact key coordinates. Retain the
+			// NULL-presence residual below, but describe its point access directly:
+			// the once-bound comparison lambda is deliberately opaque to the scalar
+			// access compiler. A NULL coordinate must remain a real lookup value.
+			keyScanAccess := func(columns []string, dictSym string) (scm.Scmer, scm.Scmer) {
+				schema := make([]scm.Scmer, scanAccessSchemaHeaderSize+len(columns))
+				schema[0] = newScanAccessHeader(len(columns), scanAccessConsumerScan, 0, -1)
+				for i, column := range columns {
+					schema[scanAccessSchemaHeaderSize+i] = newScanBoundarySpec(
+						column, EqualMatcher, i, i, true, true, "", true, -1, nil, nil, "", false)
+				}
+				return scm.NewSlice([]scm.Scmer{scm.NewSymbol("quote"), scm.NewSlice(schema)}),
+					scanAccessValuesExpr(getAssocs(dictSym, baseCols))
+			}
+
 			// Build a fused count scan over matching base rows.
 			buildCountScan := func(dictSym string) scm.Scmer {
 				filterCols := scanFilterCols(baseCols)
 				filter := scm.NewSlice(append([]scm.Scmer{scm.NewSymbol("lambda"), scanFilterParams(tblvar, baseCols)},
 					buildAndEquals(scanParamSyms(tblvar, baseCols), getAssocs(dictSym, baseCols))))
-				accessSchema, accessValues := compiledScanAccessExpressions(filterCols, filter)
+				accessSchema, accessValues := keyScanAccess(baseCols, dictSym)
 				return scm.NewSlice([]scm.Scmer{
 					scm.NewSymbol("scan"),
 					scm.NewSymbol("tx"),
@@ -3734,7 +3749,7 @@ func Init(en scm.Env) {
 				filterCols := scanFilterCols(ktCols)
 				filter := scm.NewSlice(append([]scm.Scmer{scm.NewSymbol("lambda"), scanFilterParams(ktName, ktCols)},
 					buildAndEquals(scanParamSyms(ktName, ktCols), getAssocs(dictSym, baseCols))))
-				accessSchema, accessValues := compiledScanAccessExpressions(filterCols, filter)
+				accessSchema, accessValues := keyScanAccess(ktCols, dictSym)
 				return scm.NewSlice([]scm.Scmer{
 					scm.NewSymbol("scan"),
 					scm.NewSymbol("tx"),
