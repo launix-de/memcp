@@ -309,10 +309,10 @@ func TestNativeGeneratedAllMaintenanceBuildersPublishExplicitTargetSlots(t *test
 					return buildIncrementalBody(target, ".derived_input", "value", cols, cols, mapCols, reduce, timing)
 				},
 				func(target scm.Scmer) scm.Scmer {
-					return buildSelectiveInvalidationBody(target, ".derived_input", "value", cols, cols, timing)
+					return buildSelectiveInvalidationBody(target, ".derived_input", "value", cols, cols, nil, timing)
 				},
 				func(target scm.Scmer) scm.Scmer {
-					return buildSelectiveORCInvalidationBody(target, ".derived_input", "value", cols, cols, cols, timing)
+					return buildSelectiveORCInvalidationBody(target, ".derived_input", "value", cols, cols, cols, nil, timing)
 				},
 			}
 			for _, build := range builders {

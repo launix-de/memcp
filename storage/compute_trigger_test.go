@@ -25,6 +25,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1452,5 +1453,82 @@ func TestNativeDateBulkReads(t *testing.T) {
 		check(true)
 		column.GetValueRange(count, 0, nil, 0)
 		column.GetValueMulti(nil, nil, 0)
+	}
+}
+
+// Actual computed values and native mutation effects exercise the reverse scan;
+// no test-side invalidator or key equality duplicates the maintenance program.
+func TestCompiledNullSafeDependencyRepairsBothChangedPartitions(t *testing.T) {
+	source := setupScanParallelTestTable(t, "nullable_dependency")
+	source.CreateColumn(nil, "k", "INT", nil, nil)
+	target, _ := CreateTable(nil, source.schema.Name, ".nullable_lookup", Memory, false)
+	target.CreateColumn(nil, "k", "INT", nil, nil)
+	target.CreateColumn(nil, "cached", "INT", nil, nil)
+	source.Insert([]string{"id", "k"}, [][]scm.Scmer{
+		{scm.NewInt(1), scm.NewNil()}, {scm.NewInt(2), scm.NewNil()},
+		{scm.NewInt(3), scm.NewInt(0)}, {scm.NewInt(4), scm.NewInt(1)},
+	}, nil, scm.NewNil(), false, nil)
+	target.Insert([]string{"k"}, [][]scm.Scmer{{scm.NewNil()}, {scm.NewInt(0)}, {scm.NewInt(1)}}, nil, scm.NewNil(), false, nil)
+	computor := scm.Read(t.Name(), fmt.Sprintf(`(lambda (k)
+		(scan nil (table %q false %q false nil) '() (list k)
+			'() (lambda () true) '() (lambda (acc) (+ acc 1))
+			0 + false))`, source.schema.Name, source.Name), true)
+	scan := stripSourceInfo(stripSourceInfo(computor).Slice()[2]).Slice()
+	scan[3] = scm.NewSlice([]scm.Scmer{scm.NewSymbol("quote"), scm.NewSlice([]scm.Scmer{
+		newScanAccessHeader(1, scanAccessConsumerScan, 0, -1),
+		newScanBoundarySpec("k", EqualMatcher, 0, 0, true, true, "", true, -1, nil, nil, "", true),
+	})})
+	compiled := scm.Eval(scm.Optimize(computor, &scm.Globalenv, nil), &scm.Globalenv)
+	target.ComputeColumn(nil, "cached", []string{"k"}, compiled, nil, scm.NewNil())
+	check := func(want map[string]int64) {
+		t.Helper()
+		got := make(map[string]int64)
+		var mu sync.Mutex
+		target.scan(nil, newScanAccessSchema(scanAccessConsumerScan, nil, -1), nil, nil,
+			scm.NewFunc(func(...scm.Scmer) scm.Scmer { return scm.NewBool(true) }), []string{"k", "cached"},
+			scm.NewFunc(func(args ...scm.Scmer) scm.Scmer {
+				key := "NULL"
+				if !args[1].IsNil() {
+					key = fmt.Sprint(args[1].Int())
+				}
+				mu.Lock()
+				got[key] = args[2].Int()
+				mu.Unlock()
+				return scm.NewNil()
+			}), scm.NewNil(), scm.NewFunc(func(...scm.Scmer) scm.Scmer { return scm.NewNil() }), false)
+		if len(got) != len(want) {
+			t.Fatalf("got complete keys %v, want %v", got, want)
+		}
+		for key, value := range want {
+			if actual, exists := got[key]; !exists || actual != value {
+				t.Fatalf("got values %v, want %v", got, want)
+			}
+		}
+	}
+	check(map[string]int64{"NULL": 2, "0": 1, "1": 1})
+	for _, key := range []scm.Scmer{scm.NewNil(), scm.NewInt(0)} {
+		tx := NewTxContext(TxCursorStability)
+		tx.Session = scm.NewSession()
+		scm.Apply(tx.Session, scm.NewString("username"), scm.NewString("root"))
+		mutated := withTableMutation([]*table{source}, nativeMutationDescriptor{event: nativeMutationUpdate, columns: []string{"k"}}, tx, tx.Session,
+			scm.NewFunc(func(args ...scm.Scmer) scm.Scmer {
+				return source.scan(scmerToTxContext(args[0]), newScanAccessSchema(scanAccessConsumerScan, nil, -1), nil,
+					[]string{"id"}, scm.NewFunc(func(args ...scm.Scmer) scm.Scmer { return scm.NewBool(args[0].Int() == 3) }),
+					[]string{"$update"}, scm.NewFunc(func(args ...scm.Scmer) scm.Scmer {
+						scm.Apply(args[1], scm.NewSlice([]scm.Scmer{scm.NewString("k"), key}))
+						return scm.NewInt(args[0].Int() + 1)
+					}), scm.NewInt(0), scm.NewFunc(func(args ...scm.Scmer) scm.Scmer { return scm.NewInt(args[0].Int() + args[1].Int()) }), false)
+			}))
+		if mutated.Int() != 1 {
+			t.Fatalf("mutated %d rows, want 1", mutated.Int())
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if key.IsNil() {
+			check(map[string]int64{"NULL": 3, "0": 0, "1": 1})
+		} else {
+			check(map[string]int64{"NULL": 2, "0": 1, "1": 1})
+		}
 	}
 }
