@@ -1650,6 +1650,80 @@ test_cases:
     - sql: DROP TABLE IF EXISTS dtl_remote_keys
     - sql: DROP TABLE IF EXISTS dtl_remote_items
 
+  - name: MYSQL nullable membership values remain inside the limited producer
+    syntax: mysql
+    sql: SELECT x.id,x.member_hit,x.member_miss FROM (SELECT d.id,d.member_id IN (SELECT
+      m.id FROM dtl_window_member m WHERE m.label='hit' UNION SELECT m.id FROM dtl_window_member
+      m WHERE m.enabled=1 UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5)
+      AS member_hit,d.member_id NOT IN (SELECT m.id FROM dtl_window_member m WHERE m.label='hit'
+      UNION SELECT m.id FROM dtl_window_member m WHERE m.enabled=1 UNION SELECT n.member_id
+      FROM dtl_window_input n WHERE n.id=5) AS member_miss FROM dtl_window_input d WHERE
+      d.id IN(3,5,7,8) ORDER BY d.id LIMIT 4) x ORDER BY x.id
+    expect:
+      rows: 4
+      data:
+      - id: 3
+        member_hit: null
+        member_miss: null
+      - id: 5
+        member_hit: null
+        member_miss: null
+      - id: 7
+        member_hit: true
+        member_miss: false
+      - id: 8
+        member_hit: true
+        member_miss: false
+  - name: PSQL nullable membership values remain inside the limited producer
+    syntax: psql
+    sql: SELECT x.id,x.member_hit,x.member_miss FROM (SELECT d.id,d.member_id IN (SELECT
+      m.id FROM dtl_window_member m WHERE m.label='hit' UNION SELECT m.id FROM dtl_window_member
+      m WHERE m.enabled=1 UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5)
+      AS member_hit,d.member_id NOT IN (SELECT m.id FROM dtl_window_member m WHERE m.label='hit'
+      UNION SELECT m.id FROM dtl_window_member m WHERE m.enabled=1 UNION SELECT n.member_id
+      FROM dtl_window_input n WHERE n.id=5) AS member_miss FROM dtl_window_input d WHERE
+      d.id IN(3,5,7,8) ORDER BY d.id LIMIT 4) x ORDER BY x.id
+    expect:
+      rows: 4
+      data:
+      - id: 3
+        member_hit: null
+        member_miss: null
+      - id: 5
+        member_hit: null
+        member_miss: null
+      - id: 7
+        member_hit: true
+        member_miss: false
+      - id: 8
+        member_hit: true
+        member_miss: false
+  - name: TSQL nullable membership values remain inside the limited producer
+    syntax: tsql
+    sql: SELECT x.id,x.member_hit,x.member_miss FROM (SELECT TOP 4 d.id,d.member_id
+      IN (SELECT m.id FROM dtl_window_member m WHERE m.label='hit' UNION SELECT m.id
+      FROM dtl_window_member m WHERE m.enabled=1 UNION SELECT n.member_id FROM dtl_window_input
+      n WHERE n.id=5) AS member_hit,d.member_id NOT IN (SELECT m.id FROM dtl_window_member
+      m WHERE m.label='hit' UNION SELECT m.id FROM dtl_window_member m WHERE m.enabled=1
+      UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5) AS member_miss
+      FROM dtl_window_input d WHERE d.id IN(3,5,7,8) ORDER BY d.id) x ORDER BY x.id
+    expect:
+      rows: 4
+      data:
+      - id: 3
+        member_hit: null
+        member_miss: null
+      - id: 5
+        member_hit: null
+        member_miss: null
+      - id: 7
+        member_hit: true
+        member_miss: false
+      - id: 8
+        member_hit: true
+        member_miss: false
+
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS dtl_main"
   - sql: "DROP TABLE IF EXISTS dtl_hist"
