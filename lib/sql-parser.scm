@@ -307,6 +307,41 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 		_ definition))))))
 
 
+/* Omitted FOREIGN KEY symbols need real declaration names, never the textual
+representation of SQL/parser NULL. Reserve explicit symbols before numbering
+so later declarations cannot collide with an earlier generated name. Native
+publication still owns schema-wide duplicate admission.
+https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html */
+(define mysql_foreign_columns (lambda (table_name definitions)
+	(if (nil? (find definitions (lambda (definition) (match definition
+		((symbol list) "foreign" name _columns _parent _references _update _delete) (nil? name)
+		_ false)) nil))
+		/* Without an omitted symbol, preserve the declarations without allocating
+		a numbering directory or copying the complete list. */
+		definitions
+		(begin
+			(define prefix (concat table_name "_ibfk_"))
+			(define reserved (newsession))
+			(map definitions (lambda (definition) (match definition
+				((symbol list) "foreign" name _columns _parent _references _update _delete)
+				(if (string? name) (match name
+					(regex "(?is)^(.*)_ibfk_([1-9][0-9]*)$" _ table number)
+					(if (equal?? table table_name) (reserved number true) nil)
+					_ nil) nil)
+				_ nil)))
+			(define available (lambda (number)
+				(if (reserved (concat number)) (available (+ number 1)) number)))
+			(define result (reduce definitions (lambda (state definition) (match definition
+				((symbol list) "foreign" name columns parent references update_mode delete_mode)
+				(if (nil? name) (begin
+					(define number (available (car state)))
+					(list (+ number 1) (cons
+						(list 'list "foreign" (concat prefix number) columns parent references update_mode delete_mode)
+						(cadr state))))
+					(list (car state) (cons definition (cadr state))))
+				_ (list (car state) (cons definition (cadr state))))) (list 1 '())))
+			(reverse (cadr result))))))
+
 (define parse_sql (lambda (schema s policy planning_session tx) (begin
 	(define parse_started_ns (nanotime))
 	/* mysqldump wraps CREATE TRIGGER in a versioned executable comment. MariaDB
@@ -1918,7 +1953,7 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 			(parser '((atom "COLLATE" true) (define collation (regex "[a-zA-Z0-9_]+"))) '("collation" collation))
 			(parser '((atom "AUTO_INCREMENT" true) "=" (define collation (regex "[0-9]+"))) '("auto_increment" collation))
 		) (? ",")))
-	) '((quote sql_create_table) (coalesce schema2 schema) id (cons (quote list) (mysql_primary_columns cols)) (cons (quote list) (merge options)) ifnotexists (quote tx))))
+	) '((quote sql_create_table) (coalesce schema2 schema) id (cons (quote list) (mysql_primary_columns (mysql_foreign_columns id cols))) (cons (quote list) (merge options)) ifnotexists (quote tx))))
 
 	(define sql_alter_table (parser '(
 		(atom "ALTER" true)
