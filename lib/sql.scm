@@ -383,7 +383,10 @@ identical programs once outside row closures, including parameterized plans. */
 		((symbol quote) _value) expr
 		(cons head tail) (begin
 			(define args (map tail rewrite))
-			(define bound (sql_queryplan_bind_execution_call (rewrite head) args))
+			/* A callable head owns its parameters. Bind its request reads there;
+			do not hoist its local search inputs into the enclosing query. */
+			(define bound (sql_queryplan_bind_execution_call
+				(sql_queryplan_bind_execution_session head) args))
 			(if (expression_equal? head sql_text_search_prepare) (begin
 				(define key (json_encode args))
 				(define entry (bindings key))
