@@ -3604,7 +3604,7 @@ input metadata, never a physical carrier or an admission override. */
 				(not (nil? truth))
 				(expression_equal? (car (membership_truth_parts truth)) (car lookup))
 				(not (membership_source_result_required? block (source_alias source)))
-				(in_union_candidate_supported? input (qb_sources block) nil)
+				(in_union_candidate_supported? input (qb_sources block) (gs_domain stage) nil)
 				(candidate_stage_recset_supported? stage)
 				(empty_list? (union_order input)) (nil? (union_limit input)) (nil? (union_offset input))
 				(reduce (union_branches input) (lambda (ok branch)

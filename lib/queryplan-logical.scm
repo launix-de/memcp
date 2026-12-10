@@ -4181,7 +4181,7 @@ without separately proving two-valued semantics. */
 					(define truth_mode (string? where_mode))
 					(define negate (if (>= (count args) 3) (nth args 2) false))
 					(define pending_info (if (>= (count args) 5) (nth args 4) nil))
-					(define candidate_supported (in_union_candidate_supported? inner (nth args 0) pending_info))
+					(define candidate_supported (in_union_candidate_supported? inner (nth args 0) (query_expr_session_reads inner) pending_info))
 					(define canonical_supported (in_union_truth_canonical_supported? inner (nth args 0) pending_info))
 					(if (and (not negate)
 						(and candidate_supported (or (not truth_mode) (not canonical_supported))))
@@ -4287,12 +4287,12 @@ every executable session read must be represented in the published domain. */
 				(or found (expression_equal? read key))) false))) true)
 		(empty_list? (logical_relation_free_column_refs inner)))))
 
-(define in_union_candidate_supported? (lambda (inner outer_sources pending_info)
+(define in_union_candidate_supported? (lambda (inner outer_sources domain pending_info)
 	(and (union_block? inner)
 		(or (equal? (union_mode inner) (quote all))
 			(or (equal? (union_mode inner) (quote distinct))
 				(equal? (union_mode inner) (quote union_distinct))))
-		(in_union_candidate_scope_closed? inner (query_expr_session_reads inner) pending_info)
+		(in_union_candidate_scope_closed? inner domain pending_info)
 		(reduce (union_branches inner) (lambda (ok branch)
 			(and ok
 				(and (exists_inner_supported? branch)
@@ -4301,7 +4301,7 @@ every executable session read must be represented in the published domain. */
 			true))))
 
 (define in_union_truth_canonical_supported? (lambda (inner outer_sources pending_info)
-	(and (in_union_candidate_supported? inner outer_sources pending_info)
+	(and (in_union_candidate_supported? inner outer_sources (query_expr_session_reads inner) pending_info)
 		(reduce (union_branches inner) (lambda (ok branch)
 			(and ok
 				(and (single_source? (qb_sources branch))

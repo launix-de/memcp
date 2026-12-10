@@ -131,3 +131,19 @@ test_cases:
     data:
     - n: 0
       ids: null
+
+- name: Candidate closure consumes the supplied session domain instead of inventing one
+  scm: "(begin\n\t(define schema \"memcp-tests\")\n\t(define column (lambda (alias name) (list 'get_column alias\
+    \ false name false)))\n\t(define driver (list \"d\" schema \"mcb_docs\" false nil (sql_relation_declarations\
+    \ schema \"mcb_docs\" nil)))\n\t(define file (list \"f\" schema \"mcb_files\" false nil (sql_relation_declarations\
+    \ schema \"mcb_files\" nil)))\n\t(define branch (make_query_block schema (list file) (list \"v\" (column \"\
+    f\" \"id\"))\n\t\t(list 'equal?? (column \"f\" \"id\") (list 'session \"actor\")) '() nil '() nil nil '() '()\
+    \ '()))\n\t(define input (make_union_block 'distinct (list branch) '() nil nil '()))\n\t(list\n\t\t(in_union_candidate_supported?\
+    \ input (list driver) (query_expr_session_reads input) nil)\n\t\t(in_union_candidate_supported? input (list\
+    \ driver) '() nil)\n\t\t(in_union_candidate_supported? input (list driver) (list (list 'session \"different\"\
+    )) nil)))\n"
+  expect:
+    result:
+    - true
+    - false
+    - false
