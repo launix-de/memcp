@@ -11166,14 +11166,16 @@ Row and shard merges retain the caller's existing reducer algebra. */
 										/* A unique point condition already bounds the driver to one row. Building
 										a projected membership carrier cannot reduce that bound and would only add
 										a second scan of the joined source. */
+										/* Reduce transports rows to the caller; a local ORDER/LIMIT still owns
+										a bounded consumer. Classify that window before the callback shape. */
 										(define membership_plan (if (or (nil? membership)
 											(or (source_unique_point_condition? src condition)
 												(or delay_limit_after_join (not allow_membership_recset))))
 											nil
 											(recset_project_join_plan_for_membership_using src membership
-												(if (join_scan_reduce? result_mode) (quote aggregate)
-													(if (or direct_order_limit row_number_membership_consumer)
-														(quote order_limit) (quote filter)))
+												(if (or direct_order_limit row_number_membership_consumer)
+													(quote order_limit)
+													(if (join_scan_reduce? result_mode) (quote aggregate) (quote filter)))
 												(if (and (not (empty_list? current_order_items))
 													(query_limit_active? offset_value limit_value))
 													(probe_limit_work_rows limit_value planning_session) nil)
