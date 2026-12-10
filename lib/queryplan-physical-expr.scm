@@ -7293,7 +7293,7 @@ the enclosing carrier identity supplies the remaining query context. */
 				(stage_semantic_alias_entries local_aliases "__aggregate_local_")
 				(stage_semantic_alias_entries outer_aliases "__aggregate_outer_"))))
 			(concat "agg_" (stable_structural_hash (list
-				"canonical-aggregate-v6-quoted-data"
+				"canonical-aggregate-v7-query-value-recipes"
 				(stage_semantic_rewrite_expr alias_map '() ag)) true))))))
 
 /* Physical payloads consume the semantic aggregate receipt frozen before
@@ -7359,17 +7359,17 @@ Keep those names as a compile-only interface, independent of the parameters. */
 	/* The readable label is not an identity. The hash covers the canonical input
 	graph, source-role-aware keys, and complete filter, so equivalent aliases
 	converge while self-join roles and different predicates remain separated.
-	Version 10 separates quote-safe recipes from older literal rewriting. Older
+	Version 11 also separates logical value recipes from planning contexts. Older
 	warm carriers remain independent until ordinary cache eviction; never reuse
 	their rewritten literal values or compiled value programs. */
 	(concat ".grp:" label ":" (stable_structural_hash (list
-		"canonical-group-keytable-v10-quoted-data" schema input_identity keys condition) true))))
+		"canonical-group-keytable-v11-query-value-recipes" schema input_identity keys condition) true))))
 
 (define range_group_table_name (lambda (schema label input_identity point_keys range_keys condition)
-	/* Version 6 separates quote-safe recipes while retaining NULL coordinates. Cache tables are disposable helpers, so a new
+	/* Version 7 separates logical value recipes while retaining NULL coordinates. Cache tables are disposable helpers, so a new
 	canonical identity is the upgrade boundary instead of mutating stale layouts. */
 	(concat ".grp:" label ":" (stable_structural_hash (list
-		"canonical-range-group-keytable-v6-quoted-data"
+		"canonical-range-group-keytable-v7-query-value-recipes"
 		schema input_identity point_keys range_keys condition
 		"ordered-cut-boundaries-v1") true))))
 
@@ -7448,7 +7448,7 @@ self-joins of the same base table still describe two distinct row roles. */
 							(begin
 								(define src (nth role 1))
 								(list (quote base-column) (nth role 0)
-									(source_schema src) (source_storage_relation src)
+									(source_schema src) (canonical_aggregate_recipe (source_storage_relation src))
 									(resolve_physical_column_name src col col_ignorecase)))))
 					((quote get_column) tblvar tbl_ignorecase col col_ignorecase)
 					(rewrite (list (symbol "get_column") tblvar tbl_ignorecase col col_ignorecase))
@@ -7462,7 +7462,7 @@ self-joins of the same base table still describe two distinct row roles. */
 									(begin
 										(define src (nth role 1))
 										(list (quote base-column) (nth role 0)
-											(source_schema src) (source_storage_relation src) col))))
+											(source_schema src) (canonical_aggregate_recipe (source_storage_relation src)) col))))
 							_ node)
 						node)))))
 		(rewrite expr))))
@@ -7611,7 +7611,7 @@ native collision test mode changes no SQL/planner policy. */
 		(define aliases (merge (list
 			(mapIndex sources (lambda (i src) (list (source_alias src)
 				(list (quote cache-source) i (source_schema src)
-					(source_storage_relation src)))))
+					(canonical_aggregate_recipe (source_storage_relation src))))))
 			(stage_semantic_alias_entries outer "__cache_input_"))))
 		(define context (list sources signatures bindings source_recipes aliases))
 		/* These exact constructor records precede the outer-alias labels. */
@@ -7627,7 +7627,7 @@ native collision test mode changes no SQL/planner policy. */
 		(define sources (canonical_helper_sources input))
 		(define source_identity (lambda (src)
 			(list (source_schema src)
-				(rewrite (source_storage_relation src))
+				(rewrite (canonical_aggregate_recipe (source_storage_relation src)))
 				(source_outer? src)
 				(rewrite (source_join_expr src)))))
 		(if (query_block? input)
@@ -7640,7 +7640,7 @@ native collision test mode changes no SQL/planner policy. */
 					(rewrite (qb_order input)))
 				(qb_limit input) (qb_offset input))
 			(if (source_is_base_table? input) (source_identity input)
-				(rewrite input))))))
+				(rewrite (canonical_aggregate_recipe input)))))))
 
 /* Bottom-up source recipes, not logical stage IDs or SELECT output names,
 identify embedded calculations. Aggregates belong here only when they are an
@@ -7695,7 +7695,7 @@ input relation of another carrier, never in that carrier's own row domain. */
 	/* ORCs live on one base table. Their identity is the table plus the complete
 	physical window recipe; SELECT aliases and read-time LIMIT/OFFSET are absent. */
 	(concat "__orc_" kind "_" (stable_structural_hash (list
-		"canonical-orc-v3-quoted-data"
+		"canonical-orc-v4-query-value-recipes"
 		(list (source_schema src) (source_storage_relation src))
 		payload) true))))
 
@@ -7867,9 +7867,9 @@ cost. Building additional state (snapshot contributions) waits for a later call.
 	(begin
 		(define input (gs_input stage))
 		(if (union_block? input)
-			(concat "union:" (stable_structural_hash input false))
+			(concat "union:" (stable_structural_hash (canonical_aggregate_recipe input) false))
 			(if (query_block? input)
-				(concat "query:" (stable_structural_hash input false))
+				(concat "query:" (stable_structural_hash (canonical_aggregate_recipe input) false))
 				(source_relation input))))))
 
 (define canonical_group_stage_cache (lambda (stage rewrite)

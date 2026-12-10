@@ -1812,6 +1812,226 @@ test_cases:
         total: 13
 
 
+  # Retained membership reductions keep their window and fresh source inputs.
+  - name: MYSQL bounded aggregate reads fresh warm
+    syntax: mysql
+    sql: SELECT COUNT(*) AS n,SUM(x.id) AS total FROM (SELECT d.id FROM dtl_window_input d WHERE d.id IN(SELECT m.id
+      FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7)
+      UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5) ORDER BY d.id DESC LIMIT 2) x
+    expect:
+      rows: 1
+      data:
+      - n: 2
+        total: 11
+    setup: &id001
+    - sql: UPDATE dtl_window_input SET id=7 WHERE id=70
+    - sql: UPDATE dtl_window_input SET member_id=NULL WHERE id=5
+  - name: MYSQL bounded aggregate reads fresh changed UNION value
+    syntax: mysql
+    sql: SELECT COUNT(*) AS n,SUM(x.id) AS total FROM (SELECT d.id FROM dtl_window_input d WHERE d.id IN(SELECT m.id
+      FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7)
+      UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5) ORDER BY d.id DESC LIMIT 2) x
+    expect:
+      rows: 1
+      data:
+      - n: 2
+        total: 13
+    setup:
+    - sql: UPDATE dtl_window_input SET member_id=6 WHERE id=5
+  - name: MYSQL bounded aggregate reads fresh removed driver
+    syntax: mysql
+    sql: SELECT COUNT(*) AS n,SUM(x.id) AS total FROM (SELECT d.id FROM dtl_window_input d WHERE d.id IN(SELECT m.id
+      FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7)
+      UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5) ORDER BY d.id DESC LIMIT 2) x
+    expect:
+      rows: 1
+      data:
+      - n: 2
+        total: 10
+    setup:
+    - sql: UPDATE dtl_window_input SET id=70 WHERE id=7
+    cleanup: *id001
+  - name: MYSQL unbounded aggregate reads fresh warm
+    syntax: mysql
+    sql: SELECT COUNT(*) AS n,SUM(d.id) AS total FROM dtl_window_input d WHERE d.id IN(SELECT m.id FROM dtl_window_input
+      m WHERE m.id IN(2,4,7) UNION SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT n.member_id
+      FROM dtl_window_input n WHERE n.id=5)
+    expect:
+      rows: 1
+      data:
+      - n: 3
+        total: 13
+    setup: *id001
+  - name: MYSQL unbounded aggregate reads fresh changed UNION value
+    syntax: mysql
+    sql: SELECT COUNT(*) AS n,SUM(d.id) AS total FROM dtl_window_input d WHERE d.id IN(SELECT m.id FROM dtl_window_input
+      m WHERE m.id IN(2,4,7) UNION SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT n.member_id
+      FROM dtl_window_input n WHERE n.id=5)
+    expect:
+      rows: 1
+      data:
+      - n: 4
+        total: 19
+    setup:
+    - sql: UPDATE dtl_window_input SET member_id=6 WHERE id=5
+  - name: MYSQL unbounded aggregate reads fresh removed driver
+    syntax: mysql
+    sql: SELECT COUNT(*) AS n,SUM(d.id) AS total FROM dtl_window_input d WHERE d.id IN(SELECT m.id FROM dtl_window_input
+      m WHERE m.id IN(2,4,7) UNION SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT n.member_id
+      FROM dtl_window_input n WHERE n.id=5)
+    expect:
+      rows: 1
+      data:
+      - n: 3
+        total: 12
+    setup:
+    - sql: UPDATE dtl_window_input SET id=70 WHERE id=7
+    cleanup: *id001
+  - name: PSQL bounded aggregate reads fresh warm
+    syntax: psql
+    sql: SELECT COUNT(*) AS n,SUM(x.id) AS total FROM (SELECT d.id FROM dtl_window_input d WHERE d.id IN(SELECT m.id
+      FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7)
+      UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5) ORDER BY d.id DESC LIMIT 2) x
+    expect:
+      rows: 1
+      data:
+      - n: 2
+        total: 11
+    setup: *id001
+  - name: PSQL bounded aggregate reads fresh changed UNION value
+    syntax: psql
+    sql: SELECT COUNT(*) AS n,SUM(x.id) AS total FROM (SELECT d.id FROM dtl_window_input d WHERE d.id IN(SELECT m.id
+      FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7)
+      UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5) ORDER BY d.id DESC LIMIT 2) x
+    expect:
+      rows: 1
+      data:
+      - n: 2
+        total: 13
+    setup:
+    - sql: UPDATE dtl_window_input SET member_id=6 WHERE id=5
+  - name: PSQL bounded aggregate reads fresh removed driver
+    syntax: psql
+    sql: SELECT COUNT(*) AS n,SUM(x.id) AS total FROM (SELECT d.id FROM dtl_window_input d WHERE d.id IN(SELECT m.id
+      FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7)
+      UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5) ORDER BY d.id DESC LIMIT 2) x
+    expect:
+      rows: 1
+      data:
+      - n: 2
+        total: 10
+    setup:
+    - sql: UPDATE dtl_window_input SET id=70 WHERE id=7
+    cleanup: *id001
+  - name: PSQL unbounded aggregate reads fresh warm
+    syntax: psql
+    sql: SELECT COUNT(*) AS n,SUM(d.id) AS total FROM dtl_window_input d WHERE d.id IN(SELECT m.id FROM dtl_window_input
+      m WHERE m.id IN(2,4,7) UNION SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT n.member_id
+      FROM dtl_window_input n WHERE n.id=5)
+    expect:
+      rows: 1
+      data:
+      - n: 3
+        total: 13
+    setup: *id001
+  - name: PSQL unbounded aggregate reads fresh changed UNION value
+    syntax: psql
+    sql: SELECT COUNT(*) AS n,SUM(d.id) AS total FROM dtl_window_input d WHERE d.id IN(SELECT m.id FROM dtl_window_input
+      m WHERE m.id IN(2,4,7) UNION SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT n.member_id
+      FROM dtl_window_input n WHERE n.id=5)
+    expect:
+      rows: 1
+      data:
+      - n: 4
+        total: 19
+    setup:
+    - sql: UPDATE dtl_window_input SET member_id=6 WHERE id=5
+  - name: PSQL unbounded aggregate reads fresh removed driver
+    syntax: psql
+    sql: SELECT COUNT(*) AS n,SUM(d.id) AS total FROM dtl_window_input d WHERE d.id IN(SELECT m.id FROM dtl_window_input
+      m WHERE m.id IN(2,4,7) UNION SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT n.member_id
+      FROM dtl_window_input n WHERE n.id=5)
+    expect:
+      rows: 1
+      data:
+      - n: 3
+        total: 12
+    setup:
+    - sql: UPDATE dtl_window_input SET id=70 WHERE id=7
+    cleanup: *id001
+  - name: TSQL bounded aggregate reads fresh warm
+    syntax: tsql
+    sql: SELECT COUNT(*) AS n,SUM(x.id) AS total FROM (SELECT TOP 2 d.id FROM dtl_window_input d WHERE d.id IN(SELECT
+      m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7)
+      UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5) ORDER BY d.id DESC) x
+    expect:
+      rows: 1
+      data:
+      - n: 2
+        total: 11
+    setup: *id001
+  - name: TSQL bounded aggregate reads fresh changed UNION value
+    syntax: tsql
+    sql: SELECT COUNT(*) AS n,SUM(x.id) AS total FROM (SELECT TOP 2 d.id FROM dtl_window_input d WHERE d.id IN(SELECT
+      m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7)
+      UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5) ORDER BY d.id DESC) x
+    expect:
+      rows: 1
+      data:
+      - n: 2
+        total: 13
+    setup:
+    - sql: UPDATE dtl_window_input SET member_id=6 WHERE id=5
+  - name: TSQL bounded aggregate reads fresh removed driver
+    syntax: tsql
+    sql: SELECT COUNT(*) AS n,SUM(x.id) AS total FROM (SELECT TOP 2 d.id FROM dtl_window_input d WHERE d.id IN(SELECT
+      m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7)
+      UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5) ORDER BY d.id DESC) x
+    expect:
+      rows: 1
+      data:
+      - n: 2
+        total: 10
+    setup:
+    - sql: UPDATE dtl_window_input SET id=70 WHERE id=7
+    cleanup: *id001
+  - name: TSQL unbounded aggregate reads fresh warm
+    syntax: tsql
+    sql: SELECT COUNT(*) AS n,SUM(d.id) AS total FROM dtl_window_input d WHERE d.id IN(SELECT m.id FROM dtl_window_input
+      m WHERE m.id IN(2,4,7) UNION SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT n.member_id
+      FROM dtl_window_input n WHERE n.id=5)
+    expect:
+      rows: 1
+      data:
+      - n: 3
+        total: 13
+    setup: *id001
+  - name: TSQL unbounded aggregate reads fresh changed UNION value
+    syntax: tsql
+    sql: SELECT COUNT(*) AS n,SUM(d.id) AS total FROM dtl_window_input d WHERE d.id IN(SELECT m.id FROM dtl_window_input
+      m WHERE m.id IN(2,4,7) UNION SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT n.member_id
+      FROM dtl_window_input n WHERE n.id=5)
+    expect:
+      rows: 1
+      data:
+      - n: 4
+        total: 19
+    setup:
+    - sql: UPDATE dtl_window_input SET member_id=6 WHERE id=5
+  - name: TSQL unbounded aggregate reads fresh removed driver
+    syntax: tsql
+    sql: SELECT COUNT(*) AS n,SUM(d.id) AS total FROM dtl_window_input d WHERE d.id IN(SELECT m.id FROM dtl_window_input
+      m WHERE m.id IN(2,4,7) UNION SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT n.member_id
+      FROM dtl_window_input n WHERE n.id=5)
+    expect:
+      rows: 1
+      data:
+      - n: 3
+        total: 12
+    setup:
+    - sql: UPDATE dtl_window_input SET id=70 WHERE id=7
+    cleanup: *id001
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS dtl_main"
   - sql: "DROP TABLE IF EXISTS dtl_hist"
