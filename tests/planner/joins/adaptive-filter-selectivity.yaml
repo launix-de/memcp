@@ -163,7 +163,24 @@ test_cases:
     data:
     - true
 - name: EXPLAIN guards refresh concrete feedback without executing cost guards
-  scm: "(begin\n  (define src (list \"a\" \"memcp-tests\" \"afs_check\" false nil (sql_relation_declarations \"memcp-tests\" \"afs_check\" nil)))\n  (define callback (list 'lambda (list 'x) (list '< 'x 321)))\n  (define parser (lambda (schema query policy planning tx) (begin\n    (planner_filter_feedback_observation src (table \"memcp-tests\" false \"afs_check\" false nil) nil '(\"id\") callback 0 planning (lambda (_budget) nil))\n    (planner_record_guard_condition (list 'error \"diagnostic evaluated a cost guard\") planning \"cost\")\n    (define preparations (planning \"__memcp_queryplan_preparations\"))\n    (preparations \"count\" 1)\n    (preparations \"preparation:0\" (list \"unused-diagnostic-input\"\n      (list 'error \"diagnostic prepared a candidate\") 0))\n    (list 'quote true))))\n  (define variant (sql_compile_queryplan_variant (list parser) \"memcp-tests\"\n    \"EXPLAIN SELECT id FROM afs_check WHERE id < 321\" nil (newsession) nil \"specialized\"))\n  (define matches_guard (lambda () (not (nil? (call_with_invocation_group_lifetime (lambda (scopes initializers observations) (begin\n            (define matched (sql_queryplan_matching_variant (list variant)\n    (newsession) nil (lambda (_row) true) (lambda (_fields) true) (list scopes initializers observations) nil))\n            (if (nil? matched) nil (car matched)))))))))\n  (define before (matches_guard))\n  (define access (eval (compile_scan_access '(\"id\") callback)))\n  (define values (map (nth access 1) (lambda (value) (eval value))))\n  (define matches (scan nil (table \"memcp-tests\" false \"afs_check\" false nil)\n    (nth access 0) values '(\"id\") (eval callback) '() scan_count 0 + false))\n  (if (and before (equal? matches 321) (not (matches_guard)) (empty_list? (nth variant 2)))\n    true (error (concat \"diagnostic feedback guard failed: \" (serialize (list before matches (matches_guard) (nth variant 2)))))))\n"
+  scm: "(begin\n  (define src (list \"a\" \"memcp-tests\" \"afs_check\" false nil (sql_relation_declarations \"memcp-tests\"\
+         \ \"afs_check\" nil)))\n  (define callback (list 'lambda (list 'x) (list '< 'x 321)))\n  (define parser (lambda\
+         \ (schema query policy planning tx) (begin\n    (planner_filter_feedback_observation src (table \"memcp-tests\"\
+         \ false \"afs_check\" false nil) nil '(\"id\") callback 0 planning (lambda (_budget) nil))\n    (planner_record_guard_condition\
+         \ (list 'error \"diagnostic evaluated a cost guard\") planning \"cost\")\n    (define preparations (planning \"\
+         __memcp_queryplan_preparations\"))\n    (preparations \"count\" 1)\n    (preparations \"preparation:0\" (list\
+         \ \"unused-diagnostic-input\"\n      (list 'error \"diagnostic prepared a candidate\") 0))\n    (list 'quote true))))\n\
+         \  (define variant (sql_compile_queryplan_variant (list parser) \"memcp-tests\"\n    \"EXPLAIN SELECT id FROM\
+         \ afs_check WHERE id < 321\" nil (newsession) nil \"specialized\"))\n  (define matches_guard (lambda () (not (nil?\
+         \ (call_with_invocation_group_lifetime (lambda (scopes initializers observations) (begin\n            (define\
+         \ matched (sql_queryplan_matching_variant (list variant)\n    (newsession) nil (lambda (_row) true) (lambda (_fields)\
+         \ true) nil (list scopes initializers observations)))\n            (if (nil? matched) nil (car matched)))))))))\n\
+         \  (define before (matches_guard))\n  (define access (eval (compile_scan_access '(\"id\") callback)))\n  (define\
+         \ values (map (nth access 1) (lambda (value) (eval value))))\n  (define matches (scan nil (table \"memcp-tests\"\
+         \ false \"afs_check\" false nil)\n    (nth access 0) values '(\"id\") (eval callback) '() scan_count 0 + false))\n\
+         \  (if (and before (equal? matches 321) (not (matches_guard)) (empty_list? (nth variant 2)))\n    true (error\
+         \ (concat \"diagnostic feedback guard failed: \" (serialize (list before matches (matches_guard) (nth variant\
+         \ 2)))))))\n"
   expect:
     data:
     - true

@@ -362,12 +362,16 @@ and lambda heads while binding the executing request explicitly. */
 (define sql_queryplan_bind_tx_call (lambda (head args) (begin
 	(define arity (if (symbol? head)
 		(get_assoc sql_queryplan_tx_call_arities head) nil))
-	(if (or (and (not (nil? arity)) (equal? (count args) arity))
-		(and (equal? (count args) 4) (or (expression_equal? head table) (expression_equal? head (quote table)))))
-		(append (cons head args) (quote tx))
-		(if (or (expression_equal? head connection_id) (expression_equal? head (quote connection_id)))
-			(list (quote tx_connection_id) (quote tx))
-			(cons head args))))))
+	(define named_show (or (expression_equal? head show) (expression_equal? head 'show)))
+	(if (and named_show (equal? (count args) 2) (string? (car args)) (string? (cadr args)))
+		(list 'sql_show_table_columns 'tx (car args) (cadr args))
+		(and named_show (equal? (count args) 3) (expression_equal? (nth args 2) "constraints"))
+		(list 'show (list 'table (car args) false (cadr args) false 'tx) "constraints")
+		(or (and (not (nil? arity)) (equal? (count args) arity))
+			(and (equal? (count args) 4) (or (expression_equal? head table) (expression_equal? head 'table))))
+		(append (cons head args) 'tx)
+		(if (or (expression_equal? head connection_id) (expression_equal? head 'connection_id))
+			(list 'tx_connection_id 'tx) (cons head args))))))
 
 (define sql_queryplan_bind_execution_session (lambda (expr)
 	(match expr
@@ -385,55 +389,6 @@ nullable handle to SHOW. Unpublished helper names keep their empty description. 
 	(if handle (show handle "columns" tx)
 		(and (strlike name ".%") (not (nil? (show database)))) '()
 		(error "table " database "." name " does not exist")))))
-
-/* One request-expression visitor owns primitive binding. With a search
-catalog it also hoists programs; nil retains the standalone binding contract.
-A legacy dynamic SHOW keeps its operand-binding boundary while search programs
-inside it may still be prepared. Program arguments bind before key creation,
-without hoisting nested programs out of the enclosing program. */
-(define sql_queryplan_rewrite_request (lambda (expr search_bindings bind_tx)
-	(match expr
-		((symbol quote) _value) expr
-		((symbol show) db name)
-		(if bind_tx
-			(if (and (string? db) (string? name))
-				(list (quote sql_show_table_columns) (quote tx) db name)
-				(if search_bindings (sql_queryplan_rewrite_request expr search_bindings false) expr))
-			(cons (car expr) (map (cdr expr) (lambda (part)
-				(sql_queryplan_rewrite_request part search_bindings false)))))
-		((symbol show) db name "constraints")
-		(if bind_tx
-			(list (quote show) (list (quote table)
-				(sql_queryplan_rewrite_request db search_bindings true) false
-				(sql_queryplan_rewrite_request name search_bindings true) false (quote tx)) "constraints")
-			(cons (car expr) (map (cdr expr) (lambda (part)
-				(sql_queryplan_rewrite_request part search_bindings false)))))
-		(cons (symbol connection_id) _tail)
-		(if bind_tx (list (quote tx_connection_id) (quote tx))
-			(cons (car expr) (map (cdr expr) (lambda (part)
-				(sql_queryplan_rewrite_request part search_bindings false)))))
-		(cons (quote connection_id) _tail)
-		(if bind_tx (list (quote tx_connection_id) (quote tx))
-			(cons (car expr) (map (cdr expr) (lambda (part)
-				(sql_queryplan_rewrite_request part search_bindings false)))))
-		/* Callable recognition is syntactic. Scalar equality can coerce boolean
-		heads or render whole lambda/data trees before comparing unlike tags. */
-		(cons head tail) (if (and bind_tx (expression_equal? head connection_id))
-			(list (quote tx_connection_id) (quote tx))
-			(and search_bindings (expression_equal? head sql_text_search_prepare)) (begin
-				(define args (if bind_tx (map tail (lambda (part)
-					(sql_queryplan_rewrite_request part nil true))) tail))
-				(define key (json_encode args))
-				(define entry (search_bindings key))
-				(if entry (car entry) (begin
-					(define name (symbol (concat "search_program_" (sha256 key))))
-					(search_bindings key (list name (cons head args)))
-					name)))
-			/* A callable head owns its lexical parameters. Bind its primitives,
-			but keep its search programs inside that callable's scope. */
-			(cons (sql_queryplan_rewrite_request head nil bind_tx)
-				(map tail (lambda (part) (sql_queryplan_rewrite_request part search_bindings bind_tx)))))
-		_ expr)))
 
 /* Exact DML binds request primitives without the SELECT session rewrite. */
 (define sql_queryplan_bind_tx_calls (lambda (expr)

@@ -749,17 +749,18 @@ test_cases:
       - '.grp:'
       - group_cache_create
   - scm: "(begin\n  (define cache (newcachemap))\n  (define sess session)\n  (define query \"SELECT d.ID FROM in_dv_doc d\
-      \ WHERE d.file_id IN (SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%hit%' UNION SELECT f.ID FROM in_dv_file\
-      \ f WHERE f.search LIKE '%needle%') ORDER BY d.sort_key LIMIT 10\")\n  (define formula ((lambda (session tx)\n    (cached_parse\
-      \ cache \"sql\" (list parse_sql) \"memcp-tests\" query\n      (sql_policy \"root\") \"root\" session true tx)) sess\
-      \ nil))\n  (define matches_variant (lambda (variant guard_session guard_tx)\n    (not (nil? (call_with_invocation_group_lifetime\
-      \ (lambda (scopes initializers observations) (begin\n            (define matched (sql_queryplan_matching_variant (list\
-      \ variant)\n      guard_session guard_tx (lambda (_row) nil) (lambda (_fields) nil) (list scopes initializers observations)\
-      \ nil))\n            (if (nil? matched) nil (car matched)))))))))\n  (define entry (car (cache (car (cache)))))\n  (define\
-      \ variant (car (entry \"variants\")))\n  (define cold_guard (matches_variant variant sess nil))\n  (rebuild (table \"\
-      memcp-tests\" false \"in_dv_file\" false nil) true false)\n  (define rebuilt_guard (matches_variant variant sess nil))\n\
-      \  (if (and cold_guard (not rebuilt_guard))\n    \"ok\"\n    (error (concat \"membership carrier guard did not follow\
-      \ refined statistics: \"\n      cold_guard \"/\" rebuilt_guard))))\n"
+           \ WHERE d.file_id IN (SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%hit%' UNION SELECT f.ID FROM in_dv_file\
+           \ f WHERE f.search LIKE '%needle%') ORDER BY d.sort_key LIMIT 10\")\n  (define formula ((lambda (session tx)\n\
+           \    (cached_parse cache \"sql\" (list parse_sql) \"memcp-tests\" query\n      (sql_policy \"root\") \"root\"\
+           \ session true tx)) sess nil))\n  (define matches_variant (lambda (variant guard_session guard_tx)\n    (not (nil?\
+           \ (call_with_invocation_group_lifetime (lambda (scopes initializers observations) (begin\n            (define\
+           \ matched (sql_queryplan_matching_variant (list variant)\n      guard_session guard_tx (lambda (_row) nil) (lambda\
+           \ (_fields) nil) nil (list scopes initializers observations)))\n            (if (nil? matched) nil (car matched)))))))))\n\
+           \  (define entry (car (cache (car (cache)))))\n  (define variant (car (entry \"variants\")))\n  (define cold_guard\
+           \ (matches_variant variant sess nil))\n  (rebuild (table \"memcp-tests\" false \"in_dv_file\" false nil) true\
+           \ false)\n  (define rebuilt_guard (matches_variant variant sess nil))\n  (if (and cold_guard (not rebuilt_guard))\n\
+           \    \"ok\"\n    (error (concat \"membership carrier guard did not follow refined statistics: \"\n      cold_guard\
+           \ \"/\" rebuilt_guard))))\n"
     expect:
       data:
       - ok

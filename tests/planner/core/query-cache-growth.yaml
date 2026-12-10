@@ -280,45 +280,48 @@ test_cases:
   scm: "(if (equal? (jit? (jit parameterize_sql_select_literals)) (jit-enabled?))\n  true (error \"literal parameterizer fell\
     \ back to the interpreter\"))\n"
 - name: Same cached LIKE plan recompiles after cardinality growth
-  scm: "(begin\n  (define cache (newcachemap))\n  (define sess (newsession))\n  (sess \"username\" \"root\")\n  (sess \"schema\"\
-    \ \"memcp-tests\")\n  (define results (newsession))\n  (results \"count\" 0)\n  (results \"sum\" 0)\n  (define resultrow\
-    \ (lambda (row) (begin\n    (results \"count\" (+ (results \"count\") 1))\n    (results \"sum\" (+ (results \"sum\") (cadr\
-    \ row))))))\n  (define query \"SELECT id FROM cg_rows WHERE label LIKE '%needle%' ORDER BY id LIMIT 4\")\n  (define first_formula\
-    \ (cached_parse cache \"sql\" (list parse_sql) \"memcp-tests\" query nil \"root\" sess true nil))\n  (sql_execute_formula\
-    \ sess nil first_formula resultrow (lambda (_fields) nil) (list))\n  (define entry (car (cache (car (cache)))))\n  (define\
-    \ first_variants (count (entry \"variants\")))\n  (define first_variant (car (entry \"variants\")))\n  (insert (table\
-    \ \"memcp-tests\" false \"cg_rows\" false nil) '(\"id\" \"label\")\n    (map (produceN 4096) (lambda (i) (list (+ i 10)\
-    \ (concat \"other-\" i)))))\n  (rebuild (table \"memcp-tests\" false \"cg_rows\" false nil) true false)\n  (define guard_after_growth\n\
-    \    (not (nil? (call_with_invocation_group_lifetime (lambda (scopes initializers observations) (begin\n            (define\
-    \ matched (sql_queryplan_matching_variant (list first_variant)\n      sess nil (lambda (_row) nil) (lambda (_fields) nil)\
-    \ (list scopes initializers observations) nil))\n            (if (nil? matched) nil (car matched))))))))\n  (define second_formula\
-    \ (cached_parse cache \"sql\" (list parse_sql) \"memcp-tests\" query nil \"root\" sess true nil))\n  (sql_execute_formula\
-    \ sess nil second_formula resultrow (lambda (_fields) nil) (list))\n  (if (and (equal? first_variants 1) (not guard_after_growth)\n\
-    \    (equal? (count (entry \"variants\")) 2)\n    (equal? (results \"count\") 4) (equal? (results \"sum\") 6))\n    \"\
-    ok\"\n    (error (concat \"cached growth mismatch: guard=\" guard_after_growth\n      \" variants=\" (count (entry \"\
-    variants\"))\n      \" count=\" (results \"count\") \" sum=\" (results \"sum\")))))\n"
+  scm: "(begin\n  (define cache (newcachemap))\n  (define sess (newsession))\n  (sess \"username\" \"root\")\n  (sess \"\
+         schema\" \"memcp-tests\")\n  (define results (newsession))\n  (results \"count\" 0)\n  (results \"sum\" 0)\n \
+         \ (define resultrow (lambda (row) (begin\n    (results \"count\" (+ (results \"count\") 1))\n    (results \"sum\"\
+         \ (+ (results \"sum\") (cadr row))))))\n  (define query \"SELECT id FROM cg_rows WHERE label LIKE '%needle%' ORDER\
+         \ BY id LIMIT 4\")\n  (define first_formula (cached_parse cache \"sql\" (list parse_sql) \"memcp-tests\" query\
+         \ nil \"root\" sess true nil))\n  (sql_execute_formula sess nil first_formula resultrow (lambda (_fields) nil)\
+         \ (list))\n  (define entry (car (cache (car (cache)))))\n  (define first_variants (count (entry \"variants\")))\n\
+         \  (define first_variant (car (entry \"variants\")))\n  (insert (table \"memcp-tests\" false \"cg_rows\" false\
+         \ nil) '(\"id\" \"label\")\n    (map (produceN 4096) (lambda (i) (list (+ i 10) (concat \"other-\" i)))))\n  (rebuild\
+         \ (table \"memcp-tests\" false \"cg_rows\" false nil) true false)\n  (define guard_after_growth\n    (not (nil?\
+         \ (call_with_invocation_group_lifetime (lambda (scopes initializers observations) (begin\n            (define\
+         \ matched (sql_queryplan_matching_variant (list first_variant)\n      sess nil (lambda (_row) nil) (lambda (_fields)\
+         \ nil) nil (list scopes initializers observations)))\n            (if (nil? matched) nil (car matched))))))))\n\
+         \  (define second_formula (cached_parse cache \"sql\" (list parse_sql) \"memcp-tests\" query nil \"root\" sess\
+         \ true nil))\n  (sql_execute_formula sess nil second_formula resultrow (lambda (_fields) nil) (list))\n  (if (and\
+         \ (equal? first_variants 1) (not guard_after_growth)\n    (equal? (count (entry \"variants\")) 2)\n    (equal?\
+         \ (results \"count\") 4) (equal? (results \"sum\") 6))\n    \"ok\"\n    (error (concat \"cached growth mismatch:\
+         \ guard=\" guard_after_growth\n      \" variants=\" (count (entry \"variants\"))\n      \" count=\" (results \"\
+         count\") \" sum=\" (results \"sum\")))))\n"
   expect:
     data:
     - ok
 - name: IN subquery without JOIN keyword recompiles after cardinality growth
-  scm: "(begin\n  (define cache (newcachemap))\n  (define sess (newsession))\n  (sess \"username\" \"root\")\n  (sess \"schema\"\
-    \ \"memcp-tests\")\n  (define results (newsession))\n  (results \"count\" 0)\n  (results \"sum\" 0)\n  (define resultrow\
-    \ (lambda (row) (begin\n    (results \"count\" (+ (results \"count\") 1))\n    (results \"sum\" (+ (results \"sum\") (cadr\
-    \ row))))))\n  (define query \"SELECT id FROM cg_rows WHERE id IN (SELECT id FROM cg_rows WHERE label IN ('needle-a',\
-    \ 'needle-b')) ORDER BY id LIMIT 4\")\n  (define first_formula (cached_parse cache \"sql\" (list parse_sql) \"memcp-tests\"\
-    \ query nil \"root\" sess true nil))\n  (sql_execute_formula sess nil first_formula resultrow (lambda (_fields) nil) (list))\n\
-    \  (define entry (car (cache (car (cache)))))\n  (define first_variants (count (entry \"variants\")))\n  (define first_variant\
-    \ (car (entry \"variants\")))\n  (insert (table \"memcp-tests\" false \"cg_rows\" false nil) '(\"id\" \"label\")\n   \
-    \ (map (produceN 4096) (lambda (i) (list (+ i 10000) (concat \"other-\" i)))))\n  (rebuild (table \"memcp-tests\" false\
-    \ \"cg_rows\" false nil) true false)\n  (define guard_after_growth\n    (not (nil? (call_with_invocation_group_lifetime\
-    \ (lambda (scopes initializers observations) (begin\n            (define matched (sql_queryplan_matching_variant (list\
-    \ first_variant)\n      sess nil (lambda (_row) nil) (lambda (_fields) nil) (list scopes initializers observations) nil))\n\
-    \            (if (nil? matched) nil (car matched))))))))\n  (define second_formula (cached_parse cache \"sql\" (list parse_sql)\
-    \ \"memcp-tests\" query nil \"root\" sess true nil))\n  (sql_execute_formula sess nil second_formula resultrow (lambda\
-    \ (_fields) nil) (list))\n  (if (and (>= first_variants 1) (not guard_after_growth)\n    (> (count (entry \"variants\"\
-    )) first_variants)\n    (equal? (results \"count\") 4) (equal? (results \"sum\") 6))\n    \"ok\"\n    (error (concat \"\
-    cached growth mismatch: guard=\" guard_after_growth\n      \" variants=\" (count (entry \"variants\"))\n      \" count=\"\
-    \ (results \"count\") \" sum=\" (results \"sum\")))))\n"
+  scm: "(begin\n  (define cache (newcachemap))\n  (define sess (newsession))\n  (sess \"username\" \"root\")\n  (sess \"\
+         schema\" \"memcp-tests\")\n  (define results (newsession))\n  (results \"count\" 0)\n  (results \"sum\" 0)\n \
+         \ (define resultrow (lambda (row) (begin\n    (results \"count\" (+ (results \"count\") 1))\n    (results \"sum\"\
+         \ (+ (results \"sum\") (cadr row))))))\n  (define query \"SELECT id FROM cg_rows WHERE id IN (SELECT id FROM cg_rows\
+         \ WHERE label IN ('needle-a', 'needle-b')) ORDER BY id LIMIT 4\")\n  (define first_formula (cached_parse cache\
+         \ \"sql\" (list parse_sql) \"memcp-tests\" query nil \"root\" sess true nil))\n  (sql_execute_formula sess nil\
+         \ first_formula resultrow (lambda (_fields) nil) (list))\n  (define entry (car (cache (car (cache)))))\n  (define\
+         \ first_variants (count (entry \"variants\")))\n  (define first_variant (car (entry \"variants\")))\n  (insert\
+         \ (table \"memcp-tests\" false \"cg_rows\" false nil) '(\"id\" \"label\")\n    (map (produceN 4096) (lambda (i)\
+         \ (list (+ i 10000) (concat \"other-\" i)))))\n  (rebuild (table \"memcp-tests\" false \"cg_rows\" false nil)\
+         \ true false)\n  (define guard_after_growth\n    (not (nil? (call_with_invocation_group_lifetime (lambda (scopes\
+         \ initializers observations) (begin\n            (define matched (sql_queryplan_matching_variant (list first_variant)\n\
+         \      sess nil (lambda (_row) nil) (lambda (_fields) nil) nil (list scopes initializers observations)))\n   \
+         \         (if (nil? matched) nil (car matched))))))))\n  (define second_formula (cached_parse cache \"sql\" (list\
+         \ parse_sql) \"memcp-tests\" query nil \"root\" sess true nil))\n  (sql_execute_formula sess nil second_formula\
+         \ resultrow (lambda (_fields) nil) (list))\n  (if (and (>= first_variants 1) (not guard_after_growth)\n    (>\
+         \ (count (entry \"variants\")) first_variants)\n    (equal? (results \"count\") 4) (equal? (results \"sum\") 6))\n\
+         \    \"ok\"\n    (error (concat \"cached growth mismatch: guard=\" guard_after_growth\n      \" variants=\" (count\
+         \ (entry \"variants\"))\n      \" count=\" (results \"count\") \" sum=\" (results \"sum\")))))\n"
   expect:
     data:
     - ok
