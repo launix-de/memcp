@@ -4412,31 +4412,50 @@ func TestCatalogReplicaAdmissionPreservesCompressedBooleans(t *testing.T) {
 
 func TestCatalogDeclarationEpochIgnoresAllocatorObservations(t *testing.T) {
 	tbl, _ := createDurabilityTestTable(t, "catalog-allocator-declaration-epoch", 0)
-	rows := tbl.schema.catalogRowsLocked(nil)
-	before := catalogDefinitionRevision(&rows)
-	allocator := catalogTestField(rows[catalogTables][0], catalogTables, "allocator")
+	allocatorObservation := func(rows catalogRows) scm.Scmer {
+		for _, row := range rows[catalogTables] {
+			if catalogTableName(row) == tbl.Name {
+				return catalogTestField(row, catalogTables, "allocator")
+			}
+		}
+		t.Fatal("fixture table missing from its actual catalog")
+		return scm.NewNil()
+	}
 	if tbl.allocatorSnapshot() == nil {
 		t.Fatal("fixture did not publish actual allocator provenance")
 	}
+	// Reservations update the allocator owner; its catalog row is published by
+	// the ordinary checkpoint. Observe that real publication, not an old row.
+	tbl.schema.save(nil, nil, tbl)
+	rows := tbl.schema.catalogRowsLocked(nil)
+	before := catalogDefinitionRevision(&rows)
+	allocator := allocatorObservation(rows)
 	for _, count := range []uint64{1, 8, 4096} {
 		tbl.reserveLocalAutoIncrement(tableIDExplicit{}, count)
+		tbl.schema.save(nil, nil, tbl)
 		rows = tbl.schema.catalogRowsLocked(nil)
-		if scm.Equal(allocator, catalogTestField(rows[catalogTables][0], catalogTables, "allocator")) {
-			t.Fatal("reservation did not change persisted allocator observations")
+		current := allocatorObservation(rows)
+		if scm.Equal(allocator, current) {
+			t.Fatalf("reservation of %d did not change persisted allocator observations", count)
 		}
-		allocator = catalogTestField(rows[catalogTables][0], catalogTables, "allocator")
+		allocator = current
 		if catalogDefinitionRevision(&rows) != before {
 			t.Fatal("row allocator observations invalidated SQL declarations")
 		}
 	}
-	for i, field := range catalogRelations[catalogColumns].columns() {
-		if field.key == "Comment" {
-			rows[catalogColumns][0][i] = scm.NewString("changed declaration")
-			if catalogDefinitionRevision(&rows) == before {
-				t.Fatal("actual column declaration lost its semantic guard")
+	for _, row := range rows[catalogColumns] {
+		if catalogTestField(row, catalogColumns, "table_name").String() != tbl.Name {
+			continue
+		}
+		for i, field := range catalogRelations[catalogColumns].columns() {
+			if field.key == "Comment" {
+				row[i] = scm.NewString("changed declaration")
+				if catalogDefinitionRevision(&rows) == before {
+					t.Fatal("actual column declaration lost its semantic guard")
+				}
+				return
 			}
-			return
 		}
 	}
-	t.Fatal("missing column declaration control")
+	t.Fatal("missing fixture column declaration control")
 }
