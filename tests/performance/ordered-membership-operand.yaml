@@ -4,6 +4,7 @@
 metadata:
   isolated: true
   reuse_fixture: true
+  restart_after_setup: true
   performance_rows: 320000
   description: Ordered limited membership retains predicate context through SQL type
     annotations
