@@ -1127,6 +1127,52 @@ test_cases:
       rows: 0
       data: []
     cleanup: *id018
+  - name: One TSQL batch rebinds invariant input from 10 to 20
+    syntax: tsql
+    setup:
+    - sql: DROP TABLE IF EXISTS inv_probe_gate
+    - sql: DROP TABLE IF EXISTS inv_probe_outer
+    - sql: CREATE TABLE inv_probe_outer (id INT,keyid INT)
+    - sql: CREATE TABLE inv_probe_gate (keyid INT,enabled INT)
+    - sql: INSERT INTO inv_probe_outer VALUES (1,10),(2,20),(3,NULL),(4,30),(5,10)
+    - sql: INSERT INTO inv_probe_gate VALUES (10,1)
+    sql: DECLARE @inv_left INT=10; DECLARE @next INT=20; DECLARE @i INT=0; WHILE @i<2
+      BEGIN SELECT @i AS phase,COUNT(*) AS matched FROM inv_probe_outer o WHERE EXISTS
+      (SELECT 1 FROM inv_probe_gate g WHERE g.keyid=@inv_left AND g.enabled=1); SET
+      @inv_left=@next; SET @i=@i+1; END
+    expect:
+      rows: 2
+      data:
+      - phase: 0
+        matched: 5
+      - phase: 1
+        matched: 0
+    cleanup:
+    - sql: DROP TABLE IF EXISTS inv_probe_gate
+    - sql: DROP TABLE IF EXISTS inv_probe_outer
+  - name: One TSQL batch rebinds invariant input from NULL to 10
+    syntax: tsql
+    setup:
+    - sql: DROP TABLE IF EXISTS inv_probe_gate
+    - sql: DROP TABLE IF EXISTS inv_probe_outer
+    - sql: CREATE TABLE inv_probe_outer (id INT,keyid INT)
+    - sql: CREATE TABLE inv_probe_gate (keyid INT,enabled INT)
+    - sql: INSERT INTO inv_probe_outer VALUES (1,10),(2,20),(3,NULL),(4,30),(5,10)
+    - sql: INSERT INTO inv_probe_gate VALUES (10,1)
+    sql: DECLARE @inv_left INT=NULL; DECLARE @next INT=10; DECLARE @i INT=0; WHILE @i<2
+      BEGIN SELECT @i AS phase,COUNT(*) AS matched FROM inv_probe_outer o WHERE EXISTS
+      (SELECT 1 FROM inv_probe_gate g WHERE g.keyid=@inv_left AND g.enabled=1); SET
+      @inv_left=@next; SET @i=@i+1; END
+    expect:
+      rows: 2
+      data:
+      - phase: 0
+        matched: 0
+      - phase: 1
+        matched: 5
+    cleanup:
+    - sql: DROP TABLE IF EXISTS inv_probe_gate
+    - sql: DROP TABLE IF EXISTS inv_probe_outer
 
 cleanup:
   - sql: "DROP TABLE IF EXISTS cbr_duplicate_scope"
