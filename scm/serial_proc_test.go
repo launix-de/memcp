@@ -667,3 +667,36 @@ func TestNamedLookupPreservesPresenceAndShadowing(t *testing.T) {
 		t.Fatal("owning-frame lookup changed its existing scope semantics")
 	}
 }
+
+func TestReducerInitialValueRetainsPlainValues(t *testing.T) {
+	for _, value := range []Scmer{NewNil(), NewBool(false), NewBool(true), NewInt(3), NewFloat(3.25), NewString("03"), NewSlice([]Scmer{NewString("quote"), NewInt(7)})} {
+		got := reducerInitialValue(value)
+		if got.GetTag() != value.GetTag() || !Equal(got, value) {
+			t.Fatalf("initial value changed representation: %s -> %s", String(value), String(got))
+		}
+	}
+}
+
+func TestReducerInitialValueCallsEachFactoryOnce(t *testing.T) {
+	calls := int64(0)
+	factory := NewFunc(func(args ...Scmer) Scmer {
+		if len(args) != 0 {
+			t.Fatal("initializer received arguments", args)
+		}
+		calls++
+		return NewInt(calls)
+	})
+	first, second := reducerInitialValue(factory), reducerInitialValue(factory)
+	if calls != 2 || !Equal(first, NewInt(1)) || !Equal(second, NewInt(2)) {
+		t.Fatalf("factory calls=%d, values=%s/%s", calls, String(first), String(second))
+	}
+}
+
+func TestReducerInitialValueRetainsFreshEscapingState(t *testing.T) {
+	factory := preparedTestProc(t, "(lambda () (newsession))")
+	first, second := reducerInitialValue(factory), reducerInitialValue(factory)
+	Apply(first, NewString("value"), NewInt(17))
+	if !Apply(second, NewString("value")).IsNil() || !Equal(Apply(first, NewString("value")), NewInt(17)) {
+		t.Fatal("independent reducer factories shared their mutable state")
+	}
+}
