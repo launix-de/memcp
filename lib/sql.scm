@@ -192,15 +192,27 @@ arities use one native lookup rather than matching every DDL name at each call. 
 		(quote createforeignkey) 7 (quote dropforeignkey) 2
 		(quote dropcolumn) 2 (quote createtrigger) 8 (quote droptrigger) 3))
 
+/* Named metadata reads use the executing transaction's native declaration
+view. Keep the existing missing-table and unpublished-helper contracts. */
+(define sql_show_table_columns (lambda (tx database name) (begin
+	(define handle (table database false name false tx))
+	(if handle (show handle "columns" tx)
+		(and (strlike name ".%") (not (nil? (show database)))) '()
+		(error "table " database "." name " does not exist")))))
+
 (define sql_queryplan_bind_tx_call (lambda (head args) (begin
 	(define arity (if (symbol? head)
 		(get_assoc sql_queryplan_tx_call_arities head) nil))
-	(if (or (and (not (nil? arity)) (equal? (count args) arity))
-		(and (equal? (count args) 4) (or (expression_equal? head table) (expression_equal? head (quote table)))))
-		(append (cons head args) (quote tx))
-		(if (or (expression_equal? head connection_id) (expression_equal? head (quote connection_id)))
-			(list (quote tx_connection_id) (quote tx))
-			(cons head args))))))
+	(define named_show (or (expression_equal? head show) (expression_equal? head 'show)))
+	(if (and named_show (equal? (count args) 2) (string? (car args)) (string? (cadr args)))
+		(list 'sql_show_table_columns 'tx (car args) (cadr args))
+		(and named_show (equal? (count args) 3) (expression_equal? (nth args 2) "constraints"))
+		(list 'show (list 'table (car args) false (cadr args) false 'tx) "constraints")
+		(or (and (not (nil? arity)) (equal? (count args) arity))
+			(and (equal? (count args) 4) (or (expression_equal? head table) (expression_equal? head 'table))))
+		(append (cons head args) 'tx)
+		(if (or (expression_equal? head connection_id) (expression_equal? head 'connection_id))
+			(list 'tx_connection_id 'tx) (cons head args))))))
 
 (define sql_queryplan_bind_tx_calls (lambda (expr)
 	(match expr
