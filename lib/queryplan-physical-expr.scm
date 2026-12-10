@@ -6622,7 +6622,7 @@ self-joins of the same base table still describe two distinct row roles. */
 							(begin
 								(define src (nth role 1))
 								(list (quote base-column) (nth role 0)
-									(source_schema src) (source_relation src)
+									(source_schema src) (canonical_aggregate_recipe (source_relation src))
 									(canonical_col col col_ignorecase)))))
 					((quote get_column) tblvar tbl_ignorecase col col_ignorecase)
 					(rewrite (list (symbol "get_column") tblvar tbl_ignorecase col col_ignorecase))
@@ -6636,7 +6636,7 @@ self-joins of the same base table still describe two distinct row roles. */
 									(begin
 										(define src (nth role 1))
 										(list (quote base-column) (nth role 0)
-											(source_schema src) (source_relation src) col))))
+											(source_schema src) (canonical_aggregate_recipe (source_relation src)) col))))
 							_ node)
 						node)))))
 		(rewrite expr))))
@@ -6644,6 +6644,7 @@ self-joins of the same base table still describe two distinct row roles. */
 /* Cache recipes are functions of physical source columns and explicit domain
 inputs. SQL aliases (including the aliases of range/snapshot drivers) are not
 part of that function. Keep this identity separate from logical stage dedup. */
+
 (define group_cache_identity_bindings (lambda (stage)
 	(begin
 		(define point (mapIndex (range_stage_point_domain stage) (lambda (i expr)
@@ -6736,7 +6737,7 @@ large local recursive callback makes serial map setup walk its body per node. */
 		(define aliases (merge (list
 			(mapIndex sources (lambda (i src) (list (source_alias src)
 				(list (quote cache-source) i (source_schema src)
-					(source_relation src)))))
+					(canonical_aggregate_recipe (source_relation src))))))
 			(stage_semantic_alias_entries outer "__cache_input_"))))
 		(define context (list sources signatures bindings source_recipes aliases))
 		(lambda (node) (group_cache_rewrite_identity context node)))))
@@ -6747,7 +6748,7 @@ large local recursive callback makes serial map setup walk its body per node. */
 		(define sources (canonical_helper_sources input))
 		(define source_identity (lambda (src)
 			(list (source_schema src)
-				(rewrite (source_relation src))
+				(rewrite (canonical_aggregate_recipe (source_relation src)))
 				/* A replacement logical table cannot reuse the predecessor's
 				cached aggregates. This catalog identity survives rename/rebuild;
 				physical helper generations remain identified by their recipes. */
@@ -6767,11 +6768,12 @@ large local recursive callback makes serial map setup walk its body per node. */
 					(rewrite (qb_order input)))
 				(qb_limit input) (qb_offset input))
 			(if (source_is_base_table? input) (source_identity input)
-				(rewrite input))))))
+				(rewrite (canonical_aggregate_recipe input)))))))
 
 /* Bottom-up source recipes, not logical stage IDs or SELECT output names,
 identify embedded calculations. Aggregates belong here only when they are an
 input relation of another carrier, never in that carrier's own row domain. */
+
 (define group_cache_identity_index (lambda (stages)
 	(reduce stages (lambda (index stage)
 		(if (not (group_stage? stage)) index
@@ -6988,9 +6990,9 @@ cost. Building additional state (snapshot contributions) waits for a later call.
 	(begin
 		(define input (gs_input stage))
 		(if (union_block? input)
-			(concat "union:" (stable_structural_hash input false))
+			(concat "union:" (stable_structural_hash (canonical_aggregate_recipe input) false))
 			(if (query_block? input)
-				(concat "query:" (stable_structural_hash input false))
+				(concat "query:" (stable_structural_hash (canonical_aggregate_recipe input) false))
 				(source_relation input))))))
 
 (define canonical_group_stage_cache (lambda (stage rewrite)
