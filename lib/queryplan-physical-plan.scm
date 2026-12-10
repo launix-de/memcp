@@ -11869,8 +11869,31 @@ AST entries (count, first field ordinal, representative, volatility) in the
 existing compile-local catalog, then freeze its lookup before constructing code.
 The ordinal names are lexical temporaries, never semantic cache identities.
 Classify volatility once per representative: repeated stage expressions can
-contain large subtrees. Volatile calls still execute once per occurrence. */
-(define lower_zero_source_result_expr (lambda (fields)
+contain large subtrees. Complete canonical producer/output receipts also let
+alias-renamed closed aggregates share one emitted value. Domains, lookup/range
+coordinates and volatile producers keep their own expression identity. These
+bindings exist only within one result-row execution, not in a runtime cache. */
+(define zero_source_field_value_key (lambda (expr signatures) (begin
+	(define original_key (list 'expression expr))
+	(match expr
+		((symbol scalar_aggregate_probe) stage requested_col)
+		(if (and (group_stage? stage)
+			(empty_list? (gs_domain stage))
+			(empty_list? (qassoc_get (gs_facts stage) 'lookup-keys '()))
+			(empty_list? (range_stage_domains stage))
+			(not (scalar_access_probe_expr_volatile? expr))
+			(not (nil? (get_assoc (signatures) (gs_id stage))))
+			(not (nil? (get_assoc (get_assoc (signatures)
+				(concat (gs_id stage) ":columns")) requested_col))))
+			(list 'closed-scalar-aggregate-value
+				(get_assoc (signatures) (gs_id stage))
+				(get_assoc (get_assoc (signatures) (concat (gs_id stage) ":columns")) requested_col)
+				(gs_having stage) (gs_order stage) (gs_limit stage) (gs_offset stage)
+				(stage_semantic_facts '() '() (gs_facts stage)))
+			original_key)
+		_ original_key))))
+
+(define lower_zero_source_result_expr (lambda (stages fields)
 	(begin
 		(define expressions (extract_assoc fields (lambda (_title expr) expr)))
 		(define catalog (make_structural_catalog (quote ast)))
@@ -11887,7 +11910,37 @@ contain large subtrees. Volatile calls still execute once per occurrence. */
 						(define volatile (scalar_access_probe_expr_volatile? expr))
 						(catalog expr (list 1 ordinal expr volatile))
 						(if volatile result (cons expr result)))))) (list))))
-		(define lookup (catalog))
+		(define exact_lookup (catalog))
+		/* Exact repetitions already share code. Canonical work is useful only
+		when at least two distinct reusable formulas might denote the same value. */
+		(define shared (if (<= (count representatives) 1) (list exact_lookup representatives)
+			(begin
+				(define signatures (once (lambda () (begin
+					(define roots (unique_stages_by_id (merge (map expressions expr_probe_stages))))
+					(define scope (unique_stages_by_id (merge (list roots
+						(lowering_catalog_stages stages) (stage_catalog_with_nested roots)))))
+					(define ordered (reverse (stage_dependency_closure_many_using_graph
+						(stage_dependency_graph scope) roots)))
+					(group_cache_identity_index ordered)))))
+				(define identities (make_structural_catalog 'ast))
+				(define values (make_structural_catalog 'ast))
+				(map representatives (lambda (expr) (begin
+					(define key (zero_source_field_value_key expr signatures))
+					(identities expr (list key))
+					(define entry (exact_lookup expr))
+					(define previous (values key))
+					(values key (if (nil? previous) entry
+						(list (+ (car previous) (car entry)) (nth previous 1)
+							(nth previous 2) false))))))
+				(define identity_lookup (identities))
+				(define value_lookup (values))
+				(define lookup (lambda (expr) (begin
+					(define exact (exact_lookup expr))
+					(if (nth exact 3) exact (value_lookup (car (identity_lookup expr)))))))
+				(list lookup (filter representatives (lambda (expr)
+					(equal? (nth (exact_lookup expr) 1) (nth (lookup expr) 1))))))))
+		(define lookup (car shared))
+		(define representatives (cadr shared))
 		(define repeated (filter representatives (lambda (expr) (> (car (lookup expr)) 1))))
 		(define definitions (map repeated (lambda (expr)
 			(match (lookup expr) '(_count ordinal representative _volatile)
@@ -11908,7 +11961,7 @@ contain large subtrees. Volatile calls still execute once per occurrence. */
 		(define having_expr (coalesceNil (qb_having block) true))
 		(define offset_expr (coalesceNil (qb_offset block) 0))
 		(define limit_expr (coalesceNil (qb_limit block) -1))
-		(define row_expr (lower_zero_source_result_expr (qb_fields block)))
+		(define row_expr (lower_zero_source_result_expr (query_block_stage_catalog block) (qb_fields block)))
 		(if (and (equal? where_expr true)
 			(and (equal? having_expr true)
 				(and (equal? offset_expr 0) (equal? limit_expr -1))))
