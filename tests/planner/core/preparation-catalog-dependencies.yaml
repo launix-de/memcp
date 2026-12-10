@@ -1,9 +1,9 @@
 # Copyright (C) 2026 Carl-Philip Hänsch
-# SPDX-License-Identifier: GPL-3.0-or-later
 metadata:
   version: '1.0'
   isolated: true
-  description: Preparation preserves complete producer dependencies under indexed catalogs
+  description: Preparation preserves complete producer dependencies under indexed
+    catalogs
 setup:
 - sql: DROP TABLE IF EXISTS preparation_values
 - sql: DROP TABLE IF EXISTS preparation_callers
@@ -13,24 +13,69 @@ setup:
 - sql: INSERT INTO preparation_values VALUES (7,3),(7,4),(7,NULL),(8,NULL)
 test_cases:
 - name: Legacy preparation discovers its nested producer
-  scm: "(begin\n (define leaf (make_group_stage \"preparation-nested\" (list \"n\" \"memcp-tests\" \"preparation_leaf\" false nil)\n  (list) (list 1) (list) nil (list) (list) nil nil (list)))\n (define input (make_query_block \"memcp-tests\"\n  (list (list \"o\" \"memcp-tests\" \"preparation_outer\" false nil)\n   (list \"n\" \"memcp-tests\" (make_stage_output_relation \"preparation-nested\") false true))\n  (list) true (list) nil (list) nil nil (list) (list) (list)))\n (define parent (make_group_stage \"preparation-parent\" input (list) (list 1) (list)\n  nil (list) (list) nil nil (list (list 'stage_catalog (list leaf)))))\n (lower_group_stage_prepare_using (list parent) (list parent) parent true nil)\n \"prepared\")"
+  scm: "(begin\n (define leaf (make_group_stage \"preparation-nested\" (list \"n\"\
+    \ \"memcp-tests\" \"preparation_leaf\" false nil nil)\n  (list) (list 1) (list)\
+    \ nil (list) (list) nil nil (list)))\n (define input (make_query_block \"memcp-tests\"\
+    \n  (list (list \"o\" \"memcp-tests\" \"preparation_outer\" false nil nil)\n \
+    \  (list \"n\" \"memcp-tests\" (make_stage_output_relation \"preparation-nested\"\
+    ) false true nil))\n  (list) true (list) nil (list) nil nil (list) (list) (list)))\n\
+    \ (define parent (make_group_stage \"preparation-parent\" input (list) (list 1)\
+    \ (list)\n  nil (list) (list) nil nil (list (list 'stage_catalog (list leaf)))))\n\
+    \ (lower_group_stage_prepare_using (list parent) (list parent) parent true nil)\n\
+    \ \"prepared\")"
   expect:
     result: prepared
 - name: Indexed preparation discovers a producer outside its direct directory
-  scm: "(begin\n (define leaf (make_group_stage \"preparation-nested\" (list \"n\" \"memcp-tests\" \"preparation_leaf\" false nil)\n  (list) (list 1) (list) nil (list) (list) nil nil (list)))\n (define input (make_query_block \"memcp-tests\"\n  (list (list \"o\" \"memcp-tests\" \"preparation_outer\" false nil)\n   (list \"n\" \"memcp-tests\" (make_stage_output_relation \"preparation-nested\") false true))\n  (list) true (list) nil (list) nil nil (list) (list) (list)))\n (define parent (make_group_stage \"preparation-parent\" input (list) (list 1) (list)\n  nil (list) (list) nil nil (list (list 'stage_catalog (list leaf)))))\n (lower_group_stage_prepare_using (list parent) (make_indexed_lowering_catalog (list parent) nil) parent true nil)\n \"prepared\")"
+  scm: "(begin\n (define leaf (make_group_stage \"preparation-nested\" (list \"n\"\
+    \ \"memcp-tests\" \"preparation_leaf\" false nil nil)\n  (list) (list 1) (list)\
+    \ nil (list) (list) nil nil (list)))\n (define input (make_query_block \"memcp-tests\"\
+    \n  (list (list \"o\" \"memcp-tests\" \"preparation_outer\" false nil nil)\n \
+    \  (list \"n\" \"memcp-tests\" (make_stage_output_relation \"preparation-nested\"\
+    ) false true nil))\n  (list) true (list) nil (list) nil nil (list) (list) (list)))\n\
+    \ (define parent (make_group_stage \"preparation-parent\" input (list) (list 1)\
+    \ (list)\n  nil (list) (list) nil nil (list (list 'stage_catalog (list leaf)))))\n\
+    \ (lower_group_stage_prepare_using (list parent) (make_indexed_lowering_catalog\
+    \ (list parent) nil) parent true nil)\n \"prepared\")"
   expect:
     result: prepared
 - name: Large indexed preparation discovers its nested producer
-  scm: "(begin\n (define leaf (make_group_stage \"preparation-nested\" (list \"n\" \"memcp-tests\" \"preparation_leaf\" false nil)\n  (list) (list 1) (list) nil (list) (list) nil nil (list)))\n (define input (make_query_block \"memcp-tests\"\n  (list (list \"o\" \"memcp-tests\" \"preparation_outer\" false nil)\n   (list \"n\" \"memcp-tests\" (make_stage_output_relation \"preparation-nested\") false true))\n  (list) true (list) nil (list) nil nil (list) (list) (list)))\n (define parent (make_group_stage \"preparation-parent\" input (list) (list 1) (list)\n  nil (list) (list) nil nil (list (list 'stage_catalog (list leaf)))))\n (lower_group_stage_prepare_using (list parent) (make_lowering_catalog (cons parent (map (produceN 25) (lambda (i) (make_group_stage (concat \"preparation-sibling-\" i) (list \"s\" \"memcp-tests\" \"preparation_sibling\" false nil) (list) (list 1) (list) nil (list) (list) nil nil (list)))))) parent true nil)\n \"prepared\")"
+  scm: "(begin\n (define leaf (make_group_stage \"preparation-nested\" (list \"n\"\
+    \ \"memcp-tests\" \"preparation_leaf\" false nil nil)\n  (list) (list 1) (list)\
+    \ nil (list) (list) nil nil (list)))\n (define input (make_query_block \"memcp-tests\"\
+    \n  (list (list \"o\" \"memcp-tests\" \"preparation_outer\" false nil nil)\n \
+    \  (list \"n\" \"memcp-tests\" (make_stage_output_relation \"preparation-nested\"\
+    ) false true nil))\n  (list) true (list) nil (list) nil nil (list) (list) (list)))\n\
+    \ (define parent (make_group_stage \"preparation-parent\" input (list) (list 1)\
+    \ (list)\n  nil (list) (list) nil nil (list (list 'stage_catalog (list leaf)))))\n\
+    \ (lower_group_stage_prepare_using (list parent) (make_lowering_catalog (cons\
+    \ parent (map (produceN 25) (lambda (i) (make_group_stage (concat \"preparation-sibling-\"\
+    \ i) (list \"s\" \"memcp-tests\" \"preparation_sibling\" false nil nil) (list)\
+    \ (list 1) (list) nil (list) (list) nil nil (list)))))) parent true nil)\n \"\
+    prepared\")"
   expect:
     result: prepared
 - name: Missing dependency still fails without an existing declaration
-  scm: "(begin\n (define leaf (make_group_stage \"preparation-nested\" (list \"n\" \"memcp-tests\" \"preparation_leaf\" false nil)\n  (list) (list 1) (list) nil (list) (list) nil nil (list)))\n (define input (make_query_block \"memcp-tests\"\n  (list (list \"o\" \"memcp-tests\" \"preparation_outer\" false nil)\n   (list \"n\" \"memcp-tests\" (make_stage_output_relation \"preparation-nested\") false true))\n  (list) true (list) nil (list) nil nil (list) (list) (list)))\n (define parent (make_group_stage \"preparation-parent\" input (list) (list 1) (list)\n  nil (list) (list) nil nil (list (list 'stage_catalog (list leaf)))))\n (define missing (group_stage_with_facts parent (list)))\n (try (lambda () (begin (lower_group_stage_prepare_using (list missing) (make_indexed_lowering_catalog (list missing) nil) missing true nil) false)) (lambda (failure) (or (expression_equal? (concat failure) \"build_queryplan: physicalize stage-output source references unknown stage preparation-nested\") (expression_equal?\
-    \ (concat failure) \"build_queryplan: dependency stage-output source references unknown stage preparation-nested\")))))"
+  scm: "(begin\n (define leaf (make_group_stage \"preparation-nested\" (list \"n\"\
+    \ \"memcp-tests\" \"preparation_leaf\" false nil nil)\n  (list) (list 1) (list)\
+    \ nil (list) (list) nil nil (list)))\n (define input (make_query_block \"memcp-tests\"\
+    \n  (list (list \"o\" \"memcp-tests\" \"preparation_outer\" false nil nil)\n \
+    \  (list \"n\" \"memcp-tests\" (make_stage_output_relation \"preparation-nested\"\
+    ) false true nil))\n  (list) true (list) nil (list) nil nil (list) (list) (list)))\n\
+    \ (define parent (make_group_stage \"preparation-parent\" input (list) (list 1)\
+    \ (list)\n  nil (list) (list) nil nil (list (list 'stage_catalog (list leaf)))))\n\
+    \ (define missing (group_stage_with_facts parent (list)))\n (try (lambda () (begin\
+    \ (lower_group_stage_prepare_using (list missing) (make_indexed_lowering_catalog\
+    \ (list missing) nil) missing true nil) false)) (lambda (failure) (or (expression_equal?\
+    \ (concat failure) \"build_queryplan: physicalize stage-output source references\
+    \ unknown stage preparation-nested\") (expression_equal? (concat failure) \"build_queryplan:\
+    \ dependency stage-output source references unknown stage preparation-nested\"\
+    )))))"
   expect:
     result: true
-- name: Prepared correlated totals preserve duplicates nullable and empty domains sql
-  sql: SELECT p.id, (SELECT SUM(c.amount) + COUNT(*) FROM preparation_values c WHERE c.group_id = p.group_id) AS total FROM preparation_callers p ORDER BY p.id
+- name: Prepared correlated totals preserve duplicates nullable and empty domains
+    sql
+  sql: SELECT p.id, (SELECT SUM(c.amount) + COUNT(*) FROM preparation_values c WHERE
+    c.group_id = p.group_id) AS total FROM preparation_callers p ORDER BY p.id
   expect:
     rows: 4
     data:
@@ -42,7 +87,8 @@ test_cases:
       total: null
     - id: 4
       total: null
-- name: Prepared correlated totals preserve duplicates nullable and empty domains psql
+- name: Prepared correlated totals preserve duplicates nullable and empty domains
+    psql
   expect:
     rows: 4
     data:
@@ -54,9 +100,11 @@ test_cases:
       total: null
     - id: 4
       total: null
-  sql: SELECT p.id, (SELECT SUM(c.amount) + COUNT(*) FROM preparation_values c WHERE c.group_id = p.group_id) AS total FROM preparation_callers p ORDER BY p.id
+  sql: SELECT p.id, (SELECT SUM(c.amount) + COUNT(*) FROM preparation_values c WHERE
+    c.group_id = p.group_id) AS total FROM preparation_callers p ORDER BY p.id
   syntax: psql
-- name: Prepared correlated totals preserve duplicates nullable and empty domains tsql
+- name: Prepared correlated totals preserve duplicates nullable and empty domains
+    tsql
   expect:
     rows: 4
     data:
@@ -68,35 +116,62 @@ test_cases:
       total: null
     - id: 4
       total: null
-  sql: SELECT p.id, (SELECT SUM(c.amount) + COUNT(*) FROM preparation_values c WHERE c.group_id = p.group_id) AS total FROM preparation_callers p ORDER BY p.id
+  sql: SELECT p.id, (SELECT SUM(c.amount) + COUNT(*) FROM preparation_values c WHERE
+    c.group_id = p.group_id) AS total FROM preparation_callers p ORDER BY p.id
   syntax: tsql
 - name: Selected producer survives a stale discovery declaration
-  scm: "(begin\n (define leaf (make_group_stage \"preparation-nested\" (list \"n\" \"memcp-tests\" \"preparation_leaf\" false nil)\n  (list) (list 1) (list) nil (list) (list) nil nil (list)))\n (define input (make_query_block \"memcp-tests\"\n  (list (list \"o\" \"memcp-tests\" \"preparation_outer\" false nil)\n   (list \"n\" \"memcp-tests\" (make_stage_output_relation \"preparation-nested\") false true))\n  (list) true (list) nil (list) nil nil (list) (list) (list)))\n (define parent (make_group_stage \"preparation-parent\" input (list) (list 1) (list)\n  nil (list) (list) nil nil (list (list 'stage_catalog (list leaf)))))\n (define selected (make_group_stage \"preparation-nested\" (list \"n\" \"memcp-tests\" \"preparation_selected\" false nil)\n  (list) (list 1) (list) nil (list) (list) nil nil (list)))\n (define full (list parent selected))\n (define reference (lower_group_stage_prepare_using full full parent true nil))\n (define actual (lower_group_stage_prepare_using full (make_indexed_lowering_catalog\
-    \ full nil) parent true nil))\n (expression_equal? reference actual))"
+  scm: "(begin\n (define leaf (make_group_stage \"preparation-nested\" (list \"n\"\
+    \ \"memcp-tests\" \"preparation_leaf\" false nil nil)\n  (list) (list 1) (list)\
+    \ nil (list) (list) nil nil (list)))\n (define input (make_query_block \"memcp-tests\"\
+    \n  (list (list \"o\" \"memcp-tests\" \"preparation_outer\" false nil nil)\n \
+    \  (list \"n\" \"memcp-tests\" (make_stage_output_relation \"preparation-nested\"\
+    ) false true nil))\n  (list) true (list) nil (list) nil nil (list) (list) (list)))\n\
+    \ (define parent (make_group_stage \"preparation-parent\" input (list) (list 1)\
+    \ (list)\n  nil (list) (list) nil nil (list (list 'stage_catalog (list leaf)))))\n\
+    \ (define selected (make_group_stage \"preparation-nested\" (list \"n\" \"memcp-tests\"\
+    \ \"preparation_selected\" false nil nil)\n  (list) (list 1) (list) nil (list)\
+    \ (list) nil nil (list)))\n (define full (list parent selected))\n (define reference\
+    \ (lower_group_stage_prepare_using full full parent true nil))\n (define actual\
+    \ (lower_group_stage_prepare_using full (make_indexed_lowering_catalog full nil)\
+    \ parent true nil))\n (expression_equal? reference actual))"
   expect:
     result: true
 - name: Inherited selected producer survives a stale discovery declaration
-  scm: "(begin\n (define leaf (make_group_stage \"preparation-nested\" (list \"n\" \"memcp-tests\" \"preparation_leaf\" false nil)\n  (list) (list 1) (list) nil (list) (list) nil nil (list)))\n (define input (make_query_block \"memcp-tests\"\n  (list (list \"o\" \"memcp-tests\" \"preparation_outer\" false nil)\n   (list \"n\" \"memcp-tests\" (make_stage_output_relation \"preparation-nested\") false true))\n  (list) true (list) nil (list) nil nil (list) (list) (list)))\n (define parent (make_group_stage \"preparation-parent\" input (list) (list 1) (list)\n  nil (list) (list) nil nil (list (list 'stage_catalog (list leaf)))))\n (define selected (make_group_stage \"preparation-nested\" (list \"n\" \"memcp-tests\" \"preparation_selected\" false nil)\n  (list) (list 1) (list) nil (list) (list) nil nil (list)))\n (define full (list parent selected))\n (define reference (lower_group_stage_prepare_using full full parent true nil))\n (define actual (lower_group_stage_prepare_using full (make_indexed_lowering_catalog\
-    \ (list parent) (make_indexed_lowering_catalog (list selected) nil)) parent true nil))\n (expression_equal? reference actual))"
+  scm: "(begin\n (define leaf (make_group_stage \"preparation-nested\" (list \"n\"\
+    \ \"memcp-tests\" \"preparation_leaf\" false nil nil)\n  (list) (list 1) (list)\
+    \ nil (list) (list) nil nil (list)))\n (define input (make_query_block \"memcp-tests\"\
+    \n  (list (list \"o\" \"memcp-tests\" \"preparation_outer\" false nil nil)\n \
+    \  (list \"n\" \"memcp-tests\" (make_stage_output_relation \"preparation-nested\"\
+    ) false true nil))\n  (list) true (list) nil (list) nil nil (list) (list) (list)))\n\
+    \ (define parent (make_group_stage \"preparation-parent\" input (list) (list 1)\
+    \ (list)\n  nil (list) (list) nil nil (list (list 'stage_catalog (list leaf)))))\n\
+    \ (define selected (make_group_stage \"preparation-nested\" (list \"n\" \"memcp-tests\"\
+    \ \"preparation_selected\" false nil nil)\n  (list) (list 1) (list) nil (list)\
+    \ (list) nil nil (list)))\n (define full (list parent selected))\n (define reference\
+    \ (lower_group_stage_prepare_using full full parent true nil))\n (define actual\
+    \ (lower_group_stage_prepare_using full (make_indexed_lowering_catalog (list parent)\
+    \ (make_indexed_lowering_catalog (list selected) nil)) parent true nil))\n (expression_equal?\
+    \ reference actual))"
   expect:
     result: true
 - name: Evaluated list preparation retains producer-owned child rows
   scm: "(begin\n (define child (make_group_stage \"owned-preparation-child\" (list\
-    \ \"v\" \"memcp-tests\" \"preparation_values\" false nil)\n  (list) (list (list\
-    \ 'get_column \"v\" false \"group_id\" false)) (list aggregate_count_descriptor)\n\
+    \ \"v\" \"memcp-tests\" \"preparation_values\" false nil nil)\n  (list) (list\
+    \ (list 'get_column \"v\" false \"group_id\" false)) (list aggregate_count_descriptor)\n\
     \  nil (list) (list) nil nil (list (list 'btw2025_handle \"owned-child\") (list\
     \ 'btw2025_parent \"owned-parent\"))))\n (define owned child)\n (define input\
     \ (make_query_block \"memcp-tests\"\n  (list (list \"p\" \"memcp-tests\" \"preparation_callers\"\
-    \ false nil)\n   (list \"c\" \"memcp-tests\" (make_stage_output_relation \"owned-preparation-child\"\
-    ) false\n    (list 'equal?? (list 'get_column \"p\" false \"group_id\" false)\
-    \ (list 'get_column \"c\" false \"k0\" false))))\n  (list) true (list) nil (list)\
-    \ nil nil (list) (list owned) (list)))\n (define parent (make_group_stage \"owned-preparation-parent\"\
-    \ input (list)\n  (list (list 'get_column \"p\" false \"id\" false)) (list aggregate_count_descriptor)\n\
-    \  nil (list) (list) nil nil (list (list 'btw2025_handle \"owned-parent\"))))\n\
-    \ (define catalog (list parent))\n (define prepare (lower_group_stage_prepare_using\
-    \ (list parent) catalog parent true nil))\n ((eval (list 'lambda (list 'tx) prepare))\
-    \ nil)\n (sort (scan nil (table \"memcp-tests\" false (group_stage_cache_relation\
-    \ parent) false)\n  (list) (list) (list) (lambda () true) (list \"k0\" (aggregate_col_name\
+    \ false nil nil)\n   (list \"c\" \"memcp-tests\" (make_stage_output_relation \"\
+    owned-preparation-child\") false\n    (list 'equal?? (list 'get_column \"p\" false\
+    \ \"group_id\" false) (list 'get_column \"c\" false \"k0\" false)) nil))\n  (list)\
+    \ true (list) nil (list) nil nil (list) (list owned) (list)))\n (define parent\
+    \ (make_group_stage \"owned-preparation-parent\" input (list)\n  (list (list 'get_column\
+    \ \"p\" false \"id\" false)) (list aggregate_count_descriptor)\n  nil (list) (list)\
+    \ nil nil (list (list 'btw2025_handle \"owned-parent\"))))\n (define catalog (list\
+    \ parent))\n (define prepare (lower_group_stage_prepare_using (list parent) catalog\
+    \ parent true nil))\n ((eval (list 'lambda (list 'tx) (sql_queryplan_bind_tx_calls\
+    \ prepare))) nil)\n (sort (scan nil (table \"memcp-tests\" false (group_stage_cache_relation\
+    \ parent) false nil)\n  (list) (list) (list) (lambda () true) (list \"k0\" (aggregate_col_name\
     \ aggregate_count_descriptor))\n  (lambda (acc id total) (cons (list id total)\
     \ acc)) (list)\n  (lambda (a b) (merge (list a b))) false)\n  (lambda (a b) (<\
     \ (car a) (car b)))))"
@@ -108,24 +183,25 @@ test_cases:
       - 1
 - name: Evaluated indexed preparation retains producer-owned child rows
   scm: "(begin\n (define child (make_group_stage \"owned-preparation-child\" (list\
-    \ \"v\" \"memcp-tests\" \"preparation_values\" false nil)\n  (list) (list (list\
-    \ 'get_column \"v\" false \"group_id\" false)) (list aggregate_count_descriptor)\n\
+    \ \"v\" \"memcp-tests\" \"preparation_values\" false nil nil)\n  (list) (list\
+    \ (list 'get_column \"v\" false \"group_id\" false)) (list aggregate_count_descriptor)\n\
     \  nil (list) (list) nil nil (list (list 'btw2025_handle \"owned-child\") (list\
     \ 'btw2025_parent \"owned-parent\"))))\n (define owned child)\n (define input\
     \ (make_query_block \"memcp-tests\"\n  (list (list \"p\" \"memcp-tests\" \"preparation_callers\"\
-    \ false nil)\n   (list \"c\" \"memcp-tests\" (make_stage_output_relation \"owned-preparation-child\"\
-    ) false\n    (list 'equal?? (list 'get_column \"p\" false \"group_id\" false)\
-    \ (list 'get_column \"c\" false \"k0\" false))))\n  (list) true (list) nil (list)\
-    \ nil nil (list) (list owned) (list)))\n (define parent (make_group_stage \"owned-preparation-parent\"\
-    \ input (list)\n  (list (list 'get_column \"p\" false \"id\" false)) (list aggregate_count_descriptor)\n\
-    \  nil (list) (list) nil nil (list (list 'btw2025_handle \"owned-parent\"))))\n\
-    \ (define catalog (make_indexed_lowering_catalog (list parent) nil))\n (define\
-    \ prepare (lower_group_stage_prepare_using (list parent) catalog parent true nil))\n\
-    \ ((eval (list 'lambda (list 'tx) prepare)) nil)\n (sort (scan nil (table \"memcp-tests\"\
-    \ false (group_stage_cache_relation parent) false)\n  (list) (list) (list) (lambda\
-    \ () true) (list \"k0\" (aggregate_col_name aggregate_count_descriptor))\n  (lambda\
-    \ (acc id total) (cons (list id total) acc)) (list)\n  (lambda (a b) (merge (list\
-    \ a b))) false)\n  (lambda (a b) (< (car a) (car b)))))"
+    \ false nil nil)\n   (list \"c\" \"memcp-tests\" (make_stage_output_relation \"\
+    owned-preparation-child\") false\n    (list 'equal?? (list 'get_column \"p\" false\
+    \ \"group_id\" false) (list 'get_column \"c\" false \"k0\" false)) nil))\n  (list)\
+    \ true (list) nil (list) nil nil (list) (list owned) (list)))\n (define parent\
+    \ (make_group_stage \"owned-preparation-parent\" input (list)\n  (list (list 'get_column\
+    \ \"p\" false \"id\" false)) (list aggregate_count_descriptor)\n  nil (list) (list)\
+    \ nil nil (list (list 'btw2025_handle \"owned-parent\"))))\n (define catalog (make_indexed_lowering_catalog\
+    \ (list parent) nil))\n (define prepare (lower_group_stage_prepare_using (list\
+    \ parent) catalog parent true nil))\n ((eval (list 'lambda (list 'tx) (sql_queryplan_bind_tx_calls\
+    \ prepare))) nil)\n (sort (scan nil (table \"memcp-tests\" false (group_stage_cache_relation\
+    \ parent) false nil)\n  (list) (list) (list) (lambda () true) (list \"k0\" (aggregate_col_name\
+    \ aggregate_count_descriptor))\n  (lambda (acc id total) (cons (list id total)\
+    \ acc)) (list)\n  (lambda (a b) (merge (list a b))) false)\n  (lambda (a b) (<\
+    \ (car a) (car b)))))"
   expect:
     result:
     - - 1
@@ -134,22 +210,23 @@ test_cases:
       - 1
 - name: Evaluated inherited-selected preparation retains producer-owned child rows
   scm: "(begin\n (define child (make_group_stage \"owned-preparation-child\" (list\
-    \ \"v\" \"memcp-tests\" \"preparation_values\" false nil)\n  (list) (list (list\
-    \ 'get_column \"v\" false \"group_id\" false)) (list aggregate_count_descriptor)\n\
+    \ \"v\" \"memcp-tests\" \"preparation_values\" false nil nil)\n  (list) (list\
+    \ (list 'get_column \"v\" false \"group_id\" false)) (list aggregate_count_descriptor)\n\
     \  nil (list) (list) nil nil (list (list 'btw2025_handle \"owned-child\") (list\
     \ 'btw2025_parent \"owned-parent\"))))\n (define owned child)\n (define input\
     \ (make_query_block \"memcp-tests\"\n  (list (list \"p\" \"memcp-tests\" \"preparation_callers\"\
-    \ false nil)\n   (list \"c\" \"memcp-tests\" (make_stage_output_relation \"owned-preparation-child\"\
-    ) false\n    (list 'equal?? (list 'get_column \"p\" false \"group_id\" false)\
-    \ (list 'get_column \"c\" false \"k0\" false))))\n  (list) true (list) nil (list)\
-    \ nil nil (list) (list owned) (list)))\n (define parent (make_group_stage \"owned-preparation-parent\"\
-    \ input (list)\n  (list (list 'get_column \"p\" false \"id\" false)) (list aggregate_count_descriptor)\n\
-    \  nil (list) (list) nil nil (list (list 'btw2025_handle \"owned-parent\"))))\n\
-    \ (define catalog (make_indexed_lowering_catalog (list parent) (make_indexed_lowering_catalog\
-    \ (list child) nil)))\n (define prepare (lower_group_stage_prepare_using (list\
-    \ parent) catalog parent true nil))\n ((eval (list 'lambda (list 'tx) prepare))\
-    \ nil)\n (sort (scan nil (table \"memcp-tests\" false (group_stage_cache_relation\
-    \ parent) false)\n  (list) (list) (list) (lambda () true) (list \"k0\" (aggregate_col_name\
+    \ false nil nil)\n   (list \"c\" \"memcp-tests\" (make_stage_output_relation \"\
+    owned-preparation-child\") false\n    (list 'equal?? (list 'get_column \"p\" false\
+    \ \"group_id\" false) (list 'get_column \"c\" false \"k0\" false)) nil))\n  (list)\
+    \ true (list) nil (list) nil nil (list) (list owned) (list)))\n (define parent\
+    \ (make_group_stage \"owned-preparation-parent\" input (list)\n  (list (list 'get_column\
+    \ \"p\" false \"id\" false)) (list aggregate_count_descriptor)\n  nil (list) (list)\
+    \ nil nil (list (list 'btw2025_handle \"owned-parent\"))))\n (define catalog (make_indexed_lowering_catalog\
+    \ (list parent) (make_indexed_lowering_catalog (list child) nil)))\n (define prepare\
+    \ (lower_group_stage_prepare_using (list parent) catalog parent true nil))\n ((eval\
+    \ (list 'lambda (list 'tx) (sql_queryplan_bind_tx_calls prepare))) nil)\n (sort\
+    \ (scan nil (table \"memcp-tests\" false (group_stage_cache_relation parent) false\
+    \ nil)\n  (list) (list) (list) (lambda () true) (list \"k0\" (aggregate_col_name\
     \ aggregate_count_descriptor))\n  (lambda (acc id total) (cons (list id total)\
     \ acc)) (list)\n  (lambda (a b) (merge (list a b))) false)\n  (lambda (a b) (<\
     \ (car a) (car b)))))"
@@ -160,39 +237,33 @@ test_cases:
     - - 2
       - 1
 - name: Retained query source prepares its own complete grouped rows
-  scm: |-
-    (begin
-     (define child (make_group_stage "source-catalog-child"
-      (list "v" "memcp-tests" "preparation_values" false nil)
-      (list) (list (list 'get_column "v" false "group_id" false))
-      (list aggregate_count_descriptor) nil (list) (list) nil nil (list)))
-     (define parent_input (make_query_block "memcp-tests"
-      (list (list "p" "memcp-tests" "preparation_callers" false nil)
-       (list "c" "memcp-tests" (make_stage_output_relation "source-catalog-child") false
-        (list 'equal?? (list 'get_column "p" false "group_id" false)
-         (list 'get_column "c" false "k0" false))))
-      (list) true (list) nil (list) nil nil (list) (list child) (list)))
-     (define parent (make_group_stage "source-catalog-parent" parent_input (list)
-      (list (list 'get_column "p" false "id" false)) (list aggregate_count_descriptor)
-      nil (list) (list) nil nil (list)))
-     (define inner (make_query_block "memcp-tests"
-      (list (list "parent" "memcp-tests" (make_stage_output_relation "source-catalog-parent") false true))
-      (list) true (list) nil (list) 2 0 (list) (list parent) (list)))
-     (define outer (make_query_block "memcp-tests"
-      (list (list "q" "memcp-tests" inner false nil))
-      (list) true (list) nil (list) nil nil (list) (list) (list)))
-     (define prepared (physical_node_with_stage_catalog outer))
-     (define catalog (query_block_stage_lookup (source_relation (car (qb_sources prepared)))))
-     (define selected (stage_by_id catalog "source-catalog-child"))
-     (if (nil? selected) (error "retained producer child declaration missing") true)
-     (define plan (lower_group_stage_prepare_using (list selected) catalog selected true nil))
-     ((eval (list 'lambda (list 'tx) plan)) nil)
-     (sort (scan nil (table "memcp-tests" false (group_stage_cache_relation selected) false)
-      (list) (list) (list) (lambda () true)
-      (list "k0" (aggregate_col_name aggregate_count_descriptor))
-      (lambda (acc id total) (cons (list id total) acc)) (list)
-      (lambda (a b) (merge (list a b))) false)
-      (lambda (a b) (< (car a) (car b)))))
+  scm: "(begin\n (define child (make_group_stage \"source-catalog-child\"\n  (list\
+    \ \"v\" \"memcp-tests\" \"preparation_values\" false nil nil)\n  (list) (list\
+    \ (list 'get_column \"v\" false \"group_id\" false))\n  (list aggregate_count_descriptor)\
+    \ nil (list) (list) nil nil (list)))\n (define parent_input (make_query_block\
+    \ \"memcp-tests\"\n  (list (list \"p\" \"memcp-tests\" \"preparation_callers\"\
+    \ false nil nil)\n   (list \"c\" \"memcp-tests\" (make_stage_output_relation \"\
+    source-catalog-child\") false\n    (list 'equal?? (list 'get_column \"p\" false\
+    \ \"group_id\" false)\n     (list 'get_column \"c\" false \"k0\" false)) nil))\n\
+    \  (list) true (list) nil (list) nil nil (list) (list child) (list)))\n (define\
+    \ parent (make_group_stage \"source-catalog-parent\" parent_input (list)\n  (list\
+    \ (list 'get_column \"p\" false \"id\" false)) (list aggregate_count_descriptor)\n\
+    \  nil (list) (list) nil nil (list)))\n (define inner (make_query_block \"memcp-tests\"\
+    \n  (list (list \"parent\" \"memcp-tests\" (make_stage_output_relation \"source-catalog-parent\"\
+    ) false true nil))\n  (list) true (list) nil (list) 2 0 (list) (list parent) (list)))\n\
+    \ (define outer (make_query_block \"memcp-tests\"\n  (list (list \"q\" \"memcp-tests\"\
+    \ inner false nil nil))\n  (list) true (list) nil (list) nil nil (list) (list)\
+    \ (list)))\n (define prepared (physical_node_with_stage_catalog outer nil))\n\
+    \ (define catalog (query_block_stage_lookup (source_relation (car (qb_sources\
+    \ prepared)))))\n (define selected (stage_by_id catalog \"source-catalog-child\"\
+    ))\n (if (nil? selected) (error \"retained producer child declaration missing\"\
+    ) true)\n (define plan (lower_group_stage_prepare_using (list selected) catalog\
+    \ selected true nil))\n ((eval (list 'lambda (list 'tx) (sql_queryplan_bind_tx_calls\
+    \ plan))) nil)\n (sort (scan nil (table \"memcp-tests\" false (group_stage_cache_relation\
+    \ selected) false nil)\n  (list) (list) (list) (lambda () true)\n  (list \"k0\"\
+    \ (aggregate_col_name aggregate_count_descriptor))\n  (lambda (acc id total) (cons\
+    \ (list id total) acc)) (list)\n  (lambda (a b) (merge (list a b))) false)\n \
+    \ (lambda (a b) (< (car a) (car b)))))"
   expect:
     result:
     - - 7
@@ -200,39 +271,34 @@ test_cases:
     - - 8
       - 1
 - name: Retained union source prepares its own complete grouped rows
-  scm: |-
-    (begin
-     (define child (make_group_stage "source-catalog-child"
-      (list "v" "memcp-tests" "preparation_values" false nil)
-      (list) (list (list 'get_column "v" false "group_id" false))
-      (list aggregate_count_descriptor) nil (list) (list) nil nil (list)))
-     (define parent_input (make_query_block "memcp-tests"
-      (list (list "p" "memcp-tests" "preparation_callers" false nil)
-       (list "c" "memcp-tests" (make_stage_output_relation "source-catalog-child") false
-        (list 'equal?? (list 'get_column "p" false "group_id" false)
-         (list 'get_column "c" false "k0" false))))
-      (list) true (list) nil (list) nil nil (list) (list child) (list)))
-     (define parent (make_group_stage "source-catalog-parent" parent_input (list)
-      (list (list 'get_column "p" false "id" false)) (list aggregate_count_descriptor)
-      nil (list) (list) nil nil (list)))
-     (define inner (make_query_block "memcp-tests"
-      (list (list "parent" "memcp-tests" (make_stage_output_relation "source-catalog-parent") false true))
-      (list) true (list) nil (list) 2 0 (list) (list parent) (list)))
-     (define outer (make_query_block "memcp-tests"
-      (list (list "q" "memcp-tests" (make_union_block 'all (list inner) (list) nil nil (list)) false nil))
-      (list) true (list) nil (list) nil nil (list) (list) (list)))
-     (define prepared (physical_node_with_stage_catalog outer))
-     (define catalog (query_block_stage_lookup (car (union_branches (source_relation (car (qb_sources prepared)))))))
-     (define selected (stage_by_id catalog "source-catalog-child"))
-     (if (nil? selected) (error "retained producer child declaration missing") true)
-     (define plan (lower_group_stage_prepare_using (list selected) catalog selected true nil))
-     ((eval (list 'lambda (list 'tx) plan)) nil)
-     (sort (scan nil (table "memcp-tests" false (group_stage_cache_relation selected) false)
-      (list) (list) (list) (lambda () true)
-      (list "k0" (aggregate_col_name aggregate_count_descriptor))
-      (lambda (acc id total) (cons (list id total) acc)) (list)
-      (lambda (a b) (merge (list a b))) false)
-      (lambda (a b) (< (car a) (car b)))))
+  scm: "(begin\n (define child (make_group_stage \"source-catalog-child\"\n  (list\
+    \ \"v\" \"memcp-tests\" \"preparation_values\" false nil nil)\n  (list) (list\
+    \ (list 'get_column \"v\" false \"group_id\" false))\n  (list aggregate_count_descriptor)\
+    \ nil (list) (list) nil nil (list)))\n (define parent_input (make_query_block\
+    \ \"memcp-tests\"\n  (list (list \"p\" \"memcp-tests\" \"preparation_callers\"\
+    \ false nil nil)\n   (list \"c\" \"memcp-tests\" (make_stage_output_relation \"\
+    source-catalog-child\") false\n    (list 'equal?? (list 'get_column \"p\" false\
+    \ \"group_id\" false)\n     (list 'get_column \"c\" false \"k0\" false)) nil))\n\
+    \  (list) true (list) nil (list) nil nil (list) (list child) (list)))\n (define\
+    \ parent (make_group_stage \"source-catalog-parent\" parent_input (list)\n  (list\
+    \ (list 'get_column \"p\" false \"id\" false)) (list aggregate_count_descriptor)\n\
+    \  nil (list) (list) nil nil (list)))\n (define inner (make_query_block \"memcp-tests\"\
+    \n  (list (list \"parent\" \"memcp-tests\" (make_stage_output_relation \"source-catalog-parent\"\
+    ) false true nil))\n  (list) true (list) nil (list) 2 0 (list) (list parent) (list)))\n\
+    \ (define outer (make_query_block \"memcp-tests\"\n  (list (list \"q\" \"memcp-tests\"\
+    \ (make_union_block 'all (list inner) (list) nil nil (list)) false nil nil))\n\
+    \  (list) true (list) nil (list) nil nil (list) (list) (list)))\n (define prepared\
+    \ (physical_node_with_stage_catalog outer nil))\n (define catalog (query_block_stage_lookup\
+    \ (car (union_branches (source_relation (car (qb_sources prepared)))))))\n (define\
+    \ selected (stage_by_id catalog \"source-catalog-child\"))\n (if (nil? selected)\
+    \ (error \"retained producer child declaration missing\") true)\n (define plan\
+    \ (lower_group_stage_prepare_using (list selected) catalog selected true nil))\n\
+    \ ((eval (list 'lambda (list 'tx) (sql_queryplan_bind_tx_calls plan))) nil)\n\
+    \ (sort (scan nil (table \"memcp-tests\" false (group_stage_cache_relation selected)\
+    \ false nil)\n  (list) (list) (list) (lambda () true)\n  (list \"k0\" (aggregate_col_name\
+    \ aggregate_count_descriptor))\n  (lambda (acc id total) (cons (list id total)\
+    \ acc)) (list)\n  (lambda (a b) (merge (list a b))) false)\n  (lambda (a b) (<\
+    \ (car a) (car b)))))"
   expect:
     result:
     - - 7
@@ -240,41 +306,35 @@ test_cases:
     - - 8
       - 1
 - name: Retained nested source prepares its own complete grouped rows
-  scm: |-
-    (begin
-     (define child (make_group_stage "source-catalog-child"
-      (list "v" "memcp-tests" "preparation_values" false nil)
-      (list) (list (list 'get_column "v" false "group_id" false))
-      (list aggregate_count_descriptor) nil (list) (list) nil nil (list)))
-     (define parent_input (make_query_block "memcp-tests"
-      (list (list "p" "memcp-tests" "preparation_callers" false nil)
-       (list "c" "memcp-tests" (make_stage_output_relation "source-catalog-child") false
-        (list 'equal?? (list 'get_column "p" false "group_id" false)
-         (list 'get_column "c" false "k0" false))))
-      (list) true (list) nil (list) nil nil (list) (list child) (list)))
-     (define parent (make_group_stage "source-catalog-parent" parent_input (list)
-      (list (list 'get_column "p" false "id" false)) (list aggregate_count_descriptor)
-      nil (list) (list) nil nil (list)))
-     (define inner (make_query_block "memcp-tests"
-      (list (list "parent" "memcp-tests" (make_stage_output_relation "source-catalog-parent") false true))
-      (list) true (list) nil (list) 2 0 (list) (list parent) (list)))
-     (define outer (make_query_block "memcp-tests"
-      (list (list "q" "memcp-tests" (make_query_block "memcp-tests"
-      (list (list "nested" "memcp-tests" inner false nil))
-      (list) true (list) nil (list) nil nil (list) (list) (list)) false nil))
-      (list) true (list) nil (list) nil nil (list) (list) (list)))
-     (define prepared (physical_node_with_stage_catalog outer))
-     (define catalog (query_block_stage_lookup (source_relation (car (qb_sources (source_relation (car (qb_sources prepared))))))))
-     (define selected (stage_by_id catalog "source-catalog-child"))
-     (if (nil? selected) (error "retained producer child declaration missing") true)
-     (define plan (lower_group_stage_prepare_using (list selected) catalog selected true nil))
-     ((eval (list 'lambda (list 'tx) plan)) nil)
-     (sort (scan nil (table "memcp-tests" false (group_stage_cache_relation selected) false)
-      (list) (list) (list) (lambda () true)
-      (list "k0" (aggregate_col_name aggregate_count_descriptor))
-      (lambda (acc id total) (cons (list id total) acc)) (list)
-      (lambda (a b) (merge (list a b))) false)
-      (lambda (a b) (< (car a) (car b)))))
+  scm: "(begin\n (define child (make_group_stage \"source-catalog-child\"\n  (list\
+    \ \"v\" \"memcp-tests\" \"preparation_values\" false nil nil)\n  (list) (list\
+    \ (list 'get_column \"v\" false \"group_id\" false))\n  (list aggregate_count_descriptor)\
+    \ nil (list) (list) nil nil (list)))\n (define parent_input (make_query_block\
+    \ \"memcp-tests\"\n  (list (list \"p\" \"memcp-tests\" \"preparation_callers\"\
+    \ false nil nil)\n   (list \"c\" \"memcp-tests\" (make_stage_output_relation \"\
+    source-catalog-child\") false\n    (list 'equal?? (list 'get_column \"p\" false\
+    \ \"group_id\" false)\n     (list 'get_column \"c\" false \"k0\" false)) nil))\n\
+    \  (list) true (list) nil (list) nil nil (list) (list child) (list)))\n (define\
+    \ parent (make_group_stage \"source-catalog-parent\" parent_input (list)\n  (list\
+    \ (list 'get_column \"p\" false \"id\" false)) (list aggregate_count_descriptor)\n\
+    \  nil (list) (list) nil nil (list)))\n (define inner (make_query_block \"memcp-tests\"\
+    \n  (list (list \"parent\" \"memcp-tests\" (make_stage_output_relation \"source-catalog-parent\"\
+    ) false true nil))\n  (list) true (list) nil (list) 2 0 (list) (list parent) (list)))\n\
+    \ (define outer (make_query_block \"memcp-tests\"\n  (list (list \"q\" \"memcp-tests\"\
+    \ (make_query_block \"memcp-tests\"\n  (list (list \"nested\" \"memcp-tests\"\
+    \ inner false nil nil))\n  (list) true (list) nil (list) nil nil (list) (list)\
+    \ (list)) false nil nil))\n  (list) true (list) nil (list) nil nil (list) (list)\
+    \ (list)))\n (define prepared (physical_node_with_stage_catalog outer nil))\n\
+    \ (define catalog (query_block_stage_lookup (source_relation (car (qb_sources\
+    \ (source_relation (car (qb_sources prepared))))))))\n (define selected (stage_by_id\
+    \ catalog \"source-catalog-child\"))\n (if (nil? selected) (error \"retained producer\
+    \ child declaration missing\") true)\n (define plan (lower_group_stage_prepare_using\
+    \ (list selected) catalog selected true nil))\n ((eval (list 'lambda (list 'tx)\
+    \ (sql_queryplan_bind_tx_calls plan))) nil)\n (sort (scan nil (table \"memcp-tests\"\
+    \ false (group_stage_cache_relation selected) false nil)\n  (list) (list) (list)\
+    \ (lambda () true)\n  (list \"k0\" (aggregate_col_name aggregate_count_descriptor))\n\
+    \  (lambda (acc id total) (cons (list id total) acc)) (list)\n  (lambda (a b)\
+    \ (merge (list a b))) false)\n  (lambda (a b) (< (car a) (car b)))))"
   expect:
     result:
     - - 7
