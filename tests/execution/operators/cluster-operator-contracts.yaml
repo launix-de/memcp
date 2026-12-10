@@ -466,6 +466,85 @@ test_cases:
 # Oracle and cluster start with independent copies of the committed fixture.
 # These require native remote mutations; an unsupported-operation error must
 # fail, never satisfy the test.
+- name: mysql-ordered-membership-operand-retains-null-extension
+  syntax: mysql
+  sql: SELECT x.id,k.id AS matched_id FROM (SELECT b.id FROM big_items b WHERE b.id IN (SELECT id FROM operator_keys
+    UNION SELECT id FROM operator_keys) ORDER BY b.id DESC LIMIT 2) x LEFT JOIN operator_keys k ON k.id=x.id AND
+    k.id=245000 ORDER BY x.id
+  expect:
+    rows: 2
+    data:
+    - id: 175000
+      matched_id: null
+    - id: 245000
+      matched_id: 245000
+    cluster:
+      min_remote_shards: 1
+- name: mysql-ordered-membership-operand-retains-outer-filter-boundary
+  syntax: mysql
+  sql: SELECT x.id,k.id AS matched_id FROM (SELECT b.id FROM big_items b WHERE b.id IN (SELECT id FROM operator_keys
+    UNION SELECT id FROM operator_keys) ORDER BY b.id DESC LIMIT 2) x LEFT JOIN operator_keys k ON k.id=x.id AND
+    k.id=245000 WHERE x.id<245000 ORDER BY x.id
+  expect:
+    rows: 1
+    data:
+    - id: 175000
+      matched_id: null
+    cluster:
+      min_remote_shards: 1
+- name: psql-ordered-membership-operand-retains-null-extension
+  syntax: psql
+  sql: SELECT x.id,k.id AS matched_id FROM (SELECT b.id FROM big_items b WHERE b.id IN (SELECT id FROM operator_keys
+    UNION SELECT id FROM operator_keys) ORDER BY b.id DESC LIMIT 2) x LEFT JOIN operator_keys k ON k.id=x.id AND
+    k.id=245000 ORDER BY x.id
+  expect:
+    rows: 2
+    data:
+    - id: 175000
+      matched_id: null
+    - id: 245000
+      matched_id: 245000
+    cluster:
+      min_remote_shards: 1
+- name: psql-ordered-membership-operand-retains-outer-filter-boundary
+  syntax: psql
+  sql: SELECT x.id,k.id AS matched_id FROM (SELECT b.id FROM big_items b WHERE b.id IN (SELECT id FROM operator_keys
+    UNION SELECT id FROM operator_keys) ORDER BY b.id DESC LIMIT 2) x LEFT JOIN operator_keys k ON k.id=x.id AND
+    k.id=245000 WHERE x.id<245000 ORDER BY x.id
+  expect:
+    rows: 1
+    data:
+    - id: 175000
+      matched_id: null
+    cluster:
+      min_remote_shards: 1
+- name: tsql-ordered-membership-operand-retains-null-extension
+  syntax: tsql
+  sql: SELECT x.id,k.id AS matched_id FROM (SELECT TOP 2 b.id FROM big_items b WHERE b.id IN (SELECT id FROM operator_keys
+    UNION SELECT id FROM operator_keys) ORDER BY b.id DESC) x LEFT JOIN operator_keys k ON k.id=x.id AND k.id=245000
+    ORDER BY x.id
+  expect:
+    rows: 2
+    data:
+    - id: 175000
+      matched_id: null
+    - id: 245000
+      matched_id: 245000
+    cluster:
+      min_remote_shards: 1
+- name: tsql-ordered-membership-operand-retains-outer-filter-boundary
+  syntax: tsql
+  sql: SELECT x.id,k.id AS matched_id FROM (SELECT TOP 2 b.id FROM big_items b WHERE b.id IN (SELECT id FROM operator_keys
+    UNION SELECT id FROM operator_keys) ORDER BY b.id DESC) x LEFT JOIN operator_keys k ON k.id=x.id AND k.id=245000
+    WHERE x.id<245000 ORDER BY x.id
+  expect:
+    rows: 1
+    data:
+    - id: 175000
+      matched_id: null
+    cluster:
+      min_remote_shards: 1
+
 - name: bulk-update-begin
   session_id: cluster-bulk-update
   sql: START ACID TRANSACTION
@@ -620,84 +699,5 @@ test_cases:
   sql: SELECT COUNT(*) AS n,SUM(id) AS ids FROM big_items
   expect:
     data: [{n: 285952, ids: 45828240256}]
-    cluster:
-      min_remote_shards: 1
-
-- name: mysql-ordered-membership-operand-retains-null-extension
-  syntax: mysql
-  sql: SELECT x.id,k.id AS matched_id FROM (SELECT b.id FROM big_items b WHERE b.id IN (SELECT id FROM operator_keys
-    UNION SELECT id FROM operator_keys) ORDER BY b.id DESC LIMIT 2) x LEFT JOIN operator_keys k ON k.id=x.id AND
-    k.id=245000 ORDER BY x.id
-  expect:
-    rows: 2
-    data:
-    - id: 175000
-      matched_id: null
-    - id: 245000
-      matched_id: 245000
-    cluster:
-      min_remote_shards: 1
-- name: mysql-ordered-membership-operand-retains-outer-filter-boundary
-  syntax: mysql
-  sql: SELECT x.id,k.id AS matched_id FROM (SELECT b.id FROM big_items b WHERE b.id IN (SELECT id FROM operator_keys
-    UNION SELECT id FROM operator_keys) ORDER BY b.id DESC LIMIT 2) x LEFT JOIN operator_keys k ON k.id=x.id AND
-    k.id=245000 WHERE x.id<245000 ORDER BY x.id
-  expect:
-    rows: 1
-    data:
-    - id: 175000
-      matched_id: null
-    cluster:
-      min_remote_shards: 1
-- name: psql-ordered-membership-operand-retains-null-extension
-  syntax: psql
-  sql: SELECT x.id,k.id AS matched_id FROM (SELECT b.id FROM big_items b WHERE b.id IN (SELECT id FROM operator_keys
-    UNION SELECT id FROM operator_keys) ORDER BY b.id DESC LIMIT 2) x LEFT JOIN operator_keys k ON k.id=x.id AND
-    k.id=245000 ORDER BY x.id
-  expect:
-    rows: 2
-    data:
-    - id: 175000
-      matched_id: null
-    - id: 245000
-      matched_id: 245000
-    cluster:
-      min_remote_shards: 1
-- name: psql-ordered-membership-operand-retains-outer-filter-boundary
-  syntax: psql
-  sql: SELECT x.id,k.id AS matched_id FROM (SELECT b.id FROM big_items b WHERE b.id IN (SELECT id FROM operator_keys
-    UNION SELECT id FROM operator_keys) ORDER BY b.id DESC LIMIT 2) x LEFT JOIN operator_keys k ON k.id=x.id AND
-    k.id=245000 WHERE x.id<245000 ORDER BY x.id
-  expect:
-    rows: 1
-    data:
-    - id: 175000
-      matched_id: null
-    cluster:
-      min_remote_shards: 1
-- name: tsql-ordered-membership-operand-retains-null-extension
-  syntax: tsql
-  sql: SELECT x.id,k.id AS matched_id FROM (SELECT TOP 2 b.id FROM big_items b WHERE b.id IN (SELECT id FROM operator_keys
-    UNION SELECT id FROM operator_keys) ORDER BY b.id DESC) x LEFT JOIN operator_keys k ON k.id=x.id AND k.id=245000
-    ORDER BY x.id
-  expect:
-    rows: 2
-    data:
-    - id: 175000
-      matched_id: null
-    - id: 245000
-      matched_id: 245000
-    cluster:
-      min_remote_shards: 1
-- name: tsql-ordered-membership-operand-retains-outer-filter-boundary
-  syntax: tsql
-  sql: SELECT x.id,k.id AS matched_id FROM (SELECT TOP 2 b.id FROM big_items b WHERE b.id IN (SELECT id FROM operator_keys
-    UNION SELECT id FROM operator_keys) ORDER BY b.id DESC) x LEFT JOIN operator_keys k ON k.id=x.id AND k.id=245000
-    WHERE x.id<245000 ORDER BY x.id
-  expect:
-    rows: 1
-    data:
-    - id: 175000
-      matched_id: null
     cluster:
       min_remote_shards: 1
