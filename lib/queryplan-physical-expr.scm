@@ -4897,9 +4897,12 @@ an explicit stronger proof before they may authorize a native row mutation. */
 			'(expr _dir) (scan_order_sort_column_for_join_driver sources default_alias driver expr stages condition)
 			_ (neumann_fail "build_queryplan" "malformed ORDER BY item"))))))
 
+/* An operand relation preserves its own ORDER/LIMIT barrier. It cannot
+accept scan-order callbacks from an enclosing query like a native carrier. */
 (define order_items_supported_by_join_driver? (lambda (sources default_alias driver order_items stages condition)
 	(and (or (empty_list? order_items)
-		(not (or (query_block? (source_relation driver)) (union_block? (source_relation driver)))))
+		(not (or (query_block? (source_relation driver))
+			(union_block? (source_relation driver)))))
 		(reduce (order_exprs order_items) (lambda (supported expr)
 			(and supported (or
 				(order_expr_belongs_to_source? driver expr)
