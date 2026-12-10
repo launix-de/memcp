@@ -1668,7 +1668,11 @@ outer joins. */
 		(begin
 			(define observed_key (qassoc_get (gs_facts stage) (quote group_join_observation) nil))
 			(define logical_src (gs_input stage))
-			(define prepare_catalog (unique_stages_by_id (merge (list (list stage) all_stages))))
+			/* The current producer owns children in its input, even when the caller's
+			directory contains only its ancestors. Existing selected declarations keep
+			precedence; these discovery receipts add only missing dependencies. */
+			(define prepare_catalog (unique_stages_by_id (merge (list
+				(list stage) all_stages (nested_stage_catalog stage)))))
 			(define range_recmap_candidates (if (query_block? logical_src)
 				(select_group_range_recmap_candidate prepare_catalog stage logical_src
 					(lowering_catalog_planning_session lookup_stages)) '()))
@@ -1692,6 +1696,18 @@ outer joins. */
 							prepare_catalog
 							lookup_stages
 							(qassoc_get (gs_facts stage) (quote stage_catalog) '())))))))
+			/* An indexed directory may contain only direct producers. Discovery
+			receipts can complete missing dependencies, but cannot replace a declaration
+			already selected in that immutable lexical directory. The legacy list branch
+			above is already complete and retains its existing cheap preparation path. */
+			(define raw_stage_lookup (if (not (lowering_catalog? raw_stage_lookup)) raw_stage_lookup
+				(begin
+					(define missing_dependencies (filter
+						(merge_stage_catalogs (list prepare_catalog fact_lookup
+							(qassoc_get (gs_facts stage) (quote stage_catalog) '())))
+						(lambda (dependency) (and (group_stage? dependency)
+							(nil? (stage_by_id raw_stage_lookup (gs_id dependency)))))))
+					(lowering_catalog_with_local_stages raw_stage_lookup missing_dependencies))))
 			/* A presence/scalar-first-probe source whose lookup domain is invariant
 			for the whole query (only literals, parameters, or session values -- no
 			outer-row column) is evaluated exactly once regardless of how many rows
@@ -12878,7 +12894,20 @@ prepare ownership and missing-handle completion must see those stages too. */
 
 (define physical_node_with_stage_catalog (lambda (node)
 	(if (query_block? node)
-		(query_block_with_full_stage_catalog node)
+		/* Retained relations own a complete query boundary too. Catalog them in
+		the same preparation phase before their leaf consumer selects probes. */
+		(query_block_with_full_stage_catalog
+			(make_query_block
+				(qb_schema node)
+				(map (qb_sources node) (lambda (src)
+					(begin
+						(define relation (source_relation src))
+						(if (or (query_block? relation) (union_block? relation))
+							(source_with_relation src (physical_node_with_stage_catalog relation))
+							src))))
+				(qb_fields node) (qb_where node) (qb_group node) (qb_having node)
+				(qb_order node) (qb_limit node) (qb_offset node) (qb_hidden node)
+				(qb_stages node) (qb_facts node)))
 		(if (union_block? node)
 			(make_union_block
 				(union_mode node)
