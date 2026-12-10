@@ -86,14 +86,14 @@ test_cases:
         ".buffered_schema_cache"
         (list (list "column" "cache_key" "int" (list) (list)))
         (list "engine" "cache" "oninit"
-          (lambda ()
+          (lambda (initialization_tx)
             (insert
-              (table "memcp-tests" false ".buffered_schema_cache" false nil)
+              (table "memcp-tests" false ".buffered_schema_cache" false initialization_tx)
               (list "cache_key")
               (list (list seed))
               (list)
               (lambda () true)
-              false)))
+              false nil initialization_tx)))
         true))
       7)
 - name: Published temporary table is queryable
@@ -110,14 +110,14 @@ test_cases:
         "buffered_schema_memory"
         (list (list "column" "value" "int" (list) (list)))
         (list "engine" "memory" "oninit"
-          (lambda ()
+          (lambda (initialization_tx)
             (insert
-              (table "memcp-tests" false "buffered_schema_memory" false nil)
+              (table "memcp-tests" false "buffered_schema_memory" false initialization_tx)
               (list "value")
               (list (list seed))
               (list)
               (lambda () true)
-              false)))
+              false nil initialization_tx)))
         true))
       11)
 - name: Memory initializer populated the first process generation
@@ -155,14 +155,14 @@ test_cases:
         ".buffered_schema_cache"
         (list (list "column" "cache_key" "int" (list) (list)))
         (list "engine" "cache" "oninit"
-          (lambda ()
+          (lambda (initialization_tx)
             (insert
-              (table "memcp-tests" false ".buffered_schema_cache" false nil)
+              (table "memcp-tests" false ".buffered_schema_cache" false initialization_tx)
               (list "cache_key")
               (list (list seed))
               (list)
               (lambda () true)
-              false)))
+              false nil initialization_tx)))
         true))
       7)
 - name: Repeated temp guard does not rerun initialization in one generation
@@ -173,14 +173,14 @@ test_cases:
         ".buffered_schema_cache"
         (list (list "column" "cache_key" "int" (list) (list)))
         (list "engine" "cache" "oninit"
-          (lambda ()
+          (lambda (initialization_tx)
             (insert
-              (table "memcp-tests" false ".buffered_schema_cache" false nil)
+              (table "memcp-tests" false ".buffered_schema_cache" false initialization_tx)
               (list "cache_key")
               (list (list seed))
               (list)
               (lambda () true)
-              false)))
+              false nil initialization_tx)))
         true))
       7)
 - name: Reinitialized temp table is not left empty
@@ -197,14 +197,14 @@ test_cases:
         "buffered_schema_memory"
         (list (list "column" "value" "int" (list) (list)))
         (list "engine" "memory" "oninit"
-          (lambda ()
+          (lambda (initialization_tx)
             (insert
-              (table "memcp-tests" false "buffered_schema_memory" false nil)
+              (table "memcp-tests" false "buffered_schema_memory" false initialization_tx)
               (list "value")
               (list (list seed))
               (list)
               (lambda () true)
-              false)))
+              false nil initialization_tx)))
         true))
       11)
 - name: Repeated memory guard does not rerun initialization in one generation
@@ -215,14 +215,14 @@ test_cases:
         "buffered_schema_memory"
         (list (list "column" "value" "int" (list) (list)))
         (list "engine" "memory" "oninit"
-          (lambda ()
+          (lambda (initialization_tx)
             (insert
-              (table "memcp-tests" false "buffered_schema_memory" false nil)
+              (table "memcp-tests" false "buffered_schema_memory" false initialization_tx)
               (list "value")
               (list (list seed))
               (list)
               (lambda () true)
-              false)))
+              false nil initialization_tx)))
         true))
       11)
 - name: Reinitialized memory table is not left empty

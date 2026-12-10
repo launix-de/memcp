@@ -147,16 +147,16 @@ test_cases:
         ".creation_barrier"
         (list (list "column" "id" "int" (list) (list)))
         (list "engine" "memory" "oninit"
-          (lambda ()
+          (lambda (initialization_tx)
             (begin
               (sleep 0.2)
               (insert
-                (table "memcp-tests" false ".creation_barrier" false nil)
+                (table "memcp-tests" false ".creation_barrier" false initialization_tx)
                 (list "id")
                 (list (list 1))
                 (list)
                 (lambda () true)
-                false))))
+                false nil initialization_tx))))
         true)
       (if (table_empty? nil (table "memcp-tests" false ".creation_barrier" false nil))
         (error "createtable returned before oninit completed")
@@ -170,16 +170,16 @@ test_cases:
         ".creation_barrier"
         (list (list "column" "id" "int" (list) (list)))
         (list "engine" "memory" "oninit"
-          (lambda ()
+          (lambda (initialization_tx)
             (begin
               (sleep 0.2)
               (insert
-                (table "memcp-tests" false ".creation_barrier" false nil)
+                (table "memcp-tests" false ".creation_barrier" false initialization_tx)
                 (list "id")
                 (list (list 1))
                 (list)
                 (lambda () true)
-                false))))
+                false nil initialization_tx))))
         true)
       (if (table_empty? nil (table "memcp-tests" false ".creation_barrier" false nil))
         (error "createtable returned before oninit completed")
