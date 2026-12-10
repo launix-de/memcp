@@ -983,13 +983,14 @@ func scanTableReference(expr scm.Scmer) (tableRef, bool) {
 // scanJoinInfo describes a source table scanned by a computor and the equality
 // join conditions connecting source columns to computor input columns.
 type scanJoinInfo struct {
-	schema       string
-	table        string
-	srcCols      []string // source table columns in equality filter
-	inputCols    []string // corresponding computor input column names
-	condCols     []string // complete filter readset supplied by the plan producer
-	unknownReads bool     // preparation-local: no complete filter dependency metadata available
-	mapCols      []string // source table columns read by the scan mapper
+	schema         string
+	table          string
+	srcCols        []string       // source table columns in equality filter
+	inputCols      []string       // corresponding computor input column names
+	joinBoundaries []ScanBoundary // aligned immutable comparison contracts for compiled keys
+	condCols       []string       // complete filter readset supplied by the plan producer
+	unknownReads   bool           // preparation-local: no complete filter dependency metadata available
+	mapCols        []string       // source table columns read by the scan mapper
 }
 
 // resolveComputeInputCols maps planner lambda parameter names to physical
@@ -1116,7 +1117,7 @@ func extractScanJoinInfoBody(expr scm.Scmer, outerParams []scm.Scmer) []scanJoin
 			}
 		}
 		if len(info.srcCols) == 0 {
-			info.srcCols, info.inputCols = extractCompiledScanEqualityJoins(items[3], items[4], outerParams)
+			info.srcCols, info.inputCols, info.joinBoundaries = extractCompiledScanEqualityJoins(items[3], items[4], outerParams)
 		}
 		// A physical table expression can itself be a plan (for example a
 		// recset_project_join whose producer prepares correlated stage caches).
@@ -1137,21 +1138,21 @@ func extractScanJoinInfoBody(expr scm.Scmer, outerParams []scm.Scmer) []scanJoin
 	return result
 }
 
-func extractCompiledScanEqualityJoins(schemaExpr, valuesExpr scm.Scmer, computorParams []scm.Scmer) (srcCols, inputCols []string) {
+func extractCompiledScanEqualityJoins(schemaExpr, valuesExpr scm.Scmer, computorParams []scm.Scmer) (srcCols, inputCols []string, boundaries []ScanBoundary) {
 	schema, schemaOK := scanStaticListElements(schemaExpr)
 	if !schemaOK {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if len(schema) < scanAccessSchemaHeaderSize {
-		return nil, nil
+		return nil, nil, nil
 	}
 	meta, valid := decodeScanAccessHeader(stripSourceInfo(schema[0]))
 	if !valid {
-		return nil, nil
+		return nil, nil, nil
 	}
 	valueItems, valuesOK := scanStaticListElements(valuesExpr)
 	if !valuesOK {
-		return nil, nil
+		return nil, nil, nil
 	}
 	count := meta.count
 	for i := 0; i < count; i++ {
@@ -1160,7 +1161,10 @@ func extractCompiledScanEqualityJoins(schemaExpr, valuesExpr scm.Scmer, computor
 			continue
 		}
 		boundary := ScanBoundaryFromScmer(stripSourceInfo(schema[offset]))
-		if boundary.Analyzer() != EqualMatcher {
+		// Only direct, closed equality coordinates have a reverse point mapping.
+		// Mapped source keys need their own inverse proof and retain full invalidation.
+		if boundary.Analyzer() != EqualMatcher || boundary.MapperSlot() >= 0 || len(boundary.MapColumns()) != 0 ||
+			!boundary.LowerInclusive() || !boundary.UpperInclusive() {
 			continue
 		}
 		lowerSlot := boundary.LowerSlot()
@@ -1171,9 +1175,10 @@ func extractCompiledScanEqualityJoins(schemaExpr, valuesExpr scm.Scmer, computor
 		if inputCol, ok := compiledScanOuterColumn(valueItems[lowerSlot], computorParams); ok {
 			srcCols = append(srcCols, boundary.ColumnName())
 			inputCols = append(inputCols, inputCol)
+			boundaries = append(boundaries, boundary)
 		}
 	}
-	return srcCols, inputCols
+	return srcCols, inputCols, boundaries
 }
 
 func compiledScanOuterColumn(expr scm.Scmer, computorParams []scm.Scmer) (string, bool) {
@@ -1649,13 +1654,30 @@ func substituteParamRefs(expr scm.Scmer, symSubs map[string]scm.Scmer, idxSubs m
 // buildKeytableScanFilter constructs the filter column list, filter params, and
 // filter body for scanning a keytable by join key values from a trigger dict.
 // Shared by buildInvalidateScan and buildIncrementScan.
-func buildKeytableScanFilter(targetTable string, srcCols, inputCols []string, dictSym string) (filterColElems []scm.Scmer, filterParams []scm.Scmer, filterBody scm.Scmer) {
-	filterColElems = make([]scm.Scmer, 1+len(inputCols))
+func buildKeytableScanFilter(targetTable string, srcCols, inputCols []string, boundaries []ScanBoundary, dictSym string) (access, values, columns, filter scm.Scmer) {
+	if len(boundaries) != 0 {
+		// The producer compiled this equality's NULL, collation and order policy.
+		// Reverse its coordinate slots, not its comparison contract. Rebuilding
+		// plain equal? from column names loses NULL partitions during maintenance.
+		schema := make([]scm.Scmer, scanAccessSchemaHeaderSize+len(boundaries))
+		schema[0] = newScanAccessHeader(len(boundaries), scanAccessConsumerScan, 0, -1)
+		inputs := make([]scm.Scmer, len(boundaries))
+		for i, boundary := range boundaries {
+			schema[scanAccessSchemaHeaderSize+i] = newScanBoundarySpec(inputCols[i], EqualMatcher, i, i,
+				true, true, boundary.Collation(), boundary.NullSafe(), -1, nil,
+				boundary.Order(), boundary.OrderMetadata(), true)
+			inputs[i] = fkGetAssocExpr(dictSym, srcCols[i])
+		}
+		return scm.NewSlice([]scm.Scmer{scm.NewSymbol("quote"), scm.NewSlice(schema)}),
+			scanAccessValuesExpr(inputs), scm.NewSlice([]scm.Scmer{scm.NewSymbol("list")}),
+			scm.NewSlice([]scm.Scmer{scm.NewSymbol("lambda"), scm.NewSlice(nil), scm.NewBool(true)})
+	}
+	filterColElems := make([]scm.Scmer, 1+len(inputCols))
 	filterColElems[0] = scm.NewSymbol("list")
 	for i, col := range inputCols {
 		filterColElems[1+i] = scm.NewString(col)
 	}
-	filterParams = make([]scm.Scmer, len(inputCols))
+	filterParams := make([]scm.Scmer, len(inputCols))
 	for i, col := range inputCols {
 		filterParams[i] = scm.NewSymbol(targetTable + "." + col)
 	}
@@ -1665,6 +1687,7 @@ func buildKeytableScanFilter(targetTable string, srcCols, inputCols []string, di
 		paramSyms[i] = scm.NewSymbol(targetTable + "." + inputCols[i])
 		getAssocExprs[i] = fkGetAssocExpr(dictSym, srcCols[i])
 	}
+	var filterBody scm.Scmer
 	if len(inputCols) == 1 {
 		filterBody = scm.NewSlice([]scm.Scmer{scm.NewSymbol("equal?"), paramSyms[0], getAssocExprs[0]})
 	} else {
@@ -1675,6 +1698,9 @@ func buildKeytableScanFilter(targetTable string, srcCols, inputCols []string, di
 		}
 		filterBody = scm.NewSlice(parts)
 	}
+	columns = scm.NewSlice(filterColElems)
+	filter = scm.NewSlice(append([]scm.Scmer{scm.NewSymbol("lambda"), scm.NewSlice(filterParams)}, filterBody))
+	access, values = compiledScanAccessExpressions(columns, filter)
 	return
 }
 
@@ -1682,10 +1708,7 @@ func buildKeytableScanFilter(targetTable string, srcCols, inputCols []string, di
 // by join key values from a trigger dict (OLD or NEW), and calls the $increment:
 // closure to update the proxy's cached value in-place. No shard rebuild needed.
 func buildIncrementScan(targetSchema, targetTable, colName string, srcCols, inputCols []string, dictSym string, deltaExpr scm.Scmer, negate bool) scm.Scmer {
-	filterColElems, filterParams, filterBody := buildKeytableScanFilter(targetTable, srcCols, inputCols, dictSym)
-	filterCols := scm.NewSlice(filterColElems)
-	filter := scm.NewSlice(append([]scm.Scmer{scm.NewSymbol("lambda"), scm.NewSlice(filterParams)}, filterBody))
-	accessSchema, accessValues := compiledScanAccessExpressions(filterCols, filter)
+	accessSchema, accessValues, filterCols, filter := buildKeytableScanFilter(targetTable, srcCols, inputCols, nil, dictSym)
 
 	// Compute value expression: deltaExpr or (- 0 deltaExpr) for negation
 	var valueExpr scm.Scmer
@@ -1881,41 +1904,8 @@ func buildIncrementalBody(targetSchema, targetTable, colName string, srcCols, in
 
 // buildInvalidateScan builds a scan expression that walks the keytable, matches rows
 // by join key values from a trigger dict (OLD or NEW), and invokes $invalidate: closures.
-func buildInvalidateScan(targetSchema, targetTable, colName string, srcCols, inputCols []string, dictSym string) scm.Scmer {
-	// Build filter column list: '("inputCol1" "inputCol2" ...)
-	filterColElems := make([]scm.Scmer, 1+len(inputCols))
-	filterColElems[0] = scm.NewSymbol("list")
-	for i, col := range inputCols {
-		filterColElems[1+i] = scm.NewString(col)
-	}
-
-	// Build filter lambda params: (kt.inputCol1 kt.inputCol2 ...)
-	filterParams := make([]scm.Scmer, len(inputCols))
-	for i, col := range inputCols {
-		filterParams[i] = scm.NewSymbol(targetTable + "." + col)
-	}
-
-	// Build filter body: (equal? kt.col (get_assoc dictSym "srcCol")) per pair
-	paramSyms := make([]scm.Scmer, len(inputCols))
-	getAssocExprs := make([]scm.Scmer, len(srcCols))
-	for i := range inputCols {
-		paramSyms[i] = scm.NewSymbol(targetTable + "." + inputCols[i])
-		getAssocExprs[i] = fkGetAssocExpr(dictSym, srcCols[i])
-	}
-	var filterBody scm.Scmer
-	if len(inputCols) == 1 {
-		filterBody = scm.NewSlice([]scm.Scmer{scm.NewSymbol("equal?"), paramSyms[0], getAssocExprs[0]})
-	} else {
-		parts := make([]scm.Scmer, 1+len(inputCols))
-		parts[0] = scm.NewSymbol("and")
-		for i := range inputCols {
-			parts[1+i] = scm.NewSlice([]scm.Scmer{scm.NewSymbol("equal?"), paramSyms[i], getAssocExprs[i]})
-		}
-		filterBody = scm.NewSlice(parts)
-	}
-	filterCols := scm.NewSlice(filterColElems)
-	filter := scm.NewSlice(append([]scm.Scmer{scm.NewSymbol("lambda"), scm.NewSlice(filterParams)}, filterBody))
-	accessSchema, accessValues := compiledScanAccessExpressions(filterCols, filter)
+func buildInvalidateScan(targetSchema, targetTable, colName string, srcCols, inputCols []string, boundaries []ScanBoundary, dictSym string) scm.Scmer {
+	accessSchema, accessValues, filterCols, filter := buildKeytableScanFilter(targetTable, srcCols, inputCols, boundaries, dictSym)
 
 	// Build result col list: '("$invalidate:colName")
 	invColName := "$invalidate:" + colName
@@ -1940,17 +1930,17 @@ func buildInvalidateScan(targetSchema, targetTable, colName string, srcCols, inp
 // buildSelectiveInvalidationBody constructs the trigger body for selective cache
 // invalidation. For AfterInsert/AfterDelete it scans with NEW/OLD respectively.
 // For AfterUpdate it scans both OLD and NEW to invalidate both old and new group keys.
-func buildSelectiveInvalidationBody(targetSchema, targetTable, colName string, srcCols, inputCols []string, timing TriggerTiming) scm.Scmer {
+func buildSelectiveInvalidationBody(targetSchema, targetTable, colName string, srcCols, inputCols []string, boundaries []ScanBoundary, timing TriggerTiming) scm.Scmer {
 	switch timing {
 	case AfterInsert:
-		return buildInvalidateScan(targetSchema, targetTable, colName, srcCols, inputCols, "NEW")
+		return buildInvalidateScan(targetSchema, targetTable, colName, srcCols, inputCols, boundaries, "NEW")
 	case AfterDelete:
-		return buildInvalidateScan(targetSchema, targetTable, colName, srcCols, inputCols, "OLD")
+		return buildInvalidateScan(targetSchema, targetTable, colName, srcCols, inputCols, boundaries, "OLD")
 	case AfterUpdate:
 		return scm.NewSlice([]scm.Scmer{
 			scm.NewSymbol("begin"),
-			buildInvalidateScan(targetSchema, targetTable, colName, srcCols, inputCols, "OLD"),
-			buildInvalidateScan(targetSchema, targetTable, colName, srcCols, inputCols, "NEW"),
+			buildInvalidateScan(targetSchema, targetTable, colName, srcCols, inputCols, boundaries, "OLD"),
+			buildInvalidateScan(targetSchema, targetTable, colName, srcCols, inputCols, boundaries, "NEW"),
 		})
 	default:
 		// Fallback: full invalidation
@@ -1962,11 +1952,8 @@ func buildSelectiveInvalidationBody(targetSchema, targetTable, colName string, s
 	}
 }
 
-func buildInvalidateORCScan(targetSchema, targetTable, colName string, sortCols, srcCols, inputCols []string, dictSym string) scm.Scmer {
-	filterColElems, filterParams, filterBody := buildKeytableScanFilter(targetTable, srcCols, inputCols, dictSym)
-	filterCols := scm.NewSlice(filterColElems)
-	filter := scm.NewSlice(append([]scm.Scmer{scm.NewSymbol("lambda"), scm.NewSlice(filterParams)}, filterBody))
-	accessSchema, accessValues := compiledScanAccessExpressions(filterCols, filter)
+func buildInvalidateORCScan(targetSchema, targetTable, colName string, sortCols, srcCols, inputCols []string, boundaries []ScanBoundary, dictSym string) scm.Scmer {
+	accessSchema, accessValues, filterCols, filter := buildKeytableScanFilter(targetTable, srcCols, inputCols, boundaries, dictSym)
 	resultCols := make([]scm.Scmer, 1+len(sortCols))
 	resultCols[0] = scm.NewSymbol("list")
 	mapParams := make([]scm.Scmer, len(sortCols))
@@ -2004,17 +1991,17 @@ func buildInvalidateORCScan(targetSchema, targetTable, colName string, sortCols,
 	})
 }
 
-func buildSelectiveORCInvalidationBody(targetSchema, targetTable, colName string, sortCols, srcCols, inputCols []string, timing TriggerTiming) scm.Scmer {
+func buildSelectiveORCInvalidationBody(targetSchema, targetTable, colName string, sortCols, srcCols, inputCols []string, boundaries []ScanBoundary, timing TriggerTiming) scm.Scmer {
 	switch timing {
 	case AfterInsert:
-		return buildInvalidateORCScan(targetSchema, targetTable, colName, sortCols, srcCols, inputCols, "NEW")
+		return buildInvalidateORCScan(targetSchema, targetTable, colName, sortCols, srcCols, inputCols, boundaries, "NEW")
 	case AfterDelete:
-		return buildInvalidateORCScan(targetSchema, targetTable, colName, sortCols, srcCols, inputCols, "OLD")
+		return buildInvalidateORCScan(targetSchema, targetTable, colName, sortCols, srcCols, inputCols, boundaries, "OLD")
 	case AfterUpdate:
 		return scm.NewSlice([]scm.Scmer{
 			scm.NewSymbol("begin"),
-			buildInvalidateORCScan(targetSchema, targetTable, colName, sortCols, srcCols, inputCols, "OLD"),
-			buildInvalidateORCScan(targetSchema, targetTable, colName, sortCols, srcCols, inputCols, "NEW"),
+			buildInvalidateORCScan(targetSchema, targetTable, colName, sortCols, srcCols, inputCols, boundaries, "OLD"),
+			buildInvalidateORCScan(targetSchema, targetTable, colName, sortCols, srcCols, inputCols, boundaries, "NEW"),
 		})
 	default:
 		return scm.NewSlice([]scm.Scmer{
@@ -2198,7 +2185,7 @@ func (t *table) registerComputeTriggersWithRefs(name string, computor scm.Scmer,
 					// exact reverse mapping from the changed source key to cache rows.
 					// Preserve that subset; $invalidate batches record IDs and applies
 					// the invalidations only after the maintenance scan releases locks.
-					body = buildSelectiveInvalidationBody(targetSchema, t.Name, name, ref.srcCols, ref.inputCols, timing)
+					body = buildSelectiveInvalidationBody(targetSchema, t.Name, name, ref.srcCols, ref.inputCols, ref.joinBoundaries, timing)
 				} else {
 					// Opaque scans have no proven reverse mapping. They must retain the
 					// complete invalidation fallback for correctness.
@@ -2342,7 +2329,7 @@ func (t *table) registerORCDependencyTriggers(name string, col *column, refs []s
 				scm.NewString(name),
 			})
 			if selective {
-				body = buildSelectiveORCInvalidationBody(targetSchema, t.Name, name, col.OrcSortCols, ref.srcCols, ref.inputCols, timing)
+				body = buildSelectiveORCInvalidationBody(targetSchema, t.Name, name, col.OrcSortCols, ref.srcCols, ref.inputCols, ref.joinBoundaries, timing)
 			}
 			if timing == AfterUpdate {
 				body = wrapUpdateBodyWithRelevantChangeGuard(body, relevantCols)
