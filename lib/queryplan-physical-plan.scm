@@ -1726,7 +1726,7 @@ outer joins. */
 			(begin
 				(define observed_key (qassoc_get (gs_facts stage) (quote group_join_observation) nil))
 				(define logical_src (gs_input stage))
-				(define prepare_catalog (unique_stages_by_id (merge (list (list stage) all_stages))))
+				(define prepare_catalog (unique_stages_by_id (merge (list (list stage) all_stages (nested_stage_catalog stage)))))
 				(define range_recmap_candidates (if (query_block? logical_src)
 					(select_group_range_recmap_candidate prepare_catalog stage logical_src
 						(lowering_catalog_planning_session lookup_stages)) '()))
@@ -13108,12 +13108,23 @@ prepare ownership and missing-handle completion must see those stages too. */
 
 (define physical_node_with_stage_catalog (lambda (node context)
 	(if (query_block? node)
-		(query_block_with_full_stage_catalog
-			(if (not (expression_equal? (lowering_catalog_input_profile context) 'caller)) node
-				(query_block_with_reorder_facts node (list
-					(list 'physical_planning_session (lowering_catalog_planning_session context))
-					(list 'lowering_catalog
-						(lowering_catalog_rebind context (physical_node_stage_catalog node)))))))
+		(begin
+			(define node (make_query_block
+				(qb_schema node)
+				(map (qb_sources node) (lambda (src) (begin
+					(define relation (source_relation src))
+					(if (or (query_block? relation) (union_block? relation))
+						(source_with_relation src (physical_node_with_stage_catalog relation context)) src))))
+				(qb_fields node) (qb_where node) (qb_group node) (qb_having node)
+				(qb_order node) (qb_limit node) (qb_offset node) (qb_hidden node)
+				(qb_stages node) (qb_facts node)))
+			(query_block_with_full_stage_catalog
+				(if (not (expression_equal? (lowering_catalog_input_profile context) 'caller)) node
+					(query_block_with_reorder_facts node (list
+						(list 'physical_planning_session (lowering_catalog_planning_session context))
+						(list 'lowering_catalog
+							(lowering_catalog_rebind context (physical_node_stage_catalog node)))))))
+		)
 		(if (union_block? node)
 			(make_union_block
 				(union_mode node)
