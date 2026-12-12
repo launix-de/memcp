@@ -54,6 +54,7 @@ setup:
 
 test_cases:
   - name: "Cold group initialization keeps transaction-local rows out of other sessions"
+    session_id: "es_cache_isolation_writer"
     steps:
       - session_id: "es_cache_isolation_writer"
         sql: "START ACID TRANSACTION"
@@ -80,12 +81,15 @@ test_cases:
       - session_id: "es_cache_isolation_reader"
         sql: "SELECT (SELECT SUM(i.amount) FROM es_cache_tx i WHERE i.bucket=e.bucket AND i.state='pending') AS total FROM es_cache_tx e WHERE e.id=1"
         expect: {rows: 1, data: [{total: null}], contains: ["None"], not_contains: ["777"]}
+    cleanup:
+      - sql: "ROLLBACK"
 
   - name: "Warm group cache preserves other-session visibility through rollback"
+    session_id: "es_cache_isolation_writer"
     steps:
       - session_id: "es_cache_isolation_reader"
         sql: "SELECT bucket,SUM(amount) AS total FROM es_cache_tx GROUP BY bucket"
-        expect: {rows: 2, data: [{bucket: 0, total: 40}, {bucket: 1, total: 20}], contains: ["40", "20"], not_contains: ["807"]}
+        expect: {rows: 2, unordered: true, data: [{bucket: 0, total: 40}, {bucket: 1, total: 20}], contains: ["40", "20"], not_contains: ["807"]}
       - session_id: "es_cache_isolation_writer"
         sql: "START ACID TRANSACTION"
       - session_id: "es_cache_isolation_writer"
@@ -93,15 +97,17 @@ test_cases:
         expect: {affected_rows: 1}
       - session_id: "es_cache_isolation_writer"
         sql: "SELECT bucket,SUM(amount) AS total FROM es_cache_tx GROUP BY bucket"
-        expect: {rows: 2, data: [{bucket: 0, total: 807}, {bucket: 1, total: 20}], contains: ["807", "20"]}
+        expect: {rows: 2, unordered: true, data: [{bucket: 0, total: 807}, {bucket: 1, total: 20}], contains: ["807", "20"]}
       - session_id: "es_cache_isolation_reader"
         sql: "SELECT bucket,SUM(amount) AS total FROM es_cache_tx GROUP BY bucket"
-        expect: {rows: 2, data: [{bucket: 0, total: 40}, {bucket: 1, total: 20}], contains: ["40", "20"], not_contains: ["807"]}
+        expect: {rows: 2, unordered: true, data: [{bucket: 0, total: 40}, {bucket: 1, total: 20}], contains: ["40", "20"], not_contains: ["807"]}
       - session_id: "es_cache_isolation_writer"
         sql: "ROLLBACK"
       - session_id: "es_cache_isolation_reader"
         sql: "SELECT bucket,SUM(amount) AS total FROM es_cache_tx GROUP BY bucket"
-        expect: {rows: 2, data: [{bucket: 0, total: 40}, {bucket: 1, total: 20}], contains: ["40", "20"], not_contains: ["807"]}
+        expect: {rows: 2, unordered: true, data: [{bucket: 0, total: 40}, {bucket: 1, total: 20}], contains: ["40", "20"], not_contains: ["807"]}
+    cleanup:
+      - sql: "ROLLBACK"
 
   - name: "Canonical scalar cache rows survive consumer rollback after initialization"
     setup:

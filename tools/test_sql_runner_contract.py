@@ -1414,6 +1414,26 @@ class ResponseExpectationContractTest(unittest.TestCase):
         return SQLTestRunner("http://unused").validate_expectation(
             {"expect": expect}, response, results)
 
+    def test_explicit_unordered_data_requires_the_complete_multiset(self) -> None:
+        wanted = [{"bucket": 0, "total": 807}, {"bucket": 1, "total": 20}]
+        expect = {"rows": 2, "data": wanted, "unordered": True}
+        self.assertTrue(self.matches(expect, list(reversed(wanted))))
+        self.assertFalse(self.matches({"rows": 2, "data": wanted}, list(reversed(wanted))))
+        for actual in (
+            wanted[:1], wanted + wanted[:1], [wanted[0], wanted[0]],
+            [{"bucket": 0, "total": 20}, {"bucket": 1, "total": 807}],
+            [{"bucket": 0}, wanted[1]],
+        ):
+            with self.subTest(actual=actual):
+                self.assertFalse(self.matches(expect, actual))
+        duplicate = {"data": [wanted[0], wanted[0]], "unordered": True}
+        self.assertTrue(self.matches(duplicate, [wanted[0], wanted[0]]))
+        self.assertFalse(self.matches(duplicate, [wanted[0]]))
+        for invalid in ({"unordered": True}, {"data": wanted, "unordered": "true"}):
+            self.assertFalse(self.matches(invalid, wanted))
+        self.assertFalse(self.matches({"data": [], "unordered": True}, wanted))
+        self.assertTrue(self.matches({"data": [], "unordered": True}, []))
+
     def test_affected_rows_compares_the_declared_count(self) -> None:
         for count in (0, 1, 7):
             with self.subTest(count=count):
@@ -1953,6 +1973,23 @@ class SuiteIsolationContractTest(unittest.TestCase):
                 self.assertEqual(bool(result), status == 200)
                 self.assertEqual(post.call_count, 2)
                 self.assertEqual(post.call_args.kwargs["data"], b'(settings "ScanDebugging" false)')
+
+    def test_failed_step_rolls_back_the_case_writer_not_the_step_reader(self) -> None:
+        runner = SQLTestRunner("http://localhost:1")
+        wrong = SimpleNamespace(status_code=200, text='{"total": 0}', headers={})
+        ok = SimpleNamespace(status_code=200, text='0', headers={})
+        with mock.patch.object(runner, "execute_sql", side_effect=[wrong, ok]) as sql:
+            self.assertFalse(runner.run_test_case({
+                "name": "failed grouped read", "session_id": "case-writer",
+                "steps": [{"sql": "SELECT SUM(amount) AS total FROM rows",
+                           "session_id": "step-reader",
+                           "expect": {"rows": 1, "data": [{"total": 807}]} }],
+                "cleanup": [{"sql": "ROLLBACK"}],
+            }, "memcp-tests"))
+        self.assertEqual(sql.call_count, 2)
+        self.assertEqual(sql.call_args_list[0].kwargs["session_id"], "step-reader")
+        self.assertEqual(sql.call_args_list[1].args[1], "ROLLBACK")
+        self.assertEqual(sql.call_args_list[1].kwargs["session_id"], "case-writer")
 
     def test_case_cleanup_runs_after_partial_setup(self) -> None:
         runner = SQLTestRunner("http://localhost:1")
@@ -3316,6 +3353,135 @@ class ClusterSuiteSelectionContractTest(unittest.TestCase):
         self.assertTrue(suite_requires_cluster({"cluster": {"nodes": 3}}))
         with self.assertRaises(ValueError):
             suite_requires_cluster({"cluster": "yes"})
+
+
+class StepResponseContractTest(unittest.TestCase):
+    def run_steps(self, steps, response, **case_options):
+        runner = SQLTestRunner("http://localhost:19991")
+        runner.suite_syntax = "tsql"
+        with mock.patch.object(runner, "ensure_database"), \
+                mock.patch.object(runner, "_record_fail", return_value=False), \
+                mock.patch("run_sql_tests.requests.post", return_value=response) as post, \
+                redirect_stdout(io.StringIO()):
+            result = runner.run_test_case({"steps": steps, **case_options}, "memcp-tests")
+        return result, post
+
+    @staticmethod
+    def response(text, status=200):
+        return SimpleNamespace(status_code=status, text=text, headers={})
+
+    def test_sql_steps_use_suite_case_and_step_dialect_precedence(self):
+        for case_options, step_options, route in (
+            ({}, {}, "tsql"),
+            ({"syntax": "psql"}, {}, "psql"),
+            ({"syntax": "psql"}, {"syntax": "mysql"}, "sql"),
+            ({"syntax": "mysql"}, {"syntax": "tsql"}, "tsql"),
+            ({"syntax": None}, {"syntax": None}, "tsql"),
+        ):
+            for background in (False, True):
+                with self.subTest(case=case_options, step=step_options, background=background):
+                    ok, post = self.run_steps([{
+                        "sql": "SELECT 1 AS value", "session_id": "step-session",
+                        "background": background, **step_options,
+                        "expect": {"rows": 1, "data": [{"value": 1}]},
+                    }], self.response('{"value":1}'), **case_options)
+                    self.assertTrue(ok)
+                    self.assertEqual(post.call_args.args[0], f"http://localhost:19991/{route}/memcp-tests")
+                    self.assertEqual(post.call_args.kwargs["headers"]["X-Session-Id"], "step-session")
+
+    def test_steps_inherit_case_session_and_preserve_explicit_override(self):
+        for operation, query in (("sql", "SELECT 1 AS value"), ("scm", "true")):
+            for background in (False, True):
+                for options, wanted in (({}, "case-session"),
+                                        ({"session_id": None}, "case-session"),
+                                        ({"session_id": "step-session"}, "step-session")):
+                    with self.subTest(operation=operation, background=background, options=options):
+                        ok, post = self.run_steps([{
+                            operation: query, "background": background, **options,
+                            "expect": {"rows": 1, "data": [{"value": 1}]},
+                        }], self.response('{"value":1}'), session_id="case-session")
+                        self.assertTrue(ok)
+                        self.assertEqual(post.call_args.kwargs["headers"]["X-Session-Id"], wanted)
+
+    def test_step_assertions_validate_values_and_protocol_completions(self):
+        cases = (
+            ({"rows": 1, "data": [{"value": 7}]}, '{"value":7}', True),
+            ({"rows": 1, "data": [{"value": 7}]}, '{"value":8}', False),
+            ({"result": True}, "true", True),
+            ({"result": True}, "false", False),
+            ({"result": True}, "1", False),
+            ({"affected_rows": 2}, '{"affected_rows":2}', True),
+            ({"affected_rows": 2}, '{"affected_rows":1}', False),
+            ({"result_contains": "wanted"}, '"other"', False),
+            ({"contains": ["wanted"], "not_contains": "other"}, '{"value":"wanted"}', True),
+            ({"contains": "wanted"}, '{"value":"other"}', False),
+            ({"not_contains": "other"}, '{"value":"other"}', False),
+        )
+        for background in (False, True):
+            for expect, text, wanted in cases:
+                with self.subTest(background=background, expect=expect, text=text):
+                    ok, _ = self.run_steps([{
+                        "scm": "true", "background": background, "expect": expect,
+                    }], self.response(text))
+                    self.assertEqual(ok, wanted)
+
+    def test_unasserted_errors_and_missing_responses_do_not_pass(self):
+        for background in (False, True):
+            for response in (None, self.response("Error: failed"), self.response("failed", 500)):
+                with self.subTest(background=background, response=response):
+                    ok, _ = self.run_steps([{"scm": "true", "background": background}], response)
+                    self.assertFalse(ok)
+
+    def test_expected_error_checks_message_and_requires_a_response(self):
+        expect = {"error": True, "contains": "wanted", "not_contains": "forbidden"}
+        for background in (False, True):
+            for response, wanted in (
+                (self.response("Error: wanted", 500), True),
+                (self.response("Error: other", 500), False),
+                (self.response("Error: wanted forbidden", 500), False),
+                (self.response("true"), False),
+                (None, False),
+            ):
+                with self.subTest(background=background, response=response):
+                    ok, _ = self.run_steps([{
+                        "scm": "true", "background": background, "expect": expect,
+                    }], response)
+                    self.assertEqual(ok, wanted)
+
+    def test_explicit_interrupted_step_retains_its_contract(self):
+        for background in (False, True):
+            with self.subTest(background=background):
+                ok, _ = self.run_steps([{
+                    "scm": "true", "background": background,
+                    "expect": {"interrupted_ok": True},
+                }], None)
+                self.assertTrue(ok)
+
+    def test_step_transport_exceptions_require_explicit_interruption(self):
+        for background in (False, True):
+            for interrupted in (False, True):
+                with self.subTest(background=background, interrupted=interrupted):
+                    runner = SQLTestRunner("http://localhost:19991")
+                    with mock.patch("run_sql_tests.requests.post", side_effect=requests.ConnectionError("lost reply")), \
+                            mock.patch.object(runner, "_record_fail", return_value=False), \
+                            redirect_stdout(io.StringIO()):
+                        self.assertEqual(runner.run_test_case({"steps": [{
+                            "scm": "true", "background": background,
+                            "expect": {"interrupted_ok": interrupted},
+                        }]}, "memcp-tests"), interrupted)
+
+    def test_background_worker_must_finish_even_without_explicit_wait(self):
+        runner = SQLTestRunner("http://localhost:19991")
+        worker = mock.Mock()
+        worker.is_alive.return_value = True
+        with mock.patch("run_sql_tests.threading.Thread", return_value=worker), \
+                mock.patch.object(runner, "_record_fail", return_value=False), \
+                redirect_stdout(io.StringIO()):
+            self.assertFalse(runner.run_test_case({"steps": [{
+                "sql": "SELECT 1", "background": True,
+            }]}, "memcp-tests"))
+        worker.join.assert_called_once_with(timeout=60)
+
 
 
 if __name__ == "__main__":

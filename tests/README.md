@@ -192,6 +192,13 @@ Run a taxonomy section through the pre-commit selector:
 ./git-pre-commit 'tests/planner/subqueries/*.yaml'
 ```
 
+For SQL results without a guaranteed order, `expect: {unordered: true, data: [...]}`
+compares the complete multiset of JSON rows, including duplicate counts and exact
+field/value associations. It allows no missing or extra rows. Ordinary `data`
+expectations retain their existing ordered comparison; the runner never infers
+this option from SQL text or retries a failed ordered assertion as unordered.
+Use `ORDER BY` when the query's ordering itself belongs to the test contract.
+
 ## Result validation and completion counts
 
 Requested fields in `expect.data` must actually exist in each result object.
