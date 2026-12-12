@@ -69,8 +69,10 @@ func (r *replicationManager) storeConfig(entry replicaConfigEntry) error {
 	if entry.Kind == "users" && entry.Auth == nil {
 		return fmt.Errorf("missing saved user proof")
 	}
+	r.configPublication.Lock()
+	defer r.configPublication.Unlock()
 	if r.config != nil {
-		if err := r.writeConfig(entry); err != nil {
+		if err := r.writeConfigLocked(entry); err != nil {
 			return err
 		}
 	}

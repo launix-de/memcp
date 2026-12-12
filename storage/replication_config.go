@@ -37,7 +37,18 @@ type replicaConfigEntry struct {
 
 // Multiple placement updates use one native transaction so replacement cannot
 // leave two competing completed-copy records after a crash.
-func (r *replicationManager) writeConfig(entries ...replicaConfigEntry) (err error) {
+func (r *replicationManager) writeConfig(entries ...replicaConfigEntry) error {
+	r.configPublication.Lock()
+	defer r.configPublication.Unlock()
+	return r.writeConfigLocked(entries...)
+}
+
+// The caller owns configPublication through the matching in-memory publication.
+// A batch retains native UNIQUE reservations until its ACID decision completes;
+// another config writer must not race that decision, including nil-T upserts.
+// Native callbacks run without mu; this owner grants no MOSI rights and
+// performs no explicit peer send/request. Native I/O keeps its own owners.
+func (r *replicationManager) writeConfigLocked(entries ...replicaConfigEntry) (err error) {
 	var tx *TxContext
 	if len(entries) > 1 {
 		tx = NewTxContext(TxACID)
@@ -167,6 +178,8 @@ func (r *replicationManager) loadConfig(t *table) error {
 // saveBackup records a completed copy by its actual shard UUID (or a schema
 // digest). Routing metadata describes old-to-new UUIDs, never MOSI permissions.
 func (r *replicationManager) saveBackup(resource mosiResource, content string) error {
+	r.configPublication.Lock()
+	defer r.configPublication.Unlock()
 	actual := resource
 	if resource.Shard != "" {
 		if _, err := uuid.Parse(content); err != nil {
@@ -186,7 +199,7 @@ func (r *replicationManager) saveBackup(resource mosiResource, content string) e
 		if exists && previous.Resource.key() != actual.key() {
 			entries = append(entries, replicaConfigEntry{Kind: "backup", Name: previous.Resource.key()})
 		}
-		if err := r.writeConfig(entries...); err != nil {
+		if err := r.writeConfigLocked(entries...); err != nil {
 			return err
 		}
 	}
@@ -202,6 +215,8 @@ func (r *replicationManager) saveBackup(resource mosiResource, content string) e
 // Promotion removes a safety-copy placement only after the ordinary schema
 // points at the installed data and every foreign read/write permission is gone.
 func (r *replicationManager) clearBackup(resource mosiResource) error {
+	r.configPublication.Lock()
+	defer r.configPublication.Unlock()
 	r.mu.Lock()
 	backup, exists := r.backups[r.resourceKey(resource)]
 	r.mu.Unlock()
@@ -228,7 +243,7 @@ func (r *replicationManager) clearBackup(resource mosiResource) error {
 		for i, name := range names {
 			entries[i] = replicaConfigEntry{Kind: "backup", Name: name}
 		}
-		if err := r.writeConfig(entries...); err != nil {
+		if err := r.writeConfigLocked(entries...); err != nil {
 			return err
 		}
 	}
