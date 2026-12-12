@@ -1081,3 +1081,64 @@ func TestRebuiltStatisticsPreparationDoesNotHoldMutationLock(t *testing.T) {
 		t.Fatal("statistics preparation blocked the shard's mutation lock")
 	}
 }
+
+// A completed definition releases its table maintenance rights before admitting
+// the next definition. Observe the actual native access release, while the
+// predecessor still owns definition admission; no scheduler interleaving or
+// retry loop is needed to exercise the handoff boundary.
+func TestSchemaReleaseHandsOffMaintenanceBeforeDefinitionLease(t *testing.T) {
+	for _, commit := range []bool{true, false} {
+		t.Run(fmt.Sprintf("commit=%t", commit), func(t *testing.T) {
+			tbl, _ := createDurabilityTestTable(t, "tschemareleasehandoff", 0)
+			before := scm.String(showColumnProperty(tbl.ShowColumn("payload", false), "Comment"))
+			tx := NewTxContext(TxACID)
+			t.Cleanup(func() {
+				if tx.State == TxActive {
+					tx.Rollback()
+				}
+			})
+			tbl.AlterColumn(tx, "payload", "comment", scm.NewString("changed"))
+			lease := (*tx.schemas.leases.Load())[tbl.schema]
+			if lease == nil || !lease.write || !tx.ownsSchemaMaintenance(tbl) {
+				t.Fatal("native ALTER did not acquire definition and maintenance ownership")
+			}
+			original := lease.access
+			releaseCalls := 0
+			lease.access.release = func() {
+				releaseCalls++
+				if tbl.maintenanceMu.TryLock() {
+					tbl.maintenanceMu.Unlock()
+				} else {
+					t.Error("definition release still owns predecessor table maintenance")
+				}
+				if tbl.schema.definitionMu.TryLock() {
+					tbl.schema.definitionMu.Unlock()
+					t.Error("definition admission opened before native access release")
+				}
+				original.Release()
+			}
+			if commit {
+				if err := tx.Commit(); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				tx.Rollback()
+			}
+			if releaseCalls != 1 || tx.schemas.leases.Load() != nil || len(tx.schemas.maintenance) != 0 {
+				t.Fatal("schema completion did not release its ownership exactly once")
+			}
+			want := before
+			if commit {
+				want = "changed"
+			}
+			if got := scm.String(showColumnProperty(tbl.ShowColumn("payload", false), "Comment")); got != want {
+				t.Fatalf("completion published comment %q, want %q", got, want)
+			}
+			// A subsequent ordinary autocommit ALTER uses the real admission path.
+			tbl.AlterColumn(nil, "payload", "comment", scm.NewString("following"))
+			if got := scm.String(showColumnProperty(tbl.ShowColumn("payload", false), "Comment")); got != "following" {
+				t.Fatalf("successor ALTER published %q", got)
+			}
+		})
+	}
+}

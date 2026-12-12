@@ -586,6 +586,12 @@ func (tx *TxContext) releaseSchemas() {
 	scope := &tx.schemas
 	scope.mu.Lock()
 	defer scope.mu.Unlock()
+	// Definition admission precedes table maintenance acquisition. Release in
+	// reverse order: the next admitted DDL must not see our maintenance lock.
+	for t := range scope.maintenance {
+		t.maintenanceMu.Unlock()
+	}
+	scope.maintenance = nil
 	if leases := scope.leases.Swap(nil); leases != nil {
 		for _, lease := range *leases {
 			if lease.write && tx.State == TxAborted {
@@ -601,10 +607,6 @@ func (tx *TxContext) releaseSchemas() {
 		}
 	}
 	scope.undo = nil
-	for t := range scope.maintenance {
-		t.maintenanceMu.Unlock()
-	}
-	scope.maintenance = nil
 }
 
 func (tx *TxContext) claimSchemaMaintenance(t *table) {
