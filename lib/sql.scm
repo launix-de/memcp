@@ -915,6 +915,8 @@ the latter is expanded before logical planning and never materialized. */
 without them repeated grants create duplicate accounts and ambiguous authentication. */
 (init_sql_catalog_keys)
 
+(import "sql-accounts.scm")
+
 /* http hook for handling SQL */
 (define http_handler (begin
 	(set old_handler http_handler)
