@@ -1,0 +1,107 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Omitted MySQL foreign symbols retain explicit names, constraints and recovery
+setup:
+- &id001
+  sql: DROP TABLE IF EXISTS fk_symbols_chain
+- &id002
+  sql: DROP TABLE IF EXISTS fk_symbols_multiple
+- &id003
+  sql: DROP TABLE IF EXISTS fk_symbols_child
+- &id004
+  sql: DROP TABLE IF EXISTS fk_symbols_parent
+- sql: CREATE TABLE fk_symbols_parent(id INT PRIMARY KEY)
+- sql: INSERT INTO fk_symbols_parent VALUES(1)
+- sql: CREATE TABLE fk_symbols_child(id INT PRIMARY KEY,parent_id INT,FOREIGN KEY(parent_id) REFERENCES fk_symbols_parent(id))
+- sql: CREATE TABLE fk_symbols_chain(id INT PRIMARY KEY,parent_id INT,FOREIGN KEY(parent_id) REFERENCES fk_symbols_child(id))
+test_cases:
+- name: Unnamed foreign symbols on independent children are real distinct names
+  scm: "(begin\n (define names (lambda (name) (begin\n  (define constraints (show (table \"memcp-tests\" false name\
+    \ false nil) \"constraints\"))\n  (map (filter (constraints \"ForeignKeys\") (lambda (key) (equal? (key \"Role\"\
+    ) \"referencing\"))) (lambda (key) (key \"Id\"))))))\n (list (names \"fk_symbols_child\") (names \"fk_symbols_chain\"\
+    )))"
+  expect:
+    result:
+    - - fk_symbols_child_ibfk_1
+    - - fk_symbols_chain_ibfk_1
+- name: Unnamed symbols reserve explicit suffixes before assignment
+  setup:
+  - sql: CREATE TABLE fk_symbols_multiple(id INT PRIMARY KEY,a INT,b INT,FOREIGN KEY(a) REFERENCES fk_symbols_parent(id),CONSTRAINT
+      FK_SYMBOLS_MULTIPLE_IBFK_1 FOREIGN KEY(b) REFERENCES fk_symbols_parent(id),FOREIGN KEY(b) REFERENCES fk_symbols_parent(id))
+  scm: "(begin\n (define constraints (show (table \"memcp-tests\" false \"fk_symbols_multiple\" false nil) \"constraints\"\
+    ))\n (map (constraints \"ForeignKeys\") (lambda (key) (key \"Id\"))))"
+  expect:
+    result:
+    - fk_symbols_multiple_ibfk_2
+    - FK_SYMBOLS_MULTIPLE_IBFK_1
+    - fk_symbols_multiple_ibfk_3
+- name: Unicode-equivalent prefixes reserve suffixes and literal nil stays explicit
+  scm: "(begin\n (define foreign (lambda (name) (list 'list \"foreign\" name (list 'list \"parent_id\") \"p\" (list\
+    \ 'list \"id\") nil nil)))\n (map (mysql_foreign_columns \"K_symbols\" (list (foreign nil) (foreign \"K_symbols_ibfk_1\"\
+    ) (foreign \"nil\") (foreign nil)))\n  (lambda (definition) (nth definition 2))))"
+  expect:
+    result:
+    - K_symbols_ibfk_2
+    - K_symbols_ibfk_1
+    - nil
+    - K_symbols_ibfk_3
+- name: All independently named constraints reject an orphan
+  sql: INSERT INTO fk_symbols_multiple VALUES(1,1,99)
+  expect:
+    error: true
+    contains: foreign key constraint
+- name: Valid references and nullable foreign coordinates retain complete rows
+  setup:
+  - sql: INSERT INTO fk_symbols_multiple VALUES(1,1,1),(2,NULL,NULL)
+  sql: SELECT id,a,b FROM fk_symbols_multiple ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      a: 1
+      b: 1
+    - id: 2
+      a: null
+      b: null
+- name: Persist omitted foreign symbols through an actual restart
+  action: restart
+- name: Restart retains the actual generated symbols
+  scm: "(begin\n (define names (lambda (name) (begin\n  (define constraints (show (table \"memcp-tests\" false name\
+    \ false nil) \"constraints\"))\n  (map (filter (constraints \"ForeignKeys\") (lambda (key) (equal? (key \"Role\"\
+    ) \"referencing\"))) (lambda (key) (key \"Id\"))))))\n (list (names \"fk_symbols_child\") (names \"fk_symbols_chain\"\
+    )))"
+  expect:
+    result:
+    - - fk_symbols_child_ibfk_1
+    - - fk_symbols_chain_ibfk_1
+- name: Restart retains all explicit and generated symbols on one child
+  scm: "(begin\n (define constraints (show (table \"memcp-tests\" false \"fk_symbols_multiple\" false nil) \"constraints\"\
+    ))\n (map (constraints \"ForeignKeys\") (lambda (key) (key \"Id\"))))"
+  expect:
+    result:
+    - fk_symbols_multiple_ibfk_2
+    - FK_SYMBOLS_MULTIPLE_IBFK_1
+    - fk_symbols_multiple_ibfk_3
+- name: Recovered constraints still reject orphan writes
+  sql: INSERT INTO fk_symbols_multiple VALUES(3,99,1)
+  expect:
+    error: true
+    contains: foreign key constraint
+- name: Rejected recovered writes preserve every original row
+  sql: SELECT id,a,b FROM fk_symbols_multiple ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      a: 1
+      b: 1
+    - id: 2
+      a: null
+      b: null
+cleanup:
+- *id001
+- *id002
+- *id003
+- *id004
