@@ -81,6 +81,59 @@ def valid_credential_cell(value):
     return bool(decoded) and base64.b64encode(decoded).decode("ascii") == value["bytes"]
 
 
+def redacted_account_difference(actual, expected):
+    """Diagnostics only: never emit credentials, raw cells or principal values."""
+    def kind(value):
+        if value is None:
+            return "null"
+        if type(value) is bool:
+            return "bool"
+        if type(value) is int:
+            return "int"
+        if type(value) is float:
+            return "float"
+        if type(value) is str:
+            return "string"
+        if type(value) is dict:
+            return "bytes-envelope" if set(value) == {"bytes"} else "object"
+        return "array" if type(value) is list else "other"
+
+    def same(left, right):
+        encode = lambda value: json.dumps(value, sort_keys=True, ensure_ascii=False,
+                                          allow_nan=False, separators=(",", ":"))
+        return encode(left) == encode(right)
+
+    def admin(value):
+        result = {"kind": kind(value)}
+        if type(value) is bool or (type(value) in (int, float) and value in (0, 1)):
+            result["value"] = value
+        return result
+
+    before = {row[0]: row for row in expected["rows"]}
+    after = {row[0]: row for row in actual["rows"]}
+    rows = []
+    # Both snapshots already passed validate_snapshot: only these owned names.
+    for name in USERS:
+        left, right = before[name], after[name]
+        rows.append({
+            "username": name,
+            "password_changed": not same(left[1], right[1]),
+            "password_kind_before": kind(left[1]),
+            "password_kind_after": kind(right[1]),
+            "admin_changed": not same(left[2], right[2]),
+            "admin_before": admin(left[2]),
+            "admin_after": admin(right[2]),
+            "principal_changed": not same(left[3], right[3]),
+            "principal_kind_before": kind(left[3]),
+            "principal_kind_after": kind(right[3]),
+            "principal_uuid4_before": is_uuid4(left[3]),
+            "principal_uuid4_after": is_uuid4(right[3]),
+        })
+    return {"declared_changed": not same(actual["declared"], expected["declared"]),
+            "declared_kind_before": kind(expected["declared"]),
+            "declared_kind_after": kind(actual["declared"]), "rows": rows}
+
+
 class AccountUpgrade:
     def __init__(self, mysql_port, api_port, oracle_dir):
         self.client = ["mysql", "-h", "127.0.0.1", "-P", str(int(mysql_port)),
@@ -196,7 +249,14 @@ class AccountUpgrade:
 
     def old_check(self):
         expected = self.read("account-old.json", "account-old-v1")
-        exact(self.snapshot(), expected, "OLD restart changed its own complete account reference")
+        actual = self.snapshot()
+        try:
+            exact(actual, expected, "OLD restart changed its own complete account reference")
+        except AssertionError:
+            print("ACCOUNT_OLD_RESTART_DIFFERENCE " + json.dumps(
+                redacted_account_difference(actual, expected), sort_keys=True,
+                ensure_ascii=False, allow_nan=False), file=sys.stderr)
+            raise
 
     def adopted_check(self):
         old = self.read("account-old.json", "account-old-v1")
