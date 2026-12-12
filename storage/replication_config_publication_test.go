@@ -280,26 +280,54 @@ func TestReplicationConfigFailedReplacementReleasesPublicationOwner(t *testing.T
 	oldKey := "backup/" + original.key()
 	oldEntry := replicaConfigEntry{Kind: "backup", Name: original.key(), Backup: &replicaBackup{Resource: original, Content: original.Shard}}
 	assertConfigPublicationRawRows(t, config, r.id, map[string]replicaConfigEntry{oldKey: oldEntry})
-	rejectTombstone := scm.NewFunc(func(args ...scm.Scmer) scm.Scmer {
-		value, ok := args[1].FastDict().Get(scm.NewString("value"))
-		if !ok {
-			panic("missing config value")
-		}
-		var entry replicaConfigEntry
-		if err := json.Unmarshal([]byte(value.String()), &entry); err != nil {
-			panic(err)
-		}
-		if entry.Kind == "backup" && entry.Backup == nil {
-			panic("reject completed-copy replacement")
-		}
-		return scm.NewNil()
-	})
-	for _, trigger := range []TriggerDescription{{Name: "reject_config_insert", Timing: BeforeInsert, Func: rejectTombstone}, {Name: "reject_config_update", Timing: BeforeUpdate, Func: rejectTombstone}} {
-		config.AddTrigger(trigger)
+	// Hold a genuine native ACID reservation for the second batch entry's
+	// replacement value. An additional fixture UNIQUE key makes that update
+	// exercise the native reservation owner even though its old PRIMARY row
+	// remains visible. BEFORE INSERT errors are not an error injector here:
+	// the current upsert API classifies every collision callback as IGNORE.
+	if !createTableKey(config, uniqueKey{Id: "fixture_value", Cols: []string{"value"}}, nil) {
+		t.Fatal("native failure fixture did not create its value UNIQUE key")
 	}
+	tombstone, err := json.Marshal(replicaConfigEntry{Kind: "backup", Name: original.key()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocker := NewTxContext(TxACID)
+	defer blocker.Rollback()
+	if got := config.Insert([]string{"node", "key", "value"}, [][]scm.Scmer{{
+		scm.NewString(r.id + "/blocker"), scm.NewString("fixture/reserved-tombstone"), scm.NewString(string(tombstone)),
+	}}, nil, scm.NewNil(), false, nil, blocker); got != 1 {
+		t.Fatalf("native blocker inserted %d rows, want one", got)
+	}
+	assertConfigPublicationRawRows(t, config, r.id, map[string]replicaConfigEntry{oldKey: oldEntry})
 	next := uuid.NewString()
-	if err := r.saveBackup(original, next); err == nil || !strings.Contains(err.Error(), "reject completed-copy replacement") {
-		t.Fatalf("replacement did not report the injected native failure: %v", err)
+	failedDone, done := make(chan error, 1), make(chan error, 1)
+	failedJoined, freshJoined := false, true
+	defer func() {
+		// Release native contention before joining either bounded worker.
+		blocker.Rollback()
+		for _, worker := range []struct {
+			done   <-chan error
+			joined bool
+		}{{failedDone, failedJoined}, {done, freshJoined}} {
+			if !worker.joined {
+				select {
+				case <-worker.done:
+				case <-time.After(15 * time.Second):
+					t.Error("config replacement worker did not retire")
+				}
+			}
+		}
+	}()
+	go func() { failedDone <- r.saveBackup(original, next) }()
+	select {
+	case err := <-failedDone:
+		failedJoined = true
+		if err == nil || !strings.Contains(err.Error(), "Concurrent UNIQUE reservation") {
+			t.Fatalf("replacement did not report its native reservation conflict: %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("conflicting native replacement did not finish")
 	}
 	r.mu.Lock()
 	retained := r.backups[r.resourceKey(original)]
@@ -323,14 +351,17 @@ func TestReplicationConfigFailedReplacementReleasesPublicationOwner(t *testing.T
 			t.Fatalf("failed batch retained new native copy: %+v", backup)
 		}
 	}
-	config.RemoveTrigger("reject_config_insert")
-	config.RemoveTrigger("reject_config_update")
+	blocker.Rollback()
+	if got := config.CountExact(); got != 1 {
+		t.Fatalf("released native blocker left %d visible rows, want the original only", got)
+	}
 	// The failed decision must release the publication owner, including after
 	// native rollback; a fresh complete replacement can then use it normally.
-	done := make(chan error, 1)
+	freshJoined = false
 	go func() { done <- r.saveBackup(original, next) }()
 	select {
 	case err := <-done:
+		freshJoined = true
 		if err != nil {
 			t.Fatal(err)
 		}
