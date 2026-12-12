@@ -301,8 +301,8 @@ func (t *table) sendInsert(peer *mosiPeer, columns []string, rows [][]scm.Scmer,
 		}
 	}()
 	var bindings *scm.SerializationContext
-	bindings = (&scm.SerializationContext{Invocation: scm.NewAny(owner)}).WithExport(func(object scm.ClusterObject, view scm.Scmer) (scm.ClusterReference, error) {
-		ref, err := service.exportObject(peer, object, view, bindings)
+	bindings = (&scm.SerializationContext{Invocation: scm.NewAny(owner)}).WithExport(func(envelope *scm.SerializationContext, object scm.ClusterObject, view scm.Scmer) (scm.ClusterReference, error) {
+		ref, err := service.exportObject(peer, object, view, envelope)
 		if err == nil {
 			offers = append(offers, ref)
 		}

@@ -73,7 +73,7 @@ func TestCollationRelationReconstructsLocally(t *testing.T) {
 				if _, remote := object.(ClusterRequestHandler); remote {
 					t.Fatal("collation exposed a remote comparison endpoint")
 				}
-				bindings := new(SerializationContext).WithExport(func(ClusterObject, Scmer) (ClusterReference, error) {
+				bindings := new(SerializationContext).WithExport(func(*SerializationContext, ClusterObject, Scmer) (ClusterReference, error) {
 					return ClusterReference{}, fmt.Errorf("collation attempted owner registration")
 				}).WithHandleExport(func(Handle) (Scmer, error) {
 					return NewNil(), fmt.Errorf("collation attempted remote invocation")
@@ -416,7 +416,7 @@ func TestProcedureWireStatementSessionBindingsAreFrozen(t *testing.T) {
 	session.Func()(NewString("a"), NewInt(7))
 	session.Func()(NewString("b"), NewInt(8))
 	env := &Env{Vars: Vars{Symbol("session"): session}, Outer: &Globalenv}
-	export := func(object ClusterObject, view Scmer) (ClusterReference, error) {
+	export := func(envelope *SerializationContext, object ClusterObject, view Scmer) (ClusterReference, error) {
 		data, _ := json.Marshal(view)
 		return ClusterReference{URI: "http://owner/cluster/test", Owner: "owner", Incarnation: "boot", Token: "handle", Type: object.ClusterObjectType(), View: data}, nil
 	}
@@ -453,7 +453,7 @@ func TestProcedureWireRuntimeReferencesInsideQuotedCapturesKeepIdentity(t *testi
 	session := NewSession()
 	Apply(session, NewString("x"), NewInt(3))
 	object, _ := ClusterObjectOf(session)
-	bindings := &SerializationContext{Export: func(object ClusterObject, view Scmer) (ClusterReference, error) {
+	bindings := &SerializationContext{Export: func(envelope *SerializationContext, object ClusterObject, view Scmer) (ClusterReference, error) {
 		data, _ := json.Marshal(view)
 		return ClusterReference{URI: "http://owner/cluster/session", Token: "one", Type: object.ClusterObjectType(), View: data}, nil
 	}}
@@ -1135,5 +1135,252 @@ func TestClusterRequestJITsProcedureArgument(t *testing.T) {
 	}
 	if got := Apply(fn, NewInt(41)); got.Int() != 42 {
 		t.Fatalf("result=%v tag=%d payload=%s source=%s", got, fn.GetTag(), payload, String(procedure))
+	}
+}
+
+// Native read inputs need local lazy code, not an owner callback for every row.
+// This role is explicit; ordinary native output callback transport is unchanged.
+func TestLocalComputationAcceptsSchemeAndDeclaredNativeRecipe(t *testing.T) {
+	for _, native := range []bool{false, true} {
+		t.Run(fmt.Sprint("native=", native), func(t *testing.T) {
+			env := &Env{Vars: Vars{Symbol("offset"): NewInt(7)}, Outer: &Globalenv}
+			source := `(lambda (value) (+ value offset))`
+			if native {
+				env.Vars[Symbol("add")] = Globalenv.Vars[Symbol("+")]
+				source = `(lambda (value) (add value offset))`
+			}
+			input := Eval(Read(t.Name(), source, true), env)
+			encoded, err := MarshalProcedure(input, new(SerializationContext).LocalComputation())
+			if err != nil || bytes.Contains(encoded, []byte("remote_closure")) {
+				t.Fatal("local recipe introduced an owner callback", string(encoded), err)
+			}
+			output, err := UnmarshalProcedure(encoded)
+			if err != nil || Apply(output, NewInt(4)).Int() != 11 {
+				t.Fatal("local recipe changed its captured value", err)
+			}
+		})
+	}
+	input := Collate(NewString("utf8mb4"), NewBool(false))
+	encoded, err := MarshalProcedure(input, new(SerializationContext).LocalComputation())
+	if err != nil || bytes.Contains(encoded, []byte("remote_closure")) {
+		t.Fatal("native relation lost its local constructor", string(encoded), err)
+	}
+	output, err := UnmarshalProcedure(encoded)
+	if err != nil || !ToBool(Apply(output, NewString("a"), NewString("b"))) {
+		t.Fatal("native relation changed its ordering", err)
+	}
+}
+
+func TestLocalComputationRejectsOpaqueCaptureWithoutPublishingOrCallingIt(t *testing.T) {
+	calls, grants := 0, 0
+	opaque := NewFunc(func(values ...Scmer) Scmer { calls++; return values[0] })
+	bindings := &SerializationContext{ExportHandle: func(Handle) (Scmer, error) {
+		grants++
+		return NewSlice([]Scmer{NewSymbol("quote"), NewString("test-only-handle")}), nil
+	}}
+	for _, source := range []string{
+		`(lambda (value) (opaque value))`,
+		`(lambda () (list opaque))`,
+		`(lambda () (quote (literal)))`,
+	} {
+		env := &Env{Vars: Vars{Symbol("opaque"): opaque}, Outer: &Globalenv}
+		input := Eval(Read(t.Name(), source, true), env)
+		// The independent quoted literal is portable and must remain data.
+		_, err := MarshalProcedure(input, bindings.LocalComputation())
+		if strings.Contains(source, "opaque") != (err != nil) {
+			t.Fatal("local computation conflated literal data and opaque code", source, err)
+		}
+	}
+	if calls != 0 || grants != 0 {
+		t.Fatal("admission executed or published an opaque callable", calls, grants)
+	}
+	// The same ordinary envelope keeps its established owner callback. The
+	// strict read-input role must not change unrelated distributed sinks.
+	input := Eval(Read(t.Name(), `(lambda (value) (opaque value))`, true),
+		&Env{Vars: Vars{Symbol("opaque"): opaque}, Outer: &Globalenv})
+	encoded, err := MarshalProcedure(input, bindings)
+	if err != nil || !bytes.Contains(encoded, []byte("remote_closure")) || calls != 0 || grants == 0 {
+		t.Fatal("ordinary callback serialization changed", string(encoded), err, calls, grants)
+	}
+}
+
+func TestLocalComputationDoesNotReuseAnOwnerCallbackFromPeerCode(t *testing.T) {
+	grants := 0
+	sender, _, _ := valuePeerPair(t)
+	bindings := (&SerializationContext{ExportHandle: func(Handle) (Scmer, error) {
+		grants++
+		return NewSlice([]Scmer{NewSymbol("quote"), NewString("test-only-handle")}), nil
+	}}).WithPeer(sender)
+	defer bindings.Queued()
+	input := Eval(Read(t.Name(), `(lambda (value) (opaque value))`, true),
+		&Env{Vars: Vars{Symbol("opaque"): NewFunc(func(values ...Scmer) Scmer { return values[0] })}, Outer: &Globalenv})
+	if _, err := MarshalProcedure(input, bindings); err != nil {
+		t.Fatal("ordinary peer recipe setup failed", err)
+	}
+	before := grants
+	if _, err := MarshalProcedure(input, bindings.LocalComputation()); err == nil || !strings.Contains(err.Error(), "local callable recipe") {
+		t.Fatal("an ordinary peer callback bypassed actual local recipe admission", err)
+	}
+	if grants != before {
+		t.Fatal("rejected local recipe published another callback")
+	}
+}
+
+func TestLocalComputationRoleSurvivesEveryContextDerivation(t *testing.T) {
+	invocation := NewString("original-native-invocation")
+	var grants int
+	export := func(Handle) (Scmer, error) { grants++; return NewNil(), nil }
+	root := &SerializationContext{Invocation: invocation, ExportHandle: export}
+	base := root.LocalComputation()
+	peer, _, _ := valuePeerPair(t)
+	objectExport := func(*SerializationContext, ClusterObject, Scmer) (ClusterReference, error) {
+		t.Fatal("opaque admission published an object")
+		return ClusterReference{}, nil
+	}
+	contexts := []*SerializationContext{
+		base,
+		base.WithExport(objectExport),
+		base.WithHandleExport(export),
+		base.WithPeer(peer),
+		base.WithPeer(peer).WithHandleExport(export).WithExport(objectExport),
+		base.WithExport(objectExport).WithHandleExport(export).WithPeer(peer),
+	}
+	input := Eval(Read(t.Name(), `(lambda (value) (opaque value))`, true),
+		&Env{Vars: Vars{Symbol("opaque"): NewFunc(func(values ...Scmer) Scmer { return values[0] })}, Outer: &Globalenv})
+	for _, bindings := range contexts {
+		if !bindings.localComputation || bindings.InvocationScope() != invocation {
+			t.Fatal("context derivation lost the native admission role or original scope")
+		}
+		if _, err := MarshalProcedure(input, bindings); err == nil || !strings.Contains(err.Error(), "local callable recipe") {
+			t.Fatal("derived context bypassed actual local recipe admission", err)
+		}
+		bindings.Queued()
+	}
+	if grants != 0 || root.localComputation {
+		t.Fatal("strict derivation published a callback or changed its ordinary parent")
+	}
+}
+
+type testLocalRecipeWithCapture struct{ capture Scmer }
+
+func (*testLocalRecipeWithCapture) ClusterObjectType() string { return "test-local-recipe" }
+func (*testLocalRecipeWithCapture) LocalCallableRecipe() bool { return true }
+func (recipe *testLocalRecipeWithCapture) Serialize(*SerializationContext) (Scmer, error) {
+	return NewSlice([]Scmer{NewSymbol("lambda"), NewSlice([]Scmer{NewSymbol("value")}),
+		NewSlice([]Scmer{recipe.capture, NewSymbol("value")})}), nil
+}
+
+func TestLocalComputationChecksNestedNativeConstructorCaptures(t *testing.T) {
+	kind := RegisterCallableType(&TypeDescriptor{Kind: "func", Params: []*TypeDescriptor{{Kind: "any"}}, Return: &TypeDescriptor{Kind: "any"}})
+	for _, opaque := range []bool{false, true} {
+		capture := Globalenv.Vars[Symbol("+")]
+		if opaque {
+			capture = NewFunc(func(values ...Scmer) Scmer { return values[0] })
+		}
+		recipe := &testLocalRecipeWithCapture{capture: capture}
+		value := NewClusterFunc(func(values ...Scmer) Scmer { return Apply(capture, values...) }, recipe, kind)
+		grants := 0
+		bindings := (&SerializationContext{}).WithHandleExport(func(Handle) (Scmer, error) {
+			grants++
+			return NewNil(), nil
+		}).LocalComputation()
+		encoded, err := MarshalProcedure(value, bindings)
+		if opaque {
+			if err == nil || grants != 0 {
+				t.Fatal("outer native marker admitted its opaque nested capture", err, grants)
+			}
+		} else {
+			decoded, err := UnmarshalProcedure(encoded)
+			if err != nil || Apply(decoded, NewInt(9)).Int() != 9 || grants != 0 {
+				t.Fatal("native constructor changed its local nested recipe", err, grants)
+			}
+		}
+	}
+}
+
+type testLocalInputObjectView struct{ value Scmer }
+
+func (*testLocalInputObjectView) ClusterObjectType() string { return "test-local-input-view" }
+func (object *testLocalInputObjectView) Serialize(bindings *SerializationContext) (Scmer, error) {
+	return bindings.ReferenceExpression(object)
+}
+func (object *testLocalInputObjectView) ClusterView(context.Context) (Scmer, error) {
+	return object.value, nil
+}
+
+func TestLocalComputationPassesItsActualEnvelopeToNestedViewExporter(t *testing.T) {
+	grants, ordinary, local := 0, 0, 0
+	object := &testLocalInputObjectView{value: NewFunc(func(values ...Scmer) Scmer { return values[0] })}
+	root := &SerializationContext{ExportHandle: func(Handle) (Scmer, error) {
+		grants++
+		return NewSlice([]Scmer{NewSymbol("quote"), NewString("test-only-handle")}), nil
+	}}
+	// The exporter receives the envelope explicitly. Capturing root here would
+	// otherwise let a warmed normal view bypass the strict child role.
+	bindings := root.WithExport(func(envelope *SerializationContext, input ClusterObject, view Scmer) (ClusterReference, error) {
+		if envelope.localComputation {
+			local++
+		} else {
+			ordinary++
+		}
+		var encoded bytes.Buffer
+		Serialize(&encoded, view, &Globalenv, envelope)
+		return ClusterReference{URI: "http://owner/input", Owner: "owner", Incarnation: "boot", Token: "one", Type: input.ClusterObjectType(), View: encoded.Bytes()}, nil
+	})
+	var normal bytes.Buffer
+	Serialize(&normal, NewAny(object), &Globalenv, bindings)
+	if ordinary != 1 || grants != 1 || !bytes.Contains(normal.Bytes(), []byte("remote_closure")) {
+		// View bytes are quoted inside the reference expression, but the marker
+		// still has to be present in this explicit, uncompressed test envelope.
+		t.Fatal("ordinary nested view setup did not publish its callback", ordinary, grants)
+	}
+	before := grants
+	var failure any
+	func() {
+		defer func() { failure = recover() }()
+		var encoded bytes.Buffer
+		Serialize(&encoded, NewAny(object), &Globalenv, bindings.LocalComputation())
+	}()
+	if failure == nil || local != 1 || grants != before {
+		t.Fatal("a warmed normal root view bypassed local admission", failure, local, grants)
+	}
+}
+
+// Body literals are lifted into actual lambda_rebind contexts by the existing
+// capture owner too. A warm ordinary factory must not hide either spelling.
+func TestLocalComputationChecksWarmedBodyLiteralCaptures(t *testing.T) {
+	for _, quoted := range []bool{false, true} {
+		t.Run(fmt.Sprint("quoted=", quoted), func(t *testing.T) {
+			calls, grants := 0, 0
+			opaque := NewFunc(func(values ...Scmer) Scmer { calls++; return NewNil() })
+			body := NewSlice([]Scmer{opaque, NewSymbol("value")})
+			if quoted {
+				literal := make([]Scmer, 129)
+				for i := 0; i < len(literal)-1; i++ {
+					literal[i] = NewInt(int64(i))
+				}
+				literal[len(literal)-1] = opaque
+				body = NewSlice([]Scmer{NewSymbol("quote"), NewSlice(literal)})
+			}
+			input := NewProcStruct(Proc{Params: NewSlice([]Scmer{NewSymbol("value")}), Body: body, En: &Globalenv})
+			sender, _, _ := valuePeerPair(t)
+			bindings := (&SerializationContext{ExportHandle: func(Handle) (Scmer, error) {
+				grants++
+				return NewSlice([]Scmer{NewSymbol("quote"), NewString("test-only-body-handle")}), nil
+			}}).WithPeer(sender)
+			defer bindings.Queued()
+			if _, err := MarshalProcedure(input, bindings); err != nil || grants == 0 || calls != 0 {
+				t.Fatal("ordinary body literal did not retain callback semantics", err, grants, calls)
+			}
+			before := grants
+			for attempt := 0; attempt < 2; attempt++ {
+				if _, err := MarshalProcedure(input, bindings.LocalComputation()); err == nil || !strings.Contains(err.Error(), "local callable recipe") {
+					t.Fatal("warmed body literal bypassed actual capture admission", err)
+				}
+			}
+			if grants != before || calls != 0 {
+				t.Fatal("strict body literal published or evaluated opaque code", grants, before, calls)
+			}
+		})
 	}
 }

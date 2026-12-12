@@ -365,6 +365,7 @@ func init() {
 	})
 }
 
+func (*cacheMap) LocalCallableRecipe() bool { return false }
 func (cm *cacheMap) Serialize(ctx *scm.SerializationContext) (scm.Scmer, error) {
 	return ctx.ReferenceExpression(cm)
 }

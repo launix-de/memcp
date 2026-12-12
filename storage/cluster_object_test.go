@@ -179,8 +179,8 @@ func TestClusterCallbackRejectsCallsAfterExportingQueryEnds(t *testing.T) {
 	env := &scm.Env{Vars: scm.Vars{scm.Symbol("output"): callback}, Outer: &scm.Globalenv}
 	proc := scm.Eval(scm.Read(t.Name(), `(lambda () (output))`, true), env)
 	var bindings *scm.SerializationContext
-	bindings = (&scm.SerializationContext{Invocation: scm.NewAny(tx)}).WithExport(func(object scm.ClusterObject, view scm.Scmer) (scm.ClusterReference, error) {
-		return owner.exportObject(source, object, view, bindings)
+	bindings = (&scm.SerializationContext{Invocation: scm.NewAny(tx)}).WithExport(func(envelope *scm.SerializationContext, object scm.ClusterObject, view scm.Scmer) (scm.ClusterReference, error) {
+		return owner.exportObject(source, object, view, envelope)
 	})
 	bindings = owner.handleBindings(bindings, source)
 	data, err := scm.MarshalProcedure(proc, bindings)
@@ -225,8 +225,8 @@ func TestClusterObjectSerializedSessionUsesOwnerEndpoint(t *testing.T) {
 	environment := &scm.Env{Vars: scm.Vars{scm.Symbol("session"): session}, Outer: &scm.Globalenv}
 	proc := scm.Eval(scm.Read(t.Name(), `(lambda () (session "x"))`, true), environment)
 	var bindings *scm.SerializationContext
-	bindings = (&scm.SerializationContext{}).WithExport(func(object scm.ClusterObject, view scm.Scmer) (scm.ClusterReference, error) {
-		return owner.exportObject(source, object, view, bindings)
+	bindings = (&scm.SerializationContext{}).WithExport(func(envelope *scm.SerializationContext, object scm.ClusterObject, view scm.Scmer) (scm.ClusterReference, error) {
+		return owner.exportObject(source, object, view, envelope)
 	})
 	bindings = bindings.WithPeer(source.valuePeer())
 	data, err := scm.MarshalProcedure(proc, bindings)
@@ -908,8 +908,8 @@ func TestClusterObjectWireUsesMandatorySerializer(t *testing.T) {
 //go:noinline
 func importNeverCalledSubscan(t *testing.T, owner, client *nodeScanService, source, peer *mosiPeer, session scm.Scmer) scm.Scmer {
 	var bindings *scm.SerializationContext
-	bindings = (&scm.SerializationContext{}).WithExport(func(object scm.ClusterObject, view scm.Scmer) (scm.ClusterReference, error) {
-		return owner.exportObject(source, object, view, bindings)
+	bindings = (&scm.SerializationContext{}).WithExport(func(envelope *scm.SerializationContext, object scm.ClusterObject, view scm.Scmer) (scm.ClusterReference, error) {
+		return owner.exportObject(source, object, view, envelope)
 	})
 	body := scm.NewSlice([]scm.Scmer{scm.NewSymbol("if"), scm.NewSymbol("take"), session, scm.NewNil()})
 	proc := scm.Eval(scm.NewSlice([]scm.Scmer{scm.NewSymbol("lambda"), scm.NewSlice([]scm.Scmer{scm.NewSymbol("take")}), body}), &scm.Globalenv)
@@ -1189,8 +1189,8 @@ func TestClusterObjectDictionaryCallbacksPrepareCompleteSessionView(t *testing.T
 	scm.Apply(session, scm.NewString("b"), scm.NewInt(8))
 	env := &scm.Env{Vars: scm.Vars{scm.Symbol("session"): session}, Outer: &scm.Globalenv}
 	var offers []scm.ClusterReference
-	bindings := (&scm.SerializationContext{}).WithExport(func(object scm.ClusterObject, view scm.Scmer) (scm.ClusterReference, error) {
-		ref, err := owner.exportObject(source, object, view, nil)
+	bindings := (&scm.SerializationContext{}).WithExport(func(envelope *scm.SerializationContext, object scm.ClusterObject, view scm.Scmer) (scm.ClusterReference, error) {
+		ref, err := owner.exportObject(source, object, view, envelope)
 		if err == nil {
 			offers = append(offers, ref)
 		}
@@ -1248,9 +1248,9 @@ func TestClusterObjectCachedLambdaPreparesCachemapKeysBeforeInvocation(t *testin
 				}
 				defer peer.Close()
 				var exported scm.Scmer
-				bindings := (&scm.SerializationContext{}).WithPeer(peer).WithExport(func(object scm.ClusterObject, view scm.Scmer) (scm.ClusterReference, error) {
+				bindings := (&scm.SerializationContext{}).WithPeer(peer).WithExport(func(envelope *scm.SerializationContext, object scm.ClusterObject, view scm.Scmer) (scm.ClusterReference, error) {
 					exported = view
-					data, err := freezeScanValue(view, nil)
+					data, err := freezeScanValue(view, envelope)
 					return scm.ClusterReference{URI: "memcp://owner/cache", Owner: "owner", Incarnation: "boot", Token: "lease", Type: object.ClusterObjectType(), View: []byte(data)}, err
 				})
 				defer bindings.Queued()
@@ -1752,7 +1752,9 @@ func TestClusterDeregisteredChannelsDiscardLateNativeGrants(t *testing.T) {
 			if binaryCompletion {
 				payload = mustNodeMetadata(scanCompletion{Offers: []scm.ClusterReference{ref}})
 			} else {
-				frozen, err := freezeScanValue(scm.NewAny(object), (&scm.SerializationContext{}).WithExport(func(scm.ClusterObject, scm.Scmer) (scm.ClusterReference, error) { return ref, nil }))
+				frozen, err := freezeScanValue(scm.NewAny(object), (&scm.SerializationContext{}).WithExport(func(*scm.SerializationContext, scm.ClusterObject, scm.Scmer) (scm.ClusterReference, error) {
+					return ref, nil
+				}))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -1907,4 +1909,138 @@ func TestClusterObjectGCReconnectKeepsQueuedCloseConnectionAlive(t *testing.T) {
 		t.Fatal("GC closed its socket before the asynchronous writer could send")
 	}
 	waitObjectGC(t, func() bool { return objectEntryCount(owner) == 0 })
+}
+
+// The native local-callable role must preserve every comparator constructor
+// admitted by the previous ordered owner. Check reconstructed behavior, rather
+// than requiring one serialization spelling or a new lambda wrapper.
+func TestLocalComputationKeepsExistingOrderedConstructors(t *testing.T) {
+	type comparatorCase struct {
+		name   string
+		fn     func(...scm.Scmer) scm.Scmer
+		values []scm.Scmer
+	}
+	cases := []comparatorCase{
+		{"declared-less", scm.Globalenv.Vars[scm.Symbol("<")].Func(), []scm.Scmer{scm.NewInt(1), scm.NewInt(2), scm.NewInt(1)}},
+		{"declared-greater", scm.Globalenv.Vars[scm.Symbol(">")].Func(), []scm.Scmer{scm.NewInt(1), scm.NewInt(2), scm.NewInt(1)}},
+		{"collation-forward", scm.Collate(scm.NewString("utf8mb4"), scm.NewBool(false)).Func(), []scm.Scmer{scm.NewString("a"), scm.NewString("b"), scm.NewString("a")}},
+		{"collation-reverse", scm.Collate(scm.NewString("utf8mb4"), scm.NewBool(true)).Func(), []scm.Scmer{scm.NewString("a"), scm.NewString("b"), scm.NewString("a")}},
+	}
+	for _, current := range cases {
+		t.Run(current.name, func(t *testing.T) {
+			expression, err := scanDirectionExpression(current.fn)
+			if err != nil {
+				t.Fatal("existing constructor was not admitted", err)
+			}
+			var old bytes.Buffer
+			scm.Serialize(&old, expression, &scm.Globalenv, new(scm.SerializationContext))
+			before, err := schemeValue(old.Bytes()).reconstruct()
+			if err != nil {
+				t.Fatal("existing constructor did not reconstruct", err)
+			}
+			encoded, err := freezeScanDirection(current.fn, new(scm.SerializationContext))
+			if err != nil || bytes.Contains(encoded, []byte("remote_closure")) {
+				t.Fatal("local comparison introduced an owner callback", string(encoded), err)
+			}
+			after, err := schemeValue(encoded).reconstruct()
+			if err != nil {
+				t.Fatal("local comparator did not reconstruct", err)
+			}
+			for _, left := range current.values {
+				for _, right := range current.values {
+					want := scm.Apply(before, left, right)
+					got := scm.Apply(after, left, right)
+					if !scm.Equal(got, want) {
+						t.Fatal("local callable changed comparison behavior", left, right, got, want)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestLocalComputationRejectsActualImportedHandleBeforeRegrant(t *testing.T) {
+	createDurabilityTestTable(t, "t_local_computation_handle", 1)
+	peer, client, _ := setupRemoteScanConnection(t)
+	owner := nodeScans.Load()
+	source := objectOwnerPeer(t, owner, client)
+	tx := NewTxContext(TxCursorStability)
+	tx.beginQuery(nil, 1, "local computation handle owner")
+	defer tx.endQuery(1)
+	var called atomic.Int32
+	original := owner.handleBindings(&scm.SerializationContext{Invocation: scm.NewAny(tx)}, source)
+	expression, err := original.HandleExpression(scm.HandleFunc(func(scm.Scmer) { called.Add(1) }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	slot := uint64(expression.Slice()[1].Int())
+	imported, err := client.handleResolver(context.Background(), peer, scm.NewNil())(slot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := imported.(*remoteHandle); !ok {
+		t.Fatal("fixture did not import the actual native handle serializer")
+	}
+	defer runtime.KeepAlive(imported)
+	grants := 0
+	bindings := (&scm.SerializationContext{}).WithHandleExport(func(scm.Handle) (scm.Scmer, error) {
+		grants++
+		return scm.NewSlice([]scm.Scmer{scm.NewSymbol("quote"), scm.NewString("test-only-forward")}), nil
+	})
+	strict := bindings.LocalComputation()
+	if _, err := strict.HandleExpression(imported); err == nil || !strings.Contains(err.Error(), "local callable recipe") {
+		t.Fatal("imported HandleSerializer bypassed local admission", err)
+	}
+	if _, err := freezeScanValue(scm.NewAny(imported), strict); err == nil || !strings.Contains(err.Error(), "local callable recipe") {
+		t.Fatal("captured imported handle bypassed local admission", err)
+	}
+	if grants != 0 || called.Load() != 0 {
+		t.Fatal("strict admission regranted or invoked an imported handle", grants, called.Load())
+	}
+	if _, err := bindings.HandleExpression(imported); err != nil || grants != 1 || called.Load() != 0 {
+		t.Fatal("ordinary imported-handle serialization changed", err, grants, called.Load())
+	}
+}
+
+func TestLocalComputationRejectsAnyWrappedOwnerCallablesButKeepsData(t *testing.T) {
+	var calls atomic.Int32
+	values := []scm.Scmer{
+		scm.NewSession(),
+		NewCacheMap(scm.NewNil()),
+		scm.NewClusterCallback(context.Background(), func(...scm.Scmer) scm.Scmer { calls.Add(1); return scm.NewNil() }, nil),
+	}
+	for _, value := range values {
+		object, ok := scm.ClusterObjectOf(value)
+		if !ok {
+			t.Fatal("native callable fixture has no object capability")
+		}
+		for _, capture := range []scm.Scmer{value, scm.NewAny(object)} {
+			grants, handles := 0, 0
+			bindings := (&scm.SerializationContext{}).WithExport(func(envelope *scm.SerializationContext, input scm.ClusterObject, view scm.Scmer) (scm.ClusterReference, error) {
+				grants++
+				return scm.ClusterReference{URI: "http://owner/callable", Owner: "owner", Incarnation: "boot", Token: "one", Type: input.ClusterObjectType()}, nil
+			}).WithHandleExport(func(scm.Handle) (scm.Scmer, error) {
+				handles++
+				return scm.NewNil(), nil
+			}).LocalComputation()
+			if _, err := freezeScanValue(capture, bindings); err == nil || !strings.Contains(err.Error(), "local callable recipe") {
+				t.Fatal("source wrapper hid callable reconstruction ownership", object.ClusterObjectType(), capture.GetTag(), err)
+			}
+			if grants != 0 || handles != 0 || calls.Load() != 0 {
+				t.Fatal("opaque callable admission exported or evaluated native work", grants, handles, calls.Load())
+			}
+		}
+	}
+	tbl, _ := createDurabilityTestTable(t, "t_local_computation_data", 1)
+	grants := 0
+	bindings := (&scm.SerializationContext{}).WithExport(func(envelope *scm.SerializationContext, input scm.ClusterObject, view scm.Scmer) (scm.ClusterReference, error) {
+		grants++
+		return scm.ClusterReference{URI: "http://owner/data", Owner: "owner", Incarnation: "boot", Token: "one", Type: input.ClusterObjectType()}, nil
+	}).LocalComputation()
+	if _, err := freezeScanValue(scm.NewAny(tbl), bindings); err != nil {
+		t.Fatal("local role rejected a noncallable native table input", err)
+	}
+	if _, err := freezeScanValue(scm.NewAny(tbl.ActiveShards()[0]), bindings); err != nil || grants != 1 {
+		t.Fatal("local role rejected a noncallable native generation reference", err, grants)
+	}
 }

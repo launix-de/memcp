@@ -163,6 +163,9 @@ func callClosure(ctx context.Context, handle Handle, args []Scmer) Scmer {
 }
 
 func (bindings *SerializationContext) HandleExpression(handle Handle) (Scmer, error) {
+	if bindings != nil && bindings.localComputation {
+		return NewNil(), fmt.Errorf("native computation requires a local callable recipe")
+	}
 	if serializable, ok := handle.(HandleSerializer); ok {
 		return serializable.SerializeHandle(bindings)
 	}
@@ -176,7 +179,7 @@ func (bindings *SerializationContext) WithHandleExport(export func(Handle) (Scme
 	if bindings.root != nil {
 		root = bindings.root
 	}
-	return &SerializationContext{Peer: bindings.Peer, publication: bindings.publication, Export: bindings.Export, ExportHandle: export, root: root}
+	return &SerializationContext{Peer: bindings.Peer, publication: bindings.publication, Export: bindings.Export, ExportHandle: export, root: root, localComputation: bindings.localComputation}
 }
 func (bindings *SerializationContext) InvocationScope() Scmer {
 	if bindings.root != nil {

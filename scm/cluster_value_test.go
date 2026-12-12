@@ -604,7 +604,7 @@ func TestClusterValueSharesNativeCodeWithClonedSourceBodies(t *testing.T) {
 func TestClusterValueLeavesObjectConstructorMetadataLiteral(t *testing.T) {
 	sender, _, declarations := valuePeerPair(t)
 	view := strings.Repeat("opaque-view", 64)
-	ctx := (&SerializationContext{Export: func(object ClusterObject, _ Scmer) (ClusterReference, error) {
+	ctx := (&SerializationContext{Export: func(envelope *SerializationContext, object ClusterObject, _ Scmer) (ClusterReference, error) {
 		return ClusterReference{URI: "http://owner/cluster/value", Owner: "owner", Incarnation: "boot", Token: "token", Type: object.ClusterObjectType(), View: []byte(view)}, nil
 	}}).WithPeer(sender)
 	original := Eval(Read(t.Name(), `(lambda () session)`, false), &Env{Vars: Vars{Symbol("session"): NewSession()}, Outer: &Globalenv})
@@ -860,4 +860,28 @@ func TestClusterValueCloseDropsChannelRegistryCapture(t *testing.T) {
 		t.Fatal("closed cache value retained its deregistration closure/channel registry")
 	}
 	runtime.KeepAlive(decoded)
+}
+
+func TestLocalComputationSnapshotsImperativeCaptureOnce(t *testing.T) {
+	sender, _, _ := valuePeerPair(t)
+	calls := 0
+	env := &Env{Vars: Vars{Symbol("probe"): NewFunc(func(...Scmer) Scmer { calls++; return NewInt(9) })}, Outer: &Globalenv}
+	proc := Eval(Read(t.Name(), `(lambda (x) (+ x (outer 1 (probe))))`, false), env)
+	ctx := (&SerializationContext{}).WithPeer(sender).LocalComputation()
+	defer ctx.Queued()
+	data, err := MarshalProcedure(proc, ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatal("local recipe duplicated an imperative capture", calls)
+	}
+	value, err := UnmarshalProcedure(data)
+	if err != nil || Apply(value, NewInt(7)).Int() != 16 {
+		t.Fatal("local recipe changed its captured value", err)
+	}
+	// Re-encoding one invocation must borrow the same immutable snapshot.
+	if _, err := MarshalProcedure(proc, ctx); err != nil || calls != 1 {
+		t.Fatal("local recipe resnapshotted the same invocation", err, calls)
+	}
 }

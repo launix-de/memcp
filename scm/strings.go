@@ -232,6 +232,7 @@ var collationRelationType = RegisterCallableType(&TypeDescriptor{
 })
 
 func (*collationRelation) ClusterObjectType() string { return "collation" }
+func (*collationRelation) LocalCallableRecipe() bool { return true }
 func (relation *collationRelation) Serialize(*SerializationContext) (Scmer, error) {
 	return NewSlice([]Scmer{NewSymbol("collate"), NewString(relation.name), NewBool(relation.reverse)}), nil
 }

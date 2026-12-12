@@ -161,8 +161,8 @@ func (service *nodeScanService) exportObject(peer *mosiPeer, object ClusterObjec
 		base = (&scm.SerializationContext{}).WithPeer(peer.valuePeer())
 	}
 	var bindings *scm.SerializationContext
-	bindings = base.WithExport(func(child scm.ClusterObject, childView scm.Scmer) (scm.ClusterReference, error) {
-		ref, err := service.exportObject(peer, child, childView, bindings, depth+1)
+	bindings = base.WithExport(func(envelope *scm.SerializationContext, child scm.ClusterObject, childView scm.Scmer) (scm.ClusterReference, error) {
+		ref, err := service.exportObject(peer, child, childView, envelope, depth+1)
 		if err == nil {
 			children = append(children, ref)
 		}
@@ -506,8 +506,8 @@ func (service *nodeScanService) objectCaller(peer *mosiPeer, reference scm.Clust
 		operation := callCtx
 		var offered []scm.ClusterReference
 		var bindings *scm.SerializationContext
-		bindings = (&scm.SerializationContext{}).WithExport(func(object scm.ClusterObject, view scm.Scmer) (scm.ClusterReference, error) {
-			ref, err := service.exportObject(target, object, view, bindings)
+		bindings = (&scm.SerializationContext{}).WithExport(func(envelope *scm.SerializationContext, object scm.ClusterObject, view scm.Scmer) (scm.ClusterReference, error) {
+			ref, err := service.exportObject(target, object, view, envelope)
 			if err == nil {
 				offered = append(offered, ref)
 			}
@@ -563,8 +563,8 @@ func (s *scanRPCSession) handleObject(ctx context.Context, method string, data [
 	}
 	var offered []scm.ClusterReference
 	var bindings *scm.SerializationContext
-	bindings = (&scm.SerializationContext{}).WithExport(func(object scm.ClusterObject, view scm.Scmer) (scm.ClusterReference, error) {
-		ref, err := s.service.exportObject(s.peer, object, view, bindings)
+	bindings = (&scm.SerializationContext{}).WithExport(func(envelope *scm.SerializationContext, object scm.ClusterObject, view scm.Scmer) (scm.ClusterReference, error) {
+		ref, err := s.service.exportObject(s.peer, object, view, envelope)
 		if err == nil {
 			offered = append(offered, ref)
 		}

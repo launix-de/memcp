@@ -31,8 +31,8 @@ func BenchmarkClusterCompletionEncoding(b *testing.B) {
 		return remoteScanResult{Version: scanWireVersion, Shard: remoteScanShard{Schema: 7, Resource: mosiResource{Database: "bench", Table: "items", Shard: "00000000-0000-0000-0000-000000000001"}}, Value: []byte(source), OutCount: 1}
 	}
 	input := &storageShard{uuid: uuid.MustParse("00000000-0000-4000-8000-000000000001"), t: &table{Name: "items", schema: &database{Name: "bench"}}}
-	bindings := (&scm.SerializationContext{}).WithExport(func(object scm.ClusterObject, view scm.Scmer) (scm.ClusterReference, error) {
-		encoded, err := freezeScanValue(view)
+	bindings := (&scm.SerializationContext{}).WithExport(func(envelope *scm.SerializationContext, object scm.ClusterObject, view scm.Scmer) (scm.ClusterReference, error) {
+		encoded, err := freezeScanValue(view, envelope)
 		return scm.ClusterReference{URI: "http://node/cluster/00000000-0000-4000-8000-000000000001", Owner: "00000000-0000-4000-8000-000000000002", Incarnation: "00000000-0000-4000-8000-000000000003", Token: "00000000-0000-4000-8000-000000000004", Type: object.ClusterObjectType(), View: []byte(encoded)}, err
 	})
 	encodedReference, err := freezeScanValue(scm.NewAny(input), bindings)
