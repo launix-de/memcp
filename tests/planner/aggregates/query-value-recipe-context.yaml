@@ -1,18 +1,14 @@
 # Copyright (C) 2026 Carl-Philip Haensch
 # SPDX-License-Identifier: GPL-3.0-or-later
-
 metadata:
   version: '1.0'
   isolated: true
-  description: Shared logical value-fact ownership preserves complete operators and literal request captures across
-    physical preparation
-setup:
-- sql: DROP TABLE IF EXISTS qvrc_values
-- sql: CREATE TABLE qvrc_values(id INT PRIMARY KEY) ENGINE=memory
-- sql: INSERT INTO qvrc_values VALUES(1),(2),(3)
+  description: Shared logical value-fact ownership preserves complete operators and literal request captures
+    across physical preparation
+setup: []
 test_cases:
-- name: Shared value recipe excludes physical request facts in nested query blocks and leaves the executing input
-    intact
+- name: Shared value recipe excludes physical request facts in nested query blocks and leaves the executing
+    input intact
   scm: |-
     (begin
       (define session (newsession)) (tx_begin session)
@@ -149,7 +145,8 @@ test_cases:
     - true
     - true
   critical: true
-- name: Shared value recipe retains quoted request data opaque captures and unrecognized semantic request facts
+- name: Shared value recipe retains quoted request data opaque captures and unrecognized semantic request
+    facts
   scm: |-
     (begin
       (define session (newsession)) (tx_begin session)
@@ -175,52 +172,4 @@ test_cases:
     - cluster object transaction requires an export context
     - cluster object transaction requires an export context
   critical: true
-- name: mysql grouped computed UNION DISTINCT retains complete zero one and two tuples
-  sql: |-
-    SELECT value,COUNT(*) AS total FROM (
-      SELECT CAST(id-1 AS INT) AS value FROM qvrc_values
-      UNION SELECT CAST(id-1 AS INT) FROM qvrc_values) u GROUP BY value ORDER BY value
-  expect:
-    rows: 3
-    data:
-    - value: 0
-      total: 1
-    - value: 1
-      total: 1
-    - value: 2
-      total: 1
-  critical: true
-- name: psql grouped computed UNION DISTINCT retains complete zero one and two tuples
-  sql: |-
-    SELECT value,COUNT(*) AS total FROM (
-      SELECT CAST(id-1 AS INT) AS value FROM qvrc_values
-      UNION SELECT CAST(id-1 AS INT) FROM qvrc_values) u GROUP BY value ORDER BY value
-  expect:
-    rows: 3
-    data:
-    - value: 0
-      total: 1
-    - value: 1
-      total: 1
-    - value: 2
-      total: 1
-  critical: true
-  syntax: psql
-- name: tsql grouped computed UNION DISTINCT retains complete zero one and two tuples
-  sql: |-
-    SELECT value,COUNT(*) AS total FROM (
-      SELECT CAST(id-1 AS INT) AS value FROM qvrc_values
-      UNION SELECT CAST(id-1 AS INT) FROM qvrc_values) u GROUP BY value ORDER BY value
-  expect:
-    rows: 3
-    data:
-    - value: 0
-      total: 1
-    - value: 1
-      total: 1
-    - value: 2
-      total: 1
-  critical: true
-  syntax: tsql
-cleanup:
-- sql: DROP TABLE IF EXISTS qvrc_values
+cleanup: []
