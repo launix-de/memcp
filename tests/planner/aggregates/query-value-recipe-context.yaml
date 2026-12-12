@@ -1,0 +1,226 @@
+# Copyright (C) 2026 Carl-Philip Haensch
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+metadata:
+  version: '1.0'
+  isolated: true
+  description: Shared logical value-fact ownership preserves complete operators and literal request captures across
+    physical preparation
+setup:
+- sql: DROP TABLE IF EXISTS qvrc_values
+- sql: CREATE TABLE qvrc_values(id INT PRIMARY KEY) ENGINE=memory
+- sql: INSERT INTO qvrc_values VALUES(1),(2),(3)
+test_cases:
+- name: Shared value recipe excludes physical request facts in nested query blocks and leaves the executing input
+    intact
+  scm: |-
+    (begin
+      (define session (newsession)) (tx_begin session)
+      (try (lambda () (begin
+        (define child (make_query_block "memcp-tests" (list) (list "value" 7)
+          true (list) nil (list) 1 nil (list) (list) (list)))
+        (define parent (lambda (input) (make_query_block "memcp-tests"
+          (list (list "child" "memcp-tests" input false nil))
+          (list "value" (list 'get_column "child" false "value" false))
+          true (list) nil (list) nil nil (list) (list) (list))))
+        (define physical_child (physical_node_with_planning_context child session (session "__memcp_tx")))
+        (define logical (parent child))
+        (define physical (physical_node_with_planning_context (parent physical_child) session (session "__memcp_tx")))
+        (define logical_source (car (qb_sources logical)))
+        (define physical_source (car (qb_sources physical)))
+        (define result (list
+          (expression_equal? (canonical_aggregate_recipe logical) (canonical_aggregate_recipe physical))
+          (identical? (planner_context_tx (qb_facts physical_child)) (session "__memcp_tx"))
+          (identical? (source_relation physical_source) physical_child)
+          (equal? (source_alias logical_source) "child")
+          (equal? (source_schema logical_source) "memcp-tests")
+          (identical? (source_relation logical_source) child)
+          (equal? (source_alias physical_source) "child")
+          (equal? (source_schema physical_source) "memcp-tests")))
+        (tx_rollback session) result))
+        (lambda (failure) (begin (tx_rollback session) (error failure)))))
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+  critical: true
+- name: Shared UNION recipe excludes request context and its derived physical identity receipt
+  scm: |-
+    (begin
+      (define session (newsession)) (tx_begin session)
+      (try (lambda () (begin
+        (define child (lambda (value) (make_query_block "memcp-tests" (list) (list "value" value)
+          true (list) nil (list) nil nil (list) (list) (list))))
+        (define logical (make_union_block 'union_distinct (list (child 0) (child 1))
+          (list) 2 0 (list (list 'fresh_invocation true))))
+        (define annotated (physical_node_with_planning_context logical session (session "__memcp_tx")))
+        (define physical (make_union_block (union_mode annotated) (union_branches annotated)
+          (union_order annotated) (union_limit annotated) (union_offset annotated)
+          (qassoc_set (union_facts annotated) 'physical_union_identity "derived-physical-receipt")))
+        (define result (list
+          (expression_equal? (canonical_aggregate_recipe logical) (canonical_aggregate_recipe physical))
+          (identical? (planner_context_tx (qb_facts (car (union_branches physical)))) (session "__memcp_tx"))
+          (equal? (qassoc_get (union_facts physical) 'physical_union_identity nil) "derived-physical-receipt")))
+        (tx_rollback session) result))
+        (lambda (failure) (begin (tx_rollback session) (error failure)))))
+  expect:
+    result:
+    - true
+    - true
+    - true
+  critical: true
+- name: Shared value recipe preserves executable operators windows types and semantic facts
+  scm: |-
+    (begin
+      (define child (lambda (condition value grouping having order limit offset hidden facts)
+        (make_query_block "memcp-tests" (list) (list "value" value) condition grouping having order limit offset hidden (list) facts)))
+      (define plain (child true 7 (list) nil (list) nil nil (list) (list)))
+      (define recipe (lambda (value) (stable_structural_hash (canonical_aggregate_recipe value) true)))
+      (define variants (list
+        (child false 7 (list) nil (list) nil nil (list) (list))
+        (child true 8 (list) nil (list) nil nil (list) (list))
+        (child true 7 (list 7) nil (list) nil nil (list) (list))
+        (child true 7 (list) false (list) nil nil (list) (list))
+        (child true 7 (list) nil (list (list 1 'desc)) nil nil (list) (list))
+        (child true 7 (list) nil (list) 0 nil (list) (list))
+        (child true 7 (list) nil (list) nil 1 (list) (list))
+        (child true 7 (list) nil (list) nil nil (list "hidden") (list))
+        (child true 7 (list) nil (list) nil nil (list) (list (list 'semantic_payload 1)))
+        (child true (list 'sql_type_expr 7 "text" "bin") (list) nil (list) nil nil (list) (list))))
+      (define union (lambda (mode facts) (make_union_block mode (list plain plain) (list) nil nil facts)))
+      (list
+        (reduce variants (lambda (different other) (and different (not (equal? (recipe plain) (recipe other))))) true)
+        (not (equal? (recipe (union 'all (list))) (recipe (union 'union_distinct (list)))))
+        (not (equal? (recipe (union 'all (list))) (recipe (union 'all (list (list 'fresh_invocation true))))))))
+  expect:
+    result:
+    - true
+    - true
+    - true
+  critical: true
+- name: Shared relation fact filter retains every declared semantic policy and literal payload
+  scm: |-
+    (begin
+      (define payload (list 'quote (list 'physical_planning_tx "literal")))
+      (define semantic (list (list 'preserve_empty_domain true) (list 'null_semantics 'scalar)
+        (list 'partition_limit 2) (list 'on_overflow 'error) (list 'semantic_payload payload)))
+      (define physical (append semantic
+        (list 'physical_planning_session "session") (list 'physical_planning_tx "tx")
+        (list 'lowering_catalog "directory") (list 'stage_catalog "stages")
+        (list 'physical_union_identity "derived")))
+      (list (expression_equal? (query_value_recipe_facts physical) semantic)
+        (identical? (cadr (car (slice (query_value_recipe_facts physical) 4 5))) payload)))
+  expect:
+    result:
+    - true
+    - true
+  critical: true
+- name: Shared group recipe retains domain keys aggregates and semantic policies
+  scm: |-
+    (begin
+      (define session (newsession)) (tx_begin session)
+      (try (lambda () (begin
+        (define input (make_query_block "memcp-tests" (list) (list "value" 7)
+          true (list) nil (list) nil nil (list) (list) (list)))
+        (define stage (lambda (domain keys value facts) (make_group_stage "logical-value-stage" input
+          domain keys (list (list value '+ 0)) nil (list "value" value) (list) nil nil facts)))
+        (define plain (stage (list 1) (list 1) 7 (list)))
+        (define physical (stage (list 1) (list 1) 7 (list (list 'physical_planning_tx (session "__memcp_tx")))))
+        (define recipe (lambda (value) (stable_structural_hash (canonical_aggregate_recipe value) true)))
+        (define result (list
+          (equal? (recipe plain) (recipe physical))
+          (not (equal? (recipe plain) (recipe (stage (list 2) (list 1) 7 (list)))))
+          (not (equal? (recipe plain) (recipe (stage (list 1) (list 2) 7 (list)))))
+          (not (equal? (recipe plain) (recipe (stage (list 1) (list 1) 8 (list)))))
+          (not (equal? (recipe plain) (recipe (stage (list 1) (list 1) 7 (list (list 'preserve_empty_domain true))))))))
+        (tx_rollback session) result))
+        (lambda (failure) (begin (tx_rollback session) (error failure)))))
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+    - true
+  critical: true
+- name: Shared value recipe retains quoted request data opaque captures and unrecognized semantic request facts
+  scm: |-
+    (begin
+      (define session (newsession)) (tx_begin session)
+      (try (lambda () (begin
+        (define tx (session "__memcp_tx"))
+        (define data (make_query_block "memcp-tests" (list) (list "value" 7)
+          true (list) nil (list) nil nil (list) (list) (list (list 'physical_planning_tx tx))))
+        (define capture (close_procedure ((lambda (binding) (lambda (value) (list value binding))) tx)))
+        (define semantic (make_query_block "memcp-tests" (list) (list "value" 7)
+          true (list) nil (list) nil nil (list) (list) (list (list 'semantic_payload tx))))
+        (define denied (lambda (value)
+          (try (lambda () (begin (stable_structural_hash (canonical_aggregate_recipe value) true) "unexpected-success"))
+            (lambda (failure) failure))))
+        (define result (list
+          (denied (list 'quote data)) (denied (list quote data))
+          (denied capture) (denied semantic)))
+        (tx_rollback session) result))
+        (lambda (failure) (begin (tx_rollback session) (error failure)))))
+  expect:
+    result:
+    - cluster object transaction requires an export context
+    - cluster object transaction requires an export context
+    - cluster object transaction requires an export context
+    - cluster object transaction requires an export context
+  critical: true
+- name: mysql grouped computed UNION DISTINCT retains complete zero one and two tuples
+  sql: |-
+    SELECT value,COUNT(*) AS total FROM (
+      SELECT CAST(id-1 AS INT) AS value FROM qvrc_values
+      UNION SELECT CAST(id-1 AS INT) FROM qvrc_values) u GROUP BY value ORDER BY value
+  expect:
+    rows: 3
+    data:
+    - value: 0
+      total: 1
+    - value: 1
+      total: 1
+    - value: 2
+      total: 1
+  critical: true
+- name: psql grouped computed UNION DISTINCT retains complete zero one and two tuples
+  sql: |-
+    SELECT value,COUNT(*) AS total FROM (
+      SELECT CAST(id-1 AS INT) AS value FROM qvrc_values
+      UNION SELECT CAST(id-1 AS INT) FROM qvrc_values) u GROUP BY value ORDER BY value
+  expect:
+    rows: 3
+    data:
+    - value: 0
+      total: 1
+    - value: 1
+      total: 1
+    - value: 2
+      total: 1
+  critical: true
+  syntax: psql
+- name: tsql grouped computed UNION DISTINCT retains complete zero one and two tuples
+  sql: |-
+    SELECT value,COUNT(*) AS total FROM (
+      SELECT CAST(id-1 AS INT) AS value FROM qvrc_values
+      UNION SELECT CAST(id-1 AS INT) FROM qvrc_values) u GROUP BY value ORDER BY value
+  expect:
+    rows: 3
+    data:
+    - value: 0
+      total: 1
+    - value: 1
+      total: 1
+    - value: 2
+      total: 1
+  critical: true
+  syntax: tsql
+cleanup:
+- sql: DROP TABLE IF EXISTS qvrc_values

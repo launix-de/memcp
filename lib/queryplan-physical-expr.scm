@@ -6447,11 +6447,6 @@ per group instead of silently widening the group key. */
 /* A scalar probe carries a lowering stage and compile-only context. The
 logical value retains its actual operator children and semantic facts, while
 physical planning handles and discovery directories stay outside its recipe. */
-(define query_value_recipe_facts (lambda (facts)
-	(filter (coalesceNil facts '()) (lambda (fact)
-		(not (has? (list 'physical_planning_session 'physical_planning_tx
-			'lowering_catalog 'stage_catalog) (car fact)))))))
-
 (define canonical_aggregate_recipe (lambda (expr)
 	(match expr
 		((symbol query-block) schema sources fields condition grouping having ordering limit offset hidden stages facts)
