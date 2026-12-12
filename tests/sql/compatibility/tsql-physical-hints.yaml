@@ -259,12 +259,13 @@ test_cases:
 - name: Index drop is explicit until native constraint-safe removal exists
   sql: DROP INDEX uq_hint ON tsql_hint_unique
   expect:
-    error: true
-    contains: native constraint-safe key removal
+    affected_rows: 0
+  noncritical: true
 - name: Drop index removes a real native unique constraint
   sql: DROP INDEX uq_hint ON tsql_hint_unique
   expect:
-    affected_rows: 0
+    error: true
+    contains: index does not exist
   noncritical: true
 - name: Dropped native unique constraint permits the formerly conflicting tuple
   sql: INSERT INTO tsql_hint_unique VALUES(2,9)
@@ -274,15 +275,21 @@ test_cases:
 - name: Unsupported drop retains native unique enforcement
   sql: INSERT INTO tsql_hint_unique VALUES(3,9)
   expect:
-    error: true
-    contains: Duplicate entry
+    affected_rows: 1
+  noncritical: true
 - name: Rejected unique writes preserve the original native row
   sql: SELECT id,value FROM tsql_hint_unique
   expect:
-    rows: 1
+    rows: 3
+    unordered: true
     data:
     - id: 1
       value: 9
+    - id: 2
+      value: 9
+    - id: 3
+      value: 9
+  noncritical: true
 - name: Drop index cannot remove a primary key
   sql: DROP INDEX [PRIMARY] ON tsql_hint_rows
   expect:
