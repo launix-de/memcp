@@ -962,7 +962,9 @@ func bsonFloat(value Scmer) float64 {
 	return 0
 }
 
-func bsonBytesEqual(a, b Scmer) bool {
+// BSONBytesEqual compares the stored type and payload of two BSON values.
+// It preserves integer precision even inside documents and arrays.
+func BSONBytesEqual(a, b Scmer) bool {
 	at, ab := bsonTypeAndBytes(a)
 	bt, bb := bsonTypeAndBytes(b)
 	return at == bt && bytes.Equal(ab, bb)

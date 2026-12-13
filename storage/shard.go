@@ -1541,6 +1541,9 @@ func sameUpdateValue(a, b scm.Scmer) bool {
 	if a.GetTag() != b.GetTag() && !(a.IsString() && b.IsString()) {
 		return false
 	}
+	if a.IsBSON() {
+		return scm.BSONBytesEqual(a, b)
+	}
 	if a.IsDate() {
 		return a.Int() == b.Int() && a.DateNanosecond() == b.DateNanosecond() && a.DateZone() == b.DateZone()
 	}
