@@ -57,6 +57,9 @@ type Declaration struct {
 	RetainsCallArgs bool // native result or state may retain the variadic argument array
 	SyntaxKind      SyntaxKind
 	evalDispatch    specialFormDispatch
+	// Fixed registration identity for persistent native syntax values.
+	// Ordinary lexical aliases are not declarations.
+	specialFormValue Scmer
 	// Optimize owns declaration-specific rewrites. When set, the optimizer calls
 	// it instead of the default argument optimization and post-processing path.
 	Optimize                 func(v []Scmer, oc *OptimizerContext, useResult bool) (Scmer, *TypeDescriptor)
