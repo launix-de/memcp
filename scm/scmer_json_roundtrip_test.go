@@ -184,3 +184,89 @@ func TestHistoricalPersistentRuntimeValues(t *testing.T) {
 		})
 	}
 }
+
+func TestPersistentNativeSyntaxReaderUsesRegisteredIdentity(t *testing.T) {
+	for _, name := range []string{"quote", "outer", "lambda", "if"} {
+		t.Run(name, func(t *testing.T) {
+			definition := declarations[name]
+			if definition == nil || !definition.IsSpecialForm {
+				t.Fatal("missing existing syntax declaration", name)
+			}
+			encoded := []byte(`{"scmer_custom":8,"value":[1,"` + name + `"]}`)
+			var restored Scmer
+			if err := UnmarshalPersistentJSON(encoded, &restored); err != nil {
+				t.Fatal(err)
+			}
+			if restored.GetTag() != tagSpecialForm || restored != definition.specialFormValue || DeclarationForValue(restored) != definition {
+				t.Fatal("persistent syntax lost its registered dispatch identity", name)
+			}
+			var public Scmer
+			if err := json.Unmarshal(encoded, &public); err != nil {
+				t.Fatal(err)
+			}
+			if public.GetTag() == tagSpecialForm {
+				t.Fatal("public JSON interpreted a persistent callable envelope")
+			}
+		})
+	}
+}
+
+func TestPersistentNativeSyntaxReaderPreservesProcedureScopes(t *testing.T) {
+	// These are future-writer payload bytes, not output from a new encoder.
+	// The fixed quote value must ignore the caller's false namesake binding.
+	quote := []byte(`{"scmer_custom":10,"value":[1,[{"symbol":"lambda"},[{"symbol":"quote"}],[{"scmer_custom":8,"value":[1,"quote"]},[{"symbol":"error"},"inert data"]]]]}`)
+	var restored Scmer
+	if err := UnmarshalPersistentJSON(quote, &restored); err != nil {
+		t.Fatal(err)
+	}
+	want := NewSlice([]Scmer{NewSymbol("error"), NewString("inert data")})
+	if got := Apply(restored, NewBool(false)); !Equal(got, want) {
+		t.Fatal("restored quote called its formal or evaluated inert data", got)
+	}
+	// Native outer addresses the parent's slot0; the inner slot0 is item.
+	outer := []byte(`{"scmer_custom":10,"value":[1,[{"symbol":"lambda"},[{"symbol":"outer"}],[{"scmer_custom":8,"value":[1,"lambda"]},[{"symbol":"item"}],[{"scmer_custom":8,"value":[1,"list"]},[{"scmer_custom":8,"value":[1,"outer"]},1,{"var":0}],{"var":0}],1],1]]}`)
+	if err := UnmarshalPersistentJSON(outer, &restored); err != nil {
+		t.Fatal(err)
+	}
+	captured := Apply(restored, NewBool(false))
+	if got := Apply(captured, NewInt(5)); !Equal(got, NewSlice([]Scmer{NewBool(false), NewInt(5)})) {
+		t.Fatal("restored outer lost its native identity or captured frame", got)
+	}
+}
+
+func TestPersistentNativeSyntaxReaderKeepsHistoricalFunctionPayload(t *testing.T) {
+	encoded := []byte(`{"scmer_custom":8,"value":[1,"*"]}`)
+	var restored Scmer
+	if err := UnmarshalPersistentJSON(encoded, &restored); err != nil {
+		t.Fatal(err)
+	}
+	if got := Apply(restored, NewInt(6), NewInt(7)); !Equal(got, NewInt(42)) {
+		t.Fatal("existing ordinary native callable changed behavior", got)
+	}
+	again, err := MarshalPersistentJSON(restored)
+	if err != nil || string(again) != string(encoded) {
+		t.Fatal("existing ordinary native payload bytes changed", string(again), err)
+	}
+}
+
+func TestPersistentNativeSyntaxReaderRejectsUnknownEnvelopes(t *testing.T) {
+	for _, encoded := range []string{
+		`{"scmer_custom":8,"value":[2,"quote"]}`,
+		`{"scmer_custom":8,"value":["1","quote"]}`,
+		`{"scmer_custom":8,"value":[1,"not-a-registered-native-syntax"]}`,
+		`{"scmer_custom":8,"value":[1,17]}`,
+		`{"scmer_custom":8,"value":[1]}`,
+	} {
+		t.Run(encoded, func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Fatal("unsupported persistent native envelope was accepted")
+				}
+			}()
+			var value Scmer
+			if err := UnmarshalPersistentJSON([]byte(encoded), &value); err != nil {
+				panic(err)
+			}
+		})
+	}
+}
