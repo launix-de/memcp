@@ -1250,6 +1250,11 @@ func scanJoinOrderCandidateInput(spec *scanJoinOrderSpec, index int, streams [][
 		if targetRows := uint64(input.table.CountEstimate()); targetRows > 0 && sourceRows >= targetRows/4 {
 			continue
 		}
+		// The wire limit applies to projected keys, not driver occurrences.
+		// Share identical integer encodings across shards of this column only.
+		// The join still consumes every record, and compareProjectKey below
+		// remains authoritative for equal keys with different representations.
+		seen := make(map[scm.Scmer]struct{})
 		var keys [][]scm.Scmer
 		for _, stream := range streams[source.table] {
 			for _, record := range stream.records {
@@ -1257,11 +1262,17 @@ func scanJoinOrderCandidateInput(spec *scanJoinOrderSpec, index int, streams [][
 				if value.IsNil() {
 					continue
 				}
+				if _, repeated := seen[value]; repeated {
+					continue
+				}
 				encoded, err := json.Marshal(value)
 				if err != nil || len(encoded)+4 > remaining {
 					return nil, scm.NewNil()
 				}
 				remaining -= len(encoded) + 4
+				if value.IsInt() {
+					seen[value] = struct{}{}
+				}
 				keys = append(keys, []scm.Scmer{value})
 			}
 		}
