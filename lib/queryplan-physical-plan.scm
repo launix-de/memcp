@@ -407,9 +407,12 @@ only partitioned FROM source would erase the block's row multiplicity
 	(if (not (physical_helper_relation? (source_relation src))) nil
 		(if (lowering_catalog? stages)
 			(begin
-				(define index (lowering_catalog_group_cache_index stages))
-				(define key (stage_dependency_group_cache_key (source_schema src) (source_relation src)))
-				(define local (get_assoc index key))
+				(define local (if (nil? (nth stages 3))
+					(stage_for_group_cache_source (nth stages 1) src)
+					(begin
+						(define index ((nth stages 3)))
+						(define key (stage_dependency_group_cache_key (source_schema src) (source_relation src)))
+						(get_assoc index key))))
 				(if (not (nil? local))
 					local
 					(begin

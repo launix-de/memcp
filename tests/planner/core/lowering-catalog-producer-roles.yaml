@@ -298,3 +298,379 @@ test_cases:
     - true
     - true
     - true
+- name: Contextual 1 stage selection preserves every descriptor and missing-ID result
+  scm: |-
+    (begin
+    (define input (make_query_block "catalog-proof" (list) (list (list "value" 7)) true
+      (list) nil (list) 3 1 (list "hidden") (list) (list (list 'kept "yes"))))
+    (define stage (lambda (id) (make_group_stage id input (list) (list) (list)
+      nil (list) (list) nil nil (list))))
+    (define stages (lambda (n) (map (produceN n) (lambda (i) (stage (concat "g" i))))))
+    (define context (newsession)) (context "role" "selected-1")
+    (define selected (stages 1))
+    (define catalog (lowering_catalog_with_planning_session (make_lowering_catalog selected) context))
+    (define resolved (map selected (lambda (item) (stage_by_id catalog (gs_id item)))))
+    (define explicit (stage_dependency_id_index catalog))
+    (list (map resolved gs_id)
+      (expression_equal? resolved selected)
+      (reduce selected (lambda (ok item) (and ok (identical? (stage_by_id catalog (gs_id item)) item))) true)
+      (expression_equal? (map selected (lambda (item) (get_assoc explicit (gs_id item)))) selected)
+      (nil? (stage_by_id catalog "missing"))
+      ((lowering_catalog_planning_session catalog) "role")
+      (expression_equal? (lowering_catalog_stages catalog) selected))
+    )
+  expect:
+    result:
+    - - g0
+    - true
+    - true
+    - true
+    - true
+    - selected-1
+    - true
+- name: Contextual 24 stage selection preserves every descriptor and missing-ID result
+  scm: |-
+    (begin
+    (define input (make_query_block "catalog-proof" (list) (list (list "value" 7)) true
+      (list) nil (list) 3 1 (list "hidden") (list) (list (list 'kept "yes"))))
+    (define stage (lambda (id) (make_group_stage id input (list) (list) (list)
+      nil (list) (list) nil nil (list))))
+    (define stages (lambda (n) (map (produceN n) (lambda (i) (stage (concat "g" i))))))
+    (define context (newsession)) (context "role" "selected-24")
+    (define selected (stages 24))
+    (define catalog (lowering_catalog_with_planning_session (make_lowering_catalog selected) context))
+    (define resolved (map selected (lambda (item) (stage_by_id catalog (gs_id item)))))
+    (define explicit (stage_dependency_id_index catalog))
+    (list (map resolved gs_id)
+      (expression_equal? resolved selected)
+      (reduce selected (lambda (ok item) (and ok (identical? (stage_by_id catalog (gs_id item)) item))) true)
+      (expression_equal? (map selected (lambda (item) (get_assoc explicit (gs_id item)))) selected)
+      (nil? (stage_by_id catalog "missing"))
+      ((lowering_catalog_planning_session catalog) "role")
+      (expression_equal? (lowering_catalog_stages catalog) selected))
+    )
+  expect:
+    result:
+    - - g0
+      - g1
+      - g2
+      - g3
+      - g4
+      - g5
+      - g6
+      - g7
+      - g8
+      - g9
+      - g10
+      - g11
+      - g12
+      - g13
+      - g14
+      - g15
+      - g16
+      - g17
+      - g18
+      - g19
+      - g20
+      - g21
+      - g22
+      - g23
+    - true
+    - true
+    - true
+    - true
+    - selected-24
+    - true
+- name: Contextual 25 stage selection preserves every descriptor and missing-ID result
+  scm: |-
+    (begin
+    (define input (make_query_block "catalog-proof" (list) (list (list "value" 7)) true
+      (list) nil (list) 3 1 (list "hidden") (list) (list (list 'kept "yes"))))
+    (define stage (lambda (id) (make_group_stage id input (list) (list) (list)
+      nil (list) (list) nil nil (list))))
+    (define stages (lambda (n) (map (produceN n) (lambda (i) (stage (concat "g" i))))))
+    (define context (newsession)) (context "role" "selected-25")
+    (define selected (stages 25))
+    (define catalog (lowering_catalog_with_planning_session (make_lowering_catalog selected) context))
+    (define resolved (map selected (lambda (item) (stage_by_id catalog (gs_id item)))))
+    (define explicit (stage_dependency_id_index catalog))
+    (list (map resolved gs_id)
+      (expression_equal? resolved selected)
+      (reduce selected (lambda (ok item) (and ok (identical? (stage_by_id catalog (gs_id item)) item))) true)
+      (expression_equal? (map selected (lambda (item) (get_assoc explicit (gs_id item)))) selected)
+      (nil? (stage_by_id catalog "missing"))
+      ((lowering_catalog_planning_session catalog) "role")
+      (expression_equal? (lowering_catalog_stages catalog) selected))
+    )
+  expect:
+    result:
+    - - g0
+      - g1
+      - g2
+      - g3
+      - g4
+      - g5
+      - g6
+      - g7
+      - g8
+      - g9
+      - g10
+      - g11
+      - g12
+      - g13
+      - g14
+      - g15
+      - g16
+      - g17
+      - g18
+      - g19
+      - g20
+      - g21
+      - g22
+      - g23
+      - g24
+    - true
+    - true
+    - true
+    - true
+    - selected-25
+    - true
+- name: Small contextual parent and child preserve selected descriptors and explicit complete ID index
+  scm: |-
+    (begin
+    (define input (make_query_block "catalog-proof" (list) (list (list "value" 7)) true
+      (list) nil (list) 3 1 (list "hidden") (list) (list (list 'kept "yes"))))
+    (define stage (lambda (id) (make_group_stage id input (list) (list) (list)
+      nil (list) (list) nil nil (list))))
+    (define stages (lambda (n) (map (produceN n) (lambda (i) (stage (concat "g" i))))))
+    (define parent_context (newsession)) (parent_context "role" "parent")
+    (define child_context (newsession)) (child_context "role" "child")
+    (define base (stage "base")) (define extra (stage "extra"))
+    (define parent (lowering_catalog_with_planning_session (make_lowering_catalog (list base)) parent_context))
+    (define child (lowering_catalog_with_local_stages parent (list extra base)))
+    (define overridden (lowering_catalog_with_planning_session child child_context))
+    (define explicit (stage_dependency_id_index overridden))
+    (list (map (lowering_catalog_stages child) gs_id)
+      (identical? (stage_by_id overridden "base") base)
+      (identical? (stage_by_id overridden "extra") extra)
+      (identical? (get_assoc explicit "base") base)
+      (identical? (get_assoc explicit "extra") extra)
+      (nil? (stage_by_id overridden "absent"))
+      ((lowering_catalog_planning_session parent) "role")
+      ((lowering_catalog_planning_session child) "role")
+      ((lowering_catalog_planning_session overridden) "role")
+      (identical? (lowering_catalog_parent overridden) parent))
+    )
+  expect:
+    result:
+    - - extra
+      - base
+    - true
+    - true
+    - true
+    - true
+    - true
+    - parent
+    - parent
+    - child
+    - true
+- name: Contextual child crossing twenty-four stages preserves the complete selected directory
+  scm: |-
+    (begin
+    (define input (make_query_block "catalog-proof" (list) (list (list "value" 7)) true
+      (list) nil (list) 3 1 (list "hidden") (list) (list (list 'kept "yes"))))
+    (define stage (lambda (id) (make_group_stage id input (list) (list) (list)
+      nil (list) (list) nil nil (list))))
+    (define stages (lambda (n) (map (produceN n) (lambda (i) (stage (concat "g" i))))))
+    (define context (newsession)) (context "role" "crossover")
+    (define selected (stages 24))
+    (define parent (lowering_catalog_with_planning_session (make_lowering_catalog selected) context))
+    (define extra (stage "g24"))
+    (define child (lowering_catalog_with_local_stages parent (list extra)))
+    (define wanted (cons extra selected))
+    (define explicit (stage_dependency_id_index child))
+    (list (map (lowering_catalog_stages child) gs_id)
+      (expression_equal? (map wanted (lambda (item) (stage_by_id child (gs_id item)))) wanted)
+      (expression_equal? (map wanted (lambda (item) (get_assoc explicit (gs_id item)))) wanted)
+      ((lowering_catalog_planning_session child) "role")
+      (identical? (lowering_catalog_parent child) parent)
+      (nil? (stage_by_id child "not-a-stage")))
+    )
+  expect:
+    result:
+    - - g24
+      - g0
+      - g1
+      - g2
+      - g3
+      - g4
+      - g5
+      - g6
+      - g7
+      - g8
+      - g9
+      - g10
+      - g11
+      - g12
+      - g13
+      - g14
+      - g15
+      - g16
+      - g17
+      - g18
+      - g19
+      - g20
+      - g21
+      - g22
+      - g23
+    - true
+    - true
+    - crossover
+    - true
+    - true
+- name: Small contextual physical-source lookups retain every local aggregate extension
+  scm: |-
+    (begin
+    (define input (make_query_block "catalog-proof" (list) (list (list "value" 7)) true
+      (list) nil (list) 3 1 (list "hidden") (list) (list (list 'kept "yes"))))
+    (define stage (lambda (id) (make_group_stage id input (list) (list) (list)
+      nil (list) (list) nil nil (list))))
+    (define stages (lambda (n) (map (produceN n) (lambda (i) (stage (concat "g" i))))))
+    (define context (newsession)) (context "role" "group")
+    (define cache (make_group_cache "catalog-proof" ".grp:linear-proof" (list)))
+    (define ag1 (list 1 + 0)) (define ag2 (list 2 + 0))
+    (define first (group_stage_with_facts
+      (make_group_stage "first" input (list) (list) (list ag1) nil (list) (list) nil nil (list))
+      (list (list 'group_cache cache))))
+    (define second (group_stage_with_facts
+      (make_group_stage "second" input (list) (list) (list ag2) nil (list) (list) nil nil (list))
+      (list (list 'group_cache cache))))
+    (define duplicate (group_stage_with_facts
+      (make_group_stage "duplicate" input (list) (list) (list ag1) nil (list) (list) nil nil (list))
+      (list (list 'group_cache cache))))
+    (define src (list "carrier" "catalog-proof" ".grp:linear-proof" false nil))
+    (define catalog (lowering_catalog_with_planning_session (make_lowering_catalog (list first duplicate second)) context))
+    (define found (stage_for_group_cache_source catalog src))
+    (define key (stage_dependency_group_cache_key "catalog-proof" ".grp:linear-proof"))
+    (define indexed (get_assoc (stage_dependency_group_cache_index catalog) key))
+    (define local_indexed (get_assoc (lowering_catalog_group_cache_index catalog) key))
+    (list (gs_id found)
+      (expression_equal? (gs_aggregates found) (list ag1 ag2))
+      (expression_equal? (gs_aggregates indexed) (list ag1 ag2))
+      (expression_equal? (gs_aggregates local_indexed) (list ag1 ag2))
+      (identical? (stage_by_id catalog "second") second)
+      (nil? (stage_for_group_cache_source catalog (list "missing" "catalog-proof" ".grp:missing" false nil)))
+      (nil? (stage_for_group_cache_source catalog (list "ordinary" "catalog-proof" "user_table" false nil)))
+      (expression_equal? (gs_aggregates (stage_for_group_cache_source catalog
+        (list "another-alias" "catalog-proof" ".grp:linear-proof" false nil))) (list ag1 ag2))
+      ((lowering_catalog_planning_session catalog) "role"))
+    )
+  expect:
+    result:
+    - first
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - group
+- name: Small contextual physical-source child wins locally while complete index retains parent aggregates
+  scm: |-
+    (begin
+    (define input (make_query_block "catalog-proof" (list) (list (list "value" 7)) true
+      (list) nil (list) 3 1 (list "hidden") (list) (list (list 'kept "yes"))))
+    (define stage (lambda (id) (make_group_stage id input (list) (list) (list)
+      nil (list) (list) nil nil (list))))
+    (define stages (lambda (n) (map (produceN n) (lambda (i) (stage (concat "g" i))))))
+    (define context (newsession)) (context "role" "inherited")
+    (define cache (make_group_cache "catalog-proof" ".prejoin:linear-parent" (list)))
+    (define ag1 (list 1 + 0)) (define ag2 (list 2 + 0))
+    (define base (group_stage_with_facts
+      (make_group_stage "base" input (list) (list) (list ag1) nil (list) (list) nil nil (list))
+      (list (list 'group_cache cache))))
+    (define local (group_stage_with_facts
+      (make_group_stage "local" input (list) (list) (list ag2) nil (list) (list) nil nil (list))
+      (list (list 'group_cache cache))))
+    (define src (list "carrier" "catalog-proof" ".prejoin:linear-parent" false nil))
+    (define parent (lowering_catalog_with_planning_session (make_lowering_catalog (list base)) context))
+    (define child (lowering_catalog_with_local_stages parent (list local)))
+    (define found (stage_for_group_cache_source child src))
+    (define explicit (get_assoc (stage_dependency_group_cache_index child)
+      (stage_dependency_group_cache_key "catalog-proof" ".prejoin:linear-parent")))
+    (list (identical? found local)
+      (expression_equal? (gs_aggregates found) (list ag2))
+      (expression_equal? (gs_aggregates explicit) (list ag2 ag1))
+      (identical? (stage_for_group_cache_source parent src) base)
+      (identical? (stage_by_id child "base") base)
+      ((lowering_catalog_planning_session child) "role")
+      (nil? (stage_for_group_cache_source child (list "x" "other-schema" ".prejoin:linear-parent" false nil))))
+    )
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+    - true
+    - inherited
+    - true
+- name: Non-contextual empty and nil APIs preserve their original values
+  scm: |-
+    (begin
+    (define input (make_query_block "catalog-proof" (list) (list (list "value" 7)) true
+      (list) nil (list) 3 1 (list "hidden") (list) (list (list 'kept "yes"))))
+    (define stage (lambda (id) (make_group_stage id input (list) (list) (list)
+      nil (list) (list) nil nil (list))))
+    (define stages (lambda (n) (map (produceN n) (lambda (i) (stage (concat "g" i))))))
+    (define selected (stages 2))
+    (define context (newsession))
+    (define indexed (make_indexed_lowering_catalog selected nil))
+    (list (identical? (lowering_catalog_with_planning_session selected nil) selected)
+      (expression_equal? (make_lowering_catalog selected) selected)
+      (nil? (lowering_catalog_with_planning_session nil context))
+      (expression_equal? (lowering_catalog_with_planning_session (list) context) (list))
+      (expression_equal? (map selected (lambda (item) (get_assoc (lowering_catalog_id_index indexed) (gs_id item)))) selected)
+      (identical? (stage_by_id indexed "g0") (car selected))
+      (nil? (stage_by_id indexed "missing")))
+    )
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+- name: Context attachment preserves existing duplicate-ID linear and explicit-index selection rules
+  scm: |-
+    (begin
+    (define input (make_query_block "catalog-proof" (list) (list (list "value" 7)) true
+      (list) nil (list) 3 1 (list "hidden") (list) (list (list 'kept "yes"))))
+    (define stage (lambda (id) (make_group_stage id input (list) (list) (list)
+      nil (list) (list) nil nil (list))))
+    (define stages (lambda (n) (map (produceN n) (lambda (i) (stage (concat "g" i))))))
+    (define context (newsession)) (context "role" "duplicates")
+    (define first (group_stage_with_facts (stage "same") (list (list 'selected "first"))))
+    (define last (group_stage_with_facts (stage "same") (list (list 'selected "last"))))
+    (define selected (list first last))
+    (define contextual (lowering_catalog_with_planning_session (make_lowering_catalog selected) context))
+    (define plain_index (stage_dependency_id_index selected))
+    (define contextual_index (stage_dependency_id_index contextual))
+    (list (identical? (stage_by_id contextual "same") (stage_by_id selected "same"))
+      (identical? (get_assoc contextual_index "same") (get_assoc plain_index "same"))
+      (qassoc_get (gs_facts (stage_by_id contextual "same")) 'selected nil)
+      (qassoc_get (gs_facts (get_assoc contextual_index "same")) 'selected nil)
+      ((lowering_catalog_planning_session contextual) "role")
+      (nil? (stage_by_id contextual "missing")))
+    )
+  expect:
+    result:
+    - true
+    - true
+    - first
+    - last
+    - duplicates
+    - true
