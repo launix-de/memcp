@@ -151,6 +151,11 @@ func (cluster *nodeCluster) installLocationHint(entry replicaRecord) {
 		if phase != mosi.IO || current.Epoch > entry.Epoch || current.Epoch == entry.Epoch && current.Owner != "" && current.Owner != entry.Owner {
 			return false
 		}
+		if entry.Epoch > current.Epoch {
+			// This accepted successor supersedes the earlier outgoing handover.
+			// Retaining its route would pair the new epoch with an old recipient.
+			current.Handoff = ""
+		}
 		current.Owner, current.Epoch, current.Content = entry.Owner, entry.Epoch, entry.Content
 		return true
 	})
