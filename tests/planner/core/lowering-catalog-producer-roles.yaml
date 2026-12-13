@@ -674,3 +674,18 @@ test_cases:
     - last
     - duplicates
     - true
+- name: An empty producer selection clears stale lookup state and preserves the query
+  scm: |-
+    (begin
+      (define input (make_query_block "catalog-proof" (list) (list (list "value" 7)) true
+        (list) nil (list) 3 1 (list "hidden") (list) (list (list 'kept "yes"))))
+      (define old (make_group_stage "old" input (list) (list) (list) nil (list) (list) nil nil (list)))
+      (define selected (query_block_with_stage_catalog input (list)
+        (make_indexed_lowering_catalog (list old) nil)))
+      (define result (query_block_with_full_stage_catalog selected))
+      (list (nil? (stage_by_id (query_block_stage_lookup result) "old"))
+        (nil? (query_block_lowering_catalog result))
+        (qassoc_get (qb_facts result) 'kept nil)
+        (qb_fields result) (qb_where result) (qb_limit result) (qb_offset result) (qb_hidden result)))
+  expect:
+    result: [true, true, "yes", [["value", 7]], true, 3, 1, ["hidden"]]

@@ -828,8 +828,14 @@ for that scan. The same prepared table is reused by every guarded variant. */
 			(query_block_facts_with_lowering_catalog block signature_stages catalog)))))
 
 (define query_block_with_full_stage_catalog (lambda (block)
-	(query_block_with_full_stage_catalog_using block
-		(stage_catalog_with_nested (query_block_stage_catalog block)))))
+	(begin
+		(define stages (stage_catalog_with_nested (query_block_stage_catalog block)))
+		/* With neither local nor retained stages there is no producer to
+		annotate and no consumer for a join graph. Still publish the empty
+		selection so a previous indexed lookup cannot survive. */
+		(if (and (empty_list? stages) (empty_list? (qb_stages block)))
+			(query_block_with_stage_catalog block stages stages)
+			(query_block_with_full_stage_catalog_using block stages)))))
 
 (define stages_without_ids (lambda (stages ids)
 	(filter (coalesceNil stages '()) (lambda (stage)
