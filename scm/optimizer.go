@@ -416,8 +416,16 @@ func optimizerLexicalScope(body Scmer, env *Env, parent *optimizerMetainfo, para
 				bind(items[len(items)-1], false)
 			}
 			return
-		case "begin", "begin_mut":
+		case "begin":
 			if !root {
+				return
+			}
+		case "begin_mut":
+			if !root {
+				// Eval computes the reserve before opening the child frame.
+				if len(items) > 1 {
+					bind(items[1], false)
+				}
 				return
 			}
 		case "define", "set":
@@ -1173,7 +1181,14 @@ func procParameterOwnershipUses(expr Scmer, paramCount int, env *Env, scope *opt
 		}
 		if role == "lambda" {
 			if len(items) > 2 {
-				visit(items[2], lambdaDepth+1, false, false, u, cap, cons, scope)
+				// A nested callback can capture our slot through an ordinary
+				// call named quote. Resolve its own formals before walking it.
+				params, fixed := scmerSlice(items[1])
+				if !fixed {
+					params = items[1:2] // variadic binding
+				}
+				child := optimizerLexicalScope(items[2], env, scope, params)
+				visit(items[2], lambdaDepth+1, false, false, u, cap, cons, child)
 			}
 			return
 		}

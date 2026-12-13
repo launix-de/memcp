@@ -63,6 +63,8 @@ func TestCallbackReturnFlowUsesAllConsumerBindings(t *testing.T) {
 		{"global-count", `(lambda (value) (count value))`, 0, true},
 		{"defined-retainer", `(lambda (retainer value) (begin (define count retainer) (count value)))`, 1, false},
 		{"conditional-definition", `(lambda (retainer value) (begin (if true (define count retainer) true) (count value)))`, 1, false},
+		{"reserve-binds-parent", `(lambda (value retainer) (begin (list (begin_mut (!begin (define count retainer) 0) 7)) (count value)))`, 0, false},
+		{"reserve-body-is-local", `(lambda (value retainer) (begin (list (begin_mut 0 (define count retainer) 7)) (count value)))`, 0, true},
 		{"child-scope-does-not-shadow-global", `(lambda (value) (begin (begin (define count 99) true) (count value)))`, 0, true},
 		{"quoted-definition-is-data", `(lambda (value) (begin '(define count unknown) (count value)))`, 0, true},
 		{"match-definition-targets-parent", `(lambda (retainer value) (begin (match 0 _ (define count retainer)) (count value)))`, 1, false},
@@ -670,5 +672,35 @@ func TestCompilerConstantDataIgnoresListFormal(t *testing.T) {
 	want := NewSlice([]Scmer{NewInt(0), NewInt(1)})
 	if got := Apply(procedure, shadow); !Equal(got, want) || calls != 0 {
 		t.Fatalf("compiler constant data used list formal: %s, calls=%d", String(got), calls)
+	}
+}
+
+func TestOwnershipSeesOuterReadUnderChildSyntaxShadow(t *testing.T) {
+	call := func(items ...Scmer) Scmer { return NewSlice(items) }
+	slot := NewNthLocalVar(0)
+	read := call(compilerSpecialForm("outer"), NewInt(1), slot)
+	for _, test := range []struct {
+		name         string
+		params, head Scmer
+		captures     bool
+	}{
+		{"formal", call(NewSymbol("quote")), NewSymbol("quote"), true},
+		{"local-lambda", call(NewSymbol("lambda")), NewSymbol("lambda"), true},
+		{"real-quote", call(NewSymbol("quote")), compilerSpecialForm("quote"), false},
+		{"unshadowed-quote", call(), NewSymbol("quote"), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			child := call(compilerSpecialForm("lambda"), test.params, call(test.head, read))
+			body := call(compilerSpecialForm("begin"), call(NewSymbol("append"), slot, NewInt(7)), child)
+			scope := optimizerLexicalScope(body, &Globalenv, nil, nil)
+			uses, captured, consumed := procParameterOwnershipUses(body, 1, &Globalenv, scope)
+			wantUses := 1
+			if test.captures {
+				wantUses++
+			}
+			if uses[0] != wantUses || captured[0] != test.captures || !consumed[0] {
+				t.Fatalf("unexpected parent ownership: uses=%v captured=%v consumed=%v", uses, captured, consumed)
+			}
+		})
 	}
 }
