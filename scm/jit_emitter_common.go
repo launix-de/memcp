@@ -49,11 +49,15 @@ type jitIntOperand struct {
 	imm  int64
 }
 
-func jitCapturedEnv(en *Env) *JITEnv {
+func jitCapturedEnv(en *Env, rootDepth int32) *JITEnv {
 	if en == nil {
 		return nil
 	}
-	out := &JITEnv{Outer: jitCapturedEnv(en.Outer), RuntimeEnv: en}
+	nextDepth := rootDepth
+	if nextDepth > 0 {
+		nextDepth++
+	}
+	out := &JITEnv{Outer: jitCapturedEnv(en.Outer, nextDepth), RuntimeEnv: en, RuntimeDepth: rootDepth}
 	if len(en.VarsNumbered) != 0 {
 		out.Numbered = make([]JITValueDesc, len(en.VarsNumbered))
 		for i, value := range en.VarsNumbered {

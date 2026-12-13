@@ -323,7 +323,7 @@ func jitEmitStorageProc(ctx *JITContext, proc *Proc, args []JITValueDesc, condit
 	ctx.TrackImm(ctx.RuntimeEnv)
 	if condition != nil {
 		oldEnv := ctx.Env
-		ctx.Env = jitProcInlineEnv(ctx, proc, jitCapturedEnv(proc.En), args)
+		ctx.Env = jitProcInlineEnv(ctx, proc, jitCapturedEnv(proc.En, 0), args)
 		defer func() { ctx.Env = oldEnv }()
 		if jitEmitSpecialCondition(ctx, proc.Body, condition.yes, condition.no) {
 			return JITValueDesc{}
@@ -347,7 +347,7 @@ func jitEmitStorageProc(ctx *JITContext, proc *Proc, args []JITValueDesc, condit
 		}
 		return JITValueDesc{}
 	}
-	return JITEmitProcInlineWithOuter(ctx, proc, jitCapturedEnv(proc.En), args, ctx.SliceBase, JITValueDesc{Loc: LocAny})
+	return JITEmitProcInlineWithOuter(ctx, proc, jitCapturedEnv(proc.En, 0), args, ctx.SliceBase, JITValueDesc{Loc: LocAny})
 }
 
 func emitJITMapReduceBuffer(ctx *JITContext, proc *Proc, valueTypes []uint8) {

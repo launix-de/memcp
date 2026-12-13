@@ -77,10 +77,7 @@ func jitEmitSpecialEval(ctx *JITContext, args []Scmer, _ []JITValueDesc, result 
 	if len(args) == 0 {
 		panic("jit: eval expects an expression")
 	}
-	callArgs := make([]Scmer, 0, 1+2*ctx.LocalSlotCount)
-	callArgs = append(callArgs, args[0])
-	callArgs = append(callArgs, jitRuntimeCaptureArgExprs(ctx)...)
-	return jitEmitGoVariadicCallFromExprs(ctx, jitEvalSpecial, callArgs, ctx.SliceBase, result, false)
+	return jitEmitRuntimeCaptureCall(ctx, jitEvalSpecial, []Scmer{args[0]}, jitPlanRuntimeCaptures(ctx), ctx.SliceBase, result)
 }
 
 func jitEmitSpecialTime(ctx *JITContext, args []Scmer, _ []JITValueDesc, result JITValueDesc) JITValueDesc {
@@ -776,8 +773,7 @@ func jitEmitSpecialLambda(ctx *JITContext, args []Scmer, _ []JITValueDesc, resul
 		}
 		compile := ctx.RecursiveLambdas && environmentUse&jitRuntimeEnvDynamicSyntax == 0
 		runtimeArgs := append([]Scmer{NewBool(compile), name}, argExprs...)
-		runtimeArgs = append(runtimeArgs, jitRuntimeCaptureArgExprs(ctx)...)
-		return jitEmitGoVariadicCallFromExprs(ctx, jitBuildLambdaClosureWithRuntimeEnv, runtimeArgs, ctx.SliceBase, result, false)
+		return jitEmitRuntimeCaptureCall(ctx, jitBuildLambdaClosureWithRuntimeEnv, runtimeArgs, jitPlanRuntimeCaptures(ctx), ctx.SliceBase, result)
 	}
 	freeSymbols := jitLambdaFreeSymbols(params, body)
 	capturedSymbols := make([]Symbol, 0, len(freeSymbols))
@@ -927,9 +923,8 @@ func jitEmitSpecialLambda(ctx *JITContext, args []Scmer, _ []JITValueDesc, resul
 			}
 		} else {
 			if !consumesRuntimeEnv {
-				builder = jitBuildLambdaClosureWithRuntimeEnv
 				argExprs = append([]Scmer{NewBool(true), NewNil()}, argExprs[:3]...)
-				argExprs = append(argExprs, jitRuntimeCaptureArgExprs(ctx)...)
+				return jitEmitRuntimeCaptureCall(ctx, jitBuildLambdaClosureWithRuntimeEnv, argExprs, jitPlanRuntimeCaptures(ctx), ctx.SliceBase, result)
 			}
 		}
 	}

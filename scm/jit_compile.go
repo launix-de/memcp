@@ -541,7 +541,7 @@ func jitResolveRuntimeSymbol(env *Env, symbol Scmer) Scmer {
 }
 
 func jitCurrentRuntimeEnv(ctx *JITContext) JITValueDesc {
-	if !ctx.UsesRuntimeEnv {
+	if !ctx.RuntimeEnvOwner {
 		env, _ := ctx.RuntimeEnv.Any().(*Env)
 		ctx.TrackPointer(unsafe.Pointer(env))
 		reg := ctx.AllocReg()
@@ -549,6 +549,18 @@ func jitCurrentRuntimeEnv(ctx *JITContext) JITValueDesc {
 		ctx.BindReg(reg, &value)
 		ctx.EmitMovRegImm64(reg, uint64(uintptr(unsafe.Pointer(env))))
 		return value
+	}
+	if !ctx.UsesRuntimeEnv {
+		// The entry initializer is emitted after the body. It fills these rooted
+		// frame-pointer-relative slots before any native body instruction runs.
+		ctx.UsesRuntimeEnv = true
+		// These roots live for the complete invocation, including code emitted
+		// before this demand. Reserve beyond every earlier sibling's spills.
+		ctx.SpillOffset = ctx.MaxSpillOffset
+		ctx.RuntimeEnvOff = ctx.AllocSpill(8)
+		ctx.RuntimeEnvProcOff = ctx.AllocSpill(8)
+		ctx.setStackPointer(jitStackRootFrameBP, ctx.RuntimeEnvOff, true)
+		ctx.setStackPointer(jitStackRootFrameBP, ctx.RuntimeEnvProcOff, true)
 	}
 	return JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: ctx.RuntimeEnvOff, RelocatablePointer: true, Rooted: true}
 }
@@ -1781,11 +1793,12 @@ func (ctx *JITContext) StabilizeJITEnv(env *JITEnv, preserveFrameSlots bool) *JI
 		return nil
 	}
 	stable := &JITEnv{
-		Vars:       make(map[Symbol]JITValueDesc, len(env.Vars)),
-		Numbered:   make([]JITValueDesc, len(env.Numbered)),
-		Outer:      ctx.StabilizeJITEnv(env.Outer, preserveFrameSlots),
-		StackBase:  env.StackBase,
-		RuntimeEnv: env.RuntimeEnv,
+		Vars:         make(map[Symbol]JITValueDesc, len(env.Vars)),
+		Numbered:     make([]JITValueDesc, len(env.Numbered)),
+		Outer:        ctx.StabilizeJITEnv(env.Outer, preserveFrameSlots),
+		StackBase:    env.StackBase,
+		RuntimeEnv:   env.RuntimeEnv,
+		RuntimeDepth: env.RuntimeDepth,
 	}
 	symbols := make([]Symbol, 0, len(env.Vars))
 	for symbol := range env.Vars {
@@ -2697,14 +2710,31 @@ func jitVisibleSymbols(ctx *JITContext) []Symbol {
 	return symbols
 }
 
-func jitRuntimeCaptureArgExprs(ctx *JITContext) []Scmer {
-	args := []Scmer{ctx.RuntimeEnv}
+type jitRuntimeCapturePlan struct {
+	args      []Scmer
+	tail      *Env
+	rootDepth int32
+}
+
+// jitPlanRuntimeCaptures retains the single existing frame walk. Its tail
+// provenance is explicit: relative to the invocation Proc.En, or belonging to
+// a separate parser/inline Proc whose context must not follow that rebinding.
+func jitPlanRuntimeCaptures(ctx *JITContext) jitRuntimeCapturePlan {
+	tail, _ := ctx.RuntimeEnv.Any().(*Env)
+	if tail == nil {
+		tail = &Globalenv
+	}
+	plan := jitRuntimeCapturePlan{tail: tail}
+	if ctx.RuntimeEnvOwner {
+		plan.rootDepth = 1
+	}
+	args := make([]Scmer, 0, 16)
 	depth := 0
 	for env := ctx.Env; env != nil; env = env.Outer {
 		if env.RuntimeEnv != nil {
 			// Captured descriptors already represent this exact runtime tail,
 			// including named and empty frames. Do not export it a second time.
-			args[0] = NewAny(env.RuntimeEnv)
+			plan.tail, plan.rootDepth = env.RuntimeEnv, env.RuntimeDepth
 			break
 		}
 		args = append(args, NewAny(jitRuntimeEnvFrameMarker), NewNil())
@@ -2734,7 +2764,41 @@ func jitRuntimeCaptureArgExprs(ctx *JITContext) []Scmer {
 	if ctx.Env == nil {
 		args = append(args, NewAny(jitRuntimeEnvFrameMarker), NewNil())
 	}
-	return args
+	plan.args = args
+	return plan
+}
+
+// jitEmitRuntimeCaptureCall uses the existing rooted operand and descriptor
+// call owners. Only the selected Env argument differs from an ordinary call:
+// root-relative tails are read from the actual invocation, never an AST atom.
+func jitEmitRuntimeCaptureCall(ctx *JITContext, fn func(...Scmer) Scmer, prefix []Scmer, plan jitRuntimeCapturePlan, sliceBase Reg, result JITValueDesc) JITValueDesc {
+	stackStart := ctx.BPOffset
+	count := len(prefix) + 1 + len(plan.args)
+	argsOff := ctx.AllocStack(int32(count * 16))
+	values := make([]JITValueDesc, count)
+	for i, expression := range prefix {
+		values[i] = jitCompileRootedCallValueAt(ctx, expression, sliceBase, argsOff+int32(i*16))
+	}
+	tailOff := argsOff + int32(len(prefix)*16)
+	if plan.rootDepth > 0 {
+		env := jitCurrentRuntimeEnv(ctx)
+		depth := JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(plan.rootDepth - 1))}
+		target := jitAllocTrackedPair(ctx, tagAny)
+		boxed := jitEmitGoCallPairViaTemporary(ctx, GoFuncAddr(jitBoxRuntimeEnvAtDepth), []JITValueDesc{env, depth}, target)
+		ctx.EmitStoreScmerToStack(boxed, tailOff)
+		ctx.FreeDesc(&boxed)
+		ctx.FreeDesc(&env)
+		values[len(prefix)] = JITValueDesc{Loc: LocStackPair, Type: tagAny, StackOff: tailOff, Rooted: true}
+	} else {
+		values[len(prefix)] = jitCompileRootedCallValueAt(ctx, NewAny(plan.tail), sliceBase, tailOff)
+	}
+	for i, expression := range plan.args {
+		index := len(prefix) + 1 + i
+		values[index] = jitCompileRootedCallValueAt(ctx, expression, sliceBase, argsOff+int32(index*16))
+	}
+	out := jitEmitGoVariadicCallFromDescs(ctx, fn, values, result)
+	ctx.FreeStack(ctx.BPOffset - stackStart)
+	return out
 }
 
 func jitCompileSpecialThunk(ctx *JITContext, body Scmer, sliceBase Reg, result JITValueDesc) JITValueDesc {
@@ -2762,8 +2826,14 @@ func jitCompileSpecialThunk(ctx *JITContext, body Scmer, sliceBase Reg, result J
 	if callable.GetTag() != tagProc || callable.Proc() == nil || callable.Proc().compiled() == nil {
 		panic("jit: special-form child did not compile")
 	}
-	argExprs = append([]Scmer{callable}, argExprs...)
-	return jitEmitGoVariadicCallFromExprs(ctx, jitMakeSpecialThunk, argExprs, sliceBase, result, false)
+	// These explicit parameters already represent the native local/symbol
+	// inputs. Rebind only the child's external En tail, without inserting or
+	// replaying those native frames as additional lexical ancestors.
+	plan := jitRuntimeCapturePlan{tail: outer, args: argExprs}
+	if ctx.RuntimeEnvOwner {
+		plan.rootDepth = 1
+	}
+	return jitEmitRuntimeCaptureCall(ctx, jitMakeSpecialThunk, []Scmer{callable}, plan, sliceBase, result)
 }
 
 func jitStaticProcForExpr(ctx *JITContext, expr Scmer) (Scmer, *Proc, bool) {

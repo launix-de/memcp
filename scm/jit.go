@@ -677,6 +677,9 @@ type JITEnv struct {
 	Numbered  []JITValueDesc
 	Outer     *JITEnv
 	StackBase int32
+	// RuntimeDepth is 1-based ancestry in the current native Proc.En, or zero
+	// for a separate parser/inline-Proc capture which must remain fixed.
+	RuntimeDepth int32
 	// RuntimeEnv is the actual captured Proc/parser environment represented by
 	// this compile-time frame. Native-created frames leave it nil. Capture
 	// export stops here rather than copying these frames over the same tail.
@@ -941,8 +944,10 @@ type JITContext struct {
 	// RuntimeEnvOff roots the invocation's lexical *Env loaded directly from the
 	// Proc funcval. Runtime symbol resolution therefore follows rebound closures
 	// without allocating or boxing an environment value.
-	RuntimeEnvOff  int32
-	UsesRuntimeEnv bool
+	RuntimeEnvOff     int32
+	RuntimeEnvProcOff int32
+	RuntimeEnvOwner   bool // incoming closure context is this native Proc
+	UsesRuntimeEnv    bool // actual invocation En demanded during body emission
 	// CurrentFuncOff roots the incoming Go funcval for recursive calls. Reusing
 	// the funcval, rather than a bare code pointer, preserves closure captures.
 	CurrentFuncOff int32
@@ -1441,6 +1446,10 @@ func (ctx *JITContext) RestoreAllocState(s jitAllocStateSnapshot) {
 	ctx.RegisterHomeID = s.registerHomeID
 	ctx.PinnedRegisterHomes = s.pinnedRegisterHomes
 	ctx.SpillOffset = s.spillOffset
+	if ctx.UsesRuntimeEnv && ctx.SpillOffset < -ctx.RuntimeEnvProcOff {
+		// Invocation Env roots are not sibling-local temporary spills.
+		ctx.SpillOffset = -ctx.RuntimeEnvProcOff
+	}
 	// Descriptor identities are global to one emitted function. Restoring an
 	// older basic-block snapshot must not make later descriptors reuse IDs whose
 	// spill metadata was already emitted on a sibling path.
@@ -1485,6 +1494,10 @@ func (ctx *JITContext) RestoreAllocState(s jitAllocStateSnapshot) {
 		for _, root := range s.stackRoots {
 			ctx.StackRoots[root] = struct{}{}
 		}
+	}
+	if ctx.UsesRuntimeEnv {
+		ctx.setStackPointer(jitStackRootFrameBP, ctx.RuntimeEnvOff, true)
+		ctx.setStackPointer(jitStackRootFrameBP, ctx.RuntimeEnvProcOff, true)
 	}
 }
 
@@ -3394,6 +3407,22 @@ func jitBuildNamedCompiledLambdaClosure(args ...Scmer) Scmer {
 // the actual captured binding identity without adding a spurious scope.
 var jitRuntimeEnvFrameMarker = &struct{}{}
 
+// jitBoxRuntimeEnvAtDepth boxes the invocation's actual selected ancestor.
+// This Go boundary preserves pointer typing/GC ownership; no Env pointer is
+// forged into a Scmer or embedded from the first compilation's bindings.
+func jitBoxRuntimeEnvAtDepth(env *Env, depth int64) Scmer {
+	if env == nil {
+		env = &Globalenv
+	}
+	for ; depth > 0; depth-- {
+		env = env.Outer
+		if env == nil {
+			panic("jit: runtime environment ancestor is outside its lexical chain")
+		}
+	}
+	return NewAny(env)
+}
+
 func jitRuntimeEnvFromCaptures(args []Scmer, ownCurrent bool) *Env {
 	if len(args) == 0 || (len(args)-1)%2 != 0 {
 		panic("jit: malformed runtime environment capture")
@@ -3489,10 +3518,30 @@ type jitSpecialThunkValue struct {
 }
 
 func jitMakeSpecialThunk(args ...Scmer) Scmer {
-	if len(args) == 0 {
-		panic("jit: special-form thunk expects a callable")
+	if len(args) < 2 || !args[0].IsProc() {
+		panic("jit: special-form thunk expects a compiled procedure and environment")
 	}
-	return NewAny(&jitSpecialThunkValue{callable: args[0], args: append([]Scmer(nil), args[1:]...)})
+	env, ok := args[1].Any().(*Env)
+	if !ok || env == nil {
+		panic("jit: special-form thunk received an invalid environment")
+	}
+	callable := args[0]
+	proc := callable.Proc()
+	if proc == nil || proc.nativeCode() == 0 || proc.compiled() == nil {
+		panic("jit: special-form thunk has no published native procedure")
+	}
+	if proc.En != env {
+		// Reuse the existing typed Proc-context owner and native code. Even
+		// though generated thunks currently have zero hidden captures, copy
+		// any actual capture tail rather than assuming that calling shape.
+		captures := jitProcCaptures(proc)
+		bound := jitAllocateProcContext(proc, len(captures))
+		bound.En = env
+		bound.lambdaMeta = proc.copyLambdaMetadata()
+		copy(jitProcCaptures(bound), captures)
+		callable = Scmer{ptr: (*byte)(unsafe.Pointer(bound)), aux: makeAux(tagProc, 0)}
+	}
+	return NewAny(&jitSpecialThunkValue{callable: callable, args: append([]Scmer(nil), args[2:]...)})
 }
 
 func jitCallSpecialThunk(thunk Scmer) Scmer {
