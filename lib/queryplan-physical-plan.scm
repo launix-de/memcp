@@ -6485,9 +6485,14 @@ so complex ACL trees receive the same per-node physical choices as any scan. */
 /* Produce the exact driver subset shared by a prefiltered membership tree.
 Every remaining top-level conjunct is evaluated once while building the driver
 RecSet; membership edges retain their own physical operators. */
-(define prefiltered_driver_recset_expr_for_membership (lambda (src source_table condition membership)
+(define prefiltered_driver_recset_expr_for_membership (lambda (src source_table condition membership window_stages)
 	(begin
-		(define residual_condition (strip_driver_membership_for_source src condition membership))
+		(define residual (strip_driver_membership_for_source src condition membership))
+		/* The join continuation produces the rank after ordering. Use its
+		pre-window predicate when building the input set, leaving the bound
+		on the continuation and all ordinary conjuncts on the driver. */
+		(define window (row_number_stage_for_source window_stages src residual))
+		(define residual_condition (if (nil? window) residual (nth (cadr window) 2)))
 		(define driver_condition (combine_where_terms
 			(filter (split_and_terms (coalesceNil residual_condition true)) (lambda (term)
 				(not (expr_contains_driver_membership? term))))
@@ -6933,7 +6938,7 @@ scalar comparison work rather than an uncalibrated multiplier. */
 							branch-local OR memberships remain window-local instead. */
 							(equal? membership implied_membership)
 							(prefiltered_driver_recset_expr_for_membership
-								src source_table raw_condition membership)
+								src source_table raw_condition membership nil)
 							(+ (count (acceptance_required_sources
 								(membership_downstream_sources (qb_sources block) src membership)
 								alias raw_condition))
@@ -8150,7 +8155,7 @@ until the caller has selected this physical alternative. */
 				allow_ordered_batch
 				false
 				(prefiltered_driver_recset_expr_for_membership
-					src (source_table_expr_using stages src) raw_condition membership)
+					src (source_table_expr_using stages src) raw_condition membership nil)
 				(+ (count (acceptance_required_sources
 					remaining_sources default_alias final_condition))
 					(count (expr_probe_stages final_condition)))
@@ -10305,7 +10310,7 @@ key lists as well as the optional-access workload that selects its producer. */
 						allow_ordered_batch
 						false
 						(prefiltered_driver_recset_expr_for_membership
-							src (source_table_expr_using stages src) condition membership)
+							src (source_table_expr_using stages src) condition membership stages)
 						(+ (count (acceptance_required_sources
 							(membership_downstream_sources all_sources src membership)
 							default_alias final_condition))
