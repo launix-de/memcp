@@ -6010,7 +6010,6 @@ subqueries and operator stages keep separate namespaces and canonical names. */
 
 (define bind_query_expr (lambda (scopes expr path all_strings)
 	(match expr
-		((symbol quote) _datum) expr
 		((symbol sql_compile_column) compiler expression) (begin
 			(define bound (bind_query_expr scopes expression path all_strings))
 			(define info (sql_compile_column_info (map (merge scopes) binding_entry_source) compiler bound))
@@ -6033,16 +6032,6 @@ subqueries and operator stages keep separate namespaces and canonical names. */
 					_ false))
 				formula
 				(list (quote sql_type_expr) formula (sql_info_datatype info) (sql_info_collation info))))
-		/* A window owns expression lists, not application tails. Bind every
-		argument, partition expression and order value in this SQL scope. */
-		((symbol window_func) fn arguments over)
-		(list (quote window_func) fn
-			(bind_query_expr_tail scopes arguments (binding_path path "window-argument" 0) all_strings 0)
-			(list
-				(bind_query_expr_tail scopes (car over) (binding_path path "window-partition" 0) all_strings 0)
-				(mapIndex (cadr over) (lambda (index item)
-					(list (bind_query_expr scopes (car item) (binding_path path "window-order" index) all_strings)
-						(cadr item))))))
 		((symbol inner_select) subquery)
 		(list (quote inner_select) (bind_query_names_at subquery scopes (binding_path path "subquery" 0) all_strings))
 		((quote inner_select) subquery)
@@ -6071,6 +6060,17 @@ subqueries and operator stages keep separate namespaces and canonical names. */
 			(bind_qualified_column_in_scopes scopes tblvar tbl_ignorecase col col_ignorecase))
 		((quote get_column) tblvar tbl_ignorecase col col_ignorecase)
 		(bind_query_expr scopes (list (quote get_column) tblvar tbl_ignorecase col col_ignorecase) path all_strings)
+		((symbol quote) _datum) expr
+		/* A window owns expression lists, not application tails. Bind every
+		argument, partition expression and order value in this SQL scope. */
+		((symbol window_func) fn arguments over)
+		(list (quote window_func) fn
+			(bind_query_expr_tail scopes arguments (binding_path path "window-argument" 0) all_strings 0)
+			(list
+				(bind_query_expr_tail scopes (car over) (binding_path path "window-partition" 0) all_strings 0)
+				(mapIndex (cadr over) (lambda (index item)
+					(list (bind_query_expr scopes (car item) (binding_path path "window-order" index) all_strings)
+						(cadr item))))))
 		(cons head tail) (cons head (bind_query_expr_tail scopes tail path all_strings 0))
 		_ expr)))
 

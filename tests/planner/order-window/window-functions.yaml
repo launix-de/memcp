@@ -766,19 +766,22 @@ test_cases:
         all_rows: 2
 
   - name: Window argument partition and order bind every first expression
-    scm: "(begin\n  (define relation (make_query_block \"memcp-tests\" '()\n    (list\
-      \ \"Amount\" 1 \"Category\" 2 \"Stamp\" 3) true '() nil '() nil nil '() '() '()))\n\
-      \  (define source (list \"WindowScope\" \"memcp-tests\" relation false nil))\n\
-      \  (define column (lambda (name) (list (quote get_column) nil true name true)))\n\
-      \  (define window (list (quote window_func) \"SUM\" (list (column \"aMOUNT\"))\n\
-      \    (list (list (column \"cATEGORY\")) (list (list (column \"sTAMP\") <)))))\n\
-      \  (define query (make_query_block \"memcp-tests\" (list source)\n    (list \"\
-      observed\" window) true '() nil '() nil nil '() '() '()))\n  (define bound (cadr\
-      \ (qb_fields (bind_query_names query '()))))\n  (define coords (lambda (column)\
-      \ (list (nth column 1) (nth column 2) (nth column 3) (nth column 4))))\n  (list\
-      \ (coords (car (nth bound 2)))\n    (coords (car (car (nth bound 3))))\n    (coords\
-      \ (car (car (cadr (nth bound 3)))))\n    (expression_equal? (cadr (car (cadr (nth\
-      \ bound 3)))) <)))"
+    scm: |-
+      (begin
+        (define relation (make_query_block "memcp-tests" '()
+          (list "Amount" 1 "Category" 2 "Stamp" 3) true '() nil '() nil nil '() '() '()))
+        (define source (list "WindowScope" "memcp-tests" relation false nil))
+        (define column (lambda (name) (list (quote get_column) nil true name true)))
+        (define window (list (quote window_func) "SUM" (list (column "aMOUNT"))
+          (list (list (column "cATEGORY")) (list (list (column "sTAMP") <)))))
+        (define query (make_query_block "memcp-tests" (list source)
+          (list "observed" window) true '() nil '() nil nil '() '() '()))
+        (define bound (cadr (qb_fields (bind_query_names query '()))))
+        (define coords (lambda (column) (list (nth column 1) (nth column 2) (nth column 3) (nth column 4))))
+        (list (coords (car (nth bound 2)))
+          (coords (car (car (nth bound 3))))
+          (coords (car (car (cadr (nth bound 3)))))
+          (expression_equal? (cadr (car (cadr (nth bound 3)))) <)))
     expect:
       result:
       - - WindowScope
@@ -794,71 +797,135 @@ test_cases:
         - Stamp
         - false
       - true
+
   - name: Window binding refuses unknown first argument
-    scm: "(begin\n  (define relation (make_query_block \"memcp-tests\" '()\n    (list\
-      \ \"Amount\" 1 \"Category\" 2 \"Stamp\" 3) true '() nil '() nil nil '() '() '()))\n\
-      \  (define source (list \"WindowScope\" \"memcp-tests\" relation false nil))\n\
-      \  (define column (lambda (name) (list (quote get_column) nil true name true)))\n\
-      \  (define window (list (quote window_func) \"SUM\" (list (column \"AbsentAmount\"\
-      ))\n    (list '() '())))\n  (define query (make_query_block \"memcp-tests\" (list\
-      \ source)\n    (list \"observed\" window) true '() nil '() nil nil '() '() '()))\n\
-      \  (define bound (cadr (qb_fields (bind_query_names query '()))))\n  false)"
+    scm: |-
+      (begin
+        (define relation (make_query_block "memcp-tests" '()
+          (list "Amount" 1 "Category" 2 "Stamp" 3) true '() nil '() nil nil '() '() '()))
+        (define source (list "WindowScope" "memcp-tests" relation false nil))
+        (define column (lambda (name) (list (quote get_column) nil true name true)))
+        (define window (list (quote window_func) "SUM" (list (column "AbsentAmount"))
+          (list '() '())))
+        (define query (make_query_block "memcp-tests" (list source)
+          (list "observed" window) true '() nil '() nil nil '() '() '()))
+        (define bound (cadr (qb_fields (bind_query_names query '()))))
+        false)
     expect:
       error: true
       contains: bind_query_names
+
   - name: Window binding refuses unknown first partition
-    scm: "(begin\n  (define relation (make_query_block \"memcp-tests\" '()\n    (list\
-      \ \"Amount\" 1 \"Category\" 2 \"Stamp\" 3) true '() nil '() nil nil '() '() '()))\n\
-      \  (define source (list \"WindowScope\" \"memcp-tests\" relation false nil))\n\
-      \  (define column (lambda (name) (list (quote get_column) nil true name true)))\n\
-      \  (define window (list (quote window_func) \"SUM\" (list (column \"Amount\"))\n\
-      \    (list (list (column \"AbsentCategory\")) '())))\n  (define query (make_query_block\
-      \ \"memcp-tests\" (list source)\n    (list \"observed\" window) true '() nil '()\
-      \ nil nil '() '() '()))\n  (define bound (cadr (qb_fields (bind_query_names query\
-      \ '()))))\n  false)"
+    scm: |-
+      (begin
+        (define relation (make_query_block "memcp-tests" '()
+          (list "Amount" 1 "Category" 2 "Stamp" 3) true '() nil '() nil nil '() '() '()))
+        (define source (list "WindowScope" "memcp-tests" relation false nil))
+        (define column (lambda (name) (list (quote get_column) nil true name true)))
+        (define window (list (quote window_func) "SUM" (list (column "Amount"))
+          (list (list (column "AbsentCategory")) '())))
+        (define query (make_query_block "memcp-tests" (list source)
+          (list "observed" window) true '() nil '() nil nil '() '() '()))
+        (define bound (cadr (qb_fields (bind_query_names query '()))))
+        false)
     expect:
       error: true
       contains: bind_query_names
+
   - name: Window binding refuses unknown first order
-    scm: "(begin\n  (define relation (make_query_block \"memcp-tests\" '()\n    (list\
-      \ \"Amount\" 1 \"Category\" 2 \"Stamp\" 3) true '() nil '() nil nil '() '() '()))\n\
-      \  (define source (list \"WindowScope\" \"memcp-tests\" relation false nil))\n\
-      \  (define column (lambda (name) (list (quote get_column) nil true name true)))\n\
-      \  (define window (list (quote window_func) \"SUM\" (list (column \"Amount\"))\n\
-      \    (list '() (list (list (column \"AbsentStamp\") <)))))\n  (define query (make_query_block\
-      \ \"memcp-tests\" (list source)\n    (list \"observed\" window) true '() nil '()\
-      \ nil nil '() '() '()))\n  (define bound (cadr (qb_fields (bind_query_names query\
-      \ '()))))\n  false)"
+    scm: |-
+      (begin
+        (define relation (make_query_block "memcp-tests" '()
+          (list "Amount" 1 "Category" 2 "Stamp" 3) true '() nil '() nil nil '() '() '()))
+        (define source (list "WindowScope" "memcp-tests" relation false nil))
+        (define column (lambda (name) (list (quote get_column) nil true name true)))
+        (define window (list (quote window_func) "SUM" (list (column "Amount"))
+          (list '() (list (list (column "AbsentStamp") <)))))
+        (define query (make_query_block "memcp-tests" (list source)
+          (list "observed" window) true '() nil '() nil nil '() '() '()))
+        (define bound (cadr (qb_fields (bind_query_names query '()))))
+        false)
     expect:
       error: true
       contains: bind_query_names
+
   - name: Window binding refuses ambiguous first argument
-    scm: "(begin\n  (define relation (make_query_block \"memcp-tests\" '()\n    (list\
-      \ \"Amount\" 1 \"Category\" 2 \"Stamp\" 3) true '() nil '() nil nil '() '() '()))\n\
-      \  (define source (list \"WindowScope\" \"memcp-tests\" relation false nil))\n\
-      \  (define column (lambda (name) (list (quote get_column) nil true name true)))\n\
-      \  (define window (list (quote window_func) \"SUM\" (list (column \"Amount\"))\n\
-      \    (list '() '())))\n  (define query (make_query_block \"memcp-tests\" (list\
-      \ source (list \"OtherScope\" \"memcp-tests\" relation false nil))\n    (list\
-      \ \"observed\" window) true '() nil '() nil nil '() '() '()))\n  (define bound\
-      \ (cadr (qb_fields (bind_query_names query '()))))\n  false)"
+    scm: |-
+      (begin
+        (define relation (make_query_block "memcp-tests" '()
+          (list "Amount" 1 "Category" 2 "Stamp" 3) true '() nil '() nil nil '() '() '()))
+        (define source (list "WindowScope" "memcp-tests" relation false nil))
+        (define column (lambda (name) (list (quote get_column) nil true name true)))
+        (define window (list (quote window_func) "SUM" (list (column "Amount"))
+          (list '() '())))
+        (define query (make_query_block "memcp-tests" (list source (list "OtherScope" "memcp-tests" relation false nil))
+          (list "observed" window) true '() nil '() nil nil '() '() '()))
+        (define bound (cadr (qb_fields (bind_query_names query '()))))
+        false)
     expect:
       error: true
       contains: bind_query_names
+
   - name: Window binding retains quoted input data without interpreting column syntax
-    scm: "(begin\n  (define relation (make_query_block \"memcp-tests\" '()\n    (list\
-      \ \"Amount\" 1 \"Category\" 2 \"Stamp\" 3) true '() nil '() nil nil '() '() '()))\n\
-      \  (define source (list \"WindowScope\" \"memcp-tests\" relation false nil))\n\
-      \  (define column (lambda (name) (list (quote get_column) nil true name true)))\n\
-      \  (define window (list (quote window_func) \"SUM\" (list (list (quote quote)\
-      \ (list (quote get_column) nil true \"NotASQLReference\" true)))\n    (list '()\
-      \ '())))\n  (define query (make_query_block \"memcp-tests\" (list source)\n  \
-      \  (list \"observed\" window) true '() nil '() nil nil '() '() '()))\n  (define\
-      \ bound (cadr (qb_fields (bind_query_names query '()))))\n  (expression_equal?\
-      \ (car (nth bound 2)) (list (quote quote) (list (quote get_column) nil true \"\
-      NotASQLReference\" true))))"
+    scm: |-
+      (begin
+        (define relation (make_query_block "memcp-tests" '()
+          (list "Amount" 1 "Category" 2 "Stamp" 3) true '() nil '() nil nil '() '() '()))
+        (define source (list "WindowScope" "memcp-tests" relation false nil))
+        (define column (lambda (name) (list (quote get_column) nil true name true)))
+        (define window (list (quote window_func) "SUM" (list (list (quote quote) (list (quote get_column) nil true "NotASQLReference" true)))
+          (list '() '())))
+        (define query (make_query_block "memcp-tests" (list source)
+          (list "observed" window) true '() nil '() nil nil '() '() '()))
+        (define bound (cadr (qb_fields (bind_query_names query '()))))
+        (expression_equal? (car (nth bound 2)) (list (quote quote) (list (quote get_column) nil true "NotASQLReference" true))))
     expect:
       result: true
+
+  - name: sql resolves window operands from a derived projection with descending order
+    syntax: sql
+    sql: |
+      SELECT id, LAG(pay) OVER (PARTITION BY dept ORDER BY stamp DESC) AS prior_amount
+      FROM (SELECT id, amount AS pay, parent AS dept, time_val AS stamp FROM win_emp) w
+      ORDER BY id
+    expect:
+      rows: 5
+      data:
+      - {id: 1, prior_amount: 300}
+      - {id: 2, prior_amount: 700}
+      - {id: 3, prior_amount: null}
+      - {id: 4, prior_amount: 400}
+      - {id: 5, prior_amount: null}
+
+  - name: psql resolves window operands from a derived projection with descending order
+    syntax: psql
+    sql: |
+      SELECT id, LAG(pay) OVER (PARTITION BY dept ORDER BY stamp DESC) AS prior_amount
+      FROM (SELECT id, amount AS pay, parent AS dept, time_val AS stamp FROM win_emp) w
+      ORDER BY id
+    expect:
+      rows: 5
+      data:
+      - {id: 1, prior_amount: 300}
+      - {id: 2, prior_amount: 700}
+      - {id: 3, prior_amount: null}
+      - {id: 4, prior_amount: 400}
+      - {id: 5, prior_amount: null}
+
+  - name: tsql resolves window operands from a derived projection with descending order
+    syntax: tsql
+    sql: |
+      SELECT id, LAG(pay) OVER (PARTITION BY dept ORDER BY stamp DESC) AS prior_amount
+      FROM (SELECT id, amount AS pay, parent AS dept, time_val AS stamp FROM win_emp) w
+      ORDER BY id
+    expect:
+      rows: 5
+      data:
+      - {id: 1, prior_amount: 300}
+      - {id: 2, prior_amount: 700}
+      - {id: 3, prior_amount: null}
+      - {id: 4, prior_amount: 400}
+      - {id: 5, prior_amount: null}
 
 cleanup:
   - sql: "DROP TABLE IF EXISTS win_null_keys"
