@@ -599,3 +599,26 @@ func TestScanJoinOrderCandidateInputRepeatedKeysAcrossShards(t *testing.T) {
 		t.Fatal("oversized distinct domain left a partial predicate")
 	}
 }
+
+func TestScanJoinOrderCandidateInputScopesRepeatedKeysToOneColumn(t *testing.T) {
+	target := &table{}
+	target.PlannerRowEstimate.value.Store(100000)
+	spec := scanJoinOrderSpec{inputs: []scanJoinOrderInput{
+		{readColIndex: map[string]int{"x": 0, "y": 1}},
+		{table: target, sourceKeyCols: []scanJoinOrderColumn{{table: 0, column: "x"}, {table: 0, column: "y"}}, targetKeyCols: []string{"a", "b"}},
+	}}
+	one, two, three := scm.NewInt(1), scm.NewInt(2), scm.NewInt(3)
+	stream := &scanJoinOrderShardStream{records: []*scanJoinOrderRecord{
+		{values: []scm.Scmer{one, two}},
+		{values: []scm.Scmer{two, three}},
+		{values: []scm.Scmer{two, three}},
+	}}
+	streams := [][]*scanJoinOrderShardStream{{stream}, nil}
+	_, candidate := scanJoinOrderCandidateInput(&spec, 1, streams)
+	if candidate.IsNil() || !scm.ToBool(scm.Apply(candidate, one, two)) || !scm.ToBool(scm.Apply(candidate, two, three)) {
+		t.Fatal("a key from the first column suppressed the same value in the second")
+	}
+	if scm.ToBool(scm.Apply(candidate, three, two)) || scm.ToBool(scm.Apply(candidate, two, one)) {
+		t.Fatal("the predicate mixed distinct column domains")
+	}
+}
