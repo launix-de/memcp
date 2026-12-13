@@ -480,6 +480,16 @@ if ! [[ "$max_jobs" =~ ^[0-9]+$ ]] || [ "$max_jobs" -lt 1 ]; then
 fi
 if [ "$max_jobs" -gt 16 ]; then max_jobs=16; fi
 
+# Each selected suite owns its output and outcome, even when basenames match.
+declare -A suite_artifact_paths=()
+for suite_index in "${!test_files_arr[@]}"; do
+  suite_artifact_paths["${test_files_arr[$suite_index]}"]="$tmpdir/suite-$suite_index"
+done
+
+suite_artifact_base() {
+  printf '%s' "${suite_artifact_paths[$1]:?suite was not selected}"
+}
+
 lockfile="/tmp/memcp-print.lock"
 
 run_one() {
@@ -592,15 +602,15 @@ PY
 if [ "$fail_fast_mode" -eq 1 ]; then
   for idx in "${!test_files_arr[@]}"; do
     tf="${test_files_arr[$idx]}"
-    out="$tmpdir/$(basename "$tf").out"
-    statusf="$tmpdir/$(basename "$tf").status"
+    out="$(suite_artifact_base "$tf").out"
+    statusf="$(suite_artifact_base "$tf").status"
     run_one "$tf" "$out" "$statusf"
     if [ ! -f "$statusf" ] || ! grep -q OK "$statusf"; then
       all_passed=false
       remaining_files=$(( ${#test_files_arr[@]} - idx - 1 ))
       if [ "$remaining_files" -gt 0 ]; then
         for skipped_tf in "${test_files_arr[@]:$((idx + 1))}"; do
-          echo SKIP > "$tmpdir/$(basename "$skipped_tf").status"
+          echo SKIP > "$(suite_artifact_base "$skipped_tf").status"
         done
         echo "⏭️  Fail-fast skipped $remaining_files suite files after the first failure"
       fi
@@ -611,8 +621,8 @@ else
   run_phase() {
     local -n phase_parallel="$1" phase_sequential="$2"
     for tf in "${phase_parallel[@]}"; do
-      out="$tmpdir/$(basename "$tf").out"
-      statusf="$tmpdir/$(basename "$tf").status"
+      out="$(suite_artifact_base "$tf").out"
+      statusf="$(suite_artifact_base "$tf").status"
       run_one "$tf" "$out" "$statusf" &
       active_pids+=("$!")
       while [ ${#active_pids[@]} -ge $max_jobs ]; do
@@ -627,8 +637,8 @@ else
     active_pids=()
 
     for tf in "${phase_sequential[@]}"; do
-      out="$tmpdir/$(basename "$tf").out"
-      statusf="$tmpdir/$(basename "$tf").status"
+      out="$(suite_artifact_base "$tf").out"
+      statusf="$(suite_artifact_base "$tf").status"
       run_one "$tf" "$out" "$statusf"
     done
   }
@@ -662,7 +672,7 @@ print_scm_coverage_report
 stop_supervisor
 
 for tf in "${test_files_arr[@]}"; do
-  statusf="$tmpdir/$(basename "$tf").status"
+  statusf="$(suite_artifact_base "$tf").status"
   if [ -f "$statusf" ] && grep -q OK "$statusf"; then
     :
   elif [ -f "$statusf" ] && grep -q SKIP "$statusf"; then
@@ -677,7 +687,7 @@ if [ "$all_passed" != true ]; then
   echo ""
   echo "🔎 Detailed failure logs:"
   for tf in "${test_files_arr[@]}"; do
-    statusf="$tmpdir/$(basename "$tf").status"
+    statusf="$(suite_artifact_base "$tf").status"
     if [ -f "$statusf" ] && grep -q OK "$statusf"; then
       continue
     fi
@@ -685,14 +695,14 @@ if [ "$all_passed" != true ]; then
       continue
     fi
     echo ""
-    echo "===== $(basename "$tf") ====="
-    out="$tmpdir/$(basename "$tf").out"
+    echo "===== $tf ====="
+    out="$(suite_artifact_base "$tf").out"
     if [ -f "$out" ]; then
       cat "$out"
     else
       echo "(no output captured)"
     fi
-    echo "===== end $(basename "$tf") ====="
+    echo "===== end $tf ====="
   done
   echo ""
 fi
