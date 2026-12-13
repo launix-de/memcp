@@ -1479,6 +1479,9 @@ func rebaseOuterReferencesAfterScopeRemoval(expression Scmer, innerDepth int) Sc
 		if valid && depth > int64(innerDepth) {
 			return NewSlice([]Scmer{items[0], NewInt(depth - 1), items[2]})
 		}
+		if valid && depth <= int64(innerDepth) {
+			return NewSlice([]Scmer{items[0], items[1], rebaseOuterReferencesAfterScopeRemoval(items[2], innerDepth-int(depth))})
+		}
 		return expression
 	}
 
@@ -1626,11 +1629,13 @@ func assignedSymbolsInLambda(body Scmer, analyzeNumbered bool) (map[Symbol]bool,
 	visit(body, false, false, true, false)
 	var owned map[NthLocalVar]bool
 	for slot, facts := range numbered {
-		if facts.writes == 1 && facts.reads == 1 && facts.dominating && !facts.beforeWrite && !facts.captured {
+		if facts.writes == 1 && facts.reads == 1 && facts.dominating && !facts.beforeWrite {
 			if owned == nil {
 				owned = make(map[NthLocalVar]bool)
 			}
-			owned[slot] = true
+			// Membership is linear storage use; destructive ownership also
+			// requires that the unique read is not captured.
+			owned[slot] = !facts.captured
 		}
 	}
 	return assigned, owned, written
@@ -1885,7 +1890,7 @@ func declarationHasNoEffects(d *Declaration) bool {
 // effect contract. Resolve the actual lexical callable; a local name must not
 // borrow the declaration of a same-spelled global operator. Inspect arguments,
 // not quoted data, lambda bodies or any runtime procedure implementation.
-func canRelocateFromBegin(value Scmer, env *Env, ome *optimizerMetainfo, bindings map[Symbol]localBindingFacts) bool {
+func canRelocateFromBegin(value Scmer, env *Env, ome *optimizerMetainfo, bindings map[localBindingKey]localBindingFacts) bool {
 	for {
 		stripped, ok := scmerStripSourceInfo(value)
 		if !ok {
@@ -1905,7 +1910,7 @@ func canRelocateFromBegin(value Scmer, env *Env, ome *optimizerMetainfo, binding
 	}
 	callable := items[0]
 	if symbol, named := scmerSymbol(callable); named {
-		if _, local := bindings[symbol]; local {
+		if _, local := bindings[localBindingKey{name: symbol}]; local {
 			return false
 		}
 		if _, local := ome.variableTypes[symbol]; local {
@@ -1973,7 +1978,14 @@ func canRelocateFromBegin(value Scmer, env *Env, ome *optimizerMetainfo, binding
 	return true
 }
 
+type localBindingKey struct {
+	name     Symbol
+	slot     NthLocalVar
+	numbered bool
+}
+
 type localBindingFacts struct {
+	numberedRead    *Scmer
 	defineIdx       int
 	firstUse        int
 	count           int
@@ -2365,11 +2377,12 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 			v[1] = NewInt(int64(reserve))
 		}
 		usedVariables := make(map[Symbol]int)
-		variableContent := make(map[Symbol]Scmer)
-		bindings := make(map[Symbol]localBindingFacts)
-		bindingOrder := make([]Symbol, 0)
+		variableContent := make(map[localBindingKey]Scmer)
+		bindings := make(map[localBindingKey]localBindingFacts)
+		bindingOrder := make([]localBindingKey, 0)
 		earliestDynamicSyntax := -1
 		currentTopIdx := 0
+		analyzeNumberedBindings := false
 		for i := bodyStart; i < len(v); i++ {
 			expr := v[i]
 			if stripped, ok := scmerStripSourceInfo(expr); ok {
@@ -2383,19 +2396,33 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 				if head, ok := scmerSymbol(headExpr); ok {
 					if (head == Symbol("define") || head == Symbol("set")) && len(sub) >= 3 {
 						if sym, ok := scmerSymbol(sub[1]); ok {
-							facts := bindings[sym]
+							key := localBindingKey{name: sym}
+							facts := bindings[key]
 							if facts.count == 0 {
-								bindingOrder = append(bindingOrder, sym)
+								bindingOrder = append(bindingOrder, key)
 							}
 							facts.defineIdx = i
 							facts.count++
-							bindings[sym] = facts
+							bindings[key] = facts
 						}
 					}
 					if head == Symbol("eval") || head == Symbol("import") {
 						if earliestDynamicSyntax == -1 || i < earliestDynamicSyntax {
 							earliestDynamicSyntax = i
 						}
+					}
+				}
+				if ome.ownedNumberedLocals != nil && headExpr.GetTag() == tagSpecialForm && headExpr.SpecialFormName() == "setN" && len(sub) == 3 && sub[1].IsNthLocalVar() && optimizerIsLambda(sub[2]) {
+					key := localBindingKey{slot: sub[1].NthLocalVar(), numbered: true}
+					if _, linear := ome.ownedNumberedLocals[key.slot]; linear {
+						analyzeNumberedBindings = true
+						facts := bindings[key]
+						if facts.count == 0 {
+							bindingOrder = append(bindingOrder, key)
+						}
+						facts.defineIdx = i
+						facts.count++
+						bindings[key] = facts
 					}
 				}
 				if expressionContainsDynamicSyntaxCall(expr) {
@@ -2407,8 +2434,19 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 		}
 		var leafScan *bool
 		var leafScanRoot bool
-		var visitNode func(x Scmer, depth int, captured bool, captureOnce bool, lambdaOnce bool, region *conditionalSinkRegion, blacklist []Symbol)
-		visitNode = func(x Scmer, depth int, captured bool, captureOnce bool, lambdaOnce bool, region *conditionalSinkRegion, blacklist []Symbol) {
+		pushScope := func(scopes []bool, owner bool) []bool {
+			if scopes == nil {
+				return nil
+			}
+			return append(append([]bool(nil), scopes...), owner)
+		}
+		var rootScopes []bool
+		if analyzeNumberedBindings {
+			rootScopes = []bool{true}
+		}
+		var visitNode func(target *Scmer, scopes []bool, depth int, captured bool, captureOnce bool, lambdaOnce bool, region *conditionalSinkRegion, blacklist []Symbol)
+		visitNode = func(target *Scmer, scopes []bool, depth int, captured bool, captureOnce bool, lambdaOnce bool, region *conditionalSinkRegion, blacklist []Symbol) {
+			x := *target
 			if stripped, ok := scmerStripSourceInfo(x); ok {
 				x = stripped
 			}
@@ -2431,31 +2469,38 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 				if region != nil && subHeadOk && subHead == Symbol("setN") {
 					region.hasBinding = true
 				}
-				if subHeadOk && (subHead == Symbol("define") || subHead == Symbol("set")) {
+				numberedDefinition := false
+				if subHeadExpr.GetTag() == tagSpecialForm && subHead == Symbol("setN") && len(sub) == 3 && sub[1].IsNthLocalVar() {
+					_, numberedDefinition = bindings[localBindingKey{slot: sub[1].NthLocalVar(), numbered: true}]
+				}
+				if subHeadOk && (subHead == Symbol("define") || subHead == Symbol("set") || numberedDefinition) {
 					if region != nil {
 						region.hasBinding = true
 					}
-					var definedSym Symbol
+					var definedKey localBindingKey
 					var scansDefinition bool
 					if depth == 0 {
-						definedSym, scansDefinition = scmerSymbol(sub[1])
+						if sym, named := scmerSymbol(sub[1]); named {
+							definedKey, scansDefinition = localBindingKey{name: sym}, true
+						} else if subHead == Symbol("setN") && sub[1].IsNthLocalVar() {
+							definedKey = localBindingKey{slot: sub[1].NthLocalVar(), numbered: true}
+							_, scansDefinition = bindings[definedKey]
+						}
 					}
 					previousLeafScan, previousLeafRoot := leafScan, leafScanRoot
 					leaf := optimizerIsLambda(sub[2])
 					if scansDefinition {
 						leafScan, leafScanRoot = &leaf, true
 					}
-					visitNode(sub[2], depth, captured, captureOnce, false, region, blacklist)
+					visitNode(&sub[2], scopes, depth, captured, captureOnce, false, region, blacklist)
 					if scansDefinition {
-						facts := bindings[definedSym]
+						facts := bindings[definedKey]
 						facts.leafLambda = leaf
-						bindings[definedSym] = facts
+						bindings[definedKey] = facts
 						leafScan, leafScanRoot = previousLeafScan, previousLeafRoot
 					}
-					if depth == 0 {
-						if sym, ok := scmerSymbol(sub[1]); ok {
-							variableContent[sym] = sub[2]
-						}
+					if depth == 0 && scansDefinition {
+						variableContent[definedKey] = sub[2]
 					}
 				} else if subHeadOk && subHead == Symbol("lambda") {
 					captureOnce = captureOnce && lambdaOnce
@@ -2464,7 +2509,7 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 						params = stripped
 					}
 					if sym, ok := scmerSymbol(params); ok {
-						visitNode(sub[2], depth+1, true, captureOnce, false, region, append(append([]Symbol{}, blacklist...), sym))
+						visitNode(&sub[2], pushScope(scopes, false), depth+1, true, captureOnce, false, region, append(append([]Symbol{}, blacklist...), sym))
 					} else if list, ok := scmerSlice(params); ok {
 						blacklist2 := append([]Symbol{}, blacklist...)
 						for _, entry := range list {
@@ -2472,19 +2517,45 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 								blacklist2 = append(blacklist2, s)
 							}
 						}
-						visitNode(sub[2], depth+1, true, captureOnce, false, region, blacklist2)
+						visitNode(&sub[2], pushScope(scopes, false), depth+1, true, captureOnce, false, region, blacklist2)
 					}
 				} else if subHeadOk && (subHead == Symbol("begin") || subHead == Symbol("begin_mut")) {
 					start := 1
 					if subHead == Symbol("begin_mut") {
 						start = 2
 					}
+					owner := false
+					if len(scopes) > 0 {
+						owner = scopes[len(scopes)-1]
+					}
+					if subHead == Symbol("begin_mut") && (len(sub) < 2 || !sub[1].IsInt() || sub[1].Int() > 0) {
+						owner = false
+					}
+					childScopes := pushScope(scopes, owner)
 					for i := start; i < len(sub); i++ {
-						visitNode(sub[i], depth+1, captured, captureOnce, false, region, blacklist)
+						visitNode(&sub[i], childScopes, depth+1, captured, captureOnce, false, region, blacklist)
 					}
 				} else if subHeadOk && subHead == Symbol("!begin") {
 					for i := 1; i < len(sub); i++ {
-						visitNode(sub[i], depth, captured, captureOnce, false, region, blacklist)
+						visitNode(&sub[i], scopes, depth, captured, captureOnce, false, region, blacklist)
+					}
+				} else if len(scopes) > 0 && subHeadExpr.GetTag() == tagSpecialForm && subHead == Symbol("outer") && len(sub) == 3 {
+					visitNode(&sub[0], nil, depth+1, captured, captureOnce, false, region, blacklist)
+					selected := []bool{false}
+					if hops, valid := outerDepthLiteral(sub[1]); valid && hops < int64(len(scopes)) {
+						selected = scopes[:len(scopes)-int(hops)]
+					}
+					visitNode(&sub[2], selected, depth+1, captured, captureOnce, false, region, blacklist)
+				} else if len(scopes) > 0 && subHeadExpr.GetTag() == tagSpecialForm && (subHead == Symbol("match") || subHead == Symbol("match_mut")) {
+					visitNode(&sub[0], nil, depth+1, captured, captureOnce, false, region, blacklist)
+					visitNode(&sub[1], scopes, depth+1, captured, captureOnce, false, region, blacklist)
+					childScopes := pushScope(scopes, scopes[len(scopes)-1])
+					for i := 2; i+1 < len(sub); i += 2 {
+						visitNode(&sub[i], []bool{false}, depth+1, captured, captureOnce, false, region, blacklist)
+						visitNode(&sub[i+1], childScopes, depth+1, captured, captureOnce, false, region, blacklist)
+					}
+					if len(sub)%2 == 1 {
+						visitNode(&sub[len(sub)-1], scopes, depth+1, captured, captureOnce, false, region, blacklist)
 					}
 				} else if subHeadOk && subHead == Symbol("eval") {
 					if region != nil {
@@ -2492,17 +2563,17 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 					}
 					usedVariables[Symbol("eval")] = 1
 					for i := 2; i < len(sub); i++ {
-						visitNode(sub[i], depth+1, captured, captureOnce, false, region, blacklist)
+						visitNode(&sub[i], scopes, depth+1, captured, captureOnce, false, region, blacklist)
 					}
 				} else if subHeadOk && subHead == Symbol("if") {
 					i := 1
 					for i+1 < len(sub) {
-						visitNode(sub[i], depth+1, captured, captureOnce, false, region, blacklist)
+						visitNode(&sub[i], scopes, depth+1, captured, captureOnce, false, region, blacklist)
 						branchRegion := region
 						if branchRegion == nil {
 							branchRegion = &conditionalSinkRegion{target: &sub[i+1]}
 						}
-						visitNode(sub[i+1], depth+1, captured, captureOnce, false, branchRegion, blacklist)
+						visitNode(&sub[i+1], scopes, depth+1, captured, captureOnce, false, branchRegion, blacklist)
 						i += 2
 					}
 					if i < len(sub) {
@@ -2510,17 +2581,32 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 						if branchRegion == nil {
 							branchRegion = &conditionalSinkRegion{target: &sub[i]}
 						}
-						visitNode(sub[i], depth+1, captured, captureOnce, false, branchRegion, blacklist)
+						visitNode(&sub[i], scopes, depth+1, captured, captureOnce, false, branchRegion, blacklist)
 					}
 				} else {
 					// Also visit the head — it may be a variable used in call position (e.g., (accsess "key"))
-					visitNode(sub[0], depth+1, captured, captureOnce, false, region, blacklist)
+					visitNode(&sub[0], scopes, depth+1, captured, captureOnce, false, region, blacklist)
 					callType := optimizerCallType(sub, env, ome)
 					for i := 1; i < len(sub); i++ {
 						param := callType.Parameter(i-1, len(sub)-1)
 						argLambdaOnce := optimizerIsLambda(sub[i]) && param != nil && param.Kind == "func" && param.CallsOnce
-						visitNode(sub[i], depth+1, captured, captureOnce, argLambdaOnce, region, blacklist)
+						visitNode(&sub[i], scopes, depth+1, captured, captureOnce, argLambdaOnce, region, blacklist)
 					}
+				}
+				return
+			}
+			if x.IsNthLocalVar() && len(scopes) > 0 && scopes[len(scopes)-1] {
+				key := localBindingKey{slot: x.NthLocalVar(), numbered: true}
+				if facts, tracked := bindings[key]; tracked {
+					facts.useCount++
+					facts.numberedRead = target
+					facts.captured = facts.captured || captured
+					facts.repeatedCapture = facts.repeatedCapture || captured && !captureOnce
+					if !facts.used {
+						facts.firstUse = currentTopIdx
+						facts.used = true
+					}
+					bindings[key] = facts
 				}
 				return
 			}
@@ -2533,7 +2619,7 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 					}
 				}
 				if !isBlacklisted {
-					if facts, tracked := bindings[sym]; tracked {
+					if facts, tracked := bindings[localBindingKey{name: sym}]; tracked {
 						facts.useCount++
 						if !facts.sinkRegionSeen {
 							facts.sinkRegion = region
@@ -2552,7 +2638,7 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 							facts.firstUse = currentTopIdx
 							facts.used = true
 						}
-						bindings[sym] = facts
+						bindings[localBindingKey{name: sym}] = facts
 					}
 					if depth > 0 {
 						usedVariables[sym] = 100
@@ -2564,7 +2650,7 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 		}
 		for i := bodyStart; i < len(v); i++ {
 			currentTopIdx = i
-			visitNode(v[i], 0, false, true, false, nil, nil)
+			visitNode(&v[i], rootScopes, 0, false, true, false, nil, nil)
 		}
 		// A multi-use closure may still have one exclusive execution region: for
 		// example, both uses can live in the same arm of an outer if. Move its
@@ -2572,9 +2658,13 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 		// order preserves the original ordering when several bindings share a target.
 		if earliestDynamicSyntax < 0 {
 			for i := len(bindingOrder) - 1; i >= 0; i-- {
-				sym := bindingOrder[i]
-				facts := bindings[sym]
-				content, exists := variableContent[sym]
+				key := bindingOrder[i]
+				if key.numbered {
+					continue
+				}
+				sym := key.name
+				facts := bindings[key]
+				content, exists := variableContent[key]
 				if !exists || facts.count != 1 || facts.useCount < 2 || !facts.used ||
 					facts.firstUse <= facts.defineIdx || facts.sinkConflict || facts.sinkRegion == nil ||
 					facts.sinkRegion.target == nil || facts.sinkRegion.hasBinding || facts.repeatedCapture ||
@@ -2589,8 +2679,8 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 					original,
 				})
 				v[facts.defineIdx] = NewNil()
-				delete(variableContent, sym)
-				delete(bindings, sym)
+				delete(variableContent, key)
+				delete(bindings, key)
 				delete(usedVariables, sym)
 			}
 		}
@@ -2600,7 +2690,11 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 		for sym, owned := range ome.ownedLocalBindings {
 			ownedLocalBindings[sym] = owned
 		}
-		for sym, facts := range bindings {
+		for key, facts := range bindings {
+			if key.numbered {
+				continue
+			}
+			sym := key.name
 			delete(ownedLocalBindings, sym)
 			if earliestDynamicSyntax < 0 {
 				if facts.count == 1 && facts.used && facts.firstUse > facts.defineIdx &&
@@ -2623,14 +2717,34 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 			slotLimit = slotIndex + reserve
 			ome2.nextSlot = &slotIndex
 		}
-		for sym, content := range variableContent {
+		for key, content := range variableContent {
+			sym := key.name
+			if key.numbered {
+				facts := bindings[key]
+				if earliestDynamicSyntax < 0 && facts.count == 1 && facts.useCount == 1 && facts.used && facts.firstUse > facts.defineIdx && facts.captured && !facts.repeatedCapture && facts.leafLambda && facts.numberedRead != nil && canRelocateFromBegin(content, env, &ome2, bindings) {
+					replacement := content
+					if facts.numberedRead.IsSourceInfo() {
+						source := *facts.numberedRead.SourceInfo()
+						source.value = replacement
+						replacement = NewSourceInfo(source)
+					}
+					*facts.numberedRead = replacement
+					v[facts.defineIdx] = NewNil()
+					delete(variableContent, key)
+					delete(bindings, key)
+					if ome.specializationUsed != nil {
+						*ome.specializationUsed = true
+					}
+				}
+				continue
+			}
 			normalized := content
 			if stripped, ok := scmerStripSourceInfo(content); ok {
 				normalized = stripped
 			}
 			// Bring back old criterion: inline if used < 2 OR RHS is not a list
 			shouldReplace := usedVariables[sym] < 2 || !normalized.IsSlice()
-			if facts, tracked := bindings[sym]; tracked && facts.count == 1 && facts.useCount == 1 &&
+			if facts, tracked := bindings[localBindingKey{name: sym}]; tracked && facts.count == 1 && facts.useCount == 1 &&
 				facts.captured && !facts.repeatedCapture && facts.leafLambda {
 				shouldReplace = true
 				if ome.specializationUsed != nil {
@@ -2652,7 +2766,7 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 					shouldReplace = false
 				}
 				// Safeguard: if RHS references a symbol that is defined at top-level in this begin, do not inline
-				if _, ok := bindings[mustSymbol(normalized)]; ok {
+				if _, ok := bindings[localBindingKey{name: mustSymbol(normalized)}]; ok {
 					shouldReplace = false
 				}
 			}
@@ -2669,20 +2783,24 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 				shouldReplace = false
 			}
 			if shouldReplace {
-				delete(variableContent, sym)
+				delete(variableContent, key)
 				delete(usedVariables, sym)
-				delete(bindings, sym)
+				delete(bindings, key)
 				ome2.setBlacklist = append(ome2.setBlacklist, sym)
 				ome2.variableReplacement[sym] = optimizerReplacement{value: content}
 			}
 		}
 		var numberedLocals map[Symbol]Scmer
 		if earliestDynamicSyntax < 0 && ome2.nextSlot != nil {
-			for _, sym := range bindingOrder {
-				if _, retained := variableContent[sym]; !retained {
+			for _, key := range bindingOrder {
+				if key.numbered {
 					continue
 				}
-				facts := bindings[sym]
+				sym := key.name
+				if _, retained := variableContent[key]; !retained {
+					continue
+				}
+				facts := bindings[key]
 				if facts.count != 1 || (facts.used && facts.firstUse <= facts.defineIdx) || *ome2.nextSlot >= 256 {
 					continue
 				}
@@ -2693,7 +2811,7 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 				*ome2.nextSlot++
 				numberedLocals[sym] = slot
 				delete(usedVariables, sym)
-				delete(bindings, sym)
+				delete(bindings, key)
 			}
 		}
 		if len(usedVariables) == 0 && len(bindings) == 0 {
