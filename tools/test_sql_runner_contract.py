@@ -2157,6 +2157,22 @@ class SuiteIsolationContractTest(unittest.TestCase):
                 self.assertEqual(sql.call_args.kwargs["session_id"], expected)
                 self.assertEqual(scm.call_args.kwargs["headers"].get("X-Session-Id", ""), expected)
 
+    def test_cleanup_session_override_does_not_leak_to_later_steps(self) -> None:
+        runner = SQLTestRunner("http://localhost:1")
+        ok = SimpleNamespace(status_code=200, text="true", headers={})
+        with mock.patch.object(runner, "execute_sql", return_value=ok) as sql, \
+                mock.patch("run_sql_tests.requests.post", return_value=ok) as scm:
+            self.assertTrue(runner.run_cleanup([
+                {"sql": "ROLLBACK", "session_id": "other-writer"},
+                {"scm": '(session "key" nil)'},
+                {"scm": '(session "key" nil)', "session_id": ""},
+                {"sql": "ROLLBACK"},
+            ], "memcp-tests", session_id="case-writer"))
+        self.assertEqual([call.kwargs["session_id"] for call in sql.call_args_list],
+                         ["other-writer", "case-writer"])
+        self.assertEqual([call.kwargs["headers"].get("X-Session-Id") for call in scm.call_args_list],
+                         ["case-writer", None])
+
     def test_cleanup_keeps_sql_and_scm_session_bindings(self) -> None:
         runner = SQLTestRunner("http://localhost:1")
         ok = SimpleNamespace(status_code=200, text="true", headers={})
