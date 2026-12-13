@@ -360,6 +360,14 @@ func jitCompileExprBodyToExec(proc *Proc, body Scmer, numVars int, buf *execBuf,
 		// function context is still valid here, before any body instruction.
 		ctx.EmitStoreRegMem(jitScmerClosureABI.Context, ctx.FrameReg, ctx.RuntimeEnvProcOff)
 		ctx.EmitMovRegMem(RegR11, jitScmerClosureABI.Context, int32(unsafe.Offsetof(Proc{}.En)))
+		// NewProc keeps nil En; compilation has always interpreted it as Globalenv.
+		// Normalize at this shared invocation-root owner for every Env consumer.
+		hasEnvironment := ctx.ReserveLabel()
+		ctx.EmitCmpRegImm32(RegR11, 0)
+		ctx.EmitJcc(CcNE, hasEnvironment)
+		ctx.TrackPointer(unsafe.Pointer(&Globalenv))
+		ctx.EmitMovRegImm64(RegR11, uint64(uintptr(unsafe.Pointer(&Globalenv))))
+		ctx.MarkLabel(hasEnvironment)
 		ctx.EmitStoreRegMem(RegR11, ctx.FrameReg, ctx.RuntimeEnvOff)
 	}
 	ctx.EmitJmp(frameBodyLabel)

@@ -517,3 +517,48 @@ func TestJITWithSessionMetadataThunkUsesActualInvocationEnvironment(t *testing.T
 		t.Fatalf("metadata thunks observed the wrong contexts: %s", String(NewSlice(observed)))
 	}
 }
+
+func TestJITNilInvocationEnvironmentUsesGlobalRuntimeSymbolOwner(t *testing.T) {
+	if !jitEnabled {
+		t.Skip("requires GOEXPERIMENT=jit")
+	}
+	for _, call := range []bool{false, true} {
+		name := Symbol(t.Name() + map[bool]string{false: "_value", true: "_call"}[call])
+		previous, existed := Globalenv.Vars[name]
+		delete(Globalenv.Vars, name)
+		func() {
+			defer func() {
+				if existed {
+					Globalenv.Vars[name] = previous
+				} else {
+					delete(Globalenv.Vars, name)
+				}
+			}()
+			body := NewSymbol(string(name))
+			if call {
+				body = NewSlice([]Scmer{body, NewInt(8)})
+			}
+			// Keep the raw unoptimized body and nil En. Install the name only
+			// after compilation so the actual runtime-symbol owner is exercised.
+			original := NewProcStruct(Proc{Params: NewSlice(nil), Body: body, En: nil})
+			if original.Proc().En != nil {
+				t.Fatal("fixture normalized En before compilation")
+			}
+			compiled := CompileJIT(original, true)
+			if compiled.Proc() == nil || compiled.Proc().nativeCode() == 0 {
+				t.Fatal("nil-En raw procedure did not compile to native code")
+			}
+			want := NewInt(42)
+			if call {
+				Globalenv.Vars[name] = NewFunc(func(args ...Scmer) Scmer { return NewInt(int64(ToInt(args[0]) + 1)) })
+				want = NewInt(9)
+			} else {
+				Globalenv.Vars[name] = want
+			}
+			runtime.GC()
+			if got := Apply(compiled); !Equal(got, want) {
+				t.Fatalf("nil-En runtime binding returned %s, want %s", String(got), String(want))
+			}
+		}()
+	}
+}

@@ -1,0 +1,127 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Each shared compiler call occurrence retains its lexical frame
+  isolated: true
+test_cases:
+- name: Shared call nodes preserve outer callable and value bindings in both occurrences
+  scm: |
+    (begin
+      (define cow_shared_call (list (symbol "callback") 7))
+      (define cow_inner (list (symbol "lambda") (list (symbol "unrelated")) cow_shared_call))
+      (define cow_code (list (symbol "lambda") (list (symbol "callback"))
+        (list list cow_shared_call cow_inner)))
+      (define cow_result ((eval (optimize cow_code)) (lambda (item) "outer-value")))
+      (define cow_shared_value (list + (symbol "value") 1))
+      (define cow_value_inner (list (symbol "lambda") (list (symbol "unrelated")) cow_shared_value))
+      (define cow_value_code (list (symbol "lambda") (list (symbol "value"))
+        (list list cow_shared_value cow_value_inner)))
+      (define cow_value_result ((eval (optimize cow_value_code)) 7))
+      (list (car cow_result) ((cadr cow_result) false)
+        (car cow_value_result) ((cadr cow_value_result) false)))
+  expect:
+    result: ["outer-value", "outer-value", 8, 8]
+- name: Unoptimized shared syntax preserves both complete local values
+  scm: "(begin\n (define make_call (lambda () (list (symbol \"list\")\n  (list (symbol\
+    \ \"+\") (symbol \"x\") 1)\n  (list (symbol \"+\") (symbol \"x\") 1))))\n (define\
+    \ make_proc (lambda (body) (list (symbol \"lambda\") (list (symbol \"x\"))\n \
+    \ (list (symbol \"begin\") body))))\n (define shared (make_call))\n (define expression\
+    \ (list (symbol \"list\")\n  (list (make_proc shared) 4)\n  (list (make_proc shared)\
+    \ 9)))\n (eval expression))"
+  expect:
+    result:
+    - - 5
+      - 5
+    - - 10
+      - 10
+- name: Optimized shared syntax preserves both complete local values
+  scm: "(begin\n (define make_call (lambda () (list (symbol \"list\")\n  (list (symbol\
+    \ \"+\") (symbol \"x\") 1)\n  (list (symbol \"+\") (symbol \"x\") 1))))\n (define\
+    \ make_proc (lambda (body) (list (symbol \"lambda\") (list (symbol \"x\"))\n \
+    \ (list (symbol \"begin\") body))))\n (define shared (make_call))\n (define expression\
+    \ (list (symbol \"list\")\n  (list (make_proc shared) 4)\n  (list (make_proc shared)\
+    \ 9)))\n (eval (optimize expression)))"
+  expect:
+    result:
+    - - 5
+      - 5
+    - - 10
+      - 10
+- name: Optimized distinct syntax preserves both complete local values
+  scm: "(begin\n (define make_call (lambda () (list (symbol \"list\")\n  (list (symbol\
+    \ \"+\") (symbol \"x\") 1)\n  (list (symbol \"+\") (symbol \"x\") 1))))\n (define\
+    \ make_proc (lambda (body) (list (symbol \"lambda\") (list (symbol \"x\"))\n \
+    \ (list (symbol \"begin\") body))))\n (define shared (make_call))\n (define expression\
+    \ (list (symbol \"list\")\n  (list (make_proc shared) 4)\n  (list (make_proc (make_call))\
+    \ 9)))\n (eval (optimize expression)))"
+  expect:
+    result:
+    - - 5
+      - 5
+    - - 10
+      - 10
+- name: Unoptimized shared conditional preserves different helper bodies
+  scm: "(begin\n (define make_branch (lambda () (list (symbol \"if\") true\n  (list\
+    \ (symbol \"list\") (list (symbol \"h\")) (list (symbol \"h\"))) nil)))\n (define\
+    \ make_proc (lambda (branch increment) (list (symbol \"lambda\") (list (symbol\
+    \ \"x\"))\n  (list (symbol \"begin\")\n   (list (symbol \"define\") (symbol \"\
+    h\") (list (symbol \"lambda\") (list)\n    (list (symbol \"+\") (symbol \"x\"\
+    ) increment))) branch))))\n (define shared (make_branch))\n (define expression\
+    \ (list (symbol \"list\")\n  (list (make_proc shared 1) 4)\n  (list (make_proc\
+    \ shared 2) 9)))\n (eval expression))"
+  expect:
+    result:
+    - - 5
+      - 5
+    - - 11
+      - 11
+- name: Optimized shared conditional preserves different helper bodies
+  scm: "(begin\n (define make_branch (lambda () (list (symbol \"if\") true\n  (list\
+    \ (symbol \"list\") (list (symbol \"h\")) (list (symbol \"h\"))) nil)))\n (define\
+    \ make_proc (lambda (branch increment) (list (symbol \"lambda\") (list (symbol\
+    \ \"x\"))\n  (list (symbol \"begin\")\n   (list (symbol \"define\") (symbol \"\
+    h\") (list (symbol \"lambda\") (list)\n    (list (symbol \"+\") (symbol \"x\"\
+    ) increment))) branch))))\n (define shared (make_branch))\n (define expression\
+    \ (list (symbol \"list\")\n  (list (make_proc shared 1) 4)\n  (list (make_proc\
+    \ shared 2) 9)))\n (eval (optimize expression)))"
+  expect:
+    result:
+    - - 5
+      - 5
+    - - 11
+      - 11
+- name: Optimized distinct conditional preserves different helper bodies
+  scm: "(begin\n (define make_branch (lambda () (list (symbol \"if\") true\n  (list\
+    \ (symbol \"list\") (list (symbol \"h\")) (list (symbol \"h\"))) nil)))\n (define\
+    \ make_proc (lambda (branch increment) (list (symbol \"lambda\") (list (symbol\
+    \ \"x\"))\n  (list (symbol \"begin\")\n   (list (symbol \"define\") (symbol \"\
+    h\") (list (symbol \"lambda\") (list)\n    (list (symbol \"+\") (symbol \"x\"\
+    ) increment))) branch))))\n (define shared (make_branch))\n (define expression\
+    \ (list (symbol \"list\")\n  (list (make_proc shared 1) 4)\n  (list (make_proc\
+    \ (make_branch) 2) 9)))\n (eval (optimize expression)))"
+  expect:
+    result:
+    - - 5
+      - 5
+    - - 11
+      - 11
+- name: Conditional sinking preserves dependent helpers and the skipped arm
+  scm: (begin (define dependent_sink (eval (optimize (list (symbol "lambda") (list
+    (symbol "x") (symbol "enabled")) (list (symbol "begin") (list (symbol "define")
+    (symbol "h") (list (symbol "lambda") (list) (list (symbol "+") (symbol "x") 1)))
+    (list (symbol "define") (symbol "g") (list (symbol "lambda") (list) (list (symbol
+    "+") (list (symbol "h")) 1))) (list (symbol "if") (symbol "enabled") (list (symbol
+    "list") (list (symbol "h")) (list (symbol "g")) (list (symbol "h")) (list (symbol
+    "g"))) "disabled")))))) (list (dependent_sink 4 true) (dependent_sink 9 false)
+    (dependent_sink 9 true)))
+  expect:
+    result:
+    - - 5
+      - 6
+      - 5
+      - 6
+    - disabled
+    - - 10
+      - 11
+      - 10
+      - 11

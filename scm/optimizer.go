@@ -1803,8 +1803,9 @@ func OptimizeEx(val Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (Sc
 			if ti.Const() {
 				return result, ti
 			}
-			siPtr.value = result
-			return val, ti.WithoutTransfer()
+			owned := *siPtr
+			owned.value = result
+			return NewSourceInfo(owned), ti.WithoutTransfer()
 		}
 		if SettingsHaveGoodBacktraces {
 			result, ti := OptimizeEx(siPtr.value, env, ome, useResult)
@@ -1985,18 +1986,19 @@ type localBindingKey struct {
 }
 
 type localBindingFacts struct {
-	numberedRead    *Scmer
-	defineIdx       int
-	firstUse        int
-	count           int
-	useCount        int
-	used            bool
-	captured        bool
-	repeatedCapture bool
-	leafLambda      bool
-	sinkRegion      *conditionalSinkRegion
-	sinkRegionSeen  bool
-	sinkConflict    bool
+	numberedRead     *Scmer
+	numberedReadPath []int
+	defineIdx        int
+	firstUse         int
+	count            int
+	useCount         int
+	used             bool
+	captured         bool
+	repeatedCapture  bool
+	leafLambda       bool
+	sinkRegion       *conditionalSinkRegion
+	sinkRegionSeen   bool
+	sinkConflict     bool
 }
 
 // conditionalSinkRegion represents the first exclusive branch below a begin
@@ -2004,6 +2006,8 @@ type localBindingFacts struct {
 // tracking O(1) per use instead of repeatedly comparing ancestor paths.
 type conditionalSinkRegion struct {
 	target     *Scmer
+	path       []int
+	ownership  *optimizerSyntaxRewrite
 	hasBinding bool
 }
 
@@ -2349,11 +2353,16 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 	if len(v) == 0 {
 		return NewSlice(v), tiZero
 	}
+	// Generated syntax can share a call node between lexical scopes. Each
+	// occurrence owns its scope-dependent head and argument replacements;
+	// rewriting the shared slice would expose this frame's numbered locals
+	// to another occurrence. Copy once in this existing traversal before any
+	// hook or default optimization mutates the call's elements.
+	owned := make([]Scmer, len(v))
+	copy(owned, v)
+	v = owned
 	if callable, ok := resolveSpecialFormSymbol(v[0], env); ok {
-		resolved := make([]Scmer, len(v))
-		copy(resolved, v)
-		resolved[0] = callable
-		v = resolved
+		v[0] = callable
 	}
 	headSym, headOk := scmerSymbol(v[0])
 
@@ -2445,10 +2454,19 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 			rootScopes = []bool{true}
 		}
 		var visitNode func(target *Scmer, scopes []bool, depth int, captured bool, captureOnce bool, lambdaOnce bool, region *conditionalSinkRegion, blacklist []Symbol)
+		var syntaxPath []int
+		visitChild := func(target *Scmer, index int, scopes []bool, depth int, captured bool, captureOnce bool, lambdaOnce bool, region *conditionalSinkRegion, blacklist []Symbol) {
+			syntaxPath = append(syntaxPath, index)
+			visitNode(target, scopes, depth, captured, captureOnce, lambdaOnce, region, blacklist)
+			syntaxPath = syntaxPath[:len(syntaxPath)-1]
+		}
 		visitNode = func(target *Scmer, scopes []bool, depth int, captured bool, captureOnce bool, lambdaOnce bool, region *conditionalSinkRegion, blacklist []Symbol) {
+			occurrencePath := syntaxPath
 			x := *target
 			if stripped, ok := scmerStripSourceInfo(x); ok {
 				x = stripped
+				syntaxPath = append(syntaxPath, -1)
+				defer func() { syntaxPath = syntaxPath[:len(syntaxPath)-1] }()
 			}
 			if sub, ok := scmerSlice(x); ok && len(sub) > 0 {
 				subHeadExpr := sub[0]
@@ -2492,7 +2510,7 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 					if scansDefinition {
 						leafScan, leafScanRoot = &leaf, true
 					}
-					visitNode(&sub[2], scopes, depth, captured, captureOnce, false, region, blacklist)
+					visitChild(&sub[2], 2, scopes, depth, captured, captureOnce, false, region, blacklist)
 					if scansDefinition {
 						facts := bindings[definedKey]
 						facts.leafLambda = leaf
@@ -2509,7 +2527,7 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 						params = stripped
 					}
 					if sym, ok := scmerSymbol(params); ok {
-						visitNode(&sub[2], pushScope(scopes, false), depth+1, true, captureOnce, false, region, append(append([]Symbol{}, blacklist...), sym))
+						visitChild(&sub[2], 2, pushScope(scopes, false), depth+1, true, captureOnce, false, region, append(append([]Symbol{}, blacklist...), sym))
 					} else if list, ok := scmerSlice(params); ok {
 						blacklist2 := append([]Symbol{}, blacklist...)
 						for _, entry := range list {
@@ -2517,7 +2535,7 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 								blacklist2 = append(blacklist2, s)
 							}
 						}
-						visitNode(&sub[2], pushScope(scopes, false), depth+1, true, captureOnce, false, region, blacklist2)
+						visitChild(&sub[2], 2, pushScope(scopes, false), depth+1, true, captureOnce, false, region, blacklist2)
 					}
 				} else if subHeadOk && (subHead == Symbol("begin") || subHead == Symbol("begin_mut")) {
 					start := 1
@@ -2533,29 +2551,29 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 					}
 					childScopes := pushScope(scopes, owner)
 					for i := start; i < len(sub); i++ {
-						visitNode(&sub[i], childScopes, depth+1, captured, captureOnce, false, region, blacklist)
+						visitChild(&sub[i], i, childScopes, depth+1, captured, captureOnce, false, region, blacklist)
 					}
 				} else if subHeadOk && subHead == Symbol("!begin") {
 					for i := 1; i < len(sub); i++ {
-						visitNode(&sub[i], scopes, depth, captured, captureOnce, false, region, blacklist)
+						visitChild(&sub[i], i, scopes, depth, captured, captureOnce, false, region, blacklist)
 					}
 				} else if len(scopes) > 0 && subHeadExpr.GetTag() == tagSpecialForm && subHead == Symbol("outer") && len(sub) == 3 {
-					visitNode(&sub[0], nil, depth+1, captured, captureOnce, false, region, blacklist)
+					visitChild(&sub[0], 0, nil, depth+1, captured, captureOnce, false, region, blacklist)
 					selected := []bool{false}
 					if hops, valid := outerDepthLiteral(sub[1]); valid && hops < int64(len(scopes)) {
 						selected = scopes[:len(scopes)-int(hops)]
 					}
-					visitNode(&sub[2], selected, depth+1, captured, captureOnce, false, region, blacklist)
+					visitChild(&sub[2], 2, selected, depth+1, captured, captureOnce, false, region, blacklist)
 				} else if len(scopes) > 0 && subHeadExpr.GetTag() == tagSpecialForm && (subHead == Symbol("match") || subHead == Symbol("match_mut")) {
-					visitNode(&sub[0], nil, depth+1, captured, captureOnce, false, region, blacklist)
-					visitNode(&sub[1], scopes, depth+1, captured, captureOnce, false, region, blacklist)
+					visitChild(&sub[0], 0, nil, depth+1, captured, captureOnce, false, region, blacklist)
+					visitChild(&sub[1], 1, scopes, depth+1, captured, captureOnce, false, region, blacklist)
 					childScopes := pushScope(scopes, scopes[len(scopes)-1])
 					for i := 2; i+1 < len(sub); i += 2 {
-						visitNode(&sub[i], []bool{false}, depth+1, captured, captureOnce, false, region, blacklist)
-						visitNode(&sub[i+1], childScopes, depth+1, captured, captureOnce, false, region, blacklist)
+						visitChild(&sub[i], i, []bool{false}, depth+1, captured, captureOnce, false, region, blacklist)
+						visitChild(&sub[i+1], i+1, childScopes, depth+1, captured, captureOnce, false, region, blacklist)
 					}
 					if len(sub)%2 == 1 {
-						visitNode(&sub[len(sub)-1], scopes, depth+1, captured, captureOnce, false, region, blacklist)
+						visitChild(&sub[len(sub)-1], len(sub)-1, scopes, depth+1, captured, captureOnce, false, region, blacklist)
 					}
 				} else if subHeadOk && subHead == Symbol("eval") {
 					if region != nil {
@@ -2563,34 +2581,34 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 					}
 					usedVariables[Symbol("eval")] = 1
 					for i := 2; i < len(sub); i++ {
-						visitNode(&sub[i], scopes, depth+1, captured, captureOnce, false, region, blacklist)
+						visitChild(&sub[i], i, scopes, depth+1, captured, captureOnce, false, region, blacklist)
 					}
 				} else if subHeadOk && subHead == Symbol("if") {
 					i := 1
 					for i+1 < len(sub) {
-						visitNode(&sub[i], scopes, depth+1, captured, captureOnce, false, region, blacklist)
+						visitChild(&sub[i], i, scopes, depth+1, captured, captureOnce, false, region, blacklist)
 						branchRegion := region
 						if branchRegion == nil {
-							branchRegion = &conditionalSinkRegion{target: &sub[i+1]}
+							branchRegion = &conditionalSinkRegion{path: append(append([]int(nil), syntaxPath...), i+1)}
 						}
-						visitNode(&sub[i+1], scopes, depth+1, captured, captureOnce, false, branchRegion, blacklist)
+						visitChild(&sub[i+1], i+1, scopes, depth+1, captured, captureOnce, false, branchRegion, blacklist)
 						i += 2
 					}
 					if i < len(sub) {
 						branchRegion := region
 						if branchRegion == nil {
-							branchRegion = &conditionalSinkRegion{target: &sub[i]}
+							branchRegion = &conditionalSinkRegion{path: append(append([]int(nil), syntaxPath...), i)}
 						}
-						visitNode(&sub[i], scopes, depth+1, captured, captureOnce, false, branchRegion, blacklist)
+						visitChild(&sub[i], i, scopes, depth+1, captured, captureOnce, false, branchRegion, blacklist)
 					}
 				} else {
 					// Also visit the head — it may be a variable used in call position (e.g., (accsess "key"))
-					visitNode(&sub[0], scopes, depth+1, captured, captureOnce, false, region, blacklist)
+					visitChild(&sub[0], 0, scopes, depth+1, captured, captureOnce, false, region, blacklist)
 					callType := optimizerCallType(sub, env, ome)
 					for i := 1; i < len(sub); i++ {
 						param := callType.Parameter(i-1, len(sub)-1)
 						argLambdaOnce := optimizerIsLambda(sub[i]) && param != nil && param.Kind == "func" && param.CallsOnce
-						visitNode(&sub[i], scopes, depth+1, captured, captureOnce, argLambdaOnce, region, blacklist)
+						visitChild(&sub[i], i, scopes, depth+1, captured, captureOnce, argLambdaOnce, region, blacklist)
 					}
 				}
 				return
@@ -2600,6 +2618,11 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 				if facts, tracked := bindings[key]; tracked {
 					facts.useCount++
 					facts.numberedRead = target
+					if facts.useCount == 1 {
+						facts.numberedReadPath = append([]int(nil), occurrencePath...)
+					} else {
+						facts.numberedReadPath = nil
+					}
 					facts.captured = facts.captured || captured
 					facts.repeatedCapture = facts.repeatedCapture || captured && !captureOnce
 					if !facts.used {
@@ -2650,7 +2673,49 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 		}
 		for i := bodyStart; i < len(v); i++ {
 			currentTopIdx = i
-			visitNode(&v[i], rootScopes, 0, false, true, false, nil, nil)
+			visitChild(&v[i], i, rootScopes, 0, false, true, false, nil, nil)
+		}
+		// Analysis above is read-only. Own the possible write paths together so
+		// moving a helper below cannot detach another binding's writable read.
+		var sinkOwnership optimizerSyntaxRewrite
+		var numberedOwners map[localBindingKey]*optimizerSyntaxRewrite
+		if earliestDynamicSyntax < 0 {
+			for key, facts := range bindings {
+				if key.numbered {
+					if facts.count == 1 && facts.useCount == 1 && facts.used && facts.firstUse > facts.defineIdx && facts.captured && !facts.repeatedCapture && facts.leafLambda && facts.numberedRead != nil {
+						if numberedOwners == nil {
+							numberedOwners = make(map[localBindingKey]*optimizerSyntaxRewrite)
+						}
+						numberedOwners[key] = sinkOwnership.recordWritable(facts.numberedReadPath)
+					}
+					continue
+				}
+				_, exists := variableContent[key]
+				if exists && facts.count == 1 && facts.useCount >= 2 && facts.used && facts.firstUse > facts.defineIdx && !facts.sinkConflict && facts.sinkRegion != nil && !facts.sinkRegion.hasBinding && !facts.repeatedCapture && optimizerIsLambda(variableContent[key]) {
+					facts.sinkRegion.ownership = sinkOwnership.recordWritable(facts.sinkRegion.path)
+				}
+			}
+		}
+		if len(sinkOwnership.children) > 0 {
+			v = sinkOwnership.apply(NewSlice(v)).Slice()
+			for key, facts := range bindings {
+				if owner := numberedOwners[key]; owner != nil {
+					facts.numberedRead = owner.location
+					bindings[key] = facts
+				}
+				if facts.sinkRegion != nil && facts.sinkRegion.ownership != nil {
+					facts.sinkRegion.target = facts.sinkRegion.ownership.location
+				}
+				// The root definition shape is unchanged by path ownership. Refresh
+				// only metadata aliases, so a moved helper retains its owned children.
+				if _, exists := variableContent[key]; exists {
+					expression := v[facts.defineIdx]
+					if stripped, ok := scmerStripSourceInfo(expression); ok {
+						expression = stripped
+					}
+					variableContent[key] = expression.Slice()[2]
+				}
+			}
 		}
 		// A multi-use closure may still have one exclusive execution region: for
 		// example, both uses can live in the same arm of an outer if. Move its

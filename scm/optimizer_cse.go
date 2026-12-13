@@ -27,7 +27,9 @@ type foldableCSEInfo struct {
 
 type foldableCSECandidate struct {
 	expression Scmer
-	first      *Scmer
+	firstPath  []int
+	locations  [][]int
+	definition *optimizerSyntaxRewrite
 	firstTop   int
 	symbol     Symbol
 	shared     bool
@@ -39,6 +41,7 @@ type foldableCSEScanner struct {
 	generations map[Symbol]uint64
 	shadowed    map[Symbol]bool
 	nextSymbol  uint64
+	path        []int
 }
 
 func foldableCSETypeIsImmutable(td *TypeDescriptor) bool {
@@ -69,17 +72,124 @@ func (scanner *foldableCSEScanner) replacementSymbol() Symbol {
 	return Symbol("\x00foldable_cse_" + strconv.FormatUint(scanner.nextSymbol, 10))
 }
 
-func (scanner *foldableCSEScanner) share(location *Scmer, expression Scmer, hash uint64, top int, guaranteed bool) {
+// optimizerSyntaxRewrite owns edits by their occurrence path, not by a shared
+// slice address. CSE and conditional sinking discover through their existing
+// walks, then copy only changed ancestors. Index -1 addresses SourceInfo.value.
+// Inert and unchanged syntax stays shared; this is not another analysis pass.
+type optimizerSyntaxRewrite struct {
+	replacement Scmer
+	replace     bool
+	children    map[int]*optimizerSyntaxRewrite
+	writable    bool
+	location    *Scmer
+}
+
+// Keep legacy SourceInfo boxes in the representation the existing consumer used.
+func optimizerSyntaxSource(value Scmer) (SourceInfo, bool) {
+	if value.IsSourceInfo() {
+		return *value.SourceInfo(), true
+	}
+	if value.GetTag() == tagAny {
+		if source, ok := value.Any().(SourceInfo); ok {
+			return source, true
+		}
+	}
+	return SourceInfo{}, false
+}
+
+func (rewrite *optimizerSyntaxRewrite) record(path []int) *optimizerSyntaxRewrite {
+	current := rewrite
+	for _, index := range path {
+		if current.children == nil {
+			current.children = make(map[int]*optimizerSyntaxRewrite)
+		}
+		child := current.children[index]
+		if child == nil {
+			child = &optimizerSyntaxRewrite{}
+			current.children[index] = child
+		}
+		current = child
+	}
+	return current
+}
+
+// A writable occurrence is a containing slice element, including any source
+// wrapper on that element. SourceInfo.value itself is not a storage location:
+// legacy boxed SourceInfo is a value copy, not an addressable interface field.
+func (rewrite *optimizerSyntaxRewrite) recordWritable(path []int) *optimizerSyntaxRewrite {
+	if len(path) == 0 || path[len(path)-1] < 0 {
+		panic("optimizer writable occurrence must name a child element")
+	}
+	location := rewrite.record(path)
+	location.writable = true
+	return location
+}
+
+func (rewrite *optimizerSyntaxRewrite) apply(value Scmer) Scmer {
+	rewrite.applyTo(&value)
+	return value
+}
+
+func (rewrite *optimizerSyntaxRewrite) applyTo(location *Scmer) {
+	if rewrite.replace {
+		*location = rewrite.replacement
+	} else {
+		rewrite.applyChildrenTo(location)
+	}
+	if rewrite.writable {
+		rewrite.location = location
+	}
+}
+
+func (rewrite *optimizerSyntaxRewrite) applyChildren(value Scmer) Scmer {
+	rewrite.applyChildrenTo(&value)
+	return value
+}
+
+func (rewrite *optimizerSyntaxRewrite) applyChildrenTo(location *Scmer) {
+	if len(rewrite.children) == 0 {
+		return
+	}
+	value := *location
+	if source, ok := optimizerSyntaxSource(value); ok {
+		child := rewrite.children[-1]
+		if child == nil || len(rewrite.children) != 1 || child.writable {
+			panic("optimizer source occurrence path changed")
+		}
+		if value.IsSourceInfo() {
+			owned := NewSourceInfo(source)
+			child.applyTo(&owned.SourceInfo().value)
+			*location = owned
+		} else {
+			child.applyTo(&source.value)
+			*location = NewAny(source)
+		}
+		return
+	}
+	if !value.IsSlice() {
+		panic("optimizer call occurrence path changed")
+	}
+	owned := append([]Scmer(nil), value.Slice()...)
+	for index, child := range rewrite.children {
+		if index < 0 || index >= len(owned) {
+			panic("optimizer child occurrence path changed")
+		}
+		child.applyTo(&owned[index])
+	}
+	*location = NewSlice(owned)
+}
+
+func (scanner *foldableCSEScanner) share(expression Scmer, hash uint64, top int, guaranteed bool) {
 	for _, candidate := range scanner.byHash[hash] {
 		if !astStructuralEqual(candidate.expression, expression) {
 			continue
 		}
 		if !candidate.shared {
 			candidate.symbol = scanner.replacementSymbol()
-			*candidate.first = NewSymbol(string(candidate.symbol))
+			candidate.locations = append(candidate.locations, candidate.firstPath)
 			candidate.shared = true
 		}
-		*location = NewSymbol(string(candidate.symbol))
+		candidate.locations = append(candidate.locations, append([]int(nil), scanner.path...))
 		return
 	}
 	if !guaranteed {
@@ -87,17 +197,23 @@ func (scanner *foldableCSEScanner) share(location *Scmer, expression Scmer, hash
 	}
 	candidate := &foldableCSECandidate{
 		expression: expression,
-		first:      location,
+		firstPath:  append([]int(nil), scanner.path...),
 		firstTop:   top,
 	}
 	scanner.byHash[hash] = append(scanner.byHash[hash], candidate)
 	scanner.candidates = append(scanner.candidates, candidate)
 }
 
-func (scanner *foldableCSEScanner) walk(location *Scmer, top int, guaranteed bool) foldableCSEInfo {
-	value := *location
+func (scanner *foldableCSEScanner) walkChild(value Scmer, index, top int, guaranteed bool) foldableCSEInfo {
+	scanner.path = append(scanner.path, index)
+	info := scanner.walk(value, top, guaranteed)
+	scanner.path = scanner.path[:len(scanner.path)-1]
+	return info
+}
+
+func (scanner *foldableCSEScanner) walk(value Scmer, top int, guaranteed bool) foldableCSEInfo {
 	if value.IsSourceInfo() {
-		return scanner.walk(&value.SourceInfo().value, top, guaranteed)
+		return scanner.walkChild(value.SourceInfo().value, -1, top, guaranteed)
 	}
 	if !value.IsSlice() {
 		switch value.GetTag() {
@@ -121,26 +237,26 @@ func (scanner *foldableCSEScanner) walk(location *Scmer, top int, guaranteed boo
 			return foldableCSEInfo{}
 		case "define", "set", "setN":
 			if len(items) >= 3 {
-				scanner.walk(&items[2], top, guaranteed)
+				scanner.walkChild(items[2], 2, top, guaranteed)
 			}
 			return foldableCSEInfo{}
 		case "match", "match_mut":
 			if len(items) >= 2 {
-				scanner.walk(&items[1], top, guaranteed)
+				scanner.walkChild(items[1], 1, top, guaranteed)
 			}
 			for i := 3; i < len(items); i += 2 {
-				scanner.walk(&items[i], top, false)
+				scanner.walkChild(items[i], i, top, false)
 			}
 			if len(items)%2 == 1 {
-				scanner.walk(&items[len(items)-1], top, false)
+				scanner.walkChild(items[len(items)-1], len(items)-1, top, false)
 			}
 			return foldableCSEInfo{}
 		case "if", "and", "or", "coalesce", "coalesceNil":
 			if len(items) >= 2 {
-				scanner.walk(&items[1], top, guaranteed)
+				scanner.walkChild(items[1], 1, top, guaranteed)
 			}
 			for i := 2; i < len(items); i++ {
-				scanner.walk(&items[i], top, false)
+				scanner.walkChild(items[i], i, top, false)
 			}
 			return foldableCSEInfo{}
 		}
@@ -161,7 +277,7 @@ func (scanner *foldableCSEScanner) walk(location *Scmer, top int, guaranteed boo
 		// A nested candidate in a later argument cannot be lifted in front of
 		// arguments that Scheme evaluates before it. The complete outer call may
 		// still become a candidate at its own location below.
-		info := scanner.walk(&items[i], top, guaranteed && i == 1)
+		info := scanner.walkChild(items[i], i, top, guaranteed && i == 1)
 		hash = combineStructuralHash(hash, info.hash)
 		parameterIndex := i - 1
 		if parameterIndex >= len(declaration.Type.Params) {
@@ -174,15 +290,15 @@ func (scanner *foldableCSEScanner) walk(location *Scmer, top int, guaranteed boo
 		stable = stable && info.stable && foldableCSETypeIsImmutable(parameter)
 	}
 	if stable && foldableCSETypeIsImmutable(declaration.Type.Return) {
-		scanner.share(location, value, hash, top, guaranteed)
+		scanner.share(value, hash, top, guaranteed)
 		return foldableCSEInfo{hash: hash, stable: true}
 	}
 	return foldableCSEInfo{}
 }
 
 // optimizeBeginFoldableCSE shares deterministic immutable calls within one
-// lexical begin. Discovery, dependency hashing and rewriting happen in the
-// same tree walk; structural comparisons are limited to equal hash buckets.
+// lexical begin. The existing discovery walk is read-only. Replacements copy
+// only their occurrence paths; structural comparisons remain hash-bucketed.
 func optimizeBeginFoldableCSE(body []Scmer, bodyStart int, ome *optimizerMetainfo) ([]Scmer, int) {
 	scanner := foldableCSEScanner{
 		byHash:      make(map[uint64][]*foldableCSECandidate),
@@ -196,7 +312,8 @@ func optimizeBeginFoldableCSE(body []Scmer, bodyStart int, ome *optimizerMetainf
 		scanner.shadowed[symbol] = true
 	}
 	for top := bodyStart; top < len(body); top++ {
-		scanner.walk(&body[top], top, true)
+		scanner.path = append(scanner.path[:0], top)
+		scanner.walk(body[top], top, true)
 		expression := body[top]
 		if stripped, ok := scmerStripSourceInfo(expression); ok {
 			expression = stripped
@@ -209,6 +326,19 @@ func optimizeBeginFoldableCSE(body []Scmer, bodyStart int, ome *optimizerMetainf
 		}
 	}
 
+	var rewrites optimizerSyntaxRewrite
+	for _, candidate := range scanner.candidates {
+		if !candidate.shared {
+			continue
+		}
+		for index, path := range candidate.locations {
+			target := rewrites.record(path)
+			target.replacement, target.replace = NewSymbol(string(candidate.symbol)), true
+			if index == 0 {
+				candidate.definition = target
+			}
+		}
+	}
 	insertions := make(map[int][]Scmer)
 	count := 0
 	for _, candidate := range scanner.candidates {
@@ -218,7 +348,7 @@ func optimizeBeginFoldableCSE(body []Scmer, bodyStart int, ome *optimizerMetainf
 		definition := NewSlice([]Scmer{
 			NewSymbol("define"),
 			NewSymbol(string(candidate.symbol)),
-			candidate.expression,
+			candidate.definition.applyChildren(candidate.expression),
 		})
 		insertions[candidate.firstTop] = append(insertions[candidate.firstTop], definition)
 		count++
@@ -230,7 +360,11 @@ func optimizeBeginFoldableCSE(body []Scmer, bodyStart int, ome *optimizerMetainf
 	rewritten = append(rewritten, body[:bodyStart]...)
 	for top := bodyStart; top < len(body); top++ {
 		rewritten = append(rewritten, insertions[top]...)
-		rewritten = append(rewritten, body[top])
+		value := body[top]
+		if replacement := rewrites.children[top]; replacement != nil {
+			value = replacement.apply(value)
+		}
+		rewritten = append(rewritten, value)
 	}
 	return rewritten, count
 }
