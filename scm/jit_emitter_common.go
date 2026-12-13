@@ -50,18 +50,15 @@ type jitIntOperand struct {
 }
 
 func jitCapturedEnv(en *Env) *JITEnv {
-	if en == nil || en == &Globalenv {
+	if en == nil {
 		return nil
 	}
-	out := &JITEnv{Outer: jitCapturedEnv(en.Outer)}
+	out := &JITEnv{Outer: jitCapturedEnv(en.Outer), RuntimeEnv: en}
 	if len(en.VarsNumbered) != 0 {
 		out.Numbered = make([]JITValueDesc, len(en.VarsNumbered))
 		for i, value := range en.VarsNumbered {
 			out.Numbered[i] = JITValueDesc{Loc: LocImm, Type: value.GetTag(), Imm: value}
 		}
-	}
-	if len(out.Numbered) == 0 && out.Outer == nil {
-		return nil
 	}
 	return out
 }

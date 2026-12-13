@@ -1781,10 +1781,11 @@ func (ctx *JITContext) StabilizeJITEnv(env *JITEnv, preserveFrameSlots bool) *JI
 		return nil
 	}
 	stable := &JITEnv{
-		Vars:      make(map[Symbol]JITValueDesc, len(env.Vars)),
-		Numbered:  make([]JITValueDesc, len(env.Numbered)),
-		Outer:     ctx.StabilizeJITEnv(env.Outer, preserveFrameSlots),
-		StackBase: env.StackBase,
+		Vars:       make(map[Symbol]JITValueDesc, len(env.Vars)),
+		Numbered:   make([]JITValueDesc, len(env.Numbered)),
+		Outer:      ctx.StabilizeJITEnv(env.Outer, preserveFrameSlots),
+		StackBase:  env.StackBase,
+		RuntimeEnv: env.RuntimeEnv,
 	}
 	symbols := make([]Symbol, 0, len(env.Vars))
 	for symbol := range env.Vars {
@@ -2700,6 +2701,12 @@ func jitRuntimeCaptureArgExprs(ctx *JITContext) []Scmer {
 	args := []Scmer{ctx.RuntimeEnv}
 	depth := 0
 	for env := ctx.Env; env != nil; env = env.Outer {
+		if env.RuntimeEnv != nil {
+			// Captured descriptors already represent this exact runtime tail,
+			// including named and empty frames. Do not export it a second time.
+			args[0] = NewAny(env.RuntimeEnv)
+			break
+		}
 		args = append(args, NewAny(jitRuntimeEnvFrameMarker), NewNil())
 		symbols := make([]Symbol, 0, len(env.Vars))
 		for symbol := range env.Vars {
@@ -3933,7 +3940,7 @@ func jitDeclarationHasCallback(decl *Declaration) bool {
 }
 
 func jitLambdaTemplateCapturesFrame(ctx *JITContext, lambda *JITLambdaTemplate) bool {
-	if lambda == nil || jitExpressionConsumesRuntimeEnv(lambda.Proc.Body) {
+	if lambda == nil || jitExpressionRuntimeEnvUse(lambda.Proc.Body) != 0 {
 		return true
 	}
 	for _, symbol := range jitLambdaFreeSymbols(lambda.Proc.Params, lambda.Proc.Body) {

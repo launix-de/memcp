@@ -37,7 +37,7 @@ func TestLambdaEnvironmentMetadataExcludesParameterDeclarations(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			expression := Read(t.Name(), c.source, false)
-			if got := jitExpressionConsumesRuntimeEnv(expression); got != c.want {
+			if got := jitExpressionRuntimeEnvUse(expression) != 0; got != c.want {
 				t.Fatalf("environment dependency = %v, want %v", got, c.want)
 			}
 		})
@@ -57,7 +57,7 @@ func TestLambdaEnvironmentMetadataHandlesResolvedAndLocatedSyntax(t *testing.T) 
 		items[0] = Globalenv.Vars[Symbol("lambda")]
 		resolved := NewSlice(items)
 		located := NewSourceInfo(SourceInfo{source: t.Name(), line: 1, col: 1, value: resolved})
-		if got := jitExpressionConsumesRuntimeEnv(located); got != c.want {
+		if got := jitExpressionRuntimeEnvUse(located) != 0; got != c.want {
 			t.Fatalf("resolved/located environment dependency = %v, want %v", got, c.want)
 		}
 	}
@@ -92,18 +92,18 @@ func TestLambdaEnvironmentMetadataPreservesIndependentNestedCaptureValues(t *tes
 
 func TestLambdaEnvironmentMetadataRecognizesOptionalOperandsAndRejectsSurplusArity(t *testing.T) {
 	ordinary := Read(t.Name(), `(lambda (eval) (+ eval 1) 1)`, false)
-	if jitExpressionConsumesRuntimeEnv(ordinary) {
+	if jitExpressionRuntimeEnvUse(ordinary) != 0 {
 		t.Fatal("optional native local-slot count became body syntax")
 	}
 	proof := NewSlice(prepareLambdaBindings(ordinary.Slice()))
 	if len(proof.Slice()) != 5 || len(lambdaSyntaxOperands(proof.Slice())) != 4 {
 		t.Fatal("actual optimizer did not produce the recognized binding metadata")
 	}
-	if jitExpressionConsumesRuntimeEnv(proof) {
+	if jitExpressionRuntimeEnvUse(proof) != 0 {
 		t.Fatal("recognized private compiler metadata became executable syntax")
 	}
 	actualBody := Read(t.Name(), `(lambda (value) (eval (quote value)) 1)`, false)
-	if !jitExpressionConsumesRuntimeEnv(NewSlice(prepareLambdaBindings(actualBody.Slice()))) {
+	if jitExpressionRuntimeEnvUse(NewSlice(prepareLambdaBindings(actualBody.Slice()))) == 0 {
 		t.Fatal("binding metadata hid an actual delayed body")
 	}
 	for _, source := range []string{
@@ -112,7 +112,7 @@ func TestLambdaEnvironmentMetadataRecognizesOptionalOperandsAndRejectsSurplusAri
 	} {
 		t.Run(source, func(t *testing.T) {
 			expression := Read(t.Name(), source, false)
-			if !jitExpressionConsumesRuntimeEnv(expression) {
+			if jitExpressionRuntimeEnvUse(expression) == 0 {
 				t.Fatal("unrecognized surplus arity lost the existing conservative scan")
 			}
 			defer func() {

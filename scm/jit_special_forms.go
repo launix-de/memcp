@@ -765,9 +765,23 @@ func jitEmitSpecialLambda(ctx *JITContext, args []Scmer, _ []JITValueDesc, resul
 	argExprs = append(argExprs, NewSlice([]Scmer{NewSymbol("quote"), params}))
 	argExprs = append(argExprs, NewSlice([]Scmer{NewSymbol("quote"), body}))
 	argExprs = append(argExprs, NewInt(int64(numVars)))
+	environmentUse := jitExpressionRuntimeEnvUse(body)
+	consumesRuntimeEnv := environmentUse != 0
+	if environmentUse&jitRuntimeEnvLexicalFrame != 0 {
+		// A compound OUTER evaluates in a different lexical frame. Keep that
+		// chain instead of rebasing nested closures into hidden capture slots.
+		name := NewNil()
+		if ctx.DefiningSymbol != "" {
+			name = NewSlice([]Scmer{NewSymbol("quote"), NewSymbol(string(ctx.DefiningSymbol))})
+		}
+		compile := ctx.RecursiveLambdas && environmentUse&jitRuntimeEnvDynamicSyntax == 0
+		runtimeArgs := append([]Scmer{NewBool(compile), name}, argExprs...)
+		runtimeArgs = append(runtimeArgs, jitRuntimeCaptureArgExprs(ctx)...)
+		return jitEmitGoVariadicCallFromExprs(ctx, jitBuildLambdaClosureWithRuntimeEnv, runtimeArgs, ctx.SliceBase, result, false)
+	}
 	freeSymbols := jitLambdaFreeSymbols(params, body)
 	capturedSymbols := make([]Symbol, 0, len(freeSymbols))
-	if jitExpressionConsumesRuntimeEnv(body) {
+	if consumesRuntimeEnv {
 		seen := make(map[Symbol]struct{}, len(freeSymbols))
 		for _, symbol := range freeSymbols {
 			seen[symbol] = struct{}{}
@@ -801,7 +815,6 @@ func jitEmitSpecialLambda(ctx *JITContext, args []Scmer, _ []JITValueDesc, resul
 			}
 		}
 	}
-	consumesRuntimeEnv := jitExpressionConsumesRuntimeEnv(body)
 	outerCaptures, namedOuterCaptures := jitLambdaOuterCaptures(body, !consumesRuntimeEnv)
 	if consumesRuntimeEnv {
 		seen := make(map[jitLambdaOuterCapture]struct{}, len(outerCaptures))
@@ -825,7 +838,7 @@ func jitEmitSpecialLambda(ctx *JITContext, args []Scmer, _ []JITValueDesc, resul
 		argExprs = append(argExprs, jitLambdaNamedCaptureReference(capture.symbol, capture.depth))
 	}
 	if ctx.RecursiveLambdas && len(capturedSymbols)+len(outerCaptures)+len(namedOuterCaptures) != 0 &&
-		len(argExprs) == 3+2*(len(capturedSymbols)+len(outerCaptures)+len(namedOuterCaptures)) && !jitExpressionConsumesRuntimeEnv(body) {
+		len(argExprs) == 3+2*(len(capturedSymbols)+len(outerCaptures)+len(namedOuterCaptures)) && !consumesRuntimeEnv {
 		plainParams := params.WithoutSourceInfo()
 		if plainParams.IsSlice() {
 			publicParams := plainParams.Slice()
@@ -894,7 +907,7 @@ func jitEmitSpecialLambda(ctx *JITContext, args []Scmer, _ []JITValueDesc, resul
 		ctx.TrackImm(compiled)
 		return jitPlaceScmerIntoTarget(ctx, JITValueDesc{Loc: LocImm, Type: tagProc, Imm: compiled}, result)
 	}
-	if ctx.RecursiveLambdas && ctx.DefiningSymbol == "" && len(argExprs) == 3 && !jitExpressionConsumesRuntimeEnv(body) {
+	if ctx.RecursiveLambdas && ctx.DefiningSymbol == "" && len(argExprs) == 3 && !consumesRuntimeEnv {
 		closure := jitBuildLambdaClosure(params, body, NewInt(int64(numVars)))
 		compiled := jitCompileModeDeferred(true, closure, ctx.CompileScope)
 		ctx.TrackImm(compiled)
@@ -907,15 +920,15 @@ func jitEmitSpecialLambda(ctx *JITContext, args []Scmer, _ []JITValueDesc, resul
 	if ctx.RecursiveLambdas {
 		if ctx.DefiningSymbol != "" {
 			argExprs = append([]Scmer{NewSlice([]Scmer{NewSymbol("quote"), NewSymbol(string(ctx.DefiningSymbol))})}, argExprs...)
-			if !jitExpressionConsumesRuntimeEnv(body) {
+			if !consumesRuntimeEnv {
 				builder = jitBuildNamedCompiledLambdaClosure
 			} else {
 				builder = jitBuildNamedLambdaClosure
 			}
 		} else {
-			if !jitExpressionConsumesRuntimeEnv(body) {
-				builder = jitBuildCompiledLambdaClosureWithRuntimeEnv
-				argExprs = argExprs[:3]
+			if !consumesRuntimeEnv {
+				builder = jitBuildLambdaClosureWithRuntimeEnv
+				argExprs = append([]Scmer{NewBool(true), NewNil()}, argExprs[:3]...)
 				argExprs = append(argExprs, jitRuntimeCaptureArgExprs(ctx)...)
 			}
 		}

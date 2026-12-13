@@ -677,6 +677,10 @@ type JITEnv struct {
 	Numbered  []JITValueDesc
 	Outer     *JITEnv
 	StackBase int32
+	// RuntimeEnv is the actual captured Proc/parser environment represented by
+	// this compile-time frame. Native-created frames leave it nil. Capture
+	// export stops here rather than copying these frames over the same tail.
+	RuntimeEnv *Env
 }
 
 // Lookup resolves a symbol through the scope chain.
@@ -2744,39 +2748,58 @@ func jitLambdaFreeSymbols(params, body Scmer) []Symbol {
 	return out
 }
 
-// jitExpressionConsumesRuntimeEnv reports whether delayed syntax can resolve
-// bindings which are not statically visible in its enclosing lambda body.
-// Such lambdas must retain the complete lexical frame rather than only the
-// symbols found by ordinary free-variable analysis.
-func jitExpressionConsumesRuntimeEnv(expr Scmer) bool {
+// jitRuntimeEnvUse distinguishes frame-relative execution from syntax which
+// performs dynamic environment lookup. Both require the original frame chain;
+// only the latter retains the existing non-recursive lambda-builder policy.
+type jitRuntimeEnvUse uint8
+
+const (
+	jitRuntimeEnvLexicalFrame jitRuntimeEnvUse = 1 << iota
+	jitRuntimeEnvDynamicSyntax
+)
+
+// jitExpressionRuntimeEnvUse shares the existing delayed-syntax walk. An
+// executable OUTER payload cannot be flattened into direct numbered/symbol
+// captures: a closure constructed by that payload belongs to the selected
+// outer frame, not to the lambda whose body contains the OUTER expression.
+func jitExpressionRuntimeEnvUse(expr Scmer) jitRuntimeEnvUse {
 	for expr.IsSourceInfo() {
 		expr = expr.SourceInfo().value
 	}
 	if !expr.IsSlice() {
-		return false
+		return 0
 	}
 	items := expr.Slice()
 	if len(items) == 0 {
-		return false
+		return 0
 	}
+	var use jitRuntimeEnvUse
 	switch jitSyntaxKind(items[0]) {
 	case SyntaxQuote:
-		return false
+		return 0
 	case SyntaxLambda:
 		// Parameters and recognized compiler metadata are not body expressions.
 		operands := lambdaSyntaxOperands(items)
 		if len(operands) == 3 || len(operands) == 4 {
-			return jitExpressionConsumesRuntimeEnv(items[2])
+			return jitExpressionRuntimeEnvUse(items[2])
 		}
 	case SyntaxEval, SyntaxParser:
-		return true
-	}
-	for _, item := range items {
-		if jitExpressionConsumesRuntimeEnv(item) {
-			return true
+		use |= jitRuntimeEnvDynamicSyntax
+	case SyntaxOuter:
+		if len(items) == 3 {
+			depth, validDepth := outerDepthLiteral(items[1])
+			payload := items[2].WithoutSourceInfo()
+			if validDepth && depth > 0 && !payload.IsNthLocalVar() && !payload.IsSymbol() {
+				// Even a constant payload must retain a valid target frame: OUTER
+				// validates/traverses that frame before compiling its payload.
+				use |= jitRuntimeEnvLexicalFrame
+			}
 		}
 	}
-	return false
+	for _, item := range items {
+		use |= jitExpressionRuntimeEnvUse(item)
+	}
+	return use
 }
 
 type jitLambdaOuterCapture struct {
@@ -3309,22 +3332,32 @@ func jitBuildCompiledLambdaClosure(args ...Scmer) Scmer {
 	return jitCompile(jitBuildLambdaClosure(args...))
 }
 
-// jitBuildCompiledLambdaClosureWithRuntimeEnv preserves the exact lexical
-// frame chain for the uncommon case where recursive compilation cannot lower
-// an inner lambda. Compiled closures read their inputs directly; an interpreter
-// fallback still needs the original outer depths to remain meaningful.
-func jitBuildCompiledLambdaClosureWithRuntimeEnv(args ...Scmer) Scmer {
-	if len(args) < 4 {
-		panic("jit: runtime-bound lambda builder expects params, body, numVars and environment")
+// jitBuildLambdaClosureWithRuntimeEnv preserves the exact lexical frame chain
+// for executable OUTER payloads and for the existing runtime-bound fallback.
+// Header operands are compile, name-or-nil, params, body, numVars; the remaining
+// operands use the existing runtime-environment capture protocol. A named self
+// binding is installed in its owned frame before optional native compilation.
+func jitBuildLambdaClosureWithRuntimeEnv(args ...Scmer) Scmer {
+	if len(args) < 6 {
+		panic("jit: runtime-bound lambda builder expects compile, name, params, body, numVars and environment")
 	}
-	env := jitRuntimeEnvFromCaptures(args[3:])
+	env := jitRuntimeEnvFromCaptures(args[5:], !args[1].IsNil())
 	value := NewProcStruct(Proc{
-		Params:  args[0],
-		Body:    args[1],
+		Params:  args[2],
+		Body:    args[3],
 		En:      env,
-		NumVars: int(ToInt(args[2])),
+		NumVars: int(ToInt(args[4])),
 	})
-	return jitCompile(value)
+	if !args[1].IsNil() {
+		if env.Vars == nil {
+			env.Vars = make(Vars, 1)
+		}
+		env.Vars[mustSymbol(args[1])] = value
+	}
+	if args[0].Bool() {
+		return jitCompile(value)
+	}
+	return value
 }
 
 // jitBuildNamedCompiledLambdaClosure makes a define-bound lambda visible in
@@ -3354,11 +3387,14 @@ func jitBuildNamedCompiledLambdaClosure(args ...Scmer) Scmer {
 
 // jitRuntimeEnvFromCaptures reconstructs the visible lexical environment for
 // special forms whose runtime contract consumes Scheme syntax as data. The
-// first argument is the interpreter environment outside the native Proc; the
-// remaining arguments are frame markers and symbol-or-numbered-key/value pairs.
+// first argument is the captured runtime tail beyond the exported native
+// frames; remaining arguments are frame markers and key/value pairs. With no
+// exported frame, that tail is the selected current frame. Only a caller that
+// installs a private self binding clones it in place; ordinary readers retain
+// the actual captured binding identity without adding a spurious scope.
 var jitRuntimeEnvFrameMarker = &struct{}{}
 
-func jitRuntimeEnvFromCaptures(args []Scmer) *Env {
+func jitRuntimeEnvFromCaptures(args []Scmer, ownCurrent bool) *Env {
 	if len(args) == 0 || (len(args)-1)%2 != 0 {
 		panic("jit: malformed runtime environment capture")
 	}
@@ -3399,7 +3435,18 @@ func jitRuntimeEnvFromCaptures(args []Scmer) *Env {
 		frames = append(frames, current)
 	}
 	if len(frames) == 0 {
-		return &Env{Outer: outer}
+		if !ownCurrent {
+			return outer
+		}
+		owned := *outer
+		if outer.Vars != nil {
+			owned.Vars = make(Vars, len(outer.Vars))
+			for symbol, value := range outer.Vars {
+				owned.Vars[symbol] = value
+			}
+		}
+		owned.VarsNumbered = append([]Scmer(nil), outer.VarsNumbered...)
+		return &owned
 	}
 	for i := len(frames) - 1; i >= 0; i-- {
 		frame := frames[i]
@@ -3425,14 +3472,14 @@ func jitEvalSpecial(args ...Scmer) Scmer {
 	if len(args) < 2 {
 		panic("eval expects exactly one expression")
 	}
-	return Eval(args[0], jitRuntimeEnvFromCaptures(args[1:]))
+	return Eval(args[0], jitRuntimeEnvFromCaptures(args[1:], false))
 }
 
 func jitParserSpecial(args ...Scmer) Scmer {
 	if len(args) < 5 {
 		panic("parser expects syntax")
 	}
-	en := jitRuntimeEnvFromCaptures(args[4:])
+	en := jitRuntimeEnvFromCaptures(args[4:], false)
 	return NewScmParser(NewParser(args[0], args[1], args[2], en, args[3].Bool()))
 }
 
