@@ -306,10 +306,15 @@ func TestReaderAExistingCompilerStillEmitsLegacyCandidateDomain(t *testing.T) {
 	columns := scm.NewSlice([]scm.Scmer{scm.NewSymbol("quote"), scm.NewSlice([]scm.Scmer{scm.NewString("key")})})
 	filter := scm.Read(t.Name(), "(lambda (key) (<= key 0))", false)
 	schema, expressions, ok := compileScanAccess(columns, filter)
-	if !ok || len(expressions) != 1 {
+	if !ok {
 		t.Fatal("existing range producer changed admission")
 	}
-	values := []scm.Scmer{scm.Eval(expressions[0], &scm.Globalenv)}
+	// The producer owns the complete adjacent value vector, including any
+	// costing-feedback values in addition to the physical range endpoint.
+	values := make([]scm.Scmer, len(expressions))
+	for i, expression := range expressions {
+		values[i] = scm.Eval(expression, &scm.Globalenv)
+	}
 	access, ok := scanAccessFromScheme(schema, values, nil)
 	if !ok {
 		t.Fatal("existing range producer changed access contract")
