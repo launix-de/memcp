@@ -6500,16 +6500,22 @@ closure; unused single-row cycles have no root and remain removable. */
 
 (define prune_unused_stage_output_sources (lambda (sources default_alias stage_index consumers)
 	(begin
-		(define source_index (reduce (coalesceNil sources '()) (lambda (index src)
-			(set_assoc index (source_alias src) src)) '()))
-		(define consumer_aliases (extract_assoc (query_exprs_alias_set default_alias consumers)
-			(lambda (alias _present) alias)))
-		(define retained_aliases (map (filter (coalesceNil sources '()) (lambda (src)
-			(not (unused_single_row_stage_output? stage_index '() src)))) source_alias))
-		(define referenced_aliases (stage_source_demand_visit source_index default_alias
-			(merge (list consumer_aliases retained_aliases)) '()))
-		(filter (coalesceNil sources '()) (lambda (src)
-			(not (unused_single_row_stage_output? stage_index referenced_aliases src)))))))
+		(define available (coalesceNil sources '()))
+		(define direct (query_exprs_alias_set default_alias consumers))
+		/* Every source retained independently of its JOIN dependencies is a
+		root. Classify each source once, then follow edges only if some source
+		could still be pruned. Outer consumer aliases need no local lookup. */
+		(define roots (filter available (lambda (src)
+			(not (unused_single_row_stage_output? stage_index direct src)))))
+		(if (equal? (count roots) (count available))
+			available
+			(begin
+				(define source_index (reduce available (lambda (index src)
+					(set_assoc index (source_alias src) src)) '()))
+				(define demanded (stage_source_demand_visit source_index default_alias
+					(map roots source_alias) '()))
+				(filter available (lambda (src)
+					(has_assoc? demanded (source_alias src)))))))))
 
 (define query_block_stage_consumers (lambda (block extra_consumers)
 	(merge (list
