@@ -97,6 +97,20 @@ func optimizerSyntaxSource(value Scmer) (SourceInfo, bool) {
 	return SourceInfo{}, false
 }
 
+// Replace the executable payload while retaining every source carrier. This
+// walks only the wrapper chain, not the expression tree, and never mutates it.
+func optimizerSyntaxReplaceValue(value, replacement Scmer) Scmer {
+	source, wrapped := optimizerSyntaxSource(value)
+	if !wrapped {
+		return replacement
+	}
+	source.value = optimizerSyntaxReplaceValue(source.value, replacement)
+	if value.IsSourceInfo() {
+		return NewSourceInfo(source)
+	}
+	return NewAny(source)
+}
+
 func (rewrite *optimizerSyntaxRewrite) record(path []int) *optimizerSyntaxRewrite {
 	current := rewrite
 	for _, index := range path {
@@ -212,8 +226,8 @@ func (scanner *foldableCSEScanner) walkChild(value Scmer, index, top int, guaran
 }
 
 func (scanner *foldableCSEScanner) walk(value Scmer, top int, guaranteed bool) foldableCSEInfo {
-	if value.IsSourceInfo() {
-		return scanner.walkChild(value.SourceInfo().value, -1, top, guaranteed)
+	if source, wrapped := optimizerSyntaxSource(value); wrapped {
+		return scanner.walkChild(source.value, -1, top, guaranteed)
 	}
 	if !value.IsSlice() {
 		switch value.GetTag() {

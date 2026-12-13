@@ -173,6 +173,8 @@ type JITEntryPoint struct {
 	// RecursiveLambdas makes lambda values constructed by this native body
 	// compile their own body before they are returned or passed onward.
 	RecursiveLambdas bool
+	// RuntimeFrameTemplate reads captured frames through the invocation En.
+	RuntimeFrameTemplate bool
 	// Coverage counts lowered Scheme expressions and distinguishes generic
 	// Eval/Apply bridges, compact native builtin calls, and inlined emitters.
 	// It is diagnostic metadata, not a runtime profile.
@@ -680,6 +682,8 @@ type JITEnv struct {
 	// RuntimeDepth is 1-based ancestry in the current native Proc.En, or zero
 	// for a separate parser/inline-Proc capture which must remain fixed.
 	RuntimeDepth int32
+	// DynamicRuntime contains ancestry only, never first-invocation values.
+	DynamicRuntime bool
 	// RuntimeEnv is the actual captured Proc/parser environment represented by
 	// this compile-time frame. Native-created frames leave it nil. Capture
 	// export stops here rather than copying these frames over the same tail.
@@ -944,10 +948,11 @@ type JITContext struct {
 	// RuntimeEnvOff roots the invocation's lexical *Env loaded directly from the
 	// Proc funcval. Runtime symbol resolution therefore follows rebound closures
 	// without allocating or boxing an environment value.
-	RuntimeEnvOff     int32
-	RuntimeEnvProcOff int32
-	RuntimeEnvOwner   bool // incoming closure context is this native Proc
-	UsesRuntimeEnv    bool // actual invocation En demanded during body emission
+	RuntimeEnvOff           int32
+	RuntimeEnvProcOff       int32
+	runtimeTemplateCallHead bool // new reuse requires actual callable ownership
+	RuntimeEnvOwner         bool // incoming closure context is this native Proc
+	UsesRuntimeEnv          bool // actual invocation En demanded during body emission
 	// CurrentFuncOff roots the incoming Go funcval for recursive calls. Reusing
 	// the funcval, rather than a bare code pointer, preserves closure captures.
 	CurrentFuncOff int32
@@ -2923,7 +2928,7 @@ func jitLambdaCaptureReference(index NthLocalVar, depth int) Scmer {
 	if depth == 0 {
 		return local
 	}
-	return NewSlice([]Scmer{NewSymbol("outer"), NewInt(int64(depth)), local})
+	return NewSlice([]Scmer{compilerSpecialForm("outer"), NewInt(int64(depth)), local})
 }
 
 func jitLambdaNamedCaptureReference(symbol Symbol, depth int) Scmer {
@@ -2931,7 +2936,7 @@ func jitLambdaNamedCaptureReference(symbol Symbol, depth int) Scmer {
 	if depth == 0 {
 		return value
 	}
-	return NewSlice([]Scmer{NewSymbol("outer"), NewInt(int64(depth)), value})
+	return NewSlice([]Scmer{compilerSpecialForm("outer"), NewInt(int64(depth)), value})
 }
 
 func jitBindLambdaCaptures(expr Scmer, symbols map[Symbol]NthLocalVar, outerVars map[jitLambdaOuterCapture]NthLocalVar, namedOuterVars map[jitLambdaNamedOuterCapture]NthLocalVar) Scmer {
@@ -3373,6 +3378,24 @@ func jitBuildLambdaClosureWithRuntimeEnv(args ...Scmer) Scmer {
 	return value
 }
 
+// jitBindRuntimeLambdaTemplate shares only a compiler-proven opaque-frame
+// entrypoint. The existing capture decoder owns lexical frame reconstruction;
+// the typed Proc allocator owns escaping pointer stores and capture lifetime.
+// This helper neither compiles code nor installs a self binding.
+func jitBindRuntimeLambdaTemplate(args ...Scmer) Scmer {
+	if len(args) < 2 {
+		panic("jit: runtime template binder expects a template and environment")
+	}
+	template := args[0].Proc()
+	if !jitProcRuntimeFrameTemplate(template) || template.nativeCode() == 0 || template.compiled().CaptureCount != 0 {
+		panic("jit: runtime template binder requires a compiled opaque-frame procedure")
+	}
+	bound := jitAllocateProcContext(template, 0)
+	bound.En = jitRuntimeEnvFromCaptures(args[1:], false)
+	bound.lambdaMeta = template.copyLambdaMetadata()
+	return Scmer{ptr: (*byte)(unsafe.Pointer(bound)), aux: makeAux(tagProc, 0)}
+}
+
 // jitBuildNamedCompiledLambdaClosure makes a define-bound lambda visible in
 // its own capture environment before compilation. This gives the compiler a
 // stable self identity for direct recursive calls without a placeholder value
@@ -3407,10 +3430,12 @@ func jitBuildNamedCompiledLambdaClosure(args ...Scmer) Scmer {
 // the actual captured binding identity without adding a spurious scope.
 var jitRuntimeEnvFrameMarker = &struct{}{}
 
-// jitBoxRuntimeEnvAtDepth boxes the invocation's actual selected ancestor.
-// This Go boundary preserves pointer typing/GC ownership; no Env pointer is
-// forged into a Scmer or embedded from the first compilation's bindings.
-func jitBoxRuntimeEnvAtDepth(env *Env, depth int64) Scmer {
+// jitProcRuntimeFrameTemplate distinguishes the existing compiled-entry policy.
+func jitProcRuntimeFrameTemplate(proc *Proc) bool {
+	return proc != nil && proc.compiled() != nil && proc.compiled().RuntimeFrameTemplate
+}
+
+func jitRuntimeEnvAtDepth(env *Env, depth int64) *Env {
 	if env == nil {
 		env = &Globalenv
 	}
@@ -3420,7 +3445,14 @@ func jitBoxRuntimeEnvAtDepth(env *Env, depth int64) Scmer {
 			panic("jit: runtime environment ancestor is outside its lexical chain")
 		}
 	}
-	return NewAny(env)
+	return env
+}
+
+// jitBoxRuntimeEnvAtDepth boxes the invocation's actual selected ancestor.
+// This Go boundary preserves pointer typing/GC ownership; no Env pointer is
+// forged into a Scmer or embedded from the first compilation's bindings.
+func jitBoxRuntimeEnvAtDepth(env *Env, depth int64) Scmer {
+	return NewAny(jitRuntimeEnvAtDepth(env, depth))
 }
 
 func jitRuntimeEnvFromCaptures(args []Scmer, ownCurrent bool) *Env {
@@ -7266,6 +7298,7 @@ func jitCompileModePublish(recursiveLambdas bool, waitForPublication, install bo
 					Coverage:         coverage,
 				}
 				if plan != nil {
+					jep.RuntimeFrameTemplate = plan.RuntimeFrameTemplate
 					jep.CaptureBase = plan.CaptureBase
 					jep.CaptureCount = plan.CaptureCount
 					jep.CaptureKeys = plan.CaptureKeys

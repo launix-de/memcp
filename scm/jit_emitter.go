@@ -222,7 +222,7 @@ func jitCompileExprBodyToExec(proc *Proc, body Scmer, numVars int, buf *execBuf,
 	// Map lambda parameters to local stack slots so symbol lookup remains correct
 	// even when the optimizer did not rewrite body symbols to NthLocalVar.
 	if proc != nil {
-		captured := jitCapturedEnv(proc.En, 1)
+		captured := jitCapturedEnv(proc.En, 1, jitProcRuntimeFrameTemplate(proc))
 		var vars map[Symbol]JITValueDesc
 		var numbered []JITValueDesc
 		if numVars > 0 {

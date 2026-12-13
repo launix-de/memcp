@@ -442,7 +442,7 @@ func (builder *jitParserBuilder) addScmParser(parser *ScmParser) int {
 		generator:     parser.Generator,
 		bindingLookup: make(map[Symbol]int),
 		outer:         parser.Outer,
-		jitOuter:      jitCapturedEnv(parser.Outer, 0),
+		jitOuter:      jitCapturedEnv(parser.Outer, 0, false),
 		lexicalParent: -1,
 	})
 	builder.predeclareBindings(ruleID, parser.Syntax)

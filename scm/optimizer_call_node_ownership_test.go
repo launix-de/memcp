@@ -3,7 +3,11 @@
 
 package scm
 
-import "testing"
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
 
 func TestOptimizerSharedCallNodeKeepsEachLexicalOccurrence(t *testing.T) {
 	for _, name := range []string{"callable-head", "native-argument"} {
@@ -302,4 +306,208 @@ func TestOptimizerWritableOccurrenceRemainsOwnedAfterBranchMove(t *testing.T) {
 	}()
 	var invalid optimizerSyntaxRewrite
 	invalid.recordWritable([]int{0, -1})
+}
+
+func optimizerNestedSourceForTest(t *testing.T, value Scmer, legacyOuter bool) Scmer {
+	t.Helper()
+	for index := 0; index < 4; index++ {
+		source := SourceInfo{source: t.Name(), line: index + 1, col: index + 3, value: value}
+		if (index%2 == 1) == legacyOuter {
+			value = NewAny(source)
+		} else {
+			value = NewSourceInfo(source)
+		}
+	}
+	return value
+}
+
+func optimizerNestedCarrierFingerprintForTest(value Scmer) string {
+	if source, wrapped := optimizerSyntaxSource(value); wrapped {
+		return fmt.Sprintf("source(%d,%p,%s,%d,%d,%s)", value.GetTag(), value.ptr, source.source, source.line, source.col, optimizerNestedCarrierFingerprintForTest(source.value))
+	}
+	if value.IsSlice() {
+		parts := make([]string, len(value.Slice()))
+		for index, item := range value.Slice() {
+			parts[index] = optimizerNestedCarrierFingerprintForTest(item)
+		}
+		return fmt.Sprintf("slice(%p,%x,%s)", value.ptr, value.aux, strings.Join(parts, ","))
+	}
+	return fmt.Sprintf("atom(%d,%p,%x)", value.GetTag(), value.ptr, value.aux)
+}
+
+func TestOptimizerNestedSourceCSEPreservesEveryCarrierAndValue(t *testing.T) {
+	plus := Globalenv.Vars[Symbol("+")]
+	for _, legacyOuter := range []bool{false, true} {
+		leaf := optimizerNestedSourceForTest(t, NewSlice([]Scmer{plus, NewSymbol("x"), NewInt(1)}), legacyOuter)
+		parent := optimizerNestedSourceForTest(t, NewSlice([]Scmer{plus, leaf, NewInt(2)}), !legacyOuter)
+		body := []Scmer{NewSymbol("begin"), optimizerNestedSourceForTest(t, NewSlice([]Scmer{NewSymbol("list"), parent, parent}), legacyOuter)}
+		before := optimizerNestedCarrierFingerprintForTest(NewSlice(body))
+		meta := newOptimizerMetainfo()
+		result, count := optimizeBeginFoldableCSE(body, 1, &meta)
+		if count != 2 {
+			t.Fatalf("nested carriers lost real nested CSE opportunities: %d", count)
+		}
+		if optimizerNestedCarrierFingerprintForTest(NewSlice(body)) != before {
+			t.Fatal("CSE changed original nested source carriers or their payload")
+		}
+		env := newOptimizerTestEnv()
+		env.Vars[Symbol("x")] = NewInt(4)
+		// Optimize consumes the existing legacy metadata representation before
+		// Eval, while keeping the original carrier graph untouched.
+		if got := Eval(Optimize(NewSlice(result), env, nil), env); !Equal(got, NewSlice([]Scmer{NewInt(7), NewInt(7)})) {
+			t.Fatalf("nested CSE result: %s", String(got))
+		}
+		if optimizerNestedCarrierFingerprintForTest(NewSlice(body)) != before {
+			t.Fatal("later optimization changed reusable source carriers")
+		}
+	}
+}
+
+func TestOptimizerNestedSourceReplacementRetainsAlternatingCarrierKinds(t *testing.T) {
+	for _, legacyOuter := range []bool{false, true} {
+		original := optimizerNestedSourceForTest(t, NewNthLocalVar(1), legacyOuter)
+		before := optimizerNestedCarrierFingerprintForTest(original)
+		replacement := optimizerSyntaxReplaceValue(original, NewInt(9))
+		literal := NewSlice([]Scmer{compilerSpecialForm("quote"), original})
+		meta := newOptimizerMetainfo()
+		inert, count := optimizeBeginFoldableCSE([]Scmer{NewSymbol("begin"), literal, literal}, 1, &meta)
+		if count != 0 || inert[1] != literal || inert[2] != literal || optimizerNestedCarrierFingerprintForTest(original) != before {
+			t.Fatal("CSE inspected or rewrote quoted source-carrier data")
+		}
+		left, right := original, replacement
+		for depth := 0; depth < 4; depth++ {
+			a, ok := optimizerSyntaxSource(left)
+			b, other := optimizerSyntaxSource(right)
+			if !ok || !other || left.GetTag() != right.GetTag() || a.source != b.source || a.line != b.line || a.col != b.col {
+				t.Fatalf("carrier %d lost kind/location", depth)
+			}
+			left, right = a.value, b.value
+		}
+		if !left.IsNthLocalVar() || !Equal(right, NewInt(9)) || optimizerNestedCarrierFingerprintForTest(original) != before {
+			t.Fatal("source replacement changed original or lost complete new payload")
+		}
+	}
+}
+
+func TestOptimizerNestedSourceNamedSinkKeepsEveryOccurrence(t *testing.T) {
+	for _, located := range []bool{false, true} {
+		t.Run(map[bool]string{false: "raw", true: "source"}[located], func(t *testing.T) {
+			shared := NewSlice([]Scmer{NewSymbol("if"), NewBool(true),
+				NewSlice([]Scmer{NewSymbol("list"), NewSlice([]Scmer{NewSymbol("h")}), NewSlice([]Scmer{NewSymbol("h")})}), NewNil()})
+			if located {
+				shared = NewSourceInfo(SourceInfo{source: t.Name(), line: 1, col: 1, value: shared})
+			}
+			shared = optimizerNestedSourceForTest(t, shared, located)
+			makeProc := func(increment int64) Scmer {
+				helper := NewSlice([]Scmer{NewSymbol("lambda"), NewSlice(nil),
+					NewSlice([]Scmer{NewSymbol("+"), NewSymbol("x"), NewInt(increment)})})
+				return NewSlice([]Scmer{NewSymbol("lambda"), NewSlice([]Scmer{NewSymbol("x")}),
+					NewSlice([]Scmer{NewSymbol("begin"), NewSlice([]Scmer{NewSymbol("define"), NewSymbol("h"), helper}), shared})})
+			}
+			code := NewSlice([]Scmer{NewSymbol("list"),
+				NewSlice([]Scmer{makeProc(1), NewInt(4)}),
+				NewSlice([]Scmer{makeProc(2), NewInt(9)})})
+			before := optimizerNestedCarrierFingerprintForTest(code)
+			want := NewSlice([]Scmer{NewSlice([]Scmer{NewInt(5), NewInt(5)}), NewSlice([]Scmer{NewInt(11), NewInt(11)})})
+			for i := 0; i < 2; i++ {
+				env := newOptimizerTestEnv()
+				got := Eval(Optimize(code, env, nil), env)
+				if !Equal(got, want) {
+					t.Fatalf("shared sink result %d = %s, want %s", i, String(got), String(want))
+				}
+				if after := optimizerNestedCarrierFingerprintForTest(code); after != before {
+					t.Fatalf("conditional sinking changed reusable input syntax: %s -> %s", before, after)
+				}
+			}
+		})
+	}
+}
+
+func TestOptimizerNestedSourceNumberedAndNamedMoveKeepsEveryOccurrence(t *testing.T) {
+	for _, combined := range []bool{false, true} {
+		t.Run(map[bool]string{false: "numbered-read", true: "named-region-and-numbered-read"}[combined], func(t *testing.T) {
+			env := newOptimizerTestEnv()
+			callbackType := RegisterCallableType(&TypeDescriptor{Kind: "func", Params: []*TypeDescriptor{
+				{Kind: "func", CallsOnce: true, Params: []*TypeDescriptor{}, Return: &TypeDescriptor{Kind: "any"}},
+			}, Return: &TypeDescriptor{Kind: "any"}})
+			calls := 0
+			env.Vars[Symbol("shared_numbered_once")] = NewTypedFunc(func(args ...Scmer) Scmer {
+				calls++
+				return Apply(args[0])
+			}, callbackType)
+			// The same callback/read is reused by both independently optimized
+			// bodies. Its outer coordinate is intentional, not a fixture clone.
+			callback := NewSlice([]Scmer{compilerSpecialForm("lambda"), NewSlice(nil),
+				NewSlice([]Scmer{NewSlice([]Scmer{compilerSpecialForm("outer"), NewInt(1), optimizerNestedSourceForTest(t, NewNthLocalVar(1), combined)})}), NewInt(0)})
+			branch := NewSlice([]Scmer{NewSymbol("shared_numbered_once"), callback})
+			if combined {
+				branch = NewSlice([]Scmer{compilerSpecialForm("if"), NewBool(true),
+					NewSlice([]Scmer{NewSymbol("list"), NewSlice([]Scmer{NewSymbol("g")}), NewSlice([]Scmer{NewSymbol("g")}), branch}), NewNil()})
+			}
+			branch = optimizerNestedSourceForTest(t, branch, combined)
+			original := optimizerNestedCarrierFingerprintForTest(branch)
+			makeProc := func(increment int64) Scmer {
+				helper := NewSlice([]Scmer{compilerSpecialForm("lambda"), NewSlice(nil),
+					NewSlice([]Scmer{NewSymbol("+"), NewSlice([]Scmer{compilerSpecialForm("outer"), NewInt(1), NewNthLocalVar(0)}), NewInt(increment)}), NewInt(0)})
+				body := []Scmer{compilerSpecialForm("begin"), NewSlice([]Scmer{compilerSpecialForm("setN"), NewNthLocalVar(1), helper})}
+				if combined {
+					body = append(body, NewSlice([]Scmer{compilerSpecialForm("define"), NewSymbol("g"),
+						NewSlice([]Scmer{compilerSpecialForm("lambda"), NewSlice(nil),
+							NewSlice([]Scmer{NewSymbol("+"), NewSlice([]Scmer{compilerSpecialForm("outer"), NewInt(1), NewNthLocalVar(0)}), NewInt(increment * 10)}), NewInt(0)})}))
+				}
+				for index := 1; index < len(body); index++ {
+					body[index] = optimizerNestedSourceForTest(t, body[index], combined)
+				}
+				body = append(body, branch)
+				meta := newOptimizerMetainfo()
+				meta.ownedNumberedLocals = map[NthLocalVar]bool{1: true}
+				used := false
+				meta.specializationUsed = &used
+				optimized, _ := OptimizeEx(NewSlice(body), env, &meta, true)
+				if !used {
+					t.Fatal("actual numbered once-leaf optimization stopped being admitted")
+				}
+				if optimizerNestedCarrierFingerprintForTest(branch) != original {
+					t.Fatal("numbered sinking changed a sibling's shared callback/branch")
+				}
+				return NewProcStruct(Proc{Params: NewSlice([]Scmer{NewSymbol("captured")}), Body: optimized, En: env, NumVars: 2})
+			}
+			first, second := makeProc(1), makeProc(2)
+			for _, input := range []struct {
+				procedure    Scmer
+				x, increment int64
+			}{
+				{first, 4, 1}, {second, 9, 2}, {first, 4, 1},
+			} {
+				want := NewInt(input.x + input.increment)
+				if combined {
+					other := NewInt(input.x + input.increment*10)
+					want = NewSlice([]Scmer{other, other, want})
+				}
+				if got := Apply(input.procedure, NewInt(input.x)); !Equal(got, want) {
+					t.Fatalf("numbered/named moved body lost its own frame: got=%s want=%s", String(got), String(want))
+				}
+			}
+			if calls != 3 {
+				t.Fatalf("once callback ran %d times, want3", calls)
+			}
+		})
+	}
+}
+
+func TestOptimizerOwnershipDoesNotTreatFastDictDataAsCallSyntax(t *testing.T) {
+	data := NewFastDict(&FastDict{Pairs: []Scmer{NewSymbol("if"), NewBool(true), NewSymbol("h"), NewSymbol("h")}})
+	helper := NewSlice([]Scmer{compilerSpecialForm("lambda"), NewSlice(nil), NewInt(7), NewInt(0)})
+	code := NewSlice([]Scmer{compilerSpecialForm("begin"), NewSlice([]Scmer{compilerSpecialForm("define"), NewSymbol("h"), helper}), data})
+	before := append([]Scmer(nil), data.FastDict().Pairs...)
+	env := newOptimizerTestEnv()
+	got := Eval(Optimize(code, env, nil), env)
+	if got != data {
+		t.Fatalf("literal dictionary was rewritten as code: %s", String(got))
+	}
+	for index, value := range before {
+		if data.FastDict().Pairs[index] != value {
+			t.Fatal("literal dictionary payload was mutated")
+		}
+	}
 }

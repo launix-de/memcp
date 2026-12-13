@@ -153,7 +153,7 @@ func TestJITRuntimeCaptureExportStopsAtActualCapturedEnvironment(t *testing.T) {
 	parent := &Env{Vars: Vars{"parent_name": NewString("parent")}, VarsNumbered: []Scmer{NewInt(101)}, Outer: grand}
 	copied := &Env{Vars: Vars{"copied_name": NewString("copied")}, VarsNumbered: []Scmer{NewInt(33)}, Outer: parent}
 	current := &Env{Vars: Vars{"current_name": NewString("current")}, VarsNumbered: []Scmer{NewInt(44)}, Outer: copied}
-	captured := jitCapturedEnv(parent, 0)
+	captured := jitCapturedEnv(parent, 0, false)
 	if captured.RuntimeEnv != parent || captured.Outer.RuntimeEnv != grand || captured.Outer.Outer.RuntimeEnv != &Globalenv {
 		t.Fatal("captured descriptors lost the exact runtime environment origin")
 	}
@@ -168,7 +168,7 @@ func TestJITRuntimeCaptureExportStopsAtActualCapturedEnvironment(t *testing.T) {
 	// Stabilization is the existing explicit JITEnv clone owner. Immediate
 	// descriptors need no native emitter while their origin must survive it.
 	ctx.Env = ctx.StabilizeJITEnv(ctx.Env, true)
-	plan := jitPlanRuntimeCaptures(ctx)
+	plan := jitPlanRuntimeCaptures(ctx, ctx.Env, true)
 	expressions := append([]Scmer{NewAny(plan.tail)}, plan.args...)
 	values := make([]Scmer, len(expressions))
 	for i, expression := range expressions {
@@ -193,12 +193,12 @@ func TestJITRuntimeCapturePreservesEmptyAndSelectedOwnedFrames(t *testing.T) {
 	grand := &Env{Vars: Vars{"grand_name": NewString("grand")}, VarsNumbered: []Scmer{NewInt(202)}, Outer: &Globalenv}
 	parent := &Env{Vars: Vars{"parent_name": NewString("parent")}, VarsNumbered: []Scmer{NewInt(101)}, Outer: grand, Nodefine: true}
 	empty := &Env{Outer: parent}
-	captured := jitCapturedEnv(empty, 0)
+	captured := jitCapturedEnv(empty, 0, false)
 	if captured == nil || captured.RuntimeEnv != empty || captured.Outer.RuntimeEnv != parent {
 		t.Fatal("empty or named captured frame disappeared")
 	}
 	ctx := &JITContext{RuntimeEnv: NewAny(empty), Env: captured.Outer}
-	plan := jitPlanRuntimeCaptures(ctx)
+	plan := jitPlanRuntimeCaptures(ctx, ctx.Env, true)
 	args := append([]Scmer{NewAny(plan.tail)}, plan.args...)
 	if len(args) != 1 || args[0].Any() != parent {
 		t.Fatal("selected captured frame was exported as an additional native frame")
@@ -294,13 +294,13 @@ func TestJITCompoundOuterRetainsAnEmptyCapturedFrame(t *testing.T) {
 func TestJITRuntimeCaptureOriginDistinguishesRootAndFixedSharedPointers(t *testing.T) {
 	parent := &Env{Vars: Vars{"captured": NewInt(8)}, Outer: &Globalenv}
 	ctx := &JITContext{RuntimeEnv: NewAny(parent), RuntimeEnvOwner: true}
-	ctx.Env = jitCapturedEnv(parent, 1)
-	root := jitPlanRuntimeCaptures(ctx)
+	ctx.Env = jitCapturedEnv(parent, 1, false)
+	root := jitPlanRuntimeCaptures(ctx, ctx.Env, true)
 	if root.tail != parent || root.rootDepth != 1 || len(root.args) != 0 {
 		t.Fatal("main Proc origin lost its actual invocation-relative authority")
 	}
-	ctx.Env = jitCapturedEnv(parent, 0)
-	fixed := jitPlanRuntimeCaptures(ctx)
+	ctx.Env = jitCapturedEnv(parent, 0, false)
+	fixed := jitPlanRuntimeCaptures(ctx, ctx.Env, true)
 	if fixed.tail != parent || fixed.rootDepth != 0 || len(fixed.args) != 0 {
 		t.Fatal("separate captured Proc was rebound merely because Env pointers matched")
 	}
@@ -560,5 +560,388 @@ func TestJITNilInvocationEnvironmentUsesGlobalRuntimeSymbolOwner(t *testing.T) {
 				t.Fatalf("nil-En runtime binding returned %s, want %s", String(got), String(want))
 			}
 		}()
+	}
+}
+
+func TestJITSelectedRuntimeAncestorUsesActualNamesAndNumberedCells(t *testing.T) {
+	if !jitEnabled {
+		t.Skip("requires GOEXPERIMENT=jit")
+	}
+	outer := func(depth int64, body Scmer) Scmer {
+		return NewSlice([]Scmer{compilerSpecialForm("outer"), NewInt(depth), body})
+	}
+	makeEnv := func(parent, grand int64) *Env {
+		return &Env{Vars: Vars{"selected_v": NewInt(parent), "+": NewFunc(func(...Scmer) Scmer { return NewInt(parent + 1) })}, VarsNumbered: []Scmer{NewInt(parent)},
+			Outer: &Env{Vars: Vars{"selected_v": NewInt(grand), "+": NewFunc(func(...Scmer) Scmer { return NewInt(grand + 1) })},
+				VarsNumbered: []Scmer{NewInt(grand)}, Outer: &Globalenv}}
+	}
+	body := outer(2, NewSlice([]Scmer{NewFunc(List), NewSymbol("selected_v"), NewNthLocalVar(0),
+		NewSlice([]Scmer{NewSymbol("+")})}))
+	first := CompileJIT(NewProcStruct(Proc{Params: NewSlice(nil), Body: body, En: makeEnv(101, 202)}), true)
+	if first.Proc() == nil || first.Proc().nativeCode() == 0 {
+		t.Fatal("selected ancestor did not compile")
+	}
+	for _, values := range [][2]int64{{101, 202}, {301, 402}, {101, 202}} {
+		bound := jitRebindProcCapture(first.Proc(), makeEnv(values[0], values[1]), NewSymbol("unused"), NewNil(), false, NewNil())
+		if bound == nil || bound.nativeCode() != first.Proc().nativeCode() {
+			t.Fatal("selected lookup lost existing shared-code binding")
+		}
+		runtime.GC()
+		want := NewSlice([]Scmer{NewInt(values[1]), NewInt(values[1]), NewInt(values[1] + 1)})
+		if got := Apply(NewProcStruct(bound.Snapshot())); !Equal(got, want) {
+			t.Fatalf("selected actual ancestor = %s, want %s", String(got), String(want))
+		}
+	}
+}
+
+func TestJITAnonymousRuntimeFrameTemplateReusesCodeAcrossValuesAndTypes(t *testing.T) {
+	if !jitEnabled {
+		t.Skip("requires GOEXPERIMENT=jit")
+	}
+	outer := func(depth int64, body Scmer) Scmer {
+		return NewSlice([]Scmer{compilerSpecialForm("outer"), NewInt(depth), body})
+	}
+	lambda := func(body Scmer) Scmer {
+		return NewSlice([]Scmer{compilerSpecialForm("lambda"), NewSlice(nil), body, NewInt(0)})
+	}
+	// The child evaluates a compound OUTER in its captured factory frame. Its
+	// actual native list head remains immutable even when the value is a string,
+	// a list or another callable; no first captured value supplies type facts.
+	child := lambda(outer(1, NewSlice([]Scmer{NewFunc(List), NewNthLocalVar(0), NewNthLocalVar(0)})))
+	factory := CompileJIT(NewProcStruct(Proc{Params: NewSlice([]Scmer{NewSymbol("captured")}), Body: child, NumVars: 1, En: &Globalenv}), true)
+	if factory.Proc() == nil || factory.Proc().nativeCode() == 0 {
+		t.Fatal("factory did not compile")
+	}
+	values := []Scmer{NewInt(8), NewString("thirteen"), NewSlice([]Scmer{NewInt(8)}), NewFunc(func(...Scmer) Scmer { return NewInt(99) })}
+	callbacks := make([]Scmer, len(values))
+	var code uintptr
+	for i, value := range values {
+		callbacks[i] = Apply(factory, value)
+		proc := callbacks[i].Proc()
+		if !jitProcRuntimeFrameTemplate(proc) || proc.nativeCode() == 0 {
+			t.Fatal("anonymous runtime frame did not use a native reusable template")
+		}
+		if code == 0 {
+			code = proc.nativeCode()
+		} else if proc.nativeCode() != code {
+			t.Fatal("one parent construction site compiled each captured value again")
+		}
+	}
+	runtime.GC()
+	for i, value := range values {
+		want := NewSlice([]Scmer{value, value})
+		if got := Apply(callbacks[i]); !Equal(got, want) {
+			t.Fatalf("shared child = %s, want %s", String(got), String(want))
+		}
+	}
+}
+
+func TestJITReusableRuntimeFrameRetainsSelectedNestedClosureAndSession(t *testing.T) {
+	if !jitEnabled {
+		t.Skip("requires GOEXPERIMENT=jit")
+	}
+	outer := func(depth int64, body Scmer) Scmer {
+		return NewSlice([]Scmer{compilerSpecialForm("outer"), NewInt(depth), body})
+	}
+	lambda := func(body Scmer) Scmer {
+		return NewSlice([]Scmer{compilerSpecialForm("lambda"), NewSlice(nil), body, NewInt(0)})
+	}
+	grand := &Env{Vars: Vars{"v": NewInt(202)}, VarsNumbered: []Scmer{NewInt(202)}, Outer: &Globalenv}
+	first, second := NewSession(), NewSession()
+	parent := &Env{Vars: Vars{"session": first, "v": NewInt(101)}, VarsNumbered: []Scmer{NewInt(101)}, Outer: grand}
+	value := NewSlice([]Scmer{NewFunc(List), NewSymbol("session"), outer(1, NewSymbol("v")), outer(1, NewNthLocalVar(0)), outer(2, NewSymbol("v")), outer(2, NewNthLocalVar(0))})
+	// Both constructions take place in the selected actual parent frame. A
+	// nested child must not duplicate it in front of the grandparent tail.
+	root := CompileJIT(NewProcStruct(Proc{Params: NewSlice(nil), Body: lambda(outer(1, lambda(outer(1, value)))), En: parent}), true)
+	if root.Proc() == nil || root.Proc().nativeCode() == 0 {
+		t.Fatal("root did not compile")
+	}
+	retained := Apply(root)
+	if !jitProcRuntimeFrameTemplate(retained.Proc()) || retained.Proc().nativeCode() == 0 {
+		t.Fatal("retained frame template missing")
+	}
+	code := retained.Proc().nativeCode()
+	callbacks := []Scmer{WithSession(second, retained), WithSession(first, retained), Apply(retained)}
+	var childCode uintptr
+	for _, callback := range callbacks {
+		if !jitProcRuntimeFrameTemplate(callback.Proc()) || callback.Proc().nativeCode() == 0 {
+			t.Fatal("nested native template missing")
+		}
+		if childCode == 0 {
+			childCode = callback.Proc().nativeCode()
+		} else if callback.Proc().nativeCode() != childCode {
+			t.Fatal("session binding compiled the same child template again")
+		}
+	}
+	if retained.Proc().nativeCode() != code {
+		t.Fatal("session binding changed retained code")
+	}
+	runtime.GC()
+	for i, session := range []Scmer{second, first, first} {
+		want := NewSlice([]Scmer{session, NewInt(101), NewInt(101), NewInt(202), NewInt(202)})
+		if got := Apply(callbacks[i]); !Equal(got, want) {
+			t.Fatalf("nested selected frame = %s, want %s", String(got), String(want))
+		}
+	}
+}
+
+func TestJITReusableRuntimeFrameLambdaRebindKeepsCodeAndTypedValues(t *testing.T) {
+	if !jitEnabled {
+		t.Skip("requires GOEXPERIMENT=jit")
+	}
+	outer := func(body Scmer) Scmer { return NewSlice([]Scmer{compilerSpecialForm("outer"), NewInt(1), body}) }
+	lambda := func(body Scmer) Scmer {
+		return NewSlice([]Scmer{compilerSpecialForm("lambda"), NewSlice(nil), body, NewInt(0)})
+	}
+	env := &Env{Vars: Vars{"captured": NewInt(99)}, Outer: &Globalenv}
+	original := Eval(lambda(lambda(outer(NewSlice([]Scmer{NewFunc(List), NewSymbol("captured")})))), env)
+	var rootCode, childCode uintptr
+	values := []Scmer{NewInt(8), NewString("thirteen"), NewBool(true)}
+	var callbacks []Scmer
+	for _, value := range values {
+		bound := LambdaRebind(original, value)
+		if bound.Proc() == nil || bound.Proc().nativeCode() == 0 {
+			t.Fatal("lambda_rebind lost native factory")
+		}
+		if rootCode == 0 {
+			rootCode = bound.Proc().nativeCode()
+		} else if bound.Proc().nativeCode() != rootCode {
+			t.Fatal("lambda_rebind replaced retained factory code")
+		}
+		child := Apply(bound)
+		if !jitProcRuntimeFrameTemplate(child.Proc()) || child.Proc().nativeCode() == 0 {
+			t.Fatal("rebound child did not use a reusable native frame template")
+		}
+		if childCode == 0 {
+			childCode = child.Proc().nativeCode()
+		} else if child.Proc().nativeCode() != childCode {
+			t.Fatal("lambda_rebind compiled each child environment again")
+		}
+		callbacks = append(callbacks, child)
+	}
+	runtime.GC()
+	for i, callback := range callbacks {
+		want := NewSlice([]Scmer{values[i]})
+		if got := Apply(callback); !Equal(got, want) {
+			t.Fatalf("rebound native child = %s, want %s", String(got), String(want))
+		}
+	}
+}
+
+func TestJITRuntimeFrameReuseDoesNotFreezeAnExternalCallable(t *testing.T) {
+	if !jitEnabled {
+		t.Skip("requires GOEXPERIMENT=jit")
+	}
+	outer := NewSlice([]Scmer{compilerSpecialForm("outer"), NewInt(1), NewSlice([]Scmer{NewNthLocalVar(0), NewInt(7)})})
+	child := NewSlice([]Scmer{compilerSpecialForm("lambda"), NewSlice(nil), outer, NewInt(0)})
+	factory := CompileJIT(NewProcStruct(Proc{Params: NewSlice([]Scmer{NewSymbol("operation")}), Body: child, NumVars: 1, En: &Globalenv}), true)
+	if factory.Proc() == nil || factory.Proc().nativeCode() == 0 {
+		t.Fatal("native callable factory missing")
+	}
+	callbacks := make([]Scmer, 2)
+	for i := range callbacks {
+		offset := int64(i + 10)
+		callbacks[i] = Apply(factory, NewFunc(func(args ...Scmer) Scmer { return NewInt(int64(ToInt(args[0])) + offset) }))
+		proc := callbacks[i].Proc()
+		if proc == nil || proc.nativeCode() == 0 {
+			t.Fatal("unproved new reuse disabled the existing native bound path")
+		}
+		if jitProcRuntimeFrameTemplate(proc) {
+			t.Fatal("external callable kind was incorrectly admitted from the first captured value")
+		}
+	}
+	runtime.GC()
+	for i, callback := range callbacks {
+		if got := Apply(callback); !Equal(got, NewInt(int64(17+i))) {
+			t.Fatalf("bound external callable = %s, want %d", String(got), 17+i)
+		}
+	}
+}
+
+func TestJITRuntimeTemplateMetadataKeepsLiteralNativeIdentity(t *testing.T) {
+	unknown := &JITEnv{DynamicRuntime: true, RuntimeDepth: 1}
+	ctx := &JITContext{Env: &JITEnv{Vars: map[Symbol]JITValueDesc{"list": {Loc: LocInputPair, Type: JITTypeUnknown}}, Outer: unknown}, RuntimeEnvOwner: true}
+	if got := jitCallDeclaration(ctx, NewFunc(List), ctx.Env); got == nil || got.Name != "list" {
+		t.Fatal("literal native list lost its declaration under a namesake formal")
+	}
+	if got := jitCallDeclaration(ctx, NewSymbol("list"), ctx.Env); got != nil {
+		t.Fatal("namesake source formal borrowed global native list metadata")
+	}
+	if got := jitCallDeclaration(ctx, NewSymbol("+"), unknown); got != nil {
+		t.Fatal("opaque external source name borrowed the first/global callable metadata")
+	}
+	if got := jitCallDeclaration(ctx, compilerSpecialForm("quote"), ctx.Env); got == nil || got.SyntaxKind != SyntaxQuote {
+		t.Fatal("literal native quote lost its syntax identity")
+	}
+}
+
+func TestJITRuntimeTemplateLiteralQuoteRemainsInertUnderNamesake(t *testing.T) {
+	if !jitEnabled {
+		t.Skip("requires GOEXPERIMENT=jit")
+	}
+	payload := NewSlice([]Scmer{NewSymbol("quote"), NewSymbol("eval"), NewSymbol("setN"), NewSymbol("not_a_binding")})
+	quoted := NewSlice([]Scmer{compilerSpecialForm("quote"), payload})
+	body := NewSlice([]Scmer{compilerSpecialForm("lambda"), NewSlice(nil),
+		NewSlice([]Scmer{compilerSpecialForm("outer"), NewInt(1), quoted}), NewInt(0)})
+	factory := CompileJIT(NewProcStruct(Proc{Params: NewSlice([]Scmer{NewSymbol("quote")}), Body: body, NumVars: 1, En: &Globalenv}), true)
+	if factory.Proc() == nil || factory.Proc().nativeCode() == 0 {
+		t.Fatal("literal quote factory did not compile")
+	}
+	var code uintptr
+	var callbacks []Scmer
+	for _, namesake := range []Scmer{NewBool(false), NewFunc(List), NewString("data")} {
+		callback := Apply(factory, namesake)
+		if !jitProcRuntimeFrameTemplate(callback.Proc()) || callback.Proc().nativeCode() == 0 {
+			t.Fatal("literal quote lost native reusable admission")
+		}
+		if code == 0 {
+			code = callback.Proc().nativeCode()
+		} else if code != callback.Proc().nativeCode() {
+			t.Fatal("literal quote compiled again for each namesake value")
+		}
+		callbacks = append(callbacks, callback)
+	}
+	runtime.GC()
+	for _, callback := range callbacks {
+		if got := Apply(callback); !Equal(got, payload) {
+			t.Fatalf("inert quote payload = %s, want %s", String(got), String(payload))
+		}
+	}
+}
+
+func TestJITNestedExecutableSourceCarriersKeepNativeCodeAndLocations(t *testing.T) {
+	if !jitEnabled {
+		t.Skip("requires GOEXPERIMENT=jit")
+	}
+	for _, optimized := range []bool{false, true} {
+		t.Run(map[bool]string{false: "raw", true: "optimized-legacy"}[optimized], func(t *testing.T) {
+			previousTrace, previousCoverage := SettingsHaveGoodBacktraces, SettingsTrackSourceCoverage
+			SettingsHaveGoodBacktraces, SettingsTrackSourceCoverage = true, true
+			defer func() { SettingsHaveGoodBacktraces, SettingsTrackSourceCoverage = previousTrace, previousCoverage }()
+			sourceName := t.Name()
+			body := NewSlice([]Scmer{Globalenv.Vars[Symbol("+")], NewNthLocalVar(0), NewInt(1)})
+			for index := 0; index < 4; index++ {
+				source := SourceInfo{source: sourceName, line: index + 1, col: index + 2, value: body}
+				if optimized && index%2 == 1 {
+					body = NewAny(source)
+				} else {
+					body = NewSourceInfo(source)
+				}
+			}
+			value := NewProcStruct(Proc{Params: NewSlice([]Scmer{NewSymbol("value")}), Body: body, NumVars: 1, En: &Globalenv})
+			if optimized {
+				code := NewSlice([]Scmer{compilerSpecialForm("lambda"), value.Proc().Params, body, NewInt(1)})
+				value = Eval(Optimize(code, &Globalenv, nil), &Globalenv)
+			}
+			depth := 0
+			for expression := value.Proc().Body; expression.IsSourceInfo(); expression = expression.SourceInfo().value {
+				depth++
+			}
+			if depth != 4 {
+				t.Fatalf("fixture did not retain all executable source carriers: %d", depth)
+			}
+			compiled := CompileJIT(value, true)
+			if compiled.Proc() == nil || compiled.Proc().nativeCode() == 0 {
+				t.Fatal("nested executable source wrappers lost native compilation")
+			}
+			for _, input := range []int64{4, 8, 4} {
+				if got := Apply(compiled, NewInt(input)); !Equal(got, NewInt(input+1)) {
+					t.Fatalf("native nested source result: %s", String(got))
+				}
+			}
+			seen := map[int32]bool{}
+			for _, entry := range compiled.Proc().compiled().Arena.loadSourceEntries() {
+				if entry.file == sourceName {
+					seen[entry.line] = true
+				}
+			}
+			for line := int32(1); line <= 4; line++ {
+				if !seen[line] {
+					t.Fatalf("native source map dropped executable carrier line%d", line)
+				}
+			}
+			// Coverage is explicitly interpreter coverage. Native emission must
+			// preserve the points without pretending to execute the interpreter.
+			if covered, total := sourceCoverageCounts(sourceName); covered != 0 || total != 4 {
+				t.Fatalf("source coverage identity changed: %d/%d", covered, total)
+			}
+		})
+	}
+}
+
+func TestJITRawLegacySourceCarrierStaysLiteralAndQuotedData(t *testing.T) {
+	if !jitEnabled {
+		t.Skip("requires GOEXPERIMENT=jit")
+	}
+	sourceName := t.Name() + "_literal"
+	literal := NewAny(SourceInfo{source: sourceName, line: 1, col: 1, value: NewSlice([]Scmer{NewSymbol("error"), NewString("must remain data")})})
+	for _, body := range []Scmer{literal, NewSlice([]Scmer{compilerSpecialForm("quote"), literal})} {
+		value := NewProcStruct(Proc{Params: NewSlice(nil), Body: body, En: &Globalenv})
+		if got := Apply(value); got != literal {
+			t.Fatal("raw interpreter legacy literal fixture changed")
+		}
+		compiled := CompileJIT(value, true)
+		if compiled.Proc() == nil || compiled.Proc().nativeCode() == 0 {
+			t.Fatal("legacy literal did not retain native compilation")
+		}
+		if got := Apply(compiled); got != literal {
+			t.Fatal("legacy or quoted metadata-shaped DATA was interpreted as executable source")
+		}
+		for _, entry := range compiled.Proc().compiled().Arena.loadSourceEntries() {
+			if entry.file == sourceName {
+				t.Fatal("inert legacy payload created an executable source entry")
+			}
+		}
+	}
+}
+
+func TestJITRuntimeTemplateTypedCallbackConsumerVariesBindingsAndTypes(t *testing.T) {
+	if !jitEnabled {
+		t.Skip("requires GOEXPERIMENT=jit")
+	}
+	// The registered native map owns the callback parameter contract. Reading
+	// an opaque callback as its argument does not grant that callback source
+	// syntax/declaration authority or embed its first function identity.
+	consumer := Globalenv.Vars[Symbol("map")]
+	declaration := jitNativeValueDeclaration(consumer)
+	if declaration == nil || declaration.Type == nil {
+		t.Fatal("fixture lacks actual registered native consumer")
+	}
+	parameter := declaration.Type.Parameter(1, 2)
+	if parameter == nil || parameter.Kind != "func" {
+		t.Fatal("fixture lacks actual registered callback contract")
+	}
+	body := NewSlice([]Scmer{compilerSpecialForm("lambda"), NewSlice(nil),
+		NewSlice([]Scmer{compilerSpecialForm("outer"), NewInt(1), NewSlice([]Scmer{consumer, NewNthLocalVar(1), NewNthLocalVar(0)})}), NewInt(0)})
+	factory := CompileJIT(NewProcStruct(Proc{Params: NewSlice([]Scmer{NewSymbol("callback"), NewSymbol("items")}), Body: body, NumVars: 2, En: &Globalenv}), true)
+	if factory.Proc() == nil || factory.Proc().nativeCode() == 0 {
+		t.Fatal("typed consumer factory did not compile")
+	}
+	numeric := NewFunc(func(args ...Scmer) Scmer { return NewInt(int64(ToInt(args[0])) + 10) })
+	textual := NewFunc(func(args ...Scmer) Scmer { return NewString(String(args[0]) + "!") })
+	inputs := []struct{ callback, items, want Scmer }{
+		{numeric, NewSlice([]Scmer{NewInt(8), NewInt(13)}), NewSlice([]Scmer{NewInt(18), NewInt(23)})},
+		{textual, NewSlice([]Scmer{NewString("a"), NewString("b")}), NewSlice([]Scmer{NewString("a!"), NewString("b!")})},
+		{numeric, NewSlice([]Scmer{NewInt(8)}), NewSlice([]Scmer{NewInt(18)})},
+	}
+	var code uintptr
+	callbacks := make([]Scmer, len(inputs))
+	for i, input := range inputs {
+		callbacks[i] = Apply(factory, input.callback, input.items)
+		proc := callbacks[i].Proc()
+		if !jitProcRuntimeFrameTemplate(proc) || proc.nativeCode() == 0 {
+			t.Fatal("actual typed consumer lost reusable native admission")
+		}
+		if code == 0 {
+			code = proc.nativeCode()
+		} else if code != proc.nativeCode() {
+			t.Fatal("typed callback value changed shared template code")
+		}
+	}
+	runtime.GC()
+	for i, callback := range callbacks {
+		if got := Apply(callback); !Equal(got, inputs[i].want) {
+			t.Fatalf("typed callback result = %s, want %s", String(got), String(inputs[i].want))
+		}
 	}
 }

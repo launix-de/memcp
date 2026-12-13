@@ -1456,7 +1456,7 @@ func materializeOptimizerReplacement(replacement optimizerReplacement) Scmer {
 	if replacement.outerDepth == 0 {
 		return replacement.value
 	}
-	return NewSlice([]Scmer{NewSymbol("outer"), NewInt(int64(replacement.outerDepth)), replacement.value})
+	return NewSlice([]Scmer{compilerSpecialForm("outer"), NewInt(int64(replacement.outerDepth)), replacement.value})
 }
 
 // rebaseOuterReferencesAfterScopeRemoval adjusts explicit lexical addresses
@@ -2132,7 +2132,7 @@ func optimizeRecursiveTaggedAssocFold(name Symbol, expression Scmer) (Scmer, boo
 		NewSlice([]Scmer{
 			NewSymbol("optimizer_tree_collect_tagged_nth_unique"),
 			params[1],
-			NewSlice([]Scmer{NewSymbol("quote"), firstHead[1]}),
+			NewSlice([]Scmer{compilerSpecialForm("quote"), firstHead[1]}),
 			NewInt(1),
 		}),
 		callback,
@@ -2216,7 +2216,7 @@ func optimizeRecursiveTaggedPredicate(name Symbol, expression Scmer) (Scmer, boo
 	rewritten[2] = NewSlice([]Scmer{
 		NewSymbol("optimizer_expr_tagged_nth_matches_any"),
 		params[2],
-		NewSlice([]Scmer{NewSymbol("quote"), firstHead[1]}),
+		NewSlice([]Scmer{compilerSpecialForm("quote"), firstHead[1]}),
 		NewInt(1),
 		params[0],
 		NewSlice([]Scmer{NewSymbol("list"), params[1]}),
@@ -2463,12 +2463,22 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 		visitNode = func(target *Scmer, scopes []bool, depth int, captured bool, captureOnce bool, lambdaOnce bool, region *conditionalSinkRegion, blacklist []Symbol) {
 			occurrencePath := syntaxPath
 			x := *target
-			if stripped, ok := scmerStripSourceInfo(x); ok {
+			pathDepth := len(syntaxPath)
+			for {
+				stripped, wrapped := scmerStripSourceInfo(x)
+				if !wrapped {
+					break
+				}
 				x = stripped
 				syntaxPath = append(syntaxPath, -1)
-				defer func() { syntaxPath = syntaxPath[:len(syntaxPath)-1] }()
 			}
-			if sub, ok := scmerSlice(x); ok && len(sub) > 0 {
+			if len(syntaxPath) != pathDepth {
+				defer func() { syntaxPath = syntaxPath[:pathDepth] }()
+			}
+			// Only a real call slice supplies AST child locations. FastDict.Pairs
+			// is a general list adapter, but Eval treats that value as inert data.
+			if x.IsSlice() && len(x.Slice()) > 0 {
+				sub := x.Slice()
 				subHeadExpr := sub[0]
 				if stripped, ok := scmerStripSourceInfo(subHeadExpr); ok {
 					subHeadExpr = stripped
@@ -2710,7 +2720,11 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 				// only metadata aliases, so a moved helper retains its owned children.
 				if _, exists := variableContent[key]; exists {
 					expression := v[facts.defineIdx]
-					if stripped, ok := scmerStripSourceInfo(expression); ok {
+					for {
+						stripped, wrapped := scmerStripSourceInfo(expression)
+						if !wrapped {
+							break
+						}
 						expression = stripped
 					}
 					variableContent[key] = expression.Slice()[2]
@@ -2787,13 +2801,7 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 			if key.numbered {
 				facts := bindings[key]
 				if earliestDynamicSyntax < 0 && facts.count == 1 && facts.useCount == 1 && facts.used && facts.firstUse > facts.defineIdx && facts.captured && !facts.repeatedCapture && facts.leafLambda && facts.numberedRead != nil && canRelocateFromBegin(content, env, &ome2, bindings) {
-					replacement := content
-					if facts.numberedRead.IsSourceInfo() {
-						source := *facts.numberedRead.SourceInfo()
-						source.value = replacement
-						replacement = NewSourceInfo(source)
-					}
-					*facts.numberedRead = replacement
+					*facts.numberedRead = optimizerSyntaxReplaceValue(*facts.numberedRead, content)
 					v[facts.defineIdx] = NewNil()
 					delete(variableContent, key)
 					delete(bindings, key)
@@ -3917,12 +3925,12 @@ func wrapConstListForCode(val Scmer, resultType *TypeDescriptor, embedded bool) 
 		if resultType != nil {
 			resultType.Transfer = false
 		}
-		return NewSlice([]Scmer{NewSymbol("quote"), val})
+		return NewSlice([]Scmer{compilerSpecialForm("quote"), val})
 	}
 	if val.IsSlice() {
 		if !embedded && resultType != nil && resultType.Const && len(val.Slice()) >= constListQuoteThreshold {
 			resultType.Transfer = false
-			return NewSlice([]Scmer{NewSymbol("quote"), val})
+			return NewSlice([]Scmer{compilerSpecialForm("quote"), val})
 		}
 		list := val.Slice()
 		packed := make([]Scmer, 1, len(list)+1)
@@ -3933,7 +3941,7 @@ func wrapConstListForCode(val Scmer, resultType *TypeDescriptor, embedded bool) 
 		return NewSlice(packed)
 	}
 	if val.IsSymbol() {
-		return NewSlice([]Scmer{NewSymbol("quote"), val})
+		return NewSlice([]Scmer{compilerSpecialForm("quote"), val})
 	}
 	return val
 }
@@ -4534,7 +4542,7 @@ func OptimizeParser(val Scmer, env *Env, ome *optimizerMetainfo, ignoreResult bo
 			// The optimized tree is executable code. Preserve an empty list result
 			// as quoted data; a bare empty AST denotes nil to Eval and the JIT.
 			if slice[2].IsSlice() && len(slice[2].Slice()) == 0 {
-				slice[2] = NewSlice([]Scmer{NewSymbol("quote"), slice[2]})
+				slice[2] = NewSlice([]Scmer{compilerSpecialForm("quote"), slice[2]})
 			}
 		}
 		if len(slice) > 3 {
