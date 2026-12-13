@@ -44,7 +44,7 @@ test_cases:
         (install ".sum:strict" false)
         true)
     expect: {result: true}
-  - name: Initial partitions preserves both sums and all unrelated partitions
+  - name: Initial read preserves both sums and all unrelated partitions
     sql: SELECT id,k,`.sum:nullable` AS ns,`.sum:strict` AS eq FROM inc_equal_target ORDER BY id
     expect:
       rows: 3
@@ -105,6 +105,20 @@ test_cases:
       rows: 3
       data:
         - {id: 1, k: null, ns: 10, eq: 0}
+        - {id: 2, k: 0, ns: 4, eq: 4}
+        - {id: 3, k: 1, ns: 12, eq: 12}
+  - name: Rebuild target before maintaining the same groups in main storage
+    scm: (begin (rebuild (table "memcp-tests" false "inc_equal_target" false) true false) true)
+    expect: {result: true}
+  - name: Insert after rebuild
+    sql: INSERT INTO inc_equal_source VALUES (6,NULL,7)
+    expect: {affected_rows: 1}
+  - name: Insert after rebuild preserves both sums and all unrelated partitions
+    sql: SELECT id,k,`.sum:nullable` AS ns,`.sum:strict` AS eq FROM inc_equal_target ORDER BY id
+    expect:
+      rows: 3
+      data:
+        - {id: 1, k: null, ns: 37, eq: 0}
         - {id: 2, k: 0, ns: 4, eq: 4}
         - {id: 3, k: 1, ns: 12, eq: 12}
 cleanup:
