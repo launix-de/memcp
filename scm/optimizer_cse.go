@@ -332,7 +332,7 @@ func optimizeBeginFoldableCSE(body []Scmer, bodyStart int, ome *optimizerMetainf
 		if stripped, ok := scmerStripSourceInfo(expression); ok {
 			expression = stripped
 		}
-		if items, ok := scmerSlice(expression); ok && len(items) >= 3 &&
+		if items, ok := optimizerSyntaxSlice(expression); ok && len(items) >= 3 &&
 			(scmerIsSymbol(items[0], "define") || scmerIsSymbol(items[0], "set")) {
 			if symbol, ok := scmerSymbol(items[1]); ok {
 				scanner.generations[symbol]++

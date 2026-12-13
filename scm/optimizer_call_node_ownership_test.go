@@ -511,3 +511,14 @@ func TestOptimizerOwnershipDoesNotTreatFastDictDataAsCallSyntax(t *testing.T) {
 		}
 	}
 }
+
+func TestOptimizerKeepsDictionaryWhenFlatteningBegin(t *testing.T) {
+	data := NewFastDict(&FastDict{Pairs: []Scmer{NewSymbol("!begin"), NewInt(42)}})
+	for _, literal := range []Scmer{data, NewSourceInfo(SourceInfo{value: data})} {
+		env := newOptimizerTestEnv()
+		code := NewSlice([]Scmer{compilerSpecialForm("begin"), literal})
+		if got := Eval(Optimize(code, env, nil), env); got != data {
+			t.Fatalf("scope removal flattened a dictionary into %s", String(got))
+		}
+	}
+}

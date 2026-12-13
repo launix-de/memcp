@@ -1470,7 +1470,7 @@ func rebaseOuterReferencesAfterScopeRemoval(expression Scmer, innerDepth int) Sc
 		source.value = rebaseOuterReferencesAfterScopeRemoval(source.value, innerDepth)
 		return NewSourceInfo(source)
 	}
-	items, ok := scmerSlice(expression)
+	items, ok := optimizerSyntaxSlice(expression)
 	if !ok || len(items) == 0 || scmerIsSymbol(items[0], "quote") {
 		return expression
 	}
@@ -1686,6 +1686,22 @@ func scmerStripSourceInfo(v Scmer) (Scmer, bool) {
 		}
 	}
 	return v, false
+}
+
+// optimizerSyntaxSlice follows source wrappers but only exposes executable
+// lists. The general scmerSlice adapter also exposes FastDict pairs, which
+// must stay self-evaluating when removing or flattening a lexical scope.
+func optimizerSyntaxSlice(v Scmer) ([]Scmer, bool) {
+	for {
+		if v.IsSlice() {
+			return v.Slice(), true
+		}
+		stripped, ok := scmerStripSourceInfo(v)
+		if !ok {
+			return nil, false
+		}
+		v = stripped
+	}
 }
 
 func scmerSlice(v Scmer) ([]Scmer, bool) {
@@ -2397,7 +2413,7 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 			if stripped, ok := scmerStripSourceInfo(expr); ok {
 				expr = stripped
 			}
-			if sub, ok := scmerSlice(expr); ok && len(sub) > 0 {
+			if sub, ok := optimizerSyntaxSlice(expr); ok && len(sub) > 0 {
 				headExpr := sub[0]
 				if stripped, ok := scmerStripSourceInfo(headExpr); ok {
 					headExpr = stripped
@@ -2904,7 +2920,7 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 			if stripped, ok := scmerStripSourceInfo(expr); ok {
 				expr = stripped
 			}
-			if items, ok := scmerSlice(expr); ok && len(items) == 3 && (scmerIsSymbol(items[0], "define") || scmerIsSymbol(items[0], "set")) {
+			if items, ok := optimizerSyntaxSlice(expr); ok && len(items) == 3 && (scmerIsSymbol(items[0], "define") || scmerIsSymbol(items[0], "set")) {
 				if sym, ok := scmerSymbol(items[1]); ok {
 					if slot, numbered := numberedLocals[sym]; numbered {
 						ome2.variableReplacement[sym] = optimizerReplacement{value: slot}
@@ -2928,7 +2944,7 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 		// Flatten nested !begin blocks
 		if scmerIsSymbol(v[0], "!begin") {
 			for i := 1; i < len(v); i++ {
-				if inner, ok := scmerSlice(v[i]); ok && len(inner) > 1 && scmerIsSymbol(inner[0], "!begin") {
+				if inner, ok := optimizerSyntaxSlice(v[i]); ok && len(inner) > 1 && scmerIsSymbol(inner[0], "!begin") {
 					newV := make([]Scmer, 0, len(v)+len(inner)-2)
 					newV = append(newV, v[:i]...)
 					newV = append(newV, inner[1:]...)
