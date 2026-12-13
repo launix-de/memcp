@@ -7120,6 +7120,8 @@ func init_jit() {
 					d3 = JITValueDesc{Loc: LocStackPair, Type: tagString, StackOff: int32(phiBase0) + int32(32)}
 					ctx.ReclaimUntrackedRegs()
 					d230 = ctx.EmitGoCallScalar(jitGoABI_cf124ce75a89fc72, nil, 1)
+					d230.RelocatablePointer = true
+					ctx.BindReg(d230.Reg, &d230)
 					d231 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(0)}
 					ctx.EnsureDesc(&d3)
 					d232 = ctx.EmitGoCallScalar(jitGoABI_950a7239dd8bf0b2, []JITValueDesc{d3}, 2)

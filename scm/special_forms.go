@@ -52,8 +52,8 @@ func DeclareSpecialForm(env *Env, def *Declaration, fn SpecialForm, jitEmit JITE
 	Declare(env, def)
 	value := NewSpecialForm(fn, def.evalDispatch)
 	def.specialFormValue = value
-	env.Vars[Symbol(def.Name)] = value
 	specialFormNames[value.ptr] = def.Name
+	env.installNativeDeclaration(def, value)
 }
 
 // compilerSpecialForm returns the actual syntax registered by its declaration.
@@ -127,23 +127,6 @@ func specialFormName(value Scmer) string {
 		return name
 	}
 	panic("unregistered special form")
-}
-
-func resolveSpecialFormSymbol(value Scmer, env *Env) (Scmer, bool) {
-	symbol, symbolic := scmerSymbol(value)
-	if !symbolic {
-		return NewNil(), false
-	}
-	if owner := env.FindRead(symbol); owner != nil {
-		if resolved, exists := owner.Vars[symbol]; exists {
-			if resolved.GetTag() == tagSpecialForm {
-				return resolved, true
-			}
-			return NewNil(), false
-		}
-	}
-	resolved, exists := Globalenv.Vars[symbol]
-	return resolved, exists && resolved.GetTag() == tagSpecialForm
 }
 
 func specialQuote(code []Scmer, _ *Env) Scmer { return code[0] }
@@ -237,7 +220,11 @@ func specialDefine(code []Scmer, en *Env) Scmer {
 	if target.Vars == nil {
 		target.Vars = make(Vars)
 	}
-	target.Vars[mustSymbol(code[0])] = value
+	name := mustSymbol(code[0])
+	if target.nativeDeclarations != nil {
+		delete(target.nativeDeclarations, name)
+	}
+	target.Vars[name] = value
 	return value
 }
 

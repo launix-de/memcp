@@ -411,15 +411,25 @@ func WithSession(session Scmer, fn Scmer) Scmer {
 	}
 	previousSession, hadPreviousSession := outer.Vars[Symbol("session")]
 	vars := make(Vars, len(outer.Vars)+1)
+	var nativeDeclarations map[Symbol]nativeDeclarationBinding
 	for name, value := range outer.Vars {
 		vars[name] = value
+		// This explicit trusted clone preserves unchanged Go declarations,
+		// never ordinary captures or the invocation's replaced session binding.
+		if name != Symbol("session") && outer.registeredNativeDeclaration(name, value) != nil {
+			if nativeDeclarations == nil {
+				nativeDeclarations = make(map[Symbol]nativeDeclarationBinding)
+			}
+			nativeDeclarations[name] = outer.nativeDeclarations[name]
+		}
 	}
 	vars[Symbol("session")] = session
 	reboundEnv := &Env{
-		Vars:         vars,
-		VarsNumbered: outer.VarsNumbered,
-		Outer:        outer.Outer,
-		Nodefine:     outer.Nodefine,
+		Vars:               vars,
+		VarsNumbered:       outer.VarsNumbered,
+		Outer:              outer.Outer,
+		Nodefine:           outer.Nodefine,
+		nativeDeclarations: nativeDeclarations,
 	}
 	if rebound := jitRebindProcCapture(original, reboundEnv, NewSymbol("session"), previousSession, hadPreviousSession, session); rebound != nil {
 		return Apply(Scmer{ptr: (*byte)(unsafe.Pointer(rebound)), aux: makeAux(tagProc, 0)})

@@ -375,7 +375,7 @@ type serializedCapture struct {
 func serializedValueLiteral(value Scmer) Scmer {
 	plain := value.WithoutSourceInfo()
 	if plain.IsSlice() || plain.IsFastDict() || plain.IsSymbol() {
-		return NewSlice([]Scmer{NewSymbol("quote"), value})
+		return NewSlice([]Scmer{compilerSpecialForm("quote"), value})
 	}
 	return value
 }

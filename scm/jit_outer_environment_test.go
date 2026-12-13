@@ -903,7 +903,7 @@ func TestJITRuntimeTemplateTypedCallbackConsumerVariesBindingsAndTypes(t *testin
 	// an opaque callback as its argument does not grant that callback source
 	// syntax/declaration authority or embed its first function identity.
 	consumer := Globalenv.Vars[Symbol("map")]
-	declaration := jitNativeValueDeclaration(consumer)
+	declaration := resolvedNativeCallDeclaration(consumer)
 	if declaration == nil || declaration.Type == nil {
 		t.Fatal("fixture lacks actual registered native consumer")
 	}
@@ -1020,5 +1020,24 @@ func TestJITCaptureBindingReadsSelectedNameOnce(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestJITSelectedFrameRejectsMutableNativeAlias(t *testing.T) {
+	native := Globalenv.Vars[Symbol("+")]
+	captured := &Env{Vars: Vars{Symbol("+"): native}, Outer: &Globalenv}
+	owner := &JITEnv{RuntimeEnv: captured, RuntimeDepth: 1}
+	ctx := &JITContext{Env: &JITEnv{Vars: map[Symbol]JITValueDesc{
+		Symbol("+"): {Loc: LocImm, Imm: native},
+	}, Outer: owner}}
+	if got := jitCallDeclaration(ctx, NewSymbol("+"), ctx.Env); got == nil || got.Name != "+" {
+		t.Fatal("immediate native binding lost its declaration")
+	}
+	if got := jitCallDeclaration(ctx, NewSymbol("+"), owner); got != nil {
+		t.Fatal("mutable ancestor borrowed the nearer immediate binding")
+	}
+	captured.Vars[Symbol("+")] = NewFunc(func(...Scmer) Scmer { return NewInt(37) })
+	if got := jitCallDeclaration(ctx, NewSymbol("+"), owner); got != nil {
+		t.Fatal("rebound ancestor acquired native metadata")
 	}
 }

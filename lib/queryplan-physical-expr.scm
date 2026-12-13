@@ -20,15 +20,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 (define quoted_runtime_list (lambda (xs)
 	(list (quote quote) (coalesceNil xs '()))))
 
-(define append_unique (lambda (xs item)
-	(if (contains? (coalesceNil xs '()) item)
-		(coalesceNil xs '())
-		(merge (coalesceNil xs '()) (list item)))))
-
-(define merge_unique (lambda (parts)
-	(reduce (merge (coalesceNil parts '())) (lambda (acc item)
-		(append_unique acc item))
-		'())))
+/* Unique list operations use their registered native declarations. */
 
 (define single_source? (lambda (sources)
 	(match (coalesceNil sources '())

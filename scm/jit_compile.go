@@ -3507,8 +3507,6 @@ func jitCompileRuntimeGlobalSymbol(ctx *JITContext, symbol Scmer, result JITValu
 	return out
 }
 
-// jitEmitSpecialCondition uses a registered branch emitter without imposing
-// a result-register policy on the caller's ordinary value fallback.
 // A source reference is distinct from an already-resolved callable value.
 func jitSourceSymbolReference(value Scmer) (Symbol, bool) {
 	value = value.WithoutSourceInfo()
@@ -3520,30 +3518,17 @@ func jitSourceSymbolReference(value Scmer) (Symbol, bool) {
 	return value.Symbol(), true
 }
 
-func jitNativeValueDeclaration(value Scmer) *Declaration {
-	value = value.WithoutSourceInfo()
-	if value.GetTag() == tagFunc || value.GetTag() == tagSpecialForm {
-		return DeclarationForValue(value)
-	}
-	if value.GetTag() == tagAny {
-		if _, native := value.Any().(func(...Scmer) Scmer); native {
-			return DeclarationForValue(value)
-		}
-	}
-	return nil
-}
-
 // One callable metadata admission owner serves value and condition emission.
 // Opaque reusable frames never borrow the first actual environment's metadata.
 func jitCallDeclaration(ctx *JITContext, head Scmer, lexical *JITEnv) *Declaration {
 	symbol, reference := jitSourceSymbolReference(head)
 	if !reference {
-		return jitNativeValueDeclaration(head)
+		return resolvedNativeCallDeclaration(head)
 	}
 	if lexical != nil {
 		if value, bound := lexical.Lookup(symbol); bound {
 			if value.Loc == LocImm {
-				return jitNativeValueDeclaration(value.Imm)
+				return resolvedNativeCallDeclaration(value.Imm)
 			}
 			return nil
 		}
@@ -3553,10 +3538,12 @@ func jitCallDeclaration(ctx *JITContext, head Scmer, lexical *JITEnv) *Declarati
 		return nil
 	}
 	owner := plan.tail.FindRead(symbol)
-	if owner == nil {
+	// Captured frames may be rebound. Only a declaration still owned
+	// by its original global registration can authorize specialization.
+	if owner != &Globalenv {
 		return nil
 	}
-	return jitNativeValueDeclaration(owner.Vars[symbol])
+	return owner.registeredNativeDeclaration(symbol, owner.Vars[symbol])
 }
 
 func jitEmitSpecialCondition(ctx *JITContext, expr Scmer, trueLbl, falseLbl JITLabel) bool {
@@ -3786,30 +3773,20 @@ func jitCompileExpr(ctx *JITContext, expr Scmer, sliceBase Reg, result JITValueD
 			return JITValueDesc{Loc: LocImm, Type: tagSlice, Imm: imm,
 				KnownSliceLen: 0, KnownSliceCap: 0, SliceSizeKnown: true}
 		}
-		// Resolve operator
-		head, headOK := jitSourceSymbolReference(list[0])
-		decl := jitCallDeclaration(ctx, list[0], ctx.Env)
-		if !headOK {
-			// The optimizer resolves ordinary call heads to their native function
-			// values. Keep using the declaration emitter in that representation as
-			// well: routing an already-known variadic function through ApplyEx would
-			// let it retain the JIT's temporary argument frame.
-			if decl == nil {
-				return jitCompileDynamicCall(ctx, list[0], list[1:], nil, sliceBase, result)
-			}
-			head = Symbol(decl.Name)
+		// SelfSymbols attests the actual recursive Proc identity and the
+		// existing self-call owner rejects an intervening local binding.
+		if head, named := jitSourceSymbolReference(list[0]); named && jitIsSelfCall(ctx, head) {
+			return jitCompileSelfCall(ctx, list[1:], sliceBase, result)
 		}
-		if decl != nil && decl.IsSpecialForm {
+		decl := jitCallDeclaration(ctx, list[0], ctx.Env)
+		if decl == nil {
+			return jitCompileDynamicCall(ctx, list[0], list[1:], nil, sliceBase, result)
+		}
+		if decl.IsSpecialForm {
 			if decl.Type == nil || decl.Type.JITEmit == nil {
 				panic("jit: special form has no declaration emitter: " + decl.Name)
 			}
 			return decl.Type.JITEmit(ctx, list[1:], nil, result)
-		}
-		if headOK && jitIsSelfCall(ctx, head) {
-			return jitCompileSelfCall(ctx, list[1:], sliceBase, result)
-		}
-		if decl == nil {
-			return jitCompileDynamicCall(ctx, list[0], list[1:], nil, sliceBase, result)
 		}
 		if decl.Type != nil && decl.Type.JITEmit != nil {
 			if decl.Type.JITVirtualArgs {

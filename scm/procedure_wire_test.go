@@ -1384,3 +1384,166 @@ func TestLocalComputationChecksWarmedBodyLiteralCaptures(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalNativeListKeepsCanonicalPlanText(t *testing.T) {
+	expression := NewSlice([]Scmer{NewFunc(List)})
+	if got := SerializeToString(expression, &Globalenv); got != "'()" {
+		t.Fatalf("actual native empty list changed canonical local text: %s", got)
+	}
+}
+
+func TestProcedureWireNativeListIgnoresFormalNamesake(t *testing.T) {
+	native := NewProcStruct(Proc{Params: NewSlice([]Scmer{NewSymbol("list")}),
+		Body: NewSlice([]Scmer{NewFunc(List), NewInt(1), NewInt(2)}), En: &Globalenv})
+	data, err := MarshalProcedure(native)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := UnmarshalProcedure(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	var observed Scmer
+	actual := NewFunc(func(args ...Scmer) Scmer {
+		calls++
+		observed = NewSlice(append([]Scmer(nil), args...))
+		return NewSlice([]Scmer{NewString("callback")})
+	})
+	want := NewSlice([]Scmer{NewInt(1), NewInt(2)})
+	first := Apply(restored, actual)
+	_ = Apply(restored, NewBool(false))
+	if !Equal(first, want) || calls != 0 {
+		t.Fatalf("native list used user namesake: %s calls=%d", String(first), calls)
+	}
+	// An actual source/formal call still invokes the value supplied by its caller.
+	dynamic := NewProcStruct(Proc{Params: NewSlice([]Scmer{NewSymbol("list")}),
+		Body: NewSlice([]Scmer{NewSymbol("list"), NewInt(1), NewInt(2)}), En: &Globalenv})
+	data, err = MarshalProcedure(dynamic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err = UnmarshalProcedure(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := Apply(restored, actual); !Equal(got, NewSlice([]Scmer{NewString("callback")})) || calls != 1 || !Equal(observed, want) {
+		t.Fatalf("source list stopped using actual formal: %s calls=%d", String(got), calls)
+	}
+}
+
+func TestProcedureWireQuoteDataImportsBeforeNamesakeFormals(t *testing.T) {
+	// Fake constructor and error spellings are inert payload, not decoder work.
+	payload := NewSlice([]Scmer{NewSymbol("serialized_value"), NewInt(7),
+		NewSlice([]Scmer{NewSymbol("error"), NewString("must remain inert")})})
+	params := NewSlice([]Scmer{NewSymbol("list"), NewSymbol("quote"), NewSymbol("serialized_value")})
+	original := NewProcStruct(Proc{Params: params,
+		Body: NewSlice([]Scmer{compilerSpecialForm("quote"), payload}), En: &Globalenv})
+	data, err := MarshalProcedure(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := UnmarshalProcedure(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := Apply(restored, NewBool(false), NewBool(false), NewBool(false))
+	second := Apply(restored, NewInt(1), NewInt(2), NewInt(3))
+	if !Equal(first, payload) || first != second {
+		t.Fatalf("quoted data changed or was reconstructed per row: %s / %s", String(first), String(second))
+	}
+}
+
+func TestProcedureWireNativeOuterKeepsCapturedFrame(t *testing.T) {
+	// Native outer addresses the outer lambda's slot0; it is not its formal callable.
+	inner := NewSlice([]Scmer{compilerSpecialForm("lambda"), NewSlice([]Scmer{NewSymbol("item")}),
+		NewSlice([]Scmer{NewFunc(List), NewSlice([]Scmer{compilerSpecialForm("outer"), NewInt(1), NewNthLocalVar(0)}), NewNthLocalVar(0)}), NewInt(1)})
+	original := NewProcStruct(Proc{Params: NewSlice([]Scmer{NewSymbol("outer")}), Body: inner, NumVars: 1, En: &Globalenv})
+	data, err := MarshalProcedure(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := UnmarshalProcedure(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	captured := Apply(restored, NewBool(false))
+	got := Apply(captured, NewInt(5))
+	if !Equal(got, NewSlice([]Scmer{NewBool(false), NewInt(5)})) {
+		t.Fatalf("native outer read namesake instead of captured frame: %s", String(got))
+	}
+}
+
+func TestProcedureWireNativeLambdaIgnoresFormalNamesake(t *testing.T) {
+	params := NewSlice([]Scmer{NewSymbol("value")})
+	body := NewSlice([]Scmer{NewFunc(List), NewNthLocalVar(0), NewInt(7)})
+	for name, nested := range map[string]Scmer{
+		"native-lambda-AST":      NewSlice([]Scmer{compilerSpecialForm("lambda"), params, body, NewInt(1)}),
+		"actual-procedure-value": NewProcStruct(Proc{Params: params, Body: body, NumVars: 1, En: &Globalenv}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			original := NewProcStruct(Proc{Params: NewSlice([]Scmer{NewSymbol("lambda")}), Body: nested, En: &Globalenv})
+			encoded, err := MarshalProcedure(original)
+			if err != nil {
+				t.Fatal(err)
+			}
+			restored, err := UnmarshalProcedure(encoded)
+			if err != nil {
+				t.Fatal(err)
+			}
+			callable := Apply(restored, NewBool(false))
+			if got := Apply(callable, NewInt(5)); !Equal(got, NewSlice([]Scmer{NewInt(5), NewInt(7)})) {
+				t.Fatal("native lambda/procedure constructor used formal namesake", got)
+			}
+			second := Apply(restored, NewBool(true))
+			if name == "actual-procedure-value" && callable != second {
+				t.Fatal("actual procedure capture was reconstructed per invocation")
+			}
+			if got := Apply(second, NewInt(6)); !Equal(got, NewSlice([]Scmer{NewInt(6), NewInt(7)})) {
+				t.Fatal("second invocation changed native lambda/procedure result", got)
+			}
+		})
+	}
+}
+
+func TestProcedureWireSourceLambdaStillCallsFormal(t *testing.T) {
+	original := NewProcStruct(Proc{Params: NewSlice([]Scmer{NewSymbol("lambda")}),
+		Body: NewSlice([]Scmer{NewSymbol("lambda"), NewInt(1), NewInt(2)}), En: &Globalenv})
+	encoded, err := MarshalProcedure(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := UnmarshalProcedure(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	var observed Scmer
+	callback := NewFunc(func(args ...Scmer) Scmer {
+		calls++
+		observed = NewSlice(append([]Scmer(nil), args...))
+		return NewInt(9)
+	})
+	if got := Apply(restored, callback); !Equal(got, NewInt(9)) || calls != 1 || !Equal(observed, NewSlice([]Scmer{NewInt(1), NewInt(2)})) {
+		t.Fatal("source lambda stopped calling its actual formal value", got, calls, observed)
+	}
+}
+
+func TestProcedureWireNativeIfIgnoresFormalNamesake(t *testing.T) {
+	original := NewProcStruct(Proc{Params: NewSlice([]Scmer{NewSymbol("if")}), Body: NewSlice([]Scmer{
+		compilerSpecialForm("if"), NewBool(false),
+		NewSlice([]Scmer{NewSymbol("error"), NewString("unselected branch must stay lazy")}),
+		NewSlice([]Scmer{NewFunc(List), NewInt(3), NewInt(4)}),
+	}), En: &Globalenv})
+	encoded, err := MarshalProcedure(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := UnmarshalProcedure(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := Apply(restored, NewBool(false)); !Equal(got, NewSlice([]Scmer{NewInt(3), NewInt(4)})) {
+		t.Fatal("native if used formal namesake or evaluated the unselected error", got)
+	}
+}

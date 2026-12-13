@@ -847,11 +847,11 @@ func TestDynamicProducerCardinalityRemainsRuntimeOwned(t *testing.T) {
 		}
 	}
 	for _, source := range []string{`(produceN n)`, `(parallelN (+ n 1) f)`, `(!list p (+ n 1))`} {
-		if got := exactListLengthFromExpr(Read("unknown producer extent", source, true)); got != UnknownLength {
+		if got := exactListLengthFromExpr(Read("unknown producer extent", source, true), &Globalenv, nil); got != UnknownLength {
 			t.Fatalf("expression %s received static cardinality %d", source, got)
 		}
 	}
-	if got := exactListLengthFromExpr(Read("literal producer extent", `(produceN 3)`, true)); got != 3 {
+	if got := exactListLengthFromExpr(Read("literal producer extent", `(produceN 3)`, true), &Globalenv, nil); got != 3 {
 		t.Fatalf("literal producer cardinality = %d, want 3", got)
 	}
 }

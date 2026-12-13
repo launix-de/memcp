@@ -1,0 +1,160 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Lexical callable identity before native optimization and JIT dispatch
+test_cases:
+- name: Isolated optimizer preserves a named native-spelled callback
+  scm: (apply (eval (optimize (clone_optimizer_expression (quote (lambda (+) (begin (eval (quote true)) (+
+    1 2))))))) (list (lambda (a b) "local-plus")))
+  expect:
+    result: local-plus
+- name: Named producer and collector each execute once with complete results
+  scm: (begin (define lexical_fixture_counts (newsession)) (lexical_fixture_counts "produce" 0) (lexical_fixture_counts
+    "collect" 0) (define lexical_fixture_result (apply (eval (optimize (clone_optimizer_expression (quote (lambda
+    (produce collect marker) (begin (eval (quote true)) (list (produce) (collect) marker))))))) (list (lambda
+    () (begin (lexical_fixture_counts "produce" (+ (lexical_fixture_counts "produce") 1)) "fresh-input")) (lambda
+    () (begin (lexical_fixture_counts "collect" (+ (lexical_fixture_counts "collect") 1)) true)) "kept")))
+    (list lexical_fixture_result (lexical_fixture_counts "produce") (lexical_fixture_counts "collect")))
+  expect:
+    result:
+    - - fresh-input
+      - true
+      - kept
+    - 1
+    - 1
+- name: Defined local alias retains the callable passed by its caller
+  scm: (apply (eval (optimize (clone_optimizer_expression (quote (lambda (callback) (begin (eval (quote true))
+    (define produce callback) (produce))))))) (list (lambda () "alias-value")))
+  expect:
+    result: alias-value
+- name: Unshadowed native arithmetic and producer retain complete values
+  scm: (apply (eval (optimize (clone_optimizer_expression (quote (lambda (limit) (list (+ 1 2) (produce 0 (lambda
+    (item) (< item limit)) (lambda (item) (+ item 1))))))))) (list 3))
+  expect:
+    result:
+    - 3
+    - - 0
+      - 1
+      - 2
+- name: Literal native function identity is independent of a same-spelled formal
+  scm: (begin (define lexical_fixture_source (list (quote lambda) (list (quote +)) (list + 1 2))) (apply (eval
+    (optimize lexical_fixture_source)) (list (lambda (a b) 99))))
+  expect:
+    result: 3
+- name: Conditional result follows the actual lexical callable
+  scm: (apply (eval (optimize (clone_optimizer_expression (quote (lambda (+) (begin (eval (quote true)) (if
+    (+ 1 2) 17 19))))))) (list (lambda (a b) false)))
+  expect:
+    result: 19
+- name: Resolved native special form ignores its formal namesake
+  scm: "(apply (eval (optimize (list (quote lambda) (list (quote quote)) (list quote 37)))) (list (lambda (value) 99)))"
+  expect:
+    result: 37
+- name: Resolved native quote leaves an error operand as data
+  scm: "(equal? (apply (eval (optimize (list (quote lambda) (list (quote quote)) (list quote (list (quote error) \"must remain data\"))))) (list (lambda (value) 99))) (quote (error \"must remain data\")))"
+  expect:
+    result: true
+
+- name: Named list callback retains its actual extent and one observable invocation
+  scm: |
+    (begin
+      (define lexical_count_calls (newsession))
+      (lexical_count_calls "n" 0)
+      (define lexical_count_fn (eval (optimize (clone_optimizer_expression
+        (quote (lambda (list) (begin (eval (quote true)) (count (list 1 2)))))))))
+      (define lexical_count_result (lexical_count_fn (lambda (a b) (begin
+        (lexical_count_calls "n" (+ (lexical_count_calls "n") 1)) (list "only")))))
+      (list lexical_count_result (lexical_count_calls "n")))
+  expect:
+    result: [1, 1]
+- name: Named assoc constructor retains its actual extent and one observable invocation
+  scm: |
+    (begin
+      (define lexical_assoc_calls (newsession))
+      (lexical_assoc_calls "n" 0)
+      (define lexical_assoc_fn (eval (optimize (clone_optimizer_expression
+        (quote (lambda (list) (begin (eval (quote true)) (count (extract_assoc (list "a" 1 "b" 2) (lambda (key value) value))))))))))
+      (define lexical_assoc_result (lexical_assoc_fn (lambda (a b c d) (begin
+        (lexical_assoc_calls "n" (+ (lexical_assoc_calls "n") 1)) (list "only" 9)))))
+      (list lexical_assoc_result (lexical_assoc_calls "n")))
+  expect:
+    result: [1, 1]
+
+- name: Inert quoted callable spellings retain raw list and assoc extents
+  scm: |
+    (list
+      (eval (optimize (list count (list quote (list (symbol "list") 1 2)))))
+      (eval (optimize (list count (list quote (list (symbol "error") "not called")))))
+      (eval (optimize (list count (list extract_assoc
+        (list quote (list (symbol "list") 1 (symbol "other") 2))
+        (list (symbol "lambda") (list (symbol "key") (symbol "value")) (symbol "value")))))))
+  expect:
+    result: [3, 2, 2]
+
+- name: Native unique operations preserve nil, duplicates and encounter order
+  scm: |
+    (list
+      (merge_unique nil)
+      (merge_unique (list nil (list 1 1 nil) (list nil 2 1)))
+      (append_unique nil nil nil 1 1))
+  expect:
+    result: [[], [1, null, 2], [null, 1]]
+- name: Native unique variadic inputs keep borrowed source lists unchanged
+  scm: |
+    (begin
+      (define lexical_unique_left (list 1 nil 1))
+      (define lexical_unique_right (list nil 2))
+      (define lexical_unique_result (merge_unique lexical_unique_left lexical_unique_right))
+      (define lexical_unique_extended (append_unique lexical_unique_left nil 2 2))
+      (list lexical_unique_result lexical_unique_extended lexical_unique_left lexical_unique_right))
+  expect:
+    result: [[1, null, 2], [1, null, 1, 2], [1, null, 1], [null, 2]]
+
+- name: Compiler constant data ignores a same-spelled quote formal
+  scm: |
+    (apply (eval (optimize (clone_optimizer_expression
+      (quote (lambda (quote) (produceN 40))))))
+      (list (lambda (value) "wrong quote")))
+  expect:
+    result: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]
+- name: Nested captures keep outer and quote formal values
+  scm: |
+    (apply
+      (apply (eval (optimize (clone_optimizer_expression
+        (quote (lambda (outer quote value) (lambda (item) (list outer quote value item)))))))
+        (list false false 73))
+      (list 5))
+  expect:
+    result: [false, false, 73, 5]
+
+- name: Compiler constant lists keep their native constructor under a formal namesake
+  scm: |
+    (apply (eval (optimize (clone_optimizer_expression
+      (quote (lambda (list) (produceN 2))))))
+      (list (lambda (a b) "wrong list")))
+  expect:
+    result: [0, 1]
+- name: Local quote evaluates its argument once and returns the callback value
+  scm: |-
+    (begin
+      (define events (newsession))
+      (events "calls" 0)
+      (define template (quote (lambda (quote get_value) (quote (get_value)))))
+      (define compiled (eval (optimize (clone_optimizer_expression template))))
+      (define value (apply compiled (list (lambda (item) (+ 5 item))
+        (lambda () (begin (events "calls" (+ 1 (events "calls"))) 37)))))
+      (list value (events "calls")))
+  expect:
+    result: [42, 1]
+- name: Local parser evaluates its argument once and returns the callback value
+  scm: |-
+    (begin
+      (define events (newsession))
+      (events "calls" 0)
+      (define template (quote (lambda (parser get_value) (parser (get_value)))))
+      (define compiled (eval (optimize (clone_optimizer_expression template))))
+      (define value (apply compiled (list (lambda (item) (+ 5 item))
+        (lambda () (begin (events "calls" (+ 1 (events "calls"))) 37)))))
+      (list value (events "calls")))
+  expect:
+    result: [42, 1]

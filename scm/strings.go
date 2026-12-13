@@ -25621,6 +25621,8 @@ func init_strings() {
 					ctx.ResolveFixups()
 					ctx.ReclaimUntrackedRegs()
 					d16 = ctx.EmitGoCallScalar(jitGoABI_6eea80aaeb0d9eea, nil, 1)
+					d16.RelocatablePointer = true
+					ctx.BindReg(d16.Reg, &d16)
 					d17 = args[0]
 					d17.ID = 0
 					d19 = d17

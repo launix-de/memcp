@@ -2336,3 +2336,27 @@ func TestJITReducerInitializationUsesTheExistingCreationBoundary(t *testing.T) {
 		t.Fatal("compiled initialization folded independent mutable states together")
 	}
 }
+
+func TestJITProduceRetainsGrowingPointerResults(t *testing.T) {
+	compiled := compileJITExpressionTestProc(t, `(lambda (limit payload)
+  (produce (list 0 payload)
+   (lambda (item) (< (car item) limit))
+   (lambda (item) (list (+ (car item) 1) (cadr item)))))`)
+	// Known callbacks must remain on the existing native inline path.
+	requireNoDynamicJITCalls(t, compiled)
+	for _, length := range []int{0, 1, 2, 17} {
+		payload := NewString(strings.Repeat("retained payload", 128))
+		got := Apply(compiled, NewInt(int64(length)), payload)
+		want := make([]Scmer, length)
+		for index := range want {
+			want[index] = NewSlice([]Scmer{NewInt(int64(index)), payload})
+		}
+		// Reuse the invocation and grow a different result, then cross a real GC.
+		_ = Apply(compiled, NewInt(31), NewString("replacement"))
+		runtime.GC()
+		if !Equal(got, NewSlice(want)) {
+			t.Fatalf("produce length %d retained transient backing: %s", length, String(got))
+		}
+		runtime.KeepAlive(payload)
+	}
+}
