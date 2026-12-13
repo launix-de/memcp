@@ -1707,8 +1707,8 @@ func buildKeytableScanFilter(targetTable string, srcCols, inputCols []string, bo
 // buildIncrementScan builds a scan expression that walks the keytable, matches rows
 // by join key values from a trigger dict (OLD or NEW), and calls the $increment:
 // closure to update the proxy's cached value in-place. No shard rebuild needed.
-func buildIncrementScan(targetSchema, targetTable, colName string, srcCols, inputCols []string, dictSym string, deltaExpr scm.Scmer, negate bool) scm.Scmer {
-	accessSchema, accessValues, filterCols, filter := buildKeytableScanFilter(targetTable, srcCols, inputCols, nil, dictSym)
+func buildIncrementScan(targetSchema, targetTable, colName string, ref scanJoinInfo, dictSym string, deltaExpr scm.Scmer, negate bool) scm.Scmer {
+	accessSchema, accessValues, filterCols, filter := buildKeytableScanFilter(targetTable, ref.srcCols, ref.inputCols, ref.joinBoundaries, dictSym)
 
 	// Compute value expression: deltaExpr or (- 0 deltaExpr) for negation
 	var valueExpr scm.Scmer
@@ -1837,13 +1837,13 @@ func wrapUpdateBodyWithRelevantChangeGuard(body scm.Scmer, cols []string) scm.Sc
 
 // buildIncrementalBody constructs the trigger body for incremental aggregate
 // updates. For AfterInsert it adds the delta, for AfterUpdate it subtracts
-// OLD and adds NEW. For AfterDelete it falls back to selective invalidation
-// to ensure proper group removal when the last row in a group is deleted.
-func buildIncrementalBody(targetSchema, targetTable, colName string, srcCols, inputCols []string, mapCols, mapReduceFn scm.Scmer, timing TriggerTiming) scm.Scmer {
+// OLD and adds NEW. AfterDelete subtracts OLD. All three paths
+// must use the same compiled equality contract as the source scan.
+func buildIncrementalBody(targetSchema, targetTable, colName string, ref scanJoinInfo, mapCols, mapReduceFn scm.Scmer, timing TriggerTiming) scm.Scmer {
 	switch timing {
 	case AfterInsert:
 		deltaExpr := extractDeltaExpr(mapCols, mapReduceFn, "NEW")
-		return buildIncrementScan(targetSchema, targetTable, colName, srcCols, inputCols, "NEW", deltaExpr, false)
+		return buildIncrementScan(targetSchema, targetTable, colName, ref, "NEW", deltaExpr, false)
 	case AfterUpdate:
 		// Build runtime check: if group key unchanged → $increment, else → invalidate.
 		// When the group key changes, keytable rows may be created/deleted by the
@@ -1853,8 +1853,8 @@ func buildIncrementalBody(targetSchema, targetTable, colName string, srcCols, in
 		newDelta := extractDeltaExpr(mapCols, mapReduceFn, "NEW")
 		incrementBody := scm.NewSlice([]scm.Scmer{
 			scm.NewSymbol("begin"),
-			buildIncrementScan(targetSchema, targetTable, colName, srcCols, inputCols, "OLD", oldDelta, true),
-			buildIncrementScan(targetSchema, targetTable, colName, srcCols, inputCols, "NEW", newDelta, false),
+			buildIncrementScan(targetSchema, targetTable, colName, ref, "OLD", oldDelta, true),
+			buildIncrementScan(targetSchema, targetTable, colName, ref, "NEW", newDelta, false),
 		})
 		invalidateBody := scm.NewSlice([]scm.Scmer{
 			scm.NewSymbol("invalidatecolumn"),
@@ -1862,8 +1862,8 @@ func buildIncrementalBody(targetSchema, targetTable, colName string, srcCols, in
 			scm.NewString(colName),
 		})
 		// Build (and (equal? (get_assoc "OLD" "srcCol1") (get_assoc "NEW" "srcCol1")) ...)
-		keyEqualChecks := make([]scm.Scmer, len(srcCols))
-		for i, col := range srcCols {
+		keyEqualChecks := make([]scm.Scmer, len(ref.srcCols))
+		for i, col := range ref.srcCols {
 			keyEqualChecks[i] = scm.NewSlice([]scm.Scmer{
 				scm.NewSymbol("equal?"),
 				fkGetAssocExpr("OLD", col),
@@ -1891,7 +1891,7 @@ func buildIncrementalBody(targetSchema, targetTable, colName string, srcCols, in
 		// when COUNT reaches 0, HAVING (COUNT > 0) excludes the empty group.
 		// The keytable cleanup trigger (priority 90) removes the row entirely.
 		oldDelta := extractDeltaExpr(mapCols, mapReduceFn, "OLD")
-		return buildIncrementScan(targetSchema, targetTable, colName, srcCols, inputCols, "OLD", oldDelta, true)
+		return buildIncrementScan(targetSchema, targetTable, colName, ref, "OLD", oldDelta, true)
 	default:
 		// Fallback: full invalidation.
 		return scm.NewSlice([]scm.Scmer{
@@ -2178,7 +2178,7 @@ func (t *table) registerComputeTriggersWithRefs(name string, computor scm.Scmer,
 							scm.NewString(name),
 						})
 					} else {
-						body = buildIncrementalBody(targetSchema, t.Name, name, ref.srcCols, ref.inputCols, scanNode[mapColsIdx], scanNode[mapReduceIdx], timing)
+						body = buildIncrementalBody(targetSchema, t.Name, name, ref, scanNode[mapColsIdx], scanNode[mapReduceIdx], timing)
 					}
 				} else if selective {
 					// A scalar/lookup computor with analyzable equality keys defines an
