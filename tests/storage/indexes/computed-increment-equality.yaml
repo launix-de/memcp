@@ -113,12 +113,18 @@ test_cases:
   - name: Insert after rebuild
     sql: INSERT INTO inc_equal_source VALUES (6,NULL,7)
     expect: {affected_rows: 1}
+  - name: Direct sum includes the remaining ten and the new seven
+    sql: SELECT SUM(amount) AS total FROM inc_equal_source WHERE k IS NULL
+    expect:
+      rows: 1
+      data:
+        - {total: 17}
   - name: Insert after rebuild preserves both sums and all unrelated partitions
     sql: SELECT id,k,`.sum:nullable` AS ns,`.sum:strict` AS eq FROM inc_equal_target ORDER BY id
     expect:
       rows: 3
       data:
-        - {id: 1, k: null, ns: 37, eq: 0}
+        - {id: 1, k: null, ns: 17, eq: 0}
         - {id: 2, k: 0, ns: 4, eq: 4}
         - {id: 3, k: 1, ns: 12, eq: 12}
 cleanup:
