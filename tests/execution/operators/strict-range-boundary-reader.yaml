@@ -1,0 +1,108 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+metadata:
+  name: Explicit native comparison boundary reader domains
+  description: Future native comparison boundaries have an explicit NULL source policy; existing generic candidate domains
+    remain unchanged. No SQL producer is enabled here.
+  isolated: true
+setup:
+- sql: DROP TABLE IF EXISTS reader_a_range_values
+- sql: CREATE TABLE reader_a_range_values (id INT PRIMARY KEY, k INT, amount INT)
+- sql: INSERT INTO reader_a_range_values (id,k,amount) VALUES (1,NULL,100),(2,-1,7),(3,0,13),(4,1,1000),(5,0,NULL),(6,2,2)
+test_cases:
+- name: Legacy range candidates keep their existing NULL source row
+  scm: "(begin\n  (define tbl (table \"memcp-tests\" false \"reader_a_range_values\" false nil))\n  (define compiled (eval\
+    \ (compile_scan_access '(\"k\") (scheme \"(lambda (k) (<= k 0))\"))))\n  (define schema (list (car (car compiled)) (scan_boundary\
+    \ \"range\" \"k\" -1 0 false true \"\" false)))\n  (define rows (scan nil tbl schema (list 0) (list) (lambda () true)\n\
+    \    '(\"id\" \"k\" \"amount\") (lambda (rows id k amount) (cons (list id k amount) rows))\n    (lambda () (list)) (lambda\
+    \ (a b) (merge (list a b))) false))\n  (sort rows (lambda (a b) (< (car a) (car b)))))"
+  expect:
+    result: &id005
+    - - 1
+      - null
+      - 100
+    - &id001
+      - 2
+      - -1
+      - 7
+    - &id002
+      - 3
+      - 0
+      - 13
+    - &id003
+      - 5
+      - 0
+      - null
+- name: Explicit comparison candidates exclude NULL and preserve complete projected values
+  scm: "(begin\n  (define tbl (table \"memcp-tests\" false \"reader_a_range_values\" false nil))\n  (define compiled (eval\
+    \ (compile_scan_access '(\"k\") (scheme \"(lambda (k) (<= k 0))\"))))\n  (define schema (list (car (car compiled)) (scan_comparison_boundary\
+    \ \"range\" \"k\" -1 0 false true \"\" false)))\n  (define rows (scan nil tbl schema (list 0) (list) (lambda () true)\n\
+    \    '(\"id\" \"k\" \"amount\") (lambda (rows id k amount) (cons (list id k amount) rows))\n    (lambda () (list)) (lambda\
+    \ (a b) (merge (list a b))) false))\n  (sort rows (lambda (a b) (< (car a) (car b)))))"
+  expect:
+    result: &id004
+    - *id001
+    - *id002
+    - *id003
+- name: Actual NULL operand values produce no comparison rows
+  scm: "(begin\n  (define tbl (table \"memcp-tests\" false \"reader_a_range_values\" false nil))\n  (define compiled (eval\
+    \ (compile_scan_access '(\"k\") (scheme \"(lambda (k) (<= k 0))\"))))\n  (define schema (list (car (car compiled)) (scan_comparison_boundary\
+    \ \"range\" \"k\" -1 0 false true \"\" false)))\n  (define rows (scan nil tbl schema (list nil) (list) (lambda () true)\n\
+    \    '(\"id\" \"k\" \"amount\") (lambda (rows id k amount) (cons (list id k amount) rows))\n    (lambda () (list)) (lambda\
+    \ (a b) (merge (list a b))) false))\n  (sort rows (lambda (a b) (< (car a) (car b)))))"
+  expect:
+    result: []
+- name: Native constructor serialization retains the explicit comparison domain
+  scm: "(begin\n  (define tbl (table \"memcp-tests\" false \"reader_a_range_values\" false nil))\n  (define compiled (eval\
+    \ (compile_scan_access '(\"k\") (scheme \"(lambda (k) (<= k 0))\"))))\n  (define schema (list (car (car compiled)) (eval\
+    \ (scheme (serialize (scan_comparison_boundary \"range\" \"k\" -1 0 false true \"\" false))))))\n  (define rows (scan\
+    \ nil tbl schema (list 0) (list) (lambda () true)\n    '(\"id\" \"k\" \"amount\") (lambda (rows id k amount) (cons (list\
+    \ id k amount) rows))\n    (lambda () (list)) (lambda (a b) (merge (list a b))) false))\n  (sort rows (lambda (a b) (<\
+    \ (car a) (car b)))))"
+  expect:
+    result: *id004
+- name: Explicit comparison slot metadata rejects NULL addresses
+  scm: (scan_comparison_boundary "range" "k" -1 nil false true "" false)
+  expect:
+    error: true
+- name: Explicit comparison slot metadata rejects fractional addresses
+  scm: (scan_comparison_boundary "range" "k" -1 0.5 false true "" false)
+  expect:
+    error: true
+- name: Stored main rows keep the same explicit comparison domain
+  scm: "(begin (rebuild (table \"memcp-tests\" false \"reader_a_range_values\" false nil) true false) (begin\n  (define tbl\
+    \ (table \"memcp-tests\" false \"reader_a_range_values\" false nil))\n  (define compiled (eval (compile_scan_access '(\"\
+    k\") (scheme \"(lambda (k) (<= k 0))\"))))\n  (define schema (list (car (car compiled)) (scan_comparison_boundary \"range\"\
+    \ \"k\" -1 0 false true \"\" false)))\n  (define rows (scan nil tbl schema (list 0) (list) (lambda () true)\n    '(\"\
+    id\" \"k\" \"amount\") (lambda (rows id k amount) (cons (list id k amount) rows))\n    (lambda () (list)) (lambda (a b)\
+    \ (merge (list a b))) false))\n  (sort rows (lambda (a b) (< (car a) (car b))))))"
+  expect:
+    result: *id004
+- name: Shared native indexes keep legacy and comparison candidate domains distinct
+  scm: "(list (begin\n  (define tbl (table \"memcp-tests\" false \"reader_a_range_values\" false nil))\n  (define compiled\
+    \ (eval (compile_scan_access '(\"k\") (scheme \"(lambda (k) (<= k 0))\"))))\n  (define schema (list (car (car compiled))\
+    \ (scan_boundary \"range\" \"k\" -1 0 false true \"\" false)))\n  (define rows (scan nil tbl schema (list 0) (list) (lambda\
+    \ () true)\n    '(\"id\" \"k\" \"amount\") (lambda (rows id k amount) (cons (list id k amount) rows))\n    (lambda ()\
+    \ (list)) (lambda (a b) (merge (list a b))) false))\n  (sort rows (lambda (a b) (< (car a) (car b))))) (begin\n  (define\
+    \ tbl (table \"memcp-tests\" false \"reader_a_range_values\" false nil))\n  (define compiled (eval (compile_scan_access\
+    \ '(\"k\") (scheme \"(lambda (k) (<= k 0))\"))))\n  (define schema (list (car (car compiled)) (scan_comparison_boundary\
+    \ \"range\" \"k\" -1 0 false true \"\" false)))\n  (define rows (scan nil tbl schema (list 0) (list) (lambda () true)\n\
+    \    '(\"id\" \"k\" \"amount\") (lambda (rows id k amount) (cons (list id k amount) rows))\n    (lambda () (list)) (lambda\
+    \ (a b) (merge (list a b))) false))\n  (sort rows (lambda (a b) (< (car a) (car b))))) (begin\n  (define tbl (table \"\
+    memcp-tests\" false \"reader_a_range_values\" false nil))\n  (define compiled (eval (compile_scan_access '(\"k\") (scheme\
+    \ \"(lambda (k) (<= k 0))\"))))\n  (define schema (list (car (car compiled)) (scan_boundary \"range\" \"k\" -1 0 false\
+    \ true \"\" false)))\n  (define rows (scan nil tbl schema (list 0) (list) (lambda () true)\n    '(\"id\" \"k\" \"amount\"\
+    ) (lambda (rows id k amount) (cons (list id k amount) rows))\n    (lambda () (list)) (lambda (a b) (merge (list a b)))\
+    \ false))\n  (sort rows (lambda (a b) (< (car a) (car b))))) (begin\n  (define tbl (table \"memcp-tests\" false \"reader_a_range_values\"\
+    \ false nil))\n  (define compiled (eval (compile_scan_access '(\"k\") (scheme \"(lambda (k) (<= k 0))\"))))\n  (define\
+    \ schema (list (car (car compiled)) (scan_comparison_boundary \"range\" \"k\" -1 0 false true \"\" false)))\n  (define\
+    \ rows (scan nil tbl schema (list 0) (list) (lambda () true)\n    '(\"id\" \"k\" \"amount\") (lambda (rows id k amount)\
+    \ (cons (list id k amount) rows))\n    (lambda () (list)) (lambda (a b) (merge (list a b))) false))\n  (sort rows (lambda\
+    \ (a b) (< (car a) (car b))))))"
+  expect:
+    result:
+    - *id005
+    - *id004
+    - *id005
+    - *id004
+cleanup:
+- sql: DROP TABLE IF EXISTS reader_a_range_values
