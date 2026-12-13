@@ -42,6 +42,14 @@ TABLE_PRELUDE = '''
 '''
 
 
+# system.user.admin has a declared SQL BOOLEAN contract in every supported
+# writer. Capture its logical predicate, including UNKNOWN, before creating
+# the immutable OLD reference. Use the same SQL predicate in focused probes.
+ACCOUNT_REFERENCE_PRELUDE = '''
+(define account_reference_admin (lambda (admin) (sql_not (sql_not admin))))
+'''
+
+
 def scm_string(value):
     # SCM does not decode JSON \\u escapes; keep actual Unicode characters.
     return json.dumps(value, ensure_ascii=False)
@@ -186,6 +194,10 @@ class AccountUpgrade:
         exact([row[0] for row in rows], sorted(names), "missing or duplicate owned account row")
         if any(not valid_credential_cell(row[1]) for row in rows):
             raise AssertionError("missing stored account credential")
+        # snapshot() projects this declared BOOLEAN field through SQL NOT.
+        # Numeric physical carriers must never escape that logical reference.
+        if any(row[2] is not None and type(row[2]) is not bool for row in rows):
+            raise AssertionError("invalid logical account administrator flag")
         if snapshot["declared"]:
             ids = [row[3] for row in rows]
             if not all(is_uuid4(value) for value in ids) or len(set(ids)) != len(ids):
@@ -195,7 +207,7 @@ class AccountUpgrade:
 
     def snapshot(self, names=USERS):
         choices = " ".join("(equal? username " + scm_string(name) + ")" for name in USERS)
-        expression = '''
+        expression = ACCOUNT_REFERENCE_PRELUDE + '''
 (define columns (map (show "system" "user") (lambda (column) (get_assoc column "Field"))))
 (if (and (equal? (count (filter columns (lambda (name) (equal? name "username")))) 1)
          (equal? (count (filter columns (lambda (name) (equal? name "password")))) 1)
@@ -206,8 +218,8 @@ class AccountUpgrade:
 (define values (if declared (list "username" "password" "admin" "sql_principal_id")
   (list "username" "password" "admin")))
 (define mapper (if declared
-  (lambda (rows username hash admin id) (cons (list username hash admin id) rows))
-  (lambda (rows username hash admin) (cons (list username hash admin nil) rows))))
+  (lambda (rows username hash admin id) (cons (list username hash (account_reference_admin admin) id) rows))
+  (lambda (rows username hash admin) (cons (list username hash (account_reference_admin admin) nil) rows))))
 (list declared
   (scan nil (account_table "system" "user") (list) (list)
     (list "username") (lambda (username) (or CHOICES)) values mapper (list)
