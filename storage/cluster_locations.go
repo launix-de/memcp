@@ -211,7 +211,7 @@ func (cluster *nodeCluster) locateViaSchema(ctx context.Context, resource mosiRe
 	}
 	// The hint may have lost to a newer native owner or an active acquisition.
 	// Route through the accepted publication, never the rejected wire value.
-	record = cluster.report(record.Resource)
+	record, _ = cluster.report(record.Resource)
 	if record.Resource != resource {
 		// A direct lookup can return a rebuild successor. Retain the accepted
 		// URI/epoch for the requested alias too; otherwise the next owner group
@@ -297,7 +297,7 @@ func (cluster *nodeCluster) coordinate(ctx context.Context, source string, packe
 			return err
 		}
 	}
-	before := cluster.report(packet.Resource)
+	before, _ := cluster.report(packet.Resource)
 	if err := cluster.manager.coordinate(ctx, source, packet); err != nil {
 		return err
 	}
