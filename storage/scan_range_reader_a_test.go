@@ -343,7 +343,7 @@ func TestReaderARangeNullAdmissionKeepsOriginalTransactionVisibility(t *testing.
 	tbl.Insert([]string{"id", "tenant", "key"}, [][]scm.Scmer{
 		{scm.NewInt(10), scm.NewInt(1), scm.NewNil()},
 		{scm.NewInt(11), scm.NewInt(1), scm.NewInt(0)},
-	}, nil, scm.NewNil(), false, tx)
+	}, nil, scm.NewNil(), false, nil, tx)
 	if got := read(tx); !reflect.DeepEqual(got, []int64{2, 3, 11}) {
 		t.Fatalf("original-T fresh private range rows %v", got)
 	}
