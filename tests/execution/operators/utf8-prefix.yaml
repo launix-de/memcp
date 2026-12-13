@@ -79,4 +79,8 @@ test_cases:
     result:
     - 62
     - true
+- name: Adjacent four three and two byte scalars clip at every boundary
+  scm: (map (produceN 11) (lambda (limit) (utf8_prefix "🙂€äx" limit)))
+  expect:
+    result: ["", "", "", "", "🙂", "🙂", "🙂", "🙂€", "🙂€", "🙂€ä", "🙂€äx"]
 cleanup: []
