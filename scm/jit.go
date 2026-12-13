@@ -2695,10 +2695,30 @@ func jitAddMatchPatternBoundSymbols(pattern Scmer, bound map[Symbol]struct{}) {
 	}
 }
 
-func jitCollectLambdaFreeSymbols(expr Scmer, bound map[Symbol]struct{}, seen map[Symbol]struct{}, out *[]Symbol) {
+// A named OUTER read sees the names visible in the selected frame.
+// Keep the existing binding maps so a shadow in a skipped child neither
+// suppresses a free read nor changes the slot chosen for it.
+type jitCaptureScope[T any] struct {
+	names  map[Symbol]T
+	parent *jitCaptureScope[T]
+}
+
+func (scope *jitCaptureScope[T]) child(names map[Symbol]T) *jitCaptureScope[T] {
+	return &jitCaptureScope[T]{names: names, parent: scope}
+}
+
+func (scope *jitCaptureScope[T]) selectFrame(distance int64) *jitCaptureScope[T] {
+	for ; distance > 0 && scope != nil; distance-- {
+		scope = scope.parent
+	}
+	return scope
+}
+
+func jitCollectLambdaFreeSymbols(expr Scmer, scope *jitCaptureScope[struct{}], seen map[Symbol]struct{}, out *[]Symbol) {
 	if expr.IsSourceInfo() {
 		expr = expr.SourceInfo().value
 	}
+	bound := scope.names
 	switch expr.GetTag() {
 	case tagSymbol:
 		sym := expr.Symbol()
@@ -2721,6 +2741,25 @@ func jitCollectLambdaFreeSymbols(expr Scmer, bound map[Symbol]struct{}, seen map
 		switch jitSyntaxKind(list[0]) {
 		case SyntaxQuote:
 			return
+		case SyntaxOuter:
+			if len(list) == 3 && list[2].WithoutSourceInfo().IsSymbol() {
+				if distance, ok := outerDepthLiteral(list[1]); ok {
+					if target := scope.selectFrame(distance); target != nil {
+						jitCollectLambdaFreeSymbols(list[2], target, seen, out)
+						return
+					}
+				}
+			}
+		case SyntaxBegin, SyntaxBeginMut:
+			start := 1
+			if jitSyntaxKind(list[0]) == SyntaxBeginMut && len(list) > 1 {
+				jitCollectLambdaFreeSymbols(list[1], scope, seen, out)
+				start++
+			}
+			for _, item := range list[start:] {
+				jitCollectLambdaFreeSymbols(item, scope.child(bound), seen, out)
+			}
+			return
 		case SyntaxLambda:
 			if len(list) < 3 {
 				return
@@ -2730,11 +2769,11 @@ func jitCollectLambdaFreeSymbols(expr Scmer, bound map[Symbol]struct{}, seen map
 				innerBound[k] = struct{}{}
 			}
 			jitAddLambdaBoundParams(list[1], innerBound)
-			jitCollectLambdaFreeSymbols(list[2], innerBound, seen, out)
+			jitCollectLambdaFreeSymbols(list[2], scope.child(innerBound), seen, out)
 			return
 		case SyntaxMatch:
 			if len(list) > 1 {
-				jitCollectLambdaFreeSymbols(list[1], bound, seen, out)
+				jitCollectLambdaFreeSymbols(list[1], scope, seen, out)
 			}
 			index := 2
 			for index+1 < len(list) {
@@ -2743,16 +2782,16 @@ func jitCollectLambdaFreeSymbols(expr Scmer, bound map[Symbol]struct{}, seen map
 					branchBound[symbol] = struct{}{}
 				}
 				jitAddMatchPatternBoundSymbols(list[index], branchBound)
-				jitCollectLambdaFreeSymbols(list[index+1], branchBound, seen, out)
+				jitCollectLambdaFreeSymbols(list[index+1], scope.child(branchBound), seen, out)
 				index += 2
 			}
 			if index < len(list) {
-				jitCollectLambdaFreeSymbols(list[index], bound, seen, out)
+				jitCollectLambdaFreeSymbols(list[index], scope, seen, out)
 			}
 			return
 		}
 		for _, item := range list {
-			jitCollectLambdaFreeSymbols(item, bound, seen, out)
+			jitCollectLambdaFreeSymbols(item, scope, seen, out)
 		}
 	}
 }
@@ -2762,7 +2801,7 @@ func jitLambdaFreeSymbols(params, body Scmer) []Symbol {
 	jitAddLambdaBoundParams(params, bound)
 	seen := make(map[Symbol]struct{}, 8)
 	out := make([]Symbol, 0, 8)
-	jitCollectLambdaFreeSymbols(body, bound, seen, &out)
+	jitCollectLambdaFreeSymbols(body, &jitCaptureScope[struct{}]{names: bound}, seen, &out)
 	return out
 }
 
@@ -2940,7 +2979,7 @@ func jitLambdaNamedCaptureReference(symbol Symbol, depth int) Scmer {
 }
 
 func jitBindLambdaCaptures(expr Scmer, symbols map[Symbol]NthLocalVar, outerVars map[jitLambdaOuterCapture]NthLocalVar, namedOuterVars map[jitLambdaNamedOuterCapture]NthLocalVar) Scmer {
-	return jitBindLambdaCapturesAtDepth(expr, symbols, outerVars, namedOuterVars, 0)
+	return jitBindLambdaCapturesAtDepth(expr, &jitCaptureScope[NthLocalVar]{names: symbols}, outerVars, namedOuterVars, 0)
 }
 
 // jitBindLambdaSelfValues routes a named recursive closure used as a value
@@ -3031,10 +3070,11 @@ func jitBindLambdaSelfValuesAtDepth(expr Scmer, self Symbol, param NthLocalVar, 
 	return NewSlice(bound)
 }
 
-func jitBindLambdaCapturesAtDepth(expr Scmer, symbols map[Symbol]NthLocalVar, outerVars map[jitLambdaOuterCapture]NthLocalVar, namedOuterVars map[jitLambdaNamedOuterCapture]NthLocalVar, depth int) Scmer {
+func jitBindLambdaCapturesAtDepth(expr Scmer, scope *jitCaptureScope[NthLocalVar], outerVars map[jitLambdaOuterCapture]NthLocalVar, namedOuterVars map[jitLambdaNamedOuterCapture]NthLocalVar, depth int) Scmer {
+	symbols := scope.names
 	if expr.IsSourceInfo() {
 		source := *expr.SourceInfo()
-		source.value = jitBindLambdaCapturesAtDepth(source.value, symbols, outerVars, namedOuterVars, depth)
+		source.value = jitBindLambdaCapturesAtDepth(source.value, scope, outerVars, namedOuterVars, depth)
 		return NewSourceInfo(source)
 	}
 	if expr.IsSymbol() {
@@ -3063,11 +3103,20 @@ func jitBindLambdaCapturesAtDepth(expr Scmer, symbols map[Symbol]NthLocalVar, ou
 					return jitLambdaCaptureReference(param, depth)
 				}
 			}
-			if validDepth && int(outerDepth) > depth && key.IsSymbol() {
+			if validDepth && key.IsSymbol() {
+				// Replace the entire read. Recursing into the name would put
+				// a second OUTER around an already relative capture address.
+				if target := scope.selectFrame(outerDepth); target != nil {
+					if param, exists := target.names[key.Symbol()]; exists {
+						return jitLambdaCaptureReference(param, depth)
+					}
+					return expr
+				}
 				capture := jitLambdaNamedOuterCapture{depth: int(outerDepth) - depth - 1, symbol: key.Symbol()}
 				if param, exists := namedOuterVars[capture]; exists {
 					return jitLambdaCaptureReference(param, depth)
 				}
+				return expr
 			}
 		}
 		if string(head) == "lambda" && len(items) >= 3 {
@@ -3084,30 +3133,30 @@ func jitBindLambdaCapturesAtDepth(expr Scmer, symbols map[Symbol]NthLocalVar, ou
 					delete(innerSymbols, symbol)
 				}
 			}
-			bound[2] = jitBindLambdaCapturesAtDepth(items[2], innerSymbols, outerVars, namedOuterVars, depth+1)
+			bound[2] = jitBindLambdaCapturesAtDepth(items[2], scope.child(innerSymbols), outerVars, namedOuterVars, depth+1)
 			return NewSlice(bound)
 		}
 		if string(head) == "begin" {
 			bound := append([]Scmer(nil), items...)
 			for index := 1; index < len(items); index++ {
-				bound[index] = jitBindLambdaCapturesAtDepth(items[index], symbols, outerVars, namedOuterVars, depth+1)
+				bound[index] = jitBindLambdaCapturesAtDepth(items[index], scope.child(symbols), outerVars, namedOuterVars, depth+1)
 			}
 			return NewSlice(bound)
 		}
 		if string(head) == "begin_mut" {
 			bound := append([]Scmer(nil), items...)
 			if len(items) > 1 {
-				bound[1] = jitBindLambdaCapturesAtDepth(items[1], symbols, outerVars, namedOuterVars, depth)
+				bound[1] = jitBindLambdaCapturesAtDepth(items[1], scope, outerVars, namedOuterVars, depth)
 			}
 			for index := 2; index < len(items); index++ {
-				bound[index] = jitBindLambdaCapturesAtDepth(items[index], symbols, outerVars, namedOuterVars, depth+1)
+				bound[index] = jitBindLambdaCapturesAtDepth(items[index], scope.child(symbols), outerVars, namedOuterVars, depth+1)
 			}
 			return NewSlice(bound)
 		}
 		if string(head) == "match" || string(head) == "match_mut" {
 			bound := append([]Scmer(nil), items...)
 			if len(items) > 1 {
-				bound[1] = jitBindLambdaCapturesAtDepth(items[1], symbols, outerVars, namedOuterVars, depth)
+				bound[1] = jitBindLambdaCapturesAtDepth(items[1], scope, outerVars, namedOuterVars, depth)
 			}
 			for index := 3; index < len(items); index += 2 {
 				branchSymbols := symbols
@@ -3122,20 +3171,20 @@ func jitBindLambdaCapturesAtDepth(expr Scmer, symbols map[Symbol]NthLocalVar, ou
 						delete(branchSymbols, symbol)
 					}
 				}
-				bound[index] = jitBindLambdaCapturesAtDepth(items[index], branchSymbols, outerVars, namedOuterVars, depth+1)
+				bound[index] = jitBindLambdaCapturesAtDepth(items[index], scope.child(branchSymbols), outerVars, namedOuterVars, depth+1)
 			}
 			return NewSlice(bound)
 		}
 		if (string(head) == "define" || string(head) == "set" || string(head) == "setN") && len(items) == 3 {
 			bound := append([]Scmer(nil), items...)
-			bound[2] = jitBindLambdaCapturesAtDepth(items[2], symbols, outerVars, namedOuterVars, depth)
+			bound[2] = jitBindLambdaCapturesAtDepth(items[2], scope, outerVars, namedOuterVars, depth)
 			return NewSlice(bound)
 		}
 	}
 	changed := false
 	bound := make([]Scmer, len(items))
 	for index, item := range items {
-		bound[index] = jitBindLambdaCapturesAtDepth(item, symbols, outerVars, namedOuterVars, depth)
+		bound[index] = jitBindLambdaCapturesAtDepth(item, scope, outerVars, namedOuterVars, depth)
 		changed = changed || bound[index] != item
 	}
 	if !changed {

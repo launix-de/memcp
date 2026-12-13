@@ -978,3 +978,47 @@ func TestJITNumberedCaptureFailureReportsOnlyBoundedFrameExtents(t *testing.T) {
 		t.Fatalf("bounded ancestor diagnostic = %v, want %s", got, want)
 	}
 }
+
+// The row mapper captures the transaction in a hidden slot. Its nested
+// callbacks also name a transaction locally and can explicitly skip it.
+func TestJITCaptureBindingReadsSelectedNameOnce(t *testing.T) {
+	for _, tc := range []struct {
+		body     string
+		want     int64
+		wantFree bool
+	}{
+		{"(lambda (lookup) (lambda (started) (outer 2 tx)))", 67, true},
+		{"(lambda (tx) (lambda (started) (outer 2 tx)))", 67, true},
+		{"(lambda (tx) (lambda (started) (outer 1 tx)))", 41, false},
+		{"(lambda (lookup) (lambda (tx) (outer 1 tx)))", 67, true},
+		{"(lambda (lookup) (lambda (tx) tx))", 23, false},
+	} {
+		t.Run(tc.body, func(t *testing.T) {
+			body := Read(t.Name(), tc.body, false)
+			found := false
+			for _, name := range jitLambdaFreeSymbols(NewSlice(nil), body) {
+				if name == Symbol("tx") {
+					found = true
+				}
+			}
+			if found != tc.wantFree {
+				t.Fatalf("tx free = %v, want %v", found, tc.wantFree)
+			}
+			bound := jitBindLambdaCaptures(body, map[Symbol]NthLocalVar{"tx": 6}, nil, nil)
+			for _, n := range []int64{67, 89} {
+				root := &Env{Vars: Vars{"tx": NewInt(-1)}, VarsNumbered: make([]Scmer, 9), Outer: &Globalenv}
+				root.VarsNumbered[6] = NewInt(n)
+				lookup := Eval(bound, root)
+				started := Apply(lookup, NewInt(41))
+				got := Apply(started, NewInt(23))
+				want := tc.want
+				if tc.wantFree {
+					want = n
+				}
+				if !Equal(got, NewInt(want)) {
+					t.Fatalf("got %s, want %d", String(got), want)
+				}
+			}
+		})
+	}
+}
