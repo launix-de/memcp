@@ -330,3 +330,81 @@ func TestRemovedBeginRebasesExecutableOuterOperand(t *testing.T) {
 		t.Fatal("quoted outer payload was rewritten as executable code")
 	}
 }
+
+func TestCompilerNumberedAssignmentsUseRegisteredDispatch(t *testing.T) {
+	env := newOptimizerTestEnv()
+	aliasCalls := 0
+	env.Vars[Symbol("setN")] = NewFunc(func(...Scmer) Scmer { aliasCalls++; return NewBool(false) })
+	code := Optimize(Read(t.Name(), `(lambda (cache captured)
+		(begin (define helper (lambda () (+ captured 1)))
+			(cache "key" nil (lambda () (helper)))))`, true), env, nil)
+	found := false
+	var inspect func(Scmer)
+	inspect = func(expression Scmer) {
+		items, ok := scmerSlice(expression)
+		if !ok || len(items) == 0 {
+			return
+		}
+		head := items[0].WithoutSourceInfo()
+		if head.GetTag() == tagSpecialForm && head.SpecialFormName() == "quote" {
+			return
+		}
+		if head.IsSymbol() && head.Symbol() == Symbol("setN") {
+			t.Fatal("compiler emitted a mutable source name for numbered assignment")
+		}
+		if head.GetTag() == tagSpecialForm && head.SpecialFormName() == "setN" {
+			found = true
+			if head != declarations["setN"].specialFormValue {
+				t.Fatal("numbered assignment lost registered dispatch identity")
+			}
+		}
+		for _, item := range items {
+			inspect(item)
+		}
+	}
+	inspect(code)
+	if !found {
+		t.Fatal("unknown callback fixture did not retain its numbered binding")
+	}
+	consumer := Eval(code, env)
+	cache := NewFunc(func(args ...Scmer) Scmer { return Apply(args[2]) })
+	if got := Apply(consumer, cache, NewInt(8)); !Equal(got, NewInt(9)) || aliasCalls != 0 {
+		t.Fatalf("a local source namesake intercepted compiler assignment: got=%s calls=%d", String(got), aliasCalls)
+	}
+}
+
+func TestRegisteredNumberedHeadKeepsExecutableEncoding(t *testing.T) {
+	program := func(head Scmer) Scmer {
+		return NewProcStruct(Proc{Params: NewSlice(nil), NumVars: 1, En: &Globalenv,
+			Body: NewSlice([]Scmer{compilerSpecialForm("begin"),
+				NewSlice([]Scmer{head, NewNthLocalVar(0), NewInt(9)}), NewNthLocalVar(0)})})
+	}
+	oldCode, nativeCode := program(NewSymbol("setN")), program(compilerSpecialForm("setN"))
+	oldBytes, err := MarshalPersistentJSON(oldCode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newBytes, err := MarshalPersistentJSON(nativeCode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(oldBytes) != string(newBytes) {
+		t.Fatal("executable native assignment changed the existing persistent source encoding")
+	}
+	if SerializeToString(oldCode, &Globalenv) != SerializeToString(nativeCode, &Globalenv) {
+		t.Fatal("executable assignment changed canonical local text")
+	}
+	var restored Scmer
+	if err := UnmarshalPersistentJSON(newBytes, &restored); err != nil {
+		t.Fatal(err)
+	}
+	if got := Apply(restored); !Equal(got, NewInt(9)) {
+		t.Fatalf("existing executable encoding changed result: %s", String(got))
+	}
+	payload := NewSlice([]Scmer{NewSymbol("setN"), NewNthLocalVar(0), NewInt(9)})
+	quoted := NewSlice([]Scmer{compilerSpecialForm("quote"), payload})
+	got := Eval(Optimize(quoted, &Globalenv, nil), &Globalenv)
+	if !Equal(got, payload) || !got.Slice()[0].IsSymbol() {
+		t.Fatal("literal source data was rewritten as trusted assignment")
+	}
+}

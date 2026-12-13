@@ -3067,7 +3067,7 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 			}
 		}
 		if v[1].IsNthLocalVar() {
-			v[0] = NewSymbol("setN")
+			v[0] = compilerSpecialForm("setN")
 		}
 		if hasDefinedSym {
 			if rewritten, ok := optimizeRecursiveTaggedPredicate(definedSym, v[2]); ok {
