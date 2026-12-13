@@ -1354,6 +1354,8 @@ func main() {
 
 	profile := ""
 	flag.StringVar(&profile, "profile", "", "Data folder for persistence")
+	heapProfile := ""
+	flag.StringVar(&heapProfile, "heap-profile", "", "Write heap/allocation profile and <path>.goroutines.txt on SIGUSR1 and shutdown (owner-only files, no forced GC)")
 
 	wd, _ := os.Getwd() // libraries are relative to working directory... or change with -wd PATH
 	flag.StringVar(&wd, "wd", wd, "Working Directory for (import) and (load) (Default: .)")
@@ -1415,7 +1417,7 @@ func main() {
 				knownArgs = append(knownArgs, os.Args[i+2])
 				skipNext = true
 			}
-		} else if arg == "-c" || arg == "-data" || arg == "-profile" || arg == "-wd" || arg == "-write-docu" {
+		} else if arg == "-c" || arg == "-data" || arg == "-profile" || arg == "-heap-profile" || arg == "-wd" || arg == "-write-docu" {
 			knownArgs = append(knownArgs, arg)
 			if i+1 < len(os.Args[1:]) {
 				knownArgs = append(knownArgs, os.Args[i+2])
@@ -1468,6 +1470,10 @@ func main() {
 		scm.WriteDocumentation(writeDocu)
 		os.Exit(0)
 	}
+	// Imports start network listeners. Install the opt-in signal handler before
+	// any listener can report readiness to a profiling client.
+	stopHeapProfiler := startHeapProfiler(heapProfile)
+	defer stopHeapProfiler()
 	scm.CalibrateJITCosts()
 
 	if err := storage.PrepareNodeCluster(fullArgs); err != nil {
