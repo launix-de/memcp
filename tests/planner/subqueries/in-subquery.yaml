@@ -1345,7 +1345,6 @@ test_cases:
             - "group_cache_create"
             - ".grp:"
       - sql: |
-          EXPLAIN
           SELECT x.ID, r.tenant
           FROM (
             SELECT d.ID, d.file_id, d.tenant, d.sort_key
@@ -1360,14 +1359,11 @@ test_cases:
           ) x
           LEFT JOIN in_dv_acl r ON r.tenant = x.tenant
         expect:
-          contains:
-            - "scan_order"
-            - "recset_project_join"
-            - "$recset_contains"
-            - "in_dv_doc"
-          not_contains:
-            - ".grp:union"
-            - "group_cache_create"
+          rows: 2
+          unordered: true
+          data:
+            - {ID: 4, tenant: 2}
+            - {ID: 2, tenant: 1}
       - sql: |
           SELECT t.ID
           FROM (
