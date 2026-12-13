@@ -2730,6 +2730,20 @@ type jitRuntimeCapturePlan struct {
 	dynamic   bool
 }
 
+// A name in a captured Env is a live binding, even if a global of the
+// same name exists. FindRead also returns the last frame for a missing key.
+func (plan jitRuntimeCapturePlan) bindsLocal(symbol Symbol) bool {
+	if plan.tail == nil || plan.tail == &Globalenv {
+		return false
+	}
+	owner := plan.tail.FindRead(symbol)
+	if owner == nil || owner == &Globalenv {
+		return false
+	}
+	_, present := owner.Vars[symbol]
+	return present
+}
+
 // jitPlanRuntimeCaptures retains the single existing frame walk. Its tail
 // provenance is explicit: relative to the invocation Proc.En, or belonging to
 // a separate parser/inline Proc whose context must not follow that rebinding.
@@ -3660,15 +3674,8 @@ func jitCompileExpr(ctx *JITContext, expr Scmer, sliceBase Reg, result JITValueD
 		// static specialization; the global may only be used when it is the
 		// binding the interpreter would resolve as well.
 		selected := jitPlanRuntimeCaptures(ctx, ctx.Env, false)
-		if selected.dynamic || selected.rootDepth > 1 {
+		if selected.dynamic || selected.rootDepth > 1 || selected.bindsLocal(sym) {
 			return jitCompileRuntimeSymbol(ctx, expr, result)
-		}
-		if runtimeEnv := selected.tail; runtimeEnv != nil {
-			if binding := runtimeEnv.FindRead(sym); binding != nil && binding != &Globalenv {
-				if _, exists := binding.Vars[sym]; exists {
-					return jitCompileRuntimeSymbol(ctx, expr, result)
-				}
-			}
 		}
 		if v, ok := Globalenv.Vars[sym]; ok {
 			switch v.GetTag() {
@@ -4161,15 +4168,8 @@ func jitLambdaTemplateCapturesFrame(ctx *JITContext, lambda *JITLambdaTemplate) 
 				return true
 			}
 		}
-		if _, ok := Globalenv.Vars[symbol]; ok {
-			continue
-		}
-		if runtimeEnv := selected.tail; runtimeEnv != nil {
-			if binding := runtimeEnv.FindRead(symbol); binding != nil && binding != &Globalenv {
-				if _, exists := binding.Vars[symbol]; exists {
-					return true
-				}
-			}
+		if selected.bindsLocal(symbol) {
+			return true
 		}
 	}
 	outerCaptures, namedOuterCaptures := jitLambdaOuterCaptures(lambda.Proc.Body, true)

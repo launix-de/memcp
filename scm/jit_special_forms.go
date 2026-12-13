@@ -800,15 +800,17 @@ func jitEmitSpecialLambda(ctx *JITContext, args []Scmer, _ []JITValueDesc, resul
 	argExprs = append(argExprs, NewInt(int64(numVars)))
 	environmentUse := jitExpressionRuntimeEnvUse(body)
 	consumesRuntimeEnv := environmentUse != 0
-	if environmentUse&jitRuntimeEnvLexicalFrame != 0 {
-		// A compound OUTER evaluates in a different lexical frame. Keep that
-		// chain instead of rebasing nested closures into hidden capture slots.
+	emitWithFrame := func() JITValueDesc {
 		name := NewNil()
 		if ctx.DefiningSymbol != "" {
 			name = NewSlice([]Scmer{compilerSpecialForm("quote"), NewSymbol(string(ctx.DefiningSymbol))})
 		}
 		compile := ctx.RecursiveLambdas && environmentUse&jitRuntimeEnvDynamicSyntax == 0
 		return jitEmitRuntimeLambdaClosure(ctx, compile, name, params, body, numVars, jitPlanRuntimeCaptures(ctx, ctx.Env, true), result)
+	}
+	if environmentUse&jitRuntimeEnvLexicalFrame != 0 {
+		// A compound OUTER evaluates in a different lexical frame.
+		return emitWithFrame()
 	}
 	selected := jitPlanRuntimeCaptures(ctx, ctx.Env, false)
 	if selected.dynamic {
@@ -817,8 +819,7 @@ func jitEmitSpecialLambda(ctx *JITContext, args []Scmer, _ []JITValueDesc, resul
 		}
 		// Nested closures inside a reusable entry must retain the actual opaque
 		// chain too. Never classify globals/capture-free lambdas from its first En.
-		return jitEmitRuntimeLambdaClosure(ctx, ctx.RecursiveLambdas && environmentUse&jitRuntimeEnvDynamicSyntax == 0,
-			NewNil(), params, body, numVars, jitPlanRuntimeCaptures(ctx, ctx.Env, true), result)
+		return emitWithFrame()
 	}
 	freeSymbols := jitLambdaFreeSymbols(params, body)
 	capturedSymbols := make([]Symbol, 0, len(freeSymbols))
@@ -843,17 +844,9 @@ func jitEmitSpecialLambda(ctx *JITContext, args []Scmer, _ []JITValueDesc, resul
 				continue
 			}
 		}
-		if _, ok := Globalenv.Vars[symbol]; ok {
-			continue
-		}
-		if runtimeEnv := selected.tail; runtimeEnv != nil {
-			if binding := runtimeEnv.FindRead(symbol); binding != nil && binding != &Globalenv {
-				if _, exists := binding.Vars[symbol]; exists {
-					capturedSymbols = append(capturedSymbols, symbol)
-					argExprs = append(argExprs, NewSlice([]Scmer{compilerSpecialForm("quote"), NewSymbol(string(symbol))}))
-					argExprs = append(argExprs, NewSymbol(string(symbol)))
-				}
-			}
+		if selected.bindsLocal(symbol) {
+			// Capturing just the current value would miss a later Env rebinding.
+			return emitWithFrame()
 		}
 	}
 	outerCaptures, namedOuterCaptures := jitLambdaOuterCaptures(body, !consumesRuntimeEnv)

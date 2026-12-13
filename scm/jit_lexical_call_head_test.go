@@ -218,3 +218,46 @@ func TestJITCaptureSyntaxPreservesOuterAndQuoteBindings(t *testing.T) {
 		t.Fatalf("native capture changed user namesake values: %s", String(got))
 	}
 }
+
+func TestLambdaTransferRecognizesNearerCallable(t *testing.T) {
+	body := NewSlice([]Scmer{NewSymbol("+"), NewInt(1), NewInt(2)})
+	template := &JITLambdaTemplate{Proc: &Proc{Params: NewSlice(nil), Body: body}}
+	en := &Env{Vars: Vars{}, Outer: &Globalenv}
+	ctx := &JITContext{RuntimeEnv: NewAny(en)}
+	if jitLambdaTemplateCapturesFrame(ctx, template) {
+		t.Fatal("global-only call captured a frame")
+	}
+	en.Vars["+"] = Globalenv.Vars["+"]
+	if !jitLambdaTemplateCapturesFrame(ctx, template) {
+		t.Fatal("nearer mutable alias mistaken for global")
+	}
+}
+
+func TestJITReturnedLambdaKeepsNearestLiveCallable(t *testing.T) {
+	if !jitEnabled {
+		t.Skip("requires GOEXPERIMENT=jit")
+	}
+	for _, key := range []Symbol{"+", "private_operation"} {
+		t.Run(string(key), func(t *testing.T) {
+			calls := 0
+			owner := &Env{Vars: Vars{key: NewFunc(func(args ...Scmer) Scmer { calls++; return NewInt(37) })}, Outer: &Globalenv}
+			parent := &Env{Vars: Vars{}, Outer: owner}
+			call := NewSlice([]Scmer{NewSymbol(string(key)), NewInt(1), NewInt(2)})
+			child := NewSlice([]Scmer{compilerSpecialForm("lambda"), NewSlice(nil), call, NewInt(0)})
+			factory := CompileJIT(NewProcStruct(Proc{Params: NewSlice(nil), Body: child, En: parent}), true)
+			if factory.Proc() == nil || factory.Proc().nativeCode() == 0 {
+				t.Fatal("factory did not compile")
+			}
+			retained := Apply(factory)
+			if got := Apply(retained); !Equal(got, NewInt(37)) || calls != 1 {
+				t.Fatalf("first callback returned %s, calls %d", String(got), calls)
+			}
+			owner.Vars[key] = NewFunc(func(args ...Scmer) Scmer { calls++; return NewInt(43) })
+			for i, f := range []Scmer{retained, Apply(factory)} {
+				if got := Apply(f); !Equal(got, NewInt(43)) || calls != 2+i {
+					t.Fatalf("after rebinding returned %s, calls %d", String(got), calls)
+				}
+			}
+		})
+	}
+}
