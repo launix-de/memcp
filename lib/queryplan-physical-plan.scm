@@ -8021,27 +8021,28 @@ until the caller has selected this physical alternative. */
 					(define index (+ offset_index 1))
 					(define base_rows (nth source_rows index))
 					(define matching_rows (nth filtered_rows index))
-					(* acceptance (if (<= base_rows 0) 0
-						(min 1 (/ matching_rows base_rows)))))) 1)
+					/* A lookup row can cover at most one driver row when the
+					equality spans a unique driver key. Bound acceptance by
+					that coverage as well as by local lookup selectivity. */
+					(define driver_keys (map (filter (nth joins offset_index)
+						(lambda (clause) (equal? (car clause) 0))) cadr))
+					(define population (if (and (> (car filtered_rows) base_rows)
+						(not (empty_list? driver_keys))
+						(planner_columns_unique? (car sources) driver_keys))
+						(car filtered_rows) base_rows))
+					(* acceptance (if (<= population 0) 0
+						(min 1 (/ matching_rows population)))))) 1)
 			nil))
 		(define accepted_driver_target (if (and (number? inner_acceptance)
 			(> inner_acceptance 0))
 			(/ (+ offset limit) inner_acceptance)
 			(if (number? inner_acceptance) (car source_rows) nil)))
-		(define joined_rows (qassoc_get facts (quote join_estimated_rows) nil))
-		/* Even an unfiltered inner input can match very few driver keys.
-		Each accepted driver row contributes at least one joined tuple. Cap
-		the estimated matching population by the join estimate without
-		applying the inner filters a second time. */
 		(define driver_rows (if (and ordered_window (not (empty_list? filtered_rows)))
-			(max (planner_ordered_driver_rows_visited (car source_rows) (car filtered_rows)
-					accepted_driver_target)
-				(if (number? joined_rows)
-					(planner_ordered_driver_rows_visited (car source_rows) joined_rows
-						(+ offset limit))
-					0)) nil))
+			(planner_ordered_driver_rows_visited (car source_rows) (car filtered_rows)
+				accepted_driver_target) nil))
 		(define inner_rows (if (and ordered_window (not (empty_list? source_rows)))
 			(reduce (cdr source_rows) + 0) nil))
+		(define joined_rows (qassoc_get facts (quote join_estimated_rows) nil))
 		(define scan_invocations (physical_join_tree_scan_invocations plan all_sources 1))
 		(define probe_rows (if (number? scan_invocations)
 			(max 0 (- scan_invocations 1)) nil))
