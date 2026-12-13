@@ -334,9 +334,10 @@ func shiftCompiledScanAccessSlots(schemaValue scm.Scmer, shift int) scm.Scmer {
 		if mapperSlot >= 0 {
 			mapperSlot += shift
 		}
-		shifted[offset] = newScanBoundarySpec(boundary.ColumnName(), boundary.Analyzer(), lowerSlot, upperSlot,
-			boundary.LowerInclusive(), boundary.UpperInclusive(), boundary.Collation(), boundary.NullSafe(), mapperSlot,
-			boundary.MapColumns(), boundary.Order(), boundary.OrderMetadata(), boundary.Mandatory())
+		// Slot relocation must preserve every immutable producer fact.
+		box := *boundary.(*scanBoundaryBox)
+		box.lowerSlot, box.upperSlot, box.mapperSlot = lowerSlot, upperSlot, mapperSlot
+		shifted[offset] = NewScanBoundaryScmer(&box)
 	}
 	return scm.NewSlice(shifted)
 }

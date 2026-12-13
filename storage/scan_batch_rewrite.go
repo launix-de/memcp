@@ -492,17 +492,18 @@ func rewriteBatchScanAccess(schemaExpr, valuesExpr scm.Scmer, mapping map[string
 		boundaryCount := header.count
 		for boundary := 0; boundary < boundaryCount; boundary++ {
 			base := scanAccessSchemaHeaderSize + boundary*scanAccessBoundaryStride
-			spec := ScanBoundaryFromScmer(rewrittenSchema[base])
-			lowerSlot, upperSlot := spec.LowerSlot(), spec.UpperSlot()
+			// Slot relocation preserves the immutable descriptor's complete role.
+			// Reconstructing only legacy interface fields would drop future proof.
+			box := *ScanBoundaryFromScmer(rewrittenSchema[base]).(*scanBoundaryBox)
+			lowerSlot, upperSlot := box.lowerSlot, box.upperSlot
 			if lowerSlot == valueSlot {
 				lowerSlot = encodedSlot
 			}
 			if upperSlot == valueSlot {
 				upperSlot = encodedSlot
 			}
-			rewrittenSchema[base] = newScanBoundarySpec(spec.ColumnName(), spec.Analyzer(), lowerSlot, upperSlot,
-				spec.LowerInclusive(), spec.UpperInclusive(), spec.Collation(), spec.NullSafe(), spec.MapperSlot(),
-				spec.MapColumns(), spec.Order(), spec.OrderMetadata(), spec.Mandatory())
+			box.lowerSlot, box.upperSlot = lowerSlot, upperSlot
+			rewrittenSchema[base] = NewScanBoundaryScmer(&box)
 		}
 	}
 	return scm.NewSlice([]scm.Scmer{scm.NewSymbol("quote"), scm.NewSlice(rewrittenSchema)}),

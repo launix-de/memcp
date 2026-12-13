@@ -667,6 +667,12 @@ func (s *StorageIndex) rowWithinBounds(bounds scanAccess, indexBounds *scanIndex
 					return false, true
 				}
 			}
+			// Only a proved comparison range excludes NULL source keys.
+			// Generic and ordering ranges keep their legacy candidate domain.
+			// Keep the upper/beyond decision above for the index search order.
+			if v.IsNil() && bounds.boundaryStrictComparison(i) {
+				return false, false
+			}
 			if indexBounds.len() > i && scanAccessBoundaryHasLowerBound(bounds, i) {
 				comparison := s.compareAt(i, v, indexBounds.lower(bounds, i))
 				if comparison < 0 || (comparison == 0 && !lowerInclusive) {
@@ -677,6 +683,9 @@ func (s *StorageIndex) rowWithinBounds(bounds scanAccess, indexBounds *scanIndex
 		}
 		cmp := s.compareAt(i, v, indexBounds.lower(bounds, i))
 		if cmp == 0 {
+			if v.IsNil() && bounds.boundaryStrictComparison(i) {
+				return false, false
+			}
 			continue
 		}
 		if cmp < 0 {
@@ -1853,7 +1862,7 @@ func unorderedRecSetDominates(recsetRows, indexSpanRows int64) bool {
 // positions, then bulk-decodes the forward permutation back to RecIDs. If no
 // inverse exists yet, the same bounded buffer is sorted by the index key
 // callbacks; this keeps a cold sparse query from degrading to a full scan.
-func (s *StorageIndex) iterateRecSetFirst(tx *TxContext, state *storageIndexState, part *recSetShard, bounds scanAccess, indexBounds *scanIndexBounds, upperInclusive bool, mainStart int, mainEnd int, maxInsertIndex int, buf []uint32, cols []colGetter, persistent bool, ordered bool, exactMain *bool, callback func([]uint32) bool) {
+func (s *StorageIndex) iterateRecSetFirst(tx *TxContext, state *storageIndexState, part *recSetShard, bounds scanAccess, indexBounds *scanIndexBounds, upperInclusive bool, mainStart int, mainEnd int, maxInsertIndex int, buf []uint32, cols []colGetter, persistent bool, ordered bool, rangeNullsExcluded bool, exactMain *bool, callback func([]uint32) bool) {
 	if part == nil || part.count == 0 {
 		return
 	}
@@ -1873,7 +1882,7 @@ func (s *StorageIndex) iterateRecSetFirst(tx *TxContext, state *storageIndexStat
 		return
 	}
 
-	usedInverse := ordered && persistent && !s.Native &&
+	usedInverse := ordered && persistent && rangeNullsExcluded && !s.Native &&
 		state != nil && state.mainIndexPositions.count == uint64(s.t.main_count)
 	if usedInverse {
 		mainCount := sort.Search(len(items), func(i int) bool { return items[i] >= s.t.main_count })
@@ -2231,7 +2240,7 @@ func (s *StorageIndex) iterate(tx *TxContext, bounds scanAccess, indexBoundsValu
 			selected(s, false)
 		}
 		s.iterateRecSetFirst(tx, nil, recsetPart, bounds, indexBounds,
-			upperInclusive, 0, int(s.t.main_count), maxInsertIndex, buf, cols, false, false, exactMain, callback)
+			upperInclusive, 0, int(s.t.main_count), maxInsertIndex, buf, cols, false, false, false, exactMain, callback)
 		return
 	}
 	savingsThreshold := 2.0 // building an index costs 1x the time as traversing the list
@@ -2244,7 +2253,7 @@ func (s *StorageIndex) iterate(tx *TxContext, bounds scanAccess, indexBoundsValu
 					selected(s, options != nil)
 				}
 				s.iterateRecSetFirst(tx, nil, recsetPart, bounds, indexBounds,
-					upperInclusive, 0, int(s.t.main_count), maxInsertIndex, buf, cols, false, options != nil, exactMain, callback)
+					upperInclusive, 0, int(s.t.main_count), maxInsertIndex, buf, cols, false, options != nil, false, exactMain, callback)
 				return
 			}
 			// iterate over all items because we don't want to store the index
@@ -2441,13 +2450,22 @@ start_scan:
 			return beyond
 		})
 	}
-	// Complete a multi-column equality seek before entering the row loop.
-	// Trailing unbounded ordering keys do not constrain this interval. The
-	// first-key interpolation above remains a useful narrowing step, but is
-	// not an exact lower bound for a composite equality prefix.
+	// Complete a multi-column equality or native ascending range seek before
+	// entering the row loop. The range seek excludes its leading NULL run.
+	// Trailing unbounded ordering keys do not constrain a point interval; a
+	// finite range completion requires that range to be the final sorted key.
 	completePointPrefix := firstSorted >= 0
+	completeRangePrefix := false
 	pointKeys := 0
 	trailingOrder := false
+	hasStrictRange := false
+	for i := 0; i < cmpCols; i++ {
+		if bounds.boundaryStrictComparison(i) &&
+			(scanAccessBoundaryHasLowerBound(bounds, i) || scanAccessBoundaryHasUpperBound(bounds, i)) {
+			hasStrictRange = true
+			break
+		}
+	}
 	for i := 0; i < cmpCols && completePointPrefix; i++ {
 		if !s.columnIsSorted(i) {
 			continue
@@ -2458,13 +2476,25 @@ start_scan:
 		}
 		if trailingOrder || !scanAccessBoundaryIsPoint(bounds, i) ||
 			(bounds.boundValue(i, false).IsNil() && !scanAccessBoundaryIsNullPoint(bounds, i)) {
+			// Under the native ascending relation, NULL is a leading run
+			// within the current equality prefix. Seek past it once, using
+			// the same tuple predicate as the ordinary row iterator. Custom
+			// order relations keep their existing per-row boundary checks.
+			completeRangePrefix = !trailingOrder && i == lastSorted &&
+				bounds.boundaryStrictComparison(i) &&
+				s.usesNaturalAscendingOrder(i) &&
+				(scanAccessBoundaryHasLowerBound(bounds, i) || scanAccessBoundaryHasUpperBound(bounds, i))
 			completePointPrefix = false
 			break
 		}
 		pointKeys++
 	}
 	completePointPrefix = completePointPrefix && pointKeys > 1
-	if completePointPrefix {
+	// A single native range with a non-NULL lower endpoint was already
+	// completed by interpolation/exclusive-bound handling above. Complete
+	// only a composite range or the upper-only range's NULL prefix here.
+	if completePointPrefix || completeRangePrefix &&
+		(firstSorted != lastSorted || !scanAccessBoundaryHasLowerBound(bounds, firstSorted)) {
 		mainIdx += sort.Search(mainEnd-mainIdx, func(offset int) bool {
 			recid := getRecid(mainIdx + offset)
 			inRange, beyond := s.rowWithinBounds(bounds, indexBounds, cmpCols, lastSorted, sortedMask, unboundedMask, lowerInclusive, upperInclusive, func(col int) scm.Scmer {
@@ -2473,6 +2503,9 @@ start_scan:
 			return inRange || beyond
 		})
 	}
+	// Interval-only readers may omit per-row NULL checks only after the
+	// finite range's NULL prefix was excluded by the native seek above.
+	rangeNullsExcluded := !hasStrictRange || completeRangePrefix
 	// Exact unordered candidate hooks may jump between index positions in the
 	// caller's original value order. Sorted scans keep their ordinary merge.
 	if options == nil && !hasRecSetBoundary {
@@ -2553,7 +2586,7 @@ start_scan:
 			GlobalCache.UpdateSizeAsync(s, int64(inverseBytes))
 		}
 		s.iterateRecSetFirst(tx, state, recsetPart, bounds, indexBounds,
-			upperInclusive, start, end, maxInsertIndex, buf, cols, true, options != nil, exactMain, target)
+			upperInclusive, start, end, maxInsertIndex, buf, cols, true, options != nil, rangeNullsExcluded, exactMain, target)
 	}
 	if preferRecSet {
 		runRecSetKernel(mainIdx, mainEnd, callback)
@@ -2566,11 +2599,12 @@ start_scan:
 	// main-row interval. Non-sorted access hooks still run in emitRowMatchers.
 	// Complete non-NULL equality prefixes now have the same exact interval.
 	// Other composite shapes retain their per-row boundary checks.
-	mainRangeCovered := completePointPrefix
+	mainRangeCovered := completePointPrefix || completeRangePrefix
 	if firstSorted >= 0 && lastSorted < 64 {
 		constrainedSorted := sortedMask &^ unboundedMask
 		mainRangeCovered = mainRangeCovered || constrainedSorted == uint64(1)<<firstSorted
 	}
+	mainRangeCovered = mainRangeCovered && rangeNullsExcluded
 	adaptiveSwitchRows := int64(0)
 	if options != nil && hasRecSetBoundary && maxInsertIndex == 0 {
 		adaptiveSwitchRows = orderedRecSetSwitchRows(recsetPart.count)
