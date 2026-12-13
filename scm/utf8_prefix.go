@@ -12,15 +12,12 @@ func utf8Prefix(text string, limit int) string {
 	if limit >= len(text) {
 		return text
 	}
-	end := 0
-	for offset, character := range text {
-		next := offset + utf8.RuneLen(character)
-		if next > limit {
-			break
-		}
-		end = next
+	// The entire input is valid. Only the scalar crossing the cut can
+	// be incomplete, so back up at most three continuation bytes.
+	for limit > 0 && !utf8.RuneStart(text[limit]) {
+		limit--
 	}
-	return text[:end]
+	return text[:limit]
 }
 
 func initUTF8Prefix() {
