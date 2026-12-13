@@ -3452,9 +3452,27 @@ func jitCompileRuntimeSymbol(ctx *JITContext, symbol Scmer, result JITValueDesc)
 }
 
 func jitResolveRuntimeLocal(env *Env, depth int64, index int64) Scmer {
+	origin := env
 	env = jitRuntimeEnvAtDepth(env, depth)
 	if index < 0 || index >= int64(len(env.VarsNumbered)) {
-		panic("jit: numbered capture is outside its runtime frame")
+		// Failure-only frame extents distinguish a wrong lexical address from
+		// a wrong slot inventory. Never print bindings, values, names or stacks.
+		if origin == nil {
+			origin = &Globalenv
+		}
+		var sizes [8]int
+		count := 0
+		frame := origin
+		for frame != nil && count < len(sizes) {
+			sizes[count] = len(frame.VarsNumbered)
+			count++
+			frame = frame.Outer
+		}
+		more := 0
+		if frame != nil {
+			more = 1
+		}
+		panic(fmt.Sprintf("jit: numbered capture is outside its runtime frame (index=%d depth=%d slots=%d origin_slots=%d frames=%v more=%d)", index, depth, len(env.VarsNumbered), len(origin.VarsNumbered), sizes[:count], more))
 	}
 	return env.VarsNumbered[index]
 }

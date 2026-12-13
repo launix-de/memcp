@@ -945,3 +945,36 @@ func TestJITRuntimeTemplateTypedCallbackConsumerVariesBindingsAndTypes(t *testin
 		}
 	}
 }
+
+func TestJITNumberedCaptureFailureReportsOnlyBoundedFrameExtents(t *testing.T) {
+	grand := &Env{VarsNumbered: []Scmer{NewInt(33), NewInt(44), NewInt(55)}}
+	selected := &Env{Vars: Vars{"unreported_name": NewString("unreported_value")}, Outer: grand}
+	origin := &Env{VarsNumbered: []Scmer{NewInt(11), NewInt(22)}, Outer: selected}
+	if got := jitResolveRuntimeLocal(origin, 0, 1); !Equal(got, NewInt(22)) {
+		t.Fatalf("valid origin slot changed: %s", String(got))
+	}
+	if got := jitResolveRuntimeLocal(origin, 2, 2); !Equal(got, NewInt(55)) {
+		t.Fatalf("valid selected ancestor slot changed: %s", String(got))
+	}
+	reject := func(env *Env, depth, index int64) (got any) {
+		defer func() { got = recover() }()
+		jitResolveRuntimeLocal(env, depth, index)
+		return nil
+	}
+	want := "jit: numbered capture is outside its runtime frame (index=0 depth=1 slots=0 origin_slots=2 frames=[2 0 3] more=0)"
+	if got := reject(origin, 1, 0); got != want {
+		t.Fatalf("empty selected frame diagnostic = %v, want %s", got, want)
+	}
+	want = "jit: numbered capture is outside its runtime frame (index=-1 depth=0 slots=2 origin_slots=2 frames=[2 0 3] more=0)"
+	if got := reject(origin, 0, -1); got != want {
+		t.Fatalf("negative slot guard changed: %v", got)
+	}
+	var long *Env
+	for index := 0; index < 12; index++ {
+		long = &Env{Vars: Vars{"unreported_name": NewString("unreported_value")}, Outer: long}
+	}
+	want = "jit: numbered capture is outside its runtime frame (index=0 depth=0 slots=0 origin_slots=0 frames=[0 0 0 0 0 0 0 0] more=1)"
+	if got := reject(long, 0, 0); got != want {
+		t.Fatalf("bounded ancestor diagnostic = %v, want %s", got, want)
+	}
+}
