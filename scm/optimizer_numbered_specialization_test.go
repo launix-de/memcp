@@ -1,0 +1,233 @@
+// Copyright (C) 2026 Carl-Philip Hänsch
+// SPDX-License-Identifier: GPL-3.0-or-later
+package scm
+
+import "testing"
+
+func numberedSpecializationVariant(t *testing.T, env *Env, name string, index int) Scmer {
+	t.Helper()
+	value := env.Vars[Symbol(name)]
+	if !value.IsProc() {
+		t.Fatal("fixture did not create an ordinary procedure")
+	}
+	params, ok := scmerSlice(value.Proc().Params)
+	if !ok || index >= len(params) {
+		t.Fatal("invalid fixture argument")
+	}
+	call := []Scmer{NewSymbol(name)}
+	types := []TypeInfo{tiZero}
+	for i := range params {
+		call = append(call, NewSymbol("runtime-input"))
+		td := &TypeDescriptor{Kind: "any", Length: UnknownLength}
+		if i == index {
+			td = &TypeDescriptor{Kind: "list", Transfer: true, Length: UnknownLength}
+		}
+		types = append(types, TypeInfoFromTD(td))
+	}
+	meta := newOptimizerMetainfo()
+	variant, specialized := trySpecializeProcCall(call, types, env, &meta)
+	if !specialized || !variant.IsProc() {
+		t.Fatal("a consumed fresh list must still produce a complete specialization")
+	}
+	return variant
+}
+
+func numberedTestForm(name string, args ...Scmer) Scmer {
+	return NewSlice(append([]Scmer{Globalenv.Vars[Symbol(name)]}, args...))
+}
+
+func TestProcSpecializationKeepsNestedSafeSeparateFromOuterKeys(t *testing.T) {
+	env := newOptimizerTestEnv()
+	keysCalls, cutsCalls, seenCalls := 0, 0, 0
+	env.Vars[Symbol("slot_fixture_keys")] = NewFunc(func(args ...Scmer) Scmer {
+		keysCalls++
+		return NewSlice([]Scmer{NewString("id")})
+	})
+	env.Vars[Symbol("slot_fixture_cuts")] = NewFunc(func(args ...Scmer) Scmer {
+		cutsCalls++
+		return args[0]
+	})
+	env.Vars[Symbol("slot_fixture_seen")] = NewFunc(func(args ...Scmer) Scmer {
+		seenCalls++
+		if len(args) != 2 {
+			t.Fatalf("wrong reducer arguments: %s", String(NewSlice(args)))
+		}
+		pair, ok := scmerSlice(args[1])
+		if !ok || len(pair) != 2 || !Equal(pair[1], NewSlice([]Scmer{pair[0], NewString("id")})) {
+			t.Fatalf("reducer received the wrong complete pair: %s", String(NewSlice(args)))
+		}
+		return NewBool(true)
+	})
+	EvalAll(t.Name(), `(define slot_fixture (lambda (dependencies driver bindings)
+		(begin
+			(define keys (slot_fixture_keys driver))
+			(map bindings (lambda (axis) (begin
+				(define selections (map dependencies (lambda (stage) (list stage (car keys)))))
+				(define cuts (slot_fixture_cuts selections))
+				(define safe (reduce (zip dependencies selections) (lambda (ok pair) (begin
+					(slot_fixture_seen axis pair)
+					(and ok (not (equal? axis "block"))))) true))
+				(if (and safe (> (count cuts) 0)) axis nil)))))))`, env)
+	original := env.Vars[Symbol("slot_fixture")]
+	variant := numberedSpecializationVariant(t, env, "slot_fixture", 2)
+	want := NewSlice([]Scmer{NewString("allow"), NewNil()})
+	for _, dependencies := range [][]Scmer{{NewString("stage-1")}, {NewString("stage-1"), NewString("stage-2")}} {
+		for _, procedure := range []Scmer{original, variant} {
+			got := Apply(procedure, NewSlice(dependencies), NewString("driver"), NewSlice([]Scmer{NewString("allow"), NewString("block")}))
+			if !Equal(got, want) {
+				t.Fatalf("inner Boolean was replaced by the outer key list: got=%s want=%s", String(got), String(want))
+			}
+		}
+	}
+	if keysCalls != 4 || cutsCalls != 8 || seenCalls != 12 {
+		t.Fatalf("fixture work was skipped or repeated: keys=%d cuts=%d seen=%d", keysCalls, cutsCalls, seenCalls)
+	}
+}
+
+func TestProcSpecializationPreservesBeginMutCopyAndReserve(t *testing.T) {
+	env := newOptimizerTestEnv()
+	mapper := numberedTestForm("lambda", NewSlice([]Scmer{NewSymbol("item")}),
+		numberedTestForm("list", NewNthLocalVar(0), NewString("mapped")), NewInt(1))
+	body := numberedTestForm("begin",
+		numberedTestForm("setN", NewNthLocalVar(1), numberedTestForm("list", NewString("outer"))),
+		numberedTestForm("list",
+			numberedTestForm("begin_mut", NewInt(1),
+				numberedTestForm("setN", NewNthLocalVar(1), NewBool(false)),
+				numberedTestForm("setN", NewNthLocalVar(2), NewString("reserved")),
+				numberedTestForm("list", NewNthLocalVar(1), NewNthLocalVar(2))),
+			numberedTestForm("append", NewNthLocalVar(1), NewString("outer-suffix")), numberedTestForm("map", NewNthLocalVar(0), mapper)))
+	env.Vars[Symbol("copied_slot_fixture")] = NewProc(&Proc{Params: NewSlice([]Scmer{NewSymbol("bindings")}), Body: body,
+		En: env, NumVars: 2, OptimizerMeta: &ProcOptimizerMeta{}})
+	variant := numberedSpecializationVariant(t, env, "copied_slot_fixture", 0)
+	want := NewSlice([]Scmer{NewSlice([]Scmer{NewBool(false), NewString("reserved")}), NewSlice([]Scmer{NewString("outer"), NewString("outer-suffix")}),
+		NewSlice([]Scmer{NewSlice([]Scmer{NewInt(1), NewString("mapped")}), NewSlice([]Scmer{NewInt(2), NewString("mapped")})})})
+	for _, procedure := range []Scmer{env.Vars[Symbol("copied_slot_fixture")], variant} {
+		for repeat := 0; repeat < 2; repeat++ {
+			if got := Apply(procedure, NewSlice([]Scmer{NewInt(1), NewInt(2)})); !Equal(got, want) {
+				t.Fatalf("copied/reserved numbered storage changed on call%d: got=%s want=%s", repeat, String(got), String(want))
+			}
+		}
+	}
+}
+
+func TestProcSpecializationPreservesNestedOuterNumberedCapture(t *testing.T) {
+	env := newOptimizerTestEnv()
+	mapper := numberedTestForm("lambda", NewSlice([]Scmer{NewSymbol("axis")}),
+		numberedTestForm("begin", numberedTestForm("setN", NewNthLocalVar(1), NewBool(false)),
+			numberedTestForm("list", NewNthLocalVar(0), NewNthLocalVar(1), numberedTestForm("outer", NewInt(2), NewNthLocalVar(1)))), NewInt(2))
+	body := numberedTestForm("begin", numberedTestForm("setN", NewNthLocalVar(1), numberedTestForm("list", NewString("outer-key"))),
+		numberedTestForm("map", NewNthLocalVar(0), mapper))
+	env.Vars[Symbol("captured_slot_fixture")] = NewProc(&Proc{Params: NewSlice([]Scmer{NewSymbol("bindings")}), Body: body,
+		En: env, NumVars: 2, OptimizerMeta: &ProcOptimizerMeta{}})
+	variant := numberedSpecializationVariant(t, env, "captured_slot_fixture", 0)
+	want := NewSlice([]Scmer{NewSlice([]Scmer{NewInt(1), NewBool(false), NewSlice([]Scmer{NewString("outer-key")})}),
+		NewSlice([]Scmer{NewInt(2), NewBool(false), NewSlice([]Scmer{NewString("outer-key")})})})
+	for _, procedure := range []Scmer{env.Vars[Symbol("captured_slot_fixture")], variant} {
+		if got := Apply(procedure, NewSlice([]Scmer{NewInt(1), NewInt(2)})); !Equal(got, want) {
+			t.Fatalf("nested frame reused its parent's numbered binding: got=%s want=%s", String(got), String(want))
+		}
+	}
+}
+
+func TestProcSpecializationDeoptimizationKeepsQuotedNumberedData(t *testing.T) {
+	payload := numberedTestForm("!list", NewNthLocalVar(3), NewInt(1), NewInt(99))
+	quoted := numberedTestForm("quote", payload)
+	actual := deoptimizeProcSpecializationExpr(quoted)
+	if got := Eval(actual, &Globalenv); !Equal(got, payload) {
+		t.Fatalf("quoted numbered syntax was rewritten as executable storage: %s", String(got))
+	}
+	if actual != quoted {
+		t.Fatal("inert quote payload must retain its actual identity")
+	}
+	wrapped := NewSourceInfo(SourceInfo{source: t.Name(), value: quoted})
+	if clean := deoptimizeProcSpecializationExpr(wrapped); !clean.IsSourceInfo() || clean.WithoutSourceInfo() != quoted {
+		t.Fatal("source location or inert payload ownership was lost")
+	}
+	// The same executable storage node must become an owned native list,
+	// independently of an ordinary captured list namesake.
+	env := &Env{Vars: Vars{Symbol("list"): NewFunc(func(...Scmer) Scmer { return NewString("wrong constructor") })}, Outer: &Globalenv}
+	if got := Eval(deoptimizeProcSpecializationExpr(payload), env); !Equal(got, NewSlice([]Scmer{NewInt(99)})) {
+		t.Fatalf("executable borrowed storage did not become an owned native list: %s", String(got))
+	}
+	if got := Eval(deoptimizeProcSpecializationExpr(numberedTestForm("!!list", NewNthLocalVar(3), NewInt(4))), env); !Equal(got, NewSlice(nil)) {
+		t.Fatalf("reserved borrowed storage did not become an owned empty list: %s", String(got))
+	}
+}
+
+func TestProcSpecializationStillUsesOwnedNumberedLocalValues(t *testing.T) {
+	env := newOptimizerTestEnv()
+	mapper := numberedTestForm("lambda", NewSlice([]Scmer{NewSymbol("item")}), numberedTestForm("list", NewNthLocalVar(0), NewString("mapped")), NewInt(1))
+	body := numberedTestForm("begin", numberedTestForm("setN", NewNthLocalVar(2), numberedTestForm("list", NewNthLocalVar(1))),
+		numberedTestForm("list", numberedTestForm("map", NewNthLocalVar(0), mapper), numberedTestForm("append", NewNthLocalVar(2), NewString("extra"))))
+	env.Vars[Symbol("owned_slot_fixture")] = NewProc(&Proc{Params: NewSlice([]Scmer{NewSymbol("bindings"), NewSymbol("value")}), Body: body,
+		En: env, NumVars: 3, OptimizerMeta: &ProcOptimizerMeta{}})
+	variant := numberedSpecializationVariant(t, env, "owned_slot_fixture", 0)
+	want := NewSlice([]Scmer{NewSlice([]Scmer{NewSlice([]Scmer{NewInt(1), NewString("mapped")})}), NewSlice([]Scmer{NewInt(7), NewString("extra")})})
+	if got := Apply(variant, NewSlice([]Scmer{NewInt(1)}), NewInt(7)); !Equal(got, want) {
+		t.Fatalf("owned numbered local lost its complete value: got=%s want=%s", String(got), String(want))
+	}
+}
+
+func TestProcSpecializationPreservesMatchSharedNumberedStorage(t *testing.T) {
+	env := newOptimizerTestEnv()
+	mapper := numberedTestForm("lambda", NewSlice([]Scmer{NewSymbol("item")}), numberedTestForm("list", NewNthLocalVar(0), NewString("mapped")), NewInt(1))
+	body := numberedTestForm("begin", numberedTestForm("setN", NewNthLocalVar(1), NewString("outer")),
+		numberedTestForm("list",
+			numberedTestForm("match", NewInt(0), NewSymbol("_"),
+				numberedTestForm("begin", numberedTestForm("setN", NewNthLocalVar(1), NewString("shared")), numberedTestForm("list", NewNthLocalVar(1)))),
+			NewNthLocalVar(1), numberedTestForm("map", NewNthLocalVar(0), mapper)))
+	env.Vars[Symbol("shared_slot_fixture")] = NewProc(&Proc{Params: NewSlice([]Scmer{NewSymbol("bindings")}), Body: body,
+		En: env, NumVars: 2, OptimizerMeta: &ProcOptimizerMeta{}})
+	variant := numberedSpecializationVariant(t, env, "shared_slot_fixture", 0)
+	want := NewSlice([]Scmer{NewSlice([]Scmer{NewString("shared")}), NewString("shared"),
+		NewSlice([]Scmer{NewSlice([]Scmer{NewInt(1), NewString("mapped")}), NewSlice([]Scmer{NewInt(2), NewString("mapped")})})})
+	for _, procedure := range []Scmer{env.Vars[Symbol("shared_slot_fixture")], variant} {
+		if got := Apply(procedure, NewSlice([]Scmer{NewInt(1), NewInt(2)})); !Equal(got, want) {
+			t.Fatalf("match/begin stopped sharing numbered storage: got=%s want=%s", String(got), String(want))
+		}
+	}
+}
+
+func TestProcSpecializationDoesNotInventCrossScopeLinearOwnership(t *testing.T) {
+	for _, conditional := range []bool{false, true} {
+		t.Run(map[bool]string{false: "shared-later-read", true: "conditional-write"}[conditional], func(t *testing.T) {
+			env := newOptimizerTestEnv()
+			mapper := numberedTestForm("lambda", NewSlice([]Scmer{NewSymbol("item")}), numberedTestForm("list", NewNthLocalVar(0), NewString("mapped")), NewInt(1))
+			var value Scmer
+			if conditional {
+				value = numberedTestForm("begin",
+					numberedTestForm("setN", NewNthLocalVar(2), numberedTestForm("list", NewString("first"))),
+					numberedTestForm("if", NewNthLocalVar(1), numberedTestForm("begin",
+						numberedTestForm("setN", NewNthLocalVar(2), numberedTestForm("list", NewString("first"), NewString("second"))))),
+					numberedTestForm("list", numberedTestForm("count", NewNthLocalVar(2)), numberedTestForm("map", NewNthLocalVar(0), mapper)))
+			} else {
+				value = numberedTestForm("begin",
+					numberedTestForm("setN", NewNthLocalVar(2), numberedTestForm("list", NewString("initial"))),
+					numberedTestForm("list", numberedTestForm("begin",
+						numberedTestForm("setN", NewNthLocalVar(2), numberedTestForm("list", NewString("first"))),
+						numberedTestForm("append", NewNthLocalVar(2), NewString("second"))),
+						NewNthLocalVar(2), numberedTestForm("map", NewNthLocalVar(0), mapper)))
+			}
+			env.Vars[Symbol("nonlinear_slot_fixture")] = NewProc(&Proc{Params: NewSlice([]Scmer{NewSymbol("bindings"), NewSymbol("condition")}),
+				Body: value, En: env, NumVars: 3, OptimizerMeta: &ProcOptimizerMeta{}})
+			variant := numberedSpecializationVariant(t, env, "nonlinear_slot_fixture", 0)
+			for _, condition := range []bool{false, true} {
+				mapped := NewSlice([]Scmer{NewSlice([]Scmer{NewInt(1), NewString("mapped")})})
+				want := NewSlice([]Scmer{NewSlice([]Scmer{NewString("first"), NewString("second")}), NewSlice([]Scmer{NewString("first")}), mapped})
+				if conditional {
+					length := int64(1)
+					if condition {
+						length = 2
+					}
+					want = NewSlice([]Scmer{NewInt(length), mapped})
+				}
+				for _, procedure := range []Scmer{env.Vars[Symbol("nonlinear_slot_fixture")], variant} {
+					got := Apply(procedure, NewSlice([]Scmer{NewInt(1)}), NewBool(condition))
+					if !Equal(got, want) {
+						t.Fatalf("shared or conditional storage gained a false linear/type proof: got=%s want=%s", String(got), String(want))
+					}
+				}
+			}
+		})
+	}
+}
