@@ -207,6 +207,74 @@ func TestOptimizerSinkKeepsConditionalHelperDependenciesAndLaziness(t *testing.T
 	}
 }
 
+func TestOptimizerNumberedSinkOwnsReadInsideMovedNamedRegion(t *testing.T) {
+	for _, combined := range []bool{false, true} {
+		t.Run(map[bool]string{false: "numbered-read", true: "named-region-and-numbered-read"}[combined], func(t *testing.T) {
+			env := newOptimizerTestEnv()
+			callbackType := RegisterCallableType(&TypeDescriptor{Kind: "func", Params: []*TypeDescriptor{
+				{Kind: "func", CallsOnce: true, Params: []*TypeDescriptor{}, Return: &TypeDescriptor{Kind: "any"}},
+			}, Return: &TypeDescriptor{Kind: "any"}})
+			calls := 0
+			env.Vars[Symbol("shared_numbered_once")] = NewTypedFunc(func(args ...Scmer) Scmer {
+				calls++
+				return Apply(args[0])
+			}, callbackType)
+			// The same callback/read is reused by both independently optimized
+			// bodies. Its outer coordinate is intentional, not a fixture clone.
+			callback := NewSlice([]Scmer{compilerSpecialForm("lambda"), NewSlice(nil),
+				NewSlice([]Scmer{NewSlice([]Scmer{compilerSpecialForm("outer"), NewInt(1), NewNthLocalVar(1)})}), NewInt(0)})
+			branch := NewSlice([]Scmer{NewSymbol("shared_numbered_once"), callback})
+			if combined {
+				branch = NewSlice([]Scmer{compilerSpecialForm("if"), NewBool(true),
+					NewSlice([]Scmer{NewSymbol("list"), NewSlice([]Scmer{NewSymbol("g")}), NewSlice([]Scmer{NewSymbol("g")}), branch}), NewNil()})
+			}
+			original := hashASTReadonly(branch)
+			makeProc := func(increment int64) Scmer {
+				helper := NewSlice([]Scmer{compilerSpecialForm("lambda"), NewSlice(nil),
+					NewSlice([]Scmer{NewSymbol("+"), NewSlice([]Scmer{compilerSpecialForm("outer"), NewInt(1), NewNthLocalVar(0)}), NewInt(increment)}), NewInt(0)})
+				body := []Scmer{compilerSpecialForm("begin"), NewSlice([]Scmer{compilerSpecialForm("setN"), NewNthLocalVar(1), helper})}
+				if combined {
+					body = append(body, NewSlice([]Scmer{compilerSpecialForm("define"), NewSymbol("g"),
+						NewSlice([]Scmer{compilerSpecialForm("lambda"), NewSlice(nil),
+							NewSlice([]Scmer{NewSymbol("+"), NewSlice([]Scmer{compilerSpecialForm("outer"), NewInt(1), NewNthLocalVar(0)}), NewInt(increment * 10)}), NewInt(0)})}))
+				}
+				body = append(body, branch)
+				meta := newOptimizerMetainfo()
+				meta.ownedNumberedLocals = map[NthLocalVar]bool{1: true}
+				used := false
+				meta.specializationUsed = &used
+				optimized, _ := OptimizeEx(NewSlice(body), env, &meta, true)
+				if !used {
+					t.Fatal("actual numbered once-leaf optimization stopped being admitted")
+				}
+				if hashASTReadonly(branch) != original {
+					t.Fatal("numbered sinking changed a sibling's shared callback/branch")
+				}
+				return NewProcStruct(Proc{Params: NewSlice([]Scmer{NewSymbol("captured")}), Body: optimized, En: env, NumVars: 2})
+			}
+			first, second := makeProc(1), makeProc(2)
+			for _, input := range []struct {
+				procedure    Scmer
+				x, increment int64
+			}{
+				{first, 4, 1}, {second, 9, 2}, {first, 4, 1},
+			} {
+				want := NewInt(input.x + input.increment)
+				if combined {
+					other := NewInt(input.x + input.increment*10)
+					want = NewSlice([]Scmer{other, other, want})
+				}
+				if got := Apply(input.procedure, NewInt(input.x)); !Equal(got, want) {
+					t.Fatalf("numbered/named moved body lost its own frame: got=%s want=%s", String(got), String(want))
+				}
+			}
+			if calls != 3 {
+				t.Fatalf("once callback ran %d times, want3", calls)
+			}
+		})
+	}
+}
+
 func TestOptimizerWritableOccurrenceRemainsOwnedAfterBranchMove(t *testing.T) {
 	for _, legacy := range []bool{false, true} {
 		payload := NewSlice([]Scmer{NewInt(1), NewInt(2)})
@@ -295,6 +363,32 @@ func TestOptimizerNestedSourceCSEPreservesEveryCarrierAndValue(t *testing.T) {
 	}
 }
 
+func TestOptimizerNestedSourceReplacementRetainsAlternatingCarrierKinds(t *testing.T) {
+	for _, legacyOuter := range []bool{false, true} {
+		original := optimizerNestedSourceForTest(t, NewNthLocalVar(1), legacyOuter)
+		before := optimizerNestedCarrierFingerprintForTest(original)
+		replacement := optimizerSyntaxReplaceValue(original, NewInt(9))
+		literal := NewSlice([]Scmer{compilerSpecialForm("quote"), original})
+		meta := newOptimizerMetainfo()
+		inert, count := optimizeBeginFoldableCSE([]Scmer{NewSymbol("begin"), literal, literal}, 1, &meta)
+		if count != 0 || inert[1] != literal || inert[2] != literal || optimizerNestedCarrierFingerprintForTest(original) != before {
+			t.Fatal("CSE inspected or rewrote quoted source-carrier data")
+		}
+		left, right := original, replacement
+		for depth := 0; depth < 4; depth++ {
+			a, ok := optimizerSyntaxSource(left)
+			b, other := optimizerSyntaxSource(right)
+			if !ok || !other || left.GetTag() != right.GetTag() || a.source != b.source || a.line != b.line || a.col != b.col {
+				t.Fatalf("carrier %d lost kind/location", depth)
+			}
+			left, right = a.value, b.value
+		}
+		if !left.IsNthLocalVar() || !Equal(right, NewInt(9)) || optimizerNestedCarrierFingerprintForTest(original) != before {
+			t.Fatal("source replacement changed original or lost complete new payload")
+		}
+	}
+}
+
 func TestOptimizerNestedSourceNamedSinkKeepsEveryOccurrence(t *testing.T) {
 	for _, located := range []bool{false, true} {
 		t.Run(map[bool]string{false: "raw", true: "source"}[located], func(t *testing.T) {
@@ -324,6 +418,78 @@ func TestOptimizerNestedSourceNamedSinkKeepsEveryOccurrence(t *testing.T) {
 				if after := optimizerNestedCarrierFingerprintForTest(code); after != before {
 					t.Fatalf("conditional sinking changed reusable input syntax: %s -> %s", before, after)
 				}
+			}
+		})
+	}
+}
+
+func TestOptimizerNestedSourceNumberedAndNamedMoveKeepsEveryOccurrence(t *testing.T) {
+	for _, combined := range []bool{false, true} {
+		t.Run(map[bool]string{false: "numbered-read", true: "named-region-and-numbered-read"}[combined], func(t *testing.T) {
+			env := newOptimizerTestEnv()
+			callbackType := RegisterCallableType(&TypeDescriptor{Kind: "func", Params: []*TypeDescriptor{
+				{Kind: "func", CallsOnce: true, Params: []*TypeDescriptor{}, Return: &TypeDescriptor{Kind: "any"}},
+			}, Return: &TypeDescriptor{Kind: "any"}})
+			calls := 0
+			env.Vars[Symbol("shared_numbered_once")] = NewTypedFunc(func(args ...Scmer) Scmer {
+				calls++
+				return Apply(args[0])
+			}, callbackType)
+			// The same callback/read is reused by both independently optimized
+			// bodies. Its outer coordinate is intentional, not a fixture clone.
+			callback := NewSlice([]Scmer{compilerSpecialForm("lambda"), NewSlice(nil),
+				NewSlice([]Scmer{NewSlice([]Scmer{compilerSpecialForm("outer"), NewInt(1), optimizerNestedSourceForTest(t, NewNthLocalVar(1), combined)})}), NewInt(0)})
+			branch := NewSlice([]Scmer{NewSymbol("shared_numbered_once"), callback})
+			if combined {
+				branch = NewSlice([]Scmer{compilerSpecialForm("if"), NewBool(true),
+					NewSlice([]Scmer{NewSymbol("list"), NewSlice([]Scmer{NewSymbol("g")}), NewSlice([]Scmer{NewSymbol("g")}), branch}), NewNil()})
+			}
+			branch = optimizerNestedSourceForTest(t, branch, combined)
+			original := optimizerNestedCarrierFingerprintForTest(branch)
+			makeProc := func(increment int64) Scmer {
+				helper := NewSlice([]Scmer{compilerSpecialForm("lambda"), NewSlice(nil),
+					NewSlice([]Scmer{NewSymbol("+"), NewSlice([]Scmer{compilerSpecialForm("outer"), NewInt(1), NewNthLocalVar(0)}), NewInt(increment)}), NewInt(0)})
+				body := []Scmer{compilerSpecialForm("begin"), NewSlice([]Scmer{compilerSpecialForm("setN"), NewNthLocalVar(1), helper})}
+				if combined {
+					body = append(body, NewSlice([]Scmer{compilerSpecialForm("define"), NewSymbol("g"),
+						NewSlice([]Scmer{compilerSpecialForm("lambda"), NewSlice(nil),
+							NewSlice([]Scmer{NewSymbol("+"), NewSlice([]Scmer{compilerSpecialForm("outer"), NewInt(1), NewNthLocalVar(0)}), NewInt(increment * 10)}), NewInt(0)})}))
+				}
+				for index := 1; index < len(body); index++ {
+					body[index] = optimizerNestedSourceForTest(t, body[index], combined)
+				}
+				body = append(body, branch)
+				meta := newOptimizerMetainfo()
+				meta.ownedNumberedLocals = map[NthLocalVar]bool{1: true}
+				used := false
+				meta.specializationUsed = &used
+				optimized, _ := OptimizeEx(NewSlice(body), env, &meta, true)
+				if !used {
+					t.Fatal("actual numbered once-leaf optimization stopped being admitted")
+				}
+				if optimizerNestedCarrierFingerprintForTest(branch) != original {
+					t.Fatal("numbered sinking changed a sibling's shared callback/branch")
+				}
+				return NewProcStruct(Proc{Params: NewSlice([]Scmer{NewSymbol("captured")}), Body: optimized, En: env, NumVars: 2})
+			}
+			first, second := makeProc(1), makeProc(2)
+			for _, input := range []struct {
+				procedure    Scmer
+				x, increment int64
+			}{
+				{first, 4, 1}, {second, 9, 2}, {first, 4, 1},
+			} {
+				want := NewInt(input.x + input.increment)
+				if combined {
+					other := NewInt(input.x + input.increment*10)
+					want = NewSlice([]Scmer{other, other, want})
+				}
+				if got := Apply(input.procedure, NewInt(input.x)); !Equal(got, want) {
+					t.Fatalf("numbered/named moved body lost its own frame: got=%s want=%s", String(got), String(want))
+				}
+			}
+			if calls != 3 {
+				t.Fatalf("once callback ran %d times, want3", calls)
 			}
 		})
 	}

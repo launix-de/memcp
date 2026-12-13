@@ -49,21 +49,56 @@ type jitIntOperand struct {
 	imm  int64
 }
 
-func jitCapturedEnv(en *Env) *JITEnv {
-	if en == nil || en == &Globalenv {
+func jitCapturedEnv(en *Env, rootDepth int32, dynamic bool) *JITEnv {
+	if dynamic {
+		if en == nil && rootDepth == 0 {
+			en = &Globalenv
+		}
+		return &JITEnv{RuntimeEnv: en, RuntimeDepth: rootDepth, DynamicRuntime: true}
+	}
+	if en == nil {
 		return nil
 	}
-	out := &JITEnv{Outer: jitCapturedEnv(en.Outer)}
+	nextDepth := rootDepth
+	if nextDepth > 0 {
+		nextDepth++
+	}
+	out := &JITEnv{Outer: jitCapturedEnv(en.Outer, nextDepth, false), RuntimeEnv: en, RuntimeDepth: rootDepth}
 	if len(en.VarsNumbered) != 0 {
 		out.Numbered = make([]JITValueDesc, len(en.VarsNumbered))
 		for i, value := range en.VarsNumbered {
 			out.Numbered[i] = JITValueDesc{Loc: LocImm, Type: value.GetTag(), Imm: value}
 		}
 	}
-	if len(out.Numbered) == 0 && out.Outer == nil {
-		return nil
-	}
 	return out
+}
+
+// Select the same lexical frame for all emission owners. An opaque runtime
+// template learns ancestry from the source address, never from first values.
+func jitOuterEnv(env *JITEnv, depth int64) *JITEnv {
+	for ; depth > 0; depth-- {
+		if env == nil {
+			panic("jit: outer reference exceeds environment depth")
+		}
+		if env.Outer == nil && env.DynamicRuntime {
+			if env.RuntimeDepth > 0 {
+				// The opaque tail has no compile-time frame inventory. Keep its
+				// address as one relative depth, rather than allocating an unknown
+				// number of ancestry nodes from an arbitrary source depth literal.
+				if depth > int64(1<<31-1-env.RuntimeDepth) {
+					panic("jit: runtime ancestor depth exceeds capture address range")
+				}
+				return &JITEnv{RuntimeDepth: env.RuntimeDepth + int32(depth), DynamicRuntime: true}
+			} else if env.RuntimeEnv != nil && env.RuntimeEnv.Outer != nil {
+				env.Outer = jitCapturedEnv(env.RuntimeEnv.Outer, 0, true)
+			}
+		}
+		env = env.Outer
+	}
+	if env == nil {
+		panic("jit: outer reference exceeds environment depth")
+	}
+	return env
 }
 
 // Scheduling policy: SCM expression kernels are bounded and normally take only

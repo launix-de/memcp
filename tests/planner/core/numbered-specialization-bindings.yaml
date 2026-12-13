@@ -1,0 +1,40 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+metadata:
+  description: Lexical numbered bindings retained during typed procedure specialization
+  isolated: true
+setup:
+- scm: (import (path __CWD__ "tests/planner/core/numbered-specialization-bindings.scm"))
+test_cases:
+- name: Nested local Boolean bindings remain separate from outer key lists
+  scm: |
+    (list
+        (apply slot_fixture (list (list "stage-1") "driver" (list "allow" "block")))
+        (apply slot_fixture_invoke (list (list "stage-1") "driver" "allow" "block"))
+        (apply slot_fixture (list (list "stage-1" "stage-2") "driver" (list "allow" "block")))
+        (apply slot_fixture_invoke (list (list "stage-1" "stage-2") "driver" "allow" "block"))
+        (slot_fixture_counts "keys") (slot_fixture_counts "cuts") (slot_fixture_counts "seen"))
+  expect:
+    result:
+    - - allow
+      - null
+    - - allow
+      - null
+    - - allow
+      - null
+    - - allow
+      - null
+    - 4
+    - 8
+    - 12
+- name: Typed cachemap factories retain complete captured values through numbered
+    specialization
+  scm: (list (numbered_once_scoped_invoke 8) (numbered_once_scoped_invoke 13) (numbered_once_scoped_invoke
+    8))
+  expect:
+    result:
+    - - 8
+      - 9
+    - - 13
+      - 14
+    - - 8
+      - 9

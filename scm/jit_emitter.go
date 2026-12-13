@@ -132,7 +132,7 @@ func jitCompileExprBodyToExec(proc *Proc, body Scmer, numVars int, buf *execBuf,
 		LocalSlotCount:   numVars,
 		RecursiveLambdas: recursiveLambdas,
 		StackPhiTargets:  jitExpressionContainsParser(body),
-		UsesRuntimeEnv:   jitExpressionConsumesRuntimeEnv(body),
+		RuntimeEnvOwner:  proc != nil,
 		SelfSymbols:      selfSymbols,
 		SelfParamCount:   inputArgCount,
 		FrameRoots:       make(map[jitStackRoot]struct{}),
@@ -161,37 +161,13 @@ func jitCompileExprBodyToExec(proc *Proc, body Scmer, numVars int, buf *execBuf,
 		stackCheckFrameFixup = jitEmitRuntimeStackCheck(ctx)
 	}
 	frameFixup := jitEmitRuntimeFrame(ctx)
-	var frameInitLabel, frameBodyLabel JITLabel
-	if !ctx.StackPhiTargets {
-		// Ordinary expressions use precise root-slot initialization instead of
-		// clearing every word in the frame. The root set is known only after the
-		// one-pass body emitter has recorded all safepoints, so enter through a
-		// small initializer emitted after the body and jump back here.
-		frameInitLabel = ctx.ReserveLabel()
-		frameBodyLabel = ctx.ReserveLabel()
-		ctx.EmitJmp(frameInitLabel)
-		ctx.MarkLabel(frameBodyLabel)
-	}
-
-	ctx.emitMovRegReg(RegR12, jitScmerClosureABI.Data) // save incoming args slice
-	// Parser control flow can enter a shared block whose stack target was
-	// produced only on a sibling path. Clear parser frames so every root named
-	// by such a block starts as nil. Ordinary expressions initialize their
-	// pointer-bearing targets before publishing them in a safepoint map, so
-	// clearing their entire frame would only add work to every invocation.
-	var frameWordsFixup unsafe.Pointer
-	if ctx.StackPhiTargets {
-		if jitPortableBackend {
-			frameWordsFixup = jitEmitClearFrame(ctx)
-		} else {
-			ctx.emitMovRegReg(RegRDI, RegRSP)
-			ctx.emitBytes(0x31, 0xC0) // xor eax, eax
-			ctx.emitByte(0xB9)        // mov ecx, <frame words>
-			frameWordsFixup = ctx.Ptr
-			ctx.emitU32(0)
-			ctx.emitBytes(0xF3, 0x48, 0xAB) // rep stosq
-		}
-	}
+	// Every entry reaches the final initializer before its body prolog. The
+	// one-pass emitter can demand invocation-Env roots even late in a nested
+	// builtin; parser frames still receive their original full clear there.
+	frameInitLabel := ctx.ReserveLabel()
+	frameBodyLabel := ctx.ReserveLabel()
+	ctx.EmitJmp(frameInitLabel)
+	ctx.MarkLabel(frameBodyLabel)
 	// setN writes require the existing private frame; LocInputPair is borrowed.
 	useInputFrame := proc != nil && proc.NumberedOnly && numVars == inputArgCount && firstAssignment < 0 && !ctx.HasSelfLoop
 	// Allocate local vars via AllocStack.
@@ -231,17 +207,12 @@ func jitCompileExprBodyToExec(proc *Proc, body Scmer, numVars int, buf *execBuf,
 	if proc != nil && proc.compiled() != nil {
 		captureCount = proc.compiled().CaptureCount
 	}
-	if proc != nil && (captureCount != 0 || ctx.UsesRuntimeEnv) {
+	if proc != nil && captureCount != 0 {
 		ctx.ClosureFuncOff = ctx.AllocStack(8)
 		ctx.EmitStoreRegMem(jitScmerClosureABI.Context, RegRSP, ctx.ClosureFuncOff)
 		ctx.setStackPointer(jitStackRootFrameSP, ctx.ClosureFuncOff, true)
-		if ctx.UsesRuntimeEnv {
-			ctx.RuntimeEnvOff = ctx.AllocStack(8)
-			ctx.EmitMovRegMem(RegR11, jitScmerClosureABI.Context, int32(unsafe.Offsetof(Proc{}.En)))
-			ctx.EmitStoreRegMem(RegR11, RegRSP, ctx.RuntimeEnvOff)
-			ctx.setStackPointer(jitStackRootFrameSP, ctx.RuntimeEnvOff, true)
-		}
 	}
+
 	if ctx.HasSelfLoop {
 		ctx.CurrentFuncOff = ctx.AllocStack(8)
 		ctx.EmitStoreRegMem(jitScmerClosureABI.Context, RegRSP, ctx.CurrentFuncOff)
@@ -251,7 +222,7 @@ func jitCompileExprBodyToExec(proc *Proc, body Scmer, numVars int, buf *execBuf,
 	// Map lambda parameters to local stack slots so symbol lookup remains correct
 	// even when the optimizer did not rewrite body symbols to NthLocalVar.
 	if proc != nil {
-		captured := jitCapturedEnv(proc.En)
+		captured := jitCapturedEnv(proc.En, 1, jitProcRuntimeFrameTemplate(proc))
 		var vars map[Symbol]JITValueDesc
 		var numbered []JITValueDesc
 		if numVars > 0 {
@@ -349,16 +320,29 @@ func jitCompileExprBodyToExec(proc *Proc, body Scmer, numVars int, buf *execBuf,
 	frameSize = (frameSize + 15) &^ 15
 	buf.stackFrameSize = frameSize
 	jitPatchRuntimeFrame(ctx, frameFixup, frameSize)
-	if frameWordsFixup != nil {
-		ctx.PatchInt32(frameWordsFixup, frameSize/8)
-	}
 	arenaOffset := 0
 	if buf.reservation != nil {
 		arenaOffset = buf.reservation.offset
 	}
 	jitEmitRuntimeReturn(ctx)
-	if !ctx.StackPhiTargets {
-		ctx.MarkLabel(frameInitLabel)
+	ctx.MarkLabel(frameInitLabel)
+	// Preserve incoming data before parser clearing overwrites ABI scratch
+	// registers. All initializer stores leave the closure Context untouched.
+	ctx.emitMovRegReg(RegR12, jitScmerClosureABI.Data)
+	if ctx.StackPhiTargets {
+		var frameWordsFixup unsafe.Pointer
+		if jitPortableBackend {
+			frameWordsFixup = jitEmitClearFrame(ctx)
+		} else {
+			ctx.emitMovRegReg(RegRDI, RegRSP)
+			ctx.emitBytes(0x31, 0xC0) // xor eax, eax
+			ctx.emitByte(0xB9)        // mov ecx, <frame words>
+			frameWordsFixup = ctx.Ptr
+			ctx.emitU32(0)
+			ctx.emitBytes(0xF3, 0x48, 0xAB) // rep stosq
+		}
+		ctx.PatchInt32(frameWordsFixup, frameSize/8)
+	} else {
 		roots := jitSortedFrameRoots(ctx.FrameRoots)
 		if len(roots) != 0 {
 			ctx.emitXorReg(RegR11)
@@ -370,8 +354,24 @@ func jitCompileExprBodyToExec(proc *Proc, body Scmer, numVars int, buf *execBuf,
 				ctx.EmitStoreRegMem(RegR11, base, root.offset)
 			}
 		}
-		ctx.EmitJmp(frameBodyLabel)
 	}
+	if ctx.UsesRuntimeEnv {
+		// These roots were allocated only on actual demand. The incoming
+		// function context is still valid here, before any body instruction.
+		ctx.EmitStoreRegMem(jitScmerClosureABI.Context, ctx.FrameReg, ctx.RuntimeEnvProcOff)
+		ctx.EmitMovRegMem(RegR11, jitScmerClosureABI.Context, int32(unsafe.Offsetof(Proc{}.En)))
+		// NewProc keeps nil En; compilation has always interpreted it as Globalenv.
+		// Normalize at this shared invocation-root owner for every Env consumer.
+		hasEnvironment := ctx.ReserveLabel()
+		ctx.EmitCmpRegImm32(RegR11, 0)
+		ctx.EmitJcc(CcNE, hasEnvironment)
+		ctx.TrackPointer(unsafe.Pointer(&Globalenv))
+		ctx.EmitMovRegImm64(RegR11, uint64(uintptr(unsafe.Pointer(&Globalenv))))
+		ctx.MarkLabel(hasEnvironment)
+		ctx.EmitStoreRegMem(RegR11, ctx.FrameReg, ctx.RuntimeEnvOff)
+	}
+	ctx.EmitJmp(frameBodyLabel)
+
 	if hasStackCheck {
 		ctx.MarkLabel(stackGrowLabel)
 		recordBytes := int32(8)
@@ -2457,6 +2457,14 @@ func (ctx *JITContext) finalizeStackMaps(frameSize int32, arenaOffset int) []jit
 					}
 					value &= value - 1
 				}
+			}
+		}
+		if ctx.UsesRuntimeEnv && !safepoint.entry {
+			// The final entry initializer fills these roots before every regular
+			// body call, including calls emitted before the first Env demand.
+			for _, offset := range []int32{ctx.RuntimeEnvOff, ctx.RuntimeEnvProcOff} {
+				root := jitStackRoot{base: jitStackRootFrameBP, offset: offset}
+				mark(safepoint.dynamicSP+frameSize+offset, root)
 			}
 		}
 		maps[i] = jitStackMap{

@@ -396,7 +396,7 @@ func compileLambdaTemplate(expression Scmer) Scmer {
 		panic("lambda template must contain a lambda")
 	}
 	original := value.Proc().Snapshot()
-	consumesEnvironment := jitExpressionConsumesRuntimeEnv(original.Body)
+	consumesEnvironment := jitExpressionRuntimeEnvUse(original.Body) != 0
 	free := map[Symbol]bool{}
 	for _, name := range jitLambdaFreeSymbols(original.Params, original.Body) {
 		free[name] = true

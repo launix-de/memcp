@@ -56,6 +56,16 @@ func DeclareSpecialForm(env *Env, def *Declaration, fn SpecialForm, jitEmit JITE
 	specialFormNames[value.ptr] = def.Name
 }
 
+// compilerSpecialForm returns the actual syntax registered by its declaration.
+// This is an internal code-construction owner, never a source-name lookup.
+func compilerSpecialForm(name string) Scmer {
+	definition := declarations[name]
+	if definition == nil || !definition.IsSpecialForm || definition.specialFormValue.GetTag() != tagSpecialForm {
+		panic("compiler syntax has no registered native value: " + name)
+	}
+	return definition.specialFormValue
+}
+
 func registerSpecialForms() {
 	register := func(name string, fn SpecialForm, jitEmit JITEmitter) {
 		DeclareSpecialForm(&Globalenv, &Declaration{
