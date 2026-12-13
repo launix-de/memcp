@@ -2746,19 +2746,20 @@ func (c *column) UpdateSanitizer() {
 					panic("cannot convert string to DECIMAL for column " + name + ": " + v.String())
 				}
 			}
-			// An integer is already normalized for a declared scale of zero.
-			// A binary64 round trip would discard bits before storage or WAL.
-			if len(dims) >= 2 && dims[1] == 0 && v.IsInt() {
-				return v
-			}
-			f := v.Float()
 			if len(dims) >= 2 && dims[1] == 0 {
+				// Preserve already integral values before rounding fractional
+				// inputs. Passing an int64 through binary64 can discard low bits.
+				if v.IsInt() {
+					return v
+				}
+				f := v.Float()
 				// DECIMAL(n,0) → round to integer
 				if f >= 0 {
 					return scm.NewInt(int64(f + 0.5))
 				}
 				return scm.NewInt(int64(f - 0.5))
 			}
+			f := v.Float()
 			if len(dims) >= 2 && dims[1] > 0 {
 				// DECIMAL(n,s) → round to s decimal places
 				mult := math.Pow(10, float64(dims[1]))
