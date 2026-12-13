@@ -82,6 +82,10 @@ type replicationManager struct {
 	steps           sync.Map                      // transfer/invalidations; values are *replicaStep
 	transfers       sync.Map                      // active outgoing *replicaTransfer -> database; cold GC lifetime only
 	imports         sync.Map                      // connection ID + transfer ID; reader-owned *replicaImport
+
+	// configPublication orders native config decisions with their matching RAM
+	// publication. Never hold mu while waiting for it or during config I/O.
+	configPublication sync.Mutex
 }
 
 // StartReplication initializes engine adapters from trusted Scheme startup.
