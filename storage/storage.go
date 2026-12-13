@@ -27,6 +27,7 @@ import "context"
 import "strconv"
 import "reflect"
 import "strings"
+import "math"
 import "math/rand"
 import "sync/atomic"
 import "unicode/utf8"
@@ -977,7 +978,7 @@ func Init(en scm.Env) {
 	}
 	registerScanBoundaryFormats()
 
-	scm.Declare(&en, &scm.Declaration{
+	boundaryDeclaration := &scm.Declaration{
 		Name: "scan_boundary",
 		Fn: func(a ...scm.Scmer) scm.Scmer {
 			// Stored Scheme definitions retain the eight/ten-field constructors.
@@ -1013,7 +1014,49 @@ func Init(en scm.Env) {
 				{Kind: "func", Label: "order", Optional: true}, {Kind: "string", Label: "order_metadata", Optional: true},
 				{Kind: "bool", Label: "mandatory", Optional: true},
 			}, Return: &scm.TypeDescriptor{Kind: "any", Label: "boundary"}},
-	})
+	}
+	scm.Declare(&en, boundaryDeclaration)
+	comparisonDeclaration := *boundaryDeclaration
+	comparisonDeclaration.Name = "scan_comparison_boundary"
+	comparisonType := *boundaryDeclaration.Type
+	comparisonType.Description = "construct an immutable boundary with explicit strict native comparison proof"
+	comparisonDeclaration.Type = &comparisonType
+	comparisonDeclaration.Fn = func(a ...scm.Scmer) scm.Scmer {
+		if len(a) != 8 && len(a) != 10 && len(a) != 13 {
+			panic("scan_comparison_boundary expects 8, 10 or 13 fields")
+		}
+		// These are native operand ADDRESS metadata, not SQL values. Validate
+		// before the legacy constructor's intentional numeric coercions.
+		for _, index := range [3]int{2, 3, 8} {
+			if index >= len(a) {
+				continue
+			}
+			value := a[index]
+			if value.IsInt() {
+				integer := value.Int()
+				if int64(int(integer)) != integer {
+					panic("strict scan boundary slot exceeds native integer range")
+				}
+			} else if value.IsFloat() {
+				number := value.Float()
+				limit := math.Ldexp(1, strconv.IntSize-1)
+				if math.IsNaN(number) || math.IsInf(number, 0) ||
+					number < -limit || number >= limit || math.Trunc(number) != number {
+					panic("strict scan boundary slot must be a lossless finite integer")
+				}
+			} else {
+				panic("strict scan boundary slot requires numeric metadata")
+			}
+		}
+		value := boundaryDeclaration.Fn(a...)
+		// The fresh value is not published yet. Legacy constructors remain
+		// untouched; this explicit producer alone installs comparison proof.
+		box := (*scanBoundaryBox)(value.Custom(TagScanBoundary))
+		box.strictComparison = true
+		validateStrictComparisonBoundary(box)
+		return value
+	}
+	scm.Declare(&en, &comparisonDeclaration)
 
 	scm.Declare(&en, &scm.Declaration{
 		Name: "restore_storage_code",

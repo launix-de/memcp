@@ -318,6 +318,14 @@ func (a scanAccess) boundaryAnalyzer(index int) IndexAnalyzer {
 	return spec.analyzer
 }
 
+func (a scanAccess) boundaryStrictComparison(index int) bool {
+	if a.runtime == nil {
+		return a.compiledBoundary(index).strictComparison
+	}
+	box, _ := a.boundaryParts(index)
+	return box.strictComparison
+}
+
 func (a scanAccess) boundaryLowerInclusive(index int) bool {
 	if a.exactAdjacent {
 		return true

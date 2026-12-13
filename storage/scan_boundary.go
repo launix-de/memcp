@@ -49,20 +49,30 @@ type ScanBoundary interface {
 	Mandatory() bool
 }
 
+// A strict comparison is an explicit producer fact. Legacy ScanBoundary
+// implementations do not implement this optional interface and retain their
+// original candidate/ordering domain.
+type strictComparisonBoundary interface {
+	StrictComparison() bool
+}
+
+const strictComparisonBoundaryRole = "strict-comparison-v1"
+
 type scanBoundarySpec struct {
-	column         string
-	analyzer       IndexAnalyzer
-	lowerSlot      int
-	upperSlot      int
-	lowerInclusive bool
-	upperInclusive bool
-	collation      string
-	nullSafe       bool
-	mapperSlot     int
-	mapColumns     []string
-	order          func(...scm.Scmer) scm.Scmer
-	orderMetadata  string
-	mandatory      bool
+	column           string
+	analyzer         IndexAnalyzer
+	lowerSlot        int
+	upperSlot        int
+	lowerInclusive   bool
+	upperInclusive   bool
+	collation        string
+	nullSafe         bool
+	mapperSlot       int
+	mapColumns       []string
+	order            func(...scm.Scmer) scm.Scmer
+	orderMetadata    string
+	mandatory        bool
+	strictComparison bool
 }
 
 func (b *scanBoundarySpec) ColumnName() string                  { return b.column }
@@ -78,24 +88,26 @@ func (b *scanBoundarySpec) MapColumns() []string                { return b.mapCo
 func (b *scanBoundarySpec) Order() func(...scm.Scmer) scm.Scmer { return b.order }
 func (b *scanBoundarySpec) OrderMetadata() string               { return b.orderMetadata }
 func (b *scanBoundarySpec) Mandatory() bool                     { return b.mandatory }
+func (b *scanBoundarySpec) StrictComparison() bool              { return b.strictComparison }
 
 // scanBoundaryBox keeps the extensible interface behind one custom SCM tag.
 // The box is allocated once while constructing a cached plan, never while a
 // scan is executing.
 type scanBoundaryBox struct {
-	column         string
-	analyzer       IndexAnalyzer
-	lowerSlot      int
-	upperSlot      int
-	lowerInclusive bool
-	upperInclusive bool
-	collation      string
-	nullSafe       bool
-	mapperSlot     int
-	mapColumns     []string
-	order          func(...scm.Scmer) scm.Scmer
-	orderMetadata  string
-	mandatory      bool
+	column           string
+	analyzer         IndexAnalyzer
+	lowerSlot        int
+	upperSlot        int
+	lowerInclusive   bool
+	upperInclusive   bool
+	collation        string
+	nullSafe         bool
+	mapperSlot       int
+	mapColumns       []string
+	order            func(...scm.Scmer) scm.Scmer
+	orderMetadata    string
+	mandatory        bool
+	strictComparison bool
 }
 
 func (b *scanBoundaryBox) ColumnName() string                  { return b.column }
@@ -111,6 +123,7 @@ func (b *scanBoundaryBox) MapColumns() []string                { return b.mapCol
 func (b *scanBoundaryBox) Order() func(...scm.Scmer) scm.Scmer { return b.order }
 func (b *scanBoundaryBox) OrderMetadata() string               { return b.orderMetadata }
 func (b *scanBoundaryBox) Mandatory() bool                     { return b.mandatory }
+func (b *scanBoundaryBox) StrictComparison() bool              { return b.strictComparison }
 
 func (*scanBoundaryBox) ClusterObjectType() string { return "scan-boundary" }
 
@@ -129,7 +142,11 @@ func (boundary *scanBoundaryBox) Serialize(*scm.SerializationContext) (scm.Scmer
 	for i, column := range boundary.mapColumns {
 		columns[i] = scm.NewString(column)
 	}
-	return scm.NewSlice([]scm.Scmer{scm.NewSymbol("scan_boundary"),
+	constructor := "scan_boundary"
+	if boundary.strictComparison {
+		constructor = "scan_comparison_boundary"
+	}
+	return scm.NewSlice([]scm.Scmer{scm.NewSymbol(constructor),
 		scm.NewString(boundary.analyzer.Kind()), scm.NewString(boundary.column),
 		scm.NewInt(int64(boundary.lowerSlot)), scm.NewInt(int64(boundary.upperSlot)),
 		scm.NewBool(boundary.lowerInclusive), scm.NewBool(boundary.upperInclusive),
@@ -151,7 +168,18 @@ func NewScanBoundaryScmer(boundary ScanBoundary) scm.Scmer {
 		mapColumns: boundary.MapColumns(), order: boundary.Order(), orderMetadata: boundary.OrderMetadata(),
 		mandatory: boundary.Mandatory(),
 	}
+	if proof, ok := boundary.(strictComparisonBoundary); ok {
+		box.strictComparison = proof.StrictComparison()
+	}
+	validateStrictComparisonBoundary(box)
 	return scm.NewCustom(TagScanBoundary, unsafe.Pointer(box))
+}
+
+func validateStrictComparisonBoundary(box *scanBoundaryBox) {
+	if box.strictComparison && (box.analyzer != RangeMatcher ||
+		box.lowerSlot == -1 && box.upperSlot == -1) {
+		panic("strict comparison boundary requires a native range and an operand slot")
+	}
 }
 
 func ScanBoundaryFromScmer(value scm.Scmer) ScanBoundary {
@@ -181,8 +209,12 @@ func scanBoundaryAnalyzer(kind string) IndexAnalyzer {
 
 func scanBoundaryString(pointer unsafe.Pointer) string {
 	box := (*scanBoundaryBox)(pointer)
-	return fmt.Sprintf("(scan_boundary %q %q %d %d %t %t %q %t)",
-		box.analyzer.Kind(), box.column, box.lowerSlot, box.upperSlot,
+	constructor := "scan_boundary"
+	if box.strictComparison {
+		constructor = "scan_comparison_boundary"
+	}
+	return fmt.Sprintf("(%s %q %q %d %d %t %t %q %t)",
+		constructor, box.analyzer.Kind(), box.column, box.lowerSlot, box.upperSlot,
 		box.lowerInclusive, box.upperInclusive, box.collation, box.nullSafe)
 }
 
@@ -214,6 +246,9 @@ func scanBoundaryJSONEncode(pointer unsafe.Pointer) any {
 		box.analyzer.Kind(), box.column, box.lowerSlot, box.upperSlot,
 		box.lowerInclusive, box.upperInclusive, box.collation, box.nullSafe,
 		box.mapperSlot, mapColumns, box.mandatory,
+	}
+	if box.strictComparison {
+		return append(items, orderMetadata, strictComparisonBoundaryRole)
 	}
 	if orderMetadata == "" {
 		return items
@@ -250,9 +285,27 @@ func scanBoundaryJSONInt(value any) int {
 	panic("invalid persisted scan boundary slot")
 }
 
+// Only the new explicit role requires lossless slot metadata. Historical
+// frames keep their existing decoder and coercion contract unchanged.
+func strictScanBoundaryJSONInt(value any) int {
+	result := scanBoundaryJSONInt(value)
+	switch number := value.(type) {
+	case json.Number:
+		integer, err := number.Int64()
+		if err != nil || int64(result) != integer {
+			panic("invalid strict scan boundary slot")
+		}
+	case float64:
+		if float64(result) != number {
+			panic("invalid strict scan boundary slot")
+		}
+	}
+	return result
+}
+
 func scanBoundaryJSONDecode(value any) unsafe.Pointer {
 	items, ok := value.([]any)
-	if !ok || (len(items) != 11 && len(items) != 12) {
+	if !ok || (len(items) != 11 && len(items) != 12 && len(items) != 13) {
 		panic("invalid persisted scan boundary")
 	}
 	kind, kindOK := items[0].(string)
@@ -274,9 +327,17 @@ func scanBoundaryJSONDecode(value any) unsafe.Pointer {
 		}
 		mapColumns[i] = column
 	}
+	strictComparison := false
+	if len(items) == 13 {
+		role, valid := items[12].(string)
+		if !valid || role != strictComparisonBoundaryRole {
+			panic("unknown persisted scan boundary role/version")
+		}
+		strictComparison = true
+	}
 	orderMetadata := ""
 	var order func(...scm.Scmer) scm.Scmer
-	if len(items) == 12 {
+	if len(items) >= 12 {
 		var metadataOK bool
 		orderMetadata, metadataOK = items[11].(string)
 		if !metadataOK {
@@ -289,15 +350,21 @@ func scanBoundaryJSONDecode(value any) unsafe.Pointer {
 			}
 		}
 	}
-	return unsafe.Pointer(&scanBoundaryBox{
+	box := &scanBoundaryBox{
 		column: column, analyzer: scanBoundaryAnalyzer(kind),
 		lowerSlot: scanBoundaryJSONInt(items[2]), upperSlot: scanBoundaryJSONInt(items[3]),
 		lowerInclusive: lowerInclusive, upperInclusive: upperInclusive,
 		collation: collation, nullSafe: nullSafe,
 		mapperSlot: scanBoundaryJSONInt(items[8]), mapColumns: mapColumns,
 		order: order, orderMetadata: orderMetadata,
-		mandatory: mandatory,
-	})
+		mandatory: mandatory, strictComparison: strictComparison,
+	}
+	if strictComparison {
+		box.lowerSlot, box.upperSlot = strictScanBoundaryJSONInt(items[2]), strictScanBoundaryJSONInt(items[3])
+		box.mapperSlot = strictScanBoundaryJSONInt(items[8])
+	}
+	validateStrictComparisonBoundary(box)
+	return unsafe.Pointer(box)
 }
 
 func registerScanBoundaryFormats() {
