@@ -1,0 +1,44 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: postgresql
+  description: Preserve exact JSON integers when replacing a prepared row
+  isolated: true
+setup:
+  - sql: DROP TABLE IF EXISTS update_json_numbers
+  - sql: CREATE TABLE update_json_numbers(id INT PRIMARY KEY, doc JSONB)
+  - sql: |
+      INSERT INTO update_json_numbers VALUES
+        (1, '{"values":[9007199254740992]}'),
+        (2, '{"values":[9007199254740992]}')
+test_cases:
+  - name: Read both JSON integers as exact decimal text before assignment
+    sql: &read |-
+      SELECT id, doc #>> '{values,0}' AS digits FROM update_json_numbers ORDER BY id
+    expect: &initial
+      rows: 2
+      data:
+        - {id: 1, digits: "9007199254740992"}
+        - {id: 2, digits: "9007199254740992"}
+  - name: Replace a nested integer with its adjacent integer above the double precision boundary
+    sql: |
+      UPDATE update_json_numbers SET doc='{"values":[9007199254740993]}' WHERE id=1
+    expect:
+      affected_rows: 1
+  - name: Preserve the assigned low bit and leave the other row unchanged
+    sql: *read
+    expect:
+      rows: 2
+      data:
+        - {id: 1, digits: "9007199254740993"}
+        - {id: 2, digits: "9007199254740992"}
+  - name: Replace the prepared integer in the other direction
+    sql: |
+      UPDATE update_json_numbers SET doc='{"values":[9007199254740992]}' WHERE id=1
+    expect:
+      affected_rows: 1
+  - name: Read both complete rows after the reverse assignment
+    sql: *read
+    expect: *initial
+cleanup:
+  - sql: DROP TABLE IF EXISTS update_json_numbers
