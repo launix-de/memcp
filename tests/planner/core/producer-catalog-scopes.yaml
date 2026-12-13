@@ -93,6 +93,28 @@ test_cases:
     - old_source
     - extra_source
     - old_source
+- name: Local lookup and materialized stages agree across both catalog sizes with a planning session
+  scm: |-
+    (begin
+      (define stage (lambda (id relation)
+        (make_group_stage id (list "s" "memcp-tests" relation false nil)
+          (list) (list 1) (list) nil (list) (list) nil nil (list))))
+      (define read (lambda (catalog id) (source_relation (gs_input (stage_by_id catalog id)))))
+      (map (list 24 25) (lambda (size)
+        (begin
+          (define context (newsession))
+          (context "request" 37)
+          (define entries (map (produceN size)
+            (lambda (i) (stage (string i) (concat "base_" i)))))
+          (define parent (lowering_catalog_with_planning_session (make_lowering_catalog entries) context))
+          (define child (lowering_catalog_with_local_stages parent (list (stage "0" "local"))))
+          (define visible (lowering_catalog_stages child))
+          (list (read child "0") (read visible "0") (read child "1")
+            (count visible) (read parent "0") ((lowering_catalog_planning_session child) "request"))))))
+  expect:
+    result:
+    - [local, local, base_1, 24, base_0, 37]
+    - [local, local, base_1, 25, base_0, 37]
 - name: Complete correlated producer rows preserve nullable and empty domains mysql
   syntax: mysql
   sql: SELECT o.id,(SELECT SUM(i.amount) FROM catalog_scope_inner i WHERE i.parent_id=o.id) AS total FROM catalog_scope_outer
