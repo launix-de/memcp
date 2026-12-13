@@ -1,0 +1,232 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  isolated: true
+  description: Explicit native text encodings, byte coordinates and compiler metadata
+setup: []
+test_cases:
+- name: Explicit UTF16LE preserves BMP and supplementary scalar bytes
+  scm: |
+    (bin2hex (utf16le_encode "AéΣ😀"))
+  expect:
+    result: 4100e900a3033dd800de
+- name: No BOM is invented and an input BOM remains ordinary content
+  scm: "(list (bin2hex (utf16le_encode \"A\")) (bin2hex (utf16le_encode \"\")) (bin2hex (utf16le_encode\
+    \ \"\uFEFFA\")))\n"
+  expect:
+    result:
+    - '4100'
+    - ''
+    - fffe4100
+- name: Whole-scalar UTF8 prefixes use explicit byte coordinates
+  scm: |
+    (map (produceN 11) (lambda (limit) (utf8_prefix "AéΣ😀Z" limit)))
+  expect:
+    result:
+    - ''
+    - A
+    - A
+    - Aé
+    - Aé
+    - AéΣ
+    - AéΣ
+    - AéΣ
+    - AéΣ
+    - AéΣ😀
+    - AéΣ😀Z
+- name: Oversized and zero UTF8 bounds retain complete values
+  scm: |
+    (list (utf8_prefix "é😀" 99) (utf8_prefix "é😀" 0))
+  expect:
+    result:
+    - é😀
+    - ''
+- name: An explicit Windows codec emits exact bytes and decodes them
+  scm: |
+    (list (bin2hex (single_byte_encode "Aé€" "windows-1252"))
+      (single_byte_decode (hex2bin "41e980") "CP1252"))
+  expect:
+    result:
+    - 41e980
+    - Aé€
+- name: Latin1 controls retain their declared codec identity
+  scm: |
+    (list (bin2hex (single_byte_decode (hex2bin "80819f") "latin1"))
+      (bin2hex (single_byte_encode (single_byte_decode (hex2bin "80819f") "ISO-8859-1") "latin1")))
+  expect:
+    result:
+    - c280c281c29f
+    - 80819f
+- name: The existing IANA directory selects genuine single-byte codecs
+  scm: |
+    (list (bin2hex (single_byte_encode "é" "IBM437"))
+      (single_byte_decode (hex2bin "82") "IBM437")
+      (bin2hex (single_byte_encode "€" "ISO-8859-15")))
+  expect:
+    result:
+    - '82'
+    - é
+    - a4
+- name: Optional and explicit unlimited single-byte limits agree
+  scm: |
+    (list (bin2hex (single_byte_encode "é€A" "cp1252"))
+      (bin2hex (single_byte_encode "é€A" "cp1252" -1))
+      (bin2hex (single_byte_encode "é€A" "cp1252" 2)))
+  expect:
+    result:
+    - e98041
+    - e98041
+    - e980
+- name: A bounded encoded prefix does not consume an unrepresentable tail
+  scm: |
+    (list (single_byte_encode "A😀" "cp1252" 1)
+      (single_byte_encode "😀" "cp1252" 0))
+  expect:
+    result:
+    - A
+    - ''
+- name: Latin1 roundtrip retains every one of256 byte values
+  scm: |
+    (begin
+      (define bytes (apply concat (map (produceN 256) byte_char)))
+      (define decoded (single_byte_decode bytes "latin1"))
+      (list (strlen bytes) (equal? bytes (single_byte_encode decoded "latin1" -1))))
+  expect:
+    result:
+    - 256
+    - true
+- name: Undefined single-byte values return nil without partial output
+  scm: |
+    (list (nil? (single_byte_decode (hex2bin "81") "cp1252"))
+      (nil? (single_byte_decode (hex2bin "4181") "cp1252"))
+      (nil? (single_byte_decode (hex2bin "8d8f909d") "cp1252")))
+  expect:
+    result:
+    - true
+    - true
+    - true
+- name: Raw byte construction has complete edge and absence semantics
+  scm: |
+    (list (bin2hex (byte_char 0)) (bin2hex (byte_char 255))
+      (nil? (byte_char -1)) (nil? (byte_char 256)) (nil? (byte_char nil)))
+  expect:
+    result:
+    - '00'
+    - ff
+    - true
+    - true
+    - true
+- name: Byte offsets inspect raw UTF8 bytes rather than scalar types
+  scm: |
+    (list (byte_value "é" 0) (byte_value "é" 1)
+      (nil? (byte_value "é" 2)) (nil? (byte_value "é" -1)))
+  expect:
+    result:
+    - 195
+    - 169
+    - true
+    - true
+- name: Each native missing-input boundary remains explicit
+  scm: |
+    (list (nil? (utf16le_encode nil)) (nil? (utf8_prefix nil 0))
+      (nil? (utf8_prefix "A" nil)) (nil? (single_byte_encode nil "unsupported"))
+      (nil? (single_byte_decode nil "unsupported"))
+      (nil? (byte_value nil 0)) (nil? (byte_value "A" nil)))
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+- name: An optimized callable keeps explicit codec and limit operands
+  scm: |
+    (begin
+      (define encode (eval (optimize (quote (lambda (text codec limit)
+        (bin2hex (single_byte_encode text codec limit)))))))
+      (list (encode "€" "cp1252" -1) (encode "é" "IBM437" -1)
+        (encode "é€A" "cp1252" 2)))
+  expect:
+    result:
+    - '80'
+    - '82'
+    - e980
+- name: A callable alias uses its registered encoding contract
+  scm: |
+    (begin
+      (define operation (eval (optimize (quote (lambda (encode text codec)
+        (bin2hex (encode text codec)))))))
+      (operation single_byte_encode "é€" "cp1252"))
+  expect:
+    result: e980
+- name: Pure encoding does not duplicate evaluated native operand effects
+  scm: |
+    (begin
+      (define state (newsession)) (state "calls" 0)
+      (state "text" (lambda () (begin (state "calls" (+ (state "calls") 1)) "é€")))
+      (state "codec" (lambda () (begin (state "calls" (+ (state "calls") 1)) "cp1252")))
+      (define operation (eval (optimize (quote (lambda (state)
+        (single_byte_encode ((state "text")) ((state "codec"))))))))
+      (define result (operation state))
+      (list (bin2hex result) (state "calls")))
+  expect:
+    result:
+    - e980
+    - 2
+- name: One compiled callable keeps all six operator results and live values
+  scm: |
+    (begin
+      (define operation (jit (eval (optimize (quote (lambda (text narrow codec limit bytes left right)
+        (list left (bin2hex (utf16le_encode text)) (utf8_prefix text limit)
+          (bin2hex (single_byte_encode narrow codec limit)) (single_byte_decode bytes codec)
+          (bin2hex (byte_char 255)) (byte_value bytes 1) right)))))))
+      (operation "é😀A" "é€A" "cp1252" 2 (hex2bin "e980") 7 "kept"))
+  expect:
+    result:
+    - 7
+    - e9003dd800de4100
+    - é
+    - e980
+    - é€
+    - ff
+    - 128
+    - kept
+- name: Malformed UTF8 is rejected by UTF16 encoding
+  scm: |
+    (utf16le_encode (hex2bin "ff"))
+  expect:
+    error: true
+- name: Zero prefix still rejects malformed UTF8 input
+  scm: |
+    (utf8_prefix (hex2bin "ff") 0)
+  expect:
+    error: true
+- name: Negative whole-scalar prefix bounds are rejected
+  scm: |
+    (utf8_prefix "A" -1)
+  expect:
+    error: true
+- name: Unknown codec names are rejected
+  scm: |
+    (single_byte_encode "A" "unsupported")
+  expect:
+    error: true
+- name: A multibyte codec is not admitted as a single-byte mapping
+  scm: |
+    (single_byte_decode "A" "utf-8")
+  expect:
+    error: true
+- name: Unrepresentable scalars are rejected without replacement
+  scm: |
+    (single_byte_encode "漢" "cp1252")
+  expect:
+    error: true
+- name: Invalid encoded prefix bounds are rejected
+  scm: |
+    (single_byte_encode "A" "cp1252" -2)
+  expect:
+    error: true
+cleanup: []

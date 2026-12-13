@@ -874,6 +874,7 @@ func utf16Prefix(text string, limit int64) string {
 func init_strings() {
 	initUTF8Prefix()
 	initNumericFormatting()
+	initTextEncoding()
 	initTextSearch()
 	init_uuid()
 	// Encode one scalar value independently of any frontend character type or
