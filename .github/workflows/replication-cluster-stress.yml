@@ -85,6 +85,16 @@ jobs:
             ${{ runner.temp }}/replication-stress
             ${{ runner.temp }}/replication-stress-race
 
+
+      - name: Upload native server generation logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: replication-native-generation-logs
+          path: |
+            ${{ runner.temp }}/replication-stress/*/*/memcp-generation-*.log
+            ${{ runner.temp }}/replication-stress-race/*/*/memcp-generation-*.log
+
   cluster-stress:
     name: Cluster Stress test
     needs: changes
