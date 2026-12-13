@@ -26,3 +26,15 @@ test_cases:
     - 4
     - 8
     - 12
+- name: Typed cachemap factories retain complete captured values through numbered
+    specialization
+  scm: (list (numbered_once_scoped_invoke 8) (numbered_once_scoped_invoke 13) (numbered_once_scoped_invoke
+    8))
+  expect:
+    result:
+    - - 8
+      - 9
+    - - 13
+      - 14
+    - - 8
+      - 9

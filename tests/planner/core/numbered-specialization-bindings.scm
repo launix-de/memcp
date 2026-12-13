@@ -22,3 +22,11 @@
 				(if (and safe (> (count cuts) 0)) axis nil)))))))
 (define slot_fixture_invoke (lambda (dependencies driver first second)
   (slot_fixture dependencies driver (list first second))))
+
+/* newcachemap returns a value with registered callable metadata. */
+(define numbered_once_scoped_consumer (lambda (cache captured)
+  (begin
+    (define helper (lambda () (list captured (+ captured 1))))
+    (cache "key" nil (lambda () (helper))))))
+(define numbered_once_scoped_invoke (lambda (captured)
+  (numbered_once_scoped_consumer (newcachemap) captured)))

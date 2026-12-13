@@ -231,3 +231,102 @@ func TestProcSpecializationDoesNotInventCrossScopeLinearOwnership(t *testing.T) 
 		})
 	}
 }
+
+func TestNumberedOnceLeafSinkingRetainsCapturedCoordinates(t *testing.T) {
+	env := newOptimizerTestEnv()
+	calls := 0
+	kind := RegisterCallableType(&TypeDescriptor{Kind: "func", Params: []*TypeDescriptor{
+		{Kind: "any"}, {Kind: "func", CallsOnce: true, Params: []*TypeDescriptor{}, Return: &TypeDescriptor{Kind: "any"}},
+	}, Return: &TypeDescriptor{Kind: "any"}})
+	env.Vars[Symbol("numbered_once_cache")] = NewTypedFunc(func(args ...Scmer) Scmer { calls++; return Apply(args[1]) }, kind)
+	EvalAll(t.Name(), `(define numbered_once_consumer (lambda (cache captured)
+		(begin (define helper (lambda () (list captured (+ captured 1))))
+			(cache "key" (lambda () (helper))))))`, env)
+	for i, source := range []string{`(numbered_once_consumer numbered_once_cache 8)`, `(numbered_once_consumer numbered_once_cache 13)`} {
+		code := Optimize(Read(t.Name(), source, true), env, nil)
+		call, ok := scmerSlice(code)
+		if !ok || len(call) == 0 || !call[0].IsProc() {
+			t.Fatal("typed once callback lost its actual safe specialization")
+		}
+		want := NewSlice([]Scmer{NewInt(8), NewInt(9)})
+		if i == 1 {
+			want = NewSlice([]Scmer{NewInt(13), NewInt(14)})
+		}
+		if got := Eval(code, env); !Equal(got, want) {
+			t.Fatalf("sunk numbered closure captured another frame: got=%s want=%s", String(got), String(want))
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("callback executed during compilation or was skipped: %d", calls)
+	}
+}
+
+func TestNumberedLeafSinkingKeepsRepeatedAndSharedIdentity(t *testing.T) {
+	for _, repeated := range []bool{false, true} {
+		t.Run(map[bool]string{false: "later-shared-read", true: "repeated-capture"}[repeated], func(t *testing.T) {
+			env := newOptimizerTestEnv()
+			calls := 0
+			kind := RegisterCallableType(&TypeDescriptor{Kind: "func", Params: []*TypeDescriptor{
+				{Kind: "any"}, {Kind: "func", CallsOnce: !repeated, Params: []*TypeDescriptor{}, Return: &TypeDescriptor{Kind: "any"}},
+			}, Return: &TypeDescriptor{Kind: "any"}})
+			env.Vars[Symbol("numbered_identity_cache")] = NewTypedFunc(func(args ...Scmer) Scmer {
+				calls++
+				first := Apply(args[1])
+				if repeated {
+					return NewSlice([]Scmer{first, Apply(args[1])})
+				}
+				return first
+			}, kind)
+			body := `(list (cache "key" (lambda () helper)) helper)`
+			if repeated {
+				body = `(cache "key" (lambda () helper))`
+			}
+			EvalAll(t.Name(), `(define numbered_identity_consumer (lambda (cache captured)
+				(begin (define helper (lambda () captured)) `+body+`)))`, env)
+			var retained Scmer
+			for i, source := range []string{`(numbered_identity_consumer numbered_identity_cache 8)`, `(numbered_identity_consumer numbered_identity_cache 13)`} {
+				got := Eval(Optimize(Read(t.Name(), source, true), env, nil), env)
+				pair, ok := scmerSlice(got)
+				if !ok || len(pair) != 2 || !pair[0].IsProc() || pair[0] != pair[1] {
+					t.Fatalf("shared or repeated callback recreated the captured closure: %s", String(got))
+				}
+				want := NewInt(8)
+				if i == 1 {
+					want = NewInt(13)
+				}
+				for _, procedure := range pair {
+					if value := Apply(procedure); !Equal(value, want) {
+						t.Fatalf("retained frame changed: %s", String(value))
+					}
+				}
+				if i == 0 {
+					retained = pair[0]
+				} else if pair[0] == retained {
+					t.Fatal("independent calls shared a closure instance")
+				}
+			}
+			if calls != 2 || !Equal(Apply(retained), NewInt(8)) {
+				t.Fatal("later invocation changed a retained closure or callback count")
+			}
+		})
+	}
+}
+
+func TestRemovedBeginRebasesExecutableOuterOperand(t *testing.T) {
+	inner := numberedTestForm("lambda", NewSlice(nil), numberedTestForm("outer", NewInt(2), NewNthLocalVar(0)))
+	callback := numberedTestForm("lambda", NewSlice(nil), numberedTestForm("outer", NewInt(1), inner))
+	original := numberedTestForm("lambda", NewSlice([]Scmer{NewSymbol("captured")}), numberedTestForm("begin", callback), NewInt(1))
+	rebased := numberedTestForm("lambda", NewSlice([]Scmer{NewSymbol("captured")}), rebaseOuterReferencesAfterScopeRemoval(callback, 0), NewInt(1))
+	for _, code := range []Scmer{original, rebased} {
+		producer := Eval(code, &Globalenv)
+		first := Apply(Apply(producer, NewInt(8)))
+		second := Apply(Apply(producer, NewInt(13)))
+		if !Equal(Apply(first), NewInt(8)) || !Equal(Apply(second), NewInt(13)) || !Equal(Apply(first), NewInt(8)) {
+			t.Fatal("an executable outer operand retained a removed lexical scope")
+		}
+	}
+	quoted := numberedTestForm("quote", callback)
+	if rebaseOuterReferencesAfterScopeRemoval(quoted, 0) != quoted {
+		t.Fatal("quoted outer payload was rewritten as executable code")
+	}
+}
