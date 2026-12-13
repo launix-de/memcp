@@ -107,16 +107,17 @@ func scanDirectionExpression(direction func(...scm.Scmer) scm.Scmer) (scm.Scmer,
 	return scm.NewNil(), fmt.Errorf("ordered comparison has no portable constructor")
 }
 
-func freezeScanDirection(direction func(...scm.Scmer) scm.Scmer, bindings *scm.SerializationContext) ([]byte, error) {
-	expression, err := scanDirectionExpression(direction)
-	if err != nil {
-		return nil, err
-	}
-	// Relations are native values with an existing reconstruction expression.
-	// Inventing a fresh lambda per shard hides their shared identity and forces
-	// needless code declarations/compilation in the peer cache.
+// Both ordered scans and native raw-column recipes require receiving-process
+// code. Ordinary output callbacks retain their existing owner-bound transport.
+func freezeScanDirection(direction func(...scm.Scmer) scm.Scmer, bindings *scm.SerializationContext) (encoded []byte, err error) {
+	defer func() {
+		if failure := recover(); failure != nil {
+			encoded = nil
+			err = fmt.Errorf("ordered comparison: %v", failure)
+		}
+	}()
 	var source bytes.Buffer
-	scm.Serialize(&source, expression, &scm.Globalenv, bindings)
+	scm.Serialize(&source, scm.NewFunc(direction), &scm.Globalenv, bindings.LocalComputation())
 	return source.Bytes(), nil
 }
 

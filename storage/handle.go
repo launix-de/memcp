@@ -162,8 +162,8 @@ func (handle *remoteHandle) send(value scm.Scmer, final bool) {
 	}
 	var offers []scm.ClusterReference
 	var bindings *scm.SerializationContext
-	bindings = (&scm.SerializationContext{Invocation: handle.owner}).WithExport(func(object scm.ClusterObject, view scm.Scmer) (scm.ClusterReference, error) {
-		ref, err := handle.service.exportObject(peer, object, view, bindings)
+	bindings = (&scm.SerializationContext{Invocation: handle.owner}).WithExport(func(envelope *scm.SerializationContext, object scm.ClusterObject, view scm.Scmer) (scm.ClusterReference, error) {
+		ref, err := handle.service.exportObject(peer, object, view, envelope)
 		if err == nil {
 			offers = append(offers, ref)
 		}

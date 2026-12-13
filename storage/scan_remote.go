@@ -247,8 +247,8 @@ func (database *database) executeScanTask(ctx context.Context, s *scanRPCSession
 		result := value.(scanResult)
 		var offered []scm.ClusterReference
 		var bindings *scm.SerializationContext
-		bindings = (&scm.SerializationContext{}).WithExport(func(object scm.ClusterObject, view scm.Scmer) (scm.ClusterReference, error) {
-			ref, err := s.service.exportObject(s.peer, object, view, bindings)
+		bindings = (&scm.SerializationContext{}).WithExport(func(envelope *scm.SerializationContext, object scm.ClusterObject, view scm.Scmer) (scm.ClusterReference, error) {
+			ref, err := s.service.exportObject(s.peer, object, view, envelope)
 			if err == nil {
 				offered = append(offered, ref)
 			}
@@ -517,8 +517,8 @@ func (origin *peerScanExecutor) ExecuteShardScan(resource mosiResource, invocati
 			executor.peer.scanService.cancelObjectOffers(executor.peer, offers)
 		}
 	}()
-	bindings = bindings.WithExport(func(object scm.ClusterObject, view scm.Scmer) (scm.ClusterReference, error) {
-		ref, err := executor.peer.scanService.exportObject(executor.peer, object, view, bindings)
+	bindings = bindings.WithExport(func(envelope *scm.SerializationContext, object scm.ClusterObject, view scm.Scmer) (scm.ClusterReference, error) {
+		ref, err := executor.peer.scanService.exportObject(executor.peer, object, view, envelope)
 		if err == nil {
 			offers = append(offers, ref)
 		}

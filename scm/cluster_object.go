@@ -57,6 +57,15 @@ type ClusterReference struct {
 // cache state; the registry never chooses a value's reconstruction/cache policy.
 type ClusterLifetime interface{ LocalState(func() any) any }
 
+// ClusterCallableObject owns the reconstruction contract of a callable,
+// regardless of its source Scmer wrapper. LocalCallableRecipe promises native
+// receiving-process code; false retains owner-bound callback/session semantics.
+// This is an execution capability, not SQL syntax or type inference.
+type ClusterCallableObject interface {
+	ClusterObject
+	LocalCallableRecipe() bool
+}
+
 type ClusterHandle struct {
 	Lifetime  ClusterLifetime
 	Reference ClusterReference
@@ -94,7 +103,7 @@ func RegisterClusterValueExtractor(tag uint8, extract func(Scmer) ClusterObject)
 	clusterValueExtractors.Store(tag, extract)
 }
 
-func NewClusterFunc(call func(...Scmer) Scmer, object ClusterObject, kind CallableTypeID) Scmer {
+func NewClusterFunc(call func(...Scmer) Scmer, object ClusterCallableObject, kind CallableTypeID) Scmer {
 	clusterCallableTypes.Store(kind, true)
 	cell := &clusterCallable{call, object}
 	return Scmer{(*byte)(unsafe.Pointer(cell)), makeAux(tagFunc, uint64(kind))}
@@ -120,16 +129,19 @@ func ClusterObjectOf(value Scmer) (ClusterObject, bool) {
 // callback captures, for every object type alike. Objects produce their own
 // immutable view once; each target peer gets a distinct registered handle.
 type SerializationContext struct {
-	Peer          *SerializationPeer
-	publication   *serializationPublication
-	ExportHandle  func(Handle) (Scmer, error)
-	Invocation    Scmer // native owner of invocation-scoped exported callbacks
-	Export        func(ClusterObject, Scmer) (ClusterReference, error)
-	root          *SerializationContext
-	mu            sync.Mutex
-	views         map[ClusterObject]*clusterViewCapture
-	demands       map[ClusterObject]map[Scmer]struct{}
-	valueSnapshot *serializationValueSnapshot
+	Peer         *SerializationPeer
+	publication  *serializationPublication
+	ExportHandle func(Handle) (Scmer, error)
+	Invocation   Scmer // native owner of invocation-scoped exported callbacks
+	// Export must encode nested views with the actual envelope supplied here;
+	// a captured parent may have a different native admission role.
+	Export           func(*SerializationContext, ClusterObject, Scmer) (ClusterReference, error)
+	root             *SerializationContext
+	localComputation bool // this envelope requires receiving-process callables
+	mu               sync.Mutex
+	views            map[ClusterObject]*clusterViewCapture
+	demands          map[ClusterObject]map[Scmer]struct{}
+	valueSnapshot    *serializationValueSnapshot
 }
 
 type clusterViewCapture struct {
@@ -143,6 +155,7 @@ func (bindings *SerializationContext) Reference(object ClusterObject) (ClusterRe
 		return ClusterReference{}, fmt.Errorf("cluster object %s requires an export context", object.ClusterObjectType())
 	}
 	export := bindings.Export
+	envelope := bindings
 	if bindings.root != nil {
 		bindings = bindings.root
 	}
@@ -188,7 +201,7 @@ func (bindings *SerializationContext) Reference(object ClusterObject) (ClusterRe
 			return ClusterReference{}, err
 		}
 	}
-	return export(object, view)
+	return export(envelope, object, view)
 }
 
 // ReferenceExpression is the common reference representation, chosen explicitly
@@ -225,13 +238,29 @@ type ClusterReadProjection interface {
 	ProjectClusterView(Scmer, []Scmer) (Scmer, error)
 }
 
-func (bindings *SerializationContext) WithExport(export func(ClusterObject, Scmer) (ClusterReference, error)) *SerializationContext {
+func (bindings *SerializationContext) WithExport(export func(*SerializationContext, ClusterObject, Scmer) (ClusterReference, error)) *SerializationContext {
 	handles := bindings.ExportHandle
 	peer, publication := bindings.Peer, bindings.publication
+	localComputation := bindings.localComputation
 	if bindings.root != nil {
 		bindings = bindings.root
 	}
-	return &SerializationContext{Peer: peer, publication: publication, Export: export, ExportHandle: handles, root: bindings}
+	return &SerializationContext{Peer: peer, publication: publication, Export: export, ExportHandle: handles, root: bindings, localComputation: localComputation}
+}
+
+// LocalComputation gives a native read-input recipe the existing serialization
+// owner and lifetime, while requiring its executable captures to reconstruct
+// locally. It does not change ordinary callback transport. Such envelopes are
+// subject to the same callable admission when rebuilding captures. Existing
+// peer entries contain capture-free code; each actual context value is still
+// serialized under this role, using the existing one-evaluation snapshot.
+func (bindings *SerializationContext) LocalComputation() *SerializationContext {
+	if bindings == nil {
+		bindings = new(SerializationContext)
+	}
+	result := bindings.WithExport(bindings.Export)
+	result.localComputation = true
+	return result
 }
 
 // Collect demands before Serialize exports the first object. Runtime lists and

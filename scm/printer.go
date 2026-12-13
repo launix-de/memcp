@@ -369,6 +369,15 @@ func serializeEx(b *schemeTextWriter, v Scmer, en *Env, glob *Env, p *Proc) {
 	// Network reconstruction markers must never change local plan identities.
 	if (b.objects != nil && (v.GetTag() == tagFunc || v.GetTag() >= 100)) || v.GetTag() == tagAny {
 		if object, ok := ClusterObjectOf(v); ok {
+			if b.objects != nil && b.objects.localComputation {
+				if callable, ok := object.(ClusterCallableObject); ok {
+					if !callable.LocalCallableRecipe() {
+						panic("native computation requires a local callable recipe")
+					}
+				} else if v.IsNativeFunc() {
+					panic("native computation requires a local callable recipe")
+				}
+			}
 			expression, exists := b.references[object]
 			if !exists {
 				var err error
@@ -772,6 +781,9 @@ func serializeNativeFunc(b *schemeTextWriter, fn any, en *Env) {
 		}
 	}
 	if b.objects != nil {
+		if b.objects.localComputation {
+			panic("native computation requires a local callable recipe")
+		}
 		call, ok := fn.(func(...Scmer) Scmer)
 		if !ok {
 			panic("native callable has no serialization contract")

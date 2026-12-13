@@ -8,6 +8,7 @@ import "fmt"
 import "context"
 import "sync/atomic"
 
+func (*session) LocalCallableRecipe() bool { return false }
 func (*session) ClusterObjectType() string { return "session" }
 func (s *session) executeClusterRequest(ctx context.Context, request ClusterRequest) (any, error) {
 	if err := ctx.Err(); err != nil {
@@ -122,6 +123,7 @@ func (s *clusterSession) publishValue(key string, value Scmer) {
 		}
 	}
 }
+func (*clusterSession) LocalCallableRecipe() bool   { return false }
 func (s *clusterSession) ClusterObjectType() string { return s.handle.Reference.Type }
 func (s *clusterSession) executeClusterRequest(ctx context.Context, r ClusterRequest) (any, error) {
 	if r.Method == "view" {

@@ -63,6 +63,7 @@ func NewClusterCallback(ctx context.Context, call func(...Scmer) Scmer, batchRes
 	return NewClusterFunc(call, callback, clusterCallbackType)
 }
 
+func (*clusterCallback) LocalCallableRecipe() bool { return false }
 func (*clusterCallback) ClusterObjectType() string { return "callback" }
 func (callback *clusterCallback) Serialize(ctx *SerializationContext) (Scmer, error) {
 	if callback.endpoint != nil {
