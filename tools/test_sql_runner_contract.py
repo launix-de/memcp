@@ -28,6 +28,8 @@ import concurrent.futures
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import itertools
 import requests
+import re
+import shlex
 import signal
 import subprocess
 import socket
@@ -3594,6 +3596,138 @@ class StepResponseContractTest(unittest.TestCase):
             }]}, "memcp-tests"))
         worker.join.assert_called_once_with(timeout=60)
 
+
+
+class HookSuiteArtifactContractTest(unittest.TestCase):
+    def setUp(self):
+        self.hook = (Path(__file__).resolve().parents[1] / "git-pre-commit").read_text()
+
+    def function(self, name):
+        match = re.search(r"^([ \t]*)" + re.escape(name) + r"\(\) \{\n", self.hook, re.M)
+        self.assertIsNotNone(match, name)
+        end = self.hook.index("\n" + match[1] + "}\n", match.end()) + len(match[1]) + 3
+        return self.hook[match.start():end]
+
+    def optional_artifact_setup(self):
+        marker = "declare -A suite_artifact_paths=()"
+        if marker not in self.hook:
+            return ""
+        start = self.hook.index(marker)
+        return self.hook[start:self.hook.index('lockfile="/tmp/memcp-print.lock"', start)]
+
+    def collection(self):
+        marker = "print_scm_coverage_report\nstop_supervisor\n\n"
+        start = self.hook.index(marker) + len(marker)
+        return self.hook[start:self.hook.index("# Generate coverage report", start)]
+
+    def fail_fast_loop(self):
+        marker = 'if [ "$fail_fast_mode" -eq 1 ]; then\n  for idx in'
+        start = self.hook.index(marker)
+        return self.hook[start:self.hook.index("\nelse\n  run_phase() {", start)] + "\nfi\n"
+
+    def run_owner(self, directory, *, fail_fast, fail_delay, pass_delay):
+        failed = "tests/planner/core/shared-name.yaml"
+        skipped = "tests/performance/shared-name.yaml"
+        setup = "\n".join((
+            "tmpdir=" + shlex.quote(str(directory)),
+            "test_files_arr=(" + shlex.quote(failed) + " " + shlex.quote(skipped) + ")",
+            "fail_suite=" + shlex.quote(failed),
+            "pass_suite=" + shlex.quote(skipped),
+            "fail_delay=" + shlex.quote(str(fail_delay)),
+            "pass_delay=" + shlex.quote(str(pass_delay)),
+            "fail_fast_mode=" + ("1" if fail_fast else "0"),
+            "active_pids=(); max_jobs=2; test_port=1; supervisor_pid=1",
+            'supervisor_generation_file="$tmpdir/generation"; lockfile="$tmpdir/print.lock"',
+            'all_passed=true; failed_files=""',
+            self.optional_artifact_setup(),
+            'wait_for_sql_ready() { return 0; }',
+            r'''python3() {
+  case "$3" in
+    "$fail_suite")
+      sleep "$fail_delay"
+      printf 'distinct failing worker: %s\n' "$3"
+      return 7
+      ;;
+    "$pass_suite")
+      sleep "$pass_delay"
+      printf 'distinct skipped performance worker: %s; 0/0 tests\n' "$3"
+      return 0
+      ;;
+    *) return 99 ;;
+  esac
+}''',
+            self.function("run_one"),
+            self.function("run_phase"),
+        ))
+        if fail_fast:
+            schedule = self.fail_fast_loop()
+        else:
+            schedule = 'parallel_tests=("${test_files_arr[@]}"); sequential_tests=()\nrun_phase parallel_tests sequential_tests\n'
+        result = subprocess.run(
+            ["bash", "-c", setup + "\n" + schedule + self.collection()
+             + '\nprintf "FINAL:%s:%s\\n" "$all_passed" "$failed_files"\n'],
+            capture_output=True, text=True, timeout=5,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        starts = dict(
+            (suite, Path(output)) for suite, output in re.findall(
+                r"^▶ START suite: (.+) \(output: (.+)\)$", result.stdout, re.M,
+            )
+        )
+        files = {
+            str(path): path.read_text()
+            for path in directory.iterdir()
+            if path.suffix in (".out", ".status")
+        }
+        finals = re.findall(r"^FINAL:.*$", result.stdout, re.M)
+        observed = {
+            "starts": {suite: str(path) for suite, path in starts.items()},
+            "files": files, "finals": finals, "stdout": result.stdout,
+        }
+        return failed, skipped, starts, observed
+
+    def test_same_basename_parallel_workers_keep_outcomes_in_both_completion_orders(self):
+        for fail_delay, pass_delay in ((0.08, 0), (0, 0.08)):
+            with self.subTest(fail_delay=fail_delay), tempfile.TemporaryDirectory() as name:
+                directory = Path(name)
+                failed, skipped, starts, observed = self.run_owner(
+                    directory, fail_fast=False,
+                    fail_delay=fail_delay, pass_delay=pass_delay,
+                )
+                self.assertEqual(set(starts), {failed, skipped}, observed)
+                self.assertEqual(observed["finals"], ["FINAL:false: " + failed], observed)
+                self.assertIn("===== " + failed + " =====", observed["stdout"])
+                self.assertNotIn("===== " + skipped + " =====", observed["stdout"])
+                self.assertNotEqual(starts[failed], starts[skipped], observed)
+                self.assertEqual(starts[failed].with_suffix(".status").read_text().strip(),
+                                 "FAIL", observed)
+                self.assertEqual(starts[skipped].with_suffix(".status").read_text().strip(),
+                                 "OK", observed)
+                self.assertIn("distinct failing worker: " + failed,
+                              starts[failed].read_text(), observed)
+                self.assertIn("distinct skipped performance worker: " + skipped,
+                              starts[skipped].read_text(), observed)
+
+    def test_fail_fast_skip_does_not_replace_same_basename_failure(self):
+        with tempfile.TemporaryDirectory() as name:
+            directory = Path(name)
+            failed, skipped, starts, observed = self.run_owner(
+                directory, fail_fast=True, fail_delay=0, pass_delay=0,
+            )
+            self.assertEqual(set(starts), {failed}, observed)
+            self.assertIn("===== " + failed + " =====", observed["stdout"])
+            self.assertNotIn("===== " + skipped + " =====", observed["stdout"])
+            self.assertEqual(observed["finals"], ["FINAL:false: " + failed], observed)
+            failed_status = starts[failed].with_suffix(".status")
+            self.assertEqual(failed_status.read_text().strip(), "FAIL", observed)
+            self.assertIn("distinct failing worker: " + failed,
+                          starts[failed].read_text(), observed)
+            other_statuses = [
+                path for path in directory.glob("*.status") if path != failed_status
+            ]
+            self.assertEqual(len(other_statuses), 1, observed)
+            self.assertEqual(other_statuses[0].read_text().strip(), "SKIP", observed)
+            self.assertFalse(other_statuses[0].with_suffix(".out").exists(), observed)
 
 
 if __name__ == "__main__":
