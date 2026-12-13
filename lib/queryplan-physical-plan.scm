@@ -8028,12 +8028,20 @@ until the caller has selected this physical alternative. */
 			(> inner_acceptance 0))
 			(/ (+ offset limit) inner_acceptance)
 			(if (number? inner_acceptance) (car source_rows) nil)))
+		(define joined_rows (qassoc_get facts (quote join_estimated_rows) nil))
+		/* Even an unfiltered inner input can match very few driver keys.
+		Each accepted driver row contributes at least one joined tuple. Cap
+		the estimated matching population by the join estimate without
+		applying the inner filters a second time. */
 		(define driver_rows (if (and ordered_window (not (empty_list? filtered_rows)))
-			(planner_ordered_driver_rows_visited (car source_rows) (car filtered_rows)
-				accepted_driver_target) nil))
+			(max (planner_ordered_driver_rows_visited (car source_rows) (car filtered_rows)
+					accepted_driver_target)
+				(if (number? joined_rows)
+					(planner_ordered_driver_rows_visited (car source_rows) joined_rows
+						(+ offset limit))
+					0)) nil))
 		(define inner_rows (if (and ordered_window (not (empty_list? source_rows)))
 			(reduce (cdr source_rows) + 0) nil))
-		(define joined_rows (qassoc_get facts (quote join_estimated_rows) nil))
 		(define scan_invocations (physical_join_tree_scan_invocations plan all_sources 1))
 		(define probe_rows (if (number? scan_invocations)
 			(max 0 (- scan_invocations 1)) nil))
