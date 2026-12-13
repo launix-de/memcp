@@ -463,7 +463,7 @@ func exprMayHaveSideEffects(expr Scmer, env *Env, scope *optimizerMetainfo) bool
 	}
 	if declaration != nil && declaration.Name == "lambda" {
 		if params, body, valid := optimizerLambdaParts(expr); valid {
-			return exprMayHaveSideEffects(body, env, optimizerLexicalScope(body, scope, params))
+			return exprMayHaveSideEffects(body, env, optimizerLexicalScope(body, env, scope, params))
 		}
 	}
 	// Result-only Proc metadata is not a purity declaration. Only a native
@@ -1175,7 +1175,7 @@ func optimizerAppendNeutralKeyInit(neutral Scmer, env *Env, scope *optimizerMeta
 	if !ok || len(params) != 2 {
 		return NewNil(), NewNil(), false
 	}
-	local := optimizerLexicalScope(body, scope, params)
+	local := optimizerLexicalScope(body, env, scope, params)
 	body, ok = optimizerInlineReducerLocals(body, params, env, local)
 	if !ok {
 		return NewNil(), NewNil(), false
@@ -1227,7 +1227,7 @@ func optimizeAssocReducerFold(input, reducer, neutral Scmer, env *Env, scope *op
 	if !ok || len(params) != 2 {
 		return NewNil(), nil, false
 	}
-	local := optimizerLexicalScope(body, scope, params)
+	local := optimizerLexicalScope(body, env, scope, params)
 	body, ok = optimizerInlineReducerLocals(body, params, env, local)
 	if !ok {
 		return NewNil(), nil, false
@@ -1351,7 +1351,7 @@ func optimizeIndexedAssocFold(mapper, reducer, neutral Scmer, env *Env, scope *o
 	if !ok {
 		return NewNil(), NewNil(), false
 	}
-	mapperScope := optimizerLexicalScope(mapperBody, scope, mapperParams)
+	mapperScope := optimizerLexicalScope(mapperBody, env, scope, mapperParams)
 	pair, ok := listConstructorElements(mapperItems, env, mapperScope)
 	if !ok && len(mapperItems) == 2 && scmerIsSymbol(mapperItems[0], "quote") {
 		pair, ok = scmerSlice(mapperItems[1])

@@ -53,6 +53,12 @@ func TestCallbackReturnFlowUsesAllConsumerBindings(t *testing.T) {
 		parameter      int
 		noEscape       bool
 	}{
+		{"local-quote", `(lambda (quote value) (quote value))`, 1, false},
+		{"local-lambda", `(lambda (lambda value) (lambda value))`, 1, false},
+		{"local-if", `(lambda (if value) (if value 1 2))`, 1, false},
+		{"local-begin", `(lambda (begin value) (begin value 1))`, 1, false},
+		{"locally-called-quote-binds-count", `(lambda (quote value retainer) (begin (quote (define count retainer)) (count value)))`, 1, false},
+		{"locally-called-parser-binds-count", `(lambda (parser value retainer) (begin (parser (define count retainer)) (count value)))`, 1, false},
 		{"runtime-retainer", `(lambda (count value) (count value))`, 1, false},
 		{"global-count", `(lambda (value) (count value))`, 0, true},
 		{"defined-retainer", `(lambda (retainer value) (begin (define count retainer) (count value)))`, 1, false},
@@ -78,6 +84,26 @@ func TestCallbackReturnFlowUsesAllConsumerBindings(t *testing.T) {
 		NewSlice([]Scmer{Globalenv.Vars[Symbol("count")], NewSymbol("value")})})
 	if flow := CallbackReturnFlow(producer, consumer, 1); flow == nil || !flow.NoEscape {
 		t.Fatalf("literal native count lost its actual contract: %+v", flow)
+	}
+}
+
+func TestNativeQuoteRemainsDataUnderLocalShadow(t *testing.T) {
+	producer := Read(t.Name(), `(lambda () (list 1 2))`, true)
+	consumer := NewSlice([]Scmer{compilerSpecialForm("lambda"),
+		NewSlice([]Scmer{NewSymbol("quote"), NewSymbol("value")}),
+		NewSlice([]Scmer{compilerSpecialForm("quote"), NewSymbol("value")})})
+	if flow := CallbackReturnFlow(producer, consumer, 1); flow == nil || !flow.NoEscape {
+		t.Fatalf("native quote evaluated its operand under a local shadow: %+v", flow)
+	}
+}
+
+func TestClosedQuoteCountsNumberedOperands(t *testing.T) {
+	local := &Env{Vars: Vars{"quote": NewFunc(func(args ...Scmer) Scmer { return args[0] })}, Outer: &Globalenv}
+	body := NewSlice([]Scmer{NewSymbol("quote"), NewNthLocalVar(0)})
+	scope := optimizerLexicalScope(body, local, nil, nil)
+	uses, captured, consumed := procParameterOwnershipUses(body, 1, local, scope)
+	if uses[0] != 1 || captured[0] || consumed[0] {
+		t.Fatalf("runtime argument was mistaken for quoted data: %v %v %v", uses, captured, consumed)
 	}
 }
 
@@ -193,7 +219,7 @@ func TestProcOwnershipUsesItsActualCallableBinding(t *testing.T) {
 		{"named-runtime-append", &Globalenv, []Scmer{NewSymbol("append")}, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			scope := optimizerLexicalScope(body, nil, test.params)
+			scope := optimizerLexicalScope(body, test.env, nil, test.params)
 			uses, captured, consumed := procParameterOwnershipUses(body, 1, test.env, scope)
 			if uses[0] != 1 || captured[0] || consumed[0] != test.consumes {
 				t.Fatalf("ownership contract came from a different callable: uses=%v captured=%v consumed=%v", uses, captured, consumed)
@@ -225,7 +251,7 @@ func TestListShapeMetadataUsesActualConstructorBindings(t *testing.T) {
 	}
 	typed := newOptimizerMetainfo()
 	typed.variableTypes[Symbol("list")] = &TypeDescriptor{Kind: "func", Length: UnknownLength}
-	if optimizerEmptyListLiteral(emptyCall, &Globalenv, optimizerLexicalScope(NewNil(), &typed, nil)) {
+	if optimizerEmptyListLiteral(emptyCall, &Globalenv, optimizerLexicalScope(NewNil(), &Globalenv, &typed, nil)) {
 		t.Fatal("a known typed lexical binding was lost while entering a nested descriptor walk")
 	}
 	reducer := Read(t.Name(), `(lambda (acc pair) (set_assoc acc (car pair) (cadr pair)))`, true)

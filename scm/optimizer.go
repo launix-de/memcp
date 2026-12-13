@@ -357,12 +357,13 @@ func trackedValuePath(expr Scmer, symbol Symbol, scope *optimizerMetainfo) (stri
 	return base + "/" + child, true
 }
 
-func callParameterDescriptor(call []Scmer, argIndex int, scope *optimizerMetainfo) *TypeDescriptor {
-	decl := optimizerCallDeclaration(call[0], &Globalenv, scope)
-	if decl == nil || decl.Type == nil || len(decl.Type.Params) == 0 {
-		return nil
+// A syntax value controls evaluation only when the selected binding owns
+// that declaration. A parameter named quote, for example, evaluates its inputs.
+func optimizerSyntaxRole(decl *Declaration) string {
+	if decl != nil && decl.IsSpecialForm {
+		return decl.Name
 	}
-	return decl.Type.Parameter(argIndex, len(call)-1)
+	return ""
 }
 
 // optimizerLexicalScope carries known lexical binders into the existing raw
@@ -371,7 +372,7 @@ func callParameterDescriptor(call []Scmer, argIndex int, scope *optimizerMetainf
 // definition-owning frame, just like Eval's Nodefine match environment.
 // Conditional definitions in this frame are conservatively local before any
 // native declaration contract is borrowed.
-func optimizerLexicalScope(body Scmer, parent *optimizerMetainfo, params []Scmer) *optimizerMetainfo {
+func optimizerLexicalScope(body Scmer, env *Env, parent *optimizerMetainfo, params []Scmer) *optimizerMetainfo {
 	scope := &optimizerMetainfo{variableReplacement: make(map[Symbol]optimizerReplacement)}
 	if parent != nil {
 		for symbol, replacement := range parent.variableReplacement {
@@ -401,30 +402,28 @@ func optimizerLexicalScope(body Scmer, parent *optimizerMetainfo, params []Scmer
 		if !call || len(items) == 0 {
 			return
 		}
-		if head, named := scmerSymbol(items[0]); named {
-			switch head {
-			case "quote", "lambda", "parser":
+		switch optimizerSyntaxRole(optimizerCallDeclaration(items[0], env, scope)) {
+		case "quote", "lambda", "parser":
+			return
+		case "match", "match_mut":
+			if len(items) > 1 {
+				bind(items[1], false)
+			}
+			for i := 3; i < len(items); i += 2 {
+				bind(items[i], false)
+			}
+			if len(items)%2 == 1 {
+				bind(items[len(items)-1], false)
+			}
+			return
+		case "begin", "begin_mut":
+			if !root {
 				return
-			case "match", "match_mut":
-				if len(items) > 1 {
-					bind(items[1], false)
-				}
-				for i := 3; i < len(items); i += 2 {
-					bind(items[i], false)
-				}
-				if len(items)%2 == 1 {
-					bind(items[len(items)-1], false)
-				}
-				return
-			case "begin", "begin_mut":
-				if !root {
-					return
-				}
-			case "define", "set":
-				if len(items) == 3 {
-					if symbol, named := scmerSymbol(items[1]); named {
-						scope.variableReplacement[symbol] = optimizerReplacement{value: NewSymbol(string(symbol))}
-					}
+			}
+		case "define", "set":
+			if len(items) == 3 {
+				if symbol, named := scmerSymbol(items[1]); named {
+					scope.variableReplacement[symbol] = optimizerReplacement{value: NewSymbol(string(symbol))}
 				}
 			}
 		}
@@ -447,22 +446,27 @@ func analyzeTrackedEscapes(expr Scmer, symbol Symbol, resultEscapes bool, escape
 		expr = stripped
 	}
 	items, ok := scmerSlice(expr)
-	if !ok || len(items) == 0 || scmerIsSymbol(items[0], "quote") {
+	if !ok || len(items) == 0 {
 		return
 	}
-	if scmerIsSymbol(items[0], "begin") || scmerIsSymbol(items[0], "!begin") || scmerIsSymbol(items[0], "begin_mut") {
-		local := optimizerLexicalScope(expr, scope, nil)
+	decl := optimizerCallDeclaration(items[0], &Globalenv, scope)
+	role := optimizerSyntaxRole(decl)
+	if role == "quote" {
+		return
+	}
+	if role == "begin" || role == "!begin" || role == "begin_mut" {
+		local := optimizerLexicalScope(expr, &Globalenv, scope, nil)
 		for i := 1; i < len(items); i++ {
 			analyzeTrackedEscapes(items[i], symbol, resultEscapes && i == len(items)-1, escaped, local)
 		}
 		return
 	}
-	if scmerIsSymbol(items[0], "match") || scmerIsSymbol(items[0], "match_mut") {
+	if role == "match" || role == "match_mut" {
 		if len(items) > 1 {
 			analyzeTrackedEscapes(items[1], symbol, true, escaped, scope)
 		}
 		for i := 3; i < len(items); i += 2 {
-			local := optimizerLexicalScope(items[i], scope, nil)
+			local := optimizerLexicalScope(items[i], &Globalenv, scope, nil)
 			bound := make(map[Symbol]struct{})
 			procedurePatternBindings(items[i-1], bound)
 			for binding := range bound {
@@ -475,17 +479,20 @@ func analyzeTrackedEscapes(expr Scmer, symbol Symbol, resultEscapes bool, escape
 		}
 		return
 	}
-	if scmerIsSymbol(items[0], "if") {
+	if role == "if" {
 		for i := 1; i < len(items); i++ {
 			analyzeTrackedEscapes(items[i], symbol, resultEscapes && i >= 2, escaped, scope)
 		}
 		return
 	}
-	if scmerIsSymbol(items[0], "lambda") {
+	if role == "lambda" {
 		return
 	}
 	for i := 1; i < len(items); i++ {
-		param := callParameterDescriptor(items, i-1, scope)
+		var param *TypeDescriptor
+		if decl != nil && decl.Type != nil && len(decl.Type.Params) > 0 {
+			param = decl.Type.Parameter(i-1, len(items)-1)
+		}
 		argEscapes := param == nil || !param.NoEscape
 		analyzeTrackedEscapes(items[i], symbol, argEscapes, escaped, scope)
 	}
@@ -533,12 +540,12 @@ func CallbackReturnFlow(producer, consumer Scmer, consumerParam int) *TypeDescri
 	if !consumerOK || consumerParam < 0 || consumerParam >= len(params) {
 		escaped[""] = true
 	} else if symbol, ok := scmerSymbol(params[consumerParam]); ok {
-		scope := optimizerLexicalScope(consumerBody, nil, params)
+		scope := optimizerLexicalScope(consumerBody, &Globalenv, nil, params)
 		analyzeTrackedEscapes(consumerBody, symbol, true, escaped, scope)
 	} else {
 		escaped[""] = true
 	}
-	producerScope := optimizerLexicalScope(producerBody, nil, producerParams)
+	producerScope := optimizerLexicalScope(producerBody, &Globalenv, nil, producerParams)
 	return callbackValueFlow(producerBody, escaped, "", false, producerScope)
 }
 
@@ -1139,16 +1146,21 @@ func procParameterOwnershipUses(expr Scmer, paramCount int, env *Env, scope *opt
 			return
 		}
 		items, ok := scmerSlice(current)
-		if !ok || len(items) == 0 || scmerIsSymbol(items[0], "quote") {
+		if !ok || len(items) == 0 {
 			return
 		}
-		if lambdaDepth == 0 && (scmerIsSymbol(items[0], "begin") || scmerIsSymbol(items[0], "begin_mut") || scmerIsSymbol(items[0], "!begin")) {
-			scope = optimizerLexicalScope(current, scope, nil)
+		decl := optimizerCallDeclaration(items[0], env, scope)
+		role := optimizerSyntaxRole(decl)
+		if role == "quote" {
+			return
+		}
+		if lambdaDepth == 0 && (role == "begin" || role == "begin_mut" || role == "!begin") {
+			scope = optimizerLexicalScope(current, env, scope, nil)
 		}
 		if lambdaDepth == 0 && len(items) > 1 {
-			consumesFirst := scmerIsSymbol(items[0], "match") || scmerIsSymbol(items[0], "match_mut")
-			if declaration := optimizerCallDeclaration(items[0], env, scope); declaration != nil && declaration.Type != nil {
-				consumesFirst = consumesFirst || declaration.OptimizeFirstArgTransfer
+			consumesFirst := role == "match" || role == "match_mut"
+			if decl != nil && decl.Type != nil {
+				consumesFirst = consumesFirst || decl.OptimizeFirstArgTransfer
 			}
 			if consumesFirst {
 				mask := procOwnershipParameterMask(items[1], paramCount)
@@ -1159,19 +1171,19 @@ func procParameterOwnershipUses(expr Scmer, paramCount int, env *Env, scope *opt
 				}
 			}
 		}
-		if scmerIsSymbol(items[0], "lambda") {
+		if role == "lambda" {
 			if len(items) > 2 {
 				visit(items[2], lambdaDepth+1, false, false, u, cap, cons, scope)
 			}
 			return
 		}
-		if scmerIsSymbol(items[0], "outer") {
+		if role == "outer" {
 			for _, item := range items[1:] {
 				visit(item, lambdaDepth, true, false, u, cap, cons, scope)
 			}
 			return
 		}
-		if lambdaDepth == 0 && scmerIsSymbol(items[0], "if") && (len(items) == 3 || len(items) == 4) {
+		if lambdaDepth == 0 && role == "if" && (len(items) == 3 || len(items) == 4) {
 			visit(items[1], lambdaDepth, throughOuter, false, u, cap, cons, scope)
 			maxU := make([]int, paramCount)
 			for _, branch := range items[2:] {
@@ -1192,7 +1204,7 @@ func procParameterOwnershipUses(expr Scmer, paramCount int, env *Env, scope *opt
 			}
 			return
 		}
-		if lambdaDepth == 0 && scmerIsSymbol(items[0], "begin") && len(items) > 1 {
+		if lambdaDepth == 0 && role == "begin" && len(items) > 1 {
 			for _, item := range items[1 : len(items)-1] {
 				visit(item, lambdaDepth, throughOuter, false, u, cap, cons, scope)
 			}
@@ -1375,7 +1387,7 @@ func procSpecializationKeyForArguments(proc *Proc, argTypes []TypeInfo) (procSpe
 	}
 	mask := callableCandidates
 	if ownershipCandidates != 0 {
-		scope := optimizerLexicalScope(proc.Body, nil, params)
+		scope := optimizerLexicalScope(proc.Body, proc.En, nil, params)
 		uses, captured, consumed := procParameterOwnershipUses(proc.Body, len(params), proc.En, scope)
 		for i := range params {
 			if ownershipCandidates&(1<<uint(i)) == 0 {
@@ -3284,7 +3296,7 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 				}
 			}
 			if ome.pendingCallbackReturn != nil {
-				returnScope := optimizerLexicalScope(v[2], &ome2, nil)
+				returnScope := optimizerLexicalScope(v[2], env, &ome2, nil)
 				v[2] = rewriteNoEscapeListReturn(v[2], ome.pendingCallbackReturn, &slotIndex, env, returnScope)
 				ome.pendingCallbackReturn = nil
 			}
@@ -3333,7 +3345,7 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 			}
 		}
 		if ome.pendingCallbackReturn != nil {
-			returnScope := optimizerLexicalScope(v[2], &ome2, nil)
+			returnScope := optimizerLexicalScope(v[2], env, &ome2, nil)
 			v[2] = rewriteNoEscapeListReturn(v[2], ome.pendingCallbackReturn, &slotIndex, env, returnScope)
 			ome.pendingCallbackReturn = nil
 		}
