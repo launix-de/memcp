@@ -23,6 +23,7 @@ ORACLES="$GITHUB_WORKSPACE/upgrade-oracles"
 LOGS="$GITHUB_WORKSPACE/upgrade-logs"
 VALIDATOR="$GITHUB_WORKSPACE/candidate/tests/storage/persistence/upgrade-validate.sh"
 HELPERS="$GITHUB_WORKSPACE/candidate/tests/storage/persistence/upgrade-helpers.py"
+ACCOUNTS="$GITHUB_WORKSPACE/candidate/tests/storage/persistence/upgrade-account-incarnations.py"
 API_PORT=${UPGRADE_API_PORT:-14521}
 MYSQL_PORT=${UPGRADE_MYSQL_PORT:-14522}
 MEMCP_PID=
@@ -129,6 +130,8 @@ curl --max-time 30 -fsS "http://127.0.0.1:$API_PORT/scm" -u root:admin -d '
     (rebuild)
     true)
 '
+# OLD owns both historical accounts and their immutable declaration/row oracle.
+python3 "$ACCOUNTS" old-fill "$MYSQL_PORT" "$API_PORT" "$ORACLES"
 python3 "$HELPERS" record "$MYSQL_PORT" "$ORACLES/queries.json"
 python3 "$HELPERS" scalar-legacy-check "$MYSQL_PORT" "$API_PORT" "$ORACLES/scalar-storage.json"
 bash "$VALIDATOR" "$MYSQL_PORT" snapshot "$ORACLES/before.json"
@@ -136,6 +139,7 @@ stop_server
 
 # Distinguish old-writer/restart defects from candidate reader defects.
 start_server base base-restart
+python3 "$ACCOUNTS" old-check "$MYSQL_PORT" "$API_PORT" "$ORACLES"
 python3 "$HELPERS" scalar-legacy-check "$MYSQL_PORT" "$API_PORT" "$ORACLES/scalar-storage.json"
 python3 "$HELPERS" check "$MYSQL_PORT" "$ORACLES/queries.json"
 bash "$VALIDATOR" "$MYSQL_PORT" compare "$ORACLES/before.json"
@@ -144,6 +148,8 @@ stop_server
 # Read the predecessor's untouched persisted data before any candidate DML.
 # Compare only public results; cache names, versions and layouts are a black box.
 start_server candidate candidate-upgrade
+# Read-only account adoption proof follows real startup, before candidate DML.
+python3 "$ACCOUNTS" adopt-check "$MYSQL_PORT" "$API_PORT" "$ORACLES"
 python3 "$HELPERS" scalar-legacy-check "$MYSQL_PORT" "$API_PORT" "$ORACLES/scalar-storage.json"
 python3 "$HELPERS" check "$MYSQL_PORT" "$ORACLES/queries.json" --alias-variants
 bash "$VALIDATOR" "$MYSQL_PORT" compare "$ORACLES/before.json"
@@ -159,11 +165,15 @@ python3 "$HELPERS" mutate "$MYSQL_PORT" "$ORACLES/queries.json" --alias-variants
 bash "$VALIDATOR" "$MYSQL_PORT" mutate "$ORACLES/before.json" "$ORACLES/after-dml.json"
 python3 "$HELPERS" current-date-write "$MYSQL_PORT" "$API_PORT"
 python3 "$HELPERS" scalar-candidate-write "$MYSQL_PORT" "$API_PORT" "$ORACLES/scalar-storage.json"
+# All original OLD/public comparisons precede account-specific candidate DML.
+python3 "$ACCOUNTS" lifecycle "$MYSQL_PORT" "$API_PORT" "$ORACLES"
 stop_server
 
 # The post-DML oracle is derived from the old reference plus specified
 # mutations. Reopening must preserve that entire expected state.
 start_server candidate candidate-restart
+# Exact specified account identities survive the existing post-DML restart.
+python3 "$ACCOUNTS" reopen-check "$MYSQL_PORT" "$API_PORT" "$ORACLES"
 python3 "$HELPERS" scalar-candidate-check "$MYSQL_PORT" "$API_PORT" "$ORACLES/scalar-storage.json"
 python3 "$HELPERS" cold-mutate "$MYSQL_PORT" "$ORACLES/queries.json" --alias-variants
 python3 "$HELPERS" check "$MYSQL_PORT" "$ORACLES/queries.json" --alias-variants
