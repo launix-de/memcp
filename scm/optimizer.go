@@ -211,6 +211,7 @@ type optimizerMetainfo struct {
 	variableTypes             map[Symbol]*TypeDescriptor
 	numberedTypes             map[NthLocalVar]*TypeDescriptor
 	ownedLocalBindings        map[Symbol]bool
+	ownedNumberedLocals       map[NthLocalVar]bool
 	setBlacklist              []Symbol
 	nextSlot                  *int // pointer to lambda's slot counter; nil outside lambda
 	pendingCallbackParams     []*TypeDescriptor
@@ -676,6 +677,7 @@ func (ome *optimizerMetainfo) CopySharedScope() (result optimizerMetainfo) {
 	result.variableTypes = ome.variableTypes
 	result.numberedTypes = ome.numberedTypes
 	result.ownedLocalBindings = ome.ownedLocalBindings
+	result.ownedNumberedLocals = ome.ownedNumberedLocals
 	for k, replacement := range ome.variableReplacement {
 		if replacement.outerDepth == 0 && replacement.value.IsNthLocalVar() {
 			result.variableReplacement[k] = replacement
@@ -1312,7 +1314,7 @@ func buildProcSpecialization(proc *Proc, key procSpecializationKey, paramTypes [
 	lambda := []Scmer{
 		NewSymbol("lambda"),
 		CloneOptimizerExpression(proc.Params),
-		deoptimizeProcSpecializationExpr(CloneOptimizerExpression(proc.Body), len(params)),
+		deoptimizeProcSpecializationExpr(CloneOptimizerExpression(proc.Body)),
 	}
 	if proc.NumVars > 0 {
 		lambda = append(lambda, NewInt(int64(proc.NumVars)))
@@ -1516,36 +1518,122 @@ func rebaseOuterReferencesAfterScopeRemoval(expression Scmer, innerDepth int) Sc
 	return NewSlice(rewritten)
 }
 
-func assignedSymbolsInLambda(body Scmer) map[Symbol]bool {
+func assignedSymbolsInLambda(body Scmer, analyzeNumbered bool) (map[Symbol]bool, map[NthLocalVar]bool, map[NthLocalVar]bool) {
 	var assigned map[Symbol]bool
-	var visit func(Scmer)
-	visit = func(expr Scmer) {
+	type numberedUse struct {
+		reads, writes                     int
+		captured, beforeWrite, dominating bool
+	}
+	var numbered map[NthLocalVar]*numberedUse
+	var written map[NthLocalVar]bool
+	if analyzeNumbered {
+		numbered = make(map[NthLocalVar]*numberedUse)
+	}
+	use := func(slot NthLocalVar) *numberedUse {
+		facts := numbered[slot]
+		if facts == nil {
+			facts = &numberedUse{}
+			numbered[slot] = facts
+		}
+		return facts
+	}
+	var visit func(Scmer, bool, bool, bool, bool)
+	visit = func(expr Scmer, nested, throughOuter, guaranteed, copied bool) {
 		if stripped, ok := scmerStripSourceInfo(expr); ok {
 			expr = stripped
+		}
+		if analyzeNumbered && expr.IsNthLocalVar() {
+			if !nested || throughOuter {
+				facts := use(expr.NthLocalVar())
+				facts.reads++
+				facts.captured = facts.captured || nested || throughOuter
+				facts.beforeWrite = facts.beforeWrite || facts.writes == 0 || !facts.dominating
+			}
+			return
 		}
 		items, ok := scmerSlice(expr)
 		if !ok || len(items) == 0 {
 			return
 		}
-		if scmerIsSymbol(items[0], "quote") || scmerIsSymbol(items[0], "lambda") {
+		if scmerIsSymbol(items[0], "quote") {
 			return
 		}
-		if scmerIsSymbol(items[0], "set") && len(items) == 3 {
+		if scmerIsSymbol(items[0], "lambda") {
+			if analyzeNumbered && len(items) > 2 {
+				visit(items[2], true, false, false, false)
+			}
+			return
+		}
+		head := items[0].WithoutSourceInfo()
+		role := ""
+		if head.GetTag() == tagSpecialForm {
+			role = head.SpecialFormName()
+		}
+		if analyzeNumbered && role == "setN" && len(items) == 3 && items[1].IsNthLocalVar() {
+			visit(items[2], nested, throughOuter, false, copied)
+			if !nested || throughOuter {
+				slot := items[1].NthLocalVar()
+				facts := use(slot)
+				facts.writes++
+				facts.dominating = guaranteed && !copied && !nested && !throughOuter
+				facts.captured = facts.captured || nested || throughOuter
+				if !copied {
+					if written == nil {
+						written = make(map[NthLocalVar]bool)
+					}
+					written[slot] = true
+				}
+			}
+			return
+		}
+		if analyzeNumbered && role == "outer" && len(items) == 3 {
+			// An outer address can reference this frame; a child's own
+			// positional parameter cannot. Deeper addresses capture conservatively.
+			visit(items[2], nested, true, false, copied)
+			return
+		}
+		if !nested && scmerIsSymbol(items[0], "set") && len(items) == 3 {
 			if sym, ok := scmerSymbol(items[1]); ok {
 				if assigned == nil {
 					assigned = make(map[Symbol]bool)
 				}
 				assigned[sym] = true
 			}
-			visit(items[2])
+			visit(items[2], nested, throughOuter, false, copied)
 			return
 		}
+		if analyzeNumbered && (role == "begin" || role == "!begin" || role == "begin_mut") {
+			start := 1
+			childCopy := copied
+			if role == "begin_mut" {
+				if len(items) > 1 {
+					visit(items[1], nested, throughOuter, guaranteed, copied)
+				}
+				start = 2
+				childCopy = copied || len(items) < 2 || !items[1].IsInt() || items[1].Int() > 0
+			}
+			for _, item := range items[start:] {
+				visit(item, nested, throughOuter, guaranteed, childCopy)
+			}
+			return
+		}
+		// Branches and arbitrary operands do not establish unconditional
+		// assignment. Their reads/writes still reject a false linear proof.
 		for _, item := range items {
-			visit(item)
+			visit(item, nested, throughOuter, false, copied)
 		}
 	}
-	visit(body)
-	return assigned
+	visit(body, false, false, true, false)
+	var owned map[NthLocalVar]bool
+	for slot, facts := range numbered {
+		if facts.writes == 1 && facts.reads == 1 && facts.dominating && !facts.beforeWrite && !facts.captured {
+			if owned == nil {
+				owned = make(map[NthLocalVar]bool)
+			}
+			owned[slot] = true
+		}
+	}
+	return assigned, owned, written
 }
 
 func requiredNumberedSlots(expr Scmer) int {
@@ -2524,6 +2612,10 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 		ome2.ownedLocalBindings = ownedLocalBindings
 		slotLimit := -1
 		if headSym == Symbol("begin_mut") {
+			// Type facts follow the same copy boundary as Eval's array.
+			if reserve > 0 && ome.specializationUsed != nil {
+				ome2.numberedTypes = cloneNumberedDescriptorMap(ome.numberedTypes)
+			}
 			slotIndex := 0
 			if ome.nextSlot != nil {
 				slotIndex = *ome.nextSlot
@@ -2670,6 +2762,22 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 		return NewSlice(v), MakeTypeInfo(transferOwnership, isConstant)
 	}
 
+	if v[0].GetTag() == tagSpecialForm && v[0].SpecialFormName() == "setN" && len(v) == 3 && v[1].IsNthLocalVar() && ome.specializationUsed != nil {
+		var assignedType TypeInfo
+		v[2], assignedType = OptimizeEx(v[2], env, ome, true)
+		slot := v[1].NthLocalVar()
+		if ome.ownedNumberedLocals[slot] {
+			local := copyTypeDescriptor(assignedType.ToTypeDescriptor())
+			local.Const = false
+			ome.numberedTypes[slot] = local
+		} else {
+			delete(ome.numberedTypes, slot)
+		}
+		// The returned value aliases its assigned slot. Keep setN effectful
+		// and do not infer a second ownership transfer through that result.
+		return NewSlice(v), assignedType.WithoutConst().WithoutTransfer()
+	}
+
 	if headOk && headSym == Symbol("var") && len(v) == 2 {
 		return NewNthLocalVar(NthLocalVar(ToInt(v[1]))), tiZero
 	}
@@ -2691,7 +2799,7 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 
 	if headOk && headSym == Symbol("lambda") {
 		params := v[1]
-		assigned := assignedSymbolsInLambda(v[2])
+		assigned, ownedNumbered, writtenNumbered := assignedSymbolsInLambda(v[2], ome.specializationUsed != nil)
 		if stripped, ok := scmerStripSourceInfo(params); ok {
 			params = stripped
 		}
@@ -2700,6 +2808,7 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 		if expressionContainsDynamicSyntaxCall(v[2]) {
 			ome2 := ome.Copy()
 			ome2.lambdaDepth++
+			ome2.ownedNumberedLocals = ownedNumbered
 			for sym := range assigned {
 				delete(ome2.variableReplacement, sym)
 			}
@@ -2723,6 +2832,7 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 		if len(v) > 3 {
 			ome2 := ome.Copy()
 			ome2.lambdaDepth++
+			ome2.ownedNumberedLocals = ownedNumbered
 			for sym := range assigned {
 				delete(ome2.variableReplacement, sym)
 			}
@@ -2750,6 +2860,18 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 				ome2.variableReplacement[sym] = optimizerReplacement{value: NewNthLocalVar(0)}
 			}
 			ome.applyPendingCallbackParams(params, &ome2)
+			for slot := range writtenNumbered {
+				delete(ome2.numberedTypes, slot)
+				if parameters, ok := scmerSlice(params); ok && int(slot) >= 0 && int(slot) < len(parameters) {
+					if name, named := scmerSymbol(parameters[slot]); named {
+						ome2.variableTypes[name] = unknownOptimizerParameterType
+					}
+				} else if slot == 0 {
+					if name, named := scmerSymbol(params); named {
+						ome2.variableTypes[name] = unknownOptimizerParameterType
+					}
+				}
+			}
 			var bodyType TypeInfo
 			v[2], bodyType = OptimizeEx(v[2], env, &ome2, true)
 			if slotIndex != declaredNumVars {
@@ -2760,6 +2882,7 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 		// Auto-number parameters
 		ome2 := ome.Copy()
 		ome2.lambdaDepth++
+		ome2.ownedNumberedLocals = ownedNumbered
 		for sym := range assigned {
 			delete(ome2.variableReplacement, sym)
 		}
@@ -2785,6 +2908,18 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 			ome.pendingCallbackReturn = nil
 		}
 		ome.applyPendingCallbackParams(params, &ome2)
+		for slot := range writtenNumbered {
+			delete(ome2.numberedTypes, slot)
+			if parameters, ok := scmerSlice(params); ok && int(slot) >= 0 && int(slot) < len(parameters) {
+				if name, named := scmerSymbol(parameters[slot]); named {
+					ome2.variableTypes[name] = unknownOptimizerParameterType
+				}
+			} else if slot == 0 {
+				if name, named := scmerSymbol(params); named {
+					ome2.variableTypes[name] = unknownOptimizerParameterType
+				}
+			}
+		}
 		var bodyType TypeInfo
 		v[2], bodyType = OptimizeEx(v[2], env, &ome2, true)
 		// Set NumVars (may have grown due to !list allocations)
@@ -4306,51 +4441,52 @@ func DeoptimizeExpr(expr Scmer) Scmer {
 	return NewSlice(newItems)
 }
 
-func specializationSlotSymbol(slot NthLocalVar) Scmer {
-	return NewSymbol("__optimizer_slot_" + strconv.Itoa(int(slot)))
-}
-
-// deoptimizeProcSpecializationExpr restores optimizer-created local slots to
-// stable internal names while rebuilding a Proc specialization. Parameters
-// retain their numbered representation; begin-local setN bindings must become
-// visible to the existing usage walk so type-driven rewrites can fire again.
-// This replaces the ordinary DeoptimizeExpr traversal rather than adding a
-// second analysis pass over the body.
-func deoptimizeProcSpecializationExpr(expr Scmer, paramCount int) Scmer {
-	if expr.IsNthLocalVar() {
-		slot := expr.NthLocalVar()
-		if int(slot) >= paramCount {
-			return specializationSlotSymbol(slot)
-		}
-		return expr
+// deoptimizeProcSpecializationExpr removes borrowed list storage before a
+// specialization is rebuilt. Numbered locals and explicit outer addresses
+// already identify their owning frame: keep them intact across lambdas,
+// shared begin/match arrays and begin_mut's copied arrays. The existing
+// numbered assignment/type owner below rederives local ownership in place.
+func deoptimizeProcSpecializationExpr(expr Scmer) Scmer {
+	if expr.IsSourceInfo() {
+		source := *expr.SourceInfo()
+		source.value = deoptimizeProcSpecializationExpr(source.value)
+		return NewSourceInfo(source)
 	}
-	if expr.GetTag() == tagSpecialForm {
-		return NewSymbol(expr.SpecialFormName())
+	if expr.GetTag() == tagAny {
+		if source, ok := expr.Any().(SourceInfo); ok {
+			source.value = deoptimizeProcSpecializationExpr(source.value)
+			return NewSourceInfo(source)
+		}
 	}
 	if !expr.IsSlice() {
 		return expr
 	}
 	items := expr.Slice()
-	if len(items) >= 3 && scmerIsSymbol(items[0], "!list") {
-		count := int(ToInt(items[2]))
-		if count == len(items)-3 {
-			newItems := make([]Scmer, 1+count)
-			newItems[0] = NewSymbol("list")
-			for i := 0; i < count; i++ {
-				newItems[1+i] = deoptimizeProcSpecializationExpr(items[3+i], paramCount)
-			}
-			return NewSlice(newItems)
+	if len(items) == 0 {
+		return expr
+	}
+	head := items[0].WithoutSourceInfo()
+	role := ""
+	if head.GetTag() == tagSpecialForm {
+		role = head.SpecialFormName()
+	}
+	if role == "quote" {
+		return expr
+	}
+	if role == "!list" && len(items) >= 3 && items[2].IsInt() && int(items[2].Int()) == len(items)-3 {
+		result := make([]Scmer, len(items)-2)
+		result[0] = NewFunc(List)
+		for i, item := range items[3:] {
+			result[i+1] = deoptimizeProcSpecializationExpr(item)
 		}
+		return NewSlice(result)
 	}
-	if len(items) == 3 && scmerIsSymbol(items[0], "!!list") && items[1].IsNthLocalVar() {
-		return NewSlice([]Scmer{NewSymbol("list")})
+	if role == "!!list" && len(items) == 3 && items[1].IsNthLocalVar() {
+		return NewSlice([]Scmer{NewFunc(List)})
 	}
-	newItems := make([]Scmer, len(items))
+	result := make([]Scmer, len(items))
 	for i, item := range items {
-		newItems[i] = deoptimizeProcSpecializationExpr(item, paramCount)
+		result[i] = deoptimizeProcSpecializationExpr(item)
 	}
-	if len(newItems) == 3 && scmerIsSymbol(newItems[0], "setN") && items[1].IsNthLocalVar() && int(items[1].NthLocalVar()) >= paramCount {
-		newItems[0] = NewSymbol("define")
-	}
-	return NewSlice(newItems)
+	return NewSlice(result)
 }
