@@ -1580,3 +1580,43 @@ func TestProcedureWirePreparesRootAndSharesNestedCallable(t *testing.T) {
 		t.Fatalf("nested invocation returned %v", got)
 	}
 }
+
+func TestProcedureWireValidatesCapturedSyntaxBeforeImport(t *testing.T) {
+	wire := func(body string) []byte {
+		return append([]byte{procedureWireVersion}, "(lambda (lambda) "+body+")"...)
+	}
+	// The second lambda uses the same native syntax as the first, even
+	// when there is a formal with that name in the receiving frame.
+	body := "(list ((serialized_value 1 lambda) (x) x) ((serialized_value 1 nil) (y) y))"
+	decoded, err := UnmarshalProcedure(wire(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := Apply(decoded, NewBool(false)).Slice()
+	if len(values) != 2 || Apply(values[0], NewInt(8)).Int() != 8 || Apply(values[1], NewInt(11)).Int() != 11 {
+		t.Fatal("nested syntax did not bind each invocation independently")
+	}
+
+	for _, invalid := range []string{
+		"(lambda unbound_wire_value 9)",
+		"((serialized_value 1 lambda) (quote) (quote unbound_wire_value))",
+		"((serialized_value 1 lambda) (x) (+ x unbound_wire_value))",
+		"(list ((serialized_value 1 lambda) (x) x) ((serialized_value 1 nil) (y) x))",
+		"((serialized_value 1 match) nil (cons first rest) first _ rest)",
+		"((serialized_value 1 match) nil (eval missing_wire_read) true _ false)",
+		"(list ((serialized_value 1 nil) (forward_param) forward_param) (serialized_value 1 lambda))",
+		"(serialized_value 1 (serialized_value 1 nil))",
+		"(list (cluster_handle 2) ((serialized_value 1 lambda) (x) missing_wire_read))",
+	} {
+		called := false
+		_, err := UnmarshalProcedure(wire(invalid), ProcedureDecode{
+			Prepare: func(expr Scmer) (Scmer, error) {
+				called = true
+				return expr, nil
+			},
+		})
+		if err == nil || called {
+			t.Fatalf("invalid binding reached preparation: %s (%v)", invalid, err)
+		}
+	}
+}

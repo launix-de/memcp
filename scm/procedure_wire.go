@@ -129,7 +129,11 @@ func UnmarshalProcedure(data []byte, options ...ProcedureDecode) (value Scmer, e
 				return NewNil(), fmt.Errorf("invalid procedure frame size")
 			}
 		}
-		if err := validateProcedureWire(items[2], procedureWireBindings(params, items[2], nil), &Globalenv, false, 0); err != nil {
+		body, err := resolveProcedureObjectTree(items[2], true, 0, make(map[int64]*serializedCapture), nil, nil)
+		if err != nil {
+			return NewNil(), err
+		}
+		if err := validateProcedureWire(body, procedureWireBindings(params, body, nil), &Globalenv, false, 0); err != nil {
 			return NewNil(), err
 		}
 	} else if scmerIsSymbol(items[0], "lambda_rebind") {
@@ -360,7 +364,13 @@ func validateProcedureWire(value Scmer, bound map[Symbol]struct{}, origin *Env, 
 			items = lambdaSyntaxOperands(items)
 		}
 		if !literal && len(items) > 0 {
-			head, _ := symbolName(items[0])
+			operator := items[0].WithoutSourceInfo()
+			head, _ := symbolName(operator)
+			if operator.IsSymbol() {
+				if _, local := bound[operator.Symbol()]; local {
+					head = "" // An ordinary formal call evaluates all operands.
+				}
+			}
 			switch head {
 			case "quote":
 				if len(items) != 2 {

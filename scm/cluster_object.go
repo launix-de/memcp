@@ -347,7 +347,7 @@ func (bindings *SerializationContext) demand(object ClusterObject, key Scmer) {
 
 func ResolveSerializedObjects(value Scmer, resolve func(ClusterReference) (Scmer, error), resolveHandle func(uint64) (Handle, error)) (Scmer, error) {
 	values := make(map[string]Scmer)
-	return resolveProcedureObjectTree(value, make(map[int64]*serializedCapture), resolveHandle, func(ref ClusterReference) (Scmer, error) {
+	return resolveProcedureObjectTree(value, false, 0, make(map[int64]*serializedCapture), resolveHandle, func(ref ClusterReference) (Scmer, error) {
 		key := ref.URI + "/" + ref.Token
 		if value, exists := values[key]; exists {
 			return value, nil
@@ -379,7 +379,14 @@ func serializedValueLiteral(value Scmer) Scmer {
 	}
 	return value
 }
-func resolveProcedureObjectTree(value Scmer, captures map[int64]*serializedCapture, resolveHandle func(uint64) (Handle, error), resolve func(ClusterReference) (Scmer, error)) (Scmer, error) {
+
+// Validation and import must see the same capture IDs in the same order.
+// The syntax pass exposes only registered special forms. All other constructors
+// remain inert until the embedding has accepted the original wire expression.
+func resolveProcedureObjectTree(value Scmer, syntaxOnly bool, depth int, captures map[int64]*serializedCapture, resolveHandle func(uint64) (Handle, error), resolve func(ClusterReference) (Scmer, error)) (Scmer, error) {
+	if syntaxOnly && depth > 128 {
+		return NewNil(), fmt.Errorf("procedure exceeds wire nesting limit")
+	}
 	plain := value.WithoutSourceInfo()
 	if !plain.IsSlice() {
 		return value, nil
@@ -403,19 +410,38 @@ func resolveProcedureObjectTree(value Scmer, captures map[int64]*serializedCaptu
 			if !capture.ready {
 				return NewNil(), fmt.Errorf("cyclic serialized capture")
 			}
+			if syntaxOnly && capture.value.GetTag() != tagSpecialForm {
+				return value, nil
+			}
 			return serializedValueLiteral(capture.value), nil
 		}
 		capture := &serializedCapture{}
 		captures[id.Int()] = capture
-		expression, err := resolveProcedureObjectTree(items[2], captures, resolveHandle, resolve)
+		expression, err := resolveProcedureObjectTree(items[2], syntaxOnly, depth+1, captures, resolveHandle, resolve)
 		if err != nil {
 			return NewNil(), err
+		}
+		if syntaxOnly {
+			capture.ready = true
+			if name := items[2].WithoutSourceInfo(); name.IsSymbol() {
+				if decl, _ := Globalenv.lookupNativeDeclaration(name.Symbol()); decl != nil && decl.IsSpecialForm {
+					capture.value = decl.specialFormValue
+					return capture.value, nil
+				}
+			}
+			if expression != items[2] {
+				return NewSlice([]Scmer{items[0], items[1], expression}), nil
+			}
+			return value, nil
 		}
 		capture.value = Eval(expression, &Globalenv)
 		capture.ready = true
 		return serializedValueLiteral(capture.value), nil
 	}
 	if len(items) == 2 && scmerIsSymbol(items[0], "cluster_handle") {
+		if syntaxOnly {
+			return value, nil
+		}
 		if resolveHandle == nil {
 			return NewNil(), fmt.Errorf("handle requires a reconstruction context")
 		}
@@ -427,6 +453,9 @@ func resolveProcedureObjectTree(value Scmer, captures map[int64]*serializedCaptu
 		return NewAny(handle), err
 	}
 	if len(items) == 7 && scmerIsSymbol(items[0], "cluster_object") {
+		if syntaxOnly {
+			return value, nil
+		}
 		if resolve == nil {
 			return NewNil(), fmt.Errorf("cluster object requires a reconstruction context")
 		}
@@ -438,7 +467,7 @@ func resolveProcedureObjectTree(value Scmer, captures map[int64]*serializedCaptu
 	}
 	var result []Scmer
 	for i, item := range items {
-		resolved, err := resolveProcedureObjectTree(item, captures, resolveHandle, resolve)
+		resolved, err := resolveProcedureObjectTree(item, syntaxOnly, depth+1, captures, resolveHandle, resolve)
 		if err != nil {
 			return NewNil(), err
 		}
