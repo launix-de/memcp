@@ -615,7 +615,8 @@ complete nested probe inside every candidate-row callback. */
 			recursively_prepared_input
 			(query_block_without_stages_after_eager_prepare_using nested_stages probe_input)))
 		(define prepared_input (if (empty_list? effective_prepare_stages)
-			(query_block_with_stage_catalog raw_prepared_input '())
+			(query_block_with_stage_catalog raw_prepared_input '()
+				(query_block_lowering_catalog raw_prepared_input))
 			raw_prepared_input))
 		(define bounded_prepared_input (make_query_block
 			(qb_schema prepared_input)
@@ -5423,9 +5424,10 @@ filters; membership does not require the source key to be unique. */
 							(stage_catalog_with_nested (merge_stage_catalogs (list
 								(qassoc_get (gs_facts stage) (quote stage_catalog) '())
 								(query_block_stage_catalog input) (list stage))))))
-						(define producer_catalog (make_indexed_lowering_catalog
-							(filter (stage_dependency_closure_using_graph (stage_dependency_graph catalog) stage)
-								(lambda (dependency) (not (equal? (gs_id dependency) (gs_id stage)))))
+						(define producer_catalog (lowering_catalog_with_planning_session
+							(make_indexed_lowering_catalog
+								(filter (stage_dependency_closure_using_graph (stage_dependency_graph catalog) stage)
+									(lambda (dependency) (not (equal? (gs_id dependency) (gs_id stage))))) nil)
 							(lowering_catalog_planning_session catalog)))
 						(define parts (map (produceN (count keys)) (lambda (i)
 							(begin
@@ -5465,7 +5467,7 @@ filters; membership does not require the source key to be unique. */
 					(stage_by_id catalog (stage_output_relation_id (source_relation src)))))
 			(query_block_facts_with_lowering_catalog input (lowering_catalog_stages catalog) catalog)))
 		(define prepared (prepare_simple_query_block_physical_core
-			(query_block_with_stage_catalog block (lowering_catalog_stages catalog))))
+			(query_block_with_stage_catalog block (lowering_catalog_stages catalog) catalog)))
 		(define core (nth prepared 1))
 		(define keys (symbol "__presence_projection_keys"))
 		(define payload (lower_query_block_as_dataset_reduce core (qb_fields core)
@@ -9101,8 +9103,16 @@ once and every base-only leaf remains a vectorized domain scan. */
 				(unique_stages_by_id (merge (list local_stages (lowering_catalog_stages parent))))
 				local_stages)))))
 
-(define lowering_catalog_id_index (lambda (catalog) (nth catalog 2)))
-(define lowering_catalog_group_cache_index (lambda (catalog) ((nth catalog 3))))
+(define lowering_catalog_id_index (lambda (catalog)
+	(begin
+		(define index (nth catalog 2))
+		/* An explicit index consumer still receives a complete local index.
+		Small contextual catalogs keep ordinary lookups linear. */
+		(if (nil? index) (stage_dependency_id_index (nth catalog 1)) index))))
+(define lowering_catalog_group_cache_index (lambda (catalog)
+	(begin
+		(define index (nth catalog 3))
+		(if (nil? index) (stage_dependency_group_cache_index (nth catalog 1)) (index)))))
 (define lowering_catalog_parent (lambda (catalog) (nth catalog 4)))
 
 /* Diagnostics context belongs to the physical catalog handle, never to
@@ -9110,10 +9120,15 @@ nested aggregate facts: those can participate in structural identities. */
 (define lowering_catalog_with_planning_session (lambda (catalog planning_session)
 	(if (or (nil? planning_session) (empty_list? catalog)) catalog
 		(begin
-			(define indexed (if (lowering_catalog? catalog) catalog
-				(make_indexed_lowering_catalog catalog nil)))
-			(list (quote lowering-catalog) (nth indexed 1) (nth indexed 2)
-				(nth indexed 3) (nth indexed 4) planning_session)))))
+			/* Planning context does not require eagerly indexing a small list.
+			NIL index slots belong to this immutable compile-local descriptor;
+			lookup consumers retain their original linear algorithms. */
+			(define selected (if (lowering_catalog? catalog) catalog
+				(if (lowering_catalog_linear_count? (count catalog))
+					(list (quote lowering-catalog) catalog nil nil nil)
+					(make_indexed_lowering_catalog catalog nil))))
+			(list (quote lowering-catalog) (nth selected 1) (nth selected 2)
+				(nth selected 3) (nth selected 4) planning_session)))))
 
 (define lowering_catalog_planning_session (lambda (catalog)
 	(if (not (lowering_catalog? catalog)) nil
@@ -9130,12 +9145,14 @@ nested aggregate facts: those can participate in structural identities. */
 		(once (lambda () (stage_dependency_group_cache_index stages)))
 		parent)))
 
+(define lowering_catalog_linear_count? (lambda (stage_count) (<= stage_count 24)))
+
 (define make_lowering_catalog (lambda (stages)
 	(begin
 		(define available_stages (coalesceNil stages '()))
 		/* Below this measured crossover, sequential list lookup costs less than
 		building and hashing two immutable indexes. */
-		(if (<= (count available_stages) 24)
+		(if (lowering_catalog_linear_count? (count available_stages))
 			available_stages
 			(make_indexed_lowering_catalog available_stages nil)))))
 
@@ -9156,7 +9173,9 @@ nested aggregate facts: those can participate in structural identities. */
 (define stage_by_id (lambda (stages stage_id)
 	(if (lowering_catalog? stages)
 		(begin
-			(define local (get_assoc (lowering_catalog_id_index stages) stage_id))
+			(define local (if (nil? (nth stages 2))
+				(stage_by_id (nth stages 1) stage_id)
+				(get_assoc (nth stages 2) stage_id)))
 			(if (not (nil? local))
 				local
 				(begin
