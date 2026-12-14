@@ -250,8 +250,14 @@ func scanStaticListElements(expr scm.Scmer) ([]scm.Scmer, bool) {
 			return nil, false
 		}
 		return quoted, true
-	} else if len(items) > 0 && scanSymbolIs(items[0], "list") {
-		return items[1:], true
+	}
+	if len(items) > 0 {
+		// Optimized constructors may carry the native callable instead of a
+		// symbol. A raw column named "list" remains an ordinary first element.
+		head := items[0].WithoutSourceInfo()
+		if scanSymbolIs(head, "list") || (head.IsNativeFunc() && callHeadIs(head, "list")) {
+			return items[1:], true
+		}
 	}
 	return items, true
 }
