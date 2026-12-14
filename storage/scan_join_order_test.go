@@ -640,8 +640,8 @@ func TestScanJoinOrderCandidateInputSignedIntegerEndpoints(t *testing.T) {
 	if candidate.IsNil() {
 		t.Fatal("repeated signed endpoints exhausted the candidate budget")
 	}
-	for _, key := range []int64{-1 << 63, -1, 0, 1, 1<<63 - 1} {
-		want := key != -1 && key != 1
+	for _, key := range []int64{-1 << 63, -1<<63 + 1, -1, 0, 1, 1<<63 - 2, 1<<63 - 1} {
+		want := key == -1<<63 || key == 0 || key == 1<<63-1
 		if got := scm.ToBool(scm.Apply(candidate, scm.NewInt(key))); got != want {
 			t.Fatalf("key %d matched %v, want %v", key, got, want)
 		}
