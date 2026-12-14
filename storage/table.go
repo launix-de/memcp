@@ -2739,7 +2739,13 @@ func (c *column) UpdateSanitizer() {
 		}
 	case "DECIMAL", "NUMERIC":
 		dims := c.Typdimensions
+		scaleZero := len(dims) >= 2 && dims[1] == 0
 		inner = func(v scm.Scmer) scm.Scmer {
+			// The declaration selects integer storage. Already normalized
+			// int64 values must never make a lossy round trip through binary64.
+			if scaleZero && v.IsInt() {
+				return v
+			}
 			tag := v.GetTag()
 			if tag == scm.TagString || tag == scm.TagSymbol || v.IsBufferString() {
 				if _, err := strconv.ParseFloat(v.String(), 64); err != nil {
@@ -2747,7 +2753,7 @@ func (c *column) UpdateSanitizer() {
 				}
 			}
 			f := v.Float()
-			if len(dims) >= 2 && dims[1] == 0 {
+			if scaleZero {
 				// DECIMAL(n,0) → round to integer
 				if f >= 0 {
 					return scm.NewInt(int64(f + 0.5))

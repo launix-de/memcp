@@ -1,0 +1,53 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Preserve integer assignment through declared scale-zero columns
+  isolated: true
+setup:
+- sql: DROP TABLE IF EXISTS exact_scale_rows
+- sql: CREATE TABLE exact_scale_rows (id INT PRIMARY KEY, d DECIMAL(19,0), n NUMERIC(19,0))
+test_cases:
+- name: Insert exact integers above the binary64 precision boundary in mysql
+  syntax: mysql
+  sql: INSERT INTO exact_scale_rows (id,d,n) VALUES (1,9007199254740993,9007199254740995)
+  expect:
+    affected_rows: 1
+- name: Insert exact integers above the binary64 precision boundary in postgresql
+  syntax: postgresql
+  sql: INSERT INTO exact_scale_rows (id,d,n) VALUES (2,9007199254740993,9007199254740995)
+  expect:
+    affected_rows: 1
+- name: Insert exact integers above the binary64 precision boundary in tsql
+  syntax: tsql
+  sql: INSERT INTO exact_scale_rows (id,d,n) VALUES (3,9007199254740993,9007199254740995)
+  expect:
+    affected_rows: 1
+- name: Read all three assignments as exact decimal text in mysql
+  syntax: mysql
+  sql: SELECT id, CAST(d AS CHAR CHARACTER SET utf8) AS dv, CAST(n AS CHAR CHARACTER SET utf8) AS nv FROM exact_scale_rows ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - {id: 1, dv: "9007199254740993", nv: "9007199254740995"}
+    - {id: 2, dv: "9007199254740993", nv: "9007199254740995"}
+    - {id: 3, dv: "9007199254740993", nv: "9007199254740995"}
+- name: Read all three assignments as exact decimal text in postgresql
+  syntax: postgresql
+  sql: SELECT id, d::TEXT AS dv, n::TEXT AS nv FROM exact_scale_rows ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - {id: 1, dv: "9007199254740993", nv: "9007199254740995"}
+    - {id: 2, dv: "9007199254740993", nv: "9007199254740995"}
+    - {id: 3, dv: "9007199254740993", nv: "9007199254740995"}
+- name: Read all three assignments as exact decimal text in tsql
+  syntax: tsql
+  sql: SELECT id, CAST(d AS NVARCHAR(20)) AS dv, CAST(n AS NVARCHAR(20)) AS nv FROM exact_scale_rows ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - {id: 1, dv: "9007199254740993", nv: "9007199254740995"}
+    - {id: 2, dv: "9007199254740993", nv: "9007199254740995"}
+    - {id: 3, dv: "9007199254740993", nv: "9007199254740995"}
+cleanup:
+- sql: DROP TABLE IF EXISTS exact_scale_rows
