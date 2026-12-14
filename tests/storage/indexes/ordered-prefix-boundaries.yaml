@@ -304,5 +304,22 @@ test_cases:
     - id: 2000
     - id: 1999
     - id: 1998
+- name: Repeated text keys preserve descending timestamps and ascending IDs after rebuild
+  setup:
+  - sql: INSERT INTO ordered_prefix_posts VALUES (22006,'post','private',30000),
+      (22005,'post','private',30000), (22007,NULL,'private',30000),
+      (22008,'post','publish',30000)
+  - scm: (rebuild)
+  warmup: 10
+  sql: SELECT id, stamp FROM ordered_prefix_posts WHERE kind='post' AND status='private'
+    ORDER BY stamp DESC, id ASC LIMIT 5
+  expect:
+    rows: 5
+    data:
+    - {id: 22003, stamp: 30000}
+    - {id: 22005, stamp: 30000}
+    - {id: 22006, stamp: 30000}
+    - {id: 2000, stamp: 1999}
+    - {id: 1998, stamp: 1997}
 cleanup:
 - sql: DROP TABLE IF EXISTS ordered_prefix_posts
