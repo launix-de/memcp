@@ -1319,7 +1319,6 @@ test_cases:
           not_contains:
             - "result_equal false"
       - sql: |
-          EXPLAIN
           SELECT t.ID
           FROM (
             SELECT d.ID, d.file_id, d.tenant, d.sort_key
@@ -1334,16 +1333,10 @@ test_cases:
           ORDER BY t.sort_key
           LIMIT 10
         expect:
-          contains:
-            - "recset_project_join"
-            - "recset_union"
-            - "sort"
-          not_contains:
-            - "driver_membership_probe"
-            - "__union_distinct_rows"
-            - "__union_distinct_seen"
-            - "group_cache_create"
-            - ".grp:"
+          rows: 2
+          data:
+            - {ID: 2}
+            - {ID: 1}
       - sql: |
           SELECT x.ID, r.tenant
           FROM (

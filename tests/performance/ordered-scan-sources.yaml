@@ -147,7 +147,7 @@ test_cases:
     timing_samples: 1001
     timing_aggregation: total
     threshold_ms: 5000
-    setup:
+    setup: &ranked_membership_setup
       - sql: DROP TABLE IF EXISTS in_dv_doc
       - sql: DROP TABLE IF EXISTS in_dv_file
       - sql: DROP TABLE IF EXISTS in_dv_acl
@@ -212,10 +212,38 @@ test_cases:
       data:
         - {ID: 4, tenant: 2}
         - {ID: 2, tenant: 1}
-    cleanup:
+    cleanup: &ranked_membership_cleanup
       - sql: DROP TABLE IF EXISTS in_dv_doc
       - sql: DROP TABLE IF EXISTS in_dv_file
       - sql: DROP TABLE IF EXISTS in_dv_acl
+
+  - name: Ordered UNION membership after a tenant join
+    performance_rows: 4
+    warmup: 0
+    timing_samples: 1001
+    timing_aggregation: total
+    threshold_ms: 5000
+    setup: *ranked_membership_setup
+    sql: |
+      SELECT t.ID
+      FROM (
+        SELECT d.ID, d.file_id, d.tenant, d.sort_key
+        FROM in_dv_doc d
+        JOIN in_dv_acl a ON a.tenant = d.tenant AND a.allowed = 1
+      ) t
+      WHERE t.file_id IN (
+        SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%hit%'
+        UNION
+        SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%needle%'
+      )
+      ORDER BY t.sort_key
+      LIMIT 10
+    expect:
+      rows: 2
+      data:
+        - {ID: 2}
+        - {ID: 1}
+    cleanup: *ranked_membership_cleanup
 
 cleanup:
   - sql: "DROP TABLE IF EXISTS pb_order_fact"
