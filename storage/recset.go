@@ -1308,7 +1308,7 @@ func (t *storageShard) projectJoinKeysPart(currentTx *TxContext, targetKeyCols [
 				return false
 			}
 			if packed != nil && idx < t.main_count {
-				return keys.containsInteger(int64(packed.GetValueUInt(idx)) + packed.offset)
+				return keys.containsInteger(packed.GetValue(idx).Int())
 			}
 			for col := range targetKeyCols {
 				if idx < t.main_count {
