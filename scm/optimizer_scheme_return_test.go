@@ -101,8 +101,8 @@ func TestLargeReducerAnalysisDoesNotRecurse(t *testing.T) {
 	}
 }
 
-// A fully constant helper call folds to a fresh native List. Keep a
-// separate runtime argument so the transfer rewrite must still fire.
+// Exercise both legal paths for the same helper. A folded call must allocate
+// fresh storage. At the inlining limit the caller needs the actual Proc hint.
 func checkFreshPairAppend(env *Env, helper Symbol, folded Scmer) error {
 	hint, ok := env.optimizerProcHint(helper)
 	if !ok || !hint.Transfer() || hint.Length() != 2 {
@@ -117,16 +117,16 @@ func checkFreshPairAppend(env *Env, helper Symbol, folded Scmer) error {
 	if !Equal(first, want) || !Equal(second, want) || first.ptr == second.ptr {
 		return fmt.Errorf("%s did not produce independent lists: %s and %s", helper, String(first), String(second))
 	}
-	input := NewSymbol("input")
-	body := NewSlice([]Scmer{NewSymbol("append"), NewSlice([]Scmer{NewSymbol(string(helper)), input, NewInt(2)}), NewInt(3)})
-	dynamic := Optimize(NewSlice([]Scmer{NewSymbol("lambda"), NewSlice([]Scmer{input}), body}), env, nil)
-	var out bytes.Buffer
-	Serialize(&out, dynamic, env)
-	if !strings.Contains(out.String(), "append_mut") {
-		return fmt.Errorf("%s lost runtime append_mut: %s", helper, String(dynamic))
+	ome := newOptimizerMetainfo()
+	ome.inlineDepth = maxLeafInlineDepth
+	pair := NewSlice([]Scmer{NewSymbol(string(helper)), NewInt(1), NewInt(2)})
+	call, _ := OptimizeEx(NewSlice([]Scmer{NewSymbol("append"), pair, NewInt(3)}), env, &ome, true)
+	items, ok = scmerSlice(call)
+	if !ok || len(items) != 3 || !scmerIsSymbol(items[0], "append_mut") {
+		return fmt.Errorf("%s lost append_mut on a retained call: %s", helper, String(call))
 	}
-	if got := Apply(Eval(dynamic, env), NewInt(4)); !Equal(got, NewSlice([]Scmer{NewInt(4), NewInt(2), NewInt(3)})) {
-		return fmt.Errorf("%s returned %s for runtime input", helper, String(got))
+	if got := Eval(call, env); !Equal(got, want) {
+		return fmt.Errorf("%s retained call returned %s", helper, String(got))
 	}
 	return nil
 }
