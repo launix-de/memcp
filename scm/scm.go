@@ -8529,6 +8529,7 @@ Patterns can be any of:
 	init_json_functions()
 	init_streams()
 	init_list()
+	initReducerInitializer()
 	init_list_assoc_extra()
 	init_date()
 	init_timezone()
