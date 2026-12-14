@@ -2374,6 +2374,92 @@ class ScanDebuggingClusterContractTest(unittest.TestCase):
         self.assertEqual(suite_execution_mode(str(path)), "exclusive")
 
 
+class SuiteClassificationBatchContractTest(unittest.TestCase):
+    def classify(self, paths: list[Path]) -> subprocess.CompletedProcess:
+        root = Path(__file__).resolve().parents[1]
+        hook = (root / "git-pre-commit").read_text(encoding="utf-8")
+        # Exercise the actual admission block without building or starting MemCP.
+        start = hook.index("parallel_tests=()\n")
+        end = hook.index('\nmax_jobs="${MEMCP_TEST_JOBS:-4}"', start)
+        script = 'test_files_arr=("$@")\n' + hook[start:end] + r'''
+printf 'SCHEDULED\0'
+for tf in "${parallel_tests[@]}"; do printf 'parallel\0%s\0' "$tf"; done
+for tf in "${sequential_tests[@]}"; do printf 'exclusive\0%s\0' "$tf"; done
+for tf in "${debug_parallel_tests[@]}"; do printf 'debug_parallel\0%s\0' "$tf"; done
+for tf in "${debug_sequential_tests[@]}"; do printf 'debug_exclusive\0%s\0' "$tf"; done
+'''
+        environment = dict(os.environ)
+        with tempfile.TemporaryDirectory(prefix="classification-python-") as python_dir:
+            launcher = Path(python_dir) / "python3"
+            launcher.write_text("#!/bin/sh\nexec " + shlex.quote(sys.executable) + ' "$@"\n', encoding="utf-8")
+            launcher.chmod(0o755)
+            environment["PATH"] = python_dir + os.pathsep + environment.get("PATH", "")
+            return subprocess.run(
+                ["bash", "-c", script, "classification-contract", *map(str, paths)],
+                cwd=root, env=environment, capture_output=True, timeout=20,
+            )
+
+    def write_suite(self, directory: Path, name: str, metadata: dict,
+                    cases: list[dict] | None = None) -> Path:
+        path = directory / name
+        path.write_text(json.dumps({"metadata": metadata, "test_cases": cases or []}), encoding="utf-8")
+        return path
+
+    def test_batch_preserves_order_and_spaced_paths_in_all_four_phases(self):
+        with tempfile.TemporaryDirectory(prefix="classification paths ") as tmp:
+            root = Path(tmp)
+            paths = [
+                self.write_suite(root, "z shared.yaml", {}),
+                self.write_suite(root, "isolated.yaml", {"isolated": True}),
+                self.write_suite(root, "z debug.yaml", {"scan_debugging": True}),
+                self.write_suite(root, "a shared.yaml", {}),
+                self.write_suite(root, "restart.yaml", {}, [{"name": "restart", "sql": "SHUTDOWN"}]),
+                self.write_suite(root, "debug exclusive.yaml", {"isolated": True, "scan_debugging": True}),
+                self.write_suite(root, "mysql.yaml", {"requires_mysql": True}),
+                self.write_suite(root, "tds.yaml", {"requires_tds": True}),
+                self.write_suite(root, "a debug.yaml", {"scan_debugging": True}),
+            ]
+            result = self.classify(paths)
+            self.assertEqual(result.returncode, 0, result.stderr.decode())
+            fields = result.stdout.decode().split("\0")
+            self.assertEqual(fields[0], "SCHEDULED")
+            self.assertEqual(fields[-1], "")
+            actual = list(zip(fields[1:-1:2], fields[2:-1:2]))
+            self.assertEqual(actual, [
+                ("parallel", str(paths[0])), ("parallel", str(paths[3])),
+                ("exclusive", str(paths[1])), ("exclusive", str(paths[4])),
+                ("exclusive", str(paths[6])), ("exclusive", str(paths[7])),
+                ("debug_parallel", str(paths[2])), ("debug_parallel", str(paths[8])),
+                ("debug_exclusive", str(paths[5])),
+            ])
+
+    def test_invalid_later_metadata_rejects_the_entire_batch_before_scheduling(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first = self.write_suite(root, "valid first.yaml", {})
+            invalid = self.write_suite(root, "invalid later.yaml", {"scan_debugging": "yes"})
+            result = self.classify([first, invalid])
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, b"")
+            self.assertIn("metadata.scan_debugging must be boolean", result.stderr.decode())
+
+    def test_debug_restart_conflict_keeps_the_existing_validation_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first = self.write_suite(root, "valid debug.yaml", {"scan_debugging": True})
+            invalid = self.write_suite(root, "debug restart.yaml", {"scan_debugging": True},
+                                       [{"name": "restart", "action": "restart"}])
+            result = self.classify([first, invalid])
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, b"")
+            self.assertIn("scan-diagnostics clusters cannot restart the server", result.stderr.decode())
+
+    def test_empty_classification_has_no_phantom_path_or_phase(self):
+        result = self.classify([])
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertEqual(result.stdout, b"SCHEDULED\0")
+
+
 class PerfRegressionWaiverContractTest(unittest.TestCase):
     def test_parses_one_waiver_with_reason(self) -> None:
         waivers = parse_perf_regression_waivers(
