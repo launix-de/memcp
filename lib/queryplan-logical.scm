@@ -125,6 +125,16 @@ runtime recipe is emitted. */
 (define planner_context_tx (lambda (facts)
 	(qassoc_get facts (quote physical_planning_tx) nil)))
 
+/* Logical value recipes retain actual operator children and semantic facts.
+Request handles and discovery directories are compile-only; a UNION's frozen
+physical identity is likewise a derived receipt, not another input value.
+Apply this filter only at a recognized relation node, never inside quoted data
+or opaque callback captures. Physical aggregate canonicalization shares it. */
+(define query_value_recipe_facts (lambda (facts)
+	(filter (coalesceNil facts '()) (lambda (fact)
+		(not (has? (list 'physical_planning_session 'physical_planning_tx
+			'lowering_catalog 'stage_catalog 'physical_union_identity) (car fact)))))))
+
 /* Cost-model decisions register the condition which keeps their chosen branch
 valid in a compile-local newsession. cached_parse installs the accumulator;
 direct planner users deliberately remain unaffected. The structural catalogs
