@@ -16,9 +16,12 @@ for package in "${packages[@]}"; do
     exit 1
   fi
 done
-# These browser repositories are unrelated to the build dependencies.
+# These dedicated runner feeds supply none of the requested Ubuntu packages.
+# An unrelated InRelease failure otherwise blocks even the first index update.
 sudo rm -f "$APT_SOURCES_DIRECTORY/sources.list.d/google-chrome.list" \
-  "$APT_SOURCES_DIRECTORY/sources.list.d/google-chrome.sources"
+  "$APT_SOURCES_DIRECTORY/sources.list.d/google-chrome.sources" \
+  "$APT_SOURCES_DIRECTORY/sources.list.d/microsoft-prod.list" \
+  "$APT_SOURCES_DIRECTORY/sources.list.d/microsoft-prod.sources"
 apt_options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
 update_indexes() {
   timeout --kill-after=10s "$INDEX_TIMEOUT_SECONDS" \
