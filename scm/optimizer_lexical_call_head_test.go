@@ -704,3 +704,34 @@ func TestOwnershipSeesOuterReadUnderChildSyntaxShadow(t *testing.T) {
 		})
 	}
 }
+
+func TestOwnershipResolvesEachPatternArm(t *testing.T) {
+	call := func(items ...Scmer) Scmer { return NewSlice(items) }
+	slot := NewNthLocalVar(0)
+	quote := NewSymbol("quote")
+	invoke := call(quote, slot)
+	for _, role := range []string{"match", "match_mut"} {
+		for _, tt := range []struct {
+			name string
+			arms []Scmer
+			want int
+		}{
+			{"local", []Scmer{quote, invoke}, 2},
+			{"native", []Scmer{quote, call(compilerSpecialForm("quote"), slot)}, 1},
+			{"other-arm-and-default", []Scmer{quote, invoke, NewSymbol("_"), invoke, invoke}, 2},
+			{"both-arms", []Scmer{quote, invoke, quote, invoke}, 3},
+			{"nested-eval", []Scmer{call(NewSymbol("list"), quote, call(NewSymbol("eval"), invoke)), NewInt(1)}, 2},
+			{"pattern-literal", []Scmer{call(quote, slot), NewInt(1)}, 1},
+		} {
+			t.Run(role+"/"+tt.name, func(t *testing.T) {
+				match := call(append([]Scmer{compilerSpecialForm(role), NewSymbol("callback")}, tt.arms...)...)
+				body := call(compilerSpecialForm("begin"), call(NewSymbol("append"), slot, NewInt(7)), match)
+				scope := optimizerLexicalScope(body, &Globalenv, nil, nil)
+				uses, captured, consumed := procParameterOwnershipUses(body, 1, &Globalenv, scope)
+				if uses[0] != tt.want || captured[0] || !consumed[0] {
+					t.Fatalf("uses=%v want %d, captured=%v consumed=%v", uses, tt.want, captured, consumed)
+				}
+			})
+		}
+	}
+}

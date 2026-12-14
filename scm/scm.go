@@ -1076,7 +1076,7 @@ func transformProcedureCaptures(expression Scmer, callFrame *Env, scopes []map[S
 		for i := 3; i < len(items); i += 2 {
 			replace(i-1, transformProcedurePattern(items[i-1], callFrame, scopes, capture))
 			locals := procedureWireBindings(NewSlice(nil), items[i], bound)
-			procedurePatternBindings(items[i-1], locals)
+			procedurePatternBindings(items[i-1], locals, nil)
 			replace(i, transformProcedureCaptures(items[i], callFrame, append(scopes, locals), capture))
 		}
 		if len(items)%2 == 1 {

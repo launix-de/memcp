@@ -443,6 +443,23 @@ func optimizerLexicalScope(body Scmer, env *Env, parent *optimizerMetainfo, para
 	return scope
 }
 
+// A pattern can bind a name normally used for syntax. Only eval reads
+// an expression inside a pattern, with the bindings established so far.
+func optimizerMatchScope(pattern, body Scmer, env *Env, parent *optimizerMetainfo, read func(Scmer, *optimizerMetainfo)) *optimizerMetainfo {
+	bound := make(map[Symbol]struct{})
+	local := func(expr Scmer) *optimizerMetainfo {
+		params := make([]Scmer, 0, len(bound))
+		for name := range bound {
+			params = append(params, NewSymbol(string(name)))
+		}
+		return optimizerLexicalScope(expr, env, parent, params)
+	}
+	procedurePatternBindings(pattern, bound, func(expr Scmer) {
+		read(expr, local(expr))
+	})
+	return local(body)
+}
+
 func analyzeTrackedEscapes(expr Scmer, symbol Symbol, resultEscapes bool, escaped map[string]bool, scope *optimizerMetainfo) {
 	if path, ok := trackedValuePath(expr, symbol, scope); ok {
 		if resultEscapes {
@@ -474,12 +491,9 @@ func analyzeTrackedEscapes(expr Scmer, symbol Symbol, resultEscapes bool, escape
 			analyzeTrackedEscapes(items[1], symbol, true, escaped, scope)
 		}
 		for i := 3; i < len(items); i += 2 {
-			local := optimizerLexicalScope(items[i], &Globalenv, scope, nil)
-			bound := make(map[Symbol]struct{})
-			procedurePatternBindings(items[i-1], bound)
-			for binding := range bound {
-				local.variableReplacement[binding] = optimizerReplacement{value: NewSymbol(string(binding))}
-			}
+			local := optimizerMatchScope(items[i-1], items[i], &Globalenv, scope, func(expr Scmer, branch *optimizerMetainfo) {
+				analyzeTrackedEscapes(expr, symbol, true, escaped, branch)
+			})
 			analyzeTrackedEscapes(items[i], symbol, resultEscapes, escaped, local)
 		}
 		if len(items)%2 == 1 {
@@ -1178,6 +1192,21 @@ func procParameterOwnershipUses(expr Scmer, paramCount int, env *Env, scope *opt
 					}
 				}
 			}
+		}
+		if (role == "match" || role == "match_mut") && len(items) >= 2 {
+			// Keep summing uses across arms. Only their lexical scopes differ.
+			read := func(expr Scmer, branch *optimizerMetainfo) {
+				visit(expr, lambdaDepth, throughOuter, false, u, cap, cons, branch)
+			}
+			read(items[1], scope)
+			for i := 3; i < len(items); i += 2 {
+				local := optimizerMatchScope(items[i-1], items[i], env, scope, read)
+				read(items[i], local)
+			}
+			if len(items)%2 == 1 {
+				read(items[len(items)-1], scope)
+			}
+			return
 		}
 		if role == "lambda" {
 			if len(items) > 2 {

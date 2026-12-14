@@ -196,7 +196,7 @@ func procedureWireBindings(params, body Scmer, parent map[Symbol]struct{}) map[S
 
 // procedurePatternBindings records only captures. Pattern operators and symbol
 // literals are not lexical reads; eval is the sole executable pattern operand.
-func procedurePatternBindings(pattern Scmer, bound map[Symbol]struct{}) {
+func procedurePatternBindings(pattern Scmer, bound map[Symbol]struct{}, onEval func(Scmer)) {
 	pattern = pattern.WithoutSourceInfo()
 	if pattern.IsSymbol() {
 		switch pattern.Symbol() {
@@ -216,7 +216,12 @@ func procedurePatternBindings(pattern Scmer, bound map[Symbol]struct{}) {
 	start := 0
 	if head, ok := symbolName(items[0]); ok {
 		switch head {
-		case "quote", "symbol", "eval", "var":
+		case "eval":
+			if onEval != nil && len(items) == 2 {
+				onEval(items[1])
+			}
+			return
+		case "quote", "symbol", "var":
 			return
 		case "regex":
 			if len(items) < 2 {
@@ -228,7 +233,7 @@ func procedurePatternBindings(pattern Scmer, bound map[Symbol]struct{}) {
 		}
 	}
 	for _, item := range items[start:] {
-		procedurePatternBindings(item, bound)
+		procedurePatternBindings(item, bound, onEval)
 	}
 }
 
@@ -375,7 +380,7 @@ func validateProcedureWire(value Scmer, bound map[Symbol]struct{}, origin *Env, 
 						return err
 					}
 					branch := maps.Clone(bound)
-					procedurePatternBindings(items[i], branch)
+					procedurePatternBindings(items[i], branch, nil)
 					collectProcedureBindings(items[i+1], branch)
 					if err := validateProcedureWire(items[i+1], branch, origin, false, depth+1, bindings...); err != nil {
 						return err
