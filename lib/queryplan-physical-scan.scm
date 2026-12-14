@@ -488,11 +488,12 @@ or keep their own invocation context. */
 original callback and its column dependencies. Only a direct column and one
 immutable outer slot may be read before the first row. */
 (define scan_plan_conditional_point (lambda (columns callback)
-	(match (scan_plan_lambda callback)
-		'(params '((quote if) '((quote nil?) '((quote outer) 1 slot))
+	(match callback
+		'((quote lambda) params '((quote if) '((quote nil?) '((quote outer) 1 slot))
 			'((quote nil?) key) '((quote equal??) test_key test_value)))
 		(begin
-			(define column (scan_plan_param_column key params columns))
+			(define column (if (and (list? params) (equal? (count params) (count columns)))
+				(scan_plan_param_column key params columns) nil))
 			(if (and (symbol? slot) (not (nil? column)) (not (regexp_test column "^[#$]"))
 				(not (has? params 'nil?)) (not (has? params 'equal??))
 				(expression_equal? key test_key)

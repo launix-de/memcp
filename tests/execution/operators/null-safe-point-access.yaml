@@ -9,26 +9,10 @@ setup:
 - sql: CREATE TABLE npa_rows(id INT PRIMARY KEY,bucket INT) ENGINE=memory
 - sql: CREATE TABLE npa_empty(id INT PRIMARY KEY,bucket INT) ENGINE=memory
 - sql: INSERT INTO npa_rows VALUES(1,1),(2,NULL),(3,1),(4,7),(5,NULL)
-- scm: "(begin\n (define make_reader (lambda (relation mode)\n  (begin\n   (define key (quote bucket))\n  \
-    \ (define value (list (quote outer) 1 (quote needle)))\n   (define other (list (quote outer) 1 (quote other)))\n\
-    \   (define value (if (equal? mode \"deferred\") (list (quote error) \"point-binding-must-remain-deferred\"\
-    ) value))\n   (define condition (list (quote if) (list (quote nil?) value)\n    (list (quote nil?) (if\
-    \ (equal? mode \"wrong-null-column\") (quote id) key))\n    (list (quote equal??) key (if (equal? mode\
-    \ \"different-value\") other value))))\n   (define plan (compile_scan_plan (quote scan_order) nil\n   \
-    \ (list (quote table) \"memcp-tests\" false relation false)\n    (list (quote quote) (list \"bucket\" \"\
-    id\"))\n    (list (quote lambda) (list (quote bucket) (quote id)) condition)\n    (list (quote quote) (list\
-    \ \"id\")) (list (quote quote) (list >)) 0 0 3\n    (list (quote quote) (list \"id\" \"bucket\"))\n   \
-    \ (list (quote lambda) (list (quote rows) (quote id) (quote bucket))\n     (list (quote append) (quote\
-    \ rows) (list (quote list) (quote id) (quote bucket))))\n    (list (quote quote) (list)) false))\n   (eval\
-    \ (list (quote lambda) (list (quote needle) (quote other)) plan)))))\n (globalvars \"__null_point_exact\"\
-    \ (make_reader \"npa_rows\" \"exact\"))\n (globalvars \"__null_point_other\" (make_reader \"npa_rows\"\
-    \ \"different-value\"))\n (globalvars \"__null_point_wrong_null\" (make_reader \"npa_rows\" \"wrong-null-column\"\
-    ))\n (globalvars \"__null_point_empty\" (make_reader \"npa_empty\" \"deferred\"))\n true)"
 - sql: DROP TABLE IF EXISTS npa_unicode
 - sql: CREATE TABLE npa_unicode(id INT PRIMARY KEY,bucket VARCHAR(10)) ENGINE=memory
 - sql: INSERT INTO npa_unicode VALUES(1,'É'),(2,'é'),(3,'K'),(4,'K'),(5,NULL)
-- scm: |
-    (rebuild)
+- scm: (rebuild)
 - scm: |
     (begin
      (define make_reader (lambda (relation mode)
@@ -49,25 +33,40 @@ setup:
         (list (quote lambda) (list (quote rows) (quote id) (quote bucket))
          (list (quote append) (quote rows) (list (quote list) (quote id) (quote bucket))))
         (list (quote quote) (list)) false))
-       (eval (list (quote lambda) (list (quote needle) (quote equal??)) plan)))))
-     (globalvars "__npa_compare" (make_reader "npa_rows" "exact"))
+       (eval (list (quote lambda) (list (quote needle)
+          (if (equal? mode "comparator") (quote equal??)
+           (equal? mode "nil-test") (quote nil?) (quote other))) plan)))))
+     (globalvars "__null_point_exact" (make_reader "npa_rows" "exact"))
+     (globalvars "__null_point_other" (make_reader "npa_rows" "different-value"))
+     (globalvars "__null_point_wrong_null" (make_reader "npa_rows" "wrong-null-column"))
+     (globalvars "__null_point_empty" (make_reader "npa_empty" "deferred"))
+     (globalvars "__npa_compare" (make_reader "npa_rows" "comparator"))
+     (globalvars "__npa_nil" (make_reader "npa_rows" "nil-test"))
      (globalvars "__npa_text" (make_reader "npa_unicode" "exact"))
      true)
 test_cases:
+- name: Conditional access respects the enclosing NULL test
+  scm: ((globalvars "__npa_nil") 1 (lambda (item) true))
+  expect:
+    result: [[5,null],[4,7],[3,1]]
+- name: Different comparator bindings on the same reader use their own semantics
+  scm: (list ((globalvars "__npa_compare") 1 equal??) ((globalvars "__npa_compare") 7 (lambda (a b) true)) ((globalvars "__npa_compare") 7 equal??))
+  expect:
+    result: [[[3,1],[1,1]],[[5,null],[4,7],[3,1]],[[4,7]]]
 - name: Conditional equality observes an enclosing comparator
   scm: ((globalvars "__npa_compare") 1 (lambda (a b) true))
   expect:
     result: [[5,null],[4,7],[3,1]]
 - name: A lowercase search retains the matching capital letter
-  scm: ((globalvars "__npa_text") "é" equal??)
+  scm: ((globalvars "__npa_text") "é" nil)
   expect:
     result: [[2,"é"],[1,"É"]]
 - name: Unicode simple folding includes the Kelvin sign
-  scm: ((globalvars "__npa_text") "K" equal??)
+  scm: ((globalvars "__npa_text") "K" nil)
   expect:
     result: [[4,"K"],[3,"K"]]
 - name: A NULL string input reads the NULL partition
-  scm: ((globalvars "__npa_text") nil equal??)
+  scm: ((globalvars "__npa_text") nil nil)
   expect:
     result: [[5,null]]
 - name: A NULL point reads the complete NULL partition in native order
