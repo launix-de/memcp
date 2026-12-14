@@ -1544,11 +1544,20 @@ func (s *StorageIndex) buildIndex(cols []colGetter, tx *TxContext) {
 					colIdx := col.index
 					va := materialized[rowA+uint(keyIdx)]
 					vb := materialized[rowB+uint(keyIdx)]
-					// Dictionary entries often repeat the very same text value.
-					// Under natural ordering this proves a tie, never a row match.
-					// Keep comparing the suffix and leave custom callbacks untouched.
-					if col.natural && va == vb && va.IsString() {
-						continue
+					if col.natural {
+						// Less compares two native integers as signed int64. Compare
+						// once, including ties, without converting mixed values.
+						if va.IsInt() && vb.IsInt() {
+							left, right := va.Int(), vb.Int()
+							if left != right {
+								return left < right
+							}
+							continue
+						}
+						// Identical dictionary text cannot distinguish these rows.
+						if va == vb && va.IsString() {
+							continue
+						}
 					}
 					if keys := collationKeys[keyIdx]; keys != nil {
 						if va.IsNil() || vb.IsNil() {
