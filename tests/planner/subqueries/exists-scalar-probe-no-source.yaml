@@ -349,6 +349,43 @@ test_cases:
           _ false))
     expect: {result: true}
 
+  - name: Per-call clocks and random sources remain volatile inside nested aggregate lists
+    scm: |
+      (begin
+        (define clock (list sysdate))
+        (list
+          (scalar_access_probe_expr_volatile? clock)
+          (scalar_access_probe_expr_volatile? (list (symbol "sysdate")))
+          (scalar_access_probe_expr_volatile? (list (list (symbol "min") clock) (list (symbol "sum") 1)))
+          (scalar_access_probe_expr_volatile? (list (symbol "quote") clock))
+          (scalar_access_probe_expr_volatile? (list now))
+          (scalar_access_probe_expr_volatile? (list sql_rand))
+          (scalar_access_probe_expr_volatile? (list randomBytes 12))))
+    expect:
+      result: [true, true, true, false, false, true, true]
+
+  - name: Closed aggregate aliases preserve independent draws across RAND and RANDOM
+    scm: |
+      (begin
+        (define sess (newsession))
+        (define output (newsession))
+        (define query "SELECT
+          (SELECT SUM(a.owner_id) FROM espn_parent a) AS first_sum,
+          (SELECT SUM(b.owner_id) FROM espn_parent b) AS second_sum,
+          (SELECT MIN(RAND()) FROM espn_parent c) AS x,
+          (SELECT MIN(RANDOM()) FROM espn_parent d) AS y,
+          (SELECT MIN(RAND()) FROM espn_parent e) AS z")
+        (define formula (cached_parse (newcachemap) (list parse_sql) "memcp-tests" query nil "root" sess true nil))
+        (sql_execute_formula sess nil formula (lambda (row) (output "row" row)) (lambda fields nil))
+        (define row (output "row"))
+        (define draws (map (list "x" "y" "z") (lambda (name) (get_assoc row name))))
+        (list (get_assoc row "first_sum") (get_assoc row "second_sum")
+          (map draws (lambda (v) (and (>= v 0) (< v 1))))
+          (not (and (equal? (car draws) (cadr draws)) (equal? (car draws) (nth draws 2))))))
+    expect:
+      result: [30, 30, [true, true, true], true]
+
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS espn_share"
   - sql: "DROP TABLE IF EXISTS espn_parent"
