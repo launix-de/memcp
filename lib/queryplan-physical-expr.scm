@@ -2747,7 +2747,16 @@ choices. */
 			row. Make that lexical ownership explicit for scan-bound compilation
 			and for a caller binding with the same spelling as a cache key. */
 			(begin
-				(define point (list (quote outer) 1 (nth point_values i)))
+				(define value (nth point_values i))
+				/* For a fixed tuple slot only the tuple needs a lexical
+				binding. Keep the projection in the filter so nested
+				callbacks capture that binding directly. */
+				(define point (match value
+					((symbol nth) tuple slot)
+					(if (and (symbol? tuple) (number? slot))
+						(list (quote nth) (list (quote outer) 1 tuple) slot)
+						(list (quote outer) 1 value))
+					_ (list (quote outer) 1 value)))
 				(list (quote if) (list (quote nil?) point)
 					(list (quote nil?) (nth key_symbols i))
 					(list equality (nth key_symbols i) point))))))))
