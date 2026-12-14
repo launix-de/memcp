@@ -101,14 +101,43 @@ func TestLargeReducerAnalysisDoesNotRecurse(t *testing.T) {
 	}
 }
 
+// A fully constant helper call folds to a fresh native List. Keep a
+// separate runtime argument so the transfer rewrite must still fire.
+func checkFreshPairAppend(env *Env, helper Symbol, folded Scmer) error {
+	hint, ok := env.optimizerProcHint(helper)
+	if !ok || !hint.Transfer() || hint.Length() != 2 {
+		return fmt.Errorf("%s lost its fresh pair return contract", helper)
+	}
+	items, ok := scmerSlice(folded)
+	if !ok || len(items) != 4 || !isList(items[0]) {
+		return fmt.Errorf("expected a folded native list for %s, got %s", helper, String(folded))
+	}
+	first, second := Eval(folded, env), Eval(folded, env)
+	want := NewSlice([]Scmer{NewInt(1), NewInt(2), NewInt(3)})
+	if !Equal(first, want) || !Equal(second, want) || first.ptr == second.ptr {
+		return fmt.Errorf("%s did not produce independent lists: %s and %s", helper, String(first), String(second))
+	}
+	input := NewSymbol("input")
+	body := NewSlice([]Scmer{NewSymbol("append"), NewSlice([]Scmer{NewSymbol(string(helper)), input, NewInt(2)}), NewInt(3)})
+	dynamic := Optimize(NewSlice([]Scmer{NewSymbol("lambda"), NewSlice([]Scmer{input}), body}), env, nil)
+	var out bytes.Buffer
+	Serialize(&out, dynamic, env)
+	if !strings.Contains(out.String(), "append_mut") {
+		return fmt.Errorf("%s lost runtime append_mut: %s", helper, String(dynamic))
+	}
+	if got := Apply(Eval(dynamic, env), NewInt(4)); !Equal(got, NewSlice([]Scmer{NewInt(4), NewInt(2), NewInt(3)})) {
+		return fmt.Errorf("%s returned %s for runtime input", helper, String(got))
+	}
+	return nil
+}
+
 func TestSchemeHelperFreshReturnEnablesMutRewrite(t *testing.T) {
 	env := newOptimizerTestEnv()
 	EvalAll("optimizer return test", `(define fresh_pair (lambda (a b) (list a b)))`, env)
 
 	optimized := optimizeTestSource(t, env, `(append (fresh_pair 1 2) 3)`)
-	serialized := serializedTestExpr(t, env, optimized)
-	if !strings.Contains(serialized, "append_mut") {
-		t.Fatalf("fresh Scheme helper did not enable append_mut: %s", serialized)
+	if err := checkFreshPairAppend(env, "fresh_pair", optimized); err != nil {
+		t.Fatal(err)
 	}
 	if got := Eval(optimized, env); !Equal(got, NewSlice([]Scmer{NewInt(1), NewInt(2), NewInt(3)})) {
 		t.Fatalf("optimized helper call returned %s", String(got))
@@ -186,8 +215,8 @@ func TestConcurrentSchemeReturnInferenceDoesNotMutateEnvironment(t *testing.T) {
 					return
 				}
 				call := Optimize(CloneOptimizerExpression(callExpr), workerEnv, nil)
-				if !strings.Contains(String(call), "append_mut") {
-					errors <- fmt.Errorf("iteration %d lost transfer rewrite: %s", iteration, String(call))
+				if err := checkFreshPairAppend(workerEnv, "concurrent_pair", call); err != nil {
+					errors <- fmt.Errorf("iteration %d: %w", iteration, err)
 					return
 				}
 			}
@@ -234,8 +263,8 @@ func TestSchemeHelperReturnHintFollowsEnvironmentChain(t *testing.T) {
 	child := &Env{Vars: make(Vars), Outer: parent}
 
 	optimized := optimizeTestSource(t, child, `(append (inherited_pair 1 2) 3)`)
-	if serialized := serializedTestExpr(t, child, optimized); !strings.Contains(serialized, "append_mut") {
-		t.Fatalf("inherited helper hint did not enable append_mut: %s", serialized)
+	if err := checkFreshPairAppend(child, "inherited_pair", optimized); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -245,8 +274,8 @@ func TestSchemeHelperLocalBeginDoesNotReplaceOuterHint(t *testing.T) {
 	optimizeTestSource(t, env, `(begin (define outer_pair (lambda (value) value)) (outer_pair 1))`)
 
 	optimized := optimizeTestSource(t, env, `(append (outer_pair 1 2) 3)`)
-	if serialized := serializedTestExpr(t, env, optimized); !strings.Contains(serialized, "append_mut") {
-		t.Fatalf("local begin replaced outer helper hint: %s", serialized)
+	if err := checkFreshPairAppend(env, "outer_pair", optimized); err != nil {
+		t.Fatal(err)
 	}
 }
 
