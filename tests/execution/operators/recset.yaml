@@ -701,3 +701,40 @@ test_cases:
           nil))
     expect:
       error: true
+
+  - name: "Signed projection preserves gaps, duplicates and transaction visibility after rebuild"
+    setup:
+      - sql: DROP TABLE IF EXISTS recset_signed
+      - sql: CREATE TABLE recset_signed (id INT PRIMARY KEY, k INT NOT NULL, nullable_k INT, interval_key INT, sparse_key INT)
+      - sql: |
+          INSERT INTO recset_signed VALUES
+            (1,-9,-9,-1,-9), (2,1,1,0,1), (3,-1,-1,1,-9), (4,0,NULL,1,NULL),
+            (5,-9,-9,NULL,NULL), (6,2,2,NULL,NULL), (7,1,1,NULL,NULL), (8,-2,-2,NULL,NULL)
+      - scm: '(rebuild (table "memcp-tests" false "recset_signed" false) true false)'
+      - sql: DELETE FROM recset_signed WHERE id = 7
+      - sql: INSERT INTO recset_signed VALUES (9,0,0,NULL,NULL)
+    scm: |
+      (begin
+        (define tbl (table "memcp-tests" false "recset_signed" false))
+        (define access (eval (compile_scan_access '() (scheme "(lambda () true)"))))
+        (define visible_ids (lambda (tx)
+          (begin
+            (define src (scan_recset tx tbl (car access) (cadr access) '() (lambda () true)))
+            (define matches (lambda (key dest)
+              (scan_order tx (recset_project_join tx src (list key) tbl (list dest))
+                (car access) (cadr access) '() (lambda () true)
+                '("id") '(<) 0 0 100 '("id")
+                (lambda (acc id) (append acc id)) '() false)))
+            (list (matches "interval_key" "k") (matches "sparse_key" "k")
+                  (matches "interval_key" "nullable_k")))))
+        (define session (newsession))
+        (tx_begin_acid session)
+        (define tx (session "__memcp_tx"))
+        (insert tbl '("id" "k" "nullable_k") (list (list 10 1 1)) '() nil false nil tx)
+        (define own (visible_ids tx))
+        (tx_rollback session)
+        (list own (visible_ids nil)))
+    expect:
+      result: [[[2, 3, 4, 9, 10], [1, 2, 5, 10], [2, 3, 9, 10]], [[2, 3, 4, 9], [1, 2, 5], [2, 3, 9]]]
+    cleanup:
+      - sql: DROP TABLE IF EXISTS recset_signed
