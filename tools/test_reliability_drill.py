@@ -452,6 +452,39 @@ class ClusterSuiteTests(unittest.TestCase):
 		self.assertEqual(replication.io_difference(before, current),
 			{"cluster_receive": {"operations": 2, "bytes": 200, "wait_ns": 300}})
 
+	def test_capacity_rejection_retains_both_snapshots_without_crediting_remote_work(self):
+		from types import SimpleNamespace
+		with tempfile.TemporaryDirectory() as temp:
+			nodes = [SimpleNamespace(index=i, port=1, password="admin", database="memcp-tests")
+				for i in range(2)]
+			calls = []
+			def status(node):
+				count = calls.count(node.index)
+				calls.append(node.index)
+				value = self.snapshot(node.index)
+				value["budget"].update(ShardMemory=45 + count, ShardBudget=45)
+				value["state"].update(capacity=7 + count, connected=1)
+				return value
+			runner = replication.ClusterSQLTestRunner(nodes[0], nodes, Path(temp), [],
+				Path(temp) / "report.json", status)
+			case = {"name": "cold scan", "sql": "SELECT id FROM items",
+				"expect": {"rows": 0, "data": [], "cluster": {"min_remote_shards": 1}}}
+			response = SimpleNamespace(status_code=500,
+				text="SQL Error: cluster has insufficient shard RAM capacity", headers={})
+			with (mock.patch.object(replication, "io_stats", return_value={}),
+					mock.patch.object(runner, "ensure_database"),
+					mock.patch.object(runner, "execute_sql", return_value=response) as execute,
+					mock.patch("builtins.print")):
+				self.assertFalse(runner.run_test_case(case, "memcp-tests"))
+			self.assertEqual(sum(call.args[1] == case["sql"] for call in execute.call_args_list), 1)
+			self.assertEqual(calls, [0, 1, 0, 1])
+			row = json.loads((Path(temp) / "report.json").read_text())[-1]
+			self.assertEqual(row["status"], "failed")
+			self.assertEqual(row["cluster"]["remote_shards"], 0)
+			self.assertEqual(row["cluster"]["shard_admission"]["node-1"], [
+				{"bytes": 45, "budget": 45, "capacity": 7, "connected": 1},
+				{"bytes": 46, "budget": 45, "capacity": 8, "connected": 1}])
+
 	def test_correct_sql_cannot_borrow_setup_explain_or_cleanup_remote_work(self):
 		from types import SimpleNamespace
 		for remote_body in (False, True):

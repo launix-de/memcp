@@ -173,6 +173,15 @@ def cluster_evidence(before, after, data_bytes=0, ingress_index=0):
     return {"remote_shards": delegated, "remote_nodes": sum(delta > 0 for i, delta in enumerate(received) if i != ingress_index),
             "remote_node_ids": [identity for i, (identity, delta) in enumerate(zip(identities, received)) if i != ingress_index and delta > 0],
             "received": dict(zip(identities, received)), "data_bytes": data_bytes,
+            # Retain the existing operation snapshots even if SQL fails. These
+            # counters describe read admission, never proof of remote execution.
+            "shard_admission": {
+                identity: [{"bytes": sample["budget"].get("ShardMemory"),
+                            "budget": sample["budget"].get("ShardBudget"),
+                            "capacity": sample["state"].get("capacity"),
+                            "connected": sample["state"].get("connected")}
+                           for sample in (previous, current)]
+                for identity, previous, current in zip(identities, before, after)},
             "largest_node_ram": max(item["budget"]["MemoryBudget"] for item in after)}
 
 
@@ -345,6 +354,8 @@ class ClusterSQLTestRunner(SQLTestRunner):
             return True
         except Exception as error:
             current.update(status="failed", error=str(error))
+            if "cluster" in current:
+                print("Shard admission before/after", json.dumps(current["cluster"]["shard_admission"]))
             # Keep suite failure accounting in the ordinary runner, including
             # cluster evidence failures after a successful SQL result.
             if not self.failed_tests or self.failed_tests[-1][0] != case.get("name"):
