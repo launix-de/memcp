@@ -80,6 +80,10 @@ type nodeCluster struct {
 	delegated atomic.Uint64
 	locality  atomic.Uint64
 	capacity  atomic.Uint64
+
+	// Diagnostic only. Publish the last failed scan resource as a single
+	// immutable sample. A local refusal followed by delegation is not a failure.
+	lastExhaustedScan atomic.Pointer[scanExhaustion]
 }
 
 func activeNodeCluster() *nodeCluster {
@@ -392,6 +396,7 @@ func initNodeCluster(en *scm.Env) {
 			return scm.NewNil()
 		}
 		view := cluster.view.Load()
+		last := cluster.lastExhaustedScan.Load()
 		output := struct {
 			Self      clusterMember   `json:"self"`
 			Members   []clusterMember `json:"members"`
@@ -400,9 +405,17 @@ func initNodeCluster(en *scm.Env) {
 			Delegated uint64          `json:"delegated"`
 			Locality  uint64          `json:"locality"`
 			Capacity  uint64          `json:"capacity"`
-		}{cluster.self, view.members, len(view.links), cluster.received.Load(), cluster.delegated.Load(), cluster.locality.Load(), cluster.capacity.Load()}
+			Exhausted uint64          `json:"exhausted_scans,omitempty"`
+		}{cluster.self, view.members, len(view.links), cluster.received.Load(), cluster.delegated.Load(), cluster.locality.Load(), cluster.capacity.Load(), 0}
+		if last != nil {
+			output.Exhausted = last.sequence
+		}
 		var resources json.RawMessage
+		var exhausted *mosiResource
 		if len(a) > 0 && scm.ToBool(a[0]) {
+			if last != nil {
+				exhausted = &last.resource
+			}
 			var err error
 			resources, err = cluster.manager.statusSnapshot()
 			if err != nil {
@@ -410,10 +423,11 @@ func initNodeCluster(en *scm.Env) {
 			}
 		}
 		data, err := json.Marshal(struct {
-			State     any             `json:"state"`
-			Budget    CacheStat       `json:"budget"`
-			Resources json.RawMessage `json:"resources,omitempty"`
-		}{output, GlobalCache.Stat(), resources})
+			State             any             `json:"state"`
+			Budget            CacheStat       `json:"budget"`
+			Resources         json.RawMessage `json:"resources,omitempty"`
+			LastExhaustedScan *mosiResource   `json:"last_exhausted_scan,omitempty"`
+		}{output, GlobalCache.Stat(), resources, exhausted})
 		if err != nil {
 			panic(err)
 		}

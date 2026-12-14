@@ -457,13 +457,20 @@ class ClusterSuiteTests(unittest.TestCase):
 		with tempfile.TemporaryDirectory() as temp:
 			nodes = [SimpleNamespace(index=i, port=1, password="admin", database="memcp-tests")
 				for i in range(2)]
+			resource = {"database": "db", "table": "items", "shard": "s1"}
+			for node in nodes:
+				node.client = mock.Mock()
+			nodes[0].client.scm.return_value = json.dumps(json.dumps({
+				"state": {"self": {"id": "node-0"}, "exhausted_scans": 3},
+				"last_exhausted_scan": resource}))
 			calls = []
 			def status(node):
 				count = calls.count(node.index)
 				calls.append(node.index)
 				value = self.snapshot(node.index)
 				value["budget"].update(ShardMemory=45 + count, ShardBudget=45)
-				value["state"].update(capacity=7 + count, connected=1)
+				value["state"].update(capacity=7 + count, connected=1,
+					exhausted_scans=2 + (count if node.index == 0 else 0))
 				return value
 			runner = replication.ClusterSQLTestRunner(nodes[0], nodes, Path(temp), [],
 				Path(temp) / "report.json", status)
@@ -484,6 +491,20 @@ class ClusterSuiteTests(unittest.TestCase):
 			self.assertEqual(row["cluster"]["shard_admission"]["node-1"], [
 				{"bytes": 45, "budget": 45, "capacity": 7, "connected": 1},
 				{"bytes": 46, "budget": 45, "capacity": 8, "connected": 1}])
+			self.assertEqual(row["cluster"]["last_exhausted_scan"], {"node-0": resource})
+			nodes[0].client.scm.assert_called_once_with("(cluster_status true)")
+			nodes[1].client.scm.assert_not_called()
+
+	def test_exhausted_scan_never_reports_a_newer_sample_or_masks_the_failure(self):
+		node = mock.Mock()
+		node.client.scm.return_value = json.dumps({
+			"state": {"self": {"id": "node-0"}, "exhausted_scans": 4},
+			"last_exhausted_scan": {"table": "later"}})
+		self.assertEqual(replication.exhausted_scan_resource(node, "node-0", 3),
+			{"unavailable": "sample changed"})
+		node.client.scm.side_effect = TimeoutError()
+		self.assertEqual(replication.exhausted_scan_resource(node, "node-0", 3),
+			{"unavailable": "TimeoutError"})
 
 	def test_correct_sql_cannot_borrow_setup_explain_or_cleanup_remote_work(self):
 		from types import SimpleNamespace

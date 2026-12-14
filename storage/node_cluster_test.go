@@ -1941,6 +1941,14 @@ func TestClusterScanAdmissionAfterRedirect(t *testing.T) {
 				} else if fmt.Sprint(result.err.r) != "cluster has insufficient shard RAM capacity" || cluster.delegated.Load() != 0 {
 					t.Fatalf("expected capacity rejection: %v", result.err.r)
 				}
+				last := cluster.lastExhaustedScan.Load()
+				if tc.steps[len(tc.steps)-1].reply == complete {
+					if last != nil {
+						t.Fatalf("successful redirect recorded exhaustion: %v", last)
+					}
+				} else if last == nil || last.sequence != 1 || last.resource != expected.Resource {
+					t.Fatalf("missing exhausted resource: got %v, want %v", last, expected.Resource)
+				}
 			case <-ctx.Done():
 				t.Fatal(ctx.Err())
 			}

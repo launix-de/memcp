@@ -20,6 +20,11 @@ import "sync/atomic"
 import "github.com/google/uuid"
 import "github.com/launix-de/memcp/storage/mosi"
 
+type scanExhaustion struct {
+	sequence uint64
+	resource mosiResource
+}
+
 type clusterCapacityRejection struct{}
 
 func (clusterCapacityRejection) Error() string { return "cluster shard RAM capacity unavailable" }
@@ -255,6 +260,18 @@ func (executor *clusterScanExecutor) ExecuteShardScan(resource mosiResource, inv
 			referrers = referrers[:n-1]
 			attempted[next.member.ID] = false
 			candidates = append([]*clusterLink{next}, candidates...)
+		}
+	}
+	// Keep the public error stable. Record only exhausted placement, outside
+	// the successful path and without retaining the executor or transaction.
+	last := &executor.cluster.lastExhaustedScan
+	sample := &scanExhaustion{sequence: 1, resource: resource}
+	for previous := last.Load(); ; previous = last.Load() {
+		if previous != nil {
+			sample.sequence = previous.sequence + 1
+		}
+		if last.CompareAndSwap(previous, sample) {
+			break
 		}
 	}
 	panic("cluster has insufficient shard RAM capacity")
