@@ -65,6 +65,14 @@ class ReleaseSourceTests(unittest.TestCase):
 			(sources / "sources.list").write_text(legacy)
 			(sources / "sources.list.d/ubuntu.sources").write_text(deb822)
 			(sources / "sources.list.d/other.list").write_text(unrelated)
+			if scenario == "unused-prod":
+				parts = sources / "sources.list.d"
+				(parts / "microsoft-prod.list").write_text(
+					"deb [arch=amd64 signed-by=/usr/share/keyrings/microsoft-prod.gpg] "
+					"https://packages.microsoft.com/ubuntu/24.04/prod noble main\n")
+				(parts / "microsoft-prod.sources").write_text(
+					"Types: deb\nURIs: https://packages.microsoft.com/ubuntu/26.04/prod\n"
+					"Suites: resolute\nComponents: main\nSigned-By: /usr/share/keyrings/microsoft-prod.gpg\n")
 			if scenario == "mirrorlist" or mirrorlist:
 				(sources / "apt-mirrors.txt").write_text(f"http://{mirror_host}/ubuntu/\n")
 				deb822 = deb822.replace(f"https://{mirror_host}/ubuntu",
@@ -81,6 +89,10 @@ class ReleaseSourceTests(unittest.TestCase):
 				    log.write(json.dumps(args) + '\\n')
 				scenario = os.environ['FAKE_APT_SCENARIO']
 				if 'update' in args:
+				    if scenario == 'unused-prod':
+				        parts = pathlib.Path(os.environ['APT_SOURCES_DIRECTORY']) / 'sources.list.d'
+				        if any(parts.glob('microsoft-prod.*')):
+				            sys.exit(100)
 				    count = sum('update' in json.loads(line) for line in (root / 'calls.jsonl').read_text().splitlines())
 				    if scenario == 'hang' and count == 1:
 				        time.sleep(10)
@@ -131,6 +143,14 @@ class ReleaseSourceTests(unittest.TestCase):
 			self.assertIn("Acquire::Retries=3", args)
 			self.assertIn("Acquire::http::Timeout=30", args)
 			self.assertIn("Acquire::https::Timeout=30", args)
+
+	def test_apt_excludes_unused_runner_prod_feed_before_first_update(self):
+		result, calls, legacy, deb822, unrelated, old_legacy, old_deb822, old_unrelated = self.apt_setup("unused-prod")
+		self.assertEqual(result.returncode, 0, result.stdout)
+		self.assertEqual((legacy, deb822, unrelated), (old_legacy, old_deb822, old_unrelated))
+		self.assertEqual(len(calls), 2)
+		self.assertIn("--error-on=any", calls[0])
+		self.assertEqual(calls[-1][-4:], ["install", "-y", "mariadb-client", "rpm"])
 
 	def test_apt_recovers_once_without_changing_repository_trust(self):
 		result, calls, legacy, deb822, unrelated, old_legacy, old_deb822, old_unrelated = self.apt_setup("transient")
