@@ -6482,20 +6482,40 @@ deliberately retained: dropping one would change COUNT and other aggregates. */
 								(and (equal? (stage_result_max_rows_per_partition stage) 1)
 									(not (has_assoc? referenced_aliases (source_alias src)))))))))))))
 
-(define prune_unused_stage_outputs_reversed (lambda (reversed_sources default_alias stage_index referenced_aliases)
-	(match (coalesceNil reversed_sources '())
-		(cons src rest) (if (unused_single_row_stage_output? stage_index referenced_aliases src)
-			(prune_unused_stage_outputs_reversed rest default_alias stage_index referenced_aliases)
+/* Scalar-source demand follows JOIN dependencies regardless of source-catalog
+position. Multirow/native sources and real consumers root the reachability
+closure; unused single-row cycles have no root and remain removable. */
+(define stage_source_demand_visit (lambda (source_index default_alias pending seen)
+	(match (coalesceNil pending '())
+		(cons alias rest) (if (has_assoc? seen alias)
+			(stage_source_demand_visit source_index default_alias rest seen)
 			(begin
-				(define tail (prune_unused_stage_outputs_reversed rest default_alias stage_index
-					(query_expr_alias_set default_alias (source_join_expr src) referenced_aliases)))
-				(cons src tail)))
-		_ '())))
+				(define src (get_assoc source_index alias nil))
+				(define dependencies (if (nil? src) '()
+					(extract_assoc (query_expr_alias_set default_alias (source_join_expr src) '())
+						(lambda (dependency _present) dependency))))
+				(stage_source_demand_visit source_index default_alias
+					(merge (list dependencies rest)) (set_assoc seen alias true))))
+		_ seen)))
 
 (define prune_unused_stage_output_sources (lambda (sources default_alias stage_index consumers)
-	(reverse (prune_unused_stage_outputs_reversed
-		(reverse (coalesceNil sources '())) default_alias stage_index
-		(query_exprs_alias_set default_alias consumers)))))
+	(begin
+		(define available (coalesceNil sources '()))
+		(define direct (query_exprs_alias_set default_alias consumers))
+		/* Every source retained independently of its JOIN dependencies is a
+		root. Classify each source once, then follow edges only if some source
+		could still be pruned. Outer consumer aliases need no local lookup. */
+		(define roots (filter available (lambda (src)
+			(not (unused_single_row_stage_output? stage_index direct src)))))
+		(if (equal? (count roots) (count available))
+			available
+			(begin
+				(define source_index (reduce available (lambda (index src)
+					(set_assoc index (source_alias src) src)) '()))
+				(define demanded (stage_source_demand_visit source_index default_alias
+					(map roots source_alias) '()))
+				(filter available (lambda (src)
+					(has_assoc? demanded (source_alias src)))))))))
 
 (define query_block_stage_consumers (lambda (block extra_consumers)
 	(merge (list
