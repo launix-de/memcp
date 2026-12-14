@@ -2665,18 +2665,17 @@ func (t *storageShard) initMapReducer(mr *ShardMapReducer, cols []string, mapRed
 			continue
 		}
 		if needsMutationMetadata && mr.isIncrement[i] {
-			if fnptr := mr.incrClosureFn[i]; fnptr != nil {
-				mr.mainGetters[i] = func(id uint32, batchid uint32) scm.Scmer {
-					return scm.NewClosure(fnptr, id)
-				}
-			} else {
-				mr.mainGetters[i] = func(id uint32, batchid uint32) scm.Scmer {
-					return scm.NewClosure(mr.noopClosureFn, id)
-				}
+			// Both paths pass absolute record IDs. IncrementalUpdateTx owns
+			// cached and not-yet-materialized values on either side of mainCount.
+			fnptr := mr.incrClosureFn[i]
+			if fnptr == nil {
+				fnptr = mr.noopClosureFn
 			}
-			mr.deltaGetters[i] = func(id uint32, batchid uint32) scm.Scmer {
-				return scm.NewClosure(mr.noopClosureFn, id)
+			getter := func(id uint32, batchid uint32) scm.Scmer {
+				return scm.NewClosure(fnptr, id)
 			}
+			mr.mainGetters[i] = getter
+			mr.deltaGetters[i] = getter
 			continue
 		}
 		if needsMutationMetadata && mr.isSet[i] {
