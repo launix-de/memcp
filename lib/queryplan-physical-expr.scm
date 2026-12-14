@@ -380,7 +380,7 @@ Quoted program data never executes and cannot make a producer volatile. */
 	(match expr
 		((symbol quote) _data) false
 		(cons head tail) (or (scalar_access_probe_expr_volatile? head) (contains?
-			(list (symbol "sql_rand") (symbol "randomBytes") (symbol "uuid") (symbol "uuid_v1") (symbol "uuid_v4") (symbol "uuid_v7")) head)
+			(list (symbol "sysdate") (symbol "sql_rand") (symbol "randomBytes") (symbol "uuid") (symbol "uuid_v1") (symbol "uuid_v4") (symbol "uuid_v7")) head)
 			(reduce tail (lambda (found item)
 				(or found (scalar_access_probe_expr_volatile? item))) false))
 		_ false)))
