@@ -2251,3 +2251,97 @@ func TestClusterDelegationUsesKnownSuccessorAfterPeerRestart(t *testing.T) {
 		t.Fatal("delegation mutated its shared input description")
 	}
 }
+
+func TestClusterLocationFailureDuringShardForward(t *testing.T) {
+	for _, scenario := range []string{"unchanged", "new-uuid", "new-primary"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			service := &nodeScanService{}
+			cluster := &nodeCluster{self: clusterMember{ID: "requester"}, service: service, ctx: ctx}
+			cluster.initializeManager()
+			schema := &mosiPeer{ctx: ctx, done: make(chan struct{}), outgoing: newMosiMailbox(), scanService: service}
+			owner := &mosiPeer{ctx: ctx, done: make(chan struct{}), outgoing: newMosiMailbox(), scanService: service}
+			cluster.view.Store(&clusterView{links: []*clusterLink{
+				{member: clusterMember{ID: "directory"}, peer: schema},
+				{member: clusterMember{ID: "successor"}, peer: owner},
+			}})
+			r := cluster.manager
+			db := mosiResource{Database: "inflight_lookup"}
+			r.resourceCell(db).ownstate.Initialize(mosi.IO)
+			r.updateRecord(db, func(record *replicaRecord) bool { record.Owner = "directory"; return true })
+			from := mosiResource{Database: db.Database, Table: "items", Shard: uuid.NewString()}
+			to := from
+			to.Shard = uuid.NewString()
+			original := r.resourceCell(from)
+			original.ownstate.Initialize(mosi.IO)
+			done := make(chan any, 1)
+			go func() {
+				defer func() {
+					if failure := recover(); failure != nil {
+						done <- failure
+					}
+				}()
+				done <- cluster.obtain(ctx, from, mosi.M)
+			}()
+			select {
+			case <-schema.outgoing.ready:
+			case <-ctx.Done():
+				t.Fatal("no initial location request")
+			}
+			message := takeMosi(schema.outgoing)
+			var request struct {
+				Return, Method string
+				Data           []byte
+			}
+			var requested mosiResource
+			if err := decodeTestInvocation(message.Channel, message.Payload, &request); err != nil || request.Method != "cluster.location" || unmarshalNode(request.Data, &requested) != nil || requested != from {
+				t.Fatal("expected location request for original shard", err, requested)
+			}
+			target := original
+			if scenario == "new-primary" {
+				target = r.resourceCell(to)
+				target.ownstate.Initialize(mosi.IO)
+			}
+			if scenario != "unchanged" {
+				r.updateRecord(to, func(record *replicaRecord) bool {
+					record.Owner, record.Epoch = "successor", 2
+					return true
+				})
+				r.forwardResource(from, to)
+				if original.resolved() != target || *target.resource.Load() != to {
+					t.Fatal("forwarding did not publish the expected successor")
+				}
+			}
+			entry, _ := service.handles.Load(controlReturnSlot(request.Return))
+			deliverTestCompletion(t, entry, scanCompletion{Panic: &scanPanic{Message: "schema owner has no shard location"}})
+			select {
+			case <-schema.outgoing.ready:
+				t.Fatal("repeated failed schema lookup")
+			case result := <-done:
+				if scenario != "unchanged" || result != mosi.NetworkError || original.ownstate.Phase() != mosi.IO || owner.outgoing.len() != 0 {
+					t.Fatal("unexpected lookup outcome", result)
+				}
+				return
+			case <-owner.outgoing.ready:
+				msg := takeMosi(owner.outgoing)
+				if scenario == "unchanged" || msg.Packet == nil || msg.Packet.Resource != to || msg.Packet.Kind != "write" {
+					t.Fatal("wrong acquisition", msg.Packet)
+				}
+				if _, err := target.ownstate.Grant(msg.Packet.ID, mosi.M, func() error { return nil }); err != nil {
+					t.Fatal(err)
+				}
+			case <-ctx.Done():
+				t.Fatal("location failure did not resolve")
+			}
+			select {
+			case result := <-done:
+				if result != target || target.ownstate.Phase() != mosi.M {
+					t.Fatal("successor grant lost", result)
+				}
+			case <-ctx.Done():
+				t.Fatal("successor acquisition did not complete")
+			}
+		})
+	}
+}

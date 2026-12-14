@@ -465,6 +465,17 @@ func (cluster *nodeCluster) obtain(parent context.Context, resource mosiResource
 			// an earlier owner need not know this successor at all.
 			owner, err = cluster.locate(ctx, resource)
 			if err != nil {
+				// A rebuild can forward this shard while its location RPC is in
+				// flight. Check the published binding under forwardResource's lock
+				// before attributing the old lookup failure to the successor.
+				r.mu.Lock()
+				current := c.resolved()
+				changed := current != c || *current.resource.Load() != resource
+				r.mu.Unlock()
+				if changed && ctx.Err() == nil {
+					c, owner = current, ""
+					continue
+				}
 				fmt.Println("cluster owner lookup failed:", resource.key(), err)
 				panic(mosi.NetworkError)
 			}
