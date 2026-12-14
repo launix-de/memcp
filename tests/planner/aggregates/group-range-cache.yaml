@@ -2326,3 +2326,17 @@ test_cases:
     scm: ((globalvars "__range_point_empty") 1)
     expect:
       result: []
+
+  - name: Fixed tuple slots retain the caller key across shadowed range filters
+    scm: |
+      (begin
+        (define terms (range_cache_point_terms (list 'bucket 'nth)
+          (list (list 'nth 'bucket 1) (list 'nth 'bucket 2)) 'equal??))
+        (define build (eval (list 'lambda (list 'bucket)
+          (list 'lambda (list 'bucket 'nth) (cons 'and terms)))))
+        (define first (build (list 42 0 nil)))
+        (define second (build (list 42 1 7)))
+        (list (first 0 nil) (first 1 nil) (first 0 7)
+          (second 1 7) (second 1 8) (first 0 nil)))
+    expect:
+      result: [true, false, false, true, false, true]

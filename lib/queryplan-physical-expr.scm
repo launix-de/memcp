@@ -2753,7 +2753,8 @@ choices. */
 				callbacks capture that binding directly. */
 				(define point (match value
 					((symbol nth) tuple slot)
-					(if (and (symbol? tuple) (number? slot))
+					(if (and (symbol? tuple) (number? slot)
+						(not (contains? key_symbols (quote nth))))
 						(list (quote nth) (list (quote outer) 1 tuple) slot)
 						(list (quote outer) 1 value))
 					_ (list (quote outer) 1 value)))
