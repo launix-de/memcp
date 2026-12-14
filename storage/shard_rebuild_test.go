@@ -3461,3 +3461,50 @@ func TestORCInvalidationReadsReloadedSortColumn(t *testing.T) {
 		t.Fatal("invalidation did not compare the reloaded sort values against the suffix boundary")
 	}
 }
+
+func TestScanCancelledBetweenInitializationAndShardRead(t *testing.T) {
+	tbl, _ := createDurabilityTestTable(t, "memcp-tests", 2)
+	ss := &scm.SessionState{}
+	seq := ss.BeginQuery("Query", "cancel before acquisition")
+	defer ss.EndQuery(seq, "Sleep", "")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ss.SetQueryContext(seq, ctx)
+	tx := NewTxContext(TxCursorStability)
+	tx.beginQuery(ss, seq, "cancel before acquisition")
+	defer tx.endQuery(seq)
+	newer := ss.BeginQuery("Query", "overlapping request")
+	defer ss.EndQuery(newer, "Sleep", "")
+	ss.SetQueryContext(newer, context.Background())
+
+	// The coordinator initializes its reduction before it acquires a shard.
+	// Force this boundary without depending on worker scheduling or disk I/O.
+	neutral := scm.NewFunc(func(...scm.Scmer) scm.Scmer {
+		cancel()
+		return scm.NewInt(0)
+	})
+	var failure any
+	func() {
+		defer func() { failure = recover() }()
+		tbl.scan(tx, newScanAccessSchema(scanAccessConsumerScan, nil, -1), nil,
+			nil, scm.NewBool(true), []string{"id"},
+			scm.NewFunc(func(...scm.Scmer) scm.Scmer {
+				t.Error("cancelled scan reached a row")
+				return scm.NewInt(0)
+			}), neutral, scm.NewNil(), false)
+	}()
+	if err, ok := failure.(scanError); ok {
+		failure = err.r
+	}
+	if failure != "query killed" || ctx.Err() != context.Canceled {
+		t.Fatalf("scan failure = %v, query context = %v", failure, ctx.Err())
+	}
+	if tbl.activeTopology().operations.Load() != 0 || tx.fanoutInUse.Load() != 0 {
+		t.Fatal("cancelled scan retained topology or worker ownership")
+	}
+	for _, shard := range tbl.ActiveShards() {
+		if shard.activeScanners.Load() != 0 || shard.cacheReaders.Load() != 0 {
+			t.Fatal("cancelled scan retained a shard reader")
+		}
+	}
+}

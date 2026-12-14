@@ -989,6 +989,12 @@ func (s *storageShard) GetRead(currentTx *TxContext, mayDelegate bool) ReadAcces
 // acquisition may install a successor, but must never reinterpret those IDs.
 func (s *storageShard) getRead(currentTx *TxContext, options shardReadOptions) ReadAccess {
 	if err := scanQueryContext(currentTx, context.Background()).Err(); err != nil {
+		// Operator scans report the same cancellation before acquisition
+		// as during a cold load. Local payload callers (including computed
+		// column preparation) propagate the original context error.
+		if options.mayDelegate && err == context.Canceled {
+			panic("query killed")
+		}
 		panic(err)
 	}
 	if s.t != nil && !s.t.RuntimeOnly {
