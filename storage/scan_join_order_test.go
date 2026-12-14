@@ -622,3 +622,28 @@ func TestScanJoinOrderCandidateInputScopesRepeatedKeysToOneColumn(t *testing.T) 
 		t.Fatal("the predicate mixed distinct column domains")
 	}
 }
+
+func TestScanJoinOrderCandidateInputSignedIntegerEndpoints(t *testing.T) {
+	target := &table{}
+	target.PlannerRowEstimate.value.Store(100000)
+	spec := scanJoinOrderSpec{inputs: []scanJoinOrderInput{
+		{readColIndex: map[string]int{"fk": 0}},
+		{table: target, sourceKeyCols: []scanJoinOrderColumn{{table: 0, column: "fk"}}, targetKeyCols: []string{"id"}},
+	}}
+	stream := &scanJoinOrderShardStream{}
+	for i := 0; i < 1024; i++ {
+		for _, key := range []int64{-1 << 63, 0, 1<<63 - 1} {
+			stream.records = append(stream.records, &scanJoinOrderRecord{values: []scm.Scmer{scm.NewInt(key)}})
+		}
+	}
+	_, candidate := scanJoinOrderCandidateInput(&spec, 1, [][]*scanJoinOrderShardStream{{stream}, nil})
+	if candidate.IsNil() {
+		t.Fatal("repeated signed endpoints exhausted the candidate budget")
+	}
+	for _, key := range []int64{-1 << 63, -1, 0, 1, 1<<63 - 1} {
+		want := key != -1 && key != 1
+		if got := scm.ToBool(scm.Apply(candidate, scm.NewInt(key))); got != want {
+			t.Fatalf("key %d matched %v, want %v", key, got, want)
+		}
+	}
+}
