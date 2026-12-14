@@ -565,3 +565,29 @@ func TestStrLikeCustomEscape(t *testing.T) {
 	}()
 	StrLike("abc", "abc", "ab")
 }
+
+func TestOrderDirectionsSeparateNullKeysFromPredicateUnknown(t *testing.T) {
+	keys := []Scmer{NewNil(), NewInt(0), NewInt(1)}
+	for _, name := range []Symbol{"<", ">"} {
+		fn := Globalenv.Vars[name].Func()
+		less := OrderRelationLess(fn)
+		for i, a := range keys {
+			for j, b := range keys {
+				if (i == 0 || j == 0) && !fn(a, b).IsNil() {
+					t.Fatalf("%s changed predicate NULL handling at %d,%d", name, i, j)
+				}
+				want := i < j
+				if name == ">" {
+					want = i > j
+				}
+				if less(a, b) != want {
+					t.Fatalf("%s wrong key order at %d,%d", name, i, j)
+				}
+			}
+		}
+	}
+	custom := func(a ...Scmer) Scmer { return NewBool(a[1].IsNil() && !a[0].IsNil()) }
+	if !OrderRelationLess(custom)(NewInt(1), NewNil()) {
+		t.Fatal("custom NULL placement was lost")
+	}
+}

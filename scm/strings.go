@@ -72,8 +72,8 @@ func CaseFoldKey(name string) string {
 var collateRegistry sync.Map // map[uintptr]struct{Collation string; Reverse bool}
 
 // collateLessRegistry holds the allocation-free executor belonging to a
-// canonical collate callback. The callback remains the public identity and the
-// single source of ordering semantics.
+// canonical collation or a built-in order direction. Only sorting uses this
+// registry. Calling a predicate directly keeps its three-valued semantics.
 var collateLessRegistry sync.Map // map[uintptr]func(Scmer, Scmer) bool
 
 type CollationKeyFunc func(Scmer) (string, bool)

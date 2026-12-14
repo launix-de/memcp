@@ -29171,6 +29171,13 @@ func init_alu() {
 			JITInlineCost:      65535,
 		},
 	})
+
+	// Predicate comparisons return NULL for a missing operand. In a sort,
+	// treating that as a tie with every value violates transitivity once a
+	// second key breaks ties. Use the existing NULL-first scalar ordering for
+	// ascending keys and reverse it for descending keys, only at sort sites.
+	collateLessRegistry.Store(FunctionIdentity(Globalenv.Vars["<"].Func()), Less)
+	collateLessRegistry.Store(FunctionIdentity(Globalenv.Vars[">"].Func()), func(a, b Scmer) bool { return Less(b, a) })
 }
 
 // BEGIN jitgen prepared Go ABI entries
