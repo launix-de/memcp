@@ -1,0 +1,44 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: "1.0"
+  description: "Nullable leading keys in compound window orders"
+  isolated: true
+
+setup:
+  - sql: DROP TABLE IF EXISTS rank_nullable_keys
+  - sql: CREATE TABLE rank_nullable_keys (id INT PRIMARY KEY, bucket INT NULL, seq INT)
+  - sql: |
+      INSERT INTO rank_nullable_keys (id, bucket, seq) VALUES
+        (1,1,10),(2,NULL,20),(3,0,30),(4,1,40),(5,NULL,50),(6,0,60)
+
+test_cases:
+  - name: Ascending keys group missing values before numeric keys
+    syntax: tsql
+    sql: |
+      SELECT id, ROW_NUMBER() OVER (ORDER BY bucket, seq) AS rn
+      FROM rank_nullable_keys ORDER BY id
+    expect:
+      rows: 6
+      data: [{id: 1, rn: 5}, {id: 2, rn: 1}, {id: 3, rn: 3},
+             {id: 4, rn: 6}, {id: 5, rn: 2}, {id: 6, rn: 4}]
+
+  - name: Descending first key preserves ascending order within each group
+    syntax: tsql
+    sql: |
+      SELECT id, ROW_NUMBER() OVER (ORDER BY bucket DESC, seq) AS rn
+      FROM rank_nullable_keys ORDER BY id
+    expect:
+      rows: 6
+      data: [{id: 1, rn: 1}, {id: 2, rn: 5}, {id: 3, rn: 3},
+             {id: 4, rn: 2}, {id: 5, rn: 6}, {id: 6, rn: 4}]
+
+  - name: Neither comparison admits a missing key in a predicate
+    syntax: tsql
+    sql: SELECT id FROM rank_nullable_keys WHERE bucket < 1 OR bucket > 0 ORDER BY id
+    expect:
+      rows: 4
+      data: [{id: 1}, {id: 3}, {id: 4}, {id: 6}]
+
+cleanup:
+  - sql: DROP TABLE IF EXISTS rank_nullable_keys
