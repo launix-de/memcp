@@ -1833,6 +1833,121 @@ func TestClusterDelegationDistinguishesHandoverFromRoutingCycle(t *testing.T) {
 	}
 }
 
+// Redirects do not test local admission. A worker that only returned an
+// ownership hint can still accept the task after the owner refuses capacity.
+func TestClusterScanAdmissionAfterRedirect(t *testing.T) {
+	const (
+		refuse   = -1
+		complete = -2
+		none     = -1
+	)
+	type step struct{ peer, acquireFrom, reply int }
+	for _, tc := range []struct {
+		name         string
+		steps        []step
+		disconnected bool
+	}{
+		{"owner refused before another peer redirected", []step{
+			{0, none, refuse}, {1, 0, refuse}, {2, 1, 0}, {0, 1, refuse}, {2, 0, complete},
+		}, false},
+		{"nested redirects", []step{
+			{0, none, 1}, {1, none, 2}, {2, none, refuse}, {1, 2, refuse}, {0, 1, complete},
+		}, false},
+		{"all workers full", []step{
+			{0, none, 1}, {1, none, refuse}, {0, 1, refuse}, {2, 0, refuse},
+		}, false},
+		{"disconnect grants no acquisition hint", []step{
+			{0, none, 1}, {2, none, complete},
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			service := &nodeScanService{}
+			cluster := &nodeCluster{service: service, ctx: ctx}
+			cluster.initializeManager()
+			var links []*clusterLink
+			for _, id := range []string{"a", "b", "c"} {
+				peer := &mosiPeer{ctx: ctx, done: make(chan struct{}), outgoing: newMosiMailbox(), scanService: service, objectPeer: clusterObjectPeer{ID: id, Boot: "boot"}}
+				links = append(links, &clusterLink{member: clusterMember{ID: id}, peer: peer})
+			}
+			cluster.view.Store(&clusterView{links: links})
+			expected := remoteScanShard{Schema: 1, Resource: mosiResource{Database: "admission", Table: "items", Shard: uuid.NewString()}}
+			executor := &clusterScanExecutor{cluster: cluster, expected: expected, preferred: links[0]}
+			// Follow actual shard affinity instead of assuming roster order.
+			order := executor.candidates()
+			if tc.disconnected {
+				close(order[1].peer.done)
+			}
+			condition := scm.Eval(scm.Read(t.Name(), "(lambda () true)", true), &scm.Globalenv)
+			done := make(chan scanResult, 1)
+			go func() {
+				var result scanResult
+				defer func() {
+					if failure := recover(); failure != nil {
+						result.err = scanError{r: failure}
+					}
+					done <- result
+				}()
+				result = executor.ExecuteShardScan(expected.Resource, shardScanInvocation{operator: shardExists, condition: condition, neutral: scm.NewBool(false)})
+			}()
+			for i := 0; i < len(tc.steps); {
+				want := tc.steps[i]
+				peer := order[want.peer].peer
+				select {
+				case <-peer.outgoing.ready:
+					message := takeMosi(peer.outgoing)
+					if message.Channel != "scan.execute" {
+						continue
+					}
+					var request struct {
+						Return string
+						Data   remoteScanTask
+					}
+					if err := decodeTestInvocation(message.Channel, message.Payload, &request); err != nil {
+						t.Fatal(err)
+					}
+					var from string
+					if want.acquireFrom != none {
+						from = order[want.acquireFrom].member.ID
+					}
+					if request.Data.AcquireFrom != from || request.Data.Shard.Resource != expected.Resource {
+						t.Fatalf("step %d: unexpected acquisition %q for %v, want %q for %v", i, request.Data.AcquireFrom, request.Data.Shard.Resource, from, expected.Resource)
+					}
+					var response remoteScanResult
+					switch want.reply {
+					case refuse:
+						response.Rejected = true
+					case complete:
+						response = remoteScanResult{Version: scanWireVersion, Shard: expected, Value: []byte("true"), OutCount: 1}
+					default:
+						response.Redirect = &clusterScanRedirect{Owner: order[want.reply].member.ID, Epoch: 4, Generation: expected.Resource.Shard}
+					}
+					entry, _ := service.handles.Load(controlReturnSlot(request.Return))
+					deliverTestCompletion(t, entry, scanCompletion{Data: mustNodeMetadata(response)})
+					i++
+				case result := <-done:
+					t.Fatalf("stopped before step %d: %v", i, result.err.r)
+				case <-ctx.Done():
+					t.Fatalf("missing step %d: %v", i, ctx.Err())
+				}
+			}
+			select {
+			case result := <-done:
+				if tc.steps[len(tc.steps)-1].reply == complete {
+					if result.err.r != nil || !result.res.Bool() || cluster.delegated.Load() != 1 {
+						t.Fatalf("expected one successful delegation: %v", result.err.r)
+					}
+				} else if fmt.Sprint(result.err.r) != "cluster has insufficient shard RAM capacity" || cluster.delegated.Load() != 0 {
+					t.Fatalf("expected capacity rejection: %v", result.err.r)
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+		})
+	}
+}
+
 func TestClusterSchemaPublicationKeepsRebuildCoordination(t *testing.T) {
 	tbl := setupScanParallelTestTable(t, "t_cluster_schema_rebuild_authority")
 	source := tbl.ActiveShards()[0]
@@ -2383,121 +2498,6 @@ func TestClusterLocationFailureDuringShardForward(t *testing.T) {
 				}
 			case <-ctx.Done():
 				t.Fatal("successor acquisition did not complete")
-			}
-		})
-	}
-}
-
-// Redirects do not test local admission. A worker that only returned an
-// ownership hint can still accept the task after the owner refuses capacity.
-func TestClusterScanAdmissionAfterRedirect(t *testing.T) {
-	const (
-		refuse   = -1
-		complete = -2
-		none     = -1
-	)
-	type step struct{ peer, acquireFrom, reply int }
-	for _, tc := range []struct {
-		name         string
-		steps        []step
-		disconnected bool
-	}{
-		{"owner refused before another peer redirected", []step{
-			{0, none, refuse}, {1, 0, refuse}, {2, 1, 0}, {0, 1, refuse}, {2, 0, complete},
-		}, false},
-		{"nested redirects", []step{
-			{0, none, 1}, {1, none, 2}, {2, none, refuse}, {1, 2, refuse}, {0, 1, complete},
-		}, false},
-		{"all workers full", []step{
-			{0, none, 1}, {1, none, refuse}, {0, 1, refuse}, {2, 0, refuse},
-		}, false},
-		{"disconnect grants no acquisition hint", []step{
-			{0, none, 1}, {2, none, complete},
-		}, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			defer cancel()
-			service := &nodeScanService{}
-			cluster := &nodeCluster{service: service, ctx: ctx}
-			cluster.initializeManager()
-			var links []*clusterLink
-			for _, id := range []string{"a", "b", "c"} {
-				peer := &mosiPeer{ctx: ctx, done: make(chan struct{}), outgoing: newMosiMailbox(), scanService: service, objectPeer: clusterObjectPeer{ID: id, Boot: "boot"}}
-				links = append(links, &clusterLink{member: clusterMember{ID: id}, peer: peer})
-			}
-			cluster.view.Store(&clusterView{links: links})
-			expected := remoteScanShard{Schema: 1, Resource: mosiResource{Database: "admission", Table: "items", Shard: uuid.NewString()}}
-			executor := &clusterScanExecutor{cluster: cluster, expected: expected, preferred: links[0]}
-			// Follow actual shard affinity instead of assuming roster order.
-			order := executor.candidates()
-			if tc.disconnected {
-				close(order[1].peer.done)
-			}
-			condition := scm.Eval(scm.Read(t.Name(), "(lambda () true)", true), &scm.Globalenv)
-			done := make(chan scanResult, 1)
-			go func() {
-				var result scanResult
-				defer func() {
-					if failure := recover(); failure != nil {
-						result.err = scanError{r: failure}
-					}
-					done <- result
-				}()
-				result = executor.ExecuteShardScan(expected.Resource, shardScanInvocation{operator: shardExists, condition: condition, neutral: scm.NewBool(false)})
-			}()
-			for i := 0; i < len(tc.steps); {
-				want := tc.steps[i]
-				peer := order[want.peer].peer
-				select {
-				case <-peer.outgoing.ready:
-					message := takeMosi(peer.outgoing)
-					if message.Channel != "scan.execute" {
-						continue
-					}
-					var request struct {
-						Return string
-						Data   remoteScanTask
-					}
-					if err := decodeTestInvocation(message.Channel, message.Payload, &request); err != nil {
-						t.Fatal(err)
-					}
-					var from string
-					if want.acquireFrom != none {
-						from = order[want.acquireFrom].member.ID
-					}
-					if request.Data.AcquireFrom != from || request.Data.Shard.Resource != expected.Resource {
-						t.Fatalf("step %d: unexpected acquisition %q for %v, want %q for %v", i, request.Data.AcquireFrom, request.Data.Shard.Resource, from, expected.Resource)
-					}
-					var response remoteScanResult
-					switch want.reply {
-					case refuse:
-						response.Rejected = true
-					case complete:
-						response = remoteScanResult{Version: scanWireVersion, Shard: expected, Value: []byte("true"), OutCount: 1}
-					default:
-						response.Redirect = &clusterScanRedirect{Owner: order[want.reply].member.ID, Epoch: 4, Generation: expected.Resource.Shard}
-					}
-					entry, _ := service.handles.Load(controlReturnSlot(request.Return))
-					deliverTestCompletion(t, entry, scanCompletion{Data: mustNodeMetadata(response)})
-					i++
-				case result := <-done:
-					t.Fatalf("stopped before step %d: %v", i, result.err.r)
-				case <-ctx.Done():
-					t.Fatalf("missing step %d: %v", i, ctx.Err())
-				}
-			}
-			select {
-			case result := <-done:
-				if tc.steps[len(tc.steps)-1].reply == complete {
-					if result.err.r != nil || !result.res.Bool() || cluster.delegated.Load() != 1 {
-						t.Fatalf("expected one successful delegation: %v", result.err.r)
-					}
-				} else if fmt.Sprint(result.err.r) != "cluster has insufficient shard RAM capacity" || cluster.delegated.Load() != 0 {
-					t.Fatalf("expected capacity rejection: %v", result.err.r)
-				}
-			case <-ctx.Done():
-				t.Fatal(ctx.Err())
 			}
 		})
 	}
