@@ -1620,3 +1620,24 @@ func TestProcedureWireValidatesCapturedSyntaxBeforeImport(t *testing.T) {
 		}
 	}
 }
+
+func TestProcedureWireConstructorCannotReadReceiverFormal(t *testing.T) {
+	// A genuine nested procedure is reconstructed before the outer
+	// procedure can receive this argument. Its own formal is in scope.
+	for _, body := range []string{
+		"(serialized_value 1 (lambda (x) (+ x receiver_only)))",
+		"(serialized_value 1 (list receiver_only))",
+	} {
+		data := append([]byte{procedureWireVersion}, "(lambda (receiver_only) "+body+")"...)
+		prepared := false
+		_, err := UnmarshalProcedure(data, ProcedureDecode{
+			Prepare: func(expr Scmer) (Scmer, error) {
+				prepared = true
+				return expr, nil
+			},
+		})
+		if prepared || err == nil || !strings.Contains(err.Error(), "receiver_only") {
+			t.Fatalf("constructor borrowed the receiving frame: %s (%v)", body, err)
+		}
+	}
+}

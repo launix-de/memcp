@@ -429,10 +429,13 @@ func resolveProcedureObjectTree(value Scmer, syntaxOnly bool, depth int, capture
 					return capture.value, nil
 				}
 			}
-			if expression != items[2] {
-				return NewSlice([]Scmer{items[0], items[1], expression}), nil
+			// Import evaluates this constructor in Globalenv before any
+			// receiving formals exist. Check it in that same scope once,
+			// then expose just the capture reference to the enclosing body.
+			if err := validateProcedureWire(expression, nil, &Globalenv, false, depth+1); err != nil {
+				return NewNil(), err
 			}
-			return value, nil
+			return NewSlice([]Scmer{items[0], items[1], NewNil()}), nil
 		}
 		capture.value = Eval(expression, &Globalenv)
 		capture.ready = true
