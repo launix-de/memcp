@@ -1287,6 +1287,15 @@ func (t *storageShard) projectJoinKeysPart(currentTx *TxContext, targetKeyCols [
 	acidMode := currentTx != nil && currentTx.Mode == TxACID
 	if dense {
 		builder := newRecSetShardBuilder(t, visibleUpper, true, t.main_count)
+		// A numeric lookup over one non-null packed integer column can
+		// compare the decoded payload directly. The visibility checks below
+		// still apply to every row. Delta rows have their own representation.
+		var packed *StorageInt
+		if numericDense {
+			if column, ok := targetCols[0].(*StorageInt); ok && !column.hasNull {
+				packed = column
+			}
+		}
 		actual := make([]scm.Scmer, len(targetKeyCols))
 		evaluate := func(idx uint32) bool {
 			visible := true
@@ -1297,6 +1306,9 @@ func (t *storageShard) projectJoinKeysPart(currentTx *TxContext, targetKeyCols [
 			}
 			if !visible {
 				return false
+			}
+			if packed != nil && idx < t.main_count {
+				return keys.containsInteger(packed.GetValue(idx).Int())
 			}
 			for col := range targetKeyCols {
 				if idx < t.main_count {
