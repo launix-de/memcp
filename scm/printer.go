@@ -332,6 +332,13 @@ func Serialize(b *bytes.Buffer, v Scmer, glob *Env, objects ...*SerializationCon
 		if writer.objects != nil {
 			var visiting [8]*lambdaContextSnapshot
 			writer.objects.prepare(v, true, visiting[:0])
+			if writer.objects.Peer == nil && v.GetTag() == tagProc {
+				// The procedure decoder prepares the root lambda before it
+				// reconstructs captured values. Only nested procedures need
+				// serialized_value identity inside this envelope.
+				serializeProcShallow(writer, CloseProcedure(v).Proc().Snapshot(), glob, NewSymbol("lambda"))
+				return
+			}
 			if writer.objects.Peer != nil && lambdaProcedure(v) != nil {
 				// The enclosing decoder already constructs a root callable once.
 				// Only nested captures need an envelope-local alias constructor.

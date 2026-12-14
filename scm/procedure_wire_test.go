@@ -1547,3 +1547,36 @@ func TestProcedureWireNativeIfIgnoresFormalNamesake(t *testing.T) {
 		t.Fatal("native if used formal namesake or evaluated the unselected error", got)
 	}
 }
+
+func TestProcedureWirePreparesRootAndSharesNestedCallable(t *testing.T) {
+	nested := Eval(Read(t.Name(), "(lambda (x) (+ x 1))", false), &Globalenv)
+	root := NewProcStruct(Proc{
+		Params: NewSlice(nil),
+		Body:   NewSlice([]Scmer{NewFunc(List), nested, nested}),
+		En:     &Globalenv,
+	})
+	wire, err := MarshalProcedure(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared := 0
+	restored, err := UnmarshalProcedure(wire, ProcedureDecode{Prepare: func(expr Scmer) (Scmer, error) {
+		prepared++
+		items, ok := scmerSlice(expr)
+		if !ok || len(items) != 3 || !scmerIsSymbol(items[0], "lambda") {
+			return NewNil(), fmt.Errorf("expected a standalone lambda for preparation")
+		}
+		return expr, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	values, ok := scmerSlice(Apply(restored))
+	if prepared != 1 || !ok || len(values) != 2 || !values[0].IsProc() || !values[1].IsProc() ||
+		values[0].Proc() != values[1].Proc() {
+		t.Fatalf("prepared %d times, expected one shared nested procedure", prepared)
+	}
+	if got := Apply(values[1], NewInt(6)); !got.IsInt() || got.Int() != 7 {
+		t.Fatalf("nested invocation returned %v", got)
+	}
+}
