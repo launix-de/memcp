@@ -307,7 +307,15 @@ func (value *receivedClusterValue) decode() (Scmer, error) {
 			return NewNil(), err
 		}
 	}
-	if err := validateProcedureWire(expression, make(map[Symbol]struct{}), &Globalenv, false, 0); err != nil {
+	if value.lambda {
+		items, ok := scmerAsSlice(expression)
+		if !ok || len(items) == 0 || !scmerIsSymbol(items[0], "lambda") {
+			return NewNil(), fmt.Errorf("invalid lambda template")
+		}
+		if err := validateSerializedLambda(items); err != nil {
+			return NewNil(), err
+		}
+	} else if err := validateProcedureWire(expression, make(map[Symbol]struct{}), &Globalenv, false, 0); err != nil {
 		return NewNil(), err
 	}
 	if !value.prepared {

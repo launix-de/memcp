@@ -109,31 +109,7 @@ func UnmarshalProcedure(data []byte, options ...ProcedureDecode) (value Scmer, e
 		return NewNil(), fmt.Errorf("procedure envelope must contain exactly one lambda")
 	}
 	if scmerIsSymbol(items[0], "lambda") {
-		if len(items) != 3 && len(items) != 4 {
-			return NewNil(), fmt.Errorf("invalid lambda envelope")
-		}
-		params := items[1].WithoutSourceInfo()
-		if !params.IsSymbol() {
-			if !params.IsSlice() {
-				return NewNil(), fmt.Errorf("invalid procedure parameters")
-			}
-			for _, param := range params.Slice() {
-				if !param.WithoutSourceInfo().IsSymbol() {
-					return NewNil(), fmt.Errorf("invalid procedure parameter")
-				}
-			}
-		}
-		if len(items) == 4 {
-			count := items[3].WithoutSourceInfo()
-			if !count.IsInt() || count.Int() < 0 || count.Int() > 65536 {
-				return NewNil(), fmt.Errorf("invalid procedure frame size")
-			}
-		}
-		body, err := resolveProcedureObjectTree(items[2], true, 0, make(map[int64]*serializedCapture), nil, nil)
-		if err != nil {
-			return NewNil(), err
-		}
-		if err := validateProcedureWire(body, procedureWireBindings(params, body, nil), &Globalenv, false, 0); err != nil {
+		if err := validateSerializedLambda(items); err != nil {
 			return NewNil(), err
 		}
 	} else if scmerIsSymbol(items[0], "lambda_rebind") {
@@ -176,6 +152,37 @@ func UnmarshalProcedure(data []byte, options ...ProcedureDecode) (value Scmer, e
 	// must not optimize it again. Ordinary query code stays inert until invocation.
 
 	return CompileJIT(Eval(expression, &Globalenv), true), nil
+}
+
+// A cached factory and a standalone procedure have the same wire syntax.
+// Recover captured syntax identities before computing nested lexical scopes.
+// Keep the original constructors for preparation, import and later revival.
+func validateSerializedLambda(items []Scmer) error {
+	if len(items) != 3 && len(items) != 4 {
+		return fmt.Errorf("invalid lambda envelope")
+	}
+	params := items[1].WithoutSourceInfo()
+	if !params.IsSymbol() {
+		if !params.IsSlice() {
+			return fmt.Errorf("invalid procedure parameters")
+		}
+		for _, param := range params.Slice() {
+			if !param.WithoutSourceInfo().IsSymbol() {
+				return fmt.Errorf("invalid procedure parameter")
+			}
+		}
+	}
+	if len(items) == 4 {
+		count := items[3].WithoutSourceInfo()
+		if !count.IsInt() || count.Int() < 0 || count.Int() > 65536 {
+			return fmt.Errorf("invalid procedure frame size")
+		}
+	}
+	body, err := resolveProcedureObjectTree(items[2], true, 0, make(map[int64]*serializedCapture), nil, nil)
+	if err != nil {
+		return err
+	}
+	return validateProcedureWire(body, procedureWireBindings(params, body, nil), &Globalenv, false, 0)
 }
 
 func procedureWireBindings(params, body Scmer, parent map[Symbol]struct{}) map[Symbol]struct{} {
