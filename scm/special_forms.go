@@ -51,6 +51,7 @@ func DeclareSpecialForm(env *Env, def *Declaration, fn SpecialForm, jitEmit JITE
 	def.Type.JITEmit = jitEmit
 	Declare(env, def)
 	value := NewSpecialForm(fn, def.evalDispatch)
+	def.specialFormValue = value
 	env.Vars[Symbol(def.Name)] = value
 	specialFormNames[value.ptr] = def.Name
 }

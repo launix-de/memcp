@@ -1715,7 +1715,20 @@ func (s *Scmer) unmarshalJSON(data []byte, persistent bool) error {
 					if tag == jsonRuntimeNativeKind {
 						name, ok := parts[1].(string)
 						declaration := declarations[name]
-						if !ok || declaration == nil || declaration.Name != name || declaration.Fn == nil {
+						if !ok || declaration == nil || declaration.Name != name {
+							panic("JSON runtime callable requires an existing native declaration")
+						}
+						if declaration.IsSpecialForm {
+							// Syntax is a registered native value, not a source symbol.
+							// Restore its fixed dispatch identity without consulting a
+							// mutable global or procedure-local binding with that name.
+							native := declaration.specialFormValue
+							if native.GetTag() != tagSpecialForm || DeclarationForValue(native) != declaration {
+								panic("JSON runtime callable requires an existing native declaration")
+							}
+							return native
+						}
+						if declaration.Fn == nil {
 							panic("JSON runtime callable requires an existing native declaration")
 						}
 						return NewFunc(declaration.Fn)
