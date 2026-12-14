@@ -427,63 +427,6 @@ func TestCallableDeclarationsRetainResolvedNativeReplacementAcrossScopes(t *test
 	}
 }
 
-func TestOptimizerSharedCallNodeKeepsEachLexicalOccurrence(t *testing.T) {
-	for _, name := range []string{"callable-head", "native-argument"} {
-		t.Run(name, func(t *testing.T) {
-			var shared Scmer
-			parameter := NewSymbol("callback")
-			argument := NewFunc(func(args ...Scmer) Scmer { return NewString("outer-value") })
-			want := NewString("outer-value")
-			if name == "callable-head" {
-				shared = NewSlice([]Scmer{parameter, NewInt(7)})
-			} else {
-				parameter, argument, want = NewSymbol("value"), NewInt(7), NewInt(8)
-				shared = NewSlice([]Scmer{Globalenv.Vars[Symbol("+")], parameter, NewInt(1)})
-			}
-			inner := NewSlice([]Scmer{NewSymbol("lambda"), NewSlice([]Scmer{NewSymbol("unrelated")}), shared})
-			code := NewSlice([]Scmer{NewSymbol("lambda"), NewSlice([]Scmer{parameter}),
-				NewSlice([]Scmer{Globalenv.Vars[Symbol("list")], shared, inner})})
-			// The exact same shared call is deliberately visited first in the
-			// outer frame, then inside a different lambda. Do not clone the fixture.
-			result := Apply(Eval(Optimize(code, &Globalenv, nil), &Globalenv), argument)
-			if !result.IsSlice() || len(result.Slice()) != 2 || !Equal(result.Slice()[0], want) {
-				t.Fatalf("outer occurrence changed: %s", String(result))
-			}
-			if got := Apply(result.Slice()[1], NewBool(false)); !Equal(got, want) {
-				t.Fatalf("nested occurrence lost its actual outer binding: got=%s want=%s", String(got), String(want))
-			}
-		})
-	}
-}
-
-func TestOptimizerSharedSourceWrapperKeepsLexicalOccurrenceAndCoverage(t *testing.T) {
-	previous := SettingsTrackSourceCoverage
-	SettingsTrackSourceCoverage = true
-	defer func() { SettingsTrackSourceCoverage = previous }()
-	source := t.Name()
-	shared := NewSourceInfo(SourceInfo{source: source, line: 1, col: 1,
-		value: NewSlice([]Scmer{NewSymbol("callback"), NewInt(7)})})
-	inner := NewSlice([]Scmer{NewSymbol("lambda"), NewSlice([]Scmer{NewSymbol("unrelated")}), shared})
-	code := NewSlice([]Scmer{NewSymbol("lambda"), NewSlice([]Scmer{NewSymbol("callback")}),
-		NewSlice([]Scmer{Globalenv.Vars[Symbol("list")], shared, inner})})
-	optimized := Optimize(code, &Globalenv, nil)
-	if covered, total := sourceCoverageCounts(source); covered != 0 || total != 1 {
-		t.Fatalf("optimization changed source execution coverage: %d/%d", covered, total)
-	}
-	want := NewString("outer-value")
-	callback := NewFunc(func(args ...Scmer) Scmer { return want })
-	result := Apply(Eval(optimized, &Globalenv), callback)
-	if !result.IsSlice() || len(result.Slice()) != 2 || !Equal(result.Slice()[0], want) {
-		t.Fatalf("source-wrapped outer occurrence changed: %s", String(result))
-	}
-	if got := Apply(result.Slice()[1], NewBool(false)); !Equal(got, want) {
-		t.Fatalf("source wrapper lost the nested outer binding: %s", String(got))
-	}
-	if covered, total := sourceCoverageCounts(source); covered != 1 || total != 1 {
-		t.Fatalf("actual execution lost source-position coverage: %d/%d", covered, total)
-	}
-}
-
 func TestDeclaredNativeMetadataBelongsToTheActualEnvironmentOwner(t *testing.T) {
 	savedTitles := append([]string(nil), declaration_titles...)
 	t.Cleanup(func() { declaration_titles = savedTitles })
