@@ -5061,10 +5061,7 @@ below any of them could change which membership rows the subquery returns. */
 			(direct_positive_in_term_rewrite expr outer_sources ctx)
 			direct_not_in))
 		(if (nil? direct_in)
-			(if (and (list? expr)
-				(or (equal? (car expr) (quote or)) (equal? (car expr) (symbol "or"))))
-				(positive_where_expr_with_stages expr outer_sources ctx)
-				(untangle_expr_with_stages expr outer_sources ctx))
+			(positive_where_expr_with_stages expr outer_sources ctx)
 			direct_in))))
 
 /* AND and OR preserve positive WHERE truth context: SQL UNKNOWN rejects a row
@@ -5084,22 +5081,31 @@ membership_truth rather than adding another physical lowering path. */
 		_ (list '() '() '()))))
 
 (define positive_where_expr_with_stages (lambda (expr outer_sources ctx)
-	(begin
-		(define direct_in (direct_positive_in_term_rewrite_using
-			expr outer_sources ctx "truth"))
-		(if (not (nil? direct_in))
-			direct_in
-			(if (and (list? expr)
-				(or
-					(or (equal? (car expr) (quote and)) (equal? (car expr) (symbol "and")))
-					(or (equal? (car expr) (quote or)) (equal? (car expr) (symbol "or")))))
-				(begin
-					(define rewritten (positive_where_items_with_stages (cdr expr) outer_sources ctx))
-					(list
-						(cons (car expr) (nth rewritten 0))
-						(nth rewritten 1)
-						(nth rewritten 2)))
-				(untangle_expr_with_stages expr outer_sources ctx))))))
+	(match expr
+		/* This marker carries compile-time type/collation only. It must not turn
+		a positive WHERE predicate into a projected three-valued expression.
+		Preserve the annotation for the normal post-binding type compiler. */
+		((symbol sql_type_expr) value datatype collation)
+		(begin
+			(define rewritten (positive_where_expr_with_stages value outer_sources ctx))
+			(list (list (quote sql_type_expr) (nth rewritten 0) datatype collation)
+				(nth rewritten 1) (nth rewritten 2)))
+		_ (begin
+			(define direct_in (direct_positive_in_term_rewrite_using
+				expr outer_sources ctx "truth"))
+			(if (not (nil? direct_in))
+				direct_in
+				(if (and (list? expr)
+					(or
+						(or (equal? (car expr) (quote and)) (equal? (car expr) (symbol "and")))
+						(or (equal? (car expr) (quote or)) (equal? (car expr) (symbol "or")))))
+					(begin
+						(define rewritten (positive_where_items_with_stages (cdr expr) outer_sources ctx))
+						(list
+							(cons (car expr) (nth rewritten 0))
+							(nth rewritten 1)
+							(nth rewritten 2)))
+					(untangle_expr_with_stages expr outer_sources ctx)))))))
 
 (define untangle_where_with_stages (lambda (expr outer_sources ctx)
 	(begin
@@ -6678,14 +6684,17 @@ bindings are stable here, unlike mutable SQL session variables. */
 										tail_wheres
 										(cons (nth staged 2) (merge (list (qb_stages inner) tail_stages)))))
 								(if (ordered_limited_derived_supported? inner src)
-									(begin
-										(define staged (make_ordered_limited_derived_rewrite src alias inner))
-										(define requalified_inner_stages (requalify_stages_for_derived (source_alias (car (qb_sources inner))) alias (qb_stages inner)))
-										(list
-											(merge (list (nth staged 0) tail_sources))
-											(prepend_derived_rewrite alias (nth staged 1) tail_rewrites)
-											(cons (nth staged 2) tail_wheres)
-											(cons (nth staged 3) (merge (list requalified_inner_stages tail_stages)))))
+									(if (and (empty_list? (qb_stages inner)) (single_source? (qb_sources inner)))
+										/* The existing stage-free window recipe remains unchanged. A relation with
+										owned helpers must retain its complete producer below ORDER/LIMIT. */
+										(begin
+											(define staged (make_ordered_limited_derived_rewrite src alias inner))
+											(list
+												(merge (list (nth staged 0) tail_sources))
+												(prepend_derived_rewrite alias (nth staged 1) tail_rewrites)
+												(cons (nth staged 2) tail_wheres)
+												(cons (nth staged 3) tail_stages)))
+										(list (cons (source_with_relation src inner) tail_sources) tail_rewrites tail_wheres tail_stages))
 									(if (or (source_outer? src) (not (nil? (source_join_expr src))))
 										(neumann_fail "untangle_query" "derived relation stage with outer join needs relation-unit lowering")
 										(begin

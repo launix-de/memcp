@@ -1273,6 +1273,133 @@ test_cases:
       - sql: DROP TABLE IF EXISTS dtl_rank_file
       - sql: DROP TABLE IF EXISTS dtl_rank_acl
 
+  - name: Local twin mysql-ordered-membership-operand-retains-null-extension
+    syntax: mysql
+    sql: SELECT x.id,k.id AS matched_id FROM (SELECT b.id FROM dtl_remote_items b WHERE b.id IN (SELECT id FROM dtl_remote_keys
+      UNION SELECT id FROM dtl_remote_keys) ORDER BY b.id DESC LIMIT 2) x LEFT JOIN dtl_remote_keys k ON k.id=x.id
+      AND k.id=245000 ORDER BY x.id
+    expect:
+      rows: 2
+      data:
+      - id: 175000
+        matched_id: null
+      - id: 245000
+        matched_id: 245000
+    setup:
+    - sql: DROP TABLE IF EXISTS dtl_remote_keys
+    - sql: DROP TABLE IF EXISTS dtl_remote_items
+    - sql: CREATE TABLE dtl_remote_items(id INT PRIMARY KEY)
+    - sql: CREATE TABLE dtl_remote_keys(id INT PRIMARY KEY)
+    - sql: INSERT INTO dtl_remote_items VALUES(42000),(90000),(175000),(245000),(250000)
+    - sql: INSERT INTO dtl_remote_keys VALUES(42000),(90000),(175000),(245000)
+    cleanup:
+    - sql: DROP TABLE IF EXISTS dtl_remote_keys
+    - sql: DROP TABLE IF EXISTS dtl_remote_items
+  - name: Local twin mysql-ordered-membership-operand-retains-outer-filter-boundary
+    syntax: mysql
+    sql: SELECT x.id,k.id AS matched_id FROM (SELECT b.id FROM dtl_remote_items b WHERE b.id IN (SELECT id FROM dtl_remote_keys
+      UNION SELECT id FROM dtl_remote_keys) ORDER BY b.id DESC LIMIT 2) x LEFT JOIN dtl_remote_keys k ON k.id=x.id
+      AND k.id=245000 WHERE x.id<245000 ORDER BY x.id
+    expect:
+      rows: 1
+      data:
+      - id: 175000
+        matched_id: null
+    setup:
+    - sql: DROP TABLE IF EXISTS dtl_remote_keys
+    - sql: DROP TABLE IF EXISTS dtl_remote_items
+    - sql: CREATE TABLE dtl_remote_items(id INT PRIMARY KEY)
+    - sql: CREATE TABLE dtl_remote_keys(id INT PRIMARY KEY)
+    - sql: INSERT INTO dtl_remote_items VALUES(42000),(90000),(175000),(245000),(250000)
+    - sql: INSERT INTO dtl_remote_keys VALUES(42000),(90000),(175000),(245000)
+    cleanup:
+    - sql: DROP TABLE IF EXISTS dtl_remote_keys
+    - sql: DROP TABLE IF EXISTS dtl_remote_items
+  - name: Local twin psql-ordered-membership-operand-retains-null-extension
+    syntax: psql
+    sql: SELECT x.id,k.id AS matched_id FROM (SELECT b.id FROM dtl_remote_items b WHERE b.id IN (SELECT id FROM dtl_remote_keys
+      UNION SELECT id FROM dtl_remote_keys) ORDER BY b.id DESC LIMIT 2) x LEFT JOIN dtl_remote_keys k ON k.id=x.id
+      AND k.id=245000 ORDER BY x.id
+    expect:
+      rows: 2
+      data:
+      - id: 175000
+        matched_id: null
+      - id: 245000
+        matched_id: 245000
+    setup:
+    - sql: DROP TABLE IF EXISTS dtl_remote_keys
+    - sql: DROP TABLE IF EXISTS dtl_remote_items
+    - sql: CREATE TABLE dtl_remote_items(id INT PRIMARY KEY)
+    - sql: CREATE TABLE dtl_remote_keys(id INT PRIMARY KEY)
+    - sql: INSERT INTO dtl_remote_items VALUES(42000),(90000),(175000),(245000),(250000)
+    - sql: INSERT INTO dtl_remote_keys VALUES(42000),(90000),(175000),(245000)
+    cleanup:
+    - sql: DROP TABLE IF EXISTS dtl_remote_keys
+    - sql: DROP TABLE IF EXISTS dtl_remote_items
+  - name: Local twin psql-ordered-membership-operand-retains-outer-filter-boundary
+    syntax: psql
+    sql: SELECT x.id,k.id AS matched_id FROM (SELECT b.id FROM dtl_remote_items b WHERE b.id IN (SELECT id FROM dtl_remote_keys
+      UNION SELECT id FROM dtl_remote_keys) ORDER BY b.id DESC LIMIT 2) x LEFT JOIN dtl_remote_keys k ON k.id=x.id
+      AND k.id=245000 WHERE x.id<245000 ORDER BY x.id
+    expect:
+      rows: 1
+      data:
+      - id: 175000
+        matched_id: null
+    setup:
+    - sql: DROP TABLE IF EXISTS dtl_remote_keys
+    - sql: DROP TABLE IF EXISTS dtl_remote_items
+    - sql: CREATE TABLE dtl_remote_items(id INT PRIMARY KEY)
+    - sql: CREATE TABLE dtl_remote_keys(id INT PRIMARY KEY)
+    - sql: INSERT INTO dtl_remote_items VALUES(42000),(90000),(175000),(245000),(250000)
+    - sql: INSERT INTO dtl_remote_keys VALUES(42000),(90000),(175000),(245000)
+    cleanup:
+    - sql: DROP TABLE IF EXISTS dtl_remote_keys
+    - sql: DROP TABLE IF EXISTS dtl_remote_items
+  - name: Local twin tsql-ordered-membership-operand-retains-null-extension
+    syntax: tsql
+    sql: SELECT x.id,k.id AS matched_id FROM (SELECT TOP 2 b.id FROM dtl_remote_items b WHERE b.id IN (SELECT id FROM
+      dtl_remote_keys UNION SELECT id FROM dtl_remote_keys) ORDER BY b.id DESC) x LEFT JOIN dtl_remote_keys k ON k.id=x.id
+      AND k.id=245000 ORDER BY x.id
+    expect:
+      rows: 2
+      data:
+      - id: 175000
+        matched_id: null
+      - id: 245000
+        matched_id: 245000
+    setup:
+    - sql: DROP TABLE IF EXISTS dtl_remote_keys
+    - sql: DROP TABLE IF EXISTS dtl_remote_items
+    - sql: CREATE TABLE dtl_remote_items(id INT PRIMARY KEY)
+    - sql: CREATE TABLE dtl_remote_keys(id INT PRIMARY KEY)
+    - sql: INSERT INTO dtl_remote_items VALUES(42000),(90000),(175000),(245000),(250000)
+    - sql: INSERT INTO dtl_remote_keys VALUES(42000),(90000),(175000),(245000)
+    cleanup:
+    - sql: DROP TABLE IF EXISTS dtl_remote_keys
+    - sql: DROP TABLE IF EXISTS dtl_remote_items
+  - name: Local twin tsql-ordered-membership-operand-retains-outer-filter-boundary
+    syntax: tsql
+    sql: SELECT x.id,k.id AS matched_id FROM (SELECT TOP 2 b.id FROM dtl_remote_items b WHERE b.id IN (SELECT id FROM
+      dtl_remote_keys UNION SELECT id FROM dtl_remote_keys) ORDER BY b.id DESC) x LEFT JOIN dtl_remote_keys k ON k.id=x.id
+      AND k.id=245000 WHERE x.id<245000 ORDER BY x.id
+    expect:
+      rows: 1
+      data:
+      - id: 175000
+        matched_id: null
+    setup:
+    - sql: DROP TABLE IF EXISTS dtl_remote_keys
+    - sql: DROP TABLE IF EXISTS dtl_remote_items
+    - sql: CREATE TABLE dtl_remote_items(id INT PRIMARY KEY)
+    - sql: CREATE TABLE dtl_remote_keys(id INT PRIMARY KEY)
+    - sql: INSERT INTO dtl_remote_items VALUES(42000),(90000),(175000),(245000),(250000)
+    - sql: INSERT INTO dtl_remote_keys VALUES(42000),(90000),(175000),(245000)
+    cleanup:
+    - sql: DROP TABLE IF EXISTS dtl_remote_keys
+    - sql: DROP TABLE IF EXISTS dtl_remote_items
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS dtl_main"
   - sql: "DROP TABLE IF EXISTS dtl_hist"
