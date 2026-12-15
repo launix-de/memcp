@@ -1,0 +1,48 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: First scan over a checkpointed computed column
+  isolated: true
+  restart_after_setup: true
+  reuse_fixture: true
+  performance_rows: 4096
+
+setup:
+  - sql: DROP TABLE IF EXISTS persisted_scores
+  - sql: CREATE TABLE persisted_scores (id INT PRIMARY KEY)
+  - scm: |
+      (begin
+        (define target (table "memcp-tests" false "persisted_scores" false nil))
+        (insert target (list "id")
+          (map (produceN 4096) (lambda (n) (list (+ n 1)))))
+        (rebuild target true false)
+        (createcolumn target "score" "INT" (list) (list) (list "id")
+          (lambda (id)
+            (reduce (produceN 4096) (lambda (acc n) (+ acc (mod (+ id n) 997))) 0)))
+        true)
+  # Touch each value before the checkpoint. Recomputing on reopen would
+  # repeat 16,777,216 additions and remainders inside the measured query.
+  - sql: SELECT SUM(score) AS total FROM persisted_scores
+    expect:
+      rows: 1
+      data: [{total: 8350504608}]
+  - scm: |
+      (begin (rebuild (table "memcp-tests" false "persisted_scores" false nil) true false) true)
+
+test_cases:
+  - name: First scan and 50 repeats reuse checkpointed scores after restart
+    scm: |
+      (scan nil (table "memcp-tests" false "persisted_scores" false nil)
+        (list) (list) (list) (lambda () true)
+        (list "id" "score")
+        (lambda (acc id score) (+ acc (* id score)))
+        0 + false)
+    expect:
+      result: 17121773814348
+    warmup: 0
+    timing_samples: 51
+    timing_aggregation: total
+    threshold_ms: 300
+
+cleanup:
+  - sql: DROP TABLE IF EXISTS persisted_scores
