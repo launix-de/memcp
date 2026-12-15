@@ -9666,7 +9666,9 @@ func (g *codeGen) emitInstrLegacy(instr ssa.Instruction) {
 				g.vals[name] = genVal{goVar: dv, isDesc: true, marker: "_scmer_struct", cellName: name, cellScope: g.bbScope}
 				break
 			}
-			if array, ok := ptr.Elem().Underlying().(*types.Array); ok && isScmerType(array.Elem()) {
+			// Empty arrays need a real Go slice header across control flow;
+			// nonempty callback arguments retain fixed-slot virtual lowering.
+			if array, ok := ptr.Elem().Underlying().(*types.Array); ok && isScmerType(array.Elem()) && array.Len() > 0 {
 				elemSize := targetSizes.Sizeof(array.Elem())
 				stackBase := g.allocTemp("stackArray")
 				g.emit("%s := ctx.AllocStack(int32(%d))", stackBase, elemSize*array.Len())
@@ -9681,6 +9683,8 @@ func (g *codeGen) emitInstrLegacy(instr ssa.Instruction) {
 				dv := g.allocDesc()
 				typeExpr := g.sourceTypeExpr(ptr.Elem())
 				g.emit("%s := ctx.EmitGoCallScalar(GoFuncAddr(func() *%s { return new(%s) }), nil, 1)", dv, typeExpr, typeExpr)
+				g.emit("%s.RelocatablePointer = true", dv)
+				g.emit("ctx.BindReg(%s.Reg, &%s)", dv, dv)
 				g.vals[name] = genVal{goVar: dv, isDesc: true, marker: "_goarrayptr", aggregateType: ptr.Elem(), pinAcrossBlock: true}
 				break
 			}

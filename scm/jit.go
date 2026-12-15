@@ -173,6 +173,8 @@ type JITEntryPoint struct {
 	// RecursiveLambdas makes lambda values constructed by this native body
 	// compile their own body before they are returned or passed onward.
 	RecursiveLambdas bool
+	// RuntimeFrameTemplate reads captured frames through the invocation En.
+	RuntimeFrameTemplate bool
 	// Coverage counts lowered Scheme expressions and distinguishes generic
 	// Eval/Apply bridges, compact native builtin calls, and inlined emitters.
 	// It is diagnostic metadata, not a runtime profile.
@@ -677,6 +679,15 @@ type JITEnv struct {
 	Numbered  []JITValueDesc
 	Outer     *JITEnv
 	StackBase int32
+	// RuntimeDepth is 1-based ancestry in the current native Proc.En, or zero
+	// for a separate parser/inline-Proc capture which must remain fixed.
+	RuntimeDepth int32
+	// DynamicRuntime contains ancestry only, never first-invocation values.
+	DynamicRuntime bool
+	// RuntimeEnv is the actual captured Proc/parser environment represented by
+	// this compile-time frame. Native-created frames leave it nil. Capture
+	// export stops here rather than copying these frames over the same tail.
+	RuntimeEnv *Env
 }
 
 // Lookup resolves a symbol through the scope chain.
@@ -937,8 +948,11 @@ type JITContext struct {
 	// RuntimeEnvOff roots the invocation's lexical *Env loaded directly from the
 	// Proc funcval. Runtime symbol resolution therefore follows rebound closures
 	// without allocating or boxing an environment value.
-	RuntimeEnvOff  int32
-	UsesRuntimeEnv bool
+	RuntimeEnvOff           int32
+	RuntimeEnvProcOff       int32
+	runtimeTemplateCallHead bool // new reuse requires actual callable ownership
+	RuntimeEnvOwner         bool // incoming closure context is this native Proc
+	UsesRuntimeEnv          bool // actual invocation En demanded during body emission
 	// CurrentFuncOff roots the incoming Go funcval for recursive calls. Reusing
 	// the funcval, rather than a bare code pointer, preserves closure captures.
 	CurrentFuncOff int32
@@ -1437,6 +1451,10 @@ func (ctx *JITContext) RestoreAllocState(s jitAllocStateSnapshot) {
 	ctx.RegisterHomeID = s.registerHomeID
 	ctx.PinnedRegisterHomes = s.pinnedRegisterHomes
 	ctx.SpillOffset = s.spillOffset
+	if ctx.UsesRuntimeEnv && ctx.SpillOffset < -ctx.RuntimeEnvProcOff {
+		// Invocation Env roots are not sibling-local temporary spills.
+		ctx.SpillOffset = -ctx.RuntimeEnvProcOff
+	}
 	// Descriptor identities are global to one emitted function. Restoring an
 	// older basic-block snapshot must not make later descriptors reuse IDs whose
 	// spill metadata was already emitted on a sibling path.
@@ -1481,6 +1499,10 @@ func (ctx *JITContext) RestoreAllocState(s jitAllocStateSnapshot) {
 		for _, root := range s.stackRoots {
 			ctx.StackRoots[root] = struct{}{}
 		}
+	}
+	if ctx.UsesRuntimeEnv {
+		ctx.setStackPointer(jitStackRootFrameBP, ctx.RuntimeEnvOff, true)
+		ctx.setStackPointer(jitStackRootFrameBP, ctx.RuntimeEnvProcOff, true)
 	}
 }
 
@@ -2673,10 +2695,30 @@ func jitAddMatchPatternBoundSymbols(pattern Scmer, bound map[Symbol]struct{}) {
 	}
 }
 
-func jitCollectLambdaFreeSymbols(expr Scmer, bound map[Symbol]struct{}, seen map[Symbol]struct{}, out *[]Symbol) {
+// A named OUTER read sees the names visible in the selected frame.
+// Keep the existing binding maps so a shadow in a skipped child neither
+// suppresses a free read nor changes the slot chosen for it.
+type jitCaptureScope[T any] struct {
+	names  map[Symbol]T
+	parent *jitCaptureScope[T]
+}
+
+func (scope *jitCaptureScope[T]) child(names map[Symbol]T) *jitCaptureScope[T] {
+	return &jitCaptureScope[T]{names: names, parent: scope}
+}
+
+func (scope *jitCaptureScope[T]) selectFrame(distance int64) *jitCaptureScope[T] {
+	for ; distance > 0 && scope != nil; distance-- {
+		scope = scope.parent
+	}
+	return scope
+}
+
+func jitCollectLambdaFreeSymbols(expr Scmer, scope *jitCaptureScope[struct{}], seen map[Symbol]struct{}, out *[]Symbol) {
 	if expr.IsSourceInfo() {
 		expr = expr.SourceInfo().value
 	}
+	bound := scope.names
 	switch expr.GetTag() {
 	case tagSymbol:
 		sym := expr.Symbol()
@@ -2699,6 +2741,25 @@ func jitCollectLambdaFreeSymbols(expr Scmer, bound map[Symbol]struct{}, seen map
 		switch jitSyntaxKind(list[0]) {
 		case SyntaxQuote:
 			return
+		case SyntaxOuter:
+			if len(list) == 3 && list[2].WithoutSourceInfo().IsSymbol() {
+				if distance, ok := outerDepthLiteral(list[1]); ok {
+					if target := scope.selectFrame(distance); target != nil {
+						jitCollectLambdaFreeSymbols(list[2], target, seen, out)
+						return
+					}
+				}
+			}
+		case SyntaxBegin, SyntaxBeginMut:
+			start := 1
+			if jitSyntaxKind(list[0]) == SyntaxBeginMut && len(list) > 1 {
+				jitCollectLambdaFreeSymbols(list[1], scope, seen, out)
+				start++
+			}
+			for _, item := range list[start:] {
+				jitCollectLambdaFreeSymbols(item, scope.child(bound), seen, out)
+			}
+			return
 		case SyntaxLambda:
 			if len(list) < 3 {
 				return
@@ -2708,11 +2769,11 @@ func jitCollectLambdaFreeSymbols(expr Scmer, bound map[Symbol]struct{}, seen map
 				innerBound[k] = struct{}{}
 			}
 			jitAddLambdaBoundParams(list[1], innerBound)
-			jitCollectLambdaFreeSymbols(list[2], innerBound, seen, out)
+			jitCollectLambdaFreeSymbols(list[2], scope.child(innerBound), seen, out)
 			return
 		case SyntaxMatch:
 			if len(list) > 1 {
-				jitCollectLambdaFreeSymbols(list[1], bound, seen, out)
+				jitCollectLambdaFreeSymbols(list[1], scope, seen, out)
 			}
 			index := 2
 			for index+1 < len(list) {
@@ -2721,16 +2782,16 @@ func jitCollectLambdaFreeSymbols(expr Scmer, bound map[Symbol]struct{}, seen map
 					branchBound[symbol] = struct{}{}
 				}
 				jitAddMatchPatternBoundSymbols(list[index], branchBound)
-				jitCollectLambdaFreeSymbols(list[index+1], branchBound, seen, out)
+				jitCollectLambdaFreeSymbols(list[index+1], scope.child(branchBound), seen, out)
 				index += 2
 			}
 			if index < len(list) {
-				jitCollectLambdaFreeSymbols(list[index], bound, seen, out)
+				jitCollectLambdaFreeSymbols(list[index], scope, seen, out)
 			}
 			return
 		}
 		for _, item := range list {
-			jitCollectLambdaFreeSymbols(item, bound, seen, out)
+			jitCollectLambdaFreeSymbols(item, scope, seen, out)
 		}
 	}
 }
@@ -2740,43 +2801,62 @@ func jitLambdaFreeSymbols(params, body Scmer) []Symbol {
 	jitAddLambdaBoundParams(params, bound)
 	seen := make(map[Symbol]struct{}, 8)
 	out := make([]Symbol, 0, 8)
-	jitCollectLambdaFreeSymbols(body, bound, seen, &out)
+	jitCollectLambdaFreeSymbols(body, &jitCaptureScope[struct{}]{names: bound}, seen, &out)
 	return out
 }
 
-// jitExpressionConsumesRuntimeEnv reports whether delayed syntax can resolve
-// bindings which are not statically visible in its enclosing lambda body.
-// Such lambdas must retain the complete lexical frame rather than only the
-// symbols found by ordinary free-variable analysis.
-func jitExpressionConsumesRuntimeEnv(expr Scmer) bool {
+// jitRuntimeEnvUse distinguishes frame-relative execution from syntax which
+// performs dynamic environment lookup. Both require the original frame chain;
+// only the latter retains the existing non-recursive lambda-builder policy.
+type jitRuntimeEnvUse uint8
+
+const (
+	jitRuntimeEnvLexicalFrame jitRuntimeEnvUse = 1 << iota
+	jitRuntimeEnvDynamicSyntax
+)
+
+// jitExpressionRuntimeEnvUse shares the existing delayed-syntax walk. An
+// executable OUTER payload cannot be flattened into direct numbered/symbol
+// captures: a closure constructed by that payload belongs to the selected
+// outer frame, not to the lambda whose body contains the OUTER expression.
+func jitExpressionRuntimeEnvUse(expr Scmer) jitRuntimeEnvUse {
 	for expr.IsSourceInfo() {
 		expr = expr.SourceInfo().value
 	}
 	if !expr.IsSlice() {
-		return false
+		return 0
 	}
 	items := expr.Slice()
 	if len(items) == 0 {
-		return false
+		return 0
 	}
+	var use jitRuntimeEnvUse
 	switch jitSyntaxKind(items[0]) {
 	case SyntaxQuote:
-		return false
+		return 0
 	case SyntaxLambda:
 		// Parameters and recognized compiler metadata are not body expressions.
 		operands := lambdaSyntaxOperands(items)
 		if len(operands) == 3 || len(operands) == 4 {
-			return jitExpressionConsumesRuntimeEnv(items[2])
+			return jitExpressionRuntimeEnvUse(items[2])
 		}
 	case SyntaxEval, SyntaxParser:
-		return true
-	}
-	for _, item := range items {
-		if jitExpressionConsumesRuntimeEnv(item) {
-			return true
+		use |= jitRuntimeEnvDynamicSyntax
+	case SyntaxOuter:
+		if len(items) == 3 {
+			depth, validDepth := outerDepthLiteral(items[1])
+			payload := items[2].WithoutSourceInfo()
+			if validDepth && depth > 0 && !payload.IsNthLocalVar() && !payload.IsSymbol() {
+				// Even a constant payload must retain a valid target frame: OUTER
+				// validates/traverses that frame before compiling its payload.
+				use |= jitRuntimeEnvLexicalFrame
+			}
 		}
 	}
-	return false
+	for _, item := range items {
+		use |= jitExpressionRuntimeEnvUse(item)
+	}
+	return use
 }
 
 type jitLambdaOuterCapture struct {
@@ -2887,7 +2967,7 @@ func jitLambdaCaptureReference(index NthLocalVar, depth int) Scmer {
 	if depth == 0 {
 		return local
 	}
-	return NewSlice([]Scmer{NewSymbol("outer"), NewInt(int64(depth)), local})
+	return NewSlice([]Scmer{compilerSpecialForm("outer"), NewInt(int64(depth)), local})
 }
 
 func jitLambdaNamedCaptureReference(symbol Symbol, depth int) Scmer {
@@ -2895,11 +2975,11 @@ func jitLambdaNamedCaptureReference(symbol Symbol, depth int) Scmer {
 	if depth == 0 {
 		return value
 	}
-	return NewSlice([]Scmer{NewSymbol("outer"), NewInt(int64(depth)), value})
+	return NewSlice([]Scmer{compilerSpecialForm("outer"), NewInt(int64(depth)), value})
 }
 
 func jitBindLambdaCaptures(expr Scmer, symbols map[Symbol]NthLocalVar, outerVars map[jitLambdaOuterCapture]NthLocalVar, namedOuterVars map[jitLambdaNamedOuterCapture]NthLocalVar) Scmer {
-	return jitBindLambdaCapturesAtDepth(expr, symbols, outerVars, namedOuterVars, 0)
+	return jitBindLambdaCapturesAtDepth(expr, &jitCaptureScope[NthLocalVar]{names: symbols}, outerVars, namedOuterVars, 0)
 }
 
 // jitBindLambdaSelfValues routes a named recursive closure used as a value
@@ -2990,10 +3070,11 @@ func jitBindLambdaSelfValuesAtDepth(expr Scmer, self Symbol, param NthLocalVar, 
 	return NewSlice(bound)
 }
 
-func jitBindLambdaCapturesAtDepth(expr Scmer, symbols map[Symbol]NthLocalVar, outerVars map[jitLambdaOuterCapture]NthLocalVar, namedOuterVars map[jitLambdaNamedOuterCapture]NthLocalVar, depth int) Scmer {
+func jitBindLambdaCapturesAtDepth(expr Scmer, scope *jitCaptureScope[NthLocalVar], outerVars map[jitLambdaOuterCapture]NthLocalVar, namedOuterVars map[jitLambdaNamedOuterCapture]NthLocalVar, depth int) Scmer {
+	symbols := scope.names
 	if expr.IsSourceInfo() {
 		source := *expr.SourceInfo()
-		source.value = jitBindLambdaCapturesAtDepth(source.value, symbols, outerVars, namedOuterVars, depth)
+		source.value = jitBindLambdaCapturesAtDepth(source.value, scope, outerVars, namedOuterVars, depth)
 		return NewSourceInfo(source)
 	}
 	if expr.IsSymbol() {
@@ -3022,11 +3103,20 @@ func jitBindLambdaCapturesAtDepth(expr Scmer, symbols map[Symbol]NthLocalVar, ou
 					return jitLambdaCaptureReference(param, depth)
 				}
 			}
-			if validDepth && int(outerDepth) > depth && key.IsSymbol() {
+			if validDepth && key.IsSymbol() {
+				// Replace the entire read. Recursing into the name would put
+				// a second OUTER around an already relative capture address.
+				if target := scope.selectFrame(outerDepth); target != nil {
+					if param, exists := target.names[key.Symbol()]; exists {
+						return jitLambdaCaptureReference(param, depth)
+					}
+					return expr
+				}
 				capture := jitLambdaNamedOuterCapture{depth: int(outerDepth) - depth - 1, symbol: key.Symbol()}
 				if param, exists := namedOuterVars[capture]; exists {
 					return jitLambdaCaptureReference(param, depth)
 				}
+				return expr
 			}
 		}
 		if string(head) == "lambda" && len(items) >= 3 {
@@ -3043,30 +3133,30 @@ func jitBindLambdaCapturesAtDepth(expr Scmer, symbols map[Symbol]NthLocalVar, ou
 					delete(innerSymbols, symbol)
 				}
 			}
-			bound[2] = jitBindLambdaCapturesAtDepth(items[2], innerSymbols, outerVars, namedOuterVars, depth+1)
+			bound[2] = jitBindLambdaCapturesAtDepth(items[2], scope.child(innerSymbols), outerVars, namedOuterVars, depth+1)
 			return NewSlice(bound)
 		}
 		if string(head) == "begin" {
 			bound := append([]Scmer(nil), items...)
 			for index := 1; index < len(items); index++ {
-				bound[index] = jitBindLambdaCapturesAtDepth(items[index], symbols, outerVars, namedOuterVars, depth+1)
+				bound[index] = jitBindLambdaCapturesAtDepth(items[index], scope.child(symbols), outerVars, namedOuterVars, depth+1)
 			}
 			return NewSlice(bound)
 		}
 		if string(head) == "begin_mut" {
 			bound := append([]Scmer(nil), items...)
 			if len(items) > 1 {
-				bound[1] = jitBindLambdaCapturesAtDepth(items[1], symbols, outerVars, namedOuterVars, depth)
+				bound[1] = jitBindLambdaCapturesAtDepth(items[1], scope, outerVars, namedOuterVars, depth)
 			}
 			for index := 2; index < len(items); index++ {
-				bound[index] = jitBindLambdaCapturesAtDepth(items[index], symbols, outerVars, namedOuterVars, depth+1)
+				bound[index] = jitBindLambdaCapturesAtDepth(items[index], scope.child(symbols), outerVars, namedOuterVars, depth+1)
 			}
 			return NewSlice(bound)
 		}
 		if string(head) == "match" || string(head) == "match_mut" {
 			bound := append([]Scmer(nil), items...)
 			if len(items) > 1 {
-				bound[1] = jitBindLambdaCapturesAtDepth(items[1], symbols, outerVars, namedOuterVars, depth)
+				bound[1] = jitBindLambdaCapturesAtDepth(items[1], scope, outerVars, namedOuterVars, depth)
 			}
 			for index := 3; index < len(items); index += 2 {
 				branchSymbols := symbols
@@ -3081,20 +3171,20 @@ func jitBindLambdaCapturesAtDepth(expr Scmer, symbols map[Symbol]NthLocalVar, ou
 						delete(branchSymbols, symbol)
 					}
 				}
-				bound[index] = jitBindLambdaCapturesAtDepth(items[index], branchSymbols, outerVars, namedOuterVars, depth+1)
+				bound[index] = jitBindLambdaCapturesAtDepth(items[index], scope.child(branchSymbols), outerVars, namedOuterVars, depth+1)
 			}
 			return NewSlice(bound)
 		}
 		if (string(head) == "define" || string(head) == "set" || string(head) == "setN") && len(items) == 3 {
 			bound := append([]Scmer(nil), items...)
-			bound[2] = jitBindLambdaCapturesAtDepth(items[2], symbols, outerVars, namedOuterVars, depth)
+			bound[2] = jitBindLambdaCapturesAtDepth(items[2], scope, outerVars, namedOuterVars, depth)
 			return NewSlice(bound)
 		}
 	}
 	changed := false
 	bound := make([]Scmer, len(items))
 	for index, item := range items {
-		bound[index] = jitBindLambdaCapturesAtDepth(item, symbols, outerVars, namedOuterVars, depth)
+		bound[index] = jitBindLambdaCapturesAtDepth(item, scope, outerVars, namedOuterVars, depth)
 		changed = changed || bound[index] != item
 	}
 	if !changed {
@@ -3309,22 +3399,50 @@ func jitBuildCompiledLambdaClosure(args ...Scmer) Scmer {
 	return jitCompile(jitBuildLambdaClosure(args...))
 }
 
-// jitBuildCompiledLambdaClosureWithRuntimeEnv preserves the exact lexical
-// frame chain for the uncommon case where recursive compilation cannot lower
-// an inner lambda. Compiled closures read their inputs directly; an interpreter
-// fallback still needs the original outer depths to remain meaningful.
-func jitBuildCompiledLambdaClosureWithRuntimeEnv(args ...Scmer) Scmer {
-	if len(args) < 4 {
-		panic("jit: runtime-bound lambda builder expects params, body, numVars and environment")
+// jitBuildLambdaClosureWithRuntimeEnv preserves the exact lexical frame chain
+// for executable OUTER payloads and for the existing runtime-bound fallback.
+// Header operands are compile, name-or-nil, params, body, numVars; the remaining
+// operands use the existing runtime-environment capture protocol. A named self
+// binding is installed in its owned frame before optional native compilation.
+func jitBuildLambdaClosureWithRuntimeEnv(args ...Scmer) Scmer {
+	if len(args) < 6 {
+		panic("jit: runtime-bound lambda builder expects compile, name, params, body, numVars and environment")
 	}
-	env := jitRuntimeEnvFromCaptures(args[3:])
+	env := jitRuntimeEnvFromCaptures(args[5:], !args[1].IsNil())
 	value := NewProcStruct(Proc{
-		Params:  args[0],
-		Body:    args[1],
+		Params:  args[2],
+		Body:    args[3],
 		En:      env,
-		NumVars: int(ToInt(args[2])),
+		NumVars: int(ToInt(args[4])),
 	})
-	return jitCompile(value)
+	if !args[1].IsNil() {
+		if env.Vars == nil {
+			env.Vars = make(Vars, 1)
+		}
+		env.Vars[mustSymbol(args[1])] = value
+	}
+	if args[0].Bool() {
+		return jitCompile(value)
+	}
+	return value
+}
+
+// jitBindRuntimeLambdaTemplate shares only a compiler-proven opaque-frame
+// entrypoint. The existing capture decoder owns lexical frame reconstruction;
+// the typed Proc allocator owns escaping pointer stores and capture lifetime.
+// This helper neither compiles code nor installs a self binding.
+func jitBindRuntimeLambdaTemplate(args ...Scmer) Scmer {
+	if len(args) < 2 {
+		panic("jit: runtime template binder expects a template and environment")
+	}
+	template := args[0].Proc()
+	if !jitProcRuntimeFrameTemplate(template) || template.nativeCode() == 0 || template.compiled().CaptureCount != 0 {
+		panic("jit: runtime template binder requires a compiled opaque-frame procedure")
+	}
+	bound := jitAllocateProcContext(template, 0)
+	bound.En = jitRuntimeEnvFromCaptures(args[1:], false)
+	bound.lambdaMeta = template.copyLambdaMetadata()
+	return Scmer{ptr: (*byte)(unsafe.Pointer(bound)), aux: makeAux(tagProc, 0)}
 }
 
 // jitBuildNamedCompiledLambdaClosure makes a define-bound lambda visible in
@@ -3354,11 +3472,39 @@ func jitBuildNamedCompiledLambdaClosure(args ...Scmer) Scmer {
 
 // jitRuntimeEnvFromCaptures reconstructs the visible lexical environment for
 // special forms whose runtime contract consumes Scheme syntax as data. The
-// first argument is the interpreter environment outside the native Proc; the
-// remaining arguments are frame markers and symbol-or-numbered-key/value pairs.
+// first argument is the captured runtime tail beyond the exported native
+// frames; remaining arguments are frame markers and key/value pairs. With no
+// exported frame, that tail is the selected current frame. Only a caller that
+// installs a private self binding clones it in place; ordinary readers retain
+// the actual captured binding identity without adding a spurious scope.
 var jitRuntimeEnvFrameMarker = &struct{}{}
 
-func jitRuntimeEnvFromCaptures(args []Scmer) *Env {
+// jitProcRuntimeFrameTemplate distinguishes the existing compiled-entry policy.
+func jitProcRuntimeFrameTemplate(proc *Proc) bool {
+	return proc != nil && proc.compiled() != nil && proc.compiled().RuntimeFrameTemplate
+}
+
+func jitRuntimeEnvAtDepth(env *Env, depth int64) *Env {
+	if env == nil {
+		env = &Globalenv
+	}
+	for ; depth > 0; depth-- {
+		env = env.Outer
+		if env == nil {
+			panic("jit: runtime environment ancestor is outside its lexical chain")
+		}
+	}
+	return env
+}
+
+// jitBoxRuntimeEnvAtDepth boxes the invocation's actual selected ancestor.
+// This Go boundary preserves pointer typing/GC ownership; no Env pointer is
+// forged into a Scmer or embedded from the first compilation's bindings.
+func jitBoxRuntimeEnvAtDepth(env *Env, depth int64) Scmer {
+	return NewAny(jitRuntimeEnvAtDepth(env, depth))
+}
+
+func jitRuntimeEnvFromCaptures(args []Scmer, ownCurrent bool) *Env {
 	if len(args) == 0 || (len(args)-1)%2 != 0 {
 		panic("jit: malformed runtime environment capture")
 	}
@@ -3399,7 +3545,18 @@ func jitRuntimeEnvFromCaptures(args []Scmer) *Env {
 		frames = append(frames, current)
 	}
 	if len(frames) == 0 {
-		return &Env{Outer: outer}
+		if !ownCurrent {
+			return outer
+		}
+		owned := *outer
+		if outer.Vars != nil {
+			owned.Vars = make(Vars, len(outer.Vars))
+			for symbol, value := range outer.Vars {
+				owned.Vars[symbol] = value
+			}
+		}
+		owned.VarsNumbered = append([]Scmer(nil), outer.VarsNumbered...)
+		return &owned
 	}
 	for i := len(frames) - 1; i >= 0; i-- {
 		frame := frames[i]
@@ -3425,14 +3582,14 @@ func jitEvalSpecial(args ...Scmer) Scmer {
 	if len(args) < 2 {
 		panic("eval expects exactly one expression")
 	}
-	return Eval(args[0], jitRuntimeEnvFromCaptures(args[1:]))
+	return Eval(args[0], jitRuntimeEnvFromCaptures(args[1:], false))
 }
 
 func jitParserSpecial(args ...Scmer) Scmer {
 	if len(args) < 5 {
 		panic("parser expects syntax")
 	}
-	en := jitRuntimeEnvFromCaptures(args[4:])
+	en := jitRuntimeEnvFromCaptures(args[4:], false)
 	return NewScmParser(NewParser(args[0], args[1], args[2], en, args[3].Bool()))
 }
 
@@ -3442,10 +3599,30 @@ type jitSpecialThunkValue struct {
 }
 
 func jitMakeSpecialThunk(args ...Scmer) Scmer {
-	if len(args) == 0 {
-		panic("jit: special-form thunk expects a callable")
+	if len(args) < 2 || !args[0].IsProc() {
+		panic("jit: special-form thunk expects a compiled procedure and environment")
 	}
-	return NewAny(&jitSpecialThunkValue{callable: args[0], args: append([]Scmer(nil), args[1:]...)})
+	env, ok := args[1].Any().(*Env)
+	if !ok || env == nil {
+		panic("jit: special-form thunk received an invalid environment")
+	}
+	callable := args[0]
+	proc := callable.Proc()
+	if proc == nil || proc.nativeCode() == 0 || proc.compiled() == nil {
+		panic("jit: special-form thunk has no published native procedure")
+	}
+	if proc.En != env {
+		// Reuse the existing typed Proc-context owner and native code. Even
+		// though generated thunks currently have zero hidden captures, copy
+		// any actual capture tail rather than assuming that calling shape.
+		captures := jitProcCaptures(proc)
+		bound := jitAllocateProcContext(proc, len(captures))
+		bound.En = env
+		bound.lambdaMeta = proc.copyLambdaMetadata()
+		copy(jitProcCaptures(bound), captures)
+		callable = Scmer{ptr: (*byte)(unsafe.Pointer(bound)), aux: makeAux(tagProc, 0)}
+	}
+	return NewAny(&jitSpecialThunkValue{callable: callable, args: append([]Scmer(nil), args[2:]...)})
 }
 
 func jitCallSpecialThunk(thunk Scmer) Scmer {
@@ -6943,6 +7120,8 @@ func init_jit() {
 					d3 = JITValueDesc{Loc: LocStackPair, Type: tagString, StackOff: int32(phiBase0) + int32(32)}
 					ctx.ReclaimUntrackedRegs()
 					d230 = ctx.EmitGoCallScalar(jitGoABI_cf124ce75a89fc72, nil, 1)
+					d230.RelocatablePointer = true
+					ctx.BindReg(d230.Reg, &d230)
 					d231 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(0)}
 					ctx.EnsureDesc(&d3)
 					d232 = ctx.EmitGoCallScalar(jitGoABI_950a7239dd8bf0b2, []JITValueDesc{d3}, 2)
@@ -7170,6 +7349,7 @@ func jitCompileModePublish(recursiveLambdas bool, waitForPublication, install bo
 					Coverage:         coverage,
 				}
 				if plan != nil {
+					jep.RuntimeFrameTemplate = plan.RuntimeFrameTemplate
 					jep.CaptureBase = plan.CaptureBase
 					jep.CaptureCount = plan.CaptureCount
 					jep.CaptureKeys = plan.CaptureKeys

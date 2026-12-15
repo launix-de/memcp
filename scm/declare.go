@@ -383,6 +383,65 @@ func (d *Declaration) IsFoldable() bool {
 	return d.Type != nil && d.Type.Const
 }
 
+// nativeDeclarationBinding records the value actually installed by Go
+// declaration registration. It is provenance, not a binding version or a
+// promise that an arbitrary captured Env is immutable.
+type nativeDeclarationBinding struct {
+	value       Scmer
+	declaration *Declaration
+}
+
+func (env *Env) installNativeDeclaration(def *Declaration, value Scmer) {
+	name := Symbol(def.Name)
+	env.Vars[name] = value
+	if env.nativeDeclarations == nil {
+		env.nativeDeclarations = make(map[Symbol]nativeDeclarationBinding)
+	}
+	env.nativeDeclarations[name] = nativeDeclarationBinding{value: value, declaration: def}
+}
+
+// registeredNativeDeclaration validates only this frame's owned binding. It
+// never transfers a registration to a nearer alias with the same spelling.
+func (env *Env) registeredNativeDeclaration(name Symbol, value Scmer) *Declaration {
+	if env == nil {
+		return nil
+	}
+	record, registered := env.nativeDeclarations[name]
+	if !registered || record.value != value || record.declaration == nil {
+		return nil
+	}
+	declaration := record.declaration
+	if declarations[declaration.Name] != declaration {
+		return nil
+	}
+	switch value.GetTag() {
+	case tagFunc:
+		if declaration.Fn != nil && FunctionIdentity(value.Func()) == FunctionIdentity(declaration.Fn) {
+			return declaration
+		}
+	case tagSpecialForm:
+		if declaration.IsSpecialForm && specialFormNames[value.ptr] == declaration.Name {
+			return declaration
+		}
+	}
+	return nil
+}
+
+// lookupNativeDeclaration returns whether a binding exists independently of
+// whether it has declaration authority. FindRead returns the final frame on a
+// miss, so its Vars membership must be checked before any metadata fallback.
+func (env *Env) lookupNativeDeclaration(name Symbol) (*Declaration, bool) {
+	if env == nil {
+		return nil, false
+	}
+	owner := env.FindRead(name)
+	value, bound := owner.Vars[name]
+	if !bound {
+		return nil, false
+	}
+	return owner.registeredNativeDeclaration(name, value), true
+}
+
 func Declare(env *Env, def *Declaration) {
 	validateDeclaration(def)
 	if !def.IsForbidden() {
@@ -394,7 +453,9 @@ func Declare(env *Env, def *Declaration) {
 		if def.RetainsCallArgs {
 			registerRetainingCallArgFunction(def.Fn)
 		}
-		env.Vars[Symbol(def.Name)] = NewFunc(def.Fn)
+		env.installNativeDeclaration(def, NewFunc(def.Fn))
+	} else if env != nil {
+		delete(env.nativeDeclarations, Symbol(def.Name))
 	}
 }
 
@@ -409,7 +470,9 @@ func DeclareInSection(section string, env *Env, def *Declaration) {
 		if def.RetainsCallArgs {
 			registerRetainingCallArgFunction(def.Fn)
 		}
-		env.Vars[Symbol(def.Name)] = NewFunc(def.Fn)
+		env.installNativeDeclaration(def, NewFunc(def.Fn))
+	} else if env != nil {
+		delete(env.nativeDeclarations, Symbol(def.Name))
 	}
 	if def.IsForbidden() {
 		return

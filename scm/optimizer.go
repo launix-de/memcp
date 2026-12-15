@@ -211,6 +211,7 @@ type optimizerMetainfo struct {
 	variableTypes             map[Symbol]*TypeDescriptor
 	numberedTypes             map[NthLocalVar]*TypeDescriptor
 	ownedLocalBindings        map[Symbol]bool
+	ownedNumberedLocals       map[NthLocalVar]bool
 	setBlacklist              []Symbol
 	nextSlot                  *int // pointer to lambda's slot counter; nil outside lambda
 	pendingCallbackParams     []*TypeDescriptor
@@ -267,15 +268,18 @@ func optimizerNodeCount(expr Scmer) int {
 	return count
 }
 
-func rewriteNoEscapeListReturn(expr Scmer, flow *TypeDescriptor, nextSlot *int) Scmer {
+func rewriteNoEscapeListReturn(expr Scmer, flow *TypeDescriptor, nextSlot *int, env *Env, scope *optimizerMetainfo) Scmer {
 	items, ok := scmerSlice(expr)
-	if !ok || len(items) < 2 || !scmerIsSymbol(items[0], "list") || nextSlot == nil || flow == nil {
+	if !ok || len(items) < 2 || nextSlot == nil || flow == nil {
+		return expr
+	}
+	if _, constructor := listConstructorElements(items, env, scope); !constructor || scmerIsSymbol(items[0], "!list") {
 		return expr
 	}
 	rewrittenItems := append([]Scmer(nil), items...)
 	for i := 1; i < len(rewrittenItems); i++ {
 		if child := flow.Keys[strconv.Itoa(i-1)]; child != nil {
-			rewrittenItems[i] = rewriteNoEscapeListReturn(rewrittenItems[i], child, nextSlot)
+			rewrittenItems[i] = rewriteNoEscapeListReturn(rewrittenItems[i], child, nextSlot, env, scope)
 		}
 	}
 	if !flow.NoEscape {
@@ -302,23 +306,20 @@ func optimizerLambdaParts(lambda Scmer) ([]Scmer, Scmer, bool) {
 	return params, items[2], true
 }
 
-func listConstructorElements(items []Scmer) ([]Scmer, bool) {
+func listConstructorElements(items []Scmer, env *Env, scope *optimizerMetainfo) ([]Scmer, bool) {
 	if len(items) == 0 {
 		return nil, false
-	}
-	if scmerIsSymbol(items[0], "list") {
-		return items[1:], true
 	}
 	if scmerIsSymbol(items[0], "!list") && len(items) >= 3 {
 		return items[3:], true
 	}
-	if decl := DeclarationForValue(items[0]); decl != nil && decl.Name == "list" {
+	if decl := optimizerCallDeclaration(items[0], env, scope); decl != nil && decl.Name == "list" {
 		return items[1:], true
 	}
 	return nil, false
 }
 
-func trackedValuePath(expr Scmer, symbol Symbol) (string, bool) {
+func trackedValuePath(expr Scmer, symbol Symbol, scope *optimizerMetainfo) (string, bool) {
 	if stripped, ok := scmerStripSourceInfo(expr); ok {
 		expr = stripped
 	}
@@ -329,20 +330,24 @@ func trackedValuePath(expr Scmer, symbol Symbol) (string, bool) {
 	if !ok || len(items) < 2 {
 		return "", false
 	}
+	decl := optimizerCallDeclaration(items[0], &Globalenv, scope)
+	if decl == nil {
+		return "", false
+	}
 	var child string
 	switch {
-	case scmerIsSymbol(items[0], "car") && len(items) == 2:
+	case decl.Name == "car" && len(items) == 2:
 		child = "0"
-	case scmerIsSymbol(items[0], "cadr") && len(items) == 2:
+	case decl.Name == "cadr" && len(items) == 2:
 		child = "1"
-	case scmerIsSymbol(items[0], "nth") && len(items) == 3 && items[2].IsInt():
+	case decl.Name == "nth" && len(items) == 3 && items[2].IsInt():
 		child = strconv.FormatInt(items[2].Int(), 10)
-	case scmerIsSymbol(items[0], "get_assoc") && len(items) == 3 && items[2].IsString():
+	case decl.Name == "get_assoc" && len(items) == 3 && items[2].IsString():
 		child = String(items[2])
 	default:
 		return "", false
 	}
-	base, ok := trackedValuePath(items[1], symbol)
+	base, ok := trackedValuePath(items[1], symbol, scope)
 	if !ok {
 		return "", false
 	}
@@ -352,16 +357,111 @@ func trackedValuePath(expr Scmer, symbol Symbol) (string, bool) {
 	return base + "/" + child, true
 }
 
-func callParameterDescriptor(call []Scmer, argIndex int) *TypeDescriptor {
-	decl := DeclarationForValue(call[0])
-	if decl == nil || decl.Type == nil || len(decl.Type.Params) == 0 {
-		return nil
+// A syntax value controls evaluation only when the selected binding owns
+// that declaration. A parameter named quote, for example, evaluates its inputs.
+func optimizerSyntaxRole(decl *Declaration) string {
+	if decl != nil && decl.IsSpecialForm {
+		return decl.Name
 	}
-	return decl.Type.Parameter(argIndex, len(call)-1)
+	return ""
 }
 
-func analyzeTrackedEscapes(expr Scmer, symbol Symbol, resultEscapes bool, escaped map[string]bool) {
-	if path, ok := trackedValuePath(expr, symbol); ok {
+// optimizerLexicalScope carries known lexical binders into the existing raw
+// descriptor walks. Child begin/lambda/parser scopes cannot shadow an
+// unrelated call in this frame. Definitions in a match arm target its nearest
+// definition-owning frame, just like Eval's Nodefine match environment.
+// Conditional definitions in this frame are conservatively local before any
+// native declaration contract is borrowed.
+func optimizerLexicalScope(body Scmer, env *Env, parent *optimizerMetainfo, params []Scmer) *optimizerMetainfo {
+	scope := &optimizerMetainfo{variableReplacement: make(map[Symbol]optimizerReplacement)}
+	if parent != nil {
+		for symbol, replacement := range parent.variableReplacement {
+			scope.variableReplacement[symbol] = replacement
+		}
+		for symbol := range parent.variableTypes {
+			if _, present := scope.variableReplacement[symbol]; !present {
+				scope.variableReplacement[symbol] = optimizerReplacement{value: NewSymbol(string(symbol))}
+			}
+		}
+	}
+	for _, parameter := range params {
+		if bound, named := scmerSymbol(parameter); named {
+			scope.variableReplacement[bound] = optimizerReplacement{value: NewSymbol(string(bound))}
+		}
+	}
+	var bind func(Scmer, bool)
+	bind = func(expr Scmer, root bool) {
+		for {
+			stripped, wrapped := scmerStripSourceInfo(expr)
+			if !wrapped {
+				break
+			}
+			expr = stripped
+		}
+		items, call := scmerSlice(expr)
+		if !call || len(items) == 0 {
+			return
+		}
+		switch optimizerSyntaxRole(optimizerCallDeclaration(items[0], env, scope)) {
+		case "quote", "lambda", "parser":
+			return
+		case "match", "match_mut":
+			if len(items) > 1 {
+				bind(items[1], false)
+			}
+			for i := 3; i < len(items); i += 2 {
+				bind(items[i], false)
+			}
+			if len(items)%2 == 1 {
+				bind(items[len(items)-1], false)
+			}
+			return
+		case "begin":
+			if !root {
+				return
+			}
+		case "begin_mut":
+			if !root {
+				// Eval computes the reserve before opening the child frame.
+				if len(items) > 1 {
+					bind(items[1], false)
+				}
+				return
+			}
+		case "define", "set":
+			if len(items) == 3 {
+				if symbol, named := scmerSymbol(items[1]); named {
+					scope.variableReplacement[symbol] = optimizerReplacement{value: NewSymbol(string(symbol))}
+				}
+			}
+		}
+		for _, operand := range items[1:] {
+			bind(operand, false)
+		}
+	}
+	bind(body, true)
+	return scope
+}
+
+// A pattern can bind a name normally used for syntax. Only eval reads
+// an expression inside a pattern, with the bindings established so far.
+func optimizerMatchScope(pattern, body Scmer, env *Env, parent *optimizerMetainfo, read func(Scmer, *optimizerMetainfo)) *optimizerMetainfo {
+	bound := make(map[Symbol]struct{})
+	local := func(expr Scmer) *optimizerMetainfo {
+		params := make([]Scmer, 0, len(bound))
+		for name := range bound {
+			params = append(params, NewSymbol(string(name)))
+		}
+		return optimizerLexicalScope(expr, env, parent, params)
+	}
+	procedurePatternBindings(pattern, bound, func(expr Scmer) {
+		read(expr, local(expr))
+	})
+	return local(body)
+}
+
+func analyzeTrackedEscapes(expr Scmer, symbol Symbol, resultEscapes bool, escaped map[string]bool, scope *optimizerMetainfo) {
+	if path, ok := trackedValuePath(expr, symbol, scope); ok {
 		if resultEscapes {
 			escaped[path] = true
 		}
@@ -371,42 +471,66 @@ func analyzeTrackedEscapes(expr Scmer, symbol Symbol, resultEscapes bool, escape
 		expr = stripped
 	}
 	items, ok := scmerSlice(expr)
-	if !ok || len(items) == 0 || scmerIsSymbol(items[0], "quote") {
+	if !ok || len(items) == 0 {
 		return
 	}
-	if scmerIsSymbol(items[0], "begin") || scmerIsSymbol(items[0], "!begin") || scmerIsSymbol(items[0], "begin_mut") {
+	decl := optimizerCallDeclaration(items[0], &Globalenv, scope)
+	role := optimizerSyntaxRole(decl)
+	if role == "quote" {
+		return
+	}
+	if role == "begin" || role == "!begin" || role == "begin_mut" {
+		local := optimizerLexicalScope(expr, &Globalenv, scope, nil)
 		for i := 1; i < len(items); i++ {
-			analyzeTrackedEscapes(items[i], symbol, resultEscapes && i == len(items)-1, escaped)
+			analyzeTrackedEscapes(items[i], symbol, resultEscapes && i == len(items)-1, escaped, local)
 		}
 		return
 	}
-	if scmerIsSymbol(items[0], "if") {
-		for i := 1; i < len(items); i++ {
-			analyzeTrackedEscapes(items[i], symbol, resultEscapes && i >= 2, escaped)
+	if role == "match" || role == "match_mut" {
+		if len(items) > 1 {
+			analyzeTrackedEscapes(items[1], symbol, true, escaped, scope)
+		}
+		for i := 3; i < len(items); i += 2 {
+			local := optimizerMatchScope(items[i-1], items[i], &Globalenv, scope, func(expr Scmer, branch *optimizerMetainfo) {
+				analyzeTrackedEscapes(expr, symbol, true, escaped, branch)
+			})
+			analyzeTrackedEscapes(items[i], symbol, resultEscapes, escaped, local)
+		}
+		if len(items)%2 == 1 {
+			analyzeTrackedEscapes(items[len(items)-1], symbol, resultEscapes, escaped, scope)
 		}
 		return
 	}
-	if scmerIsSymbol(items[0], "lambda") {
+	if role == "if" {
+		for i := 1; i < len(items); i++ {
+			analyzeTrackedEscapes(items[i], symbol, resultEscapes && i >= 2, escaped, scope)
+		}
+		return
+	}
+	if role == "lambda" {
 		return
 	}
 	for i := 1; i < len(items); i++ {
-		param := callParameterDescriptor(items, i-1)
+		var param *TypeDescriptor
+		if decl != nil && decl.Type != nil && len(decl.Type.Params) > 0 {
+			param = decl.Type.Parameter(i-1, len(items)-1)
+		}
 		argEscapes := param == nil || !param.NoEscape
-		analyzeTrackedEscapes(items[i], symbol, argEscapes, escaped)
+		analyzeTrackedEscapes(items[i], symbol, argEscapes, escaped, scope)
 	}
 }
 
-func callbackValueFlow(expr Scmer, escaped map[string]bool, path string, parentEscapes bool) *TypeDescriptor {
+func callbackValueFlow(expr Scmer, escaped map[string]bool, path string, parentEscapes bool, scope *optimizerMetainfo) *TypeDescriptor {
 	if stripped, ok := scmerStripSourceInfo(expr); ok {
 		expr = stripped
 	}
 	escapes := parentEscapes || escaped[path]
 	td := &TypeDescriptor{Kind: "any", NoEscape: !escapes, Length: UnknownLength}
 	items, ok := scmerSlice(expr)
-	if !ok {
+	if !ok || len(items) == 0 {
 		return td
 	}
-	elements, ok := listConstructorElements(items)
+	elements, ok := listConstructorElements(items, &Globalenv, scope)
 	if !ok {
 		return td
 	}
@@ -420,7 +544,7 @@ func callbackValueFlow(expr Scmer, escaped map[string]bool, path string, parentE
 		if path != "" {
 			childPath = path + "/" + key
 		}
-		td.Keys[key] = callbackValueFlow(element, escaped, childPath, escapes)
+		td.Keys[key] = callbackValueFlow(element, escaped, childPath, escapes, scope)
 	}
 	return td
 }
@@ -429,7 +553,7 @@ func callbackValueFlow(expr Scmer, escaped map[string]bool, path string, parentE
 // lambda frame after following consumer's selected parameter through projections
 // and calls. Unknown consumers conservatively retain the complete value.
 func CallbackReturnFlow(producer, consumer Scmer, consumerParam int) *TypeDescriptor {
-	_, producerBody, producerOK := optimizerLambdaParts(producer)
+	producerParams, producerBody, producerOK := optimizerLambdaParts(producer)
 	params, consumerBody, consumerOK := optimizerLambdaParts(consumer)
 	if !producerOK {
 		return nil
@@ -438,11 +562,13 @@ func CallbackReturnFlow(producer, consumer Scmer, consumerParam int) *TypeDescri
 	if !consumerOK || consumerParam < 0 || consumerParam >= len(params) {
 		escaped[""] = true
 	} else if symbol, ok := scmerSymbol(params[consumerParam]); ok {
-		analyzeTrackedEscapes(consumerBody, symbol, true, escaped)
+		scope := optimizerLexicalScope(consumerBody, &Globalenv, nil, params)
+		analyzeTrackedEscapes(consumerBody, symbol, true, escaped, scope)
 	} else {
 		escaped[""] = true
 	}
-	return callbackValueFlow(producerBody, escaped, "", false)
+	producerScope := optimizerLexicalScope(producerBody, &Globalenv, nil, producerParams)
+	return callbackValueFlow(producerBody, escaped, "", false, producerScope)
 }
 
 func copyTypeDescriptor(td *TypeDescriptor) *TypeDescriptor {
@@ -564,13 +690,12 @@ func optimizerExpressionDescriptor(expr Scmer, env *Env, ome *optimizerMetainfo)
 	}
 	callName := ""
 	var returnType *TypeDescriptor
-	if decl := DeclarationForValue(items[0]); decl != nil {
+	if decl := optimizerCallDeclaration(items[0], env, ome); decl != nil {
 		callName = decl.Name
 		if decl.Type != nil && decl.Type.Return != nil {
 			returnType = decl.Type.Return
 		}
 	} else if sym, ok := scmerSymbol(items[0]); ok {
-		callName = string(sym)
 		if ti, exists := env.optimizerProcHint(sym); exists {
 			return ti.ToTypeDescriptor()
 		}
@@ -676,6 +801,7 @@ func (ome *optimizerMetainfo) CopySharedScope() (result optimizerMetainfo) {
 	result.variableTypes = ome.variableTypes
 	result.numberedTypes = ome.numberedTypes
 	result.ownedLocalBindings = ome.ownedLocalBindings
+	result.ownedNumberedLocals = ome.ownedNumberedLocals
 	for k, replacement := range ome.variableReplacement {
 		if replacement.outerDepth == 0 && replacement.value.IsNthLocalVar() {
 			result.variableReplacement[k] = replacement
@@ -862,6 +988,14 @@ func tryInlineLeafProc(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bo
 	if !ok || (ome.inlineStack != nil && ome.inlineStack[callee]) || (ome.definitionStack != nil && ome.definitionStack[callee]) {
 		return NewNil(), tiZero, false
 	}
+	// Retained-name formals are actual lexical bindings too. They cannot
+	// borrow a same-spelled procedure from the captured/environment owner.
+	if _, local := ome.variableReplacement[callee]; local {
+		return NewNil(), tiZero, false
+	}
+	if _, local := ome.variableTypes[callee]; local {
+		return NewNil(), tiZero, false
+	}
 	owner := env.FindRead(callee)
 	if owner == nil {
 		return NewNil(), tiZero, false
@@ -1012,12 +1146,12 @@ func procOwnershipParameterMask(expr Scmer, paramCount int) uint64 {
 // reference in the proc's own tail position is itself a consuming use,
 // mirroring passing it to a declared transfer-consuming builtin: returning a
 // value already hands its ownership to the caller.
-func procParameterOwnershipUses(expr Scmer, paramCount int) ([]int, []bool, []bool) {
+func procParameterOwnershipUses(expr Scmer, paramCount int, env *Env, scope *optimizerMetainfo) ([]int, []bool, []bool) {
 	uses := make([]int, paramCount)
 	captured := make([]bool, paramCount)
 	consumed := make([]bool, paramCount)
-	var visit func(current Scmer, lambdaDepth int, throughOuter bool, tail bool, u []int, cap []bool, cons []bool)
-	visit = func(current Scmer, lambdaDepth int, throughOuter bool, tail bool, u []int, cap []bool, cons []bool) {
+	var visit func(current Scmer, lambdaDepth int, throughOuter bool, tail bool, u []int, cap []bool, cons []bool, scope *optimizerMetainfo)
+	visit = func(current Scmer, lambdaDepth int, throughOuter bool, tail bool, u []int, cap []bool, cons []bool, scope *optimizerMetainfo) {
 		if stripped, ok := scmerStripSourceInfo(current); ok {
 			current = stripped
 		}
@@ -1034,13 +1168,21 @@ func procParameterOwnershipUses(expr Scmer, paramCount int) ([]int, []bool, []bo
 			return
 		}
 		items, ok := scmerSlice(current)
-		if !ok || len(items) == 0 || scmerIsSymbol(items[0], "quote") {
+		if !ok || len(items) == 0 {
 			return
 		}
+		decl := optimizerCallDeclaration(items[0], env, scope)
+		role := optimizerSyntaxRole(decl)
+		if role == "quote" {
+			return
+		}
+		if lambdaDepth == 0 && (role == "begin" || role == "begin_mut" || role == "!begin") {
+			scope = optimizerLexicalScope(current, env, scope, nil)
+		}
 		if lambdaDepth == 0 && len(items) > 1 {
-			consumesFirst := scmerIsSymbol(items[0], "match") || scmerIsSymbol(items[0], "match_mut")
-			if declaration := DeclarationForValue(items[0]); declaration != nil && declaration.Type != nil {
-				consumesFirst = consumesFirst || declaration.OptimizeFirstArgTransfer
+			consumesFirst := role == "match" || role == "match_mut"
+			if decl != nil && decl.Type != nil {
+				consumesFirst = consumesFirst || decl.OptimizeFirstArgTransfer
 			}
 			if consumesFirst {
 				mask := procOwnershipParameterMask(items[1], paramCount)
@@ -1051,26 +1193,48 @@ func procParameterOwnershipUses(expr Scmer, paramCount int) ([]int, []bool, []bo
 				}
 			}
 		}
-		if scmerIsSymbol(items[0], "lambda") {
+		if (role == "match" || role == "match_mut") && len(items) >= 2 {
+			// Keep summing uses across arms. Only their lexical scopes differ.
+			read := func(expr Scmer, branch *optimizerMetainfo) {
+				visit(expr, lambdaDepth, throughOuter, false, u, cap, cons, branch)
+			}
+			read(items[1], scope)
+			for i := 3; i < len(items); i += 2 {
+				local := optimizerMatchScope(items[i-1], items[i], env, scope, read)
+				read(items[i], local)
+			}
+			if len(items)%2 == 1 {
+				read(items[len(items)-1], scope)
+			}
+			return
+		}
+		if role == "lambda" {
 			if len(items) > 2 {
-				visit(items[2], lambdaDepth+1, false, false, u, cap, cons)
+				// A nested callback can capture our slot through an ordinary
+				// call named quote. Resolve its own formals before walking it.
+				params, fixed := scmerSlice(items[1])
+				if !fixed {
+					params = items[1:2] // variadic binding
+				}
+				child := optimizerLexicalScope(items[2], env, scope, params)
+				visit(items[2], lambdaDepth+1, false, false, u, cap, cons, child)
 			}
 			return
 		}
-		if scmerIsSymbol(items[0], "outer") {
+		if role == "outer" {
 			for _, item := range items[1:] {
-				visit(item, lambdaDepth, true, false, u, cap, cons)
+				visit(item, lambdaDepth, true, false, u, cap, cons, scope)
 			}
 			return
 		}
-		if lambdaDepth == 0 && scmerIsSymbol(items[0], "if") && (len(items) == 3 || len(items) == 4) {
-			visit(items[1], lambdaDepth, throughOuter, false, u, cap, cons)
+		if lambdaDepth == 0 && role == "if" && (len(items) == 3 || len(items) == 4) {
+			visit(items[1], lambdaDepth, throughOuter, false, u, cap, cons, scope)
 			maxU := make([]int, paramCount)
 			for _, branch := range items[2:] {
 				branchU := make([]int, paramCount)
 				branchCap := make([]bool, paramCount)
 				branchCons := make([]bool, paramCount)
-				visit(branch, lambdaDepth, throughOuter, tail, branchU, branchCap, branchCons)
+				visit(branch, lambdaDepth, throughOuter, tail, branchU, branchCap, branchCons, scope)
 				for idx := 0; idx < paramCount; idx++ {
 					if branchU[idx] > maxU[idx] {
 						maxU[idx] = branchU[idx]
@@ -1084,18 +1248,18 @@ func procParameterOwnershipUses(expr Scmer, paramCount int) ([]int, []bool, []bo
 			}
 			return
 		}
-		if lambdaDepth == 0 && scmerIsSymbol(items[0], "begin") && len(items) > 1 {
+		if lambdaDepth == 0 && role == "begin" && len(items) > 1 {
 			for _, item := range items[1 : len(items)-1] {
-				visit(item, lambdaDepth, throughOuter, false, u, cap, cons)
+				visit(item, lambdaDepth, throughOuter, false, u, cap, cons, scope)
 			}
-			visit(items[len(items)-1], lambdaDepth, throughOuter, tail, u, cap, cons)
+			visit(items[len(items)-1], lambdaDepth, throughOuter, tail, u, cap, cons, scope)
 			return
 		}
 		for _, item := range items {
-			visit(item, lambdaDepth, throughOuter, false, u, cap, cons)
+			visit(item, lambdaDepth, throughOuter, false, u, cap, cons, scope)
 		}
 	}
-	visit(expr, 0, false, true, uses, captured, consumed)
+	visit(expr, 0, false, true, uses, captured, consumed, scope)
 	return uses, captured, consumed
 }
 
@@ -1267,7 +1431,8 @@ func procSpecializationKeyForArguments(proc *Proc, argTypes []TypeInfo) (procSpe
 	}
 	mask := callableCandidates
 	if ownershipCandidates != 0 {
-		uses, captured, consumed := procParameterOwnershipUses(proc.Body, len(params))
+		scope := optimizerLexicalScope(proc.Body, proc.En, nil, params)
+		uses, captured, consumed := procParameterOwnershipUses(proc.Body, len(params), proc.En, scope)
 		for i := range params {
 			if ownershipCandidates&(1<<uint(i)) == 0 {
 				continue
@@ -1312,7 +1477,7 @@ func buildProcSpecialization(proc *Proc, key procSpecializationKey, paramTypes [
 	lambda := []Scmer{
 		NewSymbol("lambda"),
 		CloneOptimizerExpression(proc.Params),
-		deoptimizeProcSpecializationExpr(CloneOptimizerExpression(proc.Body), len(params)),
+		deoptimizeProcSpecializationExpr(CloneOptimizerExpression(proc.Body)),
 	}
 	if proc.NumVars > 0 {
 		lambda = append(lambda, NewInt(int64(proc.NumVars)))
@@ -1379,6 +1544,14 @@ func trySpecializeProcCall(v []Scmer, argTypes []TypeInfo, env *Env, ome *optimi
 	}
 	callee, ok := scmerSymbol(v[0])
 	if !ok || (ome.definitionStack != nil && ome.definitionStack[callee]) {
+		return NewNil(), false
+	}
+	// Retained-name formals are actual lexical bindings too. They cannot
+	// borrow a same-spelled procedure from the captured/environment owner.
+	if _, local := ome.variableReplacement[callee]; local {
+		return NewNil(), false
+	}
+	if _, local := ome.variableTypes[callee]; local {
 		return NewNil(), false
 	}
 	owner := env.FindRead(callee)
@@ -1454,7 +1627,7 @@ func materializeOptimizerReplacement(replacement optimizerReplacement) Scmer {
 	if replacement.outerDepth == 0 {
 		return replacement.value
 	}
-	return NewSlice([]Scmer{NewSymbol("outer"), NewInt(int64(replacement.outerDepth)), replacement.value})
+	return NewSlice([]Scmer{compilerSpecialForm("outer"), NewInt(int64(replacement.outerDepth)), replacement.value})
 }
 
 // rebaseOuterReferencesAfterScopeRemoval adjusts explicit lexical addresses
@@ -1476,6 +1649,9 @@ func rebaseOuterReferencesAfterScopeRemoval(expression Scmer, innerDepth int) Sc
 		depth, valid := outerDepthLiteral(items[1])
 		if valid && depth > int64(innerDepth) {
 			return NewSlice([]Scmer{items[0], NewInt(depth - 1), items[2]})
+		}
+		if valid && depth <= int64(innerDepth) {
+			return NewSlice([]Scmer{items[0], items[1], rebaseOuterReferencesAfterScopeRemoval(items[2], innerDepth-int(depth))})
 		}
 		return expression
 	}
@@ -1516,36 +1692,124 @@ func rebaseOuterReferencesAfterScopeRemoval(expression Scmer, innerDepth int) Sc
 	return NewSlice(rewritten)
 }
 
-func assignedSymbolsInLambda(body Scmer) map[Symbol]bool {
+func assignedSymbolsInLambda(body Scmer, analyzeNumbered bool) (map[Symbol]bool, map[NthLocalVar]bool, map[NthLocalVar]bool) {
 	var assigned map[Symbol]bool
-	var visit func(Scmer)
-	visit = func(expr Scmer) {
+	type numberedUse struct {
+		reads, writes                     int
+		captured, beforeWrite, dominating bool
+	}
+	var numbered map[NthLocalVar]*numberedUse
+	var written map[NthLocalVar]bool
+	if analyzeNumbered {
+		numbered = make(map[NthLocalVar]*numberedUse)
+	}
+	use := func(slot NthLocalVar) *numberedUse {
+		facts := numbered[slot]
+		if facts == nil {
+			facts = &numberedUse{}
+			numbered[slot] = facts
+		}
+		return facts
+	}
+	var visit func(Scmer, bool, bool, bool, bool)
+	visit = func(expr Scmer, nested, throughOuter, guaranteed, copied bool) {
 		if stripped, ok := scmerStripSourceInfo(expr); ok {
 			expr = stripped
+		}
+		if analyzeNumbered && expr.IsNthLocalVar() {
+			if !nested || throughOuter {
+				facts := use(expr.NthLocalVar())
+				facts.reads++
+				facts.captured = facts.captured || nested || throughOuter
+				facts.beforeWrite = facts.beforeWrite || facts.writes == 0 || !facts.dominating
+			}
+			return
 		}
 		items, ok := scmerSlice(expr)
 		if !ok || len(items) == 0 {
 			return
 		}
-		if scmerIsSymbol(items[0], "quote") || scmerIsSymbol(items[0], "lambda") {
+		if scmerIsSymbol(items[0], "quote") {
 			return
 		}
-		if scmerIsSymbol(items[0], "set") && len(items) == 3 {
+		if scmerIsSymbol(items[0], "lambda") {
+			if analyzeNumbered && len(items) > 2 {
+				visit(items[2], true, false, false, false)
+			}
+			return
+		}
+		head := items[0].WithoutSourceInfo()
+		role := ""
+		if head.GetTag() == tagSpecialForm {
+			role = head.SpecialFormName()
+		}
+		if analyzeNumbered && role == "setN" && len(items) == 3 && items[1].IsNthLocalVar() {
+			visit(items[2], nested, throughOuter, false, copied)
+			if !nested || throughOuter {
+				slot := items[1].NthLocalVar()
+				facts := use(slot)
+				facts.writes++
+				facts.dominating = guaranteed && !copied && !nested && !throughOuter
+				facts.captured = facts.captured || nested || throughOuter
+				if !copied {
+					if written == nil {
+						written = make(map[NthLocalVar]bool)
+					}
+					written[slot] = true
+				}
+			}
+			return
+		}
+		if analyzeNumbered && role == "outer" && len(items) == 3 {
+			// An outer address can reference this frame; a child's own
+			// positional parameter cannot. Deeper addresses capture conservatively.
+			visit(items[2], nested, true, false, copied)
+			return
+		}
+		if !nested && scmerIsSymbol(items[0], "set") && len(items) == 3 {
 			if sym, ok := scmerSymbol(items[1]); ok {
 				if assigned == nil {
 					assigned = make(map[Symbol]bool)
 				}
 				assigned[sym] = true
 			}
-			visit(items[2])
+			visit(items[2], nested, throughOuter, false, copied)
 			return
 		}
+		if analyzeNumbered && (role == "begin" || role == "!begin" || role == "begin_mut") {
+			start := 1
+			childCopy := copied
+			if role == "begin_mut" {
+				if len(items) > 1 {
+					visit(items[1], nested, throughOuter, guaranteed, copied)
+				}
+				start = 2
+				childCopy = copied || len(items) < 2 || !items[1].IsInt() || items[1].Int() > 0
+			}
+			for _, item := range items[start:] {
+				visit(item, nested, throughOuter, guaranteed, childCopy)
+			}
+			return
+		}
+		// Branches and arbitrary operands do not establish unconditional
+		// assignment. Their reads/writes still reject a false linear proof.
 		for _, item := range items {
-			visit(item)
+			visit(item, nested, throughOuter, false, copied)
 		}
 	}
-	visit(body)
-	return assigned
+	visit(body, false, false, true, false)
+	var owned map[NthLocalVar]bool
+	for slot, facts := range numbered {
+		if facts.writes == 1 && facts.reads == 1 && facts.dominating && !facts.beforeWrite {
+			if owned == nil {
+				owned = make(map[NthLocalVar]bool)
+			}
+			// Membership is linear storage use; destructive ownership also
+			// requires that the unique read is not captured.
+			owned[slot] = !facts.captured
+		}
+	}
+	return assigned, owned, written
 }
 
 func requiredNumberedSlots(expr Scmer) int {
@@ -1595,6 +1859,9 @@ func scmerStripSourceInfo(v Scmer) (Scmer, bool) {
 	return v, false
 }
 
+// optimizerSyntaxSlice follows source wrappers but only exposes executable
+// lists. The general scmerSlice adapter also exposes FastDict pairs, which
+// must stay self-evaluating when removing or flattening a lexical scope.
 func optimizerSyntaxSlice(v Scmer) ([]Scmer, bool) {
 	for {
 		if v.IsSlice() {
@@ -1718,14 +1985,20 @@ func OptimizeEx(val Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (Sc
 		return optimizeList(val.Slice(), env, ome, useResult)
 	case tagSourceInfo:
 		siPtr := val.SourceInfo()
-		if SettingsTrackSourceCoverage || SettingsHaveGoodBacktraces {
+		if SettingsTrackSourceCoverage {
 			result, ti := OptimizeEx(siPtr.value, env, ome, useResult)
 			if ti.Const() {
 				return result, ti
 			}
-			// A source wrapper can also be shared by different lexical
-			// occurrences. Keep its original syntax intact; coverage already
-			// combines registered wrappers by source position.
+			owned := *siPtr
+			owned.value = result
+			return NewSourceInfo(owned), ti.WithoutTransfer()
+		}
+		if SettingsHaveGoodBacktraces {
+			result, ti := OptimizeEx(siPtr.value, env, ome, useResult)
+			if ti.Const() {
+				return result, ti
+			}
 			si := *siPtr
 			si.value = result
 			return NewSourceInfo(si), ti.WithoutTransfer()
@@ -1780,7 +2053,7 @@ func optimizeExCompat(val Scmer, env *Env, ome *optimizerMetainfo, useResult boo
 // begin block (non-last position, result unused) can safely be removed.
 // Literals and pure function results can be dropped. Expressions from
 // functions with HasSideEffects or without type info are kept.
-func canEliminateFromBegin(val Scmer) bool {
+func canEliminateFromBegin(val Scmer, env *Env, ome *optimizerMetainfo) bool {
 	// Literals are always safe to eliminate
 	switch val.GetTag() {
 	case tagNil, tagBool, tagInt, tagFloat, tagString, tagBSON:
@@ -1792,7 +2065,7 @@ func canEliminateFromBegin(val Scmer) bool {
 	// we can safely eliminate it — the fold already executed the side effect.
 	// But if it was NOT foldable and still appears as a call, check the decl.
 	if slice, ok := scmerSlice(val); ok && len(slice) > 0 {
-		return declarationHasNoEffects(DeclarationForValue(slice[0]))
+		return declarationHasNoEffects(optimizerCallDeclaration(slice[0], env, ome))
 	}
 	return true // constant value, safe to eliminate
 }
@@ -1805,7 +2078,7 @@ func declarationHasNoEffects(d *Declaration) bool {
 // effect contract. Resolve the actual lexical callable; a local name must not
 // borrow the declaration of a same-spelled global operator. Inspect arguments,
 // not quoted data, lambda bodies or any runtime procedure implementation.
-func canRelocateFromBegin(value Scmer, env *Env, ome *optimizerMetainfo, bindings map[Symbol]localBindingFacts) bool {
+func canRelocateFromBegin(value Scmer, env *Env, ome *optimizerMetainfo, bindings map[localBindingKey]localBindingFacts) bool {
 	for {
 		stripped, ok := scmerStripSourceInfo(value)
 		if !ok {
@@ -1824,8 +2097,9 @@ func canRelocateFromBegin(value Scmer, env *Env, ome *optimizerMetainfo, binding
 		return true
 	}
 	callable := items[0]
-	if symbol, named := scmerSymbol(callable); named {
-		if _, local := bindings[symbol]; local {
+	var declaration *Declaration
+	if symbol, named := callableReferenceSymbol(callable); named {
+		if _, local := bindings[localBindingKey{name: symbol}]; local {
 			return false
 		}
 		if _, local := ome.variableTypes[symbol]; local {
@@ -1837,14 +2111,14 @@ func canRelocateFromBegin(value Scmer, env *Env, ome *optimizerMetainfo, binding
 		if env == nil {
 			return false
 		}
-		owner := env.FindRead(symbol)
 		var bound bool
-		callable, bound = owner.Vars[symbol]
-		if !bound || callable.IsSymbol() {
+		declaration, bound = env.lookupNativeDeclaration(symbol)
+		if !bound {
 			return false
 		}
+	} else {
+		declaration = resolvedNativeCallDeclaration(callable)
 	}
-	declaration := DeclarationForValue(callable)
 	if !declarationHasNoEffects(declaration) {
 		return false
 	}
@@ -1893,24 +2167,31 @@ func canRelocateFromBegin(value Scmer, env *Env, ome *optimizerMetainfo, binding
 	return true
 }
 
+type localBindingKey struct {
+	name     Symbol
+	slot     NthLocalVar
+	numbered bool
+}
+
 type localBindingFacts struct {
-	defineIdx       int
-	firstUse        int
-	count           int
-	useCount        int
-	used            bool
-	captured        bool
-	repeatedCapture bool
-	leafLambda      bool
-	sinkRegion      *conditionalSinkRegion
-	sinkRegionSeen  bool
-	sinkConflict    bool
+	numberedRead     *Scmer
+	numberedReadPath []int
+	defineIdx        int
+	firstUse         int
+	count            int
+	useCount         int
+	used             bool
+	captured         bool
+	repeatedCapture  bool
+	leafLambda       bool
+	sinkRegion       *conditionalSinkRegion
+	sinkRegionSeen   bool
+	sinkConflict     bool
 }
 
 // conditionalSinkRegion represents the first exclusive branch below a begin
 // body. Nested conditionals retain the same region, keeping common-region
-// tracking O(1) per use instead of repeatedly comparing ancestor paths. The
-// retained path identifies this occurrence even when another scope shares its AST.
+// tracking O(1) per use instead of repeatedly comparing ancestor paths.
 type conditionalSinkRegion struct {
 	target     *Scmer
 	path       []int
@@ -1918,14 +2199,93 @@ type conditionalSinkRegion struct {
 	hasBinding bool
 }
 
+// optimizerSymbolHasLexicalBinding distinguishes source names from the
+// actual registered native callable before using an optimizer contract.
+func optimizerSymbolHasLexicalBinding(symbol Symbol, env *Env, ome *optimizerMetainfo) bool {
+	if ome != nil {
+		if _, local := ome.variableReplacement[symbol]; local {
+			return true
+		}
+		if _, local := ome.variableTypes[symbol]; local {
+			return true
+		}
+	}
+	if env != nil && env != &Globalenv {
+		if owner := env.FindRead(symbol); owner != nil && owner != &Globalenv {
+			_, bound := owner.Vars[symbol]
+			return bound
+		}
+	}
+	return false
+}
+
+// callableReferenceSymbol recognizes a source-name lookup, not the printable
+// name of an already-resolved native special form.
+func callableReferenceSymbol(value Scmer) (Symbol, bool) {
+	value = value.WithoutSourceInfo()
+	if value.GetTag() == tagSymbol {
+		return value.Symbol(), true
+	}
+	if value.GetTag() == tagAny {
+		if symbol, ok := value.Any().(Symbol); ok {
+			return symbol, true
+		}
+	}
+	return "", false
+}
+
+// resolvedNativeCallDeclaration accepts an already-resolved callable identity,
+// never a source spelling or data string which happens to name a builtin.
+func resolvedNativeCallDeclaration(callable Scmer) *Declaration {
+	callable = callable.WithoutSourceInfo()
+	switch callable.GetTag() {
+	case tagFunc, tagSpecialForm:
+		return DeclarationForValue(callable)
+	case tagAny:
+		if _, native := callable.Any().(func(...Scmer) Scmer); native {
+			return DeclarationForValue(callable)
+		}
+	}
+	return nil
+}
+
+// Named parameters retained for eval and parser scopes must not borrow a
+// same-spelled global's hooks, constant folding or ownership annotations.
+func optimizerCallDeclaration(callable Scmer, env *Env, ome *optimizerMetainfo) *Declaration {
+	callable = callable.WithoutSourceInfo()
+	if symbol, named := callableReferenceSymbol(callable); named {
+		if ome != nil {
+			if replacement, local := ome.variableReplacement[symbol]; local {
+				// An actual literal native remains the same callable across an
+				// outer wrapper. Numbered/name references still require runtime
+				// lookup and cannot borrow any declaration here.
+				return resolvedNativeCallDeclaration(replacement.value)
+			}
+			if _, local := ome.variableTypes[symbol]; local {
+				return nil
+			}
+		}
+		if declaration, bound := env.lookupNativeDeclaration(symbol); bound {
+			return declaration
+		}
+		// Optimizer-only declarations may have no runtime binding. Retain their
+		// existing generated-code metadata without bypassing a found local.
+		return DeclarationForValue(callable)
+	}
+	return resolvedNativeCallDeclaration(callable)
+}
+
 func optimizerCallType(call []Scmer, env *Env, ome *optimizerMetainfo) *TypeDescriptor {
 	if len(call) == 0 {
 		return nil
 	}
-	if decl := DeclarationForValue(call[0]); decl != nil {
+	if decl := optimizerCallDeclaration(call[0], env, ome); decl != nil {
 		return decl.Type
 	}
 	if sym, ok := scmerSymbol(call[0]); ok {
+		if _, local := ome.variableReplacement[sym]; local {
+			return ome.variableTypes[sym]
+		}
 		if td := ome.variableTypes[sym]; td != nil {
 			return td
 		}
@@ -1949,7 +2309,7 @@ func optimizerCallType(call []Scmer, env *Env, ome *optimizerMetainfo) *TypeDesc
 		callHead = stripped
 	}
 	if constructor, ok := scmerSlice(callHead); ok && len(constructor) > 0 {
-		if decl := DeclarationForValue(constructor[0]); decl != nil && decl.Type != nil && decl.Type.Return != nil && decl.Type.Return.Kind == "func" {
+		if decl := optimizerCallDeclaration(constructor[0], env, ome); decl != nil && decl.Type != nil && decl.Type.Return != nil && decl.Type.Return.Kind == "func" {
 			return decl.Type.Return
 		}
 	}
@@ -2039,7 +2399,7 @@ func optimizeRecursiveTaggedAssocFold(name Symbol, expression Scmer) (Scmer, boo
 		NewSlice([]Scmer{
 			NewSymbol("optimizer_tree_collect_tagged_nth_unique"),
 			params[1],
-			NewSlice([]Scmer{NewSymbol("quote"), firstHead[1]}),
+			NewSlice([]Scmer{compilerSpecialForm("quote"), firstHead[1]}),
 			NewInt(1),
 		}),
 		callback,
@@ -2123,7 +2483,7 @@ func optimizeRecursiveTaggedPredicate(name Symbol, expression Scmer) (Scmer, boo
 	rewritten[2] = NewSlice([]Scmer{
 		NewSymbol("optimizer_expr_tagged_nth_matches_any"),
 		params[2],
-		NewSlice([]Scmer{NewSymbol("quote"), firstHead[1]}),
+		NewSlice([]Scmer{compilerSpecialForm("quote"), firstHead[1]}),
 		NewInt(1),
 		params[0],
 		NewSlice([]Scmer{NewSymbol("list"), params[1]}),
@@ -2268,10 +2628,18 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 	owned := make([]Scmer, len(v))
 	copy(owned, v)
 	v = owned
-	if callable, ok := resolveSpecialFormSymbol(v[0], env); ok {
-		v[0] = callable
-	}
+	// A formal or captured name may shadow a syntax declaration. Keep the
+	// lexical call on the ordinary argument path, including its side effects.
+	// An actual registered syntax value remains syntax under a namesake.
 	headSym, headOk := scmerSymbol(v[0])
+	if headOk && v[0].WithoutSourceInfo().GetTag() != tagSpecialForm {
+		if optimizerSymbolHasLexicalBinding(headSym, env, ome) {
+			headOk = false
+		} else if declaration := optimizerCallDeclaration(v[0], env, ome); declaration != nil && declaration.IsSpecialForm {
+			v[0] = declaration.specialFormValue
+			headSym = Symbol(declaration.Name)
+		}
+	}
 
 	if headOk && (headSym == Symbol("begin") || headSym == Symbol("begin_mut")) {
 		bodyStart := 1
@@ -2293,17 +2661,18 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 			v[1] = NewInt(int64(reserve))
 		}
 		usedVariables := make(map[Symbol]int)
-		variableContent := make(map[Symbol]Scmer)
-		bindings := make(map[Symbol]localBindingFacts)
-		bindingOrder := make([]Symbol, 0)
+		variableContent := make(map[localBindingKey]Scmer)
+		bindings := make(map[localBindingKey]localBindingFacts)
+		bindingOrder := make([]localBindingKey, 0)
 		earliestDynamicSyntax := -1
 		currentTopIdx := 0
+		analyzeNumberedBindings := false
 		for i := bodyStart; i < len(v); i++ {
 			expr := v[i]
 			if stripped, ok := scmerStripSourceInfo(expr); ok {
 				expr = stripped
 			}
-			if sub, ok := scmerSlice(expr); ok && len(sub) > 0 {
+			if sub, ok := optimizerSyntaxSlice(expr); ok && len(sub) > 0 {
 				headExpr := sub[0]
 				if stripped, ok := scmerStripSourceInfo(headExpr); ok {
 					headExpr = stripped
@@ -2311,19 +2680,33 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 				if head, ok := scmerSymbol(headExpr); ok {
 					if (head == Symbol("define") || head == Symbol("set")) && len(sub) >= 3 {
 						if sym, ok := scmerSymbol(sub[1]); ok {
-							facts := bindings[sym]
+							key := localBindingKey{name: sym}
+							facts := bindings[key]
 							if facts.count == 0 {
-								bindingOrder = append(bindingOrder, sym)
+								bindingOrder = append(bindingOrder, key)
 							}
 							facts.defineIdx = i
 							facts.count++
-							bindings[sym] = facts
+							bindings[key] = facts
 						}
 					}
 					if head == Symbol("eval") || head == Symbol("import") {
 						if earliestDynamicSyntax == -1 || i < earliestDynamicSyntax {
 							earliestDynamicSyntax = i
 						}
+					}
+				}
+				if ome.ownedNumberedLocals != nil && headExpr.GetTag() == tagSpecialForm && headExpr.SpecialFormName() == "setN" && len(sub) == 3 && sub[1].IsNthLocalVar() && optimizerIsLambda(sub[2]) {
+					key := localBindingKey{slot: sub[1].NthLocalVar(), numbered: true}
+					if _, linear := ome.ownedNumberedLocals[key.slot]; linear {
+						analyzeNumberedBindings = true
+						facts := bindings[key]
+						if facts.count == 0 {
+							bindingOrder = append(bindingOrder, key)
+						}
+						facts.defineIdx = i
+						facts.count++
+						bindings[key] = facts
 					}
 				}
 				if expressionContainsDynamicSyntaxCall(expr) {
@@ -2335,15 +2718,27 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 		}
 		var leafScan *bool
 		var leafScanRoot bool
-		var visitNode func(x Scmer, depth int, captured bool, captureOnce bool, lambdaOnce bool, region *conditionalSinkRegion, blacklist []Symbol)
-		var syntaxPath []int
-		visitChild := func(x Scmer, index, depth int, captured bool, captureOnce bool, lambdaOnce bool, region *conditionalSinkRegion, blacklist []Symbol) {
-			pathLength := len(syntaxPath)
-			syntaxPath = append(syntaxPath, index)
-			visitNode(x, depth, captured, captureOnce, lambdaOnce, region, blacklist)
-			syntaxPath = syntaxPath[:pathLength]
+		pushScope := func(scopes []bool, owner bool) []bool {
+			if scopes == nil {
+				return nil
+			}
+			return append(append([]bool(nil), scopes...), owner)
 		}
-		visitNode = func(x Scmer, depth int, captured bool, captureOnce bool, lambdaOnce bool, region *conditionalSinkRegion, blacklist []Symbol) {
+		var rootScopes []bool
+		if analyzeNumberedBindings {
+			rootScopes = []bool{true}
+		}
+		var visitNode func(target *Scmer, scopes []bool, depth int, captured bool, captureOnce bool, lambdaOnce bool, region *conditionalSinkRegion, blacklist []Symbol)
+		var syntaxPath []int
+		visitChild := func(target *Scmer, index int, scopes []bool, depth int, captured bool, captureOnce bool, lambdaOnce bool, region *conditionalSinkRegion, blacklist []Symbol) {
+			syntaxPath = append(syntaxPath, index)
+			visitNode(target, scopes, depth, captured, captureOnce, lambdaOnce, region, blacklist)
+			syntaxPath = syntaxPath[:len(syntaxPath)-1]
+		}
+		visitNode = func(target *Scmer, scopes []bool, depth int, captured bool, captureOnce bool, lambdaOnce bool, region *conditionalSinkRegion, blacklist []Symbol) {
+			occurrencePath := syntaxPath
+			x := *target
+			pathDepth := len(syntaxPath)
 			for {
 				stripped, wrapped := scmerStripSourceInfo(x)
 				if !wrapped {
@@ -2352,6 +2747,11 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 				x = stripped
 				syntaxPath = append(syntaxPath, -1)
 			}
+			if len(syntaxPath) != pathDepth {
+				defer func() { syntaxPath = syntaxPath[:pathDepth] }()
+			}
+			// Only a real call slice supplies AST child locations. FastDict.Pairs
+			// is a general list adapter, but Eval treats that value as inert data.
 			if x.IsSlice() && len(x.Slice()) > 0 {
 				sub := x.Slice()
 				subHeadExpr := sub[0]
@@ -2372,31 +2772,38 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 				if region != nil && subHeadOk && subHead == Symbol("setN") {
 					region.hasBinding = true
 				}
-				if subHeadOk && (subHead == Symbol("define") || subHead == Symbol("set")) {
+				numberedDefinition := false
+				if subHeadExpr.GetTag() == tagSpecialForm && subHead == Symbol("setN") && len(sub) == 3 && sub[1].IsNthLocalVar() {
+					_, numberedDefinition = bindings[localBindingKey{slot: sub[1].NthLocalVar(), numbered: true}]
+				}
+				if subHeadOk && (subHead == Symbol("define") || subHead == Symbol("set") || numberedDefinition) {
 					if region != nil {
 						region.hasBinding = true
 					}
-					var definedSym Symbol
+					var definedKey localBindingKey
 					var scansDefinition bool
 					if depth == 0 {
-						definedSym, scansDefinition = scmerSymbol(sub[1])
+						if sym, named := scmerSymbol(sub[1]); named {
+							definedKey, scansDefinition = localBindingKey{name: sym}, true
+						} else if subHead == Symbol("setN") && sub[1].IsNthLocalVar() {
+							definedKey = localBindingKey{slot: sub[1].NthLocalVar(), numbered: true}
+							_, scansDefinition = bindings[definedKey]
+						}
 					}
 					previousLeafScan, previousLeafRoot := leafScan, leafScanRoot
 					leaf := optimizerIsLambda(sub[2])
 					if scansDefinition {
 						leafScan, leafScanRoot = &leaf, true
 					}
-					visitChild(sub[2], 2, depth, captured, captureOnce, false, region, blacklist)
+					visitChild(&sub[2], 2, scopes, depth, captured, captureOnce, false, region, blacklist)
 					if scansDefinition {
-						facts := bindings[definedSym]
+						facts := bindings[definedKey]
 						facts.leafLambda = leaf
-						bindings[definedSym] = facts
+						bindings[definedKey] = facts
 						leafScan, leafScanRoot = previousLeafScan, previousLeafRoot
 					}
-					if depth == 0 {
-						if sym, ok := scmerSymbol(sub[1]); ok {
-							variableContent[sym] = sub[2]
-						}
+					if depth == 0 && scansDefinition {
+						variableContent[definedKey] = sub[2]
 					}
 				} else if subHeadOk && subHead == Symbol("lambda") {
 					captureOnce = captureOnce && lambdaOnce
@@ -2405,7 +2812,7 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 						params = stripped
 					}
 					if sym, ok := scmerSymbol(params); ok {
-						visitChild(sub[2], 2, depth+1, true, captureOnce, false, region, append(append([]Symbol{}, blacklist...), sym))
+						visitChild(&sub[2], 2, pushScope(scopes, false), depth+1, true, captureOnce, false, region, append(append([]Symbol{}, blacklist...), sym))
 					} else if list, ok := scmerSlice(params); ok {
 						blacklist2 := append([]Symbol{}, blacklist...)
 						for _, entry := range list {
@@ -2413,19 +2820,45 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 								blacklist2 = append(blacklist2, s)
 							}
 						}
-						visitChild(sub[2], 2, depth+1, true, captureOnce, false, region, blacklist2)
+						visitChild(&sub[2], 2, pushScope(scopes, false), depth+1, true, captureOnce, false, region, blacklist2)
 					}
 				} else if subHeadOk && (subHead == Symbol("begin") || subHead == Symbol("begin_mut")) {
 					start := 1
 					if subHead == Symbol("begin_mut") {
 						start = 2
 					}
+					owner := false
+					if len(scopes) > 0 {
+						owner = scopes[len(scopes)-1]
+					}
+					if subHead == Symbol("begin_mut") && (len(sub) < 2 || !sub[1].IsInt() || sub[1].Int() > 0) {
+						owner = false
+					}
+					childScopes := pushScope(scopes, owner)
 					for i := start; i < len(sub); i++ {
-						visitChild(sub[i], i, depth+1, captured, captureOnce, false, region, blacklist)
+						visitChild(&sub[i], i, childScopes, depth+1, captured, captureOnce, false, region, blacklist)
 					}
 				} else if subHeadOk && subHead == Symbol("!begin") {
 					for i := 1; i < len(sub); i++ {
-						visitChild(sub[i], i, depth, captured, captureOnce, false, region, blacklist)
+						visitChild(&sub[i], i, scopes, depth, captured, captureOnce, false, region, blacklist)
+					}
+				} else if len(scopes) > 0 && subHeadExpr.GetTag() == tagSpecialForm && subHead == Symbol("outer") && len(sub) == 3 {
+					visitChild(&sub[0], 0, nil, depth+1, captured, captureOnce, false, region, blacklist)
+					selected := []bool{false}
+					if hops, valid := outerDepthLiteral(sub[1]); valid && hops < int64(len(scopes)) {
+						selected = scopes[:len(scopes)-int(hops)]
+					}
+					visitChild(&sub[2], 2, selected, depth+1, captured, captureOnce, false, region, blacklist)
+				} else if len(scopes) > 0 && subHeadExpr.GetTag() == tagSpecialForm && (subHead == Symbol("match") || subHead == Symbol("match_mut")) {
+					visitChild(&sub[0], 0, nil, depth+1, captured, captureOnce, false, region, blacklist)
+					visitChild(&sub[1], 1, scopes, depth+1, captured, captureOnce, false, region, blacklist)
+					childScopes := pushScope(scopes, scopes[len(scopes)-1])
+					for i := 2; i+1 < len(sub); i += 2 {
+						visitChild(&sub[i], i, []bool{false}, depth+1, captured, captureOnce, false, region, blacklist)
+						visitChild(&sub[i+1], i+1, childScopes, depth+1, captured, captureOnce, false, region, blacklist)
+					}
+					if len(sub)%2 == 1 {
+						visitChild(&sub[len(sub)-1], len(sub)-1, scopes, depth+1, captured, captureOnce, false, region, blacklist)
 					}
 				} else if subHeadOk && subHead == Symbol("eval") {
 					if region != nil {
@@ -2433,17 +2866,17 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 					}
 					usedVariables[Symbol("eval")] = 1
 					for i := 2; i < len(sub); i++ {
-						visitChild(sub[i], i, depth+1, captured, captureOnce, false, region, blacklist)
+						visitChild(&sub[i], i, scopes, depth+1, captured, captureOnce, false, region, blacklist)
 					}
 				} else if subHeadOk && subHead == Symbol("if") {
 					i := 1
 					for i+1 < len(sub) {
-						visitChild(sub[i], i, depth+1, captured, captureOnce, false, region, blacklist)
+						visitChild(&sub[i], i, scopes, depth+1, captured, captureOnce, false, region, blacklist)
 						branchRegion := region
 						if branchRegion == nil {
 							branchRegion = &conditionalSinkRegion{path: append(append([]int(nil), syntaxPath...), i+1)}
 						}
-						visitChild(sub[i+1], i+1, depth+1, captured, captureOnce, false, branchRegion, blacklist)
+						visitChild(&sub[i+1], i+1, scopes, depth+1, captured, captureOnce, false, branchRegion, blacklist)
 						i += 2
 					}
 					if i < len(sub) {
@@ -2451,17 +2884,37 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 						if branchRegion == nil {
 							branchRegion = &conditionalSinkRegion{path: append(append([]int(nil), syntaxPath...), i)}
 						}
-						visitChild(sub[i], i, depth+1, captured, captureOnce, false, branchRegion, blacklist)
+						visitChild(&sub[i], i, scopes, depth+1, captured, captureOnce, false, branchRegion, blacklist)
 					}
 				} else {
 					// Also visit the head — it may be a variable used in call position (e.g., (accsess "key"))
-					visitChild(sub[0], 0, depth+1, captured, captureOnce, false, region, blacklist)
+					visitChild(&sub[0], 0, scopes, depth+1, captured, captureOnce, false, region, blacklist)
 					callType := optimizerCallType(sub, env, ome)
 					for i := 1; i < len(sub); i++ {
 						param := callType.Parameter(i-1, len(sub)-1)
 						argLambdaOnce := optimizerIsLambda(sub[i]) && param != nil && param.Kind == "func" && param.CallsOnce
-						visitChild(sub[i], i, depth+1, captured, captureOnce, argLambdaOnce, region, blacklist)
+						visitChild(&sub[i], i, scopes, depth+1, captured, captureOnce, argLambdaOnce, region, blacklist)
 					}
+				}
+				return
+			}
+			if x.IsNthLocalVar() && len(scopes) > 0 && scopes[len(scopes)-1] {
+				key := localBindingKey{slot: x.NthLocalVar(), numbered: true}
+				if facts, tracked := bindings[key]; tracked {
+					facts.useCount++
+					facts.numberedRead = target
+					if facts.useCount == 1 {
+						facts.numberedReadPath = append([]int(nil), occurrencePath...)
+					} else {
+						facts.numberedReadPath = nil
+					}
+					facts.captured = facts.captured || captured
+					facts.repeatedCapture = facts.repeatedCapture || captured && !captureOnce
+					if !facts.used {
+						facts.firstUse = currentTopIdx
+						facts.used = true
+					}
+					bindings[key] = facts
 				}
 				return
 			}
@@ -2474,7 +2927,7 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 					}
 				}
 				if !isBlacklisted {
-					if facts, tracked := bindings[sym]; tracked {
+					if facts, tracked := bindings[localBindingKey{name: sym}]; tracked {
 						facts.useCount++
 						if !facts.sinkRegionSeen {
 							facts.sinkRegion = region
@@ -2493,7 +2946,7 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 							facts.firstUse = currentTopIdx
 							facts.used = true
 						}
-						bindings[sym] = facts
+						bindings[localBindingKey{name: sym}] = facts
 					}
 					if depth > 0 {
 						usedVariables[sym] = 100
@@ -2505,30 +2958,42 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 		}
 		for i := bodyStart; i < len(v); i++ {
 			currentTopIdx = i
-			visitChild(v[i], i, 0, false, true, false, nil, nil)
+			visitChild(&v[i], i, rootScopes, 0, false, true, false, nil, nil)
 		}
-		// A multi-use closure may still have one exclusive execution region: for
-		// example, both uses can live in the same arm of an outer if. Move its
-		// binding to that arm before normal begin optimization. Reverse definition
-		// order preserves the original ordering when several bindings share a target.
+		// Analysis above is read-only. Own the possible write paths together so
+		// moving a helper below cannot detach another binding's writable read.
 		var sinkOwnership optimizerSyntaxRewrite
+		var numberedOwners map[localBindingKey]*optimizerSyntaxRewrite
 		if earliestDynamicSyntax < 0 {
-			for sym, facts := range bindings {
-				content, exists := variableContent[sym]
-				if exists && facts.count == 1 && facts.useCount >= 2 && facts.used && facts.firstUse > facts.defineIdx && !facts.sinkConflict && facts.sinkRegion != nil && !facts.sinkRegion.hasBinding && !facts.repeatedCapture && optimizerIsLambda(content) {
+			for key, facts := range bindings {
+				if key.numbered {
+					if facts.count == 1 && facts.useCount == 1 && facts.used && facts.firstUse > facts.defineIdx && facts.captured && !facts.repeatedCapture && facts.leafLambda && facts.numberedRead != nil {
+						if numberedOwners == nil {
+							numberedOwners = make(map[localBindingKey]*optimizerSyntaxRewrite)
+						}
+						numberedOwners[key] = sinkOwnership.recordWritable(facts.numberedReadPath)
+					}
+					continue
+				}
+				_, exists := variableContent[key]
+				if exists && facts.count == 1 && facts.useCount >= 2 && facts.used && facts.firstUse > facts.defineIdx && !facts.sinkConflict && facts.sinkRegion != nil && !facts.sinkRegion.hasBinding && !facts.repeatedCapture && optimizerIsLambda(variableContent[key]) {
 					facts.sinkRegion.ownership = sinkOwnership.recordWritable(facts.sinkRegion.path)
 				}
 			}
 		}
 		if len(sinkOwnership.children) > 0 {
 			v = sinkOwnership.apply(NewSlice(v)).Slice()
-			for sym, facts := range bindings {
+			for key, facts := range bindings {
+				if owner := numberedOwners[key]; owner != nil {
+					facts.numberedRead = owner.location
+					bindings[key] = facts
+				}
 				if facts.sinkRegion != nil && facts.sinkRegion.ownership != nil {
 					facts.sinkRegion.target = facts.sinkRegion.ownership.location
 				}
-				// Ownership keeps the root definition shape. Refresh only metadata
-				// aliases, so moving a helper retains its already owned descendants.
-				if _, exists := variableContent[sym]; exists {
+				// The root definition shape is unchanged by path ownership. Refresh
+				// only metadata aliases, so a moved helper retains its owned children.
+				if _, exists := variableContent[key]; exists {
 					expression := v[facts.defineIdx]
 					for {
 						stripped, wrapped := scmerStripSourceInfo(expression)
@@ -2537,16 +3002,23 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 						}
 						expression = stripped
 					}
-					variableContent[sym] = expression.Slice()[2]
+					variableContent[key] = expression.Slice()[2]
 				}
 			}
 		}
-		// Reverse definition order preserves all existing dependent binding order.
+		// A multi-use closure may still have one exclusive execution region: for
+		// example, both uses can live in the same arm of an outer if. Move its
+		// binding to that arm before normal begin optimization. Reverse definition
+		// order preserves the original ordering when several bindings share a target.
 		if earliestDynamicSyntax < 0 {
 			for i := len(bindingOrder) - 1; i >= 0; i-- {
-				sym := bindingOrder[i]
-				facts := bindings[sym]
-				content, exists := variableContent[sym]
+				key := bindingOrder[i]
+				if key.numbered {
+					continue
+				}
+				sym := key.name
+				facts := bindings[key]
+				content, exists := variableContent[key]
 				if !exists || facts.count != 1 || facts.useCount < 2 || !facts.used ||
 					facts.firstUse <= facts.defineIdx || facts.sinkConflict || facts.sinkRegion == nil ||
 					facts.sinkRegion.target == nil || facts.sinkRegion.hasBinding || facts.repeatedCapture ||
@@ -2561,8 +3033,8 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 					original,
 				})
 				v[facts.defineIdx] = NewNil()
-				delete(variableContent, sym)
-				delete(bindings, sym)
+				delete(variableContent, key)
+				delete(bindings, key)
 				delete(usedVariables, sym)
 			}
 		}
@@ -2572,7 +3044,11 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 		for sym, owned := range ome.ownedLocalBindings {
 			ownedLocalBindings[sym] = owned
 		}
-		for sym, facts := range bindings {
+		for key, facts := range bindings {
+			if key.numbered {
+				continue
+			}
+			sym := key.name
 			delete(ownedLocalBindings, sym)
 			if earliestDynamicSyntax < 0 {
 				if facts.count == 1 && facts.used && facts.firstUse > facts.defineIdx &&
@@ -2584,6 +3060,10 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 		ome2.ownedLocalBindings = ownedLocalBindings
 		slotLimit := -1
 		if headSym == Symbol("begin_mut") {
+			// Type facts follow the same copy boundary as Eval's array.
+			if reserve > 0 && ome.specializationUsed != nil {
+				ome2.numberedTypes = cloneNumberedDescriptorMap(ome.numberedTypes)
+			}
 			slotIndex := 0
 			if ome.nextSlot != nil {
 				slotIndex = *ome.nextSlot
@@ -2591,14 +3071,28 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 			slotLimit = slotIndex + reserve
 			ome2.nextSlot = &slotIndex
 		}
-		for sym, content := range variableContent {
+		for key, content := range variableContent {
+			sym := key.name
+			if key.numbered {
+				facts := bindings[key]
+				if earliestDynamicSyntax < 0 && facts.count == 1 && facts.useCount == 1 && facts.used && facts.firstUse > facts.defineIdx && facts.captured && !facts.repeatedCapture && facts.leafLambda && facts.numberedRead != nil && canRelocateFromBegin(content, env, &ome2, bindings) {
+					*facts.numberedRead = optimizerSyntaxReplaceValue(*facts.numberedRead, content)
+					v[facts.defineIdx] = NewNil()
+					delete(variableContent, key)
+					delete(bindings, key)
+					if ome.specializationUsed != nil {
+						*ome.specializationUsed = true
+					}
+				}
+				continue
+			}
 			normalized := content
 			if stripped, ok := scmerStripSourceInfo(content); ok {
 				normalized = stripped
 			}
 			// Bring back old criterion: inline if used < 2 OR RHS is not a list
 			shouldReplace := usedVariables[sym] < 2 || !normalized.IsSlice()
-			if facts, tracked := bindings[sym]; tracked && facts.count == 1 && facts.useCount == 1 &&
+			if facts, tracked := bindings[localBindingKey{name: sym}]; tracked && facts.count == 1 && facts.useCount == 1 &&
 				facts.captured && !facts.repeatedCapture && facts.leafLambda {
 				shouldReplace = true
 				if ome.specializationUsed != nil {
@@ -2620,7 +3114,7 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 					shouldReplace = false
 				}
 				// Safeguard: if RHS references a symbol that is defined at top-level in this begin, do not inline
-				if _, ok := bindings[mustSymbol(normalized)]; ok {
+				if _, ok := bindings[localBindingKey{name: mustSymbol(normalized)}]; ok {
 					shouldReplace = false
 				}
 			}
@@ -2637,20 +3131,24 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 				shouldReplace = false
 			}
 			if shouldReplace {
-				delete(variableContent, sym)
+				delete(variableContent, key)
 				delete(usedVariables, sym)
-				delete(bindings, sym)
+				delete(bindings, key)
 				ome2.setBlacklist = append(ome2.setBlacklist, sym)
 				ome2.variableReplacement[sym] = optimizerReplacement{value: content}
 			}
 		}
 		var numberedLocals map[Symbol]Scmer
 		if earliestDynamicSyntax < 0 && ome2.nextSlot != nil {
-			for _, sym := range bindingOrder {
-				if _, retained := variableContent[sym]; !retained {
+			for _, key := range bindingOrder {
+				if key.numbered {
 					continue
 				}
-				facts := bindings[sym]
+				sym := key.name
+				if _, retained := variableContent[key]; !retained {
+					continue
+				}
+				facts := bindings[key]
 				if facts.count != 1 || (facts.used && facts.firstUse <= facts.defineIdx) || *ome2.nextSlot >= 256 {
 					continue
 				}
@@ -2661,7 +3159,7 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 				*ome2.nextSlot++
 				numberedLocals[sym] = slot
 				delete(usedVariables, sym)
-				delete(bindings, sym)
+				delete(bindings, key)
 			}
 		}
 		if len(usedVariables) == 0 && len(bindings) == 0 {
@@ -2681,7 +3179,7 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 			if stripped, ok := scmerStripSourceInfo(expr); ok {
 				expr = stripped
 			}
-			if items, ok := scmerSlice(expr); ok && len(items) == 3 && (scmerIsSymbol(items[0], "define") || scmerIsSymbol(items[0], "set")) {
+			if items, ok := optimizerSyntaxSlice(expr); ok && len(items) == 3 && (scmerIsSymbol(items[0], "define") || scmerIsSymbol(items[0], "set")) {
 				if sym, ok := scmerSymbol(items[1]); ok {
 					if slot, numbered := numberedLocals[sym]; numbered {
 						ome2.variableReplacement[sym] = optimizerReplacement{value: slot}
@@ -2693,7 +3191,7 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 			if constant {
 				if i == len(v)-1 {
 					isConstant = true
-				} else if canEliminateFromBegin(v[i]) {
+				} else if canEliminateFromBegin(v[i], env, &ome2) {
 					v = append(v[:i], v[i+1:]...)
 					i--
 				}
@@ -2730,6 +3228,22 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 		return NewSlice(v), MakeTypeInfo(transferOwnership, isConstant)
 	}
 
+	if v[0].GetTag() == tagSpecialForm && v[0].SpecialFormName() == "setN" && len(v) == 3 && v[1].IsNthLocalVar() && ome.specializationUsed != nil {
+		var assignedType TypeInfo
+		v[2], assignedType = OptimizeEx(v[2], env, ome, true)
+		slot := v[1].NthLocalVar()
+		if ome.ownedNumberedLocals[slot] {
+			local := copyTypeDescriptor(assignedType.ToTypeDescriptor())
+			local.Const = false
+			ome.numberedTypes[slot] = local
+		} else {
+			delete(ome.numberedTypes, slot)
+		}
+		// The returned value aliases its assigned slot. Keep setN effectful
+		// and do not infer a second ownership transfer through that result.
+		return NewSlice(v), assignedType.WithoutConst().WithoutTransfer()
+	}
+
 	if headOk && headSym == Symbol("var") && len(v) == 2 {
 		return NewNthLocalVar(NthLocalVar(ToInt(v[1]))), tiZero
 	}
@@ -2751,7 +3265,7 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 
 	if headOk && headSym == Symbol("lambda") {
 		params := v[1]
-		assigned := assignedSymbolsInLambda(v[2])
+		assigned, ownedNumbered, writtenNumbered := assignedSymbolsInLambda(v[2], ome.specializationUsed != nil)
 		if stripped, ok := scmerStripSourceInfo(params); ok {
 			params = stripped
 		}
@@ -2760,17 +3274,23 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 		if expressionContainsDynamicSyntaxCall(v[2]) {
 			ome2 := ome.Copy()
 			ome2.lambdaDepth++
+			ome2.ownedNumberedLocals = ownedNumbered
 			for sym := range assigned {
 				delete(ome2.variableReplacement, sym)
 			}
+			shadow := func(param Scmer) {
+				if sym, ok := scmerSymbol(param); ok {
+					// Retain the name while attesting that it is a local binding.
+					ome2.variableReplacement[sym] = optimizerReplacement{value: NewSymbol(string(sym))}
+					delete(ome2.variableTypes, sym)
+				}
+			}
 			if list, ok := scmerSlice(params); ok {
 				for _, param := range list {
-					if sym, ok := scmerSymbol(param); ok {
-						delete(ome2.variableReplacement, sym)
-					}
+					shadow(param)
 				}
-			} else if sym, ok := scmerSymbol(params); ok {
-				delete(ome2.variableReplacement, sym)
+			} else {
+				shadow(params)
 			}
 			v[2], _, _ = optimizeExCompat(v[2], env, &ome2, true)
 			return NewSlice(v), tiZero
@@ -2783,6 +3303,7 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 		if len(v) > 3 {
 			ome2 := ome.Copy()
 			ome2.lambdaDepth++
+			ome2.ownedNumberedLocals = ownedNumbered
 			for sym := range assigned {
 				delete(ome2.variableReplacement, sym)
 			}
@@ -2793,10 +3314,6 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 				slotIndex = required
 			}
 			ome2.nextSlot = &slotIndex
-			if ome.pendingCallbackReturn != nil {
-				v[2] = rewriteNoEscapeListReturn(v[2], ome.pendingCallbackReturn, &slotIndex)
-				ome.pendingCallbackReturn = nil
-			}
 			if list, ok := scmerSlice(params); ok {
 				for i, param := range list {
 					if i >= numVars {
@@ -2810,6 +3327,23 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 				ome2.variableReplacement[sym] = optimizerReplacement{value: NewNthLocalVar(0)}
 			}
 			ome.applyPendingCallbackParams(params, &ome2)
+			for slot := range writtenNumbered {
+				delete(ome2.numberedTypes, slot)
+				if parameters, ok := scmerSlice(params); ok && int(slot) >= 0 && int(slot) < len(parameters) {
+					if name, named := scmerSymbol(parameters[slot]); named {
+						ome2.variableTypes[name] = unknownOptimizerParameterType
+					}
+				} else if slot == 0 {
+					if name, named := scmerSymbol(params); named {
+						ome2.variableTypes[name] = unknownOptimizerParameterType
+					}
+				}
+			}
+			if ome.pendingCallbackReturn != nil {
+				returnScope := optimizerLexicalScope(v[2], env, &ome2, nil)
+				v[2] = rewriteNoEscapeListReturn(v[2], ome.pendingCallbackReturn, &slotIndex, env, returnScope)
+				ome.pendingCallbackReturn = nil
+			}
 			var bodyType TypeInfo
 			v[2], bodyType = OptimizeEx(v[2], env, &ome2, true)
 			if slotIndex != declaredNumVars {
@@ -2820,6 +3354,7 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 		// Auto-number parameters
 		ome2 := ome.Copy()
 		ome2.lambdaDepth++
+		ome2.ownedNumberedLocals = ownedNumbered
 		for sym := range assigned {
 			delete(ome2.variableReplacement, sym)
 		}
@@ -2840,11 +3375,24 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 			slotIndex++
 		}
 		ome2.nextSlot = &slotIndex // allow !list/!!list to allocate extra slots
+		ome.applyPendingCallbackParams(params, &ome2)
+		for slot := range writtenNumbered {
+			delete(ome2.numberedTypes, slot)
+			if parameters, ok := scmerSlice(params); ok && int(slot) >= 0 && int(slot) < len(parameters) {
+				if name, named := scmerSymbol(parameters[slot]); named {
+					ome2.variableTypes[name] = unknownOptimizerParameterType
+				}
+			} else if slot == 0 {
+				if name, named := scmerSymbol(params); named {
+					ome2.variableTypes[name] = unknownOptimizerParameterType
+				}
+			}
+		}
 		if ome.pendingCallbackReturn != nil {
-			v[2] = rewriteNoEscapeListReturn(v[2], ome.pendingCallbackReturn, &slotIndex)
+			returnScope := optimizerLexicalScope(v[2], env, &ome2, nil)
+			v[2] = rewriteNoEscapeListReturn(v[2], ome.pendingCallbackReturn, &slotIndex, env, returnScope)
 			ome.pendingCallbackReturn = nil
 		}
-		ome.applyPendingCallbackParams(params, &ome2)
 		var bodyType TypeInfo
 		v[2], bodyType = OptimizeEx(v[2], env, &ome2, true)
 		// Set NumVars (may have grown due to !list allocations)
@@ -2874,7 +3422,7 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 			}
 		}
 		if v[1].IsNthLocalVar() {
-			v[0] = NewSymbol("setN")
+			v[0] = compilerSpecialForm("setN")
 		}
 		if hasDefinedSym {
 			if rewritten, ok := optimizeRecursiveTaggedPredicate(definedSym, v[2]); ok {
@@ -2943,7 +3491,7 @@ func optimizeList(v []Scmer, env *Env, ome *optimizerMetainfo, useResult bool) (
 		return OptimizeParser(NewSlice(v), env, ome, false), tiTransfer
 	case !headOk || headSym != Symbol("quote"):
 		// Look up declaration for hook dispatch
-		if callDecl := DeclarationForValue(v[0]); callDecl != nil && callDecl.Optimize != nil {
+		if callDecl := optimizerCallDeclaration(v[0], env, ome); callDecl != nil && callDecl.Optimize != nil {
 			oc := &OptimizerContext{Env: env, Ome: ome}
 			result, td := callDecl.Optimize(v, oc, useResult)
 			return result, TypeInfoFromTD(td)
@@ -3332,8 +3880,6 @@ func optimizeCoalesce(v []Scmer, oc *OptimizerContext, useResult bool) (Scmer, *
 func (oc *OptimizerContext) applyDefaultOptimization(v []Scmer, useResult bool, mutName string) (Scmer, *TypeDescriptor) {
 	env := oc.Env
 	ome := oc.Ome
-	head, _ := scmerSymbol(v[0])
-
 	// An immediately invoked lambda is a real ownership boundary just like a
 	// callback passed to a declared operator. Preserve the argument descriptors
 	// while optimizing its body so freshly owned accumulators can still select
@@ -3360,14 +3906,19 @@ func (oc *OptimizerContext) applyDefaultOptimization(v []Scmer, useResult bool, 
 
 	// Resolve native and symbolic call heads through the same declaration. Code
 	// generated by Scheme commonly contains either representation.
-	callDecl := DeclarationForValue(v[0])
+	callDecl := optimizerCallDeclaration(v[0], env, ome)
 	var callType *TypeDescriptor
 	if callDecl != nil {
 		callType = callDecl.Type
 	} else {
 		callType = optimizerCallType(v, env, ome)
 	}
-	callName := string(head)
+	callName := ""
+	if head, named := scmerSymbol(v[0]); named && !optimizerSymbolHasLexicalBinding(head, env, ome) {
+		// Preserve compiler-owned spellings such as !list, whose metadata
+		// is structural even though they have no ordinary native declaration.
+		callName = string(head)
+	}
 	if callDecl != nil {
 		callName = callDecl.Name
 	}
@@ -3405,10 +3956,15 @@ func (oc *OptimizerContext) applyDefaultOptimization(v []Scmer, useResult bool, 
 	if ome.captureArgumentTypes {
 		ome.argumentTypes = argTypes
 	}
-	if !allConstArgs {
+	// A constant-argument Scheme leaf can expose its actual expression just
+	// like a nonconstant call. Keep the existing binding/arity/single-use
+	// proof; result-only metadata is never used as an effect declaration.
+	if !allConstArgs || callDecl == nil {
 		if inlined, ti, ok := tryInlineLeafProc(v, env, ome, useResult); ok {
 			return inlined, ti.ToTypeDescriptor()
 		}
+	}
+	if !allConstArgs {
 		if specialized, ok := trySpecializeProcCall(v, argTypes, env, ome); ok {
 			v[0] = specialized
 		}
@@ -3429,8 +3985,8 @@ func (oc *OptimizerContext) applyDefaultOptimization(v []Scmer, useResult bool, 
 			// its public return contract cannot expose first-argument ownership.
 			// A direct catalog constructor is nevertheless fresh. Decide this
 			// before NoEscape lowering can turn it into !list.
-			if items, ok := scmerSlice(arg1); ok && mutName == "merge_unique_mut" {
-				if _, directList := listConstructorElements(items); directList {
+			if items, ok := scmerSlice(arg1); ok && len(items) > 0 && mutName == "merge_unique_mut" {
+				if _, directList := listConstructorElements(items, env, ome); directList {
 					firstArgFresh = true
 				}
 			}
@@ -3477,8 +4033,8 @@ func (oc *OptimizerContext) applyDefaultOptimization(v []Scmer, useResult bool, 
 				}
 				// Check if this argument is a (list ...) call
 				if inner, ok := scmerSlice(v[i]); ok && len(inner) >= 1 {
-					innerDecl := DeclarationForValue(inner[0])
-					if !scmerIsSymbol(inner[0], "list") && (innerDecl == nil || innerDecl.Name != "list") {
+					innerDecl := optimizerCallDeclaration(inner[0], env, ome)
+					if innerDecl == nil || innerDecl.Name != "list" {
 						continue
 					}
 					count := len(inner) - 1
@@ -3506,7 +4062,7 @@ func (oc *OptimizerContext) applyDefaultOptimization(v []Scmer, useResult bool, 
 	var retTD *TypeDescriptor
 	var procReturn TypeInfo
 	hasProcReturn := false
-	if d := DeclarationForValue(v[0]); d != nil {
+	if d := optimizerCallDeclaration(v[0], env, ome); d != nil {
 		argCount := len(v) - 1
 		if d.IsFoldable() && allConstArgs && d.Fn != nil && argCount >= d.MinParams() && argCount <= d.MaxParams() {
 			foldArgs := make([]Scmer, argCount)
@@ -3659,23 +4215,23 @@ func wrapConstListForCode(val Scmer, resultType *TypeDescriptor, embedded bool) 
 		if resultType != nil {
 			resultType.Transfer = false
 		}
-		return NewSlice([]Scmer{NewSymbol("quote"), val})
+		return NewSlice([]Scmer{compilerSpecialForm("quote"), val})
 	}
 	if val.IsSlice() {
 		if !embedded && resultType != nil && resultType.Const && len(val.Slice()) >= constListQuoteThreshold {
 			resultType.Transfer = false
-			return NewSlice([]Scmer{NewSymbol("quote"), val})
+			return NewSlice([]Scmer{compilerSpecialForm("quote"), val})
 		}
 		list := val.Slice()
 		packed := make([]Scmer, 1, len(list)+1)
-		packed[0] = NewSymbol("list")
+		packed[0] = NewFunc(List)
 		for _, elem := range list {
 			packed = append(packed, wrapConstListForCode(elem, resultType, true))
 		}
 		return NewSlice(packed)
 	}
 	if val.IsSymbol() {
-		return NewSlice([]Scmer{NewSymbol("quote"), val})
+		return NewSlice([]Scmer{compilerSpecialForm("quote"), val})
 	}
 	return val
 }
@@ -4276,7 +4832,7 @@ func OptimizeParser(val Scmer, env *Env, ome *optimizerMetainfo, ignoreResult bo
 			// The optimized tree is executable code. Preserve an empty list result
 			// as quoted data; a bare empty AST denotes nil to Eval and the JIT.
 			if slice[2].IsSlice() && len(slice[2].Slice()) == 0 {
-				slice[2] = NewSlice([]Scmer{NewSymbol("quote"), slice[2]})
+				slice[2] = NewSlice([]Scmer{compilerSpecialForm("quote"), slice[2]})
 			}
 		}
 		if len(slice) > 3 {
@@ -4366,51 +4922,52 @@ func DeoptimizeExpr(expr Scmer) Scmer {
 	return NewSlice(newItems)
 }
 
-func specializationSlotSymbol(slot NthLocalVar) Scmer {
-	return NewSymbol("__optimizer_slot_" + strconv.Itoa(int(slot)))
-}
-
-// deoptimizeProcSpecializationExpr restores optimizer-created local slots to
-// stable internal names while rebuilding a Proc specialization. Parameters
-// retain their numbered representation; begin-local setN bindings must become
-// visible to the existing usage walk so type-driven rewrites can fire again.
-// This replaces the ordinary DeoptimizeExpr traversal rather than adding a
-// second analysis pass over the body.
-func deoptimizeProcSpecializationExpr(expr Scmer, paramCount int) Scmer {
-	if expr.IsNthLocalVar() {
-		slot := expr.NthLocalVar()
-		if int(slot) >= paramCount {
-			return specializationSlotSymbol(slot)
-		}
-		return expr
+// deoptimizeProcSpecializationExpr removes borrowed list storage before a
+// specialization is rebuilt. Numbered locals and explicit outer addresses
+// already identify their owning frame: keep them intact across lambdas,
+// shared begin/match arrays and begin_mut's copied arrays. The existing
+// numbered assignment/type owner below rederives local ownership in place.
+func deoptimizeProcSpecializationExpr(expr Scmer) Scmer {
+	if expr.IsSourceInfo() {
+		source := *expr.SourceInfo()
+		source.value = deoptimizeProcSpecializationExpr(source.value)
+		return NewSourceInfo(source)
 	}
-	if expr.GetTag() == tagSpecialForm {
-		return NewSymbol(expr.SpecialFormName())
+	if expr.GetTag() == tagAny {
+		if source, ok := expr.Any().(SourceInfo); ok {
+			source.value = deoptimizeProcSpecializationExpr(source.value)
+			return NewSourceInfo(source)
+		}
 	}
 	if !expr.IsSlice() {
 		return expr
 	}
 	items := expr.Slice()
-	if len(items) >= 3 && scmerIsSymbol(items[0], "!list") {
-		count := int(ToInt(items[2]))
-		if count == len(items)-3 {
-			newItems := make([]Scmer, 1+count)
-			newItems[0] = NewSymbol("list")
-			for i := 0; i < count; i++ {
-				newItems[1+i] = deoptimizeProcSpecializationExpr(items[3+i], paramCount)
-			}
-			return NewSlice(newItems)
+	if len(items) == 0 {
+		return expr
+	}
+	head := items[0].WithoutSourceInfo()
+	role := ""
+	if head.GetTag() == tagSpecialForm {
+		role = head.SpecialFormName()
+	}
+	if role == "quote" {
+		return expr
+	}
+	if role == "!list" && len(items) >= 3 && items[2].IsInt() && int(items[2].Int()) == len(items)-3 {
+		result := make([]Scmer, len(items)-2)
+		result[0] = NewFunc(List)
+		for i, item := range items[3:] {
+			result[i+1] = deoptimizeProcSpecializationExpr(item)
 		}
+		return NewSlice(result)
 	}
-	if len(items) == 3 && scmerIsSymbol(items[0], "!!list") && items[1].IsNthLocalVar() {
-		return NewSlice([]Scmer{NewSymbol("list")})
+	if role == "!!list" && len(items) == 3 && items[1].IsNthLocalVar() {
+		return NewSlice([]Scmer{NewFunc(List)})
 	}
-	newItems := make([]Scmer, len(items))
+	result := make([]Scmer, len(items))
 	for i, item := range items {
-		newItems[i] = deoptimizeProcSpecializationExpr(item, paramCount)
+		result[i] = deoptimizeProcSpecializationExpr(item)
 	}
-	if len(newItems) == 3 && scmerIsSymbol(newItems[0], "setN") && items[1].IsNthLocalVar() && int(items[1].NthLocalVar()) >= paramCount {
-		newItems[0] = NewSymbol("define")
-	}
-	return NewSlice(newItems)
+	return NewSlice(result)
 }

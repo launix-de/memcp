@@ -885,3 +885,65 @@ func TestLocalComputationSnapshotsImperativeCaptureOnce(t *testing.T) {
 		t.Fatal("local recipe resnapshotted the same invocation", err, calls)
 	}
 }
+
+func TestClusterValueCapturedSyntaxBindsFactoryLocals(t *testing.T) {
+	_, receiver, _ := valuePeerPair(t)
+	id := uuid.NewString()
+	source := `(lambda (scope) (lambda (lambda)
+		(list ((serialized_value 1 lambda) (x) x)
+		      ((serialized_value 1 nil) (y) y))))`
+	if err := receiver.Receive(id, []byte(source), true); err != nil {
+		t.Fatal(err)
+	}
+	template := ClusterValue(id)
+	values := Apply(LambdaRebind(template), NewBool(false)).Slice()
+	if len(values) != 2 || Apply(values[0], NewInt(8)).Int() != 8 || Apply(values[1], NewInt(11)).Int() != 11 {
+		t.Fatal("cached lambda parameters were not bound independently")
+	}
+	runtime.KeepAlive(template)
+}
+
+func TestClusterValueRejectsUnboundFactoryCaptures(t *testing.T) {
+	_, receiver, _ := valuePeerPair(t)
+	for _, body := range []string{
+		"((serialized_value 1 lambda) (x) missing_wire_read)",
+		"(list ((serialized_value 1 lambda) (x) x) ((serialized_value 1 nil) (y) x))",
+		"(serialized_value 1 (lambda (x) (+ x receiver_only)))",
+		"(serialized_value 1 (serialized_value 1 nil))",
+	} {
+		source := "(lambda (scope) (lambda (receiver_only) " + body + "))"
+		id := uuid.NewString()
+		if err := receiver.Receive(id, []byte(source), true); err == nil {
+			t.Fatal("accepted invalid cached procedure", source)
+		}
+		if _, ok := receiver.received.Load(id); ok {
+			t.Fatal("published rejected factory")
+		}
+	}
+}
+
+func TestClusterValueNativeLambdaRoundTrip(t *testing.T) {
+	sender, _, declarations := valuePeerPair(t)
+	nested := NewSlice([]Scmer{compilerSpecialForm("lambda"), NewSlice([]Scmer{NewSymbol("value")}),
+		NewSlice([]Scmer{NewFunc(List), NewNthLocalVar(0), NewInt(7)}), NewInt(1)})
+	original := NewProcStruct(Proc{Params: NewSlice([]Scmer{NewSymbol("lambda")}), Body: nested, En: &Globalenv})
+	ctx := (&SerializationContext{}).WithPeer(sender)
+	defer ctx.Queued()
+	data, err := MarshalProcedure(original, ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if declarations.Load() != 1 || !bytes.Contains(data, []byte("lambda_rebind")) {
+		t.Fatal("expected a shared factory declaration", string(data))
+	}
+	restored, err := UnmarshalProcedure(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []int64{5, 6} {
+		got := Apply(Apply(restored, NewBool(false)), NewInt(v))
+		if !Equal(got, NewSlice([]Scmer{NewInt(v), NewInt(7)})) {
+			t.Fatal("wrong value from rebound nested lambda", got)
+		}
+	}
+}

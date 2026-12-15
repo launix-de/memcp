@@ -73,29 +73,35 @@ func setOptimizedCallElement(td *TypeDescriptor, element TypeInfo) *TypeDescript
 	return td
 }
 
-func callbackResultType(expr Scmer, callback TypeInfo) TypeInfo {
+func callbackResultType(expr Scmer, callback TypeInfo, env *Env, scope *optimizerMetainfo) TypeInfo {
 	if callback.Kind() == KindFunc && callback.Extra != nil && callback.Extra.Return != nil {
 		return TypeInfoFromTD(callback.Extra.Return)
 	}
 	if callback.Kind() != KindAny || callback.Extra != nil {
 		return callback
 	}
-	if decl := DeclarationForValue(expr); decl != nil && decl.Type != nil && decl.Type.Return != nil {
+	if decl := optimizerCallDeclaration(expr, env, scope); decl != nil && decl.Type != nil && decl.Type.Return != nil {
 		return TypeInfoFromTD(decl.Type.Return)
 	}
 	return callback
 }
 
-func materializeCodeLiteral(expr Scmer) (Scmer, bool) {
+func materializeCodeLiteral(expr Scmer, env *Env, scope *optimizerMetainfo) (Scmer, bool) {
 	if stripped, ok := scmerStripSourceInfo(expr); ok {
 		expr = stripped
 	}
 	if inner, ok := scmerSlice(expr); ok {
-		if len(inner) == 2 && scmerIsSymbol(inner[0], "quote") {
-			materialized, _ := materializeCodeLiteral(inner[1])
-			return materialized, true
+		var declaration *Declaration
+		if len(inner) > 0 {
+			declaration = optimizerCallDeclaration(inner[0], env, scope)
 		}
-		if len(inner) == 2 && scmerIsSymbol(inner[0], "symbol") {
+		if len(inner) == 2 && declaration != nil && declaration.Name == "quote" {
+			if inner[1].IsSourceInfo() {
+				return expr, false
+			}
+			return inner[1], true
+		}
+		if len(inner) == 2 && declaration != nil && declaration.Name == "symbol" {
 			if sym, ok := scmerSymbol(inner[1]); ok {
 				return NewSymbol(string(sym)), true
 			}
@@ -106,7 +112,7 @@ func materializeCodeLiteral(expr Scmer) (Scmer, bool) {
 		out := make([]Scmer, len(inner))
 		changed := false
 		for i, item := range inner {
-			materialized, itemChanged := materializeCodeLiteral(item)
+			materialized, itemChanged := materializeCodeLiteral(item, env, scope)
 			out[i] = materialized
 			changed = changed || itemChanged
 		}
@@ -121,16 +127,16 @@ func materializeCodeLiteral(expr Scmer) (Scmer, bool) {
 // heads produced by recursive optimization. Length analysis runs after child
 // optimization, so treating a native `list` head as list data adds the call
 // head itself to the inferred length.
-func listExpressionCallName(head Scmer) (string, bool) {
+func listExpressionCallName(head Scmer, env *Env, scope *optimizerMetainfo) (string, bool) {
 	head = head.WithoutSourceInfo()
-	if sym, ok := scmerSymbol(head); ok {
-		return string(sym), true
+	if declaration := optimizerCallDeclaration(head, env, scope); declaration != nil {
+		return declaration.Name, true
 	}
-	if decl := DeclarationForValue(head); decl != nil {
-		return decl.Name, true
+	// A named but unknown callable is still a call, never list data whose
+	// syntax arity can establish the runtime result's cardinality.
+	if _, named := callableReferenceSymbol(head); named {
+		return "", true
 	}
-	// Anonymous and dynamically resolved calls have no declaration name. Their
-	// AST arity says nothing about the returned list's cardinality.
 	if scmerCallable(head) || head.IsNthLocalVar() || head.IsSlice() {
 		return "", true
 	}
@@ -154,7 +160,7 @@ func literalListCount(expr Scmer) int {
 	return count
 }
 
-func exactListLengthFromExpr(expr Scmer) int {
+func exactListLengthFromExpr(expr Scmer, env *Env, scope *optimizerMetainfo) int {
 	if stripped, ok := scmerStripSourceInfo(expr); ok {
 		expr = stripped
 	}
@@ -162,11 +168,13 @@ func exactListLengthFromExpr(expr Scmer) int {
 		if len(inner) == 0 {
 			return UnknownLength
 		}
-		if callName, ok := listExpressionCallName(inner[0]); ok {
+		if callName, ok := listExpressionCallName(inner[0], env, scope); ok {
 			switch callName {
 			case "quote":
 				if len(inner) == 2 {
-					return exactListLengthFromExpr(inner[1])
+					if inner[1].IsSlice() {
+						return len(inner[1].Slice())
+					}
 				}
 				return UnknownLength
 			case "!list":
@@ -182,14 +190,14 @@ func exactListLengthFromExpr(expr Scmer) int {
 				if len(inner) < 2 {
 					return UnknownLength
 				}
-				baseLength := exactListLengthFromExpr(inner[1])
+				baseLength := exactListLengthFromExpr(inner[1], env, scope)
 				if baseLength >= 0 {
 					return baseLength + len(inner) - 2
 				}
 				return UnknownLength
 			case "cons":
 				if len(inner) == 3 {
-					tailLength := exactListLengthFromExpr(inner[2])
+					tailLength := exactListLengthFromExpr(inner[2], env, scope)
 					if tailLength >= 0 {
 						return tailLength + 1
 					}
@@ -197,12 +205,12 @@ func exactListLengthFromExpr(expr Scmer) int {
 				return UnknownLength
 			case "map", "map_mut", "parallel_map", "parallel_map_mut", "mapIndex", "mapIndex_mut", "reverse", "reverse_mut":
 				if len(inner) >= 2 {
-					return exactListLengthFromExpr(inner[1])
+					return exactListLengthFromExpr(inner[1], env, scope)
 				}
 				return UnknownLength
 			case "cdr":
 				if len(inner) == 2 {
-					sourceLen := exactListLengthFromExpr(inner[1])
+					sourceLen := exactListLengthFromExpr(inner[1], env, scope)
 					if sourceLen >= 0 {
 						return sourceLen - 1
 					}
@@ -219,13 +227,13 @@ func exactListLengthFromExpr(expr Scmer) int {
 				if len(inner) == 2 {
 					arg := inner[1]
 					if outer, ok := scmerSlice(arg); ok && len(outer) > 0 {
-						outerCall, isCall := listExpressionCallName(outer[0])
+						outerCall, isCall := listExpressionCallName(outer[0], env, scope)
 						if !isCall || outerCall != "list" {
 							return UnknownLength
 						}
 						total := 0
 						for _, item := range outer[1:] {
-							itemLen := exactListLengthFromExpr(item)
+							itemLen := exactListLengthFromExpr(item, env, scope)
 							if itemLen < 0 {
 								return UnknownLength
 							}
@@ -237,7 +245,7 @@ func exactListLengthFromExpr(expr Scmer) int {
 				}
 				total := 0
 				for _, arg := range inner[1:] {
-					itemLen := exactListLengthFromExpr(arg)
+					itemLen := exactListLengthFromExpr(arg, env, scope)
 					if itemLen < 0 {
 						return UnknownLength
 					}
@@ -246,20 +254,20 @@ func exactListLengthFromExpr(expr Scmer) int {
 				return total
 			case "extract_assoc", "extract_assoc_mut":
 				if len(inner) >= 2 {
-					return exactAssocLengthFromExpr(inner[1])
+					return exactAssocLengthFromExpr(inner[1], env, scope)
 				}
 				return UnknownLength
 			case "zip":
 				if len(inner) == 2 {
 					arg := inner[1]
 					if outer, ok := scmerSlice(arg); ok && len(outer) > 0 {
-						outerCall, isCall := listExpressionCallName(outer[0])
+						outerCall, isCall := listExpressionCallName(outer[0], env, scope)
 						if !isCall || outerCall != "list" {
 							return UnknownLength
 						}
 						expected := UnknownLength
 						for _, item := range outer[1:] {
-							itemLen := exactListLengthFromExpr(item)
+							itemLen := exactListLengthFromExpr(item, env, scope)
 							if itemLen < 0 {
 								return UnknownLength
 							}
@@ -277,7 +285,7 @@ func exactListLengthFromExpr(expr Scmer) int {
 				}
 				minLen := UnknownLength
 				for _, arg := range inner[1:] {
-					itemLen := exactListLengthFromExpr(arg)
+					itemLen := exactListLengthFromExpr(arg, env, scope)
 					if itemLen < 0 {
 						return UnknownLength
 					}
@@ -287,7 +295,7 @@ func exactListLengthFromExpr(expr Scmer) int {
 				}
 				return minLen
 			}
-			if decl := DeclarationForValue(inner[0]); decl != nil && decl.Type != nil && decl.Type.Return != nil && decl.Type.Return.Length > 0 {
+			if decl := optimizerCallDeclaration(inner[0], env, scope); decl != nil && decl.Type != nil && decl.Type.Return != nil && decl.Type.Return.Length > 0 {
 				return decl.Type.Return.Length
 			}
 			return UnknownLength
@@ -297,7 +305,7 @@ func exactListLengthFromExpr(expr Scmer) int {
 	return UnknownLength
 }
 
-func exactAssocLengthFromExpr(expr Scmer) int {
+func exactAssocLengthFromExpr(expr Scmer, env *Env, scope *optimizerMetainfo) int {
 	if stripped, ok := scmerStripSourceInfo(expr); ok {
 		expr = stripped
 	}
@@ -305,11 +313,13 @@ func exactAssocLengthFromExpr(expr Scmer) int {
 		if len(inner) == 0 {
 			return UnknownLength
 		}
-		if callName, ok := listExpressionCallName(inner[0]); ok {
+		if callName, ok := listExpressionCallName(inner[0], env, scope); ok {
 			switch callName {
 			case "quote":
 				if len(inner) == 2 {
-					return exactAssocLengthFromExpr(inner[1])
+					if inner[1].IsSlice() && len(inner[1].Slice())%2 == 0 {
+						return len(inner[1].Slice()) / 2
+					}
 				}
 				return UnknownLength
 			case "!list":
@@ -326,17 +336,17 @@ func exactAssocLengthFromExpr(expr Scmer) int {
 				return UnknownLength
 			case "map_assoc", "map_assoc_mut":
 				if len(inner) >= 2 {
-					return exactAssocLengthFromExpr(inner[1])
+					return exactAssocLengthFromExpr(inner[1], env, scope)
 				}
 				return UnknownLength
 			case "set_assoc", "set_assoc_mut":
 				if len(inner) >= 4 {
-					sourceLen := exactAssocLengthFromExpr(inner[1])
+					sourceLen := exactAssocLengthFromExpr(inner[1], env, scope)
 					_ = sourceLen
 				}
 				return UnknownLength
 			}
-			if decl := DeclarationForValue(inner[0]); decl != nil && decl.Type != nil && decl.Type.Return != nil && decl.Type.Return.Length > 0 {
+			if decl := optimizerCallDeclaration(inner[0], env, scope); decl != nil && decl.Type != nil && decl.Type.Return != nil && decl.Type.Return.Length > 0 {
 				return decl.Type.Return.Length
 			}
 		}
@@ -347,12 +357,12 @@ func exactAssocLengthFromExpr(expr Scmer) int {
 // exactOptimizedListArgumentLength consumes the code and TypeInfo returned by
 // the argument's existing recursive optimizer call. It must not invoke the
 // optimizer again merely to recover metadata.
-func exactOptimizedListArgumentLength(expr Scmer, ti TypeInfo) int {
-	if length := exactListLengthFromExpr(expr); length >= 0 {
+func exactOptimizedListArgumentLength(expr Scmer, ti TypeInfo, env *Env, scope *optimizerMetainfo) int {
+	if length := exactListLengthFromExpr(expr, env, scope); length >= 0 {
 		return length
 	}
-	if materialized, changed := materializeCodeLiteral(expr); changed {
-		if length := exactListLengthFromExpr(materialized); length >= 0 {
+	if materialized, changed := materializeCodeLiteral(expr, env, scope); changed {
+		if length := exactListLengthFromExpr(materialized, env, scope); length >= 0 {
 			return length
 		}
 	}
@@ -367,12 +377,12 @@ func exactOptimizedListArgumentLength(expr Scmer, ti TypeInfo) int {
 
 // exactOptimizedAssocArgumentLength is the assoc counterpart of
 // exactOptimizedListArgumentLength and has the same single-visit contract.
-func exactOptimizedAssocArgumentLength(expr Scmer, ti TypeInfo) int {
-	if length := exactAssocLengthFromExpr(expr); length >= 0 {
+func exactOptimizedAssocArgumentLength(expr Scmer, ti TypeInfo, env *Env, scope *optimizerMetainfo) int {
+	if length := exactAssocLengthFromExpr(expr, env, scope); length >= 0 {
 		return length
 	}
-	if materialized, changed := materializeCodeLiteral(expr); changed {
-		if length := exactAssocLengthFromExpr(materialized); length >= 0 {
+	if materialized, changed := materializeCodeLiteral(expr, env, scope); changed {
+		if length := exactAssocLengthFromExpr(materialized, env, scope); length >= 0 {
 			return length
 		}
 	}
@@ -392,7 +402,7 @@ func optimizedArgumentType(types []TypeInfo, index int) TypeInfo {
 	return types[index]
 }
 
-func exactFlattenedMergeArgumentLength(expr Scmer, ti TypeInfo) int {
+func exactFlattenedMergeArgumentLength(expr Scmer, ti TypeInfo, env *Env, scope *optimizerMetainfo) int {
 	if stripped, ok := scmerStripSourceInfo(expr); ok {
 		expr = stripped
 	}
@@ -400,11 +410,20 @@ func exactFlattenedMergeArgumentLength(expr Scmer, ti TypeInfo) int {
 	if !ok || len(inner) == 0 {
 		return UnknownLength
 	}
-	if callName, ok := listExpressionCallName(inner[0]); ok {
+	if callName, ok := listExpressionCallName(inner[0], env, scope); ok {
 		switch callName {
 		case "quote":
 			if len(inner) == 2 {
-				return exactFlattenedMergeArgumentLength(inner[1], ti)
+				if inner[1].IsSlice() {
+					total := 0
+					for _, element := range inner[1].Slice() {
+						if !element.IsSlice() {
+							return UnknownLength
+						}
+						total += len(element.Slice())
+					}
+					return total
+				}
 			}
 			return UnknownLength
 		case "list":
@@ -414,7 +433,7 @@ func exactFlattenedMergeArgumentLength(expr Scmer, ti TypeInfo) int {
 				if ti.Extra != nil && ti.Extra.Keys != nil {
 					itemType = TypeInfoFromTD(ti.Extra.Keys[strconv.Itoa(i)])
 				}
-				itemLen := exactOptimizedListArgumentLength(item, itemType)
+				itemLen := exactOptimizedListArgumentLength(item, itemType, env, scope)
 				if itemLen < 0 {
 					return UnknownLength
 				}
@@ -423,14 +442,14 @@ func exactFlattenedMergeArgumentLength(expr Scmer, ti TypeInfo) int {
 			return total
 		}
 	}
-	outerLength := exactOptimizedListArgumentLength(expr, ti)
+	outerLength := exactOptimizedListArgumentLength(expr, ti, env, scope)
 	if outerLength >= 0 && ti.Extra != nil && ti.Extra.Element != nil && ti.Extra.Element.Length >= 0 {
 		return outerLength * ti.Extra.Element.Length
 	}
 	return UnknownLength
 }
 
-func exprMayHaveSideEffects(expr Scmer) bool {
+func exprMayHaveSideEffects(expr Scmer, env *Env, scope *optimizerMetainfo) bool {
 	if stripped, ok := scmerStripSourceInfo(expr); ok {
 		expr = stripped
 	}
@@ -438,11 +457,43 @@ func exprMayHaveSideEffects(expr Scmer) bool {
 	if !ok || len(inner) == 0 {
 		return false
 	}
-	if decl := DeclarationForValue(inner[0]); decl != nil && decl.Type != nil && decl.Type.HasSideEffects {
+	declaration := optimizerCallDeclaration(inner[0], env, scope)
+	if declaration != nil && declaration.Name == "quote" {
+		return false
+	}
+	if declaration != nil && declaration.Name == "lambda" {
+		if params, body, valid := optimizerLambdaParts(expr); valid {
+			return exprMayHaveSideEffects(body, env, optimizerLexicalScope(body, env, scope, params))
+		}
+	}
+	// Result-only Proc metadata is not a purity declaration. Only a native
+	// declaration or an explicit typed native value supplies an effect contract.
+	var contract *TypeDescriptor
+	if declaration != nil {
+		contract = declaration.Type
+	} else {
+		head := inner[0].WithoutSourceInfo()
+		if name, named := callableReferenceSymbol(head); named {
+			if scope != nil {
+				if replacement, local := scope.variableReplacement[name]; local {
+					contract = replacement.value.WithoutSourceInfo().CallableType()
+				} else if scope.variableTypes[name] == nil {
+					value, _ := env.Lookup(name)
+					contract = value.CallableType()
+				}
+			} else {
+				value, _ := env.Lookup(name)
+				contract = value.CallableType()
+			}
+		} else {
+			contract = head.CallableType()
+		}
+	}
+	if contract == nil || !hasTypeKind(contract.Kind, "func") || contract.HasSideEffects {
 		return true
 	}
 	for _, part := range inner[1:] {
-		if exprMayHaveSideEffects(part) {
+		if exprMayHaveSideEffects(part, env, scope) {
 			return true
 		}
 	}
@@ -462,7 +513,7 @@ func optimizeCount(v []Scmer, oc *OptimizerContext, useResult bool) (Scmer, *Typ
 	if len(v) == 2 {
 		optimized, argumentType := OptimizeEx(v[1], oc.Env, oc.Ome, true)
 		v[1] = optimized
-		if length := exactOptimizedListArgumentLength(optimized, argumentType); length >= 0 && !exprMayHaveSideEffects(optimized) {
+		if length := exactOptimizedListArgumentLength(optimized, argumentType, oc.Env, oc.Ome); length >= 0 && !exprMayHaveSideEffects(optimized, oc.Env, oc.Ome) {
 			return NewInt(int64(length)), &TypeDescriptor{Kind: "int", Transfer: true, Const: true, Length: UnknownLength}
 		}
 		return NewSlice(v), &TypeDescriptor{Kind: "int", Length: UnknownLength}
@@ -470,7 +521,7 @@ func optimizeCount(v []Scmer, oc *OptimizerContext, useResult bool) (Scmer, *Typ
 	call := oc.applyDefaultOptimizationWithTypes(v, useResult, "")
 	result, td, argumentTypes := call.code, call.typeInfo, call.argumentTypes
 	if rv, ok := scmerSlice(result); ok && len(rv) == 2 {
-		if length := exactOptimizedListArgumentLength(rv[1], optimizedArgumentType(argumentTypes, 1)); length >= 0 && !exprMayHaveSideEffects(rv[1]) {
+		if length := exactOptimizedListArgumentLength(rv[1], optimizedArgumentType(argumentTypes, 1), oc.Env, oc.Ome); length >= 0 && !exprMayHaveSideEffects(rv[1], oc.Env, oc.Ome) {
 			return NewInt(int64(length)), &TypeDescriptor{Kind: "int", Transfer: true, Const: true, Length: UnknownLength}
 		}
 	}
@@ -482,7 +533,7 @@ func optimizeFixedLengthInput(mutName string) func(v []Scmer, oc *OptimizerConte
 		call := oc.applyDefaultOptimizationWithTypes(v, useResult, mutName)
 		result, td, argumentTypes := call.code, call.typeInfo, call.argumentTypes
 		if rv, ok := scmerSlice(result); ok && len(rv) >= 2 {
-			return result, setOptimizedCallLength(td, exactOptimizedListArgumentLength(rv[1], optimizedArgumentType(argumentTypes, 1)))
+			return result, setOptimizedCallLength(td, exactOptimizedListArgumentLength(rv[1], optimizedArgumentType(argumentTypes, 1), oc.Env, oc.Ome))
 		}
 		return result, td
 	}
@@ -493,7 +544,7 @@ func optimizeAssocFixedLengthInput(mutName string) func(v []Scmer, oc *Optimizer
 		call := oc.applyDefaultOptimizationWithTypes(v, useResult, mutName)
 		result, td, argumentTypes := call.code, call.typeInfo, call.argumentTypes
 		if rv, ok := scmerSlice(result); ok && len(rv) >= 2 {
-			return result, setOptimizedCallLength(td, exactOptimizedAssocArgumentLength(rv[1], optimizedArgumentType(argumentTypes, 1)))
+			return result, setOptimizedCallLength(td, exactOptimizedAssocArgumentLength(rv[1], optimizedArgumentType(argumentTypes, 1), oc.Env, oc.Ome))
 		}
 		return result, td
 	}
@@ -503,10 +554,10 @@ func optimizeExtractAssoc(v []Scmer, oc *OptimizerContext, useResult bool) (Scme
 	call := oc.applyDefaultOptimizationWithTypes(v, useResult, "extract_assoc_mut")
 	result, td, argumentTypes := call.code, call.typeInfo, call.argumentTypes
 	if len(v) >= 3 {
-		td = setOptimizedCallElement(td, callbackResultType(v[2], optimizedArgumentType(argumentTypes, 2)))
+		td = setOptimizedCallElement(td, callbackResultType(v[2], optimizedArgumentType(argumentTypes, 2), oc.Env, oc.Ome))
 	}
 	if rv, ok := scmerSlice(result); ok && len(rv) >= 2 {
-		return result, setOptimizedCallLength(td, exactOptimizedAssocArgumentLength(rv[1], optimizedArgumentType(argumentTypes, 1)))
+		return result, setOptimizedCallLength(td, exactOptimizedAssocArgumentLength(rv[1], optimizedArgumentType(argumentTypes, 1), oc.Env, oc.Ome))
 	}
 	return result, td
 }
@@ -515,7 +566,7 @@ func optimizeCdr(v []Scmer, oc *OptimizerContext, useResult bool) (Scmer, *TypeD
 	call := oc.applyDefaultOptimizationWithTypes(v, useResult, "")
 	result, td, argumentTypes := call.code, call.typeInfo, call.argumentTypes
 	if rv, ok := scmerSlice(result); ok && len(rv) == 2 {
-		if length := exactOptimizedListArgumentLength(rv[1], optimizedArgumentType(argumentTypes, 1)); length >= 0 {
+		if length := exactOptimizedListArgumentLength(rv[1], optimizedArgumentType(argumentTypes, 1), oc.Env, oc.Ome); length >= 0 {
 			return result, setOptimizedCallLength(td, length-1)
 		}
 	}
@@ -538,7 +589,7 @@ func optimizeZip(v []Scmer, oc *OptimizerContext, useResult bool) (Scmer, *TypeD
 				if outerType := optimizedArgumentType(argumentTypes, 1); outerType.Extra != nil && outerType.Extra.Keys != nil {
 					itemType = TypeInfoFromTD(outerType.Extra.Keys[strconv.Itoa(i)])
 				}
-				itemLen := exactOptimizedListArgumentLength(item, itemType)
+				itemLen := exactOptimizedListArgumentLength(item, itemType, oc.Env, oc.Ome)
 				if itemLen < 0 {
 					return result, td
 				}
@@ -558,7 +609,7 @@ func optimizeZip(v []Scmer, oc *OptimizerContext, useResult bool) (Scmer, *TypeD
 	}
 	minLen := UnknownLength
 	for i, arg := range rv[1:] {
-		length := exactOptimizedListArgumentLength(arg, optimizedArgumentType(argumentTypes, i+1))
+		length := exactOptimizedListArgumentLength(arg, optimizedArgumentType(argumentTypes, i+1), oc.Env, oc.Ome)
 		if length < 0 {
 			return result, td
 		}
@@ -742,11 +793,11 @@ func optimizeFindMapNotNull(v []Scmer, oc *OptimizerContext, useResult bool) (Sc
 // optimizePlannerReduceFold lowers common planner folds to physical loops. It
 // only inspects the already optimized reducer's root shape, keeping the whole
 // optimization pass linear in the expression size.
-func optimizePlannerReduceFold(rv []Scmer, td *TypeDescriptor) (Scmer, *TypeDescriptor, bool) {
+func optimizePlannerReduceFold(rv []Scmer, td *TypeDescriptor, env *Env, scope *optimizerMetainfo) (Scmer, *TypeDescriptor, bool) {
 	if len(rv) != 4 {
 		return NewNil(), nil, false
 	}
-	if folded, foldedType, ok := optimizeAssocReducerFold(rv[1], rv[2], rv[3]); ok {
+	if folded, foldedType, ok := optimizeAssocReducerFold(rv[1], rv[2], rv[3], env, scope); ok {
 		return folded, foldedType, true
 	}
 	params, body, ok := optimizerLambdaParts(rv[2])
@@ -831,7 +882,7 @@ func optimizePlannerReduceFold(rv []Scmer, td *TypeDescriptor) (Scmer, *TypeDesc
 	return NewNil(), nil, false
 }
 
-func optimizerEmptyListLiteral(expr Scmer) bool {
+func optimizerEmptyListLiteral(expr Scmer, env *Env, scope *optimizerMetainfo) bool {
 	if stripped, ok := scmerStripSourceInfo(expr); ok {
 		expr = stripped
 	}
@@ -839,7 +890,7 @@ func optimizerEmptyListLiteral(expr Scmer) bool {
 	if !ok {
 		return false
 	}
-	if elements, list := listConstructorElements(items); list {
+	if elements, list := listConstructorElements(items, env, scope); list {
 		return len(elements) == 0
 	}
 	if len(items) != 2 || !scmerIsSymbol(items[0], "quote") {
@@ -959,7 +1010,7 @@ func optimizerSubstituteReducerLocals(expr Scmer, locals map[int]Scmer) (Scmer, 
 // optimizerInlineReducerLocals removes a begin containing only stable local
 // definitions. This lets the semantic matcher see the terminal assoc update
 // without re-optimizing or re-analyzing the callback subtree.
-func optimizerInlineReducerLocals(body Scmer, params []Scmer) (Scmer, bool) {
+func optimizerInlineReducerLocals(body Scmer, params []Scmer, env *Env, scope *optimizerMetainfo) (Scmer, bool) {
 	items, ok := scmerSlice(body)
 	if !ok || len(items) < 2 || !scmerIsSymbol(items[0], "begin") {
 		return body, true
@@ -972,7 +1023,7 @@ func optimizerInlineReducerLocals(body Scmer, params []Scmer) (Scmer, bool) {
 			return NewNil(), false
 		}
 		value, valid := optimizerSubstituteReducerLocals(definition[2], locals)
-		if !valid || optimizerExpressionReferencesParam(value, params, 0) || exprMayHaveSideEffects(value) {
+		if !valid || optimizerExpressionReferencesParam(value, params, 0) || exprMayHaveSideEffects(value, env, scope) {
 			return NewNil(), false
 		}
 		locals[int(definition[1].NthLocalVar())] = value
@@ -992,9 +1043,9 @@ type assocFoldLeg struct {
 // matchAssocFoldLeg recognizes a single (set_assoc[_mut] _ key update) call as
 // one leg of a hashmap-shaped fold. setCall[1] (the target) is validated by
 // the caller, which also knows whether it is the chain's base case.
-func matchAssocFoldLeg(setCall []Scmer, params []Scmer) (assocFoldLeg, bool) {
+func matchAssocFoldLeg(setCall []Scmer, params []Scmer, env *Env, scope *optimizerMetainfo) (assocFoldLeg, bool) {
 	key := setCall[2]
-	if optimizerExpressionReferencesParam(key, params, 0) || exprMayHaveSideEffects(key) {
+	if optimizerExpressionReferencesParam(key, params, 0) || exprMayHaveSideEffects(key, env, scope) {
 		return assocFoldLeg{}, false
 	}
 	update, ok := scmerSlice(setCall[3])
@@ -1003,7 +1054,7 @@ func matchAssocFoldLeg(setCall []Scmer, params []Scmer) (assocFoldLeg, bool) {
 	}
 	if scmerIsSymbol(update[0], "append") || scmerIsSymbol(update[0], "append_mut") {
 		lookupKey, fallback, lookup := optimizerAssocLookup(update[1], params)
-		if !lookup || !structuralEqual(key, lookupKey) || !optimizerEmptyListLiteral(fallback) ||
+		if !lookup || !structuralEqual(key, lookupKey) || !optimizerEmptyListLiteral(fallback, env, scope) ||
 			optimizerExpressionReferencesParam(update[2], params, 0) {
 			return assocFoldLeg{}, false
 		}
@@ -1033,20 +1084,20 @@ func matchAssocFoldLeg(setCall []Scmer, params []Scmer) (assocFoldLeg, bool) {
 // collects one leg per nesting level in source order. Any link that isn't a
 // recognized leg, or doesn't eventually bottom out at the bare accumulator
 // parameter, rejects the whole chain.
-func collectAssocFoldLegs(body Scmer, params []Scmer) ([]assocFoldLeg, bool) {
+func collectAssocFoldLegs(body Scmer, params []Scmer, env *Env, scope *optimizerMetainfo) ([]assocFoldLeg, bool) {
 	setCall, ok := scmerSlice(body)
 	if !ok || len(setCall) != 4 ||
 		(!scmerIsSymbol(setCall[0], "set_assoc") && !scmerIsSymbol(setCall[0], "set_assoc_mut")) {
 		return nil, false
 	}
-	leg, ok := matchAssocFoldLeg(setCall, params)
+	leg, ok := matchAssocFoldLeg(setCall, params, env, scope)
 	if !ok {
 		return nil, false
 	}
 	if optimizerLambdaParamReference(setCall[1], params, 0) {
 		return []assocFoldLeg{leg}, true
 	}
-	rest, ok := collectAssocFoldLegs(setCall[1], params)
+	rest, ok := collectAssocFoldLegs(setCall[1], params, env, scope)
 	if !ok {
 		return nil, false
 	}
@@ -1114,9 +1165,9 @@ func foldAppendLegs(input, reducer Scmer, legs []assocFoldLeg) (Scmer, *TypeDesc
 // adjacency entry instead of being absent from the result). It returns the
 // keys list and a key-extractor lambda so the caller can rebuild an
 // equivalent init map and merge it under the real fold.
-func optimizerAppendNeutralKeyInit(neutral Scmer) (Scmer, Scmer, bool) {
+func optimizerAppendNeutralKeyInit(neutral Scmer, env *Env, scope *optimizerMetainfo) (Scmer, Scmer, bool) {
 	items, ok := scmerSlice(neutral)
-	if !ok || len(items) != 4 || !scmerIsSymbol(items[0], "reduce") || !optimizerEmptyListLiteral(items[3]) {
+	if !ok || len(items) != 4 || !scmerIsSymbol(items[0], "reduce") || !optimizerEmptyListLiteral(items[3], env, scope) {
 		return NewNil(), NewNil(), false
 	}
 	keys, initReducer := items[1], items[2]
@@ -1124,7 +1175,8 @@ func optimizerAppendNeutralKeyInit(neutral Scmer) (Scmer, Scmer, bool) {
 	if !ok || len(params) != 2 {
 		return NewNil(), NewNil(), false
 	}
-	body, ok = optimizerInlineReducerLocals(body, params)
+	local := optimizerLexicalScope(body, env, scope, params)
+	body, ok = optimizerInlineReducerLocals(body, params, env, local)
 	if !ok {
 		return NewNil(), NewNil(), false
 	}
@@ -1132,8 +1184,8 @@ func optimizerAppendNeutralKeyInit(neutral Scmer) (Scmer, Scmer, bool) {
 	if !ok || len(setCall) != 4 ||
 		(!scmerIsSymbol(setCall[0], "set_assoc") && !scmerIsSymbol(setCall[0], "set_assoc_mut")) ||
 		!optimizerLambdaParamReference(setCall[1], params, 0) ||
-		optimizerExpressionReferencesParam(setCall[2], params, 0) || exprMayHaveSideEffects(setCall[2]) ||
-		!optimizerEmptyListLiteral(setCall[3]) {
+		optimizerExpressionReferencesParam(setCall[2], params, 0) || exprMayHaveSideEffects(setCall[2], env, local) ||
+		!optimizerEmptyListLiteral(setCall[3], env, local) {
 		return NewNil(), NewNil(), false
 	}
 	keyFn, ok := optimizerLambdaWithBody(initReducer, setCall[2])
@@ -1170,16 +1222,17 @@ func foldAppendLegsWithKeyInit(input, reducer Scmer, legs []assocFoldLeg, keys, 
 // updates in one reduce step (e.g. updating both endpoints of a graph edge
 // per item). It performs one bounded root-shape walk over the already
 // optimized callback and never invokes analysis again.
-func optimizeAssocReducerFold(input, reducer, neutral Scmer) (Scmer, *TypeDescriptor, bool) {
+func optimizeAssocReducerFold(input, reducer, neutral Scmer, env *Env, scope *optimizerMetainfo) (Scmer, *TypeDescriptor, bool) {
 	params, body, ok := optimizerLambdaParts(reducer)
 	if !ok || len(params) != 2 {
 		return NewNil(), nil, false
 	}
-	body, ok = optimizerInlineReducerLocals(body, params)
+	local := optimizerLexicalScope(body, env, scope, params)
+	body, ok = optimizerInlineReducerLocals(body, params, env, local)
 	if !ok {
 		return NewNil(), nil, false
 	}
-	legs, ok := collectAssocFoldLegs(body, params)
+	legs, ok := collectAssocFoldLegs(body, params, env, local)
 	if !ok || len(legs) == 0 {
 		return NewNil(), nil, false
 	}
@@ -1191,7 +1244,7 @@ func optimizeAssocReducerFold(input, reducer, neutral Scmer) (Scmer, *TypeDescri
 			return NewNil(), nil, false
 		}
 	}
-	if optimizerEmptyListLiteral(neutral) {
+	if optimizerEmptyListLiteral(neutral, env, scope) {
 		if kind == "count" {
 			return foldCountLegs(input, reducer, legs)
 		}
@@ -1202,7 +1255,7 @@ func optimizeAssocReducerFold(input, reducer, neutral Scmer) (Scmer, *TypeDescri
 	// strict literal requirement since there's no analogous "count identity
 	// initializer" shape in use anywhere in the codebase today.
 	if kind == "append" {
-		if keys, keyFn, ok := optimizerAppendNeutralKeyInit(neutral); ok {
+		if keys, keyFn, ok := optimizerAppendNeutralKeyInit(neutral, env, scope); ok {
 			return foldAppendLegsWithKeyInit(input, reducer, legs, keys, keyFn)
 		}
 	}
@@ -1216,7 +1269,7 @@ func optimizeGroupAssoc(v []Scmer, oc *OptimizerContext, useResult bool) (Scmer,
 	call := oc.applyDefaultOptimizationWithTypes(v, useResult, "")
 	result, td, argumentTypes := call.code, call.typeInfo, call.argumentTypes
 	if len(v) == 5 {
-		td = setOptimizedCallElement(td, callbackResultType(v[3], optimizedArgumentType(argumentTypes, 3)))
+		td = setOptimizedCallElement(td, callbackResultType(v[3], optimizedArgumentType(argumentTypes, 3), oc.Env, oc.Ome))
 	}
 	rv, ok := scmerSlice(result)
 	if !ok || len(rv) != 5 || !scmerIsSymbol(rv[0], "group_assoc") {
@@ -1226,7 +1279,7 @@ func optimizeGroupAssoc(v []Scmer, oc *OptimizerContext, useResult bool) (Scmer,
 	if !ok || len(params) != 2 {
 		return result, td
 	}
-	if optimizerEmptyListLiteral(rv[4]) {
+	if optimizerEmptyListLiteral(rv[4], oc.Env, oc.Ome) {
 		if value, appendReduction := optimizerAppendReduction(body, params); appendReduction {
 			valueFn, ok := optimizerLambdaWithBody(rv[3], value)
 			if ok {
@@ -1289,7 +1342,7 @@ func optimizerIndexedAssocProjection(expr Scmer, reducerParams []Scmer, pairBody
 // Reused pair projections must be stable references. Keeping the proof inside
 // reduce's hook lets the physical operator write the FastDict directly without
 // another analysis pass.
-func optimizeIndexedAssocFold(mapper, reducer, neutral Scmer) (Scmer, Scmer, bool) {
+func optimizeIndexedAssocFold(mapper, reducer, neutral Scmer, env *Env, scope *optimizerMetainfo) (Scmer, Scmer, bool) {
 	mapperParams, mapperBody, ok := optimizerLambdaParts(mapper)
 	if !ok || len(mapperParams) < 2 {
 		return NewNil(), NewNil(), false
@@ -1298,7 +1351,8 @@ func optimizeIndexedAssocFold(mapper, reducer, neutral Scmer) (Scmer, Scmer, boo
 	if !ok {
 		return NewNil(), NewNil(), false
 	}
-	pair, ok := listConstructorElements(mapperItems)
+	mapperScope := optimizerLexicalScope(mapperBody, env, scope, mapperParams)
+	pair, ok := listConstructorElements(mapperItems, env, mapperScope)
 	if !ok && len(mapperItems) == 2 && scmerIsSymbol(mapperItems[0], "quote") {
 		pair, ok = scmerSlice(mapperItems[1])
 	}
@@ -1314,7 +1368,7 @@ func optimizeIndexedAssocFold(mapper, reducer, neutral Scmer) (Scmer, Scmer, boo
 	if !ok || len(reducerItems) != 4 ||
 		(!scmerIsSymbol(reducerItems[0], "set_assoc") && !scmerIsSymbol(reducerItems[0], "set_assoc_mut")) ||
 		!optimizerLambdaParamReference(reducerItems[1], reducerParams, 0) ||
-		!optimizerEmptyListLiteral(neutral) {
+		!optimizerEmptyListLiteral(neutral, env, scope) {
 		return NewNil(), NewNil(), false
 	}
 	key, keyUses, ok := optimizerIndexedAssocProjection(reducerItems[2], reducerParams, mapperBody, pair)
@@ -1349,18 +1403,18 @@ func optimizeReduce(v []Scmer, oc *OptimizerContext, useResult bool) (Scmer, *Ty
 		if inner, ok := scmerSlice(rv[1]); ok && len(inner) == 3 {
 			switch {
 			case scmerIsSymbol(inner[0], "mapIndex") || scmerIsSymbol(inner[0], "mapIndex_mut"):
-				if exprMayHaveSideEffects(inner[2]) || exprMayHaveSideEffects(rv[2]) || (len(rv) == 4 && exprMayHaveSideEffects(rv[3])) {
+				if exprMayHaveSideEffects(inner[2], oc.Env, oc.Ome) || exprMayHaveSideEffects(rv[2], oc.Env, oc.Ome) || (len(rv) == 4 && exprMayHaveSideEffects(rv[3], oc.Env, oc.Ome)) {
 					return result, td
 				}
 				if len(rv) == 4 {
-					if key, value, direct := optimizeIndexedAssocFold(inner[2], rv[2], rv[3]); direct {
+					if key, value, direct := optimizeIndexedAssocFold(inner[2], rv[2], rv[3], oc.Env, oc.Ome); direct {
 						return NewSlice([]Scmer{NewSymbol("index_assoc"), inner[1], key, value}),
 							&TypeDescriptor{Kind: "assoc", Transfer: true, Length: UnknownLength}
 					}
 				}
 				return result, td
 			case scmerIsSymbol(inner[0], "map") || scmerIsSymbol(inner[0], "map_mut"):
-				if exprMayHaveSideEffects(inner[2]) || exprMayHaveSideEffects(rv[2]) || (len(rv) == 4 && exprMayHaveSideEffects(rv[3])) {
+				if exprMayHaveSideEffects(inner[2], oc.Env, oc.Ome) || exprMayHaveSideEffects(rv[2], oc.Env, oc.Ome) || (len(rv) == 4 && exprMayHaveSideEffects(rv[3], oc.Env, oc.Ome)) {
 					return result, td
 				}
 				fused := []Scmer{NewSymbol("reduce_map"), inner[1], inner[2], rv[2]}
@@ -1369,7 +1423,7 @@ func optimizeReduce(v []Scmer, oc *OptimizerContext, useResult bool) (Scmer, *Ty
 				}
 				return NewSlice(fused), td
 			case scmerIsSymbol(inner[0], "filter") || scmerIsSymbol(inner[0], "filter_mut"):
-				if exprMayHaveSideEffects(inner[2]) || exprMayHaveSideEffects(rv[2]) || (len(rv) == 4 && exprMayHaveSideEffects(rv[3])) {
+				if exprMayHaveSideEffects(inner[2], oc.Env, oc.Ome) || exprMayHaveSideEffects(rv[2], oc.Env, oc.Ome) || (len(rv) == 4 && exprMayHaveSideEffects(rv[3], oc.Env, oc.Ome)) {
 					return result, td
 				}
 				fused := []Scmer{NewSymbol("reduce_filter"), inner[1], inner[2], rv[2]}
@@ -1382,8 +1436,8 @@ func optimizeReduce(v []Scmer, oc *OptimizerContext, useResult bool) (Scmer, *Ty
 		if inner, ok := scmerSlice(rv[1]); ok && len(inner) == 4 {
 			switch {
 			case scmerIsSymbol(inner[0], "filter_map"):
-				if exprMayHaveSideEffects(inner[2]) || exprMayHaveSideEffects(inner[3]) ||
-					exprMayHaveSideEffects(rv[2]) || (len(rv) == 4 && exprMayHaveSideEffects(rv[3])) {
+				if exprMayHaveSideEffects(inner[2], oc.Env, oc.Ome) || exprMayHaveSideEffects(inner[3], oc.Env, oc.Ome) ||
+					exprMayHaveSideEffects(rv[2], oc.Env, oc.Ome) || (len(rv) == 4 && exprMayHaveSideEffects(rv[3], oc.Env, oc.Ome)) {
 					return result, td
 				}
 				fused := []Scmer{NewSymbol("reduce_map_filter"), inner[1], inner[2], inner[3], rv[2]}
@@ -1392,8 +1446,8 @@ func optimizeReduce(v []Scmer, oc *OptimizerContext, useResult bool) (Scmer, *Ty
 				}
 				return NewSlice(fused), td
 			case scmerIsSymbol(inner[0], "map_filter"):
-				if exprMayHaveSideEffects(inner[2]) || exprMayHaveSideEffects(inner[3]) ||
-					exprMayHaveSideEffects(rv[2]) || (len(rv) == 4 && exprMayHaveSideEffects(rv[3])) {
+				if exprMayHaveSideEffects(inner[2], oc.Env, oc.Ome) || exprMayHaveSideEffects(inner[3], oc.Env, oc.Ome) ||
+					exprMayHaveSideEffects(rv[2], oc.Env, oc.Ome) || (len(rv) == 4 && exprMayHaveSideEffects(rv[3], oc.Env, oc.Ome)) {
 					return result, td
 				}
 				fused := []Scmer{NewSymbol("reduce_filter_map"), inner[1], inner[2], inner[3], rv[2]}
@@ -1407,7 +1461,7 @@ func optimizeReduce(v []Scmer, oc *OptimizerContext, useResult bool) (Scmer, *Ty
 	if inner, ok := scmerSlice(rv[1]); ok && len(inner) == 3 && scmerIsSymbol(inner[0], "merge") {
 		if !mergeValidationSafeDeferredArgument(rv[2], true) ||
 			(len(rv) == 4 && !mergeValidationSafeDeferredArgument(rv[3], false)) ||
-			exprMayHaveSideEffects(rv[2]) || (len(rv) == 4 && exprMayHaveSideEffects(rv[3])) {
+			exprMayHaveSideEffects(rv[2], oc.Env, oc.Ome) || (len(rv) == 4 && exprMayHaveSideEffects(rv[3], oc.Env, oc.Ome)) {
 			return result, td
 		}
 		fused := []Scmer{NewSymbol("reduce_merge2"), inner[1], inner[2], rv[2]}
@@ -1424,7 +1478,7 @@ func optimizeReduce(v []Scmer, oc *OptimizerContext, useResult bool) (Scmer, *Ty
 		fused = append(fused, rv[2:]...)
 		return NewSlice(fused), td
 	}
-	if fused, fusedType, ok := optimizePlannerReduceFold(rv, td); ok {
+	if fused, fusedType, ok := optimizePlannerReduceFold(rv, td, oc.Env, oc.Ome); ok {
 		items, isCall := scmerSlice(fused)
 		if isCall && len(items) == 3 && scmerIsSymbol(items[0], "find_map_notnull") {
 			if count, isRange := optimizedUnmappedRange(items[1]); isRange {
@@ -1452,7 +1506,7 @@ func optimizeMap(v []Scmer, oc *OptimizerContext, useResult bool) (Scmer, *TypeD
 	result, td, argumentTypes := call.code, call.typeInfo, call.argumentTypes
 	elementType := tiZero
 	if len(v) >= 3 {
-		elementType = callbackResultType(v[2], optimizedArgumentType(argumentTypes, 2))
+		elementType = callbackResultType(v[2], optimizedArgumentType(argumentTypes, 2), oc.Env, oc.Ome)
 	}
 	// Check if the optimized result is still a call to map/map_mut
 	if result.IsSlice() {
@@ -1480,7 +1534,7 @@ func optimizeMap(v []Scmer, oc *OptimizerContext, useResult bool) (Scmer, *TypeD
 					}
 					switch isym {
 					case "filter", "filter_mut":
-						if exprMayHaveSideEffects(inner[2]) || exprMayHaveSideEffects(rv[2]) {
+						if exprMayHaveSideEffects(inner[2], oc.Env, oc.Ome) || exprMayHaveSideEffects(rv[2], oc.Env, oc.Ome) {
 							return result, td
 						}
 						// Default optimization already owns this call's descriptor.
@@ -1488,19 +1542,19 @@ func optimizeMap(v []Scmer, oc *OptimizerContext, useResult bool) (Scmer, *TypeD
 						// facts locally without copying or modifying a declaration.
 						return NewSlice([]Scmer{NewSymbol("map_filter"), inner[1], inner[2], rv[2]}), setOptimizedCallElement(setOptimizedCallLength(td, UnknownLength), elementType)
 					case "map", "map_mut":
-						if exprMayHaveSideEffects(inner[2]) || exprMayHaveSideEffects(rv[2]) {
+						if exprMayHaveSideEffects(inner[2], oc.Env, oc.Ome) || exprMayHaveSideEffects(rv[2], oc.Env, oc.Ome) {
 							return result, td
 						}
-						innerType := callbackResultType(inner[2], optimizedArgumentType(argumentTypes, 1))
-						fusedType := callbackResultType(rv[2], innerType)
-						return NewSlice([]Scmer{NewSymbol("map_map"), inner[1], inner[2], rv[2]}), setOptimizedCallElement(setOptimizedCallLength(td, exactOptimizedListArgumentLength(inner[1], optimizedArgumentType(argumentTypes, 1))), fusedType)
+						innerType := callbackResultType(inner[2], optimizedArgumentType(argumentTypes, 1), oc.Env, oc.Ome)
+						fusedType := callbackResultType(rv[2], innerType, oc.Env, oc.Ome)
+						return NewSlice([]Scmer{NewSymbol("map_map"), inner[1], inner[2], rv[2]}), setOptimizedCallElement(setOptimizedCallLength(td, exactOptimizedListArgumentLength(inner[1], optimizedArgumentType(argumentTypes, 1), oc.Env, oc.Ome)), fusedType)
 					}
 				}
 			}
 		}
 	}
 	if rv, ok := scmerSlice(result); ok && len(rv) == 3 {
-		return result, setOptimizedCallElement(setOptimizedCallLength(td, exactOptimizedListArgumentLength(rv[1], optimizedArgumentType(argumentTypes, 1))), elementType)
+		return result, setOptimizedCallElement(setOptimizedCallLength(td, exactOptimizedListArgumentLength(rv[1], optimizedArgumentType(argumentTypes, 1), oc.Env, oc.Ome)), elementType)
 	}
 	return result, td
 }
@@ -1520,12 +1574,12 @@ func optimizeFilter(v []Scmer, oc *OptimizerContext, useResult bool) (Scmer, *Ty
 	}
 	switch {
 	case len(inner) == 2 && optimizerProcSequence(inner[0], oc.Env) == procSequenceAndTerms:
-		if exprMayHaveSideEffects(rv[2]) {
+		if exprMayHaveSideEffects(rv[2], oc.Env, oc.Ome) {
 			return result, td
 		}
 		return NewSlice([]Scmer{NewSymbol("filter_and_terms"), inner[1], rv[2]}), descriptorWithLength(FreshAlloc, UnknownLength)
 	case len(inner) == 3 && (scmerIsSymbol(inner[0], "map") || scmerIsSymbol(inner[0], "map_mut")):
-		if exprMayHaveSideEffects(inner[2]) || exprMayHaveSideEffects(rv[2]) {
+		if exprMayHaveSideEffects(inner[2], oc.Env, oc.Ome) || exprMayHaveSideEffects(rv[2], oc.Env, oc.Ome) {
 			return result, td
 		}
 		if optimizerNonNilPredicate(rv[2]) {
@@ -1533,7 +1587,7 @@ func optimizeFilter(v []Scmer, oc *OptimizerContext, useResult bool) (Scmer, *Ty
 		}
 		return NewSlice([]Scmer{NewSymbol("filter_map"), inner[1], inner[2], rv[2]}), descriptorWithLength(FreshAlloc, UnknownLength)
 	case len(inner) == 3 && (scmerIsSymbol(inner[0], "filter") || scmerIsSymbol(inner[0], "filter_mut")):
-		if exprMayHaveSideEffects(inner[2]) || exprMayHaveSideEffects(rv[2]) {
+		if exprMayHaveSideEffects(inner[2], oc.Env, oc.Ome) || exprMayHaveSideEffects(rv[2], oc.Env, oc.Ome) {
 			return result, td
 		}
 		return NewSlice([]Scmer{NewSymbol("filter_filter"), inner[1], inner[2], rv[2]}), descriptorWithLength(FreshAlloc, UnknownLength)
@@ -3295,15 +3349,16 @@ func init_list() {
 				_ = d90
 				var d91 JITValueDesc
 				_ = d91
-				var stackArray116 int32
-				var d117 JITValueDesc
-				_ = d117
+				var d116 JITValueDesc
+				_ = d116
 				var d118 JITValueDesc
 				_ = d118
+				var d119 JITValueDesc
+				_ = d119
 				var d120 JITValueDesc
 				_ = d120
-				var d121 JITValueDesc
-				_ = d121
+				var d122 JITValueDesc
+				_ = d122
 				var d123 JITValueDesc
 				_ = d123
 				var d124 JITValueDesc
@@ -3312,12 +3367,10 @@ func init_list() {
 				_ = d125
 				var d126 JITValueDesc
 				_ = d126
-				var d127 JITValueDesc
-				_ = d127
+				var d128 JITValueDesc
+				_ = d128
 				var d129 JITValueDesc
 				_ = d129
-				var d130 JITValueDesc
-				_ = d130
 				/* DO NEVER MANUALLY EDIT THIS SECTION. RUN make jitgen TO UPDATE */
 				phiBase0 := ctx.AllocStack(int32(32))
 				branchSerial := ctx.branchSerial
@@ -3989,46 +4042,34 @@ func init_list() {
 					d1 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase0) + int32(0)}
 					d2 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase0) + int32(16)}
 					ctx.ReclaimUntrackedRegs()
-					stackArray116 = ctx.AllocStack(int32(0))
-					_ = stackArray116
-					d117 = JITValueDesc{Loc: LocVirtualSlice, Type: tagSlice, KnownSliceLen: int32(0), KnownSliceCap: int32(0), SliceSizeKnown: true}
-					_ = d117
-					r7 := ctx.AllocReg()
-					r8 := ctx.AllocRegExcept(r7)
-					r9 := ctx.AllocRegExcept(r7, r8)
-					d118 = JITValueDesc{Loc: LocRegTriple, Type: JITTypeUnknown, Reg: r7, Reg2: r8, Reg3: r9}
-					ctx.BindReg(r7, &d118)
-					ctx.BindReg(r8, &d118)
-					ctx.BindReg(r9, &d118)
-					ctx.BindReg(r7, &d118)
-					ctx.BindReg(r8, &d118)
-					ctx.BindReg(r9, &d118)
-					ctx.EmitLeaRegMem(d118.Reg, ctx.StackReg, int32(stackArray116))
-					ctx.EmitMovRegImm64(d118.Reg2, uint64(0))
-					ctx.EmitMovRegImm64(d118.Reg3, uint64(0))
-					callResults119 := JITEmitGoCallResults(ctx, jitGoABI_5ab5b68a30746790, []JITValueDesc{d118})
-					d120 = callResults119[0]
-					ctx.SyncDesc(&d120)
-					if d120.Loc == LocRegPair || d120.Loc == LocStackPair || d120.Loc == LocInputPair {
-						ctx.EmitMovPairToResult(&d120, &result)
-						result.Type = d120.Type
+					d116 = ctx.EmitGoCallScalar(jitGoABI_a92b8c1fae012598, nil, 1)
+					d116.RelocatablePointer = true
+					ctx.BindReg(d116.Reg, &d116)
+					sliceResults117 := JITEmitGoCallResults(ctx, jitGoABI_5d50602943add703, []JITValueDesc{d116})
+					d118 = sliceResults117[0]
+					_ = d118
+					d119 = ctx.EmitNewSliceFromGoSlice(&d118)
+					ctx.SyncDesc(&d119)
+					if d119.Loc == LocRegPair || d119.Loc == LocStackPair || d119.Loc == LocInputPair {
+						ctx.EmitMovPairToResult(&d119, &result)
+						result.Type = d119.Type
 					} else {
-						switch d120.Type {
+						switch d119.Type {
 						case tagBool:
-							ctx.EmitMakeBool(result, d120)
+							ctx.EmitMakeBool(result, d119)
 							result.Type = tagBool
 						case tagInt:
-							ctx.EmitMakeInt(result, d120)
+							ctx.EmitMakeInt(result, d119)
 							result.Type = tagInt
 						case tagFloat:
-							ctx.EmitMakeFloat(result, d120)
+							ctx.EmitMakeFloat(result, d119)
 							result.Type = tagFloat
 						case tagNil:
 							ctx.EmitMakeNil(result)
 							result.Type = tagNil
 						default:
-							ctx.EmitMovPairToResult(&d120, &result)
-							result.Type = d120.Type
+							ctx.EmitMovPairToResult(&d119, &result)
+							result.Type = d119.Type
 						}
 					}
 					mergeReturnType(result.Type)
@@ -4053,49 +4094,49 @@ func init_list() {
 					ctx.SyncDesc(&d2)
 					ctx.SyncDesc(&d1)
 					if d2.Loc == LocImm && d1.Loc == LocImm {
-						d121 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d2.Imm.Int() - d1.Imm.Int())}
+						d120 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d2.Imm.Int() - d1.Imm.Int())}
 					} else if d1.Loc == LocImm && d1.Imm.Int() == 0 {
 						ctx.EnsureDesc(&d2)
-						r10 := ctx.AllocRegExcept(d2.Reg)
-						ctx.EmitMovRegReg(r10, d2.Reg)
-						d121 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: r10}
-						ctx.BindReg(r10, &d121)
+						r7 := ctx.AllocRegExcept(d2.Reg)
+						ctx.EmitMovRegReg(r7, d2.Reg)
+						d120 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: r7}
+						ctx.BindReg(r7, &d120)
 					} else if d2.Loc == LocImm {
 						ctx.EnsureDesc(&d1)
 						scratch := ctx.AllocRegExcept(d1.Reg)
 						ctx.EmitMovRegImm64(scratch, uint64(d2.Imm.Int()))
 						ctx.EmitIntBinary(JITIntSub, 64, scratch, &d1)
-						d121 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: scratch}
-						ctx.BindReg(scratch, &d121)
+						d120 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: scratch}
+						ctx.BindReg(scratch, &d120)
 					} else if d1.Loc == LocImm {
 						ctx.EnsureDesc(&d2)
 						scratch := ctx.AllocRegExcept(d2.Reg)
 						ctx.EmitMovRegReg(scratch, d2.Reg)
 						ctx.EmitIntBinaryImm(JITIntSub, 64, scratch, d1.Imm.Int())
-						d121 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: scratch}
-						ctx.BindReg(scratch, &d121)
+						d120 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: scratch}
+						ctx.BindReg(scratch, &d120)
 					} else {
 						ctx.EnsureDesc(&d2)
 						ctx.SyncDesc(&d1)
-						r11 := ctx.AllocRegExceptOperand(&d1, d2.Reg)
-						ctx.EmitMovRegReg(r11, d2.Reg)
-						ctx.EmitIntBinary(JITIntSub, 64, r11, &d1)
-						d121 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: r11}
-						ctx.BindReg(r11, &d121)
+						r8 := ctx.AllocRegExceptOperand(&d1, d2.Reg)
+						ctx.EmitMovRegReg(r8, d2.Reg)
+						ctx.EmitIntBinary(JITIntSub, 64, r8, &d1)
+						d120 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: r8}
+						ctx.BindReg(r8, &d120)
 					}
-					if d121.Loc == LocReg && d2.Loc == LocReg && d121.Reg == d2.Reg {
+					if d120.Loc == LocReg && d2.Loc == LocReg && d120.Reg == d2.Reg {
 						ctx.TransferReg(d2.Reg)
 						d2.Loc = LocNone
 					}
-					ctx.EnsureDesc(&d121)
-					ctx.EnsureDesc(&d121)
+					ctx.EnsureDesc(&d120)
+					ctx.EnsureDesc(&d120)
 					ctx.ReclaimUntrackedRegs()
-					ctx.EnsureDesc(&d121)
-					ctx.EnsureDesc(&d121)
-					callResults122 := JITEmitGoCallResults(ctx, jitGoABI_a7de20a8fb7c436d, []JITValueDesc{d121, d121})
-					d123 = callResults122[0]
-					d123.Type = tagSlice
-					ctx.FreeDesc(&d121)
+					ctx.EnsureDesc(&d120)
+					ctx.EnsureDesc(&d120)
+					callResults121 := JITEmitGoCallResults(ctx, jitGoABI_a7de20a8fb7c436d, []JITValueDesc{d120, d120})
+					d122 = callResults121[0]
+					d122.Type = tagSlice
+					ctx.FreeDesc(&d120)
 					ctx.EnsureDesc(&d1)
 					ctx.EnsureDesc(&d2)
 					ctx.EnsureDesc(&d4)
@@ -4103,88 +4144,88 @@ func init_list() {
 					ctx.EnsureDesc(&d2)
 					ctx.EnsureDescsTogether(&d2, &d1)
 					if d2.Loc == LocImm && d1.Loc == LocImm {
-						d125 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d2.Imm.Int() - d1.Imm.Int())}
+						d124 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d2.Imm.Int() - d1.Imm.Int())}
 					} else {
 						ctx.ProtectDescRegisters(&d2)
 						ctx.ProtectDescRegisters(&d1)
-						r12 := ctx.AllocReg()
+						r9 := ctx.AllocReg()
 						if d2.Loc == LocImm {
-							ctx.EmitMovRegImm64(r12, uint64(d2.Imm.Int()))
+							ctx.EmitMovRegImm64(r9, uint64(d2.Imm.Int()))
 						} else {
-							ctx.EmitMovRegReg(r12, d2.Reg)
+							ctx.EmitMovRegReg(r9, d2.Reg)
 						}
 						if d1.Loc == LocImm {
 							ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d1.Imm.Int()))
-							ctx.EmitSubInt64(r12, ctx.ScratchReg)
+							ctx.EmitSubInt64(r9, ctx.ScratchReg)
 						} else {
-							ctx.EmitSubInt64(r12, d1.Reg)
+							ctx.EmitSubInt64(r9, d1.Reg)
 						}
 						ctx.UnprotectDescRegisters(&d1)
 						ctx.UnprotectDescRegisters(&d2)
-						d125 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: r12}
-						ctx.BindReg(r12, &d125)
+						d124 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: r9}
+						ctx.BindReg(r9, &d124)
 					}
-					r13 := ctx.EmitSliceDataAfterLow(&d4, &d1, 16)
-					d126 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: r13}
-					ctx.BindReg(r13, &d126)
-					ctx.BindReg(r13, &d126)
-					var r14 Reg
-					var r15 Reg
-					ctx.SyncDesc(&d126)
-					ctx.EnsureDesc(&d126)
-					if d126.Loc == LocImm {
-						r14 = ctx.AllocReg()
-						ctx.EmitMovRegImm64(r14, uint64(d126.Imm.Int()))
-					} else {
-						r14 = d126.Reg
-					}
-					ctx.ProtectReg(r14)
+					r10 := ctx.EmitSliceDataAfterLow(&d4, &d1, 16)
+					d125 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: r10}
+					ctx.BindReg(r10, &d125)
+					ctx.BindReg(r10, &d125)
+					var r11 Reg
+					var r12 Reg
 					ctx.SyncDesc(&d125)
 					ctx.EnsureDesc(&d125)
 					if d125.Loc == LocImm {
-						r15 = ctx.AllocReg()
-						ctx.EmitMovRegImm64(r15, uint64(d125.Imm.Int()))
+						r11 = ctx.AllocReg()
+						ctx.EmitMovRegImm64(r11, uint64(d125.Imm.Int()))
 					} else {
-						r15 = d125.Reg
+						r11 = d125.Reg
 					}
-					ctx.ProtectReg(r15)
-					r16 := ctx.EmitSliceCapAfterLow(&d4, &d1, r14, r15)
-					ctx.UnprotectReg(r15)
-					ctx.UnprotectReg(r14)
-					d127 = JITValueDesc{Loc: LocRegTriple, Reg: r14, Reg2: r15, Reg3: r16}
-					ctx.BindReg(r14, &d127)
-					ctx.BindReg(r15, &d127)
-					ctx.BindReg(r16, &d127)
-					ctx.BindReg(r14, &d127)
-					ctx.BindReg(r15, &d127)
-					ctx.BindReg(r16, &d127)
-					ctx.EnsureDesc(&d123)
-					ctx.EnsureDesc(&d127)
-					callResults128 := JITEmitGoCallResults(ctx, jitGoABI_99df67f97d47d8c2, []JITValueDesc{d123, d127})
-					d129 = callResults128[0]
-					d129.Type = tagInt
-					d130 = ctx.EmitNewSliceFromGoSlice(&d123)
-					ctx.SyncDesc(&d130)
-					if d130.Loc == LocRegPair || d130.Loc == LocStackPair || d130.Loc == LocInputPair {
-						ctx.EmitMovPairToResult(&d130, &result)
-						result.Type = d130.Type
+					ctx.ProtectReg(r11)
+					ctx.SyncDesc(&d124)
+					ctx.EnsureDesc(&d124)
+					if d124.Loc == LocImm {
+						r12 = ctx.AllocReg()
+						ctx.EmitMovRegImm64(r12, uint64(d124.Imm.Int()))
 					} else {
-						switch d130.Type {
+						r12 = d124.Reg
+					}
+					ctx.ProtectReg(r12)
+					r13 := ctx.EmitSliceCapAfterLow(&d4, &d1, r11, r12)
+					ctx.UnprotectReg(r12)
+					ctx.UnprotectReg(r11)
+					d126 = JITValueDesc{Loc: LocRegTriple, Reg: r11, Reg2: r12, Reg3: r13}
+					ctx.BindReg(r11, &d126)
+					ctx.BindReg(r12, &d126)
+					ctx.BindReg(r13, &d126)
+					ctx.BindReg(r11, &d126)
+					ctx.BindReg(r12, &d126)
+					ctx.BindReg(r13, &d126)
+					ctx.EnsureDesc(&d122)
+					ctx.EnsureDesc(&d126)
+					callResults127 := JITEmitGoCallResults(ctx, jitGoABI_99df67f97d47d8c2, []JITValueDesc{d122, d126})
+					d128 = callResults127[0]
+					d128.Type = tagInt
+					d129 = ctx.EmitNewSliceFromGoSlice(&d122)
+					ctx.SyncDesc(&d129)
+					if d129.Loc == LocRegPair || d129.Loc == LocStackPair || d129.Loc == LocInputPair {
+						ctx.EmitMovPairToResult(&d129, &result)
+						result.Type = d129.Type
+					} else {
+						switch d129.Type {
 						case tagBool:
-							ctx.EmitMakeBool(result, d130)
+							ctx.EmitMakeBool(result, d129)
 							result.Type = tagBool
 						case tagInt:
-							ctx.EmitMakeInt(result, d130)
+							ctx.EmitMakeInt(result, d129)
 							result.Type = tagInt
 						case tagFloat:
-							ctx.EmitMakeFloat(result, d130)
+							ctx.EmitMakeFloat(result, d129)
 							result.Type = tagFloat
 						case tagNil:
 							ctx.EmitMakeNil(result)
 							result.Type = tagNil
 						default:
-							ctx.EmitMovPairToResult(&d130, &result)
-							result.Type = d130.Type
+							ctx.EmitMovPairToResult(&d129, &result)
+							result.Type = d129.Type
 						}
 					}
 					mergeReturnType(result.Type)
@@ -4653,40 +4694,42 @@ func init_list() {
 					ctx.Coverage.NativeCalls++
 					return jitEmitGeneratedCallBoundary(ctx, declaration, sourceArgs, args, result)
 				}
-				var virtualArgs6 []JITValueDesc
+				var virtualArgs7 []JITValueDesc
 				/* DO NEVER MANUALLY EDIT THIS SECTION. RUN make jitgen TO UPDATE */
 				for i := range args {
 					ctx.StabilizeDescForControlFlow(&args[i])
 				}
-				stackArray0 := ctx.AllocStack(int32(0))
-				_ = stackArray0
-				d1 := JITValueDesc{Loc: LocVirtualSlice, Type: tagSlice, KnownSliceLen: int32(0), KnownSliceCap: int32(0), SliceSizeKnown: true}
-				_ = d1
-				d2 := args[0]
-				d2.ID = 0
-				var d3 JITValueDesc
-				if d2.Type == tagSlice {
-					d3 = jitKnownSliceHeader(ctx, &d2)
+				d0 := ctx.EmitGoCallScalar(jitGoABI_a92b8c1fae012598, nil, 1)
+				d0.RelocatablePointer = true
+				ctx.BindReg(d0.Reg, &d0)
+				sliceResults1 := JITEmitGoCallResults(ctx, jitGoABI_5d50602943add703, []JITValueDesc{d0})
+				d2 := sliceResults1[0]
+				_ = d2
+				d3 := args[0]
+				d3.ID = 0
+				var d4 JITValueDesc
+				if d3.Type == tagSlice {
+					d4 = jitKnownSliceHeader(ctx, &d3)
 				} else {
-					d3 = ctx.EmitGoCallScalar(GoFuncAddr(jitAsSlice), []JITValueDesc{d2}, 3)
+					d4 = ctx.EmitGoCallScalar(GoFuncAddr(jitAsSlice), []JITValueDesc{d3}, 3)
 				}
-				if d3.Loc == LocRegTriple {
-					ctx.BindReg(d3.Reg, &d3)
-					ctx.BindReg(d3.Reg2, &d3)
-					ctx.BindReg(d3.Reg3, &d3)
+				if d4.Loc == LocRegTriple {
+					ctx.BindReg(d4.Reg, &d4)
+					ctx.BindReg(d4.Reg2, &d4)
+					ctx.BindReg(d4.Reg3, &d4)
 				}
-				ctx.FreeDesc(&d2)
-				callResults4 := JITEmitGoCallResults(ctx, jitGoABI_f99f3392c678151c, []JITValueDesc{d3})
-				d5 := callResults4[0]
-				virtualArgs6 = args[1:]
-				_ = virtualArgs6
-				d7 := jitMaterializeVirtualGoSlice(ctx, virtualArgs6)
-				callResults8 := JITEmitGoCallResults(ctx, jitGoABI_f2c643d935ea4448, []JITValueDesc{d5, d7})
-				d9 := callResults8[0]
-				d10 := ctx.EmitNewSliceFromGoSlice(&d9)
-				if d10.Loc == LocImm {
+				ctx.FreeDesc(&d3)
+				callResults5 := JITEmitGoCallResults(ctx, jitGoABI_f2c643d935ea4448, []JITValueDesc{d2, d4})
+				d6 := callResults5[0]
+				virtualArgs7 = args[1:]
+				_ = virtualArgs7
+				d8 := jitMaterializeVirtualGoSlice(ctx, virtualArgs7)
+				callResults9 := JITEmitGoCallResults(ctx, jitGoABI_f2c643d935ea4448, []JITValueDesc{d6, d8})
+				d10 := callResults9[0]
+				d11 := ctx.EmitNewSliceFromGoSlice(&d10)
+				if d11.Loc == LocImm {
 					if result.Loc == LocAny {
-						return d10
+						return d11
 					}
 				}
 				if result.Loc == LocAny {
@@ -4694,20 +4737,20 @@ func init_list() {
 					ctx.BindReg(result.Reg, &result)
 					ctx.BindReg(result.Reg2, &result)
 				}
-				ctx.SyncDesc(&d10)
-				if d10.Loc == LocRegPair || d10.Loc == LocStackPair || d10.Loc == LocInputPair {
-					ctx.EmitMovPairToResult(&d10, &result)
-					result.Type = d10.Type
+				ctx.SyncDesc(&d11)
+				if d11.Loc == LocRegPair || d11.Loc == LocStackPair || d11.Loc == LocInputPair {
+					ctx.EmitMovPairToResult(&d11, &result)
+					result.Type = d11.Type
 				} else {
-					switch d10.Type {
+					switch d11.Type {
 					case tagBool:
-						ctx.EmitMakeBool(result, d10)
+						ctx.EmitMakeBool(result, d11)
 						result.Type = tagBool
 					case tagInt:
-						ctx.EmitMakeInt(result, d10)
+						ctx.EmitMakeInt(result, d11)
 						result.Type = tagInt
 					case tagFloat:
-						ctx.EmitMakeFloat(result, d10)
+						ctx.EmitMakeFloat(result, d11)
 						result.Type = tagFloat
 					case tagNil:
 						ctx.EmitMakeNil(result)
@@ -4756,67 +4799,68 @@ func init_list() {
 					ctx.Coverage.NativeCalls++
 					return jitEmitGeneratedCallBoundary(ctx, declaration, sourceArgs, args, result)
 				}
-				var stackArray4 int32
-				var d5 JITValueDesc
-				_ = d5
+				var d4 JITValueDesc
+				_ = d4
 				var d6 JITValueDesc
 				_ = d6
 				var d7 JITValueDesc
 				_ = d7
-				var d9 JITValueDesc
-				_ = d9
+				var d8 JITValueDesc
+				_ = d8
 				var d10 JITValueDesc
 				_ = d10
-				var virtualArgs11 []JITValueDesc
-				var d12 JITValueDesc
-				_ = d12
+				var d11 JITValueDesc
+				_ = d11
+				var virtualArgs12 []JITValueDesc
 				var d13 JITValueDesc
 				_ = d13
 				var d14 JITValueDesc
 				_ = d14
 				var d15 JITValueDesc
 				_ = d15
-				var d29 JITValueDesc
-				_ = d29
-				var dynamicArgOff30 int32
-				var dynamicArgOff31 int32
-				var d32 JITValueDesc
-				_ = d32
-				var d33 JITValueDesc
-				_ = d33
+				var d16 JITValueDesc
+				_ = d16
+				var d31 JITValueDesc
+				_ = d31
+				var dynamicArgOff32 int32
+				var dynamicArgOff33 int32
 				var d34 JITValueDesc
 				_ = d34
 				var d35 JITValueDesc
 				_ = d35
 				var d36 JITValueDesc
 				_ = d36
-				var d56 JITValueDesc
-				_ = d56
-				var d57 JITValueDesc
-				_ = d57
-				var d58 JITValueDesc
-				_ = d58
+				var d37 JITValueDesc
+				_ = d37
+				var d38 JITValueDesc
+				_ = d38
 				var d59 JITValueDesc
 				_ = d59
 				var d60 JITValueDesc
 				_ = d60
 				var d61 JITValueDesc
 				_ = d61
-				var d87 JITValueDesc
-				_ = d87
-				var d88 JITValueDesc
-				_ = d88
-				var stackArray116 int32
-				var d117 JITValueDesc
-				_ = d117
-				var d118 JITValueDesc
-				_ = d118
-				var d120 JITValueDesc
-				_ = d120
-				var d121 JITValueDesc
-				_ = d121
+				var d62 JITValueDesc
+				_ = d62
+				var d63 JITValueDesc
+				_ = d63
+				var d64 JITValueDesc
+				_ = d64
+				var d91 JITValueDesc
+				_ = d91
+				var d92 JITValueDesc
+				_ = d92
+				var stackArray121 int32
 				var d122 JITValueDesc
 				_ = d122
+				var d123 JITValueDesc
+				_ = d123
+				var d125 JITValueDesc
+				_ = d125
+				var d126 JITValueDesc
+				_ = d126
+				var d127 JITValueDesc
+				_ = d127
 				/* DO NEVER MANUALLY EDIT THIS SECTION. RUN make jitgen TO UPDATE */
 				phiBase0 := ctx.AllocStack(int32(56))
 				branchSerial := ctx.branchSerial
@@ -4896,35 +4940,37 @@ func init_list() {
 					d2 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase0) + int32(24)}
 					d3 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase0) + int32(40)}
 					ctx.ReclaimUntrackedRegs()
-					stackArray4 = ctx.AllocStack(int32(0))
-					_ = stackArray4
-					d5 = JITValueDesc{Loc: LocVirtualSlice, Type: tagSlice, KnownSliceLen: int32(0), KnownSliceCap: int32(0), SliceSizeKnown: true}
-					_ = d5
-					d6 = args[0]
-					d6.ID = 0
-					if d6.Type == tagSlice {
-						d7 = jitKnownSliceHeader(ctx, &d6)
+					d4 = ctx.EmitGoCallScalar(jitGoABI_a92b8c1fae012598, nil, 1)
+					d4.RelocatablePointer = true
+					ctx.BindReg(d4.Reg, &d4)
+					sliceResults5 := JITEmitGoCallResults(ctx, jitGoABI_5d50602943add703, []JITValueDesc{d4})
+					d6 = sliceResults5[0]
+					_ = d6
+					d7 = args[0]
+					d7.ID = 0
+					if d7.Type == tagSlice {
+						d8 = jitKnownSliceHeader(ctx, &d7)
 					} else {
-						d7 = ctx.EmitGoCallScalar(GoFuncAddr(jitAsSlice), []JITValueDesc{d6}, 3)
+						d8 = ctx.EmitGoCallScalar(GoFuncAddr(jitAsSlice), []JITValueDesc{d7}, 3)
 					}
-					if d7.Loc == LocRegTriple {
-						ctx.BindReg(d7.Reg, &d7)
-						ctx.BindReg(d7.Reg2, &d7)
-						ctx.BindReg(d7.Reg3, &d7)
+					if d8.Loc == LocRegTriple {
+						ctx.BindReg(d8.Reg, &d8)
+						ctx.BindReg(d8.Reg2, &d8)
+						ctx.BindReg(d8.Reg3, &d8)
 					}
-					ctx.FreeDesc(&d6)
-					callResults8 := JITEmitGoCallResults(ctx, jitGoABI_f99f3392c678151c, []JITValueDesc{d7})
-					d9 = callResults8[0]
-					d10 = JITValueDesc{Loc: LocStackTriple, Type: tagSlice, StackOff: int32(bbs[1].PhiBase) + int32(0)}
-					ctx.EmitCopyDescWords(&d10, &d9, 3)
-					ctx.FreeDesc(&d9)
-					d9 = d10
-					ctx.StabilizeDescForControlFlow(&d9)
-					virtualArgs11 = args[1:]
-					_ = virtualArgs11
-					d12 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(len(virtualArgs11)))}
-					_ = d12
-					ctx.StabilizeDescForControlFlow(&d12)
+					ctx.FreeDesc(&d7)
+					callResults9 := JITEmitGoCallResults(ctx, jitGoABI_f2c643d935ea4448, []JITValueDesc{d6, d8})
+					d10 = callResults9[0]
+					d11 = JITValueDesc{Loc: LocStackTriple, Type: tagSlice, StackOff: int32(bbs[1].PhiBase) + int32(0)}
+					ctx.EmitCopyDescWords(&d11, &d10, 3)
+					ctx.FreeDesc(&d10)
+					d10 = d11
+					ctx.StabilizeDescForControlFlow(&d10)
+					virtualArgs12 = args[1:]
+					_ = virtualArgs12
+					d13 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(len(virtualArgs12)))}
+					_ = d13
+					ctx.StabilizeDescForControlFlow(&d13)
 					ctx.EmitStoreToStack(JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(-1)}, int32(bbs[1].PhiBase)+int32(24))
 					return bbs[1].Render()
 					return result
@@ -4943,97 +4989,99 @@ func init_list() {
 					d2 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase0) + int32(24)}
 					d3 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase0) + int32(40)}
 					ctx.ReclaimUntrackedRegs()
-					ctx.StabilizeDescForControlFlow(&d9)
+					ctx.StabilizeDescForControlFlow(&d10)
 					ctx.StabilizeDescForControlFlow(&d1)
 					ctx.EnsureDesc(&d2)
 					ctx.EnsureDesc(&d2)
 					if d2.Loc == LocImm {
-						d13 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d2.Imm.Int() + 1)}
+						d14 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d2.Imm.Int() + 1)}
 					} else {
 						scratch := ctx.AllocRegExcept(d2.Reg)
 						ctx.EmitMovRegReg(scratch, d2.Reg)
 						ctx.EmitIntBinaryImm(JITIntAdd, 64, scratch, 1)
-						d13 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: scratch}
-						ctx.BindReg(scratch, &d13)
+						d14 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: scratch}
+						ctx.BindReg(scratch, &d14)
 					}
-					if d13.Loc == LocReg && d2.Loc == LocReg && d13.Reg == d2.Reg {
+					if d14.Loc == LocReg && d2.Loc == LocReg && d14.Reg == d2.Reg {
 						ctx.TransferReg(d2.Reg)
 						d2.Loc = LocNone
 					}
-					ctx.StabilizeDescForControlFlow(&d13)
+					ctx.StabilizeDescForControlFlow(&d14)
 					ctx.FreeDesc(&d2)
+					ctx.EnsureDesc(&d14)
 					ctx.EnsureDesc(&d13)
-					ctx.EnsureDesc(&d12)
-					ctx.EnsureDescsTogether(&d13, &d12)
-					if d13.Loc == LocImm && d12.Loc == LocImm {
-						d14 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d13.Imm.Int() < d12.Imm.Int())}
-					} else if d12.Loc == LocImm {
-						r0 := ctx.AllocRegExcept(d13.Reg)
-						if d12.Imm.Int() >= -2147483648 && d12.Imm.Int() <= 2147483647 {
-							ctx.EmitCmpRegImm32(d13.Reg, int32(d12.Imm.Int()))
-						} else {
-							ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d12.Imm.Int()))
-							ctx.EmitCmpInt64(d13.Reg, ctx.ScratchReg)
-						}
-						d14 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r0, Condition: CondSignedLess}
-						ctx.BindReg(r0, &d14)
+					ctx.EnsureDescsTogether(&d14, &d13)
+					if d14.Loc == LocImm && d13.Loc == LocImm {
+						d15 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d14.Imm.Int() < d13.Imm.Int())}
 					} else if d13.Loc == LocImm {
+						r0 := ctx.AllocRegExcept(d14.Reg)
+						if d13.Imm.Int() >= -2147483648 && d13.Imm.Int() <= 2147483647 {
+							ctx.EmitCmpRegImm32(d14.Reg, int32(d13.Imm.Int()))
+						} else {
+							ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d13.Imm.Int()))
+							ctx.EmitCmpInt64(d14.Reg, ctx.ScratchReg)
+						}
+						d15 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r0, Condition: CondSignedLess}
+						ctx.BindReg(r0, &d15)
+					} else if d14.Loc == LocImm {
 						r1 := ctx.AllocReg()
-						ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d13.Imm.Int()))
-						ctx.EmitCmpInt64(ctx.ScratchReg, d12.Reg)
-						d14 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r1, Condition: CondSignedLess}
-						ctx.BindReg(r1, &d14)
+						ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d14.Imm.Int()))
+						ctx.EmitCmpInt64(ctx.ScratchReg, d13.Reg)
+						d15 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r1, Condition: CondSignedLess}
+						ctx.BindReg(r1, &d15)
 					} else {
-						r2 := ctx.AllocRegExcept(d13.Reg)
-						ctx.EmitCmpInt64(d13.Reg, d12.Reg)
-						d14 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r2, Condition: CondSignedLess}
-						ctx.BindReg(r2, &d14)
+						r2 := ctx.AllocRegExcept(d14.Reg)
+						ctx.EmitCmpInt64(d14.Reg, d13.Reg)
+						d15 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r2, Condition: CondSignedLess}
+						ctx.BindReg(r2, &d15)
 					}
-					d15 = d14
-					ctx.SyncDesc(&d15)
-					if d15.Loc != LocImm && d15.Loc != LocFlags {
+					d16 = d15
+					ctx.SyncDesc(&d16)
+					if d16.Loc != LocImm && d16.Loc != LocFlags {
 						panic("jit: fused If condition is neither LocImm nor LocFlags")
 					}
-					if d15.Loc == LocImm {
-						if d15.Imm.Bool() {
+					if d16.Loc == LocImm {
+						if d16.Imm.Bool() {
 							return bbs[2].Render()
 						}
 						return bbs[3].Render()
 					}
-					ctx.EmitJump(d15.Condition, lbl3)
+					ctx.EmitJump(d16.Condition, lbl3)
 					if bbs[3].Rendered {
 						ctx.EmitJmp(lbl4)
 					}
-					ctx.FreeDesc(&d14)
+					ctx.FreeDesc(&d15)
 					ctx.FlushRegisterMoves()
 					if !bbs[3].Rendered {
-						snap16 := d1
-						snap17 := d2
-						snap18 := d3
-						snap19 := d5
-						snap20 := d6
-						snap21 := d7
-						snap22 := d9
-						snap23 := d10
-						snap24 := d12
-						snap25 := d13
-						snap26 := d14
-						snap27 := d15
-						alloc28 := ctx.SnapshotAllocState()
+						snap17 := d1
+						snap18 := d2
+						snap19 := d3
+						snap20 := d4
+						snap21 := d6
+						snap22 := d7
+						snap23 := d8
+						snap24 := d10
+						snap25 := d11
+						snap26 := d13
+						snap27 := d14
+						snap28 := d15
+						snap29 := d16
+						alloc30 := ctx.SnapshotAllocState()
 						bbs[3].Render()
-						ctx.RestoreAllocState(alloc28)
-						d1 = snap16
-						d2 = snap17
-						d3 = snap18
-						d5 = snap19
-						d6 = snap20
-						d7 = snap21
-						d9 = snap22
-						d10 = snap23
-						d12 = snap24
-						d13 = snap25
-						d14 = snap26
-						d15 = snap27
+						ctx.RestoreAllocState(alloc30)
+						d1 = snap17
+						d2 = snap18
+						d3 = snap19
+						d4 = snap20
+						d6 = snap21
+						d7 = snap22
+						d8 = snap23
+						d10 = snap24
+						d11 = snap25
+						d13 = snap26
+						d14 = snap27
+						d15 = snap28
+						d16 = snap29
 					}
 					if !bbs[2].Rendered {
 						return bbs[2].Render()
@@ -5056,61 +5104,61 @@ func init_list() {
 					d3 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase0) + int32(40)}
 					ctx.ReclaimUntrackedRegs()
 					ctx.StabilizeDescForControlFlow(&d1)
-					ctx.EnsureDesc(&d13)
-					if d13.Loc == LocImm {
-						idx := int(d13.Imm.Int()) + 0
-						if idx < 0 || idx >= len(virtualArgs11) {
+					ctx.EnsureDesc(&d14)
+					if d14.Loc == LocImm {
+						idx := int(d14.Imm.Int()) + 0
+						if idx < 0 || idx >= len(virtualArgs12) {
 							panic("jitgen: dynamic args index out of range")
 						}
-						d29 = virtualArgs11[idx]
-						d29.ID = 0
+						d31 = virtualArgs12[idx]
+						d31.ID = 0
 					} else {
-						ctx.EnsureDesc(&d13)
-						dynamicArgOff30 = ctx.AllocStack(16)
-						ctx.ProtectReg(d13.Reg)
+						ctx.EnsureDesc(&d14)
+						dynamicArgOff32 = ctx.AllocStack(16)
+						ctx.ProtectReg(d14.Reg)
 						lbl8 := ctx.ReserveLabel()
 						lbl9 := ctx.ReserveLabel()
-						ctx.EmitCmpRegImm32(d13.Reg, int32(len(virtualArgs11)-0))
+						ctx.EmitCmpRegImm32(d14.Reg, int32(len(virtualArgs12)-0))
 						ctx.EmitJump(CondUnsignedAboveOrEqual, lbl9)
-						for i := 0; i < len(virtualArgs11); i++ {
+						for i := 0; i < len(virtualArgs12); i++ {
 							nextLbl := ctx.ReserveLabel()
-							ctx.EmitCmpRegImm32(d13.Reg, int32(i-0))
+							ctx.EmitCmpRegImm32(d14.Reg, int32(i-0))
 							ctx.EmitJump(CondNotEqual, nextLbl)
-							ai := virtualArgs11[i]
+							ai := virtualArgs12[i]
 							ai.ID = 0
-							ctx.EmitStoreScmerToStack(ai, int32(dynamicArgOff30))
+							ctx.EmitStoreScmerToStack(ai, int32(dynamicArgOff32))
 							ctx.EmitJmp(lbl8)
 							ctx.MarkLabel(nextLbl)
 						}
 						ctx.MarkLabel(lbl9)
-						ctx.EmitStoreScmerToStack(JITValueDesc{Loc: LocImm, Type: tagNil, Imm: NewNil()}, int32(dynamicArgOff30))
+						ctx.EmitStoreScmerToStack(JITValueDesc{Loc: LocImm, Type: tagNil, Imm: NewNil()}, int32(dynamicArgOff32))
 						ctx.MarkLabel(lbl8)
-						ctx.UnprotectReg(d13.Reg)
-						d29 = JITValueDesc{Loc: LocStackPair, Type: JITTypeUnknown, StackOff: int32(dynamicArgOff30), Rooted: true}
+						ctx.UnprotectReg(d14.Reg)
+						d31 = JITValueDesc{Loc: LocStackPair, Type: JITTypeUnknown, StackOff: int32(dynamicArgOff32), Rooted: true}
 					}
-					dynamicArgOff31 = ctx.AllocStack(16)
-					ctx.EmitStoreScmerToStack(d29, int32(dynamicArgOff31))
-					ctx.FreeDesc(&d29)
-					d29 = JITValueDesc{Loc: LocStackPair, Type: JITTypeUnknown, StackOff: int32(dynamicArgOff31), Rooted: true}
-					ctx.StabilizeDescForControlFlow(&d29)
+					dynamicArgOff33 = ctx.AllocStack(16)
+					ctx.EmitStoreScmerToStack(d31, int32(dynamicArgOff33))
+					ctx.FreeDesc(&d31)
+					d31 = JITValueDesc{Loc: LocStackPair, Type: JITTypeUnknown, StackOff: int32(dynamicArgOff33), Rooted: true}
+					ctx.StabilizeDescForControlFlow(&d31)
 					if d1.SliceSizeKnown {
-						d32 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d1.KnownSliceLen))}
+						d34 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d1.KnownSliceLen))}
 					} else if d1.Loc == LocImm {
-						d32 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d1.StackOff))}
+						d34 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d1.StackOff))}
 					} else if d1.Loc == LocStackTriple {
-						d32 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: d1.StackOff + 8, NoHeapPointer: true}
+						d34 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: d1.StackOff + 8, NoHeapPointer: true}
 					} else {
 						ctx.EnsureDesc(&d1)
 						if d1.Loc == LocRegPair || d1.Loc == LocRegTriple {
-							d32 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d1.Reg2, ID: 0}
+							d34 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d1.Reg2, ID: 0}
 						} else if d1.Loc == LocReg {
-							d32 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d1.Reg, ID: 0}
+							d34 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d1.Reg, ID: 0}
 						} else {
 							panic("len on unsupported descriptor location")
 						}
 					}
-					_ = d32
-					ctx.StabilizeDescForControlFlow(&d32)
+					_ = d34
+					ctx.StabilizeDescForControlFlow(&d34)
 					ctx.EmitStoreToStack(JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(-1)}, int32(bbs[4].PhiBase)+int32(0))
 					return bbs[4].Render()
 					return result
@@ -5130,28 +5178,28 @@ func init_list() {
 					d3 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase0) + int32(40)}
 					ctx.ReclaimUntrackedRegs()
 					ctx.StabilizeDescForControlFlow(&d1)
-					d33 = ctx.EmitNewSliceFromGoSlice(&d1)
-					ctx.SyncDesc(&d33)
-					if d33.Loc == LocRegPair || d33.Loc == LocStackPair || d33.Loc == LocInputPair {
-						ctx.EmitMovPairToResult(&d33, &result)
-						result.Type = d33.Type
+					d35 = ctx.EmitNewSliceFromGoSlice(&d1)
+					ctx.SyncDesc(&d35)
+					if d35.Loc == LocRegPair || d35.Loc == LocStackPair || d35.Loc == LocInputPair {
+						ctx.EmitMovPairToResult(&d35, &result)
+						result.Type = d35.Type
 					} else {
-						switch d33.Type {
+						switch d35.Type {
 						case tagBool:
-							ctx.EmitMakeBool(result, d33)
+							ctx.EmitMakeBool(result, d35)
 							result.Type = tagBool
 						case tagInt:
-							ctx.EmitMakeInt(result, d33)
+							ctx.EmitMakeInt(result, d35)
 							result.Type = tagInt
 						case tagFloat:
-							ctx.EmitMakeFloat(result, d33)
+							ctx.EmitMakeFloat(result, d35)
 							result.Type = tagFloat
 						case tagNil:
 							ctx.EmitMakeNil(result)
 							result.Type = tagNil
 						default:
-							ctx.EmitMovPairToResult(&d33, &result)
-							result.Type = d33.Type
+							ctx.EmitMovPairToResult(&d35, &result)
+							result.Type = d35.Type
 						}
 					}
 					mergeReturnType(result.Type)
@@ -5175,104 +5223,106 @@ func init_list() {
 					ctx.EnsureDesc(&d3)
 					ctx.EnsureDesc(&d3)
 					if d3.Loc == LocImm {
-						d34 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d3.Imm.Int() + 1)}
+						d36 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d3.Imm.Int() + 1)}
 					} else {
 						scratch := ctx.AllocRegExcept(d3.Reg)
 						ctx.EmitMovRegReg(scratch, d3.Reg)
 						ctx.EmitIntBinaryImm(JITIntAdd, 64, scratch, 1)
-						d34 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: scratch}
-						ctx.BindReg(scratch, &d34)
+						d36 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: scratch}
+						ctx.BindReg(scratch, &d36)
 					}
-					if d34.Loc == LocReg && d3.Loc == LocReg && d34.Reg == d3.Reg {
+					if d36.Loc == LocReg && d3.Loc == LocReg && d36.Reg == d3.Reg {
 						ctx.TransferReg(d3.Reg)
 						d3.Loc = LocNone
 					}
-					ctx.StabilizeDescForControlFlow(&d34)
+					ctx.StabilizeDescForControlFlow(&d36)
 					ctx.FreeDesc(&d3)
+					ctx.EnsureDesc(&d36)
 					ctx.EnsureDesc(&d34)
-					ctx.EnsureDesc(&d32)
-					ctx.EnsureDescsTogether(&d34, &d32)
-					if d34.Loc == LocImm && d32.Loc == LocImm {
-						d35 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d34.Imm.Int() < d32.Imm.Int())}
-					} else if d32.Loc == LocImm {
-						r3 := ctx.AllocRegExcept(d34.Reg)
-						if d32.Imm.Int() >= -2147483648 && d32.Imm.Int() <= 2147483647 {
-							ctx.EmitCmpRegImm32(d34.Reg, int32(d32.Imm.Int()))
-						} else {
-							ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d32.Imm.Int()))
-							ctx.EmitCmpInt64(d34.Reg, ctx.ScratchReg)
-						}
-						d35 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r3, Condition: CondSignedLess}
-						ctx.BindReg(r3, &d35)
+					ctx.EnsureDescsTogether(&d36, &d34)
+					if d36.Loc == LocImm && d34.Loc == LocImm {
+						d37 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d36.Imm.Int() < d34.Imm.Int())}
 					} else if d34.Loc == LocImm {
+						r3 := ctx.AllocRegExcept(d36.Reg)
+						if d34.Imm.Int() >= -2147483648 && d34.Imm.Int() <= 2147483647 {
+							ctx.EmitCmpRegImm32(d36.Reg, int32(d34.Imm.Int()))
+						} else {
+							ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d34.Imm.Int()))
+							ctx.EmitCmpInt64(d36.Reg, ctx.ScratchReg)
+						}
+						d37 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r3, Condition: CondSignedLess}
+						ctx.BindReg(r3, &d37)
+					} else if d36.Loc == LocImm {
 						r4 := ctx.AllocReg()
-						ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d34.Imm.Int()))
-						ctx.EmitCmpInt64(ctx.ScratchReg, d32.Reg)
-						d35 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r4, Condition: CondSignedLess}
-						ctx.BindReg(r4, &d35)
+						ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d36.Imm.Int()))
+						ctx.EmitCmpInt64(ctx.ScratchReg, d34.Reg)
+						d37 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r4, Condition: CondSignedLess}
+						ctx.BindReg(r4, &d37)
 					} else {
-						r5 := ctx.AllocRegExcept(d34.Reg)
-						ctx.EmitCmpInt64(d34.Reg, d32.Reg)
-						d35 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r5, Condition: CondSignedLess}
-						ctx.BindReg(r5, &d35)
+						r5 := ctx.AllocRegExcept(d36.Reg)
+						ctx.EmitCmpInt64(d36.Reg, d34.Reg)
+						d37 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r5, Condition: CondSignedLess}
+						ctx.BindReg(r5, &d37)
 					}
-					d36 = d35
-					ctx.SyncDesc(&d36)
-					if d36.Loc != LocImm && d36.Loc != LocFlags {
+					d38 = d37
+					ctx.SyncDesc(&d38)
+					if d38.Loc != LocImm && d38.Loc != LocFlags {
 						panic("jit: fused If condition is neither LocImm nor LocFlags")
 					}
-					if d36.Loc == LocImm {
-						if d36.Imm.Bool() {
+					if d38.Loc == LocImm {
+						if d38.Imm.Bool() {
 							return bbs[5].Render()
 						}
 						return bbs[6].Render()
 					}
-					ctx.EmitJump(d36.Condition, lbl6)
+					ctx.EmitJump(d38.Condition, lbl6)
 					if bbs[6].Rendered {
 						ctx.EmitJmp(lbl7)
 					}
-					ctx.FreeDesc(&d35)
+					ctx.FreeDesc(&d37)
 					ctx.FlushRegisterMoves()
 					if !bbs[6].Rendered {
-						snap37 := d1
-						snap38 := d2
-						snap39 := d3
-						snap40 := d5
-						snap41 := d6
-						snap42 := d7
-						snap43 := d9
-						snap44 := d10
-						snap45 := d12
-						snap46 := d13
-						snap47 := d14
-						snap48 := d15
-						snap49 := d29
-						snap50 := d32
-						snap51 := d33
-						snap52 := d34
-						snap53 := d35
-						snap54 := d36
-						alloc55 := ctx.SnapshotAllocState()
+						snap39 := d1
+						snap40 := d2
+						snap41 := d3
+						snap42 := d4
+						snap43 := d6
+						snap44 := d7
+						snap45 := d8
+						snap46 := d10
+						snap47 := d11
+						snap48 := d13
+						snap49 := d14
+						snap50 := d15
+						snap51 := d16
+						snap52 := d31
+						snap53 := d34
+						snap54 := d35
+						snap55 := d36
+						snap56 := d37
+						snap57 := d38
+						alloc58 := ctx.SnapshotAllocState()
 						bbs[6].Render()
-						ctx.RestoreAllocState(alloc55)
-						d1 = snap37
-						d2 = snap38
-						d3 = snap39
-						d5 = snap40
-						d6 = snap41
-						d7 = snap42
-						d9 = snap43
-						d10 = snap44
-						d12 = snap45
-						d13 = snap46
-						d14 = snap47
-						d15 = snap48
-						d29 = snap49
-						d32 = snap50
-						d33 = snap51
-						d34 = snap52
-						d35 = snap53
-						d36 = snap54
+						ctx.RestoreAllocState(alloc58)
+						d1 = snap39
+						d2 = snap40
+						d3 = snap41
+						d4 = snap42
+						d6 = snap43
+						d7 = snap44
+						d8 = snap45
+						d10 = snap46
+						d11 = snap47
+						d13 = snap48
+						d14 = snap49
+						d15 = snap50
+						d16 = snap51
+						d31 = snap52
+						d34 = snap53
+						d35 = snap54
+						d36 = snap55
+						d37 = snap56
+						d38 = snap57
 					}
 					if !bbs[5].Rendered {
 						return bbs[5].Render()
@@ -5295,259 +5345,264 @@ func init_list() {
 					d3 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase0) + int32(40)}
 					ctx.ReclaimUntrackedRegs()
 					ctx.StabilizeDescForControlFlow(&d1)
-					ctx.StabilizeDescForControlFlow(&d29)
-					ctx.EnsureDesc(&d34)
-					d57 = ctx.EmitSliceElementAddress(&d1, &d34, 16)
-					ctx.EnsureDesc(&d57)
-					r6 := ctx.AllocRegExcept(d57.Reg)
-					ctx.EmitMovRegMem(r6, d57.Reg, 8)
-					ctx.EmitMovRegMem(d57.Reg, d57.Reg, 0)
-					d56 = JITValueDesc{Loc: LocRegPair, Type: JITTypeUnknown, Reg: d57.Reg, Reg2: r6}
-					ctx.BindReg(d57.Reg, &d56)
-					ctx.BindReg(r6, &d56)
-					d29 = JITPrepareScmerGoArg(ctx, d29)
-					d56 = JITPrepareScmerGoArg(ctx, d56)
-					ctx.SyncDesc(&d29)
-					ctx.SyncDesc(&d56)
-					d58 = ctx.EmitGoCallScalar(jitGoABI_073753bd1c913d53, []JITValueDesc{d29, d56}, 1)
-					d58.NoHeapPointer = true
-					ctx.EmitAndRegImm32(d58.Reg, 1)
-					d58.Type = tagBool
-					ctx.BindReg(d58.Reg, &d58)
-					ctx.FreeDesc(&d56)
-					d59 = d58
-					ctx.EnsureDesc(&d59)
-					if d59.Loc != LocImm && d59.Loc != LocReg {
+					ctx.StabilizeDescForControlFlow(&d31)
+					ctx.EnsureDesc(&d36)
+					d60 = ctx.EmitSliceElementAddress(&d1, &d36, 16)
+					ctx.EnsureDesc(&d60)
+					r6 := ctx.AllocRegExcept(d60.Reg)
+					ctx.EmitMovRegMem(r6, d60.Reg, 8)
+					ctx.EmitMovRegMem(d60.Reg, d60.Reg, 0)
+					d59 = JITValueDesc{Loc: LocRegPair, Type: JITTypeUnknown, Reg: d60.Reg, Reg2: r6}
+					ctx.BindReg(d60.Reg, &d59)
+					ctx.BindReg(r6, &d59)
+					d31 = JITPrepareScmerGoArg(ctx, d31)
+					d59 = JITPrepareScmerGoArg(ctx, d59)
+					ctx.SyncDesc(&d31)
+					ctx.SyncDesc(&d59)
+					d61 = ctx.EmitGoCallScalar(jitGoABI_073753bd1c913d53, []JITValueDesc{d31, d59}, 1)
+					d61.NoHeapPointer = true
+					ctx.EmitAndRegImm32(d61.Reg, 1)
+					d61.Type = tagBool
+					ctx.BindReg(d61.Reg, &d61)
+					ctx.FreeDesc(&d59)
+					d62 = d61
+					ctx.EnsureDesc(&d62)
+					if d62.Loc != LocImm && d62.Loc != LocReg {
 						panic("jit: If condition is neither LocImm nor LocReg")
 					}
-					if d59.Loc == LocImm {
-						if d59.Imm.Bool() {
-							ctx.SyncDesc(&d13)
-							if d13.Loc == LocReg || d13.Loc == LocFPReg {
-								ctx.ProtectReg(d13.Reg)
-							} else if d13.Loc == LocRegPair {
-								ctx.ProtectReg(d13.Reg)
-								ctx.ProtectReg(d13.Reg2)
+					if d62.Loc == LocImm {
+						if d62.Imm.Bool() {
+							ctx.SyncDesc(&d14)
+							if d14.Loc == LocReg || d14.Loc == LocFPReg {
+								ctx.ProtectReg(d14.Reg)
+							} else if d14.Loc == LocRegPair {
+								ctx.ProtectReg(d14.Reg)
+								ctx.ProtectReg(d14.Reg2)
 							}
-							d60 = d13
-							if d60.Loc == LocNone {
+							d63 = d14
+							if d63.Loc == LocNone {
 								panic("jit: phi source has no location")
 							}
-							ctx.EnsureDesc(&d60)
-							ctx.EmitStoreToStack(d60, int32(bbs[1].PhiBase)+int32(24))
-							if d13.Loc == LocReg || d13.Loc == LocFPReg {
-								ctx.UnprotectReg(d13.Reg)
-							} else if d13.Loc == LocRegPair {
-								ctx.UnprotectReg(d13.Reg)
-								ctx.UnprotectReg(d13.Reg2)
+							ctx.EnsureDesc(&d63)
+							ctx.EmitStoreToStack(d63, int32(bbs[1].PhiBase)+int32(24))
+							if d14.Loc == LocReg || d14.Loc == LocFPReg {
+								ctx.UnprotectReg(d14.Reg)
+							} else if d14.Loc == LocRegPair {
+								ctx.UnprotectReg(d14.Reg)
+								ctx.UnprotectReg(d14.Reg2)
 							}
 							return bbs[1].Render()
 						}
-						ctx.SyncDesc(&d34)
-						if d34.Loc == LocReg || d34.Loc == LocFPReg {
-							ctx.ProtectReg(d34.Reg)
-						} else if d34.Loc == LocRegPair {
-							ctx.ProtectReg(d34.Reg)
-							ctx.ProtectReg(d34.Reg2)
+						ctx.SyncDesc(&d36)
+						if d36.Loc == LocReg || d36.Loc == LocFPReg {
+							ctx.ProtectReg(d36.Reg)
+						} else if d36.Loc == LocRegPair {
+							ctx.ProtectReg(d36.Reg)
+							ctx.ProtectReg(d36.Reg2)
 						}
-						d61 = d34
-						if d61.Loc == LocNone {
+						d64 = d36
+						if d64.Loc == LocNone {
 							panic("jit: phi source has no location")
 						}
-						ctx.EnsureDesc(&d61)
-						ctx.EmitStoreToStack(d61, int32(bbs[4].PhiBase)+int32(0))
-						if d34.Loc == LocReg || d34.Loc == LocFPReg {
-							ctx.UnprotectReg(d34.Reg)
-						} else if d34.Loc == LocRegPair {
-							ctx.UnprotectReg(d34.Reg)
-							ctx.UnprotectReg(d34.Reg2)
+						ctx.EnsureDesc(&d64)
+						ctx.EmitStoreToStack(d64, int32(bbs[4].PhiBase)+int32(0))
+						if d36.Loc == LocReg || d36.Loc == LocFPReg {
+							ctx.UnprotectReg(d36.Reg)
+						} else if d36.Loc == LocRegPair {
+							ctx.UnprotectReg(d36.Reg)
+							ctx.UnprotectReg(d36.Reg2)
 						}
 						return bbs[4].Render()
 					}
 					lbl10 := ctx.ReserveLabel()
 					lbl11 := ctx.ReserveLabel()
-					ctx.EmitCmpRegImm32(d59.Reg, 0)
+					ctx.EmitCmpRegImm32(d62.Reg, 0)
 					ctx.EmitJump(CondNotEqual, lbl10)
 					ctx.EmitJmp(lbl11)
-					snap62 := d1
-					snap63 := d2
-					snap64 := d3
-					snap65 := d5
-					snap66 := d6
-					snap67 := d7
-					snap68 := d9
-					snap69 := d10
-					snap70 := d12
-					snap71 := d13
-					snap72 := d14
-					snap73 := d15
-					snap74 := d29
-					snap75 := d32
-					snap76 := d33
-					snap77 := d34
-					snap78 := d35
-					snap79 := d36
-					snap80 := d56
-					snap81 := d57
-					snap82 := d58
-					snap83 := d59
-					snap84 := d60
-					snap85 := d61
-					alloc86 := ctx.SnapshotAllocState()
+					snap65 := d1
+					snap66 := d2
+					snap67 := d3
+					snap68 := d4
+					snap69 := d6
+					snap70 := d7
+					snap71 := d8
+					snap72 := d10
+					snap73 := d11
+					snap74 := d13
+					snap75 := d14
+					snap76 := d15
+					snap77 := d16
+					snap78 := d31
+					snap79 := d34
+					snap80 := d35
+					snap81 := d36
+					snap82 := d37
+					snap83 := d38
+					snap84 := d59
+					snap85 := d60
+					snap86 := d61
+					snap87 := d62
+					snap88 := d63
+					snap89 := d64
+					alloc90 := ctx.SnapshotAllocState()
 					ctx.MarkLabel(lbl10)
-					ctx.SyncDesc(&d13)
-					if d13.Loc == LocReg || d13.Loc == LocFPReg {
-						ctx.ProtectReg(d13.Reg)
-					} else if d13.Loc == LocRegPair {
-						ctx.ProtectReg(d13.Reg)
-						ctx.ProtectReg(d13.Reg2)
+					ctx.SyncDesc(&d14)
+					if d14.Loc == LocReg || d14.Loc == LocFPReg {
+						ctx.ProtectReg(d14.Reg)
+					} else if d14.Loc == LocRegPair {
+						ctx.ProtectReg(d14.Reg)
+						ctx.ProtectReg(d14.Reg2)
 					}
-					d87 = d13
-					if d87.Loc == LocNone {
+					d91 = d14
+					if d91.Loc == LocNone {
 						panic("jit: phi source has no location")
 					}
-					ctx.EnsureDesc(&d87)
-					ctx.EmitStoreToStack(d87, int32(bbs[1].PhiBase)+int32(24))
-					if d13.Loc == LocReg || d13.Loc == LocFPReg {
-						ctx.UnprotectReg(d13.Reg)
-					} else if d13.Loc == LocRegPair {
-						ctx.UnprotectReg(d13.Reg)
-						ctx.UnprotectReg(d13.Reg2)
+					ctx.EnsureDesc(&d91)
+					ctx.EmitStoreToStack(d91, int32(bbs[1].PhiBase)+int32(24))
+					if d14.Loc == LocReg || d14.Loc == LocFPReg {
+						ctx.UnprotectReg(d14.Reg)
+					} else if d14.Loc == LocRegPair {
+						ctx.UnprotectReg(d14.Reg)
+						ctx.UnprotectReg(d14.Reg2)
 					}
 					ctx.EmitJmp(lbl2)
-					ctx.RestoreAllocState(alloc86)
-					d1 = snap62
-					d2 = snap63
-					d3 = snap64
-					d5 = snap65
-					d6 = snap66
-					d7 = snap67
-					d9 = snap68
-					d10 = snap69
-					d12 = snap70
-					d13 = snap71
-					d14 = snap72
-					d15 = snap73
-					d29 = snap74
-					d32 = snap75
-					d33 = snap76
-					d34 = snap77
-					d35 = snap78
-					d36 = snap79
-					d56 = snap80
-					d57 = snap81
-					d58 = snap82
-					d59 = snap83
-					d60 = snap84
-					d61 = snap85
+					ctx.RestoreAllocState(alloc90)
+					d1 = snap65
+					d2 = snap66
+					d3 = snap67
+					d4 = snap68
+					d6 = snap69
+					d7 = snap70
+					d8 = snap71
+					d10 = snap72
+					d11 = snap73
+					d13 = snap74
+					d14 = snap75
+					d15 = snap76
+					d16 = snap77
+					d31 = snap78
+					d34 = snap79
+					d35 = snap80
+					d36 = snap81
+					d37 = snap82
+					d38 = snap83
+					d59 = snap84
+					d60 = snap85
+					d61 = snap86
+					d62 = snap87
+					d63 = snap88
+					d64 = snap89
 					ctx.MarkLabel(lbl11)
-					ctx.SyncDesc(&d34)
-					if d34.Loc == LocReg || d34.Loc == LocFPReg {
-						ctx.ProtectReg(d34.Reg)
-					} else if d34.Loc == LocRegPair {
-						ctx.ProtectReg(d34.Reg)
-						ctx.ProtectReg(d34.Reg2)
+					ctx.SyncDesc(&d36)
+					if d36.Loc == LocReg || d36.Loc == LocFPReg {
+						ctx.ProtectReg(d36.Reg)
+					} else if d36.Loc == LocRegPair {
+						ctx.ProtectReg(d36.Reg)
+						ctx.ProtectReg(d36.Reg2)
 					}
-					d88 = d34
-					if d88.Loc == LocNone {
+					d92 = d36
+					if d92.Loc == LocNone {
 						panic("jit: phi source has no location")
 					}
-					ctx.EnsureDesc(&d88)
-					ctx.EmitStoreToStack(d88, int32(bbs[4].PhiBase)+int32(0))
-					if d34.Loc == LocReg || d34.Loc == LocFPReg {
-						ctx.UnprotectReg(d34.Reg)
-					} else if d34.Loc == LocRegPair {
-						ctx.UnprotectReg(d34.Reg)
-						ctx.UnprotectReg(d34.Reg2)
+					ctx.EnsureDesc(&d92)
+					ctx.EmitStoreToStack(d92, int32(bbs[4].PhiBase)+int32(0))
+					if d36.Loc == LocReg || d36.Loc == LocFPReg {
+						ctx.UnprotectReg(d36.Reg)
+					} else if d36.Loc == LocRegPair {
+						ctx.UnprotectReg(d36.Reg)
+						ctx.UnprotectReg(d36.Reg2)
 					}
 					ctx.EmitJmp(lbl5)
-					ctx.RestoreAllocState(alloc86)
-					d1 = snap62
-					d2 = snap63
-					d3 = snap64
-					d5 = snap65
-					d6 = snap66
-					d7 = snap67
-					d9 = snap68
-					d10 = snap69
-					d12 = snap70
-					d13 = snap71
-					d14 = snap72
-					d15 = snap73
-					d29 = snap74
-					d32 = snap75
-					d33 = snap76
-					d34 = snap77
-					d35 = snap78
-					d36 = snap79
-					d56 = snap80
-					d57 = snap81
-					d58 = snap82
-					d59 = snap83
-					d60 = snap84
-					d61 = snap85
+					ctx.RestoreAllocState(alloc90)
+					d1 = snap65
+					d2 = snap66
+					d3 = snap67
+					d4 = snap68
+					d6 = snap69
+					d7 = snap70
+					d8 = snap71
+					d10 = snap72
+					d11 = snap73
+					d13 = snap74
+					d14 = snap75
+					d15 = snap76
+					d16 = snap77
+					d31 = snap78
+					d34 = snap79
+					d35 = snap80
+					d36 = snap81
+					d37 = snap82
+					d38 = snap83
+					d59 = snap84
+					d60 = snap85
+					d61 = snap86
+					d62 = snap87
+					d63 = snap88
+					d64 = snap89
 					if !bbs[1].Rendered {
-						snap89 := d1
-						snap90 := d2
-						snap91 := d3
-						snap92 := d5
-						snap93 := d6
-						snap94 := d7
-						snap95 := d9
-						snap96 := d10
-						snap97 := d12
-						snap98 := d13
-						snap99 := d14
-						snap100 := d15
-						snap101 := d29
-						snap102 := d32
-						snap103 := d33
-						snap104 := d34
-						snap105 := d35
-						snap106 := d36
-						snap107 := d56
-						snap108 := d57
-						snap109 := d58
-						snap110 := d59
-						snap111 := d60
-						snap112 := d61
-						snap113 := d87
-						snap114 := d88
-						alloc115 := ctx.SnapshotAllocState()
+						snap93 := d1
+						snap94 := d2
+						snap95 := d3
+						snap96 := d4
+						snap97 := d6
+						snap98 := d7
+						snap99 := d8
+						snap100 := d10
+						snap101 := d11
+						snap102 := d13
+						snap103 := d14
+						snap104 := d15
+						snap105 := d16
+						snap106 := d31
+						snap107 := d34
+						snap108 := d35
+						snap109 := d36
+						snap110 := d37
+						snap111 := d38
+						snap112 := d59
+						snap113 := d60
+						snap114 := d61
+						snap115 := d62
+						snap116 := d63
+						snap117 := d64
+						snap118 := d91
+						snap119 := d92
+						alloc120 := ctx.SnapshotAllocState()
 						bbs[1].Render()
-						ctx.RestoreAllocState(alloc115)
-						d1 = snap89
-						d2 = snap90
-						d3 = snap91
-						d5 = snap92
-						d6 = snap93
-						d7 = snap94
-						d9 = snap95
-						d10 = snap96
-						d12 = snap97
-						d13 = snap98
-						d14 = snap99
-						d15 = snap100
-						d29 = snap101
-						d32 = snap102
-						d33 = snap103
-						d34 = snap104
-						d35 = snap105
-						d36 = snap106
-						d56 = snap107
-						d57 = snap108
-						d58 = snap109
-						d59 = snap110
-						d60 = snap111
-						d61 = snap112
-						d87 = snap113
-						d88 = snap114
+						ctx.RestoreAllocState(alloc120)
+						d1 = snap93
+						d2 = snap94
+						d3 = snap95
+						d4 = snap96
+						d6 = snap97
+						d7 = snap98
+						d8 = snap99
+						d10 = snap100
+						d11 = snap101
+						d13 = snap102
+						d14 = snap103
+						d15 = snap104
+						d16 = snap105
+						d31 = snap106
+						d34 = snap107
+						d35 = snap108
+						d36 = snap109
+						d37 = snap110
+						d38 = snap111
+						d59 = snap112
+						d60 = snap113
+						d61 = snap114
+						d62 = snap115
+						d63 = snap116
+						d64 = snap117
+						d91 = snap118
+						d92 = snap119
 					}
 					if !bbs[4].Rendered {
 						return bbs[4].Render()
 					}
 					return result
-					ctx.FreeDesc(&d58)
+					ctx.FreeDesc(&d61)
 					return result
 				}
 				bbs[6].Render = func() JITValueDesc {
@@ -5565,51 +5620,51 @@ func init_list() {
 					d3 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase0) + int32(40)}
 					ctx.ReclaimUntrackedRegs()
 					ctx.StabilizeDescForControlFlow(&d1)
-					ctx.StabilizeDescForControlFlow(&d29)
-					stackArray116 = ctx.AllocStack(int32(16))
-					_ = stackArray116
-					ctx.SyncDesc(&d29)
-					ctx.EmitStoreScmerToStack(d29, int32(stackArray116)+int32(0))
-					d117 = JITValueDesc{Loc: LocVirtualSlice, Type: tagSlice, KnownSliceLen: int32(1), KnownSliceCap: int32(1), SliceSizeKnown: true}
-					_ = d117
+					ctx.StabilizeDescForControlFlow(&d31)
+					stackArray121 = ctx.AllocStack(int32(16))
+					_ = stackArray121
+					ctx.SyncDesc(&d31)
+					ctx.EmitStoreScmerToStack(d31, int32(stackArray121)+int32(0))
+					d122 = JITValueDesc{Loc: LocVirtualSlice, Type: tagSlice, KnownSliceLen: int32(1), KnownSliceCap: int32(1), SliceSizeKnown: true}
+					_ = d122
 					r7 := ctx.AllocReg()
 					r8 := ctx.AllocRegExcept(r7)
 					r9 := ctx.AllocRegExcept(r7, r8)
-					d118 = JITValueDesc{Loc: LocRegTriple, Type: JITTypeUnknown, Reg: r7, Reg2: r8, Reg3: r9}
-					ctx.BindReg(r7, &d118)
-					ctx.BindReg(r8, &d118)
-					ctx.BindReg(r9, &d118)
-					ctx.BindReg(r7, &d118)
-					ctx.BindReg(r8, &d118)
-					ctx.BindReg(r9, &d118)
-					ctx.EmitLeaRegMem(d118.Reg, ctx.StackReg, int32(stackArray116))
-					ctx.EmitMovRegImm64(d118.Reg2, uint64(1))
-					ctx.EmitMovRegImm64(d118.Reg3, uint64(1))
-					callResults119 := JITEmitGoCallResults(ctx, jitGoABI_f2c643d935ea4448, []JITValueDesc{d1, d118})
-					d120 = callResults119[0]
-					d121 = JITValueDesc{Loc: LocStackTriple, Type: tagSlice, StackOff: int32(bbs[1].PhiBase) + int32(0)}
-					ctx.EmitCopyDescWords(&d121, &d120, 3)
-					ctx.FreeDesc(&d120)
-					d120 = d121
-					ctx.StabilizeDescForControlFlow(&d120)
-					ctx.SyncDesc(&d13)
-					if d13.Loc == LocReg || d13.Loc == LocFPReg {
-						ctx.ProtectReg(d13.Reg)
-					} else if d13.Loc == LocRegPair {
-						ctx.ProtectReg(d13.Reg)
-						ctx.ProtectReg(d13.Reg2)
+					d123 = JITValueDesc{Loc: LocRegTriple, Type: JITTypeUnknown, Reg: r7, Reg2: r8, Reg3: r9}
+					ctx.BindReg(r7, &d123)
+					ctx.BindReg(r8, &d123)
+					ctx.BindReg(r9, &d123)
+					ctx.BindReg(r7, &d123)
+					ctx.BindReg(r8, &d123)
+					ctx.BindReg(r9, &d123)
+					ctx.EmitLeaRegMem(d123.Reg, ctx.StackReg, int32(stackArray121))
+					ctx.EmitMovRegImm64(d123.Reg2, uint64(1))
+					ctx.EmitMovRegImm64(d123.Reg3, uint64(1))
+					callResults124 := JITEmitGoCallResults(ctx, jitGoABI_f2c643d935ea4448, []JITValueDesc{d1, d123})
+					d125 = callResults124[0]
+					d126 = JITValueDesc{Loc: LocStackTriple, Type: tagSlice, StackOff: int32(bbs[1].PhiBase) + int32(0)}
+					ctx.EmitCopyDescWords(&d126, &d125, 3)
+					ctx.FreeDesc(&d125)
+					d125 = d126
+					ctx.StabilizeDescForControlFlow(&d125)
+					ctx.SyncDesc(&d14)
+					if d14.Loc == LocReg || d14.Loc == LocFPReg {
+						ctx.ProtectReg(d14.Reg)
+					} else if d14.Loc == LocRegPair {
+						ctx.ProtectReg(d14.Reg)
+						ctx.ProtectReg(d14.Reg2)
 					}
-					d122 = d13
-					if d122.Loc == LocNone {
+					d127 = d14
+					if d127.Loc == LocNone {
 						panic("jit: phi source has no location")
 					}
-					ctx.EnsureDesc(&d122)
-					ctx.EmitStoreToStack(d122, int32(bbs[1].PhiBase)+int32(24))
-					if d13.Loc == LocReg || d13.Loc == LocFPReg {
-						ctx.UnprotectReg(d13.Reg)
-					} else if d13.Loc == LocRegPair {
-						ctx.UnprotectReg(d13.Reg)
-						ctx.UnprotectReg(d13.Reg2)
+					ctx.EnsureDesc(&d127)
+					ctx.EmitStoreToStack(d127, int32(bbs[1].PhiBase)+int32(24))
+					if d14.Loc == LocReg || d14.Loc == LocFPReg {
+						ctx.UnprotectReg(d14.Reg)
+					} else if d14.Loc == LocRegPair {
+						ctx.UnprotectReg(d14.Reg)
+						ctx.UnprotectReg(d14.Reg2)
 					}
 					return bbs[1].Render()
 					return result
@@ -6238,11 +6293,12 @@ func init_list() {
 				_ = d3
 				var d4 JITValueDesc
 				_ = d4
-				var stackArray11 int32
-				var d12 JITValueDesc
-				_ = d12
+				var d11 JITValueDesc
+				_ = d11
 				var d13 JITValueDesc
 				_ = d13
+				var d14 JITValueDesc
+				_ = d14
 				var d15 JITValueDesc
 				_ = d15
 				var d16 JITValueDesc
@@ -6257,8 +6313,6 @@ func init_list() {
 				_ = d20
 				var d21 JITValueDesc
 				_ = d21
-				var d22 JITValueDesc
-				_ = d22
 				/* DO NEVER MANUALLY EDIT THIS SECTION. RUN make jitgen TO UPDATE */
 				branchSerial := ctx.branchSerial
 				_ = branchSerial
@@ -6399,46 +6453,34 @@ func init_list() {
 					ctx.MarkLabel(lbl2)
 					ctx.ResolveFixups()
 					ctx.ReclaimUntrackedRegs()
-					stackArray11 = ctx.AllocStack(int32(0))
-					_ = stackArray11
-					d12 = JITValueDesc{Loc: LocVirtualSlice, Type: tagSlice, KnownSliceLen: int32(0), KnownSliceCap: int32(0), SliceSizeKnown: true}
-					_ = d12
-					r1 := ctx.AllocReg()
-					r2 := ctx.AllocRegExcept(r1)
-					r3 := ctx.AllocRegExcept(r1, r2)
-					d13 = JITValueDesc{Loc: LocRegTriple, Type: JITTypeUnknown, Reg: r1, Reg2: r2, Reg3: r3}
-					ctx.BindReg(r1, &d13)
-					ctx.BindReg(r2, &d13)
-					ctx.BindReg(r3, &d13)
-					ctx.BindReg(r1, &d13)
-					ctx.BindReg(r2, &d13)
-					ctx.BindReg(r3, &d13)
-					ctx.EmitLeaRegMem(d13.Reg, ctx.StackReg, int32(stackArray11))
-					ctx.EmitMovRegImm64(d13.Reg2, uint64(0))
-					ctx.EmitMovRegImm64(d13.Reg3, uint64(0))
-					callResults14 := JITEmitGoCallResults(ctx, jitGoABI_5ab5b68a30746790, []JITValueDesc{d13})
-					d15 = callResults14[0]
-					ctx.SyncDesc(&d15)
-					if d15.Loc == LocRegPair || d15.Loc == LocStackPair || d15.Loc == LocInputPair {
-						ctx.EmitMovPairToResult(&d15, &result)
-						result.Type = d15.Type
+					d11 = ctx.EmitGoCallScalar(jitGoABI_a92b8c1fae012598, nil, 1)
+					d11.RelocatablePointer = true
+					ctx.BindReg(d11.Reg, &d11)
+					sliceResults12 := JITEmitGoCallResults(ctx, jitGoABI_5d50602943add703, []JITValueDesc{d11})
+					d13 = sliceResults12[0]
+					_ = d13
+					d14 = ctx.EmitNewSliceFromGoSlice(&d13)
+					ctx.SyncDesc(&d14)
+					if d14.Loc == LocRegPair || d14.Loc == LocStackPair || d14.Loc == LocInputPair {
+						ctx.EmitMovPairToResult(&d14, &result)
+						result.Type = d14.Type
 					} else {
-						switch d15.Type {
+						switch d14.Type {
 						case tagBool:
-							ctx.EmitMakeBool(result, d15)
+							ctx.EmitMakeBool(result, d14)
 							result.Type = tagBool
 						case tagInt:
-							ctx.EmitMakeInt(result, d15)
+							ctx.EmitMakeInt(result, d14)
 							result.Type = tagInt
 						case tagFloat:
-							ctx.EmitMakeFloat(result, d15)
+							ctx.EmitMakeFloat(result, d14)
 							result.Type = tagFloat
 						case tagNil:
 							ctx.EmitMakeNil(result)
 							result.Type = tagNil
 						default:
-							ctx.EmitMovPairToResult(&d15, &result)
-							result.Type = d15.Type
+							ctx.EmitMovPairToResult(&d14, &result)
+							result.Type = d14.Type
 						}
 					}
 					mergeReturnType(result.Type)
@@ -6456,96 +6498,96 @@ func init_list() {
 					ctx.MarkLabel(lbl3)
 					ctx.ResolveFixups()
 					ctx.ReclaimUntrackedRegs()
-					d16 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(1)}
+					d15 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(1)}
 					ctx.EnsureDesc(&d1)
 					if d1.Loc == LocRegPair || d1.Loc == LocRegTriple {
-						d17 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d1.Reg2}
-						ctx.BindReg(d1.Reg2, &d17)
+						d16 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d1.Reg2}
+						ctx.BindReg(d1.Reg2, &d16)
 					} else {
 						panic("Slice with omitted high requires descriptor with length in Reg2")
 					}
 					ctx.EnsureDesc(&d1)
+					ctx.EnsureDesc(&d15)
 					ctx.EnsureDesc(&d16)
-					ctx.EnsureDesc(&d17)
-					ctx.EnsureDescsTogether(&d17, &d16)
-					if d17.Loc == LocImm && d16.Loc == LocImm {
-						d19 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d17.Imm.Int() - d16.Imm.Int())}
+					ctx.EnsureDescsTogether(&d16, &d15)
+					if d16.Loc == LocImm && d15.Loc == LocImm {
+						d18 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d16.Imm.Int() - d15.Imm.Int())}
 					} else {
-						ctx.ProtectDescRegisters(&d17)
 						ctx.ProtectDescRegisters(&d16)
-						r4 := ctx.AllocReg()
-						if d17.Loc == LocImm {
-							ctx.EmitMovRegImm64(r4, uint64(d17.Imm.Int()))
-						} else {
-							ctx.EmitMovRegReg(r4, d17.Reg)
-						}
+						ctx.ProtectDescRegisters(&d15)
+						r1 := ctx.AllocReg()
 						if d16.Loc == LocImm {
-							ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d16.Imm.Int()))
-							ctx.EmitSubInt64(r4, ctx.ScratchReg)
+							ctx.EmitMovRegImm64(r1, uint64(d16.Imm.Int()))
 						} else {
-							ctx.EmitSubInt64(r4, d16.Reg)
+							ctx.EmitMovRegReg(r1, d16.Reg)
 						}
+						if d15.Loc == LocImm {
+							ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d15.Imm.Int()))
+							ctx.EmitSubInt64(r1, ctx.ScratchReg)
+						} else {
+							ctx.EmitSubInt64(r1, d15.Reg)
+						}
+						ctx.UnprotectDescRegisters(&d15)
 						ctx.UnprotectDescRegisters(&d16)
-						ctx.UnprotectDescRegisters(&d17)
-						d19 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: r4}
-						ctx.BindReg(r4, &d19)
+						d18 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: r1}
+						ctx.BindReg(r1, &d18)
 					}
-					r5 := ctx.EmitSliceDataAfterLow(&d1, &d16, 16)
-					d20 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: r5}
-					ctx.BindReg(r5, &d20)
-					ctx.BindReg(r5, &d20)
-					var r6 Reg
-					var r7 Reg
-					ctx.SyncDesc(&d20)
-					ctx.EnsureDesc(&d20)
-					if d20.Loc == LocImm {
-						r6 = ctx.AllocReg()
-						ctx.EmitMovRegImm64(r6, uint64(d20.Imm.Int()))
-					} else {
-						r6 = d20.Reg
-					}
-					ctx.ProtectReg(r6)
+					r2 := ctx.EmitSliceDataAfterLow(&d1, &d15, 16)
+					d19 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: r2}
+					ctx.BindReg(r2, &d19)
+					ctx.BindReg(r2, &d19)
+					var r3 Reg
+					var r4 Reg
 					ctx.SyncDesc(&d19)
 					ctx.EnsureDesc(&d19)
 					if d19.Loc == LocImm {
-						r7 = ctx.AllocReg()
-						ctx.EmitMovRegImm64(r7, uint64(d19.Imm.Int()))
+						r3 = ctx.AllocReg()
+						ctx.EmitMovRegImm64(r3, uint64(d19.Imm.Int()))
 					} else {
-						r7 = d19.Reg
+						r3 = d19.Reg
 					}
-					ctx.ProtectReg(r7)
-					r8 := ctx.EmitSliceCapAfterLow(&d1, &d16, r6, r7)
-					ctx.UnprotectReg(r7)
-					ctx.UnprotectReg(r6)
-					d21 = JITValueDesc{Loc: LocRegTriple, Reg: r6, Reg2: r7, Reg3: r8}
-					ctx.BindReg(r6, &d21)
-					ctx.BindReg(r7, &d21)
-					ctx.BindReg(r8, &d21)
-					ctx.BindReg(r6, &d21)
-					ctx.BindReg(r7, &d21)
-					ctx.BindReg(r8, &d21)
-					d22 = ctx.EmitNewSliceFromGoSlice(&d21)
-					ctx.SyncDesc(&d22)
-					if d22.Loc == LocRegPair || d22.Loc == LocStackPair || d22.Loc == LocInputPair {
-						ctx.EmitMovPairToResult(&d22, &result)
-						result.Type = d22.Type
+					ctx.ProtectReg(r3)
+					ctx.SyncDesc(&d18)
+					ctx.EnsureDesc(&d18)
+					if d18.Loc == LocImm {
+						r4 = ctx.AllocReg()
+						ctx.EmitMovRegImm64(r4, uint64(d18.Imm.Int()))
 					} else {
-						switch d22.Type {
+						r4 = d18.Reg
+					}
+					ctx.ProtectReg(r4)
+					r5 := ctx.EmitSliceCapAfterLow(&d1, &d15, r3, r4)
+					ctx.UnprotectReg(r4)
+					ctx.UnprotectReg(r3)
+					d20 = JITValueDesc{Loc: LocRegTriple, Reg: r3, Reg2: r4, Reg3: r5}
+					ctx.BindReg(r3, &d20)
+					ctx.BindReg(r4, &d20)
+					ctx.BindReg(r5, &d20)
+					ctx.BindReg(r3, &d20)
+					ctx.BindReg(r4, &d20)
+					ctx.BindReg(r5, &d20)
+					d21 = ctx.EmitNewSliceFromGoSlice(&d20)
+					ctx.SyncDesc(&d21)
+					if d21.Loc == LocRegPair || d21.Loc == LocStackPair || d21.Loc == LocInputPair {
+						ctx.EmitMovPairToResult(&d21, &result)
+						result.Type = d21.Type
+					} else {
+						switch d21.Type {
 						case tagBool:
-							ctx.EmitMakeBool(result, d22)
+							ctx.EmitMakeBool(result, d21)
 							result.Type = tagBool
 						case tagInt:
-							ctx.EmitMakeInt(result, d22)
+							ctx.EmitMakeInt(result, d21)
 							result.Type = tagInt
 						case tagFloat:
-							ctx.EmitMakeFloat(result, d22)
+							ctx.EmitMakeFloat(result, d21)
 							result.Type = tagFloat
 						case tagNil:
 							ctx.EmitMakeNil(result)
 							result.Type = tagNil
 						default:
-							ctx.EmitMovPairToResult(&d22, &result)
-							result.Type = d22.Type
+							ctx.EmitMovPairToResult(&d21, &result)
+							result.Type = d21.Type
 						}
 					}
 					mergeReturnType(result.Type)
@@ -6888,11 +6930,12 @@ func init_list() {
 				_ = d30
 				var d31 JITValueDesc
 				_ = d31
-				var stackArray47 int32
-				var d48 JITValueDesc
-				_ = d48
+				var d47 JITValueDesc
+				_ = d47
 				var d49 JITValueDesc
 				_ = d49
+				var d50 JITValueDesc
+				_ = d50
 				var d51 JITValueDesc
 				_ = d51
 				var d52 JITValueDesc
@@ -6903,16 +6946,16 @@ func init_list() {
 				_ = d54
 				var d55 JITValueDesc
 				_ = d55
-				var d56 JITValueDesc
-				_ = d56
+				var d57 JITValueDesc
+				_ = d57
 				var d58 JITValueDesc
 				_ = d58
 				var d59 JITValueDesc
 				_ = d59
-				var d60 JITValueDesc
-				_ = d60
-				var d87 JITValueDesc
-				_ = d87
+				var d86 JITValueDesc
+				_ = d86
+				var d88 JITValueDesc
+				_ = d88
 				var d89 JITValueDesc
 				_ = d89
 				var d90 JITValueDesc
@@ -6923,8 +6966,8 @@ func init_list() {
 				_ = d92
 				var d93 JITValueDesc
 				_ = d93
-				var d94 JITValueDesc
-				_ = d94
+				var d127 JITValueDesc
+				_ = d127
 				var d128 JITValueDesc
 				_ = d128
 				var d129 JITValueDesc
@@ -6935,8 +6978,8 @@ func init_list() {
 				_ = d131
 				var d132 JITValueDesc
 				_ = d132
-				var d133 JITValueDesc
-				_ = d133
+				var d172 JITValueDesc
+				_ = d172
 				var d173 JITValueDesc
 				_ = d173
 				var d174 JITValueDesc
@@ -6953,8 +6996,6 @@ func init_list() {
 				_ = d179
 				var d180 JITValueDesc
 				_ = d180
-				var d181 JITValueDesc
-				_ = d181
 				/* DO NEVER MANUALLY EDIT THIS SECTION. RUN make jitgen TO UPDATE */
 				phiBase0 := ctx.AllocStack(int32(56))
 				branchSerial := ctx.branchSerial
@@ -7312,46 +7353,34 @@ func init_list() {
 					d2 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase0) + int32(24)}
 					d3 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase0) + int32(40)}
 					ctx.ReclaimUntrackedRegs()
-					stackArray47 = ctx.AllocStack(int32(0))
-					_ = stackArray47
-					d48 = JITValueDesc{Loc: LocVirtualSlice, Type: tagSlice, KnownSliceLen: int32(0), KnownSliceCap: int32(0), SliceSizeKnown: true}
-					_ = d48
-					r2 := ctx.AllocReg()
-					r3 := ctx.AllocRegExcept(r2)
-					r4 := ctx.AllocRegExcept(r2, r3)
-					d49 = JITValueDesc{Loc: LocRegTriple, Type: JITTypeUnknown, Reg: r2, Reg2: r3, Reg3: r4}
-					ctx.BindReg(r2, &d49)
-					ctx.BindReg(r3, &d49)
-					ctx.BindReg(r4, &d49)
-					ctx.BindReg(r2, &d49)
-					ctx.BindReg(r3, &d49)
-					ctx.BindReg(r4, &d49)
-					ctx.EmitLeaRegMem(d49.Reg, ctx.StackReg, int32(stackArray47))
-					ctx.EmitMovRegImm64(d49.Reg2, uint64(0))
-					ctx.EmitMovRegImm64(d49.Reg3, uint64(0))
-					callResults50 := JITEmitGoCallResults(ctx, jitGoABI_5ab5b68a30746790, []JITValueDesc{d49})
-					d51 = callResults50[0]
-					ctx.SyncDesc(&d51)
-					if d51.Loc == LocRegPair || d51.Loc == LocStackPair || d51.Loc == LocInputPair {
-						ctx.EmitMovPairToResult(&d51, &result)
-						result.Type = d51.Type
+					d47 = ctx.EmitGoCallScalar(jitGoABI_a92b8c1fae012598, nil, 1)
+					d47.RelocatablePointer = true
+					ctx.BindReg(d47.Reg, &d47)
+					sliceResults48 := JITEmitGoCallResults(ctx, jitGoABI_5d50602943add703, []JITValueDesc{d47})
+					d49 = sliceResults48[0]
+					_ = d49
+					d50 = ctx.EmitNewSliceFromGoSlice(&d49)
+					ctx.SyncDesc(&d50)
+					if d50.Loc == LocRegPair || d50.Loc == LocStackPair || d50.Loc == LocInputPair {
+						ctx.EmitMovPairToResult(&d50, &result)
+						result.Type = d50.Type
 					} else {
-						switch d51.Type {
+						switch d50.Type {
 						case tagBool:
-							ctx.EmitMakeBool(result, d51)
+							ctx.EmitMakeBool(result, d50)
 							result.Type = tagBool
 						case tagInt:
-							ctx.EmitMakeInt(result, d51)
+							ctx.EmitMakeInt(result, d50)
 							result.Type = tagInt
 						case tagFloat:
-							ctx.EmitMakeFloat(result, d51)
+							ctx.EmitMakeFloat(result, d50)
 							result.Type = tagFloat
 						case tagNil:
 							ctx.EmitMakeNil(result)
 							result.Type = tagNil
 						default:
-							ctx.EmitMovPairToResult(&d51, &result)
-							result.Type = d51.Type
+							ctx.EmitMovPairToResult(&d50, &result)
+							result.Type = d50.Type
 						}
 					}
 					mergeReturnType(result.Type)
@@ -7373,53 +7402,53 @@ func init_list() {
 					d3 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase0) + int32(40)}
 					ctx.ReclaimUntrackedRegs()
 					ctx.StabilizeDescForControlFlow(&d1)
-					d52 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(0)}
-					d54 = ctx.EmitSliceElementAddress(&d1, &d52, 16)
-					ctx.EnsureDesc(&d54)
-					r5 := ctx.AllocRegExcept(d54.Reg)
-					ctx.EmitMovRegMem(r5, d54.Reg, 8)
-					ctx.EmitMovRegMem(d54.Reg, d54.Reg, 0)
-					d53 = JITValueDesc{Loc: LocRegPair, Type: JITTypeUnknown, Reg: d54.Reg, Reg2: r5}
-					ctx.BindReg(d54.Reg, &d53)
-					ctx.BindReg(r5, &d53)
-					if d53.Type == tagSlice {
-						d55 = jitKnownSliceHeader(ctx, &d53)
+					d51 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(0)}
+					d53 = ctx.EmitSliceElementAddress(&d1, &d51, 16)
+					ctx.EnsureDesc(&d53)
+					r2 := ctx.AllocRegExcept(d53.Reg)
+					ctx.EmitMovRegMem(r2, d53.Reg, 8)
+					ctx.EmitMovRegMem(d53.Reg, d53.Reg, 0)
+					d52 = JITValueDesc{Loc: LocRegPair, Type: JITTypeUnknown, Reg: d53.Reg, Reg2: r2}
+					ctx.BindReg(d53.Reg, &d52)
+					ctx.BindReg(r2, &d52)
+					if d52.Type == tagSlice {
+						d54 = jitKnownSliceHeader(ctx, &d52)
 					} else {
-						d55 = ctx.EmitGoCallScalar(GoFuncAddr(jitAsSlice), []JITValueDesc{d53}, 3)
+						d54 = ctx.EmitGoCallScalar(GoFuncAddr(jitAsSlice), []JITValueDesc{d52}, 3)
 					}
-					if d55.Loc == LocRegTriple {
-						ctx.BindReg(d55.Reg, &d55)
-						ctx.BindReg(d55.Reg2, &d55)
-						ctx.BindReg(d55.Reg3, &d55)
+					if d54.Loc == LocRegTriple {
+						ctx.BindReg(d54.Reg, &d54)
+						ctx.BindReg(d54.Reg2, &d54)
+						ctx.BindReg(d54.Reg3, &d54)
 					}
-					ctx.FreeDesc(&d53)
-					if d55.SliceSizeKnown {
-						d56 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d55.KnownSliceLen))}
-					} else if d55.Loc == LocImm {
-						d56 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d55.StackOff))}
-					} else if d55.Loc == LocStackTriple {
-						d56 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: d55.StackOff + 8, NoHeapPointer: true}
+					ctx.FreeDesc(&d52)
+					if d54.SliceSizeKnown {
+						d55 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d54.KnownSliceLen))}
+					} else if d54.Loc == LocImm {
+						d55 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d54.StackOff))}
+					} else if d54.Loc == LocStackTriple {
+						d55 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: d54.StackOff + 8, NoHeapPointer: true}
 					} else {
-						ctx.EnsureDesc(&d55)
-						if d55.Loc == LocRegPair || d55.Loc == LocRegTriple {
-							d56 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d55.Reg2, ID: 0}
-						} else if d55.Loc == LocReg {
-							d56 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d55.Reg, ID: 0}
+						ctx.EnsureDesc(&d54)
+						if d54.Loc == LocRegPair || d54.Loc == LocRegTriple {
+							d55 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d54.Reg2, ID: 0}
+						} else if d54.Loc == LocReg {
+							d55 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d54.Reg, ID: 0}
 						} else {
 							panic("len on unsupported descriptor location")
 						}
 					}
-					_ = d56
-					ctx.StabilizeDescForControlFlow(&d56)
-					ctx.EnsureDesc(&d56)
-					ctx.EnsureDesc(&d56)
+					_ = d55
+					ctx.StabilizeDescForControlFlow(&d55)
+					ctx.EnsureDesc(&d55)
+					ctx.EnsureDesc(&d55)
 					ctx.ReclaimUntrackedRegs()
-					ctx.EnsureDesc(&d56)
-					ctx.EnsureDesc(&d56)
-					callResults57 := JITEmitGoCallResults(ctx, jitGoABI_a7de20a8fb7c436d, []JITValueDesc{d56, d56})
-					d58 = callResults57[0]
-					d58.Type = tagSlice
-					ctx.StabilizeDescForControlFlow(&d58)
+					ctx.EnsureDesc(&d55)
+					ctx.EnsureDesc(&d55)
+					callResults56 := JITEmitGoCallResults(ctx, jitGoABI_a7de20a8fb7c436d, []JITValueDesc{d55, d55})
+					d57 = callResults56[0]
+					d57.Type = tagSlice
+					ctx.StabilizeDescForControlFlow(&d57)
 					ctx.EmitStoreToStack(JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(0)}, int32(bbs[5].PhiBase)+int32(0))
 					return bbs[5].Render()
 					return result
@@ -7440,103 +7469,103 @@ func init_list() {
 					ctx.ReclaimUntrackedRegs()
 					ctx.StabilizeDescForControlFlow(&d2)
 					ctx.EnsureDesc(&d2)
-					ctx.EnsureDesc(&d56)
-					ctx.EnsureDescsTogether(&d2, &d56)
-					if d2.Loc == LocImm && d56.Loc == LocImm {
-						d59 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d2.Imm.Int() < d56.Imm.Int())}
-					} else if d56.Loc == LocImm {
-						r6 := ctx.AllocRegExcept(d2.Reg)
-						if d56.Imm.Int() >= -2147483648 && d56.Imm.Int() <= 2147483647 {
-							ctx.EmitCmpRegImm32(d2.Reg, int32(d56.Imm.Int()))
+					ctx.EnsureDesc(&d55)
+					ctx.EnsureDescsTogether(&d2, &d55)
+					if d2.Loc == LocImm && d55.Loc == LocImm {
+						d58 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d2.Imm.Int() < d55.Imm.Int())}
+					} else if d55.Loc == LocImm {
+						r3 := ctx.AllocRegExcept(d2.Reg)
+						if d55.Imm.Int() >= -2147483648 && d55.Imm.Int() <= 2147483647 {
+							ctx.EmitCmpRegImm32(d2.Reg, int32(d55.Imm.Int()))
 						} else {
-							ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d56.Imm.Int()))
+							ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d55.Imm.Int()))
 							ctx.EmitCmpInt64(d2.Reg, ctx.ScratchReg)
 						}
-						d59 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r6, Condition: CondSignedLess}
-						ctx.BindReg(r6, &d59)
+						d58 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r3, Condition: CondSignedLess}
+						ctx.BindReg(r3, &d58)
 					} else if d2.Loc == LocImm {
-						r7 := ctx.AllocReg()
+						r4 := ctx.AllocReg()
 						ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d2.Imm.Int()))
-						ctx.EmitCmpInt64(ctx.ScratchReg, d56.Reg)
-						d59 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r7, Condition: CondSignedLess}
-						ctx.BindReg(r7, &d59)
+						ctx.EmitCmpInt64(ctx.ScratchReg, d55.Reg)
+						d58 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r4, Condition: CondSignedLess}
+						ctx.BindReg(r4, &d58)
 					} else {
-						r8 := ctx.AllocRegExcept(d2.Reg)
-						ctx.EmitCmpInt64(d2.Reg, d56.Reg)
-						d59 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r8, Condition: CondSignedLess}
-						ctx.BindReg(r8, &d59)
+						r5 := ctx.AllocRegExcept(d2.Reg)
+						ctx.EmitCmpInt64(d2.Reg, d55.Reg)
+						d58 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r5, Condition: CondSignedLess}
+						ctx.BindReg(r5, &d58)
 					}
-					d60 = d59
-					ctx.SyncDesc(&d60)
-					if d60.Loc != LocImm && d60.Loc != LocFlags {
+					d59 = d58
+					ctx.SyncDesc(&d59)
+					if d59.Loc != LocImm && d59.Loc != LocFlags {
 						panic("jit: fused If condition is neither LocImm nor LocFlags")
 					}
-					if d60.Loc == LocImm {
-						if d60.Imm.Bool() {
+					if d59.Loc == LocImm {
+						if d59.Imm.Bool() {
 							return bbs[6].Render()
 						}
 						return bbs[7].Render()
 					}
-					ctx.EmitJump(d60.Condition, lbl7)
+					ctx.EmitJump(d59.Condition, lbl7)
 					if bbs[7].Rendered {
 						ctx.EmitJmp(lbl8)
 					}
-					ctx.FreeDesc(&d59)
+					ctx.FreeDesc(&d58)
 					ctx.FlushRegisterMoves()
 					if !bbs[7].Rendered {
-						snap61 := d1
-						snap62 := d2
-						snap63 := d3
-						snap64 := d4
-						snap65 := d5
-						snap66 := d6
-						snap67 := d7
-						snap68 := d16
-						snap69 := d26
-						snap70 := d27
-						snap71 := d28
-						snap72 := d29
-						snap73 := d30
-						snap74 := d31
-						snap75 := d48
-						snap76 := d49
+						snap60 := d1
+						snap61 := d2
+						snap62 := d3
+						snap63 := d4
+						snap64 := d5
+						snap65 := d6
+						snap66 := d7
+						snap67 := d16
+						snap68 := d26
+						snap69 := d27
+						snap70 := d28
+						snap71 := d29
+						snap72 := d30
+						snap73 := d31
+						snap74 := d47
+						snap75 := d49
+						snap76 := d50
 						snap77 := d51
 						snap78 := d52
 						snap79 := d53
 						snap80 := d54
 						snap81 := d55
-						snap82 := d56
+						snap82 := d57
 						snap83 := d58
 						snap84 := d59
-						snap85 := d60
-						alloc86 := ctx.SnapshotAllocState()
+						alloc85 := ctx.SnapshotAllocState()
 						bbs[7].Render()
-						ctx.RestoreAllocState(alloc86)
-						d1 = snap61
-						d2 = snap62
-						d3 = snap63
-						d4 = snap64
-						d5 = snap65
-						d6 = snap66
-						d7 = snap67
-						d16 = snap68
-						d26 = snap69
-						d27 = snap70
-						d28 = snap71
-						d29 = snap72
-						d30 = snap73
-						d31 = snap74
-						d48 = snap75
-						d49 = snap76
+						ctx.RestoreAllocState(alloc85)
+						d1 = snap60
+						d2 = snap61
+						d3 = snap62
+						d4 = snap63
+						d5 = snap64
+						d6 = snap65
+						d7 = snap66
+						d16 = snap67
+						d26 = snap68
+						d27 = snap69
+						d28 = snap70
+						d29 = snap71
+						d30 = snap72
+						d31 = snap73
+						d47 = snap74
+						d49 = snap75
+						d50 = snap76
 						d51 = snap77
 						d52 = snap78
 						d53 = snap79
 						d54 = snap80
 						d55 = snap81
-						d56 = snap82
+						d57 = snap82
 						d58 = snap83
 						d59 = snap84
-						d60 = snap85
 					}
 					if !bbs[6].Rendered {
 						return bbs[6].Render()
@@ -7560,50 +7589,50 @@ func init_list() {
 					ctx.ReclaimUntrackedRegs()
 					ctx.StabilizeDescForControlFlow(&d1)
 					if d1.SliceSizeKnown {
-						d87 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d1.KnownSliceLen))}
+						d86 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d1.KnownSliceLen))}
 					} else if d1.Loc == LocImm {
-						d87 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d1.StackOff))}
+						d86 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d1.StackOff))}
 					} else if d1.Loc == LocStackTriple {
-						d87 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: d1.StackOff + 8, NoHeapPointer: true}
+						d86 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: d1.StackOff + 8, NoHeapPointer: true}
 					} else {
 						ctx.EnsureDesc(&d1)
 						if d1.Loc == LocRegPair || d1.Loc == LocRegTriple {
-							d87 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d1.Reg2, ID: 0}
+							d86 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d1.Reg2, ID: 0}
 						} else if d1.Loc == LocReg {
-							d87 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d1.Reg, ID: 0}
+							d86 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d1.Reg, ID: 0}
 						} else {
 							panic("len on unsupported descriptor location")
 						}
 					}
-					_ = d87
-					ctx.EnsureDesc(&d87)
-					ctx.EnsureDesc(&d87)
+					_ = d86
+					ctx.EnsureDesc(&d86)
+					ctx.EnsureDesc(&d86)
 					ctx.ReclaimUntrackedRegs()
-					ctx.EnsureDesc(&d87)
-					ctx.EnsureDesc(&d87)
-					callResults88 := JITEmitGoCallResults(ctx, jitGoABI_a7de20a8fb7c436d, []JITValueDesc{d87, d87})
-					d89 = callResults88[0]
-					d89.Type = tagSlice
-					ctx.StabilizeDescForControlFlow(&d89)
-					ctx.FreeDesc(&d87)
+					ctx.EnsureDesc(&d86)
+					ctx.EnsureDesc(&d86)
+					callResults87 := JITEmitGoCallResults(ctx, jitGoABI_a7de20a8fb7c436d, []JITValueDesc{d86, d86})
+					d88 = callResults87[0]
+					d88.Type = tagSlice
+					ctx.StabilizeDescForControlFlow(&d88)
+					ctx.FreeDesc(&d86)
 					if d1.SliceSizeKnown {
-						d90 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d1.KnownSliceLen))}
+						d89 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d1.KnownSliceLen))}
 					} else if d1.Loc == LocImm {
-						d90 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d1.StackOff))}
+						d89 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d1.StackOff))}
 					} else if d1.Loc == LocStackTriple {
-						d90 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: d1.StackOff + 8, NoHeapPointer: true}
+						d89 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: d1.StackOff + 8, NoHeapPointer: true}
 					} else {
 						ctx.EnsureDesc(&d1)
 						if d1.Loc == LocRegPair || d1.Loc == LocRegTriple {
-							d90 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d1.Reg2, ID: 0}
+							d89 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d1.Reg2, ID: 0}
 						} else if d1.Loc == LocReg {
-							d90 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d1.Reg, ID: 0}
+							d89 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d1.Reg, ID: 0}
 						} else {
 							panic("len on unsupported descriptor location")
 						}
 					}
-					_ = d90
-					ctx.StabilizeDescForControlFlow(&d90)
+					_ = d89
+					ctx.StabilizeDescForControlFlow(&d89)
 					ctx.EmitStoreToStack(JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(-1)}, int32(bbs[8].PhiBase)+int32(0))
 					return bbs[8].Render()
 					return result
@@ -7622,29 +7651,29 @@ func init_list() {
 					d2 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase0) + int32(24)}
 					d3 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase0) + int32(40)}
 					ctx.ReclaimUntrackedRegs()
-					ctx.StabilizeDescForControlFlow(&d58)
-					d91 = ctx.EmitNewSliceFromGoSlice(&d58)
-					ctx.SyncDesc(&d91)
-					if d91.Loc == LocRegPair || d91.Loc == LocStackPair || d91.Loc == LocInputPair {
-						ctx.EmitMovPairToResult(&d91, &result)
-						result.Type = d91.Type
+					ctx.StabilizeDescForControlFlow(&d57)
+					d90 = ctx.EmitNewSliceFromGoSlice(&d57)
+					ctx.SyncDesc(&d90)
+					if d90.Loc == LocRegPair || d90.Loc == LocStackPair || d90.Loc == LocInputPair {
+						ctx.EmitMovPairToResult(&d90, &result)
+						result.Type = d90.Type
 					} else {
-						switch d91.Type {
+						switch d90.Type {
 						case tagBool:
-							ctx.EmitMakeBool(result, d91)
+							ctx.EmitMakeBool(result, d90)
 							result.Type = tagBool
 						case tagInt:
-							ctx.EmitMakeInt(result, d91)
+							ctx.EmitMakeInt(result, d90)
 							result.Type = tagInt
 						case tagFloat:
-							ctx.EmitMakeFloat(result, d91)
+							ctx.EmitMakeFloat(result, d90)
 							result.Type = tagFloat
 						case tagNil:
 							ctx.EmitMakeNil(result)
 							result.Type = tagNil
 						default:
-							ctx.EmitMovPairToResult(&d91, &result)
-							result.Type = d91.Type
+							ctx.EmitMovPairToResult(&d90, &result)
+							result.Type = d90.Type
 						}
 					}
 					mergeReturnType(result.Type)
@@ -7668,132 +7697,132 @@ func init_list() {
 					ctx.EnsureDesc(&d3)
 					ctx.EnsureDesc(&d3)
 					if d3.Loc == LocImm {
-						d92 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d3.Imm.Int() + 1)}
+						d91 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d3.Imm.Int() + 1)}
 					} else {
 						scratch := ctx.AllocRegExcept(d3.Reg)
 						ctx.EmitMovRegReg(scratch, d3.Reg)
 						ctx.EmitIntBinaryImm(JITIntAdd, 64, scratch, 1)
-						d92 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: scratch}
-						ctx.BindReg(scratch, &d92)
+						d91 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: scratch}
+						ctx.BindReg(scratch, &d91)
 					}
-					if d92.Loc == LocReg && d3.Loc == LocReg && d92.Reg == d3.Reg {
+					if d91.Loc == LocReg && d3.Loc == LocReg && d91.Reg == d3.Reg {
 						ctx.TransferReg(d3.Reg)
 						d3.Loc = LocNone
 					}
-					ctx.StabilizeDescForControlFlow(&d92)
+					ctx.StabilizeDescForControlFlow(&d91)
 					ctx.FreeDesc(&d3)
-					ctx.EnsureDesc(&d92)
-					ctx.EnsureDesc(&d90)
-					ctx.EnsureDescsTogether(&d92, &d90)
-					if d92.Loc == LocImm && d90.Loc == LocImm {
-						d93 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d92.Imm.Int() < d90.Imm.Int())}
-					} else if d90.Loc == LocImm {
-						r9 := ctx.AllocRegExcept(d92.Reg)
-						if d90.Imm.Int() >= -2147483648 && d90.Imm.Int() <= 2147483647 {
-							ctx.EmitCmpRegImm32(d92.Reg, int32(d90.Imm.Int()))
+					ctx.EnsureDesc(&d91)
+					ctx.EnsureDesc(&d89)
+					ctx.EnsureDescsTogether(&d91, &d89)
+					if d91.Loc == LocImm && d89.Loc == LocImm {
+						d92 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d91.Imm.Int() < d89.Imm.Int())}
+					} else if d89.Loc == LocImm {
+						r6 := ctx.AllocRegExcept(d91.Reg)
+						if d89.Imm.Int() >= -2147483648 && d89.Imm.Int() <= 2147483647 {
+							ctx.EmitCmpRegImm32(d91.Reg, int32(d89.Imm.Int()))
 						} else {
-							ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d90.Imm.Int()))
-							ctx.EmitCmpInt64(d92.Reg, ctx.ScratchReg)
+							ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d89.Imm.Int()))
+							ctx.EmitCmpInt64(d91.Reg, ctx.ScratchReg)
 						}
-						d93 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r9, Condition: CondSignedLess}
-						ctx.BindReg(r9, &d93)
-					} else if d92.Loc == LocImm {
-						r10 := ctx.AllocReg()
-						ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d92.Imm.Int()))
-						ctx.EmitCmpInt64(ctx.ScratchReg, d90.Reg)
-						d93 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r10, Condition: CondSignedLess}
-						ctx.BindReg(r10, &d93)
+						d92 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r6, Condition: CondSignedLess}
+						ctx.BindReg(r6, &d92)
+					} else if d91.Loc == LocImm {
+						r7 := ctx.AllocReg()
+						ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d91.Imm.Int()))
+						ctx.EmitCmpInt64(ctx.ScratchReg, d89.Reg)
+						d92 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r7, Condition: CondSignedLess}
+						ctx.BindReg(r7, &d92)
 					} else {
-						r11 := ctx.AllocRegExcept(d92.Reg)
-						ctx.EmitCmpInt64(d92.Reg, d90.Reg)
-						d93 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r11, Condition: CondSignedLess}
-						ctx.BindReg(r11, &d93)
+						r8 := ctx.AllocRegExcept(d91.Reg)
+						ctx.EmitCmpInt64(d91.Reg, d89.Reg)
+						d92 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r8, Condition: CondSignedLess}
+						ctx.BindReg(r8, &d92)
 					}
-					d94 = d93
-					ctx.SyncDesc(&d94)
-					if d94.Loc != LocImm && d94.Loc != LocFlags {
+					d93 = d92
+					ctx.SyncDesc(&d93)
+					if d93.Loc != LocImm && d93.Loc != LocFlags {
 						panic("jit: fused If condition is neither LocImm nor LocFlags")
 					}
-					if d94.Loc == LocImm {
-						if d94.Imm.Bool() {
+					if d93.Loc == LocImm {
+						if d93.Imm.Bool() {
 							return bbs[9].Render()
 						}
 						return bbs[10].Render()
 					}
-					ctx.EmitJump(d94.Condition, lbl10)
+					ctx.EmitJump(d93.Condition, lbl10)
 					if bbs[10].Rendered {
 						ctx.EmitJmp(lbl11)
 					}
-					ctx.FreeDesc(&d93)
+					ctx.FreeDesc(&d92)
 					ctx.FlushRegisterMoves()
 					if !bbs[10].Rendered {
-						snap95 := d1
-						snap96 := d2
-						snap97 := d3
-						snap98 := d4
-						snap99 := d5
-						snap100 := d6
-						snap101 := d7
-						snap102 := d16
-						snap103 := d26
-						snap104 := d27
-						snap105 := d28
-						snap106 := d29
-						snap107 := d30
-						snap108 := d31
-						snap109 := d48
-						snap110 := d49
+						snap94 := d1
+						snap95 := d2
+						snap96 := d3
+						snap97 := d4
+						snap98 := d5
+						snap99 := d6
+						snap100 := d7
+						snap101 := d16
+						snap102 := d26
+						snap103 := d27
+						snap104 := d28
+						snap105 := d29
+						snap106 := d30
+						snap107 := d31
+						snap108 := d47
+						snap109 := d49
+						snap110 := d50
 						snap111 := d51
 						snap112 := d52
 						snap113 := d53
 						snap114 := d54
 						snap115 := d55
-						snap116 := d56
+						snap116 := d57
 						snap117 := d58
 						snap118 := d59
-						snap119 := d60
-						snap120 := d87
+						snap119 := d86
+						snap120 := d88
 						snap121 := d89
 						snap122 := d90
 						snap123 := d91
 						snap124 := d92
 						snap125 := d93
-						snap126 := d94
-						alloc127 := ctx.SnapshotAllocState()
+						alloc126 := ctx.SnapshotAllocState()
 						bbs[10].Render()
-						ctx.RestoreAllocState(alloc127)
-						d1 = snap95
-						d2 = snap96
-						d3 = snap97
-						d4 = snap98
-						d5 = snap99
-						d6 = snap100
-						d7 = snap101
-						d16 = snap102
-						d26 = snap103
-						d27 = snap104
-						d28 = snap105
-						d29 = snap106
-						d30 = snap107
-						d31 = snap108
-						d48 = snap109
-						d49 = snap110
+						ctx.RestoreAllocState(alloc126)
+						d1 = snap94
+						d2 = snap95
+						d3 = snap96
+						d4 = snap97
+						d5 = snap98
+						d6 = snap99
+						d7 = snap100
+						d16 = snap101
+						d26 = snap102
+						d27 = snap103
+						d28 = snap104
+						d29 = snap105
+						d30 = snap106
+						d31 = snap107
+						d47 = snap108
+						d49 = snap109
+						d50 = snap110
 						d51 = snap111
 						d52 = snap112
 						d53 = snap113
 						d54 = snap114
 						d55 = snap115
-						d56 = snap116
+						d57 = snap116
 						d58 = snap117
 						d59 = snap118
-						d60 = snap119
-						d87 = snap120
+						d86 = snap119
+						d88 = snap120
 						d89 = snap121
 						d90 = snap122
 						d91 = snap123
 						d92 = snap124
 						d93 = snap125
-						d94 = snap126
 					}
 					if !bbs[9].Rendered {
 						return bbs[9].Render()
@@ -7816,169 +7845,169 @@ func init_list() {
 					d3 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase0) + int32(40)}
 					ctx.ReclaimUntrackedRegs()
 					ctx.StabilizeDescForControlFlow(&d1)
-					ctx.EnsureDesc(&d92)
-					d129 = ctx.EmitSliceElementAddress(&d1, &d92, 16)
-					ctx.EnsureDesc(&d129)
-					r12 := ctx.AllocRegExcept(d129.Reg)
-					ctx.EmitMovRegMem(r12, d129.Reg, 8)
-					ctx.EmitMovRegMem(d129.Reg, d129.Reg, 0)
-					d128 = JITValueDesc{Loc: LocRegPair, Type: JITTypeUnknown, Reg: d129.Reg, Reg2: r12}
-					ctx.BindReg(d129.Reg, &d128)
-					ctx.BindReg(r12, &d128)
-					if d128.Type == tagSlice {
-						d130 = jitKnownSliceHeader(ctx, &d128)
+					ctx.EnsureDesc(&d91)
+					d128 = ctx.EmitSliceElementAddress(&d1, &d91, 16)
+					ctx.EnsureDesc(&d128)
+					r9 := ctx.AllocRegExcept(d128.Reg)
+					ctx.EmitMovRegMem(r9, d128.Reg, 8)
+					ctx.EmitMovRegMem(d128.Reg, d128.Reg, 0)
+					d127 = JITValueDesc{Loc: LocRegPair, Type: JITTypeUnknown, Reg: d128.Reg, Reg2: r9}
+					ctx.BindReg(d128.Reg, &d127)
+					ctx.BindReg(r9, &d127)
+					if d127.Type == tagSlice {
+						d129 = jitKnownSliceHeader(ctx, &d127)
 					} else {
-						d130 = ctx.EmitGoCallScalar(GoFuncAddr(jitAsSlice), []JITValueDesc{d128}, 3)
+						d129 = ctx.EmitGoCallScalar(GoFuncAddr(jitAsSlice), []JITValueDesc{d127}, 3)
 					}
-					if d130.Loc == LocRegTriple {
-						ctx.BindReg(d130.Reg, &d130)
-						ctx.BindReg(d130.Reg2, &d130)
-						ctx.BindReg(d130.Reg3, &d130)
+					if d129.Loc == LocRegTriple {
+						ctx.BindReg(d129.Reg, &d129)
+						ctx.BindReg(d129.Reg2, &d129)
+						ctx.BindReg(d129.Reg3, &d129)
 					}
-					ctx.StabilizeDescForControlFlow(&d130)
-					ctx.FreeDesc(&d128)
-					if d130.SliceSizeKnown {
-						d131 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d130.KnownSliceLen))}
-					} else if d130.Loc == LocImm {
-						d131 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d130.StackOff))}
-					} else if d130.Loc == LocStackTriple {
-						d131 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: d130.StackOff + 8, NoHeapPointer: true}
+					ctx.StabilizeDescForControlFlow(&d129)
+					ctx.FreeDesc(&d127)
+					if d129.SliceSizeKnown {
+						d130 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d129.KnownSliceLen))}
+					} else if d129.Loc == LocImm {
+						d130 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d129.StackOff))}
+					} else if d129.Loc == LocStackTriple {
+						d130 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: d129.StackOff + 8, NoHeapPointer: true}
 					} else {
-						ctx.EnsureDesc(&d130)
-						if d130.Loc == LocRegPair || d130.Loc == LocRegTriple {
-							d131 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d130.Reg2, ID: 0}
-						} else if d130.Loc == LocReg {
-							d131 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d130.Reg, ID: 0}
+						ctx.EnsureDesc(&d129)
+						if d129.Loc == LocRegPair || d129.Loc == LocRegTriple {
+							d130 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d129.Reg2, ID: 0}
+						} else if d129.Loc == LocReg {
+							d130 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d129.Reg, ID: 0}
 						} else {
 							panic("len on unsupported descriptor location")
 						}
 					}
-					_ = d131
+					_ = d130
 					ctx.EnsureDesc(&d2)
-					ctx.EnsureDesc(&d131)
-					ctx.EnsureDescsTogether(&d2, &d131)
-					if d2.Loc == LocImm && d131.Loc == LocImm {
-						d132 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d2.Imm.Int() >= d131.Imm.Int())}
-					} else if d131.Loc == LocImm {
-						r13 := ctx.AllocRegExcept(d2.Reg)
-						if d131.Imm.Int() >= -2147483648 && d131.Imm.Int() <= 2147483647 {
-							ctx.EmitCmpRegImm32(d2.Reg, int32(d131.Imm.Int()))
+					ctx.EnsureDesc(&d130)
+					ctx.EnsureDescsTogether(&d2, &d130)
+					if d2.Loc == LocImm && d130.Loc == LocImm {
+						d131 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d2.Imm.Int() >= d130.Imm.Int())}
+					} else if d130.Loc == LocImm {
+						r10 := ctx.AllocRegExcept(d2.Reg)
+						if d130.Imm.Int() >= -2147483648 && d130.Imm.Int() <= 2147483647 {
+							ctx.EmitCmpRegImm32(d2.Reg, int32(d130.Imm.Int()))
 						} else {
-							ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d131.Imm.Int()))
+							ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d130.Imm.Int()))
 							ctx.EmitCmpInt64(d2.Reg, ctx.ScratchReg)
 						}
-						d132 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r13, Condition: CondSignedGreaterOrEqual}
-						ctx.BindReg(r13, &d132)
+						d131 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r10, Condition: CondSignedGreaterOrEqual}
+						ctx.BindReg(r10, &d131)
 					} else if d2.Loc == LocImm {
-						r14 := ctx.AllocReg()
+						r11 := ctx.AllocReg()
 						ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d2.Imm.Int()))
-						ctx.EmitCmpInt64(ctx.ScratchReg, d131.Reg)
-						d132 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r14, Condition: CondSignedGreaterOrEqual}
-						ctx.BindReg(r14, &d132)
+						ctx.EmitCmpInt64(ctx.ScratchReg, d130.Reg)
+						d131 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r11, Condition: CondSignedGreaterOrEqual}
+						ctx.BindReg(r11, &d131)
 					} else {
-						r15 := ctx.AllocRegExcept(d2.Reg)
-						ctx.EmitCmpInt64(d2.Reg, d131.Reg)
-						d132 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r15, Condition: CondSignedGreaterOrEqual}
-						ctx.BindReg(r15, &d132)
+						r12 := ctx.AllocRegExcept(d2.Reg)
+						ctx.EmitCmpInt64(d2.Reg, d130.Reg)
+						d131 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r12, Condition: CondSignedGreaterOrEqual}
+						ctx.BindReg(r12, &d131)
 					}
-					ctx.FreeDesc(&d131)
-					d133 = d132
-					ctx.SyncDesc(&d133)
-					if d133.Loc != LocImm && d133.Loc != LocFlags {
+					ctx.FreeDesc(&d130)
+					d132 = d131
+					ctx.SyncDesc(&d132)
+					if d132.Loc != LocImm && d132.Loc != LocFlags {
 						panic("jit: fused If condition is neither LocImm nor LocFlags")
 					}
-					if d133.Loc == LocImm {
-						if d133.Imm.Bool() {
+					if d132.Loc == LocImm {
+						if d132.Imm.Bool() {
 							return bbs[11].Render()
 						}
 						return bbs[12].Render()
 					}
-					ctx.EmitJump(d133.Condition, lbl12)
+					ctx.EmitJump(d132.Condition, lbl12)
 					if bbs[12].Rendered {
 						ctx.EmitJmp(lbl13)
 					}
-					ctx.FreeDesc(&d132)
+					ctx.FreeDesc(&d131)
 					ctx.FlushRegisterMoves()
 					if !bbs[12].Rendered {
-						snap134 := d1
-						snap135 := d2
-						snap136 := d3
-						snap137 := d4
-						snap138 := d5
-						snap139 := d6
-						snap140 := d7
-						snap141 := d16
-						snap142 := d26
-						snap143 := d27
-						snap144 := d28
-						snap145 := d29
-						snap146 := d30
-						snap147 := d31
-						snap148 := d48
-						snap149 := d49
+						snap133 := d1
+						snap134 := d2
+						snap135 := d3
+						snap136 := d4
+						snap137 := d5
+						snap138 := d6
+						snap139 := d7
+						snap140 := d16
+						snap141 := d26
+						snap142 := d27
+						snap143 := d28
+						snap144 := d29
+						snap145 := d30
+						snap146 := d31
+						snap147 := d47
+						snap148 := d49
+						snap149 := d50
 						snap150 := d51
 						snap151 := d52
 						snap152 := d53
 						snap153 := d54
 						snap154 := d55
-						snap155 := d56
+						snap155 := d57
 						snap156 := d58
 						snap157 := d59
-						snap158 := d60
-						snap159 := d87
+						snap158 := d86
+						snap159 := d88
 						snap160 := d89
 						snap161 := d90
 						snap162 := d91
 						snap163 := d92
 						snap164 := d93
-						snap165 := d94
+						snap165 := d127
 						snap166 := d128
 						snap167 := d129
 						snap168 := d130
 						snap169 := d131
 						snap170 := d132
-						snap171 := d133
-						alloc172 := ctx.SnapshotAllocState()
+						alloc171 := ctx.SnapshotAllocState()
 						bbs[12].Render()
-						ctx.RestoreAllocState(alloc172)
-						d1 = snap134
-						d2 = snap135
-						d3 = snap136
-						d4 = snap137
-						d5 = snap138
-						d6 = snap139
-						d7 = snap140
-						d16 = snap141
-						d26 = snap142
-						d27 = snap143
-						d28 = snap144
-						d29 = snap145
-						d30 = snap146
-						d31 = snap147
-						d48 = snap148
-						d49 = snap149
+						ctx.RestoreAllocState(alloc171)
+						d1 = snap133
+						d2 = snap134
+						d3 = snap135
+						d4 = snap136
+						d5 = snap137
+						d6 = snap138
+						d7 = snap139
+						d16 = snap140
+						d26 = snap141
+						d27 = snap142
+						d28 = snap143
+						d29 = snap144
+						d30 = snap145
+						d31 = snap146
+						d47 = snap147
+						d49 = snap148
+						d50 = snap149
 						d51 = snap150
 						d52 = snap151
 						d53 = snap152
 						d54 = snap153
 						d55 = snap154
-						d56 = snap155
+						d57 = snap155
 						d58 = snap156
 						d59 = snap157
-						d60 = snap158
-						d87 = snap159
+						d86 = snap158
+						d88 = snap159
 						d89 = snap160
 						d90 = snap161
 						d91 = snap162
 						d92 = snap163
 						d93 = snap164
-						d94 = snap165
+						d127 = snap165
 						d128 = snap166
 						d129 = snap167
 						d130 = snap168
 						d131 = snap169
 						d132 = snap170
-						d133 = snap171
 					}
 					if !bbs[11].Rendered {
 						return bbs[11].Render()
@@ -8000,43 +8029,43 @@ func init_list() {
 					d2 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase0) + int32(24)}
 					d3 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase0) + int32(40)}
 					ctx.ReclaimUntrackedRegs()
-					ctx.StabilizeDescForControlFlow(&d58)
-					ctx.StabilizeDescForControlFlow(&d89)
-					d173 = ctx.EmitNewSliceFromGoSlice(&d89)
+					ctx.StabilizeDescForControlFlow(&d57)
+					ctx.StabilizeDescForControlFlow(&d88)
+					d172 = ctx.EmitNewSliceFromGoSlice(&d88)
 					ctx.EnsureDesc(&d2)
-					ctx.SyncDesc(&d173)
-					ctx.SyncDesc(&d58)
+					ctx.SyncDesc(&d172)
+					ctx.SyncDesc(&d57)
 					ctx.SyncDesc(&d2)
-					d174 = d58
+					d173 = d57
+					d173.ID = 0
+					d174 = d2
 					d174.ID = 0
-					d175 = d2
-					d175.ID = 0
-					if !ctx.TryEmitStoreScmerSliceElement(&d174, &d175, &d173, int32(16)) {
+					if !ctx.TryEmitStoreScmerSliceElement(&d173, &d174, &d172, int32(16)) {
 						ctx.StabilizeDescAcrossNestedCall(&d2)
-						d175 = d2
-						d175.ID = 0
-						ctx.EmitStoreScmerSliceElement(&d174, &d175, &d173, int32(16))
+						d174 = d2
+						d174.ID = 0
+						ctx.EmitStoreScmerSliceElement(&d173, &d174, &d172, int32(16))
 					}
-					ctx.FreeDesc(&d175)
-					ctx.FreeDesc(&d173)
+					ctx.FreeDesc(&d174)
+					ctx.FreeDesc(&d172)
 					ctx.EnsureDesc(&d2)
 					ctx.EnsureDesc(&d2)
 					if d2.Loc == LocImm {
-						d176 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d2.Imm.Int() + 1)}
+						d175 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d2.Imm.Int() + 1)}
 					} else {
 						scratch := ctx.AllocRegExcept(d2.Reg)
 						ctx.EmitMovRegReg(scratch, d2.Reg)
 						ctx.EmitIntBinaryImm(JITIntAdd, 64, scratch, 1)
-						d176 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: scratch}
-						ctx.BindReg(scratch, &d176)
+						d175 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: scratch}
+						ctx.BindReg(scratch, &d175)
 					}
-					if d176.Loc == LocReg && d2.Loc == LocReg && d176.Reg == d2.Reg {
+					if d175.Loc == LocReg && d2.Loc == LocReg && d175.Reg == d2.Reg {
 						ctx.TransferReg(d2.Reg)
 						d2.Loc = LocNone
 					}
-					ctx.EnsureDesc(&d176)
-					ctx.EmitStoreToStack(d176, int32(bbs[5].PhiBase)+int32(0))
-					ctx.StabilizeDescForControlFlow(&d176)
+					ctx.EnsureDesc(&d175)
+					ctx.EmitStoreToStack(d175, int32(bbs[5].PhiBase)+int32(0))
+					ctx.StabilizeDescForControlFlow(&d175)
 					return bbs[5].Render()
 					return result
 				}
@@ -8072,50 +8101,50 @@ func init_list() {
 					d2 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase0) + int32(24)}
 					d3 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase0) + int32(40)}
 					ctx.ReclaimUntrackedRegs()
-					ctx.StabilizeDescForControlFlow(&d89)
+					ctx.StabilizeDescForControlFlow(&d88)
 					ctx.EnsureDesc(&d2)
-					d178 = ctx.EmitSliceElementAddress(&d130, &d2, 16)
-					ctx.EnsureDesc(&d178)
-					r16 := ctx.AllocRegExcept(d178.Reg)
-					ctx.EmitMovRegMem(r16, d178.Reg, 8)
-					ctx.EmitMovRegMem(d178.Reg, d178.Reg, 0)
-					d177 = JITValueDesc{Loc: LocRegPair, Type: JITTypeUnknown, Reg: d178.Reg, Reg2: r16}
-					ctx.BindReg(d178.Reg, &d177)
-					ctx.BindReg(r16, &d177)
-					ctx.EnsureDesc(&d92)
-					ctx.SyncDesc(&d177)
-					ctx.SyncDesc(&d89)
-					ctx.SyncDesc(&d92)
-					d179 = d89
+					d177 = ctx.EmitSliceElementAddress(&d129, &d2, 16)
+					ctx.EnsureDesc(&d177)
+					r13 := ctx.AllocRegExcept(d177.Reg)
+					ctx.EmitMovRegMem(r13, d177.Reg, 8)
+					ctx.EmitMovRegMem(d177.Reg, d177.Reg, 0)
+					d176 = JITValueDesc{Loc: LocRegPair, Type: JITTypeUnknown, Reg: d177.Reg, Reg2: r13}
+					ctx.BindReg(d177.Reg, &d176)
+					ctx.BindReg(r13, &d176)
+					ctx.EnsureDesc(&d91)
+					ctx.SyncDesc(&d176)
+					ctx.SyncDesc(&d88)
+					ctx.SyncDesc(&d91)
+					d178 = d88
+					d178.ID = 0
+					d179 = d91
 					d179.ID = 0
-					d180 = d92
-					d180.ID = 0
-					if !ctx.TryEmitStoreScmerSliceElement(&d179, &d180, &d177, int32(16)) {
-						ctx.StabilizeDescAcrossNestedCall(&d92)
-						d180 = d92
-						d180.ID = 0
-						ctx.EmitStoreScmerSliceElement(&d179, &d180, &d177, int32(16))
+					if !ctx.TryEmitStoreScmerSliceElement(&d178, &d179, &d176, int32(16)) {
+						ctx.StabilizeDescAcrossNestedCall(&d91)
+						d179 = d91
+						d179.ID = 0
+						ctx.EmitStoreScmerSliceElement(&d178, &d179, &d176, int32(16))
 					}
-					ctx.FreeDesc(&d180)
-					ctx.FreeDesc(&d177)
-					ctx.SyncDesc(&d92)
-					if d92.Loc == LocReg || d92.Loc == LocFPReg {
-						ctx.ProtectReg(d92.Reg)
-					} else if d92.Loc == LocRegPair {
-						ctx.ProtectReg(d92.Reg)
-						ctx.ProtectReg(d92.Reg2)
+					ctx.FreeDesc(&d179)
+					ctx.FreeDesc(&d176)
+					ctx.SyncDesc(&d91)
+					if d91.Loc == LocReg || d91.Loc == LocFPReg {
+						ctx.ProtectReg(d91.Reg)
+					} else if d91.Loc == LocRegPair {
+						ctx.ProtectReg(d91.Reg)
+						ctx.ProtectReg(d91.Reg2)
 					}
-					d181 = d92
-					if d181.Loc == LocNone {
+					d180 = d91
+					if d180.Loc == LocNone {
 						panic("jit: phi source has no location")
 					}
-					ctx.EnsureDesc(&d181)
-					ctx.EmitStoreToStack(d181, int32(bbs[8].PhiBase)+int32(0))
-					if d92.Loc == LocReg || d92.Loc == LocFPReg {
-						ctx.UnprotectReg(d92.Reg)
-					} else if d92.Loc == LocRegPair {
-						ctx.UnprotectReg(d92.Reg)
-						ctx.UnprotectReg(d92.Reg2)
+					ctx.EnsureDesc(&d180)
+					ctx.EmitStoreToStack(d180, int32(bbs[8].PhiBase)+int32(0))
+					if d91.Loc == LocReg || d91.Loc == LocFPReg {
+						ctx.UnprotectReg(d91.Reg)
+					} else if d91.Loc == LocRegPair {
+						ctx.UnprotectReg(d91.Reg)
+						ctx.UnprotectReg(d91.Reg2)
 					}
 					return bbs[8].Render()
 					return result
@@ -16814,61 +16843,62 @@ func init_list() {
 					ctx.Coverage.NativeCalls++
 					return jitEmitGeneratedCallBoundary(ctx, declaration, sourceArgs, args, result)
 				}
-				var stackArray3 int32
-				var d4 JITValueDesc
-				_ = d4
+				var d3 JITValueDesc
+				_ = d3
 				var d5 JITValueDesc
 				_ = d5
 				var d6 JITValueDesc
 				_ = d6
 				var d7 JITValueDesc
 				_ = d7
-				var d9 JITValueDesc
-				_ = d9
+				var d8 JITValueDesc
+				_ = d8
 				var d10 JITValueDesc
 				_ = d10
-				var stackArray12 int32
+				var d11 JITValueDesc
+				_ = d11
 				var stackArray13 int32
-				var d14 JITValueDesc
-				_ = d14
+				var stackArray14 int32
 				var d15 JITValueDesc
 				_ = d15
 				var d16 JITValueDesc
 				_ = d16
 				var d17 JITValueDesc
 				_ = d17
-				var callbackResultOff19 int32
-				var d22 JITValueDesc
-				_ = d22
-				var d24 JITValueDesc
-				_ = d24
+				var d18 JITValueDesc
+				_ = d18
+				var callbackResultOff20 int32
+				var d23 JITValueDesc
+				_ = d23
 				var d25 JITValueDesc
 				_ = d25
 				var d26 JITValueDesc
 				_ = d26
 				var d27 JITValueDesc
 				_ = d27
-				var d46 JITValueDesc
-				_ = d46
-				var stackArray47 int32
+				var d28 JITValueDesc
+				_ = d28
 				var d48 JITValueDesc
 				_ = d48
-				var d49 JITValueDesc
-				_ = d49
+				var stackArray49 int32
+				var d50 JITValueDesc
+				_ = d50
 				var d51 JITValueDesc
 				_ = d51
-				var d52 JITValueDesc
-				_ = d52
 				var d53 JITValueDesc
 				_ = d53
 				var d54 JITValueDesc
 				_ = d54
-				var d58 JITValueDesc
-				_ = d58
+				var d55 JITValueDesc
+				_ = d55
+				var d56 JITValueDesc
+				_ = d56
 				var d60 JITValueDesc
 				_ = d60
-				var d61 JITValueDesc
-				_ = d61
+				var d62 JITValueDesc
+				_ = d62
+				var d63 JITValueDesc
+				_ = d63
 				/* DO NEVER MANUALLY EDIT THIS SECTION. RUN make jitgen TO UPDATE */
 				phiBase0 := ctx.AllocStack(int32(40))
 				branchSerial := ctx.branchSerial
@@ -16933,61 +16963,56 @@ func init_list() {
 					d1 = JITValueDesc{Loc: LocStackTriple, Type: JITTypeUnknown, StackOff: int32(phiBase0) + int32(0)}
 					d2 = JITValueDesc{Loc: LocStackPair, Type: JITTypeUnknown, StackOff: int32(phiBase0) + int32(24)}
 					ctx.ReclaimUntrackedRegs()
-					stackArray3 = ctx.AllocStack(int32(0))
-					_ = stackArray3
-					d4 = JITValueDesc{Loc: LocVirtualSlice, Type: tagSlice, KnownSliceLen: int32(0), KnownSliceCap: int32(0), SliceSizeKnown: true}
-					_ = d4
-					ctx.StabilizeDescForControlFlow(&d4)
-					d5 = args[0]
-					d5.ID = 0
+					d3 = ctx.EmitGoCallScalar(jitGoABI_a92b8c1fae012598, nil, 1)
+					d3.RelocatablePointer = true
+					ctx.BindReg(d3.Reg, &d3)
+					sliceResults4 := JITEmitGoCallResults(ctx, jitGoABI_5d50602943add703, []JITValueDesc{d3})
+					d5 = sliceResults4[0]
+					_ = d5
 					ctx.StabilizeDescForControlFlow(&d5)
-					d6 = args[1]
+					d6 = args[0]
 					d6.ID = 0
-					if d6.Loc == LocLambdaTemplate {
-						d7 = d6
-					} else if d6.Loc == LocImm {
-						optimizedCallback8 := jitPrepareCallback(d6.Imm)
-						ctx.TrackImm(optimizedCallback8)
-						d7 = JITValueDesc{Loc: LocImm, Type: tagFunc, Imm: optimizedCallback8, Rooted: true}
+					ctx.StabilizeDescForControlFlow(&d6)
+					d7 = args[1]
+					d7.ID = 0
+					if d7.Loc == LocLambdaTemplate {
+						d8 = d7
+					} else if d7.Loc == LocImm {
+						optimizedCallback9 := jitPrepareCallback(d7.Imm)
+						ctx.TrackImm(optimizedCallback9)
+						d8 = JITValueDesc{Loc: LocImm, Type: tagFunc, Imm: optimizedCallback9, Rooted: true}
 					} else {
-						if d6.Loc == LocInputPair && int(d6.StackOff) < ctx.InputArgCount {
-							d7 = ctx.RequestOptimizedCallback(int(d6.StackOff))
+						if d7.Loc == LocInputPair && int(d7.StackOff) < ctx.InputArgCount {
+							d8 = ctx.RequestOptimizedCallback(int(d7.StackOff))
 						} else {
-							d7 = jitCopyScmerToPair(ctx, d6)
+							d8 = jitCopyScmerToPair(ctx, d7)
 						}
 					}
-					ctx.FreeDesc(&d6)
-					ctx.EnsureDesc(&d7)
-					ctx.StabilizeDescForControlFlow(&d7)
-					d9 = args[2]
-					d9.ID = 0
-					if d9.Loc == LocLambdaTemplate {
-						d10 = d9
-					} else if d9.Loc == LocImm {
-						optimizedCallback11 := jitPrepareCallback(d9.Imm)
-						ctx.TrackImm(optimizedCallback11)
-						d10 = JITValueDesc{Loc: LocImm, Type: tagFunc, Imm: optimizedCallback11, Rooted: true}
+					ctx.FreeDesc(&d7)
+					ctx.EnsureDesc(&d8)
+					ctx.StabilizeDescForControlFlow(&d8)
+					d10 = args[2]
+					d10.ID = 0
+					if d10.Loc == LocLambdaTemplate {
+						d11 = d10
+					} else if d10.Loc == LocImm {
+						optimizedCallback12 := jitPrepareCallback(d10.Imm)
+						ctx.TrackImm(optimizedCallback12)
+						d11 = JITValueDesc{Loc: LocImm, Type: tagFunc, Imm: optimizedCallback12, Rooted: true}
 					} else {
-						if d9.Loc == LocInputPair && int(d9.StackOff) < ctx.InputArgCount {
-							d10 = ctx.RequestOptimizedCallback(int(d9.StackOff))
+						if d10.Loc == LocInputPair && int(d10.StackOff) < ctx.InputArgCount {
+							d11 = ctx.RequestOptimizedCallback(int(d10.StackOff))
 						} else {
-							d10 = jitCopyScmerToPair(ctx, d9)
+							d11 = jitCopyScmerToPair(ctx, d10)
 						}
 					}
-					ctx.FreeDesc(&d9)
-					ctx.EnsureDesc(&d10)
-					ctx.StabilizeDescForControlFlow(&d10)
-					stackArray12 = ctx.AllocStack(int32(16))
-					_ = stackArray12
+					ctx.FreeDesc(&d10)
+					ctx.EnsureDesc(&d11)
+					ctx.StabilizeDescForControlFlow(&d11)
 					stackArray13 = ctx.AllocStack(int32(16))
 					_ = stackArray13
-					ctx.SyncDesc(&d4)
-					if d4.Loc == LocReg || d4.Loc == LocFPReg {
-						ctx.ProtectReg(d4.Reg)
-					} else if d4.Loc == LocRegPair {
-						ctx.ProtectReg(d4.Reg)
-						ctx.ProtectReg(d4.Reg2)
-					}
+					stackArray14 = ctx.AllocStack(int32(16))
+					_ = stackArray14
 					ctx.SyncDesc(&d5)
 					if d5.Loc == LocReg || d5.Loc == LocFPReg {
 						ctx.ProtectReg(d5.Reg)
@@ -16995,49 +17020,56 @@ func init_list() {
 						ctx.ProtectReg(d5.Reg)
 						ctx.ProtectReg(d5.Reg2)
 					}
-					d14 = d4
-					if d14.Loc == LocNone {
-						panic("jit: phi source has no location")
-					}
-					ctx.SyncDesc(&d14)
-					if d14.Loc == LocStackTriple {
-						ctx.EmitCopyStackWords(d14, int32(bbs[1].PhiBase)+int32(0), 3)
-					} else {
-						if d14.Loc != LocRegTriple {
-							panic("jit: slice phi source is not a triple")
-						}
-						ctx.EmitStoreRegMem(d14.Reg, ctx.StackReg, int32(bbs[1].PhiBase)+int32(0))
-						ctx.EmitStoreRegMem(d14.Reg2, ctx.StackReg, int32(bbs[1].PhiBase)+int32(0)+8)
-						ctx.EmitStoreRegMem(d14.Reg3, ctx.StackReg, int32(bbs[1].PhiBase)+int32(0)+16)
+					ctx.SyncDesc(&d6)
+					if d6.Loc == LocReg || d6.Loc == LocFPReg {
+						ctx.ProtectReg(d6.Reg)
+					} else if d6.Loc == LocRegPair {
+						ctx.ProtectReg(d6.Reg)
+						ctx.ProtectReg(d6.Reg2)
 					}
 					d15 = d5
 					if d15.Loc == LocNone {
 						panic("jit: phi source has no location")
 					}
 					ctx.SyncDesc(&d15)
-					if d15.Loc == LocStackPair {
-						ctx.EmitCopyStackWords(d15, int32(bbs[1].PhiBase)+int32(24), 2)
-					} else if d15.Loc == LocInputPair {
-						ctx.EnsureDesc(&d15)
-						ctx.EmitStoreScmerToStack(d15, int32(bbs[1].PhiBase)+int32(24))
-					} else if d15.Loc == LocRegPair || d15.Loc == LocImm {
-						ctx.EmitStoreScmerToStack(d15, int32(bbs[1].PhiBase)+int32(24))
+					if d15.Loc == LocStackTriple {
+						ctx.EmitCopyStackWords(d15, int32(bbs[1].PhiBase)+int32(0), 3)
 					} else {
-						ctx.EnsureDesc(&d15)
-						ctx.EmitStoreToStack(d15, int32(bbs[1].PhiBase)+int32(24))
-						ctx.EmitStoreToStack(JITValueDesc{Loc: LocImm, Imm: NewInt(0)}, (int32(bbs[1].PhiBase)+int32(24))+8)
+						if d15.Loc != LocRegTriple {
+							panic("jit: slice phi source is not a triple")
+						}
+						ctx.EmitStoreRegMem(d15.Reg, ctx.StackReg, int32(bbs[1].PhiBase)+int32(0))
+						ctx.EmitStoreRegMem(d15.Reg2, ctx.StackReg, int32(bbs[1].PhiBase)+int32(0)+8)
+						ctx.EmitStoreRegMem(d15.Reg3, ctx.StackReg, int32(bbs[1].PhiBase)+int32(0)+16)
 					}
-					if d4.Loc == LocReg || d4.Loc == LocFPReg {
-						ctx.UnprotectReg(d4.Reg)
-					} else if d4.Loc == LocRegPair {
-						ctx.UnprotectReg(d4.Reg)
-						ctx.UnprotectReg(d4.Reg2)
+					d16 = d6
+					if d16.Loc == LocNone {
+						panic("jit: phi source has no location")
+					}
+					ctx.SyncDesc(&d16)
+					if d16.Loc == LocStackPair {
+						ctx.EmitCopyStackWords(d16, int32(bbs[1].PhiBase)+int32(24), 2)
+					} else if d16.Loc == LocInputPair {
+						ctx.EnsureDesc(&d16)
+						ctx.EmitStoreScmerToStack(d16, int32(bbs[1].PhiBase)+int32(24))
+					} else if d16.Loc == LocRegPair || d16.Loc == LocImm {
+						ctx.EmitStoreScmerToStack(d16, int32(bbs[1].PhiBase)+int32(24))
+					} else {
+						ctx.EnsureDesc(&d16)
+						ctx.EmitStoreToStack(d16, int32(bbs[1].PhiBase)+int32(24))
+						ctx.EmitStoreToStack(JITValueDesc{Loc: LocImm, Imm: NewInt(0)}, (int32(bbs[1].PhiBase)+int32(24))+8)
 					}
 					if d5.Loc == LocReg || d5.Loc == LocFPReg {
 						ctx.UnprotectReg(d5.Reg)
 					} else if d5.Loc == LocRegPair {
 						ctx.UnprotectReg(d5.Reg)
 						ctx.UnprotectReg(d5.Reg2)
+					}
+					if d6.Loc == LocReg || d6.Loc == LocFPReg {
+						ctx.UnprotectReg(d6.Reg)
+					} else if d6.Loc == LocRegPair {
+						ctx.UnprotectReg(d6.Reg)
+						ctx.UnprotectReg(d6.Reg2)
 					}
 					return bbs[1].Render()
 					return result
@@ -17055,101 +17087,104 @@ func init_list() {
 					d1 = JITValueDesc{Loc: LocStackTriple, Type: JITTypeUnknown, StackOff: int32(phiBase0) + int32(0)}
 					d2 = JITValueDesc{Loc: LocStackPair, Type: JITTypeUnknown, StackOff: int32(phiBase0) + int32(24)}
 					ctx.ReclaimUntrackedRegs()
-					ctx.StabilizeDescForControlFlow(&d7)
+					ctx.StabilizeDescForControlFlow(&d5)
+					ctx.StabilizeDescForControlFlow(&d8)
 					ctx.StabilizeDescForControlFlow(&d1)
 					ctx.StabilizeDescForControlFlow(&d2)
 					ctx.SyncDesc(&d2)
-					ctx.EmitStoreScmerToStack(d2, int32(stackArray12)+int32(0))
-					d16 = JITValueDesc{Loc: LocVirtualSlice, Type: tagSlice, KnownSliceLen: int32(1), KnownSliceCap: int32(1), SliceSizeKnown: true}
-					_ = d16
-					callbackArgs18 := make([]JITValueDesc, 1)
-					callbackArgs18[0] = JITValueDesc{Loc: LocStackPair, Type: JITTypeUnknown, StackOff: int32(stackArray12) + 0}
+					ctx.EmitStoreScmerToStack(d2, int32(stackArray13)+int32(0))
+					d17 = JITValueDesc{Loc: LocVirtualSlice, Type: tagSlice, KnownSliceLen: int32(1), KnownSliceCap: int32(1), SliceSizeKnown: true}
 					_ = d17
-					callbackResultOff19 = ctx.AllocStack(16)
-					ctx.PrepareScmerStackTarget(int32(callbackResultOff19))
-					ctx.FreeDesc(&d16)
-					if d7.Loc == LocLambdaTemplate && d7.Lambda != nil {
-						stableCallbackArgs20 := ctx.StabilizeCallbackArgs(callbackArgs18)
+					callbackArgs19 := make([]JITValueDesc, 1)
+					callbackArgs19[0] = JITValueDesc{Loc: LocStackPair, Type: JITTypeUnknown, StackOff: int32(stackArray13) + 0}
+					_ = d18
+					callbackResultOff20 = ctx.AllocStack(16)
+					ctx.PrepareScmerStackTarget(int32(callbackResultOff20))
+					ctx.FreeDesc(&d17)
+					if d8.Loc == LocLambdaTemplate && d8.Lambda != nil {
+						stableCallbackArgs21 := ctx.StabilizeCallbackArgs(callbackArgs19)
 						ctx.ReclaimUntrackedRegs()
-						outerRegs21 := ctx.PreserveOuterRegs()
-						d17 = JITEmitProcInlineWithOuter(ctx, d7.Lambda.Proc, d7.Lambda.Outer, stableCallbackArgs20, ctx.SliceBase, JITValueDesc{Loc: LocStackPair, Type: JITTypeUnknown, StackOff: int32(callbackResultOff19), ID: 0})
-						ctx.RestoreOuterRegs(outerRegs21)
+						outerRegs22 := ctx.PreserveOuterRegs()
+						d18 = JITEmitProcInlineWithOuter(ctx, d8.Lambda.Proc, d8.Lambda.Outer, stableCallbackArgs21, ctx.SliceBase, JITValueDesc{Loc: LocStackPair, Type: JITTypeUnknown, StackOff: int32(callbackResultOff20), ID: 0})
+						ctx.RestoreOuterRegs(outerRegs22)
 						ctx.ReclaimUntrackedRegs()
 					} else {
-						d22, knownBuiltin23 := jitEmitKnownDeclaration(ctx, d7, callbackArgs18, JITValueDesc{Loc: LocStackPair, Type: JITTypeUnknown, StackOff: int32(callbackResultOff19), ID: 0})
-						if knownBuiltin23 {
-							d17 = d22
+						d23, knownBuiltin24 := jitEmitKnownDeclaration(ctx, d8, callbackArgs19, JITValueDesc{Loc: LocStackPair, Type: JITTypeUnknown, StackOff: int32(callbackResultOff20), ID: 0})
+						if knownBuiltin24 {
+							d18 = d23
 						} else {
 							ctx.Coverage.DynamicCalls++
-							d24 = jitCopyScmerToPair(ctx, d7)
-							d17 = jitEmitDynamicCallableAt(ctx, d24, callbackArgs18, int32(stackArray12), JITValueDesc{Loc: LocStackPair, Type: JITTypeUnknown, StackOff: int32(callbackResultOff19), ID: 0})
+							d25 = jitCopyScmerToPair(ctx, d8)
+							d18 = jitEmitDynamicCallableAt(ctx, d25, callbackArgs19, int32(stackArray13), JITValueDesc{Loc: LocStackPair, Type: JITTypeUnknown, StackOff: int32(callbackResultOff20), ID: 0})
 						}
 					}
-					d26 = d17
-					d26.ID = 0
-					d25 = ctx.EmitBoolDesc(&d26, JITValueDesc{Loc: LocAny})
-					ctx.FreeDesc(&d17)
-					d27 = d25
-					ctx.EnsureDesc(&d27)
-					if d27.Loc != LocImm && d27.Loc != LocReg {
+					d27 = d18
+					d27.ID = 0
+					d26 = ctx.EmitBoolDesc(&d27, JITValueDesc{Loc: LocAny})
+					ctx.FreeDesc(&d18)
+					d28 = d26
+					ctx.EnsureDesc(&d28)
+					if d28.Loc != LocImm && d28.Loc != LocReg {
 						panic("jit: If condition is neither LocImm nor LocReg")
 					}
-					if d27.Loc == LocImm {
-						if d27.Imm.Bool() {
+					if d28.Loc == LocImm {
+						if d28.Imm.Bool() {
 							return bbs[3].Render()
 						}
 						return bbs[2].Render()
 					}
-					ctx.EmitCmpRegImm32(d27.Reg, 0)
+					ctx.EmitCmpRegImm32(d28.Reg, 0)
 					ctx.EmitJump(CondNotEqual, lbl4)
 					if bbs[2].Rendered {
 						ctx.EmitJmp(lbl3)
 					}
 					ctx.FlushRegisterMoves()
 					if !bbs[2].Rendered {
-						snap28 := d1
-						snap29 := d2
-						snap30 := d4
-						snap31 := d5
-						snap32 := d6
-						snap33 := d7
-						snap34 := d9
-						snap35 := d10
-						snap36 := d14
-						snap37 := d15
-						snap38 := d16
-						snap39 := d17
-						snap40 := d22
-						snap41 := d24
-						snap42 := d25
-						snap43 := d26
-						snap44 := d27
-						alloc45 := ctx.SnapshotAllocState()
+						snap29 := d1
+						snap30 := d2
+						snap31 := d3
+						snap32 := d5
+						snap33 := d6
+						snap34 := d7
+						snap35 := d8
+						snap36 := d10
+						snap37 := d11
+						snap38 := d15
+						snap39 := d16
+						snap40 := d17
+						snap41 := d18
+						snap42 := d23
+						snap43 := d25
+						snap44 := d26
+						snap45 := d27
+						snap46 := d28
+						alloc47 := ctx.SnapshotAllocState()
 						bbs[2].Render()
-						ctx.RestoreAllocState(alloc45)
-						d1 = snap28
-						d2 = snap29
-						d4 = snap30
-						d5 = snap31
-						d6 = snap32
-						d7 = snap33
-						d9 = snap34
-						d10 = snap35
-						d14 = snap36
-						d15 = snap37
-						d16 = snap38
-						d17 = snap39
-						d22 = snap40
-						d24 = snap41
-						d25 = snap42
-						d26 = snap43
-						d27 = snap44
+						ctx.RestoreAllocState(alloc47)
+						d1 = snap29
+						d2 = snap30
+						d3 = snap31
+						d5 = snap32
+						d6 = snap33
+						d7 = snap34
+						d8 = snap35
+						d10 = snap36
+						d11 = snap37
+						d15 = snap38
+						d16 = snap39
+						d17 = snap40
+						d18 = snap41
+						d23 = snap42
+						d25 = snap43
+						d26 = snap44
+						d27 = snap45
+						d28 = snap46
 					}
 					if !bbs[3].Rendered {
 						return bbs[3].Render()
 					}
 					return result
-					ctx.FreeDesc(&d25)
+					ctx.FreeDesc(&d26)
 					return result
 				}
 				bbs[2].Render = func() JITValueDesc {
@@ -17166,28 +17201,28 @@ func init_list() {
 					d2 = JITValueDesc{Loc: LocStackPair, Type: JITTypeUnknown, StackOff: int32(phiBase0) + int32(24)}
 					ctx.ReclaimUntrackedRegs()
 					ctx.StabilizeDescForControlFlow(&d1)
-					d46 = ctx.EmitNewSliceFromGoSlice(&d1)
-					ctx.SyncDesc(&d46)
-					if d46.Loc == LocRegPair || d46.Loc == LocStackPair || d46.Loc == LocInputPair {
-						ctx.EmitMovPairToResult(&d46, &result)
-						result.Type = d46.Type
+					d48 = ctx.EmitNewSliceFromGoSlice(&d1)
+					ctx.SyncDesc(&d48)
+					if d48.Loc == LocRegPair || d48.Loc == LocStackPair || d48.Loc == LocInputPair {
+						ctx.EmitMovPairToResult(&d48, &result)
+						result.Type = d48.Type
 					} else {
-						switch d46.Type {
+						switch d48.Type {
 						case tagBool:
-							ctx.EmitMakeBool(result, d46)
+							ctx.EmitMakeBool(result, d48)
 							result.Type = tagBool
 						case tagInt:
-							ctx.EmitMakeInt(result, d46)
+							ctx.EmitMakeInt(result, d48)
 							result.Type = tagInt
 						case tagFloat:
-							ctx.EmitMakeFloat(result, d46)
+							ctx.EmitMakeFloat(result, d48)
 							result.Type = tagFloat
 						case tagNil:
 							ctx.EmitMakeNil(result)
 							result.Type = tagNil
 						default:
-							ctx.EmitMovPairToResult(&d46, &result)
-							result.Type = d46.Type
+							ctx.EmitMovPairToResult(&d48, &result)
+							result.Type = d48.Type
 						}
 					}
 					mergeReturnType(result.Type)
@@ -17208,88 +17243,88 @@ func init_list() {
 					d2 = JITValueDesc{Loc: LocStackPair, Type: JITTypeUnknown, StackOff: int32(phiBase0) + int32(24)}
 					ctx.ReclaimUntrackedRegs()
 					ctx.StabilizeDescForControlFlow(&d1)
-					ctx.StabilizeDescForControlFlow(&d10)
-					stackArray47 = ctx.AllocStack(int32(16))
-					_ = stackArray47
+					ctx.StabilizeDescForControlFlow(&d11)
+					stackArray49 = ctx.AllocStack(int32(16))
+					_ = stackArray49
 					ctx.SyncDesc(&d2)
-					ctx.EmitStoreScmerToStack(d2, int32(stackArray47)+int32(0))
-					d48 = JITValueDesc{Loc: LocVirtualSlice, Type: tagSlice, KnownSliceLen: int32(1), KnownSliceCap: int32(1), SliceSizeKnown: true}
-					_ = d48
+					ctx.EmitStoreScmerToStack(d2, int32(stackArray49)+int32(0))
+					d50 = JITValueDesc{Loc: LocVirtualSlice, Type: tagSlice, KnownSliceLen: int32(1), KnownSliceCap: int32(1), SliceSizeKnown: true}
+					_ = d50
 					r0 := ctx.AllocReg()
 					r1 := ctx.AllocRegExcept(r0)
 					r2 := ctx.AllocRegExcept(r0, r1)
-					d49 = JITValueDesc{Loc: LocRegTriple, Type: JITTypeUnknown, Reg: r0, Reg2: r1, Reg3: r2}
-					ctx.BindReg(r0, &d49)
-					ctx.BindReg(r1, &d49)
-					ctx.BindReg(r2, &d49)
-					ctx.BindReg(r0, &d49)
-					ctx.BindReg(r1, &d49)
-					ctx.BindReg(r2, &d49)
-					ctx.EmitLeaRegMem(d49.Reg, ctx.StackReg, int32(stackArray47))
-					ctx.EmitMovRegImm64(d49.Reg2, uint64(1))
-					ctx.EmitMovRegImm64(d49.Reg3, uint64(1))
-					callResults50 := JITEmitGoCallResults(ctx, jitGoABI_f2c643d935ea4448, []JITValueDesc{d1, d49})
-					d51 = callResults50[0]
-					d52 = JITValueDesc{Loc: LocStackTriple, Type: tagSlice, StackOff: int32(bbs[1].PhiBase) + int32(0)}
-					ctx.EmitCopyDescWords(&d52, &d51, 3)
-					ctx.FreeDesc(&d51)
-					d51 = d52
-					ctx.StabilizeDescForControlFlow(&d51)
-					ctx.SyncDesc(&d2)
-					ctx.EmitStoreScmerToStack(d2, int32(stackArray13)+int32(0))
-					d53 = JITValueDesc{Loc: LocVirtualSlice, Type: tagSlice, KnownSliceLen: int32(1), KnownSliceCap: int32(1), SliceSizeKnown: true}
-					_ = d53
-					callbackArgs55 := make([]JITValueDesc, 1)
-					callbackArgs55[0] = JITValueDesc{Loc: LocStackPair, Type: JITTypeUnknown, StackOff: int32(stackArray13) + 0}
-					_ = d54
+					d51 = JITValueDesc{Loc: LocRegTriple, Type: JITTypeUnknown, Reg: r0, Reg2: r1, Reg3: r2}
+					ctx.BindReg(r0, &d51)
+					ctx.BindReg(r1, &d51)
+					ctx.BindReg(r2, &d51)
+					ctx.BindReg(r0, &d51)
+					ctx.BindReg(r1, &d51)
+					ctx.BindReg(r2, &d51)
+					ctx.EmitLeaRegMem(d51.Reg, ctx.StackReg, int32(stackArray49))
+					ctx.EmitMovRegImm64(d51.Reg2, uint64(1))
+					ctx.EmitMovRegImm64(d51.Reg3, uint64(1))
+					callResults52 := JITEmitGoCallResults(ctx, jitGoABI_f2c643d935ea4448, []JITValueDesc{d1, d51})
+					d53 = callResults52[0]
+					d54 = JITValueDesc{Loc: LocStackTriple, Type: tagSlice, StackOff: int32(bbs[1].PhiBase) + int32(0)}
+					ctx.EmitCopyDescWords(&d54, &d53, 3)
 					ctx.FreeDesc(&d53)
-					if d10.Loc == LocLambdaTemplate && d10.Lambda != nil {
-						stableCallbackArgs56 := ctx.StabilizeCallbackArgs(callbackArgs55)
+					d53 = d54
+					ctx.StabilizeDescForControlFlow(&d53)
+					ctx.SyncDesc(&d2)
+					ctx.EmitStoreScmerToStack(d2, int32(stackArray14)+int32(0))
+					d55 = JITValueDesc{Loc: LocVirtualSlice, Type: tagSlice, KnownSliceLen: int32(1), KnownSliceCap: int32(1), SliceSizeKnown: true}
+					_ = d55
+					callbackArgs57 := make([]JITValueDesc, 1)
+					callbackArgs57[0] = JITValueDesc{Loc: LocStackPair, Type: JITTypeUnknown, StackOff: int32(stackArray14) + 0}
+					_ = d56
+					ctx.FreeDesc(&d55)
+					if d11.Loc == LocLambdaTemplate && d11.Lambda != nil {
+						stableCallbackArgs58 := ctx.StabilizeCallbackArgs(callbackArgs57)
 						ctx.ReclaimUntrackedRegs()
-						outerRegs57 := ctx.PreserveOuterRegs()
-						d54 = JITEmitProcInlineWithOuter(ctx, d10.Lambda.Proc, d10.Lambda.Outer, stableCallbackArgs56, ctx.SliceBase, JITValueDesc{Loc: LocStackPair, Type: JITTypeUnknown, StackOff: int32(bbs[1].PhiBase) + int32(24), ID: 0})
-						ctx.RestoreOuterRegs(outerRegs57)
+						outerRegs59 := ctx.PreserveOuterRegs()
+						d56 = JITEmitProcInlineWithOuter(ctx, d11.Lambda.Proc, d11.Lambda.Outer, stableCallbackArgs58, ctx.SliceBase, JITValueDesc{Loc: LocStackPair, Type: JITTypeUnknown, StackOff: int32(bbs[1].PhiBase) + int32(24), ID: 0})
+						ctx.RestoreOuterRegs(outerRegs59)
 						ctx.ReclaimUntrackedRegs()
 					} else {
-						d58, knownBuiltin59 := jitEmitKnownDeclaration(ctx, d10, callbackArgs55, JITValueDesc{Loc: LocStackPair, Type: JITTypeUnknown, StackOff: int32(bbs[1].PhiBase) + int32(24), ID: 0})
-						if knownBuiltin59 {
-							d54 = d58
+						d60, knownBuiltin61 := jitEmitKnownDeclaration(ctx, d11, callbackArgs57, JITValueDesc{Loc: LocStackPair, Type: JITTypeUnknown, StackOff: int32(bbs[1].PhiBase) + int32(24), ID: 0})
+						if knownBuiltin61 {
+							d56 = d60
 						} else {
 							ctx.Coverage.DynamicCalls++
-							d60 = jitCopyScmerToPair(ctx, d10)
-							d54 = jitEmitDynamicCallableAt(ctx, d60, callbackArgs55, int32(stackArray13), JITValueDesc{Loc: LocStackPair, Type: JITTypeUnknown, StackOff: int32(bbs[1].PhiBase) + int32(24), ID: 0})
+							d62 = jitCopyScmerToPair(ctx, d11)
+							d56 = jitEmitDynamicCallableAt(ctx, d62, callbackArgs57, int32(stackArray14), JITValueDesc{Loc: LocStackPair, Type: JITTypeUnknown, StackOff: int32(bbs[1].PhiBase) + int32(24), ID: 0})
 						}
 					}
-					ctx.StabilizeDescForControlFlow(&d54)
-					ctx.SyncDesc(&d54)
-					if d54.Loc == LocReg || d54.Loc == LocFPReg {
-						ctx.ProtectReg(d54.Reg)
-					} else if d54.Loc == LocRegPair {
-						ctx.ProtectReg(d54.Reg)
-						ctx.ProtectReg(d54.Reg2)
+					ctx.StabilizeDescForControlFlow(&d56)
+					ctx.SyncDesc(&d56)
+					if d56.Loc == LocReg || d56.Loc == LocFPReg {
+						ctx.ProtectReg(d56.Reg)
+					} else if d56.Loc == LocRegPair {
+						ctx.ProtectReg(d56.Reg)
+						ctx.ProtectReg(d56.Reg2)
 					}
-					d61 = d54
-					if d61.Loc == LocNone {
+					d63 = d56
+					if d63.Loc == LocNone {
 						panic("jit: phi source has no location")
 					}
-					ctx.SyncDesc(&d61)
-					if d61.Loc == LocStackPair {
-						ctx.EmitCopyStackWords(d61, int32(bbs[1].PhiBase)+int32(24), 2)
-					} else if d61.Loc == LocInputPair {
-						ctx.EnsureDesc(&d61)
-						ctx.EmitStoreScmerToStack(d61, int32(bbs[1].PhiBase)+int32(24))
-					} else if d61.Loc == LocRegPair || d61.Loc == LocImm {
-						ctx.EmitStoreScmerToStack(d61, int32(bbs[1].PhiBase)+int32(24))
+					ctx.SyncDesc(&d63)
+					if d63.Loc == LocStackPair {
+						ctx.EmitCopyStackWords(d63, int32(bbs[1].PhiBase)+int32(24), 2)
+					} else if d63.Loc == LocInputPair {
+						ctx.EnsureDesc(&d63)
+						ctx.EmitStoreScmerToStack(d63, int32(bbs[1].PhiBase)+int32(24))
+					} else if d63.Loc == LocRegPair || d63.Loc == LocImm {
+						ctx.EmitStoreScmerToStack(d63, int32(bbs[1].PhiBase)+int32(24))
 					} else {
-						ctx.EnsureDesc(&d61)
-						ctx.EmitStoreToStack(d61, int32(bbs[1].PhiBase)+int32(24))
+						ctx.EnsureDesc(&d63)
+						ctx.EmitStoreToStack(d63, int32(bbs[1].PhiBase)+int32(24))
 						ctx.EmitStoreToStack(JITValueDesc{Loc: LocImm, Imm: NewInt(0)}, (int32(bbs[1].PhiBase)+int32(24))+8)
 					}
-					if d54.Loc == LocReg || d54.Loc == LocFPReg {
-						ctx.UnprotectReg(d54.Reg)
-					} else if d54.Loc == LocRegPair {
-						ctx.UnprotectReg(d54.Reg)
-						ctx.UnprotectReg(d54.Reg2)
+					if d56.Loc == LocReg || d56.Loc == LocFPReg {
+						ctx.UnprotectReg(d56.Reg)
+					} else if d56.Loc == LocRegPair {
+						ctx.UnprotectReg(d56.Reg)
+						ctx.UnprotectReg(d56.Reg2)
 					}
 					return bbs[1].Render()
 					return result
@@ -25207,6 +25242,8 @@ func init_list() {
 						ctx.FreeDesc(&d31)
 						ctx.ReclaimUntrackedRegs()
 						d33 := ctx.EmitGoCallScalar(jitGoABI_1be5aabc5234fe9d, nil, 1)
+						d33.RelocatablePointer = true
+						ctx.BindReg(d33.Reg, &d33)
 						ctx.ReclaimUntrackedRegs()
 						d34 := JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(0)}
 						_ = d34
@@ -71004,6 +71041,8 @@ func init_list() {
 						ctx.FreeDesc(&d31)
 						ctx.ReclaimUntrackedRegs()
 						d33 := ctx.EmitGoCallScalar(jitGoABI_1be5aabc5234fe9d, nil, 1)
+						d33.RelocatablePointer = true
+						ctx.BindReg(d33.Reg, &d33)
 						ctx.ReclaimUntrackedRegs()
 						d34 := JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(0)}
 						_ = d34
@@ -82983,11 +83022,10 @@ func init_list() {
 				_ = d40
 				var d41 JITValueDesc
 				_ = d41
-				var stackArray42 int32
-				var d43 JITValueDesc
-				_ = d43
-				var d45 JITValueDesc
-				_ = d45
+				var d42 JITValueDesc
+				_ = d42
+				var d44 JITValueDesc
+				_ = d44
 				var d46 JITValueDesc
 				_ = d46
 				var d47 JITValueDesc
@@ -83008,13 +83046,12 @@ func init_list() {
 				_ = d54
 				var d55 JITValueDesc
 				_ = d55
-				var stackArray56 int32
+				var d56 JITValueDesc
+				_ = d56
 				var d57 JITValueDesc
 				_ = d57
 				var d59 JITValueDesc
 				_ = d59
-				var d60 JITValueDesc
-				_ = d60
 				var d61 JITValueDesc
 				_ = d61
 				var d62 JITValueDesc
@@ -83035,14 +83072,10 @@ func init_list() {
 				_ = d69
 				var d70 JITValueDesc
 				_ = d70
-				var d118 JITValueDesc
-				_ = d118
-				var d119 JITValueDesc
-				_ = d119
-				var d120 JITValueDesc
-				_ = d120
-				var d121 JITValueDesc
-				_ = d121
+				var d71 JITValueDesc
+				_ = d71
+				var d72 JITValueDesc
+				_ = d72
 				var d122 JITValueDesc
 				_ = d122
 				var d123 JITValueDesc
@@ -83057,175 +83090,183 @@ func init_list() {
 				_ = d127
 				var d128 JITValueDesc
 				_ = d128
-				var d187 JITValueDesc
-				_ = d187
-				var d188 JITValueDesc
-				_ = d188
-				var d249 JITValueDesc
-				_ = d249
-				var d250 JITValueDesc
-				_ = d250
-				var d251 JITValueDesc
-				_ = d251
-				var d252 JITValueDesc
-				_ = d252
-				var d253 JITValueDesc
-				_ = d253
-				var d254 JITValueDesc
-				_ = d254
-				var d387 JITValueDesc
-				_ = d387
-				var d388 JITValueDesc
-				_ = d388
-				var d389 JITValueDesc
-				_ = d389
-				var d390 JITValueDesc
-				_ = d390
-				var d391 JITValueDesc
-				_ = d391
-				var d463 JITValueDesc
-				_ = d463
-				var d536 JITValueDesc
-				_ = d536
-				var d537 JITValueDesc
-				_ = d537
-				var d612 JITValueDesc
-				_ = d612
-				var stackArray688 int32
-				var d689 JITValueDesc
-				_ = d689
-				var d690 JITValueDesc
-				_ = d690
-				var d692 JITValueDesc
-				_ = d692
-				var d693 JITValueDesc
-				_ = d693
-				var d694 JITValueDesc
-				_ = d694
-				var d695 JITValueDesc
-				_ = d695
-				var d696 JITValueDesc
-				_ = d696
-				var d697 JITValueDesc
-				_ = d697
-				var d781 JITValueDesc
-				_ = d781
-				var d782 JITValueDesc
-				_ = d782
-				var d783 JITValueDesc
-				_ = d783
-				var virtualArgs784 []JITValueDesc
-				var d785 JITValueDesc
-				_ = d785
-				var d786 JITValueDesc
-				_ = d786
-				var d787 JITValueDesc
-				_ = d787
-				var d788 JITValueDesc
-				_ = d788
-				var d789 JITValueDesc
-				_ = d789
-				var d972 JITValueDesc
-				_ = d972
-				var d973 JITValueDesc
-				_ = d973
-				var d974 JITValueDesc
-				_ = d974
-				var d975 JITValueDesc
-				_ = d975
-				var d976 JITValueDesc
-				_ = d976
-				var d1073 JITValueDesc
-				_ = d1073
-				var d1171 JITValueDesc
-				_ = d1171
-				var d1172 JITValueDesc
-				_ = d1172
-				var d1272 JITValueDesc
-				_ = d1272
-				var stackArray1373 int32
-				var d1374 JITValueDesc
-				_ = d1374
-				var d1375 JITValueDesc
-				_ = d1375
-				var d1377 JITValueDesc
-				_ = d1377
-				var d1378 JITValueDesc
-				_ = d1378
-				var d1379 JITValueDesc
-				_ = d1379
-				var d1380 JITValueDesc
-				_ = d1380
-				var d1381 JITValueDesc
-				_ = d1381
-				var d1382 JITValueDesc
-				_ = d1382
-				var d1491 JITValueDesc
-				_ = d1491
-				var dynamicArgOff1492 int32
-				var d1493 JITValueDesc
-				_ = d1493
-				var d1494 JITValueDesc
-				_ = d1494
-				var d1495 JITValueDesc
-				_ = d1495
-				var d1496 JITValueDesc
-				_ = d1496
-				var d1497 JITValueDesc
-				_ = d1497
-				var d1498 JITValueDesc
-				_ = d1498
-				var d1499 JITValueDesc
-				_ = d1499
-				var d1500 JITValueDesc
-				_ = d1500
-				var d1501 JITValueDesc
-				_ = d1501
-				var d1620 JITValueDesc
-				_ = d1620
-				var d1621 JITValueDesc
-				_ = d1621
-				var d1742 JITValueDesc
-				_ = d1742
-				var d1743 JITValueDesc
-				_ = d1743
-				var d1744 JITValueDesc
-				_ = d1744
-				var d1745 JITValueDesc
-				_ = d1745
-				var d1746 JITValueDesc
-				_ = d1746
-				var d1747 JITValueDesc
-				_ = d1747
-				var d2000 JITValueDesc
-				_ = d2000
-				var d2001 JITValueDesc
-				_ = d2001
-				var d2002 JITValueDesc
-				_ = d2002
-				var d2003 JITValueDesc
-				_ = d2003
-				var d2004 JITValueDesc
-				_ = d2004
-				var d2136 JITValueDesc
-				_ = d2136
-				var d2269 JITValueDesc
-				_ = d2269
-				var d2270 JITValueDesc
-				_ = d2270
-				var d2405 JITValueDesc
-				_ = d2405
-				var stackArray2541 int32
-				var d2542 JITValueDesc
-				_ = d2542
-				var d2543 JITValueDesc
-				_ = d2543
-				var d2545 JITValueDesc
-				_ = d2545
-				var d2546 JITValueDesc
-				_ = d2546
-				var d2547 JITValueDesc
-				_ = d2547
+				var d129 JITValueDesc
+				_ = d129
+				var d130 JITValueDesc
+				_ = d130
+				var d131 JITValueDesc
+				_ = d131
+				var d132 JITValueDesc
+				_ = d132
+				var d193 JITValueDesc
+				_ = d193
+				var d194 JITValueDesc
+				_ = d194
+				var d257 JITValueDesc
+				_ = d257
+				var d258 JITValueDesc
+				_ = d258
+				var d259 JITValueDesc
+				_ = d259
+				var d260 JITValueDesc
+				_ = d260
+				var d261 JITValueDesc
+				_ = d261
+				var d262 JITValueDesc
+				_ = d262
+				var d399 JITValueDesc
+				_ = d399
+				var d400 JITValueDesc
+				_ = d400
+				var d401 JITValueDesc
+				_ = d401
+				var d402 JITValueDesc
+				_ = d402
+				var d403 JITValueDesc
+				_ = d403
+				var d477 JITValueDesc
+				_ = d477
+				var d552 JITValueDesc
+				_ = d552
+				var d553 JITValueDesc
+				_ = d553
+				var d630 JITValueDesc
+				_ = d630
+				var stackArray708 int32
+				var d709 JITValueDesc
+				_ = d709
+				var d710 JITValueDesc
+				_ = d710
+				var d712 JITValueDesc
+				_ = d712
+				var d713 JITValueDesc
+				_ = d713
+				var d714 JITValueDesc
+				_ = d714
+				var d715 JITValueDesc
+				_ = d715
+				var d716 JITValueDesc
+				_ = d716
+				var d717 JITValueDesc
+				_ = d717
+				var d803 JITValueDesc
+				_ = d803
+				var d804 JITValueDesc
+				_ = d804
+				var d805 JITValueDesc
+				_ = d805
+				var virtualArgs806 []JITValueDesc
+				var d807 JITValueDesc
+				_ = d807
+				var d808 JITValueDesc
+				_ = d808
+				var d809 JITValueDesc
+				_ = d809
+				var d810 JITValueDesc
+				_ = d810
+				var d811 JITValueDesc
+				_ = d811
+				var d998 JITValueDesc
+				_ = d998
+				var d999 JITValueDesc
+				_ = d999
+				var d1000 JITValueDesc
+				_ = d1000
+				var d1001 JITValueDesc
+				_ = d1001
+				var d1002 JITValueDesc
+				_ = d1002
+				var d1101 JITValueDesc
+				_ = d1101
+				var d1201 JITValueDesc
+				_ = d1201
+				var d1202 JITValueDesc
+				_ = d1202
+				var d1304 JITValueDesc
+				_ = d1304
+				var stackArray1407 int32
+				var d1408 JITValueDesc
+				_ = d1408
+				var d1409 JITValueDesc
+				_ = d1409
+				var d1411 JITValueDesc
+				_ = d1411
+				var d1412 JITValueDesc
+				_ = d1412
+				var d1413 JITValueDesc
+				_ = d1413
+				var d1414 JITValueDesc
+				_ = d1414
+				var d1415 JITValueDesc
+				_ = d1415
+				var d1416 JITValueDesc
+				_ = d1416
+				var d1527 JITValueDesc
+				_ = d1527
+				var dynamicArgOff1528 int32
+				var d1529 JITValueDesc
+				_ = d1529
+				var d1530 JITValueDesc
+				_ = d1530
+				var d1531 JITValueDesc
+				_ = d1531
+				var d1532 JITValueDesc
+				_ = d1532
+				var d1533 JITValueDesc
+				_ = d1533
+				var d1534 JITValueDesc
+				_ = d1534
+				var d1535 JITValueDesc
+				_ = d1535
+				var d1536 JITValueDesc
+				_ = d1536
+				var d1537 JITValueDesc
+				_ = d1537
+				var d1658 JITValueDesc
+				_ = d1658
+				var d1659 JITValueDesc
+				_ = d1659
+				var d1782 JITValueDesc
+				_ = d1782
+				var d1783 JITValueDesc
+				_ = d1783
+				var d1784 JITValueDesc
+				_ = d1784
+				var d1785 JITValueDesc
+				_ = d1785
+				var d1786 JITValueDesc
+				_ = d1786
+				var d1787 JITValueDesc
+				_ = d1787
+				var d2044 JITValueDesc
+				_ = d2044
+				var d2045 JITValueDesc
+				_ = d2045
+				var d2046 JITValueDesc
+				_ = d2046
+				var d2047 JITValueDesc
+				_ = d2047
+				var d2048 JITValueDesc
+				_ = d2048
+				var d2182 JITValueDesc
+				_ = d2182
+				var d2317 JITValueDesc
+				_ = d2317
+				var d2318 JITValueDesc
+				_ = d2318
+				var d2455 JITValueDesc
+				_ = d2455
+				var stackArray2593 int32
+				var d2594 JITValueDesc
+				_ = d2594
+				var d2595 JITValueDesc
+				_ = d2595
+				var d2597 JITValueDesc
+				_ = d2597
+				var d2598 JITValueDesc
+				_ = d2598
+				var d2599 JITValueDesc
+				_ = d2599
 				/* DO NEVER MANUALLY EDIT THIS SECTION. RUN make jitgen TO UPDATE */
 				phiBase0 := ctx.AllocStack(int32(296))
 				branchSerial := ctx.branchSerial
@@ -83571,122 +83612,124 @@ func init_list() {
 						ctx.BindReg(d41.Reg3, &d41)
 					}
 					ctx.FreeDesc(&d40)
-					stackArray42 = ctx.AllocStack(int32(0))
-					_ = stackArray42
-					d43 = JITValueDesc{Loc: LocVirtualSlice, Type: tagSlice, KnownSliceLen: int32(0), KnownSliceCap: int32(0), SliceSizeKnown: true}
-					_ = d43
-					callResults44 := JITEmitGoCallResults(ctx, jitGoABI_f99f3392c678151c, []JITValueDesc{d41})
-					d45 = callResults44[0]
-					ctx.StabilizeDescForControlFlow(&d45)
-					d46 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(0)}
+					d42 = ctx.EmitGoCallScalar(jitGoABI_a92b8c1fae012598, nil, 1)
+					d42.RelocatablePointer = true
+					ctx.BindReg(d42.Reg, &d42)
+					sliceResults43 := JITEmitGoCallResults(ctx, jitGoABI_5d50602943add703, []JITValueDesc{d42})
+					d44 = sliceResults43[0]
+					_ = d44
+					callResults45 := JITEmitGoCallResults(ctx, jitGoABI_f2c643d935ea4448, []JITValueDesc{d44, d41})
+					d46 = callResults45[0]
+					ctx.StabilizeDescForControlFlow(&d46)
 					d47 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(0)}
+					d48 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(0)}
 					ctx.EnsureDesc(&d41)
-					ctx.EnsureDesc(&d46)
 					ctx.EnsureDesc(&d47)
-					ctx.EnsureDescsTogether(&d47, &d46)
-					if d47.Loc == LocImm && d46.Loc == LocImm {
-						d49 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d47.Imm.Int() - d46.Imm.Int())}
+					ctx.EnsureDesc(&d48)
+					ctx.EnsureDescsTogether(&d48, &d47)
+					if d48.Loc == LocImm && d47.Loc == LocImm {
+						d50 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d48.Imm.Int() - d47.Imm.Int())}
 					} else {
+						ctx.ProtectDescRegisters(&d48)
 						ctx.ProtectDescRegisters(&d47)
-						ctx.ProtectDescRegisters(&d46)
 						r1 := ctx.AllocReg()
-						if d47.Loc == LocImm {
-							ctx.EmitMovRegImm64(r1, uint64(d47.Imm.Int()))
+						if d48.Loc == LocImm {
+							ctx.EmitMovRegImm64(r1, uint64(d48.Imm.Int()))
 						} else {
-							ctx.EmitMovRegReg(r1, d47.Reg)
+							ctx.EmitMovRegReg(r1, d48.Reg)
 						}
-						if d46.Loc == LocImm {
-							ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d46.Imm.Int()))
+						if d47.Loc == LocImm {
+							ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d47.Imm.Int()))
 							ctx.EmitSubInt64(r1, ctx.ScratchReg)
 						} else {
-							ctx.EmitSubInt64(r1, d46.Reg)
+							ctx.EmitSubInt64(r1, d47.Reg)
 						}
-						ctx.UnprotectDescRegisters(&d46)
 						ctx.UnprotectDescRegisters(&d47)
-						d49 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: r1}
-						ctx.BindReg(r1, &d49)
+						ctx.UnprotectDescRegisters(&d48)
+						d50 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: r1}
+						ctx.BindReg(r1, &d50)
 					}
-					r2 := ctx.EmitSliceDataAfterLow(&d41, &d46, 16)
-					d50 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: r2}
-					ctx.BindReg(r2, &d50)
-					ctx.BindReg(r2, &d50)
+					r2 := ctx.EmitSliceDataAfterLow(&d41, &d47, 16)
+					d51 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: r2}
+					ctx.BindReg(r2, &d51)
+					ctx.BindReg(r2, &d51)
 					var r3 Reg
 					var r4 Reg
+					ctx.SyncDesc(&d51)
+					ctx.EnsureDesc(&d51)
+					if d51.Loc == LocImm {
+						r3 = ctx.AllocReg()
+						ctx.EmitMovRegImm64(r3, uint64(d51.Imm.Int()))
+					} else {
+						r3 = d51.Reg
+					}
+					ctx.ProtectReg(r3)
 					ctx.SyncDesc(&d50)
 					ctx.EnsureDesc(&d50)
 					if d50.Loc == LocImm {
-						r3 = ctx.AllocReg()
-						ctx.EmitMovRegImm64(r3, uint64(d50.Imm.Int()))
-					} else {
-						r3 = d50.Reg
-					}
-					ctx.ProtectReg(r3)
-					ctx.SyncDesc(&d49)
-					ctx.EnsureDesc(&d49)
-					if d49.Loc == LocImm {
 						r4 = ctx.AllocReg()
-						ctx.EmitMovRegImm64(r4, uint64(d49.Imm.Int()))
+						ctx.EmitMovRegImm64(r4, uint64(d50.Imm.Int()))
 					} else {
-						r4 = d49.Reg
+						r4 = d50.Reg
 					}
 					ctx.ProtectReg(r4)
-					r5 := ctx.EmitSliceCapAfterLow(&d41, &d46, r3, r4)
+					r5 := ctx.EmitSliceCapAfterLow(&d41, &d47, r3, r4)
 					ctx.UnprotectReg(r4)
 					ctx.UnprotectReg(r3)
-					d51 = JITValueDesc{Loc: LocRegTriple, Reg: r3, Reg2: r4, Reg3: r5}
-					ctx.BindReg(r3, &d51)
-					ctx.BindReg(r4, &d51)
-					ctx.BindReg(r5, &d51)
-					ctx.BindReg(r3, &d51)
-					ctx.BindReg(r4, &d51)
-					ctx.BindReg(r5, &d51)
-					ctx.StabilizeDescForControlFlow(&d51)
-					if d45.SliceSizeKnown {
-						d52 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d45.KnownSliceLen))}
-					} else if d45.Loc == LocImm {
-						d52 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d45.StackOff))}
-					} else if d45.Loc == LocStackTriple {
-						d52 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: d45.StackOff + 8, NoHeapPointer: true}
+					d52 = JITValueDesc{Loc: LocRegTriple, Reg: r3, Reg2: r4, Reg3: r5}
+					ctx.BindReg(r3, &d52)
+					ctx.BindReg(r4, &d52)
+					ctx.BindReg(r5, &d52)
+					ctx.BindReg(r3, &d52)
+					ctx.BindReg(r4, &d52)
+					ctx.BindReg(r5, &d52)
+					ctx.StabilizeDescForControlFlow(&d52)
+					if d46.SliceSizeKnown {
+						d53 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d46.KnownSliceLen))}
+					} else if d46.Loc == LocImm {
+						d53 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d46.StackOff))}
+					} else if d46.Loc == LocStackTriple {
+						d53 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: d46.StackOff + 8, NoHeapPointer: true}
 					} else {
-						ctx.EnsureDesc(&d45)
-						if d45.Loc == LocRegPair || d45.Loc == LocRegTriple {
-							d52 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d45.Reg2, ID: 0}
-						} else if d45.Loc == LocReg {
-							d52 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d45.Reg, ID: 0}
+						ctx.EnsureDesc(&d46)
+						if d46.Loc == LocRegPair || d46.Loc == LocRegTriple {
+							d53 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d46.Reg2, ID: 0}
+						} else if d46.Loc == LocReg {
+							d53 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d46.Reg, ID: 0}
 						} else {
 							panic("len on unsupported descriptor location")
 						}
 					}
-					_ = d52
-					ctx.StabilizeDescForControlFlow(&d52)
-					ctx.SyncDesc(&d51)
-					if d51.Loc == LocReg || d51.Loc == LocFPReg {
-						ctx.ProtectReg(d51.Reg)
-					} else if d51.Loc == LocRegPair {
-						ctx.ProtectReg(d51.Reg)
-						ctx.ProtectReg(d51.Reg2)
+					_ = d53
+					ctx.StabilizeDescForControlFlow(&d53)
+					ctx.SyncDesc(&d52)
+					if d52.Loc == LocReg || d52.Loc == LocFPReg {
+						ctx.ProtectReg(d52.Reg)
+					} else if d52.Loc == LocRegPair {
+						ctx.ProtectReg(d52.Reg)
+						ctx.ProtectReg(d52.Reg2)
 					}
-					d53 = d51
-					if d53.Loc == LocNone {
+					d54 = d52
+					if d54.Loc == LocNone {
 						panic("jit: phi source has no location")
 					}
-					ctx.SyncDesc(&d53)
-					if d53.Loc == LocStackTriple {
-						ctx.EmitCopyStackWords(d53, int32(bbs[3].PhiBase)+int32(0), 3)
+					ctx.SyncDesc(&d54)
+					if d54.Loc == LocStackTriple {
+						ctx.EmitCopyStackWords(d54, int32(bbs[3].PhiBase)+int32(0), 3)
 					} else {
-						if d53.Loc != LocRegTriple {
+						if d54.Loc != LocRegTriple {
 							panic("jit: slice phi source is not a triple")
 						}
-						ctx.EmitStoreRegMem(d53.Reg, ctx.StackReg, int32(bbs[3].PhiBase)+int32(0))
-						ctx.EmitStoreRegMem(d53.Reg2, ctx.StackReg, int32(bbs[3].PhiBase)+int32(0)+8)
-						ctx.EmitStoreRegMem(d53.Reg3, ctx.StackReg, int32(bbs[3].PhiBase)+int32(0)+16)
+						ctx.EmitStoreRegMem(d54.Reg, ctx.StackReg, int32(bbs[3].PhiBase)+int32(0))
+						ctx.EmitStoreRegMem(d54.Reg2, ctx.StackReg, int32(bbs[3].PhiBase)+int32(0)+8)
+						ctx.EmitStoreRegMem(d54.Reg3, ctx.StackReg, int32(bbs[3].PhiBase)+int32(0)+16)
 					}
 					ctx.EmitStoreToStack(JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(-1)}, int32(bbs[3].PhiBase)+int32(24))
-					if d51.Loc == LocReg || d51.Loc == LocFPReg {
-						ctx.UnprotectReg(d51.Reg)
-					} else if d51.Loc == LocRegPair {
-						ctx.UnprotectReg(d51.Reg)
-						ctx.UnprotectReg(d51.Reg2)
+					if d52.Loc == LocReg || d52.Loc == LocFPReg {
+						ctx.UnprotectReg(d52.Reg)
+					} else if d52.Loc == LocRegPair {
+						ctx.UnprotectReg(d52.Reg)
+						ctx.UnprotectReg(d52.Reg2)
 					}
 					return bbs[3].Render()
 					return result
@@ -83718,135 +83761,137 @@ func init_list() {
 					d15 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase0) + int32(264)}
 					d16 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase0) + int32(280)}
 					ctx.ReclaimUntrackedRegs()
-					d54 = args[0]
-					d54.ID = 0
-					if d54.Type == tagSlice {
-						d55 = jitKnownSliceHeader(ctx, &d54)
+					d55 = args[0]
+					d55.ID = 0
+					if d55.Type == tagSlice {
+						d56 = jitKnownSliceHeader(ctx, &d55)
 					} else {
-						d55 = ctx.EmitGoCallScalar(GoFuncAddr(jitAsSlice), []JITValueDesc{d54}, 3)
+						d56 = ctx.EmitGoCallScalar(GoFuncAddr(jitAsSlice), []JITValueDesc{d55}, 3)
 					}
-					if d55.Loc == LocRegTriple {
-						ctx.BindReg(d55.Reg, &d55)
-						ctx.BindReg(d55.Reg2, &d55)
-						ctx.BindReg(d55.Reg3, &d55)
+					if d56.Loc == LocRegTriple {
+						ctx.BindReg(d56.Reg, &d56)
+						ctx.BindReg(d56.Reg2, &d56)
+						ctx.BindReg(d56.Reg3, &d56)
 					}
-					ctx.FreeDesc(&d54)
-					stackArray56 = ctx.AllocStack(int32(0))
-					_ = stackArray56
-					d57 = JITValueDesc{Loc: LocVirtualSlice, Type: tagSlice, KnownSliceLen: int32(0), KnownSliceCap: int32(0), SliceSizeKnown: true}
-					_ = d57
-					callResults58 := JITEmitGoCallResults(ctx, jitGoABI_f99f3392c678151c, []JITValueDesc{d55})
-					d59 = callResults58[0]
-					ctx.StabilizeDescForControlFlow(&d59)
-					d60 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(0)}
-					d61 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(0)}
-					ctx.EnsureDesc(&d55)
-					ctx.EnsureDesc(&d60)
-					ctx.EnsureDesc(&d61)
-					ctx.EnsureDescsTogether(&d61, &d60)
-					if d61.Loc == LocImm && d60.Loc == LocImm {
-						d63 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d61.Imm.Int() - d60.Imm.Int())}
+					ctx.FreeDesc(&d55)
+					d57 = ctx.EmitGoCallScalar(jitGoABI_a92b8c1fae012598, nil, 1)
+					d57.RelocatablePointer = true
+					ctx.BindReg(d57.Reg, &d57)
+					sliceResults58 := JITEmitGoCallResults(ctx, jitGoABI_5d50602943add703, []JITValueDesc{d57})
+					d59 = sliceResults58[0]
+					_ = d59
+					callResults60 := JITEmitGoCallResults(ctx, jitGoABI_f2c643d935ea4448, []JITValueDesc{d59, d56})
+					d61 = callResults60[0]
+					ctx.StabilizeDescForControlFlow(&d61)
+					d62 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(0)}
+					d63 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(0)}
+					ctx.EnsureDesc(&d56)
+					ctx.EnsureDesc(&d62)
+					ctx.EnsureDesc(&d63)
+					ctx.EnsureDescsTogether(&d63, &d62)
+					if d63.Loc == LocImm && d62.Loc == LocImm {
+						d65 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d63.Imm.Int() - d62.Imm.Int())}
 					} else {
-						ctx.ProtectDescRegisters(&d61)
-						ctx.ProtectDescRegisters(&d60)
+						ctx.ProtectDescRegisters(&d63)
+						ctx.ProtectDescRegisters(&d62)
 						r6 := ctx.AllocReg()
-						if d61.Loc == LocImm {
-							ctx.EmitMovRegImm64(r6, uint64(d61.Imm.Int()))
+						if d63.Loc == LocImm {
+							ctx.EmitMovRegImm64(r6, uint64(d63.Imm.Int()))
 						} else {
-							ctx.EmitMovRegReg(r6, d61.Reg)
+							ctx.EmitMovRegReg(r6, d63.Reg)
 						}
-						if d60.Loc == LocImm {
-							ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d60.Imm.Int()))
+						if d62.Loc == LocImm {
+							ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d62.Imm.Int()))
 							ctx.EmitSubInt64(r6, ctx.ScratchReg)
 						} else {
-							ctx.EmitSubInt64(r6, d60.Reg)
+							ctx.EmitSubInt64(r6, d62.Reg)
 						}
-						ctx.UnprotectDescRegisters(&d60)
-						ctx.UnprotectDescRegisters(&d61)
-						d63 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: r6}
-						ctx.BindReg(r6, &d63)
+						ctx.UnprotectDescRegisters(&d62)
+						ctx.UnprotectDescRegisters(&d63)
+						d65 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: r6}
+						ctx.BindReg(r6, &d65)
 					}
-					r7 := ctx.EmitSliceDataAfterLow(&d55, &d60, 16)
-					d64 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: r7}
-					ctx.BindReg(r7, &d64)
-					ctx.BindReg(r7, &d64)
+					r7 := ctx.EmitSliceDataAfterLow(&d56, &d62, 16)
+					d66 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: r7}
+					ctx.BindReg(r7, &d66)
+					ctx.BindReg(r7, &d66)
 					var r8 Reg
 					var r9 Reg
-					ctx.SyncDesc(&d64)
-					ctx.EnsureDesc(&d64)
-					if d64.Loc == LocImm {
+					ctx.SyncDesc(&d66)
+					ctx.EnsureDesc(&d66)
+					if d66.Loc == LocImm {
 						r8 = ctx.AllocReg()
-						ctx.EmitMovRegImm64(r8, uint64(d64.Imm.Int()))
+						ctx.EmitMovRegImm64(r8, uint64(d66.Imm.Int()))
 					} else {
-						r8 = d64.Reg
+						r8 = d66.Reg
 					}
 					ctx.ProtectReg(r8)
-					ctx.SyncDesc(&d63)
-					ctx.EnsureDesc(&d63)
-					if d63.Loc == LocImm {
+					ctx.SyncDesc(&d65)
+					ctx.EnsureDesc(&d65)
+					if d65.Loc == LocImm {
 						r9 = ctx.AllocReg()
-						ctx.EmitMovRegImm64(r9, uint64(d63.Imm.Int()))
+						ctx.EmitMovRegImm64(r9, uint64(d65.Imm.Int()))
 					} else {
-						r9 = d63.Reg
+						r9 = d65.Reg
 					}
 					ctx.ProtectReg(r9)
-					r10 := ctx.EmitSliceCapAfterLow(&d55, &d60, r8, r9)
+					r10 := ctx.EmitSliceCapAfterLow(&d56, &d62, r8, r9)
 					ctx.UnprotectReg(r9)
 					ctx.UnprotectReg(r8)
-					d65 = JITValueDesc{Loc: LocRegTriple, Reg: r8, Reg2: r9, Reg3: r10}
-					ctx.BindReg(r8, &d65)
-					ctx.BindReg(r9, &d65)
-					ctx.BindReg(r10, &d65)
-					ctx.BindReg(r8, &d65)
-					ctx.BindReg(r9, &d65)
-					ctx.BindReg(r10, &d65)
-					ctx.StabilizeDescForControlFlow(&d65)
-					if d59.SliceSizeKnown {
-						d66 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d59.KnownSliceLen))}
-					} else if d59.Loc == LocImm {
-						d66 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d59.StackOff))}
-					} else if d59.Loc == LocStackTriple {
-						d66 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: d59.StackOff + 8, NoHeapPointer: true}
+					d67 = JITValueDesc{Loc: LocRegTriple, Reg: r8, Reg2: r9, Reg3: r10}
+					ctx.BindReg(r8, &d67)
+					ctx.BindReg(r9, &d67)
+					ctx.BindReg(r10, &d67)
+					ctx.BindReg(r8, &d67)
+					ctx.BindReg(r9, &d67)
+					ctx.BindReg(r10, &d67)
+					ctx.StabilizeDescForControlFlow(&d67)
+					if d61.SliceSizeKnown {
+						d68 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d61.KnownSliceLen))}
+					} else if d61.Loc == LocImm {
+						d68 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d61.StackOff))}
+					} else if d61.Loc == LocStackTriple {
+						d68 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: d61.StackOff + 8, NoHeapPointer: true}
 					} else {
-						ctx.EnsureDesc(&d59)
-						if d59.Loc == LocRegPair || d59.Loc == LocRegTriple {
-							d66 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d59.Reg2, ID: 0}
-						} else if d59.Loc == LocReg {
-							d66 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d59.Reg, ID: 0}
+						ctx.EnsureDesc(&d61)
+						if d61.Loc == LocRegPair || d61.Loc == LocRegTriple {
+							d68 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d61.Reg2, ID: 0}
+						} else if d61.Loc == LocReg {
+							d68 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d61.Reg, ID: 0}
 						} else {
 							panic("len on unsupported descriptor location")
 						}
 					}
-					_ = d66
-					ctx.StabilizeDescForControlFlow(&d66)
-					ctx.SyncDesc(&d65)
-					if d65.Loc == LocReg || d65.Loc == LocFPReg {
-						ctx.ProtectReg(d65.Reg)
-					} else if d65.Loc == LocRegPair {
-						ctx.ProtectReg(d65.Reg)
-						ctx.ProtectReg(d65.Reg2)
+					_ = d68
+					ctx.StabilizeDescForControlFlow(&d68)
+					ctx.SyncDesc(&d67)
+					if d67.Loc == LocReg || d67.Loc == LocFPReg {
+						ctx.ProtectReg(d67.Reg)
+					} else if d67.Loc == LocRegPair {
+						ctx.ProtectReg(d67.Reg)
+						ctx.ProtectReg(d67.Reg2)
 					}
-					d67 = d65
-					if d67.Loc == LocNone {
+					d69 = d67
+					if d69.Loc == LocNone {
 						panic("jit: phi source has no location")
 					}
-					ctx.SyncDesc(&d67)
-					if d67.Loc == LocStackTriple {
-						ctx.EmitCopyStackWords(d67, int32(bbs[13].PhiBase)+int32(0), 3)
+					ctx.SyncDesc(&d69)
+					if d69.Loc == LocStackTriple {
+						ctx.EmitCopyStackWords(d69, int32(bbs[13].PhiBase)+int32(0), 3)
 					} else {
-						if d67.Loc != LocRegTriple {
+						if d69.Loc != LocRegTriple {
 							panic("jit: slice phi source is not a triple")
 						}
-						ctx.EmitStoreRegMem(d67.Reg, ctx.StackReg, int32(bbs[13].PhiBase)+int32(0))
-						ctx.EmitStoreRegMem(d67.Reg2, ctx.StackReg, int32(bbs[13].PhiBase)+int32(0)+8)
-						ctx.EmitStoreRegMem(d67.Reg3, ctx.StackReg, int32(bbs[13].PhiBase)+int32(0)+16)
+						ctx.EmitStoreRegMem(d69.Reg, ctx.StackReg, int32(bbs[13].PhiBase)+int32(0))
+						ctx.EmitStoreRegMem(d69.Reg2, ctx.StackReg, int32(bbs[13].PhiBase)+int32(0)+8)
+						ctx.EmitStoreRegMem(d69.Reg3, ctx.StackReg, int32(bbs[13].PhiBase)+int32(0)+16)
 					}
 					ctx.EmitStoreToStack(JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(-1)}, int32(bbs[13].PhiBase)+int32(24))
-					if d65.Loc == LocReg || d65.Loc == LocFPReg {
-						ctx.UnprotectReg(d65.Reg)
-					} else if d65.Loc == LocRegPair {
-						ctx.UnprotectReg(d65.Reg)
-						ctx.UnprotectReg(d65.Reg2)
+					if d67.Loc == LocReg || d67.Loc == LocFPReg {
+						ctx.UnprotectReg(d67.Reg)
+					} else if d67.Loc == LocRegPair {
+						ctx.UnprotectReg(d67.Reg)
+						ctx.UnprotectReg(d67.Reg2)
 					}
 					return bbs[13].Render()
 					return result
@@ -83883,160 +83928,164 @@ func init_list() {
 					ctx.EnsureDesc(&d2)
 					ctx.EnsureDesc(&d2)
 					if d2.Loc == LocImm {
-						d68 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d2.Imm.Int() + 1)}
+						d70 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d2.Imm.Int() + 1)}
 					} else {
 						scratch := ctx.AllocRegExcept(d2.Reg)
 						ctx.EmitMovRegReg(scratch, d2.Reg)
 						ctx.EmitIntBinaryImm(JITIntAdd, 64, scratch, 1)
-						d68 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: scratch}
-						ctx.BindReg(scratch, &d68)
+						d70 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: scratch}
+						ctx.BindReg(scratch, &d70)
 					}
-					if d68.Loc == LocReg && d2.Loc == LocReg && d68.Reg == d2.Reg {
+					if d70.Loc == LocReg && d2.Loc == LocReg && d70.Reg == d2.Reg {
 						ctx.TransferReg(d2.Reg)
 						d2.Loc = LocNone
 					}
-					ctx.StabilizeDescForControlFlow(&d68)
+					ctx.StabilizeDescForControlFlow(&d70)
 					ctx.FreeDesc(&d2)
-					ctx.EnsureDesc(&d68)
-					ctx.EnsureDesc(&d52)
-					ctx.EnsureDescsTogether(&d68, &d52)
-					if d68.Loc == LocImm && d52.Loc == LocImm {
-						d69 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d68.Imm.Int() < d52.Imm.Int())}
-					} else if d52.Loc == LocImm {
-						r11 := ctx.AllocRegExcept(d68.Reg)
-						if d52.Imm.Int() >= -2147483648 && d52.Imm.Int() <= 2147483647 {
-							ctx.EmitCmpRegImm32(d68.Reg, int32(d52.Imm.Int()))
+					ctx.EnsureDesc(&d70)
+					ctx.EnsureDesc(&d53)
+					ctx.EnsureDescsTogether(&d70, &d53)
+					if d70.Loc == LocImm && d53.Loc == LocImm {
+						d71 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d70.Imm.Int() < d53.Imm.Int())}
+					} else if d53.Loc == LocImm {
+						r11 := ctx.AllocRegExcept(d70.Reg)
+						if d53.Imm.Int() >= -2147483648 && d53.Imm.Int() <= 2147483647 {
+							ctx.EmitCmpRegImm32(d70.Reg, int32(d53.Imm.Int()))
 						} else {
-							ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d52.Imm.Int()))
-							ctx.EmitCmpInt64(d68.Reg, ctx.ScratchReg)
+							ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d53.Imm.Int()))
+							ctx.EmitCmpInt64(d70.Reg, ctx.ScratchReg)
 						}
-						d69 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r11, Condition: CondSignedLess}
-						ctx.BindReg(r11, &d69)
-					} else if d68.Loc == LocImm {
+						d71 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r11, Condition: CondSignedLess}
+						ctx.BindReg(r11, &d71)
+					} else if d70.Loc == LocImm {
 						r12 := ctx.AllocReg()
-						ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d68.Imm.Int()))
-						ctx.EmitCmpInt64(ctx.ScratchReg, d52.Reg)
-						d69 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r12, Condition: CondSignedLess}
-						ctx.BindReg(r12, &d69)
+						ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d70.Imm.Int()))
+						ctx.EmitCmpInt64(ctx.ScratchReg, d53.Reg)
+						d71 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r12, Condition: CondSignedLess}
+						ctx.BindReg(r12, &d71)
 					} else {
-						r13 := ctx.AllocRegExcept(d68.Reg)
-						ctx.EmitCmpInt64(d68.Reg, d52.Reg)
-						d69 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r13, Condition: CondSignedLess}
-						ctx.BindReg(r13, &d69)
+						r13 := ctx.AllocRegExcept(d70.Reg)
+						ctx.EmitCmpInt64(d70.Reg, d53.Reg)
+						d71 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r13, Condition: CondSignedLess}
+						ctx.BindReg(r13, &d71)
 					}
-					d70 = d69
-					ctx.SyncDesc(&d70)
-					if d70.Loc != LocImm && d70.Loc != LocFlags {
+					d72 = d71
+					ctx.SyncDesc(&d72)
+					if d72.Loc != LocImm && d72.Loc != LocFlags {
 						panic("jit: fused If condition is neither LocImm nor LocFlags")
 					}
-					if d70.Loc == LocImm {
-						if d70.Imm.Bool() {
+					if d72.Loc == LocImm {
+						if d72.Imm.Bool() {
 							return bbs[4].Render()
 						}
 						return bbs[5].Render()
 					}
-					ctx.EmitJump(d70.Condition, lbl5)
+					ctx.EmitJump(d72.Condition, lbl5)
 					if bbs[5].Rendered {
 						ctx.EmitJmp(lbl6)
 					}
-					ctx.FreeDesc(&d69)
+					ctx.FreeDesc(&d71)
 					ctx.FlushRegisterMoves()
 					if !bbs[5].Rendered {
-						snap71 := d1
-						snap72 := d2
-						snap73 := d3
-						snap74 := d4
-						snap75 := d5
-						snap76 := d6
-						snap77 := d7
-						snap78 := d8
-						snap79 := d9
-						snap80 := d10
-						snap81 := d11
-						snap82 := d12
-						snap83 := d13
-						snap84 := d14
-						snap85 := d15
-						snap86 := d16
-						snap87 := d17
-						snap88 := d18
-						snap89 := d19
-						snap90 := d40
-						snap91 := d41
-						snap92 := d43
-						snap93 := d45
-						snap94 := d46
-						snap95 := d47
-						snap96 := d48
-						snap97 := d49
-						snap98 := d50
-						snap99 := d51
-						snap100 := d52
-						snap101 := d53
-						snap102 := d54
-						snap103 := d55
-						snap104 := d57
-						snap105 := d59
-						snap106 := d60
-						snap107 := d61
-						snap108 := d62
-						snap109 := d63
-						snap110 := d64
-						snap111 := d65
-						snap112 := d66
-						snap113 := d67
-						snap114 := d68
-						snap115 := d69
-						snap116 := d70
-						alloc117 := ctx.SnapshotAllocState()
+						snap73 := d1
+						snap74 := d2
+						snap75 := d3
+						snap76 := d4
+						snap77 := d5
+						snap78 := d6
+						snap79 := d7
+						snap80 := d8
+						snap81 := d9
+						snap82 := d10
+						snap83 := d11
+						snap84 := d12
+						snap85 := d13
+						snap86 := d14
+						snap87 := d15
+						snap88 := d16
+						snap89 := d17
+						snap90 := d18
+						snap91 := d19
+						snap92 := d40
+						snap93 := d41
+						snap94 := d42
+						snap95 := d44
+						snap96 := d46
+						snap97 := d47
+						snap98 := d48
+						snap99 := d49
+						snap100 := d50
+						snap101 := d51
+						snap102 := d52
+						snap103 := d53
+						snap104 := d54
+						snap105 := d55
+						snap106 := d56
+						snap107 := d57
+						snap108 := d59
+						snap109 := d61
+						snap110 := d62
+						snap111 := d63
+						snap112 := d64
+						snap113 := d65
+						snap114 := d66
+						snap115 := d67
+						snap116 := d68
+						snap117 := d69
+						snap118 := d70
+						snap119 := d71
+						snap120 := d72
+						alloc121 := ctx.SnapshotAllocState()
 						bbs[5].Render()
-						ctx.RestoreAllocState(alloc117)
-						d1 = snap71
-						d2 = snap72
-						d3 = snap73
-						d4 = snap74
-						d5 = snap75
-						d6 = snap76
-						d7 = snap77
-						d8 = snap78
-						d9 = snap79
-						d10 = snap80
-						d11 = snap81
-						d12 = snap82
-						d13 = snap83
-						d14 = snap84
-						d15 = snap85
-						d16 = snap86
-						d17 = snap87
-						d18 = snap88
-						d19 = snap89
-						d40 = snap90
-						d41 = snap91
-						d43 = snap92
-						d45 = snap93
-						d46 = snap94
-						d47 = snap95
-						d48 = snap96
-						d49 = snap97
-						d50 = snap98
-						d51 = snap99
-						d52 = snap100
-						d53 = snap101
-						d54 = snap102
-						d55 = snap103
-						d57 = snap104
-						d59 = snap105
-						d60 = snap106
-						d61 = snap107
-						d62 = snap108
-						d63 = snap109
-						d64 = snap110
-						d65 = snap111
-						d66 = snap112
-						d67 = snap113
-						d68 = snap114
-						d69 = snap115
-						d70 = snap116
+						ctx.RestoreAllocState(alloc121)
+						d1 = snap73
+						d2 = snap74
+						d3 = snap75
+						d4 = snap76
+						d5 = snap77
+						d6 = snap78
+						d7 = snap79
+						d8 = snap80
+						d9 = snap81
+						d10 = snap82
+						d11 = snap83
+						d12 = snap84
+						d13 = snap85
+						d14 = snap86
+						d15 = snap87
+						d16 = snap88
+						d17 = snap89
+						d18 = snap90
+						d19 = snap91
+						d40 = snap92
+						d41 = snap93
+						d42 = snap94
+						d44 = snap95
+						d46 = snap96
+						d47 = snap97
+						d48 = snap98
+						d49 = snap99
+						d50 = snap100
+						d51 = snap101
+						d52 = snap102
+						d53 = snap103
+						d54 = snap104
+						d55 = snap105
+						d56 = snap106
+						d57 = snap107
+						d59 = snap108
+						d61 = snap109
+						d62 = snap110
+						d63 = snap111
+						d64 = snap112
+						d65 = snap113
+						d66 = snap114
+						d67 = snap115
+						d68 = snap116
+						d69 = snap117
+						d70 = snap118
+						d71 = snap119
+						d72 = snap120
 					}
 					if !bbs[4].Rendered {
 						return bbs[4].Render()
@@ -84071,46 +84120,46 @@ func init_list() {
 					d15 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase0) + int32(264)}
 					d16 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase0) + int32(280)}
 					ctx.ReclaimUntrackedRegs()
-					ctx.StabilizeDescForControlFlow(&d45)
-					ctx.EnsureDesc(&d68)
-					d119 = ctx.EmitSliceElementAddress(&d45, &d68, 16)
-					ctx.EnsureDesc(&d119)
-					r14 := ctx.AllocRegExcept(d119.Reg)
-					ctx.EmitMovRegMem(r14, d119.Reg, 8)
-					ctx.EmitMovRegMem(d119.Reg, d119.Reg, 0)
-					d118 = JITValueDesc{Loc: LocRegPair, Type: JITTypeUnknown, Reg: d119.Reg, Reg2: r14}
-					ctx.BindReg(d119.Reg, &d118)
-					ctx.BindReg(r14, &d118)
-					if d118.Type == tagSlice {
-						d120 = jitKnownSliceHeader(ctx, &d118)
+					ctx.StabilizeDescForControlFlow(&d46)
+					ctx.EnsureDesc(&d70)
+					d123 = ctx.EmitSliceElementAddress(&d46, &d70, 16)
+					ctx.EnsureDesc(&d123)
+					r14 := ctx.AllocRegExcept(d123.Reg)
+					ctx.EmitMovRegMem(r14, d123.Reg, 8)
+					ctx.EmitMovRegMem(d123.Reg, d123.Reg, 0)
+					d122 = JITValueDesc{Loc: LocRegPair, Type: JITTypeUnknown, Reg: d123.Reg, Reg2: r14}
+					ctx.BindReg(d123.Reg, &d122)
+					ctx.BindReg(r14, &d122)
+					if d122.Type == tagSlice {
+						d124 = jitKnownSliceHeader(ctx, &d122)
 					} else {
-						d120 = ctx.EmitGoCallScalar(GoFuncAddr(jitAsSlice), []JITValueDesc{d118}, 3)
+						d124 = ctx.EmitGoCallScalar(GoFuncAddr(jitAsSlice), []JITValueDesc{d122}, 3)
 					}
-					if d120.Loc == LocRegTriple {
-						ctx.BindReg(d120.Reg, &d120)
-						ctx.BindReg(d120.Reg2, &d120)
-						ctx.BindReg(d120.Reg3, &d120)
+					if d124.Loc == LocRegTriple {
+						ctx.BindReg(d124.Reg, &d124)
+						ctx.BindReg(d124.Reg2, &d124)
+						ctx.BindReg(d124.Reg3, &d124)
 					}
-					ctx.StabilizeDescForControlFlow(&d120)
-					ctx.FreeDesc(&d118)
-					if d120.SliceSizeKnown {
-						d121 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d120.KnownSliceLen))}
-					} else if d120.Loc == LocImm {
-						d121 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d120.StackOff))}
-					} else if d120.Loc == LocStackTriple {
-						d121 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: d120.StackOff + 8, NoHeapPointer: true}
+					ctx.StabilizeDescForControlFlow(&d124)
+					ctx.FreeDesc(&d122)
+					if d124.SliceSizeKnown {
+						d125 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d124.KnownSliceLen))}
+					} else if d124.Loc == LocImm {
+						d125 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d124.StackOff))}
+					} else if d124.Loc == LocStackTriple {
+						d125 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: d124.StackOff + 8, NoHeapPointer: true}
 					} else {
-						ctx.EnsureDesc(&d120)
-						if d120.Loc == LocRegPair || d120.Loc == LocRegTriple {
-							d121 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d120.Reg2, ID: 0}
-						} else if d120.Loc == LocReg {
-							d121 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d120.Reg, ID: 0}
+						ctx.EnsureDesc(&d124)
+						if d124.Loc == LocRegPair || d124.Loc == LocRegTriple {
+							d125 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d124.Reg2, ID: 0}
+						} else if d124.Loc == LocReg {
+							d125 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d124.Reg, ID: 0}
 						} else {
 							panic("len on unsupported descriptor location")
 						}
 					}
-					_ = d121
-					ctx.StabilizeDescForControlFlow(&d121)
+					_ = d125
+					ctx.StabilizeDescForControlFlow(&d125)
 					ctx.SyncDesc(&d1)
 					if d1.Loc == LocReg || d1.Loc == LocFPReg {
 						ctx.ProtectReg(d1.Reg)
@@ -84118,20 +84167,20 @@ func init_list() {
 						ctx.ProtectReg(d1.Reg)
 						ctx.ProtectReg(d1.Reg2)
 					}
-					d122 = d1
-					if d122.Loc == LocNone {
+					d126 = d1
+					if d126.Loc == LocNone {
 						panic("jit: phi source has no location")
 					}
-					ctx.SyncDesc(&d122)
-					if d122.Loc == LocStackTriple {
-						ctx.EmitCopyStackWords(d122, int32(bbs[6].PhiBase)+int32(0), 3)
+					ctx.SyncDesc(&d126)
+					if d126.Loc == LocStackTriple {
+						ctx.EmitCopyStackWords(d126, int32(bbs[6].PhiBase)+int32(0), 3)
 					} else {
-						if d122.Loc != LocRegTriple {
+						if d126.Loc != LocRegTriple {
 							panic("jit: slice phi source is not a triple")
 						}
-						ctx.EmitStoreRegMem(d122.Reg, ctx.StackReg, int32(bbs[6].PhiBase)+int32(0))
-						ctx.EmitStoreRegMem(d122.Reg2, ctx.StackReg, int32(bbs[6].PhiBase)+int32(0)+8)
-						ctx.EmitStoreRegMem(d122.Reg3, ctx.StackReg, int32(bbs[6].PhiBase)+int32(0)+16)
+						ctx.EmitStoreRegMem(d126.Reg, ctx.StackReg, int32(bbs[6].PhiBase)+int32(0))
+						ctx.EmitStoreRegMem(d126.Reg2, ctx.StackReg, int32(bbs[6].PhiBase)+int32(0)+8)
+						ctx.EmitStoreRegMem(d126.Reg3, ctx.StackReg, int32(bbs[6].PhiBase)+int32(0)+16)
 					}
 					ctx.EmitStoreToStack(JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(-1)}, int32(bbs[6].PhiBase)+int32(24))
 					if d1.Loc == LocReg || d1.Loc == LocFPReg {
@@ -84171,28 +84220,28 @@ func init_list() {
 					d16 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase0) + int32(280)}
 					ctx.ReclaimUntrackedRegs()
 					ctx.StabilizeDescForControlFlow(&d1)
-					d123 = ctx.EmitNewSliceFromGoSlice(&d1)
-					ctx.SyncDesc(&d123)
-					if d123.Loc == LocRegPair || d123.Loc == LocStackPair || d123.Loc == LocInputPair {
-						ctx.EmitMovPairToResult(&d123, &result)
-						result.Type = d123.Type
+					d127 = ctx.EmitNewSliceFromGoSlice(&d1)
+					ctx.SyncDesc(&d127)
+					if d127.Loc == LocRegPair || d127.Loc == LocStackPair || d127.Loc == LocInputPair {
+						ctx.EmitMovPairToResult(&d127, &result)
+						result.Type = d127.Type
 					} else {
-						switch d123.Type {
+						switch d127.Type {
 						case tagBool:
-							ctx.EmitMakeBool(result, d123)
+							ctx.EmitMakeBool(result, d127)
 							result.Type = tagBool
 						case tagInt:
-							ctx.EmitMakeInt(result, d123)
+							ctx.EmitMakeInt(result, d127)
 							result.Type = tagInt
 						case tagFloat:
-							ctx.EmitMakeFloat(result, d123)
+							ctx.EmitMakeFloat(result, d127)
 							result.Type = tagFloat
 						case tagNil:
 							ctx.EmitMakeNil(result)
 							result.Type = tagNil
 						default:
-							ctx.EmitMovPairToResult(&d123, &result)
-							result.Type = d123.Type
+							ctx.EmitMovPairToResult(&d127, &result)
+							result.Type = d127.Type
 						}
 					}
 					mergeReturnType(result.Type)
@@ -84231,54 +84280,54 @@ func init_list() {
 					ctx.EnsureDesc(&d4)
 					ctx.EnsureDesc(&d4)
 					if d4.Loc == LocImm {
-						d124 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d4.Imm.Int() + 1)}
+						d128 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d4.Imm.Int() + 1)}
 					} else {
 						scratch := ctx.AllocRegExcept(d4.Reg)
 						ctx.EmitMovRegReg(scratch, d4.Reg)
 						ctx.EmitIntBinaryImm(JITIntAdd, 64, scratch, 1)
-						d124 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: scratch}
-						ctx.BindReg(scratch, &d124)
+						d128 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: scratch}
+						ctx.BindReg(scratch, &d128)
 					}
-					if d124.Loc == LocReg && d4.Loc == LocReg && d124.Reg == d4.Reg {
+					if d128.Loc == LocReg && d4.Loc == LocReg && d128.Reg == d4.Reg {
 						ctx.TransferReg(d4.Reg)
 						d4.Loc = LocNone
 					}
-					ctx.StabilizeDescForControlFlow(&d124)
+					ctx.StabilizeDescForControlFlow(&d128)
 					ctx.FreeDesc(&d4)
-					ctx.EnsureDesc(&d124)
-					ctx.EnsureDesc(&d121)
-					ctx.EnsureDescsTogether(&d124, &d121)
-					if d124.Loc == LocImm && d121.Loc == LocImm {
-						d125 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d124.Imm.Int() < d121.Imm.Int())}
-					} else if d121.Loc == LocImm {
-						r15 := ctx.AllocRegExcept(d124.Reg)
-						if d121.Imm.Int() >= -2147483648 && d121.Imm.Int() <= 2147483647 {
-							ctx.EmitCmpRegImm32(d124.Reg, int32(d121.Imm.Int()))
+					ctx.EnsureDesc(&d128)
+					ctx.EnsureDesc(&d125)
+					ctx.EnsureDescsTogether(&d128, &d125)
+					if d128.Loc == LocImm && d125.Loc == LocImm {
+						d129 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d128.Imm.Int() < d125.Imm.Int())}
+					} else if d125.Loc == LocImm {
+						r15 := ctx.AllocRegExcept(d128.Reg)
+						if d125.Imm.Int() >= -2147483648 && d125.Imm.Int() <= 2147483647 {
+							ctx.EmitCmpRegImm32(d128.Reg, int32(d125.Imm.Int()))
 						} else {
-							ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d121.Imm.Int()))
-							ctx.EmitCmpInt64(d124.Reg, ctx.ScratchReg)
+							ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d125.Imm.Int()))
+							ctx.EmitCmpInt64(d128.Reg, ctx.ScratchReg)
 						}
-						d125 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r15, Condition: CondSignedLess}
-						ctx.BindReg(r15, &d125)
-					} else if d124.Loc == LocImm {
+						d129 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r15, Condition: CondSignedLess}
+						ctx.BindReg(r15, &d129)
+					} else if d128.Loc == LocImm {
 						r16 := ctx.AllocReg()
-						ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d124.Imm.Int()))
-						ctx.EmitCmpInt64(ctx.ScratchReg, d121.Reg)
-						d125 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r16, Condition: CondSignedLess}
-						ctx.BindReg(r16, &d125)
+						ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d128.Imm.Int()))
+						ctx.EmitCmpInt64(ctx.ScratchReg, d125.Reg)
+						d129 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r16, Condition: CondSignedLess}
+						ctx.BindReg(r16, &d129)
 					} else {
-						r17 := ctx.AllocRegExcept(d124.Reg)
-						ctx.EmitCmpInt64(d124.Reg, d121.Reg)
-						d125 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r17, Condition: CondSignedLess}
-						ctx.BindReg(r17, &d125)
+						r17 := ctx.AllocRegExcept(d128.Reg)
+						ctx.EmitCmpInt64(d128.Reg, d125.Reg)
+						d129 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r17, Condition: CondSignedLess}
+						ctx.BindReg(r17, &d129)
 					}
-					d126 = d125
-					ctx.SyncDesc(&d126)
-					if d126.Loc != LocImm && d126.Loc != LocFlags {
+					d130 = d129
+					ctx.SyncDesc(&d130)
+					if d130.Loc != LocImm && d130.Loc != LocFlags {
 						panic("jit: fused If condition is neither LocImm nor LocFlags")
 					}
-					if d126.Loc == LocImm {
-						if d126.Imm.Bool() {
+					if d130.Loc == LocImm {
+						if d130.Imm.Bool() {
 							return bbs[7].Render()
 						}
 						ctx.SyncDesc(&d3)
@@ -84288,110 +84337,112 @@ func init_list() {
 							ctx.ProtectReg(d3.Reg)
 							ctx.ProtectReg(d3.Reg2)
 						}
-						ctx.SyncDesc(&d68)
-						if d68.Loc == LocReg || d68.Loc == LocFPReg {
-							ctx.ProtectReg(d68.Reg)
-						} else if d68.Loc == LocRegPair {
-							ctx.ProtectReg(d68.Reg)
-							ctx.ProtectReg(d68.Reg2)
+						ctx.SyncDesc(&d70)
+						if d70.Loc == LocReg || d70.Loc == LocFPReg {
+							ctx.ProtectReg(d70.Reg)
+						} else if d70.Loc == LocRegPair {
+							ctx.ProtectReg(d70.Reg)
+							ctx.ProtectReg(d70.Reg2)
 						}
-						d127 = d3
-						if d127.Loc == LocNone {
+						d131 = d3
+						if d131.Loc == LocNone {
 							panic("jit: phi source has no location")
 						}
-						ctx.SyncDesc(&d127)
-						if d127.Loc == LocStackTriple {
-							ctx.EmitCopyStackWords(d127, int32(bbs[3].PhiBase)+int32(0), 3)
+						ctx.SyncDesc(&d131)
+						if d131.Loc == LocStackTriple {
+							ctx.EmitCopyStackWords(d131, int32(bbs[3].PhiBase)+int32(0), 3)
 						} else {
-							if d127.Loc != LocRegTriple {
+							if d131.Loc != LocRegTriple {
 								panic("jit: slice phi source is not a triple")
 							}
-							ctx.EmitStoreRegMem(d127.Reg, ctx.StackReg, int32(bbs[3].PhiBase)+int32(0))
-							ctx.EmitStoreRegMem(d127.Reg2, ctx.StackReg, int32(bbs[3].PhiBase)+int32(0)+8)
-							ctx.EmitStoreRegMem(d127.Reg3, ctx.StackReg, int32(bbs[3].PhiBase)+int32(0)+16)
+							ctx.EmitStoreRegMem(d131.Reg, ctx.StackReg, int32(bbs[3].PhiBase)+int32(0))
+							ctx.EmitStoreRegMem(d131.Reg2, ctx.StackReg, int32(bbs[3].PhiBase)+int32(0)+8)
+							ctx.EmitStoreRegMem(d131.Reg3, ctx.StackReg, int32(bbs[3].PhiBase)+int32(0)+16)
 						}
-						d128 = d68
-						if d128.Loc == LocNone {
+						d132 = d70
+						if d132.Loc == LocNone {
 							panic("jit: phi source has no location")
 						}
-						ctx.EnsureDesc(&d128)
-						ctx.EmitStoreToStack(d128, int32(bbs[3].PhiBase)+int32(24))
+						ctx.EnsureDesc(&d132)
+						ctx.EmitStoreToStack(d132, int32(bbs[3].PhiBase)+int32(24))
 						if d3.Loc == LocReg || d3.Loc == LocFPReg {
 							ctx.UnprotectReg(d3.Reg)
 						} else if d3.Loc == LocRegPair {
 							ctx.UnprotectReg(d3.Reg)
 							ctx.UnprotectReg(d3.Reg2)
 						}
-						if d68.Loc == LocReg || d68.Loc == LocFPReg {
-							ctx.UnprotectReg(d68.Reg)
-						} else if d68.Loc == LocRegPair {
-							ctx.UnprotectReg(d68.Reg)
-							ctx.UnprotectReg(d68.Reg2)
+						if d70.Loc == LocReg || d70.Loc == LocFPReg {
+							ctx.UnprotectReg(d70.Reg)
+						} else if d70.Loc == LocRegPair {
+							ctx.UnprotectReg(d70.Reg)
+							ctx.UnprotectReg(d70.Reg2)
 						}
 						return bbs[3].Render()
 					}
 					lbl32 := ctx.ReserveLabel()
-					ctx.EmitJump(d126.Condition, lbl8)
+					ctx.EmitJump(d130.Condition, lbl8)
 					ctx.EmitJmp(lbl32)
-					ctx.FreeDesc(&d125)
-					snap129 := d1
-					snap130 := d2
-					snap131 := d3
-					snap132 := d4
-					snap133 := d5
-					snap134 := d6
-					snap135 := d7
-					snap136 := d8
-					snap137 := d9
-					snap138 := d10
-					snap139 := d11
-					snap140 := d12
-					snap141 := d13
-					snap142 := d14
-					snap143 := d15
-					snap144 := d16
-					snap145 := d17
-					snap146 := d18
-					snap147 := d19
-					snap148 := d40
-					snap149 := d41
-					snap150 := d43
-					snap151 := d45
-					snap152 := d46
-					snap153 := d47
-					snap154 := d48
-					snap155 := d49
-					snap156 := d50
-					snap157 := d51
-					snap158 := d52
-					snap159 := d53
-					snap160 := d54
-					snap161 := d55
-					snap162 := d57
-					snap163 := d59
-					snap164 := d60
-					snap165 := d61
-					snap166 := d62
-					snap167 := d63
-					snap168 := d64
-					snap169 := d65
-					snap170 := d66
-					snap171 := d67
-					snap172 := d68
-					snap173 := d69
-					snap174 := d70
-					snap175 := d118
-					snap176 := d119
-					snap177 := d120
-					snap178 := d121
-					snap179 := d122
-					snap180 := d123
-					snap181 := d124
-					snap182 := d125
-					snap183 := d126
-					snap184 := d127
-					snap185 := d128
-					alloc186 := ctx.SnapshotAllocState()
+					ctx.FreeDesc(&d129)
+					snap133 := d1
+					snap134 := d2
+					snap135 := d3
+					snap136 := d4
+					snap137 := d5
+					snap138 := d6
+					snap139 := d7
+					snap140 := d8
+					snap141 := d9
+					snap142 := d10
+					snap143 := d11
+					snap144 := d12
+					snap145 := d13
+					snap146 := d14
+					snap147 := d15
+					snap148 := d16
+					snap149 := d17
+					snap150 := d18
+					snap151 := d19
+					snap152 := d40
+					snap153 := d41
+					snap154 := d42
+					snap155 := d44
+					snap156 := d46
+					snap157 := d47
+					snap158 := d48
+					snap159 := d49
+					snap160 := d50
+					snap161 := d51
+					snap162 := d52
+					snap163 := d53
+					snap164 := d54
+					snap165 := d55
+					snap166 := d56
+					snap167 := d57
+					snap168 := d59
+					snap169 := d61
+					snap170 := d62
+					snap171 := d63
+					snap172 := d64
+					snap173 := d65
+					snap174 := d66
+					snap175 := d67
+					snap176 := d68
+					snap177 := d69
+					snap178 := d70
+					snap179 := d71
+					snap180 := d72
+					snap181 := d122
+					snap182 := d123
+					snap183 := d124
+					snap184 := d125
+					snap185 := d126
+					snap186 := d127
+					snap187 := d128
+					snap188 := d129
+					snap189 := d130
+					snap190 := d131
+					snap191 := d132
+					alloc192 := ctx.SnapshotAllocState()
 					ctx.MarkLabel(lbl32)
 					ctx.SyncDesc(&d3)
 					if d3.Loc == LocReg || d3.Loc == LocFPReg {
@@ -84400,227 +84451,233 @@ func init_list() {
 						ctx.ProtectReg(d3.Reg)
 						ctx.ProtectReg(d3.Reg2)
 					}
-					ctx.SyncDesc(&d68)
-					if d68.Loc == LocReg || d68.Loc == LocFPReg {
-						ctx.ProtectReg(d68.Reg)
-					} else if d68.Loc == LocRegPair {
-						ctx.ProtectReg(d68.Reg)
-						ctx.ProtectReg(d68.Reg2)
+					ctx.SyncDesc(&d70)
+					if d70.Loc == LocReg || d70.Loc == LocFPReg {
+						ctx.ProtectReg(d70.Reg)
+					} else if d70.Loc == LocRegPair {
+						ctx.ProtectReg(d70.Reg)
+						ctx.ProtectReg(d70.Reg2)
 					}
-					d187 = d3
-					if d187.Loc == LocNone {
+					d193 = d3
+					if d193.Loc == LocNone {
 						panic("jit: phi source has no location")
 					}
-					ctx.SyncDesc(&d187)
-					if d187.Loc == LocStackTriple {
-						ctx.EmitCopyStackWords(d187, int32(bbs[3].PhiBase)+int32(0), 3)
+					ctx.SyncDesc(&d193)
+					if d193.Loc == LocStackTriple {
+						ctx.EmitCopyStackWords(d193, int32(bbs[3].PhiBase)+int32(0), 3)
 					} else {
-						if d187.Loc != LocRegTriple {
+						if d193.Loc != LocRegTriple {
 							panic("jit: slice phi source is not a triple")
 						}
-						ctx.EmitStoreRegMem(d187.Reg, ctx.StackReg, int32(bbs[3].PhiBase)+int32(0))
-						ctx.EmitStoreRegMem(d187.Reg2, ctx.StackReg, int32(bbs[3].PhiBase)+int32(0)+8)
-						ctx.EmitStoreRegMem(d187.Reg3, ctx.StackReg, int32(bbs[3].PhiBase)+int32(0)+16)
+						ctx.EmitStoreRegMem(d193.Reg, ctx.StackReg, int32(bbs[3].PhiBase)+int32(0))
+						ctx.EmitStoreRegMem(d193.Reg2, ctx.StackReg, int32(bbs[3].PhiBase)+int32(0)+8)
+						ctx.EmitStoreRegMem(d193.Reg3, ctx.StackReg, int32(bbs[3].PhiBase)+int32(0)+16)
 					}
-					d188 = d68
-					if d188.Loc == LocNone {
+					d194 = d70
+					if d194.Loc == LocNone {
 						panic("jit: phi source has no location")
 					}
-					ctx.EnsureDesc(&d188)
-					ctx.EmitStoreToStack(d188, int32(bbs[3].PhiBase)+int32(24))
+					ctx.EnsureDesc(&d194)
+					ctx.EmitStoreToStack(d194, int32(bbs[3].PhiBase)+int32(24))
 					if d3.Loc == LocReg || d3.Loc == LocFPReg {
 						ctx.UnprotectReg(d3.Reg)
 					} else if d3.Loc == LocRegPair {
 						ctx.UnprotectReg(d3.Reg)
 						ctx.UnprotectReg(d3.Reg2)
 					}
-					if d68.Loc == LocReg || d68.Loc == LocFPReg {
-						ctx.UnprotectReg(d68.Reg)
-					} else if d68.Loc == LocRegPair {
-						ctx.UnprotectReg(d68.Reg)
-						ctx.UnprotectReg(d68.Reg2)
+					if d70.Loc == LocReg || d70.Loc == LocFPReg {
+						ctx.UnprotectReg(d70.Reg)
+					} else if d70.Loc == LocRegPair {
+						ctx.UnprotectReg(d70.Reg)
+						ctx.UnprotectReg(d70.Reg2)
 					}
 					ctx.EmitJmp(lbl4)
-					ctx.RestoreAllocState(alloc186)
-					d1 = snap129
-					d2 = snap130
-					d3 = snap131
-					d4 = snap132
-					d5 = snap133
-					d6 = snap134
-					d7 = snap135
-					d8 = snap136
-					d9 = snap137
-					d10 = snap138
-					d11 = snap139
-					d12 = snap140
-					d13 = snap141
-					d14 = snap142
-					d15 = snap143
-					d16 = snap144
-					d17 = snap145
-					d18 = snap146
-					d19 = snap147
-					d40 = snap148
-					d41 = snap149
-					d43 = snap150
-					d45 = snap151
-					d46 = snap152
-					d47 = snap153
-					d48 = snap154
-					d49 = snap155
-					d50 = snap156
-					d51 = snap157
-					d52 = snap158
-					d53 = snap159
-					d54 = snap160
-					d55 = snap161
-					d57 = snap162
-					d59 = snap163
-					d60 = snap164
-					d61 = snap165
-					d62 = snap166
-					d63 = snap167
-					d64 = snap168
-					d65 = snap169
-					d66 = snap170
-					d67 = snap171
-					d68 = snap172
-					d69 = snap173
-					d70 = snap174
-					d118 = snap175
-					d119 = snap176
-					d120 = snap177
-					d121 = snap178
-					d122 = snap179
-					d123 = snap180
-					d124 = snap181
-					d125 = snap182
-					d126 = snap183
-					d127 = snap184
-					d128 = snap185
+					ctx.RestoreAllocState(alloc192)
+					d1 = snap133
+					d2 = snap134
+					d3 = snap135
+					d4 = snap136
+					d5 = snap137
+					d6 = snap138
+					d7 = snap139
+					d8 = snap140
+					d9 = snap141
+					d10 = snap142
+					d11 = snap143
+					d12 = snap144
+					d13 = snap145
+					d14 = snap146
+					d15 = snap147
+					d16 = snap148
+					d17 = snap149
+					d18 = snap150
+					d19 = snap151
+					d40 = snap152
+					d41 = snap153
+					d42 = snap154
+					d44 = snap155
+					d46 = snap156
+					d47 = snap157
+					d48 = snap158
+					d49 = snap159
+					d50 = snap160
+					d51 = snap161
+					d52 = snap162
+					d53 = snap163
+					d54 = snap164
+					d55 = snap165
+					d56 = snap166
+					d57 = snap167
+					d59 = snap168
+					d61 = snap169
+					d62 = snap170
+					d63 = snap171
+					d64 = snap172
+					d65 = snap173
+					d66 = snap174
+					d67 = snap175
+					d68 = snap176
+					d69 = snap177
+					d70 = snap178
+					d71 = snap179
+					d72 = snap180
+					d122 = snap181
+					d123 = snap182
+					d124 = snap183
+					d125 = snap184
+					d126 = snap185
+					d127 = snap186
+					d128 = snap187
+					d129 = snap188
+					d130 = snap189
+					d131 = snap190
+					d132 = snap191
 					if !bbs[3].Rendered {
-						snap189 := d1
-						snap190 := d2
-						snap191 := d3
-						snap192 := d4
-						snap193 := d5
-						snap194 := d6
-						snap195 := d7
-						snap196 := d8
-						snap197 := d9
-						snap198 := d10
-						snap199 := d11
-						snap200 := d12
-						snap201 := d13
-						snap202 := d14
-						snap203 := d15
-						snap204 := d16
-						snap205 := d17
-						snap206 := d18
-						snap207 := d19
-						snap208 := d40
-						snap209 := d41
-						snap210 := d43
-						snap211 := d45
-						snap212 := d46
-						snap213 := d47
-						snap214 := d48
-						snap215 := d49
-						snap216 := d50
-						snap217 := d51
-						snap218 := d52
-						snap219 := d53
-						snap220 := d54
-						snap221 := d55
-						snap222 := d57
-						snap223 := d59
-						snap224 := d60
-						snap225 := d61
-						snap226 := d62
-						snap227 := d63
-						snap228 := d64
-						snap229 := d65
-						snap230 := d66
-						snap231 := d67
-						snap232 := d68
-						snap233 := d69
-						snap234 := d70
-						snap235 := d118
-						snap236 := d119
-						snap237 := d120
-						snap238 := d121
-						snap239 := d122
-						snap240 := d123
-						snap241 := d124
-						snap242 := d125
-						snap243 := d126
-						snap244 := d127
-						snap245 := d128
-						snap246 := d187
-						snap247 := d188
-						alloc248 := ctx.SnapshotAllocState()
+						snap195 := d1
+						snap196 := d2
+						snap197 := d3
+						snap198 := d4
+						snap199 := d5
+						snap200 := d6
+						snap201 := d7
+						snap202 := d8
+						snap203 := d9
+						snap204 := d10
+						snap205 := d11
+						snap206 := d12
+						snap207 := d13
+						snap208 := d14
+						snap209 := d15
+						snap210 := d16
+						snap211 := d17
+						snap212 := d18
+						snap213 := d19
+						snap214 := d40
+						snap215 := d41
+						snap216 := d42
+						snap217 := d44
+						snap218 := d46
+						snap219 := d47
+						snap220 := d48
+						snap221 := d49
+						snap222 := d50
+						snap223 := d51
+						snap224 := d52
+						snap225 := d53
+						snap226 := d54
+						snap227 := d55
+						snap228 := d56
+						snap229 := d57
+						snap230 := d59
+						snap231 := d61
+						snap232 := d62
+						snap233 := d63
+						snap234 := d64
+						snap235 := d65
+						snap236 := d66
+						snap237 := d67
+						snap238 := d68
+						snap239 := d69
+						snap240 := d70
+						snap241 := d71
+						snap242 := d72
+						snap243 := d122
+						snap244 := d123
+						snap245 := d124
+						snap246 := d125
+						snap247 := d126
+						snap248 := d127
+						snap249 := d128
+						snap250 := d129
+						snap251 := d130
+						snap252 := d131
+						snap253 := d132
+						snap254 := d193
+						snap255 := d194
+						alloc256 := ctx.SnapshotAllocState()
 						bbs[3].Render()
-						ctx.RestoreAllocState(alloc248)
-						d1 = snap189
-						d2 = snap190
-						d3 = snap191
-						d4 = snap192
-						d5 = snap193
-						d6 = snap194
-						d7 = snap195
-						d8 = snap196
-						d9 = snap197
-						d10 = snap198
-						d11 = snap199
-						d12 = snap200
-						d13 = snap201
-						d14 = snap202
-						d15 = snap203
-						d16 = snap204
-						d17 = snap205
-						d18 = snap206
-						d19 = snap207
-						d40 = snap208
-						d41 = snap209
-						d43 = snap210
-						d45 = snap211
-						d46 = snap212
-						d47 = snap213
-						d48 = snap214
-						d49 = snap215
-						d50 = snap216
-						d51 = snap217
-						d52 = snap218
-						d53 = snap219
-						d54 = snap220
-						d55 = snap221
-						d57 = snap222
-						d59 = snap223
-						d60 = snap224
-						d61 = snap225
-						d62 = snap226
-						d63 = snap227
-						d64 = snap228
-						d65 = snap229
-						d66 = snap230
-						d67 = snap231
-						d68 = snap232
-						d69 = snap233
-						d70 = snap234
-						d118 = snap235
-						d119 = snap236
-						d120 = snap237
-						d121 = snap238
-						d122 = snap239
-						d123 = snap240
-						d124 = snap241
-						d125 = snap242
-						d126 = snap243
-						d127 = snap244
-						d128 = snap245
-						d187 = snap246
-						d188 = snap247
+						ctx.RestoreAllocState(alloc256)
+						d1 = snap195
+						d2 = snap196
+						d3 = snap197
+						d4 = snap198
+						d5 = snap199
+						d6 = snap200
+						d7 = snap201
+						d8 = snap202
+						d9 = snap203
+						d10 = snap204
+						d11 = snap205
+						d12 = snap206
+						d13 = snap207
+						d14 = snap208
+						d15 = snap209
+						d16 = snap210
+						d17 = snap211
+						d18 = snap212
+						d19 = snap213
+						d40 = snap214
+						d41 = snap215
+						d42 = snap216
+						d44 = snap217
+						d46 = snap218
+						d47 = snap219
+						d48 = snap220
+						d49 = snap221
+						d50 = snap222
+						d51 = snap223
+						d52 = snap224
+						d53 = snap225
+						d54 = snap226
+						d55 = snap227
+						d56 = snap228
+						d57 = snap229
+						d59 = snap230
+						d61 = snap231
+						d62 = snap232
+						d63 = snap233
+						d64 = snap234
+						d65 = snap235
+						d66 = snap236
+						d67 = snap237
+						d68 = snap238
+						d69 = snap239
+						d70 = snap240
+						d71 = snap241
+						d72 = snap242
+						d122 = snap243
+						d123 = snap244
+						d124 = snap245
+						d125 = snap246
+						d126 = snap247
+						d127 = snap248
+						d128 = snap249
+						d129 = snap250
+						d130 = snap251
+						d131 = snap252
+						d132 = snap253
+						d193 = snap254
+						d194 = snap255
 					}
 					if !bbs[7].Rendered {
 						return bbs[7].Render()
@@ -84656,34 +84713,34 @@ func init_list() {
 					d16 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase0) + int32(280)}
 					ctx.ReclaimUntrackedRegs()
 					ctx.StabilizeDescForControlFlow(&d3)
-					ctx.EnsureDesc(&d124)
-					d250 = ctx.EmitSliceElementAddress(&d120, &d124, 16)
-					ctx.EnsureDesc(&d250)
-					r18 := ctx.AllocRegExcept(d250.Reg)
-					ctx.EmitMovRegMem(r18, d250.Reg, 8)
-					ctx.EmitMovRegMem(d250.Reg, d250.Reg, 0)
-					d249 = JITValueDesc{Loc: LocRegPair, Type: JITTypeUnknown, Reg: d250.Reg, Reg2: r18}
-					ctx.BindReg(d250.Reg, &d249)
-					ctx.BindReg(r18, &d249)
-					ctx.StabilizeDescForControlFlow(&d249)
+					ctx.EnsureDesc(&d128)
+					d258 = ctx.EmitSliceElementAddress(&d124, &d128, 16)
+					ctx.EnsureDesc(&d258)
+					r18 := ctx.AllocRegExcept(d258.Reg)
+					ctx.EmitMovRegMem(r18, d258.Reg, 8)
+					ctx.EmitMovRegMem(d258.Reg, d258.Reg, 0)
+					d257 = JITValueDesc{Loc: LocRegPair, Type: JITTypeUnknown, Reg: d258.Reg, Reg2: r18}
+					ctx.BindReg(d258.Reg, &d257)
+					ctx.BindReg(r18, &d257)
+					ctx.StabilizeDescForControlFlow(&d257)
 					if d3.SliceSizeKnown {
-						d251 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d3.KnownSliceLen))}
+						d259 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d3.KnownSliceLen))}
 					} else if d3.Loc == LocImm {
-						d251 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d3.StackOff))}
+						d259 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d3.StackOff))}
 					} else if d3.Loc == LocStackTriple {
-						d251 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: d3.StackOff + 8, NoHeapPointer: true}
+						d259 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: d3.StackOff + 8, NoHeapPointer: true}
 					} else {
 						ctx.EnsureDesc(&d3)
 						if d3.Loc == LocRegPair || d3.Loc == LocRegTriple {
-							d251 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d3.Reg2, ID: 0}
+							d259 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d3.Reg2, ID: 0}
 						} else if d3.Loc == LocReg {
-							d251 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d3.Reg, ID: 0}
+							d259 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d3.Reg, ID: 0}
 						} else {
 							panic("len on unsupported descriptor location")
 						}
 					}
-					_ = d251
-					ctx.StabilizeDescForControlFlow(&d251)
+					_ = d259
+					ctx.StabilizeDescForControlFlow(&d259)
 					ctx.EmitStoreToStack(JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(-1)}, int32(bbs[8].PhiBase)+int32(0))
 					return bbs[8].Render()
 					return result
@@ -84718,332 +84775,340 @@ func init_list() {
 					ctx.EnsureDesc(&d5)
 					ctx.EnsureDesc(&d5)
 					if d5.Loc == LocImm {
-						d252 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d5.Imm.Int() + 1)}
+						d260 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d5.Imm.Int() + 1)}
 					} else {
 						scratch := ctx.AllocRegExcept(d5.Reg)
 						ctx.EmitMovRegReg(scratch, d5.Reg)
 						ctx.EmitIntBinaryImm(JITIntAdd, 64, scratch, 1)
-						d252 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: scratch}
-						ctx.BindReg(scratch, &d252)
+						d260 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: scratch}
+						ctx.BindReg(scratch, &d260)
 					}
-					if d252.Loc == LocReg && d5.Loc == LocReg && d252.Reg == d5.Reg {
+					if d260.Loc == LocReg && d5.Loc == LocReg && d260.Reg == d5.Reg {
 						ctx.TransferReg(d5.Reg)
 						d5.Loc = LocNone
 					}
-					ctx.StabilizeDescForControlFlow(&d252)
+					ctx.StabilizeDescForControlFlow(&d260)
 					ctx.FreeDesc(&d5)
-					ctx.EnsureDesc(&d252)
-					ctx.EnsureDesc(&d251)
-					ctx.EnsureDescsTogether(&d252, &d251)
-					if d252.Loc == LocImm && d251.Loc == LocImm {
-						d253 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d252.Imm.Int() < d251.Imm.Int())}
-					} else if d251.Loc == LocImm {
-						r19 := ctx.AllocRegExcept(d252.Reg)
-						if d251.Imm.Int() >= -2147483648 && d251.Imm.Int() <= 2147483647 {
-							ctx.EmitCmpRegImm32(d252.Reg, int32(d251.Imm.Int()))
+					ctx.EnsureDesc(&d260)
+					ctx.EnsureDesc(&d259)
+					ctx.EnsureDescsTogether(&d260, &d259)
+					if d260.Loc == LocImm && d259.Loc == LocImm {
+						d261 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d260.Imm.Int() < d259.Imm.Int())}
+					} else if d259.Loc == LocImm {
+						r19 := ctx.AllocRegExcept(d260.Reg)
+						if d259.Imm.Int() >= -2147483648 && d259.Imm.Int() <= 2147483647 {
+							ctx.EmitCmpRegImm32(d260.Reg, int32(d259.Imm.Int()))
 						} else {
-							ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d251.Imm.Int()))
-							ctx.EmitCmpInt64(d252.Reg, ctx.ScratchReg)
+							ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d259.Imm.Int()))
+							ctx.EmitCmpInt64(d260.Reg, ctx.ScratchReg)
 						}
-						d253 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r19, Condition: CondSignedLess}
-						ctx.BindReg(r19, &d253)
-					} else if d252.Loc == LocImm {
+						d261 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r19, Condition: CondSignedLess}
+						ctx.BindReg(r19, &d261)
+					} else if d260.Loc == LocImm {
 						r20 := ctx.AllocReg()
-						ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d252.Imm.Int()))
-						ctx.EmitCmpInt64(ctx.ScratchReg, d251.Reg)
-						d253 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r20, Condition: CondSignedLess}
-						ctx.BindReg(r20, &d253)
+						ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d260.Imm.Int()))
+						ctx.EmitCmpInt64(ctx.ScratchReg, d259.Reg)
+						d261 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r20, Condition: CondSignedLess}
+						ctx.BindReg(r20, &d261)
 					} else {
-						r21 := ctx.AllocRegExcept(d252.Reg)
-						ctx.EmitCmpInt64(d252.Reg, d251.Reg)
-						d253 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r21, Condition: CondSignedLess}
-						ctx.BindReg(r21, &d253)
+						r21 := ctx.AllocRegExcept(d260.Reg)
+						ctx.EmitCmpInt64(d260.Reg, d259.Reg)
+						d261 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r21, Condition: CondSignedLess}
+						ctx.BindReg(r21, &d261)
 					}
-					d254 = d253
-					ctx.SyncDesc(&d254)
-					if d254.Loc != LocImm && d254.Loc != LocFlags {
+					d262 = d261
+					ctx.SyncDesc(&d262)
+					if d262.Loc != LocImm && d262.Loc != LocFlags {
 						panic("jit: fused If condition is neither LocImm nor LocFlags")
 					}
-					if d254.Loc == LocImm {
-						if d254.Imm.Bool() {
+					if d262.Loc == LocImm {
+						if d262.Imm.Bool() {
 							return bbs[9].Render()
 						}
 						ctx.EmitStoreToStack(JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewInt(0)}, int32(bbs[10].PhiBase)+int32(0))
 						return bbs[10].Render()
 					}
 					lbl33 := ctx.ReserveLabel()
-					ctx.EmitJump(d254.Condition, lbl10)
+					ctx.EmitJump(d262.Condition, lbl10)
 					ctx.EmitJmp(lbl33)
-					ctx.FreeDesc(&d253)
-					snap255 := d1
-					snap256 := d2
-					snap257 := d3
-					snap258 := d4
-					snap259 := d5
-					snap260 := d6
-					snap261 := d7
-					snap262 := d8
-					snap263 := d9
-					snap264 := d10
-					snap265 := d11
-					snap266 := d12
-					snap267 := d13
-					snap268 := d14
-					snap269 := d15
-					snap270 := d16
-					snap271 := d17
-					snap272 := d18
-					snap273 := d19
-					snap274 := d40
-					snap275 := d41
-					snap276 := d43
-					snap277 := d45
-					snap278 := d46
-					snap279 := d47
-					snap280 := d48
-					snap281 := d49
-					snap282 := d50
-					snap283 := d51
-					snap284 := d52
-					snap285 := d53
-					snap286 := d54
-					snap287 := d55
-					snap288 := d57
-					snap289 := d59
-					snap290 := d60
-					snap291 := d61
-					snap292 := d62
-					snap293 := d63
-					snap294 := d64
-					snap295 := d65
-					snap296 := d66
-					snap297 := d67
-					snap298 := d68
-					snap299 := d69
-					snap300 := d70
-					snap301 := d118
-					snap302 := d119
-					snap303 := d120
-					snap304 := d121
-					snap305 := d122
-					snap306 := d123
-					snap307 := d124
-					snap308 := d125
-					snap309 := d126
-					snap310 := d127
-					snap311 := d128
-					snap312 := d187
-					snap313 := d188
-					snap314 := d249
-					snap315 := d250
-					snap316 := d251
-					snap317 := d252
-					snap318 := d253
-					snap319 := d254
-					alloc320 := ctx.SnapshotAllocState()
+					ctx.FreeDesc(&d261)
+					snap263 := d1
+					snap264 := d2
+					snap265 := d3
+					snap266 := d4
+					snap267 := d5
+					snap268 := d6
+					snap269 := d7
+					snap270 := d8
+					snap271 := d9
+					snap272 := d10
+					snap273 := d11
+					snap274 := d12
+					snap275 := d13
+					snap276 := d14
+					snap277 := d15
+					snap278 := d16
+					snap279 := d17
+					snap280 := d18
+					snap281 := d19
+					snap282 := d40
+					snap283 := d41
+					snap284 := d42
+					snap285 := d44
+					snap286 := d46
+					snap287 := d47
+					snap288 := d48
+					snap289 := d49
+					snap290 := d50
+					snap291 := d51
+					snap292 := d52
+					snap293 := d53
+					snap294 := d54
+					snap295 := d55
+					snap296 := d56
+					snap297 := d57
+					snap298 := d59
+					snap299 := d61
+					snap300 := d62
+					snap301 := d63
+					snap302 := d64
+					snap303 := d65
+					snap304 := d66
+					snap305 := d67
+					snap306 := d68
+					snap307 := d69
+					snap308 := d70
+					snap309 := d71
+					snap310 := d72
+					snap311 := d122
+					snap312 := d123
+					snap313 := d124
+					snap314 := d125
+					snap315 := d126
+					snap316 := d127
+					snap317 := d128
+					snap318 := d129
+					snap319 := d130
+					snap320 := d131
+					snap321 := d132
+					snap322 := d193
+					snap323 := d194
+					snap324 := d257
+					snap325 := d258
+					snap326 := d259
+					snap327 := d260
+					snap328 := d261
+					snap329 := d262
+					alloc330 := ctx.SnapshotAllocState()
 					ctx.MarkLabel(lbl33)
 					ctx.EmitStoreToStack(JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewInt(0)}, int32(bbs[10].PhiBase)+int32(0))
 					ctx.EmitJmp(lbl11)
-					ctx.RestoreAllocState(alloc320)
-					d1 = snap255
-					d2 = snap256
-					d3 = snap257
-					d4 = snap258
-					d5 = snap259
-					d6 = snap260
-					d7 = snap261
-					d8 = snap262
-					d9 = snap263
-					d10 = snap264
-					d11 = snap265
-					d12 = snap266
-					d13 = snap267
-					d14 = snap268
-					d15 = snap269
-					d16 = snap270
-					d17 = snap271
-					d18 = snap272
-					d19 = snap273
-					d40 = snap274
-					d41 = snap275
-					d43 = snap276
-					d45 = snap277
-					d46 = snap278
-					d47 = snap279
-					d48 = snap280
-					d49 = snap281
-					d50 = snap282
-					d51 = snap283
-					d52 = snap284
-					d53 = snap285
-					d54 = snap286
-					d55 = snap287
-					d57 = snap288
-					d59 = snap289
-					d60 = snap290
-					d61 = snap291
-					d62 = snap292
-					d63 = snap293
-					d64 = snap294
-					d65 = snap295
-					d66 = snap296
-					d67 = snap297
-					d68 = snap298
-					d69 = snap299
-					d70 = snap300
-					d118 = snap301
-					d119 = snap302
-					d120 = snap303
-					d121 = snap304
-					d122 = snap305
-					d123 = snap306
-					d124 = snap307
-					d125 = snap308
-					d126 = snap309
-					d127 = snap310
-					d128 = snap311
-					d187 = snap312
-					d188 = snap313
-					d249 = snap314
-					d250 = snap315
-					d251 = snap316
-					d252 = snap317
-					d253 = snap318
-					d254 = snap319
+					ctx.RestoreAllocState(alloc330)
+					d1 = snap263
+					d2 = snap264
+					d3 = snap265
+					d4 = snap266
+					d5 = snap267
+					d6 = snap268
+					d7 = snap269
+					d8 = snap270
+					d9 = snap271
+					d10 = snap272
+					d11 = snap273
+					d12 = snap274
+					d13 = snap275
+					d14 = snap276
+					d15 = snap277
+					d16 = snap278
+					d17 = snap279
+					d18 = snap280
+					d19 = snap281
+					d40 = snap282
+					d41 = snap283
+					d42 = snap284
+					d44 = snap285
+					d46 = snap286
+					d47 = snap287
+					d48 = snap288
+					d49 = snap289
+					d50 = snap290
+					d51 = snap291
+					d52 = snap292
+					d53 = snap293
+					d54 = snap294
+					d55 = snap295
+					d56 = snap296
+					d57 = snap297
+					d59 = snap298
+					d61 = snap299
+					d62 = snap300
+					d63 = snap301
+					d64 = snap302
+					d65 = snap303
+					d66 = snap304
+					d67 = snap305
+					d68 = snap306
+					d69 = snap307
+					d70 = snap308
+					d71 = snap309
+					d72 = snap310
+					d122 = snap311
+					d123 = snap312
+					d124 = snap313
+					d125 = snap314
+					d126 = snap315
+					d127 = snap316
+					d128 = snap317
+					d129 = snap318
+					d130 = snap319
+					d131 = snap320
+					d132 = snap321
+					d193 = snap322
+					d194 = snap323
+					d257 = snap324
+					d258 = snap325
+					d259 = snap326
+					d260 = snap327
+					d261 = snap328
+					d262 = snap329
 					if !bbs[10].Rendered {
-						snap321 := d1
-						snap322 := d2
-						snap323 := d3
-						snap324 := d4
-						snap325 := d5
-						snap326 := d6
-						snap327 := d7
-						snap328 := d8
-						snap329 := d9
-						snap330 := d10
-						snap331 := d11
-						snap332 := d12
-						snap333 := d13
-						snap334 := d14
-						snap335 := d15
-						snap336 := d16
-						snap337 := d17
-						snap338 := d18
-						snap339 := d19
-						snap340 := d40
-						snap341 := d41
-						snap342 := d43
-						snap343 := d45
-						snap344 := d46
-						snap345 := d47
-						snap346 := d48
-						snap347 := d49
-						snap348 := d50
-						snap349 := d51
-						snap350 := d52
-						snap351 := d53
-						snap352 := d54
-						snap353 := d55
-						snap354 := d57
-						snap355 := d59
-						snap356 := d60
-						snap357 := d61
-						snap358 := d62
-						snap359 := d63
-						snap360 := d64
-						snap361 := d65
-						snap362 := d66
-						snap363 := d67
-						snap364 := d68
-						snap365 := d69
-						snap366 := d70
-						snap367 := d118
-						snap368 := d119
-						snap369 := d120
-						snap370 := d121
-						snap371 := d122
-						snap372 := d123
-						snap373 := d124
-						snap374 := d125
-						snap375 := d126
-						snap376 := d127
-						snap377 := d128
-						snap378 := d187
-						snap379 := d188
-						snap380 := d249
-						snap381 := d250
-						snap382 := d251
-						snap383 := d252
-						snap384 := d253
-						snap385 := d254
-						alloc386 := ctx.SnapshotAllocState()
+						snap331 := d1
+						snap332 := d2
+						snap333 := d3
+						snap334 := d4
+						snap335 := d5
+						snap336 := d6
+						snap337 := d7
+						snap338 := d8
+						snap339 := d9
+						snap340 := d10
+						snap341 := d11
+						snap342 := d12
+						snap343 := d13
+						snap344 := d14
+						snap345 := d15
+						snap346 := d16
+						snap347 := d17
+						snap348 := d18
+						snap349 := d19
+						snap350 := d40
+						snap351 := d41
+						snap352 := d42
+						snap353 := d44
+						snap354 := d46
+						snap355 := d47
+						snap356 := d48
+						snap357 := d49
+						snap358 := d50
+						snap359 := d51
+						snap360 := d52
+						snap361 := d53
+						snap362 := d54
+						snap363 := d55
+						snap364 := d56
+						snap365 := d57
+						snap366 := d59
+						snap367 := d61
+						snap368 := d62
+						snap369 := d63
+						snap370 := d64
+						snap371 := d65
+						snap372 := d66
+						snap373 := d67
+						snap374 := d68
+						snap375 := d69
+						snap376 := d70
+						snap377 := d71
+						snap378 := d72
+						snap379 := d122
+						snap380 := d123
+						snap381 := d124
+						snap382 := d125
+						snap383 := d126
+						snap384 := d127
+						snap385 := d128
+						snap386 := d129
+						snap387 := d130
+						snap388 := d131
+						snap389 := d132
+						snap390 := d193
+						snap391 := d194
+						snap392 := d257
+						snap393 := d258
+						snap394 := d259
+						snap395 := d260
+						snap396 := d261
+						snap397 := d262
+						alloc398 := ctx.SnapshotAllocState()
 						bbs[10].Render()
-						ctx.RestoreAllocState(alloc386)
-						d1 = snap321
-						d2 = snap322
-						d3 = snap323
-						d4 = snap324
-						d5 = snap325
-						d6 = snap326
-						d7 = snap327
-						d8 = snap328
-						d9 = snap329
-						d10 = snap330
-						d11 = snap331
-						d12 = snap332
-						d13 = snap333
-						d14 = snap334
-						d15 = snap335
-						d16 = snap336
-						d17 = snap337
-						d18 = snap338
-						d19 = snap339
-						d40 = snap340
-						d41 = snap341
-						d43 = snap342
-						d45 = snap343
-						d46 = snap344
-						d47 = snap345
-						d48 = snap346
-						d49 = snap347
-						d50 = snap348
-						d51 = snap349
-						d52 = snap350
-						d53 = snap351
-						d54 = snap352
-						d55 = snap353
-						d57 = snap354
-						d59 = snap355
-						d60 = snap356
-						d61 = snap357
-						d62 = snap358
-						d63 = snap359
-						d64 = snap360
-						d65 = snap361
-						d66 = snap362
-						d67 = snap363
-						d68 = snap364
-						d69 = snap365
-						d70 = snap366
-						d118 = snap367
-						d119 = snap368
-						d120 = snap369
-						d121 = snap370
-						d122 = snap371
-						d123 = snap372
-						d124 = snap373
-						d125 = snap374
-						d126 = snap375
-						d127 = snap376
-						d128 = snap377
-						d187 = snap378
-						d188 = snap379
-						d249 = snap380
-						d250 = snap381
-						d251 = snap382
-						d252 = snap383
-						d253 = snap384
-						d254 = snap385
+						ctx.RestoreAllocState(alloc398)
+						d1 = snap331
+						d2 = snap332
+						d3 = snap333
+						d4 = snap334
+						d5 = snap335
+						d6 = snap336
+						d7 = snap337
+						d8 = snap338
+						d9 = snap339
+						d10 = snap340
+						d11 = snap341
+						d12 = snap342
+						d13 = snap343
+						d14 = snap344
+						d15 = snap345
+						d16 = snap346
+						d17 = snap347
+						d18 = snap348
+						d19 = snap349
+						d40 = snap350
+						d41 = snap351
+						d42 = snap352
+						d44 = snap353
+						d46 = snap354
+						d47 = snap355
+						d48 = snap356
+						d49 = snap357
+						d50 = snap358
+						d51 = snap359
+						d52 = snap360
+						d53 = snap361
+						d54 = snap362
+						d55 = snap363
+						d56 = snap364
+						d57 = snap365
+						d59 = snap366
+						d61 = snap367
+						d62 = snap368
+						d63 = snap369
+						d64 = snap370
+						d65 = snap371
+						d66 = snap372
+						d67 = snap373
+						d68 = snap374
+						d69 = snap375
+						d70 = snap376
+						d71 = snap377
+						d72 = snap378
+						d122 = snap379
+						d123 = snap380
+						d124 = snap381
+						d125 = snap382
+						d126 = snap383
+						d127 = snap384
+						d128 = snap385
+						d129 = snap386
+						d130 = snap387
+						d131 = snap388
+						d132 = snap389
+						d193 = snap390
+						d194 = snap391
+						d257 = snap392
+						d258 = snap393
+						d259 = snap394
+						d260 = snap395
+						d261 = snap396
+						d262 = snap397
 					}
 					if !bbs[9].Rendered {
 						return bbs[9].Render()
@@ -85079,374 +85144,382 @@ func init_list() {
 					d16 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase0) + int32(280)}
 					ctx.ReclaimUntrackedRegs()
 					ctx.StabilizeDescForControlFlow(&d3)
-					ctx.EnsureDesc(&d252)
-					d388 = ctx.EmitSliceElementAddress(&d3, &d252, 16)
-					ctx.EnsureDesc(&d388)
-					r22 := ctx.AllocRegExcept(d388.Reg)
-					ctx.EmitMovRegMem(r22, d388.Reg, 8)
-					ctx.EmitMovRegMem(d388.Reg, d388.Reg, 0)
-					d387 = JITValueDesc{Loc: LocRegPair, Type: JITTypeUnknown, Reg: d388.Reg, Reg2: r22}
-					ctx.BindReg(d388.Reg, &d387)
-					ctx.BindReg(r22, &d387)
-					d249 = JITPrepareScmerGoArg(ctx, d249)
-					d387 = JITPrepareScmerGoArg(ctx, d387)
-					ctx.SyncDesc(&d249)
-					ctx.SyncDesc(&d387)
-					d389 = ctx.EmitGoCallScalar(jitGoABI_073753bd1c913d53, []JITValueDesc{d249, d387}, 1)
-					d389.NoHeapPointer = true
-					ctx.EmitAndRegImm32(d389.Reg, 1)
-					d389.Type = tagBool
-					ctx.BindReg(d389.Reg, &d389)
-					ctx.FreeDesc(&d387)
-					d390 = d389
-					ctx.EnsureDesc(&d390)
-					if d390.Loc != LocImm && d390.Loc != LocReg {
+					ctx.EnsureDesc(&d260)
+					d400 = ctx.EmitSliceElementAddress(&d3, &d260, 16)
+					ctx.EnsureDesc(&d400)
+					r22 := ctx.AllocRegExcept(d400.Reg)
+					ctx.EmitMovRegMem(r22, d400.Reg, 8)
+					ctx.EmitMovRegMem(d400.Reg, d400.Reg, 0)
+					d399 = JITValueDesc{Loc: LocRegPair, Type: JITTypeUnknown, Reg: d400.Reg, Reg2: r22}
+					ctx.BindReg(d400.Reg, &d399)
+					ctx.BindReg(r22, &d399)
+					d257 = JITPrepareScmerGoArg(ctx, d257)
+					d399 = JITPrepareScmerGoArg(ctx, d399)
+					ctx.SyncDesc(&d257)
+					ctx.SyncDesc(&d399)
+					d401 = ctx.EmitGoCallScalar(jitGoABI_073753bd1c913d53, []JITValueDesc{d257, d399}, 1)
+					d401.NoHeapPointer = true
+					ctx.EmitAndRegImm32(d401.Reg, 1)
+					d401.Type = tagBool
+					ctx.BindReg(d401.Reg, &d401)
+					ctx.FreeDesc(&d399)
+					d402 = d401
+					ctx.EnsureDesc(&d402)
+					if d402.Loc != LocImm && d402.Loc != LocReg {
 						panic("jit: If condition is neither LocImm nor LocReg")
 					}
-					if d390.Loc == LocImm {
-						if d390.Imm.Bool() {
+					if d402.Loc == LocImm {
+						if d402.Imm.Bool() {
 							return bbs[11].Render()
 						}
-						ctx.SyncDesc(&d252)
-						if d252.Loc == LocReg || d252.Loc == LocFPReg {
-							ctx.ProtectReg(d252.Reg)
-						} else if d252.Loc == LocRegPair {
-							ctx.ProtectReg(d252.Reg)
-							ctx.ProtectReg(d252.Reg2)
+						ctx.SyncDesc(&d260)
+						if d260.Loc == LocReg || d260.Loc == LocFPReg {
+							ctx.ProtectReg(d260.Reg)
+						} else if d260.Loc == LocRegPair {
+							ctx.ProtectReg(d260.Reg)
+							ctx.ProtectReg(d260.Reg2)
 						}
-						d391 = d252
-						if d391.Loc == LocNone {
+						d403 = d260
+						if d403.Loc == LocNone {
 							panic("jit: phi source has no location")
 						}
-						ctx.EnsureDesc(&d391)
-						ctx.EmitStoreToStack(d391, int32(bbs[8].PhiBase)+int32(0))
-						if d252.Loc == LocReg || d252.Loc == LocFPReg {
-							ctx.UnprotectReg(d252.Reg)
-						} else if d252.Loc == LocRegPair {
-							ctx.UnprotectReg(d252.Reg)
-							ctx.UnprotectReg(d252.Reg2)
+						ctx.EnsureDesc(&d403)
+						ctx.EmitStoreToStack(d403, int32(bbs[8].PhiBase)+int32(0))
+						if d260.Loc == LocReg || d260.Loc == LocFPReg {
+							ctx.UnprotectReg(d260.Reg)
+						} else if d260.Loc == LocRegPair {
+							ctx.UnprotectReg(d260.Reg)
+							ctx.UnprotectReg(d260.Reg2)
 						}
 						return bbs[8].Render()
 					}
 					lbl34 := ctx.ReserveLabel()
-					ctx.EmitCmpRegImm32(d390.Reg, 0)
+					ctx.EmitCmpRegImm32(d402.Reg, 0)
 					ctx.EmitJump(CondNotEqual, lbl12)
 					ctx.EmitJmp(lbl34)
-					snap392 := d1
-					snap393 := d2
-					snap394 := d3
-					snap395 := d4
-					snap396 := d5
-					snap397 := d6
-					snap398 := d7
-					snap399 := d8
-					snap400 := d9
-					snap401 := d10
-					snap402 := d11
-					snap403 := d12
-					snap404 := d13
-					snap405 := d14
-					snap406 := d15
-					snap407 := d16
-					snap408 := d17
-					snap409 := d18
-					snap410 := d19
-					snap411 := d40
-					snap412 := d41
-					snap413 := d43
-					snap414 := d45
-					snap415 := d46
-					snap416 := d47
-					snap417 := d48
-					snap418 := d49
-					snap419 := d50
-					snap420 := d51
-					snap421 := d52
-					snap422 := d53
-					snap423 := d54
-					snap424 := d55
-					snap425 := d57
-					snap426 := d59
-					snap427 := d60
-					snap428 := d61
-					snap429 := d62
-					snap430 := d63
-					snap431 := d64
-					snap432 := d65
-					snap433 := d66
-					snap434 := d67
-					snap435 := d68
-					snap436 := d69
-					snap437 := d70
-					snap438 := d118
-					snap439 := d119
-					snap440 := d120
-					snap441 := d121
-					snap442 := d122
-					snap443 := d123
-					snap444 := d124
-					snap445 := d125
-					snap446 := d126
-					snap447 := d127
-					snap448 := d128
-					snap449 := d187
-					snap450 := d188
-					snap451 := d249
-					snap452 := d250
-					snap453 := d251
-					snap454 := d252
-					snap455 := d253
-					snap456 := d254
-					snap457 := d387
-					snap458 := d388
-					snap459 := d389
-					snap460 := d390
-					snap461 := d391
-					alloc462 := ctx.SnapshotAllocState()
+					snap404 := d1
+					snap405 := d2
+					snap406 := d3
+					snap407 := d4
+					snap408 := d5
+					snap409 := d6
+					snap410 := d7
+					snap411 := d8
+					snap412 := d9
+					snap413 := d10
+					snap414 := d11
+					snap415 := d12
+					snap416 := d13
+					snap417 := d14
+					snap418 := d15
+					snap419 := d16
+					snap420 := d17
+					snap421 := d18
+					snap422 := d19
+					snap423 := d40
+					snap424 := d41
+					snap425 := d42
+					snap426 := d44
+					snap427 := d46
+					snap428 := d47
+					snap429 := d48
+					snap430 := d49
+					snap431 := d50
+					snap432 := d51
+					snap433 := d52
+					snap434 := d53
+					snap435 := d54
+					snap436 := d55
+					snap437 := d56
+					snap438 := d57
+					snap439 := d59
+					snap440 := d61
+					snap441 := d62
+					snap442 := d63
+					snap443 := d64
+					snap444 := d65
+					snap445 := d66
+					snap446 := d67
+					snap447 := d68
+					snap448 := d69
+					snap449 := d70
+					snap450 := d71
+					snap451 := d72
+					snap452 := d122
+					snap453 := d123
+					snap454 := d124
+					snap455 := d125
+					snap456 := d126
+					snap457 := d127
+					snap458 := d128
+					snap459 := d129
+					snap460 := d130
+					snap461 := d131
+					snap462 := d132
+					snap463 := d193
+					snap464 := d194
+					snap465 := d257
+					snap466 := d258
+					snap467 := d259
+					snap468 := d260
+					snap469 := d261
+					snap470 := d262
+					snap471 := d399
+					snap472 := d400
+					snap473 := d401
+					snap474 := d402
+					snap475 := d403
+					alloc476 := ctx.SnapshotAllocState()
 					ctx.MarkLabel(lbl34)
-					ctx.SyncDesc(&d252)
-					if d252.Loc == LocReg || d252.Loc == LocFPReg {
-						ctx.ProtectReg(d252.Reg)
-					} else if d252.Loc == LocRegPair {
-						ctx.ProtectReg(d252.Reg)
-						ctx.ProtectReg(d252.Reg2)
+					ctx.SyncDesc(&d260)
+					if d260.Loc == LocReg || d260.Loc == LocFPReg {
+						ctx.ProtectReg(d260.Reg)
+					} else if d260.Loc == LocRegPair {
+						ctx.ProtectReg(d260.Reg)
+						ctx.ProtectReg(d260.Reg2)
 					}
-					d463 = d252
-					if d463.Loc == LocNone {
+					d477 = d260
+					if d477.Loc == LocNone {
 						panic("jit: phi source has no location")
 					}
-					ctx.EnsureDesc(&d463)
-					ctx.EmitStoreToStack(d463, int32(bbs[8].PhiBase)+int32(0))
-					if d252.Loc == LocReg || d252.Loc == LocFPReg {
-						ctx.UnprotectReg(d252.Reg)
-					} else if d252.Loc == LocRegPair {
-						ctx.UnprotectReg(d252.Reg)
-						ctx.UnprotectReg(d252.Reg2)
+					ctx.EnsureDesc(&d477)
+					ctx.EmitStoreToStack(d477, int32(bbs[8].PhiBase)+int32(0))
+					if d260.Loc == LocReg || d260.Loc == LocFPReg {
+						ctx.UnprotectReg(d260.Reg)
+					} else if d260.Loc == LocRegPair {
+						ctx.UnprotectReg(d260.Reg)
+						ctx.UnprotectReg(d260.Reg2)
 					}
 					ctx.EmitJmp(lbl9)
-					ctx.RestoreAllocState(alloc462)
-					d1 = snap392
-					d2 = snap393
-					d3 = snap394
-					d4 = snap395
-					d5 = snap396
-					d6 = snap397
-					d7 = snap398
-					d8 = snap399
-					d9 = snap400
-					d10 = snap401
-					d11 = snap402
-					d12 = snap403
-					d13 = snap404
-					d14 = snap405
-					d15 = snap406
-					d16 = snap407
-					d17 = snap408
-					d18 = snap409
-					d19 = snap410
-					d40 = snap411
-					d41 = snap412
-					d43 = snap413
-					d45 = snap414
-					d46 = snap415
-					d47 = snap416
-					d48 = snap417
-					d49 = snap418
-					d50 = snap419
-					d51 = snap420
-					d52 = snap421
-					d53 = snap422
-					d54 = snap423
-					d55 = snap424
-					d57 = snap425
-					d59 = snap426
-					d60 = snap427
-					d61 = snap428
-					d62 = snap429
-					d63 = snap430
-					d64 = snap431
-					d65 = snap432
-					d66 = snap433
-					d67 = snap434
-					d68 = snap435
-					d69 = snap436
-					d70 = snap437
-					d118 = snap438
-					d119 = snap439
-					d120 = snap440
-					d121 = snap441
-					d122 = snap442
-					d123 = snap443
-					d124 = snap444
-					d125 = snap445
-					d126 = snap446
-					d127 = snap447
-					d128 = snap448
-					d187 = snap449
-					d188 = snap450
-					d249 = snap451
-					d250 = snap452
-					d251 = snap453
-					d252 = snap454
-					d253 = snap455
-					d254 = snap456
-					d387 = snap457
-					d388 = snap458
-					d389 = snap459
-					d390 = snap460
-					d391 = snap461
+					ctx.RestoreAllocState(alloc476)
+					d1 = snap404
+					d2 = snap405
+					d3 = snap406
+					d4 = snap407
+					d5 = snap408
+					d6 = snap409
+					d7 = snap410
+					d8 = snap411
+					d9 = snap412
+					d10 = snap413
+					d11 = snap414
+					d12 = snap415
+					d13 = snap416
+					d14 = snap417
+					d15 = snap418
+					d16 = snap419
+					d17 = snap420
+					d18 = snap421
+					d19 = snap422
+					d40 = snap423
+					d41 = snap424
+					d42 = snap425
+					d44 = snap426
+					d46 = snap427
+					d47 = snap428
+					d48 = snap429
+					d49 = snap430
+					d50 = snap431
+					d51 = snap432
+					d52 = snap433
+					d53 = snap434
+					d54 = snap435
+					d55 = snap436
+					d56 = snap437
+					d57 = snap438
+					d59 = snap439
+					d61 = snap440
+					d62 = snap441
+					d63 = snap442
+					d64 = snap443
+					d65 = snap444
+					d66 = snap445
+					d67 = snap446
+					d68 = snap447
+					d69 = snap448
+					d70 = snap449
+					d71 = snap450
+					d72 = snap451
+					d122 = snap452
+					d123 = snap453
+					d124 = snap454
+					d125 = snap455
+					d126 = snap456
+					d127 = snap457
+					d128 = snap458
+					d129 = snap459
+					d130 = snap460
+					d131 = snap461
+					d132 = snap462
+					d193 = snap463
+					d194 = snap464
+					d257 = snap465
+					d258 = snap466
+					d259 = snap467
+					d260 = snap468
+					d261 = snap469
+					d262 = snap470
+					d399 = snap471
+					d400 = snap472
+					d401 = snap473
+					d402 = snap474
+					d403 = snap475
 					if !bbs[8].Rendered {
-						snap464 := d1
-						snap465 := d2
-						snap466 := d3
-						snap467 := d4
-						snap468 := d5
-						snap469 := d6
-						snap470 := d7
-						snap471 := d8
-						snap472 := d9
-						snap473 := d10
-						snap474 := d11
-						snap475 := d12
-						snap476 := d13
-						snap477 := d14
-						snap478 := d15
-						snap479 := d16
-						snap480 := d17
-						snap481 := d18
-						snap482 := d19
-						snap483 := d40
-						snap484 := d41
-						snap485 := d43
-						snap486 := d45
-						snap487 := d46
-						snap488 := d47
-						snap489 := d48
-						snap490 := d49
-						snap491 := d50
-						snap492 := d51
-						snap493 := d52
-						snap494 := d53
-						snap495 := d54
-						snap496 := d55
-						snap497 := d57
-						snap498 := d59
-						snap499 := d60
-						snap500 := d61
-						snap501 := d62
-						snap502 := d63
-						snap503 := d64
-						snap504 := d65
-						snap505 := d66
-						snap506 := d67
-						snap507 := d68
-						snap508 := d69
-						snap509 := d70
-						snap510 := d118
-						snap511 := d119
-						snap512 := d120
-						snap513 := d121
-						snap514 := d122
-						snap515 := d123
-						snap516 := d124
-						snap517 := d125
-						snap518 := d126
-						snap519 := d127
-						snap520 := d128
-						snap521 := d187
-						snap522 := d188
-						snap523 := d249
-						snap524 := d250
-						snap525 := d251
-						snap526 := d252
-						snap527 := d253
-						snap528 := d254
-						snap529 := d387
-						snap530 := d388
-						snap531 := d389
-						snap532 := d390
-						snap533 := d391
-						snap534 := d463
-						alloc535 := ctx.SnapshotAllocState()
+						snap478 := d1
+						snap479 := d2
+						snap480 := d3
+						snap481 := d4
+						snap482 := d5
+						snap483 := d6
+						snap484 := d7
+						snap485 := d8
+						snap486 := d9
+						snap487 := d10
+						snap488 := d11
+						snap489 := d12
+						snap490 := d13
+						snap491 := d14
+						snap492 := d15
+						snap493 := d16
+						snap494 := d17
+						snap495 := d18
+						snap496 := d19
+						snap497 := d40
+						snap498 := d41
+						snap499 := d42
+						snap500 := d44
+						snap501 := d46
+						snap502 := d47
+						snap503 := d48
+						snap504 := d49
+						snap505 := d50
+						snap506 := d51
+						snap507 := d52
+						snap508 := d53
+						snap509 := d54
+						snap510 := d55
+						snap511 := d56
+						snap512 := d57
+						snap513 := d59
+						snap514 := d61
+						snap515 := d62
+						snap516 := d63
+						snap517 := d64
+						snap518 := d65
+						snap519 := d66
+						snap520 := d67
+						snap521 := d68
+						snap522 := d69
+						snap523 := d70
+						snap524 := d71
+						snap525 := d72
+						snap526 := d122
+						snap527 := d123
+						snap528 := d124
+						snap529 := d125
+						snap530 := d126
+						snap531 := d127
+						snap532 := d128
+						snap533 := d129
+						snap534 := d130
+						snap535 := d131
+						snap536 := d132
+						snap537 := d193
+						snap538 := d194
+						snap539 := d257
+						snap540 := d258
+						snap541 := d259
+						snap542 := d260
+						snap543 := d261
+						snap544 := d262
+						snap545 := d399
+						snap546 := d400
+						snap547 := d401
+						snap548 := d402
+						snap549 := d403
+						snap550 := d477
+						alloc551 := ctx.SnapshotAllocState()
 						bbs[8].Render()
-						ctx.RestoreAllocState(alloc535)
-						d1 = snap464
-						d2 = snap465
-						d3 = snap466
-						d4 = snap467
-						d5 = snap468
-						d6 = snap469
-						d7 = snap470
-						d8 = snap471
-						d9 = snap472
-						d10 = snap473
-						d11 = snap474
-						d12 = snap475
-						d13 = snap476
-						d14 = snap477
-						d15 = snap478
-						d16 = snap479
-						d17 = snap480
-						d18 = snap481
-						d19 = snap482
-						d40 = snap483
-						d41 = snap484
-						d43 = snap485
-						d45 = snap486
-						d46 = snap487
-						d47 = snap488
-						d48 = snap489
-						d49 = snap490
-						d50 = snap491
-						d51 = snap492
-						d52 = snap493
-						d53 = snap494
-						d54 = snap495
-						d55 = snap496
-						d57 = snap497
-						d59 = snap498
-						d60 = snap499
-						d61 = snap500
-						d62 = snap501
-						d63 = snap502
-						d64 = snap503
-						d65 = snap504
-						d66 = snap505
-						d67 = snap506
-						d68 = snap507
-						d69 = snap508
-						d70 = snap509
-						d118 = snap510
-						d119 = snap511
-						d120 = snap512
-						d121 = snap513
-						d122 = snap514
-						d123 = snap515
-						d124 = snap516
-						d125 = snap517
-						d126 = snap518
-						d127 = snap519
-						d128 = snap520
-						d187 = snap521
-						d188 = snap522
-						d249 = snap523
-						d250 = snap524
-						d251 = snap525
-						d252 = snap526
-						d253 = snap527
-						d254 = snap528
-						d387 = snap529
-						d388 = snap530
-						d389 = snap531
-						d390 = snap532
-						d391 = snap533
-						d463 = snap534
+						ctx.RestoreAllocState(alloc551)
+						d1 = snap478
+						d2 = snap479
+						d3 = snap480
+						d4 = snap481
+						d5 = snap482
+						d6 = snap483
+						d7 = snap484
+						d8 = snap485
+						d9 = snap486
+						d10 = snap487
+						d11 = snap488
+						d12 = snap489
+						d13 = snap490
+						d14 = snap491
+						d15 = snap492
+						d16 = snap493
+						d17 = snap494
+						d18 = snap495
+						d19 = snap496
+						d40 = snap497
+						d41 = snap498
+						d42 = snap499
+						d44 = snap500
+						d46 = snap501
+						d47 = snap502
+						d48 = snap503
+						d49 = snap504
+						d50 = snap505
+						d51 = snap506
+						d52 = snap507
+						d53 = snap508
+						d54 = snap509
+						d55 = snap510
+						d56 = snap511
+						d57 = snap512
+						d59 = snap513
+						d61 = snap514
+						d62 = snap515
+						d63 = snap516
+						d64 = snap517
+						d65 = snap518
+						d66 = snap519
+						d67 = snap520
+						d68 = snap521
+						d69 = snap522
+						d70 = snap523
+						d71 = snap524
+						d72 = snap525
+						d122 = snap526
+						d123 = snap527
+						d124 = snap528
+						d125 = snap529
+						d126 = snap530
+						d127 = snap531
+						d128 = snap532
+						d129 = snap533
+						d130 = snap534
+						d131 = snap535
+						d132 = snap536
+						d193 = snap537
+						d194 = snap538
+						d257 = snap539
+						d258 = snap540
+						d259 = snap541
+						d260 = snap542
+						d261 = snap543
+						d262 = snap544
+						d399 = snap545
+						d400 = snap546
+						d401 = snap547
+						d402 = snap548
+						d403 = snap549
+						d477 = snap550
 					}
 					if !bbs[11].Rendered {
 						return bbs[11].Render()
 					}
 					return result
-					ctx.FreeDesc(&d389)
+					ctx.FreeDesc(&d401)
 					return result
 				}
 				bbs[10].Render = func() JITValueDesc {
@@ -85476,361 +85549,369 @@ func init_list() {
 					d15 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase0) + int32(264)}
 					d16 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase0) + int32(280)}
 					ctx.ReclaimUntrackedRegs()
-					d536 = d6
-					ctx.EnsureDesc(&d536)
-					if d536.Loc != LocImm && d536.Loc != LocReg {
+					d552 = d6
+					ctx.EnsureDesc(&d552)
+					if d552.Loc != LocImm && d552.Loc != LocReg {
 						panic("jit: If condition is neither LocImm nor LocReg")
 					}
-					if d536.Loc == LocImm {
-						if d536.Imm.Bool() {
-							ctx.SyncDesc(&d124)
-							if d124.Loc == LocReg || d124.Loc == LocFPReg {
-								ctx.ProtectReg(d124.Reg)
-							} else if d124.Loc == LocRegPair {
-								ctx.ProtectReg(d124.Reg)
-								ctx.ProtectReg(d124.Reg2)
+					if d552.Loc == LocImm {
+						if d552.Imm.Bool() {
+							ctx.SyncDesc(&d128)
+							if d128.Loc == LocReg || d128.Loc == LocFPReg {
+								ctx.ProtectReg(d128.Reg)
+							} else if d128.Loc == LocRegPair {
+								ctx.ProtectReg(d128.Reg)
+								ctx.ProtectReg(d128.Reg2)
 							}
-							d537 = d124
-							if d537.Loc == LocNone {
+							d553 = d128
+							if d553.Loc == LocNone {
 								panic("jit: phi source has no location")
 							}
-							ctx.EnsureDesc(&d537)
-							ctx.EmitStoreToStack(d537, int32(bbs[6].PhiBase)+int32(24))
-							if d124.Loc == LocReg || d124.Loc == LocFPReg {
-								ctx.UnprotectReg(d124.Reg)
-							} else if d124.Loc == LocRegPair {
-								ctx.UnprotectReg(d124.Reg)
-								ctx.UnprotectReg(d124.Reg2)
+							ctx.EnsureDesc(&d553)
+							ctx.EmitStoreToStack(d553, int32(bbs[6].PhiBase)+int32(24))
+							if d128.Loc == LocReg || d128.Loc == LocFPReg {
+								ctx.UnprotectReg(d128.Reg)
+							} else if d128.Loc == LocRegPair {
+								ctx.UnprotectReg(d128.Reg)
+								ctx.UnprotectReg(d128.Reg2)
 							}
 							return bbs[6].Render()
 						}
 						return bbs[12].Render()
 					}
 					lbl35 := ctx.ReserveLabel()
-					ctx.EmitCmpRegImm32(d536.Reg, 0)
+					ctx.EmitCmpRegImm32(d552.Reg, 0)
 					ctx.EmitJump(CondNotEqual, lbl35)
 					ctx.EmitJmp(lbl13)
-					snap538 := d1
-					snap539 := d2
-					snap540 := d3
-					snap541 := d4
-					snap542 := d5
-					snap543 := d6
-					snap544 := d7
-					snap545 := d8
-					snap546 := d9
-					snap547 := d10
-					snap548 := d11
-					snap549 := d12
-					snap550 := d13
-					snap551 := d14
-					snap552 := d15
-					snap553 := d16
-					snap554 := d17
-					snap555 := d18
-					snap556 := d19
-					snap557 := d40
-					snap558 := d41
-					snap559 := d43
-					snap560 := d45
-					snap561 := d46
-					snap562 := d47
-					snap563 := d48
-					snap564 := d49
-					snap565 := d50
-					snap566 := d51
-					snap567 := d52
-					snap568 := d53
-					snap569 := d54
-					snap570 := d55
-					snap571 := d57
-					snap572 := d59
-					snap573 := d60
-					snap574 := d61
-					snap575 := d62
-					snap576 := d63
-					snap577 := d64
-					snap578 := d65
-					snap579 := d66
-					snap580 := d67
-					snap581 := d68
-					snap582 := d69
-					snap583 := d70
-					snap584 := d118
-					snap585 := d119
-					snap586 := d120
-					snap587 := d121
-					snap588 := d122
-					snap589 := d123
-					snap590 := d124
-					snap591 := d125
-					snap592 := d126
-					snap593 := d127
-					snap594 := d128
-					snap595 := d187
-					snap596 := d188
-					snap597 := d249
-					snap598 := d250
-					snap599 := d251
-					snap600 := d252
-					snap601 := d253
-					snap602 := d254
-					snap603 := d387
-					snap604 := d388
-					snap605 := d389
-					snap606 := d390
-					snap607 := d391
-					snap608 := d463
-					snap609 := d536
-					snap610 := d537
-					alloc611 := ctx.SnapshotAllocState()
+					snap554 := d1
+					snap555 := d2
+					snap556 := d3
+					snap557 := d4
+					snap558 := d5
+					snap559 := d6
+					snap560 := d7
+					snap561 := d8
+					snap562 := d9
+					snap563 := d10
+					snap564 := d11
+					snap565 := d12
+					snap566 := d13
+					snap567 := d14
+					snap568 := d15
+					snap569 := d16
+					snap570 := d17
+					snap571 := d18
+					snap572 := d19
+					snap573 := d40
+					snap574 := d41
+					snap575 := d42
+					snap576 := d44
+					snap577 := d46
+					snap578 := d47
+					snap579 := d48
+					snap580 := d49
+					snap581 := d50
+					snap582 := d51
+					snap583 := d52
+					snap584 := d53
+					snap585 := d54
+					snap586 := d55
+					snap587 := d56
+					snap588 := d57
+					snap589 := d59
+					snap590 := d61
+					snap591 := d62
+					snap592 := d63
+					snap593 := d64
+					snap594 := d65
+					snap595 := d66
+					snap596 := d67
+					snap597 := d68
+					snap598 := d69
+					snap599 := d70
+					snap600 := d71
+					snap601 := d72
+					snap602 := d122
+					snap603 := d123
+					snap604 := d124
+					snap605 := d125
+					snap606 := d126
+					snap607 := d127
+					snap608 := d128
+					snap609 := d129
+					snap610 := d130
+					snap611 := d131
+					snap612 := d132
+					snap613 := d193
+					snap614 := d194
+					snap615 := d257
+					snap616 := d258
+					snap617 := d259
+					snap618 := d260
+					snap619 := d261
+					snap620 := d262
+					snap621 := d399
+					snap622 := d400
+					snap623 := d401
+					snap624 := d402
+					snap625 := d403
+					snap626 := d477
+					snap627 := d552
+					snap628 := d553
+					alloc629 := ctx.SnapshotAllocState()
 					ctx.MarkLabel(lbl35)
-					ctx.SyncDesc(&d124)
-					if d124.Loc == LocReg || d124.Loc == LocFPReg {
-						ctx.ProtectReg(d124.Reg)
-					} else if d124.Loc == LocRegPair {
-						ctx.ProtectReg(d124.Reg)
-						ctx.ProtectReg(d124.Reg2)
+					ctx.SyncDesc(&d128)
+					if d128.Loc == LocReg || d128.Loc == LocFPReg {
+						ctx.ProtectReg(d128.Reg)
+					} else if d128.Loc == LocRegPair {
+						ctx.ProtectReg(d128.Reg)
+						ctx.ProtectReg(d128.Reg2)
 					}
-					d612 = d124
-					if d612.Loc == LocNone {
+					d630 = d128
+					if d630.Loc == LocNone {
 						panic("jit: phi source has no location")
 					}
-					ctx.EnsureDesc(&d612)
-					ctx.EmitStoreToStack(d612, int32(bbs[6].PhiBase)+int32(24))
-					if d124.Loc == LocReg || d124.Loc == LocFPReg {
-						ctx.UnprotectReg(d124.Reg)
-					} else if d124.Loc == LocRegPair {
-						ctx.UnprotectReg(d124.Reg)
-						ctx.UnprotectReg(d124.Reg2)
+					ctx.EnsureDesc(&d630)
+					ctx.EmitStoreToStack(d630, int32(bbs[6].PhiBase)+int32(24))
+					if d128.Loc == LocReg || d128.Loc == LocFPReg {
+						ctx.UnprotectReg(d128.Reg)
+					} else if d128.Loc == LocRegPair {
+						ctx.UnprotectReg(d128.Reg)
+						ctx.UnprotectReg(d128.Reg2)
 					}
 					ctx.EmitJmp(lbl7)
-					ctx.RestoreAllocState(alloc611)
-					d1 = snap538
-					d2 = snap539
-					d3 = snap540
-					d4 = snap541
-					d5 = snap542
-					d6 = snap543
-					d7 = snap544
-					d8 = snap545
-					d9 = snap546
-					d10 = snap547
-					d11 = snap548
-					d12 = snap549
-					d13 = snap550
-					d14 = snap551
-					d15 = snap552
-					d16 = snap553
-					d17 = snap554
-					d18 = snap555
-					d19 = snap556
-					d40 = snap557
-					d41 = snap558
-					d43 = snap559
-					d45 = snap560
-					d46 = snap561
-					d47 = snap562
-					d48 = snap563
-					d49 = snap564
-					d50 = snap565
-					d51 = snap566
-					d52 = snap567
-					d53 = snap568
-					d54 = snap569
-					d55 = snap570
-					d57 = snap571
-					d59 = snap572
-					d60 = snap573
-					d61 = snap574
-					d62 = snap575
-					d63 = snap576
-					d64 = snap577
-					d65 = snap578
-					d66 = snap579
-					d67 = snap580
-					d68 = snap581
-					d69 = snap582
-					d70 = snap583
-					d118 = snap584
-					d119 = snap585
-					d120 = snap586
-					d121 = snap587
-					d122 = snap588
-					d123 = snap589
-					d124 = snap590
-					d125 = snap591
-					d126 = snap592
-					d127 = snap593
-					d128 = snap594
-					d187 = snap595
-					d188 = snap596
-					d249 = snap597
-					d250 = snap598
-					d251 = snap599
-					d252 = snap600
-					d253 = snap601
-					d254 = snap602
-					d387 = snap603
-					d388 = snap604
-					d389 = snap605
-					d390 = snap606
-					d391 = snap607
-					d463 = snap608
-					d536 = snap609
-					d537 = snap610
+					ctx.RestoreAllocState(alloc629)
+					d1 = snap554
+					d2 = snap555
+					d3 = snap556
+					d4 = snap557
+					d5 = snap558
+					d6 = snap559
+					d7 = snap560
+					d8 = snap561
+					d9 = snap562
+					d10 = snap563
+					d11 = snap564
+					d12 = snap565
+					d13 = snap566
+					d14 = snap567
+					d15 = snap568
+					d16 = snap569
+					d17 = snap570
+					d18 = snap571
+					d19 = snap572
+					d40 = snap573
+					d41 = snap574
+					d42 = snap575
+					d44 = snap576
+					d46 = snap577
+					d47 = snap578
+					d48 = snap579
+					d49 = snap580
+					d50 = snap581
+					d51 = snap582
+					d52 = snap583
+					d53 = snap584
+					d54 = snap585
+					d55 = snap586
+					d56 = snap587
+					d57 = snap588
+					d59 = snap589
+					d61 = snap590
+					d62 = snap591
+					d63 = snap592
+					d64 = snap593
+					d65 = snap594
+					d66 = snap595
+					d67 = snap596
+					d68 = snap597
+					d69 = snap598
+					d70 = snap599
+					d71 = snap600
+					d72 = snap601
+					d122 = snap602
+					d123 = snap603
+					d124 = snap604
+					d125 = snap605
+					d126 = snap606
+					d127 = snap607
+					d128 = snap608
+					d129 = snap609
+					d130 = snap610
+					d131 = snap611
+					d132 = snap612
+					d193 = snap613
+					d194 = snap614
+					d257 = snap615
+					d258 = snap616
+					d259 = snap617
+					d260 = snap618
+					d261 = snap619
+					d262 = snap620
+					d399 = snap621
+					d400 = snap622
+					d401 = snap623
+					d402 = snap624
+					d403 = snap625
+					d477 = snap626
+					d552 = snap627
+					d553 = snap628
 					if !bbs[6].Rendered {
-						snap613 := d1
-						snap614 := d2
-						snap615 := d3
-						snap616 := d4
-						snap617 := d5
-						snap618 := d6
-						snap619 := d7
-						snap620 := d8
-						snap621 := d9
-						snap622 := d10
-						snap623 := d11
-						snap624 := d12
-						snap625 := d13
-						snap626 := d14
-						snap627 := d15
-						snap628 := d16
-						snap629 := d17
-						snap630 := d18
-						snap631 := d19
-						snap632 := d40
-						snap633 := d41
-						snap634 := d43
-						snap635 := d45
-						snap636 := d46
-						snap637 := d47
-						snap638 := d48
-						snap639 := d49
-						snap640 := d50
-						snap641 := d51
-						snap642 := d52
-						snap643 := d53
-						snap644 := d54
-						snap645 := d55
-						snap646 := d57
-						snap647 := d59
-						snap648 := d60
-						snap649 := d61
-						snap650 := d62
-						snap651 := d63
-						snap652 := d64
-						snap653 := d65
-						snap654 := d66
-						snap655 := d67
-						snap656 := d68
-						snap657 := d69
-						snap658 := d70
-						snap659 := d118
-						snap660 := d119
-						snap661 := d120
-						snap662 := d121
-						snap663 := d122
-						snap664 := d123
-						snap665 := d124
-						snap666 := d125
-						snap667 := d126
-						snap668 := d127
-						snap669 := d128
-						snap670 := d187
-						snap671 := d188
-						snap672 := d249
-						snap673 := d250
-						snap674 := d251
-						snap675 := d252
-						snap676 := d253
-						snap677 := d254
-						snap678 := d387
-						snap679 := d388
-						snap680 := d389
-						snap681 := d390
-						snap682 := d391
-						snap683 := d463
-						snap684 := d536
-						snap685 := d537
-						snap686 := d612
-						alloc687 := ctx.SnapshotAllocState()
+						snap631 := d1
+						snap632 := d2
+						snap633 := d3
+						snap634 := d4
+						snap635 := d5
+						snap636 := d6
+						snap637 := d7
+						snap638 := d8
+						snap639 := d9
+						snap640 := d10
+						snap641 := d11
+						snap642 := d12
+						snap643 := d13
+						snap644 := d14
+						snap645 := d15
+						snap646 := d16
+						snap647 := d17
+						snap648 := d18
+						snap649 := d19
+						snap650 := d40
+						snap651 := d41
+						snap652 := d42
+						snap653 := d44
+						snap654 := d46
+						snap655 := d47
+						snap656 := d48
+						snap657 := d49
+						snap658 := d50
+						snap659 := d51
+						snap660 := d52
+						snap661 := d53
+						snap662 := d54
+						snap663 := d55
+						snap664 := d56
+						snap665 := d57
+						snap666 := d59
+						snap667 := d61
+						snap668 := d62
+						snap669 := d63
+						snap670 := d64
+						snap671 := d65
+						snap672 := d66
+						snap673 := d67
+						snap674 := d68
+						snap675 := d69
+						snap676 := d70
+						snap677 := d71
+						snap678 := d72
+						snap679 := d122
+						snap680 := d123
+						snap681 := d124
+						snap682 := d125
+						snap683 := d126
+						snap684 := d127
+						snap685 := d128
+						snap686 := d129
+						snap687 := d130
+						snap688 := d131
+						snap689 := d132
+						snap690 := d193
+						snap691 := d194
+						snap692 := d257
+						snap693 := d258
+						snap694 := d259
+						snap695 := d260
+						snap696 := d261
+						snap697 := d262
+						snap698 := d399
+						snap699 := d400
+						snap700 := d401
+						snap701 := d402
+						snap702 := d403
+						snap703 := d477
+						snap704 := d552
+						snap705 := d553
+						snap706 := d630
+						alloc707 := ctx.SnapshotAllocState()
 						bbs[6].Render()
-						ctx.RestoreAllocState(alloc687)
-						d1 = snap613
-						d2 = snap614
-						d3 = snap615
-						d4 = snap616
-						d5 = snap617
-						d6 = snap618
-						d7 = snap619
-						d8 = snap620
-						d9 = snap621
-						d10 = snap622
-						d11 = snap623
-						d12 = snap624
-						d13 = snap625
-						d14 = snap626
-						d15 = snap627
-						d16 = snap628
-						d17 = snap629
-						d18 = snap630
-						d19 = snap631
-						d40 = snap632
-						d41 = snap633
-						d43 = snap634
-						d45 = snap635
-						d46 = snap636
-						d47 = snap637
-						d48 = snap638
-						d49 = snap639
-						d50 = snap640
-						d51 = snap641
-						d52 = snap642
-						d53 = snap643
-						d54 = snap644
-						d55 = snap645
-						d57 = snap646
-						d59 = snap647
-						d60 = snap648
-						d61 = snap649
-						d62 = snap650
-						d63 = snap651
-						d64 = snap652
-						d65 = snap653
-						d66 = snap654
-						d67 = snap655
-						d68 = snap656
-						d69 = snap657
-						d70 = snap658
-						d118 = snap659
-						d119 = snap660
-						d120 = snap661
-						d121 = snap662
-						d122 = snap663
-						d123 = snap664
-						d124 = snap665
-						d125 = snap666
-						d126 = snap667
-						d127 = snap668
-						d128 = snap669
-						d187 = snap670
-						d188 = snap671
-						d249 = snap672
-						d250 = snap673
-						d251 = snap674
-						d252 = snap675
-						d253 = snap676
-						d254 = snap677
-						d387 = snap678
-						d388 = snap679
-						d389 = snap680
-						d390 = snap681
-						d391 = snap682
-						d463 = snap683
-						d536 = snap684
-						d537 = snap685
-						d612 = snap686
+						ctx.RestoreAllocState(alloc707)
+						d1 = snap631
+						d2 = snap632
+						d3 = snap633
+						d4 = snap634
+						d5 = snap635
+						d6 = snap636
+						d7 = snap637
+						d8 = snap638
+						d9 = snap639
+						d10 = snap640
+						d11 = snap641
+						d12 = snap642
+						d13 = snap643
+						d14 = snap644
+						d15 = snap645
+						d16 = snap646
+						d17 = snap647
+						d18 = snap648
+						d19 = snap649
+						d40 = snap650
+						d41 = snap651
+						d42 = snap652
+						d44 = snap653
+						d46 = snap654
+						d47 = snap655
+						d48 = snap656
+						d49 = snap657
+						d50 = snap658
+						d51 = snap659
+						d52 = snap660
+						d53 = snap661
+						d54 = snap662
+						d55 = snap663
+						d56 = snap664
+						d57 = snap665
+						d59 = snap666
+						d61 = snap667
+						d62 = snap668
+						d63 = snap669
+						d64 = snap670
+						d65 = snap671
+						d66 = snap672
+						d67 = snap673
+						d68 = snap674
+						d69 = snap675
+						d70 = snap676
+						d71 = snap677
+						d72 = snap678
+						d122 = snap679
+						d123 = snap680
+						d124 = snap681
+						d125 = snap682
+						d126 = snap683
+						d127 = snap684
+						d128 = snap685
+						d129 = snap686
+						d130 = snap687
+						d131 = snap688
+						d132 = snap689
+						d193 = snap690
+						d194 = snap691
+						d257 = snap692
+						d258 = snap693
+						d259 = snap694
+						d260 = snap695
+						d261 = snap696
+						d262 = snap697
+						d399 = snap698
+						d400 = snap699
+						d401 = snap700
+						d402 = snap701
+						d403 = snap702
+						d477 = snap703
+						d552 = snap704
+						d553 = snap705
+						d630 = snap706
 					}
 					if !bbs[12].Rendered {
 						return bbs[12].Render()
@@ -85898,50 +85979,50 @@ func init_list() {
 					d16 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase0) + int32(280)}
 					ctx.ReclaimUntrackedRegs()
 					ctx.StabilizeDescForControlFlow(&d3)
-					stackArray688 = ctx.AllocStack(int32(16))
-					_ = stackArray688
-					ctx.SyncDesc(&d249)
-					ctx.EmitStoreScmerToStack(d249, int32(stackArray688)+int32(0))
-					d689 = JITValueDesc{Loc: LocVirtualSlice, Type: tagSlice, KnownSliceLen: int32(1), KnownSliceCap: int32(1), SliceSizeKnown: true}
-					_ = d689
+					stackArray708 = ctx.AllocStack(int32(16))
+					_ = stackArray708
+					ctx.SyncDesc(&d257)
+					ctx.EmitStoreScmerToStack(d257, int32(stackArray708)+int32(0))
+					d709 = JITValueDesc{Loc: LocVirtualSlice, Type: tagSlice, KnownSliceLen: int32(1), KnownSliceCap: int32(1), SliceSizeKnown: true}
+					_ = d709
 					r23 := ctx.AllocReg()
 					r24 := ctx.AllocRegExcept(r23)
 					r25 := ctx.AllocRegExcept(r23, r24)
-					d690 = JITValueDesc{Loc: LocRegTriple, Type: JITTypeUnknown, Reg: r23, Reg2: r24, Reg3: r25}
-					ctx.BindReg(r23, &d690)
-					ctx.BindReg(r24, &d690)
-					ctx.BindReg(r25, &d690)
-					ctx.BindReg(r23, &d690)
-					ctx.BindReg(r24, &d690)
-					ctx.BindReg(r25, &d690)
-					ctx.EmitLeaRegMem(d690.Reg, ctx.StackReg, int32(stackArray688))
-					ctx.EmitMovRegImm64(d690.Reg2, uint64(1))
-					ctx.EmitMovRegImm64(d690.Reg3, uint64(1))
-					callResults691 := JITEmitGoCallResults(ctx, jitGoABI_f2c643d935ea4448, []JITValueDesc{d3, d690})
-					d692 = callResults691[0]
-					d693 = JITValueDesc{Loc: LocStackTriple, Type: tagSlice, StackOff: int32(bbs[6].PhiBase) + int32(0)}
-					ctx.EmitCopyDescWords(&d693, &d692, 3)
-					ctx.FreeDesc(&d692)
-					d692 = d693
-					ctx.StabilizeDescForControlFlow(&d692)
-					ctx.SyncDesc(&d124)
-					if d124.Loc == LocReg || d124.Loc == LocFPReg {
-						ctx.ProtectReg(d124.Reg)
-					} else if d124.Loc == LocRegPair {
-						ctx.ProtectReg(d124.Reg)
-						ctx.ProtectReg(d124.Reg2)
+					d710 = JITValueDesc{Loc: LocRegTriple, Type: JITTypeUnknown, Reg: r23, Reg2: r24, Reg3: r25}
+					ctx.BindReg(r23, &d710)
+					ctx.BindReg(r24, &d710)
+					ctx.BindReg(r25, &d710)
+					ctx.BindReg(r23, &d710)
+					ctx.BindReg(r24, &d710)
+					ctx.BindReg(r25, &d710)
+					ctx.EmitLeaRegMem(d710.Reg, ctx.StackReg, int32(stackArray708))
+					ctx.EmitMovRegImm64(d710.Reg2, uint64(1))
+					ctx.EmitMovRegImm64(d710.Reg3, uint64(1))
+					callResults711 := JITEmitGoCallResults(ctx, jitGoABI_f2c643d935ea4448, []JITValueDesc{d3, d710})
+					d712 = callResults711[0]
+					d713 = JITValueDesc{Loc: LocStackTriple, Type: tagSlice, StackOff: int32(bbs[6].PhiBase) + int32(0)}
+					ctx.EmitCopyDescWords(&d713, &d712, 3)
+					ctx.FreeDesc(&d712)
+					d712 = d713
+					ctx.StabilizeDescForControlFlow(&d712)
+					ctx.SyncDesc(&d128)
+					if d128.Loc == LocReg || d128.Loc == LocFPReg {
+						ctx.ProtectReg(d128.Reg)
+					} else if d128.Loc == LocRegPair {
+						ctx.ProtectReg(d128.Reg)
+						ctx.ProtectReg(d128.Reg2)
 					}
-					d694 = d124
-					if d694.Loc == LocNone {
+					d714 = d128
+					if d714.Loc == LocNone {
 						panic("jit: phi source has no location")
 					}
-					ctx.EnsureDesc(&d694)
-					ctx.EmitStoreToStack(d694, int32(bbs[6].PhiBase)+int32(24))
-					if d124.Loc == LocReg || d124.Loc == LocFPReg {
-						ctx.UnprotectReg(d124.Reg)
-					} else if d124.Loc == LocRegPair {
-						ctx.UnprotectReg(d124.Reg)
-						ctx.UnprotectReg(d124.Reg2)
+					ctx.EnsureDesc(&d714)
+					ctx.EmitStoreToStack(d714, int32(bbs[6].PhiBase)+int32(24))
+					if d128.Loc == LocReg || d128.Loc == LocFPReg {
+						ctx.UnprotectReg(d128.Reg)
+					} else if d128.Loc == LocRegPair {
+						ctx.UnprotectReg(d128.Reg)
+						ctx.UnprotectReg(d128.Reg2)
 					}
 					return bbs[6].Render()
 					return result
@@ -85977,232 +86058,236 @@ func init_list() {
 					ctx.EnsureDesc(&d8)
 					ctx.EnsureDesc(&d8)
 					if d8.Loc == LocImm {
-						d695 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d8.Imm.Int() + 1)}
+						d715 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d8.Imm.Int() + 1)}
 					} else {
 						scratch := ctx.AllocRegExcept(d8.Reg)
 						ctx.EmitMovRegReg(scratch, d8.Reg)
 						ctx.EmitIntBinaryImm(JITIntAdd, 64, scratch, 1)
-						d695 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: scratch}
-						ctx.BindReg(scratch, &d695)
+						d715 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: scratch}
+						ctx.BindReg(scratch, &d715)
 					}
-					if d695.Loc == LocReg && d8.Loc == LocReg && d695.Reg == d8.Reg {
+					if d715.Loc == LocReg && d8.Loc == LocReg && d715.Reg == d8.Reg {
 						ctx.TransferReg(d8.Reg)
 						d8.Loc = LocNone
 					}
-					ctx.StabilizeDescForControlFlow(&d695)
+					ctx.StabilizeDescForControlFlow(&d715)
 					ctx.FreeDesc(&d8)
-					ctx.EnsureDesc(&d695)
-					ctx.EnsureDesc(&d66)
-					ctx.EnsureDescsTogether(&d695, &d66)
-					if d695.Loc == LocImm && d66.Loc == LocImm {
-						d696 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d695.Imm.Int() < d66.Imm.Int())}
-					} else if d66.Loc == LocImm {
-						r26 := ctx.AllocRegExcept(d695.Reg)
-						if d66.Imm.Int() >= -2147483648 && d66.Imm.Int() <= 2147483647 {
-							ctx.EmitCmpRegImm32(d695.Reg, int32(d66.Imm.Int()))
+					ctx.EnsureDesc(&d715)
+					ctx.EnsureDesc(&d68)
+					ctx.EnsureDescsTogether(&d715, &d68)
+					if d715.Loc == LocImm && d68.Loc == LocImm {
+						d716 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d715.Imm.Int() < d68.Imm.Int())}
+					} else if d68.Loc == LocImm {
+						r26 := ctx.AllocRegExcept(d715.Reg)
+						if d68.Imm.Int() >= -2147483648 && d68.Imm.Int() <= 2147483647 {
+							ctx.EmitCmpRegImm32(d715.Reg, int32(d68.Imm.Int()))
 						} else {
-							ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d66.Imm.Int()))
-							ctx.EmitCmpInt64(d695.Reg, ctx.ScratchReg)
+							ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d68.Imm.Int()))
+							ctx.EmitCmpInt64(d715.Reg, ctx.ScratchReg)
 						}
-						d696 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r26, Condition: CondSignedLess}
-						ctx.BindReg(r26, &d696)
-					} else if d695.Loc == LocImm {
+						d716 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r26, Condition: CondSignedLess}
+						ctx.BindReg(r26, &d716)
+					} else if d715.Loc == LocImm {
 						r27 := ctx.AllocReg()
-						ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d695.Imm.Int()))
-						ctx.EmitCmpInt64(ctx.ScratchReg, d66.Reg)
-						d696 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r27, Condition: CondSignedLess}
-						ctx.BindReg(r27, &d696)
+						ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d715.Imm.Int()))
+						ctx.EmitCmpInt64(ctx.ScratchReg, d68.Reg)
+						d716 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r27, Condition: CondSignedLess}
+						ctx.BindReg(r27, &d716)
 					} else {
-						r28 := ctx.AllocRegExcept(d695.Reg)
-						ctx.EmitCmpInt64(d695.Reg, d66.Reg)
-						d696 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r28, Condition: CondSignedLess}
-						ctx.BindReg(r28, &d696)
+						r28 := ctx.AllocRegExcept(d715.Reg)
+						ctx.EmitCmpInt64(d715.Reg, d68.Reg)
+						d716 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r28, Condition: CondSignedLess}
+						ctx.BindReg(r28, &d716)
 					}
-					d697 = d696
-					ctx.SyncDesc(&d697)
-					if d697.Loc != LocImm && d697.Loc != LocFlags {
+					d717 = d716
+					ctx.SyncDesc(&d717)
+					if d717.Loc != LocImm && d717.Loc != LocFlags {
 						panic("jit: fused If condition is neither LocImm nor LocFlags")
 					}
-					if d697.Loc == LocImm {
-						if d697.Imm.Bool() {
+					if d717.Loc == LocImm {
+						if d717.Imm.Bool() {
 							return bbs[14].Render()
 						}
 						return bbs[15].Render()
 					}
-					ctx.EmitJump(d697.Condition, lbl15)
+					ctx.EmitJump(d717.Condition, lbl15)
 					if bbs[15].Rendered {
 						ctx.EmitJmp(lbl16)
 					}
-					ctx.FreeDesc(&d696)
+					ctx.FreeDesc(&d716)
 					ctx.FlushRegisterMoves()
 					if !bbs[15].Rendered {
-						snap698 := d1
-						snap699 := d2
-						snap700 := d3
-						snap701 := d4
-						snap702 := d5
-						snap703 := d6
-						snap704 := d7
-						snap705 := d8
-						snap706 := d9
-						snap707 := d10
-						snap708 := d11
-						snap709 := d12
-						snap710 := d13
-						snap711 := d14
-						snap712 := d15
-						snap713 := d16
-						snap714 := d17
-						snap715 := d18
-						snap716 := d19
-						snap717 := d40
-						snap718 := d41
-						snap719 := d43
-						snap720 := d45
-						snap721 := d46
-						snap722 := d47
-						snap723 := d48
-						snap724 := d49
-						snap725 := d50
-						snap726 := d51
-						snap727 := d52
-						snap728 := d53
-						snap729 := d54
-						snap730 := d55
-						snap731 := d57
-						snap732 := d59
-						snap733 := d60
-						snap734 := d61
-						snap735 := d62
-						snap736 := d63
-						snap737 := d64
-						snap738 := d65
-						snap739 := d66
-						snap740 := d67
-						snap741 := d68
-						snap742 := d69
-						snap743 := d70
-						snap744 := d118
-						snap745 := d119
-						snap746 := d120
-						snap747 := d121
-						snap748 := d122
-						snap749 := d123
-						snap750 := d124
-						snap751 := d125
-						snap752 := d126
-						snap753 := d127
-						snap754 := d128
-						snap755 := d187
-						snap756 := d188
-						snap757 := d249
-						snap758 := d250
-						snap759 := d251
-						snap760 := d252
-						snap761 := d253
-						snap762 := d254
-						snap763 := d387
-						snap764 := d388
-						snap765 := d389
-						snap766 := d390
-						snap767 := d391
-						snap768 := d463
-						snap769 := d536
-						snap770 := d537
-						snap771 := d612
-						snap772 := d689
-						snap773 := d690
-						snap774 := d692
-						snap775 := d693
-						snap776 := d694
-						snap777 := d695
-						snap778 := d696
-						snap779 := d697
-						alloc780 := ctx.SnapshotAllocState()
+						snap718 := d1
+						snap719 := d2
+						snap720 := d3
+						snap721 := d4
+						snap722 := d5
+						snap723 := d6
+						snap724 := d7
+						snap725 := d8
+						snap726 := d9
+						snap727 := d10
+						snap728 := d11
+						snap729 := d12
+						snap730 := d13
+						snap731 := d14
+						snap732 := d15
+						snap733 := d16
+						snap734 := d17
+						snap735 := d18
+						snap736 := d19
+						snap737 := d40
+						snap738 := d41
+						snap739 := d42
+						snap740 := d44
+						snap741 := d46
+						snap742 := d47
+						snap743 := d48
+						snap744 := d49
+						snap745 := d50
+						snap746 := d51
+						snap747 := d52
+						snap748 := d53
+						snap749 := d54
+						snap750 := d55
+						snap751 := d56
+						snap752 := d57
+						snap753 := d59
+						snap754 := d61
+						snap755 := d62
+						snap756 := d63
+						snap757 := d64
+						snap758 := d65
+						snap759 := d66
+						snap760 := d67
+						snap761 := d68
+						snap762 := d69
+						snap763 := d70
+						snap764 := d71
+						snap765 := d72
+						snap766 := d122
+						snap767 := d123
+						snap768 := d124
+						snap769 := d125
+						snap770 := d126
+						snap771 := d127
+						snap772 := d128
+						snap773 := d129
+						snap774 := d130
+						snap775 := d131
+						snap776 := d132
+						snap777 := d193
+						snap778 := d194
+						snap779 := d257
+						snap780 := d258
+						snap781 := d259
+						snap782 := d260
+						snap783 := d261
+						snap784 := d262
+						snap785 := d399
+						snap786 := d400
+						snap787 := d401
+						snap788 := d402
+						snap789 := d403
+						snap790 := d477
+						snap791 := d552
+						snap792 := d553
+						snap793 := d630
+						snap794 := d709
+						snap795 := d710
+						snap796 := d712
+						snap797 := d713
+						snap798 := d714
+						snap799 := d715
+						snap800 := d716
+						snap801 := d717
+						alloc802 := ctx.SnapshotAllocState()
 						bbs[15].Render()
-						ctx.RestoreAllocState(alloc780)
-						d1 = snap698
-						d2 = snap699
-						d3 = snap700
-						d4 = snap701
-						d5 = snap702
-						d6 = snap703
-						d7 = snap704
-						d8 = snap705
-						d9 = snap706
-						d10 = snap707
-						d11 = snap708
-						d12 = snap709
-						d13 = snap710
-						d14 = snap711
-						d15 = snap712
-						d16 = snap713
-						d17 = snap714
-						d18 = snap715
-						d19 = snap716
-						d40 = snap717
-						d41 = snap718
-						d43 = snap719
-						d45 = snap720
-						d46 = snap721
-						d47 = snap722
-						d48 = snap723
-						d49 = snap724
-						d50 = snap725
-						d51 = snap726
-						d52 = snap727
-						d53 = snap728
-						d54 = snap729
-						d55 = snap730
-						d57 = snap731
-						d59 = snap732
-						d60 = snap733
-						d61 = snap734
-						d62 = snap735
-						d63 = snap736
-						d64 = snap737
-						d65 = snap738
-						d66 = snap739
-						d67 = snap740
-						d68 = snap741
-						d69 = snap742
-						d70 = snap743
-						d118 = snap744
-						d119 = snap745
-						d120 = snap746
-						d121 = snap747
-						d122 = snap748
-						d123 = snap749
-						d124 = snap750
-						d125 = snap751
-						d126 = snap752
-						d127 = snap753
-						d128 = snap754
-						d187 = snap755
-						d188 = snap756
-						d249 = snap757
-						d250 = snap758
-						d251 = snap759
-						d252 = snap760
-						d253 = snap761
-						d254 = snap762
-						d387 = snap763
-						d388 = snap764
-						d389 = snap765
-						d390 = snap766
-						d391 = snap767
-						d463 = snap768
-						d536 = snap769
-						d537 = snap770
-						d612 = snap771
-						d689 = snap772
-						d690 = snap773
-						d692 = snap774
-						d693 = snap775
-						d694 = snap776
-						d695 = snap777
-						d696 = snap778
-						d697 = snap779
+						ctx.RestoreAllocState(alloc802)
+						d1 = snap718
+						d2 = snap719
+						d3 = snap720
+						d4 = snap721
+						d5 = snap722
+						d6 = snap723
+						d7 = snap724
+						d8 = snap725
+						d9 = snap726
+						d10 = snap727
+						d11 = snap728
+						d12 = snap729
+						d13 = snap730
+						d14 = snap731
+						d15 = snap732
+						d16 = snap733
+						d17 = snap734
+						d18 = snap735
+						d19 = snap736
+						d40 = snap737
+						d41 = snap738
+						d42 = snap739
+						d44 = snap740
+						d46 = snap741
+						d47 = snap742
+						d48 = snap743
+						d49 = snap744
+						d50 = snap745
+						d51 = snap746
+						d52 = snap747
+						d53 = snap748
+						d54 = snap749
+						d55 = snap750
+						d56 = snap751
+						d57 = snap752
+						d59 = snap753
+						d61 = snap754
+						d62 = snap755
+						d63 = snap756
+						d64 = snap757
+						d65 = snap758
+						d66 = snap759
+						d67 = snap760
+						d68 = snap761
+						d69 = snap762
+						d70 = snap763
+						d71 = snap764
+						d72 = snap765
+						d122 = snap766
+						d123 = snap767
+						d124 = snap768
+						d125 = snap769
+						d126 = snap770
+						d127 = snap771
+						d128 = snap772
+						d129 = snap773
+						d130 = snap774
+						d131 = snap775
+						d132 = snap776
+						d193 = snap777
+						d194 = snap778
+						d257 = snap779
+						d258 = snap780
+						d259 = snap781
+						d260 = snap782
+						d261 = snap783
+						d262 = snap784
+						d399 = snap785
+						d400 = snap786
+						d401 = snap787
+						d402 = snap788
+						d403 = snap789
+						d477 = snap790
+						d552 = snap791
+						d553 = snap792
+						d630 = snap793
+						d709 = snap794
+						d710 = snap795
+						d712 = snap796
+						d713 = snap797
+						d714 = snap798
+						d715 = snap799
+						d716 = snap800
+						d717 = snap801
 					}
 					if !bbs[14].Rendered {
 						return bbs[14].Render()
@@ -86237,36 +86322,36 @@ func init_list() {
 					d15 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase0) + int32(264)}
 					d16 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase0) + int32(280)}
 					ctx.ReclaimUntrackedRegs()
-					ctx.StabilizeDescForControlFlow(&d59)
+					ctx.StabilizeDescForControlFlow(&d61)
 					ctx.StabilizeDescForControlFlow(&d7)
-					ctx.EnsureDesc(&d695)
-					d782 = ctx.EmitSliceElementAddress(&d59, &d695, 16)
-					ctx.EnsureDesc(&d782)
-					r29 := ctx.AllocRegExcept(d782.Reg)
-					ctx.EmitMovRegMem(r29, d782.Reg, 8)
-					ctx.EmitMovRegMem(d782.Reg, d782.Reg, 0)
-					d781 = JITValueDesc{Loc: LocRegPair, Type: JITTypeUnknown, Reg: d782.Reg, Reg2: r29}
-					ctx.BindReg(d782.Reg, &d781)
-					ctx.BindReg(r29, &d781)
-					ctx.StabilizeDescForControlFlow(&d781)
+					ctx.EnsureDesc(&d715)
+					d804 = ctx.EmitSliceElementAddress(&d61, &d715, 16)
+					ctx.EnsureDesc(&d804)
+					r29 := ctx.AllocRegExcept(d804.Reg)
+					ctx.EmitMovRegMem(r29, d804.Reg, 8)
+					ctx.EmitMovRegMem(d804.Reg, d804.Reg, 0)
+					d803 = JITValueDesc{Loc: LocRegPair, Type: JITTypeUnknown, Reg: d804.Reg, Reg2: r29}
+					ctx.BindReg(d804.Reg, &d803)
+					ctx.BindReg(r29, &d803)
+					ctx.StabilizeDescForControlFlow(&d803)
 					if d7.SliceSizeKnown {
-						d783 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d7.KnownSliceLen))}
+						d805 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d7.KnownSliceLen))}
 					} else if d7.Loc == LocImm {
-						d783 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d7.StackOff))}
+						d805 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d7.StackOff))}
 					} else if d7.Loc == LocStackTriple {
-						d783 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: d7.StackOff + 8, NoHeapPointer: true}
+						d805 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: d7.StackOff + 8, NoHeapPointer: true}
 					} else {
 						ctx.EnsureDesc(&d7)
 						if d7.Loc == LocRegPair || d7.Loc == LocRegTriple {
-							d783 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d7.Reg2, ID: 0}
+							d805 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d7.Reg2, ID: 0}
 						} else if d7.Loc == LocReg {
-							d783 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d7.Reg, ID: 0}
+							d805 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d7.Reg, ID: 0}
 						} else {
 							panic("len on unsupported descriptor location")
 						}
 					}
-					_ = d783
-					ctx.StabilizeDescForControlFlow(&d783)
+					_ = d805
+					ctx.StabilizeDescForControlFlow(&d805)
 					ctx.EmitStoreToStack(JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(-1)}, int32(bbs[16].PhiBase)+int32(0))
 					return bbs[16].Render()
 					return result
@@ -86298,11 +86383,11 @@ func init_list() {
 					d15 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase0) + int32(264)}
 					d16 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase0) + int32(280)}
 					ctx.ReclaimUntrackedRegs()
-					virtualArgs784 = args[1:]
-					_ = virtualArgs784
-					d785 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(len(virtualArgs784)))}
-					_ = d785
-					ctx.StabilizeDescForControlFlow(&d785)
+					virtualArgs806 = args[1:]
+					_ = virtualArgs806
+					d807 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(len(virtualArgs806)))}
+					_ = d807
+					ctx.StabilizeDescForControlFlow(&d807)
 					ctx.SyncDesc(&d7)
 					if d7.Loc == LocReg || d7.Loc == LocFPReg {
 						ctx.ProtectReg(d7.Reg)
@@ -86310,20 +86395,20 @@ func init_list() {
 						ctx.ProtectReg(d7.Reg)
 						ctx.ProtectReg(d7.Reg2)
 					}
-					d786 = d7
-					if d786.Loc == LocNone {
+					d808 = d7
+					if d808.Loc == LocNone {
 						panic("jit: phi source has no location")
 					}
-					ctx.SyncDesc(&d786)
-					if d786.Loc == LocStackTriple {
-						ctx.EmitCopyStackWords(d786, int32(bbs[21].PhiBase)+int32(0), 3)
+					ctx.SyncDesc(&d808)
+					if d808.Loc == LocStackTriple {
+						ctx.EmitCopyStackWords(d808, int32(bbs[21].PhiBase)+int32(0), 3)
 					} else {
-						if d786.Loc != LocRegTriple {
+						if d808.Loc != LocRegTriple {
 							panic("jit: slice phi source is not a triple")
 						}
-						ctx.EmitStoreRegMem(d786.Reg, ctx.StackReg, int32(bbs[21].PhiBase)+int32(0))
-						ctx.EmitStoreRegMem(d786.Reg2, ctx.StackReg, int32(bbs[21].PhiBase)+int32(0)+8)
-						ctx.EmitStoreRegMem(d786.Reg3, ctx.StackReg, int32(bbs[21].PhiBase)+int32(0)+16)
+						ctx.EmitStoreRegMem(d808.Reg, ctx.StackReg, int32(bbs[21].PhiBase)+int32(0))
+						ctx.EmitStoreRegMem(d808.Reg2, ctx.StackReg, int32(bbs[21].PhiBase)+int32(0)+8)
+						ctx.EmitStoreRegMem(d808.Reg3, ctx.StackReg, int32(bbs[21].PhiBase)+int32(0)+16)
 					}
 					ctx.EmitStoreToStack(JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(-1)}, int32(bbs[21].PhiBase)+int32(24))
 					if d7.Loc == LocReg || d7.Loc == LocFPReg {
@@ -86365,432 +86450,440 @@ func init_list() {
 					ctx.EnsureDesc(&d9)
 					ctx.EnsureDesc(&d9)
 					if d9.Loc == LocImm {
-						d787 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d9.Imm.Int() + 1)}
+						d809 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d9.Imm.Int() + 1)}
 					} else {
 						scratch := ctx.AllocRegExcept(d9.Reg)
 						ctx.EmitMovRegReg(scratch, d9.Reg)
 						ctx.EmitIntBinaryImm(JITIntAdd, 64, scratch, 1)
-						d787 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: scratch}
-						ctx.BindReg(scratch, &d787)
+						d809 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: scratch}
+						ctx.BindReg(scratch, &d809)
 					}
-					if d787.Loc == LocReg && d9.Loc == LocReg && d787.Reg == d9.Reg {
+					if d809.Loc == LocReg && d9.Loc == LocReg && d809.Reg == d9.Reg {
 						ctx.TransferReg(d9.Reg)
 						d9.Loc = LocNone
 					}
-					ctx.StabilizeDescForControlFlow(&d787)
+					ctx.StabilizeDescForControlFlow(&d809)
 					ctx.FreeDesc(&d9)
-					ctx.EnsureDesc(&d787)
-					ctx.EnsureDesc(&d783)
-					ctx.EnsureDescsTogether(&d787, &d783)
-					if d787.Loc == LocImm && d783.Loc == LocImm {
-						d788 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d787.Imm.Int() < d783.Imm.Int())}
-					} else if d783.Loc == LocImm {
-						r30 := ctx.AllocRegExcept(d787.Reg)
-						if d783.Imm.Int() >= -2147483648 && d783.Imm.Int() <= 2147483647 {
-							ctx.EmitCmpRegImm32(d787.Reg, int32(d783.Imm.Int()))
+					ctx.EnsureDesc(&d809)
+					ctx.EnsureDesc(&d805)
+					ctx.EnsureDescsTogether(&d809, &d805)
+					if d809.Loc == LocImm && d805.Loc == LocImm {
+						d810 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d809.Imm.Int() < d805.Imm.Int())}
+					} else if d805.Loc == LocImm {
+						r30 := ctx.AllocRegExcept(d809.Reg)
+						if d805.Imm.Int() >= -2147483648 && d805.Imm.Int() <= 2147483647 {
+							ctx.EmitCmpRegImm32(d809.Reg, int32(d805.Imm.Int()))
 						} else {
-							ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d783.Imm.Int()))
-							ctx.EmitCmpInt64(d787.Reg, ctx.ScratchReg)
+							ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d805.Imm.Int()))
+							ctx.EmitCmpInt64(d809.Reg, ctx.ScratchReg)
 						}
-						d788 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r30, Condition: CondSignedLess}
-						ctx.BindReg(r30, &d788)
-					} else if d787.Loc == LocImm {
+						d810 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r30, Condition: CondSignedLess}
+						ctx.BindReg(r30, &d810)
+					} else if d809.Loc == LocImm {
 						r31 := ctx.AllocReg()
-						ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d787.Imm.Int()))
-						ctx.EmitCmpInt64(ctx.ScratchReg, d783.Reg)
-						d788 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r31, Condition: CondSignedLess}
-						ctx.BindReg(r31, &d788)
+						ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d809.Imm.Int()))
+						ctx.EmitCmpInt64(ctx.ScratchReg, d805.Reg)
+						d810 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r31, Condition: CondSignedLess}
+						ctx.BindReg(r31, &d810)
 					} else {
-						r32 := ctx.AllocRegExcept(d787.Reg)
-						ctx.EmitCmpInt64(d787.Reg, d783.Reg)
-						d788 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r32, Condition: CondSignedLess}
-						ctx.BindReg(r32, &d788)
+						r32 := ctx.AllocRegExcept(d809.Reg)
+						ctx.EmitCmpInt64(d809.Reg, d805.Reg)
+						d810 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r32, Condition: CondSignedLess}
+						ctx.BindReg(r32, &d810)
 					}
-					d789 = d788
-					ctx.SyncDesc(&d789)
-					if d789.Loc != LocImm && d789.Loc != LocFlags {
+					d811 = d810
+					ctx.SyncDesc(&d811)
+					if d811.Loc != LocImm && d811.Loc != LocFlags {
 						panic("jit: fused If condition is neither LocImm nor LocFlags")
 					}
-					if d789.Loc == LocImm {
-						if d789.Imm.Bool() {
+					if d811.Loc == LocImm {
+						if d811.Imm.Bool() {
 							return bbs[17].Render()
 						}
 						ctx.EmitStoreToStack(JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewInt(0)}, int32(bbs[18].PhiBase)+int32(0))
 						return bbs[18].Render()
 					}
 					lbl36 := ctx.ReserveLabel()
-					ctx.EmitJump(d789.Condition, lbl18)
+					ctx.EmitJump(d811.Condition, lbl18)
 					ctx.EmitJmp(lbl36)
-					ctx.FreeDesc(&d788)
-					snap790 := d1
-					snap791 := d2
-					snap792 := d3
-					snap793 := d4
-					snap794 := d5
-					snap795 := d6
-					snap796 := d7
-					snap797 := d8
-					snap798 := d9
-					snap799 := d10
-					snap800 := d11
-					snap801 := d12
-					snap802 := d13
-					snap803 := d14
-					snap804 := d15
-					snap805 := d16
-					snap806 := d17
-					snap807 := d18
-					snap808 := d19
-					snap809 := d40
-					snap810 := d41
-					snap811 := d43
-					snap812 := d45
-					snap813 := d46
-					snap814 := d47
-					snap815 := d48
-					snap816 := d49
-					snap817 := d50
-					snap818 := d51
-					snap819 := d52
-					snap820 := d53
-					snap821 := d54
-					snap822 := d55
-					snap823 := d57
-					snap824 := d59
-					snap825 := d60
-					snap826 := d61
-					snap827 := d62
-					snap828 := d63
-					snap829 := d64
-					snap830 := d65
-					snap831 := d66
-					snap832 := d67
-					snap833 := d68
-					snap834 := d69
-					snap835 := d70
-					snap836 := d118
-					snap837 := d119
-					snap838 := d120
-					snap839 := d121
-					snap840 := d122
-					snap841 := d123
-					snap842 := d124
-					snap843 := d125
-					snap844 := d126
-					snap845 := d127
-					snap846 := d128
-					snap847 := d187
-					snap848 := d188
-					snap849 := d249
-					snap850 := d250
-					snap851 := d251
-					snap852 := d252
-					snap853 := d253
-					snap854 := d254
-					snap855 := d387
-					snap856 := d388
-					snap857 := d389
-					snap858 := d390
-					snap859 := d391
-					snap860 := d463
-					snap861 := d536
-					snap862 := d537
-					snap863 := d612
-					snap864 := d689
-					snap865 := d690
-					snap866 := d692
-					snap867 := d693
-					snap868 := d694
-					snap869 := d695
-					snap870 := d696
-					snap871 := d697
-					snap872 := d781
-					snap873 := d782
-					snap874 := d783
-					snap875 := d785
-					snap876 := d786
-					snap877 := d787
-					snap878 := d788
-					snap879 := d789
-					alloc880 := ctx.SnapshotAllocState()
+					ctx.FreeDesc(&d810)
+					snap812 := d1
+					snap813 := d2
+					snap814 := d3
+					snap815 := d4
+					snap816 := d5
+					snap817 := d6
+					snap818 := d7
+					snap819 := d8
+					snap820 := d9
+					snap821 := d10
+					snap822 := d11
+					snap823 := d12
+					snap824 := d13
+					snap825 := d14
+					snap826 := d15
+					snap827 := d16
+					snap828 := d17
+					snap829 := d18
+					snap830 := d19
+					snap831 := d40
+					snap832 := d41
+					snap833 := d42
+					snap834 := d44
+					snap835 := d46
+					snap836 := d47
+					snap837 := d48
+					snap838 := d49
+					snap839 := d50
+					snap840 := d51
+					snap841 := d52
+					snap842 := d53
+					snap843 := d54
+					snap844 := d55
+					snap845 := d56
+					snap846 := d57
+					snap847 := d59
+					snap848 := d61
+					snap849 := d62
+					snap850 := d63
+					snap851 := d64
+					snap852 := d65
+					snap853 := d66
+					snap854 := d67
+					snap855 := d68
+					snap856 := d69
+					snap857 := d70
+					snap858 := d71
+					snap859 := d72
+					snap860 := d122
+					snap861 := d123
+					snap862 := d124
+					snap863 := d125
+					snap864 := d126
+					snap865 := d127
+					snap866 := d128
+					snap867 := d129
+					snap868 := d130
+					snap869 := d131
+					snap870 := d132
+					snap871 := d193
+					snap872 := d194
+					snap873 := d257
+					snap874 := d258
+					snap875 := d259
+					snap876 := d260
+					snap877 := d261
+					snap878 := d262
+					snap879 := d399
+					snap880 := d400
+					snap881 := d401
+					snap882 := d402
+					snap883 := d403
+					snap884 := d477
+					snap885 := d552
+					snap886 := d553
+					snap887 := d630
+					snap888 := d709
+					snap889 := d710
+					snap890 := d712
+					snap891 := d713
+					snap892 := d714
+					snap893 := d715
+					snap894 := d716
+					snap895 := d717
+					snap896 := d803
+					snap897 := d804
+					snap898 := d805
+					snap899 := d807
+					snap900 := d808
+					snap901 := d809
+					snap902 := d810
+					snap903 := d811
+					alloc904 := ctx.SnapshotAllocState()
 					ctx.MarkLabel(lbl36)
 					ctx.EmitStoreToStack(JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewInt(0)}, int32(bbs[18].PhiBase)+int32(0))
 					ctx.EmitJmp(lbl19)
-					ctx.RestoreAllocState(alloc880)
-					d1 = snap790
-					d2 = snap791
-					d3 = snap792
-					d4 = snap793
-					d5 = snap794
-					d6 = snap795
-					d7 = snap796
-					d8 = snap797
-					d9 = snap798
-					d10 = snap799
-					d11 = snap800
-					d12 = snap801
-					d13 = snap802
-					d14 = snap803
-					d15 = snap804
-					d16 = snap805
-					d17 = snap806
-					d18 = snap807
-					d19 = snap808
-					d40 = snap809
-					d41 = snap810
-					d43 = snap811
-					d45 = snap812
-					d46 = snap813
-					d47 = snap814
-					d48 = snap815
-					d49 = snap816
-					d50 = snap817
-					d51 = snap818
-					d52 = snap819
-					d53 = snap820
-					d54 = snap821
-					d55 = snap822
-					d57 = snap823
-					d59 = snap824
-					d60 = snap825
-					d61 = snap826
-					d62 = snap827
-					d63 = snap828
-					d64 = snap829
-					d65 = snap830
-					d66 = snap831
-					d67 = snap832
-					d68 = snap833
-					d69 = snap834
-					d70 = snap835
-					d118 = snap836
-					d119 = snap837
-					d120 = snap838
-					d121 = snap839
-					d122 = snap840
-					d123 = snap841
-					d124 = snap842
-					d125 = snap843
-					d126 = snap844
-					d127 = snap845
-					d128 = snap846
-					d187 = snap847
-					d188 = snap848
-					d249 = snap849
-					d250 = snap850
-					d251 = snap851
-					d252 = snap852
-					d253 = snap853
-					d254 = snap854
-					d387 = snap855
-					d388 = snap856
-					d389 = snap857
-					d390 = snap858
-					d391 = snap859
-					d463 = snap860
-					d536 = snap861
-					d537 = snap862
-					d612 = snap863
-					d689 = snap864
-					d690 = snap865
-					d692 = snap866
-					d693 = snap867
-					d694 = snap868
-					d695 = snap869
-					d696 = snap870
-					d697 = snap871
-					d781 = snap872
-					d782 = snap873
-					d783 = snap874
-					d785 = snap875
-					d786 = snap876
-					d787 = snap877
-					d788 = snap878
-					d789 = snap879
+					ctx.RestoreAllocState(alloc904)
+					d1 = snap812
+					d2 = snap813
+					d3 = snap814
+					d4 = snap815
+					d5 = snap816
+					d6 = snap817
+					d7 = snap818
+					d8 = snap819
+					d9 = snap820
+					d10 = snap821
+					d11 = snap822
+					d12 = snap823
+					d13 = snap824
+					d14 = snap825
+					d15 = snap826
+					d16 = snap827
+					d17 = snap828
+					d18 = snap829
+					d19 = snap830
+					d40 = snap831
+					d41 = snap832
+					d42 = snap833
+					d44 = snap834
+					d46 = snap835
+					d47 = snap836
+					d48 = snap837
+					d49 = snap838
+					d50 = snap839
+					d51 = snap840
+					d52 = snap841
+					d53 = snap842
+					d54 = snap843
+					d55 = snap844
+					d56 = snap845
+					d57 = snap846
+					d59 = snap847
+					d61 = snap848
+					d62 = snap849
+					d63 = snap850
+					d64 = snap851
+					d65 = snap852
+					d66 = snap853
+					d67 = snap854
+					d68 = snap855
+					d69 = snap856
+					d70 = snap857
+					d71 = snap858
+					d72 = snap859
+					d122 = snap860
+					d123 = snap861
+					d124 = snap862
+					d125 = snap863
+					d126 = snap864
+					d127 = snap865
+					d128 = snap866
+					d129 = snap867
+					d130 = snap868
+					d131 = snap869
+					d132 = snap870
+					d193 = snap871
+					d194 = snap872
+					d257 = snap873
+					d258 = snap874
+					d259 = snap875
+					d260 = snap876
+					d261 = snap877
+					d262 = snap878
+					d399 = snap879
+					d400 = snap880
+					d401 = snap881
+					d402 = snap882
+					d403 = snap883
+					d477 = snap884
+					d552 = snap885
+					d553 = snap886
+					d630 = snap887
+					d709 = snap888
+					d710 = snap889
+					d712 = snap890
+					d713 = snap891
+					d714 = snap892
+					d715 = snap893
+					d716 = snap894
+					d717 = snap895
+					d803 = snap896
+					d804 = snap897
+					d805 = snap898
+					d807 = snap899
+					d808 = snap900
+					d809 = snap901
+					d810 = snap902
+					d811 = snap903
 					if !bbs[18].Rendered {
-						snap881 := d1
-						snap882 := d2
-						snap883 := d3
-						snap884 := d4
-						snap885 := d5
-						snap886 := d6
-						snap887 := d7
-						snap888 := d8
-						snap889 := d9
-						snap890 := d10
-						snap891 := d11
-						snap892 := d12
-						snap893 := d13
-						snap894 := d14
-						snap895 := d15
-						snap896 := d16
-						snap897 := d17
-						snap898 := d18
-						snap899 := d19
-						snap900 := d40
-						snap901 := d41
-						snap902 := d43
-						snap903 := d45
-						snap904 := d46
-						snap905 := d47
-						snap906 := d48
-						snap907 := d49
-						snap908 := d50
-						snap909 := d51
-						snap910 := d52
-						snap911 := d53
-						snap912 := d54
-						snap913 := d55
-						snap914 := d57
-						snap915 := d59
-						snap916 := d60
-						snap917 := d61
-						snap918 := d62
-						snap919 := d63
-						snap920 := d64
-						snap921 := d65
-						snap922 := d66
-						snap923 := d67
-						snap924 := d68
-						snap925 := d69
-						snap926 := d70
-						snap927 := d118
-						snap928 := d119
-						snap929 := d120
-						snap930 := d121
-						snap931 := d122
-						snap932 := d123
-						snap933 := d124
-						snap934 := d125
-						snap935 := d126
-						snap936 := d127
-						snap937 := d128
-						snap938 := d187
-						snap939 := d188
-						snap940 := d249
-						snap941 := d250
-						snap942 := d251
-						snap943 := d252
-						snap944 := d253
-						snap945 := d254
-						snap946 := d387
-						snap947 := d388
-						snap948 := d389
-						snap949 := d390
-						snap950 := d391
-						snap951 := d463
-						snap952 := d536
-						snap953 := d537
-						snap954 := d612
-						snap955 := d689
-						snap956 := d690
-						snap957 := d692
-						snap958 := d693
-						snap959 := d694
-						snap960 := d695
-						snap961 := d696
-						snap962 := d697
-						snap963 := d781
-						snap964 := d782
-						snap965 := d783
-						snap966 := d785
-						snap967 := d786
-						snap968 := d787
-						snap969 := d788
-						snap970 := d789
-						alloc971 := ctx.SnapshotAllocState()
+						snap905 := d1
+						snap906 := d2
+						snap907 := d3
+						snap908 := d4
+						snap909 := d5
+						snap910 := d6
+						snap911 := d7
+						snap912 := d8
+						snap913 := d9
+						snap914 := d10
+						snap915 := d11
+						snap916 := d12
+						snap917 := d13
+						snap918 := d14
+						snap919 := d15
+						snap920 := d16
+						snap921 := d17
+						snap922 := d18
+						snap923 := d19
+						snap924 := d40
+						snap925 := d41
+						snap926 := d42
+						snap927 := d44
+						snap928 := d46
+						snap929 := d47
+						snap930 := d48
+						snap931 := d49
+						snap932 := d50
+						snap933 := d51
+						snap934 := d52
+						snap935 := d53
+						snap936 := d54
+						snap937 := d55
+						snap938 := d56
+						snap939 := d57
+						snap940 := d59
+						snap941 := d61
+						snap942 := d62
+						snap943 := d63
+						snap944 := d64
+						snap945 := d65
+						snap946 := d66
+						snap947 := d67
+						snap948 := d68
+						snap949 := d69
+						snap950 := d70
+						snap951 := d71
+						snap952 := d72
+						snap953 := d122
+						snap954 := d123
+						snap955 := d124
+						snap956 := d125
+						snap957 := d126
+						snap958 := d127
+						snap959 := d128
+						snap960 := d129
+						snap961 := d130
+						snap962 := d131
+						snap963 := d132
+						snap964 := d193
+						snap965 := d194
+						snap966 := d257
+						snap967 := d258
+						snap968 := d259
+						snap969 := d260
+						snap970 := d261
+						snap971 := d262
+						snap972 := d399
+						snap973 := d400
+						snap974 := d401
+						snap975 := d402
+						snap976 := d403
+						snap977 := d477
+						snap978 := d552
+						snap979 := d553
+						snap980 := d630
+						snap981 := d709
+						snap982 := d710
+						snap983 := d712
+						snap984 := d713
+						snap985 := d714
+						snap986 := d715
+						snap987 := d716
+						snap988 := d717
+						snap989 := d803
+						snap990 := d804
+						snap991 := d805
+						snap992 := d807
+						snap993 := d808
+						snap994 := d809
+						snap995 := d810
+						snap996 := d811
+						alloc997 := ctx.SnapshotAllocState()
 						bbs[18].Render()
-						ctx.RestoreAllocState(alloc971)
-						d1 = snap881
-						d2 = snap882
-						d3 = snap883
-						d4 = snap884
-						d5 = snap885
-						d6 = snap886
-						d7 = snap887
-						d8 = snap888
-						d9 = snap889
-						d10 = snap890
-						d11 = snap891
-						d12 = snap892
-						d13 = snap893
-						d14 = snap894
-						d15 = snap895
-						d16 = snap896
-						d17 = snap897
-						d18 = snap898
-						d19 = snap899
-						d40 = snap900
-						d41 = snap901
-						d43 = snap902
-						d45 = snap903
-						d46 = snap904
-						d47 = snap905
-						d48 = snap906
-						d49 = snap907
-						d50 = snap908
-						d51 = snap909
-						d52 = snap910
-						d53 = snap911
-						d54 = snap912
-						d55 = snap913
-						d57 = snap914
-						d59 = snap915
-						d60 = snap916
-						d61 = snap917
-						d62 = snap918
-						d63 = snap919
-						d64 = snap920
-						d65 = snap921
-						d66 = snap922
-						d67 = snap923
-						d68 = snap924
-						d69 = snap925
-						d70 = snap926
-						d118 = snap927
-						d119 = snap928
-						d120 = snap929
-						d121 = snap930
-						d122 = snap931
-						d123 = snap932
-						d124 = snap933
-						d125 = snap934
-						d126 = snap935
-						d127 = snap936
-						d128 = snap937
-						d187 = snap938
-						d188 = snap939
-						d249 = snap940
-						d250 = snap941
-						d251 = snap942
-						d252 = snap943
-						d253 = snap944
-						d254 = snap945
-						d387 = snap946
-						d388 = snap947
-						d389 = snap948
-						d390 = snap949
-						d391 = snap950
-						d463 = snap951
-						d536 = snap952
-						d537 = snap953
-						d612 = snap954
-						d689 = snap955
-						d690 = snap956
-						d692 = snap957
-						d693 = snap958
-						d694 = snap959
-						d695 = snap960
-						d696 = snap961
-						d697 = snap962
-						d781 = snap963
-						d782 = snap964
-						d783 = snap965
-						d785 = snap966
-						d786 = snap967
-						d787 = snap968
-						d788 = snap969
-						d789 = snap970
+						ctx.RestoreAllocState(alloc997)
+						d1 = snap905
+						d2 = snap906
+						d3 = snap907
+						d4 = snap908
+						d5 = snap909
+						d6 = snap910
+						d7 = snap911
+						d8 = snap912
+						d9 = snap913
+						d10 = snap914
+						d11 = snap915
+						d12 = snap916
+						d13 = snap917
+						d14 = snap918
+						d15 = snap919
+						d16 = snap920
+						d17 = snap921
+						d18 = snap922
+						d19 = snap923
+						d40 = snap924
+						d41 = snap925
+						d42 = snap926
+						d44 = snap927
+						d46 = snap928
+						d47 = snap929
+						d48 = snap930
+						d49 = snap931
+						d50 = snap932
+						d51 = snap933
+						d52 = snap934
+						d53 = snap935
+						d54 = snap936
+						d55 = snap937
+						d56 = snap938
+						d57 = snap939
+						d59 = snap940
+						d61 = snap941
+						d62 = snap942
+						d63 = snap943
+						d64 = snap944
+						d65 = snap945
+						d66 = snap946
+						d67 = snap947
+						d68 = snap948
+						d69 = snap949
+						d70 = snap950
+						d71 = snap951
+						d72 = snap952
+						d122 = snap953
+						d123 = snap954
+						d124 = snap955
+						d125 = snap956
+						d126 = snap957
+						d127 = snap958
+						d128 = snap959
+						d129 = snap960
+						d130 = snap961
+						d131 = snap962
+						d132 = snap963
+						d193 = snap964
+						d194 = snap965
+						d257 = snap966
+						d258 = snap967
+						d259 = snap968
+						d260 = snap969
+						d261 = snap970
+						d262 = snap971
+						d399 = snap972
+						d400 = snap973
+						d401 = snap974
+						d402 = snap975
+						d403 = snap976
+						d477 = snap977
+						d552 = snap978
+						d553 = snap979
+						d630 = snap980
+						d709 = snap981
+						d710 = snap982
+						d712 = snap983
+						d713 = snap984
+						d714 = snap985
+						d715 = snap986
+						d716 = snap987
+						d717 = snap988
+						d803 = snap989
+						d804 = snap990
+						d805 = snap991
+						d807 = snap992
+						d808 = snap993
+						d809 = snap994
+						d810 = snap995
+						d811 = snap996
 					}
 					if !bbs[17].Rendered {
 						return bbs[17].Render()
@@ -86826,474 +86919,482 @@ func init_list() {
 					d16 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase0) + int32(280)}
 					ctx.ReclaimUntrackedRegs()
 					ctx.StabilizeDescForControlFlow(&d7)
-					ctx.EnsureDesc(&d787)
-					d973 = ctx.EmitSliceElementAddress(&d7, &d787, 16)
-					ctx.EnsureDesc(&d973)
-					r33 := ctx.AllocRegExcept(d973.Reg)
-					ctx.EmitMovRegMem(r33, d973.Reg, 8)
-					ctx.EmitMovRegMem(d973.Reg, d973.Reg, 0)
-					d972 = JITValueDesc{Loc: LocRegPair, Type: JITTypeUnknown, Reg: d973.Reg, Reg2: r33}
-					ctx.BindReg(d973.Reg, &d972)
-					ctx.BindReg(r33, &d972)
-					d781 = JITPrepareScmerGoArg(ctx, d781)
-					d972 = JITPrepareScmerGoArg(ctx, d972)
-					ctx.SyncDesc(&d781)
-					ctx.SyncDesc(&d972)
-					d974 = ctx.EmitGoCallScalar(jitGoABI_073753bd1c913d53, []JITValueDesc{d781, d972}, 1)
-					d974.NoHeapPointer = true
-					ctx.EmitAndRegImm32(d974.Reg, 1)
-					d974.Type = tagBool
-					ctx.BindReg(d974.Reg, &d974)
-					ctx.FreeDesc(&d972)
-					d975 = d974
-					ctx.EnsureDesc(&d975)
-					if d975.Loc != LocImm && d975.Loc != LocReg {
+					ctx.EnsureDesc(&d809)
+					d999 = ctx.EmitSliceElementAddress(&d7, &d809, 16)
+					ctx.EnsureDesc(&d999)
+					r33 := ctx.AllocRegExcept(d999.Reg)
+					ctx.EmitMovRegMem(r33, d999.Reg, 8)
+					ctx.EmitMovRegMem(d999.Reg, d999.Reg, 0)
+					d998 = JITValueDesc{Loc: LocRegPair, Type: JITTypeUnknown, Reg: d999.Reg, Reg2: r33}
+					ctx.BindReg(d999.Reg, &d998)
+					ctx.BindReg(r33, &d998)
+					d803 = JITPrepareScmerGoArg(ctx, d803)
+					d998 = JITPrepareScmerGoArg(ctx, d998)
+					ctx.SyncDesc(&d803)
+					ctx.SyncDesc(&d998)
+					d1000 = ctx.EmitGoCallScalar(jitGoABI_073753bd1c913d53, []JITValueDesc{d803, d998}, 1)
+					d1000.NoHeapPointer = true
+					ctx.EmitAndRegImm32(d1000.Reg, 1)
+					d1000.Type = tagBool
+					ctx.BindReg(d1000.Reg, &d1000)
+					ctx.FreeDesc(&d998)
+					d1001 = d1000
+					ctx.EnsureDesc(&d1001)
+					if d1001.Loc != LocImm && d1001.Loc != LocReg {
 						panic("jit: If condition is neither LocImm nor LocReg")
 					}
-					if d975.Loc == LocImm {
-						if d975.Imm.Bool() {
+					if d1001.Loc == LocImm {
+						if d1001.Imm.Bool() {
 							return bbs[19].Render()
 						}
-						ctx.SyncDesc(&d787)
-						if d787.Loc == LocReg || d787.Loc == LocFPReg {
-							ctx.ProtectReg(d787.Reg)
-						} else if d787.Loc == LocRegPair {
-							ctx.ProtectReg(d787.Reg)
-							ctx.ProtectReg(d787.Reg2)
+						ctx.SyncDesc(&d809)
+						if d809.Loc == LocReg || d809.Loc == LocFPReg {
+							ctx.ProtectReg(d809.Reg)
+						} else if d809.Loc == LocRegPair {
+							ctx.ProtectReg(d809.Reg)
+							ctx.ProtectReg(d809.Reg2)
 						}
-						d976 = d787
-						if d976.Loc == LocNone {
+						d1002 = d809
+						if d1002.Loc == LocNone {
 							panic("jit: phi source has no location")
 						}
-						ctx.EnsureDesc(&d976)
-						ctx.EmitStoreToStack(d976, int32(bbs[16].PhiBase)+int32(0))
-						if d787.Loc == LocReg || d787.Loc == LocFPReg {
-							ctx.UnprotectReg(d787.Reg)
-						} else if d787.Loc == LocRegPair {
-							ctx.UnprotectReg(d787.Reg)
-							ctx.UnprotectReg(d787.Reg2)
+						ctx.EnsureDesc(&d1002)
+						ctx.EmitStoreToStack(d1002, int32(bbs[16].PhiBase)+int32(0))
+						if d809.Loc == LocReg || d809.Loc == LocFPReg {
+							ctx.UnprotectReg(d809.Reg)
+						} else if d809.Loc == LocRegPair {
+							ctx.UnprotectReg(d809.Reg)
+							ctx.UnprotectReg(d809.Reg2)
 						}
 						return bbs[16].Render()
 					}
 					lbl37 := ctx.ReserveLabel()
-					ctx.EmitCmpRegImm32(d975.Reg, 0)
+					ctx.EmitCmpRegImm32(d1001.Reg, 0)
 					ctx.EmitJump(CondNotEqual, lbl20)
 					ctx.EmitJmp(lbl37)
-					snap977 := d1
-					snap978 := d2
-					snap979 := d3
-					snap980 := d4
-					snap981 := d5
-					snap982 := d6
-					snap983 := d7
-					snap984 := d8
-					snap985 := d9
-					snap986 := d10
-					snap987 := d11
-					snap988 := d12
-					snap989 := d13
-					snap990 := d14
-					snap991 := d15
-					snap992 := d16
-					snap993 := d17
-					snap994 := d18
-					snap995 := d19
-					snap996 := d40
-					snap997 := d41
-					snap998 := d43
-					snap999 := d45
-					snap1000 := d46
-					snap1001 := d47
-					snap1002 := d48
-					snap1003 := d49
-					snap1004 := d50
-					snap1005 := d51
-					snap1006 := d52
-					snap1007 := d53
-					snap1008 := d54
-					snap1009 := d55
-					snap1010 := d57
-					snap1011 := d59
-					snap1012 := d60
-					snap1013 := d61
-					snap1014 := d62
-					snap1015 := d63
-					snap1016 := d64
-					snap1017 := d65
-					snap1018 := d66
-					snap1019 := d67
-					snap1020 := d68
-					snap1021 := d69
-					snap1022 := d70
-					snap1023 := d118
-					snap1024 := d119
-					snap1025 := d120
-					snap1026 := d121
-					snap1027 := d122
-					snap1028 := d123
-					snap1029 := d124
-					snap1030 := d125
-					snap1031 := d126
-					snap1032 := d127
-					snap1033 := d128
-					snap1034 := d187
-					snap1035 := d188
-					snap1036 := d249
-					snap1037 := d250
-					snap1038 := d251
-					snap1039 := d252
-					snap1040 := d253
-					snap1041 := d254
-					snap1042 := d387
-					snap1043 := d388
-					snap1044 := d389
-					snap1045 := d390
-					snap1046 := d391
-					snap1047 := d463
-					snap1048 := d536
-					snap1049 := d537
-					snap1050 := d612
-					snap1051 := d689
-					snap1052 := d690
-					snap1053 := d692
-					snap1054 := d693
-					snap1055 := d694
-					snap1056 := d695
-					snap1057 := d696
-					snap1058 := d697
-					snap1059 := d781
-					snap1060 := d782
-					snap1061 := d783
-					snap1062 := d785
-					snap1063 := d786
-					snap1064 := d787
-					snap1065 := d788
-					snap1066 := d789
-					snap1067 := d972
-					snap1068 := d973
-					snap1069 := d974
-					snap1070 := d975
-					snap1071 := d976
-					alloc1072 := ctx.SnapshotAllocState()
+					snap1003 := d1
+					snap1004 := d2
+					snap1005 := d3
+					snap1006 := d4
+					snap1007 := d5
+					snap1008 := d6
+					snap1009 := d7
+					snap1010 := d8
+					snap1011 := d9
+					snap1012 := d10
+					snap1013 := d11
+					snap1014 := d12
+					snap1015 := d13
+					snap1016 := d14
+					snap1017 := d15
+					snap1018 := d16
+					snap1019 := d17
+					snap1020 := d18
+					snap1021 := d19
+					snap1022 := d40
+					snap1023 := d41
+					snap1024 := d42
+					snap1025 := d44
+					snap1026 := d46
+					snap1027 := d47
+					snap1028 := d48
+					snap1029 := d49
+					snap1030 := d50
+					snap1031 := d51
+					snap1032 := d52
+					snap1033 := d53
+					snap1034 := d54
+					snap1035 := d55
+					snap1036 := d56
+					snap1037 := d57
+					snap1038 := d59
+					snap1039 := d61
+					snap1040 := d62
+					snap1041 := d63
+					snap1042 := d64
+					snap1043 := d65
+					snap1044 := d66
+					snap1045 := d67
+					snap1046 := d68
+					snap1047 := d69
+					snap1048 := d70
+					snap1049 := d71
+					snap1050 := d72
+					snap1051 := d122
+					snap1052 := d123
+					snap1053 := d124
+					snap1054 := d125
+					snap1055 := d126
+					snap1056 := d127
+					snap1057 := d128
+					snap1058 := d129
+					snap1059 := d130
+					snap1060 := d131
+					snap1061 := d132
+					snap1062 := d193
+					snap1063 := d194
+					snap1064 := d257
+					snap1065 := d258
+					snap1066 := d259
+					snap1067 := d260
+					snap1068 := d261
+					snap1069 := d262
+					snap1070 := d399
+					snap1071 := d400
+					snap1072 := d401
+					snap1073 := d402
+					snap1074 := d403
+					snap1075 := d477
+					snap1076 := d552
+					snap1077 := d553
+					snap1078 := d630
+					snap1079 := d709
+					snap1080 := d710
+					snap1081 := d712
+					snap1082 := d713
+					snap1083 := d714
+					snap1084 := d715
+					snap1085 := d716
+					snap1086 := d717
+					snap1087 := d803
+					snap1088 := d804
+					snap1089 := d805
+					snap1090 := d807
+					snap1091 := d808
+					snap1092 := d809
+					snap1093 := d810
+					snap1094 := d811
+					snap1095 := d998
+					snap1096 := d999
+					snap1097 := d1000
+					snap1098 := d1001
+					snap1099 := d1002
+					alloc1100 := ctx.SnapshotAllocState()
 					ctx.MarkLabel(lbl37)
-					ctx.SyncDesc(&d787)
-					if d787.Loc == LocReg || d787.Loc == LocFPReg {
-						ctx.ProtectReg(d787.Reg)
-					} else if d787.Loc == LocRegPair {
-						ctx.ProtectReg(d787.Reg)
-						ctx.ProtectReg(d787.Reg2)
+					ctx.SyncDesc(&d809)
+					if d809.Loc == LocReg || d809.Loc == LocFPReg {
+						ctx.ProtectReg(d809.Reg)
+					} else if d809.Loc == LocRegPair {
+						ctx.ProtectReg(d809.Reg)
+						ctx.ProtectReg(d809.Reg2)
 					}
-					d1073 = d787
-					if d1073.Loc == LocNone {
+					d1101 = d809
+					if d1101.Loc == LocNone {
 						panic("jit: phi source has no location")
 					}
-					ctx.EnsureDesc(&d1073)
-					ctx.EmitStoreToStack(d1073, int32(bbs[16].PhiBase)+int32(0))
-					if d787.Loc == LocReg || d787.Loc == LocFPReg {
-						ctx.UnprotectReg(d787.Reg)
-					} else if d787.Loc == LocRegPair {
-						ctx.UnprotectReg(d787.Reg)
-						ctx.UnprotectReg(d787.Reg2)
+					ctx.EnsureDesc(&d1101)
+					ctx.EmitStoreToStack(d1101, int32(bbs[16].PhiBase)+int32(0))
+					if d809.Loc == LocReg || d809.Loc == LocFPReg {
+						ctx.UnprotectReg(d809.Reg)
+					} else if d809.Loc == LocRegPair {
+						ctx.UnprotectReg(d809.Reg)
+						ctx.UnprotectReg(d809.Reg2)
 					}
 					ctx.EmitJmp(lbl17)
-					ctx.RestoreAllocState(alloc1072)
-					d1 = snap977
-					d2 = snap978
-					d3 = snap979
-					d4 = snap980
-					d5 = snap981
-					d6 = snap982
-					d7 = snap983
-					d8 = snap984
-					d9 = snap985
-					d10 = snap986
-					d11 = snap987
-					d12 = snap988
-					d13 = snap989
-					d14 = snap990
-					d15 = snap991
-					d16 = snap992
-					d17 = snap993
-					d18 = snap994
-					d19 = snap995
-					d40 = snap996
-					d41 = snap997
-					d43 = snap998
-					d45 = snap999
-					d46 = snap1000
-					d47 = snap1001
-					d48 = snap1002
-					d49 = snap1003
-					d50 = snap1004
-					d51 = snap1005
-					d52 = snap1006
-					d53 = snap1007
-					d54 = snap1008
-					d55 = snap1009
-					d57 = snap1010
-					d59 = snap1011
-					d60 = snap1012
-					d61 = snap1013
-					d62 = snap1014
-					d63 = snap1015
-					d64 = snap1016
-					d65 = snap1017
-					d66 = snap1018
-					d67 = snap1019
-					d68 = snap1020
-					d69 = snap1021
-					d70 = snap1022
-					d118 = snap1023
-					d119 = snap1024
-					d120 = snap1025
-					d121 = snap1026
-					d122 = snap1027
-					d123 = snap1028
-					d124 = snap1029
-					d125 = snap1030
-					d126 = snap1031
-					d127 = snap1032
-					d128 = snap1033
-					d187 = snap1034
-					d188 = snap1035
-					d249 = snap1036
-					d250 = snap1037
-					d251 = snap1038
-					d252 = snap1039
-					d253 = snap1040
-					d254 = snap1041
-					d387 = snap1042
-					d388 = snap1043
-					d389 = snap1044
-					d390 = snap1045
-					d391 = snap1046
-					d463 = snap1047
-					d536 = snap1048
-					d537 = snap1049
-					d612 = snap1050
-					d689 = snap1051
-					d690 = snap1052
-					d692 = snap1053
-					d693 = snap1054
-					d694 = snap1055
-					d695 = snap1056
-					d696 = snap1057
-					d697 = snap1058
-					d781 = snap1059
-					d782 = snap1060
-					d783 = snap1061
-					d785 = snap1062
-					d786 = snap1063
-					d787 = snap1064
-					d788 = snap1065
-					d789 = snap1066
-					d972 = snap1067
-					d973 = snap1068
-					d974 = snap1069
-					d975 = snap1070
-					d976 = snap1071
+					ctx.RestoreAllocState(alloc1100)
+					d1 = snap1003
+					d2 = snap1004
+					d3 = snap1005
+					d4 = snap1006
+					d5 = snap1007
+					d6 = snap1008
+					d7 = snap1009
+					d8 = snap1010
+					d9 = snap1011
+					d10 = snap1012
+					d11 = snap1013
+					d12 = snap1014
+					d13 = snap1015
+					d14 = snap1016
+					d15 = snap1017
+					d16 = snap1018
+					d17 = snap1019
+					d18 = snap1020
+					d19 = snap1021
+					d40 = snap1022
+					d41 = snap1023
+					d42 = snap1024
+					d44 = snap1025
+					d46 = snap1026
+					d47 = snap1027
+					d48 = snap1028
+					d49 = snap1029
+					d50 = snap1030
+					d51 = snap1031
+					d52 = snap1032
+					d53 = snap1033
+					d54 = snap1034
+					d55 = snap1035
+					d56 = snap1036
+					d57 = snap1037
+					d59 = snap1038
+					d61 = snap1039
+					d62 = snap1040
+					d63 = snap1041
+					d64 = snap1042
+					d65 = snap1043
+					d66 = snap1044
+					d67 = snap1045
+					d68 = snap1046
+					d69 = snap1047
+					d70 = snap1048
+					d71 = snap1049
+					d72 = snap1050
+					d122 = snap1051
+					d123 = snap1052
+					d124 = snap1053
+					d125 = snap1054
+					d126 = snap1055
+					d127 = snap1056
+					d128 = snap1057
+					d129 = snap1058
+					d130 = snap1059
+					d131 = snap1060
+					d132 = snap1061
+					d193 = snap1062
+					d194 = snap1063
+					d257 = snap1064
+					d258 = snap1065
+					d259 = snap1066
+					d260 = snap1067
+					d261 = snap1068
+					d262 = snap1069
+					d399 = snap1070
+					d400 = snap1071
+					d401 = snap1072
+					d402 = snap1073
+					d403 = snap1074
+					d477 = snap1075
+					d552 = snap1076
+					d553 = snap1077
+					d630 = snap1078
+					d709 = snap1079
+					d710 = snap1080
+					d712 = snap1081
+					d713 = snap1082
+					d714 = snap1083
+					d715 = snap1084
+					d716 = snap1085
+					d717 = snap1086
+					d803 = snap1087
+					d804 = snap1088
+					d805 = snap1089
+					d807 = snap1090
+					d808 = snap1091
+					d809 = snap1092
+					d810 = snap1093
+					d811 = snap1094
+					d998 = snap1095
+					d999 = snap1096
+					d1000 = snap1097
+					d1001 = snap1098
+					d1002 = snap1099
 					if !bbs[16].Rendered {
-						snap1074 := d1
-						snap1075 := d2
-						snap1076 := d3
-						snap1077 := d4
-						snap1078 := d5
-						snap1079 := d6
-						snap1080 := d7
-						snap1081 := d8
-						snap1082 := d9
-						snap1083 := d10
-						snap1084 := d11
-						snap1085 := d12
-						snap1086 := d13
-						snap1087 := d14
-						snap1088 := d15
-						snap1089 := d16
-						snap1090 := d17
-						snap1091 := d18
-						snap1092 := d19
-						snap1093 := d40
-						snap1094 := d41
-						snap1095 := d43
-						snap1096 := d45
-						snap1097 := d46
-						snap1098 := d47
-						snap1099 := d48
-						snap1100 := d49
-						snap1101 := d50
-						snap1102 := d51
-						snap1103 := d52
-						snap1104 := d53
-						snap1105 := d54
-						snap1106 := d55
-						snap1107 := d57
-						snap1108 := d59
-						snap1109 := d60
-						snap1110 := d61
-						snap1111 := d62
-						snap1112 := d63
-						snap1113 := d64
-						snap1114 := d65
-						snap1115 := d66
-						snap1116 := d67
-						snap1117 := d68
-						snap1118 := d69
-						snap1119 := d70
-						snap1120 := d118
-						snap1121 := d119
-						snap1122 := d120
-						snap1123 := d121
-						snap1124 := d122
-						snap1125 := d123
-						snap1126 := d124
-						snap1127 := d125
-						snap1128 := d126
-						snap1129 := d127
-						snap1130 := d128
-						snap1131 := d187
-						snap1132 := d188
-						snap1133 := d249
-						snap1134 := d250
-						snap1135 := d251
-						snap1136 := d252
-						snap1137 := d253
-						snap1138 := d254
-						snap1139 := d387
-						snap1140 := d388
-						snap1141 := d389
-						snap1142 := d390
-						snap1143 := d391
-						snap1144 := d463
-						snap1145 := d536
-						snap1146 := d537
-						snap1147 := d612
-						snap1148 := d689
-						snap1149 := d690
-						snap1150 := d692
-						snap1151 := d693
-						snap1152 := d694
-						snap1153 := d695
-						snap1154 := d696
-						snap1155 := d697
-						snap1156 := d781
-						snap1157 := d782
-						snap1158 := d783
-						snap1159 := d785
-						snap1160 := d786
-						snap1161 := d787
-						snap1162 := d788
-						snap1163 := d789
-						snap1164 := d972
-						snap1165 := d973
-						snap1166 := d974
-						snap1167 := d975
-						snap1168 := d976
-						snap1169 := d1073
-						alloc1170 := ctx.SnapshotAllocState()
+						snap1102 := d1
+						snap1103 := d2
+						snap1104 := d3
+						snap1105 := d4
+						snap1106 := d5
+						snap1107 := d6
+						snap1108 := d7
+						snap1109 := d8
+						snap1110 := d9
+						snap1111 := d10
+						snap1112 := d11
+						snap1113 := d12
+						snap1114 := d13
+						snap1115 := d14
+						snap1116 := d15
+						snap1117 := d16
+						snap1118 := d17
+						snap1119 := d18
+						snap1120 := d19
+						snap1121 := d40
+						snap1122 := d41
+						snap1123 := d42
+						snap1124 := d44
+						snap1125 := d46
+						snap1126 := d47
+						snap1127 := d48
+						snap1128 := d49
+						snap1129 := d50
+						snap1130 := d51
+						snap1131 := d52
+						snap1132 := d53
+						snap1133 := d54
+						snap1134 := d55
+						snap1135 := d56
+						snap1136 := d57
+						snap1137 := d59
+						snap1138 := d61
+						snap1139 := d62
+						snap1140 := d63
+						snap1141 := d64
+						snap1142 := d65
+						snap1143 := d66
+						snap1144 := d67
+						snap1145 := d68
+						snap1146 := d69
+						snap1147 := d70
+						snap1148 := d71
+						snap1149 := d72
+						snap1150 := d122
+						snap1151 := d123
+						snap1152 := d124
+						snap1153 := d125
+						snap1154 := d126
+						snap1155 := d127
+						snap1156 := d128
+						snap1157 := d129
+						snap1158 := d130
+						snap1159 := d131
+						snap1160 := d132
+						snap1161 := d193
+						snap1162 := d194
+						snap1163 := d257
+						snap1164 := d258
+						snap1165 := d259
+						snap1166 := d260
+						snap1167 := d261
+						snap1168 := d262
+						snap1169 := d399
+						snap1170 := d400
+						snap1171 := d401
+						snap1172 := d402
+						snap1173 := d403
+						snap1174 := d477
+						snap1175 := d552
+						snap1176 := d553
+						snap1177 := d630
+						snap1178 := d709
+						snap1179 := d710
+						snap1180 := d712
+						snap1181 := d713
+						snap1182 := d714
+						snap1183 := d715
+						snap1184 := d716
+						snap1185 := d717
+						snap1186 := d803
+						snap1187 := d804
+						snap1188 := d805
+						snap1189 := d807
+						snap1190 := d808
+						snap1191 := d809
+						snap1192 := d810
+						snap1193 := d811
+						snap1194 := d998
+						snap1195 := d999
+						snap1196 := d1000
+						snap1197 := d1001
+						snap1198 := d1002
+						snap1199 := d1101
+						alloc1200 := ctx.SnapshotAllocState()
 						bbs[16].Render()
-						ctx.RestoreAllocState(alloc1170)
-						d1 = snap1074
-						d2 = snap1075
-						d3 = snap1076
-						d4 = snap1077
-						d5 = snap1078
-						d6 = snap1079
-						d7 = snap1080
-						d8 = snap1081
-						d9 = snap1082
-						d10 = snap1083
-						d11 = snap1084
-						d12 = snap1085
-						d13 = snap1086
-						d14 = snap1087
-						d15 = snap1088
-						d16 = snap1089
-						d17 = snap1090
-						d18 = snap1091
-						d19 = snap1092
-						d40 = snap1093
-						d41 = snap1094
-						d43 = snap1095
-						d45 = snap1096
-						d46 = snap1097
-						d47 = snap1098
-						d48 = snap1099
-						d49 = snap1100
-						d50 = snap1101
-						d51 = snap1102
-						d52 = snap1103
-						d53 = snap1104
-						d54 = snap1105
-						d55 = snap1106
-						d57 = snap1107
-						d59 = snap1108
-						d60 = snap1109
-						d61 = snap1110
-						d62 = snap1111
-						d63 = snap1112
-						d64 = snap1113
-						d65 = snap1114
-						d66 = snap1115
-						d67 = snap1116
-						d68 = snap1117
-						d69 = snap1118
-						d70 = snap1119
-						d118 = snap1120
-						d119 = snap1121
-						d120 = snap1122
-						d121 = snap1123
-						d122 = snap1124
-						d123 = snap1125
-						d124 = snap1126
-						d125 = snap1127
-						d126 = snap1128
-						d127 = snap1129
-						d128 = snap1130
-						d187 = snap1131
-						d188 = snap1132
-						d249 = snap1133
-						d250 = snap1134
-						d251 = snap1135
-						d252 = snap1136
-						d253 = snap1137
-						d254 = snap1138
-						d387 = snap1139
-						d388 = snap1140
-						d389 = snap1141
-						d390 = snap1142
-						d391 = snap1143
-						d463 = snap1144
-						d536 = snap1145
-						d537 = snap1146
-						d612 = snap1147
-						d689 = snap1148
-						d690 = snap1149
-						d692 = snap1150
-						d693 = snap1151
-						d694 = snap1152
-						d695 = snap1153
-						d696 = snap1154
-						d697 = snap1155
-						d781 = snap1156
-						d782 = snap1157
-						d783 = snap1158
-						d785 = snap1159
-						d786 = snap1160
-						d787 = snap1161
-						d788 = snap1162
-						d789 = snap1163
-						d972 = snap1164
-						d973 = snap1165
-						d974 = snap1166
-						d975 = snap1167
-						d976 = snap1168
-						d1073 = snap1169
+						ctx.RestoreAllocState(alloc1200)
+						d1 = snap1102
+						d2 = snap1103
+						d3 = snap1104
+						d4 = snap1105
+						d5 = snap1106
+						d6 = snap1107
+						d7 = snap1108
+						d8 = snap1109
+						d9 = snap1110
+						d10 = snap1111
+						d11 = snap1112
+						d12 = snap1113
+						d13 = snap1114
+						d14 = snap1115
+						d15 = snap1116
+						d16 = snap1117
+						d17 = snap1118
+						d18 = snap1119
+						d19 = snap1120
+						d40 = snap1121
+						d41 = snap1122
+						d42 = snap1123
+						d44 = snap1124
+						d46 = snap1125
+						d47 = snap1126
+						d48 = snap1127
+						d49 = snap1128
+						d50 = snap1129
+						d51 = snap1130
+						d52 = snap1131
+						d53 = snap1132
+						d54 = snap1133
+						d55 = snap1134
+						d56 = snap1135
+						d57 = snap1136
+						d59 = snap1137
+						d61 = snap1138
+						d62 = snap1139
+						d63 = snap1140
+						d64 = snap1141
+						d65 = snap1142
+						d66 = snap1143
+						d67 = snap1144
+						d68 = snap1145
+						d69 = snap1146
+						d70 = snap1147
+						d71 = snap1148
+						d72 = snap1149
+						d122 = snap1150
+						d123 = snap1151
+						d124 = snap1152
+						d125 = snap1153
+						d126 = snap1154
+						d127 = snap1155
+						d128 = snap1156
+						d129 = snap1157
+						d130 = snap1158
+						d131 = snap1159
+						d132 = snap1160
+						d193 = snap1161
+						d194 = snap1162
+						d257 = snap1163
+						d258 = snap1164
+						d259 = snap1165
+						d260 = snap1166
+						d261 = snap1167
+						d262 = snap1168
+						d399 = snap1169
+						d400 = snap1170
+						d401 = snap1171
+						d402 = snap1172
+						d403 = snap1173
+						d477 = snap1174
+						d552 = snap1175
+						d553 = snap1176
+						d630 = snap1177
+						d709 = snap1178
+						d710 = snap1179
+						d712 = snap1180
+						d713 = snap1181
+						d714 = snap1182
+						d715 = snap1183
+						d716 = snap1184
+						d717 = snap1185
+						d803 = snap1186
+						d804 = snap1187
+						d805 = snap1188
+						d807 = snap1189
+						d808 = snap1190
+						d809 = snap1191
+						d810 = snap1192
+						d811 = snap1193
+						d998 = snap1194
+						d999 = snap1195
+						d1000 = snap1196
+						d1001 = snap1197
+						d1002 = snap1198
+						d1101 = snap1199
 					}
 					if !bbs[19].Rendered {
 						return bbs[19].Render()
 					}
 					return result
-					ctx.FreeDesc(&d974)
+					ctx.FreeDesc(&d1000)
 					return result
 				}
 				bbs[18].Render = func() JITValueDesc {
@@ -87323,461 +87424,469 @@ func init_list() {
 					d15 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase0) + int32(264)}
 					d16 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase0) + int32(280)}
 					ctx.ReclaimUntrackedRegs()
-					d1171 = d10
-					ctx.EnsureDesc(&d1171)
-					if d1171.Loc != LocImm && d1171.Loc != LocReg {
+					d1201 = d10
+					ctx.EnsureDesc(&d1201)
+					if d1201.Loc != LocImm && d1201.Loc != LocReg {
 						panic("jit: If condition is neither LocImm nor LocReg")
 					}
-					if d1171.Loc == LocImm {
-						if d1171.Imm.Bool() {
-							ctx.SyncDesc(&d695)
-							if d695.Loc == LocReg || d695.Loc == LocFPReg {
-								ctx.ProtectReg(d695.Reg)
-							} else if d695.Loc == LocRegPair {
-								ctx.ProtectReg(d695.Reg)
-								ctx.ProtectReg(d695.Reg2)
+					if d1201.Loc == LocImm {
+						if d1201.Imm.Bool() {
+							ctx.SyncDesc(&d715)
+							if d715.Loc == LocReg || d715.Loc == LocFPReg {
+								ctx.ProtectReg(d715.Reg)
+							} else if d715.Loc == LocRegPair {
+								ctx.ProtectReg(d715.Reg)
+								ctx.ProtectReg(d715.Reg2)
 							}
-							d1172 = d695
-							if d1172.Loc == LocNone {
+							d1202 = d715
+							if d1202.Loc == LocNone {
 								panic("jit: phi source has no location")
 							}
-							ctx.EnsureDesc(&d1172)
-							ctx.EmitStoreToStack(d1172, int32(bbs[13].PhiBase)+int32(24))
-							if d695.Loc == LocReg || d695.Loc == LocFPReg {
-								ctx.UnprotectReg(d695.Reg)
-							} else if d695.Loc == LocRegPair {
-								ctx.UnprotectReg(d695.Reg)
-								ctx.UnprotectReg(d695.Reg2)
+							ctx.EnsureDesc(&d1202)
+							ctx.EmitStoreToStack(d1202, int32(bbs[13].PhiBase)+int32(24))
+							if d715.Loc == LocReg || d715.Loc == LocFPReg {
+								ctx.UnprotectReg(d715.Reg)
+							} else if d715.Loc == LocRegPair {
+								ctx.UnprotectReg(d715.Reg)
+								ctx.UnprotectReg(d715.Reg2)
 							}
 							return bbs[13].Render()
 						}
 						return bbs[20].Render()
 					}
 					lbl38 := ctx.ReserveLabel()
-					ctx.EmitCmpRegImm32(d1171.Reg, 0)
+					ctx.EmitCmpRegImm32(d1201.Reg, 0)
 					ctx.EmitJump(CondNotEqual, lbl38)
 					ctx.EmitJmp(lbl21)
-					snap1173 := d1
-					snap1174 := d2
-					snap1175 := d3
-					snap1176 := d4
-					snap1177 := d5
-					snap1178 := d6
-					snap1179 := d7
-					snap1180 := d8
-					snap1181 := d9
-					snap1182 := d10
-					snap1183 := d11
-					snap1184 := d12
-					snap1185 := d13
-					snap1186 := d14
-					snap1187 := d15
-					snap1188 := d16
-					snap1189 := d17
-					snap1190 := d18
-					snap1191 := d19
-					snap1192 := d40
-					snap1193 := d41
-					snap1194 := d43
-					snap1195 := d45
-					snap1196 := d46
-					snap1197 := d47
-					snap1198 := d48
-					snap1199 := d49
-					snap1200 := d50
-					snap1201 := d51
-					snap1202 := d52
-					snap1203 := d53
-					snap1204 := d54
-					snap1205 := d55
-					snap1206 := d57
-					snap1207 := d59
-					snap1208 := d60
-					snap1209 := d61
-					snap1210 := d62
-					snap1211 := d63
-					snap1212 := d64
-					snap1213 := d65
-					snap1214 := d66
-					snap1215 := d67
-					snap1216 := d68
-					snap1217 := d69
-					snap1218 := d70
-					snap1219 := d118
-					snap1220 := d119
-					snap1221 := d120
-					snap1222 := d121
-					snap1223 := d122
-					snap1224 := d123
-					snap1225 := d124
-					snap1226 := d125
-					snap1227 := d126
-					snap1228 := d127
-					snap1229 := d128
-					snap1230 := d187
-					snap1231 := d188
-					snap1232 := d249
-					snap1233 := d250
-					snap1234 := d251
-					snap1235 := d252
-					snap1236 := d253
-					snap1237 := d254
-					snap1238 := d387
-					snap1239 := d388
-					snap1240 := d389
-					snap1241 := d390
-					snap1242 := d391
-					snap1243 := d463
-					snap1244 := d536
-					snap1245 := d537
-					snap1246 := d612
-					snap1247 := d689
-					snap1248 := d690
-					snap1249 := d692
-					snap1250 := d693
-					snap1251 := d694
-					snap1252 := d695
-					snap1253 := d696
-					snap1254 := d697
-					snap1255 := d781
-					snap1256 := d782
-					snap1257 := d783
-					snap1258 := d785
-					snap1259 := d786
-					snap1260 := d787
-					snap1261 := d788
-					snap1262 := d789
-					snap1263 := d972
-					snap1264 := d973
-					snap1265 := d974
-					snap1266 := d975
-					snap1267 := d976
-					snap1268 := d1073
-					snap1269 := d1171
-					snap1270 := d1172
-					alloc1271 := ctx.SnapshotAllocState()
+					snap1203 := d1
+					snap1204 := d2
+					snap1205 := d3
+					snap1206 := d4
+					snap1207 := d5
+					snap1208 := d6
+					snap1209 := d7
+					snap1210 := d8
+					snap1211 := d9
+					snap1212 := d10
+					snap1213 := d11
+					snap1214 := d12
+					snap1215 := d13
+					snap1216 := d14
+					snap1217 := d15
+					snap1218 := d16
+					snap1219 := d17
+					snap1220 := d18
+					snap1221 := d19
+					snap1222 := d40
+					snap1223 := d41
+					snap1224 := d42
+					snap1225 := d44
+					snap1226 := d46
+					snap1227 := d47
+					snap1228 := d48
+					snap1229 := d49
+					snap1230 := d50
+					snap1231 := d51
+					snap1232 := d52
+					snap1233 := d53
+					snap1234 := d54
+					snap1235 := d55
+					snap1236 := d56
+					snap1237 := d57
+					snap1238 := d59
+					snap1239 := d61
+					snap1240 := d62
+					snap1241 := d63
+					snap1242 := d64
+					snap1243 := d65
+					snap1244 := d66
+					snap1245 := d67
+					snap1246 := d68
+					snap1247 := d69
+					snap1248 := d70
+					snap1249 := d71
+					snap1250 := d72
+					snap1251 := d122
+					snap1252 := d123
+					snap1253 := d124
+					snap1254 := d125
+					snap1255 := d126
+					snap1256 := d127
+					snap1257 := d128
+					snap1258 := d129
+					snap1259 := d130
+					snap1260 := d131
+					snap1261 := d132
+					snap1262 := d193
+					snap1263 := d194
+					snap1264 := d257
+					snap1265 := d258
+					snap1266 := d259
+					snap1267 := d260
+					snap1268 := d261
+					snap1269 := d262
+					snap1270 := d399
+					snap1271 := d400
+					snap1272 := d401
+					snap1273 := d402
+					snap1274 := d403
+					snap1275 := d477
+					snap1276 := d552
+					snap1277 := d553
+					snap1278 := d630
+					snap1279 := d709
+					snap1280 := d710
+					snap1281 := d712
+					snap1282 := d713
+					snap1283 := d714
+					snap1284 := d715
+					snap1285 := d716
+					snap1286 := d717
+					snap1287 := d803
+					snap1288 := d804
+					snap1289 := d805
+					snap1290 := d807
+					snap1291 := d808
+					snap1292 := d809
+					snap1293 := d810
+					snap1294 := d811
+					snap1295 := d998
+					snap1296 := d999
+					snap1297 := d1000
+					snap1298 := d1001
+					snap1299 := d1002
+					snap1300 := d1101
+					snap1301 := d1201
+					snap1302 := d1202
+					alloc1303 := ctx.SnapshotAllocState()
 					ctx.MarkLabel(lbl38)
-					ctx.SyncDesc(&d695)
-					if d695.Loc == LocReg || d695.Loc == LocFPReg {
-						ctx.ProtectReg(d695.Reg)
-					} else if d695.Loc == LocRegPair {
-						ctx.ProtectReg(d695.Reg)
-						ctx.ProtectReg(d695.Reg2)
+					ctx.SyncDesc(&d715)
+					if d715.Loc == LocReg || d715.Loc == LocFPReg {
+						ctx.ProtectReg(d715.Reg)
+					} else if d715.Loc == LocRegPair {
+						ctx.ProtectReg(d715.Reg)
+						ctx.ProtectReg(d715.Reg2)
 					}
-					d1272 = d695
-					if d1272.Loc == LocNone {
+					d1304 = d715
+					if d1304.Loc == LocNone {
 						panic("jit: phi source has no location")
 					}
-					ctx.EnsureDesc(&d1272)
-					ctx.EmitStoreToStack(d1272, int32(bbs[13].PhiBase)+int32(24))
-					if d695.Loc == LocReg || d695.Loc == LocFPReg {
-						ctx.UnprotectReg(d695.Reg)
-					} else if d695.Loc == LocRegPair {
-						ctx.UnprotectReg(d695.Reg)
-						ctx.UnprotectReg(d695.Reg2)
+					ctx.EnsureDesc(&d1304)
+					ctx.EmitStoreToStack(d1304, int32(bbs[13].PhiBase)+int32(24))
+					if d715.Loc == LocReg || d715.Loc == LocFPReg {
+						ctx.UnprotectReg(d715.Reg)
+					} else if d715.Loc == LocRegPair {
+						ctx.UnprotectReg(d715.Reg)
+						ctx.UnprotectReg(d715.Reg2)
 					}
 					ctx.EmitJmp(lbl14)
-					ctx.RestoreAllocState(alloc1271)
-					d1 = snap1173
-					d2 = snap1174
-					d3 = snap1175
-					d4 = snap1176
-					d5 = snap1177
-					d6 = snap1178
-					d7 = snap1179
-					d8 = snap1180
-					d9 = snap1181
-					d10 = snap1182
-					d11 = snap1183
-					d12 = snap1184
-					d13 = snap1185
-					d14 = snap1186
-					d15 = snap1187
-					d16 = snap1188
-					d17 = snap1189
-					d18 = snap1190
-					d19 = snap1191
-					d40 = snap1192
-					d41 = snap1193
-					d43 = snap1194
-					d45 = snap1195
-					d46 = snap1196
-					d47 = snap1197
-					d48 = snap1198
-					d49 = snap1199
-					d50 = snap1200
-					d51 = snap1201
-					d52 = snap1202
-					d53 = snap1203
-					d54 = snap1204
-					d55 = snap1205
-					d57 = snap1206
-					d59 = snap1207
-					d60 = snap1208
-					d61 = snap1209
-					d62 = snap1210
-					d63 = snap1211
-					d64 = snap1212
-					d65 = snap1213
-					d66 = snap1214
-					d67 = snap1215
-					d68 = snap1216
-					d69 = snap1217
-					d70 = snap1218
-					d118 = snap1219
-					d119 = snap1220
-					d120 = snap1221
-					d121 = snap1222
-					d122 = snap1223
-					d123 = snap1224
-					d124 = snap1225
-					d125 = snap1226
-					d126 = snap1227
-					d127 = snap1228
-					d128 = snap1229
-					d187 = snap1230
-					d188 = snap1231
-					d249 = snap1232
-					d250 = snap1233
-					d251 = snap1234
-					d252 = snap1235
-					d253 = snap1236
-					d254 = snap1237
-					d387 = snap1238
-					d388 = snap1239
-					d389 = snap1240
-					d390 = snap1241
-					d391 = snap1242
-					d463 = snap1243
-					d536 = snap1244
-					d537 = snap1245
-					d612 = snap1246
-					d689 = snap1247
-					d690 = snap1248
-					d692 = snap1249
-					d693 = snap1250
-					d694 = snap1251
-					d695 = snap1252
-					d696 = snap1253
-					d697 = snap1254
-					d781 = snap1255
-					d782 = snap1256
-					d783 = snap1257
-					d785 = snap1258
-					d786 = snap1259
-					d787 = snap1260
-					d788 = snap1261
-					d789 = snap1262
-					d972 = snap1263
-					d973 = snap1264
-					d974 = snap1265
-					d975 = snap1266
-					d976 = snap1267
-					d1073 = snap1268
-					d1171 = snap1269
-					d1172 = snap1270
+					ctx.RestoreAllocState(alloc1303)
+					d1 = snap1203
+					d2 = snap1204
+					d3 = snap1205
+					d4 = snap1206
+					d5 = snap1207
+					d6 = snap1208
+					d7 = snap1209
+					d8 = snap1210
+					d9 = snap1211
+					d10 = snap1212
+					d11 = snap1213
+					d12 = snap1214
+					d13 = snap1215
+					d14 = snap1216
+					d15 = snap1217
+					d16 = snap1218
+					d17 = snap1219
+					d18 = snap1220
+					d19 = snap1221
+					d40 = snap1222
+					d41 = snap1223
+					d42 = snap1224
+					d44 = snap1225
+					d46 = snap1226
+					d47 = snap1227
+					d48 = snap1228
+					d49 = snap1229
+					d50 = snap1230
+					d51 = snap1231
+					d52 = snap1232
+					d53 = snap1233
+					d54 = snap1234
+					d55 = snap1235
+					d56 = snap1236
+					d57 = snap1237
+					d59 = snap1238
+					d61 = snap1239
+					d62 = snap1240
+					d63 = snap1241
+					d64 = snap1242
+					d65 = snap1243
+					d66 = snap1244
+					d67 = snap1245
+					d68 = snap1246
+					d69 = snap1247
+					d70 = snap1248
+					d71 = snap1249
+					d72 = snap1250
+					d122 = snap1251
+					d123 = snap1252
+					d124 = snap1253
+					d125 = snap1254
+					d126 = snap1255
+					d127 = snap1256
+					d128 = snap1257
+					d129 = snap1258
+					d130 = snap1259
+					d131 = snap1260
+					d132 = snap1261
+					d193 = snap1262
+					d194 = snap1263
+					d257 = snap1264
+					d258 = snap1265
+					d259 = snap1266
+					d260 = snap1267
+					d261 = snap1268
+					d262 = snap1269
+					d399 = snap1270
+					d400 = snap1271
+					d401 = snap1272
+					d402 = snap1273
+					d403 = snap1274
+					d477 = snap1275
+					d552 = snap1276
+					d553 = snap1277
+					d630 = snap1278
+					d709 = snap1279
+					d710 = snap1280
+					d712 = snap1281
+					d713 = snap1282
+					d714 = snap1283
+					d715 = snap1284
+					d716 = snap1285
+					d717 = snap1286
+					d803 = snap1287
+					d804 = snap1288
+					d805 = snap1289
+					d807 = snap1290
+					d808 = snap1291
+					d809 = snap1292
+					d810 = snap1293
+					d811 = snap1294
+					d998 = snap1295
+					d999 = snap1296
+					d1000 = snap1297
+					d1001 = snap1298
+					d1002 = snap1299
+					d1101 = snap1300
+					d1201 = snap1301
+					d1202 = snap1302
 					if !bbs[13].Rendered {
-						snap1273 := d1
-						snap1274 := d2
-						snap1275 := d3
-						snap1276 := d4
-						snap1277 := d5
-						snap1278 := d6
-						snap1279 := d7
-						snap1280 := d8
-						snap1281 := d9
-						snap1282 := d10
-						snap1283 := d11
-						snap1284 := d12
-						snap1285 := d13
-						snap1286 := d14
-						snap1287 := d15
-						snap1288 := d16
-						snap1289 := d17
-						snap1290 := d18
-						snap1291 := d19
-						snap1292 := d40
-						snap1293 := d41
-						snap1294 := d43
-						snap1295 := d45
-						snap1296 := d46
-						snap1297 := d47
-						snap1298 := d48
-						snap1299 := d49
-						snap1300 := d50
-						snap1301 := d51
-						snap1302 := d52
-						snap1303 := d53
-						snap1304 := d54
-						snap1305 := d55
-						snap1306 := d57
-						snap1307 := d59
-						snap1308 := d60
-						snap1309 := d61
-						snap1310 := d62
-						snap1311 := d63
-						snap1312 := d64
-						snap1313 := d65
-						snap1314 := d66
-						snap1315 := d67
-						snap1316 := d68
-						snap1317 := d69
-						snap1318 := d70
-						snap1319 := d118
-						snap1320 := d119
-						snap1321 := d120
-						snap1322 := d121
-						snap1323 := d122
-						snap1324 := d123
-						snap1325 := d124
-						snap1326 := d125
-						snap1327 := d126
-						snap1328 := d127
-						snap1329 := d128
-						snap1330 := d187
-						snap1331 := d188
-						snap1332 := d249
-						snap1333 := d250
-						snap1334 := d251
-						snap1335 := d252
-						snap1336 := d253
-						snap1337 := d254
-						snap1338 := d387
-						snap1339 := d388
-						snap1340 := d389
-						snap1341 := d390
-						snap1342 := d391
-						snap1343 := d463
-						snap1344 := d536
-						snap1345 := d537
-						snap1346 := d612
-						snap1347 := d689
-						snap1348 := d690
-						snap1349 := d692
-						snap1350 := d693
-						snap1351 := d694
-						snap1352 := d695
-						snap1353 := d696
-						snap1354 := d697
-						snap1355 := d781
-						snap1356 := d782
-						snap1357 := d783
-						snap1358 := d785
-						snap1359 := d786
-						snap1360 := d787
-						snap1361 := d788
-						snap1362 := d789
-						snap1363 := d972
-						snap1364 := d973
-						snap1365 := d974
-						snap1366 := d975
-						snap1367 := d976
-						snap1368 := d1073
-						snap1369 := d1171
-						snap1370 := d1172
-						snap1371 := d1272
-						alloc1372 := ctx.SnapshotAllocState()
+						snap1305 := d1
+						snap1306 := d2
+						snap1307 := d3
+						snap1308 := d4
+						snap1309 := d5
+						snap1310 := d6
+						snap1311 := d7
+						snap1312 := d8
+						snap1313 := d9
+						snap1314 := d10
+						snap1315 := d11
+						snap1316 := d12
+						snap1317 := d13
+						snap1318 := d14
+						snap1319 := d15
+						snap1320 := d16
+						snap1321 := d17
+						snap1322 := d18
+						snap1323 := d19
+						snap1324 := d40
+						snap1325 := d41
+						snap1326 := d42
+						snap1327 := d44
+						snap1328 := d46
+						snap1329 := d47
+						snap1330 := d48
+						snap1331 := d49
+						snap1332 := d50
+						snap1333 := d51
+						snap1334 := d52
+						snap1335 := d53
+						snap1336 := d54
+						snap1337 := d55
+						snap1338 := d56
+						snap1339 := d57
+						snap1340 := d59
+						snap1341 := d61
+						snap1342 := d62
+						snap1343 := d63
+						snap1344 := d64
+						snap1345 := d65
+						snap1346 := d66
+						snap1347 := d67
+						snap1348 := d68
+						snap1349 := d69
+						snap1350 := d70
+						snap1351 := d71
+						snap1352 := d72
+						snap1353 := d122
+						snap1354 := d123
+						snap1355 := d124
+						snap1356 := d125
+						snap1357 := d126
+						snap1358 := d127
+						snap1359 := d128
+						snap1360 := d129
+						snap1361 := d130
+						snap1362 := d131
+						snap1363 := d132
+						snap1364 := d193
+						snap1365 := d194
+						snap1366 := d257
+						snap1367 := d258
+						snap1368 := d259
+						snap1369 := d260
+						snap1370 := d261
+						snap1371 := d262
+						snap1372 := d399
+						snap1373 := d400
+						snap1374 := d401
+						snap1375 := d402
+						snap1376 := d403
+						snap1377 := d477
+						snap1378 := d552
+						snap1379 := d553
+						snap1380 := d630
+						snap1381 := d709
+						snap1382 := d710
+						snap1383 := d712
+						snap1384 := d713
+						snap1385 := d714
+						snap1386 := d715
+						snap1387 := d716
+						snap1388 := d717
+						snap1389 := d803
+						snap1390 := d804
+						snap1391 := d805
+						snap1392 := d807
+						snap1393 := d808
+						snap1394 := d809
+						snap1395 := d810
+						snap1396 := d811
+						snap1397 := d998
+						snap1398 := d999
+						snap1399 := d1000
+						snap1400 := d1001
+						snap1401 := d1002
+						snap1402 := d1101
+						snap1403 := d1201
+						snap1404 := d1202
+						snap1405 := d1304
+						alloc1406 := ctx.SnapshotAllocState()
 						bbs[13].Render()
-						ctx.RestoreAllocState(alloc1372)
-						d1 = snap1273
-						d2 = snap1274
-						d3 = snap1275
-						d4 = snap1276
-						d5 = snap1277
-						d6 = snap1278
-						d7 = snap1279
-						d8 = snap1280
-						d9 = snap1281
-						d10 = snap1282
-						d11 = snap1283
-						d12 = snap1284
-						d13 = snap1285
-						d14 = snap1286
-						d15 = snap1287
-						d16 = snap1288
-						d17 = snap1289
-						d18 = snap1290
-						d19 = snap1291
-						d40 = snap1292
-						d41 = snap1293
-						d43 = snap1294
-						d45 = snap1295
-						d46 = snap1296
-						d47 = snap1297
-						d48 = snap1298
-						d49 = snap1299
-						d50 = snap1300
-						d51 = snap1301
-						d52 = snap1302
-						d53 = snap1303
-						d54 = snap1304
-						d55 = snap1305
-						d57 = snap1306
-						d59 = snap1307
-						d60 = snap1308
-						d61 = snap1309
-						d62 = snap1310
-						d63 = snap1311
-						d64 = snap1312
-						d65 = snap1313
-						d66 = snap1314
-						d67 = snap1315
-						d68 = snap1316
-						d69 = snap1317
-						d70 = snap1318
-						d118 = snap1319
-						d119 = snap1320
-						d120 = snap1321
-						d121 = snap1322
-						d122 = snap1323
-						d123 = snap1324
-						d124 = snap1325
-						d125 = snap1326
-						d126 = snap1327
-						d127 = snap1328
-						d128 = snap1329
-						d187 = snap1330
-						d188 = snap1331
-						d249 = snap1332
-						d250 = snap1333
-						d251 = snap1334
-						d252 = snap1335
-						d253 = snap1336
-						d254 = snap1337
-						d387 = snap1338
-						d388 = snap1339
-						d389 = snap1340
-						d390 = snap1341
-						d391 = snap1342
-						d463 = snap1343
-						d536 = snap1344
-						d537 = snap1345
-						d612 = snap1346
-						d689 = snap1347
-						d690 = snap1348
-						d692 = snap1349
-						d693 = snap1350
-						d694 = snap1351
-						d695 = snap1352
-						d696 = snap1353
-						d697 = snap1354
-						d781 = snap1355
-						d782 = snap1356
-						d783 = snap1357
-						d785 = snap1358
-						d786 = snap1359
-						d787 = snap1360
-						d788 = snap1361
-						d789 = snap1362
-						d972 = snap1363
-						d973 = snap1364
-						d974 = snap1365
-						d975 = snap1366
-						d976 = snap1367
-						d1073 = snap1368
-						d1171 = snap1369
-						d1172 = snap1370
-						d1272 = snap1371
+						ctx.RestoreAllocState(alloc1406)
+						d1 = snap1305
+						d2 = snap1306
+						d3 = snap1307
+						d4 = snap1308
+						d5 = snap1309
+						d6 = snap1310
+						d7 = snap1311
+						d8 = snap1312
+						d9 = snap1313
+						d10 = snap1314
+						d11 = snap1315
+						d12 = snap1316
+						d13 = snap1317
+						d14 = snap1318
+						d15 = snap1319
+						d16 = snap1320
+						d17 = snap1321
+						d18 = snap1322
+						d19 = snap1323
+						d40 = snap1324
+						d41 = snap1325
+						d42 = snap1326
+						d44 = snap1327
+						d46 = snap1328
+						d47 = snap1329
+						d48 = snap1330
+						d49 = snap1331
+						d50 = snap1332
+						d51 = snap1333
+						d52 = snap1334
+						d53 = snap1335
+						d54 = snap1336
+						d55 = snap1337
+						d56 = snap1338
+						d57 = snap1339
+						d59 = snap1340
+						d61 = snap1341
+						d62 = snap1342
+						d63 = snap1343
+						d64 = snap1344
+						d65 = snap1345
+						d66 = snap1346
+						d67 = snap1347
+						d68 = snap1348
+						d69 = snap1349
+						d70 = snap1350
+						d71 = snap1351
+						d72 = snap1352
+						d122 = snap1353
+						d123 = snap1354
+						d124 = snap1355
+						d125 = snap1356
+						d126 = snap1357
+						d127 = snap1358
+						d128 = snap1359
+						d129 = snap1360
+						d130 = snap1361
+						d131 = snap1362
+						d132 = snap1363
+						d193 = snap1364
+						d194 = snap1365
+						d257 = snap1366
+						d258 = snap1367
+						d259 = snap1368
+						d260 = snap1369
+						d261 = snap1370
+						d262 = snap1371
+						d399 = snap1372
+						d400 = snap1373
+						d401 = snap1374
+						d402 = snap1375
+						d403 = snap1376
+						d477 = snap1377
+						d552 = snap1378
+						d553 = snap1379
+						d630 = snap1380
+						d709 = snap1381
+						d710 = snap1382
+						d712 = snap1383
+						d713 = snap1384
+						d714 = snap1385
+						d715 = snap1386
+						d716 = snap1387
+						d717 = snap1388
+						d803 = snap1389
+						d804 = snap1390
+						d805 = snap1391
+						d807 = snap1392
+						d808 = snap1393
+						d809 = snap1394
+						d810 = snap1395
+						d811 = snap1396
+						d998 = snap1397
+						d999 = snap1398
+						d1000 = snap1399
+						d1001 = snap1400
+						d1002 = snap1401
+						d1101 = snap1402
+						d1201 = snap1403
+						d1202 = snap1404
+						d1304 = snap1405
 					}
 					if !bbs[20].Rendered {
 						return bbs[20].Render()
@@ -87845,50 +87954,50 @@ func init_list() {
 					d16 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase0) + int32(280)}
 					ctx.ReclaimUntrackedRegs()
 					ctx.StabilizeDescForControlFlow(&d7)
-					stackArray1373 = ctx.AllocStack(int32(16))
-					_ = stackArray1373
-					ctx.SyncDesc(&d781)
-					ctx.EmitStoreScmerToStack(d781, int32(stackArray1373)+int32(0))
-					d1374 = JITValueDesc{Loc: LocVirtualSlice, Type: tagSlice, KnownSliceLen: int32(1), KnownSliceCap: int32(1), SliceSizeKnown: true}
-					_ = d1374
+					stackArray1407 = ctx.AllocStack(int32(16))
+					_ = stackArray1407
+					ctx.SyncDesc(&d803)
+					ctx.EmitStoreScmerToStack(d803, int32(stackArray1407)+int32(0))
+					d1408 = JITValueDesc{Loc: LocVirtualSlice, Type: tagSlice, KnownSliceLen: int32(1), KnownSliceCap: int32(1), SliceSizeKnown: true}
+					_ = d1408
 					r34 := ctx.AllocReg()
 					r35 := ctx.AllocRegExcept(r34)
 					r36 := ctx.AllocRegExcept(r34, r35)
-					d1375 = JITValueDesc{Loc: LocRegTriple, Type: JITTypeUnknown, Reg: r34, Reg2: r35, Reg3: r36}
-					ctx.BindReg(r34, &d1375)
-					ctx.BindReg(r35, &d1375)
-					ctx.BindReg(r36, &d1375)
-					ctx.BindReg(r34, &d1375)
-					ctx.BindReg(r35, &d1375)
-					ctx.BindReg(r36, &d1375)
-					ctx.EmitLeaRegMem(d1375.Reg, ctx.StackReg, int32(stackArray1373))
-					ctx.EmitMovRegImm64(d1375.Reg2, uint64(1))
-					ctx.EmitMovRegImm64(d1375.Reg3, uint64(1))
-					callResults1376 := JITEmitGoCallResults(ctx, jitGoABI_f2c643d935ea4448, []JITValueDesc{d7, d1375})
-					d1377 = callResults1376[0]
-					d1378 = JITValueDesc{Loc: LocStackTriple, Type: tagSlice, StackOff: int32(bbs[13].PhiBase) + int32(0)}
-					ctx.EmitCopyDescWords(&d1378, &d1377, 3)
-					ctx.FreeDesc(&d1377)
-					d1377 = d1378
-					ctx.StabilizeDescForControlFlow(&d1377)
-					ctx.SyncDesc(&d695)
-					if d695.Loc == LocReg || d695.Loc == LocFPReg {
-						ctx.ProtectReg(d695.Reg)
-					} else if d695.Loc == LocRegPair {
-						ctx.ProtectReg(d695.Reg)
-						ctx.ProtectReg(d695.Reg2)
+					d1409 = JITValueDesc{Loc: LocRegTriple, Type: JITTypeUnknown, Reg: r34, Reg2: r35, Reg3: r36}
+					ctx.BindReg(r34, &d1409)
+					ctx.BindReg(r35, &d1409)
+					ctx.BindReg(r36, &d1409)
+					ctx.BindReg(r34, &d1409)
+					ctx.BindReg(r35, &d1409)
+					ctx.BindReg(r36, &d1409)
+					ctx.EmitLeaRegMem(d1409.Reg, ctx.StackReg, int32(stackArray1407))
+					ctx.EmitMovRegImm64(d1409.Reg2, uint64(1))
+					ctx.EmitMovRegImm64(d1409.Reg3, uint64(1))
+					callResults1410 := JITEmitGoCallResults(ctx, jitGoABI_f2c643d935ea4448, []JITValueDesc{d7, d1409})
+					d1411 = callResults1410[0]
+					d1412 = JITValueDesc{Loc: LocStackTriple, Type: tagSlice, StackOff: int32(bbs[13].PhiBase) + int32(0)}
+					ctx.EmitCopyDescWords(&d1412, &d1411, 3)
+					ctx.FreeDesc(&d1411)
+					d1411 = d1412
+					ctx.StabilizeDescForControlFlow(&d1411)
+					ctx.SyncDesc(&d715)
+					if d715.Loc == LocReg || d715.Loc == LocFPReg {
+						ctx.ProtectReg(d715.Reg)
+					} else if d715.Loc == LocRegPair {
+						ctx.ProtectReg(d715.Reg)
+						ctx.ProtectReg(d715.Reg2)
 					}
-					d1379 = d695
-					if d1379.Loc == LocNone {
+					d1413 = d715
+					if d1413.Loc == LocNone {
 						panic("jit: phi source has no location")
 					}
-					ctx.EnsureDesc(&d1379)
-					ctx.EmitStoreToStack(d1379, int32(bbs[13].PhiBase)+int32(24))
-					if d695.Loc == LocReg || d695.Loc == LocFPReg {
-						ctx.UnprotectReg(d695.Reg)
-					} else if d695.Loc == LocRegPair {
-						ctx.UnprotectReg(d695.Reg)
-						ctx.UnprotectReg(d695.Reg2)
+					ctx.EnsureDesc(&d1413)
+					ctx.EmitStoreToStack(d1413, int32(bbs[13].PhiBase)+int32(24))
+					if d715.Loc == LocReg || d715.Loc == LocFPReg {
+						ctx.UnprotectReg(d715.Reg)
+					} else if d715.Loc == LocRegPair {
+						ctx.UnprotectReg(d715.Reg)
+						ctx.UnprotectReg(d715.Reg2)
 					}
 					return bbs[13].Render()
 					return result
@@ -87926,282 +88035,286 @@ func init_list() {
 					ctx.EnsureDesc(&d12)
 					ctx.EnsureDesc(&d12)
 					if d12.Loc == LocImm {
-						d1380 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d12.Imm.Int() + 1)}
+						d1414 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d12.Imm.Int() + 1)}
 					} else {
 						scratch := ctx.AllocRegExcept(d12.Reg)
 						ctx.EmitMovRegReg(scratch, d12.Reg)
 						ctx.EmitIntBinaryImm(JITIntAdd, 64, scratch, 1)
-						d1380 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: scratch}
-						ctx.BindReg(scratch, &d1380)
+						d1414 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: scratch}
+						ctx.BindReg(scratch, &d1414)
 					}
-					if d1380.Loc == LocReg && d12.Loc == LocReg && d1380.Reg == d12.Reg {
+					if d1414.Loc == LocReg && d12.Loc == LocReg && d1414.Reg == d12.Reg {
 						ctx.TransferReg(d12.Reg)
 						d12.Loc = LocNone
 					}
-					ctx.StabilizeDescForControlFlow(&d1380)
+					ctx.StabilizeDescForControlFlow(&d1414)
 					ctx.FreeDesc(&d12)
-					ctx.EnsureDesc(&d1380)
-					ctx.EnsureDesc(&d785)
-					ctx.EnsureDescsTogether(&d1380, &d785)
-					if d1380.Loc == LocImm && d785.Loc == LocImm {
-						d1381 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d1380.Imm.Int() < d785.Imm.Int())}
-					} else if d785.Loc == LocImm {
-						r37 := ctx.AllocRegExcept(d1380.Reg)
-						if d785.Imm.Int() >= -2147483648 && d785.Imm.Int() <= 2147483647 {
-							ctx.EmitCmpRegImm32(d1380.Reg, int32(d785.Imm.Int()))
+					ctx.EnsureDesc(&d1414)
+					ctx.EnsureDesc(&d807)
+					ctx.EnsureDescsTogether(&d1414, &d807)
+					if d1414.Loc == LocImm && d807.Loc == LocImm {
+						d1415 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d1414.Imm.Int() < d807.Imm.Int())}
+					} else if d807.Loc == LocImm {
+						r37 := ctx.AllocRegExcept(d1414.Reg)
+						if d807.Imm.Int() >= -2147483648 && d807.Imm.Int() <= 2147483647 {
+							ctx.EmitCmpRegImm32(d1414.Reg, int32(d807.Imm.Int()))
 						} else {
-							ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d785.Imm.Int()))
-							ctx.EmitCmpInt64(d1380.Reg, ctx.ScratchReg)
+							ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d807.Imm.Int()))
+							ctx.EmitCmpInt64(d1414.Reg, ctx.ScratchReg)
 						}
-						d1381 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r37, Condition: CondSignedLess}
-						ctx.BindReg(r37, &d1381)
-					} else if d1380.Loc == LocImm {
+						d1415 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r37, Condition: CondSignedLess}
+						ctx.BindReg(r37, &d1415)
+					} else if d1414.Loc == LocImm {
 						r38 := ctx.AllocReg()
-						ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d1380.Imm.Int()))
-						ctx.EmitCmpInt64(ctx.ScratchReg, d785.Reg)
-						d1381 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r38, Condition: CondSignedLess}
-						ctx.BindReg(r38, &d1381)
+						ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d1414.Imm.Int()))
+						ctx.EmitCmpInt64(ctx.ScratchReg, d807.Reg)
+						d1415 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r38, Condition: CondSignedLess}
+						ctx.BindReg(r38, &d1415)
 					} else {
-						r39 := ctx.AllocRegExcept(d1380.Reg)
-						ctx.EmitCmpInt64(d1380.Reg, d785.Reg)
-						d1381 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r39, Condition: CondSignedLess}
-						ctx.BindReg(r39, &d1381)
+						r39 := ctx.AllocRegExcept(d1414.Reg)
+						ctx.EmitCmpInt64(d1414.Reg, d807.Reg)
+						d1415 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r39, Condition: CondSignedLess}
+						ctx.BindReg(r39, &d1415)
 					}
-					d1382 = d1381
-					ctx.SyncDesc(&d1382)
-					if d1382.Loc != LocImm && d1382.Loc != LocFlags {
+					d1416 = d1415
+					ctx.SyncDesc(&d1416)
+					if d1416.Loc != LocImm && d1416.Loc != LocFlags {
 						panic("jit: fused If condition is neither LocImm nor LocFlags")
 					}
-					if d1382.Loc == LocImm {
-						if d1382.Imm.Bool() {
+					if d1416.Loc == LocImm {
+						if d1416.Imm.Bool() {
 							return bbs[22].Render()
 						}
 						return bbs[23].Render()
 					}
-					ctx.EmitJump(d1382.Condition, lbl23)
+					ctx.EmitJump(d1416.Condition, lbl23)
 					if bbs[23].Rendered {
 						ctx.EmitJmp(lbl24)
 					}
-					ctx.FreeDesc(&d1381)
+					ctx.FreeDesc(&d1415)
 					ctx.FlushRegisterMoves()
 					if !bbs[23].Rendered {
-						snap1383 := d1
-						snap1384 := d2
-						snap1385 := d3
-						snap1386 := d4
-						snap1387 := d5
-						snap1388 := d6
-						snap1389 := d7
-						snap1390 := d8
-						snap1391 := d9
-						snap1392 := d10
-						snap1393 := d11
-						snap1394 := d12
-						snap1395 := d13
-						snap1396 := d14
-						snap1397 := d15
-						snap1398 := d16
-						snap1399 := d17
-						snap1400 := d18
-						snap1401 := d19
-						snap1402 := d40
-						snap1403 := d41
-						snap1404 := d43
-						snap1405 := d45
-						snap1406 := d46
-						snap1407 := d47
-						snap1408 := d48
-						snap1409 := d49
-						snap1410 := d50
-						snap1411 := d51
-						snap1412 := d52
-						snap1413 := d53
-						snap1414 := d54
-						snap1415 := d55
-						snap1416 := d57
-						snap1417 := d59
-						snap1418 := d60
-						snap1419 := d61
-						snap1420 := d62
-						snap1421 := d63
-						snap1422 := d64
-						snap1423 := d65
-						snap1424 := d66
-						snap1425 := d67
-						snap1426 := d68
-						snap1427 := d69
-						snap1428 := d70
-						snap1429 := d118
-						snap1430 := d119
-						snap1431 := d120
-						snap1432 := d121
-						snap1433 := d122
-						snap1434 := d123
-						snap1435 := d124
-						snap1436 := d125
-						snap1437 := d126
-						snap1438 := d127
-						snap1439 := d128
-						snap1440 := d187
-						snap1441 := d188
-						snap1442 := d249
-						snap1443 := d250
-						snap1444 := d251
-						snap1445 := d252
-						snap1446 := d253
-						snap1447 := d254
-						snap1448 := d387
-						snap1449 := d388
-						snap1450 := d389
-						snap1451 := d390
-						snap1452 := d391
-						snap1453 := d463
-						snap1454 := d536
-						snap1455 := d537
-						snap1456 := d612
-						snap1457 := d689
-						snap1458 := d690
-						snap1459 := d692
-						snap1460 := d693
-						snap1461 := d694
-						snap1462 := d695
-						snap1463 := d696
-						snap1464 := d697
-						snap1465 := d781
-						snap1466 := d782
-						snap1467 := d783
-						snap1468 := d785
-						snap1469 := d786
-						snap1470 := d787
-						snap1471 := d788
-						snap1472 := d789
-						snap1473 := d972
-						snap1474 := d973
-						snap1475 := d974
-						snap1476 := d975
-						snap1477 := d976
-						snap1478 := d1073
-						snap1479 := d1171
-						snap1480 := d1172
-						snap1481 := d1272
-						snap1482 := d1374
-						snap1483 := d1375
-						snap1484 := d1377
-						snap1485 := d1378
-						snap1486 := d1379
-						snap1487 := d1380
-						snap1488 := d1381
-						snap1489 := d1382
-						alloc1490 := ctx.SnapshotAllocState()
+						snap1417 := d1
+						snap1418 := d2
+						snap1419 := d3
+						snap1420 := d4
+						snap1421 := d5
+						snap1422 := d6
+						snap1423 := d7
+						snap1424 := d8
+						snap1425 := d9
+						snap1426 := d10
+						snap1427 := d11
+						snap1428 := d12
+						snap1429 := d13
+						snap1430 := d14
+						snap1431 := d15
+						snap1432 := d16
+						snap1433 := d17
+						snap1434 := d18
+						snap1435 := d19
+						snap1436 := d40
+						snap1437 := d41
+						snap1438 := d42
+						snap1439 := d44
+						snap1440 := d46
+						snap1441 := d47
+						snap1442 := d48
+						snap1443 := d49
+						snap1444 := d50
+						snap1445 := d51
+						snap1446 := d52
+						snap1447 := d53
+						snap1448 := d54
+						snap1449 := d55
+						snap1450 := d56
+						snap1451 := d57
+						snap1452 := d59
+						snap1453 := d61
+						snap1454 := d62
+						snap1455 := d63
+						snap1456 := d64
+						snap1457 := d65
+						snap1458 := d66
+						snap1459 := d67
+						snap1460 := d68
+						snap1461 := d69
+						snap1462 := d70
+						snap1463 := d71
+						snap1464 := d72
+						snap1465 := d122
+						snap1466 := d123
+						snap1467 := d124
+						snap1468 := d125
+						snap1469 := d126
+						snap1470 := d127
+						snap1471 := d128
+						snap1472 := d129
+						snap1473 := d130
+						snap1474 := d131
+						snap1475 := d132
+						snap1476 := d193
+						snap1477 := d194
+						snap1478 := d257
+						snap1479 := d258
+						snap1480 := d259
+						snap1481 := d260
+						snap1482 := d261
+						snap1483 := d262
+						snap1484 := d399
+						snap1485 := d400
+						snap1486 := d401
+						snap1487 := d402
+						snap1488 := d403
+						snap1489 := d477
+						snap1490 := d552
+						snap1491 := d553
+						snap1492 := d630
+						snap1493 := d709
+						snap1494 := d710
+						snap1495 := d712
+						snap1496 := d713
+						snap1497 := d714
+						snap1498 := d715
+						snap1499 := d716
+						snap1500 := d717
+						snap1501 := d803
+						snap1502 := d804
+						snap1503 := d805
+						snap1504 := d807
+						snap1505 := d808
+						snap1506 := d809
+						snap1507 := d810
+						snap1508 := d811
+						snap1509 := d998
+						snap1510 := d999
+						snap1511 := d1000
+						snap1512 := d1001
+						snap1513 := d1002
+						snap1514 := d1101
+						snap1515 := d1201
+						snap1516 := d1202
+						snap1517 := d1304
+						snap1518 := d1408
+						snap1519 := d1409
+						snap1520 := d1411
+						snap1521 := d1412
+						snap1522 := d1413
+						snap1523 := d1414
+						snap1524 := d1415
+						snap1525 := d1416
+						alloc1526 := ctx.SnapshotAllocState()
 						bbs[23].Render()
-						ctx.RestoreAllocState(alloc1490)
-						d1 = snap1383
-						d2 = snap1384
-						d3 = snap1385
-						d4 = snap1386
-						d5 = snap1387
-						d6 = snap1388
-						d7 = snap1389
-						d8 = snap1390
-						d9 = snap1391
-						d10 = snap1392
-						d11 = snap1393
-						d12 = snap1394
-						d13 = snap1395
-						d14 = snap1396
-						d15 = snap1397
-						d16 = snap1398
-						d17 = snap1399
-						d18 = snap1400
-						d19 = snap1401
-						d40 = snap1402
-						d41 = snap1403
-						d43 = snap1404
-						d45 = snap1405
-						d46 = snap1406
-						d47 = snap1407
-						d48 = snap1408
-						d49 = snap1409
-						d50 = snap1410
-						d51 = snap1411
-						d52 = snap1412
-						d53 = snap1413
-						d54 = snap1414
-						d55 = snap1415
-						d57 = snap1416
-						d59 = snap1417
-						d60 = snap1418
-						d61 = snap1419
-						d62 = snap1420
-						d63 = snap1421
-						d64 = snap1422
-						d65 = snap1423
-						d66 = snap1424
-						d67 = snap1425
-						d68 = snap1426
-						d69 = snap1427
-						d70 = snap1428
-						d118 = snap1429
-						d119 = snap1430
-						d120 = snap1431
-						d121 = snap1432
-						d122 = snap1433
-						d123 = snap1434
-						d124 = snap1435
-						d125 = snap1436
-						d126 = snap1437
-						d127 = snap1438
-						d128 = snap1439
-						d187 = snap1440
-						d188 = snap1441
-						d249 = snap1442
-						d250 = snap1443
-						d251 = snap1444
-						d252 = snap1445
-						d253 = snap1446
-						d254 = snap1447
-						d387 = snap1448
-						d388 = snap1449
-						d389 = snap1450
-						d390 = snap1451
-						d391 = snap1452
-						d463 = snap1453
-						d536 = snap1454
-						d537 = snap1455
-						d612 = snap1456
-						d689 = snap1457
-						d690 = snap1458
-						d692 = snap1459
-						d693 = snap1460
-						d694 = snap1461
-						d695 = snap1462
-						d696 = snap1463
-						d697 = snap1464
-						d781 = snap1465
-						d782 = snap1466
-						d783 = snap1467
-						d785 = snap1468
-						d786 = snap1469
-						d787 = snap1470
-						d788 = snap1471
-						d789 = snap1472
-						d972 = snap1473
-						d973 = snap1474
-						d974 = snap1475
-						d975 = snap1476
-						d976 = snap1477
-						d1073 = snap1478
-						d1171 = snap1479
-						d1172 = snap1480
-						d1272 = snap1481
-						d1374 = snap1482
-						d1375 = snap1483
-						d1377 = snap1484
-						d1378 = snap1485
-						d1379 = snap1486
-						d1380 = snap1487
-						d1381 = snap1488
-						d1382 = snap1489
+						ctx.RestoreAllocState(alloc1526)
+						d1 = snap1417
+						d2 = snap1418
+						d3 = snap1419
+						d4 = snap1420
+						d5 = snap1421
+						d6 = snap1422
+						d7 = snap1423
+						d8 = snap1424
+						d9 = snap1425
+						d10 = snap1426
+						d11 = snap1427
+						d12 = snap1428
+						d13 = snap1429
+						d14 = snap1430
+						d15 = snap1431
+						d16 = snap1432
+						d17 = snap1433
+						d18 = snap1434
+						d19 = snap1435
+						d40 = snap1436
+						d41 = snap1437
+						d42 = snap1438
+						d44 = snap1439
+						d46 = snap1440
+						d47 = snap1441
+						d48 = snap1442
+						d49 = snap1443
+						d50 = snap1444
+						d51 = snap1445
+						d52 = snap1446
+						d53 = snap1447
+						d54 = snap1448
+						d55 = snap1449
+						d56 = snap1450
+						d57 = snap1451
+						d59 = snap1452
+						d61 = snap1453
+						d62 = snap1454
+						d63 = snap1455
+						d64 = snap1456
+						d65 = snap1457
+						d66 = snap1458
+						d67 = snap1459
+						d68 = snap1460
+						d69 = snap1461
+						d70 = snap1462
+						d71 = snap1463
+						d72 = snap1464
+						d122 = snap1465
+						d123 = snap1466
+						d124 = snap1467
+						d125 = snap1468
+						d126 = snap1469
+						d127 = snap1470
+						d128 = snap1471
+						d129 = snap1472
+						d130 = snap1473
+						d131 = snap1474
+						d132 = snap1475
+						d193 = snap1476
+						d194 = snap1477
+						d257 = snap1478
+						d258 = snap1479
+						d259 = snap1480
+						d260 = snap1481
+						d261 = snap1482
+						d262 = snap1483
+						d399 = snap1484
+						d400 = snap1485
+						d401 = snap1486
+						d402 = snap1487
+						d403 = snap1488
+						d477 = snap1489
+						d552 = snap1490
+						d553 = snap1491
+						d630 = snap1492
+						d709 = snap1493
+						d710 = snap1494
+						d712 = snap1495
+						d713 = snap1496
+						d714 = snap1497
+						d715 = snap1498
+						d716 = snap1499
+						d717 = snap1500
+						d803 = snap1501
+						d804 = snap1502
+						d805 = snap1503
+						d807 = snap1504
+						d808 = snap1505
+						d809 = snap1506
+						d810 = snap1507
+						d811 = snap1508
+						d998 = snap1509
+						d999 = snap1510
+						d1000 = snap1511
+						d1001 = snap1512
+						d1002 = snap1513
+						d1101 = snap1514
+						d1201 = snap1515
+						d1202 = snap1516
+						d1304 = snap1517
+						d1408 = snap1518
+						d1409 = snap1519
+						d1411 = snap1520
+						d1412 = snap1521
+						d1413 = snap1522
+						d1414 = snap1523
+						d1415 = snap1524
+						d1416 = snap1525
 					}
 					if !bbs[22].Rendered {
 						return bbs[22].Render()
@@ -88236,67 +88349,67 @@ func init_list() {
 					d15 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase0) + int32(264)}
 					d16 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase0) + int32(280)}
 					ctx.ReclaimUntrackedRegs()
-					ctx.EnsureDesc(&d1380)
-					if d1380.Loc == LocImm {
-						idx := int(d1380.Imm.Int()) + 0
-						if idx < 0 || idx >= len(virtualArgs784) {
+					ctx.EnsureDesc(&d1414)
+					if d1414.Loc == LocImm {
+						idx := int(d1414.Imm.Int()) + 0
+						if idx < 0 || idx >= len(virtualArgs806) {
 							panic("jitgen: dynamic args index out of range")
 						}
-						d1491 = virtualArgs784[idx]
-						d1491.ID = 0
+						d1527 = virtualArgs806[idx]
+						d1527.ID = 0
 					} else {
-						ctx.EnsureDesc(&d1380)
-						dynamicArgOff1492 = ctx.AllocStack(16)
-						ctx.ProtectReg(d1380.Reg)
+						ctx.EnsureDesc(&d1414)
+						dynamicArgOff1528 = ctx.AllocStack(16)
+						ctx.ProtectReg(d1414.Reg)
 						lbl39 := ctx.ReserveLabel()
 						lbl40 := ctx.ReserveLabel()
-						ctx.EmitCmpRegImm32(d1380.Reg, int32(len(virtualArgs784)-0))
+						ctx.EmitCmpRegImm32(d1414.Reg, int32(len(virtualArgs806)-0))
 						ctx.EmitJump(CondUnsignedAboveOrEqual, lbl40)
-						for i := 0; i < len(virtualArgs784); i++ {
+						for i := 0; i < len(virtualArgs806); i++ {
 							nextLbl := ctx.ReserveLabel()
-							ctx.EmitCmpRegImm32(d1380.Reg, int32(i-0))
+							ctx.EmitCmpRegImm32(d1414.Reg, int32(i-0))
 							ctx.EmitJump(CondNotEqual, nextLbl)
-							ai := virtualArgs784[i]
+							ai := virtualArgs806[i]
 							ai.ID = 0
-							ctx.EmitStoreScmerToStack(ai, int32(dynamicArgOff1492))
+							ctx.EmitStoreScmerToStack(ai, int32(dynamicArgOff1528))
 							ctx.EmitJmp(lbl39)
 							ctx.MarkLabel(nextLbl)
 						}
 						ctx.MarkLabel(lbl40)
-						ctx.EmitStoreScmerToStack(JITValueDesc{Loc: LocImm, Type: tagNil, Imm: NewNil()}, int32(dynamicArgOff1492))
+						ctx.EmitStoreScmerToStack(JITValueDesc{Loc: LocImm, Type: tagNil, Imm: NewNil()}, int32(dynamicArgOff1528))
 						ctx.MarkLabel(lbl39)
-						ctx.UnprotectReg(d1380.Reg)
-						d1491 = JITValueDesc{Loc: LocStackPair, Type: JITTypeUnknown, StackOff: int32(dynamicArgOff1492), Rooted: true}
+						ctx.UnprotectReg(d1414.Reg)
+						d1527 = JITValueDesc{Loc: LocStackPair, Type: JITTypeUnknown, StackOff: int32(dynamicArgOff1528), Rooted: true}
 					}
-					if d1491.Type == tagSlice {
-						d1493 = jitKnownSliceHeader(ctx, &d1491)
+					if d1527.Type == tagSlice {
+						d1529 = jitKnownSliceHeader(ctx, &d1527)
 					} else {
-						d1493 = ctx.EmitGoCallScalar(GoFuncAddr(jitAsSlice), []JITValueDesc{d1491}, 3)
+						d1529 = ctx.EmitGoCallScalar(GoFuncAddr(jitAsSlice), []JITValueDesc{d1527}, 3)
 					}
-					if d1493.Loc == LocRegTriple {
-						ctx.BindReg(d1493.Reg, &d1493)
-						ctx.BindReg(d1493.Reg2, &d1493)
-						ctx.BindReg(d1493.Reg3, &d1493)
+					if d1529.Loc == LocRegTriple {
+						ctx.BindReg(d1529.Reg, &d1529)
+						ctx.BindReg(d1529.Reg2, &d1529)
+						ctx.BindReg(d1529.Reg3, &d1529)
 					}
-					ctx.StabilizeDescForControlFlow(&d1493)
-					if d1493.SliceSizeKnown {
-						d1494 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d1493.KnownSliceLen))}
-					} else if d1493.Loc == LocImm {
-						d1494 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d1493.StackOff))}
-					} else if d1493.Loc == LocStackTriple {
-						d1494 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: d1493.StackOff + 8, NoHeapPointer: true}
+					ctx.StabilizeDescForControlFlow(&d1529)
+					if d1529.SliceSizeKnown {
+						d1530 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d1529.KnownSliceLen))}
+					} else if d1529.Loc == LocImm {
+						d1530 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d1529.StackOff))}
+					} else if d1529.Loc == LocStackTriple {
+						d1530 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: d1529.StackOff + 8, NoHeapPointer: true}
 					} else {
-						ctx.EnsureDesc(&d1493)
-						if d1493.Loc == LocRegPair || d1493.Loc == LocRegTriple {
-							d1494 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d1493.Reg2, ID: 0}
-						} else if d1493.Loc == LocReg {
-							d1494 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d1493.Reg, ID: 0}
+						ctx.EnsureDesc(&d1529)
+						if d1529.Loc == LocRegPair || d1529.Loc == LocRegTriple {
+							d1530 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d1529.Reg2, ID: 0}
+						} else if d1529.Loc == LocReg {
+							d1530 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d1529.Reg, ID: 0}
 						} else {
 							panic("len on unsupported descriptor location")
 						}
 					}
-					_ = d1494
-					ctx.StabilizeDescForControlFlow(&d1494)
+					_ = d1530
+					ctx.StabilizeDescForControlFlow(&d1530)
 					ctx.SyncDesc(&d11)
 					if d11.Loc == LocReg || d11.Loc == LocFPReg {
 						ctx.ProtectReg(d11.Reg)
@@ -88304,20 +88417,20 @@ func init_list() {
 						ctx.ProtectReg(d11.Reg)
 						ctx.ProtectReg(d11.Reg2)
 					}
-					d1495 = d11
-					if d1495.Loc == LocNone {
+					d1531 = d11
+					if d1531.Loc == LocNone {
 						panic("jit: phi source has no location")
 					}
-					ctx.SyncDesc(&d1495)
-					if d1495.Loc == LocStackTriple {
-						ctx.EmitCopyStackWords(d1495, int32(bbs[24].PhiBase)+int32(0), 3)
+					ctx.SyncDesc(&d1531)
+					if d1531.Loc == LocStackTriple {
+						ctx.EmitCopyStackWords(d1531, int32(bbs[24].PhiBase)+int32(0), 3)
 					} else {
-						if d1495.Loc != LocRegTriple {
+						if d1531.Loc != LocRegTriple {
 							panic("jit: slice phi source is not a triple")
 						}
-						ctx.EmitStoreRegMem(d1495.Reg, ctx.StackReg, int32(bbs[24].PhiBase)+int32(0))
-						ctx.EmitStoreRegMem(d1495.Reg2, ctx.StackReg, int32(bbs[24].PhiBase)+int32(0)+8)
-						ctx.EmitStoreRegMem(d1495.Reg3, ctx.StackReg, int32(bbs[24].PhiBase)+int32(0)+16)
+						ctx.EmitStoreRegMem(d1531.Reg, ctx.StackReg, int32(bbs[24].PhiBase)+int32(0))
+						ctx.EmitStoreRegMem(d1531.Reg2, ctx.StackReg, int32(bbs[24].PhiBase)+int32(0)+8)
+						ctx.EmitStoreRegMem(d1531.Reg3, ctx.StackReg, int32(bbs[24].PhiBase)+int32(0)+16)
 					}
 					ctx.EmitStoreToStack(JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(-1)}, int32(bbs[24].PhiBase)+int32(24))
 					if d11.Loc == LocReg || d11.Loc == LocFPReg {
@@ -88357,28 +88470,28 @@ func init_list() {
 					d16 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase0) + int32(280)}
 					ctx.ReclaimUntrackedRegs()
 					ctx.StabilizeDescForControlFlow(&d11)
-					d1496 = ctx.EmitNewSliceFromGoSlice(&d11)
-					ctx.SyncDesc(&d1496)
-					if d1496.Loc == LocRegPair || d1496.Loc == LocStackPair || d1496.Loc == LocInputPair {
-						ctx.EmitMovPairToResult(&d1496, &result)
-						result.Type = d1496.Type
+					d1532 = ctx.EmitNewSliceFromGoSlice(&d11)
+					ctx.SyncDesc(&d1532)
+					if d1532.Loc == LocRegPair || d1532.Loc == LocStackPair || d1532.Loc == LocInputPair {
+						ctx.EmitMovPairToResult(&d1532, &result)
+						result.Type = d1532.Type
 					} else {
-						switch d1496.Type {
+						switch d1532.Type {
 						case tagBool:
-							ctx.EmitMakeBool(result, d1496)
+							ctx.EmitMakeBool(result, d1532)
 							result.Type = tagBool
 						case tagInt:
-							ctx.EmitMakeInt(result, d1496)
+							ctx.EmitMakeInt(result, d1532)
 							result.Type = tagInt
 						case tagFloat:
-							ctx.EmitMakeFloat(result, d1496)
+							ctx.EmitMakeFloat(result, d1532)
 							result.Type = tagFloat
 						case tagNil:
 							ctx.EmitMakeNil(result)
 							result.Type = tagNil
 						default:
-							ctx.EmitMovPairToResult(&d1496, &result)
-							result.Type = d1496.Type
+							ctx.EmitMovPairToResult(&d1532, &result)
+							result.Type = d1532.Type
 						}
 					}
 					mergeReturnType(result.Type)
@@ -88417,54 +88530,54 @@ func init_list() {
 					ctx.EnsureDesc(&d14)
 					ctx.EnsureDesc(&d14)
 					if d14.Loc == LocImm {
-						d1497 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d14.Imm.Int() + 1)}
+						d1533 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d14.Imm.Int() + 1)}
 					} else {
 						scratch := ctx.AllocRegExcept(d14.Reg)
 						ctx.EmitMovRegReg(scratch, d14.Reg)
 						ctx.EmitIntBinaryImm(JITIntAdd, 64, scratch, 1)
-						d1497 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: scratch}
-						ctx.BindReg(scratch, &d1497)
+						d1533 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: scratch}
+						ctx.BindReg(scratch, &d1533)
 					}
-					if d1497.Loc == LocReg && d14.Loc == LocReg && d1497.Reg == d14.Reg {
+					if d1533.Loc == LocReg && d14.Loc == LocReg && d1533.Reg == d14.Reg {
 						ctx.TransferReg(d14.Reg)
 						d14.Loc = LocNone
 					}
-					ctx.StabilizeDescForControlFlow(&d1497)
+					ctx.StabilizeDescForControlFlow(&d1533)
 					ctx.FreeDesc(&d14)
-					ctx.EnsureDesc(&d1497)
-					ctx.EnsureDesc(&d1494)
-					ctx.EnsureDescsTogether(&d1497, &d1494)
-					if d1497.Loc == LocImm && d1494.Loc == LocImm {
-						d1498 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d1497.Imm.Int() < d1494.Imm.Int())}
-					} else if d1494.Loc == LocImm {
-						r40 := ctx.AllocRegExcept(d1497.Reg)
-						if d1494.Imm.Int() >= -2147483648 && d1494.Imm.Int() <= 2147483647 {
-							ctx.EmitCmpRegImm32(d1497.Reg, int32(d1494.Imm.Int()))
+					ctx.EnsureDesc(&d1533)
+					ctx.EnsureDesc(&d1530)
+					ctx.EnsureDescsTogether(&d1533, &d1530)
+					if d1533.Loc == LocImm && d1530.Loc == LocImm {
+						d1534 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d1533.Imm.Int() < d1530.Imm.Int())}
+					} else if d1530.Loc == LocImm {
+						r40 := ctx.AllocRegExcept(d1533.Reg)
+						if d1530.Imm.Int() >= -2147483648 && d1530.Imm.Int() <= 2147483647 {
+							ctx.EmitCmpRegImm32(d1533.Reg, int32(d1530.Imm.Int()))
 						} else {
-							ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d1494.Imm.Int()))
-							ctx.EmitCmpInt64(d1497.Reg, ctx.ScratchReg)
+							ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d1530.Imm.Int()))
+							ctx.EmitCmpInt64(d1533.Reg, ctx.ScratchReg)
 						}
-						d1498 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r40, Condition: CondSignedLess}
-						ctx.BindReg(r40, &d1498)
-					} else if d1497.Loc == LocImm {
+						d1534 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r40, Condition: CondSignedLess}
+						ctx.BindReg(r40, &d1534)
+					} else if d1533.Loc == LocImm {
 						r41 := ctx.AllocReg()
-						ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d1497.Imm.Int()))
-						ctx.EmitCmpInt64(ctx.ScratchReg, d1494.Reg)
-						d1498 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r41, Condition: CondSignedLess}
-						ctx.BindReg(r41, &d1498)
+						ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d1533.Imm.Int()))
+						ctx.EmitCmpInt64(ctx.ScratchReg, d1530.Reg)
+						d1534 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r41, Condition: CondSignedLess}
+						ctx.BindReg(r41, &d1534)
 					} else {
-						r42 := ctx.AllocRegExcept(d1497.Reg)
-						ctx.EmitCmpInt64(d1497.Reg, d1494.Reg)
-						d1498 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r42, Condition: CondSignedLess}
-						ctx.BindReg(r42, &d1498)
+						r42 := ctx.AllocRegExcept(d1533.Reg)
+						ctx.EmitCmpInt64(d1533.Reg, d1530.Reg)
+						d1534 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r42, Condition: CondSignedLess}
+						ctx.BindReg(r42, &d1534)
 					}
-					d1499 = d1498
-					ctx.SyncDesc(&d1499)
-					if d1499.Loc != LocImm && d1499.Loc != LocFlags {
+					d1535 = d1534
+					ctx.SyncDesc(&d1535)
+					if d1535.Loc != LocImm && d1535.Loc != LocFlags {
 						panic("jit: fused If condition is neither LocImm nor LocFlags")
 					}
-					if d1499.Loc == LocImm {
-						if d1499.Imm.Bool() {
+					if d1535.Loc == LocImm {
+						if d1535.Imm.Bool() {
 							return bbs[25].Render()
 						}
 						ctx.SyncDesc(&d13)
@@ -88474,170 +88587,172 @@ func init_list() {
 							ctx.ProtectReg(d13.Reg)
 							ctx.ProtectReg(d13.Reg2)
 						}
-						ctx.SyncDesc(&d1380)
-						if d1380.Loc == LocReg || d1380.Loc == LocFPReg {
-							ctx.ProtectReg(d1380.Reg)
-						} else if d1380.Loc == LocRegPair {
-							ctx.ProtectReg(d1380.Reg)
-							ctx.ProtectReg(d1380.Reg2)
+						ctx.SyncDesc(&d1414)
+						if d1414.Loc == LocReg || d1414.Loc == LocFPReg {
+							ctx.ProtectReg(d1414.Reg)
+						} else if d1414.Loc == LocRegPair {
+							ctx.ProtectReg(d1414.Reg)
+							ctx.ProtectReg(d1414.Reg2)
 						}
-						d1500 = d13
-						if d1500.Loc == LocNone {
+						d1536 = d13
+						if d1536.Loc == LocNone {
 							panic("jit: phi source has no location")
 						}
-						ctx.SyncDesc(&d1500)
-						if d1500.Loc == LocStackTriple {
-							ctx.EmitCopyStackWords(d1500, int32(bbs[21].PhiBase)+int32(0), 3)
+						ctx.SyncDesc(&d1536)
+						if d1536.Loc == LocStackTriple {
+							ctx.EmitCopyStackWords(d1536, int32(bbs[21].PhiBase)+int32(0), 3)
 						} else {
-							if d1500.Loc != LocRegTriple {
+							if d1536.Loc != LocRegTriple {
 								panic("jit: slice phi source is not a triple")
 							}
-							ctx.EmitStoreRegMem(d1500.Reg, ctx.StackReg, int32(bbs[21].PhiBase)+int32(0))
-							ctx.EmitStoreRegMem(d1500.Reg2, ctx.StackReg, int32(bbs[21].PhiBase)+int32(0)+8)
-							ctx.EmitStoreRegMem(d1500.Reg3, ctx.StackReg, int32(bbs[21].PhiBase)+int32(0)+16)
+							ctx.EmitStoreRegMem(d1536.Reg, ctx.StackReg, int32(bbs[21].PhiBase)+int32(0))
+							ctx.EmitStoreRegMem(d1536.Reg2, ctx.StackReg, int32(bbs[21].PhiBase)+int32(0)+8)
+							ctx.EmitStoreRegMem(d1536.Reg3, ctx.StackReg, int32(bbs[21].PhiBase)+int32(0)+16)
 						}
-						d1501 = d1380
-						if d1501.Loc == LocNone {
+						d1537 = d1414
+						if d1537.Loc == LocNone {
 							panic("jit: phi source has no location")
 						}
-						ctx.EnsureDesc(&d1501)
-						ctx.EmitStoreToStack(d1501, int32(bbs[21].PhiBase)+int32(24))
+						ctx.EnsureDesc(&d1537)
+						ctx.EmitStoreToStack(d1537, int32(bbs[21].PhiBase)+int32(24))
 						if d13.Loc == LocReg || d13.Loc == LocFPReg {
 							ctx.UnprotectReg(d13.Reg)
 						} else if d13.Loc == LocRegPair {
 							ctx.UnprotectReg(d13.Reg)
 							ctx.UnprotectReg(d13.Reg2)
 						}
-						if d1380.Loc == LocReg || d1380.Loc == LocFPReg {
-							ctx.UnprotectReg(d1380.Reg)
-						} else if d1380.Loc == LocRegPair {
-							ctx.UnprotectReg(d1380.Reg)
-							ctx.UnprotectReg(d1380.Reg2)
+						if d1414.Loc == LocReg || d1414.Loc == LocFPReg {
+							ctx.UnprotectReg(d1414.Reg)
+						} else if d1414.Loc == LocRegPair {
+							ctx.UnprotectReg(d1414.Reg)
+							ctx.UnprotectReg(d1414.Reg2)
 						}
 						return bbs[21].Render()
 					}
 					lbl41 := ctx.ReserveLabel()
-					ctx.EmitJump(d1499.Condition, lbl26)
+					ctx.EmitJump(d1535.Condition, lbl26)
 					ctx.EmitJmp(lbl41)
-					ctx.FreeDesc(&d1498)
-					snap1502 := d1
-					snap1503 := d2
-					snap1504 := d3
-					snap1505 := d4
-					snap1506 := d5
-					snap1507 := d6
-					snap1508 := d7
-					snap1509 := d8
-					snap1510 := d9
-					snap1511 := d10
-					snap1512 := d11
-					snap1513 := d12
-					snap1514 := d13
-					snap1515 := d14
-					snap1516 := d15
-					snap1517 := d16
-					snap1518 := d17
-					snap1519 := d18
-					snap1520 := d19
-					snap1521 := d40
-					snap1522 := d41
-					snap1523 := d43
-					snap1524 := d45
-					snap1525 := d46
-					snap1526 := d47
-					snap1527 := d48
-					snap1528 := d49
-					snap1529 := d50
-					snap1530 := d51
-					snap1531 := d52
-					snap1532 := d53
-					snap1533 := d54
-					snap1534 := d55
-					snap1535 := d57
-					snap1536 := d59
-					snap1537 := d60
-					snap1538 := d61
-					snap1539 := d62
-					snap1540 := d63
-					snap1541 := d64
-					snap1542 := d65
-					snap1543 := d66
-					snap1544 := d67
-					snap1545 := d68
-					snap1546 := d69
-					snap1547 := d70
-					snap1548 := d118
-					snap1549 := d119
-					snap1550 := d120
-					snap1551 := d121
-					snap1552 := d122
-					snap1553 := d123
-					snap1554 := d124
-					snap1555 := d125
-					snap1556 := d126
-					snap1557 := d127
-					snap1558 := d128
-					snap1559 := d187
-					snap1560 := d188
-					snap1561 := d249
-					snap1562 := d250
-					snap1563 := d251
-					snap1564 := d252
-					snap1565 := d253
-					snap1566 := d254
-					snap1567 := d387
-					snap1568 := d388
-					snap1569 := d389
-					snap1570 := d390
-					snap1571 := d391
-					snap1572 := d463
-					snap1573 := d536
-					snap1574 := d537
-					snap1575 := d612
-					snap1576 := d689
-					snap1577 := d690
-					snap1578 := d692
-					snap1579 := d693
-					snap1580 := d694
-					snap1581 := d695
-					snap1582 := d696
-					snap1583 := d697
-					snap1584 := d781
-					snap1585 := d782
-					snap1586 := d783
-					snap1587 := d785
-					snap1588 := d786
-					snap1589 := d787
-					snap1590 := d788
-					snap1591 := d789
-					snap1592 := d972
-					snap1593 := d973
-					snap1594 := d974
-					snap1595 := d975
-					snap1596 := d976
-					snap1597 := d1073
-					snap1598 := d1171
-					snap1599 := d1172
-					snap1600 := d1272
-					snap1601 := d1374
-					snap1602 := d1375
-					snap1603 := d1377
-					snap1604 := d1378
-					snap1605 := d1379
-					snap1606 := d1380
-					snap1607 := d1381
-					snap1608 := d1382
-					snap1609 := d1491
-					snap1610 := d1493
-					snap1611 := d1494
-					snap1612 := d1495
-					snap1613 := d1496
-					snap1614 := d1497
-					snap1615 := d1498
-					snap1616 := d1499
-					snap1617 := d1500
-					snap1618 := d1501
-					alloc1619 := ctx.SnapshotAllocState()
+					ctx.FreeDesc(&d1534)
+					snap1538 := d1
+					snap1539 := d2
+					snap1540 := d3
+					snap1541 := d4
+					snap1542 := d5
+					snap1543 := d6
+					snap1544 := d7
+					snap1545 := d8
+					snap1546 := d9
+					snap1547 := d10
+					snap1548 := d11
+					snap1549 := d12
+					snap1550 := d13
+					snap1551 := d14
+					snap1552 := d15
+					snap1553 := d16
+					snap1554 := d17
+					snap1555 := d18
+					snap1556 := d19
+					snap1557 := d40
+					snap1558 := d41
+					snap1559 := d42
+					snap1560 := d44
+					snap1561 := d46
+					snap1562 := d47
+					snap1563 := d48
+					snap1564 := d49
+					snap1565 := d50
+					snap1566 := d51
+					snap1567 := d52
+					snap1568 := d53
+					snap1569 := d54
+					snap1570 := d55
+					snap1571 := d56
+					snap1572 := d57
+					snap1573 := d59
+					snap1574 := d61
+					snap1575 := d62
+					snap1576 := d63
+					snap1577 := d64
+					snap1578 := d65
+					snap1579 := d66
+					snap1580 := d67
+					snap1581 := d68
+					snap1582 := d69
+					snap1583 := d70
+					snap1584 := d71
+					snap1585 := d72
+					snap1586 := d122
+					snap1587 := d123
+					snap1588 := d124
+					snap1589 := d125
+					snap1590 := d126
+					snap1591 := d127
+					snap1592 := d128
+					snap1593 := d129
+					snap1594 := d130
+					snap1595 := d131
+					snap1596 := d132
+					snap1597 := d193
+					snap1598 := d194
+					snap1599 := d257
+					snap1600 := d258
+					snap1601 := d259
+					snap1602 := d260
+					snap1603 := d261
+					snap1604 := d262
+					snap1605 := d399
+					snap1606 := d400
+					snap1607 := d401
+					snap1608 := d402
+					snap1609 := d403
+					snap1610 := d477
+					snap1611 := d552
+					snap1612 := d553
+					snap1613 := d630
+					snap1614 := d709
+					snap1615 := d710
+					snap1616 := d712
+					snap1617 := d713
+					snap1618 := d714
+					snap1619 := d715
+					snap1620 := d716
+					snap1621 := d717
+					snap1622 := d803
+					snap1623 := d804
+					snap1624 := d805
+					snap1625 := d807
+					snap1626 := d808
+					snap1627 := d809
+					snap1628 := d810
+					snap1629 := d811
+					snap1630 := d998
+					snap1631 := d999
+					snap1632 := d1000
+					snap1633 := d1001
+					snap1634 := d1002
+					snap1635 := d1101
+					snap1636 := d1201
+					snap1637 := d1202
+					snap1638 := d1304
+					snap1639 := d1408
+					snap1640 := d1409
+					snap1641 := d1411
+					snap1642 := d1412
+					snap1643 := d1413
+					snap1644 := d1414
+					snap1645 := d1415
+					snap1646 := d1416
+					snap1647 := d1527
+					snap1648 := d1529
+					snap1649 := d1530
+					snap1650 := d1531
+					snap1651 := d1532
+					snap1652 := d1533
+					snap1653 := d1534
+					snap1654 := d1535
+					snap1655 := d1536
+					snap1656 := d1537
+					alloc1657 := ctx.SnapshotAllocState()
 					ctx.MarkLabel(lbl41)
 					ctx.SyncDesc(&d13)
 					if d13.Loc == LocReg || d13.Loc == LocFPReg {
@@ -88646,407 +88761,413 @@ func init_list() {
 						ctx.ProtectReg(d13.Reg)
 						ctx.ProtectReg(d13.Reg2)
 					}
-					ctx.SyncDesc(&d1380)
-					if d1380.Loc == LocReg || d1380.Loc == LocFPReg {
-						ctx.ProtectReg(d1380.Reg)
-					} else if d1380.Loc == LocRegPair {
-						ctx.ProtectReg(d1380.Reg)
-						ctx.ProtectReg(d1380.Reg2)
+					ctx.SyncDesc(&d1414)
+					if d1414.Loc == LocReg || d1414.Loc == LocFPReg {
+						ctx.ProtectReg(d1414.Reg)
+					} else if d1414.Loc == LocRegPair {
+						ctx.ProtectReg(d1414.Reg)
+						ctx.ProtectReg(d1414.Reg2)
 					}
-					d1620 = d13
-					if d1620.Loc == LocNone {
+					d1658 = d13
+					if d1658.Loc == LocNone {
 						panic("jit: phi source has no location")
 					}
-					ctx.SyncDesc(&d1620)
-					if d1620.Loc == LocStackTriple {
-						ctx.EmitCopyStackWords(d1620, int32(bbs[21].PhiBase)+int32(0), 3)
+					ctx.SyncDesc(&d1658)
+					if d1658.Loc == LocStackTriple {
+						ctx.EmitCopyStackWords(d1658, int32(bbs[21].PhiBase)+int32(0), 3)
 					} else {
-						if d1620.Loc != LocRegTriple {
+						if d1658.Loc != LocRegTriple {
 							panic("jit: slice phi source is not a triple")
 						}
-						ctx.EmitStoreRegMem(d1620.Reg, ctx.StackReg, int32(bbs[21].PhiBase)+int32(0))
-						ctx.EmitStoreRegMem(d1620.Reg2, ctx.StackReg, int32(bbs[21].PhiBase)+int32(0)+8)
-						ctx.EmitStoreRegMem(d1620.Reg3, ctx.StackReg, int32(bbs[21].PhiBase)+int32(0)+16)
+						ctx.EmitStoreRegMem(d1658.Reg, ctx.StackReg, int32(bbs[21].PhiBase)+int32(0))
+						ctx.EmitStoreRegMem(d1658.Reg2, ctx.StackReg, int32(bbs[21].PhiBase)+int32(0)+8)
+						ctx.EmitStoreRegMem(d1658.Reg3, ctx.StackReg, int32(bbs[21].PhiBase)+int32(0)+16)
 					}
-					d1621 = d1380
-					if d1621.Loc == LocNone {
+					d1659 = d1414
+					if d1659.Loc == LocNone {
 						panic("jit: phi source has no location")
 					}
-					ctx.EnsureDesc(&d1621)
-					ctx.EmitStoreToStack(d1621, int32(bbs[21].PhiBase)+int32(24))
+					ctx.EnsureDesc(&d1659)
+					ctx.EmitStoreToStack(d1659, int32(bbs[21].PhiBase)+int32(24))
 					if d13.Loc == LocReg || d13.Loc == LocFPReg {
 						ctx.UnprotectReg(d13.Reg)
 					} else if d13.Loc == LocRegPair {
 						ctx.UnprotectReg(d13.Reg)
 						ctx.UnprotectReg(d13.Reg2)
 					}
-					if d1380.Loc == LocReg || d1380.Loc == LocFPReg {
-						ctx.UnprotectReg(d1380.Reg)
-					} else if d1380.Loc == LocRegPair {
-						ctx.UnprotectReg(d1380.Reg)
-						ctx.UnprotectReg(d1380.Reg2)
+					if d1414.Loc == LocReg || d1414.Loc == LocFPReg {
+						ctx.UnprotectReg(d1414.Reg)
+					} else if d1414.Loc == LocRegPair {
+						ctx.UnprotectReg(d1414.Reg)
+						ctx.UnprotectReg(d1414.Reg2)
 					}
 					ctx.EmitJmp(lbl22)
-					ctx.RestoreAllocState(alloc1619)
-					d1 = snap1502
-					d2 = snap1503
-					d3 = snap1504
-					d4 = snap1505
-					d5 = snap1506
-					d6 = snap1507
-					d7 = snap1508
-					d8 = snap1509
-					d9 = snap1510
-					d10 = snap1511
-					d11 = snap1512
-					d12 = snap1513
-					d13 = snap1514
-					d14 = snap1515
-					d15 = snap1516
-					d16 = snap1517
-					d17 = snap1518
-					d18 = snap1519
-					d19 = snap1520
-					d40 = snap1521
-					d41 = snap1522
-					d43 = snap1523
-					d45 = snap1524
-					d46 = snap1525
-					d47 = snap1526
-					d48 = snap1527
-					d49 = snap1528
-					d50 = snap1529
-					d51 = snap1530
-					d52 = snap1531
-					d53 = snap1532
-					d54 = snap1533
-					d55 = snap1534
-					d57 = snap1535
-					d59 = snap1536
-					d60 = snap1537
-					d61 = snap1538
-					d62 = snap1539
-					d63 = snap1540
-					d64 = snap1541
-					d65 = snap1542
-					d66 = snap1543
-					d67 = snap1544
-					d68 = snap1545
-					d69 = snap1546
-					d70 = snap1547
-					d118 = snap1548
-					d119 = snap1549
-					d120 = snap1550
-					d121 = snap1551
-					d122 = snap1552
-					d123 = snap1553
-					d124 = snap1554
-					d125 = snap1555
-					d126 = snap1556
-					d127 = snap1557
-					d128 = snap1558
-					d187 = snap1559
-					d188 = snap1560
-					d249 = snap1561
-					d250 = snap1562
-					d251 = snap1563
-					d252 = snap1564
-					d253 = snap1565
-					d254 = snap1566
-					d387 = snap1567
-					d388 = snap1568
-					d389 = snap1569
-					d390 = snap1570
-					d391 = snap1571
-					d463 = snap1572
-					d536 = snap1573
-					d537 = snap1574
-					d612 = snap1575
-					d689 = snap1576
-					d690 = snap1577
-					d692 = snap1578
-					d693 = snap1579
-					d694 = snap1580
-					d695 = snap1581
-					d696 = snap1582
-					d697 = snap1583
-					d781 = snap1584
-					d782 = snap1585
-					d783 = snap1586
-					d785 = snap1587
-					d786 = snap1588
-					d787 = snap1589
-					d788 = snap1590
-					d789 = snap1591
-					d972 = snap1592
-					d973 = snap1593
-					d974 = snap1594
-					d975 = snap1595
-					d976 = snap1596
-					d1073 = snap1597
-					d1171 = snap1598
-					d1172 = snap1599
-					d1272 = snap1600
-					d1374 = snap1601
-					d1375 = snap1602
-					d1377 = snap1603
-					d1378 = snap1604
-					d1379 = snap1605
-					d1380 = snap1606
-					d1381 = snap1607
-					d1382 = snap1608
-					d1491 = snap1609
-					d1493 = snap1610
-					d1494 = snap1611
-					d1495 = snap1612
-					d1496 = snap1613
-					d1497 = snap1614
-					d1498 = snap1615
-					d1499 = snap1616
-					d1500 = snap1617
-					d1501 = snap1618
+					ctx.RestoreAllocState(alloc1657)
+					d1 = snap1538
+					d2 = snap1539
+					d3 = snap1540
+					d4 = snap1541
+					d5 = snap1542
+					d6 = snap1543
+					d7 = snap1544
+					d8 = snap1545
+					d9 = snap1546
+					d10 = snap1547
+					d11 = snap1548
+					d12 = snap1549
+					d13 = snap1550
+					d14 = snap1551
+					d15 = snap1552
+					d16 = snap1553
+					d17 = snap1554
+					d18 = snap1555
+					d19 = snap1556
+					d40 = snap1557
+					d41 = snap1558
+					d42 = snap1559
+					d44 = snap1560
+					d46 = snap1561
+					d47 = snap1562
+					d48 = snap1563
+					d49 = snap1564
+					d50 = snap1565
+					d51 = snap1566
+					d52 = snap1567
+					d53 = snap1568
+					d54 = snap1569
+					d55 = snap1570
+					d56 = snap1571
+					d57 = snap1572
+					d59 = snap1573
+					d61 = snap1574
+					d62 = snap1575
+					d63 = snap1576
+					d64 = snap1577
+					d65 = snap1578
+					d66 = snap1579
+					d67 = snap1580
+					d68 = snap1581
+					d69 = snap1582
+					d70 = snap1583
+					d71 = snap1584
+					d72 = snap1585
+					d122 = snap1586
+					d123 = snap1587
+					d124 = snap1588
+					d125 = snap1589
+					d126 = snap1590
+					d127 = snap1591
+					d128 = snap1592
+					d129 = snap1593
+					d130 = snap1594
+					d131 = snap1595
+					d132 = snap1596
+					d193 = snap1597
+					d194 = snap1598
+					d257 = snap1599
+					d258 = snap1600
+					d259 = snap1601
+					d260 = snap1602
+					d261 = snap1603
+					d262 = snap1604
+					d399 = snap1605
+					d400 = snap1606
+					d401 = snap1607
+					d402 = snap1608
+					d403 = snap1609
+					d477 = snap1610
+					d552 = snap1611
+					d553 = snap1612
+					d630 = snap1613
+					d709 = snap1614
+					d710 = snap1615
+					d712 = snap1616
+					d713 = snap1617
+					d714 = snap1618
+					d715 = snap1619
+					d716 = snap1620
+					d717 = snap1621
+					d803 = snap1622
+					d804 = snap1623
+					d805 = snap1624
+					d807 = snap1625
+					d808 = snap1626
+					d809 = snap1627
+					d810 = snap1628
+					d811 = snap1629
+					d998 = snap1630
+					d999 = snap1631
+					d1000 = snap1632
+					d1001 = snap1633
+					d1002 = snap1634
+					d1101 = snap1635
+					d1201 = snap1636
+					d1202 = snap1637
+					d1304 = snap1638
+					d1408 = snap1639
+					d1409 = snap1640
+					d1411 = snap1641
+					d1412 = snap1642
+					d1413 = snap1643
+					d1414 = snap1644
+					d1415 = snap1645
+					d1416 = snap1646
+					d1527 = snap1647
+					d1529 = snap1648
+					d1530 = snap1649
+					d1531 = snap1650
+					d1532 = snap1651
+					d1533 = snap1652
+					d1534 = snap1653
+					d1535 = snap1654
+					d1536 = snap1655
+					d1537 = snap1656
 					if !bbs[21].Rendered {
-						snap1622 := d1
-						snap1623 := d2
-						snap1624 := d3
-						snap1625 := d4
-						snap1626 := d5
-						snap1627 := d6
-						snap1628 := d7
-						snap1629 := d8
-						snap1630 := d9
-						snap1631 := d10
-						snap1632 := d11
-						snap1633 := d12
-						snap1634 := d13
-						snap1635 := d14
-						snap1636 := d15
-						snap1637 := d16
-						snap1638 := d17
-						snap1639 := d18
-						snap1640 := d19
-						snap1641 := d40
-						snap1642 := d41
-						snap1643 := d43
-						snap1644 := d45
-						snap1645 := d46
-						snap1646 := d47
-						snap1647 := d48
-						snap1648 := d49
-						snap1649 := d50
-						snap1650 := d51
-						snap1651 := d52
-						snap1652 := d53
-						snap1653 := d54
-						snap1654 := d55
-						snap1655 := d57
-						snap1656 := d59
-						snap1657 := d60
-						snap1658 := d61
-						snap1659 := d62
-						snap1660 := d63
-						snap1661 := d64
-						snap1662 := d65
-						snap1663 := d66
-						snap1664 := d67
-						snap1665 := d68
-						snap1666 := d69
-						snap1667 := d70
-						snap1668 := d118
-						snap1669 := d119
-						snap1670 := d120
-						snap1671 := d121
-						snap1672 := d122
-						snap1673 := d123
-						snap1674 := d124
-						snap1675 := d125
-						snap1676 := d126
-						snap1677 := d127
-						snap1678 := d128
-						snap1679 := d187
-						snap1680 := d188
-						snap1681 := d249
-						snap1682 := d250
-						snap1683 := d251
-						snap1684 := d252
-						snap1685 := d253
-						snap1686 := d254
-						snap1687 := d387
-						snap1688 := d388
-						snap1689 := d389
-						snap1690 := d390
-						snap1691 := d391
-						snap1692 := d463
-						snap1693 := d536
-						snap1694 := d537
-						snap1695 := d612
-						snap1696 := d689
-						snap1697 := d690
-						snap1698 := d692
-						snap1699 := d693
-						snap1700 := d694
-						snap1701 := d695
-						snap1702 := d696
-						snap1703 := d697
-						snap1704 := d781
-						snap1705 := d782
-						snap1706 := d783
-						snap1707 := d785
-						snap1708 := d786
-						snap1709 := d787
-						snap1710 := d788
-						snap1711 := d789
-						snap1712 := d972
-						snap1713 := d973
-						snap1714 := d974
-						snap1715 := d975
-						snap1716 := d976
-						snap1717 := d1073
-						snap1718 := d1171
-						snap1719 := d1172
-						snap1720 := d1272
-						snap1721 := d1374
-						snap1722 := d1375
-						snap1723 := d1377
-						snap1724 := d1378
-						snap1725 := d1379
-						snap1726 := d1380
-						snap1727 := d1381
-						snap1728 := d1382
-						snap1729 := d1491
-						snap1730 := d1493
-						snap1731 := d1494
-						snap1732 := d1495
-						snap1733 := d1496
-						snap1734 := d1497
-						snap1735 := d1498
-						snap1736 := d1499
-						snap1737 := d1500
-						snap1738 := d1501
-						snap1739 := d1620
-						snap1740 := d1621
-						alloc1741 := ctx.SnapshotAllocState()
+						snap1660 := d1
+						snap1661 := d2
+						snap1662 := d3
+						snap1663 := d4
+						snap1664 := d5
+						snap1665 := d6
+						snap1666 := d7
+						snap1667 := d8
+						snap1668 := d9
+						snap1669 := d10
+						snap1670 := d11
+						snap1671 := d12
+						snap1672 := d13
+						snap1673 := d14
+						snap1674 := d15
+						snap1675 := d16
+						snap1676 := d17
+						snap1677 := d18
+						snap1678 := d19
+						snap1679 := d40
+						snap1680 := d41
+						snap1681 := d42
+						snap1682 := d44
+						snap1683 := d46
+						snap1684 := d47
+						snap1685 := d48
+						snap1686 := d49
+						snap1687 := d50
+						snap1688 := d51
+						snap1689 := d52
+						snap1690 := d53
+						snap1691 := d54
+						snap1692 := d55
+						snap1693 := d56
+						snap1694 := d57
+						snap1695 := d59
+						snap1696 := d61
+						snap1697 := d62
+						snap1698 := d63
+						snap1699 := d64
+						snap1700 := d65
+						snap1701 := d66
+						snap1702 := d67
+						snap1703 := d68
+						snap1704 := d69
+						snap1705 := d70
+						snap1706 := d71
+						snap1707 := d72
+						snap1708 := d122
+						snap1709 := d123
+						snap1710 := d124
+						snap1711 := d125
+						snap1712 := d126
+						snap1713 := d127
+						snap1714 := d128
+						snap1715 := d129
+						snap1716 := d130
+						snap1717 := d131
+						snap1718 := d132
+						snap1719 := d193
+						snap1720 := d194
+						snap1721 := d257
+						snap1722 := d258
+						snap1723 := d259
+						snap1724 := d260
+						snap1725 := d261
+						snap1726 := d262
+						snap1727 := d399
+						snap1728 := d400
+						snap1729 := d401
+						snap1730 := d402
+						snap1731 := d403
+						snap1732 := d477
+						snap1733 := d552
+						snap1734 := d553
+						snap1735 := d630
+						snap1736 := d709
+						snap1737 := d710
+						snap1738 := d712
+						snap1739 := d713
+						snap1740 := d714
+						snap1741 := d715
+						snap1742 := d716
+						snap1743 := d717
+						snap1744 := d803
+						snap1745 := d804
+						snap1746 := d805
+						snap1747 := d807
+						snap1748 := d808
+						snap1749 := d809
+						snap1750 := d810
+						snap1751 := d811
+						snap1752 := d998
+						snap1753 := d999
+						snap1754 := d1000
+						snap1755 := d1001
+						snap1756 := d1002
+						snap1757 := d1101
+						snap1758 := d1201
+						snap1759 := d1202
+						snap1760 := d1304
+						snap1761 := d1408
+						snap1762 := d1409
+						snap1763 := d1411
+						snap1764 := d1412
+						snap1765 := d1413
+						snap1766 := d1414
+						snap1767 := d1415
+						snap1768 := d1416
+						snap1769 := d1527
+						snap1770 := d1529
+						snap1771 := d1530
+						snap1772 := d1531
+						snap1773 := d1532
+						snap1774 := d1533
+						snap1775 := d1534
+						snap1776 := d1535
+						snap1777 := d1536
+						snap1778 := d1537
+						snap1779 := d1658
+						snap1780 := d1659
+						alloc1781 := ctx.SnapshotAllocState()
 						bbs[21].Render()
-						ctx.RestoreAllocState(alloc1741)
-						d1 = snap1622
-						d2 = snap1623
-						d3 = snap1624
-						d4 = snap1625
-						d5 = snap1626
-						d6 = snap1627
-						d7 = snap1628
-						d8 = snap1629
-						d9 = snap1630
-						d10 = snap1631
-						d11 = snap1632
-						d12 = snap1633
-						d13 = snap1634
-						d14 = snap1635
-						d15 = snap1636
-						d16 = snap1637
-						d17 = snap1638
-						d18 = snap1639
-						d19 = snap1640
-						d40 = snap1641
-						d41 = snap1642
-						d43 = snap1643
-						d45 = snap1644
-						d46 = snap1645
-						d47 = snap1646
-						d48 = snap1647
-						d49 = snap1648
-						d50 = snap1649
-						d51 = snap1650
-						d52 = snap1651
-						d53 = snap1652
-						d54 = snap1653
-						d55 = snap1654
-						d57 = snap1655
-						d59 = snap1656
-						d60 = snap1657
-						d61 = snap1658
-						d62 = snap1659
-						d63 = snap1660
-						d64 = snap1661
-						d65 = snap1662
-						d66 = snap1663
-						d67 = snap1664
-						d68 = snap1665
-						d69 = snap1666
-						d70 = snap1667
-						d118 = snap1668
-						d119 = snap1669
-						d120 = snap1670
-						d121 = snap1671
-						d122 = snap1672
-						d123 = snap1673
-						d124 = snap1674
-						d125 = snap1675
-						d126 = snap1676
-						d127 = snap1677
-						d128 = snap1678
-						d187 = snap1679
-						d188 = snap1680
-						d249 = snap1681
-						d250 = snap1682
-						d251 = snap1683
-						d252 = snap1684
-						d253 = snap1685
-						d254 = snap1686
-						d387 = snap1687
-						d388 = snap1688
-						d389 = snap1689
-						d390 = snap1690
-						d391 = snap1691
-						d463 = snap1692
-						d536 = snap1693
-						d537 = snap1694
-						d612 = snap1695
-						d689 = snap1696
-						d690 = snap1697
-						d692 = snap1698
-						d693 = snap1699
-						d694 = snap1700
-						d695 = snap1701
-						d696 = snap1702
-						d697 = snap1703
-						d781 = snap1704
-						d782 = snap1705
-						d783 = snap1706
-						d785 = snap1707
-						d786 = snap1708
-						d787 = snap1709
-						d788 = snap1710
-						d789 = snap1711
-						d972 = snap1712
-						d973 = snap1713
-						d974 = snap1714
-						d975 = snap1715
-						d976 = snap1716
-						d1073 = snap1717
-						d1171 = snap1718
-						d1172 = snap1719
-						d1272 = snap1720
-						d1374 = snap1721
-						d1375 = snap1722
-						d1377 = snap1723
-						d1378 = snap1724
-						d1379 = snap1725
-						d1380 = snap1726
-						d1381 = snap1727
-						d1382 = snap1728
-						d1491 = snap1729
-						d1493 = snap1730
-						d1494 = snap1731
-						d1495 = snap1732
-						d1496 = snap1733
-						d1497 = snap1734
-						d1498 = snap1735
-						d1499 = snap1736
-						d1500 = snap1737
-						d1501 = snap1738
-						d1620 = snap1739
-						d1621 = snap1740
+						ctx.RestoreAllocState(alloc1781)
+						d1 = snap1660
+						d2 = snap1661
+						d3 = snap1662
+						d4 = snap1663
+						d5 = snap1664
+						d6 = snap1665
+						d7 = snap1666
+						d8 = snap1667
+						d9 = snap1668
+						d10 = snap1669
+						d11 = snap1670
+						d12 = snap1671
+						d13 = snap1672
+						d14 = snap1673
+						d15 = snap1674
+						d16 = snap1675
+						d17 = snap1676
+						d18 = snap1677
+						d19 = snap1678
+						d40 = snap1679
+						d41 = snap1680
+						d42 = snap1681
+						d44 = snap1682
+						d46 = snap1683
+						d47 = snap1684
+						d48 = snap1685
+						d49 = snap1686
+						d50 = snap1687
+						d51 = snap1688
+						d52 = snap1689
+						d53 = snap1690
+						d54 = snap1691
+						d55 = snap1692
+						d56 = snap1693
+						d57 = snap1694
+						d59 = snap1695
+						d61 = snap1696
+						d62 = snap1697
+						d63 = snap1698
+						d64 = snap1699
+						d65 = snap1700
+						d66 = snap1701
+						d67 = snap1702
+						d68 = snap1703
+						d69 = snap1704
+						d70 = snap1705
+						d71 = snap1706
+						d72 = snap1707
+						d122 = snap1708
+						d123 = snap1709
+						d124 = snap1710
+						d125 = snap1711
+						d126 = snap1712
+						d127 = snap1713
+						d128 = snap1714
+						d129 = snap1715
+						d130 = snap1716
+						d131 = snap1717
+						d132 = snap1718
+						d193 = snap1719
+						d194 = snap1720
+						d257 = snap1721
+						d258 = snap1722
+						d259 = snap1723
+						d260 = snap1724
+						d261 = snap1725
+						d262 = snap1726
+						d399 = snap1727
+						d400 = snap1728
+						d401 = snap1729
+						d402 = snap1730
+						d403 = snap1731
+						d477 = snap1732
+						d552 = snap1733
+						d553 = snap1734
+						d630 = snap1735
+						d709 = snap1736
+						d710 = snap1737
+						d712 = snap1738
+						d713 = snap1739
+						d714 = snap1740
+						d715 = snap1741
+						d716 = snap1742
+						d717 = snap1743
+						d803 = snap1744
+						d804 = snap1745
+						d805 = snap1746
+						d807 = snap1747
+						d808 = snap1748
+						d809 = snap1749
+						d810 = snap1750
+						d811 = snap1751
+						d998 = snap1752
+						d999 = snap1753
+						d1000 = snap1754
+						d1001 = snap1755
+						d1002 = snap1756
+						d1101 = snap1757
+						d1201 = snap1758
+						d1202 = snap1759
+						d1304 = snap1760
+						d1408 = snap1761
+						d1409 = snap1762
+						d1411 = snap1763
+						d1412 = snap1764
+						d1413 = snap1765
+						d1414 = snap1766
+						d1415 = snap1767
+						d1416 = snap1768
+						d1527 = snap1769
+						d1529 = snap1770
+						d1530 = snap1771
+						d1531 = snap1772
+						d1532 = snap1773
+						d1533 = snap1774
+						d1534 = snap1775
+						d1535 = snap1776
+						d1536 = snap1777
+						d1537 = snap1778
+						d1658 = snap1779
+						d1659 = snap1780
 					}
 					if !bbs[25].Rendered {
 						return bbs[25].Render()
@@ -89082,34 +89203,34 @@ func init_list() {
 					d16 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase0) + int32(280)}
 					ctx.ReclaimUntrackedRegs()
 					ctx.StabilizeDescForControlFlow(&d13)
-					ctx.EnsureDesc(&d1497)
-					d1743 = ctx.EmitSliceElementAddress(&d1493, &d1497, 16)
-					ctx.EnsureDesc(&d1743)
-					r43 := ctx.AllocRegExcept(d1743.Reg)
-					ctx.EmitMovRegMem(r43, d1743.Reg, 8)
-					ctx.EmitMovRegMem(d1743.Reg, d1743.Reg, 0)
-					d1742 = JITValueDesc{Loc: LocRegPair, Type: JITTypeUnknown, Reg: d1743.Reg, Reg2: r43}
-					ctx.BindReg(d1743.Reg, &d1742)
-					ctx.BindReg(r43, &d1742)
-					ctx.StabilizeDescForControlFlow(&d1742)
+					ctx.EnsureDesc(&d1533)
+					d1783 = ctx.EmitSliceElementAddress(&d1529, &d1533, 16)
+					ctx.EnsureDesc(&d1783)
+					r43 := ctx.AllocRegExcept(d1783.Reg)
+					ctx.EmitMovRegMem(r43, d1783.Reg, 8)
+					ctx.EmitMovRegMem(d1783.Reg, d1783.Reg, 0)
+					d1782 = JITValueDesc{Loc: LocRegPair, Type: JITTypeUnknown, Reg: d1783.Reg, Reg2: r43}
+					ctx.BindReg(d1783.Reg, &d1782)
+					ctx.BindReg(r43, &d1782)
+					ctx.StabilizeDescForControlFlow(&d1782)
 					if d13.SliceSizeKnown {
-						d1744 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d13.KnownSliceLen))}
+						d1784 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d13.KnownSliceLen))}
 					} else if d13.Loc == LocImm {
-						d1744 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d13.StackOff))}
+						d1784 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d13.StackOff))}
 					} else if d13.Loc == LocStackTriple {
-						d1744 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: d13.StackOff + 8, NoHeapPointer: true}
+						d1784 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: d13.StackOff + 8, NoHeapPointer: true}
 					} else {
 						ctx.EnsureDesc(&d13)
 						if d13.Loc == LocRegPair || d13.Loc == LocRegTriple {
-							d1744 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d13.Reg2, ID: 0}
+							d1784 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d13.Reg2, ID: 0}
 						} else if d13.Loc == LocReg {
-							d1744 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d13.Reg, ID: 0}
+							d1784 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d13.Reg, ID: 0}
 						} else {
 							panic("len on unsupported descriptor location")
 						}
 					}
-					_ = d1744
-					ctx.StabilizeDescForControlFlow(&d1744)
+					_ = d1784
+					ctx.StabilizeDescForControlFlow(&d1784)
 					ctx.EmitStoreToStack(JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(-1)}, int32(bbs[26].PhiBase)+int32(0))
 					return bbs[26].Render()
 					return result
@@ -89144,572 +89265,580 @@ func init_list() {
 					ctx.EnsureDesc(&d15)
 					ctx.EnsureDesc(&d15)
 					if d15.Loc == LocImm {
-						d1745 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d15.Imm.Int() + 1)}
+						d1785 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d15.Imm.Int() + 1)}
 					} else {
 						scratch := ctx.AllocRegExcept(d15.Reg)
 						ctx.EmitMovRegReg(scratch, d15.Reg)
 						ctx.EmitIntBinaryImm(JITIntAdd, 64, scratch, 1)
-						d1745 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: scratch}
-						ctx.BindReg(scratch, &d1745)
+						d1785 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: scratch}
+						ctx.BindReg(scratch, &d1785)
 					}
-					if d1745.Loc == LocReg && d15.Loc == LocReg && d1745.Reg == d15.Reg {
+					if d1785.Loc == LocReg && d15.Loc == LocReg && d1785.Reg == d15.Reg {
 						ctx.TransferReg(d15.Reg)
 						d15.Loc = LocNone
 					}
-					ctx.StabilizeDescForControlFlow(&d1745)
+					ctx.StabilizeDescForControlFlow(&d1785)
 					ctx.FreeDesc(&d15)
-					ctx.EnsureDesc(&d1745)
-					ctx.EnsureDesc(&d1744)
-					ctx.EnsureDescsTogether(&d1745, &d1744)
-					if d1745.Loc == LocImm && d1744.Loc == LocImm {
-						d1746 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d1745.Imm.Int() < d1744.Imm.Int())}
-					} else if d1744.Loc == LocImm {
-						r44 := ctx.AllocRegExcept(d1745.Reg)
-						if d1744.Imm.Int() >= -2147483648 && d1744.Imm.Int() <= 2147483647 {
-							ctx.EmitCmpRegImm32(d1745.Reg, int32(d1744.Imm.Int()))
+					ctx.EnsureDesc(&d1785)
+					ctx.EnsureDesc(&d1784)
+					ctx.EnsureDescsTogether(&d1785, &d1784)
+					if d1785.Loc == LocImm && d1784.Loc == LocImm {
+						d1786 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(d1785.Imm.Int() < d1784.Imm.Int())}
+					} else if d1784.Loc == LocImm {
+						r44 := ctx.AllocRegExcept(d1785.Reg)
+						if d1784.Imm.Int() >= -2147483648 && d1784.Imm.Int() <= 2147483647 {
+							ctx.EmitCmpRegImm32(d1785.Reg, int32(d1784.Imm.Int()))
 						} else {
-							ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d1744.Imm.Int()))
-							ctx.EmitCmpInt64(d1745.Reg, ctx.ScratchReg)
+							ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d1784.Imm.Int()))
+							ctx.EmitCmpInt64(d1785.Reg, ctx.ScratchReg)
 						}
-						d1746 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r44, Condition: CondSignedLess}
-						ctx.BindReg(r44, &d1746)
-					} else if d1745.Loc == LocImm {
+						d1786 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r44, Condition: CondSignedLess}
+						ctx.BindReg(r44, &d1786)
+					} else if d1785.Loc == LocImm {
 						r45 := ctx.AllocReg()
-						ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d1745.Imm.Int()))
-						ctx.EmitCmpInt64(ctx.ScratchReg, d1744.Reg)
-						d1746 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r45, Condition: CondSignedLess}
-						ctx.BindReg(r45, &d1746)
+						ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d1785.Imm.Int()))
+						ctx.EmitCmpInt64(ctx.ScratchReg, d1784.Reg)
+						d1786 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r45, Condition: CondSignedLess}
+						ctx.BindReg(r45, &d1786)
 					} else {
-						r46 := ctx.AllocRegExcept(d1745.Reg)
-						ctx.EmitCmpInt64(d1745.Reg, d1744.Reg)
-						d1746 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r46, Condition: CondSignedLess}
-						ctx.BindReg(r46, &d1746)
+						r46 := ctx.AllocRegExcept(d1785.Reg)
+						ctx.EmitCmpInt64(d1785.Reg, d1784.Reg)
+						d1786 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r46, Condition: CondSignedLess}
+						ctx.BindReg(r46, &d1786)
 					}
-					d1747 = d1746
-					ctx.SyncDesc(&d1747)
-					if d1747.Loc != LocImm && d1747.Loc != LocFlags {
+					d1787 = d1786
+					ctx.SyncDesc(&d1787)
+					if d1787.Loc != LocImm && d1787.Loc != LocFlags {
 						panic("jit: fused If condition is neither LocImm nor LocFlags")
 					}
-					if d1747.Loc == LocImm {
-						if d1747.Imm.Bool() {
+					if d1787.Loc == LocImm {
+						if d1787.Imm.Bool() {
 							return bbs[27].Render()
 						}
 						ctx.EmitStoreToStack(JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewInt(0)}, int32(bbs[28].PhiBase)+int32(0))
 						return bbs[28].Render()
 					}
 					lbl42 := ctx.ReserveLabel()
-					ctx.EmitJump(d1747.Condition, lbl28)
+					ctx.EmitJump(d1787.Condition, lbl28)
 					ctx.EmitJmp(lbl42)
-					ctx.FreeDesc(&d1746)
-					snap1748 := d1
-					snap1749 := d2
-					snap1750 := d3
-					snap1751 := d4
-					snap1752 := d5
-					snap1753 := d6
-					snap1754 := d7
-					snap1755 := d8
-					snap1756 := d9
-					snap1757 := d10
-					snap1758 := d11
-					snap1759 := d12
-					snap1760 := d13
-					snap1761 := d14
-					snap1762 := d15
-					snap1763 := d16
-					snap1764 := d17
-					snap1765 := d18
-					snap1766 := d19
-					snap1767 := d40
-					snap1768 := d41
-					snap1769 := d43
-					snap1770 := d45
-					snap1771 := d46
-					snap1772 := d47
-					snap1773 := d48
-					snap1774 := d49
-					snap1775 := d50
-					snap1776 := d51
-					snap1777 := d52
-					snap1778 := d53
-					snap1779 := d54
-					snap1780 := d55
-					snap1781 := d57
-					snap1782 := d59
-					snap1783 := d60
-					snap1784 := d61
-					snap1785 := d62
-					snap1786 := d63
-					snap1787 := d64
-					snap1788 := d65
-					snap1789 := d66
-					snap1790 := d67
-					snap1791 := d68
-					snap1792 := d69
-					snap1793 := d70
-					snap1794 := d118
-					snap1795 := d119
-					snap1796 := d120
-					snap1797 := d121
-					snap1798 := d122
-					snap1799 := d123
-					snap1800 := d124
-					snap1801 := d125
-					snap1802 := d126
-					snap1803 := d127
-					snap1804 := d128
-					snap1805 := d187
-					snap1806 := d188
-					snap1807 := d249
-					snap1808 := d250
-					snap1809 := d251
-					snap1810 := d252
-					snap1811 := d253
-					snap1812 := d254
-					snap1813 := d387
-					snap1814 := d388
-					snap1815 := d389
-					snap1816 := d390
-					snap1817 := d391
-					snap1818 := d463
-					snap1819 := d536
-					snap1820 := d537
-					snap1821 := d612
-					snap1822 := d689
-					snap1823 := d690
-					snap1824 := d692
-					snap1825 := d693
-					snap1826 := d694
-					snap1827 := d695
-					snap1828 := d696
-					snap1829 := d697
-					snap1830 := d781
-					snap1831 := d782
-					snap1832 := d783
-					snap1833 := d785
-					snap1834 := d786
-					snap1835 := d787
-					snap1836 := d788
-					snap1837 := d789
-					snap1838 := d972
-					snap1839 := d973
-					snap1840 := d974
-					snap1841 := d975
-					snap1842 := d976
-					snap1843 := d1073
-					snap1844 := d1171
-					snap1845 := d1172
-					snap1846 := d1272
-					snap1847 := d1374
-					snap1848 := d1375
-					snap1849 := d1377
-					snap1850 := d1378
-					snap1851 := d1379
-					snap1852 := d1380
-					snap1853 := d1381
-					snap1854 := d1382
-					snap1855 := d1491
-					snap1856 := d1493
-					snap1857 := d1494
-					snap1858 := d1495
-					snap1859 := d1496
-					snap1860 := d1497
-					snap1861 := d1498
-					snap1862 := d1499
-					snap1863 := d1500
-					snap1864 := d1501
-					snap1865 := d1620
-					snap1866 := d1621
-					snap1867 := d1742
-					snap1868 := d1743
-					snap1869 := d1744
-					snap1870 := d1745
-					snap1871 := d1746
-					snap1872 := d1747
-					alloc1873 := ctx.SnapshotAllocState()
+					ctx.FreeDesc(&d1786)
+					snap1788 := d1
+					snap1789 := d2
+					snap1790 := d3
+					snap1791 := d4
+					snap1792 := d5
+					snap1793 := d6
+					snap1794 := d7
+					snap1795 := d8
+					snap1796 := d9
+					snap1797 := d10
+					snap1798 := d11
+					snap1799 := d12
+					snap1800 := d13
+					snap1801 := d14
+					snap1802 := d15
+					snap1803 := d16
+					snap1804 := d17
+					snap1805 := d18
+					snap1806 := d19
+					snap1807 := d40
+					snap1808 := d41
+					snap1809 := d42
+					snap1810 := d44
+					snap1811 := d46
+					snap1812 := d47
+					snap1813 := d48
+					snap1814 := d49
+					snap1815 := d50
+					snap1816 := d51
+					snap1817 := d52
+					snap1818 := d53
+					snap1819 := d54
+					snap1820 := d55
+					snap1821 := d56
+					snap1822 := d57
+					snap1823 := d59
+					snap1824 := d61
+					snap1825 := d62
+					snap1826 := d63
+					snap1827 := d64
+					snap1828 := d65
+					snap1829 := d66
+					snap1830 := d67
+					snap1831 := d68
+					snap1832 := d69
+					snap1833 := d70
+					snap1834 := d71
+					snap1835 := d72
+					snap1836 := d122
+					snap1837 := d123
+					snap1838 := d124
+					snap1839 := d125
+					snap1840 := d126
+					snap1841 := d127
+					snap1842 := d128
+					snap1843 := d129
+					snap1844 := d130
+					snap1845 := d131
+					snap1846 := d132
+					snap1847 := d193
+					snap1848 := d194
+					snap1849 := d257
+					snap1850 := d258
+					snap1851 := d259
+					snap1852 := d260
+					snap1853 := d261
+					snap1854 := d262
+					snap1855 := d399
+					snap1856 := d400
+					snap1857 := d401
+					snap1858 := d402
+					snap1859 := d403
+					snap1860 := d477
+					snap1861 := d552
+					snap1862 := d553
+					snap1863 := d630
+					snap1864 := d709
+					snap1865 := d710
+					snap1866 := d712
+					snap1867 := d713
+					snap1868 := d714
+					snap1869 := d715
+					snap1870 := d716
+					snap1871 := d717
+					snap1872 := d803
+					snap1873 := d804
+					snap1874 := d805
+					snap1875 := d807
+					snap1876 := d808
+					snap1877 := d809
+					snap1878 := d810
+					snap1879 := d811
+					snap1880 := d998
+					snap1881 := d999
+					snap1882 := d1000
+					snap1883 := d1001
+					snap1884 := d1002
+					snap1885 := d1101
+					snap1886 := d1201
+					snap1887 := d1202
+					snap1888 := d1304
+					snap1889 := d1408
+					snap1890 := d1409
+					snap1891 := d1411
+					snap1892 := d1412
+					snap1893 := d1413
+					snap1894 := d1414
+					snap1895 := d1415
+					snap1896 := d1416
+					snap1897 := d1527
+					snap1898 := d1529
+					snap1899 := d1530
+					snap1900 := d1531
+					snap1901 := d1532
+					snap1902 := d1533
+					snap1903 := d1534
+					snap1904 := d1535
+					snap1905 := d1536
+					snap1906 := d1537
+					snap1907 := d1658
+					snap1908 := d1659
+					snap1909 := d1782
+					snap1910 := d1783
+					snap1911 := d1784
+					snap1912 := d1785
+					snap1913 := d1786
+					snap1914 := d1787
+					alloc1915 := ctx.SnapshotAllocState()
 					ctx.MarkLabel(lbl42)
 					ctx.EmitStoreToStack(JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewInt(0)}, int32(bbs[28].PhiBase)+int32(0))
 					ctx.EmitJmp(lbl29)
-					ctx.RestoreAllocState(alloc1873)
-					d1 = snap1748
-					d2 = snap1749
-					d3 = snap1750
-					d4 = snap1751
-					d5 = snap1752
-					d6 = snap1753
-					d7 = snap1754
-					d8 = snap1755
-					d9 = snap1756
-					d10 = snap1757
-					d11 = snap1758
-					d12 = snap1759
-					d13 = snap1760
-					d14 = snap1761
-					d15 = snap1762
-					d16 = snap1763
-					d17 = snap1764
-					d18 = snap1765
-					d19 = snap1766
-					d40 = snap1767
-					d41 = snap1768
-					d43 = snap1769
-					d45 = snap1770
-					d46 = snap1771
-					d47 = snap1772
-					d48 = snap1773
-					d49 = snap1774
-					d50 = snap1775
-					d51 = snap1776
-					d52 = snap1777
-					d53 = snap1778
-					d54 = snap1779
-					d55 = snap1780
-					d57 = snap1781
-					d59 = snap1782
-					d60 = snap1783
-					d61 = snap1784
-					d62 = snap1785
-					d63 = snap1786
-					d64 = snap1787
-					d65 = snap1788
-					d66 = snap1789
-					d67 = snap1790
-					d68 = snap1791
-					d69 = snap1792
-					d70 = snap1793
-					d118 = snap1794
-					d119 = snap1795
-					d120 = snap1796
-					d121 = snap1797
-					d122 = snap1798
-					d123 = snap1799
-					d124 = snap1800
-					d125 = snap1801
-					d126 = snap1802
-					d127 = snap1803
-					d128 = snap1804
-					d187 = snap1805
-					d188 = snap1806
-					d249 = snap1807
-					d250 = snap1808
-					d251 = snap1809
-					d252 = snap1810
-					d253 = snap1811
-					d254 = snap1812
-					d387 = snap1813
-					d388 = snap1814
-					d389 = snap1815
-					d390 = snap1816
-					d391 = snap1817
-					d463 = snap1818
-					d536 = snap1819
-					d537 = snap1820
-					d612 = snap1821
-					d689 = snap1822
-					d690 = snap1823
-					d692 = snap1824
-					d693 = snap1825
-					d694 = snap1826
-					d695 = snap1827
-					d696 = snap1828
-					d697 = snap1829
-					d781 = snap1830
-					d782 = snap1831
-					d783 = snap1832
-					d785 = snap1833
-					d786 = snap1834
-					d787 = snap1835
-					d788 = snap1836
-					d789 = snap1837
-					d972 = snap1838
-					d973 = snap1839
-					d974 = snap1840
-					d975 = snap1841
-					d976 = snap1842
-					d1073 = snap1843
-					d1171 = snap1844
-					d1172 = snap1845
-					d1272 = snap1846
-					d1374 = snap1847
-					d1375 = snap1848
-					d1377 = snap1849
-					d1378 = snap1850
-					d1379 = snap1851
-					d1380 = snap1852
-					d1381 = snap1853
-					d1382 = snap1854
-					d1491 = snap1855
-					d1493 = snap1856
-					d1494 = snap1857
-					d1495 = snap1858
-					d1496 = snap1859
-					d1497 = snap1860
-					d1498 = snap1861
-					d1499 = snap1862
-					d1500 = snap1863
-					d1501 = snap1864
-					d1620 = snap1865
-					d1621 = snap1866
-					d1742 = snap1867
-					d1743 = snap1868
-					d1744 = snap1869
-					d1745 = snap1870
-					d1746 = snap1871
-					d1747 = snap1872
+					ctx.RestoreAllocState(alloc1915)
+					d1 = snap1788
+					d2 = snap1789
+					d3 = snap1790
+					d4 = snap1791
+					d5 = snap1792
+					d6 = snap1793
+					d7 = snap1794
+					d8 = snap1795
+					d9 = snap1796
+					d10 = snap1797
+					d11 = snap1798
+					d12 = snap1799
+					d13 = snap1800
+					d14 = snap1801
+					d15 = snap1802
+					d16 = snap1803
+					d17 = snap1804
+					d18 = snap1805
+					d19 = snap1806
+					d40 = snap1807
+					d41 = snap1808
+					d42 = snap1809
+					d44 = snap1810
+					d46 = snap1811
+					d47 = snap1812
+					d48 = snap1813
+					d49 = snap1814
+					d50 = snap1815
+					d51 = snap1816
+					d52 = snap1817
+					d53 = snap1818
+					d54 = snap1819
+					d55 = snap1820
+					d56 = snap1821
+					d57 = snap1822
+					d59 = snap1823
+					d61 = snap1824
+					d62 = snap1825
+					d63 = snap1826
+					d64 = snap1827
+					d65 = snap1828
+					d66 = snap1829
+					d67 = snap1830
+					d68 = snap1831
+					d69 = snap1832
+					d70 = snap1833
+					d71 = snap1834
+					d72 = snap1835
+					d122 = snap1836
+					d123 = snap1837
+					d124 = snap1838
+					d125 = snap1839
+					d126 = snap1840
+					d127 = snap1841
+					d128 = snap1842
+					d129 = snap1843
+					d130 = snap1844
+					d131 = snap1845
+					d132 = snap1846
+					d193 = snap1847
+					d194 = snap1848
+					d257 = snap1849
+					d258 = snap1850
+					d259 = snap1851
+					d260 = snap1852
+					d261 = snap1853
+					d262 = snap1854
+					d399 = snap1855
+					d400 = snap1856
+					d401 = snap1857
+					d402 = snap1858
+					d403 = snap1859
+					d477 = snap1860
+					d552 = snap1861
+					d553 = snap1862
+					d630 = snap1863
+					d709 = snap1864
+					d710 = snap1865
+					d712 = snap1866
+					d713 = snap1867
+					d714 = snap1868
+					d715 = snap1869
+					d716 = snap1870
+					d717 = snap1871
+					d803 = snap1872
+					d804 = snap1873
+					d805 = snap1874
+					d807 = snap1875
+					d808 = snap1876
+					d809 = snap1877
+					d810 = snap1878
+					d811 = snap1879
+					d998 = snap1880
+					d999 = snap1881
+					d1000 = snap1882
+					d1001 = snap1883
+					d1002 = snap1884
+					d1101 = snap1885
+					d1201 = snap1886
+					d1202 = snap1887
+					d1304 = snap1888
+					d1408 = snap1889
+					d1409 = snap1890
+					d1411 = snap1891
+					d1412 = snap1892
+					d1413 = snap1893
+					d1414 = snap1894
+					d1415 = snap1895
+					d1416 = snap1896
+					d1527 = snap1897
+					d1529 = snap1898
+					d1530 = snap1899
+					d1531 = snap1900
+					d1532 = snap1901
+					d1533 = snap1902
+					d1534 = snap1903
+					d1535 = snap1904
+					d1536 = snap1905
+					d1537 = snap1906
+					d1658 = snap1907
+					d1659 = snap1908
+					d1782 = snap1909
+					d1783 = snap1910
+					d1784 = snap1911
+					d1785 = snap1912
+					d1786 = snap1913
+					d1787 = snap1914
 					if !bbs[28].Rendered {
-						snap1874 := d1
-						snap1875 := d2
-						snap1876 := d3
-						snap1877 := d4
-						snap1878 := d5
-						snap1879 := d6
-						snap1880 := d7
-						snap1881 := d8
-						snap1882 := d9
-						snap1883 := d10
-						snap1884 := d11
-						snap1885 := d12
-						snap1886 := d13
-						snap1887 := d14
-						snap1888 := d15
-						snap1889 := d16
-						snap1890 := d17
-						snap1891 := d18
-						snap1892 := d19
-						snap1893 := d40
-						snap1894 := d41
-						snap1895 := d43
-						snap1896 := d45
-						snap1897 := d46
-						snap1898 := d47
-						snap1899 := d48
-						snap1900 := d49
-						snap1901 := d50
-						snap1902 := d51
-						snap1903 := d52
-						snap1904 := d53
-						snap1905 := d54
-						snap1906 := d55
-						snap1907 := d57
-						snap1908 := d59
-						snap1909 := d60
-						snap1910 := d61
-						snap1911 := d62
-						snap1912 := d63
-						snap1913 := d64
-						snap1914 := d65
-						snap1915 := d66
-						snap1916 := d67
-						snap1917 := d68
-						snap1918 := d69
-						snap1919 := d70
-						snap1920 := d118
-						snap1921 := d119
-						snap1922 := d120
-						snap1923 := d121
-						snap1924 := d122
-						snap1925 := d123
-						snap1926 := d124
-						snap1927 := d125
-						snap1928 := d126
-						snap1929 := d127
-						snap1930 := d128
-						snap1931 := d187
-						snap1932 := d188
-						snap1933 := d249
-						snap1934 := d250
-						snap1935 := d251
-						snap1936 := d252
-						snap1937 := d253
-						snap1938 := d254
-						snap1939 := d387
-						snap1940 := d388
-						snap1941 := d389
-						snap1942 := d390
-						snap1943 := d391
-						snap1944 := d463
-						snap1945 := d536
-						snap1946 := d537
-						snap1947 := d612
-						snap1948 := d689
-						snap1949 := d690
-						snap1950 := d692
-						snap1951 := d693
-						snap1952 := d694
-						snap1953 := d695
-						snap1954 := d696
-						snap1955 := d697
-						snap1956 := d781
-						snap1957 := d782
-						snap1958 := d783
-						snap1959 := d785
-						snap1960 := d786
-						snap1961 := d787
-						snap1962 := d788
-						snap1963 := d789
-						snap1964 := d972
-						snap1965 := d973
-						snap1966 := d974
-						snap1967 := d975
-						snap1968 := d976
-						snap1969 := d1073
-						snap1970 := d1171
-						snap1971 := d1172
-						snap1972 := d1272
-						snap1973 := d1374
-						snap1974 := d1375
-						snap1975 := d1377
-						snap1976 := d1378
-						snap1977 := d1379
-						snap1978 := d1380
-						snap1979 := d1381
-						snap1980 := d1382
-						snap1981 := d1491
-						snap1982 := d1493
-						snap1983 := d1494
-						snap1984 := d1495
-						snap1985 := d1496
-						snap1986 := d1497
-						snap1987 := d1498
-						snap1988 := d1499
-						snap1989 := d1500
-						snap1990 := d1501
-						snap1991 := d1620
-						snap1992 := d1621
-						snap1993 := d1742
-						snap1994 := d1743
-						snap1995 := d1744
-						snap1996 := d1745
-						snap1997 := d1746
-						snap1998 := d1747
-						alloc1999 := ctx.SnapshotAllocState()
+						snap1916 := d1
+						snap1917 := d2
+						snap1918 := d3
+						snap1919 := d4
+						snap1920 := d5
+						snap1921 := d6
+						snap1922 := d7
+						snap1923 := d8
+						snap1924 := d9
+						snap1925 := d10
+						snap1926 := d11
+						snap1927 := d12
+						snap1928 := d13
+						snap1929 := d14
+						snap1930 := d15
+						snap1931 := d16
+						snap1932 := d17
+						snap1933 := d18
+						snap1934 := d19
+						snap1935 := d40
+						snap1936 := d41
+						snap1937 := d42
+						snap1938 := d44
+						snap1939 := d46
+						snap1940 := d47
+						snap1941 := d48
+						snap1942 := d49
+						snap1943 := d50
+						snap1944 := d51
+						snap1945 := d52
+						snap1946 := d53
+						snap1947 := d54
+						snap1948 := d55
+						snap1949 := d56
+						snap1950 := d57
+						snap1951 := d59
+						snap1952 := d61
+						snap1953 := d62
+						snap1954 := d63
+						snap1955 := d64
+						snap1956 := d65
+						snap1957 := d66
+						snap1958 := d67
+						snap1959 := d68
+						snap1960 := d69
+						snap1961 := d70
+						snap1962 := d71
+						snap1963 := d72
+						snap1964 := d122
+						snap1965 := d123
+						snap1966 := d124
+						snap1967 := d125
+						snap1968 := d126
+						snap1969 := d127
+						snap1970 := d128
+						snap1971 := d129
+						snap1972 := d130
+						snap1973 := d131
+						snap1974 := d132
+						snap1975 := d193
+						snap1976 := d194
+						snap1977 := d257
+						snap1978 := d258
+						snap1979 := d259
+						snap1980 := d260
+						snap1981 := d261
+						snap1982 := d262
+						snap1983 := d399
+						snap1984 := d400
+						snap1985 := d401
+						snap1986 := d402
+						snap1987 := d403
+						snap1988 := d477
+						snap1989 := d552
+						snap1990 := d553
+						snap1991 := d630
+						snap1992 := d709
+						snap1993 := d710
+						snap1994 := d712
+						snap1995 := d713
+						snap1996 := d714
+						snap1997 := d715
+						snap1998 := d716
+						snap1999 := d717
+						snap2000 := d803
+						snap2001 := d804
+						snap2002 := d805
+						snap2003 := d807
+						snap2004 := d808
+						snap2005 := d809
+						snap2006 := d810
+						snap2007 := d811
+						snap2008 := d998
+						snap2009 := d999
+						snap2010 := d1000
+						snap2011 := d1001
+						snap2012 := d1002
+						snap2013 := d1101
+						snap2014 := d1201
+						snap2015 := d1202
+						snap2016 := d1304
+						snap2017 := d1408
+						snap2018 := d1409
+						snap2019 := d1411
+						snap2020 := d1412
+						snap2021 := d1413
+						snap2022 := d1414
+						snap2023 := d1415
+						snap2024 := d1416
+						snap2025 := d1527
+						snap2026 := d1529
+						snap2027 := d1530
+						snap2028 := d1531
+						snap2029 := d1532
+						snap2030 := d1533
+						snap2031 := d1534
+						snap2032 := d1535
+						snap2033 := d1536
+						snap2034 := d1537
+						snap2035 := d1658
+						snap2036 := d1659
+						snap2037 := d1782
+						snap2038 := d1783
+						snap2039 := d1784
+						snap2040 := d1785
+						snap2041 := d1786
+						snap2042 := d1787
+						alloc2043 := ctx.SnapshotAllocState()
 						bbs[28].Render()
-						ctx.RestoreAllocState(alloc1999)
-						d1 = snap1874
-						d2 = snap1875
-						d3 = snap1876
-						d4 = snap1877
-						d5 = snap1878
-						d6 = snap1879
-						d7 = snap1880
-						d8 = snap1881
-						d9 = snap1882
-						d10 = snap1883
-						d11 = snap1884
-						d12 = snap1885
-						d13 = snap1886
-						d14 = snap1887
-						d15 = snap1888
-						d16 = snap1889
-						d17 = snap1890
-						d18 = snap1891
-						d19 = snap1892
-						d40 = snap1893
-						d41 = snap1894
-						d43 = snap1895
-						d45 = snap1896
-						d46 = snap1897
-						d47 = snap1898
-						d48 = snap1899
-						d49 = snap1900
-						d50 = snap1901
-						d51 = snap1902
-						d52 = snap1903
-						d53 = snap1904
-						d54 = snap1905
-						d55 = snap1906
-						d57 = snap1907
-						d59 = snap1908
-						d60 = snap1909
-						d61 = snap1910
-						d62 = snap1911
-						d63 = snap1912
-						d64 = snap1913
-						d65 = snap1914
-						d66 = snap1915
-						d67 = snap1916
-						d68 = snap1917
-						d69 = snap1918
-						d70 = snap1919
-						d118 = snap1920
-						d119 = snap1921
-						d120 = snap1922
-						d121 = snap1923
-						d122 = snap1924
-						d123 = snap1925
-						d124 = snap1926
-						d125 = snap1927
-						d126 = snap1928
-						d127 = snap1929
-						d128 = snap1930
-						d187 = snap1931
-						d188 = snap1932
-						d249 = snap1933
-						d250 = snap1934
-						d251 = snap1935
-						d252 = snap1936
-						d253 = snap1937
-						d254 = snap1938
-						d387 = snap1939
-						d388 = snap1940
-						d389 = snap1941
-						d390 = snap1942
-						d391 = snap1943
-						d463 = snap1944
-						d536 = snap1945
-						d537 = snap1946
-						d612 = snap1947
-						d689 = snap1948
-						d690 = snap1949
-						d692 = snap1950
-						d693 = snap1951
-						d694 = snap1952
-						d695 = snap1953
-						d696 = snap1954
-						d697 = snap1955
-						d781 = snap1956
-						d782 = snap1957
-						d783 = snap1958
-						d785 = snap1959
-						d786 = snap1960
-						d787 = snap1961
-						d788 = snap1962
-						d789 = snap1963
-						d972 = snap1964
-						d973 = snap1965
-						d974 = snap1966
-						d975 = snap1967
-						d976 = snap1968
-						d1073 = snap1969
-						d1171 = snap1970
-						d1172 = snap1971
-						d1272 = snap1972
-						d1374 = snap1973
-						d1375 = snap1974
-						d1377 = snap1975
-						d1378 = snap1976
-						d1379 = snap1977
-						d1380 = snap1978
-						d1381 = snap1979
-						d1382 = snap1980
-						d1491 = snap1981
-						d1493 = snap1982
-						d1494 = snap1983
-						d1495 = snap1984
-						d1496 = snap1985
-						d1497 = snap1986
-						d1498 = snap1987
-						d1499 = snap1988
-						d1500 = snap1989
-						d1501 = snap1990
-						d1620 = snap1991
-						d1621 = snap1992
-						d1742 = snap1993
-						d1743 = snap1994
-						d1744 = snap1995
-						d1745 = snap1996
-						d1746 = snap1997
-						d1747 = snap1998
+						ctx.RestoreAllocState(alloc2043)
+						d1 = snap1916
+						d2 = snap1917
+						d3 = snap1918
+						d4 = snap1919
+						d5 = snap1920
+						d6 = snap1921
+						d7 = snap1922
+						d8 = snap1923
+						d9 = snap1924
+						d10 = snap1925
+						d11 = snap1926
+						d12 = snap1927
+						d13 = snap1928
+						d14 = snap1929
+						d15 = snap1930
+						d16 = snap1931
+						d17 = snap1932
+						d18 = snap1933
+						d19 = snap1934
+						d40 = snap1935
+						d41 = snap1936
+						d42 = snap1937
+						d44 = snap1938
+						d46 = snap1939
+						d47 = snap1940
+						d48 = snap1941
+						d49 = snap1942
+						d50 = snap1943
+						d51 = snap1944
+						d52 = snap1945
+						d53 = snap1946
+						d54 = snap1947
+						d55 = snap1948
+						d56 = snap1949
+						d57 = snap1950
+						d59 = snap1951
+						d61 = snap1952
+						d62 = snap1953
+						d63 = snap1954
+						d64 = snap1955
+						d65 = snap1956
+						d66 = snap1957
+						d67 = snap1958
+						d68 = snap1959
+						d69 = snap1960
+						d70 = snap1961
+						d71 = snap1962
+						d72 = snap1963
+						d122 = snap1964
+						d123 = snap1965
+						d124 = snap1966
+						d125 = snap1967
+						d126 = snap1968
+						d127 = snap1969
+						d128 = snap1970
+						d129 = snap1971
+						d130 = snap1972
+						d131 = snap1973
+						d132 = snap1974
+						d193 = snap1975
+						d194 = snap1976
+						d257 = snap1977
+						d258 = snap1978
+						d259 = snap1979
+						d260 = snap1980
+						d261 = snap1981
+						d262 = snap1982
+						d399 = snap1983
+						d400 = snap1984
+						d401 = snap1985
+						d402 = snap1986
+						d403 = snap1987
+						d477 = snap1988
+						d552 = snap1989
+						d553 = snap1990
+						d630 = snap1991
+						d709 = snap1992
+						d710 = snap1993
+						d712 = snap1994
+						d713 = snap1995
+						d714 = snap1996
+						d715 = snap1997
+						d716 = snap1998
+						d717 = snap1999
+						d803 = snap2000
+						d804 = snap2001
+						d805 = snap2002
+						d807 = snap2003
+						d808 = snap2004
+						d809 = snap2005
+						d810 = snap2006
+						d811 = snap2007
+						d998 = snap2008
+						d999 = snap2009
+						d1000 = snap2010
+						d1001 = snap2011
+						d1002 = snap2012
+						d1101 = snap2013
+						d1201 = snap2014
+						d1202 = snap2015
+						d1304 = snap2016
+						d1408 = snap2017
+						d1409 = snap2018
+						d1411 = snap2019
+						d1412 = snap2020
+						d1413 = snap2021
+						d1414 = snap2022
+						d1415 = snap2023
+						d1416 = snap2024
+						d1527 = snap2025
+						d1529 = snap2026
+						d1530 = snap2027
+						d1531 = snap2028
+						d1532 = snap2029
+						d1533 = snap2030
+						d1534 = snap2031
+						d1535 = snap2032
+						d1536 = snap2033
+						d1537 = snap2034
+						d1658 = snap2035
+						d1659 = snap2036
+						d1782 = snap2037
+						d1783 = snap2038
+						d1784 = snap2039
+						d1785 = snap2040
+						d1786 = snap2041
+						d1787 = snap2042
 					}
 					if !bbs[27].Rendered {
 						return bbs[27].Render()
@@ -89745,614 +89874,622 @@ func init_list() {
 					d16 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase0) + int32(280)}
 					ctx.ReclaimUntrackedRegs()
 					ctx.StabilizeDescForControlFlow(&d13)
-					ctx.EnsureDesc(&d1745)
-					d2001 = ctx.EmitSliceElementAddress(&d13, &d1745, 16)
-					ctx.EnsureDesc(&d2001)
-					r47 := ctx.AllocRegExcept(d2001.Reg)
-					ctx.EmitMovRegMem(r47, d2001.Reg, 8)
-					ctx.EmitMovRegMem(d2001.Reg, d2001.Reg, 0)
-					d2000 = JITValueDesc{Loc: LocRegPair, Type: JITTypeUnknown, Reg: d2001.Reg, Reg2: r47}
-					ctx.BindReg(d2001.Reg, &d2000)
-					ctx.BindReg(r47, &d2000)
-					d1742 = JITPrepareScmerGoArg(ctx, d1742)
-					d2000 = JITPrepareScmerGoArg(ctx, d2000)
-					ctx.SyncDesc(&d1742)
-					ctx.SyncDesc(&d2000)
-					d2002 = ctx.EmitGoCallScalar(jitGoABI_073753bd1c913d53, []JITValueDesc{d1742, d2000}, 1)
-					d2002.NoHeapPointer = true
-					ctx.EmitAndRegImm32(d2002.Reg, 1)
-					d2002.Type = tagBool
-					ctx.BindReg(d2002.Reg, &d2002)
-					ctx.FreeDesc(&d2000)
-					d2003 = d2002
-					ctx.EnsureDesc(&d2003)
-					if d2003.Loc != LocImm && d2003.Loc != LocReg {
+					ctx.EnsureDesc(&d1785)
+					d2045 = ctx.EmitSliceElementAddress(&d13, &d1785, 16)
+					ctx.EnsureDesc(&d2045)
+					r47 := ctx.AllocRegExcept(d2045.Reg)
+					ctx.EmitMovRegMem(r47, d2045.Reg, 8)
+					ctx.EmitMovRegMem(d2045.Reg, d2045.Reg, 0)
+					d2044 = JITValueDesc{Loc: LocRegPair, Type: JITTypeUnknown, Reg: d2045.Reg, Reg2: r47}
+					ctx.BindReg(d2045.Reg, &d2044)
+					ctx.BindReg(r47, &d2044)
+					d1782 = JITPrepareScmerGoArg(ctx, d1782)
+					d2044 = JITPrepareScmerGoArg(ctx, d2044)
+					ctx.SyncDesc(&d1782)
+					ctx.SyncDesc(&d2044)
+					d2046 = ctx.EmitGoCallScalar(jitGoABI_073753bd1c913d53, []JITValueDesc{d1782, d2044}, 1)
+					d2046.NoHeapPointer = true
+					ctx.EmitAndRegImm32(d2046.Reg, 1)
+					d2046.Type = tagBool
+					ctx.BindReg(d2046.Reg, &d2046)
+					ctx.FreeDesc(&d2044)
+					d2047 = d2046
+					ctx.EnsureDesc(&d2047)
+					if d2047.Loc != LocImm && d2047.Loc != LocReg {
 						panic("jit: If condition is neither LocImm nor LocReg")
 					}
-					if d2003.Loc == LocImm {
-						if d2003.Imm.Bool() {
+					if d2047.Loc == LocImm {
+						if d2047.Imm.Bool() {
 							return bbs[29].Render()
 						}
-						ctx.SyncDesc(&d1745)
-						if d1745.Loc == LocReg || d1745.Loc == LocFPReg {
-							ctx.ProtectReg(d1745.Reg)
-						} else if d1745.Loc == LocRegPair {
-							ctx.ProtectReg(d1745.Reg)
-							ctx.ProtectReg(d1745.Reg2)
+						ctx.SyncDesc(&d1785)
+						if d1785.Loc == LocReg || d1785.Loc == LocFPReg {
+							ctx.ProtectReg(d1785.Reg)
+						} else if d1785.Loc == LocRegPair {
+							ctx.ProtectReg(d1785.Reg)
+							ctx.ProtectReg(d1785.Reg2)
 						}
-						d2004 = d1745
-						if d2004.Loc == LocNone {
+						d2048 = d1785
+						if d2048.Loc == LocNone {
 							panic("jit: phi source has no location")
 						}
-						ctx.EnsureDesc(&d2004)
-						ctx.EmitStoreToStack(d2004, int32(bbs[26].PhiBase)+int32(0))
-						if d1745.Loc == LocReg || d1745.Loc == LocFPReg {
-							ctx.UnprotectReg(d1745.Reg)
-						} else if d1745.Loc == LocRegPair {
-							ctx.UnprotectReg(d1745.Reg)
-							ctx.UnprotectReg(d1745.Reg2)
+						ctx.EnsureDesc(&d2048)
+						ctx.EmitStoreToStack(d2048, int32(bbs[26].PhiBase)+int32(0))
+						if d1785.Loc == LocReg || d1785.Loc == LocFPReg {
+							ctx.UnprotectReg(d1785.Reg)
+						} else if d1785.Loc == LocRegPair {
+							ctx.UnprotectReg(d1785.Reg)
+							ctx.UnprotectReg(d1785.Reg2)
 						}
 						return bbs[26].Render()
 					}
 					lbl43 := ctx.ReserveLabel()
-					ctx.EmitCmpRegImm32(d2003.Reg, 0)
+					ctx.EmitCmpRegImm32(d2047.Reg, 0)
 					ctx.EmitJump(CondNotEqual, lbl30)
 					ctx.EmitJmp(lbl43)
-					snap2005 := d1
-					snap2006 := d2
-					snap2007 := d3
-					snap2008 := d4
-					snap2009 := d5
-					snap2010 := d6
-					snap2011 := d7
-					snap2012 := d8
-					snap2013 := d9
-					snap2014 := d10
-					snap2015 := d11
-					snap2016 := d12
-					snap2017 := d13
-					snap2018 := d14
-					snap2019 := d15
-					snap2020 := d16
-					snap2021 := d17
-					snap2022 := d18
-					snap2023 := d19
-					snap2024 := d40
-					snap2025 := d41
-					snap2026 := d43
-					snap2027 := d45
-					snap2028 := d46
-					snap2029 := d47
-					snap2030 := d48
-					snap2031 := d49
-					snap2032 := d50
-					snap2033 := d51
-					snap2034 := d52
-					snap2035 := d53
-					snap2036 := d54
-					snap2037 := d55
-					snap2038 := d57
-					snap2039 := d59
-					snap2040 := d60
-					snap2041 := d61
-					snap2042 := d62
-					snap2043 := d63
-					snap2044 := d64
-					snap2045 := d65
-					snap2046 := d66
-					snap2047 := d67
-					snap2048 := d68
-					snap2049 := d69
-					snap2050 := d70
-					snap2051 := d118
-					snap2052 := d119
-					snap2053 := d120
-					snap2054 := d121
-					snap2055 := d122
-					snap2056 := d123
-					snap2057 := d124
-					snap2058 := d125
-					snap2059 := d126
-					snap2060 := d127
-					snap2061 := d128
-					snap2062 := d187
-					snap2063 := d188
-					snap2064 := d249
-					snap2065 := d250
-					snap2066 := d251
-					snap2067 := d252
-					snap2068 := d253
-					snap2069 := d254
-					snap2070 := d387
-					snap2071 := d388
-					snap2072 := d389
-					snap2073 := d390
-					snap2074 := d391
-					snap2075 := d463
-					snap2076 := d536
-					snap2077 := d537
-					snap2078 := d612
-					snap2079 := d689
-					snap2080 := d690
-					snap2081 := d692
-					snap2082 := d693
-					snap2083 := d694
-					snap2084 := d695
-					snap2085 := d696
-					snap2086 := d697
-					snap2087 := d781
-					snap2088 := d782
-					snap2089 := d783
-					snap2090 := d785
-					snap2091 := d786
-					snap2092 := d787
-					snap2093 := d788
-					snap2094 := d789
-					snap2095 := d972
-					snap2096 := d973
-					snap2097 := d974
-					snap2098 := d975
-					snap2099 := d976
-					snap2100 := d1073
-					snap2101 := d1171
-					snap2102 := d1172
-					snap2103 := d1272
-					snap2104 := d1374
-					snap2105 := d1375
-					snap2106 := d1377
-					snap2107 := d1378
-					snap2108 := d1379
-					snap2109 := d1380
-					snap2110 := d1381
-					snap2111 := d1382
-					snap2112 := d1491
-					snap2113 := d1493
-					snap2114 := d1494
-					snap2115 := d1495
-					snap2116 := d1496
-					snap2117 := d1497
-					snap2118 := d1498
-					snap2119 := d1499
-					snap2120 := d1500
-					snap2121 := d1501
-					snap2122 := d1620
-					snap2123 := d1621
-					snap2124 := d1742
-					snap2125 := d1743
-					snap2126 := d1744
-					snap2127 := d1745
-					snap2128 := d1746
-					snap2129 := d1747
-					snap2130 := d2000
-					snap2131 := d2001
-					snap2132 := d2002
-					snap2133 := d2003
-					snap2134 := d2004
-					alloc2135 := ctx.SnapshotAllocState()
+					snap2049 := d1
+					snap2050 := d2
+					snap2051 := d3
+					snap2052 := d4
+					snap2053 := d5
+					snap2054 := d6
+					snap2055 := d7
+					snap2056 := d8
+					snap2057 := d9
+					snap2058 := d10
+					snap2059 := d11
+					snap2060 := d12
+					snap2061 := d13
+					snap2062 := d14
+					snap2063 := d15
+					snap2064 := d16
+					snap2065 := d17
+					snap2066 := d18
+					snap2067 := d19
+					snap2068 := d40
+					snap2069 := d41
+					snap2070 := d42
+					snap2071 := d44
+					snap2072 := d46
+					snap2073 := d47
+					snap2074 := d48
+					snap2075 := d49
+					snap2076 := d50
+					snap2077 := d51
+					snap2078 := d52
+					snap2079 := d53
+					snap2080 := d54
+					snap2081 := d55
+					snap2082 := d56
+					snap2083 := d57
+					snap2084 := d59
+					snap2085 := d61
+					snap2086 := d62
+					snap2087 := d63
+					snap2088 := d64
+					snap2089 := d65
+					snap2090 := d66
+					snap2091 := d67
+					snap2092 := d68
+					snap2093 := d69
+					snap2094 := d70
+					snap2095 := d71
+					snap2096 := d72
+					snap2097 := d122
+					snap2098 := d123
+					snap2099 := d124
+					snap2100 := d125
+					snap2101 := d126
+					snap2102 := d127
+					snap2103 := d128
+					snap2104 := d129
+					snap2105 := d130
+					snap2106 := d131
+					snap2107 := d132
+					snap2108 := d193
+					snap2109 := d194
+					snap2110 := d257
+					snap2111 := d258
+					snap2112 := d259
+					snap2113 := d260
+					snap2114 := d261
+					snap2115 := d262
+					snap2116 := d399
+					snap2117 := d400
+					snap2118 := d401
+					snap2119 := d402
+					snap2120 := d403
+					snap2121 := d477
+					snap2122 := d552
+					snap2123 := d553
+					snap2124 := d630
+					snap2125 := d709
+					snap2126 := d710
+					snap2127 := d712
+					snap2128 := d713
+					snap2129 := d714
+					snap2130 := d715
+					snap2131 := d716
+					snap2132 := d717
+					snap2133 := d803
+					snap2134 := d804
+					snap2135 := d805
+					snap2136 := d807
+					snap2137 := d808
+					snap2138 := d809
+					snap2139 := d810
+					snap2140 := d811
+					snap2141 := d998
+					snap2142 := d999
+					snap2143 := d1000
+					snap2144 := d1001
+					snap2145 := d1002
+					snap2146 := d1101
+					snap2147 := d1201
+					snap2148 := d1202
+					snap2149 := d1304
+					snap2150 := d1408
+					snap2151 := d1409
+					snap2152 := d1411
+					snap2153 := d1412
+					snap2154 := d1413
+					snap2155 := d1414
+					snap2156 := d1415
+					snap2157 := d1416
+					snap2158 := d1527
+					snap2159 := d1529
+					snap2160 := d1530
+					snap2161 := d1531
+					snap2162 := d1532
+					snap2163 := d1533
+					snap2164 := d1534
+					snap2165 := d1535
+					snap2166 := d1536
+					snap2167 := d1537
+					snap2168 := d1658
+					snap2169 := d1659
+					snap2170 := d1782
+					snap2171 := d1783
+					snap2172 := d1784
+					snap2173 := d1785
+					snap2174 := d1786
+					snap2175 := d1787
+					snap2176 := d2044
+					snap2177 := d2045
+					snap2178 := d2046
+					snap2179 := d2047
+					snap2180 := d2048
+					alloc2181 := ctx.SnapshotAllocState()
 					ctx.MarkLabel(lbl43)
-					ctx.SyncDesc(&d1745)
-					if d1745.Loc == LocReg || d1745.Loc == LocFPReg {
-						ctx.ProtectReg(d1745.Reg)
-					} else if d1745.Loc == LocRegPair {
-						ctx.ProtectReg(d1745.Reg)
-						ctx.ProtectReg(d1745.Reg2)
+					ctx.SyncDesc(&d1785)
+					if d1785.Loc == LocReg || d1785.Loc == LocFPReg {
+						ctx.ProtectReg(d1785.Reg)
+					} else if d1785.Loc == LocRegPair {
+						ctx.ProtectReg(d1785.Reg)
+						ctx.ProtectReg(d1785.Reg2)
 					}
-					d2136 = d1745
-					if d2136.Loc == LocNone {
+					d2182 = d1785
+					if d2182.Loc == LocNone {
 						panic("jit: phi source has no location")
 					}
-					ctx.EnsureDesc(&d2136)
-					ctx.EmitStoreToStack(d2136, int32(bbs[26].PhiBase)+int32(0))
-					if d1745.Loc == LocReg || d1745.Loc == LocFPReg {
-						ctx.UnprotectReg(d1745.Reg)
-					} else if d1745.Loc == LocRegPair {
-						ctx.UnprotectReg(d1745.Reg)
-						ctx.UnprotectReg(d1745.Reg2)
+					ctx.EnsureDesc(&d2182)
+					ctx.EmitStoreToStack(d2182, int32(bbs[26].PhiBase)+int32(0))
+					if d1785.Loc == LocReg || d1785.Loc == LocFPReg {
+						ctx.UnprotectReg(d1785.Reg)
+					} else if d1785.Loc == LocRegPair {
+						ctx.UnprotectReg(d1785.Reg)
+						ctx.UnprotectReg(d1785.Reg2)
 					}
 					ctx.EmitJmp(lbl27)
-					ctx.RestoreAllocState(alloc2135)
-					d1 = snap2005
-					d2 = snap2006
-					d3 = snap2007
-					d4 = snap2008
-					d5 = snap2009
-					d6 = snap2010
-					d7 = snap2011
-					d8 = snap2012
-					d9 = snap2013
-					d10 = snap2014
-					d11 = snap2015
-					d12 = snap2016
-					d13 = snap2017
-					d14 = snap2018
-					d15 = snap2019
-					d16 = snap2020
-					d17 = snap2021
-					d18 = snap2022
-					d19 = snap2023
-					d40 = snap2024
-					d41 = snap2025
-					d43 = snap2026
-					d45 = snap2027
-					d46 = snap2028
-					d47 = snap2029
-					d48 = snap2030
-					d49 = snap2031
-					d50 = snap2032
-					d51 = snap2033
-					d52 = snap2034
-					d53 = snap2035
-					d54 = snap2036
-					d55 = snap2037
-					d57 = snap2038
-					d59 = snap2039
-					d60 = snap2040
-					d61 = snap2041
-					d62 = snap2042
-					d63 = snap2043
-					d64 = snap2044
-					d65 = snap2045
-					d66 = snap2046
-					d67 = snap2047
-					d68 = snap2048
-					d69 = snap2049
-					d70 = snap2050
-					d118 = snap2051
-					d119 = snap2052
-					d120 = snap2053
-					d121 = snap2054
-					d122 = snap2055
-					d123 = snap2056
-					d124 = snap2057
-					d125 = snap2058
-					d126 = snap2059
-					d127 = snap2060
-					d128 = snap2061
-					d187 = snap2062
-					d188 = snap2063
-					d249 = snap2064
-					d250 = snap2065
-					d251 = snap2066
-					d252 = snap2067
-					d253 = snap2068
-					d254 = snap2069
-					d387 = snap2070
-					d388 = snap2071
-					d389 = snap2072
-					d390 = snap2073
-					d391 = snap2074
-					d463 = snap2075
-					d536 = snap2076
-					d537 = snap2077
-					d612 = snap2078
-					d689 = snap2079
-					d690 = snap2080
-					d692 = snap2081
-					d693 = snap2082
-					d694 = snap2083
-					d695 = snap2084
-					d696 = snap2085
-					d697 = snap2086
-					d781 = snap2087
-					d782 = snap2088
-					d783 = snap2089
-					d785 = snap2090
-					d786 = snap2091
-					d787 = snap2092
-					d788 = snap2093
-					d789 = snap2094
-					d972 = snap2095
-					d973 = snap2096
-					d974 = snap2097
-					d975 = snap2098
-					d976 = snap2099
-					d1073 = snap2100
-					d1171 = snap2101
-					d1172 = snap2102
-					d1272 = snap2103
-					d1374 = snap2104
-					d1375 = snap2105
-					d1377 = snap2106
-					d1378 = snap2107
-					d1379 = snap2108
-					d1380 = snap2109
-					d1381 = snap2110
-					d1382 = snap2111
-					d1491 = snap2112
-					d1493 = snap2113
-					d1494 = snap2114
-					d1495 = snap2115
-					d1496 = snap2116
-					d1497 = snap2117
-					d1498 = snap2118
-					d1499 = snap2119
-					d1500 = snap2120
-					d1501 = snap2121
-					d1620 = snap2122
-					d1621 = snap2123
-					d1742 = snap2124
-					d1743 = snap2125
-					d1744 = snap2126
-					d1745 = snap2127
-					d1746 = snap2128
-					d1747 = snap2129
-					d2000 = snap2130
-					d2001 = snap2131
-					d2002 = snap2132
-					d2003 = snap2133
-					d2004 = snap2134
+					ctx.RestoreAllocState(alloc2181)
+					d1 = snap2049
+					d2 = snap2050
+					d3 = snap2051
+					d4 = snap2052
+					d5 = snap2053
+					d6 = snap2054
+					d7 = snap2055
+					d8 = snap2056
+					d9 = snap2057
+					d10 = snap2058
+					d11 = snap2059
+					d12 = snap2060
+					d13 = snap2061
+					d14 = snap2062
+					d15 = snap2063
+					d16 = snap2064
+					d17 = snap2065
+					d18 = snap2066
+					d19 = snap2067
+					d40 = snap2068
+					d41 = snap2069
+					d42 = snap2070
+					d44 = snap2071
+					d46 = snap2072
+					d47 = snap2073
+					d48 = snap2074
+					d49 = snap2075
+					d50 = snap2076
+					d51 = snap2077
+					d52 = snap2078
+					d53 = snap2079
+					d54 = snap2080
+					d55 = snap2081
+					d56 = snap2082
+					d57 = snap2083
+					d59 = snap2084
+					d61 = snap2085
+					d62 = snap2086
+					d63 = snap2087
+					d64 = snap2088
+					d65 = snap2089
+					d66 = snap2090
+					d67 = snap2091
+					d68 = snap2092
+					d69 = snap2093
+					d70 = snap2094
+					d71 = snap2095
+					d72 = snap2096
+					d122 = snap2097
+					d123 = snap2098
+					d124 = snap2099
+					d125 = snap2100
+					d126 = snap2101
+					d127 = snap2102
+					d128 = snap2103
+					d129 = snap2104
+					d130 = snap2105
+					d131 = snap2106
+					d132 = snap2107
+					d193 = snap2108
+					d194 = snap2109
+					d257 = snap2110
+					d258 = snap2111
+					d259 = snap2112
+					d260 = snap2113
+					d261 = snap2114
+					d262 = snap2115
+					d399 = snap2116
+					d400 = snap2117
+					d401 = snap2118
+					d402 = snap2119
+					d403 = snap2120
+					d477 = snap2121
+					d552 = snap2122
+					d553 = snap2123
+					d630 = snap2124
+					d709 = snap2125
+					d710 = snap2126
+					d712 = snap2127
+					d713 = snap2128
+					d714 = snap2129
+					d715 = snap2130
+					d716 = snap2131
+					d717 = snap2132
+					d803 = snap2133
+					d804 = snap2134
+					d805 = snap2135
+					d807 = snap2136
+					d808 = snap2137
+					d809 = snap2138
+					d810 = snap2139
+					d811 = snap2140
+					d998 = snap2141
+					d999 = snap2142
+					d1000 = snap2143
+					d1001 = snap2144
+					d1002 = snap2145
+					d1101 = snap2146
+					d1201 = snap2147
+					d1202 = snap2148
+					d1304 = snap2149
+					d1408 = snap2150
+					d1409 = snap2151
+					d1411 = snap2152
+					d1412 = snap2153
+					d1413 = snap2154
+					d1414 = snap2155
+					d1415 = snap2156
+					d1416 = snap2157
+					d1527 = snap2158
+					d1529 = snap2159
+					d1530 = snap2160
+					d1531 = snap2161
+					d1532 = snap2162
+					d1533 = snap2163
+					d1534 = snap2164
+					d1535 = snap2165
+					d1536 = snap2166
+					d1537 = snap2167
+					d1658 = snap2168
+					d1659 = snap2169
+					d1782 = snap2170
+					d1783 = snap2171
+					d1784 = snap2172
+					d1785 = snap2173
+					d1786 = snap2174
+					d1787 = snap2175
+					d2044 = snap2176
+					d2045 = snap2177
+					d2046 = snap2178
+					d2047 = snap2179
+					d2048 = snap2180
 					if !bbs[26].Rendered {
-						snap2137 := d1
-						snap2138 := d2
-						snap2139 := d3
-						snap2140 := d4
-						snap2141 := d5
-						snap2142 := d6
-						snap2143 := d7
-						snap2144 := d8
-						snap2145 := d9
-						snap2146 := d10
-						snap2147 := d11
-						snap2148 := d12
-						snap2149 := d13
-						snap2150 := d14
-						snap2151 := d15
-						snap2152 := d16
-						snap2153 := d17
-						snap2154 := d18
-						snap2155 := d19
-						snap2156 := d40
-						snap2157 := d41
-						snap2158 := d43
-						snap2159 := d45
-						snap2160 := d46
-						snap2161 := d47
-						snap2162 := d48
-						snap2163 := d49
-						snap2164 := d50
-						snap2165 := d51
-						snap2166 := d52
-						snap2167 := d53
-						snap2168 := d54
-						snap2169 := d55
-						snap2170 := d57
-						snap2171 := d59
-						snap2172 := d60
-						snap2173 := d61
-						snap2174 := d62
-						snap2175 := d63
-						snap2176 := d64
-						snap2177 := d65
-						snap2178 := d66
-						snap2179 := d67
-						snap2180 := d68
-						snap2181 := d69
-						snap2182 := d70
-						snap2183 := d118
-						snap2184 := d119
-						snap2185 := d120
-						snap2186 := d121
-						snap2187 := d122
-						snap2188 := d123
-						snap2189 := d124
-						snap2190 := d125
-						snap2191 := d126
-						snap2192 := d127
-						snap2193 := d128
-						snap2194 := d187
-						snap2195 := d188
-						snap2196 := d249
-						snap2197 := d250
-						snap2198 := d251
-						snap2199 := d252
-						snap2200 := d253
-						snap2201 := d254
-						snap2202 := d387
-						snap2203 := d388
-						snap2204 := d389
-						snap2205 := d390
-						snap2206 := d391
-						snap2207 := d463
-						snap2208 := d536
-						snap2209 := d537
-						snap2210 := d612
-						snap2211 := d689
-						snap2212 := d690
-						snap2213 := d692
-						snap2214 := d693
-						snap2215 := d694
-						snap2216 := d695
-						snap2217 := d696
-						snap2218 := d697
-						snap2219 := d781
-						snap2220 := d782
-						snap2221 := d783
-						snap2222 := d785
-						snap2223 := d786
-						snap2224 := d787
-						snap2225 := d788
-						snap2226 := d789
-						snap2227 := d972
-						snap2228 := d973
-						snap2229 := d974
-						snap2230 := d975
-						snap2231 := d976
-						snap2232 := d1073
-						snap2233 := d1171
-						snap2234 := d1172
-						snap2235 := d1272
-						snap2236 := d1374
-						snap2237 := d1375
-						snap2238 := d1377
-						snap2239 := d1378
-						snap2240 := d1379
-						snap2241 := d1380
-						snap2242 := d1381
-						snap2243 := d1382
-						snap2244 := d1491
-						snap2245 := d1493
-						snap2246 := d1494
-						snap2247 := d1495
-						snap2248 := d1496
-						snap2249 := d1497
-						snap2250 := d1498
-						snap2251 := d1499
-						snap2252 := d1500
-						snap2253 := d1501
-						snap2254 := d1620
-						snap2255 := d1621
-						snap2256 := d1742
-						snap2257 := d1743
-						snap2258 := d1744
-						snap2259 := d1745
-						snap2260 := d1746
-						snap2261 := d1747
-						snap2262 := d2000
-						snap2263 := d2001
-						snap2264 := d2002
-						snap2265 := d2003
-						snap2266 := d2004
-						snap2267 := d2136
-						alloc2268 := ctx.SnapshotAllocState()
+						snap2183 := d1
+						snap2184 := d2
+						snap2185 := d3
+						snap2186 := d4
+						snap2187 := d5
+						snap2188 := d6
+						snap2189 := d7
+						snap2190 := d8
+						snap2191 := d9
+						snap2192 := d10
+						snap2193 := d11
+						snap2194 := d12
+						snap2195 := d13
+						snap2196 := d14
+						snap2197 := d15
+						snap2198 := d16
+						snap2199 := d17
+						snap2200 := d18
+						snap2201 := d19
+						snap2202 := d40
+						snap2203 := d41
+						snap2204 := d42
+						snap2205 := d44
+						snap2206 := d46
+						snap2207 := d47
+						snap2208 := d48
+						snap2209 := d49
+						snap2210 := d50
+						snap2211 := d51
+						snap2212 := d52
+						snap2213 := d53
+						snap2214 := d54
+						snap2215 := d55
+						snap2216 := d56
+						snap2217 := d57
+						snap2218 := d59
+						snap2219 := d61
+						snap2220 := d62
+						snap2221 := d63
+						snap2222 := d64
+						snap2223 := d65
+						snap2224 := d66
+						snap2225 := d67
+						snap2226 := d68
+						snap2227 := d69
+						snap2228 := d70
+						snap2229 := d71
+						snap2230 := d72
+						snap2231 := d122
+						snap2232 := d123
+						snap2233 := d124
+						snap2234 := d125
+						snap2235 := d126
+						snap2236 := d127
+						snap2237 := d128
+						snap2238 := d129
+						snap2239 := d130
+						snap2240 := d131
+						snap2241 := d132
+						snap2242 := d193
+						snap2243 := d194
+						snap2244 := d257
+						snap2245 := d258
+						snap2246 := d259
+						snap2247 := d260
+						snap2248 := d261
+						snap2249 := d262
+						snap2250 := d399
+						snap2251 := d400
+						snap2252 := d401
+						snap2253 := d402
+						snap2254 := d403
+						snap2255 := d477
+						snap2256 := d552
+						snap2257 := d553
+						snap2258 := d630
+						snap2259 := d709
+						snap2260 := d710
+						snap2261 := d712
+						snap2262 := d713
+						snap2263 := d714
+						snap2264 := d715
+						snap2265 := d716
+						snap2266 := d717
+						snap2267 := d803
+						snap2268 := d804
+						snap2269 := d805
+						snap2270 := d807
+						snap2271 := d808
+						snap2272 := d809
+						snap2273 := d810
+						snap2274 := d811
+						snap2275 := d998
+						snap2276 := d999
+						snap2277 := d1000
+						snap2278 := d1001
+						snap2279 := d1002
+						snap2280 := d1101
+						snap2281 := d1201
+						snap2282 := d1202
+						snap2283 := d1304
+						snap2284 := d1408
+						snap2285 := d1409
+						snap2286 := d1411
+						snap2287 := d1412
+						snap2288 := d1413
+						snap2289 := d1414
+						snap2290 := d1415
+						snap2291 := d1416
+						snap2292 := d1527
+						snap2293 := d1529
+						snap2294 := d1530
+						snap2295 := d1531
+						snap2296 := d1532
+						snap2297 := d1533
+						snap2298 := d1534
+						snap2299 := d1535
+						snap2300 := d1536
+						snap2301 := d1537
+						snap2302 := d1658
+						snap2303 := d1659
+						snap2304 := d1782
+						snap2305 := d1783
+						snap2306 := d1784
+						snap2307 := d1785
+						snap2308 := d1786
+						snap2309 := d1787
+						snap2310 := d2044
+						snap2311 := d2045
+						snap2312 := d2046
+						snap2313 := d2047
+						snap2314 := d2048
+						snap2315 := d2182
+						alloc2316 := ctx.SnapshotAllocState()
 						bbs[26].Render()
-						ctx.RestoreAllocState(alloc2268)
-						d1 = snap2137
-						d2 = snap2138
-						d3 = snap2139
-						d4 = snap2140
-						d5 = snap2141
-						d6 = snap2142
-						d7 = snap2143
-						d8 = snap2144
-						d9 = snap2145
-						d10 = snap2146
-						d11 = snap2147
-						d12 = snap2148
-						d13 = snap2149
-						d14 = snap2150
-						d15 = snap2151
-						d16 = snap2152
-						d17 = snap2153
-						d18 = snap2154
-						d19 = snap2155
-						d40 = snap2156
-						d41 = snap2157
-						d43 = snap2158
-						d45 = snap2159
-						d46 = snap2160
-						d47 = snap2161
-						d48 = snap2162
-						d49 = snap2163
-						d50 = snap2164
-						d51 = snap2165
-						d52 = snap2166
-						d53 = snap2167
-						d54 = snap2168
-						d55 = snap2169
-						d57 = snap2170
-						d59 = snap2171
-						d60 = snap2172
-						d61 = snap2173
-						d62 = snap2174
-						d63 = snap2175
-						d64 = snap2176
-						d65 = snap2177
-						d66 = snap2178
-						d67 = snap2179
-						d68 = snap2180
-						d69 = snap2181
-						d70 = snap2182
-						d118 = snap2183
-						d119 = snap2184
-						d120 = snap2185
-						d121 = snap2186
-						d122 = snap2187
-						d123 = snap2188
-						d124 = snap2189
-						d125 = snap2190
-						d126 = snap2191
-						d127 = snap2192
-						d128 = snap2193
-						d187 = snap2194
-						d188 = snap2195
-						d249 = snap2196
-						d250 = snap2197
-						d251 = snap2198
-						d252 = snap2199
-						d253 = snap2200
-						d254 = snap2201
-						d387 = snap2202
-						d388 = snap2203
-						d389 = snap2204
-						d390 = snap2205
-						d391 = snap2206
-						d463 = snap2207
-						d536 = snap2208
-						d537 = snap2209
-						d612 = snap2210
-						d689 = snap2211
-						d690 = snap2212
-						d692 = snap2213
-						d693 = snap2214
-						d694 = snap2215
-						d695 = snap2216
-						d696 = snap2217
-						d697 = snap2218
-						d781 = snap2219
-						d782 = snap2220
-						d783 = snap2221
-						d785 = snap2222
-						d786 = snap2223
-						d787 = snap2224
-						d788 = snap2225
-						d789 = snap2226
-						d972 = snap2227
-						d973 = snap2228
-						d974 = snap2229
-						d975 = snap2230
-						d976 = snap2231
-						d1073 = snap2232
-						d1171 = snap2233
-						d1172 = snap2234
-						d1272 = snap2235
-						d1374 = snap2236
-						d1375 = snap2237
-						d1377 = snap2238
-						d1378 = snap2239
-						d1379 = snap2240
-						d1380 = snap2241
-						d1381 = snap2242
-						d1382 = snap2243
-						d1491 = snap2244
-						d1493 = snap2245
-						d1494 = snap2246
-						d1495 = snap2247
-						d1496 = snap2248
-						d1497 = snap2249
-						d1498 = snap2250
-						d1499 = snap2251
-						d1500 = snap2252
-						d1501 = snap2253
-						d1620 = snap2254
-						d1621 = snap2255
-						d1742 = snap2256
-						d1743 = snap2257
-						d1744 = snap2258
-						d1745 = snap2259
-						d1746 = snap2260
-						d1747 = snap2261
-						d2000 = snap2262
-						d2001 = snap2263
-						d2002 = snap2264
-						d2003 = snap2265
-						d2004 = snap2266
-						d2136 = snap2267
+						ctx.RestoreAllocState(alloc2316)
+						d1 = snap2183
+						d2 = snap2184
+						d3 = snap2185
+						d4 = snap2186
+						d5 = snap2187
+						d6 = snap2188
+						d7 = snap2189
+						d8 = snap2190
+						d9 = snap2191
+						d10 = snap2192
+						d11 = snap2193
+						d12 = snap2194
+						d13 = snap2195
+						d14 = snap2196
+						d15 = snap2197
+						d16 = snap2198
+						d17 = snap2199
+						d18 = snap2200
+						d19 = snap2201
+						d40 = snap2202
+						d41 = snap2203
+						d42 = snap2204
+						d44 = snap2205
+						d46 = snap2206
+						d47 = snap2207
+						d48 = snap2208
+						d49 = snap2209
+						d50 = snap2210
+						d51 = snap2211
+						d52 = snap2212
+						d53 = snap2213
+						d54 = snap2214
+						d55 = snap2215
+						d56 = snap2216
+						d57 = snap2217
+						d59 = snap2218
+						d61 = snap2219
+						d62 = snap2220
+						d63 = snap2221
+						d64 = snap2222
+						d65 = snap2223
+						d66 = snap2224
+						d67 = snap2225
+						d68 = snap2226
+						d69 = snap2227
+						d70 = snap2228
+						d71 = snap2229
+						d72 = snap2230
+						d122 = snap2231
+						d123 = snap2232
+						d124 = snap2233
+						d125 = snap2234
+						d126 = snap2235
+						d127 = snap2236
+						d128 = snap2237
+						d129 = snap2238
+						d130 = snap2239
+						d131 = snap2240
+						d132 = snap2241
+						d193 = snap2242
+						d194 = snap2243
+						d257 = snap2244
+						d258 = snap2245
+						d259 = snap2246
+						d260 = snap2247
+						d261 = snap2248
+						d262 = snap2249
+						d399 = snap2250
+						d400 = snap2251
+						d401 = snap2252
+						d402 = snap2253
+						d403 = snap2254
+						d477 = snap2255
+						d552 = snap2256
+						d553 = snap2257
+						d630 = snap2258
+						d709 = snap2259
+						d710 = snap2260
+						d712 = snap2261
+						d713 = snap2262
+						d714 = snap2263
+						d715 = snap2264
+						d716 = snap2265
+						d717 = snap2266
+						d803 = snap2267
+						d804 = snap2268
+						d805 = snap2269
+						d807 = snap2270
+						d808 = snap2271
+						d809 = snap2272
+						d810 = snap2273
+						d811 = snap2274
+						d998 = snap2275
+						d999 = snap2276
+						d1000 = snap2277
+						d1001 = snap2278
+						d1002 = snap2279
+						d1101 = snap2280
+						d1201 = snap2281
+						d1202 = snap2282
+						d1304 = snap2283
+						d1408 = snap2284
+						d1409 = snap2285
+						d1411 = snap2286
+						d1412 = snap2287
+						d1413 = snap2288
+						d1414 = snap2289
+						d1415 = snap2290
+						d1416 = snap2291
+						d1527 = snap2292
+						d1529 = snap2293
+						d1530 = snap2294
+						d1531 = snap2295
+						d1532 = snap2296
+						d1533 = snap2297
+						d1534 = snap2298
+						d1535 = snap2299
+						d1536 = snap2300
+						d1537 = snap2301
+						d1658 = snap2302
+						d1659 = snap2303
+						d1782 = snap2304
+						d1783 = snap2305
+						d1784 = snap2306
+						d1785 = snap2307
+						d1786 = snap2308
+						d1787 = snap2309
+						d2044 = snap2310
+						d2045 = snap2311
+						d2046 = snap2312
+						d2047 = snap2313
+						d2048 = snap2314
+						d2182 = snap2315
 					}
 					if !bbs[29].Rendered {
 						return bbs[29].Render()
 					}
 					return result
-					ctx.FreeDesc(&d2002)
+					ctx.FreeDesc(&d2046)
 					return result
 				}
 				bbs[28].Render = func() JITValueDesc {
@@ -90382,601 +90519,609 @@ func init_list() {
 					d15 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: int32(phiBase0) + int32(264)}
 					d16 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase0) + int32(280)}
 					ctx.ReclaimUntrackedRegs()
-					d2269 = d16
-					ctx.EnsureDesc(&d2269)
-					if d2269.Loc != LocImm && d2269.Loc != LocReg {
+					d2317 = d16
+					ctx.EnsureDesc(&d2317)
+					if d2317.Loc != LocImm && d2317.Loc != LocReg {
 						panic("jit: If condition is neither LocImm nor LocReg")
 					}
-					if d2269.Loc == LocImm {
-						if d2269.Imm.Bool() {
-							ctx.SyncDesc(&d1497)
-							if d1497.Loc == LocReg || d1497.Loc == LocFPReg {
-								ctx.ProtectReg(d1497.Reg)
-							} else if d1497.Loc == LocRegPair {
-								ctx.ProtectReg(d1497.Reg)
-								ctx.ProtectReg(d1497.Reg2)
+					if d2317.Loc == LocImm {
+						if d2317.Imm.Bool() {
+							ctx.SyncDesc(&d1533)
+							if d1533.Loc == LocReg || d1533.Loc == LocFPReg {
+								ctx.ProtectReg(d1533.Reg)
+							} else if d1533.Loc == LocRegPair {
+								ctx.ProtectReg(d1533.Reg)
+								ctx.ProtectReg(d1533.Reg2)
 							}
-							d2270 = d1497
-							if d2270.Loc == LocNone {
+							d2318 = d1533
+							if d2318.Loc == LocNone {
 								panic("jit: phi source has no location")
 							}
-							ctx.EnsureDesc(&d2270)
-							ctx.EmitStoreToStack(d2270, int32(bbs[24].PhiBase)+int32(24))
-							if d1497.Loc == LocReg || d1497.Loc == LocFPReg {
-								ctx.UnprotectReg(d1497.Reg)
-							} else if d1497.Loc == LocRegPair {
-								ctx.UnprotectReg(d1497.Reg)
-								ctx.UnprotectReg(d1497.Reg2)
+							ctx.EnsureDesc(&d2318)
+							ctx.EmitStoreToStack(d2318, int32(bbs[24].PhiBase)+int32(24))
+							if d1533.Loc == LocReg || d1533.Loc == LocFPReg {
+								ctx.UnprotectReg(d1533.Reg)
+							} else if d1533.Loc == LocRegPair {
+								ctx.UnprotectReg(d1533.Reg)
+								ctx.UnprotectReg(d1533.Reg2)
 							}
 							return bbs[24].Render()
 						}
 						return bbs[30].Render()
 					}
 					lbl44 := ctx.ReserveLabel()
-					ctx.EmitCmpRegImm32(d2269.Reg, 0)
+					ctx.EmitCmpRegImm32(d2317.Reg, 0)
 					ctx.EmitJump(CondNotEqual, lbl44)
 					ctx.EmitJmp(lbl31)
-					snap2271 := d1
-					snap2272 := d2
-					snap2273 := d3
-					snap2274 := d4
-					snap2275 := d5
-					snap2276 := d6
-					snap2277 := d7
-					snap2278 := d8
-					snap2279 := d9
-					snap2280 := d10
-					snap2281 := d11
-					snap2282 := d12
-					snap2283 := d13
-					snap2284 := d14
-					snap2285 := d15
-					snap2286 := d16
-					snap2287 := d17
-					snap2288 := d18
-					snap2289 := d19
-					snap2290 := d40
-					snap2291 := d41
-					snap2292 := d43
-					snap2293 := d45
-					snap2294 := d46
-					snap2295 := d47
-					snap2296 := d48
-					snap2297 := d49
-					snap2298 := d50
-					snap2299 := d51
-					snap2300 := d52
-					snap2301 := d53
-					snap2302 := d54
-					snap2303 := d55
-					snap2304 := d57
-					snap2305 := d59
-					snap2306 := d60
-					snap2307 := d61
-					snap2308 := d62
-					snap2309 := d63
-					snap2310 := d64
-					snap2311 := d65
-					snap2312 := d66
-					snap2313 := d67
-					snap2314 := d68
-					snap2315 := d69
-					snap2316 := d70
-					snap2317 := d118
-					snap2318 := d119
-					snap2319 := d120
-					snap2320 := d121
-					snap2321 := d122
-					snap2322 := d123
-					snap2323 := d124
-					snap2324 := d125
-					snap2325 := d126
-					snap2326 := d127
-					snap2327 := d128
-					snap2328 := d187
-					snap2329 := d188
-					snap2330 := d249
-					snap2331 := d250
-					snap2332 := d251
-					snap2333 := d252
-					snap2334 := d253
-					snap2335 := d254
-					snap2336 := d387
-					snap2337 := d388
-					snap2338 := d389
-					snap2339 := d390
-					snap2340 := d391
-					snap2341 := d463
-					snap2342 := d536
-					snap2343 := d537
-					snap2344 := d612
-					snap2345 := d689
-					snap2346 := d690
-					snap2347 := d692
-					snap2348 := d693
-					snap2349 := d694
-					snap2350 := d695
-					snap2351 := d696
-					snap2352 := d697
-					snap2353 := d781
-					snap2354 := d782
-					snap2355 := d783
-					snap2356 := d785
-					snap2357 := d786
-					snap2358 := d787
-					snap2359 := d788
-					snap2360 := d789
-					snap2361 := d972
-					snap2362 := d973
-					snap2363 := d974
-					snap2364 := d975
-					snap2365 := d976
-					snap2366 := d1073
-					snap2367 := d1171
-					snap2368 := d1172
-					snap2369 := d1272
-					snap2370 := d1374
-					snap2371 := d1375
-					snap2372 := d1377
-					snap2373 := d1378
-					snap2374 := d1379
-					snap2375 := d1380
-					snap2376 := d1381
-					snap2377 := d1382
-					snap2378 := d1491
-					snap2379 := d1493
-					snap2380 := d1494
-					snap2381 := d1495
-					snap2382 := d1496
-					snap2383 := d1497
-					snap2384 := d1498
-					snap2385 := d1499
-					snap2386 := d1500
-					snap2387 := d1501
-					snap2388 := d1620
-					snap2389 := d1621
-					snap2390 := d1742
-					snap2391 := d1743
-					snap2392 := d1744
-					snap2393 := d1745
-					snap2394 := d1746
-					snap2395 := d1747
-					snap2396 := d2000
-					snap2397 := d2001
-					snap2398 := d2002
-					snap2399 := d2003
-					snap2400 := d2004
-					snap2401 := d2136
-					snap2402 := d2269
-					snap2403 := d2270
-					alloc2404 := ctx.SnapshotAllocState()
+					snap2319 := d1
+					snap2320 := d2
+					snap2321 := d3
+					snap2322 := d4
+					snap2323 := d5
+					snap2324 := d6
+					snap2325 := d7
+					snap2326 := d8
+					snap2327 := d9
+					snap2328 := d10
+					snap2329 := d11
+					snap2330 := d12
+					snap2331 := d13
+					snap2332 := d14
+					snap2333 := d15
+					snap2334 := d16
+					snap2335 := d17
+					snap2336 := d18
+					snap2337 := d19
+					snap2338 := d40
+					snap2339 := d41
+					snap2340 := d42
+					snap2341 := d44
+					snap2342 := d46
+					snap2343 := d47
+					snap2344 := d48
+					snap2345 := d49
+					snap2346 := d50
+					snap2347 := d51
+					snap2348 := d52
+					snap2349 := d53
+					snap2350 := d54
+					snap2351 := d55
+					snap2352 := d56
+					snap2353 := d57
+					snap2354 := d59
+					snap2355 := d61
+					snap2356 := d62
+					snap2357 := d63
+					snap2358 := d64
+					snap2359 := d65
+					snap2360 := d66
+					snap2361 := d67
+					snap2362 := d68
+					snap2363 := d69
+					snap2364 := d70
+					snap2365 := d71
+					snap2366 := d72
+					snap2367 := d122
+					snap2368 := d123
+					snap2369 := d124
+					snap2370 := d125
+					snap2371 := d126
+					snap2372 := d127
+					snap2373 := d128
+					snap2374 := d129
+					snap2375 := d130
+					snap2376 := d131
+					snap2377 := d132
+					snap2378 := d193
+					snap2379 := d194
+					snap2380 := d257
+					snap2381 := d258
+					snap2382 := d259
+					snap2383 := d260
+					snap2384 := d261
+					snap2385 := d262
+					snap2386 := d399
+					snap2387 := d400
+					snap2388 := d401
+					snap2389 := d402
+					snap2390 := d403
+					snap2391 := d477
+					snap2392 := d552
+					snap2393 := d553
+					snap2394 := d630
+					snap2395 := d709
+					snap2396 := d710
+					snap2397 := d712
+					snap2398 := d713
+					snap2399 := d714
+					snap2400 := d715
+					snap2401 := d716
+					snap2402 := d717
+					snap2403 := d803
+					snap2404 := d804
+					snap2405 := d805
+					snap2406 := d807
+					snap2407 := d808
+					snap2408 := d809
+					snap2409 := d810
+					snap2410 := d811
+					snap2411 := d998
+					snap2412 := d999
+					snap2413 := d1000
+					snap2414 := d1001
+					snap2415 := d1002
+					snap2416 := d1101
+					snap2417 := d1201
+					snap2418 := d1202
+					snap2419 := d1304
+					snap2420 := d1408
+					snap2421 := d1409
+					snap2422 := d1411
+					snap2423 := d1412
+					snap2424 := d1413
+					snap2425 := d1414
+					snap2426 := d1415
+					snap2427 := d1416
+					snap2428 := d1527
+					snap2429 := d1529
+					snap2430 := d1530
+					snap2431 := d1531
+					snap2432 := d1532
+					snap2433 := d1533
+					snap2434 := d1534
+					snap2435 := d1535
+					snap2436 := d1536
+					snap2437 := d1537
+					snap2438 := d1658
+					snap2439 := d1659
+					snap2440 := d1782
+					snap2441 := d1783
+					snap2442 := d1784
+					snap2443 := d1785
+					snap2444 := d1786
+					snap2445 := d1787
+					snap2446 := d2044
+					snap2447 := d2045
+					snap2448 := d2046
+					snap2449 := d2047
+					snap2450 := d2048
+					snap2451 := d2182
+					snap2452 := d2317
+					snap2453 := d2318
+					alloc2454 := ctx.SnapshotAllocState()
 					ctx.MarkLabel(lbl44)
-					ctx.SyncDesc(&d1497)
-					if d1497.Loc == LocReg || d1497.Loc == LocFPReg {
-						ctx.ProtectReg(d1497.Reg)
-					} else if d1497.Loc == LocRegPair {
-						ctx.ProtectReg(d1497.Reg)
-						ctx.ProtectReg(d1497.Reg2)
+					ctx.SyncDesc(&d1533)
+					if d1533.Loc == LocReg || d1533.Loc == LocFPReg {
+						ctx.ProtectReg(d1533.Reg)
+					} else if d1533.Loc == LocRegPair {
+						ctx.ProtectReg(d1533.Reg)
+						ctx.ProtectReg(d1533.Reg2)
 					}
-					d2405 = d1497
-					if d2405.Loc == LocNone {
+					d2455 = d1533
+					if d2455.Loc == LocNone {
 						panic("jit: phi source has no location")
 					}
-					ctx.EnsureDesc(&d2405)
-					ctx.EmitStoreToStack(d2405, int32(bbs[24].PhiBase)+int32(24))
-					if d1497.Loc == LocReg || d1497.Loc == LocFPReg {
-						ctx.UnprotectReg(d1497.Reg)
-					} else if d1497.Loc == LocRegPair {
-						ctx.UnprotectReg(d1497.Reg)
-						ctx.UnprotectReg(d1497.Reg2)
+					ctx.EnsureDesc(&d2455)
+					ctx.EmitStoreToStack(d2455, int32(bbs[24].PhiBase)+int32(24))
+					if d1533.Loc == LocReg || d1533.Loc == LocFPReg {
+						ctx.UnprotectReg(d1533.Reg)
+					} else if d1533.Loc == LocRegPair {
+						ctx.UnprotectReg(d1533.Reg)
+						ctx.UnprotectReg(d1533.Reg2)
 					}
 					ctx.EmitJmp(lbl25)
-					ctx.RestoreAllocState(alloc2404)
-					d1 = snap2271
-					d2 = snap2272
-					d3 = snap2273
-					d4 = snap2274
-					d5 = snap2275
-					d6 = snap2276
-					d7 = snap2277
-					d8 = snap2278
-					d9 = snap2279
-					d10 = snap2280
-					d11 = snap2281
-					d12 = snap2282
-					d13 = snap2283
-					d14 = snap2284
-					d15 = snap2285
-					d16 = snap2286
-					d17 = snap2287
-					d18 = snap2288
-					d19 = snap2289
-					d40 = snap2290
-					d41 = snap2291
-					d43 = snap2292
-					d45 = snap2293
-					d46 = snap2294
-					d47 = snap2295
-					d48 = snap2296
-					d49 = snap2297
-					d50 = snap2298
-					d51 = snap2299
-					d52 = snap2300
-					d53 = snap2301
-					d54 = snap2302
-					d55 = snap2303
-					d57 = snap2304
-					d59 = snap2305
-					d60 = snap2306
-					d61 = snap2307
-					d62 = snap2308
-					d63 = snap2309
-					d64 = snap2310
-					d65 = snap2311
-					d66 = snap2312
-					d67 = snap2313
-					d68 = snap2314
-					d69 = snap2315
-					d70 = snap2316
-					d118 = snap2317
-					d119 = snap2318
-					d120 = snap2319
-					d121 = snap2320
-					d122 = snap2321
-					d123 = snap2322
-					d124 = snap2323
-					d125 = snap2324
-					d126 = snap2325
-					d127 = snap2326
-					d128 = snap2327
-					d187 = snap2328
-					d188 = snap2329
-					d249 = snap2330
-					d250 = snap2331
-					d251 = snap2332
-					d252 = snap2333
-					d253 = snap2334
-					d254 = snap2335
-					d387 = snap2336
-					d388 = snap2337
-					d389 = snap2338
-					d390 = snap2339
-					d391 = snap2340
-					d463 = snap2341
-					d536 = snap2342
-					d537 = snap2343
-					d612 = snap2344
-					d689 = snap2345
-					d690 = snap2346
-					d692 = snap2347
-					d693 = snap2348
-					d694 = snap2349
-					d695 = snap2350
-					d696 = snap2351
-					d697 = snap2352
-					d781 = snap2353
-					d782 = snap2354
-					d783 = snap2355
-					d785 = snap2356
-					d786 = snap2357
-					d787 = snap2358
-					d788 = snap2359
-					d789 = snap2360
-					d972 = snap2361
-					d973 = snap2362
-					d974 = snap2363
-					d975 = snap2364
-					d976 = snap2365
-					d1073 = snap2366
-					d1171 = snap2367
-					d1172 = snap2368
-					d1272 = snap2369
-					d1374 = snap2370
-					d1375 = snap2371
-					d1377 = snap2372
-					d1378 = snap2373
-					d1379 = snap2374
-					d1380 = snap2375
-					d1381 = snap2376
-					d1382 = snap2377
-					d1491 = snap2378
-					d1493 = snap2379
-					d1494 = snap2380
-					d1495 = snap2381
-					d1496 = snap2382
-					d1497 = snap2383
-					d1498 = snap2384
-					d1499 = snap2385
-					d1500 = snap2386
-					d1501 = snap2387
-					d1620 = snap2388
-					d1621 = snap2389
-					d1742 = snap2390
-					d1743 = snap2391
-					d1744 = snap2392
-					d1745 = snap2393
-					d1746 = snap2394
-					d1747 = snap2395
-					d2000 = snap2396
-					d2001 = snap2397
-					d2002 = snap2398
-					d2003 = snap2399
-					d2004 = snap2400
-					d2136 = snap2401
-					d2269 = snap2402
-					d2270 = snap2403
+					ctx.RestoreAllocState(alloc2454)
+					d1 = snap2319
+					d2 = snap2320
+					d3 = snap2321
+					d4 = snap2322
+					d5 = snap2323
+					d6 = snap2324
+					d7 = snap2325
+					d8 = snap2326
+					d9 = snap2327
+					d10 = snap2328
+					d11 = snap2329
+					d12 = snap2330
+					d13 = snap2331
+					d14 = snap2332
+					d15 = snap2333
+					d16 = snap2334
+					d17 = snap2335
+					d18 = snap2336
+					d19 = snap2337
+					d40 = snap2338
+					d41 = snap2339
+					d42 = snap2340
+					d44 = snap2341
+					d46 = snap2342
+					d47 = snap2343
+					d48 = snap2344
+					d49 = snap2345
+					d50 = snap2346
+					d51 = snap2347
+					d52 = snap2348
+					d53 = snap2349
+					d54 = snap2350
+					d55 = snap2351
+					d56 = snap2352
+					d57 = snap2353
+					d59 = snap2354
+					d61 = snap2355
+					d62 = snap2356
+					d63 = snap2357
+					d64 = snap2358
+					d65 = snap2359
+					d66 = snap2360
+					d67 = snap2361
+					d68 = snap2362
+					d69 = snap2363
+					d70 = snap2364
+					d71 = snap2365
+					d72 = snap2366
+					d122 = snap2367
+					d123 = snap2368
+					d124 = snap2369
+					d125 = snap2370
+					d126 = snap2371
+					d127 = snap2372
+					d128 = snap2373
+					d129 = snap2374
+					d130 = snap2375
+					d131 = snap2376
+					d132 = snap2377
+					d193 = snap2378
+					d194 = snap2379
+					d257 = snap2380
+					d258 = snap2381
+					d259 = snap2382
+					d260 = snap2383
+					d261 = snap2384
+					d262 = snap2385
+					d399 = snap2386
+					d400 = snap2387
+					d401 = snap2388
+					d402 = snap2389
+					d403 = snap2390
+					d477 = snap2391
+					d552 = snap2392
+					d553 = snap2393
+					d630 = snap2394
+					d709 = snap2395
+					d710 = snap2396
+					d712 = snap2397
+					d713 = snap2398
+					d714 = snap2399
+					d715 = snap2400
+					d716 = snap2401
+					d717 = snap2402
+					d803 = snap2403
+					d804 = snap2404
+					d805 = snap2405
+					d807 = snap2406
+					d808 = snap2407
+					d809 = snap2408
+					d810 = snap2409
+					d811 = snap2410
+					d998 = snap2411
+					d999 = snap2412
+					d1000 = snap2413
+					d1001 = snap2414
+					d1002 = snap2415
+					d1101 = snap2416
+					d1201 = snap2417
+					d1202 = snap2418
+					d1304 = snap2419
+					d1408 = snap2420
+					d1409 = snap2421
+					d1411 = snap2422
+					d1412 = snap2423
+					d1413 = snap2424
+					d1414 = snap2425
+					d1415 = snap2426
+					d1416 = snap2427
+					d1527 = snap2428
+					d1529 = snap2429
+					d1530 = snap2430
+					d1531 = snap2431
+					d1532 = snap2432
+					d1533 = snap2433
+					d1534 = snap2434
+					d1535 = snap2435
+					d1536 = snap2436
+					d1537 = snap2437
+					d1658 = snap2438
+					d1659 = snap2439
+					d1782 = snap2440
+					d1783 = snap2441
+					d1784 = snap2442
+					d1785 = snap2443
+					d1786 = snap2444
+					d1787 = snap2445
+					d2044 = snap2446
+					d2045 = snap2447
+					d2046 = snap2448
+					d2047 = snap2449
+					d2048 = snap2450
+					d2182 = snap2451
+					d2317 = snap2452
+					d2318 = snap2453
 					if !bbs[24].Rendered {
-						snap2406 := d1
-						snap2407 := d2
-						snap2408 := d3
-						snap2409 := d4
-						snap2410 := d5
-						snap2411 := d6
-						snap2412 := d7
-						snap2413 := d8
-						snap2414 := d9
-						snap2415 := d10
-						snap2416 := d11
-						snap2417 := d12
-						snap2418 := d13
-						snap2419 := d14
-						snap2420 := d15
-						snap2421 := d16
-						snap2422 := d17
-						snap2423 := d18
-						snap2424 := d19
-						snap2425 := d40
-						snap2426 := d41
-						snap2427 := d43
-						snap2428 := d45
-						snap2429 := d46
-						snap2430 := d47
-						snap2431 := d48
-						snap2432 := d49
-						snap2433 := d50
-						snap2434 := d51
-						snap2435 := d52
-						snap2436 := d53
-						snap2437 := d54
-						snap2438 := d55
-						snap2439 := d57
-						snap2440 := d59
-						snap2441 := d60
-						snap2442 := d61
-						snap2443 := d62
-						snap2444 := d63
-						snap2445 := d64
-						snap2446 := d65
-						snap2447 := d66
-						snap2448 := d67
-						snap2449 := d68
-						snap2450 := d69
-						snap2451 := d70
-						snap2452 := d118
-						snap2453 := d119
-						snap2454 := d120
-						snap2455 := d121
-						snap2456 := d122
-						snap2457 := d123
-						snap2458 := d124
-						snap2459 := d125
-						snap2460 := d126
-						snap2461 := d127
-						snap2462 := d128
-						snap2463 := d187
-						snap2464 := d188
-						snap2465 := d249
-						snap2466 := d250
-						snap2467 := d251
-						snap2468 := d252
-						snap2469 := d253
-						snap2470 := d254
-						snap2471 := d387
-						snap2472 := d388
-						snap2473 := d389
-						snap2474 := d390
-						snap2475 := d391
-						snap2476 := d463
-						snap2477 := d536
-						snap2478 := d537
-						snap2479 := d612
-						snap2480 := d689
-						snap2481 := d690
-						snap2482 := d692
-						snap2483 := d693
-						snap2484 := d694
-						snap2485 := d695
-						snap2486 := d696
-						snap2487 := d697
-						snap2488 := d781
-						snap2489 := d782
-						snap2490 := d783
-						snap2491 := d785
-						snap2492 := d786
-						snap2493 := d787
-						snap2494 := d788
-						snap2495 := d789
-						snap2496 := d972
-						snap2497 := d973
-						snap2498 := d974
-						snap2499 := d975
-						snap2500 := d976
-						snap2501 := d1073
-						snap2502 := d1171
-						snap2503 := d1172
-						snap2504 := d1272
-						snap2505 := d1374
-						snap2506 := d1375
-						snap2507 := d1377
-						snap2508 := d1378
-						snap2509 := d1379
-						snap2510 := d1380
-						snap2511 := d1381
-						snap2512 := d1382
-						snap2513 := d1491
-						snap2514 := d1493
-						snap2515 := d1494
-						snap2516 := d1495
-						snap2517 := d1496
-						snap2518 := d1497
-						snap2519 := d1498
-						snap2520 := d1499
-						snap2521 := d1500
-						snap2522 := d1501
-						snap2523 := d1620
-						snap2524 := d1621
-						snap2525 := d1742
-						snap2526 := d1743
-						snap2527 := d1744
-						snap2528 := d1745
-						snap2529 := d1746
-						snap2530 := d1747
-						snap2531 := d2000
-						snap2532 := d2001
-						snap2533 := d2002
-						snap2534 := d2003
-						snap2535 := d2004
-						snap2536 := d2136
-						snap2537 := d2269
-						snap2538 := d2270
-						snap2539 := d2405
-						alloc2540 := ctx.SnapshotAllocState()
+						snap2456 := d1
+						snap2457 := d2
+						snap2458 := d3
+						snap2459 := d4
+						snap2460 := d5
+						snap2461 := d6
+						snap2462 := d7
+						snap2463 := d8
+						snap2464 := d9
+						snap2465 := d10
+						snap2466 := d11
+						snap2467 := d12
+						snap2468 := d13
+						snap2469 := d14
+						snap2470 := d15
+						snap2471 := d16
+						snap2472 := d17
+						snap2473 := d18
+						snap2474 := d19
+						snap2475 := d40
+						snap2476 := d41
+						snap2477 := d42
+						snap2478 := d44
+						snap2479 := d46
+						snap2480 := d47
+						snap2481 := d48
+						snap2482 := d49
+						snap2483 := d50
+						snap2484 := d51
+						snap2485 := d52
+						snap2486 := d53
+						snap2487 := d54
+						snap2488 := d55
+						snap2489 := d56
+						snap2490 := d57
+						snap2491 := d59
+						snap2492 := d61
+						snap2493 := d62
+						snap2494 := d63
+						snap2495 := d64
+						snap2496 := d65
+						snap2497 := d66
+						snap2498 := d67
+						snap2499 := d68
+						snap2500 := d69
+						snap2501 := d70
+						snap2502 := d71
+						snap2503 := d72
+						snap2504 := d122
+						snap2505 := d123
+						snap2506 := d124
+						snap2507 := d125
+						snap2508 := d126
+						snap2509 := d127
+						snap2510 := d128
+						snap2511 := d129
+						snap2512 := d130
+						snap2513 := d131
+						snap2514 := d132
+						snap2515 := d193
+						snap2516 := d194
+						snap2517 := d257
+						snap2518 := d258
+						snap2519 := d259
+						snap2520 := d260
+						snap2521 := d261
+						snap2522 := d262
+						snap2523 := d399
+						snap2524 := d400
+						snap2525 := d401
+						snap2526 := d402
+						snap2527 := d403
+						snap2528 := d477
+						snap2529 := d552
+						snap2530 := d553
+						snap2531 := d630
+						snap2532 := d709
+						snap2533 := d710
+						snap2534 := d712
+						snap2535 := d713
+						snap2536 := d714
+						snap2537 := d715
+						snap2538 := d716
+						snap2539 := d717
+						snap2540 := d803
+						snap2541 := d804
+						snap2542 := d805
+						snap2543 := d807
+						snap2544 := d808
+						snap2545 := d809
+						snap2546 := d810
+						snap2547 := d811
+						snap2548 := d998
+						snap2549 := d999
+						snap2550 := d1000
+						snap2551 := d1001
+						snap2552 := d1002
+						snap2553 := d1101
+						snap2554 := d1201
+						snap2555 := d1202
+						snap2556 := d1304
+						snap2557 := d1408
+						snap2558 := d1409
+						snap2559 := d1411
+						snap2560 := d1412
+						snap2561 := d1413
+						snap2562 := d1414
+						snap2563 := d1415
+						snap2564 := d1416
+						snap2565 := d1527
+						snap2566 := d1529
+						snap2567 := d1530
+						snap2568 := d1531
+						snap2569 := d1532
+						snap2570 := d1533
+						snap2571 := d1534
+						snap2572 := d1535
+						snap2573 := d1536
+						snap2574 := d1537
+						snap2575 := d1658
+						snap2576 := d1659
+						snap2577 := d1782
+						snap2578 := d1783
+						snap2579 := d1784
+						snap2580 := d1785
+						snap2581 := d1786
+						snap2582 := d1787
+						snap2583 := d2044
+						snap2584 := d2045
+						snap2585 := d2046
+						snap2586 := d2047
+						snap2587 := d2048
+						snap2588 := d2182
+						snap2589 := d2317
+						snap2590 := d2318
+						snap2591 := d2455
+						alloc2592 := ctx.SnapshotAllocState()
 						bbs[24].Render()
-						ctx.RestoreAllocState(alloc2540)
-						d1 = snap2406
-						d2 = snap2407
-						d3 = snap2408
-						d4 = snap2409
-						d5 = snap2410
-						d6 = snap2411
-						d7 = snap2412
-						d8 = snap2413
-						d9 = snap2414
-						d10 = snap2415
-						d11 = snap2416
-						d12 = snap2417
-						d13 = snap2418
-						d14 = snap2419
-						d15 = snap2420
-						d16 = snap2421
-						d17 = snap2422
-						d18 = snap2423
-						d19 = snap2424
-						d40 = snap2425
-						d41 = snap2426
-						d43 = snap2427
-						d45 = snap2428
-						d46 = snap2429
-						d47 = snap2430
-						d48 = snap2431
-						d49 = snap2432
-						d50 = snap2433
-						d51 = snap2434
-						d52 = snap2435
-						d53 = snap2436
-						d54 = snap2437
-						d55 = snap2438
-						d57 = snap2439
-						d59 = snap2440
-						d60 = snap2441
-						d61 = snap2442
-						d62 = snap2443
-						d63 = snap2444
-						d64 = snap2445
-						d65 = snap2446
-						d66 = snap2447
-						d67 = snap2448
-						d68 = snap2449
-						d69 = snap2450
-						d70 = snap2451
-						d118 = snap2452
-						d119 = snap2453
-						d120 = snap2454
-						d121 = snap2455
-						d122 = snap2456
-						d123 = snap2457
-						d124 = snap2458
-						d125 = snap2459
-						d126 = snap2460
-						d127 = snap2461
-						d128 = snap2462
-						d187 = snap2463
-						d188 = snap2464
-						d249 = snap2465
-						d250 = snap2466
-						d251 = snap2467
-						d252 = snap2468
-						d253 = snap2469
-						d254 = snap2470
-						d387 = snap2471
-						d388 = snap2472
-						d389 = snap2473
-						d390 = snap2474
-						d391 = snap2475
-						d463 = snap2476
-						d536 = snap2477
-						d537 = snap2478
-						d612 = snap2479
-						d689 = snap2480
-						d690 = snap2481
-						d692 = snap2482
-						d693 = snap2483
-						d694 = snap2484
-						d695 = snap2485
-						d696 = snap2486
-						d697 = snap2487
-						d781 = snap2488
-						d782 = snap2489
-						d783 = snap2490
-						d785 = snap2491
-						d786 = snap2492
-						d787 = snap2493
-						d788 = snap2494
-						d789 = snap2495
-						d972 = snap2496
-						d973 = snap2497
-						d974 = snap2498
-						d975 = snap2499
-						d976 = snap2500
-						d1073 = snap2501
-						d1171 = snap2502
-						d1172 = snap2503
-						d1272 = snap2504
-						d1374 = snap2505
-						d1375 = snap2506
-						d1377 = snap2507
-						d1378 = snap2508
-						d1379 = snap2509
-						d1380 = snap2510
-						d1381 = snap2511
-						d1382 = snap2512
-						d1491 = snap2513
-						d1493 = snap2514
-						d1494 = snap2515
-						d1495 = snap2516
-						d1496 = snap2517
-						d1497 = snap2518
-						d1498 = snap2519
-						d1499 = snap2520
-						d1500 = snap2521
-						d1501 = snap2522
-						d1620 = snap2523
-						d1621 = snap2524
-						d1742 = snap2525
-						d1743 = snap2526
-						d1744 = snap2527
-						d1745 = snap2528
-						d1746 = snap2529
-						d1747 = snap2530
-						d2000 = snap2531
-						d2001 = snap2532
-						d2002 = snap2533
-						d2003 = snap2534
-						d2004 = snap2535
-						d2136 = snap2536
-						d2269 = snap2537
-						d2270 = snap2538
-						d2405 = snap2539
+						ctx.RestoreAllocState(alloc2592)
+						d1 = snap2456
+						d2 = snap2457
+						d3 = snap2458
+						d4 = snap2459
+						d5 = snap2460
+						d6 = snap2461
+						d7 = snap2462
+						d8 = snap2463
+						d9 = snap2464
+						d10 = snap2465
+						d11 = snap2466
+						d12 = snap2467
+						d13 = snap2468
+						d14 = snap2469
+						d15 = snap2470
+						d16 = snap2471
+						d17 = snap2472
+						d18 = snap2473
+						d19 = snap2474
+						d40 = snap2475
+						d41 = snap2476
+						d42 = snap2477
+						d44 = snap2478
+						d46 = snap2479
+						d47 = snap2480
+						d48 = snap2481
+						d49 = snap2482
+						d50 = snap2483
+						d51 = snap2484
+						d52 = snap2485
+						d53 = snap2486
+						d54 = snap2487
+						d55 = snap2488
+						d56 = snap2489
+						d57 = snap2490
+						d59 = snap2491
+						d61 = snap2492
+						d62 = snap2493
+						d63 = snap2494
+						d64 = snap2495
+						d65 = snap2496
+						d66 = snap2497
+						d67 = snap2498
+						d68 = snap2499
+						d69 = snap2500
+						d70 = snap2501
+						d71 = snap2502
+						d72 = snap2503
+						d122 = snap2504
+						d123 = snap2505
+						d124 = snap2506
+						d125 = snap2507
+						d126 = snap2508
+						d127 = snap2509
+						d128 = snap2510
+						d129 = snap2511
+						d130 = snap2512
+						d131 = snap2513
+						d132 = snap2514
+						d193 = snap2515
+						d194 = snap2516
+						d257 = snap2517
+						d258 = snap2518
+						d259 = snap2519
+						d260 = snap2520
+						d261 = snap2521
+						d262 = snap2522
+						d399 = snap2523
+						d400 = snap2524
+						d401 = snap2525
+						d402 = snap2526
+						d403 = snap2527
+						d477 = snap2528
+						d552 = snap2529
+						d553 = snap2530
+						d630 = snap2531
+						d709 = snap2532
+						d710 = snap2533
+						d712 = snap2534
+						d713 = snap2535
+						d714 = snap2536
+						d715 = snap2537
+						d716 = snap2538
+						d717 = snap2539
+						d803 = snap2540
+						d804 = snap2541
+						d805 = snap2542
+						d807 = snap2543
+						d808 = snap2544
+						d809 = snap2545
+						d810 = snap2546
+						d811 = snap2547
+						d998 = snap2548
+						d999 = snap2549
+						d1000 = snap2550
+						d1001 = snap2551
+						d1002 = snap2552
+						d1101 = snap2553
+						d1201 = snap2554
+						d1202 = snap2555
+						d1304 = snap2556
+						d1408 = snap2557
+						d1409 = snap2558
+						d1411 = snap2559
+						d1412 = snap2560
+						d1413 = snap2561
+						d1414 = snap2562
+						d1415 = snap2563
+						d1416 = snap2564
+						d1527 = snap2565
+						d1529 = snap2566
+						d1530 = snap2567
+						d1531 = snap2568
+						d1532 = snap2569
+						d1533 = snap2570
+						d1534 = snap2571
+						d1535 = snap2572
+						d1536 = snap2573
+						d1537 = snap2574
+						d1658 = snap2575
+						d1659 = snap2576
+						d1782 = snap2577
+						d1783 = snap2578
+						d1784 = snap2579
+						d1785 = snap2580
+						d1786 = snap2581
+						d1787 = snap2582
+						d2044 = snap2583
+						d2045 = snap2584
+						d2046 = snap2585
+						d2047 = snap2586
+						d2048 = snap2587
+						d2182 = snap2588
+						d2317 = snap2589
+						d2318 = snap2590
+						d2455 = snap2591
 					}
 					if !bbs[30].Rendered {
 						return bbs[30].Render()
@@ -91044,50 +91189,50 @@ func init_list() {
 					d16 = JITValueDesc{Loc: LocStack, Type: tagBool, StackOff: int32(phiBase0) + int32(280)}
 					ctx.ReclaimUntrackedRegs()
 					ctx.StabilizeDescForControlFlow(&d13)
-					stackArray2541 = ctx.AllocStack(int32(16))
-					_ = stackArray2541
-					ctx.SyncDesc(&d1742)
-					ctx.EmitStoreScmerToStack(d1742, int32(stackArray2541)+int32(0))
-					d2542 = JITValueDesc{Loc: LocVirtualSlice, Type: tagSlice, KnownSliceLen: int32(1), KnownSliceCap: int32(1), SliceSizeKnown: true}
-					_ = d2542
+					stackArray2593 = ctx.AllocStack(int32(16))
+					_ = stackArray2593
+					ctx.SyncDesc(&d1782)
+					ctx.EmitStoreScmerToStack(d1782, int32(stackArray2593)+int32(0))
+					d2594 = JITValueDesc{Loc: LocVirtualSlice, Type: tagSlice, KnownSliceLen: int32(1), KnownSliceCap: int32(1), SliceSizeKnown: true}
+					_ = d2594
 					r48 := ctx.AllocReg()
 					r49 := ctx.AllocRegExcept(r48)
 					r50 := ctx.AllocRegExcept(r48, r49)
-					d2543 = JITValueDesc{Loc: LocRegTriple, Type: JITTypeUnknown, Reg: r48, Reg2: r49, Reg3: r50}
-					ctx.BindReg(r48, &d2543)
-					ctx.BindReg(r49, &d2543)
-					ctx.BindReg(r50, &d2543)
-					ctx.BindReg(r48, &d2543)
-					ctx.BindReg(r49, &d2543)
-					ctx.BindReg(r50, &d2543)
-					ctx.EmitLeaRegMem(d2543.Reg, ctx.StackReg, int32(stackArray2541))
-					ctx.EmitMovRegImm64(d2543.Reg2, uint64(1))
-					ctx.EmitMovRegImm64(d2543.Reg3, uint64(1))
-					callResults2544 := JITEmitGoCallResults(ctx, jitGoABI_f2c643d935ea4448, []JITValueDesc{d13, d2543})
-					d2545 = callResults2544[0]
-					d2546 = JITValueDesc{Loc: LocStackTriple, Type: tagSlice, StackOff: int32(bbs[24].PhiBase) + int32(0)}
-					ctx.EmitCopyDescWords(&d2546, &d2545, 3)
-					ctx.FreeDesc(&d2545)
-					d2545 = d2546
-					ctx.StabilizeDescForControlFlow(&d2545)
-					ctx.SyncDesc(&d1497)
-					if d1497.Loc == LocReg || d1497.Loc == LocFPReg {
-						ctx.ProtectReg(d1497.Reg)
-					} else if d1497.Loc == LocRegPair {
-						ctx.ProtectReg(d1497.Reg)
-						ctx.ProtectReg(d1497.Reg2)
+					d2595 = JITValueDesc{Loc: LocRegTriple, Type: JITTypeUnknown, Reg: r48, Reg2: r49, Reg3: r50}
+					ctx.BindReg(r48, &d2595)
+					ctx.BindReg(r49, &d2595)
+					ctx.BindReg(r50, &d2595)
+					ctx.BindReg(r48, &d2595)
+					ctx.BindReg(r49, &d2595)
+					ctx.BindReg(r50, &d2595)
+					ctx.EmitLeaRegMem(d2595.Reg, ctx.StackReg, int32(stackArray2593))
+					ctx.EmitMovRegImm64(d2595.Reg2, uint64(1))
+					ctx.EmitMovRegImm64(d2595.Reg3, uint64(1))
+					callResults2596 := JITEmitGoCallResults(ctx, jitGoABI_f2c643d935ea4448, []JITValueDesc{d13, d2595})
+					d2597 = callResults2596[0]
+					d2598 = JITValueDesc{Loc: LocStackTriple, Type: tagSlice, StackOff: int32(bbs[24].PhiBase) + int32(0)}
+					ctx.EmitCopyDescWords(&d2598, &d2597, 3)
+					ctx.FreeDesc(&d2597)
+					d2597 = d2598
+					ctx.StabilizeDescForControlFlow(&d2597)
+					ctx.SyncDesc(&d1533)
+					if d1533.Loc == LocReg || d1533.Loc == LocFPReg {
+						ctx.ProtectReg(d1533.Reg)
+					} else if d1533.Loc == LocRegPair {
+						ctx.ProtectReg(d1533.Reg)
+						ctx.ProtectReg(d1533.Reg2)
 					}
-					d2547 = d1497
-					if d2547.Loc == LocNone {
+					d2599 = d1533
+					if d2599.Loc == LocNone {
 						panic("jit: phi source has no location")
 					}
-					ctx.EnsureDesc(&d2547)
-					ctx.EmitStoreToStack(d2547, int32(bbs[24].PhiBase)+int32(24))
-					if d1497.Loc == LocReg || d1497.Loc == LocFPReg {
-						ctx.UnprotectReg(d1497.Reg)
-					} else if d1497.Loc == LocRegPair {
-						ctx.UnprotectReg(d1497.Reg)
-						ctx.UnprotectReg(d1497.Reg2)
+					ctx.EnsureDesc(&d2599)
+					ctx.EmitStoreToStack(d2599, int32(bbs[24].PhiBase)+int32(24))
+					if d1533.Loc == LocReg || d1533.Loc == LocFPReg {
+						ctx.UnprotectReg(d1533.Reg)
+					} else if d1533.Loc == LocRegPair {
+						ctx.UnprotectReg(d1533.Reg)
+						ctx.UnprotectReg(d1533.Reg2)
 					}
 					return bbs[24].Render()
 					return result
@@ -91147,11 +91292,12 @@ func init_list() {
 				_ = d2
 				var d3 JITValueDesc
 				_ = d3
-				var stackArray9 int32
-				var d10 JITValueDesc
-				_ = d10
+				var d9 JITValueDesc
+				_ = d9
 				var d11 JITValueDesc
 				_ = d11
+				var d12 JITValueDesc
+				_ = d12
 				var d13 JITValueDesc
 				_ = d13
 				var d14 JITValueDesc
@@ -91168,8 +91314,6 @@ func init_list() {
 				_ = d19
 				var d20 JITValueDesc
 				_ = d20
-				var d21 JITValueDesc
-				_ = d21
 				/* DO NEVER MANUALLY EDIT THIS SECTION. RUN make jitgen TO UPDATE */
 				branchSerial := ctx.branchSerial
 				_ = branchSerial
@@ -91294,46 +91438,34 @@ func init_list() {
 					ctx.MarkLabel(lbl2)
 					ctx.ResolveFixups()
 					ctx.ReclaimUntrackedRegs()
-					stackArray9 = ctx.AllocStack(int32(0))
-					_ = stackArray9
-					d10 = JITValueDesc{Loc: LocVirtualSlice, Type: tagSlice, KnownSliceLen: int32(0), KnownSliceCap: int32(0), SliceSizeKnown: true}
-					_ = d10
-					r1 := ctx.AllocReg()
-					r2 := ctx.AllocRegExcept(r1)
-					r3 := ctx.AllocRegExcept(r1, r2)
-					d11 = JITValueDesc{Loc: LocRegTriple, Type: JITTypeUnknown, Reg: r1, Reg2: r2, Reg3: r3}
-					ctx.BindReg(r1, &d11)
-					ctx.BindReg(r2, &d11)
-					ctx.BindReg(r3, &d11)
-					ctx.BindReg(r1, &d11)
-					ctx.BindReg(r2, &d11)
-					ctx.BindReg(r3, &d11)
-					ctx.EmitLeaRegMem(d11.Reg, ctx.StackReg, int32(stackArray9))
-					ctx.EmitMovRegImm64(d11.Reg2, uint64(0))
-					ctx.EmitMovRegImm64(d11.Reg3, uint64(0))
-					callResults12 := JITEmitGoCallResults(ctx, jitGoABI_5ab5b68a30746790, []JITValueDesc{d11})
-					d13 = callResults12[0]
-					ctx.SyncDesc(&d13)
-					if d13.Loc == LocRegPair || d13.Loc == LocStackPair || d13.Loc == LocInputPair {
-						ctx.EmitMovPairToResult(&d13, &result)
-						result.Type = d13.Type
+					d9 = ctx.EmitGoCallScalar(jitGoABI_a92b8c1fae012598, nil, 1)
+					d9.RelocatablePointer = true
+					ctx.BindReg(d9.Reg, &d9)
+					sliceResults10 := JITEmitGoCallResults(ctx, jitGoABI_5d50602943add703, []JITValueDesc{d9})
+					d11 = sliceResults10[0]
+					_ = d11
+					d12 = ctx.EmitNewSliceFromGoSlice(&d11)
+					ctx.SyncDesc(&d12)
+					if d12.Loc == LocRegPair || d12.Loc == LocStackPair || d12.Loc == LocInputPair {
+						ctx.EmitMovPairToResult(&d12, &result)
+						result.Type = d12.Type
 					} else {
-						switch d13.Type {
+						switch d12.Type {
 						case tagBool:
-							ctx.EmitMakeBool(result, d13)
+							ctx.EmitMakeBool(result, d12)
 							result.Type = tagBool
 						case tagInt:
-							ctx.EmitMakeInt(result, d13)
+							ctx.EmitMakeInt(result, d12)
 							result.Type = tagInt
 						case tagFloat:
-							ctx.EmitMakeFloat(result, d13)
+							ctx.EmitMakeFloat(result, d12)
 							result.Type = tagFloat
 						case tagNil:
 							ctx.EmitMakeNil(result)
 							result.Type = tagNil
 						default:
-							ctx.EmitMovPairToResult(&d13, &result)
-							result.Type = d13.Type
+							ctx.EmitMovPairToResult(&d12, &result)
+							result.Type = d12.Type
 						}
 					}
 					mergeReturnType(result.Type)
@@ -91352,101 +91484,101 @@ func init_list() {
 					ctx.ResolveFixups()
 					ctx.ReclaimUntrackedRegs()
 					if d1.SliceSizeKnown {
-						d14 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d1.KnownSliceCap))}
+						d13 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(d1.KnownSliceCap))}
 					} else if d1.Loc == LocStackTriple {
-						d14 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: d1.StackOff + 16, NoHeapPointer: true}
+						d13 = JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: d1.StackOff + 16, NoHeapPointer: true}
 					} else {
 						ctx.EnsureDesc(&d1)
 						if d1.Loc != LocRegTriple {
 							panic("cap requires a slice triple")
 						}
-						d14 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d1.Reg3, ID: 0}
+						d13 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d1.Reg3, ID: 0}
 					}
+					d14 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(0)}
 					d15 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(0)}
-					d16 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(0)}
 					ctx.EnsureDesc(&d1)
+					ctx.EnsureDesc(&d14)
 					ctx.EnsureDesc(&d15)
-					ctx.EnsureDesc(&d16)
-					ctx.EnsureDescsTogether(&d16, &d15)
-					if d16.Loc == LocImm && d15.Loc == LocImm {
-						d18 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d16.Imm.Int() - d15.Imm.Int())}
+					ctx.EnsureDescsTogether(&d15, &d14)
+					if d15.Loc == LocImm && d14.Loc == LocImm {
+						d17 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(d15.Imm.Int() - d14.Imm.Int())}
 					} else {
-						ctx.ProtectDescRegisters(&d16)
 						ctx.ProtectDescRegisters(&d15)
-						r4 := ctx.AllocReg()
-						if d16.Loc == LocImm {
-							ctx.EmitMovRegImm64(r4, uint64(d16.Imm.Int()))
-						} else {
-							ctx.EmitMovRegReg(r4, d16.Reg)
-						}
+						ctx.ProtectDescRegisters(&d14)
+						r1 := ctx.AllocReg()
 						if d15.Loc == LocImm {
-							ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d15.Imm.Int()))
-							ctx.EmitSubInt64(r4, ctx.ScratchReg)
+							ctx.EmitMovRegImm64(r1, uint64(d15.Imm.Int()))
 						} else {
-							ctx.EmitSubInt64(r4, d15.Reg)
+							ctx.EmitMovRegReg(r1, d15.Reg)
 						}
+						if d14.Loc == LocImm {
+							ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d14.Imm.Int()))
+							ctx.EmitSubInt64(r1, ctx.ScratchReg)
+						} else {
+							ctx.EmitSubInt64(r1, d14.Reg)
+						}
+						ctx.UnprotectDescRegisters(&d14)
 						ctx.UnprotectDescRegisters(&d15)
-						ctx.UnprotectDescRegisters(&d16)
-						d18 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: r4}
-						ctx.BindReg(r4, &d18)
+						d17 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: r1}
+						ctx.BindReg(r1, &d17)
 					}
-					r5 := ctx.EmitSliceDataAfterLow(&d1, &d15, 16)
-					d19 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: r5}
-					ctx.BindReg(r5, &d19)
-					ctx.BindReg(r5, &d19)
-					var r6 Reg
-					var r7 Reg
-					ctx.SyncDesc(&d19)
-					ctx.EnsureDesc(&d19)
-					if d19.Loc == LocImm {
-						r6 = ctx.AllocReg()
-						ctx.EmitMovRegImm64(r6, uint64(d19.Imm.Int()))
-					} else {
-						r6 = d19.Reg
-					}
-					ctx.ProtectReg(r6)
+					r2 := ctx.EmitSliceDataAfterLow(&d1, &d14, 16)
+					d18 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: r2}
+					ctx.BindReg(r2, &d18)
+					ctx.BindReg(r2, &d18)
+					var r3 Reg
+					var r4 Reg
 					ctx.SyncDesc(&d18)
 					ctx.EnsureDesc(&d18)
 					if d18.Loc == LocImm {
-						r7 = ctx.AllocReg()
-						ctx.EmitMovRegImm64(r7, uint64(d18.Imm.Int()))
+						r3 = ctx.AllocReg()
+						ctx.EmitMovRegImm64(r3, uint64(d18.Imm.Int()))
 					} else {
-						r7 = d18.Reg
+						r3 = d18.Reg
 					}
-					ctx.ProtectReg(r7)
-					r8 := ctx.EmitSliceCapAfterLow(&d1, &d15, r6, r7)
-					ctx.UnprotectReg(r7)
-					ctx.UnprotectReg(r6)
-					d20 = JITValueDesc{Loc: LocRegTriple, Reg: r6, Reg2: r7, Reg3: r8}
-					ctx.BindReg(r6, &d20)
-					ctx.BindReg(r7, &d20)
-					ctx.BindReg(r8, &d20)
-					ctx.BindReg(r6, &d20)
-					ctx.BindReg(r7, &d20)
-					ctx.BindReg(r8, &d20)
-					ctx.FreeDesc(&d14)
-					d21 = ctx.EmitNewSliceFromGoSlice(&d20)
-					ctx.SyncDesc(&d21)
-					if d21.Loc == LocRegPair || d21.Loc == LocStackPair || d21.Loc == LocInputPair {
-						ctx.EmitMovPairToResult(&d21, &result)
-						result.Type = d21.Type
+					ctx.ProtectReg(r3)
+					ctx.SyncDesc(&d17)
+					ctx.EnsureDesc(&d17)
+					if d17.Loc == LocImm {
+						r4 = ctx.AllocReg()
+						ctx.EmitMovRegImm64(r4, uint64(d17.Imm.Int()))
 					} else {
-						switch d21.Type {
+						r4 = d17.Reg
+					}
+					ctx.ProtectReg(r4)
+					r5 := ctx.EmitSliceCapAfterLow(&d1, &d14, r3, r4)
+					ctx.UnprotectReg(r4)
+					ctx.UnprotectReg(r3)
+					d19 = JITValueDesc{Loc: LocRegTriple, Reg: r3, Reg2: r4, Reg3: r5}
+					ctx.BindReg(r3, &d19)
+					ctx.BindReg(r4, &d19)
+					ctx.BindReg(r5, &d19)
+					ctx.BindReg(r3, &d19)
+					ctx.BindReg(r4, &d19)
+					ctx.BindReg(r5, &d19)
+					ctx.FreeDesc(&d13)
+					d20 = ctx.EmitNewSliceFromGoSlice(&d19)
+					ctx.SyncDesc(&d20)
+					if d20.Loc == LocRegPair || d20.Loc == LocStackPair || d20.Loc == LocInputPair {
+						ctx.EmitMovPairToResult(&d20, &result)
+						result.Type = d20.Type
+					} else {
+						switch d20.Type {
 						case tagBool:
-							ctx.EmitMakeBool(result, d21)
+							ctx.EmitMakeBool(result, d20)
 							result.Type = tagBool
 						case tagInt:
-							ctx.EmitMakeInt(result, d21)
+							ctx.EmitMakeInt(result, d20)
 							result.Type = tagInt
 						case tagFloat:
-							ctx.EmitMakeFloat(result, d21)
+							ctx.EmitMakeFloat(result, d20)
 							result.Type = tagFloat
 						case tagNil:
 							ctx.EmitMakeNil(result)
 							result.Type = tagNil
 						default:
-							ctx.EmitMovPairToResult(&d21, &result)
-							result.Type = d21.Type
+							ctx.EmitMovPairToResult(&d20, &result)
+							result.Type = d20.Type
 						}
 					}
 					mergeReturnType(result.Type)
@@ -91643,7 +91775,7 @@ func optimizeAppend(v []Scmer, oc *OptimizerContext, useResult bool) (Scmer, *Ty
 	if !ok || len(rv) < 2 {
 		return result, td
 	}
-	baseLength := exactOptimizedListArgumentLength(rv[1], optimizedArgumentType(argumentTypes, 1))
+	baseLength := exactOptimizedListArgumentLength(rv[1], optimizedArgumentType(argumentTypes, 1), oc.Env, oc.Ome)
 	if baseLength >= 0 {
 		td = setOptimizedCallLength(td, baseLength+len(rv)-2)
 	}
@@ -91692,7 +91824,7 @@ func optimizeMerge(v []Scmer, oc *OptimizerContext, useResult bool) (Scmer, *Typ
 					if outerType := optimizedArgumentType(argumentTypes, 1); outerType.Extra != nil && outerType.Extra.Keys != nil {
 						baseType = TypeInfoFromTD(outerType.Extra.Keys["0"])
 					}
-					length := exactOptimizedListArgumentLength(parts[0], baseType)
+					length := exactOptimizedListArgumentLength(parts[0], baseType, oc.Env, oc.Ome)
 					if length >= 0 {
 						length++
 					}
@@ -91704,7 +91836,7 @@ func optimizeMerge(v []Scmer, oc *OptimizerContext, useResult bool) (Scmer, *Typ
 	if len(rv) == 3 && optimizedArgumentType(argumentTypes, 1).Transfer() {
 		if singleton, ok := optimizedSingletonListItem(rv[2]); ok {
 			length := UnknownLength
-			if baseLength := exactOptimizedListArgumentLength(rv[1], optimizedArgumentType(argumentTypes, 1)); baseLength >= 0 {
+			if baseLength := exactOptimizedListArgumentLength(rv[1], optimizedArgumentType(argumentTypes, 1), oc.Env, oc.Ome); baseLength >= 0 {
 				length = baseLength + 1
 			}
 			return NewSlice([]Scmer{NewSymbol("append_mut"), rv[1], singleton}), descriptorWithLength(FreshAlloc, length)
@@ -91712,7 +91844,7 @@ func optimizeMerge(v []Scmer, oc *OptimizerContext, useResult bool) (Scmer, *Typ
 	}
 	if len(rv) == 2 {
 		if producer, ok := scmerSlice(rv[1]); ok && len(producer) == 3 {
-			if exprMayHaveSideEffects(producer[2]) {
+			if exprMayHaveSideEffects(producer[2], oc.Env, oc.Ome) {
 				return result, td
 			}
 			producerType := optimizedArgumentType(argumentTypes, 1)
@@ -91724,21 +91856,21 @@ func optimizeMerge(v []Scmer, oc *OptimizerContext, useResult bool) (Scmer, *Typ
 				switch {
 				case scmerIsSymbol(producer[0], "map"), scmerIsSymbol(producer[0], "map_mut"):
 					resultLength := UnknownLength
-					if inputLength := exactOptimizedListArgumentLength(rv[1], producerType); inputLength >= 0 {
+					if inputLength := exactOptimizedListArgumentLength(rv[1], producerType, oc.Env, oc.Ome); inputLength >= 0 {
 						resultLength = inputLength * itemLength
 					}
 					fused := NewSlice([]Scmer{NewSymbol("flat_map"), producer[1], producer[2], NewInt(int64(itemLength))})
 					return fused, descriptorWithLength(FreshAlloc, resultLength)
 				case scmerIsSymbol(producer[0], "produceN"):
 					resultLength := UnknownLength
-					if inputLength := exactOptimizedListArgumentLength(rv[1], producerType); inputLength >= 0 {
+					if inputLength := exactOptimizedListArgumentLength(rv[1], producerType, oc.Env, oc.Ome); inputLength >= 0 {
 						resultLength = inputLength * itemLength
 					}
 					fused := NewSlice([]Scmer{NewSymbol("flat_map_range"), producer[1], producer[2], NewInt(int64(itemLength))})
 					return fused, descriptorWithLength(FreshAlloc, resultLength)
 				case scmerIsSymbol(producer[0], "extract_assoc"), scmerIsSymbol(producer[0], "extract_assoc_mut"):
 					resultLength := UnknownLength
-					if inputLength := exactOptimizedListArgumentLength(rv[1], producerType); inputLength >= 0 {
+					if inputLength := exactOptimizedListArgumentLength(rv[1], producerType, oc.Env, oc.Ome); inputLength >= 0 {
 						resultLength = inputLength * itemLength
 					}
 					fused := NewSlice([]Scmer{NewSymbol("flat_map_assoc"), producer[1], producer[2], NewInt(int64(itemLength))})
@@ -91762,7 +91894,7 @@ func optimizeMerge(v []Scmer, oc *OptimizerContext, useResult bool) (Scmer, *Typ
 				return NewSlice(merged), descriptorWithLength(FreshAlloc, len(merged)-1)
 			}
 		}
-		if totalLength := exactFlattenedMergeArgumentLength(rv[1], optimizedArgumentType(argumentTypes, 1)); totalLength > 0 {
+		if totalLength := exactFlattenedMergeArgumentLength(rv[1], optimizedArgumentType(argumentTypes, 1), oc.Env, oc.Ome); totalLength > 0 {
 			return result, setOptimizedCallLength(td, totalLength)
 		}
 		return result, td
@@ -91771,7 +91903,7 @@ func optimizeMerge(v []Scmer, oc *OptimizerContext, useResult bool) (Scmer, *Typ
 	allExact := len(rv) > 2
 	allDirectListArgs := len(rv) > 2
 	for i, arg := range rv[1:] {
-		length := exactOptimizedListArgumentLength(arg, optimizedArgumentType(argumentTypes, i+1))
+		length := exactOptimizedListArgumentLength(arg, optimizedArgumentType(argumentTypes, i+1), oc.Env, oc.Ome)
 		if length >= 0 {
 			totalLength += length
 		} else {
@@ -91826,7 +91958,7 @@ func optimizeMergeUnique(v []Scmer, oc *OptimizerContext, useResult bool) (Scmer
 	producer, ok := scmerSlice(rv[1])
 	if !ok || len(producer) != 3 ||
 		(!scmerIsSymbol(producer[0], "map") && !scmerIsSymbol(producer[0], "map_mut")) ||
-		exprMayHaveSideEffects(producer[2]) {
+		exprMayHaveSideEffects(producer[2], oc.Env, oc.Ome) {
 		return result, td
 	}
 	producerType := optimizedArgumentType(argumentTypes, 1)
@@ -91920,7 +92052,7 @@ func optimizeCons(v []Scmer, oc *OptimizerContext, useResult bool) (Scmer, *Type
 		if inner, ok2 := scmerSlice(tail); ok2 && len(inner) >= 1 {
 			if len(inner) == 3 && (scmerIsSymbol(inner[0], "map") || scmerIsSymbol(inner[0], "map_mut")) {
 				length := UnknownLength
-				if tailLength := exactOptimizedListArgumentLength(tail, optimizedArgumentType(argumentTypes, 2)); tailLength >= 0 {
+				if tailLength := exactOptimizedListArgumentLength(tail, optimizedArgumentType(argumentTypes, 2), oc.Env, oc.Ome); tailLength >= 0 {
 					length = tailLength + 1
 				}
 				return NewSlice([]Scmer{NewSymbol("cons_map"), rSlice[1], inner[1], inner[2]}), descriptorWithLength(FreshAlloc, length)
@@ -91934,7 +92066,7 @@ func optimizeCons(v []Scmer, oc *OptimizerContext, useResult bool) (Scmer, *Type
 				return NewSlice(merged), descriptorWithLength(FreshAlloc, len(merged)-1)
 			}
 		}
-		if tailLength := exactOptimizedListArgumentLength(tail, optimizedArgumentType(argumentTypes, 2)); tailLength >= 0 {
+		if tailLength := exactOptimizedListArgumentLength(tail, optimizedArgumentType(argumentTypes, 2), oc.Env, oc.Ome); tailLength >= 0 {
 			return result, setOptimizedCallLength(td, tailLength+1)
 		}
 	}
@@ -91957,6 +92089,7 @@ var jitGoABI_41f8e3e95a211b4c uint64
 var jitGoABI_4852b3954b985900 uint64
 var jitGoABI_5511bba87a1eeff9 uint64
 var jitGoABI_5ab5b68a30746790 uint64
+var jitGoABI_5d50602943add703 uint64
 var jitGoABI_6ab4f61ee087bb17 uint64
 var jitGoABI_6dc513406b5dca12 uint64
 var jitGoABI_7087422959acdd9f uint64
@@ -91968,6 +92101,7 @@ var jitGoABI_93b2515ba525f5b8 uint64
 var jitGoABI_99df67f97d47d8c2 uint64
 var jitGoABI_a563344c0d9e7213 uint64
 var jitGoABI_a7de20a8fb7c436d uint64
+var jitGoABI_a92b8c1fae012598 uint64
 var jitGoABI_b82bb4ba3f3c5f31 uint64
 var jitGoABI_bd193e78baed9872 uint64
 var jitGoABI_beae522ae19c2421 uint64
@@ -91998,6 +92132,7 @@ func init() {
 	jitGoABI_4852b3954b985900 = GoFuncAddr(func(dst *func(...Scmer) Scmer, value func(...Scmer) Scmer) { *dst = value })
 	jitGoABI_5511bba87a1eeff9 = GoFuncAddr(func(value *[1]int) []int { return value[0:1:1] })
 	jitGoABI_5ab5b68a30746790 = GoFuncAddr(JITNewSliceCopy)
+	jitGoABI_5d50602943add703 = GoFuncAddr(func(value *[0]Scmer) []Scmer { return value[0:0:0] })
 	jitGoABI_6ab4f61ee087bb17 = GoFuncAddr(func() map[uintptr]*Declaration { return declarationsByFunction })
 	jitGoABI_6dc513406b5dca12 = GoFuncAddr(func(m map[string]*Declaration, k string) (*Declaration, bool) { value, ok := m[k]; return value, ok })
 	jitGoABI_7087422959acdd9f = GoFuncAddr(func() map[string]*Declaration { return declarations })
@@ -92009,6 +92144,7 @@ func init() {
 	jitGoABI_99df67f97d47d8c2 = GoFuncAddr(jitCopyScmerSlice)
 	jitGoABI_a563344c0d9e7213 = GoFuncAddr(func(base *FastDict, value map[uint64]int) { base.index = value })
 	jitGoABI_a7de20a8fb7c436d = GoFuncAddr(jitMakeScmerSlice)
+	jitGoABI_a92b8c1fae012598 = GoFuncAddr(func() *[0]Scmer { return new([0]Scmer) })
 	jitGoABI_b82bb4ba3f3c5f31 = GoFuncAddr(func(m map[uintptr]*Declaration, k uintptr) (*Declaration, bool) { value, ok := m[k]; return value, ok })
 	jitGoABI_bd193e78baed9872 = GoFuncAddr((Scmer).Any)
 	jitGoABI_beae522ae19c2421 = GoFuncAddr((*orderedUniqueBuilder).add)

@@ -61,8 +61,11 @@ test_cases:
   scm: (begin (rebuild) true)
   expect:
     result: true
+- name: Restart after rebuilding the stored computed column
+  sql: SHUTDOWN
+  expect:
+    rows: 0
 - name: An actual restart retains every original computed value
-  restart: true
   sql: SELECT id,val,doubled FROM up_compute ORDER BY id
   expect:
     rows: 5

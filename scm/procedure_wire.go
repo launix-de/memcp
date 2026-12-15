@@ -109,27 +109,7 @@ func UnmarshalProcedure(data []byte, options ...ProcedureDecode) (value Scmer, e
 		return NewNil(), fmt.Errorf("procedure envelope must contain exactly one lambda")
 	}
 	if scmerIsSymbol(items[0], "lambda") {
-		if len(items) != 3 && len(items) != 4 {
-			return NewNil(), fmt.Errorf("invalid lambda envelope")
-		}
-		params := items[1].WithoutSourceInfo()
-		if !params.IsSymbol() {
-			if !params.IsSlice() {
-				return NewNil(), fmt.Errorf("invalid procedure parameters")
-			}
-			for _, param := range params.Slice() {
-				if !param.WithoutSourceInfo().IsSymbol() {
-					return NewNil(), fmt.Errorf("invalid procedure parameter")
-				}
-			}
-		}
-		if len(items) == 4 {
-			count := items[3].WithoutSourceInfo()
-			if !count.IsInt() || count.Int() < 0 || count.Int() > 65536 {
-				return NewNil(), fmt.Errorf("invalid procedure frame size")
-			}
-		}
-		if err := validateProcedureWire(items[2], procedureWireBindings(params, items[2], nil), &Globalenv, false, 0); err != nil {
+		if err := validateSerializedLambda(items); err != nil {
 			return NewNil(), err
 		}
 	} else if scmerIsSymbol(items[0], "lambda_rebind") {
@@ -174,6 +154,37 @@ func UnmarshalProcedure(data []byte, options ...ProcedureDecode) (value Scmer, e
 	return CompileJIT(Eval(expression, &Globalenv), true), nil
 }
 
+// A cached factory and a standalone procedure have the same wire syntax.
+// Recover captured syntax identities before computing nested lexical scopes.
+// Keep the original constructors for preparation, import and later revival.
+func validateSerializedLambda(items []Scmer) error {
+	if len(items) != 3 && len(items) != 4 {
+		return fmt.Errorf("invalid lambda envelope")
+	}
+	params := items[1].WithoutSourceInfo()
+	if !params.IsSymbol() {
+		if !params.IsSlice() {
+			return fmt.Errorf("invalid procedure parameters")
+		}
+		for _, param := range params.Slice() {
+			if !param.WithoutSourceInfo().IsSymbol() {
+				return fmt.Errorf("invalid procedure parameter")
+			}
+		}
+	}
+	if len(items) == 4 {
+		count := items[3].WithoutSourceInfo()
+		if !count.IsInt() || count.Int() < 0 || count.Int() > 65536 {
+			return fmt.Errorf("invalid procedure frame size")
+		}
+	}
+	body, err := resolveProcedureObjectTree(items[2], true, 0, make(map[int64]*serializedCapture), nil, nil)
+	if err != nil {
+		return err
+	}
+	return validateProcedureWire(body, procedureWireBindings(params, body, nil), &Globalenv, false, 0)
+}
+
 func procedureWireBindings(params, body Scmer, parent map[Symbol]struct{}) map[Symbol]struct{} {
 	params = params.WithoutSourceInfo()
 	bound := maps.Clone(parent)
@@ -196,7 +207,7 @@ func procedureWireBindings(params, body Scmer, parent map[Symbol]struct{}) map[S
 
 // procedurePatternBindings records only captures. Pattern operators and symbol
 // literals are not lexical reads; eval is the sole executable pattern operand.
-func procedurePatternBindings(pattern Scmer, bound map[Symbol]struct{}) {
+func procedurePatternBindings(pattern Scmer, bound map[Symbol]struct{}, onEval func(Scmer)) {
 	pattern = pattern.WithoutSourceInfo()
 	if pattern.IsSymbol() {
 		switch pattern.Symbol() {
@@ -216,7 +227,12 @@ func procedurePatternBindings(pattern Scmer, bound map[Symbol]struct{}) {
 	start := 0
 	if head, ok := symbolName(items[0]); ok {
 		switch head {
-		case "quote", "symbol", "eval", "var":
+		case "eval":
+			if onEval != nil && len(items) == 2 {
+				onEval(items[1])
+			}
+			return
+		case "quote", "symbol", "var":
 			return
 		case "regex":
 			if len(items) < 2 {
@@ -228,7 +244,7 @@ func procedurePatternBindings(pattern Scmer, bound map[Symbol]struct{}) {
 		}
 	}
 	for _, item := range items[start:] {
-		procedurePatternBindings(item, bound)
+		procedurePatternBindings(item, bound, onEval)
 	}
 }
 
@@ -355,7 +371,13 @@ func validateProcedureWire(value Scmer, bound map[Symbol]struct{}, origin *Env, 
 			items = lambdaSyntaxOperands(items)
 		}
 		if !literal && len(items) > 0 {
-			head, _ := symbolName(items[0])
+			operator := items[0].WithoutSourceInfo()
+			head, _ := symbolName(operator)
+			if operator.IsSymbol() {
+				if _, local := bound[operator.Symbol()]; local {
+					head = "" // An ordinary formal call evaluates all operands.
+				}
+			}
 			switch head {
 			case "quote":
 				if len(items) != 2 {
@@ -375,7 +397,7 @@ func validateProcedureWire(value Scmer, bound map[Symbol]struct{}, origin *Env, 
 						return err
 					}
 					branch := maps.Clone(bound)
-					procedurePatternBindings(items[i], branch)
+					procedurePatternBindings(items[i], branch, nil)
 					collectProcedureBindings(items[i+1], branch)
 					if err := validateProcedureWire(items[i+1], branch, origin, false, depth+1, bindings...); err != nil {
 						return err

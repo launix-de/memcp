@@ -106,7 +106,7 @@ func TestWrapEmbeddedConstantListDoesNotAddQuotes(t *testing.T) {
 	literal := NewSlice(make([]Scmer, constListQuoteThreshold))
 	wrapped := wrapConstListForCode(literal, &TypeDescriptor{Const: true}, true)
 	wrappedItems, ok := scmerSlice(wrapped)
-	if !ok || len(wrappedItems) == 0 || !scmerIsSymbol(wrappedItems[0], "list") {
+	if !ok || len(wrappedItems) == 0 || !isList(wrappedItems[0]) {
 		t.Fatalf("embedded constant list = %s; want list constructor", String(wrapped))
 	}
 	if countQuoteForms(wrapped) != 0 {
@@ -118,7 +118,7 @@ func TestOptimizeSmallConstantListKeepsFreshOwnership(t *testing.T) {
 	ome := newOptimizerMetainfo()
 	optimized, resultType := OptimizeEx(Read("test", "(list 1 2)", true), &Globalenv, &ome, true)
 	items, ok := scmerSlice(optimized)
-	if !ok || len(items) != 3 || !scmerIsSymbol(items[0], "list") {
+	if !ok || len(items) != 3 || !isList(items[0]) {
 		t.Fatalf("small constant list = %s; want list constructor", String(optimized))
 	}
 	if !resultType.Const() || !resultType.Transfer() {

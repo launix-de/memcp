@@ -126,11 +126,11 @@ func String(v Scmer) string {
 		// Pretty-print procedures as (lambda ...) expressions without
 		// serializing the captured environment to avoid recursion.
 		var b bytes.Buffer
-		serializeProcShallow(bufferTextWriter(&b), v.Proc().Snapshot(), &Globalenv)
+		serializeProcShallow(bufferTextWriter(&b), v.Proc().Snapshot(), &Globalenv, NewSymbol("lambda"))
 		return b.String()
 	case tagJIT:
 		var b bytes.Buffer
-		serializeProcShallow(bufferTextWriter(&b), v.JIT().Proc, &Globalenv)
+		serializeProcShallow(bufferTextWriter(&b), v.JIT().Proc, &Globalenv, NewSymbol("lambda"))
 		return b.String()
 	case tagFastDict:
 		fd := v.FastDict()
@@ -218,9 +218,9 @@ func WriteStringValue(w *schemeTextWriter, v Scmer) {
 	case tagFunc:
 		w.WriteString("[native func]")
 	case tagProc:
-		serializeProcShallow(w, v.Proc().Snapshot(), &Globalenv)
+		serializeProcShallow(w, v.Proc().Snapshot(), &Globalenv, NewSymbol("lambda"))
 	case tagJIT:
-		serializeProcShallow(w, v.JIT().Proc, &Globalenv)
+		serializeProcShallow(w, v.JIT().Proc, &Globalenv, NewSymbol("lambda"))
 	case tagFastDict:
 		w.WriteByte('(')
 		if dictionary := v.FastDict(); dictionary != nil {
@@ -273,6 +273,52 @@ func WriteStringValue(w *schemeTextWriter, v Scmer) {
 		w.WriteByte('>')
 	}
 }
+
+// beginSerializedLiteral uses the existing envelope-local capture namespace.
+// A false result means a repeated literal reference is already complete.
+// Callers write a fresh constructor and its final ')' only for a true result.
+func (b *schemeTextWriter) beginSerializedLiteral(value Scmer) bool {
+	if b.objects == nil {
+		panic("serialized literal requires a reconstruction context")
+	}
+	var id int64
+	var exists bool
+	procedure := lambdaProcedure(value)
+	if procedure == nil && value.GetTag() == tagJIT {
+		procedure = &value.JIT().Proc
+	}
+	if procedure != nil {
+		// The callable header may be borrowed from a JIT frame. Only its
+		// existing heap-owned metadata identity may enter the writer's map.
+		identity := procedure.serializationMetadata()
+		if b.procedures == nil {
+			b.procedures = make(map[*lambdaMetadata]int64)
+		}
+		id, exists = b.procedures[identity]
+		if !exists {
+			id = int64(len(b.references) + len(b.literals) + len(b.procedures) + 1)
+			b.procedures[identity] = id
+		}
+	} else {
+		if b.literals == nil {
+			b.literals = make(map[Scmer]int64)
+		}
+		id, exists = b.literals[value]
+		if !exists {
+			id = int64(len(b.references) + len(b.literals) + len(b.procedures) + 1)
+			b.literals[value] = id
+		}
+	}
+	b.WriteString("(serialized_value ")
+	b.writeInt(id)
+	b.WriteByte(' ')
+	if exists {
+		b.WriteString("nil)")
+		return false
+	}
+	return true
+}
+
 func SerializeToString(v Scmer, glob *Env) string {
 	var b bytes.Buffer
 	SerializeEx(&b, v, glob, glob, nil)
@@ -286,6 +332,13 @@ func Serialize(b *bytes.Buffer, v Scmer, glob *Env, objects ...*SerializationCon
 		if writer.objects != nil {
 			var visiting [8]*lambdaContextSnapshot
 			writer.objects.prepare(v, true, visiting[:0])
+			if writer.objects.Peer == nil && v.GetTag() == tagProc {
+				// The procedure decoder prepares the root lambda before it
+				// reconstructs captured values. Only nested procedures need
+				// serialized_value identity inside this envelope.
+				serializeProcShallow(writer, CloseProcedure(v).Proc().Snapshot(), glob, NewSymbol("lambda"))
+				return
+			}
 			if writer.objects.Peer != nil && lambdaProcedure(v) != nil {
 				// The enclosing decoder already constructs a root callable once.
 				// Only nested captures need an envelope-local alias constructor.
@@ -550,18 +603,24 @@ func serializeEx(b *schemeTextWriter, v Scmer, en *Env, glob *Env, p *Proc) {
 			if len(slice) == 4 {
 				child.NumVars = int(slice[3].Int())
 			}
-			serializeProcShallow(b, child, glob)
+			serializeProcShallow(b, child, glob, slice[0])
 			return
 		}
 		if len(slice) == 3 && scmerIsSymbol(slice[0], "outer") {
-			b.WriteString("(outer ")
+			b.WriteByte('(')
+			if b.objects != nil && slice[0].WithoutSourceInfo().GetTag() == tagSpecialForm {
+				serializeEx(b, slice[0], en, glob, nil)
+			} else {
+				b.WriteString("outer")
+			}
+			b.WriteByte(' ')
 			serializeEx(b, slice[1], en, glob, nil)
 			b.WriteByte(' ')
 			serializeEx(b, slice[2], en, glob, nil)
 			b.WriteByte(')')
 			return
 		}
-		if len(slice) > 0 && scmerIsSymbol(slice[0], "list") {
+		if len(slice) > 0 && (scmerIsSymbol(slice[0], "list") || b.objects == nil && isList(slice[0])) {
 			b.WriteByte('\'')
 			slice = slice[1:]
 		}
@@ -586,9 +645,16 @@ func serializeEx(b *schemeTextWriter, v Scmer, en *Env, glob *Env, p *Proc) {
 	case tagPromise:
 		b.WriteString("[promise]")
 	case tagFunc:
-		serializeNativeFunc(b, v.Func(), en)
+		serializeNativeFunc(b, v.Func(), en, v)
 	case tagSpecialForm:
 		if declaration := DeclarationForValue(v); declaration != nil {
+			if b.objects != nil {
+				if b.beginSerializedLiteral(v) {
+					b.WriteString(declaration.Name)
+					b.WriteByte(')')
+				}
+				return
+			}
 			b.WriteString(declaration.Name)
 		} else {
 			b.WriteString(v.SpecialFormName())
@@ -597,9 +663,15 @@ func serializeEx(b *schemeTextWriter, v Scmer, en *Env, glob *Env, p *Proc) {
 		// Serialize compiled procedures as (lambda ...) expressions, but
 		// avoid walking the captured environment here to prevent cycles.
 		if b.objects != nil {
+			if !b.beginSerializedLiteral(v) {
+				return
+			}
 			v = CloseProcedure(v)
 		}
-		serializeProcShallow(b, v.Proc().Snapshot(), glob)
+		serializeProcShallow(b, v.Proc().Snapshot(), glob, NewSymbol("lambda"))
+		if b.objects != nil {
+			b.WriteByte(')')
+		}
 	case tagFastDict:
 		if b.cacheCaptures && b.objects != nil && b.objects.Peer != nil {
 			if expression, ok, err := b.objects.cachedValue(v); err != nil {
@@ -684,11 +756,11 @@ func serializeEx(b *schemeTextWriter, v Scmer, en *Env, glob *Env, p *Proc) {
 			return
 		}
 		if f1, ok := v.Any().(func(...Scmer) Scmer); ok {
-			serializeNativeFunc(b, f1, en)
+			serializeNativeFunc(b, f1, en, v)
 			return
 		}
 		if f2, ok := v.Any().(func(*Env, ...Scmer) Scmer); ok {
-			serializeNativeFunc(b, f2, en)
+			serializeNativeFunc(b, f2, en, v)
 			return
 		}
 		if r, ok := v.Any().(io.Reader); ok {
@@ -716,7 +788,17 @@ func serializeEx(b *schemeTextWriter, v Scmer, en *Env, glob *Env, p *Proc) {
 		b.WriteByte(')')
 	case tagJIT:
 		jep := v.JIT()
-		serializeProcShallow(b, jep.Proc, glob)
+		procedure := jep.Proc
+		if b.objects != nil {
+			if !b.beginSerializedLiteral(v) {
+				return
+			}
+			procedure = CloseProcedure(NewProcStruct(procedure)).Proc().Snapshot()
+		}
+		serializeProcShallow(b, procedure, glob, NewSymbol("lambda"))
+		if b.objects != nil {
+			b.WriteByte(')')
+		}
 	default:
 		b.WriteString(v.String())
 	}
@@ -740,8 +822,14 @@ func serializeProc(b *schemeTextWriter, v Proc, en *Env, glob *Env, parent *Proc
 // serializeProcShallow prints a procedure as a (lambda ...) form without
 // embedding environment bindings. This avoids recursive printing when the
 // closure captures itself or large environments.
-func serializeProcShallow(b *schemeTextWriter, v Proc, glob *Env) {
-	b.WriteString("(lambda ")
+func serializeProcShallow(b *schemeTextWriter, v Proc, glob *Env, head Scmer) {
+	b.WriteByte('(')
+	if b.objects != nil && head.WithoutSourceInfo().GetTag() == tagSpecialForm {
+		serializeEx(b, head, glob, glob, nil)
+	} else {
+		b.WriteString("lambda")
+	}
+	b.WriteByte(' ')
 	serializeEx(b, v.Params, glob, glob, nil)
 	b.WriteByte(' ')
 	// Print body using global env to avoid emitting (begin ... (define ...))
@@ -753,12 +841,18 @@ func serializeProcShallow(b *schemeTextWriter, v Proc, glob *Env) {
 	b.WriteByte(')')
 }
 
-func serializeNativeFunc(b *schemeTextWriter, fn any, en *Env) {
+func serializeNativeFunc(b *schemeTextWriter, fn any, en *Env, value Scmer) {
 	switch f := fn.(type) {
 	case func(...Scmer) Scmer:
 		if proc := JITProcForFunction(f); proc != nil {
+			if b.objects != nil && !b.beginSerializedLiteral(value) {
+				return
+			}
 			closed := CloseProcedure(Scmer{(*byte)(unsafe.Pointer(proc)), makeAux(tagProc, 0)})
-			serializeProcShallow(b, closed.Proc().Snapshot(), &Globalenv)
+			serializeProcShallow(b, closed.Proc().Snapshot(), &Globalenv, NewSymbol("lambda"))
+			if b.objects != nil {
+				b.WriteByte(')')
+			}
 			return
 		}
 		if col, rev, ok := LookupCollate(f); ok {
@@ -776,6 +870,13 @@ func serializeNativeFunc(b *schemeTextWriter, fn any, en *Env) {
 	}
 	if call, ok := fn.(func(...Scmer) Scmer); ok {
 		if declaration := DeclarationForValue(NewFunc(call)); declaration != nil {
+			if b.objects != nil {
+				if b.beginSerializedLiteral(value) {
+					b.WriteString(declaration.Name)
+					b.WriteByte(')')
+				}
+				return
+			}
 			b.WriteString(declaration.Name)
 			return
 		}
@@ -874,19 +975,26 @@ func serializeClusterLiteral(b *schemeTextWriter, value Scmer, glob *Env) {
 			return
 		}
 	}
-	if value.IsSlice() {
-		b.WriteString("(list")
-		for _, item := range value.Slice() {
-			b.WriteByte(' ')
-			serializeClusterLiteral(b, item, glob)
+	if value.IsSlice() || value.IsSymbol() {
+		portable := b.objects != nil
+		if portable && !b.beginSerializedLiteral(value) {
+			return
 		}
-		b.WriteByte(')')
-		return
-	}
-	if value.IsSymbol() {
-		b.WriteString("(quote ")
-		serializeEx(b, value, glob, glob, nil)
-		b.WriteByte(')')
+		if value.IsSlice() {
+			b.WriteString("(list")
+			for _, item := range value.Slice() {
+				b.WriteByte(' ')
+				serializeClusterLiteral(b, item, glob)
+			}
+			b.WriteByte(')')
+		} else {
+			b.WriteString("(quote ")
+			serializeEx(b, value, glob, glob, nil)
+			b.WriteByte(')')
+		}
+		if portable {
+			b.WriteByte(')')
+		}
 		return
 	}
 	serializeEx(b, value, glob, glob, nil)

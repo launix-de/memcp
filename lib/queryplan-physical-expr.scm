@@ -20,15 +20,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 (define quoted_runtime_list (lambda (xs)
 	(list (quote quote) (coalesceNil xs '()))))
 
-(define append_unique (lambda (xs item)
-	(if (contains? (coalesceNil xs '()) item)
-		(coalesceNil xs '())
-		(merge (coalesceNil xs '()) (list item)))))
-
-(define merge_unique (lambda (parts)
-	(reduce (merge (coalesceNil parts '())) (lambda (acc item)
-		(append_unique acc item))
-		'())))
+/* Unique list operations use their registered native declarations. */
 
 (define single_source? (lambda (sources)
 	(match (coalesceNil sources '())
@@ -2755,7 +2747,17 @@ choices. */
 			row. Make that lexical ownership explicit for scan-bound compilation
 			and for a caller binding with the same spelling as a cache key. */
 			(begin
-				(define point (list (quote outer) 1 (nth point_values i)))
+				(define value (nth point_values i))
+				/* For a fixed tuple slot only the tuple needs a lexical
+				binding. Keep the projection in the filter so nested
+				callbacks capture that binding directly. */
+				(define point (match value
+					((symbol nth) tuple slot)
+					(if (and (symbol? tuple) (number? slot)
+						(not (contains? key_symbols (quote nth))))
+						(list (quote nth) (list (quote outer) 1 tuple) slot)
+						(list (quote outer) 1 value))
+					_ (list (quote outer) 1 value)))
 				(list (quote if) (list (quote nil?) point)
 					(list (quote nil?) (nth key_symbols i))
 					(list equality (nth key_symbols i) point))))))))

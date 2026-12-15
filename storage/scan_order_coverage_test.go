@@ -551,3 +551,24 @@ func TestExplicitScanReadSetSurvivesHeaderTransforms(t *testing.T) {
 		})
 	}
 }
+
+func TestScanStaticListRecognizesOnlyTheNativeListConstructor(t *testing.T) {
+	column := scm.NewString("rank")
+	constructor := scm.NewFunc(scm.List)
+	for _, test := range []struct {
+		name string
+		head scm.Scmer
+		size int
+	}{
+		{"constructor", constructor, 1},
+		{"column", scm.NewString("list"), 2},
+		{"unregistered callable", scm.NewFunc(func(values ...scm.Scmer) scm.Scmer { return scm.List(values...) }), 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			items, ok := scanStaticListElements(scm.NewSlice([]scm.Scmer{test.head, column}))
+			if !ok || len(items) != test.size || items[len(items)-1] != column {
+				t.Fatalf("unexpected static list elements: %v", items)
+			}
+		})
+	}
+}

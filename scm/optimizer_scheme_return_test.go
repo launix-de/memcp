@@ -101,14 +101,43 @@ func TestLargeReducerAnalysisDoesNotRecurse(t *testing.T) {
 	}
 }
 
+// Exercise both legal paths for the same helper. A folded call must allocate
+// fresh storage. At the inlining limit the caller needs the actual Proc hint.
+func checkFreshPairAppend(env *Env, helper Symbol, folded Scmer) error {
+	hint, ok := env.optimizerProcHint(helper)
+	if !ok || !hint.Transfer() || hint.Length() != 2 {
+		return fmt.Errorf("%s lost its fresh pair return contract", helper)
+	}
+	items, ok := scmerSlice(folded)
+	if !ok || len(items) != 4 || !isList(items[0]) {
+		return fmt.Errorf("expected a folded native list for %s, got %s", helper, String(folded))
+	}
+	first, second := Eval(folded, env), Eval(folded, env)
+	want := NewSlice([]Scmer{NewInt(1), NewInt(2), NewInt(3)})
+	if !Equal(first, want) || !Equal(second, want) || first.ptr == second.ptr {
+		return fmt.Errorf("%s did not produce independent lists: %s and %s", helper, String(first), String(second))
+	}
+	ome := newOptimizerMetainfo()
+	ome.inlineDepth = maxLeafInlineDepth
+	pair := NewSlice([]Scmer{NewSymbol(string(helper)), NewInt(1), NewInt(2)})
+	call, _ := OptimizeEx(NewSlice([]Scmer{NewSymbol("append"), pair, NewInt(3)}), env, &ome, true)
+	items, ok = scmerSlice(call)
+	if !ok || len(items) != 3 || !scmerIsSymbol(items[0], "append_mut") {
+		return fmt.Errorf("%s lost append_mut on a retained call: %s", helper, String(call))
+	}
+	if got := Eval(call, env); !Equal(got, want) {
+		return fmt.Errorf("%s retained call returned %s", helper, String(got))
+	}
+	return nil
+}
+
 func TestSchemeHelperFreshReturnEnablesMutRewrite(t *testing.T) {
 	env := newOptimizerTestEnv()
 	EvalAll("optimizer return test", `(define fresh_pair (lambda (a b) (list a b)))`, env)
 
 	optimized := optimizeTestSource(t, env, `(append (fresh_pair 1 2) 3)`)
-	serialized := serializedTestExpr(t, env, optimized)
-	if !strings.Contains(serialized, "append_mut") {
-		t.Fatalf("fresh Scheme helper did not enable append_mut: %s", serialized)
+	if err := checkFreshPairAppend(env, "fresh_pair", optimized); err != nil {
+		t.Fatal(err)
 	}
 	if got := Eval(optimized, env); !Equal(got, NewSlice([]Scmer{NewInt(1), NewInt(2), NewInt(3)})) {
 		t.Fatalf("optimized helper call returned %s", String(got))
@@ -186,8 +215,8 @@ func TestConcurrentSchemeReturnInferenceDoesNotMutateEnvironment(t *testing.T) {
 					return
 				}
 				call := Optimize(CloneOptimizerExpression(callExpr), workerEnv, nil)
-				if !strings.Contains(String(call), "append_mut") {
-					errors <- fmt.Errorf("iteration %d lost transfer rewrite: %s", iteration, String(call))
+				if err := checkFreshPairAppend(workerEnv, "concurrent_pair", call); err != nil {
+					errors <- fmt.Errorf("iteration %d: %w", iteration, err)
 					return
 				}
 			}
@@ -234,8 +263,8 @@ func TestSchemeHelperReturnHintFollowsEnvironmentChain(t *testing.T) {
 	child := &Env{Vars: make(Vars), Outer: parent}
 
 	optimized := optimizeTestSource(t, child, `(append (inherited_pair 1 2) 3)`)
-	if serialized := serializedTestExpr(t, child, optimized); !strings.Contains(serialized, "append_mut") {
-		t.Fatalf("inherited helper hint did not enable append_mut: %s", serialized)
+	if err := checkFreshPairAppend(child, "inherited_pair", optimized); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -245,8 +274,8 @@ func TestSchemeHelperLocalBeginDoesNotReplaceOuterHint(t *testing.T) {
 	optimizeTestSource(t, env, `(begin (define outer_pair (lambda (value) value)) (outer_pair 1))`)
 
 	optimized := optimizeTestSource(t, env, `(append (outer_pair 1 2) 3)`)
-	if serialized := serializedTestExpr(t, env, optimized); !strings.Contains(serialized, "append_mut") {
-		t.Fatalf("local begin replaced outer helper hint: %s", serialized)
+	if err := checkFreshPairAppend(env, "outer_pair", optimized); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -847,11 +876,11 @@ func TestDynamicProducerCardinalityRemainsRuntimeOwned(t *testing.T) {
 		}
 	}
 	for _, source := range []string{`(produceN n)`, `(parallelN (+ n 1) f)`, `(!list p (+ n 1))`} {
-		if got := exactListLengthFromExpr(Read("unknown producer extent", source, true)); got != UnknownLength {
+		if got := exactListLengthFromExpr(Read("unknown producer extent", source, true), &Globalenv, nil); got != UnknownLength {
 			t.Fatalf("expression %s received static cardinality %d", source, got)
 		}
 	}
-	if got := exactListLengthFromExpr(Read("literal producer extent", `(produceN 3)`, true)); got != 3 {
+	if got := exactListLengthFromExpr(Read("literal producer extent", `(produceN 3)`, true), &Globalenv, nil); got != 3 {
 		t.Fatalf("literal producer cardinality = %d, want 3", got)
 	}
 }

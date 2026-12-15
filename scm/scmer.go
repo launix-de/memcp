@@ -1346,7 +1346,7 @@ func (s Scmer) marshalJSON(persistent bool) ([]byte, error) {
 						// The enclosing body scan already owns declarations
 						// outside nested lambdas. Clone it; do not rescan each arm.
 						bound := procedureWireBindings(NewSlice(nil), NewNil(), code.bound)
-						procedurePatternBindings(list[i], bound)
+						procedurePatternBindings(list[i], bound, nil)
 						out[i+1] = toJSONable(list[i+1], &codeContext{bound: bound, origin: code.origin})
 					}
 					if i < len(list) {

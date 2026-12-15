@@ -28,7 +28,7 @@ func jitStaticParserForExpr(ctx *JITContext, expr Scmer) (*ScmParser, bool) {
 	}
 	var desc JITValueDesc
 	var found bool
-	if expr.IsNthLocalVar() && ctx.Env != nil {
+	if expr.IsNthLocalVar() && ctx.Env != nil && !ctx.Env.DynamicRuntime && ctx.Env.RuntimeDepth == 0 {
 		index := int(expr.NthLocalVar())
 		if index >= 0 && index < len(ctx.Env.Numbered) {
 			desc, found = ctx.Env.Numbered[index], true
@@ -46,7 +46,7 @@ func jitParserTemplateForExpr(ctx *JITContext, expr Scmer) (*JITParserTemplate, 
 	for expr.IsSourceInfo() {
 		expr = expr.SourceInfo().value
 	}
-	if expr.IsNthLocalVar() && ctx.Env != nil {
+	if expr.IsNthLocalVar() && ctx.Env != nil && !ctx.Env.DynamicRuntime && ctx.Env.RuntimeDepth == 0 {
 		index := int(expr.NthLocalVar())
 		if index >= 0 && index < len(ctx.Env.Numbered) {
 			desc := ctx.Env.Numbered[index]
@@ -54,8 +54,15 @@ func jitParserTemplateForExpr(ctx *JITContext, expr Scmer) (*JITParserTemplate, 
 		}
 	}
 	items, ok := scmerSlice(expr)
-	if !ok || len(items) == 0 || !scmerIsSymbol(items[0], "parser") {
+	if !ok || len(items) == 0 {
 		return nil, false
+	}
+	declaration := jitCallDeclaration(ctx, items[0], ctx.Env)
+	if declaration == nil || declaration.SyntaxKind != SyntaxParser {
+		return nil, false
+	}
+	if jitPlanRuntimeCaptures(ctx, ctx.Env, false).dynamic {
+		panic("jit: reusable template requires static parser environment")
 	}
 	generator, whitespace := NewNil(), NewNil()
 	if len(items) > 2 {

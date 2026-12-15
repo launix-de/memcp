@@ -183,7 +183,15 @@ func jitIsSelfCall(ctx *JITContext, symbol Symbol) bool {
 			return false
 		}
 	}
-	return true
+	selected := jitPlanRuntimeCaptures(ctx, ctx.Env, false)
+	if selected.dynamic || selected.tail == nil {
+		return false
+	}
+	root, _ := ctx.RuntimeEnv.Any().(*Env)
+	if root == nil {
+		root = &Globalenv
+	}
+	return selected.tail.FindRead(symbol) == root.FindRead(symbol)
 }
 
 func jitEnsureResultPair(ctx *JITContext, result JITValueDesc) JITValueDesc {
@@ -528,10 +536,8 @@ func jitStoreScmerAt(address *Scmer, value Scmer) {
 	jitRuntimeStoreScmer(address, value)
 }
 
-func jitResolveRuntimeSymbol(env *Env, symbol Scmer) Scmer {
-	if env == nil {
-		panic(fmt.Sprintf("jit: invalid runtime environment while resolving %s", symbol.String()))
-	}
+func jitResolveRuntimeSymbol(env *Env, depth int64, symbol Scmer) Scmer {
+	env = jitRuntimeEnvAtDepth(env, depth)
 	sym := mustSymbol(symbol)
 	binding := env.FindRead(sym)
 	if binding == nil {
@@ -541,7 +547,7 @@ func jitResolveRuntimeSymbol(env *Env, symbol Scmer) Scmer {
 }
 
 func jitCurrentRuntimeEnv(ctx *JITContext) JITValueDesc {
-	if !ctx.UsesRuntimeEnv {
+	if !ctx.RuntimeEnvOwner {
 		env, _ := ctx.RuntimeEnv.Any().(*Env)
 		ctx.TrackPointer(unsafe.Pointer(env))
 		reg := ctx.AllocReg()
@@ -549,6 +555,18 @@ func jitCurrentRuntimeEnv(ctx *JITContext) JITValueDesc {
 		ctx.BindReg(reg, &value)
 		ctx.EmitMovRegImm64(reg, uint64(uintptr(unsafe.Pointer(env))))
 		return value
+	}
+	if !ctx.UsesRuntimeEnv {
+		// The entry initializer is emitted after the body. It fills these rooted
+		// frame-pointer-relative slots before any native body instruction runs.
+		ctx.UsesRuntimeEnv = true
+		// These roots live for the complete invocation, including code emitted
+		// before this demand. Reserve beyond every earlier sibling's spills.
+		ctx.SpillOffset = ctx.MaxSpillOffset
+		ctx.RuntimeEnvOff = ctx.AllocSpill(8)
+		ctx.RuntimeEnvProcOff = ctx.AllocSpill(8)
+		ctx.setStackPointer(jitStackRootFrameBP, ctx.RuntimeEnvOff, true)
+		ctx.setStackPointer(jitStackRootFrameBP, ctx.RuntimeEnvProcOff, true)
 	}
 	return JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: ctx.RuntimeEnvOff, RelocatablePointer: true, Rooted: true}
 }
@@ -561,40 +579,40 @@ func jitResolveGlobalSymbol(symbol Scmer) Scmer {
 	panic("jit: unresolved global symbol " + string(sym))
 }
 
-func jitApplyCallable0(callable Scmer, env *Env) Scmer {
+func jitApplyCallable0(callable Scmer, env *Env, depth int64) Scmer {
 	if callable.GetTag() == tagProc {
 		if proc := callable.Proc(); proc != nil && proc.nativeCode() != 0 {
 			return proc.callJIT(nil)
 		}
 	}
-	return ApplyEx(callable, nil, env)
+	return ApplyEx(callable, nil, jitRuntimeEnvAtDepth(env, depth))
 }
 
-func jitApplyCallable1(callable Scmer, env *Env, arg0 Scmer) Scmer {
+func jitApplyCallable1(callable Scmer, env *Env, depth int64, arg0 Scmer) Scmer {
 	if callable.GetTag() == tagProc {
 		if proc := callable.Proc(); proc != nil && proc.nativeCode() != 0 {
 			return proc.callJIT([]Scmer{arg0})
 		}
 	}
-	return ApplyEx(callable, []Scmer{arg0}, env)
+	return ApplyEx(callable, []Scmer{arg0}, jitRuntimeEnvAtDepth(env, depth))
 }
 
-func jitApplyCallable2(callable Scmer, env *Env, arg0, arg1 Scmer) Scmer {
+func jitApplyCallable2(callable Scmer, env *Env, depth int64, arg0, arg1 Scmer) Scmer {
 	if callable.GetTag() == tagProc {
 		if proc := callable.Proc(); proc != nil && proc.nativeCode() != 0 {
 			return proc.callJIT([]Scmer{arg0, arg1})
 		}
 	}
-	return ApplyEx(callable, []Scmer{arg0, arg1}, env)
+	return ApplyEx(callable, []Scmer{arg0, arg1}, jitRuntimeEnvAtDepth(env, depth))
 }
 
-func jitApplyCallableSlice(callable Scmer, env *Env, args []Scmer) Scmer {
+func jitApplyCallableSlice(callable Scmer, env *Env, depth int64, args []Scmer) Scmer {
 	if callable.GetTag() == tagProc {
 		if proc := callable.Proc(); proc != nil && proc.nativeCode() != 0 {
 			return proc.callJIT(args)
 		}
 	}
-	return ApplyEx(callable, args, env)
+	return ApplyEx(callable, args, jitRuntimeEnvAtDepth(env, depth))
 }
 
 // jitEmitReducerInitializer implements ApplyOnce(value, nil) at the same
@@ -1781,10 +1799,13 @@ func (ctx *JITContext) StabilizeJITEnv(env *JITEnv, preserveFrameSlots bool) *JI
 		return nil
 	}
 	stable := &JITEnv{
-		Vars:      make(map[Symbol]JITValueDesc, len(env.Vars)),
-		Numbered:  make([]JITValueDesc, len(env.Numbered)),
-		Outer:     ctx.StabilizeJITEnv(env.Outer, preserveFrameSlots),
-		StackBase: env.StackBase,
+		Vars:           make(map[Symbol]JITValueDesc, len(env.Vars)),
+		Numbered:       make([]JITValueDesc, len(env.Numbered)),
+		Outer:          ctx.StabilizeJITEnv(env.Outer, preserveFrameSlots),
+		StackBase:      env.StackBase,
+		RuntimeEnv:     env.RuntimeEnv,
+		RuntimeDepth:   env.RuntimeDepth,
+		DynamicRuntime: env.DynamicRuntime,
 	}
 	symbols := make([]Symbol, 0, len(env.Vars))
 	for symbol := range env.Vars {
@@ -2217,6 +2238,9 @@ func jitCompileCondition(ctx *JITContext, expr Scmer, sliceBase Reg) JITValueDes
 // for a proven NoEscape argument, so its backing slots may live in the current
 // invocation frame and must never be returned from the JIT entry point.
 func jitCompileStackList(ctx *JITContext, list []Scmer, sliceBase Reg, result JITValueDesc) JITValueDesc {
+	if ctx.Env != nil && (ctx.Env.DynamicRuntime || ctx.Env.RuntimeDepth > 0) {
+		panic("jit: cannot reserve external runtime frame slots")
+	}
 	if result.Loc != LocAny {
 		panic("jit: !list cannot escape its NoEscape consumer")
 	}
@@ -2595,6 +2619,9 @@ func jitCanForwardCallValue(ctx *JITContext, expr Scmer) bool {
 	var value JITValueDesc
 	switch expr.GetTag() {
 	case tagNthLocalVar:
+		if ctx.Env != nil && (ctx.Env.DynamicRuntime || ctx.Env.RuntimeDepth > 0) {
+			return false
+		}
 		index := int(expr.NthLocalVar())
 		if ctx.Env != nil && index < len(ctx.Env.Numbered) {
 			value = ctx.Env.Numbered[index]
@@ -2696,10 +2723,57 @@ func jitVisibleSymbols(ctx *JITContext) []Symbol {
 	return symbols
 }
 
-func jitRuntimeCaptureArgExprs(ctx *JITContext) []Scmer {
-	args := []Scmer{ctx.RuntimeEnv}
+type jitRuntimeCapturePlan struct {
+	args      []Scmer
+	tail      *Env
+	rootDepth int32
+	dynamic   bool
+}
+
+// A name in a captured Env is a live binding, even if a global of the
+// same name exists. FindRead also returns the last frame for a missing key.
+func (plan jitRuntimeCapturePlan) bindsLocal(symbol Symbol) bool {
+	if plan.tail == nil || plan.tail == &Globalenv {
+		return false
+	}
+	owner := plan.tail.FindRead(symbol)
+	if owner == nil || owner == &Globalenv {
+		return false
+	}
+	_, present := owner.Vars[symbol]
+	return present
+}
+
+// jitPlanRuntimeCaptures retains the single existing frame walk. Its tail
+// provenance is explicit: relative to the invocation Proc.En, or belonging to
+// a separate parser/inline Proc whose context must not follow that rebinding.
+func jitPlanRuntimeCaptures(ctx *JITContext, lexical *JITEnv, exportBindings bool) jitRuntimeCapturePlan {
+	tail, _ := ctx.RuntimeEnv.Any().(*Env)
+	if tail == nil {
+		tail = &Globalenv
+	}
+	plan := jitRuntimeCapturePlan{tail: tail}
+	if ctx.RuntimeEnvOwner {
+		plan.rootDepth = 1
+	}
+	var args []Scmer
+	if exportBindings {
+		args = make([]Scmer, 0, 16)
+	}
 	depth := 0
-	for env := ctx.Env; env != nil; env = env.Outer {
+	for env := lexical; env != nil; env = env.Outer {
+		if env.RuntimeEnv != nil || env.RuntimeDepth > 0 || env.DynamicRuntime {
+			// Captured descriptors already represent this exact runtime tail,
+			// including named and empty frames. Do not export it a second time.
+			plan.tail, plan.rootDepth, plan.dynamic = env.RuntimeEnv, env.RuntimeDepth, env.DynamicRuntime
+			if plan.tail == nil {
+				plan.tail = &Globalenv
+			}
+			break
+		}
+		if !exportBindings {
+			continue
+		}
 		args = append(args, NewAny(jitRuntimeEnvFrameMarker), NewNil())
 		symbols := make([]Symbol, 0, len(env.Vars))
 		for symbol := range env.Vars {
@@ -2710,27 +2784,67 @@ func jitRuntimeCaptureArgExprs(ctx *JITContext) []Scmer {
 			key := NewSymbol(string(symbol))
 			value := Scmer(key)
 			if depth > 0 {
-				value = NewSlice([]Scmer{NewSymbol("outer"), NewInt(int64(depth)), value})
+				value = NewSlice([]Scmer{compilerSpecialForm("outer"), NewInt(int64(depth)), value})
 			}
-			args = append(args, NewSlice([]Scmer{NewSymbol("quote"), key}), value)
+			args = append(args, NewSlice([]Scmer{compilerSpecialForm("quote"), key}), value)
 		}
 		for index := range env.Numbered {
 			key := NewNthLocalVar(NthLocalVar(index))
 			value := Scmer(key)
 			if depth > 0 {
-				value = NewSlice([]Scmer{NewSymbol("outer"), NewInt(int64(depth)), value})
+				value = NewSlice([]Scmer{compilerSpecialForm("outer"), NewInt(int64(depth)), value})
 			}
-			args = append(args, NewSlice([]Scmer{NewSymbol("quote"), key}), value)
+			args = append(args, NewSlice([]Scmer{compilerSpecialForm("quote"), key}), value)
 		}
 		depth++
 	}
-	if ctx.Env == nil {
+	if exportBindings && lexical == nil {
 		args = append(args, NewAny(jitRuntimeEnvFrameMarker), NewNil())
 	}
-	return args
+	plan.args = args
+	return plan
+}
+
+// jitEmitRuntimeCaptureCall uses the existing rooted operand and descriptor
+// call owners. Only the selected Env argument differs from an ordinary call:
+// root-relative tails are read from the actual invocation, never an AST atom.
+func jitEmitRuntimeCaptureCall(ctx *JITContext, fn func(...Scmer) Scmer, prefix []Scmer, plan jitRuntimeCapturePlan, sliceBase Reg, result JITValueDesc) JITValueDesc {
+	stackStart := ctx.BPOffset
+	count := len(prefix) + 1 + len(plan.args)
+	argsOff := ctx.AllocStack(int32(count * 16))
+	values := make([]JITValueDesc, count)
+	for i, expression := range prefix {
+		values[i] = jitCompileRootedCallValueAt(ctx, expression, sliceBase, argsOff+int32(i*16))
+	}
+	tailOff := argsOff + int32(len(prefix)*16)
+	if plan.rootDepth > 0 {
+		env := jitCurrentRuntimeEnv(ctx)
+		depth := JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(int64(plan.rootDepth - 1))}
+		target := jitAllocTrackedPair(ctx, tagAny)
+		boxed := jitEmitGoCallPairViaTemporary(ctx, GoFuncAddr(jitBoxRuntimeEnvAtDepth), []JITValueDesc{env, depth}, target)
+		ctx.EmitStoreScmerToStack(boxed, tailOff)
+		ctx.FreeDesc(&boxed)
+		ctx.FreeDesc(&env)
+		values[len(prefix)] = JITValueDesc{Loc: LocStackPair, Type: tagAny, StackOff: tailOff, Rooted: true}
+	} else {
+		values[len(prefix)] = jitCompileRootedCallValueAt(ctx, NewAny(plan.tail), sliceBase, tailOff)
+	}
+	for i, expression := range plan.args {
+		index := len(prefix) + 1 + i
+		values[index] = jitCompileRootedCallValueAt(ctx, expression, sliceBase, argsOff+int32(index*16))
+	}
+	out := jitEmitGoVariadicCallFromDescs(ctx, fn, values, result)
+	ctx.FreeStack(ctx.BPOffset - stackStart)
+	return out
 }
 
 func jitCompileSpecialThunk(ctx *JITContext, body Scmer, sliceBase Reg, result JITValueDesc) JITValueDesc {
+	// The established thunk ABI flattens explicit local inputs. An opaque
+	// external frame cannot supply that layout; retain the existing per-bound
+	// native closure path rather than sharing a template with guessed slots.
+	if jitPlanRuntimeCaptures(ctx, ctx.Env, false).dynamic {
+		panic("jit: reusable template cannot flatten an opaque thunk frame")
+	}
 	symbols := jitVisibleSymbols(ctx)
 	params := make([]Scmer, 0, ctx.LocalSlotCount+len(symbols))
 	argExprs := make([]Scmer, 0, 1+ctx.LocalSlotCount+len(symbols))
@@ -2755,8 +2869,14 @@ func jitCompileSpecialThunk(ctx *JITContext, body Scmer, sliceBase Reg, result J
 	if callable.GetTag() != tagProc || callable.Proc() == nil || callable.Proc().compiled() == nil {
 		panic("jit: special-form child did not compile")
 	}
-	argExprs = append([]Scmer{callable}, argExprs...)
-	return jitEmitGoVariadicCallFromExprs(ctx, jitMakeSpecialThunk, argExprs, sliceBase, result, false)
+	// These explicit parameters already represent the native local/symbol
+	// inputs. Rebind only the child's external En tail, without inserting or
+	// replaying those native frames as additional lexical ancestors.
+	plan := jitRuntimeCapturePlan{tail: outer, args: argExprs}
+	if ctx.RuntimeEnvOwner {
+		plan.rootDepth = 1
+	}
+	return jitEmitRuntimeCaptureCall(ctx, jitMakeSpecialThunk, []Scmer{callable}, plan, sliceBase, result)
 }
 
 func jitStaticProcForExpr(ctx *JITContext, expr Scmer) (Scmer, *Proc, bool) {
@@ -2788,7 +2908,11 @@ func jitStaticProcForExpr(ctx *JITContext, expr Scmer) (Scmer, *Proc, bool) {
 			return Scmer{}, nil, false
 		}
 	}
-	if runtimeEnv, ok := ctx.RuntimeEnv.Any().(*Env); ok && runtimeEnv != nil {
+	selected := jitPlanRuntimeCaptures(ctx, ctx.Env, false)
+	if selected.dynamic {
+		return Scmer{}, nil, false
+	}
+	if runtimeEnv := selected.tail; runtimeEnv != nil {
 		if binding := runtimeEnv.FindRead(symbol); binding != nil && binding != &Globalenv {
 			return Scmer{}, nil, false
 		}
@@ -2856,23 +2980,25 @@ func jitCompileDynamicCall(ctx *JITContext, callableExpr Scmer, operands []Scmer
 	bindingEnv := ctx.Env
 	for binding.IsSlice() {
 		parts := binding.Slice()
-		if len(parts) != 3 || jitSyntaxKind(parts[0]) != SyntaxOuter {
+		if len(parts) != 3 {
+			break
+		}
+		declaration := jitCallDeclaration(ctx, parts[0], bindingEnv)
+		if declaration == nil || declaration.SyntaxKind != SyntaxOuter {
 			break
 		}
 		depth, valid := outerDepthLiteral(parts[1])
 		if !valid {
 			break
 		}
-		for ; depth > 0 && bindingEnv != nil; depth-- {
-			bindingEnv = bindingEnv.Outer
-		}
+		bindingEnv = jitOuterEnv(bindingEnv, depth)
 		binding = parts[2].WithoutSourceInfo()
 	}
 	var known JITValueDesc
 	if bindingEnv != nil {
 		if binding.IsSymbol() {
 			known, _ = bindingEnv.Lookup(binding.Symbol())
-		} else if binding.IsNthLocalVar() && int(binding.NthLocalVar()) < len(bindingEnv.Numbered) {
+		} else if binding.IsNthLocalVar() && bindingEnv.RuntimeDepth == 0 && !bindingEnv.DynamicRuntime && int(binding.NthLocalVar()) < len(bindingEnv.Numbered) {
 			known = bindingEnv.Numbered[binding.NthLocalVar()]
 		}
 	}
@@ -2911,7 +3037,12 @@ func jitCompileDynamicCall(ctx *JITContext, callableExpr Scmer, operands []Scmer
 	}
 	ctx.Coverage.DynamicCalls++
 	stackStart := ctx.BPOffset
-	callable := jitCompileRootedCallValue(ctx, callableExpr, sliceBase)
+	previousCallHead := ctx.runtimeTemplateCallHead
+	ctx.runtimeTemplateCallHead = true
+	callable := func() JITValueDesc {
+		defer func() { ctx.runtimeTemplateCallHead = previousCallHead }()
+		return jitCompileRootedCallValue(ctx, callableExpr, sliceBase)
+	}()
 	operandOff := ctx.AllocStack(int32(len(operands) * 16))
 	operandValues := make([]JITValueDesc, len(operands))
 	for index, operand := range operands {
@@ -3046,8 +3177,8 @@ func jitEmitDynamicCallableAt(ctx *JITContext, callable JITValueDesc, operandVal
 	args := make([]JITValueDesc, 0, len(operandValues)+2)
 	args = append(args, callable)
 
-	env := jitCurrentRuntimeEnv(ctx)
-	args = append(args, env)
+	env, depth := jitRuntimeEnvOperands(ctx, jitPlanRuntimeCaptures(ctx, ctx.Env, false))
+	args = append(args, env, depth)
 	if len(operandValues) <= 2 {
 		args = append(args, operandValues...)
 	} else {
@@ -3296,20 +3427,84 @@ func jitCompileSelfCall(ctx *JITContext, operands []Scmer, sliceBase Reg, result
 	return target
 }
 
+// The root getter stays root-relative. Selected ancestry belongs to this one
+// capture-plan operand owner, shared by symbol and external-numbered reads.
+func jitRuntimeEnvOperands(ctx *JITContext, plan jitRuntimeCapturePlan) (JITValueDesc, JITValueDesc) {
+	depth := int64(0)
+	var environment JITValueDesc
+	if plan.rootDepth > 0 {
+		environment = jitCurrentRuntimeEnv(ctx)
+		depth = int64(plan.rootDepth - 1)
+	} else {
+		ctx.TrackPointer(unsafe.Pointer(plan.tail))
+		reg := ctx.AllocReg()
+		environment = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: reg, RelocatablePointer: true, Rooted: true}
+		ctx.BindReg(reg, &environment)
+		ctx.EmitMovRegImm64(reg, uint64(uintptr(unsafe.Pointer(plan.tail))))
+	}
+	return environment, JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(depth), NoHeapPointer: true}
+}
+
 func jitCompileRuntimeSymbol(ctx *JITContext, symbol Scmer, result JITValueDesc) JITValueDesc {
 	ctx.ReclaimUntrackedRegs()
+	plan := jitPlanRuntimeCaptures(ctx, ctx.Env, false)
+	if plan.dynamic && ctx.runtimeTemplateCallHead {
+		panic("jit: runtime frame template has an unresolved external callable")
+	}
 	symbolImm := JITValueDesc{Loc: LocImm, Type: tagSymbol, Imm: symbol}
 	ctx.TrackImm(symbol)
-	env := jitCurrentRuntimeEnv(ctx)
+	env, depth := jitRuntimeEnvOperands(ctx, plan)
 	symbolPair := jitAllocTrackedPair(ctx, tagSymbol)
 	symbolPair = jitPlaceIntoPair(ctx, &symbolImm, symbolPair)
 	target := jitEnsureResultPair(ctx, result)
-	out := jitEmitGoCallPairViaTemporary(ctx, GoFuncAddr(jitResolveRuntimeSymbol), []JITValueDesc{env, symbolPair}, target)
+	out := jitEmitGoCallPairViaTemporary(ctx, GoFuncAddr(jitResolveRuntimeSymbol), []JITValueDesc{env, depth, symbolPair}, target)
 	out.Type = JITTypeUnknown
 	out = jitRootScmer(ctx, out)
 	ctx.FreeDesc(&env)
 	ctx.FreeDesc(&symbolPair)
 	return out
+}
+
+func jitResolveRuntimeLocal(env *Env, depth int64, index int64) Scmer {
+	origin := env
+	env = jitRuntimeEnvAtDepth(env, depth)
+	if index < 0 || index >= int64(len(env.VarsNumbered)) {
+		// Failure-only frame extents distinguish a wrong lexical address from
+		// a wrong slot inventory. Never print bindings, values, names or stacks.
+		if origin == nil {
+			origin = &Globalenv
+		}
+		var sizes [8]int
+		count := 0
+		frame := origin
+		for frame != nil && count < len(sizes) {
+			sizes[count] = len(frame.VarsNumbered)
+			count++
+			frame = frame.Outer
+		}
+		more := 0
+		if frame != nil {
+			more = 1
+		}
+		panic(fmt.Sprintf("jit: numbered capture is outside its runtime frame (index=%d depth=%d slots=%d origin_slots=%d frames=%v more=%d)", index, depth, len(env.VarsNumbered), len(origin.VarsNumbered), sizes[:count], more))
+	}
+	return env.VarsNumbered[index]
+}
+
+func jitCompileRuntimeLocal(ctx *JITContext, index NthLocalVar, result JITValueDesc) JITValueDesc {
+	ctx.ReclaimUntrackedRegs()
+	plan := jitPlanRuntimeCaptures(ctx, ctx.Env, false)
+	if plan.dynamic && ctx.runtimeTemplateCallHead {
+		panic("jit: runtime frame template has an unresolved external callable")
+	}
+	environment, depth := jitRuntimeEnvOperands(ctx, plan)
+	target := jitEnsureResultPair(ctx, result)
+	out := jitEmitGoCallPairViaTemporary(ctx, GoFuncAddr(jitResolveRuntimeLocal), []JITValueDesc{
+		environment, depth, {Loc: LocImm, Type: tagInt, Imm: NewInt(int64(index)), NoHeapPointer: true},
+	}, target)
+	ctx.FreeDesc(&environment)
+	out.Type = JITTypeUnknown
+	return jitRootScmer(ctx, out)
 }
 
 func jitCompileRuntimeGlobalSymbol(ctx *JITContext, symbol Scmer, result JITValueDesc) JITValueDesc {
@@ -3326,8 +3521,45 @@ func jitCompileRuntimeGlobalSymbol(ctx *JITContext, symbol Scmer, result JITValu
 	return out
 }
 
-// jitEmitSpecialCondition uses a registered branch emitter without imposing
-// a result-register policy on the caller's ordinary value fallback.
+// A source reference is distinct from an already-resolved callable value.
+func jitSourceSymbolReference(value Scmer) (Symbol, bool) {
+	value = value.WithoutSourceInfo()
+	// Eval/JIT treat raw tagAny (including legacy boxes) as literal data.
+	// Optimize may normalize them before this phase; emission must not do so.
+	if value.GetTag() != tagSymbol {
+		return "", false
+	}
+	return value.Symbol(), true
+}
+
+// One callable metadata admission owner serves value and condition emission.
+// Opaque reusable frames never borrow the first actual environment's metadata.
+func jitCallDeclaration(ctx *JITContext, head Scmer, lexical *JITEnv) *Declaration {
+	symbol, reference := jitSourceSymbolReference(head)
+	if !reference {
+		return resolvedNativeCallDeclaration(head)
+	}
+	if lexical != nil {
+		if value, bound := lexical.Lookup(symbol); bound {
+			if value.Loc == LocImm {
+				return resolvedNativeCallDeclaration(value.Imm)
+			}
+			return nil
+		}
+	}
+	plan := jitPlanRuntimeCaptures(ctx, lexical, false)
+	if plan.dynamic || plan.tail == nil {
+		return nil
+	}
+	owner := plan.tail.FindRead(symbol)
+	// Captured frames may be rebound. Only a declaration still owned
+	// by its original global registration can authorize specialization.
+	if owner != &Globalenv {
+		return nil
+	}
+	return owner.registeredNativeDeclaration(symbol, owner.Vars[symbol])
+}
+
 func jitEmitSpecialCondition(ctx *JITContext, expr Scmer, trueLbl, falseLbl JITLabel) bool {
 	if expr.GetTag() == tagSourceInfo {
 		expr = expr.SourceInfo().value
@@ -3335,7 +3567,7 @@ func jitEmitSpecialCondition(ctx *JITContext, expr Scmer, trueLbl, falseLbl JITL
 	if expr.GetTag() == tagSlice {
 		list := expr.Slice()
 		if len(list) > 0 {
-			if declaration := DeclarationForValue(list[0]); declaration != nil &&
+			if declaration := jitCallDeclaration(ctx, list[0], ctx.Env); declaration != nil &&
 				declaration.IsSpecialForm && declaration.Type != nil && declaration.Type.JITEmitCond != nil {
 				declaration.Type.JITEmitCond(ctx, list[1:], trueLbl, falseLbl)
 				return true
@@ -3390,7 +3622,7 @@ func jitCompileExpr(ctx *JITContext, expr Scmer, sliceBase Reg, result JITValueD
 		}
 	}
 	ctx.Coverage.Expressions++
-	if expr.GetTag() == tagSourceInfo {
+	for expr.GetTag() == tagSourceInfo {
 		si := expr.SourceInfo()
 		if ctx.Arena != nil && si.source != "" {
 			ctx.FlushRegisterMoves()
@@ -3441,12 +3673,9 @@ func jitCompileExpr(ctx *JITContext, expr Scmer, sliceBase Reg, result JITValueD
 		// Preserve lexical shadowing before considering a same-named global for
 		// static specialization; the global may only be used when it is the
 		// binding the interpreter would resolve as well.
-		if runtimeEnv, ok := ctx.RuntimeEnv.Any().(*Env); ok && runtimeEnv != nil {
-			if binding := runtimeEnv.FindRead(sym); binding != nil && binding != &Globalenv {
-				if _, exists := binding.Vars[sym]; exists {
-					return jitCompileRuntimeSymbol(ctx, expr, result)
-				}
-			}
+		selected := jitPlanRuntimeCaptures(ctx, ctx.Env, false)
+		if selected.dynamic || selected.rootDepth > 1 || selected.bindsLocal(sym) {
+			return jitCompileRuntimeSymbol(ctx, expr, result)
 		}
 		if v, ok := Globalenv.Vars[sym]; ok {
 			switch v.GetTag() {
@@ -3461,6 +3690,9 @@ func jitCompileExpr(ctx *JITContext, expr Scmer, sliceBase Reg, result JITValueD
 		}
 		return jitCompileRuntimeSymbol(ctx, expr, result)
 	case tagNthLocalVar:
+		if ctx.Env != nil && (ctx.Env.DynamicRuntime || ctx.Env.RuntimeDepth > 0) {
+			return jitCompileRuntimeLocal(ctx, expr.NthLocalVar(), result)
+		}
 		// Load parameter: check inline env first (JITEmitProcInline places args here).
 		idx := int(expr.NthLocalVar())
 		if ctx.Env != nil && idx < len(ctx.Env.Numbered) {
@@ -3548,34 +3780,20 @@ func jitCompileExpr(ctx *JITContext, expr Scmer, sliceBase Reg, result JITValueD
 			return JITValueDesc{Loc: LocImm, Type: tagSlice, Imm: imm,
 				KnownSliceLen: 0, KnownSliceCap: 0, SliceSizeKnown: true}
 		}
-		// Resolve operator
-		head, headOK := scmerSymbol(list[0])
-		decl := DeclarationForValue(list[0])
-		if !headOK {
-			// The optimizer resolves ordinary call heads to their native function
-			// values. Keep using the declaration emitter in that representation as
-			// well: routing an already-known variadic function through ApplyEx would
-			// let it retain the JIT's temporary argument frame.
-			if decl == nil || decl.IsSpecialForm {
-				return jitCompileDynamicCall(ctx, list[0], list[1:], nil, sliceBase, result)
-			}
-			head = Symbol(decl.Name)
+		// SelfSymbols attests the actual recursive Proc identity and the
+		// existing self-call owner rejects an intervening local binding.
+		if head, named := jitSourceSymbolReference(list[0]); named && jitIsSelfCall(ctx, head) {
+			return jitCompileSelfCall(ctx, list[1:], sliceBase, result)
 		}
-		if decl != nil && decl.IsSpecialForm {
+		decl := jitCallDeclaration(ctx, list[0], ctx.Env)
+		if decl == nil {
+			return jitCompileDynamicCall(ctx, list[0], list[1:], nil, sliceBase, result)
+		}
+		if decl.IsSpecialForm {
 			if decl.Type == nil || decl.Type.JITEmit == nil {
 				panic("jit: special form has no declaration emitter: " + decl.Name)
 			}
 			return decl.Type.JITEmit(ctx, list[1:], nil, result)
-		}
-		if jitIsSelfCall(ctx, head) {
-			return jitCompileSelfCall(ctx, list[1:], sliceBase, result)
-		}
-		if decl == nil {
-			var ok bool
-			decl, ok = declarations[string(head)]
-			if !ok {
-				return jitCompileDynamicCall(ctx, list[0], list[1:], nil, sliceBase, result)
-			}
 		}
 		if decl.Type != nil && decl.Type.JITEmit != nil {
 			if decl.Type.JITVirtualArgs {
@@ -3590,7 +3808,7 @@ func jitCompileExpr(ctx *JITContext, expr Scmer, sliceBase Reg, result JITValueD
 					for argExpr.GetTag() == tagSourceInfo {
 						argExpr = argExpr.SourceInfo().value
 					}
-					if argExpr.IsNthLocalVar() {
+					if argExpr.IsNthLocalVar() && (ctx.Env == nil || (!ctx.Env.DynamicRuntime && ctx.Env.RuntimeDepth == 0)) {
 						idx := int(argExpr.NthLocalVar())
 						if ctx.Env != nil && idx < len(ctx.Env.Numbered) {
 							args[i-1] = ctx.Env.Numbered[idx]
@@ -3883,7 +4101,7 @@ func JITEmitProcInlineWithEnv(ctx *JITContext, proc *Proc, env *JITEnv, sliceBas
 	return out
 }
 
-func jitLambdaTemplate(expr Scmer, outer *JITEnv) (*JITLambdaTemplate, bool) {
+func jitLambdaTemplate(ctx *JITContext, expr Scmer, outer *JITEnv) (*JITLambdaTemplate, bool) {
 	for expr.GetTag() == tagSourceInfo {
 		expr = expr.SourceInfo().value
 	}
@@ -3891,7 +4109,11 @@ func jitLambdaTemplate(expr Scmer, outer *JITEnv) (*JITLambdaTemplate, bool) {
 		return nil, false
 	}
 	parts := expr.Slice()
-	if len(parts) < 3 || !scmerIsSymbol(parts[0], "lambda") {
+	if len(parts) < 3 {
+		return nil, false
+	}
+	declaration := jitCallDeclaration(ctx, parts[0], outer)
+	if declaration == nil || declaration.SyntaxKind != SyntaxLambda {
 		return nil, false
 	}
 	params := parts[1]
@@ -3933,24 +4155,21 @@ func jitDeclarationHasCallback(decl *Declaration) bool {
 }
 
 func jitLambdaTemplateCapturesFrame(ctx *JITContext, lambda *JITLambdaTemplate) bool {
-	if lambda == nil || jitExpressionConsumesRuntimeEnv(lambda.Proc.Body) {
+	if lambda == nil || jitExpressionRuntimeEnvUse(lambda.Proc.Body) != 0 {
 		return true
 	}
+	selected := jitPlanRuntimeCaptures(ctx, ctx.Env, false)
 	for _, symbol := range jitLambdaFreeSymbols(lambda.Proc.Params, lambda.Proc.Body) {
+		if selected.dynamic {
+			return true
+		}
 		if ctx.Env != nil {
 			if _, ok := ctx.Env.Lookup(symbol); ok {
 				return true
 			}
 		}
-		if _, ok := Globalenv.Vars[symbol]; ok {
-			continue
-		}
-		if runtimeEnv, ok := ctx.RuntimeEnv.Any().(*Env); ok && runtimeEnv != nil {
-			if binding := runtimeEnv.FindRead(symbol); binding != nil && binding != &Globalenv {
-				if _, exists := binding.Vars[symbol]; exists {
-					return true
-				}
-			}
+		if selected.bindsLocal(symbol) {
+			return true
 		}
 	}
 	outerCaptures, namedOuterCaptures := jitLambdaOuterCaptures(lambda.Proc.Body, true)
@@ -3964,7 +4183,7 @@ func jitCompileCallArgument(ctx *JITContext, decl *Declaration, index, arity int
 		for _, callbackParam := range param.Params {
 			transfersInput = transfersInput || callbackParam != nil && callbackParam.Transfer
 		}
-		if lambda, ok := jitLambdaTemplate(expr, ctx.Env); ok {
+		if lambda, ok := jitLambdaTemplate(ctx, expr, ctx.Env); ok {
 			// A transferring callback can retain or return storage rooted in its
 			// invocation frame. Cross-goroutine consumers therefore need an
 			// independently materialized procedure only when the lambda actually
@@ -3979,7 +4198,7 @@ func jitCompileCallArgument(ctx *JITContext, decl *Declaration, index, arity int
 		for expr.GetTag() == tagSourceInfo {
 			expr = expr.SourceInfo().value
 		}
-		if expr.IsNthLocalVar() {
+		if expr.IsNthLocalVar() && (ctx.Env == nil || (!ctx.Env.DynamicRuntime && ctx.Env.RuntimeDepth == 0)) {
 			idx := int(expr.NthLocalVar())
 			if ctx.Env != nil && idx < len(ctx.Env.Numbered) {
 				return ctx.Env.Numbered[idx]
