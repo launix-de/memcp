@@ -1713,8 +1713,50 @@ func TestClusterTopologyPublishesEveryRebuildSuccessor(t *testing.T) {
 }
 
 func TestClusterDelegationDistinguishesHandoverFromRoutingCycle(t *testing.T) {
-	for _, progress := range []string{"unchanged", "epoch", "generation"} {
-		t.Run(progress, func(t *testing.T) {
+	type step struct {
+		peer        int    // link receiving this request
+		acquireFrom string // owner the request asks not to route back to
+		redirect    *clusterScanRedirect
+	}
+	successor := uuid.NewString()
+	for _, scenario := range []struct {
+		name  string
+		steps func(shard string) []step
+		cycle bool
+	}{
+		// Repeating the same refusal after a native acquisition request loops.
+		{"unchanged", func(shard string) []step {
+			return []step{
+				{0, "", &clusterScanRedirect{Owner: "owner-b", Epoch: 4, Generation: shard}},
+				{1, "", &clusterScanRedirect{Owner: "owner-a", Epoch: 4, Generation: shard}},
+				{1, "owner-a", &clusterScanRedirect{Owner: "owner-a", Epoch: 4, Generation: shard}},
+			}
+		}, true},
+		{"epoch", func(shard string) []step {
+			return []step{
+				{0, "", &clusterScanRedirect{Owner: "owner-b", Epoch: 4, Generation: shard}},
+				{1, "", &clusterScanRedirect{Owner: "owner-a", Epoch: 5, Generation: shard}},
+				{0, "", nil},
+			}
+		}, false},
+		{"generation", func(shard string) []step {
+			return []step{
+				{0, "", &clusterScanRedirect{Owner: "owner-b", Epoch: 4, Generation: shard}},
+				{1, "", &clusterScanRedirect{Owner: "owner-a", Epoch: 4, Generation: uuid.NewString()}},
+				{0, "", nil},
+			}
+		}, false},
+		// The owner hands its rebuilt successor to owner-b, which has not yet
+		// learned that UUID route and still names the owner of the old UUID.
+		{"unobserved-handover", func(shard string) []step {
+			return []step{
+				{0, "", &clusterScanRedirect{Owner: "owner-b", Epoch: 4, Generation: successor}},
+				{1, "", &clusterScanRedirect{Owner: "owner-a", Epoch: 4, Generation: shard}},
+				{1, "owner-a", nil},
+			}
+		}, false},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
 			service := &nodeScanService{}
@@ -1740,47 +1782,47 @@ func TestClusterDelegationDistinguishesHandoverFromRoutingCycle(t *testing.T) {
 				}()
 				result = executor.ExecuteShardScan(expected.Resource, shardScanInvocation{operator: shardExists, condition: condition, neutral: scm.NewBool(false)})
 			}()
-			var result scanResult
-			completed := false
-			for step := 0; step < 3 && !completed; step++ {
-				peer := links[step%2].peer
-				select {
-				case <-peer.outgoing.ready:
+			for _, step := range scenario.steps(expected.Resource.Shard) {
+				peer := links[step.peer].peer
+				for {
+					select {
+					case <-peer.outgoing.ready:
+					case result := <-finished:
+						t.Fatal("delegation finished before its request to", links[step.peer].member.ID, result.err.r)
+					case <-ctx.Done():
+						t.Fatal("no request to", links[step.peer].member.ID, ctx.Err())
+					}
 					message := takeMosi(peer.outgoing)
 					if message.Channel != "scan.execute" {
-						step-- // declarations precede their first referring task
-						continue
+						continue // declarations precede their first referring task
 					}
-					var request struct{ Return, Method string }
+					var request struct {
+						Return, Method string
+						Data           []byte
+					}
 					if err := decodeTestInvocation(message.Channel, message.Payload, &request); err != nil || request.Method != "scan.execute" {
-						t.Fatal("delegation did not use its native scan contract", request, err)
+						t.Fatal("delegation did not use its native scan contract", request.Method, err)
 					}
-					response := remoteScanResult{Redirect: &clusterScanRedirect{Owner: links[(step+1)%2].member.ID, Epoch: 4, Generation: expected.Resource.Shard}}
-					if progress == "epoch" && step == 1 {
-						response.Redirect.Epoch = 5
+					reader := nodeReader{request.Data}
+					if task := reader.scanTask(); task.AcquireFrom != step.acquireFrom {
+						t.Fatalf("request to %s acquires from %q, want %q", links[step.peer].member.ID, task.AcquireFrom, step.acquireFrom)
 					}
-					if progress == "generation" && step == 1 {
-						response.Redirect.Generation = uuid.NewString()
-					}
-					if progress != "unchanged" && step == 2 {
-						response = remoteScanResult{Version: scanWireVersion, Shard: expected, Value: []byte("true"), OutCount: 1}
+					response := remoteScanResult{Version: scanWireVersion, Shard: expected, Value: []byte("true"), OutCount: 1}
+					if step.redirect != nil {
+						response = remoteScanResult{Redirect: step.redirect}
 					}
 					entry, _ := service.handles.Load(controlReturnSlot(request.Return))
 					deliverTestCompletion(t, entry, scanCompletion{Data: mustNodeMetadata(response)})
-				case result = <-finished:
-					completed = true
-				case <-ctx.Done():
-					t.Fatal("delegation did not finish", ctx.Err())
+					break
 				}
 			}
-			if !completed {
-				select {
-				case result = <-finished:
-				case <-ctx.Done():
-					t.Fatal(ctx.Err())
-				}
+			var result scanResult
+			select {
+			case result = <-finished:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
 			}
-			if progress != "unchanged" {
+			if !scenario.cycle {
 				if result.err.r != nil || !result.res.Bool() {
 					t.Fatal("live ownership progress was rejected as a cycle", result.err.r)
 				}

@@ -148,7 +148,9 @@ func (executor *clusterScanExecutor) ExecuteShardScan(resource mosiResource, inv
 	candidates := executor.candidates()
 	attempted := make(map[string]bool)
 	var redirected map[string]clusterScanRedirect
+	var acquiring map[string]bool // peers asked to acquire natively instead of routing back
 	acquireFrom := executor.exclude
+	var sent mosiResource // the identity of the latest attempt
 	for len(candidates) > 0 {
 		link := candidates[0]
 		candidates = candidates[1:]
@@ -181,6 +183,7 @@ func (executor *clusterScanExecutor) ExecuteShardScan(resource mosiResource, inv
 			// known native successor; explicit historical inputs use their handle.
 			prepared := executor.expected
 			prepared.Resource = executor.cluster.manager.canonicalResource(prepared.Resource)
+			sent = prepared.Resource
 			remote := peerScanExecutor{peer: link.peer, ctx: ctx, prepared: prepared, acquireFrom: acquireFrom}
 			result = remote.ExecuteShardScan(prepared.Resource, invocation)
 		}()
@@ -198,6 +201,22 @@ func (executor *clusterScanExecutor) ExecuteShardScan(resource mosiResource, inv
 			// Native UUID forwarding is monotonic. Retain one latest refusal
 			// per peer, not an unbounded history of ownership changes.
 			redirected[link.member.ID] = *redirect
+			// An owner names this peer as its successor, but the peer routes back
+			// without newer knowledge: it has not yet observed the handover (for
+			// example the UUID forward of a concurrent rebuild). Ask it once more
+			// to acquire natively; MOSI then waits for the pending handover rather
+			// than bouncing the request between both nodes.
+			if back, ok := redirected[redirect.Owner]; ok && back.Owner == link.member.ID && !acquiring[link.member.ID] &&
+				redirect.Epoch <= back.Epoch && (redirect.Generation == back.Generation || redirect.Generation == sent.Shard) {
+				if acquiring == nil {
+					acquiring = make(map[string]bool)
+				}
+				acquiring[link.member.ID] = true
+				acquireFrom = redirect.Owner
+				attempted[link.member.ID] = false
+				candidates = append([]*clusterLink{link}, candidates...)
+				continue
+			}
 			var target *clusterLink
 			for _, candidate := range executor.cluster.view.Load().links {
 				if candidate.member.ID == redirect.Owner {
