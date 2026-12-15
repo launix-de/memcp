@@ -139,6 +139,112 @@ test_cases:
     expect:
       rows: 100
 
+  # The inner rank is fixed before the LEFT JOIN. Measure the complete
+  # result on the original four documents, including cold preparation.
+  - name: Ranked UNION membership before a tenant lookup
+    performance_rows: 4
+    warmup: 0
+    timing_samples: 1001
+    timing_aggregation: total
+    threshold_ms: 5000
+    setup: &ranked_membership_setup
+      - sql: DROP TABLE IF EXISTS in_dv_doc
+      - sql: DROP TABLE IF EXISTS in_dv_file
+      - sql: DROP TABLE IF EXISTS in_dv_acl
+      - sql: |
+          CREATE TABLE in_dv_file (
+            ID INT PRIMARY KEY,
+            filename VARCHAR(64),
+            search VARCHAR(128)
+          )
+      - sql: |
+          CREATE TABLE in_dv_doc (
+            ID INT PRIMARY KEY,
+            file_id INT,
+            tenant INT,
+            sort_key INT
+          )
+      - sql: |
+          CREATE TABLE in_dv_acl (
+            ID INT PRIMARY KEY,
+            tenant INT,
+            allowed INT
+          )
+      - sql: |
+          INSERT INTO in_dv_file (ID, filename, search) VALUES
+          (10, 'invoice-hit.pdf', 'other'),
+          (20, 'other.pdf', 'needle token'),
+          (30, 'miss.pdf', 'other'),
+          (40, 'cold-a.pdf', 'other'),
+          (50, 'cold-b.pdf', 'other'),
+          (60, 'cold-c.pdf', 'other'),
+          (70, 'cold-d.pdf', 'other'),
+          (80, 'cold-f.pdf', 'other'),
+          (90, 'cold-g.pdf', 'other'),
+          (100, 'cold-h.pdf', 'other')
+      - sql: |
+          INSERT INTO in_dv_doc (ID, file_id, tenant, sort_key) VALUES
+          (1, 10, 1, 20),
+          (2, 20, 1, 10),
+          (3, 30, 1, 30),
+          (4, 10, 2, 5)
+      - sql: |
+          INSERT INTO in_dv_acl (ID, tenant, allowed) VALUES
+          (1, 1, 1),
+          (2, 2, 0)
+    sql: |
+      SELECT x.ID, r.tenant
+      FROM (
+        SELECT d.ID, d.file_id, d.tenant, d.sort_key
+        FROM in_dv_doc d
+        WHERE d.file_id IN (
+          SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%hit%'
+          UNION
+          SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%needle%'
+        )
+        ORDER BY d.sort_key
+        LIMIT 2
+      ) x
+      LEFT JOIN in_dv_acl r ON r.tenant = x.tenant
+    expect:
+      rows: 2
+      unordered: true
+      data:
+        - {ID: 4, tenant: 2}
+        - {ID: 2, tenant: 1}
+    cleanup: &ranked_membership_cleanup
+      - sql: DROP TABLE IF EXISTS in_dv_doc
+      - sql: DROP TABLE IF EXISTS in_dv_file
+      - sql: DROP TABLE IF EXISTS in_dv_acl
+
+  - name: Ordered UNION membership after a tenant join
+    performance_rows: 4
+    warmup: 0
+    timing_samples: 1001
+    timing_aggregation: total
+    threshold_ms: 5000
+    setup: *ranked_membership_setup
+    sql: |
+      SELECT t.ID
+      FROM (
+        SELECT d.ID, d.file_id, d.tenant, d.sort_key
+        FROM in_dv_doc d
+        JOIN in_dv_acl a ON a.tenant = d.tenant AND a.allowed = 1
+      ) t
+      WHERE t.file_id IN (
+        SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%hit%'
+        UNION
+        SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%needle%'
+      )
+      ORDER BY t.sort_key
+      LIMIT 10
+    expect:
+      rows: 2
+      data:
+        - {ID: 2}
+        - {ID: 1}
+    cleanup: *ranked_membership_cleanup
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS pb_order_fact"
   - sql: "DROP TABLE IF EXISTS pb_order_dim"
