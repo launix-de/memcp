@@ -50,7 +50,7 @@ type remoteScanDescribe struct {
 
 type remoteScanTask struct {
 	bindings      *scm.SerializationContext
-	AcquireFrom   string                `json:"acquire_from,omitempty"` // owner explicitly refused capacity before execution
+	AcquireFrom   string                `json:"acquire_from,omitempty"` // owner not to route back to: it refused capacity or named this peer its successor
 	Order         *remoteScanOrder      `json:"order,omitempty"`
 	Operator      shardScanOperator     `json:"operator"`
 	Stride        int                   `json:"stride,omitempty"`
