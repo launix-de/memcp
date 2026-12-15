@@ -618,11 +618,15 @@ func (p *StorageComputeProxy) getValueRLocked(_ *TxContext, idx uint32) scm.Scme
 			continue
 		}
 		deltaIndex := int(idx - p.shard.main_count)
-		if columnIndex, ok := p.shard.deltaColumns[col]; ok && deltaIndex < len(p.shard.deltaRows()) && columnIndex < len(p.shard.deltaRows()[deltaIndex]) {
-			values[i] = p.shard.deltaRows()[deltaIndex][columnIndex]
-		} else {
-			values[i] = scm.NewNil()
+		rows := p.shard.deltaRows()
+		if columnIndex, ok := p.shard.deltaColumns[col]; ok && deltaIndex < len(rows) {
+			row := rows[deltaIndex].Slice()
+			if columnIndex < len(row) {
+				values[i] = row[columnIndex]
+				continue
+			}
 		}
+		values[i] = scm.NewNil()
 	}
 	value := scm.Apply(p.computor, values...)
 	p.mu.Lock()

@@ -720,7 +720,11 @@ func buildForEachVisibleRunShard(mainCount uint32, deltaCount int, deleted map[u
 		deltaColumns: make(map[string]int),
 		main_count:   mainCount,
 	}
-	shard.publishDeltaRows(make([][]scm.Scmer, deltaCount))
+	rows := make([]scm.Scmer, deltaCount)
+	for i := range rows {
+		rows[i] = scm.NewSlice(nil)
+	}
+	shard.publishDeltaRows(rows)
 	shard.deletions.Reset()
 	for idx := range deleted {
 		shard.deletions.Set(uint(idx), true)

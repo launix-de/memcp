@@ -464,7 +464,7 @@ func TestAddedNullableFreshColumnKeepsExistingDeltaRows(t *testing.T) {
 		defer release.Release()
 		shard.mu.RLock()
 		defer shard.mu.RUnlock()
-		return &shard.deltaRows()[0][0]
+		return &shard.deltaRows()[0].Slice()[0]
 	}()
 	tbl.CreateColumn(nil, "fresh", "INT", nil, nil)
 	func() {
@@ -472,7 +472,7 @@ func TestAddedNullableFreshColumnKeepsExistingDeltaRows(t *testing.T) {
 		defer release.Release()
 		shard.mu.RLock()
 		defer shard.mu.RUnlock()
-		if &shard.deltaRows()[0][0] != row {
+		if &shard.deltaRows()[0].Slice()[0] != row {
 			t.Fatal("fresh nullable ADD copied existing delta rows")
 		}
 		if _, exists := shard.deltaColumns["fresh"]; exists {

@@ -628,7 +628,8 @@ func (u *storageShard) load() {
 				break
 			}
 			var maxVal uint64
-			for _, row := range u.deltaRows() {
+			for _, entry := range u.deltaRows() {
+				row := entry.Slice()
 				if colIdx < len(row) && !row[colIdx].IsNil() {
 					// Match live INSERT: only positive explicit IDs advance the counter.
 					if v := scm.ToInt(row[colIdx]); v > 0 && uint64(v) > maxVal {
@@ -3504,7 +3505,7 @@ func (t *storageShard) materializedInsertedRowsLocked(firstNewInsertIdx int) ([]
 	logVals := make([][]scm.Scmer, len(newRows))
 	for i, row := range newRows {
 		rowCopy := make([]scm.Scmer, len(idx2col))
-		copy(rowCopy, row)
+		copy(rowCopy, row.Slice())
 		logVals[i] = rowCopy
 	}
 	return idx2col, logVals
@@ -3520,7 +3521,8 @@ func (t *storageShard) insertPreparedLocked(columns []string, values [][]scm.Scm
 		declarations := t.t.columnDeclarations()
 		newRows := t.deltaRows()[firstNewInsertIdx:]
 		triggerInsertRows = make([]dataset, len(newRows))
-		for i, deltaRow := range newRows {
+		for i, entry := range newRows {
+			deltaRow := entry.Slice()
 			row := make(dataset, len(declarations))
 			for j, colDesc := range declarations {
 				if colidx, ok := t.deltaColumns[colDesc.Name]; ok && colidx < len(deltaRow) {
@@ -3725,15 +3727,17 @@ func (t *storageShard) insertDataset(columns []string, values [][]scm.Scmer, onF
 		// same values in the same order. Compare only the fully initialized
 		// payload. The earlier row can be invisible or reserved. Never reuse
 		// its recid, visibility, index entry, or transaction ownership.
-		if repeatDistance > 0 && repeatDistance <= len(rows) && slices.Equal(rows[len(rows)-repeatDistance], newrow) {
-			newrow = rows[len(rows)-repeatDistance]
+		entry := scm.NewSlice(newrow)
+		if repeatDistance > 0 && repeatDistance <= len(rows) && slices.Equal(rows[len(rows)-repeatDistance].Slice(), newrow) {
+			entry = rows[len(rows)-repeatDistance]
 		} else {
-			payloadBytes += deltaPayloadSize(newrow)
+			payloadBytes += deltaPayloadSize(entry)
 		}
-		rows = append(rows, newrow)
+		rows = append(rows, entry)
 	}
 	insertedBytes := t.appendDeltaRows(rows, payloadBytes)
-	for i, newrow := range rows[firstNew:] {
+	for i, entry := range rows[firstNew:] {
+		newrow := entry.Slice()
 		recid := t.main_count + uint32(firstNew+i)
 		// The row payload belongs to the shard; only native index overhead
 		// is charged here. Computed-key indexes invalidate without callbacks.
@@ -3807,11 +3811,13 @@ func (t *storageShard) insertDatasetFromLog(columns []string, values [][]scm.Scm
 				newrow[t.deltaColumns[col]] = captured.Value
 			}
 		}
-		rows = append(rows, newrow)
-		payloadBytes += deltaPayloadSize(newrow)
+		entry := scm.NewSlice(newrow)
+		rows = append(rows, entry)
+		payloadBytes += deltaPayloadSize(entry)
 	}
 	t.appendDeltaRows(rows, payloadBytes)
-	for i, newrow := range rows[firstNew:] {
+	for i, entry := range rows[firstNew:] {
+		newrow := entry.Slice()
 		recid := t.main_count + uint32(firstNew+i)
 		for _, index := range t.Indexes {
 			index.insertDelta(recid, newrow)
@@ -4113,10 +4119,13 @@ func (t *storageShard) EstimateFilteredRows(conditionCols []string, condition sc
 }
 
 // A published batch owns its row directory and the distinct payload arrays.
+// Each entry is the native slice descriptor for a single row, preserving its
+// own width as columns are added. The directory itself stays a Go slice, so
+// the descriptor's length limit applies only to rows, as in payload sizing.
 // An index may borrow a payload, so choose sharing before index publication.
 // Absolute registration and incremental growth use the same byte count.
 type deltaStorage struct {
-	rows         [][]scm.Scmer
+	rows         []scm.Scmer
 	payloadBytes uint
 }
 
@@ -4124,17 +4133,17 @@ func (d *deltaStorage) size() uint {
 	if d == nil {
 		return 0
 	}
-	return uint(unsafe.Sizeof(*d)) + uint(cap(d.rows))*uint(unsafe.Sizeof([]scm.Scmer{})) + d.payloadBytes
+	return uint(unsafe.Sizeof(*d)) + uint(cap(d.rows))*uint(unsafe.Sizeof(scm.Scmer{})) + d.payloadBytes
 }
 
-func deltaPayloadSize(row []scm.Scmer) uint {
-	// The scalar wrapper is transient. Only the backing array is retained.
-	return scm.ComputeSize(scm.NewSlice(row)) - uint(unsafe.Sizeof(scm.Scmer{}))
+func deltaPayloadSize(row scm.Scmer) uint {
+	// The directory already pays for the descriptor, including unused capacity.
+	return scm.ComputeSize(row) - uint(unsafe.Sizeof(row))
 }
 
 // deltaRows borrows a published immutable slice header. Writers append only beyond
 // its visible extent; existing rows remain immutable across capacity growth.
-func (t *storageShard) deltaRows() [][]scm.Scmer {
+func (t *storageShard) deltaRows() []scm.Scmer {
 	if d := t.insertRows.Load(); d != nil {
 		return d.rows
 	}
@@ -4143,7 +4152,7 @@ func (t *storageShard) deltaRows() [][]scm.Scmer {
 
 // Replacement paths (transfer, schema changes, initialization) build independent
 // rows. They do not inherit sharing or accounting from the outgoing generation.
-func (t *storageShard) publishDeltaRows(rows [][]scm.Scmer) {
+func (t *storageShard) publishDeltaRows(rows []scm.Scmer) {
 	var payloadBytes uint
 	for _, row := range rows {
 		payloadBytes += deltaPayloadSize(row)
@@ -4151,7 +4160,7 @@ func (t *storageShard) publishDeltaRows(rows [][]scm.Scmer) {
 	t.publishDeltaStorage(t.insertRows.Load(), rows, payloadBytes)
 }
 
-func (t *storageShard) appendDeltaRows(rows [][]scm.Scmer, added uint) int64 {
+func (t *storageShard) appendDeltaRows(rows []scm.Scmer, added uint) int64 {
 	previous := t.insertRows.Load()
 	if previous != nil {
 		added += previous.payloadBytes
@@ -4160,7 +4169,7 @@ func (t *storageShard) appendDeltaRows(rows [][]scm.Scmer, added uint) int64 {
 	return int64(next.size()) - int64(previous.size())
 }
 
-func (t *storageShard) publishDeltaStorage(previous *deltaStorage, rows [][]scm.Scmer, payloadBytes uint) *deltaStorage {
+func (t *storageShard) publishDeltaStorage(previous *deltaStorage, rows []scm.Scmer, payloadBytes uint) *deltaStorage {
 	next := &deltaStorage{rows: rows, payloadBytes: payloadBytes}
 	if !t.insertRows.CompareAndSwap(previous, next) {
 		panic("concurrent delta publication without mutation ownership")
@@ -4169,7 +4178,7 @@ func (t *storageShard) publishDeltaStorage(previous *deltaStorage, rows [][]scm.
 }
 
 func (t *storageShard) getDelta(idx int, col string) scm.Scmer {
-	item := t.deltaRows()[idx]
+	item := t.deltaRows()[idx].Slice()
 	colidx, ok := t.deltaColumns[col]
 	if ok {
 		if colidx < len(item) {
@@ -4394,7 +4403,7 @@ func (t *storageShard) rebuild(all bool) *storageShard {
 	var columnSnapshot map[string]ColumnStorage
 	var indexSnapshot []*StorageIndex
 	var deltaColumnsSnapshot map[string]int
-	var insertsSnapshot [][]scm.Scmer
+	var insertsSnapshot []scm.Scmer
 	var mainCount uint32
 	var maxInsertIndex int
 	var deletions NonLockingReadMap.NonBlockingBitMap
@@ -4446,7 +4455,7 @@ func (t *storageShard) rebuild(all bool) *storageShard {
 				for col, index := range t.deltaColumns {
 					deltaColumnsSnapshot[col] = index
 				}
-				insertsSnapshot = append([][]scm.Scmer(nil), t.deltaRows()[:maxInsertIndex]...)
+				insertsSnapshot = append([]scm.Scmer(nil), t.deltaRows()[:maxInsertIndex]...)
 				mainCount = t.main_count
 			}
 			break
@@ -4556,7 +4565,7 @@ func (t *storageShard) rebuild(all bool) *storageShard {
 		rebuildIndexes(indexSnapshot, result, true)
 
 		getDelta := func(idx int, col string) scm.Scmer {
-			item := insertsSnapshot[idx]
+			item := insertsSnapshot[idx].Slice()
 			if colidx, ok := deltaColumnsSnapshot[col]; ok && colidx < len(item) {
 				return item[colidx]
 			}

@@ -4612,7 +4612,8 @@ func Init(en scm.Env) {
 							}
 							var deltaSize uint
 							if dIdx, ok := s.deltaColumns[col.Name]; ok {
-								for _, row := range s.deltaRows() {
+								for _, entry := range s.deltaRows() {
+									row := entry.Slice()
 									if dIdx < len(row) {
 										deltaSize += row[dIdx].ComputeSize()
 									}

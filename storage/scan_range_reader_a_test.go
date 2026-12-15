@@ -143,7 +143,7 @@ func readerACollectRangeNullIDs(t *testing.T, shard *storageShard, composite, fo
 			if id < shard.main_count {
 				value = getters[0].get(id)
 			} else {
-				value = getters[0].deltaValue(id, shard.deltaRows()[id-shard.main_count])
+				value = getters[0].deltaValue(id, shard.deltaRows()[id-shard.main_count].Slice())
 			}
 			got = append(got, value.Int())
 		}
