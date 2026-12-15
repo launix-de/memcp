@@ -2137,6 +2137,19 @@ outer joins. */
 			(if (not (source_is_base_table? source))
 				(neumann_fail "build_queryplan" "window-stage lowering only supports base tables")
 				true)
+			(define condition (qassoc_get facts (quote condition) true))
+			(define filtered (and (row_number_stage? stage) (not (literal_true? condition))))
+			(if (and filtered (not (empty_list? (query_expr_session_reads condition))))
+				(neumann_fail "build_queryplan" "session-dependent rank input needs a query-local carrier")
+				true)
+			(define filtercols (if filtered (extract_columns_for_alias source condition)
+				(qassoc_get facts (quote physical_filtercols) '())))
+			(define filterfn (if filtered
+				(list (quote lambda)
+					(map filtercols (lambda (column)
+						(scan_callback_symbol_for_alias (source_alias source) column)))
+					(lower_column_expr_for_alias source condition))
+				(qassoc_get facts (quote physical_filterfn) nil)))
 			(define map_params (cons (quote $set)
 				(map mapcols (lambda (col) (symbol col)))))
 			(define mapped_expr (cons mapfn map_params))
@@ -2154,9 +2167,8 @@ outer joins. */
 					"sortcols" (quoted_runtime_list sortcols)
 					"sortdirs" (cons (quote list) sortdirs)
 					"partitioncount" partitioncount
-					"filtercols" (quoted_runtime_list
-						(qassoc_get facts (quote physical_filtercols) '()))
-					"filter" (qassoc_get facts (quote physical_filterfn) nil)
+					"filtercols" (quoted_runtime_list filtercols)
+					"filter" filterfn
 					"mapcols" (quoted_runtime_list mapcols)
 					"mapreducefn" mapreduce_expr
 					"reduceinit" reduceinit)))
@@ -2646,6 +2658,32 @@ logical window-stage remains unchanged and contains no createcolumn artifact. */
 				_ nil))
 		_ nil)))
 
+/* Only a single, unpartitioned rank has a global upper bound. The
+ordered scan counts accepted inputs, so it may stop at that bound. Keep
+the lower bound in the continuation to preserve the original numbering. */
+(define row_number_scan_limit (lambda (block partitioncount rank_filter)
+	(if (or (nil? rank_filter) (not (equal? partitioncount 0))
+			(not (nil? (qb_limit block))) (not (nil? (qb_offset block))))
+		(coalesceNil (qb_limit block) -1)
+		(reduce (car rank_filter) (lambda (limit bound)
+			(begin
+				(define value (cadr bound))
+				(if (and (equal? (car bound) (quote <=))
+						(> value 0) (equal? value (floor value))
+						(or (< limit 0) (< value limit)))
+					value
+					limit))) -1))))
+
+/* Both fused scans and joined scans must number exactly the producer's
+input. Later predicates can reject a row but cannot change its rank. */
+(define row_number_input_predicate (lambda (stage)
+	(qassoc_get (os_facts stage) (quote rank_input)
+		(qassoc_get (os_facts stage) (quote condition) true))))
+
+(define row_number_input_condition (lambda (src stage)
+	(requalify_single_source_expr (source_alias (os_source stage)) (source_alias src)
+		(row_number_input_predicate stage))))
+
 (define lower_fused_row_number_block (lambda (block)
 	(match (qb_stages block)
 		(cons stage rest) (if (or (not (empty_list? rest)) (not (row_number_stage? stage)))
@@ -2662,12 +2700,17 @@ logical window-stage remains unchanged and contains no createcolumn artifact. */
 								(define fields (expand_query_block_fields (qb_sources block) (qb_fields block)))
 								(define condition (combine_where (qb_where block) (source_join_expr src)))
 								(define row_number_filter (extract_row_number_filter src col condition))
-								(if (expr_contains_driver_membership? condition)
+								/* Only the producer's WHERE precedes numbering. A consumer's
+								predicate is evaluated by the continuation at its original rank. */
+								(define pre_condition (row_number_input_condition src stage))
+								(if (or (expr_contains_driver_membership? condition)
+									(not (nil? (qb_offset block)))
+									(and (not (nil? (qb_limit block)))
+										(or (not (nil? row_number_filter)) (not (expression_equal? pre_condition condition)))))
 									nil
 									(if (not (row_number_order_compatible? src (coalesceNil (qb_order block) '()) sortcols sortdirs))
 										nil
 										(begin
-											(define pre_condition (if (nil? row_number_filter) condition (nth row_number_filter 2)))
 											(define membership (driver_membership_for_source src pre_condition))
 											(define membership_table_expr (if (nil? membership) nil (recset_project_join_expr_for_membership src membership)))
 											(define effective_membership (if (nil? membership_table_expr) nil membership))
@@ -2684,7 +2727,8 @@ logical window-stage remains unchanged and contains no createcolumn artifact. */
 												(extract_columns_for_alias src effective_pre_condition))))
 											(define fieldcols (merge_unique (extract_assoc fields (lambda (_title expr)
 												(extract_columns_for_alias src expr)))))
-											(define scan_mapcols (merge_unique (list (without_col fieldcols col) mapcols)))
+											(define scan_mapcols (merge_unique (list (without_col fieldcols col) mapcols
+												(without_col (extract_columns_for_alias src effective_condition) col))))
 											(define filter_expr (list (quote lambda)
 												(map filtercols (lambda (filter_col) (scan_callback_symbol_for_alias (source_alias src) filter_col)))
 												(lower_column_expr_for_alias src filter_condition)))
@@ -2723,7 +2767,7 @@ logical window-stage remains unchanged and contains no createcolumn artifact. */
 												(cons (quote list) (window_scan_dirs sortdirs))
 												0
 												(coalesceNil (qb_offset block) 0)
-												(coalesceNil (qb_limit block) -1)
+												(row_number_scan_limit block partitioncount row_number_filter)
 												(cons (quote list) scan_mapcols)
 												mapreduce_expr
 												(list (quote list) nil 0)
@@ -2968,9 +3012,12 @@ column expressions, without creating a temporary storage table. */
 	(if (empty_list? (qb_sources block))
 		(lower_zero_source_query_block block)
 		(if (single_source? (qb_sources block))
-			(if (table_function_relation? (source_relation (car (qb_sources block))))
-				(lower_table_function_query_block block (car (qb_sources block)))
-				(lower_single_source_query_block block))
+			(if (or (query_block? (source_relation (car (qb_sources block))))
+				(union_block? (source_relation (car (qb_sources block)))))
+				(lower_multi_source_query_block block)
+				(if (table_function_relation? (source_relation (car (qb_sources block))))
+					(lower_table_function_query_block block (car (qb_sources block)))
+					(lower_single_source_query_block block)))
 			(lower_multi_source_query_block block)))))
 
 (define row_number_stage_consumed_by_source? (lambda (stage src)
@@ -5666,6 +5713,21 @@ chooses the producer/driver implementation from canonical stage facts. */
 				postlude
 				(if (empty_list? postlude) '() (list nil)))))))))
 
+/* Session-dependent rank filters cannot be stored on the shared source.
+Rank the qualifying rows in producer order before ordering the output. */
+(define lower_session_rank_window (lambda (block)
+	(match (qb_stages block)
+		'(stage)
+		(if (and (row_number_stage? stage)
+			(not (empty_list? (query_expr_session_reads (row_number_input_predicate stage)))))
+			(lower_completed_order_window block (expand_query_block_fields (qb_sources block) (qb_fields block))
+				(lambda (fields _bounded)
+					(lower_fused_row_number_block (make_query_block
+						(qb_schema block) (qb_sources block) fields (qb_where block)
+						'() nil '() nil nil (qb_hidden block) (qb_stages block) (qb_facts block)))))
+			nil)
+		_ nil)))
+
 (define lower_query_block_with_cataloged_stages (lambda (block)
 	(if (empty_list? (qb_stages block))
 		(lower_simple_query_block_with_cataloged_stages block)
@@ -5676,7 +5738,8 @@ chooses the producer/driver implementation from canonical stage facts. */
 				(if (not (nil? fused_window_offset))
 					fused_window_offset
 					(begin
-						(define fused_row_number (lower_fused_row_number_block block))
+						(define fused_row_number (coalesceNil (lower_fused_row_number_block block)
+							(lower_session_rank_window block)))
 						(if (not (nil? fused_row_number))
 							fused_row_number
 							(lower_simple_query_block_with_cataloged_stages
@@ -6182,28 +6245,8 @@ lookup for each ordered driver candidate. */
 								(quote group_cache_probe)))
 						nil)
 					(begin
-						(define carriers (map (union_branches input) candidate_recset_branch_carrier))
-						(define supported (and (not (empty_list? carriers))
-							(not (reduce carriers (lambda (missing carrier)
-								(or missing (nil? carrier))) false))))
-						(if (not supported)
-							nil
-							(begin
-								(define first_carrier (car carriers))
-								(define compatible (reduce (cdr carriers) (lambda (same carrier)
-									(and same
-										(and (equal? (source_table_expr (nth carrier 0))
-											(source_table_expr (nth first_carrier 0)))
-											(equal? (nth carrier 1) (nth first_carrier 1))))) true))
-								(if (not compatible)
-									nil
-									(list
-										(source_table_expr (nth first_carrier 0))
-										(nth first_carrier 1)
-										(list (quote recset_union)
-											(physical_query_tx_symbol)
-											(cons (quote list) (map carriers (lambda (carrier)
-												(nth carrier 2))))))))))))
+						(define carriers (union_candidate_carriers input))
+						(if (nil? carriers) nil (candidate_recset_union_parts carriers)))))
 			(begin
 				(define input_src (nth descriptor 0))
 				(define source_col (nth descriptor 1))
@@ -6490,9 +6533,10 @@ RecSet; membership edges retain their own physical operators. */
 		(define residual (strip_driver_membership_for_source src condition membership))
 		/* The join continuation produces the rank after ordering. Use its
 		pre-window predicate when building the input set, leaving the bound
-		on the continuation and all ordinary conjuncts on the driver. */
+		and consumer predicates on the continuation. */
 		(define window (row_number_stage_for_source window_stages src residual))
-		(define residual_condition (if (nil? window) residual (nth (cadr window) 2)))
+		(define residual_condition (if (nil? window) residual
+			(strip_driver_membership_for_source src (row_number_input_condition src (car window)) membership)))
 		(define driver_condition (combine_where_terms
 			(filter (split_and_terms (coalesceNil residual_condition true)) (lambda (term)
 				(not (expr_contains_driver_membership? term))))
@@ -7309,27 +7353,30 @@ the physical read set so a predicate never runs before that source is bound. */
 		((quote get_column) tblvar tbl_ignorecase column _col_ignorecase) (and (equal? column col) (source_alias_matches? src (source_alias src) tblvar tbl_ignorecase))
 		_ false)))
 
+/* OFFSET and LIMIT can contribute two bounds to one rank. Keep every
+matching conjunct on the rank consumer. The source scan may only evaluate
+the remaining input predicates, before the row number exists. */
 (define extract_row_number_filter (lambda (src col condition)
-	(match (coalesceNil condition true)
-		((symbol and) left right) (begin
-			(define left_match (extract_row_number_filter src col left))
-			(if (nil? left_match)
-				(begin
-					(define right_match (extract_row_number_filter src col right))
-					(if (nil? right_match)
-						nil
-						(list (nth right_match 0) (nth right_match 1) (combine_where left (nth right_match 2)))))
-				(list (nth left_match 0) (nth left_match 1) (combine_where (nth left_match 2) right))))
-		((quote and) left right)
-		(extract_row_number_filter src col (list (quote and) left right))
-		'(op expr limit) (if (and (number? limit) (row_number_condition_expr? src col expr))
-			(if (equal? op (quote <=))
-				(list (quote le) limit true)
-				(if (or (equal? op (quote equal??)) (equal? op (quote equal?)))
-					(list (quote eq) limit true)
-					nil))
-			nil)
-		_ nil)))
+	(begin
+		(define parts (reduce (split_and_terms condition) (lambda (acc term)
+			(begin
+				(define bound (match term
+					'(op expr limit)
+					(if (and (number? limit) (row_number_condition_expr? src col expr))
+						(if (or (equal? op (quote <=)) (equal? op (quote >)))
+							(list op limit)
+							(if (or (equal? op (quote equal??)) (equal? op (quote equal?)))
+								(list (quote equal?) limit)
+								nil))
+						nil)
+					_ nil))
+				(if (nil? bound)
+					(list (car acc) (cons term (cadr acc)))
+					(list (cons bound (car acc)) (cadr acc)))))
+			(list '() '())))
+		(if (empty_list? (car parts))
+			nil
+			(list (reverse (car parts)) (build_and_terms (reverse (cadr parts))))))))
 
 (define row_number_stage_for_source (lambda (stages src condition)
 	(reduce (coalesceNil stages '()) (lambda (found stage)
@@ -8673,21 +8720,28 @@ partition order columns as one fused physical operator. */
 				(cons (quote list) (map partitioncols (lambda (col) (symbol (concat alias "." col))))))))))
 
 (define replace_lowered_row_number_symbol (lambda (alias col expr)
-	(if (equal? expr (symbol (concat alias "." col)))
+	(if (and (symbol? expr) (expression_equal? expr (symbol (concat alias "." col))))
 		(quote __row_number)
 		(match expr
+			((symbol quote) _value) expr
 			(cons head tail) (cons (replace_lowered_row_number_symbol alias col head)
 				(map tail (lambda (item) (replace_lowered_row_number_symbol alias col item))))
 			_ expr))))
 
-(define build_join_row_number_scan_pipeline (lambda (schema all_sources src default_alias needed_exprs remaining_condition row_expr stage_filter membership_var membership_filter column_recipe stages result_mode probe_context combines_state continuation outer_scan)
+(define build_join_row_number_scan_pipeline (lambda (schema all_sources src default_alias needed_exprs remaining_condition post_outer_condition row_expr stage_filter membership_var membership_filter column_recipe stages result_mode probe_context combines_state continuation outer_scan)
 	(begin
 		(define alias (source_alias src))
 		(define stage (nth stage_filter 0))
-		(define filter (nth stage_filter 1))
-		(define mode (nth filter 0))
-		(define limit (nth filter 1))
-		(define stripped_condition (nth filter 2))
+		(define rank_filter (nth stage_filter 1))
+		(define rank_matches (build_and_terms (map (car rank_filter) (lambda (bound)
+			(list (car bound) (quote next_rownum) (cadr bound))))))
+		(define input (row_number_input_condition src stage))
+		(define stripped_condition (strip_driver_membership_for_source src input
+			(driver_membership_for_source src input)))
+		(define input_terms (split_and_terms stripped_condition))
+		(define post_condition (combine_where_terms
+			(filter (split_and_terms (cadr rank_filter)) (lambda (term)
+				(nil? (find input_terms (lambda (prior) (expression_equal? prior term)) nil)))) true))
 		(match stage
 			'(_ _id _stage_src col sortcols sortdirs partitioncount mapcols _mapfn _reducefn _reduceinit _facts)
 			(begin
@@ -8701,16 +8755,36 @@ partition order columns as one fused physical operator. */
 				(define raw_mapcols (if (nil? column_recipe)
 					(join_cols_for_alias all_sources default_alias alias needed_exprs)
 					(join_recipe_mapcols column_recipe alias)))
-				(define scan_mapcols (merge_unique (list (without_col raw_mapcols col) mapcols)))
+				(define outer (or outer_scan (source_outer? src)))
+				(define reduces (join_scan_reduce? result_mode))
+				(define row_reduce (join_scan_reduce_expr result_mode combines_state))
+				(define neutral (join_scan_neutral_expr result_mode))
+				(define scan_mapcols (merge_unique (list (without_col raw_mapcols col) mapcols
+					(without_col (join_filter_cols_for_alias all_sources default_alias alias post_outer_condition) col)
+					(without_col (join_filter_cols_for_alias all_sources default_alias alias post_condition) col))))
 				(define table_expr (source_table_expr_using stages src))
-				(define rewritten_row_expr (replace_lowered_row_number_symbol alias col row_expr))
 				(define filter_expr (list (quote lambda)
 					(map filtercols (lambda (filter_col) (scan_callback_symbol_for_alias alias filter_col)))
 					(lower_column_expr_for_join_truth_context
 						all_sources default_alias filter_condition
 						(probe_work_context_rows_for_alias probe_context alias))))
-				(define continuation_expr (list (quote lambda) (list (quote __row_number))
-					(continuation remaining_condition rewritten_row_expr '())))
+				/* The native scan sees rank inputs. Only the ranked ON predicate
+				can prove a match. Keep that bit even if WHERE rejects its row. */
+				(define lower_rank_predicate (lambda (expr)
+					(replace_lowered_row_number_symbol alias col
+						(lower_column_expr_for_join_truth_context all_sources default_alias expr
+							(probe_work_context_rows_for_alias probe_context alias)))))
+				/* The terminal continuation lowers pending rank predicates too.
+				Bind those reads together with the projection they guard. */
+				(define consumer (replace_lowered_row_number_symbol alias col
+					(continuation remaining_condition row_expr '())))
+				(define consumer (if (literal_true? post_outer_condition) consumer
+					(list 'if (lower_rank_predicate post_outer_condition) consumer (join_scan_skip_expr result_mode))))
+				(define accepted (if outer (list 'list true consumer) consumer))
+				(define continuation_expr (list 'lambda (list '__row_number)
+					(if (literal_true? post_condition) accepted
+						(list 'if (lower_rank_predicate post_condition) accepted
+							(if outer (list 'list false nil) (join_scan_skip_expr result_mode))))))
 				(define map_expr (list (quote lambda)
 					(map scan_mapcols (lambda (map_col) (symbol (concat alias "." map_col))))
 					(list (quote list)
@@ -8727,14 +8801,14 @@ partition order columns as one fused physical operator. */
 							(list (quote equal?) (quote row_partition) (quote prev_partition))))
 						(list (quote define) (quote next_rownum) (list (quote if) (quote same_partition) (list (quote +) (quote prev_rownum) 1) 1))
 						(list (quote if)
-							(row_number_count_match_expr mode (quote next_rownum) limit)
+							rank_matches
 							(list (quote !begin)
 								(list (quote continuation) (quote next_rownum))
 								(list (quote list) (quote row_partition) (quote next_rownum)))
 							(list (quote list) (quote row_partition) (quote next_rownum))))))
-				(define dataset_reduce_expr (if (join_scan_reduce? result_mode)
+				(define dataset_reduce_expr (if (or outer reduces)
 					(begin
-						(define reduce_value (join_scan_reduce_expr result_mode combines_state))
+						(define reduce_value (if outer (join_operand_tuple_reduce_expr row_reduce reduces) row_reduce))
 						(list (quote lambda) (list (quote state) (quote mapped))
 							(list (quote begin)
 								(list (quote define) (quote prev_partition) (list (quote car) (quote state)))
@@ -8748,7 +8822,7 @@ partition order columns as one fused physical operator. */
 								(list (quote define) (quote next_rownum) (list (quote if) (quote same_partition) (list (quote +) (quote prev_rownum) 1) 1))
 								(list (quote define) (quote next_aggregate)
 									(list (quote if)
-										(row_number_count_match_expr mode (quote next_rownum) limit)
+										rank_matches
 										(list reduce_value (quote aggregate) (list (quote continuation) (quote next_rownum)))
 										(quote aggregate)))
 								(list (quote list) (quote row_partition) (quote next_rownum) (quote next_aggregate)))))
@@ -8769,13 +8843,21 @@ partition order columns as one fused physical operator. */
 					-1
 					(cons (quote list) scan_mapcols)
 					mapreduce_expr
-					(if (join_scan_reduce? result_mode)
-						(list (quote list) nil 0 (join_scan_neutral_expr result_mode))
-						(list (quote list) nil 0))
-					(or outer_scan (source_outer? src))))
-				(if (join_scan_reduce? result_mode)
-					(list (quote car) (list (quote cdr) (list (quote cdr) scan_expr)))
-					scan_expr))
+					(if (or outer reduces)
+						(list 'list nil 0 (if outer (list 'list false neutral) neutral))
+						(list 'list nil 0))
+					false))
+				(define result (if (or outer reduces)
+					(list 'car (list 'cdr (list 'cdr scan_expr))) scan_expr))
+				(if outer (begin
+					(define params (cons '__row_number (map scan_mapcols (lambda (name)
+						(scan_callback_symbol_for_alias alias name)))))
+					(define missing (cons (list 'lambda params consumer) (map params (lambda (_name) nil))))
+					(define matched (symbol (concat "__rank_match:" alias)))
+					(list (list 'lambda (list matched)
+						(list 'if (list 'car matched) (list 'cadr matched)
+							(if reduces (list row_reduce neutral missing) missing))) result))
+					result))
 			_ (neumann_fail "build_queryplan" "malformed ROW_NUMBER stage")))))
 
 (define join_scan_reduce? (lambda (result_mode)
@@ -10623,7 +10705,7 @@ keeps one ON-match bit and the caller's accumulator, including NULL extension. *
 					'(reducer params body) (scan_mapreduce_expr params reducer body)))
 				(define scan_expr
 					(if (not (nil? row_number_stage_filter))
-						(build_join_row_number_scan_pipeline schema all_sources src default_alias needed_exprs remaining_condition row_expr row_number_stage_filter membership_var membership_filter column_recipe stages result_mode probe_context combines_state continuation outer_scan)
+						(build_join_row_number_scan_pipeline schema all_sources src default_alias needed_exprs remaining_condition post_outer_condition row_expr row_number_stage_filter membership_var membership_filter column_recipe stages result_mode probe_context combines_state continuation outer_scan)
 						(if use_batch_accept
 							(begin
 								(define ordercols (scan_order_sort_columns_for_join_driver
@@ -11586,24 +11668,38 @@ physical decision and preserve its runtime recompile gate. */
 (define lower_materialized_join_order (lambda (schema sources plan default_alias needed_exprs
 	final_condition fields order_items offset_value limit_value stages facts)
 	(begin
+		(define source_block (make_query_block schema sources fields final_condition '() nil
+			order_items limit_value offset_value '() stages facts))
+		(lower_completed_order_window source_block fields (lambda (materialized_fields bounded)
+			(begin
+				(define driver (join_optimizer_source_by_alias sources (join_optimizer_tree_first_alias plan)))
+				/* Leading driver keys improve Top-K admission order, but never justify
+				braking: complete joined tuples, including tied prefixes, own the window. */
+				(define prefix (if bounded (car (split_order_items_for_join_driver
+					sources default_alias driver order_items stages final_condition '())) '()))
+				(build_join_scan_rows schema sources plan default_alias needed_exprs
+					final_condition materialized_fields prefix 0 -1 false stages facts)))))))
+
+/* The consumer orders complete visible rows plus any hidden order keys.
+Both joins and invocation-dependent ranks can feed the same bounded Top-K
+or query-local ordered table. */
+(define lower_completed_order_window (lambda (source_block fields producer_plan)
+	(begin
+		(define schema (qb_schema source_block))
+		(define facts (qb_facts source_block))
+		(define order_items (coalesceNil (qb_order source_block) '()))
+		(define limit_value (qb_limit source_block))
+		(define offset_value (qb_offset source_block))
 		(define projection (materialized_order_projection fields order_items 0 '()))
 		(define materialized_fields (nth projection 0))
 		(define order_positions (nth projection 1))
 		(define visible_width (count fields))
 		(define id (concat "__join_materialized_" (fnv_hash (serialize (list fields order_items)))))
-		(define rows (symbol (concat id "_rows")))
 		(define emit (symbol (concat id "_emit")))
 		(define row (symbol (concat id "_row")))
-		(define collect_lock (symbol (concat id "_collect_lock")))
 		(define compiled_limit (planner_literal_value limit_value (planner_context_session facts)))
 		(define bounded (and (number? compiled_limit) (>= compiled_limit 0)))
-		(define driver (join_optimizer_source_by_alias sources (join_optimizer_tree_first_alias plan)))
-		/* Leading driver keys improve Top-K admission order, but never justify
-		braking: complete joined tuples, including tied prefixes, own the window. */
-		(define prefix (if bounded (car (split_order_items_for_join_driver
-			sources default_alias driver order_items stages final_condition '())) '()))
-		(define unordered (build_join_scan_rows schema sources plan default_alias needed_exprs
-			final_condition materialized_fields prefix 0 -1 false stages facts))
+		(define unordered (producer_plan materialized_fields bounded))
 		(define finite_window
 			(list (quote stream_window_reduce) (coalesceNil offset_value 0) (coalesceNil limit_value -1)
 				(list (quote lambda) (list (quote _acc) row)
@@ -11617,31 +11713,35 @@ physical decision and preserve its runtime recompile gate. */
 					(union_materialized_compare_body order_positions (order_relations_default order_items)))))
 		/* Reading the compile binding records a parameter guard; another LIMIT
 		regime recompiles rather than retaining an incompatible finite window. */
-		(if bounded finite_window
-			(list (quote begin)
-				(list (quote define) rows (list (quote newsession)))
-				(list (quote define) collect_lock (list (quote mutex)))
-				(list rows "count" 0)
-				(list (quote define) emit (quote resultrow))
-				(list (quote set) (quote resultrow)
-					(list (quote lambda) (list row)
-						(list collect_lock (physical_query_tx_symbol)
-							(list (quote lambda) '() (list (quote begin)
-								(list rows (list rows "count") row)
-								(list rows "count" (list (quote +) (list rows "count") 1)))))))
-				unordered
-				(list (quote set) (quote resultrow) emit)
-				(list (quote map)
-					(build_materialized_order_window
-						(list (quote map) (list (quote produceN) (list rows "count"))
-							(list (quote lambda) (list (quote __join_materialized_index))
-								(list rows (quote __join_materialized_index))))
-						order_positions
-						(order_relations_default order_items)
-						(coalesceNil offset_value 0) (coalesceNil limit_value -1))
-					(list (quote lambda) (list row)
-						(list emit (list (quote materialized_visible_row) row visible_width)))))))
-))
+		(if (nil? unordered) nil (if bounded finite_window
+			(begin
+				(define names (map (produceN (intdiv (count materialized_fields) 2))
+					(lambda (index) (concat "v" index))))
+				(define params (map names (lambda (column) (symbol (concat id "_" column)))))
+				(define columns (mapIndex (extract_assoc materialized_fields (lambda (_title expr) expr))
+					(lambda (index expr) (list 'list (nth names index) "any"
+						(physical_expr_collation source_block expr)))))
+				(define producer (list
+					(list 'lambda (list 'resultrow) unordered)
+					(list 'lambda (list row)
+						(list emit (cons 'list (map (produceN (intdiv (count materialized_fields) 2))
+							(lambda (index) (list 'nth row (+ (* 2 index) 1)))))))))
+				(define target (symbol (concat id "_table")))
+				(list 'with_materialized_table (physical_query_tx_symbol) schema
+					(cons 'list columns)
+					(list 'lambda (list emit) producer)
+					(list 'lambda (list target)
+						(compile_scan_plan 'scan_order (physical_query_tx_symbol) target
+							(quoted_runtime_list '()) (list 'lambda '() true)
+							(quoted_runtime_list (map order_positions (lambda (index) (nth names index))))
+							(quoted_runtime_list (order_relations_default order_items))
+							0 (coalesceNil offset_value 0) (coalesceNil limit_value -1)
+							(quoted_runtime_list (slice names 0 (intdiv visible_width 2)))
+							(list 'lambda (cons '__scan_acc (slice params 0 (intdiv visible_width 2)))
+								(list 'resultrow (cons 'list (merge (mapIndex
+									(extract_assoc fields (lambda (title _expr) title))
+									(lambda (index title) (list title (nth params index))))))))
+							nil false)))))))))
 
 (define lower_zero_source_query_block_as_dataset_reduce (lambda (block fields row_mapper reduce_expr neutral_expr)
 	(begin
@@ -14151,8 +14251,8 @@ compilation break-even estimate smaller and hide a later specialization. */
 
 (define sql_truncate (lambda (schema tbl planning_session tx)
 	(build_dml_plan tbl nil
-				(make_query_block schema (list (list tbl schema tbl false nil)) nil true
-					nil nil nil nil nil nil nil nil) planning_session tx)))
+		(make_query_block schema (list (list tbl schema tbl false nil)) nil true
+			nil nil nil nil nil nil nil nil) planning_session tx)))
 
 (define explain_union_ir_metadata (lambda (ir)
 	(begin

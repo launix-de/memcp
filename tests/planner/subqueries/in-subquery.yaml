@@ -3001,6 +3001,127 @@ test_cases:
       - sql: "DROP TABLE IF EXISTS in_prune_lookup"
       - sql: "DROP TABLE IF EXISTS in_prune_rhs"
 
+  - name: "SQL ordered membership with overlapping aliases"
+    syntax: mysql
+    sql: |
+      SELECT d.ID FROM in_fop_files d
+      WHERE d.ID IN (
+        SELECT a.result FROM in_renderjob a WHERE a.ID <= 102
+        UNION
+        SELECT b.result FROM in_renderjob b WHERE b.ID >= 102
+      ) ORDER BY d.ID DESC LIMIT 2
+    expect: {rows: 2, data: [{ID: 3}, {ID: 1}]}
+  - name: "SQL ordered membership with different projected columns"
+    syntax: mysql
+    sql: |
+      SELECT d.ID FROM in_fop_files d
+      WHERE d.ID IN (
+        SELECT a.result FROM in_nullable_rhs a WHERE a.ID = 1
+        UNION
+        SELECT b.grp FROM in_nullable_rhs b WHERE b.ID = 2
+      ) ORDER BY d.ID DESC LIMIT 2
+    expect: {rows: 2, data: [{ID: 2}, {ID: 1}]}
+  - name: "SQL ordered membership with different source tables"
+    syntax: mysql
+    sql: |
+      SELECT d.ID FROM in_fop_files d
+      WHERE d.ID IN (
+        SELECT a.result FROM in_renderjob a WHERE a.ID = 101
+        UNION
+        SELECT b.ID FROM membership_item b WHERE b.ID = 5
+      ) ORDER BY d.ID DESC LIMIT 2
+    expect: {rows: 2, data: [{ID: 5}, {ID: 1}]}
+  - name: "SQL ordered membership with only NULLs in the second branch"
+    syntax: mysql
+    sql: |
+      SELECT d.ID FROM in_fop_files d
+      WHERE d.ID IN (
+        SELECT a.result FROM in_renderjob a WHERE a.ID = 101
+        UNION
+        SELECT b.result FROM in_nullable_rhs b WHERE b.ID >= 2
+      ) ORDER BY d.ID DESC LIMIT 2
+    expect: {rows: 1, data: [{ID: 1}]}
+  - name: "PSQL ordered membership with overlapping aliases"
+    syntax: psql
+    sql: |
+      SELECT d.ID FROM in_fop_files d
+      WHERE d.ID IN (
+        SELECT a.result FROM in_renderjob a WHERE a.ID <= 102
+        UNION
+        SELECT b.result FROM in_renderjob b WHERE b.ID >= 102
+      ) ORDER BY d.ID DESC LIMIT 2
+    expect: {rows: 2, data: [{ID: 3}, {ID: 1}]}
+  - name: "PSQL ordered membership with different projected columns"
+    syntax: psql
+    sql: |
+      SELECT d.ID FROM in_fop_files d
+      WHERE d.ID IN (
+        SELECT a.result FROM in_nullable_rhs a WHERE a.ID = 1
+        UNION
+        SELECT b.grp FROM in_nullable_rhs b WHERE b.ID = 2
+      ) ORDER BY d.ID DESC LIMIT 2
+    expect: {rows: 2, data: [{ID: 2}, {ID: 1}]}
+  - name: "PSQL ordered membership with different source tables"
+    syntax: psql
+    sql: |
+      SELECT d.ID FROM in_fop_files d
+      WHERE d.ID IN (
+        SELECT a.result FROM in_renderjob a WHERE a.ID = 101
+        UNION
+        SELECT b.ID FROM membership_item b WHERE b.ID = 5
+      ) ORDER BY d.ID DESC LIMIT 2
+    expect: {rows: 2, data: [{ID: 5}, {ID: 1}]}
+  - name: "PSQL ordered membership with only NULLs in the second branch"
+    syntax: psql
+    sql: |
+      SELECT d.ID FROM in_fop_files d
+      WHERE d.ID IN (
+        SELECT a.result FROM in_renderjob a WHERE a.ID = 101
+        UNION
+        SELECT b.result FROM in_nullable_rhs b WHERE b.ID >= 2
+      ) ORDER BY d.ID DESC LIMIT 2
+    expect: {rows: 1, data: [{ID: 1}]}
+  - name: "TSQL ordered membership with overlapping aliases"
+    syntax: tsql
+    sql: |
+      SELECT TOP 2 d.ID FROM in_fop_files d
+      WHERE d.ID IN (
+        SELECT a.result FROM in_renderjob a WHERE a.ID <= 102
+        UNION
+        SELECT b.result FROM in_renderjob b WHERE b.ID >= 102
+      ) ORDER BY d.ID DESC
+    expect: {rows: 2, data: [{ID: 3}, {ID: 1}]}
+  - name: "TSQL ordered membership with different projected columns"
+    syntax: tsql
+    sql: |
+      SELECT TOP 2 d.ID FROM in_fop_files d
+      WHERE d.ID IN (
+        SELECT a.result FROM in_nullable_rhs a WHERE a.ID = 1
+        UNION
+        SELECT b.grp FROM in_nullable_rhs b WHERE b.ID = 2
+      ) ORDER BY d.ID DESC
+    expect: {rows: 2, data: [{ID: 2}, {ID: 1}]}
+  - name: "TSQL ordered membership with different source tables"
+    syntax: tsql
+    sql: |
+      SELECT TOP 2 d.ID FROM in_fop_files d
+      WHERE d.ID IN (
+        SELECT a.result FROM in_renderjob a WHERE a.ID = 101
+        UNION
+        SELECT b.ID FROM membership_item b WHERE b.ID = 5
+      ) ORDER BY d.ID DESC
+    expect: {rows: 2, data: [{ID: 5}, {ID: 1}]}
+  - name: "TSQL ordered membership with only NULLs in the second branch"
+    syntax: tsql
+    sql: |
+      SELECT TOP 2 d.ID FROM in_fop_files d
+      WHERE d.ID IN (
+        SELECT a.result FROM in_renderjob a WHERE a.ID = 101
+        UNION
+        SELECT b.result FROM in_nullable_rhs b WHERE b.ID >= 2
+      ) ORDER BY d.ID DESC
+    expect: {rows: 1, data: [{ID: 1}]}
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS in_prefilter_doc"
   - sql: "DROP TABLE IF EXISTS in_prefilter_file"

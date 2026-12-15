@@ -140,7 +140,7 @@ test_cases:
       rows: 100
 
   # The inner rank is fixed before the LEFT JOIN. Measure the complete
-  # result on the original four documents, including cold preparation.
+  # result on the original four documents and on a sparse larger driver.
   - name: Ranked UNION membership before a tenant lookup
     performance_rows: 4
     warmup: 0
@@ -148,29 +148,36 @@ test_cases:
     timing_aggregation: total
     threshold_ms: 5000
     setup: &ranked_membership_setup
-      - sql: DROP TABLE IF EXISTS in_dv_doc
-      - sql: DROP TABLE IF EXISTS in_dv_file
-      - sql: DROP TABLE IF EXISTS in_dv_acl
-      - sql: |
+      - &rank_drop_doc
+        sql: DROP TABLE IF EXISTS in_dv_doc
+      - &rank_drop_file
+        sql: DROP TABLE IF EXISTS in_dv_file
+      - &rank_drop_acl
+        sql: DROP TABLE IF EXISTS in_dv_acl
+      - &rank_create_file
+        sql: |
           CREATE TABLE in_dv_file (
             ID INT PRIMARY KEY,
             filename VARCHAR(64),
             search VARCHAR(128)
           )
-      - sql: |
+      - &rank_create_doc
+        sql: |
           CREATE TABLE in_dv_doc (
             ID INT PRIMARY KEY,
             file_id INT,
             tenant INT,
             sort_key INT
           )
-      - sql: |
+      - &rank_create_acl
+        sql: |
           CREATE TABLE in_dv_acl (
             ID INT PRIMARY KEY,
             tenant INT,
             allowed INT
           )
-      - sql: |
+      - &rank_seed_file
+        sql: |
           INSERT INTO in_dv_file (ID, filename, search) VALUES
           (10, 'invoice-hit.pdf', 'other'),
           (20, 'other.pdf', 'needle token'),
@@ -182,17 +189,19 @@ test_cases:
           (80, 'cold-f.pdf', 'other'),
           (90, 'cold-g.pdf', 'other'),
           (100, 'cold-h.pdf', 'other')
-      - sql: |
+      - &rank_seed_doc
+        sql: |
           INSERT INTO in_dv_doc (ID, file_id, tenant, sort_key) VALUES
           (1, 10, 1, 20),
           (2, 20, 1, 10),
           (3, 30, 1, 30),
           (4, 10, 2, 5)
-      - sql: |
+      - &rank_seed_acl
+        sql: |
           INSERT INTO in_dv_acl (ID, tenant, allowed) VALUES
           (1, 1, 1),
           (2, 2, 0)
-    sql: |
+    sql: &ranked_membership_query |
       SELECT x.ID, r.tenant
       FROM (
         SELECT d.ID, d.file_id, d.tenant, d.sort_key
@@ -206,7 +215,7 @@ test_cases:
         LIMIT 2
       ) x
       LEFT JOIN in_dv_acl r ON r.tenant = x.tenant
-    expect:
+    expect: &ranked_membership_result
       rows: 2
       unordered: true
       data:
@@ -245,6 +254,71 @@ test_cases:
         - {ID: 1}
     cleanup: *ranked_membership_cleanup
 
+  - name: Sparse ranked UNION membership before a tenant lookup
+    performance_rows: 100000
+    warmup: 0
+    timing_samples: 51
+    timing_aggregation: total
+    threshold_ms: 5000
+    setup:
+      - *rank_drop_doc
+      - *rank_drop_file
+      - *rank_drop_acl
+      - *rank_create_file
+      - *rank_create_doc
+      - *rank_create_acl
+      - *rank_seed_file
+      - *rank_seed_doc
+      - *rank_seed_acl
+      - scm: |
+          (begin
+            (insert (table "memcp-tests" false "in_dv_doc" false)
+              '("ID" "file_id" "tenant" "sort_key")
+              (map (produceN (- {rows} 4)) (lambda (i) (list (+ i 5) 30 1 0))))
+            (rebuild))
+    sql: *ranked_membership_query
+    expect: *ranked_membership_result
+    cleanup: *ranked_membership_cleanup
+
+  # Both pages start after the first ordered input. Include cold preparation.
+  - name: "Perf: derived pagination limit 2"
+    performance_rows: 10000
+    warmup: 0
+    timing_samples: 101
+    timing_aggregation: total
+    threshold_ms: 5000
+    setup:
+      - sql: DROP TABLE IF EXISTS trace_limit_parent
+      - sql: |
+          CREATE TABLE trace_limit_parent (
+            id INT PRIMARY KEY,
+            label_id INT,
+            value_id INT
+          )
+      - scm: |
+          (begin
+            (insert (table "{database}" false "trace_limit_parent" false)
+              '("id" "label_id" "value_id")
+              (map (produceN {rows}) (lambda (i) (list (+ i 1) nil (+ i 1)))))
+            (rebuild)
+            "ok")
+    sql: SELECT page.id FROM (SELECT source.id FROM trace_limit_parent source ORDER BY source.value_id LIMIT 2 OFFSET 1) page
+    expect:
+      rows: 2
+      data: [{id: 2}, {id: 3}]
+
+  - name: "Perf: derived pagination limit 5"
+    performance_rows: 10000
+    warmup: 0
+    timing_samples: 101
+    timing_aggregation: total
+    threshold_ms: 5000
+    sql: SELECT renamed.id FROM (SELECT base.id FROM trace_limit_parent base ORDER BY base.value_id LIMIT 5 OFFSET 1) renamed
+    expect:
+      rows: 5
+      data: [{id: 2}, {id: 3}, {id: 4}, {id: 5}, {id: 6}]
+
 cleanup:
+  - sql: DROP TABLE IF EXISTS trace_limit_parent
   - sql: "DROP TABLE IF EXISTS pb_order_fact"
   - sql: "DROP TABLE IF EXISTS pb_order_dim"

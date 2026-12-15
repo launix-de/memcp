@@ -195,6 +195,114 @@ test_cases:
         - {id: 3, title: "Invoice C", file: "invoice_v2.pdf"}
         - {id: 4, title: "Empty Doc", file: null}
 
+  - name: mysql WHERE sees only the unmatched document
+    syntax: mysql
+    sql: |
+      SELECT d.id, r.rn
+      FROM doc d LEFT JOIN (
+        SELECT doc, id AS rev, ROW_NUMBER() OVER (PARTITION BY doc ORDER BY created DESC) AS rn
+        FROM doc_revision
+      ) r ON r.doc = d.id AND r.rn = 1 WHERE r.rn IS NULL ORDER BY d.id
+    expect:
+      rows: 1
+      data: [{id: 4, rn: null}]
+
+  - name: mysql Missing second revisions extend once
+    syntax: mysql
+    sql: |
+      SELECT d.id, r.rev, r.rn
+      FROM doc d LEFT JOIN (
+        SELECT doc, id AS rev, ROW_NUMBER() OVER (PARTITION BY doc ORDER BY created DESC) AS rn
+        FROM doc_revision
+      ) r ON r.doc = d.id AND r.rn = 2 ORDER BY d.id
+    expect:
+      rows: 4
+      data: [{id: 1, rev: 7, rn: 2}, {id: 2, rev: null, rn: null}, {id: 3, rev: 5, rn: 2}, {id: 4, rev: null, rn: null}]
+
+  - name: mysql Count separates matched and null extended ranks
+    syntax: mysql
+    sql: |
+      SELECT COUNT(*) AS n, COUNT(r.rev) AS hits
+      FROM doc d LEFT JOIN (
+        SELECT doc, id AS rev, ROW_NUMBER() OVER (PARTITION BY doc ORDER BY created DESC) AS rn
+        FROM doc_revision
+      ) r ON r.doc = d.id AND r.rn = 2
+    expect:
+      rows: 1
+      data: [{n: 4, hits: 2}]
+
+  - name: psql WHERE sees only the unmatched document
+    syntax: psql
+    sql: |
+      SELECT d.id, r.rn
+      FROM doc d LEFT JOIN (
+        SELECT doc, id AS rev, ROW_NUMBER() OVER (PARTITION BY doc ORDER BY created DESC) AS rn
+        FROM doc_revision
+      ) r ON r.doc = d.id AND r.rn = 1 WHERE r.rn IS NULL ORDER BY d.id
+    expect:
+      rows: 1
+      data: [{id: 4, rn: null}]
+
+  - name: psql Missing second revisions extend once
+    syntax: psql
+    sql: |
+      SELECT d.id, r.rev, r.rn
+      FROM doc d LEFT JOIN (
+        SELECT doc, id AS rev, ROW_NUMBER() OVER (PARTITION BY doc ORDER BY created DESC) AS rn
+        FROM doc_revision
+      ) r ON r.doc = d.id AND r.rn = 2 ORDER BY d.id
+    expect:
+      rows: 4
+      data: [{id: 1, rev: 7, rn: 2}, {id: 2, rev: null, rn: null}, {id: 3, rev: 5, rn: 2}, {id: 4, rev: null, rn: null}]
+
+  - name: psql Count separates matched and null extended ranks
+    syntax: psql
+    sql: |
+      SELECT COUNT(*) AS n, COUNT(r.rev) AS hits
+      FROM doc d LEFT JOIN (
+        SELECT doc, id AS rev, ROW_NUMBER() OVER (PARTITION BY doc ORDER BY created DESC) AS rn
+        FROM doc_revision
+      ) r ON r.doc = d.id AND r.rn = 2
+    expect:
+      rows: 1
+      data: [{n: 4, hits: 2}]
+
+  - name: tsql WHERE sees only the unmatched document
+    syntax: tsql
+    sql: |
+      SELECT d.id, r.rn
+      FROM doc d LEFT JOIN (
+        SELECT doc, id AS rev, ROW_NUMBER() OVER (PARTITION BY doc ORDER BY created DESC) AS rn
+        FROM doc_revision
+      ) r ON r.doc = d.id AND r.rn = 1 WHERE r.rn IS NULL ORDER BY d.id
+    expect:
+      rows: 1
+      data: [{id: 4, rn: null}]
+
+  - name: tsql Missing second revisions extend once
+    syntax: tsql
+    sql: |
+      SELECT d.id, r.rev, r.rn
+      FROM doc d LEFT JOIN (
+        SELECT doc, id AS rev, ROW_NUMBER() OVER (PARTITION BY doc ORDER BY created DESC) AS rn
+        FROM doc_revision
+      ) r ON r.doc = d.id AND r.rn = 2 ORDER BY d.id
+    expect:
+      rows: 4
+      data: [{id: 1, rev: 7, rn: 2}, {id: 2, rev: null, rn: null}, {id: 3, rev: 5, rn: 2}, {id: 4, rev: null, rn: null}]
+
+  - name: tsql Count separates matched and null extended ranks
+    syntax: tsql
+    sql: |
+      SELECT COUNT(*) AS n, COUNT(r.rev) AS hits
+      FROM doc d LEFT JOIN (
+        SELECT doc, id AS rev, ROW_NUMBER() OVER (PARTITION BY doc ORDER BY created DESC) AS rn
+        FROM doc_revision
+      ) r ON r.doc = d.id AND r.rn = 2
+    expect:
+      rows: 1
+      data: [{n: 4, hits: 2}]
+
   # =========================================================================
   # Cleanup
   # =========================================================================
