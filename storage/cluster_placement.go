@@ -14,10 +14,16 @@ import "time"
 import "fmt"
 import "context"
 import "runtime"
+import "slices"
 import "hash/fnv"
 import "sync/atomic"
 import "github.com/google/uuid"
 import "github.com/launix-de/memcp/storage/mosi"
+
+type scanExhaustion struct {
+	sequence uint64
+	resource mosiResource
+}
 
 type clusterCapacityRejection struct{}
 
@@ -149,6 +155,7 @@ func (executor *clusterScanExecutor) ExecuteShardScan(resource mosiResource, inv
 	attempted := make(map[string]bool)
 	var redirected map[string]clusterScanRedirect
 	var acquiring map[string]bool // peers asked to acquire natively instead of routing back
+	var referrers []*clusterLink
 	acquireFrom := executor.exclude
 	var sent mosiResource // the identity of the latest attempt
 	for len(candidates) > 0 {
@@ -160,6 +167,9 @@ func (executor *clusterScanExecutor) ExecuteShardScan(resource mosiResource, inv
 		attempted[link.member.ID] = true
 		select {
 		case <-link.peer.done:
+			// A disconnected owner did not refuse capacity. Resume ordinary
+			// placement without authorizing the referring peers to acquire.
+			referrers = nil
 			continue
 		default:
 		}
@@ -227,16 +237,41 @@ func (executor *clusterScanExecutor) ExecuteShardScan(resource mosiResource, inv
 			if target == nil {
 				panic(fmt.Errorf("cluster scan owner %s is unavailable", redirect.Owner))
 			}
+			// A redirect reports ownership before testing local capacity.
+			// Retain the referring worker until the owner actually answers.
+			// A newer handover can revisit an ancestor; keep one entry per peer.
+			referrers = slices.DeleteFunc(referrers, func(previous *clusterLink) bool {
+				return previous.member.ID == target.member.ID
+			})
+			referrers = append(referrers, link)
 			attempted[target.member.ID] = false
 			candidates = append([]*clusterLink{target}, candidates...)
 			continue
 		}
-		if rejected {
-			acquireFrom = link.member.ID
-		}
 		if !rejected {
 			executor.cluster.delegated.Add(1)
 			return result
+		}
+		acquireFrom = link.member.ID
+		// Only this pre-execution refusal lets the referring worker try
+		// its own native acquisition from that owner. No scan ran yet.
+		if n := len(referrers); n > 0 {
+			next := referrers[n-1]
+			referrers = referrers[:n-1]
+			attempted[next.member.ID] = false
+			candidates = append([]*clusterLink{next}, candidates...)
+		}
+	}
+	// Keep the public error stable. Record only exhausted placement, outside
+	// the successful path and without retaining the executor or transaction.
+	last := &executor.cluster.lastExhaustedScan
+	sample := &scanExhaustion{sequence: 1, resource: resource}
+	for previous := last.Load(); ; previous = last.Load() {
+		if previous != nil {
+			sample.sequence = previous.sequence + 1
+		}
+		if last.CompareAndSwap(previous, sample) {
+			break
 		}
 	}
 	panic("cluster has insufficient shard RAM capacity")

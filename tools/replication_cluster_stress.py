@@ -147,10 +147,22 @@ def cluster_suite_config(path):
     return config
 
 
-def cluster_status(node):
-    value = node.client.scm("(cluster_status)").strip()
+def cluster_status(node, *, resources=False):
+    value = node.client.scm("(cluster_status true)" if resources else "(cluster_status)").strip()
     decoded = json.loads(value)
     return json.loads(decoded) if isinstance(decoded, str) else decoded
+
+
+def exhausted_scan_resource(node, identity, sequence):
+    """Fetch details only after failure. Never attribute a newer refusal to this case."""
+    try:
+        sample = cluster_status(node, resources=True)
+        if sample["state"]["self"]["id"] != identity or sample["state"].get("exhausted_scans") != sequence:
+            return {"unavailable": "sample changed"}
+        resource = sample["last_exhausted_scan"]
+        return {key: resource[key] for key in ("database", "table", "shard") if key in resource}
+    except Exception as error:
+        return {"unavailable": type(error).__name__}
 
 
 def cluster_evidence(before, after, data_bytes=0, ingress_index=0):
@@ -173,6 +185,19 @@ def cluster_evidence(before, after, data_bytes=0, ingress_index=0):
     return {"remote_shards": delegated, "remote_nodes": sum(delta > 0 for i, delta in enumerate(received) if i != ingress_index),
             "remote_node_ids": [identity for i, (identity, delta) in enumerate(zip(identities, received)) if i != ingress_index and delta > 0],
             "received": dict(zip(identities, received)), "data_bytes": data_bytes,
+            # Retain the existing operation snapshots even if SQL fails. These
+            # counters describe read admission, never proof of remote execution.
+            "exhausted_scans": {
+                identity: current["state"]["exhausted_scans"]
+                for identity, previous, current in zip(identities, before, after)
+                if current["state"].get("exhausted_scans", 0) > previous["state"].get("exhausted_scans", 0)},
+            "shard_admission": {
+                identity: [{"bytes": sample["budget"].get("ShardMemory"),
+                            "budget": sample["budget"].get("ShardBudget"),
+                            "capacity": sample["state"].get("capacity"),
+                            "connected": sample["state"].get("connected")}
+                           for sample in (previous, current)]
+                for identity, previous, current in zip(identities, before, after)},
             "largest_node_ram": max(item["budget"]["MemoryBudget"] for item in after)}
 
 
@@ -345,6 +370,14 @@ class ClusterSQLTestRunner(SQLTestRunner):
             return True
         except Exception as error:
             current.update(status="failed", error=str(error))
+            if "cluster" in current:
+                print("Shard admission before/after", json.dumps(current["cluster"]["shard_admission"]))
+                evidence = current["cluster"]
+                for node, identity in zip(self.nodes, evidence["received"]):
+                    if identity in evidence["exhausted_scans"]:
+                        sample = exhausted_scan_resource(node, identity, evidence["exhausted_scans"][identity])
+                        evidence.setdefault("last_exhausted_scan", {})[identity] = sample
+                        print("Last exhausted scan", identity, json.dumps(sample))
             # Keep suite failure accounting in the ordinary runner, including
             # cluster evidence failures after a successful SQL result.
             if not self.failed_tests or self.failed_tests[-1][0] != case.get("name"):

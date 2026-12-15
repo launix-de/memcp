@@ -1092,6 +1092,7 @@ func scanOrderMulti(currentTx *TxContext, tables []scanOrderTableSpec, sortdirs 
 		bounds, _ = extendScanAccessWithSortCols(bounds, spec.sortcols, sortdirs)
 		runtime := bounds.ensureRuntime()
 		runtime.extra = scanAccessSegmentFromAnalyzed(appendRecSetBoundary(nil, spec.recset))
+		remoteBounds, remoteSpec := spec.portableOrderInput(bounds)
 		if spec.prefixMerge != nil {
 			bounds = orderedPrefixBounds(bounds, spec.prefixMerge)
 		}
@@ -1212,7 +1213,7 @@ func scanOrderMulti(currentTx *TxContext, tables []scanOrderTableSpec, sortdirs 
 				}
 				var res *shardqueue
 				if acquisitionFailure != nil {
-					res = delegateOrderedQueue(currentTx, s, tableBounds, &tables[tableIdx], sortdirs, limitPartitionCols, offset, shardLimit, acquisitionFailure)
+					res = delegateOrderedQueue(currentTx, s, remoteBounds, remoteSpec, sortdirs, limitPartitionCols, offset, shardLimit, acquisitionFailure)
 				} else {
 					res = s.scan_order(tableBounds, conditionCols, condition, acceptCols, accept, sortcols, sortdirs, limitPartitionCols, offset, shardLimit, callbackCols, currentTx, ss)
 				}

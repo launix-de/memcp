@@ -535,7 +535,7 @@ func TestDeltaBatchPublicationAllowsLockFreeReaders(t *testing.T) {
 			values[i] = []scm.Scmer{scm.NewInt(id), scm.NewString("initialized")}
 		}
 		shard.mu.Lock()
-		shard.insertDataset([]string{"id", "payload"}, values, nil, nil, nil)
+		shard.insertDataset([]string{"id", "payload"}, values, nil, nil, 0)
 		shard.mu.Unlock()
 	}
 	close(done)
@@ -3459,5 +3459,93 @@ func TestORCInvalidationReadsReloadedSortColumn(t *testing.T) {
 	tbl.invalidateORCFromSortKey("running", []scm.Scmer{scm.NewString("row-00000002")})
 	if !proxy.validMask.AtomicGet(0) || proxy.validMask.AtomicGet(1) {
 		t.Fatal("invalidation did not compare the reloaded sort values against the suffix boundary")
+	}
+}
+
+func TestScanCancelledBetweenInitializationAndShardRead(t *testing.T) {
+	tbl, _ := createDurabilityTestTable(t, "memcp-tests", 2)
+	ss := &scm.SessionState{}
+	seq := ss.BeginQuery("Query", "cancel before acquisition")
+	defer ss.EndQuery(seq, "Sleep", "")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ss.SetQueryContext(seq, ctx)
+	tx := NewTxContext(TxCursorStability)
+	tx.beginQuery(ss, seq, "cancel before acquisition")
+	defer tx.endQuery(seq)
+	newer := ss.BeginQuery("Query", "overlapping request")
+	defer ss.EndQuery(newer, "Sleep", "")
+	ss.SetQueryContext(newer, context.Background())
+
+	// The coordinator initializes its reduction before it acquires a shard.
+	// Force this boundary without depending on worker scheduling or disk I/O.
+	neutral := scm.NewFunc(func(...scm.Scmer) scm.Scmer {
+		cancel()
+		return scm.NewInt(0)
+	})
+	var failure any
+	func() {
+		defer func() { failure = recover() }()
+		tbl.scan(tx, newScanAccessSchema(scanAccessConsumerScan, nil, -1), nil,
+			nil, scm.NewBool(true), []string{"id"},
+			scm.NewFunc(func(...scm.Scmer) scm.Scmer {
+				t.Error("cancelled scan reached a row")
+				return scm.NewInt(0)
+			}), neutral, scm.NewNil(), false)
+	}()
+	if err, ok := failure.(scanError); ok {
+		failure = err.r
+	}
+	if failure != "query killed" || ctx.Err() != context.Canceled {
+		t.Fatalf("scan failure = %v, query context = %v", failure, ctx.Err())
+	}
+	if tbl.activeTopology().operations.Load() != 0 || tx.fanoutInUse.Load() != 0 {
+		t.Fatal("cancelled scan retained topology or worker ownership")
+	}
+	for _, shard := range tbl.ActiveShards() {
+		if shard.activeScanners.Load() != 0 || shard.cacheReaders.Load() != 0 {
+			t.Fatal("cancelled scan retained a shard reader")
+		}
+	}
+}
+
+func TestRepeatedDeltaBatchRetainsDistinctRecords(t *testing.T) {
+	tbl, _ := createDurabilityTestTable(t, "memcp-tests", 1)
+	shard := tbl.ActiveShards()[0]
+	shard.mu.Lock()
+	defer shard.mu.Unlock()
+	columns := []string{"id", "payload"}
+	values := [][]scm.Scmer{
+		{scm.NewInt(2), scm.NewString("same")},
+		{scm.NewInt(3), scm.NewNil()},
+	}
+	shard.insertDataset(columns, values, nil, nil, 0)
+	before := shard.insertRows.Load()
+	shard.deletions.Set(1, true)
+	shard.rollbackProtected.Set(1, true)
+	shard.insertDataset(columns, values, nil, nil, 2)
+	after := shard.insertRows.Load()
+	if len(before.rows) != 3 || len(after.rows) != 5 || before.payloadBytes != after.payloadBytes {
+		t.Fatal("duplicate batch must add independent records without retaining duplicate payloads")
+	}
+	for i := 1; i <= 2; i++ {
+		if &before.rows[i][0] != &after.rows[i+2][0] {
+			t.Fatalf("record %d lost immutable backing", i)
+		}
+	}
+	if !shard.deletions.Get(1) || !shard.rollbackProtected.Get(1) || shard.deletions.Get(3) || shard.rollbackProtected.Get(3) {
+		t.Fatal("new and reserved records shared visibility")
+	}
+
+	// Equal SQL values with different physical tags must remain distinct.
+	values[0][0] = scm.NewFloat(2)
+	values[1][1] = scm.NewString("")
+	shard.insertDataset(columns, values, nil, nil, 2)
+	last := shard.insertRows.Load()
+	if len(last.rows) != 7 || last.payloadBytes != after.payloadBytes+deltaPayloadSize(last.rows[5])+deltaPayloadSize(last.rows[6]) {
+		t.Fatal("distinct storage was not accounted for")
+	}
+	if shard.getDelta(5, "id") != scm.NewFloat(2) || shard.getDelta(6, "payload").IsNil() || !shard.getDelta(4, "payload").IsNil() {
+		t.Fatal("different scalar tags were folded together")
 	}
 }

@@ -795,7 +795,7 @@ func (db *database) editCatalogLocked(tx *TxContext, rows *catalogRows, relation
 				wanted[key]--
 				continue
 			}
-			shard.updateFunctionBatch(recids[j], true, false, nil, nil, tx, nil, true)()
+			shard.updateFunctionBatch(recids[j], true, false, nil, nil, tx, nil, 0, true)()
 			relationChanged = true
 		}
 		var inserts [][]scm.Scmer

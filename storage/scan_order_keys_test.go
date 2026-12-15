@@ -117,3 +117,50 @@ func TestOrderedPrefixBoundsCanonicalComparator(t *testing.T) {
 		t.Fatal("prefix comparator lost canonical identity")
 	}
 }
+
+func TestOrderedPrefixDelegationPreservesMembershipAndResidual(t *testing.T) {
+	Init(scm.Globalenv)
+	filter := scm.Eval(scm.Read(t.Name(), "(lambda (value) (> value 10))", true), &scm.Globalenv)
+	prefix := &orderedPrefixAccess{column: "id", keys: recSetProjectKeys{width: 1, values: []scm.Scmer{scm.NewInt(2), scm.NewInt(4)}}}
+	spec := scanOrderTableSpec{prefixMerge: prefix, conditionCols: []string{"score"}, condition: filter}
+	access := scanAccess{plannerFilterCovered: true}
+	access.ensureRuntime().filterCovered = true
+	local := orderedPrefixBounds(access, prefix)
+	if _, err := freezeScanAccess(local); err == nil {
+		t.Fatal("local prefix state crossed the wire")
+	}
+	portable, remote := spec.portableOrderInput(access)
+	if remote.prefixMerge != nil || len(remote.conditionCols) != 2 || remote.conditionCols[0] != "id" || remote.conditionCols[1] != "score" {
+		t.Fatal("invalid portable key and residual inputs")
+	}
+	if spec.prefixMerge != prefix || len(spec.conditionCols) != 1 || !access.runtime.filterCovered || !scm.ToBool(scm.Apply(spec.condition, scm.NewInt(11))) {
+		t.Fatal("delegation changed local input")
+	}
+	frozen, err := freezeScanAccess(portable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound, err := frozen.bind()
+	if err != nil || scanAccessCoversResidual(bound) {
+		t.Fatalf("membership must be evaluated after transport, err=%v", err)
+	}
+	wire, err := scm.MarshalProcedure(remote.condition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := scm.UnmarshalProcedure(wire, scm.ProcedureDecode{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sample := range []struct {
+		key   scm.Scmer
+		score int64
+		want  bool
+	}{
+		{scm.NewInt(2), 11, true}, {scm.NewInt(4), 12, true}, {scm.NewInt(3), 11, false}, {scm.NewInt(2), 10, false}, {scm.NewNil(), 11, false},
+	} {
+		if got := scm.ToBool(scm.Apply(restored, sample.key, scm.NewInt(sample.score))); got != sample.want {
+			t.Errorf("%+v got %v", sample, got)
+		}
+	}
+}

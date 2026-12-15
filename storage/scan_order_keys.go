@@ -119,12 +119,6 @@ func declareScanOrderKeys(en *scm.Env, ordinary *scm.Declaration) {
 		prefix := &orderedPrefixAccess{column: targetKeys[0], keys: keys, order: order, dirs: scanSortDirections(mustScmerSlice(a[7], "sort directions"))}
 		filterCols := scmerSliceToStrings(mustScmerSlice(a[4], "filter columns"))
 		filter := a[5]
-		members := make([][]scm.Scmer, keys.count())
-		for i := range members {
-			members[i] = keys.tuple(i)
-		}
-		membership := newScanKeyPredicate([]scanJoinOrderDriverConstraint{{positions: []int{0}, keys: members}}, filter, 1)
-
 		window := float64(scm.ToInt(a[9]) + scm.ToInt(a[10]))
 		if scm.ToInt(a[10]) < 0 {
 			window = rows
@@ -158,12 +152,8 @@ func declareScanOrderKeys(en *scm.Env, ordinary *scm.Declaration) {
 		}
 		conditionCols, condition := filterCols, filter
 		if prefix == nil {
-			conditionCols = append([]string{targetKeys[0]}, filterCols...)
-			condition = membership
+			conditionCols, condition = orderedKeyCondition(targetKeys[0], keys, filterCols, filter)
 		}
-		// Prefix iterators and their native projection fallback emit only members.
-		// Preserve the original residual so each shard prepares it once, instead of
-		// calling scm.Apply through a membership wrapper for every accepted row.
 		if Settings.ScanDebugging {
 			fmt.Printf("[SCAN_ORDER_KEYS] keys=%d rows=%.0f distinct=%.0f merge=%v seek_ns=%.0f ordered_ns=%.0f projection_ns=%.0f\n", keys.count(), rows, distinct, prefix != nil, seekWork, orderedWork, projectionWork)
 		}
@@ -191,6 +181,37 @@ func declareScanOrderKeys(en *scm.Env, ordinary *scm.Declaration) {
 		return result
 	}
 	scm.Declare(en, &declaration)
+}
+
+// The portable ordered scan checks membership before applying the residual.
+// A local prefix iterator already emits only members and uses the residual alone.
+func orderedKeyCondition(column string, keys recSetProjectKeys, filterCols []string, filter scm.Scmer) ([]string, scm.Scmer) {
+	members := make([][]scm.Scmer, keys.count())
+	for i := range members {
+		members[i] = keys.tuple(i)
+	}
+	membership := newScanKeyPredicate([]scanJoinOrderDriverConstraint{{positions: []int{0}, keys: members}}, filter, 1)
+	return append([]string{column}, filterCols...), membership
+}
+
+// Bind once per table before fanout. Never send local prefix cursors or change
+// the residual seen by local shards sharing this invocation.
+func (spec *scanOrderTableSpec) portableOrderInput(bounds scanAccess) (scanAccess, *scanOrderTableSpec) {
+	prefix := spec.prefixMerge
+	if prefix == nil {
+		return bounds, spec
+	}
+	remote := *spec
+	remote.prefixMerge = nil
+	remote.conditionCols, remote.condition = orderedKeyCondition(prefix.column, prefix.keys, spec.conditionCols, spec.condition)
+	// Coverage of the original residual cannot prove the added key predicate.
+	bounds.plannerFilterCovered = false
+	if bounds.runtime != nil && bounds.runtime.filterCovered {
+		runtime := *bounds.runtime
+		runtime.filterCovered = false
+		bounds.runtime = &runtime
+	}
+	return bounds, &remote
 }
 
 func orderedPrefixBounds(original scanAccess, prefix *orderedPrefixAccess) scanAccess {
