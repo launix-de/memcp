@@ -3603,8 +3603,10 @@ func (t *storageShard) insertPreparedLocked(columns []string, values [][]scm.Scm
 
 // contract: must only be called inside full write mutex mu.Lock()
 func (t *storageShard) insertDataset(columns []string, values [][]scm.Scmer, onFirstInsertId func(int64), validatedSchema *tableColumnNamesSnapshot, repeatDistance int) {
-	rows := slices.Grow(t.deltaRows(), len(values))
-	firstNew := len(rows)
+	previous := t.insertRows.Load()
+	next := previous.reserve(len(values))
+	firstNew := len(next.rows)
+	defer t.discardUnpublishedDelta(previous, next)
 	snapshot := t.t.columnNamesSnapshot.Load()
 	var declarations []*column
 	if snapshot != nil {
@@ -3693,10 +3695,11 @@ func (t *storageShard) insertDataset(columns []string, values [][]scm.Scmer, onF
 			}
 		}
 	}
-	var payloadBytes uint
 	indexDeltaBytes := make(map[*StorageIndex]int64)
+	var scratch deltaRowScratch
+	newrow := scratch.rowBuffer(len(t.deltaColumns))
 	for _, row := range values {
-		newrow := make([]scm.Scmer, len(t.deltaColumns))
+		clear(newrow)
 		for _, c := range declarations {
 			if c.AutoIncrement {
 				// Fill only missing/NULL values; explicit values were accounted for
@@ -3723,19 +3726,11 @@ func (t *storageShard) insertDataset(columns []string, values [][]scm.Scmer, onF
 				newrow[colidx] = row[j]
 			}
 		}
-		// A repeated UPDATE (including a retry after rollback) often writes the
-		// same values in the same order. Compare only the fully initialized
-		// payload. The earlier row can be invisible or reserved. Never reuse
-		// its recid, visibility, index entry, or transaction ownership.
-		entry := scm.NewSlice(newrow)
-		if repeatDistance > 0 && repeatDistance <= len(rows) && slices.Equal(rows[len(rows)-repeatDistance].Slice(), newrow) {
-			entry = rows[len(rows)-repeatDistance]
-		} else {
-			payloadBytes += deltaPayloadSize(entry)
-		}
-		rows = append(rows, entry)
+		next.appendRow(newrow, repeatDistance)
 	}
-	insertedBytes := t.appendDeltaRows(rows, payloadBytes)
+	t.publishDeltaStorage(previous, next)
+	insertedBytes := int64(next.size()) - int64(previous.size())
+	rows := next.rows
 	for i, entry := range rows[firstNew:] {
 		newrow := entry.Slice()
 		recid := t.main_count + uint32(firstNew+i)
@@ -3779,8 +3774,10 @@ func (s *storageShard) initialColumnValues() map[string]columnRecoveryValue {
 // insertDatasetFromLog appends delta rows from a persisted log without applying
 // defaults or auto-increment logic. Must only be called while holding t.mu.
 func (t *storageShard) insertDatasetFromLog(columns []string, values [][]scm.Scmer) {
-	rows := slices.Grow(t.deltaRows(), len(values))
-	firstNew := len(rows)
+	previous := t.insertRows.Load()
+	next := previous.reserve(len(values))
+	firstNew := len(next.rows)
+	defer t.discardUnpublishedDelta(previous, next)
 	initial := t.initialColumnValues()
 	// map provided column names to delta positions, extending deltaColumns if needed
 	colidx := make([]int, len(columns))
@@ -3798,24 +3795,24 @@ func (t *storageShard) insertDatasetFromLog(columns []string, values [][]scm.Scm
 			t.deltaColumns[col] = len(t.deltaColumns)
 		}
 	}
-	var payloadBytes uint
+	var scratch deltaRowScratch
+	newrow := scratch.rowBuffer(len(t.deltaColumns))
 	for _, row := range values {
-		newrow := make([]scm.Scmer, len(t.deltaColumns))
+		clear(newrow)
 		for j, pos := range colidx {
 			if j < len(row) {
 				newrow[pos] = row[j]
 			}
 		}
 		for col, captured := range initial {
-			if uint64(len(rows)) < uint64(captured.DeltaRows) {
+			if uint64(len(next.rows)) < uint64(captured.DeltaRows) {
 				newrow[t.deltaColumns[col]] = captured.Value
 			}
 		}
-		entry := scm.NewSlice(newrow)
-		rows = append(rows, entry)
-		payloadBytes += deltaPayloadSize(entry)
+		next.appendRow(newrow, 0)
 	}
-	t.appendDeltaRows(rows, payloadBytes)
+	t.publishDeltaStorage(previous, next)
+	rows := next.rows
 	for i, entry := range rows[firstNew:] {
 		newrow := entry.Slice()
 		recid := t.main_count + uint32(firstNew+i)
@@ -4127,6 +4124,8 @@ func (t *storageShard) EstimateFilteredRows(conditionCols []string, condition sc
 type deltaStorage struct {
 	rows         []scm.Scmer
 	payloadBytes uint
+	// Only the shard writer can use these precharged, unpublished cells.
+	spare []scm.Scmer
 }
 
 func (d *deltaStorage) size() uint {
@@ -4157,24 +4156,103 @@ func (t *storageShard) publishDeltaRows(rows []scm.Scmer) {
 	for _, row := range rows {
 		payloadBytes += deltaPayloadSize(row)
 	}
-	t.publishDeltaStorage(t.insertRows.Load(), rows, payloadBytes)
+	t.publishDeltaStorage(t.insertRows.Load(), &deltaStorage{rows: rows, payloadBytes: payloadBytes})
 }
 
-func (t *storageShard) appendDeltaRows(rows []scm.Scmer, added uint) int64 {
-	previous := t.insertRows.Load()
-	if previous != nil {
-		added += previous.payloadBytes
+// reserve constructs a private header. Beyond the small-slice regime grow by
+// one quarter, with a single allocation for a larger batch. Don't copy unused
+// directory slots. No row count is narrowed to a compact descriptor length.
+func (d *deltaStorage) reserve(n int) *deltaStorage {
+	next := new(deltaStorage)
+	if d != nil {
+		*next = *d
 	}
-	next := t.publishDeltaStorage(previous, rows, added)
-	return int64(next.size()) - int64(previous.size())
+	rows := next.rows
+	if n <= cap(rows)-len(rows) || cap(rows) < 256 {
+		next.rows = slices.Grow(rows, n)
+		return next
+	}
+	required, grown := len(rows)+n, cap(rows)+cap(rows)/4
+	if required < len(rows) || grown < cap(rows) {
+		next.rows = slices.Grow(rows, n)
+		return next
+	}
+	next.rows = make([]scm.Scmer, len(rows), max(required, grown))
+	copy(next.rows, rows)
+	return next
 }
 
-func (t *storageShard) publishDeltaStorage(previous *deltaStorage, rows []scm.Scmer, payloadBytes uint) *deltaStorage {
-	next := &deltaStorage{rows: rows, payloadBytes: payloadBytes}
+const deltaPageCells = 64
+
+// Reuse a single unpublished row for the batch. Small rows need no per-row
+// temporary allocation, including when a repeated payload is found.
+type deltaRowScratch [deltaPageCells / 2]scm.Scmer
+
+func (scratch *deltaRowScratch) rowBuffer(width int) []scm.Scmer {
+	if width > len(scratch) {
+		return make([]scm.Scmer, width)
+	}
+	return scratch[:width:width]
+}
+
+// A retained index row can pin its entire page. Only pack cells with no
+// individually owned backing, so neighbors cannot keep other objects alive.
+func inlineDeltaRow(row []scm.Scmer) bool {
+	for _, cell := range row {
+		switch cell.GetTag() {
+		case scm.TagNil, scm.TagBool, scm.TagInt, scm.TagFloat:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// appendRow runs under the shard write lock before publication to indexes.
+// Never retain the caller's scratch. A repeated UPDATE may borrow an identical
+// earlier payload, never its record ID, visibility or transaction ownership.
+func (d *deltaStorage) appendRow(row []scm.Scmer, repeatDistance int) {
+	i := len(d.rows)
+	if repeatDistance > 0 && repeatDistance <= i {
+		prior := d.rows[i-repeatDistance]
+		if slices.Equal(prior.Slice(), row) {
+			d.rows = append(d.rows, prior)
+			return
+		}
+	}
+	width := len(row)
+	var cells []scm.Scmer
+	if i >= deltaPageCells && width > 0 && width <= deltaPageCells/2 && inlineDeltaRow(row) {
+		if len(d.spare) < width {
+			// Prepay the entire page, even if a future width change strands
+			// the unused tail. Published descriptors keep earlier pages live.
+			d.spare = make([]scm.Scmer, (deltaPageCells/width)*width)
+			d.payloadBytes += deltaPayloadSize(scm.NewSlice(d.spare))
+		}
+		cells = d.spare[:width:width]
+		d.spare = d.spare[width:]
+		copy(cells, row)
+	} else {
+		cells = make([]scm.Scmer, width)
+		copy(cells, row)
+		d.payloadBytes += deltaPayloadSize(scm.NewSlice(cells))
+	}
+	d.rows = append(d.rows, scm.NewSlice(cells))
+}
+
+// If a later default or callback panics, no uncommitted pointers may remain
+// in the borrowed suffix of either array. Never clear a published generation.
+func (t *storageShard) discardUnpublishedDelta(previous, next *deltaStorage) {
+	if previous != nil && t.insertRows.Load() == previous {
+		clear(next.rows[len(previous.rows):])
+		clear(previous.spare)
+	}
+}
+
+func (t *storageShard) publishDeltaStorage(previous, next *deltaStorage) {
 	if !t.insertRows.CompareAndSwap(previous, next) {
 		panic("concurrent delta publication without mutation ownership")
 	}
-	return next
 }
 
 func (t *storageShard) getDelta(idx int, col string) scm.Scmer {
